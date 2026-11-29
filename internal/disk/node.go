@@ -1173,6 +1173,13 @@ func (n *NodeStore) closeDiskLocked(entry *diskEntry) error {
 		ds.invokeWALCommitHooks(true)
 		walErr = ds.db.LogData(nil, pebble.Sync)
 		ds.syncGate.Unlock()
+		if postErr := ds.latchedSyncErr(); postErr != nil {
+			latchedErr = postErr
+			hadLatchedErr = true
+			if walErr == nil {
+				walErr = postErr
+			}
+		}
 	}
 
 	finalMeta := ds.DiskMeta()

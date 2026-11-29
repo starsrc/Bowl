@@ -1100,3 +1100,142 @@ func TestStep10_SyncErrLatch_SingleSlogError_BackgroundError_Metrics_BackoffAndP
 	require.Zero(t, snapAfterClose.SyncLatchedDisks, "closed latched disk must no longer count in SyncLatchedDisks gauge")
 	require.GreaterOrEqual(t, snapAfterClose.PackSyncErrorsTotal, snapBeforeClose.PackSyncErrorsTotal, "PackSyncErrorsTotal counter must remain monotonic across disk close")
 }
+
+func TestStep10_WALSyncBarrierFailureDuringLogData_ReturnsLatchedErrAndDoesNotAdvanceSyncedGen(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	t.Run("SyncWAL_Fsync", func(t *testing.T) {
+		t.Parallel()
+		node, err := OpenNode(NodeOptions{
+			DataDir:     t.TempDir(),
+			MaxPackSize: 4 << 20,
+		})
+		require.NoError(t, err)
+		t.Cleanup(func() {
+			require.NoError(t, node.Close(ctx))
+		})
+
+		info, err := node.CreateDisk(ctx, "step10-wal-barrier-syncwal", 16<<20)
+		require.NoError(t, err)
+		diskID := uuid.MustParse(info.DiskID)
+
+		injectedErr := errors.New("injected pack sync EIO during pebble_wal_sync")
+		require.NoError(t, node.WithDisk(ctx, diskID, func(ds *DiskStore) error {
+			f, cErr := ds.Create(ctx, DefaultBranchName, RootIno, "f.bin", 0o644, 0, 0)
+			if cErr != nil {
+				return cErr
+			}
+			if _, wErr := ds.Write(ctx, DefaultBranchName, f.Ino, 0, bytes.Repeat([]byte{0x11}, 4096)); wErr != nil {
+				return wErr
+			}
+
+			syncedBefore := ds.walSyncedGen.Load()
+			armed := false
+			ds.walCommitHook = func(isSync bool) {
+				if !isSync || armed {
+					return
+				}
+				armed = true
+				_, appErr := ds.packs.AppendWork(ctx, 999, [][]byte{bytes.Repeat([]byte{0x22}, 4096)})
+				require.NoError(t, appErr)
+				ds.packs.syncFileHook = func(_ uint64) error {
+					return injectedErr
+				}
+			}
+
+			fsyncErr := ds.Fsync(ctx, DefaultBranchName, f.Ino)
+			require.ErrorIs(t, fsyncErr, injectedErr, "Fsync/SyncWAL must return latched pack sync IO error when pebble_wal_sync barrier fails")
+			require.Equal(t, syncedBefore, ds.walSyncedGen.Load(), "walSyncedGen must not advance when pebble_wal_sync barrier aborts WAL sync")
+			require.ErrorIs(t, ds.latchedSyncErr(), injectedErr)
+			return nil
+		}))
+	})
+
+	t.Run("runWithSyncBarrier_Commit", func(t *testing.T) {
+		t.Parallel()
+		node, err := OpenNode(NodeOptions{
+			DataDir:     t.TempDir(),
+			MaxPackSize: 4 << 20,
+		})
+		require.NoError(t, err)
+		t.Cleanup(func() {
+			require.NoError(t, node.Close(ctx))
+		})
+
+		info, err := node.CreateDisk(ctx, "step10-wal-barrier-commit", 16<<20)
+		require.NoError(t, err)
+		diskID := uuid.MustParse(info.DiskID)
+
+		injectedErr := errors.New("injected pack sync EIO during runWithSyncBarrier")
+		require.NoError(t, node.WithDisk(ctx, diskID, func(ds *DiskStore) error {
+			f, cErr := ds.Create(ctx, DefaultBranchName, RootIno, "c.bin", 0o644, 0, 0)
+			if cErr != nil {
+				return cErr
+			}
+			if _, wErr := ds.Write(ctx, DefaultBranchName, f.Ino, 0, bytes.Repeat([]byte{0x33}, 4096)); wErr != nil {
+				return wErr
+			}
+
+			syncedBefore := ds.walSyncedGen.Load()
+			armed := false
+			ds.walCommitHook = func(isSync bool) {
+				if !isSync || armed {
+					return
+				}
+				armed = true
+				_, appErr := ds.packs.AppendWork(ctx, 999, [][]byte{bytes.Repeat([]byte{0x44}, 4096)})
+				require.NoError(t, appErr)
+				ds.packs.syncFileHook = func(_ uint64) error {
+					return injectedErr
+				}
+			}
+
+			_, commitErr := ds.Commit(ctx, DefaultBranchName, "aborted-during-wal-sync")
+			require.ErrorIs(t, commitErr, injectedErr, "Commit/runWithSyncBarrier must return latched pack sync IO error when pebble_wal_sync barrier fails")
+			require.Equal(t, syncedBefore, ds.walSyncedGen.Load(), "walSyncedGen must not advance when runWithSyncBarrier pebble_wal_sync aborts")
+			require.ErrorIs(t, ds.latchedSyncErr(), injectedErr)
+			return nil
+		}))
+	})
+
+	t.Run("closeDiskLocked_LatchedDuringClose", func(t *testing.T) {
+		t.Parallel()
+		dataDir := t.TempDir()
+		node, err := OpenNode(NodeOptions{
+			DataDir:     dataDir,
+			MaxPackSize: 4 << 20,
+		})
+		require.NoError(t, err)
+
+		info, err := node.CreateDisk(ctx, "step10-wal-barrier-close", 16<<20)
+		require.NoError(t, err)
+		diskID := uuid.MustParse(info.DiskID)
+
+		injectedErr := errors.New("injected pack sync EIO during close LogData")
+		require.NoError(t, node.WithDisk(ctx, diskID, func(ds *DiskStore) error {
+			f, cErr := ds.Create(ctx, DefaultBranchName, RootIno, "close.bin", 0o644, 0, 0)
+			if cErr != nil {
+				return cErr
+			}
+			if _, wErr := ds.Write(ctx, DefaultBranchName, f.Ino, 0, bytes.Repeat([]byte{0x55}, 4096)); wErr != nil {
+				return wErr
+			}
+
+			ds.walCommitHook = func(isSync bool) {
+				if !isSync {
+					return
+				}
+				ds.latchSyncErr("close_wal_sync", injectedErr)
+			}
+			return nil
+		}))
+
+		closeErr := node.Close(ctx)
+		require.ErrorIs(t, closeErr, injectedErr, "closeDiskLocked must propagate syncErr latched during LogData")
+
+		marker, err := scanDiskMarker(filepath.Join(dataDir, "disks", diskID.String()))
+		require.NoError(t, err)
+		require.False(t, marker.clean, "closeDiskLocked must not flip clean disk marker when syncErr latches during LogData")
+	})
+}

@@ -519,6 +519,9 @@ func (d *DiskStore) runWithSyncBarrier(ctx context.Context, op func() error) err
 	if err := op(); err != nil {
 		return err
 	}
+	if err := d.latchedSyncErr(); err != nil {
+		return err
+	}
 	gen := d.walWriteGen.Add(1)
 	d.advanceWalSyncedGen(gen)
 	d.markMutatedForGC()
@@ -573,6 +576,10 @@ func (d *DiskStore) SyncWAL(ctx context.Context, targetWalGen, targetPackGen uin
 	if err := d.db.LogData(nil, pebble.Sync); err != nil {
 		d.syncGate.Unlock()
 		d.latchSyncErr("sync_wal_logdata", err)
+		return err
+	}
+	if err := d.latchedSyncErr(); err != nil {
+		d.syncGate.Unlock()
 		return err
 	}
 	d.advanceWalSyncedGen(snapGen)

@@ -323,6 +323,8 @@ func TestObservability_EndToEndRPC_ExportsFineBucketMetricsSpansAndJSONLogs(t *t
 	for _, want := range []string{
 		"go_goroutines",
 		"bowl_storage_disks_loaded",
+		"bowl_storage_sync_latched_disks",
+		"bowl_storage_pack_sync_errors_total",
 		"bowl_storage_logical_bytes",
 		"bowl_storage_pack_physical_bytes",
 		"bowl_storage_inodes",
@@ -479,7 +481,6 @@ func TestStorageMetricsCollector_CountersMonotonicAcrossDiskEvictionChurn(t *tes
 		MaxPackSize:      64 << 10,
 		MaxOpenIdleDisks: 1,
 		DiskIdleTTL:      10 * time.Second,
-		GCMode:           disk.GCModeDisabled,
 	})
 	require.NoError(t, err)
 	t.Cleanup(func() {
@@ -559,4 +560,41 @@ func TestStorageMetricsCollector_CountersMonotonicAcrossDiskEvictionChurn(t *tes
 	assertMonotonic()
 	require.Positive(t, prevWALIn)
 	require.Positive(t, prevWALWrite)
+}
+
+func TestStorageMetricsCollector_ExposesSyncLatchedGaugeAndPackSyncErrorsCounter(t *testing.T) {
+	ctx := context.Background()
+	node, err := disk.OpenNode(disk.NodeOptions{
+		DataDir:     t.TempDir(),
+		BlockSize:   4096,
+		MaxPackSize: 64 << 10,
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		require.NoError(t, node.Close(ctx))
+	})
+
+	collector := NewStorageMetricsCollector(node)
+	reg := prometheus.NewRegistry()
+	require.NoError(t, reg.Register(collector))
+
+	fams, err := reg.Gather()
+	require.NoError(t, err)
+
+	byName := make(map[string]*dto.MetricFamily, len(fams))
+	for _, fam := range fams {
+		byName[fam.GetName()] = fam
+	}
+
+	latchedFam := byName["bowl_storage_sync_latched_disks"]
+	require.NotNil(t, latchedFam)
+	require.Equal(t, dto.MetricType_GAUGE, latchedFam.GetType())
+	require.Len(t, latchedFam.GetMetric(), 1)
+	require.Zero(t, latchedFam.GetMetric()[0].GetGauge().GetValue())
+
+	errCounterFam := byName["bowl_storage_pack_sync_errors_total"]
+	require.NotNil(t, errCounterFam)
+	require.Equal(t, dto.MetricType_COUNTER, errCounterFam.GetType())
+	require.Len(t, errCounterFam.GetMetric(), 1)
+	require.Zero(t, errCounterFam.GetMetric()[0].GetCounter().GetValue())
 }

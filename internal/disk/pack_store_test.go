@@ -23,14 +23,14 @@ func TestPackStore_ConcurrentAppendReadAndRotation_NoEBADF(t *testing.T) {
 		require.NoError(t, store.Close())
 	})
 
-	type writtenBlock struct {
-		ref     BlobRef
+	type writtenSlice struct {
+		ref     ExtentVal
 		payload []byte
 	}
 
 	var (
 		mu      sync.RWMutex
-		written []writtenBlock
+		written []writtenSlice
 	)
 
 	const (
@@ -50,16 +50,13 @@ func TestPackStore_ConcurrentAppendReadAndRotation_NoEBADF(t *testing.T) {
 		writesDone atomic.Bool
 	)
 
-	var ebr epochTracker
-	ebr.init(store.unlinkRetiredPacks)
-
 	for r := range readers {
 		readerIdx := r
 		readerWG.Go(func() {
 			for iter := 0; !writesDone.Load() || iter < 20; iter++ {
 				mu.RLock()
 				n := len(written)
-				var sample writtenBlock
+				var sample writtenSlice
 				if n > 0 {
 					sample = written[(iter*7+readerIdx)%n]
 				}
@@ -67,9 +64,7 @@ func TestPackStore_ConcurrentAppendReadAndRotation_NoEBADF(t *testing.T) {
 				if n == 0 {
 					continue
 				}
-				pin := ebr.pin()
-				got, readErr := store.readBlockPinned(pin, sample.ref)
-				pin.unpin()
+				got, readErr := store.ReadSlice(sample.ref.PackID, sample.ref.PackOff, sample.ref.Length)
 				if readErr != nil {
 					readErrs[readerIdx] = readErr
 					return
@@ -94,18 +89,21 @@ func TestPackStore_ConcurrentAppendReadAndRotation_NoEBADF(t *testing.T) {
 	for w := range writers {
 		writerIdx := w
 		writerWG.Go(func() {
+			workLayerID := uint64(writerIdx + 1)
 			for i := range blocksPerWriter {
 				fill := byte((writerIdx*blocksPerWriter+i)%251 + 1)
 				payload := bytes.Repeat([]byte{fill}, blockLen)
-				refs, appErr := store.AppendBlocks(ctx, [][]byte{payload})
+				vals, appErr := store.AppendWork(ctx, workLayerID, [][]byte{payload})
 				if appErr != nil {
 					writeErrs[writerIdx] = appErr
 					return
 				}
 				mu.Lock()
-				written = append(written, writtenBlock{ref: refs[0], payload: payload})
+				written = append(written, writtenSlice{
+					ref:     vals[0],
+					payload: payload,
+				})
 				mu.Unlock()
-				store.ReleaseInFlight(refs)
 			}
 		})
 	}
@@ -126,9 +124,7 @@ func TestPackStore_ConcurrentAppendReadAndRotation_NoEBADF(t *testing.T) {
 	require.Equal(t, uint64(writers*blocksPerWriter*blockLen), store.PhysicalBytes())
 
 	for _, item := range written {
-		pin := ebr.pin()
-		got, readErr := store.readBlockPinned(pin, item.ref)
-		pin.unpin()
+		got, readErr := store.ReadSlice(item.ref.PackID, item.ref.PackOff, item.ref.Length)
 		require.NoError(t, readErr)
 		require.Equal(t, item.payload, got)
 	}
@@ -156,9 +152,8 @@ func TestPackStore_SyncActive_CoalescesConcurrentGenerations(t *testing.T) {
 		return nil
 	}
 
-	refs1, err := store.AppendBlocks(ctx, [][]byte{bytes.Repeat([]byte{0x11}, 4096)})
+	_, err = store.AppendWork(ctx, 1, [][]byte{bytes.Repeat([]byte{0x11}, 4096)})
 	require.NoError(t, err)
-	store.ReleaseInFlight(refs1)
 
 	var firstErr error
 	var firstWG sync.WaitGroup
@@ -168,13 +163,11 @@ func TestPackStore_SyncActive_CoalescesConcurrentGenerations(t *testing.T) {
 
 	<-firstEntered
 
-	refs2, err := store.AppendBlocks(ctx, [][]byte{bytes.Repeat([]byte{0x22}, 4096)})
+	_, err = store.AppendWork(ctx, 1, [][]byte{bytes.Repeat([]byte{0x22}, 4096)})
 	require.NoError(t, err)
-	store.ReleaseInFlight(refs2)
 
-	refs3, err := store.AppendBlocks(ctx, [][]byte{bytes.Repeat([]byte{0x33}, 4096)})
+	_, err = store.AppendWork(ctx, 1, [][]byte{bytes.Repeat([]byte{0x33}, 4096)})
 	require.NoError(t, err)
-	store.ReleaseInFlight(refs3)
 
 	const waiters = 8
 	waitErrs := make([]error, waiters)
@@ -213,15 +206,13 @@ func TestPackStore_SyncActive_ErrorPreservesDirtyStateAndRetries(t *testing.T) {
 		require.NoError(t, store.Close())
 	})
 
-	refs1, err := store.AppendBlocks(ctx, [][]byte{bytes.Repeat([]byte{0xaa}, 4096)})
+	vals1, err := store.AppendWork(ctx, 1, [][]byte{bytes.Repeat([]byte{0xaa}, 4096)})
 	require.NoError(t, err)
-	store.ReleaseInFlight(refs1)
 
-	refs2, err := store.AppendBlocks(ctx, [][]byte{bytes.Repeat([]byte{0xbb}, 4096)})
+	vals2, err := store.AppendWork(ctx, 1, [][]byte{bytes.Repeat([]byte{0xbb}, 4096)})
 	require.NoError(t, err)
-	store.ReleaseInFlight(refs2)
-	require.Equal(t, uint64(1), refs1[0].PackID)
-	require.Equal(t, uint64(2), refs2[0].PackID)
+	require.Equal(t, uint64(1), vals1[0].PackID)
+	require.Equal(t, uint64(2), vals2[0].PackID)
 	require.True(t, store.hasDirty())
 
 	fileErr := errors.New("injected file sync error")
@@ -265,7 +256,7 @@ func TestPackStore_SyncActive_ErrorPreservesDirtyStateAndRetries(t *testing.T) {
 	require.Equal(t, int32(1), retryDirCalls.Load())
 }
 
-func TestPackStore_RetirePack_GuardsAndExcludesFromGCScan(t *testing.T) {
+func TestPackStore_PromoteAndDeletePacks_DualTierSeparation(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 
@@ -278,136 +269,38 @@ func TestPackStore_RetirePack_GuardsAndExcludesFromGCScan(t *testing.T) {
 	payload1 := bytes.Repeat([]byte{0x41}, 4096)
 	payload2 := bytes.Repeat([]byte{0x42}, 4096)
 
-	refs1, err := store.AppendBlocks(ctx, [][]byte{payload1})
+	vals1, err := store.AppendWork(ctx, 1, [][]byte{payload1})
 	require.NoError(t, err)
-	refs2, err := store.AppendBlocks(ctx, [][]byte{payload2})
+	vals2, err := store.AppendWork(ctx, 2, [][]byte{payload2})
 	require.NoError(t, err)
-	store.ReleaseInFlight(refs2)
+	p1, p2 := vals1[0], vals2[0]
 
-	require.ErrorIs(t, store.RetirePack(ctx, 0), ErrInvalidValue)
-	require.ErrorIs(t, store.RetirePack(ctx, refs2[0].PackID), ErrInvalid)
-	require.ErrorIs(t, store.RetirePack(ctx, refs1[0].PackID), ErrInvalid)
-
-	store.ReleaseInFlight(refs1)
-
-	inspBefore, err := store.GCInspectionSnapshot(ctx)
-	require.NoError(t, err)
-	require.Contains(t, inspBefore.SealedSizes, refs1[0].PackID)
-
-	require.NoError(t, store.RetirePack(ctx, refs1[0].PackID))
-
-	inspAfter, err := store.GCInspectionSnapshot(ctx)
-	require.NoError(t, err)
-	require.NotContains(t, inspAfter.SealedSizes, refs1[0].PackID)
-
-	_, sealedSizes, err := store.SealedWatermarkAndSizes(ctx)
-	require.NoError(t, err)
-	require.NotContains(t, sealedSizes, refs1[0].PackID)
-
-	require.Equal(t, uint64(8192), store.PhysicalBytes())
-
-	var ebr epochTracker
-	ebr.init(store.unlinkRetiredPacks)
-	pin := ebr.pin()
-	gotRetired, err := store.readBlockPinned(pin, refs1[0])
-	require.NoError(t, err)
-	require.Equal(t, payload1, gotRetired)
-	pin.unpin()
-
-	failed, err := store.unlinkRetiredPacks([]uint64{refs1[0].PackID})
-	require.NoError(t, err)
-	require.Empty(t, failed)
-	require.Equal(t, uint64(4096), store.PhysicalBytes())
-
-	failed2, err := store.unlinkRetiredPacks([]uint64{refs1[0].PackID})
-	require.NoError(t, err)
-	require.Empty(t, failed2)
-	require.Equal(t, uint64(4096), store.PhysicalBytes())
-
-	_, statErr := os.Stat(packFilePath(store.dir, refs1[0].PackID))
-	require.ErrorIs(t, statErr, os.ErrNotExist)
-}
-
-func TestEBR_RetireAndDrain_UnlinksImmediatelyWhenUnpinnedAndDefersUntilLastReaderExits(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-
-	store, err := newPackStore(t.TempDir(), 4096, nil)
-	require.NoError(t, err)
-	t.Cleanup(func() {
-		require.NoError(t, store.Close())
-	})
-
-	var ebr epochTracker
-	ebr.init(store.unlinkRetiredPacks)
-
-	p1 := bytes.Repeat([]byte{0x11}, 4096)
-	p2 := bytes.Repeat([]byte{0x22}, 4096)
-	p3 := bytes.Repeat([]byte{0x33}, 4096)
-	p4 := bytes.Repeat([]byte{0x44}, 4096)
-
-	refs1, err := store.AppendBlocks(ctx, [][]byte{p1})
-	require.NoError(t, err)
-	store.ReleaseInFlight(refs1)
-	refs2, err := store.AppendBlocks(ctx, [][]byte{p2})
-	require.NoError(t, err)
-	store.ReleaseInFlight(refs2)
-	refs3, err := store.AppendBlocks(ctx, [][]byte{p3})
-	require.NoError(t, err)
-	store.ReleaseInFlight(refs3)
-	refs4, err := store.AppendBlocks(ctx, [][]byte{p4})
-	require.NoError(t, err)
-	store.ReleaseInFlight(refs4)
-
-	require.NoError(t, store.RetirePack(ctx, refs1[0].PackID))
-	require.NoError(t, ebr.retire(refs1[0].PackID))
-	_, statErr := os.Stat(packFilePath(store.dir, refs1[0].PackID))
-	require.ErrorIs(t, statErr, os.ErrNotExist)
-	require.Equal(t, uint64(3*4096), store.PhysicalBytes())
-
-	pinOld := ebr.pin()
-	require.NoError(t, store.RetirePack(ctx, refs2[0].PackID))
-	require.NoError(t, ebr.retire(refs2[0].PackID))
-
-	pinMid := ebr.pin()
-	require.NoError(t, store.RetirePack(ctx, refs3[0].PackID))
-	require.NoError(t, ebr.retire(refs3[0].PackID))
-
-	got2, err := store.readBlockPinned(pinOld, refs2[0])
-	require.NoError(t, err)
-	require.Equal(t, p2, got2)
-
-	got3, err := store.readBlockPinned(pinMid, refs3[0])
-	require.NoError(t, err)
-	require.Equal(t, p3, got3)
-
-	require.Equal(t, uint64(3*4096), store.PhysicalBytes())
-
-	pinMid.unpin()
-	_, statErr = os.Stat(packFilePath(store.dir, refs2[0].PackID))
+	_, statErr := os.Stat(packFilePath(store.workDir, p1.PackID))
 	require.NoError(t, statErr)
-	_, statErr = os.Stat(packFilePath(store.dir, refs3[0].PackID))
+	_, statErr = os.Stat(packFilePath(store.workDir, p2.PackID))
 	require.NoError(t, statErr)
-	require.Equal(t, uint64(3*4096), store.PhysicalBytes())
 
-	got2Again, err := store.readBlockPinned(pinOld, refs2[0])
+	require.NoError(t, store.PromoteWorkPackToCommit(ctx, p1.PackID))
+	_, statErr = os.Stat(packFilePath(store.workDir, p1.PackID))
+	require.ErrorIs(t, statErr, os.ErrNotExist)
+	_, statErr = os.Stat(packFilePath(store.commitDir, p1.PackID))
+	require.NoError(t, statErr)
+
+	got1, err := store.ReadSlice(p1.PackID, p1.PackOff, p1.Length)
 	require.NoError(t, err)
-	require.Equal(t, p2, got2Again)
+	require.Equal(t, payload1, got1)
 
-	pinOld.unpin()
-	_, statErr = os.Stat(packFilePath(store.dir, refs2[0].PackID))
-	require.ErrorIs(t, statErr, os.ErrNotExist)
-	_, statErr = os.Stat(packFilePath(store.dir, refs3[0].PackID))
-	require.ErrorIs(t, statErr, os.ErrNotExist)
+	got2, err := store.ReadSlice(p2.PackID, p2.PackOff, p2.Length)
+	require.NoError(t, err)
+	require.Equal(t, payload2, got2)
+
+	reclaimed, err := store.DeletePacks([]uint64{p2.PackID}, nil)
+	require.NoError(t, err)
+	require.Equal(t, uint64(4096), reclaimed)
 	require.Equal(t, uint64(4096), store.PhysicalBytes())
 
-	pinAfter := ebr.pin()
-	_, err = store.readBlockPinned(pinAfter, refs2[0])
-	require.ErrorIs(t, err, ErrNotFound)
-	got4, err := store.readBlockPinned(pinAfter, refs4[0])
-	require.NoError(t, err)
-	require.Equal(t, p4, got4)
-	pinAfter.unpin()
+	_, statErr = os.Stat(packFilePath(store.workDir, p2.PackID))
+	require.ErrorIs(t, statErr, os.ErrNotExist)
 }
 
 func TestPackStore_Close_FlushesDirtyPacksAndRejectsSubsequentOps(t *testing.T) {
@@ -419,13 +312,11 @@ func TestPackStore_Close_FlushesDirtyPacksAndRejectsSubsequentOps(t *testing.T) 
 		store, err := newPackStore(t.TempDir(), 4096, nil)
 		require.NoError(t, err)
 
-		refs1, err := store.AppendBlocks(ctx, [][]byte{bytes.Repeat([]byte{0x01}, 4096)})
+		_, err = store.AppendWork(ctx, 1, [][]byte{bytes.Repeat([]byte{0x01}, 4096)})
 		require.NoError(t, err)
-		store.ReleaseInFlight(refs1)
 
-		refs2, err := store.AppendBlocks(ctx, [][]byte{bytes.Repeat([]byte{0x02}, 4096)})
+		_, err = store.AppendWork(ctx, 1, [][]byte{bytes.Repeat([]byte{0x02}, 4096)})
 		require.NoError(t, err)
-		store.ReleaseInFlight(refs2)
 
 		var syncedPacks []uint64
 		var syncedDir bool
@@ -445,16 +336,9 @@ func TestPackStore_Close_FlushesDirtyPacksAndRejectsSubsequentOps(t *testing.T) 
 		require.NoError(t, store.Close())
 		require.NoError(t, store.SyncActive(ctx))
 
-		_, err = store.AppendBlocks(ctx, [][]byte{bytes.Repeat([]byte{0x03}, 4096)})
+		_, err = store.AppendWork(ctx, 1, [][]byte{bytes.Repeat([]byte{0x03}, 4096)})
 		require.ErrorIs(t, err, ErrClosed)
-		require.ErrorIs(t, store.RetirePack(ctx, 1), ErrClosed)
-		require.ErrorIs(t, store.SealActive(ctx), ErrClosed)
-		_, err = store.SealActiveIf(ctx, 2)
-		require.ErrorIs(t, err, ErrClosed)
-		_, err = store.SealedWatermark(ctx)
-		require.ErrorIs(t, err, ErrClosed)
-		_, err = store.GCInspectionSnapshot(ctx)
-		require.ErrorIs(t, err, ErrClosed)
+		require.ErrorIs(t, store.PromoteWorkPackToCommit(ctx, 1), ErrClosed)
 	})
 
 	t.Run("close flush error propagates to SyncActive", func(t *testing.T) {
@@ -462,9 +346,8 @@ func TestPackStore_Close_FlushesDirtyPacksAndRejectsSubsequentOps(t *testing.T) 
 		store, err := newPackStore(t.TempDir(), 4096, nil)
 		require.NoError(t, err)
 
-		refs, err := store.AppendBlocks(ctx, [][]byte{bytes.Repeat([]byte{0x09}, 4096)})
+		_, err = store.AppendWork(ctx, 1, [][]byte{bytes.Repeat([]byte{0x09}, 4096)})
 		require.NoError(t, err)
-		store.ReleaseInFlight(refs)
 
 		closeSyncErr := errors.New("injected close flush error")
 		store.syncFileHook = func(_ uint64) error {
@@ -512,25 +395,19 @@ func TestPackStore_ReadFilesClockCache_CapsOpenFDsAndPreservesSecondChance(t *te
 	require.Equal(t, 3, store.openReadPackLimit())
 
 	const totalPacks = 7
-	refs := make([]BlobRef, totalPacks)
+	refs := make([]ExtentVal, totalPacks)
 	payloads := make([][]byte, totalPacks)
 	for i := range totalPacks {
 		payloads[i] = bytes.Repeat([]byte{byte(0x10 + i + 1)}, 4096)
-		appended, appErr := store.AppendBlocks(ctx, [][]byte{payloads[i]})
+		appended, appErr := store.AppendWork(ctx, 1, [][]byte{payloads[i]})
 		require.NoError(t, appErr)
-		store.ReleaseInFlight(appended)
 		refs[i] = appended[0]
 		require.Equal(t, uint64(i+1), refs[i].PackID)
 	}
 
-	var ebr epochTracker
-	ebr.init(store.unlinkRetiredPacks)
-
 	readAndCheck := func(packIdx int) {
 		t.Helper()
-		pin := ebr.pin()
-		got, readErr := store.readBlockPinned(pin, refs[packIdx])
-		pin.unpin()
+		got, readErr := store.ReadSlice(refs[packIdx].PackID, refs[packIdx].PackOff, refs[packIdx].Length)
 		require.NoError(t, readErr)
 		require.Equal(t, payloads[packIdx], got)
 	}
@@ -582,10 +459,8 @@ func TestPackStore_ReadFilesClockCache_CapsOpenFDsAndPreservesSecondChance(t *te
 	store.filesMu.RUnlock()
 	assertReadClockCacheInvariant(t, store, 3)
 
-	require.NoError(t, store.RetirePack(ctx, 2))
-	failed, unlinkErr := store.unlinkRetiredPacks([]uint64{2})
-	require.NoError(t, unlinkErr)
-	require.Empty(t, failed)
+	_, delErr := store.DeletePacks([]uint64{2}, nil)
+	require.NoError(t, delErr)
 
 	store.filesMu.RLock()
 	require.Len(t, store.readFiles, 2)
@@ -624,18 +499,14 @@ func TestPackStore_ReadFilesClockCache_ConcurrentEvictionAndReadsNoEBADF(t *test
 		readsPerReader = 300
 	)
 
-	refs := make([]BlobRef, totalPacks)
+	refs := make([]ExtentVal, totalPacks)
 	payloads := make([][]byte, totalPacks)
 	for i := range totalPacks {
 		payloads[i] = bytes.Repeat([]byte{byte(i + 1)}, 4096)
-		appended, appErr := store.AppendBlocks(ctx, [][]byte{payloads[i]})
+		appended, appErr := store.AppendWork(ctx, 1, [][]byte{payloads[i]})
 		require.NoError(t, appErr)
-		store.ReleaseInFlight(appended)
 		refs[i] = appended[0]
 	}
-
-	var ebr epochTracker
-	ebr.init(store.unlinkRetiredPacks)
 
 	var (
 		wg       sync.WaitGroup
@@ -648,9 +519,7 @@ func TestPackStore_ReadFilesClockCache_ConcurrentEvictionAndReadsNoEBADF(t *test
 			rng := rand.New(rand.NewPCG(uint64(readerIdx+1), 0x51a7))
 			for range readsPerReader {
 				idx := rng.IntN(sealedPacks)
-				pin := ebr.pin()
-				got, readErr := store.readBlockPinned(pin, refs[idx])
-				pin.unpin()
+				got, readErr := store.ReadSlice(refs[idx].PackID, refs[idx].PackOff, refs[idx].Length)
 				if readErr != nil {
 					readErrs[readerIdx] = readErr
 					return

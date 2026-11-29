@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"slices"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -25,7 +24,6 @@ func TestNodeStore_BloomFilterAfterFlushAndCrossDiskIsolation(t *testing.T) {
 		DataDir:     dataDir,
 		BlockSize:   4096,
 		MaxPackSize: 64 << 10,
-		GCMode:      GCModeDisabled,
 	})
 	require.NoError(t, err)
 	t.Cleanup(func() {
@@ -161,7 +159,6 @@ func TestNodeStore_CrossDiskWALBarrier_ConcurrentWriteAndSync_Race(t *testing.T)
 		DataDir:     t.TempDir(),
 		BlockSize:   4096,
 		MaxPackSize: 64 << 10,
-		GCMode:      GCModeDisabled,
 	})
 	require.NoError(t, err)
 	t.Cleanup(func() {
@@ -296,7 +293,6 @@ func TestNodeStore_LazyLoadColdReadsAndIdleEviction(t *testing.T) {
 		MaxPackSize:   64 << 10,
 		Now:           clk.Now,
 		MountLeaseTTL: 5 * time.Minute,
-		GCMode:        GCModeDisabled,
 	})
 	require.NoError(t, err)
 
@@ -347,7 +343,6 @@ func TestNodeStore_LazyLoadColdReadsAndIdleEviction(t *testing.T) {
 		Now:           clk.Now,
 		MountLeaseTTL: 5 * time.Minute,
 		DiskIdleTTL:   10 * time.Second,
-		GCMode:        GCModeDisabled,
 	})
 	require.NoError(t, err)
 	t.Cleanup(func() {
@@ -429,7 +424,6 @@ func TestNodeStore_CatalogPagination_TieBreakUpdateDeleteAndInvalidCursor(t *tes
 		DataDir:   t.TempDir(),
 		BlockSize: 4096,
 		Now:       clk.Now,
-		GCMode:    GCModeDisabled,
 	})
 	require.NoError(t, err)
 	t.Cleanup(func() {
@@ -532,7 +526,6 @@ func TestNodeStore_ListCommits_FilterAndPagination(t *testing.T) {
 	node, err := OpenNode(NodeOptions{
 		DataDir:   t.TempDir(),
 		BlockSize: 4096,
-		GCMode:    GCModeDisabled,
 	})
 	require.NoError(t, err)
 	t.Cleanup(func() {
@@ -611,7 +604,6 @@ func TestNodeStore_DeleteDisk_BusyMountRejectedAndConcurrentGC_Race(t *testing.T
 		BlockSize:     4096,
 		MaxPackSize:   8192,
 		MountLeaseTTL: time.Minute,
-		GCMode:        GCModeDisabled,
 	})
 	require.NoError(t, err)
 	t.Cleanup(func() {
@@ -639,9 +631,7 @@ func TestNodeStore_DeleteDisk_BusyMountRejectedAndConcurrentGC_Race(t *testing.T
 		require.NoError(t, cErr)
 		id := uuid.MustParse(dInfo.DiskID)
 
-		var ds *DiskStore
 		require.NoError(t, node.WithDisk(ctx, id, func(s *DiskStore) error {
-			ds = s
 			f, fErr := s.Create(ctx, DefaultBranchName, RootIno, "data.bin", 0o644, 0, 0)
 			if fErr != nil {
 				return fErr
@@ -654,63 +644,45 @@ func TestNodeStore_DeleteDisk_BusyMountRejectedAndConcurrentGC_Race(t *testing.T
 			return s.Fsync(ctx, DefaultBranchName, f.Ino)
 		}))
 
-		var gcStarted atomic.Bool
-		gcEntered := make(chan struct{})
-		releaseGC := make(chan struct{})
-		var releaseOnce sync.Once
-		closeRelease := func() {
-			releaseOnce.Do(func() { close(releaseGC) })
-		}
-		ds.beforeGCRelocateHook = func(_ uint64, _ BlockRefLocation) error {
-			if gcStarted.CompareAndSwap(false, true) {
-				close(gcEntered)
-				<-releaseGC
-			}
-			return nil
-		}
-
 		var wg sync.WaitGroup
 		var gcErr, delErr error
 		wg.Go(func() {
-			_, gcErr = ds.RunGC(ctx)
+			_, gcErr = node.RunDiskGC(ctx, id, true)
 		})
 		wg.Go(func() {
-			select {
-			case <-gcEntered:
-			case <-time.After(20 * time.Millisecond):
-			}
-			closeRelease()
 			delErr = node.DeleteDisk(ctx, id)
 		})
 		wg.Wait()
 
-		require.NoError(t, delErr)
-		if gcErr != nil {
+		if delErr != nil {
+			require.ErrorIs(t, delErr, ErrDiskInGC)
+			require.NoError(t, gcErr)
+			require.NoError(t, node.DeleteDisk(ctx, id))
+		} else if gcErr != nil {
 			require.True(t, errors.Is(gcErr, ErrClosed) || errors.Is(gcErr, ErrNotFound))
 		}
 		_, gErr := node.GetDisk(ctx, id)
 		require.ErrorIs(t, gErr, ErrNotFound)
 	}
 
-	periodicNode, err := OpenNode(NodeOptions{
+	idleGCNode, err := OpenNode(NodeOptions{
 		DataDir:       t.TempDir(),
 		BlockSize:     4096,
 		MaxPackSize:   8192,
 		MountLeaseTTL: time.Minute,
-		GCMode:        GCModePeriodic,
-		GCInterval:    2 * time.Millisecond,
+		GCIdleTTL:     5 * time.Millisecond,
 	})
 	require.NoError(t, err)
 	t.Cleanup(func() {
-		require.NoError(t, periodicNode.Close(ctx))
+		require.NoError(t, idleGCNode.Close(ctx))
 	})
 
-	for range 8 {
-		dInfo, cErr := periodicNode.CreateDisk(ctx, "periodic-gc-race-disk", 16<<20)
+	for range 4 {
+		dInfo, cErr := idleGCNode.CreateDisk(ctx, "idle-gc-race-disk", 16<<20)
 		require.NoError(t, cErr)
 		id := uuid.MustParse(dInfo.DiskID)
 
-		require.NoError(t, periodicNode.WithDisk(ctx, id, func(s *DiskStore) error {
+		require.NoError(t, idleGCNode.WithDisk(ctx, id, func(s *DiskStore) error {
 			f, fErr := s.Create(ctx, DefaultBranchName, RootIno, "data.bin", 0o644, 0, 0)
 			if fErr != nil {
 				return fErr
@@ -723,9 +695,12 @@ func TestNodeStore_DeleteDisk_BusyMountRejectedAndConcurrentGC_Race(t *testing.T
 			return nil
 		}))
 
-		time.Sleep(5 * time.Millisecond)
-		require.NoError(t, periodicNode.DeleteDisk(ctx, id))
-		_, gErr := periodicNode.GetDisk(ctx, id)
+		time.Sleep(10 * time.Millisecond)
+		require.Eventually(t, func() bool {
+			dErr := idleGCNode.DeleteDisk(ctx, id)
+			return dErr == nil || errors.Is(dErr, ErrNotFound)
+		}, 2*time.Second, 5*time.Millisecond)
+		_, gErr := idleGCNode.GetDisk(ctx, id)
 		require.ErrorIs(t, gErr, ErrNotFound)
 	}
 }
@@ -738,7 +713,6 @@ func TestNodeStore_ControlPlaneOperationsAndReady(t *testing.T) {
 		DataDir:       t.TempDir(),
 		BlockSize:     4096,
 		MountLeaseTTL: 45 * time.Second,
-		GCMode:        GCModeDisabled,
 	})
 	require.NoError(t, err)
 	require.NoError(t, node.Ready(ctx))

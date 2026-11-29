@@ -29,12 +29,12 @@ func TestDiskSplitKey_LayerKeysAndMetaKeys(t *testing.T) {
 	require.Equal(t, xattrPrefix, xattrKey[:DiskSplitKey(xattrKey)])
 	require.Equal(t, len(xattrPrefix), DiskSplitKey(xattrPrefix))
 
-	dataPrefix := dk.LayerDataPrefix(42, 7)
-	dataKey := dk.LayerDataKey(42, 7, 99)
-	require.Len(t, dataPrefix, LayerDataPrefixLen)
-	require.Equal(t, len(dataPrefix), DiskSplitKey(dataKey))
-	require.Equal(t, dataPrefix, dataKey[:DiskSplitKey(dataKey)])
-	require.Equal(t, len(dataPrefix), DiskSplitKey(dataPrefix))
+	extentPrefix := dk.LayerExtentPrefix(42, 7)
+	extentKey := dk.LayerExtentKey(42, 7, 99)
+	require.Len(t, extentPrefix, LayerExtentPrefixLen)
+	require.Equal(t, len(extentPrefix), DiskSplitKey(extentKey))
+	require.Equal(t, extentPrefix, extentKey[:DiskSplitKey(extentKey)])
+	require.Equal(t, len(extentPrefix), DiskSplitKey(extentPrefix))
 
 	parentPrefix := dk.LayerParentPrefix(42, 7)
 	parentKey := dk.LayerParentKey(42, 7, 13)
@@ -89,11 +89,11 @@ func TestDiskKeys_EncodeDecode(t *testing.T) {
 	require.Equal(t, uint64(6), lid)
 	require.Equal(t, uint64(12), ino)
 
-	lid, ino, blk, err := dk.DecodeLayerDataKey(dk.LayerDataKey(7, 13, 14))
+	lid, ino, logicalEnd, err := dk.DecodeLayerExtentKey(dk.LayerExtentKey(7, 13, 14))
 	require.NoError(t, err)
 	require.Equal(t, uint64(7), lid)
 	require.Equal(t, uint64(13), ino)
-	require.Equal(t, uint64(14), blk)
+	require.Equal(t, uint64(14), logicalEnd)
 
 	lid, ino, pdir, err := dk.DecodeLayerParentKey(dk.LayerParentKey(8, 15, 16))
 	require.NoError(t, err)

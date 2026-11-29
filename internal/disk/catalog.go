@@ -16,6 +16,9 @@ var catalogRecordPrefixBytes = []byte("c:")
 type catalogRecord struct {
 	Meta              DiskMeta `json:"meta"`
 	UsedBytes         uint64   `json:"used_bytes"`
+	PackPhysicalBytes uint64   `json:"pack_physical_bytes"`
+	HasGarbage        bool     `json:"has_garbage"`
+	MutatedSinceGC    bool     `json:"mutated_since_gc"`
 	MaxMountExpiresAt int64    `json:"max_mount_expires_at"`
 	Epoch             uint64   `json:"epoch"`
 }

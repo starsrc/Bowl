@@ -3,6 +3,7 @@ package disk
 import (
 	"bytes"
 	"context"
+	"math"
 	"sort"
 	"strings"
 
@@ -34,11 +35,6 @@ func (d *DiskStore) Merge(ctx context.Context, opts MergeOptions) (*MergeResult,
 		return d.mergeDryRun(ctx, opts, normStrategies)
 	}
 
-	if lockErr := d.lockGCShared(ctx); lockErr != nil {
-		return nil, lockErr
-	}
-	defer d.unlockGCShared()
-
 	d.branchRegMu.RLock()
 	defer d.branchRegMu.RUnlock()
 
@@ -56,14 +52,14 @@ func (d *DiskStore) Merge(ctx context.Context, opts MergeOptions) (*MergeResult,
 
 func (d *DiskStore) mergeDryRun(ctx context.Context, opts MergeOptions, normStrategies map[string]MergeStrategy) (*MergeResult, error) {
 	dk := d.keys
-	rv := d.openReadView()
-	defer func() { _ = rv.Close() }()
+	snap, snapGen := d.newReadSnapshot()
+	defer func() { _ = snap.Close() }()
 
-	tgtBranch, err := readBranchMeta(rv.snap, dk, opts.TargetBranch)
+	tgtBranch, err := readBranchMeta(snap, dk, opts.TargetBranch)
 	if err != nil {
 		return nil, err
 	}
-	tgtDirty, err := layerHasAnyKey(rv.snap, dk, tgtBranch.WorkLayerID)
+	tgtDirty, err := layerHasAnyKey(snap, dk, tgtBranch.WorkLayerID)
 	if err != nil {
 		return nil, err
 	}
@@ -73,11 +69,11 @@ func (d *DiskStore) mergeDryRun(ctx context.Context, opts MergeOptions, normStra
 
 	srcBranch := tgtBranch
 	if opts.SourceBranch != opts.TargetBranch {
-		srcBranch, err = readBranchMeta(rv.snap, dk, opts.SourceBranch)
+		srcBranch, err = readBranchMeta(snap, dk, opts.SourceBranch)
 		if err != nil {
 			return nil, err
 		}
-		srcDirty, sErr := layerHasAnyKey(rv.snap, dk, srcBranch.WorkLayerID)
+		srcDirty, sErr := layerHasAnyKey(snap, dk, srcBranch.WorkLayerID)
 		if sErr != nil {
 			return nil, sErr
 		}
@@ -86,7 +82,7 @@ func (d *DiskStore) mergeDryRun(ctx context.Context, opts MergeOptions, normStra
 		}
 	}
 
-	lca, err := findLCA(rv.snap, dk, srcBranch.HeadCommitID, tgtBranch.HeadCommitID)
+	lca, err := findLCA(snap, dk, srcBranch.HeadCommitID, tgtBranch.HeadCommitID)
 	if err != nil {
 		return nil, err
 	}
@@ -113,30 +109,29 @@ func (d *DiskStore) mergeDryRun(ctx context.Context, opts MergeOptions, normStra
 		}, nil
 	}
 
-	_, baseLayers, err := d.resolveCommitLayersWithGen(rv.snap, lca, rv.snapGen)
+	_, baseLayers, err := d.resolveCommitLayersWithGen(snap, lca, snapGen)
 	if err != nil {
 		return nil, err
 	}
 	targetIsBase := tgtBranch.HeadCommitID == lca
 	targetLayers := baseLayers
 	if !targetIsBase {
-		_, targetLayers, err = d.resolveCommitLayersWithGen(rv.snap, tgtBranch.HeadCommitID, rv.snapGen)
+		_, targetLayers, err = d.resolveCommitLayersWithGen(snap, tgtBranch.HeadCommitID, snapGen)
 		if err != nil {
 			return nil, err
 		}
 	}
-	_, sourceLayers, err := d.resolveCommitLayersWithGen(rv.snap, srcBranch.HeadCommitID, rv.snapGen)
+	_, sourceLayers, err := d.resolveCommitLayersWithGen(snap, srcBranch.HeadCommitID, snapGen)
 	if err != nil {
 		return nil, err
 	}
 
 	plan, err := d.planDeltaMerge(
 		ctx,
-		rv,
 		lca,
-		layerView{r: rv.snap, keys: dk, layers: baseLayers},
-		layerView{r: rv.snap, keys: dk, layers: targetLayers},
-		layerView{r: rv.snap, keys: dk, layers: sourceLayers},
+		layerView{r: snap, keys: dk, layers: baseLayers},
+		layerView{r: snap, keys: dk, layers: targetLayers},
+		layerView{r: snap, keys: dk, layers: sourceLayers},
 		targetIsBase,
 		opts,
 		normStrategies,
@@ -180,8 +175,8 @@ func (d *DiskStore) execMerge(batch *pebble.Batch, branch BranchMeta, opts Merge
 		}
 	}
 
-	rv := d.openReadView()
-	defer func() { _ = rv.Close() }()
+	snap, snapGen := d.newReadSnapshot()
+	defer func() { _ = snap.Close() }()
 
 	tgtDirty, err := layerHasAnyKey(batch, dk, branch.WorkLayerID)
 	if err != nil {
@@ -192,15 +187,15 @@ func (d *DiskStore) execMerge(batch *pebble.Batch, branch BranchMeta, opts Merge
 	}
 
 	srcBranch := branch
-	srcReader := pebbleReader(rv.snap)
+	srcReader := pebbleReader(snap)
 	if opts.SourceBranch == branch.Name {
 		srcReader = batch
 	} else {
-		srcBranch, err = readBranchMeta(rv.snap, dk, opts.SourceBranch)
+		srcBranch, err = readBranchMeta(snap, dk, opts.SourceBranch)
 		if err != nil {
 			return nil, err
 		}
-		srcDirty, sErr := layerHasAnyKey(rv.snap, dk, srcBranch.WorkLayerID)
+		srcDirty, sErr := layerHasAnyKey(snap, dk, srcBranch.WorkLayerID)
 		if sErr != nil {
 			return nil, sErr
 		}
@@ -228,14 +223,9 @@ func (d *DiskStore) execMerge(batch *pebble.Batch, branch BranchMeta, opts Merge
 
 	nowNano := d.now().UnixNano()
 	if lca == oldTargetHead && !opts.NoFastForward {
-		srcHeadCmt, cmtErr := readCommitMeta(srcReader, dk, srcBranch.HeadCommitID)
-		if cmtErr != nil {
-			return nil, cmtErr
-		}
 		branch.HeadCommitID = srcBranch.HeadCommitID
 		branch.WriterEpoch++
 		branch.WorkOwnedBytes = 0
-		branch.LogicalBytes = srcHeadCmt.LogicalBytes
 		branch.UpdatedAt = nowNano
 		if setErr := batch.Set(dk.MetaBranchKey(branch.Name), EncodeBranchMeta(branch), nil); setErr != nil {
 			return nil, setErr
@@ -250,7 +240,7 @@ func (d *DiskStore) execMerge(batch *pebble.Batch, branch BranchMeta, opts Merge
 		}, nil
 	}
 
-	targetHeadCmt, targetLayers, err := d.resolveCommitLayersWithGen(batch, oldTargetHead, rv.snapGen)
+	_, targetLayers, err := d.resolveCommitLayersWithGen(batch, oldTargetHead, snapGen)
 	if err != nil {
 		return nil, err
 	}
@@ -260,13 +250,13 @@ func (d *DiskStore) execMerge(batch *pebble.Batch, branch BranchMeta, opts Merge
 	if targetIsBase {
 		baseView = targetView
 	} else {
-		_, baseLayers, bErr := d.resolveCommitLayersWithGen(rv.snap, lca, rv.snapGen)
+		_, baseLayers, bErr := d.resolveCommitLayersWithGen(snap, lca, snapGen)
 		if bErr != nil {
 			return nil, bErr
 		}
-		baseView = layerView{r: rv.snap, keys: dk, layers: baseLayers}
+		baseView = layerView{r: snap, keys: dk, layers: baseLayers}
 	}
-	_, sourceLayers, err := d.resolveCommitLayersWithGen(srcReader, srcBranch.HeadCommitID, rv.snapGen)
+	_, sourceLayers, err := d.resolveCommitLayersWithGen(srcReader, srcBranch.HeadCommitID, snapGen)
 	if err != nil {
 		return nil, err
 	}
@@ -274,7 +264,6 @@ func (d *DiskStore) execMerge(batch *pebble.Batch, branch BranchMeta, opts Merge
 
 	plan, err := d.planDeltaMerge(
 		context.Background(),
-		rv,
 		lca,
 		baseView,
 		targetView,
@@ -317,7 +306,6 @@ func (d *DiskStore) execMerge(batch *pebble.Batch, branch BranchMeta, opts Merge
 	if msg == "" {
 		msg = "merge " + opts.SourceBranch + " into " + branch.Name
 	}
-	mergeLogical := applySignedDelta(targetHeadCmt.LogicalBytes, plan.logicalDelta)
 	cmt := CommitMeta{
 		ID:            commitID,
 		ParentID:      oldTargetHead,
@@ -325,14 +313,12 @@ func (d *DiskStore) execMerge(batch *pebble.Batch, branch BranchMeta, opts Merge
 		LayerID:       mergeLayerID,
 		Kind:          CommitKindMerge,
 		OwnedBytes:    0,
-		LogicalBytes:  mergeLogical,
 		Message:       msg,
 		CreatedAt:     nowNano,
 	}
 	branch.HeadCommitID = commitID
 	branch.WriterEpoch++
 	branch.WorkOwnedBytes = 0
-	branch.LogicalBytes = mergeLogical
 	branch.UpdatedAt = nowNano
 
 	if setErr := batch.Set(dk.MetaCommitKey(commitID), EncodeCommitMeta(cmt), nil); setErr != nil {
@@ -400,9 +386,8 @@ type plannedInodeWrite struct {
 }
 
 type deltaMergePlan struct {
-	summary      DiffSummary
-	deltaKV      map[string][]byte
-	logicalDelta int64
+	summary DiffSummary
+	deltaKV map[string][]byte
 }
 
 type deltaMergeBuilder struct {
@@ -414,7 +399,6 @@ type deltaMergeBuilder struct {
 	conflicts       []MergeConflict
 	summary         DiffSummary
 	deltaKV         map[string][]byte
-	logicalDelta    int64
 	dirInoByPath    map[string]uint64
 	keptTargetInos  map[uint64]bool
 	claimedInos     map[uint64]bool
@@ -431,7 +415,6 @@ type deltaMergeBuilder struct {
 
 func (d *DiskStore) planDeltaMerge(
 	ctx context.Context,
-	rv *readView,
 	lcaCommitID uint64,
 	baseView, targetView, sourceView layerView,
 	targetIsBase bool,
@@ -447,7 +430,7 @@ func (d *DiskStore) planDeltaMerge(
 		return &deltaMergePlan{deltaKV: make(map[string][]byte)}, nil
 	}
 
-	tc := newTreeCompareCtx(ctx, d, rv, baseView, targetView, sourceView, targetIsBase, dirty)
+	tc := newTreeCompareCtx(ctx, d, baseView, targetView, sourceView, targetIsBase, dirty)
 	b := &deltaMergeBuilder{
 		ctx:             ctx,
 		disk:            d,
@@ -653,9 +636,8 @@ func (d *DiskStore) planDeltaMerge(
 	}
 
 	return &deltaMergePlan{
-		summary:      b.summary,
-		deltaKV:      b.deltaKV,
-		logicalDelta: b.logicalDelta,
+		summary: b.summary,
+		deltaKV: b.deltaKV,
 	}, nil
 }
 
@@ -1325,14 +1307,6 @@ func (b *deltaMergeBuilder) tombstoneTargetNonDir(ino uint64) error {
 	for k := range xattrs {
 		b.putDelta(dk.LayerXattrKey(0, ino, []byte(k)), EncodeTombstone())
 	}
-	refs, err := b.tc.target.readAllDataRefs(ino)
-	if err != nil {
-		return err
-	}
-	for blkIdx, ref := range refs {
-		b.putDelta(dk.LayerDataKey(0, ino, blkIdx), EncodeTombstone())
-		b.logicalDelta -= int64(ref.Length)
-	}
 	return nil
 }
 
@@ -1462,48 +1436,93 @@ func (b *deltaMergeBuilder) writePlannedXattrs(finalIno uint64, w *plannedInodeW
 	return nil
 }
 
+func extentsSlicesEqual(a, b []Extent) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
 func (b *deltaMergeBuilder) writePlannedDataRefs(finalIno uint64, w *plannedInodeWrite) error {
 	if !w.writeDataFromSource && !w.writeDataFromTarget {
 		return nil
 	}
 	dk := b.disk.keys
-	var desired map[uint64]BlobRef
+	var desired []Extent
 	var err error
 	if w.writeDataFromSource {
-		desired, err = b.tc.source.readAllDataRefs(w.srcIno)
+		desired, err = b.tc.source.readEffectiveExtents(w.srcIno, w.meta.Size)
 		if err != nil {
 			return err
 		}
 	} else {
-		desired, err = b.tc.target.readAllDataRefs(w.tgtOrigIno)
+		desired, err = b.tc.target.readEffectiveExtents(w.tgtOrigIno, w.meta.Size)
 		if err != nil {
 			return err
 		}
 	}
 
-	var existing map[uint64]BlobRef
+	var existing []Extent
 	if w.existedInTarget {
-		existing, err = b.tc.target.readAllDataRefs(finalIno)
+		existing, err = b.tc.target.readEffectiveExtents(finalIno, w.targetOldInode.Size)
 		if err != nil {
 			return err
 		}
 	}
 
-	for blkIdx, ref := range desired {
-		if eRef, ok := existing[blkIdx]; !ok || eRef != ref {
-			b.putDelta(dk.LayerDataKey(0, finalIno, blkIdx), EncodeLiveEnvelope(EncodeBlobRef(ref)))
-			var oldLen uint64
-			if ok {
-				oldLen = uint64(eRef.Length)
+	if extentsSlicesEqual(desired, existing) {
+		return nil
+	}
+
+	for _, ext := range desired {
+		enc, encErr := EncodeExtentVal(ext.Val)
+		if encErr != nil {
+			return encErr
+		}
+		b.putDelta(dk.LayerExtentKey(0, finalIno, ext.LogicalEnd), enc)
+	}
+
+	dIdx := 0
+	for _, ex := range existing {
+		cur := ex.LogicalStart
+		for dIdx < len(desired) && desired[dIdx].LogicalEnd <= cur {
+			dIdx++
+		}
+		for k := dIdx; k < len(desired) && desired[k].LogicalStart < ex.LogicalEnd; k++ {
+			if desired[k].LogicalStart > cur {
+				if err := b.emitMergeHole(finalIno, cur, desired[k].LogicalStart); err != nil {
+					return err
+				}
 			}
-			b.logicalDelta += int64(ref.Length) - int64(oldLen)
+			cur = max(cur, desired[k].LogicalEnd)
+			if cur >= ex.LogicalEnd {
+				break
+			}
+		}
+		if cur < ex.LogicalEnd {
+			if err := b.emitMergeHole(finalIno, cur, ex.LogicalEnd); err != nil {
+				return err
+			}
 		}
 	}
-	for blkIdx, eRef := range existing {
-		if _, ok := desired[blkIdx]; !ok {
-			b.putDelta(dk.LayerDataKey(0, finalIno, blkIdx), EncodeTombstone())
-			b.logicalDelta -= int64(eRef.Length)
+	return nil
+}
+
+func (b *deltaMergeBuilder) emitMergeHole(ino, start, end uint64) error {
+	dk := b.disk.keys
+	for pos := start; pos < end; {
+		segLen := min(end-pos, uint64(math.MaxUint32))
+		pos += segLen
+		enc, err := EncodeExtentVal(ExtentVal{Tag: TagHole, Length: uint32(segLen)})
+		if err != nil {
+			return err
 		}
+		b.putDelta(dk.LayerExtentKey(0, ino, pos), enc)
 	}
 	return nil
 }

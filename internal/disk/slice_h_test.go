@@ -229,8 +229,9 @@ func TestStep21_MountBranch_AtomicOrphanSweep_AndGCReclaimsOrphanPacks(t *testin
 	_, err = disk.GetAttr(ctx, DefaultBranchName, tmp1.Ino)
 	require.ErrorIs(t, err, ErrNotFound)
 
-	require.NoError(t, disk.packs.SealActive(ctx))
-	stats, err := disk.RunGC(ctx)
+	_, err = disk.EvictMounts(ctx, DefaultBranchName, "")
+	require.NoError(t, err)
+	stats, err := disk.node.RunDiskGC(ctx, disk.diskID, true)
 	require.NoError(t, err)
 	require.GreaterOrEqual(t, stats.PacksDeleted, 1)
 	require.GreaterOrEqual(t, stats.BytesReclaimed, uint64(8192))
@@ -707,16 +708,24 @@ func TestSliceH_Fallocate_Modes_ZeroElision_Flags_AndQuota(t *testing.T) {
 
 	br, err := disk.GetBranch(DefaultBranchName)
 	require.NoError(t, err)
-	_, hasMidBlk, err := overlayGetDataRef(disk.db, disk.keys, []uint64{br.WorkLayerID}, f.Ino, 1)
+	workExtentsMid, err := resolveEffectiveExtents(disk.db, disk.keys, []uint64{br.WorkLayerID}, f.Ino, 3*4096)
 	require.NoError(t, err)
-	require.False(t, hasMidBlk)
+	for _, ext := range workExtentsMid {
+		if ext.Val.Tag == TagData {
+			require.True(t, ext.LogicalEnd <= 2048 || ext.LogicalStart >= 2048+4096+2048+1024)
+		}
+	}
 
 	bytesBeforeZeroElide := disk.packs.PhysicalBytes()
 	require.NoError(t, disk.Fallocate(ctx, DefaultBranchName, f.Ino, 0, 2048, FallocZeroRange|FallocKeepSize))
 	require.Equal(t, bytesBeforeZeroElide, disk.packs.PhysicalBytes())
-	_, hasFirstBlk, err := overlayGetDataRef(disk.db, disk.keys, []uint64{br.WorkLayerID}, f.Ino, 0)
+	workExtentsAfterZero, err := resolveEffectiveExtents(disk.db, disk.keys, []uint64{br.WorkLayerID}, f.Ino, 3*4096)
 	require.NoError(t, err)
-	require.False(t, hasFirstBlk)
+	for _, ext := range workExtentsAfterZero {
+		if ext.Val.Tag == TagData {
+			require.GreaterOrEqual(t, ext.LogicalStart, uint64(2048+4096+2048+1024))
+		}
+	}
 
 	require.NoError(t, disk.Fallocate(ctx, DefaultBranchName, f.Ino, 3*4096, 4096, FallocZeroRange))
 	afterZeroGrow, err := disk.GetAttr(ctx, DefaultBranchName, f.Ino)

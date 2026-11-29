@@ -15,6 +15,8 @@ type StorageMetricsCollector struct {
 	logicalBytesDesc              *prometheus.Desc
 	packPhysicalBytesDesc         *prometheus.Desc
 	inodesDesc                    *prometheus.Desc
+	syncLatchedDisksDesc          *prometheus.Desc
+	packSyncErrorsTotalDesc       *prometheus.Desc
 	pebbleWALBytesInDesc          *prometheus.Desc
 	pebbleWALBytesWrittenDesc     *prometheus.Desc
 	pebbleL0SublevelsDesc         *prometheus.Desc
@@ -56,6 +58,18 @@ func NewStorageMetricsCollector(node *disk.NodeStore) *StorageMetricsCollector {
 		inodesDesc: prometheus.NewDesc(
 			"bowl_storage_inodes",
 			"Total allocated inodes across all loaded disks.",
+			nil,
+			nil,
+		),
+		syncLatchedDisksDesc: prometheus.NewDesc(
+			"bowl_storage_sync_latched_disks",
+			"Current number of loaded disks with a latched pack sync error.",
+			nil,
+			nil,
+		),
+		packSyncErrorsTotalDesc: prometheus.NewDesc(
+			"bowl_storage_pack_sync_errors_total",
+			"Cumulative count of pack sync IO errors across all disks.",
 			nil,
 			nil,
 		),
@@ -160,6 +174,8 @@ func (c *StorageMetricsCollector) Describe(ch chan<- *prometheus.Desc) {
 	ch <- c.logicalBytesDesc
 	ch <- c.packPhysicalBytesDesc
 	ch <- c.inodesDesc
+	ch <- c.syncLatchedDisksDesc
+	ch <- c.packSyncErrorsTotalDesc
 	ch <- c.pebbleWALBytesInDesc
 	ch <- c.pebbleWALBytesWrittenDesc
 	ch <- c.pebbleL0SublevelsDesc
@@ -218,6 +234,8 @@ func (c *StorageMetricsCollector) Collect(ch chan<- prometheus.Metric) {
 	ch <- prometheus.MustNewConstMetric(c.logicalBytesDesc, prometheus.GaugeValue, float64(snap.LogicalBytes))
 	ch <- prometheus.MustNewConstMetric(c.packPhysicalBytesDesc, prometheus.GaugeValue, float64(snap.PackPhysicalBytes))
 	ch <- prometheus.MustNewConstMetric(c.inodesDesc, prometheus.GaugeValue, float64(snap.Inodes))
+	ch <- prometheus.MustNewConstMetric(c.syncLatchedDisksDesc, prometheus.GaugeValue, float64(snap.SyncLatchedDisks))
+	ch <- prometheus.MustNewConstMetric(c.packSyncErrorsTotalDesc, prometheus.CounterValue, float64(snap.PackSyncErrorsTotal))
 	ch <- prometheus.MustNewConstMetric(c.pebbleWALBytesInDesc, prometheus.CounterValue, float64(walBytesIn))
 	ch <- prometheus.MustNewConstMetric(c.pebbleWALBytesWrittenDesc, prometheus.CounterValue, float64(walBytesWritten))
 	ch <- prometheus.MustNewConstMetric(c.pebbleL0SublevelsDesc, prometheus.GaugeValue, float64(l0Sublevels))

@@ -7,37 +7,39 @@ import (
 )
 
 const (
-	LayerPrefixLen       = 11
-	LayerInodeKeyLen     = 25
-	LayerEntryPrefixLen  = 26
-	LayerXattrPrefixLen  = 26
-	LayerOrphanKeyLen    = 26
-	LayerDataPrefixLen   = 25
-	LayerDataKeyLen      = 33
-	LayerParentPrefixLen = 27
-	LayerParentKeyLen    = 35
-	MetaCommitKeyLen     = 20
-	LayerDataSubPrefixOf = 17
+	LayerPrefixLen          = 11
+	LayerInodeKeyLen        = 25
+	LayerEntryPrefixLen     = 26
+	LayerXattrPrefixLen     = 26
+	LayerOrphanKeyLen       = 26
+	LayerExtentAllPrefixLen = 13
+	LayerExtentPrefixLen    = 22
+	LayerExtentKeyLen       = 30
+	LayerParentPrefixLen    = 27
+	LayerParentKeyLen       = 35
+	MetaCommitKeyLen        = 20
 )
 
 var (
-	metaDiskKeyBytes       = []byte("meta:disk")
-	metaBranchPrefixBytes  = []byte("meta:branch:")
-	metaCommitPrefixBytes  = []byte("meta:commit:")
-	metaMountPrefixBytes   = []byte("meta:mount:")
-	layerKeyPrefixBytes    = []byte("l:")
-	layerInodeTagBytes     = []byte(":inode:")
-	layerEntryTagBytes     = []byte(":entry:")
-	layerXattrTagBytes     = []byte(":xattr:")
-	layerOrphanTagBytes    = []byte(":orphan:")
-	layerDataTagBytes      = []byte(":data:")
-	layerDataSubPrefixOnly = []byte(":data:")
-	layerParentTagBytes    = []byte(":parent:")
+	metaDiskKeyBytes      = []byte("meta:disk")
+	metaBranchPrefixBytes = []byte("meta:branch:")
+	metaCommitPrefixBytes = []byte("meta:commit:")
+	metaMountPrefixBytes  = []byte("meta:mount:")
+	layerKeyPrefixBytes   = []byte("l:")
+	layerInodeTagBytes    = []byte(":inode:")
+	layerEntryTagBytes    = []byte(":entry:")
+	layerXattrTagBytes    = []byte(":xattr:")
+	layerOrphanTagBytes   = []byte(":orphan:")
+	layerExtentTagBytes   = []byte(":e:")
+	layerParentTagBytes   = []byte(":parent:")
 )
 
 func DiskSplitKey(key []byte) int {
-	if len(key) < LayerDataPrefixLen || key[0] != 'l' || key[1] != ':' || key[10] != ':' {
+	if len(key) < LayerExtentPrefixLen || key[0] != 'l' || key[1] != ':' || key[10] != ':' {
 		return len(key)
+	}
+	if key[21] == ':' && bytes.Equal(key[10:13], layerExtentTagBytes) {
+		return LayerExtentPrefixLen
 	}
 	if len(key) >= LayerParentPrefixLen && key[26] == ':' && bytes.Equal(key[10:18], layerParentTagBytes) {
 		return LayerParentPrefixLen
@@ -46,9 +48,6 @@ func DiskSplitKey(key []byte) int {
 		if bytes.Equal(key[10:17], layerEntryTagBytes) || bytes.Equal(key[10:17], layerXattrTagBytes) {
 			return LayerEntryPrefixLen
 		}
-	}
-	if len(key) >= LayerDataPrefixLen && key[24] == ':' && bytes.Equal(key[10:16], layerDataTagBytes) {
-		return LayerDataPrefixLen
 	}
 	return len(key)
 }
@@ -134,11 +133,11 @@ func (diskKeys) LayerRangeBounds(layerID uint64) (start, end []byte) {
 	return start, end
 }
 
-func (diskKeys) LayerDataAllPrefix(layerID uint64) []byte {
-	out := make([]byte, 16)
+func (diskKeys) LayerExtentAllPrefix(layerID uint64) []byte {
+	out := make([]byte, LayerExtentAllPrefixLen)
 	copy(out, layerKeyPrefixBytes)
 	binary.BigEndian.PutUint64(out[2:10], layerID)
-	copy(out[10:16], layerDataSubPrefixOnly)
+	copy(out[10:13], layerExtentTagBytes)
 	return out
 }
 
@@ -248,32 +247,32 @@ func (diskKeys) DecodeLayerOrphanKey(key []byte) (layerID, ino uint64, err error
 	return binary.BigEndian.Uint64(key[2:10]), binary.BigEndian.Uint64(key[18:26]), nil
 }
 
-func (diskKeys) LayerDataPrefix(layerID, ino uint64) []byte {
-	out := make([]byte, LayerDataPrefixLen)
+func (diskKeys) LayerExtentPrefix(layerID, objID uint64) []byte {
+	out := make([]byte, LayerExtentPrefixLen)
 	copy(out, layerKeyPrefixBytes)
 	binary.BigEndian.PutUint64(out[2:10], layerID)
-	copy(out[10:16], layerDataTagBytes)
-	binary.BigEndian.PutUint64(out[16:24], ino)
-	out[24] = ':'
+	copy(out[10:13], layerExtentTagBytes)
+	binary.BigEndian.PutUint64(out[13:21], objID)
+	out[21] = ':'
 	return out
 }
 
-func (diskKeys) LayerDataKey(layerID, ino, blockIdx uint64) []byte {
-	out := make([]byte, LayerDataKeyLen)
+func (diskKeys) LayerExtentKey(layerID, objID, logicalEnd uint64) []byte {
+	out := make([]byte, LayerExtentKeyLen)
 	copy(out, layerKeyPrefixBytes)
 	binary.BigEndian.PutUint64(out[2:10], layerID)
-	copy(out[10:16], layerDataTagBytes)
-	binary.BigEndian.PutUint64(out[16:24], ino)
-	out[24] = ':'
-	binary.BigEndian.PutUint64(out[25:33], blockIdx)
+	copy(out[10:13], layerExtentTagBytes)
+	binary.BigEndian.PutUint64(out[13:21], objID)
+	out[21] = ':'
+	binary.BigEndian.PutUint64(out[22:30], logicalEnd)
 	return out
 }
 
-func (diskKeys) DecodeLayerDataKey(key []byte) (layerID, ino, blockIdx uint64, err error) {
-	if len(key) != LayerDataKeyLen || !bytes.HasPrefix(key, layerKeyPrefixBytes) || !bytes.Equal(key[10:16], layerDataTagBytes) || key[24] != ':' {
+func (diskKeys) DecodeLayerExtentKey(key []byte) (layerID, objID, logicalEnd uint64, err error) {
+	if len(key) != LayerExtentKeyLen || !bytes.HasPrefix(key, layerKeyPrefixBytes) || !bytes.Equal(key[10:13], layerExtentTagBytes) || key[21] != ':' {
 		return 0, 0, 0, ErrInvalidKey
 	}
-	return binary.BigEndian.Uint64(key[2:10]), binary.BigEndian.Uint64(key[16:24]), binary.BigEndian.Uint64(key[25:33]), nil
+	return binary.BigEndian.Uint64(key[2:10]), binary.BigEndian.Uint64(key[13:21]), binary.BigEndian.Uint64(key[22:30]), nil
 }
 
 func (diskKeys) LayerParentPrefix(layerID, ino uint64) []byte {

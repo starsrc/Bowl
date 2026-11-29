@@ -3,6 +3,7 @@ package disk
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"math"
 	"sort"
 	"strings"
@@ -14,15 +15,19 @@ import (
 	"github.com/google/uuid"
 )
 
+const defaultLatchedBarrierBackoff = 100 * time.Millisecond
+
 type DiskStore struct {
-	node      *NodeStore
-	diskID    uuid.UUID
-	keys      diskKeys
-	dir       string
-	db        *pebble.DB
-	packs     *PackStore
-	now       func() time.Time
-	blockSize uint32
+	node        *NodeStore
+	diskID      uuid.UUID
+	keys        diskKeys
+	dir         string
+	db          *pebble.DB
+	packs       *PackStore
+	pebbleHooks *diskPebbleHooks
+	logger      *slog.Logger
+	now         func() time.Time
+	blockSize   uint32
 
 	metaMu    sync.RWMutex
 	meta      DiskMeta
@@ -36,7 +41,6 @@ type DiskStore struct {
 	nextCmtID   atomic.Uint64
 	resCmtID    atomic.Uint64
 
-	inodeLocks    [256]sync.Mutex
 	branchLocksMu sync.Mutex
 	branchLocks   map[string]*branchLockEntry
 
@@ -45,28 +49,28 @@ type DiskStore struct {
 	commitCacheGen atomic.Uint64
 
 	branchRegMu sync.RWMutex
-	gcGate      gcGate
-	ebr         epochTracker
 
-	syncGate     sync.RWMutex
-	syncSem      chan struct{}
-	walWriteGen  atomic.Uint64
-	walSyncedGen atomic.Uint64
-	syncErr      atomic.Pointer[error]
+	syncGate           sync.RWMutex
+	syncSem            chan struct{}
+	walWriteGen        atomic.Uint64
+	walSyncedGen       atomic.Uint64
+	syncErr            atomic.Pointer[error]
+	syncBarrierBackoff atomic.Int64
 
-	beforeGCRelocateHook   func(packID uint64, loc BlockRefLocation) error
-	beforeGCSealActiveHook func(packID uint64) error
-	beforeMergeExecHook    func(sourceBranch, targetBranch string) error
-	beforeCommitExecHook   func(branch string) error
-	beforeForkExecHook     func(srcBranch, newBranch string) error
-	onDirVisitedHook       func(dirIno uint64)
-	walCommitHook          func(sync bool)
+	hasGarbage            atomic.Bool
+	mutatedForGC          atomic.Bool
+	bgErrCount            atomic.Uint64
+	bgErrAfterLatchLogged atomic.Bool
 
-	gcCancel   context.CancelFunc
-	gcDone     chan struct{}
-	gcWake     chan struct{}
-	gcStopOnce sync.Once
-	closing    atomic.Bool
+	beforeMergeExecHook  func(sourceBranch, targetBranch string) error
+	beforeCommitExecHook func(branch string) error
+	beforeForkExecHook   func(srcBranch, newBranch string) error
+	onDirVisitedHook     func(dirIno uint64)
+	walCommitHook        func(sync bool)
+
+	closeCh     chan struct{}
+	closeChOnce sync.Once
+	closing     atomic.Bool
 }
 
 func validateDiskName(name string) error {
@@ -76,27 +80,25 @@ func validateDiskName(name string) error {
 	return nil
 }
 
-func (d *DiskStore) stopGC() {
-	d.gcStopOnce.Do(func() {
-		if d.gcCancel != nil {
-			d.gcCancel()
-			<-d.gcDone
+func (d *DiskStore) signalCloseCh() {
+	d.closeChOnce.Do(func() {
+		if d.closeCh != nil {
+			close(d.closeCh)
 		}
 	})
 }
 
-func (d *DiskStore) inodeLock(branch string, ino uint64) *sync.Mutex {
-	const (
-		offset64 uint64 = 14695981039346656037
-		prime64  uint64 = 1099511628211
-	)
-	h := offset64 ^ ino
-	h *= prime64
-	for i := range len(branch) {
-		h ^= uint64(branch[i])
-		h *= prime64
-	}
-	return &d.inodeLocks[h&0xff]
+func (d *DiskStore) markHasGCGarbage() {
+	d.hasGarbage.Store(true)
+	d.mutatedForGC.Store(true)
+}
+
+func (d *DiskStore) markMutatedForGC() {
+	d.mutatedForGC.Store(true)
+}
+
+func (d *DiskStore) hasGCGarbage() bool {
+	return d.hasGarbage.Load()
 }
 
 type branchLockEntry struct {
@@ -170,11 +172,11 @@ func (d *DiskStore) newReadSnapshot() (snap *pebble.Snapshot, snapGen uint64) {
 }
 
 func (d *DiskStore) closeResources(onDetached func()) error {
-	d.stopGC()
-	_ = d.gcGate.lockExclusive(context.Background())
+	d.closing.Store(true)
+	d.signalCloseCh()
+
 	d.branchRegMu.Lock()
 	d.branchLocksMu.Lock()
-	d.closing.Store(true)
 	locks := make([]*branchLockEntry, 0, len(d.branchLocks))
 	for name, entry := range d.branchLocks {
 		locks = append(locks, entry)
@@ -190,20 +192,19 @@ func (d *DiskStore) closeResources(onDetached func()) error {
 		d.syncSem <- struct{}{}
 		defer func() { <-d.syncSem }()
 	}
-	var (
-		drainErr error
-		packErr  error
-	)
+	var packErr error
 	if d.packs != nil {
-		drainErr = d.ebr.drainAll()
-		packErr = d.packs.Close()
+		if d.latchedSyncErr() != nil {
+			packErr = d.packs.CloseSkipFlush()
+		} else {
+			packErr = d.packs.Close()
+		}
 	}
 	if onDetached != nil {
 		onDetached()
 	}
 	d.branchRegMu.Unlock()
-	d.gcGate.unlockExclusive()
-	return errors.Join(drainErr, packErr)
+	return packErr
 }
 
 func (d *DiskStore) recoverUsedBytes() error {
@@ -356,12 +357,59 @@ func (d *DiskStore) latchedSyncErr() error {
 	return nil
 }
 
-func (d *DiskStore) latchSyncErr(err error) {
+func (d *DiskStore) latchSyncErr(source string, err error) {
 	if !isRealSyncIOError(err) {
 		return
 	}
+	if d.node != nil {
+		d.node.packSyncErrorsTotal.Add(1)
+	}
 	errCopy := err
-	d.syncErr.CompareAndSwap(nil, &errCopy)
+	if d.syncErr.CompareAndSwap(nil, &errCopy) {
+		if d.logger != nil {
+			d.logger.Error("disk pack sync error latched",
+				"disk_id", d.diskID.String(),
+				"source", source,
+				"error", err,
+			)
+		}
+	}
+}
+
+func (d *DiskStore) onPebbleBackgroundError(err error) {
+	if err == nil {
+		return
+	}
+	d.bgErrCount.Add(1)
+	if d.latchedSyncErr() != nil && d.bgErrAfterLatchLogged.Swap(true) {
+		return
+	}
+	if d.logger != nil {
+		d.logger.Error("pebble background error",
+			"disk_id", d.diskID.String(),
+			"error", err,
+		)
+	}
+}
+
+func (d *DiskStore) waitLatchedBackoff() {
+	if d.closing.Load() {
+		return
+	}
+	delay := time.Duration(d.syncBarrierBackoff.Load())
+	if delay <= 0 {
+		delay = defaultLatchedBarrierBackoff
+	}
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	if d.closeCh != nil {
+		select {
+		case <-d.closeCh:
+		case <-timer.C:
+		}
+		return
+	}
+	<-timer.C
 }
 
 func (d *DiskStore) advanceWalSyncedGen(target uint64) {
@@ -395,12 +443,30 @@ func (d *DiskStore) isTargetSynced(targetWalGen, targetPackGen uint64) bool {
 	return true
 }
 
-func (d *DiskStore) syncPacksForBarrier() error {
+func (d *DiskStore) syncPacksForBarrier(source string) error {
+	if err := d.latchedSyncErr(); err != nil {
+		return err
+	}
 	if d.packs == nil || !d.packs.hasDirty() {
 		return nil
 	}
 	if err := d.packs.SyncActive(context.Background()); err != nil {
-		d.latchSyncErr(err)
+		d.latchSyncErr(source, err)
+		return err
+	}
+	return nil
+}
+
+func (d *DiskStore) syncPacksForBarrierFromVFS(source string) error {
+	if err := d.latchedSyncErr(); err != nil {
+		d.waitLatchedBackoff()
+		return err
+	}
+	if d.packs == nil || !d.packs.hasDirty() {
+		return nil
+	}
+	if err := d.packs.SyncActive(context.Background()); err != nil {
+		d.latchSyncErr(source, err)
 		return err
 	}
 	return nil
@@ -414,6 +480,7 @@ func (d *DiskStore) commitBatchNoSync(batch *pebble.Batch) error {
 		return err
 	}
 	d.walWriteGen.Add(1)
+	d.markMutatedForGC()
 	return nil
 }
 
@@ -438,14 +505,14 @@ func (d *DiskStore) runWithSyncBarrier(ctx context.Context, op func() error) err
 	if err := d.latchedSyncErr(); err != nil {
 		return err
 	}
-	if err := d.syncPacksForBarrier(); err != nil {
+	if err := d.syncPacksForBarrier("sync_barrier"); err != nil {
 		return err
 	}
 
 	d.syncGate.Lock()
 	defer d.syncGate.Unlock()
 
-	if err := d.syncPacksForBarrier(); err != nil {
+	if err := d.syncPacksForBarrier("sync_barrier"); err != nil {
 		return err
 	}
 	d.invokeWALCommitHooks(true)
@@ -454,6 +521,7 @@ func (d *DiskStore) runWithSyncBarrier(ctx context.Context, op func() error) err
 	}
 	gen := d.walWriteGen.Add(1)
 	d.advanceWalSyncedGen(gen)
+	d.markMutatedForGC()
 	return nil
 }
 
@@ -491,20 +559,20 @@ func (d *DiskStore) SyncWAL(ctx context.Context, targetWalGen, targetPackGen uin
 		return nil
 	}
 
-	if err := d.syncPacksForBarrier(); err != nil {
+	if err := d.syncPacksForBarrier("sync_wal"); err != nil {
 		return err
 	}
 
 	d.syncGate.Lock()
 	snapGen := d.walWriteGen.Load()
-	if err := d.syncPacksForBarrier(); err != nil {
+	if err := d.syncPacksForBarrier("sync_wal"); err != nil {
 		d.syncGate.Unlock()
 		return err
 	}
 	d.invokeWALCommitHooks(true)
 	if err := d.db.LogData(nil, pebble.Sync); err != nil {
 		d.syncGate.Unlock()
-		d.latchSyncErr(err)
+		d.latchSyncErr("sync_wal_logdata", err)
 		return err
 	}
 	d.advanceWalSyncedGen(snapGen)
@@ -527,20 +595,6 @@ func (d *DiskStore) setKeySync(ctx context.Context, key, val []byte) error {
 func (d *DiskStore) deleteKeySync(ctx context.Context, key []byte) error {
 	return d.runWithSyncBarrier(ctx, func() error {
 		return d.db.Delete(key, pebble.Sync)
-	})
-}
-
-func (d *DiskStore) flushWALForGC(ctx context.Context) error {
-	if d.closing.Load() {
-		return ErrClosed
-	}
-	return d.runWithSyncBarrier(ctx, func() error {
-		if d.node != nil && d.node.flushWALForGCHook != nil {
-			if err := d.node.flushWALForGCHook(); err != nil {
-				return err
-			}
-		}
-		return d.db.LogData(nil, pebble.Sync)
 	})
 }
 
@@ -798,8 +852,7 @@ func (d *DiskStore) MetricsSnapshot() DiskMetricsSnapshot {
 }
 
 func (d *DiskStore) StatFS(_ context.Context) (StatFSResult, error) {
-	used := d.UsedBytes()
-	return d.buildStatFS(d.allocatedInodes(), used, used)
+	return d.buildStatFS(d.allocatedInodes(), d.UsedBytes())
 }
 
 func (d *DiskStore) StatFSBranch(_ context.Context, branch string) (StatFSResult, error) {
@@ -813,7 +866,7 @@ func (d *DiskStore) StatFSBranch(_ context.Context, branch string) (StatFSResult
 	defer func() { _ = snap.Close() }()
 
 	dk := d.keys
-	branchMeta, layers, err := d.resolveBranchLayersWithGen(snap, branch, snapGen)
+	_, layers, err := d.resolveBranchLayersWithGen(snap, branch, snapGen)
 	if err != nil {
 		return StatFSResult{}, err
 	}
@@ -821,7 +874,7 @@ func (d *DiskStore) StatFSBranch(_ context.Context, branch string) (StatFSResult
 	if err != nil {
 		return StatFSResult{}, err
 	}
-	return d.buildStatFS(liveInodes, branchMeta.LogicalBytes, d.UsedBytes())
+	return d.buildStatFS(liveInodes, d.UsedBytes())
 }
 
 func countLiveInodes(r pebbleReader, dk diskKeys, layers []uint64) (uint64, error) {
@@ -851,14 +904,12 @@ func countLiveInodes(r pebbleReader, dk diskKeys, layers []uint64) (uint64, erro
 	return liveCount, nil
 }
 
-func (d *DiskStore) buildStatFS(files, usedBytes, diskUsedBytes uint64) (StatFSResult, error) {
+func (d *DiskStore) buildStatFS(files, diskUsedBytes uint64) (StatFSResult, error) {
 	if d.closing.Load() {
 		return StatFSResult{}, ErrClosed
 	}
 	total := d.DiskMeta().MaxBytes
-	branchFreeBytes := saturatingSub(total, usedBytes)
-	diskAvailBytes := saturatingSub(total, diskUsedBytes)
-	avail := min(branchFreeBytes, diskAvailBytes)
+	avail := saturatingSub(total, diskUsedBytes)
 
 	const blockSz = uint64(DefaultStatFSBlockSize)
 	blocks := total / blockSz
@@ -866,15 +917,15 @@ func (d *DiskStore) buildStatFS(files, usedBytes, diskUsedBytes uint64) (StatFSR
 		blocks = 1
 	}
 	var usedBlocks uint64
-	if usedBytes > 0 {
-		usedBlocks = (usedBytes-1)/blockSz + 1
+	if diskUsedBytes > 0 {
+		usedBlocks = (diskUsedBytes-1)/blockSz + 1
 	}
 	bfree := saturatingSub(blocks, usedBlocks)
 	bavail := min(bfree, avail/blockSz)
 
 	return StatFSResult{
 		TotalBytes: total,
-		UsedBytes:  usedBytes,
+		UsedBytes:  diskUsedBytes,
 		AvailBytes: avail,
 		Bsize:      DefaultStatFSBlockSize,
 		Frsize:     DefaultStatFSBlockSize,

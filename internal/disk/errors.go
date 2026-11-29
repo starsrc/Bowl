@@ -56,6 +56,7 @@ const (
 	DefaultBlockSize       uint32 = 256 << 10
 	MinBlockSize           uint32 = 4 << 10
 	MaxBlockSize           uint32 = 256 << 10
+	MaxExtentSize          uint32 = 4 << 20
 	DefaultMaxPackSize     uint32 = 64 << 20
 	DefaultDirSize         uint64 = 4096
 	DefaultStatFSBlockSize uint32 = 4096
@@ -102,6 +103,11 @@ const (
 const (
 	TagTombstone byte = 0x00
 	TagLive      byte = 0x01
+)
+
+const (
+	TagData byte = 0x01
+	TagHole byte = 0x02
 )
 
 type CommitKind uint8

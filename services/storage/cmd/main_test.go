@@ -275,7 +275,7 @@ func TestRunWithConfig_GivenUnwritableDataDir_WhenBootstrapping_ThenFailsFast(t 
 			AttrTimeoutSecondsVal:     config.DefaultAttrTimeoutSeconds,
 			DirEntryTimeoutSecondsVal: config.DefaultDirEntryTimeoutSeconds,
 			DiskIdleTTLVal:            config.DefaultDiskIdleTTL,
-			GCIntervalVal:             config.DefaultGCInterval,
+			GCIdleTTLVal:              config.DefaultGCIdleTTL,
 			StorageDataDirVal:         blockingFile,
 		},
 	}
@@ -315,7 +315,7 @@ func TestRunWithConfig_GivenValidConfig_WhenRunning_ThenServesReadyzAndStopsClea
 			AttrTimeoutSecondsVal:     config.DefaultAttrTimeoutSeconds,
 			DirEntryTimeoutSecondsVal: config.DefaultDirEntryTimeoutSeconds,
 			DiskIdleTTLVal:            config.DefaultDiskIdleTTL,
-			GCIntervalVal:             0,
+			GCIdleTTLVal:              0,
 			StorageDataDirVal:         t.TempDir(),
 		},
 	}

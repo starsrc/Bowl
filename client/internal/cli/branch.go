@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"strconv"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -22,7 +21,7 @@ import (
 type branchJSON struct {
 	DiskID       string `json:"disk_id"`
 	Name         string `json:"name"`
-	HeadCommitID uint64 `json:"head_commit_id"`
+	HeadCommitID string `json:"head_commit_id"`
 	WriterEpoch  uint64 `json:"writer_epoch"`
 	CreatedAt    string `json:"created_at"`
 	UpdatedAt    string `json:"updated_at"`
@@ -35,7 +34,6 @@ type branchListJSON struct {
 
 type branchCreateJSON struct {
 	Branch branchJSON `json:"branch"`
-	Commit commitJSON `json:"commit"`
 }
 
 type branchDeleteJSON struct {
@@ -87,7 +85,7 @@ func printBranchDetail(w io.Writer, b *storagev1.Branch) {
 	bj := toBranchJSON(b)
 	fmt.Fprintf(w, "Disk ID:      %s\n", bj.DiskID)
 	fmt.Fprintf(w, "Branch:       %s\n", bj.Name)
-	fmt.Fprintf(w, "Head Commit:  %d\n", bj.HeadCommitID)
+	fmt.Fprintf(w, "Head Commit:  %s\n", bj.HeadCommitID)
 	fmt.Fprintf(w, "Writer Epoch: %d\n", bj.WriterEpoch)
 	fmt.Fprintf(w, "Created At:   %s\n", bj.CreatedAt)
 	fmt.Fprintf(w, "Updated At:   %s\n", bj.UpdatedAt)
@@ -97,7 +95,7 @@ func renderBranchTable(w io.Writer, items []branchJSON) {
 	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(tw, "BRANCH\tHEAD COMMIT\tWRITER EPOCH\tCREATED AT\tUPDATED AT")
 	for _, bj := range items {
-		fmt.Fprintf(tw, "%s\t%d\t%d\t%s\t%s\n",
+		fmt.Fprintf(tw, "%s\t%s\t%d\t%s\t%s\n",
 			bj.Name,
 			bj.HeadCommitID,
 			bj.WriterEpoch,
@@ -177,7 +175,7 @@ func (a *branchListAdapter) invoke(ctx context.Context, client storagev1connect.
 var branchCreateSpec = diskSubcommandSpec{
 	use:              "create <new-branch>",
 	aliases:          []string{"fork"},
-	short:            "Create a new branch by forking from an existing branch",
+	short:            "Create a new branch from an existing branch or commit",
 	args:             cobra.ExactArgs(1),
 	requireDiskScope: true,
 	allowQuiet:       true,
@@ -188,7 +186,7 @@ var branchCreateSpec = diskSubcommandSpec{
 		a := &branchCreateAdapter{}
 		flags := cmd.Flags()
 		flags.StringVar(&a.fromBranch, "from", fusefs.DefaultBranch, "Source branch to fork from")
-		flags.StringVarP(&a.message, "message", "m", "", "Optional fork commit message")
+		flags.StringVar(&a.fromCommit, "from-commit", "", "Source commit ID (UUID) to branch from")
 		return a
 	},
 }
@@ -196,15 +194,29 @@ var branchCreateSpec = diskSubcommandSpec{
 type branchCreateAdapter struct {
 	diskID     string
 	fromBranch string
+	fromCommit string
 	newBranch  string
-	message    string
 }
 
-func (a *branchCreateAdapter) finalize(_ *cobra.Command, diskID string, posArgs []string) (bool, error) {
+func (a *branchCreateAdapter) finalize(cmd *cobra.Command, diskID string, posArgs []string) (bool, error) {
 	a.diskID = diskID
 	a.newBranch = posArgs[0]
 	if err := validateBranchName(a.newBranch, "new-branch"); err != nil {
 		return false, err
+	}
+	fromChanged := cmd.Flags().Changed("from")
+	fromCommitChanged := cmd.Flags().Changed("from-commit")
+	if fromChanged && fromCommitChanged {
+		return false, errors.New("cannot specify both --from and --from-commit")
+	}
+	if fromCommitChanged {
+		commitID, err := parseCommitID(a.fromCommit, "--from-commit")
+		if err != nil {
+			return false, err
+		}
+		a.fromCommit = commitID
+		a.fromBranch = ""
+		return false, nil
 	}
 	if err := validateBranchName(a.fromBranch, "--from"); err != nil {
 		return false, err
@@ -212,18 +224,21 @@ func (a *branchCreateAdapter) finalize(_ *cobra.Command, diskID string, posArgs 
 	if a.fromBranch == a.newBranch {
 		return false, errors.New("new branch must be different from source branch")
 	}
-	if err := validateCommitMessage(a.message); err != nil {
-		return false, err
-	}
 	return false, nil
 }
 
 func (a *branchCreateAdapter) spanAttrs() []attribute.KeyValue {
-	return []attribute.KeyValue{
+	attrs := []attribute.KeyValue{
 		attribute.String("bowl.disk_id", a.diskID),
-		attribute.String("bowl.source_branch", a.fromBranch),
 		attribute.String("bowl.new_branch", a.newBranch),
 	}
+	if a.fromBranch != "" {
+		attrs = append(attrs, attribute.String("bowl.source_branch", a.fromBranch))
+	}
+	if a.fromCommit != "" {
+		attrs = append(attrs, attribute.String("bowl.from_commit_id", a.fromCommit))
+	}
+	return attrs
 }
 
 func (a *branchCreateAdapter) preRPC(_ *cliRuntime, _ io.Writer) *diskCLIError {
@@ -235,7 +250,7 @@ func (a *branchCreateAdapter) invoke(ctx context.Context, client storagev1connec
 		DiskId:       a.diskID,
 		SourceBranch: a.fromBranch,
 		NewBranch:    a.newBranch,
-		Message:      a.message,
+		FromCommitId: a.fromCommit,
 	}))
 	if err != nil {
 		return diskOutcome{}, mapDiskRPCError(err, diskRPCErrorPolicy{
@@ -253,14 +268,9 @@ func (a *branchCreateAdapter) invoke(ctx context.Context, client storagev1connec
 	if cliErr != nil {
 		return diskOutcome{}, cliErr
 	}
-	commit, cliErr := requireNonNilCommit(resp.Msg.GetCommit())
-	if cliErr != nil {
-		return diskOutcome{}, cliErr
-	}
 
 	payload := branchCreateJSON{
 		Branch: toBranchJSON(branch),
-		Commit: toCommitJSON(commit),
 	}
 
 	return diskOutcome{
@@ -268,7 +278,6 @@ func (a *branchCreateAdapter) invoke(ctx context.Context, client storagev1connec
 		jsonPayload: payload,
 		renderHuman: func(w io.Writer) {
 			printBranchDetail(w, branch)
-			fmt.Fprintf(w, "Fork Commit:  %d\n", commit.GetCommitId())
 		},
 	}, nil
 }
@@ -381,7 +390,7 @@ type branchResetAdapter struct {
 	diskID         string
 	branch         string
 	toRaw          string
-	targetCommitID uint64
+	targetCommitID string
 	yes            bool
 }
 
@@ -394,7 +403,7 @@ func (a *branchResetAdapter) finalize(cmd *cobra.Command, diskID string, posArgs
 	if !cmd.Flags().Changed("to") || strings.TrimSpace(a.toRaw) == "" {
 		return true, errors.New("--to is required")
 	}
-	commitID, err := parsePositiveCommitID(a.toRaw, "--to")
+	commitID, err := parseCommitID(a.toRaw, "--to")
 	if err != nil {
 		return false, err
 	}
@@ -406,7 +415,7 @@ func (a *branchResetAdapter) spanAttrs() []attribute.KeyValue {
 	return []attribute.KeyValue{
 		attribute.String("bowl.disk_id", a.diskID),
 		attribute.String("bowl.branch", a.branch),
-		attribute.String("bowl.target_commit_id", strconv.FormatUint(a.targetCommitID, 10)),
+		attribute.String("bowl.target_commit_id", a.targetCommitID),
 	}
 }
 
@@ -425,7 +434,7 @@ func (a *branchResetAdapter) preRPC(rt *cliRuntime, stderr io.Writer) *diskCLIEr
 		}
 	}
 	if !a.yes {
-		prompt := fmt.Sprintf("Reset branch %q on disk %s to commit %d and discard uncommitted work? [y/N]: ", a.branch, a.diskID, a.targetCommitID)
+		prompt := fmt.Sprintf("Reset branch %q on disk %s to commit %s and discard uncommitted work? [y/N]: ", a.branch, a.diskID, a.targetCommitID)
 		return confirmInteractive(rt.diskStdin, stderr, prompt)
 	}
 	return nil

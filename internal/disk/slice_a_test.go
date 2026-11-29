@@ -46,8 +46,8 @@ func TestStep1_OpenDisk_InitializesSinglePebbleAndSharedPacksWithMainBranch(t *t
 	mainBranch, err := disk.GetBranch(DefaultBranchName)
 	require.NoError(t, err)
 	require.Equal(t, DefaultBranchName, mainBranch.Name)
-	require.Positive(t, mainBranch.HeadCommitID)
-	require.Positive(t, mainBranch.WorkLayerID)
+	require.NotEqual(t, uuid.Nil, mainBranch.HeadCommitID)
+	require.NotEqual(t, uuid.Nil, mainBranch.WorkDeltaID)
 	require.Equal(t, uint64(1), mainBranch.WriterEpoch)
 
 	branches, err := disk.ListBranches()
@@ -70,8 +70,10 @@ func TestStep1_OpenDisk_ReopenPersistsDiskMetaAndRecoversPackAccounting(t *testi
 	})
 	require.NoError(t, err)
 
+	workID, err := nextMonotonicUUIDv7()
+	require.NoError(t, err)
 	payload := bytes.Repeat([]byte{0x5a}, 4096)
-	vals, err := disk.packs.AppendWork(ctx, 1, [][]byte{payload})
+	vals, err := disk.packs.AppendWork(ctx, workID, [][]byte{payload})
 	require.NoError(t, err)
 	require.Len(t, vals, 1)
 
@@ -101,45 +103,46 @@ func TestStep1_OpenDisk_ReopenPersistsDiskMetaAndRecoversPackAccounting(t *testi
 	require.NoError(t, err)
 	require.Equal(t, payload, got)
 
-	nextVals, err := reopened.packs.AppendWork(ctx, 1, [][]byte{payload})
+	nextVals, err := reopened.packs.AppendWork(ctx, workID, [][]byte{payload})
 	require.NoError(t, err)
 	require.Len(t, nextVals, 1)
-	require.Greater(t, nextVals[0].PackID, vals[0].PackID)
+	require.Positive(t, compareUUID(nextVals[0].PackID, vals[0].PackID))
 }
 
 func TestStep3_KeysAndSplitKey_SupportPrefixBloomAndTombstoneEnvelope(t *testing.T) {
 	t.Parallel()
 
 	dk := newDiskKeys()
+	lid := uuid.MustParse("01936a1b-1234-7000-8000-000000000042")
 
-	entryKey := dk.LayerEntryKey(42, 7, []byte("hello.txt"))
-	entryPrefix := dk.LayerEntryPrefix(42, 7)
+	entryKey := dk.LayerEntryKey(lid, 7, []byte("hello.txt"))
+	entryPrefix := dk.LayerEntryPrefix(lid, 7)
 	require.Equal(t, len(entryPrefix), DiskSplitKey(entryKey))
 	require.Equal(t, entryPrefix, entryKey[:DiskSplitKey(entryKey)])
 	require.Equal(t, len(entryPrefix), DiskSplitKey(entryPrefix))
 
-	xattrKey := dk.LayerXattrKey(42, 7, []byte("user.tag"))
-	xattrPrefix := dk.LayerXattrPrefix(42, 7)
+	xattrKey := dk.LayerXattrKey(lid, 7, []byte("user.tag"))
+	xattrPrefix := dk.LayerXattrPrefix(lid, 7)
 	require.Equal(t, len(xattrPrefix), DiskSplitKey(xattrKey))
 	require.Equal(t, xattrPrefix, xattrKey[:DiskSplitKey(xattrKey)])
 	require.Equal(t, len(xattrPrefix), DiskSplitKey(xattrPrefix))
 
-	extentKey := dk.LayerExtentKey(42, 7, 99)
-	extentPrefix := dk.LayerExtentPrefix(42, 7)
+	extentKey := dk.LayerExtentKey(lid, 7, 99)
+	extentPrefix := dk.LayerExtentPrefix(lid, 7)
 	require.Equal(t, len(extentPrefix), DiskSplitKey(extentKey))
 	require.Equal(t, extentPrefix, extentKey[:DiskSplitKey(extentKey)])
 	require.Equal(t, len(extentPrefix), DiskSplitKey(extentPrefix))
 
-	inodeKey := dk.LayerInodeKey(42, 7)
+	inodeKey := dk.LayerInodeKey(lid, 7)
 	require.Equal(t, len(inodeKey), DiskSplitKey(inodeKey))
 
-	orphanKey := dk.LayerOrphanKey(42, 7)
+	orphanKey := dk.LayerOrphanKey(lid, 7)
 	require.Equal(t, len(orphanKey), DiskSplitKey(orphanKey))
 
 	require.Equal(t, []byte("meta:disk"), dk.MetaDiskKey())
 	require.Equal(t, []byte("meta:branch:feat-1"), dk.MetaBranchKey("feat-1"))
 	require.Equal(t, []byte("meta:mount:mnt-1"), dk.MetaMountKey("mnt-1"))
-	require.NotEmpty(t, dk.MetaCommitKey(9))
+	require.NotEmpty(t, dk.MetaCommitKey(lid))
 
 	liveEnv := EncodeLiveEnvelope([]byte("payload"))
 	tag, val, err := DecodeEnvelope(liveEnv)
@@ -182,12 +185,15 @@ func TestStep4_PackStore_SerializesConcurrentAppendsAndServesConcurrentReads(t *
 	payloads := make([][]byte, workers)
 	errs := make([]error, workers)
 
+	workID, err := nextMonotonicUUIDv7()
+	require.NoError(t, err)
+
 	var wg sync.WaitGroup
 	for i := range workers {
 		idx := i
 		payloads[idx] = bytes.Repeat([]byte{byte(idx + 1)}, 4096)
 		wg.Go(func() {
-			gotVals, appendErr := disk.packs.AppendWork(ctx, 1, [][]byte{payloads[idx]})
+			gotVals, appendErr := disk.packs.AppendWork(ctx, workID, [][]byte{payloads[idx]})
 			if appendErr != nil {
 				errs[idx] = appendErr
 				return
@@ -200,7 +206,8 @@ func TestStep4_PackStore_SerializesConcurrentAppendsAndServesConcurrentReads(t *
 	offsets := make(map[uint32]struct{}, workers)
 	for i := range workers {
 		require.NoError(t, errs[i])
-		require.Equal(t, uint64(1), refs[i].PackID)
+		require.Equal(t, refs[0].PackID, refs[i].PackID)
+		require.NotEqual(t, uuid.Nil, refs[i].PackID)
 		require.Equal(t, uint32(4096), refs[i].Length)
 		offsets[refs[i].PackOff] = struct{}{}
 		got, readErr := disk.packs.ReadSlice(refs[i].PackID, refs[i].PackOff, refs[i].Length)

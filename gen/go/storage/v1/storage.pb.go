@@ -30,8 +30,7 @@ const (
 	CommitKind_COMMIT_KIND_UNSPECIFIED CommitKind = 0
 	CommitKind_COMMIT_KIND_INIT        CommitKind = 1
 	CommitKind_COMMIT_KIND_MANUAL      CommitKind = 2
-	CommitKind_COMMIT_KIND_FORK        CommitKind = 3
-	CommitKind_COMMIT_KIND_MERGE       CommitKind = 4
+	CommitKind_COMMIT_KIND_MERGE       CommitKind = 3
 )
 
 // Enum value maps for CommitKind.
@@ -40,15 +39,13 @@ var (
 		0: "COMMIT_KIND_UNSPECIFIED",
 		1: "COMMIT_KIND_INIT",
 		2: "COMMIT_KIND_MANUAL",
-		3: "COMMIT_KIND_FORK",
-		4: "COMMIT_KIND_MERGE",
+		3: "COMMIT_KIND_MERGE",
 	}
 	CommitKind_value = map[string]int32{
 		"COMMIT_KIND_UNSPECIFIED": 0,
 		"COMMIT_KIND_INIT":        1,
 		"COMMIT_KIND_MANUAL":      2,
-		"COMMIT_KIND_FORK":        3,
-		"COMMIT_KIND_MERGE":       4,
+		"COMMIT_KIND_MERGE":       3,
 	}
 )
 
@@ -4978,7 +4975,7 @@ type Branch struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	DiskId        string                 `protobuf:"bytes,1,opt,name=disk_id,json=diskId,proto3" json:"disk_id,omitempty"`
 	Name          string                 `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
-	HeadCommitId  uint64                 `protobuf:"varint,3,opt,name=head_commit_id,json=headCommitId,proto3" json:"head_commit_id,omitempty"`
+	HeadCommitId  string                 `protobuf:"bytes,3,opt,name=head_commit_id,json=headCommitId,proto3" json:"head_commit_id,omitempty"`
 	WriterEpoch   uint64                 `protobuf:"varint,4,opt,name=writer_epoch,json=writerEpoch,proto3" json:"writer_epoch,omitempty"`
 	CreatedAt     *timestamppb.Timestamp `protobuf:"bytes,5,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`
 	UpdatedAt     *timestamppb.Timestamp `protobuf:"bytes,6,opt,name=updated_at,json=updatedAt,proto3" json:"updated_at,omitempty"`
@@ -5030,11 +5027,11 @@ func (x *Branch) GetName() string {
 	return ""
 }
 
-func (x *Branch) GetHeadCommitId() uint64 {
+func (x *Branch) GetHeadCommitId() string {
 	if x != nil {
 		return x.HeadCommitId
 	}
-	return 0
+	return ""
 }
 
 func (x *Branch) GetWriterEpoch() uint64 {
@@ -5062,9 +5059,9 @@ func (x *Branch) GetUpdatedAt() *timestamppb.Timestamp {
 type Commit struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	DiskId        string                 `protobuf:"bytes,1,opt,name=disk_id,json=diskId,proto3" json:"disk_id,omitempty"`
-	CommitId      uint64                 `protobuf:"varint,2,opt,name=commit_id,json=commitId,proto3" json:"commit_id,omitempty"`
-	ParentId      uint64                 `protobuf:"varint,3,opt,name=parent_id,json=parentId,proto3" json:"parent_id,omitempty"`
-	MergeParentId uint64                 `protobuf:"varint,4,opt,name=merge_parent_id,json=mergeParentId,proto3" json:"merge_parent_id,omitempty"`
+	CommitId      string                 `protobuf:"bytes,2,opt,name=commit_id,json=commitId,proto3" json:"commit_id,omitempty"`
+	ParentId      string                 `protobuf:"bytes,3,opt,name=parent_id,json=parentId,proto3" json:"parent_id,omitempty"`
+	MergeParentId string                 `protobuf:"bytes,4,opt,name=merge_parent_id,json=mergeParentId,proto3" json:"merge_parent_id,omitempty"`
 	Kind          CommitKind             `protobuf:"varint,5,opt,name=kind,proto3,enum=storage.v1.CommitKind" json:"kind,omitempty"`
 	Message       string                 `protobuf:"bytes,6,opt,name=message,proto3" json:"message,omitempty"`
 	CreatedAt     *timestamppb.Timestamp `protobuf:"bytes,7,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`
@@ -5109,25 +5106,25 @@ func (x *Commit) GetDiskId() string {
 	return ""
 }
 
-func (x *Commit) GetCommitId() uint64 {
+func (x *Commit) GetCommitId() string {
 	if x != nil {
 		return x.CommitId
 	}
-	return 0
+	return ""
 }
 
-func (x *Commit) GetParentId() uint64 {
+func (x *Commit) GetParentId() string {
 	if x != nil {
 		return x.ParentId
 	}
-	return 0
+	return ""
 }
 
-func (x *Commit) GetMergeParentId() uint64 {
+func (x *Commit) GetMergeParentId() string {
 	if x != nil {
 		return x.MergeParentId
 	}
-	return 0
+	return ""
 }
 
 func (x *Commit) GetKind() CommitKind {
@@ -5639,7 +5636,7 @@ type ForkBranchRequest struct {
 	DiskId        string                 `protobuf:"bytes,1,opt,name=disk_id,json=diskId,proto3" json:"disk_id,omitempty"`
 	SourceBranch  string                 `protobuf:"bytes,2,opt,name=source_branch,json=sourceBranch,proto3" json:"source_branch,omitempty"`
 	NewBranch     string                 `protobuf:"bytes,3,opt,name=new_branch,json=newBranch,proto3" json:"new_branch,omitempty"`
-	Message       string                 `protobuf:"bytes,4,opt,name=message,proto3" json:"message,omitempty"`
+	FromCommitId  string                 `protobuf:"bytes,4,opt,name=from_commit_id,json=fromCommitId,proto3" json:"from_commit_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -5695,18 +5692,17 @@ func (x *ForkBranchRequest) GetNewBranch() string {
 	return ""
 }
 
-func (x *ForkBranchRequest) GetMessage() string {
+func (x *ForkBranchRequest) GetFromCommitId() string {
 	if x != nil {
-		return x.Message
+		return x.FromCommitId
 	}
 	return ""
 }
 
-// ForkBranchResponse returns the fork commit and newly created branch.
+// ForkBranchResponse returns the newly created branch.
 type ForkBranchResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
-	Commit        *Commit                `protobuf:"bytes,1,opt,name=commit,proto3" json:"commit,omitempty"`
-	Branch        *Branch                `protobuf:"bytes,2,opt,name=branch,proto3" json:"branch,omitempty"`
+	Branch        *Branch                `protobuf:"bytes,1,opt,name=branch,proto3" json:"branch,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -5739,13 +5735,6 @@ func (x *ForkBranchResponse) ProtoReflect() protoreflect.Message {
 // Deprecated: Use ForkBranchResponse.ProtoReflect.Descriptor instead.
 func (*ForkBranchResponse) Descriptor() ([]byte, []int) {
 	return file_storage_v1_storage_proto_rawDescGZIP(), []int{81}
-}
-
-func (x *ForkBranchResponse) GetCommit() *Commit {
-	if x != nil {
-		return x.Commit
-	}
-	return nil
 }
 
 func (x *ForkBranchResponse) GetBranch() *Branch {
@@ -5940,7 +5929,7 @@ type ResetBranchRequest struct {
 	state          protoimpl.MessageState `protogen:"open.v1"`
 	DiskId         string                 `protobuf:"bytes,1,opt,name=disk_id,json=diskId,proto3" json:"disk_id,omitempty"`
 	Branch         string                 `protobuf:"bytes,2,opt,name=branch,proto3" json:"branch,omitempty"`
-	TargetCommitId uint64                 `protobuf:"varint,3,opt,name=target_commit_id,json=targetCommitId,proto3" json:"target_commit_id,omitempty"`
+	TargetCommitId string                 `protobuf:"bytes,3,opt,name=target_commit_id,json=targetCommitId,proto3" json:"target_commit_id,omitempty"`
 	unknownFields  protoimpl.UnknownFields
 	sizeCache      protoimpl.SizeCache
 }
@@ -5989,11 +5978,11 @@ func (x *ResetBranchRequest) GetBranch() string {
 	return ""
 }
 
-func (x *ResetBranchRequest) GetTargetCommitId() uint64 {
+func (x *ResetBranchRequest) GetTargetCommitId() string {
 	if x != nil {
 		return x.TargetCommitId
 	}
-	return 0
+	return ""
 }
 
 // ResetBranchResponse returns the updated branch metadata after reset.
@@ -6273,7 +6262,7 @@ func (x *ListCommitsResponse) GetNextPageToken() string {
 type DeleteCommitRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	DiskId        string                 `protobuf:"bytes,1,opt,name=disk_id,json=diskId,proto3" json:"disk_id,omitempty"`
-	CommitId      uint64                 `protobuf:"varint,2,opt,name=commit_id,json=commitId,proto3" json:"commit_id,omitempty"`
+	CommitId      string                 `protobuf:"bytes,2,opt,name=commit_id,json=commitId,proto3" json:"commit_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -6315,11 +6304,11 @@ func (x *DeleteCommitRequest) GetDiskId() string {
 	return ""
 }
 
-func (x *DeleteCommitRequest) GetCommitId() uint64 {
+func (x *DeleteCommitRequest) GetCommitId() string {
 	if x != nil {
 		return x.CommitId
 	}
-	return 0
+	return ""
 }
 
 // DeleteCommitResponse defines the empty output for DeleteCommit.
@@ -6453,7 +6442,7 @@ func (x *PruneCommitsResponse) GetReclaimedCount() uint32 {
 type ReadCommitNodeRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	DiskId        string                 `protobuf:"bytes,1,opt,name=disk_id,json=diskId,proto3" json:"disk_id,omitempty"`
-	CommitId      uint64                 `protobuf:"varint,2,opt,name=commit_id,json=commitId,proto3" json:"commit_id,omitempty"`
+	CommitId      string                 `protobuf:"bytes,2,opt,name=commit_id,json=commitId,proto3" json:"commit_id,omitempty"`
 	Ino           uint64                 `protobuf:"varint,3,opt,name=ino,proto3" json:"ino,omitempty"`
 	Offset        uint64                 `protobuf:"varint,4,opt,name=offset,proto3" json:"offset,omitempty"`
 	Size          uint32                 `protobuf:"varint,5,opt,name=size,proto3" json:"size,omitempty"`
@@ -6498,11 +6487,11 @@ func (x *ReadCommitNodeRequest) GetDiskId() string {
 	return ""
 }
 
-func (x *ReadCommitNodeRequest) GetCommitId() uint64 {
+func (x *ReadCommitNodeRequest) GetCommitId() string {
 	if x != nil {
 		return x.CommitId
 	}
-	return 0
+	return ""
 }
 
 func (x *ReadCommitNodeRequest) GetIno() uint64 {
@@ -6915,8 +6904,8 @@ func (x *DiffBranchesRequest) GetPageToken() string {
 type DiffCommitsRequest struct {
 	state          protoimpl.MessageState `protogen:"open.v1"`
 	DiskId         string                 `protobuf:"bytes,1,opt,name=disk_id,json=diskId,proto3" json:"disk_id,omitempty"`
-	BaseCommitId   uint64                 `protobuf:"varint,2,opt,name=base_commit_id,json=baseCommitId,proto3" json:"base_commit_id,omitempty"`
-	SourceCommitId uint64                 `protobuf:"varint,3,opt,name=source_commit_id,json=sourceCommitId,proto3" json:"source_commit_id,omitempty"`
+	BaseCommitId   string                 `protobuf:"bytes,2,opt,name=base_commit_id,json=baseCommitId,proto3" json:"base_commit_id,omitempty"`
+	SourceCommitId string                 `protobuf:"bytes,3,opt,name=source_commit_id,json=sourceCommitId,proto3" json:"source_commit_id,omitempty"`
 	PathPrefix     []byte                 `protobuf:"bytes,4,opt,name=path_prefix,json=pathPrefix,proto3" json:"path_prefix,omitempty"`
 	ConflictsOnly  bool                   `protobuf:"varint,5,opt,name=conflicts_only,json=conflictsOnly,proto3" json:"conflicts_only,omitempty"`
 	PageSize       uint32                 `protobuf:"varint,6,opt,name=page_size,json=pageSize,proto3" json:"page_size,omitempty"`
@@ -6962,18 +6951,18 @@ func (x *DiffCommitsRequest) GetDiskId() string {
 	return ""
 }
 
-func (x *DiffCommitsRequest) GetBaseCommitId() uint64 {
+func (x *DiffCommitsRequest) GetBaseCommitId() string {
 	if x != nil {
 		return x.BaseCommitId
 	}
-	return 0
+	return ""
 }
 
-func (x *DiffCommitsRequest) GetSourceCommitId() uint64 {
+func (x *DiffCommitsRequest) GetSourceCommitId() string {
 	if x != nil {
 		return x.SourceCommitId
 	}
-	return 0
+	return ""
 }
 
 func (x *DiffCommitsRequest) GetPathPrefix() []byte {
@@ -7092,9 +7081,9 @@ func (x *DiffWorkRequest) GetPageToken() string {
 // DiffResponse is shared by DiffBranches, DiffCommits, and DiffWork.
 type DiffResponse struct {
 	state          protoimpl.MessageState `protogen:"open.v1"`
-	BaseCommitId   uint64                 `protobuf:"varint,1,opt,name=base_commit_id,json=baseCommitId,proto3" json:"base_commit_id,omitempty"`
-	TargetCommitId uint64                 `protobuf:"varint,2,opt,name=target_commit_id,json=targetCommitId,proto3" json:"target_commit_id,omitempty"`
-	SourceCommitId uint64                 `protobuf:"varint,3,opt,name=source_commit_id,json=sourceCommitId,proto3" json:"source_commit_id,omitempty"`
+	BaseCommitId   string                 `protobuf:"bytes,1,opt,name=base_commit_id,json=baseCommitId,proto3" json:"base_commit_id,omitempty"`
+	TargetCommitId string                 `protobuf:"bytes,2,opt,name=target_commit_id,json=targetCommitId,proto3" json:"target_commit_id,omitempty"`
+	SourceCommitId string                 `protobuf:"bytes,3,opt,name=source_commit_id,json=sourceCommitId,proto3" json:"source_commit_id,omitempty"`
 	Summary        *DiffSummary           `protobuf:"bytes,4,opt,name=summary,proto3" json:"summary,omitempty"`
 	Entries        []*DiffEntry           `protobuf:"bytes,5,rep,name=entries,proto3" json:"entries,omitempty"`
 	NextPageToken  string                 `protobuf:"bytes,6,opt,name=next_page_token,json=nextPageToken,proto3" json:"next_page_token,omitempty"`
@@ -7132,25 +7121,25 @@ func (*DiffResponse) Descriptor() ([]byte, []int) {
 	return file_storage_v1_storage_proto_rawDescGZIP(), []int{104}
 }
 
-func (x *DiffResponse) GetBaseCommitId() uint64 {
+func (x *DiffResponse) GetBaseCommitId() string {
 	if x != nil {
 		return x.BaseCommitId
 	}
-	return 0
+	return ""
 }
 
-func (x *DiffResponse) GetTargetCommitId() uint64 {
+func (x *DiffResponse) GetTargetCommitId() string {
 	if x != nil {
 		return x.TargetCommitId
 	}
-	return 0
+	return ""
 }
 
-func (x *DiffResponse) GetSourceCommitId() uint64 {
+func (x *DiffResponse) GetSourceCommitId() string {
 	if x != nil {
 		return x.SourceCommitId
 	}
-	return 0
+	return ""
 }
 
 func (x *DiffResponse) GetSummary() *DiffSummary {
@@ -7254,7 +7243,7 @@ func (x *MergeConflict) GetSource() *DiffNodeSummary {
 // MergeConflictReport summarizes merge conflicts returned when MergeBranch fails on conflict.
 type MergeConflictReport struct {
 	state              protoimpl.MessageState `protogen:"open.v1"`
-	LcaCommitId        uint64                 `protobuf:"varint,1,opt,name=lca_commit_id,json=lcaCommitId,proto3" json:"lca_commit_id,omitempty"`
+	LcaCommitId        string                 `protobuf:"bytes,1,opt,name=lca_commit_id,json=lcaCommitId,proto3" json:"lca_commit_id,omitempty"`
 	TotalConflicts     uint64                 `protobuf:"varint,2,opt,name=total_conflicts,json=totalConflicts,proto3" json:"total_conflicts,omitempty"`
 	Conflicts          []*MergeConflict       `protobuf:"bytes,3,rep,name=conflicts,proto3" json:"conflicts,omitempty"`
 	ConflictsTruncated bool                   `protobuf:"varint,4,opt,name=conflicts_truncated,json=conflictsTruncated,proto3" json:"conflicts_truncated,omitempty"`
@@ -7292,11 +7281,11 @@ func (*MergeConflictReport) Descriptor() ([]byte, []int) {
 	return file_storage_v1_storage_proto_rawDescGZIP(), []int{106}
 }
 
-func (x *MergeConflictReport) GetLcaCommitId() uint64 {
+func (x *MergeConflictReport) GetLcaCommitId() string {
 	if x != nil {
 		return x.LcaCommitId
 	}
-	return 0
+	return ""
 }
 
 func (x *MergeConflictReport) GetTotalConflicts() uint64 {
@@ -7424,8 +7413,8 @@ func (x *MergeBranchRequest) GetMessage() string {
 // MergeBranchResponse returns the merge outcome, updated branch/commit, or conflict report.
 type MergeBranchResponse struct {
 	state          protoimpl.MessageState `protogen:"open.v1"`
-	LcaCommitId    uint64                 `protobuf:"varint,1,opt,name=lca_commit_id,json=lcaCommitId,proto3" json:"lca_commit_id,omitempty"`
-	CommitId       uint64                 `protobuf:"varint,2,opt,name=commit_id,json=commitId,proto3" json:"commit_id,omitempty"`
+	LcaCommitId    string                 `protobuf:"bytes,1,opt,name=lca_commit_id,json=lcaCommitId,proto3" json:"lca_commit_id,omitempty"`
+	CommitId       string                 `protobuf:"bytes,2,opt,name=commit_id,json=commitId,proto3" json:"commit_id,omitempty"`
 	FastForward    bool                   `protobuf:"varint,3,opt,name=fast_forward,json=fastForward,proto3" json:"fast_forward,omitempty"`
 	UpToDate       bool                   `protobuf:"varint,4,opt,name=up_to_date,json=upToDate,proto3" json:"up_to_date,omitempty"`
 	WriterEpoch    uint64                 `protobuf:"varint,5,opt,name=writer_epoch,json=writerEpoch,proto3" json:"writer_epoch,omitempty"`
@@ -7466,18 +7455,18 @@ func (*MergeBranchResponse) Descriptor() ([]byte, []int) {
 	return file_storage_v1_storage_proto_rawDescGZIP(), []int{108}
 }
 
-func (x *MergeBranchResponse) GetLcaCommitId() uint64 {
+func (x *MergeBranchResponse) GetLcaCommitId() string {
 	if x != nil {
 		return x.LcaCommitId
 	}
-	return 0
+	return ""
 }
 
-func (x *MergeBranchResponse) GetCommitId() uint64 {
+func (x *MergeBranchResponse) GetCommitId() string {
 	if x != nil {
 		return x.CommitId
 	}
-	return 0
+	return ""
 }
 
 func (x *MergeBranchResponse) GetFastForward() bool {
@@ -8017,28 +8006,29 @@ const file_storage_v1_storage_proto_rawDesc = "" +
 	"\n" +
 	"created_at\x18\x06 \x01(\v2\x1a.google.protobuf.TimestampB\x06\xbaH\x03\xc8\x01\x01R\tcreatedAt\x12A\n" +
 	"\n" +
-	"updated_at\x18\a \x01(\v2\x1a.google.protobuf.TimestampB\x06\xbaH\x03\xc8\x01\x01R\tupdatedAt\"\xee\x03\n" +
+	"updated_at\x18\a \x01(\v2\x1a.google.protobuf.TimestampB\x06\xbaH\x03\xc8\x01\x01R\tupdatedAt\"\xe3\x04\n" +
 	"\x06Branch\x12\x8a\x01\n" +
 	"\adisk_id\x18\x01 \x01(\tBq\xbaHn\xba\x01f\n" +
 	"\x16branch_disk_id_not_nil\x12\x1cdisk_id must not be nil UUID\x1a.this != '00000000-0000-0000-0000-000000000000'r\x03\xb0\x01\x01R\x06diskId\x12f\n" +
 	"\x04name\x18\x02 \x01(\tBR\xbaHO\xba\x01E\n" +
-	"\rbranch_no_nul\x12\x1cname cannot contain NUL byte\x1a\x16!this.contains('\\x00')r\x05\x10\x01(\xff\x01R\x04name\x125\n" +
-	"\x0ehead_commit_id\x18\x03 \x01(\x04B\x0f\xbaH\f2\n" +
-	"\x18\xff\xff\xff\xff\xff\xff\xff\xff\x7fR\fheadCommitId\x122\n" +
+	"\rbranch_no_nul\x12\x1cname cannot contain NUL byte\x1a\x16!this.contains('\\x00')r\x05\x10\x01(\xff\x01R\x04name\x12\xa9\x01\n" +
+	"\x0ehead_commit_id\x18\x03 \x01(\tB\x82\x01\xbaH\x7f\xba\x01t\n" +
+	"\x1dbranch_head_commit_id_not_nil\x12#head_commit_id must not be nil UUID\x1a.this != '00000000-0000-0000-0000-000000000000'\xd8\x01\x01r\x03\xb0\x01\x01R\fheadCommitId\x122\n" +
 	"\fwriter_epoch\x18\x04 \x01(\x04B\x0f\xbaH\f2\n" +
 	"\x18\xff\xff\xff\xff\xff\xff\xff\xff\x7fR\vwriterEpoch\x12A\n" +
 	"\n" +
 	"created_at\x18\x05 \x01(\v2\x1a.google.protobuf.TimestampB\x06\xbaH\x03\xc8\x01\x01R\tcreatedAt\x12A\n" +
 	"\n" +
-	"updated_at\x18\x06 \x01(\v2\x1a.google.protobuf.TimestampB\x06\xbaH\x03\xc8\x01\x01R\tupdatedAt\"\x9c\x04\n" +
+	"updated_at\x18\x06 \x01(\v2\x1a.google.protobuf.TimestampB\x06\xbaH\x03\xc8\x01\x01R\tupdatedAt\"\xe3\x06\n" +
 	"\x06Commit\x12\x8a\x01\n" +
 	"\adisk_id\x18\x01 \x01(\tBq\xbaHn\xba\x01f\n" +
-	"\x16commit_disk_id_not_nil\x12\x1cdisk_id must not be nil UUID\x1a.this != '00000000-0000-0000-0000-000000000000'r\x03\xb0\x01\x01R\x06diskId\x12.\n" +
-	"\tcommit_id\x18\x02 \x01(\x04B\x11\xbaH\x0e2\f\x18\xff\xff\xff\xff\xff\xff\xff\xff\x7f \x00R\bcommitId\x12,\n" +
-	"\tparent_id\x18\x03 \x01(\x04B\x0f\xbaH\f2\n" +
-	"\x18\xff\xff\xff\xff\xff\xff\xff\xff\x7fR\bparentId\x127\n" +
-	"\x0fmerge_parent_id\x18\x04 \x01(\x04B\x0f\xbaH\f2\n" +
-	"\x18\xff\xff\xff\xff\xff\xff\xff\xff\x7fR\rmergeParentId\x124\n" +
+	"\x16commit_disk_id_not_nil\x12\x1cdisk_id must not be nil UUID\x1a.this != '00000000-0000-0000-0000-000000000000'r\x03\xb0\x01\x01R\x06diskId\x12\x92\x01\n" +
+	"\tcommit_id\x18\x02 \x01(\tBu\xbaHr\xba\x01j\n" +
+	"\x18commit_commit_id_not_nil\x12\x1ecommit_id must not be nil UUID\x1a.this != '00000000-0000-0000-0000-000000000000'r\x03\xb0\x01\x01R\bcommitId\x12\x95\x01\n" +
+	"\tparent_id\x18\x03 \x01(\tBx\xbaHu\xba\x01j\n" +
+	"\x18commit_parent_id_not_nil\x12\x1eparent_id must not be nil UUID\x1a.this != '00000000-0000-0000-0000-000000000000'\xd8\x01\x01r\x03\xb0\x01\x01R\bparentId\x12\xae\x01\n" +
+	"\x0fmerge_parent_id\x18\x04 \x01(\tB\x85\x01\xbaH\x81\x01\xba\x01v\n" +
+	"\x1ecommit_merge_parent_id_not_nil\x12$merge_parent_id must not be nil UUID\x1a.this != '00000000-0000-0000-0000-000000000000'\xd8\x01\x01r\x03\xb0\x01\x01R\rmergeParentId\x124\n" +
 	"\x04kind\x18\x05 \x01(\x0e2\x16.storage.v1.CommitKindB\b\xbaH\x05\x82\x01\x02\x10\x01R\x04kind\x12u\n" +
 	"\amessage\x18\x06 \x01(\tB[\xbaHX\xba\x01P\n" +
 	"\x15commit_message_no_nul\x12\x1fmessage cannot contain NUL byte\x1a\x16!this.contains('\\x00')r\x03(\x80 R\amessage\x12A\n" +
@@ -8077,21 +8067,21 @@ const file_storage_v1_storage_proto_rawDesc = "" +
 	"\x11DeleteDiskRequest\x12\x8f\x01\n" +
 	"\adisk_id\x18\x01 \x01(\tBv\xbaHs\xba\x01k\n" +
 	"\x1bdelete_disk_disk_id_not_nil\x12\x1cdisk_id must not be nil UUID\x1a.this != '00000000-0000-0000-0000-000000000000'r\x03\xb0\x01\x01R\x06diskId\"\x14\n" +
-	"\x12DeleteDiskResponse\"\x98\x05\n" +
+	"\x12DeleteDiskResponse\"\x88\a\n" +
 	"\x11ForkBranchRequest\x12\x8f\x01\n" +
 	"\adisk_id\x18\x01 \x01(\tBv\xbaHs\xba\x01k\n" +
-	"\x1bfork_branch_disk_id_not_nil\x12\x1cdisk_id must not be nil UUID\x1a.this != '00000000-0000-0000-0000-000000000000'r\x03\xb0\x01\x01R\x06diskId\x12\x80\x01\n" +
-	"\rsource_branch\x18\x02 \x01(\tB[\xbaHX\xba\x01N\n" +
-	"\rbranch_no_nul\x12%source_branch cannot contain NUL byte\x1a\x16!this.contains('\\x00')r\x05\x10\x01(\xff\x01R\fsourceBranch\x12w\n" +
+	"\x1bfork_branch_disk_id_not_nil\x12\x1cdisk_id must not be nil UUID\x1a.this != '00000000-0000-0000-0000-000000000000'r\x03\xb0\x01\x01R\x06diskId\x12~\n" +
+	"\rsource_branch\x18\x02 \x01(\tBY\xbaHV\xba\x01N\n" +
+	"\rbranch_no_nul\x12%source_branch cannot contain NUL byte\x1a\x16!this.contains('\\x00')r\x03(\xff\x01R\fsourceBranch\x12w\n" +
 	"\n" +
 	"new_branch\x18\x03 \x01(\tBX\xbaHU\xba\x01K\n" +
-	"\rbranch_no_nul\x12\"new_branch cannot contain NUL byte\x1a\x16!this.contains('\\x00')r\x05\x10\x01(\xff\x01R\tnewBranch\x12u\n" +
-	"\amessage\x18\x04 \x01(\tB[\xbaHX\xba\x01P\n" +
-	"\x15commit_message_no_nul\x12\x1fmessage cannot contain NUL byte\x1a\x16!this.contains('\\x00')r\x03(\x80 R\amessage:~\xbaH{\x1ay\n" +
-	" fork_branch_source_not_equal_new\x12.source_branch and new_branch must be different\x1a%this.source_branch != this.new_branch\"|\n" +
+	"\rbranch_no_nul\x12\"new_branch cannot contain NUL byte\x1a\x16!this.contains('\\x00')r\x05\x10\x01(\xff\x01R\tnewBranch\x12\xaf\x01\n" +
+	"\x0efrom_commit_id\x18\x04 \x01(\tB\x88\x01\xbaH\x84\x01\xba\x01y\n" +
+	"\"fork_branch_from_commit_id_not_nil\x12#from_commit_id must not be nil UUID\x1a.this != '00000000-0000-0000-0000-000000000000'\xd8\x01\x01r\x03\xb0\x01\x01R\ffromCommitId:\xb5\x02\xbaH\xb1\x02\x1a\x96\x01\n" +
+	"\x1dfork_branch_source_xor_commit\x12:exactly one of source_branch or from_commit_id must be set\x1a9(this.source_branch != '') != (this.from_commit_id != '')\x1a\x95\x01\n" +
+	" fork_branch_source_not_equal_new\x12.source_branch and new_branch must be different\x1aAthis.source_branch == '' || this.source_branch != this.new_branch\"H\n" +
 	"\x12ForkBranchResponse\x122\n" +
-	"\x06commit\x18\x01 \x01(\v2\x12.storage.v1.CommitB\x06\xbaH\x03\xc8\x01\x01R\x06commit\x122\n" +
-	"\x06branch\x18\x02 \x01(\v2\x12.storage.v1.BranchB\x06\xbaH\x03\xc8\x01\x01R\x06branch\"\xa9\x01\n" +
+	"\x06branch\x18\x01 \x01(\v2\x12.storage.v1.BranchB\x06\xbaH\x03\xc8\x01\x01R\x06branch\"\xa9\x01\n" +
 	"\x13ListBranchesRequest\x12\x91\x01\n" +
 	"\adisk_id\x18\x01 \x01(\tBx\xbaHu\xba\x01m\n" +
 	"\x1dlist_branches_disk_id_not_nil\x12\x1cdisk_id must not be nil UUID\x1a.this != '00000000-0000-0000-0000-000000000000'r\x03\xb0\x01\x01R\x06diskId\"F\n" +
@@ -8102,13 +8092,14 @@ const file_storage_v1_storage_proto_rawDesc = "" +
 	"\x1ddelete_branch_disk_id_not_nil\x12\x1cdisk_id must not be nil UUID\x1a.this != '00000000-0000-0000-0000-000000000000'r\x03\xb0\x01\x01R\x06diskId\x12l\n" +
 	"\x06branch\x18\x02 \x01(\tBT\xbaHQ\xba\x01G\n" +
 	"\rbranch_no_nul\x12\x1ebranch cannot contain NUL byte\x1a\x16!this.contains('\\x00')r\x05\x10\x01(\xff\x01R\x06branch\"\x16\n" +
-	"\x14DeleteBranchResponse\"\xd2\x02\n" +
+	"\x14DeleteBranchResponse\"\xcd\x03\n" +
 	"\x12ResetBranchRequest\x12\x90\x01\n" +
 	"\adisk_id\x18\x01 \x01(\tBw\xbaHt\xba\x01l\n" +
 	"\x1creset_branch_disk_id_not_nil\x12\x1cdisk_id must not be nil UUID\x1a.this != '00000000-0000-0000-0000-000000000000'r\x03\xb0\x01\x01R\x06diskId\x12l\n" +
 	"\x06branch\x18\x02 \x01(\tBT\xbaHQ\xba\x01G\n" +
-	"\rbranch_no_nul\x12\x1ebranch cannot contain NUL byte\x1a\x16!this.contains('\\x00')r\x05\x10\x01(\xff\x01R\x06branch\x12;\n" +
-	"\x10target_commit_id\x18\x03 \x01(\x04B\x11\xbaH\x0e2\f\x18\xff\xff\xff\xff\xff\xff\xff\xff\x7f \x00R\x0etargetCommitId\"I\n" +
+	"\rbranch_no_nul\x12\x1ebranch cannot contain NUL byte\x1a\x16!this.contains('\\x00')r\x05\x10\x01(\xff\x01R\x06branch\x12\xb5\x01\n" +
+	"\x10target_commit_id\x18\x03 \x01(\tB\x8a\x01\xbaH\x86\x01\xba\x01~\n" +
+	"%reset_branch_target_commit_id_not_nil\x12%target_commit_id must not be nil UUID\x1a.this != '00000000-0000-0000-0000-000000000000'r\x03\xb0\x01\x01R\x0etargetCommitId\"I\n" +
 	"\x13ResetBranchResponse\x122\n" +
 	"\x06branch\x18\x01 \x01(\v2\x12.storage.v1.BranchB\x06\xbaH\x03\xc8\x01\x01R\x06branch\"\x8e\x03\n" +
 	"\x13CreateCommitRequest\x12\x91\x01\n" +
@@ -8130,21 +8121,23 @@ const file_storage_v1_storage_proto_rawDesc = "" +
 	"\x1elist_commits_page_token_no_nul\x12\"page_token cannot contain NUL byte\x1a\x16!this.contains('\\x00')r\x03\x18\x80 R\tpageToken\"k\n" +
 	"\x13ListCommitsResponse\x12,\n" +
 	"\acommits\x18\x01 \x03(\v2\x12.storage.v1.CommitR\acommits\x12&\n" +
-	"\x0fnext_page_token\x18\x02 \x01(\tR\rnextPageToken\"\xd9\x01\n" +
+	"\x0fnext_page_token\x18\x02 \x01(\tR\rnextPageToken\"\xc5\x02\n" +
 	"\x13DeleteCommitRequest\x12\x91\x01\n" +
 	"\adisk_id\x18\x01 \x01(\tBx\xbaHu\xba\x01m\n" +
-	"\x1ddelete_commit_disk_id_not_nil\x12\x1cdisk_id must not be nil UUID\x1a.this != '00000000-0000-0000-0000-000000000000'r\x03\xb0\x01\x01R\x06diskId\x12.\n" +
-	"\tcommit_id\x18\x02 \x01(\x04B\x11\xbaH\x0e2\f\x18\xff\xff\xff\xff\xff\xff\xff\xff\x7f \x00R\bcommitId\"\x16\n" +
+	"\x1ddelete_commit_disk_id_not_nil\x12\x1cdisk_id must not be nil UUID\x1a.this != '00000000-0000-0000-0000-000000000000'r\x03\xb0\x01\x01R\x06diskId\x12\x99\x01\n" +
+	"\tcommit_id\x18\x02 \x01(\tB|\xbaHy\xba\x01q\n" +
+	"\x1fdelete_commit_commit_id_not_nil\x12\x1ecommit_id must not be nil UUID\x1a.this != '00000000-0000-0000-0000-000000000000'r\x03\xb0\x01\x01R\bcommitId\"\x16\n" +
 	"\x14DeleteCommitResponse\"\xa9\x01\n" +
 	"\x13PruneCommitsRequest\x12\x91\x01\n" +
 	"\adisk_id\x18\x01 \x01(\tBx\xbaHu\xba\x01m\n" +
 	"\x1dprune_commits_disk_id_not_nil\x12\x1cdisk_id must not be nil UUID\x1a.this != '00000000-0000-0000-0000-000000000000'r\x03\xb0\x01\x01R\x06diskId\"?\n" +
 	"\x14PruneCommitsResponse\x12'\n" +
-	"\x0freclaimed_count\x18\x01 \x01(\rR\x0ereclaimedCount\"\xcc\x02\n" +
+	"\x0freclaimed_count\x18\x01 \x01(\rR\x0ereclaimedCount\"\xbb\x03\n" +
 	"\x15ReadCommitNodeRequest\x12\x94\x01\n" +
 	"\adisk_id\x18\x01 \x01(\tB{\xbaHx\xba\x01p\n" +
-	" read_commit_node_disk_id_not_nil\x12\x1cdisk_id must not be nil UUID\x1a.this != '00000000-0000-0000-0000-000000000000'r\x03\xb0\x01\x01R\x06diskId\x12.\n" +
-	"\tcommit_id\x18\x02 \x01(\x04B\x11\xbaH\x0e2\f\x18\xff\xff\xff\xff\xff\xff\xff\xff\x7f \x00R\bcommitId\x12#\n" +
+	" read_commit_node_disk_id_not_nil\x12\x1cdisk_id must not be nil UUID\x1a.this != '00000000-0000-0000-0000-000000000000'r\x03\xb0\x01\x01R\x06diskId\x12\x9c\x01\n" +
+	"\tcommit_id\x18\x02 \x01(\tB\x7f\xbaH|\xba\x01t\n" +
+	"\"read_commit_node_commit_id_not_nil\x12\x1ecommit_id must not be nil UUID\x1a.this != '00000000-0000-0000-0000-000000000000'r\x03\xb0\x01\x01R\bcommitId\x12#\n" +
 	"\x03ino\x18\x03 \x01(\x04B\x11\xbaH\x0e2\f\x18\xff\xff\xff\xff\xff\xff\xff\xff\x7f \x00R\x03ino\x12'\n" +
 	"\x06offset\x18\x04 \x01(\x04B\x0f\xbaH\f2\n" +
 	"\x18\xff\xff\xff\xff\xff\xff\xff\xff\x7fR\x06offset\x12\x1e\n" +
@@ -8190,12 +8183,14 @@ const file_storage_v1_storage_proto_rawDesc = "" +
 	"\n" +
 	"page_token\x18\a \x01(\tB_\xbaH\\\xba\x01T\n" +
 	"\x16diff_page_token_no_nul\x12\"page_token cannot contain NUL byte\x1a\x16!this.contains('\\x00')r\x03\x18\x80 R\tpageToken:\x8b\x01\xbaH\x87\x01\x1a\x84\x01\n" +
-	"%diff_branches_source_not_equal_target\x121source_branch and target_branch must be different\x1a(this.source_branch != this.target_branch\"\x84\x06\n" +
+	"%diff_branches_source_not_equal_target\x121source_branch and target_branch must be different\x1a(this.source_branch != this.target_branch\"\xf6\a\n" +
 	"\x12DiffCommitsRequest\x12\x90\x01\n" +
 	"\adisk_id\x18\x01 \x01(\tBw\xbaHt\xba\x01l\n" +
-	"\x1cdiff_commits_disk_id_not_nil\x12\x1cdisk_id must not be nil UUID\x1a.this != '00000000-0000-0000-0000-000000000000'r\x03\xb0\x01\x01R\x06diskId\x127\n" +
-	"\x0ebase_commit_id\x18\x02 \x01(\x04B\x11\xbaH\x0e2\f\x18\xff\xff\xff\xff\xff\xff\xff\xff\x7f \x00R\fbaseCommitId\x12;\n" +
-	"\x10source_commit_id\x18\x03 \x01(\x04B\x11\xbaH\x0e2\f\x18\xff\xff\xff\xff\xff\xff\xff\xff\x7f \x00R\x0esourceCommitId\x12\x83\x01\n" +
+	"\x1cdiff_commits_disk_id_not_nil\x12\x1cdisk_id must not be nil UUID\x1a.this != '00000000-0000-0000-0000-000000000000'r\x03\xb0\x01\x01R\x06diskId\x12\xad\x01\n" +
+	"\x0ebase_commit_id\x18\x02 \x01(\tB\x86\x01\xbaH\x82\x01\xba\x01z\n" +
+	"#diff_commits_base_commit_id_not_nil\x12#base_commit_id must not be nil UUID\x1a.this != '00000000-0000-0000-0000-000000000000'r\x03\xb0\x01\x01R\fbaseCommitId\x12\xb5\x01\n" +
+	"\x10source_commit_id\x18\x03 \x01(\tB\x8a\x01\xbaH\x86\x01\xba\x01~\n" +
+	"%diff_commits_source_commit_id_not_nil\x12%source_commit_id must not be nil UUID\x1a.this != '00000000-0000-0000-0000-000000000000'r\x03\xb0\x01\x01R\x0esourceCommitId\x12\x83\x01\n" +
 	"\vpath_prefix\x18\x04 \x01(\fBb\xbaH_\xba\x01W\n" +
 	"\x17diff_path_prefix_no_nul\x12#path_prefix cannot contain NUL byte\x1a\x17!this.contains(b'\\x00')z\x03\x18\x80 R\n" +
 	"pathPrefix\x12%\n" +
@@ -8219,9 +8214,9 @@ const file_storage_v1_storage_proto_rawDesc = "" +
 	"page_token\x18\x06 \x01(\tB_\xbaH\\\xba\x01T\n" +
 	"\x16diff_page_token_no_nul\x12\"page_token cannot contain NUL byte\x1a\x16!this.contains('\\x00')r\x03\x18\x80 R\tpageToken\"\x94\x02\n" +
 	"\fDiffResponse\x12$\n" +
-	"\x0ebase_commit_id\x18\x01 \x01(\x04R\fbaseCommitId\x12(\n" +
-	"\x10target_commit_id\x18\x02 \x01(\x04R\x0etargetCommitId\x12(\n" +
-	"\x10source_commit_id\x18\x03 \x01(\x04R\x0esourceCommitId\x121\n" +
+	"\x0ebase_commit_id\x18\x01 \x01(\tR\fbaseCommitId\x12(\n" +
+	"\x10target_commit_id\x18\x02 \x01(\tR\x0etargetCommitId\x12(\n" +
+	"\x10source_commit_id\x18\x03 \x01(\tR\x0esourceCommitId\x121\n" +
 	"\asummary\x18\x04 \x01(\v2\x17.storage.v1.DiffSummaryR\asummary\x12/\n" +
 	"\aentries\x18\x05 \x03(\v2\x15.storage.v1.DiffEntryR\aentries\x12&\n" +
 	"\x0fnext_page_token\x18\x06 \x01(\tR\rnextPageToken\"\x9a\x02\n" +
@@ -8235,7 +8230,7 @@ const file_storage_v1_storage_proto_rawDesc = "" +
 	"\a_targetB\t\n" +
 	"\a_source\"\xcc\x01\n" +
 	"\x13MergeConflictReport\x12\"\n" +
-	"\rlca_commit_id\x18\x01 \x01(\x04R\vlcaCommitId\x12'\n" +
+	"\rlca_commit_id\x18\x01 \x01(\tR\vlcaCommitId\x12'\n" +
 	"\x0ftotal_conflicts\x18\x02 \x01(\x04R\x0etotalConflicts\x127\n" +
 	"\tconflicts\x18\x03 \x03(\v2\x19.storage.v1.MergeConflictR\tconflicts\x12/\n" +
 	"\x13conflicts_truncated\x18\x04 \x01(\bR\x12conflictsTruncated\"\x80\t\n" +
@@ -8258,8 +8253,8 @@ const file_storage_v1_storage_proto_rawDesc = "" +
 	"\x05value\x18\x02 \x01(\x0e2\x19.storage.v1.MergeStrategyR\x05value:\x028\x01:\x8a\x01\xbaH\x86\x01\x1a\x83\x01\n" +
 	"$merge_branch_source_not_equal_target\x121source_branch and target_branch must be different\x1a(this.source_branch != this.target_branch\"\x95\x03\n" +
 	"\x13MergeBranchResponse\x12\"\n" +
-	"\rlca_commit_id\x18\x01 \x01(\x04R\vlcaCommitId\x12\x1b\n" +
-	"\tcommit_id\x18\x02 \x01(\x04R\bcommitId\x12!\n" +
+	"\rlca_commit_id\x18\x01 \x01(\tR\vlcaCommitId\x12\x1b\n" +
+	"\tcommit_id\x18\x02 \x01(\tR\bcommitId\x12!\n" +
 	"\ffast_forward\x18\x03 \x01(\bR\vfastForward\x12\x1c\n" +
 	"\n" +
 	"up_to_date\x18\x04 \x01(\bR\bupToDate\x12!\n" +
@@ -8269,14 +8264,13 @@ const file_storage_v1_storage_proto_rawDesc = "" +
 	"\x0fconflict_report\x18\b \x01(\v2\x1f.storage.v1.MergeConflictReportH\x02R\x0econflictReport\x88\x01\x01B\t\n" +
 	"\a_branchB\t\n" +
 	"\a_commitB\x12\n" +
-	"\x10_conflict_report*\x84\x01\n" +
+	"\x10_conflict_report*n\n" +
 	"\n" +
 	"CommitKind\x12\x1b\n" +
 	"\x17COMMIT_KIND_UNSPECIFIED\x10\x00\x12\x14\n" +
 	"\x10COMMIT_KIND_INIT\x10\x01\x12\x16\n" +
-	"\x12COMMIT_KIND_MANUAL\x10\x02\x12\x14\n" +
-	"\x10COMMIT_KIND_FORK\x10\x03\x12\x15\n" +
-	"\x11COMMIT_KIND_MERGE\x10\x04*i\n" +
+	"\x12COMMIT_KIND_MANUAL\x10\x02\x12\x15\n" +
+	"\x11COMMIT_KIND_MERGE\x10\x03*i\n" +
 	"\bDiffKind\x12\x19\n" +
 	"\x15DIFF_KIND_UNSPECIFIED\x10\x00\x12\x13\n" +
 	"\x0fDIFF_KIND_ADDED\x10\x01\x12\x16\n" +
@@ -8525,134 +8519,133 @@ var file_storage_v1_storage_proto_depIdxs = []int32{
 	71,  // 31: storage.v1.GetDiskResponse.disk:type_name -> storage.v1.Disk
 	71,  // 32: storage.v1.ListDisksResponse.disks:type_name -> storage.v1.Disk
 	71,  // 33: storage.v1.UpdateDiskResponse.disk:type_name -> storage.v1.Disk
-	73,  // 34: storage.v1.ForkBranchResponse.commit:type_name -> storage.v1.Commit
-	72,  // 35: storage.v1.ForkBranchResponse.branch:type_name -> storage.v1.Branch
-	72,  // 36: storage.v1.ListBranchesResponse.branches:type_name -> storage.v1.Branch
-	72,  // 37: storage.v1.ResetBranchResponse.branch:type_name -> storage.v1.Branch
-	73,  // 38: storage.v1.CreateCommitResponse.commit:type_name -> storage.v1.Commit
-	0,   // 39: storage.v1.ListCommitsRequest.kind:type_name -> storage.v1.CommitKind
-	73,  // 40: storage.v1.ListCommitsResponse.commits:type_name -> storage.v1.Commit
-	1,   // 41: storage.v1.DiffEntry.kind:type_name -> storage.v1.DiffKind
-	2,   // 42: storage.v1.DiffEntry.conflict:type_name -> storage.v1.ConflictKind
-	102, // 43: storage.v1.DiffEntry.base:type_name -> storage.v1.DiffNodeSummary
-	102, // 44: storage.v1.DiffEntry.target:type_name -> storage.v1.DiffNodeSummary
-	102, // 45: storage.v1.DiffEntry.source:type_name -> storage.v1.DiffNodeSummary
-	104, // 46: storage.v1.DiffResponse.summary:type_name -> storage.v1.DiffSummary
-	103, // 47: storage.v1.DiffResponse.entries:type_name -> storage.v1.DiffEntry
-	2,   // 48: storage.v1.MergeConflict.kind:type_name -> storage.v1.ConflictKind
-	102, // 49: storage.v1.MergeConflict.base:type_name -> storage.v1.DiffNodeSummary
-	102, // 50: storage.v1.MergeConflict.target:type_name -> storage.v1.DiffNodeSummary
-	102, // 51: storage.v1.MergeConflict.source:type_name -> storage.v1.DiffNodeSummary
-	109, // 52: storage.v1.MergeConflictReport.conflicts:type_name -> storage.v1.MergeConflict
-	3,   // 53: storage.v1.MergeBranchRequest.strategy:type_name -> storage.v1.MergeStrategy
-	113, // 54: storage.v1.MergeBranchRequest.path_strategies:type_name -> storage.v1.MergeBranchRequest.PathStrategiesEntry
-	72,  // 55: storage.v1.MergeBranchResponse.branch:type_name -> storage.v1.Branch
-	73,  // 56: storage.v1.MergeBranchResponse.commit:type_name -> storage.v1.Commit
-	110, // 57: storage.v1.MergeBranchResponse.conflict_report:type_name -> storage.v1.MergeConflictReport
-	3,   // 58: storage.v1.MergeBranchRequest.PathStrategiesEntry.value:type_name -> storage.v1.MergeStrategy
-	4,   // 59: storage.v1.StorageService.Lookup:input_type -> storage.v1.LookupRequest
-	6,   // 60: storage.v1.StorageService.GetAttr:input_type -> storage.v1.GetAttrRequest
-	8,   // 61: storage.v1.StorageService.SetAttr:input_type -> storage.v1.SetAttrRequest
-	10,  // 62: storage.v1.StorageService.Mknod:input_type -> storage.v1.MknodRequest
-	12,  // 63: storage.v1.StorageService.Mkdir:input_type -> storage.v1.MkdirRequest
-	14,  // 64: storage.v1.StorageService.Symlink:input_type -> storage.v1.SymlinkRequest
-	16,  // 65: storage.v1.StorageService.Readlink:input_type -> storage.v1.ReadlinkRequest
-	18,  // 66: storage.v1.StorageService.Link:input_type -> storage.v1.LinkRequest
-	20,  // 67: storage.v1.StorageService.Unlink:input_type -> storage.v1.UnlinkRequest
-	22,  // 68: storage.v1.StorageService.Rmdir:input_type -> storage.v1.RmdirRequest
-	24,  // 69: storage.v1.StorageService.Rename:input_type -> storage.v1.RenameRequest
-	26,  // 70: storage.v1.StorageService.Create:input_type -> storage.v1.CreateRequest
-	28,  // 71: storage.v1.StorageService.CreateTmpfile:input_type -> storage.v1.CreateTmpfileRequest
-	30,  // 72: storage.v1.StorageService.Read:input_type -> storage.v1.ReadRequest
-	32,  // 73: storage.v1.StorageService.Write:input_type -> storage.v1.WriteRequest
-	34,  // 74: storage.v1.StorageService.Fsync:input_type -> storage.v1.FsyncRequest
-	36,  // 75: storage.v1.StorageService.FsyncDir:input_type -> storage.v1.FsyncDirRequest
-	39,  // 76: storage.v1.StorageService.ReadDir:input_type -> storage.v1.ReadDirRequest
-	42,  // 77: storage.v1.StorageService.ReadDirPlus:input_type -> storage.v1.ReadDirPlusRequest
-	44,  // 78: storage.v1.StorageService.Fallocate:input_type -> storage.v1.FallocateRequest
-	46,  // 79: storage.v1.StorageService.SetXattr:input_type -> storage.v1.SetXattrRequest
-	48,  // 80: storage.v1.StorageService.GetXattr:input_type -> storage.v1.GetXattrRequest
-	50,  // 81: storage.v1.StorageService.ListXattr:input_type -> storage.v1.ListXattrRequest
-	52,  // 82: storage.v1.StorageService.RemoveXattr:input_type -> storage.v1.RemoveXattrRequest
-	54,  // 83: storage.v1.StorageService.StatFS:input_type -> storage.v1.StatFSRequest
-	56,  // 84: storage.v1.StorageService.ReclaimOrphan:input_type -> storage.v1.ReclaimOrphanRequest
-	58,  // 85: storage.v1.StorageService.MountBranch:input_type -> storage.v1.MountBranchRequest
-	60,  // 86: storage.v1.StorageService.RenewMount:input_type -> storage.v1.RenewMountRequest
-	62,  // 87: storage.v1.StorageService.UnmountBranch:input_type -> storage.v1.UnmountBranchRequest
-	65,  // 88: storage.v1.StorageService.ListMounts:input_type -> storage.v1.ListMountsRequest
-	67,  // 89: storage.v1.StorageService.EvictMounts:input_type -> storage.v1.EvictMountsRequest
-	74,  // 90: storage.v1.StorageService.CreateDisk:input_type -> storage.v1.CreateDiskRequest
-	76,  // 91: storage.v1.StorageService.GetDisk:input_type -> storage.v1.GetDiskRequest
-	78,  // 92: storage.v1.StorageService.ListDisks:input_type -> storage.v1.ListDisksRequest
-	80,  // 93: storage.v1.StorageService.UpdateDisk:input_type -> storage.v1.UpdateDiskRequest
-	82,  // 94: storage.v1.StorageService.DeleteDisk:input_type -> storage.v1.DeleteDiskRequest
-	84,  // 95: storage.v1.StorageService.ForkBranch:input_type -> storage.v1.ForkBranchRequest
-	86,  // 96: storage.v1.StorageService.ListBranches:input_type -> storage.v1.ListBranchesRequest
-	88,  // 97: storage.v1.StorageService.DeleteBranch:input_type -> storage.v1.DeleteBranchRequest
-	90,  // 98: storage.v1.StorageService.ResetBranch:input_type -> storage.v1.ResetBranchRequest
-	111, // 99: storage.v1.StorageService.MergeBranch:input_type -> storage.v1.MergeBranchRequest
-	92,  // 100: storage.v1.StorageService.CreateCommit:input_type -> storage.v1.CreateCommitRequest
-	94,  // 101: storage.v1.StorageService.ListCommits:input_type -> storage.v1.ListCommitsRequest
-	96,  // 102: storage.v1.StorageService.DeleteCommit:input_type -> storage.v1.DeleteCommitRequest
-	98,  // 103: storage.v1.StorageService.PruneCommits:input_type -> storage.v1.PruneCommitsRequest
-	100, // 104: storage.v1.StorageService.ReadCommitNode:input_type -> storage.v1.ReadCommitNodeRequest
-	105, // 105: storage.v1.StorageService.DiffBranches:input_type -> storage.v1.DiffBranchesRequest
-	106, // 106: storage.v1.StorageService.DiffCommits:input_type -> storage.v1.DiffCommitsRequest
-	107, // 107: storage.v1.StorageService.DiffWork:input_type -> storage.v1.DiffWorkRequest
-	5,   // 108: storage.v1.StorageService.Lookup:output_type -> storage.v1.LookupResponse
-	7,   // 109: storage.v1.StorageService.GetAttr:output_type -> storage.v1.GetAttrResponse
-	9,   // 110: storage.v1.StorageService.SetAttr:output_type -> storage.v1.SetAttrResponse
-	11,  // 111: storage.v1.StorageService.Mknod:output_type -> storage.v1.MknodResponse
-	13,  // 112: storage.v1.StorageService.Mkdir:output_type -> storage.v1.MkdirResponse
-	15,  // 113: storage.v1.StorageService.Symlink:output_type -> storage.v1.SymlinkResponse
-	17,  // 114: storage.v1.StorageService.Readlink:output_type -> storage.v1.ReadlinkResponse
-	19,  // 115: storage.v1.StorageService.Link:output_type -> storage.v1.LinkResponse
-	21,  // 116: storage.v1.StorageService.Unlink:output_type -> storage.v1.UnlinkResponse
-	23,  // 117: storage.v1.StorageService.Rmdir:output_type -> storage.v1.RmdirResponse
-	25,  // 118: storage.v1.StorageService.Rename:output_type -> storage.v1.RenameResponse
-	27,  // 119: storage.v1.StorageService.Create:output_type -> storage.v1.CreateResponse
-	29,  // 120: storage.v1.StorageService.CreateTmpfile:output_type -> storage.v1.CreateTmpfileResponse
-	31,  // 121: storage.v1.StorageService.Read:output_type -> storage.v1.ReadResponse
-	33,  // 122: storage.v1.StorageService.Write:output_type -> storage.v1.WriteResponse
-	35,  // 123: storage.v1.StorageService.Fsync:output_type -> storage.v1.FsyncResponse
-	37,  // 124: storage.v1.StorageService.FsyncDir:output_type -> storage.v1.FsyncDirResponse
-	40,  // 125: storage.v1.StorageService.ReadDir:output_type -> storage.v1.ReadDirResponse
-	43,  // 126: storage.v1.StorageService.ReadDirPlus:output_type -> storage.v1.ReadDirPlusResponse
-	45,  // 127: storage.v1.StorageService.Fallocate:output_type -> storage.v1.FallocateResponse
-	47,  // 128: storage.v1.StorageService.SetXattr:output_type -> storage.v1.SetXattrResponse
-	49,  // 129: storage.v1.StorageService.GetXattr:output_type -> storage.v1.GetXattrResponse
-	51,  // 130: storage.v1.StorageService.ListXattr:output_type -> storage.v1.ListXattrResponse
-	53,  // 131: storage.v1.StorageService.RemoveXattr:output_type -> storage.v1.RemoveXattrResponse
-	55,  // 132: storage.v1.StorageService.StatFS:output_type -> storage.v1.StatFSResponse
-	57,  // 133: storage.v1.StorageService.ReclaimOrphan:output_type -> storage.v1.ReclaimOrphanResponse
-	59,  // 134: storage.v1.StorageService.MountBranch:output_type -> storage.v1.MountBranchResponse
-	61,  // 135: storage.v1.StorageService.RenewMount:output_type -> storage.v1.RenewMountResponse
-	63,  // 136: storage.v1.StorageService.UnmountBranch:output_type -> storage.v1.UnmountBranchResponse
-	66,  // 137: storage.v1.StorageService.ListMounts:output_type -> storage.v1.ListMountsResponse
-	68,  // 138: storage.v1.StorageService.EvictMounts:output_type -> storage.v1.EvictMountsResponse
-	75,  // 139: storage.v1.StorageService.CreateDisk:output_type -> storage.v1.CreateDiskResponse
-	77,  // 140: storage.v1.StorageService.GetDisk:output_type -> storage.v1.GetDiskResponse
-	79,  // 141: storage.v1.StorageService.ListDisks:output_type -> storage.v1.ListDisksResponse
-	81,  // 142: storage.v1.StorageService.UpdateDisk:output_type -> storage.v1.UpdateDiskResponse
-	83,  // 143: storage.v1.StorageService.DeleteDisk:output_type -> storage.v1.DeleteDiskResponse
-	85,  // 144: storage.v1.StorageService.ForkBranch:output_type -> storage.v1.ForkBranchResponse
-	87,  // 145: storage.v1.StorageService.ListBranches:output_type -> storage.v1.ListBranchesResponse
-	89,  // 146: storage.v1.StorageService.DeleteBranch:output_type -> storage.v1.DeleteBranchResponse
-	91,  // 147: storage.v1.StorageService.ResetBranch:output_type -> storage.v1.ResetBranchResponse
-	112, // 148: storage.v1.StorageService.MergeBranch:output_type -> storage.v1.MergeBranchResponse
-	93,  // 149: storage.v1.StorageService.CreateCommit:output_type -> storage.v1.CreateCommitResponse
-	95,  // 150: storage.v1.StorageService.ListCommits:output_type -> storage.v1.ListCommitsResponse
-	97,  // 151: storage.v1.StorageService.DeleteCommit:output_type -> storage.v1.DeleteCommitResponse
-	99,  // 152: storage.v1.StorageService.PruneCommits:output_type -> storage.v1.PruneCommitsResponse
-	101, // 153: storage.v1.StorageService.ReadCommitNode:output_type -> storage.v1.ReadCommitNodeResponse
-	108, // 154: storage.v1.StorageService.DiffBranches:output_type -> storage.v1.DiffResponse
-	108, // 155: storage.v1.StorageService.DiffCommits:output_type -> storage.v1.DiffResponse
-	108, // 156: storage.v1.StorageService.DiffWork:output_type -> storage.v1.DiffResponse
-	108, // [108:157] is the sub-list for method output_type
-	59,  // [59:108] is the sub-list for method input_type
-	59,  // [59:59] is the sub-list for extension type_name
-	59,  // [59:59] is the sub-list for extension extendee
-	0,   // [0:59] is the sub-list for field type_name
+	72,  // 34: storage.v1.ForkBranchResponse.branch:type_name -> storage.v1.Branch
+	72,  // 35: storage.v1.ListBranchesResponse.branches:type_name -> storage.v1.Branch
+	72,  // 36: storage.v1.ResetBranchResponse.branch:type_name -> storage.v1.Branch
+	73,  // 37: storage.v1.CreateCommitResponse.commit:type_name -> storage.v1.Commit
+	0,   // 38: storage.v1.ListCommitsRequest.kind:type_name -> storage.v1.CommitKind
+	73,  // 39: storage.v1.ListCommitsResponse.commits:type_name -> storage.v1.Commit
+	1,   // 40: storage.v1.DiffEntry.kind:type_name -> storage.v1.DiffKind
+	2,   // 41: storage.v1.DiffEntry.conflict:type_name -> storage.v1.ConflictKind
+	102, // 42: storage.v1.DiffEntry.base:type_name -> storage.v1.DiffNodeSummary
+	102, // 43: storage.v1.DiffEntry.target:type_name -> storage.v1.DiffNodeSummary
+	102, // 44: storage.v1.DiffEntry.source:type_name -> storage.v1.DiffNodeSummary
+	104, // 45: storage.v1.DiffResponse.summary:type_name -> storage.v1.DiffSummary
+	103, // 46: storage.v1.DiffResponse.entries:type_name -> storage.v1.DiffEntry
+	2,   // 47: storage.v1.MergeConflict.kind:type_name -> storage.v1.ConflictKind
+	102, // 48: storage.v1.MergeConflict.base:type_name -> storage.v1.DiffNodeSummary
+	102, // 49: storage.v1.MergeConflict.target:type_name -> storage.v1.DiffNodeSummary
+	102, // 50: storage.v1.MergeConflict.source:type_name -> storage.v1.DiffNodeSummary
+	109, // 51: storage.v1.MergeConflictReport.conflicts:type_name -> storage.v1.MergeConflict
+	3,   // 52: storage.v1.MergeBranchRequest.strategy:type_name -> storage.v1.MergeStrategy
+	113, // 53: storage.v1.MergeBranchRequest.path_strategies:type_name -> storage.v1.MergeBranchRequest.PathStrategiesEntry
+	72,  // 54: storage.v1.MergeBranchResponse.branch:type_name -> storage.v1.Branch
+	73,  // 55: storage.v1.MergeBranchResponse.commit:type_name -> storage.v1.Commit
+	110, // 56: storage.v1.MergeBranchResponse.conflict_report:type_name -> storage.v1.MergeConflictReport
+	3,   // 57: storage.v1.MergeBranchRequest.PathStrategiesEntry.value:type_name -> storage.v1.MergeStrategy
+	4,   // 58: storage.v1.StorageService.Lookup:input_type -> storage.v1.LookupRequest
+	6,   // 59: storage.v1.StorageService.GetAttr:input_type -> storage.v1.GetAttrRequest
+	8,   // 60: storage.v1.StorageService.SetAttr:input_type -> storage.v1.SetAttrRequest
+	10,  // 61: storage.v1.StorageService.Mknod:input_type -> storage.v1.MknodRequest
+	12,  // 62: storage.v1.StorageService.Mkdir:input_type -> storage.v1.MkdirRequest
+	14,  // 63: storage.v1.StorageService.Symlink:input_type -> storage.v1.SymlinkRequest
+	16,  // 64: storage.v1.StorageService.Readlink:input_type -> storage.v1.ReadlinkRequest
+	18,  // 65: storage.v1.StorageService.Link:input_type -> storage.v1.LinkRequest
+	20,  // 66: storage.v1.StorageService.Unlink:input_type -> storage.v1.UnlinkRequest
+	22,  // 67: storage.v1.StorageService.Rmdir:input_type -> storage.v1.RmdirRequest
+	24,  // 68: storage.v1.StorageService.Rename:input_type -> storage.v1.RenameRequest
+	26,  // 69: storage.v1.StorageService.Create:input_type -> storage.v1.CreateRequest
+	28,  // 70: storage.v1.StorageService.CreateTmpfile:input_type -> storage.v1.CreateTmpfileRequest
+	30,  // 71: storage.v1.StorageService.Read:input_type -> storage.v1.ReadRequest
+	32,  // 72: storage.v1.StorageService.Write:input_type -> storage.v1.WriteRequest
+	34,  // 73: storage.v1.StorageService.Fsync:input_type -> storage.v1.FsyncRequest
+	36,  // 74: storage.v1.StorageService.FsyncDir:input_type -> storage.v1.FsyncDirRequest
+	39,  // 75: storage.v1.StorageService.ReadDir:input_type -> storage.v1.ReadDirRequest
+	42,  // 76: storage.v1.StorageService.ReadDirPlus:input_type -> storage.v1.ReadDirPlusRequest
+	44,  // 77: storage.v1.StorageService.Fallocate:input_type -> storage.v1.FallocateRequest
+	46,  // 78: storage.v1.StorageService.SetXattr:input_type -> storage.v1.SetXattrRequest
+	48,  // 79: storage.v1.StorageService.GetXattr:input_type -> storage.v1.GetXattrRequest
+	50,  // 80: storage.v1.StorageService.ListXattr:input_type -> storage.v1.ListXattrRequest
+	52,  // 81: storage.v1.StorageService.RemoveXattr:input_type -> storage.v1.RemoveXattrRequest
+	54,  // 82: storage.v1.StorageService.StatFS:input_type -> storage.v1.StatFSRequest
+	56,  // 83: storage.v1.StorageService.ReclaimOrphan:input_type -> storage.v1.ReclaimOrphanRequest
+	58,  // 84: storage.v1.StorageService.MountBranch:input_type -> storage.v1.MountBranchRequest
+	60,  // 85: storage.v1.StorageService.RenewMount:input_type -> storage.v1.RenewMountRequest
+	62,  // 86: storage.v1.StorageService.UnmountBranch:input_type -> storage.v1.UnmountBranchRequest
+	65,  // 87: storage.v1.StorageService.ListMounts:input_type -> storage.v1.ListMountsRequest
+	67,  // 88: storage.v1.StorageService.EvictMounts:input_type -> storage.v1.EvictMountsRequest
+	74,  // 89: storage.v1.StorageService.CreateDisk:input_type -> storage.v1.CreateDiskRequest
+	76,  // 90: storage.v1.StorageService.GetDisk:input_type -> storage.v1.GetDiskRequest
+	78,  // 91: storage.v1.StorageService.ListDisks:input_type -> storage.v1.ListDisksRequest
+	80,  // 92: storage.v1.StorageService.UpdateDisk:input_type -> storage.v1.UpdateDiskRequest
+	82,  // 93: storage.v1.StorageService.DeleteDisk:input_type -> storage.v1.DeleteDiskRequest
+	84,  // 94: storage.v1.StorageService.ForkBranch:input_type -> storage.v1.ForkBranchRequest
+	86,  // 95: storage.v1.StorageService.ListBranches:input_type -> storage.v1.ListBranchesRequest
+	88,  // 96: storage.v1.StorageService.DeleteBranch:input_type -> storage.v1.DeleteBranchRequest
+	90,  // 97: storage.v1.StorageService.ResetBranch:input_type -> storage.v1.ResetBranchRequest
+	111, // 98: storage.v1.StorageService.MergeBranch:input_type -> storage.v1.MergeBranchRequest
+	92,  // 99: storage.v1.StorageService.CreateCommit:input_type -> storage.v1.CreateCommitRequest
+	94,  // 100: storage.v1.StorageService.ListCommits:input_type -> storage.v1.ListCommitsRequest
+	96,  // 101: storage.v1.StorageService.DeleteCommit:input_type -> storage.v1.DeleteCommitRequest
+	98,  // 102: storage.v1.StorageService.PruneCommits:input_type -> storage.v1.PruneCommitsRequest
+	100, // 103: storage.v1.StorageService.ReadCommitNode:input_type -> storage.v1.ReadCommitNodeRequest
+	105, // 104: storage.v1.StorageService.DiffBranches:input_type -> storage.v1.DiffBranchesRequest
+	106, // 105: storage.v1.StorageService.DiffCommits:input_type -> storage.v1.DiffCommitsRequest
+	107, // 106: storage.v1.StorageService.DiffWork:input_type -> storage.v1.DiffWorkRequest
+	5,   // 107: storage.v1.StorageService.Lookup:output_type -> storage.v1.LookupResponse
+	7,   // 108: storage.v1.StorageService.GetAttr:output_type -> storage.v1.GetAttrResponse
+	9,   // 109: storage.v1.StorageService.SetAttr:output_type -> storage.v1.SetAttrResponse
+	11,  // 110: storage.v1.StorageService.Mknod:output_type -> storage.v1.MknodResponse
+	13,  // 111: storage.v1.StorageService.Mkdir:output_type -> storage.v1.MkdirResponse
+	15,  // 112: storage.v1.StorageService.Symlink:output_type -> storage.v1.SymlinkResponse
+	17,  // 113: storage.v1.StorageService.Readlink:output_type -> storage.v1.ReadlinkResponse
+	19,  // 114: storage.v1.StorageService.Link:output_type -> storage.v1.LinkResponse
+	21,  // 115: storage.v1.StorageService.Unlink:output_type -> storage.v1.UnlinkResponse
+	23,  // 116: storage.v1.StorageService.Rmdir:output_type -> storage.v1.RmdirResponse
+	25,  // 117: storage.v1.StorageService.Rename:output_type -> storage.v1.RenameResponse
+	27,  // 118: storage.v1.StorageService.Create:output_type -> storage.v1.CreateResponse
+	29,  // 119: storage.v1.StorageService.CreateTmpfile:output_type -> storage.v1.CreateTmpfileResponse
+	31,  // 120: storage.v1.StorageService.Read:output_type -> storage.v1.ReadResponse
+	33,  // 121: storage.v1.StorageService.Write:output_type -> storage.v1.WriteResponse
+	35,  // 122: storage.v1.StorageService.Fsync:output_type -> storage.v1.FsyncResponse
+	37,  // 123: storage.v1.StorageService.FsyncDir:output_type -> storage.v1.FsyncDirResponse
+	40,  // 124: storage.v1.StorageService.ReadDir:output_type -> storage.v1.ReadDirResponse
+	43,  // 125: storage.v1.StorageService.ReadDirPlus:output_type -> storage.v1.ReadDirPlusResponse
+	45,  // 126: storage.v1.StorageService.Fallocate:output_type -> storage.v1.FallocateResponse
+	47,  // 127: storage.v1.StorageService.SetXattr:output_type -> storage.v1.SetXattrResponse
+	49,  // 128: storage.v1.StorageService.GetXattr:output_type -> storage.v1.GetXattrResponse
+	51,  // 129: storage.v1.StorageService.ListXattr:output_type -> storage.v1.ListXattrResponse
+	53,  // 130: storage.v1.StorageService.RemoveXattr:output_type -> storage.v1.RemoveXattrResponse
+	55,  // 131: storage.v1.StorageService.StatFS:output_type -> storage.v1.StatFSResponse
+	57,  // 132: storage.v1.StorageService.ReclaimOrphan:output_type -> storage.v1.ReclaimOrphanResponse
+	59,  // 133: storage.v1.StorageService.MountBranch:output_type -> storage.v1.MountBranchResponse
+	61,  // 134: storage.v1.StorageService.RenewMount:output_type -> storage.v1.RenewMountResponse
+	63,  // 135: storage.v1.StorageService.UnmountBranch:output_type -> storage.v1.UnmountBranchResponse
+	66,  // 136: storage.v1.StorageService.ListMounts:output_type -> storage.v1.ListMountsResponse
+	68,  // 137: storage.v1.StorageService.EvictMounts:output_type -> storage.v1.EvictMountsResponse
+	75,  // 138: storage.v1.StorageService.CreateDisk:output_type -> storage.v1.CreateDiskResponse
+	77,  // 139: storage.v1.StorageService.GetDisk:output_type -> storage.v1.GetDiskResponse
+	79,  // 140: storage.v1.StorageService.ListDisks:output_type -> storage.v1.ListDisksResponse
+	81,  // 141: storage.v1.StorageService.UpdateDisk:output_type -> storage.v1.UpdateDiskResponse
+	83,  // 142: storage.v1.StorageService.DeleteDisk:output_type -> storage.v1.DeleteDiskResponse
+	85,  // 143: storage.v1.StorageService.ForkBranch:output_type -> storage.v1.ForkBranchResponse
+	87,  // 144: storage.v1.StorageService.ListBranches:output_type -> storage.v1.ListBranchesResponse
+	89,  // 145: storage.v1.StorageService.DeleteBranch:output_type -> storage.v1.DeleteBranchResponse
+	91,  // 146: storage.v1.StorageService.ResetBranch:output_type -> storage.v1.ResetBranchResponse
+	112, // 147: storage.v1.StorageService.MergeBranch:output_type -> storage.v1.MergeBranchResponse
+	93,  // 148: storage.v1.StorageService.CreateCommit:output_type -> storage.v1.CreateCommitResponse
+	95,  // 149: storage.v1.StorageService.ListCommits:output_type -> storage.v1.ListCommitsResponse
+	97,  // 150: storage.v1.StorageService.DeleteCommit:output_type -> storage.v1.DeleteCommitResponse
+	99,  // 151: storage.v1.StorageService.PruneCommits:output_type -> storage.v1.PruneCommitsResponse
+	101, // 152: storage.v1.StorageService.ReadCommitNode:output_type -> storage.v1.ReadCommitNodeResponse
+	108, // 153: storage.v1.StorageService.DiffBranches:output_type -> storage.v1.DiffResponse
+	108, // 154: storage.v1.StorageService.DiffCommits:output_type -> storage.v1.DiffResponse
+	108, // 155: storage.v1.StorageService.DiffWork:output_type -> storage.v1.DiffResponse
+	107, // [107:156] is the sub-list for method output_type
+	58,  // [58:107] is the sub-list for method input_type
+	58,  // [58:58] is the sub-list for extension type_name
+	58,  // [58:58] is the sub-list for extension extendee
+	0,   // [0:58] is the sub-list for field type_name
 }
 
 func init() { file_storage_v1_storage_proto_init() }

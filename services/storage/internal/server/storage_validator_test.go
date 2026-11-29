@@ -22,16 +22,18 @@ import (
 )
 
 const (
-	testValidDiskID   = "11111111-1111-7111-8111-111111111111"
-	testValidMountID  = "22222222-2222-7222-8222-222222222222"
-	testNilUUID       = "00000000-0000-0000-0000-000000000000"
-	testBranchMain    = "main"
-	testBranchFeat    = "feat"
-	testOverMaxInt64  = uint64(math.MaxInt64) + 1
-	testMaxReadWrite  = 4 << 20
-	testMaxNameBytes  = 255
-	testMaxXattrValue = 65536
-	testMaxTargetLen  = 4095
+	testValidDiskID    = "11111111-1111-7111-8111-111111111111"
+	testValidMountID   = "22222222-2222-7222-8222-222222222222"
+	testValidCommitID1 = "33333333-3333-7333-8333-333333333333"
+	testValidCommitID2 = "44444444-4444-7444-8444-444444444444"
+	testNilUUID        = "00000000-0000-0000-0000-000000000000"
+	testBranchMain     = "main"
+	testBranchFeat     = "feat"
+	testOverMaxInt64   = uint64(math.MaxInt64) + 1
+	testMaxReadWrite   = 4 << 20
+	testMaxNameBytes   = 255
+	testMaxXattrValue  = 65536
+	testMaxTargetLen   = 4095
 )
 
 func requireValidationErrorInfo(t *testing.T, st *status.Status, wantReason string) {
@@ -100,17 +102,17 @@ func TestStorageValidator_GivenValidExtremeRequests_WhenValidated_ThenSucceeds(t
 	validBranch := &storagev1.Branch{
 		DiskId:       testValidDiskID,
 		Name:         testBranchFeat,
-		HeadCommitId: 2,
+		HeadCommitId: testValidCommitID2,
 		WriterEpoch:  1,
 		CreatedAt:    now,
 		UpdatedAt:    now,
 	}
 	validCommit := &storagev1.Commit{
 		DiskId:    testValidDiskID,
-		CommitId:  2,
-		ParentId:  1,
-		Kind:      storagev1.CommitKind_COMMIT_KIND_FORK,
-		Message:   "fork feat",
+		CommitId:  testValidCommitID2,
+		ParentId:  testValidCommitID1,
+		Kind:      storagev1.CommitKind_COMMIT_KIND_MANUAL,
+		Message:   "manual commit",
 		CreatedAt: now,
 	}
 
@@ -225,11 +227,19 @@ func TestStorageValidator_GivenValidExtremeRequests_WhenValidated_ThenSucceeds(t
 		},
 		{
 			name: "fork_branch_valid",
-			msg:  &storagev1.ForkBranchRequest{DiskId: testValidDiskID, SourceBranch: testBranchMain, NewBranch: testBranchFeat, Message: "fork"},
+			msg:  &storagev1.ForkBranchRequest{DiskId: testValidDiskID, SourceBranch: testBranchMain, NewBranch: testBranchFeat},
+		},
+		{
+			name: "fork_branch_from_commit_valid",
+			msg:  &storagev1.ForkBranchRequest{DiskId: testValidDiskID, NewBranch: testBranchFeat, FromCommitId: testValidCommitID1},
 		},
 		{
 			name: "fork_branch_response",
-			msg:  &storagev1.ForkBranchResponse{Commit: validCommit, Branch: validBranch},
+			msg:  &storagev1.ForkBranchResponse{Branch: validBranch},
+		},
+		{
+			name: "commit_entity",
+			msg:  validCommit,
 		},
 		{
 			name: "list_branches_valid",
@@ -241,7 +251,7 @@ func TestStorageValidator_GivenValidExtremeRequests_WhenValidated_ThenSucceeds(t
 		},
 		{
 			name: "reset_branch_valid",
-			msg:  &storagev1.ResetBranchRequest{DiskId: testValidDiskID, Branch: testBranchFeat, TargetCommitId: 1},
+			msg:  &storagev1.ResetBranchRequest{DiskId: testValidDiskID, Branch: testBranchFeat, TargetCommitId: testValidCommitID1},
 		},
 		{
 			name: "merge_branch_valid",
@@ -265,7 +275,7 @@ func TestStorageValidator_GivenValidExtremeRequests_WhenValidated_ThenSucceeds(t
 		},
 		{
 			name: "delete_commit_valid",
-			msg:  &storagev1.DeleteCommitRequest{DiskId: testValidDiskID, CommitId: 2},
+			msg:  &storagev1.DeleteCommitRequest{DiskId: testValidDiskID, CommitId: testValidCommitID2},
 		},
 		{
 			name: "prune_commits_valid",
@@ -273,7 +283,7 @@ func TestStorageValidator_GivenValidExtremeRequests_WhenValidated_ThenSucceeds(t
 		},
 		{
 			name: "read_commit_node_valid",
-			msg:  &storagev1.ReadCommitNodeRequest{DiskId: testValidDiskID, CommitId: 1, Ino: 2, Offset: 0, Size: testMaxReadWrite},
+			msg:  &storagev1.ReadCommitNodeRequest{DiskId: testValidDiskID, CommitId: testValidCommitID1, Ino: 2, Offset: 0, Size: testMaxReadWrite},
 		},
 		{
 			name: "diff_branches_valid",
@@ -281,7 +291,7 @@ func TestStorageValidator_GivenValidExtremeRequests_WhenValidated_ThenSucceeds(t
 		},
 		{
 			name: "diff_commits_valid",
-			msg:  &storagev1.DiffCommitsRequest{DiskId: testValidDiskID, BaseCommitId: 1, SourceCommitId: 2, PageSize: 1000},
+			msg:  &storagev1.DiffCommitsRequest{DiskId: testValidDiskID, BaseCommitId: testValidCommitID1, SourceCommitId: testValidCommitID2, PageSize: 1000},
 		},
 		{
 			name: "diff_work_valid",
@@ -535,13 +545,17 @@ func TestStorageValidator_GivenOutOfRangeNumericOrControlFields_WhenValidated_Th
 		{name: "delete_disk_nil_uuid", msg: &storagev1.DeleteDiskRequest{DiskId: testNilUUID}},
 		{name: "disk_missing_default_branch", msg: &storagev1.Disk{DiskId: testValidDiskID, MaxBytes: 1024, CreatedAt: now, UpdatedAt: now}},
 		{name: "fork_branch_same_name", msg: &storagev1.ForkBranchRequest{DiskId: testValidDiskID, SourceBranch: testBranchMain, NewBranch: testBranchMain}},
-		{name: "fork_branch_empty_source", msg: &storagev1.ForkBranchRequest{DiskId: testValidDiskID, SourceBranch: "", NewBranch: testBranchFeat}},
+		{name: "fork_branch_empty_source_and_commit", msg: &storagev1.ForkBranchRequest{DiskId: testValidDiskID, SourceBranch: "", NewBranch: testBranchFeat}},
+		{name: "fork_branch_both_source_and_commit", msg: &storagev1.ForkBranchRequest{DiskId: testValidDiskID, SourceBranch: testBranchMain, NewBranch: testBranchFeat, FromCommitId: testValidCommitID1}},
+		{name: "fork_branch_invalid_from_commit", msg: &storagev1.ForkBranchRequest{DiskId: testValidDiskID, NewBranch: testBranchFeat, FromCommitId: "not-a-uuid"}},
+		{name: "fork_branch_nil_from_commit", msg: &storagev1.ForkBranchRequest{DiskId: testValidDiskID, NewBranch: testBranchFeat, FromCommitId: testNilUUID}},
 		{name: "fork_branch_empty_new", msg: &storagev1.ForkBranchRequest{DiskId: testValidDiskID, SourceBranch: testBranchMain, NewBranch: ""}},
 		{name: "fork_branch_response_missing_fields", msg: &storagev1.ForkBranchResponse{}},
 		{name: "list_branches_nil_disk", msg: &storagev1.ListBranchesRequest{DiskId: testNilUUID}},
 		{name: "delete_branch_empty_branch", msg: &storagev1.DeleteBranchRequest{DiskId: testValidDiskID}},
-		{name: "reset_branch_zero_commit", msg: &storagev1.ResetBranchRequest{DiskId: testValidDiskID, Branch: testBranchMain, TargetCommitId: 0}},
-		{name: "reset_branch_over_max_commit", msg: &storagev1.ResetBranchRequest{DiskId: testValidDiskID, Branch: testBranchMain, TargetCommitId: testOverMaxInt64}},
+		{name: "reset_branch_empty_commit", msg: &storagev1.ResetBranchRequest{DiskId: testValidDiskID, Branch: testBranchMain, TargetCommitId: ""}},
+		{name: "reset_branch_invalid_commit", msg: &storagev1.ResetBranchRequest{DiskId: testValidDiskID, Branch: testBranchMain, TargetCommitId: "not-a-uuid"}},
+		{name: "reset_branch_nil_commit", msg: &storagev1.ResetBranchRequest{DiskId: testValidDiskID, Branch: testBranchMain, TargetCommitId: testNilUUID}},
 		{name: "merge_branch_same_branch", msg: &storagev1.MergeBranchRequest{DiskId: testValidDiskID, SourceBranch: testBranchMain, TargetBranch: testBranchMain}},
 		{name: "merge_branch_invalid_strategy", msg: &storagev1.MergeBranchRequest{DiskId: testValidDiskID, SourceBranch: testBranchFeat, TargetBranch: testBranchMain, Strategy: storagev1.MergeStrategy(99)}},
 		{name: "merge_branch_unspecified_path_strategy", msg: &storagev1.MergeBranchRequest{DiskId: testValidDiskID, SourceBranch: testBranchFeat, TargetBranch: testBranchMain, PathStrategies: map[string]storagev1.MergeStrategy{"a": storagev1.MergeStrategy_MERGE_STRATEGY_UNSPECIFIED}}},
@@ -550,14 +564,18 @@ func TestStorageValidator_GivenOutOfRangeNumericOrControlFields_WhenValidated_Th
 		{name: "create_commit_nul_message", msg: &storagev1.CreateCommitRequest{DiskId: testValidDiskID, Branch: testBranchMain, Message: "a\x00b"}},
 		{name: "list_commits_invalid_kind", msg: &storagev1.ListCommitsRequest{DiskId: testValidDiskID, Kind: storagev1.CommitKind(99)}},
 		{name: "list_commits_page_size_over_1000", msg: &storagev1.ListCommitsRequest{DiskId: testValidDiskID, PageSize: 1001}},
-		{name: "delete_commit_zero_id", msg: &storagev1.DeleteCommitRequest{DiskId: testValidDiskID, CommitId: 0}},
+		{name: "delete_commit_empty_id", msg: &storagev1.DeleteCommitRequest{DiskId: testValidDiskID, CommitId: ""}},
+		{name: "delete_commit_invalid_id", msg: &storagev1.DeleteCommitRequest{DiskId: testValidDiskID, CommitId: "bad-uuid"}},
+		{name: "delete_commit_nil_id", msg: &storagev1.DeleteCommitRequest{DiskId: testValidDiskID, CommitId: testNilUUID}},
 		{name: "prune_commits_nil_disk", msg: &storagev1.PruneCommitsRequest{DiskId: testNilUUID}},
-		{name: "read_commit_node_zero_commit", msg: &storagev1.ReadCommitNodeRequest{DiskId: testValidDiskID, CommitId: 0, Ino: 1, Size: 64}},
-		{name: "read_commit_node_zero_ino", msg: &storagev1.ReadCommitNodeRequest{DiskId: testValidDiskID, CommitId: 1, Ino: 0, Size: 64}},
-		{name: "read_commit_node_size_over_4mib", msg: &storagev1.ReadCommitNodeRequest{DiskId: testValidDiskID, CommitId: 1, Ino: 1, Size: testMaxReadWrite + 1}},
+		{name: "read_commit_node_empty_commit", msg: &storagev1.ReadCommitNodeRequest{DiskId: testValidDiskID, CommitId: "", Ino: 1, Size: 64}},
+		{name: "read_commit_node_invalid_commit", msg: &storagev1.ReadCommitNodeRequest{DiskId: testValidDiskID, CommitId: "bad", Ino: 1, Size: 64}},
+		{name: "read_commit_node_zero_ino", msg: &storagev1.ReadCommitNodeRequest{DiskId: testValidDiskID, CommitId: testValidCommitID1, Ino: 0, Size: 64}},
+		{name: "read_commit_node_size_over_4mib", msg: &storagev1.ReadCommitNodeRequest{DiskId: testValidDiskID, CommitId: testValidCommitID1, Ino: 1, Size: testMaxReadWrite + 1}},
 		{name: "diff_branches_same_branch", msg: &storagev1.DiffBranchesRequest{DiskId: testValidDiskID, SourceBranch: testBranchMain, TargetBranch: testBranchMain}},
-		{name: "diff_commits_same_commit", msg: &storagev1.DiffCommitsRequest{DiskId: testValidDiskID, BaseCommitId: 1, SourceCommitId: 1}},
-		{name: "diff_commits_zero_base", msg: &storagev1.DiffCommitsRequest{DiskId: testValidDiskID, BaseCommitId: 0, SourceCommitId: 2}},
+		{name: "diff_commits_same_commit", msg: &storagev1.DiffCommitsRequest{DiskId: testValidDiskID, BaseCommitId: testValidCommitID1, SourceCommitId: testValidCommitID1}},
+		{name: "diff_commits_empty_base", msg: &storagev1.DiffCommitsRequest{DiskId: testValidDiskID, BaseCommitId: "", SourceCommitId: testValidCommitID2}},
+		{name: "diff_commits_bad_source", msg: &storagev1.DiffCommitsRequest{DiskId: testValidDiskID, BaseCommitId: testValidCommitID1, SourceCommitId: "bad-uuid"}},
 		{name: "diff_work_empty_branch", msg: &storagev1.DiffWorkRequest{DiskId: testValidDiskID}},
 	}
 

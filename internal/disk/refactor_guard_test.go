@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 )
 
@@ -58,7 +59,7 @@ func TestStep11_SyncWAL_ConcurrentFsyncCoalescing(t *testing.T) {
 	var enterOnce sync.Once
 	var walSyncs atomic.Int32
 
-	disk.packs.syncFileHook = func(_ uint64) error {
+	disk.packs.syncFileHook = func(_ uuid.UUID) error {
 		enterOnce.Do(func() {
 			close(waveEntered)
 			<-releaseWave
@@ -129,7 +130,7 @@ func TestStep11_SyncWAL_PackSyncErrorDoesNotAdvanceSyncedGen(t *testing.T) {
 
 	var walSyncs atomic.Int32
 	failSync.Store(true)
-	disk.packs.syncFileHook = func(_ uint64) error {
+	disk.packs.syncFileHook = func(_ uuid.UUID) error {
 		if failSync.Load() {
 			return injectedErr
 		}
@@ -192,7 +193,7 @@ func TestStep11_SyncWAL_CallerCancelDoesNotAbortPeerWaiters(t *testing.T) {
 	waveEntered := make(chan struct{})
 	releaseWave := make(chan struct{})
 	var enterOnce sync.Once
-	disk.packs.syncFileHook = func(_ uint64) error {
+	disk.packs.syncFileHook = func(_ uuid.UUID) error {
 		enterOnce.Do(func() {
 			close(waveEntered)
 			<-releaseWave
@@ -311,7 +312,7 @@ func TestStep11_Fsync_LockFreeAndCleanSkipsSync(t *testing.T) {
 			walSyncs.Add(1)
 		}
 	}
-	disk.packs.syncFileHook = func(_ uint64) error {
+	disk.packs.syncFileHook = func(_ uuid.UUID) error {
 		packSyncs.Add(1)
 		return nil
 	}
@@ -395,9 +396,13 @@ func TestStep13_WorkLayerFirstHit_ZeroCommitReadsAndCommitCacheHits(t *testing.T
 	require.NoError(t, err)
 	require.Equal(t, basePayload, gotBase)
 
+	commits, err := disk.ListCommits()
+	require.NoError(t, err)
+	initCommitID := commits[len(commits)-1].ID
+
 	disk.commitCacheMu.RLock()
 	cachedAfterBaseHit := len(disk.commitCache)
-	_, initCached := disk.commitCache[1]
+	_, initCached := disk.commitCache[initCommitID]
 	disk.commitCacheMu.RUnlock()
 	require.Equal(t, chainDepth+1, cachedAfterBaseHit)
 	require.False(t, initCached)
@@ -480,7 +485,7 @@ func TestStep13_CommitCacheInvalidation_StaleSnapshotAndConcurrentPrune_Race(t *
 	require.False(t, childBackfilled)
 	require.False(t, parentBackfilled)
 
-	var createdIDs []uint64
+	var createdIDs []uuid.UUID
 	for i := range 20 {
 		_, wErr := disk.Write(ctx, DefaultBranchName, f.Ino, 0, []byte(fmt.Sprintf("r-%d", i)))
 		require.NoError(t, wErr)
@@ -527,7 +532,7 @@ func TestStep13_CommitCacheInvalidation_StaleSnapshotAndConcurrentPrune_Race(t *
 	disk.commitCacheMu.RLock()
 	for _, id := range createdIDs {
 		_, present := disk.commitCache[id]
-		require.False(t, present, "pruned commit %d must not remain in commitCache", id)
+		require.False(t, present, "pruned commit %s must not remain in commitCache", id)
 	}
 	disk.commitCacheMu.RUnlock()
 

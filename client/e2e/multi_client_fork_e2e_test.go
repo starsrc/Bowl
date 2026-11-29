@@ -44,14 +44,9 @@ type forkBranchJSON struct {
 	Branch struct {
 		DiskID       string `json:"disk_id"`
 		Name         string `json:"name"`
-		HeadCommitID uint64 `json:"head_commit_id"`
+		HeadCommitID string `json:"head_commit_id"`
 		WriterEpoch  uint64 `json:"writer_epoch"`
 	} `json:"branch"`
-	Commit struct {
-		CommitID uint64 `json:"commit_id"`
-		DiskID   string `json:"disk_id"`
-		Kind     string `json:"kind"`
-	} `json:"commit"`
 }
 
 func startIsolatedForkTrigger(t *testing.T) func(diskID, fromBranch, newBranch string) forkBranchJSON {
@@ -108,7 +103,7 @@ for line in sys.stdin:
 		require.NoError(t, json.Unmarshal([]byte(res.Stdout), &forked), "解析 branch create JSON 失败: %s", res.Stdout)
 		require.Equal(t, diskID, forked.Branch.DiskID)
 		require.Equal(t, newBranch, forked.Branch.Name)
-		require.Positive(t, forked.Commit.CommitID)
+		require.NotEmpty(t, forked.Branch.HeadCommitID)
 		return forked
 	}
 }
@@ -120,7 +115,7 @@ func forkOnlineBranch(t *testing.T, diskID, fromBranch, newBranch string) forkBr
 	require.NoError(t, json.Unmarshal([]byte(out), &forked))
 	require.Equal(t, diskID, forked.Branch.DiskID)
 	require.Equal(t, newBranch, forked.Branch.Name)
-	require.Positive(t, forked.Commit.CommitID)
+	require.NotEmpty(t, forked.Branch.HeadCommitID)
 	return forked
 }
 

@@ -30,6 +30,7 @@ func TestClientE2E_ForkDiffPatchMergeAndFUSEMountVerification(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(mpMain1, "shared.txt"), []byte("line1\nbase\n"), 0o644))
 	require.NoError(t, os.WriteFile(filepath.Join(mpMain1, "base.txt"), []byte("keep\n"), 0o644))
 	stopMain1()
+	runBowlSuccess(t, "commit", "create", "-d", diskID, "--branch", "main", "--endpoint", endpoint, "-m", "base changes", "-q")
 
 	featOut := runBowlSuccess(t, "branch", "create", "feat", "-d", diskID, "--from", "main", "--endpoint", endpoint, "-q")
 	featBranch := strings.TrimSpace(featOut)

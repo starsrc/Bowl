@@ -6,11 +6,12 @@ import (
 	"math"
 
 	"github.com/cockroachdb/pebble/v2"
+	"github.com/google/uuid"
 )
 
 var securityCapabilityXattr = []byte("security.capability")
 
-func clearSecurityCapability(batch *pebble.Batch, dk diskKeys, work uint64, cursor *branchLayerCursor, ino uint64) error {
+func clearSecurityCapability(batch *pebble.Batch, dk diskKeys, work uuid.UUID, cursor *branchLayerCursor, ino uint64) error {
 	_, err := cursor.getXattr(ino, securityCapabilityXattr)
 	if errors.Is(err, ErrNoData) {
 		return nil
@@ -98,7 +99,7 @@ func (d *DiskStore) Mknod(ctx context.Context, branch string, parentIno uint64, 
 			return err
 		}
 
-		work := bm.WorkLayerID
+		work := bm.WorkDeltaID
 		if setErr := batch.Set(dk.LayerInodeKey(work, child.Ino), EncodeLiveEnvelope(childRaw), nil); setErr != nil {
 			return setErr
 		}
@@ -230,7 +231,7 @@ func (d *DiskStore) Fallocate(ctx context.Context, branch string, ino, offset, l
 			return ErrPerm
 		}
 
-		work := bm.WorkLayerID
+		work := bm.WorkDeltaID
 		end := offset + length
 		oldSize := inode.Size
 		newSize := oldSize

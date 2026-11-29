@@ -344,7 +344,7 @@ func TestObservability_GivenDeleteCommitEBUSYAndEpochRequests_OnlyFencesEpochCar
 
 	_, err = client.DeleteCommit(context.Background(), connect.NewRequest(&storagev1.DeleteCommitRequest{
 		DiskId:   "11111111-1111-4111-8111-111111111111",
-		CommitId: 1,
+		CommitId: "22222222-2222-7222-8222-222222222222",
 	}))
 	require.Error(t, err)
 	require.Equal(t, connect.CodeFailedPrecondition, connect.CodeOf(err))

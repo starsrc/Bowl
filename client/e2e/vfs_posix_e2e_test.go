@@ -881,6 +881,12 @@ func TestVFS_Step31_StatfsExt4BranchUsageAndQuotaCap(t *testing.T) {
 	diskID := created.Msg.GetDisk().GetDiskId()
 	registerDiskCleanup(t, client, diskID)
 
+	initBranches, err := client.ListBranches(ctx, connect.NewRequest(&storagev1.ListBranchesRequest{DiskId: diskID}))
+	require.NoError(t, err)
+	require.Len(t, initBranches.Msg.GetBranches(), 1)
+	initCommitID := initBranches.Msg.GetBranches()[0].GetHeadCommitId()
+	require.NotEmpty(t, initCommitID)
+
 	statfsBytes := func(mp string) (total, used, avail uint64) {
 		t.Helper()
 		var st unix.Statfs_t
@@ -907,25 +913,28 @@ func TestVFS_Step31_StatfsExt4BranchUsageAndQuotaCap(t *testing.T) {
 	require.Equal(t, sixMiB, used)
 	require.Equal(t, twoMiB, avail)
 
+	stop()
+
 	runBowlSuccess(t, "commit", "create", "-d", diskID, "--branch", "main", "--endpoint", endpoint, "-m", "step31-6m", "-q")
 
-	require.NoError(t, os.Remove(aPath))
+	mountpoint2, stop2 := mountWithCleanup(t, endpoint, diskID)
+	require.NoError(t, os.Remove(filepath.Join(mountpoint2, "a.bin")))
 
-	total, used, avail = statfsBytes(mountpoint)
+	total, used, avail = statfsBytes(mountpoint2)
 	require.Equal(t, quotaBytes, total)
-	require.Equal(t, twoMiB, used)
+	require.Equal(t, sixMiB, used)
 	require.Equal(t, twoMiB, avail)
 
 	diskAfterUnlink, err := client.GetDisk(ctx, connect.NewRequest(&storagev1.GetDiskRequest{DiskId: diskID}))
 	require.NoError(t, err)
 	require.Equal(t, sixMiB, diskAfterUnlink.Msg.GetDisk().GetUsedBytes())
 
-	stop()
+	stop2()
 
 	_, err = client.ResetBranch(ctx, connect.NewRequest(&storagev1.ResetBranchRequest{
 		DiskId:         diskID,
 		Branch:         "main",
-		TargetCommitId: 1,
+		TargetCommitId: initCommitID,
 	}))
 	require.NoError(t, err)
 

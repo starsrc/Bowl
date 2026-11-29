@@ -15,14 +15,14 @@ func TestDiff_GivenInvalidOrAmbiguousModes_ReturnsExit2(t *testing.T) {
 	requireCLIError2(t, "disk ID is required", "diff", "main..feat")
 	requireCLIError2(t, "specify one diff mode", "diff", "-d", testDiskID1)
 	requireCLIError2(t, "cannot combine", "diff", "main..feat", "--work", "-d", testDiskID1)
-	requireCLIError2(t, "cannot combine", "diff", "main..feat", "--commits", "1..2", "-d", testDiskID1)
-	requireCLIError2(t, "cannot combine", "diff", "--work", "--commits", "1..2", "-d", testDiskID1)
+	requireCLIError2(t, "cannot combine", "diff", "main..feat", "--commits", fakeCommitUUID(1)+".."+fakeCommitUUID(2), "-d", testDiskID1)
+	requireCLIError2(t, "cannot combine", "diff", "--work", "--commits", fakeCommitUUID(1)+".."+fakeCommitUUID(2), "-d", testDiskID1)
 	requireCLIError2(t, "--branch can only be used with --work", "diff", "main..feat", "--branch", "main", "-d", testDiskID1)
 	requireCLIError2(t, "expected <left>..<right>", "diff", "main", "-d", testDiskID1)
 	requireCLIError2(t, "both sides of '..' are required", "diff", "main..", "-d", testDiskID1)
 	requireCLIError2(t, "must be different", "diff", "main..main", "-d", testDiskID1)
-	requireCLIError2(t, "invalid base commit ID", "diff", "--commits", "0..2", "-d", testDiskID1)
-	requireCLIError2(t, "must be different", "diff", "--commits", "2..2", "-d", testDiskID1)
+	requireCLIError2(t, "invalid base commit ID", "diff", "--commits", "0.."+fakeCommitUUID(2), "-d", testDiskID1)
+	requireCLIError2(t, "must be different", "diff", "--commits", fakeCommitUUID(2)+".."+fakeCommitUUID(2), "-d", testDiskID1)
 }
 
 func TestDiff_GivenBranchCommitAndWorkModesWithPatch_ReadsExpectedNodes(t *testing.T) {
@@ -32,12 +32,12 @@ func TestDiff_GivenBranchCommitAndWorkModesWithPatch_ReadsExpectedNodes(t *testi
 	setDiskStorageFake(rt, storage)
 
 	t.Run("Mode1BranchDiffWithPatch", func(t *testing.T) {
-		storage.seedCommitFile(testDiskID1, 10, 100, 0o100644, []byte("hello\nold\n"))
-		storage.seedCommitFile(testDiskID1, 20, 200, 0o100644, []byte("hello\nnew\n"))
+		storage.seedCommitFile(testDiskID1, fakeCommitUUID(10), 100, 0o100644, []byte("hello\nold\n"))
+		storage.seedCommitFile(testDiskID1, fakeCommitUUID(20), 200, 0o100644, []byte("hello\nnew\n"))
 		storage.diffResponse = &storagev1.DiffResponse{
-			BaseCommitId:   5,
-			TargetCommitId: 10,
-			SourceCommitId: 20,
+			BaseCommitId:   fakeCommitUUID(5),
+			TargetCommitId: fakeCommitUUID(10),
+			SourceCommitId: fakeCommitUUID(20),
 			Summary:        &storagev1.DiffSummary{Modified: 1},
 			Entries: []*storagev1.DiffEntry{
 				{
@@ -65,11 +65,13 @@ func TestDiff_GivenBranchCommitAndWorkModesWithPatch_ReadsExpectedNodes(t *testi
 	})
 
 	t.Run("Mode2CommitDiffWithPatch", func(t *testing.T) {
-		storage.seedCommitFile(testDiskID1, 3, 300, 0o100644, []byte("v1\n"))
-		storage.seedCommitFile(testDiskID1, 7, 301, 0o100644, []byte("v2\n"))
+		c3 := fakeCommitUUID(3)
+		c7 := fakeCommitUUID(7)
+		storage.seedCommitFile(testDiskID1, c3, 300, 0o100644, []byte("v1\n"))
+		storage.seedCommitFile(testDiskID1, c7, 301, 0o100644, []byte("v2\n"))
 		storage.diffResponse = &storagev1.DiffResponse{
-			BaseCommitId:   3,
-			SourceCommitId: 7,
+			BaseCommitId:   c3,
+			SourceCommitId: c7,
 			Summary:        &storagev1.DiffSummary{Modified: 1},
 			Entries: []*storagev1.DiffEntry{
 				{
@@ -81,11 +83,11 @@ func TestDiff_GivenBranchCommitAndWorkModesWithPatch_ReadsExpectedNodes(t *testi
 			},
 		}
 
-		code, jsonOut, errOut := runCLIWithRuntime(rt, "diff", "--commits", "3..7", "-p", "--json", "-d", testDiskID1)
+		code, jsonOut, errOut := runCLIWithRuntime(rt, "diff", "--commits", c3+".."+c7, "-p", "--json", "-d", testDiskID1)
 		require.Equal(t, 0, code, errOut)
 		require.Empty(t, errOut)
-		require.Equal(t, uint64(3), storage.lastDiffCommitsReq.GetBaseCommitId())
-		require.Equal(t, uint64(7), storage.lastDiffCommitsReq.GetSourceCommitId())
+		require.Equal(t, c3, storage.lastDiffCommitsReq.GetBaseCommitId())
+		require.Equal(t, c7, storage.lastDiffCommitsReq.GetSourceCommitId())
 		var res diffResultJSON
 		require.NoError(t, json.Unmarshal([]byte(jsonOut), &res))
 		require.Equal(t, "commits", res.Mode)
@@ -95,12 +97,13 @@ func TestDiff_GivenBranchCommitAndWorkModesWithPatch_ReadsExpectedNodes(t *testi
 	})
 
 	t.Run("Mode3WorkDiffWithLiveReadAndReadlink", func(t *testing.T) {
-		storage.seedCommitFile(testDiskID1, 9, 400, 0o100644, []byte("committed\n"))
+		c9 := fakeCommitUUID(9)
+		storage.seedCommitFile(testDiskID1, c9, 400, 0o100644, []byte("committed\n"))
 		storage.seedLiveFile(testDiskID1, "dev", 401, []byte("dirty\n"))
-		storage.seedCommitSymlink(testDiskID1, 9, 500, "/old")
+		storage.seedCommitSymlink(testDiskID1, c9, 500, "/old")
 		storage.seedLiveSymlink(testDiskID1, "dev", 501, "/new")
 		storage.diffResponse = &storagev1.DiffResponse{
-			BaseCommitId: 9,
+			BaseCommitId: c9,
 			Summary:      &storagev1.DiffSummary{Modified: 2},
 			Entries: []*storagev1.DiffEntry{
 				{

@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 )
 
@@ -70,7 +71,7 @@ func TestStep21_CreateTmpfile_LinkPromotion_ExclusiveReject_AndPurgeOrphan(t *te
 
 	br, err := disk.GetBranch(DefaultBranchName)
 	require.NoError(t, err)
-	_, hasOrphan, err := readLayerOrphanKind(disk.db, disk.keys, br.WorkLayerID, promoted.Ino)
+	_, hasOrphan, err := readLayerOrphanKind(disk.db, disk.keys, br.WorkDeltaID, promoted.Ino)
 	require.NoError(t, err)
 	require.False(t, hasOrphan)
 
@@ -116,7 +117,7 @@ func TestStep21_UnlinkOpenInClient_OverlayOrphanIsolation_CommitForkAndZeroLayer
 	require.NoError(t, disk.SetXattr(ctx, DefaultBranchName, baseFile.Ino, "user.origin", []byte("commit1"), 0))
 	cmt1, err := disk.Commit(ctx, DefaultBranchName, "base commit")
 	require.NoError(t, err)
-	require.Positive(t, cmt1.LayerID)
+	require.NotEqual(t, uuid.Nil, cmt1.ID)
 
 	require.NoError(t, disk.Unlink(ctx, DefaultBranchName, RootIno, "base.txt", true))
 
@@ -136,13 +137,15 @@ func TestStep21_UnlinkOpenInClient_OverlayOrphanIsolation_CommitForkAndZeroLayer
 	_, err = disk.Write(ctx, DefaultBranchName, tmpInWork.Ino, 0, []byte("work-only-tmp"))
 	require.NoError(t, err)
 
-	cmt2, err := disk.Commit(ctx, DefaultBranchName, "commit with live orphans")
+	featBranch, err := disk.Fork(ctx, DefaultBranchName, "feat-orphan-only", uuid.Nil)
 	require.NoError(t, err)
+	require.Equal(t, cmt1.ID, featBranch.HeadCommitID)
 
-	_, err = disk.GetAttrAtCommit(ctx, cmt2.ID, baseFile.Ino)
+	_, err = disk.GetAttr(ctx, "feat-orphan-only", tmpInWork.Ino)
 	require.ErrorIs(t, err, ErrNotFound)
-	_, err = disk.GetAttrAtCommit(ctx, cmt2.ID, tmpInWork.Ino)
-	require.ErrorIs(t, err, ErrNotFound)
+	featBase, err := disk.Read(ctx, "feat-orphan-only", baseFile.Ino, 0, 64)
+	require.NoError(t, err)
+	require.Equal(t, []byte("ancestor-data"), featBase)
 
 	gotBase, err := disk.Read(ctx, DefaultBranchName, baseFile.Ino, 0, 64)
 	require.NoError(t, err)
@@ -158,25 +161,14 @@ func TestStep21_UnlinkOpenInClient_OverlayOrphanIsolation_CommitForkAndZeroLayer
 	require.NoError(t, err)
 	require.Equal(t, []byte("work-only-tmp"), gotTmp)
 
-	forkCmt, featBranch, err := disk.Fork(ctx, DefaultBranchName, "feat-orphan-only", "fork with only orphans in work layer")
+	cmt2, err := disk.Commit(ctx, DefaultBranchName, "commit sweeps leftover orphans")
 	require.NoError(t, err)
-	require.Equal(t, uint64(0), forkCmt.LayerID)
-	require.Equal(t, forkCmt.ID, featBranch.HeadCommitID)
 
-	_, err = disk.GetAttr(ctx, "feat-orphan-only", baseFile.Ino)
+	_, err = disk.GetAttrAtCommit(ctx, cmt2.ID, baseFile.Ino)
 	require.ErrorIs(t, err, ErrNotFound)
-	_, err = disk.GetAttr(ctx, "feat-orphan-only", tmpInWork.Ino)
+	_, err = disk.GetAttrAtCommit(ctx, cmt2.ID, tmpInWork.Ino)
 	require.ErrorIs(t, err, ErrNotFound)
 
-	stillBase, err := disk.Read(ctx, DefaultBranchName, baseFile.Ino, 0, 64)
-	require.NoError(t, err)
-	require.Equal(t, []byte("ancestor-data-tail"), stillBase)
-	stillTmp, err := disk.Read(ctx, DefaultBranchName, tmpInWork.Ino, 0, 64)
-	require.NoError(t, err)
-	require.Equal(t, []byte("work-only-tmp"), stillTmp)
-
-	require.NoError(t, disk.PurgeOrphanInode(ctx, DefaultBranchName, baseFile.Ino))
-	require.NoError(t, disk.PurgeOrphanInode(ctx, DefaultBranchName, tmpInWork.Ino))
 	_, err = disk.GetAttr(ctx, DefaultBranchName, baseFile.Ino)
 	require.ErrorIs(t, err, ErrNotFound)
 	_, err = disk.GetAttr(ctx, DefaultBranchName, tmpInWork.Ino)
@@ -198,18 +190,19 @@ func TestStep21_MountBranch_AtomicOrphanSweep_AndGCReclaimsOrphanPacks(t *testin
 	require.NoError(t, err)
 	defer func() { require.NoError(t, disk.Close()) }()
 
-	tmp1, err := disk.CreateTmpfile(ctx, DefaultBranchName, RootIno, 0o600, 0, 0, false)
-	require.NoError(t, err)
-	_, err = disk.Write(ctx, DefaultBranchName, tmp1.Ino, 0, bytes.Repeat([]byte("O"), 8192))
-	require.NoError(t, err)
-
 	liveFile, err := disk.Create(ctx, DefaultBranchName, RootIno, "keep.bin", 0o644, 0, 0)
 	require.NoError(t, err)
 	_, err = disk.Write(ctx, DefaultBranchName, liveFile.Ino, 0, bytes.Repeat([]byte("K"), 4096))
 	require.NoError(t, err)
 
-	cmt, err := disk.Commit(ctx, DefaultBranchName, "seal keep without orphan")
+	cmt, err := disk.Commit(ctx, DefaultBranchName, "seal keep")
 	require.NoError(t, err)
+
+	tmp1, err := disk.CreateTmpfile(ctx, DefaultBranchName, RootIno, 0o600, 0, 0, false)
+	require.NoError(t, err)
+	_, err = disk.Write(ctx, DefaultBranchName, tmp1.Ino, 0, bytes.Repeat([]byte("O"), 8192))
+	require.NoError(t, err)
+
 	_, err = disk.GetAttrAtCommit(ctx, cmt.ID, tmp1.Ino)
 	require.ErrorIs(t, err, ErrNotFound)
 
@@ -256,7 +249,7 @@ func TestStep22_NormalPOSIXWrites_SkipPackAndWALSync(t *testing.T) {
 	var walSyncs atomic.Int32
 	var walNoSyncs atomic.Int32
 
-	disk.packs.syncFileHook = func(_ uint64) error {
+	disk.packs.syncFileHook = func(_ uuid.UUID) error {
 		packSyncs.Add(1)
 		return nil
 	}
@@ -340,7 +333,7 @@ func TestStep22_SyncBarrier_StrictDataBeforeWALOrdering_AllOps(t *testing.T) {
 		{
 			name: "Fork",
 			run: func(t *testing.T, disk *testDisk, _ uint64) {
-				_, _, err := disk.Fork(ctx, DefaultBranchName, "forked", "barrier fork")
+				_, err := disk.Fork(ctx, DefaultBranchName, "forked", uuid.Nil)
 				require.NoError(t, err)
 			},
 		},
@@ -368,14 +361,16 @@ func TestStep22_SyncBarrier_StrictDataBeforeWALOrdering_AllOps(t *testing.T) {
 		{
 			name: "Reset",
 			run: func(t *testing.T, disk *testDisk, _ uint64) {
-				_, err := disk.Reset(ctx, DefaultBranchName, 1)
+				mainBM, err := disk.GetBranch(DefaultBranchName)
+				require.NoError(t, err)
+				_, err = disk.Reset(ctx, DefaultBranchName, mainBM.HeadCommitID)
 				require.NoError(t, err)
 			},
 		},
 		{
 			name: "DeleteBranch",
 			run: func(t *testing.T, disk *testDisk, _ uint64) {
-				_, _, err := disk.Fork(ctx, DefaultBranchName, "tmp-del", "fork before delete")
+				_, err := disk.Fork(ctx, DefaultBranchName, "tmp-del", uuid.Nil)
 				require.NoError(t, err)
 				extra, err := disk.Create(ctx, DefaultBranchName, RootIno, "dirty-again.bin", 0o644, 0, 0)
 				require.NoError(t, err)
@@ -387,9 +382,12 @@ func TestStep22_SyncBarrier_StrictDataBeforeWALOrdering_AllOps(t *testing.T) {
 		{
 			name: "PruneCommits",
 			run: func(t *testing.T, disk *testDisk, _ uint64) {
+				mainBM, err := disk.GetBranch(DefaultBranchName)
+				require.NoError(t, err)
+				initCommitID := mainBM.HeadCommitID
 				cmt, err := disk.Commit(ctx, DefaultBranchName, "to-prune")
 				require.NoError(t, err)
-				_, err = disk.Reset(ctx, DefaultBranchName, 1)
+				_, err = disk.Reset(ctx, DefaultBranchName, initCommitID)
 				require.NoError(t, err)
 				extra, err := disk.Create(ctx, DefaultBranchName, RootIno, "dirty-prune.bin", 0o644, 0, 0)
 				require.NoError(t, err)
@@ -430,7 +428,7 @@ func TestStep22_SyncBarrier_StrictDataBeforeWALOrdering_AllOps(t *testing.T) {
 			require.True(t, disk.packs.hasDirty())
 
 			var rec syncEventLog
-			disk.packs.syncFileHook = func(_ uint64) error {
+			disk.packs.syncFileHook = func(_ uuid.UUID) error {
 				rec.add("pack_sync")
 				return nil
 			}
@@ -474,7 +472,7 @@ func TestStep22_PackSyncFailure_AbortsSyncBarrierWithoutCommittingWAL(t *testing
 	failPackSync.Store(true)
 	var walSyncCalls atomic.Int32
 
-	disk.packs.syncFileHook = func(_ uint64) error {
+	disk.packs.syncFileHook = func(_ uuid.UUID) error {
 		if failPackSync.Load() {
 			return injectedErr
 		}
@@ -708,7 +706,7 @@ func TestSliceH_Fallocate_Modes_ZeroElision_Flags_AndQuota(t *testing.T) {
 
 	br, err := disk.GetBranch(DefaultBranchName)
 	require.NoError(t, err)
-	workExtentsMid, err := resolveEffectiveExtents(disk.db, disk.keys, []uint64{br.WorkLayerID}, f.Ino, 3*4096)
+	workExtentsMid, err := resolveEffectiveExtents(disk.db, disk.keys, []uuid.UUID{br.WorkDeltaID}, f.Ino, 3*4096)
 	require.NoError(t, err)
 	for _, ext := range workExtentsMid {
 		if ext.Val.Tag == TagData {
@@ -719,7 +717,7 @@ func TestSliceH_Fallocate_Modes_ZeroElision_Flags_AndQuota(t *testing.T) {
 	bytesBeforeZeroElide := disk.packs.PhysicalBytes()
 	require.NoError(t, disk.Fallocate(ctx, DefaultBranchName, f.Ino, 0, 2048, FallocZeroRange|FallocKeepSize))
 	require.Equal(t, bytesBeforeZeroElide, disk.packs.PhysicalBytes())
-	workExtentsAfterZero, err := resolveEffectiveExtents(disk.db, disk.keys, []uint64{br.WorkLayerID}, f.Ino, 3*4096)
+	workExtentsAfterZero, err := resolveEffectiveExtents(disk.db, disk.keys, []uuid.UUID{br.WorkDeltaID}, f.Ino, 3*4096)
 	require.NoError(t, err)
 	for _, ext := range workExtentsAfterZero {
 		if ext.Val.Tag == TagData {
@@ -835,7 +833,7 @@ func TestSliceH_Rename_NoReplace_Exchange_CycleCheck_OpenTarget_AndHardlinkParen
 
 	br, err := disk.GetBranch(DefaultBranchName)
 	require.NoError(t, err)
-	_, closer, getErr := disk.db.Get(disk.keys.LayerParentKey(br.WorkLayerID, f1.Ino, d2.Ino))
+	_, closer, getErr := disk.db.Get(disk.keys.LayerParentKey(br.WorkDeltaID, f1.Ino, d2.Ino))
 	require.NoError(t, getErr)
 	require.NoError(t, closer.Close())
 
@@ -860,7 +858,7 @@ func TestSliceH_Rename_NoReplace_Exchange_CycleCheck_OpenTarget_AndHardlinkParen
 	victimData, err := disk.Read(ctx, DefaultBranchName, f2.Ino, 0, 64)
 	require.NoError(t, err)
 	require.Equal(t, []byte("open-victim"), victimData)
-	kind, hasOrphan, err := readLayerOrphanKind(disk.db, disk.keys, br.WorkLayerID, f2.Ino)
+	kind, hasOrphan, err := readLayerOrphanKind(disk.db, disk.keys, br.WorkDeltaID, f2.Ino)
 	require.NoError(t, err)
 	require.True(t, hasOrphan)
 	require.Equal(t, OrphanUnlinked, kind)

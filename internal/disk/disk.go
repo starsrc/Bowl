@@ -33,19 +33,13 @@ type DiskStore struct {
 	meta      DiskMeta
 	usedBytes atomic.Uint64
 
-	allocMu     sync.Mutex
-	nextIno     atomic.Uint64
-	resIno      atomic.Uint64
-	nextLayerID atomic.Uint64
-	resLayerID  atomic.Uint64
-	nextCmtID   atomic.Uint64
-	resCmtID    atomic.Uint64
+	inoAlloc *nodeInoAllocator
 
 	branchLocksMu sync.Mutex
 	branchLocks   map[string]*branchLockEntry
 
 	commitCacheMu  sync.RWMutex
-	commitCache    map[uint64]commitLink
+	commitCache    map[uuid.UUID]uuid.UUID
 	commitCacheGen atomic.Uint64
 
 	branchRegMu sync.RWMutex
@@ -278,66 +272,11 @@ func (d *DiskStore) releaseQuota(delta uint64) {
 	}
 }
 
-func (d *DiskStore) initAllocatorsFromMeta(meta DiskMeta) {
-	d.nextIno.Store(meta.ReservedIno + 1)
-	d.resIno.Store(meta.ReservedIno)
-	d.nextLayerID.Store(meta.ReservedLayer + 1)
-	d.resLayerID.Store(meta.ReservedLayer)
-	d.nextCmtID.Store(meta.ReservedCmt + 1)
-	d.resCmtID.Store(meta.ReservedCmt)
-}
-
 func (d *DiskStore) allocIno() (uint64, error) {
-	return d.allocFromSegment(&d.nextIno, &d.resIno, func(m *DiskMeta, newRes uint64) {
-		m.ReservedIno = newRes
-	})
-}
-
-func (d *DiskStore) allocLayerID() (uint64, error) {
-	return d.allocFromSegment(&d.nextLayerID, &d.resLayerID, func(m *DiskMeta, newRes uint64) {
-		m.ReservedLayer = newRes
-	})
-}
-
-func (d *DiskStore) allocCommitID() (uint64, error) {
-	return d.allocFromSegment(&d.nextCmtID, &d.resCmtID, func(m *DiskMeta, newRes uint64) {
-		m.ReservedCmt = newRes
-	})
-}
-
-func (d *DiskStore) allocFromSegment(nextAtom, resAtom *atomic.Uint64, updateMeta func(*DiskMeta, uint64)) (uint64, error) {
-	for {
-		cur := nextAtom.Load()
-		res := resAtom.Load()
-		if cur <= res {
-			if nextAtom.CompareAndSwap(cur, cur+1) {
-				return cur, nil
-			}
-			continue
-		}
-		d.allocMu.Lock()
-		cur = nextAtom.Load()
-		res = resAtom.Load()
-		if cur <= res {
-			d.allocMu.Unlock()
-			continue
-		}
-		newRes := res + IDSegmentSize
-		d.metaMu.Lock()
-		metaCopy := d.meta
-		updateMeta(&metaCopy, newRes)
-		err := d.setKeySync(context.Background(), d.keys.MetaDiskKey(), EncodeDiskMeta(metaCopy))
-		if err != nil {
-			d.metaMu.Unlock()
-			d.allocMu.Unlock()
-			return 0, err
-		}
-		d.meta = metaCopy
-		d.metaMu.Unlock()
-
-		resAtom.Store(newRes)
-		d.allocMu.Unlock()
+	if d.inoAlloc == nil {
+		return 0, ErrClosed
 	}
+	return d.inoAlloc.Alloc()
 }
 
 func isRealSyncIOError(err error) bool {
@@ -745,7 +684,7 @@ func listCommitsFromReader(r pebbleReader, dk diskKeys) ([]CommitMeta, error) {
 		return nil, closeErr
 	}
 	sort.Slice(out, func(i, j int) bool {
-		return out[i].ID > out[j].ID
+		return compareUUID(out[i].ID, out[j].ID) > 0
 	})
 	return out, nil
 }
@@ -804,11 +743,11 @@ func (d *DiskStore) SnapshotControlMeta(now time.Time) (ControlSnapshot, error) 
 	}, nil
 }
 
-func (d *DiskStore) GetCommit(commitID uint64) (CommitMeta, error) {
+func (d *DiskStore) GetCommit(commitID uuid.UUID) (CommitMeta, error) {
 	if d.closing.Load() {
 		return CommitMeta{}, ErrClosed
 	}
-	if commitID == 0 {
+	if commitID == uuid.Nil {
 		return CommitMeta{}, ErrInvalid
 	}
 	val, closer, err := d.db.Get(d.keys.MetaCommitKey(commitID))
@@ -834,11 +773,10 @@ type DiskMetricsSnapshot struct {
 }
 
 func (d *DiskStore) allocatedInodes() uint64 {
-	cur := d.nextIno.Load()
-	if cur <= RootIno {
+	if d.inoAlloc == nil {
 		return 1
 	}
-	return cur - 1
+	return uint64(d.inoAlloc.LastAllocatedLo()) + 1
 }
 
 func (d *DiskStore) MetricsSnapshot() DiskMetricsSnapshot {
@@ -884,7 +822,7 @@ func (d *DiskStore) StatFSBranch(_ context.Context, branch string) (StatFSResult
 	return d.buildStatFS(liveInodes, d.UsedBytes())
 }
 
-func countLiveInodes(r pebbleReader, dk diskKeys, layers []uint64) (uint64, error) {
+func countLiveInodes(r pebbleReader, dk diskKeys, layers []uuid.UUID) (uint64, error) {
 	var liveCount uint64
 	err := overlayScanFirstWins(
 		r,

@@ -7,9 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math"
 	"os"
-	"strconv"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -193,13 +191,8 @@ func validateCommitMessage(msg string) error {
 	return nil
 }
 
-func parsePositiveCommitID(raw, label string) (uint64, error) {
-	trimmed := strings.TrimSpace(raw)
-	id, err := strconv.ParseUint(trimmed, 10, 64)
-	if err != nil || id == 0 || id > math.MaxInt64 {
-		return 0, fmt.Errorf("invalid %s %q: must be a positive integer commit ID", label, raw)
-	}
-	return id, nil
+func parseCommitID(raw, label string) (string, error) {
+	return parseNonNilUUID(strings.TrimSpace(raw), label)
 }
 
 func confirmInteractive(stdin io.Reader, stderr io.Writer, prompt string) *diskCLIError {

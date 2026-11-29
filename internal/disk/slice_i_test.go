@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 )
 
@@ -17,8 +18,8 @@ func TestStep30_MetaCodecs_RoundTripWorkOwnedAndOwnedBytes(t *testing.T) {
 
 	bm := BranchMeta{
 		Name:           "feat-accounting",
-		HeadCommitID:   42,
-		WorkLayerID:    99,
+		HeadCommitID:   uuid.Must(nextMonotonicUUIDv7()),
+		WorkDeltaID:    uuid.Must(nextMonotonicUUIDv7()),
 		WriterEpoch:    7,
 		WorkOwnedBytes: 12288,
 		CreatedAt:      1000,
@@ -29,10 +30,9 @@ func TestStep30_MetaCodecs_RoundTripWorkOwnedAndOwnedBytes(t *testing.T) {
 	require.Equal(t, bm, bmDecoded)
 
 	cm := CommitMeta{
-		ID:            11,
-		ParentID:      10,
-		MergeParentID: 9,
-		LayerID:       88,
+		ID:            uuid.Must(nextMonotonicUUIDv7()),
+		ParentID:      uuid.Must(nextMonotonicUUIDv7()),
+		MergeParentID: uuid.Must(nextMonotonicUUIDv7()),
 		Kind:          CommitKindManual,
 		OwnedBytes:    16384,
 		Message:       "accounting",
@@ -189,19 +189,25 @@ func TestStep30_GitOpsAndMergeAccounting_CommitForkOrphanMigrationResetDeletePru
 	require.NoError(t, err)
 	require.NoError(t, disk.Unlink(ctx, DefaultBranchName, RootIno, "orphan.bin", true))
 
-	c1, err := disk.Commit(ctx, DefaultBranchName, "c1 with open orphan")
+	c1, err := disk.Commit(ctx, DefaultBranchName, "c1 auto-sweeps orphan")
 	require.NoError(t, err)
 	require.Equal(t, uint64(4096), c1.OwnedBytes)
-	require.Equal(t, uint64(6144), disk.UsedBytes())
+	require.Equal(t, uint64(4096), disk.UsedBytes())
 
 	mainAfterC1, err := disk.GetBranch(DefaultBranchName)
 	require.NoError(t, err)
-	require.Equal(t, uint64(2048), mainAfterC1.WorkOwnedBytes)
+	require.Equal(t, uint64(0), mainAfterC1.WorkOwnedBytes)
 
-	cFork, featBranch, err := disk.Fork(ctx, DefaultBranchName, "feat", "fork with orphan on main")
+	fOrphan2, err := disk.Create(ctx, DefaultBranchName, RootIno, "orphan2.bin", 0o644, 0, 0)
 	require.NoError(t, err)
-	require.Equal(t, uint64(0), cFork.LayerID)
-	require.Equal(t, uint64(0), cFork.OwnedBytes)
+	_, err = disk.Write(ctx, DefaultBranchName, fOrphan2.Ino, 0, bytes.Repeat([]byte{0xbb}, 2048))
+	require.NoError(t, err)
+	require.NoError(t, disk.Unlink(ctx, DefaultBranchName, RootIno, "orphan2.bin", true))
+	require.Equal(t, uint64(6144), disk.UsedBytes())
+
+	featBranch, err := disk.Fork(ctx, DefaultBranchName, "feat", uuid.Nil)
+	require.NoError(t, err)
+	require.Equal(t, c1.ID, featBranch.HeadCommitID)
 	require.Equal(t, uint64(0), featBranch.WorkOwnedBytes)
 	require.Equal(t, uint64(6144), disk.UsedBytes())
 
@@ -301,7 +307,7 @@ func TestStep30_ConcurrentBranchActorsCASQuotaAndCommitFailureRollback(t *testin
 
 	branches := []string{DefaultBranchName, "b1", "b2", "b3"}
 	for _, b := range branches[1:] {
-		_, _, err = disk.Fork(ctx, DefaultBranchName, b, "fork "+b)
+		_, err = disk.Fork(ctx, DefaultBranchName, b, uuid.Nil)
 		require.NoError(t, err)
 	}
 
@@ -347,12 +353,14 @@ func TestStep30_ConcurrentBranchActorsCASQuotaAndCommitFailureRollback(t *testin
 	require.NoError(t, err)
 
 	injectedSyncErr := errors.New("injected pack sync failure")
-	disk.packs.syncFileHook = func(uint64) error {
+	disk.packs.syncFileHook = func(uuid.UUID) error {
 		return injectedSyncErr
 	}
 
+	mainBM, err := disk.GetBranch(DefaultBranchName)
+	require.NoError(t, err)
 	usedBefore := disk.UsedBytes()
-	_, resetErr := disk.Reset(ctx, DefaultBranchName, 1)
+	_, resetErr := disk.Reset(ctx, DefaultBranchName, mainBM.HeadCommitID)
 	require.ErrorIs(t, resetErr, injectedSyncErr)
 	require.Equal(t, usedBefore, disk.UsedBytes())
 
@@ -386,7 +394,7 @@ func TestStep31_StatFSBranch_UnifiedPoolQuotaAcrossBranches(t *testing.T) {
 	_, err = disk.Commit(ctx, DefaultBranchName, "base 16KB")
 	require.NoError(t, err)
 
-	_, _, err = disk.Fork(ctx, DefaultBranchName, "feat", "fork feat")
+	_, err = disk.Fork(ctx, DefaultBranchName, "feat", uuid.Nil)
 	require.NoError(t, err)
 
 	fFeat, err := disk.Create(ctx, "feat", RootIno, "big.bin", 0o644, 0, 0)
@@ -457,7 +465,7 @@ func TestStep30_FastForwardMergeAndCommittedFileZeroPackIOTruncateFallocateAndRe
 	require.NoError(t, err)
 	require.Equal(t, uint64(8192), c1.OwnedBytes)
 
-	_, _, err = disk.Fork(ctx, DefaultBranchName, "ff-src", "fork ff-src")
+	_, err = disk.Fork(ctx, DefaultBranchName, "ff-src", uuid.Nil)
 	require.NoError(t, err)
 	f2, err := disk.Create(ctx, "ff-src", RootIno, "extra.bin", 0o644, 0, 0)
 	require.NoError(t, err)

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"connectrpc.com/connect"
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
 	"github.com/starsrc/bowl/e2e/testutil"
@@ -157,7 +158,7 @@ func TestStorageLive_Step23BranchFieldStrictnessGuards(t *testing.T) {
 	_, err = client.ResetBranch(ctx, connect.NewRequest(&storagev1.ResetBranchRequest{
 		DiskId:         diskID,
 		Branch:         "",
-		TargetCommitId: 1,
+		TargetCommitId: uuid.NewString(),
 	}))
 	require.Equal(t, connect.CodeInvalidArgument, connect.CodeOf(err))
 
@@ -177,7 +178,6 @@ func TestStorageLive_Step23BranchFieldStrictnessGuards(t *testing.T) {
 		DiskId:       diskID,
 		SourceBranch: testutil.DefaultBranch,
 		NewBranch:    "feat",
-		Message:      "fork for optional branch mount checks",
 	}))
 	require.NoError(t, err)
 
@@ -547,6 +547,24 @@ func TestStorageLive_OnlineForkBranchIsolationAndOrphanPreservation(t *testing.T
 	}))
 	require.NoError(t, err)
 
+	_, err = client.UnmountBranch(ctx, connect.NewRequest(&storagev1.UnmountBranchRequest{
+		DiskId:  diskID,
+		MountId: mainMount.Msg.GetMountId(),
+	}))
+	require.NoError(t, err)
+	baseCmtResp, err := client.CreateCommit(ctx, connect.NewRequest(&storagev1.CreateCommitRequest{
+		DiskId:  diskID,
+		Branch:  testutil.DefaultBranch,
+		Message: "commit shared base",
+	}))
+	require.NoError(t, err)
+	mainMount, err = client.MountBranch(ctx, connect.NewRequest(&storagev1.MountBranchRequest{
+		DiskId: diskID,
+		Branch: testutil.DefaultBranch,
+	}))
+	require.NoError(t, err)
+	mainEpoch = mainMount.Msg.GetEpoch()
+
 	orphanCreate, err := client.Create(ctx, connect.NewRequest(&storagev1.CreateRequest{
 		DiskId:    diskID,
 		Branch:    testutil.DefaultBranch,
@@ -581,12 +599,10 @@ func TestStorageLive_OnlineForkBranchIsolationAndOrphanPreservation(t *testing.T
 		DiskId:       diskID,
 		SourceBranch: testutil.DefaultBranch,
 		NewBranch:    "feat",
-		Message:      "online fork with open orphan",
 	}))
 	require.NoError(t, err)
-	require.Equal(t, storagev1.CommitKind_COMMIT_KIND_FORK, forkResp.Msg.GetCommit().GetKind())
 	require.Equal(t, "feat", forkResp.Msg.GetBranch().GetName())
-	require.Equal(t, forkResp.Msg.GetCommit().GetCommitId(), forkResp.Msg.GetBranch().GetHeadCommitId())
+	require.Equal(t, baseCmtResp.Msg.GetCommit().GetCommitId(), forkResp.Msg.GetBranch().GetHeadCommitId())
 
 	mainMutated := []byte("MAIN-NEW-PAYLOAD-AFTER-FORK")
 	_, err = client.Write(ctx, connect.NewRequest(&storagev1.WriteRequest{
@@ -995,12 +1011,26 @@ func TestStorageLive_Step28_30_31_MetadataQuotaExt4StatFSInstantUsedBytesAndGC(t
 	}))
 	require.NoError(t, err)
 
-	_, err = client.CreateCommit(ctx, connect.NewRequest(&storagev1.CreateCommitRequest{
+	_, err = client.UnmountBranch(ctx, connect.NewRequest(&storagev1.UnmountBranchRequest{
+		DiskId:  diskID,
+		MountId: mount.Msg.GetMountId(),
+	}))
+	require.NoError(t, err)
+
+	cFullResp, err := client.CreateCommit(ctx, connect.NewRequest(&storagev1.CreateCommitRequest{
 		DiskId:  diskID,
 		Branch:  testutil.DefaultBranch,
 		Message: "full-4m",
 	}))
 	require.NoError(t, err)
+	initCommitID := cFullResp.Msg.GetCommit().GetParentId()
+
+	mount, err = client.MountBranch(ctx, connect.NewRequest(&storagev1.MountBranchRequest{
+		DiskId: diskID,
+		Branch: testutil.DefaultBranch,
+	}))
+	require.NoError(t, err)
+	epoch = mount.Msg.GetEpoch()
 
 	_, err = client.Unlink(ctx, connect.NewRequest(&storagev1.UnlinkRequest{
 		DiskId:    diskID,
@@ -1033,7 +1063,7 @@ func TestStorageLive_Step28_30_31_MetadataQuotaExt4StatFSInstantUsedBytesAndGC(t
 	_, err = client.ResetBranch(ctx, connect.NewRequest(&storagev1.ResetBranchRequest{
 		DiskId:         diskID,
 		Branch:         testutil.DefaultBranch,
-		TargetCommitId: 1,
+		TargetCommitId: initCommitID,
 	}))
 	require.NoError(t, err)
 	assertDiskUsed(quotaBytes)
@@ -1059,7 +1089,6 @@ func TestStorageLive_Step28_30_31_MetadataQuotaExt4StatFSInstantUsedBytesAndGC(t
 		DiskId:       diskID,
 		SourceBranch: testutil.DefaultBranch,
 		NewBranch:    "feat-drop",
-		Message:      "fork for delete drop",
 	}))
 	require.NoError(t, err)
 

@@ -7,14 +7,19 @@ import (
 	"testing"
 
 	"connectrpc.com/connect"
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
 	storagev1 "github.com/starsrc/bowl/gen/go/storage/v1"
 	"github.com/starsrc/bowl/internal/disk"
 )
 
-const validTestDiskUUID = "019440e0-5b9a-7a31-a8d0-1b2c3d4e5f60"
-const validTestMountUUID = "019440e0-5b9a-7a31-a8d0-1b2c3d4e5f61"
+const (
+	validTestDiskUUID    = "019440e0-5b9a-7a31-a8d0-1b2c3d4e5f60"
+	validTestMountUUID   = "019440e0-5b9a-7a31-a8d0-1b2c3d4e5f61"
+	validTestCommitUUID1 = "019440e0-5b9a-7a31-a8d0-1b2c3d4e5f62"
+	validTestCommitUUID2 = "019440e0-5b9a-7a31-a8d0-1b2c3d4e5f63"
+)
 
 func TestValidationInterceptor_GivenReadWriteBranchVariants_WhenValidatedUnconditionally_ThenMatchesProtoContract(t *testing.T) {
 	v, err := NewStorageValidator()
@@ -132,7 +137,7 @@ func TestValidator_Step23AndStep24RPCRequests(t *testing.T) {
 		},
 		{
 			name: "ResetBranch empty branch",
-			req:  connect.NewRequest(&storagev1.ResetBranchRequest{DiskId: validTestDiskUUID, TargetCommitId: 1}),
+			req:  connect.NewRequest(&storagev1.ResetBranchRequest{DiskId: validTestDiskUUID, TargetCommitId: validTestCommitUUID1}),
 		},
 		{
 			name: "CreateCommit empty branch",
@@ -148,15 +153,15 @@ func TestValidator_Step23AndStep24RPCRequests(t *testing.T) {
 		},
 		{
 			name: "DiffCommits same base and source",
-			req:  connect.NewRequest(&storagev1.DiffCommitsRequest{DiskId: validTestDiskUUID, BaseCommitId: 2, SourceCommitId: 2}),
+			req:  connect.NewRequest(&storagev1.DiffCommitsRequest{DiskId: validTestDiskUUID, BaseCommitId: validTestCommitUUID2, SourceCommitId: validTestCommitUUID2}),
 		},
 		{
 			name: "DiffWork empty branch",
 			req:  connect.NewRequest(&storagev1.DiffWorkRequest{DiskId: validTestDiskUUID}),
 		},
 		{
-			name: "ReadCommitNode zero commit_id",
-			req:  connect.NewRequest(&storagev1.ReadCommitNodeRequest{DiskId: validTestDiskUUID, CommitId: 0, Ino: 2, Size: 64}),
+			name: "ReadCommitNode empty commit_id",
+			req:  connect.NewRequest(&storagev1.ReadCommitNodeRequest{DiskId: validTestDiskUUID, CommitId: "", Ino: 2, Size: 64}),
 		},
 		{
 			name: "ListMounts NUL branch",
@@ -197,7 +202,7 @@ func TestValidator_Step23AndStep24RPCRequests(t *testing.T) {
 		},
 		{
 			name: "DiffCommits distinct commits",
-			req:  connect.NewRequest(&storagev1.DiffCommitsRequest{DiskId: validTestDiskUUID, BaseCommitId: 1, SourceCommitId: 2}),
+			req:  connect.NewRequest(&storagev1.DiffCommitsRequest{DiskId: validTestDiskUUID, BaseCommitId: validTestCommitUUID1, SourceCommitId: validTestCommitUUID2}),
 		},
 		{
 			name: "DiffWork valid branch",
@@ -205,7 +210,7 @@ func TestValidator_Step23AndStep24RPCRequests(t *testing.T) {
 		},
 		{
 			name: "ReadCommitNode valid",
-			req:  connect.NewRequest(&storagev1.ReadCommitNodeRequest{DiskId: validTestDiskUUID, CommitId: 1, Ino: 2, Size: 64}),
+			req:  connect.NewRequest(&storagev1.ReadCommitNodeRequest{DiskId: validTestDiskUUID, CommitId: validTestCommitUUID1, Ino: 2, Size: 64}),
 		},
 	}
 
@@ -261,9 +266,10 @@ func TestToConnectError_MapsAllEngineSentinels(t *testing.T) {
 	}
 
 	t.Run("ErrMergeConflict includes ErrorInfo and MergeConflictReport with lca_commit_id", func(t *testing.T) {
+		lcaUUID := uuid.MustParse(validTestCommitUUID1)
 		conflictErr := &disk.ErrMergeConflict{
 			Report: disk.MergeConflictReport{
-				LCACommitID:    42,
+				LCACommitID:    lcaUUID,
 				TotalConflicts: 1,
 				Conflicts: []disk.MergeConflict{
 					{
@@ -288,7 +294,7 @@ func TestToConnectError_MapsAllEngineSentinels(t *testing.T) {
 			}
 		}
 		require.NotNil(t, report)
-		require.Equal(t, uint64(42), report.GetLcaCommitId())
+		require.Equal(t, lcaUUID.String(), report.GetLcaCommitId())
 		require.Equal(t, uint64(1), report.GetTotalConflicts())
 		require.Len(t, report.GetConflicts(), 1)
 		require.Equal(t, []byte("a.txt"), report.GetConflicts()[0].GetPath())

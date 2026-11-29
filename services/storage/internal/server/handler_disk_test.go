@@ -133,7 +133,6 @@ func TestHandlerMount_LeasesEpochFencingAndEvictMounts(t *testing.T) {
 		DiskId:       diskID,
 		SourceBranch: defaultBranch(),
 		NewBranch:    "feat",
-		Message:      "fork feat",
 	}))
 	require.NoError(t, err)
 

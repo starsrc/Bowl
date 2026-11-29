@@ -353,7 +353,7 @@ func TestStep4_PerDiskSyncGate_CrossDiskZeroBlocking(t *testing.T) {
 
 	syncAEntered := make(chan struct{})
 	releaseSyncA := make(chan struct{})
-	dsA.packs.syncFileHook = func(_ uint64) error {
+	dsA.packs.syncFileHook = func(_ uuid.UUID) error {
 		close(syncAEntered)
 		<-releaseSyncA
 		return nil
@@ -414,7 +414,7 @@ func TestStep4_PerDiskSyncGate_IOErrorLatchesSyncErrPersistently(t *testing.T) {
 	_, err = td.Write(ctx, DefaultBranchName, f.Ino, 0, bytes.Repeat([]byte("X"), 4096))
 	require.NoError(t, err)
 
-	td.packs.syncFileHook = func(_ uint64) error {
+	td.packs.syncFileHook = func(_ uuid.UUID) error {
 		if failSync {
 			return injectedErr
 		}
@@ -448,7 +448,7 @@ func TestStep2_FiveState_DiskGCAndDiskSyncFailFastAndAtomicHandoff(t *testing.T)
 	require.NoError(t, err)
 	diskID := uuid.MustParse(info.DiskID)
 
-	_, _, err = node.ForkBranch(ctx, diskID, DefaultBranchName, "feat", "fork")
+	_, err = node.ForkBranch(ctx, diskID, DefaultBranchName, "feat", uuid.Nil)
 	require.NoError(t, err)
 
 	st, err := node.DiskState(diskID)
@@ -472,7 +472,7 @@ func TestStep2_FiveState_DiskGCAndDiskSyncFailFastAndAtomicHandoff(t *testing.T)
 		require.ErrorIs(t, wErr, wantErr)
 		_, cErr := node.Commit(ctx, diskID, DefaultBranchName, "blocked")
 		require.ErrorIs(t, cErr, wantErr)
-		_, _, fErr := node.ForkBranch(ctx, diskID, DefaultBranchName, "b2", "blocked")
+		_, fErr := node.ForkBranch(ctx, diskID, DefaultBranchName, "b2", uuid.Nil)
 		require.ErrorIs(t, fErr, wantErr)
 		_, mgErr := node.MergeBranch(ctx, diskID, MergeOptions{SourceBranch: "feat", TargetBranch: DefaultBranchName})
 		require.ErrorIs(t, mgErr, wantErr)

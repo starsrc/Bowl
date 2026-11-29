@@ -8,6 +8,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 )
 
@@ -28,7 +29,7 @@ func TestStep12_ConcurrentBranchWritesAndDeleteBranch_Race(t *testing.T) {
 
 	for round := range 8 {
 		bName := fmt.Sprintf("ephemeral-%d", round)
-		_, _, fErr := disk.Fork(ctx, DefaultBranchName, bName, "fork")
+		_, fErr := disk.Fork(ctx, DefaultBranchName, bName, uuid.Nil)
 		require.NoError(t, fErr)
 
 		f, cErr := disk.Create(ctx, bName, RootIno, "seed.bin", 0o644, 0, 0)
@@ -235,10 +236,10 @@ func TestStep3_OverlayReads_WalkLayerChainAndMaskTombstonesInReadDirAndXattr(t *
 	baseEntry := Entry{Ino: 10, Mode: ModeRegular | 0o644}
 
 	batch := disk.db.NewBatch()
-	require.NoError(t, batch.Set(disk.keys.LayerInodeKey(initCommit.LayerID, 10), EncodeLiveEnvelope(rawBaseIno), nil))
-	require.NoError(t, batch.Set(disk.keys.LayerEntryKey(initCommit.LayerID, RootIno, []byte("from-base.txt")), EncodeLiveEnvelope(EncodeEntry(baseEntry)), nil))
-	require.NoError(t, batch.Set(disk.keys.LayerXattrKey(initCommit.LayerID, 10, []byte("user.base")), EncodeLiveEnvelope([]byte("v1")), nil))
-	require.NoError(t, batch.Set(disk.keys.LayerXattrKey(initCommit.LayerID, 10, []byte("user.drop")), EncodeLiveEnvelope([]byte("old")), nil))
+	require.NoError(t, batch.Set(disk.keys.LayerInodeKey(initCommit.ID, 10), EncodeLiveEnvelope(rawBaseIno), nil))
+	require.NoError(t, batch.Set(disk.keys.LayerEntryKey(initCommit.ID, RootIno, []byte("from-base.txt")), EncodeLiveEnvelope(EncodeEntry(baseEntry)), nil))
+	require.NoError(t, batch.Set(disk.keys.LayerXattrKey(initCommit.ID, 10, []byte("user.base")), EncodeLiveEnvelope([]byte("v1")), nil))
+	require.NoError(t, batch.Set(disk.keys.LayerXattrKey(initCommit.ID, 10, []byte("user.drop")), EncodeLiveEnvelope([]byte("old")), nil))
 	require.NoError(t, batch.Commit(nil))
 	require.NoError(t, batch.Close())
 

@@ -208,7 +208,7 @@ func (d *DiskStore) MountBranch(ctx context.Context, branch string, readOnly, fo
 				}
 				deletedIDs = append(deletedIDs, id)
 			}
-			freedWork, sweepErr := d.sweepOrphansInWorkLayer(batch, bm.WorkLayerID, bm.HeadCommitID)
+			freedWork, sweepErr := d.sweepOrphansInWorkLayer(batch, bm.WorkDeltaID, bm.HeadCommitID)
 			if sweepErr != nil {
 				return sweepErr
 			}

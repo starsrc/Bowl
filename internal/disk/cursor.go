@@ -21,7 +21,7 @@ type diskPageCursor struct {
 }
 
 type commitPageCursor struct {
-	CommitID *uint64 `json:"cid"`
+	CommitID string `json:"cid"`
 }
 
 func NormalizePageSize(pageSize uint32) (uint32, error) {
@@ -64,9 +64,9 @@ func DecodeDiskPageCursor(token string) (time.Time, uuid.UUID, error) {
 	return time.UnixMicro(*cursor.CreatedAtMicro).UTC(), id, nil
 }
 
-func EncodeCommitPageCursor(commitID uint64) string {
+func EncodeCommitPageCursor(commitID uuid.UUID) string {
 	raw, err := json.Marshal(commitPageCursor{
-		CommitID: &commitID,
+		CommitID: commitID.String(),
 	})
 	if err != nil {
 		return ""
@@ -74,16 +74,20 @@ func EncodeCommitPageCursor(commitID uint64) string {
 	return base64.RawURLEncoding.EncodeToString(raw)
 }
 
-func DecodeCommitPageCursor(token string) (uint64, error) {
+func DecodeCommitPageCursor(token string) (uuid.UUID, error) {
 	raw, err := base64.RawURLEncoding.DecodeString(token)
 	if err != nil {
-		return 0, fmt.Errorf("%w: invalid commit page_token base64 encoding", ErrInvalid)
+		return uuid.Nil, fmt.Errorf("%w: invalid commit page_token base64 encoding", ErrInvalid)
 	}
 	var cursor commitPageCursor
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
-	if err = dec.Decode(&cursor); err != nil || dec.More() || cursor.CommitID == nil || *cursor.CommitID == 0 {
-		return 0, fmt.Errorf("%w: malformed commit page_token payload", ErrInvalid)
+	if err = dec.Decode(&cursor); err != nil || dec.More() || cursor.CommitID == "" {
+		return uuid.Nil, fmt.Errorf("%w: malformed commit page_token payload", ErrInvalid)
 	}
-	return *cursor.CommitID, nil
+	id, err := uuid.Parse(cursor.CommitID)
+	if err != nil || id == uuid.Nil {
+		return uuid.Nil, fmt.Errorf("%w: invalid page_token commit_id", ErrInvalid)
+	}
+	return id, nil
 }

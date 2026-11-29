@@ -6,6 +6,7 @@ import (
 	"math"
 
 	"github.com/cockroachdb/pebble/v2"
+	"github.com/google/uuid"
 )
 
 type orphanRecord struct {
@@ -13,16 +14,11 @@ type orphanRecord struct {
 	kind byte
 }
 
-type rawKV struct {
-	key []byte
-	val []byte
-}
-
 func isValidOrphanKind(kind byte) bool {
 	return kind == OrphanUnlinked || kind == OrphanTmpfileExcl || kind == OrphanTmpfileLinkable
 }
 
-func readLayerOrphanKind(r pebbleReader, dk diskKeys, layerID, ino uint64) (kind byte, ok bool, err error) {
+func readLayerOrphanKind(r pebbleReader, dk diskKeys, layerID uuid.UUID, ino uint64) (kind byte, ok bool, err error) {
 	val, closer, getErr := r.Get(dk.LayerOrphanKey(layerID, ino))
 	if errors.Is(getErr, pebble.ErrNotFound) {
 		return 0, false, nil
@@ -43,7 +39,7 @@ func readLayerOrphanKind(r pebbleReader, dk diskKeys, layerID, ino uint64) (kind
 	return kind, true, nil
 }
 
-func collectLayerOrphans(r pebbleReader, dk diskKeys, layerID uint64) ([]orphanRecord, error) {
+func collectLayerOrphans(r pebbleReader, dk diskKeys, layerID uuid.UUID) ([]orphanRecord, error) {
 	prefix := dk.LayerOrphanPrefix(layerID)
 	iter, err := r.NewIter(&pebble.IterOptions{
 		LowerBound: prefix,
@@ -72,178 +68,58 @@ func collectLayerOrphans(r pebbleReader, dk diskKeys, layerID uint64) ([]orphanR
 	return out, nil
 }
 
-func collectRawKVByPrefix(r pebbleReader, prefix []byte) ([]rawKV, error) {
-	iter, err := r.NewIter(&pebble.IterOptions{
-		LowerBound: prefix,
-		UpperBound: PrefixUpperBound(prefix),
-	})
-	if err != nil {
-		return nil, err
-	}
-	var items []rawKV
-	for iter.First(); iter.Valid(); iter.Next() {
-		items = append(items, rawKV{
-			key: append([]byte(nil), iter.Key()...),
-			val: append([]byte(nil), iter.Value()...),
-		})
-	}
-	if closeErr := iter.Close(); closeErr != nil {
-		return nil, closeErr
-	}
-	return items, nil
-}
-
 func deletePrefixRange(batch *pebble.Batch, prefix []byte) error {
 	return batch.DeleteRange(prefix, PrefixUpperBound(prefix), nil)
 }
 
-func purgeOrphanFromLayer(batch *pebble.Batch, dk diskKeys, workLayerID uint64, ancestorLayers []uint64, ino uint64) error {
-	if delErr := batch.Delete(dk.LayerOrphanKey(workLayerID, ino), nil); delErr != nil {
+func purgeOrphanFromLayer(batch *pebble.Batch, dk diskKeys, workDeltaID uuid.UUID, ancestorLayers []uuid.UUID, ino uint64) error {
+	if delErr := batch.Delete(dk.LayerOrphanKey(workDeltaID, ino), nil); delErr != nil {
 		return delErr
 	}
-	if delErr := deletePrefixRange(batch, dk.LayerXattrPrefix(workLayerID, ino)); delErr != nil {
+	if delErr := deletePrefixRange(batch, dk.LayerXattrPrefix(workDeltaID, ino)); delErr != nil {
 		return delErr
 	}
-	if delErr := deletePrefixRange(batch, dk.LayerExtentPrefix(workLayerID, ino)); delErr != nil {
+	if delErr := deletePrefixRange(batch, dk.LayerExtentPrefix(workDeltaID, ino)); delErr != nil {
 		return delErr
 	}
-	if delErr := deletePrefixRange(batch, dk.LayerParentPrefix(workLayerID, ino)); delErr != nil {
+	if delErr := deletePrefixRange(batch, dk.LayerParentPrefix(workDeltaID, ino)); delErr != nil {
 		return delErr
 	}
 
 	if len(ancestorLayers) > 0 {
 		_, ancErr := overlayGetInode(batch, dk, ancestorLayers, ino)
 		if ancErr == nil {
-			return batch.Set(dk.LayerInodeKey(workLayerID, ino), EncodeTombstone(), nil)
+			return batch.Set(dk.LayerInodeKey(workDeltaID, ino), EncodeTombstone(), nil)
 		}
 		if !errors.Is(ancErr, ErrNotFound) {
 			return ancErr
 		}
 	}
-	return batch.Delete(dk.LayerInodeKey(workLayerID, ino), nil)
+	return batch.Delete(dk.LayerInodeKey(workDeltaID, ino), nil)
 }
 
-func (d *DiskStore) migrateOrphansAcrossLayerSwap(batch *pebble.Batch, oldWorkLayer, newWorkLayer, headCommitID uint64) (migratedOwned uint64, err error) {
+func (d *DiskStore) sweepOrphansInWorkLayer(batch *pebble.Batch, workDeltaID, headCommitID uuid.UUID) (freedWork uint64, err error) {
 	dk := d.keys
-	orphans, err := collectLayerOrphans(batch, dk, oldWorkLayer)
+	orphans, err := collectLayerOrphans(batch, dk, workDeltaID)
 	if err != nil || len(orphans) == 0 {
 		return 0, err
 	}
 
-	var ancestorLayers []uint64
-	if headCommitID != 0 {
+	var ancestorLayers []uuid.UUID
+	if headCommitID != uuid.Nil {
 		_, ancestorLayers, err = d.resolveCommitLayers(batch, headCommitID)
 		if err != nil {
 			return 0, err
 		}
 	}
-
-	for _, rec := range orphans {
-		inoRaw, closer, getErr := batch.Get(dk.LayerInodeKey(oldWorkLayer, rec.ino))
-		if errors.Is(getErr, pebble.ErrNotFound) {
-			if delErr := batch.Delete(dk.LayerOrphanKey(oldWorkLayer, rec.ino), nil); delErr != nil {
-				return 0, delErr
-			}
-			continue
-		}
-		if getErr != nil {
-			return 0, getErr
-		}
-		inoRawCopy := append([]byte(nil), inoRaw...)
-		if closeErr := closer.Close(); closeErr != nil {
-			return 0, closeErr
-		}
-
-		tag, payload, decErr := DecodeEnvelope(inoRawCopy)
-		if decErr != nil {
-			return 0, decErr
-		}
-		if tag != TagLive {
-			if delErr := batch.Delete(dk.LayerOrphanKey(oldWorkLayer, rec.ino), nil); delErr != nil {
-				return 0, delErr
-			}
-			continue
-		}
-		inode, inoDecErr := DecodeInode(payload)
-		if inoDecErr != nil {
-			return 0, inoDecErr
-		}
-		if inode.Nlink > 0 {
-			if delErr := batch.Delete(dk.LayerOrphanKey(oldWorkLayer, rec.ino), nil); delErr != nil {
-				return 0, delErr
-			}
-			continue
-		}
-
-		ownBytes, extErr := sumLayerDataExtentBytes(batch, dk, oldWorkLayer, rec.ino)
-		if extErr != nil {
-			return 0, extErr
-		}
-
-		xattrs, err := collectRawKVByPrefix(batch, dk.LayerXattrPrefix(oldWorkLayer, rec.ino))
-		if err != nil {
-			return 0, err
-		}
-		extentEntries, err := collectRawKVByPrefix(batch, dk.LayerExtentPrefix(oldWorkLayer, rec.ino))
-		if err != nil {
-			return 0, err
-		}
-
-		if setErr := batch.Set(dk.LayerOrphanKey(newWorkLayer, rec.ino), []byte{rec.kind}, nil); setErr != nil {
-			return 0, setErr
-		}
-		if setErr := batch.Set(dk.LayerInodeKey(newWorkLayer, rec.ino), inoRawCopy, nil); setErr != nil {
-			return 0, setErr
-		}
-		for _, kv := range xattrs {
-			_, _, xname, keyErr := dk.DecodeLayerXattrKey(kv.key)
-			if keyErr != nil {
-				return 0, keyErr
-			}
-			if setErr := batch.Set(dk.LayerXattrKey(newWorkLayer, rec.ino, xname), kv.val, nil); setErr != nil {
-				return 0, setErr
-			}
-		}
-		for _, kv := range extentEntries {
-			_, _, logicalEnd, keyErr := dk.DecodeLayerExtentKey(kv.key)
-			if keyErr != nil {
-				return 0, keyErr
-			}
-			if setErr := batch.Set(dk.LayerExtentKey(newWorkLayer, rec.ino, logicalEnd), kv.val, nil); setErr != nil {
-				return 0, setErr
-			}
-		}
-
-		if purgeErr := purgeOrphanFromLayer(batch, dk, oldWorkLayer, ancestorLayers, rec.ino); purgeErr != nil {
-			return 0, purgeErr
-		}
-		migratedOwned += ownBytes
-	}
-	return migratedOwned, nil
-}
-
-func (d *DiskStore) sweepOrphansInWorkLayer(batch *pebble.Batch, workLayerID, headCommitID uint64) (freedWork uint64, err error) {
-	dk := d.keys
-	orphans, err := collectLayerOrphans(batch, dk, workLayerID)
-	if err != nil || len(orphans) == 0 {
-		return 0, err
-	}
-
-	var ancestorLayers []uint64
-	if headCommitID != 0 {
-		_, ancestorLayers, err = d.resolveCommitLayers(batch, headCommitID)
-		if err != nil {
-			return 0, err
-		}
-	}
-	allLayers := make([]uint64, 0, 1+len(ancestorLayers))
-	allLayers = append(allLayers, workLayerID)
+	allLayers := make([]uuid.UUID, 0, 1+len(ancestorLayers))
+	allLayers = append(allLayers, workDeltaID)
 	allLayers = append(allLayers, ancestorLayers...)
 
 	for _, rec := range orphans {
 		inode, getErr := overlayGetInode(batch, dk, allLayers, rec.ino)
 		if getErr == nil && inode.Nlink > 0 {
-			if delErr := batch.Delete(dk.LayerOrphanKey(workLayerID, rec.ino), nil); delErr != nil {
+			if delErr := batch.Delete(dk.LayerOrphanKey(workDeltaID, rec.ino), nil); delErr != nil {
 				return 0, delErr
 			}
 			continue
@@ -253,12 +129,12 @@ func (d *DiskStore) sweepOrphansInWorkLayer(batch *pebble.Batch, workLayerID, he
 		}
 		var ownBytes uint64
 		if getErr == nil {
-			ownBytes, err = sumLayerDataExtentBytes(batch, dk, workLayerID, rec.ino)
+			ownBytes, err = sumLayerDataExtentBytes(batch, dk, workDeltaID, rec.ino)
 			if err != nil {
 				return 0, err
 			}
 		}
-		if purgeErr := purgeOrphanFromLayer(batch, dk, workLayerID, ancestorLayers, rec.ino); purgeErr != nil {
+		if purgeErr := purgeOrphanFromLayer(batch, dk, workDeltaID, ancestorLayers, rec.ino); purgeErr != nil {
 			return 0, purgeErr
 		}
 		freedWork += ownBytes
@@ -323,7 +199,7 @@ func (d *DiskStore) CreateTmpfile(ctx context.Context, branch string, parentIno 
 			kind = OrphanTmpfileExcl
 		}
 
-		work := bm.WorkLayerID
+		work := bm.WorkDeltaID
 		dk := d.keys
 		if setErr := batch.Set(dk.LayerInodeKey(work, child.Ino), EncodeLiveEnvelope(childRaw), nil); setErr != nil {
 			return setErr
@@ -341,7 +217,7 @@ func (d *DiskStore) PurgeOrphanInode(ctx context.Context, branch string, ino uin
 		return ErrInvalid
 	}
 	return d.execBranchWrite(ctx, branch, func(batch *pebble.Batch, quota *opQuotaTracker, bm BranchMeta, cursor *branchLayerCursor) error {
-		work := bm.WorkLayerID
+		work := bm.WorkDeltaID
 		dk := d.keys
 		inode, err := cursor.getInode(ino)
 		if errors.Is(err, ErrNotFound) {
@@ -368,7 +244,7 @@ func (d *DiskStore) PurgeOrphanInode(ctx context.Context, branch string, ino uin
 		if err != nil {
 			return err
 		}
-		var ancestorLayers []uint64
+		var ancestorLayers []uuid.UUID
 		if len(layers) > 1 {
 			ancestorLayers = layers[1:]
 		}

@@ -28,10 +28,12 @@ func TestBranch_GivenValidationAndDiskScopeErrors_ReturnsExit2(t *testing.T) {
 	requireCLIError2(t, "accepts 1 arg(s), received 0", "branch", "create", "-d", testDiskID1)
 	requireCLIError2(t, "must be different", "branch", "create", "main", "-d", testDiskID1)
 	requireCLIError2(t, "must be different", "branch", "fork", "dev", "--from", "dev", "-d", testDiskID1)
+	requireCLIError2(t, "cannot specify both --from and --from-commit", "branch", "create", "dev", "--from", "main", "--from-commit", fakeCommitUUID(1), "-d", testDiskID1)
+	requireCLIError2(t, "invalid --from-commit", "branch", "create", "dev", "--from-commit", "not-a-uuid", "-d", testDiskID1)
+	requireCLIError2(t, "unknown shorthand flag: 'm'", "branch", "create", "dev", "-m", "msg", "-d", testDiskID1)
 	requireCLIError2(t, "cannot be used together", "branch", "create", "dev", "-d", testDiskID1, "-q", "--json")
 	requireCLIError2(t, "cannot exceed 255 bytes", "branch", "create", strings.Repeat("b", 256), "-d", testDiskID1)
 	requireCLIError2(t, "cannot contain NUL", "branch", "create", "bad\x00br", "-d", testDiskID1)
-	requireCLIError2(t, "cannot contain NUL", "branch", "create", "dev", "-m", "bad\x00msg", "-d", testDiskID1)
 
 	requireCLIError2(t, "accepts 1 arg(s), received 0", "branch", "delete", "-d", testDiskID1)
 	requireCLIError2(t, "accepts 1 arg(s), received 0", "branch", "reset", "-d", testDiskID1)
@@ -58,21 +60,23 @@ func TestBranch_GivenLifecycleOps_ListsCreatesResetsAndDeletesWithMountGuard(t *
 
 	t.Setenv(EnvDiskID, testDiskID1)
 
-	code, createOut, errOut := runCLIWithRuntime(rt, "branch", "fork", "feat", "--from", "main", "-m", "start feat", "-q")
+	code, createOut, errOut := runCLIWithRuntime(rt, "branch", "fork", "feat", "--from", "main", "-q")
 	require.Equal(t, 0, code, errOut)
 	require.Empty(t, errOut)
 	require.Equal(t, "feat\n", createOut)
 	require.Equal(t, "main", storage.lastForkBranchReq.GetSourceBranch())
 	require.Equal(t, "feat", storage.lastForkBranchReq.GetNewBranch())
-	require.Equal(t, "start feat", storage.lastForkBranchReq.GetMessage())
+	require.Empty(t, storage.lastForkBranchReq.GetFromCommitId())
 
-	code, createJSONOut, errOut := runCLIWithRuntime(rt, "branch", "create", "dev", "--from", "feat", "--json")
+	code, createJSONOut, errOut := runCLIWithRuntime(rt, "branch", "create", "dev", "--from-commit", fakeCommitUUID(1), "--json")
 	require.Equal(t, 0, code, errOut)
 	require.Empty(t, errOut)
 	var created branchCreateJSON
 	require.NoError(t, json.Unmarshal([]byte(createJSONOut), &created))
 	require.Equal(t, "dev", created.Branch.Name)
-	require.Equal(t, "fork", created.Commit.Kind)
+	require.Equal(t, fakeCommitUUID(1), created.Branch.HeadCommitID)
+	require.Empty(t, storage.lastForkBranchReq.GetSourceBranch())
+	require.Equal(t, fakeCommitUUID(1), storage.lastForkBranchReq.GetFromCommitId())
 
 	code, listQuietOut, errOut := runCLIWithRuntime(rt, "branch", "ls", "-q")
 	require.Equal(t, 0, code, errOut)
@@ -93,18 +97,18 @@ func TestBranch_GivenLifecycleOps_ListsCreatesResetsAndDeletesWithMountGuard(t *
 	require.Contains(t, errOut, "bowl umount /mnt/feat")
 	require.Zero(t, storage.deleteBranchCalls)
 
-	code, _, errOut = runCLIWithRuntime(rt, "branch", "reset", "feat", "--to", "1", "-y")
+	code, _, errOut = runCLIWithRuntime(rt, "branch", "reset", "feat", "--to", fakeCommitUUID(1), "-y")
 	require.Equal(t, 1, code)
 	require.Contains(t, errOut, "bowl umount /mnt/feat")
 	require.Zero(t, storage.resetBranchCalls)
 
-	code, resetOut, errOut := runCLIWithRuntime(rt, "branch", "reset", "dev", "--to", "1", "-y", "--json")
+	code, resetOut, errOut := runCLIWithRuntime(rt, "branch", "reset", "dev", "--to", fakeCommitUUID(1), "-y", "--json")
 	require.Equal(t, 0, code, errOut)
 	require.Empty(t, errOut)
 	var resetRes branchJSON
 	require.NoError(t, json.Unmarshal([]byte(resetOut), &resetRes))
 	require.Equal(t, "dev", resetRes.Name)
-	require.Equal(t, uint64(1), resetRes.HeadCommitID)
+	require.Equal(t, fakeCommitUUID(1), resetRes.HeadCommitID)
 
 	setDiskStdin(rt, strings.NewReader("n\n"))
 	code, _, errOut = runCLIWithRuntime(rt, "branch", "rm", "dev")
@@ -125,7 +129,7 @@ func TestBranchMerge_GivenSuccessDirtyAndConflict_HandlesQuietJSONAndDiagnostics
 	rt := defaultCLIRuntime()
 	storage := newFakeStorage()
 	storage.seedDisk(testDiskID1, "merge-disk", 1<<30, 0)
-	storage.seedBranch(testDiskID1, "feat", 2, 0)
+	storage.seedBranch(testDiskID1, "feat", fakeCommitUUID(2), 0)
 	setDiskStorageFake(rt, storage)
 
 	code, qOut, errOut := runCLIWithRuntime(rt,
@@ -140,7 +144,7 @@ func TestBranchMerge_GivenSuccessDirtyAndConflict_HandlesQuietJSONAndDiagnostics
 	)
 	require.Equal(t, 0, code, errOut)
 	require.Empty(t, errOut)
-	require.Equal(t, "2\n", qOut)
+	require.Equal(t, fakeCommitUUID(2)+"\n", qOut)
 	require.Equal(t, "feat", storage.lastMergeBranchReq.GetSourceBranch())
 	require.Equal(t, "main", storage.lastMergeBranchReq.GetTargetBranch())
 	require.Equal(t, storagev1.MergeStrategy_MERGE_STRATEGY_OURS, storage.lastMergeBranchReq.GetStrategy())
@@ -169,8 +173,9 @@ func TestBranchMerge_GivenSuccessDirtyAndConflict_HandlesQuietJSONAndDiagnostics
 		Reason: "ECONFLICT",
 	})
 	require.NoError(t, err)
+	lcaUUID := fakeCommitUUID(11)
 	reportDetail, err := connect.NewErrorDetail(&storagev1.MergeConflictReport{
-		LcaCommitId:        11,
+		LcaCommitId:        lcaUUID,
 		TotalConflicts:     2,
 		ConflictsTruncated: true,
 		Conflicts: []*storagev1.MergeConflict{
@@ -192,7 +197,7 @@ func TestBranchMerge_GivenSuccessDirtyAndConflict_HandlesQuietJSONAndDiagnostics
 	require.Equal(t, 1, code)
 	require.Empty(t, out)
 	require.Contains(t, errOut, "ECONFLICT")
-	require.Contains(t, errOut, "LCA Commit: 11")
+	require.Contains(t, errOut, "LCA Commit: "+lcaUUID)
 	require.Contains(t, errOut, "/conflict.txt")
 	require.Contains(t, errOut, "bowl diff -d "+testDiskID1+" main..feat --conflicts-only")
 
@@ -202,9 +207,9 @@ func TestBranchMerge_GivenSuccessDirtyAndConflict_HandlesQuietJSONAndDiagnostics
 	var mergeRes branchMergeJSON
 	require.NoError(t, json.Unmarshal([]byte(jsonOut), &mergeRes))
 	require.False(t, mergeRes.Merged)
-	require.Equal(t, uint64(11), mergeRes.LCACommitID)
+	require.Equal(t, lcaUUID, mergeRes.LCACommitID)
 	require.NotNil(t, mergeRes.ConflictReport)
-	require.Equal(t, uint64(11), mergeRes.ConflictReport.LCACommitID)
+	require.Equal(t, lcaUUID, mergeRes.ConflictReport.LCACommitID)
 	require.Equal(t, uint64(2), mergeRes.ConflictReport.TotalConflicts)
 }
 
@@ -220,7 +225,7 @@ func TestMount_GivenBranchFlag_CallsMountBranchAndPersistsBranchInMountMeta(t *t
 
 	storage := newFakeStorage()
 	storage.seedDisk(testDiskID1, "branch-mount", 1<<30, 0)
-	storage.seedBranch(testDiskID1, "dev", 1, 0)
+	storage.seedBranch(testDiskID1, "dev", fakeCommitUUID(1), 0)
 	setMountStorageFake(rt, storage)
 
 	var gotMeta mountMeta

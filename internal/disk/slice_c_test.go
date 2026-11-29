@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 )
 
@@ -31,19 +32,19 @@ func TestStep2_BranchAddressing_ForkCreatesFirstClassNamedBranchAndIsolatesWrite
 	_, err = disk.Write(ctx, DefaultBranchName, f.Ino, 0, []byte("v1-main"))
 	require.NoError(t, err)
 
-	forkCmt, featBranch, err := disk.Fork(ctx, DefaultBranchName, "feat-1", "fork feat-1")
+	baseCmt, err := disk.Commit(ctx, DefaultBranchName, "base v1")
 	require.NoError(t, err)
-	require.Equal(t, CommitKindFork, forkCmt.Kind)
-	require.Positive(t, forkCmt.LayerID)
+
+	featBranch, err := disk.Fork(ctx, DefaultBranchName, "feat-1", uuid.Nil)
+	require.NoError(t, err)
 	require.Equal(t, "feat-1", featBranch.Name)
-	require.Equal(t, forkCmt.ID, featBranch.HeadCommitID)
-	require.Positive(t, featBranch.WorkLayerID)
+	require.Equal(t, baseCmt.ID, featBranch.HeadCommitID)
+	require.NotEqual(t, uuid.Nil, featBranch.WorkDeltaID)
 
 	mainAfterFork, err := disk.GetBranch(DefaultBranchName)
 	require.NoError(t, err)
-	require.Equal(t, forkCmt.ID, mainAfterFork.HeadCommitID)
-	require.NotEqual(t, forkCmt.LayerID, mainAfterFork.WorkLayerID)
-	require.NotEqual(t, mainAfterFork.WorkLayerID, featBranch.WorkLayerID)
+	require.Equal(t, baseCmt.ID, mainAfterFork.HeadCommitID)
+	require.NotEqual(t, mainAfterFork.WorkDeltaID, featBranch.WorkDeltaID)
 
 	_, err = disk.Write(ctx, "feat-1", f.Ino, 0, []byte("v2-feat"))
 	require.NoError(t, err)
@@ -61,7 +62,7 @@ func TestStep2_BranchAddressing_ForkCreatesFirstClassNamedBranchAndIsolatesWrite
 	require.NoError(t, err)
 	require.Equal(t, []byte("v2-feat"), featData)
 
-	cmtData, err := disk.ReadAtCommit(ctx, forkCmt.ID, f.Ino, 0, 64)
+	cmtData, err := disk.ReadAtCommit(ctx, baseCmt.ID, f.Ino, 0, 64)
 	require.NoError(t, err)
 	require.Equal(t, []byte("v1-main"), cmtData)
 
@@ -69,7 +70,7 @@ func TestStep2_BranchAddressing_ForkCreatesFirstClassNamedBranchAndIsolatesWrite
 	require.ErrorIs(t, err, ErrNotFound)
 }
 
-func TestStep3_CommitAndFork_CleanForkProducesZeroLayerPureMetadataCommit(t *testing.T) {
+func TestStep3_CommitAndFork_PureGitForkCreatesZeroCommits(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	ctx := context.Background()
@@ -92,15 +93,19 @@ func TestStep3_CommitAndFork_CleanForkProducesZeroLayerPureMetadataCommit(t *tes
 	manualCmt, err := disk.Commit(ctx, DefaultBranchName, "manual checkpoint")
 	require.NoError(t, err)
 	require.Equal(t, CommitKindManual, manualCmt.Kind)
-	require.Positive(t, manualCmt.LayerID)
+	require.NotEqual(t, uuid.Nil, manualCmt.ID)
 	require.Equal(t, "manual checkpoint", manualCmt.Message)
 
-	cleanForkCmt, featBranch, err := disk.Fork(ctx, DefaultBranchName, "feat-clean", "clean fork")
+	commitsBefore, err := disk.ListCommits()
 	require.NoError(t, err)
-	require.Equal(t, CommitKindFork, cleanForkCmt.Kind)
-	require.Zero(t, cleanForkCmt.LayerID)
-	require.Equal(t, manualCmt.ID, cleanForkCmt.ParentID)
-	require.Equal(t, cleanForkCmt.ID, featBranch.HeadCommitID)
+
+	featBranch, err := disk.Fork(ctx, DefaultBranchName, "feat-clean", uuid.Nil)
+	require.NoError(t, err)
+	require.Equal(t, manualCmt.ID, featBranch.HeadCommitID)
+
+	commitsAfter, err := disk.ListCommits()
+	require.NoError(t, err)
+	require.Len(t, commitsAfter, len(commitsBefore))
 
 	got, err := disk.Read(ctx, "feat-clean", f.Ino, 0, 64)
 	require.NoError(t, err)
@@ -138,7 +143,7 @@ func TestStep5_MultiBranch_ParallelBranchActorsCommitAndCoalesceConcurrently(t *
 	for i := 1; i < numBranches; i++ {
 		name := fmt.Sprintf("branch-%d", i)
 		branchNames[i] = name
-		_, _, forkErr := disk.Fork(ctx, DefaultBranchName, name, "fork parallel")
+		_, forkErr := disk.Fork(ctx, DefaultBranchName, name, uuid.Nil)
 		require.NoError(t, forkErr)
 	}
 
@@ -279,7 +284,7 @@ func TestStep8_DeleteCommitAndPruneCommits_ProtectsReachableCommitsAndReclaimsUn
 	c2, err := disk.Commit(ctx, DefaultBranchName, "c2")
 	require.NoError(t, err)
 
-	_, _, err = disk.Fork(ctx, DefaultBranchName, "temp-branch", "fork temp")
+	_, err = disk.Fork(ctx, DefaultBranchName, "temp-branch", uuid.Nil)
 	require.NoError(t, err)
 	_, err = disk.Write(ctx, "temp-branch", f.Ino, 0, []byte("c3-temp"))
 	require.NoError(t, err)
@@ -305,7 +310,7 @@ func TestStep8_DeleteCommitAndPruneCommits_ProtectsReachableCommitsAndReclaimsUn
 
 	pruned, err := disk.PruneCommits(ctx)
 	require.NoError(t, err)
-	require.GreaterOrEqual(t, pruned, 2)
+	require.GreaterOrEqual(t, pruned, 1)
 
 	_, err = disk.GetCommit(c2.ID)
 	require.ErrorIs(t, err, ErrNotFound)
@@ -379,9 +384,9 @@ func TestStep8_CommitAndPruneCommits_ConcurrentNeverDeletesLiveCommit(t *testing
 
 	for i, cmt := range commits {
 		_, getErr := disk.GetCommit(cmt.ID)
-		require.NoErrorf(t, getErr, "commit %d (id=%d) was deleted while reachable", i, cmt.ID)
+		require.NoErrorf(t, getErr, "commit %d (id=%s) was deleted while reachable", i, cmt.ID)
 		got, readErr := disk.ReadAtCommit(ctx, cmt.ID, f.Ino, 0, 64)
-		require.NoErrorf(t, readErr, "commit %d (id=%d) data missing", i, cmt.ID)
+		require.NoErrorf(t, readErr, "commit %d (id=%s) data missing", i, cmt.ID)
 		require.Equal(t, []byte(fmt.Sprintf("commit-payload-%03d", i)), got)
 	}
 }

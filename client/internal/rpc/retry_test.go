@@ -469,7 +469,7 @@ func (h *scriptedDiffMergeHandler) DiffBranches(_ context.Context, _ *connect.Re
 	if idx < len(h.diffErrs) && h.diffErrs[idx] != nil {
 		return nil, h.diffErrs[idx]
 	}
-	return connect.NewResponse(&storagev1.DiffResponse{BaseCommitId: 99}), nil
+	return connect.NewResponse(&storagev1.DiffResponse{BaseCommitId: "33333333-3333-7333-8333-333333333399"}), nil
 }
 
 func (h *scriptedDiffMergeHandler) ReadCommitNode(_ context.Context, _ *connect.Request[storagev1.ReadCommitNodeRequest]) (*connect.Response[storagev1.ReadCommitNodeResponse], error) {
@@ -490,7 +490,7 @@ func (h *scriptedDiffMergeHandler) MergeBranch(ctx context.Context, req *connect
 	if idx < len(h.mergeErrs) && h.mergeErrs[idx] != nil {
 		return nil, h.mergeErrs[idx]
 	}
-	return connect.NewResponse(&storagev1.MergeBranchResponse{CommitId: 88}), nil
+	return connect.NewResponse(&storagev1.MergeBranchResponse{CommitId: "33333333-3333-7333-8333-333333333388"}), nil
 }
 
 func TestRetry_GivenDiffAndReadCommitNode_WhenUnavailableRecovers_RetriesAndSucceeds(t *testing.T) {
@@ -516,7 +516,7 @@ func TestRetry_GivenDiffAndReadCommitNode_WhenUnavailableRecovers_RetriesAndSucc
 
 	diffResp, err := client.DiffBranches(context.Background(), connect.NewRequest(&storagev1.DiffBranchesRequest{}))
 	require.NoError(t, err)
-	require.Equal(t, uint64(99), diffResp.Msg.GetBaseCommitId())
+	require.Equal(t, "33333333-3333-7333-8333-333333333399", diffResp.Msg.GetBaseCommitId())
 	require.Equal(t, 2, handler.diffCalls)
 
 	nodeResp, err := client.ReadCommitNode(context.Background(), connect.NewRequest(&storagev1.ReadCommitNodeRequest{Ino: 1}))
@@ -579,7 +579,7 @@ func TestRetry_GivenMergeBranch_WhenUnavailableOrTransportEOF_DoesNotRetryButRet
 
 	mergeResp, err := client3.MergeBranch(context.Background(), connect.NewRequest(&storagev1.MergeBranchRequest{}))
 	require.NoError(t, err)
-	require.Equal(t, uint64(88), mergeResp.Msg.GetCommitId())
+	require.Equal(t, "33333333-3333-7333-8333-333333333388", mergeResp.Msg.GetCommitId())
 	require.Equal(t, 2, dialAttempts)
 	require.Equal(t, []time.Duration{40 * time.Millisecond}, clk.Sleeps())
 }
@@ -602,7 +602,7 @@ func TestRetry_GivenCallerDeadlineLongerThanMaxElapsedTime_WhenFirstAttemptTakes
 				return nil, connect.NewError(connect.CodeDeadlineExceeded, err)
 			}
 			return connect.NewResponse(&storagev1.MergeBranchResponse{
-				CommitId: 88,
+				CommitId: "33333333-3333-7333-8333-333333333388",
 			}), nil
 		},
 	}
@@ -624,7 +624,7 @@ func TestRetry_GivenCallerDeadlineLongerThanMaxElapsedTime_WhenFirstAttemptTakes
 	resp, err := client.MergeBranch(callerCtx, connect.NewRequest(&storagev1.MergeBranchRequest{}))
 
 	require.NoError(t, err, "scene=caller_60s_deadline_35s_merge want=nil got=%v", err)
-	require.Equal(t, uint64(88), resp.Msg.GetCommitId())
+	require.Equal(t, "33333333-3333-7333-8333-333333333388", resp.Msg.GetCommitId())
 	require.Equal(t, 1, handler.mergeCalls)
 	require.Empty(t, clk.Sleeps())
 
@@ -1149,7 +1149,7 @@ func (h *scriptedListCommitsHandler) ListCommits(
 	}
 	return connect.NewResponse(&storagev1.ListCommitsResponse{
 		Commits: []*storagev1.Commit{
-			{CommitId: 1},
+			{CommitId: "33333333-3333-7333-8333-333333333301"},
 		},
 	}), nil
 }
@@ -1195,7 +1195,7 @@ func TestRetry_GivenListCommits_WhenUnavailableOrTransportDropRecovers_RetriesAn
 
 	require.NoError(t, err)
 	require.Len(t, resp.Msg.GetCommits(), 1)
-	require.Equal(t, uint64(1), resp.Msg.GetCommits()[0].GetCommitId())
+	require.Equal(t, "33333333-3333-7333-8333-333333333301", resp.Msg.GetCommits()[0].GetCommitId())
 	require.Equal(t, 3, transport.calls)
 	require.Equal(t, 2, handler.calls)
 	require.Equal(t, []time.Duration{50 * time.Millisecond, 100 * time.Millisecond}, clk.Sleeps())

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/cockroachdb/pebble/v2"
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 )
 
@@ -110,7 +111,7 @@ func TestMountBranch_Step13_ReturnsRootInodeUpdatedBranchAndSortedDeletedMountID
 		require.NoError(t, disk.Close())
 	})
 
-	_, _, err = disk.Fork(ctx, DefaultBranchName, "feat", "fork feat")
+	_, err = disk.Fork(ctx, DefaultBranchName, "feat", uuid.Nil)
 	require.NoError(t, err)
 
 	roClean, err := disk.MountBranch(ctx, DefaultBranchName, true, false, 300*time.Second)

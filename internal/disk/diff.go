@@ -9,12 +9,13 @@ import (
 	"strings"
 
 	"github.com/cockroachdb/pebble/v2"
+	"github.com/google/uuid"
 )
 
 type layerView struct {
 	r      pebbleReader
 	keys   diskKeys
-	layers []uint64
+	layers []uuid.UUID
 }
 
 func (v layerView) getInode(ino uint64) (Inode, bool, error) {
@@ -46,7 +47,7 @@ func (v layerView) readAllXattrs(ino uint64) (map[string][]byte, error) {
 	err := overlayScanFirstWins(
 		v.r,
 		v.layers,
-		func(layerID uint64) []byte { return v.keys.LayerXattrPrefix(layerID, ino) },
+		func(layerID uuid.UUID) []byte { return v.keys.LayerXattrPrefix(layerID, ino) },
 		func(rawKey []byte) (string, bool, error) {
 			_, _, nameBytes, decKeyErr := v.keys.DecodeLayerXattrKey(rawKey)
 			if decKeyErr != nil {
@@ -91,7 +92,7 @@ func (v layerView) scanParentDirs(ino uint64) ([]uint64, error) {
 	err := overlayScanFirstWins(
 		v.r,
 		v.layers,
-		func(layerID uint64) []byte { return v.keys.LayerParentPrefix(layerID, ino) },
+		func(layerID uuid.UUID) []byte { return v.keys.LayerParentPrefix(layerID, ino) },
 		func(rawKey []byte) (uint64, bool, error) {
 			_, _, parentDirIno, decKeyErr := v.keys.DecodeLayerParentKey(rawKey)
 			return parentDirIno, true, decKeyErr
@@ -108,7 +109,7 @@ func (v layerView) scanParentDirs(ino uint64) ([]uint64, error) {
 }
 
 type layerSource struct {
-	layerID    uint64
+	layerID    uuid.UUID
 	r          pebbleReader
 	fromSource bool
 	fromTarget bool
@@ -121,7 +122,7 @@ type dirtySet struct {
 	sourceDeltaParentKeys map[uint64]map[uint64]struct{}
 }
 
-func commonSuffixLen(a, b []uint64) int {
+func commonSuffixLen(a, b []uuid.UUID) int {
 	ia := len(a) - 1
 	ib := len(b) - 1
 	n := 0
@@ -142,10 +143,10 @@ func collectDeltaLayers(base, target, source layerView, targetIsBase bool) []lay
 		common = min(common, sOT)
 	}
 
-	byID := make(map[uint64]*layerSource)
-	var ordered []uint64
-	addLayer := func(lid uint64, r pebbleReader, fromSrc, fromTgt bool) {
-		if lid == 0 {
+	byID := make(map[uuid.UUID]*layerSource)
+	var ordered []uuid.UUID
+	addLayer := func(lid uuid.UUID, r pebbleReader, fromSrc, fromTgt bool) {
+		if lid == uuid.Nil {
 			return
 		}
 		if existing, ok := byID[lid]; ok {
@@ -211,39 +212,39 @@ func discoverDirtySet(base, target, source layerView, targetIsBase bool) (*dirty
 		for iter.First(); iter.Valid(); iter.Next() {
 			k := iter.Key()
 			sub := k
-			if len(sub) < 16 {
+			if len(sub) < LayerExtentAllPrefixLen {
 				continue
 			}
 			switch {
-			case len(sub) >= LayerEntryPrefixLen && bytes.Equal(sub[10:17], layerEntryTagBytes):
+			case len(sub) >= LayerEntryPrefixLen && bytes.Equal(sub[18:25], layerEntryTagBytes):
 				_, parentIno, _, decErr := dk.DecodeLayerEntryKey(k)
 				if decErr != nil {
 					_ = iter.Close()
 					return nil, decErr
 				}
 				ds.dirtyDirs[parentIno] = struct{}{}
-			case len(sub) == LayerInodeKeyLen && bytes.Equal(sub[10:17], layerInodeTagBytes):
+			case len(sub) == LayerInodeKeyLen && bytes.Equal(sub[18:25], layerInodeTagBytes):
 				_, ino, decErr := dk.DecodeLayerInodeKey(k)
 				if decErr != nil {
 					_ = iter.Close()
 					return nil, decErr
 				}
 				ds.dirtyInos[ino] = struct{}{}
-			case len(sub) >= LayerXattrPrefixLen && bytes.Equal(sub[10:17], layerXattrTagBytes):
+			case len(sub) >= LayerXattrPrefixLen && bytes.Equal(sub[18:25], layerXattrTagBytes):
 				_, ino, _, decErr := dk.DecodeLayerXattrKey(k)
 				if decErr != nil {
 					_ = iter.Close()
 					return nil, decErr
 				}
 				ds.dirtyInos[ino] = struct{}{}
-			case len(sub) == LayerExtentKeyLen && bytes.Equal(sub[10:13], layerExtentTagBytes):
+			case len(sub) == LayerExtentKeyLen && bytes.Equal(sub[18:21], layerExtentTagBytes):
 				_, ino, _, decErr := dk.DecodeLayerExtentKey(k)
 				if decErr != nil {
 					_ = iter.Close()
 					return nil, decErr
 				}
 				ds.dirtyInos[ino] = struct{}{}
-			case len(sub) == LayerParentKeyLen && bytes.Equal(sub[10:18], layerParentTagBytes):
+			case len(sub) == LayerParentKeyLen && bytes.Equal(sub[18:26], layerParentTagBytes):
 				_, ino, parentDirIno, decErr := dk.DecodeLayerParentKey(k)
 				if decErr != nil {
 					_ = iter.Close()
@@ -1784,9 +1785,9 @@ func (tc *treeCompareCtx) analyzeRootInode(requirePresent bool) (*analyzedNode, 
 }
 
 type diffRunParams struct {
-	baseCommitID         uint64
-	targetCommitID       uint64
-	sourceCommitID       uint64
+	baseCommitID         uuid.UUID
+	targetCommitID       uuid.UUID
+	sourceCommitID       uuid.UUID
 	baseView             layerView
 	targetView           layerView
 	sourceView           layerView
@@ -2023,7 +2024,7 @@ func (d *DiskStore) DiffCommits(ctx context.Context, opts DiffCommitsOptions) (*
 	if d.closing.Load() {
 		return nil, ErrClosed
 	}
-	if opts.BaseCommitID == 0 || opts.SourceCommitID == 0 {
+	if opts.BaseCommitID == uuid.Nil || opts.SourceCommitID == uuid.Nil {
 		return nil, ErrInvalid
 	}
 
@@ -2079,9 +2080,9 @@ func (d *DiskStore) DiffWork(ctx context.Context, branch string, opts DiffWorkOp
 	}
 
 	sourceLayers := headLayers
-	if bm.WorkLayerID != 0 {
-		sourceLayers = make([]uint64, 0, len(headLayers)+1)
-		sourceLayers = append(sourceLayers, bm.WorkLayerID)
+	if bm.WorkDeltaID != uuid.Nil {
+		sourceLayers = make([]uuid.UUID, 0, len(headLayers)+1)
+		sourceLayers = append(sourceLayers, bm.WorkDeltaID)
 		sourceLayers = append(sourceLayers, headLayers...)
 	}
 
@@ -2089,7 +2090,7 @@ func (d *DiskStore) DiffWork(ctx context.Context, branch string, opts DiffWorkOp
 	return d.diffViews(ctx, diffRunParams{
 		baseCommitID:         bm.HeadCommitID,
 		targetCommitID:       bm.HeadCommitID,
-		sourceCommitID:       0,
+		sourceCommitID:       uuid.Nil,
 		baseView:             baseView,
 		targetView:           baseView,
 		sourceView:           layerView{r: snap, keys: dk, layers: sourceLayers},

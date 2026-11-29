@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"path"
 	"strings"
+
+	"github.com/google/uuid"
 )
 
 const (
@@ -146,8 +148,8 @@ type DiffOptions struct {
 }
 
 type DiffCommitsOptions struct {
-	BaseCommitID   uint64
-	SourceCommitID uint64
+	BaseCommitID   uuid.UUID
+	SourceCommitID uuid.UUID
 	PathPrefix     []byte
 	ConflictsOnly  bool
 	PageSize       uint32
@@ -162,9 +164,9 @@ type DiffWorkOptions struct {
 }
 
 type DiffResult struct {
-	BaseCommitID   uint64
-	TargetCommitID uint64
-	SourceCommitID uint64
+	BaseCommitID   uuid.UUID
+	TargetCommitID uuid.UUID
+	SourceCommitID uuid.UUID
 	Summary        DiffSummary
 	Entries        []DiffEntry
 	NextPageToken  string
@@ -179,7 +181,7 @@ type MergeConflict struct {
 }
 
 type MergeConflictReport struct {
-	LCACommitID        uint64
+	LCACommitID        uuid.UUID
 	TotalConflicts     uint64
 	Conflicts          []MergeConflict
 	ConflictsTruncated bool
@@ -207,10 +209,10 @@ type MergeOptions struct {
 }
 
 type MergeResult struct {
-	CommitID       uint64
-	BaseCommitID   uint64
-	TargetCommitID uint64
-	SourceCommitID uint64
+	CommitID       uuid.UUID
+	BaseCommitID   uuid.UUID
+	TargetCommitID uuid.UUID
+	SourceCommitID uuid.UUID
 	FastForward    bool
 	UpToDate       bool
 	WriterEpoch    uint64

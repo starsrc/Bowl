@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/cockroachdb/pebble/v2"
+	"github.com/google/uuid"
 )
 
 func (d *DiskStore) Merge(ctx context.Context, opts MergeOptions) (*MergeResult, error) {
@@ -59,7 +60,7 @@ func (d *DiskStore) mergeDryRun(ctx context.Context, opts MergeOptions, normStra
 	if err != nil {
 		return nil, err
 	}
-	tgtDirty, err := layerHasAnyKey(snap, dk, tgtBranch.WorkLayerID)
+	tgtDirty, err := layerHasAnyKey(snap, dk, tgtBranch.WorkDeltaID)
 	if err != nil {
 		return nil, err
 	}
@@ -73,7 +74,7 @@ func (d *DiskStore) mergeDryRun(ctx context.Context, opts MergeOptions, normStra
 		if err != nil {
 			return nil, err
 		}
-		srcDirty, sErr := layerHasAnyKey(snap, dk, srcBranch.WorkLayerID)
+		srcDirty, sErr := layerHasAnyKey(snap, dk, srcBranch.WorkDeltaID)
 		if sErr != nil {
 			return nil, sErr
 		}
@@ -178,7 +179,7 @@ func (d *DiskStore) execMerge(batch *pebble.Batch, branch BranchMeta, opts Merge
 	snap, snapGen := d.newReadSnapshot()
 	defer func() { _ = snap.Close() }()
 
-	tgtDirty, err := layerHasAnyKey(batch, dk, branch.WorkLayerID)
+	tgtDirty, err := layerHasAnyKey(batch, dk, branch.WorkDeltaID)
 	if err != nil {
 		return nil, err
 	}
@@ -195,7 +196,7 @@ func (d *DiskStore) execMerge(batch *pebble.Batch, branch BranchMeta, opts Merge
 		if err != nil {
 			return nil, err
 		}
-		srcDirty, sErr := layerHasAnyKey(snap, dk, srcBranch.WorkLayerID)
+		srcDirty, sErr := layerHasAnyKey(snap, dk, srcBranch.WorkDeltaID)
 		if sErr != nil {
 			return nil, sErr
 		}
@@ -277,17 +278,12 @@ func (d *DiskStore) execMerge(batch *pebble.Batch, branch BranchMeta, opts Merge
 		return nil, err
 	}
 
-	commitID, err := d.allocCommitID()
+	commitID, err := nextMonotonicUUIDv7()
 	if err != nil {
 		return nil, err
 	}
 
-	var mergeLayerID uint64
 	if len(plan.deltaKV) > 0 {
-		mergeLayerID, err = d.allocLayerID()
-		if err != nil {
-			return nil, err
-		}
 		keys := make([]string, 0, len(plan.deltaKV))
 		for k := range plan.deltaKV {
 			keys = append(keys, k)
@@ -295,7 +291,7 @@ func (d *DiskStore) execMerge(batch *pebble.Batch, branch BranchMeta, opts Merge
 		sort.Strings(keys)
 		for _, k := range keys {
 			rawKey := []byte(k)
-			dk.setLayerID(rawKey, mergeLayerID)
+			dk.setLayerID(rawKey, commitID)
 			if setErr := batch.Set(rawKey, plan.deltaKV[k], nil); setErr != nil {
 				return nil, setErr
 			}
@@ -310,7 +306,6 @@ func (d *DiskStore) execMerge(batch *pebble.Batch, branch BranchMeta, opts Merge
 		ID:            commitID,
 		ParentID:      oldTargetHead,
 		MergeParentID: srcBranch.HeadCommitID,
-		LayerID:       mergeLayerID,
 		Kind:          CommitKindMerge,
 		OwnedBytes:    0,
 		Message:       msg,
@@ -415,7 +410,7 @@ type deltaMergeBuilder struct {
 
 func (d *DiskStore) planDeltaMerge(
 	ctx context.Context,
-	lcaCommitID uint64,
+	lcaCommitID uuid.UUID,
 	baseView, targetView, sourceView layerView,
 	targetIsBase bool,
 	opts MergeOptions,
@@ -784,7 +779,7 @@ func (b *deltaMergeBuilder) applyResolvedRecord(rr resolvedRecord) error {
 		if err != nil {
 			return err
 		}
-		b.putDelta(dk.LayerEntryKey(0, parentIno, rec.name), EncodeTombstone())
+		b.putDelta(dk.LayerEntryKey(uuid.Nil, parentIno, rec.name), EncodeTombstone())
 		b.dirtyParentMeta[parentIno] = true
 		if (an.tNode.Mode & ModeTypeMask) == ModeDir {
 			b.dirSubdirDelta[parentIno]--
@@ -820,7 +815,7 @@ func (b *deltaMergeBuilder) applyResolvedRecord(rr resolvedRecord) error {
 				parentIno:       parentIno,
 			}
 			if an.tNode.Mode != meta.Mode {
-				b.putDelta(dk.LayerEntryKey(0, parentIno, rec.name), EncodeLiveEnvelope(EncodeEntry(Entry{Ino: an.tNode.Ino, Mode: meta.Mode})))
+				b.putDelta(dk.LayerEntryKey(uuid.Nil, parentIno, rec.name), EncodeLiveEnvelope(EncodeEntry(Entry{Ino: an.tNode.Ino, Mode: meta.Mode})))
 			}
 			return nil
 		}
@@ -842,7 +837,7 @@ func (b *deltaMergeBuilder) applyResolvedRecord(rr resolvedRecord) error {
 			}
 			b.dirInoByPath[pathStr] = finalDirIno
 			b.claimedInos[finalDirIno] = true
-			b.putDelta(dk.LayerEntryKey(0, parentIno, rec.name), EncodeLiveEnvelope(EncodeEntry(Entry{Ino: finalDirIno, Mode: an.sNode.Mode})))
+			b.putDelta(dk.LayerEntryKey(uuid.Nil, parentIno, rec.name), EncodeLiveEnvelope(EncodeEntry(Entry{Ino: finalDirIno, Mode: an.sNode.Mode})))
 			b.dirSubdirDelta[parentIno]++
 			b.dirtyParentMeta[parentIno] = true
 			meta := *an.sNode
@@ -897,7 +892,7 @@ func (b *deltaMergeBuilder) applyResolvedRecord(rr resolvedRecord) error {
 					parentIno:       parentIno,
 				}
 				if an.tNode.Mode != an.mergedMeta.Mode {
-					b.putDelta(dk.LayerEntryKey(0, parentIno, rec.name), EncodeLiveEnvelope(EncodeEntry(Entry{Ino: an.tNode.Ino, Mode: an.mergedMeta.Mode})))
+					b.putDelta(dk.LayerEntryKey(uuid.Nil, parentIno, rec.name), EncodeLiveEnvelope(EncodeEntry(Entry{Ino: an.tNode.Ino, Mode: an.mergedMeta.Mode})))
 				}
 			}
 			return nil
@@ -935,7 +930,7 @@ func (b *deltaMergeBuilder) adoptSourceNonDir(parentIno uint64, name []byte, tNo
 	b.recordEntryParent(finalIno, parentIno)
 
 	if oldTgtIno != finalIno || tNode == nil || tNode.Mode != sNode.Mode {
-		b.putDelta(b.disk.keys.LayerEntryKey(0, parentIno, name), EncodeLiveEnvelope(EncodeEntry(Entry{Ino: finalIno, Mode: sNode.Mode})))
+		b.putDelta(b.disk.keys.LayerEntryKey(uuid.Nil, parentIno, name), EncodeLiveEnvelope(EncodeEntry(Entry{Ino: finalIno, Mode: sNode.Mode})))
 		b.dirtyParentMeta[parentIno] = true
 	}
 	if oldTgtIno != 0 && oldTgtIno != finalIno {
@@ -1063,12 +1058,12 @@ func (b *deltaMergeBuilder) fuseNonDir(parentIno uint64, name []byte, an *analyz
 	}
 	if reallocated {
 		meta.ParentIno = parentIno
-		b.putDelta(b.disk.keys.LayerEntryKey(0, parentIno, name), EncodeLiveEnvelope(EncodeEntry(Entry{Ino: finalIno, Mode: meta.Mode})))
+		b.putDelta(b.disk.keys.LayerEntryKey(uuid.Nil, parentIno, name), EncodeLiveEnvelope(EncodeEntry(Entry{Ino: finalIno, Mode: meta.Mode})))
 		b.dirtyParentMeta[parentIno] = true
 		b.nlinkDelta[tNode.Ino]--
 		b.nlinkDelta[finalIno]++
 	} else if tNode.Mode != meta.Mode {
-		b.putDelta(b.disk.keys.LayerEntryKey(0, parentIno, name), EncodeLiveEnvelope(EncodeEntry(Entry{Ino: finalIno, Mode: meta.Mode})))
+		b.putDelta(b.disk.keys.LayerEntryKey(uuid.Nil, parentIno, name), EncodeLiveEnvelope(EncodeEntry(Entry{Ino: finalIno, Mode: meta.Mode})))
 		b.dirtyParentMeta[parentIno] = true
 	}
 
@@ -1126,7 +1121,7 @@ func (b *deltaMergeBuilder) adoptSourceSubtree(srcDirIno, dstDirIno uint64, dirP
 			}
 			b.dirInoByPath[childPath] = subDstIno
 			b.claimedInos[subDstIno] = true
-			b.putDelta(b.disk.keys.LayerEntryKey(0, dstDirIno, []byte(ent.Name)), EncodeLiveEnvelope(EncodeEntry(Entry{Ino: subDstIno, Mode: sNode.Mode})))
+			b.putDelta(b.disk.keys.LayerEntryKey(uuid.Nil, dstDirIno, []byte(ent.Name)), EncodeLiveEnvelope(EncodeEntry(Entry{Ino: subDstIno, Mode: sNode.Mode})))
 			b.dirSubdirDelta[dstDirIno]++
 			meta := sNode
 			meta.Ino = subDstIno
@@ -1164,7 +1159,7 @@ func (b *deltaMergeBuilder) deleteTargetSubtree(dirIno uint64) error {
 		return err
 	}
 	for _, ent := range entries {
-		b.putDelta(dk.LayerEntryKey(0, dirIno, []byte(ent.Name)), EncodeTombstone())
+		b.putDelta(dk.LayerEntryKey(uuid.Nil, dirIno, []byte(ent.Name)), EncodeTombstone())
 		if (ent.Mode & ModeTypeMask) == ModeDir {
 			if subErr := b.deleteTargetSubtree(ent.Ino); subErr != nil {
 				return subErr
@@ -1174,13 +1169,13 @@ func (b *deltaMergeBuilder) deleteTargetSubtree(dirIno uint64) error {
 		}
 	}
 
-	b.putDelta(dk.LayerInodeKey(0, dirIno), EncodeTombstone())
+	b.putDelta(dk.LayerInodeKey(uuid.Nil, dirIno), EncodeTombstone())
 	xattrs, err := b.tc.target.readAllXattrs(dirIno)
 	if err != nil {
 		return err
 	}
 	for k := range xattrs {
-		b.putDelta(dk.LayerXattrKey(0, dirIno, []byte(k)), EncodeTombstone())
+		b.putDelta(dk.LayerXattrKey(uuid.Nil, dirIno, []byte(k)), EncodeTombstone())
 	}
 	return nil
 }
@@ -1220,13 +1215,13 @@ func (b *deltaMergeBuilder) materializeDeltaKV() error {
 		if err != nil {
 			return err
 		}
-		b.putDelta(dk.LayerInodeKey(0, ino), EncodeLiveEnvelope(raw))
+		b.putDelta(dk.LayerInodeKey(uuid.Nil, ino), EncodeLiveEnvelope(raw))
 		if tNode.Flags&InodeFlagEverLinked != 0 {
 			if tNode.ParentIno != 0 {
-				b.putDelta(dk.LayerParentKey(0, ino, tNode.ParentIno), EncodeLiveEnvelope(nil))
+				b.putDelta(dk.LayerParentKey(uuid.Nil, ino, tNode.ParentIno), EncodeLiveEnvelope(nil))
 			}
 			for pDir := range b.entryParentDirs[ino] {
-				b.putDelta(dk.LayerParentKey(0, ino, pDir), EncodeLiveEnvelope(nil))
+				b.putDelta(dk.LayerParentKey(uuid.Nil, ino, pDir), EncodeLiveEnvelope(nil))
 			}
 		}
 	}
@@ -1262,7 +1257,7 @@ func (b *deltaMergeBuilder) materializeDeltaKV() error {
 		if err != nil {
 			return err
 		}
-		b.putDelta(dk.LayerInodeKey(0, dirIno), EncodeLiveEnvelope(raw))
+		b.putDelta(dk.LayerInodeKey(uuid.Nil, dirIno), EncodeLiveEnvelope(raw))
 	}
 
 	for srcIno, pSet := range b.tc.dirty.sourceDeltaParentKeys {
@@ -1286,7 +1281,7 @@ func (b *deltaMergeBuilder) materializeDeltaKV() error {
 			}
 		}
 		for pDir := range pSet {
-			b.putDelta(dk.LayerParentKey(0, targetIno, pDir), EncodeLiveEnvelope(nil))
+			b.putDelta(dk.LayerParentKey(uuid.Nil, targetIno, pDir), EncodeLiveEnvelope(nil))
 		}
 	}
 
@@ -1299,13 +1294,13 @@ func (b *deltaMergeBuilder) tombstoneTargetNonDir(ino uint64) error {
 	}
 	b.tombstonedInos[ino] = true
 	dk := b.disk.keys
-	b.putDelta(dk.LayerInodeKey(0, ino), EncodeTombstone())
+	b.putDelta(dk.LayerInodeKey(uuid.Nil, ino), EncodeTombstone())
 	xattrs, err := b.tc.target.readAllXattrs(ino)
 	if err != nil {
 		return err
 	}
 	for k := range xattrs {
-		b.putDelta(dk.LayerXattrKey(0, ino, []byte(k)), EncodeTombstone())
+		b.putDelta(dk.LayerXattrKey(uuid.Nil, ino, []byte(k)), EncodeTombstone())
 	}
 	return nil
 }
@@ -1360,7 +1355,7 @@ func (b *deltaMergeBuilder) writePlannedInode(finalIno uint64, w *plannedInodeWr
 	if err != nil {
 		return err
 	}
-	b.putDelta(dk.LayerInodeKey(0, finalIno), EncodeLiveEnvelope(raw))
+	b.putDelta(dk.LayerInodeKey(uuid.Nil, finalIno), EncodeLiveEnvelope(raw))
 
 	if xErr := b.writePlannedXattrs(finalIno, w); xErr != nil {
 		return xErr
@@ -1374,10 +1369,10 @@ func (b *deltaMergeBuilder) writePlannedInode(finalIno uint64, w *plannedInodeWr
 
 	if !w.isDir && (inode.Flags&InodeFlagEverLinked != 0 || inode.Nlink > 1) {
 		if inode.ParentIno != 0 {
-			b.putDelta(dk.LayerParentKey(0, finalIno, inode.ParentIno), EncodeLiveEnvelope(nil))
+			b.putDelta(dk.LayerParentKey(uuid.Nil, finalIno, inode.ParentIno), EncodeLiveEnvelope(nil))
 		}
 		for pDir := range b.entryParentDirs[finalIno] {
-			b.putDelta(dk.LayerParentKey(0, finalIno, pDir), EncodeLiveEnvelope(nil))
+			b.putDelta(dk.LayerParentKey(uuid.Nil, finalIno, pDir), EncodeLiveEnvelope(nil))
 		}
 		if w.srcIno != 0 {
 			srcParents, pErr := b.tc.source.scanParentDirs(w.srcIno)
@@ -1385,7 +1380,7 @@ func (b *deltaMergeBuilder) writePlannedInode(finalIno uint64, w *plannedInodeWr
 				return pErr
 			}
 			for _, pDir := range srcParents {
-				b.putDelta(dk.LayerParentKey(0, finalIno, pDir), EncodeLiveEnvelope(nil))
+				b.putDelta(dk.LayerParentKey(uuid.Nil, finalIno, pDir), EncodeLiveEnvelope(nil))
 			}
 		}
 	}
@@ -1425,12 +1420,12 @@ func (b *deltaMergeBuilder) writePlannedXattrs(finalIno uint64, w *plannedInodeW
 
 	for k, v := range desired {
 		if ev, ok := existing[k]; !ok || !bytes.Equal(ev, v) {
-			b.putDelta(dk.LayerXattrKey(0, finalIno, []byte(k)), EncodeLiveEnvelope(v))
+			b.putDelta(dk.LayerXattrKey(uuid.Nil, finalIno, []byte(k)), EncodeLiveEnvelope(v))
 		}
 	}
 	for k := range existing {
 		if _, ok := desired[k]; !ok {
-			b.putDelta(dk.LayerXattrKey(0, finalIno, []byte(k)), EncodeTombstone())
+			b.putDelta(dk.LayerXattrKey(uuid.Nil, finalIno, []byte(k)), EncodeTombstone())
 		}
 	}
 	return nil
@@ -1484,7 +1479,7 @@ func (b *deltaMergeBuilder) writePlannedDataRefs(finalIno uint64, w *plannedInod
 		if encErr != nil {
 			return encErr
 		}
-		b.putDelta(dk.LayerExtentKey(0, finalIno, ext.LogicalEnd), enc)
+		b.putDelta(dk.LayerExtentKey(uuid.Nil, finalIno, ext.LogicalEnd), enc)
 	}
 
 	dIdx := 0
@@ -1522,7 +1517,7 @@ func (b *deltaMergeBuilder) emitMergeHole(ino, start, end uint64) error {
 		if err != nil {
 			return err
 		}
-		b.putDelta(dk.LayerExtentKey(0, ino, pos), enc)
+		b.putDelta(dk.LayerExtentKey(uuid.Nil, ino, pos), enc)
 	}
 	return nil
 }

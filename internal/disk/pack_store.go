@@ -8,10 +8,11 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
+
+	"github.com/google/uuid"
 )
 
 const (
@@ -56,15 +57,15 @@ func (h *packReadHandle) releaseWithErr() error {
 }
 
 type workPackWriter struct {
-	workLayerID uint64
-	packID      uint64
+	workDeltaID uuid.UUID
+	packID      uuid.UUID
 	handle      *packReadHandle
 	offset      uint32
 	lastUsedSeq uint64
 }
 
 type dirtyPackSnap struct {
-	packID uint64
+	packID uuid.UUID
 	handle *packReadHandle
 }
 
@@ -80,34 +81,33 @@ type PackStore struct {
 
 	packMu             sync.Mutex
 	closed             bool
-	nextPackID         uint64
 	writeSeq           uint64
 	openWriteFDs       int
-	workWriters        map[uint64]*workPackWriter
-	workLayerPacks     map[uint64][]uint64
-	workPacks          map[uint64]uint64
-	commitPacks        map[uint64]uint64
+	workWriters        map[uuid.UUID]*workPackWriter
+	workLayerPacks     map[uuid.UUID][]uuid.UUID
+	workPacks          map[uuid.UUID]uint64
+	commitPacks        map[uuid.UUID]uint64
 	dirtyGen           uint64
 	syncedGen          uint64
 	dirtyGenAtomic     atomic.Uint64
 	syncedGenAtomic    atomic.Uint64
-	dirtyWorkPacks     map[uint64]uint64
+	dirtyWorkPacks     map[uuid.UUID]uint64
 	dirtyWorkDirGen    uint64
 	dirtyCommitDirGen  uint64
 	dirtyAtomic        atomic.Bool
 	totalPhysicalBytes uint64
 	atomicPhysical     atomic.Uint64
 
-	syncFileHook   func(packID uint64) error
+	syncFileHook   func(packID uuid.UUID) error
 	syncDirHook    func(dir string) error
-	removePackHook func(packID uint64) error
+	removePackHook func(packID uuid.UUID) error
 	onDirty        func()
 
 	filesMu            sync.RWMutex
-	activeWriteHandles map[uint64]*packReadHandle
-	readFiles          map[uint64]*packReadHandle
-	readClock          []uint64
-	readClockIdx       map[uint64]int
+	activeWriteHandles map[uuid.UUID]*packReadHandle
+	readFiles          map[uuid.UUID]*packReadHandle
+	readClock          []uuid.UUID
+	readClockIdx       map[uuid.UUID]int
 	readClockHand      int
 	closedFiles        bool
 
@@ -131,14 +131,14 @@ func newPackStore(dir string, maxPackSize uint32, onDirty func()) (*PackStore, e
 		commitDir:          commitDir,
 		maxPackSize:        maxPackSize,
 		onDirty:            onDirty,
-		workWriters:        make(map[uint64]*workPackWriter),
-		workLayerPacks:     make(map[uint64][]uint64),
-		workPacks:          make(map[uint64]uint64),
-		commitPacks:        make(map[uint64]uint64),
-		dirtyWorkPacks:     make(map[uint64]uint64),
-		activeWriteHandles: make(map[uint64]*packReadHandle),
-		readFiles:          make(map[uint64]*packReadHandle),
-		readClockIdx:       make(map[uint64]int),
+		workWriters:        make(map[uuid.UUID]*workPackWriter),
+		workLayerPacks:     make(map[uuid.UUID][]uuid.UUID),
+		workPacks:          make(map[uuid.UUID]uint64),
+		commitPacks:        make(map[uuid.UUID]uint64),
+		dirtyWorkPacks:     make(map[uuid.UUID]uint64),
+		activeWriteHandles: make(map[uuid.UUID]*packReadHandle),
+		readFiles:          make(map[uuid.UUID]*packReadHandle),
+		readClockIdx:       make(map[uuid.UUID]int),
 		closeDone:          make(chan struct{}),
 	}
 	if err := p.recoverExistingPacks(); err != nil {
@@ -147,12 +147,11 @@ func newPackStore(dir string, maxPackSize uint32, onDirty func()) (*PackStore, e
 	return p, nil
 }
 
-func (p *PackStore) recoverTierDir(dir string, dest map[uint64]uint64) (uint64, error) {
+func (p *PackStore) recoverTierDir(dir string, dest map[uuid.UUID]uint64) error {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return 0, err
+		return err
 	}
-	var maxID uint64
 	for _, entry := range entries {
 		if entry.IsDir() {
 			continue
@@ -160,7 +159,7 @@ func (p *PackStore) recoverTierDir(dir string, dest map[uint64]uint64) (uint64, 
 		name := entry.Name()
 		if strings.HasSuffix(name, ".tmp") {
 			if rmErr := os.Remove(filepath.Join(dir, name)); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
-				return 0, rmErr
+				return rmErr
 			}
 			continue
 		}
@@ -168,33 +167,27 @@ func (p *PackStore) recoverTierDir(dir string, dest map[uint64]uint64) (uint64, 
 			continue
 		}
 		packID, parseErr := parsePackID(name)
-		if parseErr != nil || packID == 0 {
+		if parseErr != nil || packID == uuid.Nil {
 			continue
 		}
 		info, infoErr := entry.Info()
 		if infoErr != nil {
-			return 0, infoErr
+			return infoErr
 		}
 		sz := uint64(max(info.Size(), 0))
 		dest[packID] = sz
 		p.totalPhysicalBytes += sz
-		if packID > maxID {
-			maxID = packID
-		}
 	}
-	return maxID, nil
+	return nil
 }
 
 func (p *PackStore) recoverExistingPacks() error {
-	maxWork, err := p.recoverTierDir(p.workDir, p.workPacks)
-	if err != nil {
+	if err := p.recoverTierDir(p.workDir, p.workPacks); err != nil {
 		return err
 	}
-	maxCommit, err := p.recoverTierDir(p.commitDir, p.commitPacks)
-	if err != nil {
+	if err := p.recoverTierDir(p.commitDir, p.commitPacks); err != nil {
 		return err
 	}
-	p.nextPackID = max(maxWork, maxCommit) + 1
 	p.atomicPhysical.Store(p.totalPhysicalBytes)
 	return nil
 }
@@ -285,11 +278,11 @@ func (p *PackStore) OpenWriteFDCount() int {
 	return p.openWriteFDs
 }
 
-func (p *PackStore) workPackPath(packID uint64) string {
+func (p *PackStore) workPackPath(packID uuid.UUID) string {
 	return packFilePath(p.workDir, packID)
 }
 
-func (p *PackStore) commitPackPath(packID uint64) string {
+func (p *PackStore) commitPackPath(packID uuid.UUID) string {
 	return packFilePath(p.commitDir, packID)
 }
 
@@ -329,12 +322,12 @@ func (p *PackStore) closeAllWorkWritersLocked() error {
 	return errors.Join(errs...)
 }
 
-func (p *PackStore) evictLRUWriteFDLocked(excludeLayerID uint64) error {
+func (p *PackStore) evictLRUWriteFDLocked(excludeDeltaID uuid.UUID) error {
 	limit := p.openWritePackLimit()
 	for p.openWriteFDs >= limit {
 		var victim *workPackWriter
 		for lid, w := range p.workWriters {
-			if lid == excludeLayerID || w.handle == nil {
+			if lid == excludeDeltaID || w.handle == nil {
 				continue
 			}
 			if victim == nil || w.lastUsedSeq < victim.lastUsedSeq {
@@ -351,18 +344,20 @@ func (p *PackStore) evictLRUWriteFDLocked(excludeLayerID uint64) error {
 	return nil
 }
 
-func (p *PackStore) openNextWorkPackLocked(workLayerID uint64) (*workPackWriter, error) {
-	if prev := p.workWriters[workLayerID]; prev != nil {
+func (p *PackStore) openNextWorkPackLocked(workDeltaID uuid.UUID) (*workPackWriter, error) {
+	if prev := p.workWriters[workDeltaID]; prev != nil {
 		if err := p.releaseWorkWriterHandleLocked(prev); err != nil {
 			return nil, err
 		}
 	}
-	if err := p.evictLRUWriteFDLocked(workLayerID); err != nil {
+	if err := p.evictLRUWriteFDLocked(workDeltaID); err != nil {
 		return nil, err
 	}
 
-	packID := p.nextPackID
-	p.nextPackID++
+	packID, err := nextMonotonicUUIDv7()
+	if err != nil {
+		return nil, err
+	}
 	file, err := os.OpenFile(p.workPackPath(packID), os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0o644)
 	if err != nil {
 		return nil, err
@@ -372,16 +367,16 @@ func (p *PackStore) openNextWorkPackLocked(workLayerID uint64) (*workPackWriter,
 
 	p.writeSeq++
 	w := &workPackWriter{
-		workLayerID: workLayerID,
+		workDeltaID: workDeltaID,
 		packID:      packID,
 		handle:      handle,
 		offset:      0,
 		lastUsedSeq: p.writeSeq,
 	}
 	p.openWriteFDs++
-	p.workWriters[workLayerID] = w
+	p.workWriters[workDeltaID] = w
 	p.workPacks[packID] = 0
-	p.workLayerPacks[workLayerID] = append(p.workLayerPacks[workLayerID], packID)
+	p.workLayerPacks[workDeltaID] = append(p.workLayerPacks[workDeltaID], packID)
 
 	p.filesMu.Lock()
 	p.activeWriteHandles[packID] = handle
@@ -393,7 +388,7 @@ func (p *PackStore) reopenWorkWriterLocked(w *workPackWriter) error {
 	if w.handle != nil {
 		return nil
 	}
-	if err := p.evictLRUWriteFDLocked(w.workLayerID); err != nil {
+	if err := p.evictLRUWriteFDLocked(w.workDeltaID); err != nil {
 		return err
 	}
 	file, err := os.OpenFile(p.workPackPath(w.packID), os.O_RDWR, 0o644)
@@ -411,8 +406,8 @@ func (p *PackStore) reopenWorkWriterLocked(w *workPackWriter) error {
 	return nil
 }
 
-func (p *PackStore) AppendWork(ctx context.Context, workLayerID uint64, chunks [][]byte) ([]ExtentVal, error) {
-	if workLayerID == 0 || len(chunks) == 0 {
+func (p *PackStore) AppendWork(ctx context.Context, workDeltaID uuid.UUID, chunks [][]byte) ([]ExtentVal, error) {
+	if workDeltaID == uuid.Nil || len(chunks) == 0 {
 		return nil, ErrInvalidValue
 	}
 	maxChunk := p.maxExtentChunkSize()
@@ -444,10 +439,10 @@ func (p *PackStore) AppendWork(ctx context.Context, workLayerID uint64, chunks [
 
 	for _, chunk := range chunks {
 		chunkLen := uint32(len(chunk))
-		w := p.workWriters[workLayerID]
+		w := p.workWriters[workDeltaID]
 		if w == nil || uint64(w.offset)+uint64(chunkLen) > uint64(p.maxPackSize) {
 			var openErr error
-			w, openErr = p.openNextWorkPackLocked(workLayerID)
+			w, openErr = p.openNextWorkPackLocked(workDeltaID)
 			if openErr != nil {
 				p.recordDirtyWorkLocked(vals, createdDir)
 				return nil, openErr
@@ -503,24 +498,24 @@ func (p *PackStore) recordDirtyWorkLocked(vals []ExtentVal, createdDir bool) {
 	p.updateDirtyAtomic()
 }
 
-func (p *PackStore) SealWorkLayer(workLayerID uint64) ([]uint64, error) {
+func (p *PackStore) SealWorkLayer(workDeltaID uuid.UUID) ([]uuid.UUID, error) {
 	p.packMu.Lock()
 	defer p.packMu.Unlock()
 	if p.closed {
 		return nil, ErrClosed
 	}
 	var closeErr error
-	if w, ok := p.workWriters[workLayerID]; ok {
+	if w, ok := p.workWriters[workDeltaID]; ok {
 		closeErr = p.releaseWorkWriterHandleLocked(w)
-		delete(p.workWriters, workLayerID)
+		delete(p.workWriters, workDeltaID)
 	}
-	packs := slices.Clone(p.workLayerPacks[workLayerID])
-	delete(p.workLayerPacks, workLayerID)
+	packs := slices.Clone(p.workLayerPacks[workDeltaID])
+	delete(p.workLayerPacks, workDeltaID)
 	return packs, closeErr
 }
 
-func (p *PackStore) AbandonWorkLayer(workLayerID uint64) error {
-	_, err := p.SealWorkLayer(workLayerID)
+func (p *PackStore) AbandonWorkLayer(workDeltaID uuid.UUID) error {
+	_, err := p.SealWorkLayer(workDeltaID)
 	return err
 }
 
@@ -534,28 +529,28 @@ func (p *PackStore) SealAllWorkWriters() error {
 	return p.closeAllWorkWritersLocked()
 }
 
-func (p *PackStore) WorkPackSize(packID uint64) (uint64, bool) {
+func (p *PackStore) WorkPackSize(packID uuid.UUID) (uint64, bool) {
 	p.packMu.Lock()
 	defer p.packMu.Unlock()
 	sz, ok := p.workPacks[packID]
 	return sz, ok
 }
 
-func (p *PackStore) CommitPackSize(packID uint64) (uint64, bool) {
+func (p *PackStore) CommitPackSize(packID uuid.UUID) (uint64, bool) {
 	p.packMu.Lock()
 	defer p.packMu.Unlock()
 	sz, ok := p.commitPacks[packID]
 	return sz, ok
 }
 
-func (p *PackStore) ListPacksByTier() (work, commit map[uint64]uint64) {
+func (p *PackStore) ListPacksByTier() (work, commit map[uuid.UUID]uint64) {
 	p.packMu.Lock()
 	defer p.packMu.Unlock()
 	return maps.Clone(p.workPacks), maps.Clone(p.commitPacks)
 }
 
-func (p *PackStore) PromoteWorkPackToCommit(ctx context.Context, packID uint64) error {
-	if packID == 0 {
+func (p *PackStore) PromoteWorkPackToCommit(ctx context.Context, packID uuid.UUID) error {
+	if packID == uuid.Nil {
 		return ErrInvalidValue
 	}
 	if ctx != nil {
@@ -631,7 +626,7 @@ func (p *PackStore) PromoteWorkPackToCommit(ctx context.Context, packID uint64) 
 	return nil
 }
 
-func (p *PackStore) WriteTierPacks(ctx context.Context, tier packTier, chunks [][]byte) ([]ExtentVal, []uint64, error) {
+func (p *PackStore) WriteTierPacks(ctx context.Context, tier packTier, chunks [][]byte) ([]ExtentVal, []uuid.UUID, error) {
 	if len(chunks) == 0 {
 		return nil, nil, nil
 	}
@@ -649,10 +644,10 @@ func (p *PackStore) WriteTierPacks(ctx context.Context, tier packTier, chunks []
 
 	dir := p.tierDir(tier)
 	vals := make([]ExtentVal, len(chunks))
-	var createdPackIDs []uint64
+	var createdPackIDs []uuid.UUID
 
 	type openOutPack struct {
-		packID  uint64
+		packID  uuid.UUID
 		tmpPath string
 		dstPath string
 		file    *os.File
@@ -717,10 +712,12 @@ func (p *PackStore) WriteTierPacks(ctx context.Context, tier packTier, chunks []
 				p.packMu.Unlock()
 				return nil, createdPackIDs, ErrClosed
 			}
-			packID := p.nextPackID
-			p.nextPackID++
 			p.packMu.Unlock()
 
+			packID, idErr := nextMonotonicUUIDv7()
+			if idErr != nil {
+				return nil, createdPackIDs, idErr
+			}
 			dstPath := packFilePath(dir, packID)
 			tmpPath := dstPath + ".tmp"
 			f, openErr := os.OpenFile(tmpPath, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0o644)
@@ -759,22 +756,22 @@ func (p *PackStore) WriteTierPacks(ctx context.Context, tier packTier, chunks []
 	return vals, createdPackIDs, nil
 }
 
-func (p *PackStore) DeletePacks(workIDs, commitIDs []uint64) (uint64, error) {
+func (p *PackStore) DeletePacks(workIDs, commitIDs []uuid.UUID) (uint64, error) {
 	if len(workIDs) == 0 && len(commitIDs) == 0 {
 		return 0, nil
 	}
 
 	var (
 		reclaimed     uint64
-		removedWork   []uint64
-		removedCommit []uint64
+		removedWork   []uuid.UUID
+		removedCommit []uuid.UUID
 		errs          []error
 	)
 
-	removeFrom := func(dir string, ids []uint64) []uint64 {
-		var okIDs []uint64
+	removeFrom := func(dir string, ids []uuid.UUID) []uuid.UUID {
+		var okIDs []uuid.UUID
 		for _, id := range ids {
-			if id == 0 {
+			if id == uuid.Nil {
 				continue
 			}
 			if p.removePackHook != nil {
@@ -860,7 +857,7 @@ func (p *PackStore) updateDirtyAtomic() {
 	p.dirtyAtomic.Store(len(p.dirtyWorkPacks) > 0 || p.dirtyWorkDirGen > 0 || p.dirtyCommitDirGen > 0)
 }
 
-func (p *PackStore) syncPackFile(packID uint64, f *os.File) error {
+func (p *PackStore) syncPackFile(packID uuid.UUID, f *os.File) error {
 	if p.syncFileHook != nil {
 		if err := p.syncFileHook(packID); err != nil {
 			return err
@@ -897,11 +894,11 @@ func (p *PackStore) snapshotDirtyLocked() (gen uint64, snaps []dirtyPackSnap, wo
 	if len(p.dirtyWorkPacks) == 0 {
 		return flushGen, nil, needWorkDir, needCommitDir
 	}
-	ids := make([]uint64, 0, len(p.dirtyWorkPacks))
+	ids := make([]uuid.UUID, 0, len(p.dirtyWorkPacks))
 	for id := range p.dirtyWorkPacks {
 		ids = append(ids, id)
 	}
-	slices.Sort(ids)
+	slices.SortFunc(ids, compareUUID)
 
 	p.filesMu.RLock()
 	snaps = make([]dirtyPackSnap, len(ids))
@@ -1061,8 +1058,8 @@ func (p *PackStore) flushAllOnClose() error {
 	return nil
 }
 
-func (p *PackStore) ReadAt(packID uint64, offset uint32, dst []byte) error {
-	if packID == 0 || len(dst) == 0 || uint32(len(dst)) > MaxExtentSize {
+func (p *PackStore) ReadAt(packID uuid.UUID, offset uint32, dst []byte) error {
+	if packID == uuid.Nil || len(dst) == 0 || uint32(len(dst)) > MaxExtentSize {
 		return ErrInvalidValue
 	}
 	handle, err := p.acquireReadHandle(packID)
@@ -1081,7 +1078,7 @@ func (p *PackStore) ReadAt(packID uint64, offset uint32, dst []byte) error {
 	return nil
 }
 
-func (p *PackStore) ReadSlice(packID uint64, offset, length uint32) ([]byte, error) {
+func (p *PackStore) ReadSlice(packID uuid.UUID, offset, length uint32) ([]byte, error) {
 	if length == 0 || length > MaxExtentSize {
 		return nil, ErrInvalidValue
 	}
@@ -1092,7 +1089,7 @@ func (p *PackStore) ReadSlice(packID uint64, offset, length uint32) ([]byte, err
 	return buf, nil
 }
 
-func (p *PackStore) openPackFileForRead(packID uint64) (*os.File, error) {
+func (p *PackStore) openPackFileForRead(packID uuid.UUID) (*os.File, error) {
 	file, err := os.Open(p.commitPackPath(packID))
 	if err == nil {
 		return file, nil
@@ -1119,7 +1116,7 @@ func (p *PackStore) openPackFileForRead(packID uint64) (*os.File, error) {
 	return nil, err
 }
 
-func (p *PackStore) removeReadFileLocked(packID uint64) {
+func (p *PackStore) removeReadFileLocked(packID uuid.UUID) {
 	handle, ok := p.readFiles[packID]
 	if !ok {
 		return
@@ -1159,7 +1156,7 @@ func (p *PackStore) evictReadFileForInsertLocked(limit int) {
 	}
 }
 
-func (p *PackStore) acquireReadHandle(packID uint64) (*packReadHandle, error) {
+func (p *PackStore) acquireReadHandle(packID uuid.UUID) (*packReadHandle, error) {
 	p.filesMu.RLock()
 	if h := p.activeWriteHandles[packID]; h != nil && h.acquire() {
 		p.filesMu.RUnlock()
@@ -1208,30 +1205,27 @@ func (p *PackStore) acquireReadHandle(packID uint64) (*packReadHandle, error) {
 	return nh, nil
 }
 
-func packFileName(packID uint64) string {
-	var buf [21]byte
-	const hexDigits = "0123456789abcdef"
-	for i := 15; i >= 0; i-- {
-		buf[i] = hexDigits[packID&0x0f]
-		packID >>= 4
-	}
-	copy(buf[16:], ".pack")
-	return string(buf[:])
+func packFileName(packID uuid.UUID) string {
+	return packID.String() + ".pack"
 }
 
-func packFilePath(dir string, packID uint64) string {
+func packFilePath(dir string, packID uuid.UUID) string {
 	return filepath.Join(dir, packFileName(packID))
 }
 
-func parsePackID(name string) (uint64, error) {
+func parsePackID(name string) (uuid.UUID, error) {
 	if !strings.HasSuffix(name, ".pack") {
-		return 0, ErrInvalidValue
+		return uuid.Nil, ErrInvalidValue
 	}
-	hexPart := strings.TrimSuffix(name, ".pack")
-	if hexPart == "" || len(hexPart) > 16 {
-		return 0, ErrInvalidValue
+	raw := strings.TrimSuffix(name, ".pack")
+	if len(raw) != 36 {
+		return uuid.Nil, ErrInvalidValue
 	}
-	return strconv.ParseUint(hexPart, 16, 64)
+	id, err := uuid.Parse(raw)
+	if err != nil || id == uuid.Nil || id.String() != raw {
+		return uuid.Nil, ErrInvalidValue
+	}
+	return id, nil
 }
 
 func syncDir(dir string) error {

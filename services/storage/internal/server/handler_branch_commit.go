@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"connectrpc.com/connect"
+	"github.com/google/uuid"
 
 	storagev1 "github.com/starsrc/bowl/gen/go/storage/v1"
 	"github.com/starsrc/bowl/internal/disk"
@@ -14,12 +15,18 @@ func (s *Server) ForkBranch(ctx context.Context, req *connect.Request[storagev1.
 	if err != nil {
 		return nil, toConnectError(err)
 	}
-	cmt, br, err := s.node.ForkBranch(ctx, diskID, req.Msg.SourceBranch, req.Msg.NewBranch, req.Msg.Message)
+	var fromCommitID uuid.UUID
+	if req.Msg.FromCommitId != "" {
+		fromCommitID, err = parseRequiredUUID(req.Msg.FromCommitId)
+		if err != nil {
+			return nil, toConnectError(err)
+		}
+	}
+	br, err := s.node.ForkBranch(ctx, diskID, req.Msg.SourceBranch, req.Msg.NewBranch, fromCommitID)
 	if err != nil {
 		return nil, toConnectError(err)
 	}
 	return connect.NewResponse(&storagev1.ForkBranchResponse{
-		Commit: toProtoCommit(diskID, cmt),
 		Branch: toProtoBranch(diskID, br),
 	}), nil
 }
@@ -58,7 +65,11 @@ func (s *Server) ResetBranch(ctx context.Context, req *connect.Request[storagev1
 	if err != nil {
 		return nil, toConnectError(err)
 	}
-	br, err := s.node.ResetBranch(ctx, diskID, req.Msg.Branch, req.Msg.TargetCommitId)
+	targetCommitID, err := parseRequiredUUID(req.Msg.TargetCommitId)
+	if err != nil {
+		return nil, toConnectError(err)
+	}
+	br, err := s.node.ResetBranch(ctx, diskID, req.Msg.Branch, targetCommitID)
 	if err != nil {
 		return nil, toConnectError(err)
 	}
@@ -114,7 +125,11 @@ func (s *Server) DeleteCommit(ctx context.Context, req *connect.Request[storagev
 	if err != nil {
 		return nil, toConnectError(err)
 	}
-	if err = s.node.DeleteCommit(ctx, diskID, req.Msg.CommitId); err != nil {
+	commitID, err := parseRequiredUUID(req.Msg.CommitId)
+	if err != nil {
+		return nil, toConnectError(err)
+	}
+	if err = s.node.DeleteCommit(ctx, diskID, commitID); err != nil {
 		return nil, toConnectError(err)
 	}
 	return connect.NewResponse(&storagev1.DeleteCommitResponse{}), nil

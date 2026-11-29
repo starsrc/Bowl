@@ -3,9 +3,9 @@ package disk
 import (
 	"bytes"
 	"context"
-	"os"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 )
 
@@ -55,10 +55,8 @@ func TestStep6_GC_ReapsDeadPacksAfterResetAndPruneCommits(t *testing.T) {
 	require.Equal(t, uint64(12288), stats.BytesReclaimed)
 	require.Zero(t, disk.PackPhysicalBytes())
 
-	_, statErr := os.Stat(packFilePath(disk.packs.commitDir, 1))
-	require.ErrorIs(t, statErr, os.ErrNotExist)
-	_, statErr = os.Stat(packFilePath(disk.packs.workDir, 2))
-	require.ErrorIs(t, statErr, os.ErrNotExist)
+	require.Empty(t, listPackFilesInSubdir(t, disk.packs.commitDir))
+	require.Empty(t, listPackFilesInSubdir(t, disk.packs.workDir))
 }
 
 func TestStep6_GC_RelocatesLowWatermarkPacksAcrossWorkingAndImmutableCommitBuckets(t *testing.T) {
@@ -83,7 +81,7 @@ func TestStep6_GC_RelocatesLowWatermarkPacksAcrossWorkingAndImmutableCommitBucke
 	c1, err := disk.Commit(ctx, DefaultBranchName, "keep-commit-block")
 	require.NoError(t, err)
 
-	_, _, err = disk.Fork(ctx, DefaultBranchName, "feat-gc", "fork for gc")
+	_, err = disk.Fork(ctx, DefaultBranchName, "feat-gc", uuid.Nil)
 	require.NoError(t, err)
 
 	fWork, err := disk.Create(ctx, "feat-gc", RootIno, "working.bin", 0o644, 0, 0)

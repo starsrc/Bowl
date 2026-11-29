@@ -12,7 +12,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -44,14 +43,9 @@ type forkBranchJSON struct {
 	Branch struct {
 		DiskID       string `json:"disk_id"`
 		Name         string `json:"name"`
-		HeadCommitID uint64 `json:"head_commit_id"`
+		HeadCommitID string `json:"head_commit_id"`
 		WriterEpoch  uint64 `json:"writer_epoch"`
 	} `json:"branch"`
-	Commit struct {
-		CommitID uint64 `json:"commit_id"`
-		DiskID   string `json:"disk_id"`
-		Kind     string `json:"kind"`
-	} `json:"commit"`
 }
 
 func startIsolatedForkTrigger(t *testing.T) func(diskID, fromBranch, newBranch string) forkBranchJSON {
@@ -108,7 +102,7 @@ for line in sys.stdin:
 		require.NoError(t, json.Unmarshal([]byte(res.Stdout), &forked), "解析 branch create JSON 失败: %s", res.Stdout)
 		require.Equal(t, diskID, forked.Branch.DiskID)
 		require.Equal(t, newBranch, forked.Branch.Name)
-		require.Positive(t, forked.Commit.CommitID)
+		require.NotEmpty(t, forked.Branch.HeadCommitID)
 		return forked
 	}
 }
@@ -120,7 +114,7 @@ func forkOnlineBranch(t *testing.T, diskID, fromBranch, newBranch string) forkBr
 	require.NoError(t, json.Unmarshal([]byte(out), &forked))
 	require.Equal(t, diskID, forked.Branch.DiskID)
 	require.Equal(t, newBranch, forked.Branch.Name)
-	require.Positive(t, forked.Commit.CommitID)
+	require.NotEmpty(t, forked.Branch.HeadCommitID)
 	return forked
 }
 
@@ -156,8 +150,9 @@ func expectedGitTrackedContent(slot, commitNum int) string {
 }
 
 type gitForkSnap struct {
-	branchName      string
-	committedBefore int64
+	branchName     string
+	baseCommitNum  int
+	baseHeadCommit string
 }
 
 func seedGitRepo(t *testing.T, repoDir string, trackedSlots int) {
@@ -180,63 +175,66 @@ func seedGitRepo(t *testing.T, repoDir string, trackedSlots int) {
 	runGitCmd(t, repoDir, "commit", "-m", "commit-0")
 }
 
-func runGitCommitWorker(repoDir string, totalCommits, trackedSlots int, lastCommittedN *atomic.Int64) <-chan error {
+func runGitCommitRange(repoDir string, startCommit, endCommit, trackedSlots int, lastCommittedN *atomic.Int64) error {
+	for n := startCommit; n <= endCommit; n++ {
+		slot := n % trackedSlots
+		if err := os.WriteFile(
+			filepath.Join(repoDir, "tracked", fmt.Sprintf("mod_%d.txt", slot)),
+			[]byte(expectedGitTrackedContent(slot, n)),
+			0o644,
+		); err != nil {
+			return err
+		}
+		if err := os.WriteFile(
+			filepath.Join(repoDir, "history", fmt.Sprintf("step_%02d.txt", n)),
+			[]byte(expectedGitStepContent(n)),
+			0o644,
+		); err != nil {
+			return err
+		}
+		if err := os.WriteFile(filepath.Join(repoDir, "state.json"), fmt.Appendf(nil, "{\"commit\":%d}\n", n), 0o644); err != nil {
+			return err
+		}
+		addCtx, addCancel := context.WithTimeout(context.Background(), helperProcessTimeout)
+		addOut, addErr := exec.CommandContext(addCtx, "git", "-C", repoDir, "add", "-A").CombinedOutput()
+		addCancel()
+		if addErr != nil {
+			return fmt.Errorf("git add commit-%d failed: %w (%s)", n, addErr, string(addOut))
+		}
+		cCtx, cCancel := context.WithTimeout(context.Background(), helperProcessTimeout)
+		cOut, cErr := exec.CommandContext(cCtx, "git", "-C", repoDir, "commit", "-m", fmt.Sprintf("commit-%d", n)).CombinedOutput()
+		cCancel()
+		if cErr != nil {
+			return fmt.Errorf("git commit-%d failed: %w (%s)", n, cErr, string(cOut))
+		}
+		lastCommittedN.Store(int64(n))
+	}
+	return nil
+}
+
+func runGitCommitWorker(repoDir string, startCommit, endCommit, trackedSlots int, lastCommittedN *atomic.Int64) <-chan error {
 	errCh := make(chan error, 1)
 	go func() {
-		for n := 1; n <= totalCommits; n++ {
-			slot := n % trackedSlots
-			if err := os.WriteFile(
-				filepath.Join(repoDir, "tracked", fmt.Sprintf("mod_%d.txt", slot)),
-				[]byte(expectedGitTrackedContent(slot, n)),
-				0o644,
-			); err != nil {
-				errCh <- err
-				return
-			}
-			if err := os.WriteFile(
-				filepath.Join(repoDir, "history", fmt.Sprintf("step_%02d.txt", n)),
-				[]byte(expectedGitStepContent(n)),
-				0o644,
-			); err != nil {
-				errCh <- err
-				return
-			}
-			if err := os.WriteFile(filepath.Join(repoDir, "state.json"), fmt.Appendf(nil, "{\"commit\":%d}\n", n), 0o644); err != nil {
-				errCh <- err
-				return
-			}
-			addCtx, addCancel := context.WithTimeout(context.Background(), helperProcessTimeout)
-			addOut, addErr := exec.CommandContext(addCtx, "git", "-C", repoDir, "add", "-A").CombinedOutput()
-			addCancel()
-			if addErr != nil {
-				errCh <- fmt.Errorf("git add commit-%d 失败: %w (%s)", n, addErr, string(addOut))
-				return
-			}
-			cCtx, cCancel := context.WithTimeout(context.Background(), helperProcessTimeout)
-			cOut, cErr := exec.CommandContext(cCtx, "git", "-C", repoDir, "commit", "-m", fmt.Sprintf("commit-%d", n)).CombinedOutput()
-			cCancel()
-			if cErr != nil {
-				errCh <- fmt.Errorf("git commit-%d 失败: %w (%s)", n, cErr, string(cOut))
-				return
-			}
-			lastCommittedN.Store(int64(n))
-		}
-		errCh <- nil
+		errCh <- runGitCommitRange(repoDir, startCommit, endCommit, trackedSlots, lastCommittedN)
 	}()
 	return errCh
 }
 
-func captureGitForks(t *testing.T, diskID string, lastCommittedN *atomic.Int64, thresholds []int64) []gitForkSnap {
+func captureGitForks(t *testing.T, diskID, baseHeadCommit string, baseCommitNum int, lastCommittedN *atomic.Int64, thresholds []int64) []gitForkSnap {
 	t.Helper()
 	snaps := make([]gitForkSnap, 0, len(thresholds))
 	for i, minCommit := range thresholds {
 		require.Eventually(t, func() bool {
 			return lastCommittedN.Load() >= minCommit
-		}, 30*time.Second, 10*time.Millisecond, "等待 Git 提交推进至 commit-%d 超时", minCommit)
-		before := lastCommittedN.Load()
+		}, 30*time.Second, 10*time.Millisecond, "timed out waiting for git commit-%d", minCommit)
 		branchName := fmt.Sprintf("e2e-git-fork-child-%d", i+1)
-		_ = forkOnlineBranch(t, diskID, "main", branchName)
-		snaps = append(snaps, gitForkSnap{branchName: branchName, committedBefore: before})
+		forked := forkOnlineBranch(t, diskID, "main", branchName)
+		require.Equal(t, baseHeadCommit, forked.Branch.HeadCommitID)
+		snaps = append(snaps, gitForkSnap{
+			branchName:     branchName,
+			baseCommitNum:  baseCommitNum,
+			baseHeadCommit: baseHeadCommit,
+		})
 	}
 	return snaps
 }
@@ -247,19 +245,6 @@ func verifyGitChildForks(t *testing.T, endpoint, diskID string, snaps []gitForkS
 		childMnt, stopChild := mountWithCleanup(t, endpoint, diskID, "--branch", snap.branchName)
 		childRepo := filepath.Join(childMnt, "repo")
 
-		require.NoError(t, filepath.WalkDir(filepath.Join(childRepo, ".git"), func(p string, d fs.DirEntry, err error) error {
-			if err != nil {
-				return err
-			}
-			if !d.IsDir() && strings.HasSuffix(d.Name(), ".lock") {
-				return os.Remove(p)
-			}
-			return nil
-		}))
-
-		runGitCmd(t, childRepo, "reset", "--hard", "HEAD")
-		runGitCmd(t, childRepo, "clean", "-fd")
-
 		fsckOut := strings.ToLower(runGitCmd(t, childRepo, "fsck", "--full"))
 		require.NotContains(t, fsckOut, "error:")
 		require.NotContains(t, fsckOut, "fatal:")
@@ -267,24 +252,24 @@ func verifyGitChildForks(t *testing.T, endpoint, diskID string, snaps []gitForkS
 		require.NotContains(t, fsckOut, "missing")
 
 		revCountStr := strings.TrimSpace(runGitCmd(t, childRepo, "rev-list", "--count", "HEAD"))
-		revCount, err := strconv.ParseInt(revCountStr, 10, 64)
+		revCount, err := strconv.Atoi(revCountStr)
 		require.NoError(t, err)
-		require.GreaterOrEqual(t, revCount, snap.committedBefore+1)
+		require.Equal(t, snap.baseCommitNum+1, revCount)
 
 		headSubject := strings.TrimSpace(runGitCmd(t, childRepo, "log", "-1", "--format=%s", "HEAD"))
-		headNStr, ok := strings.CutPrefix(headSubject, "commit-")
-		require.True(t, ok, "未预期的 HEAD 提交标题: %s", headSubject)
-		headN, err := strconv.Atoi(headNStr)
-		require.NoError(t, err)
+		require.Equal(t, fmt.Sprintf("commit-%d", snap.baseCommitNum), headSubject)
 
-		for step := 1; step <= headN; step++ {
+		for step := 1; step <= snap.baseCommitNum; step++ {
 			stepRaw, sErr := os.ReadFile(filepath.Join(childRepo, "history", fmt.Sprintf("step_%02d.txt", step)))
 			require.NoError(t, sErr)
 			require.Equal(t, expectedGitStepContent(step), string(stepRaw))
 		}
+		_, leakedStepErr := os.Stat(filepath.Join(childRepo, "history", fmt.Sprintf("step_%02d.txt", snap.baseCommitNum+1)))
+		require.ErrorIs(t, leakedStepErr, os.ErrNotExist)
+
 		for s := range trackedSlots {
 			lastModCommit := 0
-			for c := headN; c >= 1; c-- {
+			for c := snap.baseCommitNum; c >= 1; c-- {
 				if c%trackedSlots == s {
 					lastModCommit = c
 					break
@@ -300,7 +285,7 @@ func verifyGitChildForks(t *testing.T, endpoint, diskID string, snaps []gitForkS
 		runGitCmd(t, childRepo, "add", filepath.Base(childBranchFile))
 		runGitCmd(t, childRepo, "commit", "-m", fmt.Sprintf("child-%d-commit", idx+1))
 		afterRevCount := strings.TrimSpace(runGitCmd(t, childRepo, "rev-list", "--count", "HEAD"))
-		require.Equal(t, strconv.Itoa(headN+2), afterRevCount)
+		require.Equal(t, strconv.Itoa(snap.baseCommitNum+2), afterRevCount)
 		stopChild()
 	}
 }
@@ -392,16 +377,10 @@ func TestOnlineFork_DualMountIsolationAndParentBranchDelete(t *testing.T) {
 	diskID := parentDisk.DiskID
 	registerDiskCleanup(t, client, diskID)
 
-	parentMnt := t.TempDir()
-	runBowlSuccess(t, "mount", "--endpoint", endpoint, "--branch", "main", diskID, parentMnt)
-	parentPID := findBowlDaemonPID(t, parentMnt)
-	t.Cleanup(func() { _ = exec.Command(getBowlBin(), "umount", "-f", parentMnt).Run() })
-
-	triggerIsolatedFork := startIsolatedForkTrigger(t)
-
-	require.NoError(t, os.MkdirAll(filepath.Join(parentMnt, "app"), 0o755))
+	seedMnt, stopSeed := mountWithCleanup(t, endpoint, diskID, "--branch", "main")
+	require.NoError(t, os.MkdirAll(filepath.Join(seedMnt, "app"), 0o755))
 	baseCfg := []byte("{\"env\":\"staging\"}\n")
-	cfgF, err := os.OpenFile(filepath.Join(parentMnt, "app", "config.json"), os.O_CREATE|os.O_RDWR|os.O_TRUNC, 0o644)
+	cfgF, err := os.OpenFile(filepath.Join(seedMnt, "app", "config.json"), os.O_CREATE|os.O_RDWR|os.O_TRUNC, 0o644)
 	require.NoError(t, err)
 	_, err = cfgF.Write(baseCfg)
 	require.NoError(t, err)
@@ -409,12 +388,23 @@ func TestOnlineFork_DualMountIsolationAndParentBranchDelete(t *testing.T) {
 	require.NoError(t, cfgF.Close())
 
 	largePayload := deterministicPayload("fork-shared-512k", 512*1024)
-	largeF, err := os.OpenFile(filepath.Join(parentMnt, "large.bin"), os.O_CREATE|os.O_RDWR|os.O_TRUNC, 0o644)
+	largeF, err := os.OpenFile(filepath.Join(seedMnt, "large.bin"), os.O_CREATE|os.O_RDWR|os.O_TRUNC, 0o644)
 	require.NoError(t, err)
 	_, err = largeF.Write(largePayload)
 	require.NoError(t, err)
 	require.NoError(t, largeF.Sync())
 	require.NoError(t, largeF.Close())
+	stopSeed()
+
+	baseCommitID := strings.TrimSpace(runBowlSuccess(t, "commit", "create", "-d", diskID, "--branch", "main", "--endpoint", endpoint, "-m", "base snapshot", "-q"))
+	require.NotEmpty(t, baseCommitID)
+
+	parentMnt := t.TempDir()
+	runBowlSuccess(t, "mount", "--endpoint", endpoint, "--branch", "main", diskID, parentMnt)
+	parentPID := findBowlDaemonPID(t, parentMnt)
+	t.Cleanup(func() { _ = exec.Command(getBowlBin(), "umount", "-f", parentMnt).Run() })
+
+	triggerIsolatedFork := startIsolatedForkTrigger(t)
 
 	orphanPath := filepath.Join(parentMnt, "orphan_unlinked.bin")
 	orphanF, err := os.OpenFile(orphanPath, os.O_CREATE|os.O_RDWR, 0o644)
@@ -430,8 +420,11 @@ func TestOnlineFork_DualMountIsolationAndParentBranchDelete(t *testing.T) {
 	t.Cleanup(func() { _ = stagedF.Close() })
 	writeStaged32KiBChunks(t, stagedF, stagedData)
 
+	require.NoError(t, os.WriteFile(filepath.Join(parentMnt, "dirty_uncommitted.txt"), []byte("parent-dirty-only"), 0o644))
+
 	childBranch := "e2e-fork-child"
-	_ = triggerIsolatedFork(diskID, "main", childBranch)
+	childFork := triggerIsolatedFork(diskID, "main", childBranch)
+	require.Equal(t, baseCommitID, childFork.Branch.HeadCommitID)
 
 	childMnt, stopChild := mountWithCleanup(t, endpoint, diskID, "--branch", childBranch, "--direct-io")
 
@@ -439,19 +432,23 @@ func TestOnlineFork_DualMountIsolationAndParentBranchDelete(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, largePayload, gotChildLarge)
 
+	gotChildBaseCfg, err := os.ReadFile(filepath.Join(childMnt, "app", "config.json"))
+	require.NoError(t, err)
+	require.Equal(t, baseCfg, gotChildBaseCfg)
+
 	_, err = os.Stat(filepath.Join(childMnt, "orphan_unlinked.bin"))
 	require.ErrorIs(t, err, os.ErrNotExist)
-	stagedChildInfo, err := os.Stat(filepath.Join(childMnt, "staged_unflushed.bin"))
-	require.NoError(t, err)
-	require.Zero(t, stagedChildInfo.Size())
+	_, err = os.Stat(filepath.Join(childMnt, "staged_unflushed.bin"))
+	require.ErrorIs(t, err, os.ErrNotExist)
+	_, err = os.Stat(filepath.Join(childMnt, "dirty_uncommitted.txt"))
+	require.ErrorIs(t, err, os.ErrNotExist)
 
 	require.NoError(t, stagedF.Close())
 	gotParentStaged, err := os.ReadFile(filepath.Join(parentMnt, "staged_unflushed.bin"))
 	require.NoError(t, err)
 	require.Equal(t, stagedData, gotParentStaged)
-	gotChildStagedAfter, err := os.ReadFile(filepath.Join(childMnt, "staged_unflushed.bin"))
-	require.NoError(t, err)
-	require.Empty(t, gotChildStagedAfter)
+	_, err = os.Stat(filepath.Join(childMnt, "staged_unflushed.bin"))
+	require.ErrorIs(t, err, os.ErrNotExist)
 
 	parentCfg := []byte("{\"env\":\"production\"}\n")
 	childCfg := []byte("{\"env\":\"experiment\"}\n")
@@ -463,8 +460,12 @@ func TestOnlineFork_DualMountIsolationAndParentBranchDelete(t *testing.T) {
 	require.ErrorIs(t, err, os.ErrNotExist)
 
 	grandchildBranch := "e2e-fork-grandchild"
-	_ = triggerIsolatedFork(diskID, childBranch, grandchildBranch)
+	grandchildFork := triggerIsolatedFork(diskID, childBranch, grandchildBranch)
+	require.Equal(t, baseCommitID, grandchildFork.Branch.HeadCommitID)
 	grandchildMnt, stopGrandchild := mountWithCleanup(t, endpoint, diskID, "--branch", grandchildBranch, "--direct-io")
+
+	_, err = os.Stat(filepath.Join(grandchildMnt, "only_child.txt"))
+	require.ErrorIs(t, err, os.ErrNotExist)
 
 	require.NoError(t, orphanF.Close())
 	runBowlSuccess(t, "umount", parentMnt)
@@ -491,16 +492,26 @@ func TestOnlineFork_RealGitCommitLoop(t *testing.T) {
 	diskID := parentDisk.DiskID
 	registerDiskCleanup(t, client, diskID)
 
-	parentMnt, _ := mountWithCleanup(t, endpoint, diskID, "--branch", "main")
-	repoDir := filepath.Join(parentMnt, "repo")
 	const trackedSlots = 5
+	const baseCommits = 5
 	const totalCommits = 20
-	seedGitRepo(t, repoDir, trackedSlots)
 
 	var lastCommittedN atomic.Int64
-	workerErrCh := runGitCommitWorker(repoDir, totalCommits, trackedSlots, &lastCommittedN)
-	snaps := captureGitForks(t, diskID, &lastCommittedN, []int64{3, 9, 15})
-	require.NoError(t, <-workerErrCh, "父盘 Git 连续提交循环失败")
+	seedMnt, stopSeed := mountWithCleanup(t, endpoint, diskID, "--branch", "main")
+	seedRepoDir := filepath.Join(seedMnt, "repo")
+	seedGitRepo(t, seedRepoDir, trackedSlots)
+	require.NoError(t, runGitCommitRange(seedRepoDir, 1, baseCommits, trackedSlots, &lastCommittedN))
+	stopSeed()
+
+	baseHeadCommit := strings.TrimSpace(runBowlSuccess(t, "commit", "create", "-d", diskID, "--branch", "main", "--endpoint", endpoint, "-m", "base-git-5", "-q"))
+	require.NotEmpty(t, baseHeadCommit)
+
+	parentMnt, _ := mountWithCleanup(t, endpoint, diskID, "--branch", "main")
+	repoDir := filepath.Join(parentMnt, "repo")
+
+	workerErrCh := runGitCommitWorker(repoDir, baseCommits+1, totalCommits, trackedSlots, &lastCommittedN)
+	snaps := captureGitForks(t, diskID, baseHeadCommit, baseCommits, &lastCommittedN, []int64{8, 13, 18})
+	require.NoError(t, <-workerErrCh, "parent git commit loop failed")
 	require.Equal(t, int64(totalCommits), lastCommittedN.Load())
 
 	verifyGitChildForks(t, endpoint, diskID, snaps, trackedSlots)

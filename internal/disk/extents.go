@@ -7,6 +7,7 @@ import (
 	"slices"
 
 	"github.com/cockroachdb/pebble/v2"
+	"github.com/google/uuid"
 )
 
 const commitPurifyPromotePercent = 95
@@ -39,7 +40,7 @@ func readExtentsFromLayerInto(
 	r pebbleReader,
 	dk diskKeys,
 	packs *PackStore,
-	layerID uint64,
+	layerID uuid.UUID,
 	ino uint64,
 	readStart uint64,
 	out []byte,
@@ -95,7 +96,7 @@ func readExtentsFromLayerInto(
 	return nextGaps, nil
 }
 
-func resolveEffectiveExtents(r pebbleReader, dk diskKeys, layers []uint64, ino, fileSize uint64) ([]Extent, error) {
+func resolveEffectiveExtents(r pebbleReader, dk diskKeys, layers []uuid.UUID, ino, fileSize uint64) ([]Extent, error) {
 	if fileSize == 0 || len(layers) == 0 {
 		return nil, nil
 	}
@@ -173,11 +174,11 @@ func resolveEffectiveExtents(r pebbleReader, dk diskKeys, layers []uint64, ino, 
 	return resolved, nil
 }
 
-func collectOverlappingWorkExtents(r pebbleReader, dk diskKeys, workLayerID, ino, rangeStart, rangeEnd uint64) ([]Extent, error) {
+func collectOverlappingWorkExtents(r pebbleReader, dk diskKeys, workDeltaID uuid.UUID, ino, rangeStart, rangeEnd uint64) ([]Extent, error) {
 	if rangeStart >= rangeEnd {
 		return nil, nil
 	}
-	prefix := dk.LayerExtentPrefix(workLayerID, ino)
+	prefix := dk.LayerExtentPrefix(workDeltaID, ino)
 	iter, err := r.NewIter(&pebble.IterOptions{
 		LowerBound: prefix,
 		UpperBound: PrefixUpperBound(prefix),
@@ -188,7 +189,7 @@ func collectOverlappingWorkExtents(r pebbleReader, dk diskKeys, workLayerID, ino
 	defer func() { _ = iter.Close() }()
 
 	var out []Extent
-	for valid := iter.SeekGE(dk.LayerExtentKey(workLayerID, ino, rangeStart+1)); valid; valid = iter.Next() {
+	for valid := iter.SeekGE(dk.LayerExtentKey(workDeltaID, ino, rangeStart+1)); valid; valid = iter.Next() {
 		ext, decErr := decodeExtentKV(dk, iter.Key(), iter.Value())
 		if decErr != nil {
 			return nil, decErr
@@ -201,8 +202,8 @@ func collectOverlappingWorkExtents(r pebbleReader, dk diskKeys, workLayerID, ino
 	return out, nil
 }
 
-func computeWorkLayerOverwriteBytes(r pebbleReader, dk diskKeys, workLayerID, ino, rangeStart, rangeEnd uint64) (uint64, error) {
-	overlapping, err := collectOverlappingWorkExtents(r, dk, workLayerID, ino, rangeStart, rangeEnd)
+func computeWorkLayerOverwriteBytes(r pebbleReader, dk diskKeys, workDeltaID uuid.UUID, ino, rangeStart, rangeEnd uint64) (uint64, error) {
+	overlapping, err := collectOverlappingWorkExtents(r, dk, workDeltaID, ino, rangeStart, rangeEnd)
 	if err != nil {
 		return 0, err
 	}
@@ -220,8 +221,8 @@ func computeWorkLayerOverwriteBytes(r pebbleReader, dk diskKeys, workLayerID, in
 	return overwritten, nil
 }
 
-func readWorkExtentAtEnd(r pebbleReader, dk diskKeys, workLayerID, ino, logicalEnd uint64) (Extent, bool, error) {
-	val, closer, err := r.Get(dk.LayerExtentKey(workLayerID, ino, logicalEnd))
+func readWorkExtentAtEnd(r pebbleReader, dk diskKeys, workDeltaID uuid.UUID, ino, logicalEnd uint64) (Extent, bool, error) {
+	val, closer, err := r.Get(dk.LayerExtentKey(workDeltaID, ino, logicalEnd))
 	if errors.Is(err, pebble.ErrNotFound) {
 		return Extent{}, false, nil
 	}
@@ -246,7 +247,7 @@ func readWorkExtentAtEnd(r pebbleReader, dk diskKeys, workLayerID, ino, logicalE
 func applyWorkExtents(
 	batch *pebble.Batch,
 	dk diskKeys,
-	workLayerID uint64,
+	workDeltaID uuid.UUID,
 	ino uint64,
 	startOff uint64,
 	newVals []ExtentVal,
@@ -261,14 +262,14 @@ func applyWorkExtents(
 	}
 	endOff := startOff + totalWritten
 
-	overlapping, err := collectOverlappingWorkExtents(batch, dk, workLayerID, ino, startOff, endOff)
+	overlapping, err := collectOverlappingWorkExtents(batch, dk, workDeltaID, ino, startOff, endOff)
 	if err != nil {
 		return 0, err
 	}
 
 	var workOwnedDelta int64
 	for _, ext := range overlapping {
-		if delErr := batch.Delete(dk.LayerExtentKey(workLayerID, ino, ext.LogicalEnd), nil); delErr != nil {
+		if delErr := batch.Delete(dk.LayerExtentKey(workDeltaID, ino, ext.LogicalEnd), nil); delErr != nil {
 			return 0, delErr
 		}
 		if ext.Val.Tag == TagData {
@@ -286,7 +287,7 @@ func applyWorkExtents(
 			if encErr != nil {
 				return 0, encErr
 			}
-			if setErr := batch.Set(dk.LayerExtentKey(workLayerID, ino, startOff), enc, nil); setErr != nil {
+			if setErr := batch.Set(dk.LayerExtentKey(workDeltaID, ino, startOff), enc, nil); setErr != nil {
 				return 0, setErr
 			}
 		}
@@ -302,7 +303,7 @@ func applyWorkExtents(
 			if encErr != nil {
 				return 0, encErr
 			}
-			if setErr := batch.Set(dk.LayerExtentKey(workLayerID, ino, ext.LogicalEnd), enc, nil); setErr != nil {
+			if setErr := batch.Set(dk.LayerExtentKey(workDeltaID, ino, ext.LogicalEnd), enc, nil); setErr != nil {
 				return 0, setErr
 			}
 		}
@@ -310,7 +311,7 @@ func applyWorkExtents(
 
 	valsToWrite := slices.Clone(newVals)
 	if startOff > 0 {
-		prev, found, prevErr := readWorkExtentAtEnd(batch, dk, workLayerID, ino, startOff)
+		prev, found, prevErr := readWorkExtentAtEnd(batch, dk, workDeltaID, ino, startOff)
 		if prevErr != nil {
 			return 0, prevErr
 		}
@@ -318,7 +319,7 @@ func applyWorkExtents(
 			prev.Val.PackID == valsToWrite[0].PackID &&
 			prev.Val.PackOff+prev.Val.Length == valsToWrite[0].PackOff &&
 			uint64(prev.Val.Length)+uint64(valsToWrite[0].Length) <= uint64(maxCoalesce) {
-			if delErr := batch.Delete(dk.LayerExtentKey(workLayerID, ino, startOff), nil); delErr != nil {
+			if delErr := batch.Delete(dk.LayerExtentKey(workDeltaID, ino, startOff), nil); delErr != nil {
 				return 0, delErr
 			}
 			valsToWrite[0].PackOff = prev.Val.PackOff
@@ -337,7 +338,7 @@ func applyWorkExtents(
 		if encErr != nil {
 			return 0, encErr
 		}
-		if setErr := batch.Set(dk.LayerExtentKey(workLayerID, ino, curEnd), enc, nil); setErr != nil {
+		if setErr := batch.Set(dk.LayerExtentKey(workDeltaID, ino, curEnd), enc, nil); setErr != nil {
 			return 0, setErr
 		}
 	}
@@ -349,7 +350,7 @@ func applyWorkExtents(
 func punchWorkRangeWithHole(
 	batch *pebble.Batch,
 	dk diskKeys,
-	workLayerID uint64,
+	workDeltaID uuid.UUID,
 	ino uint64,
 	rangeStart uint64,
 	rangeEnd uint64,
@@ -357,7 +358,7 @@ func punchWorkRangeWithHole(
 	if rangeStart >= rangeEnd {
 		return 0, nil
 	}
-	overlapping, err := collectOverlappingWorkExtents(batch, dk, workLayerID, ino, rangeStart, rangeEnd)
+	overlapping, err := collectOverlappingWorkExtents(batch, dk, workDeltaID, ino, rangeStart, rangeEnd)
 	if err != nil {
 		return 0, err
 	}
@@ -367,7 +368,7 @@ func punchWorkRangeWithHole(
 	holeEnd := rangeEnd
 
 	for _, ext := range overlapping {
-		if delErr := batch.Delete(dk.LayerExtentKey(workLayerID, ino, ext.LogicalEnd), nil); delErr != nil {
+		if delErr := batch.Delete(dk.LayerExtentKey(workDeltaID, ino, ext.LogicalEnd), nil); delErr != nil {
 			return 0, delErr
 		}
 		if ext.Val.Tag == TagHole {
@@ -388,7 +389,7 @@ func punchWorkRangeWithHole(
 			if encErr != nil {
 				return 0, encErr
 			}
-			if setErr := batch.Set(dk.LayerExtentKey(workLayerID, ino, rangeStart), enc, nil); setErr != nil {
+			if setErr := batch.Set(dk.LayerExtentKey(workDeltaID, ino, rangeStart), enc, nil); setErr != nil {
 				return 0, setErr
 			}
 			freedWork -= uint64(leftLen)
@@ -405,7 +406,7 @@ func punchWorkRangeWithHole(
 			if encErr != nil {
 				return 0, encErr
 			}
-			if setErr := batch.Set(dk.LayerExtentKey(workLayerID, ino, ext.LogicalEnd), enc, nil); setErr != nil {
+			if setErr := batch.Set(dk.LayerExtentKey(workDeltaID, ino, ext.LogicalEnd), enc, nil); setErr != nil {
 				return 0, setErr
 			}
 			freedWork -= uint64(rightLen)
@@ -419,14 +420,14 @@ func punchWorkRangeWithHole(
 		if encErr != nil {
 			return 0, encErr
 		}
-		if setErr := batch.Set(dk.LayerExtentKey(workLayerID, ino, pos), enc, nil); setErr != nil {
+		if setErr := batch.Set(dk.LayerExtentKey(workDeltaID, ino, pos), enc, nil); setErr != nil {
 			return 0, setErr
 		}
 	}
 	return freedWork, nil
 }
 
-func sumLayerDataExtentBytes(r pebbleReader, dk diskKeys, layerID, ino uint64) (uint64, error) {
+func sumLayerDataExtentBytes(r pebbleReader, dk diskKeys, layerID uuid.UUID, ino uint64) (uint64, error) {
 	prefix := dk.LayerExtentPrefix(layerID, ino)
 	iter, err := r.NewIter(&pebble.IterOptions{
 		LowerBound: prefix,
@@ -450,12 +451,12 @@ func sumLayerDataExtentBytes(r pebbleReader, dk diskKeys, layerID, ino uint64) (
 	return total, nil
 }
 
-func deleteAllWorkExtents(batch *pebble.Batch, dk diskKeys, workLayerID, ino uint64) (uint64, error) {
-	freed, err := sumLayerDataExtentBytes(batch, dk, workLayerID, ino)
+func deleteAllWorkExtents(batch *pebble.Batch, dk diskKeys, workDeltaID uuid.UUID, ino uint64) (uint64, error) {
+	freed, err := sumLayerDataExtentBytes(batch, dk, workDeltaID, ino)
 	if err != nil {
 		return 0, err
 	}
-	if delErr := deletePrefixRange(batch, dk.LayerExtentPrefix(workLayerID, ino)); delErr != nil {
+	if delErr := deletePrefixRange(batch, dk.LayerExtentPrefix(workDeltaID, ino)); delErr != nil {
 		return 0, delErr
 	}
 	return freed, nil
@@ -521,18 +522,18 @@ func coalesceExtentRecords(records []purifyExtentRecord, maxChunk uint32) []coal
 	return runs
 }
 
-func (d *DiskStore) purifyWorkLayerForCommit(ctx context.Context, batch *pebble.Batch, workLayerID uint64) (bool, error) {
-	if d.packs == nil || workLayerID == 0 {
+func (d *DiskStore) purifyWorkLayerForCommit(ctx context.Context, batch *pebble.Batch, workDeltaID uuid.UUID) (bool, error) {
+	if d.packs == nil || workDeltaID == uuid.Nil {
 		return false, nil
 	}
 
-	trackedPacks, sealErr := d.packs.SealWorkLayer(workLayerID)
+	trackedPacks, sealErr := d.packs.SealWorkLayer(workDeltaID)
 	if sealErr != nil {
 		return false, sealErr
 	}
 
 	dk := d.keys
-	prefix := dk.LayerExtentAllPrefix(workLayerID)
+	prefix := dk.LayerExtentAllPrefix(workDeltaID)
 	iter, err := batch.NewIter(&pebble.IterOptions{
 		LowerBound: prefix,
 		UpperBound: PrefixUpperBound(prefix),
@@ -541,7 +542,7 @@ func (d *DiskStore) purifyWorkLayerForCommit(ctx context.Context, batch *pebble.
 		return false, err
 	}
 
-	byPack := make(map[uint64][]purifyExtentRecord)
+	byPack := make(map[uuid.UUID][]purifyExtentRecord)
 	for iter.First(); iter.Valid(); iter.Next() {
 		_, objID, logicalEnd, keyErr := dk.DecodeLayerExtentKey(iter.Key())
 		if keyErr != nil {
@@ -574,11 +575,11 @@ func (d *DiskStore) purifyWorkLayerForCommit(ctx context.Context, batch *pebble.
 		return false, closeErr
 	}
 
-	packIDs := make([]uint64, 0, len(byPack))
+	packIDs := make([]uuid.UUID, 0, len(byPack))
 	for packID := range byPack {
 		packIDs = append(packIDs, packID)
 	}
-	slices.Sort(packIDs)
+	slices.SortFunc(packIDs, compareUUID)
 
 	hasAbandoned := false
 	for _, pid := range trackedPacks {
@@ -649,7 +650,7 @@ func (d *DiskStore) purifyWorkLayerForCommit(ctx context.Context, batch *pebble.
 		for i, run := range runs {
 			for _, oldEnd := range run.oldEnds {
 				if oldEnd != run.logicalEnd {
-					if delErr := batch.Delete(dk.LayerExtentKey(workLayerID, run.objID, oldEnd), nil); delErr != nil {
+					if delErr := batch.Delete(dk.LayerExtentKey(workDeltaID, run.objID, oldEnd), nil); delErr != nil {
 						return false, delErr
 					}
 				}
@@ -658,7 +659,7 @@ func (d *DiskStore) purifyWorkLayerForCommit(ctx context.Context, batch *pebble.
 			if encErr != nil {
 				return false, encErr
 			}
-			if setErr := batch.Set(dk.LayerExtentKey(workLayerID, run.objID, run.logicalEnd), enc, nil); setErr != nil {
+			if setErr := batch.Set(dk.LayerExtentKey(workDeltaID, run.objID, run.logicalEnd), enc, nil); setErr != nil {
 				return false, setErr
 			}
 		}

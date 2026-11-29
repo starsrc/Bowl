@@ -19,6 +19,14 @@ func TestHandlerBranchAndCommit_FullGitModelLifecycle(t *testing.T) {
 	diskID := createdDisk.GetDiskId()
 	mainBranch := defaultBranch()
 
+	initBranches, err := env.client.ListBranches(ctx, connect.NewRequest(&storagev1.ListBranchesRequest{
+		DiskId: diskID,
+	}))
+	require.NoError(t, err)
+	require.Len(t, initBranches.Msg.GetBranches(), 1)
+	initCommitID := initBranches.Msg.GetBranches()[0].GetHeadCommitId()
+	require.NotEmpty(t, initCommitID)
+
 	mount := env.mountBranchRW(t, diskID, mainBranch, false)
 	epoch := mount.GetEpoch()
 
@@ -40,6 +48,19 @@ func TestHandlerBranchAndCommit_FullGitModelLifecycle(t *testing.T) {
 	}))
 	require.NoError(t, err)
 
+	_, err = env.client.CreateCommit(ctx, connect.NewRequest(&storagev1.CreateCommitRequest{
+		DiskId:  diskID,
+		Branch:  mainBranch,
+		Message: "blocked while rw mounted",
+	}))
+	requireConnectErr(t, err, connect.CodeAborted, "EBUSY")
+
+	_, err = env.client.UnmountBranch(ctx, connect.NewRequest(&storagev1.UnmountBranchRequest{
+		DiskId:  diskID,
+		MountId: mount.GetMountId(),
+	}))
+	require.NoError(t, err)
+
 	c1Resp, err := env.client.CreateCommit(ctx, connect.NewRequest(&storagev1.CreateCommitRequest{
 		DiskId:  diskID,
 		Branch:  mainBranch,
@@ -54,12 +75,25 @@ func TestHandlerBranchAndCommit_FullGitModelLifecycle(t *testing.T) {
 		DiskId:       diskID,
 		SourceBranch: mainBranch,
 		NewBranch:    "feat",
-		Message:      "fork feat",
 	}))
 	require.NoError(t, err)
-	require.Equal(t, storagev1.CommitKind_COMMIT_KIND_FORK, forkResp.Msg.GetCommit().GetKind())
 	require.Equal(t, "feat", forkResp.Msg.GetBranch().GetName())
-	require.Equal(t, forkResp.Msg.GetCommit().GetCommitId(), forkResp.Msg.GetBranch().GetHeadCommitId())
+	require.Equal(t, c1.GetCommitId(), forkResp.Msg.GetBranch().GetHeadCommitId())
+
+	forkFromCommitResp, err := env.client.ForkBranch(ctx, connect.NewRequest(&storagev1.ForkBranchRequest{
+		DiskId:       diskID,
+		NewBranch:    "from-init",
+		FromCommitId: initCommitID,
+	}))
+	require.NoError(t, err)
+	require.Equal(t, "from-init", forkFromCommitResp.Msg.GetBranch().GetName())
+	require.Equal(t, initCommitID, forkFromCommitResp.Msg.GetBranch().GetHeadCommitId())
+
+	_, err = env.client.DeleteBranch(ctx, connect.NewRequest(&storagev1.DeleteBranchRequest{
+		DiskId: diskID,
+		Branch: "from-init",
+	}))
+	require.NoError(t, err)
 
 	branchesResp, err := env.client.ListBranches(ctx, connect.NewRequest(&storagev1.ListBranchesRequest{
 		DiskId: diskID,
@@ -98,6 +132,12 @@ func TestHandlerBranchAndCommit_FullGitModelLifecycle(t *testing.T) {
 	}))
 	require.NoError(t, err)
 
+	_, err = env.client.UnmountBranch(ctx, connect.NewRequest(&storagev1.UnmountBranchRequest{
+		DiskId:  diskID,
+		MountId: featMount.GetMountId(),
+	}))
+	require.NoError(t, err)
+
 	featCmtResp, err := env.client.CreateCommit(ctx, connect.NewRequest(&storagev1.CreateCommitRequest{
 		DiskId:  diskID,
 		Branch:  "feat",
@@ -105,12 +145,6 @@ func TestHandlerBranchAndCommit_FullGitModelLifecycle(t *testing.T) {
 	}))
 	require.NoError(t, err)
 	featCommitID := featCmtResp.Msg.GetCommit().GetCommitId()
-
-	_, err = env.client.UnmountBranch(ctx, connect.NewRequest(&storagev1.UnmountBranchRequest{
-		DiskId:  diskID,
-		MountId: featMount.GetMountId(),
-	}))
-	require.NoError(t, err)
 
 	_, err = env.client.DeleteCommit(ctx, connect.NewRequest(&storagev1.DeleteCommitRequest{
 		DiskId:   diskID,
@@ -182,16 +216,10 @@ func TestHandlerBranchAndCommit_FullGitModelLifecycle(t *testing.T) {
 	}))
 	require.NoError(t, err)
 
-	_, err = env.client.UnmountBranch(ctx, connect.NewRequest(&storagev1.UnmountBranchRequest{
-		DiskId:  diskID,
-		MountId: mount.GetMountId(),
-	}))
-	require.NoError(t, err)
-
 	_, err = env.client.ResetBranch(ctx, connect.NewRequest(&storagev1.ResetBranchRequest{
 		DiskId:         diskID,
 		Branch:         mainBranch,
-		TargetCommitId: 1,
+		TargetCommitId: initCommitID,
 	}))
 	require.NoError(t, err)
 
@@ -199,5 +227,5 @@ func TestHandlerBranchAndCommit_FullGitModelLifecycle(t *testing.T) {
 		DiskId: diskID,
 	}))
 	require.NoError(t, err)
-	require.GreaterOrEqual(t, pruneResp.Msg.GetReclaimedCount(), uint32(2))
+	require.Equal(t, uint32(1), pruneResp.Msg.GetReclaimedCount())
 }

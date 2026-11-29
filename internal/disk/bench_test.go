@@ -7,6 +7,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+
+	"github.com/google/uuid"
 )
 
 func runBenchWorkers(b *testing.B, workers int, fn func(workerID int, iter int64)) {
@@ -319,7 +321,7 @@ func BenchmarkMultiBranch_ConcurrentPackAppendRead(b *testing.B) {
 	branches[0] = DefaultBranchName
 	for i := 1; i < workers; i++ {
 		name := fmt.Sprintf("pack-b-%d", i)
-		if _, _, fErr := disk.Fork(ctx, DefaultBranchName, name, "bench fork"); fErr != nil {
+		if _, fErr := disk.Fork(ctx, DefaultBranchName, name, uuid.Nil); fErr != nil {
 			b.Fatalf("fork %s: %v", name, fErr)
 		}
 		branches[i] = name

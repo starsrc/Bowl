@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"strconv"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -26,9 +25,9 @@ const (
 
 type commitJSON struct {
 	DiskID        string `json:"disk_id"`
-	CommitID      uint64 `json:"commit_id"`
-	ParentID      uint64 `json:"parent_id,omitempty"`
-	MergeParentID uint64 `json:"merge_parent_id,omitempty"`
+	CommitID      string `json:"commit_id"`
+	ParentID      string `json:"parent_id,omitempty"`
+	MergeParentID string `json:"merge_parent_id,omitempty"`
 	Kind          string `json:"kind"`
 	Message       string `json:"message,omitempty"`
 	CreatedAt     string `json:"created_at"`
@@ -42,7 +41,7 @@ type commitListJSON struct {
 
 type commitDeleteJSON struct {
 	DiskID   string `json:"disk_id"`
-	CommitID uint64 `json:"commit_id"`
+	CommitID string `json:"commit_id"`
 	Deleted  bool   `json:"deleted"`
 }
 
@@ -67,8 +66,6 @@ func commitKindLabel(kind storagev1.CommitKind) string {
 		return "init"
 	case storagev1.CommitKind_COMMIT_KIND_MANUAL:
 		return "manual"
-	case storagev1.CommitKind_COMMIT_KIND_FORK:
-		return "fork"
 	case storagev1.CommitKind_COMMIT_KIND_MERGE:
 		return "merge"
 	default:
@@ -82,12 +79,10 @@ func parseCommitKind(raw string) (storagev1.CommitKind, error) {
 		return storagev1.CommitKind_COMMIT_KIND_INIT, nil
 	case "manual":
 		return storagev1.CommitKind_COMMIT_KIND_MANUAL, nil
-	case "fork":
-		return storagev1.CommitKind_COMMIT_KIND_FORK, nil
 	case "merge":
 		return storagev1.CommitKind_COMMIT_KIND_MERGE, nil
 	default:
-		return storagev1.CommitKind_COMMIT_KIND_UNSPECIFIED, fmt.Errorf("invalid --kind %q: must be init, manual, fork, or merge", raw)
+		return storagev1.CommitKind_COMMIT_KIND_UNSPECIFIED, fmt.Errorf("invalid --kind %q: must be init, manual, or merge", raw)
 	}
 }
 
@@ -119,16 +114,16 @@ func requireNonNilCommit(c *storagev1.Commit) (*storagev1.Commit, *diskCLIError)
 
 func printCommitDetail(w io.Writer, c *storagev1.Commit) {
 	cj := toCommitJSON(c)
-	fmt.Fprintf(w, "Commit ID:    %d\n", cj.CommitID)
+	fmt.Fprintf(w, "Commit ID:    %s\n", cj.CommitID)
 	fmt.Fprintf(w, "Disk ID:      %s\n", cj.DiskID)
 	fmt.Fprintf(w, "Kind:         %s\n", cj.Kind)
-	if cj.ParentID > 0 {
-		fmt.Fprintf(w, "Parent:       %d\n", cj.ParentID)
+	if cj.ParentID != "" {
+		fmt.Fprintf(w, "Parent:       %s\n", cj.ParentID)
 	} else {
 		fmt.Fprintln(w, "Parent:       -")
 	}
-	if cj.MergeParentID > 0 {
-		fmt.Fprintf(w, "Merge Parent: %d\n", cj.MergeParentID)
+	if cj.MergeParentID != "" {
+		fmt.Fprintf(w, "Merge Parent: %s\n", cj.MergeParentID)
 	}
 	if cj.Message != "" {
 		fmt.Fprintf(w, "Message:      %s\n", cj.Message)
@@ -141,18 +136,18 @@ func renderCommitTable(w io.Writer, items []commitJSON) {
 	fmt.Fprintln(tw, "COMMIT ID\tKIND\tPARENT\tMERGE PARENT\tMESSAGE\tCREATED AT")
 	for _, cj := range items {
 		parent := "-"
-		if cj.ParentID > 0 {
-			parent = strconv.FormatUint(cj.ParentID, 10)
+		if cj.ParentID != "" {
+			parent = cj.ParentID
 		}
 		mergeParent := "-"
-		if cj.MergeParentID > 0 {
-			mergeParent = strconv.FormatUint(cj.MergeParentID, 10)
+		if cj.MergeParentID != "" {
+			mergeParent = cj.MergeParentID
 		}
 		msg := cj.Message
 		if msg == "" {
 			msg = "-"
 		}
-		fmt.Fprintf(tw, "%d\t%s\t%s\t%s\t%s\t%s\n",
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n",
 			cj.CommitID,
 			cj.Kind,
 			parent,
@@ -218,10 +213,11 @@ func (a *commitCreateAdapter) invoke(ctx context.Context, client storagev1connec
 	}))
 	if err != nil {
 		return diskOutcome{}, mapDiskRPCError(err, diskRPCErrorPolicy{
-			diskID:          a.diskID,
-			branch:          a.branch,
-			defaultOp:       "create commit failed",
-			checkInvalidArg: true,
+			diskID:           a.diskID,
+			branch:           a.branch,
+			defaultOp:        "create commit failed",
+			checkInvalidArg:  true,
+			checkEBUSYReason: true,
 			preconditionMsg: func(_ string, rpcErr error) string {
 				return fmt.Sprintf("create commit failed: %v", rpcErr)
 			},
@@ -231,7 +227,7 @@ func (a *commitCreateAdapter) invoke(ctx context.Context, client storagev1connec
 	if cliErr != nil {
 		return diskOutcome{}, cliErr
 	}
-	commitIDStr := strconv.FormatUint(commit.GetCommitId(), 10)
+	commitIDStr := commit.GetCommitId()
 	return diskOutcome{
 		quietID:     commitIDStr,
 		jsonPayload: toCommitJSON(commit),
@@ -257,7 +253,7 @@ var commitListSpec = diskSubcommandSpec{
 	buildAdapter: func(cmd *cobra.Command) diskRequestAdapter {
 		a := &commitListAdapter{}
 		flags := cmd.Flags()
-		flags.StringVar(&a.kindRaw, "kind", "", "Filter commits by kind: init, manual, fork, or merge")
+		flags.StringVar(&a.kindRaw, "kind", "", "Filter commits by kind: init, manual, or merge")
 		flags.IntVar(&a.limit, "limit", 0, "Maximum number of commits per page in [1, 1000]")
 		flags.StringVar(&a.pageToken, "page-token", "", "Pagination cursor token")
 		return a
@@ -327,7 +323,7 @@ func (a *commitListAdapter) invoke(ctx context.Context, client storagev1connect.
 	for _, c := range commits {
 		cj := toCommitJSON(c)
 		items = append(items, cj)
-		ids = append(ids, strconv.FormatUint(cj.CommitID, 10))
+		ids = append(ids, cj.CommitID)
 	}
 	nextPageToken := resp.Msg.GetNextPageToken()
 
@@ -369,13 +365,13 @@ var commitDeleteSpec = diskSubcommandSpec{
 
 type commitDeleteAdapter struct {
 	diskID   string
-	commitID uint64
+	commitID string
 	yes      bool
 }
 
 func (a *commitDeleteAdapter) finalize(_ *cobra.Command, diskID string, posArgs []string) (bool, error) {
 	a.diskID = diskID
-	commitID, err := parsePositiveCommitID(posArgs[0], "commit-id")
+	commitID, err := parseCommitID(posArgs[0], "commit-id")
 	if err != nil {
 		return false, err
 	}
@@ -386,7 +382,7 @@ func (a *commitDeleteAdapter) finalize(_ *cobra.Command, diskID string, posArgs 
 func (a *commitDeleteAdapter) spanAttrs() []attribute.KeyValue {
 	return []attribute.KeyValue{
 		attribute.String("bowl.disk_id", a.diskID),
-		attribute.String("bowl.commit_id", strconv.FormatUint(a.commitID, 10)),
+		attribute.String("bowl.commit_id", a.commitID),
 	}
 }
 
@@ -394,7 +390,7 @@ func (a *commitDeleteAdapter) preRPC(rt *cliRuntime, stderr io.Writer) *diskCLIE
 	if a.yes {
 		return nil
 	}
-	prompt := fmt.Sprintf("Delete commit %d on disk %s? This action is irreversible [y/N]: ", a.commitID, a.diskID)
+	prompt := fmt.Sprintf("Delete commit %s on disk %s? This action is irreversible [y/N]: ", a.commitID, a.diskID)
 	return confirmInteractive(rt.diskStdin, stderr, prompt)
 }
 
@@ -407,7 +403,7 @@ func (a *commitDeleteAdapter) invoke(ctx context.Context, client storagev1connec
 		if connectErr, ok := errors.AsType[*connect.Error](err); ok && connectErr.Code() == connect.CodeNotFound {
 			return diskOutcome{}, &diskCLIError{
 				exitCode: 1,
-				msg:      fmt.Sprintf("commit %d not found on disk %s", a.commitID, a.diskID),
+				msg:      fmt.Sprintf("commit %s not found on disk %s", a.commitID, a.diskID),
 				cause:    err,
 			}
 		}
@@ -416,7 +412,7 @@ func (a *commitDeleteAdapter) invoke(ctx context.Context, client storagev1connec
 			defaultOp:       "delete commit failed",
 			checkInvalidArg: true,
 			preconditionMsg: func(_ string, rpcErr error) string {
-				return fmt.Sprintf("commit %d cannot be deleted because it is still reachable by a branch: %v", a.commitID, rpcErr)
+				return fmt.Sprintf("commit %s cannot be deleted because it is still reachable by a branch: %v", a.commitID, rpcErr)
 			},
 		})
 	}
@@ -428,7 +424,7 @@ func (a *commitDeleteAdapter) invoke(ctx context.Context, client storagev1connec
 			Deleted:  true,
 		},
 		renderHuman: func(w io.Writer) {
-			fmt.Fprintf(w, "Deleted commit %d on disk %s\n", a.commitID, a.diskID)
+			fmt.Fprintf(w, "Deleted commit %s on disk %s\n", a.commitID, a.diskID)
 		},
 	}, nil
 }

@@ -30,6 +30,7 @@ func TestClientE2E_ForkDiffPatchMergeAndFUSEMountVerification(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(mpMain1, "shared.txt"), []byte("line1\nbase\n"), 0o644))
 	require.NoError(t, os.WriteFile(filepath.Join(mpMain1, "base.txt"), []byte("keep\n"), 0o644))
 	stopMain1()
+	runBowlSuccess(t, "commit", "create", "-d", diskID, "--branch", "main", "--endpoint", endpoint, "-m", "base changes", "-q")
 
 	featOut := runBowlSuccess(t, "branch", "create", "feat", "-d", diskID, "--from", "main", "--endpoint", endpoint, "-q")
 	featBranch := strings.TrimSpace(featOut)
@@ -99,6 +100,7 @@ func TestClientE2E_MergeMountGateAndEvictFencing(t *testing.T) {
 		mpMain, stopMain := mountWithCleanup(t, endpoint, diskID, "--branch", "main")
 		require.NoError(t, os.WriteFile(filepath.Join(mpMain, "base.txt"), []byte("v1\n"), 0o644))
 		stopMain()
+		runBowlSuccess(t, "commit", "create", "-d", diskID, "--branch", "main", "--endpoint", endpoint, "-m", "base", "-q")
 
 		featOut := runBowlSuccess(t, "branch", "create", "ro-gate-feat", "-d", diskID, "--from", "main", "--endpoint", endpoint, "-q")
 		featBranch := strings.TrimSpace(featOut)
@@ -134,6 +136,7 @@ func TestClientE2E_MergeMountGateAndEvictFencing(t *testing.T) {
 		mpMain, stopMain := mountWithCleanup(t, endpoint, diskID, "--branch", "main")
 		require.NoError(t, os.WriteFile(filepath.Join(mpMain, "base.txt"), []byte("base-v1\n"), 0o644))
 		stopMain()
+		runBowlSuccess(t, "commit", "create", "-d", diskID, "--branch", "main", "--endpoint", endpoint, "-m", "base", "-q")
 
 		featOut := runBowlSuccess(t, "branch", "create", "rw-feat", "-d", diskID, "--from", "main", "--endpoint", endpoint, "-q")
 		featBranch := strings.TrimSpace(featOut)
@@ -169,6 +172,7 @@ func TestClientE2E_MergeMountGateAndEvictFencing(t *testing.T) {
 		mpMainInit, stopMainInit := mountWithCleanup(t, endpoint, diskID, "--branch", "main")
 		require.NoError(t, os.WriteFile(filepath.Join(mpMainInit, "base.txt"), []byte("base\n"), 0o644))
 		stopMainInit()
+		runBowlSuccess(t, "commit", "create", "-d", diskID, "--branch", "main", "--endpoint", endpoint, "-m", "base", "-q")
 
 		featOut := runBowlSuccess(t, "branch", "create", "kill9-feat", "-d", diskID, "--from", "main", "--endpoint", endpoint, "-q")
 		featBranch := strings.TrimSpace(featOut)

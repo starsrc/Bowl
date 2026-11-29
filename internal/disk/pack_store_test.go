@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 )
 
@@ -88,12 +89,13 @@ func TestPackStore_ConcurrentAppendReadAndRotation_NoEBADF(t *testing.T) {
 
 	for w := range writers {
 		writerIdx := w
+		workDeltaID, idErr := nextMonotonicUUIDv7()
+		require.NoError(t, idErr)
 		writerWG.Go(func() {
-			workLayerID := uint64(writerIdx + 1)
 			for i := range blocksPerWriter {
 				fill := byte((writerIdx*blocksPerWriter+i)%251 + 1)
 				payload := bytes.Repeat([]byte{fill}, blockLen)
-				vals, appErr := store.AppendWork(ctx, workLayerID, [][]byte{payload})
+				vals, appErr := store.AppendWork(ctx, workDeltaID, [][]byte{payload})
 				if appErr != nil {
 					writeErrs[writerIdx] = appErr
 					return
@@ -140,11 +142,14 @@ func TestPackStore_SyncActive_CoalescesConcurrentGenerations(t *testing.T) {
 		require.NoError(t, store.Close())
 	})
 
+	workDeltaID, err := nextMonotonicUUIDv7()
+	require.NoError(t, err)
+
 	firstEntered := make(chan struct{})
 	firstRelease := make(chan struct{})
 	var syncCalls atomic.Int32
 
-	store.syncFileHook = func(_ uint64) error {
+	store.syncFileHook = func(_ uuid.UUID) error {
 		if syncCalls.Add(1) == 1 {
 			close(firstEntered)
 			<-firstRelease
@@ -152,7 +157,7 @@ func TestPackStore_SyncActive_CoalescesConcurrentGenerations(t *testing.T) {
 		return nil
 	}
 
-	_, err = store.AppendWork(ctx, 1, [][]byte{bytes.Repeat([]byte{0x11}, 4096)})
+	_, err = store.AppendWork(ctx, workDeltaID, [][]byte{bytes.Repeat([]byte{0x11}, 4096)})
 	require.NoError(t, err)
 
 	var firstErr error
@@ -163,10 +168,10 @@ func TestPackStore_SyncActive_CoalescesConcurrentGenerations(t *testing.T) {
 
 	<-firstEntered
 
-	_, err = store.AppendWork(ctx, 1, [][]byte{bytes.Repeat([]byte{0x22}, 4096)})
+	_, err = store.AppendWork(ctx, workDeltaID, [][]byte{bytes.Repeat([]byte{0x22}, 4096)})
 	require.NoError(t, err)
 
-	_, err = store.AppendWork(ctx, 1, [][]byte{bytes.Repeat([]byte{0x33}, 4096)})
+	_, err = store.AppendWork(ctx, workDeltaID, [][]byte{bytes.Repeat([]byte{0x33}, 4096)})
 	require.NoError(t, err)
 
 	const waiters = 8
@@ -206,18 +211,21 @@ func TestPackStore_SyncActive_ErrorPreservesDirtyStateAndRetries(t *testing.T) {
 		require.NoError(t, store.Close())
 	})
 
-	vals1, err := store.AppendWork(ctx, 1, [][]byte{bytes.Repeat([]byte{0xaa}, 4096)})
+	workDeltaID, err := nextMonotonicUUIDv7()
 	require.NoError(t, err)
 
-	vals2, err := store.AppendWork(ctx, 1, [][]byte{bytes.Repeat([]byte{0xbb}, 4096)})
+	vals1, err := store.AppendWork(ctx, workDeltaID, [][]byte{bytes.Repeat([]byte{0xaa}, 4096)})
 	require.NoError(t, err)
-	require.Equal(t, uint64(1), vals1[0].PackID)
-	require.Equal(t, uint64(2), vals2[0].PackID)
+
+	vals2, err := store.AppendWork(ctx, workDeltaID, [][]byte{bytes.Repeat([]byte{0xbb}, 4096)})
+	require.NoError(t, err)
+	require.NotEqual(t, uuid.Nil, vals1[0].PackID)
+	require.Positive(t, compareUUID(vals2[0].PackID, vals1[0].PackID))
 	require.True(t, store.hasDirty())
 
 	fileErr := errors.New("injected file sync error")
-	store.syncFileHook = func(packID uint64) error {
-		if packID == 2 {
+	store.syncFileHook = func(packID uuid.UUID) error {
+		if packID == vals2[0].PackID {
 			return fileErr
 		}
 		return nil
@@ -237,7 +245,7 @@ func TestPackStore_SyncActive_ErrorPreservesDirtyStateAndRetries(t *testing.T) {
 
 	var retryFileCalls atomic.Int32
 	var retryDirCalls atomic.Int32
-	store.syncFileHook = func(_ uint64) error {
+	store.syncFileHook = func(_ uuid.UUID) error {
 		retryFileCalls.Add(1)
 		return nil
 	}
@@ -269,9 +277,14 @@ func TestPackStore_PromoteAndDeletePacks_DualTierSeparation(t *testing.T) {
 	payload1 := bytes.Repeat([]byte{0x41}, 4096)
 	payload2 := bytes.Repeat([]byte{0x42}, 4096)
 
-	vals1, err := store.AppendWork(ctx, 1, [][]byte{payload1})
+	w1, err := nextMonotonicUUIDv7()
 	require.NoError(t, err)
-	vals2, err := store.AppendWork(ctx, 2, [][]byte{payload2})
+	w2, err := nextMonotonicUUIDv7()
+	require.NoError(t, err)
+
+	vals1, err := store.AppendWork(ctx, w1, [][]byte{payload1})
+	require.NoError(t, err)
+	vals2, err := store.AppendWork(ctx, w2, [][]byte{payload2})
 	require.NoError(t, err)
 	p1, p2 := vals1[0], vals2[0]
 
@@ -294,7 +307,7 @@ func TestPackStore_PromoteAndDeletePacks_DualTierSeparation(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, payload2, got2)
 
-	reclaimed, err := store.DeletePacks([]uint64{p2.PackID}, nil)
+	reclaimed, err := store.DeletePacks([]uuid.UUID{p2.PackID}, nil)
 	require.NoError(t, err)
 	require.Equal(t, uint64(4096), reclaimed)
 	require.Equal(t, uint64(4096), store.PhysicalBytes())
@@ -312,15 +325,18 @@ func TestPackStore_Close_FlushesDirtyPacksAndRejectsSubsequentOps(t *testing.T) 
 		store, err := newPackStore(t.TempDir(), 4096, nil)
 		require.NoError(t, err)
 
-		_, err = store.AppendWork(ctx, 1, [][]byte{bytes.Repeat([]byte{0x01}, 4096)})
+		w1, err := nextMonotonicUUIDv7()
 		require.NoError(t, err)
 
-		_, err = store.AppendWork(ctx, 1, [][]byte{bytes.Repeat([]byte{0x02}, 4096)})
+		v1, err := store.AppendWork(ctx, w1, [][]byte{bytes.Repeat([]byte{0x01}, 4096)})
 		require.NoError(t, err)
 
-		var syncedPacks []uint64
+		v2, err := store.AppendWork(ctx, w1, [][]byte{bytes.Repeat([]byte{0x02}, 4096)})
+		require.NoError(t, err)
+
+		var syncedPacks []uuid.UUID
 		var syncedDir bool
-		store.syncFileHook = func(packID uint64) error {
+		store.syncFileHook = func(packID uuid.UUID) error {
 			syncedPacks = append(syncedPacks, packID)
 			return nil
 		}
@@ -330,15 +346,15 @@ func TestPackStore_Close_FlushesDirtyPacksAndRejectsSubsequentOps(t *testing.T) 
 		}
 
 		require.NoError(t, store.Close())
-		require.Equal(t, []uint64{1, 2}, syncedPacks)
+		require.Equal(t, []uuid.UUID{v1[0].PackID, v2[0].PackID}, syncedPacks)
 		require.True(t, syncedDir)
 		require.False(t, store.hasDirty())
 		require.NoError(t, store.Close())
 		require.NoError(t, store.SyncActive(ctx))
 
-		_, err = store.AppendWork(ctx, 1, [][]byte{bytes.Repeat([]byte{0x03}, 4096)})
+		_, err = store.AppendWork(ctx, w1, [][]byte{bytes.Repeat([]byte{0x03}, 4096)})
 		require.ErrorIs(t, err, ErrClosed)
-		require.ErrorIs(t, store.PromoteWorkPackToCommit(ctx, 1), ErrClosed)
+		require.ErrorIs(t, store.PromoteWorkPackToCommit(ctx, v1[0].PackID), ErrClosed)
 	})
 
 	t.Run("close flush error propagates to SyncActive", func(t *testing.T) {
@@ -346,11 +362,14 @@ func TestPackStore_Close_FlushesDirtyPacksAndRejectsSubsequentOps(t *testing.T) 
 		store, err := newPackStore(t.TempDir(), 4096, nil)
 		require.NoError(t, err)
 
-		_, err = store.AppendWork(ctx, 1, [][]byte{bytes.Repeat([]byte{0x09}, 4096)})
+		w1, err := nextMonotonicUUIDv7()
+		require.NoError(t, err)
+
+		_, err = store.AppendWork(ctx, w1, [][]byte{bytes.Repeat([]byte{0x09}, 4096)})
 		require.NoError(t, err)
 
 		closeSyncErr := errors.New("injected close flush error")
-		store.syncFileHook = func(_ uint64) error {
+		store.syncFileHook = func(_ uuid.UUID) error {
 			return closeSyncErr
 		}
 
@@ -394,15 +413,20 @@ func TestPackStore_ReadFilesClockCache_CapsOpenFDsAndPreservesSecondChance(t *te
 	store.maxOpenReadPacks = 3
 	require.Equal(t, 3, store.openReadPackLimit())
 
+	w1, err := nextMonotonicUUIDv7()
+	require.NoError(t, err)
+
 	const totalPacks = 7
 	refs := make([]ExtentVal, totalPacks)
 	payloads := make([][]byte, totalPacks)
 	for i := range totalPacks {
 		payloads[i] = bytes.Repeat([]byte{byte(0x10 + i + 1)}, 4096)
-		appended, appErr := store.AppendWork(ctx, 1, [][]byte{payloads[i]})
+		appended, appErr := store.AppendWork(ctx, w1, [][]byte{payloads[i]})
 		require.NoError(t, appErr)
 		refs[i] = appended[0]
-		require.Equal(t, uint64(i+1), refs[i].PackID)
+		if i > 0 {
+			require.Positive(t, compareUUID(refs[i].PackID, refs[i-1].PackID))
+		}
 	}
 
 	readAndCheck := func(packIdx int) {
@@ -426,9 +450,9 @@ func TestPackStore_ReadFilesClockCache_CapsOpenFDsAndPreservesSecondChance(t *te
 	require.Len(t, store.readFiles, 3)
 	require.Len(t, store.readClock, 3)
 	require.Len(t, store.readClockIdx, 3)
-	require.Contains(t, store.readFiles, uint64(1))
-	require.Contains(t, store.readFiles, uint64(2))
-	require.Contains(t, store.readFiles, uint64(3))
+	require.Contains(t, store.readFiles, refs[0].PackID)
+	require.Contains(t, store.readFiles, refs[1].PackID)
+	require.Contains(t, store.readFiles, refs[2].PackID)
 	store.filesMu.RUnlock()
 	assertReadClockCacheInvariant(t, store, 3)
 
@@ -437,9 +461,9 @@ func TestPackStore_ReadFilesClockCache_CapsOpenFDsAndPreservesSecondChance(t *te
 
 	store.filesMu.RLock()
 	require.Len(t, store.readFiles, 3)
-	require.Contains(t, store.readFiles, uint64(1))
-	require.NotContains(t, store.readFiles, uint64(2))
-	require.Contains(t, store.readFiles, uint64(4))
+	require.Contains(t, store.readFiles, refs[0].PackID)
+	require.NotContains(t, store.readFiles, refs[1].PackID)
+	require.Contains(t, store.readFiles, refs[3].PackID)
 	store.filesMu.RUnlock()
 	assertReadClockCacheInvariant(t, store, 3)
 
@@ -450,24 +474,24 @@ func TestPackStore_ReadFilesClockCache_CapsOpenFDsAndPreservesSecondChance(t *te
 	assertReadClockCacheInvariant(t, store, 3)
 
 	store.filesMu.RLock()
-	require.NotContains(t, store.readFiles, uint64(2))
+	require.NotContains(t, store.readFiles, refs[1].PackID)
 	store.filesMu.RUnlock()
 
 	readAndCheck(1)
 	store.filesMu.RLock()
-	require.Contains(t, store.readFiles, uint64(2))
+	require.Contains(t, store.readFiles, refs[1].PackID)
 	store.filesMu.RUnlock()
 	assertReadClockCacheInvariant(t, store, 3)
 
-	_, delErr := store.DeletePacks([]uint64{2}, nil)
+	_, delErr := store.DeletePacks([]uuid.UUID{refs[1].PackID}, nil)
 	require.NoError(t, delErr)
 
 	store.filesMu.RLock()
 	require.Len(t, store.readFiles, 2)
 	require.Len(t, store.readClock, 2)
 	require.Len(t, store.readClockIdx, 2)
-	require.NotContains(t, store.readFiles, uint64(2))
-	require.NotContains(t, store.readClockIdx, uint64(2))
+	require.NotContains(t, store.readFiles, refs[1].PackID)
+	require.NotContains(t, store.readClockIdx, refs[1].PackID)
 	store.filesMu.RUnlock()
 	assertReadClockCacheInvariant(t, store, 3)
 
@@ -499,11 +523,14 @@ func TestPackStore_ReadFilesClockCache_ConcurrentEvictionAndReadsNoEBADF(t *test
 		readsPerReader = 300
 	)
 
+	w1, err := nextMonotonicUUIDv7()
+	require.NoError(t, err)
+
 	refs := make([]ExtentVal, totalPacks)
 	payloads := make([][]byte, totalPacks)
 	for i := range totalPacks {
 		payloads[i] = bytes.Repeat([]byte{byte(i + 1)}, 4096)
-		appended, appErr := store.AppendWork(ctx, 1, [][]byte{payloads[i]})
+		appended, appErr := store.AppendWork(ctx, w1, [][]byte{payloads[i]})
 		require.NoError(t, appErr)
 		refs[i] = appended[0]
 	}

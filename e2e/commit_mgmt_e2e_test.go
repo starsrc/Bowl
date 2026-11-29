@@ -40,6 +40,11 @@ func TestE2E_CommitDAGPaginationResetDeleteAndPruneLifecycle(t *testing.T) {
 	mainMountID := mainMnt.Msg.GetMountId()
 
 	cfgIno := e2eWriteNewFile(t, ctx, client, diskID, testutil.DefaultBranch, mainEpoch, "app.cfg", []byte("ver=1\n"))
+	_, err = client.UnmountBranch(ctx, connect.NewRequest(&storagev1.UnmountBranchRequest{
+		DiskId:  diskID,
+		MountId: mainMountID,
+	}))
+	require.NoError(t, err)
 	cmt1Resp, err := client.CreateCommit(ctx, connect.NewRequest(&storagev1.CreateCommitRequest{
 		DiskId:  diskID,
 		Branch:  testutil.DefaultBranch,
@@ -50,7 +55,20 @@ func TestE2E_CommitDAGPaginationResetDeleteAndPruneLifecycle(t *testing.T) {
 	require.Equal(t, storagev1.CommitKind_COMMIT_KIND_MANUAL, cmt1.GetKind())
 	require.Equal(t, "manual-v1", cmt1.GetMessage())
 
+	mainMnt, err = client.MountBranch(ctx, connect.NewRequest(&storagev1.MountBranchRequest{
+		DiskId: diskID,
+		Branch: testutil.DefaultBranch,
+	}))
+	require.NoError(t, err)
+	mainEpoch = mainMnt.Msg.GetEpoch()
+	mainMountID = mainMnt.Msg.GetMountId()
+
 	e2eOverwriteFile(t, ctx, client, diskID, testutil.DefaultBranch, mainEpoch, "app.cfg", []byte("ver=2\n"))
+	_, err = client.UnmountBranch(ctx, connect.NewRequest(&storagev1.UnmountBranchRequest{
+		DiskId:  diskID,
+		MountId: mainMountID,
+	}))
+	require.NoError(t, err)
 	cmt2Resp, err := client.CreateCommit(ctx, connect.NewRequest(&storagev1.CreateCommitRequest{
 		DiskId:  diskID,
 		Branch:  testutil.DefaultBranch,
@@ -59,6 +77,14 @@ func TestE2E_CommitDAGPaginationResetDeleteAndPruneLifecycle(t *testing.T) {
 	require.NoError(t, err)
 	cmt2 := cmt2Resp.Msg.GetCommit()
 	require.Equal(t, cmt1.GetCommitId(), cmt2.GetParentId())
+
+	mainMnt, err = client.MountBranch(ctx, connect.NewRequest(&storagev1.MountBranchRequest{
+		DiskId: diskID,
+		Branch: testutil.DefaultBranch,
+	}))
+	require.NoError(t, err)
+	mainEpoch = mainMnt.Msg.GetEpoch()
+	mainMountID = mainMnt.Msg.GetMountId()
 
 	e2eOverwriteFile(t, ctx, client, diskID, testutil.DefaultBranch, mainEpoch, "app.cfg", []byte("ver=3-dirty\n"))
 
@@ -98,11 +124,9 @@ func TestE2E_CommitDAGPaginationResetDeleteAndPruneLifecycle(t *testing.T) {
 		DiskId:       diskID,
 		SourceBranch: testutil.DefaultBranch,
 		NewBranch:    "feat",
-		Message:      "fork-feat",
 	}))
 	require.NoError(t, err)
-	forkCmt := forkResp.Msg.GetCommit()
-	require.Equal(t, storagev1.CommitKind_COMMIT_KIND_FORK, forkCmt.GetKind())
+	require.Equal(t, cmt2.GetCommitId(), forkResp.Msg.GetBranch().GetHeadCommitId())
 
 	featMnt, err := client.MountBranch(ctx, connect.NewRequest(&storagev1.MountBranchRequest{
 		DiskId: diskID,
@@ -110,6 +134,13 @@ func TestE2E_CommitDAGPaginationResetDeleteAndPruneLifecycle(t *testing.T) {
 	}))
 	require.NoError(t, err)
 	e2eWriteNewFile(t, ctx, client, diskID, "feat", featMnt.Msg.GetEpoch(), "feat.txt", []byte("feat-data\n"))
+
+	_, err = client.UnmountBranch(ctx, connect.NewRequest(&storagev1.UnmountBranchRequest{
+		DiskId:  diskID,
+		MountId: featMnt.Msg.GetMountId(),
+	}))
+	require.NoError(t, err)
+
 	featCmtResp, err := client.CreateCommit(ctx, connect.NewRequest(&storagev1.CreateCommitRequest{
 		DiskId:  diskID,
 		Branch:  "feat",
@@ -117,12 +148,6 @@ func TestE2E_CommitDAGPaginationResetDeleteAndPruneLifecycle(t *testing.T) {
 	}))
 	require.NoError(t, err)
 	featCmt := featCmtResp.Msg.GetCommit()
-
-	_, err = client.UnmountBranch(ctx, connect.NewRequest(&storagev1.UnmountBranchRequest{
-		DiskId:  diskID,
-		MountId: featMnt.Msg.GetMountId(),
-	}))
-	require.NoError(t, err)
 
 	mergeResp, err := client.MergeBranch(ctx, connect.NewRequest(&storagev1.MergeBranchRequest{
 		DiskId:        diskID,
@@ -133,7 +158,7 @@ func TestE2E_CommitDAGPaginationResetDeleteAndPruneLifecycle(t *testing.T) {
 	}))
 	require.NoError(t, err)
 	mergeCommitID := mergeResp.Msg.GetCommitId()
-	require.Positive(t, mergeCommitID)
+	require.NotEmpty(t, mergeCommitID)
 
 	var allCommits []*storagev1.Commit
 	pageToken := ""
@@ -153,7 +178,7 @@ func TestE2E_CommitDAGPaginationResetDeleteAndPruneLifecycle(t *testing.T) {
 		pageToken = listResp.Msg.GetNextPageToken()
 		require.Less(t, pages, 50)
 	}
-	require.Len(t, allCommits, 6)
+	require.Len(t, allCommits, 5)
 	require.GreaterOrEqual(t, pages, 3)
 	for i := 1; i < len(allCommits); i++ {
 		require.Greater(t, allCommits[i-1].GetCommitId(), allCommits[i].GetCommitId())
@@ -172,13 +197,6 @@ func TestE2E_CommitDAGPaginationResetDeleteAndPruneLifecycle(t *testing.T) {
 	}))
 	require.NoError(t, err)
 	require.Len(t, manualFilter.Msg.GetCommits(), 3)
-
-	forkFilter, err := client.ListCommits(ctx, connect.NewRequest(&storagev1.ListCommitsRequest{
-		DiskId: diskID,
-		Kind:   storagev1.CommitKind_COMMIT_KIND_FORK,
-	}))
-	require.NoError(t, err)
-	require.Len(t, forkFilter.Msg.GetCommits(), 1)
 
 	mergeFilter, err := client.ListCommits(ctx, connect.NewRequest(&storagev1.ListCommitsRequest{
 		DiskId: diskID,
@@ -268,7 +286,7 @@ func TestE2E_CommitDAGPaginationResetDeleteAndPruneLifecycle(t *testing.T) {
 
 	pruneResp, err := client.PruneCommits(ctx, connect.NewRequest(&storagev1.PruneCommitsRequest{DiskId: diskID}))
 	require.NoError(t, err)
-	require.Equal(t, uint32(3), pruneResp.Msg.GetReclaimedCount())
+	require.Equal(t, uint32(2), pruneResp.Msg.GetReclaimedCount())
 
 	pruneAgain, err := client.PruneCommits(ctx, connect.NewRequest(&storagev1.PruneCommitsRequest{DiskId: diskID}))
 	require.NoError(t, err)
@@ -277,13 +295,12 @@ func TestE2E_CommitDAGPaginationResetDeleteAndPruneLifecycle(t *testing.T) {
 	remainingCommits, err := client.ListCommits(ctx, connect.NewRequest(&storagev1.ListCommitsRequest{DiskId: diskID}))
 	require.NoError(t, err)
 	require.Len(t, remainingCommits.Msg.GetCommits(), 2)
-	remainingIDs := make([]uint64, 0, len(remainingCommits.Msg.GetCommits()))
+	remainingIDs := make([]string, 0, len(remainingCommits.Msg.GetCommits()))
 	for _, c := range remainingCommits.Msg.GetCommits() {
 		remainingIDs = append(remainingIDs, c.GetCommitId())
 	}
 	require.Contains(t, remainingIDs, cmt1.GetCommitId())
 	require.False(t, slices.Contains(remainingIDs, cmt2.GetCommitId()))
-	require.False(t, slices.Contains(remainingIDs, forkCmt.GetCommitId()))
 	require.False(t, slices.Contains(remainingIDs, featCmt.GetCommitId()))
 
 	survivingRead, err := client.ReadCommitNode(ctx, connect.NewRequest(&storagev1.ReadCommitNodeRequest{

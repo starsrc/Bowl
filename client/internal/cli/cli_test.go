@@ -13,7 +13,6 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
-	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -84,17 +83,21 @@ func (r errReader) Read(_ []byte) (int, error) {
 	return 0, r.err
 }
 
+func fakeCommitUUID(seq uint64) string {
+	return fmt.Sprintf("01960000-0000-7000-8000-%012d", seq)
+}
+
 type fakeStorage struct {
 	storagev1connect.UnimplementedStorageServiceHandler
 
 	mu                  sync.Mutex
 	disks               map[string]*storagev1.Disk
 	branches            map[string]map[string]*storagev1.Branch
-	commits             map[string]map[uint64]*storagev1.Commit
+	commits             map[string]map[string]*storagev1.Commit
 	mounted             map[string]bool
 	mountLeases         map[string]map[string]*storagev1.MountLease
 	nextSeq             int
-	nextCommitID        uint64
+	nextCommitSeq       uint64
 	epochSeq            uint64
 	lastAuth            string
 	lastTraceparent     string
@@ -161,7 +164,7 @@ func newFakeStorage() *fakeStorage {
 	return &fakeStorage{
 		disks:         make(map[string]*storagev1.Disk),
 		branches:      make(map[string]map[string]*storagev1.Branch),
-		commits:       make(map[string]map[uint64]*storagev1.Commit),
+		commits:       make(map[string]map[string]*storagev1.Commit),
 		mounted:       make(map[string]bool),
 		mountLeases:   make(map[string]map[string]*storagev1.MountLease),
 		commitNodes:   make(map[string]*storagev1.ReadCommitNodeResponse),
@@ -207,34 +210,35 @@ func (f *fakeStorage) seedDisk(id, name string, maxBytes, usedBytes uint64) {
 	if f.branches[id] == nil {
 		f.branches[id] = make(map[string]*storagev1.Branch)
 	}
+	initCommitID := fakeCommitUUID(1)
 	if _, exists := f.branches[id][fusefs.DefaultBranch]; !exists {
 		f.branches[id][fusefs.DefaultBranch] = &storagev1.Branch{
 			DiskId:       id,
 			Name:         fusefs.DefaultBranch,
-			HeadCommitId: 1,
+			HeadCommitId: initCommitID,
 			WriterEpoch:  0,
 			CreatedAt:    now,
 			UpdatedAt:    now,
 		}
 	}
 	if f.commits[id] == nil {
-		f.commits[id] = make(map[uint64]*storagev1.Commit)
+		f.commits[id] = make(map[string]*storagev1.Commit)
 	}
-	if _, exists := f.commits[id][1]; !exists {
-		f.commits[id][1] = &storagev1.Commit{
+	if _, exists := f.commits[id][initCommitID]; !exists {
+		f.commits[id][initCommitID] = &storagev1.Commit{
 			DiskId:    id,
-			CommitId:  1,
+			CommitId:  initCommitID,
 			Kind:      storagev1.CommitKind_COMMIT_KIND_INIT,
 			Message:   "init",
 			CreatedAt: now,
 		}
-		if f.nextCommitID < 1 {
-			f.nextCommitID = 1
+		if f.nextCommitSeq < 1 {
+			f.nextCommitSeq = 1
 		}
 	}
 }
 
-func (f *fakeStorage) seedBranch(diskID, name string, headCommitID, writerEpoch uint64) {
+func (f *fakeStorage) seedBranch(diskID, name, headCommitID string, writerEpoch uint64) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	now := timestamppb.New(time.Date(2026, 11, 12, 12, 5, 0, 0, time.UTC))
@@ -255,12 +259,9 @@ func (f *fakeStorage) seedCommit(c *storagev1.Commit) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.commits[c.GetDiskId()] == nil {
-		f.commits[c.GetDiskId()] = make(map[uint64]*storagev1.Commit)
+		f.commits[c.GetDiskId()] = make(map[string]*storagev1.Commit)
 	}
 	f.commits[c.GetDiskId()][c.GetCommitId()] = c
-	if c.GetCommitId() > f.nextCommitID {
-		f.nextCommitID = c.GetCommitId()
-	}
 }
 
 func (f *fakeStorage) recordHeaders(header http.Header) {
@@ -296,7 +297,7 @@ func (f *fakeStorage) CreateDisk(_ context.Context, req *connect.Request[storage
 		fusefs.DefaultBranch: {
 			DiskId:       id,
 			Name:         fusefs.DefaultBranch,
-			HeadCommitId: 1,
+			HeadCommitId: fakeCommitUUID(1),
 			CreatedAt:    now,
 			UpdatedAt:    now,
 		},
@@ -636,9 +637,18 @@ func (f *fakeStorage) ForkBranch(_ context.Context, req *connect.Request[storage
 	if _, ok := f.disks[diskID]; !ok {
 		return nil, connect.NewError(connect.CodeNotFound, errors.New("disk not found"))
 	}
-	src, ok := f.branches[diskID][req.Msg.GetSourceBranch()]
-	if !ok {
-		return nil, connect.NewError(connect.CodeNotFound, errors.New("source branch not found"))
+	var headCommitID string
+	if req.Msg.GetFromCommitId() != "" {
+		if _, ok := f.commits[diskID][req.Msg.GetFromCommitId()]; !ok {
+			return nil, connect.NewError(connect.CodeNotFound, errors.New("source commit not found"))
+		}
+		headCommitID = req.Msg.GetFromCommitId()
+	} else {
+		src, ok := f.branches[diskID][req.Msg.GetSourceBranch()]
+		if !ok {
+			return nil, connect.NewError(connect.CodeNotFound, errors.New("source branch not found"))
+		}
+		headCommitID = src.GetHeadCommitId()
 	}
 	if _, exists := f.branches[diskID][req.Msg.GetNewBranch()]; exists {
 		return nil, connect.NewError(connect.CodeAlreadyExists, errors.New("branch already exists"))
@@ -646,31 +656,17 @@ func (f *fakeStorage) ForkBranch(_ context.Context, req *connect.Request[storage
 	if f.returnNilBranch {
 		return connect.NewResponse(&storagev1.ForkBranchResponse{}), nil
 	}
-	f.nextCommitID++
-	now := timestamppb.New(time.Date(2026, 11, 22, 10, 0, int(f.nextCommitID), 0, time.UTC))
-	commit := &storagev1.Commit{
-		DiskId:    diskID,
-		CommitId:  f.nextCommitID,
-		ParentId:  src.GetHeadCommitId(),
-		Kind:      storagev1.CommitKind_COMMIT_KIND_FORK,
-		Message:   req.Msg.GetMessage(),
-		CreatedAt: now,
-	}
+	now := timestamppb.New(time.Date(2026, 11, 22, 10, 0, 1, 0, time.UTC))
 	branch := &storagev1.Branch{
 		DiskId:       diskID,
 		Name:         req.Msg.GetNewBranch(),
-		HeadCommitId: commit.GetCommitId(),
+		HeadCommitId: headCommitID,
 		WriterEpoch:  0,
 		CreatedAt:    now,
 		UpdatedAt:    now,
 	}
 	f.branches[diskID][branch.GetName()] = branch
-	if f.commits[diskID] == nil {
-		f.commits[diskID] = make(map[uint64]*storagev1.Commit)
-	}
-	f.commits[diskID][commit.GetCommitId()] = commit
 	return connect.NewResponse(&storagev1.ForkBranchResponse{
-		Commit: commit,
 		Branch: branch,
 	}), nil
 }
@@ -777,14 +773,15 @@ func (f *fakeStorage) MergeBranch(_ context.Context, req *connect.Request[storag
 	}
 	if req.Msg.GetDryRun() {
 		return connect.NewResponse(&storagev1.MergeBranchResponse{
-			LcaCommitId: 1,
+			LcaCommitId: fakeCommitUUID(1),
 		}), nil
 	}
-	f.nextCommitID++
-	now := timestamppb.New(time.Date(2026, 11, 22, 12, 0, int(f.nextCommitID), 0, time.UTC))
+	f.nextCommitSeq++
+	commitID := fakeCommitUUID(f.nextCommitSeq)
+	now := timestamppb.New(time.Date(2026, 11, 22, 12, 0, int(f.nextCommitSeq), 0, time.UTC))
 	commit := &storagev1.Commit{
 		DiskId:        diskID,
-		CommitId:      f.nextCommitID,
+		CommitId:      commitID,
 		ParentId:      target.GetHeadCommitId(),
 		MergeParentId: src.GetHeadCommitId(),
 		Kind:          storagev1.CommitKind_COMMIT_KIND_MERGE,
@@ -794,11 +791,11 @@ func (f *fakeStorage) MergeBranch(_ context.Context, req *connect.Request[storag
 	target.HeadCommitId = commit.GetCommitId()
 	target.UpdatedAt = now
 	if f.commits[diskID] == nil {
-		f.commits[diskID] = make(map[uint64]*storagev1.Commit)
+		f.commits[diskID] = make(map[string]*storagev1.Commit)
 	}
 	f.commits[diskID][commit.GetCommitId()] = commit
 	return connect.NewResponse(&storagev1.MergeBranchResponse{
-		LcaCommitId: 1,
+		LcaCommitId: fakeCommitUUID(1),
 		CommitId:    commit.GetCommitId(),
 		WriterEpoch: target.GetWriterEpoch(),
 		Branch:      target,
@@ -826,11 +823,12 @@ func (f *fakeStorage) CreateCommit(_ context.Context, req *connect.Request[stora
 	if !ok {
 		return nil, connect.NewError(connect.CodeNotFound, errors.New("branch not found"))
 	}
-	f.nextCommitID++
-	now := timestamppb.New(time.Date(2026, 11, 21, 10, 0, int(f.nextCommitID), 0, time.UTC))
+	f.nextCommitSeq++
+	commitID := fakeCommitUUID(f.nextCommitSeq)
+	now := timestamppb.New(time.Date(2026, 11, 21, 10, 0, int(f.nextCommitSeq), 0, time.UTC))
 	commit := &storagev1.Commit{
 		DiskId:    diskID,
-		CommitId:  f.nextCommitID,
+		CommitId:  commitID,
 		ParentId:  branch.GetHeadCommitId(),
 		Kind:      storagev1.CommitKind_COMMIT_KIND_MANUAL,
 		Message:   req.Msg.GetMessage(),
@@ -838,7 +836,7 @@ func (f *fakeStorage) CreateCommit(_ context.Context, req *connect.Request[stora
 	}
 	branch.HeadCommitId = commit.GetCommitId()
 	if f.commits[diskID] == nil {
-		f.commits[diskID] = make(map[uint64]*storagev1.Commit)
+		f.commits[diskID] = make(map[string]*storagev1.Commit)
 	}
 	f.commits[diskID][commit.GetCommitId()] = commit
 	return connect.NewResponse(&storagev1.CreateCommitResponse{Commit: commit}), nil
@@ -857,26 +855,23 @@ func (f *fakeStorage) ListCommits(_ context.Context, req *connect.Request[storag
 	if _, ok := f.disks[diskID]; !ok {
 		return nil, connect.NewError(connect.CodeNotFound, errors.New("disk not found"))
 	}
-	var ids []uint64
+	var ids []string
 	for id, c := range f.commits[diskID] {
 		if req.Msg.GetKind() != storagev1.CommitKind_COMMIT_KIND_UNSPECIFIED && c.GetKind() != req.Msg.GetKind() {
 			continue
 		}
 		ids = append(ids, id)
 	}
-	slices.SortFunc(ids, func(a, b uint64) int {
+	slices.SortFunc(ids, func(a, b string) int {
 		return cmp.Compare(b, a)
 	})
 
 	start := 0
 	if req.Msg.GetPageToken() != "" {
-		tokID, parseErr := strconv.ParseUint(req.Msg.GetPageToken(), 10, 64)
-		if parseErr == nil {
-			for idx, id := range ids {
-				if id == tokID {
-					start = idx
-					break
-				}
+		for idx, id := range ids {
+			if id == req.Msg.GetPageToken() {
+				start = idx
+				break
 			}
 		}
 	}
@@ -891,7 +886,7 @@ func (f *fakeStorage) ListCommits(_ context.Context, req *connect.Request[storag
 	}
 	var nextToken string
 	if end < len(ids) {
-		nextToken = strconv.FormatUint(ids[end], 10)
+		nextToken = ids[end]
 	}
 	return connect.NewResponse(&storagev1.ListCommitsResponse{
 		Commits:       out,
@@ -961,15 +956,15 @@ func (f *fakeStorage) getUnmountReqs() []*storagev1.UnmountBranchRequest {
 	return out
 }
 
-func fakeCommitNodeKey(diskID string, commitID, ino uint64) string {
-	return fmt.Sprintf("%s|%d|%d", diskID, commitID, ino)
+func fakeCommitNodeKey(diskID, commitID string, ino uint64) string {
+	return fmt.Sprintf("%s|%s|%d", diskID, commitID, ino)
 }
 
 func fakeLiveBranchNodeKey(diskID, branch string, ino uint64) string {
 	return fmt.Sprintf("%s|%s|%d", diskID, branch, ino)
 }
 
-func (f *fakeStorage) seedCommitFile(diskID string, commitID, ino uint64, mode uint32, data []byte) {
+func (f *fakeStorage) seedCommitFile(diskID, commitID string, ino uint64, mode uint32, data []byte) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.commitNodes[fakeCommitNodeKey(diskID, commitID, ino)] = &storagev1.ReadCommitNodeResponse{
@@ -979,7 +974,7 @@ func (f *fakeStorage) seedCommitFile(diskID string, commitID, ino uint64, mode u
 	}
 }
 
-func (f *fakeStorage) seedCommitSymlink(diskID string, commitID, ino uint64, target string) {
+func (f *fakeStorage) seedCommitSymlink(diskID, commitID string, ino uint64, target string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.commitNodes[fakeCommitNodeKey(diskID, commitID, ino)] = &storagev1.ReadCommitNodeResponse{

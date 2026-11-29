@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 )
 
@@ -51,7 +52,9 @@ func TestStep13_IncrementalPruning_SkipsUntouchedSubtreesCompletely(t *testing.T
 	_, err = disk.Write(ctx, DefaultBranchName, targetFile.Ino, 0, []byte("v1"))
 	require.NoError(t, err)
 
-	_, _, err = disk.Fork(ctx, DefaultBranchName, "feat", "fork")
+	_, err = disk.Commit(ctx, DefaultBranchName, "base")
+	require.NoError(t, err)
+	_, err = disk.Fork(ctx, DefaultBranchName, "feat", uuid.Nil)
 	require.NoError(t, err)
 
 	_, err = disk.Write(ctx, "feat", targetFile.Ino, 0, []byte("v2-from-feat"))
@@ -123,14 +126,16 @@ func TestStep13_SparseParentIndex_HardlinkUnlinkWriteRenameAndMultiHopMerge(t *t
 	ctx := context.Background()
 
 	dk := newDiskKeys()
-	pKey := dk.LayerParentKey(17, 99, 42)
-	pPrefix := dk.LayerParentPrefix(17, 99)
+	layerID, err := nextMonotonicUUIDv7()
+	require.NoError(t, err)
+	pKey := dk.LayerParentKey(layerID, 99, 42)
+	pPrefix := dk.LayerParentPrefix(layerID, 99)
 	require.Equal(t, len(pPrefix), DiskSplitKey(pKey))
 	require.Equal(t, pPrefix, pKey[:DiskSplitKey(pKey)])
 	require.Equal(t, len(pPrefix), DiskSplitKey(pPrefix))
 	gotL, gotI, gotP, decErr := dk.DecodeLayerParentKey(pKey)
 	require.NoError(t, decErr)
-	require.Equal(t, uint64(17), gotL)
+	require.Equal(t, layerID, gotL)
 	require.Equal(t, uint64(99), gotI)
 	require.Equal(t, uint64(42), gotP)
 
@@ -168,7 +173,9 @@ func TestStep13_SparseParentIndex_HardlinkUnlinkWriteRenameAndMultiHopMerge(t *t
 	require.Equal(t, dir1.Ino, afterUnlink.ParentIno)
 	require.NotZero(t, afterUnlink.Flags&InodeFlagEverLinked)
 
-	_, _, err = disk.Fork(ctx, DefaultBranchName, "feat", "fork after unlink")
+	_, err = disk.Commit(ctx, DefaultBranchName, "commit after unlink")
+	require.NoError(t, err)
+	_, err = disk.Fork(ctx, DefaultBranchName, "feat", uuid.Nil)
 	require.NoError(t, err)
 
 	_, err = disk.Write(ctx, "feat", f.Ino, 0, []byte("hl-v2-after-unlink"))
@@ -200,7 +207,7 @@ func TestStep13_SparseParentIndex_HardlinkUnlinkWriteRenameAndMultiHopMerge(t *t
 	require.NoError(t, err)
 	require.Equal(t, []byte("hl-v2-after-unlink"), gotV2)
 
-	_, _, err = disk.Fork(ctx, DefaultBranchName, "feat2", "fork hop2")
+	_, err = disk.Fork(ctx, DefaultBranchName, "feat2", uuid.Nil)
 	require.NoError(t, err)
 
 	require.NoError(t, disk.Rename(ctx, "feat2", RenameReq{
@@ -257,7 +264,9 @@ func TestStep13_SparseParentIndex_HardlinkUnlinkWriteRenameAndMultiHopMerge(t *t
 	require.NoError(t, err)
 	_, err = disk.Write(ctx, DefaultBranchName, regF.Ino, 0, []byte("reg-v1"))
 	require.NoError(t, err)
-	_, _, err = disk.Fork(ctx, DefaultBranchName, "feat-rename", "fork reg rename")
+	_, err = disk.Commit(ctx, DefaultBranchName, "commit reg")
+	require.NoError(t, err)
+	_, err = disk.Fork(ctx, DefaultBranchName, "feat-rename", uuid.Nil)
 	require.NoError(t, err)
 
 	require.NoError(t, disk.Rename(ctx, "feat-rename", RenameReq{
@@ -364,7 +373,9 @@ func TestStep13_ConflictKindsStrategiesPathStrategiesPrefixAndPagination(t *test
 	_, err = disk.Write(ctx, DefaultBranchName, hlBase.Ino, 0, []byte("hl-base"))
 	require.NoError(t, err)
 
-	_, _, err = disk.Fork(ctx, DefaultBranchName, "feat", "fork conflicts")
+	_, err = disk.Commit(ctx, DefaultBranchName, "base conflicts")
+	require.NoError(t, err)
+	_, err = disk.Fork(ctx, DefaultBranchName, "feat", uuid.Nil)
 	require.NoError(t, err)
 
 	aaT, err := disk.Create(ctx, DefaultBranchName, box.Ino, "01_addadd.txt", 0o644, 0, 0)
@@ -593,9 +604,9 @@ func TestStep14_RealMerge_SerializesTargetWritesFencesStaleEpochAndDoesNotBlockO
 	_, err = disk.Commit(ctx, DefaultBranchName, "base")
 	require.NoError(t, err)
 
-	_, _, err = disk.Fork(ctx, DefaultBranchName, "feat", "fork feat")
+	_, err = disk.Fork(ctx, DefaultBranchName, "feat", uuid.Nil)
 	require.NoError(t, err)
-	_, _, err = disk.Fork(ctx, DefaultBranchName, "dev", "fork dev")
+	_, err = disk.Fork(ctx, DefaultBranchName, "dev", uuid.Nil)
 	require.NoError(t, err)
 
 	featF, err := disk.Create(ctx, "feat", RootIno, "feat.txt", 0o644, 0, 0)

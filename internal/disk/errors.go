@@ -68,7 +68,6 @@ const (
 	MaxXattrValueBytes            = 65536
 	MaxXattrListBytes             = 65536
 	MaxReadDirLimit        uint32 = 4096
-	IDSegmentSize          uint64 = 4096
 )
 
 const (
@@ -116,13 +115,12 @@ const (
 	CommitKindUnspecified CommitKind = 0
 	CommitKindInit        CommitKind = 1
 	CommitKindManual      CommitKind = 2
-	CommitKindFork        CommitKind = 3
-	CommitKindMerge       CommitKind = 4
+	CommitKindMerge       CommitKind = 3
 )
 
 func isValidCommitKindFilter(k CommitKind) bool {
 	switch k {
-	case CommitKindUnspecified, CommitKindInit, CommitKindManual, CommitKindFork, CommitKindMerge:
+	case CommitKindUnspecified, CommitKindInit, CommitKindManual, CommitKindMerge:
 		return true
 	default:
 		return false

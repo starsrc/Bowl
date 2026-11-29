@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"strconv"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -86,9 +85,9 @@ type diffResultJSON struct {
 	Branch         string          `json:"branch,omitempty"`
 	TargetBranch   string          `json:"target_branch,omitempty"`
 	SourceBranch   string          `json:"source_branch,omitempty"`
-	BaseCommitID   uint64          `json:"base_commit_id,omitempty"`
-	TargetCommitID uint64          `json:"target_commit_id,omitempty"`
-	SourceCommitID uint64          `json:"source_commit_id,omitempty"`
+	BaseCommitID   string          `json:"base_commit_id,omitempty"`
+	TargetCommitID string          `json:"target_commit_id,omitempty"`
+	SourceCommitID string          `json:"source_commit_id,omitempty"`
 	Summary        diffSummaryJSON `json:"summary"`
 	Entries        []diffEntryJSON `json:"entries"`
 	NextPageToken  string          `json:"next_page_token"`
@@ -126,8 +125,8 @@ type diffAdapter struct {
 	targetBranch   string
 	sourceBranch   string
 	commitsRaw     string
-	baseCommitID   uint64
-	sourceCommitID uint64
+	baseCommitID   string
+	sourceCommitID string
 	work           bool
 	branch         string
 	prefix         string
@@ -200,11 +199,11 @@ func (a *diffAdapter) finalize(cmd *cobra.Command, diskID string, posArgs []stri
 		if err != nil {
 			return false, err
 		}
-		baseID, err := parsePositiveCommitID(baseRaw, "base commit ID")
+		baseID, err := parseCommitID(baseRaw, "base commit ID")
 		if err != nil {
 			return false, err
 		}
-		sourceID, err := parsePositiveCommitID(sourceRaw, "source commit ID")
+		sourceID, err := parseCommitID(sourceRaw, "source commit ID")
 		if err != nil {
 			return false, err
 		}
@@ -255,8 +254,8 @@ func (a *diffAdapter) spanAttrs() []attribute.KeyValue {
 		)
 	case diffModeCommits:
 		attrs = append(attrs,
-			attribute.String("bowl.base_commit_id", strconv.FormatUint(a.baseCommitID, 10)),
-			attribute.String("bowl.source_commit_id", strconv.FormatUint(a.sourceCommitID, 10)),
+			attribute.String("bowl.base_commit_id", a.baseCommitID),
+			attribute.String("bowl.source_commit_id", a.sourceCommitID),
 		)
 	case diffModeWork:
 		attrs = append(attrs, attribute.String("bowl.branch", a.branch))
@@ -460,14 +459,14 @@ func conflictKindLabel(c storagev1.ConflictKind) string {
 }
 
 func renderDiffHuman(w io.Writer, res *diffResultJSON, withPatch bool) {
-	if res.BaseCommitID > 0 {
-		fmt.Fprintf(w, "Base Commit:   %d\n", res.BaseCommitID)
+	if res.BaseCommitID != "" {
+		fmt.Fprintf(w, "Base Commit:   %s\n", res.BaseCommitID)
 	}
-	if res.TargetCommitID > 0 {
-		fmt.Fprintf(w, "Target Commit: %d\n", res.TargetCommitID)
+	if res.TargetCommitID != "" {
+		fmt.Fprintf(w, "Target Commit: %s\n", res.TargetCommitID)
 	}
-	if res.SourceCommitID > 0 {
-		fmt.Fprintf(w, "Source Commit: %d\n", res.SourceCommitID)
+	if res.SourceCommitID != "" {
+		fmt.Fprintf(w, "Source Commit: %s\n", res.SourceCommitID)
 	}
 	fmt.Fprintf(
 		w,
@@ -546,7 +545,7 @@ func (a *diffAdapter) renderEntryPatch(
 	case diffModeBranches:
 		if entry.GetTarget() != nil {
 			targetCommitID := resp.GetTargetCommitId()
-			if targetCommitID == 0 {
+			if targetCommitID == "" {
 				return fmt.Sprintf("--- a/%s\n+++ b/%s\nmissing target_commit_id: cannot read target commit content\n", relPath, relPath), nil
 			}
 			left, err = fetchCommitNode(ctx, client, a.diskID, targetCommitID, entry.GetTarget())
@@ -556,7 +555,7 @@ func (a *diffAdapter) renderEntryPatch(
 		}
 		if entry.GetSource() != nil {
 			sourceCommitID := resp.GetSourceCommitId()
-			if sourceCommitID == 0 {
+			if sourceCommitID == "" {
 				return fmt.Sprintf("--- a/%s\n+++ b/%s\nmissing source_commit_id: cannot read source commit content\n", relPath, relPath), nil
 			}
 			right, err = fetchCommitNode(ctx, client, a.diskID, sourceCommitID, entry.GetSource())
@@ -567,7 +566,7 @@ func (a *diffAdapter) renderEntryPatch(
 	case diffModeCommits:
 		if leftSum := leftDiffSummary(entry); leftSum != nil {
 			baseCommitID := resp.GetBaseCommitId()
-			if baseCommitID == 0 {
+			if baseCommitID == "" {
 				baseCommitID = a.baseCommitID
 			}
 			left, err = fetchCommitNode(ctx, client, a.diskID, baseCommitID, leftSum)
@@ -577,7 +576,7 @@ func (a *diffAdapter) renderEntryPatch(
 		}
 		if entry.GetSource() != nil {
 			sourceCommitID := resp.GetSourceCommitId()
-			if sourceCommitID == 0 {
+			if sourceCommitID == "" {
 				sourceCommitID = a.sourceCommitID
 			}
 			right, err = fetchCommitNode(ctx, client, a.diskID, sourceCommitID, entry.GetSource())
@@ -588,7 +587,7 @@ func (a *diffAdapter) renderEntryPatch(
 	case diffModeWork:
 		if leftSum := leftDiffSummary(entry); leftSum != nil {
 			baseCommitID := resp.GetBaseCommitId()
-			if baseCommitID == 0 {
+			if baseCommitID == "" {
 				return fmt.Sprintf("--- a/%s\n+++ b/%s\nmissing base_commit_id: cannot read head commit content\n", relPath, relPath), nil
 			}
 			left, err = fetchCommitNode(ctx, client, a.diskID, baseCommitID, leftSum)
@@ -685,7 +684,7 @@ func fetchCommitNode(
 	ctx context.Context,
 	client storagev1connect.StorageServiceClient,
 	diskID string,
-	commitID uint64,
+	commitID string,
 	summary *storagev1.DiffNodeSummary,
 ) (nodeContentSnapshot, error) {
 	if summary == nil {

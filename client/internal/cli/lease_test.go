@@ -23,7 +23,7 @@ func TestLease_GivenListAndEvict_FiltersByBranchAndReportsUpdatedEpochs(t *testi
 	rt := defaultCLIRuntime()
 	storage := newFakeStorage()
 	storage.seedDisk(testDiskID1, "lease-disk", 1<<30, 0)
-	storage.seedBranch(testDiskID1, "feat", 1, 0)
+	storage.seedBranch(testDiskID1, "feat", fakeCommitUUID(1), 0)
 	exp := time.Date(2026, 11, 20, 12, 0, 30, 0, time.UTC)
 	const (
 		mountMain = "01950000-0000-7000-9000-000000000001"

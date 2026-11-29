@@ -657,12 +657,22 @@ func TestStep30_31_Handler_MetadataQuotaAndExt4BranchStatFS(t *testing.T) {
 	}))
 	require.NoError(t, err)
 
-	_, err = env.client.CreateCommit(ctx, connect.NewRequest(&storagev1.CreateCommitRequest{
+	_, err = env.client.UnmountBranch(ctx, connect.NewRequest(&storagev1.UnmountBranchRequest{
+		DiskId:  diskID,
+		MountId: mount.GetMountId(),
+	}))
+	require.NoError(t, err)
+
+	c1Resp, err := env.client.CreateCommit(ctx, connect.NewRequest(&storagev1.CreateCommitRequest{
 		DiskId:  diskID,
 		Branch:  branch,
 		Message: "commit-4m",
 	}))
 	require.NoError(t, err)
+	initCommitID := c1Resp.Msg.GetCommit().GetParentId()
+
+	mount = env.mountBranchRW(t, diskID, branch, false)
+	epoch = mount.GetEpoch()
 
 	_, err = env.client.Unlink(ctx, connect.NewRequest(&storagev1.UnlinkRequest{
 		DiskId:    diskID,
@@ -708,7 +718,7 @@ func TestStep30_31_Handler_MetadataQuotaAndExt4BranchStatFS(t *testing.T) {
 	_, err = env.client.ResetBranch(ctx, connect.NewRequest(&storagev1.ResetBranchRequest{
 		DiskId:         diskID,
 		Branch:         branch,
-		TargetCommitId: 1,
+		TargetCommitId: initCommitID,
 	}))
 	require.NoError(t, err)
 

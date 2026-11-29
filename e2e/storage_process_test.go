@@ -287,6 +287,12 @@ func TestStorageProcess_DualPortAdminAndRestartRecovery(t *testing.T) {
 	}))
 	require.NoError(t, err)
 
+	_, err = client1.UnmountBranch(ctx, connect.NewRequest(&storagev1.UnmountBranchRequest{
+		DiskId:  diskID,
+		MountId: mount1.Msg.GetMountId(),
+	}))
+	require.NoError(t, err)
+
 	commitResp, err := client1.CreateCommit(ctx, connect.NewRequest(&storagev1.CreateCommitRequest{
 		DiskId:  diskID,
 		Branch:  testutil.DefaultBranch,
@@ -299,10 +305,9 @@ func TestStorageProcess_DualPortAdminAndRestartRecovery(t *testing.T) {
 		DiskId:       diskID,
 		SourceBranch: testutil.DefaultBranch,
 		NewBranch:    "feat",
-		Message:      "pre-restart-fork",
 	}))
 	require.NoError(t, err)
-	forkCommitID := forkResp.Msg.GetCommit().GetCommitId()
+	require.Equal(t, preRestartCommitID, forkResp.Msg.GetBranch().GetHeadCommitId())
 
 	mount2, err := client1.MountBranch(ctx, connect.NewRequest(&storagev1.MountBranchRequest{
 		DiskId: diskID,
@@ -364,16 +369,13 @@ func TestStorageProcess_DualPortAdminAndRestartRecovery(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, branchesAfterRestart.Msg.GetBranches(), 2)
 	require.True(t, slices.ContainsFunc(branchesAfterRestart.Msg.GetBranches(), func(b *storagev1.Branch) bool {
-		return b.GetName() == "feat" && b.GetHeadCommitId() == forkCommitID
+		return b.GetName() == "feat" && b.GetHeadCommitId() == preRestartCommitID
 	}))
 
 	commitsAfterRestart, err := client2.ListCommits(ctx, connect.NewRequest(&storagev1.ListCommitsRequest{DiskId: diskID}))
 	require.NoError(t, err)
 	require.True(t, slices.ContainsFunc(commitsAfterRestart.Msg.GetCommits(), func(c *storagev1.Commit) bool {
 		return c.GetCommitId() == preRestartCommitID && c.GetMessage() == "pre-restart-commit"
-	}))
-	require.True(t, slices.ContainsFunc(commitsAfterRestart.Msg.GetCommits(), func(c *storagev1.Commit) bool {
-		return c.GetCommitId() == forkCommitID && c.GetKind() == storagev1.CommitKind_COMMIT_KIND_FORK
 	}))
 
 	_, err = client2.MountBranch(ctx, connect.NewRequest(&storagev1.MountBranchRequest{

@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"connectrpc.com/connect"
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
 	storagev1 "github.com/starsrc/bowl/gen/go/storage/v1"
@@ -75,8 +76,14 @@ func TestHandlerDiffAndReadCommitNode_Step24Contract(t *testing.T) {
 		Branch: mainBranch,
 	}))
 	require.NoError(t, err)
-	require.Zero(t, workDiff.Msg.GetSourceCommitId())
+	require.Empty(t, workDiff.Msg.GetSourceCommitId())
 	require.Equal(t, uint64(2), workDiff.Msg.GetSummary().GetAdded())
+
+	_, err = env.client.UnmountBranch(ctx, connect.NewRequest(&storagev1.UnmountBranchRequest{
+		DiskId:  diskID,
+		MountId: mount.GetMountId(),
+	}))
+	require.NoError(t, err)
 
 	c1Resp, err := env.client.CreateCommit(ctx, connect.NewRequest(&storagev1.CreateCommitRequest{
 		DiskId:  diskID,
@@ -85,6 +92,7 @@ func TestHandlerDiffAndReadCommitNode_Step24Contract(t *testing.T) {
 	}))
 	require.NoError(t, err)
 	c1ID := c1Resp.Msg.GetCommit().GetCommitId()
+	initCommitID := c1Resp.Msg.GetCommit().GetParentId()
 
 	nodeChunk1, err := env.client.ReadCommitNode(ctx, connect.NewRequest(&storagev1.ReadCommitNodeRequest{
 		DiskId:   diskID,
@@ -118,9 +126,10 @@ func TestHandlerDiffAndReadCommitNode_Step24Contract(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []byte("readme.txt"), symNode.Msg.GetSymlinkTarget())
 
+	missingCommitID := uuid.NewString()
 	_, err = env.client.ReadCommitNode(ctx, connect.NewRequest(&storagev1.ReadCommitNodeRequest{
 		DiskId:   diskID,
-		CommitId: 99999,
+		CommitId: missingCommitID,
 		Ino:      fileIno,
 		Size:     64,
 	}))
@@ -128,19 +137,19 @@ func TestHandlerDiffAndReadCommitNode_Step24Contract(t *testing.T) {
 
 	commitsDiff, err := env.client.DiffCommits(ctx, connect.NewRequest(&storagev1.DiffCommitsRequest{
 		DiskId:         diskID,
-		BaseCommitId:   1,
+		BaseCommitId:   initCommitID,
 		SourceCommitId: c1ID,
 		PageSize:       1,
 	}))
 	require.NoError(t, err)
-	require.Equal(t, uint64(1), commitsDiff.Msg.GetBaseCommitId())
+	require.Equal(t, initCommitID, commitsDiff.Msg.GetBaseCommitId())
 	require.Equal(t, c1ID, commitsDiff.Msg.GetSourceCommitId())
 	require.Len(t, commitsDiff.Msg.GetEntries(), 1)
 	require.NotEmpty(t, commitsDiff.Msg.GetNextPageToken())
 
 	commitsDiff2, err := env.client.DiffCommits(ctx, connect.NewRequest(&storagev1.DiffCommitsRequest{
 		DiskId:         diskID,
-		BaseCommitId:   1,
+		BaseCommitId:   initCommitID,
 		SourceCommitId: c1ID,
 		PageSize:       1,
 		PageToken:      commitsDiff.Msg.GetNextPageToken(),
@@ -178,22 +187,28 @@ func TestHandlerMergeBranch_FFNoFFConflictsAndGuards(t *testing.T) {
 	}))
 	require.NoError(t, err)
 
-	_, err = env.client.CreateCommit(ctx, connect.NewRequest(&storagev1.CreateCommitRequest{
+	_, err = env.client.UnmountBranch(ctx, connect.NewRequest(&storagev1.UnmountBranchRequest{
+		DiskId:  diskID,
+		MountId: mainMount.GetMountId(),
+	}))
+	require.NoError(t, err)
+
+	baseCmtResp, err := env.client.CreateCommit(ctx, connect.NewRequest(&storagev1.CreateCommitRequest{
 		DiskId:  diskID,
 		Branch:  mainBranch,
 		Message: "base commit",
 	}))
 	require.NoError(t, err)
+	lcaCommitID := baseCmtResp.Msg.GetCommit().GetCommitId()
 
-	forkResp, err := env.client.ForkBranch(ctx, connect.NewRequest(&storagev1.ForkBranchRequest{
+	_, err = env.client.ForkBranch(ctx, connect.NewRequest(&storagev1.ForkBranchRequest{
 		DiskId:       diskID,
 		SourceBranch: mainBranch,
 		NewBranch:    "feat",
-		Message:      "fork feat",
 	}))
 	require.NoError(t, err)
-	lcaCommitID := forkResp.Msg.GetCommit().GetCommitId()
 
+	mainMount = env.mountBranchRW(t, diskID, mainBranch, false)
 	featMount := env.mountBranchRW(t, diskID, "feat", false)
 	featFile, err := env.client.Create(ctx, connect.NewRequest(&storagev1.CreateRequest{
 		DiskId:    diskID,
@@ -271,7 +286,7 @@ func TestHandlerMergeBranch_FFNoFFConflictsAndGuards(t *testing.T) {
 		NewBranch:    "conflict-branch",
 	}))
 	require.NoError(t, err)
-	conflictLCA := divFork.Msg.GetCommit().GetCommitId()
+	conflictLCA := divFork.Msg.GetBranch().GetHeadCommitId()
 
 	mMain := env.mountBranchRW(t, diskID, mainBranch, false)
 	_, err = env.client.Write(ctx, connect.NewRequest(&storagev1.WriteRequest{
@@ -282,15 +297,15 @@ func TestHandlerMergeBranch_FFNoFFConflictsAndGuards(t *testing.T) {
 		Epoch:  mMain.GetEpoch(),
 	}))
 	require.NoError(t, err)
+	_, err = env.client.UnmountBranch(ctx, connect.NewRequest(&storagev1.UnmountBranchRequest{
+		DiskId:  diskID,
+		MountId: mMain.GetMountId(),
+	}))
+	require.NoError(t, err)
 	_, err = env.client.CreateCommit(ctx, connect.NewRequest(&storagev1.CreateCommitRequest{
 		DiskId:  diskID,
 		Branch:  mainBranch,
 		Message: "main edit",
-	}))
-	require.NoError(t, err)
-	_, err = env.client.UnmountBranch(ctx, connect.NewRequest(&storagev1.UnmountBranchRequest{
-		DiskId:  diskID,
-		MountId: mMain.GetMountId(),
 	}))
 	require.NoError(t, err)
 
@@ -303,15 +318,15 @@ func TestHandlerMergeBranch_FFNoFFConflictsAndGuards(t *testing.T) {
 		Epoch:  mConflict.GetEpoch(),
 	}))
 	require.NoError(t, err)
+	_, err = env.client.UnmountBranch(ctx, connect.NewRequest(&storagev1.UnmountBranchRequest{
+		DiskId:  diskID,
+		MountId: mConflict.GetMountId(),
+	}))
+	require.NoError(t, err)
 	_, err = env.client.CreateCommit(ctx, connect.NewRequest(&storagev1.CreateCommitRequest{
 		DiskId:  diskID,
 		Branch:  "conflict-branch",
 		Message: "conflict edit",
-	}))
-	require.NoError(t, err)
-	_, err = env.client.UnmountBranch(ctx, connect.NewRequest(&storagev1.UnmountBranchRequest{
-		DiskId:  diskID,
-		MountId: mConflict.GetMountId(),
 	}))
 	require.NoError(t, err)
 
@@ -347,7 +362,7 @@ func TestHandlerMergeBranch_FFNoFFConflictsAndGuards(t *testing.T) {
 	}))
 	require.NoError(t, err)
 	require.Equal(t, conflictLCA, dryResp.Msg.GetLcaCommitId())
-	require.Zero(t, dryResp.Msg.GetCommitId())
+	require.Empty(t, dryResp.Msg.GetCommitId())
 
 	resolvedResp, err := env.client.MergeBranch(ctx, connect.NewRequest(&storagev1.MergeBranchRequest{
 		DiskId:       diskID,
@@ -360,9 +375,9 @@ func TestHandlerMergeBranch_FFNoFFConflictsAndGuards(t *testing.T) {
 	}))
 	require.NoError(t, err)
 	require.False(t, resolvedResp.Msg.GetFastForward())
-	require.NotZero(t, resolvedResp.Msg.GetCommitId())
+	require.NotEmpty(t, resolvedResp.Msg.GetCommitId())
 	require.Equal(t, storagev1.CommitKind_COMMIT_KIND_MERGE, resolvedResp.Msg.GetCommit().GetKind())
-	require.NotZero(t, resolvedResp.Msg.GetCommit().GetMergeParentId())
+	require.NotEmpty(t, resolvedResp.Msg.GetCommit().GetMergeParentId())
 
 	readResolved, err := env.client.Read(ctx, connect.NewRequest(&storagev1.ReadRequest{
 		DiskId: diskID,
@@ -424,6 +439,12 @@ func TestHandlerDiffAndReadCommitNode_Step8_DirectWithDiskOnColdDisk(t *testing.
 	}))
 	require.NoError(t, err)
 
+	_, err = seedClient.UnmountBranch(ctx, connect.NewRequest(&storagev1.UnmountBranchRequest{
+		DiskId:  diskID,
+		MountId: mountResp.Msg.GetMountId(),
+	}))
+	require.NoError(t, err)
+
 	c1, err := seedClient.CreateCommit(ctx, connect.NewRequest(&storagev1.CreateCommitRequest{
 		DiskId:  diskID,
 		Branch:  mainBranch,
@@ -431,12 +452,12 @@ func TestHandlerDiffAndReadCommitNode_Step8_DirectWithDiskOnColdDisk(t *testing.
 	}))
 	require.NoError(t, err)
 	c1ID := c1.Msg.GetCommit().GetCommitId()
+	initCommitID := c1.Msg.GetCommit().GetParentId()
 
 	_, err = seedClient.ForkBranch(ctx, connect.NewRequest(&storagev1.ForkBranchRequest{
 		DiskId:       diskID,
 		SourceBranch: mainBranch,
 		NewBranch:    "feat",
-		Message:      "fork feat",
 	}))
 	require.NoError(t, err)
 
@@ -462,12 +483,24 @@ func TestHandlerDiffAndReadCommitNode_Step8_DirectWithDiskOnColdDisk(t *testing.
 		Epoch:  featMount.Msg.GetEpoch(),
 	}))
 	require.NoError(t, err)
+	_, err = seedClient.UnmountBranch(ctx, connect.NewRequest(&storagev1.UnmountBranchRequest{
+		DiskId:  diskID,
+		MountId: featMount.Msg.GetMountId(),
+	}))
+	require.NoError(t, err)
 	_, err = seedClient.CreateCommit(ctx, connect.NewRequest(&storagev1.CreateCommitRequest{
 		DiskId:  diskID,
 		Branch:  "feat",
 		Message: "feat commit",
 	}))
 	require.NoError(t, err)
+
+	mountResp, err = seedClient.MountBranch(ctx, connect.NewRequest(&storagev1.MountBranchRequest{
+		DiskId: diskID,
+		Branch: mainBranch,
+	}))
+	require.NoError(t, err)
+	epoch = mountResp.Msg.GetEpoch()
 
 	_, err = seedClient.Create(ctx, connect.NewRequest(&storagev1.CreateRequest{
 		DiskId:    diskID,
@@ -507,7 +540,7 @@ func TestHandlerDiffAndReadCommitNode_Step8_DirectWithDiskOnColdDisk(t *testing.
 
 	cmtDiff, err := coldClient.DiffCommits(ctx, connect.NewRequest(&storagev1.DiffCommitsRequest{
 		DiskId:         diskID,
-		BaseCommitId:   1,
+		BaseCommitId:   initCommitID,
 		SourceCommitId: c1ID,
 	}))
 	require.NoError(t, err)

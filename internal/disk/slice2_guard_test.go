@@ -142,7 +142,7 @@ func TestStep6_DualTierPacks_WorkCommitSeparationPurificationAndDeferredWorkUnli
 		return nil
 	}))
 
-	_, _, err = node.ForkBranch(ctx, diskID, DefaultBranchName, "ephemeral", "fork")
+	_, err = node.ForkBranch(ctx, diskID, DefaultBranchName, "ephemeral", uuid.Nil)
 	require.NoError(t, err)
 	require.NoError(t, node.WithDisk(ctx, diskID, func(ds *DiskStore) error {
 		f, cErr := ds.Create(ctx, "ephemeral", RootIno, "temp.bin", 0o644, 0, 0)
@@ -200,7 +200,7 @@ func TestStep6_PerWorkLayerIsolation_WriteFDCapAndConcurrentCommitRenameRead(t *
 	for i := 1; i < numBranches; i++ {
 		name := fmt.Sprintf("b-%d", i)
 		branches[i] = name
-		_, _, fErr := node.ForkBranch(ctx, diskID, DefaultBranchName, name, "fork")
+		_, fErr := node.ForkBranch(ctx, diskID, DefaultBranchName, name, uuid.Nil)
 		require.NoError(t, fErr)
 	}
 
@@ -227,13 +227,13 @@ func TestStep6_PerWorkLayerIsolation_WriteFDCapAndConcurrentCommitRenameRead(t *
 			}
 		}
 
-		packOwner := make(map[uint64]string)
+		packOwner := make(map[uuid.UUID]string)
 		for i, b := range branches {
 			bm, bErr := ds.GetBranch(b)
 			if bErr != nil {
 				return bErr
 			}
-			exts, eErr := resolveEffectiveExtents(ds.db, ds.keys, []uint64{bm.WorkLayerID}, inos[i], 3*8192)
+			exts, eErr := resolveEffectiveExtents(ds.db, ds.keys, []uuid.UUID{bm.WorkDeltaID}, inos[i], 3*8192)
 			if eErr != nil {
 				return eErr
 			}
@@ -347,7 +347,7 @@ func TestStep7_VariableExtents_4KiBRandomOverwriteWriteAmp1xAndZeroPackIOHoles(t
 		if bErr != nil {
 			return bErr
 		}
-		seqExts, eErr := resolveEffectiveExtents(ds.db, ds.keys, []uint64{bm.WorkLayerID}, fSeq.Ino, 8*4096)
+		seqExts, eErr := resolveEffectiveExtents(ds.db, ds.keys, []uuid.UUID{bm.WorkDeltaID}, fSeq.Ino, 8*4096)
 		if eErr != nil {
 			return eErr
 		}
@@ -609,7 +609,7 @@ func TestStep8_PoolQuotaStatFS_UnifiedAcrossBranchesAndZeroAncestorScanQuota(t *
 		if cmtErr != nil {
 			return cmtErr
 		}
-		if _, _, fErr := ds.Fork(ctx, DefaultBranchName, "feat", "fork"); fErr != nil {
+		if _, fErr := ds.Fork(ctx, DefaultBranchName, "feat", uuid.Nil); fErr != nil {
 			return fErr
 		}
 		f2, cErr := ds.Create(ctx, "feat", RootIno, "b.bin", 0o644, 0, 0)
@@ -669,7 +669,7 @@ func TestStep8_PoolQuotaStatFS_UnifiedAcrossBranchesAndZeroAncestorScanQuota(t *
 		if pErr != nil {
 			return pErr
 		}
-		require.Equal(t, 2, pruned)
+		require.Equal(t, 1, pruned)
 		require.Zero(t, ds.UsedBytes(), "committed quota must be released upon PruneCommits")
 		return nil
 	}))
@@ -825,7 +825,7 @@ func TestStep9_ExclusiveGC_BucketSeparationCoalescing1xAndStorageEpoch(t *testin
 		if bErr != nil {
 			return bErr
 		}
-		exts, eErr := resolveEffectiveExtents(ds.db, ds.keys, []uint64{bm.WorkLayerID}, fileIno, uint64(len(wantPayload)))
+		exts, eErr := resolveEffectiveExtents(ds.db, ds.keys, []uuid.UUID{bm.WorkDeltaID}, fileIno, uint64(len(wantPayload)))
 		if eErr != nil {
 			return eErr
 		}
@@ -905,13 +905,13 @@ func TestStep10_PackBarrierFS_BackgroundFlushDataBeforeWALAndRestartRecovery(t *
 
 	var (
 		fileIno       uint64
-		firstPackID   uint64
+		firstPackID   uuid.UUID
 		packSyncCalls atomic.Int32
 	)
 	payload := bytes.Repeat([]byte{0xab}, 64<<10)
 
 	require.NoError(t, node.WithDisk(ctx, diskID, func(ds *DiskStore) error {
-		ds.packs.syncFileHook = func(_ uint64) error {
+		ds.packs.syncFileHook = func(_ uuid.UUID) error {
 			packSyncCalls.Add(1)
 			return nil
 		}
@@ -932,7 +932,7 @@ func TestStep10_PackBarrierFS_BackgroundFlushDataBeforeWALAndRestartRecovery(t *
 		if bErr != nil {
 			return bErr
 		}
-		exts, eErr := resolveEffectiveExtents(ds.db, ds.keys, []uint64{bm.WorkLayerID}, f.Ino, uint64(len(payload)))
+		exts, eErr := resolveEffectiveExtents(ds.db, ds.keys, []uuid.UUID{bm.WorkDeltaID}, f.Ino, uint64(len(payload)))
 		if eErr != nil {
 			return eErr
 		}
@@ -984,12 +984,12 @@ func TestStep10_PackBarrierFS_BackgroundFlushDataBeforeWALAndRestartRecovery(t *
 		if bErr != nil {
 			return bErr
 		}
-		exts, eErr := resolveEffectiveExtents(ds.db, ds.keys, []uint64{bm.WorkLayerID}, f2.Ino, 4096)
+		exts, eErr := resolveEffectiveExtents(ds.db, ds.keys, []uuid.UUID{bm.WorkDeltaID}, f2.Ino, 4096)
 		if eErr != nil {
 			return eErr
 		}
 		require.Len(t, exts, 1)
-		require.Greater(t, exts[0].Val.PackID, firstPackID, "restart must never append to recovered pack files")
+		require.Positive(t, compareUUID(exts[0].Val.PackID, firstPackID), "restart must never append to recovered pack files")
 		return nil
 	}))
 }
@@ -1029,7 +1029,7 @@ func TestStep10_SyncErrLatch_SingleSlogError_BackgroundError_Metrics_BackoffAndP
 			return wErr
 		}
 
-		ds.packs.syncFileHook = func(_ uint64) error {
+		ds.packs.syncFileHook = func(_ uuid.UUID) error {
 			return injectedErr
 		}
 
@@ -1137,9 +1137,11 @@ func TestStep10_WALSyncBarrierFailureDuringLogData_ReturnsLatchedErrAndDoesNotAd
 					return
 				}
 				armed = true
-				_, appErr := ds.packs.AppendWork(ctx, 999, [][]byte{bytes.Repeat([]byte{0x22}, 4096)})
+				workID, idErr := nextMonotonicUUIDv7()
+				require.NoError(t, idErr)
+				_, appErr := ds.packs.AppendWork(ctx, workID, [][]byte{bytes.Repeat([]byte{0x22}, 4096)})
 				require.NoError(t, appErr)
-				ds.packs.syncFileHook = func(_ uint64) error {
+				ds.packs.syncFileHook = func(_ uuid.UUID) error {
 					return injectedErr
 				}
 			}
@@ -1184,9 +1186,11 @@ func TestStep10_WALSyncBarrierFailureDuringLogData_ReturnsLatchedErrAndDoesNotAd
 					return
 				}
 				armed = true
-				_, appErr := ds.packs.AppendWork(ctx, 999, [][]byte{bytes.Repeat([]byte{0x44}, 4096)})
+				workID, idErr := nextMonotonicUUIDv7()
+				require.NoError(t, idErr)
+				_, appErr := ds.packs.AppendWork(ctx, workID, [][]byte{bytes.Repeat([]byte{0x44}, 4096)})
 				require.NoError(t, appErr)
-				ds.packs.syncFileHook = func(_ uint64) error {
+				ds.packs.syncFileHook = func(_ uuid.UUID) error {
 					return injectedErr
 				}
 			}

@@ -27,6 +27,13 @@ func parseOptionalUUID(raw *string) (uuid.UUID, error) {
 	return parseRequiredUUID(*raw)
 }
 
+func formatOptionalUUID(id uuid.UUID) string {
+	if id == uuid.Nil {
+		return ""
+	}
+	return id.String()
+}
+
 func toProtoTimeFromNano(ns int64) *timestamppb.Timestamp {
 	return timestamppb.New(time.Unix(0, ns).UTC().Truncate(time.Microsecond))
 }
@@ -86,7 +93,7 @@ func toProtoBranch(diskID uuid.UUID, b disk.BranchMeta) *storagev1.Branch {
 	return &storagev1.Branch{
 		DiskId:       diskID.String(),
 		Name:         b.Name,
-		HeadCommitId: b.HeadCommitID,
+		HeadCommitId: formatOptionalUUID(b.HeadCommitID),
 		WriterEpoch:  b.WriterEpoch,
 		CreatedAt:    toProtoTimeFromNano(b.CreatedAt),
 		UpdatedAt:    toProtoTimeFromNano(b.UpdatedAt),
@@ -99,8 +106,6 @@ func toProtoCommitKind(kind disk.CommitKind) storagev1.CommitKind {
 		return storagev1.CommitKind_COMMIT_KIND_INIT
 	case disk.CommitKindManual:
 		return storagev1.CommitKind_COMMIT_KIND_MANUAL
-	case disk.CommitKindFork:
-		return storagev1.CommitKind_COMMIT_KIND_FORK
 	case disk.CommitKindMerge:
 		return storagev1.CommitKind_COMMIT_KIND_MERGE
 	default:
@@ -116,8 +121,6 @@ func toEngineCommitKind(kind storagev1.CommitKind) (disk.CommitKind, error) {
 		return disk.CommitKindInit, nil
 	case storagev1.CommitKind_COMMIT_KIND_MANUAL:
 		return disk.CommitKindManual, nil
-	case storagev1.CommitKind_COMMIT_KIND_FORK:
-		return disk.CommitKindFork, nil
 	case storagev1.CommitKind_COMMIT_KIND_MERGE:
 		return disk.CommitKindMerge, nil
 	default:
@@ -128,9 +131,9 @@ func toEngineCommitKind(kind storagev1.CommitKind) (disk.CommitKind, error) {
 func toProtoCommit(diskID uuid.UUID, c disk.CommitMeta) *storagev1.Commit {
 	return &storagev1.Commit{
 		DiskId:        diskID.String(),
-		CommitId:      c.ID,
-		ParentId:      c.ParentID,
-		MergeParentId: c.MergeParentID,
+		CommitId:      formatOptionalUUID(c.ID),
+		ParentId:      formatOptionalUUID(c.ParentID),
+		MergeParentId: formatOptionalUUID(c.MergeParentID),
 		Kind:          toProtoCommitKind(c.Kind),
 		Message:       c.Message,
 		CreatedAt:     toProtoTimeFromNano(c.CreatedAt),

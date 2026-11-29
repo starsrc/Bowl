@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 )
 
@@ -27,10 +28,10 @@ func TestStep9_TwoParentMergeCommit_PersistsAcrossReopenLinearReadAndSecondMerge
 	require.NoError(t, err)
 	_, err = disk.Write(ctx, DefaultBranchName, shared.Ino, 0, []byte("shared-base"))
 	require.NoError(t, err)
-	_, err = disk.Commit(ctx, DefaultBranchName, "base")
+	c2, err := disk.Commit(ctx, DefaultBranchName, "base")
 	require.NoError(t, err)
 
-	c2, _, err := disk.Fork(ctx, DefaultBranchName, "feat", "fork feat")
+	_, err = disk.Fork(ctx, DefaultBranchName, "feat", uuid.Nil)
 	require.NoError(t, err)
 
 	mainFile, err := disk.Create(ctx, DefaultBranchName, RootIno, "main1.txt", 0o644, 0, 0)
@@ -81,14 +82,14 @@ func TestStep9_TwoParentMergeCommit_PersistsAcrossReopenLinearReadAndSecondMerge
 	require.Equal(t, CommitKindMerge, c5.Kind)
 	require.Equal(t, c3.ID, c5.ParentID)
 	require.Equal(t, c4.ID, c5.MergeParentID)
-	require.Positive(t, c5.LayerID)
+	require.NotEqual(t, uuid.Nil, c5.ID)
 
 	snapAfter := disk.db.NewSnapshot()
 	_, mainLayers, err := disk.resolveBranchLayersWithGen(snapAfter, DefaultBranchName, disk.commitCacheGen.Load())
 	require.NoError(t, err)
-	require.NotContains(t, mainLayers, c4.LayerID)
-	require.Contains(t, mainLayers, c5.LayerID)
-	c5Extents, err := resolveEffectiveExtents(snapAfter, disk.keys, []uint64{c5.LayerID}, featFile.Ino, uint64(len(featPayload)))
+	require.NotContains(t, mainLayers, c4.ID)
+	require.Contains(t, mainLayers, c5.ID)
+	c5Extents, err := resolveEffectiveExtents(snapAfter, disk.keys, []uuid.UUID{c5.ID}, featFile.Ino, uint64(len(featPayload)))
 	require.NoError(t, err)
 	require.Equal(t, c4Extents, c5Extents)
 	require.NoError(t, snapAfter.Close())
@@ -109,7 +110,7 @@ func TestStep9_TwoParentMergeCommit_PersistsAcrossReopenLinearReadAndSecondMerge
 	require.Equal(t, c3.ID, c5Reopened.ParentID)
 	require.Equal(t, c4.ID, c5Reopened.MergeParentID)
 	require.Equal(t, CommitKindMerge, c5Reopened.Kind)
-	require.Equal(t, c5.LayerID, c5Reopened.LayerID)
+	require.Equal(t, c5.ID, c5Reopened.ID)
 
 	gotFeat, err := reopened.Read(ctx, DefaultBranchName, featFile.Ino, 0, len(featPayload))
 	require.NoError(t, err)
@@ -179,7 +180,7 @@ func TestStep9_DualParentReachability_DeleteCommitPruneAndGCProtectMergedSourceA
 		require.NoError(t, disk.Close())
 	})
 
-	_, _, err = disk.Fork(ctx, DefaultBranchName, "feat", "fork")
+	_, err = disk.Fork(ctx, DefaultBranchName, "feat", uuid.Nil)
 	require.NoError(t, err)
 
 	mf, err := disk.Create(ctx, DefaultBranchName, RootIno, "m.bin", 0o644, 0, 0)
@@ -250,7 +251,7 @@ func TestStep10_Merge_RejectsDirtySourceOrTargetWithoutMutatingEitherBranch(t *t
 		require.NoError(t, disk.Close())
 	})
 
-	_, _, err = disk.Fork(ctx, DefaultBranchName, "feat", "fork")
+	_, err = disk.Fork(ctx, DefaultBranchName, "feat", uuid.Nil)
 	require.NoError(t, err)
 
 	_, err = disk.Create(ctx, "feat", RootIno, "dirty-src.txt", 0o644, 0, 0)
@@ -328,7 +329,9 @@ func TestStep10_DiffDiffCommitsAndDiffWork_SeparateCommittedAndUncommittedViews(
 	require.NoError(t, err)
 	_, err = disk.Write(ctx, DefaultBranchName, a.Ino, 0, []byte("v1"))
 	require.NoError(t, err)
-	baseCmt, _, err := disk.Fork(ctx, DefaultBranchName, "feat", "fork")
+	baseCmt, err := disk.Commit(ctx, DefaultBranchName, "base")
+	require.NoError(t, err)
+	_, err = disk.Fork(ctx, DefaultBranchName, "feat", uuid.Nil)
 	require.NoError(t, err)
 
 	b, err := disk.Create(ctx, "feat", RootIno, "b.txt", 0o644, 0, 0)
@@ -407,7 +410,7 @@ func TestStep11_Merge_DefaultFastForwardNoFastForwardAndUpToDateNoOp(t *testing.
 		require.NoError(t, disk.Close())
 	})
 
-	_, _, err = disk.Fork(ctx, DefaultBranchName, "feat", "fork")
+	_, err = disk.Fork(ctx, DefaultBranchName, "feat", uuid.Nil)
 	require.NoError(t, err)
 
 	ff, err := disk.Create(ctx, "feat", RootIno, "ff.txt", 0o644, 0, 0)
@@ -423,8 +426,8 @@ func TestStep11_Merge_DefaultFastForwardNoFastForwardAndUpToDateNoOp(t *testing.
 	staleCtx := WithWriterEpoch(ctx, mount.WriterEpoch)
 	clk.Advance(31 * time.Second)
 
-	nextCmtBefore := disk.nextCmtID.Load()
-	nextLayerBefore := disk.nextLayerID.Load()
+	commitsBeforeFF, err := disk.ListCommits()
+	require.NoError(t, err)
 
 	ffRes, err := disk.Merge(ctx, MergeOptions{
 		SourceBranch: "feat",
@@ -435,8 +438,9 @@ func TestStep11_Merge_DefaultFastForwardNoFastForwardAndUpToDateNoOp(t *testing.
 	require.False(t, ffRes.UpToDate)
 	require.Equal(t, cFeat.ID, ffRes.CommitID)
 	require.Equal(t, mount.WriterEpoch+1, ffRes.WriterEpoch)
-	require.Equal(t, nextCmtBefore, disk.nextCmtID.Load())
-	require.Equal(t, nextLayerBefore, disk.nextLayerID.Load())
+	commitsAfterFF, err := disk.ListCommits()
+	require.NoError(t, err)
+	require.Len(t, commitsAfterFF, len(commitsBeforeFF))
 
 	_, err = disk.Create(staleCtx, DefaultBranchName, RootIno, "stale.txt", 0o644, 0, 0)
 	require.ErrorIs(t, err, ErrStaleEpoch)
@@ -470,7 +474,7 @@ func TestStep11_Merge_DefaultFastForwardNoFastForwardAndUpToDateNoOp(t *testing.
 	require.Equal(t, cMainAhead.ID, upToDateAhead.CommitID)
 	require.Equal(t, ffRes.WriterEpoch, upToDateAhead.WriterEpoch)
 
-	cFork2, _, err := disk.Fork(ctx, DefaultBranchName, "feat2", "fork2")
+	_, err = disk.Fork(ctx, DefaultBranchName, "feat2", uuid.Nil)
 	require.NoError(t, err)
 	f2, err := disk.Create(ctx, "feat2", RootIno, "noff.txt", 0o644, 0, 0)
 	require.NoError(t, err)
@@ -487,15 +491,15 @@ func TestStep11_Merge_DefaultFastForwardNoFastForwardAndUpToDateNoOp(t *testing.
 	require.NoError(t, err)
 	require.False(t, noFFRes.FastForward)
 	require.False(t, noFFRes.UpToDate)
-	require.Equal(t, cFork2.ID, noFFRes.BaseCommitID)
+	require.Equal(t, cMainAhead.ID, noFFRes.BaseCommitID)
 	require.Equal(t, ffRes.WriterEpoch+1, noFFRes.WriterEpoch)
 
 	mergeCmt, err := disk.GetCommit(noFFRes.CommitID)
 	require.NoError(t, err)
 	require.Equal(t, CommitKindMerge, mergeCmt.Kind)
-	require.Equal(t, cFork2.ID, mergeCmt.ParentID)
+	require.Equal(t, cMainAhead.ID, mergeCmt.ParentID)
 	require.Equal(t, cFeat2.ID, mergeCmt.MergeParentID)
-	require.Positive(t, mergeCmt.LayerID)
+	require.NotEqual(t, uuid.Nil, mergeCmt.ID)
 
 	gotNoFF, err := disk.Read(ctx, DefaultBranchName, f2.Ino, 0, 64)
 	require.NoError(t, err)
@@ -519,7 +523,9 @@ func TestStep12_CrissCrossMergeDAG_ReturnsErrAmbiguousLCAOnDiffAndMerge(t *testi
 
 	_, err = disk.Create(ctx, DefaultBranchName, RootIno, "root.txt", 0o644, 0, 0)
 	require.NoError(t, err)
-	_, _, err = disk.Fork(ctx, DefaultBranchName, "b1", "fork b1")
+	_, err = disk.Commit(ctx, DefaultBranchName, "root")
+	require.NoError(t, err)
+	_, err = disk.Fork(ctx, DefaultBranchName, "b1", uuid.Nil)
 	require.NoError(t, err)
 
 	_, err = disk.Create(ctx, "b1", RootIno, "f1.txt", 0o644, 0, 0)
@@ -532,9 +538,9 @@ func TestStep12_CrissCrossMergeDAG_ReturnsErrAmbiguousLCAOnDiffAndMerge(t *testi
 	_, err = disk.Commit(ctx, DefaultBranchName, "c3")
 	require.NoError(t, err)
 
-	_, _, err = disk.Fork(ctx, "b1", "snap-b1", "pin c2")
+	_, err = disk.Fork(ctx, "b1", "snap-b1", uuid.Nil)
 	require.NoError(t, err)
-	_, _, err = disk.Fork(ctx, DefaultBranchName, "snap-main", "pin c3")
+	_, err = disk.Fork(ctx, DefaultBranchName, "snap-main", uuid.Nil)
 	require.NoError(t, err)
 
 	_, err = disk.Merge(ctx, MergeOptions{

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"connectrpc.com/connect"
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
 	"github.com/starsrc/bowl/e2e/testutil"
@@ -160,7 +161,7 @@ func TestE2E_DiffWorkCommitsBranchesReadCommitNodeAndThreeWayMerge(t *testing.T)
 	e2eRegisterDiskCleanup(t, client, diskID)
 
 	mainInitHead := e2eFindBranch(t, ctx, client, diskID, testutil.DefaultBranch).GetHeadCommitId()
-	require.Positive(t, mainInitHead)
+	require.NotEmpty(t, mainInitHead)
 
 	mainMnt, err := client.MountBranch(ctx, connect.NewRequest(&storagev1.MountBranchRequest{
 		DiskId: diskID,
@@ -192,6 +193,12 @@ func TestE2E_DiffWorkCommitsBranchesReadCommitNodeAndThreeWayMerge(t *testing.T)
 	require.Equal(t, mainInitHead, workDiffBefore.Msg.GetBaseCommitId())
 	require.Equal(t, uint64(3), workDiffBefore.Msg.GetSummary().GetAdded())
 	require.Len(t, workDiffBefore.Msg.GetEntries(), 3)
+
+	_, err = client.UnmountBranch(ctx, connect.NewRequest(&storagev1.UnmountBranchRequest{
+		DiskId:  diskID,
+		MountId: mainMountID,
+	}))
+	require.NoError(t, err)
 
 	baseCommitResp, err := client.CreateCommit(ctx, connect.NewRequest(&storagev1.CreateCommitRequest{
 		DiskId:  diskID,
@@ -255,7 +262,7 @@ func TestE2E_DiffWorkCommitsBranchesReadCommitNodeAndThreeWayMerge(t *testing.T)
 
 	_, badCommitErr := client.ReadCommitNode(ctx, connect.NewRequest(&storagev1.ReadCommitNodeRequest{
 		DiskId:   diskID,
-		CommitId: 999999,
+		CommitId: uuid.NewString(),
 		Ino:      sharedIno,
 		Offset:   0,
 		Size:     64,
@@ -264,7 +271,7 @@ func TestE2E_DiffWorkCommitsBranchesReadCommitNodeAndThreeWayMerge(t *testing.T)
 
 	_, zeroCommitErr := client.ReadCommitNode(ctx, connect.NewRequest(&storagev1.ReadCommitNodeRequest{
 		DiskId:   diskID,
-		CommitId: 0,
+		CommitId: "",
 		Ino:      sharedIno,
 		Offset:   0,
 		Size:     64,
@@ -275,12 +282,18 @@ func TestE2E_DiffWorkCommitsBranchesReadCommitNodeAndThreeWayMerge(t *testing.T)
 		DiskId:       diskID,
 		SourceBranch: testutil.DefaultBranch,
 		NewBranch:    "feat",
-		Message:      "fork feat branch",
 	}))
 	require.NoError(t, err)
-	lcaCommitID := forkResp.Msg.GetCommit().GetCommitId()
-	require.Equal(t, storagev1.CommitKind_COMMIT_KIND_FORK, forkResp.Msg.GetCommit().GetKind())
-	require.Equal(t, lcaCommitID, forkResp.Msg.GetBranch().GetHeadCommitId())
+	lcaCommitID := forkResp.Msg.GetBranch().GetHeadCommitId()
+	require.Equal(t, baseCommitID, lcaCommitID)
+
+	mainMnt, err = client.MountBranch(ctx, connect.NewRequest(&storagev1.MountBranchRequest{
+		DiskId: diskID,
+		Branch: testutil.DefaultBranch,
+	}))
+	require.NoError(t, err)
+	mainEpoch = mainMnt.Msg.GetEpoch()
+	mainMountID = mainMnt.Msg.GetMountId()
 
 	featMnt, err := client.MountBranch(ctx, connect.NewRequest(&storagev1.MountBranchRequest{
 		DiskId: diskID,
@@ -373,7 +386,7 @@ func TestE2E_DiffWorkCommitsBranchesReadCommitNodeAndThreeWayMerge(t *testing.T)
 	}))
 	require.NoError(t, err)
 	require.Equal(t, lcaCommitID, dryResp.Msg.GetLcaCommitId())
-	require.Zero(t, dryResp.Msg.GetCommitId())
+	require.Empty(t, dryResp.Msg.GetCommitId())
 	require.Equal(t, mainHeadBeforeMerge, e2eFindBranch(t, ctx, client, diskID, testutil.DefaultBranch).GetHeadCommitId())
 
 	targetROMnt, err := client.MountBranch(ctx, connect.NewRequest(&storagev1.MountBranchRequest{
@@ -428,7 +441,6 @@ func TestE2E_DiffWorkCommitsBranchesReadCommitNodeAndThreeWayMerge(t *testing.T)
 		DiskId:       diskID,
 		SourceBranch: testutil.DefaultBranch,
 		NewBranch:    "main-theirs",
-		Message:      "fork main for global theirs merge check",
 	}))
 	require.NoError(t, err)
 
@@ -453,7 +465,7 @@ func TestE2E_DiffWorkCommitsBranchesReadCommitNodeAndThreeWayMerge(t *testing.T)
 	require.Equal(t, lcaCommitID, mergeResp.Msg.GetLcaCommitId())
 	require.False(t, mergeResp.Msg.GetFastForward())
 	require.False(t, mergeResp.Msg.GetUpToDate())
-	require.Positive(t, mergeResp.Msg.GetCommitId())
+	require.NotEmpty(t, mergeResp.Msg.GetCommitId())
 	require.Greater(t, mergeResp.Msg.GetWriterEpoch(), mainEpoch)
 
 	_, err = client.UnmountBranch(ctx, connect.NewRequest(&storagev1.UnmountBranchRequest{
@@ -487,7 +499,7 @@ func TestE2E_DiffWorkCommitsBranchesReadCommitNodeAndThreeWayMerge(t *testing.T)
 	require.False(t, theirsMergeResp.Msg.GetFastForward())
 	require.False(t, theirsMergeResp.Msg.GetUpToDate())
 	require.Equal(t, lcaCommitID, theirsMergeResp.Msg.GetLcaCommitId())
-	require.Positive(t, theirsMergeResp.Msg.GetCommitId())
+	require.NotEmpty(t, theirsMergeResp.Msg.GetCommitId())
 	require.Equal(t, []byte("feat-added\n"), e2eReadFileByName(t, ctx, client, diskID, "main-theirs", "feat.txt"))
 	require.Equal(t, []byte("feat-edited\n"), e2eReadFileByName(t, ctx, client, diskID, "main-theirs", "shared.txt"))
 	require.Equal(t, []byte("feat-choice\n"), e2eReadFileByName(t, ctx, client, diskID, "main-theirs", "ours_or_theirs.txt"))
@@ -520,14 +532,20 @@ func TestE2E_MergeBranchFastForwardNoFastForwardAndUpToDate(t *testing.T) {
 	}))
 	require.NoError(t, err)
 
+	_, err = client.CreateCommit(ctx, connect.NewRequest(&storagev1.CreateCommitRequest{
+		DiskId:  diskID,
+		Branch:  testutil.DefaultBranch,
+		Message: "seed commit",
+	}))
+	require.NoError(t, err)
+
 	forkResp, err := client.ForkBranch(ctx, connect.NewRequest(&storagev1.ForkBranchRequest{
 		DiskId:       diskID,
 		SourceBranch: testutil.DefaultBranch,
 		NewBranch:    "feat",
-		Message:      "fork for ff checks",
 	}))
 	require.NoError(t, err)
-	forkCommitID := forkResp.Msg.GetCommit().GetCommitId()
+	forkCommitID := forkResp.Msg.GetBranch().GetHeadCommitId()
 	mainEpochBeforeNoOp := e2eFindBranch(t, ctx, client, diskID, testutil.DefaultBranch).GetWriterEpoch()
 
 	noopResp, err := client.MergeBranch(ctx, connect.NewRequest(&storagev1.MergeBranchRequest{

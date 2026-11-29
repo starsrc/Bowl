@@ -76,7 +76,7 @@ func TestNodeStore_BloomFilterAfterFlushAndCrossDiskIsolation(t *testing.T) {
 		return ds.Fsync(ctx, DefaultBranchName, f.Ino)
 	}))
 
-	_, _, err = node.ForkBranch(ctx, idA, DefaultBranchName, "feat-a", "fork on A")
+	_, err = node.ForkBranch(ctx, idA, DefaultBranchName, "feat-a", uuid.Nil)
 	require.NoError(t, err)
 
 	require.NoError(t, node.WithDisk(ctx, idA, func(ds *DiskStore) error {
@@ -206,7 +206,7 @@ func TestNodeStore_CrossDiskWALBarrier_ConcurrentWriteAndSync_Race(t *testing.T)
 		mu.Unlock()
 	}
 
-	dsA.packs.syncFileHook = func(_ uint64) error {
+	dsA.packs.syncFileHook = func(_ uuid.UUID) error {
 		mu.Lock()
 		packSyncCountA++
 		syncedPackSeqA = appendedSeqA
@@ -321,7 +321,7 @@ func TestNodeStore_LazyLoadColdReadsAndIdleEviction(t *testing.T) {
 		_, wErr := ds.Write(ctx, DefaultBranchName, fileAIno, 4096, bytes.Repeat([]byte("a"), 4096))
 		return wErr
 	}))
-	_, _, err = node1.ForkBranch(ctx, idA, DefaultBranchName, "feat", "fork-a")
+	_, err = node1.ForkBranch(ctx, idA, DefaultBranchName, "feat", uuid.Nil)
 	require.NoError(t, err)
 
 	require.NoError(t, node1.WithDisk(ctx, idB, func(ds *DiskStore) error {
@@ -371,7 +371,7 @@ func TestNodeStore_LazyLoadColdReadsAndIdleEviction(t *testing.T) {
 
 	commitsA, err := node2.ListCommits(ctx, ListCommitsQuery{DiskID: idA})
 	require.NoError(t, err)
-	require.Len(t, commitsA.Commits, 3)
+	require.Len(t, commitsA.Commits, 2)
 
 	mountsB, err := node2.ListMounts(ctx, idB, "")
 	require.NoError(t, err)
@@ -536,9 +536,14 @@ func TestNodeStore_ListCommits_FilterAndPagination(t *testing.T) {
 	require.NoError(t, err)
 	diskID := uuid.MustParse(info.DiskID)
 
+	initPage, err := node.ListCommits(ctx, ListCommitsQuery{DiskID: diskID, Kind: CommitKindInit})
+	require.NoError(t, err)
+	require.Len(t, initPage.Commits, 1)
+	initID := initPage.Commits[0].ID
+
 	c2, err := node.Commit(ctx, diskID, DefaultBranchName, "m1")
 	require.NoError(t, err)
-	c3, _, err := node.ForkBranch(ctx, diskID, DefaultBranchName, "feat", "f1")
+	_, err = node.ForkBranch(ctx, diskID, DefaultBranchName, "feat", uuid.Nil)
 	require.NoError(t, err)
 	c4, err := node.Commit(ctx, diskID, DefaultBranchName, "m2")
 	require.NoError(t, err)
@@ -555,7 +560,7 @@ func TestNodeStore_ListCommits_FilterAndPagination(t *testing.T) {
 	require.NotNil(t, mergeRes.Commit)
 	require.Equal(t, CommitKindMerge, mergeRes.Commit.Kind)
 
-	var allIDs []uint64
+	var allIDs []uuid.UUID
 	token := ""
 	for {
 		page, lErr := node.ListCommits(ctx, ListCommitsQuery{
@@ -572,7 +577,7 @@ func TestNodeStore_ListCommits_FilterAndPagination(t *testing.T) {
 		}
 		token = page.NextPageToken
 	}
-	wantAll := []uint64{mergeRes.CommitID, c5.ID, c4.ID, c3.ID, c2.ID, 1}
+	wantAll := []uuid.UUID{mergeRes.CommitID, c5.ID, c4.ID, c2.ID, initID}
 	require.Equal(t, wantAll, allIDs)
 
 	manualPage, err := node.ListCommits(ctx, ListCommitsQuery{
@@ -581,11 +586,11 @@ func TestNodeStore_ListCommits_FilterAndPagination(t *testing.T) {
 		PageSize: 10,
 	})
 	require.NoError(t, err)
-	gotManual := make([]uint64, len(manualPage.Commits))
+	gotManual := make([]uuid.UUID, len(manualPage.Commits))
 	for i, c := range manualPage.Commits {
 		gotManual[i] = c.ID
 	}
-	require.Equal(t, []uint64{c5.ID, c4.ID, c2.ID}, gotManual)
+	require.Equal(t, []uuid.UUID{c5.ID, c4.ID, c2.ID}, gotManual)
 
 	_, err = node.ListCommits(ctx, ListCommitsQuery{DiskID: diskID, PageToken: "bad!!!"})
 	require.ErrorIs(t, err, ErrInvalid)
@@ -724,7 +729,7 @@ func TestNodeStore_ControlPlaneOperationsAndReady(t *testing.T) {
 
 	cmt1, err := node.Commit(ctx, diskID, DefaultBranchName, "c1")
 	require.NoError(t, err)
-	_, _, err = node.ForkBranch(ctx, diskID, DefaultBranchName, "dev", "fork dev")
+	_, err = node.ForkBranch(ctx, diskID, DefaultBranchName, "dev", uuid.Nil)
 	require.NoError(t, err)
 	_, err = node.Commit(ctx, diskID, "dev", "dev-c1")
 	require.NoError(t, err)

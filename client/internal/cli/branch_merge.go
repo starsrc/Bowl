@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"strconv"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -34,7 +33,7 @@ type mergeConflictJSON struct {
 }
 
 type mergeConflictReportJSON struct {
-	LCACommitID        uint64              `json:"lca_commit_id,omitempty"`
+	LCACommitID        string              `json:"lca_commit_id,omitempty"`
 	TotalConflicts     uint64              `json:"total_conflicts"`
 	ConflictsTruncated bool                `json:"conflicts_truncated"`
 	Conflicts          []mergeConflictJSON `json:"conflicts"`
@@ -48,8 +47,8 @@ type branchMergeJSON struct {
 	Merged         bool                     `json:"merged"`
 	FastForward    bool                     `json:"fast_forward"`
 	UpToDate       bool                     `json:"up_to_date"`
-	LCACommitID    uint64                   `json:"lca_commit_id,omitempty"`
-	CommitID       uint64                   `json:"commit_id,omitempty"`
+	LCACommitID    string                   `json:"lca_commit_id,omitempty"`
+	CommitID       string                   `json:"commit_id,omitempty"`
 	WriterEpoch    uint64                   `json:"writer_epoch,omitempty"`
 	Branch         *branchJSON              `json:"branch,omitempty"`
 	Commit         *commitJSON              `json:"commit,omitempty"`
@@ -232,7 +231,7 @@ func (a *branchMergeAdapter) invoke(ctx context.Context, client storagev1connect
 
 	if report != nil && (report.GetTotalConflicts() > 0 || len(report.GetConflicts()) > 0) {
 		payload.Merged = false
-		if payload.LCACommitID == 0 && reportJSON != nil {
+		if payload.LCACommitID == "" && reportJSON != nil {
 			payload.LCACommitID = reportJSON.LCACommitID
 		}
 		return diskOutcome{}, &diskCLIError{
@@ -245,19 +244,15 @@ func (a *branchMergeAdapter) invoke(ctx context.Context, client storagev1connect
 	}
 
 	quietCommitID := msg.GetCommitId()
-	if quietCommitID == 0 && msg.GetCommit() != nil {
+	if quietCommitID == "" && msg.GetCommit() != nil {
 		quietCommitID = msg.GetCommit().GetCommitId()
 	}
-	if quietCommitID == 0 && msg.GetBranch() != nil {
+	if quietCommitID == "" && msg.GetBranch() != nil {
 		quietCommitID = msg.GetBranch().GetHeadCommitId()
-	}
-	var quietID string
-	if quietCommitID > 0 {
-		quietID = strconv.FormatUint(quietCommitID, 10)
 	}
 
 	return diskOutcome{
-		quietID:     quietID,
+		quietID:     quietCommitID,
 		jsonPayload: payload,
 		renderHuman: func(w io.Writer) {
 			renderBranchMergeHuman(w, &payload, msg.GetBranch())
@@ -387,11 +382,11 @@ func renderBranchMergeHuman(w io.Writer, res *branchMergeJSON, branch *storagev1
 	fmt.Fprintf(w, "Disk ID:       %s\n", res.DiskID)
 	fmt.Fprintf(w, "Source Branch: %s\n", res.SourceBranch)
 	fmt.Fprintf(w, "Target Branch: %s\n", res.TargetBranch)
-	if res.LCACommitID > 0 {
-		fmt.Fprintf(w, "LCA Commit:    %d\n", res.LCACommitID)
+	if res.LCACommitID != "" {
+		fmt.Fprintf(w, "LCA Commit:    %s\n", res.LCACommitID)
 	}
-	if res.CommitID > 0 {
-		fmt.Fprintf(w, "Commit ID:     %d\n", res.CommitID)
+	if res.CommitID != "" {
+		fmt.Fprintf(w, "Commit ID:     %s\n", res.CommitID)
 	}
 	if res.WriterEpoch > 0 {
 		fmt.Fprintf(w, "Writer Epoch:  %d\n", res.WriterEpoch)
@@ -408,8 +403,8 @@ func renderMergeConflictHuman(w io.Writer, diskID, sourceBranch, targetBranch st
 	} else {
 		fmt.Fprintf(w, "Error: merge aborted with ECONFLICT: %d unresolved conflicts detected\n", report.TotalConflicts)
 	}
-	if report.LCACommitID > 0 {
-		fmt.Fprintf(w, "LCA Commit: %d\n", report.LCACommitID)
+	if report.LCACommitID != "" {
+		fmt.Fprintf(w, "LCA Commit: %s\n", report.LCACommitID)
 	}
 	if len(report.Conflicts) > 0 {
 		fmt.Fprintln(w)

@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 )
 
@@ -67,6 +68,10 @@ func TestStep15_DiskMeta_NameUpdatedAtUpdateDiskMetaShrinkGuardAndControlSnapsho
 	require.Equal(t, uint64(64<<10), meta.MaxBytes)
 	require.Equal(t, clk.Now().UnixNano(), meta.CreatedAt)
 	require.Equal(t, meta.CreatedAt, meta.UpdatedAt)
+
+	mainInit, err := disk.GetBranch(DefaultBranchName)
+	require.NoError(t, err)
+	initCommitID := mainInit.HeadCommitID
 
 	encoded := EncodeDiskMeta(meta)
 	decoded, err := DecodeDiskMeta(encoded)
@@ -146,7 +151,7 @@ func TestStep15_DiskMeta_NameUpdatedAtUpdateDiskMetaShrinkGuardAndControlSnapsho
 	_, err = disk.Write(ctx, DefaultBranchName, f.Ino, int64(len(payload)), make([]byte, 4096))
 	require.NoError(t, err)
 
-	cFork, featBranch, err := disk.Fork(ctx, DefaultBranchName, "feat", "fork feat")
+	featBranch, err := disk.Fork(ctx, DefaultBranchName, "feat", uuid.Nil)
 	require.NoError(t, err)
 
 	expMountRes, err := disk.MountBranch(ctx, "feat", true, false, 10*time.Second)
@@ -160,10 +165,9 @@ func TestStep15_DiskMeta_NameUpdatedAtUpdateDiskMetaShrinkGuardAndControlSnapsho
 
 	commits, err := disk.ListCommits()
 	require.NoError(t, err)
-	require.Len(t, commits, 3)
-	require.Equal(t, cFork.ID, commits[0].ID)
-	require.Equal(t, c1.ID, commits[1].ID)
-	require.Equal(t, uint64(1), commits[2].ID)
+	require.Len(t, commits, 2)
+	require.Equal(t, c1.ID, commits[0].ID)
+	require.Equal(t, initCommitID, commits[1].ID)
 
 	snap, err := disk.SnapshotControlMeta(clk.Now())
 	require.NoError(t, err)
@@ -172,9 +176,9 @@ func TestStep15_DiskMeta_NameUpdatedAtUpdateDiskMetaShrinkGuardAndControlSnapsho
 	require.Len(t, snap.Branches, 2)
 	require.Equal(t, featBranch.Name, snap.Branches[0].Name)
 	require.Equal(t, DefaultBranchName, snap.Branches[1].Name)
-	require.Len(t, snap.Commits, 3)
-	require.Equal(t, cFork.ID, snap.Commits[0].ID)
-	require.Equal(t, uint64(1), snap.Commits[2].ID)
+	require.Len(t, snap.Commits, 2)
+	require.Equal(t, c1.ID, snap.Commits[0].ID)
+	require.Equal(t, initCommitID, snap.Commits[1].ID)
 	require.Len(t, snap.Mounts, 1)
 	require.Equal(t, activeMount.ID, snap.Mounts[0].ID)
 	require.NotEqual(t, expMount.ID, snap.Mounts[0].ID)
@@ -220,7 +224,7 @@ func TestStep20_MountLease_BranchRWExclusivityForcePreemptRenewAndEvict(t *testi
 		require.NoError(t, disk.Close())
 	})
 
-	_, _, err = disk.Fork(ctx, DefaultBranchName, "feat", "fork feat")
+	_, err = disk.Fork(ctx, DefaultBranchName, "feat", uuid.Nil)
 	require.NoError(t, err)
 
 	sampleMount := MountMeta{
@@ -481,14 +485,16 @@ func TestStep20_MountGates_DeleteBranchResetMergeForkCommitAndExpiredZombieFenci
 	rwCtx := WithWriterEpoch(ctx, mainRW.WriterEpoch)
 	_, err = disk.Write(rwCtx, DefaultBranchName, baseF.Ino, 0, []byte("v2"))
 	require.NoError(t, err)
-	cMounted, err := disk.Commit(ctx, DefaultBranchName, "commit while mounted")
-	require.NoError(t, err)
-	require.Greater(t, cMounted.ID, cBase.ID)
+	_, err = disk.Commit(ctx, DefaultBranchName, "commit rejected while rw mounted")
+	require.ErrorIs(t, err, ErrDiskMounted)
 
-	_, _, err = disk.Fork(ctx, DefaultBranchName, "temp", "fork while mounted")
+	_, err = disk.Fork(ctx, DefaultBranchName, "temp", uuid.Nil)
 	require.NoError(t, err)
 
 	require.NoError(t, disk.Unmount(ctx, mainRW.ID))
+	cMounted, err := disk.Commit(ctx, DefaultBranchName, "commit while ro mounted")
+	require.NoError(t, err)
+	require.Positive(t, compareUUID(cMounted.ID, cBase.ID))
 	require.NoError(t, disk.Unmount(ctx, mainRO.ID))
 
 	tempRORes, err := disk.MountBranch(ctx, "temp", true, false, 20*time.Second)
@@ -528,7 +534,7 @@ func TestStep20_MountGates_DeleteBranchResetMergeForkCommitAndExpiredZombieFenci
 	_, err = disk.RenewMount(ctx, DefaultBranchName, zombieReset.ID, false, zombieReset.WriterEpoch, 20*time.Second)
 	require.ErrorIs(t, err, ErrStaleEpoch)
 
-	_, _, err = disk.Fork(ctx, DefaultBranchName, "src", "fork src")
+	_, err = disk.Fork(ctx, DefaultBranchName, "src", uuid.Nil)
 	require.NoError(t, err)
 	srcF, err := disk.Create(ctx, "src", RootIno, "src.txt", 0o644, 0, 0)
 	require.NoError(t, err)
@@ -589,7 +595,7 @@ func TestStep20_MountGates_DeleteBranchResetMergeForkCommitAndExpiredZombieFenci
 	require.Equal(t, tgtRW.WriterEpoch+1, mergeRes.WriterEpoch)
 	require.NoError(t, disk.Unmount(ctx, srcRO.ID))
 
-	_, _, err = disk.Fork(ctx, DefaultBranchName, "src2", "fork src2")
+	_, err = disk.Fork(ctx, DefaultBranchName, "src2", uuid.Nil)
 	require.NoError(t, err)
 	src2F, err := disk.Create(ctx, "src2", RootIno, "src2.txt", 0o644, 0, 0)
 	require.NoError(t, err)

@@ -112,10 +112,10 @@ type ListCommitsPage struct {
 }
 
 type MergeBranchResult struct {
-	BaseCommitID   uint64
-	TargetCommitID uint64
-	SourceCommitID uint64
-	CommitID       uint64
+	BaseCommitID   uuid.UUID
+	TargetCommitID uuid.UUID
+	SourceCommitID uuid.UUID
+	CommitID       uuid.UUID
 	FastForward    bool
 	UpToDate       bool
 	WriterEpoch    uint64
@@ -160,6 +160,7 @@ type NodeStore struct {
 	cache                 *pebble.Cache
 	fileCache             *pebble.FileCache
 	catalog               diskCatalog
+	inoAlloc              *nodeInoAllocator
 	logger                *slog.Logger
 	now                   func() time.Time
 	blockSize             uint32
@@ -340,6 +341,11 @@ func OpenNode(opts NodeOptions) (*NodeStore, error) {
 		return nil, err
 	}
 
+	inoAlloc, err := openNodeInoAllocator(opts.DataDir)
+	if err != nil {
+		return nil, err
+	}
+
 	cache := pebble.NewCache(cacheSize)
 	fileCacheShards := max(min(runtime.GOMAXPROCS(0), fileCacheSize), 1)
 	fileCache := pebble.NewFileCache(fileCacheShards, fileCacheSize)
@@ -359,6 +365,7 @@ func OpenNode(opts NodeOptions) (*NodeStore, error) {
 		cache:                 cache,
 		fileCache:             fileCache,
 		catalog:               catalog,
+		inoAlloc:              inoAlloc,
 		logger:                logger,
 		now:                   nowFn,
 		blockSize:             blockSize,
@@ -853,6 +860,12 @@ func (n *NodeStore) Close(_ context.Context) error {
 			entry.mu.Unlock()
 		}
 
+		if n.inoAlloc != nil {
+			if closeErr := n.inoAlloc.Close(); closeErr != nil {
+				errs = append(errs, closeErr)
+			}
+		}
+
 		if n.catalog != nil {
 			if closeErr := n.catalog.Close(); closeErr != nil {
 				errs = append(errs, closeErr)
@@ -999,22 +1012,16 @@ func (n *NodeStore) instantiateDiskStore(diskID uuid.UUID, db *pebble.DB, hooks 
 		now:         n.now,
 		blockSize:   meta.BlockSize,
 		meta:        meta,
+		inoAlloc:    n.inoAlloc,
 		branchLocks: make(map[string]*branchLockEntry),
-		commitCache: make(map[uint64]commitLink),
+		commitCache: make(map[uuid.UUID]uuid.UUID),
 		syncSem:     make(chan struct{}, 1),
 		closeCh:     make(chan struct{}),
 	}
 
 	if fresh {
 		ds.usedBytes.Store(0)
-		ds.nextIno.Store(RootIno + 1)
-		ds.resIno.Store(meta.ReservedIno)
-		ds.nextLayerID.Store(3)
-		ds.resLayerID.Store(meta.ReservedLayer)
-		ds.nextCmtID.Store(2)
-		ds.resCmtID.Store(meta.ReservedCmt)
 	} else {
-		ds.initAllocatorsFromMeta(meta)
 		if err := ds.recoverUsedBytes(); err != nil {
 			return nil, err
 		}
@@ -1540,11 +1547,18 @@ func (n *NodeStore) createDiskWithID(ctx context.Context, diskID uuid.UUID, name
 		return DiskInfo{}, err
 	}
 
-	const (
-		initCommitID uint64 = 1
-		initLayerID  uint64 = 1
-		mainWorkID   uint64 = 2
-	)
+	initCommitID, err := nextMonotonicUUIDv7()
+	if err != nil {
+		_ = db.Close()
+		_ = os.RemoveAll(diskDir)
+		return DiskInfo{}, err
+	}
+	mainWorkDeltaID, err := nextMonotonicUUIDv7()
+	if err != nil {
+		_ = db.Close()
+		_ = os.RemoveAll(diskDir)
+		return DiskInfo{}, err
+	}
 
 	nowNano := n.now().UnixNano()
 	meta := DiskMeta{
@@ -1553,9 +1567,6 @@ func (n *NodeStore) createDiskWithID(ctx context.Context, diskID uuid.UUID, name
 		DefaultBranch: DefaultBranchName,
 		MaxBytes:      maxBytes,
 		BlockSize:     n.blockSize,
-		ReservedIno:   RootIno + IDSegmentSize,
-		ReservedLayer: mainWorkID + IDSegmentSize,
-		ReservedCmt:   initCommitID + IDSegmentSize,
 		CreatedAt:     nowNano,
 		UpdatedAt:     nowNano,
 	}
@@ -1580,8 +1591,7 @@ func (n *NodeStore) createDiskWithID(ctx context.Context, diskID uuid.UUID, name
 
 	initCommit := CommitMeta{
 		ID:        initCommitID,
-		ParentID:  0,
-		LayerID:   initLayerID,
+		ParentID:  uuid.Nil,
 		Kind:      CommitKindInit,
 		Message:   "init",
 		CreatedAt: nowNano,
@@ -1589,7 +1599,7 @@ func (n *NodeStore) createDiskWithID(ctx context.Context, diskID uuid.UUID, name
 	mainBranch := BranchMeta{
 		Name:         DefaultBranchName,
 		HeadCommitID: initCommitID,
-		WorkLayerID:  mainWorkID,
+		WorkDeltaID:  mainWorkDeltaID,
 		WriterEpoch:  1,
 		CreatedAt:    nowNano,
 		UpdatedAt:    nowNano,
@@ -1609,7 +1619,7 @@ func (n *NodeStore) createDiskWithID(ctx context.Context, diskID uuid.UUID, name
 		_ = os.RemoveAll(diskDir)
 		return DiskInfo{}, setErr
 	}
-	if setErr := batch.Set(dk.LayerInodeKey(initLayerID, RootIno), EncodeLiveEnvelope(encodedRoot), nil); setErr != nil {
+	if setErr := batch.Set(dk.LayerInodeKey(initCommitID, RootIno), EncodeLiveEnvelope(encodedRoot), nil); setErr != nil {
 		_ = batch.Close()
 		_ = db.Close()
 		_ = os.RemoveAll(diskDir)
@@ -1994,20 +2004,17 @@ func (n *NodeStore) DeleteDisk(ctx context.Context, diskID uuid.UUID) error {
 	return errors.Join(packCloseErr, dbCloseErr, catErr, rmErr)
 }
 
-func (n *NodeStore) ForkBranch(ctx context.Context, diskID uuid.UUID, srcBranch, newBranch, message string) (CommitMeta, BranchMeta, error) {
-	var (
-		cmt CommitMeta
-		br  BranchMeta
-	)
+func (n *NodeStore) ForkBranch(ctx context.Context, diskID uuid.UUID, srcBranch, newBranch string, fromCommitID uuid.UUID) (BranchMeta, error) {
+	var br BranchMeta
 	err := n.withDiskOp(ctx, diskID, true, false, func(_ *diskEntry, ds *DiskStore) error {
 		var fErr error
-		cmt, br, fErr = ds.Fork(ctx, srcBranch, newBranch, message)
+		br, fErr = ds.Fork(ctx, srcBranch, newBranch, fromCommitID)
 		return fErr
 	})
 	if err != nil {
-		return CommitMeta{}, BranchMeta{}, err
+		return BranchMeta{}, err
 	}
-	return cmt, br, nil
+	return br, nil
 }
 
 func (n *NodeStore) ListBranches(ctx context.Context, diskID uuid.UUID) ([]BranchMeta, error) {
@@ -2029,7 +2036,7 @@ func (n *NodeStore) DeleteBranch(ctx context.Context, diskID uuid.UUID, branch s
 	})
 }
 
-func (n *NodeStore) ResetBranch(ctx context.Context, diskID uuid.UUID, branch string, targetCommitID uint64) (BranchMeta, error) {
+func (n *NodeStore) ResetBranch(ctx context.Context, diskID uuid.UUID, branch string, targetCommitID uuid.UUID) (BranchMeta, error) {
 	var br BranchMeta
 	err := n.withDiskOp(ctx, diskID, true, false, func(_ *diskEntry, ds *DiskStore) error {
 		var rErr error
@@ -2073,7 +2080,7 @@ func (n *NodeStore) ListCommits(ctx context.Context, q ListCommitsQuery) (ListCo
 	}
 	var (
 		hasCursor bool
-		cursorID  uint64
+		cursorID  uuid.UUID
 	)
 	if q.PageToken != "" {
 		cursorID, err = DecodeCommitPageCursor(q.PageToken)
@@ -2140,7 +2147,7 @@ func (n *NodeStore) ListCommits(ctx context.Context, q ListCommitsQuery) (ListCo
 	return page, nil
 }
 
-func (n *NodeStore) DeleteCommit(ctx context.Context, diskID uuid.UUID, commitID uint64) error {
+func (n *NodeStore) DeleteCommit(ctx context.Context, diskID, commitID uuid.UUID) error {
 	return n.withDiskOp(ctx, diskID, true, false, func(_ *diskEntry, ds *DiskStore) error {
 		return ds.DeleteCommit(ctx, commitID)
 	})
@@ -2184,7 +2191,7 @@ func (n *NodeStore) MergeBranch(ctx context.Context, diskID uuid.UUID, opts Merg
 			return brErr
 		}
 		out.Branch = &br
-		if res.CommitID != 0 {
+		if res.CommitID != uuid.Nil {
 			cmt, cmtErr := ds.GetCommit(res.CommitID)
 			if cmtErr != nil {
 				return cmtErr
@@ -2308,12 +2315,14 @@ func (n *NodeStore) MetricsSnapshot() NodeMetricsSnapshot {
 			snap.DisksLoaded++
 			snap.LogicalBytes += ds.UsedBytes()
 			snap.PackPhysicalBytes += ds.PackPhysicalBytes()
-			snap.Inodes += ds.allocatedInodes()
 			if ds.latchedSyncErr() != nil {
 				snap.SyncLatchedDisks++
 			}
 		}
 		entry.mu.Unlock()
+	}
+	if n.inoAlloc != nil {
+		snap.Inodes = uint64(n.inoAlloc.LastAllocatedLo()) + uint64(snap.DisksLoaded)
 	}
 	snap.PackSyncErrorsTotal = n.packSyncErrorsTotal.Load()
 

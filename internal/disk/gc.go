@@ -5,10 +5,11 @@ import (
 	"slices"
 
 	"github.com/cockroachdb/pebble/v2"
+	"github.com/google/uuid"
 )
 
 type gcExtentRef struct {
-	layerID      uint64
+	layerID      uuid.UUID
 	objID        uint64
 	logicalStart uint64
 	logicalEnd   uint64
@@ -16,7 +17,7 @@ type gcExtentRef struct {
 }
 
 type gcCoalescedRun struct {
-	layerID      uint64
+	layerID      uuid.UUID
 	objID        uint64
 	logicalStart uint64
 	logicalEnd   uint64
@@ -95,11 +96,8 @@ func packHasFragmentedExtents(refs []gcExtentRef, maxChunk uint32) bool {
 }
 
 func compareGCExtentRef(a, b gcExtentRef) int {
-	if a.layerID != b.layerID {
-		if a.layerID < b.layerID {
-			return -1
-		}
-		return 1
+	if cmp := compareUUID(a.layerID, b.layerID); cmp != 0 {
+		return cmp
 	}
 	if a.objID != b.objID {
 		if a.objID < b.objID {
@@ -151,7 +149,7 @@ func coalesceGCExtentRefs(refs []gcExtentRef, maxChunk uint32) []gcCoalescedRun 
 	return runs
 }
 
-func (d *DiskStore) collectAllLiveLayerIDs() ([]uint64, error) {
+func (d *DiskStore) collectAllLiveLayerIDs() ([]uuid.UUID, error) {
 	branches, err := listBranchesFromReader(d.db, d.keys)
 	if err != nil {
 		return nil, err
@@ -160,25 +158,25 @@ func (d *DiskStore) collectAllLiveLayerIDs() ([]uint64, error) {
 	if err != nil {
 		return nil, err
 	}
-	seen := make(map[uint64]struct{}, len(branches)+len(commits))
-	layerIDs := make([]uint64, 0, len(branches)+len(commits))
+	seen := make(map[uuid.UUID]struct{}, len(branches)+len(commits))
+	layerIDs := make([]uuid.UUID, 0, len(branches)+len(commits))
 	for _, b := range branches {
-		if b.WorkLayerID != 0 {
-			if _, ok := seen[b.WorkLayerID]; !ok {
-				seen[b.WorkLayerID] = struct{}{}
-				layerIDs = append(layerIDs, b.WorkLayerID)
+		if b.WorkDeltaID != uuid.Nil {
+			if _, ok := seen[b.WorkDeltaID]; !ok {
+				seen[b.WorkDeltaID] = struct{}{}
+				layerIDs = append(layerIDs, b.WorkDeltaID)
 			}
 		}
 	}
 	for _, c := range commits {
-		if c.LayerID != 0 {
-			if _, ok := seen[c.LayerID]; !ok {
-				seen[c.LayerID] = struct{}{}
-				layerIDs = append(layerIDs, c.LayerID)
+		if c.ID != uuid.Nil {
+			if _, ok := seen[c.ID]; !ok {
+				seen[c.ID] = struct{}{}
+				layerIDs = append(layerIDs, c.ID)
 			}
 		}
 	}
-	slices.Sort(layerIDs)
+	slices.SortFunc(layerIDs, compareUUID)
 	return layerIDs, nil
 }
 
@@ -225,17 +223,15 @@ func (d *DiskStore) pruneMetadataDuringExclusiveGC(ctx context.Context) (commits
 		}
 	}
 	var freedBytes uint64
-	prunedIDs := make([]uint64, 0, len(unreachable))
+	prunedIDs := make([]uuid.UUID, 0, len(unreachable))
 	for _, cmt := range unreachable {
 		prunedIDs = append(prunedIDs, cmt.ID)
 		if delErr := batch.Delete(dk.MetaCommitKey(cmt.ID), nil); delErr != nil {
 			return 0, 0, delErr
 		}
-		if cmt.LayerID != 0 {
-			start, end := dk.LayerRangeBounds(cmt.LayerID)
-			if delErr := batch.DeleteRange(start, end, nil); delErr != nil {
-				return 0, 0, delErr
-			}
+		start, end := dk.LayerRangeBounds(cmt.ID)
+		if delErr := batch.DeleteRange(start, end, nil); delErr != nil {
+			return 0, 0, delErr
 		}
 		freedBytes += cmt.OwnedBytes
 	}
@@ -251,15 +247,15 @@ func (d *DiskStore) pruneMetadataDuringExclusiveGC(ctx context.Context) (commits
 }
 
 func (d *DiskStore) scanLiveExtentsByTier(
-	workPacks, commitPacks map[uint64]uint64,
-) (workRefs, commitRefs map[uint64][]gcExtentRef, err error) {
+	workPacks, commitPacks map[uuid.UUID]uint64,
+) (workRefs, commitRefs map[uuid.UUID][]gcExtentRef, err error) {
 	layerIDs, err := d.collectAllLiveLayerIDs()
 	if err != nil {
 		return nil, nil, err
 	}
 	dk := d.keys
-	workRefs = make(map[uint64][]gcExtentRef, len(workPacks))
-	commitRefs = make(map[uint64][]gcExtentRef, len(commitPacks))
+	workRefs = make(map[uuid.UUID][]gcExtentRef, len(workPacks))
+	commitRefs = make(map[uuid.UUID][]gcExtentRef, len(commitPacks))
 
 	for _, lid := range layerIDs {
 		prefix := dk.LayerExtentAllPrefix(lid)
@@ -311,25 +307,25 @@ func (d *DiskStore) scanLiveExtentsByTier(
 func (d *DiskStore) compactTierBucket(
 	ctx context.Context,
 	tier packTier,
-	packSizes map[uint64]uint64,
-	packRefs map[uint64][]gcExtentRef,
+	packSizes map[uuid.UUID]uint64,
+	packRefs map[uuid.UUID][]gcExtentRef,
 	sparseLiveRatio float64,
 	stats *GCStats,
-) (deadPackIDs []uint64, err error) {
+) (deadPackIDs []uuid.UUID, err error) {
 	if len(packSizes) == 0 {
 		return nil, nil
 	}
 	maxChunk := d.packs.maxExtentChunkSize()
 
-	packIDs := make([]uint64, 0, len(packSizes))
+	packIDs := make([]uuid.UUID, 0, len(packSizes))
 	for pid := range packSizes {
 		packIDs = append(packIDs, pid)
 	}
-	slices.Sort(packIDs)
+	slices.SortFunc(packIDs, compareUUID)
 
 	var (
-		zeroLivePacks []uint64
-		rewritePacks  []uint64
+		zeroLivePacks []uuid.UUID
+		rewritePacks  []uuid.UUID
 		rewriteRefs   []gcExtentRef
 	)
 	for _, pid := range packIDs {
@@ -404,7 +400,7 @@ func (d *DiskStore) compactTierBucket(
 		stats.ExtentsCoalesced += len(runs)
 	}
 
-	deadPackIDs = make([]uint64, 0, len(zeroLivePacks)+len(rewritePacks))
+	deadPackIDs = make([]uuid.UUID, 0, len(zeroLivePacks)+len(rewritePacks))
 	deadPackIDs = append(deadPackIDs, zeroLivePacks...)
 	deadPackIDs = append(deadPackIDs, rewritePacks...)
 	return deadPackIDs, nil

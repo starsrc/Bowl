@@ -234,7 +234,7 @@ type StorageServiceClient interface {
 	UpdateDisk(context.Context, *connect.Request[v1.UpdateDiskRequest]) (*connect.Response[v1.UpdateDiskResponse], error)
 	// DeleteDisk deletes an unmounted virtual disk and all of its branches and commits.
 	DeleteDisk(context.Context, *connect.Request[v1.DeleteDiskRequest]) (*connect.Response[v1.DeleteDiskResponse], error)
-	// ForkBranch seals the source branch state into a fork commit and creates a new branch at that commit.
+	// ForkBranch creates a new branch pointing to an immutable commit from a source branch or explicit commit ID.
 	ForkBranch(context.Context, *connect.Request[v1.ForkBranchRequest]) (*connect.Response[v1.ForkBranchResponse], error)
 	// ListBranches lists all branches belonging to a disk.
 	ListBranches(context.Context, *connect.Request[v1.ListBranchesRequest]) (*connect.Response[v1.ListBranchesResponse], error)
@@ -942,7 +942,7 @@ type StorageServiceHandler interface {
 	UpdateDisk(context.Context, *connect.Request[v1.UpdateDiskRequest]) (*connect.Response[v1.UpdateDiskResponse], error)
 	// DeleteDisk deletes an unmounted virtual disk and all of its branches and commits.
 	DeleteDisk(context.Context, *connect.Request[v1.DeleteDiskRequest]) (*connect.Response[v1.DeleteDiskResponse], error)
-	// ForkBranch seals the source branch state into a fork commit and creates a new branch at that commit.
+	// ForkBranch creates a new branch pointing to an immutable commit from a source branch or explicit commit ID.
 	ForkBranch(context.Context, *connect.Request[v1.ForkBranchRequest]) (*connect.Response[v1.ForkBranchResponse], error)
 	// ListBranches lists all branches belonging to a disk.
 	ListBranches(context.Context, *connect.Request[v1.ListBranchesRequest]) (*connect.Response[v1.ListBranchesResponse], error)

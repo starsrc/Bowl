@@ -3,6 +3,8 @@ package disk
 import (
 	"encoding/binary"
 	"math"
+
+	"github.com/google/uuid"
 )
 
 const codecVersion byte = 1
@@ -10,7 +12,7 @@ const codecVersion byte = 1
 const (
 	EntryValueSize    = 13
 	InodeHeaderSize   = 93
-	ExtentDataValSize = 17
+	ExtentDataValSize = 25
 	ExtentHoleValSize = 5
 )
 
@@ -20,9 +22,6 @@ type DiskMeta struct {
 	DefaultBranch string
 	MaxBytes      uint64
 	BlockSize     uint32
-	ReservedIno   uint64
-	ReservedLayer uint64
-	ReservedCmt   uint64
 	StorageEpoch  uint64
 	CreatedAt     int64
 	UpdatedAt     int64
@@ -30,8 +29,8 @@ type DiskMeta struct {
 
 type BranchMeta struct {
 	Name           string
-	HeadCommitID   uint64
-	WorkLayerID    uint64
+	HeadCommitID   uuid.UUID
+	WorkDeltaID    uuid.UUID
 	WriterEpoch    uint64
 	WorkOwnedBytes uint64
 	CreatedAt      int64
@@ -39,10 +38,9 @@ type BranchMeta struct {
 }
 
 type CommitMeta struct {
-	ID            uint64
-	ParentID      uint64
-	MergeParentID uint64
-	LayerID       uint64
+	ID            uuid.UUID
+	ParentID      uuid.UUID
+	MergeParentID uuid.UUID
 	Kind          CommitKind
 	OwnedBytes    uint64
 	Message       string
@@ -127,7 +125,7 @@ type CommitNodeResult struct {
 
 type ExtentVal struct {
 	Tag     byte
-	PackID  uint64
+	PackID  uuid.UUID
 	PackOff uint32
 	Length  uint32
 }
@@ -199,7 +197,7 @@ func EncodeDiskMeta(m DiskMeta) []byte {
 	diskIDLen := len(m.DiskID)
 	nameLen := len(m.Name)
 	defBranchLen := len(m.DefaultBranch)
-	out := make([]byte, 1+4+diskIDLen+4+nameLen+4+defBranchLen+60)
+	out := make([]byte, 1+4+diskIDLen+4+nameLen+4+defBranchLen+36)
 	off := 0
 	out[off] = codecVersion
 	off++
@@ -219,12 +217,6 @@ func EncodeDiskMeta(m DiskMeta) []byte {
 	off += 8
 	binary.BigEndian.PutUint32(out[off:off+4], m.BlockSize)
 	off += 4
-	binary.BigEndian.PutUint64(out[off:off+8], m.ReservedIno)
-	off += 8
-	binary.BigEndian.PutUint64(out[off:off+8], m.ReservedLayer)
-	off += 8
-	binary.BigEndian.PutUint64(out[off:off+8], m.ReservedCmt)
-	off += 8
 	binary.BigEndian.PutUint64(out[off:off+8], m.StorageEpoch)
 	off += 8
 	binary.BigEndian.PutUint64(out[off:off+8], uint64(m.CreatedAt))
@@ -234,7 +226,7 @@ func EncodeDiskMeta(m DiskMeta) []byte {
 }
 
 func DecodeDiskMeta(b []byte) (DiskMeta, error) {
-	if len(b) < 1+4+4+4+60 || b[0] != codecVersion {
+	if len(b) < 1+4+4+4+36 || b[0] != codecVersion {
 		return DiskMeta{}, ErrInvalidValue
 	}
 	off := 1
@@ -254,7 +246,7 @@ func DecodeDiskMeta(b []byte) (DiskMeta, error) {
 	off += nameLen
 	defBranchLen := int(binary.BigEndian.Uint32(b[off : off+4]))
 	off += 4
-	if defBranchLen < 0 || off+defBranchLen+60 != len(b) {
+	if defBranchLen < 0 || off+defBranchLen+36 != len(b) {
 		return DiskMeta{}, ErrInvalidValue
 	}
 	defBranch := string(b[off : off+defBranchLen])
@@ -265,18 +257,15 @@ func DecodeDiskMeta(b []byte) (DiskMeta, error) {
 		DefaultBranch: defBranch,
 		MaxBytes:      binary.BigEndian.Uint64(b[off : off+8]),
 		BlockSize:     binary.BigEndian.Uint32(b[off+8 : off+12]),
-		ReservedIno:   binary.BigEndian.Uint64(b[off+12 : off+20]),
-		ReservedLayer: binary.BigEndian.Uint64(b[off+20 : off+28]),
-		ReservedCmt:   binary.BigEndian.Uint64(b[off+28 : off+36]),
-		StorageEpoch:  binary.BigEndian.Uint64(b[off+36 : off+44]),
-		CreatedAt:     int64(binary.BigEndian.Uint64(b[off+44 : off+52])),
-		UpdatedAt:     int64(binary.BigEndian.Uint64(b[off+52 : off+60])),
+		StorageEpoch:  binary.BigEndian.Uint64(b[off+12 : off+20]),
+		CreatedAt:     int64(binary.BigEndian.Uint64(b[off+20 : off+28])),
+		UpdatedAt:     int64(binary.BigEndian.Uint64(b[off+28 : off+36])),
 	}, nil
 }
 
 func EncodeBranchMeta(m BranchMeta) []byte {
 	nameLen := len(m.Name)
-	out := make([]byte, 1+4+nameLen+48)
+	out := make([]byte, 1+4+nameLen+64)
 	off := 0
 	out[off] = codecVersion
 	off++
@@ -284,68 +273,73 @@ func EncodeBranchMeta(m BranchMeta) []byte {
 	off += 4
 	copy(out[off:off+nameLen], m.Name)
 	off += nameLen
-	binary.BigEndian.PutUint64(out[off:off+8], m.HeadCommitID)
-	binary.BigEndian.PutUint64(out[off+8:off+16], m.WorkLayerID)
-	binary.BigEndian.PutUint64(out[off+16:off+24], m.WriterEpoch)
-	binary.BigEndian.PutUint64(out[off+24:off+32], m.WorkOwnedBytes)
-	binary.BigEndian.PutUint64(out[off+32:off+40], uint64(m.CreatedAt))
-	binary.BigEndian.PutUint64(out[off+40:off+48], uint64(m.UpdatedAt))
+	copy(out[off:off+16], m.HeadCommitID[:])
+	copy(out[off+16:off+32], m.WorkDeltaID[:])
+	binary.BigEndian.PutUint64(out[off+32:off+40], m.WriterEpoch)
+	binary.BigEndian.PutUint64(out[off+40:off+48], m.WorkOwnedBytes)
+	binary.BigEndian.PutUint64(out[off+48:off+56], uint64(m.CreatedAt))
+	binary.BigEndian.PutUint64(out[off+56:off+64], uint64(m.UpdatedAt))
 	return out
 }
 
 func DecodeBranchMeta(b []byte) (BranchMeta, error) {
-	if len(b) < 1+4+48 || b[0] != codecVersion {
+	if len(b) < 1+4+64 || b[0] != codecVersion {
 		return BranchMeta{}, ErrInvalidValue
 	}
 	nameLen := int(binary.BigEndian.Uint32(b[1:5]))
-	if 5+nameLen+48 != len(b) {
+	if 5+nameLen+64 != len(b) {
 		return BranchMeta{}, ErrInvalidValue
 	}
 	off := 5 + nameLen
+	var headID, workID uuid.UUID
+	copy(headID[:], b[off:off+16])
+	copy(workID[:], b[off+16:off+32])
 	return BranchMeta{
 		Name:           string(b[5:off]),
-		HeadCommitID:   binary.BigEndian.Uint64(b[off : off+8]),
-		WorkLayerID:    binary.BigEndian.Uint64(b[off+8 : off+16]),
-		WriterEpoch:    binary.BigEndian.Uint64(b[off+16 : off+24]),
-		WorkOwnedBytes: binary.BigEndian.Uint64(b[off+24 : off+32]),
-		CreatedAt:      int64(binary.BigEndian.Uint64(b[off+32 : off+40])),
-		UpdatedAt:      int64(binary.BigEndian.Uint64(b[off+40 : off+48])),
+		HeadCommitID:   headID,
+		WorkDeltaID:    workID,
+		WriterEpoch:    binary.BigEndian.Uint64(b[off+32 : off+40]),
+		WorkOwnedBytes: binary.BigEndian.Uint64(b[off+40 : off+48]),
+		CreatedAt:      int64(binary.BigEndian.Uint64(b[off+48 : off+56])),
+		UpdatedAt:      int64(binary.BigEndian.Uint64(b[off+56 : off+64])),
 	}, nil
 }
 
 func EncodeCommitMeta(m CommitMeta) []byte {
 	msgLen := len(m.Message)
-	out := make([]byte, 54+msgLen)
+	out := make([]byte, 70+msgLen)
 	out[0] = codecVersion
-	binary.BigEndian.PutUint64(out[1:9], m.ID)
-	binary.BigEndian.PutUint64(out[9:17], m.ParentID)
-	binary.BigEndian.PutUint64(out[17:25], m.MergeParentID)
-	binary.BigEndian.PutUint64(out[25:33], m.LayerID)
-	out[33] = byte(m.Kind)
-	binary.BigEndian.PutUint64(out[34:42], m.OwnedBytes)
-	binary.BigEndian.PutUint64(out[42:50], uint64(m.CreatedAt))
-	binary.BigEndian.PutUint32(out[50:54], uint32(msgLen))
-	copy(out[54:], m.Message)
+	copy(out[1:17], m.ID[:])
+	copy(out[17:33], m.ParentID[:])
+	copy(out[33:49], m.MergeParentID[:])
+	out[49] = byte(m.Kind)
+	binary.BigEndian.PutUint64(out[50:58], m.OwnedBytes)
+	binary.BigEndian.PutUint64(out[58:66], uint64(m.CreatedAt))
+	binary.BigEndian.PutUint32(out[66:70], uint32(msgLen))
+	copy(out[70:], m.Message)
 	return out
 }
 
 func DecodeCommitMeta(b []byte) (CommitMeta, error) {
-	if len(b) < 54 || b[0] != codecVersion {
+	if len(b) < 70 || b[0] != codecVersion {
 		return CommitMeta{}, ErrInvalidValue
 	}
-	msgLen := int(binary.BigEndian.Uint32(b[50:54]))
-	if 54+msgLen != len(b) {
+	msgLen := int(binary.BigEndian.Uint32(b[66:70]))
+	if 70+msgLen != len(b) {
 		return CommitMeta{}, ErrInvalidValue
 	}
+	var id, parentID, mergeParentID uuid.UUID
+	copy(id[:], b[1:17])
+	copy(parentID[:], b[17:33])
+	copy(mergeParentID[:], b[33:49])
 	return CommitMeta{
-		ID:            binary.BigEndian.Uint64(b[1:9]),
-		ParentID:      binary.BigEndian.Uint64(b[9:17]),
-		MergeParentID: binary.BigEndian.Uint64(b[17:25]),
-		LayerID:       binary.BigEndian.Uint64(b[25:33]),
-		Kind:          CommitKind(b[33]),
-		OwnedBytes:    binary.BigEndian.Uint64(b[34:42]),
-		CreatedAt:     int64(binary.BigEndian.Uint64(b[42:50])),
-		Message:       string(b[54:]),
+		ID:            id,
+		ParentID:      parentID,
+		MergeParentID: mergeParentID,
+		Kind:          CommitKind(b[49]),
+		OwnedBytes:    binary.BigEndian.Uint64(b[50:58]),
+		CreatedAt:     int64(binary.BigEndian.Uint64(b[58:66])),
+		Message:       string(b[70:]),
 	}, nil
 }
 
@@ -485,14 +479,14 @@ func DecodeInode(b []byte) (Inode, error) {
 func EncodeExtentVal(v ExtentVal) ([]byte, error) {
 	switch v.Tag {
 	case TagData:
-		if v.PackID == 0 || v.Length == 0 || v.Length > MaxExtentSize || uint64(v.PackOff)+uint64(v.Length) > uint64(DefaultMaxPackSize) {
+		if v.PackID == uuid.Nil || v.Length == 0 || v.Length > MaxExtentSize || uint64(v.PackOff)+uint64(v.Length) > uint64(DefaultMaxPackSize) {
 			return nil, ErrInvalidValue
 		}
 		out := make([]byte, ExtentDataValSize)
 		out[0] = TagData
-		binary.BigEndian.PutUint64(out[1:9], v.PackID)
-		binary.BigEndian.PutUint32(out[9:13], v.PackOff)
-		binary.BigEndian.PutUint32(out[13:17], v.Length)
+		copy(out[1:17], v.PackID[:])
+		binary.BigEndian.PutUint32(out[17:21], v.PackOff)
+		binary.BigEndian.PutUint32(out[21:25], v.Length)
 		return out, nil
 	case TagHole:
 		if v.Length == 0 {
@@ -516,13 +510,15 @@ func DecodeExtentVal(b []byte) (ExtentVal, error) {
 		if len(b) != ExtentDataValSize {
 			return ExtentVal{}, ErrInvalidValue
 		}
+		var packID uuid.UUID
+		copy(packID[:], b[1:17])
 		v := ExtentVal{
 			Tag:     TagData,
-			PackID:  binary.BigEndian.Uint64(b[1:9]),
-			PackOff: binary.BigEndian.Uint32(b[9:13]),
-			Length:  binary.BigEndian.Uint32(b[13:17]),
+			PackID:  packID,
+			PackOff: binary.BigEndian.Uint32(b[17:21]),
+			Length:  binary.BigEndian.Uint32(b[21:25]),
 		}
-		if v.PackID == 0 || v.Length == 0 || v.Length > MaxExtentSize || uint64(v.PackOff)+uint64(v.Length) > uint64(DefaultMaxPackSize) {
+		if v.PackID == uuid.Nil || v.Length == 0 || v.Length > MaxExtentSize || uint64(v.PackOff)+uint64(v.Length) > uint64(DefaultMaxPackSize) {
 			return ExtentVal{}, ErrInvalidValue
 		}
 		return v, nil

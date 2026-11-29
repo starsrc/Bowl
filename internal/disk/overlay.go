@@ -9,16 +9,12 @@ import (
 	"strings"
 
 	"github.com/cockroachdb/pebble/v2"
+	"github.com/google/uuid"
 )
 
 type pebbleReader interface {
 	Get(key []byte) ([]byte, io.Closer, error)
 	NewIter(opts *pebble.IterOptions) (*pebble.Iterator, error)
-}
-
-type commitLink struct {
-	LayerID  uint64
-	ParentID uint64
 }
 
 func readBranchMeta(r pebbleReader, dk diskKeys, branchName string) (BranchMeta, error) {
@@ -40,8 +36,8 @@ func readBranchMeta(r pebbleReader, dk diskKeys, branchName string) (BranchMeta,
 	return meta, nil
 }
 
-func readCommitMeta(r pebbleReader, dk diskKeys, commitID uint64) (CommitMeta, error) {
-	if commitID == 0 {
+func readCommitMeta(r pebbleReader, dk diskKeys, commitID uuid.UUID) (CommitMeta, error) {
+	if commitID == uuid.Nil {
 		return CommitMeta{}, ErrInvalid
 	}
 	val, closer, err := r.Get(dk.MetaCommitKey(commitID))
@@ -59,7 +55,7 @@ func readCommitMeta(r pebbleReader, dk diskKeys, commitID uint64) (CommitMeta, e
 	return meta, nil
 }
 
-func (d *DiskStore) invalidateCommitCache(commitIDs ...uint64) {
+func (d *DiskStore) invalidateCommitCache(commitIDs ...uuid.UUID) {
 	d.commitCacheMu.Lock()
 	d.commitCacheGen.Add(1)
 	for _, id := range commitIDs {
@@ -68,79 +64,69 @@ func (d *DiskStore) invalidateCommitCache(commitIDs ...uint64) {
 	d.commitCacheMu.Unlock()
 }
 
-func (d *DiskStore) lookupCommitLinkWithGen(r pebbleReader, commitID, snapGen uint64) (commitLink, error) {
-	if commitID == 0 {
-		return commitLink{}, ErrInvalid
+func (d *DiskStore) lookupCommitParentWithGen(r pebbleReader, commitID uuid.UUID, snapGen uint64) (uuid.UUID, error) {
+	if commitID == uuid.Nil {
+		return uuid.Nil, ErrInvalid
 	}
 	d.commitCacheMu.RLock()
-	if link, ok := d.commitCache[commitID]; ok {
+	if parentID, ok := d.commitCache[commitID]; ok {
 		d.commitCacheMu.RUnlock()
-		return link, nil
+		return parentID, nil
 	}
 	d.commitCacheMu.RUnlock()
 
 	cmt, err := readCommitMeta(r, d.keys, commitID)
 	if err != nil {
-		return commitLink{}, err
-	}
-	link := commitLink{
-		LayerID:  cmt.LayerID,
-		ParentID: cmt.ParentID,
+		return uuid.Nil, err
 	}
 	d.commitCacheMu.Lock()
 	if d.commitCacheGen.Load() == snapGen {
-		d.commitCache[commitID] = link
+		d.commitCache[commitID] = cmt.ParentID
 	}
 	d.commitCacheMu.Unlock()
-	return link, nil
+	return cmt.ParentID, nil
 }
 
-func (d *DiskStore) resolveBranchLayersWithGen(r pebbleReader, branchName string, snapGen uint64) (BranchMeta, []uint64, error) {
+func (d *DiskStore) resolveBranchLayersWithGen(r pebbleReader, branchName string, snapGen uint64) (BranchMeta, []uuid.UUID, error) {
 	branch, err := readBranchMeta(r, d.keys, branchName)
 	if err != nil {
 		return BranchMeta{}, nil, err
 	}
-	layers := make([]uint64, 0, 8)
-	if branch.WorkLayerID != 0 {
-		layers = append(layers, branch.WorkLayerID)
+	layers := make([]uuid.UUID, 0, 8)
+	if branch.WorkDeltaID != uuid.Nil {
+		layers = append(layers, branch.WorkDeltaID)
 	}
 	commitID := branch.HeadCommitID
-	for commitID != 0 {
-		link, linkErr := d.lookupCommitLinkWithGen(r, commitID, snapGen)
+	for commitID != uuid.Nil {
+		parentID, linkErr := d.lookupCommitParentWithGen(r, commitID, snapGen)
 		if linkErr != nil {
 			return BranchMeta{}, nil, linkErr
 		}
-		if link.LayerID != 0 {
-			layers = append(layers, link.LayerID)
-		}
-		commitID = link.ParentID
+		layers = append(layers, commitID)
+		commitID = parentID
 	}
 	return branch, layers, nil
 }
 
-func (d *DiskStore) resolveCommitLayers(r pebbleReader, commitID uint64) (CommitMeta, []uint64, error) {
+func (d *DiskStore) resolveCommitLayers(r pebbleReader, commitID uuid.UUID) (CommitMeta, []uuid.UUID, error) {
 	return d.resolveCommitLayersWithGen(r, commitID, d.commitCacheGen.Load())
 }
 
-func (d *DiskStore) resolveCommitLayersWithGen(r pebbleReader, commitID, snapGen uint64) (CommitMeta, []uint64, error) {
+func (d *DiskStore) resolveCommitLayersWithGen(r pebbleReader, commitID uuid.UUID, snapGen uint64) (CommitMeta, []uuid.UUID, error) {
 	head, err := readCommitMeta(r, d.keys, commitID)
 	if err != nil {
 		return CommitMeta{}, nil, err
 	}
-	layers := make([]uint64, 0, 8)
-	if head.LayerID != 0 {
-		layers = append(layers, head.LayerID)
-	}
+	layers := make([]uuid.UUID, 0, 8)
+	layers = append(layers, head.ID)
 	curID := head.ParentID
-	for curID != 0 {
-		link, linkErr := d.lookupCommitLinkWithGen(r, curID, snapGen)
+	for curID != uuid.Nil {
+		parentID, linkErr := d.lookupCommitParentWithGen(r, curID, snapGen)
 		if linkErr != nil {
 			return CommitMeta{}, nil, linkErr
 		}
-		if link.LayerID != 0 {
-			layers = append(layers, link.LayerID)
-		}
-		curID = link.ParentID
+		layers = append(layers, curID)
+		curID = parentID
 	}
 	return head, layers, nil
 }
@@ -150,9 +136,9 @@ type branchLayerCursor struct {
 	disk         *DiskStore
 	dk           diskKeys
 	snapGen      uint64
-	nextCommitID uint64
-	inlineLayers [8]uint64
-	layers       []uint64
+	nextCommitID uuid.UUID
+	inlineLayers [8]uuid.UUID
+	layers       []uuid.UUID
 }
 
 func (d *DiskStore) initBranchCursor(c *branchLayerCursor, r pebbleReader, bm BranchMeta, snapGen uint64) {
@@ -162,8 +148,8 @@ func (d *DiskStore) initBranchCursor(c *branchLayerCursor, r pebbleReader, bm Br
 	c.snapGen = snapGen
 	c.nextCommitID = bm.HeadCommitID
 	c.layers = c.inlineLayers[:0]
-	if bm.WorkLayerID != 0 {
-		c.layers = append(c.layers, bm.WorkLayerID)
+	if bm.WorkDeltaID != uuid.Nil {
+		c.layers = append(c.layers, bm.WorkDeltaID)
 	}
 }
 
@@ -187,24 +173,22 @@ func readLayerEnvelope(r pebbleReader, key []byte) (tag byte, payload []byte, fo
 	return decTag, payloadCopy, true, nil
 }
 
-func (c *branchLayerCursor) getEnvelope(keyFn func(layerID uint64) []byte) (tag byte, payload []byte, found bool, err error) {
+func (c *branchLayerCursor) getEnvelope(keyFn func(layerID uuid.UUID) []byte) (tag byte, payload []byte, found bool, err error) {
 	for _, layerID := range c.layers {
 		tag, payload, found, err = readLayerEnvelope(c.r, keyFn(layerID))
 		if err != nil || found {
 			return tag, payload, found, err
 		}
 	}
-	for c.nextCommitID != 0 {
-		link, linkErr := c.disk.lookupCommitLinkWithGen(c.r, c.nextCommitID, c.snapGen)
+	for c.nextCommitID != uuid.Nil {
+		curID := c.nextCommitID
+		parentID, linkErr := c.disk.lookupCommitParentWithGen(c.r, curID, c.snapGen)
 		if linkErr != nil {
 			return 0, nil, false, linkErr
 		}
-		c.nextCommitID = link.ParentID
-		if link.LayerID == 0 {
-			continue
-		}
-		c.layers = append(c.layers, link.LayerID)
-		tag, payload, found, err = readLayerEnvelope(c.r, keyFn(link.LayerID))
+		c.nextCommitID = parentID
+		c.layers = append(c.layers, curID)
+		tag, payload, found, err = readLayerEnvelope(c.r, keyFn(curID))
 		if err != nil || found {
 			return tag, payload, found, err
 		}
@@ -212,46 +196,43 @@ func (c *branchLayerCursor) getEnvelope(keyFn func(layerID uint64) []byte) (tag 
 	return 0, nil, false, nil
 }
 
-func (c *branchLayerCursor) allLayers() ([]uint64, error) {
-	for c.nextCommitID != 0 {
-		link, linkErr := c.disk.lookupCommitLinkWithGen(c.r, c.nextCommitID, c.snapGen)
+func (c *branchLayerCursor) allLayers() ([]uuid.UUID, error) {
+	for c.nextCommitID != uuid.Nil {
+		curID := c.nextCommitID
+		parentID, linkErr := c.disk.lookupCommitParentWithGen(c.r, curID, c.snapGen)
 		if linkErr != nil {
 			return nil, linkErr
 		}
-		c.nextCommitID = link.ParentID
-		if link.LayerID != 0 {
-			c.layers = append(c.layers, link.LayerID)
-		}
+		c.nextCommitID = parentID
+		c.layers = append(c.layers, curID)
 	}
 	return c.layers, nil
 }
 
-func (c *branchLayerCursor) nextLayerAt(idx int) (layerID uint64, ok bool, err error) {
+func (c *branchLayerCursor) nextLayerAt(idx int) (layerID uuid.UUID, ok bool, err error) {
 	if idx < len(c.layers) {
 		return c.layers[idx], true, nil
 	}
-	for c.nextCommitID != 0 {
-		link, linkErr := c.disk.lookupCommitLinkWithGen(c.r, c.nextCommitID, c.snapGen)
+	for c.nextCommitID != uuid.Nil {
+		curID := c.nextCommitID
+		parentID, linkErr := c.disk.lookupCommitParentWithGen(c.r, curID, c.snapGen)
 		if linkErr != nil {
-			return 0, false, linkErr
+			return uuid.Nil, false, linkErr
 		}
-		c.nextCommitID = link.ParentID
-		if link.LayerID == 0 {
-			continue
-		}
-		c.layers = append(c.layers, link.LayerID)
+		c.nextCommitID = parentID
+		c.layers = append(c.layers, curID)
 		if idx < len(c.layers) {
 			return c.layers[idx], true, nil
 		}
 	}
-	return 0, false, nil
+	return uuid.Nil, false, nil
 }
 
 func (c *branchLayerCursor) getInode(ino uint64) (Inode, error) {
 	if ino == 0 {
 		return Inode{}, ErrInvalid
 	}
-	tag, payload, found, err := c.getEnvelope(func(layerID uint64) []byte {
+	tag, payload, found, err := c.getEnvelope(func(layerID uuid.UUID) []byte {
 		return c.dk.LayerInodeKey(layerID, ino)
 	})
 	if err != nil {
@@ -264,7 +245,7 @@ func (c *branchLayerCursor) getInode(ino uint64) (Inode, error) {
 }
 
 func (c *branchLayerCursor) getEntry(parent uint64, name []byte) (Entry, error) {
-	tag, payload, found, err := c.getEnvelope(func(layerID uint64) []byte {
+	tag, payload, found, err := c.getEnvelope(func(layerID uuid.UUID) []byte {
 		return c.dk.LayerEntryKey(layerID, parent, name)
 	})
 	if err != nil {
@@ -277,7 +258,7 @@ func (c *branchLayerCursor) getEntry(parent uint64, name []byte) (Entry, error) 
 }
 
 func (c *branchLayerCursor) getXattr(ino uint64, name []byte) ([]byte, error) {
-	tag, payload, found, err := c.getEnvelope(func(layerID uint64) []byte {
+	tag, payload, found, err := c.getEnvelope(func(layerID uuid.UUID) []byte {
 		return c.dk.LayerXattrKey(layerID, ino, name)
 	})
 	if err != nil {
@@ -292,7 +273,7 @@ func (c *branchLayerCursor) getXattr(ino uint64, name []byte) ([]byte, error) {
 	return payload, nil
 }
 
-func overlayGetEnvelope(r pebbleReader, layers []uint64, keyFn func(layerID uint64) []byte) (tag byte, payload []byte, found bool, err error) {
+func overlayGetEnvelope(r pebbleReader, layers []uuid.UUID, keyFn func(layerID uuid.UUID) []byte) (tag byte, payload []byte, found bool, err error) {
 	for _, layerID := range layers {
 		tag, payload, found, err = readLayerEnvelope(r, keyFn(layerID))
 		if err != nil || found {
@@ -302,11 +283,11 @@ func overlayGetEnvelope(r pebbleReader, layers []uint64, keyFn func(layerID uint
 	return 0, nil, false, nil
 }
 
-func overlayGetInode(r pebbleReader, dk diskKeys, layers []uint64, ino uint64) (Inode, error) {
+func overlayGetInode(r pebbleReader, dk diskKeys, layers []uuid.UUID, ino uint64) (Inode, error) {
 	if ino == 0 {
 		return Inode{}, ErrInvalid
 	}
-	tag, payload, found, err := overlayGetEnvelope(r, layers, func(layerID uint64) []byte {
+	tag, payload, found, err := overlayGetEnvelope(r, layers, func(layerID uuid.UUID) []byte {
 		return dk.LayerInodeKey(layerID, ino)
 	})
 	if err != nil {
@@ -318,8 +299,8 @@ func overlayGetInode(r pebbleReader, dk diskKeys, layers []uint64, ino uint64) (
 	return DecodeInode(payload)
 }
 
-func overlayGetEntry(r pebbleReader, dk diskKeys, layers []uint64, parent uint64, name []byte) (Entry, error) {
-	tag, payload, found, err := overlayGetEnvelope(r, layers, func(layerID uint64) []byte {
+func overlayGetEntry(r pebbleReader, dk diskKeys, layers []uuid.UUID, parent uint64, name []byte) (Entry, error) {
+	tag, payload, found, err := overlayGetEnvelope(r, layers, func(layerID uuid.UUID) []byte {
 		return dk.LayerEntryKey(layerID, parent, name)
 	})
 	if err != nil {
@@ -333,8 +314,8 @@ func overlayGetEntry(r pebbleReader, dk diskKeys, layers []uint64, parent uint64
 
 func overlayScanFirstWins[K comparable](
 	r pebbleReader,
-	layers []uint64,
-	prefixFn func(layerID uint64) []byte,
+	layers []uuid.UUID,
+	prefixFn func(layerID uuid.UUID) []byte,
 	decodeKey func(rawKey []byte) (K, bool, error),
 	visit func(layerIdx int, key K, rawVal []byte) error,
 ) error {
@@ -373,12 +354,12 @@ func overlayScanFirstWins[K comparable](
 	return nil
 }
 
-func overlayReadDir(r pebbleReader, dk diskKeys, layers []uint64, parent uint64) ([]DirEntry, error) {
+func overlayReadDir(r pebbleReader, dk diskKeys, layers []uuid.UUID, parent uint64) ([]DirEntry, error) {
 	var entries []DirEntry
 	err := overlayScanFirstWins(
 		r,
 		layers,
-		func(layerID uint64) []byte { return dk.LayerEntryPrefix(layerID, parent) },
+		func(layerID uuid.UUID) []byte { return dk.LayerEntryPrefix(layerID, parent) },
 		func(rawKey []byte) (string, bool, error) {
 			_, _, nameBytes, decKeyErr := dk.DecodeLayerEntryKey(rawKey)
 			if decKeyErr != nil {
@@ -415,12 +396,12 @@ func overlayReadDir(r pebbleReader, dk diskKeys, layers []uint64, parent uint64)
 	return entries, nil
 }
 
-func overlayListXattr(r pebbleReader, dk diskKeys, layers []uint64, ino uint64) ([]string, error) {
+func overlayListXattr(r pebbleReader, dk diskKeys, layers []uuid.UUID, ino uint64) ([]string, error) {
 	var names []string
 	err := overlayScanFirstWins(
 		r,
 		layers,
-		func(layerID uint64) []byte { return dk.LayerXattrPrefix(layerID, ino) },
+		func(layerID uuid.UUID) []byte { return dk.LayerXattrPrefix(layerID, ino) },
 		func(rawKey []byte) (string, bool, error) {
 			_, _, nameBytes, decKeyErr := dk.DecodeLayerXattrKey(rawKey)
 			if decKeyErr != nil {
@@ -461,7 +442,7 @@ func applySignedDelta(base uint64, delta int64) uint64 {
 	return saturatingSub(base, uint64(-delta))
 }
 
-func layerHasAnyKey(r pebbleReader, dk diskKeys, layerID uint64) (bool, error) {
+func layerHasAnyKey(r pebbleReader, dk diskKeys, layerID uuid.UUID) (bool, error) {
 	start, end := dk.LayerRangeBounds(layerID)
 	iter, err := r.NewIter(&pebble.IterOptions{
 		LowerBound: start,
@@ -517,7 +498,7 @@ func (d *DiskStore) readRegularExtentsCursor(
 
 func (d *DiskStore) readRegularExtentsLayers(
 	snap *pebble.Snapshot,
-	layers []uint64,
+	layers []uuid.UUID,
 	inode Inode,
 	offset int64,
 	size int,
@@ -550,7 +531,7 @@ func (d *DiskStore) readRegularExtentsLayers(
 	return out, nil
 }
 
-func (d *DiskStore) readDataFromLayers(snap *pebble.Snapshot, layers []uint64, ino uint64, offset int64, size int) ([]byte, error) {
+func (d *DiskStore) readDataFromLayers(snap *pebble.Snapshot, layers []uuid.UUID, ino uint64, offset int64, size int) ([]byte, error) {
 	if offset < 0 || size < 0 {
 		return nil, ErrInvalid
 	}
@@ -965,7 +946,7 @@ func (d *DiskStore) ReadInto(_ context.Context, branch string, ino uint64, offse
 	return d.readRegularExtentsCursor(snap, &cursor, inode, offset, size, dst)
 }
 
-func (d *DiskStore) GetAttrAtCommit(_ context.Context, commitID, ino uint64) (Inode, error) {
+func (d *DiskStore) GetAttrAtCommit(_ context.Context, commitID uuid.UUID, ino uint64) (Inode, error) {
 	if d.closing.Load() {
 		return Inode{}, ErrClosed
 	}
@@ -980,7 +961,7 @@ func (d *DiskStore) GetAttrAtCommit(_ context.Context, commitID, ino uint64) (In
 	return overlayGetInode(snap, dk, layers, ino)
 }
 
-func (d *DiskStore) LookupAtCommit(_ context.Context, commitID, parentIno uint64, name string) (Entry, Inode, error) {
+func (d *DiskStore) LookupAtCommit(_ context.Context, commitID uuid.UUID, parentIno uint64, name string) (Entry, Inode, error) {
 	if d.closing.Load() {
 		return Entry{}, Inode{}, ErrClosed
 	}
@@ -1006,7 +987,7 @@ func (d *DiskStore) LookupAtCommit(_ context.Context, commitID, parentIno uint64
 	return ent, inode, nil
 }
 
-func (d *DiskStore) ReadDirAtCommit(_ context.Context, commitID, parentIno uint64) ([]DirEntry, error) {
+func (d *DiskStore) ReadDirAtCommit(_ context.Context, commitID uuid.UUID, parentIno uint64) ([]DirEntry, error) {
 	if d.closing.Load() {
 		return nil, ErrClosed
 	}
@@ -1021,7 +1002,7 @@ func (d *DiskStore) ReadDirAtCommit(_ context.Context, commitID, parentIno uint6
 	return overlayReadDir(snap, dk, layers, parentIno)
 }
 
-func (d *DiskStore) ReadAtCommit(_ context.Context, commitID, ino uint64, offset int64, size int) ([]byte, error) {
+func (d *DiskStore) ReadAtCommit(_ context.Context, commitID uuid.UUID, ino uint64, offset int64, size int) ([]byte, error) {
 	if d.closing.Load() {
 		return nil, ErrClosed
 	}
@@ -1035,11 +1016,11 @@ func (d *DiskStore) ReadAtCommit(_ context.Context, commitID, ino uint64, offset
 	return d.readDataFromLayers(snap, layers, ino, offset, size)
 }
 
-func (d *DiskStore) ReadCommitNode(_ context.Context, commitID, ino uint64, offset int64, size int) (CommitNodeResult, error) {
+func (d *DiskStore) ReadCommitNode(_ context.Context, commitID uuid.UUID, ino uint64, offset int64, size int) (CommitNodeResult, error) {
 	if d.closing.Load() {
 		return CommitNodeResult{}, ErrClosed
 	}
-	if commitID == 0 || ino == 0 || ino > math.MaxInt64 || offset < 0 || size < 0 {
+	if commitID == uuid.Nil || ino == 0 || ino > math.MaxInt64 || offset < 0 || size < 0 {
 		return CommitNodeResult{}, ErrInvalid
 	}
 	snap, snapGen := d.newReadSnapshot()

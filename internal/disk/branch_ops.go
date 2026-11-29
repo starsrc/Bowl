@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/cockroachdb/pebble/v2"
+	"github.com/google/uuid"
 )
 
 type epochCtxKey struct{}
@@ -260,7 +261,7 @@ func (d *DiskStore) Mkdir(ctx context.Context, branch string, parentIno uint64, 
 			return err
 		}
 
-		work := bm.WorkLayerID
+		work := bm.WorkDeltaID
 		if setErr := batch.Set(dk.LayerInodeKey(work, child.Ino), EncodeLiveEnvelope(childRaw), nil); setErr != nil {
 			return setErr
 		}
@@ -344,7 +345,7 @@ func (d *DiskStore) Create(ctx context.Context, branch string, parentIno uint64,
 			return err
 		}
 
-		work := bm.WorkLayerID
+		work := bm.WorkDeltaID
 		if setErr := batch.Set(dk.LayerInodeKey(work, child.Ino), EncodeLiveEnvelope(childRaw), nil); setErr != nil {
 			return setErr
 		}
@@ -422,7 +423,7 @@ func (d *DiskStore) Symlink(ctx context.Context, branch string, parentIno uint64
 			return err
 		}
 
-		work := bm.WorkLayerID
+		work := bm.WorkDeltaID
 		if setErr := batch.Set(dk.LayerInodeKey(work, child.Ino), EncodeLiveEnvelope(childRaw), nil); setErr != nil {
 			return setErr
 		}
@@ -467,7 +468,7 @@ func (d *DiskStore) Link(ctx context.Context, branch string, ino, newParentIno u
 			return ErrTooManyLinks
 		}
 
-		work := bm.WorkLayerID
+		work := bm.WorkDeltaID
 		promoteOrphan := false
 		if target.Nlink == 0 {
 			if target.Mode&ModeTypeMask != ModeRegular {
@@ -576,7 +577,7 @@ func (d *DiskStore) Unlink(ctx context.Context, branch string, parentIno uint64,
 			return ErrIsDir
 		}
 
-		work := bm.WorkLayerID
+		work := bm.WorkDeltaID
 		nowNano := d.now().UnixNano()
 		parent.Mtime = nowNano
 		parent.Ctime = nowNano
@@ -621,7 +622,7 @@ func (d *DiskStore) Unlink(ctx context.Context, branch string, parentIno uint64,
 	})
 }
 
-func tombstoneOrDecInode(batch *pebble.Batch, dk diskKeys, work uint64, target Inode, nowNano int64) (freedWork uint64, err error) {
+func tombstoneOrDecInode(batch *pebble.Batch, dk diskKeys, work uuid.UUID, target Inode, nowNano int64) (freedWork uint64, err error) {
 	if target.Nlink > 1 {
 		target.Nlink--
 		target.Ctime = nowNano
@@ -689,7 +690,7 @@ func (d *DiskStore) Rmdir(ctx context.Context, branch string, parentIno uint64, 
 			return ErrNotEmpty
 		}
 
-		work := bm.WorkLayerID
+		work := bm.WorkDeltaID
 		nowNano := d.now().UnixNano()
 		if parent.Nlink > 2 {
 			parent.Nlink--
@@ -746,7 +747,7 @@ func isOverlaySubdirectory(cursor *branchLayerCursor, childIno, ancestorIno uint
 	}
 }
 
-func recordEverLinkedParent(batch *pebble.Batch, dk diskKeys, work uint64, ino *Inode, newParentIno uint64) error {
+func recordEverLinkedParent(batch *pebble.Batch, dk diskKeys, work uuid.UUID, ino *Inode, newParentIno uint64) error {
 	if ino.Mode&ModeTypeMask == ModeDir {
 		return nil
 	}
@@ -874,7 +875,7 @@ func (d *DiskStore) Rename(ctx context.Context, branch string, req RenameReq) er
 			}
 		}
 
-		work := bm.WorkLayerID
+		work := bm.WorkDeltaID
 		nowNano := d.now().UnixNano()
 
 		if req.Flags == RenameExchange {
@@ -966,7 +967,7 @@ func (d *DiskStore) Rename(ctx context.Context, branch string, req RenameReq) er
 			return nil
 		}
 
-		var dstLayers []uint64
+		var dstLayers []uuid.UUID
 		if hasDst {
 			if srcIsDir && !dstIsDir {
 				return ErrNotDir
@@ -1179,7 +1180,7 @@ func (d *DiskStore) SetAttr(ctx context.Context, branch string, ino uint64, req 
 			return valErr
 		}
 		nowNano := d.now().UnixNano()
-		work := bm.WorkLayerID
+		work := bm.WorkDeltaID
 		fileType := inode.Mode & ModeTypeMask
 
 		if req.Mode != nil {
@@ -1306,7 +1307,7 @@ func (d *DiskStore) SetXattr(ctx context.Context, branch string, ino uint64, nam
 			}
 		}
 
-		work := bm.WorkLayerID
+		work := bm.WorkDeltaID
 		if setErr := batch.Set(dk.LayerXattrKey(work, ino, []byte(name)), EncodeLiveEnvelope(valCopy), nil); setErr != nil {
 			return setErr
 		}
@@ -1339,7 +1340,7 @@ func (d *DiskStore) RemoveXattr(ctx context.Context, branch string, ino uint64, 
 		if _, curErr := cursor.getXattr(ino, []byte(name)); curErr != nil {
 			return curErr
 		}
-		work := bm.WorkLayerID
+		work := bm.WorkDeltaID
 		if setErr := batch.Set(dk.LayerXattrKey(work, ino, []byte(name)), EncodeTombstone(), nil); setErr != nil {
 			return setErr
 		}
@@ -1426,7 +1427,7 @@ func (d *DiskStore) WriteWithAttr(ctx context.Context, branch string, ino uint64
 			return valErr
 		}
 
-		work := bm.WorkLayerID
+		work := bm.WorkDeltaID
 		overwrittenWork, ovErr := computeWorkLayerOverwriteBytes(batch, dk, work, ino, startOff, endOff)
 		if ovErr != nil {
 			return ovErr

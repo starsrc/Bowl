@@ -117,7 +117,7 @@ service StorageService {
   // DeleteDisk deletes an unmounted virtual disk and all of its branches and commits.
   rpc DeleteDisk(DeleteDiskRequest) returns (DeleteDiskResponse);
 
-  // ForkBranch seals the source branch state into a fork commit and creates a new branch at that commit.
+  // ForkBranch creates a new branch pointing to an immutable commit from a source branch or explicit commit ID.
   rpc ForkBranch(ForkBranchRequest) returns (ForkBranchResponse);
 
   // ListBranches lists all branches belonging to a disk.
@@ -1719,7 +1719,15 @@ message Branch {
     }
   ];
 
-  uint64 head_commit_id = 3 [(buf.validate.field).uint64.lte = 9223372036854775807];
+  string head_commit_id = 3 [
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).cel = {
+      id: "branch_head_commit_id_not_nil"
+      message: "head_commit_id must not be nil UUID"
+      expression: "this != '00000000-0000-0000-0000-000000000000'"
+    }
+  ];
   uint64 writer_epoch = 4 [(buf.validate.field).uint64.lte = 9223372036854775807];
   google.protobuf.Timestamp created_at = 5 [(buf.validate.field).required = true];
   google.protobuf.Timestamp updated_at = 6 [(buf.validate.field).required = true];
@@ -1730,8 +1738,7 @@ enum CommitKind {
   COMMIT_KIND_UNSPECIFIED = 0;
   COMMIT_KIND_INIT = 1;
   COMMIT_KIND_MANUAL = 2;
-  COMMIT_KIND_FORK = 3;
-  COMMIT_KIND_MERGE = 4;
+  COMMIT_KIND_MERGE = 3;
 }
 
 // Commit describes an immutable commit in a disk commit DAG.
@@ -1745,13 +1752,35 @@ message Commit {
     }
   ];
 
-  uint64 commit_id = 2 [(buf.validate.field).uint64 = {
-    gt: 0
-    lte: 9223372036854775807
-  }];
+  string commit_id = 2 [
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).cel = {
+      id: "commit_commit_id_not_nil"
+      message: "commit_id must not be nil UUID"
+      expression: "this != '00000000-0000-0000-0000-000000000000'"
+    }
+  ];
 
-  uint64 parent_id = 3 [(buf.validate.field).uint64.lte = 9223372036854775807];
-  uint64 merge_parent_id = 4 [(buf.validate.field).uint64.lte = 9223372036854775807];
+  string parent_id = 3 [
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).cel = {
+      id: "commit_parent_id_not_nil"
+      message: "parent_id must not be nil UUID"
+      expression: "this != '00000000-0000-0000-0000-000000000000'"
+    }
+  ];
+
+  string merge_parent_id = 4 [
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).cel = {
+      id: "commit_merge_parent_id_not_nil"
+      message: "merge_parent_id must not be nil UUID"
+      expression: "this != '00000000-0000-0000-0000-000000000000'"
+    }
+  ];
+
   CommitKind kind = 5 [(buf.validate.field).enum.defined_only = true];
 
   string message = 6 [
@@ -1872,9 +1901,14 @@ message DeleteDiskResponse {}
 // ForkBranchRequest defines input parameters for ForkBranch.
 message ForkBranchRequest {
   option (buf.validate.message).cel = {
+    id: "fork_branch_source_xor_commit"
+    message: "exactly one of source_branch or from_commit_id must be set"
+    expression: "(this.source_branch != '') != (this.from_commit_id != '')"
+  };
+  option (buf.validate.message).cel = {
     id: "fork_branch_source_not_equal_new"
     message: "source_branch and new_branch must be different"
-    expression: "this.source_branch != this.new_branch"
+    expression: "this.source_branch == '' || this.source_branch != this.new_branch"
   };
 
   string disk_id = 1 [
@@ -1887,10 +1921,7 @@ message ForkBranchRequest {
   ];
 
   string source_branch = 2 [
-    (buf.validate.field).string = {
-      min_len: 1
-      max_bytes: 255
-    },
+    (buf.validate.field).string.max_bytes = 255,
     (buf.validate.field).cel = {
       id: "branch_no_nul"
       message: "source_branch cannot contain NUL byte"
@@ -1910,20 +1941,20 @@ message ForkBranchRequest {
     }
   ];
 
-  string message = 4 [
-    (buf.validate.field).string.max_bytes = 4096,
+  string from_commit_id = 4 [
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE,
+    (buf.validate.field).string.uuid = true,
     (buf.validate.field).cel = {
-      id: "commit_message_no_nul"
-      message: "message cannot contain NUL byte"
-      expression: "!this.contains('\\x00')"
+      id: "fork_branch_from_commit_id_not_nil"
+      message: "from_commit_id must not be nil UUID"
+      expression: "this != '00000000-0000-0000-0000-000000000000'"
     }
   ];
 }
 
-// ForkBranchResponse returns the fork commit and newly created branch.
+// ForkBranchResponse returns the newly created branch.
 message ForkBranchResponse {
-  Commit commit = 1 [(buf.validate.field).required = true];
-  Branch branch = 2 [(buf.validate.field).required = true];
+  Branch branch = 1 [(buf.validate.field).required = true];
 }
 
 // ListBranchesRequest defines input parameters for ListBranches.
@@ -1993,10 +2024,14 @@ message ResetBranchRequest {
     }
   ];
 
-  uint64 target_commit_id = 3 [(buf.validate.field).uint64 = {
-    gt: 0
-    lte: 9223372036854775807
-  }];
+  string target_commit_id = 3 [
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).cel = {
+      id: "reset_branch_target_commit_id_not_nil"
+      message: "target_commit_id must not be nil UUID"
+      expression: "this != '00000000-0000-0000-0000-000000000000'"
+    }
+  ];
 }
 
 // ResetBranchResponse returns the updated branch metadata after reset.
@@ -2083,10 +2118,14 @@ message DeleteCommitRequest {
     }
   ];
 
-  uint64 commit_id = 2 [(buf.validate.field).uint64 = {
-    gt: 0
-    lte: 9223372036854775807
-  }];
+  string commit_id = 2 [
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).cel = {
+      id: "delete_commit_commit_id_not_nil"
+      message: "commit_id must not be nil UUID"
+      expression: "this != '00000000-0000-0000-0000-000000000000'"
+    }
+  ];
 }
 
 // DeleteCommitResponse defines the empty output for DeleteCommit.
@@ -2120,10 +2159,14 @@ message ReadCommitNodeRequest {
     }
   ];
 
-  uint64 commit_id = 2 [(buf.validate.field).uint64 = {
-    gt: 0
-    lte: 9223372036854775807
-  }];
+  string commit_id = 2 [
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).cel = {
+      id: "read_commit_node_commit_id_not_nil"
+      message: "commit_id must not be nil UUID"
+      expression: "this != '00000000-0000-0000-0000-000000000000'"
+    }
+  ];
 
   uint64 ino = 3 [(buf.validate.field).uint64 = {
     gt: 0
@@ -2281,15 +2324,23 @@ message DiffCommitsRequest {
     }
   ];
 
-  uint64 base_commit_id = 2 [(buf.validate.field).uint64 = {
-    gt: 0
-    lte: 9223372036854775807
-  }];
+  string base_commit_id = 2 [
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).cel = {
+      id: "diff_commits_base_commit_id_not_nil"
+      message: "base_commit_id must not be nil UUID"
+      expression: "this != '00000000-0000-0000-0000-000000000000'"
+    }
+  ];
 
-  uint64 source_commit_id = 3 [(buf.validate.field).uint64 = {
-    gt: 0
-    lte: 9223372036854775807
-  }];
+  string source_commit_id = 3 [
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).cel = {
+      id: "diff_commits_source_commit_id_not_nil"
+      message: "source_commit_id must not be nil UUID"
+      expression: "this != '00000000-0000-0000-0000-000000000000'"
+    }
+  ];
 
   bytes path_prefix = 4 [
     (buf.validate.field).bytes.max_len = 4096,
@@ -2360,9 +2411,9 @@ message DiffWorkRequest {
 
 // DiffResponse is shared by DiffBranches, DiffCommits, and DiffWork.
 message DiffResponse {
-  uint64 base_commit_id = 1;
-  uint64 target_commit_id = 2;
-  uint64 source_commit_id = 3;
+  string base_commit_id = 1;
+  string target_commit_id = 2;
+  string source_commit_id = 3;
   DiffSummary summary = 4;
   repeated DiffEntry entries = 5;
   string next_page_token = 6;
@@ -2379,7 +2430,7 @@ message MergeConflict {
 
 // MergeConflictReport summarizes merge conflicts returned when MergeBranch fails on conflict.
 message MergeConflictReport {
-  uint64 lca_commit_id = 1;
+  string lca_commit_id = 1;
   uint64 total_conflicts = 2;
   repeated MergeConflict conflicts = 3;
   bool conflicts_truncated = 4;
@@ -2464,8 +2515,8 @@ message MergeBranchRequest {
 
 // MergeBranchResponse returns the merge outcome, updated branch/commit, or conflict report.
 message MergeBranchResponse {
-  uint64 lca_commit_id = 1;
-  uint64 commit_id = 2;
+  string lca_commit_id = 1;
+  string commit_id = 2;
   bool fast_forward = 3;
   bool up_to_date = 4;
   uint64 writer_epoch = 5;

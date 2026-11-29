@@ -94,7 +94,7 @@ func toProtoMergeConflictReport(report *disk.MergeConflictReport) *storagev1.Mer
 		})
 	}
 	return &storagev1.MergeConflictReport{
-		LcaCommitId:        report.LCACommitID,
+		LcaCommitId:        formatOptionalUUID(report.LCACommitID),
 		TotalConflicts:     report.TotalConflicts,
 		Conflicts:          conflicts,
 		ConflictsTruncated: report.ConflictsTruncated,
@@ -114,9 +114,9 @@ func toProtoDiffResponse(res *disk.DiffResult) *storagev1.DiffResponse {
 		})
 	}
 	return &storagev1.DiffResponse{
-		BaseCommitId:   res.BaseCommitID,
-		TargetCommitId: res.TargetCommitID,
-		SourceCommitId: res.SourceCommitID,
+		BaseCommitId:   formatOptionalUUID(res.BaseCommitID),
+		TargetCommitId: formatOptionalUUID(res.TargetCommitID),
+		SourceCommitId: formatOptionalUUID(res.SourceCommitID),
 		Summary: &storagev1.DiffSummary{
 			Added:     res.Summary.Added,
 			Modified:  res.Summary.Modified,
@@ -157,12 +157,20 @@ func (s *Server) DiffCommits(ctx context.Context, req *connect.Request[storagev1
 	if err != nil {
 		return nil, toConnectError(err)
 	}
+	baseCommitID, err := parseRequiredUUID(req.Msg.BaseCommitId)
+	if err != nil {
+		return nil, toConnectError(err)
+	}
+	sourceCommitID, err := parseRequiredUUID(req.Msg.SourceCommitId)
+	if err != nil {
+		return nil, toConnectError(err)
+	}
 	var res *disk.DiffResult
 	err = s.node.WithDisk(ctx, diskID, func(ds *disk.DiskStore) error {
 		var dErr error
 		res, dErr = ds.DiffCommits(ctx, disk.DiffCommitsOptions{
-			BaseCommitID:   req.Msg.BaseCommitId,
-			SourceCommitID: req.Msg.SourceCommitId,
+			BaseCommitID:   baseCommitID,
+			SourceCommitID: sourceCommitID,
 			PathPrefix:     req.Msg.PathPrefix,
 			ConflictsOnly:  req.Msg.ConflictsOnly,
 			PageSize:       req.Msg.PageSize,
@@ -203,10 +211,14 @@ func (s *Server) ReadCommitNode(ctx context.Context, req *connect.Request[storag
 	if err != nil {
 		return nil, toConnectError(err)
 	}
+	commitID, err := parseRequiredUUID(req.Msg.CommitId)
+	if err != nil {
+		return nil, toConnectError(err)
+	}
 	var res disk.CommitNodeResult
 	err = s.node.WithDisk(ctx, diskID, func(ds *disk.DiskStore) error {
 		var rErr error
-		res, rErr = ds.ReadCommitNode(ctx, req.Msg.CommitId, req.Msg.Ino, int64(req.Msg.Offset), int(req.Msg.Size))
+		res, rErr = ds.ReadCommitNode(ctx, commitID, req.Msg.Ino, int64(req.Msg.Offset), int(req.Msg.Size))
 		return rErr
 	})
 	if err != nil {
@@ -256,8 +268,8 @@ func (s *Server) MergeBranch(ctx context.Context, req *connect.Request[storagev1
 	}
 
 	resp := &storagev1.MergeBranchResponse{
-		LcaCommitId: res.BaseCommitID,
-		CommitId:    res.CommitID,
+		LcaCommitId: formatOptionalUUID(res.BaseCommitID),
+		CommitId:    formatOptionalUUID(res.CommitID),
 		FastForward: res.FastForward,
 		UpToDate:    res.UpToDate,
 		WriterEpoch: res.WriterEpoch,

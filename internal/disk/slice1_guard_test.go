@@ -31,7 +31,6 @@ func findDiskMarkers(t *testing.T, diskDir string) []string {
 }
 
 func TestStep1_PerDiskPebble_100CleanColdDisks_ListAndGetZeroOpens(t *testing.T) {
-	t.Parallel()
 	ctx := context.Background()
 	dataDir := t.TempDir()
 
@@ -844,7 +843,6 @@ func TestStep5_MaxOpenDisks_HardCapEvictsIdleFirstThenRejectsActiveOverflow(t *t
 }
 
 func TestStep5_100DisksConcurrentChurn_SharedCachesAndMonotonicMetrics(t *testing.T) {
-	t.Parallel()
 	ctx := context.Background()
 	dataDir := t.TempDir()
 

@@ -9,16 +9,15 @@ import (
 )
 
 type testDiskOptions struct {
-	Dir          string
-	DiskID       string
-	Name         string
-	MaxBytes     uint64
-	BlockSize    uint32
-	MaxPackSize  uint32
-	Now          func() time.Time
-	DiskIdleTTL  time.Duration
-	GCInterval   time.Duration
-	EnableGCWake bool
+	Dir         string
+	DiskID      string
+	Name        string
+	MaxBytes    uint64
+	BlockSize   uint32
+	MaxPackSize uint32
+	Now         func() time.Time
+	DiskIdleTTL time.Duration
+	GCIdleTTL   time.Duration
 }
 
 type testDisk struct {
@@ -35,13 +34,6 @@ func (td *testDisk) Close() error {
 }
 
 func openTestDisk(opts testDiskOptions) (*testDisk, error) {
-	gcMode := GCModeDisabled
-	if opts.GCInterval > 0 {
-		gcMode = GCModePeriodic
-	} else if opts.EnableGCWake {
-		gcMode = GCModeWakeOnly
-	}
-
 	blockSize := opts.BlockSize
 	if blockSize == 0 && opts.MaxPackSize > 0 && opts.MaxPackSize < DefaultBlockSize {
 		blockSize = MinBlockSize
@@ -53,8 +45,7 @@ func openTestDisk(opts testDiskOptions) (*testDisk, error) {
 		MaxPackSize: opts.MaxPackSize,
 		Now:         opts.Now,
 		DiskIdleTTL: opts.DiskIdleTTL,
-		GCMode:      gcMode,
-		GCInterval:  opts.GCInterval,
+		GCIdleTTL:   opts.GCIdleTTL,
 	})
 	if err != nil {
 		return nil, err

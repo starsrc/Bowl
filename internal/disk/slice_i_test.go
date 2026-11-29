@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"os"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -13,7 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestStep30_MetaCodecs_RoundTripWorkOwnedOwnedAndLogicalBytes(t *testing.T) {
+func TestStep30_MetaCodecs_RoundTripWorkOwnedAndOwnedBytes(t *testing.T) {
 	t.Parallel()
 
 	bm := BranchMeta{
@@ -22,7 +21,6 @@ func TestStep30_MetaCodecs_RoundTripWorkOwnedOwnedAndLogicalBytes(t *testing.T) 
 		WorkLayerID:    99,
 		WriterEpoch:    7,
 		WorkOwnedBytes: 12288,
-		LogicalBytes:   32768,
 		CreatedAt:      1000,
 		UpdatedAt:      2000,
 	}
@@ -37,7 +35,6 @@ func TestStep30_MetaCodecs_RoundTripWorkOwnedOwnedAndLogicalBytes(t *testing.T) 
 		LayerID:       88,
 		Kind:          CommitKindManual,
 		OwnedBytes:    16384,
-		LogicalBytes:  65536,
 		Message:       "accounting",
 		CreatedAt:     3000,
 	}
@@ -69,7 +66,6 @@ func TestStep30_QuotaAndAccounting_WriteOverwriteUnlinkTruncateFallocateOrphanAn
 	bm, err := disk.GetBranch(DefaultBranchName)
 	require.NoError(t, err)
 	require.Equal(t, uint64(8192), bm.WorkOwnedBytes)
-	require.Equal(t, uint64(8192), bm.LogicalBytes)
 
 	f2, err := disk.Create(ctx, DefaultBranchName, RootIno, "f2.bin", 0o644, 0, 0)
 	require.NoError(t, err)
@@ -95,16 +91,12 @@ func TestStep30_QuotaAndAccounting_WriteOverwriteUnlinkTruncateFallocateOrphanAn
 
 	require.NoError(t, disk.Unlink(ctx, DefaultBranchName, RootIno, "f2.bin", true))
 	require.Equal(t, uint64(16384), disk.UsedBytes())
-	bm, err = disk.GetBranch(DefaultBranchName)
-	require.NoError(t, err)
-	require.Equal(t, uint64(16384), bm.LogicalBytes)
 
 	require.NoError(t, disk.PurgeOrphanInode(ctx, DefaultBranchName, f2.Ino))
 	require.Equal(t, uint64(8192), disk.UsedBytes())
 	bm, err = disk.GetBranch(DefaultBranchName)
 	require.NoError(t, err)
 	require.Equal(t, uint64(8192), bm.WorkOwnedBytes)
-	require.Equal(t, uint64(8192), bm.LogicalBytes)
 
 	truncSize := uint64(5000)
 	_, err = disk.SetAttr(ctx, DefaultBranchName, f1.Ino, SetAttrReq{Size: &truncSize})
@@ -113,14 +105,12 @@ func TestStep30_QuotaAndAccounting_WriteOverwriteUnlinkTruncateFallocateOrphanAn
 	bm, err = disk.GetBranch(DefaultBranchName)
 	require.NoError(t, err)
 	require.Equal(t, uint64(5000), bm.WorkOwnedBytes)
-	require.Equal(t, uint64(5000), bm.LogicalBytes)
 
 	require.NoError(t, disk.Fallocate(ctx, DefaultBranchName, f1.Ino, 0, 4096, FallocPunchHole|FallocKeepSize))
 	require.Equal(t, uint64(904), disk.UsedBytes())
 	bm, err = disk.GetBranch(DefaultBranchName)
 	require.NoError(t, err)
 	require.Equal(t, uint64(904), bm.WorkOwnedBytes)
-	require.Equal(t, uint64(904), bm.LogicalBytes)
 
 	_, err = disk.Write(ctx, DefaultBranchName, f3.Ino, 65536, []byte("sparse"))
 	require.NoError(t, err)
@@ -172,7 +162,6 @@ func TestStep30_QuotaAndAccounting_WriteOverwriteUnlinkTruncateFallocateOrphanAn
 	bmReopened, err := reopened.GetBranch(DefaultBranchName)
 	require.NoError(t, err)
 	require.Equal(t, uint64(910), bmReopened.WorkOwnedBytes)
-	require.Equal(t, uint64(910), bmReopened.LogicalBytes)
 }
 
 func TestStep30_GitOpsAndMergeAccounting_CommitForkOrphanMigrationResetDeletePruneAndMerge(t *testing.T) {
@@ -203,21 +192,17 @@ func TestStep30_GitOpsAndMergeAccounting_CommitForkOrphanMigrationResetDeletePru
 	c1, err := disk.Commit(ctx, DefaultBranchName, "c1 with open orphan")
 	require.NoError(t, err)
 	require.Equal(t, uint64(4096), c1.OwnedBytes)
-	require.Equal(t, uint64(4096), c1.LogicalBytes)
 	require.Equal(t, uint64(6144), disk.UsedBytes())
 
 	mainAfterC1, err := disk.GetBranch(DefaultBranchName)
 	require.NoError(t, err)
 	require.Equal(t, uint64(2048), mainAfterC1.WorkOwnedBytes)
-	require.Equal(t, uint64(6144), mainAfterC1.LogicalBytes)
 
 	cFork, featBranch, err := disk.Fork(ctx, DefaultBranchName, "feat", "fork with orphan on main")
 	require.NoError(t, err)
 	require.Equal(t, uint64(0), cFork.LayerID)
 	require.Equal(t, uint64(0), cFork.OwnedBytes)
-	require.Equal(t, uint64(4096), cFork.LogicalBytes)
 	require.Equal(t, uint64(0), featBranch.WorkOwnedBytes)
-	require.Equal(t, uint64(4096), featBranch.LogicalBytes)
 	require.Equal(t, uint64(6144), disk.UsedBytes())
 
 	_, err = disk.MountBranch(ctx, DefaultBranchName, false, true, time.Minute)
@@ -226,7 +211,6 @@ func TestStep30_GitOpsAndMergeAccounting_CommitForkOrphanMigrationResetDeletePru
 	mainAfterMount, err := disk.GetBranch(DefaultBranchName)
 	require.NoError(t, err)
 	require.Equal(t, uint64(0), mainAfterMount.WorkOwnedBytes)
-	require.Equal(t, uint64(4096), mainAfterMount.LogicalBytes)
 	_, err = disk.EvictMounts(ctx, DefaultBranchName, "")
 	require.NoError(t, err)
 
@@ -237,7 +221,6 @@ func TestStep30_GitOpsAndMergeAccounting_CommitForkOrphanMigrationResetDeletePru
 	cMain, err := disk.Commit(ctx, DefaultBranchName, "main-only")
 	require.NoError(t, err)
 	require.Equal(t, uint64(3000), cMain.OwnedBytes)
-	require.Equal(t, uint64(7096), cMain.LogicalBytes)
 
 	fFeatNew, err := disk.Create(ctx, "feat", RootIno, "feat-only.bin", 0o644, 0, 0)
 	require.NoError(t, err)
@@ -246,7 +229,6 @@ func TestStep30_GitOpsAndMergeAccounting_CommitForkOrphanMigrationResetDeletePru
 	cFeat, err := disk.Commit(ctx, "feat", "feat-only")
 	require.NoError(t, err)
 	require.Equal(t, uint64(5000), cFeat.OwnedBytes)
-	require.Equal(t, uint64(9096), cFeat.LogicalBytes)
 	require.Equal(t, uint64(12096), disk.UsedBytes())
 
 	mergeRes, err := disk.Merge(ctx, MergeOptions{
@@ -259,13 +241,11 @@ func TestStep30_GitOpsAndMergeAccounting_CommitForkOrphanMigrationResetDeletePru
 	require.NoError(t, err)
 	require.Equal(t, CommitKindMerge, cMerge.Kind)
 	require.Equal(t, uint64(0), cMerge.OwnedBytes)
-	require.Equal(t, uint64(12096), cMerge.LogicalBytes)
 	require.Equal(t, uint64(12096), disk.UsedBytes())
 
 	mainAfterMerge, err := disk.GetBranch(DefaultBranchName)
 	require.NoError(t, err)
 	require.Equal(t, uint64(0), mainAfterMerge.WorkOwnedBytes)
-	require.Equal(t, uint64(12096), mainAfterMerge.LogicalBytes)
 
 	_, err = disk.Write(ctx, "feat", fFeatNew.Ino, 0, bytes.Repeat([]byte{0xee}, 4096))
 	require.NoError(t, err)
@@ -274,7 +254,6 @@ func TestStep30_GitOpsAndMergeAccounting_CommitForkOrphanMigrationResetDeletePru
 	featReset, err := disk.Reset(ctx, "feat", c1.ID)
 	require.NoError(t, err)
 	require.Equal(t, uint64(0), featReset.WorkOwnedBytes)
-	require.Equal(t, uint64(4096), featReset.LogicalBytes)
 	require.Equal(t, uint64(12096), disk.UsedBytes())
 
 	fFeatTemp, err := disk.Create(ctx, "feat", RootIno, "temp.bin", 0o644, 0, 0)
@@ -382,7 +361,7 @@ func TestStep30_ConcurrentBranchActorsCASQuotaAndCommitFailureRollback(t *testin
 	require.Equal(t, usedBefore, disk.UsedBytes())
 }
 
-func TestStep31_StatFSBranch_ReportsPerBranchLogicalUsedAndSharedDiskAvail(t *testing.T) {
+func TestStep31_StatFSBranch_UnifiedPoolQuotaAcrossBranches(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	ctx := context.Background()
@@ -418,12 +397,12 @@ func TestStep31_StatFSBranch_ReportsPerBranchLogicalUsedAndSharedDiskAvail(t *te
 	stMain, err := disk.StatFSBranch(ctx, DefaultBranchName)
 	require.NoError(t, err)
 	require.Equal(t, totalQuota, stMain.TotalBytes)
-	require.Equal(t, uint64(4*4096), stMain.UsedBytes)
+	require.Equal(t, uint64(40*4096), stMain.UsedBytes)
 	require.Equal(t, uint64(60*4096), stMain.AvailBytes)
 	require.Equal(t, DefaultStatFSBlockSize, stMain.Bsize)
 	require.Equal(t, DefaultStatFSBlockSize, stMain.Frsize)
 	require.Equal(t, uint64(100), stMain.Blocks)
-	require.Equal(t, uint64(96), stMain.Bfree)
+	require.Equal(t, uint64(60), stMain.Bfree)
 	require.Equal(t, uint64(60), stMain.Bavail)
 
 	stFeat, err := disk.StatFSBranch(ctx, "feat")
@@ -451,252 +430,12 @@ func TestStep31_StatFSBranch_ReportsPerBranchLogicalUsedAndSharedDiskAvail(t *te
 
 	stMainTiny, err := disk.StatFSBranch(ctx, DefaultBranchName)
 	require.NoError(t, err)
-	require.Equal(t, uint64(4*4096+5), stMainTiny.UsedBytes)
-	require.Equal(t, uint64(95), stMainTiny.Bfree)
+	require.Equal(t, uint64(40*4096+5), stMainTiny.UsedBytes)
+	require.Equal(t, uint64(59), stMainTiny.Bfree)
 	require.Equal(t, uint64(59), stMainTiny.Bavail)
 }
 
-func TestStep28_BackgroundGCWakeup_TriggersOnDeleteCommitPruneDeleteBranchAndReset(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	ctx := context.Background()
-
-	disk, err := openTestDisk(testDiskOptions{
-		Dir:          dir,
-		DiskID:       "disk-step28-gc-wake",
-		MaxBytes:     1 << 20,
-		BlockSize:    4096,
-		MaxPackSize:  8192,
-		GCInterval:   0,
-		EnableGCWake: true,
-	})
-	require.NoError(t, err)
-
-	initBranch, err := disk.GetBranch(DefaultBranchName)
-	require.NoError(t, err)
-	initCmtID := initBranch.HeadCommitID
-
-	f1, err := disk.Create(ctx, DefaultBranchName, RootIno, "c1.bin", 0o644, 0, 0)
-	require.NoError(t, err)
-	_, err = disk.Write(ctx, DefaultBranchName, f1.Ino, 0, bytes.Repeat([]byte{0x11}, 8192))
-	require.NoError(t, err)
-	c1, err := disk.Commit(ctx, DefaultBranchName, "c1")
-	require.NoError(t, err)
-
-	fKeep, err := disk.Create(ctx, DefaultBranchName, RootIno, "keep.bin", 0o644, 0, 0)
-	require.NoError(t, err)
-	_, err = disk.Write(ctx, DefaultBranchName, fKeep.Ino, 0, bytes.Repeat([]byte{0x22}, 4096))
-	require.NoError(t, err)
-
-	_, err = disk.Reset(ctx, DefaultBranchName, initCmtID)
-	require.NoError(t, err)
-	require.NoError(t, disk.DeleteCommit(ctx, c1.ID))
-
-	packsDir := disk.packs.dir
-	require.Eventually(t, func() bool {
-		_, statErr := os.Stat(packFilePath(packsDir, 1))
-		return errors.Is(statErr, os.ErrNotExist)
-	}, 3*time.Second, 10*time.Millisecond)
-
-	_, _, err = disk.Fork(ctx, DefaultBranchName, "ephemeral", "fork ephemeral")
-	require.NoError(t, err)
-	fBranch, err := disk.Create(ctx, "ephemeral", RootIno, "branch.bin", 0o644, 0, 0)
-	require.NoError(t, err)
-	_, err = disk.Write(ctx, "ephemeral", fBranch.Ino, 0, bytes.Repeat([]byte{0x33}, 8192))
-	require.NoError(t, err)
-	fSeal, err := disk.Create(ctx, DefaultBranchName, RootIno, "seal.bin", 0o644, 0, 0)
-	require.NoError(t, err)
-	_, err = disk.Write(ctx, DefaultBranchName, fSeal.Ino, 0, bytes.Repeat([]byte{0x44}, 8192))
-	require.NoError(t, err)
-	physBeforeDelBranch := disk.PackPhysicalBytes()
-
-	require.NoError(t, disk.DeleteBranch(ctx, "ephemeral"))
-	require.Eventually(t, func() bool {
-		return disk.PackPhysicalBytes() < physBeforeDelBranch
-	}, 3*time.Second, 10*time.Millisecond)
-
-	_, err = disk.Commit(ctx, DefaultBranchName, "commit seal")
-	require.NoError(t, err)
-	fDropWork, err := disk.Create(ctx, DefaultBranchName, RootIno, "drop-work.bin", 0o644, 0, 0)
-	require.NoError(t, err)
-	_, err = disk.Write(ctx, DefaultBranchName, fDropWork.Ino, 0, bytes.Repeat([]byte{0x55}, 16384))
-	require.NoError(t, err)
-	physBeforeReset := disk.PackPhysicalBytes()
-
-	_, err = disk.Reset(ctx, DefaultBranchName, initCmtID)
-	require.NoError(t, err)
-	require.Eventually(t, func() bool {
-		return disk.PackPhysicalBytes() < physBeforeReset
-	}, 3*time.Second, 10*time.Millisecond)
-
-	physBeforePrune := disk.PackPhysicalBytes()
-	pruned, err := disk.PruneCommits(ctx)
-	require.NoError(t, err)
-	require.Positive(t, pruned)
-	require.Eventually(t, func() bool {
-		return disk.PackPhysicalBytes() < physBeforePrune
-	}, 3*time.Second, 10*time.Millisecond)
-
-	for range 16 {
-		disk.TriggerGC()
-	}
-	require.NoError(t, disk.Close())
-	disk.TriggerGC()
-}
-
-func TestStep29_ActivePackGC_InspectsConditionallySealsAndReclaimsLowWatermarkPack(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	ctx := context.Background()
-
-	disk, err := openTestDisk(testDiskOptions{
-		Dir:         dir,
-		DiskID:      "disk-step29-active-gc",
-		MaxBytes:    1 << 20,
-		BlockSize:   4096,
-		MaxPackSize: 64 << 10,
-	})
-	require.NoError(t, err)
-	t.Cleanup(func() {
-		require.NoError(t, disk.Close())
-	})
-
-	fDead, err := disk.Create(ctx, DefaultBranchName, RootIno, "dead.bin", 0o644, 0, 0)
-	require.NoError(t, err)
-	_, err = disk.Write(ctx, DefaultBranchName, fDead.Ino, 0, bytes.Repeat([]byte{0x11}, 4096))
-	require.NoError(t, err)
-	require.NoError(t, disk.Unlink(ctx, DefaultBranchName, RootIno, "dead.bin", false))
-
-	require.Equal(t, uint64(4096), disk.PackPhysicalBytes())
-	sealedWrong, err := disk.packs.SealActiveIf(ctx, 999)
-	require.NoError(t, err)
-	require.False(t, sealedWrong)
-
-	statsZero, err := disk.RunGC(ctx)
-	require.NoError(t, err)
-	require.Equal(t, 1, statsZero.PacksDeleted)
-	require.Equal(t, uint64(4096), statsZero.BytesReclaimed)
-	require.Zero(t, disk.PackPhysicalBytes())
-
-	fKeep, err := disk.Create(ctx, DefaultBranchName, RootIno, "keep.bin", 0o644, 0, 0)
-	require.NoError(t, err)
-	keepPayload := bytes.Repeat([]byte{0x22}, 4096)
-	_, err = disk.Write(ctx, DefaultBranchName, fKeep.Ino, 0, keepPayload)
-	require.NoError(t, err)
-
-	fDrop, err := disk.Create(ctx, DefaultBranchName, RootIno, "drop.bin", 0o644, 0, 0)
-	require.NoError(t, err)
-	_, err = disk.Write(ctx, DefaultBranchName, fDrop.Ino, 0, bytes.Repeat([]byte{0x33}, 4096))
-	require.NoError(t, err)
-	require.NoError(t, disk.Unlink(ctx, DefaultBranchName, RootIno, "drop.bin", false))
-
-	statsHalf, err := disk.RunGC(ctx)
-	require.NoError(t, err)
-	require.Equal(t, 1, statsHalf.PacksDeleted)
-	require.Equal(t, 1, statsHalf.BlocksRelocated)
-	require.Equal(t, uint64(8192), statsHalf.BytesReclaimed)
-	require.Equal(t, uint64(4096), disk.PackPhysicalBytes())
-
-	gotKeep, err := disk.Read(ctx, DefaultBranchName, fKeep.Ino, 0, 4096)
-	require.NoError(t, err)
-	require.Equal(t, keepPayload, gotKeep)
-
-	inspBefore, err := disk.packs.GCInspectionSnapshot(ctx)
-	require.NoError(t, err)
-	require.Positive(t, inspBefore.ActivePackID)
-	require.Equal(t, uint64(4096), inspBefore.ActivePackSize)
-	require.False(t, inspBefore.ActiveInFlight)
-
-	statsHigh, err := disk.RunGC(ctx)
-	require.NoError(t, err)
-	require.Zero(t, statsHigh.PacksDeleted)
-
-	inspAfter, err := disk.packs.GCInspectionSnapshot(ctx)
-	require.NoError(t, err)
-	require.Equal(t, inspBefore.ActivePackID, inspAfter.ActivePackID)
-}
-
-func TestStep29_ActivePackGC_PreservesConcurrentWriteAndInFlightBlockBetweenScanAndSeal(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	ctx := context.Background()
-
-	disk, err := openTestDisk(testDiskOptions{
-		Dir:         dir,
-		DiskID:      "disk-step29-race",
-		MaxBytes:    1 << 20,
-		BlockSize:   4096,
-		MaxPackSize: 64 << 10,
-	})
-	require.NoError(t, err)
-	t.Cleanup(func() {
-		require.NoError(t, disk.Close())
-	})
-
-	fDead, err := disk.Create(ctx, DefaultBranchName, RootIno, "dead1.bin", 0o644, 0, 0)
-	require.NoError(t, err)
-	_, err = disk.Write(ctx, DefaultBranchName, fDead.Ino, 0, bytes.Repeat([]byte{0x10}, 4096))
-	require.NoError(t, err)
-	require.NoError(t, disk.Unlink(ctx, DefaultBranchName, RootIno, "dead1.bin", false))
-
-	fRace, err := disk.Create(ctx, DefaultBranchName, RootIno, "concurrent.bin", 0o644, 0, 0)
-	require.NoError(t, err)
-	racePayload := bytes.Repeat([]byte{0x9a}, 4096)
-
-	injectedWrite := false
-	disk.beforeGCSealActiveHook = func(uint64) error {
-		if !injectedWrite {
-			injectedWrite = true
-			_, wErr := disk.Write(ctx, DefaultBranchName, fRace.Ino, 0, racePayload)
-			return wErr
-		}
-		return nil
-	}
-
-	stats, err := disk.RunGC(ctx)
-	require.NoError(t, err)
-	require.True(t, injectedWrite)
-	require.Equal(t, 1, stats.PacksDeleted)
-	require.Equal(t, 1, stats.BlocksRelocated)
-
-	gotRace, err := disk.Read(ctx, DefaultBranchName, fRace.Ino, 0, 4096)
-	require.NoError(t, err)
-	require.Equal(t, racePayload, gotRace)
-
-	fDead2, err := disk.Create(ctx, DefaultBranchName, RootIno, "dead2.bin", 0o644, 0, 0)
-	require.NoError(t, err)
-	_, err = disk.Write(ctx, DefaultBranchName, fDead2.Ino, 0, bytes.Repeat([]byte{0x20}, 8192))
-	require.NoError(t, err)
-	require.NoError(t, disk.Unlink(ctx, DefaultBranchName, RootIno, "dead2.bin", false))
-
-	var pinnedRefs []BlobRef
-	disk.beforeGCSealActiveHook = func(uint64) error {
-		refs, appErr := disk.packs.AppendBlocks(ctx, [][]byte{bytes.Repeat([]byte{0x55}, 4096)})
-		if appErr != nil {
-			return appErr
-		}
-		pinnedRefs = refs
-		return nil
-	}
-
-	statsInFlight, err := disk.RunGC(ctx)
-	require.NoError(t, err)
-	require.NotEmpty(t, pinnedRefs)
-	require.Zero(t, statsInFlight.PacksDeleted)
-
-	disk.beforeGCSealActiveHook = nil
-	disk.packs.ReleaseInFlight(pinnedRefs)
-
-	statsCleanup, err := disk.RunGC(ctx)
-	require.NoError(t, err)
-	require.Equal(t, 1, statsCleanup.PacksDeleted)
-
-	gotRaceStill, err := disk.Read(ctx, DefaultBranchName, fRace.Ino, 0, 4096)
-	require.NoError(t, err)
-	require.Equal(t, racePayload, gotRaceStill)
-}
-
-func TestStep30_FastForwardMergeAndCommittedFileCoWTruncateFallocateAndReopen(t *testing.T) {
+func TestStep30_FastForwardMergeAndCommittedFileZeroPackIOTruncateFallocateAndReopen(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	ctx := context.Background()
@@ -717,7 +456,6 @@ func TestStep30_FastForwardMergeAndCommittedFileCoWTruncateFallocateAndReopen(t 
 	c1, err := disk.Commit(ctx, DefaultBranchName, "c1")
 	require.NoError(t, err)
 	require.Equal(t, uint64(8192), c1.OwnedBytes)
-	require.Equal(t, uint64(8192), c1.LogicalBytes)
 
 	_, _, err = disk.Fork(ctx, DefaultBranchName, "ff-src", "fork ff-src")
 	require.NoError(t, err)
@@ -728,7 +466,6 @@ func TestStep30_FastForwardMergeAndCommittedFileCoWTruncateFallocateAndReopen(t 
 	cFF, err := disk.Commit(ctx, "ff-src", "ff commit")
 	require.NoError(t, err)
 	require.Equal(t, uint64(4096), cFF.OwnedBytes)
-	require.Equal(t, uint64(12288), cFF.LogicalBytes)
 
 	usedBeforeFF := disk.UsedBytes()
 	require.Equal(t, uint64(12288), usedBeforeFF)
@@ -744,24 +481,34 @@ func TestStep30_FastForwardMergeAndCommittedFileCoWTruncateFallocateAndReopen(t 
 	mainAfterFF, err := disk.GetBranch(DefaultBranchName)
 	require.NoError(t, err)
 	require.Equal(t, uint64(0), mainAfterFF.WorkOwnedBytes)
-	require.Equal(t, uint64(12288), mainAfterFF.LogicalBytes)
 
+	physBeforeHoles := disk.PackPhysicalBytes()
 	truncSize := uint64(1000)
 	_, err = disk.SetAttr(ctx, DefaultBranchName, f1.Ino, SetAttrReq{Size: &truncSize})
 	require.NoError(t, err)
+	require.Equal(t, physBeforeHoles, disk.PackPhysicalBytes())
 
 	mainAfterTrunc, err := disk.GetBranch(DefaultBranchName)
 	require.NoError(t, err)
-	require.Equal(t, uint64(1000), mainAfterTrunc.WorkOwnedBytes)
-	require.Equal(t, uint64(5096), mainAfterTrunc.LogicalBytes)
-	require.Equal(t, uint64(12288+1000), disk.UsedBytes())
+	require.Equal(t, uint64(0), mainAfterTrunc.WorkOwnedBytes)
+	require.Equal(t, uint64(12288), disk.UsedBytes())
 
 	require.NoError(t, disk.Fallocate(ctx, DefaultBranchName, f2.Ino, 100, 200, FallocPunchHole|FallocKeepSize))
+	require.Equal(t, physBeforeHoles, disk.PackPhysicalBytes())
 	mainAfterFalloc, err := disk.GetBranch(DefaultBranchName)
 	require.NoError(t, err)
-	require.Equal(t, uint64(1000+4096), mainAfterFalloc.WorkOwnedBytes)
-	require.Equal(t, uint64(5096), mainAfterFalloc.LogicalBytes)
-	require.Equal(t, uint64(12288+1000+4096), disk.UsedBytes())
+	require.Equal(t, uint64(0), mainAfterFalloc.WorkOwnedBytes)
+	require.Equal(t, uint64(12288), disk.UsedBytes())
+
+	gotF1, err := disk.Read(ctx, DefaultBranchName, f1.Ino, 0, 2000)
+	require.NoError(t, err)
+	require.Equal(t, bytes.Repeat([]byte{0xaa}, 1000), gotF1)
+
+	gotF2, err := disk.Read(ctx, DefaultBranchName, f2.Ino, 0, 4096)
+	require.NoError(t, err)
+	wantF2 := bytes.Repeat([]byte{0xbb}, 4096)
+	clear(wantF2[100:300])
+	require.Equal(t, wantF2, gotF2)
 
 	require.NoError(t, disk.Close())
 
@@ -770,13 +517,11 @@ func TestStep30_FastForwardMergeAndCommittedFileCoWTruncateFallocateAndReopen(t 
 	t.Cleanup(func() {
 		require.NoError(t, reopened.Close())
 	})
-	require.Equal(t, uint64(12288+1000+4096), reopened.UsedBytes())
+	require.Equal(t, uint64(12288), reopened.UsedBytes())
 	bmReopened, err := reopened.GetBranch(DefaultBranchName)
 	require.NoError(t, err)
-	require.Equal(t, uint64(1000+4096), bmReopened.WorkOwnedBytes)
-	require.Equal(t, uint64(5096), bmReopened.LogicalBytes)
+	require.Equal(t, uint64(0), bmReopened.WorkOwnedBytes)
 	cFFReopened, err := reopened.GetCommit(cFF.ID)
 	require.NoError(t, err)
 	require.Equal(t, uint64(4096), cFFReopened.OwnedBytes)
-	require.Equal(t, uint64(12288), cFFReopened.LogicalBytes)
 }

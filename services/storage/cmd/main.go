@@ -89,12 +89,6 @@ func runWithConfig(ctx context.Context, cfg *config.Config) error {
 		addCleanup("tracer provider", tp.Shutdown)
 	}
 
-	gcMode := disk.GCModePeriodic
-	gcInterval := cfg.Meta.GCInterval()
-	if gcInterval == 0 {
-		gcMode = disk.GCModeWakeOnly
-	}
-
 	node, err := disk.OpenNode(disk.NodeOptions{
 		DataDir:           cfg.Meta.DataDir(),
 		CacheSizeBytes:    cfg.Meta.CacheSizeBytes(),
@@ -104,8 +98,7 @@ func runWithConfig(ctx context.Context, cfg *config.Config) error {
 		MaxOpenDisks:      cfg.Meta.MaxOpenDisks(),
 		Logger:            obsRT.Logger(),
 		DiskIdleTTL:       cfg.Meta.DiskIdleTTL(),
-		GCMode:            gcMode,
-		GCInterval:        gcInterval,
+		GCIdleTTL:         cfg.Meta.GCIdleTTL(),
 	})
 	if err != nil {
 		return abort(fmt.Errorf("open node store: %w", err))

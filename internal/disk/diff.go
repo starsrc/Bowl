@@ -5,7 +5,6 @@ import (
 	"container/heap"
 	"context"
 	"errors"
-	"slices"
 	"sort"
 	"strings"
 
@@ -77,39 +76,11 @@ func (v layerView) readAllXattrs(ino uint64) (map[string][]byte, error) {
 	return out, nil
 }
 
-func (v layerView) readAllDataRefs(ino uint64) (map[uint64]BlobRef, error) {
-	out := make(map[uint64]BlobRef)
-	if v.r == nil || len(v.layers) == 0 {
-		return out, nil
+func (v layerView) readEffectiveExtents(ino, fileSize uint64) ([]Extent, error) {
+	if v.r == nil || len(v.layers) == 0 || fileSize == 0 {
+		return nil, nil
 	}
-	err := overlayScanFirstWins(
-		v.r,
-		v.layers,
-		func(layerID uint64) []byte { return v.keys.LayerDataPrefix(layerID, ino) },
-		func(rawKey []byte) (uint64, bool, error) {
-			_, _, blkIdx, decKeyErr := v.keys.DecodeLayerDataKey(rawKey)
-			return blkIdx, true, decKeyErr
-		},
-		func(_ int, blkIdx uint64, rawVal []byte) error {
-			tag, payload, decErr := DecodeEnvelope(rawVal)
-			if decErr != nil {
-				return decErr
-			}
-			if tag == TagTombstone {
-				return nil
-			}
-			ref, refErr := DecodeBlobRef(payload)
-			if refErr != nil {
-				return refErr
-			}
-			out[blkIdx] = ref
-			return nil
-		},
-	)
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
+	return resolveEffectiveExtents(v.r, v.keys, v.layers, ino, fileSize)
 }
 
 func (v layerView) scanParentDirs(ino uint64) ([]uint64, error) {
@@ -265,8 +236,8 @@ func discoverDirtySet(base, target, source layerView, targetIsBase bool) (*dirty
 					return nil, decErr
 				}
 				ds.dirtyInos[ino] = struct{}{}
-			case len(sub) == LayerDataKeyLen && bytes.Equal(sub[10:16], layerDataTagBytes):
-				_, ino, _, decErr := dk.DecodeLayerDataKey(k)
+			case len(sub) == LayerExtentKeyLen && bytes.Equal(sub[10:13], layerExtentTagBytes):
+				_, ino, _, decErr := dk.DecodeLayerExtentKey(k)
 				if decErr != nil {
 					_ = iter.Close()
 					return nil, decErr
@@ -502,7 +473,6 @@ func (h *dirSliceHeap) Pop() any {
 type treeCompareCtx struct {
 	ctx          context.Context
 	disk         *DiskStore
-	rv           *readView
 	base         layerView
 	target       layerView
 	source       layerView
@@ -510,14 +480,13 @@ type treeCompareCtx struct {
 	dirty        *dirtySet
 }
 
-func newTreeCompareCtx(ctx context.Context, disk *DiskStore, rv *readView, base, target, source layerView, targetIsBase bool, dirty *dirtySet) *treeCompareCtx {
+func newTreeCompareCtx(ctx context.Context, disk *DiskStore, base, target, source layerView, targetIsBase bool, dirty *dirtySet) *treeCompareCtx {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	return &treeCompareCtx{
 		ctx:          ctx,
 		disk:         disk,
-		rv:           rv,
 		base:         base,
 		target:       target,
 		source:       source,
@@ -559,58 +528,61 @@ func isAllZero(b []byte) bool {
 	return true
 }
 
-func blockLogicalLen(fileSize, blockIdx uint64, blockSize uint32) uint64 {
-	blkSz := uint64(blockSize)
-	start := blockIdx * blkSz
-	if start >= fileSize {
-		return 0
+const diffCompareChunkBytes uint64 = 256 << 10
+
+func (tc *treeCompareCtx) extentSliceIsZero(ext Extent, start, end uint64) (bool, error) {
+	if end <= start {
+		return true, nil
 	}
-	return min(blkSz, fileSize-start)
+	var buf []byte
+	for pos := start; pos < end; {
+		segLen := min(end-pos, diffCompareChunkBytes)
+		if uint64(len(buf)) < segLen {
+			buf = make([]byte, segLen)
+		}
+		chunk := buf[:segLen]
+		physOff := ext.Val.PackOff + uint32(pos-ext.LogicalStart)
+		if err := tc.disk.packs.ReadAt(ext.Val.PackID, physOff, chunk); err != nil {
+			return false, err
+		}
+		if !isAllZero(chunk) {
+			return false, nil
+		}
+		pos += segLen
+	}
+	return true, nil
 }
 
-func (tc *treeCompareCtx) singleBlockIsZero(fileSize, blockIdx uint64, ref BlobRef) (bool, error) {
-	logicalLen := blockLogicalLen(fileSize, blockIdx, tc.disk.blockSize)
-	if logicalLen == 0 {
+func (tc *treeCompareCtx) extentSlicesEqual(extA, extB Extent, start, end uint64) (bool, error) {
+	if end <= start {
 		return true, nil
 	}
-	readLen := min(uint64(ref.Length), logicalLen)
-	if readLen == 0 {
+	offA := extA.Val.PackOff + uint32(start-extA.LogicalStart)
+	offB := extB.Val.PackOff + uint32(start-extB.LogicalStart)
+	if extA.Val.PackID == extB.Val.PackID && offA == offB {
 		return true, nil
 	}
-	data, err := tc.rv.readBlock(ref)
-	if err != nil {
-		return false, err
-	}
-	return isAllZero(data[:readLen]), nil
-}
-
-func (tc *treeCompareCtx) blocksEqual(fileSize, blockIdx uint64, refA, refB BlobRef) (bool, error) {
-	if refA == refB {
-		return true, nil
-	}
-	logicalLen := blockLogicalLen(fileSize, blockIdx, tc.disk.blockSize)
-	if logicalLen == 0 {
-		return true, nil
-	}
-	dataA, err := tc.rv.readBlock(refA)
-	if err != nil {
-		return false, err
-	}
-	dataB, err := tc.rv.readBlock(refB)
-	if err != nil {
-		return false, err
-	}
-	lenA := min(uint64(len(dataA)), logicalLen)
-	lenB := min(uint64(len(dataB)), logicalLen)
-	common := min(lenA, lenB)
-	if !bytes.Equal(dataA[:common], dataB[:common]) {
-		return false, nil
-	}
-	if lenA > common && !isAllZero(dataA[common:lenA]) {
-		return false, nil
-	}
-	if lenB > common && !isAllZero(dataB[common:lenB]) {
-		return false, nil
+	var bufA, bufB []byte
+	for pos := start; pos < end; {
+		segLen := min(end-pos, diffCompareChunkBytes)
+		if uint64(len(bufA)) < segLen {
+			bufA = make([]byte, segLen)
+			bufB = make([]byte, segLen)
+		}
+		chunkA := bufA[:segLen]
+		chunkB := bufB[:segLen]
+		pOffA := extA.Val.PackOff + uint32(pos-extA.LogicalStart)
+		pOffB := extB.Val.PackOff + uint32(pos-extB.LogicalStart)
+		if err := tc.disk.packs.ReadAt(extA.Val.PackID, pOffA, chunkA); err != nil {
+			return false, err
+		}
+		if err := tc.disk.packs.ReadAt(extB.Val.PackID, pOffB, chunkB); err != nil {
+			return false, err
+		}
+		if !bytes.Equal(chunkA, chunkB) {
+			return false, nil
+		}
+		pos += segLen
 	}
 	return true, nil
 }
@@ -621,46 +593,63 @@ func (tc *treeCompareCtx) regDataEqual(viewA layerView, a *Inode, viewB layerVie
 			return true, nil
 		}
 	}
-	refsA, err := viewA.readAllDataRefs(a.Ino)
+	extsA, err := viewA.readEffectiveExtents(a.Ino, a.Size)
 	if err != nil {
 		return false, err
 	}
-	refsB, err := viewB.readAllDataRefs(b.Ino)
+	extsB, err := viewB.readEffectiveExtents(b.Ino, b.Size)
 	if err != nil {
 		return false, err
 	}
-	allIndices := make([]uint64, 0, len(refsA)+len(refsB))
-	seen := make(map[uint64]struct{}, len(refsA)+len(refsB))
-	for idx := range refsA {
-		seen[idx] = struct{}{}
-		allIndices = append(allIndices, idx)
-	}
-	for idx := range refsB {
-		if _, ok := seen[idx]; !ok {
-			allIndices = append(allIndices, idx)
-		}
-	}
-	slices.Sort(allIndices)
 
-	for _, idx := range allIndices {
-		refA, hasA := refsA[idx]
-		refB, hasB := refsB[idx]
+	i, j := 0, 0
+	var pos uint64
+	for pos < a.Size {
+		for i < len(extsA) && extsA[i].LogicalEnd <= pos {
+			i++
+		}
+		for j < len(extsB) && extsB[j].LogicalEnd <= pos {
+			j++
+		}
+		inA := i < len(extsA) && extsA[i].LogicalStart <= pos
+		inB := j < len(extsB) && extsB[j].LogicalStart <= pos
 		switch {
-		case hasA && !hasB:
-			eq, zErr := tc.singleBlockIsZero(a.Size, idx, refA)
+		case !inA && !inB:
+			nextPos := a.Size
+			if i < len(extsA) && extsA[i].LogicalStart < nextPos {
+				nextPos = extsA[i].LogicalStart
+			}
+			if j < len(extsB) && extsB[j].LogicalStart < nextPos {
+				nextPos = extsB[j].LogicalStart
+			}
+			pos = nextPos
+		case inA && !inB:
+			segEnd := extsA[i].LogicalEnd
+			if j < len(extsB) && extsB[j].LogicalStart < segEnd {
+				segEnd = extsB[j].LogicalStart
+			}
+			eq, zErr := tc.extentSliceIsZero(extsA[i], pos, segEnd)
 			if zErr != nil || !eq {
 				return false, zErr
 			}
-		case !hasA && hasB:
-			eq, zErr := tc.singleBlockIsZero(b.Size, idx, refB)
+			pos = segEnd
+		case !inA && inB:
+			segEnd := extsB[j].LogicalEnd
+			if i < len(extsA) && extsA[i].LogicalStart < segEnd {
+				segEnd = extsA[i].LogicalStart
+			}
+			eq, zErr := tc.extentSliceIsZero(extsB[j], pos, segEnd)
 			if zErr != nil || !eq {
 				return false, zErr
 			}
+			pos = segEnd
 		default:
-			eq, bErr := tc.blocksEqual(a.Size, idx, refA, refB)
-			if bErr != nil || !eq {
-				return false, bErr
+			segEnd := min(extsA[i].LogicalEnd, extsB[j].LogicalEnd)
+			eq, eqErr := tc.extentSlicesEqual(extsA[i], extsB[j], pos, segEnd)
+			if eqErr != nil || !eq {
+				return false, eqErr
 			}
+			pos = segEnd
 		}
 	}
 	return true, nil
@@ -1795,7 +1784,6 @@ func (tc *treeCompareCtx) analyzeRootInode(requirePresent bool) (*analyzedNode, 
 }
 
 type diffRunParams struct {
-	rv                   *readView
 	baseCommitID         uint64
 	targetCommitID       uint64
 	sourceCommitID       uint64
@@ -1850,7 +1838,7 @@ func (d *DiskStore) diffViews(ctx context.Context, p diffRunParams) (*DiffResult
 		return res, nil
 	}
 
-	tc := newTreeCompareCtx(ctx, d, p.rv, p.baseView, p.targetView, p.sourceView, p.targetIsBase, dirty)
+	tc := newTreeCompareCtx(ctx, d, p.baseView, p.targetView, p.sourceView, p.targetIsBase, dirty)
 
 	var allMatched []*DiffEntry
 	hlTracker := newTargetHardlinkTracker()
@@ -1981,48 +1969,47 @@ func (d *DiskStore) Diff(ctx context.Context, opts DiffOptions) (*DiffResult, er
 	}
 
 	dk := d.keys
-	rv := d.openReadView()
-	defer func() { _ = rv.Close() }()
+	snap, snapGen := d.newReadSnapshot()
+	defer func() { _ = snap.Close() }()
 
-	srcBranch, err := readBranchMeta(rv.snap, dk, opts.SourceBranch)
+	srcBranch, err := readBranchMeta(snap, dk, opts.SourceBranch)
 	if err != nil {
 		return nil, err
 	}
-	tgtBranch, err := readBranchMeta(rv.snap, dk, opts.TargetBranch)
-	if err != nil {
-		return nil, err
-	}
-
-	lca, err := findLCA(rv.snap, dk, srcBranch.HeadCommitID, tgtBranch.HeadCommitID)
+	tgtBranch, err := readBranchMeta(snap, dk, opts.TargetBranch)
 	if err != nil {
 		return nil, err
 	}
 
-	_, baseLayers, err := d.resolveCommitLayersWithGen(rv.snap, lca, rv.snapGen)
+	lca, err := findLCA(snap, dk, srcBranch.HeadCommitID, tgtBranch.HeadCommitID)
+	if err != nil {
+		return nil, err
+	}
+
+	_, baseLayers, err := d.resolveCommitLayersWithGen(snap, lca, snapGen)
 	if err != nil {
 		return nil, err
 	}
 	targetIsBase := tgtBranch.HeadCommitID == lca
 	targetLayers := baseLayers
 	if !targetIsBase {
-		_, targetLayers, err = d.resolveCommitLayersWithGen(rv.snap, tgtBranch.HeadCommitID, rv.snapGen)
+		_, targetLayers, err = d.resolveCommitLayersWithGen(snap, tgtBranch.HeadCommitID, snapGen)
 		if err != nil {
 			return nil, err
 		}
 	}
-	_, sourceLayers, err := d.resolveCommitLayersWithGen(rv.snap, srcBranch.HeadCommitID, rv.snapGen)
+	_, sourceLayers, err := d.resolveCommitLayersWithGen(snap, srcBranch.HeadCommitID, snapGen)
 	if err != nil {
 		return nil, err
 	}
 
 	return d.diffViews(ctx, diffRunParams{
-		rv:                   rv,
 		baseCommitID:         lca,
 		targetCommitID:       tgtBranch.HeadCommitID,
 		sourceCommitID:       srcBranch.HeadCommitID,
-		baseView:             layerView{r: rv.snap, keys: dk, layers: baseLayers},
-		targetView:           layerView{r: rv.snap, keys: dk, layers: targetLayers},
-		sourceView:           layerView{r: rv.snap, keys: dk, layers: sourceLayers},
+		baseView:             layerView{r: snap, keys: dk, layers: baseLayers},
+		targetView:           layerView{r: snap, keys: dk, layers: targetLayers},
+		sourceView:           layerView{r: snap, keys: dk, layers: sourceLayers},
 		targetIsBase:         targetIsBase,
 		includeTargetSummary: true,
 		pathPrefix:           opts.PathPrefix,
@@ -2041,27 +2028,26 @@ func (d *DiskStore) DiffCommits(ctx context.Context, opts DiffCommitsOptions) (*
 	}
 
 	dk := d.keys
-	rv := d.openReadView()
-	defer func() { _ = rv.Close() }()
+	snap, snapGen := d.newReadSnapshot()
+	defer func() { _ = snap.Close() }()
 
-	_, baseLayers, err := d.resolveCommitLayersWithGen(rv.snap, opts.BaseCommitID, rv.snapGen)
+	_, baseLayers, err := d.resolveCommitLayersWithGen(snap, opts.BaseCommitID, snapGen)
 	if err != nil {
 		return nil, err
 	}
-	_, sourceLayers, err := d.resolveCommitLayersWithGen(rv.snap, opts.SourceCommitID, rv.snapGen)
+	_, sourceLayers, err := d.resolveCommitLayersWithGen(snap, opts.SourceCommitID, snapGen)
 	if err != nil {
 		return nil, err
 	}
 
-	baseView := layerView{r: rv.snap, keys: dk, layers: baseLayers}
+	baseView := layerView{r: snap, keys: dk, layers: baseLayers}
 	return d.diffViews(ctx, diffRunParams{
-		rv:                   rv,
 		baseCommitID:         opts.BaseCommitID,
 		targetCommitID:       opts.BaseCommitID,
 		sourceCommitID:       opts.SourceCommitID,
 		baseView:             baseView,
 		targetView:           baseView,
-		sourceView:           layerView{r: rv.snap, keys: dk, layers: sourceLayers},
+		sourceView:           layerView{r: snap, keys: dk, layers: sourceLayers},
 		targetIsBase:         true,
 		includeTargetSummary: false,
 		pathPrefix:           opts.PathPrefix,
@@ -2080,14 +2066,14 @@ func (d *DiskStore) DiffWork(ctx context.Context, branch string, opts DiffWorkOp
 	}
 
 	dk := d.keys
-	rv := d.openReadView()
-	defer func() { _ = rv.Close() }()
+	snap, snapGen := d.newReadSnapshot()
+	defer func() { _ = snap.Close() }()
 
-	bm, err := readBranchMeta(rv.snap, dk, branch)
+	bm, err := readBranchMeta(snap, dk, branch)
 	if err != nil {
 		return nil, err
 	}
-	_, headLayers, err := d.resolveCommitLayersWithGen(rv.snap, bm.HeadCommitID, rv.snapGen)
+	_, headLayers, err := d.resolveCommitLayersWithGen(snap, bm.HeadCommitID, snapGen)
 	if err != nil {
 		return nil, err
 	}
@@ -2099,15 +2085,14 @@ func (d *DiskStore) DiffWork(ctx context.Context, branch string, opts DiffWorkOp
 		sourceLayers = append(sourceLayers, headLayers...)
 	}
 
-	baseView := layerView{r: rv.snap, keys: dk, layers: headLayers}
+	baseView := layerView{r: snap, keys: dk, layers: headLayers}
 	return d.diffViews(ctx, diffRunParams{
-		rv:                   rv,
 		baseCommitID:         bm.HeadCommitID,
 		targetCommitID:       bm.HeadCommitID,
 		sourceCommitID:       0,
 		baseView:             baseView,
 		targetView:           baseView,
-		sourceView:           layerView{r: rv.snap, keys: dk, layers: sourceLayers},
+		sourceView:           layerView{r: snap, keys: dk, layers: sourceLayers},
 		targetIsBase:         true,
 		includeTargetSummary: false,
 		pathPrefix:           opts.PathPrefix,

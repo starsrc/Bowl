@@ -52,7 +52,7 @@ var isolatedConfigEnvKeys = []string{
 	"STORAGE_OPEN_KEEP_CACHE",
 	"STORAGE_OPEN_DIR_CACHE",
 	"STORAGE_DISK_IDLE_TTL",
-	"STORAGE_GC_INTERVAL",
+	"STORAGE_GC_IDLE_TTL",
 	"STORAGE_CACHE_SIZE_BYTES",
 	"STORAGE_MEMTABLE_SIZE_BYTES",
 	"STORAGE_FILE_CACHE_SIZE",
@@ -135,7 +135,7 @@ func TestConfigLoad_GivenMinimalRequiredEnv_WhenLoaded_ThenAppliesDefaults(t *te
 	require.False(t, cfg.Meta.OpenKeepCache(), "默认应关闭文件页缓存保留")
 	require.False(t, cfg.Meta.OpenDirCache(), "默认应关闭目录缓存保留")
 	require.Equal(t, config.DefaultDiskIdleTTL, cfg.Meta.DiskIdleTTL(), "默认空闲淘汰时长 want=%s, got=%s", config.DefaultDiskIdleTTL, cfg.Meta.DiskIdleTTL())
-	require.Equal(t, config.DefaultGCInterval, cfg.Meta.GCInterval(), "默认 GC 间隔 want=%s, got=%s", config.DefaultGCInterval, cfg.Meta.GCInterval())
+	require.Equal(t, config.DefaultGCIdleTTL, cfg.Meta.GCIdleTTL(), "默认空闲 GC 时长 want=%s, got=%s", config.DefaultGCIdleTTL, cfg.Meta.GCIdleTTL())
 	require.Equal(t, config.DefaultCacheSizeBytes, cfg.Meta.CacheSizeBytes())
 	require.Equal(t, config.DefaultMemTableSizeBytes, cfg.Meta.MemTableSizeBytes())
 	require.Equal(t, config.DefaultFileCacheSize, cfg.Meta.FileCacheSize())
@@ -158,7 +158,7 @@ func TestConfigLoad_GivenExtremeValidEnv_WhenLoaded_ThenPreservesExplicitValues(
 		wantOpenKeepCache  bool
 		wantOpenDirCache   bool
 		wantDiskIdleTTL    time.Duration
-		wantGCInterval     time.Duration
+		wantGCIdleTTL      time.Duration
 		wantDataDir        string
 		wantOtelSampleRate float64
 	}
@@ -178,7 +178,7 @@ func TestConfigLoad_GivenExtremeValidEnv_WhenLoaded_ThenPreservesExplicitValues(
 				"STORAGE_OPEN_KEEP_CACHE":           "true",
 				"STORAGE_OPEN_DIR_CACHE":            "true",
 				"STORAGE_DISK_IDLE_TTL":             "0",
-				"STORAGE_GC_INTERVAL":               "0",
+				"STORAGE_GC_IDLE_TTL":               "0",
 				"STORAGE_DATA_DIR":                  "/var/lib/bowl-fallback",
 				"OTEL_TRACES_SAMPLER_ARG":           "0",
 				"OTEL_TRACES_EXPORTER":              "none",
@@ -194,7 +194,7 @@ func TestConfigLoad_GivenExtremeValidEnv_WhenLoaded_ThenPreservesExplicitValues(
 			wantOpenKeepCache:  true,
 			wantOpenDirCache:   true,
 			wantDiskIdleTTL:    0,
-			wantGCInterval:     0,
+			wantGCIdleTTL:      0,
 			wantDataDir:        "/var/lib/bowl-fallback",
 			wantOtelSampleRate: 0,
 		},
@@ -208,7 +208,7 @@ func TestConfigLoad_GivenExtremeValidEnv_WhenLoaded_ThenPreservesExplicitValues(
 				"STORAGE_ATTR_TIMEOUT_SECONDS":      "3600",
 				"STORAGE_DIR_ENTRY_TIMEOUT_SECONDS": "60",
 				"STORAGE_DISK_IDLE_TTL":             "15m",
-				"STORAGE_GC_INTERVAL":               "2m",
+				"STORAGE_GC_IDLE_TTL":               "2m",
 				"DATA_DIR":                          "/var/lib/bowl-primary",
 				"STORAGE_DATA_DIR":                  "/var/lib/bowl-ignored",
 				"OTEL_TRACES_SAMPLER_ARG":           "1.0",
@@ -224,7 +224,7 @@ func TestConfigLoad_GivenExtremeValidEnv_WhenLoaded_ThenPreservesExplicitValues(
 			wantOpenKeepCache:  false,
 			wantOpenDirCache:   false,
 			wantDiskIdleTTL:    15 * time.Minute,
-			wantGCInterval:     2 * time.Minute,
+			wantGCIdleTTL:      2 * time.Minute,
 			wantDataDir:        "/var/lib/bowl-primary",
 			wantOtelSampleRate: 1.0,
 		},
@@ -244,7 +244,7 @@ func TestConfigLoad_GivenExtremeValidEnv_WhenLoaded_ThenPreservesExplicitValues(
 			wantOpenKeepCache:  false,
 			wantOpenDirCache:   false,
 			wantDiskIdleTTL:    5 * time.Minute,
-			wantGCInterval:     config.DefaultGCInterval,
+			wantGCIdleTTL:      config.DefaultGCIdleTTL,
 			wantDataDir:        config.DefaultDataDir,
 			wantOtelSampleRate: 1.0,
 		},
@@ -266,7 +266,7 @@ func TestConfigLoad_GivenExtremeValidEnv_WhenLoaded_ThenPreservesExplicitValues(
 		require.Equal(t, tc.wantOpenKeepCache, cfg.Meta.OpenKeepCache(), "OpenKeepCache want=%v, got=%v", tc.wantOpenKeepCache, cfg.Meta.OpenKeepCache())
 		require.Equal(t, tc.wantOpenDirCache, cfg.Meta.OpenDirCache(), "OpenDirCache want=%v, got=%v", tc.wantOpenDirCache, cfg.Meta.OpenDirCache())
 		require.Equal(t, tc.wantDiskIdleTTL, cfg.Meta.DiskIdleTTL(), "DiskIdleTTL want=%s, got=%s", tc.wantDiskIdleTTL, cfg.Meta.DiskIdleTTL())
-		require.Equal(t, tc.wantGCInterval, cfg.Meta.GCInterval(), "GCInterval want=%s, got=%s", tc.wantGCInterval, cfg.Meta.GCInterval())
+		require.Equal(t, tc.wantGCIdleTTL, cfg.Meta.GCIdleTTL(), "GCIdleTTL want=%s, got=%s", tc.wantGCIdleTTL, cfg.Meta.GCIdleTTL())
 		require.Equal(t, tc.wantDataDir, cfg.Meta.DataDir(), "DataDir want=%s, got=%s", tc.wantDataDir, cfg.Meta.DataDir())
 		require.InDelta(t, tc.wantOtelSampleRate, cfg.SampleRatio(), 0, "SampleRatio want=%v, got=%v", tc.wantOtelSampleRate, cfg.SampleRatio())
 	})
@@ -414,12 +414,12 @@ func TestConfigLoad_GivenInvalidEnvValues_WhenLoaded_ThenReturnsError(t *testing
 			env:  map[string]string{"STORAGE_DISK_IDLE_TTL": "not-a-duration"},
 		},
 		{
-			name: "gc_interval_negative",
-			env:  map[string]string{"STORAGE_GC_INTERVAL": "-1s"},
+			name: "gc_idle_ttl_negative",
+			env:  map[string]string{"STORAGE_GC_IDLE_TTL": "-1s"},
 		},
 		{
-			name: "gc_interval_malformed",
-			env:  map[string]string{"STORAGE_GC_INTERVAL": "not-a-duration"},
+			name: "gc_idle_ttl_malformed",
+			env:  map[string]string{"STORAGE_GC_IDLE_TTL": "not-a-duration"},
 		},
 		{
 			name: "otel_sample_ratio_negative",

@@ -38,7 +38,6 @@ func TestStep1_PerDiskPebble_100CleanColdDisks_ListAndGetZeroOpens(t *testing.T)
 		DataDir:     dataDir,
 		BlockSize:   4096,
 		MaxPackSize: 64 << 10,
-		GCMode:      GCModeDisabled,
 	})
 	require.NoError(t, err)
 
@@ -83,7 +82,6 @@ func TestStep1_PerDiskPebble_100CleanColdDisks_ListAndGetZeroOpens(t *testing.T)
 		DataDir:     dataDir,
 		BlockSize:   4096,
 		MaxPackSize: 64 << 10,
-		GCMode:      GCModeDisabled,
 	})
 	require.NoError(t, err)
 	t.Cleanup(func() {
@@ -123,7 +121,6 @@ func TestStep1And3_DeletedCatalog_Rebuilds100PercentOnRestartWithZeroOpenDisks(t
 		DataDir:     dataDir,
 		BlockSize:   4096,
 		MaxPackSize: 64 << 10,
-		GCMode:      GCModeDisabled,
 	})
 	require.NoError(t, err)
 
@@ -152,7 +149,6 @@ func TestStep1And3_DeletedCatalog_Rebuilds100PercentOnRestartWithZeroOpenDisks(t
 		DataDir:     dataDir,
 		BlockSize:   4096,
 		MaxPackSize: 64 << 10,
-		GCMode:      GCModeDisabled,
 	})
 	require.NoError(t, err)
 	t.Cleanup(func() {
@@ -183,7 +179,6 @@ func TestStep1And3_DirtyMarker_StartupCalibrationAndQuotaShrinkReject(t *testing
 		DataDir:     dataDir,
 		BlockSize:   4096,
 		MaxPackSize: 64 << 10,
-		GCMode:      GCModeDisabled,
 	})
 	require.NoError(t, err)
 
@@ -230,7 +225,6 @@ func TestStep1And3_DirtyMarker_StartupCalibrationAndQuotaShrinkReject(t *testing
 		DataDir:     dataDir,
 		BlockSize:   4096,
 		MaxPackSize: 64 << 10,
-		GCMode:      GCModeDisabled,
 	})
 	require.NoError(t, err)
 	t.Cleanup(func() {
@@ -271,7 +265,6 @@ func TestStep3_GracefulShutdownWithActiveMount_RestartZeroOpensAndProtectsIdleSi
 		MaxPackSize:   64 << 10,
 		Now:           clk.Now,
 		MountLeaseTTL: 5 * time.Minute,
-		GCMode:        GCModeDisabled,
 	})
 	require.NoError(t, err)
 
@@ -293,7 +286,6 @@ func TestStep3_GracefulShutdownWithActiveMount_RestartZeroOpensAndProtectsIdleSi
 		Now:           clk.Now,
 		MountLeaseTTL: 5 * time.Minute,
 		DiskIdleTTL:   10 * time.Second,
-		GCMode:        GCModeDisabled,
 	})
 	require.NoError(t, err)
 	t.Cleanup(func() {
@@ -320,7 +312,6 @@ func TestStep4_PerDiskSyncGate_CrossDiskZeroBlocking(t *testing.T) {
 		DataDir:     t.TempDir(),
 		BlockSize:   4096,
 		MaxPackSize: 64 << 10,
-		GCMode:      GCModeDisabled,
 	})
 	require.NoError(t, err)
 	t.Cleanup(func() {
@@ -447,7 +438,6 @@ func TestStep2_FiveState_DiskGCAndDiskSyncFailFastAndAtomicHandoff(t *testing.T)
 		DataDir:     dataDir,
 		BlockSize:   4096,
 		MaxPackSize: 64 << 10,
-		GCMode:      GCModeDisabled,
 	})
 	require.NoError(t, err)
 	t.Cleanup(func() {
@@ -611,7 +601,6 @@ func TestStep1_CatalogWriteFailure_NeverBlocksDiskAndLeavesDirtyMarker(t *testin
 		DataDir:     dataDir,
 		BlockSize:   4096,
 		MaxPackSize: 64 << 10,
-		GCMode:      GCModeDisabled,
 	})
 	require.NoError(t, err)
 
@@ -650,7 +639,6 @@ func TestStep1_CatalogWriteFailure_NeverBlocksDiskAndLeavesDirtyMarker(t *testin
 		DataDir:     dataDir,
 		BlockSize:   4096,
 		MaxPackSize: 64 << 10,
-		GCMode:      GCModeDisabled,
 	})
 	require.NoError(t, err)
 	t.Cleanup(func() {
@@ -741,7 +729,6 @@ func TestStep5_MaxOpenIdleDisks_EvictsOldestIdleNeverEvictsActive(t *testing.T) 
 		MountLeaseTTL:    10 * time.Minute,
 		DiskIdleTTL:      10 * time.Minute,
 		MaxOpenIdleDisks: 2,
-		GCMode:           GCModeDisabled,
 	})
 	require.NoError(t, err)
 	t.Cleanup(func() {
@@ -803,7 +790,6 @@ func TestStep5_MaxOpenDisks_HardCapEvictsIdleFirstThenRejectsActiveOverflow(t *t
 		Now:           clk.Now,
 		MountLeaseTTL: 10 * time.Minute,
 		MaxOpenDisks:  3,
-		GCMode:        GCModeDisabled,
 	})
 	require.NoError(t, err)
 	t.Cleanup(func() {
@@ -855,7 +841,6 @@ func TestStep5_100DisksConcurrentChurn_SharedCachesAndMonotonicMetrics(t *testin
 		FileCacheSize:     128,
 		MaxOpenIdleDisks:  8,
 		DiskIdleTTL:       10 * time.Second,
-		GCMode:            GCModeDisabled,
 	})
 	require.NoError(t, err)
 	t.Cleanup(func() {
@@ -948,7 +933,6 @@ func TestStep2And5_EnterDiskMaintenance_ColdDiskWhenMaxOpenDisksFullReturnsErrWi
 		Now:           clk.Now,
 		MountLeaseTTL: 10 * time.Minute,
 		MaxOpenDisks:  2,
-		GCMode:        GCModeDisabled,
 	})
 	require.NoError(t, err)
 	t.Cleanup(func() {
@@ -1019,7 +1003,6 @@ func TestStep1_POSIXWriteAndFsyncHotPath_ZeroCatalogWrites(t *testing.T) {
 		DataDir:     t.TempDir(),
 		BlockSize:   4096,
 		MaxPackSize: 64 << 10,
-		GCMode:      GCModeDisabled,
 	})
 	require.NoError(t, err)
 	t.Cleanup(func() {

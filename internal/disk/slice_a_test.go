@@ -71,10 +71,9 @@ func TestStep1_OpenDisk_ReopenPersistsDiskMetaAndRecoversPackAccounting(t *testi
 	require.NoError(t, err)
 
 	payload := bytes.Repeat([]byte{0x5a}, 4096)
-	refs, err := disk.packs.AppendBlocks(ctx, [][]byte{payload})
+	vals, err := disk.packs.AppendWork(ctx, 1, [][]byte{payload})
 	require.NoError(t, err)
-	require.Len(t, refs, 1)
-	disk.packs.ReleaseInFlight(refs)
+	require.Len(t, vals, 1)
 
 	origDiskID := disk.DiskMeta().DiskID
 	require.NoError(t, disk.Close())
@@ -98,15 +97,14 @@ func TestStep1_OpenDisk_ReopenPersistsDiskMetaAndRecoversPackAccounting(t *testi
 	require.Zero(t, stat.UsedBytes)
 	require.Equal(t, uint64(64<<10), stat.AvailBytes)
 
-	rv := reopened.openReadView()
-	got, err := rv.readBlock(refs[0])
-	require.NoError(t, rv.Close())
+	got, err := reopened.packs.ReadSlice(vals[0].PackID, vals[0].PackOff, vals[0].Length)
 	require.NoError(t, err)
 	require.Equal(t, payload, got)
 
-	wm, err := reopened.packs.SealedWatermark(ctx)
+	nextVals, err := reopened.packs.AppendWork(ctx, 1, [][]byte{payload})
 	require.NoError(t, err)
-	require.Equal(t, refs[0].PackID, wm)
+	require.Len(t, nextVals, 1)
+	require.Greater(t, nextVals[0].PackID, vals[0].PackID)
 }
 
 func TestStep3_KeysAndSplitKey_SupportPrefixBloomAndTombstoneEnvelope(t *testing.T) {
@@ -126,11 +124,11 @@ func TestStep3_KeysAndSplitKey_SupportPrefixBloomAndTombstoneEnvelope(t *testing
 	require.Equal(t, xattrPrefix, xattrKey[:DiskSplitKey(xattrKey)])
 	require.Equal(t, len(xattrPrefix), DiskSplitKey(xattrPrefix))
 
-	dataKey := dk.LayerDataKey(42, 7, 99)
-	dataPrefix := dk.LayerDataPrefix(42, 7)
-	require.Equal(t, len(dataPrefix), DiskSplitKey(dataKey))
-	require.Equal(t, dataPrefix, dataKey[:DiskSplitKey(dataKey)])
-	require.Equal(t, len(dataPrefix), DiskSplitKey(dataPrefix))
+	extentKey := dk.LayerExtentKey(42, 7, 99)
+	extentPrefix := dk.LayerExtentPrefix(42, 7)
+	require.Equal(t, len(extentPrefix), DiskSplitKey(extentKey))
+	require.Equal(t, extentPrefix, extentKey[:DiskSplitKey(extentKey)])
+	require.Equal(t, len(extentPrefix), DiskSplitKey(extentPrefix))
 
 	inodeKey := dk.LayerInodeKey(42, 7)
 	require.Equal(t, len(inodeKey), DiskSplitKey(inodeKey))
@@ -180,7 +178,7 @@ func TestStep4_PackStore_SerializesConcurrentAppendsAndServesConcurrentReads(t *
 	})
 
 	const workers = 8
-	refs := make([]BlobRef, workers)
+	refs := make([]ExtentVal, workers)
 	payloads := make([][]byte, workers)
 	errs := make([]error, workers)
 
@@ -189,13 +187,12 @@ func TestStep4_PackStore_SerializesConcurrentAppendsAndServesConcurrentReads(t *
 		idx := i
 		payloads[idx] = bytes.Repeat([]byte{byte(idx + 1)}, 4096)
 		wg.Go(func() {
-			gotRefs, appendErr := disk.packs.AppendBlocks(ctx, [][]byte{payloads[idx]})
+			gotVals, appendErr := disk.packs.AppendWork(ctx, 1, [][]byte{payloads[idx]})
 			if appendErr != nil {
 				errs[idx] = appendErr
 				return
 			}
-			refs[idx] = gotRefs[0]
-			disk.packs.ReleaseInFlight(gotRefs)
+			refs[idx] = gotVals[0]
 		})
 	}
 	wg.Wait()
@@ -205,10 +202,8 @@ func TestStep4_PackStore_SerializesConcurrentAppendsAndServesConcurrentReads(t *
 		require.NoError(t, errs[i])
 		require.Equal(t, uint64(1), refs[i].PackID)
 		require.Equal(t, uint32(4096), refs[i].Length)
-		offsets[refs[i].Offset] = struct{}{}
-		rv := disk.openReadView()
-		got, readErr := rv.readBlock(refs[i])
-		require.NoError(t, rv.Close())
+		offsets[refs[i].PackOff] = struct{}{}
+		got, readErr := disk.packs.ReadSlice(refs[i].PackID, refs[i].PackOff, refs[i].Length)
 		require.NoError(t, readErr)
 		require.Equal(t, payloads[i], got)
 	}

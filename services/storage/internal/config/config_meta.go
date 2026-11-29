@@ -22,7 +22,7 @@ const (
 
 	DefaultDiskIdleTTL = 5 * time.Minute
 
-	DefaultGCInterval = 30 * time.Second
+	DefaultGCIdleTTL = 30 * time.Minute
 
 	DefaultCacheSizeBytes int64 = 64 << 20
 
@@ -45,7 +45,7 @@ type MetaConfig struct {
 	OpenKeepCacheVal          bool          `env:"STORAGE_OPEN_KEEP_CACHE" envDefault:"false"`
 	OpenDirCacheVal           bool          `env:"STORAGE_OPEN_DIR_CACHE" envDefault:"false"`
 	DiskIdleTTLVal            time.Duration `env:"STORAGE_DISK_IDLE_TTL" envDefault:"5m"`
-	GCIntervalVal             time.Duration `env:"STORAGE_GC_INTERVAL" envDefault:"30s"`
+	GCIdleTTLVal              time.Duration `env:"STORAGE_GC_IDLE_TTL" envDefault:"30m"`
 	CacheSizeBytesVal         int64         `env:"STORAGE_CACHE_SIZE_BYTES" envDefault:"67108864"`
 	MemTableSizeBytesVal      int64         `env:"STORAGE_MEMTABLE_SIZE_BYTES" envDefault:"4194304"`
 	FileCacheSizeVal          int           `env:"STORAGE_FILE_CACHE_SIZE" envDefault:"512"`
@@ -86,8 +86,8 @@ func (c *MetaConfig) DiskIdleTTL() time.Duration {
 	return c.DiskIdleTTLVal
 }
 
-func (c *MetaConfig) GCInterval() time.Duration {
-	return c.GCIntervalVal
+func (c *MetaConfig) GCIdleTTL() time.Duration {
+	return c.GCIdleTTLVal
 }
 
 func (c *MetaConfig) CacheSizeBytes() int64 {
@@ -150,8 +150,8 @@ func (c *MetaConfig) Validate() error {
 	if c.DiskIdleTTLVal < 0 {
 		return fmt.Errorf("invalid disk idle ttl %s: must be non-negative", c.DiskIdleTTLVal)
 	}
-	if c.GCIntervalVal < 0 {
-		return fmt.Errorf("invalid gc interval %s: must be non-negative", c.GCIntervalVal)
+	if c.GCIdleTTLVal < 0 {
+		return fmt.Errorf("invalid gc idle ttl %s: must be non-negative", c.GCIdleTTLVal)
 	}
 	if c.CacheSizeBytesVal < 0 {
 		return fmt.Errorf("invalid cache size bytes %d: must be non-negative", c.CacheSizeBytesVal)

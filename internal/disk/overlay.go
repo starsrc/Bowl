@@ -95,10 +95,6 @@ func (d *DiskStore) lookupCommitLinkWithGen(r pebbleReader, commitID, snapGen ui
 	return link, nil
 }
 
-func (d *DiskStore) resolveBranchLayers(r pebbleReader, branchName string) (BranchMeta, []uint64, error) {
-	return d.resolveBranchLayersWithGen(r, branchName, d.commitCacheGen.Load())
-}
-
 func (d *DiskStore) resolveBranchLayersWithGen(r pebbleReader, branchName string, snapGen uint64) (BranchMeta, []uint64, error) {
 	branch, err := readBranchMeta(r, d.keys, branchName)
 	if err != nil {
@@ -230,6 +226,27 @@ func (c *branchLayerCursor) allLayers() ([]uint64, error) {
 	return c.layers, nil
 }
 
+func (c *branchLayerCursor) nextLayerAt(idx int) (layerID uint64, ok bool, err error) {
+	if idx < len(c.layers) {
+		return c.layers[idx], true, nil
+	}
+	for c.nextCommitID != 0 {
+		link, linkErr := c.disk.lookupCommitLinkWithGen(c.r, c.nextCommitID, c.snapGen)
+		if linkErr != nil {
+			return 0, false, linkErr
+		}
+		c.nextCommitID = link.ParentID
+		if link.LayerID == 0 {
+			continue
+		}
+		c.layers = append(c.layers, link.LayerID)
+		if idx < len(c.layers) {
+			return c.layers[idx], true, nil
+		}
+	}
+	return 0, false, nil
+}
+
 func (c *branchLayerCursor) getInode(ino uint64) (Inode, error) {
 	if ino == 0 {
 		return Inode{}, ErrInvalid
@@ -275,31 +292,6 @@ func (c *branchLayerCursor) getXattr(ino uint64, name []byte) ([]byte, error) {
 	return payload, nil
 }
 
-func (c *branchLayerCursor) getDataRef(ino, blockIdx uint64) (BlobRef, bool, error) {
-	tag, payload, found, err := c.getEnvelope(func(layerID uint64) []byte {
-		return c.dk.LayerDataKey(layerID, ino, blockIdx)
-	})
-	if err != nil {
-		return BlobRef{}, false, err
-	}
-	if !found || tag == TagTombstone {
-		return BlobRef{}, false, nil
-	}
-	ref, err := DecodeBlobRef(payload)
-	if err != nil {
-		return BlobRef{}, false, err
-	}
-	return ref, true, nil
-}
-
-func (c *branchLayerCursor) getDataRefLen(ino, blockIdx uint64) (uint64, error) {
-	ref, exists, err := c.getDataRef(ino, blockIdx)
-	if err != nil || !exists {
-		return 0, err
-	}
-	return uint64(ref.Length), nil
-}
-
 func overlayGetEnvelope(r pebbleReader, layers []uint64, keyFn func(layerID uint64) []byte) (tag byte, payload []byte, found bool, err error) {
 	for _, layerID := range layers {
 		tag, payload, found, err = readLayerEnvelope(r, keyFn(layerID))
@@ -337,23 +329,6 @@ func overlayGetEntry(r pebbleReader, dk diskKeys, layers []uint64, parent uint64
 		return Entry{}, ErrNotFound
 	}
 	return DecodeEntry(payload)
-}
-
-func overlayGetDataRef(r pebbleReader, dk diskKeys, layers []uint64, ino, blockIdx uint64) (BlobRef, bool, error) {
-	tag, payload, found, err := overlayGetEnvelope(r, layers, func(layerID uint64) []byte {
-		return dk.LayerDataKey(layerID, ino, blockIdx)
-	})
-	if err != nil {
-		return BlobRef{}, false, err
-	}
-	if !found || tag == TagTombstone {
-		return BlobRef{}, false, nil
-	}
-	ref, err := DecodeBlobRef(payload)
-	if err != nil {
-		return BlobRef{}, false, err
-	}
-	return ref, true, nil
 }
 
 func overlayScanFirstWins[K comparable](
@@ -472,29 +447,6 @@ func overlayListXattr(r pebbleReader, dk diskKeys, layers []uint64, ino uint64) 
 	return names, nil
 }
 
-func readLayerDataRefLen(r pebbleReader, dk diskKeys, layerID, ino, blockIdx uint64) (uint64, error) {
-	val, closer, err := r.Get(dk.LayerDataKey(layerID, ino, blockIdx))
-	if errors.Is(err, pebble.ErrNotFound) {
-		return 0, nil
-	}
-	if err != nil {
-		return 0, err
-	}
-	tag, payload, decErr := DecodeEnvelope(val)
-	var ref BlobRef
-	if decErr == nil && tag == TagLive {
-		ref, decErr = DecodeBlobRef(payload)
-	}
-	closeErr := closer.Close()
-	if decErr != nil || closeErr != nil {
-		return 0, errors.Join(decErr, closeErr)
-	}
-	if tag != TagLive {
-		return 0, nil
-	}
-	return uint64(ref.Length), nil
-}
-
 func saturatingSub(a, b uint64) uint64 {
 	if a <= b {
 		return 0
@@ -507,50 +459,6 @@ func applySignedDelta(base uint64, delta int64) uint64 {
 		return base + uint64(delta)
 	}
 	return saturatingSub(base, uint64(-delta))
-}
-
-func applyBranchByteDeltas(branch *BranchMeta, workOwnedDelta, logicalDelta int64) {
-	branch.WorkOwnedBytes = applySignedDelta(branch.WorkOwnedBytes, workOwnedDelta)
-	branch.LogicalBytes = applySignedDelta(branch.LogicalBytes, logicalDelta)
-}
-
-func overlayCollectLiveBlocksRange(r pebbleReader, dk diskKeys, layers []uint64, ino, minBlockIdx, maxBlockIdx uint64) (live []uint64, workBytes, effBytes uint64, err error) {
-	err = overlayScanFirstWins(
-		r,
-		layers,
-		func(layerID uint64) []byte { return dk.LayerDataPrefix(layerID, ino) },
-		func(rawKey []byte) (uint64, bool, error) {
-			_, _, blkIdx, decKeyErr := dk.DecodeLayerDataKey(rawKey)
-			if decKeyErr != nil {
-				return 0, false, decKeyErr
-			}
-			return blkIdx, blkIdx >= minBlockIdx && blkIdx <= maxBlockIdx, nil
-		},
-		func(layerIdx int, blkIdx uint64, rawVal []byte) error {
-			tag, payload, decErr := DecodeEnvelope(rawVal)
-			if decErr != nil {
-				return decErr
-			}
-			if tag != TagLive {
-				return nil
-			}
-			ref, refErr := DecodeBlobRef(payload)
-			if refErr != nil {
-				return refErr
-			}
-			blen := uint64(ref.Length)
-			if layerIdx == 0 {
-				workBytes += blen
-			}
-			effBytes += blen
-			live = append(live, blkIdx)
-			return nil
-		},
-	)
-	if err != nil {
-		return nil, 0, 0, err
-	}
-	return live, workBytes, effBytes, nil
 }
 
 func layerHasAnyKey(r pebbleReader, dk diskKeys, layerID uint64) (bool, error) {
@@ -569,13 +477,13 @@ func layerHasAnyKey(r pebbleReader, dk diskKeys, layerID uint64) (bool, error) {
 	return has, nil
 }
 
-func (d *DiskStore) readRegularData(
-	rv *readView,
+func (d *DiskStore) readRegularExtentsCursor(
+	snap *pebble.Snapshot,
+	cursor *branchLayerCursor,
 	inode Inode,
 	offset int64,
 	size int,
 	dst []byte,
-	getRef func(blkIdx uint64) (BlobRef, bool, error),
 ) ([]byte, error) {
 	if size == 0 || uint64(offset) >= inode.Size {
 		return []byte{}, nil
@@ -590,40 +498,63 @@ func (d *DiskStore) readRegularData(
 		out = make([]byte, outLen)
 	}
 
-	blkSize := uint64(d.blockSize)
-	startBlk := uint64(offset) / blkSize
-	endBlk := (end - 1) / blkSize
-
-	for blkIdx := startBlk; blkIdx <= endBlk; blkIdx++ {
-		ref, ok, refErr := getRef(blkIdx)
-		if refErr != nil {
-			return nil, refErr
+	gaps := []logicalGap{{start: uint64(offset), end: end}}
+	for idx := 0; len(gaps) > 0; idx++ {
+		layerID, ok, err := cursor.nextLayerAt(idx)
+		if err != nil {
+			return nil, err
 		}
 		if !ok {
-			continue
+			break
 		}
-		blkData, readErr := rv.readBlock(ref)
-		if readErr != nil {
-			return nil, readErr
+		gaps, err = readExtentsFromLayerInto(snap, d.keys, d.packs, layerID, inode.Ino, uint64(offset), out, gaps)
+		if err != nil {
+			return nil, err
 		}
-		blkStart := blkIdx * blkSize
-		copyStart := max(uint64(offset), blkStart)
-		copyEnd := min(end, blkStart+uint64(len(blkData)))
-		if copyEnd <= copyStart {
-			continue
-		}
-		srcOff := copyStart - blkStart
-		dstOff := copyStart - uint64(offset)
-		copy(out[dstOff:dstOff+(copyEnd-copyStart)], blkData[srcOff:srcOff+(copyEnd-copyStart)])
 	}
 	return out, nil
 }
 
-func (d *DiskStore) readDataFromLayers(rv *readView, layers []uint64, ino uint64, offset int64, size int) ([]byte, error) {
+func (d *DiskStore) readRegularExtentsLayers(
+	snap *pebble.Snapshot,
+	layers []uint64,
+	inode Inode,
+	offset int64,
+	size int,
+	dst []byte,
+) ([]byte, error) {
+	if size == 0 || uint64(offset) >= inode.Size {
+		return []byte{}, nil
+	}
+	end := min(uint64(offset)+uint64(size), inode.Size)
+	outLen := int(end - uint64(offset))
+	var out []byte
+	if cap(dst) >= outLen {
+		out = dst[:outLen]
+		clear(out)
+	} else {
+		out = make([]byte, outLen)
+	}
+
+	gaps := []logicalGap{{start: uint64(offset), end: end}}
+	for _, layerID := range layers {
+		if len(gaps) == 0 {
+			break
+		}
+		var err error
+		gaps, err = readExtentsFromLayerInto(snap, d.keys, d.packs, layerID, inode.Ino, uint64(offset), out, gaps)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+func (d *DiskStore) readDataFromLayers(snap *pebble.Snapshot, layers []uint64, ino uint64, offset int64, size int) ([]byte, error) {
 	if offset < 0 || size < 0 {
 		return nil, ErrInvalid
 	}
-	inode, err := overlayGetInode(rv.snap, d.keys, layers, ino)
+	inode, err := overlayGetInode(snap, d.keys, layers, ino)
 	if err != nil {
 		return nil, err
 	}
@@ -634,13 +565,7 @@ func (d *DiskStore) readDataFromLayers(rv *readView, layers []uint64, ino uint64
 	default:
 		return nil, ErrInvalid
 	}
-	return d.readRegularDataInto(rv, layers, inode, offset, size, nil)
-}
-
-func (d *DiskStore) readRegularDataInto(rv *readView, layers []uint64, inode Inode, offset int64, size int, dst []byte) ([]byte, error) {
-	return d.readRegularData(rv, inode, offset, size, dst, func(blkIdx uint64) (BlobRef, bool, error) {
-		return overlayGetDataRef(rv.snap, d.keys, layers, inode.Ino, blkIdx)
-	})
+	return d.readRegularExtentsLayers(snap, layers, inode, offset, size, nil)
 }
 
 func (d *DiskStore) GetAttr(_ context.Context, branch string, ino uint64) (Inode, error) {
@@ -1016,15 +941,15 @@ func (d *DiskStore) ReadInto(_ context.Context, branch string, ino uint64, offse
 	if offset < 0 || size < 0 {
 		return nil, ErrInvalid
 	}
-	rv := d.openReadView()
-	defer func() { _ = rv.Close() }()
+	snap, snapGen := d.newReadSnapshot()
+	defer func() { _ = snap.Close() }()
 
-	bm, err := readBranchMeta(rv.snap, d.keys, branch)
+	bm, err := readBranchMeta(snap, d.keys, branch)
 	if err != nil {
 		return nil, err
 	}
 	var cursor branchLayerCursor
-	d.initBranchCursor(&cursor, rv.snap, bm, rv.snapGen)
+	d.initBranchCursor(&cursor, snap, bm, snapGen)
 
 	inode, err := cursor.getInode(ino)
 	if err != nil {
@@ -1037,9 +962,7 @@ func (d *DiskStore) ReadInto(_ context.Context, branch string, ino uint64, offse
 	default:
 		return nil, ErrInvalid
 	}
-	return d.readRegularData(rv, inode, offset, size, dst, func(blkIdx uint64) (BlobRef, bool, error) {
-		return cursor.getDataRef(inode.Ino, blkIdx)
-	})
+	return d.readRegularExtentsCursor(snap, &cursor, inode, offset, size, dst)
 }
 
 func (d *DiskStore) GetAttrAtCommit(_ context.Context, commitID, ino uint64) (Inode, error) {
@@ -1102,14 +1025,14 @@ func (d *DiskStore) ReadAtCommit(_ context.Context, commitID, ino uint64, offset
 	if d.closing.Load() {
 		return nil, ErrClosed
 	}
-	rv := d.openReadView()
-	defer func() { _ = rv.Close() }()
+	snap, snapGen := d.newReadSnapshot()
+	defer func() { _ = snap.Close() }()
 
-	_, layers, err := d.resolveCommitLayersWithGen(rv.snap, commitID, rv.snapGen)
+	_, layers, err := d.resolveCommitLayersWithGen(snap, commitID, snapGen)
 	if err != nil {
 		return nil, err
 	}
-	return d.readDataFromLayers(rv, layers, ino, offset, size)
+	return d.readDataFromLayers(snap, layers, ino, offset, size)
 }
 
 func (d *DiskStore) ReadCommitNode(_ context.Context, commitID, ino uint64, offset int64, size int) (CommitNodeResult, error) {
@@ -1119,15 +1042,15 @@ func (d *DiskStore) ReadCommitNode(_ context.Context, commitID, ino uint64, offs
 	if commitID == 0 || ino == 0 || ino > math.MaxInt64 || offset < 0 || size < 0 {
 		return CommitNodeResult{}, ErrInvalid
 	}
-	rv := d.openReadView()
-	defer func() { _ = rv.Close() }()
+	snap, snapGen := d.newReadSnapshot()
+	defer func() { _ = snap.Close() }()
 
 	dk := d.keys
-	_, layers, err := d.resolveCommitLayersWithGen(rv.snap, commitID, rv.snapGen)
+	_, layers, err := d.resolveCommitLayersWithGen(snap, commitID, snapGen)
 	if err != nil {
 		return CommitNodeResult{}, err
 	}
-	inode, err := overlayGetInode(rv.snap, dk, layers, ino)
+	inode, err := overlayGetInode(snap, dk, layers, ino)
 	if err != nil {
 		return CommitNodeResult{}, err
 	}
@@ -1143,7 +1066,7 @@ func (d *DiskStore) ReadCommitNode(_ context.Context, commitID, ino uint64, offs
 			SymlinkTarget: append([]byte(nil), inode.SymlinkTarget...),
 		}, nil
 	case ModeRegular:
-		data, readErr := d.readRegularDataInto(rv, layers, inode, offset, size, nil)
+		data, readErr := d.readRegularExtentsLayers(snap, layers, inode, offset, size, nil)
 		if readErr != nil {
 			return CommitNodeResult{}, readErr
 		}

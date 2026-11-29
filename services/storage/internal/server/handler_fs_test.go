@@ -680,9 +680,9 @@ func TestStep30_31_Handler_MetadataQuotaAndExt4BranchStatFS(t *testing.T) {
 	}))
 	require.NoError(t, err)
 	require.Equal(t, quotaBytes, stAfterUnlink.Msg.GetTotalBytes())
-	require.Equal(t, twoMiB, stAfterUnlink.Msg.GetUsedBytes())
+	require.Equal(t, quotaBytes, stAfterUnlink.Msg.GetUsedBytes())
 	require.Zero(t, stAfterUnlink.Msg.GetAvailBytes())
-	require.Equal(t, twoMiB, (stAfterUnlink.Msg.GetBlocks()-stAfterUnlink.Msg.GetBfree())*frsize)
+	require.Equal(t, quotaBytes, (stAfterUnlink.Msg.GetBlocks()-stAfterUnlink.Msg.GetBfree())*frsize)
 	require.Zero(t, stAfterUnlink.Msg.GetBavail())
 
 	diskAfterUnlink, err := env.client.GetDisk(ctx, connect.NewRequest(&storagev1.GetDiskRequest{DiskId: diskID}))

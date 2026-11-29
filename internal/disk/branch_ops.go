@@ -606,13 +606,12 @@ func (d *DiskStore) Unlink(ctx context.Context, branch string, parentIno uint64,
 			return batch.Set(dk.LayerOrphanKey(work, target.Ino), []byte{OrphanUnlinked}, nil)
 		}
 
-		freedWork, freedLogical, tbErr := tombstoneOrDecInode(batch, dk, work, cursor, target, nowNano)
+		freedWork, tbErr := tombstoneOrDecInode(batch, dk, work, target, nowNano)
 		if tbErr != nil {
 			return tbErr
 		}
-		if freedWork > 0 || freedLogical > 0 {
+		if freedWork > 0 {
 			bm.WorkOwnedBytes = saturatingSub(bm.WorkOwnedBytes, freedWork)
-			bm.LogicalBytes = saturatingSub(bm.LogicalBytes, freedLogical)
 			if setErr := batch.Set(dk.MetaBranchKey(bm.Name), EncodeBranchMeta(bm), nil); setErr != nil {
 				return setErr
 			}
@@ -622,43 +621,24 @@ func (d *DiskStore) Unlink(ctx context.Context, branch string, parentIno uint64,
 	})
 }
 
-func tombstoneOrDecInode(batch *pebble.Batch, dk diskKeys, work uint64, cursor *branchLayerCursor, target Inode, nowNano int64) (freedWork, freedLogical uint64, err error) {
+func tombstoneOrDecInode(batch *pebble.Batch, dk diskKeys, work uint64, target Inode, nowNano int64) (freedWork uint64, err error) {
 	if target.Nlink > 1 {
 		target.Nlink--
 		target.Ctime = nowNano
 		raw, encErr := EncodeInode(target)
 		if encErr != nil {
-			return 0, 0, encErr
+			return 0, encErr
 		}
-		return 0, 0, batch.Set(dk.LayerInodeKey(work, target.Ino), EncodeLiveEnvelope(raw), nil)
+		return 0, batch.Set(dk.LayerInodeKey(work, target.Ino), EncodeLiveEnvelope(raw), nil)
 	}
 
-	layers, err := cursor.allLayers()
-	if err != nil {
-		return 0, 0, err
-	}
 	if setErr := batch.Set(dk.LayerInodeKey(work, target.Ino), EncodeTombstone(), nil); setErr != nil {
-		return 0, 0, setErr
+		return 0, setErr
 	}
-	xnames, err := overlayListXattr(batch, dk, layers, target.Ino)
-	if err != nil {
-		return 0, 0, err
+	if delErr := deletePrefixRange(batch, dk.LayerXattrPrefix(work, target.Ino)); delErr != nil {
+		return 0, delErr
 	}
-	for _, xname := range xnames {
-		if setErr := batch.Set(dk.LayerXattrKey(work, target.Ino, []byte(xname)), EncodeTombstone(), nil); setErr != nil {
-			return 0, 0, setErr
-		}
-	}
-	liveBlks, dropWork, dropEff, err := overlayCollectLiveBlocksRange(batch, dk, layers, target.Ino, 0, math.MaxUint64)
-	if err != nil {
-		return 0, 0, err
-	}
-	for _, blkIdx := range liveBlks {
-		if setErr := batch.Set(dk.LayerDataKey(work, target.Ino, blkIdx), EncodeTombstone(), nil); setErr != nil {
-			return 0, 0, setErr
-		}
-	}
-	return dropWork, dropEff, nil
+	return deleteAllWorkExtents(batch, dk, work, target.Ino)
 }
 
 func (d *DiskStore) Rmdir(ctx context.Context, branch string, parentIno uint64, name string) error {
@@ -1050,13 +1030,12 @@ func (d *DiskStore) Rename(ctx context.Context, branch string, req RenameReq) er
 					return setErr
 				}
 			default:
-				freedWork, freedLogical, tbErr := tombstoneOrDecInode(batch, dk, work, cursor, dstIno, nowNano)
+				freedWork, tbErr := tombstoneOrDecInode(batch, dk, work, dstIno, nowNano)
 				if tbErr != nil {
 					return tbErr
 				}
-				if freedWork > 0 || freedLogical > 0 {
+				if freedWork > 0 {
 					bm.WorkOwnedBytes = saturatingSub(bm.WorkOwnedBytes, freedWork)
-					bm.LogicalBytes = saturatingSub(bm.LogicalBytes, freedLogical)
 					if setErr := batch.Set(dk.MetaBranchKey(bm.Name), EncodeBranchMeta(bm), nil); setErr != nil {
 						return setErr
 					}
@@ -1119,13 +1098,6 @@ func (d *DiskStore) Rename(ctx context.Context, branch string, req RenameReq) er
 		}
 		return batch.Set(dk.LayerInodeKey(work, newParent.Ino), EncodeLiveEnvelope(newParentRaw), nil)
 	})
-}
-
-type setAttrTailUpdate struct {
-	hasTailRef    bool
-	tailTombstone bool
-	tailBlkIdx    uint64
-	tailRef       BlobRef
 }
 
 func validateSetAttrReq(req SetAttrReq) error {
@@ -1196,77 +1168,6 @@ func (d *DiskStore) SetAttr(ctx context.Context, branch string, ino uint64, req 
 		return Inode{}, err
 	}
 
-	var tailUpd setAttrTailUpdate
-	if req.Size != nil {
-		mu := d.inodeLock(branch, ino)
-		mu.Lock()
-		defer mu.Unlock()
-
-		newSize := *req.Size
-		rv := d.openReadView()
-		branchMeta, bmErr := readBranchMeta(rv.snap, d.keys, branch)
-		if bmErr != nil {
-			_ = rv.Close()
-			return Inode{}, bmErr
-		}
-		if epoch := writerEpochFromContext(ctx); epoch != 0 && epoch != branchMeta.WriterEpoch {
-			_ = rv.Close()
-			return Inode{}, ErrStaleEpoch
-		}
-		var snapCursor branchLayerCursor
-		d.initBranchCursor(&snapCursor, rv.snap, branchMeta, rv.snapGen)
-		curInode, inoErr := snapCursor.getInode(ino)
-		if inoErr != nil {
-			_ = rv.Close()
-			return Inode{}, inoErr
-		}
-		if valErr := validateSetAttrInode(curInode, req); valErr != nil {
-			_ = rv.Close()
-			return Inode{}, valErr
-		}
-		blkSize := uint64(d.blockSize)
-		var (
-			trimmedTail []byte
-			tailBlk     uint64
-		)
-		if newSize < curInode.Size && newSize%blkSize != 0 {
-			tailBlk = newSize / blkSize
-			tailLen := uint32(newSize % blkSize)
-			existingRef, exists, refErr := snapCursor.getDataRef(ino, tailBlk)
-			if refErr != nil {
-				_ = rv.Close()
-				return Inode{}, refErr
-			}
-			if exists && existingRef.Length > tailLen {
-				oldData, readErr := rv.readBlock(existingRef)
-				if readErr != nil {
-					_ = rv.Close()
-					return Inode{}, readErr
-				}
-				trimmedTail = make([]byte, tailLen)
-				copy(trimmedTail, oldData[:tailLen])
-			}
-		}
-		_ = rv.Close()
-
-		if trimmedTail != nil {
-			if isAllZero(trimmedTail) {
-				tailUpd.hasTailRef = true
-				tailUpd.tailTombstone = true
-				tailUpd.tailBlkIdx = tailBlk
-			} else {
-				refs, appErr := d.packs.AppendBlocks(ctx, [][]byte{trimmedTail})
-				if appErr != nil {
-					return Inode{}, appErr
-				}
-				defer d.packs.ReleaseInFlight(refs)
-				tailUpd.hasTailRef = true
-				tailUpd.tailBlkIdx = tailBlk
-				tailUpd.tailRef = refs[0]
-			}
-		}
-	}
-
 	var out Inode
 	err := d.execBranchWrite(ctx, branch, func(batch *pebble.Batch, quota *opQuotaTracker, bm BranchMeta, cursor *branchLayerCursor) error {
 		dk := d.keys
@@ -1306,71 +1207,19 @@ func (d *DiskStore) SetAttr(ctx context.Context, branch string, ino uint64, req 
 			inode.Mtime = *req.Mtime
 		}
 
-		var (
-			dropBlks       []uint64
-			workOwnedDelta int64
-			logicalDelta   int64
-		)
+		var freedWork uint64
 		if req.Size != nil {
 			newSize := *req.Size
-			blkSize := uint64(d.blockSize)
 			if newSize < inode.Size {
-				layers, lErr := cursor.allLayers()
-				if lErr != nil {
-					return lErr
-				}
-				firstDropBlk := (newSize + blkSize - 1) / blkSize
-				liveBlks, dropWork, dropEff, listErr := overlayCollectLiveBlocksRange(batch, dk, layers, inode.Ino, firstDropBlk, math.MaxUint64)
-				if listErr != nil {
-					return listErr
-				}
-				dropBlks = liveBlks
-				workOwnedDelta -= int64(dropWork)
-				logicalDelta -= int64(dropEff)
-				if tailUpd.hasTailRef {
-					oldWorkLen, workErr := readLayerDataRefLen(batch, dk, work, inode.Ino, tailUpd.tailBlkIdx)
-					if workErr != nil {
-						return workErr
-					}
-					oldEffLen, effErr := cursor.getDataRefLen(inode.Ino, tailUpd.tailBlkIdx)
-					if effErr != nil {
-						return effErr
-					}
-					if tailUpd.tailTombstone {
-						workOwnedDelta -= int64(oldWorkLen)
-						logicalDelta -= int64(oldEffLen)
-					} else {
-						newLen := uint64(tailUpd.tailRef.Length)
-						workOwnedDelta += int64(newLen) - int64(oldWorkLen)
-						logicalDelta += int64(newLen) - int64(oldEffLen)
-					}
+				var punchErr error
+				freedWork, punchErr = punchWorkRangeWithHole(batch, dk, work, inode.Ino, newSize, inode.Size)
+				if punchErr != nil {
+					return punchErr
 				}
 			}
 			inode.Size = newSize
 		}
 
-		if workOwnedDelta > 0 {
-			if resErr := quota.reserve(uint64(workOwnedDelta)); resErr != nil {
-				return resErr
-			}
-		}
-
-		for _, blkIdx := range dropBlks {
-			if setErr := batch.Set(dk.LayerDataKey(work, inode.Ino, blkIdx), EncodeTombstone(), nil); setErr != nil {
-				return setErr
-			}
-		}
-		if req.Size != nil && tailUpd.hasTailRef {
-			if tailUpd.tailTombstone {
-				if setErr := batch.Set(dk.LayerDataKey(work, inode.Ino, tailUpd.tailBlkIdx), EncodeTombstone(), nil); setErr != nil {
-					return setErr
-				}
-			} else {
-				if setErr := batch.Set(dk.LayerDataKey(work, inode.Ino, tailUpd.tailBlkIdx), EncodeLiveEnvelope(EncodeBlobRef(tailUpd.tailRef)), nil); setErr != nil {
-					return setErr
-				}
-			}
-		}
 		if req.Size != nil || req.UID != nil || req.GID != nil || req.Mode != nil {
 			if capErr := clearSecurityCapability(batch, dk, work, cursor, inode.Ino); capErr != nil {
 				return capErr
@@ -1386,14 +1235,12 @@ func (d *DiskStore) SetAttr(ctx context.Context, branch string, ino uint64, req 
 		if setErr := batch.Set(dk.LayerInodeKey(work, inode.Ino), EncodeLiveEnvelope(encoded), nil); setErr != nil {
 			return setErr
 		}
-		if workOwnedDelta != 0 || logicalDelta != 0 {
-			applyBranchByteDeltas(&bm, workOwnedDelta, logicalDelta)
+		if freedWork > 0 {
+			bm.WorkOwnedBytes = saturatingSub(bm.WorkOwnedBytes, freedWork)
 			if setErr := batch.Set(dk.MetaBranchKey(bm.Name), EncodeBranchMeta(bm), nil); setErr != nil {
 				return setErr
 			}
-		}
-		if workOwnedDelta < 0 {
-			quota.release(uint64(-workOwnedDelta))
+			quota.release(freedWork)
 		}
 		out = inode
 		return nil
@@ -1506,11 +1353,6 @@ func (d *DiskStore) RemoveXattr(ctx context.Context, branch string, ino uint64, 
 	})
 }
 
-type writeBlockUpdate struct {
-	blockIdx uint64
-	ref      BlobRef
-}
-
 func validateWritableRegularInode(inode Inode, offset, dataLen uint64) error {
 	switch inode.Mode & ModeTypeMask {
 	case ModeDir:
@@ -1569,96 +1411,12 @@ func (d *DiskStore) WriteWithAttr(ctx context.Context, branch string, ino uint64
 		return 0, out, nil
 	}
 
-	mu := d.inodeLock(branch, ino)
-	mu.Lock()
-	defer mu.Unlock()
-
-	rv := d.openReadView()
-	branchMeta, bmErr := readBranchMeta(rv.snap, d.keys, branch)
-	if bmErr != nil {
-		_ = rv.Close()
-		return 0, Inode{}, bmErr
-	}
-	if epoch := writerEpochFromContext(ctx); epoch != 0 && epoch != branchMeta.WriterEpoch {
-		_ = rv.Close()
-		return 0, Inode{}, ErrStaleEpoch
-	}
-	var snapCursor branchLayerCursor
-	d.initBranchCursor(&snapCursor, rv.snap, branchMeta, rv.snapGen)
-	curInode, inoErr := snapCursor.getInode(ino)
-	if inoErr != nil {
-		_ = rv.Close()
-		return 0, Inode{}, inoErr
-	}
-	if valErr := validateWritableRegularInode(curInode, startOff, uint64(len(data))); valErr != nil {
-		_ = rv.Close()
-		return 0, Inode{}, valErr
-	}
-
-	blkSize := uint64(d.blockSize)
 	endOff := startOff + uint64(len(data))
-	startBlk := startOff / blkSize
-	endBlk := (endOff - 1) / blkSize
-
-	numBlks := int(endBlk - startBlk + 1)
-	payloads := make([][]byte, 0, numBlks)
-	blkIndices := make([]uint64, 0, numBlks)
-
-	for blkIdx := startBlk; blkIdx <= endBlk; blkIdx++ {
-		blkStart := blkIdx * blkSize
-		inStart := uint64(0)
-		if startOff > blkStart {
-			inStart = startOff - blkStart
-		}
-		inEnd := blkSize
-		if endOff < blkStart+blkSize {
-			inEnd = endOff - blkStart
-		}
-		srcStart := blkStart + inStart - startOff
-		srcEnd := blkStart + inEnd - startOff
-
-		var existingData []byte
-		if inStart > 0 || inEnd < blkSize {
-			oldRef, exists, refErr := snapCursor.getDataRef(ino, blkIdx)
-			if refErr != nil {
-				_ = rv.Close()
-				return 0, Inode{}, refErr
-			}
-			if exists {
-				existingData, refErr = rv.readBlock(oldRef)
-				if refErr != nil {
-					_ = rv.Close()
-					return 0, Inode{}, refErr
-				}
-			}
-		}
-
-		newLen := max(inEnd, uint64(len(existingData)))
-		buf := make([]byte, newLen)
-		copy(buf, existingData)
-		copy(buf[inStart:inEnd], data[srcStart:srcEnd])
-
-		payloads = append(payloads, buf)
-		blkIndices = append(blkIndices, blkIdx)
-	}
-	_ = rv.Close()
-
-	refs, err := d.packs.AppendBlocks(ctx, payloads)
-	if err != nil {
-		return 0, Inode{}, err
-	}
-	defer d.packs.ReleaseInFlight(refs)
-
-	updates := make([]writeBlockUpdate, len(refs))
-	for i := range refs {
-		updates[i] = writeBlockUpdate{
-			blockIdx: blkIndices[i],
-			ref:      refs[i],
-		}
-	}
+	maxChunk := d.packs.maxExtentChunkSize()
+	chunks := splitDataChunks(data, maxChunk)
 
 	var outInode Inode
-	err = d.execBranchWrite(ctx, branch, func(batch *pebble.Batch, quota *opQuotaTracker, bm BranchMeta, cursor *branchLayerCursor) error {
+	err := d.execBranchWrite(ctx, branch, func(batch *pebble.Batch, quota *opQuotaTracker, bm BranchMeta, cursor *branchLayerCursor) error {
 		dk := d.keys
 		inode, getErr := cursor.getInode(ino)
 		if getErr != nil {
@@ -1669,22 +1427,25 @@ func (d *DiskStore) WriteWithAttr(ctx context.Context, branch string, ino uint64
 		}
 
 		work := bm.WorkLayerID
-		var (
-			workOwnedDelta int64
-			logicalDelta   int64
-		)
-		for _, upd := range updates {
-			oldWorkLen, workErr := readLayerDataRefLen(batch, dk, work, ino, upd.blockIdx)
-			if workErr != nil {
-				return workErr
+		overwrittenWork, ovErr := computeWorkLayerOverwriteBytes(batch, dk, work, ino, startOff, endOff)
+		if ovErr != nil {
+			return ovErr
+		}
+		netDelta := int64(len(data)) - int64(overwrittenWork)
+		if netDelta > 0 {
+			if resErr := quota.reserve(uint64(netDelta)); resErr != nil {
+				return resErr
 			}
-			oldEffLen, effErr := cursor.getDataRefLen(ino, upd.blockIdx)
-			if effErr != nil {
-				return effErr
-			}
-			newLen := uint64(upd.ref.Length)
-			workOwnedDelta += int64(newLen) - int64(oldWorkLen)
-			logicalDelta += int64(newLen) - int64(oldEffLen)
+		}
+
+		newVals, appErr := d.packs.AppendWork(ctx, work, chunks)
+		if appErr != nil {
+			return appErr
+		}
+
+		workOwnedDelta, extErr := applyWorkExtents(batch, dk, work, ino, startOff, newVals, maxChunk)
+		if extErr != nil {
+			return extErr
 		}
 
 		nowNano := d.now().UnixNano()
@@ -1701,27 +1462,14 @@ func (d *DiskStore) WriteWithAttr(ctx context.Context, branch string, ino uint64
 			return encErr
 		}
 
-		if workOwnedDelta > 0 {
-			if resErr := quota.reserve(uint64(workOwnedDelta)); resErr != nil {
-				return resErr
-			}
-		}
-
-		for _, upd := range updates {
-			if setErr := batch.Set(dk.LayerDataKey(work, ino, upd.blockIdx), EncodeLiveEnvelope(EncodeBlobRef(upd.ref)), nil); setErr != nil {
-				return setErr
-			}
-		}
-
 		if capErr := clearSecurityCapability(batch, dk, work, cursor, inode.Ino); capErr != nil {
 			return capErr
 		}
-
 		if setErr := batch.Set(dk.LayerInodeKey(work, inode.Ino), EncodeLiveEnvelope(encoded), nil); setErr != nil {
 			return setErr
 		}
-		if workOwnedDelta != 0 || logicalDelta != 0 {
-			applyBranchByteDeltas(&bm, workOwnedDelta, logicalDelta)
+		if workOwnedDelta != 0 {
+			bm.WorkOwnedBytes = applySignedDelta(bm.WorkOwnedBytes, workOwnedDelta)
 			if setErr := batch.Set(dk.MetaBranchKey(bm.Name), EncodeBranchMeta(bm), nil); setErr != nil {
 				return setErr
 			}

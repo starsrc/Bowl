@@ -1018,9 +1018,9 @@ func TestStorageLive_Step28_30_31_MetadataQuotaExt4StatFSInstantUsedBytesAndGC(t
 	}))
 	require.NoError(t, err)
 	require.Equal(t, quotaBytes, stAfterUnlink.Msg.GetTotalBytes())
-	require.Equal(t, twoMiB, stAfterUnlink.Msg.GetUsedBytes())
+	require.Equal(t, quotaBytes, stAfterUnlink.Msg.GetUsedBytes())
 	require.Zero(t, stAfterUnlink.Msg.GetAvailBytes())
-	require.Equal(t, twoMiB, (stAfterUnlink.Msg.GetBlocks()-stAfterUnlink.Msg.GetBfree())*frsize)
+	require.Equal(t, quotaBytes, (stAfterUnlink.Msg.GetBlocks()-stAfterUnlink.Msg.GetBfree())*frsize)
 	require.Zero(t, stAfterUnlink.Msg.GetBavail())
 	assertDiskUsed(quotaBytes)
 

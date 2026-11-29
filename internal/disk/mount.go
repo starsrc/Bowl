@@ -208,12 +208,11 @@ func (d *DiskStore) MountBranch(ctx context.Context, branch string, readOnly, fo
 				}
 				deletedIDs = append(deletedIDs, id)
 			}
-			freedWork, freedLogical, sweepErr := d.sweepOrphansInWorkLayer(batch, bm.WorkLayerID, bm.HeadCommitID)
+			freedWork, sweepErr := d.sweepOrphansInWorkLayer(batch, bm.WorkLayerID, bm.HeadCommitID)
 			if sweepErr != nil {
 				return sweepErr
 			}
 			bm.WorkOwnedBytes = saturatingSub(bm.WorkOwnedBytes, freedWork)
-			bm.LogicalBytes = saturatingSub(bm.LogicalBytes, freedLogical)
 			bm.WriterEpoch++
 			bm.UpdatedAt = nowNano
 			if setErr := batch.Set(dk.MetaBranchKey(bm.Name), EncodeBranchMeta(bm), nil); setErr != nil {

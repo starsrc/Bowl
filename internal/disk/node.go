@@ -596,7 +596,12 @@ func (n *NodeStore) enterDiskMaintenance(ctx context.Context, diskID uuid.UUID, 
 	}
 
 	entry.mu.Lock()
-	defer entry.mu.Unlock()
+	locked := true
+	defer func() {
+		if locked {
+			entry.mu.Unlock()
+		}
+	}()
 
 	if entry.deleted {
 		return nil, ErrNotFound
@@ -618,11 +623,13 @@ func (n *NodeStore) enterDiskMaintenance(ctx context.Context, diskID uuid.UUID, 
 
 	wasIdle := entry.state == DiskIdle
 	if entry.state == DiskClosed {
+		locked = false
 		entry.mu.Unlock()
 		if slotErr := n.reserveOpenSlot(diskID); slotErr != nil {
 			return nil, slotErr
 		}
 		entry.mu.Lock()
+		locked = true
 		if entry.deleted {
 			n.releaseOpenSlot()
 			return nil, ErrNotFound

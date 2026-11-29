@@ -29,8 +29,6 @@ go.work.sum
 .idea/
 .DS_Store
 .tdd_list.md
-services/storage/vendor/
-client/vendor/
 benchmark/runs/
 .worktrees/
 .archify/

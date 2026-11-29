@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -187,6 +188,18 @@ func TestStep1And3_DirtyMarker_StartupCalibrationAndQuotaShrinkReject(t *testing
 	})
 	require.NoError(t, err)
 
+	cleanInfo, err := node1.CreateDisk(ctx, "clean-sibling", 16<<20)
+	require.NoError(t, err)
+	cleanDiskID := uuid.MustParse(cleanInfo.DiskID)
+	require.NoError(t, node1.WithDisk(ctx, cleanDiskID, func(ds *DiskStore) error {
+		f, fErr := ds.Create(ctx, DefaultBranchName, RootIno, "clean.bin", 0o644, 0, 0)
+		if fErr != nil {
+			return fErr
+		}
+		_, wErr := ds.Write(ctx, DefaultBranchName, f.Ino, 0, bytes.Repeat([]byte("C"), 4096))
+		return wErr
+	}))
+
 	info, err := node1.CreateDisk(ctx, "dirty-disk", 16<<20)
 	require.NoError(t, err)
 	diskID := uuid.MustParse(info.DiskID)
@@ -200,6 +213,11 @@ func TestStep1And3_DirtyMarker_StartupCalibrationAndQuotaShrinkReject(t *testing
 		return wErr
 	}))
 	require.NoError(t, node1.Close(ctx))
+
+	cleanDiskDir := filepath.Join(dataDir, "disks", cleanDiskID.String())
+	cleanMarkersBefore := findDiskMarkers(t, cleanDiskDir)
+	require.Len(t, cleanMarkersBefore, 1)
+	require.True(t, strings.HasSuffix(cleanMarkersBefore[0], ".clean"))
 
 	diskDir := filepath.Join(dataDir, "disks", diskID.String())
 	markers := findDiskMarkers(t, diskDir)
@@ -221,6 +239,14 @@ func TestStep1And3_DirtyMarker_StartupCalibrationAndQuotaShrinkReject(t *testing
 	})
 
 	require.Zero(t, node2.MetricsSnapshot().DisksLoaded)
+
+	cleanMarkersAfter := findDiskMarkers(t, cleanDiskDir)
+	require.Equal(t, cleanMarkersBefore, cleanMarkersAfter, "clean sibling disk marker/epoch must remain untouched when only dirty disk calibrates")
+	gotClean, err := node2.GetDisk(ctx, cleanDiskID)
+	require.NoError(t, err)
+	require.Equal(t, uint64(4096), gotClean.UsedBytes)
+	require.Zero(t, node2.MetricsSnapshot().DisksLoaded)
+
 	got, err := node2.GetDisk(ctx, diskID)
 	require.NoError(t, err)
 	require.Equal(t, uint64(3*4096), got.UsedBytes)
@@ -910,4 +936,132 @@ func TestStep5_100DisksConcurrentChurn_SharedCachesAndMonotonicMetrics(t *testin
 	checkMonotonic()
 	require.Positive(t, prevWALIn)
 	require.Positive(t, prevWALWrite)
+}
+
+func TestStep2And5_EnterDiskMaintenance_ColdDiskWhenMaxOpenDisksFullReturnsErrWithoutPanic(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	clk := newStepClock(time.Date(2026, 11, 29, 14, 0, 0, 0, time.UTC))
+
+	node, err := OpenNode(NodeOptions{
+		DataDir:       t.TempDir(),
+		BlockSize:     4096,
+		MaxPackSize:   64 << 10,
+		Now:           clk.Now,
+		MountLeaseTTL: 10 * time.Minute,
+		MaxOpenDisks:  2,
+		GCMode:        GCModeDisabled,
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		require.NoError(t, node.Close(ctx))
+	})
+
+	info0, err := node.CreateDisk(ctx, "active-0", 16<<20)
+	require.NoError(t, err)
+	id0 := uuid.MustParse(info0.DiskID)
+	clk.Advance(time.Second)
+
+	info1, err := node.CreateDisk(ctx, "cold-1", 16<<20)
+	require.NoError(t, err)
+	id1 := uuid.MustParse(info1.DiskID)
+	clk.Advance(time.Second)
+
+	_, err = node.MountBranch(ctx, id0, DefaultBranchName, false, false)
+	require.NoError(t, err)
+
+	info2, err := node.CreateDisk(ctx, "active-2", 16<<20)
+	require.NoError(t, err)
+	id2 := uuid.MustParse(info2.DiskID)
+
+	st1, err := node.DiskState(id1)
+	require.NoError(t, err)
+	require.Equal(t, DiskClosed, st1)
+
+	_, err = node.MountBranch(ctx, id2, DefaultBranchName, false, false)
+	require.NoError(t, err)
+
+	_, err = node.EnterDiskGC(ctx, id1)
+	require.ErrorIs(t, err, ErrTooManyOpenDisks)
+	_, err = node.EnterDiskSync(ctx, id1)
+	require.ErrorIs(t, err, ErrTooManyOpenDisks)
+}
+
+type countingCatalog struct {
+	inner diskCatalog
+	puts  atomic.Int64
+}
+
+func (c *countingCatalog) LoadAll() (map[uuid.UUID]catalogRecord, error) {
+	return c.inner.LoadAll()
+}
+
+func (c *countingCatalog) Put(diskID uuid.UUID, rec catalogRecord, sync bool) error {
+	c.puts.Add(1)
+	return c.inner.Put(diskID, rec, sync)
+}
+
+func (c *countingCatalog) Delete(diskID uuid.UUID, sync bool) error {
+	return c.inner.Delete(diskID, sync)
+}
+
+func (c *countingCatalog) Metrics() *pebble.Metrics {
+	return c.inner.Metrics()
+}
+
+func (c *countingCatalog) Close() error {
+	return c.inner.Close()
+}
+
+func TestStep1_POSIXWriteAndFsyncHotPath_ZeroCatalogWrites(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	node, err := OpenNode(NodeOptions{
+		DataDir:     t.TempDir(),
+		BlockSize:   4096,
+		MaxPackSize: 64 << 10,
+		GCMode:      GCModeDisabled,
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		require.NoError(t, node.Close(ctx))
+	})
+
+	info, err := node.CreateDisk(ctx, "hotpath-disk", 16<<20)
+	require.NoError(t, err)
+	diskID := uuid.MustParse(info.DiskID)
+
+	probe := &countingCatalog{inner: node.catalog}
+	node.catalog = probe
+
+	require.NoError(t, node.WithDisk(ctx, diskID, func(ds *DiskStore) error {
+		f, fErr := ds.Create(ctx, DefaultBranchName, RootIno, "hot.bin", 0o644, 0, 0)
+		if fErr != nil {
+			return fErr
+		}
+		payload := bytes.Repeat([]byte("H"), 4096)
+		for i := range 8 {
+			if _, wErr := ds.Write(ctx, DefaultBranchName, f.Ino, int64(i)*4096, payload); wErr != nil {
+				return wErr
+			}
+		}
+		if sErr := ds.Fsync(ctx, DefaultBranchName, f.Ino); sErr != nil {
+			return sErr
+		}
+		if sErr := ds.FsyncDir(ctx, DefaultBranchName, RootIno); sErr != nil {
+			return sErr
+		}
+		got, rErr := ds.Read(ctx, DefaultBranchName, f.Ino, 0, 4096)
+		if rErr != nil {
+			return rErr
+		}
+		require.Equal(t, payload, got)
+		return nil
+	}))
+	require.Zero(t, probe.puts.Load(), "POSIX Create/Write/Read/Fsync/FsyncDir hot paths must perform 0 catalog writes")
+
+	_, err = node.Commit(ctx, diskID, DefaultBranchName, "control-op-probe")
+	require.NoError(t, err)
+	require.Equal(t, int64(1), probe.puts.Load(), "control-plane Commit must push absolute snapshot to catalog")
 }

@@ -10,7 +10,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
-	"github.com/starsrc/bowl/services/storage/internal/engine"
+	"github.com/starsrc/bowl/internal/disk"
 )
 
 const ErrorDomain = "bowl.storage"
@@ -22,30 +22,33 @@ type errorMapping struct {
 }
 
 var errorMappings = []errorMapping{
-	{sentinel: engine.ErrQuotaShrinkBelowUsed, code: codes.FailedPrecondition, reason: "EINVAL"},
-	{sentinel: engine.ErrStaleEpoch, code: codes.FailedPrecondition, reason: "EBUSY"},
-	{sentinel: engine.ErrDirtyWorkLayer, code: codes.FailedPrecondition, reason: "EDIRTY"},
-	{sentinel: engine.ErrDefaultBranch, code: codes.FailedPrecondition, reason: "EPERM"},
-	{sentinel: engine.ErrCommitInUse, code: codes.FailedPrecondition, reason: "EBUSY"},
-	{sentinel: engine.ErrAmbiguousLCA, code: codes.FailedPrecondition, reason: "EINVAL"},
-	{sentinel: engine.ErrDiskMounted, code: codes.Aborted, reason: "EBUSY"},
-	{sentinel: engine.ErrNotFound, code: codes.NotFound, reason: "ENOENT"},
-	{sentinel: engine.ErrNoData, code: codes.NotFound, reason: "ENODATA"},
-	{sentinel: engine.ErrExist, code: codes.AlreadyExists, reason: "EEXIST"},
-	{sentinel: engine.ErrPerm, code: codes.PermissionDenied, reason: "EPERM"},
-	{sentinel: engine.ErrNotDir, code: codes.FailedPrecondition, reason: "ENOTDIR"},
-	{sentinel: engine.ErrIsDir, code: codes.FailedPrecondition, reason: "EISDIR"},
-	{sentinel: engine.ErrNotEmpty, code: codes.FailedPrecondition, reason: "ENOTEMPTY"},
-	{sentinel: engine.ErrNoSpace, code: codes.ResourceExhausted, reason: "ENOSPC"},
-	{sentinel: engine.ErrInodeExhausted, code: codes.ResourceExhausted, reason: "ENOSPC"},
-	{sentinel: engine.ErrTooManyLinks, code: codes.ResourceExhausted, reason: "EMLINK"},
-	{sentinel: engine.ErrFileTooLarge, code: codes.InvalidArgument, reason: "EFBIG"},
-	{sentinel: engine.ErrNameTooLong, code: codes.InvalidArgument, reason: "ENAMETOOLONG"},
-	{sentinel: engine.ErrNotSupported, code: codes.Unimplemented, reason: "EOPNOTSUPP"},
-	{sentinel: engine.ErrInvalid, code: codes.InvalidArgument, reason: "EINVAL"},
-	{sentinel: engine.ErrInvalidKey, code: codes.InvalidArgument, reason: "EINVAL"},
-	{sentinel: engine.ErrInvalidValue, code: codes.InvalidArgument, reason: "EINVAL"},
-	{sentinel: engine.ErrClosed, code: codes.Internal, reason: "EIO"},
+	{sentinel: disk.ErrQuotaShrinkBelowUsed, code: codes.FailedPrecondition, reason: "EINVAL"},
+	{sentinel: disk.ErrStaleEpoch, code: codes.FailedPrecondition, reason: "EBUSY"},
+	{sentinel: disk.ErrDirtyWorkLayer, code: codes.FailedPrecondition, reason: "EDIRTY"},
+	{sentinel: disk.ErrDefaultBranch, code: codes.FailedPrecondition, reason: "EPERM"},
+	{sentinel: disk.ErrCommitInUse, code: codes.FailedPrecondition, reason: "EBUSY"},
+	{sentinel: disk.ErrAmbiguousLCA, code: codes.FailedPrecondition, reason: "EINVAL"},
+	{sentinel: disk.ErrDiskMounted, code: codes.Aborted, reason: "EBUSY"},
+	{sentinel: disk.ErrDiskInGC, code: codes.Aborted, reason: "EBUSY"},
+	{sentinel: disk.ErrDiskInSync, code: codes.Aborted, reason: "EBUSY"},
+	{sentinel: disk.ErrNotFound, code: codes.NotFound, reason: "ENOENT"},
+	{sentinel: disk.ErrNoData, code: codes.NotFound, reason: "ENODATA"},
+	{sentinel: disk.ErrExist, code: codes.AlreadyExists, reason: "EEXIST"},
+	{sentinel: disk.ErrPerm, code: codes.PermissionDenied, reason: "EPERM"},
+	{sentinel: disk.ErrNotDir, code: codes.FailedPrecondition, reason: "ENOTDIR"},
+	{sentinel: disk.ErrIsDir, code: codes.FailedPrecondition, reason: "EISDIR"},
+	{sentinel: disk.ErrNotEmpty, code: codes.FailedPrecondition, reason: "ENOTEMPTY"},
+	{sentinel: disk.ErrNoSpace, code: codes.ResourceExhausted, reason: "ENOSPC"},
+	{sentinel: disk.ErrInodeExhausted, code: codes.ResourceExhausted, reason: "ENOSPC"},
+	{sentinel: disk.ErrTooManyLinks, code: codes.ResourceExhausted, reason: "EMLINK"},
+	{sentinel: disk.ErrTooManyOpenDisks, code: codes.ResourceExhausted, reason: "EMFILE"},
+	{sentinel: disk.ErrFileTooLarge, code: codes.InvalidArgument, reason: "EFBIG"},
+	{sentinel: disk.ErrNameTooLong, code: codes.InvalidArgument, reason: "ENAMETOOLONG"},
+	{sentinel: disk.ErrNotSupported, code: codes.Unimplemented, reason: "EOPNOTSUPP"},
+	{sentinel: disk.ErrInvalid, code: codes.InvalidArgument, reason: "EINVAL"},
+	{sentinel: disk.ErrInvalidKey, code: codes.InvalidArgument, reason: "EINVAL"},
+	{sentinel: disk.ErrInvalidValue, code: codes.InvalidArgument, reason: "EINVAL"},
+	{sentinel: disk.ErrClosed, code: codes.Internal, reason: "EIO"},
 }
 
 func grpcCodeToConnectCode(c codes.Code) connect.Code {
@@ -92,7 +95,7 @@ func ToStatus(err error) *status.Status {
 		return nil
 	}
 
-	if conflictErr, ok := errors.AsType[*engine.ErrMergeConflict](err); ok {
+	if conflictErr, ok := errors.AsType[*disk.ErrMergeConflict](err); ok {
 		st := status.New(codes.Aborted, conflictErr.Error())
 		stWithDetails, detailErr := st.WithDetails(&errdetails.ErrorInfo{
 			Reason: "ECONFLICT",
@@ -137,13 +140,6 @@ func ToStatus(err error) *status.Status {
 	return status.New(codes.Unknown, err.Error())
 }
 
-func ToGRPCError(err error) error {
-	if err == nil {
-		return nil
-	}
-	return ToStatus(err).Err()
-}
-
 func statusToConnectError(st *status.Status) error {
 	return StatusToConnectError(st)
 }
@@ -182,7 +178,7 @@ func toConnectError(err error) error {
 	if errors.Is(err, context.DeadlineExceeded) {
 		return connect.NewError(connect.CodeDeadlineExceeded, err)
 	}
-	if conflictErr, ok := errors.AsType[*engine.ErrMergeConflict](err); ok {
+	if conflictErr, ok := errors.AsType[*disk.ErrMergeConflict](err); ok {
 		connectErr := connect.NewError(connect.CodeAborted, conflictErr)
 		if infoDetail, detailErr := connect.NewErrorDetail(&errdetails.ErrorInfo{
 			Reason: "ECONFLICT",

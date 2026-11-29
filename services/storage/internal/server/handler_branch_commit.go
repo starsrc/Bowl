@@ -6,7 +6,7 @@ import (
 	"connectrpc.com/connect"
 
 	storagev1 "github.com/starsrc/bowl/gen/go/storage/v1"
-	"github.com/starsrc/bowl/services/storage/internal/engine"
+	"github.com/starsrc/bowl/internal/disk"
 )
 
 func (s *Server) ForkBranch(ctx context.Context, req *connect.Request[storagev1.ForkBranchRequest]) (*connect.Response[storagev1.ForkBranchResponse], error) {
@@ -90,7 +90,7 @@ func (s *Server) ListCommits(ctx context.Context, req *connect.Request[storagev1
 	if err != nil {
 		return nil, toConnectError(err)
 	}
-	page, err := s.node.ListCommits(ctx, engine.ListCommitsQuery{
+	page, err := s.node.ListCommits(ctx, disk.ListCommitsQuery{
 		DiskID:    diskID,
 		Kind:      kind,
 		PageSize:  req.Msg.PageSize,

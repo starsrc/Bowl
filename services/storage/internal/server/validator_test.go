@@ -10,7 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	storagev1 "github.com/starsrc/bowl/gen/go/storage/v1"
-	"github.com/starsrc/bowl/services/storage/internal/engine"
+	"github.com/starsrc/bowl/internal/disk"
 )
 
 const validTestDiskUUID = "019440e0-5b9a-7a31-a8d0-1b2c3d4e5f60"
@@ -224,31 +224,34 @@ func TestToConnectError_MapsAllEngineSentinels(t *testing.T) {
 		wantCode   connect.Code
 		wantReason string
 	}{
-		{name: "ErrQuotaShrinkBelowUsed", err: engine.ErrQuotaShrinkBelowUsed, wantCode: connect.CodeFailedPrecondition, wantReason: "EINVAL"},
-		{name: "ErrStaleEpoch", err: engine.ErrStaleEpoch, wantCode: connect.CodeFailedPrecondition, wantReason: "EBUSY"},
-		{name: "ErrDirtyWorkLayer", err: engine.ErrDirtyWorkLayer, wantCode: connect.CodeFailedPrecondition, wantReason: "EDIRTY"},
-		{name: "ErrDefaultBranch", err: engine.ErrDefaultBranch, wantCode: connect.CodeFailedPrecondition, wantReason: "EPERM"},
-		{name: "ErrCommitInUse", err: engine.ErrCommitInUse, wantCode: connect.CodeFailedPrecondition, wantReason: "EBUSY"},
-		{name: "ErrAmbiguousLCA", err: engine.ErrAmbiguousLCA, wantCode: connect.CodeFailedPrecondition, wantReason: "EINVAL"},
-		{name: "ErrDiskMounted", err: engine.ErrDiskMounted, wantCode: connect.CodeAborted, wantReason: "EBUSY"},
-		{name: "engine.ErrNotFound", err: engine.ErrNotFound, wantCode: connect.CodeNotFound, wantReason: "ENOENT"},
-		{name: "ErrNoData", err: engine.ErrNoData, wantCode: connect.CodeNotFound, wantReason: "ENODATA"},
-		{name: "ErrExist", err: engine.ErrExist, wantCode: connect.CodeAlreadyExists, wantReason: "EEXIST"},
-		{name: "ErrPerm", err: engine.ErrPerm, wantCode: connect.CodePermissionDenied, wantReason: "EPERM"},
-		{name: "ErrNotDir", err: engine.ErrNotDir, wantCode: connect.CodeFailedPrecondition, wantReason: "ENOTDIR"},
-		{name: "ErrIsDir", err: engine.ErrIsDir, wantCode: connect.CodeFailedPrecondition, wantReason: "EISDIR"},
-		{name: "ErrNotEmpty", err: engine.ErrNotEmpty, wantCode: connect.CodeFailedPrecondition, wantReason: "ENOTEMPTY"},
-		{name: "ErrNoSpace", err: engine.ErrNoSpace, wantCode: connect.CodeResourceExhausted, wantReason: "ENOSPC"},
-		{name: "ErrInodeExhausted", err: engine.ErrInodeExhausted, wantCode: connect.CodeResourceExhausted, wantReason: "ENOSPC"},
-		{name: "ErrTooManyLinks", err: engine.ErrTooManyLinks, wantCode: connect.CodeResourceExhausted, wantReason: "EMLINK"},
-		{name: "ErrFileTooLarge", err: engine.ErrFileTooLarge, wantCode: connect.CodeInvalidArgument, wantReason: "EFBIG"},
-		{name: "ErrNameTooLong", err: engine.ErrNameTooLong, wantCode: connect.CodeInvalidArgument, wantReason: "ENAMETOOLONG"},
-		{name: "ErrNotSupported", err: engine.ErrNotSupported, wantCode: connect.CodeUnimplemented, wantReason: "EOPNOTSUPP"},
-		{name: "ErrInvalid", err: engine.ErrInvalid, wantCode: connect.CodeInvalidArgument, wantReason: "EINVAL"},
-		{name: "ErrInvalidKey", err: engine.ErrInvalidKey, wantCode: connect.CodeInvalidArgument, wantReason: "EINVAL"},
-		{name: "ErrInvalidValue", err: engine.ErrInvalidValue, wantCode: connect.CodeInvalidArgument, wantReason: "EINVAL"},
-		{name: "ErrClosed", err: engine.ErrClosed, wantCode: connect.CodeInternal, wantReason: "EIO"},
-		{name: "wrapped ErrStaleEpoch", err: fmt.Errorf("wrap: %w", engine.ErrStaleEpoch), wantCode: connect.CodeFailedPrecondition, wantReason: "EBUSY"},
+		{name: "ErrQuotaShrinkBelowUsed", err: disk.ErrQuotaShrinkBelowUsed, wantCode: connect.CodeFailedPrecondition, wantReason: "EINVAL"},
+		{name: "ErrStaleEpoch", err: disk.ErrStaleEpoch, wantCode: connect.CodeFailedPrecondition, wantReason: "EBUSY"},
+		{name: "ErrDirtyWorkLayer", err: disk.ErrDirtyWorkLayer, wantCode: connect.CodeFailedPrecondition, wantReason: "EDIRTY"},
+		{name: "ErrDefaultBranch", err: disk.ErrDefaultBranch, wantCode: connect.CodeFailedPrecondition, wantReason: "EPERM"},
+		{name: "ErrCommitInUse", err: disk.ErrCommitInUse, wantCode: connect.CodeFailedPrecondition, wantReason: "EBUSY"},
+		{name: "ErrAmbiguousLCA", err: disk.ErrAmbiguousLCA, wantCode: connect.CodeFailedPrecondition, wantReason: "EINVAL"},
+		{name: "ErrDiskMounted", err: disk.ErrDiskMounted, wantCode: connect.CodeAborted, wantReason: "EBUSY"},
+		{name: "ErrDiskInGC", err: disk.ErrDiskInGC, wantCode: connect.CodeAborted, wantReason: "EBUSY"},
+		{name: "ErrDiskInSync", err: disk.ErrDiskInSync, wantCode: connect.CodeAborted, wantReason: "EBUSY"},
+		{name: "disk.ErrNotFound", err: disk.ErrNotFound, wantCode: connect.CodeNotFound, wantReason: "ENOENT"},
+		{name: "ErrNoData", err: disk.ErrNoData, wantCode: connect.CodeNotFound, wantReason: "ENODATA"},
+		{name: "ErrExist", err: disk.ErrExist, wantCode: connect.CodeAlreadyExists, wantReason: "EEXIST"},
+		{name: "ErrPerm", err: disk.ErrPerm, wantCode: connect.CodePermissionDenied, wantReason: "EPERM"},
+		{name: "ErrNotDir", err: disk.ErrNotDir, wantCode: connect.CodeFailedPrecondition, wantReason: "ENOTDIR"},
+		{name: "ErrIsDir", err: disk.ErrIsDir, wantCode: connect.CodeFailedPrecondition, wantReason: "EISDIR"},
+		{name: "ErrNotEmpty", err: disk.ErrNotEmpty, wantCode: connect.CodeFailedPrecondition, wantReason: "ENOTEMPTY"},
+		{name: "ErrNoSpace", err: disk.ErrNoSpace, wantCode: connect.CodeResourceExhausted, wantReason: "ENOSPC"},
+		{name: "ErrInodeExhausted", err: disk.ErrInodeExhausted, wantCode: connect.CodeResourceExhausted, wantReason: "ENOSPC"},
+		{name: "ErrTooManyLinks", err: disk.ErrTooManyLinks, wantCode: connect.CodeResourceExhausted, wantReason: "EMLINK"},
+		{name: "ErrTooManyOpenDisks", err: disk.ErrTooManyOpenDisks, wantCode: connect.CodeResourceExhausted, wantReason: "EMFILE"},
+		{name: "ErrFileTooLarge", err: disk.ErrFileTooLarge, wantCode: connect.CodeInvalidArgument, wantReason: "EFBIG"},
+		{name: "ErrNameTooLong", err: disk.ErrNameTooLong, wantCode: connect.CodeInvalidArgument, wantReason: "ENAMETOOLONG"},
+		{name: "ErrNotSupported", err: disk.ErrNotSupported, wantCode: connect.CodeUnimplemented, wantReason: "EOPNOTSUPP"},
+		{name: "ErrInvalid", err: disk.ErrInvalid, wantCode: connect.CodeInvalidArgument, wantReason: "EINVAL"},
+		{name: "ErrInvalidKey", err: disk.ErrInvalidKey, wantCode: connect.CodeInvalidArgument, wantReason: "EINVAL"},
+		{name: "ErrInvalidValue", err: disk.ErrInvalidValue, wantCode: connect.CodeInvalidArgument, wantReason: "EINVAL"},
+		{name: "ErrClosed", err: disk.ErrClosed, wantCode: connect.CodeInternal, wantReason: "EIO"},
+		{name: "wrapped ErrStaleEpoch", err: fmt.Errorf("wrap: %w", disk.ErrStaleEpoch), wantCode: connect.CodeFailedPrecondition, wantReason: "EBUSY"},
 	}
 
 	for _, tc := range cases {
@@ -258,15 +261,15 @@ func TestToConnectError_MapsAllEngineSentinels(t *testing.T) {
 	}
 
 	t.Run("ErrMergeConflict includes ErrorInfo and MergeConflictReport with lca_commit_id", func(t *testing.T) {
-		conflictErr := &engine.ErrMergeConflict{
-			Report: engine.MergeConflictReport{
+		conflictErr := &disk.ErrMergeConflict{
+			Report: disk.MergeConflictReport{
 				LCACommitID:    42,
 				TotalConflicts: 1,
-				Conflicts: []engine.MergeConflict{
+				Conflicts: []disk.MergeConflict{
 					{
 						Path: []byte("a.txt"),
-						Kind: engine.ConflictContent,
-						Base: &engine.DiffNodeSummary{Ino: 2, Mode: 0o100644, Size: 5},
+						Kind: disk.ConflictContent,
+						Base: &disk.DiffNodeSummary{Ino: 2, Mode: 0o100644, Size: 5},
 					},
 				},
 			},

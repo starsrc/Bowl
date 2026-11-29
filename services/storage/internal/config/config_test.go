@@ -53,6 +53,11 @@ var isolatedConfigEnvKeys = []string{
 	"STORAGE_OPEN_DIR_CACHE",
 	"STORAGE_DISK_IDLE_TTL",
 	"STORAGE_GC_INTERVAL",
+	"STORAGE_CACHE_SIZE_BYTES",
+	"STORAGE_MEMTABLE_SIZE_BYTES",
+	"STORAGE_FILE_CACHE_SIZE",
+	"STORAGE_MAX_OPEN_IDLE_DISKS",
+	"STORAGE_MAX_OPEN_DISKS",
 	"DATA_DIR",
 	"STORAGE_DATA_DIR",
 }
@@ -131,6 +136,11 @@ func TestConfigLoad_GivenMinimalRequiredEnv_WhenLoaded_ThenAppliesDefaults(t *te
 	require.False(t, cfg.Meta.OpenDirCache(), "默认应关闭目录缓存保留")
 	require.Equal(t, config.DefaultDiskIdleTTL, cfg.Meta.DiskIdleTTL(), "默认空闲淘汰时长 want=%s, got=%s", config.DefaultDiskIdleTTL, cfg.Meta.DiskIdleTTL())
 	require.Equal(t, config.DefaultGCInterval, cfg.Meta.GCInterval(), "默认 GC 间隔 want=%s, got=%s", config.DefaultGCInterval, cfg.Meta.GCInterval())
+	require.Equal(t, config.DefaultCacheSizeBytes, cfg.Meta.CacheSizeBytes())
+	require.Equal(t, config.DefaultMemTableSizeBytes, cfg.Meta.MemTableSizeBytes())
+	require.Equal(t, config.DefaultFileCacheSize, cfg.Meta.FileCacheSize())
+	require.Equal(t, config.DefaultMaxOpenIdleDisks, cfg.Meta.MaxOpenIdleDisks())
+	require.Equal(t, config.DefaultMaxOpenDisks, cfg.Meta.MaxOpenDisks())
 	require.Equal(t, config.DefaultDataDir, cfg.Meta.DataDir(), "默认数据目录 want=%s, got=%s", config.DefaultDataDir, cfg.Meta.DataDir())
 }
 
@@ -542,4 +552,42 @@ func TestServerConfig_GivenDualPortsAndTimeouts_WhenValidated_ThenMatchesContrac
 		InternalServerPort: 9000,
 	}
 	require.NoError(t, distinctHost.ValidateDualPorts())
+}
+
+func TestMetaConfig_DiskBudgets_OverridesAndNegativeValidation(t *testing.T) {
+	isolateConfigEnv(t)
+	applyEnvOverrides(t, map[string]string{
+		"STORAGE_CACHE_SIZE_BYTES":    "33554432",
+		"STORAGE_MEMTABLE_SIZE_BYTES": "2097152",
+		"STORAGE_FILE_CACHE_SIZE":     "256",
+		"STORAGE_MAX_OPEN_IDLE_DISKS": "0",
+		"STORAGE_MAX_OPEN_DISKS":      "128",
+	})
+
+	cfg, err := loadConfigWithinDeadline(t)
+	require.NoError(t, err)
+	require.Equal(t, int64(32<<20), cfg.Meta.CacheSizeBytes())
+	require.Equal(t, int64(2<<20), cfg.Meta.MemTableSizeBytes())
+	require.Equal(t, 256, cfg.Meta.FileCacheSize())
+	require.Equal(t, 0, cfg.Meta.MaxOpenIdleDisks())
+	require.Equal(t, 128, cfg.Meta.MaxOpenDisks())
+
+	invalidCases := []struct {
+		key string
+		val string
+	}{
+		{key: "STORAGE_CACHE_SIZE_BYTES", val: "-1"},
+		{key: "STORAGE_MEMTABLE_SIZE_BYTES", val: "-1"},
+		{key: "STORAGE_FILE_CACHE_SIZE", val: "-1"},
+		{key: "STORAGE_MAX_OPEN_IDLE_DISKS", val: "-1"},
+		{key: "STORAGE_MAX_OPEN_DISKS", val: "-1"},
+	}
+	for _, tc := range invalidCases {
+		t.Run(tc.key, func(t *testing.T) {
+			isolateConfigEnv(t)
+			applyEnvOverrides(t, map[string]string{tc.key: tc.val})
+			_, loadErr := loadConfigWithinDeadline(t)
+			require.Error(t, loadErr)
+		})
+	}
 }

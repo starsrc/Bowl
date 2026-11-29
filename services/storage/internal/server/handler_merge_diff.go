@@ -6,10 +6,10 @@ import (
 	"connectrpc.com/connect"
 
 	storagev1 "github.com/starsrc/bowl/gen/go/storage/v1"
-	"github.com/starsrc/bowl/services/storage/internal/engine"
+	"github.com/starsrc/bowl/internal/disk"
 )
 
-func toProtoDiffNodeSummary(s *engine.DiffNodeSummary) *storagev1.DiffNodeSummary {
+func toProtoDiffNodeSummary(s *disk.DiffNodeSummary) *storagev1.DiffNodeSummary {
 	if s == nil {
 		return nil
 	}
@@ -20,66 +20,66 @@ func toProtoDiffNodeSummary(s *engine.DiffNodeSummary) *storagev1.DiffNodeSummar
 	}
 }
 
-func toProtoDiffKind(k engine.DiffKind) storagev1.DiffKind {
+func toProtoDiffKind(k disk.DiffKind) storagev1.DiffKind {
 	switch k {
-	case engine.DiffKindAdded:
+	case disk.DiffKindAdded:
 		return storagev1.DiffKind_DIFF_KIND_ADDED
-	case engine.DiffKindModified:
+	case disk.DiffKindModified:
 		return storagev1.DiffKind_DIFF_KIND_MODIFIED
-	case engine.DiffKindDeleted:
+	case disk.DiffKindDeleted:
 		return storagev1.DiffKind_DIFF_KIND_DELETED
 	default:
 		return storagev1.DiffKind_DIFF_KIND_UNSPECIFIED
 	}
 }
 
-func toProtoConflictKind(k engine.ConflictKind) storagev1.ConflictKind {
+func toProtoConflictKind(k disk.ConflictKind) storagev1.ConflictKind {
 	switch k {
-	case engine.ConflictAddAdd:
+	case disk.ConflictAddAdd:
 		return storagev1.ConflictKind_CONFLICT_KIND_ADD_ADD
-	case engine.ConflictContent:
+	case disk.ConflictContent:
 		return storagev1.ConflictKind_CONFLICT_KIND_CONTENT
-	case engine.ConflictModifyDelete:
+	case disk.ConflictModifyDelete:
 		return storagev1.ConflictKind_CONFLICT_KIND_MODIFY_DELETE
-	case engine.ConflictDeleteModify:
+	case disk.ConflictDeleteModify:
 		return storagev1.ConflictKind_CONFLICT_KIND_DELETE_MODIFY
-	case engine.ConflictTreeDeleteModify:
+	case disk.ConflictTreeDeleteModify:
 		return storagev1.ConflictKind_CONFLICT_KIND_TREE_DELETE_MODIFY
-	case engine.ConflictType:
+	case disk.ConflictType:
 		return storagev1.ConflictKind_CONFLICT_KIND_TYPE
-	case engine.ConflictDirFile:
+	case disk.ConflictDirFile:
 		return storagev1.ConflictKind_CONFLICT_KIND_DIR_FILE
-	case engine.ConflictAttr:
+	case disk.ConflictAttr:
 		return storagev1.ConflictKind_CONFLICT_KIND_ATTR
-	case engine.ConflictXattr:
+	case disk.ConflictXattr:
 		return storagev1.ConflictKind_CONFLICT_KIND_XATTR
-	case engine.ConflictXattrQuota:
+	case disk.ConflictXattrQuota:
 		return storagev1.ConflictKind_CONFLICT_KIND_XATTR_QUOTA
-	case engine.ConflictSecurityAttr:
+	case disk.ConflictSecurityAttr:
 		return storagev1.ConflictKind_CONFLICT_KIND_SECURITY_ATTR
-	case engine.ConflictHardlink:
+	case disk.ConflictHardlink:
 		return storagev1.ConflictKind_CONFLICT_KIND_HARDLINK
 	default:
 		return storagev1.ConflictKind_CONFLICT_KIND_UNSPECIFIED
 	}
 }
 
-func toEngineMergeStrategy(s storagev1.MergeStrategy) (engine.MergeStrategy, error) {
+func toEngineMergeStrategy(s storagev1.MergeStrategy) (disk.MergeStrategy, error) {
 	switch s {
 	case storagev1.MergeStrategy_MERGE_STRATEGY_UNSPECIFIED:
-		return engine.MergeStrategyUnspecified, nil
+		return disk.MergeStrategyUnspecified, nil
 	case storagev1.MergeStrategy_MERGE_STRATEGY_FAIL:
-		return engine.MergeStrategyFail, nil
+		return disk.MergeStrategyFail, nil
 	case storagev1.MergeStrategy_MERGE_STRATEGY_OURS:
-		return engine.MergeStrategyOurs, nil
+		return disk.MergeStrategyOurs, nil
 	case storagev1.MergeStrategy_MERGE_STRATEGY_THEIRS:
-		return engine.MergeStrategyTheirs, nil
+		return disk.MergeStrategyTheirs, nil
 	default:
-		return engine.MergeStrategyUnspecified, engine.ErrInvalid
+		return disk.MergeStrategyUnspecified, disk.ErrInvalid
 	}
 }
 
-func toProtoMergeConflictReport(report *engine.MergeConflictReport) *storagev1.MergeConflictReport {
+func toProtoMergeConflictReport(report *disk.MergeConflictReport) *storagev1.MergeConflictReport {
 	if report == nil {
 		return nil
 	}
@@ -101,7 +101,7 @@ func toProtoMergeConflictReport(report *engine.MergeConflictReport) *storagev1.M
 	}
 }
 
-func toProtoDiffResponse(res *engine.DiffResult) *storagev1.DiffResponse {
+func toProtoDiffResponse(res *disk.DiffResult) *storagev1.DiffResponse {
 	entries := make([]*storagev1.DiffEntry, 0, len(res.Entries))
 	for _, e := range res.Entries {
 		entries = append(entries, &storagev1.DiffEntry{
@@ -133,10 +133,10 @@ func (s *Server) DiffBranches(ctx context.Context, req *connect.Request[storagev
 	if err != nil {
 		return nil, toConnectError(err)
 	}
-	var res *engine.DiffResult
-	err = s.node.WithDisk(ctx, diskID, func(ds *engine.DiskStore) error {
+	var res *disk.DiffResult
+	err = s.node.WithDisk(ctx, diskID, func(ds *disk.DiskStore) error {
 		var dErr error
-		res, dErr = ds.Diff(ctx, engine.DiffOptions{
+		res, dErr = ds.Diff(ctx, disk.DiffOptions{
 			SourceBranch:  req.Msg.SourceBranch,
 			TargetBranch:  req.Msg.TargetBranch,
 			PathPrefix:    req.Msg.PathPrefix,
@@ -157,10 +157,10 @@ func (s *Server) DiffCommits(ctx context.Context, req *connect.Request[storagev1
 	if err != nil {
 		return nil, toConnectError(err)
 	}
-	var res *engine.DiffResult
-	err = s.node.WithDisk(ctx, diskID, func(ds *engine.DiskStore) error {
+	var res *disk.DiffResult
+	err = s.node.WithDisk(ctx, diskID, func(ds *disk.DiskStore) error {
 		var dErr error
-		res, dErr = ds.DiffCommits(ctx, engine.DiffCommitsOptions{
+		res, dErr = ds.DiffCommits(ctx, disk.DiffCommitsOptions{
 			BaseCommitID:   req.Msg.BaseCommitId,
 			SourceCommitID: req.Msg.SourceCommitId,
 			PathPrefix:     req.Msg.PathPrefix,
@@ -181,10 +181,10 @@ func (s *Server) DiffWork(ctx context.Context, req *connect.Request[storagev1.Di
 	if err != nil {
 		return nil, toConnectError(err)
 	}
-	var res *engine.DiffResult
-	err = s.node.WithDisk(ctx, diskID, func(ds *engine.DiskStore) error {
+	var res *disk.DiffResult
+	err = s.node.WithDisk(ctx, diskID, func(ds *disk.DiskStore) error {
 		var dErr error
-		res, dErr = ds.DiffWork(ctx, req.Msg.Branch, engine.DiffWorkOptions{
+		res, dErr = ds.DiffWork(ctx, req.Msg.Branch, disk.DiffWorkOptions{
 			PathPrefix:    req.Msg.PathPrefix,
 			ConflictsOnly: req.Msg.ConflictsOnly,
 			PageSize:      req.Msg.PageSize,
@@ -203,8 +203,8 @@ func (s *Server) ReadCommitNode(ctx context.Context, req *connect.Request[storag
 	if err != nil {
 		return nil, toConnectError(err)
 	}
-	var res engine.CommitNodeResult
-	err = s.node.WithDisk(ctx, diskID, func(ds *engine.DiskStore) error {
+	var res disk.CommitNodeResult
+	err = s.node.WithDisk(ctx, diskID, func(ds *disk.DiskStore) error {
 		var rErr error
 		res, rErr = ds.ReadCommitNode(ctx, req.Msg.CommitId, req.Msg.Ino, int64(req.Msg.Offset), int(req.Msg.Size))
 		return rErr
@@ -230,9 +230,9 @@ func (s *Server) MergeBranch(ctx context.Context, req *connect.Request[storagev1
 	if err != nil {
 		return nil, toConnectError(err)
 	}
-	var pathStrategies map[string]engine.MergeStrategy
+	var pathStrategies map[string]disk.MergeStrategy
 	if len(req.Msg.PathStrategies) > 0 {
-		pathStrategies = make(map[string]engine.MergeStrategy, len(req.Msg.PathStrategies))
+		pathStrategies = make(map[string]disk.MergeStrategy, len(req.Msg.PathStrategies))
 		for p, ps := range req.Msg.PathStrategies {
 			mapped, mapErr := toEngineMergeStrategy(ps)
 			if mapErr != nil {
@@ -242,7 +242,7 @@ func (s *Server) MergeBranch(ctx context.Context, req *connect.Request[storagev1
 		}
 	}
 
-	res, err := s.node.MergeBranch(ctx, diskID, engine.MergeOptions{
+	res, err := s.node.MergeBranch(ctx, diskID, disk.MergeOptions{
 		SourceBranch:   req.Msg.SourceBranch,
 		TargetBranch:   req.Msg.TargetBranch,
 		Strategy:       strategy,

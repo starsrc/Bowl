@@ -12,8 +12,8 @@ import (
 	"github.com/starsrc/pkg/observability/telemetry"
 
 	"github.com/starsrc/bowl/gen/go/storage/v1/storagev1connect"
+	"github.com/starsrc/bowl/internal/disk"
 	"github.com/starsrc/bowl/services/storage/internal/config"
-	"github.com/starsrc/bowl/services/storage/internal/engine"
 )
 
 var _ storagev1connect.StorageServiceHandler = (*Server)(nil)
@@ -27,7 +27,7 @@ const (
 )
 
 type Server struct {
-	node        *engine.NodeStore
+	node        *disk.NodeStore
 	metaCfg     config.MetaConfig
 	config      config.ServerConfig
 	logger      *slog.Logger
@@ -65,7 +65,7 @@ func (s *Server) AdminHTTPServer() *http.Server {
 	return s.adminServer
 }
 
-func (s *Server) Node() *engine.NodeStore {
+func (s *Server) Node() *disk.NodeStore {
 	return s.node
 }
 
@@ -87,7 +87,7 @@ func (s *Server) AdminAddr() string {
 }
 
 func (s *Server) entryTimeoutForMode(mode uint32) float64 {
-	if mode&engine.ModeTypeMask == engine.ModeDir {
+	if mode&disk.ModeTypeMask == disk.ModeDir {
 		return s.metaCfg.DirEntryTimeoutSeconds()
 	}
 	return s.metaCfg.EntryTimeoutSeconds()
@@ -99,11 +99,11 @@ func (s *Server) attrTimeoutSeconds() float64 {
 
 func (s *Server) leaseTTLSeconds() uint32 {
 	if s.node == nil {
-		return uint32(engine.DefaultMountLeaseTTL.Seconds())
+		return uint32(disk.DefaultMountLeaseTTL.Seconds())
 	}
 	secs := int64(s.node.MountLeaseTTL().Seconds())
 	if secs <= 0 {
-		return uint32(engine.DefaultMountLeaseTTL.Seconds())
+		return uint32(disk.DefaultMountLeaseTTL.Seconds())
 	}
 	return uint32(secs)
 }
@@ -112,7 +112,7 @@ type Params struct {
 	Config        config.ServerConfig
 	MetaCfg       *config.MetaConfig
 	MetaVal       config.MetaConfig
-	Node          *engine.NodeStore
+	Node          *disk.NodeStore
 	Observability ObservabilityConfig
 	Telemetry     telemetry.Config
 	AdminCfg      observability.AdminRouteConfig

@@ -6,7 +6,7 @@ import (
 	"connectrpc.com/connect"
 
 	storagev1 "github.com/starsrc/bowl/gen/go/storage/v1"
-	"github.com/starsrc/bowl/services/storage/internal/engine"
+	"github.com/starsrc/bowl/internal/disk"
 )
 
 const maxReadWriteSize = 4 << 20
@@ -19,7 +19,7 @@ func (s *Server) Read(ctx context.Context, req *connect.Request[storagev1.ReadRe
 	}
 	if msg.Size == 0 {
 		var data []byte
-		err = s.node.WithDisk(ctx, diskID, func(ds *engine.DiskStore) error {
+		err = s.node.WithDisk(ctx, diskID, func(ds *disk.DiskStore) error {
 			var rErr error
 			data, rErr = ds.Read(ctx, msg.Branch, msg.Ino, int64(msg.Offset), 0)
 			return rErr
@@ -32,7 +32,7 @@ func (s *Server) Read(ctx context.Context, req *connect.Request[storagev1.ReadRe
 
 	leased := acquireReadPayloadBuf()
 	var data []byte
-	err = s.node.WithDisk(ctx, diskID, func(ds *engine.DiskStore) error {
+	err = s.node.WithDisk(ctx, diskID, func(ds *disk.DiskStore) error {
 		var rErr error
 		data, rErr = ds.ReadInto(ctx, msg.Branch, msg.Ino, int64(msg.Offset), int(msg.Size), leased[:0])
 		return rErr
@@ -63,12 +63,12 @@ func (s *Server) Write(ctx context.Context, req *connect.Request[storagev1.Write
 	if err != nil {
 		return nil, toConnectError(err)
 	}
-	epochCtx := engine.WithWriterEpoch(ctx, msg.Epoch)
+	epochCtx := disk.WithWriterEpoch(ctx, msg.Epoch)
 	var (
 		written int
-		inode   engine.Inode
+		inode   disk.Inode
 	)
-	err = s.node.WithDisk(ctx, diskID, func(ds *engine.DiskStore) error {
+	err = s.node.WithDisk(ctx, diskID, func(ds *disk.DiskStore) error {
 		var wErr error
 		written, inode, wErr = ds.WriteWithAttr(epochCtx, msg.Branch, msg.Ino, int64(msg.Offset), msg.Data)
 		return wErr

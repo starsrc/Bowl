@@ -72,22 +72,28 @@ linters:
           deny:
             - pkg: "github.com/starsrc/bowl/services"
               desc: "公共基础包 pkg/ 禁止反向依赖具体微服务"
+            - pkg: "github.com/starsrc/bowl/internal/disk"
+              desc: "公共基础包 pkg/ 禁止反向依赖盘引擎内部包"
             - pkg: "github.com/starsrc/bowl/client"
               desc: "公共基础包 pkg/ 禁止反向依赖客户端模块"
             - pkg: "github.com/starsrc/bowl/e2e"
               desc: "公共基础包 pkg/ 禁止依赖 E2E 测试模块"
-        engine_layer:
+        disk_layer:
           files:
-            - "**/internal/engine/**"
+            - "**/internal/disk/**"
           deny:
             - pkg: "github.com/starsrc/bowl/services/storage/internal/server"
-              desc: "底层存储引擎包禁止反向依赖上层 RPC server 层"
+              desc: "底层盘引擎包禁止反向依赖上层 RPC server 层"
+            - pkg: "github.com/starsrc/bowl/client"
+              desc: "底层盘引擎包禁止反向依赖客户端模块"
         client_isolation:
           files:
             - "**/client/**"
           deny:
             - pkg: "github.com/starsrc/bowl/services"
               desc: "client 模块禁止直接依赖服务端内部实现，仅允许通过 gen/go 契约交互"
+            - pkg: "github.com/starsrc/bowl/internal/disk"
+              desc: "client 模块在 Slice 1 阶段禁止直接依赖 internal/disk，仅允许通过 gen/go 契约交互"
     errcheck:
       check-type-assertions: true
     forbidigo:
@@ -131,6 +137,10 @@ linters:
         linters:
           - revive
         text: "var-naming: don't use ALL_CAPS in Go names"
+      - path: 'internal/disk/'
+        linters:
+          - revive
+        text: "stutters"
 
 issues:
   # 解除单个 linter 报出问题的数量上限（默认 50），避免在 CI 中掩盖问题

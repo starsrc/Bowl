@@ -6,7 +6,7 @@ import (
 	"connectrpc.com/connect"
 
 	storagev1 "github.com/starsrc/bowl/gen/go/storage/v1"
-	"github.com/starsrc/bowl/services/storage/internal/engine"
+	"github.com/starsrc/bowl/internal/disk"
 )
 
 const (
@@ -17,15 +17,15 @@ const (
 func (s *Server) Create(ctx context.Context, req *connect.Request[storagev1.CreateRequest]) (*connect.Response[storagev1.CreateResponse], error) {
 	msg := req.Msg
 	if msg.Flags&oTmpfileFlag != 0 {
-		return nil, toConnectError(engine.ErrInvalid)
+		return nil, toConnectError(disk.ErrInvalid)
 	}
 	diskID, err := parseRequiredUUID(msg.DiskId)
 	if err != nil {
 		return nil, toConnectError(err)
 	}
-	epochCtx := engine.WithWriterEpoch(ctx, msg.Epoch)
-	var inode engine.Inode
-	err = s.node.WithDisk(ctx, diskID, func(ds *engine.DiskStore) error {
+	epochCtx := disk.WithWriterEpoch(ctx, msg.Epoch)
+	var inode disk.Inode
+	err = s.node.WithDisk(ctx, diskID, func(ds *disk.DiskStore) error {
 		var cErr error
 		inode, cErr = ds.Create(epochCtx, msg.Branch, msg.ParentIno, string(msg.Name), msg.Mode, msg.Uid, msg.Gid)
 		return cErr
@@ -54,9 +54,9 @@ func (s *Server) CreateTmpfile(ctx context.Context, req *connect.Request[storage
 	if err != nil {
 		return nil, toConnectError(err)
 	}
-	epochCtx := engine.WithWriterEpoch(ctx, msg.GetEpoch())
-	var inode engine.Inode
-	err = s.node.WithDisk(ctx, diskID, func(ds *engine.DiskStore) error {
+	epochCtx := disk.WithWriterEpoch(ctx, msg.GetEpoch())
+	var inode disk.Inode
+	err = s.node.WithDisk(ctx, diskID, func(ds *disk.DiskStore) error {
 		var cErr error
 		inode, cErr = ds.CreateTmpfile(epochCtx, msg.GetBranch(), msg.GetParentIno(), msg.GetMode(), msg.GetUid(), msg.GetGid(), msg.GetExclusive())
 		return cErr
@@ -78,8 +78,8 @@ func (s *Server) Fsync(ctx context.Context, req *connect.Request[storagev1.Fsync
 	if err != nil {
 		return nil, toConnectError(err)
 	}
-	epochCtx := engine.WithWriterEpoch(ctx, msg.Epoch)
-	if err = s.node.WithDisk(ctx, diskID, func(ds *engine.DiskStore) error {
+	epochCtx := disk.WithWriterEpoch(ctx, msg.Epoch)
+	if err = s.node.WithDisk(ctx, diskID, func(ds *disk.DiskStore) error {
 		return ds.Fsync(epochCtx, msg.Branch, msg.Ino)
 	}); err != nil {
 		return nil, toConnectError(err)
@@ -94,8 +94,8 @@ func (s *Server) FsyncDir(ctx context.Context, req *connect.Request[storagev1.Fs
 	if err != nil {
 		return nil, toConnectError(err)
 	}
-	epochCtx := engine.WithWriterEpoch(ctx, msg.Epoch)
-	if err = s.node.WithDisk(ctx, diskID, func(ds *engine.DiskStore) error {
+	epochCtx := disk.WithWriterEpoch(ctx, msg.Epoch)
+	if err = s.node.WithDisk(ctx, diskID, func(ds *disk.DiskStore) error {
 		return ds.FsyncDir(epochCtx, msg.Branch, msg.Ino)
 	}); err != nil {
 		return nil, toConnectError(err)
@@ -110,8 +110,8 @@ func (s *Server) ReadDir(ctx context.Context, req *connect.Request[storagev1.Rea
 	if err != nil {
 		return nil, toConnectError(err)
 	}
-	var res []engine.DirEntry
-	err = s.node.WithDisk(ctx, diskID, func(ds *engine.DiskStore) error {
+	var res []disk.DirEntry
+	err = s.node.WithDisk(ctx, diskID, func(ds *disk.DiskStore) error {
 		var rErr error
 		res, rErr = ds.ReadDirPage(ctx, msg.Branch, msg.Ino, msg.Offset, msg.Limit)
 		return rErr
@@ -141,8 +141,8 @@ func (s *Server) ReadDirPlus(ctx context.Context, req *connect.Request[storagev1
 	if err != nil {
 		return nil, toConnectError(err)
 	}
-	var res []engine.DirEntryPlus
-	err = s.node.WithDisk(ctx, diskID, func(ds *engine.DiskStore) error {
+	var res []disk.DirEntryPlus
+	err = s.node.WithDisk(ctx, diskID, func(ds *disk.DiskStore) error {
 		var rErr error
 		res, rErr = ds.ReadDirPlus(ctx, msg.Branch, msg.Ino, msg.Offset, msg.Limit)
 		return rErr
@@ -180,8 +180,8 @@ func (s *Server) Fallocate(ctx context.Context, req *connect.Request[storagev1.F
 	if err != nil {
 		return nil, toConnectError(err)
 	}
-	epochCtx := engine.WithWriterEpoch(ctx, msg.Epoch)
-	if err = s.node.WithDisk(ctx, diskID, func(ds *engine.DiskStore) error {
+	epochCtx := disk.WithWriterEpoch(ctx, msg.Epoch)
+	if err = s.node.WithDisk(ctx, diskID, func(ds *disk.DiskStore) error {
 		return ds.Fallocate(epochCtx, msg.Branch, msg.Ino, msg.Offset, msg.Length, msg.Mode)
 	}); err != nil {
 		return nil, toConnectError(err)

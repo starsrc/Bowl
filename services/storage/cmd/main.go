@@ -16,8 +16,8 @@ import (
 
 	"github.com/starsrc/pkg/observability"
 
+	"github.com/starsrc/bowl/internal/disk"
 	"github.com/starsrc/bowl/services/storage/internal/config"
-	"github.com/starsrc/bowl/services/storage/internal/engine"
 	"github.com/starsrc/bowl/services/storage/internal/server"
 )
 
@@ -89,18 +89,23 @@ func runWithConfig(ctx context.Context, cfg *config.Config) error {
 		addCleanup("tracer provider", tp.Shutdown)
 	}
 
-	gcMode := engine.GCModePeriodic
+	gcMode := disk.GCModePeriodic
 	gcInterval := cfg.Meta.GCInterval()
 	if gcInterval == 0 {
-		gcMode = engine.GCModeWakeOnly
+		gcMode = disk.GCModeWakeOnly
 	}
 
-	node, err := engine.OpenNode(engine.NodeOptions{
-		DataDir:     cfg.Meta.DataDir(),
-		Logger:      obsRT.Logger(),
-		DiskIdleTTL: cfg.Meta.DiskIdleTTL(),
-		GCMode:      gcMode,
-		GCInterval:  gcInterval,
+	node, err := disk.OpenNode(disk.NodeOptions{
+		DataDir:           cfg.Meta.DataDir(),
+		CacheSizeBytes:    cfg.Meta.CacheSizeBytes(),
+		MemTableSizeBytes: cfg.Meta.MemTableSizeBytes(),
+		FileCacheSize:     cfg.Meta.FileCacheSize(),
+		MaxOpenIdleDisks:  cfg.Meta.MaxOpenIdleDisks(),
+		MaxOpenDisks:      cfg.Meta.MaxOpenDisks(),
+		Logger:            obsRT.Logger(),
+		DiskIdleTTL:       cfg.Meta.DiskIdleTTL(),
+		GCMode:            gcMode,
+		GCInterval:        gcInterval,
 	})
 	if err != nil {
 		return abort(fmt.Errorf("open node store: %w", err))

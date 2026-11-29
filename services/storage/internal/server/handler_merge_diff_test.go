@@ -10,8 +10,8 @@ import (
 
 	storagev1 "github.com/starsrc/bowl/gen/go/storage/v1"
 	"github.com/starsrc/bowl/gen/go/storage/v1/storagev1connect"
+	"github.com/starsrc/bowl/internal/disk"
 	"github.com/starsrc/bowl/services/storage/internal/config"
-	"github.com/starsrc/bowl/services/storage/internal/engine"
 )
 
 func extractConflictReport(t *testing.T, err error) *storagev1.MergeConflictReport {
@@ -32,8 +32,8 @@ func TestHandlerDiffAndReadCommitNode_Step24Contract(t *testing.T) {
 	ctx := context.Background()
 	env := newTestEnv(t, nil)
 
-	disk := env.createDisk(t, "diff-disk", 8*1024*1024)
-	diskID := disk.GetDiskId()
+	createdDisk := env.createDisk(t, "diff-disk", 8*1024*1024)
+	diskID := createdDisk.GetDiskId()
 	mainBranch := defaultBranch()
 
 	mount := env.mountBranchRW(t, diskID, mainBranch, false)
@@ -42,7 +42,7 @@ func TestHandlerDiffAndReadCommitNode_Step24Contract(t *testing.T) {
 	fResp, err := env.client.Create(ctx, connect.NewRequest(&storagev1.CreateRequest{
 		DiskId:    diskID,
 		Branch:    mainBranch,
-		ParentIno: engine.RootIno,
+		ParentIno: disk.RootIno,
 		Name:      []byte("readme.txt"),
 		Mode:      0o644,
 		Epoch:     epoch,
@@ -62,7 +62,7 @@ func TestHandlerDiffAndReadCommitNode_Step24Contract(t *testing.T) {
 	symResp, err := env.client.Symlink(ctx, connect.NewRequest(&storagev1.SymlinkRequest{
 		DiskId:    diskID,
 		Branch:    mainBranch,
-		ParentIno: engine.RootIno,
+		ParentIno: disk.RootIno,
 		Name:      []byte("link.txt"),
 		Target:    []byte("readme.txt"),
 		Epoch:     epoch,
@@ -154,15 +154,15 @@ func TestHandlerMergeBranch_FFNoFFConflictsAndGuards(t *testing.T) {
 	ctx := context.Background()
 	env := newTestEnv(t, nil)
 
-	disk := env.createDisk(t, "merge-disk", 8*1024*1024)
-	diskID := disk.GetDiskId()
+	createdDisk := env.createDisk(t, "merge-disk", 8*1024*1024)
+	diskID := createdDisk.GetDiskId()
 	mainBranch := defaultBranch()
 
 	mainMount := env.mountBranchRW(t, diskID, mainBranch, false)
 	fResp, err := env.client.Create(ctx, connect.NewRequest(&storagev1.CreateRequest{
 		DiskId:    diskID,
 		Branch:    mainBranch,
-		ParentIno: engine.RootIno,
+		ParentIno: disk.RootIno,
 		Name:      []byte("shared.txt"),
 		Mode:      0o644,
 		Epoch:     mainMount.GetEpoch(),
@@ -198,7 +198,7 @@ func TestHandlerMergeBranch_FFNoFFConflictsAndGuards(t *testing.T) {
 	featFile, err := env.client.Create(ctx, connect.NewRequest(&storagev1.CreateRequest{
 		DiskId:    diskID,
 		Branch:    "feat",
-		ParentIno: engine.RootIno,
+		ParentIno: disk.RootIno,
 		Name:      []byte("feat.txt"),
 		Mode:      0o644,
 		Epoch:     featMount.GetEpoch(),
@@ -378,7 +378,7 @@ func TestHandlerDiffAndReadCommitNode_Step8_DirectWithDiskOnColdDisk(t *testing.
 	ctx := context.Background()
 	root := t.TempDir()
 
-	seedNode, err := engine.OpenNode(engine.NodeOptions{
+	seedNode, err := disk.OpenNode(disk.NodeOptions{
 		DataDir: root,
 	})
 	require.NoError(t, err)
@@ -408,7 +408,7 @@ func TestHandlerDiffAndReadCommitNode_Step8_DirectWithDiskOnColdDisk(t *testing.
 	fResp, err := seedClient.Create(ctx, connect.NewRequest(&storagev1.CreateRequest{
 		DiskId:    diskID,
 		Branch:    mainBranch,
-		ParentIno: engine.RootIno,
+		ParentIno: disk.RootIno,
 		Name:      []byte("a.txt"),
 		Mode:      0o644,
 		Epoch:     epoch,
@@ -448,7 +448,7 @@ func TestHandlerDiffAndReadCommitNode_Step8_DirectWithDiskOnColdDisk(t *testing.
 	featFile, err := seedClient.Create(ctx, connect.NewRequest(&storagev1.CreateRequest{
 		DiskId:    diskID,
 		Branch:    "feat",
-		ParentIno: engine.RootIno,
+		ParentIno: disk.RootIno,
 		Name:      []byte("b.txt"),
 		Mode:      0o644,
 		Epoch:     featMount.Msg.GetEpoch(),
@@ -472,7 +472,7 @@ func TestHandlerDiffAndReadCommitNode_Step8_DirectWithDiskOnColdDisk(t *testing.
 	_, err = seedClient.Create(ctx, connect.NewRequest(&storagev1.CreateRequest{
 		DiskId:    diskID,
 		Branch:    mainBranch,
-		ParentIno: engine.RootIno,
+		ParentIno: disk.RootIno,
 		Name:      []byte("work.txt"),
 		Mode:      0o644,
 		Epoch:     epoch,
@@ -482,7 +482,7 @@ func TestHandlerDiffAndReadCommitNode_Step8_DirectWithDiskOnColdDisk(t *testing.
 	seedTS.Close()
 	require.NoError(t, seedNode.Close(ctx))
 
-	coldNode, err := engine.OpenNode(engine.NodeOptions{
+	coldNode, err := disk.OpenNode(disk.NodeOptions{
 		DataDir: root,
 	})
 	require.NoError(t, err)

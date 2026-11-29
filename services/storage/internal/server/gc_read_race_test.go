@@ -15,20 +15,20 @@ import (
 
 	storagev1 "github.com/starsrc/bowl/gen/go/storage/v1"
 	"github.com/starsrc/bowl/gen/go/storage/v1/storagev1connect"
+	"github.com/starsrc/bowl/internal/disk"
 	"github.com/starsrc/bowl/services/storage/internal/config"
-	"github.com/starsrc/bowl/services/storage/internal/engine"
 )
 
 func TestGCReadRace_ConcurrentReadFailsDuringBackgroundPackGC(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	node, err := engine.OpenNode(engine.NodeOptions{
+	node, err := disk.OpenNode(disk.NodeOptions{
 		DataDir:       t.TempDir(),
 		BlockSize:     4096,
 		MaxPackSize:   8192,
 		MountLeaseTTL: 30 * time.Second,
-		GCMode:        engine.GCModeWakeOnly,
+		GCMode:        disk.GCModeWakeOnly,
 	})
 	require.NoError(t, err)
 	t.Cleanup(func() {

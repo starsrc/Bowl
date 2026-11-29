@@ -8,8 +8,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	storagev1 "github.com/starsrc/bowl/gen/go/storage/v1"
+	"github.com/starsrc/bowl/internal/disk"
 	"github.com/starsrc/bowl/services/storage/internal/config"
-	"github.com/starsrc/bowl/services/storage/internal/engine"
 )
 
 func TestHandlerFS_FullPOSIXAndStatFSContract(t *testing.T) {
@@ -22,8 +22,8 @@ func TestHandlerFS_FullPOSIXAndStatFSContract(t *testing.T) {
 		OpenKeepCacheVal:          true,
 	})
 
-	disk := env.createDisk(t, "posix-disk", 8*1024*1024)
-	diskID := disk.GetDiskId()
+	createdDisk := env.createDisk(t, "posix-disk", 8*1024*1024)
+	diskID := createdDisk.GetDiskId()
 	branch := defaultBranch()
 	mount := env.mountBranchRW(t, diskID, branch, false)
 	epoch := mount.GetEpoch()
@@ -31,7 +31,7 @@ func TestHandlerFS_FullPOSIXAndStatFSContract(t *testing.T) {
 	dirResp, err := env.client.Mkdir(ctx, connect.NewRequest(&storagev1.MkdirRequest{
 		DiskId:    diskID,
 		Branch:    branch,
-		ParentIno: engine.RootIno,
+		ParentIno: disk.RootIno,
 		Name:      []byte("sub"),
 		Mode:      0o755,
 		Uid:       1000,
@@ -59,7 +59,7 @@ func TestHandlerFS_FullPOSIXAndStatFSContract(t *testing.T) {
 		Name:      []byte(".."),
 	}))
 	require.NoError(t, err)
-	require.Equal(t, engine.RootIno, dotDotLookup.Msg.GetInode().GetIno())
+	require.Equal(t, disk.RootIno, dotDotLookup.Msg.GetInode().GetIno())
 
 	createResp, err := env.client.Create(ctx, connect.NewRequest(&storagev1.CreateRequest{
 		DiskId:    diskID,
@@ -112,7 +112,7 @@ func TestHandlerFS_FullPOSIXAndStatFSContract(t *testing.T) {
 		Epoch:    epoch,
 	}))
 	require.NoError(t, err)
-	require.Equal(t, engine.ModeRegular|0o600, setAttrResp.Msg.GetInode().GetAttr().GetMode())
+	require.Equal(t, disk.ModeRegular|0o600, setAttrResp.Msg.GetInode().GetAttr().GetMode())
 	require.Equal(t, uint64(5), setAttrResp.Msg.GetInode().GetAttr().GetSize())
 
 	_, err = env.client.Fallocate(ctx, connect.NewRequest(&storagev1.FallocateRequest{
@@ -144,7 +144,7 @@ func TestHandlerFS_FullPOSIXAndStatFSContract(t *testing.T) {
 	}))
 	require.NoError(t, err)
 	require.Equal(t, uint32(2), linkResp.Msg.GetInode().GetAttr().GetNlink())
-	require.Zero(t, linkResp.Msg.GetInode().GetAttr().GetFlags()&engine.InodeFlagEverLinked)
+	require.Zero(t, linkResp.Msg.GetInode().GetAttr().GetFlags()&disk.InodeFlagEverLinked)
 
 	symResp, err := env.client.Symlink(ctx, connect.NewRequest(&storagev1.SymlinkRequest{
 		DiskId:    diskID,
@@ -168,11 +168,11 @@ func TestHandlerFS_FullPOSIXAndStatFSContract(t *testing.T) {
 		Branch:    branch,
 		ParentIno: dirIno,
 		Name:      []byte("pipe"),
-		Mode:      engine.ModeFIFO | 0o644,
+		Mode:      disk.ModeFIFO | 0o644,
 		Epoch:     epoch,
 	}))
 	require.NoError(t, err)
-	require.Equal(t, engine.ModeFIFO, mknodResp.Msg.GetInode().GetAttr().GetMode()&engine.ModeTypeMask)
+	require.Equal(t, disk.ModeFIFO, mknodResp.Msg.GetInode().GetAttr().GetMode()&disk.ModeTypeMask)
 
 	_, err = env.client.SetXattr(ctx, connect.NewRequest(&storagev1.SetXattrRequest{
 		DiskId: diskID,
@@ -338,8 +338,8 @@ func TestHandlerFS_StaleEpochFencesAllMutatingPOSIXRPCs(t *testing.T) {
 	ctx := context.Background()
 	env := newTestEnv(t, nil)
 
-	disk := env.createDisk(t, "fence-disk", 4*1024*1024)
-	diskID := disk.GetDiskId()
+	createdDisk := env.createDisk(t, "fence-disk", 4*1024*1024)
+	diskID := createdDisk.GetDiskId()
 	branch := defaultBranch()
 
 	mount1 := env.mountBranchRW(t, diskID, branch, false)
@@ -348,7 +348,7 @@ func TestHandlerFS_StaleEpochFencesAllMutatingPOSIXRPCs(t *testing.T) {
 	fileResp, err := env.client.Create(ctx, connect.NewRequest(&storagev1.CreateRequest{
 		DiskId:    diskID,
 		Branch:    branch,
-		ParentIno: engine.RootIno,
+		ParentIno: disk.RootIno,
 		Name:      []byte("f.txt"),
 		Mode:      0o644,
 		Epoch:     staleEpoch,
@@ -359,7 +359,7 @@ func TestHandlerFS_StaleEpochFencesAllMutatingPOSIXRPCs(t *testing.T) {
 	_, err = env.client.Mkdir(ctx, connect.NewRequest(&storagev1.MkdirRequest{
 		DiskId:    diskID,
 		Branch:    branch,
-		ParentIno: engine.RootIno,
+		ParentIno: disk.RootIno,
 		Name:      []byte("d"),
 		Mode:      0o755,
 		Epoch:     staleEpoch,
@@ -379,7 +379,7 @@ func TestHandlerFS_StaleEpochFencesAllMutatingPOSIXRPCs(t *testing.T) {
 	tmpResp, err := env.client.CreateTmpfile(ctx, connect.NewRequest(&storagev1.CreateTmpfileRequest{
 		DiskId:    diskID,
 		Branch:    branch,
-		ParentIno: engine.RootIno,
+		ParentIno: disk.RootIno,
 		Mode:      0o600,
 		Exclusive: true,
 		Epoch:     staleEpoch,
@@ -408,7 +408,7 @@ func TestHandlerFS_StaleEpochFencesAllMutatingPOSIXRPCs(t *testing.T) {
 			name: "Mknod",
 			call: func() error {
 				_, cErr := env.client.Mknod(ctx, connect.NewRequest(&storagev1.MknodRequest{
-					DiskId: diskID, Branch: branch, ParentIno: engine.RootIno, Name: []byte("n"), Mode: engine.ModeFIFO | 0o644, Epoch: staleEpoch,
+					DiskId: diskID, Branch: branch, ParentIno: disk.RootIno, Name: []byte("n"), Mode: disk.ModeFIFO | 0o644, Epoch: staleEpoch,
 				}))
 				return cErr
 			},
@@ -417,7 +417,7 @@ func TestHandlerFS_StaleEpochFencesAllMutatingPOSIXRPCs(t *testing.T) {
 			name: "Mkdir",
 			call: func() error {
 				_, cErr := env.client.Mkdir(ctx, connect.NewRequest(&storagev1.MkdirRequest{
-					DiskId: diskID, Branch: branch, ParentIno: engine.RootIno, Name: []byte("d2"), Mode: 0o755, Epoch: staleEpoch,
+					DiskId: diskID, Branch: branch, ParentIno: disk.RootIno, Name: []byte("d2"), Mode: 0o755, Epoch: staleEpoch,
 				}))
 				return cErr
 			},
@@ -426,7 +426,7 @@ func TestHandlerFS_StaleEpochFencesAllMutatingPOSIXRPCs(t *testing.T) {
 			name: "Symlink",
 			call: func() error {
 				_, cErr := env.client.Symlink(ctx, connect.NewRequest(&storagev1.SymlinkRequest{
-					DiskId: diskID, Branch: branch, ParentIno: engine.RootIno, Name: []byte("s"), Target: []byte("f.txt"), Epoch: staleEpoch,
+					DiskId: diskID, Branch: branch, ParentIno: disk.RootIno, Name: []byte("s"), Target: []byte("f.txt"), Epoch: staleEpoch,
 				}))
 				return cErr
 			},
@@ -435,7 +435,7 @@ func TestHandlerFS_StaleEpochFencesAllMutatingPOSIXRPCs(t *testing.T) {
 			name: "Link",
 			call: func() error {
 				_, cErr := env.client.Link(ctx, connect.NewRequest(&storagev1.LinkRequest{
-					DiskId: diskID, Branch: branch, Ino: fileIno, NewParentIno: engine.RootIno, NewName: []byte("l"), Epoch: staleEpoch,
+					DiskId: diskID, Branch: branch, Ino: fileIno, NewParentIno: disk.RootIno, NewName: []byte("l"), Epoch: staleEpoch,
 				}))
 				return cErr
 			},
@@ -444,7 +444,7 @@ func TestHandlerFS_StaleEpochFencesAllMutatingPOSIXRPCs(t *testing.T) {
 			name: "Unlink",
 			call: func() error {
 				_, cErr := env.client.Unlink(ctx, connect.NewRequest(&storagev1.UnlinkRequest{
-					DiskId: diskID, Branch: branch, ParentIno: engine.RootIno, Name: []byte("f.txt"), Epoch: staleEpoch,
+					DiskId: diskID, Branch: branch, ParentIno: disk.RootIno, Name: []byte("f.txt"), Epoch: staleEpoch,
 				}))
 				return cErr
 			},
@@ -453,7 +453,7 @@ func TestHandlerFS_StaleEpochFencesAllMutatingPOSIXRPCs(t *testing.T) {
 			name: "Rmdir",
 			call: func() error {
 				_, cErr := env.client.Rmdir(ctx, connect.NewRequest(&storagev1.RmdirRequest{
-					DiskId: diskID, Branch: branch, ParentIno: engine.RootIno, Name: []byte("d"), Epoch: staleEpoch,
+					DiskId: diskID, Branch: branch, ParentIno: disk.RootIno, Name: []byte("d"), Epoch: staleEpoch,
 				}))
 				return cErr
 			},
@@ -462,7 +462,7 @@ func TestHandlerFS_StaleEpochFencesAllMutatingPOSIXRPCs(t *testing.T) {
 			name: "Rename",
 			call: func() error {
 				_, cErr := env.client.Rename(ctx, connect.NewRequest(&storagev1.RenameRequest{
-					DiskId: diskID, Branch: branch, OldParentIno: engine.RootIno, OldName: []byte("f.txt"), NewParentIno: engine.RootIno, NewName: []byte("f2.txt"), Epoch: staleEpoch,
+					DiskId: diskID, Branch: branch, OldParentIno: disk.RootIno, OldName: []byte("f.txt"), NewParentIno: disk.RootIno, NewName: []byte("f2.txt"), Epoch: staleEpoch,
 				}))
 				return cErr
 			},
@@ -471,7 +471,7 @@ func TestHandlerFS_StaleEpochFencesAllMutatingPOSIXRPCs(t *testing.T) {
 			name: "Create",
 			call: func() error {
 				_, cErr := env.client.Create(ctx, connect.NewRequest(&storagev1.CreateRequest{
-					DiskId: diskID, Branch: branch, ParentIno: engine.RootIno, Name: []byte("c.txt"), Mode: 0o644, Epoch: staleEpoch,
+					DiskId: diskID, Branch: branch, ParentIno: disk.RootIno, Name: []byte("c.txt"), Mode: 0o644, Epoch: staleEpoch,
 				}))
 				return cErr
 			},
@@ -480,7 +480,7 @@ func TestHandlerFS_StaleEpochFencesAllMutatingPOSIXRPCs(t *testing.T) {
 			name: "CreateTmpfile",
 			call: func() error {
 				_, cErr := env.client.CreateTmpfile(ctx, connect.NewRequest(&storagev1.CreateTmpfileRequest{
-					DiskId: diskID, Branch: branch, ParentIno: engine.RootIno, Mode: 0o600, Epoch: staleEpoch,
+					DiskId: diskID, Branch: branch, ParentIno: disk.RootIno, Mode: 0o600, Epoch: staleEpoch,
 				}))
 				return cErr
 			},
@@ -507,7 +507,7 @@ func TestHandlerFS_StaleEpochFencesAllMutatingPOSIXRPCs(t *testing.T) {
 			name: "FsyncDir",
 			call: func() error {
 				_, cErr := env.client.FsyncDir(ctx, connect.NewRequest(&storagev1.FsyncDirRequest{
-					DiskId: diskID, Branch: branch, Ino: engine.RootIno, Epoch: staleEpoch,
+					DiskId: diskID, Branch: branch, Ino: disk.RootIno, Epoch: staleEpoch,
 				}))
 				return cErr
 			},
@@ -567,8 +567,8 @@ func TestStep30_31_Handler_MetadataQuotaAndExt4BranchStatFS(t *testing.T) {
 		twoMiB     = uint64(2 << 20)
 		oneMiB     = uint64(1 << 20)
 	)
-	disk := env.createDisk(t, "quota-statfs-disk", quotaBytes)
-	diskID := disk.GetDiskId()
+	createdDisk := env.createDisk(t, "quota-statfs-disk", quotaBytes)
+	diskID := createdDisk.GetDiskId()
 	branch := defaultBranch()
 	mount := env.mountBranchRW(t, diskID, branch, false)
 	epoch := mount.GetEpoch()
@@ -583,7 +583,7 @@ func TestStep30_31_Handler_MetadataQuotaAndExt4BranchStatFS(t *testing.T) {
 		cResp, cErr := env.client.Create(ctx, connect.NewRequest(&storagev1.CreateRequest{
 			DiskId:    diskID,
 			Branch:    branch,
-			ParentIno: engine.RootIno,
+			ParentIno: disk.RootIno,
 			Name:      []byte(name),
 			Mode:      0o644,
 			Epoch:     epoch,
@@ -617,7 +617,7 @@ func TestStep30_31_Handler_MetadataQuotaAndExt4BranchStatFS(t *testing.T) {
 	st1, err := env.client.StatFS(ctx, connect.NewRequest(&storagev1.StatFSRequest{
 		DiskId: diskID,
 		Branch: branch,
-		Ino:    engine.RootIno,
+		Ino:    disk.RootIno,
 	}))
 	require.NoError(t, err)
 	require.Equal(t, quotaBytes, st1.Msg.GetTotalBytes())
@@ -631,7 +631,7 @@ func TestStep30_31_Handler_MetadataQuotaAndExt4BranchStatFS(t *testing.T) {
 	overflowFile, err := env.client.Create(ctx, connect.NewRequest(&storagev1.CreateRequest{
 		DiskId:    diskID,
 		Branch:    branch,
-		ParentIno: engine.RootIno,
+		ParentIno: disk.RootIno,
 		Name:      []byte("overflow.bin"),
 		Mode:      0o644,
 		Epoch:     epoch,
@@ -667,7 +667,7 @@ func TestStep30_31_Handler_MetadataQuotaAndExt4BranchStatFS(t *testing.T) {
 	_, err = env.client.Unlink(ctx, connect.NewRequest(&storagev1.UnlinkRequest{
 		DiskId:    diskID,
 		Branch:    branch,
-		ParentIno: engine.RootIno,
+		ParentIno: disk.RootIno,
 		Name:      []byte("a.bin"),
 		Epoch:     epoch,
 	}))
@@ -676,7 +676,7 @@ func TestStep30_31_Handler_MetadataQuotaAndExt4BranchStatFS(t *testing.T) {
 	stAfterUnlink, err := env.client.StatFS(ctx, connect.NewRequest(&storagev1.StatFSRequest{
 		DiskId: diskID,
 		Branch: branch,
-		Ino:    engine.RootIno,
+		Ino:    disk.RootIno,
 	}))
 	require.NoError(t, err)
 	require.Equal(t, quotaBytes, stAfterUnlink.Msg.GetTotalBytes())
@@ -729,7 +729,7 @@ func TestStep30_31_Handler_MetadataQuotaAndExt4BranchStatFS(t *testing.T) {
 	stAfterPrune, err := env.client.StatFS(ctx, connect.NewRequest(&storagev1.StatFSRequest{
 		DiskId: diskID,
 		Branch: branch,
-		Ino:    engine.RootIno,
+		Ino:    disk.RootIno,
 	}))
 	require.NoError(t, err)
 	require.Equal(t, quotaBytes, stAfterPrune.Msg.GetTotalBytes())

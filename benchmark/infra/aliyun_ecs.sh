@@ -214,10 +214,10 @@ discover_network
 # Step 1: Cross-compile Bowl binaries for linux/amd64
 log "Cross-compiling storage-service and bowl for linux/amd64 (GOWORK=off CGO_ENABLED=0)..."
 GOWORK=off CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
-  go -C "${REPO_ROOT}/services/storage" build -mod=mod -trimpath -o "${WORK_DIR}/storage-service" ./cmd
+  go -C "${REPO_ROOT}" build -mod=mod -trimpath -o "${WORK_DIR}/storage-service" ./services/storage/cmd
 
 GOWORK=off CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
-  go -C "${REPO_ROOT}/client" build -mod=mod -trimpath -o "${WORK_DIR}/bowl" ./cmd/bowl
+  go -C "${REPO_ROOT}" build -mod=mod -trimpath -o "${WORK_DIR}/bowl" ./client/cmd/bowl
 
 chmod +x "${WORK_DIR}/storage-service" "${WORK_DIR}/bowl"
 

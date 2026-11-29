@@ -1,17 +1,18 @@
 # Bowl 仓库开发与测试规范
 
-## 1. 多模块与离线容器构建
+## 1. 单 Go 模块与离线容器构建
 
-本仓库包含三个独立的 Go 模块，子模块通过 `replace github.com/starsrc/bowl => ...` 引用根模块：
+本仓库采用单一根 Go 模块 `github.com/starsrc/bowl`：
 
-| 模块路径 | 模块名 | 说明 |
-| --- | --- | --- |
-| `.` | `github.com/starsrc/bowl` | 共享 `gen/`、`pkg/` 与跨服务 `e2e/` |
-| `services/storage` | `github.com/starsrc/bowl/services/storage` | 控制面、Pebble 存储引擎与数据库访问层 |
-| `client` | `github.com/starsrc/bowl/client` | `bowl` CLI 与 Linux FUSE 客户端 |
+| 目录路径 | 说明 |
+| --- | --- |
+| `internal/disk` | 统一盘内核（每盘独立 Pebble、派生目录、五态生命周期与单盘 `syncGate`） |
+| `services/storage` | 控制面、配置与 ConnectRPC 服务层 |
+| `client` | `bowl` CLI 与 Linux FUSE 客户端 |
+| `gen/`、`pkg/`、`e2e/` | 共享 Protobuf/Connect 生成代码、公共基础包与跨服务 E2E 测试 |
 
 - **强制关闭 Workspace**：`Taskfile.yml` 与 `.githooks/pre-commit` 默认设置 `GOWORK=off`，确保主仓与 `.worktrees/*` 构建行为一致，禁止依赖 `go.work` 掩盖模块依赖问题。
-- **Vendor 容器构建**：`services/storage/vendor/` 与 `client/vendor/` 已加入 `.gitignore`，容器构建与测试前由 `task vendor:storage` / `task vendor:client` 自动更新（`go -C <dir> mod vendor`）。修改任意 `go.mod` 或 `pkg/`、`gen/` 后需同步依赖（`task tidy`）。
+- **Vendor 容器构建**：根目录 `vendor/` 已加入 `.gitignore`，容器构建与测试前由 `task vendor` 自动更新（`go mod vendor`）。修改依赖或 `pkg/`、`gen/` 后需同步执行 `task tidy`。
 - **单栈 Compose 约束**：`Taskfile.yml` 固定 `COMPOSE_PROJECT_NAME=bowl`，本机仅运行一套容器栈（默认 `deploy/dev/docker-compose.yaml`）。
 
 ## 2. 生成文件禁止手改

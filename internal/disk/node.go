@@ -1,0 +1,2385 @@
+package disk
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"log/slog"
+	"maps"
+	"math"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/cockroachdb/pebble/v2"
+	"github.com/cockroachdb/pebble/v2/bloom"
+	"github.com/google/uuid"
+)
+
+const (
+	DefaultMemTableSizeBytes = 4 << 20
+	DefaultSharedCacheBytes  = 64 << 20
+	DefaultFileCacheSize     = 512
+	DefaultMaxOpenIdleDisks  = 64
+	DefaultMaxOpenDisks      = 0
+	defaultWALBytesPerSync   = 4 << 20
+	defaultBloomBitsPerKey   = 10
+	pebbleLevelCount         = 7
+	diskPebbleComparerName   = "bowl.disk.v2"
+	DefaultMountLeaseTTL     = 30 * time.Second
+	DefaultDiskIdleTTL       = 5 * time.Minute
+	DefaultGCInterval        = 30 * time.Second
+	defaultMaintOpTimeout    = 30 * time.Second
+)
+
+type GCMode int
+
+const (
+	GCModePeriodic GCMode = iota
+	GCModeWakeOnly
+	GCModeDisabled
+)
+
+type DiskState uint8
+
+const (
+	DiskClosed DiskState = iota
+	DiskActive
+	DiskIdle
+	DiskGC
+	DiskSync
+)
+
+func (s DiskState) String() string {
+	switch s {
+	case DiskClosed:
+		return "closed"
+	case DiskActive:
+		return "active"
+	case DiskIdle:
+		return "idle"
+	case DiskGC:
+		return "gc"
+	case DiskSync:
+		return "sync"
+	default:
+		return "unknown"
+	}
+}
+
+type NodeOptions struct {
+	DataDir           string
+	BlockSize         uint32
+	MaxPackSize       uint32
+	CacheSizeBytes    int64
+	MemTableSizeBytes int64
+	FileCacheSize     int
+	MaxOpenIdleDisks  int
+	MaxOpenDisks      int
+	Now               func() time.Time
+	MountLeaseTTL     time.Duration
+	DiskIdleTTL       time.Duration
+	GCMode            GCMode
+	GCInterval        time.Duration
+	Logger            *slog.Logger
+}
+
+type DiskInfo struct {
+	DiskMeta
+	UsedBytes uint64
+}
+
+type ListDisksQuery struct {
+	PageSize  uint32
+	PageToken string
+}
+
+type ListDisksPage struct {
+	Disks         []DiskInfo
+	NextPageToken string
+}
+
+type ListCommitsQuery struct {
+	DiskID    uuid.UUID
+	Kind      CommitKind
+	PageSize  uint32
+	PageToken string
+}
+
+type ListCommitsPage struct {
+	Commits       []CommitMeta
+	NextPageToken string
+}
+
+type MergeBranchResult struct {
+	BaseCommitID   uint64
+	TargetCommitID uint64
+	SourceCommitID uint64
+	CommitID       uint64
+	FastForward    bool
+	UpToDate       bool
+	WriterEpoch    uint64
+	Summary        DiffSummary
+	Branch         *BranchMeta
+	Commit         *CommitMeta
+}
+
+type NodeMetricsSnapshot struct {
+	DisksLoaded       int
+	LogicalBytes      uint64
+	PackPhysicalBytes uint64
+	Inodes            uint64
+	Pebble            *pebble.Metrics
+	BlockCache        pebble.CacheMetrics
+}
+
+type diskEntry struct {
+	id uuid.UUID
+
+	mu                sync.Mutex
+	state             DiskState
+	inFlightOps       int
+	store             *DiskStore
+	idleSinceNano     int64
+	maxMountExpiresAt int64
+	markerEpoch       uint64
+	markerName        string
+	markerClean       bool
+	deleted           bool
+}
+
+type NodeStore struct {
+	dataDir          string
+	disksDir         string
+	catalogDir       string
+	cache            *pebble.Cache
+	fileCache        *pebble.FileCache
+	catalog          diskCatalog
+	logger           *slog.Logger
+	now              func() time.Time
+	blockSize        uint32
+	maxPackSize      uint32
+	memTableSize     uint64
+	mountLeaseTTL    time.Duration
+	diskIdleTTL      time.Duration
+	maxOpenIdleDisks int
+	maxOpenDisks     int
+	gcMode           GCMode
+	gcInterval       time.Duration
+
+	disksMu sync.RWMutex
+	disks   map[uuid.UUID]*diskEntry
+
+	catalogMu    sync.RWMutex
+	catalogMap   map[uuid.UUID]catalogRecord
+	catalogOrder []uuid.UUID
+
+	metricsMu             sync.Mutex
+	openDBs               map[uuid.UUID]*pebble.DB
+	closedWALBytesIn      uint64
+	closedWALBytesWritten uint64
+	closedFilterHits      int64
+	closedFilterMisses    int64
+
+	openBudgetMu    sync.Mutex
+	openBudgetCount int
+
+	openDiskCount atomic.Int64
+	openIdleCount atomic.Int64
+	idleEvictions atomic.Uint64
+	maintWake     chan struct{}
+
+	walCommitHook     func(sync bool)
+	flushWALForGCHook func() error
+
+	bgCtx     context.Context
+	bgCancel  context.CancelFunc
+	bgWG      sync.WaitGroup
+	closeMu   sync.RWMutex
+	closed    atomic.Bool
+	closeOnce sync.Once
+	closeErr  error
+}
+
+func newDiskPebbleOptions(cache *pebble.Cache, fileCache *pebble.FileCache, memTableSize uint64) *pebble.Options {
+	cmp := *pebble.DefaultComparer
+	cmp.Name = diskPebbleComparerName
+	cmp.Split = DiskSplitKey
+
+	var levels [pebbleLevelCount]pebble.LevelOptions
+	policy := bloom.FilterPolicy(defaultBloomBitsPerKey)
+	for i := range levels {
+		levels[i].FilterPolicy = policy
+	}
+
+	return &pebble.Options{
+		Comparer:           &cmp,
+		Cache:              cache,
+		FileCache:          fileCache,
+		MemTableSize:       memTableSize,
+		WALBytesPerSync:    defaultWALBytesPerSync,
+		FormatMajorVersion: pebble.FormatNewest,
+		Levels:             levels,
+	}
+}
+
+func OpenNode(opts NodeOptions) (*NodeStore, error) {
+	if opts.DataDir == "" {
+		return nil, ErrInvalid
+	}
+	if opts.CacheSizeBytes < 0 || opts.MemTableSizeBytes < 0 || opts.FileCacheSize < 0 {
+		return nil, ErrInvalid
+	}
+	if opts.MaxOpenIdleDisks < 0 || opts.MaxOpenDisks < 0 {
+		return nil, ErrInvalid
+	}
+	if opts.MountLeaseTTL < 0 || opts.DiskIdleTTL < 0 {
+		return nil, ErrInvalid
+	}
+	if opts.GCMode < GCModePeriodic || opts.GCMode > GCModeDisabled {
+		return nil, ErrInvalid
+	}
+	if opts.GCInterval < 0 {
+		return nil, ErrInvalid
+	}
+	if opts.GCInterval > 0 && opts.GCMode != GCModePeriodic {
+		return nil, ErrInvalid
+	}
+
+	blockSize := opts.BlockSize
+	if blockSize == 0 {
+		blockSize = DefaultBlockSize
+	} else if blockSize < MinBlockSize || blockSize > MaxBlockSize || blockSize&(blockSize-1) != 0 {
+		return nil, ErrInvalid
+	}
+
+	maxPackSize := opts.MaxPackSize
+	if maxPackSize == 0 {
+		maxPackSize = DefaultMaxPackSize
+	}
+	if maxPackSize > DefaultMaxPackSize || maxPackSize < blockSize {
+		return nil, ErrInvalid
+	}
+
+	cacheSize := opts.CacheSizeBytes
+	if cacheSize == 0 {
+		cacheSize = DefaultSharedCacheBytes
+	}
+
+	memTableSize := opts.MemTableSizeBytes
+	if memTableSize == 0 {
+		memTableSize = DefaultMemTableSizeBytes
+	}
+
+	fileCacheSize := opts.FileCacheSize
+	if fileCacheSize == 0 {
+		fileCacheSize = DefaultFileCacheSize
+	}
+
+	leaseTTL := opts.MountLeaseTTL
+	if leaseTTL == 0 {
+		leaseTTL = DefaultMountLeaseTTL
+	}
+
+	gcInterval := opts.GCInterval
+	if opts.GCMode == GCModePeriodic && gcInterval == 0 {
+		gcInterval = DefaultGCInterval
+	}
+
+	nowFn := opts.Now
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+
+	logger := opts.Logger
+	if logger == nil {
+		logger = slog.Default()
+	}
+
+	disksDir := filepath.Join(opts.DataDir, "disks")
+	catalogDir := filepath.Join(opts.DataDir, "catalog")
+	if err := os.MkdirAll(disksDir, 0o755); err != nil {
+		return nil, err
+	}
+
+	cache := pebble.NewCache(cacheSize)
+	fileCacheShards := max(min(runtime.GOMAXPROCS(0), fileCacheSize), 1)
+	fileCache := pebble.NewFileCache(fileCacheShards, fileCacheSize)
+
+	catalog, err := openPebbleCatalog(catalogDir, cache, fileCache)
+	if err != nil {
+		fileCache.Unref()
+		cache.Unref()
+		return nil, err
+	}
+
+	bgCtx, bgCancel := context.WithCancel(context.Background())
+	n := &NodeStore{
+		dataDir:          opts.DataDir,
+		disksDir:         disksDir,
+		catalogDir:       catalogDir,
+		cache:            cache,
+		fileCache:        fileCache,
+		catalog:          catalog,
+		logger:           logger,
+		now:              nowFn,
+		blockSize:        blockSize,
+		maxPackSize:      maxPackSize,
+		memTableSize:     uint64(memTableSize),
+		mountLeaseTTL:    leaseTTL,
+		diskIdleTTL:      opts.DiskIdleTTL,
+		maxOpenIdleDisks: opts.MaxOpenIdleDisks,
+		maxOpenDisks:     opts.MaxOpenDisks,
+		gcMode:           opts.GCMode,
+		gcInterval:       gcInterval,
+		disks:            make(map[uuid.UUID]*diskEntry),
+		catalogMap:       make(map[uuid.UUID]catalogRecord),
+		openDBs:          make(map[uuid.UUID]*pebble.DB),
+		maintWake:        make(chan struct{}, 1),
+		bgCtx:            bgCtx,
+		bgCancel:         bgCancel,
+	}
+
+	if err = n.scanAndCalibrateAtStartup(); err != nil {
+		bgCancel()
+		_ = catalog.Close()
+		fileCache.Unref()
+		cache.Unref()
+		return nil, err
+	}
+
+	if n.diskIdleTTL > 0 || n.maxOpenIdleDisks > 0 {
+		n.bgWG.Go(n.runMaintenanceLoop)
+	}
+
+	return n, nil
+}
+
+func (n *NodeStore) scanAndCalibrateAtStartup() error {
+	catRecords, err := n.catalog.LoadAll()
+	if err != nil {
+		return err
+	}
+
+	entries, err := os.ReadDir(n.disksDir)
+	if err != nil {
+		return err
+	}
+
+	bootTimeNano := n.now().UnixNano()
+	seen := make(map[uuid.UUID]struct{}, len(entries))
+
+	for _, dirEntry := range entries {
+		if !dirEntry.IsDir() {
+			continue
+		}
+		diskID, parseErr := uuid.Parse(dirEntry.Name())
+		if parseErr != nil || diskID == uuid.Nil {
+			continue
+		}
+		metaDir := n.diskMetaDir(diskID)
+		metaStat, statErr := os.Stat(metaDir)
+		if statErr != nil || !metaStat.IsDir() {
+			continue
+		}
+
+		marker, mErr := scanDiskMarker(n.diskDir(diskID))
+		if mErr != nil {
+			return mErr
+		}
+
+		catRec, hasCat := catRecords[diskID]
+		if hasCat && marker.exists && marker.clean && marker.epoch == catRec.Epoch && len(marker.stale) == 0 {
+			seen[diskID] = struct{}{}
+			idleSince := max(bootTimeNano, catRec.MaxMountExpiresAt)
+			n.disks[diskID] = &diskEntry{
+				id:                diskID,
+				state:             DiskClosed,
+				idleSinceNano:     idleSince,
+				maxMountExpiresAt: catRec.MaxMountExpiresAt,
+				markerEpoch:       marker.epoch,
+				markerName:        marker.name,
+				markerClean:       true,
+			}
+			n.catalogMap[diskID] = catRec
+			continue
+		}
+
+		rec, entry, found, calErr := n.calibrateDiskFromStorage(diskID, marker, catRec.Epoch, bootTimeNano)
+		if calErr != nil {
+			return calErr
+		}
+		if !found {
+			continue
+		}
+		seen[diskID] = struct{}{}
+		n.disks[diskID] = entry
+		n.catalogMap[diskID] = rec
+	}
+
+	for id := range catRecords {
+		if _, ok := seen[id]; !ok {
+			if delErr := n.catalog.Delete(id, true); delErr != nil {
+				return delErr
+			}
+		}
+	}
+
+	n.rebuildCatalogOrderLocked()
+	return nil
+}
+
+func (n *NodeStore) calibrateDiskFromStorage(diskID uuid.UUID, marker diskMarkerInfo, catEpoch uint64, refTimeNano int64) (catalogRecord, *diskEntry, bool, error) {
+	db, err := pebble.Open(n.diskMetaDir(diskID), newDiskPebbleOptions(n.cache, n.fileCache, n.memTableSize))
+	if err != nil {
+		return catalogRecord{}, nil, false, err
+	}
+
+	dk := newDiskKeys()
+	meta, metaErr := readDiskMeta(db, dk)
+	if errors.Is(metaErr, ErrNotFound) {
+		n.foldClosedMetrics(db.Metrics())
+		_ = db.Close()
+		return catalogRecord{}, nil, false, nil
+	}
+	if metaErr != nil {
+		n.foldClosedMetrics(db.Metrics())
+		_ = db.Close()
+		return catalogRecord{}, nil, false, metaErr
+	}
+
+	used, usedErr := computeColdUsedBytes(db, dk)
+	if usedErr != nil {
+		n.foldClosedMetrics(db.Metrics())
+		_ = db.Close()
+		return catalogRecord{}, nil, false, usedErr
+	}
+
+	maxMountExp, mntErr := maxMountExpiresAtFromReader(db, dk)
+	if mntErr != nil {
+		n.foldClosedMetrics(db.Metrics())
+		_ = db.Close()
+		return catalogRecord{}, nil, false, mntErr
+	}
+
+	n.foldClosedMetrics(db.Metrics())
+	if closeErr := db.Close(); closeErr != nil {
+		return catalogRecord{}, nil, false, closeErr
+	}
+
+	cleanEpoch := max(marker.epoch, catEpoch) + 1
+	rec := catalogRecord{
+		Meta:              meta,
+		UsedBytes:         used,
+		MaxMountExpiresAt: maxMountExp,
+		Epoch:             cleanEpoch,
+	}
+	if putErr := n.catalog.Put(diskID, rec, true); putErr != nil {
+		return catalogRecord{}, nil, false, putErr
+	}
+
+	newMarkerName, mkErr := writeDiskMarker(n.diskDir(diskID), marker.name, cleanEpoch, true, marker.stale)
+	if mkErr != nil {
+		return catalogRecord{}, nil, false, mkErr
+	}
+
+	entry := &diskEntry{
+		id:                diskID,
+		state:             DiskClosed,
+		idleSinceNano:     max(refTimeNano, maxMountExp),
+		maxMountExpiresAt: maxMountExp,
+		markerEpoch:       cleanEpoch,
+		markerName:        newMarkerName,
+		markerClean:       true,
+	}
+	return rec, entry, true, nil
+}
+
+func (n *NodeStore) Ready(ctx context.Context) error {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+	}
+	if n.closed.Load() {
+		return ErrClosed
+	}
+	return nil
+}
+
+func (n *NodeStore) MountLeaseTTL() time.Duration {
+	return n.mountLeaseTTL
+}
+
+func (n *NodeStore) DiskState(diskID uuid.UUID) (DiskState, error) {
+	if diskID == uuid.Nil {
+		return DiskClosed, ErrInvalid
+	}
+	n.closeMu.RLock()
+	defer n.closeMu.RUnlock()
+	if n.closed.Load() {
+		return DiskClosed, ErrClosed
+	}
+	entry := n.lookupDiskEntry(diskID)
+	if entry == nil {
+		return DiskClosed, ErrNotFound
+	}
+	entry.mu.Lock()
+	defer entry.mu.Unlock()
+	if entry.deleted {
+		return DiskClosed, ErrNotFound
+	}
+	return entry.state, nil
+}
+
+func (n *NodeStore) DiskIdleSince(diskID uuid.UUID) (time.Time, error) {
+	if diskID == uuid.Nil {
+		return time.Time{}, ErrInvalid
+	}
+	n.closeMu.RLock()
+	defer n.closeMu.RUnlock()
+	if n.closed.Load() {
+		return time.Time{}, ErrClosed
+	}
+	entry := n.lookupDiskEntry(diskID)
+	if entry == nil {
+		return time.Time{}, ErrNotFound
+	}
+	entry.mu.Lock()
+	defer entry.mu.Unlock()
+	if entry.deleted {
+		return time.Time{}, ErrNotFound
+	}
+	return time.Unix(0, entry.idleSinceNano).UTC(), nil
+}
+
+type DiskMaintenanceHandle struct {
+	node     *NodeStore
+	entry    *diskEntry
+	store    *DiskStore
+	mu       sync.Mutex
+	state    DiskState
+	finished bool
+}
+
+func (n *NodeStore) EnterDiskGC(ctx context.Context, diskID uuid.UUID) (*DiskMaintenanceHandle, error) {
+	return n.enterDiskMaintenance(ctx, diskID, DiskGC)
+}
+
+func (n *NodeStore) EnterDiskSync(ctx context.Context, diskID uuid.UUID) (*DiskMaintenanceHandle, error) {
+	return n.enterDiskMaintenance(ctx, diskID, DiskSync)
+}
+
+func (n *NodeStore) enterDiskMaintenance(ctx context.Context, diskID uuid.UUID, target DiskState) (*DiskMaintenanceHandle, error) {
+	if diskID == uuid.Nil {
+		return nil, ErrInvalid
+	}
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+	}
+
+	n.closeMu.RLock()
+	defer n.closeMu.RUnlock()
+	if n.closed.Load() {
+		return nil, ErrClosed
+	}
+
+	entry := n.lookupDiskEntry(diskID)
+	if entry == nil {
+		return nil, ErrNotFound
+	}
+
+	entry.mu.Lock()
+	locked := true
+	defer func() {
+		if locked {
+			entry.mu.Unlock()
+		}
+	}()
+
+	if entry.deleted {
+		return nil, ErrNotFound
+	}
+	switch entry.state {
+	case DiskGC:
+		return nil, ErrDiskInGC
+	case DiskSync:
+		return nil, ErrDiskInSync
+	}
+	if entry.inFlightOps > 0 {
+		return nil, ErrDiskMounted
+	}
+
+	nowNano := n.now().UnixNano()
+	if entry.maxMountExpiresAt > nowNano {
+		return nil, ErrDiskMounted
+	}
+
+	wasIdle := entry.state == DiskIdle
+	if entry.state == DiskClosed {
+		locked = false
+		entry.mu.Unlock()
+		if slotErr := n.reserveOpenSlot(diskID); slotErr != nil {
+			return nil, slotErr
+		}
+		entry.mu.Lock()
+		locked = true
+		if entry.deleted {
+			n.releaseOpenSlot()
+			return nil, ErrNotFound
+		}
+		switch entry.state {
+		case DiskGC:
+			n.releaseOpenSlot()
+			return nil, ErrDiskInGC
+		case DiskSync:
+			n.releaseOpenSlot()
+			return nil, ErrDiskInSync
+		case DiskClosed:
+			if entry.inFlightOps > 0 || entry.maxMountExpiresAt > nowNano {
+				n.releaseOpenSlot()
+				return nil, ErrDiskMounted
+			}
+			if _, err := n.openDiskLocked(entry); err != nil {
+				n.releaseOpenSlot()
+				return nil, err
+			}
+			entry.state = DiskActive
+		case DiskIdle:
+			n.releaseOpenSlot()
+			wasIdle = true
+		case DiskActive:
+			n.releaseOpenSlot()
+			if entry.inFlightOps > 0 || entry.maxMountExpiresAt > nowNano {
+				return nil, ErrDiskMounted
+			}
+		}
+	}
+
+	mounted, err := hasActiveMountOnReader(entry.store.db, entry.store.keys, "", nowNano, false)
+	if err != nil {
+		if !wasIdle {
+			entry.state = DiskIdle
+			entry.idleSinceNano = max(nowNano, entry.maxMountExpiresAt)
+			n.openIdleCount.Add(1)
+		}
+		return nil, err
+	}
+	if mounted {
+		n.refreshMountLeaseLocked(entry, entry.store)
+		if wasIdle {
+			n.openIdleCount.Add(-1)
+		}
+		entry.state = DiskActive
+		return nil, ErrDiskMounted
+	}
+
+	if wasIdle {
+		n.openIdleCount.Add(-1)
+	}
+	entry.state = target
+	return &DiskMaintenanceHandle{
+		node:  n,
+		entry: entry,
+		store: entry.store,
+		state: target,
+	}, nil
+}
+
+func (h *DiskMaintenanceHandle) State() DiskState {
+	if h == nil {
+		return DiskClosed
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.state
+}
+
+func (h *DiskMaintenanceHandle) DiskStore() *DiskStore {
+	if h == nil {
+		return nil
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.finished {
+		return nil
+	}
+	return h.store
+}
+
+func (h *DiskMaintenanceHandle) TransitionToGC() error {
+	if h == nil || h.node == nil || h.entry == nil {
+		return ErrInvalid
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.finished {
+		return ErrClosed
+	}
+
+	h.entry.mu.Lock()
+	defer h.entry.mu.Unlock()
+	if h.entry.deleted || h.entry.store == nil {
+		return ErrClosed
+	}
+	if h.entry.state != DiskSync {
+		return ErrInvalid
+	}
+	h.entry.state = DiskGC
+	h.state = DiskGC
+	return nil
+}
+
+func (h *DiskMaintenanceHandle) Finish(ctx context.Context, closeDisk bool) error {
+	if h == nil || h.node == nil || h.entry == nil {
+		return ErrInvalid
+	}
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+	}
+
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.finished {
+		return nil
+	}
+
+	n := h.node
+	n.closeMu.RLock()
+	defer n.closeMu.RUnlock()
+
+	h.entry.mu.Lock()
+	defer h.entry.mu.Unlock()
+
+	h.finished = true
+	h.store = nil
+	if n.closed.Load() || h.entry.deleted || h.entry.store == nil {
+		h.state = DiskClosed
+		return nil
+	}
+
+	if closeDisk {
+		h.state = DiskClosed
+		return n.closeDiskLocked(h.entry)
+	}
+
+	n.refreshMountLeaseLocked(h.entry, h.entry.store)
+	nowNano := n.now().UnixNano()
+	h.entry.state = DiskIdle
+	h.entry.idleSinceNano = max(nowNano, h.entry.maxMountExpiresAt)
+	h.state = DiskIdle
+	idleCount := n.openIdleCount.Add(1)
+	if n.maxOpenIdleDisks > 0 && int(idleCount) > n.maxOpenIdleDisks {
+		n.signalMaintWake()
+	}
+	return nil
+}
+
+func (n *NodeStore) Close(_ context.Context) error {
+	n.closeOnce.Do(func() {
+		n.bgCancel()
+		n.bgWG.Wait()
+
+		n.closeMu.Lock()
+		defer n.closeMu.Unlock()
+
+		n.closed.Store(true)
+
+		entries := n.snapshotDiskEntries()
+		var errs []error
+		for _, entry := range entries {
+			entry.mu.Lock()
+			if entry.store != nil {
+				if entry.state == DiskIdle {
+					n.openIdleCount.Add(-1)
+				}
+				if closeErr := n.closeDiskLocked(entry); closeErr != nil {
+					errs = append(errs, closeErr)
+				}
+			}
+			entry.mu.Unlock()
+		}
+
+		if n.catalog != nil {
+			if closeErr := n.catalog.Close(); closeErr != nil {
+				errs = append(errs, closeErr)
+			}
+		}
+		if n.fileCache != nil {
+			n.fileCache.Unref()
+		}
+		if n.cache != nil {
+			n.cache.Unref()
+		}
+		n.closeErr = errors.Join(errs...)
+	})
+	return n.closeErr
+}
+
+func (n *NodeStore) diskDir(diskID uuid.UUID) string {
+	return filepath.Join(n.disksDir, diskID.String())
+}
+
+func (n *NodeStore) diskMetaDir(diskID uuid.UUID) string {
+	return filepath.Join(n.diskDir(diskID), "meta")
+}
+
+func (n *NodeStore) packsDir(diskID uuid.UUID) string {
+	return filepath.Join(n.diskDir(diskID), "packs")
+}
+
+func (n *NodeStore) lookupDiskEntry(diskID uuid.UUID) *diskEntry {
+	n.disksMu.RLock()
+	entry := n.disks[diskID]
+	n.disksMu.RUnlock()
+	return entry
+}
+
+func (n *NodeStore) snapshotDiskEntries() []*diskEntry {
+	n.disksMu.RLock()
+	out := make([]*diskEntry, 0, len(n.disks))
+	for _, entry := range n.disks {
+		out = append(out, entry)
+	}
+	n.disksMu.RUnlock()
+	return out
+}
+
+func compareDiskOrder(aCreatedMicro int64, aID uuid.UUID, bCreatedMicro int64, bID uuid.UUID) int {
+	if aCreatedMicro != bCreatedMicro {
+		if aCreatedMicro > bCreatedMicro {
+			return -1
+		}
+		return 1
+	}
+	return bytes.Compare(bID[:], aID[:])
+}
+
+func (n *NodeStore) rebuildCatalogOrderLocked() {
+	order := make([]uuid.UUID, 0, len(n.catalogMap))
+	for id := range n.catalogMap {
+		order = append(order, id)
+	}
+	slices.SortFunc(order, func(a, b uuid.UUID) int {
+		recA := n.catalogMap[a]
+		recB := n.catalogMap[b]
+		return compareDiskOrder(
+			createdAtMicroFromNano(recA.Meta.CreatedAt), a,
+			createdAtMicroFromNano(recB.Meta.CreatedAt), b,
+		)
+	})
+	n.catalogOrder = order
+}
+
+func (n *NodeStore) upsertCatalogProjection(diskID uuid.UUID, rec catalogRecord) {
+	n.catalogMu.Lock()
+	_, existed := n.catalogMap[diskID]
+	n.catalogMap[diskID] = rec
+	if !existed {
+		n.rebuildCatalogOrderLocked()
+	}
+	n.catalogMu.Unlock()
+}
+
+func (n *NodeStore) deleteCatalogProjection(diskID uuid.UUID) {
+	n.catalogMu.Lock()
+	if _, existed := n.catalogMap[diskID]; existed {
+		delete(n.catalogMap, diskID)
+		n.rebuildCatalogOrderLocked()
+	}
+	n.catalogMu.Unlock()
+}
+
+func (n *NodeStore) lookupCatalogProjection(diskID uuid.UUID) (catalogRecord, bool) {
+	n.catalogMu.RLock()
+	rec, ok := n.catalogMap[diskID]
+	n.catalogMu.RUnlock()
+	return rec, ok
+}
+
+func (n *NodeStore) registerOpenDB(diskID uuid.UUID, db *pebble.DB) {
+	n.metricsMu.Lock()
+	n.openDBs[diskID] = db
+	n.metricsMu.Unlock()
+}
+
+func (n *NodeStore) foldClosedMetrics(pm *pebble.Metrics) {
+	if pm == nil {
+		return
+	}
+	n.metricsMu.Lock()
+	n.closedWALBytesIn += pm.WAL.BytesIn
+	n.closedWALBytesWritten += pm.WAL.BytesWritten
+	n.closedFilterHits += pm.Filter.Hits
+	n.closedFilterMisses += pm.Filter.Misses
+	n.metricsMu.Unlock()
+}
+
+func (n *NodeStore) detachAndFoldOpenDB(diskID uuid.UUID, db *pebble.DB) {
+	if db == nil {
+		return
+	}
+	n.metricsMu.Lock()
+	pm := db.Metrics()
+	if pm != nil {
+		n.closedWALBytesIn += pm.WAL.BytesIn
+		n.closedWALBytesWritten += pm.WAL.BytesWritten
+		n.closedFilterHits += pm.Filter.Hits
+		n.closedFilterMisses += pm.Filter.Misses
+	}
+	delete(n.openDBs, diskID)
+	n.metricsMu.Unlock()
+}
+
+func (n *NodeStore) instantiateDiskStore(diskID uuid.UUID, db *pebble.DB, meta DiskMeta, fresh bool) (*DiskStore, error) {
+	if n.maxPackSize < meta.BlockSize {
+		return nil, ErrInvalid
+	}
+	ds := &DiskStore{
+		node:        n,
+		diskID:      diskID,
+		keys:        newDiskKeys(),
+		dir:         n.diskDir(diskID),
+		db:          db,
+		now:         n.now,
+		blockSize:   meta.BlockSize,
+		meta:        meta,
+		branchLocks: make(map[string]*branchLockEntry),
+		commitCache: make(map[uint64]commitLink),
+		syncSem:     make(chan struct{}, 1),
+	}
+
+	if fresh {
+		ds.usedBytes.Store(0)
+		ds.nextIno.Store(RootIno + 1)
+		ds.resIno.Store(meta.ReservedIno)
+		ds.nextLayerID.Store(3)
+		ds.resLayerID.Store(meta.ReservedLayer)
+		ds.nextCmtID.Store(2)
+		ds.resCmtID.Store(meta.ReservedCmt)
+	} else {
+		ds.initAllocatorsFromMeta(meta)
+		if err := ds.recoverUsedBytes(); err != nil {
+			return nil, err
+		}
+	}
+
+	packs, err := newPackStore(n.packsDir(diskID), n.maxPackSize, nil)
+	if err != nil {
+		return nil, err
+	}
+	ds.packs = packs
+	ds.ebr.init(packs.unlinkRetiredPacks)
+
+	if n.gcMode != GCModeDisabled {
+		gcCtx, gcCancel := context.WithCancel(context.Background())
+		ds.gcCancel = gcCancel
+		ds.gcDone = make(chan struct{})
+		ds.gcWake = make(chan struct{}, 1)
+		go ds.runBackgroundGC(gcCtx, n.gcInterval)
+	}
+	return ds, nil
+}
+
+func (n *NodeStore) reserveOpenSlot(excludeID uuid.UUID) error {
+	if n.maxOpenDisks <= 0 {
+		return nil
+	}
+	for {
+		n.openBudgetMu.Lock()
+		if n.openBudgetCount < n.maxOpenDisks {
+			n.openBudgetCount++
+			n.openBudgetMu.Unlock()
+			return nil
+		}
+		n.openBudgetMu.Unlock()
+
+		if !n.evictOneIdleDisk(excludeID) {
+			return ErrTooManyOpenDisks
+		}
+	}
+}
+
+func (n *NodeStore) releaseOpenSlot() {
+	if n.maxOpenDisks <= 0 {
+		return
+	}
+	n.openBudgetMu.Lock()
+	if n.openBudgetCount > 0 {
+		n.openBudgetCount--
+	}
+	n.openBudgetMu.Unlock()
+}
+
+func (n *NodeStore) evictOneIdleDisk(excludeID uuid.UUID) bool {
+	entries := n.snapshotDiskEntries()
+	nowNano := n.now().UnixNano()
+	var candidates []idleEvictCandidate
+	for _, entry := range entries {
+		if entry.id == excludeID {
+			continue
+		}
+		entry.mu.Lock()
+		if !entry.deleted && entry.store != nil {
+			if entry.state == DiskActive && entry.inFlightOps == 0 && entry.maxMountExpiresAt <= nowNano {
+				entry.state = DiskIdle
+				entry.idleSinceNano = max(entry.idleSinceNano, entry.maxMountExpiresAt)
+				n.openIdleCount.Add(1)
+			}
+			if entry.state == DiskIdle {
+				candidates = append(candidates, idleEvictCandidate{
+					entry:         entry,
+					idleSinceNano: entry.idleSinceNano,
+				})
+			}
+		}
+		entry.mu.Unlock()
+	}
+	if len(candidates) == 0 {
+		return false
+	}
+	slices.SortFunc(candidates, func(a, b idleEvictCandidate) int {
+		if a.idleSinceNano != b.idleSinceNano {
+			if a.idleSinceNano < b.idleSinceNano {
+				return -1
+			}
+			return 1
+		}
+		return bytes.Compare(a.entry.id[:], b.entry.id[:])
+	})
+	for _, c := range candidates {
+		if n.tryEvictIdleDisk(c.entry, false) {
+			return true
+		}
+	}
+	return false
+}
+
+func (n *NodeStore) openDiskLocked(entry *diskEntry) (*DiskStore, error) {
+	if entry.store != nil {
+		return entry.store, nil
+	}
+
+	nextEpoch := entry.markerEpoch + 1
+	newMarkerName, err := writeDiskMarker(n.diskDir(entry.id), entry.markerName, nextEpoch, false, nil)
+	if err != nil {
+		return nil, err
+	}
+	entry.markerEpoch = nextEpoch
+	entry.markerName = newMarkerName
+	entry.markerClean = false
+
+	db, err := pebble.Open(n.diskMetaDir(entry.id), newDiskPebbleOptions(n.cache, n.fileCache, n.memTableSize))
+	if err != nil {
+		return nil, err
+	}
+
+	dk := newDiskKeys()
+	meta, err := readDiskMeta(db, dk)
+	if err != nil {
+		n.foldClosedMetrics(db.Metrics())
+		_ = db.Close()
+		return nil, err
+	}
+	maxMountExp, err := maxMountExpiresAtFromReader(db, dk)
+	if err != nil {
+		n.foldClosedMetrics(db.Metrics())
+		_ = db.Close()
+		return nil, err
+	}
+
+	ds, err := n.instantiateDiskStore(entry.id, db, meta, false)
+	if err != nil {
+		n.foldClosedMetrics(db.Metrics())
+		_ = db.Close()
+		return nil, err
+	}
+
+	n.registerOpenDB(entry.id, db)
+	entry.store = ds
+	entry.maxMountExpiresAt = maxMountExp
+	n.openDiskCount.Add(1)
+	return ds, nil
+}
+
+func (n *NodeStore) closeDiskLocked(entry *diskEntry) error {
+	ds := entry.store
+	if ds == nil {
+		return nil
+	}
+
+	hadLatchedErr := ds.latchedSyncErr() != nil
+	packErr := ds.closeResources(nil)
+
+	var walErr error
+	if packErr == nil && !hadLatchedErr && ds.db != nil {
+		ds.syncGate.Lock()
+		ds.invokeWALCommitHooks(true)
+		walErr = ds.db.LogData(nil, pebble.Sync)
+		ds.syncGate.Unlock()
+	}
+
+	finalMeta := ds.DiskMeta()
+	finalUsed := ds.UsedBytes()
+	var (
+		finalMaxMountExp int64
+		mntErr           error
+		dbCloseErr       error
+	)
+	if ds.db != nil {
+		finalMaxMountExp, mntErr = maxMountExpiresAtFromReader(ds.db, ds.keys)
+		n.detachAndFoldOpenDB(entry.id, ds.db)
+		dbCloseErr = ds.db.Close()
+	}
+
+	entry.store = nil
+	entry.state = DiskClosed
+	if mntErr == nil {
+		entry.maxMountExpiresAt = finalMaxMountExp
+	}
+	n.openDiskCount.Add(-1)
+	n.releaseOpenSlot()
+
+	if packErr == nil && walErr == nil && mntErr == nil && dbCloseErr == nil && !hadLatchedErr {
+		cleanEpoch := entry.markerEpoch + 1
+		rec := catalogRecord{
+			Meta:              finalMeta,
+			UsedBytes:         finalUsed,
+			MaxMountExpiresAt: finalMaxMountExp,
+			Epoch:             cleanEpoch,
+		}
+		if catErr := n.catalog.Put(entry.id, rec, true); catErr != nil {
+			n.logger.Warn("catalog sync failed during clean close; leaving disk marker dirty",
+				"op", "close_disk",
+				"disk_id", entry.id.String(),
+				"error", catErr,
+			)
+		} else {
+			n.upsertCatalogProjection(entry.id, rec)
+			newMarkerName, mkErr := writeDiskMarker(n.diskDir(entry.id), entry.markerName, cleanEpoch, true, nil)
+			if mkErr != nil {
+				n.logger.Warn("marker clean flip failed after catalog sync",
+					"op", "close_disk",
+					"disk_id", entry.id.String(),
+					"error", mkErr,
+				)
+			} else {
+				entry.markerEpoch = cleanEpoch
+				entry.markerName = newMarkerName
+				entry.markerClean = true
+			}
+		}
+	}
+
+	return errors.Join(packErr, walErr, mntErr, dbCloseErr)
+}
+
+func (n *NodeStore) pushCatalogSnapshotBestEffort(entry *diskEntry, ds *DiskStore, syncCatalog bool) {
+	if n.catalog == nil || ds == nil {
+		return
+	}
+	entry.mu.Lock()
+	epoch := entry.markerEpoch
+	maxMountExp := entry.maxMountExpiresAt
+	entry.mu.Unlock()
+
+	rec := catalogRecord{
+		Meta:              ds.DiskMeta(),
+		UsedBytes:         ds.UsedBytes(),
+		MaxMountExpiresAt: maxMountExp,
+		Epoch:             epoch,
+	}
+	n.upsertCatalogProjection(entry.id, rec)
+	if err := n.catalog.Put(entry.id, rec, syncCatalog); err != nil {
+		n.logger.Warn("best-effort catalog snapshot push failed; keeping disk dirty",
+			"op", "catalog_push",
+			"disk_id", entry.id.String(),
+			"error", err,
+		)
+	}
+}
+
+func (n *NodeStore) refreshMountLeaseLocked(entry *diskEntry, ds *DiskStore) {
+	if ds == nil || ds.db == nil || ds.closing.Load() {
+		return
+	}
+	if maxExp, err := maxMountExpiresAtFromReader(ds.db, ds.keys); err == nil {
+		entry.maxMountExpiresAt = maxExp
+	}
+}
+
+func (n *NodeStore) signalMaintWake() {
+	select {
+	case n.maintWake <- struct{}{}:
+	default:
+	}
+}
+
+func (n *NodeStore) acquireDiskForOp(ctx context.Context, diskID uuid.UUID) (*diskEntry, *DiskStore, error) {
+	if diskID == uuid.Nil {
+		return nil, nil, ErrInvalid
+	}
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return nil, nil, err
+		}
+	}
+
+	n.closeMu.RLock()
+	if n.closed.Load() {
+		n.closeMu.RUnlock()
+		return nil, nil, ErrClosed
+	}
+
+	entry := n.lookupDiskEntry(diskID)
+	if entry == nil {
+		n.closeMu.RUnlock()
+		return nil, nil, ErrNotFound
+	}
+
+	entry.mu.Lock()
+	if entry.deleted {
+		entry.mu.Unlock()
+		n.closeMu.RUnlock()
+		return nil, nil, ErrNotFound
+	}
+
+	switch entry.state {
+	case DiskGC:
+		entry.mu.Unlock()
+		n.closeMu.RUnlock()
+		return nil, nil, ErrDiskInGC
+	case DiskSync:
+		entry.mu.Unlock()
+		n.closeMu.RUnlock()
+		return nil, nil, ErrDiskInSync
+	case DiskActive:
+		entry.inFlightOps++
+		ds := entry.store
+		entry.mu.Unlock()
+		return entry, ds, nil
+	case DiskIdle:
+		entry.state = DiskActive
+		entry.inFlightOps++
+		n.openIdleCount.Add(-1)
+		ds := entry.store
+		entry.mu.Unlock()
+		return entry, ds, nil
+	case DiskClosed:
+		entry.mu.Unlock()
+		if slotErr := n.reserveOpenSlot(diskID); slotErr != nil {
+			n.closeMu.RUnlock()
+			return nil, nil, slotErr
+		}
+		entry.mu.Lock()
+		if entry.deleted {
+			entry.mu.Unlock()
+			n.releaseOpenSlot()
+			n.closeMu.RUnlock()
+			return nil, nil, ErrNotFound
+		}
+		switch entry.state {
+		case DiskGC:
+			entry.mu.Unlock()
+			n.releaseOpenSlot()
+			n.closeMu.RUnlock()
+			return nil, nil, ErrDiskInGC
+		case DiskSync:
+			entry.mu.Unlock()
+			n.releaseOpenSlot()
+			n.closeMu.RUnlock()
+			return nil, nil, ErrDiskInSync
+		case DiskActive:
+			entry.inFlightOps++
+			ds := entry.store
+			entry.mu.Unlock()
+			n.releaseOpenSlot()
+			return entry, ds, nil
+		case DiskIdle:
+			entry.state = DiskActive
+			entry.inFlightOps++
+			n.openIdleCount.Add(-1)
+			ds := entry.store
+			entry.mu.Unlock()
+			n.releaseOpenSlot()
+			return entry, ds, nil
+		case DiskClosed:
+			ds, err := n.openDiskLocked(entry)
+			if err != nil {
+				entry.mu.Unlock()
+				n.releaseOpenSlot()
+				n.closeMu.RUnlock()
+				return nil, nil, err
+			}
+			entry.state = DiskActive
+			entry.inFlightOps = 1
+			entry.mu.Unlock()
+			return entry, ds, nil
+		default:
+			entry.mu.Unlock()
+			n.releaseOpenSlot()
+			n.closeMu.RUnlock()
+			return nil, nil, ErrInvalid
+		}
+	default:
+		entry.mu.Unlock()
+		n.closeMu.RUnlock()
+		return nil, nil, ErrInvalid
+	}
+}
+
+func (n *NodeStore) releaseDiskAfterOp(entry *diskEntry, refreshMounts bool) {
+	entry.mu.Lock()
+	if refreshMounts && entry.store != nil {
+		n.refreshMountLeaseLocked(entry, entry.store)
+	}
+	entry.inFlightOps--
+	if entry.inFlightOps == 0 && entry.state == DiskActive {
+		nowNano := n.now().UnixNano()
+		if entry.maxMountExpiresAt <= nowNano {
+			entry.state = DiskIdle
+			entry.idleSinceNano = max(nowNano, entry.maxMountExpiresAt)
+			idleCount := n.openIdleCount.Add(1)
+			if n.maxOpenIdleDisks > 0 && int(idleCount) > n.maxOpenIdleDisks {
+				n.signalMaintWake()
+			}
+		} else {
+			entry.idleSinceNano = max(nowNano, entry.maxMountExpiresAt)
+		}
+	}
+	entry.mu.Unlock()
+	n.closeMu.RUnlock()
+}
+
+func (n *NodeStore) withDiskOp(ctx context.Context, diskID uuid.UUID, pushCatalog, refreshMounts bool, fn func(*diskEntry, *DiskStore) error) error {
+	entry, ds, err := n.acquireDiskForOp(ctx, diskID)
+	if err != nil {
+		return err
+	}
+	opErr := fn(entry, ds)
+	if opErr == nil && refreshMounts {
+		entry.mu.Lock()
+		n.refreshMountLeaseLocked(entry, ds)
+		entry.mu.Unlock()
+	}
+	if opErr == nil && pushCatalog {
+		n.pushCatalogSnapshotBestEffort(entry, ds, false)
+	}
+	n.releaseDiskAfterOp(entry, false)
+	return opErr
+}
+
+func (n *NodeStore) WithDisk(ctx context.Context, diskID uuid.UUID, fn func(*DiskStore) error) error {
+	return n.withDiskOp(ctx, diskID, false, false, func(_ *diskEntry, ds *DiskStore) error {
+		return fn(ds)
+	})
+}
+
+func (n *NodeStore) CreateDisk(ctx context.Context, name string, maxBytes uint64) (DiskInfo, error) {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return DiskInfo{}, err
+		}
+	}
+	if n.closed.Load() {
+		return DiskInfo{}, ErrClosed
+	}
+	if err := validateDiskName(name); err != nil {
+		return DiskInfo{}, err
+	}
+	if maxBytes == 0 || maxBytes > math.MaxInt64 {
+		return DiskInfo{}, ErrInvalid
+	}
+
+	diskID, err := uuid.NewV7()
+	if err != nil {
+		return DiskInfo{}, err
+	}
+	return n.createDiskWithID(ctx, diskID, name, maxBytes)
+}
+
+func (n *NodeStore) createDiskWithID(ctx context.Context, diskID uuid.UUID, name string, maxBytes uint64) (DiskInfo, error) {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return DiskInfo{}, err
+		}
+	}
+	n.closeMu.RLock()
+	defer n.closeMu.RUnlock()
+	if n.closed.Load() {
+		return DiskInfo{}, ErrClosed
+	}
+
+	if err := n.reserveOpenSlot(diskID); err != nil {
+		return DiskInfo{}, err
+	}
+	slotCommitted := false
+	defer func() {
+		if !slotCommitted {
+			n.releaseOpenSlot()
+		}
+	}()
+
+	diskDir := n.diskDir(diskID)
+	metaDir := n.diskMetaDir(diskID)
+	packsDir := n.packsDir(diskID)
+	if err := os.MkdirAll(packsDir, 0o755); err != nil {
+		return DiskInfo{}, err
+	}
+	if err := os.MkdirAll(metaDir, 0o755); err != nil {
+		_ = os.RemoveAll(diskDir)
+		return DiskInfo{}, err
+	}
+
+	markerName, err := writeDiskMarker(diskDir, "", 1, false, nil)
+	if err != nil {
+		_ = os.RemoveAll(diskDir)
+		return DiskInfo{}, err
+	}
+
+	db, err := pebble.Open(metaDir, newDiskPebbleOptions(n.cache, n.fileCache, n.memTableSize))
+	if err != nil {
+		_ = os.RemoveAll(diskDir)
+		return DiskInfo{}, err
+	}
+
+	const (
+		initCommitID uint64 = 1
+		initLayerID  uint64 = 1
+		mainWorkID   uint64 = 2
+	)
+
+	nowNano := n.now().UnixNano()
+	meta := DiskMeta{
+		DiskID:        diskID.String(),
+		Name:          name,
+		DefaultBranch: DefaultBranchName,
+		MaxBytes:      maxBytes,
+		BlockSize:     n.blockSize,
+		ReservedIno:   RootIno + IDSegmentSize,
+		ReservedLayer: mainWorkID + IDSegmentSize,
+		ReservedCmt:   initCommitID + IDSegmentSize,
+		CreatedAt:     nowNano,
+		UpdatedAt:     nowNano,
+	}
+
+	rootInode := Inode{
+		Ino:        RootIno,
+		ParentIno:  RootIno,
+		Mode:       ModeDir | 0o755,
+		Nlink:      2,
+		Size:       DefaultDirSize,
+		Atime:      nowNano,
+		Mtime:      nowNano,
+		Ctime:      nowNano,
+		Generation: 1,
+	}
+	encodedRoot, encErr := EncodeInode(rootInode)
+	if encErr != nil {
+		_ = db.Close()
+		_ = os.RemoveAll(diskDir)
+		return DiskInfo{}, encErr
+	}
+
+	initCommit := CommitMeta{
+		ID:        initCommitID,
+		ParentID:  0,
+		LayerID:   initLayerID,
+		Kind:      CommitKindInit,
+		Message:   "init",
+		CreatedAt: nowNano,
+	}
+	mainBranch := BranchMeta{
+		Name:         DefaultBranchName,
+		HeadCommitID: initCommitID,
+		WorkLayerID:  mainWorkID,
+		WriterEpoch:  1,
+		CreatedAt:    nowNano,
+		UpdatedAt:    nowNano,
+	}
+
+	dk := newDiskKeys()
+	batch := db.NewBatch()
+	if setErr := batch.Set(dk.MetaDiskKey(), EncodeDiskMeta(meta), nil); setErr != nil {
+		_ = batch.Close()
+		_ = db.Close()
+		_ = os.RemoveAll(diskDir)
+		return DiskInfo{}, setErr
+	}
+	if setErr := batch.Set(dk.MetaCommitKey(initCommitID), EncodeCommitMeta(initCommit), nil); setErr != nil {
+		_ = batch.Close()
+		_ = db.Close()
+		_ = os.RemoveAll(diskDir)
+		return DiskInfo{}, setErr
+	}
+	if setErr := batch.Set(dk.LayerInodeKey(initLayerID, RootIno), EncodeLiveEnvelope(encodedRoot), nil); setErr != nil {
+		_ = batch.Close()
+		_ = db.Close()
+		_ = os.RemoveAll(diskDir)
+		return DiskInfo{}, setErr
+	}
+	if setErr := batch.Set(dk.MetaBranchKey(DefaultBranchName), EncodeBranchMeta(mainBranch), nil); setErr != nil {
+		_ = batch.Close()
+		_ = db.Close()
+		_ = os.RemoveAll(diskDir)
+		return DiskInfo{}, setErr
+	}
+	commitErr := batch.Commit(pebble.Sync)
+	_ = batch.Close()
+	if commitErr != nil {
+		_ = db.Close()
+		_ = os.RemoveAll(diskDir)
+		return DiskInfo{}, commitErr
+	}
+
+	ds, err := n.instantiateDiskStore(diskID, db, meta, true)
+	if err != nil {
+		_ = db.Close()
+		_ = os.RemoveAll(diskDir)
+		return DiskInfo{}, err
+	}
+
+	n.registerOpenDB(diskID, db)
+	entry := &diskEntry{
+		id:            diskID,
+		state:         DiskIdle,
+		store:         ds,
+		idleSinceNano: nowNano,
+		markerEpoch:   1,
+		markerName:    markerName,
+		markerClean:   false,
+	}
+
+	n.disksMu.Lock()
+	n.disks[diskID] = entry
+	n.disksMu.Unlock()
+
+	slotCommitted = true
+	n.openDiskCount.Add(1)
+	idleCount := n.openIdleCount.Add(1)
+	n.pushCatalogSnapshotBestEffort(entry, ds, false)
+	if n.maxOpenIdleDisks > 0 && int(idleCount) > n.maxOpenIdleDisks {
+		n.signalMaintWake()
+	}
+
+	return DiskInfo{
+		DiskMeta:  meta,
+		UsedBytes: 0,
+	}, nil
+}
+
+func (n *NodeStore) readDiskInfoEntry(entry *diskEntry) (DiskInfo, bool, error) {
+	entry.mu.Lock()
+	defer entry.mu.Unlock()
+
+	if entry.deleted {
+		return DiskInfo{}, false, nil
+	}
+	if entry.store != nil {
+		return DiskInfo{
+			DiskMeta:  entry.store.DiskMeta(),
+			UsedBytes: entry.store.UsedBytes(),
+		}, true, nil
+	}
+
+	catRec, hasCat := n.lookupCatalogProjection(entry.id)
+	if hasCat && entry.markerClean && entry.markerEpoch == catRec.Epoch && verifyDiskCleanMarker(n.diskDir(entry.id), entry.markerEpoch) {
+		return DiskInfo{
+			DiskMeta:  catRec.Meta,
+			UsedBytes: catRec.UsedBytes,
+		}, true, nil
+	}
+
+	marker, mErr := scanDiskMarker(n.diskDir(entry.id))
+	if mErr != nil {
+		return DiskInfo{}, false, mErr
+	}
+	rec, calEntry, found, calErr := n.calibrateDiskFromStorage(entry.id, marker, catRec.Epoch, n.now().UnixNano())
+	if calErr != nil {
+		return DiskInfo{}, false, calErr
+	}
+	if !found {
+		return DiskInfo{}, false, nil
+	}
+	entry.markerEpoch = calEntry.markerEpoch
+	entry.markerName = calEntry.markerName
+	entry.markerClean = calEntry.markerClean
+	entry.maxMountExpiresAt = calEntry.maxMountExpiresAt
+	entry.idleSinceNano = max(entry.idleSinceNano, calEntry.idleSinceNano)
+	n.upsertCatalogProjection(entry.id, rec)
+	return DiskInfo{
+		DiskMeta:  rec.Meta,
+		UsedBytes: rec.UsedBytes,
+	}, true, nil
+}
+
+func (n *NodeStore) GetDisk(ctx context.Context, diskID uuid.UUID) (DiskInfo, error) {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return DiskInfo{}, err
+		}
+	}
+	if diskID == uuid.Nil {
+		return DiskInfo{}, ErrInvalid
+	}
+	n.closeMu.RLock()
+	defer n.closeMu.RUnlock()
+	if n.closed.Load() {
+		return DiskInfo{}, ErrClosed
+	}
+
+	entry := n.lookupDiskEntry(diskID)
+	if entry == nil {
+		return DiskInfo{}, ErrNotFound
+	}
+	info, ok, err := n.readDiskInfoEntry(entry)
+	if err != nil {
+		return DiskInfo{}, err
+	}
+	if !ok {
+		return DiskInfo{}, ErrNotFound
+	}
+	return info, nil
+}
+
+func (n *NodeStore) ListDisks(ctx context.Context, q ListDisksQuery) (ListDisksPage, error) {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return ListDisksPage{}, err
+		}
+	}
+	limit, err := NormalizePageSize(q.PageSize)
+	if err != nil {
+		return ListDisksPage{}, err
+	}
+	var (
+		hasCursor  bool
+		cursorUS   int64
+		cursorID   uuid.UUID
+		cursorTime time.Time
+	)
+	if q.PageToken != "" {
+		cursorTime, cursorID, err = DecodeDiskPageCursor(q.PageToken)
+		if err != nil {
+			return ListDisksPage{}, err
+		}
+		cursorUS = cursorTime.UnixMicro()
+		hasCursor = true
+	}
+
+	n.closeMu.RLock()
+	defer n.closeMu.RUnlock()
+	if n.closed.Load() {
+		return ListDisksPage{}, ErrClosed
+	}
+
+	n.catalogMu.RLock()
+	ordered := make([]uuid.UUID, len(n.catalogOrder))
+	copy(ordered, n.catalogOrder)
+	snapshotMap := make(map[uuid.UUID]catalogRecord, len(n.catalogMap))
+	maps.Copy(snapshotMap, n.catalogMap)
+	n.catalogMu.RUnlock()
+
+	disks := make([]DiskInfo, 0, min(int(limit), 64))
+	var (
+		hasMore       bool
+		lastDiskID    uuid.UUID
+		lastCreatedAt time.Time
+	)
+	for _, diskID := range ordered {
+		if ctx != nil {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return ListDisksPage{}, ctxErr
+			}
+		}
+		rec := snapshotMap[diskID]
+		us := createdAtMicroFromNano(rec.Meta.CreatedAt)
+		if hasCursor && compareDiskOrder(us, diskID, cursorUS, cursorID) <= 0 {
+			continue
+		}
+		entry := n.lookupDiskEntry(diskID)
+		if entry == nil {
+			continue
+		}
+		if len(disks) == int(limit) {
+			hasMore = true
+			break
+		}
+		info, ok, readErr := n.readDiskInfoEntry(entry)
+		if readErr != nil {
+			return ListDisksPage{}, readErr
+		}
+		if !ok {
+			continue
+		}
+		disks = append(disks, info)
+		lastDiskID = diskID
+		lastCreatedAt = time.UnixMicro(us).UTC()
+	}
+
+	page := ListDisksPage{
+		Disks: disks,
+	}
+	if hasMore {
+		page.NextPageToken = EncodeDiskPageCursor(lastCreatedAt, lastDiskID)
+	}
+	return page, nil
+}
+
+func (n *NodeStore) UpdateDisk(ctx context.Context, diskID uuid.UUID, name *string, maxBytes *uint64) (DiskInfo, error) {
+	if diskID == uuid.Nil {
+		return DiskInfo{}, ErrInvalid
+	}
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return DiskInfo{}, err
+		}
+	}
+	if name == nil && maxBytes == nil {
+		return DiskInfo{}, ErrInvalid
+	}
+	if name != nil {
+		if err := validateDiskName(*name); err != nil {
+			return DiskInfo{}, err
+		}
+	}
+	if maxBytes != nil {
+		if *maxBytes == 0 || *maxBytes > math.MaxInt64 {
+			return DiskInfo{}, ErrInvalid
+		}
+	}
+
+	var out DiskInfo
+	err := n.withDiskOp(ctx, diskID, true, false, func(_ *diskEntry, ds *DiskStore) error {
+		meta, uErr := ds.UpdateDiskMeta(ctx, name, maxBytes)
+		if uErr != nil {
+			return uErr
+		}
+		out = DiskInfo{
+			DiskMeta:  meta,
+			UsedBytes: ds.UsedBytes(),
+		}
+		return nil
+	})
+	if err != nil {
+		return DiskInfo{}, err
+	}
+	return out, nil
+}
+
+func (n *NodeStore) DeleteDisk(ctx context.Context, diskID uuid.UUID) error {
+	if diskID == uuid.Nil {
+		return ErrInvalid
+	}
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+	}
+
+	n.closeMu.RLock()
+	defer n.closeMu.RUnlock()
+	if n.closed.Load() {
+		return ErrClosed
+	}
+
+	entry := n.lookupDiskEntry(diskID)
+	if entry == nil {
+		return ErrNotFound
+	}
+
+	entry.mu.Lock()
+	if entry.deleted {
+		entry.mu.Unlock()
+		return ErrNotFound
+	}
+	if entry.state == DiskGC {
+		entry.mu.Unlock()
+		return ErrDiskInGC
+	}
+	if entry.state == DiskSync {
+		entry.mu.Unlock()
+		return ErrDiskInSync
+	}
+	if entry.inFlightOps > 0 {
+		entry.mu.Unlock()
+		return ErrDiskMounted
+	}
+
+	wasIdle := entry.state == DiskIdle
+	if entry.store == nil {
+		entry.mu.Unlock()
+		if slotErr := n.reserveOpenSlot(diskID); slotErr != nil {
+			return slotErr
+		}
+		entry.mu.Lock()
+		if entry.deleted {
+			entry.mu.Unlock()
+			n.releaseOpenSlot()
+			return ErrNotFound
+		}
+		if entry.state == DiskGC {
+			entry.mu.Unlock()
+			n.releaseOpenSlot()
+			return ErrDiskInGC
+		}
+		if entry.state == DiskSync {
+			entry.mu.Unlock()
+			n.releaseOpenSlot()
+			return ErrDiskInSync
+		}
+		if entry.inFlightOps > 0 {
+			entry.mu.Unlock()
+			n.releaseOpenSlot()
+			return ErrDiskMounted
+		}
+		if entry.store == nil {
+			if _, err := n.openDiskLocked(entry); err != nil {
+				entry.mu.Unlock()
+				n.releaseOpenSlot()
+				return err
+			}
+			entry.state = DiskActive
+		} else {
+			n.releaseOpenSlot()
+			if entry.state == DiskIdle {
+				entry.state = DiskActive
+				n.openIdleCount.Add(-1)
+			}
+		}
+	} else if wasIdle {
+		entry.state = DiskActive
+		n.openIdleCount.Add(-1)
+	}
+
+	nowNano := n.now().UnixNano()
+	mounted, err := hasActiveMountOnReader(entry.store.db, entry.store.keys, "", nowNano, false)
+	if err != nil {
+		entry.state = DiskIdle
+		entry.idleSinceNano = max(nowNano, entry.maxMountExpiresAt)
+		n.openIdleCount.Add(1)
+		entry.mu.Unlock()
+		return err
+	}
+	if mounted {
+		entry.maxMountExpiresAt = max(entry.maxMountExpiresAt, nowNano+1)
+		n.refreshMountLeaseLocked(entry, entry.store)
+		entry.state = DiskActive
+		entry.mu.Unlock()
+		return ErrDiskMounted
+	}
+
+	ds := entry.store
+	entry.deleted = true
+	entry.store = nil
+	entry.state = DiskClosed
+	n.openDiskCount.Add(-1)
+	n.releaseOpenSlot()
+
+	packCloseErr := ds.closeResources(nil)
+	var dbCloseErr error
+	if ds.db != nil {
+		n.detachAndFoldOpenDB(diskID, ds.db)
+		dbCloseErr = ds.db.Close()
+	}
+
+	n.disksMu.Lock()
+	delete(n.disks, diskID)
+	n.disksMu.Unlock()
+	entry.mu.Unlock()
+
+	n.deleteCatalogProjection(diskID)
+	catErr := n.catalog.Delete(diskID, true)
+	rmErr := os.RemoveAll(n.diskDir(diskID))
+	return errors.Join(packCloseErr, dbCloseErr, catErr, rmErr)
+}
+
+func (n *NodeStore) ForkBranch(ctx context.Context, diskID uuid.UUID, srcBranch, newBranch, message string) (CommitMeta, BranchMeta, error) {
+	var (
+		cmt CommitMeta
+		br  BranchMeta
+	)
+	err := n.withDiskOp(ctx, diskID, true, false, func(_ *diskEntry, ds *DiskStore) error {
+		var fErr error
+		cmt, br, fErr = ds.Fork(ctx, srcBranch, newBranch, message)
+		return fErr
+	})
+	if err != nil {
+		return CommitMeta{}, BranchMeta{}, err
+	}
+	return cmt, br, nil
+}
+
+func (n *NodeStore) ListBranches(ctx context.Context, diskID uuid.UUID) ([]BranchMeta, error) {
+	var out []BranchMeta
+	err := n.withDiskOp(ctx, diskID, false, false, func(_ *diskEntry, ds *DiskStore) error {
+		var lErr error
+		out, lErr = ds.ListBranches()
+		return lErr
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (n *NodeStore) DeleteBranch(ctx context.Context, diskID uuid.UUID, branch string) error {
+	return n.withDiskOp(ctx, diskID, true, false, func(_ *diskEntry, ds *DiskStore) error {
+		return ds.DeleteBranch(ctx, branch)
+	})
+}
+
+func (n *NodeStore) ResetBranch(ctx context.Context, diskID uuid.UUID, branch string, targetCommitID uint64) (BranchMeta, error) {
+	var br BranchMeta
+	err := n.withDiskOp(ctx, diskID, true, false, func(_ *diskEntry, ds *DiskStore) error {
+		var rErr error
+		br, rErr = ds.Reset(ctx, branch, targetCommitID)
+		return rErr
+	})
+	if err != nil {
+		return BranchMeta{}, err
+	}
+	return br, nil
+}
+
+func (n *NodeStore) Commit(ctx context.Context, diskID uuid.UUID, branch, message string) (CommitMeta, error) {
+	var cmt CommitMeta
+	err := n.withDiskOp(ctx, diskID, true, false, func(_ *diskEntry, ds *DiskStore) error {
+		var cErr error
+		cmt, cErr = ds.Commit(ctx, branch, message)
+		return cErr
+	})
+	if err != nil {
+		return CommitMeta{}, err
+	}
+	return cmt, nil
+}
+
+func (n *NodeStore) ListCommits(ctx context.Context, q ListCommitsQuery) (ListCommitsPage, error) {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return ListCommitsPage{}, err
+		}
+	}
+	if q.DiskID == uuid.Nil {
+		return ListCommitsPage{}, ErrInvalid
+	}
+	limit, err := NormalizePageSize(q.PageSize)
+	if err != nil {
+		return ListCommitsPage{}, err
+	}
+	if !isValidCommitKindFilter(q.Kind) {
+		return ListCommitsPage{}, ErrInvalid
+	}
+	var (
+		hasCursor bool
+		cursorID  uint64
+	)
+	if q.PageToken != "" {
+		cursorID, err = DecodeCommitPageCursor(q.PageToken)
+		if err != nil {
+			return ListCommitsPage{}, err
+		}
+		hasCursor = true
+	}
+
+	var page ListCommitsPage
+	err = n.withDiskOp(ctx, q.DiskID, false, false, func(_ *diskEntry, ds *DiskStore) error {
+		snap := ds.db.NewSnapshot()
+		defer func() { _ = snap.Close() }()
+
+		dk := ds.keys
+		prefix := dk.MetaCommitPrefix()
+		iter, iterErr := snap.NewIter(&pebble.IterOptions{
+			LowerBound: prefix,
+			UpperBound: PrefixUpperBound(prefix),
+		})
+		if iterErr != nil {
+			return iterErr
+		}
+
+		var valid bool
+		if hasCursor {
+			valid = iter.SeekLT(dk.MetaCommitKey(cursorID))
+		} else {
+			valid = iter.Last()
+		}
+
+		commits := make([]CommitMeta, 0, min(int(limit), 64))
+		hasMore := false
+		for ; valid; valid = iter.Prev() {
+			cmt, decErr := DecodeCommitMeta(iter.Value())
+			if decErr != nil {
+				_ = iter.Close()
+				return decErr
+			}
+			if q.Kind != CommitKindUnspecified && cmt.Kind != q.Kind {
+				continue
+			}
+			if len(commits) == int(limit) {
+				hasMore = true
+				break
+			}
+			commits = append(commits, cmt)
+		}
+		if closeErr := iter.Close(); closeErr != nil {
+			return closeErr
+		}
+
+		page = ListCommitsPage{
+			Commits: commits,
+		}
+		if hasMore {
+			page.NextPageToken = EncodeCommitPageCursor(commits[len(commits)-1].ID)
+		}
+		return nil
+	})
+	if err != nil {
+		return ListCommitsPage{}, err
+	}
+	return page, nil
+}
+
+func (n *NodeStore) DeleteCommit(ctx context.Context, diskID uuid.UUID, commitID uint64) error {
+	return n.withDiskOp(ctx, diskID, true, false, func(_ *diskEntry, ds *DiskStore) error {
+		return ds.DeleteCommit(ctx, commitID)
+	})
+}
+
+func (n *NodeStore) PruneCommits(ctx context.Context, diskID uuid.UUID) (int, error) {
+	var pruned int
+	err := n.withDiskOp(ctx, diskID, true, false, func(_ *diskEntry, ds *DiskStore) error {
+		var pErr error
+		pruned, pErr = ds.PruneCommits(ctx)
+		return pErr
+	})
+	if err != nil {
+		return 0, err
+	}
+	return pruned, nil
+}
+
+func (n *NodeStore) MergeBranch(ctx context.Context, diskID uuid.UUID, opts MergeOptions) (MergeBranchResult, error) {
+	var out MergeBranchResult
+	err := n.withDiskOp(ctx, diskID, !opts.DryRun, false, func(_ *diskEntry, ds *DiskStore) error {
+		res, mErr := ds.Merge(ctx, opts)
+		if mErr != nil {
+			return mErr
+		}
+		out = MergeBranchResult{
+			BaseCommitID:   res.BaseCommitID,
+			TargetCommitID: res.TargetCommitID,
+			SourceCommitID: res.SourceCommitID,
+			CommitID:       res.CommitID,
+			FastForward:    res.FastForward,
+			UpToDate:       res.UpToDate,
+			WriterEpoch:    res.WriterEpoch,
+			Summary:        res.Summary,
+		}
+		if opts.DryRun {
+			return nil
+		}
+		br, brErr := ds.GetBranch(opts.TargetBranch)
+		if brErr != nil {
+			return brErr
+		}
+		out.Branch = &br
+		if res.CommitID != 0 {
+			cmt, cmtErr := ds.GetCommit(res.CommitID)
+			if cmtErr != nil {
+				return cmtErr
+			}
+			out.Commit = &cmt
+		}
+		return nil
+	})
+	if err != nil {
+		return MergeBranchResult{}, err
+	}
+	return out, nil
+}
+
+func (n *NodeStore) MountBranch(ctx context.Context, diskID uuid.UUID, branch string, readOnly, force bool) (MountBranchResult, error) {
+	var out MountBranchResult
+	err := n.withDiskOp(ctx, diskID, true, true, func(_ *diskEntry, ds *DiskStore) error {
+		var mErr error
+		out, mErr = ds.MountBranch(ctx, branch, readOnly, force, n.mountLeaseTTL)
+		return mErr
+	})
+	if err != nil {
+		return MountBranchResult{}, err
+	}
+	return out, nil
+}
+
+func (n *NodeStore) RenewMount(ctx context.Context, diskID uuid.UUID, branch string, mountID uuid.UUID, readOnly bool, epoch uint64) (MountMeta, error) {
+	if diskID == uuid.Nil || mountID == uuid.Nil {
+		return MountMeta{}, ErrInvalid
+	}
+	var out MountMeta
+	err := n.withDiskOp(ctx, diskID, true, true, func(_ *diskEntry, ds *DiskStore) error {
+		var rErr error
+		out, rErr = ds.RenewMount(ctx, branch, mountID.String(), readOnly, epoch, n.mountLeaseTTL)
+		return rErr
+	})
+	if err != nil {
+		return MountMeta{}, err
+	}
+	return out, nil
+}
+
+func (n *NodeStore) UnmountBranch(ctx context.Context, diskID, mountID uuid.UUID) error {
+	if diskID == uuid.Nil || mountID == uuid.Nil {
+		return ErrInvalid
+	}
+	return n.withDiskOp(ctx, diskID, true, true, func(_ *diskEntry, ds *DiskStore) error {
+		return ds.Unmount(ctx, mountID.String())
+	})
+}
+
+func (n *NodeStore) ListMounts(ctx context.Context, diskID uuid.UUID, branch string) ([]MountMeta, error) {
+	if branch != "" {
+		if err := validateBranchName(branch); err != nil {
+			return nil, err
+		}
+	}
+	var out []MountMeta
+	err := n.withDiskOp(ctx, diskID, false, false, func(_ *diskEntry, ds *DiskStore) error {
+		var lErr error
+		out, lErr = ds.ListMounts(branch, n.now())
+		return lErr
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (n *NodeStore) EvictMounts(ctx context.Context, diskID uuid.UUID, branch string, mountID uuid.UUID) (EvictMountsResult, error) {
+	var out EvictMountsResult
+	err := n.withDiskOp(ctx, diskID, true, true, func(_ *diskEntry, ds *DiskStore) error {
+		mountIDStr := ""
+		if mountID != uuid.Nil {
+			mountIDStr = mountID.String()
+		}
+		var eErr error
+		out, eErr = ds.EvictMounts(ctx, branch, mountIDStr)
+		return eErr
+	})
+	if err != nil {
+		return EvictMountsResult{}, err
+	}
+	return out, nil
+}
+
+func accumulatePebbleMetrics(dst, src *pebble.Metrics) {
+	if src == nil {
+		return
+	}
+	dst.WAL.BytesIn += src.WAL.BytesIn
+	dst.WAL.BytesWritten += src.WAL.BytesWritten
+	dst.Filter.Hits += src.Filter.Hits
+	dst.Filter.Misses += src.Filter.Misses
+	dst.Compact.EstimatedDebt += src.Compact.EstimatedDebt
+	dst.Compact.NumInProgress += src.Compact.NumInProgress
+	dst.Flush.NumInProgress += src.Flush.NumInProgress
+	dst.TableIters += src.TableIters
+	for i := range dst.Levels {
+		dst.Levels[i].Sublevels += src.Levels[i].Sublevels
+		dst.Levels[i].TablesCount += src.Levels[i].TablesCount
+	}
+}
+
+func (n *NodeStore) MetricsSnapshot() NodeMetricsSnapshot {
+	n.closeMu.RLock()
+	defer n.closeMu.RUnlock()
+	if n.closed.Load() {
+		return NodeMetricsSnapshot{}
+	}
+
+	var snap NodeMetricsSnapshot
+	entries := n.snapshotDiskEntries()
+	for _, entry := range entries {
+		entry.mu.Lock()
+		if !entry.deleted && entry.store != nil {
+			ds := entry.store
+			snap.DisksLoaded++
+			snap.LogicalBytes += ds.UsedBytes()
+			snap.PackPhysicalBytes += ds.PackPhysicalBytes()
+			snap.Inodes += ds.allocatedInodes()
+		}
+		entry.mu.Unlock()
+	}
+
+	agg := &pebble.Metrics{}
+	n.metricsMu.Lock()
+	agg.WAL.BytesIn = n.closedWALBytesIn
+	agg.WAL.BytesWritten = n.closedWALBytesWritten
+	agg.Filter.Hits = n.closedFilterHits
+	agg.Filter.Misses = n.closedFilterMisses
+	for _, db := range n.openDBs {
+		accumulatePebbleMetrics(agg, db.Metrics())
+	}
+	n.metricsMu.Unlock()
+
+	if n.catalog != nil {
+		accumulatePebbleMetrics(agg, n.catalog.Metrics())
+	}
+	snap.Pebble = agg
+
+	if n.cache != nil {
+		snap.BlockCache = n.cache.Metrics()
+	}
+	return snap
+}
+
+func (n *NodeStore) runMaintenanceLoop() {
+	var tickCh <-chan time.Time
+	if n.diskIdleTTL > 0 {
+		interval := min(max(n.diskIdleTTL/2, 5*time.Millisecond), time.Second)
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		tickCh = ticker.C
+	}
+
+	for {
+		select {
+		case <-n.bgCtx.Done():
+			return
+		case <-tickCh:
+			opCtx, cancel := context.WithTimeout(n.bgCtx, defaultMaintOpTimeout)
+			n.evictIdleDisks(opCtx)
+			cancel()
+		case <-n.maintWake:
+			opCtx, cancel := context.WithTimeout(n.bgCtx, defaultMaintOpTimeout)
+			n.evictIdleDisks(opCtx)
+			cancel()
+		}
+	}
+}
+
+type idleEvictCandidate struct {
+	entry         *diskEntry
+	idleSinceNano int64
+}
+
+func (n *NodeStore) evictIdleDisks(ctx context.Context) int {
+	if n.diskIdleTTL <= 0 && n.maxOpenIdleDisks <= 0 {
+		return 0
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	entries := n.snapshotDiskEntries()
+	nowNano := n.now().UnixNano()
+	ttlNano := n.diskIdleTTL.Nanoseconds()
+
+	var candidates []idleEvictCandidate
+	for _, entry := range entries {
+		if ctx.Err() != nil {
+			break
+		}
+		entry.mu.Lock()
+		if !entry.deleted && entry.store != nil {
+			if entry.state == DiskActive && entry.inFlightOps == 0 && entry.maxMountExpiresAt <= nowNano {
+				entry.state = DiskIdle
+				entry.idleSinceNano = max(entry.idleSinceNano, entry.maxMountExpiresAt)
+				n.openIdleCount.Add(1)
+			}
+			if entry.state == DiskIdle {
+				candidates = append(candidates, idleEvictCandidate{
+					entry:         entry,
+					idleSinceNano: entry.idleSinceNano,
+				})
+			}
+		}
+		entry.mu.Unlock()
+	}
+
+	evicted := 0
+	var remaining []idleEvictCandidate
+	for _, c := range candidates {
+		if ctx.Err() != nil {
+			break
+		}
+		if n.diskIdleTTL > 0 && nowNano-c.idleSinceNano >= ttlNano {
+			if n.tryEvictIdleDisk(c.entry, true) {
+				evicted++
+				continue
+			}
+		}
+		remaining = append(remaining, c)
+	}
+
+	if n.maxOpenIdleDisks > 0 && len(remaining) > n.maxOpenIdleDisks {
+		slices.SortFunc(remaining, func(a, b idleEvictCandidate) int {
+			if a.idleSinceNano != b.idleSinceNano {
+				if a.idleSinceNano < b.idleSinceNano {
+					return -1
+				}
+				return 1
+			}
+			return bytes.Compare(a.entry.id[:], b.entry.id[:])
+		})
+		excess := len(remaining) - n.maxOpenIdleDisks
+		for i := range excess {
+			if ctx.Err() != nil {
+				break
+			}
+			if n.tryEvictIdleDisk(remaining[i].entry, false) {
+				evicted++
+			}
+		}
+	}
+	return evicted
+}
+
+func (n *NodeStore) tryEvictIdleDisk(entry *diskEntry, checkTTL bool) bool {
+	n.closeMu.RLock()
+	defer n.closeMu.RUnlock()
+	if n.closed.Load() {
+		return false
+	}
+
+	entry.mu.Lock()
+	defer entry.mu.Unlock()
+
+	if entry.deleted || entry.store == nil || entry.state != DiskIdle || entry.inFlightOps > 0 {
+		return false
+	}
+
+	nowNano := n.now().UnixNano()
+	if checkTTL && nowNano-entry.idleSinceNano < n.diskIdleTTL.Nanoseconds() {
+		return false
+	}
+
+	mounted, err := hasActiveMountOnReader(entry.store.db, entry.store.keys, "", nowNano, false)
+	if err != nil || mounted {
+		if mounted {
+			n.refreshMountLeaseLocked(entry, entry.store)
+			entry.state = DiskActive
+			n.openIdleCount.Add(-1)
+		}
+		return false
+	}
+
+	n.openIdleCount.Add(-1)
+	if closeErr := n.closeDiskLocked(entry); closeErr != nil {
+		n.logger.Warn("node idle eviction disk close failed",
+			"op", "evict_idle_disk",
+			"disk_id", entry.id.String(),
+			"error", closeErr,
+		)
+	}
+	n.idleEvictions.Add(1)
+	return true
+}

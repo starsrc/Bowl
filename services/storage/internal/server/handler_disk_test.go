@@ -8,8 +8,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	storagev1 "github.com/starsrc/bowl/gen/go/storage/v1"
+	"github.com/starsrc/bowl/internal/disk"
 	"github.com/starsrc/bowl/services/storage/internal/config"
-	"github.com/starsrc/bowl/services/storage/internal/engine"
 )
 
 func TestHandlerDisk_LifecycleAndQuotaGuards(t *testing.T) {
@@ -70,7 +70,7 @@ func TestHandlerDisk_LifecycleAndQuotaGuards(t *testing.T) {
 	createdFile, err := env.client.Create(ctx, connect.NewRequest(&storagev1.CreateRequest{
 		DiskId:    d1.GetDiskId(),
 		Branch:    defaultBranch(),
-		ParentIno: engine.RootIno,
+		ParentIno: disk.RootIno,
 		Name:      []byte("blob.bin"),
 		Mode:      0o644,
 		Epoch:     mount.GetEpoch(),
@@ -126,8 +126,8 @@ func TestHandlerMount_LeasesEpochFencingAndEvictMounts(t *testing.T) {
 		DirEntryTimeoutSecondsVal: 4.5,
 	})
 
-	disk := env.createDisk(t, "mount-disk", 4*1024*1024)
-	diskID := disk.GetDiskId()
+	createdDisk := env.createDisk(t, "mount-disk", 4*1024*1024)
+	diskID := createdDisk.GetDiskId()
 
 	_, err := env.client.ForkBranch(ctx, connect.NewRequest(&storagev1.ForkBranchRequest{
 		DiskId:       diskID,
@@ -144,14 +144,14 @@ func TestHandlerMount_LeasesEpochFencingAndEvictMounts(t *testing.T) {
 	}))
 	require.NoError(t, err)
 	require.Zero(t, ro1.Msg.GetEpoch())
-	require.Equal(t, engine.RootIno, ro1.Msg.GetRootInode().GetIno())
+	require.Equal(t, disk.RootIno, ro1.Msg.GetRootInode().GetIno())
 	require.InDelta(t, 4.5, ro1.Msg.GetEntryTimeoutSeconds(), 1e-9)
 	require.InDelta(t, 3.5, ro1.Msg.GetAttrTimeoutSeconds(), 1e-9)
 	require.Equal(t, uint32(30), ro1.Msg.GetLeaseTtlSeconds())
 
 	rw1 := env.mountBranchRW(t, diskID, defaultBranch(), false)
 	require.Greater(t, rw1.GetEpoch(), uint64(1))
-	require.Equal(t, engine.RootIno, rw1.GetRootInode().GetIno())
+	require.Equal(t, disk.RootIno, rw1.GetRootInode().GetIno())
 
 	_, err = env.client.MountBranch(ctx, connect.NewRequest(&storagev1.MountBranchRequest{
 		DiskId: diskID,

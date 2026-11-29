@@ -10,18 +10,19 @@ ENV GOPROXY=${GOPROXY}
 
 WORKDIR /src
 
-# 复制根模块描述与共享协议代码
+# 复制统一根模块描述、离线依赖与服务端源码
 COPY go.mod go.sum ./
+COPY vendor ./vendor
 COPY gen ./gen
 COPY pkg ./pkg
+COPY internal/disk ./internal/disk
 COPY services/storage ./services/storage
 
 # 编译静态二进制文件（CGO_ENABLED=0，保留符号表支持 pprof 在线剖析）
-WORKDIR /src/services/storage
-RUN CGO_ENABLED=0 GOOS=linux go build \
+RUN GOWORK=off CGO_ENABLED=0 GOOS=linux go build \
     -trimpath \
     -o /bin/storage-service \
-    ./cmd
+    ./services/storage/cmd
 
 # ==============================================================================
 # Production Runtime Stage

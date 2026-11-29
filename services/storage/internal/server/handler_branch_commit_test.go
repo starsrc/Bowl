@@ -8,15 +8,15 @@ import (
 	"github.com/stretchr/testify/require"
 
 	storagev1 "github.com/starsrc/bowl/gen/go/storage/v1"
-	"github.com/starsrc/bowl/services/storage/internal/engine"
+	"github.com/starsrc/bowl/internal/disk"
 )
 
 func TestHandlerBranchAndCommit_FullGitModelLifecycle(t *testing.T) {
 	ctx := context.Background()
 	env := newTestEnv(t, nil)
 
-	disk := env.createDisk(t, "git-disk", 8*1024*1024)
-	diskID := disk.GetDiskId()
+	createdDisk := env.createDisk(t, "git-disk", 8*1024*1024)
+	diskID := createdDisk.GetDiskId()
 	mainBranch := defaultBranch()
 
 	mount := env.mountBranchRW(t, diskID, mainBranch, false)
@@ -25,7 +25,7 @@ func TestHandlerBranchAndCommit_FullGitModelLifecycle(t *testing.T) {
 	f1, err := env.client.Create(ctx, connect.NewRequest(&storagev1.CreateRequest{
 		DiskId:    diskID,
 		Branch:    mainBranch,
-		ParentIno: engine.RootIno,
+		ParentIno: disk.RootIno,
 		Name:      []byte("a.txt"),
 		Mode:      0o644,
 		Epoch:     epoch,
@@ -83,7 +83,7 @@ func TestHandlerBranchAndCommit_FullGitModelLifecycle(t *testing.T) {
 	f2, err := env.client.Create(ctx, connect.NewRequest(&storagev1.CreateRequest{
 		DiskId:    diskID,
 		Branch:    "feat",
-		ParentIno: engine.RootIno,
+		ParentIno: disk.RootIno,
 		Name:      []byte("feat.txt"),
 		Mode:      0o644,
 		Epoch:     featMount.GetEpoch(),
@@ -129,7 +129,7 @@ func TestHandlerBranchAndCommit_FullGitModelLifecycle(t *testing.T) {
 	_, err = env.client.Lookup(ctx, connect.NewRequest(&storagev1.LookupRequest{
 		DiskId:    diskID,
 		Branch:    "feat",
-		ParentIno: engine.RootIno,
+		ParentIno: disk.RootIno,
 		Name:      []byte("feat.txt"),
 	}))
 	requireConnectErr(t, err, connect.CodeNotFound, "ENOENT")
@@ -145,7 +145,7 @@ func TestHandlerBranchAndCommit_FullGitModelLifecycle(t *testing.T) {
 	_, err = env.client.Lookup(ctx, connect.NewRequest(&storagev1.LookupRequest{
 		DiskId:    diskID,
 		Branch:    "feat",
-		ParentIno: engine.RootIno,
+		ParentIno: disk.RootIno,
 		Name:      []byte("feat.txt"),
 	}))
 	require.NoError(t, err)

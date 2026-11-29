@@ -22,17 +22,11 @@ tasks:
     cmds:
       - task --list
 
-  vendor:storage:
-    desc: "Vendor dependencies for storage service (ensures offline docker build)"
+  vendor:
+    desc: "Vendor dependencies for root module (ensures offline docker build and test)"
     internal: true
     cmds:
-      - go -C services/storage mod vendor
-
-  vendor:client:
-    desc: "Vendor dependencies for client CLI (ensures offline docker build and test)"
-    internal: true
-    cmds:
-      - go -C client mod vendor
+      - go mod vendor
 
   run:
     desc: "Start services via docker compose (ENV=dev|prod, default dev; supports TAG=xxx)"
@@ -44,7 +38,7 @@ tasks:
 
   build:
     desc: "Build docker image(s) via docker compose (ENV=dev|prod, default dev; supports TAG=xxx)"
-    deps: [vendor:storage]
+    deps: [vendor]
     env:
       STORAGE_IMAGE_NAME: '{{.STORAGE_IMAGE_NAME}}'
       TAG: '{{.TAG}}'
@@ -53,7 +47,7 @@ tasks:
 
   build:storage:
     desc: "Build storage service docker image directly with docker build (supports TAG=xxx, e.g. task build:storage TAG=test)"
-    deps: [vendor:storage]
+    deps: [vendor]
     cmds:
       - docker build -t {{.STORAGE_IMAGE_NAME}}:{{.TAG}} -f {{.STORAGE_DOCKERFILE}} . {{.CLI_ARGS}}
 
@@ -98,49 +92,44 @@ tasks:
       - buf dep update {{.CLI_ARGS}}
 
   tidy:
-    desc: "Run go mod tidy across all modules in workspace"
+    desc: "Run go mod tidy for the unified root module"
     cmds:
       - go mod tidy {{.CLI_ARGS}}
-      - go -C services/storage mod tidy {{.CLI_ARGS}}
-      - go -C client mod tidy {{.CLI_ARGS}}
 
   test:client:
     desc: "Build client and run unit tests inside Linux Docker container"
-    deps: [vendor:client, build:client:test]
+    deps: [vendor, build:client:test]
     cmds:
       - docker run --rm
         -v bowl-go-mod-cache:/go/pkg/mod
         -v bowl-go-build-cache:/root/.cache/go-build
         -v "{{.ROOT_DIR | default .TASKFILE_DIR}}":/workspace
-        -w /workspace/client
+        -w /workspace
         -e GOWORK=off
         {{.CLIENT_TEST_IMAGE}}:{{.TAG}}
-        sh -c 'CGO_ENABLED=0 GOOS=linux go build -o /tmp/bowl ./cmd/bowl && /tmp/bowl version && go test -v -count=1 ./... {{.CLI_ARGS}}'
+        sh -c 'CGO_ENABLED=0 GOOS=linux go build -o /tmp/bowl ./client/cmd/bowl && /tmp/bowl version && go test -v -count=1 ./client/... {{.CLI_ARGS}}'
 
   test:client:e2e:
     desc: "Run Linux FUSE client black-box E2E tests inside privileged test container"
-    deps: [vendor:storage, vendor:client, build:client:test]
+    deps: [vendor, build:client:test]
     cmds:
       - defer: sh -c 'if [ "${KEEP_E2E_ENV:-0}" != "1" ]; then docker compose -f {{.COMPOSE_FILE}} down --remove-orphans; fi'
       - docker compose -f {{.COMPOSE_FILE}} up -d --build --wait storage-service
-      - docker run --rm --device /dev/fuse --cap-add SYS_ADMIN --cap-add LINUX_IMMUTABLE --security-opt apparmor:unconfined --network bowl_bowl-net -v bowl-go-mod-cache:/go/pkg/mod -v bowl-go-build-cache:/root/.cache/go-build -v "{{.ROOT_DIR | default .TASKFILE_DIR}}":/workspace -w /workspace/client -e GOWORK=off -e BOWL_STORAGE_ENDPOINT=http://storage-service:9000 {{.CLIENT_TEST_IMAGE}}:{{.TAG}} sh -c 'CGO_ENABLED=0 GOOS=linux go build -o /tmp/bowl ./cmd/bowl && BOWL_BIN=/tmp/bowl go test -tags=e2e -v -count=1 ./e2e/... {{.CLI_ARGS}}'
+      - docker run --rm --device /dev/fuse --cap-add SYS_ADMIN --cap-add LINUX_IMMUTABLE --security-opt apparmor:unconfined --network bowl_bowl-net -v bowl-go-mod-cache:/go/pkg/mod -v bowl-go-build-cache:/root/.cache/go-build -v "{{.ROOT_DIR | default .TASKFILE_DIR}}":/workspace -w /workspace -e GOWORK=off -e BOWL_STORAGE_ENDPOINT=http://storage-service:9000 {{.CLIENT_TEST_IMAGE}}:{{.TAG}} sh -c 'CGO_ENABLED=0 GOOS=linux go build -o /tmp/bowl ./client/cmd/bowl && BOWL_BIN=/tmp/bowl go test -tags=e2e -v -count=1 ./client/e2e/... {{.CLI_ARGS}}'
 
   test:storage:
-    desc: "Run tests for storage service"
-    dir: services/storage
+    desc: "Run tests for internal/disk and storage service"
     cmds:
-      - go test -v ./... {{.CLI_ARGS}}
+      - go test -v ./internal/disk/... ./services/storage/... {{.CLI_ARGS}}
 
   test:
-    desc: "Run tests across all modules"
+    desc: "Run unit tests across root, disk engine, and storage service"
     cmds:
-      - go test -v ./... {{.CLI_ARGS}}
-      - task: test:storage
-        vars: { CLI_ARGS: '{{.CLI_ARGS}}' }
+      - go test -v ./internal/disk/... ./services/storage/... ./pkg/... ./tools/... {{.CLI_ARGS}}
 
   test:e2e:
     desc: "Run cross-service E2E tests against live docker compose services"
-    deps: [vendor:storage]
+    deps: [vendor]
     env:
       STORAGE_IMAGE_NAME: '{{.STORAGE_IMAGE_NAME}}'
       TAG: '{{.TAG}}'
@@ -155,13 +144,12 @@ tasks:
       - git config core.hooksPath .githooks
 
   lint:
-    desc: "Run buf lint, Go no-comment check, and golangci-lint across all modules"
+    desc: "Run buf lint, Go no-comment check, and golangci-lint across the unified module"
     cmds:
       - buf lint
       - go run ./tools/nocomments .
-      - golangci-lint run ./...
-      - cd services/storage && golangci-lint run --config ../../.golangci.yml ./...
-      - cd client && GOOS=linux CGO_ENABLED=0 golangci-lint run --config ../.golangci.yml ./...
+      - golangci-lint run ./internal/... ./services/... ./pkg/... ./tools/... ./e2e/...
+      - GOOS=linux CGO_ENABLED=0 golangci-lint run ./client/...
 
   bench:smoke:
     desc: "Run local Docker smoke-local regression across all 10 benchmark suites"

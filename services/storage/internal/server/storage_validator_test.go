@@ -72,10 +72,12 @@ func assertValidationReason(t *testing.T, err error, wantReason string) {
 	require.True(t, ok, "validation error must implement GRPCStatus(): %v", err)
 	requireValidationErrorInfo(t, grpcStatus, wantReason)
 
-	grpcErr := server.ToGRPCError(err)
-	convertedStatus, ok := status.FromError(grpcErr)
-	require.True(t, ok, "ToGRPCError output must parse with status.FromError")
-	requireValidationErrorInfo(t, convertedStatus, wantReason)
+	connectErr := server.ToConnectError(err)
+	require.Error(t, connectErr)
+	info := server.ExtractErrorInfo(connectErr)
+	require.NotNil(t, info)
+	require.Equal(t, wantReason, info.GetReason())
+	require.Equal(t, server.ErrorDomain, info.GetDomain())
 }
 
 func TestStorageValidator_GivenValidExtremeRequests_WhenValidated_ThenSucceeds(t *testing.T) {
@@ -700,7 +702,7 @@ func TestStorageValidator_GivenNilOrNonValidationError_WhenTranslated_ThenReturn
 	require.False(t, ok)
 	require.Empty(t, nilReason)
 	require.Nil(t, server.ToStatus(nil))
-	require.NoError(t, server.ToGRPCError(nil))
+	require.NoError(t, server.ToConnectError(nil))
 }
 
 func TestStorageValidator_GivenCodecRoundTrippedRequest_WhenValidated_ThenPreservesPriorityError(t *testing.T) {

@@ -11,19 +11,19 @@ import (
 
 	storagev1 "github.com/starsrc/bowl/gen/go/storage/v1"
 	"github.com/starsrc/bowl/gen/go/storage/v1/storagev1connect"
+	"github.com/starsrc/bowl/internal/disk"
 	"github.com/starsrc/bowl/services/storage/internal/config"
-	"github.com/starsrc/bowl/services/storage/internal/engine"
 )
 
 type testEnv struct {
 	server *Server
-	node   *engine.NodeStore
+	node   *disk.NodeStore
 	client storagev1connect.StorageServiceClient
 }
 
 func newTestEnv(t *testing.T, metaCfg *config.MetaConfig) *testEnv {
 	t.Helper()
-	node, err := engine.OpenNode(engine.NodeOptions{
+	node, err := disk.OpenNode(disk.NodeOptions{
 		DataDir:       t.TempDir(),
 		MountLeaseTTL: 30 * time.Second,
 	})
@@ -84,5 +84,5 @@ func requireConnectErr(t *testing.T, err error, wantCode connect.Code, wantReaso
 }
 
 func defaultBranch() string {
-	return engine.DefaultBranchName
+	return disk.DefaultBranchName
 }

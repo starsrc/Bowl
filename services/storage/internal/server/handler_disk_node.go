@@ -9,13 +9,13 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	storagev1 "github.com/starsrc/bowl/gen/go/storage/v1"
-	"github.com/starsrc/bowl/services/storage/internal/engine"
+	"github.com/starsrc/bowl/internal/disk"
 )
 
 func parseRequiredUUID(raw string) (uuid.UUID, error) {
 	id, err := uuid.Parse(raw)
 	if err != nil || id == uuid.Nil {
-		return uuid.Nil, engine.ErrInvalid
+		return uuid.Nil, disk.ErrInvalid
 	}
 	return id, nil
 }
@@ -31,19 +31,19 @@ func toProtoTimeFromNano(ns int64) *timestamppb.Timestamp {
 	return timestamppb.New(time.Unix(0, ns).UTC().Truncate(time.Microsecond))
 }
 
-func toProtoAttribute(inode engine.Inode) *storagev1.InodeAttribute {
+func toProtoAttribute(inode disk.Inode) *storagev1.InodeAttribute {
 	size := inode.Size
-	fileType := inode.Mode & engine.ModeTypeMask
-	if fileType == engine.ModeDir && size == 0 {
-		size = engine.DefaultDirSize
+	fileType := inode.Mode & disk.ModeTypeMask
+	if fileType == disk.ModeDir && size == 0 {
+		size = disk.DefaultDirSize
 	}
 	var blocks uint64
 	switch fileType {
-	case engine.ModeDir, engine.ModeRegular, engine.ModeSymlink:
+	case disk.ModeDir, disk.ModeRegular, disk.ModeSymlink:
 		blocks = (size + 511) / 512
 	}
 	var rdev uint32
-	if fileType == engine.ModeChar || fileType == engine.ModeBlock {
+	if fileType == disk.ModeChar || fileType == disk.ModeBlock {
 		rdev = inode.Rdev
 	}
 	return &storagev1.InodeAttribute{
@@ -53,16 +53,16 @@ func toProtoAttribute(inode engine.Inode) *storagev1.InodeAttribute {
 		Uid:     inode.UID,
 		Gid:     inode.GID,
 		Rdev:    rdev,
-		Blksize: engine.DefaultBlockSize,
+		Blksize: disk.DefaultBlockSize,
 		Blocks:  blocks,
 		Atime:   timestamppb.New(time.Unix(0, inode.Atime).UTC()),
 		Mtime:   timestamppb.New(time.Unix(0, inode.Mtime).UTC()),
 		Ctime:   timestamppb.New(time.Unix(0, inode.Ctime).UTC()),
-		Flags:   inode.Flags &^ engine.InodeFlagEverLinked,
+		Flags:   inode.Flags &^ disk.InodeFlagEverLinked,
 	}
 }
 
-func toProtoInode(inode engine.Inode) *storagev1.Inode {
+func toProtoInode(inode disk.Inode) *storagev1.Inode {
 	return &storagev1.Inode{
 		Ino:        inode.Ino,
 		Generation: inode.Generation,
@@ -70,7 +70,7 @@ func toProtoInode(inode engine.Inode) *storagev1.Inode {
 	}
 }
 
-func toProtoDisk(d engine.DiskInfo) *storagev1.Disk {
+func toProtoDisk(d disk.DiskInfo) *storagev1.Disk {
 	return &storagev1.Disk{
 		DiskId:        d.DiskID,
 		Name:          d.Name,
@@ -82,7 +82,7 @@ func toProtoDisk(d engine.DiskInfo) *storagev1.Disk {
 	}
 }
 
-func toProtoBranch(diskID uuid.UUID, b engine.BranchMeta) *storagev1.Branch {
+func toProtoBranch(diskID uuid.UUID, b disk.BranchMeta) *storagev1.Branch {
 	return &storagev1.Branch{
 		DiskId:       diskID.String(),
 		Name:         b.Name,
@@ -93,39 +93,39 @@ func toProtoBranch(diskID uuid.UUID, b engine.BranchMeta) *storagev1.Branch {
 	}
 }
 
-func toProtoCommitKind(kind engine.CommitKind) storagev1.CommitKind {
+func toProtoCommitKind(kind disk.CommitKind) storagev1.CommitKind {
 	switch kind {
-	case engine.CommitKindInit:
+	case disk.CommitKindInit:
 		return storagev1.CommitKind_COMMIT_KIND_INIT
-	case engine.CommitKindManual:
+	case disk.CommitKindManual:
 		return storagev1.CommitKind_COMMIT_KIND_MANUAL
-	case engine.CommitKindFork:
+	case disk.CommitKindFork:
 		return storagev1.CommitKind_COMMIT_KIND_FORK
-	case engine.CommitKindMerge:
+	case disk.CommitKindMerge:
 		return storagev1.CommitKind_COMMIT_KIND_MERGE
 	default:
 		return storagev1.CommitKind_COMMIT_KIND_UNSPECIFIED
 	}
 }
 
-func toEngineCommitKind(kind storagev1.CommitKind) (engine.CommitKind, error) {
+func toEngineCommitKind(kind storagev1.CommitKind) (disk.CommitKind, error) {
 	switch kind {
 	case storagev1.CommitKind_COMMIT_KIND_UNSPECIFIED:
-		return engine.CommitKindUnspecified, nil
+		return disk.CommitKindUnspecified, nil
 	case storagev1.CommitKind_COMMIT_KIND_INIT:
-		return engine.CommitKindInit, nil
+		return disk.CommitKindInit, nil
 	case storagev1.CommitKind_COMMIT_KIND_MANUAL:
-		return engine.CommitKindManual, nil
+		return disk.CommitKindManual, nil
 	case storagev1.CommitKind_COMMIT_KIND_FORK:
-		return engine.CommitKindFork, nil
+		return disk.CommitKindFork, nil
 	case storagev1.CommitKind_COMMIT_KIND_MERGE:
-		return engine.CommitKindMerge, nil
+		return disk.CommitKindMerge, nil
 	default:
-		return engine.CommitKindUnspecified, engine.ErrInvalid
+		return disk.CommitKindUnspecified, disk.ErrInvalid
 	}
 }
 
-func toProtoCommit(diskID uuid.UUID, c engine.CommitMeta) *storagev1.Commit {
+func toProtoCommit(diskID uuid.UUID, c disk.CommitMeta) *storagev1.Commit {
 	return &storagev1.Commit{
 		DiskId:        diskID.String(),
 		CommitId:      c.ID,
@@ -137,7 +137,7 @@ func toProtoCommit(diskID uuid.UUID, c engine.CommitMeta) *storagev1.Commit {
 	}
 }
 
-func toProtoMountLease(m engine.MountMeta) *storagev1.MountLease {
+func toProtoMountLease(m disk.MountMeta) *storagev1.MountLease {
 	return &storagev1.MountLease{
 		MountId:   m.ID,
 		Branch:    m.BranchName,
@@ -149,12 +149,12 @@ func toProtoMountLease(m engine.MountMeta) *storagev1.MountLease {
 }
 
 func (s *Server) CreateDisk(ctx context.Context, req *connect.Request[storagev1.CreateDiskRequest]) (*connect.Response[storagev1.CreateDiskResponse], error) {
-	disk, err := s.node.CreateDisk(ctx, req.Msg.Name, req.Msg.MaxBytes)
+	diskInfo, err := s.node.CreateDisk(ctx, req.Msg.Name, req.Msg.MaxBytes)
 	if err != nil {
 		return nil, toConnectError(err)
 	}
 	return connect.NewResponse(&storagev1.CreateDiskResponse{
-		Disk: toProtoDisk(disk),
+		Disk: toProtoDisk(diskInfo),
 	}), nil
 }
 
@@ -163,17 +163,17 @@ func (s *Server) GetDisk(ctx context.Context, req *connect.Request[storagev1.Get
 	if err != nil {
 		return nil, toConnectError(err)
 	}
-	disk, err := s.node.GetDisk(ctx, diskID)
+	diskInfo, err := s.node.GetDisk(ctx, diskID)
 	if err != nil {
 		return nil, toConnectError(err)
 	}
 	return connect.NewResponse(&storagev1.GetDiskResponse{
-		Disk: toProtoDisk(disk),
+		Disk: toProtoDisk(diskInfo),
 	}), nil
 }
 
 func (s *Server) ListDisks(ctx context.Context, req *connect.Request[storagev1.ListDisksRequest]) (*connect.Response[storagev1.ListDisksResponse], error) {
-	page, err := s.node.ListDisks(ctx, engine.ListDisksQuery{
+	page, err := s.node.ListDisks(ctx, disk.ListDisksQuery{
 		PageSize:  req.Msg.PageSize,
 		PageToken: req.Msg.PageToken,
 	})
@@ -195,12 +195,12 @@ func (s *Server) UpdateDisk(ctx context.Context, req *connect.Request[storagev1.
 	if err != nil {
 		return nil, toConnectError(err)
 	}
-	disk, err := s.node.UpdateDisk(ctx, diskID, req.Msg.Name, req.Msg.MaxBytes)
+	diskInfo, err := s.node.UpdateDisk(ctx, diskID, req.Msg.Name, req.Msg.MaxBytes)
 	if err != nil {
 		return nil, toConnectError(err)
 	}
 	return connect.NewResponse(&storagev1.UpdateDiskResponse{
-		Disk: toProtoDisk(disk),
+		Disk: toProtoDisk(diskInfo),
 	}), nil
 }
 
@@ -312,8 +312,8 @@ func (s *Server) StatFS(ctx context.Context, req *connect.Request[storagev1.Stat
 	if err != nil {
 		return nil, toConnectError(err)
 	}
-	var res engine.StatFSResult
-	err = s.node.WithDisk(ctx, diskID, func(ds *engine.DiskStore) error {
+	var res disk.StatFSResult
+	err = s.node.WithDisk(ctx, diskID, func(ds *disk.DiskStore) error {
 		if _, attrErr := ds.GetAttr(ctx, req.Msg.Branch, req.Msg.Ino); attrErr != nil {
 			return attrErr
 		}
@@ -344,8 +344,8 @@ func (s *Server) Lookup(ctx context.Context, req *connect.Request[storagev1.Look
 	if err != nil {
 		return nil, toConnectError(err)
 	}
-	var inode engine.Inode
-	err = s.node.WithDisk(ctx, diskID, func(ds *engine.DiskStore) error {
+	var inode disk.Inode
+	err = s.node.WithDisk(ctx, diskID, func(ds *disk.DiskStore) error {
 		var lErr error
 		_, inode, lErr = ds.Lookup(ctx, req.Msg.Branch, req.Msg.ParentIno, string(req.Msg.Name))
 		return lErr
@@ -365,8 +365,8 @@ func (s *Server) GetAttr(ctx context.Context, req *connect.Request[storagev1.Get
 	if err != nil {
 		return nil, toConnectError(err)
 	}
-	var inode engine.Inode
-	err = s.node.WithDisk(ctx, diskID, func(ds *engine.DiskStore) error {
+	var inode disk.Inode
+	err = s.node.WithDisk(ctx, diskID, func(ds *disk.DiskStore) error {
 		var gErr error
 		inode, gErr = ds.GetAttr(ctx, req.Msg.Branch, req.Msg.Ino)
 		return gErr
@@ -385,7 +385,7 @@ func (s *Server) SetAttr(ctx context.Context, req *connect.Request[storagev1.Set
 	if err != nil {
 		return nil, toConnectError(err)
 	}
-	input := engine.SetAttrReq{
+	input := disk.SetAttrReq{
 		Mode:     req.Msg.Mode,
 		UID:      req.Msg.Uid,
 		GID:      req.Msg.Gid,
@@ -404,9 +404,9 @@ func (s *Server) SetAttr(ctx context.Context, req *connect.Request[storagev1.Set
 		input.Mtime = &ns
 	}
 
-	epochCtx := engine.WithWriterEpoch(ctx, req.Msg.Epoch)
-	var inode engine.Inode
-	err = s.node.WithDisk(ctx, diskID, func(ds *engine.DiskStore) error {
+	epochCtx := disk.WithWriterEpoch(ctx, req.Msg.Epoch)
+	var inode disk.Inode
+	err = s.node.WithDisk(ctx, diskID, func(ds *disk.DiskStore) error {
 		var sErr error
 		inode, sErr = ds.SetAttr(epochCtx, req.Msg.Branch, req.Msg.Ino, input)
 		return sErr
@@ -425,9 +425,9 @@ func (s *Server) Mknod(ctx context.Context, req *connect.Request[storagev1.Mknod
 	if err != nil {
 		return nil, toConnectError(err)
 	}
-	epochCtx := engine.WithWriterEpoch(ctx, req.Msg.Epoch)
-	var inode engine.Inode
-	err = s.node.WithDisk(ctx, diskID, func(ds *engine.DiskStore) error {
+	epochCtx := disk.WithWriterEpoch(ctx, req.Msg.Epoch)
+	var inode disk.Inode
+	err = s.node.WithDisk(ctx, diskID, func(ds *disk.DiskStore) error {
 		var mErr error
 		inode, mErr = ds.Mknod(epochCtx, req.Msg.Branch, req.Msg.ParentIno, string(req.Msg.Name), req.Msg.Mode, req.Msg.Uid, req.Msg.Gid, req.Msg.Rdev)
 		return mErr
@@ -447,9 +447,9 @@ func (s *Server) Mkdir(ctx context.Context, req *connect.Request[storagev1.Mkdir
 	if err != nil {
 		return nil, toConnectError(err)
 	}
-	epochCtx := engine.WithWriterEpoch(ctx, req.Msg.Epoch)
-	var inode engine.Inode
-	err = s.node.WithDisk(ctx, diskID, func(ds *engine.DiskStore) error {
+	epochCtx := disk.WithWriterEpoch(ctx, req.Msg.Epoch)
+	var inode disk.Inode
+	err = s.node.WithDisk(ctx, diskID, func(ds *disk.DiskStore) error {
 		var mErr error
 		inode, mErr = ds.Mkdir(epochCtx, req.Msg.Branch, req.Msg.ParentIno, string(req.Msg.Name), req.Msg.Mode, req.Msg.Uid, req.Msg.Gid)
 		return mErr
@@ -469,9 +469,9 @@ func (s *Server) Symlink(ctx context.Context, req *connect.Request[storagev1.Sym
 	if err != nil {
 		return nil, toConnectError(err)
 	}
-	epochCtx := engine.WithWriterEpoch(ctx, req.Msg.Epoch)
-	var inode engine.Inode
-	err = s.node.WithDisk(ctx, diskID, func(ds *engine.DiskStore) error {
+	epochCtx := disk.WithWriterEpoch(ctx, req.Msg.Epoch)
+	var inode disk.Inode
+	err = s.node.WithDisk(ctx, diskID, func(ds *disk.DiskStore) error {
 		var sErr error
 		inode, sErr = ds.Symlink(epochCtx, req.Msg.Branch, req.Msg.ParentIno, string(req.Msg.Name), string(req.Msg.Target), req.Msg.Uid, req.Msg.Gid)
 		return sErr
@@ -492,7 +492,7 @@ func (s *Server) Readlink(ctx context.Context, req *connect.Request[storagev1.Re
 		return nil, toConnectError(err)
 	}
 	var target []byte
-	err = s.node.WithDisk(ctx, diskID, func(ds *engine.DiskStore) error {
+	err = s.node.WithDisk(ctx, diskID, func(ds *disk.DiskStore) error {
 		var rErr error
 		target, rErr = ds.Readlink(ctx, req.Msg.Branch, req.Msg.Ino)
 		return rErr

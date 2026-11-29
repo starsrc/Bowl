@@ -3,13 +3,13 @@ package server
 import (
 	"github.com/prometheus/client_golang/prometheus"
 
-	"github.com/starsrc/bowl/services/storage/internal/engine"
+	"github.com/starsrc/bowl/internal/disk"
 )
 
 var _ prometheus.Collector = (*StorageMetricsCollector)(nil)
 
 type StorageMetricsCollector struct {
-	node *engine.NodeStore
+	node *disk.NodeStore
 
 	disksLoadedDesc               *prometheus.Desc
 	logicalBytesDesc              *prometheus.Desc
@@ -32,7 +32,7 @@ type StorageMetricsCollector struct {
 	pebbleBlockCacheMissesDesc    *prometheus.Desc
 }
 
-func NewStorageMetricsCollector(node *engine.NodeStore) *StorageMetricsCollector {
+func NewStorageMetricsCollector(node *disk.NodeStore) *StorageMetricsCollector {
 	return &StorageMetricsCollector{
 		node: node,
 		disksLoadedDesc: prometheus.NewDesc(
@@ -183,7 +183,7 @@ func (c *StorageMetricsCollector) Collect(ch chan<- prometheus.Metric) {
 	}
 
 	var (
-		snap                engine.NodeMetricsSnapshot
+		snap                disk.NodeMetricsSnapshot
 		walBytesIn          uint64
 		walBytesWritten     uint64
 		l0Sublevels         int32

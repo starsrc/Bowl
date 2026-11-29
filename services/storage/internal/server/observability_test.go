@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"connectrpc.com/connect"
+	"github.com/google/uuid"
+	"github.com/prometheus/client_golang/prometheus"
 	dto "github.com/prometheus/client_model/go"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel"
@@ -29,8 +31,8 @@ import (
 
 	storagev1 "github.com/starsrc/bowl/gen/go/storage/v1"
 	"github.com/starsrc/bowl/gen/go/storage/v1/storagev1connect"
+	"github.com/starsrc/bowl/internal/disk"
 	"github.com/starsrc/bowl/services/storage/internal/config"
-	"github.com/starsrc/bowl/services/storage/internal/engine"
 )
 
 type syncLogBuffer struct {
@@ -175,7 +177,7 @@ func TestObservability_EndToEndRPC_ExportsFineBucketMetricsSpansAndJSONLogs(t *t
 	})
 	telemetry.RegisterGlobalTracer(tp)
 
-	node, err := engine.OpenNode(engine.NodeOptions{
+	node, err := disk.OpenNode(disk.NodeOptions{
 		DataDir: t.TempDir(),
 	})
 	require.NoError(t, err)
@@ -251,7 +253,7 @@ func TestObservability_EndToEndRPC_ExportsFineBucketMetricsSpansAndJSONLogs(t *t
 	fileResp, err := client.Create(ctx, connect.NewRequest(&storagev1.CreateRequest{
 		DiskId:    diskID,
 		Branch:    defaultBranch(),
-		ParentIno: engine.RootIno,
+		ParentIno: disk.RootIno,
 		Name:      []byte("data.bin"),
 		Mode:      0o644,
 		Epoch:     epoch,
@@ -374,7 +376,7 @@ func TestObservability_EndToEndRPC_ExportsFineBucketMetricsSpansAndJSONLogs(t *t
 
 func TestObservability_ReadyzChecksNodeStore(t *testing.T) {
 	ctx := context.Background()
-	node, err := engine.OpenNode(engine.NodeOptions{
+	node, err := disk.OpenNode(disk.NodeOptions{
 		DataDir: t.TempDir(),
 	})
 	require.NoError(t, err)
@@ -468,3 +470,93 @@ func withSpecProcedure(req connect.AnyRequest, proc string) connect.AnyRequest {
 }
 
 var _ ObservabilityConfig = (*telemetryObsAdapter)(nil)
+
+func TestStorageMetricsCollector_CountersMonotonicAcrossDiskEvictionChurn(t *testing.T) {
+	ctx := context.Background()
+	node, err := disk.OpenNode(disk.NodeOptions{
+		DataDir:          t.TempDir(),
+		BlockSize:        4096,
+		MaxPackSize:      64 << 10,
+		MaxOpenIdleDisks: 1,
+		DiskIdleTTL:      10 * time.Second,
+		GCMode:           disk.GCModeDisabled,
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		require.NoError(t, node.Close(ctx))
+	})
+
+	collector := NewStorageMetricsCollector(node)
+	reg := prometheus.NewRegistry()
+	require.NoError(t, reg.Register(collector))
+
+	counterVal := func(name string) float64 {
+		fams, gErr := reg.Gather()
+		require.NoError(t, gErr)
+		for _, fam := range fams {
+			if fam.GetName() == name {
+				require.NotEmpty(t, fam.GetMetric())
+				return fam.GetMetric()[0].GetCounter().GetValue()
+			}
+		}
+		t.Fatalf("missing metric %s", name)
+		return 0
+	}
+
+	var (
+		prevWALIn     float64
+		prevWALWrite  float64
+		prevFiltHits  float64
+		prevFiltMiss  float64
+		prevCacheHits float64
+		prevCacheMiss float64
+	)
+	assertMonotonic := func() {
+		walIn := counterVal("bowl_storage_pebble_wal_bytes_in_total")
+		walWrite := counterVal("bowl_storage_pebble_wal_bytes_written_total")
+		filtHits := counterVal("bowl_storage_pebble_filter_hits_total")
+		filtMiss := counterVal("bowl_storage_pebble_filter_misses_total")
+		cacheHits := counterVal("bowl_storage_pebble_block_cache_hits_total")
+		cacheMiss := counterVal("bowl_storage_pebble_block_cache_misses_total")
+		require.GreaterOrEqual(t, walIn, prevWALIn)
+		require.GreaterOrEqual(t, walWrite, prevWALWrite)
+		require.GreaterOrEqual(t, filtHits, prevFiltHits)
+		require.GreaterOrEqual(t, filtMiss, prevFiltMiss)
+		require.GreaterOrEqual(t, cacheHits, prevCacheHits)
+		require.GreaterOrEqual(t, cacheMiss, prevCacheMiss)
+		prevWALIn = walIn
+		prevWALWrite = walWrite
+		prevFiltHits = filtHits
+		prevFiltMiss = filtMiss
+		prevCacheHits = cacheHits
+		prevCacheMiss = cacheMiss
+	}
+
+	assertMonotonic()
+
+	for range 5 {
+		info, cErr := node.CreateDisk(ctx, "prom-churn", 16<<20)
+		require.NoError(t, cErr)
+		id := uuid.MustParse(info.DiskID)
+		require.NoError(t, node.WithDisk(ctx, id, func(ds *disk.DiskStore) error {
+			f, fErr := ds.Create(ctx, disk.DefaultBranchName, disk.RootIno, "p.bin", 0o644, 0, 0)
+			if fErr != nil {
+				return fErr
+			}
+			if _, wErr := ds.Write(ctx, disk.DefaultBranchName, f.Ino, 0, bytes.Repeat([]byte("P"), 4096)); wErr != nil {
+				return wErr
+			}
+			return ds.Fsync(ctx, disk.DefaultBranchName, f.Ino)
+		}))
+		assertMonotonic()
+	}
+
+	require.Eventually(t, func() bool {
+		assertMonotonic()
+		return node.MetricsSnapshot().DisksLoaded <= 1
+	}, 5*time.Second, 10*time.Millisecond)
+
+	assertMonotonic()
+	require.Positive(t, prevWALIn)
+	require.Positive(t, prevWALWrite)
+}

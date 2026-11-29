@@ -6,7 +6,7 @@ import (
 	"connectrpc.com/connect"
 
 	storagev1 "github.com/starsrc/bowl/gen/go/storage/v1"
-	"github.com/starsrc/bowl/services/storage/internal/engine"
+	"github.com/starsrc/bowl/internal/disk"
 )
 
 func (s *Server) Link(ctx context.Context, req *connect.Request[storagev1.LinkRequest]) (*connect.Response[storagev1.LinkResponse], error) {
@@ -14,9 +14,9 @@ func (s *Server) Link(ctx context.Context, req *connect.Request[storagev1.LinkRe
 	if err != nil {
 		return nil, toConnectError(err)
 	}
-	epochCtx := engine.WithWriterEpoch(ctx, req.Msg.GetEpoch())
-	var inode engine.Inode
-	err = s.node.WithDisk(ctx, diskID, func(ds *engine.DiskStore) error {
+	epochCtx := disk.WithWriterEpoch(ctx, req.Msg.GetEpoch())
+	var inode disk.Inode
+	err = s.node.WithDisk(ctx, diskID, func(ds *disk.DiskStore) error {
 		var lErr error
 		inode, lErr = ds.Link(epochCtx, req.Msg.GetBranch(), req.Msg.GetIno(), req.Msg.GetNewParentIno(), string(req.Msg.GetNewName()))
 		return lErr
@@ -37,8 +37,8 @@ func (s *Server) Unlink(ctx context.Context, req *connect.Request[storagev1.Unli
 	if err != nil {
 		return nil, toConnectError(err)
 	}
-	epochCtx := engine.WithWriterEpoch(ctx, req.Msg.GetEpoch())
-	if err = s.node.WithDisk(ctx, diskID, func(ds *engine.DiskStore) error {
+	epochCtx := disk.WithWriterEpoch(ctx, req.Msg.GetEpoch())
+	if err = s.node.WithDisk(ctx, diskID, func(ds *disk.DiskStore) error {
 		return ds.Unlink(epochCtx, req.Msg.GetBranch(), req.Msg.GetParentIno(), string(req.Msg.GetName()), req.Msg.GetOpenInClient())
 	}); err != nil {
 		return nil, toConnectError(err)
@@ -52,8 +52,8 @@ func (s *Server) Rmdir(ctx context.Context, req *connect.Request[storagev1.Rmdir
 	if err != nil {
 		return nil, toConnectError(err)
 	}
-	epochCtx := engine.WithWriterEpoch(ctx, req.Msg.GetEpoch())
-	if err = s.node.WithDisk(ctx, diskID, func(ds *engine.DiskStore) error {
+	epochCtx := disk.WithWriterEpoch(ctx, req.Msg.GetEpoch())
+	if err = s.node.WithDisk(ctx, diskID, func(ds *disk.DiskStore) error {
 		return ds.Rmdir(epochCtx, req.Msg.GetBranch(), req.Msg.GetParentIno(), string(req.Msg.GetName()))
 	}); err != nil {
 		return nil, toConnectError(err)
@@ -67,9 +67,9 @@ func (s *Server) Rename(ctx context.Context, req *connect.Request[storagev1.Rena
 	if err != nil {
 		return nil, toConnectError(err)
 	}
-	epochCtx := engine.WithWriterEpoch(ctx, req.Msg.GetEpoch())
-	if err = s.node.WithDisk(ctx, diskID, func(ds *engine.DiskStore) error {
-		return ds.Rename(epochCtx, req.Msg.GetBranch(), engine.RenameReq{
+	epochCtx := disk.WithWriterEpoch(ctx, req.Msg.GetEpoch())
+	if err = s.node.WithDisk(ctx, diskID, func(ds *disk.DiskStore) error {
+		return ds.Rename(epochCtx, req.Msg.GetBranch(), disk.RenameReq{
 			OldParentIno:       req.Msg.GetOldParentIno(),
 			OldName:            string(req.Msg.GetOldName()),
 			NewParentIno:       req.Msg.GetNewParentIno(),
@@ -89,8 +89,8 @@ func (s *Server) SetXattr(ctx context.Context, req *connect.Request[storagev1.Se
 	if err != nil {
 		return nil, toConnectError(err)
 	}
-	epochCtx := engine.WithWriterEpoch(ctx, req.Msg.GetEpoch())
-	if err = s.node.WithDisk(ctx, diskID, func(ds *engine.DiskStore) error {
+	epochCtx := disk.WithWriterEpoch(ctx, req.Msg.GetEpoch())
+	if err = s.node.WithDisk(ctx, diskID, func(ds *disk.DiskStore) error {
 		return ds.SetXattr(epochCtx, req.Msg.GetBranch(), req.Msg.GetIno(), string(req.Msg.GetName()), req.Msg.GetValue(), req.Msg.GetFlags())
 	}); err != nil {
 		return nil, toConnectError(err)
@@ -105,7 +105,7 @@ func (s *Server) GetXattr(ctx context.Context, req *connect.Request[storagev1.Ge
 		return nil, toConnectError(err)
 	}
 	var val []byte
-	err = s.node.WithDisk(ctx, diskID, func(ds *engine.DiskStore) error {
+	err = s.node.WithDisk(ctx, diskID, func(ds *disk.DiskStore) error {
 		var gErr error
 		val, gErr = ds.GetXattr(ctx, req.Msg.GetBranch(), req.Msg.GetIno(), string(req.Msg.GetName()))
 		return gErr
@@ -125,7 +125,7 @@ func (s *Server) ListXattr(ctx context.Context, req *connect.Request[storagev1.L
 		return nil, toConnectError(err)
 	}
 	var names []string
-	err = s.node.WithDisk(ctx, diskID, func(ds *engine.DiskStore) error {
+	err = s.node.WithDisk(ctx, diskID, func(ds *disk.DiskStore) error {
 		var lErr error
 		names, lErr = ds.ListXattr(ctx, req.Msg.GetBranch(), req.Msg.GetIno())
 		return lErr
@@ -149,8 +149,8 @@ func (s *Server) RemoveXattr(ctx context.Context, req *connect.Request[storagev1
 	if err != nil {
 		return nil, toConnectError(err)
 	}
-	epochCtx := engine.WithWriterEpoch(ctx, req.Msg.GetEpoch())
-	if err = s.node.WithDisk(ctx, diskID, func(ds *engine.DiskStore) error {
+	epochCtx := disk.WithWriterEpoch(ctx, req.Msg.GetEpoch())
+	if err = s.node.WithDisk(ctx, diskID, func(ds *disk.DiskStore) error {
 		return ds.RemoveXattr(epochCtx, req.Msg.GetBranch(), req.Msg.GetIno(), string(req.Msg.GetName()))
 	}); err != nil {
 		return nil, toConnectError(err)
@@ -164,8 +164,8 @@ func (s *Server) ReclaimOrphan(ctx context.Context, req *connect.Request[storage
 	if err != nil {
 		return nil, toConnectError(err)
 	}
-	epochCtx := engine.WithWriterEpoch(ctx, req.Msg.GetEpoch())
-	if err = s.node.WithDisk(ctx, diskID, func(ds *engine.DiskStore) error {
+	epochCtx := disk.WithWriterEpoch(ctx, req.Msg.GetEpoch())
+	if err = s.node.WithDisk(ctx, diskID, func(ds *disk.DiskStore) error {
 		return ds.PurgeOrphanInode(epochCtx, req.Msg.GetBranch(), req.Msg.GetIno())
 	}); err != nil {
 		return nil, toConnectError(err)

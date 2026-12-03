@@ -401,3 +401,69 @@ func TestDisk_GivenActiveOTelTracer_PropagatesTraceparentRequestIDAndSpanStatus(
 	errSpan := requireSpanByName(t, exporter.GetSpans(), "cli.disk.get")
 	require.Equal(t, codes.Error, errSpan.Status.Code)
 }
+
+func TestDiskGetAndList_GivenSyncBoundDisk_ExposesSyncBoundInTextTableAndJSON(t *testing.T) {
+	rt := defaultCLIRuntime()
+	storage := newFakeStorage()
+	storage.seedDisk(testDiskID1, "synced-disk", 2<<30, 1<<30)
+	storage.setDiskSyncBound(testDiskID1, true)
+	storage.seedDisk(testDiskID2, "local-disk", 4<<30, 0)
+	setDiskStorageFake(rt, storage)
+
+	code, out, errOut := runCLIWithRuntime(rt, "disk", "get", testDiskID1)
+	require.Equal(t, 0, code, errOut)
+	require.Empty(t, errOut)
+	require.Contains(t, out, "Sync Bound:     true")
+
+	code, jsonOut, errOut := runCLIWithRuntime(rt, "disk", "get", testDiskID1, "--json")
+	require.Equal(t, 0, code, errOut)
+	require.Empty(t, errOut)
+	var getMap map[string]any
+	require.NoError(t, json.Unmarshal([]byte(jsonOut), &getMap))
+	require.Equal(t, true, getMap["sync_bound"])
+
+	code, listOut, errOut := runCLIWithRuntime(rt, "disk", "list")
+	require.Equal(t, 0, code, errOut)
+	require.Empty(t, errOut)
+	require.Contains(t, listOut, "SYNC BOUND")
+	require.Contains(t, listOut, "true")
+	require.Contains(t, listOut, "false")
+
+	code, listJSONOut, errOut := runCLIWithRuntime(rt, "disk", "list", "--json")
+	require.Equal(t, 0, code, errOut)
+	require.Empty(t, errOut)
+	var listMap struct {
+		Disks []map[string]any `json:"disks"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(listJSONOut), &listMap))
+	require.Len(t, listMap.Disks, 2)
+	require.Equal(t, true, listMap.Disks[0]["sync_bound"])
+	require.Equal(t, false, listMap.Disks[1]["sync_bound"])
+}
+
+func TestDiskDelete_GivenSyncBoundDisk_ConfirmationNotesRemoteS3Untouched(t *testing.T) {
+	rt := defaultCLIRuntime()
+	storage := newFakeStorage()
+	storage.seedDisk(testDiskID1, "synced-disk", 1<<30, 0)
+	storage.setDiskSyncBound(testDiskID1, true)
+	setDiskStorageFake(rt, storage)
+	setMissingMountInfo(t, rt)
+
+	setDiskStdin(rt, strings.NewReader("n\n"))
+	code, out, errOut := runCLIWithRuntime(rt, "disk", "delete", testDiskID1)
+	require.Equal(t, 1, code)
+	require.Empty(t, out)
+	require.Contains(t, errOut, "local replica")
+	require.Contains(t, errOut, "remote S3 objects")
+	require.Contains(t, errOut, "untouched")
+	require.Contains(t, errOut, "Operation canceled")
+	require.Equal(t, 0, storage.deleteCalls)
+
+	setDiskStdin(rt, strings.NewReader("y\n"))
+	code, out, errOut = runCLIWithRuntime(rt, "disk", "delete", testDiskID1)
+	require.Equal(t, 0, code, errOut)
+	require.Contains(t, errOut, "local replica")
+	require.Contains(t, errOut, "remote S3 objects")
+	require.Equal(t, "Deleted virtual disk "+testDiskID1+"\n", out)
+	require.Equal(t, 1, storage.deleteCalls)
+}

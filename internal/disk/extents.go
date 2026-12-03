@@ -561,7 +561,9 @@ func (d *DiskStore) purifyWorkLayerForCommit(ctx context.Context, batch *pebble.
 			_ = iter.Close()
 			return false, ErrInvalidValue
 		}
-		if _, isWork := d.packs.WorkPackSize(ev.PackID); !isWork {
+		_, isWork := d.packs.WorkPackSize(ev.PackID)
+		_, isCommit := d.packs.CommitPackSize(ev.PackID)
+		if !isWork && !isCommit {
 			continue
 		}
 		byPack[ev.PackID] = append(byPack[ev.PackID], purifyExtentRecord{
@@ -589,21 +591,38 @@ func (d *DiskStore) purifyWorkLayerForCommit(ctx context.Context, batch *pebble.
 		}
 	}
 
+	maxChunk := d.packs.maxExtentChunkSize()
 	var rewriteRecords []purifyExtentRecord
 	for _, packID := range packIDs {
 		recs := byPack[packID]
-		var liveBytes uint64
-		for _, rec := range recs {
-			liveBytes += uint64(rec.val.Length)
+		gcRefs := make([]gcExtentRef, len(recs))
+		for i, rec := range recs {
+			gcRefs[i] = gcExtentRef{
+				layerID:      workDeltaID,
+				objID:        rec.objID,
+				logicalStart: rec.logicalStart,
+				logicalEnd:   rec.logicalEnd,
+				val:          rec.val,
+			}
 		}
-		packSize, ok := d.packs.WorkPackSize(packID)
-		if !ok {
-			continue
+		liveBytes := computeUniquePhysicalLiveBytes(gcRefs)
+		packSize, isWork := d.packs.WorkPackSize(packID)
+		isCommit := false
+		if !isWork {
+			packSize, isCommit = d.packs.CommitPackSize(packID)
+			if !isCommit {
+				continue
+			}
 		}
-		if packSize > 0 && liveBytes*100 >= packSize*commitPurifyPromotePercent {
-			if promErr := d.packs.PromoteWorkPackToCommit(ctx, packID); promErr != nil {
-				d.latchSyncErr("commit_promote", promErr)
-				return false, promErr
+		canPromote := packSize > 0 &&
+			liveBytes*100 >= packSize*commitPurifyPromotePercent &&
+			!packHasFragmentedExtents(gcRefs, maxChunk)
+		if canPromote {
+			if isWork {
+				if promErr := d.packs.PromoteWorkPackToCommit(ctx, packID); promErr != nil {
+					d.latchSyncErr("commit_promote", promErr)
+					return false, promErr
+				}
 			}
 			continue
 		}

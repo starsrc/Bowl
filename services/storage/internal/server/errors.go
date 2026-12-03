@@ -26,6 +26,7 @@ var errorMappings = []errorMapping{
 	{sentinel: disk.ErrStaleEpoch, code: codes.FailedPrecondition, reason: "EBUSY"},
 	{sentinel: disk.ErrDirtyWorkLayer, code: codes.FailedPrecondition, reason: "EDIRTY"},
 	{sentinel: disk.ErrDefaultBranch, code: codes.FailedPrecondition, reason: "EPERM"},
+	{sentinel: disk.ErrSyncBoundDisk, code: codes.FailedPrecondition, reason: "EPERM"},
 	{sentinel: disk.ErrCommitInUse, code: codes.FailedPrecondition, reason: "EBUSY"},
 	{sentinel: disk.ErrAmbiguousLCA, code: codes.FailedPrecondition, reason: "EINVAL"},
 	{sentinel: disk.ErrDiskMounted, code: codes.Aborted, reason: "EBUSY"},

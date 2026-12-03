@@ -33,6 +33,7 @@ var (
 	ErrDiskInGC             = errors.New("disk: disk is in GC")
 	ErrDiskInSync           = errors.New("disk: disk is in sync")
 	ErrTooManyOpenDisks     = errors.New("disk: too many open disks")
+	ErrSyncBoundDisk        = errors.New("disk: local commit deletion not permitted on sync-bound disk; run global gc")
 )
 
 const (

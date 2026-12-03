@@ -180,7 +180,14 @@ func (d *DiskStore) collectAllLiveLayerIDs() ([]uuid.UUID, error) {
 	return layerIDs, nil
 }
 
-func (d *DiskStore) pruneMetadataDuringExclusiveGC(ctx context.Context) (commitsPruned, mountsPruned int, err error) {
+type gcMode uint8
+
+const (
+	gcModeFull gcMode = iota
+	gcModeWorkOnly
+)
+
+func (d *DiskStore) pruneMetadataDuringExclusiveGC(ctx context.Context, pruneCommits bool) (commitsPruned, mountsPruned int, err error) {
 	dk := d.keys
 	nowNano := d.now().UnixNano()
 
@@ -195,18 +202,20 @@ func (d *DiskStore) pruneMetadataDuringExclusiveGC(ctx context.Context) (commits
 		}
 	}
 
-	reachable, err := reachableCommitsFromReader(d.db, dk)
-	if err != nil {
-		return 0, 0, err
-	}
-	commits, err := listCommitsFromReader(d.db, dk)
-	if err != nil {
-		return 0, 0, err
-	}
 	var unreachable []CommitMeta
-	for _, c := range commits {
-		if _, ok := reachable[c.ID]; !ok {
-			unreachable = append(unreachable, c)
+	if pruneCommits {
+		reachable, reachErr := reachableCommitsFromReader(d.db, dk)
+		if reachErr != nil {
+			return 0, 0, reachErr
+		}
+		commits, listErr := listCommitsFromReader(d.db, dk)
+		if listErr != nil {
+			return 0, 0, listErr
+		}
+		for _, c := range commits {
+			if _, ok := reachable[c.ID]; !ok {
+				unreachable = append(unreachable, c)
+			}
 		}
 	}
 
@@ -406,7 +415,33 @@ func (d *DiskStore) compactTierBucket(
 	return deadPackIDs, nil
 }
 
-func (d *DiskStore) runExclusiveGC(ctx context.Context, sparseLiveRatio float64) (GCStats, error) {
+func reapDeadCommitPacks(
+	commitPacks map[uuid.UUID]uint64,
+	commitRefs map[uuid.UUID][]gcExtentRef,
+	stats *GCStats,
+) []uuid.UUID {
+	if len(commitPacks) == 0 {
+		return nil
+	}
+	packIDs := make([]uuid.UUID, 0, len(commitPacks))
+	for pid := range commitPacks {
+		packIDs = append(packIDs, pid)
+	}
+	slices.SortFunc(packIDs, compareUUID)
+
+	var dead []uuid.UUID
+	for _, pid := range packIDs {
+		if stats != nil {
+			stats.PacksScanned++
+		}
+		if computeUniquePhysicalLiveBytes(commitRefs[pid]) == 0 {
+			dead = append(dead, pid)
+		}
+	}
+	return dead
+}
+
+func (d *DiskStore) runExclusiveGC(ctx context.Context, sparseLiveRatio float64, mode gcMode) (GCStats, error) {
 	if d.closing.Load() {
 		return GCStats{}, ErrClosed
 	}
@@ -421,13 +456,13 @@ func (d *DiskStore) runExclusiveGC(ctx context.Context, sparseLiveRatio float64)
 	}
 
 	var stats GCStats
-	commitsPruned, mountsPruned, pruneErr := d.pruneMetadataDuringExclusiveGC(ctx)
+	pruneCommits := mode == gcModeFull
+	commitsPruned, mountsPruned, pruneErr := d.pruneMetadataDuringExclusiveGC(ctx, pruneCommits)
 	if pruneErr != nil {
 		return stats, pruneErr
 	}
 	stats.CommitsPruned = commitsPruned
 	stats.MountsPruned = mountsPruned
-	commitTierMutated := commitsPruned > 0
 
 	if err := d.syncPacksForBarrier("gc_pre_seal"); err != nil {
 		return stats, err
@@ -437,7 +472,11 @@ func (d *DiskStore) runExclusiveGC(ctx context.Context, sparseLiveRatio float64)
 	}
 
 	workPacks, commitPacks := d.packs.ListPacksByTier()
-	workRefs, commitRefs, scanErr := d.scanLiveExtentsByTier(workPacks, commitPacks)
+	var scanCommitPacks map[uuid.UUID]uint64
+	if mode == gcModeFull {
+		scanCommitPacks = commitPacks
+	}
+	workRefs, commitRefs, scanErr := d.scanLiveExtentsByTier(workPacks, scanCommitPacks)
 	if scanErr != nil {
 		return stats, scanErr
 	}
@@ -446,25 +485,10 @@ func (d *DiskStore) runExclusiveGC(ctx context.Context, sparseLiveRatio float64)
 	if err != nil {
 		return stats, err
 	}
-	commitDead, err := d.compactTierBucket(ctx, packTierCommit, commitPacks, commitRefs, sparseLiveRatio, &stats)
-	if err != nil {
-		return stats, err
-	}
-	if len(commitDead) > 0 {
-		commitTierMutated = true
-	}
 
-	if commitTierMutated {
-		d.metaMu.Lock()
-		metaCopy := d.meta
-		metaCopy.StorageEpoch++
-		metaCopy.UpdatedAt = d.now().UnixNano()
-		if setErr := d.setKeySync(ctx, d.keys.MetaDiskKey(), EncodeDiskMeta(metaCopy)); setErr != nil {
-			d.metaMu.Unlock()
-			return stats, setErr
-		}
-		d.meta = metaCopy
-		d.metaMu.Unlock()
+	var commitDead []uuid.UUID
+	if mode == gcModeFull {
+		commitDead = reapDeadCommitPacks(commitPacks, commitRefs, &stats)
 	}
 
 	if len(workDead) > 0 || len(commitDead) > 0 {
@@ -481,6 +505,5 @@ func (d *DiskStore) runExclusiveGC(ctx context.Context, sparseLiveRatio float64)
 
 	d.hasGarbage.Store(false)
 	d.mutatedForGC.Store(false)
-	stats.StorageEpoch = d.DiskMeta().StorageEpoch
 	return stats, nil
 }

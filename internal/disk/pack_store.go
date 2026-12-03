@@ -192,25 +192,32 @@ func (p *PackStore) recoverExistingPacks() error {
 	return nil
 }
 
-func sumPackDirBytes(packsDir string) uint64 {
+func sumTierPackDirBytes(dir string) uint64 {
 	var total uint64
-	for _, sub := range []string{"work", "commit"} {
-		entries, err := os.ReadDir(filepath.Join(packsDir, sub))
-		if err != nil {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return 0
+	}
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".pack") {
 			continue
 		}
-		for _, entry := range entries {
-			if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".pack") {
-				continue
-			}
-			info, infoErr := entry.Info()
-			if infoErr != nil {
-				continue
-			}
-			total += uint64(max(info.Size(), 0))
+		info, infoErr := entry.Info()
+		if infoErr != nil {
+			continue
 		}
+		total += uint64(max(info.Size(), 0))
 	}
 	return total
+}
+
+func sumPackDirBytes(packsDir string) uint64 {
+	return sumTierPackDirBytes(filepath.Join(packsDir, "work")) +
+		sumTierPackDirBytes(filepath.Join(packsDir, "commit"))
+}
+
+func sumWorkPackDirBytes(packsDir string) uint64 {
+	return sumTierPackDirBytes(filepath.Join(packsDir, "work"))
 }
 
 func (p *PackStore) Close() error {
@@ -270,6 +277,16 @@ func (p *PackStore) maxExtentChunkSize() uint32 {
 
 func (p *PackStore) PhysicalBytes() uint64 {
 	return p.atomicPhysical.Load()
+}
+
+func (p *PackStore) WorkPhysicalBytes() uint64 {
+	p.packMu.Lock()
+	defer p.packMu.Unlock()
+	var total uint64
+	for _, sz := range p.workPacks {
+		total += sz
+	}
+	return total
 }
 
 func (p *PackStore) OpenWriteFDCount() int {
@@ -624,6 +641,142 @@ func (p *PackStore) PromoteWorkPackToCommit(ctx context.Context, packID uuid.UUI
 	p.updateDirtyAtomic()
 	p.packMu.Unlock()
 	return nil
+}
+
+func (p *PackStore) AdoptCommitPack(ctx context.Context, packID uuid.UUID, r io.Reader) (uint64, error) {
+	if packID == uuid.Nil || r == nil {
+		return 0, ErrInvalidValue
+	}
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return 0, err
+		}
+	}
+
+	p.packMu.Lock()
+	if p.closed {
+		p.packMu.Unlock()
+		return 0, ErrClosed
+	}
+	if existingSz, exists := p.commitPacks[packID]; exists {
+		p.packMu.Unlock()
+		return existingSz, nil
+	}
+	p.packMu.Unlock()
+
+	dstPath := p.commitPackPath(packID)
+	tmpPath := dstPath + ".tmp"
+	f, err := os.OpenFile(tmpPath, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0o644)
+	if err != nil {
+		return 0, err
+	}
+
+	limit := int64(DefaultMaxPackSize) + 1
+	written, copyErr := io.Copy(f, io.LimitReader(r, limit))
+	if copyErr != nil {
+		_ = f.Close()
+		_ = os.Remove(tmpPath)
+		return 0, copyErr
+	}
+	if written <= 0 || written > int64(DefaultMaxPackSize) {
+		_ = f.Close()
+		_ = os.Remove(tmpPath)
+		return 0, ErrInvalidValue
+	}
+	syncErr := p.syncPackFile(packID, f)
+	closeErr := f.Close()
+	if syncErr != nil || closeErr != nil {
+		_ = os.Remove(tmpPath)
+		return 0, errors.Join(syncErr, closeErr)
+	}
+	if renErr := os.Rename(tmpPath, dstPath); renErr != nil {
+		_ = os.Remove(tmpPath)
+		return 0, renErr
+	}
+	if dirErr := p.syncTierDir(p.commitDir); dirErr != nil {
+		return 0, dirErr
+	}
+
+	sz := uint64(written)
+	p.packMu.Lock()
+	if p.closed {
+		p.packMu.Unlock()
+		return 0, ErrClosed
+	}
+	if existingSz, exists := p.commitPacks[packID]; exists {
+		p.packMu.Unlock()
+		return existingSz, nil
+	}
+	p.commitPacks[packID] = sz
+	p.totalPhysicalBytes += sz
+	p.atomicPhysical.Store(p.totalPhysicalBytes)
+	p.packMu.Unlock()
+	return sz, nil
+}
+
+func (p *PackStore) CloneCommitPack(ctx context.Context, srcPackID uuid.UUID) (uuid.UUID, uint64, error) {
+	if srcPackID == uuid.Nil {
+		return uuid.Nil, 0, ErrInvalidValue
+	}
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return uuid.Nil, 0, err
+		}
+	}
+
+	p.packMu.Lock()
+	if p.closed {
+		p.packMu.Unlock()
+		return uuid.Nil, 0, ErrClosed
+	}
+	if _, ok := p.commitPacks[srcPackID]; !ok {
+		p.packMu.Unlock()
+		return uuid.Nil, 0, ErrNotFound
+	}
+	p.packMu.Unlock()
+
+	srcFile, err := os.Open(p.commitPackPath(srcPackID))
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return uuid.Nil, 0, ErrNotFound
+		}
+		return uuid.Nil, 0, err
+	}
+	defer func() { _ = srcFile.Close() }()
+
+	newPackID, err := nextMonotonicUUIDv7()
+	if err != nil {
+		return uuid.Nil, 0, err
+	}
+	sz, err := p.AdoptCommitPack(ctx, newPackID, srcFile)
+	if err != nil {
+		return uuid.Nil, 0, err
+	}
+	return newPackID, sz, nil
+}
+
+func (p *PackStore) ReadCommitPackBytes(packID uuid.UUID) ([]byte, error) {
+	if packID == uuid.Nil {
+		return nil, ErrInvalidValue
+	}
+	p.packMu.Lock()
+	if p.closed {
+		p.packMu.Unlock()
+		return nil, ErrClosed
+	}
+	if _, ok := p.commitPacks[packID]; !ok {
+		p.packMu.Unlock()
+		return nil, ErrNotFound
+	}
+	p.packMu.Unlock()
+	raw, err := os.ReadFile(p.commitPackPath(packID))
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	return raw, nil
 }
 
 func (p *PackStore) WriteTierPacks(ctx context.Context, tier packTier, chunks [][]byte) ([]ExtentVal, []uuid.UUID, error) {

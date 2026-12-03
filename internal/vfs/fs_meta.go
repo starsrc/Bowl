@@ -42,8 +42,8 @@ func (fs *RawFS) Lookup(cancel <-chan struct{}, header *fuse.InHeader, name stri
 	defer done()
 
 	var inode disk.Inode
-	status = fs.withDisk(ctx, func(ds *disk.DiskStore) error {
-		_, got, err := ds.Lookup(ctx, fs.cfg.Branch, header.NodeId, name)
+	status = fs.withBackend(func(b Backend) error {
+		_, got, err := b.Lookup(ctx, header.NodeId, name)
 		if err != nil {
 			return err
 		}
@@ -81,8 +81,8 @@ func (fs *RawFS) GetAttr(cancel <-chan struct{}, input *fuse.GetAttrIn, out *fus
 	defer done()
 
 	var inode disk.Inode
-	status = fs.withDisk(ctx, func(ds *disk.DiskStore) error {
-		got, err := ds.GetAttr(ctx, fs.cfg.Branch, input.NodeId)
+	status = fs.withBackend(func(b Backend) error {
+		got, err := b.GetAttr(ctx, input.NodeId)
 		if err != nil {
 			return err
 		}
@@ -123,8 +123,8 @@ func (fs *RawFS) SetAttr(cancel <-chan struct{}, input *fuse.SetAttrIn, out *fus
 		ctx, done := fs.readContext(cancel)
 		defer done()
 		var inode disk.Inode
-		status = fs.withDisk(ctx, func(ds *disk.DiskStore) error {
-			got, err := ds.GetAttr(ctx, fs.cfg.Branch, input.NodeId)
+		status = fs.withBackend(func(b Backend) error {
+			got, err := b.GetAttr(ctx, input.NodeId)
 			if err != nil {
 				return err
 			}
@@ -180,8 +180,8 @@ func (fs *RawFS) SetAttr(cancel <-chan struct{}, input *fuse.SetAttrIn, out *fus
 
 	ctx := fs.writeContext()
 	var inode disk.Inode
-	status = fs.withDisk(ctx, func(ds *disk.DiskStore) error {
-		got, err := ds.SetAttr(ctx, fs.cfg.Branch, input.NodeId, req)
+	status = fs.withBackend(func(b Backend) error {
+		got, err := b.SetAttr(ctx, input.NodeId, req)
 		if err != nil {
 			return err
 		}
@@ -211,8 +211,8 @@ func (fs *RawFS) Mkdir(_ <-chan struct{}, input *fuse.MkdirIn, name string, out 
 
 	ctx := fs.writeContext()
 	var inode disk.Inode
-	status = fs.withDisk(ctx, func(ds *disk.DiskStore) error {
-		got, err := ds.Mkdir(ctx, fs.cfg.Branch, input.NodeId, name, input.Mode&0o7777, input.Uid, input.Gid)
+	status = fs.withBackend(func(b Backend) error {
+		got, err := b.Mkdir(ctx, input.NodeId, name, input.Mode&0o7777, input.Uid, input.Gid)
 		if err != nil {
 			return err
 		}
@@ -242,8 +242,8 @@ func (fs *RawFS) Mknod(_ <-chan struct{}, input *fuse.MknodIn, name string, out 
 
 	ctx := fs.writeContext()
 	var inode disk.Inode
-	status = fs.withDisk(ctx, func(ds *disk.DiskStore) error {
-		got, err := ds.Mknod(ctx, fs.cfg.Branch, input.NodeId, name, input.Mode&0o177777, input.Uid, input.Gid, input.Rdev)
+	status = fs.withBackend(func(b Backend) error {
+		got, err := b.Mknod(ctx, input.NodeId, name, input.Mode&0o177777, input.Uid, input.Gid, input.Rdev)
 		if err != nil {
 			return err
 		}
@@ -273,8 +273,8 @@ func (fs *RawFS) Symlink(_ <-chan struct{}, header *fuse.InHeader, pointedTo, li
 
 	ctx := fs.writeContext()
 	var inode disk.Inode
-	status = fs.withDisk(ctx, func(ds *disk.DiskStore) error {
-		got, err := ds.Symlink(ctx, fs.cfg.Branch, header.NodeId, linkName, pointedTo, header.Uid, header.Gid)
+	status = fs.withBackend(func(b Backend) error {
+		got, err := b.Symlink(ctx, header.NodeId, linkName, pointedTo, header.Uid, header.Gid)
 		if err != nil {
 			return err
 		}
@@ -299,8 +299,8 @@ func (fs *RawFS) Readlink(cancel <-chan struct{}, header *fuse.InHeader) (target
 	ctx, done := fs.readContext(cancel)
 	defer done()
 
-	status = fs.withDisk(ctx, func(ds *disk.DiskStore) error {
-		got, err := ds.Readlink(ctx, fs.cfg.Branch, header.NodeId)
+	status = fs.withBackend(func(b Backend) error {
+		got, err := b.Readlink(ctx, header.NodeId)
 		if err != nil {
 			return err
 		}
@@ -332,8 +332,8 @@ func (fs *RawFS) Link(_ <-chan struct{}, input *fuse.LinkIn, filename string, ou
 
 	ctx := fs.writeContext()
 	var inode disk.Inode
-	status = fs.withDisk(ctx, func(ds *disk.DiskStore) error {
-		got, err := ds.Link(ctx, fs.cfg.Branch, input.Oldnodeid, input.NodeId, filename)
+	status = fs.withBackend(func(b Backend) error {
+		got, err := b.Link(ctx, input.Oldnodeid, input.NodeId, filename)
 		if err != nil {
 			return err
 		}
@@ -365,8 +365,8 @@ func (fs *RawFS) Unlink(_ <-chan struct{}, header *fuse.InHeader, name string) (
 	ctx := fs.writeContext()
 	var childIno uint64
 	if fs.handles.anyOpenFiles() {
-		lookupSt := fs.withDisk(ctx, func(ds *disk.DiskStore) error {
-			ent, _, err := ds.Lookup(ctx, fs.cfg.Branch, header.NodeId, name)
+		lookupSt := fs.withBackend(func(b Backend) error {
+			ent, _, err := b.Lookup(ctx, header.NodeId, name)
 			if err != nil {
 				return err
 			}
@@ -384,8 +384,8 @@ func (fs *RawFS) Unlink(_ <-chan struct{}, header *fuse.InHeader, name string) (
 	}
 
 	openInClient := childIno != 0 && fs.handles.isOpen(childIno)
-	status = fs.withDisk(ctx, func(ds *disk.DiskStore) error {
-		return ds.Unlink(ctx, fs.cfg.Branch, header.NodeId, name, openInClient)
+	status = fs.withBackend(func(b Backend) error {
+		return b.Unlink(ctx, header.NodeId, name, openInClient)
 	})
 	if status != fuse.OK {
 		return status
@@ -413,8 +413,8 @@ func (fs *RawFS) Rmdir(_ <-chan struct{}, header *fuse.InHeader, name string) (s
 		hasChild   bool
 	)
 	if fs.handles.anyOpenDirs() {
-		_ = fs.withDisk(ctx, func(ds *disk.DiskStore) error {
-			_, got, err := ds.Lookup(ctx, fs.cfg.Branch, header.NodeId, name)
+		_ = fs.withBackend(func(b Backend) error {
+			_, got, err := b.Lookup(ctx, header.NodeId, name)
 			if err != nil {
 				return err
 			}
@@ -424,8 +424,8 @@ func (fs *RawFS) Rmdir(_ <-chan struct{}, header *fuse.InHeader, name string) (s
 		})
 	}
 
-	status = fs.withDisk(ctx, func(ds *disk.DiskStore) error {
-		return ds.Rmdir(ctx, fs.cfg.Branch, header.NodeId, name)
+	status = fs.withBackend(func(b Backend) error {
+		return b.Rmdir(ctx, header.NodeId, name)
 	})
 	if status != fuse.OK {
 		return status
@@ -454,8 +454,8 @@ func (fs *RawFS) Rename(_ <-chan struct{}, input *fuse.RenameIn, oldName, newNam
 	var targetInode disk.Inode
 	var hasTarget bool
 	if input.Flags&(renameExchange|renameNoReplace) == 0 && (fs.handles.anyOpenFiles() || fs.handles.anyOpenDirs()) {
-		_ = fs.withDisk(ctx, func(ds *disk.DiskStore) error {
-			_, got, err := ds.Lookup(ctx, fs.cfg.Branch, input.Newdir, newName)
+		_ = fs.withBackend(func(b Backend) error {
+			_, got, err := b.Lookup(ctx, input.Newdir, newName)
 			if err != nil {
 				return err
 			}
@@ -488,8 +488,8 @@ func (fs *RawFS) Rename(_ <-chan struct{}, input *fuse.RenameIn, oldName, newNam
 		diskFlags |= unknown
 	}
 
-	status = fs.withDisk(ctx, func(ds *disk.DiskStore) error {
-		return ds.Rename(ctx, fs.cfg.Branch, disk.RenameReq{
+	status = fs.withBackend(func(b Backend) error {
+		return b.Rename(ctx, disk.RenameReq{
 			OldParentIno:       input.NodeId,
 			OldName:            oldName,
 			NewParentIno:       input.Newdir,
@@ -519,8 +519,8 @@ func (fs *RawFS) StatFs(cancel <-chan struct{}, _ *fuse.InHeader, out *fuse.Stat
 	defer done()
 
 	var res disk.StatFSResult
-	status = fs.withDisk(ctx, func(ds *disk.DiskStore) error {
-		got, err := ds.StatFSBranch(ctx, fs.cfg.Branch)
+	status = fs.withBackend(func(b Backend) error {
+		got, err := b.StatFS(ctx)
 		if err != nil {
 			return err
 		}

@@ -16,20 +16,26 @@ const (
 	capHandleKillPrivV2  uint64 = fuse.CAP_HANDLE_KILLPRIV_V2
 )
 
-func platformExtraCapabilities(readOnly bool) uint64 {
+func platformExtraCapabilities(readOnly, disableWriteback bool) uint64 {
 	if readOnly {
 		return fuse.CAP_IOCTL_DIR | fuse.CAP_DIRECT_IO_ALLOW_MMAP
 	}
-	return fuse.CAP_WRITEBACK_CACHE |
-		fuse.CAP_HANDLE_KILLPRIV_V2 |
+	caps := uint64(fuse.CAP_HANDLE_KILLPRIV_V2 |
 		fuse.CAP_ATOMIC_O_TRUNC |
 		fuse.CAP_IOCTL_DIR |
-		fuse.CAP_DIRECT_IO_ALLOW_MMAP
+		fuse.CAP_DIRECT_IO_ALLOW_MMAP)
+	if !disableWriteback {
+		caps |= fuse.CAP_WRITEBACK_CACHE
+	}
+	return caps
 }
 
-func platformDisabledCapabilities(readOnly bool) uint64 {
+func platformDisabledCapabilities(readOnly, disableWriteback bool) uint64 {
 	if readOnly {
 		return fuse.CAP_WRITEBACK_CACHE | fuse.CAP_PASSTHROUGH
+	}
+	if disableWriteback {
+		return fuse.CAP_WRITEBACK_CACHE | fuse.CAP_PASSTHROUGH | fuse.CAP_AUTO_INVAL_DATA
 	}
 	return fuse.CAP_PASSTHROUGH | fuse.CAP_AUTO_INVAL_DATA
 }

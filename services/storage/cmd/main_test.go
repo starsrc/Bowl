@@ -18,12 +18,15 @@ import (
 	"time"
 
 	"connectrpc.com/connect"
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
 	"github.com/starsrc/pkg/observability"
 
 	storagev1 "github.com/starsrc/bowl/gen/go/storage/v1"
 	"github.com/starsrc/bowl/gen/go/storage/v1/storagev1connect"
+	"github.com/starsrc/bowl/internal/disk"
+	"github.com/starsrc/bowl/internal/wschan"
 	hostclient "github.com/starsrc/bowl/pkg/hostmount"
 	"github.com/starsrc/bowl/services/storage/internal/config"
 )
@@ -676,4 +679,163 @@ func TestRunWithConfig_GivenHostMountSocket_WhenShutdownOccurs_ThenClosesUDSAndD
 	require.True(t, nodeAliveAtVFS, "node store must remain open during vfsManager.UnmountAll")
 	require.True(t, nodeClosedAfter)
 	require.Equal(t, []string{"vfs_unmount_all", "sync_drain", "node_close"}, events)
+}
+
+func TestStep32_RunWithConfig_GivenWorkspaceServer_WhenShutdownOccurs_ThenDrainsSessionsBeforeSyncDrainAndNodeClose(t *testing.T) {
+	pubPort := reserveFreePort(t)
+	adminPort := reserveFreePort(t)
+	pubAddr := net.JoinHostPort("127.0.0.1", strconv.Itoa(pubPort))
+	adminAddr := net.JoinHostPort("127.0.0.1", strconv.Itoa(adminPort))
+
+	sockDir, err := os.MkdirTemp("/tmp", "bowl-main-ws-*")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
+	wsSockPath := filepath.Join(sockDir, "ws.sock")
+	wsAddr := "unix://" + wsSockPath
+	tokenSecret := "main-test-wschan-secret-key"
+
+	obsCfg := observability.DefaultConfig()
+	obsCfg.AdminAddr = "off"
+	obsCfg.MetricsEnabled = false
+	obsCfg.OtelEnabled = false
+
+	dataDir := t.TempDir()
+	cfg := &config.Config{
+		ServerConfig: config.ServerConfig{
+			ServerHost:              "127.0.0.1",
+			ServerPort:              pubPort,
+			InternalServerHost:      "127.0.0.1",
+			InternalServerPort:      adminPort,
+			ServerReadHeaderTimeout: time.Second,
+			ServerStopTimeout:       3 * time.Second,
+			ServerReadMaxBytes:      config.DefaultServerReadMaxBytes,
+		},
+		EnvConfig: obsCfg,
+		Meta: config.MetaConfig{
+			AtimeModeVal:              config.DefaultAtimeMode,
+			EntryTimeoutSecondsVal:    config.DefaultEntryTimeoutSeconds,
+			AttrTimeoutSecondsVal:     config.DefaultAttrTimeoutSeconds,
+			DirEntryTimeoutSecondsVal: config.DefaultDirEntryTimeoutSeconds,
+			DiskIdleTTLVal:            config.DefaultDiskIdleTTL,
+			GCIdleTTLVal:              0,
+			StorageDataDirVal:         dataDir,
+		},
+		Workspace: config.WorkspaceConfig{
+			AddrVal:        wsAddr,
+			TokenSecretVal: tokenSecret,
+		},
+	}
+
+	var (
+		mu               sync.Mutex
+		events           []string
+		wsClosedAtDrain  bool
+		nodeAliveAtDrain bool
+		sessionsAtDrain  int
+	)
+	record := func(ev string) {
+		mu.Lock()
+		events = append(events, ev)
+		mu.Unlock()
+	}
+
+	hooks := shutdownObserverHooks{
+		onWorkspaceDrain: func(ctx context.Context, nodeAlive func(context.Context) bool, activeSessions int) {
+			record("workspace_drain")
+			_, dialErr := net.DialTimeout("unix", wsSockPath, 100*time.Millisecond)
+			wsClosedAtDrain = dialErr != nil
+			nodeAliveAtDrain = nodeAlive(ctx)
+			sessionsAtDrain = activeSessions
+		},
+		onVFSUnmountAll: func(context.Context, func(context.Context) bool) {
+			record("vfs_unmount_all")
+		},
+		onSyncDrain: func() {
+			record("sync_drain")
+		},
+		onNodeClose: func() {
+			record("node_close")
+		},
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- runWithConfigAndHooks(ctx, cfg, hooks)
+	}()
+
+	httpClient := &http.Client{Timeout: time.Second}
+	require.Eventually(t, func() bool {
+		req, reqErr := http.NewRequestWithContext(context.Background(), http.MethodGet, "http://"+adminAddr+"/readyz", http.NoBody)
+		if reqErr != nil {
+			return false
+		}
+		resp, doErr := httpClient.Do(req)
+		if doErr != nil {
+			return false
+		}
+		_ = resp.Body.Close()
+		return resp.StatusCode == http.StatusOK
+	}, 3*time.Second, 15*time.Millisecond)
+
+	rpcClient := storagev1connect.NewStorageServiceClient(&http.Client{}, "http://"+pubAddr)
+	createResp, err := rpcClient.CreateDisk(context.Background(), connect.NewRequest(&storagev1.CreateDiskRequest{
+		Name:     "ws-shutdown-disk",
+		MaxBytes: 64 << 20,
+	}))
+	require.NoError(t, err)
+	diskID, err := uuid.Parse(createResp.Msg.GetDisk().GetDiskId())
+	require.NoError(t, err)
+
+	tok, err := wschan.IssueToken([]byte(tokenSecret), wschan.Grant{
+		DiskID:    diskID,
+		Branch:    disk.DefaultBranchName,
+		ExpiresAt: time.Now().Add(time.Hour),
+	})
+	require.NoError(t, err)
+
+	var guestClient *wschan.Client
+	require.Eventually(t, func() bool {
+		c, _, dialErr := wschan.Dial(context.Background(), wsAddr, wschan.ClientOptions{})
+		if dialErr != nil {
+			return false
+		}
+		guestClient = c
+		return true
+	}, 3*time.Second, 15*time.Millisecond)
+	defer func() { _ = guestClient.Close() }()
+
+	_, err = guestClient.Mount(context.Background(), wschan.MountRequest{
+		DiskID: diskID,
+		Branch: disk.DefaultBranchName,
+		Token:  tok,
+	})
+	require.NoError(t, err)
+
+	cancel()
+	select {
+	case gotErr := <-errCh:
+		require.NoError(t, gotErr)
+	case <-time.After(5 * time.Second):
+		t.Fatal("runWithConfigAndHooks did not finish shutdown cleanly")
+	}
+
+	select {
+	case <-guestClient.Fenced():
+	case <-time.After(2 * time.Second):
+		t.Fatal("active guest workspace client was not fenced on host shutdown")
+	}
+
+	require.True(t, wsClosedAtDrain, "workspace listener must stop accepting before session drain")
+	require.True(t, nodeAliveAtDrain, "node store must remain alive during workspace session drain")
+	require.Equal(t, 1, sessionsAtDrain, "active guest session must be present when workspace drain begins")
+	require.Equal(t, []string{"workspace_drain", "vfs_unmount_all", "sync_drain", "node_close"}, events)
+
+	reopened, err := disk.OpenNode(disk.NodeOptions{DataDir: dataDir})
+	require.NoError(t, err)
+	defer func() { _ = reopened.Close(context.Background()) }()
+	mounts, err := reopened.ListMounts(context.Background(), diskID, disk.DefaultBranchName)
+	require.NoError(t, err)
+	require.Empty(t, mounts, "workspace session drain must release mount leases before node close")
 }

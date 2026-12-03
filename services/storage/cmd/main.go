@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -20,20 +22,48 @@ import (
 	"github.com/starsrc/bowl/internal/syncer"
 	"github.com/starsrc/bowl/internal/syncer/s3store"
 	"github.com/starsrc/bowl/internal/vfs"
+	"github.com/starsrc/bowl/internal/wschan"
 	"github.com/starsrc/bowl/services/storage/internal/config"
 	"github.com/starsrc/bowl/services/storage/internal/hostmount"
 	"github.com/starsrc/bowl/services/storage/internal/server"
 )
 
+type managedServer interface {
+	Serve(net.Listener) error
+	Shutdown(context.Context) error
+	Close() error
+}
+
+type workspaceServerAdapter struct {
+	srv *wschan.Server
+}
+
+func (a workspaceServerAdapter) Serve(ln net.Listener) error {
+	err := a.srv.Serve(ln)
+	if errors.Is(err, wschan.ErrServerClosed) {
+		return http.ErrServerClosed
+	}
+	return err
+}
+
+func (a workspaceServerAdapter) Shutdown(_ context.Context) error {
+	return a.srv.StopAccepting()
+}
+
+func (a workspaceServerAdapter) Close() error {
+	return a.srv.StopAccepting()
+}
+
 type namedServer struct {
 	name   string
-	server *http.Server
+	addr   string
+	server managedServer
 	listen func() (net.Listener, error)
 }
 
 type boundServer struct {
 	name     string
-	server   *http.Server
+	server   managedServer
 	listener net.Listener
 }
 
@@ -43,9 +73,10 @@ type cleanupHook struct {
 }
 
 type shutdownObserverHooks struct {
-	onVFSUnmountAll func(ctx context.Context, nodeAlive func(context.Context) bool)
-	onSyncDrain     func()
-	onNodeClose     func()
+	onWorkspaceDrain func(ctx context.Context, nodeAlive func(context.Context) bool, activeSessions int)
+	onVFSUnmountAll  func(ctx context.Context, nodeAlive func(context.Context) bool)
+	onSyncDrain      func()
+	onNodeClose      func()
 }
 
 func main() {
@@ -221,6 +252,7 @@ func runWithConfigAndHooks(ctx context.Context, cfg *config.Config, hooks shutdo
 		hostSrv.Addr = sockPath
 		servers = append(servers, namedServer{
 			name:   "host-uds",
+			addr:   sockPath,
 			server: hostSrv,
 			listen: func() (net.Listener, error) {
 				return hostmount.ListenUnix(sockPath)
@@ -228,7 +260,75 @@ func runWithConfigAndHooks(ctx context.Context, cfg *config.Config, hooks shutdo
 		})
 	}
 
+	if cfg.Workspace.Enabled() {
+		wsTLS, tlsErr := loadWorkspaceTLSConfig(cfg.Workspace)
+		if tlsErr != nil {
+			return abort(fmt.Errorf("load workspace tls config: %w", tlsErr))
+		}
+		var wsAuth wschan.Authenticator
+		if secret := cfg.Workspace.TokenSecret(); secret != "" {
+			wsAuth = wschan.NewHMACAuthenticator([]byte(secret), nil)
+		}
+		wsSrv := wschan.NewServer(wschan.ServerOptions{
+			Node:          node,
+			Authenticator: wsAuth,
+			ReadTimeout:   cfg.Workspace.ReadTimeout(),
+			WriteTimeout:  cfg.Workspace.WriteTimeout(),
+			Logger:        obsRT.Logger(),
+		})
+		addCleanup("workspace sessions", func(stopCtx context.Context) error {
+			if hooks.onWorkspaceDrain != nil {
+				hooks.onWorkspaceDrain(stopCtx, func(checkCtx context.Context) bool {
+					_, listErr := node.ListDisks(checkCtx, disk.ListDisksQuery{})
+					return listErr == nil
+				}, wsSrv.ActiveSessions())
+			}
+			return wsSrv.Shutdown(stopCtx)
+		})
+		listenCfg := wschan.ListenConfig{
+			Addr:             cfg.Workspace.Addr(),
+			AllowInsecureTCP: cfg.Workspace.AllowInsecureTCP(),
+			TLSConfig:        wsTLS,
+		}
+		servers = append(servers, namedServer{
+			name:   "workspace",
+			addr:   cfg.Workspace.Addr(),
+			server: workspaceServerAdapter{srv: wsSrv},
+			listen: func() (net.Listener, error) {
+				ln, _, lErr := wschan.Listen(listenCfg)
+				return ln, lErr
+			},
+		})
+	}
+
 	return runManagedServers(ctx, cfg.ShutdownTimeout(), cfg.StopTimeout(), servers, cleanups, obsRT.Logger())
+}
+
+func loadWorkspaceTLSConfig(cfg config.WorkspaceConfig) (*tls.Config, error) {
+	if cfg.TLSCert() == "" && cfg.TLSKey() == "" {
+		return nil, nil
+	}
+	cert, err := tls.LoadX509KeyPair(cfg.TLSCert(), cfg.TLSKey())
+	if err != nil {
+		return nil, err
+	}
+	tlsCfg := &tls.Config{
+		MinVersion:   tls.VersionTLS13,
+		Certificates: []tls.Certificate{cert},
+	}
+	if caPath := cfg.TLSClientCA(); caPath != "" {
+		pemBytes, readErr := os.ReadFile(caPath)
+		if readErr != nil {
+			return nil, readErr
+		}
+		pool := x509.NewCertPool()
+		if !pool.AppendCertsFromPEM(pemBytes) {
+			return nil, fmt.Errorf("parse workspace client ca %q: invalid pem", caPath)
+		}
+		tlsCfg.ClientCAs = pool
+		tlsCfg.ClientAuth = tls.RequireAndVerifyClientCert
+	}
+	return tlsCfg, nil
 }
 
 func bindListeners(servers []namedServer) ([]boundServer, error) {
@@ -237,6 +337,12 @@ func bindListeners(servers []namedServer) ([]boundServer, error) {
 		if item.server == nil {
 			continue
 		}
+		addr := item.addr
+		if addr == "" {
+			if httpSrv, ok := item.server.(*http.Server); ok {
+				addr = httpSrv.Addr
+			}
+		}
 		var (
 			ln  net.Listener
 			err error
@@ -244,13 +350,13 @@ func bindListeners(servers []namedServer) ([]boundServer, error) {
 		if item.listen != nil {
 			ln, err = item.listen()
 		} else {
-			ln, err = net.Listen("tcp", item.server.Addr)
+			ln, err = net.Listen("tcp", addr)
 		}
 		if err != nil {
 			for _, b := range slices.Backward(bound) {
 				_ = b.listener.Close()
 			}
-			return nil, fmt.Errorf("bind %s listener %q: %w", item.name, item.server.Addr, err)
+			return nil, fmt.Errorf("bind %s listener %q: %w", item.name, addr, err)
 		}
 		bound = append(bound, boundServer{
 			name:     item.name,

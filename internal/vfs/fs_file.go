@@ -28,8 +28,8 @@ func (fs *RawFS) Create(_ <-chan struct{}, input *fuse.CreateIn, name string, ou
 
 	ctx := fs.writeContext()
 	var inode disk.Inode
-	status = fs.withDisk(ctx, func(ds *disk.DiskStore) error {
-		got, err := ds.Create(ctx, fs.cfg.Branch, input.NodeId, name, disk.ModeRegular|(input.Mode&0o7777), input.Uid, input.Gid)
+	status = fs.withBackend(func(b Backend) error {
+		got, err := b.Create(ctx, input.NodeId, name, disk.ModeRegular|(input.Mode&0o7777), input.Uid, input.Gid)
 		if err != nil {
 			return err
 		}
@@ -76,8 +76,8 @@ func (fs *RawFS) Tmpfile(_ <-chan struct{}, input *fuse.CreateIn, out *fuse.Crea
 	ctx := fs.writeContext()
 	exclusive := input.Flags&uint32(syscall.O_EXCL) != 0
 	var inode disk.Inode
-	status = fs.withDisk(ctx, func(ds *disk.DiskStore) error {
-		got, err := ds.CreateTmpfile(ctx, fs.cfg.Branch, input.NodeId, disk.ModeRegular|(input.Mode&0o7777), input.Uid, input.Gid, exclusive)
+	status = fs.withBackend(func(b Backend) error {
+		got, err := b.CreateTmpfile(ctx, input.NodeId, disk.ModeRegular|(input.Mode&0o7777), input.Uid, input.Gid, exclusive)
 		if err != nil {
 			return err
 		}
@@ -134,8 +134,8 @@ func (fs *RawFS) Open(cancel <-chan struct{}, input *fuse.OpenIn, out *fuse.Open
 	if trunc {
 		ctx := fs.writeContext()
 		zero := uint64(0)
-		status = fs.withDisk(ctx, func(ds *disk.DiskStore) error {
-			got, err := ds.SetAttr(ctx, fs.cfg.Branch, input.NodeId, disk.SetAttrReq{
+		status = fs.withBackend(func(b Backend) error {
+			got, err := b.SetAttr(ctx, input.NodeId, disk.SetAttrReq{
 				Size:             &zero,
 				ExplicitKillPriv: fs.explicitKillPriv.Load(),
 				KillSUIDGID:      input.Mode&fuseOpenKillSUIDGID != 0,
@@ -149,8 +149,8 @@ func (fs *RawFS) Open(cancel <-chan struct{}, input *fuse.OpenIn, out *fuse.Open
 	} else {
 		ctx, done := fs.readContext(cancel)
 		defer done()
-		status = fs.withDisk(ctx, func(ds *disk.DiskStore) error {
-			got, err := ds.GetAttr(ctx, fs.cfg.Branch, input.NodeId)
+		status = fs.withBackend(func(b Backend) error {
+			got, err := b.GetAttr(ctx, input.NodeId)
 			if err != nil {
 				return err
 			}
@@ -218,8 +218,8 @@ func (fs *RawFS) Read(cancel <-chan struct{}, input *fuse.ReadIn, buf []byte) (r
 	defer done()
 
 	var data []byte
-	status = fs.withDisk(ctx, func(ds *disk.DiskStore) error {
-		got, err := ds.ReadInto(ctx, fs.cfg.Branch, input.NodeId, int64(input.Offset), want, dest)
+	status = fs.withBackend(func(b Backend) error {
+		got, err := b.ReadInto(ctx, input.NodeId, int64(input.Offset), want, dest)
 		if err != nil {
 			return err
 		}
@@ -257,8 +257,8 @@ func (fs *RawFS) writeData(input *fuse.WriteIn, data []byte) (uint32, fuse.Statu
 
 	ctx := fs.writeContext()
 	var written int
-	st = fs.withDisk(ctx, func(ds *disk.DiskStore) error {
-		n, _, err := ds.WriteWithOptions(ctx, fs.cfg.Branch, input.NodeId, int64(input.Offset), data, opts)
+	st = fs.withBackend(func(b Backend) error {
+		n, _, err := b.WriteWithOptions(ctx, input.NodeId, int64(input.Offset), data, opts)
 		if err != nil {
 			return err
 		}
@@ -328,8 +328,8 @@ func (fs *RawFS) Flush(_ <-chan struct{}, input *fuse.FlushIn) (status fuse.Stat
 	}
 	if !fs.cfg.ReadOnly && h.canWrite && fs.cfg.Epoch != 0 {
 		ctx := fs.writeContext()
-		status = fs.withDisk(ctx, func(ds *disk.DiskStore) error {
-			bm, err := ds.GetBranch(fs.cfg.Branch)
+		status = fs.withBackend(func(b Backend) error {
+			bm, err := b.BranchInfo(ctx)
 			if err != nil {
 				return err
 			}
@@ -368,8 +368,8 @@ func (fs *RawFS) Fsync(cancel <-chan struct{}, input *fuse.FsyncIn) (status fuse
 	if fs.cfg.Epoch != 0 {
 		ctx = disk.WithWriterEpoch(ctx, fs.cfg.Epoch)
 	}
-	return fs.withDisk(ctx, func(ds *disk.DiskStore) error {
-		return ds.Fsync(ctx, fs.cfg.Branch, input.NodeId)
+	return fs.withBackend(func(b Backend) error {
+		return b.Fsync(ctx, input.NodeId)
 	})
 }
 
@@ -391,8 +391,8 @@ func (fs *RawFS) Release(_ <-chan struct{}, input *fuse.ReleaseIn) {
 	}
 	if lastForIno && wasOrphan && !fs.cfg.ReadOnly && !fs.IsFenced() {
 		ctx := fs.writeContext()
-		_ = fs.withDisk(ctx, func(ds *disk.DiskStore) error {
-			return ds.PurgeOrphanInode(ctx, fs.cfg.Branch, input.NodeId)
+		_ = fs.withBackend(func(b Backend) error {
+			return b.PurgeOrphanInode(ctx, input.NodeId)
 		})
 	}
 }
@@ -419,7 +419,7 @@ func (fs *RawFS) Fallocate(_ <-chan struct{}, input *fuse.FallocateIn) (status f
 	defer unlock()
 
 	ctx := fs.writeContext()
-	return fs.withDisk(ctx, func(ds *disk.DiskStore) error {
-		return ds.Fallocate(ctx, fs.cfg.Branch, input.NodeId, input.Offset, input.Length, input.Mode)
+	return fs.withBackend(func(b Backend) error {
+		return b.Fallocate(ctx, input.NodeId, input.Offset, input.Length, input.Mode)
 	})
 }

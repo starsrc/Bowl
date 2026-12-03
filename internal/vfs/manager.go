@@ -40,6 +40,8 @@ type MountRequest struct {
 	AllowOther         bool
 	EnableStatsFile    bool
 	Debug              bool
+	DisableWriteback   bool
+	NoSUIDNoDev        bool
 	EntryTimeout       time.Duration
 	AttrTimeout        time.Duration
 	LeaseRenewInterval time.Duration
@@ -59,7 +61,8 @@ type MountInfo struct {
 
 type Mount struct {
 	manager    *Manager
-	node       *disk.NodeStore
+	lease      LeaseClient
+	backend    Backend
 	logger     *slog.Logger
 	fs         *RawFS
 	server     fuseServer
@@ -123,7 +126,7 @@ func (m *Mount) runLeaseLoop(ctx context.Context, interval time.Duration) {
 			}
 			return
 		case <-ticker.C:
-			_, err := m.node.RenewMount(ctx, m.diskID, m.branch, m.mountID, m.readOnly, m.epoch)
+			_, err := m.lease.RenewMount(ctx, m.diskID, m.branch, m.mountID, m.readOnly, m.epoch)
 			if err == nil {
 				continue
 			}
@@ -190,11 +193,9 @@ func (m *Mount) UnmountWithForce(ctx context.Context, force bool) error {
 	}
 
 	var syncErr error
-	if !m.readOnly {
+	if !m.readOnly && m.backend != nil {
 		syncCtx := context.WithoutCancel(ctx)
-		syncErr = m.node.WithDisk(syncCtx, m.diskID, func(ds *disk.DiskStore) error {
-			return ds.Sync(syncCtx)
-		})
+		syncErr = m.backend.Sync(syncCtx)
 		if errors.Is(syncErr, disk.ErrClosed) {
 			syncErr = nil
 		}
@@ -204,7 +205,7 @@ func (m *Mount) UnmountWithForce(ctx context.Context, force bool) error {
 	<-m.renewDone
 
 	releaseCtx := context.WithoutCancel(ctx)
-	releaseErr := m.node.UnmountBranch(releaseCtx, m.diskID, m.mountID)
+	releaseErr := m.lease.UnmountBranch(releaseCtx, m.diskID, m.mountID)
 	if errors.Is(releaseErr, disk.ErrNotFound) || errors.Is(releaseErr, disk.ErrClosed) {
 		releaseErr = nil
 	}
@@ -217,10 +218,11 @@ func (m *Mount) UnmountWithForce(ctx context.Context, force bool) error {
 }
 
 type Manager struct {
-	node        *disk.NodeStore
-	logger      *slog.Logger
-	factory     serverFactory
-	detachMount func(string) error
+	lease          LeaseClient
+	backendFactory BackendFactory
+	logger         *slog.Logger
+	factory        serverFactory
+	detachMount    func(string) error
 
 	mu      sync.Mutex
 	byPoint map[string]*Mount
@@ -229,17 +231,30 @@ type Manager struct {
 }
 
 func NewManager(node *disk.NodeStore, logger *slog.Logger) *Manager {
+	var lease LeaseClient
+	var backendFactory BackendFactory
+	if node != nil {
+		lease = node
+		backendFactory = func(diskID uuid.UUID, branch string) Backend {
+			return NewNodeBackend(node, diskID, branch)
+		}
+	}
+	return NewManagerWithClient(lease, backendFactory, logger)
+}
+
+func NewManagerWithClient(lease LeaseClient, backendFactory BackendFactory, logger *slog.Logger) *Manager {
 	if logger == nil {
 		logger = slog.Default()
 	}
 	return &Manager{
-		node:        node,
-		logger:      logger,
-		factory:     defaultServerFactory,
-		detachMount: lazyDetachMount,
-		byPoint:     make(map[string]*Mount),
-		byID:        make(map[uuid.UUID]*Mount),
-		pending:     make(map[string]struct{}),
+		lease:          lease,
+		backendFactory: backendFactory,
+		logger:         logger,
+		factory:        defaultServerFactory,
+		detachMount:    lazyDetachMount,
+		byPoint:        make(map[string]*Mount),
+		byID:           make(map[uuid.UUID]*Mount),
+		pending:        make(map[string]struct{}),
 	}
 }
 
@@ -282,7 +297,7 @@ func (m *Manager) unregister(mnt *Mount) {
 }
 
 func (m *Manager) Mount(ctx context.Context, req MountRequest) (*Mount, error) {
-	if m == nil || m.node == nil {
+	if m == nil || m.lease == nil || m.backendFactory == nil {
 		return nil, disk.ErrInvalid
 	}
 	if ctx == nil {
@@ -307,7 +322,7 @@ func (m *Manager) Mount(ctx context.Context, req MountRequest) (*Mount, error) {
 		}
 	}()
 
-	mntRes, err := m.node.MountBranch(ctx, req.DiskID, branch, req.ReadOnly, req.Force)
+	mntRes, err := m.lease.MountBranch(ctx, req.DiskID, branch, req.ReadOnly, req.Force)
 	if err != nil {
 		return nil, err
 	}
@@ -317,23 +332,26 @@ func (m *Manager) Mount(ctx context.Context, req MountRequest) (*Mount, error) {
 	}
 
 	releaseLease := func() {
-		_ = m.node.UnmountBranch(context.Background(), req.DiskID, mountID)
+		_ = m.lease.UnmountBranch(context.Background(), req.DiskID, mountID)
 	}
 
 	cfg := FSConfig{
-		DiskID:          req.DiskID,
-		Branch:          branch,
-		MountID:         mountID,
-		Epoch:           mntRes.Mount.WriterEpoch,
-		ReadOnly:        req.ReadOnly,
-		DirectIO:        req.DirectIO,
-		AllowOther:      req.AllowOther,
-		EnableStatsFile: req.EnableStatsFile,
-		Debug:           req.Debug,
-		EntryTimeout:    req.EntryTimeout,
-		AttrTimeout:     req.AttrTimeout,
+		DiskID:           req.DiskID,
+		Branch:           branch,
+		MountID:          mountID,
+		Epoch:            mntRes.Mount.WriterEpoch,
+		ReadOnly:         req.ReadOnly,
+		DirectIO:         req.DirectIO,
+		AllowOther:       req.AllowOther,
+		EnableStatsFile:  req.EnableStatsFile,
+		Debug:            req.Debug,
+		DisableWriteback: req.DisableWriteback,
+		NoSUIDNoDev:      req.NoSUIDNoDev,
+		EntryTimeout:     req.EntryTimeout,
+		AttrTimeout:      req.AttrTimeout,
 	}
-	rawFS := NewRawFS(m.node, cfg)
+	backend := m.backendFactory(req.DiskID, branch)
+	rawFS := NewRawFSWithBackend(backend, cfg)
 	opts := BuildMountOptions(cfg)
 
 	factory := m.factory
@@ -361,13 +379,14 @@ func (m *Manager) Mount(ctx context.Context, req MountRequest) (*Mount, error) {
 
 	renewInterval := req.LeaseRenewInterval
 	if renewInterval <= 0 {
-		renewInterval = max(m.node.MountLeaseTTL()/3, minLeaseRenewInterval)
+		renewInterval = max(m.lease.MountLeaseTTL()/3, minLeaseRenewInterval)
 	}
 
 	renewCtx, renewCancel := context.WithCancel(context.Background())
 	mnt := &Mount{
 		manager:     m,
-		node:        m.node,
+		lease:       m.lease,
+		backend:     backend,
 		logger:      m.logger,
 		fs:          rawFS,
 		server:      srv,

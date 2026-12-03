@@ -69,6 +69,7 @@ type Config struct {
 	Meta      MetaConfig
 	S3        S3Config
 	HostMount HostMountConfig
+	Workspace WorkspaceConfig
 }
 
 var _ observability.AdminRouteConfig = (*Config)(nil)
@@ -109,6 +110,10 @@ func (c *Config) Validate() error {
 
 	if err := c.HostMount.Validate(); err != nil {
 		return fmt.Errorf("validate host mount config: %w", err)
+	}
+
+	if err := c.Workspace.Validate(); err != nil {
+		return fmt.Errorf("validate workspace config: %w", err)
 	}
 
 	return nil

@@ -86,6 +86,7 @@ func toProtoDisk(d disk.DiskInfo) *storagev1.Disk {
 		UsedBytes:     d.UsedBytes,
 		CreatedAt:     toProtoTimeFromNano(d.CreatedAt),
 		UpdatedAt:     toProtoTimeFromNano(d.UpdatedAt),
+		SyncBound:     d.SyncBound,
 	}
 }
 

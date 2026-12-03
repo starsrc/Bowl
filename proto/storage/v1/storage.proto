@@ -155,6 +155,15 @@ service StorageService {
 
   // DiffWork computes the two-way diff between a branch head commit and its live work layer.
   rpc DiffWork(DiffWorkRequest) returns (DiffResponse);
+
+  // BindDiskSync binds, unbinds, or attaches a remote synced disk on this node.
+  rpc BindDiskSync(BindDiskSyncRequest) returns (BindDiskSyncResponse);
+
+  // SyncDisk reconciles local commits and branches of a sync-bound disk with remote object storage.
+  rpc SyncDisk(SyncDiskRequest) returns (SyncDiskResponse);
+
+  // RunDiskGC executes local or global S3 garbage collection for a disk.
+  rpc RunDiskGC(RunDiskGCRequest) returns (RunDiskGCResponse);
 }
 
 // LookupRequest defines input parameters for Lookup.
@@ -1694,6 +1703,7 @@ message Disk {
   uint64 used_bytes = 5 [(buf.validate.field).uint64.lte = 9223372036854775807];
   google.protobuf.Timestamp created_at = 6 [(buf.validate.field).required = true];
   google.protobuf.Timestamp updated_at = 7 [(buf.validate.field).required = true];
+  bool sync_bound = 8;
 }
 
 // Branch describes a mutable branch within a virtual disk.
@@ -2523,4 +2533,154 @@ message MergeBranchResponse {
   optional Branch branch = 6;
   optional Commit commit = 7;
   optional MergeConflictReport conflict_report = 8;
+}
+
+// SyncConflictPolicy controls how branch reconciliation handles conflicts during SyncDisk or pre-GC sync.
+enum SyncConflictPolicy {
+  SYNC_CONFLICT_POLICY_UNSPECIFIED = 0;
+  SYNC_CONFLICT_POLICY_DEFAULT = 1;
+  SYNC_CONFLICT_POLICY_PREFER_LOCAL = 2;
+  SYNC_CONFLICT_POLICY_PREFER_REMOTE = 3;
+}
+
+// SyncConflictKind identifies why a branch failed reconciliation during SyncDisk.
+enum SyncConflictKind {
+  SYNC_CONFLICT_KIND_UNSPECIFIED = 0;
+  SYNC_CONFLICT_KIND_DIVERGED = 1;
+  SYNC_CONFLICT_KIND_DIRTY_WORK_LAYER = 2;
+}
+
+// ResurrectDirection identifies the direction of a resurrected branch during SyncDisk.
+enum ResurrectDirection {
+  RESURRECT_DIRECTION_UNSPECIFIED = 0;
+  RESURRECT_DIRECTION_LOCAL_TO_REMOTE = 1;
+  RESURRECT_DIRECTION_REMOTE_TO_LOCAL = 2;
+}
+
+// GCMode identifies which garbage-collection mode RunDiskGC executed.
+enum GCMode {
+  GC_MODE_UNSPECIFIED = 0;
+  GC_MODE_LOCAL_FULL = 1;
+  GC_MODE_LOCAL_WORK_ONLY = 2;
+  GC_MODE_GLOBAL_S3 = 3;
+}
+
+// ResurrectedBranch records a branch recreated on one side during SyncDisk reconciliation.
+message ResurrectedBranch {
+  string branch = 1;
+  string commit_id = 2;
+  ResurrectDirection direction = 3;
+  bool ancestor_clone_rescue = 4;
+}
+
+// SyncBranchConflict describes a single conflicted branch encountered during SyncDisk.
+message SyncBranchConflict {
+  string branch = 1;
+  SyncConflictKind kind = 2;
+  string base_commit_id = 3;
+  string local_commit_id = 4;
+  string remote_commit_id = 5;
+}
+
+// SyncConflictReport summarizes branch conflicts returned as an error detail when SyncDisk aborts on conflict.
+message SyncConflictReport {
+  repeated SyncBranchConflict conflicts = 1;
+}
+
+// BindDiskSyncRequest defines input parameters for BindDiskSync.
+message BindDiskSyncRequest {
+  option (buf.validate.message).cel = {
+    id: "bind_disk_sync_attach_requires_bound"
+    message: "attach_remote requires bound to be true"
+    expression: "!this.attach_remote || this.bound"
+  };
+  option (buf.validate.message).cel = {
+    id: "bind_disk_sync_attach_requires_max_bytes"
+    message: "attach_remote requires max_bytes to be set"
+    expression: "!this.attach_remote || has(this.max_bytes)"
+  };
+
+  string disk_id = 1 [
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).cel = {
+      id: "bind_disk_sync_disk_id_not_nil"
+      message: "disk_id must not be nil UUID"
+      expression: "this != '00000000-0000-0000-0000-000000000000'"
+    }
+  ];
+
+  bool bound = 2;
+  bool attach_remote = 3;
+
+  optional string name = 4 [
+    (buf.validate.field).string.max_bytes = 255,
+    (buf.validate.field).cel = {
+      id: "bind_disk_sync_name_no_nul"
+      message: "name cannot contain NUL byte"
+      expression: "!this.contains('\\x00')"
+    }
+  ];
+
+  optional uint64 max_bytes = 5 [
+    (buf.validate.field).uint64.gt = 0,
+    (buf.validate.field).uint64.lte = 9223372036854775807
+  ];
+}
+
+// BindDiskSyncResponse returns the updated disk metadata and optional initial sync summary.
+message BindDiskSyncResponse {
+  Disk disk = 1 [(buf.validate.field).required = true];
+  optional SyncDiskResponse initial_sync = 2;
+}
+
+// SyncDiskRequest defines input parameters for SyncDisk.
+message SyncDiskRequest {
+  string disk_id = 1 [
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).cel = {
+      id: "sync_disk_disk_id_not_nil"
+      message: "disk_id must not be nil UUID"
+      expression: "this != '00000000-0000-0000-0000-000000000000'"
+    }
+  ];
+
+  SyncConflictPolicy conflict_policy = 2 [(buf.validate.field).enum.defined_only = true];
+}
+
+// SyncDiskResponse returns commit/pack counters, resurrected branches, and manifest ETag from SyncDisk.
+message SyncDiskResponse {
+  uint64 commits_pulled = 1;
+  uint64 commits_pushed = 2;
+  uint64 commits_replaced = 3;
+  uint64 commits_pruned_local = 4;
+  uint64 local_packs_deleted = 5;
+  repeated ResurrectedBranch resurrected_branches = 6;
+  string manifest_etag = 7;
+}
+
+// RunDiskGCRequest defines input parameters for RunDiskGC.
+message RunDiskGCRequest {
+  string disk_id = 1 [
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).cel = {
+      id: "run_disk_gc_disk_id_not_nil"
+      message: "disk_id must not be nil UUID"
+      expression: "this != '00000000-0000-0000-0000-000000000000'"
+    }
+  ];
+
+  bool local_only = 2;
+  SyncConflictPolicy conflict_policy = 3 [(buf.validate.field).enum.defined_only = true];
+}
+
+// RunDiskGCResponse returns the executed GC mode and reclamation counters.
+message RunDiskGCResponse {
+  GCMode mode = 1;
+  uint64 commits_pruned = 2;
+  uint64 local_packs_reaped = 3;
+  uint64 local_bytes_reclaimed = 4;
+  uint64 remote_objects_deleted = 5;
+  uint64 orphans_deleted = 6;
+  string manifest_etag = 7;
+  optional SyncDiskResponse pre_gc_sync = 8;
 }

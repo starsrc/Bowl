@@ -7,18 +7,23 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"connectrpc.com/connect"
 	"github.com/stretchr/testify/require"
 
 	"github.com/starsrc/pkg/observability"
 
+	storagev1 "github.com/starsrc/bowl/gen/go/storage/v1"
+	"github.com/starsrc/bowl/gen/go/storage/v1/storagev1connect"
 	"github.com/starsrc/bowl/services/storage/internal/config"
 )
 
@@ -354,5 +359,139 @@ func TestRunWithConfig_GivenValidConfig_WhenRunning_ThenServesReadyzAndStopsClea
 		require.NoError(t, gotErr)
 	case <-time.After(5 * time.Second):
 		t.Fatal("runWithConfig did not stop gracefully after context cancellation")
+	}
+}
+
+func TestRunWithConfig_GivenS3Config_WhenShutdownOccursDuringSync_ThenCancelsBaseContextAndDrainsCleanly(t *testing.T) {
+	pubPort := reserveFreePort(t)
+	adminPort := reserveFreePort(t)
+	pubAddr := net.JoinHostPort("127.0.0.1", strconv.Itoa(pubPort))
+	adminAddr := net.JoinHostPort("127.0.0.1", strconv.Itoa(adminPort))
+
+	s3Entered := make(chan struct{})
+	s3Canceled := make(chan struct{})
+	var enteredOnce sync.Once
+	var canceledOnce sync.Once
+
+	fakeS3 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/manifest.json") {
+			enteredOnce.Do(func() { close(s3Entered) })
+			<-r.Context().Done()
+			canceledOnce.Do(func() { close(s3Canceled) })
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	t.Cleanup(fakeS3.Close)
+
+	obsCfg := observability.DefaultConfig()
+	obsCfg.AdminAddr = "off"
+	obsCfg.MetricsEnabled = false
+	obsCfg.OtelEnabled = false
+
+	cfg := &config.Config{
+		ServerConfig: config.ServerConfig{
+			ServerHost:              "127.0.0.1",
+			ServerPort:              pubPort,
+			InternalServerHost:      "127.0.0.1",
+			InternalServerPort:      adminPort,
+			ServerReadHeaderTimeout: time.Second,
+			ServerStopTimeout:       3 * time.Second,
+			ServerReadMaxBytes:      config.DefaultServerReadMaxBytes,
+		},
+		EnvConfig: obsCfg,
+		Meta: config.MetaConfig{
+			AtimeModeVal:              config.DefaultAtimeMode,
+			EntryTimeoutSecondsVal:    config.DefaultEntryTimeoutSeconds,
+			AttrTimeoutSecondsVal:     config.DefaultAttrTimeoutSeconds,
+			DirEntryTimeoutSecondsVal: config.DefaultDirEntryTimeoutSeconds,
+			DiskIdleTTLVal:            config.DefaultDiskIdleTTL,
+			GCIdleTTLVal:              0,
+			StorageDataDirVal:         t.TempDir(),
+		},
+		S3: config.S3Config{
+			EndpointVal:              fakeS3.URL,
+			RegionVal:                "us-east-1",
+			BucketVal:                "test-bucket",
+			AccessKeyIDVal:           "AKIA_TEST",
+			SecretAccessKeyVal:       "SECRET_TEST",
+			PathStyleVal:             true,
+			MaxConcurrentSyncsVal:    4,
+			ResponseHeaderTimeoutVal: 5 * time.Second,
+		},
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- runWithConfig(ctx, cfg)
+	}()
+
+	httpClient := &http.Client{Timeout: time.Second}
+	require.Eventually(t, func() bool {
+		req, reqErr := http.NewRequestWithContext(context.Background(), http.MethodGet, "http://"+adminAddr+"/readyz", http.NoBody)
+		if reqErr != nil {
+			return false
+		}
+		resp, doErr := httpClient.Do(req)
+		if doErr != nil {
+			return false
+		}
+		_ = resp.Body.Close()
+		return resp.StatusCode == http.StatusOK
+	}, 3*time.Second, 15*time.Millisecond)
+
+	rpcClient := storagev1connect.NewStorageServiceClient(&http.Client{}, "http://"+pubAddr)
+	createResp, err := rpcClient.CreateDisk(context.Background(), connect.NewRequest(&storagev1.CreateDiskRequest{
+		Name:     "shutdown-sync-disk",
+		MaxBytes: 64 << 20,
+	}))
+	require.NoError(t, err)
+	diskID := createResp.Msg.GetDisk().GetDiskId()
+
+	bindResp, err := rpcClient.BindDiskSync(context.Background(), connect.NewRequest(&storagev1.BindDiskSyncRequest{
+		DiskId: diskID,
+		Bound:  true,
+	}))
+	require.NoError(t, err)
+	require.True(t, bindResp.Msg.GetDisk().GetSyncBound())
+
+	syncDone := make(chan error, 1)
+	go func() {
+		_, syncErr := rpcClient.SyncDisk(context.Background(), connect.NewRequest(&storagev1.SyncDiskRequest{
+			DiskId: diskID,
+		}))
+		syncDone <- syncErr
+	}()
+
+	select {
+	case <-s3Entered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("SyncDisk did not reach S3 backend")
+	}
+
+	cancel()
+
+	select {
+	case <-s3Canceled:
+	case <-time.After(2 * time.Second):
+		t.Fatal("in-flight S3 request was not canceled via http.Server.BaseContext on shutdown")
+	}
+
+	select {
+	case syncErr := <-syncDone:
+		require.Error(t, syncErr)
+		require.NotContains(t, syncErr.Error(), fakeS3.URL)
+		require.NotContains(t, syncErr.Error(), "test-bucket")
+	case <-time.After(3 * time.Second):
+		t.Fatal("SyncDisk RPC did not return after shutdown cancellation")
+	}
+
+	select {
+	case gotErr := <-errCh:
+		require.NoError(t, gotErr)
+	case <-time.After(5 * time.Second):
+		t.Fatal("runWithConfig did not finish draining and closing cleanly")
 	}
 }

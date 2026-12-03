@@ -175,8 +175,9 @@ type NodeStore struct {
 	maxOpenIdleDisks      int
 	maxOpenDisks          int
 
-	disksMu sync.RWMutex
-	disks   map[uuid.UUID]*diskEntry
+	disksMu       sync.RWMutex
+	disks         map[uuid.UUID]*diskEntry
+	creatingDisks map[uuid.UUID]struct{}
 
 	catalogMu    sync.RWMutex
 	catalogMap   map[uuid.UUID]catalogRecord
@@ -380,6 +381,7 @@ func OpenNode(opts NodeOptions) (*NodeStore, error) {
 		maxOpenIdleDisks:      opts.MaxOpenIdleDisks,
 		maxOpenDisks:          opts.MaxOpenDisks,
 		disks:                 make(map[uuid.UUID]*diskEntry),
+		creatingDisks:         make(map[uuid.UUID]struct{}),
 		catalogMap:            make(map[uuid.UUID]catalogRecord),
 		openDBs:               make(map[uuid.UUID]*pebble.DB),
 		maintWake:             make(chan struct{}, 1),
@@ -1557,9 +1559,23 @@ func (n *NodeStore) CreateEmptySyncDisk(ctx context.Context, diskID uuid.UUID, n
 	if n.closed.Load() {
 		return DiskInfo{}, ErrClosed
 	}
-	if n.lookupDiskEntry(diskID) != nil {
+
+	n.disksMu.Lock()
+	if _, exists := n.disks[diskID]; exists {
+		n.disksMu.Unlock()
 		return DiskInfo{}, ErrExist
 	}
+	if _, creating := n.creatingDisks[diskID]; creating {
+		n.disksMu.Unlock()
+		return DiskInfo{}, ErrExist
+	}
+	n.creatingDisks[diskID] = struct{}{}
+	n.disksMu.Unlock()
+	defer func() {
+		n.disksMu.Lock()
+		delete(n.creatingDisks, diskID)
+		n.disksMu.Unlock()
+	}()
 
 	if err := n.reserveOpenSlot(diskID); err != nil {
 		return DiskInfo{}, err
@@ -1623,6 +1639,7 @@ func (n *NodeStore) CreateEmptySyncDisk(ctx context.Context, diskID uuid.UUID, n
 
 	n.disksMu.Lock()
 	if _, exists := n.disks[diskID]; exists {
+		delete(n.creatingDisks, diskID)
 		n.disksMu.Unlock()
 		_ = ds.closeResources(nil)
 		_ = db.Close()
@@ -1639,6 +1656,7 @@ func (n *NodeStore) CreateEmptySyncDisk(ctx context.Context, diskID uuid.UUID, n
 		markerClean:   false,
 	}
 	n.disks[diskID] = entry
+	delete(n.creatingDisks, diskID)
 	n.disksMu.Unlock()
 
 	n.registerOpenDB(diskID, db)

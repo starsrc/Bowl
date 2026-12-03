@@ -202,7 +202,8 @@ func classifyViolationInternal(v *protovalidate.Violation) (priority int, reason
 		"storage.v1.DirEntryPlus.name",
 		"storage.v1.Disk.name",
 		"storage.v1.CreateDiskRequest.name",
-		"storage.v1.UpdateDiskRequest.name":
+		"storage.v1.UpdateDiskRequest.name",
+		"storage.v1.BindDiskSyncRequest.name":
 		if isMaxLen {
 			return 20, ReasonNameTooLong
 		}

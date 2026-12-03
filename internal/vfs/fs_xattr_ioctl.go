@@ -71,8 +71,8 @@ func (fs *RawFS) GetXAttr(cancel <-chan struct{}, header *fuse.InHeader, attr st
 	defer done()
 
 	var val []byte
-	status = fs.withDisk(ctx, func(ds *disk.DiskStore) error {
-		got, err := ds.GetXattr(ctx, fs.cfg.Branch, header.NodeId, attr)
+	status = fs.withBackend(func(b Backend) error {
+		got, err := b.GetXattr(ctx, header.NodeId, attr)
 		if err != nil {
 			return err
 		}
@@ -97,8 +97,8 @@ func (fs *RawFS) ListXAttr(cancel <-chan struct{}, header *fuse.InHeader, dest [
 	defer done()
 
 	var names []string
-	status = fs.withDisk(ctx, func(ds *disk.DiskStore) error {
-		got, err := ds.ListXattr(ctx, fs.cfg.Branch, header.NodeId)
+	status = fs.withBackend(func(b Backend) error {
+		got, err := b.ListXattr(ctx, header.NodeId)
 		if err != nil {
 			return err
 		}
@@ -123,8 +123,8 @@ func (fs *RawFS) SetXAttr(_ <-chan struct{}, input *fuse.SetXAttrIn, attr string
 	}
 
 	ctx := fs.writeContext()
-	return fs.withDisk(ctx, func(ds *disk.DiskStore) error {
-		return ds.SetXattr(ctx, fs.cfg.Branch, input.NodeId, attr, data, input.Flags)
+	return fs.withBackend(func(b Backend) error {
+		return b.SetXattr(ctx, input.NodeId, attr, data, input.Flags)
 	})
 }
 
@@ -140,8 +140,8 @@ func (fs *RawFS) RemoveXAttr(_ <-chan struct{}, header *fuse.InHeader, attr stri
 	}
 
 	ctx := fs.writeContext()
-	return fs.withDisk(ctx, func(ds *disk.DiskStore) error {
-		return ds.RemoveXattr(ctx, fs.cfg.Branch, header.NodeId, attr)
+	return fs.withBackend(func(b Backend) error {
+		return b.RemoveXattr(ctx, header.NodeId, attr)
 	})
 }
 
@@ -252,8 +252,8 @@ func (fs *RawFS) Ioctl(cancel <-chan struct{}, input *fuse.IoctlIn, inbuf []byte
 		defer done()
 
 		var diskFlags uint32
-		status = fs.withDisk(ctx, func(ds *disk.DiskStore) error {
-			inode, err := ds.GetAttr(ctx, fs.cfg.Branch, input.NodeId)
+		status = fs.withBackend(func(b Backend) error {
+			inode, err := b.GetAttr(ctx, input.NodeId)
 			if err != nil {
 				return err
 			}
@@ -295,8 +295,8 @@ func (fs *RawFS) Ioctl(cancel <-chan struct{}, input *fuse.IoctlIn, inbuf []byte
 		}
 
 		ctx := fs.writeContext()
-		status = fs.withDisk(ctx, func(ds *disk.DiskStore) error {
-			_, err := ds.SetAttr(ctx, fs.cfg.Branch, input.NodeId, disk.SetAttrReq{
+		status = fs.withBackend(func(b Backend) error {
+			_, err := b.SetAttr(ctx, input.NodeId, disk.SetAttrReq{
 				Flags: &diskFlags,
 			})
 			return err

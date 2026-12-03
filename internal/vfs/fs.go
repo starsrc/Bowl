@@ -24,22 +24,24 @@ const (
 )
 
 type FSConfig struct {
-	DiskID          uuid.UUID
-	Branch          string
-	MountID         uuid.UUID
-	Epoch           uint64
-	ReadOnly        bool
-	DirectIO        bool
-	AllowOther      bool
-	EnableStatsFile bool
-	Debug           bool
-	EntryTimeout    time.Duration
-	AttrTimeout     time.Duration
+	DiskID           uuid.UUID
+	Branch           string
+	MountID          uuid.UUID
+	Epoch            uint64
+	ReadOnly         bool
+	DirectIO         bool
+	AllowOther       bool
+	EnableStatsFile  bool
+	Debug            bool
+	DisableWriteback bool
+	NoSUIDNoDev      bool
+	EntryTimeout     time.Duration
+	AttrTimeout      time.Duration
 }
 
 type RawFS struct {
 	fuse.RawFileSystem
-	node             *disk.NodeStore
+	backend          Backend
 	cfg              FSConfig
 	entryTimeout     time.Duration
 	attrTimeout      time.Duration
@@ -54,6 +56,14 @@ type RawFS struct {
 }
 
 func NewRawFS(node *disk.NodeStore, cfg FSConfig) *RawFS {
+	branch := cfg.Branch
+	if branch == "" {
+		branch = disk.DefaultBranchName
+	}
+	return NewRawFSWithBackend(NewNodeBackend(node, cfg.DiskID, branch), cfg)
+}
+
+func NewRawFSWithBackend(backend Backend, cfg FSConfig) *RawFS {
 	if cfg.Branch == "" {
 		cfg.Branch = disk.DefaultBranchName
 	}
@@ -69,7 +79,7 @@ func NewRawFS(node *disk.NodeStore, cfg FSConfig) *RawFS {
 	}
 	fs := &RawFS{
 		RawFileSystem: fuse.NewDefaultRawFileSystem(),
-		node:          node,
+		backend:       backend,
 		cfg:           cfg,
 		entryTimeout:  entryTimeout,
 		attrTimeout:   attrTimeout,
@@ -84,10 +94,14 @@ func BuildMountOptions(cfg FSConfig) *fuse.MountOptions {
 	if cfg.ReadOnly {
 		options = append(options, "ro")
 	}
+	if cfg.NoSUIDNoDev {
+		options = append(options, "nosuid", "nodev")
+	}
 	branch := cfg.Branch
 	if branch == "" {
 		branch = disk.DefaultBranchName
 	}
+	disableWriteback := cfg.ReadOnly || cfg.DisableWriteback
 	fsName := "bowl:" + cfg.DiskID.String() + "@" + branch
 	return &fuse.MountOptions{
 		FsName:               fsName,
@@ -100,8 +114,8 @@ func BuildMountOptions(cfg FSConfig) *fuse.MountOptions {
 		MaxReadAhead:         defaultMaxReadAhead,
 		MaxBackground:        defaultMaxBackground,
 		CongestionThreshold:  defaultCongestion,
-		ExtraCapabilities:    platformExtraCapabilities(cfg.ReadOnly),
-		DisabledCapabilities: platformDisabledCapabilities(cfg.ReadOnly),
+		ExtraCapabilities:    platformExtraCapabilities(cfg.ReadOnly, disableWriteback),
+		DisabledCapabilities: platformDisabledCapabilities(cfg.ReadOnly, disableWriteback),
 		DirectMount:          true,
 		Debug:                cfg.Debug,
 	}
@@ -184,11 +198,11 @@ func (fs *RawFS) readContext(cancel <-chan struct{}) (context.Context, context.C
 	}
 }
 
-func (fs *RawFS) withDisk(ctx context.Context, fn func(*disk.DiskStore) error) fuse.Status {
-	if fs.node == nil {
+func (fs *RawFS) withBackend(fn func(Backend) error) fuse.Status {
+	if fs.backend == nil {
 		return fuse.EIO
 	}
-	err := fs.node.WithDisk(ctx, fs.cfg.DiskID, fn)
+	err := fn(fs.backend)
 	if err != nil {
 		if errors.Is(err, disk.ErrStaleEpoch) {
 			fs.Fence(err)

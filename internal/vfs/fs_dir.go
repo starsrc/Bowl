@@ -22,8 +22,8 @@ func (fs *RawFS) OpenDir(cancel <-chan struct{}, input *fuse.OpenIn, out *fuse.O
 	ctx, done := fs.readContext(cancel)
 	defer done()
 
-	status = fs.withDisk(ctx, func(ds *disk.DiskStore) error {
-		inode, err := ds.GetAttr(ctx, fs.cfg.Branch, input.NodeId)
+	status = fs.withBackend(func(b Backend) error {
+		inode, err := b.GetAttr(ctx, input.NodeId)
 		if err != nil {
 			return err
 		}
@@ -43,8 +43,8 @@ func (fs *RawFS) OpenDir(cancel <-chan struct{}, input *fuse.OpenIn, out *fuse.O
 
 func (fs *RawFS) fetchDirPage(ctx context.Context, parentIno uint64, startAfter string) ([]disk.DirEntryPlus, fuse.Status) {
 	var page []disk.DirEntryPlus
-	st := fs.withDisk(ctx, func(ds *disk.DiskStore) error {
-		got, err := ds.ReadDirPlusAfter(ctx, fs.cfg.Branch, parentIno, startAfter, disk.MaxReadDirAfterLimit)
+	st := fs.withBackend(func(b Backend) error {
+		got, err := b.ReadDirPlusAfter(ctx, parentIno, startAfter, disk.MaxReadDirAfterLimit)
 		if err != nil {
 			return err
 		}
@@ -79,8 +79,8 @@ func (fs *RawFS) readDirStream(
 
 	if input.Offset < 2 {
 		var dirInode, parentInode disk.Inode
-		st = fs.withDisk(ctx, func(ds *disk.DiskStore) error {
-			got, err := ds.GetAttr(ctx, fs.cfg.Branch, input.NodeId)
+		st = fs.withBackend(func(b Backend) error {
+			got, err := b.GetAttr(ctx, input.NodeId)
 			if err != nil {
 				return err
 			}
@@ -90,7 +90,7 @@ func (fs *RawFS) readDirStream(
 			dirInode = got
 			parentInode = got
 			if input.NodeId != disk.RootIno && got.ParentIno > 0 {
-				p, pErr := ds.GetAttr(ctx, fs.cfg.Branch, got.ParentIno)
+				p, pErr := b.GetAttr(ctx, got.ParentIno)
 				if pErr == nil {
 					parentInode = p
 				} else if !errors.Is(pErr, disk.ErrNotFound) {
@@ -259,8 +259,8 @@ func (fs *RawFS) FsyncDir(cancel <-chan struct{}, input *fuse.FsyncIn) (status f
 	if fs.cfg.Epoch != 0 {
 		ctx = disk.WithWriterEpoch(ctx, fs.cfg.Epoch)
 	}
-	return fs.withDisk(ctx, func(ds *disk.DiskStore) error {
-		return ds.FsyncDir(ctx, fs.cfg.Branch, input.NodeId)
+	return fs.withBackend(func(b Backend) error {
+		return b.FsyncDir(ctx, input.NodeId)
 	})
 }
 

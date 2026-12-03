@@ -121,15 +121,21 @@ tasks:
     cmds:
       - docker run --rm --device /dev/fuse --cap-add SYS_ADMIN --cap-add LINUX_IMMUTABLE --security-opt apparmor:unconfined -v bowl-go-mod-cache:/go/pkg/mod -v bowl-go-build-cache:/root/.cache/go-build -v "{{.ROOT_DIR | default .TASKFILE_DIR}}":/workspace -w /workspace -e GOWORK=off -e CGO_ENABLED=0 {{.CLIENT_TEST_IMAGE}}:{{.TAG}} go test -v -count=1 ./internal/vfs/... {{.CLI_ARGS}}
 
+  test:blk:
+    desc: "Run internal/blk unit and Linux io_uring SQE128 tests inside Linux test container"
+    deps: [vendor, build:client:test]
+    cmds:
+      - docker run --rm --security-opt seccomp=unconfined -v bowl-go-mod-cache:/go/pkg/mod -v bowl-go-build-cache:/root/.cache/go-build -v "{{.ROOT_DIR | default .TASKFILE_DIR}}":/workspace -w /workspace -e GOWORK=off -e CGO_ENABLED=0 {{.CLIENT_TEST_IMAGE}}:{{.TAG}} go test -v -count=1 ./internal/blk/... {{.CLI_ARGS}}
+
   test:storage:
     desc: "Run tests for internal/disk and storage service"
     cmds:
       - go test -v ./internal/disk/... ./services/storage/... {{.CLI_ARGS}}
 
   test:
-    desc: "Run unit tests across root, disk engine, vfs, cmd, and storage service"
+    desc: "Run unit tests across root, disk engine, vfs, blk, cmd, and storage service"
     cmds:
-      - go test -v ./internal/disk/... ./internal/vfs/... ./internal/wschan/... ./cmd/... ./services/storage/... ./pkg/... ./tools/... {{.CLI_ARGS}}
+      - go test -v ./internal/disk/... ./internal/vfs/... ./internal/blk/... ./internal/wschan/... ./cmd/... ./services/storage/... ./pkg/... ./tools/... {{.CLI_ARGS}}
 
   test:e2e:
     desc: "Run cross-service E2E tests against live docker compose services"
@@ -173,7 +179,7 @@ tasks:
       - buf lint
       - go run ./tools/nocomments .
       - golangci-lint run ./internal/... ./services/... ./pkg/... ./tools/... ./cmd/... ./e2e/...
-      - GOOS=linux CGO_ENABLED=0 golangci-lint run ./internal/vfs/... ./internal/wschan/... ./cmd/...
+      - GOOS=linux CGO_ENABLED=0 golangci-lint run ./internal/vfs/... ./internal/blk/... ./internal/wschan/... ./cmd/...
       - GOOS=linux CGO_ENABLED=0 golangci-lint run ./client/...
 
   bench:smoke:

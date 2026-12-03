@@ -1,10 +1,14 @@
 package disk
 
 import (
+	"bytes"
+	"container/heap"
 	"context"
+	"encoding/binary"
 	"errors"
 	"io"
 	"math"
+	"slices"
 	"sort"
 	"strings"
 
@@ -862,6 +866,390 @@ func (d *DiskStore) ReadDirPlus(_ context.Context, branch string, parentIno, off
 			NextOffset: next,
 			Inode:      childInode,
 		})
+	}
+	return entries, nil
+}
+
+type dirMergeItem struct {
+	layerIdx int
+	iter     *pebble.Iterator
+	name     []byte
+}
+
+type dirMergeHeap []*dirMergeItem
+
+func (h dirMergeHeap) Len() int { return len(h) }
+
+func (h dirMergeHeap) Less(i, j int) bool {
+	if cmp := bytes.Compare(h[i].name, h[j].name); cmp != 0 {
+		return cmp < 0
+	}
+	return h[i].layerIdx < h[j].layerIdx
+}
+
+func (h dirMergeHeap) Swap(i, j int) { h[i], h[j] = h[j], h[i] }
+
+func (h *dirMergeHeap) Push(x any) {
+	item, ok := x.(*dirMergeItem)
+	if !ok {
+		return
+	}
+	*h = append(*h, item)
+}
+
+func (h *dirMergeHeap) Pop() any {
+	old := *h
+	n := len(old)
+	item := old[n-1]
+	old[n-1] = nil
+	*h = old[:n-1]
+	return item
+}
+
+func extractLayerEntryName(rawKey []byte) ([]byte, error) {
+	if len(rawKey) < LayerEntryPrefixLen || rawKey[33] != ':' {
+		return nil, ErrInvalidKey
+	}
+	return rawKey[LayerEntryPrefixLen:], nil
+}
+
+func advanceDirMergeHead(h *dirMergeHeap) error {
+	head := (*h)[0]
+	if head.iter.Next() {
+		name, err := extractLayerEntryName(head.iter.Key())
+		if err != nil {
+			return err
+		}
+		head.name = name
+		heap.Fix(h, 0)
+		return nil
+	}
+	if err := head.iter.Error(); err != nil {
+		return err
+	}
+	heap.Pop(h)
+	return nil
+}
+
+func initLayerInodeKeyBuf(buf *[LayerInodeKeyLen]byte) {
+	copy(buf[0:2], layerKeyPrefixBytes)
+	copy(buf[18:25], layerInodeTagBytes)
+}
+
+func overlayGetInodeWithBuf(r pebbleReader, layers []uuid.UUID, ino uint64, keyBuf *[LayerInodeKeyLen]byte) (Inode, error) {
+	if ino == 0 {
+		return Inode{}, ErrInvalid
+	}
+	keyBuf[25] = byte(ino >> 56)
+	keyBuf[26] = byte(ino >> 48)
+	keyBuf[27] = byte(ino >> 40)
+	keyBuf[28] = byte(ino >> 32)
+	keyBuf[29] = byte(ino >> 24)
+	keyBuf[30] = byte(ino >> 16)
+	keyBuf[31] = byte(ino >> 8)
+	keyBuf[32] = byte(ino)
+	for _, layerID := range layers {
+		copy(keyBuf[2:18], layerID[:])
+		val, closer, getErr := r.Get(keyBuf[:])
+		if errors.Is(getErr, pebble.ErrNotFound) {
+			continue
+		}
+		if getErr != nil {
+			return Inode{}, getErr
+		}
+		tag, payload, decErr := DecodeEnvelope(val)
+		var inode Inode
+		if decErr == nil && tag != TagTombstone {
+			inode, decErr = DecodeInode(payload)
+		}
+		closeErr := closer.Close()
+		if decErr != nil || closeErr != nil {
+			return Inode{}, errors.Join(decErr, closeErr)
+		}
+		if tag == TagTombstone {
+			return Inode{}, ErrNotFound
+		}
+		return inode, nil
+	}
+	return Inode{}, ErrNotFound
+}
+
+type pendingDirEntry struct {
+	name     string
+	ino      uint64
+	resolved bool
+	live     bool
+	inode    Inode
+}
+
+func resolveDirBatchInodes(
+	snap *pebble.Snapshot,
+	layers []uuid.UUID,
+	batch []pendingDirEntry,
+) (retErr error) {
+	if len(batch) == 0 {
+		return nil
+	}
+	order := make([]int, len(batch))
+	for i := range batch {
+		order[i] = i
+	}
+	slices.SortFunc(order, func(a, b int) int {
+		if batch[a].ino < batch[b].ino {
+			return -1
+		}
+		if batch[a].ino > batch[b].ino {
+			return 1
+		}
+		return a - b
+	})
+
+	iter, err := snap.NewIter(nil)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if closeErr := iter.Close(); closeErr != nil && retErr == nil {
+			retErr = closeErr
+		}
+	}()
+
+	var keyBuf [LayerInodeKeyLen]byte
+	initLayerInodeKeyBuf(&keyBuf)
+	remaining := len(batch)
+
+	for _, layerID := range layers {
+		if remaining == 0 {
+			break
+		}
+		copy(keyBuf[2:18], layerID[:])
+		layerPrefix := keyBuf[:25]
+
+		var curKey []byte
+		var curIno uint64
+		valid := false
+
+		for pos := 0; pos < len(order); pos++ {
+			idx := order[pos]
+			if batch[idx].resolved {
+				continue
+			}
+			targetIno := batch[idx].ino
+			if !valid || curIno < targetIno {
+				if valid && curIno+1 == targetIno {
+					valid = iter.Next()
+				} else {
+					binary.BigEndian.PutUint64(keyBuf[25:33], targetIno)
+					valid = iter.SeekGE(keyBuf[:])
+				}
+				if !valid {
+					if iterErr := iter.Error(); iterErr != nil {
+						return iterErr
+					}
+					break
+				}
+				curKey = iter.Key()
+				if len(curKey) != LayerInodeKeyLen || !bytes.Equal(curKey[:25], layerPrefix) {
+					break
+				}
+				curIno = binary.BigEndian.Uint64(curKey[25:33])
+				if curIno < targetIno {
+					binary.BigEndian.PutUint64(keyBuf[25:33], targetIno)
+					valid = iter.SeekGE(keyBuf[:])
+					if !valid {
+						if iterErr := iter.Error(); iterErr != nil {
+							return iterErr
+						}
+						break
+					}
+					curKey = iter.Key()
+					if len(curKey) != LayerInodeKeyLen || !bytes.Equal(curKey[:25], layerPrefix) {
+						break
+					}
+					curIno = binary.BigEndian.Uint64(curKey[25:33])
+				}
+			}
+
+			if curIno != targetIno {
+				continue
+			}
+
+			tag, payload, decErr := DecodeEnvelope(iter.Value())
+			if decErr != nil {
+				return decErr
+			}
+			var decoded Inode
+			live := false
+			if tag != TagTombstone {
+				decoded, decErr = DecodeInode(payload)
+				if decErr != nil {
+					return decErr
+				}
+				live = decoded.Nlink > 0
+			}
+			for ; pos < len(order) && batch[order[pos]].ino == targetIno; pos++ {
+				j := order[pos]
+				if batch[j].resolved {
+					continue
+				}
+				batch[j].resolved = true
+				batch[j].live = live
+				batch[j].inode = decoded
+				remaining--
+			}
+			pos--
+		}
+	}
+	return nil
+}
+
+func (d *DiskStore) ReadDirPlusAfter(ctx context.Context, branch string, parentIno uint64, startAfterName string, limit uint32) (entries []DirEntryPlus, retErr error) {
+	if d.closing.Load() {
+		return nil, ErrClosed
+	}
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+	}
+	if parentIno == 0 || parentIno > math.MaxInt64 || limit == 0 {
+		return nil, ErrInvalid
+	}
+	if limit > MaxReadDirAfterLimit {
+		limit = MaxReadDirAfterLimit
+	}
+
+	snap, snapGen := d.newReadSnapshot()
+	defer func() {
+		if closeErr := snap.Close(); closeErr != nil && retErr == nil {
+			retErr = closeErr
+		}
+	}()
+
+	dk := d.keys
+	_, layers, err := d.resolveBranchLayersWithGen(snap, branch, snapGen)
+	if err != nil {
+		return nil, err
+	}
+	var inodeKeyBuf [LayerInodeKeyLen]byte
+	initLayerInodeKeyBuf(&inodeKeyBuf)
+	dir, err := overlayGetInodeWithBuf(snap, layers, parentIno, &inodeKeyBuf)
+	if err != nil {
+		return nil, err
+	}
+	if dir.Mode&ModeTypeMask != ModeDir {
+		return nil, ErrNotDir
+	}
+	if dir.Nlink == 0 {
+		return []DirEntryPlus{}, nil
+	}
+
+	iters := make([]*pebble.Iterator, 0, len(layers))
+	defer func() {
+		for _, it := range iters {
+			if closeErr := it.Close(); closeErr != nil && retErr == nil {
+				retErr = closeErr
+			}
+		}
+	}()
+
+	var seekSuffix []byte
+	if startAfterName != "" {
+		seekSuffix = make([]byte, len(startAfterName)+1)
+		copy(seekSuffix, startAfterName)
+	}
+
+	h := make(dirMergeHeap, 0, len(layers))
+	for i, layerID := range layers {
+		prefix := dk.LayerEntryPrefix(layerID, parentIno)
+		iter, iterErr := snap.NewIter(&pebble.IterOptions{
+			LowerBound: prefix,
+			UpperBound: PrefixUpperBound(prefix),
+		})
+		if iterErr != nil {
+			return nil, iterErr
+		}
+		iters = append(iters, iter)
+
+		var valid bool
+		if len(seekSuffix) == 0 {
+			valid = iter.First()
+		} else {
+			valid = iter.SeekGE(dk.LayerEntryKey(layerID, parentIno, seekSuffix))
+		}
+		if !valid {
+			if iterErr := iter.Error(); iterErr != nil {
+				return nil, iterErr
+			}
+			continue
+		}
+		name, keyErr := extractLayerEntryName(iter.Key())
+		if keyErr != nil {
+			return nil, keyErr
+		}
+		h = append(h, &dirMergeItem{
+			layerIdx: i,
+			iter:     iter,
+			name:     name,
+		})
+	}
+	heap.Init(&h)
+
+	maxCount := int(limit)
+	entries = make([]DirEntryPlus, 0, min(maxCount, 64))
+	pending := make([]pendingDirEntry, 0, maxCount)
+
+	for len(h) > 0 && len(entries) < maxCount {
+		need := maxCount - len(entries)
+		pending = pending[:0]
+		for len(h) > 0 && len(pending) < need {
+			top := h[0]
+			curName := string(top.name)
+			tag, payload, envErr := DecodeEnvelope(top.iter.Value())
+			if envErr != nil {
+				return nil, envErr
+			}
+			var ent Entry
+			if tag != TagTombstone {
+				ent, err = DecodeEntry(payload)
+				if err != nil {
+					return nil, err
+				}
+			}
+			if advErr := advanceDirMergeHead(&h); advErr != nil {
+				return nil, advErr
+			}
+			for len(h) > 0 && string(h[0].name) == curName {
+				if advErr := advanceDirMergeHead(&h); advErr != nil {
+					return nil, advErr
+				}
+			}
+			if tag == TagTombstone {
+				continue
+			}
+			pending = append(pending, pendingDirEntry{
+				name: curName,
+				ino:  ent.Ino,
+			})
+		}
+		if len(pending) == 0 {
+			break
+		}
+		if resErr := resolveDirBatchInodes(snap, layers, pending); resErr != nil {
+			return nil, resErr
+		}
+		for i := range pending {
+			item := &pending[i]
+			if !item.resolved || !item.live {
+				continue
+			}
+			entries = append(entries, DirEntryPlus{
+				Name:  item.name,
+				Ino:   item.inode.Ino,
+				Mode:  item.inode.Mode,
+				Inode: item.inode,
+			})
+		}
 	}
 	return entries, nil
 }

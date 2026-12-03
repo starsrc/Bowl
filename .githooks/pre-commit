@@ -18,6 +18,7 @@ cd "${repo_root}"
 
 run_buf=0
 run_core=0
+run_vfs=0
 run_client=0
 run_nocomments_all=0
 lint_files=()
@@ -41,7 +42,13 @@ while IFS= read -r f; do
       ;;
     .golangci.yml|go.mod|go.sum|gen/*.go|pkg/*.go)
       run_core=1
+      run_vfs=1
       run_client=1
+      lint_files+=("${f}")
+      ;;
+    internal/vfs/*.go|internal/disk/*.go)
+      run_core=1
+      run_vfs=1
       lint_files+=("${f}")
       ;;
     client/*.go)
@@ -55,7 +62,7 @@ while IFS= read -r f; do
   esac
 done < <(git -c core.quotePath=false diff --cached --name-only)
 
-if [[ ${run_buf} -eq 0 && ${run_core} -eq 0 && ${run_client} -eq 0 && ${#nocomment_files[@]} -eq 0 ]]; then
+if [[ ${run_buf} -eq 0 && ${run_core} -eq 0 && ${run_vfs} -eq 0 && ${run_client} -eq 0 && ${#nocomment_files[@]} -eq 0 ]]; then
   exit 0
 fi
 
@@ -106,7 +113,7 @@ if [[ ${run_nocomments_all} -eq 1 || ${#nocomment_files[@]} -gt 0 ]]; then
   fi
 fi
 
-if [[ ${run_core} -eq 1 || ${run_client} -eq 1 ]]; then
+if [[ ${run_core} -eq 1 || ${run_vfs} -eq 1 || ${run_client} -eq 1 ]]; then
   if ! command -v golangci-lint >/dev/null 2>&1; then
     echo "pre-commit: 未找到 golangci-lint 命令，请先安装 (https://golangci-lint.run/docs/welcome/install/)" >&2
     exit 1
@@ -116,6 +123,11 @@ fi
 if [[ ${run_core} -eq 1 ]]; then
   run_step "golangci-lint [core]" \
     golangci-lint run --allow-serial-runners ./internal/... ./services/... ./pkg/... ./tools/... ./e2e/...
+fi
+
+if [[ ${run_vfs} -eq 1 ]]; then
+  run_step "golangci-lint [vfs]" \
+    env GOOS=linux CGO_ENABLED=0 golangci-lint run --allow-serial-runners ./internal/vfs/...
 fi
 
 if [[ ${run_client} -eq 1 ]]; then

@@ -157,12 +157,7 @@ func (d *DiskStore) Fsync(ctx context.Context, branch string, ino uint64) error 
 	if err := d.validateFsyncTarget(ctx, branch, ino, false); err != nil {
 		return err
 	}
-	targetWalGen := d.walWriteGen.Load()
-	var targetPackGen uint64
-	if d.packs != nil {
-		targetPackGen = d.packs.DirtyGen()
-	}
-	return d.SyncWAL(ctx, targetWalGen, targetPackGen)
+	return d.Sync(ctx)
 }
 
 func (d *DiskStore) FsyncDir(ctx context.Context, branch string, ino uint64) error {
@@ -180,12 +175,7 @@ func (d *DiskStore) FsyncDir(ctx context.Context, branch string, ino uint64) err
 	if err := d.validateFsyncTarget(ctx, branch, ino, true); err != nil {
 		return err
 	}
-	targetWalGen := d.walWriteGen.Load()
-	var targetPackGen uint64
-	if d.packs != nil {
-		targetPackGen = d.packs.DirtyGen()
-	}
-	return d.SyncWAL(ctx, targetWalGen, targetPackGen)
+	return d.Sync(ctx)
 }
 
 func (d *DiskStore) Fallocate(ctx context.Context, branch string, ino, offset, length uint64, mode uint32) error {

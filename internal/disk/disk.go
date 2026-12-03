@@ -527,6 +527,18 @@ func (d *DiskStore) SyncWAL(ctx context.Context, targetWalGen, targetPackGen uin
 	return nil
 }
 
+func (d *DiskStore) Sync(ctx context.Context) error {
+	if d.closing.Load() {
+		return ErrClosed
+	}
+	targetWalGen := d.walWriteGen.Load()
+	var targetPackGen uint64
+	if d.packs != nil {
+		targetPackGen = d.packs.DirtyGen()
+	}
+	return d.SyncWAL(ctx, targetWalGen, targetPackGen)
+}
+
 func (d *DiskStore) commitBatchSync(ctx context.Context, batch *pebble.Batch) error {
 	return d.runWithSyncBarrier(ctx, func() error {
 		return batch.Commit(pebble.Sync)

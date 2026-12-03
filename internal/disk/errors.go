@@ -69,6 +69,7 @@ const (
 	MaxXattrValueBytes            = 65536
 	MaxXattrListBytes             = 65536
 	MaxReadDirLimit        uint32 = 4096
+	MaxReadDirAfterLimit   uint32 = 512
 )
 
 const (

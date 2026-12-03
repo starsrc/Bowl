@@ -27,17 +27,27 @@ func writerEpochFromContext(ctx context.Context) uint64 {
 	return v
 }
 
+type WriteOptions struct {
+	WriteCache       bool
+	KillSUIDGID      bool
+	ExplicitKillPriv bool
+	Append           bool
+}
+
 type SetAttrReq struct {
-	Mode     *uint32
-	UID      *uint32
-	GID      *uint32
-	Size     *uint64
-	Atime    *int64
-	Mtime    *int64
-	AtimeNow bool
-	MtimeNow bool
-	CtimeNow bool
-	Flags    *uint32
+	Mode             *uint32
+	UID              *uint32
+	GID              *uint32
+	Size             *uint64
+	Atime            *int64
+	Mtime            *int64
+	Ctime            *int64
+	AtimeNow         bool
+	MtimeNow         bool
+	CtimeNow         bool
+	Flags            *uint32
+	KillSUIDGID      bool
+	ExplicitKillPriv bool
 }
 
 type RenameReq struct {
@@ -1103,11 +1113,11 @@ func (d *DiskStore) Rename(ctx context.Context, branch string, req RenameReq) er
 
 func validateSetAttrReq(req SetAttrReq) error {
 	if req.Mode == nil && req.UID == nil && req.GID == nil && req.Size == nil &&
-		req.Atime == nil && req.Mtime == nil && !req.AtimeNow && !req.MtimeNow &&
-		!req.CtimeNow && req.Flags == nil {
+		req.Atime == nil && req.Mtime == nil && req.Ctime == nil && !req.AtimeNow && !req.MtimeNow &&
+		!req.CtimeNow && req.Flags == nil && (!req.ExplicitKillPriv || !req.KillSUIDGID) {
 		return ErrInvalid
 	}
-	if (req.Atime != nil && req.AtimeNow) || (req.Mtime != nil && req.MtimeNow) {
+	if (req.Atime != nil && req.AtimeNow) || (req.Mtime != nil && req.MtimeNow) || (req.Ctime != nil && req.CtimeNow) {
 		return ErrInvalid
 	}
 	if req.Mode != nil && *req.Mode > 0o177777 {
@@ -1185,7 +1195,14 @@ func (d *DiskStore) SetAttr(ctx context.Context, branch string, ino uint64, req 
 
 		if req.Mode != nil {
 			inode.Mode = fileType | (*req.Mode & ModePermMask)
-		} else if fileType != ModeDir && (req.UID != nil || req.GID != nil || req.Size != nil) {
+		}
+		shouldKillPriv := false
+		if req.ExplicitKillPriv {
+			shouldKillPriv = req.KillSUIDGID
+		} else if req.Mode == nil && fileType != ModeDir && (req.UID != nil || req.GID != nil || req.Size != nil) {
+			inode.Mode &^= ModeSetUID | ModeSetGID
+		}
+		if req.ExplicitKillPriv && shouldKillPriv && fileType != ModeDir {
 			inode.Mode &^= ModeSetUID | ModeSetGID
 		}
 		if req.UID != nil {
@@ -1221,12 +1238,20 @@ func (d *DiskStore) SetAttr(ctx context.Context, branch string, ino uint64, req 
 			inode.Size = newSize
 		}
 
-		if req.Size != nil || req.UID != nil || req.GID != nil || req.Mode != nil {
+		clearCap := shouldKillPriv
+		if !req.ExplicitKillPriv {
+			clearCap = req.Size != nil || req.UID != nil || req.GID != nil || req.Mode != nil
+		}
+		if clearCap {
 			if capErr := clearSecurityCapability(batch, dk, work, cursor, inode.Ino); capErr != nil {
 				return capErr
 			}
 		}
-		inode.Ctime = nowNano
+		if req.Ctime != nil {
+			inode.Ctime = *req.Ctime
+		} else {
+			inode.Ctime = nowNano
+		}
 		inode.WriteSeq++
 
 		encoded, err := EncodeInode(inode)
@@ -1377,6 +1402,10 @@ func (d *DiskStore) Write(ctx context.Context, branch string, ino uint64, offset
 }
 
 func (d *DiskStore) WriteWithAttr(ctx context.Context, branch string, ino uint64, offset int64, data []byte) (int, Inode, error) {
+	return d.WriteWithOptions(ctx, branch, ino, offset, data, WriteOptions{})
+}
+
+func (d *DiskStore) WriteWithOptions(ctx context.Context, branch string, ino uint64, offset int64, data []byte, opts WriteOptions) (int, Inode, error) {
 	if d.closing.Load() {
 		return 0, Inode{}, ErrClosed
 	}
@@ -1388,17 +1417,20 @@ func (d *DiskStore) WriteWithAttr(ctx context.Context, branch string, ino uint64
 	if ino == 0 || ino > math.MaxInt64 || offset < 0 {
 		return 0, Inode{}, ErrInvalid
 	}
-	if uint64(offset) > MaxFileSize || uint64(len(data)) > MaxFileSize-uint64(offset) {
+	if !opts.Append && (uint64(offset) > MaxFileSize || uint64(len(data)) > MaxFileSize-uint64(offset)) {
 		return 0, Inode{}, ErrFileTooLarge
 	}
 
-	startOff := uint64(offset)
 	if len(data) == 0 {
 		var out Inode
 		err := d.execBranchWrite(ctx, branch, func(_ *pebble.Batch, _ *opQuotaTracker, _ BranchMeta, cursor *branchLayerCursor) error {
 			inode, err := cursor.getInode(ino)
 			if err != nil {
 				return err
+			}
+			startOff := uint64(offset)
+			if opts.Append {
+				startOff = inode.Size
 			}
 			if valErr := validateWritableRegularInode(inode, startOff, 0); valErr != nil {
 				return valErr
@@ -1412,9 +1444,9 @@ func (d *DiskStore) WriteWithAttr(ctx context.Context, branch string, ino uint64
 		return 0, out, nil
 	}
 
-	endOff := startOff + uint64(len(data))
 	maxChunk := d.packs.maxExtentChunkSize()
 	chunks := splitDataChunks(data, maxChunk)
+	shouldKillPriv := !opts.ExplicitKillPriv || opts.KillSUIDGID
 
 	var outInode Inode
 	err := d.execBranchWrite(ctx, branch, func(batch *pebble.Batch, quota *opQuotaTracker, bm BranchMeta, cursor *branchLayerCursor) error {
@@ -1423,9 +1455,17 @@ func (d *DiskStore) WriteWithAttr(ctx context.Context, branch string, ino uint64
 		if getErr != nil {
 			return getErr
 		}
+		startOff := uint64(offset)
+		if opts.Append {
+			startOff = inode.Size
+			if startOff > MaxFileSize || uint64(len(data)) > MaxFileSize-startOff {
+				return ErrFileTooLarge
+			}
+		}
 		if valErr := validateWritableRegularInode(inode, startOff, uint64(len(data))); valErr != nil {
 			return valErr
 		}
+		endOff := startOff + uint64(len(data))
 
 		work := bm.WorkDeltaID
 		overwrittenWork, ovErr := computeWorkLayerOverwriteBytes(batch, dk, work, ino, startOff, endOff)
@@ -1449,13 +1489,17 @@ func (d *DiskStore) WriteWithAttr(ctx context.Context, branch string, ino uint64
 			return extErr
 		}
 
-		nowNano := d.now().UnixNano()
 		if endOff > inode.Size {
 			inode.Size = endOff
 		}
-		inode.Mode &^= ModeSetUID | ModeSetGID
-		inode.Mtime = nowNano
-		inode.Ctime = nowNano
+		if shouldKillPriv {
+			inode.Mode &^= ModeSetUID | ModeSetGID
+		}
+		if !opts.WriteCache {
+			nowNano := d.now().UnixNano()
+			inode.Mtime = nowNano
+			inode.Ctime = nowNano
+		}
 		inode.WriteSeq++
 
 		encoded, encErr := EncodeInode(inode)
@@ -1463,8 +1507,10 @@ func (d *DiskStore) WriteWithAttr(ctx context.Context, branch string, ino uint64
 			return encErr
 		}
 
-		if capErr := clearSecurityCapability(batch, dk, work, cursor, inode.Ino); capErr != nil {
-			return capErr
+		if shouldKillPriv {
+			if capErr := clearSecurityCapability(batch, dk, work, cursor, inode.Ino); capErr != nil {
+				return capErr
+			}
 		}
 		if setErr := batch.Set(dk.LayerInodeKey(work, inode.Ino), EncodeLiveEnvelope(encoded), nil); setErr != nil {
 			return setErr

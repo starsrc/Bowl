@@ -117,15 +117,21 @@ tasks:
       - docker compose -f {{.COMPOSE_FILE}} up -d --build --wait storage-service
       - docker run --rm --device /dev/fuse --cap-add SYS_ADMIN --cap-add LINUX_IMMUTABLE --security-opt apparmor:unconfined --network bowl_bowl-net -v bowl-go-mod-cache:/go/pkg/mod -v bowl-go-build-cache:/root/.cache/go-build -v "{{.ROOT_DIR | default .TASKFILE_DIR}}":/workspace -w /workspace -e GOWORK=off -e BOWL_STORAGE_ENDPOINT=http://storage-service:9000 {{.CLIENT_TEST_IMAGE}}:{{.TAG}} sh -c 'CGO_ENABLED=0 GOOS=linux go build -o /tmp/bowl ./client/cmd/bowl && BOWL_BIN=/tmp/bowl go test -tags=e2e -v -count=1 ./client/e2e/... {{.CLI_ARGS}}'
 
+  test:vfs:
+    desc: "Run internal/vfs unit and Linux /dev/fuse integration tests inside privileged test container"
+    deps: [vendor, build:client:test]
+    cmds:
+      - docker run --rm --device /dev/fuse --cap-add SYS_ADMIN --cap-add LINUX_IMMUTABLE --security-opt apparmor:unconfined -v bowl-go-mod-cache:/go/pkg/mod -v bowl-go-build-cache:/root/.cache/go-build -v "{{.ROOT_DIR | default .TASKFILE_DIR}}":/workspace -w /workspace -e GOWORK=off -e CGO_ENABLED=0 {{.CLIENT_TEST_IMAGE}}:{{.TAG}} go test -v -count=1 ./internal/vfs/... {{.CLI_ARGS}}
+
   test:storage:
     desc: "Run tests for internal/disk and storage service"
     cmds:
       - go test -v ./internal/disk/... ./services/storage/... {{.CLI_ARGS}}
 
   test:
-    desc: "Run unit tests across root, disk engine, and storage service"
+    desc: "Run unit tests across root, disk engine, vfs, and storage service"
     cmds:
-      - go test -v ./internal/disk/... ./services/storage/... ./pkg/... ./tools/... {{.CLI_ARGS}}
+      - go test -v ./internal/disk/... ./internal/vfs/... ./services/storage/... ./pkg/... ./tools/... {{.CLI_ARGS}}
 
   test:e2e:
     desc: "Run cross-service E2E tests against live docker compose services"
@@ -169,6 +175,7 @@ tasks:
       - buf lint
       - go run ./tools/nocomments .
       - golangci-lint run ./internal/... ./services/... ./pkg/... ./tools/... ./e2e/...
+      - GOOS=linux CGO_ENABLED=0 golangci-lint run ./internal/vfs/...
       - GOOS=linux CGO_ENABLED=0 golangci-lint run ./client/...
 
   bench:smoke:

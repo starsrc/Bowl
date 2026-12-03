@@ -19,6 +19,38 @@ import (
 
 const cliTracerServiceName = "bowl-cli"
 
+func firstNonEmptyEnv(keys ...string) string {
+	for _, k := range keys {
+		if v := strings.TrimSpace(os.Getenv(k)); v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+func normalizeOTLPEndpoint(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	if !strings.Contains(trimmed, "://") {
+		return "http://" + trimmed
+	}
+	return trimmed
+}
+
+func normalizeOTLPEnv() {
+	for _, key := range []string{"OTEL_EXPORTER_OTLP_ENDPOINT", "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"} {
+		raw := strings.TrimSpace(os.Getenv(key))
+		if raw == "" {
+			continue
+		}
+		if normalized := normalizeOTLPEndpoint(raw); normalized != raw {
+			_ = os.Setenv(key, normalized)
+		}
+	}
+}
+
 func startDiskCLISpan(
 	ctx context.Context,
 	spanName string,

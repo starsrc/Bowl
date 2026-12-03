@@ -13,7 +13,6 @@ import (
 	"github.com/spf13/cobra"
 	"go.opentelemetry.io/otel/attribute"
 
-	"github.com/starsrc/bowl/client/internal/fusefs"
 	storagev1 "github.com/starsrc/bowl/gen/go/storage/v1"
 	"github.com/starsrc/bowl/gen/go/storage/v1/storagev1connect"
 )
@@ -185,7 +184,7 @@ var branchCreateSpec = diskSubcommandSpec{
 	buildAdapter: func(cmd *cobra.Command) diskRequestAdapter {
 		a := &branchCreateAdapter{}
 		flags := cmd.Flags()
-		flags.StringVar(&a.fromBranch, "from", fusefs.DefaultBranch, "Source branch to fork from")
+		flags.StringVar(&a.fromBranch, "from", defaultBranch, "Source branch to fork from")
 		flags.StringVar(&a.fromCommit, "from-commit", "", "Source commit ID (UUID) to branch from")
 		return a
 	},

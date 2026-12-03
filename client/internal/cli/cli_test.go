@@ -22,7 +22,6 @@ import (
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
-	"github.com/starsrc/bowl/client/internal/fusefs"
 	"github.com/starsrc/bowl/client/internal/version"
 	storagev1 "github.com/starsrc/bowl/gen/go/storage/v1"
 	"github.com/starsrc/bowl/gen/go/storage/v1/storagev1connect"
@@ -71,10 +70,6 @@ func setUnreadableMountInfo(t *testing.T, rt *cliRuntime) {
 
 func setDiskStdin(rt *cliRuntime, r io.Reader) {
 	rt.diskStdin = r
-}
-
-func setTempMountMetaDirs(rt *cliRuntime, dirs ...string) {
-	rt.mountMetaDirs = func() []string { return dirs }
 }
 
 type errReader struct{ err error }
@@ -190,7 +185,7 @@ func (f *fakeStorage) seedMountLease(diskID, branch, mountID string, readOnly bo
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if branch == "" {
-		branch = fusefs.DefaultBranch
+		branch = defaultBranch
 	}
 	if f.mountLeases[diskID] == nil {
 		f.mountLeases[diskID] = make(map[string]*storagev1.MountLease)
@@ -212,7 +207,7 @@ func (f *fakeStorage) seedDisk(id, name string, maxBytes, usedBytes uint64) {
 	f.disks[id] = &storagev1.Disk{
 		DiskId:        id,
 		Name:          name,
-		DefaultBranch: fusefs.DefaultBranch,
+		DefaultBranch: defaultBranch,
 		MaxBytes:      maxBytes,
 		UsedBytes:     usedBytes,
 		CreatedAt:     now,
@@ -222,10 +217,10 @@ func (f *fakeStorage) seedDisk(id, name string, maxBytes, usedBytes uint64) {
 		f.branches[id] = make(map[string]*storagev1.Branch)
 	}
 	initCommitID := fakeCommitUUID(1)
-	if _, exists := f.branches[id][fusefs.DefaultBranch]; !exists {
-		f.branches[id][fusefs.DefaultBranch] = &storagev1.Branch{
+	if _, exists := f.branches[id][defaultBranch]; !exists {
+		f.branches[id][defaultBranch] = &storagev1.Branch{
 			DiskId:       id,
-			Name:         fusefs.DefaultBranch,
+			Name:         defaultBranch,
 			HeadCommitId: initCommitID,
 			WriterEpoch:  0,
 			CreatedAt:    now,
@@ -297,7 +292,7 @@ func (f *fakeStorage) CreateDisk(_ context.Context, req *connect.Request[storage
 	d := &storagev1.Disk{
 		DiskId:        id,
 		Name:          req.Msg.GetName(),
-		DefaultBranch: fusefs.DefaultBranch,
+		DefaultBranch: defaultBranch,
 		MaxBytes:      req.Msg.GetMaxBytes(),
 		UsedBytes:     0,
 		CreatedAt:     now,
@@ -305,9 +300,9 @@ func (f *fakeStorage) CreateDisk(_ context.Context, req *connect.Request[storage
 	}
 	f.disks[id] = d
 	f.branches[id] = map[string]*storagev1.Branch{
-		fusefs.DefaultBranch: {
+		defaultBranch: {
 			DiskId:       id,
-			Name:         fusefs.DefaultBranch,
+			Name:         defaultBranch,
 			HeadCommitId: fakeCommitUUID(1),
 			CreatedAt:    now,
 			UpdatedAt:    now,
@@ -944,30 +939,6 @@ func (f *fakeStorage) PruneCommits(_ context.Context, req *connect.Request[stora
 	}), nil
 }
 
-func (f *fakeStorage) getMountReqs() []*storagev1.MountBranchRequest {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	out := make([]*storagev1.MountBranchRequest, len(f.mountReqs))
-	copy(out, f.mountReqs)
-	return out
-}
-
-func (f *fakeStorage) getRenewReqs() []*storagev1.RenewMountRequest {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	out := make([]*storagev1.RenewMountRequest, len(f.renewReqs))
-	copy(out, f.renewReqs)
-	return out
-}
-
-func (f *fakeStorage) getUnmountReqs() []*storagev1.UnmountBranchRequest {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	out := make([]*storagev1.UnmountBranchRequest, len(f.unmountReqs))
-	copy(out, f.unmountReqs)
-	return out
-}
-
 func fakeCommitNodeKey(diskID, commitID string, ino uint64) string {
 	return fmt.Sprintf("%s|%s|%d", diskID, commitID, ino)
 }
@@ -1171,7 +1142,7 @@ func (f *fakeStorage) BindDiskSync(ctx context.Context, req *connect.Request[sto
 		d := &storagev1.Disk{
 			DiskId:        id,
 			Name:          req.Msg.GetName(),
-			DefaultBranch: fusefs.DefaultBranch,
+			DefaultBranch: defaultBranch,
 			MaxBytes:      req.Msg.GetMaxBytes(),
 			UsedBytes:     0,
 			SyncBound:     true,
@@ -1276,10 +1247,6 @@ func newFakeStorageHTTPClient(f *fakeStorage) *http.Client {
 
 func setDiskStorageFake(rt *cliRuntime, f *fakeStorage) {
 	rt.diskHTTPClient = newFakeStorageHTTPClient(f)
-}
-
-func setMountStorageFake(rt *cliRuntime, f *fakeStorage) {
-	rt.mountHTTPClient = newFakeStorageHTTPClient(f)
 }
 
 func requireSpanByName(t *testing.T, spans tracetest.SpanStubs, name string) *tracetest.SpanStub {

@@ -1,127 +1,49 @@
 package cli
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
-	"os/exec"
 	"strings"
-	"time"
 
-	"github.com/hanwen/go-fuse/v2/fuse"
 	"github.com/spf13/cobra"
-	"golang.org/x/term"
 
-	"github.com/starsrc/bowl/client/internal/fusefs"
 	"github.com/starsrc/bowl/client/internal/version"
+	"github.com/starsrc/bowl/pkg/hostmount"
 )
 
-const EnvDiskID = "BOWL_DISK"
+const (
+	EnvDiskID     = "BOWL_DISK"
+	defaultBranch = "main"
+)
 
 type cliRuntime struct {
 	diskHTTPClient *http.Client
 	diskStdin      io.Reader
 
-	serveFUSE                 func(context.Context, *fusefs.RawFS, *fusefs.Config, string, func()) error
-	newFUSEServer             func(*fusefs.RawFS, string, *fuse.MountOptions) (fuseMountServer, error)
-	mountSignalContext        func(context.Context) (context.Context, context.CancelFunc)
-	mountHTTPClient           *http.Client
-	mountRenewIntervalFn      func(uint32) time.Duration
-	mountRenewRetryIntervalFn func(time.Duration) time.Duration
-	mountNowFn                func() time.Time
-	stageDirIsTmpfs           func(*fusefs.StageDirSession) bool
-
-	spawnDaemon            func([]string, io.Writer) int
-	chdirFn                func(string) error
-	readinessPipeFile      func() *os.File
-	redirectDaemonStdio    func(*os.File)
-	daemonHandshakeTimeout time.Duration
-	daemonKillGrace        time.Duration
-	daemonSignalNotify     func() (<-chan os.Signal, func())
-	daemonCommandFn        func([]string, *os.File) (*exec.Cmd, error)
-
-	lookPath                   func(string) (string, error)
-	runCommand                 func(string, ...string) ([]byte, error)
-	umountIsTerminal           func(io.Writer) bool
-	umountHTTPClient           *http.Client
-	umountDrainTimeout         time.Duration
-	umountDrainExitGrace       time.Duration
-	umountDrainPollInterval    time.Duration
-	umountProgressPollInterval time.Duration
-	umountNonTTYLogInterval    time.Duration
-	umountFallbackGracePeriod  time.Duration
-	umountFallbackLogInterval  time.Duration
+	hostMountClientFn func(socketPath string) *hostmount.Client
 
 	mountInfoPath     string
 	mountInfoLstat    func(string) (os.FileInfo, error)
 	mountInfoReadlink func(string) (string, error)
 
-	readProcStatFn func(int) (byte, uint64, error)
-	mountMetaDirs  func() []string
-
-	statsHTTPClient *http.Client
-
-	openSystemLogFn func(string) (*os.File, string, error)
+	statsReadFile func(string) ([]byte, error)
 }
 
 func defaultCLIRuntime() *cliRuntime {
-	rt := &cliRuntime{
+	return &cliRuntime{
 		diskStdin: os.Stdin,
 
-		newFUSEServer:             defaultNewFUSEServer,
-		mountSignalContext:        defaultMountSignalContext,
-		mountRenewIntervalFn:      defaultMountRenewInterval,
-		mountRenewRetryIntervalFn: defaultMountRenewRetryInterval,
-		mountNowFn:                time.Now,
-		stageDirIsTmpfs:           func(s *fusefs.StageDirSession) bool { return s.IsTmpfs() },
-
-		chdirFn:                os.Chdir,
-		readinessPipeFile:      func() *os.File { return os.NewFile(3, "readiness-pipe") },
-		redirectDaemonStdio:    defaultRedirectDaemonStdio,
-		daemonHandshakeTimeout: 30 * time.Second,
-		daemonKillGrace:        5 * time.Second,
-		daemonSignalNotify:     defaultDaemonSignalNotify,
-		daemonCommandFn:        defaultDaemonCommand,
-
-		lookPath: exec.LookPath,
-		runCommand: func(name string, args ...string) ([]byte, error) {
-			return exec.Command(name, args...).CombinedOutput()
-		},
-		umountIsTerminal: func(w io.Writer) bool {
-			f, ok := w.(*os.File)
-			if !ok || f == nil {
-				return false
-			}
-			return term.IsTerminal(int(f.Fd()))
-		},
-		umountHTTPClient:           http.DefaultClient,
-		umountDrainTimeout:         5 * time.Minute,
-		umountDrainExitGrace:       5 * time.Second,
-		umountDrainPollInterval:    20 * time.Millisecond,
-		umountProgressPollInterval: 100 * time.Millisecond,
-		umountNonTTYLogInterval:    2 * time.Second,
-		umountFallbackGracePeriod:  1 * time.Second,
-		umountFallbackLogInterval:  5 * time.Second,
+		hostMountClientFn: hostmount.NewClient,
 
 		mountInfoPath:     "/proc/self/mountinfo",
 		mountInfoLstat:    os.Lstat,
 		mountInfoReadlink: os.Readlink,
 
-		readProcStatFn: defaultReadProcStat,
-		mountMetaDirs: func() []string {
-			return []string{primaryMountMetaDir, fallbackMountMetaDir()}
-		},
-
-		statsHTTPClient: http.DefaultClient,
-
-		openSystemLogFn: openSystemLog,
+		statsReadFile: os.ReadFile,
 	}
-	rt.serveFUSE = rt.defaultServeFUSE
-	rt.spawnDaemon = rt.spawnDaemonProcess
-	return rt
 }
 
 type rootOptions struct {
@@ -165,30 +87,6 @@ func resolveDiskScope(flagVal string) (string, error) {
 		return "", fmt.Errorf("disk ID is required: pass -d/--disk or set %s", EnvDiskID)
 	}
 	return parseNonNilUUID(raw, "disk-id")
-}
-
-func extractMountDaemonArgs(args []string) []string {
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		if arg == "--" {
-			break
-		}
-		if arg == "--endpoint" || arg == "-d" || arg == "--disk" {
-			i++
-			continue
-		}
-		if strings.HasPrefix(arg, "-") {
-			continue
-		}
-		if arg == "mount" {
-			out := make([]string, 0, len(args)-1)
-			out = append(out, args[:i]...)
-			out = append(out, args[i+1:]...)
-			return out
-		}
-		return nil
-	}
-	return nil
 }
 
 func newVersionCmd() *cobra.Command {
@@ -235,16 +133,14 @@ func newRootCmd(rt *cliRuntime, args []string, stdout, stderr io.Writer) *cobra.
 	}
 	rootCmd.SetArgs(args)
 
-	mountArgs := extractMountDaemonArgs(args)
-
 	rootCmd.AddCommand(
 		newDiskCmd(rt, rootOpts),
 		newBranchCmd(rt, rootOpts),
 		newCommitCmd(rt, rootOpts),
 		newLeaseCmd(rt, rootOpts),
 		newDiffCmd(rt, rootOpts),
-		newMountCmd(rt, mountArgs, rootOpts),
-		newUmountCmd(rt),
+		newMountCmd(rt, rootOpts),
+		newUmountCmd(rt, rootOpts),
 		newStatsCmd(rt, rootOpts),
 		newVersionCmd(),
 	)

@@ -1,148 +1,193 @@
 package cli
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
-	"io"
-	"net"
-	"net/http"
-	"net/url"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
+
+	"github.com/starsrc/bowl/pkg/hostmount"
 )
 
-const statsRequestTimeout = 5 * time.Second
+const (
+	statsFileName       = ".stats"
+	statsRequestTimeout = 10 * time.Second
+)
+
+type statsOpJSON struct {
+	Calls   uint64  `json:"calls"`
+	Errors  uint64  `json:"errors"`
+	TotalNS uint64  `json:"total_ns"`
+	AvgUS   float64 `json:"avg_us"`
+}
+
+type statsJSON struct {
+	MountPoint string                 `json:"mount_point"`
+	ReadBytes  uint64                 `json:"read_bytes"`
+	WriteBytes uint64                 `json:"write_bytes"`
+	Ops        map[string]statsOpJSON `json:"ops"`
+}
 
 func newStatsCmd(rt *cliRuntime, rootOpts *rootOptions) *cobra.Command {
 	var (
-		raw       bool
-		adminAddr string
+		raw        bool
+		hostSocket string
+		timeout    time.Duration
+		adminAddr  string
 	)
 
 	cmd := &cobra.Command{
 		Use:   "stats [mountpoint]",
-		Short: "Show FUSE statistics for a local mount process",
+		Short: "Show VFS statistics from a mountpoint's virtual .stats file",
 		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, posArgs []string) error {
-			return rt.runStats(cmd, posArgs, rootOpts.jsonOut, raw, adminAddr)
+			return rt.runStats(cmd, posArgs, rootOpts.jsonOut, raw, hostSocket, timeout)
 		},
 	}
 
 	flags := cmd.Flags()
-	flags.BoolVar(&raw, "raw", false, "Output statistics as .stats key-value pairs")
-	flags.StringVar(&adminAddr, "admin-addr", "", "Direct admin HTTP address as host:port, bypassing discovery")
+	flags.BoolVar(&raw, "raw", false, "Output raw .stats file content")
+	flags.StringVar(&hostSocket, "host-socket", "", "Host daemon Unix socket path for auto-discovery when mountpoint is omitted")
+	flags.DurationVar(&timeout, "timeout", statsRequestTimeout, "Timeout for host daemon mount discovery")
+	flags.StringVar(&adminAddr, "admin-addr", "", "")
+	_ = flags.MarkHidden("admin-addr")
 	return cmd
 }
 
-func (rt *cliRuntime) runStats(cmd *cobra.Command, posArgs []string, asJSON, raw bool, adminAddr string) error {
-	if asJSON && raw {
-		return usageExitErr(errors.New("--json and --raw cannot be used together"), false)
-	}
-
-	if cmd.Flags().Changed("admin-addr") {
-		normalized, err := normalizeStatsAdminAddr(adminAddr)
-		if err != nil {
-			return usageExitErr(err, false)
-		}
-		adminAddr = normalized
-	} else {
-		addr, err := rt.discoverAdminAddr(posArgs)
-		if err != nil {
-			return runtimeExitErr(err)
-		}
-		adminAddr = addr
-	}
-
-	format := "text"
-	switch {
-	case asJSON:
-		format = "json"
-	case raw:
-		format = "stats"
-	}
-
-	body, err := rt.fetchStats(adminAddr, format)
-	if err != nil {
-		return runtimeExitErr(err)
-	}
-	stdout := cmd.OutOrStdout()
-	_, _ = stdout.Write(body)
-	if len(body) > 0 && body[len(body)-1] != '\n' {
-		fmt.Fprintln(stdout)
-	}
-	return nil
-}
-
-func normalizeStatsAdminAddr(raw string) (string, error) {
-	trimmed := strings.TrimSpace(raw)
-	trimmed = strings.TrimPrefix(trimmed, "http://")
-	trimmed = strings.TrimSuffix(trimmed, "/")
-	if trimmed == "" || strings.EqualFold(trimmed, adminAddrOff) {
-		return "", fmt.Errorf("invalid --admin-addr %q", raw)
-	}
-	if _, _, err := net.SplitHostPort(trimmed); err != nil {
-		return "", fmt.Errorf("invalid --admin-addr %q: %w", raw, err)
-	}
-	return loopbackAdminAddr(trimmed), nil
-}
-
-func (rt *cliRuntime) discoverAdminAddr(posArgs []string) (string, error) {
-	var meta mountMeta
+func (rt *cliRuntime) resolveStatsMountPoint(posArgs []string, hostSocket string, timeout time.Duration) (string, error) {
 	if len(posArgs) == 1 {
 		absMP, err := filepath.Abs(posArgs[0])
 		if err != nil {
 			return "", fmt.Errorf("failed to resolve mountpoint path: %w", err)
 		}
-		m, ok := rt.findMountMeta(absMP)
-		if !ok {
-			return "", fmt.Errorf("no active bowl mount process found for mountpoint %q", filepath.Clean(absMP))
-		}
-		meta = m
-	} else {
-		metas := rt.listMountMetas()
-		switch len(metas) {
-		case 0:
-			return "", errors.New("no active bowl mounts found")
-		case 1:
-			meta = metas[0]
-		default:
-			mps := make([]string, 0, len(metas))
-			for i := range metas {
-				mps = append(mps, metas[i].Mountpoint)
-			}
-			return "", fmt.Errorf("multiple active mounts found; specify a mountpoint: %s", strings.Join(mps, ", "))
-		}
+		return filepath.Clean(absMP), nil
 	}
-	if meta.AdminAddr == "" || strings.EqualFold(meta.AdminAddr, adminAddrOff) {
-		return "", fmt.Errorf("admin endpoint is disabled for mountpoint %q", meta.Mountpoint)
+
+	sockPath := hostmount.ResolveSocketPath(hostSocket)
+	client := rt.hostMountClientFn(sockPath)
+	defer client.CloseIdleConnections()
+
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+
+	mounts, err := client.ListMounts(ctx)
+	if err != nil {
+		return "", formatHostSocketConnError(sockPath, err)
 	}
-	return loopbackAdminAddr(meta.AdminAddr), nil
+	switch len(mounts) {
+	case 0:
+		return "", errors.New("no active bowl mounts found")
+	case 1:
+		return mounts[0].MountPoint, nil
+	default:
+		mps := make([]string, 0, len(mounts))
+		for _, m := range mounts {
+			mps = append(mps, m.MountPoint)
+		}
+		return "", fmt.Errorf("multiple active mounts found; specify a mountpoint: %s", strings.Join(mps, ", "))
+	}
 }
 
-func (rt *cliRuntime) fetchStats(addr, format string) ([]byte, error) {
-	addr = loopbackAdminAddr(addr)
-	u := url.URL{Scheme: "http", Host: addr, Path: "/debug/stats", RawQuery: url.Values{"format": {format}}.Encode()}
-	ctx, cancel := context.WithTimeout(context.Background(), statsRequestTimeout)
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), http.NoBody)
+func parseVFSStats(mountPoint string, data []byte) statsJSON {
+	out := statsJSON{
+		MountPoint: mountPoint,
+		Ops:        make(map[string]statsOpJSON),
+	}
+	scanner := bufio.NewScanner(bytes.NewReader(data))
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" {
+			continue
+		}
+		key, val, ok := strings.Cut(line, ":")
+		if !ok {
+			continue
+		}
+		key = strings.TrimSpace(key)
+		val = strings.TrimSpace(val)
+		switch {
+		case key == "vfs.read_bytes":
+			if parsed, err := strconv.ParseUint(val, 10, 64); err == nil {
+				out.ReadBytes = parsed
+			}
+		case key == "vfs.write_bytes":
+			if parsed, err := strconv.ParseUint(val, 10, 64); err == nil {
+				out.WriteBytes = parsed
+			}
+		case strings.HasPrefix(key, "op."):
+			opName := strings.TrimPrefix(key, "op.")
+			var op statsOpJSON
+			for field := range strings.FieldsSeq(val) {
+				fk, fv, hasEq := strings.Cut(field, "=")
+				if !hasEq {
+					continue
+				}
+				switch fk {
+				case "calls":
+					if v, err := strconv.ParseUint(fv, 10, 64); err == nil {
+						op.Calls = v
+					}
+				case "errors":
+					if v, err := strconv.ParseUint(fv, 10, 64); err == nil {
+						op.Errors = v
+					}
+				case "total_ns":
+					if v, err := strconv.ParseUint(fv, 10, 64); err == nil {
+						op.TotalNS = v
+					}
+				case "avg_us":
+					if v, err := strconv.ParseFloat(fv, 64); err == nil {
+						op.AvgUS = v
+					}
+				}
+			}
+			out.Ops[opName] = op
+		}
+	}
+	return out
+}
+
+func (rt *cliRuntime) runStats(cmd *cobra.Command, posArgs []string, asJSON, raw bool, hostSocket string, timeout time.Duration) error {
+	if cmd.Flags().Changed("admin-addr") {
+		return usageExitErr(errors.New("--admin-addr was removed; bowl stats now reads <mountpoint>/.stats directly"), false)
+	}
+	if asJSON && raw {
+		return usageExitErr(errors.New("--json and --raw cannot be used together"), false)
+	}
+	if timeout <= 0 {
+		return usageExitErr(fmt.Errorf("invalid --timeout %v: must be > 0", timeout), false)
+	}
+
+	mountPoint, err := rt.resolveStatsMountPoint(posArgs, hostSocket, timeout)
 	if err != nil {
-		return nil, fmt.Errorf("failed to build stats request: %w", err)
+		return runtimeExitErr(err)
 	}
-	resp, err := rt.statsHTTPClient.Do(req)
+
+	statsPath := filepath.Join(mountPoint, statsFileName)
+	data, err := rt.statsReadFile(statsPath)
 	if err != nil {
-		return nil, fmt.Errorf("failed to query admin endpoint %s: %w", addr, err)
+		return runtimeExitErr(fmt.Errorf("read %q (ensure mount is active with --stats-file enabled): %w", statsPath, err))
 	}
-	defer resp.Body.Close()
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, fmt.Errorf("failed to read stats response: %w", err)
+
+	if asJSON {
+		payload := parseVFSStats(mountPoint, data)
+		if code := writeDiskJSON(cmd.OutOrStdout(), cmd.ErrOrStderr(), payload); code != 0 {
+			return &cliExitError{code: code, silent: true}
+		}
+		return nil
 	}
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("admin endpoint returned %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+
+	stdout := cmd.OutOrStdout()
+	_, _ = stdout.Write(data)
+	if len(data) > 0 && data[len(data)-1] != '\n' {
+		fmt.Fprintln(stdout)
 	}
-	return body, nil
+	return nil
 }

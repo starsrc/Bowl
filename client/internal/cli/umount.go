@@ -2,351 +2,95 @@ package cli
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"math"
-	"net/http"
-	"net/url"
-	"os"
 	"path/filepath"
-	"strings"
 	"time"
 
-	"github.com/schollz/progressbar/v3"
 	"github.com/spf13/cobra"
 
-	"github.com/starsrc/bowl/client/internal/fusefs"
+	"github.com/starsrc/bowl/pkg/hostmount"
 )
 
-const umountProgressRequestTimeout = 200 * time.Millisecond
+const defaultHostUmountTimeout = 30 * time.Second
 
-func (rt *cliRuntime) findUmountCommand(absMountpoint string, force bool) (binPath string, cmdArgs []string, found bool) {
-	candidates := []struct {
-		bin       string
-		args      []string
-		forceArgs []string
-	}{
-		{bin: "fusermount3", args: []string{"-u", absMountpoint}, forceArgs: []string{"-uz", absMountpoint}},
-		{bin: "fusermount", args: []string{"-u", absMountpoint}, forceArgs: []string{"-uz", absMountpoint}},
-		{bin: "umount", args: []string{absMountpoint}, forceArgs: []string{"-l", absMountpoint}},
-	}
-	for _, c := range candidates {
-		path, err := rt.lookPath(c.bin)
-		if err != nil {
-			continue
-		}
-		if force {
-			return path, c.forceArgs, true
-		}
-		return path, c.args, true
-	}
-	return "", nil, false
-}
-
-func (rt *cliRuntime) isMountMetaDrained(metaPath string, meta *mountMeta) bool {
-	if meta == nil || meta.PID <= 0 {
-		return true
-	}
-	data, err := os.ReadFile(metaPath)
-	if errors.Is(err, os.ErrNotExist) {
-		return true
-	}
-	if err == nil {
-		var cur mountMeta
-		if json.Unmarshal(data, &cur) == nil && cur.PID > 0 {
-			if cur.PID != meta.PID || (!meta.StartedAt.IsZero() && !cur.StartedAt.Equal(meta.StartedAt)) {
-				return true
-			}
-		}
-	}
-	return !rt.mountMetaProcessAlive(*meta)
-}
-
-func normalizeUmountAdminAddr(raw string) string {
-	trimmed := strings.TrimSpace(raw)
-	trimmed = strings.TrimPrefix(trimmed, "http://")
-	trimmed = strings.TrimSuffix(trimmed, "/")
-	return loopbackAdminAddr(trimmed)
-}
-
-func (rt *cliRuntime) fetchUnmountProgress(addr string, timeout time.Duration) (fusefs.UnmountProgress, bool) {
-	u := url.URL{Scheme: "http", Host: addr, Path: "/debug/unmount"}
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), http.NoBody)
-	if err != nil {
-		return fusefs.UnmountProgress{}, false
-	}
-	resp, err := rt.umountHTTPClient.Do(req)
-	if err != nil {
-		return fusefs.UnmountProgress{}, false
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return fusefs.UnmountProgress{}, false
-	}
-	var prog fusefs.UnmountProgress
-	if decErr := json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&prog); decErr != nil {
-		return fusefs.UnmountProgress{}, false
-	}
-	return prog, true
-}
-
-type umountProgressReporter struct {
-	rt                 *cliRuntime
-	stderr             io.Writer
-	isTTY              bool
-	sawProgress        bool
-	detStarted         bool
-	detBar             *progressbar.ProgressBar
-	lastTotal          uint64
-	lastCompleted      uint64
-	lastNonTTYLogAt    time.Time
-	printed100         bool
-	fallbackStarted    bool
-	fallbackSpinner    *progressbar.ProgressBar
-	lastFallbackSpinAt time.Time
-	lastFallbackLogAt  time.Time
-}
-
-func newUmountProgressReporter(rt *cliRuntime, stderr io.Writer) *umountProgressReporter {
-	return &umountProgressReporter{
-		rt:     rt,
-		stderr: stderr,
-		isTTY:  rt.umountIsTerminal(stderr),
-	}
-}
-
-func finishProgressBar(bar *progressbar.ProgressBar, timedOut bool) {
-	if bar == nil {
-		return
-	}
-	if timedOut {
-		if !bar.IsFinished() {
-			_ = bar.Exit()
-		}
-		return
-	}
-	_ = bar.Finish()
-}
-
-func (r *umountProgressReporter) updateDeterminate(prog fusefs.UnmountProgress, now time.Time) {
-	r.sawProgress = true
-	if r.fallbackSpinner != nil {
-		finishProgressBar(r.fallbackSpinner, false)
-		r.fallbackSpinner = nil
-	}
-	if prog.Total == 0 {
-		return
-	}
-	total := prog.Total
-	completed := min(prog.Completed, total)
-	if r.detStarted && total == r.lastTotal && completed < r.lastCompleted {
-		completed = r.lastCompleted
-	}
-	prevStarted := r.detStarted
-	prevTotal := r.lastTotal
-	prevCompleted := r.lastCompleted
-	r.detStarted = true
-	r.lastTotal = total
-	r.lastCompleted = completed
-
-	if r.isTTY {
-		maxTotal := int64(min(total, uint64(math.MaxInt64)))
-		curVal := int64(min(completed, uint64(math.MaxInt64)))
-		if r.detBar == nil {
-			r.detBar = progressbar.NewOptions64(
-				maxTotal,
-				progressbar.OptionSetWriter(r.stderr),
-				progressbar.OptionSetDescription("Syncing to cloud"),
-				progressbar.OptionShowCount(),
-				progressbar.OptionOnCompletion(func() {
-					_, _ = io.WriteString(r.stderr, "\n")
-				}),
-			)
-			_ = r.detBar.Set64(curVal)
-			return
-		}
-		if total != prevTotal {
-			r.detBar.ChangeMax64(maxTotal)
-		}
-		if completed != prevCompleted {
-			_ = r.detBar.Set64(curVal)
-		}
-		return
-	}
-
-	pct := int((completed * 100) / total)
-	shouldPrint := !prevStarted || (!r.printed100 && now.Sub(r.lastNonTTYLogAt) >= r.rt.umountNonTTYLogInterval)
-	if !shouldPrint {
-		return
-	}
-	r.lastNonTTYLogAt = now
-	if completed == total && pct == 100 {
-		r.printed100 = true
-	}
-	fmt.Fprintf(r.stderr, "Syncing to cloud: %d%% (%d/%d)\n", pct, completed, total)
-}
-
-func (r *umountProgressReporter) updateFallback(now, start time.Time) {
-	if r.sawProgress || now.Sub(start) < r.rt.umountFallbackGracePeriod {
-		return
-	}
-	if r.isTTY {
-		if r.fallbackSpinner == nil {
-			r.fallbackSpinner = progressbar.NewOptions64(
-				-1,
-				progressbar.OptionSetWriter(r.stderr),
-				progressbar.OptionSetDescription("Syncing to cloud"),
-				progressbar.OptionSetSpinnerChangeInterval(0),
-				progressbar.OptionSpinnerType(14),
-				progressbar.OptionOnCompletion(func() {
-					_, _ = io.WriteString(r.stderr, "\n")
-				}),
-			)
-			_ = r.fallbackSpinner.Add(1)
-			r.lastFallbackSpinAt = now
-			return
-		}
-		if now.Sub(r.lastFallbackSpinAt) >= r.rt.umountProgressPollInterval {
-			_ = r.fallbackSpinner.Add(1)
-			r.lastFallbackSpinAt = now
-		}
-		return
-	}
-	if !r.fallbackStarted || now.Sub(r.lastFallbackLogAt) >= r.rt.umountFallbackLogInterval {
-		r.fallbackStarted = true
-		r.lastFallbackLogAt = now
-		fmt.Fprintln(r.stderr, "Syncing to cloud...")
-	}
-}
-
-func (r *umountProgressReporter) finish(timedOut bool) {
-	if r.isTTY {
-		finishProgressBar(r.detBar, timedOut)
-		finishProgressBar(r.fallbackSpinner, timedOut)
-		return
-	}
-	if timedOut || !r.detStarted || r.printed100 {
-		return
-	}
-	fmt.Fprintf(r.stderr, "Syncing to cloud: 100%% (%d/%d)\n", r.lastTotal, r.lastTotal)
-	r.printed100 = true
-}
-
-func (rt *cliRuntime) waitMountMetaDrained(stderr io.Writer, metaPath string, meta *mountMeta) error {
-	if stderr == nil {
-		stderr = io.Discard
-	}
-	var rawAdminAddr string
-	if meta != nil {
-		rawAdminAddr = meta.AdminAddr
-	}
-	if rt.isMountMetaDrained(metaPath, meta) {
-		return nil
-	}
-
-	adminAddr := normalizeUmountAdminAddr(rawAdminAddr)
-	hasAdmin := adminAddr != "" && !strings.EqualFold(adminAddr, adminAddrOff)
-	start := time.Now()
-	drainTimeout := rt.umountDrainTimeout
-	if meta != nil && meta.UnmountTimeoutMs > 0 {
-		drainTimeout = time.Duration(meta.UnmountTimeoutMs)*time.Millisecond + rt.umountDrainExitGrace
-	}
-	deadline := start.Add(drainTimeout)
-	reporter := newUmountProgressReporter(rt, stderr)
-	var lastPollAt time.Time
-
-	for {
-		if rt.isMountMetaDrained(metaPath, meta) {
-			reporter.finish(false)
-			return nil
-		}
-		now := time.Now()
-		if now.After(deadline) {
-			reporter.finish(true)
-			return fmt.Errorf("unmount command returned, but timed out waiting for mount process drain and lease release for %s", metaPath)
-		}
-		if hasAdmin && (lastPollAt.IsZero() || now.Sub(lastPollAt) >= rt.umountProgressPollInterval) {
-			lastPollAt = now
-			reqTimeout := min(umountProgressRequestTimeout, max(10*time.Millisecond, time.Until(deadline)))
-			if prog, ok := rt.fetchUnmountProgress(adminAddr, reqTimeout); ok {
-				reporter.updateDeterminate(prog, now)
-			}
-		}
-		reporter.updateFallback(now, start)
-		time.Sleep(rt.umountDrainPollInterval)
-	}
-}
-
-func newUmountCmd(rt *cliRuntime) *cobra.Command {
-	var force bool
+func newUmountCmd(rt *cliRuntime, rootOpts *rootOptions) *cobra.Command {
+	var (
+		force      bool
+		hostSocket string
+		timeout    time.Duration
+	)
 
 	cmd := &cobra.Command{
 		Use:     "umount <mountpoint>",
 		Aliases: []string{"unmount"},
-		Short:   "Unmount a locally mounted virtual disk",
+		Short:   "Unmount a locally mounted virtual disk via the host daemon",
 		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, posArgs []string) error {
-			return rt.runUmount(cmd.ErrOrStderr(), posArgs[0], force)
+			return rt.runUmount(cmd, posArgs[0], force, hostSocket, timeout, rootOpts.jsonOut)
 		},
 	}
 
-	cmd.Flags().BoolVarP(&force, "force", "f", false, "Force or lazy unmount a busy mountpoint")
+	flags := cmd.Flags()
+	flags.BoolVarP(&force, "force", "f", false, "Force or lazy unmount a busy mountpoint")
+	flags.StringVar(&hostSocket, "host-socket", "", "Host daemon Unix socket path, defaults to $BOWL_HOST_SOCKET or "+hostmount.DefaultSocketPath)
+	flags.DurationVar(&timeout, "timeout", defaultHostUmountTimeout, "Timeout waiting for host daemon flush and unmount")
 	return cmd
 }
 
-func (rt *cliRuntime) runUmount(stderr io.Writer, mountpoint string, force bool) error {
-	absMountpoint, err := filepath.Abs(mountpoint)
+func mapHostUmountError(mountPoint, sockPath string, err error) error {
+	if apiErr, ok := errors.AsType[*hostmount.APIError](err); ok {
+		switch apiErr.Code {
+		case hostmount.CodeBusy:
+			return fmt.Errorf("mountpoint %q is busy (%s); close open files or retry with --force", mountPoint, apiErr.Message)
+		case hostmount.CodeNotFound:
+			return fmt.Errorf("mountpoint %q is not an active bowl mount tracked by the host daemon", mountPoint)
+		case hostmount.CodePermissionDenied:
+			return fmt.Errorf("unmount permission denied: %s", apiErr.Message)
+		case hostmount.CodeInvalidArgument:
+			return fmt.Errorf("invalid unmount request: %s", apiErr.Message)
+		default:
+			return fmt.Errorf("unmount failed: %s", apiErr.Message)
+		}
+	}
+	return formatHostSocketConnError(sockPath, err)
+}
+
+func (rt *cliRuntime) runUmount(cmd *cobra.Command, mountpoint string, force bool, hostSocket string, timeout time.Duration, asJSON bool) error {
+	if timeout <= 0 {
+		return usageExitErr(fmt.Errorf("invalid --timeout %v: must be > 0", timeout), false)
+	}
+
+	absMP, err := filepath.Abs(mountpoint)
 	if err != nil {
-		return runtimeExitErr(fmt.Errorf("failed to resolve mountpoint path: %w", err))
+		return usageExitErr(fmt.Errorf("failed to resolve mountpoint path: %w", err), false)
 	}
-	absMountpoint = filepath.Clean(absMountpoint)
+	absMP = filepath.Clean(absMP)
 
-	info, mounted, err := rt.resolveMountPointInfo(absMountpoint)
-	if err != nil {
-		return runtimeExitErr(fmt.Errorf("failed to check mountpoint status: %w", err))
+	sockPath := hostmount.ResolveSocketPath(hostSocket)
+	client := rt.hostMountClientFn(sockPath)
+	defer client.CloseIdleConnections()
+
+	stderr := cmd.ErrOrStderr()
+	fmt.Fprintf(stderr, "Flushing local writes and unmounting %s...\n", absMP)
+
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+
+	resp, umountErr := client.Unmount(ctx, hostmount.UnmountRequest{
+		MountPoint: absMP,
+		Force:      force,
+	})
+	if umountErr != nil {
+		return runtimeExitErr(mapHostUmountError(absMP, sockPath, umountErr))
 	}
-	if !mounted {
-		return runtimeExitErr(fmt.Errorf("path %q is not a mounted filesystem", absMountpoint))
-	}
-	if !info.IsBowl() {
-		fsType := info.FSType
-		if fsType == "" {
-			fsType = "unknown"
+
+	if asJSON {
+		if code := writeDiskJSON(cmd.OutOrStdout(), stderr, resp); code != 0 {
+			return &cliExitError{code: code, silent: true}
 		}
-		return runtimeExitErr(fmt.Errorf("path %q is mounted as %q, not a bowl filesystem", absMountpoint, fsType))
+		return nil
 	}
-	canonMountpoint := info.Path
-
-	binPath, cmdArgs, found := rt.findUmountCommand(canonMountpoint, force)
-	if !found {
-		return runtimeExitErr(errors.New("no system unmount tool found: expected fusermount3, fusermount, or umount"))
-	}
-
-	var (
-		metaPath string
-		meta     mountMeta
-		hasMeta  bool
-	)
-	if !force {
-		metaPath, meta, hasMeta = rt.resolveUmountMountMeta(canonMountpoint)
-	}
-
-	if out, runErr := rt.runCommand(binPath, cmdArgs...); runErr != nil {
-		outStr := string(out)
-		if outStr != "" {
-			return runtimeExitErr(fmt.Errorf("unmount failed: %w\n%s", runErr, outStr))
-		}
-		return runtimeExitErr(fmt.Errorf("unmount failed: %w", runErr))
-	}
-
-	if !force && hasMeta {
-		if drainErr := rt.waitMountMetaDrained(stderr, metaPath, &meta); drainErr != nil {
-			return runtimeExitErr(drainErr)
-		}
-	}
+	fmt.Fprintf(stderr, "Unmounted %s (local writes flushed)\n", absMP)
 	return nil
 }

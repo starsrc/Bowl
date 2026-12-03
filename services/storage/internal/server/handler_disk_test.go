@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"connectrpc.com/connect"
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
 	storagev1 "github.com/starsrc/bowl/gen/go/storage/v1"
@@ -67,26 +68,16 @@ func TestHandlerDisk_LifecycleAndQuotaGuards(t *testing.T) {
 	require.Equal(t, newQuota, updResp.Msg.GetDisk().GetMaxBytes())
 
 	mount := env.mountBranchRW(t, d1.GetDiskId(), defaultBranch(), false)
-	createdFile, err := env.client.Create(ctx, connect.NewRequest(&storagev1.CreateRequest{
-		DiskId:    d1.GetDiskId(),
-		Branch:    defaultBranch(),
-		ParentIno: disk.RootIno,
-		Name:      []byte("blob.bin"),
-		Mode:      0o644,
-		Epoch:     mount.GetEpoch(),
+	d1UUID := uuid.MustParse(d1.GetDiskId())
+	rwCtx := disk.WithWriterEpoch(ctx, mount.GetEpoch())
+	require.NoError(t, env.node.WithDisk(ctx, d1UUID, func(ds *disk.DiskStore) error {
+		createdFile, cErr := ds.Create(rwCtx, defaultBranch(), disk.RootIno, "blob.bin", 0o644, 0, 0)
+		if cErr != nil {
+			return cErr
+		}
+		_, wErr := ds.Write(rwCtx, defaultBranch(), createdFile.Ino, 0, make([]byte, 8192))
+		return wErr
 	}))
-	require.NoError(t, err)
-
-	payload := make([]byte, 8192)
-	_, err = env.client.Write(ctx, connect.NewRequest(&storagev1.WriteRequest{
-		DiskId: d1.GetDiskId(),
-		Branch: defaultBranch(),
-		Ino:    createdFile.Msg.GetInode().GetIno(),
-		Offset: 0,
-		Data:   payload,
-		Epoch:  mount.GetEpoch(),
-	}))
-	require.NoError(t, err)
 
 	tooSmall := uint64(1024)
 	_, err = env.client.UpdateDisk(ctx, connect.NewRequest(&storagev1.UpdateDiskRequest{

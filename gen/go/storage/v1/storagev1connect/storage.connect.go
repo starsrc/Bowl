@@ -33,64 +33,6 @@ const (
 // reflection-formatted method names, remove the leading slash and convert the remaining slash to a
 // period.
 const (
-	// StorageServiceLookupProcedure is the fully-qualified name of the StorageService's Lookup RPC.
-	StorageServiceLookupProcedure = "/storage.v1.StorageService/Lookup"
-	// StorageServiceGetAttrProcedure is the fully-qualified name of the StorageService's GetAttr RPC.
-	StorageServiceGetAttrProcedure = "/storage.v1.StorageService/GetAttr"
-	// StorageServiceSetAttrProcedure is the fully-qualified name of the StorageService's SetAttr RPC.
-	StorageServiceSetAttrProcedure = "/storage.v1.StorageService/SetAttr"
-	// StorageServiceMknodProcedure is the fully-qualified name of the StorageService's Mknod RPC.
-	StorageServiceMknodProcedure = "/storage.v1.StorageService/Mknod"
-	// StorageServiceMkdirProcedure is the fully-qualified name of the StorageService's Mkdir RPC.
-	StorageServiceMkdirProcedure = "/storage.v1.StorageService/Mkdir"
-	// StorageServiceSymlinkProcedure is the fully-qualified name of the StorageService's Symlink RPC.
-	StorageServiceSymlinkProcedure = "/storage.v1.StorageService/Symlink"
-	// StorageServiceReadlinkProcedure is the fully-qualified name of the StorageService's Readlink RPC.
-	StorageServiceReadlinkProcedure = "/storage.v1.StorageService/Readlink"
-	// StorageServiceLinkProcedure is the fully-qualified name of the StorageService's Link RPC.
-	StorageServiceLinkProcedure = "/storage.v1.StorageService/Link"
-	// StorageServiceUnlinkProcedure is the fully-qualified name of the StorageService's Unlink RPC.
-	StorageServiceUnlinkProcedure = "/storage.v1.StorageService/Unlink"
-	// StorageServiceRmdirProcedure is the fully-qualified name of the StorageService's Rmdir RPC.
-	StorageServiceRmdirProcedure = "/storage.v1.StorageService/Rmdir"
-	// StorageServiceRenameProcedure is the fully-qualified name of the StorageService's Rename RPC.
-	StorageServiceRenameProcedure = "/storage.v1.StorageService/Rename"
-	// StorageServiceCreateProcedure is the fully-qualified name of the StorageService's Create RPC.
-	StorageServiceCreateProcedure = "/storage.v1.StorageService/Create"
-	// StorageServiceCreateTmpfileProcedure is the fully-qualified name of the StorageService's
-	// CreateTmpfile RPC.
-	StorageServiceCreateTmpfileProcedure = "/storage.v1.StorageService/CreateTmpfile"
-	// StorageServiceReadProcedure is the fully-qualified name of the StorageService's Read RPC.
-	StorageServiceReadProcedure = "/storage.v1.StorageService/Read"
-	// StorageServiceWriteProcedure is the fully-qualified name of the StorageService's Write RPC.
-	StorageServiceWriteProcedure = "/storage.v1.StorageService/Write"
-	// StorageServiceFsyncProcedure is the fully-qualified name of the StorageService's Fsync RPC.
-	StorageServiceFsyncProcedure = "/storage.v1.StorageService/Fsync"
-	// StorageServiceFsyncDirProcedure is the fully-qualified name of the StorageService's FsyncDir RPC.
-	StorageServiceFsyncDirProcedure = "/storage.v1.StorageService/FsyncDir"
-	// StorageServiceReadDirProcedure is the fully-qualified name of the StorageService's ReadDir RPC.
-	StorageServiceReadDirProcedure = "/storage.v1.StorageService/ReadDir"
-	// StorageServiceReadDirPlusProcedure is the fully-qualified name of the StorageService's
-	// ReadDirPlus RPC.
-	StorageServiceReadDirPlusProcedure = "/storage.v1.StorageService/ReadDirPlus"
-	// StorageServiceFallocateProcedure is the fully-qualified name of the StorageService's Fallocate
-	// RPC.
-	StorageServiceFallocateProcedure = "/storage.v1.StorageService/Fallocate"
-	// StorageServiceSetXattrProcedure is the fully-qualified name of the StorageService's SetXattr RPC.
-	StorageServiceSetXattrProcedure = "/storage.v1.StorageService/SetXattr"
-	// StorageServiceGetXattrProcedure is the fully-qualified name of the StorageService's GetXattr RPC.
-	StorageServiceGetXattrProcedure = "/storage.v1.StorageService/GetXattr"
-	// StorageServiceListXattrProcedure is the fully-qualified name of the StorageService's ListXattr
-	// RPC.
-	StorageServiceListXattrProcedure = "/storage.v1.StorageService/ListXattr"
-	// StorageServiceRemoveXattrProcedure is the fully-qualified name of the StorageService's
-	// RemoveXattr RPC.
-	StorageServiceRemoveXattrProcedure = "/storage.v1.StorageService/RemoveXattr"
-	// StorageServiceStatFSProcedure is the fully-qualified name of the StorageService's StatFS RPC.
-	StorageServiceStatFSProcedure = "/storage.v1.StorageService/StatFS"
-	// StorageServiceReclaimOrphanProcedure is the fully-qualified name of the StorageService's
-	// ReclaimOrphan RPC.
-	StorageServiceReclaimOrphanProcedure = "/storage.v1.StorageService/ReclaimOrphan"
 	// StorageServiceMountBranchProcedure is the fully-qualified name of the StorageService's
 	// MountBranch RPC.
 	StorageServiceMountBranchProcedure = "/storage.v1.StorageService/MountBranch"
@@ -150,6 +92,9 @@ const (
 	// StorageServiceReadCommitNodeProcedure is the fully-qualified name of the StorageService's
 	// ReadCommitNode RPC.
 	StorageServiceReadCommitNodeProcedure = "/storage.v1.StorageService/ReadCommitNode"
+	// StorageServiceReadBranchNodeProcedure is the fully-qualified name of the StorageService's
+	// ReadBranchNode RPC.
+	StorageServiceReadBranchNodeProcedure = "/storage.v1.StorageService/ReadBranchNode"
 	// StorageServiceDiffBranchesProcedure is the fully-qualified name of the StorageService's
 	// DiffBranches RPC.
 	StorageServiceDiffBranchesProcedure = "/storage.v1.StorageService/DiffBranches"
@@ -170,58 +115,6 @@ const (
 
 // StorageServiceClient is a client for the storage.v1.StorageService service.
 type StorageServiceClient interface {
-	// Lookup resolves a single directory entry within a branch.
-	Lookup(context.Context, *connect.Request[v1.LookupRequest]) (*connect.Response[v1.LookupResponse], error)
-	// GetAttr returns inode attributes and FUSE cache timeouts for an inode in a branch.
-	GetAttr(context.Context, *connect.Request[v1.GetAttrRequest]) (*connect.Response[v1.GetAttrResponse], error)
-	// SetAttr applies partial metadata updates to an inode in a branch.
-	SetAttr(context.Context, *connect.Request[v1.SetAttrRequest]) (*connect.Response[v1.SetAttrResponse], error)
-	// Mknod creates a regular file or special node under a parent directory in a branch.
-	Mknod(context.Context, *connect.Request[v1.MknodRequest]) (*connect.Response[v1.MknodResponse], error)
-	// Mkdir creates a subdirectory under a parent directory in a branch.
-	Mkdir(context.Context, *connect.Request[v1.MkdirRequest]) (*connect.Response[v1.MkdirResponse], error)
-	// Symlink creates a symbolic link under a parent directory in a branch.
-	Symlink(context.Context, *connect.Request[v1.SymlinkRequest]) (*connect.Response[v1.SymlinkResponse], error)
-	// Readlink returns the target path of a symbolic link in a branch.
-	Readlink(context.Context, *connect.Request[v1.ReadlinkRequest]) (*connect.Response[v1.ReadlinkResponse], error)
-	// Link creates a hard link in the target parent directory for an existing non-directory inode in a branch.
-	Link(context.Context, *connect.Request[v1.LinkRequest]) (*connect.Response[v1.LinkResponse], error)
-	// Unlink removes a non-directory entry from a parent directory in a branch.
-	Unlink(context.Context, *connect.Request[v1.UnlinkRequest]) (*connect.Response[v1.UnlinkResponse], error)
-	// Rmdir removes an empty subdirectory entry from a parent directory in a branch.
-	Rmdir(context.Context, *connect.Request[v1.RmdirRequest]) (*connect.Response[v1.RmdirResponse], error)
-	// Rename atomically renames, moves, or exchanges directory entries in a branch.
-	Rename(context.Context, *connect.Request[v1.RenameRequest]) (*connect.Response[v1.RenameResponse], error)
-	// Create creates a regular file under a parent directory in a branch.
-	Create(context.Context, *connect.Request[v1.CreateRequest]) (*connect.Response[v1.CreateResponse], error)
-	// CreateTmpfile allocates an anonymous regular-file inode with nlink == 0 in a branch.
-	CreateTmpfile(context.Context, *connect.Request[v1.CreateTmpfileRequest]) (*connect.Response[v1.CreateTmpfileResponse], error)
-	// Read reads up to 4 MiB of file content at an offset in a branch.
-	Read(context.Context, *connect.Request[v1.ReadRequest]) (*connect.Response[v1.ReadResponse], error)
-	// Write writes up to 4 MiB of file content at an offset in a branch.
-	Write(context.Context, *connect.Request[v1.WriteRequest]) (*connect.Response[v1.WriteResponse], error)
-	// Fsync flushes durable state for a file inode in a branch.
-	Fsync(context.Context, *connect.Request[v1.FsyncRequest]) (*connect.Response[v1.FsyncResponse], error)
-	// FsyncDir flushes durable state for a directory inode in a branch.
-	FsyncDir(context.Context, *connect.Request[v1.FsyncDirRequest]) (*connect.Response[v1.FsyncDirResponse], error)
-	// ReadDir returns basic directory entries for a directory in a branch.
-	ReadDir(context.Context, *connect.Request[v1.ReadDirRequest]) (*connect.Response[v1.ReadDirResponse], error)
-	// ReadDirPlus returns directory entries with inline inode attributes and cache timeouts in a branch.
-	ReadDirPlus(context.Context, *connect.Request[v1.ReadDirPlusRequest]) (*connect.Response[v1.ReadDirPlusResponse], error)
-	// Fallocate preallocates or deallocates byte ranges for a regular file in a branch.
-	Fallocate(context.Context, *connect.Request[v1.FallocateRequest]) (*connect.Response[v1.FallocateResponse], error)
-	// SetXattr sets an extended attribute on an inode in a branch.
-	SetXattr(context.Context, *connect.Request[v1.SetXattrRequest]) (*connect.Response[v1.SetXattrResponse], error)
-	// GetXattr reads an extended attribute value from an inode in a branch.
-	GetXattr(context.Context, *connect.Request[v1.GetXattrRequest]) (*connect.Response[v1.GetXattrResponse], error)
-	// ListXattr lists extended attribute names on an inode in a branch.
-	ListXattr(context.Context, *connect.Request[v1.ListXattrRequest]) (*connect.Response[v1.ListXattrResponse], error)
-	// RemoveXattr deletes an extended attribute from an inode in a branch.
-	RemoveXattr(context.Context, *connect.Request[v1.RemoveXattrRequest]) (*connect.Response[v1.RemoveXattrResponse], error)
-	// StatFS returns disk quota and 4096-byte block statistics for a branch.
-	StatFS(context.Context, *connect.Request[v1.StatFSRequest]) (*connect.Response[v1.StatFSResponse], error)
-	// ReclaimOrphan reclaims an orphan inode whose last client handle has closed in a branch.
-	ReclaimOrphan(context.Context, *connect.Request[v1.ReclaimOrphanRequest]) (*connect.Response[v1.ReclaimOrphanResponse], error)
 	// MountBranch acquires a read-only or fenced read-write mount lease on a branch.
 	MountBranch(context.Context, *connect.Request[v1.MountBranchRequest]) (*connect.Response[v1.MountBranchResponse], error)
 	// RenewMount extends an active mount lease on a branch.
@@ -262,6 +155,8 @@ type StorageServiceClient interface {
 	PruneCommits(context.Context, *connect.Request[v1.PruneCommitsRequest]) (*connect.Response[v1.PruneCommitsResponse], error)
 	// ReadCommitNode reads node metadata and file data or symlink target from an immutable commit.
 	ReadCommitNode(context.Context, *connect.Request[v1.ReadCommitNodeRequest]) (*connect.Response[v1.ReadCommitNodeResponse], error)
+	// ReadBranchNode reads node metadata and file data or symlink target from a branch's live view.
+	ReadBranchNode(context.Context, *connect.Request[v1.ReadBranchNodeRequest]) (*connect.Response[v1.ReadBranchNodeResponse], error)
 	// DiffBranches computes the three-way diff and conflicts between source and target branches.
 	DiffBranches(context.Context, *connect.Request[v1.DiffBranchesRequest]) (*connect.Response[v1.DiffResponse], error)
 	// DiffCommits computes the two-way diff between two commits on a disk.
@@ -287,162 +182,6 @@ func NewStorageServiceClient(httpClient connect.HTTPClient, baseURL string, opts
 	baseURL = strings.TrimRight(baseURL, "/")
 	storageServiceMethods := v1.File_storage_v1_storage_proto.Services().ByName("StorageService").Methods()
 	return &storageServiceClient{
-		lookup: connect.NewClient[v1.LookupRequest, v1.LookupResponse](
-			httpClient,
-			baseURL+StorageServiceLookupProcedure,
-			connect.WithSchema(storageServiceMethods.ByName("Lookup")),
-			connect.WithClientOptions(opts...),
-		),
-		getAttr: connect.NewClient[v1.GetAttrRequest, v1.GetAttrResponse](
-			httpClient,
-			baseURL+StorageServiceGetAttrProcedure,
-			connect.WithSchema(storageServiceMethods.ByName("GetAttr")),
-			connect.WithClientOptions(opts...),
-		),
-		setAttr: connect.NewClient[v1.SetAttrRequest, v1.SetAttrResponse](
-			httpClient,
-			baseURL+StorageServiceSetAttrProcedure,
-			connect.WithSchema(storageServiceMethods.ByName("SetAttr")),
-			connect.WithClientOptions(opts...),
-		),
-		mknod: connect.NewClient[v1.MknodRequest, v1.MknodResponse](
-			httpClient,
-			baseURL+StorageServiceMknodProcedure,
-			connect.WithSchema(storageServiceMethods.ByName("Mknod")),
-			connect.WithClientOptions(opts...),
-		),
-		mkdir: connect.NewClient[v1.MkdirRequest, v1.MkdirResponse](
-			httpClient,
-			baseURL+StorageServiceMkdirProcedure,
-			connect.WithSchema(storageServiceMethods.ByName("Mkdir")),
-			connect.WithClientOptions(opts...),
-		),
-		symlink: connect.NewClient[v1.SymlinkRequest, v1.SymlinkResponse](
-			httpClient,
-			baseURL+StorageServiceSymlinkProcedure,
-			connect.WithSchema(storageServiceMethods.ByName("Symlink")),
-			connect.WithClientOptions(opts...),
-		),
-		readlink: connect.NewClient[v1.ReadlinkRequest, v1.ReadlinkResponse](
-			httpClient,
-			baseURL+StorageServiceReadlinkProcedure,
-			connect.WithSchema(storageServiceMethods.ByName("Readlink")),
-			connect.WithClientOptions(opts...),
-		),
-		link: connect.NewClient[v1.LinkRequest, v1.LinkResponse](
-			httpClient,
-			baseURL+StorageServiceLinkProcedure,
-			connect.WithSchema(storageServiceMethods.ByName("Link")),
-			connect.WithClientOptions(opts...),
-		),
-		unlink: connect.NewClient[v1.UnlinkRequest, v1.UnlinkResponse](
-			httpClient,
-			baseURL+StorageServiceUnlinkProcedure,
-			connect.WithSchema(storageServiceMethods.ByName("Unlink")),
-			connect.WithClientOptions(opts...),
-		),
-		rmdir: connect.NewClient[v1.RmdirRequest, v1.RmdirResponse](
-			httpClient,
-			baseURL+StorageServiceRmdirProcedure,
-			connect.WithSchema(storageServiceMethods.ByName("Rmdir")),
-			connect.WithClientOptions(opts...),
-		),
-		rename: connect.NewClient[v1.RenameRequest, v1.RenameResponse](
-			httpClient,
-			baseURL+StorageServiceRenameProcedure,
-			connect.WithSchema(storageServiceMethods.ByName("Rename")),
-			connect.WithClientOptions(opts...),
-		),
-		create: connect.NewClient[v1.CreateRequest, v1.CreateResponse](
-			httpClient,
-			baseURL+StorageServiceCreateProcedure,
-			connect.WithSchema(storageServiceMethods.ByName("Create")),
-			connect.WithClientOptions(opts...),
-		),
-		createTmpfile: connect.NewClient[v1.CreateTmpfileRequest, v1.CreateTmpfileResponse](
-			httpClient,
-			baseURL+StorageServiceCreateTmpfileProcedure,
-			connect.WithSchema(storageServiceMethods.ByName("CreateTmpfile")),
-			connect.WithClientOptions(opts...),
-		),
-		read: connect.NewClient[v1.ReadRequest, v1.ReadResponse](
-			httpClient,
-			baseURL+StorageServiceReadProcedure,
-			connect.WithSchema(storageServiceMethods.ByName("Read")),
-			connect.WithClientOptions(opts...),
-		),
-		write: connect.NewClient[v1.WriteRequest, v1.WriteResponse](
-			httpClient,
-			baseURL+StorageServiceWriteProcedure,
-			connect.WithSchema(storageServiceMethods.ByName("Write")),
-			connect.WithClientOptions(opts...),
-		),
-		fsync: connect.NewClient[v1.FsyncRequest, v1.FsyncResponse](
-			httpClient,
-			baseURL+StorageServiceFsyncProcedure,
-			connect.WithSchema(storageServiceMethods.ByName("Fsync")),
-			connect.WithClientOptions(opts...),
-		),
-		fsyncDir: connect.NewClient[v1.FsyncDirRequest, v1.FsyncDirResponse](
-			httpClient,
-			baseURL+StorageServiceFsyncDirProcedure,
-			connect.WithSchema(storageServiceMethods.ByName("FsyncDir")),
-			connect.WithClientOptions(opts...),
-		),
-		readDir: connect.NewClient[v1.ReadDirRequest, v1.ReadDirResponse](
-			httpClient,
-			baseURL+StorageServiceReadDirProcedure,
-			connect.WithSchema(storageServiceMethods.ByName("ReadDir")),
-			connect.WithClientOptions(opts...),
-		),
-		readDirPlus: connect.NewClient[v1.ReadDirPlusRequest, v1.ReadDirPlusResponse](
-			httpClient,
-			baseURL+StorageServiceReadDirPlusProcedure,
-			connect.WithSchema(storageServiceMethods.ByName("ReadDirPlus")),
-			connect.WithClientOptions(opts...),
-		),
-		fallocate: connect.NewClient[v1.FallocateRequest, v1.FallocateResponse](
-			httpClient,
-			baseURL+StorageServiceFallocateProcedure,
-			connect.WithSchema(storageServiceMethods.ByName("Fallocate")),
-			connect.WithClientOptions(opts...),
-		),
-		setXattr: connect.NewClient[v1.SetXattrRequest, v1.SetXattrResponse](
-			httpClient,
-			baseURL+StorageServiceSetXattrProcedure,
-			connect.WithSchema(storageServiceMethods.ByName("SetXattr")),
-			connect.WithClientOptions(opts...),
-		),
-		getXattr: connect.NewClient[v1.GetXattrRequest, v1.GetXattrResponse](
-			httpClient,
-			baseURL+StorageServiceGetXattrProcedure,
-			connect.WithSchema(storageServiceMethods.ByName("GetXattr")),
-			connect.WithClientOptions(opts...),
-		),
-		listXattr: connect.NewClient[v1.ListXattrRequest, v1.ListXattrResponse](
-			httpClient,
-			baseURL+StorageServiceListXattrProcedure,
-			connect.WithSchema(storageServiceMethods.ByName("ListXattr")),
-			connect.WithClientOptions(opts...),
-		),
-		removeXattr: connect.NewClient[v1.RemoveXattrRequest, v1.RemoveXattrResponse](
-			httpClient,
-			baseURL+StorageServiceRemoveXattrProcedure,
-			connect.WithSchema(storageServiceMethods.ByName("RemoveXattr")),
-			connect.WithClientOptions(opts...),
-		),
-		statFS: connect.NewClient[v1.StatFSRequest, v1.StatFSResponse](
-			httpClient,
-			baseURL+StorageServiceStatFSProcedure,
-			connect.WithSchema(storageServiceMethods.ByName("StatFS")),
-			connect.WithClientOptions(opts...),
-		),
-		reclaimOrphan: connect.NewClient[v1.ReclaimOrphanRequest, v1.ReclaimOrphanResponse](
-			httpClient,
-			baseURL+StorageServiceReclaimOrphanProcedure,
-			connect.WithSchema(storageServiceMethods.ByName("ReclaimOrphan")),
-			connect.WithClientOptions(opts...),
-		),
 		mountBranch: connect.NewClient[v1.MountBranchRequest, v1.MountBranchResponse](
 			httpClient,
 			baseURL+StorageServiceMountBranchProcedure,
@@ -563,6 +302,12 @@ func NewStorageServiceClient(httpClient connect.HTTPClient, baseURL string, opts
 			connect.WithSchema(storageServiceMethods.ByName("ReadCommitNode")),
 			connect.WithClientOptions(opts...),
 		),
+		readBranchNode: connect.NewClient[v1.ReadBranchNodeRequest, v1.ReadBranchNodeResponse](
+			httpClient,
+			baseURL+StorageServiceReadBranchNodeProcedure,
+			connect.WithSchema(storageServiceMethods.ByName("ReadBranchNode")),
+			connect.WithClientOptions(opts...),
+		),
 		diffBranches: connect.NewClient[v1.DiffBranchesRequest, v1.DiffResponse](
 			httpClient,
 			baseURL+StorageServiceDiffBranchesProcedure,
@@ -604,32 +349,6 @@ func NewStorageServiceClient(httpClient connect.HTTPClient, baseURL string, opts
 
 // storageServiceClient implements StorageServiceClient.
 type storageServiceClient struct {
-	lookup         *connect.Client[v1.LookupRequest, v1.LookupResponse]
-	getAttr        *connect.Client[v1.GetAttrRequest, v1.GetAttrResponse]
-	setAttr        *connect.Client[v1.SetAttrRequest, v1.SetAttrResponse]
-	mknod          *connect.Client[v1.MknodRequest, v1.MknodResponse]
-	mkdir          *connect.Client[v1.MkdirRequest, v1.MkdirResponse]
-	symlink        *connect.Client[v1.SymlinkRequest, v1.SymlinkResponse]
-	readlink       *connect.Client[v1.ReadlinkRequest, v1.ReadlinkResponse]
-	link           *connect.Client[v1.LinkRequest, v1.LinkResponse]
-	unlink         *connect.Client[v1.UnlinkRequest, v1.UnlinkResponse]
-	rmdir          *connect.Client[v1.RmdirRequest, v1.RmdirResponse]
-	rename         *connect.Client[v1.RenameRequest, v1.RenameResponse]
-	create         *connect.Client[v1.CreateRequest, v1.CreateResponse]
-	createTmpfile  *connect.Client[v1.CreateTmpfileRequest, v1.CreateTmpfileResponse]
-	read           *connect.Client[v1.ReadRequest, v1.ReadResponse]
-	write          *connect.Client[v1.WriteRequest, v1.WriteResponse]
-	fsync          *connect.Client[v1.FsyncRequest, v1.FsyncResponse]
-	fsyncDir       *connect.Client[v1.FsyncDirRequest, v1.FsyncDirResponse]
-	readDir        *connect.Client[v1.ReadDirRequest, v1.ReadDirResponse]
-	readDirPlus    *connect.Client[v1.ReadDirPlusRequest, v1.ReadDirPlusResponse]
-	fallocate      *connect.Client[v1.FallocateRequest, v1.FallocateResponse]
-	setXattr       *connect.Client[v1.SetXattrRequest, v1.SetXattrResponse]
-	getXattr       *connect.Client[v1.GetXattrRequest, v1.GetXattrResponse]
-	listXattr      *connect.Client[v1.ListXattrRequest, v1.ListXattrResponse]
-	removeXattr    *connect.Client[v1.RemoveXattrRequest, v1.RemoveXattrResponse]
-	statFS         *connect.Client[v1.StatFSRequest, v1.StatFSResponse]
-	reclaimOrphan  *connect.Client[v1.ReclaimOrphanRequest, v1.ReclaimOrphanResponse]
 	mountBranch    *connect.Client[v1.MountBranchRequest, v1.MountBranchResponse]
 	renewMount     *connect.Client[v1.RenewMountRequest, v1.RenewMountResponse]
 	unmountBranch  *connect.Client[v1.UnmountBranchRequest, v1.UnmountBranchResponse]
@@ -650,142 +369,13 @@ type storageServiceClient struct {
 	deleteCommit   *connect.Client[v1.DeleteCommitRequest, v1.DeleteCommitResponse]
 	pruneCommits   *connect.Client[v1.PruneCommitsRequest, v1.PruneCommitsResponse]
 	readCommitNode *connect.Client[v1.ReadCommitNodeRequest, v1.ReadCommitNodeResponse]
+	readBranchNode *connect.Client[v1.ReadBranchNodeRequest, v1.ReadBranchNodeResponse]
 	diffBranches   *connect.Client[v1.DiffBranchesRequest, v1.DiffResponse]
 	diffCommits    *connect.Client[v1.DiffCommitsRequest, v1.DiffResponse]
 	diffWork       *connect.Client[v1.DiffWorkRequest, v1.DiffResponse]
 	bindDiskSync   *connect.Client[v1.BindDiskSyncRequest, v1.BindDiskSyncResponse]
 	syncDisk       *connect.Client[v1.SyncDiskRequest, v1.SyncDiskResponse]
 	runDiskGC      *connect.Client[v1.RunDiskGCRequest, v1.RunDiskGCResponse]
-}
-
-// Lookup calls storage.v1.StorageService.Lookup.
-func (c *storageServiceClient) Lookup(ctx context.Context, req *connect.Request[v1.LookupRequest]) (*connect.Response[v1.LookupResponse], error) {
-	return c.lookup.CallUnary(ctx, req)
-}
-
-// GetAttr calls storage.v1.StorageService.GetAttr.
-func (c *storageServiceClient) GetAttr(ctx context.Context, req *connect.Request[v1.GetAttrRequest]) (*connect.Response[v1.GetAttrResponse], error) {
-	return c.getAttr.CallUnary(ctx, req)
-}
-
-// SetAttr calls storage.v1.StorageService.SetAttr.
-func (c *storageServiceClient) SetAttr(ctx context.Context, req *connect.Request[v1.SetAttrRequest]) (*connect.Response[v1.SetAttrResponse], error) {
-	return c.setAttr.CallUnary(ctx, req)
-}
-
-// Mknod calls storage.v1.StorageService.Mknod.
-func (c *storageServiceClient) Mknod(ctx context.Context, req *connect.Request[v1.MknodRequest]) (*connect.Response[v1.MknodResponse], error) {
-	return c.mknod.CallUnary(ctx, req)
-}
-
-// Mkdir calls storage.v1.StorageService.Mkdir.
-func (c *storageServiceClient) Mkdir(ctx context.Context, req *connect.Request[v1.MkdirRequest]) (*connect.Response[v1.MkdirResponse], error) {
-	return c.mkdir.CallUnary(ctx, req)
-}
-
-// Symlink calls storage.v1.StorageService.Symlink.
-func (c *storageServiceClient) Symlink(ctx context.Context, req *connect.Request[v1.SymlinkRequest]) (*connect.Response[v1.SymlinkResponse], error) {
-	return c.symlink.CallUnary(ctx, req)
-}
-
-// Readlink calls storage.v1.StorageService.Readlink.
-func (c *storageServiceClient) Readlink(ctx context.Context, req *connect.Request[v1.ReadlinkRequest]) (*connect.Response[v1.ReadlinkResponse], error) {
-	return c.readlink.CallUnary(ctx, req)
-}
-
-// Link calls storage.v1.StorageService.Link.
-func (c *storageServiceClient) Link(ctx context.Context, req *connect.Request[v1.LinkRequest]) (*connect.Response[v1.LinkResponse], error) {
-	return c.link.CallUnary(ctx, req)
-}
-
-// Unlink calls storage.v1.StorageService.Unlink.
-func (c *storageServiceClient) Unlink(ctx context.Context, req *connect.Request[v1.UnlinkRequest]) (*connect.Response[v1.UnlinkResponse], error) {
-	return c.unlink.CallUnary(ctx, req)
-}
-
-// Rmdir calls storage.v1.StorageService.Rmdir.
-func (c *storageServiceClient) Rmdir(ctx context.Context, req *connect.Request[v1.RmdirRequest]) (*connect.Response[v1.RmdirResponse], error) {
-	return c.rmdir.CallUnary(ctx, req)
-}
-
-// Rename calls storage.v1.StorageService.Rename.
-func (c *storageServiceClient) Rename(ctx context.Context, req *connect.Request[v1.RenameRequest]) (*connect.Response[v1.RenameResponse], error) {
-	return c.rename.CallUnary(ctx, req)
-}
-
-// Create calls storage.v1.StorageService.Create.
-func (c *storageServiceClient) Create(ctx context.Context, req *connect.Request[v1.CreateRequest]) (*connect.Response[v1.CreateResponse], error) {
-	return c.create.CallUnary(ctx, req)
-}
-
-// CreateTmpfile calls storage.v1.StorageService.CreateTmpfile.
-func (c *storageServiceClient) CreateTmpfile(ctx context.Context, req *connect.Request[v1.CreateTmpfileRequest]) (*connect.Response[v1.CreateTmpfileResponse], error) {
-	return c.createTmpfile.CallUnary(ctx, req)
-}
-
-// Read calls storage.v1.StorageService.Read.
-func (c *storageServiceClient) Read(ctx context.Context, req *connect.Request[v1.ReadRequest]) (*connect.Response[v1.ReadResponse], error) {
-	return c.read.CallUnary(ctx, req)
-}
-
-// Write calls storage.v1.StorageService.Write.
-func (c *storageServiceClient) Write(ctx context.Context, req *connect.Request[v1.WriteRequest]) (*connect.Response[v1.WriteResponse], error) {
-	return c.write.CallUnary(ctx, req)
-}
-
-// Fsync calls storage.v1.StorageService.Fsync.
-func (c *storageServiceClient) Fsync(ctx context.Context, req *connect.Request[v1.FsyncRequest]) (*connect.Response[v1.FsyncResponse], error) {
-	return c.fsync.CallUnary(ctx, req)
-}
-
-// FsyncDir calls storage.v1.StorageService.FsyncDir.
-func (c *storageServiceClient) FsyncDir(ctx context.Context, req *connect.Request[v1.FsyncDirRequest]) (*connect.Response[v1.FsyncDirResponse], error) {
-	return c.fsyncDir.CallUnary(ctx, req)
-}
-
-// ReadDir calls storage.v1.StorageService.ReadDir.
-func (c *storageServiceClient) ReadDir(ctx context.Context, req *connect.Request[v1.ReadDirRequest]) (*connect.Response[v1.ReadDirResponse], error) {
-	return c.readDir.CallUnary(ctx, req)
-}
-
-// ReadDirPlus calls storage.v1.StorageService.ReadDirPlus.
-func (c *storageServiceClient) ReadDirPlus(ctx context.Context, req *connect.Request[v1.ReadDirPlusRequest]) (*connect.Response[v1.ReadDirPlusResponse], error) {
-	return c.readDirPlus.CallUnary(ctx, req)
-}
-
-// Fallocate calls storage.v1.StorageService.Fallocate.
-func (c *storageServiceClient) Fallocate(ctx context.Context, req *connect.Request[v1.FallocateRequest]) (*connect.Response[v1.FallocateResponse], error) {
-	return c.fallocate.CallUnary(ctx, req)
-}
-
-// SetXattr calls storage.v1.StorageService.SetXattr.
-func (c *storageServiceClient) SetXattr(ctx context.Context, req *connect.Request[v1.SetXattrRequest]) (*connect.Response[v1.SetXattrResponse], error) {
-	return c.setXattr.CallUnary(ctx, req)
-}
-
-// GetXattr calls storage.v1.StorageService.GetXattr.
-func (c *storageServiceClient) GetXattr(ctx context.Context, req *connect.Request[v1.GetXattrRequest]) (*connect.Response[v1.GetXattrResponse], error) {
-	return c.getXattr.CallUnary(ctx, req)
-}
-
-// ListXattr calls storage.v1.StorageService.ListXattr.
-func (c *storageServiceClient) ListXattr(ctx context.Context, req *connect.Request[v1.ListXattrRequest]) (*connect.Response[v1.ListXattrResponse], error) {
-	return c.listXattr.CallUnary(ctx, req)
-}
-
-// RemoveXattr calls storage.v1.StorageService.RemoveXattr.
-func (c *storageServiceClient) RemoveXattr(ctx context.Context, req *connect.Request[v1.RemoveXattrRequest]) (*connect.Response[v1.RemoveXattrResponse], error) {
-	return c.removeXattr.CallUnary(ctx, req)
-}
-
-// StatFS calls storage.v1.StorageService.StatFS.
-func (c *storageServiceClient) StatFS(ctx context.Context, req *connect.Request[v1.StatFSRequest]) (*connect.Response[v1.StatFSResponse], error) {
-	return c.statFS.CallUnary(ctx, req)
-}
-
-// ReclaimOrphan calls storage.v1.StorageService.ReclaimOrphan.
-func (c *storageServiceClient) ReclaimOrphan(ctx context.Context, req *connect.Request[v1.ReclaimOrphanRequest]) (*connect.Response[v1.ReclaimOrphanResponse], error) {
-	return c.reclaimOrphan.CallUnary(ctx, req)
 }
 
 // MountBranch calls storage.v1.StorageService.MountBranch.
@@ -888,6 +478,11 @@ func (c *storageServiceClient) ReadCommitNode(ctx context.Context, req *connect.
 	return c.readCommitNode.CallUnary(ctx, req)
 }
 
+// ReadBranchNode calls storage.v1.StorageService.ReadBranchNode.
+func (c *storageServiceClient) ReadBranchNode(ctx context.Context, req *connect.Request[v1.ReadBranchNodeRequest]) (*connect.Response[v1.ReadBranchNodeResponse], error) {
+	return c.readBranchNode.CallUnary(ctx, req)
+}
+
 // DiffBranches calls storage.v1.StorageService.DiffBranches.
 func (c *storageServiceClient) DiffBranches(ctx context.Context, req *connect.Request[v1.DiffBranchesRequest]) (*connect.Response[v1.DiffResponse], error) {
 	return c.diffBranches.CallUnary(ctx, req)
@@ -920,58 +515,6 @@ func (c *storageServiceClient) RunDiskGC(ctx context.Context, req *connect.Reque
 
 // StorageServiceHandler is an implementation of the storage.v1.StorageService service.
 type StorageServiceHandler interface {
-	// Lookup resolves a single directory entry within a branch.
-	Lookup(context.Context, *connect.Request[v1.LookupRequest]) (*connect.Response[v1.LookupResponse], error)
-	// GetAttr returns inode attributes and FUSE cache timeouts for an inode in a branch.
-	GetAttr(context.Context, *connect.Request[v1.GetAttrRequest]) (*connect.Response[v1.GetAttrResponse], error)
-	// SetAttr applies partial metadata updates to an inode in a branch.
-	SetAttr(context.Context, *connect.Request[v1.SetAttrRequest]) (*connect.Response[v1.SetAttrResponse], error)
-	// Mknod creates a regular file or special node under a parent directory in a branch.
-	Mknod(context.Context, *connect.Request[v1.MknodRequest]) (*connect.Response[v1.MknodResponse], error)
-	// Mkdir creates a subdirectory under a parent directory in a branch.
-	Mkdir(context.Context, *connect.Request[v1.MkdirRequest]) (*connect.Response[v1.MkdirResponse], error)
-	// Symlink creates a symbolic link under a parent directory in a branch.
-	Symlink(context.Context, *connect.Request[v1.SymlinkRequest]) (*connect.Response[v1.SymlinkResponse], error)
-	// Readlink returns the target path of a symbolic link in a branch.
-	Readlink(context.Context, *connect.Request[v1.ReadlinkRequest]) (*connect.Response[v1.ReadlinkResponse], error)
-	// Link creates a hard link in the target parent directory for an existing non-directory inode in a branch.
-	Link(context.Context, *connect.Request[v1.LinkRequest]) (*connect.Response[v1.LinkResponse], error)
-	// Unlink removes a non-directory entry from a parent directory in a branch.
-	Unlink(context.Context, *connect.Request[v1.UnlinkRequest]) (*connect.Response[v1.UnlinkResponse], error)
-	// Rmdir removes an empty subdirectory entry from a parent directory in a branch.
-	Rmdir(context.Context, *connect.Request[v1.RmdirRequest]) (*connect.Response[v1.RmdirResponse], error)
-	// Rename atomically renames, moves, or exchanges directory entries in a branch.
-	Rename(context.Context, *connect.Request[v1.RenameRequest]) (*connect.Response[v1.RenameResponse], error)
-	// Create creates a regular file under a parent directory in a branch.
-	Create(context.Context, *connect.Request[v1.CreateRequest]) (*connect.Response[v1.CreateResponse], error)
-	// CreateTmpfile allocates an anonymous regular-file inode with nlink == 0 in a branch.
-	CreateTmpfile(context.Context, *connect.Request[v1.CreateTmpfileRequest]) (*connect.Response[v1.CreateTmpfileResponse], error)
-	// Read reads up to 4 MiB of file content at an offset in a branch.
-	Read(context.Context, *connect.Request[v1.ReadRequest]) (*connect.Response[v1.ReadResponse], error)
-	// Write writes up to 4 MiB of file content at an offset in a branch.
-	Write(context.Context, *connect.Request[v1.WriteRequest]) (*connect.Response[v1.WriteResponse], error)
-	// Fsync flushes durable state for a file inode in a branch.
-	Fsync(context.Context, *connect.Request[v1.FsyncRequest]) (*connect.Response[v1.FsyncResponse], error)
-	// FsyncDir flushes durable state for a directory inode in a branch.
-	FsyncDir(context.Context, *connect.Request[v1.FsyncDirRequest]) (*connect.Response[v1.FsyncDirResponse], error)
-	// ReadDir returns basic directory entries for a directory in a branch.
-	ReadDir(context.Context, *connect.Request[v1.ReadDirRequest]) (*connect.Response[v1.ReadDirResponse], error)
-	// ReadDirPlus returns directory entries with inline inode attributes and cache timeouts in a branch.
-	ReadDirPlus(context.Context, *connect.Request[v1.ReadDirPlusRequest]) (*connect.Response[v1.ReadDirPlusResponse], error)
-	// Fallocate preallocates or deallocates byte ranges for a regular file in a branch.
-	Fallocate(context.Context, *connect.Request[v1.FallocateRequest]) (*connect.Response[v1.FallocateResponse], error)
-	// SetXattr sets an extended attribute on an inode in a branch.
-	SetXattr(context.Context, *connect.Request[v1.SetXattrRequest]) (*connect.Response[v1.SetXattrResponse], error)
-	// GetXattr reads an extended attribute value from an inode in a branch.
-	GetXattr(context.Context, *connect.Request[v1.GetXattrRequest]) (*connect.Response[v1.GetXattrResponse], error)
-	// ListXattr lists extended attribute names on an inode in a branch.
-	ListXattr(context.Context, *connect.Request[v1.ListXattrRequest]) (*connect.Response[v1.ListXattrResponse], error)
-	// RemoveXattr deletes an extended attribute from an inode in a branch.
-	RemoveXattr(context.Context, *connect.Request[v1.RemoveXattrRequest]) (*connect.Response[v1.RemoveXattrResponse], error)
-	// StatFS returns disk quota and 4096-byte block statistics for a branch.
-	StatFS(context.Context, *connect.Request[v1.StatFSRequest]) (*connect.Response[v1.StatFSResponse], error)
-	// ReclaimOrphan reclaims an orphan inode whose last client handle has closed in a branch.
-	ReclaimOrphan(context.Context, *connect.Request[v1.ReclaimOrphanRequest]) (*connect.Response[v1.ReclaimOrphanResponse], error)
 	// MountBranch acquires a read-only or fenced read-write mount lease on a branch.
 	MountBranch(context.Context, *connect.Request[v1.MountBranchRequest]) (*connect.Response[v1.MountBranchResponse], error)
 	// RenewMount extends an active mount lease on a branch.
@@ -1012,6 +555,8 @@ type StorageServiceHandler interface {
 	PruneCommits(context.Context, *connect.Request[v1.PruneCommitsRequest]) (*connect.Response[v1.PruneCommitsResponse], error)
 	// ReadCommitNode reads node metadata and file data or symlink target from an immutable commit.
 	ReadCommitNode(context.Context, *connect.Request[v1.ReadCommitNodeRequest]) (*connect.Response[v1.ReadCommitNodeResponse], error)
+	// ReadBranchNode reads node metadata and file data or symlink target from a branch's live view.
+	ReadBranchNode(context.Context, *connect.Request[v1.ReadBranchNodeRequest]) (*connect.Response[v1.ReadBranchNodeResponse], error)
 	// DiffBranches computes the three-way diff and conflicts between source and target branches.
 	DiffBranches(context.Context, *connect.Request[v1.DiffBranchesRequest]) (*connect.Response[v1.DiffResponse], error)
 	// DiffCommits computes the two-way diff between two commits on a disk.
@@ -1033,162 +578,6 @@ type StorageServiceHandler interface {
 // and JSON codecs. They also support gzip compression.
 func NewStorageServiceHandler(svc StorageServiceHandler, opts ...connect.HandlerOption) (string, http.Handler) {
 	storageServiceMethods := v1.File_storage_v1_storage_proto.Services().ByName("StorageService").Methods()
-	storageServiceLookupHandler := connect.NewUnaryHandler(
-		StorageServiceLookupProcedure,
-		svc.Lookup,
-		connect.WithSchema(storageServiceMethods.ByName("Lookup")),
-		connect.WithHandlerOptions(opts...),
-	)
-	storageServiceGetAttrHandler := connect.NewUnaryHandler(
-		StorageServiceGetAttrProcedure,
-		svc.GetAttr,
-		connect.WithSchema(storageServiceMethods.ByName("GetAttr")),
-		connect.WithHandlerOptions(opts...),
-	)
-	storageServiceSetAttrHandler := connect.NewUnaryHandler(
-		StorageServiceSetAttrProcedure,
-		svc.SetAttr,
-		connect.WithSchema(storageServiceMethods.ByName("SetAttr")),
-		connect.WithHandlerOptions(opts...),
-	)
-	storageServiceMknodHandler := connect.NewUnaryHandler(
-		StorageServiceMknodProcedure,
-		svc.Mknod,
-		connect.WithSchema(storageServiceMethods.ByName("Mknod")),
-		connect.WithHandlerOptions(opts...),
-	)
-	storageServiceMkdirHandler := connect.NewUnaryHandler(
-		StorageServiceMkdirProcedure,
-		svc.Mkdir,
-		connect.WithSchema(storageServiceMethods.ByName("Mkdir")),
-		connect.WithHandlerOptions(opts...),
-	)
-	storageServiceSymlinkHandler := connect.NewUnaryHandler(
-		StorageServiceSymlinkProcedure,
-		svc.Symlink,
-		connect.WithSchema(storageServiceMethods.ByName("Symlink")),
-		connect.WithHandlerOptions(opts...),
-	)
-	storageServiceReadlinkHandler := connect.NewUnaryHandler(
-		StorageServiceReadlinkProcedure,
-		svc.Readlink,
-		connect.WithSchema(storageServiceMethods.ByName("Readlink")),
-		connect.WithHandlerOptions(opts...),
-	)
-	storageServiceLinkHandler := connect.NewUnaryHandler(
-		StorageServiceLinkProcedure,
-		svc.Link,
-		connect.WithSchema(storageServiceMethods.ByName("Link")),
-		connect.WithHandlerOptions(opts...),
-	)
-	storageServiceUnlinkHandler := connect.NewUnaryHandler(
-		StorageServiceUnlinkProcedure,
-		svc.Unlink,
-		connect.WithSchema(storageServiceMethods.ByName("Unlink")),
-		connect.WithHandlerOptions(opts...),
-	)
-	storageServiceRmdirHandler := connect.NewUnaryHandler(
-		StorageServiceRmdirProcedure,
-		svc.Rmdir,
-		connect.WithSchema(storageServiceMethods.ByName("Rmdir")),
-		connect.WithHandlerOptions(opts...),
-	)
-	storageServiceRenameHandler := connect.NewUnaryHandler(
-		StorageServiceRenameProcedure,
-		svc.Rename,
-		connect.WithSchema(storageServiceMethods.ByName("Rename")),
-		connect.WithHandlerOptions(opts...),
-	)
-	storageServiceCreateHandler := connect.NewUnaryHandler(
-		StorageServiceCreateProcedure,
-		svc.Create,
-		connect.WithSchema(storageServiceMethods.ByName("Create")),
-		connect.WithHandlerOptions(opts...),
-	)
-	storageServiceCreateTmpfileHandler := connect.NewUnaryHandler(
-		StorageServiceCreateTmpfileProcedure,
-		svc.CreateTmpfile,
-		connect.WithSchema(storageServiceMethods.ByName("CreateTmpfile")),
-		connect.WithHandlerOptions(opts...),
-	)
-	storageServiceReadHandler := connect.NewUnaryHandler(
-		StorageServiceReadProcedure,
-		svc.Read,
-		connect.WithSchema(storageServiceMethods.ByName("Read")),
-		connect.WithHandlerOptions(opts...),
-	)
-	storageServiceWriteHandler := connect.NewUnaryHandler(
-		StorageServiceWriteProcedure,
-		svc.Write,
-		connect.WithSchema(storageServiceMethods.ByName("Write")),
-		connect.WithHandlerOptions(opts...),
-	)
-	storageServiceFsyncHandler := connect.NewUnaryHandler(
-		StorageServiceFsyncProcedure,
-		svc.Fsync,
-		connect.WithSchema(storageServiceMethods.ByName("Fsync")),
-		connect.WithHandlerOptions(opts...),
-	)
-	storageServiceFsyncDirHandler := connect.NewUnaryHandler(
-		StorageServiceFsyncDirProcedure,
-		svc.FsyncDir,
-		connect.WithSchema(storageServiceMethods.ByName("FsyncDir")),
-		connect.WithHandlerOptions(opts...),
-	)
-	storageServiceReadDirHandler := connect.NewUnaryHandler(
-		StorageServiceReadDirProcedure,
-		svc.ReadDir,
-		connect.WithSchema(storageServiceMethods.ByName("ReadDir")),
-		connect.WithHandlerOptions(opts...),
-	)
-	storageServiceReadDirPlusHandler := connect.NewUnaryHandler(
-		StorageServiceReadDirPlusProcedure,
-		svc.ReadDirPlus,
-		connect.WithSchema(storageServiceMethods.ByName("ReadDirPlus")),
-		connect.WithHandlerOptions(opts...),
-	)
-	storageServiceFallocateHandler := connect.NewUnaryHandler(
-		StorageServiceFallocateProcedure,
-		svc.Fallocate,
-		connect.WithSchema(storageServiceMethods.ByName("Fallocate")),
-		connect.WithHandlerOptions(opts...),
-	)
-	storageServiceSetXattrHandler := connect.NewUnaryHandler(
-		StorageServiceSetXattrProcedure,
-		svc.SetXattr,
-		connect.WithSchema(storageServiceMethods.ByName("SetXattr")),
-		connect.WithHandlerOptions(opts...),
-	)
-	storageServiceGetXattrHandler := connect.NewUnaryHandler(
-		StorageServiceGetXattrProcedure,
-		svc.GetXattr,
-		connect.WithSchema(storageServiceMethods.ByName("GetXattr")),
-		connect.WithHandlerOptions(opts...),
-	)
-	storageServiceListXattrHandler := connect.NewUnaryHandler(
-		StorageServiceListXattrProcedure,
-		svc.ListXattr,
-		connect.WithSchema(storageServiceMethods.ByName("ListXattr")),
-		connect.WithHandlerOptions(opts...),
-	)
-	storageServiceRemoveXattrHandler := connect.NewUnaryHandler(
-		StorageServiceRemoveXattrProcedure,
-		svc.RemoveXattr,
-		connect.WithSchema(storageServiceMethods.ByName("RemoveXattr")),
-		connect.WithHandlerOptions(opts...),
-	)
-	storageServiceStatFSHandler := connect.NewUnaryHandler(
-		StorageServiceStatFSProcedure,
-		svc.StatFS,
-		connect.WithSchema(storageServiceMethods.ByName("StatFS")),
-		connect.WithHandlerOptions(opts...),
-	)
-	storageServiceReclaimOrphanHandler := connect.NewUnaryHandler(
-		StorageServiceReclaimOrphanProcedure,
-		svc.ReclaimOrphan,
-		connect.WithSchema(storageServiceMethods.ByName("ReclaimOrphan")),
-		connect.WithHandlerOptions(opts...),
-	)
 	storageServiceMountBranchHandler := connect.NewUnaryHandler(
 		StorageServiceMountBranchProcedure,
 		svc.MountBranch,
@@ -1309,6 +698,12 @@ func NewStorageServiceHandler(svc StorageServiceHandler, opts ...connect.Handler
 		connect.WithSchema(storageServiceMethods.ByName("ReadCommitNode")),
 		connect.WithHandlerOptions(opts...),
 	)
+	storageServiceReadBranchNodeHandler := connect.NewUnaryHandler(
+		StorageServiceReadBranchNodeProcedure,
+		svc.ReadBranchNode,
+		connect.WithSchema(storageServiceMethods.ByName("ReadBranchNode")),
+		connect.WithHandlerOptions(opts...),
+	)
 	storageServiceDiffBranchesHandler := connect.NewUnaryHandler(
 		StorageServiceDiffBranchesProcedure,
 		svc.DiffBranches,
@@ -1347,58 +742,6 @@ func NewStorageServiceHandler(svc StorageServiceHandler, opts ...connect.Handler
 	)
 	return "/storage.v1.StorageService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case StorageServiceLookupProcedure:
-			storageServiceLookupHandler.ServeHTTP(w, r)
-		case StorageServiceGetAttrProcedure:
-			storageServiceGetAttrHandler.ServeHTTP(w, r)
-		case StorageServiceSetAttrProcedure:
-			storageServiceSetAttrHandler.ServeHTTP(w, r)
-		case StorageServiceMknodProcedure:
-			storageServiceMknodHandler.ServeHTTP(w, r)
-		case StorageServiceMkdirProcedure:
-			storageServiceMkdirHandler.ServeHTTP(w, r)
-		case StorageServiceSymlinkProcedure:
-			storageServiceSymlinkHandler.ServeHTTP(w, r)
-		case StorageServiceReadlinkProcedure:
-			storageServiceReadlinkHandler.ServeHTTP(w, r)
-		case StorageServiceLinkProcedure:
-			storageServiceLinkHandler.ServeHTTP(w, r)
-		case StorageServiceUnlinkProcedure:
-			storageServiceUnlinkHandler.ServeHTTP(w, r)
-		case StorageServiceRmdirProcedure:
-			storageServiceRmdirHandler.ServeHTTP(w, r)
-		case StorageServiceRenameProcedure:
-			storageServiceRenameHandler.ServeHTTP(w, r)
-		case StorageServiceCreateProcedure:
-			storageServiceCreateHandler.ServeHTTP(w, r)
-		case StorageServiceCreateTmpfileProcedure:
-			storageServiceCreateTmpfileHandler.ServeHTTP(w, r)
-		case StorageServiceReadProcedure:
-			storageServiceReadHandler.ServeHTTP(w, r)
-		case StorageServiceWriteProcedure:
-			storageServiceWriteHandler.ServeHTTP(w, r)
-		case StorageServiceFsyncProcedure:
-			storageServiceFsyncHandler.ServeHTTP(w, r)
-		case StorageServiceFsyncDirProcedure:
-			storageServiceFsyncDirHandler.ServeHTTP(w, r)
-		case StorageServiceReadDirProcedure:
-			storageServiceReadDirHandler.ServeHTTP(w, r)
-		case StorageServiceReadDirPlusProcedure:
-			storageServiceReadDirPlusHandler.ServeHTTP(w, r)
-		case StorageServiceFallocateProcedure:
-			storageServiceFallocateHandler.ServeHTTP(w, r)
-		case StorageServiceSetXattrProcedure:
-			storageServiceSetXattrHandler.ServeHTTP(w, r)
-		case StorageServiceGetXattrProcedure:
-			storageServiceGetXattrHandler.ServeHTTP(w, r)
-		case StorageServiceListXattrProcedure:
-			storageServiceListXattrHandler.ServeHTTP(w, r)
-		case StorageServiceRemoveXattrProcedure:
-			storageServiceRemoveXattrHandler.ServeHTTP(w, r)
-		case StorageServiceStatFSProcedure:
-			storageServiceStatFSHandler.ServeHTTP(w, r)
-		case StorageServiceReclaimOrphanProcedure:
-			storageServiceReclaimOrphanHandler.ServeHTTP(w, r)
 		case StorageServiceMountBranchProcedure:
 			storageServiceMountBranchHandler.ServeHTTP(w, r)
 		case StorageServiceRenewMountProcedure:
@@ -1439,6 +782,8 @@ func NewStorageServiceHandler(svc StorageServiceHandler, opts ...connect.Handler
 			storageServicePruneCommitsHandler.ServeHTTP(w, r)
 		case StorageServiceReadCommitNodeProcedure:
 			storageServiceReadCommitNodeHandler.ServeHTTP(w, r)
+		case StorageServiceReadBranchNodeProcedure:
+			storageServiceReadBranchNodeHandler.ServeHTTP(w, r)
 		case StorageServiceDiffBranchesProcedure:
 			storageServiceDiffBranchesHandler.ServeHTTP(w, r)
 		case StorageServiceDiffCommitsProcedure:
@@ -1459,110 +804,6 @@ func NewStorageServiceHandler(svc StorageServiceHandler, opts ...connect.Handler
 
 // UnimplementedStorageServiceHandler returns CodeUnimplemented from all methods.
 type UnimplementedStorageServiceHandler struct{}
-
-func (UnimplementedStorageServiceHandler) Lookup(context.Context, *connect.Request[v1.LookupRequest]) (*connect.Response[v1.LookupResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("storage.v1.StorageService.Lookup is not implemented"))
-}
-
-func (UnimplementedStorageServiceHandler) GetAttr(context.Context, *connect.Request[v1.GetAttrRequest]) (*connect.Response[v1.GetAttrResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("storage.v1.StorageService.GetAttr is not implemented"))
-}
-
-func (UnimplementedStorageServiceHandler) SetAttr(context.Context, *connect.Request[v1.SetAttrRequest]) (*connect.Response[v1.SetAttrResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("storage.v1.StorageService.SetAttr is not implemented"))
-}
-
-func (UnimplementedStorageServiceHandler) Mknod(context.Context, *connect.Request[v1.MknodRequest]) (*connect.Response[v1.MknodResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("storage.v1.StorageService.Mknod is not implemented"))
-}
-
-func (UnimplementedStorageServiceHandler) Mkdir(context.Context, *connect.Request[v1.MkdirRequest]) (*connect.Response[v1.MkdirResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("storage.v1.StorageService.Mkdir is not implemented"))
-}
-
-func (UnimplementedStorageServiceHandler) Symlink(context.Context, *connect.Request[v1.SymlinkRequest]) (*connect.Response[v1.SymlinkResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("storage.v1.StorageService.Symlink is not implemented"))
-}
-
-func (UnimplementedStorageServiceHandler) Readlink(context.Context, *connect.Request[v1.ReadlinkRequest]) (*connect.Response[v1.ReadlinkResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("storage.v1.StorageService.Readlink is not implemented"))
-}
-
-func (UnimplementedStorageServiceHandler) Link(context.Context, *connect.Request[v1.LinkRequest]) (*connect.Response[v1.LinkResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("storage.v1.StorageService.Link is not implemented"))
-}
-
-func (UnimplementedStorageServiceHandler) Unlink(context.Context, *connect.Request[v1.UnlinkRequest]) (*connect.Response[v1.UnlinkResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("storage.v1.StorageService.Unlink is not implemented"))
-}
-
-func (UnimplementedStorageServiceHandler) Rmdir(context.Context, *connect.Request[v1.RmdirRequest]) (*connect.Response[v1.RmdirResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("storage.v1.StorageService.Rmdir is not implemented"))
-}
-
-func (UnimplementedStorageServiceHandler) Rename(context.Context, *connect.Request[v1.RenameRequest]) (*connect.Response[v1.RenameResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("storage.v1.StorageService.Rename is not implemented"))
-}
-
-func (UnimplementedStorageServiceHandler) Create(context.Context, *connect.Request[v1.CreateRequest]) (*connect.Response[v1.CreateResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("storage.v1.StorageService.Create is not implemented"))
-}
-
-func (UnimplementedStorageServiceHandler) CreateTmpfile(context.Context, *connect.Request[v1.CreateTmpfileRequest]) (*connect.Response[v1.CreateTmpfileResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("storage.v1.StorageService.CreateTmpfile is not implemented"))
-}
-
-func (UnimplementedStorageServiceHandler) Read(context.Context, *connect.Request[v1.ReadRequest]) (*connect.Response[v1.ReadResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("storage.v1.StorageService.Read is not implemented"))
-}
-
-func (UnimplementedStorageServiceHandler) Write(context.Context, *connect.Request[v1.WriteRequest]) (*connect.Response[v1.WriteResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("storage.v1.StorageService.Write is not implemented"))
-}
-
-func (UnimplementedStorageServiceHandler) Fsync(context.Context, *connect.Request[v1.FsyncRequest]) (*connect.Response[v1.FsyncResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("storage.v1.StorageService.Fsync is not implemented"))
-}
-
-func (UnimplementedStorageServiceHandler) FsyncDir(context.Context, *connect.Request[v1.FsyncDirRequest]) (*connect.Response[v1.FsyncDirResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("storage.v1.StorageService.FsyncDir is not implemented"))
-}
-
-func (UnimplementedStorageServiceHandler) ReadDir(context.Context, *connect.Request[v1.ReadDirRequest]) (*connect.Response[v1.ReadDirResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("storage.v1.StorageService.ReadDir is not implemented"))
-}
-
-func (UnimplementedStorageServiceHandler) ReadDirPlus(context.Context, *connect.Request[v1.ReadDirPlusRequest]) (*connect.Response[v1.ReadDirPlusResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("storage.v1.StorageService.ReadDirPlus is not implemented"))
-}
-
-func (UnimplementedStorageServiceHandler) Fallocate(context.Context, *connect.Request[v1.FallocateRequest]) (*connect.Response[v1.FallocateResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("storage.v1.StorageService.Fallocate is not implemented"))
-}
-
-func (UnimplementedStorageServiceHandler) SetXattr(context.Context, *connect.Request[v1.SetXattrRequest]) (*connect.Response[v1.SetXattrResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("storage.v1.StorageService.SetXattr is not implemented"))
-}
-
-func (UnimplementedStorageServiceHandler) GetXattr(context.Context, *connect.Request[v1.GetXattrRequest]) (*connect.Response[v1.GetXattrResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("storage.v1.StorageService.GetXattr is not implemented"))
-}
-
-func (UnimplementedStorageServiceHandler) ListXattr(context.Context, *connect.Request[v1.ListXattrRequest]) (*connect.Response[v1.ListXattrResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("storage.v1.StorageService.ListXattr is not implemented"))
-}
-
-func (UnimplementedStorageServiceHandler) RemoveXattr(context.Context, *connect.Request[v1.RemoveXattrRequest]) (*connect.Response[v1.RemoveXattrResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("storage.v1.StorageService.RemoveXattr is not implemented"))
-}
-
-func (UnimplementedStorageServiceHandler) StatFS(context.Context, *connect.Request[v1.StatFSRequest]) (*connect.Response[v1.StatFSResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("storage.v1.StorageService.StatFS is not implemented"))
-}
-
-func (UnimplementedStorageServiceHandler) ReclaimOrphan(context.Context, *connect.Request[v1.ReclaimOrphanRequest]) (*connect.Response[v1.ReclaimOrphanResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("storage.v1.StorageService.ReclaimOrphan is not implemented"))
-}
 
 func (UnimplementedStorageServiceHandler) MountBranch(context.Context, *connect.Request[v1.MountBranchRequest]) (*connect.Response[v1.MountBranchResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("storage.v1.StorageService.MountBranch is not implemented"))
@@ -1642,6 +883,10 @@ func (UnimplementedStorageServiceHandler) PruneCommits(context.Context, *connect
 
 func (UnimplementedStorageServiceHandler) ReadCommitNode(context.Context, *connect.Request[v1.ReadCommitNodeRequest]) (*connect.Response[v1.ReadCommitNodeResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("storage.v1.StorageService.ReadCommitNode is not implemented"))
+}
+
+func (UnimplementedStorageServiceHandler) ReadBranchNode(context.Context, *connect.Request[v1.ReadBranchNodeRequest]) (*connect.Response[v1.ReadBranchNodeResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("storage.v1.StorageService.ReadBranchNode is not implemented"))
 }
 
 func (UnimplementedStorageServiceHandler) DiffBranches(context.Context, *connect.Request[v1.DiffBranchesRequest]) (*connect.Response[v1.DiffResponse], error) {

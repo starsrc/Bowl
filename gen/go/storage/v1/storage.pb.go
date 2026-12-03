@@ -468,3764 +468,6 @@ func (GCMode) EnumDescriptor() ([]byte, []int) {
 	return file_storage_v1_storage_proto_rawDescGZIP(), []int{7}
 }
 
-// LookupRequest defines input parameters for Lookup.
-type LookupRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	ParentIno     uint64                 `protobuf:"varint,1,opt,name=parent_ino,json=parentIno,proto3" json:"parent_ino,omitempty"`
-	Name          []byte                 `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
-	DiskId        string                 `protobuf:"bytes,3,opt,name=disk_id,json=diskId,proto3" json:"disk_id,omitempty"`
-	Branch        string                 `protobuf:"bytes,4,opt,name=branch,proto3" json:"branch,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *LookupRequest) Reset() {
-	*x = LookupRequest{}
-	mi := &file_storage_v1_storage_proto_msgTypes[0]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *LookupRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*LookupRequest) ProtoMessage() {}
-
-func (x *LookupRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_storage_v1_storage_proto_msgTypes[0]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use LookupRequest.ProtoReflect.Descriptor instead.
-func (*LookupRequest) Descriptor() ([]byte, []int) {
-	return file_storage_v1_storage_proto_rawDescGZIP(), []int{0}
-}
-
-func (x *LookupRequest) GetParentIno() uint64 {
-	if x != nil {
-		return x.ParentIno
-	}
-	return 0
-}
-
-func (x *LookupRequest) GetName() []byte {
-	if x != nil {
-		return x.Name
-	}
-	return nil
-}
-
-func (x *LookupRequest) GetDiskId() string {
-	if x != nil {
-		return x.DiskId
-	}
-	return ""
-}
-
-func (x *LookupRequest) GetBranch() string {
-	if x != nil {
-		return x.Branch
-	}
-	return ""
-}
-
-// LookupResponse returns the resolved inode and FUSE cache timeouts.
-type LookupResponse struct {
-	state               protoimpl.MessageState `protogen:"open.v1"`
-	Inode               *Inode                 `protobuf:"bytes,1,opt,name=inode,proto3" json:"inode,omitempty"`
-	EntryTimeoutSeconds float64                `protobuf:"fixed64,2,opt,name=entry_timeout_seconds,json=entryTimeoutSeconds,proto3" json:"entry_timeout_seconds,omitempty"`
-	AttrTimeoutSeconds  float64                `protobuf:"fixed64,3,opt,name=attr_timeout_seconds,json=attrTimeoutSeconds,proto3" json:"attr_timeout_seconds,omitempty"`
-	unknownFields       protoimpl.UnknownFields
-	sizeCache           protoimpl.SizeCache
-}
-
-func (x *LookupResponse) Reset() {
-	*x = LookupResponse{}
-	mi := &file_storage_v1_storage_proto_msgTypes[1]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *LookupResponse) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*LookupResponse) ProtoMessage() {}
-
-func (x *LookupResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_storage_v1_storage_proto_msgTypes[1]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use LookupResponse.ProtoReflect.Descriptor instead.
-func (*LookupResponse) Descriptor() ([]byte, []int) {
-	return file_storage_v1_storage_proto_rawDescGZIP(), []int{1}
-}
-
-func (x *LookupResponse) GetInode() *Inode {
-	if x != nil {
-		return x.Inode
-	}
-	return nil
-}
-
-func (x *LookupResponse) GetEntryTimeoutSeconds() float64 {
-	if x != nil {
-		return x.EntryTimeoutSeconds
-	}
-	return 0
-}
-
-func (x *LookupResponse) GetAttrTimeoutSeconds() float64 {
-	if x != nil {
-		return x.AttrTimeoutSeconds
-	}
-	return 0
-}
-
-// GetAttrRequest defines input parameters for GetAttr.
-type GetAttrRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Ino           uint64                 `protobuf:"varint,1,opt,name=ino,proto3" json:"ino,omitempty"`
-	DiskId        string                 `protobuf:"bytes,2,opt,name=disk_id,json=diskId,proto3" json:"disk_id,omitempty"`
-	Branch        string                 `protobuf:"bytes,3,opt,name=branch,proto3" json:"branch,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *GetAttrRequest) Reset() {
-	*x = GetAttrRequest{}
-	mi := &file_storage_v1_storage_proto_msgTypes[2]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *GetAttrRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*GetAttrRequest) ProtoMessage() {}
-
-func (x *GetAttrRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_storage_v1_storage_proto_msgTypes[2]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use GetAttrRequest.ProtoReflect.Descriptor instead.
-func (*GetAttrRequest) Descriptor() ([]byte, []int) {
-	return file_storage_v1_storage_proto_rawDescGZIP(), []int{2}
-}
-
-func (x *GetAttrRequest) GetIno() uint64 {
-	if x != nil {
-		return x.Ino
-	}
-	return 0
-}
-
-func (x *GetAttrRequest) GetDiskId() string {
-	if x != nil {
-		return x.DiskId
-	}
-	return ""
-}
-
-func (x *GetAttrRequest) GetBranch() string {
-	if x != nil {
-		return x.Branch
-	}
-	return ""
-}
-
-// GetAttrResponse returns inode metadata and FUSE attribute cache timeout.
-type GetAttrResponse struct {
-	state              protoimpl.MessageState `protogen:"open.v1"`
-	Inode              *Inode                 `protobuf:"bytes,1,opt,name=inode,proto3" json:"inode,omitempty"`
-	AttrTimeoutSeconds float64                `protobuf:"fixed64,2,opt,name=attr_timeout_seconds,json=attrTimeoutSeconds,proto3" json:"attr_timeout_seconds,omitempty"`
-	unknownFields      protoimpl.UnknownFields
-	sizeCache          protoimpl.SizeCache
-}
-
-func (x *GetAttrResponse) Reset() {
-	*x = GetAttrResponse{}
-	mi := &file_storage_v1_storage_proto_msgTypes[3]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *GetAttrResponse) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*GetAttrResponse) ProtoMessage() {}
-
-func (x *GetAttrResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_storage_v1_storage_proto_msgTypes[3]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use GetAttrResponse.ProtoReflect.Descriptor instead.
-func (*GetAttrResponse) Descriptor() ([]byte, []int) {
-	return file_storage_v1_storage_proto_rawDescGZIP(), []int{3}
-}
-
-func (x *GetAttrResponse) GetInode() *Inode {
-	if x != nil {
-		return x.Inode
-	}
-	return nil
-}
-
-func (x *GetAttrResponse) GetAttrTimeoutSeconds() float64 {
-	if x != nil {
-		return x.AttrTimeoutSeconds
-	}
-	return 0
-}
-
-// SetAttrRequest defines input parameters for SetAttr.
-type SetAttrRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Ino           uint64                 `protobuf:"varint,1,opt,name=ino,proto3" json:"ino,omitempty"`
-	Mode          *uint32                `protobuf:"varint,2,opt,name=mode,proto3,oneof" json:"mode,omitempty"`
-	Uid           *uint32                `protobuf:"varint,3,opt,name=uid,proto3,oneof" json:"uid,omitempty"`
-	Gid           *uint32                `protobuf:"varint,4,opt,name=gid,proto3,oneof" json:"gid,omitempty"`
-	Size          *uint64                `protobuf:"varint,5,opt,name=size,proto3,oneof" json:"size,omitempty"`
-	Atime         *timestamppb.Timestamp `protobuf:"bytes,6,opt,name=atime,proto3,oneof" json:"atime,omitempty"`
-	Mtime         *timestamppb.Timestamp `protobuf:"bytes,7,opt,name=mtime,proto3,oneof" json:"mtime,omitempty"`
-	AtimeNow      bool                   `protobuf:"varint,8,opt,name=atime_now,json=atimeNow,proto3" json:"atime_now,omitempty"`
-	MtimeNow      bool                   `protobuf:"varint,9,opt,name=mtime_now,json=mtimeNow,proto3" json:"mtime_now,omitempty"`
-	Fh            *uint64                `protobuf:"varint,10,opt,name=fh,proto3,oneof" json:"fh,omitempty"`
-	DiskId        string                 `protobuf:"bytes,11,opt,name=disk_id,json=diskId,proto3" json:"disk_id,omitempty"`
-	CtimeNow      bool                   `protobuf:"varint,12,opt,name=ctime_now,json=ctimeNow,proto3" json:"ctime_now,omitempty"`
-	Flags         *uint32                `protobuf:"varint,13,opt,name=flags,proto3,oneof" json:"flags,omitempty"`
-	Epoch         uint64                 `protobuf:"varint,14,opt,name=epoch,proto3" json:"epoch,omitempty"`
-	Branch        string                 `protobuf:"bytes,15,opt,name=branch,proto3" json:"branch,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *SetAttrRequest) Reset() {
-	*x = SetAttrRequest{}
-	mi := &file_storage_v1_storage_proto_msgTypes[4]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *SetAttrRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*SetAttrRequest) ProtoMessage() {}
-
-func (x *SetAttrRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_storage_v1_storage_proto_msgTypes[4]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use SetAttrRequest.ProtoReflect.Descriptor instead.
-func (*SetAttrRequest) Descriptor() ([]byte, []int) {
-	return file_storage_v1_storage_proto_rawDescGZIP(), []int{4}
-}
-
-func (x *SetAttrRequest) GetIno() uint64 {
-	if x != nil {
-		return x.Ino
-	}
-	return 0
-}
-
-func (x *SetAttrRequest) GetMode() uint32 {
-	if x != nil && x.Mode != nil {
-		return *x.Mode
-	}
-	return 0
-}
-
-func (x *SetAttrRequest) GetUid() uint32 {
-	if x != nil && x.Uid != nil {
-		return *x.Uid
-	}
-	return 0
-}
-
-func (x *SetAttrRequest) GetGid() uint32 {
-	if x != nil && x.Gid != nil {
-		return *x.Gid
-	}
-	return 0
-}
-
-func (x *SetAttrRequest) GetSize() uint64 {
-	if x != nil && x.Size != nil {
-		return *x.Size
-	}
-	return 0
-}
-
-func (x *SetAttrRequest) GetAtime() *timestamppb.Timestamp {
-	if x != nil {
-		return x.Atime
-	}
-	return nil
-}
-
-func (x *SetAttrRequest) GetMtime() *timestamppb.Timestamp {
-	if x != nil {
-		return x.Mtime
-	}
-	return nil
-}
-
-func (x *SetAttrRequest) GetAtimeNow() bool {
-	if x != nil {
-		return x.AtimeNow
-	}
-	return false
-}
-
-func (x *SetAttrRequest) GetMtimeNow() bool {
-	if x != nil {
-		return x.MtimeNow
-	}
-	return false
-}
-
-func (x *SetAttrRequest) GetFh() uint64 {
-	if x != nil && x.Fh != nil {
-		return *x.Fh
-	}
-	return 0
-}
-
-func (x *SetAttrRequest) GetDiskId() string {
-	if x != nil {
-		return x.DiskId
-	}
-	return ""
-}
-
-func (x *SetAttrRequest) GetCtimeNow() bool {
-	if x != nil {
-		return x.CtimeNow
-	}
-	return false
-}
-
-func (x *SetAttrRequest) GetFlags() uint32 {
-	if x != nil && x.Flags != nil {
-		return *x.Flags
-	}
-	return 0
-}
-
-func (x *SetAttrRequest) GetEpoch() uint64 {
-	if x != nil {
-		return x.Epoch
-	}
-	return 0
-}
-
-func (x *SetAttrRequest) GetBranch() string {
-	if x != nil {
-		return x.Branch
-	}
-	return ""
-}
-
-// SetAttrResponse returns the updated inode metadata and FUSE attribute cache timeout.
-type SetAttrResponse struct {
-	state              protoimpl.MessageState `protogen:"open.v1"`
-	Inode              *Inode                 `protobuf:"bytes,1,opt,name=inode,proto3" json:"inode,omitempty"`
-	AttrTimeoutSeconds float64                `protobuf:"fixed64,2,opt,name=attr_timeout_seconds,json=attrTimeoutSeconds,proto3" json:"attr_timeout_seconds,omitempty"`
-	unknownFields      protoimpl.UnknownFields
-	sizeCache          protoimpl.SizeCache
-}
-
-func (x *SetAttrResponse) Reset() {
-	*x = SetAttrResponse{}
-	mi := &file_storage_v1_storage_proto_msgTypes[5]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *SetAttrResponse) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*SetAttrResponse) ProtoMessage() {}
-
-func (x *SetAttrResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_storage_v1_storage_proto_msgTypes[5]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use SetAttrResponse.ProtoReflect.Descriptor instead.
-func (*SetAttrResponse) Descriptor() ([]byte, []int) {
-	return file_storage_v1_storage_proto_rawDescGZIP(), []int{5}
-}
-
-func (x *SetAttrResponse) GetInode() *Inode {
-	if x != nil {
-		return x.Inode
-	}
-	return nil
-}
-
-func (x *SetAttrResponse) GetAttrTimeoutSeconds() float64 {
-	if x != nil {
-		return x.AttrTimeoutSeconds
-	}
-	return 0
-}
-
-// MknodRequest defines input parameters for Mknod.
-type MknodRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	ParentIno     uint64                 `protobuf:"varint,1,opt,name=parent_ino,json=parentIno,proto3" json:"parent_ino,omitempty"`
-	Name          []byte                 `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
-	Mode          uint32                 `protobuf:"varint,3,opt,name=mode,proto3" json:"mode,omitempty"`
-	Uid           uint32                 `protobuf:"varint,4,opt,name=uid,proto3" json:"uid,omitempty"`
-	Gid           uint32                 `protobuf:"varint,5,opt,name=gid,proto3" json:"gid,omitempty"`
-	Rdev          uint32                 `protobuf:"varint,6,opt,name=rdev,proto3" json:"rdev,omitempty"`
-	DiskId        string                 `protobuf:"bytes,7,opt,name=disk_id,json=diskId,proto3" json:"disk_id,omitempty"`
-	Epoch         uint64                 `protobuf:"varint,8,opt,name=epoch,proto3" json:"epoch,omitempty"`
-	Branch        string                 `protobuf:"bytes,9,opt,name=branch,proto3" json:"branch,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *MknodRequest) Reset() {
-	*x = MknodRequest{}
-	mi := &file_storage_v1_storage_proto_msgTypes[6]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *MknodRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*MknodRequest) ProtoMessage() {}
-
-func (x *MknodRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_storage_v1_storage_proto_msgTypes[6]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use MknodRequest.ProtoReflect.Descriptor instead.
-func (*MknodRequest) Descriptor() ([]byte, []int) {
-	return file_storage_v1_storage_proto_rawDescGZIP(), []int{6}
-}
-
-func (x *MknodRequest) GetParentIno() uint64 {
-	if x != nil {
-		return x.ParentIno
-	}
-	return 0
-}
-
-func (x *MknodRequest) GetName() []byte {
-	if x != nil {
-		return x.Name
-	}
-	return nil
-}
-
-func (x *MknodRequest) GetMode() uint32 {
-	if x != nil {
-		return x.Mode
-	}
-	return 0
-}
-
-func (x *MknodRequest) GetUid() uint32 {
-	if x != nil {
-		return x.Uid
-	}
-	return 0
-}
-
-func (x *MknodRequest) GetGid() uint32 {
-	if x != nil {
-		return x.Gid
-	}
-	return 0
-}
-
-func (x *MknodRequest) GetRdev() uint32 {
-	if x != nil {
-		return x.Rdev
-	}
-	return 0
-}
-
-func (x *MknodRequest) GetDiskId() string {
-	if x != nil {
-		return x.DiskId
-	}
-	return ""
-}
-
-func (x *MknodRequest) GetEpoch() uint64 {
-	if x != nil {
-		return x.Epoch
-	}
-	return 0
-}
-
-func (x *MknodRequest) GetBranch() string {
-	if x != nil {
-		return x.Branch
-	}
-	return ""
-}
-
-// MknodResponse returns the newly created inode and FUSE cache timeouts.
-type MknodResponse struct {
-	state               protoimpl.MessageState `protogen:"open.v1"`
-	Inode               *Inode                 `protobuf:"bytes,1,opt,name=inode,proto3" json:"inode,omitempty"`
-	EntryTimeoutSeconds float64                `protobuf:"fixed64,2,opt,name=entry_timeout_seconds,json=entryTimeoutSeconds,proto3" json:"entry_timeout_seconds,omitempty"`
-	AttrTimeoutSeconds  float64                `protobuf:"fixed64,3,opt,name=attr_timeout_seconds,json=attrTimeoutSeconds,proto3" json:"attr_timeout_seconds,omitempty"`
-	unknownFields       protoimpl.UnknownFields
-	sizeCache           protoimpl.SizeCache
-}
-
-func (x *MknodResponse) Reset() {
-	*x = MknodResponse{}
-	mi := &file_storage_v1_storage_proto_msgTypes[7]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *MknodResponse) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*MknodResponse) ProtoMessage() {}
-
-func (x *MknodResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_storage_v1_storage_proto_msgTypes[7]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use MknodResponse.ProtoReflect.Descriptor instead.
-func (*MknodResponse) Descriptor() ([]byte, []int) {
-	return file_storage_v1_storage_proto_rawDescGZIP(), []int{7}
-}
-
-func (x *MknodResponse) GetInode() *Inode {
-	if x != nil {
-		return x.Inode
-	}
-	return nil
-}
-
-func (x *MknodResponse) GetEntryTimeoutSeconds() float64 {
-	if x != nil {
-		return x.EntryTimeoutSeconds
-	}
-	return 0
-}
-
-func (x *MknodResponse) GetAttrTimeoutSeconds() float64 {
-	if x != nil {
-		return x.AttrTimeoutSeconds
-	}
-	return 0
-}
-
-// MkdirRequest defines input parameters for Mkdir.
-type MkdirRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	ParentIno     uint64                 `protobuf:"varint,1,opt,name=parent_ino,json=parentIno,proto3" json:"parent_ino,omitempty"`
-	Name          []byte                 `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
-	Mode          uint32                 `protobuf:"varint,3,opt,name=mode,proto3" json:"mode,omitempty"`
-	Uid           uint32                 `protobuf:"varint,4,opt,name=uid,proto3" json:"uid,omitempty"`
-	Gid           uint32                 `protobuf:"varint,5,opt,name=gid,proto3" json:"gid,omitempty"`
-	DiskId        string                 `protobuf:"bytes,6,opt,name=disk_id,json=diskId,proto3" json:"disk_id,omitempty"`
-	Epoch         uint64                 `protobuf:"varint,7,opt,name=epoch,proto3" json:"epoch,omitempty"`
-	Branch        string                 `protobuf:"bytes,8,opt,name=branch,proto3" json:"branch,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *MkdirRequest) Reset() {
-	*x = MkdirRequest{}
-	mi := &file_storage_v1_storage_proto_msgTypes[8]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *MkdirRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*MkdirRequest) ProtoMessage() {}
-
-func (x *MkdirRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_storage_v1_storage_proto_msgTypes[8]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use MkdirRequest.ProtoReflect.Descriptor instead.
-func (*MkdirRequest) Descriptor() ([]byte, []int) {
-	return file_storage_v1_storage_proto_rawDescGZIP(), []int{8}
-}
-
-func (x *MkdirRequest) GetParentIno() uint64 {
-	if x != nil {
-		return x.ParentIno
-	}
-	return 0
-}
-
-func (x *MkdirRequest) GetName() []byte {
-	if x != nil {
-		return x.Name
-	}
-	return nil
-}
-
-func (x *MkdirRequest) GetMode() uint32 {
-	if x != nil {
-		return x.Mode
-	}
-	return 0
-}
-
-func (x *MkdirRequest) GetUid() uint32 {
-	if x != nil {
-		return x.Uid
-	}
-	return 0
-}
-
-func (x *MkdirRequest) GetGid() uint32 {
-	if x != nil {
-		return x.Gid
-	}
-	return 0
-}
-
-func (x *MkdirRequest) GetDiskId() string {
-	if x != nil {
-		return x.DiskId
-	}
-	return ""
-}
-
-func (x *MkdirRequest) GetEpoch() uint64 {
-	if x != nil {
-		return x.Epoch
-	}
-	return 0
-}
-
-func (x *MkdirRequest) GetBranch() string {
-	if x != nil {
-		return x.Branch
-	}
-	return ""
-}
-
-// MkdirResponse returns the newly created directory inode and FUSE cache timeouts.
-type MkdirResponse struct {
-	state               protoimpl.MessageState `protogen:"open.v1"`
-	Inode               *Inode                 `protobuf:"bytes,1,opt,name=inode,proto3" json:"inode,omitempty"`
-	EntryTimeoutSeconds float64                `protobuf:"fixed64,2,opt,name=entry_timeout_seconds,json=entryTimeoutSeconds,proto3" json:"entry_timeout_seconds,omitempty"`
-	AttrTimeoutSeconds  float64                `protobuf:"fixed64,3,opt,name=attr_timeout_seconds,json=attrTimeoutSeconds,proto3" json:"attr_timeout_seconds,omitempty"`
-	unknownFields       protoimpl.UnknownFields
-	sizeCache           protoimpl.SizeCache
-}
-
-func (x *MkdirResponse) Reset() {
-	*x = MkdirResponse{}
-	mi := &file_storage_v1_storage_proto_msgTypes[9]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *MkdirResponse) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*MkdirResponse) ProtoMessage() {}
-
-func (x *MkdirResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_storage_v1_storage_proto_msgTypes[9]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use MkdirResponse.ProtoReflect.Descriptor instead.
-func (*MkdirResponse) Descriptor() ([]byte, []int) {
-	return file_storage_v1_storage_proto_rawDescGZIP(), []int{9}
-}
-
-func (x *MkdirResponse) GetInode() *Inode {
-	if x != nil {
-		return x.Inode
-	}
-	return nil
-}
-
-func (x *MkdirResponse) GetEntryTimeoutSeconds() float64 {
-	if x != nil {
-		return x.EntryTimeoutSeconds
-	}
-	return 0
-}
-
-func (x *MkdirResponse) GetAttrTimeoutSeconds() float64 {
-	if x != nil {
-		return x.AttrTimeoutSeconds
-	}
-	return 0
-}
-
-// SymlinkRequest defines input parameters for Symlink.
-type SymlinkRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	ParentIno     uint64                 `protobuf:"varint,1,opt,name=parent_ino,json=parentIno,proto3" json:"parent_ino,omitempty"`
-	Name          []byte                 `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
-	Target        []byte                 `protobuf:"bytes,3,opt,name=target,proto3" json:"target,omitempty"`
-	Uid           uint32                 `protobuf:"varint,4,opt,name=uid,proto3" json:"uid,omitempty"`
-	Gid           uint32                 `protobuf:"varint,5,opt,name=gid,proto3" json:"gid,omitempty"`
-	DiskId        string                 `protobuf:"bytes,6,opt,name=disk_id,json=diskId,proto3" json:"disk_id,omitempty"`
-	Epoch         uint64                 `protobuf:"varint,7,opt,name=epoch,proto3" json:"epoch,omitempty"`
-	Branch        string                 `protobuf:"bytes,8,opt,name=branch,proto3" json:"branch,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *SymlinkRequest) Reset() {
-	*x = SymlinkRequest{}
-	mi := &file_storage_v1_storage_proto_msgTypes[10]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *SymlinkRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*SymlinkRequest) ProtoMessage() {}
-
-func (x *SymlinkRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_storage_v1_storage_proto_msgTypes[10]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use SymlinkRequest.ProtoReflect.Descriptor instead.
-func (*SymlinkRequest) Descriptor() ([]byte, []int) {
-	return file_storage_v1_storage_proto_rawDescGZIP(), []int{10}
-}
-
-func (x *SymlinkRequest) GetParentIno() uint64 {
-	if x != nil {
-		return x.ParentIno
-	}
-	return 0
-}
-
-func (x *SymlinkRequest) GetName() []byte {
-	if x != nil {
-		return x.Name
-	}
-	return nil
-}
-
-func (x *SymlinkRequest) GetTarget() []byte {
-	if x != nil {
-		return x.Target
-	}
-	return nil
-}
-
-func (x *SymlinkRequest) GetUid() uint32 {
-	if x != nil {
-		return x.Uid
-	}
-	return 0
-}
-
-func (x *SymlinkRequest) GetGid() uint32 {
-	if x != nil {
-		return x.Gid
-	}
-	return 0
-}
-
-func (x *SymlinkRequest) GetDiskId() string {
-	if x != nil {
-		return x.DiskId
-	}
-	return ""
-}
-
-func (x *SymlinkRequest) GetEpoch() uint64 {
-	if x != nil {
-		return x.Epoch
-	}
-	return 0
-}
-
-func (x *SymlinkRequest) GetBranch() string {
-	if x != nil {
-		return x.Branch
-	}
-	return ""
-}
-
-// SymlinkResponse returns the newly created symlink inode and FUSE cache timeouts.
-type SymlinkResponse struct {
-	state               protoimpl.MessageState `protogen:"open.v1"`
-	Inode               *Inode                 `protobuf:"bytes,1,opt,name=inode,proto3" json:"inode,omitempty"`
-	EntryTimeoutSeconds float64                `protobuf:"fixed64,2,opt,name=entry_timeout_seconds,json=entryTimeoutSeconds,proto3" json:"entry_timeout_seconds,omitempty"`
-	AttrTimeoutSeconds  float64                `protobuf:"fixed64,3,opt,name=attr_timeout_seconds,json=attrTimeoutSeconds,proto3" json:"attr_timeout_seconds,omitempty"`
-	unknownFields       protoimpl.UnknownFields
-	sizeCache           protoimpl.SizeCache
-}
-
-func (x *SymlinkResponse) Reset() {
-	*x = SymlinkResponse{}
-	mi := &file_storage_v1_storage_proto_msgTypes[11]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *SymlinkResponse) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*SymlinkResponse) ProtoMessage() {}
-
-func (x *SymlinkResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_storage_v1_storage_proto_msgTypes[11]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use SymlinkResponse.ProtoReflect.Descriptor instead.
-func (*SymlinkResponse) Descriptor() ([]byte, []int) {
-	return file_storage_v1_storage_proto_rawDescGZIP(), []int{11}
-}
-
-func (x *SymlinkResponse) GetInode() *Inode {
-	if x != nil {
-		return x.Inode
-	}
-	return nil
-}
-
-func (x *SymlinkResponse) GetEntryTimeoutSeconds() float64 {
-	if x != nil {
-		return x.EntryTimeoutSeconds
-	}
-	return 0
-}
-
-func (x *SymlinkResponse) GetAttrTimeoutSeconds() float64 {
-	if x != nil {
-		return x.AttrTimeoutSeconds
-	}
-	return 0
-}
-
-// ReadlinkRequest defines input parameters for Readlink.
-type ReadlinkRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Ino           uint64                 `protobuf:"varint,1,opt,name=ino,proto3" json:"ino,omitempty"`
-	DiskId        string                 `protobuf:"bytes,2,opt,name=disk_id,json=diskId,proto3" json:"disk_id,omitempty"`
-	Branch        string                 `protobuf:"bytes,3,opt,name=branch,proto3" json:"branch,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *ReadlinkRequest) Reset() {
-	*x = ReadlinkRequest{}
-	mi := &file_storage_v1_storage_proto_msgTypes[12]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *ReadlinkRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*ReadlinkRequest) ProtoMessage() {}
-
-func (x *ReadlinkRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_storage_v1_storage_proto_msgTypes[12]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use ReadlinkRequest.ProtoReflect.Descriptor instead.
-func (*ReadlinkRequest) Descriptor() ([]byte, []int) {
-	return file_storage_v1_storage_proto_rawDescGZIP(), []int{12}
-}
-
-func (x *ReadlinkRequest) GetIno() uint64 {
-	if x != nil {
-		return x.Ino
-	}
-	return 0
-}
-
-func (x *ReadlinkRequest) GetDiskId() string {
-	if x != nil {
-		return x.DiskId
-	}
-	return ""
-}
-
-func (x *ReadlinkRequest) GetBranch() string {
-	if x != nil {
-		return x.Branch
-	}
-	return ""
-}
-
-// ReadlinkResponse returns the target path of a symbolic link.
-type ReadlinkResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Target        []byte                 `protobuf:"bytes,1,opt,name=target,proto3" json:"target,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *ReadlinkResponse) Reset() {
-	*x = ReadlinkResponse{}
-	mi := &file_storage_v1_storage_proto_msgTypes[13]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *ReadlinkResponse) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*ReadlinkResponse) ProtoMessage() {}
-
-func (x *ReadlinkResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_storage_v1_storage_proto_msgTypes[13]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use ReadlinkResponse.ProtoReflect.Descriptor instead.
-func (*ReadlinkResponse) Descriptor() ([]byte, []int) {
-	return file_storage_v1_storage_proto_rawDescGZIP(), []int{13}
-}
-
-func (x *ReadlinkResponse) GetTarget() []byte {
-	if x != nil {
-		return x.Target
-	}
-	return nil
-}
-
-// LinkRequest defines input parameters for Link.
-type LinkRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Ino           uint64                 `protobuf:"varint,1,opt,name=ino,proto3" json:"ino,omitempty"`
-	NewParentIno  uint64                 `protobuf:"varint,2,opt,name=new_parent_ino,json=newParentIno,proto3" json:"new_parent_ino,omitempty"`
-	NewName       []byte                 `protobuf:"bytes,3,opt,name=new_name,json=newName,proto3" json:"new_name,omitempty"`
-	DiskId        string                 `protobuf:"bytes,4,opt,name=disk_id,json=diskId,proto3" json:"disk_id,omitempty"`
-	Epoch         uint64                 `protobuf:"varint,5,opt,name=epoch,proto3" json:"epoch,omitempty"`
-	Branch        string                 `protobuf:"bytes,6,opt,name=branch,proto3" json:"branch,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *LinkRequest) Reset() {
-	*x = LinkRequest{}
-	mi := &file_storage_v1_storage_proto_msgTypes[14]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *LinkRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*LinkRequest) ProtoMessage() {}
-
-func (x *LinkRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_storage_v1_storage_proto_msgTypes[14]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use LinkRequest.ProtoReflect.Descriptor instead.
-func (*LinkRequest) Descriptor() ([]byte, []int) {
-	return file_storage_v1_storage_proto_rawDescGZIP(), []int{14}
-}
-
-func (x *LinkRequest) GetIno() uint64 {
-	if x != nil {
-		return x.Ino
-	}
-	return 0
-}
-
-func (x *LinkRequest) GetNewParentIno() uint64 {
-	if x != nil {
-		return x.NewParentIno
-	}
-	return 0
-}
-
-func (x *LinkRequest) GetNewName() []byte {
-	if x != nil {
-		return x.NewName
-	}
-	return nil
-}
-
-func (x *LinkRequest) GetDiskId() string {
-	if x != nil {
-		return x.DiskId
-	}
-	return ""
-}
-
-func (x *LinkRequest) GetEpoch() uint64 {
-	if x != nil {
-		return x.Epoch
-	}
-	return 0
-}
-
-func (x *LinkRequest) GetBranch() string {
-	if x != nil {
-		return x.Branch
-	}
-	return ""
-}
-
-// LinkResponse returns the updated inode and FUSE cache timeouts.
-type LinkResponse struct {
-	state               protoimpl.MessageState `protogen:"open.v1"`
-	Inode               *Inode                 `protobuf:"bytes,1,opt,name=inode,proto3" json:"inode,omitempty"`
-	EntryTimeoutSeconds float64                `protobuf:"fixed64,2,opt,name=entry_timeout_seconds,json=entryTimeoutSeconds,proto3" json:"entry_timeout_seconds,omitempty"`
-	AttrTimeoutSeconds  float64                `protobuf:"fixed64,3,opt,name=attr_timeout_seconds,json=attrTimeoutSeconds,proto3" json:"attr_timeout_seconds,omitempty"`
-	unknownFields       protoimpl.UnknownFields
-	sizeCache           protoimpl.SizeCache
-}
-
-func (x *LinkResponse) Reset() {
-	*x = LinkResponse{}
-	mi := &file_storage_v1_storage_proto_msgTypes[15]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *LinkResponse) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*LinkResponse) ProtoMessage() {}
-
-func (x *LinkResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_storage_v1_storage_proto_msgTypes[15]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use LinkResponse.ProtoReflect.Descriptor instead.
-func (*LinkResponse) Descriptor() ([]byte, []int) {
-	return file_storage_v1_storage_proto_rawDescGZIP(), []int{15}
-}
-
-func (x *LinkResponse) GetInode() *Inode {
-	if x != nil {
-		return x.Inode
-	}
-	return nil
-}
-
-func (x *LinkResponse) GetEntryTimeoutSeconds() float64 {
-	if x != nil {
-		return x.EntryTimeoutSeconds
-	}
-	return 0
-}
-
-func (x *LinkResponse) GetAttrTimeoutSeconds() float64 {
-	if x != nil {
-		return x.AttrTimeoutSeconds
-	}
-	return 0
-}
-
-// UnlinkRequest defines input parameters for Unlink.
-type UnlinkRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	ParentIno     uint64                 `protobuf:"varint,1,opt,name=parent_ino,json=parentIno,proto3" json:"parent_ino,omitempty"`
-	Name          []byte                 `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
-	DiskId        string                 `protobuf:"bytes,3,opt,name=disk_id,json=diskId,proto3" json:"disk_id,omitempty"`
-	OpenInClient  *bool                  `protobuf:"varint,4,opt,name=open_in_client,json=openInClient,proto3,oneof" json:"open_in_client,omitempty"`
-	Epoch         uint64                 `protobuf:"varint,5,opt,name=epoch,proto3" json:"epoch,omitempty"`
-	Branch        string                 `protobuf:"bytes,6,opt,name=branch,proto3" json:"branch,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *UnlinkRequest) Reset() {
-	*x = UnlinkRequest{}
-	mi := &file_storage_v1_storage_proto_msgTypes[16]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *UnlinkRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*UnlinkRequest) ProtoMessage() {}
-
-func (x *UnlinkRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_storage_v1_storage_proto_msgTypes[16]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use UnlinkRequest.ProtoReflect.Descriptor instead.
-func (*UnlinkRequest) Descriptor() ([]byte, []int) {
-	return file_storage_v1_storage_proto_rawDescGZIP(), []int{16}
-}
-
-func (x *UnlinkRequest) GetParentIno() uint64 {
-	if x != nil {
-		return x.ParentIno
-	}
-	return 0
-}
-
-func (x *UnlinkRequest) GetName() []byte {
-	if x != nil {
-		return x.Name
-	}
-	return nil
-}
-
-func (x *UnlinkRequest) GetDiskId() string {
-	if x != nil {
-		return x.DiskId
-	}
-	return ""
-}
-
-func (x *UnlinkRequest) GetOpenInClient() bool {
-	if x != nil && x.OpenInClient != nil {
-		return *x.OpenInClient
-	}
-	return false
-}
-
-func (x *UnlinkRequest) GetEpoch() uint64 {
-	if x != nil {
-		return x.Epoch
-	}
-	return 0
-}
-
-func (x *UnlinkRequest) GetBranch() string {
-	if x != nil {
-		return x.Branch
-	}
-	return ""
-}
-
-// UnlinkResponse defines the empty output for Unlink.
-type UnlinkResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *UnlinkResponse) Reset() {
-	*x = UnlinkResponse{}
-	mi := &file_storage_v1_storage_proto_msgTypes[17]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *UnlinkResponse) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*UnlinkResponse) ProtoMessage() {}
-
-func (x *UnlinkResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_storage_v1_storage_proto_msgTypes[17]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use UnlinkResponse.ProtoReflect.Descriptor instead.
-func (*UnlinkResponse) Descriptor() ([]byte, []int) {
-	return file_storage_v1_storage_proto_rawDescGZIP(), []int{17}
-}
-
-// RmdirRequest defines input parameters for Rmdir.
-type RmdirRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	ParentIno     uint64                 `protobuf:"varint,1,opt,name=parent_ino,json=parentIno,proto3" json:"parent_ino,omitempty"`
-	Name          []byte                 `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
-	DiskId        string                 `protobuf:"bytes,3,opt,name=disk_id,json=diskId,proto3" json:"disk_id,omitempty"`
-	Epoch         uint64                 `protobuf:"varint,4,opt,name=epoch,proto3" json:"epoch,omitempty"`
-	Branch        string                 `protobuf:"bytes,5,opt,name=branch,proto3" json:"branch,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *RmdirRequest) Reset() {
-	*x = RmdirRequest{}
-	mi := &file_storage_v1_storage_proto_msgTypes[18]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *RmdirRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*RmdirRequest) ProtoMessage() {}
-
-func (x *RmdirRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_storage_v1_storage_proto_msgTypes[18]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use RmdirRequest.ProtoReflect.Descriptor instead.
-func (*RmdirRequest) Descriptor() ([]byte, []int) {
-	return file_storage_v1_storage_proto_rawDescGZIP(), []int{18}
-}
-
-func (x *RmdirRequest) GetParentIno() uint64 {
-	if x != nil {
-		return x.ParentIno
-	}
-	return 0
-}
-
-func (x *RmdirRequest) GetName() []byte {
-	if x != nil {
-		return x.Name
-	}
-	return nil
-}
-
-func (x *RmdirRequest) GetDiskId() string {
-	if x != nil {
-		return x.DiskId
-	}
-	return ""
-}
-
-func (x *RmdirRequest) GetEpoch() uint64 {
-	if x != nil {
-		return x.Epoch
-	}
-	return 0
-}
-
-func (x *RmdirRequest) GetBranch() string {
-	if x != nil {
-		return x.Branch
-	}
-	return ""
-}
-
-// RmdirResponse defines the empty output for Rmdir.
-type RmdirResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *RmdirResponse) Reset() {
-	*x = RmdirResponse{}
-	mi := &file_storage_v1_storage_proto_msgTypes[19]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *RmdirResponse) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*RmdirResponse) ProtoMessage() {}
-
-func (x *RmdirResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_storage_v1_storage_proto_msgTypes[19]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use RmdirResponse.ProtoReflect.Descriptor instead.
-func (*RmdirResponse) Descriptor() ([]byte, []int) {
-	return file_storage_v1_storage_proto_rawDescGZIP(), []int{19}
-}
-
-// RenameRequest defines input parameters for Rename.
-type RenameRequest struct {
-	state              protoimpl.MessageState `protogen:"open.v1"`
-	OldParentIno       uint64                 `protobuf:"varint,1,opt,name=old_parent_ino,json=oldParentIno,proto3" json:"old_parent_ino,omitempty"`
-	OldName            []byte                 `protobuf:"bytes,2,opt,name=old_name,json=oldName,proto3" json:"old_name,omitempty"`
-	NewParentIno       uint64                 `protobuf:"varint,3,opt,name=new_parent_ino,json=newParentIno,proto3" json:"new_parent_ino,omitempty"`
-	NewName            []byte                 `protobuf:"bytes,4,opt,name=new_name,json=newName,proto3" json:"new_name,omitempty"`
-	Flags              uint32                 `protobuf:"varint,5,opt,name=flags,proto3" json:"flags,omitempty"`
-	DiskId             string                 `protobuf:"bytes,6,opt,name=disk_id,json=diskId,proto3" json:"disk_id,omitempty"`
-	TargetOpenInClient *bool                  `protobuf:"varint,7,opt,name=target_open_in_client,json=targetOpenInClient,proto3,oneof" json:"target_open_in_client,omitempty"`
-	Epoch              uint64                 `protobuf:"varint,8,opt,name=epoch,proto3" json:"epoch,omitempty"`
-	Branch             string                 `protobuf:"bytes,9,opt,name=branch,proto3" json:"branch,omitempty"`
-	unknownFields      protoimpl.UnknownFields
-	sizeCache          protoimpl.SizeCache
-}
-
-func (x *RenameRequest) Reset() {
-	*x = RenameRequest{}
-	mi := &file_storage_v1_storage_proto_msgTypes[20]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *RenameRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*RenameRequest) ProtoMessage() {}
-
-func (x *RenameRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_storage_v1_storage_proto_msgTypes[20]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use RenameRequest.ProtoReflect.Descriptor instead.
-func (*RenameRequest) Descriptor() ([]byte, []int) {
-	return file_storage_v1_storage_proto_rawDescGZIP(), []int{20}
-}
-
-func (x *RenameRequest) GetOldParentIno() uint64 {
-	if x != nil {
-		return x.OldParentIno
-	}
-	return 0
-}
-
-func (x *RenameRequest) GetOldName() []byte {
-	if x != nil {
-		return x.OldName
-	}
-	return nil
-}
-
-func (x *RenameRequest) GetNewParentIno() uint64 {
-	if x != nil {
-		return x.NewParentIno
-	}
-	return 0
-}
-
-func (x *RenameRequest) GetNewName() []byte {
-	if x != nil {
-		return x.NewName
-	}
-	return nil
-}
-
-func (x *RenameRequest) GetFlags() uint32 {
-	if x != nil {
-		return x.Flags
-	}
-	return 0
-}
-
-func (x *RenameRequest) GetDiskId() string {
-	if x != nil {
-		return x.DiskId
-	}
-	return ""
-}
-
-func (x *RenameRequest) GetTargetOpenInClient() bool {
-	if x != nil && x.TargetOpenInClient != nil {
-		return *x.TargetOpenInClient
-	}
-	return false
-}
-
-func (x *RenameRequest) GetEpoch() uint64 {
-	if x != nil {
-		return x.Epoch
-	}
-	return 0
-}
-
-func (x *RenameRequest) GetBranch() string {
-	if x != nil {
-		return x.Branch
-	}
-	return ""
-}
-
-// RenameResponse defines the empty output for Rename.
-type RenameResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *RenameResponse) Reset() {
-	*x = RenameResponse{}
-	mi := &file_storage_v1_storage_proto_msgTypes[21]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *RenameResponse) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*RenameResponse) ProtoMessage() {}
-
-func (x *RenameResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_storage_v1_storage_proto_msgTypes[21]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use RenameResponse.ProtoReflect.Descriptor instead.
-func (*RenameResponse) Descriptor() ([]byte, []int) {
-	return file_storage_v1_storage_proto_rawDescGZIP(), []int{21}
-}
-
-// CreateRequest defines input parameters for Create.
-type CreateRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	ParentIno     uint64                 `protobuf:"varint,1,opt,name=parent_ino,json=parentIno,proto3" json:"parent_ino,omitempty"`
-	Name          []byte                 `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
-	Mode          uint32                 `protobuf:"varint,3,opt,name=mode,proto3" json:"mode,omitempty"`
-	Uid           uint32                 `protobuf:"varint,4,opt,name=uid,proto3" json:"uid,omitempty"`
-	Gid           uint32                 `protobuf:"varint,5,opt,name=gid,proto3" json:"gid,omitempty"`
-	Flags         uint32                 `protobuf:"varint,6,opt,name=flags,proto3" json:"flags,omitempty"`
-	DiskId        string                 `protobuf:"bytes,7,opt,name=disk_id,json=diskId,proto3" json:"disk_id,omitempty"`
-	Epoch         uint64                 `protobuf:"varint,8,opt,name=epoch,proto3" json:"epoch,omitempty"`
-	Branch        string                 `protobuf:"bytes,9,opt,name=branch,proto3" json:"branch,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *CreateRequest) Reset() {
-	*x = CreateRequest{}
-	mi := &file_storage_v1_storage_proto_msgTypes[22]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *CreateRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*CreateRequest) ProtoMessage() {}
-
-func (x *CreateRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_storage_v1_storage_proto_msgTypes[22]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use CreateRequest.ProtoReflect.Descriptor instead.
-func (*CreateRequest) Descriptor() ([]byte, []int) {
-	return file_storage_v1_storage_proto_rawDescGZIP(), []int{22}
-}
-
-func (x *CreateRequest) GetParentIno() uint64 {
-	if x != nil {
-		return x.ParentIno
-	}
-	return 0
-}
-
-func (x *CreateRequest) GetName() []byte {
-	if x != nil {
-		return x.Name
-	}
-	return nil
-}
-
-func (x *CreateRequest) GetMode() uint32 {
-	if x != nil {
-		return x.Mode
-	}
-	return 0
-}
-
-func (x *CreateRequest) GetUid() uint32 {
-	if x != nil {
-		return x.Uid
-	}
-	return 0
-}
-
-func (x *CreateRequest) GetGid() uint32 {
-	if x != nil {
-		return x.Gid
-	}
-	return 0
-}
-
-func (x *CreateRequest) GetFlags() uint32 {
-	if x != nil {
-		return x.Flags
-	}
-	return 0
-}
-
-func (x *CreateRequest) GetDiskId() string {
-	if x != nil {
-		return x.DiskId
-	}
-	return ""
-}
-
-func (x *CreateRequest) GetEpoch() uint64 {
-	if x != nil {
-		return x.Epoch
-	}
-	return 0
-}
-
-func (x *CreateRequest) GetBranch() string {
-	if x != nil {
-		return x.Branch
-	}
-	return ""
-}
-
-// CreateResponse returns the newly created file inode and FUSE cache timeouts.
-type CreateResponse struct {
-	state               protoimpl.MessageState `protogen:"open.v1"`
-	Inode               *Inode                 `protobuf:"bytes,1,opt,name=inode,proto3" json:"inode,omitempty"`
-	Fh                  uint64                 `protobuf:"varint,2,opt,name=fh,proto3" json:"fh,omitempty"`
-	OpenFlags           uint32                 `protobuf:"varint,3,opt,name=open_flags,json=openFlags,proto3" json:"open_flags,omitempty"`
-	EntryTimeoutSeconds float64                `protobuf:"fixed64,4,opt,name=entry_timeout_seconds,json=entryTimeoutSeconds,proto3" json:"entry_timeout_seconds,omitempty"`
-	AttrTimeoutSeconds  float64                `protobuf:"fixed64,5,opt,name=attr_timeout_seconds,json=attrTimeoutSeconds,proto3" json:"attr_timeout_seconds,omitempty"`
-	unknownFields       protoimpl.UnknownFields
-	sizeCache           protoimpl.SizeCache
-}
-
-func (x *CreateResponse) Reset() {
-	*x = CreateResponse{}
-	mi := &file_storage_v1_storage_proto_msgTypes[23]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *CreateResponse) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*CreateResponse) ProtoMessage() {}
-
-func (x *CreateResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_storage_v1_storage_proto_msgTypes[23]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use CreateResponse.ProtoReflect.Descriptor instead.
-func (*CreateResponse) Descriptor() ([]byte, []int) {
-	return file_storage_v1_storage_proto_rawDescGZIP(), []int{23}
-}
-
-func (x *CreateResponse) GetInode() *Inode {
-	if x != nil {
-		return x.Inode
-	}
-	return nil
-}
-
-func (x *CreateResponse) GetFh() uint64 {
-	if x != nil {
-		return x.Fh
-	}
-	return 0
-}
-
-func (x *CreateResponse) GetOpenFlags() uint32 {
-	if x != nil {
-		return x.OpenFlags
-	}
-	return 0
-}
-
-func (x *CreateResponse) GetEntryTimeoutSeconds() float64 {
-	if x != nil {
-		return x.EntryTimeoutSeconds
-	}
-	return 0
-}
-
-func (x *CreateResponse) GetAttrTimeoutSeconds() float64 {
-	if x != nil {
-		return x.AttrTimeoutSeconds
-	}
-	return 0
-}
-
-// CreateTmpfileRequest defines input parameters for CreateTmpfile.
-type CreateTmpfileRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	ParentIno     uint64                 `protobuf:"varint,1,opt,name=parent_ino,json=parentIno,proto3" json:"parent_ino,omitempty"`
-	Mode          uint32                 `protobuf:"varint,2,opt,name=mode,proto3" json:"mode,omitempty"`
-	Uid           uint32                 `protobuf:"varint,3,opt,name=uid,proto3" json:"uid,omitempty"`
-	Gid           uint32                 `protobuf:"varint,4,opt,name=gid,proto3" json:"gid,omitempty"`
-	Exclusive     bool                   `protobuf:"varint,5,opt,name=exclusive,proto3" json:"exclusive,omitempty"`
-	DiskId        string                 `protobuf:"bytes,6,opt,name=disk_id,json=diskId,proto3" json:"disk_id,omitempty"`
-	Epoch         uint64                 `protobuf:"varint,7,opt,name=epoch,proto3" json:"epoch,omitempty"`
-	Branch        string                 `protobuf:"bytes,8,opt,name=branch,proto3" json:"branch,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *CreateTmpfileRequest) Reset() {
-	*x = CreateTmpfileRequest{}
-	mi := &file_storage_v1_storage_proto_msgTypes[24]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *CreateTmpfileRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*CreateTmpfileRequest) ProtoMessage() {}
-
-func (x *CreateTmpfileRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_storage_v1_storage_proto_msgTypes[24]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use CreateTmpfileRequest.ProtoReflect.Descriptor instead.
-func (*CreateTmpfileRequest) Descriptor() ([]byte, []int) {
-	return file_storage_v1_storage_proto_rawDescGZIP(), []int{24}
-}
-
-func (x *CreateTmpfileRequest) GetParentIno() uint64 {
-	if x != nil {
-		return x.ParentIno
-	}
-	return 0
-}
-
-func (x *CreateTmpfileRequest) GetMode() uint32 {
-	if x != nil {
-		return x.Mode
-	}
-	return 0
-}
-
-func (x *CreateTmpfileRequest) GetUid() uint32 {
-	if x != nil {
-		return x.Uid
-	}
-	return 0
-}
-
-func (x *CreateTmpfileRequest) GetGid() uint32 {
-	if x != nil {
-		return x.Gid
-	}
-	return 0
-}
-
-func (x *CreateTmpfileRequest) GetExclusive() bool {
-	if x != nil {
-		return x.Exclusive
-	}
-	return false
-}
-
-func (x *CreateTmpfileRequest) GetDiskId() string {
-	if x != nil {
-		return x.DiskId
-	}
-	return ""
-}
-
-func (x *CreateTmpfileRequest) GetEpoch() uint64 {
-	if x != nil {
-		return x.Epoch
-	}
-	return 0
-}
-
-func (x *CreateTmpfileRequest) GetBranch() string {
-	if x != nil {
-		return x.Branch
-	}
-	return ""
-}
-
-// CreateTmpfileResponse returns the newly allocated anonymous inode and FUSE kernel cache timeouts.
-type CreateTmpfileResponse struct {
-	state               protoimpl.MessageState `protogen:"open.v1"`
-	Inode               *Inode                 `protobuf:"bytes,1,opt,name=inode,proto3" json:"inode,omitempty"`
-	EntryTimeoutSeconds float64                `protobuf:"fixed64,2,opt,name=entry_timeout_seconds,json=entryTimeoutSeconds,proto3" json:"entry_timeout_seconds,omitempty"`
-	AttrTimeoutSeconds  float64                `protobuf:"fixed64,3,opt,name=attr_timeout_seconds,json=attrTimeoutSeconds,proto3" json:"attr_timeout_seconds,omitempty"`
-	unknownFields       protoimpl.UnknownFields
-	sizeCache           protoimpl.SizeCache
-}
-
-func (x *CreateTmpfileResponse) Reset() {
-	*x = CreateTmpfileResponse{}
-	mi := &file_storage_v1_storage_proto_msgTypes[25]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *CreateTmpfileResponse) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*CreateTmpfileResponse) ProtoMessage() {}
-
-func (x *CreateTmpfileResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_storage_v1_storage_proto_msgTypes[25]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use CreateTmpfileResponse.ProtoReflect.Descriptor instead.
-func (*CreateTmpfileResponse) Descriptor() ([]byte, []int) {
-	return file_storage_v1_storage_proto_rawDescGZIP(), []int{25}
-}
-
-func (x *CreateTmpfileResponse) GetInode() *Inode {
-	if x != nil {
-		return x.Inode
-	}
-	return nil
-}
-
-func (x *CreateTmpfileResponse) GetEntryTimeoutSeconds() float64 {
-	if x != nil {
-		return x.EntryTimeoutSeconds
-	}
-	return 0
-}
-
-func (x *CreateTmpfileResponse) GetAttrTimeoutSeconds() float64 {
-	if x != nil {
-		return x.AttrTimeoutSeconds
-	}
-	return 0
-}
-
-// ReadRequest defines input parameters for Read.
-type ReadRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Ino           uint64                 `protobuf:"varint,1,opt,name=ino,proto3" json:"ino,omitempty"`
-	Fh            uint64                 `protobuf:"varint,2,opt,name=fh,proto3" json:"fh,omitempty"`
-	Offset        uint64                 `protobuf:"varint,3,opt,name=offset,proto3" json:"offset,omitempty"`
-	Size          uint32                 `protobuf:"varint,4,opt,name=size,proto3" json:"size,omitempty"`
-	DiskId        string                 `protobuf:"bytes,5,opt,name=disk_id,json=diskId,proto3" json:"disk_id,omitempty"`
-	Branch        string                 `protobuf:"bytes,6,opt,name=branch,proto3" json:"branch,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *ReadRequest) Reset() {
-	*x = ReadRequest{}
-	mi := &file_storage_v1_storage_proto_msgTypes[26]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *ReadRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*ReadRequest) ProtoMessage() {}
-
-func (x *ReadRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_storage_v1_storage_proto_msgTypes[26]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use ReadRequest.ProtoReflect.Descriptor instead.
-func (*ReadRequest) Descriptor() ([]byte, []int) {
-	return file_storage_v1_storage_proto_rawDescGZIP(), []int{26}
-}
-
-func (x *ReadRequest) GetIno() uint64 {
-	if x != nil {
-		return x.Ino
-	}
-	return 0
-}
-
-func (x *ReadRequest) GetFh() uint64 {
-	if x != nil {
-		return x.Fh
-	}
-	return 0
-}
-
-func (x *ReadRequest) GetOffset() uint64 {
-	if x != nil {
-		return x.Offset
-	}
-	return 0
-}
-
-func (x *ReadRequest) GetSize() uint32 {
-	if x != nil {
-		return x.Size
-	}
-	return 0
-}
-
-func (x *ReadRequest) GetDiskId() string {
-	if x != nil {
-		return x.DiskId
-	}
-	return ""
-}
-
-func (x *ReadRequest) GetBranch() string {
-	if x != nil {
-		return x.Branch
-	}
-	return ""
-}
-
-// ReadResponse returns the bytes read from a file.
-type ReadResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Data          []byte                 `protobuf:"bytes,1,opt,name=data,proto3" json:"data,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *ReadResponse) Reset() {
-	*x = ReadResponse{}
-	mi := &file_storage_v1_storage_proto_msgTypes[27]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *ReadResponse) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*ReadResponse) ProtoMessage() {}
-
-func (x *ReadResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_storage_v1_storage_proto_msgTypes[27]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use ReadResponse.ProtoReflect.Descriptor instead.
-func (*ReadResponse) Descriptor() ([]byte, []int) {
-	return file_storage_v1_storage_proto_rawDescGZIP(), []int{27}
-}
-
-func (x *ReadResponse) GetData() []byte {
-	if x != nil {
-		return x.Data
-	}
-	return nil
-}
-
-// WriteRequest defines input parameters for Write.
-type WriteRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Ino           uint64                 `protobuf:"varint,1,opt,name=ino,proto3" json:"ino,omitempty"`
-	Fh            uint64                 `protobuf:"varint,2,opt,name=fh,proto3" json:"fh,omitempty"`
-	Offset        uint64                 `protobuf:"varint,3,opt,name=offset,proto3" json:"offset,omitempty"`
-	Data          []byte                 `protobuf:"bytes,4,opt,name=data,proto3" json:"data,omitempty"`
-	DiskId        string                 `protobuf:"bytes,5,opt,name=disk_id,json=diskId,proto3" json:"disk_id,omitempty"`
-	Epoch         uint64                 `protobuf:"varint,6,opt,name=epoch,proto3" json:"epoch,omitempty"`
-	Branch        string                 `protobuf:"bytes,7,opt,name=branch,proto3" json:"branch,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *WriteRequest) Reset() {
-	*x = WriteRequest{}
-	mi := &file_storage_v1_storage_proto_msgTypes[28]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *WriteRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*WriteRequest) ProtoMessage() {}
-
-func (x *WriteRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_storage_v1_storage_proto_msgTypes[28]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use WriteRequest.ProtoReflect.Descriptor instead.
-func (*WriteRequest) Descriptor() ([]byte, []int) {
-	return file_storage_v1_storage_proto_rawDescGZIP(), []int{28}
-}
-
-func (x *WriteRequest) GetIno() uint64 {
-	if x != nil {
-		return x.Ino
-	}
-	return 0
-}
-
-func (x *WriteRequest) GetFh() uint64 {
-	if x != nil {
-		return x.Fh
-	}
-	return 0
-}
-
-func (x *WriteRequest) GetOffset() uint64 {
-	if x != nil {
-		return x.Offset
-	}
-	return 0
-}
-
-func (x *WriteRequest) GetData() []byte {
-	if x != nil {
-		return x.Data
-	}
-	return nil
-}
-
-func (x *WriteRequest) GetDiskId() string {
-	if x != nil {
-		return x.DiskId
-	}
-	return ""
-}
-
-func (x *WriteRequest) GetEpoch() uint64 {
-	if x != nil {
-		return x.Epoch
-	}
-	return 0
-}
-
-func (x *WriteRequest) GetBranch() string {
-	if x != nil {
-		return x.Branch
-	}
-	return ""
-}
-
-// WriteResponse returns the number of written bytes and updated inode metadata.
-type WriteResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Size          uint32                 `protobuf:"varint,1,opt,name=size,proto3" json:"size,omitempty"`
-	Inode         *Inode                 `protobuf:"bytes,2,opt,name=inode,proto3" json:"inode,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *WriteResponse) Reset() {
-	*x = WriteResponse{}
-	mi := &file_storage_v1_storage_proto_msgTypes[29]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *WriteResponse) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*WriteResponse) ProtoMessage() {}
-
-func (x *WriteResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_storage_v1_storage_proto_msgTypes[29]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use WriteResponse.ProtoReflect.Descriptor instead.
-func (*WriteResponse) Descriptor() ([]byte, []int) {
-	return file_storage_v1_storage_proto_rawDescGZIP(), []int{29}
-}
-
-func (x *WriteResponse) GetSize() uint32 {
-	if x != nil {
-		return x.Size
-	}
-	return 0
-}
-
-func (x *WriteResponse) GetInode() *Inode {
-	if x != nil {
-		return x.Inode
-	}
-	return nil
-}
-
-// FsyncRequest defines input parameters for Fsync.
-type FsyncRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Ino           uint64                 `protobuf:"varint,1,opt,name=ino,proto3" json:"ino,omitempty"`
-	Fh            uint64                 `protobuf:"varint,2,opt,name=fh,proto3" json:"fh,omitempty"`
-	Datasync      bool                   `protobuf:"varint,3,opt,name=datasync,proto3" json:"datasync,omitempty"`
-	DiskId        string                 `protobuf:"bytes,4,opt,name=disk_id,json=diskId,proto3" json:"disk_id,omitempty"`
-	Epoch         uint64                 `protobuf:"varint,5,opt,name=epoch,proto3" json:"epoch,omitempty"`
-	Branch        string                 `protobuf:"bytes,6,opt,name=branch,proto3" json:"branch,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *FsyncRequest) Reset() {
-	*x = FsyncRequest{}
-	mi := &file_storage_v1_storage_proto_msgTypes[30]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *FsyncRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*FsyncRequest) ProtoMessage() {}
-
-func (x *FsyncRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_storage_v1_storage_proto_msgTypes[30]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use FsyncRequest.ProtoReflect.Descriptor instead.
-func (*FsyncRequest) Descriptor() ([]byte, []int) {
-	return file_storage_v1_storage_proto_rawDescGZIP(), []int{30}
-}
-
-func (x *FsyncRequest) GetIno() uint64 {
-	if x != nil {
-		return x.Ino
-	}
-	return 0
-}
-
-func (x *FsyncRequest) GetFh() uint64 {
-	if x != nil {
-		return x.Fh
-	}
-	return 0
-}
-
-func (x *FsyncRequest) GetDatasync() bool {
-	if x != nil {
-		return x.Datasync
-	}
-	return false
-}
-
-func (x *FsyncRequest) GetDiskId() string {
-	if x != nil {
-		return x.DiskId
-	}
-	return ""
-}
-
-func (x *FsyncRequest) GetEpoch() uint64 {
-	if x != nil {
-		return x.Epoch
-	}
-	return 0
-}
-
-func (x *FsyncRequest) GetBranch() string {
-	if x != nil {
-		return x.Branch
-	}
-	return ""
-}
-
-// FsyncResponse defines the empty output for Fsync.
-type FsyncResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *FsyncResponse) Reset() {
-	*x = FsyncResponse{}
-	mi := &file_storage_v1_storage_proto_msgTypes[31]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *FsyncResponse) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*FsyncResponse) ProtoMessage() {}
-
-func (x *FsyncResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_storage_v1_storage_proto_msgTypes[31]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use FsyncResponse.ProtoReflect.Descriptor instead.
-func (*FsyncResponse) Descriptor() ([]byte, []int) {
-	return file_storage_v1_storage_proto_rawDescGZIP(), []int{31}
-}
-
-// FsyncDirRequest defines input parameters for FsyncDir.
-type FsyncDirRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Ino           uint64                 `protobuf:"varint,1,opt,name=ino,proto3" json:"ino,omitempty"`
-	Fh            uint64                 `protobuf:"varint,2,opt,name=fh,proto3" json:"fh,omitempty"`
-	Datasync      bool                   `protobuf:"varint,3,opt,name=datasync,proto3" json:"datasync,omitempty"`
-	DiskId        string                 `protobuf:"bytes,4,opt,name=disk_id,json=diskId,proto3" json:"disk_id,omitempty"`
-	Epoch         uint64                 `protobuf:"varint,5,opt,name=epoch,proto3" json:"epoch,omitempty"`
-	Branch        string                 `protobuf:"bytes,6,opt,name=branch,proto3" json:"branch,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *FsyncDirRequest) Reset() {
-	*x = FsyncDirRequest{}
-	mi := &file_storage_v1_storage_proto_msgTypes[32]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *FsyncDirRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*FsyncDirRequest) ProtoMessage() {}
-
-func (x *FsyncDirRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_storage_v1_storage_proto_msgTypes[32]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use FsyncDirRequest.ProtoReflect.Descriptor instead.
-func (*FsyncDirRequest) Descriptor() ([]byte, []int) {
-	return file_storage_v1_storage_proto_rawDescGZIP(), []int{32}
-}
-
-func (x *FsyncDirRequest) GetIno() uint64 {
-	if x != nil {
-		return x.Ino
-	}
-	return 0
-}
-
-func (x *FsyncDirRequest) GetFh() uint64 {
-	if x != nil {
-		return x.Fh
-	}
-	return 0
-}
-
-func (x *FsyncDirRequest) GetDatasync() bool {
-	if x != nil {
-		return x.Datasync
-	}
-	return false
-}
-
-func (x *FsyncDirRequest) GetDiskId() string {
-	if x != nil {
-		return x.DiskId
-	}
-	return ""
-}
-
-func (x *FsyncDirRequest) GetEpoch() uint64 {
-	if x != nil {
-		return x.Epoch
-	}
-	return 0
-}
-
-func (x *FsyncDirRequest) GetBranch() string {
-	if x != nil {
-		return x.Branch
-	}
-	return ""
-}
-
-// FsyncDirResponse defines the empty output for FsyncDir.
-type FsyncDirResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *FsyncDirResponse) Reset() {
-	*x = FsyncDirResponse{}
-	mi := &file_storage_v1_storage_proto_msgTypes[33]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *FsyncDirResponse) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*FsyncDirResponse) ProtoMessage() {}
-
-func (x *FsyncDirResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_storage_v1_storage_proto_msgTypes[33]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use FsyncDirResponse.ProtoReflect.Descriptor instead.
-func (*FsyncDirResponse) Descriptor() ([]byte, []int) {
-	return file_storage_v1_storage_proto_rawDescGZIP(), []int{33}
-}
-
-// DirEntry describes a basic directory entry returned by ReadDir.
-type DirEntry struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Ino           uint64                 `protobuf:"varint,1,opt,name=ino,proto3" json:"ino,omitempty"`
-	Name          []byte                 `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
-	Mode          uint32                 `protobuf:"varint,3,opt,name=mode,proto3" json:"mode,omitempty"`
-	NextOffset    uint64                 `protobuf:"varint,4,opt,name=next_offset,json=nextOffset,proto3" json:"next_offset,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *DirEntry) Reset() {
-	*x = DirEntry{}
-	mi := &file_storage_v1_storage_proto_msgTypes[34]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *DirEntry) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*DirEntry) ProtoMessage() {}
-
-func (x *DirEntry) ProtoReflect() protoreflect.Message {
-	mi := &file_storage_v1_storage_proto_msgTypes[34]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use DirEntry.ProtoReflect.Descriptor instead.
-func (*DirEntry) Descriptor() ([]byte, []int) {
-	return file_storage_v1_storage_proto_rawDescGZIP(), []int{34}
-}
-
-func (x *DirEntry) GetIno() uint64 {
-	if x != nil {
-		return x.Ino
-	}
-	return 0
-}
-
-func (x *DirEntry) GetName() []byte {
-	if x != nil {
-		return x.Name
-	}
-	return nil
-}
-
-func (x *DirEntry) GetMode() uint32 {
-	if x != nil {
-		return x.Mode
-	}
-	return 0
-}
-
-func (x *DirEntry) GetNextOffset() uint64 {
-	if x != nil {
-		return x.NextOffset
-	}
-	return 0
-}
-
-// ReadDirRequest defines input parameters for ReadDir.
-type ReadDirRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Ino           uint64                 `protobuf:"varint,1,opt,name=ino,proto3" json:"ino,omitempty"`
-	Fh            uint64                 `protobuf:"varint,2,opt,name=fh,proto3" json:"fh,omitempty"`
-	Offset        uint64                 `protobuf:"varint,3,opt,name=offset,proto3" json:"offset,omitempty"`
-	Limit         uint32                 `protobuf:"varint,4,opt,name=limit,proto3" json:"limit,omitempty"`
-	DiskId        string                 `protobuf:"bytes,5,opt,name=disk_id,json=diskId,proto3" json:"disk_id,omitempty"`
-	Branch        string                 `protobuf:"bytes,6,opt,name=branch,proto3" json:"branch,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *ReadDirRequest) Reset() {
-	*x = ReadDirRequest{}
-	mi := &file_storage_v1_storage_proto_msgTypes[35]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *ReadDirRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*ReadDirRequest) ProtoMessage() {}
-
-func (x *ReadDirRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_storage_v1_storage_proto_msgTypes[35]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use ReadDirRequest.ProtoReflect.Descriptor instead.
-func (*ReadDirRequest) Descriptor() ([]byte, []int) {
-	return file_storage_v1_storage_proto_rawDescGZIP(), []int{35}
-}
-
-func (x *ReadDirRequest) GetIno() uint64 {
-	if x != nil {
-		return x.Ino
-	}
-	return 0
-}
-
-func (x *ReadDirRequest) GetFh() uint64 {
-	if x != nil {
-		return x.Fh
-	}
-	return 0
-}
-
-func (x *ReadDirRequest) GetOffset() uint64 {
-	if x != nil {
-		return x.Offset
-	}
-	return 0
-}
-
-func (x *ReadDirRequest) GetLimit() uint32 {
-	if x != nil {
-		return x.Limit
-	}
-	return 0
-}
-
-func (x *ReadDirRequest) GetDiskId() string {
-	if x != nil {
-		return x.DiskId
-	}
-	return ""
-}
-
-func (x *ReadDirRequest) GetBranch() string {
-	if x != nil {
-		return x.Branch
-	}
-	return ""
-}
-
-// ReadDirResponse returns a batch of directory entries.
-type ReadDirResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Entries       []*DirEntry            `protobuf:"bytes,1,rep,name=entries,proto3" json:"entries,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *ReadDirResponse) Reset() {
-	*x = ReadDirResponse{}
-	mi := &file_storage_v1_storage_proto_msgTypes[36]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *ReadDirResponse) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*ReadDirResponse) ProtoMessage() {}
-
-func (x *ReadDirResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_storage_v1_storage_proto_msgTypes[36]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use ReadDirResponse.ProtoReflect.Descriptor instead.
-func (*ReadDirResponse) Descriptor() ([]byte, []int) {
-	return file_storage_v1_storage_proto_rawDescGZIP(), []int{36}
-}
-
-func (x *ReadDirResponse) GetEntries() []*DirEntry {
-	if x != nil {
-		return x.Entries
-	}
-	return nil
-}
-
-// DirEntryPlus describes an extended directory entry with inline inode attributes.
-type DirEntryPlus struct {
-	state               protoimpl.MessageState `protogen:"open.v1"`
-	Ino                 uint64                 `protobuf:"varint,1,opt,name=ino,proto3" json:"ino,omitempty"`
-	Name                []byte                 `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
-	NextOffset          uint64                 `protobuf:"varint,3,opt,name=next_offset,json=nextOffset,proto3" json:"next_offset,omitempty"`
-	Inode               *Inode                 `protobuf:"bytes,4,opt,name=inode,proto3" json:"inode,omitempty"`
-	EntryTimeoutSeconds float64                `protobuf:"fixed64,5,opt,name=entry_timeout_seconds,json=entryTimeoutSeconds,proto3" json:"entry_timeout_seconds,omitempty"`
-	AttrTimeoutSeconds  float64                `protobuf:"fixed64,6,opt,name=attr_timeout_seconds,json=attrTimeoutSeconds,proto3" json:"attr_timeout_seconds,omitempty"`
-	unknownFields       protoimpl.UnknownFields
-	sizeCache           protoimpl.SizeCache
-}
-
-func (x *DirEntryPlus) Reset() {
-	*x = DirEntryPlus{}
-	mi := &file_storage_v1_storage_proto_msgTypes[37]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *DirEntryPlus) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*DirEntryPlus) ProtoMessage() {}
-
-func (x *DirEntryPlus) ProtoReflect() protoreflect.Message {
-	mi := &file_storage_v1_storage_proto_msgTypes[37]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use DirEntryPlus.ProtoReflect.Descriptor instead.
-func (*DirEntryPlus) Descriptor() ([]byte, []int) {
-	return file_storage_v1_storage_proto_rawDescGZIP(), []int{37}
-}
-
-func (x *DirEntryPlus) GetIno() uint64 {
-	if x != nil {
-		return x.Ino
-	}
-	return 0
-}
-
-func (x *DirEntryPlus) GetName() []byte {
-	if x != nil {
-		return x.Name
-	}
-	return nil
-}
-
-func (x *DirEntryPlus) GetNextOffset() uint64 {
-	if x != nil {
-		return x.NextOffset
-	}
-	return 0
-}
-
-func (x *DirEntryPlus) GetInode() *Inode {
-	if x != nil {
-		return x.Inode
-	}
-	return nil
-}
-
-func (x *DirEntryPlus) GetEntryTimeoutSeconds() float64 {
-	if x != nil {
-		return x.EntryTimeoutSeconds
-	}
-	return 0
-}
-
-func (x *DirEntryPlus) GetAttrTimeoutSeconds() float64 {
-	if x != nil {
-		return x.AttrTimeoutSeconds
-	}
-	return 0
-}
-
-// ReadDirPlusRequest defines input parameters for ReadDirPlus.
-type ReadDirPlusRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Ino           uint64                 `protobuf:"varint,1,opt,name=ino,proto3" json:"ino,omitempty"`
-	Fh            uint64                 `protobuf:"varint,2,opt,name=fh,proto3" json:"fh,omitempty"`
-	Offset        uint64                 `protobuf:"varint,3,opt,name=offset,proto3" json:"offset,omitempty"`
-	Limit         uint32                 `protobuf:"varint,4,opt,name=limit,proto3" json:"limit,omitempty"`
-	DiskId        string                 `protobuf:"bytes,5,opt,name=disk_id,json=diskId,proto3" json:"disk_id,omitempty"`
-	Branch        string                 `protobuf:"bytes,6,opt,name=branch,proto3" json:"branch,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *ReadDirPlusRequest) Reset() {
-	*x = ReadDirPlusRequest{}
-	mi := &file_storage_v1_storage_proto_msgTypes[38]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *ReadDirPlusRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*ReadDirPlusRequest) ProtoMessage() {}
-
-func (x *ReadDirPlusRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_storage_v1_storage_proto_msgTypes[38]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use ReadDirPlusRequest.ProtoReflect.Descriptor instead.
-func (*ReadDirPlusRequest) Descriptor() ([]byte, []int) {
-	return file_storage_v1_storage_proto_rawDescGZIP(), []int{38}
-}
-
-func (x *ReadDirPlusRequest) GetIno() uint64 {
-	if x != nil {
-		return x.Ino
-	}
-	return 0
-}
-
-func (x *ReadDirPlusRequest) GetFh() uint64 {
-	if x != nil {
-		return x.Fh
-	}
-	return 0
-}
-
-func (x *ReadDirPlusRequest) GetOffset() uint64 {
-	if x != nil {
-		return x.Offset
-	}
-	return 0
-}
-
-func (x *ReadDirPlusRequest) GetLimit() uint32 {
-	if x != nil {
-		return x.Limit
-	}
-	return 0
-}
-
-func (x *ReadDirPlusRequest) GetDiskId() string {
-	if x != nil {
-		return x.DiskId
-	}
-	return ""
-}
-
-func (x *ReadDirPlusRequest) GetBranch() string {
-	if x != nil {
-		return x.Branch
-	}
-	return ""
-}
-
-// ReadDirPlusResponse returns a batch of extended directory entries.
-type ReadDirPlusResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Entries       []*DirEntryPlus        `protobuf:"bytes,1,rep,name=entries,proto3" json:"entries,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *ReadDirPlusResponse) Reset() {
-	*x = ReadDirPlusResponse{}
-	mi := &file_storage_v1_storage_proto_msgTypes[39]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *ReadDirPlusResponse) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*ReadDirPlusResponse) ProtoMessage() {}
-
-func (x *ReadDirPlusResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_storage_v1_storage_proto_msgTypes[39]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use ReadDirPlusResponse.ProtoReflect.Descriptor instead.
-func (*ReadDirPlusResponse) Descriptor() ([]byte, []int) {
-	return file_storage_v1_storage_proto_rawDescGZIP(), []int{39}
-}
-
-func (x *ReadDirPlusResponse) GetEntries() []*DirEntryPlus {
-	if x != nil {
-		return x.Entries
-	}
-	return nil
-}
-
-// FallocateRequest defines input parameters for Fallocate.
-type FallocateRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Ino           uint64                 `protobuf:"varint,1,opt,name=ino,proto3" json:"ino,omitempty"`
-	Fh            uint64                 `protobuf:"varint,2,opt,name=fh,proto3" json:"fh,omitempty"`
-	Offset        uint64                 `protobuf:"varint,3,opt,name=offset,proto3" json:"offset,omitempty"`
-	Length        uint64                 `protobuf:"varint,4,opt,name=length,proto3" json:"length,omitempty"`
-	Mode          uint32                 `protobuf:"varint,5,opt,name=mode,proto3" json:"mode,omitempty"`
-	DiskId        string                 `protobuf:"bytes,6,opt,name=disk_id,json=diskId,proto3" json:"disk_id,omitempty"`
-	Epoch         uint64                 `protobuf:"varint,7,opt,name=epoch,proto3" json:"epoch,omitempty"`
-	Branch        string                 `protobuf:"bytes,8,opt,name=branch,proto3" json:"branch,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *FallocateRequest) Reset() {
-	*x = FallocateRequest{}
-	mi := &file_storage_v1_storage_proto_msgTypes[40]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *FallocateRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*FallocateRequest) ProtoMessage() {}
-
-func (x *FallocateRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_storage_v1_storage_proto_msgTypes[40]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use FallocateRequest.ProtoReflect.Descriptor instead.
-func (*FallocateRequest) Descriptor() ([]byte, []int) {
-	return file_storage_v1_storage_proto_rawDescGZIP(), []int{40}
-}
-
-func (x *FallocateRequest) GetIno() uint64 {
-	if x != nil {
-		return x.Ino
-	}
-	return 0
-}
-
-func (x *FallocateRequest) GetFh() uint64 {
-	if x != nil {
-		return x.Fh
-	}
-	return 0
-}
-
-func (x *FallocateRequest) GetOffset() uint64 {
-	if x != nil {
-		return x.Offset
-	}
-	return 0
-}
-
-func (x *FallocateRequest) GetLength() uint64 {
-	if x != nil {
-		return x.Length
-	}
-	return 0
-}
-
-func (x *FallocateRequest) GetMode() uint32 {
-	if x != nil {
-		return x.Mode
-	}
-	return 0
-}
-
-func (x *FallocateRequest) GetDiskId() string {
-	if x != nil {
-		return x.DiskId
-	}
-	return ""
-}
-
-func (x *FallocateRequest) GetEpoch() uint64 {
-	if x != nil {
-		return x.Epoch
-	}
-	return 0
-}
-
-func (x *FallocateRequest) GetBranch() string {
-	if x != nil {
-		return x.Branch
-	}
-	return ""
-}
-
-// FallocateResponse defines the empty output for Fallocate.
-type FallocateResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *FallocateResponse) Reset() {
-	*x = FallocateResponse{}
-	mi := &file_storage_v1_storage_proto_msgTypes[41]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *FallocateResponse) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*FallocateResponse) ProtoMessage() {}
-
-func (x *FallocateResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_storage_v1_storage_proto_msgTypes[41]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use FallocateResponse.ProtoReflect.Descriptor instead.
-func (*FallocateResponse) Descriptor() ([]byte, []int) {
-	return file_storage_v1_storage_proto_rawDescGZIP(), []int{41}
-}
-
-// SetXattrRequest defines input parameters for SetXattr.
-type SetXattrRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Ino           uint64                 `protobuf:"varint,1,opt,name=ino,proto3" json:"ino,omitempty"`
-	Name          []byte                 `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
-	Value         []byte                 `protobuf:"bytes,3,opt,name=value,proto3" json:"value,omitempty"`
-	Flags         uint32                 `protobuf:"varint,4,opt,name=flags,proto3" json:"flags,omitempty"`
-	DiskId        string                 `protobuf:"bytes,5,opt,name=disk_id,json=diskId,proto3" json:"disk_id,omitempty"`
-	Epoch         uint64                 `protobuf:"varint,6,opt,name=epoch,proto3" json:"epoch,omitempty"`
-	Branch        string                 `protobuf:"bytes,7,opt,name=branch,proto3" json:"branch,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *SetXattrRequest) Reset() {
-	*x = SetXattrRequest{}
-	mi := &file_storage_v1_storage_proto_msgTypes[42]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *SetXattrRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*SetXattrRequest) ProtoMessage() {}
-
-func (x *SetXattrRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_storage_v1_storage_proto_msgTypes[42]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use SetXattrRequest.ProtoReflect.Descriptor instead.
-func (*SetXattrRequest) Descriptor() ([]byte, []int) {
-	return file_storage_v1_storage_proto_rawDescGZIP(), []int{42}
-}
-
-func (x *SetXattrRequest) GetIno() uint64 {
-	if x != nil {
-		return x.Ino
-	}
-	return 0
-}
-
-func (x *SetXattrRequest) GetName() []byte {
-	if x != nil {
-		return x.Name
-	}
-	return nil
-}
-
-func (x *SetXattrRequest) GetValue() []byte {
-	if x != nil {
-		return x.Value
-	}
-	return nil
-}
-
-func (x *SetXattrRequest) GetFlags() uint32 {
-	if x != nil {
-		return x.Flags
-	}
-	return 0
-}
-
-func (x *SetXattrRequest) GetDiskId() string {
-	if x != nil {
-		return x.DiskId
-	}
-	return ""
-}
-
-func (x *SetXattrRequest) GetEpoch() uint64 {
-	if x != nil {
-		return x.Epoch
-	}
-	return 0
-}
-
-func (x *SetXattrRequest) GetBranch() string {
-	if x != nil {
-		return x.Branch
-	}
-	return ""
-}
-
-// SetXattrResponse defines the empty output for SetXattr.
-type SetXattrResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *SetXattrResponse) Reset() {
-	*x = SetXattrResponse{}
-	mi := &file_storage_v1_storage_proto_msgTypes[43]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *SetXattrResponse) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*SetXattrResponse) ProtoMessage() {}
-
-func (x *SetXattrResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_storage_v1_storage_proto_msgTypes[43]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use SetXattrResponse.ProtoReflect.Descriptor instead.
-func (*SetXattrResponse) Descriptor() ([]byte, []int) {
-	return file_storage_v1_storage_proto_rawDescGZIP(), []int{43}
-}
-
-// GetXattrRequest defines input parameters for GetXattr.
-type GetXattrRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Ino           uint64                 `protobuf:"varint,1,opt,name=ino,proto3" json:"ino,omitempty"`
-	Name          []byte                 `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
-	DiskId        string                 `protobuf:"bytes,3,opt,name=disk_id,json=diskId,proto3" json:"disk_id,omitempty"`
-	Branch        string                 `protobuf:"bytes,4,opt,name=branch,proto3" json:"branch,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *GetXattrRequest) Reset() {
-	*x = GetXattrRequest{}
-	mi := &file_storage_v1_storage_proto_msgTypes[44]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *GetXattrRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*GetXattrRequest) ProtoMessage() {}
-
-func (x *GetXattrRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_storage_v1_storage_proto_msgTypes[44]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use GetXattrRequest.ProtoReflect.Descriptor instead.
-func (*GetXattrRequest) Descriptor() ([]byte, []int) {
-	return file_storage_v1_storage_proto_rawDescGZIP(), []int{44}
-}
-
-func (x *GetXattrRequest) GetIno() uint64 {
-	if x != nil {
-		return x.Ino
-	}
-	return 0
-}
-
-func (x *GetXattrRequest) GetName() []byte {
-	if x != nil {
-		return x.Name
-	}
-	return nil
-}
-
-func (x *GetXattrRequest) GetDiskId() string {
-	if x != nil {
-		return x.DiskId
-	}
-	return ""
-}
-
-func (x *GetXattrRequest) GetBranch() string {
-	if x != nil {
-		return x.Branch
-	}
-	return ""
-}
-
-// GetXattrResponse returns the extended attribute value.
-type GetXattrResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Value         []byte                 `protobuf:"bytes,1,opt,name=value,proto3" json:"value,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *GetXattrResponse) Reset() {
-	*x = GetXattrResponse{}
-	mi := &file_storage_v1_storage_proto_msgTypes[45]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *GetXattrResponse) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*GetXattrResponse) ProtoMessage() {}
-
-func (x *GetXattrResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_storage_v1_storage_proto_msgTypes[45]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use GetXattrResponse.ProtoReflect.Descriptor instead.
-func (*GetXattrResponse) Descriptor() ([]byte, []int) {
-	return file_storage_v1_storage_proto_rawDescGZIP(), []int{45}
-}
-
-func (x *GetXattrResponse) GetValue() []byte {
-	if x != nil {
-		return x.Value
-	}
-	return nil
-}
-
-// ListXattrRequest defines input parameters for ListXattr.
-type ListXattrRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Ino           uint64                 `protobuf:"varint,1,opt,name=ino,proto3" json:"ino,omitempty"`
-	DiskId        string                 `protobuf:"bytes,2,opt,name=disk_id,json=diskId,proto3" json:"disk_id,omitempty"`
-	Branch        string                 `protobuf:"bytes,3,opt,name=branch,proto3" json:"branch,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *ListXattrRequest) Reset() {
-	*x = ListXattrRequest{}
-	mi := &file_storage_v1_storage_proto_msgTypes[46]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *ListXattrRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*ListXattrRequest) ProtoMessage() {}
-
-func (x *ListXattrRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_storage_v1_storage_proto_msgTypes[46]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use ListXattrRequest.ProtoReflect.Descriptor instead.
-func (*ListXattrRequest) Descriptor() ([]byte, []int) {
-	return file_storage_v1_storage_proto_rawDescGZIP(), []int{46}
-}
-
-func (x *ListXattrRequest) GetIno() uint64 {
-	if x != nil {
-		return x.Ino
-	}
-	return 0
-}
-
-func (x *ListXattrRequest) GetDiskId() string {
-	if x != nil {
-		return x.DiskId
-	}
-	return ""
-}
-
-func (x *ListXattrRequest) GetBranch() string {
-	if x != nil {
-		return x.Branch
-	}
-	return ""
-}
-
-// ListXattrResponse returns extended attribute names sorted in ascending byte order.
-type ListXattrResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Names         [][]byte               `protobuf:"bytes,1,rep,name=names,proto3" json:"names,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *ListXattrResponse) Reset() {
-	*x = ListXattrResponse{}
-	mi := &file_storage_v1_storage_proto_msgTypes[47]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *ListXattrResponse) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*ListXattrResponse) ProtoMessage() {}
-
-func (x *ListXattrResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_storage_v1_storage_proto_msgTypes[47]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use ListXattrResponse.ProtoReflect.Descriptor instead.
-func (*ListXattrResponse) Descriptor() ([]byte, []int) {
-	return file_storage_v1_storage_proto_rawDescGZIP(), []int{47}
-}
-
-func (x *ListXattrResponse) GetNames() [][]byte {
-	if x != nil {
-		return x.Names
-	}
-	return nil
-}
-
-// RemoveXattrRequest defines input parameters for RemoveXattr.
-type RemoveXattrRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Ino           uint64                 `protobuf:"varint,1,opt,name=ino,proto3" json:"ino,omitempty"`
-	Name          []byte                 `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
-	DiskId        string                 `protobuf:"bytes,3,opt,name=disk_id,json=diskId,proto3" json:"disk_id,omitempty"`
-	Epoch         uint64                 `protobuf:"varint,4,opt,name=epoch,proto3" json:"epoch,omitempty"`
-	Branch        string                 `protobuf:"bytes,5,opt,name=branch,proto3" json:"branch,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *RemoveXattrRequest) Reset() {
-	*x = RemoveXattrRequest{}
-	mi := &file_storage_v1_storage_proto_msgTypes[48]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *RemoveXattrRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*RemoveXattrRequest) ProtoMessage() {}
-
-func (x *RemoveXattrRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_storage_v1_storage_proto_msgTypes[48]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use RemoveXattrRequest.ProtoReflect.Descriptor instead.
-func (*RemoveXattrRequest) Descriptor() ([]byte, []int) {
-	return file_storage_v1_storage_proto_rawDescGZIP(), []int{48}
-}
-
-func (x *RemoveXattrRequest) GetIno() uint64 {
-	if x != nil {
-		return x.Ino
-	}
-	return 0
-}
-
-func (x *RemoveXattrRequest) GetName() []byte {
-	if x != nil {
-		return x.Name
-	}
-	return nil
-}
-
-func (x *RemoveXattrRequest) GetDiskId() string {
-	if x != nil {
-		return x.DiskId
-	}
-	return ""
-}
-
-func (x *RemoveXattrRequest) GetEpoch() uint64 {
-	if x != nil {
-		return x.Epoch
-	}
-	return 0
-}
-
-func (x *RemoveXattrRequest) GetBranch() string {
-	if x != nil {
-		return x.Branch
-	}
-	return ""
-}
-
-// RemoveXattrResponse defines the empty output for RemoveXattr.
-type RemoveXattrResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *RemoveXattrResponse) Reset() {
-	*x = RemoveXattrResponse{}
-	mi := &file_storage_v1_storage_proto_msgTypes[49]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *RemoveXattrResponse) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*RemoveXattrResponse) ProtoMessage() {}
-
-func (x *RemoveXattrResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_storage_v1_storage_proto_msgTypes[49]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use RemoveXattrResponse.ProtoReflect.Descriptor instead.
-func (*RemoveXattrResponse) Descriptor() ([]byte, []int) {
-	return file_storage_v1_storage_proto_rawDescGZIP(), []int{49}
-}
-
-// StatFSRequest defines input parameters for StatFS.
-type StatFSRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Ino           uint64                 `protobuf:"varint,1,opt,name=ino,proto3" json:"ino,omitempty"`
-	DiskId        string                 `protobuf:"bytes,2,opt,name=disk_id,json=diskId,proto3" json:"disk_id,omitempty"`
-	Branch        string                 `protobuf:"bytes,3,opt,name=branch,proto3" json:"branch,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *StatFSRequest) Reset() {
-	*x = StatFSRequest{}
-	mi := &file_storage_v1_storage_proto_msgTypes[50]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *StatFSRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*StatFSRequest) ProtoMessage() {}
-
-func (x *StatFSRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_storage_v1_storage_proto_msgTypes[50]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use StatFSRequest.ProtoReflect.Descriptor instead.
-func (*StatFSRequest) Descriptor() ([]byte, []int) {
-	return file_storage_v1_storage_proto_rawDescGZIP(), []int{50}
-}
-
-func (x *StatFSRequest) GetIno() uint64 {
-	if x != nil {
-		return x.Ino
-	}
-	return 0
-}
-
-func (x *StatFSRequest) GetDiskId() string {
-	if x != nil {
-		return x.DiskId
-	}
-	return ""
-}
-
-func (x *StatFSRequest) GetBranch() string {
-	if x != nil {
-		return x.Branch
-	}
-	return ""
-}
-
-// StatFSResponse returns disk capacity and POSIX 4096-byte block statistics.
-type StatFSResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	TotalBytes    uint64                 `protobuf:"varint,1,opt,name=total_bytes,json=totalBytes,proto3" json:"total_bytes,omitempty"`
-	UsedBytes     uint64                 `protobuf:"varint,2,opt,name=used_bytes,json=usedBytes,proto3" json:"used_bytes,omitempty"`
-	AvailBytes    uint64                 `protobuf:"varint,3,opt,name=avail_bytes,json=availBytes,proto3" json:"avail_bytes,omitempty"`
-	Bsize         uint32                 `protobuf:"varint,4,opt,name=bsize,proto3" json:"bsize,omitempty"`
-	Frsize        uint32                 `protobuf:"varint,5,opt,name=frsize,proto3" json:"frsize,omitempty"`
-	Blocks        uint64                 `protobuf:"varint,6,opt,name=blocks,proto3" json:"blocks,omitempty"`
-	Bfree         uint64                 `protobuf:"varint,7,opt,name=bfree,proto3" json:"bfree,omitempty"`
-	Bavail        uint64                 `protobuf:"varint,8,opt,name=bavail,proto3" json:"bavail,omitempty"`
-	Files         uint64                 `protobuf:"varint,9,opt,name=files,proto3" json:"files,omitempty"`
-	Ffree         uint64                 `protobuf:"varint,10,opt,name=ffree,proto3" json:"ffree,omitempty"`
-	Namelen       uint32                 `protobuf:"varint,11,opt,name=namelen,proto3" json:"namelen,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *StatFSResponse) Reset() {
-	*x = StatFSResponse{}
-	mi := &file_storage_v1_storage_proto_msgTypes[51]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *StatFSResponse) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*StatFSResponse) ProtoMessage() {}
-
-func (x *StatFSResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_storage_v1_storage_proto_msgTypes[51]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use StatFSResponse.ProtoReflect.Descriptor instead.
-func (*StatFSResponse) Descriptor() ([]byte, []int) {
-	return file_storage_v1_storage_proto_rawDescGZIP(), []int{51}
-}
-
-func (x *StatFSResponse) GetTotalBytes() uint64 {
-	if x != nil {
-		return x.TotalBytes
-	}
-	return 0
-}
-
-func (x *StatFSResponse) GetUsedBytes() uint64 {
-	if x != nil {
-		return x.UsedBytes
-	}
-	return 0
-}
-
-func (x *StatFSResponse) GetAvailBytes() uint64 {
-	if x != nil {
-		return x.AvailBytes
-	}
-	return 0
-}
-
-func (x *StatFSResponse) GetBsize() uint32 {
-	if x != nil {
-		return x.Bsize
-	}
-	return 0
-}
-
-func (x *StatFSResponse) GetFrsize() uint32 {
-	if x != nil {
-		return x.Frsize
-	}
-	return 0
-}
-
-func (x *StatFSResponse) GetBlocks() uint64 {
-	if x != nil {
-		return x.Blocks
-	}
-	return 0
-}
-
-func (x *StatFSResponse) GetBfree() uint64 {
-	if x != nil {
-		return x.Bfree
-	}
-	return 0
-}
-
-func (x *StatFSResponse) GetBavail() uint64 {
-	if x != nil {
-		return x.Bavail
-	}
-	return 0
-}
-
-func (x *StatFSResponse) GetFiles() uint64 {
-	if x != nil {
-		return x.Files
-	}
-	return 0
-}
-
-func (x *StatFSResponse) GetFfree() uint64 {
-	if x != nil {
-		return x.Ffree
-	}
-	return 0
-}
-
-func (x *StatFSResponse) GetNamelen() uint32 {
-	if x != nil {
-		return x.Namelen
-	}
-	return 0
-}
-
-// ReclaimOrphanRequest defines input parameters for ReclaimOrphan.
-type ReclaimOrphanRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	DiskId        string                 `protobuf:"bytes,1,opt,name=disk_id,json=diskId,proto3" json:"disk_id,omitempty"`
-	Epoch         uint64                 `protobuf:"varint,2,opt,name=epoch,proto3" json:"epoch,omitempty"`
-	Ino           uint64                 `protobuf:"varint,3,opt,name=ino,proto3" json:"ino,omitempty"`
-	Branch        string                 `protobuf:"bytes,4,opt,name=branch,proto3" json:"branch,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *ReclaimOrphanRequest) Reset() {
-	*x = ReclaimOrphanRequest{}
-	mi := &file_storage_v1_storage_proto_msgTypes[52]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *ReclaimOrphanRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*ReclaimOrphanRequest) ProtoMessage() {}
-
-func (x *ReclaimOrphanRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_storage_v1_storage_proto_msgTypes[52]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use ReclaimOrphanRequest.ProtoReflect.Descriptor instead.
-func (*ReclaimOrphanRequest) Descriptor() ([]byte, []int) {
-	return file_storage_v1_storage_proto_rawDescGZIP(), []int{52}
-}
-
-func (x *ReclaimOrphanRequest) GetDiskId() string {
-	if x != nil {
-		return x.DiskId
-	}
-	return ""
-}
-
-func (x *ReclaimOrphanRequest) GetEpoch() uint64 {
-	if x != nil {
-		return x.Epoch
-	}
-	return 0
-}
-
-func (x *ReclaimOrphanRequest) GetIno() uint64 {
-	if x != nil {
-		return x.Ino
-	}
-	return 0
-}
-
-func (x *ReclaimOrphanRequest) GetBranch() string {
-	if x != nil {
-		return x.Branch
-	}
-	return ""
-}
-
-// ReclaimOrphanResponse defines the empty output for ReclaimOrphan.
-type ReclaimOrphanResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *ReclaimOrphanResponse) Reset() {
-	*x = ReclaimOrphanResponse{}
-	mi := &file_storage_v1_storage_proto_msgTypes[53]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *ReclaimOrphanResponse) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*ReclaimOrphanResponse) ProtoMessage() {}
-
-func (x *ReclaimOrphanResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_storage_v1_storage_proto_msgTypes[53]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use ReclaimOrphanResponse.ProtoReflect.Descriptor instead.
-func (*ReclaimOrphanResponse) Descriptor() ([]byte, []int) {
-	return file_storage_v1_storage_proto_rawDescGZIP(), []int{53}
-}
-
 // MountBranchRequest defines input parameters for MountBranch.
 type MountBranchRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -4239,7 +481,7 @@ type MountBranchRequest struct {
 
 func (x *MountBranchRequest) Reset() {
 	*x = MountBranchRequest{}
-	mi := &file_storage_v1_storage_proto_msgTypes[54]
+	mi := &file_storage_v1_storage_proto_msgTypes[0]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4251,7 +493,7 @@ func (x *MountBranchRequest) String() string {
 func (*MountBranchRequest) ProtoMessage() {}
 
 func (x *MountBranchRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_storage_v1_storage_proto_msgTypes[54]
+	mi := &file_storage_v1_storage_proto_msgTypes[0]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4264,7 +506,7 @@ func (x *MountBranchRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MountBranchRequest.ProtoReflect.Descriptor instead.
 func (*MountBranchRequest) Descriptor() ([]byte, []int) {
-	return file_storage_v1_storage_proto_rawDescGZIP(), []int{54}
+	return file_storage_v1_storage_proto_rawDescGZIP(), []int{0}
 }
 
 func (x *MountBranchRequest) GetDiskId() string {
@@ -4310,7 +552,7 @@ type MountBranchResponse struct {
 
 func (x *MountBranchResponse) Reset() {
 	*x = MountBranchResponse{}
-	mi := &file_storage_v1_storage_proto_msgTypes[55]
+	mi := &file_storage_v1_storage_proto_msgTypes[1]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4322,7 +564,7 @@ func (x *MountBranchResponse) String() string {
 func (*MountBranchResponse) ProtoMessage() {}
 
 func (x *MountBranchResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_storage_v1_storage_proto_msgTypes[55]
+	mi := &file_storage_v1_storage_proto_msgTypes[1]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4335,7 +577,7 @@ func (x *MountBranchResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MountBranchResponse.ProtoReflect.Descriptor instead.
 func (*MountBranchResponse) Descriptor() ([]byte, []int) {
-	return file_storage_v1_storage_proto_rawDescGZIP(), []int{55}
+	return file_storage_v1_storage_proto_rawDescGZIP(), []int{1}
 }
 
 func (x *MountBranchResponse) GetEpoch() uint64 {
@@ -4394,7 +636,7 @@ type RenewMountRequest struct {
 
 func (x *RenewMountRequest) Reset() {
 	*x = RenewMountRequest{}
-	mi := &file_storage_v1_storage_proto_msgTypes[56]
+	mi := &file_storage_v1_storage_proto_msgTypes[2]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4406,7 +648,7 @@ func (x *RenewMountRequest) String() string {
 func (*RenewMountRequest) ProtoMessage() {}
 
 func (x *RenewMountRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_storage_v1_storage_proto_msgTypes[56]
+	mi := &file_storage_v1_storage_proto_msgTypes[2]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4419,7 +661,7 @@ func (x *RenewMountRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RenewMountRequest.ProtoReflect.Descriptor instead.
 func (*RenewMountRequest) Descriptor() ([]byte, []int) {
-	return file_storage_v1_storage_proto_rawDescGZIP(), []int{56}
+	return file_storage_v1_storage_proto_rawDescGZIP(), []int{2}
 }
 
 func (x *RenewMountRequest) GetDiskId() string {
@@ -4467,7 +709,7 @@ type RenewMountResponse struct {
 
 func (x *RenewMountResponse) Reset() {
 	*x = RenewMountResponse{}
-	mi := &file_storage_v1_storage_proto_msgTypes[57]
+	mi := &file_storage_v1_storage_proto_msgTypes[3]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4479,7 +721,7 @@ func (x *RenewMountResponse) String() string {
 func (*RenewMountResponse) ProtoMessage() {}
 
 func (x *RenewMountResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_storage_v1_storage_proto_msgTypes[57]
+	mi := &file_storage_v1_storage_proto_msgTypes[3]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4492,7 +734,7 @@ func (x *RenewMountResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RenewMountResponse.ProtoReflect.Descriptor instead.
 func (*RenewMountResponse) Descriptor() ([]byte, []int) {
-	return file_storage_v1_storage_proto_rawDescGZIP(), []int{57}
+	return file_storage_v1_storage_proto_rawDescGZIP(), []int{3}
 }
 
 func (x *RenewMountResponse) GetLeaseTtlSeconds() uint32 {
@@ -4513,7 +755,7 @@ type UnmountBranchRequest struct {
 
 func (x *UnmountBranchRequest) Reset() {
 	*x = UnmountBranchRequest{}
-	mi := &file_storage_v1_storage_proto_msgTypes[58]
+	mi := &file_storage_v1_storage_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4525,7 +767,7 @@ func (x *UnmountBranchRequest) String() string {
 func (*UnmountBranchRequest) ProtoMessage() {}
 
 func (x *UnmountBranchRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_storage_v1_storage_proto_msgTypes[58]
+	mi := &file_storage_v1_storage_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4538,7 +780,7 @@ func (x *UnmountBranchRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UnmountBranchRequest.ProtoReflect.Descriptor instead.
 func (*UnmountBranchRequest) Descriptor() ([]byte, []int) {
-	return file_storage_v1_storage_proto_rawDescGZIP(), []int{58}
+	return file_storage_v1_storage_proto_rawDescGZIP(), []int{4}
 }
 
 func (x *UnmountBranchRequest) GetDiskId() string {
@@ -4564,7 +806,7 @@ type UnmountBranchResponse struct {
 
 func (x *UnmountBranchResponse) Reset() {
 	*x = UnmountBranchResponse{}
-	mi := &file_storage_v1_storage_proto_msgTypes[59]
+	mi := &file_storage_v1_storage_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4576,7 +818,7 @@ func (x *UnmountBranchResponse) String() string {
 func (*UnmountBranchResponse) ProtoMessage() {}
 
 func (x *UnmountBranchResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_storage_v1_storage_proto_msgTypes[59]
+	mi := &file_storage_v1_storage_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4589,7 +831,7 @@ func (x *UnmountBranchResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UnmountBranchResponse.ProtoReflect.Descriptor instead.
 func (*UnmountBranchResponse) Descriptor() ([]byte, []int) {
-	return file_storage_v1_storage_proto_rawDescGZIP(), []int{59}
+	return file_storage_v1_storage_proto_rawDescGZIP(), []int{5}
 }
 
 // MountLease describes an active mount lease on a branch of a virtual disk.
@@ -4607,7 +849,7 @@ type MountLease struct {
 
 func (x *MountLease) Reset() {
 	*x = MountLease{}
-	mi := &file_storage_v1_storage_proto_msgTypes[60]
+	mi := &file_storage_v1_storage_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4619,7 +861,7 @@ func (x *MountLease) String() string {
 func (*MountLease) ProtoMessage() {}
 
 func (x *MountLease) ProtoReflect() protoreflect.Message {
-	mi := &file_storage_v1_storage_proto_msgTypes[60]
+	mi := &file_storage_v1_storage_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4632,7 +874,7 @@ func (x *MountLease) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MountLease.ProtoReflect.Descriptor instead.
 func (*MountLease) Descriptor() ([]byte, []int) {
-	return file_storage_v1_storage_proto_rawDescGZIP(), []int{60}
+	return file_storage_v1_storage_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *MountLease) GetMountId() string {
@@ -4688,7 +930,7 @@ type ListMountsRequest struct {
 
 func (x *ListMountsRequest) Reset() {
 	*x = ListMountsRequest{}
-	mi := &file_storage_v1_storage_proto_msgTypes[61]
+	mi := &file_storage_v1_storage_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4700,7 +942,7 @@ func (x *ListMountsRequest) String() string {
 func (*ListMountsRequest) ProtoMessage() {}
 
 func (x *ListMountsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_storage_v1_storage_proto_msgTypes[61]
+	mi := &file_storage_v1_storage_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4713,7 +955,7 @@ func (x *ListMountsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListMountsRequest.ProtoReflect.Descriptor instead.
 func (*ListMountsRequest) Descriptor() ([]byte, []int) {
-	return file_storage_v1_storage_proto_rawDescGZIP(), []int{61}
+	return file_storage_v1_storage_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *ListMountsRequest) GetDiskId() string {
@@ -4740,7 +982,7 @@ type ListMountsResponse struct {
 
 func (x *ListMountsResponse) Reset() {
 	*x = ListMountsResponse{}
-	mi := &file_storage_v1_storage_proto_msgTypes[62]
+	mi := &file_storage_v1_storage_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4752,7 +994,7 @@ func (x *ListMountsResponse) String() string {
 func (*ListMountsResponse) ProtoMessage() {}
 
 func (x *ListMountsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_storage_v1_storage_proto_msgTypes[62]
+	mi := &file_storage_v1_storage_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4765,7 +1007,7 @@ func (x *ListMountsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListMountsResponse.ProtoReflect.Descriptor instead.
 func (*ListMountsResponse) Descriptor() ([]byte, []int) {
-	return file_storage_v1_storage_proto_rawDescGZIP(), []int{62}
+	return file_storage_v1_storage_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *ListMountsResponse) GetMounts() []*MountLease {
@@ -4787,7 +1029,7 @@ type EvictMountsRequest struct {
 
 func (x *EvictMountsRequest) Reset() {
 	*x = EvictMountsRequest{}
-	mi := &file_storage_v1_storage_proto_msgTypes[63]
+	mi := &file_storage_v1_storage_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4799,7 +1041,7 @@ func (x *EvictMountsRequest) String() string {
 func (*EvictMountsRequest) ProtoMessage() {}
 
 func (x *EvictMountsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_storage_v1_storage_proto_msgTypes[63]
+	mi := &file_storage_v1_storage_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4812,7 +1054,7 @@ func (x *EvictMountsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EvictMountsRequest.ProtoReflect.Descriptor instead.
 func (*EvictMountsRequest) Descriptor() ([]byte, []int) {
-	return file_storage_v1_storage_proto_rawDescGZIP(), []int{63}
+	return file_storage_v1_storage_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *EvictMountsRequest) GetDiskId() string {
@@ -4847,7 +1089,7 @@ type EvictMountsResponse struct {
 
 func (x *EvictMountsResponse) Reset() {
 	*x = EvictMountsResponse{}
-	mi := &file_storage_v1_storage_proto_msgTypes[64]
+	mi := &file_storage_v1_storage_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4859,7 +1101,7 @@ func (x *EvictMountsResponse) String() string {
 func (*EvictMountsResponse) ProtoMessage() {}
 
 func (x *EvictMountsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_storage_v1_storage_proto_msgTypes[64]
+	mi := &file_storage_v1_storage_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4872,7 +1114,7 @@ func (x *EvictMountsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EvictMountsResponse.ProtoReflect.Descriptor instead.
 func (*EvictMountsResponse) Descriptor() ([]byte, []int) {
-	return file_storage_v1_storage_proto_rawDescGZIP(), []int{64}
+	return file_storage_v1_storage_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *EvictMountsResponse) GetEvictedCount() uint32 {
@@ -4901,7 +1143,7 @@ type Inode struct {
 
 func (x *Inode) Reset() {
 	*x = Inode{}
-	mi := &file_storage_v1_storage_proto_msgTypes[65]
+	mi := &file_storage_v1_storage_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4913,7 +1155,7 @@ func (x *Inode) String() string {
 func (*Inode) ProtoMessage() {}
 
 func (x *Inode) ProtoReflect() protoreflect.Message {
-	mi := &file_storage_v1_storage_proto_msgTypes[65]
+	mi := &file_storage_v1_storage_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4926,7 +1168,7 @@ func (x *Inode) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Inode.ProtoReflect.Descriptor instead.
 func (*Inode) Descriptor() ([]byte, []int) {
-	return file_storage_v1_storage_proto_rawDescGZIP(), []int{65}
+	return file_storage_v1_storage_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *Inode) GetIno() uint64 {
@@ -4971,7 +1213,7 @@ type InodeAttribute struct {
 
 func (x *InodeAttribute) Reset() {
 	*x = InodeAttribute{}
-	mi := &file_storage_v1_storage_proto_msgTypes[66]
+	mi := &file_storage_v1_storage_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4983,7 +1225,7 @@ func (x *InodeAttribute) String() string {
 func (*InodeAttribute) ProtoMessage() {}
 
 func (x *InodeAttribute) ProtoReflect() protoreflect.Message {
-	mi := &file_storage_v1_storage_proto_msgTypes[66]
+	mi := &file_storage_v1_storage_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4996,7 +1238,7 @@ func (x *InodeAttribute) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use InodeAttribute.ProtoReflect.Descriptor instead.
 func (*InodeAttribute) Descriptor() ([]byte, []int) {
-	return file_storage_v1_storage_proto_rawDescGZIP(), []int{66}
+	return file_storage_v1_storage_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *InodeAttribute) GetMode() uint32 {
@@ -5100,7 +1342,7 @@ type Disk struct {
 
 func (x *Disk) Reset() {
 	*x = Disk{}
-	mi := &file_storage_v1_storage_proto_msgTypes[67]
+	mi := &file_storage_v1_storage_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5112,7 +1354,7 @@ func (x *Disk) String() string {
 func (*Disk) ProtoMessage() {}
 
 func (x *Disk) ProtoReflect() protoreflect.Message {
-	mi := &file_storage_v1_storage_proto_msgTypes[67]
+	mi := &file_storage_v1_storage_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5125,7 +1367,7 @@ func (x *Disk) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Disk.ProtoReflect.Descriptor instead.
 func (*Disk) Descriptor() ([]byte, []int) {
-	return file_storage_v1_storage_proto_rawDescGZIP(), []int{67}
+	return file_storage_v1_storage_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *Disk) GetDiskId() string {
@@ -5199,7 +1441,7 @@ type Branch struct {
 
 func (x *Branch) Reset() {
 	*x = Branch{}
-	mi := &file_storage_v1_storage_proto_msgTypes[68]
+	mi := &file_storage_v1_storage_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5211,7 +1453,7 @@ func (x *Branch) String() string {
 func (*Branch) ProtoMessage() {}
 
 func (x *Branch) ProtoReflect() protoreflect.Message {
-	mi := &file_storage_v1_storage_proto_msgTypes[68]
+	mi := &file_storage_v1_storage_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5224,7 +1466,7 @@ func (x *Branch) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Branch.ProtoReflect.Descriptor instead.
 func (*Branch) Descriptor() ([]byte, []int) {
-	return file_storage_v1_storage_proto_rawDescGZIP(), []int{68}
+	return file_storage_v1_storage_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *Branch) GetDiskId() string {
@@ -5285,7 +1527,7 @@ type Commit struct {
 
 func (x *Commit) Reset() {
 	*x = Commit{}
-	mi := &file_storage_v1_storage_proto_msgTypes[69]
+	mi := &file_storage_v1_storage_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5297,7 +1539,7 @@ func (x *Commit) String() string {
 func (*Commit) ProtoMessage() {}
 
 func (x *Commit) ProtoReflect() protoreflect.Message {
-	mi := &file_storage_v1_storage_proto_msgTypes[69]
+	mi := &file_storage_v1_storage_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5310,7 +1552,7 @@ func (x *Commit) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Commit.ProtoReflect.Descriptor instead.
 func (*Commit) Descriptor() ([]byte, []int) {
-	return file_storage_v1_storage_proto_rawDescGZIP(), []int{69}
+	return file_storage_v1_storage_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *Commit) GetDiskId() string {
@@ -5373,7 +1615,7 @@ type CreateDiskRequest struct {
 
 func (x *CreateDiskRequest) Reset() {
 	*x = CreateDiskRequest{}
-	mi := &file_storage_v1_storage_proto_msgTypes[70]
+	mi := &file_storage_v1_storage_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5385,7 +1627,7 @@ func (x *CreateDiskRequest) String() string {
 func (*CreateDiskRequest) ProtoMessage() {}
 
 func (x *CreateDiskRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_storage_v1_storage_proto_msgTypes[70]
+	mi := &file_storage_v1_storage_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5398,7 +1640,7 @@ func (x *CreateDiskRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreateDiskRequest.ProtoReflect.Descriptor instead.
 func (*CreateDiskRequest) Descriptor() ([]byte, []int) {
-	return file_storage_v1_storage_proto_rawDescGZIP(), []int{70}
+	return file_storage_v1_storage_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *CreateDiskRequest) GetName() string {
@@ -5425,7 +1667,7 @@ type CreateDiskResponse struct {
 
 func (x *CreateDiskResponse) Reset() {
 	*x = CreateDiskResponse{}
-	mi := &file_storage_v1_storage_proto_msgTypes[71]
+	mi := &file_storage_v1_storage_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5437,7 +1679,7 @@ func (x *CreateDiskResponse) String() string {
 func (*CreateDiskResponse) ProtoMessage() {}
 
 func (x *CreateDiskResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_storage_v1_storage_proto_msgTypes[71]
+	mi := &file_storage_v1_storage_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5450,7 +1692,7 @@ func (x *CreateDiskResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreateDiskResponse.ProtoReflect.Descriptor instead.
 func (*CreateDiskResponse) Descriptor() ([]byte, []int) {
-	return file_storage_v1_storage_proto_rawDescGZIP(), []int{71}
+	return file_storage_v1_storage_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *CreateDiskResponse) GetDisk() *Disk {
@@ -5470,7 +1712,7 @@ type GetDiskRequest struct {
 
 func (x *GetDiskRequest) Reset() {
 	*x = GetDiskRequest{}
-	mi := &file_storage_v1_storage_proto_msgTypes[72]
+	mi := &file_storage_v1_storage_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5482,7 +1724,7 @@ func (x *GetDiskRequest) String() string {
 func (*GetDiskRequest) ProtoMessage() {}
 
 func (x *GetDiskRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_storage_v1_storage_proto_msgTypes[72]
+	mi := &file_storage_v1_storage_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5495,7 +1737,7 @@ func (x *GetDiskRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetDiskRequest.ProtoReflect.Descriptor instead.
 func (*GetDiskRequest) Descriptor() ([]byte, []int) {
-	return file_storage_v1_storage_proto_rawDescGZIP(), []int{72}
+	return file_storage_v1_storage_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *GetDiskRequest) GetDiskId() string {
@@ -5515,7 +1757,7 @@ type GetDiskResponse struct {
 
 func (x *GetDiskResponse) Reset() {
 	*x = GetDiskResponse{}
-	mi := &file_storage_v1_storage_proto_msgTypes[73]
+	mi := &file_storage_v1_storage_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5527,7 +1769,7 @@ func (x *GetDiskResponse) String() string {
 func (*GetDiskResponse) ProtoMessage() {}
 
 func (x *GetDiskResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_storage_v1_storage_proto_msgTypes[73]
+	mi := &file_storage_v1_storage_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5540,7 +1782,7 @@ func (x *GetDiskResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetDiskResponse.ProtoReflect.Descriptor instead.
 func (*GetDiskResponse) Descriptor() ([]byte, []int) {
-	return file_storage_v1_storage_proto_rawDescGZIP(), []int{73}
+	return file_storage_v1_storage_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *GetDiskResponse) GetDisk() *Disk {
@@ -5561,7 +1803,7 @@ type ListDisksRequest struct {
 
 func (x *ListDisksRequest) Reset() {
 	*x = ListDisksRequest{}
-	mi := &file_storage_v1_storage_proto_msgTypes[74]
+	mi := &file_storage_v1_storage_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5573,7 +1815,7 @@ func (x *ListDisksRequest) String() string {
 func (*ListDisksRequest) ProtoMessage() {}
 
 func (x *ListDisksRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_storage_v1_storage_proto_msgTypes[74]
+	mi := &file_storage_v1_storage_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5586,7 +1828,7 @@ func (x *ListDisksRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListDisksRequest.ProtoReflect.Descriptor instead.
 func (*ListDisksRequest) Descriptor() ([]byte, []int) {
-	return file_storage_v1_storage_proto_rawDescGZIP(), []int{74}
+	return file_storage_v1_storage_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *ListDisksRequest) GetPageSize() uint32 {
@@ -5614,7 +1856,7 @@ type ListDisksResponse struct {
 
 func (x *ListDisksResponse) Reset() {
 	*x = ListDisksResponse{}
-	mi := &file_storage_v1_storage_proto_msgTypes[75]
+	mi := &file_storage_v1_storage_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5626,7 +1868,7 @@ func (x *ListDisksResponse) String() string {
 func (*ListDisksResponse) ProtoMessage() {}
 
 func (x *ListDisksResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_storage_v1_storage_proto_msgTypes[75]
+	mi := &file_storage_v1_storage_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5639,7 +1881,7 @@ func (x *ListDisksResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListDisksResponse.ProtoReflect.Descriptor instead.
 func (*ListDisksResponse) Descriptor() ([]byte, []int) {
-	return file_storage_v1_storage_proto_rawDescGZIP(), []int{75}
+	return file_storage_v1_storage_proto_rawDescGZIP(), []int{21}
 }
 
 func (x *ListDisksResponse) GetDisks() []*Disk {
@@ -5668,7 +1910,7 @@ type UpdateDiskRequest struct {
 
 func (x *UpdateDiskRequest) Reset() {
 	*x = UpdateDiskRequest{}
-	mi := &file_storage_v1_storage_proto_msgTypes[76]
+	mi := &file_storage_v1_storage_proto_msgTypes[22]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5680,7 +1922,7 @@ func (x *UpdateDiskRequest) String() string {
 func (*UpdateDiskRequest) ProtoMessage() {}
 
 func (x *UpdateDiskRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_storage_v1_storage_proto_msgTypes[76]
+	mi := &file_storage_v1_storage_proto_msgTypes[22]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5693,7 +1935,7 @@ func (x *UpdateDiskRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpdateDiskRequest.ProtoReflect.Descriptor instead.
 func (*UpdateDiskRequest) Descriptor() ([]byte, []int) {
-	return file_storage_v1_storage_proto_rawDescGZIP(), []int{76}
+	return file_storage_v1_storage_proto_rawDescGZIP(), []int{22}
 }
 
 func (x *UpdateDiskRequest) GetDiskId() string {
@@ -5727,7 +1969,7 @@ type UpdateDiskResponse struct {
 
 func (x *UpdateDiskResponse) Reset() {
 	*x = UpdateDiskResponse{}
-	mi := &file_storage_v1_storage_proto_msgTypes[77]
+	mi := &file_storage_v1_storage_proto_msgTypes[23]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5739,7 +1981,7 @@ func (x *UpdateDiskResponse) String() string {
 func (*UpdateDiskResponse) ProtoMessage() {}
 
 func (x *UpdateDiskResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_storage_v1_storage_proto_msgTypes[77]
+	mi := &file_storage_v1_storage_proto_msgTypes[23]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5752,7 +1994,7 @@ func (x *UpdateDiskResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpdateDiskResponse.ProtoReflect.Descriptor instead.
 func (*UpdateDiskResponse) Descriptor() ([]byte, []int) {
-	return file_storage_v1_storage_proto_rawDescGZIP(), []int{77}
+	return file_storage_v1_storage_proto_rawDescGZIP(), []int{23}
 }
 
 func (x *UpdateDiskResponse) GetDisk() *Disk {
@@ -5772,7 +2014,7 @@ type DeleteDiskRequest struct {
 
 func (x *DeleteDiskRequest) Reset() {
 	*x = DeleteDiskRequest{}
-	mi := &file_storage_v1_storage_proto_msgTypes[78]
+	mi := &file_storage_v1_storage_proto_msgTypes[24]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5784,7 +2026,7 @@ func (x *DeleteDiskRequest) String() string {
 func (*DeleteDiskRequest) ProtoMessage() {}
 
 func (x *DeleteDiskRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_storage_v1_storage_proto_msgTypes[78]
+	mi := &file_storage_v1_storage_proto_msgTypes[24]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5797,7 +2039,7 @@ func (x *DeleteDiskRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteDiskRequest.ProtoReflect.Descriptor instead.
 func (*DeleteDiskRequest) Descriptor() ([]byte, []int) {
-	return file_storage_v1_storage_proto_rawDescGZIP(), []int{78}
+	return file_storage_v1_storage_proto_rawDescGZIP(), []int{24}
 }
 
 func (x *DeleteDiskRequest) GetDiskId() string {
@@ -5816,7 +2058,7 @@ type DeleteDiskResponse struct {
 
 func (x *DeleteDiskResponse) Reset() {
 	*x = DeleteDiskResponse{}
-	mi := &file_storage_v1_storage_proto_msgTypes[79]
+	mi := &file_storage_v1_storage_proto_msgTypes[25]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5828,7 +2070,7 @@ func (x *DeleteDiskResponse) String() string {
 func (*DeleteDiskResponse) ProtoMessage() {}
 
 func (x *DeleteDiskResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_storage_v1_storage_proto_msgTypes[79]
+	mi := &file_storage_v1_storage_proto_msgTypes[25]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5841,7 +2083,7 @@ func (x *DeleteDiskResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteDiskResponse.ProtoReflect.Descriptor instead.
 func (*DeleteDiskResponse) Descriptor() ([]byte, []int) {
-	return file_storage_v1_storage_proto_rawDescGZIP(), []int{79}
+	return file_storage_v1_storage_proto_rawDescGZIP(), []int{25}
 }
 
 // ForkBranchRequest defines input parameters for ForkBranch.
@@ -5857,7 +2099,7 @@ type ForkBranchRequest struct {
 
 func (x *ForkBranchRequest) Reset() {
 	*x = ForkBranchRequest{}
-	mi := &file_storage_v1_storage_proto_msgTypes[80]
+	mi := &file_storage_v1_storage_proto_msgTypes[26]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5869,7 +2111,7 @@ func (x *ForkBranchRequest) String() string {
 func (*ForkBranchRequest) ProtoMessage() {}
 
 func (x *ForkBranchRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_storage_v1_storage_proto_msgTypes[80]
+	mi := &file_storage_v1_storage_proto_msgTypes[26]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5882,7 +2124,7 @@ func (x *ForkBranchRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ForkBranchRequest.ProtoReflect.Descriptor instead.
 func (*ForkBranchRequest) Descriptor() ([]byte, []int) {
-	return file_storage_v1_storage_proto_rawDescGZIP(), []int{80}
+	return file_storage_v1_storage_proto_rawDescGZIP(), []int{26}
 }
 
 func (x *ForkBranchRequest) GetDiskId() string {
@@ -5923,7 +2165,7 @@ type ForkBranchResponse struct {
 
 func (x *ForkBranchResponse) Reset() {
 	*x = ForkBranchResponse{}
-	mi := &file_storage_v1_storage_proto_msgTypes[81]
+	mi := &file_storage_v1_storage_proto_msgTypes[27]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5935,7 +2177,7 @@ func (x *ForkBranchResponse) String() string {
 func (*ForkBranchResponse) ProtoMessage() {}
 
 func (x *ForkBranchResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_storage_v1_storage_proto_msgTypes[81]
+	mi := &file_storage_v1_storage_proto_msgTypes[27]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5948,7 +2190,7 @@ func (x *ForkBranchResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ForkBranchResponse.ProtoReflect.Descriptor instead.
 func (*ForkBranchResponse) Descriptor() ([]byte, []int) {
-	return file_storage_v1_storage_proto_rawDescGZIP(), []int{81}
+	return file_storage_v1_storage_proto_rawDescGZIP(), []int{27}
 }
 
 func (x *ForkBranchResponse) GetBranch() *Branch {
@@ -5968,7 +2210,7 @@ type ListBranchesRequest struct {
 
 func (x *ListBranchesRequest) Reset() {
 	*x = ListBranchesRequest{}
-	mi := &file_storage_v1_storage_proto_msgTypes[82]
+	mi := &file_storage_v1_storage_proto_msgTypes[28]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5980,7 +2222,7 @@ func (x *ListBranchesRequest) String() string {
 func (*ListBranchesRequest) ProtoMessage() {}
 
 func (x *ListBranchesRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_storage_v1_storage_proto_msgTypes[82]
+	mi := &file_storage_v1_storage_proto_msgTypes[28]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5993,7 +2235,7 @@ func (x *ListBranchesRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListBranchesRequest.ProtoReflect.Descriptor instead.
 func (*ListBranchesRequest) Descriptor() ([]byte, []int) {
-	return file_storage_v1_storage_proto_rawDescGZIP(), []int{82}
+	return file_storage_v1_storage_proto_rawDescGZIP(), []int{28}
 }
 
 func (x *ListBranchesRequest) GetDiskId() string {
@@ -6013,7 +2255,7 @@ type ListBranchesResponse struct {
 
 func (x *ListBranchesResponse) Reset() {
 	*x = ListBranchesResponse{}
-	mi := &file_storage_v1_storage_proto_msgTypes[83]
+	mi := &file_storage_v1_storage_proto_msgTypes[29]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6025,7 +2267,7 @@ func (x *ListBranchesResponse) String() string {
 func (*ListBranchesResponse) ProtoMessage() {}
 
 func (x *ListBranchesResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_storage_v1_storage_proto_msgTypes[83]
+	mi := &file_storage_v1_storage_proto_msgTypes[29]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6038,7 +2280,7 @@ func (x *ListBranchesResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListBranchesResponse.ProtoReflect.Descriptor instead.
 func (*ListBranchesResponse) Descriptor() ([]byte, []int) {
-	return file_storage_v1_storage_proto_rawDescGZIP(), []int{83}
+	return file_storage_v1_storage_proto_rawDescGZIP(), []int{29}
 }
 
 func (x *ListBranchesResponse) GetBranches() []*Branch {
@@ -6059,7 +2301,7 @@ type DeleteBranchRequest struct {
 
 func (x *DeleteBranchRequest) Reset() {
 	*x = DeleteBranchRequest{}
-	mi := &file_storage_v1_storage_proto_msgTypes[84]
+	mi := &file_storage_v1_storage_proto_msgTypes[30]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6071,7 +2313,7 @@ func (x *DeleteBranchRequest) String() string {
 func (*DeleteBranchRequest) ProtoMessage() {}
 
 func (x *DeleteBranchRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_storage_v1_storage_proto_msgTypes[84]
+	mi := &file_storage_v1_storage_proto_msgTypes[30]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6084,7 +2326,7 @@ func (x *DeleteBranchRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteBranchRequest.ProtoReflect.Descriptor instead.
 func (*DeleteBranchRequest) Descriptor() ([]byte, []int) {
-	return file_storage_v1_storage_proto_rawDescGZIP(), []int{84}
+	return file_storage_v1_storage_proto_rawDescGZIP(), []int{30}
 }
 
 func (x *DeleteBranchRequest) GetDiskId() string {
@@ -6110,7 +2352,7 @@ type DeleteBranchResponse struct {
 
 func (x *DeleteBranchResponse) Reset() {
 	*x = DeleteBranchResponse{}
-	mi := &file_storage_v1_storage_proto_msgTypes[85]
+	mi := &file_storage_v1_storage_proto_msgTypes[31]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6122,7 +2364,7 @@ func (x *DeleteBranchResponse) String() string {
 func (*DeleteBranchResponse) ProtoMessage() {}
 
 func (x *DeleteBranchResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_storage_v1_storage_proto_msgTypes[85]
+	mi := &file_storage_v1_storage_proto_msgTypes[31]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6135,7 +2377,7 @@ func (x *DeleteBranchResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteBranchResponse.ProtoReflect.Descriptor instead.
 func (*DeleteBranchResponse) Descriptor() ([]byte, []int) {
-	return file_storage_v1_storage_proto_rawDescGZIP(), []int{85}
+	return file_storage_v1_storage_proto_rawDescGZIP(), []int{31}
 }
 
 // ResetBranchRequest defines input parameters for ResetBranch.
@@ -6150,7 +2392,7 @@ type ResetBranchRequest struct {
 
 func (x *ResetBranchRequest) Reset() {
 	*x = ResetBranchRequest{}
-	mi := &file_storage_v1_storage_proto_msgTypes[86]
+	mi := &file_storage_v1_storage_proto_msgTypes[32]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6162,7 +2404,7 @@ func (x *ResetBranchRequest) String() string {
 func (*ResetBranchRequest) ProtoMessage() {}
 
 func (x *ResetBranchRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_storage_v1_storage_proto_msgTypes[86]
+	mi := &file_storage_v1_storage_proto_msgTypes[32]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6175,7 +2417,7 @@ func (x *ResetBranchRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ResetBranchRequest.ProtoReflect.Descriptor instead.
 func (*ResetBranchRequest) Descriptor() ([]byte, []int) {
-	return file_storage_v1_storage_proto_rawDescGZIP(), []int{86}
+	return file_storage_v1_storage_proto_rawDescGZIP(), []int{32}
 }
 
 func (x *ResetBranchRequest) GetDiskId() string {
@@ -6209,7 +2451,7 @@ type ResetBranchResponse struct {
 
 func (x *ResetBranchResponse) Reset() {
 	*x = ResetBranchResponse{}
-	mi := &file_storage_v1_storage_proto_msgTypes[87]
+	mi := &file_storage_v1_storage_proto_msgTypes[33]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6221,7 +2463,7 @@ func (x *ResetBranchResponse) String() string {
 func (*ResetBranchResponse) ProtoMessage() {}
 
 func (x *ResetBranchResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_storage_v1_storage_proto_msgTypes[87]
+	mi := &file_storage_v1_storage_proto_msgTypes[33]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6234,7 +2476,7 @@ func (x *ResetBranchResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ResetBranchResponse.ProtoReflect.Descriptor instead.
 func (*ResetBranchResponse) Descriptor() ([]byte, []int) {
-	return file_storage_v1_storage_proto_rawDescGZIP(), []int{87}
+	return file_storage_v1_storage_proto_rawDescGZIP(), []int{33}
 }
 
 func (x *ResetBranchResponse) GetBranch() *Branch {
@@ -6256,7 +2498,7 @@ type CreateCommitRequest struct {
 
 func (x *CreateCommitRequest) Reset() {
 	*x = CreateCommitRequest{}
-	mi := &file_storage_v1_storage_proto_msgTypes[88]
+	mi := &file_storage_v1_storage_proto_msgTypes[34]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6268,7 +2510,7 @@ func (x *CreateCommitRequest) String() string {
 func (*CreateCommitRequest) ProtoMessage() {}
 
 func (x *CreateCommitRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_storage_v1_storage_proto_msgTypes[88]
+	mi := &file_storage_v1_storage_proto_msgTypes[34]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6281,7 +2523,7 @@ func (x *CreateCommitRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreateCommitRequest.ProtoReflect.Descriptor instead.
 func (*CreateCommitRequest) Descriptor() ([]byte, []int) {
-	return file_storage_v1_storage_proto_rawDescGZIP(), []int{88}
+	return file_storage_v1_storage_proto_rawDescGZIP(), []int{34}
 }
 
 func (x *CreateCommitRequest) GetDiskId() string {
@@ -6315,7 +2557,7 @@ type CreateCommitResponse struct {
 
 func (x *CreateCommitResponse) Reset() {
 	*x = CreateCommitResponse{}
-	mi := &file_storage_v1_storage_proto_msgTypes[89]
+	mi := &file_storage_v1_storage_proto_msgTypes[35]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6327,7 +2569,7 @@ func (x *CreateCommitResponse) String() string {
 func (*CreateCommitResponse) ProtoMessage() {}
 
 func (x *CreateCommitResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_storage_v1_storage_proto_msgTypes[89]
+	mi := &file_storage_v1_storage_proto_msgTypes[35]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6340,7 +2582,7 @@ func (x *CreateCommitResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreateCommitResponse.ProtoReflect.Descriptor instead.
 func (*CreateCommitResponse) Descriptor() ([]byte, []int) {
-	return file_storage_v1_storage_proto_rawDescGZIP(), []int{89}
+	return file_storage_v1_storage_proto_rawDescGZIP(), []int{35}
 }
 
 func (x *CreateCommitResponse) GetCommit() *Commit {
@@ -6363,7 +2605,7 @@ type ListCommitsRequest struct {
 
 func (x *ListCommitsRequest) Reset() {
 	*x = ListCommitsRequest{}
-	mi := &file_storage_v1_storage_proto_msgTypes[90]
+	mi := &file_storage_v1_storage_proto_msgTypes[36]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6375,7 +2617,7 @@ func (x *ListCommitsRequest) String() string {
 func (*ListCommitsRequest) ProtoMessage() {}
 
 func (x *ListCommitsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_storage_v1_storage_proto_msgTypes[90]
+	mi := &file_storage_v1_storage_proto_msgTypes[36]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6388,7 +2630,7 @@ func (x *ListCommitsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListCommitsRequest.ProtoReflect.Descriptor instead.
 func (*ListCommitsRequest) Descriptor() ([]byte, []int) {
-	return file_storage_v1_storage_proto_rawDescGZIP(), []int{90}
+	return file_storage_v1_storage_proto_rawDescGZIP(), []int{36}
 }
 
 func (x *ListCommitsRequest) GetDiskId() string {
@@ -6430,7 +2672,7 @@ type ListCommitsResponse struct {
 
 func (x *ListCommitsResponse) Reset() {
 	*x = ListCommitsResponse{}
-	mi := &file_storage_v1_storage_proto_msgTypes[91]
+	mi := &file_storage_v1_storage_proto_msgTypes[37]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6442,7 +2684,7 @@ func (x *ListCommitsResponse) String() string {
 func (*ListCommitsResponse) ProtoMessage() {}
 
 func (x *ListCommitsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_storage_v1_storage_proto_msgTypes[91]
+	mi := &file_storage_v1_storage_proto_msgTypes[37]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6455,7 +2697,7 @@ func (x *ListCommitsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListCommitsResponse.ProtoReflect.Descriptor instead.
 func (*ListCommitsResponse) Descriptor() ([]byte, []int) {
-	return file_storage_v1_storage_proto_rawDescGZIP(), []int{91}
+	return file_storage_v1_storage_proto_rawDescGZIP(), []int{37}
 }
 
 func (x *ListCommitsResponse) GetCommits() []*Commit {
@@ -6483,7 +2725,7 @@ type DeleteCommitRequest struct {
 
 func (x *DeleteCommitRequest) Reset() {
 	*x = DeleteCommitRequest{}
-	mi := &file_storage_v1_storage_proto_msgTypes[92]
+	mi := &file_storage_v1_storage_proto_msgTypes[38]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6495,7 +2737,7 @@ func (x *DeleteCommitRequest) String() string {
 func (*DeleteCommitRequest) ProtoMessage() {}
 
 func (x *DeleteCommitRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_storage_v1_storage_proto_msgTypes[92]
+	mi := &file_storage_v1_storage_proto_msgTypes[38]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6508,7 +2750,7 @@ func (x *DeleteCommitRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteCommitRequest.ProtoReflect.Descriptor instead.
 func (*DeleteCommitRequest) Descriptor() ([]byte, []int) {
-	return file_storage_v1_storage_proto_rawDescGZIP(), []int{92}
+	return file_storage_v1_storage_proto_rawDescGZIP(), []int{38}
 }
 
 func (x *DeleteCommitRequest) GetDiskId() string {
@@ -6534,7 +2776,7 @@ type DeleteCommitResponse struct {
 
 func (x *DeleteCommitResponse) Reset() {
 	*x = DeleteCommitResponse{}
-	mi := &file_storage_v1_storage_proto_msgTypes[93]
+	mi := &file_storage_v1_storage_proto_msgTypes[39]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6546,7 +2788,7 @@ func (x *DeleteCommitResponse) String() string {
 func (*DeleteCommitResponse) ProtoMessage() {}
 
 func (x *DeleteCommitResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_storage_v1_storage_proto_msgTypes[93]
+	mi := &file_storage_v1_storage_proto_msgTypes[39]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6559,7 +2801,7 @@ func (x *DeleteCommitResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteCommitResponse.ProtoReflect.Descriptor instead.
 func (*DeleteCommitResponse) Descriptor() ([]byte, []int) {
-	return file_storage_v1_storage_proto_rawDescGZIP(), []int{93}
+	return file_storage_v1_storage_proto_rawDescGZIP(), []int{39}
 }
 
 // PruneCommitsRequest defines input parameters for PruneCommits.
@@ -6572,7 +2814,7 @@ type PruneCommitsRequest struct {
 
 func (x *PruneCommitsRequest) Reset() {
 	*x = PruneCommitsRequest{}
-	mi := &file_storage_v1_storage_proto_msgTypes[94]
+	mi := &file_storage_v1_storage_proto_msgTypes[40]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6584,7 +2826,7 @@ func (x *PruneCommitsRequest) String() string {
 func (*PruneCommitsRequest) ProtoMessage() {}
 
 func (x *PruneCommitsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_storage_v1_storage_proto_msgTypes[94]
+	mi := &file_storage_v1_storage_proto_msgTypes[40]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6597,7 +2839,7 @@ func (x *PruneCommitsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PruneCommitsRequest.ProtoReflect.Descriptor instead.
 func (*PruneCommitsRequest) Descriptor() ([]byte, []int) {
-	return file_storage_v1_storage_proto_rawDescGZIP(), []int{94}
+	return file_storage_v1_storage_proto_rawDescGZIP(), []int{40}
 }
 
 func (x *PruneCommitsRequest) GetDiskId() string {
@@ -6617,7 +2859,7 @@ type PruneCommitsResponse struct {
 
 func (x *PruneCommitsResponse) Reset() {
 	*x = PruneCommitsResponse{}
-	mi := &file_storage_v1_storage_proto_msgTypes[95]
+	mi := &file_storage_v1_storage_proto_msgTypes[41]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6629,7 +2871,7 @@ func (x *PruneCommitsResponse) String() string {
 func (*PruneCommitsResponse) ProtoMessage() {}
 
 func (x *PruneCommitsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_storage_v1_storage_proto_msgTypes[95]
+	mi := &file_storage_v1_storage_proto_msgTypes[41]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6642,7 +2884,7 @@ func (x *PruneCommitsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PruneCommitsResponse.ProtoReflect.Descriptor instead.
 func (*PruneCommitsResponse) Descriptor() ([]byte, []int) {
-	return file_storage_v1_storage_proto_rawDescGZIP(), []int{95}
+	return file_storage_v1_storage_proto_rawDescGZIP(), []int{41}
 }
 
 func (x *PruneCommitsResponse) GetReclaimedCount() uint32 {
@@ -6666,7 +2908,7 @@ type ReadCommitNodeRequest struct {
 
 func (x *ReadCommitNodeRequest) Reset() {
 	*x = ReadCommitNodeRequest{}
-	mi := &file_storage_v1_storage_proto_msgTypes[96]
+	mi := &file_storage_v1_storage_proto_msgTypes[42]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6678,7 +2920,7 @@ func (x *ReadCommitNodeRequest) String() string {
 func (*ReadCommitNodeRequest) ProtoMessage() {}
 
 func (x *ReadCommitNodeRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_storage_v1_storage_proto_msgTypes[96]
+	mi := &file_storage_v1_storage_proto_msgTypes[42]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6691,7 +2933,7 @@ func (x *ReadCommitNodeRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReadCommitNodeRequest.ProtoReflect.Descriptor instead.
 func (*ReadCommitNodeRequest) Descriptor() ([]byte, []int) {
-	return file_storage_v1_storage_proto_rawDescGZIP(), []int{96}
+	return file_storage_v1_storage_proto_rawDescGZIP(), []int{42}
 }
 
 func (x *ReadCommitNodeRequest) GetDiskId() string {
@@ -6743,7 +2985,7 @@ type ReadCommitNodeResponse struct {
 
 func (x *ReadCommitNodeResponse) Reset() {
 	*x = ReadCommitNodeResponse{}
-	mi := &file_storage_v1_storage_proto_msgTypes[97]
+	mi := &file_storage_v1_storage_proto_msgTypes[43]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6755,7 +2997,7 @@ func (x *ReadCommitNodeResponse) String() string {
 func (*ReadCommitNodeResponse) ProtoMessage() {}
 
 func (x *ReadCommitNodeResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_storage_v1_storage_proto_msgTypes[97]
+	mi := &file_storage_v1_storage_proto_msgTypes[43]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6768,7 +3010,7 @@ func (x *ReadCommitNodeResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReadCommitNodeResponse.ProtoReflect.Descriptor instead.
 func (*ReadCommitNodeResponse) Descriptor() ([]byte, []int) {
-	return file_storage_v1_storage_proto_rawDescGZIP(), []int{97}
+	return file_storage_v1_storage_proto_rawDescGZIP(), []int{43}
 }
 
 func (x *ReadCommitNodeResponse) GetMode() uint32 {
@@ -6806,6 +3048,160 @@ func (x *ReadCommitNodeResponse) GetSymlinkTarget() []byte {
 	return nil
 }
 
+// ReadBranchNodeRequest defines input parameters for ReadBranchNode.
+type ReadBranchNodeRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	DiskId        string                 `protobuf:"bytes,1,opt,name=disk_id,json=diskId,proto3" json:"disk_id,omitempty"`
+	Branch        string                 `protobuf:"bytes,2,opt,name=branch,proto3" json:"branch,omitempty"`
+	Ino           uint64                 `protobuf:"varint,3,opt,name=ino,proto3" json:"ino,omitempty"`
+	Offset        uint64                 `protobuf:"varint,4,opt,name=offset,proto3" json:"offset,omitempty"`
+	Size          uint32                 `protobuf:"varint,5,opt,name=size,proto3" json:"size,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ReadBranchNodeRequest) Reset() {
+	*x = ReadBranchNodeRequest{}
+	mi := &file_storage_v1_storage_proto_msgTypes[44]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ReadBranchNodeRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ReadBranchNodeRequest) ProtoMessage() {}
+
+func (x *ReadBranchNodeRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_storage_v1_storage_proto_msgTypes[44]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ReadBranchNodeRequest.ProtoReflect.Descriptor instead.
+func (*ReadBranchNodeRequest) Descriptor() ([]byte, []int) {
+	return file_storage_v1_storage_proto_rawDescGZIP(), []int{44}
+}
+
+func (x *ReadBranchNodeRequest) GetDiskId() string {
+	if x != nil {
+		return x.DiskId
+	}
+	return ""
+}
+
+func (x *ReadBranchNodeRequest) GetBranch() string {
+	if x != nil {
+		return x.Branch
+	}
+	return ""
+}
+
+func (x *ReadBranchNodeRequest) GetIno() uint64 {
+	if x != nil {
+		return x.Ino
+	}
+	return 0
+}
+
+func (x *ReadBranchNodeRequest) GetOffset() uint64 {
+	if x != nil {
+		return x.Offset
+	}
+	return 0
+}
+
+func (x *ReadBranchNodeRequest) GetSize() uint32 {
+	if x != nil {
+		return x.Size
+	}
+	return 0
+}
+
+// ReadBranchNodeResponse returns node metadata and file data or symlink target from a live branch.
+type ReadBranchNodeResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Mode          uint32                 `protobuf:"varint,1,opt,name=mode,proto3" json:"mode,omitempty"`
+	FileSize      uint64                 `protobuf:"varint,2,opt,name=file_size,json=fileSize,proto3" json:"file_size,omitempty"`
+	Data          []byte                 `protobuf:"bytes,3,opt,name=data,proto3" json:"data,omitempty"`
+	Eof           bool                   `protobuf:"varint,4,opt,name=eof,proto3" json:"eof,omitempty"`
+	SymlinkTarget []byte                 `protobuf:"bytes,5,opt,name=symlink_target,json=symlinkTarget,proto3" json:"symlink_target,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ReadBranchNodeResponse) Reset() {
+	*x = ReadBranchNodeResponse{}
+	mi := &file_storage_v1_storage_proto_msgTypes[45]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ReadBranchNodeResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ReadBranchNodeResponse) ProtoMessage() {}
+
+func (x *ReadBranchNodeResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_storage_v1_storage_proto_msgTypes[45]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ReadBranchNodeResponse.ProtoReflect.Descriptor instead.
+func (*ReadBranchNodeResponse) Descriptor() ([]byte, []int) {
+	return file_storage_v1_storage_proto_rawDescGZIP(), []int{45}
+}
+
+func (x *ReadBranchNodeResponse) GetMode() uint32 {
+	if x != nil {
+		return x.Mode
+	}
+	return 0
+}
+
+func (x *ReadBranchNodeResponse) GetFileSize() uint64 {
+	if x != nil {
+		return x.FileSize
+	}
+	return 0
+}
+
+func (x *ReadBranchNodeResponse) GetData() []byte {
+	if x != nil {
+		return x.Data
+	}
+	return nil
+}
+
+func (x *ReadBranchNodeResponse) GetEof() bool {
+	if x != nil {
+		return x.Eof
+	}
+	return false
+}
+
+func (x *ReadBranchNodeResponse) GetSymlinkTarget() []byte {
+	if x != nil {
+		return x.SymlinkTarget
+	}
+	return nil
+}
+
 // DiffNodeSummary describes key inode metadata for one side of a diff or conflict entry.
 type DiffNodeSummary struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -6818,7 +3214,7 @@ type DiffNodeSummary struct {
 
 func (x *DiffNodeSummary) Reset() {
 	*x = DiffNodeSummary{}
-	mi := &file_storage_v1_storage_proto_msgTypes[98]
+	mi := &file_storage_v1_storage_proto_msgTypes[46]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6830,7 +3226,7 @@ func (x *DiffNodeSummary) String() string {
 func (*DiffNodeSummary) ProtoMessage() {}
 
 func (x *DiffNodeSummary) ProtoReflect() protoreflect.Message {
-	mi := &file_storage_v1_storage_proto_msgTypes[98]
+	mi := &file_storage_v1_storage_proto_msgTypes[46]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6843,7 +3239,7 @@ func (x *DiffNodeSummary) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DiffNodeSummary.ProtoReflect.Descriptor instead.
 func (*DiffNodeSummary) Descriptor() ([]byte, []int) {
-	return file_storage_v1_storage_proto_rawDescGZIP(), []int{98}
+	return file_storage_v1_storage_proto_rawDescGZIP(), []int{46}
 }
 
 func (x *DiffNodeSummary) GetIno() uint64 {
@@ -6882,7 +3278,7 @@ type DiffEntry struct {
 
 func (x *DiffEntry) Reset() {
 	*x = DiffEntry{}
-	mi := &file_storage_v1_storage_proto_msgTypes[99]
+	mi := &file_storage_v1_storage_proto_msgTypes[47]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6894,7 +3290,7 @@ func (x *DiffEntry) String() string {
 func (*DiffEntry) ProtoMessage() {}
 
 func (x *DiffEntry) ProtoReflect() protoreflect.Message {
-	mi := &file_storage_v1_storage_proto_msgTypes[99]
+	mi := &file_storage_v1_storage_proto_msgTypes[47]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6907,7 +3303,7 @@ func (x *DiffEntry) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DiffEntry.ProtoReflect.Descriptor instead.
 func (*DiffEntry) Descriptor() ([]byte, []int) {
-	return file_storage_v1_storage_proto_rawDescGZIP(), []int{99}
+	return file_storage_v1_storage_proto_rawDescGZIP(), []int{47}
 }
 
 func (x *DiffEntry) GetPath() []byte {
@@ -6965,7 +3361,7 @@ type DiffSummary struct {
 
 func (x *DiffSummary) Reset() {
 	*x = DiffSummary{}
-	mi := &file_storage_v1_storage_proto_msgTypes[100]
+	mi := &file_storage_v1_storage_proto_msgTypes[48]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6977,7 +3373,7 @@ func (x *DiffSummary) String() string {
 func (*DiffSummary) ProtoMessage() {}
 
 func (x *DiffSummary) ProtoReflect() protoreflect.Message {
-	mi := &file_storage_v1_storage_proto_msgTypes[100]
+	mi := &file_storage_v1_storage_proto_msgTypes[48]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6990,7 +3386,7 @@ func (x *DiffSummary) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DiffSummary.ProtoReflect.Descriptor instead.
 func (*DiffSummary) Descriptor() ([]byte, []int) {
-	return file_storage_v1_storage_proto_rawDescGZIP(), []int{100}
+	return file_storage_v1_storage_proto_rawDescGZIP(), []int{48}
 }
 
 func (x *DiffSummary) GetAdded() uint64 {
@@ -7037,7 +3433,7 @@ type DiffBranchesRequest struct {
 
 func (x *DiffBranchesRequest) Reset() {
 	*x = DiffBranchesRequest{}
-	mi := &file_storage_v1_storage_proto_msgTypes[101]
+	mi := &file_storage_v1_storage_proto_msgTypes[49]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7049,7 +3445,7 @@ func (x *DiffBranchesRequest) String() string {
 func (*DiffBranchesRequest) ProtoMessage() {}
 
 func (x *DiffBranchesRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_storage_v1_storage_proto_msgTypes[101]
+	mi := &file_storage_v1_storage_proto_msgTypes[49]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7062,7 +3458,7 @@ func (x *DiffBranchesRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DiffBranchesRequest.ProtoReflect.Descriptor instead.
 func (*DiffBranchesRequest) Descriptor() ([]byte, []int) {
-	return file_storage_v1_storage_proto_rawDescGZIP(), []int{101}
+	return file_storage_v1_storage_proto_rawDescGZIP(), []int{49}
 }
 
 func (x *DiffBranchesRequest) GetDiskId() string {
@@ -7130,7 +3526,7 @@ type DiffCommitsRequest struct {
 
 func (x *DiffCommitsRequest) Reset() {
 	*x = DiffCommitsRequest{}
-	mi := &file_storage_v1_storage_proto_msgTypes[102]
+	mi := &file_storage_v1_storage_proto_msgTypes[50]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7142,7 +3538,7 @@ func (x *DiffCommitsRequest) String() string {
 func (*DiffCommitsRequest) ProtoMessage() {}
 
 func (x *DiffCommitsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_storage_v1_storage_proto_msgTypes[102]
+	mi := &file_storage_v1_storage_proto_msgTypes[50]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7155,7 +3551,7 @@ func (x *DiffCommitsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DiffCommitsRequest.ProtoReflect.Descriptor instead.
 func (*DiffCommitsRequest) Descriptor() ([]byte, []int) {
-	return file_storage_v1_storage_proto_rawDescGZIP(), []int{102}
+	return file_storage_v1_storage_proto_rawDescGZIP(), []int{50}
 }
 
 func (x *DiffCommitsRequest) GetDiskId() string {
@@ -7222,7 +3618,7 @@ type DiffWorkRequest struct {
 
 func (x *DiffWorkRequest) Reset() {
 	*x = DiffWorkRequest{}
-	mi := &file_storage_v1_storage_proto_msgTypes[103]
+	mi := &file_storage_v1_storage_proto_msgTypes[51]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7234,7 +3630,7 @@ func (x *DiffWorkRequest) String() string {
 func (*DiffWorkRequest) ProtoMessage() {}
 
 func (x *DiffWorkRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_storage_v1_storage_proto_msgTypes[103]
+	mi := &file_storage_v1_storage_proto_msgTypes[51]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7247,7 +3643,7 @@ func (x *DiffWorkRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DiffWorkRequest.ProtoReflect.Descriptor instead.
 func (*DiffWorkRequest) Descriptor() ([]byte, []int) {
-	return file_storage_v1_storage_proto_rawDescGZIP(), []int{103}
+	return file_storage_v1_storage_proto_rawDescGZIP(), []int{51}
 }
 
 func (x *DiffWorkRequest) GetDiskId() string {
@@ -7307,7 +3703,7 @@ type DiffResponse struct {
 
 func (x *DiffResponse) Reset() {
 	*x = DiffResponse{}
-	mi := &file_storage_v1_storage_proto_msgTypes[104]
+	mi := &file_storage_v1_storage_proto_msgTypes[52]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7319,7 +3715,7 @@ func (x *DiffResponse) String() string {
 func (*DiffResponse) ProtoMessage() {}
 
 func (x *DiffResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_storage_v1_storage_proto_msgTypes[104]
+	mi := &file_storage_v1_storage_proto_msgTypes[52]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7332,7 +3728,7 @@ func (x *DiffResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DiffResponse.ProtoReflect.Descriptor instead.
 func (*DiffResponse) Descriptor() ([]byte, []int) {
-	return file_storage_v1_storage_proto_rawDescGZIP(), []int{104}
+	return file_storage_v1_storage_proto_rawDescGZIP(), []int{52}
 }
 
 func (x *DiffResponse) GetBaseCommitId() string {
@@ -7391,7 +3787,7 @@ type MergeConflict struct {
 
 func (x *MergeConflict) Reset() {
 	*x = MergeConflict{}
-	mi := &file_storage_v1_storage_proto_msgTypes[105]
+	mi := &file_storage_v1_storage_proto_msgTypes[53]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7403,7 +3799,7 @@ func (x *MergeConflict) String() string {
 func (*MergeConflict) ProtoMessage() {}
 
 func (x *MergeConflict) ProtoReflect() protoreflect.Message {
-	mi := &file_storage_v1_storage_proto_msgTypes[105]
+	mi := &file_storage_v1_storage_proto_msgTypes[53]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7416,7 +3812,7 @@ func (x *MergeConflict) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MergeConflict.ProtoReflect.Descriptor instead.
 func (*MergeConflict) Descriptor() ([]byte, []int) {
-	return file_storage_v1_storage_proto_rawDescGZIP(), []int{105}
+	return file_storage_v1_storage_proto_rawDescGZIP(), []int{53}
 }
 
 func (x *MergeConflict) GetPath() []byte {
@@ -7467,7 +3863,7 @@ type MergeConflictReport struct {
 
 func (x *MergeConflictReport) Reset() {
 	*x = MergeConflictReport{}
-	mi := &file_storage_v1_storage_proto_msgTypes[106]
+	mi := &file_storage_v1_storage_proto_msgTypes[54]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7479,7 +3875,7 @@ func (x *MergeConflictReport) String() string {
 func (*MergeConflictReport) ProtoMessage() {}
 
 func (x *MergeConflictReport) ProtoReflect() protoreflect.Message {
-	mi := &file_storage_v1_storage_proto_msgTypes[106]
+	mi := &file_storage_v1_storage_proto_msgTypes[54]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7492,7 +3888,7 @@ func (x *MergeConflictReport) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MergeConflictReport.ProtoReflect.Descriptor instead.
 func (*MergeConflictReport) Descriptor() ([]byte, []int) {
-	return file_storage_v1_storage_proto_rawDescGZIP(), []int{106}
+	return file_storage_v1_storage_proto_rawDescGZIP(), []int{54}
 }
 
 func (x *MergeConflictReport) GetLcaCommitId() string {
@@ -7540,7 +3936,7 @@ type MergeBranchRequest struct {
 
 func (x *MergeBranchRequest) Reset() {
 	*x = MergeBranchRequest{}
-	mi := &file_storage_v1_storage_proto_msgTypes[107]
+	mi := &file_storage_v1_storage_proto_msgTypes[55]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7552,7 +3948,7 @@ func (x *MergeBranchRequest) String() string {
 func (*MergeBranchRequest) ProtoMessage() {}
 
 func (x *MergeBranchRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_storage_v1_storage_proto_msgTypes[107]
+	mi := &file_storage_v1_storage_proto_msgTypes[55]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7565,7 +3961,7 @@ func (x *MergeBranchRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MergeBranchRequest.ProtoReflect.Descriptor instead.
 func (*MergeBranchRequest) Descriptor() ([]byte, []int) {
-	return file_storage_v1_storage_proto_rawDescGZIP(), []int{107}
+	return file_storage_v1_storage_proto_rawDescGZIP(), []int{55}
 }
 
 func (x *MergeBranchRequest) GetDiskId() string {
@@ -7641,7 +4037,7 @@ type MergeBranchResponse struct {
 
 func (x *MergeBranchResponse) Reset() {
 	*x = MergeBranchResponse{}
-	mi := &file_storage_v1_storage_proto_msgTypes[108]
+	mi := &file_storage_v1_storage_proto_msgTypes[56]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7653,7 +4049,7 @@ func (x *MergeBranchResponse) String() string {
 func (*MergeBranchResponse) ProtoMessage() {}
 
 func (x *MergeBranchResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_storage_v1_storage_proto_msgTypes[108]
+	mi := &file_storage_v1_storage_proto_msgTypes[56]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7666,7 +4062,7 @@ func (x *MergeBranchResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MergeBranchResponse.ProtoReflect.Descriptor instead.
 func (*MergeBranchResponse) Descriptor() ([]byte, []int) {
-	return file_storage_v1_storage_proto_rawDescGZIP(), []int{108}
+	return file_storage_v1_storage_proto_rawDescGZIP(), []int{56}
 }
 
 func (x *MergeBranchResponse) GetLcaCommitId() string {
@@ -7738,7 +4134,7 @@ type ResurrectedBranch struct {
 
 func (x *ResurrectedBranch) Reset() {
 	*x = ResurrectedBranch{}
-	mi := &file_storage_v1_storage_proto_msgTypes[109]
+	mi := &file_storage_v1_storage_proto_msgTypes[57]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7750,7 +4146,7 @@ func (x *ResurrectedBranch) String() string {
 func (*ResurrectedBranch) ProtoMessage() {}
 
 func (x *ResurrectedBranch) ProtoReflect() protoreflect.Message {
-	mi := &file_storage_v1_storage_proto_msgTypes[109]
+	mi := &file_storage_v1_storage_proto_msgTypes[57]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7763,7 +4159,7 @@ func (x *ResurrectedBranch) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ResurrectedBranch.ProtoReflect.Descriptor instead.
 func (*ResurrectedBranch) Descriptor() ([]byte, []int) {
-	return file_storage_v1_storage_proto_rawDescGZIP(), []int{109}
+	return file_storage_v1_storage_proto_rawDescGZIP(), []int{57}
 }
 
 func (x *ResurrectedBranch) GetBranch() string {
@@ -7808,7 +4204,7 @@ type SyncBranchConflict struct {
 
 func (x *SyncBranchConflict) Reset() {
 	*x = SyncBranchConflict{}
-	mi := &file_storage_v1_storage_proto_msgTypes[110]
+	mi := &file_storage_v1_storage_proto_msgTypes[58]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7820,7 +4216,7 @@ func (x *SyncBranchConflict) String() string {
 func (*SyncBranchConflict) ProtoMessage() {}
 
 func (x *SyncBranchConflict) ProtoReflect() protoreflect.Message {
-	mi := &file_storage_v1_storage_proto_msgTypes[110]
+	mi := &file_storage_v1_storage_proto_msgTypes[58]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7833,7 +4229,7 @@ func (x *SyncBranchConflict) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SyncBranchConflict.ProtoReflect.Descriptor instead.
 func (*SyncBranchConflict) Descriptor() ([]byte, []int) {
-	return file_storage_v1_storage_proto_rawDescGZIP(), []int{110}
+	return file_storage_v1_storage_proto_rawDescGZIP(), []int{58}
 }
 
 func (x *SyncBranchConflict) GetBranch() string {
@@ -7881,7 +4277,7 @@ type SyncConflictReport struct {
 
 func (x *SyncConflictReport) Reset() {
 	*x = SyncConflictReport{}
-	mi := &file_storage_v1_storage_proto_msgTypes[111]
+	mi := &file_storage_v1_storage_proto_msgTypes[59]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7893,7 +4289,7 @@ func (x *SyncConflictReport) String() string {
 func (*SyncConflictReport) ProtoMessage() {}
 
 func (x *SyncConflictReport) ProtoReflect() protoreflect.Message {
-	mi := &file_storage_v1_storage_proto_msgTypes[111]
+	mi := &file_storage_v1_storage_proto_msgTypes[59]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7906,7 +4302,7 @@ func (x *SyncConflictReport) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SyncConflictReport.ProtoReflect.Descriptor instead.
 func (*SyncConflictReport) Descriptor() ([]byte, []int) {
-	return file_storage_v1_storage_proto_rawDescGZIP(), []int{111}
+	return file_storage_v1_storage_proto_rawDescGZIP(), []int{59}
 }
 
 func (x *SyncConflictReport) GetConflicts() []*SyncBranchConflict {
@@ -7930,7 +4326,7 @@ type BindDiskSyncRequest struct {
 
 func (x *BindDiskSyncRequest) Reset() {
 	*x = BindDiskSyncRequest{}
-	mi := &file_storage_v1_storage_proto_msgTypes[112]
+	mi := &file_storage_v1_storage_proto_msgTypes[60]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7942,7 +4338,7 @@ func (x *BindDiskSyncRequest) String() string {
 func (*BindDiskSyncRequest) ProtoMessage() {}
 
 func (x *BindDiskSyncRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_storage_v1_storage_proto_msgTypes[112]
+	mi := &file_storage_v1_storage_proto_msgTypes[60]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7955,7 +4351,7 @@ func (x *BindDiskSyncRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BindDiskSyncRequest.ProtoReflect.Descriptor instead.
 func (*BindDiskSyncRequest) Descriptor() ([]byte, []int) {
-	return file_storage_v1_storage_proto_rawDescGZIP(), []int{112}
+	return file_storage_v1_storage_proto_rawDescGZIP(), []int{60}
 }
 
 func (x *BindDiskSyncRequest) GetDiskId() string {
@@ -8004,7 +4400,7 @@ type BindDiskSyncResponse struct {
 
 func (x *BindDiskSyncResponse) Reset() {
 	*x = BindDiskSyncResponse{}
-	mi := &file_storage_v1_storage_proto_msgTypes[113]
+	mi := &file_storage_v1_storage_proto_msgTypes[61]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8016,7 +4412,7 @@ func (x *BindDiskSyncResponse) String() string {
 func (*BindDiskSyncResponse) ProtoMessage() {}
 
 func (x *BindDiskSyncResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_storage_v1_storage_proto_msgTypes[113]
+	mi := &file_storage_v1_storage_proto_msgTypes[61]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8029,7 +4425,7 @@ func (x *BindDiskSyncResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BindDiskSyncResponse.ProtoReflect.Descriptor instead.
 func (*BindDiskSyncResponse) Descriptor() ([]byte, []int) {
-	return file_storage_v1_storage_proto_rawDescGZIP(), []int{113}
+	return file_storage_v1_storage_proto_rawDescGZIP(), []int{61}
 }
 
 func (x *BindDiskSyncResponse) GetDisk() *Disk {
@@ -8057,7 +4453,7 @@ type SyncDiskRequest struct {
 
 func (x *SyncDiskRequest) Reset() {
 	*x = SyncDiskRequest{}
-	mi := &file_storage_v1_storage_proto_msgTypes[114]
+	mi := &file_storage_v1_storage_proto_msgTypes[62]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8069,7 +4465,7 @@ func (x *SyncDiskRequest) String() string {
 func (*SyncDiskRequest) ProtoMessage() {}
 
 func (x *SyncDiskRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_storage_v1_storage_proto_msgTypes[114]
+	mi := &file_storage_v1_storage_proto_msgTypes[62]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8082,7 +4478,7 @@ func (x *SyncDiskRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SyncDiskRequest.ProtoReflect.Descriptor instead.
 func (*SyncDiskRequest) Descriptor() ([]byte, []int) {
-	return file_storage_v1_storage_proto_rawDescGZIP(), []int{114}
+	return file_storage_v1_storage_proto_rawDescGZIP(), []int{62}
 }
 
 func (x *SyncDiskRequest) GetDiskId() string {
@@ -8115,7 +4511,7 @@ type SyncDiskResponse struct {
 
 func (x *SyncDiskResponse) Reset() {
 	*x = SyncDiskResponse{}
-	mi := &file_storage_v1_storage_proto_msgTypes[115]
+	mi := &file_storage_v1_storage_proto_msgTypes[63]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8127,7 +4523,7 @@ func (x *SyncDiskResponse) String() string {
 func (*SyncDiskResponse) ProtoMessage() {}
 
 func (x *SyncDiskResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_storage_v1_storage_proto_msgTypes[115]
+	mi := &file_storage_v1_storage_proto_msgTypes[63]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8140,7 +4536,7 @@ func (x *SyncDiskResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SyncDiskResponse.ProtoReflect.Descriptor instead.
 func (*SyncDiskResponse) Descriptor() ([]byte, []int) {
-	return file_storage_v1_storage_proto_rawDescGZIP(), []int{115}
+	return file_storage_v1_storage_proto_rawDescGZIP(), []int{63}
 }
 
 func (x *SyncDiskResponse) GetCommitsPulled() uint64 {
@@ -8204,7 +4600,7 @@ type RunDiskGCRequest struct {
 
 func (x *RunDiskGCRequest) Reset() {
 	*x = RunDiskGCRequest{}
-	mi := &file_storage_v1_storage_proto_msgTypes[116]
+	mi := &file_storage_v1_storage_proto_msgTypes[64]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8216,7 +4612,7 @@ func (x *RunDiskGCRequest) String() string {
 func (*RunDiskGCRequest) ProtoMessage() {}
 
 func (x *RunDiskGCRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_storage_v1_storage_proto_msgTypes[116]
+	mi := &file_storage_v1_storage_proto_msgTypes[64]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8229,7 +4625,7 @@ func (x *RunDiskGCRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RunDiskGCRequest.ProtoReflect.Descriptor instead.
 func (*RunDiskGCRequest) Descriptor() ([]byte, []int) {
-	return file_storage_v1_storage_proto_rawDescGZIP(), []int{116}
+	return file_storage_v1_storage_proto_rawDescGZIP(), []int{64}
 }
 
 func (x *RunDiskGCRequest) GetDiskId() string {
@@ -8270,7 +4666,7 @@ type RunDiskGCResponse struct {
 
 func (x *RunDiskGCResponse) Reset() {
 	*x = RunDiskGCResponse{}
-	mi := &file_storage_v1_storage_proto_msgTypes[117]
+	mi := &file_storage_v1_storage_proto_msgTypes[65]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8282,7 +4678,7 @@ func (x *RunDiskGCResponse) String() string {
 func (*RunDiskGCResponse) ProtoMessage() {}
 
 func (x *RunDiskGCResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_storage_v1_storage_proto_msgTypes[117]
+	mi := &file_storage_v1_storage_proto_msgTypes[65]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8295,7 +4691,7 @@ func (x *RunDiskGCResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RunDiskGCResponse.ProtoReflect.Descriptor instead.
 func (*RunDiskGCResponse) Descriptor() ([]byte, []int) {
-	return file_storage_v1_storage_proto_rawDescGZIP(), []int{117}
+	return file_storage_v1_storage_proto_rawDescGZIP(), []int{65}
 }
 
 func (x *RunDiskGCResponse) GetMode() GCMode {
@@ -8359,400 +4755,7 @@ var File_storage_v1_storage_proto protoreflect.FileDescriptor
 const file_storage_v1_storage_proto_rawDesc = "" +
 	"\n" +
 	"\x18storage/v1/storage.proto\x12\n" +
-	"storage.v1\x1a\x1bbuf/validate/validate.proto\x1a\x1fgoogle/protobuf/timestamp.proto\"\xd0\x03\n" +
-	"\rLookupRequest\x120\n" +
-	"\n" +
-	"parent_ino\x18\x01 \x01(\x04B\x11\xbaH\x0e2\f\x18\xff\xff\xff\xff\xff\xff\xff\xff\x7f \x00R\tparentIno\x12\x91\x01\n" +
-	"\x04name\x18\x02 \x01(\fB}\xbaHz\xba\x01r\n" +
-	"\x1abytes_name_no_slash_or_nul\x12#name cannot contain '/' or NUL byte\x1a/!this.contains(b'\\x00') && !this.contains(b'/')z\x03\x18\xff\x01R\x04name\x12\x8a\x01\n" +
-	"\adisk_id\x18\x03 \x01(\tBq\xbaHn\xba\x01f\n" +
-	"\x16lookup_disk_id_not_nil\x12\x1cdisk_id must not be nil UUID\x1a.this != '00000000-0000-0000-0000-000000000000'r\x03\xb0\x01\x01R\x06diskId\x12l\n" +
-	"\x06branch\x18\x04 \x01(\tBT\xbaHQ\xba\x01G\n" +
-	"\rbranch_no_nul\x12\x1ebranch cannot contain NUL byte\x1a\x16!this.contains('\\x00')r\x05\x10\x01(\xff\x01R\x06branch\"\xc7\x01\n" +
-	"\x0eLookupResponse\x12/\n" +
-	"\x05inode\x18\x01 \x01(\v2\x11.storage.v1.InodeB\x06\xbaH\x03\xc8\x01\x01R\x05inode\x12B\n" +
-	"\x15entry_timeout_seconds\x18\x02 \x01(\x01B\x0e\xbaH\v\x12\t)\x00\x00\x00\x00\x00\x00\x00\x00R\x13entryTimeoutSeconds\x12@\n" +
-	"\x14attr_timeout_seconds\x18\x03 \x01(\x01B\x0e\xbaH\v\x12\t)\x00\x00\x00\x00\x00\x00\x00\x00R\x12attrTimeoutSeconds\"\xb1\x02\n" +
-	"\x0eGetAttrRequest\x12#\n" +
-	"\x03ino\x18\x01 \x01(\x04B\x11\xbaH\x0e2\f\x18\xff\xff\xff\xff\xff\xff\xff\xff\x7f \x00R\x03ino\x12\x8b\x01\n" +
-	"\adisk_id\x18\x02 \x01(\tBr\xbaHo\xba\x01g\n" +
-	"\x17getattr_disk_id_not_nil\x12\x1cdisk_id must not be nil UUID\x1a.this != '00000000-0000-0000-0000-000000000000'r\x03\xb0\x01\x01R\x06diskId\x12l\n" +
-	"\x06branch\x18\x03 \x01(\tBT\xbaHQ\xba\x01G\n" +
-	"\rbranch_no_nul\x12\x1ebranch cannot contain NUL byte\x1a\x16!this.contains('\\x00')r\x05\x10\x01(\xff\x01R\x06branch\"\x84\x01\n" +
-	"\x0fGetAttrResponse\x12/\n" +
-	"\x05inode\x18\x01 \x01(\v2\x11.storage.v1.InodeB\x06\xbaH\x03\xc8\x01\x01R\x05inode\x12@\n" +
-	"\x14attr_timeout_seconds\x18\x02 \x01(\x01B\x0e\xbaH\v\x12\t)\x00\x00\x00\x00\x00\x00\x00\x00R\x12attrTimeoutSeconds\"\x8b\n" +
-	"\n" +
-	"\x0eSetAttrRequest\x12#\n" +
-	"\x03ino\x18\x01 \x01(\x04B\x11\xbaH\x0e2\f\x18\xff\xff\xff\xff\xff\xff\xff\xff\x7f \x00R\x03ino\x12\x17\n" +
-	"\x04mode\x18\x02 \x01(\rH\x00R\x04mode\x88\x01\x01\x12\"\n" +
-	"\x03uid\x18\x03 \x01(\rB\v\xbaH\b*\x06\x18\xff\xff\xff\xff\aH\x01R\x03uid\x88\x01\x01\x12\"\n" +
-	"\x03gid\x18\x04 \x01(\rB\v\xbaH\b*\x06\x18\xff\xff\xff\xff\aH\x02R\x03gid\x88\x01\x01\x12(\n" +
-	"\x04size\x18\x05 \x01(\x04B\x0f\xbaH\f2\n" +
-	"\x18\xff\xff\xff\xff\xff\xff\xff\xff\x7fH\x03R\x04size\x88\x01\x01\x125\n" +
-	"\x05atime\x18\x06 \x01(\v2\x1a.google.protobuf.TimestampH\x04R\x05atime\x88\x01\x01\x125\n" +
-	"\x05mtime\x18\a \x01(\v2\x1a.google.protobuf.TimestampH\x05R\x05mtime\x88\x01\x01\x12\x1b\n" +
-	"\tatime_now\x18\b \x01(\bR\batimeNow\x12\x1b\n" +
-	"\tmtime_now\x18\t \x01(\bR\bmtimeNow\x12&\n" +
-	"\x02fh\x18\n" +
-	" \x01(\x04B\x11\xbaH\x0e2\f\x18\xff\xff\xff\xff\xff\xff\xff\xff\x7f \x00H\x06R\x02fh\x88\x01\x01\x12\x8b\x01\n" +
-	"\adisk_id\x18\v \x01(\tBr\xbaHo\xba\x01g\n" +
-	"\x17setattr_disk_id_not_nil\x12\x1cdisk_id must not be nil UUID\x1a.this != '00000000-0000-0000-0000-000000000000'r\x03\xb0\x01\x01R\x06diskId\x12\x1b\n" +
-	"\tctime_now\x18\f \x01(\bR\bctimeNow\x12&\n" +
-	"\x05flags\x18\r \x01(\rB\v\xbaH\b*\x06\x18\xff\xff\xff\xff\aH\aR\x05flags\x88\x01\x01\x12'\n" +
-	"\x05epoch\x18\x0e \x01(\x04B\x11\xbaH\x0e2\f\x18\xff\xff\xff\xff\xff\xff\xff\xff\x7f \x00R\x05epoch\x12l\n" +
-	"\x06branch\x18\x0f \x01(\tBT\xbaHQ\xba\x01G\n" +
-	"\rbranch_no_nul\x12\x1ebranch cannot contain NUL byte\x1a\x16!this.contains('\\x00')r\x05\x10\x01(\xff\x01R\x06branch:\xc7\x03\xbaH\xc3\x03\x1af\n" +
-	"\x16setattr_atime_conflict\x12&atime and atime_now cannot both be set\x1a$!(has(this.atime) && this.atime_now)\x1af\n" +
-	"\x16setattr_mtime_conflict\x12&mtime and mtime_now cannot both be set\x1a$!(has(this.mtime) && this.mtime_now)\x1a\xf0\x01\n" +
-	"\x12setattr_has_update\x12&at least one attribute must be updated\x1a\xb1\x01has(this.mode) || has(this.uid) || has(this.gid) || has(this.size) || has(this.atime) || has(this.mtime) || this.atime_now || this.mtime_now || this.ctime_now || has(this.flags)B\a\n" +
-	"\x05_modeB\x06\n" +
-	"\x04_uidB\x06\n" +
-	"\x04_gidB\a\n" +
-	"\x05_sizeB\b\n" +
-	"\x06_atimeB\b\n" +
-	"\x06_mtimeB\x05\n" +
-	"\x03_fhB\b\n" +
-	"\x06_flags\"\x84\x01\n" +
-	"\x0fSetAttrResponse\x12/\n" +
-	"\x05inode\x18\x01 \x01(\v2\x11.storage.v1.InodeB\x06\xbaH\x03\xc8\x01\x01R\x05inode\x12@\n" +
-	"\x14attr_timeout_seconds\x18\x02 \x01(\x01B\x0e\xbaH\v\x12\t)\x00\x00\x00\x00\x00\x00\x00\x00R\x12attrTimeoutSeconds\"\xdf\x04\n" +
-	"\fMknodRequest\x120\n" +
-	"\n" +
-	"parent_ino\x18\x01 \x01(\x04B\x11\xbaH\x0e2\f\x18\xff\xff\xff\xff\xff\xff\xff\xff\x7f \x00R\tparentIno\x12\x93\x01\n" +
-	"\x04name\x18\x02 \x01(\fB\x7f\xbaH|\xba\x01r\n" +
-	"\x1abytes_name_no_slash_or_nul\x12#name cannot contain '/' or NUL byte\x1a/!this.contains(b'\\x00') && !this.contains(b'/')z\x05\x10\x01\x18\xff\x01R\x04name\x12\x12\n" +
-	"\x04mode\x18\x03 \x01(\rR\x04mode\x12\x1d\n" +
-	"\x03uid\x18\x04 \x01(\rB\v\xbaH\b*\x06\x18\xff\xff\xff\xff\aR\x03uid\x12\x1d\n" +
-	"\x03gid\x18\x05 \x01(\rB\v\xbaH\b*\x06\x18\xff\xff\xff\xff\aR\x03gid\x12\x12\n" +
-	"\x04rdev\x18\x06 \x01(\rR\x04rdev\x12\x89\x01\n" +
-	"\adisk_id\x18\a \x01(\tBp\xbaHm\xba\x01e\n" +
-	"\x15mknod_disk_id_not_nil\x12\x1cdisk_id must not be nil UUID\x1a.this != '00000000-0000-0000-0000-000000000000'r\x03\xb0\x01\x01R\x06diskId\x12'\n" +
-	"\x05epoch\x18\b \x01(\x04B\x11\xbaH\x0e2\f\x18\xff\xff\xff\xff\xff\xff\xff\xff\x7f \x00R\x05epoch\x12l\n" +
-	"\x06branch\x18\t \x01(\tBT\xbaHQ\xba\x01G\n" +
-	"\rbranch_no_nul\x12\x1ebranch cannot contain NUL byte\x1a\x16!this.contains('\\x00')r\x05\x10\x01(\xff\x01R\x06branch\"\xc6\x01\n" +
-	"\rMknodResponse\x12/\n" +
-	"\x05inode\x18\x01 \x01(\v2\x11.storage.v1.InodeB\x06\xbaH\x03\xc8\x01\x01R\x05inode\x12B\n" +
-	"\x15entry_timeout_seconds\x18\x02 \x01(\x01B\x0e\xbaH\v\x12\t)\x00\x00\x00\x00\x00\x00\x00\x00R\x13entryTimeoutSeconds\x12@\n" +
-	"\x14attr_timeout_seconds\x18\x03 \x01(\x01B\x0e\xbaH\v\x12\t)\x00\x00\x00\x00\x00\x00\x00\x00R\x12attrTimeoutSeconds\"\xcb\x04\n" +
-	"\fMkdirRequest\x120\n" +
-	"\n" +
-	"parent_ino\x18\x01 \x01(\x04B\x11\xbaH\x0e2\f\x18\xff\xff\xff\xff\xff\xff\xff\xff\x7f \x00R\tparentIno\x12\x93\x01\n" +
-	"\x04name\x18\x02 \x01(\fB\x7f\xbaH|\xba\x01r\n" +
-	"\x1abytes_name_no_slash_or_nul\x12#name cannot contain '/' or NUL byte\x1a/!this.contains(b'\\x00') && !this.contains(b'/')z\x05\x10\x01\x18\xff\x01R\x04name\x12\x12\n" +
-	"\x04mode\x18\x03 \x01(\rR\x04mode\x12\x1d\n" +
-	"\x03uid\x18\x04 \x01(\rB\v\xbaH\b*\x06\x18\xff\xff\xff\xff\aR\x03uid\x12\x1d\n" +
-	"\x03gid\x18\x05 \x01(\rB\v\xbaH\b*\x06\x18\xff\xff\xff\xff\aR\x03gid\x12\x89\x01\n" +
-	"\adisk_id\x18\x06 \x01(\tBp\xbaHm\xba\x01e\n" +
-	"\x15mkdir_disk_id_not_nil\x12\x1cdisk_id must not be nil UUID\x1a.this != '00000000-0000-0000-0000-000000000000'r\x03\xb0\x01\x01R\x06diskId\x12'\n" +
-	"\x05epoch\x18\a \x01(\x04B\x11\xbaH\x0e2\f\x18\xff\xff\xff\xff\xff\xff\xff\xff\x7f \x00R\x05epoch\x12l\n" +
-	"\x06branch\x18\b \x01(\tBT\xbaHQ\xba\x01G\n" +
-	"\rbranch_no_nul\x12\x1ebranch cannot contain NUL byte\x1a\x16!this.contains('\\x00')r\x05\x10\x01(\xff\x01R\x06branch\"\xc6\x01\n" +
-	"\rMkdirResponse\x12/\n" +
-	"\x05inode\x18\x01 \x01(\v2\x11.storage.v1.InodeB\x06\xbaH\x03\xc8\x01\x01R\x05inode\x12B\n" +
-	"\x15entry_timeout_seconds\x18\x02 \x01(\x01B\x0e\xbaH\v\x12\t)\x00\x00\x00\x00\x00\x00\x00\x00R\x13entryTimeoutSeconds\x12@\n" +
-	"\x14attr_timeout_seconds\x18\x03 \x01(\x01B\x0e\xbaH\v\x12\t)\x00\x00\x00\x00\x00\x00\x00\x00R\x12attrTimeoutSeconds\"\xc7\x05\n" +
-	"\x0eSymlinkRequest\x120\n" +
-	"\n" +
-	"parent_ino\x18\x01 \x01(\x04B\x11\xbaH\x0e2\f\x18\xff\xff\xff\xff\xff\xff\xff\xff\x7f \x00R\tparentIno\x12\x93\x01\n" +
-	"\x04name\x18\x02 \x01(\fB\x7f\xbaH|\xba\x01r\n" +
-	"\x1abytes_name_no_slash_or_nul\x12#name cannot contain '/' or NUL byte\x1a/!this.contains(b'\\x00') && !this.contains(b'/')z\x05\x10\x01\x18\xff\x01R\x04name\x12\x89\x01\n" +
-	"\x06target\x18\x03 \x01(\fBq\xbaHn\xba\x01d\n" +
-	"\x1esymlink_request_target_no_null\x12)symlink target must not contain null byte\x1a\x17!this.contains(b'\\x00')z\x05\x10\x01\x18\xff\x1fR\x06target\x12\x1d\n" +
-	"\x03uid\x18\x04 \x01(\rB\v\xbaH\b*\x06\x18\xff\xff\xff\xff\aR\x03uid\x12\x1d\n" +
-	"\x03gid\x18\x05 \x01(\rB\v\xbaH\b*\x06\x18\xff\xff\xff\xff\aR\x03gid\x12\x8b\x01\n" +
-	"\adisk_id\x18\x06 \x01(\tBr\xbaHo\xba\x01g\n" +
-	"\x17symlink_disk_id_not_nil\x12\x1cdisk_id must not be nil UUID\x1a.this != '00000000-0000-0000-0000-000000000000'r\x03\xb0\x01\x01R\x06diskId\x12'\n" +
-	"\x05epoch\x18\a \x01(\x04B\x11\xbaH\x0e2\f\x18\xff\xff\xff\xff\xff\xff\xff\xff\x7f \x00R\x05epoch\x12l\n" +
-	"\x06branch\x18\b \x01(\tBT\xbaHQ\xba\x01G\n" +
-	"\rbranch_no_nul\x12\x1ebranch cannot contain NUL byte\x1a\x16!this.contains('\\x00')r\x05\x10\x01(\xff\x01R\x06branch\"\xc8\x01\n" +
-	"\x0fSymlinkResponse\x12/\n" +
-	"\x05inode\x18\x01 \x01(\v2\x11.storage.v1.InodeB\x06\xbaH\x03\xc8\x01\x01R\x05inode\x12B\n" +
-	"\x15entry_timeout_seconds\x18\x02 \x01(\x01B\x0e\xbaH\v\x12\t)\x00\x00\x00\x00\x00\x00\x00\x00R\x13entryTimeoutSeconds\x12@\n" +
-	"\x14attr_timeout_seconds\x18\x03 \x01(\x01B\x0e\xbaH\v\x12\t)\x00\x00\x00\x00\x00\x00\x00\x00R\x12attrTimeoutSeconds\"\xb3\x02\n" +
-	"\x0fReadlinkRequest\x12#\n" +
-	"\x03ino\x18\x01 \x01(\x04B\x11\xbaH\x0e2\f\x18\xff\xff\xff\xff\xff\xff\xff\xff\x7f \x00R\x03ino\x12\x8c\x01\n" +
-	"\adisk_id\x18\x02 \x01(\tBs\xbaHp\xba\x01h\n" +
-	"\x18readlink_disk_id_not_nil\x12\x1cdisk_id must not be nil UUID\x1a.this != '00000000-0000-0000-0000-000000000000'r\x03\xb0\x01\x01R\x06diskId\x12l\n" +
-	"\x06branch\x18\x03 \x01(\tBT\xbaHQ\xba\x01G\n" +
-	"\rbranch_no_nul\x12\x1ebranch cannot contain NUL byte\x1a\x16!this.contains('\\x00')r\x05\x10\x01(\xff\x01R\x06branch\"\xa1\x01\n" +
-	"\x10ReadlinkResponse\x12\x8c\x01\n" +
-	"\x06target\x18\x01 \x01(\fBt\xbaHq\xba\x01g\n" +
-	" readlink_response_target_no_null\x12*readlink target must not contain null byte\x1a\x17!this.contains(b'\\x00')z\x05\x10\x01\x18\xff\x1fR\x06target\"\xaa\x04\n" +
-	"\vLinkRequest\x12#\n" +
-	"\x03ino\x18\x01 \x01(\x04B\x11\xbaH\x0e2\f\x18\xff\xff\xff\xff\xff\xff\xff\xff\x7f \x00R\x03ino\x127\n" +
-	"\x0enew_parent_ino\x18\x02 \x01(\x04B\x11\xbaH\x0e2\f\x18\xff\xff\xff\xff\xff\xff\xff\xff\x7f \x00R\fnewParentIno\x12\x9a\x01\n" +
-	"\bnew_name\x18\x03 \x01(\fB\x7f\xbaH|\xba\x01r\n" +
-	"\x1abytes_name_no_slash_or_nul\x12#name cannot contain '/' or NUL byte\x1a/!this.contains(b'\\x00') && !this.contains(b'/')z\x05\x10\x01\x18\xff\x01R\anewName\x12\x88\x01\n" +
-	"\adisk_id\x18\x04 \x01(\tBo\xbaHl\xba\x01d\n" +
-	"\x14link_disk_id_not_nil\x12\x1cdisk_id must not be nil UUID\x1a.this != '00000000-0000-0000-0000-000000000000'r\x03\xb0\x01\x01R\x06diskId\x12'\n" +
-	"\x05epoch\x18\x05 \x01(\x04B\x11\xbaH\x0e2\f\x18\xff\xff\xff\xff\xff\xff\xff\xff\x7f \x00R\x05epoch\x12l\n" +
-	"\x06branch\x18\x06 \x01(\tBT\xbaHQ\xba\x01G\n" +
-	"\rbranch_no_nul\x12\x1ebranch cannot contain NUL byte\x1a\x16!this.contains('\\x00')r\x05\x10\x01(\xff\x01R\x06branch\"\xc5\x01\n" +
-	"\fLinkResponse\x12/\n" +
-	"\x05inode\x18\x01 \x01(\v2\x11.storage.v1.InodeB\x06\xbaH\x03\xc8\x01\x01R\x05inode\x12B\n" +
-	"\x15entry_timeout_seconds\x18\x02 \x01(\x01B\x0e\xbaH\v\x12\t)\x00\x00\x00\x00\x00\x00\x00\x00R\x13entryTimeoutSeconds\x12@\n" +
-	"\x14attr_timeout_seconds\x18\x03 \x01(\x01B\x0e\xbaH\v\x12\t)\x00\x00\x00\x00\x00\x00\x00\x00R\x12attrTimeoutSeconds\"\xb7\x04\n" +
-	"\rUnlinkRequest\x120\n" +
-	"\n" +
-	"parent_ino\x18\x01 \x01(\x04B\x11\xbaH\x0e2\f\x18\xff\xff\xff\xff\xff\xff\xff\xff\x7f \x00R\tparentIno\x12\x91\x01\n" +
-	"\x04name\x18\x02 \x01(\fB}\xbaHz\xba\x01r\n" +
-	"\x1abytes_name_no_slash_or_nul\x12#name cannot contain '/' or NUL byte\x1a/!this.contains(b'\\x00') && !this.contains(b'/')z\x03\x18\xff\x01R\x04name\x12\x8a\x01\n" +
-	"\adisk_id\x18\x03 \x01(\tBq\xbaHn\xba\x01f\n" +
-	"\x16unlink_disk_id_not_nil\x12\x1cdisk_id must not be nil UUID\x1a.this != '00000000-0000-0000-0000-000000000000'r\x03\xb0\x01\x01R\x06diskId\x12)\n" +
-	"\x0eopen_in_client\x18\x04 \x01(\bH\x00R\fopenInClient\x88\x01\x01\x12'\n" +
-	"\x05epoch\x18\x05 \x01(\x04B\x11\xbaH\x0e2\f\x18\xff\xff\xff\xff\xff\xff\xff\xff\x7f \x00R\x05epoch\x12l\n" +
-	"\x06branch\x18\x06 \x01(\tBT\xbaHQ\xba\x01G\n" +
-	"\rbranch_no_nul\x12\x1ebranch cannot contain NUL byte\x1a\x16!this.contains('\\x00')r\x05\x10\x01(\xff\x01R\x06branchB\x11\n" +
-	"\x0f_open_in_client\"\x10\n" +
-	"\x0eUnlinkResponse\"\xf7\x03\n" +
-	"\fRmdirRequest\x120\n" +
-	"\n" +
-	"parent_ino\x18\x01 \x01(\x04B\x11\xbaH\x0e2\f\x18\xff\xff\xff\xff\xff\xff\xff\xff\x7f \x00R\tparentIno\x12\x91\x01\n" +
-	"\x04name\x18\x02 \x01(\fB}\xbaHz\xba\x01r\n" +
-	"\x1abytes_name_no_slash_or_nul\x12#name cannot contain '/' or NUL byte\x1a/!this.contains(b'\\x00') && !this.contains(b'/')z\x03\x18\xff\x01R\x04name\x12\x89\x01\n" +
-	"\adisk_id\x18\x03 \x01(\tBp\xbaHm\xba\x01e\n" +
-	"\x15rmdir_disk_id_not_nil\x12\x1cdisk_id must not be nil UUID\x1a.this != '00000000-0000-0000-0000-000000000000'r\x03\xb0\x01\x01R\x06diskId\x12'\n" +
-	"\x05epoch\x18\x04 \x01(\x04B\x11\xbaH\x0e2\f\x18\xff\xff\xff\xff\xff\xff\xff\xff\x7f \x00R\x05epoch\x12l\n" +
-	"\x06branch\x18\x05 \x01(\tBT\xbaHQ\xba\x01G\n" +
-	"\rbranch_no_nul\x12\x1ebranch cannot contain NUL byte\x1a\x16!this.contains('\\x00')r\x05\x10\x01(\xff\x01R\x06branch\"\x0f\n" +
-	"\rRmdirResponse\"\xc5\x06\n" +
-	"\rRenameRequest\x127\n" +
-	"\x0eold_parent_ino\x18\x01 \x01(\x04B\x11\xbaH\x0e2\f\x18\xff\xff\xff\xff\xff\xff\xff\xff\x7f \x00R\foldParentIno\x12\x98\x01\n" +
-	"\bold_name\x18\x02 \x01(\fB}\xbaHz\xba\x01r\n" +
-	"\x1abytes_name_no_slash_or_nul\x12#name cannot contain '/' or NUL byte\x1a/!this.contains(b'\\x00') && !this.contains(b'/')z\x03\x18\xff\x01R\aoldName\x127\n" +
-	"\x0enew_parent_ino\x18\x03 \x01(\x04B\x11\xbaH\x0e2\f\x18\xff\xff\xff\xff\xff\xff\xff\xff\x7f \x00R\fnewParentIno\x12\x9a\x01\n" +
-	"\bnew_name\x18\x04 \x01(\fB\x7f\xbaH|\xba\x01r\n" +
-	"\x1abytes_name_no_slash_or_nul\x12#name cannot contain '/' or NUL byte\x1a/!this.contains(b'\\x00') && !this.contains(b'/')z\x05\x10\x01\x18\xff\x01R\anewName\x12\x14\n" +
-	"\x05flags\x18\x05 \x01(\rR\x05flags\x12\x8a\x01\n" +
-	"\adisk_id\x18\x06 \x01(\tBq\xbaHn\xba\x01f\n" +
-	"\x16rename_disk_id_not_nil\x12\x1cdisk_id must not be nil UUID\x1a.this != '00000000-0000-0000-0000-000000000000'r\x03\xb0\x01\x01R\x06diskId\x126\n" +
-	"\x15target_open_in_client\x18\a \x01(\bH\x00R\x12targetOpenInClient\x88\x01\x01\x12'\n" +
-	"\x05epoch\x18\b \x01(\x04B\x11\xbaH\x0e2\f\x18\xff\xff\xff\xff\xff\xff\xff\xff\x7f \x00R\x05epoch\x12l\n" +
-	"\x06branch\x18\t \x01(\tBT\xbaHQ\xba\x01G\n" +
-	"\rbranch_no_nul\x12\x1ebranch cannot contain NUL byte\x1a\x16!this.contains('\\x00')r\x05\x10\x01(\xff\x01R\x06branchB\x18\n" +
-	"\x16_target_open_in_client\"\x10\n" +
-	"\x0eRenameResponse\"\xe3\x04\n" +
-	"\rCreateRequest\x120\n" +
-	"\n" +
-	"parent_ino\x18\x01 \x01(\x04B\x11\xbaH\x0e2\f\x18\xff\xff\xff\xff\xff\xff\xff\xff\x7f \x00R\tparentIno\x12\x93\x01\n" +
-	"\x04name\x18\x02 \x01(\fB\x7f\xbaH|\xba\x01r\n" +
-	"\x1abytes_name_no_slash_or_nul\x12#name cannot contain '/' or NUL byte\x1a/!this.contains(b'\\x00') && !this.contains(b'/')z\x05\x10\x01\x18\xff\x01R\x04name\x12\x12\n" +
-	"\x04mode\x18\x03 \x01(\rR\x04mode\x12\x1d\n" +
-	"\x03uid\x18\x04 \x01(\rB\v\xbaH\b*\x06\x18\xff\xff\xff\xff\aR\x03uid\x12\x1d\n" +
-	"\x03gid\x18\x05 \x01(\rB\v\xbaH\b*\x06\x18\xff\xff\xff\xff\aR\x03gid\x12\x14\n" +
-	"\x05flags\x18\x06 \x01(\rR\x05flags\x12\x8a\x01\n" +
-	"\adisk_id\x18\a \x01(\tBq\xbaHn\xba\x01f\n" +
-	"\x16create_disk_id_not_nil\x12\x1cdisk_id must not be nil UUID\x1a.this != '00000000-0000-0000-0000-000000000000'r\x03\xb0\x01\x01R\x06diskId\x12'\n" +
-	"\x05epoch\x18\b \x01(\x04B\x11\xbaH\x0e2\f\x18\xff\xff\xff\xff\xff\xff\xff\xff\x7f \x00R\x05epoch\x12l\n" +
-	"\x06branch\x18\t \x01(\tBT\xbaHQ\xba\x01G\n" +
-	"\rbranch_no_nul\x12\x1ebranch cannot contain NUL byte\x1a\x16!this.contains('\\x00')r\x05\x10\x01(\xff\x01R\x06branch\"\xff\x01\n" +
-	"\x0eCreateResponse\x12/\n" +
-	"\x05inode\x18\x01 \x01(\v2\x11.storage.v1.InodeB\x06\xbaH\x03\xc8\x01\x01R\x05inode\x12\x17\n" +
-	"\x02fh\x18\x02 \x01(\x04B\a\xbaH\x042\x02 \x00R\x02fh\x12\x1d\n" +
-	"\n" +
-	"open_flags\x18\x03 \x01(\rR\topenFlags\x12B\n" +
-	"\x15entry_timeout_seconds\x18\x04 \x01(\x01B\x0e\xbaH\v\x12\t)\x00\x00\x00\x00\x00\x00\x00\x00R\x13entryTimeoutSeconds\x12@\n" +
-	"\x14attr_timeout_seconds\x18\x05 \x01(\x01B\x0e\xbaH\v\x12\t)\x00\x00\x00\x00\x00\x00\x00\x00R\x12attrTimeoutSeconds\"\xe4\x03\n" +
-	"\x14CreateTmpfileRequest\x120\n" +
-	"\n" +
-	"parent_ino\x18\x01 \x01(\x04B\x11\xbaH\x0e2\f\x18\xff\xff\xff\xff\xff\xff\xff\xff\x7f \x00R\tparentIno\x12\x12\n" +
-	"\x04mode\x18\x02 \x01(\rR\x04mode\x12\x1d\n" +
-	"\x03uid\x18\x03 \x01(\rB\v\xbaH\b*\x06\x18\xff\xff\xff\xff\aR\x03uid\x12\x1d\n" +
-	"\x03gid\x18\x04 \x01(\rB\v\xbaH\b*\x06\x18\xff\xff\xff\xff\aR\x03gid\x12\x1c\n" +
-	"\texclusive\x18\x05 \x01(\bR\texclusive\x12\x92\x01\n" +
-	"\adisk_id\x18\x06 \x01(\tBy\xbaHv\xba\x01n\n" +
-	"\x1ecreate_tmpfile_disk_id_not_nil\x12\x1cdisk_id must not be nil UUID\x1a.this != '00000000-0000-0000-0000-000000000000'r\x03\xb0\x01\x01R\x06diskId\x12'\n" +
-	"\x05epoch\x18\a \x01(\x04B\x11\xbaH\x0e2\f\x18\xff\xff\xff\xff\xff\xff\xff\xff\x7f \x00R\x05epoch\x12l\n" +
-	"\x06branch\x18\b \x01(\tBT\xbaHQ\xba\x01G\n" +
-	"\rbranch_no_nul\x12\x1ebranch cannot contain NUL byte\x1a\x16!this.contains('\\x00')r\x05\x10\x01(\xff\x01R\x06branch\"\xce\x01\n" +
-	"\x15CreateTmpfileResponse\x12/\n" +
-	"\x05inode\x18\x01 \x01(\v2\x11.storage.v1.InodeB\x06\xbaH\x03\xc8\x01\x01R\x05inode\x12B\n" +
-	"\x15entry_timeout_seconds\x18\x02 \x01(\x01B\x0e\xbaH\v\x12\t)\x00\x00\x00\x00\x00\x00\x00\x00R\x13entryTimeoutSeconds\x12@\n" +
-	"\x14attr_timeout_seconds\x18\x03 \x01(\x01B\x0e\xbaH\v\x12\t)\x00\x00\x00\x00\x00\x00\x00\x00R\x12attrTimeoutSeconds\"\x95\x03\n" +
-	"\vReadRequest\x12#\n" +
-	"\x03ino\x18\x01 \x01(\x04B\x11\xbaH\x0e2\f\x18\xff\xff\xff\xff\xff\xff\xff\xff\x7f \x00R\x03ino\x12\x1f\n" +
-	"\x02fh\x18\x02 \x01(\x04B\x0f\xbaH\f2\n" +
-	"\x18\xff\xff\xff\xff\xff\xff\xff\xff\x7fR\x02fh\x12'\n" +
-	"\x06offset\x18\x03 \x01(\x04B\x0f\xbaH\f2\n" +
-	"\x18\xff\xff\xff\xff\xff\xff\xff\xff\x7fR\x06offset\x12\x1e\n" +
-	"\x04size\x18\x04 \x01(\rB\n" +
-	"\xbaH\a*\x05\x18\x80\x80\x80\x02R\x04size\x12\x88\x01\n" +
-	"\adisk_id\x18\x05 \x01(\tBo\xbaHl\xba\x01d\n" +
-	"\x14read_disk_id_not_nil\x12\x1cdisk_id must not be nil UUID\x1a.this != '00000000-0000-0000-0000-000000000000'r\x03\xb0\x01\x01R\x06diskId\x12l\n" +
-	"\x06branch\x18\x06 \x01(\tBT\xbaHQ\xba\x01G\n" +
-	"\rbranch_no_nul\x12\x1ebranch cannot contain NUL byte\x1a\x16!this.contains('\\x00')r\x05\x10\x01(\xff\x01R\x06branch\"\"\n" +
-	"\fReadResponse\x12\x12\n" +
-	"\x04data\x18\x01 \x01(\fR\x04data\"\xf3\x04\n" +
-	"\fWriteRequest\x12#\n" +
-	"\x03ino\x18\x01 \x01(\x04B\x11\xbaH\x0e2\f\x18\xff\xff\xff\xff\xff\xff\xff\xff\x7f \x00R\x03ino\x12\x1f\n" +
-	"\x02fh\x18\x02 \x01(\x04B\x0f\xbaH\f2\n" +
-	"\x18\xff\xff\xff\xff\xff\xff\xff\xff\x7fR\x02fh\x12'\n" +
-	"\x06offset\x18\x03 \x01(\x04B\x0f\xbaH\f2\n" +
-	"\x18\xff\xff\xff\xff\xff\xff\xff\xff\x7fR\x06offset\x12\x1e\n" +
-	"\x04data\x18\x04 \x01(\fB\n" +
-	"\xbaH\az\x05\x18\x80\x80\x80\x02R\x04data\x12\x89\x01\n" +
-	"\adisk_id\x18\x05 \x01(\tBp\xbaHm\xba\x01e\n" +
-	"\x15write_disk_id_not_nil\x12\x1cdisk_id must not be nil UUID\x1a.this != '00000000-0000-0000-0000-000000000000'r\x03\xb0\x01\x01R\x06diskId\x12'\n" +
-	"\x05epoch\x18\x06 \x01(\x04B\x11\xbaH\x0e2\f\x18\xff\xff\xff\xff\xff\xff\xff\xff\x7f \x00R\x05epoch\x12l\n" +
-	"\x06branch\x18\a \x01(\tBT\xbaHQ\xba\x01G\n" +
-	"\rbranch_no_nul\x12\x1ebranch cannot contain NUL byte\x1a\x16!this.contains('\\x00')r\x05\x10\x01(\xff\x01R\x06branch:\xb0\x01\xbaH\xac\x01\x1a\xa9\x01\n" +
-	"!write_request_offset_len_overflow\x12Aoffset + len(data) must not exceed MaxInt64 (9223372036854775807)\x1aAuint(this.offset) <= 9223372036854775807u - uint(size(this.data))\"`\n" +
-	"\rWriteResponse\x12\x1e\n" +
-	"\x04size\x18\x01 \x01(\rB\n" +
-	"\xbaH\a*\x05\x18\x80\x80\x80\x02R\x04size\x12/\n" +
-	"\x05inode\x18\x02 \x01(\v2\x11.storage.v1.InodeB\x06\xbaH\x03\xc8\x01\x01R\x05inode\"\x93\x03\n" +
-	"\fFsyncRequest\x12#\n" +
-	"\x03ino\x18\x01 \x01(\x04B\x11\xbaH\x0e2\f\x18\xff\xff\xff\xff\xff\xff\xff\xff\x7f \x00R\x03ino\x12\x1f\n" +
-	"\x02fh\x18\x02 \x01(\x04B\x0f\xbaH\f2\n" +
-	"\x18\xff\xff\xff\xff\xff\xff\xff\xff\x7fR\x02fh\x12\x1a\n" +
-	"\bdatasync\x18\x03 \x01(\bR\bdatasync\x12\x89\x01\n" +
-	"\adisk_id\x18\x04 \x01(\tBp\xbaHm\xba\x01e\n" +
-	"\x15fsync_disk_id_not_nil\x12\x1cdisk_id must not be nil UUID\x1a.this != '00000000-0000-0000-0000-000000000000'r\x03\xb0\x01\x01R\x06diskId\x12'\n" +
-	"\x05epoch\x18\x05 \x01(\x04B\x11\xbaH\x0e2\f\x18\xff\xff\xff\xff\xff\xff\xff\xff\x7f \x00R\x05epoch\x12l\n" +
-	"\x06branch\x18\x06 \x01(\tBT\xbaHQ\xba\x01G\n" +
-	"\rbranch_no_nul\x12\x1ebranch cannot contain NUL byte\x1a\x16!this.contains('\\x00')r\x05\x10\x01(\xff\x01R\x06branch\"\x0f\n" +
-	"\rFsyncResponse\"\x99\x03\n" +
-	"\x0fFsyncDirRequest\x12#\n" +
-	"\x03ino\x18\x01 \x01(\x04B\x11\xbaH\x0e2\f\x18\xff\xff\xff\xff\xff\xff\xff\xff\x7f \x00R\x03ino\x12\x1f\n" +
-	"\x02fh\x18\x02 \x01(\x04B\x0f\xbaH\f2\n" +
-	"\x18\xff\xff\xff\xff\xff\xff\xff\xff\x7fR\x02fh\x12\x1a\n" +
-	"\bdatasync\x18\x03 \x01(\bR\bdatasync\x12\x8c\x01\n" +
-	"\adisk_id\x18\x04 \x01(\tBs\xbaHp\xba\x01h\n" +
-	"\x18fsyncdir_disk_id_not_nil\x12\x1cdisk_id must not be nil UUID\x1a.this != '00000000-0000-0000-0000-000000000000'r\x03\xb0\x01\x01R\x06diskId\x12'\n" +
-	"\x05epoch\x18\x05 \x01(\x04B\x11\xbaH\x0e2\f\x18\xff\xff\xff\xff\xff\xff\xff\xff\x7f \x00R\x05epoch\x12l\n" +
-	"\x06branch\x18\x06 \x01(\tBT\xbaHQ\xba\x01G\n" +
-	"\rbranch_no_nul\x12\x1ebranch cannot contain NUL byte\x1a\x16!this.contains('\\x00')r\x05\x10\x01(\xff\x01R\x06branch\"\x12\n" +
-	"\x10FsyncDirResponse\"\x82\x02\n" +
-	"\bDirEntry\x12\x19\n" +
-	"\x03ino\x18\x01 \x01(\x04B\a\xbaH\x042\x02 \x00R\x03ino\x12\x93\x01\n" +
-	"\x04name\x18\x02 \x01(\fB\x7f\xbaH|\xba\x01r\n" +
-	"\x1abytes_name_no_slash_or_nul\x12#name cannot contain '/' or NUL byte\x1a/!this.contains(b'\\x00') && !this.contains(b'/')z\x05\x10\x01\x18\xff\x01R\x04name\x12\x1b\n" +
-	"\x04mode\x18\x03 \x01(\rB\a\xbaH\x04*\x02 \x00R\x04mode\x12(\n" +
-	"\vnext_offset\x18\x04 \x01(\x04B\a\xbaH\x042\x02 \x00R\n" +
-	"nextOffset\"\x9d\x03\n" +
-	"\x0eReadDirRequest\x12#\n" +
-	"\x03ino\x18\x01 \x01(\x04B\x11\xbaH\x0e2\f\x18\xff\xff\xff\xff\xff\xff\xff\xff\x7f \x00R\x03ino\x12\x1f\n" +
-	"\x02fh\x18\x02 \x01(\x04B\x0f\xbaH\f2\n" +
-	"\x18\xff\xff\xff\xff\xff\xff\xff\xff\x7fR\x02fh\x12'\n" +
-	"\x06offset\x18\x03 \x01(\x04B\x0f\xbaH\f2\n" +
-	"\x18\xff\xff\xff\xff\xff\xff\xff\xff\x7fR\x06offset\x12 \n" +
-	"\x05limit\x18\x04 \x01(\rB\n" +
-	"\xbaH\a*\x05\x18\x80  \x00R\x05limit\x12\x8b\x01\n" +
-	"\adisk_id\x18\x05 \x01(\tBr\xbaHo\xba\x01g\n" +
-	"\x17readdir_disk_id_not_nil\x12\x1cdisk_id must not be nil UUID\x1a.this != '00000000-0000-0000-0000-000000000000'r\x03\xb0\x01\x01R\x06diskId\x12l\n" +
-	"\x06branch\x18\x06 \x01(\tBT\xbaHQ\xba\x01G\n" +
-	"\rbranch_no_nul\x12\x1ebranch cannot contain NUL byte\x1a\x16!this.contains('\\x00')r\x05\x10\x01(\xff\x01R\x06branch\"A\n" +
-	"\x0fReadDirResponse\x12.\n" +
-	"\aentries\x18\x01 \x03(\v2\x14.storage.v1.DirEntryR\aentries\"\xa0\x03\n" +
-	"\fDirEntryPlus\x12\x19\n" +
-	"\x03ino\x18\x01 \x01(\x04B\a\xbaH\x042\x02 \x00R\x03ino\x12\x93\x01\n" +
-	"\x04name\x18\x02 \x01(\fB\x7f\xbaH|\xba\x01r\n" +
-	"\x1abytes_name_no_slash_or_nul\x12#name cannot contain '/' or NUL byte\x1a/!this.contains(b'\\x00') && !this.contains(b'/')z\x05\x10\x01\x18\xff\x01R\x04name\x12(\n" +
-	"\vnext_offset\x18\x03 \x01(\x04B\a\xbaH\x042\x02 \x00R\n" +
-	"nextOffset\x12/\n" +
-	"\x05inode\x18\x04 \x01(\v2\x11.storage.v1.InodeB\x06\xbaH\x03\xc8\x01\x01R\x05inode\x12B\n" +
-	"\x15entry_timeout_seconds\x18\x05 \x01(\x01B\x0e\xbaH\v\x12\t)\x00\x00\x00\x00\x00\x00\x00\x00R\x13entryTimeoutSeconds\x12@\n" +
-	"\x14attr_timeout_seconds\x18\x06 \x01(\x01B\x0e\xbaH\v\x12\t)\x00\x00\x00\x00\x00\x00\x00\x00R\x12attrTimeoutSeconds\"\xa5\x03\n" +
-	"\x12ReadDirPlusRequest\x12#\n" +
-	"\x03ino\x18\x01 \x01(\x04B\x11\xbaH\x0e2\f\x18\xff\xff\xff\xff\xff\xff\xff\xff\x7f \x00R\x03ino\x12\x1f\n" +
-	"\x02fh\x18\x02 \x01(\x04B\x0f\xbaH\f2\n" +
-	"\x18\xff\xff\xff\xff\xff\xff\xff\xff\x7fR\x02fh\x12'\n" +
-	"\x06offset\x18\x03 \x01(\x04B\x0f\xbaH\f2\n" +
-	"\x18\xff\xff\xff\xff\xff\xff\xff\xff\x7fR\x06offset\x12 \n" +
-	"\x05limit\x18\x04 \x01(\rB\n" +
-	"\xbaH\a*\x05\x18\x80  \x00R\x05limit\x12\x8f\x01\n" +
-	"\adisk_id\x18\x05 \x01(\tBv\xbaHs\xba\x01k\n" +
-	"\x1breaddirplus_disk_id_not_nil\x12\x1cdisk_id must not be nil UUID\x1a.this != '00000000-0000-0000-0000-000000000000'r\x03\xb0\x01\x01R\x06diskId\x12l\n" +
-	"\x06branch\x18\x06 \x01(\tBT\xbaHQ\xba\x01G\n" +
-	"\rbranch_no_nul\x12\x1ebranch cannot contain NUL byte\x1a\x16!this.contains('\\x00')r\x05\x10\x01(\xff\x01R\x06branch\"I\n" +
-	"\x13ReadDirPlusResponse\x122\n" +
-	"\aentries\x18\x01 \x03(\v2\x18.storage.v1.DirEntryPlusR\aentries\"\xe7\x03\n" +
-	"\x10FallocateRequest\x12#\n" +
-	"\x03ino\x18\x01 \x01(\x04B\x11\xbaH\x0e2\f\x18\xff\xff\xff\xff\xff\xff\xff\xff\x7f \x00R\x03ino\x12\x1f\n" +
-	"\x02fh\x18\x02 \x01(\x04B\x0f\xbaH\f2\n" +
-	"\x18\xff\xff\xff\xff\xff\xff\xff\xff\x7fR\x02fh\x12'\n" +
-	"\x06offset\x18\x03 \x01(\x04B\x0f\xbaH\f2\n" +
-	"\x18\xff\xff\xff\xff\xff\xff\xff\xff\x7fR\x06offset\x12)\n" +
-	"\x06length\x18\x04 \x01(\x04B\x11\xbaH\x0e2\f\x18\xff\xff\xff\xff\xff\xff\xff\xff\x7f \x00R\x06length\x12\x12\n" +
-	"\x04mode\x18\x05 \x01(\rR\x04mode\x12\x8d\x01\n" +
-	"\adisk_id\x18\x06 \x01(\tBt\xbaHq\xba\x01i\n" +
-	"\x19fallocate_disk_id_not_nil\x12\x1cdisk_id must not be nil UUID\x1a.this != '00000000-0000-0000-0000-000000000000'r\x03\xb0\x01\x01R\x06diskId\x12'\n" +
-	"\x05epoch\x18\a \x01(\x04B\x11\xbaH\x0e2\f\x18\xff\xff\xff\xff\xff\xff\xff\xff\x7f \x00R\x05epoch\x12l\n" +
-	"\x06branch\x18\b \x01(\tBT\xbaHQ\xba\x01G\n" +
-	"\rbranch_no_nul\x12\x1ebranch cannot contain NUL byte\x1a\x16!this.contains('\\x00')r\x05\x10\x01(\xff\x01R\x06branch\"\x13\n" +
-	"\x11FallocateResponse\"\x8f\x04\n" +
-	"\x0fSetXattrRequest\x12#\n" +
-	"\x03ino\x18\x01 \x01(\x04B\x11\xbaH\x0e2\f\x18\xff\xff\xff\xff\xff\xff\xff\xff\x7f \x00R\x03ino\x12q\n" +
-	"\x04name\x18\x02 \x01(\fB]\xbaHZ\xba\x01P\n" +
-	"\x11xattr_name_no_nul\x12\"xattr name cannot contain NUL byte\x1a\x17!this.contains(b'\\x00')z\x05\x10\x01\x18\xff\x01R\x04name\x12\x1f\n" +
-	"\x05value\x18\x03 \x01(\fB\t\xbaH\x06z\x04\x18\x80\x80\x04R\x05value\x12\x1d\n" +
-	"\x05flags\x18\x04 \x01(\rB\a\xbaH\x04*\x02\x18\x03R\x05flags\x12\x8c\x01\n" +
-	"\adisk_id\x18\x05 \x01(\tBs\xbaHp\xba\x01h\n" +
-	"\x18setxattr_disk_id_not_nil\x12\x1cdisk_id must not be nil UUID\x1a.this != '00000000-0000-0000-0000-000000000000'r\x03\xb0\x01\x01R\x06diskId\x12'\n" +
-	"\x05epoch\x18\x06 \x01(\x04B\x11\xbaH\x0e2\f\x18\xff\xff\xff\xff\xff\xff\xff\xff\x7f \x00R\x05epoch\x12l\n" +
-	"\x06branch\x18\a \x01(\tBT\xbaHQ\xba\x01G\n" +
-	"\rbranch_no_nul\x12\x1ebranch cannot contain NUL byte\x1a\x16!this.contains('\\x00')r\x05\x10\x01(\xff\x01R\x06branch\"\x12\n" +
-	"\x10SetXattrResponse\"\xa6\x03\n" +
-	"\x0fGetXattrRequest\x12#\n" +
-	"\x03ino\x18\x01 \x01(\x04B\x11\xbaH\x0e2\f\x18\xff\xff\xff\xff\xff\xff\xff\xff\x7f \x00R\x03ino\x12q\n" +
-	"\x04name\x18\x02 \x01(\fB]\xbaHZ\xba\x01P\n" +
-	"\x11xattr_name_no_nul\x12\"xattr name cannot contain NUL byte\x1a\x17!this.contains(b'\\x00')z\x05\x10\x01\x18\xff\x01R\x04name\x12\x8c\x01\n" +
-	"\adisk_id\x18\x03 \x01(\tBs\xbaHp\xba\x01h\n" +
-	"\x18getxattr_disk_id_not_nil\x12\x1cdisk_id must not be nil UUID\x1a.this != '00000000-0000-0000-0000-000000000000'r\x03\xb0\x01\x01R\x06diskId\x12l\n" +
-	"\x06branch\x18\x04 \x01(\tBT\xbaHQ\xba\x01G\n" +
-	"\rbranch_no_nul\x12\x1ebranch cannot contain NUL byte\x1a\x16!this.contains('\\x00')r\x05\x10\x01(\xff\x01R\x06branch\"3\n" +
-	"\x10GetXattrResponse\x12\x1f\n" +
-	"\x05value\x18\x01 \x01(\fB\t\xbaH\x06z\x04\x18\x80\x80\x04R\x05value\"\xb5\x02\n" +
-	"\x10ListXattrRequest\x12#\n" +
-	"\x03ino\x18\x01 \x01(\x04B\x11\xbaH\x0e2\f\x18\xff\xff\xff\xff\xff\xff\xff\xff\x7f \x00R\x03ino\x12\x8d\x01\n" +
-	"\adisk_id\x18\x02 \x01(\tBt\xbaHq\xba\x01i\n" +
-	"\x19listxattr_disk_id_not_nil\x12\x1cdisk_id must not be nil UUID\x1a.this != '00000000-0000-0000-0000-000000000000'r\x03\xb0\x01\x01R\x06diskId\x12l\n" +
-	"\x06branch\x18\x03 \x01(\tBT\xbaHQ\xba\x01G\n" +
-	"\rbranch_no_nul\x12\x1ebranch cannot contain NUL byte\x1a\x16!this.contains('\\x00')r\x05\x10\x01(\xff\x01R\x06branch\"\x8d\x01\n" +
-	"\x11ListXattrResponse\x12x\n" +
-	"\x05names\x18\x01 \x03(\fBb\xbaH_\x92\x01\\\"Z\xba\x01P\n" +
-	"\x11xattr_name_no_nul\x12\"xattr name cannot contain NUL byte\x1a\x17!this.contains(b'\\x00')z\x05\x10\x01\x18\xff\x01R\x05names\"\xd5\x03\n" +
-	"\x12RemoveXattrRequest\x12#\n" +
-	"\x03ino\x18\x01 \x01(\x04B\x11\xbaH\x0e2\f\x18\xff\xff\xff\xff\xff\xff\xff\xff\x7f \x00R\x03ino\x12q\n" +
-	"\x04name\x18\x02 \x01(\fB]\xbaHZ\xba\x01P\n" +
-	"\x11xattr_name_no_nul\x12\"xattr name cannot contain NUL byte\x1a\x17!this.contains(b'\\x00')z\x05\x10\x01\x18\xff\x01R\x04name\x12\x8f\x01\n" +
-	"\adisk_id\x18\x03 \x01(\tBv\xbaHs\xba\x01k\n" +
-	"\x1bremovexattr_disk_id_not_nil\x12\x1cdisk_id must not be nil UUID\x1a.this != '00000000-0000-0000-0000-000000000000'r\x03\xb0\x01\x01R\x06diskId\x12'\n" +
-	"\x05epoch\x18\x04 \x01(\x04B\x11\xbaH\x0e2\f\x18\xff\xff\xff\xff\xff\xff\xff\xff\x7f \x00R\x05epoch\x12l\n" +
-	"\x06branch\x18\x05 \x01(\tBT\xbaHQ\xba\x01G\n" +
-	"\rbranch_no_nul\x12\x1ebranch cannot contain NUL byte\x1a\x16!this.contains('\\x00')r\x05\x10\x01(\xff\x01R\x06branch\"\x15\n" +
-	"\x13RemoveXattrResponse\"\xaf\x02\n" +
-	"\rStatFSRequest\x12#\n" +
-	"\x03ino\x18\x01 \x01(\x04B\x11\xbaH\x0e2\f\x18\xff\xff\xff\xff\xff\xff\xff\xff\x7f \x00R\x03ino\x12\x8a\x01\n" +
-	"\adisk_id\x18\x02 \x01(\tBq\xbaHn\xba\x01f\n" +
-	"\x16statfs_disk_id_not_nil\x12\x1cdisk_id must not be nil UUID\x1a.this != '00000000-0000-0000-0000-000000000000'r\x03\xb0\x01\x01R\x06diskId\x12l\n" +
-	"\x06branch\x18\x03 \x01(\tBT\xbaHQ\xba\x01G\n" +
-	"\rbranch_no_nul\x12\x1ebranch cannot contain NUL byte\x1a\x16!this.contains('\\x00')r\x05\x10\x01(\xff\x01R\x06branch\"\xab\x02\n" +
-	"\x0eStatFSResponse\x12\x1f\n" +
-	"\vtotal_bytes\x18\x01 \x01(\x04R\n" +
-	"totalBytes\x12\x1d\n" +
-	"\n" +
-	"used_bytes\x18\x02 \x01(\x04R\tusedBytes\x12\x1f\n" +
-	"\vavail_bytes\x18\x03 \x01(\x04R\n" +
-	"availBytes\x12\x14\n" +
-	"\x05bsize\x18\x04 \x01(\rR\x05bsize\x12\x16\n" +
-	"\x06frsize\x18\x05 \x01(\rR\x06frsize\x12\x16\n" +
-	"\x06blocks\x18\x06 \x01(\x04R\x06blocks\x12\x14\n" +
-	"\x05bfree\x18\a \x01(\x04R\x05bfree\x12\x16\n" +
-	"\x06bavail\x18\b \x01(\x04R\x06bavail\x12\x14\n" +
-	"\x05files\x18\t \x01(\x04R\x05files\x12\x14\n" +
-	"\x05ffree\x18\n" +
-	" \x01(\x04R\x05ffree\x12\x18\n" +
-	"\anamelen\x18\v \x01(\rR\anamelen\"\xe7\x02\n" +
-	"\x14ReclaimOrphanRequest\x12\x92\x01\n" +
-	"\adisk_id\x18\x01 \x01(\tBy\xbaHv\xba\x01n\n" +
-	"\x1ereclaim_orphan_disk_id_not_nil\x12\x1cdisk_id must not be nil UUID\x1a.this != '00000000-0000-0000-0000-000000000000'r\x03\xb0\x01\x01R\x06diskId\x12'\n" +
-	"\x05epoch\x18\x02 \x01(\x04B\x11\xbaH\x0e2\f\x18\xff\xff\xff\xff\xff\xff\xff\xff\x7f \x00R\x05epoch\x12#\n" +
-	"\x03ino\x18\x03 \x01(\x04B\x11\xbaH\x0e2\f\x18\xff\xff\xff\xff\xff\xff\xff\xff\x7f \x00R\x03ino\x12l\n" +
-	"\x06branch\x18\x04 \x01(\tBT\xbaHQ\xba\x01G\n" +
-	"\rbranch_no_nul\x12\x1ebranch cannot contain NUL byte\x1a\x16!this.contains('\\x00')r\x05\x10\x01(\xff\x01R\x06branch\"\x17\n" +
-	"\x15ReclaimOrphanResponse\"\xc8\x02\n" +
+	"storage.v1\x1a\x1bbuf/validate/validate.proto\x1a\x1fgoogle/protobuf/timestamp.proto\"\xc8\x02\n" +
 	"\x12MountBranchRequest\x12\x90\x01\n" +
 	"\adisk_id\x18\x01 \x01(\tBw\xbaHt\xba\x01l\n" +
 	"\x1cmount_branch_disk_id_not_nil\x12\x1cdisk_id must not be nil UUID\x1a.this != '00000000-0000-0000-0000-000000000000'r\x03\xb0\x01\x01R\x06diskId\x12l\n" +
@@ -8993,6 +4996,22 @@ const file_storage_v1_storage_proto_rawDesc = "" +
 	"\tfile_size\x18\x02 \x01(\x04R\bfileSize\x12\x12\n" +
 	"\x04data\x18\x03 \x01(\fR\x04data\x12\x10\n" +
 	"\x03eof\x18\x04 \x01(\bR\x03eof\x12%\n" +
+	"\x0esymlink_target\x18\x05 \x01(\fR\rsymlinkTarget\"\x8a\x03\n" +
+	"\x15ReadBranchNodeRequest\x12\x94\x01\n" +
+	"\adisk_id\x18\x01 \x01(\tB{\xbaHx\xba\x01p\n" +
+	" read_branch_node_disk_id_not_nil\x12\x1cdisk_id must not be nil UUID\x1a.this != '00000000-0000-0000-0000-000000000000'r\x03\xb0\x01\x01R\x06diskId\x12l\n" +
+	"\x06branch\x18\x02 \x01(\tBT\xbaHQ\xba\x01G\n" +
+	"\rbranch_no_nul\x12\x1ebranch cannot contain NUL byte\x1a\x16!this.contains('\\x00')r\x05\x10\x01(\xff\x01R\x06branch\x12#\n" +
+	"\x03ino\x18\x03 \x01(\x04B\x11\xbaH\x0e2\f\x18\xff\xff\xff\xff\xff\xff\xff\xff\x7f \x00R\x03ino\x12'\n" +
+	"\x06offset\x18\x04 \x01(\x04B\x0f\xbaH\f2\n" +
+	"\x18\xff\xff\xff\xff\xff\xff\xff\xff\x7fR\x06offset\x12\x1e\n" +
+	"\x04size\x18\x05 \x01(\rB\n" +
+	"\xbaH\a*\x05\x18\x80\x80\x80\x02R\x04size\"\x96\x01\n" +
+	"\x16ReadBranchNodeResponse\x12\x12\n" +
+	"\x04mode\x18\x01 \x01(\rR\x04mode\x12\x1b\n" +
+	"\tfile_size\x18\x02 \x01(\x04R\bfileSize\x12\x12\n" +
+	"\x04data\x18\x03 \x01(\fR\x04data\x12\x10\n" +
+	"\x03eof\x18\x04 \x01(\bR\x03eof\x12%\n" +
 	"\x0esymlink_target\x18\x05 \x01(\fR\rsymlinkTarget\"K\n" +
 	"\x0fDiffNodeSummary\x12\x10\n" +
 	"\x03ino\x18\x01 \x01(\x04R\x03ino\x12\x12\n" +
@@ -9216,34 +5235,8 @@ const file_storage_v1_storage_proto_rawDesc = "" +
 	"\x13GC_MODE_UNSPECIFIED\x10\x00\x12\x16\n" +
 	"\x12GC_MODE_LOCAL_FULL\x10\x01\x12\x1b\n" +
 	"\x17GC_MODE_LOCAL_WORK_ONLY\x10\x02\x12\x15\n" +
-	"\x11GC_MODE_GLOBAL_S3\x10\x032\x82\x1e\n" +
-	"\x0eStorageService\x12?\n" +
-	"\x06Lookup\x12\x19.storage.v1.LookupRequest\x1a\x1a.storage.v1.LookupResponse\x12B\n" +
-	"\aGetAttr\x12\x1a.storage.v1.GetAttrRequest\x1a\x1b.storage.v1.GetAttrResponse\x12B\n" +
-	"\aSetAttr\x12\x1a.storage.v1.SetAttrRequest\x1a\x1b.storage.v1.SetAttrResponse\x12<\n" +
-	"\x05Mknod\x12\x18.storage.v1.MknodRequest\x1a\x19.storage.v1.MknodResponse\x12<\n" +
-	"\x05Mkdir\x12\x18.storage.v1.MkdirRequest\x1a\x19.storage.v1.MkdirResponse\x12B\n" +
-	"\aSymlink\x12\x1a.storage.v1.SymlinkRequest\x1a\x1b.storage.v1.SymlinkResponse\x12E\n" +
-	"\bReadlink\x12\x1b.storage.v1.ReadlinkRequest\x1a\x1c.storage.v1.ReadlinkResponse\x129\n" +
-	"\x04Link\x12\x17.storage.v1.LinkRequest\x1a\x18.storage.v1.LinkResponse\x12?\n" +
-	"\x06Unlink\x12\x19.storage.v1.UnlinkRequest\x1a\x1a.storage.v1.UnlinkResponse\x12<\n" +
-	"\x05Rmdir\x12\x18.storage.v1.RmdirRequest\x1a\x19.storage.v1.RmdirResponse\x12?\n" +
-	"\x06Rename\x12\x19.storage.v1.RenameRequest\x1a\x1a.storage.v1.RenameResponse\x12?\n" +
-	"\x06Create\x12\x19.storage.v1.CreateRequest\x1a\x1a.storage.v1.CreateResponse\x12T\n" +
-	"\rCreateTmpfile\x12 .storage.v1.CreateTmpfileRequest\x1a!.storage.v1.CreateTmpfileResponse\x129\n" +
-	"\x04Read\x12\x17.storage.v1.ReadRequest\x1a\x18.storage.v1.ReadResponse\x12<\n" +
-	"\x05Write\x12\x18.storage.v1.WriteRequest\x1a\x19.storage.v1.WriteResponse\x12<\n" +
-	"\x05Fsync\x12\x18.storage.v1.FsyncRequest\x1a\x19.storage.v1.FsyncResponse\x12E\n" +
-	"\bFsyncDir\x12\x1b.storage.v1.FsyncDirRequest\x1a\x1c.storage.v1.FsyncDirResponse\x12B\n" +
-	"\aReadDir\x12\x1a.storage.v1.ReadDirRequest\x1a\x1b.storage.v1.ReadDirResponse\x12N\n" +
-	"\vReadDirPlus\x12\x1e.storage.v1.ReadDirPlusRequest\x1a\x1f.storage.v1.ReadDirPlusResponse\x12H\n" +
-	"\tFallocate\x12\x1c.storage.v1.FallocateRequest\x1a\x1d.storage.v1.FallocateResponse\x12E\n" +
-	"\bSetXattr\x12\x1b.storage.v1.SetXattrRequest\x1a\x1c.storage.v1.SetXattrResponse\x12E\n" +
-	"\bGetXattr\x12\x1b.storage.v1.GetXattrRequest\x1a\x1c.storage.v1.GetXattrResponse\x12H\n" +
-	"\tListXattr\x12\x1c.storage.v1.ListXattrRequest\x1a\x1d.storage.v1.ListXattrResponse\x12N\n" +
-	"\vRemoveXattr\x12\x1e.storage.v1.RemoveXattrRequest\x1a\x1f.storage.v1.RemoveXattrResponse\x12?\n" +
-	"\x06StatFS\x12\x19.storage.v1.StatFSRequest\x1a\x1a.storage.v1.StatFSResponse\x12T\n" +
-	"\rReclaimOrphan\x12 .storage.v1.ReclaimOrphanRequest\x1a!.storage.v1.ReclaimOrphanResponse\x12N\n" +
+	"\x11GC_MODE_GLOBAL_S3\x10\x032\xde\x10\n" +
+	"\x0eStorageService\x12N\n" +
 	"\vMountBranch\x12\x1e.storage.v1.MountBranchRequest\x1a\x1f.storage.v1.MountBranchResponse\x12K\n" +
 	"\n" +
 	"RenewMount\x12\x1d.storage.v1.RenewMountRequest\x1a\x1e.storage.v1.RenewMountResponse\x12T\n" +
@@ -9269,7 +5262,8 @@ const file_storage_v1_storage_proto_rawDesc = "" +
 	"\vListCommits\x12\x1e.storage.v1.ListCommitsRequest\x1a\x1f.storage.v1.ListCommitsResponse\x12Q\n" +
 	"\fDeleteCommit\x12\x1f.storage.v1.DeleteCommitRequest\x1a .storage.v1.DeleteCommitResponse\x12Q\n" +
 	"\fPruneCommits\x12\x1f.storage.v1.PruneCommitsRequest\x1a .storage.v1.PruneCommitsResponse\x12W\n" +
-	"\x0eReadCommitNode\x12!.storage.v1.ReadCommitNodeRequest\x1a\".storage.v1.ReadCommitNodeResponse\x12I\n" +
+	"\x0eReadCommitNode\x12!.storage.v1.ReadCommitNodeRequest\x1a\".storage.v1.ReadCommitNodeResponse\x12W\n" +
+	"\x0eReadBranchNode\x12!.storage.v1.ReadBranchNodeRequest\x1a\".storage.v1.ReadBranchNodeResponse\x12I\n" +
 	"\fDiffBranches\x12\x1f.storage.v1.DiffBranchesRequest\x1a\x18.storage.v1.DiffResponse\x12G\n" +
 	"\vDiffCommits\x12\x1e.storage.v1.DiffCommitsRequest\x1a\x18.storage.v1.DiffResponse\x12A\n" +
 	"\bDiffWork\x12\x1b.storage.v1.DiffWorkRequest\x1a\x18.storage.v1.DiffResponse\x12Q\n" +
@@ -9290,7 +5284,7 @@ func file_storage_v1_storage_proto_rawDescGZIP() []byte {
 }
 
 var file_storage_v1_storage_proto_enumTypes = make([]protoimpl.EnumInfo, 8)
-var file_storage_v1_storage_proto_msgTypes = make([]protoimpl.MessageInfo, 119)
+var file_storage_v1_storage_proto_msgTypes = make([]protoimpl.MessageInfo, 67)
 var file_storage_v1_storage_proto_goTypes = []any{
 	(CommitKind)(0),                // 0: storage.v1.CommitKind
 	(DiffKind)(0),                  // 1: storage.v1.DiffKind
@@ -9300,305 +5294,188 @@ var file_storage_v1_storage_proto_goTypes = []any{
 	(SyncConflictKind)(0),          // 5: storage.v1.SyncConflictKind
 	(ResurrectDirection)(0),        // 6: storage.v1.ResurrectDirection
 	(GCMode)(0),                    // 7: storage.v1.GCMode
-	(*LookupRequest)(nil),          // 8: storage.v1.LookupRequest
-	(*LookupResponse)(nil),         // 9: storage.v1.LookupResponse
-	(*GetAttrRequest)(nil),         // 10: storage.v1.GetAttrRequest
-	(*GetAttrResponse)(nil),        // 11: storage.v1.GetAttrResponse
-	(*SetAttrRequest)(nil),         // 12: storage.v1.SetAttrRequest
-	(*SetAttrResponse)(nil),        // 13: storage.v1.SetAttrResponse
-	(*MknodRequest)(nil),           // 14: storage.v1.MknodRequest
-	(*MknodResponse)(nil),          // 15: storage.v1.MknodResponse
-	(*MkdirRequest)(nil),           // 16: storage.v1.MkdirRequest
-	(*MkdirResponse)(nil),          // 17: storage.v1.MkdirResponse
-	(*SymlinkRequest)(nil),         // 18: storage.v1.SymlinkRequest
-	(*SymlinkResponse)(nil),        // 19: storage.v1.SymlinkResponse
-	(*ReadlinkRequest)(nil),        // 20: storage.v1.ReadlinkRequest
-	(*ReadlinkResponse)(nil),       // 21: storage.v1.ReadlinkResponse
-	(*LinkRequest)(nil),            // 22: storage.v1.LinkRequest
-	(*LinkResponse)(nil),           // 23: storage.v1.LinkResponse
-	(*UnlinkRequest)(nil),          // 24: storage.v1.UnlinkRequest
-	(*UnlinkResponse)(nil),         // 25: storage.v1.UnlinkResponse
-	(*RmdirRequest)(nil),           // 26: storage.v1.RmdirRequest
-	(*RmdirResponse)(nil),          // 27: storage.v1.RmdirResponse
-	(*RenameRequest)(nil),          // 28: storage.v1.RenameRequest
-	(*RenameResponse)(nil),         // 29: storage.v1.RenameResponse
-	(*CreateRequest)(nil),          // 30: storage.v1.CreateRequest
-	(*CreateResponse)(nil),         // 31: storage.v1.CreateResponse
-	(*CreateTmpfileRequest)(nil),   // 32: storage.v1.CreateTmpfileRequest
-	(*CreateTmpfileResponse)(nil),  // 33: storage.v1.CreateTmpfileResponse
-	(*ReadRequest)(nil),            // 34: storage.v1.ReadRequest
-	(*ReadResponse)(nil),           // 35: storage.v1.ReadResponse
-	(*WriteRequest)(nil),           // 36: storage.v1.WriteRequest
-	(*WriteResponse)(nil),          // 37: storage.v1.WriteResponse
-	(*FsyncRequest)(nil),           // 38: storage.v1.FsyncRequest
-	(*FsyncResponse)(nil),          // 39: storage.v1.FsyncResponse
-	(*FsyncDirRequest)(nil),        // 40: storage.v1.FsyncDirRequest
-	(*FsyncDirResponse)(nil),       // 41: storage.v1.FsyncDirResponse
-	(*DirEntry)(nil),               // 42: storage.v1.DirEntry
-	(*ReadDirRequest)(nil),         // 43: storage.v1.ReadDirRequest
-	(*ReadDirResponse)(nil),        // 44: storage.v1.ReadDirResponse
-	(*DirEntryPlus)(nil),           // 45: storage.v1.DirEntryPlus
-	(*ReadDirPlusRequest)(nil),     // 46: storage.v1.ReadDirPlusRequest
-	(*ReadDirPlusResponse)(nil),    // 47: storage.v1.ReadDirPlusResponse
-	(*FallocateRequest)(nil),       // 48: storage.v1.FallocateRequest
-	(*FallocateResponse)(nil),      // 49: storage.v1.FallocateResponse
-	(*SetXattrRequest)(nil),        // 50: storage.v1.SetXattrRequest
-	(*SetXattrResponse)(nil),       // 51: storage.v1.SetXattrResponse
-	(*GetXattrRequest)(nil),        // 52: storage.v1.GetXattrRequest
-	(*GetXattrResponse)(nil),       // 53: storage.v1.GetXattrResponse
-	(*ListXattrRequest)(nil),       // 54: storage.v1.ListXattrRequest
-	(*ListXattrResponse)(nil),      // 55: storage.v1.ListXattrResponse
-	(*RemoveXattrRequest)(nil),     // 56: storage.v1.RemoveXattrRequest
-	(*RemoveXattrResponse)(nil),    // 57: storage.v1.RemoveXattrResponse
-	(*StatFSRequest)(nil),          // 58: storage.v1.StatFSRequest
-	(*StatFSResponse)(nil),         // 59: storage.v1.StatFSResponse
-	(*ReclaimOrphanRequest)(nil),   // 60: storage.v1.ReclaimOrphanRequest
-	(*ReclaimOrphanResponse)(nil),  // 61: storage.v1.ReclaimOrphanResponse
-	(*MountBranchRequest)(nil),     // 62: storage.v1.MountBranchRequest
-	(*MountBranchResponse)(nil),    // 63: storage.v1.MountBranchResponse
-	(*RenewMountRequest)(nil),      // 64: storage.v1.RenewMountRequest
-	(*RenewMountResponse)(nil),     // 65: storage.v1.RenewMountResponse
-	(*UnmountBranchRequest)(nil),   // 66: storage.v1.UnmountBranchRequest
-	(*UnmountBranchResponse)(nil),  // 67: storage.v1.UnmountBranchResponse
-	(*MountLease)(nil),             // 68: storage.v1.MountLease
-	(*ListMountsRequest)(nil),      // 69: storage.v1.ListMountsRequest
-	(*ListMountsResponse)(nil),     // 70: storage.v1.ListMountsResponse
-	(*EvictMountsRequest)(nil),     // 71: storage.v1.EvictMountsRequest
-	(*EvictMountsResponse)(nil),    // 72: storage.v1.EvictMountsResponse
-	(*Inode)(nil),                  // 73: storage.v1.Inode
-	(*InodeAttribute)(nil),         // 74: storage.v1.InodeAttribute
-	(*Disk)(nil),                   // 75: storage.v1.Disk
-	(*Branch)(nil),                 // 76: storage.v1.Branch
-	(*Commit)(nil),                 // 77: storage.v1.Commit
-	(*CreateDiskRequest)(nil),      // 78: storage.v1.CreateDiskRequest
-	(*CreateDiskResponse)(nil),     // 79: storage.v1.CreateDiskResponse
-	(*GetDiskRequest)(nil),         // 80: storage.v1.GetDiskRequest
-	(*GetDiskResponse)(nil),        // 81: storage.v1.GetDiskResponse
-	(*ListDisksRequest)(nil),       // 82: storage.v1.ListDisksRequest
-	(*ListDisksResponse)(nil),      // 83: storage.v1.ListDisksResponse
-	(*UpdateDiskRequest)(nil),      // 84: storage.v1.UpdateDiskRequest
-	(*UpdateDiskResponse)(nil),     // 85: storage.v1.UpdateDiskResponse
-	(*DeleteDiskRequest)(nil),      // 86: storage.v1.DeleteDiskRequest
-	(*DeleteDiskResponse)(nil),     // 87: storage.v1.DeleteDiskResponse
-	(*ForkBranchRequest)(nil),      // 88: storage.v1.ForkBranchRequest
-	(*ForkBranchResponse)(nil),     // 89: storage.v1.ForkBranchResponse
-	(*ListBranchesRequest)(nil),    // 90: storage.v1.ListBranchesRequest
-	(*ListBranchesResponse)(nil),   // 91: storage.v1.ListBranchesResponse
-	(*DeleteBranchRequest)(nil),    // 92: storage.v1.DeleteBranchRequest
-	(*DeleteBranchResponse)(nil),   // 93: storage.v1.DeleteBranchResponse
-	(*ResetBranchRequest)(nil),     // 94: storage.v1.ResetBranchRequest
-	(*ResetBranchResponse)(nil),    // 95: storage.v1.ResetBranchResponse
-	(*CreateCommitRequest)(nil),    // 96: storage.v1.CreateCommitRequest
-	(*CreateCommitResponse)(nil),   // 97: storage.v1.CreateCommitResponse
-	(*ListCommitsRequest)(nil),     // 98: storage.v1.ListCommitsRequest
-	(*ListCommitsResponse)(nil),    // 99: storage.v1.ListCommitsResponse
-	(*DeleteCommitRequest)(nil),    // 100: storage.v1.DeleteCommitRequest
-	(*DeleteCommitResponse)(nil),   // 101: storage.v1.DeleteCommitResponse
-	(*PruneCommitsRequest)(nil),    // 102: storage.v1.PruneCommitsRequest
-	(*PruneCommitsResponse)(nil),   // 103: storage.v1.PruneCommitsResponse
-	(*ReadCommitNodeRequest)(nil),  // 104: storage.v1.ReadCommitNodeRequest
-	(*ReadCommitNodeResponse)(nil), // 105: storage.v1.ReadCommitNodeResponse
-	(*DiffNodeSummary)(nil),        // 106: storage.v1.DiffNodeSummary
-	(*DiffEntry)(nil),              // 107: storage.v1.DiffEntry
-	(*DiffSummary)(nil),            // 108: storage.v1.DiffSummary
-	(*DiffBranchesRequest)(nil),    // 109: storage.v1.DiffBranchesRequest
-	(*DiffCommitsRequest)(nil),     // 110: storage.v1.DiffCommitsRequest
-	(*DiffWorkRequest)(nil),        // 111: storage.v1.DiffWorkRequest
-	(*DiffResponse)(nil),           // 112: storage.v1.DiffResponse
-	(*MergeConflict)(nil),          // 113: storage.v1.MergeConflict
-	(*MergeConflictReport)(nil),    // 114: storage.v1.MergeConflictReport
-	(*MergeBranchRequest)(nil),     // 115: storage.v1.MergeBranchRequest
-	(*MergeBranchResponse)(nil),    // 116: storage.v1.MergeBranchResponse
-	(*ResurrectedBranch)(nil),      // 117: storage.v1.ResurrectedBranch
-	(*SyncBranchConflict)(nil),     // 118: storage.v1.SyncBranchConflict
-	(*SyncConflictReport)(nil),     // 119: storage.v1.SyncConflictReport
-	(*BindDiskSyncRequest)(nil),    // 120: storage.v1.BindDiskSyncRequest
-	(*BindDiskSyncResponse)(nil),   // 121: storage.v1.BindDiskSyncResponse
-	(*SyncDiskRequest)(nil),        // 122: storage.v1.SyncDiskRequest
-	(*SyncDiskResponse)(nil),       // 123: storage.v1.SyncDiskResponse
-	(*RunDiskGCRequest)(nil),       // 124: storage.v1.RunDiskGCRequest
-	(*RunDiskGCResponse)(nil),      // 125: storage.v1.RunDiskGCResponse
-	nil,                            // 126: storage.v1.MergeBranchRequest.PathStrategiesEntry
-	(*timestamppb.Timestamp)(nil),  // 127: google.protobuf.Timestamp
+	(*MountBranchRequest)(nil),     // 8: storage.v1.MountBranchRequest
+	(*MountBranchResponse)(nil),    // 9: storage.v1.MountBranchResponse
+	(*RenewMountRequest)(nil),      // 10: storage.v1.RenewMountRequest
+	(*RenewMountResponse)(nil),     // 11: storage.v1.RenewMountResponse
+	(*UnmountBranchRequest)(nil),   // 12: storage.v1.UnmountBranchRequest
+	(*UnmountBranchResponse)(nil),  // 13: storage.v1.UnmountBranchResponse
+	(*MountLease)(nil),             // 14: storage.v1.MountLease
+	(*ListMountsRequest)(nil),      // 15: storage.v1.ListMountsRequest
+	(*ListMountsResponse)(nil),     // 16: storage.v1.ListMountsResponse
+	(*EvictMountsRequest)(nil),     // 17: storage.v1.EvictMountsRequest
+	(*EvictMountsResponse)(nil),    // 18: storage.v1.EvictMountsResponse
+	(*Inode)(nil),                  // 19: storage.v1.Inode
+	(*InodeAttribute)(nil),         // 20: storage.v1.InodeAttribute
+	(*Disk)(nil),                   // 21: storage.v1.Disk
+	(*Branch)(nil),                 // 22: storage.v1.Branch
+	(*Commit)(nil),                 // 23: storage.v1.Commit
+	(*CreateDiskRequest)(nil),      // 24: storage.v1.CreateDiskRequest
+	(*CreateDiskResponse)(nil),     // 25: storage.v1.CreateDiskResponse
+	(*GetDiskRequest)(nil),         // 26: storage.v1.GetDiskRequest
+	(*GetDiskResponse)(nil),        // 27: storage.v1.GetDiskResponse
+	(*ListDisksRequest)(nil),       // 28: storage.v1.ListDisksRequest
+	(*ListDisksResponse)(nil),      // 29: storage.v1.ListDisksResponse
+	(*UpdateDiskRequest)(nil),      // 30: storage.v1.UpdateDiskRequest
+	(*UpdateDiskResponse)(nil),     // 31: storage.v1.UpdateDiskResponse
+	(*DeleteDiskRequest)(nil),      // 32: storage.v1.DeleteDiskRequest
+	(*DeleteDiskResponse)(nil),     // 33: storage.v1.DeleteDiskResponse
+	(*ForkBranchRequest)(nil),      // 34: storage.v1.ForkBranchRequest
+	(*ForkBranchResponse)(nil),     // 35: storage.v1.ForkBranchResponse
+	(*ListBranchesRequest)(nil),    // 36: storage.v1.ListBranchesRequest
+	(*ListBranchesResponse)(nil),   // 37: storage.v1.ListBranchesResponse
+	(*DeleteBranchRequest)(nil),    // 38: storage.v1.DeleteBranchRequest
+	(*DeleteBranchResponse)(nil),   // 39: storage.v1.DeleteBranchResponse
+	(*ResetBranchRequest)(nil),     // 40: storage.v1.ResetBranchRequest
+	(*ResetBranchResponse)(nil),    // 41: storage.v1.ResetBranchResponse
+	(*CreateCommitRequest)(nil),    // 42: storage.v1.CreateCommitRequest
+	(*CreateCommitResponse)(nil),   // 43: storage.v1.CreateCommitResponse
+	(*ListCommitsRequest)(nil),     // 44: storage.v1.ListCommitsRequest
+	(*ListCommitsResponse)(nil),    // 45: storage.v1.ListCommitsResponse
+	(*DeleteCommitRequest)(nil),    // 46: storage.v1.DeleteCommitRequest
+	(*DeleteCommitResponse)(nil),   // 47: storage.v1.DeleteCommitResponse
+	(*PruneCommitsRequest)(nil),    // 48: storage.v1.PruneCommitsRequest
+	(*PruneCommitsResponse)(nil),   // 49: storage.v1.PruneCommitsResponse
+	(*ReadCommitNodeRequest)(nil),  // 50: storage.v1.ReadCommitNodeRequest
+	(*ReadCommitNodeResponse)(nil), // 51: storage.v1.ReadCommitNodeResponse
+	(*ReadBranchNodeRequest)(nil),  // 52: storage.v1.ReadBranchNodeRequest
+	(*ReadBranchNodeResponse)(nil), // 53: storage.v1.ReadBranchNodeResponse
+	(*DiffNodeSummary)(nil),        // 54: storage.v1.DiffNodeSummary
+	(*DiffEntry)(nil),              // 55: storage.v1.DiffEntry
+	(*DiffSummary)(nil),            // 56: storage.v1.DiffSummary
+	(*DiffBranchesRequest)(nil),    // 57: storage.v1.DiffBranchesRequest
+	(*DiffCommitsRequest)(nil),     // 58: storage.v1.DiffCommitsRequest
+	(*DiffWorkRequest)(nil),        // 59: storage.v1.DiffWorkRequest
+	(*DiffResponse)(nil),           // 60: storage.v1.DiffResponse
+	(*MergeConflict)(nil),          // 61: storage.v1.MergeConflict
+	(*MergeConflictReport)(nil),    // 62: storage.v1.MergeConflictReport
+	(*MergeBranchRequest)(nil),     // 63: storage.v1.MergeBranchRequest
+	(*MergeBranchResponse)(nil),    // 64: storage.v1.MergeBranchResponse
+	(*ResurrectedBranch)(nil),      // 65: storage.v1.ResurrectedBranch
+	(*SyncBranchConflict)(nil),     // 66: storage.v1.SyncBranchConflict
+	(*SyncConflictReport)(nil),     // 67: storage.v1.SyncConflictReport
+	(*BindDiskSyncRequest)(nil),    // 68: storage.v1.BindDiskSyncRequest
+	(*BindDiskSyncResponse)(nil),   // 69: storage.v1.BindDiskSyncResponse
+	(*SyncDiskRequest)(nil),        // 70: storage.v1.SyncDiskRequest
+	(*SyncDiskResponse)(nil),       // 71: storage.v1.SyncDiskResponse
+	(*RunDiskGCRequest)(nil),       // 72: storage.v1.RunDiskGCRequest
+	(*RunDiskGCResponse)(nil),      // 73: storage.v1.RunDiskGCResponse
+	nil,                            // 74: storage.v1.MergeBranchRequest.PathStrategiesEntry
+	(*timestamppb.Timestamp)(nil),  // 75: google.protobuf.Timestamp
 }
 var file_storage_v1_storage_proto_depIdxs = []int32{
-	73,  // 0: storage.v1.LookupResponse.inode:type_name -> storage.v1.Inode
-	73,  // 1: storage.v1.GetAttrResponse.inode:type_name -> storage.v1.Inode
-	127, // 2: storage.v1.SetAttrRequest.atime:type_name -> google.protobuf.Timestamp
-	127, // 3: storage.v1.SetAttrRequest.mtime:type_name -> google.protobuf.Timestamp
-	73,  // 4: storage.v1.SetAttrResponse.inode:type_name -> storage.v1.Inode
-	73,  // 5: storage.v1.MknodResponse.inode:type_name -> storage.v1.Inode
-	73,  // 6: storage.v1.MkdirResponse.inode:type_name -> storage.v1.Inode
-	73,  // 7: storage.v1.SymlinkResponse.inode:type_name -> storage.v1.Inode
-	73,  // 8: storage.v1.LinkResponse.inode:type_name -> storage.v1.Inode
-	73,  // 9: storage.v1.CreateResponse.inode:type_name -> storage.v1.Inode
-	73,  // 10: storage.v1.CreateTmpfileResponse.inode:type_name -> storage.v1.Inode
-	73,  // 11: storage.v1.WriteResponse.inode:type_name -> storage.v1.Inode
-	42,  // 12: storage.v1.ReadDirResponse.entries:type_name -> storage.v1.DirEntry
-	73,  // 13: storage.v1.DirEntryPlus.inode:type_name -> storage.v1.Inode
-	45,  // 14: storage.v1.ReadDirPlusResponse.entries:type_name -> storage.v1.DirEntryPlus
-	73,  // 15: storage.v1.MountBranchResponse.root_inode:type_name -> storage.v1.Inode
-	127, // 16: storage.v1.MountLease.mounted_at:type_name -> google.protobuf.Timestamp
-	127, // 17: storage.v1.MountLease.expires_at:type_name -> google.protobuf.Timestamp
-	68,  // 18: storage.v1.ListMountsResponse.mounts:type_name -> storage.v1.MountLease
-	76,  // 19: storage.v1.EvictMountsResponse.updated_branches:type_name -> storage.v1.Branch
-	74,  // 20: storage.v1.Inode.attr:type_name -> storage.v1.InodeAttribute
-	127, // 21: storage.v1.InodeAttribute.atime:type_name -> google.protobuf.Timestamp
-	127, // 22: storage.v1.InodeAttribute.mtime:type_name -> google.protobuf.Timestamp
-	127, // 23: storage.v1.InodeAttribute.ctime:type_name -> google.protobuf.Timestamp
-	127, // 24: storage.v1.Disk.created_at:type_name -> google.protobuf.Timestamp
-	127, // 25: storage.v1.Disk.updated_at:type_name -> google.protobuf.Timestamp
-	127, // 26: storage.v1.Branch.created_at:type_name -> google.protobuf.Timestamp
-	127, // 27: storage.v1.Branch.updated_at:type_name -> google.protobuf.Timestamp
-	0,   // 28: storage.v1.Commit.kind:type_name -> storage.v1.CommitKind
-	127, // 29: storage.v1.Commit.created_at:type_name -> google.protobuf.Timestamp
-	75,  // 30: storage.v1.CreateDiskResponse.disk:type_name -> storage.v1.Disk
-	75,  // 31: storage.v1.GetDiskResponse.disk:type_name -> storage.v1.Disk
-	75,  // 32: storage.v1.ListDisksResponse.disks:type_name -> storage.v1.Disk
-	75,  // 33: storage.v1.UpdateDiskResponse.disk:type_name -> storage.v1.Disk
-	76,  // 34: storage.v1.ForkBranchResponse.branch:type_name -> storage.v1.Branch
-	76,  // 35: storage.v1.ListBranchesResponse.branches:type_name -> storage.v1.Branch
-	76,  // 36: storage.v1.ResetBranchResponse.branch:type_name -> storage.v1.Branch
-	77,  // 37: storage.v1.CreateCommitResponse.commit:type_name -> storage.v1.Commit
-	0,   // 38: storage.v1.ListCommitsRequest.kind:type_name -> storage.v1.CommitKind
-	77,  // 39: storage.v1.ListCommitsResponse.commits:type_name -> storage.v1.Commit
-	1,   // 40: storage.v1.DiffEntry.kind:type_name -> storage.v1.DiffKind
-	2,   // 41: storage.v1.DiffEntry.conflict:type_name -> storage.v1.ConflictKind
-	106, // 42: storage.v1.DiffEntry.base:type_name -> storage.v1.DiffNodeSummary
-	106, // 43: storage.v1.DiffEntry.target:type_name -> storage.v1.DiffNodeSummary
-	106, // 44: storage.v1.DiffEntry.source:type_name -> storage.v1.DiffNodeSummary
-	108, // 45: storage.v1.DiffResponse.summary:type_name -> storage.v1.DiffSummary
-	107, // 46: storage.v1.DiffResponse.entries:type_name -> storage.v1.DiffEntry
-	2,   // 47: storage.v1.MergeConflict.kind:type_name -> storage.v1.ConflictKind
-	106, // 48: storage.v1.MergeConflict.base:type_name -> storage.v1.DiffNodeSummary
-	106, // 49: storage.v1.MergeConflict.target:type_name -> storage.v1.DiffNodeSummary
-	106, // 50: storage.v1.MergeConflict.source:type_name -> storage.v1.DiffNodeSummary
-	113, // 51: storage.v1.MergeConflictReport.conflicts:type_name -> storage.v1.MergeConflict
-	3,   // 52: storage.v1.MergeBranchRequest.strategy:type_name -> storage.v1.MergeStrategy
-	126, // 53: storage.v1.MergeBranchRequest.path_strategies:type_name -> storage.v1.MergeBranchRequest.PathStrategiesEntry
-	76,  // 54: storage.v1.MergeBranchResponse.branch:type_name -> storage.v1.Branch
-	77,  // 55: storage.v1.MergeBranchResponse.commit:type_name -> storage.v1.Commit
-	114, // 56: storage.v1.MergeBranchResponse.conflict_report:type_name -> storage.v1.MergeConflictReport
-	6,   // 57: storage.v1.ResurrectedBranch.direction:type_name -> storage.v1.ResurrectDirection
-	5,   // 58: storage.v1.SyncBranchConflict.kind:type_name -> storage.v1.SyncConflictKind
-	118, // 59: storage.v1.SyncConflictReport.conflicts:type_name -> storage.v1.SyncBranchConflict
-	75,  // 60: storage.v1.BindDiskSyncResponse.disk:type_name -> storage.v1.Disk
-	123, // 61: storage.v1.BindDiskSyncResponse.initial_sync:type_name -> storage.v1.SyncDiskResponse
-	4,   // 62: storage.v1.SyncDiskRequest.conflict_policy:type_name -> storage.v1.SyncConflictPolicy
-	117, // 63: storage.v1.SyncDiskResponse.resurrected_branches:type_name -> storage.v1.ResurrectedBranch
-	4,   // 64: storage.v1.RunDiskGCRequest.conflict_policy:type_name -> storage.v1.SyncConflictPolicy
-	7,   // 65: storage.v1.RunDiskGCResponse.mode:type_name -> storage.v1.GCMode
-	123, // 66: storage.v1.RunDiskGCResponse.pre_gc_sync:type_name -> storage.v1.SyncDiskResponse
-	3,   // 67: storage.v1.MergeBranchRequest.PathStrategiesEntry.value:type_name -> storage.v1.MergeStrategy
-	8,   // 68: storage.v1.StorageService.Lookup:input_type -> storage.v1.LookupRequest
-	10,  // 69: storage.v1.StorageService.GetAttr:input_type -> storage.v1.GetAttrRequest
-	12,  // 70: storage.v1.StorageService.SetAttr:input_type -> storage.v1.SetAttrRequest
-	14,  // 71: storage.v1.StorageService.Mknod:input_type -> storage.v1.MknodRequest
-	16,  // 72: storage.v1.StorageService.Mkdir:input_type -> storage.v1.MkdirRequest
-	18,  // 73: storage.v1.StorageService.Symlink:input_type -> storage.v1.SymlinkRequest
-	20,  // 74: storage.v1.StorageService.Readlink:input_type -> storage.v1.ReadlinkRequest
-	22,  // 75: storage.v1.StorageService.Link:input_type -> storage.v1.LinkRequest
-	24,  // 76: storage.v1.StorageService.Unlink:input_type -> storage.v1.UnlinkRequest
-	26,  // 77: storage.v1.StorageService.Rmdir:input_type -> storage.v1.RmdirRequest
-	28,  // 78: storage.v1.StorageService.Rename:input_type -> storage.v1.RenameRequest
-	30,  // 79: storage.v1.StorageService.Create:input_type -> storage.v1.CreateRequest
-	32,  // 80: storage.v1.StorageService.CreateTmpfile:input_type -> storage.v1.CreateTmpfileRequest
-	34,  // 81: storage.v1.StorageService.Read:input_type -> storage.v1.ReadRequest
-	36,  // 82: storage.v1.StorageService.Write:input_type -> storage.v1.WriteRequest
-	38,  // 83: storage.v1.StorageService.Fsync:input_type -> storage.v1.FsyncRequest
-	40,  // 84: storage.v1.StorageService.FsyncDir:input_type -> storage.v1.FsyncDirRequest
-	43,  // 85: storage.v1.StorageService.ReadDir:input_type -> storage.v1.ReadDirRequest
-	46,  // 86: storage.v1.StorageService.ReadDirPlus:input_type -> storage.v1.ReadDirPlusRequest
-	48,  // 87: storage.v1.StorageService.Fallocate:input_type -> storage.v1.FallocateRequest
-	50,  // 88: storage.v1.StorageService.SetXattr:input_type -> storage.v1.SetXattrRequest
-	52,  // 89: storage.v1.StorageService.GetXattr:input_type -> storage.v1.GetXattrRequest
-	54,  // 90: storage.v1.StorageService.ListXattr:input_type -> storage.v1.ListXattrRequest
-	56,  // 91: storage.v1.StorageService.RemoveXattr:input_type -> storage.v1.RemoveXattrRequest
-	58,  // 92: storage.v1.StorageService.StatFS:input_type -> storage.v1.StatFSRequest
-	60,  // 93: storage.v1.StorageService.ReclaimOrphan:input_type -> storage.v1.ReclaimOrphanRequest
-	62,  // 94: storage.v1.StorageService.MountBranch:input_type -> storage.v1.MountBranchRequest
-	64,  // 95: storage.v1.StorageService.RenewMount:input_type -> storage.v1.RenewMountRequest
-	66,  // 96: storage.v1.StorageService.UnmountBranch:input_type -> storage.v1.UnmountBranchRequest
-	69,  // 97: storage.v1.StorageService.ListMounts:input_type -> storage.v1.ListMountsRequest
-	71,  // 98: storage.v1.StorageService.EvictMounts:input_type -> storage.v1.EvictMountsRequest
-	78,  // 99: storage.v1.StorageService.CreateDisk:input_type -> storage.v1.CreateDiskRequest
-	80,  // 100: storage.v1.StorageService.GetDisk:input_type -> storage.v1.GetDiskRequest
-	82,  // 101: storage.v1.StorageService.ListDisks:input_type -> storage.v1.ListDisksRequest
-	84,  // 102: storage.v1.StorageService.UpdateDisk:input_type -> storage.v1.UpdateDiskRequest
-	86,  // 103: storage.v1.StorageService.DeleteDisk:input_type -> storage.v1.DeleteDiskRequest
-	88,  // 104: storage.v1.StorageService.ForkBranch:input_type -> storage.v1.ForkBranchRequest
-	90,  // 105: storage.v1.StorageService.ListBranches:input_type -> storage.v1.ListBranchesRequest
-	92,  // 106: storage.v1.StorageService.DeleteBranch:input_type -> storage.v1.DeleteBranchRequest
-	94,  // 107: storage.v1.StorageService.ResetBranch:input_type -> storage.v1.ResetBranchRequest
-	115, // 108: storage.v1.StorageService.MergeBranch:input_type -> storage.v1.MergeBranchRequest
-	96,  // 109: storage.v1.StorageService.CreateCommit:input_type -> storage.v1.CreateCommitRequest
-	98,  // 110: storage.v1.StorageService.ListCommits:input_type -> storage.v1.ListCommitsRequest
-	100, // 111: storage.v1.StorageService.DeleteCommit:input_type -> storage.v1.DeleteCommitRequest
-	102, // 112: storage.v1.StorageService.PruneCommits:input_type -> storage.v1.PruneCommitsRequest
-	104, // 113: storage.v1.StorageService.ReadCommitNode:input_type -> storage.v1.ReadCommitNodeRequest
-	109, // 114: storage.v1.StorageService.DiffBranches:input_type -> storage.v1.DiffBranchesRequest
-	110, // 115: storage.v1.StorageService.DiffCommits:input_type -> storage.v1.DiffCommitsRequest
-	111, // 116: storage.v1.StorageService.DiffWork:input_type -> storage.v1.DiffWorkRequest
-	120, // 117: storage.v1.StorageService.BindDiskSync:input_type -> storage.v1.BindDiskSyncRequest
-	122, // 118: storage.v1.StorageService.SyncDisk:input_type -> storage.v1.SyncDiskRequest
-	124, // 119: storage.v1.StorageService.RunDiskGC:input_type -> storage.v1.RunDiskGCRequest
-	9,   // 120: storage.v1.StorageService.Lookup:output_type -> storage.v1.LookupResponse
-	11,  // 121: storage.v1.StorageService.GetAttr:output_type -> storage.v1.GetAttrResponse
-	13,  // 122: storage.v1.StorageService.SetAttr:output_type -> storage.v1.SetAttrResponse
-	15,  // 123: storage.v1.StorageService.Mknod:output_type -> storage.v1.MknodResponse
-	17,  // 124: storage.v1.StorageService.Mkdir:output_type -> storage.v1.MkdirResponse
-	19,  // 125: storage.v1.StorageService.Symlink:output_type -> storage.v1.SymlinkResponse
-	21,  // 126: storage.v1.StorageService.Readlink:output_type -> storage.v1.ReadlinkResponse
-	23,  // 127: storage.v1.StorageService.Link:output_type -> storage.v1.LinkResponse
-	25,  // 128: storage.v1.StorageService.Unlink:output_type -> storage.v1.UnlinkResponse
-	27,  // 129: storage.v1.StorageService.Rmdir:output_type -> storage.v1.RmdirResponse
-	29,  // 130: storage.v1.StorageService.Rename:output_type -> storage.v1.RenameResponse
-	31,  // 131: storage.v1.StorageService.Create:output_type -> storage.v1.CreateResponse
-	33,  // 132: storage.v1.StorageService.CreateTmpfile:output_type -> storage.v1.CreateTmpfileResponse
-	35,  // 133: storage.v1.StorageService.Read:output_type -> storage.v1.ReadResponse
-	37,  // 134: storage.v1.StorageService.Write:output_type -> storage.v1.WriteResponse
-	39,  // 135: storage.v1.StorageService.Fsync:output_type -> storage.v1.FsyncResponse
-	41,  // 136: storage.v1.StorageService.FsyncDir:output_type -> storage.v1.FsyncDirResponse
-	44,  // 137: storage.v1.StorageService.ReadDir:output_type -> storage.v1.ReadDirResponse
-	47,  // 138: storage.v1.StorageService.ReadDirPlus:output_type -> storage.v1.ReadDirPlusResponse
-	49,  // 139: storage.v1.StorageService.Fallocate:output_type -> storage.v1.FallocateResponse
-	51,  // 140: storage.v1.StorageService.SetXattr:output_type -> storage.v1.SetXattrResponse
-	53,  // 141: storage.v1.StorageService.GetXattr:output_type -> storage.v1.GetXattrResponse
-	55,  // 142: storage.v1.StorageService.ListXattr:output_type -> storage.v1.ListXattrResponse
-	57,  // 143: storage.v1.StorageService.RemoveXattr:output_type -> storage.v1.RemoveXattrResponse
-	59,  // 144: storage.v1.StorageService.StatFS:output_type -> storage.v1.StatFSResponse
-	61,  // 145: storage.v1.StorageService.ReclaimOrphan:output_type -> storage.v1.ReclaimOrphanResponse
-	63,  // 146: storage.v1.StorageService.MountBranch:output_type -> storage.v1.MountBranchResponse
-	65,  // 147: storage.v1.StorageService.RenewMount:output_type -> storage.v1.RenewMountResponse
-	67,  // 148: storage.v1.StorageService.UnmountBranch:output_type -> storage.v1.UnmountBranchResponse
-	70,  // 149: storage.v1.StorageService.ListMounts:output_type -> storage.v1.ListMountsResponse
-	72,  // 150: storage.v1.StorageService.EvictMounts:output_type -> storage.v1.EvictMountsResponse
-	79,  // 151: storage.v1.StorageService.CreateDisk:output_type -> storage.v1.CreateDiskResponse
-	81,  // 152: storage.v1.StorageService.GetDisk:output_type -> storage.v1.GetDiskResponse
-	83,  // 153: storage.v1.StorageService.ListDisks:output_type -> storage.v1.ListDisksResponse
-	85,  // 154: storage.v1.StorageService.UpdateDisk:output_type -> storage.v1.UpdateDiskResponse
-	87,  // 155: storage.v1.StorageService.DeleteDisk:output_type -> storage.v1.DeleteDiskResponse
-	89,  // 156: storage.v1.StorageService.ForkBranch:output_type -> storage.v1.ForkBranchResponse
-	91,  // 157: storage.v1.StorageService.ListBranches:output_type -> storage.v1.ListBranchesResponse
-	93,  // 158: storage.v1.StorageService.DeleteBranch:output_type -> storage.v1.DeleteBranchResponse
-	95,  // 159: storage.v1.StorageService.ResetBranch:output_type -> storage.v1.ResetBranchResponse
-	116, // 160: storage.v1.StorageService.MergeBranch:output_type -> storage.v1.MergeBranchResponse
-	97,  // 161: storage.v1.StorageService.CreateCommit:output_type -> storage.v1.CreateCommitResponse
-	99,  // 162: storage.v1.StorageService.ListCommits:output_type -> storage.v1.ListCommitsResponse
-	101, // 163: storage.v1.StorageService.DeleteCommit:output_type -> storage.v1.DeleteCommitResponse
-	103, // 164: storage.v1.StorageService.PruneCommits:output_type -> storage.v1.PruneCommitsResponse
-	105, // 165: storage.v1.StorageService.ReadCommitNode:output_type -> storage.v1.ReadCommitNodeResponse
-	112, // 166: storage.v1.StorageService.DiffBranches:output_type -> storage.v1.DiffResponse
-	112, // 167: storage.v1.StorageService.DiffCommits:output_type -> storage.v1.DiffResponse
-	112, // 168: storage.v1.StorageService.DiffWork:output_type -> storage.v1.DiffResponse
-	121, // 169: storage.v1.StorageService.BindDiskSync:output_type -> storage.v1.BindDiskSyncResponse
-	123, // 170: storage.v1.StorageService.SyncDisk:output_type -> storage.v1.SyncDiskResponse
-	125, // 171: storage.v1.StorageService.RunDiskGC:output_type -> storage.v1.RunDiskGCResponse
-	120, // [120:172] is the sub-list for method output_type
-	68,  // [68:120] is the sub-list for method input_type
-	68,  // [68:68] is the sub-list for extension type_name
-	68,  // [68:68] is the sub-list for extension extendee
-	0,   // [0:68] is the sub-list for field type_name
+	19, // 0: storage.v1.MountBranchResponse.root_inode:type_name -> storage.v1.Inode
+	75, // 1: storage.v1.MountLease.mounted_at:type_name -> google.protobuf.Timestamp
+	75, // 2: storage.v1.MountLease.expires_at:type_name -> google.protobuf.Timestamp
+	14, // 3: storage.v1.ListMountsResponse.mounts:type_name -> storage.v1.MountLease
+	22, // 4: storage.v1.EvictMountsResponse.updated_branches:type_name -> storage.v1.Branch
+	20, // 5: storage.v1.Inode.attr:type_name -> storage.v1.InodeAttribute
+	75, // 6: storage.v1.InodeAttribute.atime:type_name -> google.protobuf.Timestamp
+	75, // 7: storage.v1.InodeAttribute.mtime:type_name -> google.protobuf.Timestamp
+	75, // 8: storage.v1.InodeAttribute.ctime:type_name -> google.protobuf.Timestamp
+	75, // 9: storage.v1.Disk.created_at:type_name -> google.protobuf.Timestamp
+	75, // 10: storage.v1.Disk.updated_at:type_name -> google.protobuf.Timestamp
+	75, // 11: storage.v1.Branch.created_at:type_name -> google.protobuf.Timestamp
+	75, // 12: storage.v1.Branch.updated_at:type_name -> google.protobuf.Timestamp
+	0,  // 13: storage.v1.Commit.kind:type_name -> storage.v1.CommitKind
+	75, // 14: storage.v1.Commit.created_at:type_name -> google.protobuf.Timestamp
+	21, // 15: storage.v1.CreateDiskResponse.disk:type_name -> storage.v1.Disk
+	21, // 16: storage.v1.GetDiskResponse.disk:type_name -> storage.v1.Disk
+	21, // 17: storage.v1.ListDisksResponse.disks:type_name -> storage.v1.Disk
+	21, // 18: storage.v1.UpdateDiskResponse.disk:type_name -> storage.v1.Disk
+	22, // 19: storage.v1.ForkBranchResponse.branch:type_name -> storage.v1.Branch
+	22, // 20: storage.v1.ListBranchesResponse.branches:type_name -> storage.v1.Branch
+	22, // 21: storage.v1.ResetBranchResponse.branch:type_name -> storage.v1.Branch
+	23, // 22: storage.v1.CreateCommitResponse.commit:type_name -> storage.v1.Commit
+	0,  // 23: storage.v1.ListCommitsRequest.kind:type_name -> storage.v1.CommitKind
+	23, // 24: storage.v1.ListCommitsResponse.commits:type_name -> storage.v1.Commit
+	1,  // 25: storage.v1.DiffEntry.kind:type_name -> storage.v1.DiffKind
+	2,  // 26: storage.v1.DiffEntry.conflict:type_name -> storage.v1.ConflictKind
+	54, // 27: storage.v1.DiffEntry.base:type_name -> storage.v1.DiffNodeSummary
+	54, // 28: storage.v1.DiffEntry.target:type_name -> storage.v1.DiffNodeSummary
+	54, // 29: storage.v1.DiffEntry.source:type_name -> storage.v1.DiffNodeSummary
+	56, // 30: storage.v1.DiffResponse.summary:type_name -> storage.v1.DiffSummary
+	55, // 31: storage.v1.DiffResponse.entries:type_name -> storage.v1.DiffEntry
+	2,  // 32: storage.v1.MergeConflict.kind:type_name -> storage.v1.ConflictKind
+	54, // 33: storage.v1.MergeConflict.base:type_name -> storage.v1.DiffNodeSummary
+	54, // 34: storage.v1.MergeConflict.target:type_name -> storage.v1.DiffNodeSummary
+	54, // 35: storage.v1.MergeConflict.source:type_name -> storage.v1.DiffNodeSummary
+	61, // 36: storage.v1.MergeConflictReport.conflicts:type_name -> storage.v1.MergeConflict
+	3,  // 37: storage.v1.MergeBranchRequest.strategy:type_name -> storage.v1.MergeStrategy
+	74, // 38: storage.v1.MergeBranchRequest.path_strategies:type_name -> storage.v1.MergeBranchRequest.PathStrategiesEntry
+	22, // 39: storage.v1.MergeBranchResponse.branch:type_name -> storage.v1.Branch
+	23, // 40: storage.v1.MergeBranchResponse.commit:type_name -> storage.v1.Commit
+	62, // 41: storage.v1.MergeBranchResponse.conflict_report:type_name -> storage.v1.MergeConflictReport
+	6,  // 42: storage.v1.ResurrectedBranch.direction:type_name -> storage.v1.ResurrectDirection
+	5,  // 43: storage.v1.SyncBranchConflict.kind:type_name -> storage.v1.SyncConflictKind
+	66, // 44: storage.v1.SyncConflictReport.conflicts:type_name -> storage.v1.SyncBranchConflict
+	21, // 45: storage.v1.BindDiskSyncResponse.disk:type_name -> storage.v1.Disk
+	71, // 46: storage.v1.BindDiskSyncResponse.initial_sync:type_name -> storage.v1.SyncDiskResponse
+	4,  // 47: storage.v1.SyncDiskRequest.conflict_policy:type_name -> storage.v1.SyncConflictPolicy
+	65, // 48: storage.v1.SyncDiskResponse.resurrected_branches:type_name -> storage.v1.ResurrectedBranch
+	4,  // 49: storage.v1.RunDiskGCRequest.conflict_policy:type_name -> storage.v1.SyncConflictPolicy
+	7,  // 50: storage.v1.RunDiskGCResponse.mode:type_name -> storage.v1.GCMode
+	71, // 51: storage.v1.RunDiskGCResponse.pre_gc_sync:type_name -> storage.v1.SyncDiskResponse
+	3,  // 52: storage.v1.MergeBranchRequest.PathStrategiesEntry.value:type_name -> storage.v1.MergeStrategy
+	8,  // 53: storage.v1.StorageService.MountBranch:input_type -> storage.v1.MountBranchRequest
+	10, // 54: storage.v1.StorageService.RenewMount:input_type -> storage.v1.RenewMountRequest
+	12, // 55: storage.v1.StorageService.UnmountBranch:input_type -> storage.v1.UnmountBranchRequest
+	15, // 56: storage.v1.StorageService.ListMounts:input_type -> storage.v1.ListMountsRequest
+	17, // 57: storage.v1.StorageService.EvictMounts:input_type -> storage.v1.EvictMountsRequest
+	24, // 58: storage.v1.StorageService.CreateDisk:input_type -> storage.v1.CreateDiskRequest
+	26, // 59: storage.v1.StorageService.GetDisk:input_type -> storage.v1.GetDiskRequest
+	28, // 60: storage.v1.StorageService.ListDisks:input_type -> storage.v1.ListDisksRequest
+	30, // 61: storage.v1.StorageService.UpdateDisk:input_type -> storage.v1.UpdateDiskRequest
+	32, // 62: storage.v1.StorageService.DeleteDisk:input_type -> storage.v1.DeleteDiskRequest
+	34, // 63: storage.v1.StorageService.ForkBranch:input_type -> storage.v1.ForkBranchRequest
+	36, // 64: storage.v1.StorageService.ListBranches:input_type -> storage.v1.ListBranchesRequest
+	38, // 65: storage.v1.StorageService.DeleteBranch:input_type -> storage.v1.DeleteBranchRequest
+	40, // 66: storage.v1.StorageService.ResetBranch:input_type -> storage.v1.ResetBranchRequest
+	63, // 67: storage.v1.StorageService.MergeBranch:input_type -> storage.v1.MergeBranchRequest
+	42, // 68: storage.v1.StorageService.CreateCommit:input_type -> storage.v1.CreateCommitRequest
+	44, // 69: storage.v1.StorageService.ListCommits:input_type -> storage.v1.ListCommitsRequest
+	46, // 70: storage.v1.StorageService.DeleteCommit:input_type -> storage.v1.DeleteCommitRequest
+	48, // 71: storage.v1.StorageService.PruneCommits:input_type -> storage.v1.PruneCommitsRequest
+	50, // 72: storage.v1.StorageService.ReadCommitNode:input_type -> storage.v1.ReadCommitNodeRequest
+	52, // 73: storage.v1.StorageService.ReadBranchNode:input_type -> storage.v1.ReadBranchNodeRequest
+	57, // 74: storage.v1.StorageService.DiffBranches:input_type -> storage.v1.DiffBranchesRequest
+	58, // 75: storage.v1.StorageService.DiffCommits:input_type -> storage.v1.DiffCommitsRequest
+	59, // 76: storage.v1.StorageService.DiffWork:input_type -> storage.v1.DiffWorkRequest
+	68, // 77: storage.v1.StorageService.BindDiskSync:input_type -> storage.v1.BindDiskSyncRequest
+	70, // 78: storage.v1.StorageService.SyncDisk:input_type -> storage.v1.SyncDiskRequest
+	72, // 79: storage.v1.StorageService.RunDiskGC:input_type -> storage.v1.RunDiskGCRequest
+	9,  // 80: storage.v1.StorageService.MountBranch:output_type -> storage.v1.MountBranchResponse
+	11, // 81: storage.v1.StorageService.RenewMount:output_type -> storage.v1.RenewMountResponse
+	13, // 82: storage.v1.StorageService.UnmountBranch:output_type -> storage.v1.UnmountBranchResponse
+	16, // 83: storage.v1.StorageService.ListMounts:output_type -> storage.v1.ListMountsResponse
+	18, // 84: storage.v1.StorageService.EvictMounts:output_type -> storage.v1.EvictMountsResponse
+	25, // 85: storage.v1.StorageService.CreateDisk:output_type -> storage.v1.CreateDiskResponse
+	27, // 86: storage.v1.StorageService.GetDisk:output_type -> storage.v1.GetDiskResponse
+	29, // 87: storage.v1.StorageService.ListDisks:output_type -> storage.v1.ListDisksResponse
+	31, // 88: storage.v1.StorageService.UpdateDisk:output_type -> storage.v1.UpdateDiskResponse
+	33, // 89: storage.v1.StorageService.DeleteDisk:output_type -> storage.v1.DeleteDiskResponse
+	35, // 90: storage.v1.StorageService.ForkBranch:output_type -> storage.v1.ForkBranchResponse
+	37, // 91: storage.v1.StorageService.ListBranches:output_type -> storage.v1.ListBranchesResponse
+	39, // 92: storage.v1.StorageService.DeleteBranch:output_type -> storage.v1.DeleteBranchResponse
+	41, // 93: storage.v1.StorageService.ResetBranch:output_type -> storage.v1.ResetBranchResponse
+	64, // 94: storage.v1.StorageService.MergeBranch:output_type -> storage.v1.MergeBranchResponse
+	43, // 95: storage.v1.StorageService.CreateCommit:output_type -> storage.v1.CreateCommitResponse
+	45, // 96: storage.v1.StorageService.ListCommits:output_type -> storage.v1.ListCommitsResponse
+	47, // 97: storage.v1.StorageService.DeleteCommit:output_type -> storage.v1.DeleteCommitResponse
+	49, // 98: storage.v1.StorageService.PruneCommits:output_type -> storage.v1.PruneCommitsResponse
+	51, // 99: storage.v1.StorageService.ReadCommitNode:output_type -> storage.v1.ReadCommitNodeResponse
+	53, // 100: storage.v1.StorageService.ReadBranchNode:output_type -> storage.v1.ReadBranchNodeResponse
+	60, // 101: storage.v1.StorageService.DiffBranches:output_type -> storage.v1.DiffResponse
+	60, // 102: storage.v1.StorageService.DiffCommits:output_type -> storage.v1.DiffResponse
+	60, // 103: storage.v1.StorageService.DiffWork:output_type -> storage.v1.DiffResponse
+	69, // 104: storage.v1.StorageService.BindDiskSync:output_type -> storage.v1.BindDiskSyncResponse
+	71, // 105: storage.v1.StorageService.SyncDisk:output_type -> storage.v1.SyncDiskResponse
+	73, // 106: storage.v1.StorageService.RunDiskGC:output_type -> storage.v1.RunDiskGCResponse
+	80, // [80:107] is the sub-list for method output_type
+	53, // [53:80] is the sub-list for method input_type
+	53, // [53:53] is the sub-list for extension type_name
+	53, // [53:53] is the sub-list for extension extendee
+	0,  // [0:53] is the sub-list for field type_name
 }
 
 func init() { file_storage_v1_storage_proto_init() }
@@ -9606,24 +5483,21 @@ func file_storage_v1_storage_proto_init() {
 	if File_storage_v1_storage_proto != nil {
 		return
 	}
-	file_storage_v1_storage_proto_msgTypes[4].OneofWrappers = []any{}
-	file_storage_v1_storage_proto_msgTypes[16].OneofWrappers = []any{}
-	file_storage_v1_storage_proto_msgTypes[20].OneofWrappers = []any{}
-	file_storage_v1_storage_proto_msgTypes[63].OneofWrappers = []any{}
-	file_storage_v1_storage_proto_msgTypes[76].OneofWrappers = []any{}
-	file_storage_v1_storage_proto_msgTypes[99].OneofWrappers = []any{}
-	file_storage_v1_storage_proto_msgTypes[105].OneofWrappers = []any{}
-	file_storage_v1_storage_proto_msgTypes[108].OneofWrappers = []any{}
-	file_storage_v1_storage_proto_msgTypes[112].OneofWrappers = []any{}
-	file_storage_v1_storage_proto_msgTypes[113].OneofWrappers = []any{}
-	file_storage_v1_storage_proto_msgTypes[117].OneofWrappers = []any{}
+	file_storage_v1_storage_proto_msgTypes[9].OneofWrappers = []any{}
+	file_storage_v1_storage_proto_msgTypes[22].OneofWrappers = []any{}
+	file_storage_v1_storage_proto_msgTypes[47].OneofWrappers = []any{}
+	file_storage_v1_storage_proto_msgTypes[53].OneofWrappers = []any{}
+	file_storage_v1_storage_proto_msgTypes[56].OneofWrappers = []any{}
+	file_storage_v1_storage_proto_msgTypes[60].OneofWrappers = []any{}
+	file_storage_v1_storage_proto_msgTypes[61].OneofWrappers = []any{}
+	file_storage_v1_storage_proto_msgTypes[65].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_storage_v1_storage_proto_rawDesc), len(file_storage_v1_storage_proto_rawDesc)),
 			NumEnums:      8,
-			NumMessages:   119,
+			NumMessages:   67,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

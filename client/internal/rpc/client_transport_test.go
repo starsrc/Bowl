@@ -43,24 +43,16 @@ func dispatchRoundTrip(t *testing.T, rt http.RoundTripper, path string) {
 	_ = resp.Body.Close()
 }
 
-func requireDialWrapsH2CoalesceConn(t *testing.T, name string, tr *http.Transport) {
-	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	require.NoError(t, err)
-	defer func() { _ = ln.Close() }()
-	acceptDone := make(chan struct{})
-	go func() {
-		defer close(acceptDone)
-		if c, accErr := ln.Accept(); accErr == nil {
-			_ = c.Close()
+func writeFull(c net.Conn, data []byte) (int, error) {
+	written := 0
+	for written < len(data) {
+		n, err := c.Write(data[written:])
+		written += n
+		if err != nil {
+			return written, err
 		}
-	}()
-	dialedConn, dialErr := tr.DialContext(context.Background(), "tcp", ln.Addr().String())
-	require.NoError(t, dialErr, "%s dial must succeed", name)
-	_, isCoalesce := dialedConn.(*h2CoalesceConn)
-	require.True(t, isCoalesce, "%s http:// transport must wrap connections in *h2CoalesceConn, got %T", name, dialedConn)
-	_ = dialedConn.Close()
-	<-acceptDone
+	}
+	return written, nil
 }
 
 func requireTransportPingTimeouts(t *testing.T, name string, rt http.RoundTripper, wantSendPing, wantPingTimeout time.Duration) {
@@ -90,25 +82,26 @@ func TestControlIsolatedRoundTripper_GivenDataAndMetadataProcedures_RoutesToShar
 	rt, controlRT, businessRT := buildTestControlIsolatedRoundTripper()
 
 	procedures := []string{
-		storagev1connect.StorageServiceReadProcedure,
-		"/prefix" + storagev1connect.StorageServiceWriteProcedure,
+		storagev1connect.StorageServiceReadBranchNodeProcedure,
+		"/prefix" + storagev1connect.StorageServiceReadBranchNodeProcedure,
 		storagev1connect.StorageServiceReadCommitNodeProcedure,
 		"/prefix" + storagev1connect.StorageServiceReadCommitNodeProcedure,
-		storagev1connect.StorageServiceLookupProcedure,
-		storagev1connect.StorageServiceGetAttrProcedure,
-		storagev1connect.StorageServiceCreateProcedure,
-		storagev1connect.StorageServiceUnlinkProcedure,
-		storagev1connect.StorageServiceFsyncProcedure,
-		storagev1connect.StorageServiceReadDirPlusProcedure,
-		storagev1connect.StorageServiceStatFSProcedure,
 		storagev1connect.StorageServiceCreateDiskProcedure,
 		storagev1connect.StorageServiceGetDiskProcedure,
 		storagev1connect.StorageServiceListDisksProcedure,
 		storagev1connect.StorageServiceUpdateDiskProcedure,
 		storagev1connect.StorageServiceDeleteDiskProcedure,
 		storagev1connect.StorageServiceForkBranchProcedure,
-		storagev1connect.StorageServiceReclaimOrphanProcedure,
+		storagev1connect.StorageServiceListBranchesProcedure,
+		storagev1connect.StorageServiceDeleteBranchProcedure,
+		storagev1connect.StorageServiceResetBranchProcedure,
+		storagev1connect.StorageServiceCreateCommitProcedure,
+		storagev1connect.StorageServiceListCommitsProcedure,
+		storagev1connect.StorageServiceDeleteCommitProcedure,
+		storagev1connect.StorageServicePruneCommitsProcedure,
 		storagev1connect.StorageServiceDiffBranchesProcedure,
+		storagev1connect.StorageServiceDiffCommitsProcedure,
+		storagev1connect.StorageServiceDiffWorkProcedure,
 		storagev1connect.StorageServiceMergeBranchProcedure,
 	}
 	for _, proc := range procedures {
@@ -147,14 +140,14 @@ func TestNewClientFromConfig_GivenEndpointAndBowlTokenEnv_ResolvesEndpointAndOmi
 		HTTPClient: newInMemoryHTTPClient(handler),
 	})
 	require.NoError(t, err)
-	_, err = client.Read(context.Background(), connect.NewRequest(&storagev1.ReadRequest{Ino: 1, Size: 2}))
+	_, err = client.ReadBranchNode(context.Background(), connect.NewRequest(&storagev1.ReadBranchNodeRequest{Ino: 1, Size: 2}))
 
 	require.NoError(t, err)
 	require.Empty(t, handler.lastAuth)
 	require.Equal(t, "identity", handler.lastAcceptEnc)
 }
 
-func TestNewControlIsolatedRoundTripper_GivenHTTPAndHTTPS_ConfiguresIsolatedH2BuffersPingTimeoutsAndH2Coalesce(t *testing.T) {
+func TestNewControlIsolatedRoundTripper_GivenHTTPAndHTTPS_ConfiguresIsolatedH2BuffersAndPingTimeouts(t *testing.T) {
 	h2cRT, err := newControlIsolatedRoundTripper("http://127.0.0.1:9000", nil)
 	require.NoError(t, err)
 	defer h2cRT.CloseIdleConnections()
@@ -173,7 +166,6 @@ func TestNewControlIsolatedRoundTripper_GivenHTTPAndHTTPS_ConfiguresIsolatedH2Bu
 	require.NotNil(t, controlH2C.Protocols)
 	require.True(t, controlH2C.Protocols.UnencryptedHTTP2())
 	requireTransportPingTimeouts(t, "controlTransport", controlH2C, HTTP2SendPingTimeout, HTTP2PingTimeout)
-	requireDialWrapsH2CoalesceConn(t, "controlTransport", controlH2C)
 
 	businessH2C, ok := h2cRT.businessTransport.(*http.Transport)
 	require.True(t, ok)
@@ -182,7 +174,6 @@ func TestNewControlIsolatedRoundTripper_GivenHTTPAndHTTPS_ConfiguresIsolatedH2Bu
 	require.NotNil(t, businessH2C.Protocols)
 	require.True(t, businessH2C.Protocols.UnencryptedHTTP2())
 	requireTransportPingTimeouts(t, "businessTransport", businessH2C, HTTP2SendPingTimeout, HTTP2PingTimeout)
-	requireDialWrapsH2CoalesceConn(t, "businessTransport", businessH2C)
 
 	tlsCfg := &tls.Config{MinVersion: tls.VersionTLS13}
 	tlsRT, err := newControlIsolatedRoundTripper("https://storage.bowl.local:9443", tlsCfg)
@@ -229,32 +220,24 @@ func (h *tierTestStorageHandler) UnmountBranch(_ context.Context, _ *connect.Req
 	return connect.NewResponse(&storagev1.UnmountBranchResponse{}), nil
 }
 
-func (h *tierTestStorageHandler) Lookup(_ context.Context, _ *connect.Request[storagev1.LookupRequest]) (*connect.Response[storagev1.LookupResponse], error) {
-	return connect.NewResponse(&storagev1.LookupResponse{}), nil
+func (h *tierTestStorageHandler) GetDisk(_ context.Context, _ *connect.Request[storagev1.GetDiskRequest]) (*connect.Response[storagev1.GetDiskResponse], error) {
+	return connect.NewResponse(&storagev1.GetDiskResponse{}), nil
 }
 
-func (h *tierTestStorageHandler) GetAttr(_ context.Context, _ *connect.Request[storagev1.GetAttrRequest]) (*connect.Response[storagev1.GetAttrResponse], error) {
-	return connect.NewResponse(&storagev1.GetAttrResponse{}), nil
+func (h *tierTestStorageHandler) ListDisks(_ context.Context, _ *connect.Request[storagev1.ListDisksRequest]) (*connect.Response[storagev1.ListDisksResponse], error) {
+	return connect.NewResponse(&storagev1.ListDisksResponse{}), nil
 }
 
 func (h *tierTestStorageHandler) CreateDisk(_ context.Context, _ *connect.Request[storagev1.CreateDiskRequest]) (*connect.Response[storagev1.CreateDiskResponse], error) {
 	return connect.NewResponse(&storagev1.CreateDiskResponse{}), nil
 }
 
-func (h *tierTestStorageHandler) StatFS(_ context.Context, _ *connect.Request[storagev1.StatFSRequest]) (*connect.Response[storagev1.StatFSResponse], error) {
-	return connect.NewResponse(&storagev1.StatFSResponse{}), nil
-}
-
-func (h *tierTestStorageHandler) Read(_ context.Context, _ *connect.Request[storagev1.ReadRequest]) (*connect.Response[storagev1.ReadResponse], error) {
-	return connect.NewResponse(&storagev1.ReadResponse{Data: []byte("ok")}), nil
-}
-
-func (h *tierTestStorageHandler) Write(_ context.Context, req *connect.Request[storagev1.WriteRequest]) (*connect.Response[storagev1.WriteResponse], error) {
-	return connect.NewResponse(&storagev1.WriteResponse{Size: uint32(len(req.Msg.GetData()))}), nil
+func (h *tierTestStorageHandler) ReadBranchNode(_ context.Context, _ *connect.Request[storagev1.ReadBranchNodeRequest]) (*connect.Response[storagev1.ReadBranchNodeResponse], error) {
+	return connect.NewResponse(&storagev1.ReadBranchNodeResponse{Data: []byte("ok"), Eof: true}), nil
 }
 
 func (h *tierTestStorageHandler) ReadCommitNode(_ context.Context, _ *connect.Request[storagev1.ReadCommitNodeRequest]) (*connect.Response[storagev1.ReadCommitNodeResponse], error) {
-	return connect.NewResponse(&storagev1.ReadCommitNodeResponse{Data: []byte("ok")}), nil
+	return connect.NewResponse(&storagev1.ReadCommitNodeResponse{Data: []byte("ok"), Eof: true}), nil
 }
 
 type recordedProcedureAddrs struct {
@@ -293,10 +276,7 @@ func (r *recordedProcedureAddrs) AddrSet(paths ...string) map[string]struct{} {
 
 func startH2CStorageServer(t *testing.T, handler storagev1connect.StorageServiceHandler, onRequest func(r *http.Request)) string {
 	t.Helper()
-	path, connectHandler := storagev1connect.NewStorageServiceHandler(
-		handler,
-		connect.WithCodec(newProtoBinaryCodec()),
-	)
+	path, connectHandler := storagev1connect.NewStorageServiceHandler(handler)
 	mux := http.NewServeMux()
 	mux.Handle(path, connectHandler)
 	rootHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -319,10 +299,8 @@ func requireDisjointAddrSets(t *testing.T, nameA string, setA map[string]struct{
 func runRepeatedBulkCalls(t *testing.T, ctx context.Context, client storagev1connect.StorageServiceClient, count int) {
 	t.Helper()
 	for range count {
-		_, readErr := client.Read(ctx, connect.NewRequest(&storagev1.ReadRequest{Ino: 1, Size: 4}))
-		require.NoError(t, readErr)
-		_, writeErr := client.Write(ctx, connect.NewRequest(&storagev1.WriteRequest{Ino: 1, Data: []byte("ab")}))
-		require.NoError(t, writeErr)
+		_, branchNodeErr := client.ReadBranchNode(ctx, connect.NewRequest(&storagev1.ReadBranchNodeRequest{Ino: 1, Size: 4}))
+		require.NoError(t, branchNodeErr)
 		_, commitNodeErr := client.ReadCommitNode(ctx, connect.NewRequest(&storagev1.ReadCommitNodeRequest{Ino: 1, Size: 4}))
 		require.NoError(t, commitNodeErr)
 	}
@@ -350,13 +328,11 @@ func TestNewClient_GivenControlMetaAndBulkTraffic_IsolatesControlFromSharedBusin
 	_, err = client.UnmountBranch(ctx, connect.NewRequest(&storagev1.UnmountBranchRequest{DiskId: "disk-1", MountId: "mount-1"}))
 	require.NoError(t, err)
 
-	_, err = client.Lookup(ctx, connect.NewRequest(&storagev1.LookupRequest{ParentIno: 1, Name: []byte("a")}))
+	_, err = client.GetDisk(ctx, connect.NewRequest(&storagev1.GetDiskRequest{DiskId: "disk-1"}))
 	require.NoError(t, err)
-	_, err = client.GetAttr(ctx, connect.NewRequest(&storagev1.GetAttrRequest{Ino: 1}))
+	_, err = client.ListDisks(ctx, connect.NewRequest(&storagev1.ListDisksRequest{PageSize: 10}))
 	require.NoError(t, err)
 	_, err = client.CreateDisk(ctx, connect.NewRequest(&storagev1.CreateDiskRequest{Name: "disk-2", MaxBytes: 1024}))
-	require.NoError(t, err)
-	_, err = client.StatFS(ctx, connect.NewRequest(&storagev1.StatFSRequest{Ino: 1}))
 	require.NoError(t, err)
 
 	runRepeatedBulkCalls(t, ctx, client, 8)
@@ -367,12 +343,10 @@ func TestNewClient_GivenControlMetaAndBulkTraffic_IsolatesControlFromSharedBusin
 		storagev1connect.StorageServiceUnmountBranchProcedure,
 	)
 	businessAddrs := recorder.AddrSet(
-		storagev1connect.StorageServiceLookupProcedure,
-		storagev1connect.StorageServiceGetAttrProcedure,
+		storagev1connect.StorageServiceGetDiskProcedure,
+		storagev1connect.StorageServiceListDisksProcedure,
 		storagev1connect.StorageServiceCreateDiskProcedure,
-		storagev1connect.StorageServiceStatFSProcedure,
-		storagev1connect.StorageServiceReadProcedure,
-		storagev1connect.StorageServiceWriteProcedure,
+		storagev1connect.StorageServiceReadBranchNodeProcedure,
 		storagev1connect.StorageServiceReadCommitNodeProcedure,
 	)
 
@@ -545,7 +519,7 @@ func TestNewClient_GivenBlackholedTCPConnectionAfterWarmup_EvictsViaPingWithin5s
 
 	warmupCtx, cancelWarmup := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancelWarmup()
-	_, err = client.Lookup(warmupCtx, connect.NewRequest(&storagev1.LookupRequest{ParentIno: 1, Name: []byte("warmup")}))
+	_, err = client.GetDisk(warmupCtx, connect.NewRequest(&storagev1.GetDiskRequest{DiskId: "disk-1"}))
 	require.NoError(t, err)
 	require.Equal(t, int64(1), proxy.Dials())
 
@@ -554,7 +528,7 @@ func TestNewClient_GivenBlackholedTCPConnectionAfterWarmup_EvictsViaPingWithin5s
 	evicted, evictElapsed := proxy.WaitFirstConnEvicted(7500 * time.Millisecond)
 	followCtx, cancelFollow := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancelFollow()
-	_, followErr := client.Lookup(followCtx, connect.NewRequest(&storagev1.LookupRequest{ParentIno: 1, Name: []byte("after-evict")}))
+	_, followErr := client.GetDisk(followCtx, connect.NewRequest(&storagev1.GetDiskRequest{DiskId: "disk-1"}))
 
 	require.True(t, evicted, "HTTP/2 PING must close the blackholed connection within 7.5s")
 	require.GreaterOrEqual(t, evictElapsed, 4500*time.Millisecond, "HTTP/2 PING eviction must cover SendPingTimeout plus PingTimeout")
@@ -574,10 +548,7 @@ func TestNewClient_GivenSharedTLSConfigAndConcurrentHTTPSRequests_ClonesTLSConfi
 		h2Count     atomic.Int64
 	)
 
-	path, connectHandler := storagev1connect.NewStorageServiceHandler(
-		&tierTestStorageHandler{},
-		connect.WithCodec(newProtoBinaryCodec()),
-	)
+	path, connectHandler := storagev1connect.NewStorageServiceHandler(&tierTestStorageHandler{})
 	mux := http.NewServeMux()
 	mux.Handle(path, connectHandler)
 	rootHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -634,13 +605,13 @@ func TestNewClient_GivenSharedTLSConfigAndConcurrentHTTPSRequests_ClonesTLSConfi
 	})
 
 	wg.Go(func() {
-		_, callErr := client.Lookup(ctx, connect.NewRequest(&storagev1.LookupRequest{ParentIno: 1, Name: []byte("tls-check")}))
+		_, callErr := client.GetDisk(ctx, connect.NewRequest(&storagev1.GetDiskRequest{DiskId: "disk-1"}))
 		errCh <- callErr
 	})
 
 	for range concurrentReads {
 		wg.Go(func() {
-			_, callErr := client.Read(ctx, connect.NewRequest(&storagev1.ReadRequest{Ino: 1, Size: 4}))
+			_, callErr := client.ReadBranchNode(ctx, connect.NewRequest(&storagev1.ReadBranchNodeRequest{Ino: 1, Size: 4}))
 			errCh <- callErr
 		})
 	}
@@ -658,9 +629,9 @@ func TestNewClient_GivenSharedTLSConfigAndConcurrentHTTPSRequests_ClonesTLSConfi
 	openedAfterWarmup := openedTotal.Load()
 	_, err = client.RenewMount(ctx, connect.NewRequest(&storagev1.RenewMountRequest{DiskId: "disk-1", MountId: "mount-1"}))
 	require.NoError(t, err)
-	_, err = client.Lookup(ctx, connect.NewRequest(&storagev1.LookupRequest{ParentIno: 1, Name: []byte("tls-reuse")}))
+	_, err = client.GetDisk(ctx, connect.NewRequest(&storagev1.GetDiskRequest{DiskId: "disk-1"}))
 	require.NoError(t, err)
-	_, err = client.Read(ctx, connect.NewRequest(&storagev1.ReadRequest{Ino: 1, Size: 4}))
+	_, err = client.ReadBranchNode(ctx, connect.NewRequest(&storagev1.ReadBranchNodeRequest{Ino: 1, Size: 4}))
 	require.NoError(t, err)
 	require.Equal(t, openedAfterWarmup, openedTotal.Load(), "steady-state HTTPS control and business RPCs must reuse established H2 connections")
 
@@ -695,8 +666,8 @@ func TestNewClient_GivenSharedTLSConfigAndConcurrentHTTPSRequests_ClonesTLSConfi
 	require.Zero(t, customRT.idleClosed.Load(), "CloseIdleConnections must be a no-op for caller-owned HTTPClient")
 }
 
-func TestNewClient_GivenDefaultSingleTransportConfig_UsesSingleTransportWithControlBufferAndH2Coalesce(t *testing.T) {
-	t.Run("HTTP_SingleConnectionControlBufferAndH2Coalesce", func(t *testing.T) {
+func TestNewClient_GivenDefaultSingleTransportConfig_UsesSingleTransportWithControlBuffer(t *testing.T) {
+	t.Run("HTTP_SingleConnectionControlBuffer", func(t *testing.T) {
 		recorder := newRecordedProcedureAddrs()
 		endpoint := startH2CStorageServer(t, &tierTestStorageHandler{}, func(r *http.Request) {
 			recorder.Record(r.URL.Path, r.RemoteAddr)
@@ -720,21 +691,19 @@ func TestNewClient_GivenDefaultSingleTransportConfig_UsesSingleTransportWithCont
 		require.Equal(t, HTTP2IdleConnTimeout, tr.IdleConnTimeout)
 		require.NotNil(t, tr.Protocols)
 		require.True(t, tr.Protocols.UnencryptedHTTP2())
-		requireDialWrapsH2CoalesceConn(t, "singleTransport", tr)
 
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		_, err = client.MountBranch(ctx, connect.NewRequest(&storagev1.MountBranchRequest{DiskId: "disk-1", Branch: "main"}))
 		require.NoError(t, err)
-		_, err = client.Lookup(ctx, connect.NewRequest(&storagev1.LookupRequest{ParentIno: 1, Name: []byte("a")}))
+		_, err = client.GetDisk(ctx, connect.NewRequest(&storagev1.GetDiskRequest{DiskId: "disk-1"}))
 		require.NoError(t, err)
 		runRepeatedBulkCalls(t, ctx, client, 8)
 
 		allAddrs := recorder.AddrSet(
 			storagev1connect.StorageServiceMountBranchProcedure,
-			storagev1connect.StorageServiceLookupProcedure,
-			storagev1connect.StorageServiceReadProcedure,
-			storagev1connect.StorageServiceWriteProcedure,
+			storagev1connect.StorageServiceGetDiskProcedure,
+			storagev1connect.StorageServiceReadBranchNodeProcedure,
 			storagev1connect.StorageServiceReadCommitNodeProcedure,
 		)
 		require.Len(t, allAddrs, 1, "default single-transport client must multiplex all RPCs over a single TCP connection")
@@ -751,10 +720,7 @@ func TestNewClient_GivenDefaultSingleTransportConfig_UsesSingleTransportWithCont
 			h2Count     atomic.Int64
 		)
 
-		path, connectHandler := storagev1connect.NewStorageServiceHandler(
-			&tierTestStorageHandler{},
-			connect.WithCodec(newProtoBinaryCodec()),
-		)
+		path, connectHandler := storagev1connect.NewStorageServiceHandler(&tierTestStorageHandler{})
 		mux := http.NewServeMux()
 		mux.Handle(path, connectHandler)
 		rootHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -815,9 +781,9 @@ func TestNewClient_GivenDefaultSingleTransportConfig_UsesSingleTransportWithCont
 
 		_, err = client.MountBranch(ctx, connect.NewRequest(&storagev1.MountBranchRequest{DiskId: "disk-1", Branch: "main"}))
 		require.NoError(t, err)
-		_, err = client.Lookup(ctx, connect.NewRequest(&storagev1.LookupRequest{ParentIno: 1, Name: []byte("tls-single")}))
+		_, err = client.GetDisk(ctx, connect.NewRequest(&storagev1.GetDiskRequest{DiskId: "disk-1"}))
 		require.NoError(t, err)
-		_, err = client.Read(ctx, connect.NewRequest(&storagev1.ReadRequest{Ino: 1, Size: 4}))
+		_, err = client.ReadBranchNode(ctx, connect.NewRequest(&storagev1.ReadBranchNodeRequest{Ino: 1, Size: 4}))
 		require.NoError(t, err)
 
 		require.Empty(t, callerTLS.NextProtos, "caller TLSConfig must never be mutated")

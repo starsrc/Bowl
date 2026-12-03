@@ -150,7 +150,6 @@ func classifyStorageLogLevel(procedure string, code connect.Code, err error) slo
 			storagev1connect.StorageServiceCreateCommitProcedure, "CreateCommit",
 			storagev1connect.StorageServiceDeleteCommitProcedure, "DeleteCommit",
 			storagev1connect.StorageServicePruneCommitsProcedure, "PruneCommits",
-			storagev1connect.StorageServiceReclaimOrphanProcedure, "ReclaimOrphan",
 			storagev1connect.StorageServiceBindDiskSyncProcedure, "BindDiskSync",
 			storagev1connect.StorageServiceSyncDiskProcedure, "SyncDisk",
 			storagev1connect.StorageServiceRunDiskGCProcedure, "RunDiskGC":
@@ -161,13 +160,6 @@ func classifyStorageLogLevel(procedure string, code connect.Code, err error) slo
 	}
 	if code == connect.CodeCanceled {
 		return slog.LevelDebug
-	}
-	if code == connect.CodeNotFound {
-		switch procedure {
-		case storagev1connect.StorageServiceLookupProcedure, "Lookup",
-			storagev1connect.StorageServiceGetXattrProcedure, "GetXattr":
-			return slog.LevelDebug
-		}
 	}
 	return slogx.DefaultLevelClassifier(code, err)
 }
@@ -194,10 +186,10 @@ func isControlPlaneProcedure(procedure string) bool {
 		storagev1connect.StorageServiceDeleteCommitProcedure, "DeleteCommit",
 		storagev1connect.StorageServicePruneCommitsProcedure, "PruneCommits",
 		storagev1connect.StorageServiceReadCommitNodeProcedure, "ReadCommitNode",
+		storagev1connect.StorageServiceReadBranchNodeProcedure, "ReadBranchNode",
 		storagev1connect.StorageServiceDiffBranchesProcedure, "DiffBranches",
 		storagev1connect.StorageServiceDiffCommitsProcedure, "DiffCommits",
 		storagev1connect.StorageServiceDiffWorkProcedure, "DiffWork",
-		storagev1connect.StorageServiceReclaimOrphanProcedure, "ReclaimOrphan",
 		storagev1connect.StorageServiceBindDiskSyncProcedure, "BindDiskSync",
 		storagev1connect.StorageServiceSyncDiskProcedure, "SyncDisk",
 		storagev1connect.StorageServiceRunDiskGCProcedure, "RunDiskGC":

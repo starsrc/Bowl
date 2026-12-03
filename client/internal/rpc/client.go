@@ -128,7 +128,7 @@ func newHTTPTransport(endpoint string, tlsConfig *tls.Config, maxRecvBufPerConn 
 				if tc, ok := conn.(*net.TCPConn); ok {
 					_ = tc.SetNoDelay(true)
 				}
-				return newH2CoalesceConn(conn), nil
+				return conn, nil
 			},
 			IdleConnTimeout: HTTP2IdleConnTimeout,
 			Protocols:       &protocols,
@@ -314,9 +314,7 @@ func newClientWithClock(cfg ClientConfig, clk rpcClock, opts ...connect.ClientOp
 		}),
 	)
 
-	clientOpts := []connect.ClientOption{
-		connect.WithCodec(newProtoBinaryCodec()),
-	}
+	var clientOpts []connect.ClientOption
 	if len(interceptors) > 0 {
 		clientOpts = append(clientOpts, connect.WithInterceptors(interceptors...))
 	}

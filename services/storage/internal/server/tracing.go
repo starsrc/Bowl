@@ -47,8 +47,7 @@ func isSampledControlSpanName(name string) bool {
 		strings.TrimPrefix(storagev1connect.StorageServiceMergeBranchProcedure, "/"),
 		strings.TrimPrefix(storagev1connect.StorageServiceCreateCommitProcedure, "/"),
 		strings.TrimPrefix(storagev1connect.StorageServiceDeleteCommitProcedure, "/"),
-		strings.TrimPrefix(storagev1connect.StorageServicePruneCommitsProcedure, "/"),
-		strings.TrimPrefix(storagev1connect.StorageServiceReclaimOrphanProcedure, "/"):
+		strings.TrimPrefix(storagev1connect.StorageServicePruneCommitsProcedure, "/"):
 		return true
 	default:
 		return false

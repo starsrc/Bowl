@@ -58,6 +58,7 @@ type minioTestEnv struct {
 type syncNodeProcess struct {
 	pubURL   string
 	adminURL string
+	wsAddr   string
 	client   storagev1connect.StorageServiceClient
 	logs     *syncBuffer
 	stop     func() int
@@ -205,12 +206,16 @@ func baseEnvWithoutS3() []string {
 func startSyncStorageNode(t *testing.T, binary string, minioEnv *minioTestEnv) *syncNodeProcess {
 	t.Helper()
 	pubPort, adminPort := freeTCPPortPair(t)
+	wsPort := freeTCPPort(t)
+	wsAddr := "tcp://" + net.JoinHostPort("127.0.0.1", strconv.Itoa(wsPort))
 	dataDir := t.TempDir()
 
 	ctx, cancel := context.WithTimeout(context.Background(), syncE2ETimeout)
 	t.Cleanup(cancel)
 
 	extraEnv := append([]string{
+		"STORAGE_WSCHAN_ADDR=" + wsAddr,
+		"STORAGE_WSCHAN_TOKEN_SECRET=" + testutil.DefaultWSChanTokenSecret,
 		"METRICS_ENABLED=true",
 		"PPROF_ENABLED=false",
 		"LOG_FORMAT=json",
@@ -271,6 +276,7 @@ func startSyncStorageNode(t *testing.T, binary string, minioEnv *minioTestEnv) *
 	return &syncNodeProcess{
 		pubURL:   pubURL,
 		adminURL: adminURL,
+		wsAddr:   wsAddr,
 		client:   client,
 		logs:     logs,
 		stop:     stopFn,
@@ -280,27 +286,17 @@ func startSyncStorageNode(t *testing.T, binary string, minioEnv *minioTestEnv) *
 func syncWriteNewFileAndCommit(
 	t *testing.T,
 	ctx context.Context,
-	client storagev1connect.StorageServiceClient,
+	node *syncNodeProcess,
 	diskID, branch, name string,
 	data []byte,
 	message string,
 ) string {
 	t.Helper()
-	mnt, err := client.MountBranch(ctx, connect.NewRequest(&storagev1.MountBranchRequest{
-		DiskId: diskID,
-		Branch: branch,
-	}))
-	require.NoError(t, err)
+	ws := testutil.OpenWSChanAt(ctx, t, node.wsAddr, testutil.DefaultWSChanTokenSecret, diskID, branch, false, false)
+	e2eWriteNewFile(t, ctx, ws, name, data)
+	require.NoError(t, ws.Close(ctx))
 
-	e2eWriteNewFile(t, ctx, client, diskID, branch, mnt.Msg.GetEpoch(), name, data)
-
-	_, err = client.UnmountBranch(ctx, connect.NewRequest(&storagev1.UnmountBranchRequest{
-		DiskId:  diskID,
-		MountId: mnt.Msg.GetMountId(),
-	}))
-	require.NoError(t, err)
-
-	cmt, err := client.CreateCommit(ctx, connect.NewRequest(&storagev1.CreateCommitRequest{
+	cmt, err := node.client.CreateCommit(ctx, connect.NewRequest(&storagev1.CreateCommitRequest{
 		DiskId:  diskID,
 		Branch:  branch,
 		Message: message,
@@ -312,27 +308,17 @@ func syncWriteNewFileAndCommit(
 func syncOverwriteFileAndCommit(
 	t *testing.T,
 	ctx context.Context,
-	client storagev1connect.StorageServiceClient,
+	node *syncNodeProcess,
 	diskID, branch, name string,
 	data []byte,
 	message string,
 ) string {
 	t.Helper()
-	mnt, err := client.MountBranch(ctx, connect.NewRequest(&storagev1.MountBranchRequest{
-		DiskId: diskID,
-		Branch: branch,
-	}))
-	require.NoError(t, err)
+	ws := testutil.OpenWSChanAt(ctx, t, node.wsAddr, testutil.DefaultWSChanTokenSecret, diskID, branch, false, false)
+	e2eOverwriteFile(t, ctx, ws, name, data)
+	require.NoError(t, ws.Close(ctx))
 
-	e2eOverwriteFile(t, ctx, client, diskID, branch, mnt.Msg.GetEpoch(), name, data)
-
-	_, err = client.UnmountBranch(ctx, connect.NewRequest(&storagev1.UnmountBranchRequest{
-		DiskId:  diskID,
-		MountId: mnt.Msg.GetMountId(),
-	}))
-	require.NoError(t, err)
-
-	cmt, err := client.CreateCommit(ctx, connect.NewRequest(&storagev1.CreateCommitRequest{
+	cmt, err := node.client.CreateCommit(ctx, connect.NewRequest(&storagev1.CreateCommitRequest{
 		DiskId:  diskID,
 		Branch:  branch,
 		Message: message,
@@ -344,54 +330,24 @@ func syncOverwriteFileAndCommit(
 func syncWriteDirtyFile(
 	t *testing.T,
 	ctx context.Context,
-	client storagev1connect.StorageServiceClient,
+	node *syncNodeProcess,
 	diskID, branch, name string,
 	data []byte,
 ) {
 	t.Helper()
-	mnt, err := client.MountBranch(ctx, connect.NewRequest(&storagev1.MountBranchRequest{
-		DiskId: diskID,
-		Branch: branch,
-	}))
-	require.NoError(t, err)
-
-	e2eWriteNewFile(t, ctx, client, diskID, branch, mnt.Msg.GetEpoch(), name, data)
-
-	_, err = client.UnmountBranch(ctx, connect.NewRequest(&storagev1.UnmountBranchRequest{
-		DiskId:  diskID,
-		MountId: mnt.Msg.GetMountId(),
-	}))
-	require.NoError(t, err)
+	ws := testutil.OpenWSChanAt(ctx, t, node.wsAddr, testutil.DefaultWSChanTokenSecret, diskID, branch, false, false)
+	e2eWriteNewFile(t, ctx, ws, name, data)
+	require.NoError(t, ws.Close(ctx))
 }
 
 func syncReadFile(
 	t *testing.T,
 	ctx context.Context,
-	client storagev1connect.StorageServiceClient,
+	node *syncNodeProcess,
 	diskID, branch, name string,
 ) []byte {
 	t.Helper()
-	lookupResp, err := client.Lookup(ctx, connect.NewRequest(&storagev1.LookupRequest{
-		DiskId:    diskID,
-		Branch:    branch,
-		ParentIno: 1,
-		Name:      []byte(name),
-	}))
-	require.NoError(t, err)
-	ino := lookupResp.Msg.GetInode()
-	size := ino.GetAttr().GetSize()
-	if size == 0 {
-		return nil
-	}
-	readResp, err := client.Read(ctx, connect.NewRequest(&storagev1.ReadRequest{
-		DiskId: diskID,
-		Branch: branch,
-		Ino:    ino.GetIno(),
-		Offset: 0,
-		Size:   uint32(size),
-	}))
-	require.NoError(t, err)
-	return readResp.Msg.GetData()
+	return e2eReadFileByNameAt(t, ctx, node.wsAddr, testutil.DefaultWSChanTokenSecret, diskID, branch, name)
 }
 
 func syncAttachRemote(
@@ -430,7 +386,7 @@ func TestSyncMinIO_Scenario1_LocalVsBoundIsolationAndPeerEqualGC(t *testing.T) {
 	localDiskID := localDiskResp.Msg.GetDisk().GetDiskId()
 	require.False(t, localDiskResp.Msg.GetDisk().GetSyncBound())
 
-	syncWriteNewFileAndCommit(t, ctx, nodeA.client, localDiskID, testutil.DefaultBranch, "local.bin", bytes.Repeat([]byte{0x11}, 4096), "local-c1")
+	syncWriteNewFileAndCommit(t, ctx, nodeA, localDiskID, testutil.DefaultBranch, "local.bin", bytes.Repeat([]byte{0x11}, 4096), "local-c1")
 
 	_, err = nodeA.client.ForkBranch(ctx, connect.NewRequest(&storagev1.ForkBranchRequest{
 		DiskId:       localDiskID,
@@ -438,7 +394,7 @@ func TestSyncMinIO_Scenario1_LocalVsBoundIsolationAndPeerEqualGC(t *testing.T) {
 		NewBranch:    "local-dead-1",
 	}))
 	require.NoError(t, err)
-	dead1 := syncWriteNewFileAndCommit(t, ctx, nodeA.client, localDiskID, "local-dead-1", "d1.bin", bytes.Repeat([]byte{0x12}, 4096), "d1")
+	dead1 := syncWriteNewFileAndCommit(t, ctx, nodeA, localDiskID, "local-dead-1", "d1.bin", bytes.Repeat([]byte{0x12}, 4096), "d1")
 	_, err = nodeA.client.DeleteBranch(ctx, connect.NewRequest(&storagev1.DeleteBranchRequest{
 		DiskId: localDiskID,
 		Branch: "local-dead-1",
@@ -457,7 +413,7 @@ func TestSyncMinIO_Scenario1_LocalVsBoundIsolationAndPeerEqualGC(t *testing.T) {
 		NewBranch:    "local-dead-2",
 	}))
 	require.NoError(t, err)
-	syncWriteNewFileAndCommit(t, ctx, nodeA.client, localDiskID, "local-dead-2", "d2.bin", bytes.Repeat([]byte{0x13}, 4096), "d2")
+	syncWriteNewFileAndCommit(t, ctx, nodeA, localDiskID, "local-dead-2", "d2.bin", bytes.Repeat([]byte{0x13}, 4096), "d2")
 	_, err = nodeA.client.DeleteBranch(ctx, connect.NewRequest(&storagev1.DeleteBranchRequest{
 		DiskId: localDiskID,
 		Branch: "local-dead-2",
@@ -492,7 +448,7 @@ func TestSyncMinIO_Scenario1_LocalVsBoundIsolationAndPeerEqualGC(t *testing.T) {
 	require.True(t, bindResp.Msg.GetDisk().GetSyncBound())
 
 	basePayload := bytes.Repeat([]byte{0x2a}, 16384)
-	syncWriteNewFileAndCommit(t, ctx, nodeA.client, boundDiskID, testutil.DefaultBranch, "base.bin", basePayload, "bound-base")
+	syncWriteNewFileAndCommit(t, ctx, nodeA, boundDiskID, testutil.DefaultBranch, "base.bin", basePayload, "bound-base")
 
 	_, err = nodeA.client.ForkBranch(ctx, connect.NewRequest(&storagev1.ForkBranchRequest{
 		DiskId:       boundDiskID,
@@ -500,7 +456,7 @@ func TestSyncMinIO_Scenario1_LocalVsBoundIsolationAndPeerEqualGC(t *testing.T) {
 		NewBranch:    "bound-dead",
 	}))
 	require.NoError(t, err)
-	boundDeadCommit := syncWriteNewFileAndCommit(t, ctx, nodeA.client, boundDiskID, "bound-dead", "dead.bin", bytes.Repeat([]byte{0x2b}, 8192), "bound-dead")
+	boundDeadCommit := syncWriteNewFileAndCommit(t, ctx, nodeA, boundDiskID, "bound-dead", "dead.bin", bytes.Repeat([]byte{0x2b}, 8192), "bound-dead")
 
 	_, err = nodeA.client.SyncDisk(ctx, connect.NewRequest(&storagev1.SyncDiskRequest{DiskId: boundDiskID}))
 	require.NoError(t, err)
@@ -556,7 +512,7 @@ func TestSyncMinIO_Scenario1_LocalVsBoundIsolationAndPeerEqualGC(t *testing.T) {
 	require.True(t, attached.GetDisk().GetSyncBound())
 	require.NotNil(t, attached.GetInitialSync())
 	require.Positive(t, attached.GetInitialSync().GetCommitsPulled())
-	require.Equal(t, basePayload, syncReadFile(t, ctx, nodeB.client, boundDiskID, testutil.DefaultBranch, "base.bin"))
+	require.Equal(t, basePayload, syncReadFile(t, ctx, nodeB, boundDiskID, testutil.DefaultBranch, "base.bin"))
 
 	peerGC, err := nodeB.client.RunDiskGC(ctx, connect.NewRequest(&storagev1.RunDiskGCRequest{
 		DiskId:    boundDiskID,
@@ -569,7 +525,7 @@ func TestSyncMinIO_Scenario1_LocalVsBoundIsolationAndPeerEqualGC(t *testing.T) {
 	manifestAfterGC := minioEnv.readManifest(t, ctx, boundDiskID)
 	_, deadStillPresent := manifestAfterGC.Commits[boundDeadCommit]
 	require.False(t, deadStillPresent)
-	require.Equal(t, basePayload, syncReadFile(t, ctx, nodeB.client, boundDiskID, testutil.DefaultBranch, "base.bin"))
+	require.Equal(t, basePayload, syncReadFile(t, ctx, nodeB, boundDiskID, testutil.DefaultBranch, "base.bin"))
 }
 
 func TestSyncMinIO_Scenario2_ZeroRepullOfSurvivingHistoryAcrossGlobalGC(t *testing.T) {
@@ -595,7 +551,7 @@ func TestSyncMinIO_Scenario2_ZeroRepullOfSurvivingHistoryAcrossGlobalGC(t *testi
 	require.NoError(t, err)
 
 	basePayload := bytes.Repeat([]byte{0xaa}, 16384)
-	c1ID := syncWriteNewFileAndCommit(t, ctx, nodeA.client, diskID, testutil.DefaultBranch, "base.bin", basePayload, "c1-base")
+	c1ID := syncWriteNewFileAndCommit(t, ctx, nodeA, diskID, testutil.DefaultBranch, "base.bin", basePayload, "c1-base")
 
 	emptyResp, err := nodeA.client.CreateCommit(ctx, connect.NewRequest(&storagev1.CreateCommitRequest{
 		DiskId:  diskID,
@@ -615,7 +571,7 @@ func TestSyncMinIO_Scenario2_ZeroRepullOfSurvivingHistoryAcrossGlobalGC(t *testi
 
 	attachB := syncAttachRemote(t, ctx, nodeB.client, diskID, "zero-repull-node-b")
 	require.Equal(t, uint64(3), attachB.GetInitialSync().GetCommitsPulled())
-	require.Equal(t, basePayload, syncReadFile(t, ctx, nodeB.client, diskID, testutil.DefaultBranch, "base.bin"))
+	require.Equal(t, basePayload, syncReadFile(t, ctx, nodeB, diskID, testutil.DefaultBranch, "base.bin"))
 
 	_, err = nodeA.client.ForkBranch(ctx, connect.NewRequest(&storagev1.ForkBranchRequest{
 		DiskId:       diskID,
@@ -623,7 +579,7 @@ func TestSyncMinIO_Scenario2_ZeroRepullOfSurvivingHistoryAcrossGlobalGC(t *testi
 		NewBranch:    "temp-dead",
 	}))
 	require.NoError(t, err)
-	deadCommitID := syncWriteNewFileAndCommit(t, ctx, nodeA.client, diskID, "temp-dead", "dead.bin", bytes.Repeat([]byte{0xbb}, 8192), "dead")
+	deadCommitID := syncWriteNewFileAndCommit(t, ctx, nodeA, diskID, "temp-dead", "dead.bin", bytes.Repeat([]byte{0xbb}, 8192), "dead")
 
 	_, err = nodeA.client.SyncDisk(ctx, connect.NewRequest(&storagev1.SyncDiskRequest{DiskId: diskID}))
 	require.NoError(t, err)
@@ -657,7 +613,7 @@ func TestSyncMinIO_Scenario2_ZeroRepullOfSurvivingHistoryAcrossGlobalGC(t *testi
 	require.False(t, minioEnv.objectExists(t, ctx, deadPackKey))
 
 	offlinePayload := bytes.Repeat([]byte{0xcc}, 12288)
-	syncWriteNewFileAndCommit(t, ctx, nodeB.client, diskID, testutil.DefaultBranch, "offline.bin", offlinePayload, "offline-b")
+	syncWriteNewFileAndCommit(t, ctx, nodeB, diskID, testutil.DefaultBranch, "offline.bin", offlinePayload, "offline-b")
 
 	syncBAfterGC, err := nodeB.client.SyncDisk(ctx, connect.NewRequest(&storagev1.SyncDiskRequest{DiskId: diskID}))
 	require.NoError(t, err)
@@ -667,8 +623,8 @@ func TestSyncMinIO_Scenario2_ZeroRepullOfSurvivingHistoryAcrossGlobalGC(t *testi
 	syncAFinal, err := nodeA.client.SyncDisk(ctx, connect.NewRequest(&storagev1.SyncDiskRequest{DiskId: diskID}))
 	require.NoError(t, err)
 	require.Equal(t, uint64(1), syncAFinal.Msg.GetCommitsPulled())
-	require.Equal(t, offlinePayload, syncReadFile(t, ctx, nodeA.client, diskID, testutil.DefaultBranch, "offline.bin"))
-	require.Equal(t, basePayload, syncReadFile(t, ctx, nodeA.client, diskID, testutil.DefaultBranch, "base.bin"))
+	require.Equal(t, offlinePayload, syncReadFile(t, ctx, nodeA, diskID, testutil.DefaultBranch, "offline.bin"))
+	require.Equal(t, basePayload, syncReadFile(t, ctx, nodeA, diskID, testutil.DefaultBranch, "base.bin"))
 }
 
 func TestSyncMinIO_Scenario3_OfflineThreeWayMergeWithoutDanglingExtents(t *testing.T) {
@@ -697,19 +653,11 @@ func TestSyncMinIO_Scenario3_OfflineThreeWayMergeWithoutDanglingExtents(t *testi
 	origLeftData := bytes.Repeat([]byte{0x61}, 4096)
 	origRightData := bytes.Repeat([]byte{0x62}, 4096)
 
-	mntA, err := nodeA.client.MountBranch(ctx, connect.NewRequest(&storagev1.MountBranchRequest{
-		DiskId: diskID,
-		Branch: testutil.DefaultBranch,
-	}))
-	require.NoError(t, err)
-	e2eWriteNewFile(t, ctx, nodeA.client, diskID, testutil.DefaultBranch, mntA.Msg.GetEpoch(), "untouched.bin", untouchedData)
-	e2eWriteNewFile(t, ctx, nodeA.client, diskID, testutil.DefaultBranch, mntA.Msg.GetEpoch(), "left.bin", origLeftData)
-	e2eWriteNewFile(t, ctx, nodeA.client, diskID, testutil.DefaultBranch, mntA.Msg.GetEpoch(), "right.bin", origRightData)
-	_, err = nodeA.client.UnmountBranch(ctx, connect.NewRequest(&storagev1.UnmountBranchRequest{
-		DiskId:  diskID,
-		MountId: mntA.Msg.GetMountId(),
-	}))
-	require.NoError(t, err)
+	wsA := testutil.OpenWSChanAt(ctx, t, nodeA.wsAddr, testutil.DefaultWSChanTokenSecret, diskID, testutil.DefaultBranch, false, false)
+	e2eWriteNewFile(t, ctx, wsA, "untouched.bin", untouchedData)
+	e2eWriteNewFile(t, ctx, wsA, "left.bin", origLeftData)
+	e2eWriteNewFile(t, ctx, wsA, "right.bin", origRightData)
+	require.NoError(t, wsA.Close(ctx))
 
 	_, err = nodeA.client.CreateCommit(ctx, connect.NewRequest(&storagev1.CreateCommitRequest{
 		DiskId:  diskID,
@@ -729,7 +677,7 @@ func TestSyncMinIO_Scenario3_OfflineThreeWayMergeWithoutDanglingExtents(t *testi
 		NewBranch:    "unrelated-dead",
 	}))
 	require.NoError(t, err)
-	syncWriteNewFileAndCommit(t, ctx, nodeA.client, diskID, "unrelated-dead", "trash.bin", bytes.Repeat([]byte{0xdd}, 8192), "trash")
+	syncWriteNewFileAndCommit(t, ctx, nodeA, diskID, "unrelated-dead", "trash.bin", bytes.Repeat([]byte{0xdd}, 8192), "trash")
 	_, err = nodeA.client.SyncDisk(ctx, connect.NewRequest(&storagev1.SyncDiskRequest{DiskId: diskID}))
 	require.NoError(t, err)
 	_, err = nodeA.client.DeleteBranch(ctx, connect.NewRequest(&storagev1.DeleteBranchRequest{
@@ -763,8 +711,8 @@ func TestSyncMinIO_Scenario3_OfflineThreeWayMergeWithoutDanglingExtents(t *testi
 
 	updatedLeftData := bytes.Repeat([]byte{0x71}, 12288)
 	updatedRightData := bytes.Repeat([]byte{0x72}, 10240)
-	syncOverwriteFileAndCommit(t, ctx, nodeB.client, diskID, "left", "left.bin", updatedLeftData, "edit-left")
-	syncOverwriteFileAndCommit(t, ctx, nodeB.client, diskID, "right", "right.bin", updatedRightData, "edit-right")
+	syncOverwriteFileAndCommit(t, ctx, nodeB, diskID, "left", "left.bin", updatedLeftData, "edit-left")
+	syncOverwriteFileAndCommit(t, ctx, nodeB, diskID, "right", "right.bin", updatedRightData, "edit-right")
 
 	mergeResp, err := nodeB.client.MergeBranch(ctx, connect.NewRequest(&storagev1.MergeBranchRequest{
 		DiskId:        diskID,
@@ -785,9 +733,9 @@ func TestSyncMinIO_Scenario3_OfflineThreeWayMergeWithoutDanglingExtents(t *testi
 	require.NoError(t, err)
 	require.Equal(t, uint64(3), syncA.Msg.GetCommitsPulled())
 
-	require.Equal(t, updatedLeftData, syncReadFile(t, ctx, nodeA.client, diskID, "left", "left.bin"))
-	require.Equal(t, updatedRightData, syncReadFile(t, ctx, nodeA.client, diskID, "left", "right.bin"))
-	require.Equal(t, untouchedData, syncReadFile(t, ctx, nodeA.client, diskID, "left", "untouched.bin"))
+	require.Equal(t, updatedLeftData, syncReadFile(t, ctx, nodeA, diskID, "left", "left.bin"))
+	require.Equal(t, updatedRightData, syncReadFile(t, ctx, nodeA, diskID, "left", "right.bin"))
+	require.Equal(t, untouchedData, syncReadFile(t, ctx, nodeA, diskID, "left", "untouched.bin"))
 }
 
 func TestSyncMinIO_Scenario4_ThreeWayReconcileAncestorCloneRescueAndConflicts(t *testing.T) {
@@ -814,7 +762,7 @@ func TestSyncMinIO_Scenario4_ThreeWayReconcileAncestorCloneRescueAndConflicts(t 
 	require.NoError(t, err)
 
 	baseData := bytes.Repeat([]byte{0x10}, 8192)
-	syncWriteNewFileAndCommit(t, ctx, nodeA.client, diskID, testutil.DefaultBranch, "base.bin", baseData, "base")
+	syncWriteNewFileAndCommit(t, ctx, nodeA, diskID, testutil.DefaultBranch, "base.bin", baseData, "base")
 
 	_, err = nodeA.client.ForkBranch(ctx, connect.NewRequest(&storagev1.ForkBranchRequest{
 		DiskId:       diskID,
@@ -824,7 +772,7 @@ func TestSyncMinIO_Scenario4_ThreeWayReconcileAncestorCloneRescueAndConflicts(t 
 	require.NoError(t, err)
 
 	c1Data := bytes.Repeat([]byte{0x21}, 16384)
-	c1ID := syncWriteNewFileAndCommit(t, ctx, nodeA.client, diskID, "feat", "c1.bin", c1Data, "c1")
+	c1ID := syncWriteNewFileAndCommit(t, ctx, nodeA, diskID, "feat", "c1.bin", c1Data, "c1")
 
 	_, err = nodeA.client.SyncDisk(ctx, connect.NewRequest(&storagev1.SyncDiskRequest{DiskId: diskID}))
 	require.NoError(t, err)
@@ -857,7 +805,7 @@ func TestSyncMinIO_Scenario4_ThreeWayReconcileAncestorCloneRescueAndConflicts(t 
 	require.False(t, minioEnv.objectExists(t, ctx, origPackKey))
 
 	c2Data := bytes.Repeat([]byte{0x32}, 12288)
-	c2ID := syncWriteNewFileAndCommit(t, ctx, nodeB.client, diskID, "feat", "c2.bin", c2Data, "c2-offline")
+	c2ID := syncWriteNewFileAndCommit(t, ctx, nodeB, diskID, "feat", "c2.bin", c2Data, "c2-offline")
 
 	syncBRescue, err := nodeB.client.SyncDisk(ctx, connect.NewRequest(&storagev1.SyncDiskRequest{DiskId: diskID}))
 	require.NoError(t, err)
@@ -877,13 +825,13 @@ func TestSyncMinIO_Scenario4_ThreeWayReconcileAncestorCloneRescueAndConflicts(t 
 	syncCConverge, err := nodeC.client.SyncDisk(ctx, connect.NewRequest(&storagev1.SyncDiskRequest{DiskId: diskID}))
 	require.NoError(t, err)
 	require.GreaterOrEqual(t, syncCConverge.Msg.GetCommitsReplaced(), uint64(1))
-	require.Equal(t, c1Data, syncReadFile(t, ctx, nodeC.client, diskID, "feat", "c1.bin"))
-	require.Equal(t, c2Data, syncReadFile(t, ctx, nodeC.client, diskID, "feat", "c2.bin"))
+	require.Equal(t, c1Data, syncReadFile(t, ctx, nodeC, diskID, "feat", "c1.bin"))
+	require.Equal(t, c2Data, syncReadFile(t, ctx, nodeC, diskID, "feat", "c2.bin"))
 
 	_, err = nodeA.client.SyncDisk(ctx, connect.NewRequest(&storagev1.SyncDiskRequest{DiskId: diskID}))
 	require.NoError(t, err)
-	require.Equal(t, c1Data, syncReadFile(t, ctx, nodeA.client, diskID, "feat", "c1.bin"))
-	require.Equal(t, c2Data, syncReadFile(t, ctx, nodeA.client, diskID, "feat", "c2.bin"))
+	require.Equal(t, c1Data, syncReadFile(t, ctx, nodeA, diskID, "feat", "c1.bin"))
+	require.Equal(t, c2Data, syncReadFile(t, ctx, nodeA, diskID, "feat", "c2.bin"))
 
 	_, err = nodeA.client.ForkBranch(ctx, connect.NewRequest(&storagev1.ForkBranchRequest{
 		DiskId:       diskID,
@@ -905,7 +853,7 @@ func TestSyncMinIO_Scenario4_ThreeWayReconcileAncestorCloneRescueAndConflicts(t 
 	require.NoError(t, err)
 
 	wipData := []byte("uncommitted-work-must-survive")
-	syncWriteDirtyFile(t, ctx, nodeB.client, diskID, "wip-branch", "wip.txt", wipData)
+	syncWriteDirtyFile(t, ctx, nodeB, diskID, "wip-branch", "wip.txt", wipData)
 
 	_, dirtyErr := nodeB.client.SyncDisk(ctx, connect.NewRequest(&storagev1.SyncDiskRequest{
 		DiskId:         diskID,
@@ -915,7 +863,7 @@ func TestSyncMinIO_Scenario4_ThreeWayReconcileAncestorCloneRescueAndConflicts(t 
 	require.Len(t, dirtyReport.GetConflicts(), 1)
 	require.Equal(t, "wip-branch", dirtyReport.GetConflicts()[0].GetBranch())
 	require.Equal(t, storagev1.SyncConflictKind_SYNC_CONFLICT_KIND_DIRTY_WORK_LAYER, dirtyReport.GetConflicts()[0].GetKind())
-	require.Equal(t, wipData, syncReadFile(t, ctx, nodeB.client, diskID, "wip-branch", "wip.txt"))
+	require.Equal(t, wipData, syncReadFile(t, ctx, nodeB, diskID, "wip-branch", "wip.txt"))
 
 	_, dirtyPreferRemoteErr := nodeB.client.SyncDisk(ctx, connect.NewRequest(&storagev1.SyncDiskRequest{
 		DiskId:         diskID,
@@ -923,7 +871,7 @@ func TestSyncMinIO_Scenario4_ThreeWayReconcileAncestorCloneRescueAndConflicts(t 
 	}))
 	dirtyReport2 := testutil.RequireSyncConflictReport(t, dirtyPreferRemoteErr)
 	require.Equal(t, storagev1.SyncConflictKind_SYNC_CONFLICT_KIND_DIRTY_WORK_LAYER, dirtyReport2.GetConflicts()[0].GetKind())
-	require.Equal(t, wipData, syncReadFile(t, ctx, nodeB.client, diskID, "wip-branch", "wip.txt"))
+	require.Equal(t, wipData, syncReadFile(t, ctx, nodeB, diskID, "wip-branch", "wip.txt"))
 
 	_, err = nodeB.client.CreateCommit(ctx, connect.NewRequest(&storagev1.CreateCommitRequest{
 		DiskId:  diskID,
@@ -938,10 +886,10 @@ func TestSyncMinIO_Scenario4_ThreeWayReconcileAncestorCloneRescueAndConflicts(t 
 	require.NoError(t, err)
 
 	localWinData := []byte("node-b-wins-prefer-local")
-	syncWriteNewFileAndCommit(t, ctx, nodeA.client, diskID, testutil.DefaultBranch, "div-a.txt", []byte("node-a-diverged"), "div-a")
+	syncWriteNewFileAndCommit(t, ctx, nodeA, diskID, testutil.DefaultBranch, "div-a.txt", []byte("node-a-diverged"), "div-a")
 	_, err = nodeA.client.SyncDisk(ctx, connect.NewRequest(&storagev1.SyncDiskRequest{DiskId: diskID}))
 	require.NoError(t, err)
-	syncWriteNewFileAndCommit(t, ctx, nodeB.client, diskID, testutil.DefaultBranch, "div-b.txt", localWinData, "div-b")
+	syncWriteNewFileAndCommit(t, ctx, nodeB, diskID, testutil.DefaultBranch, "div-b.txt", localWinData, "div-b")
 
 	_, divErr := nodeB.client.SyncDisk(ctx, connect.NewRequest(&storagev1.SyncDiskRequest{
 		DiskId:         diskID,
@@ -959,7 +907,7 @@ func TestSyncMinIO_Scenario4_ThreeWayReconcileAncestorCloneRescueAndConflicts(t 
 	require.NoError(t, err)
 	_, err = nodeA.client.SyncDisk(ctx, connect.NewRequest(&storagev1.SyncDiskRequest{DiskId: diskID}))
 	require.NoError(t, err)
-	require.Equal(t, localWinData, syncReadFile(t, ctx, nodeA.client, diskID, testutil.DefaultBranch, "div-b.txt"))
+	require.Equal(t, localWinData, syncReadFile(t, ctx, nodeA, diskID, testutil.DefaultBranch, "div-b.txt"))
 
 	remoteWinData := []byte("node-a-wins-prefer-remote")
 	_, err = nodeA.client.ForkBranch(ctx, connect.NewRequest(&storagev1.ForkBranchRequest{
@@ -973,10 +921,10 @@ func TestSyncMinIO_Scenario4_ThreeWayReconcileAncestorCloneRescueAndConflicts(t 
 	_, err = nodeB.client.SyncDisk(ctx, connect.NewRequest(&storagev1.SyncDiskRequest{DiskId: diskID}))
 	require.NoError(t, err)
 
-	syncWriteNewFileAndCommit(t, ctx, nodeA.client, diskID, "div-remote", "winner.txt", remoteWinData, "remote-win")
+	syncWriteNewFileAndCommit(t, ctx, nodeA, diskID, "div-remote", "winner.txt", remoteWinData, "remote-win")
 	_, err = nodeA.client.SyncDisk(ctx, connect.NewRequest(&storagev1.SyncDiskRequest{DiskId: diskID}))
 	require.NoError(t, err)
-	syncWriteNewFileAndCommit(t, ctx, nodeB.client, diskID, "div-remote", "loser.txt", []byte("local-lose"), "local-lose")
+	syncWriteNewFileAndCommit(t, ctx, nodeB, diskID, "div-remote", "loser.txt", []byte("local-lose"), "local-lose")
 
 	_, divRemoteErr := nodeB.client.SyncDisk(ctx, connect.NewRequest(&storagev1.SyncDiskRequest{
 		DiskId:         diskID,
@@ -990,7 +938,7 @@ func TestSyncMinIO_Scenario4_ThreeWayReconcileAncestorCloneRescueAndConflicts(t 
 		ConflictPolicy: storagev1.SyncConflictPolicy_SYNC_CONFLICT_POLICY_PREFER_REMOTE,
 	}))
 	require.NoError(t, err)
-	require.Equal(t, remoteWinData, syncReadFile(t, ctx, nodeB.client, diskID, "div-remote", "winner.txt"))
+	require.Equal(t, remoteWinData, syncReadFile(t, ctx, nodeB, diskID, "div-remote", "winner.txt"))
 }
 
 func buildBowlCLIBinary(t *testing.T) string {
@@ -1043,7 +991,7 @@ func TestSyncMinIO_Scenario5_PermanentObjectsConcurrentAttachAndCLISmoke(t *test
 	require.NoError(t, err)
 
 	helloData := bytes.Repeat([]byte{0x42}, 8192)
-	syncWriteNewFileAndCommit(t, ctx, nodeA.client, diskID, testutil.DefaultBranch, "hello.bin", helloData, "hello")
+	syncWriteNewFileAndCommit(t, ctx, nodeA, diskID, testutil.DefaultBranch, "hello.bin", helloData, "hello")
 
 	_, err = nodeA.client.ForkBranch(ctx, connect.NewRequest(&storagev1.ForkBranchRequest{
 		DiskId:       diskID,
@@ -1051,7 +999,7 @@ func TestSyncMinIO_Scenario5_PermanentObjectsConcurrentAttachAndCLISmoke(t *test
 		NewBranch:    "ephemeral",
 	}))
 	require.NoError(t, err)
-	syncWriteNewFileAndCommit(t, ctx, nodeA.client, diskID, "ephemeral", "gone.bin", bytes.Repeat([]byte{0x99}, 4096), "gone")
+	syncWriteNewFileAndCommit(t, ctx, nodeA, diskID, "ephemeral", "gone.bin", bytes.Repeat([]byte{0x99}, 4096), "gone")
 	_, err = nodeA.client.SyncDisk(ctx, connect.NewRequest(&storagev1.SyncDiskRequest{DiskId: diskID}))
 	require.NoError(t, err)
 
@@ -1119,7 +1067,7 @@ func TestSyncMinIO_Scenario5_PermanentObjectsConcurrentAttachAndCLISmoke(t *test
 	gotDisk, err := nodeB.client.GetDisk(ctx, connect.NewRequest(&storagev1.GetDiskRequest{DiskId: diskID}))
 	require.NoError(t, err)
 	require.True(t, gotDisk.Msg.GetDisk().GetSyncBound())
-	require.Equal(t, helloData, syncReadFile(t, ctx, nodeB.client, diskID, testutil.DefaultBranch, "hello.bin"))
+	require.Equal(t, helloData, syncReadFile(t, ctx, nodeB, diskID, testutil.DefaultBranch, "hello.bin"))
 
 	cliCreated, err := nodeA.client.CreateDisk(ctx, connect.NewRequest(&storagev1.CreateDiskRequest{
 		Name:     "cli-smoke-disk",
@@ -1129,7 +1077,7 @@ func TestSyncMinIO_Scenario5_PermanentObjectsConcurrentAttachAndCLISmoke(t *test
 	cliDiskID := cliCreated.Msg.GetDisk().GetDiskId()
 
 	cliPayload := bytes.Repeat([]byte{0x5a}, 6144)
-	syncWriteNewFileAndCommit(t, ctx, nodeA.client, cliDiskID, testutil.DefaultBranch, "cli.bin", cliPayload, "cli-init")
+	syncWriteNewFileAndCommit(t, ctx, nodeA, cliDiskID, testutil.DefaultBranch, "cli.bin", cliPayload, "cli-init")
 
 	var bindOut struct {
 		DiskID    string `json:"disk_id"`
@@ -1156,7 +1104,7 @@ func TestSyncMinIO_Scenario5_PermanentObjectsConcurrentAttachAndCLISmoke(t *test
 		NewBranch:    "cli-dead",
 	}))
 	require.NoError(t, err)
-	syncWriteNewFileAndCommit(t, ctx, nodeA.client, cliDiskID, "cli-dead", "dead.bin", bytes.Repeat([]byte{0x7f}, 4096), "cli-dead")
+	syncWriteNewFileAndCommit(t, ctx, nodeA, cliDiskID, "cli-dead", "dead.bin", bytes.Repeat([]byte{0x7f}, 4096), "cli-dead")
 
 	var syncOut struct {
 		DiskID        string `json:"disk_id"`
@@ -1186,7 +1134,7 @@ func TestSyncMinIO_Scenario5_PermanentObjectsConcurrentAttachAndCLISmoke(t *test
 	require.True(t, attachOut.Disk.SyncBound)
 	require.Equal(t, "cli-attached-b", attachOut.Disk.Name)
 	require.GreaterOrEqual(t, attachOut.InitialSync.CommitsPulled, uint64(3))
-	require.Equal(t, cliPayload, syncReadFile(t, ctx, nodeB.client, cliDiskID, testutil.DefaultBranch, "cli.bin"))
+	require.Equal(t, cliPayload, syncReadFile(t, ctx, nodeB, cliDiskID, testutil.DefaultBranch, "cli.bin"))
 
 	getNodeBRaw := runBowlCLI(t, ctx, bowlBin, nodeB.pubURL, "disk", "get", cliDiskID, "--json")
 	require.NoError(t, json.Unmarshal([]byte(getNodeBRaw), &getOut))

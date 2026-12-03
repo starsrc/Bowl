@@ -2,13 +2,16 @@ package testutil
 
 import (
 	"cmp"
+	"context"
 	"errors"
 	"net/http"
 	"os"
+	"sync"
 	"testing"
 	"time"
 
 	"connectrpc.com/connect"
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
@@ -17,10 +20,14 @@ import (
 
 	storagev1 "github.com/starsrc/bowl/gen/go/storage/v1"
 	"github.com/starsrc/bowl/gen/go/storage/v1/storagev1connect"
+	"github.com/starsrc/bowl/internal/disk"
+	"github.com/starsrc/bowl/internal/wschan"
 )
 
 const (
 	defaultStorageServiceAddr = "http://localhost:9000"
+	defaultStorageWSChanAddr  = "tcp://127.0.0.1:9001"
+	DefaultWSChanTokenSecret  = "dev-e2e-wschan-secret"
 	expectedErrorDomain       = "bowl.storage"
 	DefaultBranch             = "main"
 )
@@ -31,6 +38,14 @@ func GetStorageServiceAddr() string {
 
 func GetStorageAdminAddr() string {
 	return cmp.Or(os.Getenv("STORAGE_ADMIN_ADDR"), "http://127.0.0.1:9090")
+}
+
+func GetStorageWSChanAddr() string {
+	return cmp.Or(os.Getenv("STORAGE_WSCHAN_ADDR"), defaultStorageWSChanAddr)
+}
+
+func GetStorageWSChanTokenSecret() string {
+	return cmp.Or(os.Getenv("STORAGE_WSCHAN_TOKEN_SECRET"), DefaultWSChanTokenSecret)
 }
 
 func NewStorageClient(opts ...connect.ClientOption) storagev1connect.StorageServiceClient {
@@ -59,6 +74,88 @@ func NewH2CStorageClient(addr string, opts ...connect.ClientOption) storagev1con
 		},
 	}
 	return storagev1connect.NewStorageServiceClient(client, addr, opts...)
+}
+
+type WSChanSession struct {
+	Client    *wschan.Client
+	Mount     disk.MountBranchResult
+	closeOnce sync.Once
+}
+
+func (s *WSChanSession) Close(ctx context.Context) error {
+	var unmountErr error
+	s.closeOnce.Do(func() {
+		if !s.Client.IsFenced() {
+			unmountCtx := ctx
+			if unmountCtx == nil || unmountCtx.Err() != nil {
+				var cancel context.CancelFunc
+				unmountCtx, cancel = context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+			}
+			err := s.Client.Unmount(unmountCtx)
+			if err != nil && !errors.Is(err, wschan.ErrSessionClosed) && !errors.Is(err, disk.ErrStaleEpoch) {
+				unmountErr = err
+			}
+		}
+		_ = s.Client.Close()
+	})
+	return unmountErr
+}
+
+func OpenWSChan(
+	ctx context.Context,
+	t testing.TB,
+	diskID, branch string,
+	readOnly, force bool,
+) *WSChanSession {
+	t.Helper()
+	return OpenWSChanAt(ctx, t, GetStorageWSChanAddr(), GetStorageWSChanTokenSecret(), diskID, branch, readOnly, force)
+}
+
+func OpenWSChanAt(
+	ctx context.Context,
+	t testing.TB,
+	wsAddr, secret, diskID, branch string,
+	readOnly, force bool,
+) *WSChanSession {
+	t.Helper()
+	diskUUID, err := uuid.Parse(diskID)
+	require.NoError(t, err)
+
+	tok, err := wschan.IssueToken([]byte(secret), wschan.Grant{
+		DiskID:     diskUUID,
+		Branch:     branch,
+		ReadOnly:   readOnly,
+		AllowForce: force,
+		ExpiresAt:  time.Now().Add(10 * time.Minute),
+	})
+	require.NoError(t, err)
+
+	client, _, err := wschan.Dial(ctx, wsAddr, wschan.ClientOptions{
+		Token: tok,
+	})
+	require.NoError(t, err, "dial wschan %s failed", wsAddr)
+
+	mountRes, err := client.Mount(ctx, wschan.MountRequest{
+		DiskID:   diskUUID,
+		Branch:   branch,
+		ReadOnly: readOnly,
+		Force:    force,
+		Token:    tok,
+	})
+	if err != nil {
+		_ = client.Close()
+		require.NoError(t, err, "mount wschan disk=%s branch=%s failed", diskID, branch)
+	}
+
+	sess := &WSChanSession{
+		Client: client,
+		Mount:  mountRes,
+	}
+	t.Cleanup(func() {
+		_ = sess.Close(context.Background())
+	})
+	return sess
 }
 
 func ExtractErrorInfo(err error) *errdetails.ErrorInfo {

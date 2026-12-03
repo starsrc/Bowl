@@ -120,7 +120,7 @@ func TestErrorReasonInterceptor_RecordsSpanAttributeAndInjectsTraceparent(t *tes
 	wrapped := (errorReasonInterceptor{}).WrapUnary(func(_ context.Context, _ connect.AnyRequest) (connect.AnyResponse, error) {
 		return nil, StatusToConnectError(st)
 	})
-	_, callErr := wrapped(ctx, connect.NewRequest(&storagev1.GetAttrRequest{}))
+	_, callErr := wrapped(ctx, connect.NewRequest(&storagev1.GetDiskRequest{}))
 	span.End()
 
 	var cErr *connect.Error

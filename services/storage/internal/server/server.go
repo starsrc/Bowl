@@ -231,13 +231,8 @@ func New(p Params) (*Server, error) {
 	}
 
 	mux := http.NewServeMux()
-	allInterceptors := make([]connect.Interceptor, 0, len(interceptors)+1)
-	allInterceptors = append(allInterceptors, newWritePayloadReleaseInterceptor())
-	allInterceptors = append(allInterceptors, interceptors...)
-
 	handlerOpts := []connect.HandlerOption{
-		connect.WithCodec(newProtoBinaryCodec()),
-		connect.WithInterceptors(allInterceptors...),
+		connect.WithInterceptors(interceptors...),
 	}
 	if p.Config.ReadMaxBytes() > 0 {
 		handlerOpts = append(handlerOpts, connect.WithReadMaxBytes(int(p.Config.ReadMaxBytes())))

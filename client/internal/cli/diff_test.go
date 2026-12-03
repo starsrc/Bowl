@@ -96,7 +96,7 @@ func TestDiff_GivenBranchCommitAndWorkModesWithPatch_ReadsExpectedNodes(t *testi
 		require.Contains(t, res.Entries[0].Patch, "+v2")
 	})
 
-	t.Run("Mode3WorkDiffWithLiveReadAndReadlink", func(t *testing.T) {
+	t.Run("Mode3WorkDiffWithLiveReadBranchNode", func(t *testing.T) {
 		c9 := fakeCommitUUID(9)
 		storage.seedCommitFile(testDiskID1, c9, 400, 0o100644, []byte("committed\n"))
 		storage.seedLiveFile(testDiskID1, "dev", 401, []byte("dirty\n"))
@@ -130,7 +130,6 @@ func TestDiff_GivenBranchCommitAndWorkModesWithPatch_ReadsExpectedNodes(t *testi
 		require.Contains(t, out, "+dirty")
 		require.Contains(t, out, "-/old")
 		require.Contains(t, out, "+/new")
-		require.Positive(t, storage.readCalls)
-		require.Positive(t, storage.readlinkCalls)
+		require.Equal(t, 2, storage.readBranchNodeCalls)
 	})
 }

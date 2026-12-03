@@ -68,12 +68,12 @@ func TestObservability_GivenRetryAndOTelProviders_ExportsSubMsHistogramsAndRetry
 	require.NoError(t, reg.Register(rpcMetrics))
 
 	handler := &scriptedReadHandler{
-		steps: []func(context.Context, *connect.Request[storagev1.ReadRequest]) (*connect.Response[storagev1.ReadResponse], error){
-			func(context.Context, *connect.Request[storagev1.ReadRequest]) (*connect.Response[storagev1.ReadResponse], error) {
+		steps: []func(context.Context, *connect.Request[storagev1.ReadBranchNodeRequest]) (*connect.Response[storagev1.ReadBranchNodeResponse], error){
+			func(context.Context, *connect.Request[storagev1.ReadBranchNodeRequest]) (*connect.Response[storagev1.ReadBranchNodeResponse], error) {
 				return nil, connect.NewError(connect.CodeUnavailable, errors.New("transient"))
 			},
-			func(context.Context, *connect.Request[storagev1.ReadRequest]) (*connect.Response[storagev1.ReadResponse], error) {
-				return connect.NewResponse(&storagev1.ReadResponse{Data: []byte("sub-ms-check")}), nil
+			func(context.Context, *connect.Request[storagev1.ReadBranchNodeRequest]) (*connect.Response[storagev1.ReadBranchNodeResponse], error) {
+				return connect.NewResponse(&storagev1.ReadBranchNodeResponse{Data: []byte("sub-ms-check"), Eof: true}), nil
 			},
 		},
 	}
@@ -94,18 +94,17 @@ func TestObservability_GivenRetryAndOTelProviders_ExportsSubMsHistogramsAndRetry
 	ctx, rootSpan := tp.Tracer("test-caller").Start(context.Background(), "caller.read")
 	ctx = WithRequestID(ctx, 4242)
 
-	resp, err := client.Read(ctx, connect.NewRequest(&storagev1.ReadRequest{
+	resp, err := client.ReadBranchNode(ctx, connect.NewRequest(&storagev1.ReadBranchNodeRequest{
 		Ino:    1,
 		Offset: 0,
 		Size:   12,
 		DiskId: "11111111-1111-4111-8111-111111111111",
+		Branch: "main",
 	}))
 	rootSpan.End()
 
 	require.NoError(t, err)
-	payload := TakeReadPayload(resp.Msg)
-	require.Equal(t, []byte("sub-ms-check"), payload.Data)
-	payload.Release()
+	require.Equal(t, []byte("sub-ms-check"), resp.Msg.GetData())
 
 	require.Equal(t, "4242", handler.lastRequestID)
 	require.Contains(t, handler.lastTraceparent, rootSpan.SpanContext().TraceID().String())
@@ -124,7 +123,7 @@ func TestObservability_GivenRetryAndOTelProviders_ExportsSubMsHistogramsAndRetry
 	requireOTelMetricHistogram(t, rm, "rpc.client.call.duration", 2, 0.000025)
 
 	spans := spanExp.GetSpans()
-	requireSpanByName(t, spans, "storage.v1.StorageService/Read")
+	requireSpanByName(t, spans, "storage.v1.StorageService/ReadBranchNode")
 }
 
 func TestObservability_GivenStaleEpochError_ExportsCounterErrorReasonAndStructuredLog(t *testing.T) {
@@ -138,8 +137,8 @@ func TestObservability_GivenStaleEpochError_ExportsCounterErrorReasonAndStructur
 	logger := slog.New(slog.NewJSONHandler(&logBuf, nil))
 
 	handler := &scriptedReadHandler{
-		steps: []func(context.Context, *connect.Request[storagev1.ReadRequest]) (*connect.Response[storagev1.ReadResponse], error){
-			func(context.Context, *connect.Request[storagev1.ReadRequest]) (*connect.Response[storagev1.ReadResponse], error) {
+		steps: []func(context.Context, *connect.Request[storagev1.ReadBranchNodeRequest]) (*connect.Response[storagev1.ReadBranchNodeResponse], error){
+			func(context.Context, *connect.Request[storagev1.ReadBranchNodeRequest]) (*connect.Response[storagev1.ReadBranchNodeResponse], error) {
 				cErr := connect.NewError(connect.CodeFailedPrecondition, errors.New("stale writer epoch"))
 				detail, dErr := connect.NewErrorDetail(&errdetails.ErrorInfo{
 					Domain: "bowl.storage",
@@ -160,13 +159,13 @@ func TestObservability_GivenStaleEpochError_ExportsCounterErrorReasonAndStructur
 	}, clk)
 	require.NoError(t, err)
 
-	ctx, rootSpan := tp.Tracer("test-caller").Start(context.Background(), "caller.write")
+	ctx, rootSpan := tp.Tracer("test-caller").Start(context.Background(), "caller.renew")
 
-	_, err = client.Write(ctx, connect.NewRequest(&storagev1.WriteRequest{
-		DiskId: "11111111-1111-4111-8111-111111111111",
-		Epoch:  99,
-		Ino:    7,
-		Data:   []byte("payload"),
+	_, err = client.RenewMount(ctx, connect.NewRequest(&storagev1.RenewMountRequest{
+		DiskId:  "11111111-1111-4111-8111-111111111111",
+		Branch:  "main",
+		MountId: "22222222-2222-7222-8222-222222222222",
+		Epoch:   99,
 	}))
 	rootSpan.End()
 
@@ -185,7 +184,7 @@ func TestObservability_GivenStaleEpochError_ExportsCounterErrorReasonAndStructur
 	require.InDelta(t, float64(99), logEntry["local_epoch"], 1e-9)
 	require.Equal(t, rootSpan.SpanContext().TraceID().String(), logEntry["trace_id"])
 
-	clientSpan := requireSpanByName(t, spanExp.GetSpans(), "storage.v1.StorageService/Write")
+	clientSpan := requireSpanByName(t, spanExp.GetSpans(), "storage.v1.StorageService/RenewMount")
 	requireSpanAttr(t, clientSpan, "rpc.error_reason", "EBUSY")
 }
 
@@ -203,8 +202,8 @@ func TestObservability_GivenSlowAttemptAndExhaustedRetry_EmitsSlowAndExhaustedLo
 		onCall: func() {
 			clk.Advance(1200 * time.Millisecond)
 		},
-		steps: []func(context.Context, *connect.Request[storagev1.ReadRequest]) (*connect.Response[storagev1.ReadResponse], error){
-			func(context.Context, *connect.Request[storagev1.ReadRequest]) (*connect.Response[storagev1.ReadResponse], error) {
+		steps: []func(context.Context, *connect.Request[storagev1.ReadBranchNodeRequest]) (*connect.Response[storagev1.ReadBranchNodeResponse], error){
+			func(context.Context, *connect.Request[storagev1.ReadBranchNodeRequest]) (*connect.Response[storagev1.ReadBranchNodeResponse], error) {
 				return nil, connect.NewError(connect.CodeUnavailable, errors.New("slow backend"))
 			},
 		},
@@ -223,7 +222,7 @@ func TestObservability_GivenSlowAttemptAndExhaustedRetry_EmitsSlowAndExhaustedLo
 	}, clk)
 	require.NoError(t, err)
 
-	_, err = client.Read(context.Background(), connect.NewRequest(&storagev1.ReadRequest{Ino: 1, Size: 4}))
+	_, err = client.ReadBranchNode(context.Background(), connect.NewRequest(&storagev1.ReadBranchNodeRequest{Ino: 1, Size: 4}))
 
 	require.Error(t, err)
 	require.Equal(t, connect.CodeDeadlineExceeded, connect.CodeOf(err))
@@ -310,13 +309,6 @@ func (h *scriptedFailedPreconditionEBUSYHandler) RenewMount(
 	return nil, h.err
 }
 
-func (h *scriptedFailedPreconditionEBUSYHandler) Write(
-	_ context.Context,
-	_ *connect.Request[storagev1.WriteRequest],
-) (*connect.Response[storagev1.WriteResponse], error) {
-	return nil, h.err
-}
-
 func TestObservability_GivenDeleteCommitEBUSYAndEpochRequests_OnlyFencesEpochCarryingRequests(t *testing.T) {
 	reg, _, _, _ := setupTestOTel(t)
 	clk := newAutoAdvanceClock(time.Date(2026, 11, 13, 10, 0, 0, 0, time.UTC))
@@ -365,11 +357,10 @@ func TestObservability_GivenDeleteCommitEBUSYAndEpochRequests_OnlyFencesEpochCar
 
 	clk.Advance(2 * time.Second)
 
-	_, err = client.Write(context.Background(), connect.NewRequest(&storagev1.WriteRequest{
-		DiskId: "11111111-1111-4111-8111-111111111111",
-		Epoch:  99,
-		Ino:    7,
-		Data:   []byte("payload"),
+	_, err = client.RenewMount(context.Background(), connect.NewRequest(&storagev1.RenewMountRequest{
+		DiskId:  "11111111-1111-4111-8111-111111111111",
+		MountId: "mount-2",
+		Epoch:   99,
 	}))
 	require.Error(t, err)
 	require.Equal(t, connect.CodeFailedPrecondition, connect.CodeOf(err))
@@ -388,9 +379,9 @@ func TestObservability_GivenDeleteCommitEBUSYAndEpochRequests_OnlyFencesEpochCar
 	require.Equal(t, storagev1connect.StorageServiceRenewMountProcedure, renewLog["procedure"])
 	require.InDelta(t, float64(5), renewLog["local_epoch"], 1e-9)
 
-	var writeLog map[string]any
-	require.NoError(t, json.Unmarshal([]byte(lines[1]), &writeLog))
-	require.Equal(t, "writer_epoch_fenced", writeLog["msg"])
-	require.Equal(t, storagev1connect.StorageServiceWriteProcedure, writeLog["procedure"])
-	require.InDelta(t, float64(99), writeLog["local_epoch"], 1e-9)
+	var renewLog2 map[string]any
+	require.NoError(t, json.Unmarshal([]byte(lines[1]), &renewLog2))
+	require.Equal(t, "writer_epoch_fenced", renewLog2["msg"])
+	require.Equal(t, storagev1connect.StorageServiceRenewMountProcedure, renewLog2["procedure"])
+	require.InDelta(t, float64(99), renewLog2["local_epoch"], 1e-9)
 }

@@ -233,6 +233,29 @@ func (s *Server) ReadCommitNode(ctx context.Context, req *connect.Request[storag
 	}), nil
 }
 
+func (s *Server) ReadBranchNode(ctx context.Context, req *connect.Request[storagev1.ReadBranchNodeRequest]) (*connect.Response[storagev1.ReadBranchNodeResponse], error) {
+	diskID, err := parseRequiredUUID(req.Msg.DiskId)
+	if err != nil {
+		return nil, toConnectError(err)
+	}
+	var res disk.CommitNodeResult
+	err = s.node.WithDisk(ctx, diskID, func(ds *disk.DiskStore) error {
+		var rErr error
+		res, rErr = ds.ReadBranchNode(ctx, req.Msg.Branch, req.Msg.Ino, int64(req.Msg.Offset), int(req.Msg.Size))
+		return rErr
+	})
+	if err != nil {
+		return nil, toConnectError(err)
+	}
+	return connect.NewResponse(&storagev1.ReadBranchNodeResponse{
+		Mode:          res.Mode,
+		FileSize:      res.FileSize,
+		Data:          res.Data,
+		Eof:           res.EOF,
+		SymlinkTarget: res.SymlinkTarget,
+	}), nil
+}
+
 func (s *Server) MergeBranch(ctx context.Context, req *connect.Request[storagev1.MergeBranchRequest]) (*connect.Response[storagev1.MergeBranchResponse], error) {
 	diskID, err := parseRequiredUUID(req.Msg.DiskId)
 	if err != nil {

@@ -14,7 +14,6 @@ import (
 	"github.com/spf13/cobra"
 	"go.opentelemetry.io/otel/attribute"
 
-	"github.com/starsrc/bowl/client/internal/rpc"
 	storagev1 "github.com/starsrc/bowl/gen/go/storage/v1"
 	"github.com/starsrc/bowl/gen/go/storage/v1/storagev1connect"
 )
@@ -679,12 +678,17 @@ func isModeRegularOrDefault(mode uint32) bool {
 	return normalizeFileType(mode) == posixIFRG
 }
 
-func fetchCommitNode(
-	ctx context.Context,
-	client storagev1connect.StorageServiceClient,
-	diskID string,
-	commitID string,
+type nodeChunkResult struct {
+	mode          uint32
+	fileSize      uint64
+	data          []byte
+	eof           bool
+	symlinkTarget []byte
+}
+
+func fetchNodeContent(
 	summary *storagev1.DiffNodeSummary,
+	readChunk func(offset uint64, size uint32) (nodeChunkResult, error),
 ) (nodeContentSnapshot, error) {
 	if summary == nil {
 		return nodeContentSnapshot{}, nil
@@ -703,34 +707,26 @@ func fetchCommitNode(
 	var buf []byte
 	var offset uint64
 	for {
-		resp, err := client.ReadCommitNode(ctx, connect.NewRequest(&storagev1.ReadCommitNodeRequest{
-			DiskId:   diskID,
-			CommitId: commitID,
-			Ino:      summary.GetIno(),
-			Offset:   offset,
-			Size:     readNodeChunkSize,
-		}))
+		msg, err := readChunk(offset, readNodeChunkSize)
 		if err != nil {
 			return nodeContentSnapshot{}, err
 		}
-		msg := resp.Msg
-		if isModeSymlink(msg.GetMode()) || isModeSymlink(summary.GetMode()) || len(msg.GetSymlinkTarget()) > 0 {
+		if isModeSymlink(msg.mode) || isModeSymlink(summary.GetMode()) || len(msg.symlinkTarget) > 0 {
 			return nodeContentSnapshot{
 				present:       true,
 				isSymlink:     true,
 				fileType:      posixIFLN,
-				symlinkTarget: string(msg.GetSymlinkTarget()),
+				symlinkTarget: string(msg.symlinkTarget),
 			}, nil
 		}
-		if msg.GetFileSize() > maxPatchFileBytes {
+		if msg.fileSize > maxPatchFileBytes {
 			return nodeContentSnapshot{present: true, isRegular: true, fileType: posixIFRG, tooLarge: true}, nil
 		}
-		chunk := msg.GetData()
-		if len(chunk) > 0 {
-			buf = append(buf, chunk...)
-			offset += uint64(len(chunk))
+		if len(msg.data) > 0 {
+			buf = append(buf, msg.data...)
+			offset += uint64(len(msg.data))
 		}
-		if msg.GetEof() || len(chunk) == 0 || offset >= msg.GetFileSize() {
+		if msg.eof || len(msg.data) == 0 || offset >= msg.fileSize {
 			break
 		}
 	}
@@ -742,77 +738,61 @@ func fetchCommitNode(
 	}, nil
 }
 
+func fetchCommitNode(
+	ctx context.Context,
+	client storagev1connect.StorageServiceClient,
+	diskID string,
+	commitID string,
+	summary *storagev1.DiffNodeSummary,
+) (nodeContentSnapshot, error) {
+	return fetchNodeContent(summary, func(offset uint64, size uint32) (nodeChunkResult, error) {
+		resp, err := client.ReadCommitNode(ctx, connect.NewRequest(&storagev1.ReadCommitNodeRequest{
+			DiskId:   diskID,
+			CommitId: commitID,
+			Ino:      summary.GetIno(),
+			Offset:   offset,
+			Size:     size,
+		}))
+		if err != nil {
+			return nodeChunkResult{}, err
+		}
+		msg := resp.Msg
+		return nodeChunkResult{
+			mode:          msg.GetMode(),
+			fileSize:      msg.GetFileSize(),
+			data:          msg.GetData(),
+			eof:           msg.GetEof(),
+			symlinkTarget: msg.GetSymlinkTarget(),
+		}, nil
+	})
+}
+
 func fetchLiveBranchNode(
 	ctx context.Context,
 	client storagev1connect.StorageServiceClient,
 	diskID, branch string,
 	summary *storagev1.DiffNodeSummary,
 ) (nodeContentSnapshot, error) {
-	if summary == nil {
-		return nodeContentSnapshot{}, nil
-	}
-	ft := normalizeFileType(summary.GetMode())
-	if isModeDir(summary.GetMode()) {
-		return nodeContentSnapshot{present: true, isDir: true, fileType: posixIFDR}, nil
-	}
-	if isModeSymlink(summary.GetMode()) {
-		resp, err := client.Readlink(ctx, connect.NewRequest(&storagev1.ReadlinkRequest{
-			DiskId: diskID,
-			Branch: branch,
-			Ino:    summary.GetIno(),
-		}))
-		if err != nil {
-			return nodeContentSnapshot{}, err
-		}
-		return nodeContentSnapshot{
-			present:       true,
-			isSymlink:     true,
-			fileType:      posixIFLN,
-			symlinkTarget: string(resp.Msg.GetTarget()),
-		}, nil
-	}
-	if !isModeRegularOrDefault(summary.GetMode()) {
-		return nodeContentSnapshot{present: true, fileType: ft}, nil
-	}
-	totalSize := summary.GetSize()
-	if totalSize > maxPatchFileBytes {
-		return nodeContentSnapshot{present: true, isRegular: true, fileType: posixIFRG, tooLarge: true}, nil
-	}
-	if totalSize == 0 {
-		return nodeContentSnapshot{present: true, isRegular: true, fileType: posixIFRG}, nil
-	}
-
-	buf := make([]byte, 0, totalSize)
-	var offset uint64
-	for offset < totalSize {
-		want := uint32(min(uint64(readNodeChunkSize), totalSize-offset))
-		resp, err := client.Read(ctx, connect.NewRequest(&storagev1.ReadRequest{
+	return fetchNodeContent(summary, func(offset uint64, size uint32) (nodeChunkResult, error) {
+		resp, err := client.ReadBranchNode(ctx, connect.NewRequest(&storagev1.ReadBranchNodeRequest{
 			DiskId: diskID,
 			Branch: branch,
 			Ino:    summary.GetIno(),
 			Offset: offset,
-			Size:   want,
+			Size:   size,
 		}))
 		if err != nil {
-			return nodeContentSnapshot{}, err
+			return nodeChunkResult{}, err
 		}
-		payload := rpc.TakeReadPayload(resp.Msg)
-		n := len(payload.Data)
-		if n > 0 {
-			buf = append(buf, payload.Data...)
-			offset += uint64(n)
-		}
-		payload.Release()
-		if n == 0 {
-			break
-		}
-	}
-	return nodeContentSnapshot{
-		present:   true,
-		isRegular: true,
-		fileType:  posixIFRG,
-		data:      buf,
-	}, nil
+		msg := resp.Msg
+		return nodeChunkResult{
+			mode:          msg.GetMode(),
+			fileSize:      msg.GetFileSize(),
+			data:          msg.GetData(),
+			eof:           msg.GetEof(),
+			symlinkTarget: msg.GetSymlinkTarget(),
+		}, nil
+	})
 }
 
 type diffLineOpKind uint8

@@ -101,7 +101,7 @@ func assertMetricFamiliesFineBuckets(t *testing.T, fams []*dto.MetricFamily, min
 
 	httpDurFam := byName["bowl_storage_http_request_duration_seconds"]
 	require.NotNil(t, httpDurFam)
-	var sawWrite2xx, sawRead2xx, sawFork2xx, sawOther4xx bool
+	var sawCommit2xx, sawReadBranch2xx, sawFork2xx, sawOther4xx bool
 	for _, m := range httpDurFam.GetMetric() {
 		var proc, sc string
 		for _, lp := range m.GetLabel() {
@@ -112,11 +112,11 @@ func assertMetricFamiliesFineBuckets(t *testing.T, fams []*dto.MetricFamily, min
 				sc = lp.GetValue()
 			}
 		}
-		if proc == storagev1connect.StorageServiceWriteProcedure && sc == "2xx" {
-			sawWrite2xx = true
+		if proc == storagev1connect.StorageServiceCreateCommitProcedure && sc == "2xx" {
+			sawCommit2xx = true
 		}
-		if proc == storagev1connect.StorageServiceReadProcedure && sc == "2xx" {
-			sawRead2xx = true
+		if proc == storagev1connect.StorageServiceReadBranchNodeProcedure && sc == "2xx" {
+			sawReadBranch2xx = true
 		}
 		if proc == storagev1connect.StorageServiceForkBranchProcedure && sc == "2xx" {
 			sawFork2xx = true
@@ -125,29 +125,29 @@ func assertMetricFamiliesFineBuckets(t *testing.T, fams []*dto.MetricFamily, min
 			sawOther4xx = true
 		}
 	}
-	require.True(t, sawWrite2xx)
-	require.True(t, sawRead2xx)
+	require.True(t, sawCommit2xx)
+	require.True(t, sawReadBranch2xx)
 	require.True(t, sawFork2xx)
 	require.True(t, sawOther4xx)
 
 	reqBytesFam := byName["bowl_storage_http_request_bytes_total"]
 	require.NotNil(t, reqBytesFam)
-	var writeReqBytes float64
+	var commitReqBytes float64
 	for _, m := range reqBytesFam.GetMetric() {
 		for _, lp := range m.GetLabel() {
-			if lp.GetName() == "procedure" && lp.GetValue() == storagev1connect.StorageServiceWriteProcedure {
-				writeReqBytes = m.GetCounter().GetValue()
+			if lp.GetName() == "procedure" && lp.GetValue() == storagev1connect.StorageServiceCreateCommitProcedure {
+				commitReqBytes = m.GetCounter().GetValue()
 			}
 		}
 	}
-	require.GreaterOrEqual(t, writeReqBytes, minReqBytes)
+	require.GreaterOrEqual(t, commitReqBytes, minReqBytes)
 
 	respBytesFam := byName["bowl_storage_http_response_bytes_total"]
 	require.NotNil(t, respBytesFam)
 	var readRespBytes float64
 	for _, m := range respBytesFam.GetMetric() {
 		for _, lp := range m.GetLabel() {
-			if lp.GetName() == "procedure" && lp.GetValue() == storagev1connect.StorageServiceReadProcedure {
+			if lp.GetName() == "procedure" && lp.GetValue() == storagev1connect.StorageServiceReadBranchNodeProcedure {
 				readRespBytes = m.GetCounter().GetValue()
 			}
 		}
@@ -243,24 +243,7 @@ func TestObservability_EndToEndRPC_ExportsFineBucketMetricsSpansAndJSONLogs(t *t
 	require.NoError(t, err)
 	diskID := created.Msg.GetDisk().GetDiskId()
 
-	mountResp, err := client.MountBranch(ctx, connect.NewRequest(&storagev1.MountBranchRequest{
-		DiskId: diskID,
-		Branch: defaultBranch(),
-	}))
-	require.NoError(t, err)
-	epoch := mountResp.Msg.GetEpoch()
-
-	fileResp, err := client.Create(ctx, connect.NewRequest(&storagev1.CreateRequest{
-		DiskId:    diskID,
-		Branch:    defaultBranch(),
-		ParentIno: disk.RootIno,
-		Name:      []byte("data.bin"),
-		Mode:      0o644,
-		Epoch:     epoch,
-	}))
-	require.NoError(t, err)
-	fileIno := fileResp.Msg.GetInode().GetIno()
-
+	diskUUID := uuid.MustParse(diskID)
 	payload := make([]byte, 4096)
 	state := uint64(0x9e3779b97f4a7c15)
 	for i := range payload {
@@ -269,16 +252,18 @@ func TestObservability_EndToEndRPC_ExportsFineBucketMetricsSpansAndJSONLogs(t *t
 		state ^= state << 17
 		payload[i] = byte(state)
 	}
-	_, err = client.Write(ctx, connect.NewRequest(&storagev1.WriteRequest{
-		DiskId: diskID,
-		Branch: defaultBranch(),
-		Ino:    fileIno,
-		Data:   payload,
-		Epoch:  epoch,
+	var fileIno uint64
+	require.NoError(t, node.WithDisk(ctx, diskUUID, func(ds *disk.DiskStore) error {
+		f, cErr := ds.Create(ctx, defaultBranch(), disk.RootIno, "data.bin", 0o644, 0, 0)
+		if cErr != nil {
+			return cErr
+		}
+		fileIno = f.Ino
+		_, wErr := ds.Write(ctx, defaultBranch(), fileIno, 0, payload)
+		return wErr
 	}))
-	require.NoError(t, err)
 
-	readResp, err := client.Read(ctx, connect.NewRequest(&storagev1.ReadRequest{
+	readResp, err := client.ReadBranchNode(ctx, connect.NewRequest(&storagev1.ReadBranchNodeRequest{
 		DiskId: diskID,
 		Branch: defaultBranch(),
 		Ino:    fileIno,
@@ -286,6 +271,14 @@ func TestObservability_EndToEndRPC_ExportsFineBucketMetricsSpansAndJSONLogs(t *t
 	}))
 	require.NoError(t, err)
 	require.Equal(t, payload, readResp.Msg.GetData())
+
+	commitMsg := strings.Repeat("c", 2048)
+	_, err = client.CreateCommit(ctx, connect.NewRequest(&storagev1.CreateCommitRequest{
+		DiskId:  diskID,
+		Branch:  defaultBranch(),
+		Message: commitMsg,
+	}))
+	require.NoError(t, err)
 
 	unsampledTraceID, err := trace.TraceIDFromHex("4bf92f3577b34da6a3ce929d0e0e4736")
 	require.NoError(t, err)
@@ -313,7 +306,7 @@ func TestObservability_EndToEndRPC_ExportsFineBucketMetricsSpansAndJSONLogs(t *t
 
 	fams, err := obsRT.Registry().Gather()
 	require.NoError(t, err)
-	assertMetricFamiliesFineBuckets(t, fams, float64(len(payload)), float64(len(payload)))
+	assertMetricFamiliesFineBuckets(t, fams, float64(len(commitMsg)), float64(len(payload)))
 
 	adminReq := httptest.NewRequest(http.MethodGet, "/metrics", http.NoBody)
 	adminRec := httptest.NewRecorder()
@@ -435,15 +428,16 @@ func TestObservability_SlowRPCWarningThresholds(t *testing.T) {
 		}
 	}
 
+	const nonControlProc = "/storage.v1.StorageService/CustomFastOp"
 	ctrlReq := connect.NewRequest(&storagev1.CreateDiskRequest{Name: "d", MaxBytes: 4096})
-	dataReq := connect.NewRequest(&storagev1.ReadRequest{DiskId: validTestDiskUUID, Branch: defaultBranch(), Ino: 2, Size: 64})
+	dataReq := connect.NewRequest(&storagev1.ReadBranchNodeRequest{DiskId: validTestDiskUUID, Branch: defaultBranch(), Ino: 2, Size: 64})
 
 	nextOK := func(_ context.Context, _ connect.AnyRequest) (connect.AnyResponse, error) {
-		return connect.NewResponse(&storagev1.ReadResponse{}), nil
+		return connect.NewResponse(&storagev1.ReadBranchNodeResponse{}), nil
 	}
 
 	dataSlow := newStorageObservabilityInterceptorWithClock(logger, makeClock(SlowStorageRPCThreshold+time.Millisecond))
-	_, err := dataSlow(nextOK)(context.Background(), withSpecProcedure(dataReq, storagev1connect.StorageServiceReadProcedure))
+	_, err := dataSlow(nextOK)(context.Background(), withSpecProcedure(dataReq, nonControlProc))
 	require.NoError(t, err)
 
 	ctrlFast := newStorageObservabilityInterceptorWithClock(logger, makeClock(SlowStorageRPCThreshold+time.Millisecond))
@@ -452,7 +446,7 @@ func TestObservability_SlowRPCWarningThresholds(t *testing.T) {
 
 	recs := logBuf.Records(t)
 	require.Len(t, recs, 1)
-	require.Equal(t, storagev1connect.StorageServiceReadProcedure, recs[0][slogx.DefaultProcedureKey])
+	require.Equal(t, nonControlProc, recs[0][slogx.DefaultProcedureKey])
 	require.Equal(t, "slow storage rpc", recs[0]["msg"])
 }
 

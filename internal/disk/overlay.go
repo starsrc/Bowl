@@ -1450,3 +1450,52 @@ func (d *DiskStore) ReadCommitNode(_ context.Context, commitID uuid.UUID, ino ui
 		return CommitNodeResult{}, ErrInvalid
 	}
 }
+
+func (d *DiskStore) ReadBranchNode(_ context.Context, branch string, ino uint64, offset int64, size int) (CommitNodeResult, error) {
+	if d.closing.Load() {
+		return CommitNodeResult{}, ErrClosed
+	}
+	if branch == "" || ino == 0 || ino > math.MaxInt64 || offset < 0 || size < 0 {
+		return CommitNodeResult{}, ErrInvalid
+	}
+	snap, snapGen := d.newReadSnapshot()
+	defer func() { _ = snap.Close() }()
+
+	bm, err := readBranchMeta(snap, d.keys, branch)
+	if err != nil {
+		return CommitNodeResult{}, err
+	}
+	var cursor branchLayerCursor
+	d.initBranchCursor(&cursor, snap, bm, snapGen)
+
+	inode, err := cursor.getInode(ino)
+	if err != nil {
+		return CommitNodeResult{}, err
+	}
+
+	switch inode.Mode & ModeTypeMask {
+	case ModeDir:
+		return CommitNodeResult{}, ErrIsDir
+	case ModeSymlink:
+		return CommitNodeResult{
+			Mode:          inode.Mode,
+			FileSize:      inode.Size,
+			EOF:           true,
+			SymlinkTarget: append([]byte(nil), inode.SymlinkTarget...),
+		}, nil
+	case ModeRegular:
+		data, readErr := d.readRegularExtentsCursor(snap, &cursor, inode, offset, size, nil)
+		if readErr != nil {
+			return CommitNodeResult{}, readErr
+		}
+		eof := uint64(offset) >= inode.Size || uint64(offset)+uint64(len(data)) >= inode.Size
+		return CommitNodeResult{
+			Mode:     inode.Mode,
+			FileSize: inode.Size,
+			Data:     data,
+			EOF:      eof,
+		}, nil
+	default:
+		return CommitNodeResult{}, ErrInvalid
+	}
+}

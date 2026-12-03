@@ -142,6 +142,7 @@ func newRootCmd(rt *cliRuntime, args []string, stdout, stderr io.Writer) *cobra.
 		newCommitCmd(rt, rootOpts),
 		newLeaseCmd(rt, rootOpts),
 		newDiffCmd(rt, rootOpts),
+		newBlkCmd(rt, rootOpts),
 		newMountCmd(rt, rootOpts),
 		newUmountCmd(rt, rootOpts),
 		newStatsCmd(rt, rootOpts),

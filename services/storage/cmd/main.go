@@ -18,6 +18,7 @@ import (
 
 	"github.com/starsrc/pkg/observability"
 
+	"github.com/starsrc/bowl/internal/blk"
 	"github.com/starsrc/bowl/internal/disk"
 	"github.com/starsrc/bowl/internal/syncer"
 	"github.com/starsrc/bowl/internal/syncer/s3store"
@@ -74,6 +75,7 @@ type cleanupHook struct {
 
 type shutdownObserverHooks struct {
 	onWorkspaceDrain func(ctx context.Context, nodeAlive func(context.Context) bool, activeSessions int)
+	onBlkDetachAll   func(ctx context.Context, nodeAlive func(context.Context) bool)
 	onVFSUnmountAll  func(ctx context.Context, nodeAlive func(context.Context) bool)
 	onSyncDrain      func()
 	onNodeClose      func()
@@ -157,6 +159,7 @@ func runWithConfigAndHooks(ctx context.Context, cfg *config.Config, hooks shutdo
 	})
 
 	vfsManager := vfs.NewManager(node, obsRT.Logger())
+	blkManager := blk.NewManager(node, obsRT.Logger())
 
 	var (
 		syncEngine  *syncer.Syncer
@@ -231,6 +234,15 @@ func runWithConfigAndHooks(ctx context.Context, cfg *config.Config, hooks shutdo
 		}
 		return vfsManager.UnmountAll(stopCtx)
 	})
+	addCleanup("blk devices", func(stopCtx context.Context) error {
+		if hooks.onBlkDetachAll != nil {
+			hooks.onBlkDetachAll(stopCtx, func(checkCtx context.Context) bool {
+				_, listErr := node.ListDisks(checkCtx, disk.ListDisksQuery{})
+				return listErr == nil
+			})
+		}
+		return blkManager.DetachAll(stopCtx)
+	})
 
 	servers := []namedServer{
 		{name: "public", server: srv.HTTPServer()},
@@ -241,6 +253,7 @@ func runWithConfigAndHooks(ctx context.Context, cfg *config.Config, hooks shutdo
 	if cfg.HostMount.Enabled() {
 		hostSrv, hostErr := hostmount.NewServer(hostmount.Options{
 			Manager:           hostmount.NewVFSManagerAdapter(vfsManager),
+			BlkManager:        hostmount.NewBlkManagerAdapter(blkManager),
 			MountRoot:         cfg.HostMount.MountRoot(),
 			ReadHeaderTimeout: cfg.ReadHeaderTimeout(),
 			Logger:            obsRT.Logger(),

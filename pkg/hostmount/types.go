@@ -9,13 +9,17 @@ const (
 	DefaultSocketPath = "/run/bowl/host.sock"
 	EnvHostSocket     = "BOWL_HOST_SOCKET"
 
-	PathMounts  = "/v1/mounts"
-	PathUnmount = "/v1/unmount"
+	PathMounts     = "/v1/mounts"
+	PathUnmount    = "/v1/unmount"
+	PathBlkAttach  = "/v1/blk/attach"
+	PathBlkDetach  = "/v1/blk/detach"
+	PathBlkDevices = "/v1/blk/devices"
 
 	CodeInvalidArgument  = "EINVAL"
 	CodePermissionDenied = "EACCES"
 	CodeNotFound         = "ENOENT"
 	CodeBusy             = "EBUSY"
+	CodeNoDevice         = "ENODEV"
 	CodeInternal         = "EIO"
 )
 
@@ -61,6 +65,46 @@ type UnmountResponse struct {
 
 type ListMountsResponse struct {
 	Mounts []MountInfo `json:"mounts"`
+}
+
+type BlkAttachRequest struct {
+	DiskID   string `json:"disk_id"`
+	Branch   string `json:"branch,omitempty"`
+	ReadOnly bool   `json:"read_only,omitempty"`
+	Force    bool   `json:"force,omitempty"`
+}
+
+type BlkDeviceInfo struct {
+	MountID          string    `json:"mount_id"`
+	DiskID           string    `json:"disk_id"`
+	Branch           string    `json:"branch"`
+	DeviceID         uint32    `json:"device_id"`
+	DevicePath       string    `json:"device_path"`
+	VirtualSizeBytes uint64    `json:"virtual_size_bytes"`
+	ReadOnly         bool      `json:"read_only"`
+	Epoch            uint64    `json:"epoch"`
+	AttachedAt       time.Time `json:"attached_at"`
+	Fenced           bool      `json:"fenced"`
+}
+
+type BlkAttachResponse struct {
+	Device BlkDeviceInfo `json:"device"`
+}
+
+type BlkDetachRequest struct {
+	DevicePath string `json:"device_path,omitempty"`
+	MountID    string `json:"mount_id,omitempty"`
+	Force      bool   `json:"force,omitempty"`
+}
+
+type BlkDetachResponse struct {
+	Detached   bool   `json:"detached"`
+	DevicePath string `json:"device_path,omitempty"`
+	MountID    string `json:"mount_id,omitempty"`
+}
+
+type BlkListDevicesResponse struct {
+	Devices []BlkDeviceInfo `json:"devices"`
 }
 
 type APIError struct {

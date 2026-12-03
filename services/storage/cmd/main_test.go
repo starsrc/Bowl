@@ -839,3 +839,121 @@ func TestStep32_RunWithConfig_GivenWorkspaceServer_WhenShutdownOccurs_ThenDrains
 	require.NoError(t, err)
 	require.Empty(t, mounts, "workspace session drain must release mount leases before node close")
 }
+
+func TestStep43_RunWithConfig_GivenHostMountSocket_WhenShutdownOccurs_ThenDrainsBlkDevicesBeforeNodeCloseAndIsolatesTCP(t *testing.T) {
+	pubPort := reserveFreePort(t)
+	adminPort := reserveFreePort(t)
+	pubAddr := net.JoinHostPort("127.0.0.1", strconv.Itoa(pubPort))
+	adminAddr := net.JoinHostPort("127.0.0.1", strconv.Itoa(adminPort))
+
+	sockDir, err := os.MkdirTemp("/tmp", "bowl-main-blk-*")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
+	sockPath := filepath.Join(sockDir, "host.sock")
+
+	obsCfg := observability.DefaultConfig()
+	obsCfg.AdminAddr = "off"
+	obsCfg.MetricsEnabled = false
+	obsCfg.OtelEnabled = false
+
+	cfg := &config.Config{
+		ServerConfig: config.ServerConfig{
+			ServerHost:              "127.0.0.1",
+			ServerPort:              pubPort,
+			InternalServerHost:      "127.0.0.1",
+			InternalServerPort:      adminPort,
+			ServerReadHeaderTimeout: time.Second,
+			ServerStopTimeout:       3 * time.Second,
+			ServerReadMaxBytes:      config.DefaultServerReadMaxBytes,
+		},
+		EnvConfig: obsCfg,
+		Meta: config.MetaConfig{
+			AtimeModeVal:              config.DefaultAtimeMode,
+			EntryTimeoutSecondsVal:    config.DefaultEntryTimeoutSeconds,
+			AttrTimeoutSecondsVal:     config.DefaultAttrTimeoutSeconds,
+			DirEntryTimeoutSecondsVal: config.DefaultDirEntryTimeoutSeconds,
+			DiskIdleTTLVal:            config.DefaultDiskIdleTTL,
+			GCIdleTTLVal:              0,
+			StorageDataDirVal:         t.TempDir(),
+		},
+		HostMount: config.HostMountConfig{
+			SocketPathVal: sockPath,
+		},
+	}
+
+	var (
+		mu              sync.Mutex
+		events          []string
+		udsClosedAtBlk  bool
+		nodeAliveAtBlk  bool
+		nodeClosedAfter bool
+	)
+	record := func(ev string) {
+		mu.Lock()
+		events = append(events, ev)
+		mu.Unlock()
+	}
+
+	hooks := shutdownObserverHooks{
+		onBlkDetachAll: func(ctx context.Context, nodeAlive func(context.Context) bool) {
+			record("blk_detach_all")
+			_, dialErr := net.DialTimeout("unix", sockPath, 100*time.Millisecond)
+			udsClosedAtBlk = dialErr != nil
+			nodeAliveAtBlk = nodeAlive(ctx)
+		},
+		onVFSUnmountAll: func(context.Context, func(context.Context) bool) {
+			record("vfs_unmount_all")
+		},
+		onSyncDrain: func() {
+			record("sync_drain")
+		},
+		onNodeClose: func() {
+			record("node_close")
+			nodeClosedAfter = true
+		},
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- runWithConfigAndHooks(ctx, cfg, hooks)
+	}()
+
+	udsClient := hostclient.NewClient(sockPath)
+	defer udsClient.CloseIdleConnections()
+	require.Eventually(t, func() bool {
+		devs, listErr := udsClient.ListBlockDevices(context.Background())
+		return listErr == nil && len(devs) == 0
+	}, 3*time.Second, 15*time.Millisecond)
+
+	httpClient := &http.Client{Timeout: time.Second}
+	for _, targetURL := range []string{
+		"http://" + pubAddr + hostclient.PathBlkAttach,
+		"http://" + pubAddr + hostclient.PathBlkDetach,
+		"http://" + pubAddr + hostclient.PathBlkDevices,
+		"http://" + adminAddr + hostclient.PathBlkAttach,
+		"http://" + adminAddr + hostclient.PathBlkDetach,
+		"http://" + adminAddr + hostclient.PathBlkDevices,
+	} {
+		req, reqErr := http.NewRequestWithContext(context.Background(), http.MethodGet, targetURL, http.NoBody)
+		require.NoError(t, reqErr)
+		resp, doErr := httpClient.Do(req)
+		require.NoError(t, doErr)
+		_ = resp.Body.Close()
+		require.Equal(t, http.StatusNotFound, resp.StatusCode, "TCP endpoint %s must never expose blk routes", targetURL)
+	}
+
+	cancel()
+	select {
+	case gotErr := <-errCh:
+		require.NoError(t, gotErr)
+	case <-time.After(5 * time.Second):
+		t.Fatal("runWithConfigAndHooks did not finish shutdown cleanly")
+	}
+
+	require.True(t, udsClosedAtBlk, "host UDS server must shut down before blkManager.DetachAll")
+	require.True(t, nodeAliveAtBlk, "node store must remain open during blkManager.DetachAll")
+	require.True(t, nodeClosedAfter)
+	require.Equal(t, []string{"blk_detach_all", "vfs_unmount_all", "sync_drain", "node_close"}, events)
+}

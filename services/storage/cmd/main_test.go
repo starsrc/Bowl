@@ -24,6 +24,7 @@ import (
 
 	storagev1 "github.com/starsrc/bowl/gen/go/storage/v1"
 	"github.com/starsrc/bowl/gen/go/storage/v1/storagev1connect"
+	hostclient "github.com/starsrc/bowl/pkg/hostmount"
 	"github.com/starsrc/bowl/services/storage/internal/config"
 )
 
@@ -494,4 +495,185 @@ func TestRunWithConfig_GivenS3Config_WhenShutdownOccursDuringSync_ThenCancelsBas
 	case <-time.After(5 * time.Second):
 		t.Fatal("runWithConfig did not finish draining and closing cleanly")
 	}
+}
+
+func TestRunWithConfig_GivenHostMountSocket_WhenRunning_ThenServesUDS0600AndNeverExposesRoutesOnTCP(t *testing.T) {
+	pubPort := reserveFreePort(t)
+	adminPort := reserveFreePort(t)
+	pubAddr := net.JoinHostPort("127.0.0.1", strconv.Itoa(pubPort))
+	adminAddr := net.JoinHostPort("127.0.0.1", strconv.Itoa(adminPort))
+
+	sockDir, err := os.MkdirTemp("/tmp", "bowl-main-uds-*")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
+	sockPath := filepath.Join(sockDir, "host.sock")
+
+	obsCfg := observability.DefaultConfig()
+	obsCfg.AdminAddr = "off"
+	obsCfg.MetricsEnabled = false
+	obsCfg.OtelEnabled = false
+
+	cfg := &config.Config{
+		ServerConfig: config.ServerConfig{
+			ServerHost:              "127.0.0.1",
+			ServerPort:              pubPort,
+			InternalServerHost:      "127.0.0.1",
+			InternalServerPort:      adminPort,
+			ServerReadHeaderTimeout: time.Second,
+			ServerStopTimeout:       3 * time.Second,
+			ServerReadMaxBytes:      config.DefaultServerReadMaxBytes,
+		},
+		EnvConfig: obsCfg,
+		Meta: config.MetaConfig{
+			AtimeModeVal:              config.DefaultAtimeMode,
+			EntryTimeoutSecondsVal:    config.DefaultEntryTimeoutSeconds,
+			AttrTimeoutSecondsVal:     config.DefaultAttrTimeoutSeconds,
+			DirEntryTimeoutSecondsVal: config.DefaultDirEntryTimeoutSeconds,
+			DiskIdleTTLVal:            config.DefaultDiskIdleTTL,
+			GCIdleTTLVal:              0,
+			StorageDataDirVal:         t.TempDir(),
+		},
+		HostMount: config.HostMountConfig{
+			SocketPathVal: sockPath,
+		},
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- runWithConfig(ctx, cfg)
+	}()
+
+	udsClient := hostclient.NewClient(sockPath)
+	defer udsClient.CloseIdleConnections()
+
+	require.Eventually(t, func() bool {
+		mounts, listErr := udsClient.ListMounts(context.Background())
+		return listErr == nil && len(mounts) == 0
+	}, 3*time.Second, 15*time.Millisecond)
+
+	fi, err := os.Lstat(sockPath)
+	require.NoError(t, err)
+	require.NotZero(t, fi.Mode()&os.ModeSocket)
+	require.Equal(t, os.FileMode(0o600), fi.Mode().Perm())
+
+	httpClient := &http.Client{Timeout: time.Second}
+	for _, targetURL := range []string{
+		"http://" + pubAddr + hostclient.PathMounts,
+		"http://" + pubAddr + hostclient.PathUnmount,
+		"http://" + adminAddr + hostclient.PathMounts,
+		"http://" + adminAddr + hostclient.PathUnmount,
+	} {
+		req, reqErr := http.NewRequestWithContext(context.Background(), http.MethodGet, targetURL, http.NoBody)
+		require.NoError(t, reqErr)
+		resp, doErr := httpClient.Do(req)
+		require.NoError(t, doErr)
+		_ = resp.Body.Close()
+		require.Equal(t, http.StatusNotFound, resp.StatusCode, "TCP endpoint %s must never expose host mount routes", targetURL)
+	}
+
+	cancel()
+	select {
+	case gotErr := <-errCh:
+		require.NoError(t, gotErr)
+	case <-time.After(5 * time.Second):
+		t.Fatal("runWithConfig did not exit cleanly after context cancel")
+	}
+}
+
+func TestRunWithConfig_GivenHostMountSocket_WhenShutdownOccurs_ThenClosesUDSAndDrainsVFSBeforeNodeClose(t *testing.T) {
+	pubPort := reserveFreePort(t)
+	adminPort := reserveFreePort(t)
+
+	sockDir, err := os.MkdirTemp("/tmp", "bowl-main-lifo-*")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
+	sockPath := filepath.Join(sockDir, "host.sock")
+
+	obsCfg := observability.DefaultConfig()
+	obsCfg.AdminAddr = "off"
+	obsCfg.MetricsEnabled = false
+	obsCfg.OtelEnabled = false
+
+	cfg := &config.Config{
+		ServerConfig: config.ServerConfig{
+			ServerHost:              "127.0.0.1",
+			ServerPort:              pubPort,
+			InternalServerHost:      "127.0.0.1",
+			InternalServerPort:      adminPort,
+			ServerReadHeaderTimeout: time.Second,
+			ServerStopTimeout:       3 * time.Second,
+			ServerReadMaxBytes:      config.DefaultServerReadMaxBytes,
+		},
+		EnvConfig: obsCfg,
+		Meta: config.MetaConfig{
+			AtimeModeVal:              config.DefaultAtimeMode,
+			EntryTimeoutSecondsVal:    config.DefaultEntryTimeoutSeconds,
+			AttrTimeoutSecondsVal:     config.DefaultAttrTimeoutSeconds,
+			DirEntryTimeoutSecondsVal: config.DefaultDirEntryTimeoutSeconds,
+			DiskIdleTTLVal:            config.DefaultDiskIdleTTL,
+			GCIdleTTLVal:              0,
+			StorageDataDirVal:         t.TempDir(),
+		},
+		HostMount: config.HostMountConfig{
+			SocketPathVal: sockPath,
+		},
+	}
+
+	var (
+		mu              sync.Mutex
+		events          []string
+		udsClosedAtVFS  bool
+		nodeAliveAtVFS  bool
+		nodeClosedAfter bool
+	)
+	record := func(ev string) {
+		mu.Lock()
+		events = append(events, ev)
+		mu.Unlock()
+	}
+
+	hooks := shutdownObserverHooks{
+		onVFSUnmountAll: func(ctx context.Context, nodeAlive func(context.Context) bool) {
+			record("vfs_unmount_all")
+			_, dialErr := net.DialTimeout("unix", sockPath, 100*time.Millisecond)
+			udsClosedAtVFS = dialErr != nil
+			nodeAliveAtVFS = nodeAlive(ctx)
+		},
+		onSyncDrain: func() {
+			record("sync_drain")
+		},
+		onNodeClose: func() {
+			record("node_close")
+			nodeClosedAfter = true
+		},
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- runWithConfigAndHooks(ctx, cfg, hooks)
+	}()
+
+	udsClient := hostclient.NewClient(sockPath)
+	defer udsClient.CloseIdleConnections()
+	require.Eventually(t, func() bool {
+		_, listErr := udsClient.ListMounts(context.Background())
+		return listErr == nil
+	}, 3*time.Second, 15*time.Millisecond)
+
+	cancel()
+	select {
+	case gotErr := <-errCh:
+		require.NoError(t, gotErr)
+	case <-time.After(5 * time.Second):
+		t.Fatal("runWithConfigAndHooks did not finish shutdown cleanly")
+	}
+
+	require.True(t, udsClosedAtVFS, "host UDS server must shut down before vfsManager.UnmountAll")
+	require.True(t, nodeAliveAtVFS, "node store must remain open during vfsManager.UnmountAll")
+	require.True(t, nodeClosedAfter)
+	require.Equal(t, []string{"vfs_unmount_all", "sync_drain", "node_close"}, events)
 }

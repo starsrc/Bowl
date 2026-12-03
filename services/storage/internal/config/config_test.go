@@ -69,6 +69,8 @@ var isolatedConfigEnvKeys = []string{
 	"STORAGE_S3_PATH_STYLE",
 	"STORAGE_S3_MAX_CONCURRENT_SYNCS",
 	"STORAGE_S3_RESPONSE_HEADER_TIMEOUT",
+	"STORAGE_HOST_SOCKET",
+	"STORAGE_HOST_MOUNT_ROOT",
 }
 
 func runSubtests[T any](t *testing.T, cases []T, nameFn func(T) string, runFn func(*testing.T, T)) {

@@ -71,6 +71,11 @@ func (fs *RawFS) GetAttr(cancel <-chan struct{}, input *fuse.GetAttrIn, out *fus
 		fs.fillVirtualStatsAttr(&out.Attr)
 		return fuse.OK
 	}
+	if removed, ok := fs.handles.removedDirInode(input.NodeId); ok {
+		out.SetTimeout(0)
+		fs.fillAttrOut(out, removed)
+		return fuse.OK
+	}
 
 	ctx, done := fs.readContext(cancel)
 	defer done()
@@ -403,14 +408,18 @@ func (fs *RawFS) Rmdir(_ <-chan struct{}, header *fuse.InHeader, name string) (s
 	}
 
 	ctx := fs.writeContext()
-	var childIno uint64
+	var (
+		childInode disk.Inode
+		hasChild   bool
+	)
 	if fs.handles.anyOpenDirs() {
 		_ = fs.withDisk(ctx, func(ds *disk.DiskStore) error {
-			ent, _, err := ds.Lookup(ctx, fs.cfg.Branch, header.NodeId, name)
+			_, got, err := ds.Lookup(ctx, fs.cfg.Branch, header.NodeId, name)
 			if err != nil {
 				return err
 			}
-			childIno = ent.Ino
+			childInode = got
+			hasChild = true
 			return nil
 		})
 	}
@@ -421,8 +430,8 @@ func (fs *RawFS) Rmdir(_ <-chan struct{}, header *fuse.InHeader, name string) (s
 	if status != fuse.OK {
 		return status
 	}
-	if childIno != 0 {
-		fs.handles.markRemovedDir(childIno)
+	if hasChild {
+		fs.handles.markRemovedDir(childInode)
 	}
 	return fuse.OK
 }
@@ -494,7 +503,7 @@ func (fs *RawFS) Rename(_ <-chan struct{}, input *fuse.RenameIn, oldName, newNam
 	}
 	if hasTarget && input.Flags&renameExchange == 0 {
 		if targetInode.Mode&disk.ModeTypeMask == disk.ModeDir {
-			fs.handles.markRemovedDir(targetInode.Ino)
+			fs.handles.markRemovedDir(targetInode)
 		} else if targetOpen {
 			fs.handles.markOrphan(targetInode.Ino)
 		}

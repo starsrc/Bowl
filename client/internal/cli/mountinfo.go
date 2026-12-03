@@ -161,15 +161,11 @@ func (rt *cliRuntime) findBranchMountpointInPoints(points []mountPoint, diskID, 
 		if !ok || !strings.EqualFold(parsedDiskID, targetDiskID) {
 			continue
 		}
-		if parsedBranch != "" {
-			if parsedBranch != branch {
-				continue
-			}
-		} else {
-			meta, hasMeta := rt.findMountMeta(point.path)
-			if !hasMeta || meta.Branch != branch {
-				continue
-			}
+		if parsedBranch == "" {
+			parsedBranch = defaultBranch
+		}
+		if parsedBranch != branch {
+			continue
 		}
 		if !found.Mounted || !point.readOnly {
 			found = DiskMountInfo{
@@ -183,6 +179,16 @@ func (rt *cliRuntime) findBranchMountpointInPoints(points []mountPoint, diskID, 
 		}
 	}
 	return found
+}
+
+func (rt *cliRuntime) canonicalMountpoint(mountpoint string) string {
+	if resolved, _, err := rt.resolveMountPoint(mountpoint); err == nil {
+		return resolved
+	}
+	if abs, err := filepath.Abs(mountpoint); err == nil {
+		return filepath.Clean(abs)
+	}
+	return filepath.Clean(mountpoint)
 }
 
 func splitAbsComponents(cleanAbs string) []string {

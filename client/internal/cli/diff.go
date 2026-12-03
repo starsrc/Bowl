@@ -14,7 +14,6 @@ import (
 	"github.com/spf13/cobra"
 	"go.opentelemetry.io/otel/attribute"
 
-	"github.com/starsrc/bowl/client/internal/fusefs"
 	"github.com/starsrc/bowl/client/internal/rpc"
 	storagev1 "github.com/starsrc/bowl/gen/go/storage/v1"
 	"github.com/starsrc/bowl/gen/go/storage/v1/storagev1connect"
@@ -109,7 +108,7 @@ var diffCmdSpec = diskSubcommandSpec{
 		flags := cmd.Flags()
 		flags.StringVar(&a.commitsRaw, "commits", "", "Compare two commits as <base>..<source>")
 		flags.BoolVar(&a.work, "work", false, "Compare a branch working layer against its head commit")
-		flags.StringVar(&a.branch, "branch", fusefs.DefaultBranch, "Branch name for --work diff mode")
+		flags.StringVar(&a.branch, "branch", defaultBranch, "Branch name for --work diff mode")
 		flags.StringVar(&a.prefix, "prefix", "", "Path prefix filter up to 4096 bytes")
 		flags.BoolVar(&a.conflictsOnly, "conflicts-only", false, "Return only entries with conflicts")
 		flags.BoolVarP(&a.patch, "patch", "p", false, "Render unified line diffs, symlink changes, and binary notices")

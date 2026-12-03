@@ -66,8 +66,9 @@ func NewObservabilityConfig(cfg *ObservabilityConfig) observability.Config {
 type Config struct {
 	ServerConfig
 	observability.EnvConfig
-	Meta MetaConfig
-	S3   S3Config
+	Meta      MetaConfig
+	S3        S3Config
+	HostMount HostMountConfig
 }
 
 var _ observability.AdminRouteConfig = (*Config)(nil)
@@ -104,6 +105,10 @@ func (c *Config) Validate() error {
 
 	if err := c.S3.Validate(); err != nil {
 		return fmt.Errorf("validate s3 config: %w", err)
+	}
+
+	if err := c.HostMount.Validate(); err != nil {
+		return fmt.Errorf("validate host mount config: %w", err)
 	}
 
 	return nil

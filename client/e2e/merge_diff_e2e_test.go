@@ -5,7 +5,6 @@ package e2e_test
 import (
 	"context"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -79,21 +78,10 @@ func TestClientE2E_ForkDiffPatchMergeAndFUSEMountVerification(t *testing.T) {
 	require.Equal(t, "m\n", string(gotMainOnly))
 }
 
-func forceLazyUnmountMountpoint(t *testing.T, mountpoint string) {
-	t.Helper()
-	if _, err := exec.LookPath("fusermount3"); err == nil {
-		out, umountErr := exec.Command("fusermount3", "-uz", mountpoint).CombinedOutput()
-		require.NoError(t, umountErr, "fusermount3 -uz 清理挂载点失败: %s", string(out))
-	} else {
-		out, umountErr := exec.Command("umount", "-l", mountpoint).CombinedOutput()
-		require.NoError(t, umountErr, "umount -l 清理挂载点失败: %s", string(out))
-	}
-	waitForUnmount(t, mountpoint, "懒卸载后 mountinfo 必须移除挂载点")
-}
-
 func TestClientE2E_MergeMountGateAndEvictFencing(t *testing.T) {
 	client := newTestStorageClient(t)
 	endpoint := getStorageEndpoint()
+	hostSock := getHostSocket()
 
 	t.Run("TargetReadOnlyFUSEMounted_BlocksDirectRPCWithEBUSY_AllowsDryRun", func(t *testing.T) {
 		diskID := createTestDisk(t, client).GetDiskId()
@@ -141,9 +129,13 @@ func TestClientE2E_MergeMountGateAndEvictFencing(t *testing.T) {
 		featOut := runBowlSuccess(t, "branch", "create", "rw-feat", "-d", diskID, "--from", "main", "--endpoint", endpoint, "-q")
 		featBranch := strings.TrimSpace(featOut)
 
-		featMP := t.TempDir()
-		runBowlSuccess(t, "mount", "--endpoint", endpoint, "--branch", featBranch, diskID, featMP)
-		t.Cleanup(func() { _ = exec.Command(getBowlBin(), "umount", "-f", featMP).Run() })
+		featMP := newTestMountPoint(t)
+		runBowlSuccess(t, "mount", "--host-socket", hostSock, "--branch", featBranch, diskID, featMP)
+		t.Cleanup(func() {
+			if isMounted(featMP) {
+				runBowlSuccess(t, "umount", "-f", "--host-socket", hostSock, featMP)
+			}
+		})
 		require.True(t, isMounted(featMP))
 
 		const wantContent = "live-fuse-payload\n"
@@ -152,7 +144,7 @@ func TestClientE2E_MergeMountGateAndEvictFencing(t *testing.T) {
 		mountedBlockedOut := runBowlExpectExit(t, 1, "branch", "merge", featBranch, "-d", diskID, "--endpoint", endpoint, "--into", "main")
 		require.Contains(t, mountedBlockedOut, "bowl lease list")
 
-		runBowlSuccess(t, "umount", featMP)
+		runBowlSuccess(t, "umount", "--host-socket", hostSock, featMP)
 		dirtyBlockedOut := runBowlExpectExit(t, 1, "branch", "merge", featBranch, "-d", diskID, "--endpoint", endpoint, "--into", "main")
 		require.Contains(t, dirtyBlockedOut, "EDIRTY")
 
@@ -167,44 +159,38 @@ func TestClientE2E_MergeMountGateAndEvictFencing(t *testing.T) {
 		require.Equal(t, wantContent, string(got))
 	})
 
-	t.Run("SIGKILLClientWithActiveLease_BlocksWithoutEvict_EvictThenMergeSucceeds", func(t *testing.T) {
+	t.Run("ActiveRWLeaseBlocksMerge_EvictFencesMountAndMergeSucceeds", func(t *testing.T) {
 		diskID := createTestDisk(t, client).GetDiskId()
 		mpMainInit, stopMainInit := mountWithCleanup(t, endpoint, diskID, "--branch", "main")
 		require.NoError(t, os.WriteFile(filepath.Join(mpMainInit, "base.txt"), []byte("base\n"), 0o644))
 		stopMainInit()
 		runBowlSuccess(t, "commit", "create", "-d", diskID, "--branch", "main", "--endpoint", endpoint, "-m", "base", "-q")
 
-		featOut := runBowlSuccess(t, "branch", "create", "kill9-feat", "-d", diskID, "--from", "main", "--endpoint", endpoint, "-q")
+		featOut := runBowlSuccess(t, "branch", "create", "evict-feat", "-d", diskID, "--from", "main", "--endpoint", endpoint, "-q")
 		featBranch := strings.TrimSpace(featOut)
 
 		mpFeat, stopFeat := mountWithCleanup(t, endpoint, diskID, "--branch", featBranch)
-		const wantContent = "after-kill9-evict-merge\n"
-		require.NoError(t, os.WriteFile(filepath.Join(mpFeat, "feat-kill9.txt"), []byte(wantContent), 0o644))
+		const wantContent = "after-evict-merge\n"
+		require.NoError(t, os.WriteFile(filepath.Join(mpFeat, "feat-evict.txt"), []byte(wantContent), 0o644))
 		stopFeat()
 		runBowlSuccess(t, "commit", "create", "-d", diskID, "--branch", featBranch, "--endpoint", endpoint, "-q")
 
-		mainMP := t.TempDir()
-		runBowlSuccess(t, "mount", "--endpoint", endpoint, "--branch", "main", diskID, mainMP)
-		t.Cleanup(func() {
-			_ = exec.Command("fusermount3", "-uz", mainMP).Run()
-			_ = os.Remove(mountMetaPath(t, mainMP))
-		})
-		daemonPID := findBowlDaemonPID(t, mainMP)
-		require.NoError(t, syscall.Kill(daemonPID, syscall.SIGKILL))
-		waitForProcessExit(t, daemonPID)
-		forceLazyUnmountMountpoint(t, mainMP)
-		require.False(t, isMounted(mainMP))
+		mainMP, stopMain := mountWithCleanup(t, endpoint, diskID, "--branch", "main", "--direct-io")
+		defer stopMain()
 
 		blockedOut := runBowlExpectExit(t, 1, "branch", "merge", featBranch, "-d", diskID, "--endpoint", endpoint, "--into", "main")
 		require.Contains(t, blockedOut, "bowl lease list")
 
 		runBowlSuccess(t, "lease", "evict", "-d", diskID, "--branch", "main", "--endpoint", endpoint)
+		require.ErrorIs(t, os.WriteFile(filepath.Join(mainMP, "blocked.txt"), []byte("fenced"), 0o644), syscall.EBUSY)
+		stopMain()
+
 		mergedOut := runBowlSuccess(t, "branch", "merge", featBranch, "-d", diskID, "--endpoint", endpoint, "--into", "main")
 		require.Contains(t, mergedOut, diskID)
 
 		mpVerify, stopVerify := mountWithCleanup(t, endpoint, diskID, "--branch", "main")
 		defer stopVerify()
-		got, err := os.ReadFile(filepath.Join(mpVerify, "feat-kill9.txt"))
+		got, err := os.ReadFile(filepath.Join(mpVerify, "feat-evict.txt"))
 		require.NoError(t, err)
 		require.Equal(t, wantContent, string(got))
 	})

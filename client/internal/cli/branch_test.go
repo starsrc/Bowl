@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -11,7 +10,6 @@ import (
 	"github.com/stretchr/testify/require"
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
 
-	"github.com/starsrc/bowl/client/internal/fusefs"
 	storagev1 "github.com/starsrc/bowl/gen/go/storage/v1"
 )
 
@@ -211,47 +209,4 @@ func TestBranchMerge_GivenSuccessDirtyAndConflict_HandlesQuietJSONAndDiagnostics
 	require.NotNil(t, mergeRes.ConflictReport)
 	require.Equal(t, lcaUUID, mergeRes.ConflictReport.LCACommitID)
 	require.Equal(t, uint64(2), mergeRes.ConflictReport.TotalConflicts)
-}
-
-func TestMount_GivenBranchFlag_CallsMountBranchAndPersistsBranchInMountMeta(t *testing.T) {
-	withCleanOTelAndLogger(t)
-	rt := defaultCLIRuntime()
-	setStageDirTmpfsStub(rt, false)
-	setMissingMountInfo(t, rt)
-	metaDir := t.TempDir()
-	setTempMountMetaDirs(rt, metaDir)
-	mp := t.TempDir()
-	stageDir := t.TempDir()
-
-	storage := newFakeStorage()
-	storage.seedDisk(testDiskID1, "branch-mount", 1<<30, 0)
-	storage.seedBranch(testDiskID1, "dev", fakeCommitUUID(1), 0)
-	setMountStorageFake(rt, storage)
-
-	var gotMeta mountMeta
-	var gotMetaOK bool
-	var gotCfg fusefs.Config
-	rt.serveFUSE = func(_ context.Context, _ *fusefs.RawFS, cfg *fusefs.Config, _ string, ready func()) error {
-		gotCfg = *cfg
-		ready()
-		gotMeta, gotMetaOK = rt.findMountMeta(mp)
-		return nil
-	}
-
-	code, _, errOut := runCLIWithRuntime(rt,
-		"--endpoint", "http://127.0.0.1:9000",
-		"mount", testDiskID1, mp,
-		"--branch", "dev",
-		"-f",
-		"--stage-dir", stageDir,
-		"--admin-addr", "off",
-	)
-	require.Equal(t, 0, code, errOut)
-	require.True(t, gotMetaOK)
-	require.Equal(t, "dev", gotMeta.Branch)
-	require.Equal(t, "dev", gotCfg.Branch)
-	reqs := storage.getMountReqs()
-	require.Len(t, reqs, 1)
-	require.Equal(t, testDiskID1, reqs[0].GetDiskId())
-	require.Equal(t, "dev", reqs[0].GetBranch())
 }

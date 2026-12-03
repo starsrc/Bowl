@@ -27,12 +27,17 @@ import (
 	storagev1 "github.com/starsrc/bowl/gen/go/storage/v1"
 )
 
+const (
+	fsImmutableFl = 0x00000010
+	fsAppendFl    = 0x00000020
+)
+
 func TestVFS_PosixRWDirectMmapExecAndTmpfile(t *testing.T) {
 	client := newTestStorageClient(t)
 	endpoint := getStorageEndpoint()
 	disk := createTestDisk(t, client)
 	diskID := disk.GetDiskId()
-	mountpoint, stop := mountWithCleanup(t, endpoint, diskID, "--debug")
+	mountpoint, stop := mountWithCleanup(t, endpoint, diskID)
 
 	const totalSize = 10 * 1024 * 1024
 	model := deterministicPayload("posix-10m", totalSize)
@@ -136,6 +141,35 @@ func TestVFS_PosixRWDirectMmapExecAndTmpfile(t *testing.T) {
 	namedTmp := filepath.Join(mountpoint, "tmpfile-named.bin")
 	require.NoError(t, unix.Linkat(unix.AT_FDCWD, fmt.Sprintf("/proc/self/fd/%d", tmpFD), unix.AT_FDCWD, namedTmp, unix.AT_SYMLINK_FOLLOW))
 	require.NoError(t, unix.Close(tmpFD))
+
+	flagFile := filepath.Join(mountpoint, "fsflags.txt")
+	require.NoError(t, os.WriteFile(flagFile, []byte("base:"), 0o644))
+	flagFD, err := unix.Open(flagFile, unix.O_RDONLY, 0)
+	require.NoError(t, err)
+	require.NoError(t, unix.IoctlSetPointerInt(flagFD, unix.FS_IOC_SETFLAGS, fsAppendFl))
+	gotFlags, err := unix.IoctlGetInt(flagFD, unix.FS_IOC_GETFLAGS)
+	require.NoError(t, err)
+	require.Equal(t, fsAppendFl, gotFlags)
+	af, err := os.OpenFile(flagFile, os.O_WRONLY|os.O_APPEND, 0)
+	require.NoError(t, err)
+	_, err = af.WriteString("appended")
+	require.NoError(t, err)
+	require.NoError(t, af.Close())
+	nonApp, err := os.OpenFile(flagFile, os.O_RDWR, 0)
+	require.NoError(t, err)
+	_, err = nonApp.WriteAt([]byte("X"), 0)
+	require.ErrorIs(t, err, syscall.EPERM)
+	require.NoError(t, nonApp.Close())
+	require.NoError(t, unix.IoctlSetPointerInt(flagFD, unix.FS_IOC_SETFLAGS, fsImmutableFl))
+	require.ErrorIs(t, os.Remove(flagFile), syscall.EPERM)
+	require.NoError(t, unix.IoctlSetPointerInt(flagFD, unix.FS_IOC_SETFLAGS, 0))
+	require.NoError(t, unix.Close(flagFD))
+
+	statsRaw, err := os.ReadFile(filepath.Join(mountpoint, ".stats"))
+	require.NoError(t, err)
+	require.Contains(t, string(statsRaw), "vfs.write_bytes:")
+	statsCLI := runBowlSuccess(t, "stats", mountpoint)
+	require.Contains(t, statsCLI, "op.lookup:")
 	stop()
 
 	remountMP, stopRemount := mountWithCleanup(t, endpoint, diskID)
@@ -149,7 +183,7 @@ func TestVFS_PosixDirLinksRenameAndXattr(t *testing.T) {
 	client := newTestStorageClient(t)
 	endpoint := getStorageEndpoint()
 	disk := createTestDisk(t, client)
-	mountpoint, stop := mountWithCleanup(t, endpoint, disk.GetDiskId(), "--debug")
+	mountpoint, stop := mountWithCleanup(t, endpoint, disk.GetDiskId(), "--allow-other")
 
 	var rootBefore unix.Stat_t
 	require.NoError(t, unix.Stat(mountpoint, &rootBefore))
@@ -222,10 +256,15 @@ func TestVFS_PosixDirLinksRenameAndXattr(t *testing.T) {
 	require.Equal(t, binVal, gotVal[:n])
 
 	capVal := []byte{0x01, 0x00, 0x00, 0x02, 0x00, 0x20, 0x00, 0x00, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}
+	require.NoError(t, unix.Chmod(xattrFile, 0o6777))
 	requireXattrAbsent(t, xattrFile, "security.capability")
 	require.NoError(t, unix.Setxattr(xattrFile, "security.capability", capVal, 0))
 	requireXattrPresent(t, xattrFile, "security.capability")
-	require.NoError(t, os.WriteFile(xattrFile, []byte("killpriv"), 0o755))
+	killCode, _, killErr := runAs(t, 65534, 65534, "/bin/sh", "-c", fmt.Sprintf("printf killpriv >> %q", xattrFile))
+	require.Equal(t, 0, killCode, "unprivileged write failed: %s", killErr)
+	var afterKill unix.Stat_t
+	require.NoError(t, unix.Stat(xattrFile, &afterKill))
+	require.Zero(t, afterKill.Mode&uint32(syscall.S_ISUID|syscall.S_ISGID))
 	requireXattrAbsent(t, xattrFile, "security.capability")
 	stop()
 
@@ -312,12 +351,8 @@ func TestVFS_PosixFlockAndMultiUserPermissions(t *testing.T) {
 	client := newTestStorageClient(t)
 	disk := createTestDisk(t, client)
 
-	mountpoint := t.TempDir()
-	require.NoError(t, os.Chmod(filepath.Dir(mountpoint), 0o755))
-	require.NoError(t, os.Chmod(mountpoint, 0o755))
-	cmd, _, stderr := startBowlMount(t, getStorageEndpoint(), disk.GetDiskId(), mountpoint, "--allow-other")
-	waitForMount(t, mountpoint, "挂载失败: %s", stderr.String())
-	t.Cleanup(func() { stopBowlMountGracefully(t, cmd, mountpoint) })
+	mountpoint, stop := mountWithCleanup(t, getStorageEndpoint(), disk.GetDiskId(), "--allow-other")
+	defer stop()
 
 	flockPath := filepath.Join(mountpoint, "flock.txt")
 	require.NoError(t, os.WriteFile(flockPath, nil, 0o644))
@@ -325,7 +360,7 @@ func TestVFS_PosixFlockAndMultiUserPermissions(t *testing.T) {
 	require.NoError(t, err)
 	fB, err := os.OpenFile(flockPath, os.O_RDWR, 0)
 	require.NoError(t, err)
-	t.Cleanup(func() { _ = fB.Close() })
+	defer func() { _ = fB.Close() }()
 
 	require.NoError(t, unix.Flock(int(fA.Fd()), unix.LOCK_EX|unix.LOCK_NB))
 	dupFD, err := unix.Dup(int(fA.Fd()))

@@ -147,6 +147,10 @@ func (m *Mount) runLeaseLoop(ctx context.Context, interval time.Duration) {
 }
 
 func (m *Mount) Unmount(ctx context.Context) error {
+	return m.UnmountWithForce(ctx, false)
+}
+
+func (m *Mount) UnmountWithForce(ctx context.Context, force bool) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -160,6 +164,15 @@ func (m *Mount) Unmount(ctx context.Context) error {
 
 	m.unmounting.Store(true)
 	unmountErr := m.server.Unmount()
+	if unmountErr != nil && force {
+		detachFn := lazyDetachMount
+		if m.manager != nil && m.manager.detachMount != nil {
+			detachFn = m.manager.detachMount
+		}
+		if detachErr := detachFn(m.mountPoint); detachErr == nil {
+			unmountErr = nil
+		}
+	}
 	select {
 	case <-m.serveDone:
 		unmountErr = nil
@@ -204,9 +217,10 @@ func (m *Mount) Unmount(ctx context.Context) error {
 }
 
 type Manager struct {
-	node    *disk.NodeStore
-	logger  *slog.Logger
-	factory serverFactory
+	node        *disk.NodeStore
+	logger      *slog.Logger
+	factory     serverFactory
+	detachMount func(string) error
 
 	mu      sync.Mutex
 	byPoint map[string]*Mount
@@ -219,12 +233,13 @@ func NewManager(node *disk.NodeStore, logger *slog.Logger) *Manager {
 		logger = slog.Default()
 	}
 	return &Manager{
-		node:    node,
-		logger:  logger,
-		factory: defaultServerFactory,
-		byPoint: make(map[string]*Mount),
-		byID:    make(map[uuid.UUID]*Mount),
-		pending: make(map[string]struct{}),
+		node:        node,
+		logger:      logger,
+		factory:     defaultServerFactory,
+		detachMount: lazyDetachMount,
+		byPoint:     make(map[string]*Mount),
+		byID:        make(map[uuid.UUID]*Mount),
+		pending:     make(map[string]struct{}),
 	}
 }
 
@@ -384,6 +399,13 @@ func (m *Manager) Get(mountPoint string) (*Mount, bool) {
 	return mnt, ok
 }
 
+func (m *Manager) GetByID(mountID uuid.UUID) (*Mount, bool) {
+	m.mu.Lock()
+	mnt, ok := m.byID[mountID]
+	m.mu.Unlock()
+	return mnt, ok
+}
+
 func (m *Manager) List() []MountInfo {
 	m.mu.Lock()
 	out := make([]MountInfo, 0, len(m.byPoint))
@@ -398,21 +420,27 @@ func (m *Manager) List() []MountInfo {
 }
 
 func (m *Manager) Unmount(ctx context.Context, mountPoint string) error {
+	return m.UnmountWithForce(ctx, mountPoint, false)
+}
+
+func (m *Manager) UnmountWithForce(ctx context.Context, mountPoint string, force bool) error {
 	mnt, ok := m.Get(mountPoint)
 	if !ok {
 		return ErrMountNotFound
 	}
-	return mnt.Unmount(ctx)
+	return mnt.UnmountWithForce(ctx, force)
 }
 
 func (m *Manager) UnmountByID(ctx context.Context, mountID uuid.UUID) error {
-	m.mu.Lock()
-	mnt, ok := m.byID[mountID]
-	m.mu.Unlock()
+	return m.UnmountByIDWithForce(ctx, mountID, false)
+}
+
+func (m *Manager) UnmountByIDWithForce(ctx context.Context, mountID uuid.UUID, force bool) error {
+	mnt, ok := m.GetByID(mountID)
 	if !ok {
 		return ErrMountNotFound
 	}
-	return mnt.Unmount(ctx)
+	return mnt.UnmountWithForce(ctx, force)
 }
 
 func (m *Manager) UnmountAll(ctx context.Context) error {

@@ -42,7 +42,7 @@ type handleTable struct {
 	openCount        map[uint64]int
 	cachedWriteCount map[uint64]int
 	orphans          map[uint64]struct{}
-	removedDirs      map[uint64]struct{}
+	removedDirs      map[uint64]disk.Inode
 }
 
 func newHandleTable() *handleTable {
@@ -52,7 +52,7 @@ func newHandleTable() *handleTable {
 		openCount:        make(map[uint64]int),
 		cachedWriteCount: make(map[uint64]int),
 		orphans:          make(map[uint64]struct{}),
-		removedDirs:      make(map[uint64]struct{}),
+		removedDirs:      make(map[uint64]disk.Inode),
 	}
 }
 
@@ -176,10 +176,11 @@ func (t *handleTable) clearOrphan(ino uint64) {
 	t.mu.Unlock()
 }
 
-func (t *handleTable) markRemovedDir(ino uint64) {
+func (t *handleTable) markRemovedDir(inode disk.Inode) {
 	t.mu.Lock()
-	if t.openCount[ino] > 0 {
-		t.removedDirs[ino] = struct{}{}
+	if t.openCount[inode.Ino] > 0 {
+		inode.Nlink = 0
+		t.removedDirs[inode.Ino] = inode
 	}
 	t.mu.Unlock()
 }
@@ -189,6 +190,13 @@ func (t *handleTable) isRemovedDir(ino uint64) bool {
 	_, removed := t.removedDirs[ino]
 	t.mu.Unlock()
 	return removed
+}
+
+func (t *handleTable) removedDirInode(ino uint64) (disk.Inode, bool) {
+	t.mu.Lock()
+	inode, ok := t.removedDirs[ino]
+	t.mu.Unlock()
+	return inode, ok
 }
 
 func (t *handleTable) dirCacheLen(fh uint64) int {

@@ -560,3 +560,33 @@ func TestStep26_FullPOSIXOpsSurface(t *testing.T) {
 	require.Equal(t, fuse.OK, st)
 	env.fs.Forget(fileA.NodeId, 1)
 }
+
+func TestRawFS_GivenOpenDirRemovedByRmdir_WhenGetAttrCalled_ThenReturnsZeroNlinkUntilRelease(t *testing.T) {
+	env := newTestVFSEnv(t, nil)
+
+	var dirOut fuse.EntryOut
+	st := env.fs.Mkdir(nil, &fuse.MkdirIn{
+		InHeader: fuse.InHeader{NodeId: fuse.FUSE_ROOT_ID},
+		Mode:     0o755,
+	}, "open-removed", &dirOut)
+	require.Equal(t, fuse.OK, st)
+
+	var openOut fuse.OpenOut
+	st = env.fs.OpenDir(nil, &fuse.OpenIn{InHeader: fuse.InHeader{NodeId: dirOut.NodeId}}, &openOut)
+	require.Equal(t, fuse.OK, st)
+
+	st = env.fs.Rmdir(nil, &fuse.InHeader{NodeId: fuse.FUSE_ROOT_ID}, "open-removed")
+	require.Equal(t, fuse.OK, st)
+
+	var attrOut fuse.AttrOut
+	st = env.fs.GetAttr(nil, &fuse.GetAttrIn{InHeader: fuse.InHeader{NodeId: dirOut.NodeId}}, &attrOut)
+	require.Equal(t, fuse.OK, st)
+	require.Zero(t, attrOut.Nlink)
+
+	st = env.fs.FsyncDir(nil, &fuse.FsyncIn{InHeader: fuse.InHeader{NodeId: dirOut.NodeId}, Fh: openOut.Fh})
+	require.Equal(t, fuse.OK, st)
+
+	env.fs.ReleaseDir(&fuse.ReleaseIn{InHeader: fuse.InHeader{NodeId: dirOut.NodeId}, Fh: openOut.Fh})
+	st = env.fs.GetAttr(nil, &fuse.GetAttrIn{InHeader: fuse.InHeader{NodeId: dirOut.NodeId}}, &attrOut)
+	require.Equal(t, fuse.ENOENT, st)
+}

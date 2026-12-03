@@ -8,14 +8,13 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
-	"encoding/hex"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -29,29 +28,221 @@ import (
 	"github.com/starsrc/bowl/client/internal/rpc"
 	storagev1 "github.com/starsrc/bowl/gen/go/storage/v1"
 	"github.com/starsrc/bowl/gen/go/storage/v1/storagev1connect"
+	"github.com/starsrc/bowl/pkg/hostmount"
 )
 
 const (
-	helperProcessTimeout = 30 * time.Second
-
-	mountProcessTimeout = 2 * time.Minute
+	helperProcessTimeout = 60 * time.Second
+	daemonReadyTimeout   = 15 * time.Second
 )
 
-func getStorageEndpoint() string {
-	return cmp.Or(os.Getenv("BOWL_STORAGE_ENDPOINT"), "http://storage-service:9000")
+type hostDaemonInstance struct {
+	cmd       *exec.Cmd
+	stderr    *bytes.Buffer
+	baseDir   string
+	dataDir   string
+	mountRoot string
+	sockPath  string
+	endpoint  string
+	adminURL  string
+	stopOnce  sync.Once
+}
+
+var sharedDaemon *hostDaemonInstance
+
+func TestMain(m *testing.M) {
+	if os.Getenv("BOWL_E2E_LOCK_WORKER") == "1" {
+		os.Exit(m.Run())
+	}
+
+	d, err := launchHostDaemon()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "failed to start co-located storage-service daemon: %v\n", err)
+		os.Exit(1)
+	}
+	sharedDaemon = d
+	code := m.Run()
+	_ = d.stopGracefully()
+	_ = os.RemoveAll(d.baseDir)
+	os.Exit(code)
 }
 
 func getBowlBin() string {
 	return cmp.Or(os.Getenv("BOWL_BIN"), "/tmp/bowl")
 }
 
-func newTestStorageClient(t *testing.T) storagev1connect.StorageServiceClient {
+func getStorageBin() string {
+	return cmp.Or(os.Getenv("STORAGE_BIN"), "/tmp/storage-service")
+}
+
+func getStorageEndpoint() string {
+	if sharedDaemon != nil {
+		return sharedDaemon.endpoint
+	}
+	return cmp.Or(os.Getenv("BOWL_STORAGE_ENDPOINT"), "http://127.0.0.1:9000")
+}
+
+func getHostSocket() string {
+	if sharedDaemon != nil {
+		return sharedDaemon.sockPath
+	}
+	return hostmount.ResolveSocketPath("")
+}
+
+func reserveLoopbackPort() (int, error) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = ln.Close() }()
+	addr, ok := ln.Addr().(*net.TCPAddr)
+	if !ok {
+		return 0, fmt.Errorf("unexpected listener addr type %T", ln.Addr())
+	}
+	return addr.Port, nil
+}
+
+func launchHostDaemon() (*hostDaemonInstance, error) {
+	baseDir, err := os.MkdirTemp("/tmp", "bowl-e2e-*")
+	if err != nil {
+		return nil, err
+	}
+	if chmodErr := os.Chmod(baseDir, 0o755); chmodErr != nil {
+		_ = os.RemoveAll(baseDir)
+		return nil, chmodErr
+	}
+
+	dataDir := filepath.Join(baseDir, "data")
+	mountRoot := filepath.Join(baseDir, "mounts")
+	sockDir := filepath.Join(baseDir, "run")
+	for _, dir := range []string{dataDir, mountRoot, sockDir} {
+		if mkErr := os.MkdirAll(dir, 0o755); mkErr != nil {
+			_ = os.RemoveAll(baseDir)
+			return nil, mkErr
+		}
+		if chmodErr := os.Chmod(dir, 0o755); chmodErr != nil {
+			_ = os.RemoveAll(baseDir)
+			return nil, chmodErr
+		}
+	}
+
+	pubPort, err := reserveLoopbackPort()
+	if err != nil {
+		_ = os.RemoveAll(baseDir)
+		return nil, err
+	}
+	adminPort, err := reserveLoopbackPort()
+	if err != nil {
+		_ = os.RemoveAll(baseDir)
+		return nil, err
+	}
+
+	sockPath := filepath.Join(sockDir, "host.sock")
+	var stderr bytes.Buffer
+	cmd := exec.Command(getStorageBin())
+	cmd.Stderr = &stderr
+	cmd.Stdout = &stderr
+	cmd.Env = append(os.Environ(),
+		"SERVER_HOST=127.0.0.1",
+		"SERVER_PORT="+strconv.Itoa(pubPort),
+		"INTERNAL_SERVER_HOST=127.0.0.1",
+		"INTERNAL_SERVER_PORT="+strconv.Itoa(adminPort),
+		"SERVER_STOP_TIMEOUT=10s",
+		"STORAGE_DATA_DIR="+dataDir,
+		"STORAGE_GC_IDLE_TTL=0s",
+		"STORAGE_HOST_SOCKET="+sockPath,
+		"STORAGE_HOST_MOUNT_ROOT="+mountRoot,
+		"METRICS_ENABLED=false",
+		"OTEL_ENABLED=false",
+		"OBS_ADMIN_ADDR=off",
+	)
+	if startErr := cmd.Start(); startErr != nil {
+		_ = os.RemoveAll(baseDir)
+		return nil, fmt.Errorf("start %s: %w", getStorageBin(), startErr)
+	}
+
+	d := &hostDaemonInstance{
+		cmd:       cmd,
+		stderr:    &stderr,
+		baseDir:   baseDir,
+		dataDir:   dataDir,
+		mountRoot: mountRoot,
+		sockPath:  sockPath,
+		endpoint:  fmt.Sprintf("http://127.0.0.1:%d", pubPort),
+		adminURL:  fmt.Sprintf("http://127.0.0.1:%d", adminPort),
+	}
+
+	deadline := time.Now().Add(daemonReadyTimeout)
+	httpClient := &http.Client{Timeout: time.Second}
+	udsClient := hostmount.NewClient(sockPath)
+	defer udsClient.CloseIdleConnections()
+
+	for time.Now().Before(deadline) {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, d.adminURL+"/readyz", http.NoBody)
+		resp, reqErr := httpClient.Do(req)
+		readyOK := false
+		if reqErr == nil {
+			readyOK = resp.StatusCode == http.StatusOK
+			_ = resp.Body.Close()
+		}
+		_, udsErr := udsClient.ListMounts(ctx)
+		cancel()
+		if readyOK && udsErr == nil {
+			return d, nil
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+
+	_ = d.stopGracefully()
+	_ = os.RemoveAll(baseDir)
+	return nil, fmt.Errorf("storage-service did not become ready within %s: %s", daemonReadyTimeout, stderr.String())
+}
+
+func (d *hostDaemonInstance) stopGracefully() error {
+	var waitErr error
+	d.stopOnce.Do(func() {
+		if d.cmd == nil || d.cmd.Process == nil {
+			return
+		}
+		_ = d.cmd.Process.Signal(syscall.SIGTERM)
+		done := make(chan error, 1)
+		go func() {
+			done <- d.cmd.Wait()
+		}()
+		select {
+		case waitErr = <-done:
+		case <-time.After(12 * time.Second):
+			_ = d.cmd.Process.Signal(syscall.SIGKILL)
+			waitErr = <-done
+		}
+	})
+	return waitErr
+}
+
+func startIsolatedHostDaemon(t *testing.T) *hostDaemonInstance {
+	t.Helper()
+	d, err := launchHostDaemon()
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_ = d.stopGracefully()
+		_ = os.RemoveAll(d.baseDir)
+	})
+	return d
+}
+
+func newTestStorageClientFor(t *testing.T, endpoint string) storagev1connect.StorageServiceClient {
 	t.Helper()
 	client, err := rpc.NewClientFromConfig(rpc.ClientConfig{
-		Endpoint: getStorageEndpoint(),
+		Endpoint: endpoint,
 	})
-	require.NoError(t, err, "连接远端存储失败")
+	require.NoError(t, err)
 	return client
+}
+
+func newTestStorageClient(t *testing.T) storagev1connect.StorageServiceClient {
+	t.Helper()
+	return newTestStorageClientFor(t, getStorageEndpoint())
 }
 
 func createTestDisk(t *testing.T, client storagev1connect.StorageServiceClient) *storagev1.Disk {
@@ -77,9 +268,24 @@ func registerDiskCleanup(t *testing.T, client storagev1connect.StorageServiceCli
 		_, _ = client.EvictMounts(ctx, connect.NewRequest(&storagev1.EvictMountsRequest{DiskId: diskID}))
 		_, err := client.DeleteDisk(ctx, connect.NewRequest(&storagev1.DeleteDiskRequest{DiskId: diskID}))
 		if err != nil && connect.CodeOf(err) != connect.CodeNotFound {
-			require.NoError(t, err, "清理测试磁盘失败: %s", diskID)
+			require.NoError(t, err, "cleanup disk %s", diskID)
 		}
 	})
+}
+
+func newMountPointInRoot(t *testing.T, mountRoot string) string {
+	t.Helper()
+	mp, err := os.MkdirTemp(mountRoot, "mp-*")
+	require.NoError(t, err)
+	require.NoError(t, os.Chmod(mp, 0o755))
+	t.Cleanup(func() { _ = os.RemoveAll(mp) })
+	return mp
+}
+
+func newTestMountPoint(t *testing.T) string {
+	t.Helper()
+	require.NotNil(t, sharedDaemon)
+	return newMountPointInRoot(t, sharedDaemon.mountRoot)
 }
 
 func isMounted(mountpoint string) bool {
@@ -95,28 +301,7 @@ func waitForMount(t *testing.T, mountpoint string, msgAndArgs ...any) {
 
 func waitForUnmount(t *testing.T, mountpoint string, msgAndArgs ...any) {
 	t.Helper()
-	require.Eventually(t, func() bool { return !isMounted(mountpoint) }, 5*time.Second, 10*time.Millisecond, msgAndArgs...)
-}
-
-func findBowlDaemonPID(t *testing.T, mountpoint string) int {
-	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), helperProcessTimeout)
-	defer cancel()
-	out, err := exec.CommandContext(ctx, "pgrep", "-f", regexp.QuoteMeta(mountpoint)).Output()
-	require.NoError(t, err, "未找到挂载点 %s 的后台守护进程", mountpoint)
-	fields := strings.Fields(string(out))
-	require.NotEmpty(t, fields)
-	pid, err := strconv.Atoi(fields[0])
-	require.NoError(t, err)
-	return pid
-}
-
-func waitForProcessExit(t *testing.T, pid int) {
-	t.Helper()
-	require.Eventually(t, func() bool {
-		stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
-		return err != nil || strings.Contains(string(stat), ") Z ")
-	}, 5*time.Second, 10*time.Millisecond, "进程 PID %d 在超时内未退出", pid)
+	require.Eventually(t, func() bool { return !isMounted(mountpoint) }, 10*time.Second, 10*time.Millisecond, msgAndArgs...)
 }
 
 func runAs(t *testing.T, uid, gid uint32, name string, args ...string) (exitCode int, stdoutStr, stderrStr string) {
@@ -135,43 +320,48 @@ func runAsWithStdin(t *testing.T, uid, gid uint32, stdin, name string, args ...s
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	err := cmd.Run()
-	require.NoError(t, ctx.Err(), "以 uid=%d 运行 %s 超时: %v", uid, name, err)
-	require.NotNil(t, cmd.ProcessState, "以 uid=%d 启动 %s 失败: %v", uid, name, err)
+	require.NoError(t, ctx.Err(), "uid=%d cmd=%s err=%v", uid, name, err)
+	require.NotNil(t, cmd.ProcessState, "uid=%d cmd=%s err=%v", uid, name, err)
 	return cmd.ProcessState.ExitCode(), stdout.String(), stderr.String()
 }
 
-func startBowlMount(t *testing.T, endpoint, diskID, mountpoint string, extraFlags ...string) (cmd *exec.Cmd, stdout, stderr *bytes.Buffer) {
+func mountOnDaemonWithCleanup(t *testing.T, d *hostDaemonInstance, diskID string, extraFlags ...string) (mountpoint string, stop func()) {
 	t.Helper()
-	args := []string{"mount", "-f", "--endpoint", endpoint, diskID, mountpoint}
+	mountpoint = newMountPointInRoot(t, d.mountRoot)
+	args := []string{"mount", "--host-socket", d.sockPath, diskID, mountpoint}
 	args = append(args, extraFlags...)
+	runBowlSuccess(t, args...)
+	waitForMount(t, mountpoint, "mountpoint %s did not appear in mountinfo", mountpoint)
 
-	ctx, cancel := context.WithTimeout(context.Background(), mountProcessTimeout)
-	t.Cleanup(cancel)
-	cmd = exec.CommandContext(ctx, getBowlBin(), args...)
-	var outBuf, errBuf bytes.Buffer
-	cmd.Stdout = &outBuf
-	cmd.Stderr = &errBuf
-
-	require.NoError(t, cmd.Start(), "启动 `bowl mount` 进程失败")
-	return cmd, &outBuf, &errBuf
-}
-
-func mountWithCleanup(t *testing.T, endpoint, diskID string, extraFlags ...string) (mountpoint string, stop func()) {
-	t.Helper()
-	mountpoint = t.TempDir()
-	cmd, _, stderr := startBowlMount(t, endpoint, diskID, mountpoint, extraFlags...)
 	var once sync.Once
-	stop = func() { once.Do(func() { stopBowlMountGracefully(t, cmd, mountpoint) }) }
-	t.Cleanup(stop)
-	waitForMount(t, mountpoint, "挂载点就绪失败: %s", stderr.String())
+	stop = func() {
+		once.Do(func() {
+			if !isMounted(mountpoint) {
+				return
+			}
+			runBowlSuccess(t, "umount", "--host-socket", d.sockPath, mountpoint)
+			waitForUnmount(t, mountpoint, "mountpoint %s still present after bowl umount", mountpoint)
+		})
+	}
+	t.Cleanup(func() {
+		once.Do(func() {
+			if !isMounted(mountpoint) {
+				return
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), helperProcessTimeout)
+			defer cancel()
+			if err := exec.CommandContext(ctx, getBowlBin(), "umount", "--host-socket", d.sockPath, mountpoint).Run(); err != nil {
+				_ = exec.CommandContext(ctx, getBowlBin(), "umount", "-f", "--host-socket", d.sockPath, mountpoint).Run()
+			}
+		})
+	})
 	return mountpoint, stop
 }
 
-func stopBowlMountGracefully(t *testing.T, cmd *exec.Cmd, mountpoint string) {
+func mountWithCleanup(t *testing.T, _, diskID string, extraFlags ...string) (mountpoint string, stop func()) {
 	t.Helper()
-	require.NoError(t, cmd.Process.Signal(syscall.SIGTERM), "发送 SIGTERM 失败")
-	require.NoError(t, cmd.Wait(), "`bowl mount` 进程应以退出码 0 干净退出")
-	waitForUnmount(t, mountpoint, "卸载后 `mountinfo` 不应残留该挂载点")
+	require.NotNil(t, sharedDaemon)
+	return mountOnDaemonWithCleanup(t, sharedDaemon, diskID, extraFlags...)
 }
 
 func runBowlSuccess(t *testing.T, args ...string) string {
@@ -179,7 +369,7 @@ func runBowlSuccess(t *testing.T, args ...string) string {
 	ctx, cancel := context.WithTimeout(context.Background(), helperProcessTimeout)
 	defer cancel()
 	out, err := exec.CommandContext(ctx, getBowlBin(), args...).CombinedOutput()
-	require.NoError(t, err, "执行 `bowl %v` 失败: %s", args, string(out))
+	require.NoError(t, err, "bowl %v failed: %s", args, string(out))
 	return string(out)
 }
 
@@ -188,38 +378,24 @@ func runBowlExpectExit(t *testing.T, wantCode int, args ...string) string {
 	ctx, cancel := context.WithTimeout(context.Background(), helperProcessTimeout)
 	defer cancel()
 	out, err := exec.CommandContext(ctx, getBowlBin(), args...).CombinedOutput()
-	require.Error(t, err, "预期 `bowl %v` 返回非零退出码 %d，实际成功: %s", args, wantCode, string(out))
+	require.Error(t, err, "expected bowl %v to exit %d, got 0: %s", args, wantCode, string(out))
 	var exitErr *exec.ExitError
 	require.ErrorAs(t, err, &exitErr)
-	require.Equal(t, wantCode, exitErr.ExitCode(), "命令输出: %s", string(out))
+	require.Equal(t, wantCode, exitErr.ExitCode(), "output: %s", string(out))
 	return string(out)
 }
 
-func mountMetaPath(t *testing.T, mountpoint string) string {
-	t.Helper()
-	absMP, err := filepath.Abs(mountpoint)
-	require.NoError(t, err)
-	sum := sha256.Sum256([]byte(filepath.Clean(absMP)))
-	return "/run/bowl/mounts/" + hex.EncodeToString(sum[:16]) + ".json"
-}
-
-func httpGetStatusAndBody(t *testing.T, targetURL string) (statusCode int, bodyText string) {
+func httpStatus(t *testing.T, method, targetURL string) int {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, http.NoBody)
+	req, err := http.NewRequestWithContext(ctx, method, targetURL, http.NoBody)
 	require.NoError(t, err)
 	resp, err := http.DefaultClient.Do(req)
 	require.NoError(t, err)
 	defer func() { _ = resp.Body.Close() }()
-	body, err := io.ReadAll(resp.Body)
-	require.NoError(t, err)
-	return resp.StatusCode, string(body)
-}
-
-func sha256Hex(data []byte) string {
-	sum := sha256.Sum256(data)
-	return hex.EncodeToString(sum[:])
+	_, _ = io.Copy(io.Discard, resp.Body)
+	return resp.StatusCode
 }
 
 func deterministicPayload(tag string, size int) []byte {

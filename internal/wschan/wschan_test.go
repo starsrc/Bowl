@@ -649,3 +649,49 @@ func TestStep32_VFSRawFS_OverWSChanClientBackend_EndToEnd(t *testing.T) {
 		return nil
 	}))
 }
+
+func TestStep32_ClientOnFenceCallbackCallingCloseDoesNotDeadlock(t *testing.T) {
+	node, diskID := newTestNodeAndDisk(t)
+
+	ln, _, err := Listen(ListenConfig{Addr: "tcp://127.0.0.1:0"})
+	require.NoError(t, err)
+	addr := "tcp://" + ln.Addr().String()
+
+	srv := NewServer(ServerOptions{
+		Node: node,
+		PreboundGrant: &Grant{
+			DiskID: diskID,
+			Branch: disk.DefaultBranchName,
+		},
+	})
+	serveDone := make(chan struct{})
+	go func() {
+		defer close(serveDone)
+		_ = srv.Serve(ln)
+	}()
+
+	ctx := context.Background()
+	closeDone := make(chan error, 1)
+	var cli *Client
+	cli, _, err = Dial(ctx, addr, ClientOptions{
+		OnFence: func(error) {
+			closeDone <- cli.Close()
+		},
+	})
+	require.NoError(t, err)
+
+	_, err = cli.Mount(ctx, MountRequest{DiskID: diskID, Branch: disk.DefaultBranchName})
+	require.NoError(t, err)
+
+	shutdownCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	require.NoError(t, srv.Shutdown(shutdownCtx))
+	<-serveDone
+
+	select {
+	case closeErr := <-closeDone:
+		require.NoError(t, closeErr)
+	case <-time.After(2 * time.Second):
+		t.Fatal("OnFence callback calling cli.Close() deadlocked")
+	}
+}

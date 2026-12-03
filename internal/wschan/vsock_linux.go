@@ -34,6 +34,63 @@ func (a vsockAddr) String() string {
 	return "vsock://" + strconv.FormatUint(uint64(a.cid), 10) + ":" + strconv.FormatUint(uint64(a.port), 10)
 }
 
+type vsockConn struct {
+	file   *os.File
+	local  vsockAddr
+	remote vsockAddr
+	once   sync.Once
+}
+
+var _ net.Conn = (*vsockConn)(nil)
+
+func (c *vsockConn) Read(b []byte) (int, error) {
+	return c.file.Read(b)
+}
+
+func (c *vsockConn) Write(b []byte) (int, error) {
+	return c.file.Write(b)
+}
+
+func (c *vsockConn) Close() error {
+	var err error
+	c.once.Do(func() {
+		err = c.file.Close()
+	})
+	return err
+}
+
+func (c *vsockConn) LocalAddr() net.Addr {
+	return c.local
+}
+
+func (c *vsockConn) RemoteAddr() net.Addr {
+	return c.remote
+}
+
+func (c *vsockConn) SetDeadline(t time.Time) error {
+	return c.file.SetDeadline(t)
+}
+
+func (c *vsockConn) SetReadDeadline(t time.Time) error {
+	return c.file.SetReadDeadline(t)
+}
+
+func (c *vsockConn) SetWriteDeadline(t time.Time) error {
+	return c.file.SetWriteDeadline(t)
+}
+
+func getsocknameVsock(fd int, fallback vsockAddr) vsockAddr {
+	gotSA, err := unix.Getsockname(fd)
+	if err != nil {
+		return fallback
+	}
+	vm, ok := gotSA.(*unix.SockaddrVM)
+	if !ok {
+		return fallback
+	}
+	return vsockAddr{cid: vm.CID, port: vm.Port}
+}
+
 type vsockListener struct {
 	file *os.File
 	addr vsockAddr
@@ -54,17 +111,10 @@ func listenVsock(cid, port uint32) (net.Listener, error) {
 		_ = unix.Close(fd)
 		return nil, fmt.Errorf("vsock listen: %w", err)
 	}
-	localCID := cid
-	localPort := port
-	if gotSA, err := unix.Getsockname(fd); err == nil {
-		if vm, ok := gotSA.(*unix.SockaddrVM); ok {
-			localCID = vm.CID
-			localPort = vm.Port
-		}
-	}
+	localAddr := getsocknameVsock(fd, vsockAddr{cid: cid, port: port})
 	return &vsockListener{
 		file: os.NewFile(uintptr(fd), "vsock-listener"),
-		addr: vsockAddr{cid: localCID, port: localPort},
+		addr: localAddr,
 	}, nil
 }
 
@@ -75,14 +125,16 @@ func (l *vsockListener) Accept() (net.Conn, error) {
 	}
 	var (
 		nfd       int
+		peerSA    unix.Sockaddr
 		acceptErr error
 	)
 	readErr := rawConn.Read(func(fd uintptr) bool {
-		connFD, _, err := unix.Accept4(int(fd), unix.SOCK_NONBLOCK|unix.SOCK_CLOEXEC)
+		connFD, sa, err := unix.Accept4(int(fd), unix.SOCK_NONBLOCK|unix.SOCK_CLOEXEC)
 		if errors.Is(err, unix.EAGAIN) || errors.Is(err, unix.EWOULDBLOCK) || errors.Is(err, unix.EINTR) {
 			return false
 		}
 		nfd = connFD
+		peerSA = sa
 		acceptErr = err
 		return true
 	})
@@ -92,9 +144,16 @@ func (l *vsockListener) Accept() (net.Conn, error) {
 	if acceptErr != nil {
 		return nil, acceptErr
 	}
-	connFile := os.NewFile(uintptr(nfd), "vsock-conn")
-	defer func() { _ = connFile.Close() }()
-	return net.FileConn(connFile)
+	localAddr := getsocknameVsock(nfd, l.addr)
+	var remoteAddr vsockAddr
+	if vm, ok := peerSA.(*unix.SockaddrVM); ok {
+		remoteAddr = vsockAddr{cid: vm.CID, port: vm.Port}
+	}
+	return &vsockConn{
+		file:   os.NewFile(uintptr(nfd), "vsock-conn"),
+		local:  localAddr,
+		remote: remoteAddr,
+	}, nil
 }
 
 func (l *vsockListener) Close() error {
@@ -121,7 +180,12 @@ func dialVsock(ctx context.Context, cid, port uint32) (net.Conn, error) {
 		return nil, fmt.Errorf("vsock socket: %w", err)
 	}
 	file := os.NewFile(uintptr(fd), "vsock-dial")
-	defer func() { _ = file.Close() }()
+	closeFile := true
+	defer func() {
+		if closeFile {
+			_ = file.Close()
+		}
+	}()
 
 	if deadline, ok := ctx.Deadline(); ok {
 		_ = file.SetWriteDeadline(deadline)
@@ -140,9 +204,14 @@ func dialVsock(ctx context.Context, cid, port uint32) (net.Conn, error) {
 		if scErr != nil {
 			return nil, scErr
 		}
+		waited := false
 		var soErr int
 		var optErr error
 		writeErr := rawConn.Write(func(curFD uintptr) bool {
+			if !waited {
+				waited = true
+				return false
+			}
 			soErr, optErr = unix.GetsockoptInt(int(curFD), unix.SOL_SOCKET, unix.SO_ERROR)
 			return true
 		})
@@ -160,5 +229,11 @@ func dialVsock(ctx context.Context, cid, port uint32) (net.Conn, error) {
 		}
 	}
 	_ = file.SetWriteDeadline(time.Time{})
-	return net.FileConn(file)
+	localAddr := getsocknameVsock(fd, vsockAddr{})
+	closeFile = false
+	return &vsockConn{
+		file:   file,
+		local:  localAddr,
+		remote: vsockAddr{cid: cid, port: port},
+	}, nil
 }

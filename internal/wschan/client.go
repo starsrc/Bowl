@@ -114,7 +114,7 @@ func (c *Client) fence(err error) {
 		c.pendingMu.Unlock()
 
 		if c.onFence != nil {
-			c.onFence(err)
+			go c.onFence(err)
 		}
 	})
 }

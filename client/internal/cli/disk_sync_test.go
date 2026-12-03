@@ -338,7 +338,7 @@ func TestDiskSync_GivenPoliciesResurrectionsAndConflicts_RendersSummaryAndRecove
 	require.Contains(t, errOut, "diverged")
 	require.Contains(t, errOut, fakeCommitUUID(5))
 	require.Contains(t, errOut, fakeCommitUUID(6))
-	require.Contains(t, errOut, `bowl commit create -d `+testDiskID1+` -b wip -m "..."`)
+	require.Contains(t, errOut, `bowl commit create -d `+testDiskID1+` --branch wip -m "..."`)
 	require.Contains(t, errOut, "bowl disk sync "+testDiskID1+" --prefer-local")
 	require.Contains(t, errOut, "--prefer-remote")
 
@@ -479,7 +479,7 @@ func TestDiskGC_GivenModesPreGCSyncConflictsAndLockErrors_RendersExpectedOutputs
 	require.Empty(t, out)
 	require.Contains(t, errOut, "ECONFLICT")
 	require.Contains(t, errOut, "dirty_work_layer")
-	require.Contains(t, errOut, `bowl commit create -d `+testDiskID1+` -b main -m "..."`)
+	require.Contains(t, errOut, `bowl commit create -d `+testDiskID1+` --branch main -m "..."`)
 
 	code, jsonOut, errOut = runCLIWithRuntime(rt, "disk", "gc", testDiskID1, "--json")
 	require.Equal(t, 1, code)

@@ -272,13 +272,13 @@ func renderSyncConflictHuman(w io.Writer, diskID, opLabel string, report *syncCo
 
 	fmt.Fprintln(w, "\nResolution steps:")
 	for _, branch := range dirtyBranches {
-		fmt.Fprintf(w, "  - Commit uncommitted work on branch %q with `bowl commit create -d %s -b %s -m \"...\"` (or discard uncommitted work) before re-syncing.\n", branch, diskID, branch)
+		fmt.Fprintf(w, "  - Commit uncommitted work on branch %q with `bowl commit create -d %s --branch %s -m \"...\"` (or discard uncommitted work) before re-syncing.\n", branch, diskID, branch)
 	}
 	if hasDiverged {
 		fmt.Fprintf(w, "  - Resolve diverged branch conflicts with `bowl disk sync %s --prefer-local` or `bowl disk sync %s --prefer-remote`.\n", diskID, diskID)
 	}
 	if len(dirtyBranches) == 0 && !hasDiverged {
-		fmt.Fprintf(w, "  - Commit uncommitted changes with `bowl commit create -d %s -b <branch> -m \"...\"` (or discard uncommitted work) before re-syncing.\n", diskID)
+		fmt.Fprintf(w, "  - Commit uncommitted changes with `bowl commit create -d %s --branch <branch> -m \"...\"` (or discard uncommitted work) before re-syncing.\n", diskID)
 		fmt.Fprintf(w, "  - Or resolve diverged branches with `bowl disk sync %s --prefer-local` or `bowl disk sync %s --prefer-remote`.\n", diskID, diskID)
 	}
 }

@@ -158,6 +158,14 @@ const (
 	StorageServiceDiffCommitsProcedure = "/storage.v1.StorageService/DiffCommits"
 	// StorageServiceDiffWorkProcedure is the fully-qualified name of the StorageService's DiffWork RPC.
 	StorageServiceDiffWorkProcedure = "/storage.v1.StorageService/DiffWork"
+	// StorageServiceBindDiskSyncProcedure is the fully-qualified name of the StorageService's
+	// BindDiskSync RPC.
+	StorageServiceBindDiskSyncProcedure = "/storage.v1.StorageService/BindDiskSync"
+	// StorageServiceSyncDiskProcedure is the fully-qualified name of the StorageService's SyncDisk RPC.
+	StorageServiceSyncDiskProcedure = "/storage.v1.StorageService/SyncDisk"
+	// StorageServiceRunDiskGCProcedure is the fully-qualified name of the StorageService's RunDiskGC
+	// RPC.
+	StorageServiceRunDiskGCProcedure = "/storage.v1.StorageService/RunDiskGC"
 )
 
 // StorageServiceClient is a client for the storage.v1.StorageService service.
@@ -260,6 +268,12 @@ type StorageServiceClient interface {
 	DiffCommits(context.Context, *connect.Request[v1.DiffCommitsRequest]) (*connect.Response[v1.DiffResponse], error)
 	// DiffWork computes the two-way diff between a branch head commit and its live work layer.
 	DiffWork(context.Context, *connect.Request[v1.DiffWorkRequest]) (*connect.Response[v1.DiffResponse], error)
+	// BindDiskSync binds, unbinds, or attaches a remote synced disk on this node.
+	BindDiskSync(context.Context, *connect.Request[v1.BindDiskSyncRequest]) (*connect.Response[v1.BindDiskSyncResponse], error)
+	// SyncDisk reconciles local commits and branches of a sync-bound disk with remote object storage.
+	SyncDisk(context.Context, *connect.Request[v1.SyncDiskRequest]) (*connect.Response[v1.SyncDiskResponse], error)
+	// RunDiskGC executes local or global S3 garbage collection for a disk.
+	RunDiskGC(context.Context, *connect.Request[v1.RunDiskGCRequest]) (*connect.Response[v1.RunDiskGCResponse], error)
 }
 
 // NewStorageServiceClient constructs a client for the storage.v1.StorageService service. By
@@ -567,6 +581,24 @@ func NewStorageServiceClient(httpClient connect.HTTPClient, baseURL string, opts
 			connect.WithSchema(storageServiceMethods.ByName("DiffWork")),
 			connect.WithClientOptions(opts...),
 		),
+		bindDiskSync: connect.NewClient[v1.BindDiskSyncRequest, v1.BindDiskSyncResponse](
+			httpClient,
+			baseURL+StorageServiceBindDiskSyncProcedure,
+			connect.WithSchema(storageServiceMethods.ByName("BindDiskSync")),
+			connect.WithClientOptions(opts...),
+		),
+		syncDisk: connect.NewClient[v1.SyncDiskRequest, v1.SyncDiskResponse](
+			httpClient,
+			baseURL+StorageServiceSyncDiskProcedure,
+			connect.WithSchema(storageServiceMethods.ByName("SyncDisk")),
+			connect.WithClientOptions(opts...),
+		),
+		runDiskGC: connect.NewClient[v1.RunDiskGCRequest, v1.RunDiskGCResponse](
+			httpClient,
+			baseURL+StorageServiceRunDiskGCProcedure,
+			connect.WithSchema(storageServiceMethods.ByName("RunDiskGC")),
+			connect.WithClientOptions(opts...),
+		),
 	}
 }
 
@@ -621,6 +653,9 @@ type storageServiceClient struct {
 	diffBranches   *connect.Client[v1.DiffBranchesRequest, v1.DiffResponse]
 	diffCommits    *connect.Client[v1.DiffCommitsRequest, v1.DiffResponse]
 	diffWork       *connect.Client[v1.DiffWorkRequest, v1.DiffResponse]
+	bindDiskSync   *connect.Client[v1.BindDiskSyncRequest, v1.BindDiskSyncResponse]
+	syncDisk       *connect.Client[v1.SyncDiskRequest, v1.SyncDiskResponse]
+	runDiskGC      *connect.Client[v1.RunDiskGCRequest, v1.RunDiskGCResponse]
 }
 
 // Lookup calls storage.v1.StorageService.Lookup.
@@ -868,6 +903,21 @@ func (c *storageServiceClient) DiffWork(ctx context.Context, req *connect.Reques
 	return c.diffWork.CallUnary(ctx, req)
 }
 
+// BindDiskSync calls storage.v1.StorageService.BindDiskSync.
+func (c *storageServiceClient) BindDiskSync(ctx context.Context, req *connect.Request[v1.BindDiskSyncRequest]) (*connect.Response[v1.BindDiskSyncResponse], error) {
+	return c.bindDiskSync.CallUnary(ctx, req)
+}
+
+// SyncDisk calls storage.v1.StorageService.SyncDisk.
+func (c *storageServiceClient) SyncDisk(ctx context.Context, req *connect.Request[v1.SyncDiskRequest]) (*connect.Response[v1.SyncDiskResponse], error) {
+	return c.syncDisk.CallUnary(ctx, req)
+}
+
+// RunDiskGC calls storage.v1.StorageService.RunDiskGC.
+func (c *storageServiceClient) RunDiskGC(ctx context.Context, req *connect.Request[v1.RunDiskGCRequest]) (*connect.Response[v1.RunDiskGCResponse], error) {
+	return c.runDiskGC.CallUnary(ctx, req)
+}
+
 // StorageServiceHandler is an implementation of the storage.v1.StorageService service.
 type StorageServiceHandler interface {
 	// Lookup resolves a single directory entry within a branch.
@@ -968,6 +1018,12 @@ type StorageServiceHandler interface {
 	DiffCommits(context.Context, *connect.Request[v1.DiffCommitsRequest]) (*connect.Response[v1.DiffResponse], error)
 	// DiffWork computes the two-way diff between a branch head commit and its live work layer.
 	DiffWork(context.Context, *connect.Request[v1.DiffWorkRequest]) (*connect.Response[v1.DiffResponse], error)
+	// BindDiskSync binds, unbinds, or attaches a remote synced disk on this node.
+	BindDiskSync(context.Context, *connect.Request[v1.BindDiskSyncRequest]) (*connect.Response[v1.BindDiskSyncResponse], error)
+	// SyncDisk reconciles local commits and branches of a sync-bound disk with remote object storage.
+	SyncDisk(context.Context, *connect.Request[v1.SyncDiskRequest]) (*connect.Response[v1.SyncDiskResponse], error)
+	// RunDiskGC executes local or global S3 garbage collection for a disk.
+	RunDiskGC(context.Context, *connect.Request[v1.RunDiskGCRequest]) (*connect.Response[v1.RunDiskGCResponse], error)
 }
 
 // NewStorageServiceHandler builds an HTTP handler from the service implementation. It returns the
@@ -1271,6 +1327,24 @@ func NewStorageServiceHandler(svc StorageServiceHandler, opts ...connect.Handler
 		connect.WithSchema(storageServiceMethods.ByName("DiffWork")),
 		connect.WithHandlerOptions(opts...),
 	)
+	storageServiceBindDiskSyncHandler := connect.NewUnaryHandler(
+		StorageServiceBindDiskSyncProcedure,
+		svc.BindDiskSync,
+		connect.WithSchema(storageServiceMethods.ByName("BindDiskSync")),
+		connect.WithHandlerOptions(opts...),
+	)
+	storageServiceSyncDiskHandler := connect.NewUnaryHandler(
+		StorageServiceSyncDiskProcedure,
+		svc.SyncDisk,
+		connect.WithSchema(storageServiceMethods.ByName("SyncDisk")),
+		connect.WithHandlerOptions(opts...),
+	)
+	storageServiceRunDiskGCHandler := connect.NewUnaryHandler(
+		StorageServiceRunDiskGCProcedure,
+		svc.RunDiskGC,
+		connect.WithSchema(storageServiceMethods.ByName("RunDiskGC")),
+		connect.WithHandlerOptions(opts...),
+	)
 	return "/storage.v1.StorageService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case StorageServiceLookupProcedure:
@@ -1371,6 +1445,12 @@ func NewStorageServiceHandler(svc StorageServiceHandler, opts ...connect.Handler
 			storageServiceDiffCommitsHandler.ServeHTTP(w, r)
 		case StorageServiceDiffWorkProcedure:
 			storageServiceDiffWorkHandler.ServeHTTP(w, r)
+		case StorageServiceBindDiskSyncProcedure:
+			storageServiceBindDiskSyncHandler.ServeHTTP(w, r)
+		case StorageServiceSyncDiskProcedure:
+			storageServiceSyncDiskHandler.ServeHTTP(w, r)
+		case StorageServiceRunDiskGCProcedure:
+			storageServiceRunDiskGCHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -1574,4 +1654,16 @@ func (UnimplementedStorageServiceHandler) DiffCommits(context.Context, *connect.
 
 func (UnimplementedStorageServiceHandler) DiffWork(context.Context, *connect.Request[v1.DiffWorkRequest]) (*connect.Response[v1.DiffResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("storage.v1.StorageService.DiffWork is not implemented"))
+}
+
+func (UnimplementedStorageServiceHandler) BindDiskSync(context.Context, *connect.Request[v1.BindDiskSyncRequest]) (*connect.Response[v1.BindDiskSyncResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("storage.v1.StorageService.BindDiskSync is not implemented"))
+}
+
+func (UnimplementedStorageServiceHandler) SyncDisk(context.Context, *connect.Request[v1.SyncDiskRequest]) (*connect.Response[v1.SyncDiskResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("storage.v1.StorageService.SyncDisk is not implemented"))
+}
+
+func (UnimplementedStorageServiceHandler) RunDiskGC(context.Context, *connect.Request[v1.RunDiskGCRequest]) (*connect.Response[v1.RunDiskGCResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("storage.v1.StorageService.RunDiskGC is not implemented"))
 }

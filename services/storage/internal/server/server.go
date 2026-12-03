@@ -1,9 +1,12 @@
 package server
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
+	"sync"
 
 	"connectrpc.com/connect"
 	"github.com/prometheus/client_golang/prometheus"
@@ -13,6 +16,7 @@ import (
 
 	"github.com/starsrc/bowl/gen/go/storage/v1/storagev1connect"
 	"github.com/starsrc/bowl/internal/disk"
+	"github.com/starsrc/bowl/internal/syncer"
 	"github.com/starsrc/bowl/services/storage/internal/config"
 )
 
@@ -28,6 +32,10 @@ const (
 
 type Server struct {
 	node        *disk.NodeStore
+	syncer      *syncer.Syncer
+	objectStore syncer.ObjectStore
+	syncSem     chan struct{}
+	syncWG      sync.WaitGroup
 	metaCfg     config.MetaConfig
 	config      config.ServerConfig
 	logger      *slog.Logger
@@ -109,16 +117,20 @@ func (s *Server) leaseTTLSeconds() uint32 {
 }
 
 type Params struct {
-	Config        config.ServerConfig
-	MetaCfg       *config.MetaConfig
-	MetaVal       config.MetaConfig
-	Node          *disk.NodeStore
-	Observability ObservabilityConfig
-	Telemetry     telemetry.Config
-	AdminCfg      observability.AdminRouteConfig
-	Gatherer      prometheus.Gatherer
-	HTTPMetrics   *HTTPMetrics
-	Logger        *slog.Logger
+	Config             config.ServerConfig
+	MetaCfg            *config.MetaConfig
+	MetaVal            config.MetaConfig
+	Node               *disk.NodeStore
+	Syncer             *syncer.Syncer
+	ObjectStore        syncer.ObjectStore
+	MaxConcurrentSyncs int
+	BaseContext        func(net.Listener) context.Context
+	Observability      ObservabilityConfig
+	Telemetry          telemetry.Config
+	AdminCfg           observability.AdminRouteConfig
+	Gatherer           prometheus.Gatherer
+	HTTPMetrics        *HTTPMetrics
+	Logger             *slog.Logger
 }
 
 func defaultMetaConfig() config.MetaConfig {
@@ -202,8 +214,16 @@ func New(p Params) (*Server, error) {
 		metaCfg = p.MetaVal
 	}
 
+	maxConcurrent := p.MaxConcurrentSyncs
+	if maxConcurrent <= 0 {
+		maxConcurrent = config.DefaultS3MaxConcurrentSyncs
+	}
+
 	srv := &Server{
 		node:        p.Node,
+		syncer:      p.Syncer,
+		objectStore: p.ObjectStore,
+		syncSem:     make(chan struct{}, maxConcurrent),
 		metaCfg:     metaCfg,
 		config:      p.Config,
 		logger:      logger,
@@ -230,6 +250,9 @@ func New(p Params) (*Server, error) {
 	mux.Handle(path, handler)
 
 	httpServer := newHTTPServer(p.Config.Addr(), mux, p.Config)
+	if p.BaseContext != nil {
+		httpServer.BaseContext = p.BaseContext
+	}
 	httpServer.Handler = WrapHTTPHandler(httpServer.Handler, httpMetrics)
 	httpServer.HTTP2 = &http.HTTP2Config{
 		MaxReadFrameSize:              HTTP2MaxReadFrameSize,

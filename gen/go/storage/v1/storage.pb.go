@@ -262,6 +262,212 @@ func (MergeStrategy) EnumDescriptor() ([]byte, []int) {
 	return file_storage_v1_storage_proto_rawDescGZIP(), []int{3}
 }
 
+// SyncConflictPolicy controls how branch reconciliation handles conflicts during SyncDisk or pre-GC sync.
+type SyncConflictPolicy int32
+
+const (
+	SyncConflictPolicy_SYNC_CONFLICT_POLICY_UNSPECIFIED   SyncConflictPolicy = 0
+	SyncConflictPolicy_SYNC_CONFLICT_POLICY_DEFAULT       SyncConflictPolicy = 1
+	SyncConflictPolicy_SYNC_CONFLICT_POLICY_PREFER_LOCAL  SyncConflictPolicy = 2
+	SyncConflictPolicy_SYNC_CONFLICT_POLICY_PREFER_REMOTE SyncConflictPolicy = 3
+)
+
+// Enum value maps for SyncConflictPolicy.
+var (
+	SyncConflictPolicy_name = map[int32]string{
+		0: "SYNC_CONFLICT_POLICY_UNSPECIFIED",
+		1: "SYNC_CONFLICT_POLICY_DEFAULT",
+		2: "SYNC_CONFLICT_POLICY_PREFER_LOCAL",
+		3: "SYNC_CONFLICT_POLICY_PREFER_REMOTE",
+	}
+	SyncConflictPolicy_value = map[string]int32{
+		"SYNC_CONFLICT_POLICY_UNSPECIFIED":   0,
+		"SYNC_CONFLICT_POLICY_DEFAULT":       1,
+		"SYNC_CONFLICT_POLICY_PREFER_LOCAL":  2,
+		"SYNC_CONFLICT_POLICY_PREFER_REMOTE": 3,
+	}
+)
+
+func (x SyncConflictPolicy) Enum() *SyncConflictPolicy {
+	p := new(SyncConflictPolicy)
+	*p = x
+	return p
+}
+
+func (x SyncConflictPolicy) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (SyncConflictPolicy) Descriptor() protoreflect.EnumDescriptor {
+	return file_storage_v1_storage_proto_enumTypes[4].Descriptor()
+}
+
+func (SyncConflictPolicy) Type() protoreflect.EnumType {
+	return &file_storage_v1_storage_proto_enumTypes[4]
+}
+
+func (x SyncConflictPolicy) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use SyncConflictPolicy.Descriptor instead.
+func (SyncConflictPolicy) EnumDescriptor() ([]byte, []int) {
+	return file_storage_v1_storage_proto_rawDescGZIP(), []int{4}
+}
+
+// SyncConflictKind identifies why a branch failed reconciliation during SyncDisk.
+type SyncConflictKind int32
+
+const (
+	SyncConflictKind_SYNC_CONFLICT_KIND_UNSPECIFIED      SyncConflictKind = 0
+	SyncConflictKind_SYNC_CONFLICT_KIND_DIVERGED         SyncConflictKind = 1
+	SyncConflictKind_SYNC_CONFLICT_KIND_DIRTY_WORK_LAYER SyncConflictKind = 2
+)
+
+// Enum value maps for SyncConflictKind.
+var (
+	SyncConflictKind_name = map[int32]string{
+		0: "SYNC_CONFLICT_KIND_UNSPECIFIED",
+		1: "SYNC_CONFLICT_KIND_DIVERGED",
+		2: "SYNC_CONFLICT_KIND_DIRTY_WORK_LAYER",
+	}
+	SyncConflictKind_value = map[string]int32{
+		"SYNC_CONFLICT_KIND_UNSPECIFIED":      0,
+		"SYNC_CONFLICT_KIND_DIVERGED":         1,
+		"SYNC_CONFLICT_KIND_DIRTY_WORK_LAYER": 2,
+	}
+)
+
+func (x SyncConflictKind) Enum() *SyncConflictKind {
+	p := new(SyncConflictKind)
+	*p = x
+	return p
+}
+
+func (x SyncConflictKind) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (SyncConflictKind) Descriptor() protoreflect.EnumDescriptor {
+	return file_storage_v1_storage_proto_enumTypes[5].Descriptor()
+}
+
+func (SyncConflictKind) Type() protoreflect.EnumType {
+	return &file_storage_v1_storage_proto_enumTypes[5]
+}
+
+func (x SyncConflictKind) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use SyncConflictKind.Descriptor instead.
+func (SyncConflictKind) EnumDescriptor() ([]byte, []int) {
+	return file_storage_v1_storage_proto_rawDescGZIP(), []int{5}
+}
+
+// ResurrectDirection identifies the direction of a resurrected branch during SyncDisk.
+type ResurrectDirection int32
+
+const (
+	ResurrectDirection_RESURRECT_DIRECTION_UNSPECIFIED     ResurrectDirection = 0
+	ResurrectDirection_RESURRECT_DIRECTION_LOCAL_TO_REMOTE ResurrectDirection = 1
+	ResurrectDirection_RESURRECT_DIRECTION_REMOTE_TO_LOCAL ResurrectDirection = 2
+)
+
+// Enum value maps for ResurrectDirection.
+var (
+	ResurrectDirection_name = map[int32]string{
+		0: "RESURRECT_DIRECTION_UNSPECIFIED",
+		1: "RESURRECT_DIRECTION_LOCAL_TO_REMOTE",
+		2: "RESURRECT_DIRECTION_REMOTE_TO_LOCAL",
+	}
+	ResurrectDirection_value = map[string]int32{
+		"RESURRECT_DIRECTION_UNSPECIFIED":     0,
+		"RESURRECT_DIRECTION_LOCAL_TO_REMOTE": 1,
+		"RESURRECT_DIRECTION_REMOTE_TO_LOCAL": 2,
+	}
+)
+
+func (x ResurrectDirection) Enum() *ResurrectDirection {
+	p := new(ResurrectDirection)
+	*p = x
+	return p
+}
+
+func (x ResurrectDirection) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (ResurrectDirection) Descriptor() protoreflect.EnumDescriptor {
+	return file_storage_v1_storage_proto_enumTypes[6].Descriptor()
+}
+
+func (ResurrectDirection) Type() protoreflect.EnumType {
+	return &file_storage_v1_storage_proto_enumTypes[6]
+}
+
+func (x ResurrectDirection) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use ResurrectDirection.Descriptor instead.
+func (ResurrectDirection) EnumDescriptor() ([]byte, []int) {
+	return file_storage_v1_storage_proto_rawDescGZIP(), []int{6}
+}
+
+// GCMode identifies which garbage-collection mode RunDiskGC executed.
+type GCMode int32
+
+const (
+	GCMode_GC_MODE_UNSPECIFIED     GCMode = 0
+	GCMode_GC_MODE_LOCAL_FULL      GCMode = 1
+	GCMode_GC_MODE_LOCAL_WORK_ONLY GCMode = 2
+	GCMode_GC_MODE_GLOBAL_S3       GCMode = 3
+)
+
+// Enum value maps for GCMode.
+var (
+	GCMode_name = map[int32]string{
+		0: "GC_MODE_UNSPECIFIED",
+		1: "GC_MODE_LOCAL_FULL",
+		2: "GC_MODE_LOCAL_WORK_ONLY",
+		3: "GC_MODE_GLOBAL_S3",
+	}
+	GCMode_value = map[string]int32{
+		"GC_MODE_UNSPECIFIED":     0,
+		"GC_MODE_LOCAL_FULL":      1,
+		"GC_MODE_LOCAL_WORK_ONLY": 2,
+		"GC_MODE_GLOBAL_S3":       3,
+	}
+)
+
+func (x GCMode) Enum() *GCMode {
+	p := new(GCMode)
+	*p = x
+	return p
+}
+
+func (x GCMode) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (GCMode) Descriptor() protoreflect.EnumDescriptor {
+	return file_storage_v1_storage_proto_enumTypes[7].Descriptor()
+}
+
+func (GCMode) Type() protoreflect.EnumType {
+	return &file_storage_v1_storage_proto_enumTypes[7]
+}
+
+func (x GCMode) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use GCMode.Descriptor instead.
+func (GCMode) EnumDescriptor() ([]byte, []int) {
+	return file_storage_v1_storage_proto_rawDescGZIP(), []int{7}
+}
+
 // LookupRequest defines input parameters for Lookup.
 type LookupRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -4887,6 +5093,7 @@ type Disk struct {
 	UsedBytes     uint64                 `protobuf:"varint,5,opt,name=used_bytes,json=usedBytes,proto3" json:"used_bytes,omitempty"`
 	CreatedAt     *timestamppb.Timestamp `protobuf:"bytes,6,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`
 	UpdatedAt     *timestamppb.Timestamp `protobuf:"bytes,7,opt,name=updated_at,json=updatedAt,proto3" json:"updated_at,omitempty"`
+	SyncBound     bool                   `protobuf:"varint,8,opt,name=sync_bound,json=syncBound,proto3" json:"sync_bound,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -4968,6 +5175,13 @@ func (x *Disk) GetUpdatedAt() *timestamppb.Timestamp {
 		return x.UpdatedAt
 	}
 	return nil
+}
+
+func (x *Disk) GetSyncBound() bool {
+	if x != nil {
+		return x.SyncBound
+	}
+	return false
 }
 
 // Branch describes a mutable branch within a virtual disk.
@@ -7511,6 +7725,635 @@ func (x *MergeBranchResponse) GetConflictReport() *MergeConflictReport {
 	return nil
 }
 
+// ResurrectedBranch records a branch recreated on one side during SyncDisk reconciliation.
+type ResurrectedBranch struct {
+	state               protoimpl.MessageState `protogen:"open.v1"`
+	Branch              string                 `protobuf:"bytes,1,opt,name=branch,proto3" json:"branch,omitempty"`
+	CommitId            string                 `protobuf:"bytes,2,opt,name=commit_id,json=commitId,proto3" json:"commit_id,omitempty"`
+	Direction           ResurrectDirection     `protobuf:"varint,3,opt,name=direction,proto3,enum=storage.v1.ResurrectDirection" json:"direction,omitempty"`
+	AncestorCloneRescue bool                   `protobuf:"varint,4,opt,name=ancestor_clone_rescue,json=ancestorCloneRescue,proto3" json:"ancestor_clone_rescue,omitempty"`
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
+}
+
+func (x *ResurrectedBranch) Reset() {
+	*x = ResurrectedBranch{}
+	mi := &file_storage_v1_storage_proto_msgTypes[109]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ResurrectedBranch) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ResurrectedBranch) ProtoMessage() {}
+
+func (x *ResurrectedBranch) ProtoReflect() protoreflect.Message {
+	mi := &file_storage_v1_storage_proto_msgTypes[109]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ResurrectedBranch.ProtoReflect.Descriptor instead.
+func (*ResurrectedBranch) Descriptor() ([]byte, []int) {
+	return file_storage_v1_storage_proto_rawDescGZIP(), []int{109}
+}
+
+func (x *ResurrectedBranch) GetBranch() string {
+	if x != nil {
+		return x.Branch
+	}
+	return ""
+}
+
+func (x *ResurrectedBranch) GetCommitId() string {
+	if x != nil {
+		return x.CommitId
+	}
+	return ""
+}
+
+func (x *ResurrectedBranch) GetDirection() ResurrectDirection {
+	if x != nil {
+		return x.Direction
+	}
+	return ResurrectDirection_RESURRECT_DIRECTION_UNSPECIFIED
+}
+
+func (x *ResurrectedBranch) GetAncestorCloneRescue() bool {
+	if x != nil {
+		return x.AncestorCloneRescue
+	}
+	return false
+}
+
+// SyncBranchConflict describes a single conflicted branch encountered during SyncDisk.
+type SyncBranchConflict struct {
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	Branch         string                 `protobuf:"bytes,1,opt,name=branch,proto3" json:"branch,omitempty"`
+	Kind           SyncConflictKind       `protobuf:"varint,2,opt,name=kind,proto3,enum=storage.v1.SyncConflictKind" json:"kind,omitempty"`
+	BaseCommitId   string                 `protobuf:"bytes,3,opt,name=base_commit_id,json=baseCommitId,proto3" json:"base_commit_id,omitempty"`
+	LocalCommitId  string                 `protobuf:"bytes,4,opt,name=local_commit_id,json=localCommitId,proto3" json:"local_commit_id,omitempty"`
+	RemoteCommitId string                 `protobuf:"bytes,5,opt,name=remote_commit_id,json=remoteCommitId,proto3" json:"remote_commit_id,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *SyncBranchConflict) Reset() {
+	*x = SyncBranchConflict{}
+	mi := &file_storage_v1_storage_proto_msgTypes[110]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SyncBranchConflict) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SyncBranchConflict) ProtoMessage() {}
+
+func (x *SyncBranchConflict) ProtoReflect() protoreflect.Message {
+	mi := &file_storage_v1_storage_proto_msgTypes[110]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SyncBranchConflict.ProtoReflect.Descriptor instead.
+func (*SyncBranchConflict) Descriptor() ([]byte, []int) {
+	return file_storage_v1_storage_proto_rawDescGZIP(), []int{110}
+}
+
+func (x *SyncBranchConflict) GetBranch() string {
+	if x != nil {
+		return x.Branch
+	}
+	return ""
+}
+
+func (x *SyncBranchConflict) GetKind() SyncConflictKind {
+	if x != nil {
+		return x.Kind
+	}
+	return SyncConflictKind_SYNC_CONFLICT_KIND_UNSPECIFIED
+}
+
+func (x *SyncBranchConflict) GetBaseCommitId() string {
+	if x != nil {
+		return x.BaseCommitId
+	}
+	return ""
+}
+
+func (x *SyncBranchConflict) GetLocalCommitId() string {
+	if x != nil {
+		return x.LocalCommitId
+	}
+	return ""
+}
+
+func (x *SyncBranchConflict) GetRemoteCommitId() string {
+	if x != nil {
+		return x.RemoteCommitId
+	}
+	return ""
+}
+
+// SyncConflictReport summarizes branch conflicts returned as an error detail when SyncDisk aborts on conflict.
+type SyncConflictReport struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Conflicts     []*SyncBranchConflict  `protobuf:"bytes,1,rep,name=conflicts,proto3" json:"conflicts,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SyncConflictReport) Reset() {
+	*x = SyncConflictReport{}
+	mi := &file_storage_v1_storage_proto_msgTypes[111]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SyncConflictReport) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SyncConflictReport) ProtoMessage() {}
+
+func (x *SyncConflictReport) ProtoReflect() protoreflect.Message {
+	mi := &file_storage_v1_storage_proto_msgTypes[111]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SyncConflictReport.ProtoReflect.Descriptor instead.
+func (*SyncConflictReport) Descriptor() ([]byte, []int) {
+	return file_storage_v1_storage_proto_rawDescGZIP(), []int{111}
+}
+
+func (x *SyncConflictReport) GetConflicts() []*SyncBranchConflict {
+	if x != nil {
+		return x.Conflicts
+	}
+	return nil
+}
+
+// BindDiskSyncRequest defines input parameters for BindDiskSync.
+type BindDiskSyncRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	DiskId        string                 `protobuf:"bytes,1,opt,name=disk_id,json=diskId,proto3" json:"disk_id,omitempty"`
+	Bound         bool                   `protobuf:"varint,2,opt,name=bound,proto3" json:"bound,omitempty"`
+	AttachRemote  bool                   `protobuf:"varint,3,opt,name=attach_remote,json=attachRemote,proto3" json:"attach_remote,omitempty"`
+	Name          *string                `protobuf:"bytes,4,opt,name=name,proto3,oneof" json:"name,omitempty"`
+	MaxBytes      *uint64                `protobuf:"varint,5,opt,name=max_bytes,json=maxBytes,proto3,oneof" json:"max_bytes,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *BindDiskSyncRequest) Reset() {
+	*x = BindDiskSyncRequest{}
+	mi := &file_storage_v1_storage_proto_msgTypes[112]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *BindDiskSyncRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*BindDiskSyncRequest) ProtoMessage() {}
+
+func (x *BindDiskSyncRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_storage_v1_storage_proto_msgTypes[112]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use BindDiskSyncRequest.ProtoReflect.Descriptor instead.
+func (*BindDiskSyncRequest) Descriptor() ([]byte, []int) {
+	return file_storage_v1_storage_proto_rawDescGZIP(), []int{112}
+}
+
+func (x *BindDiskSyncRequest) GetDiskId() string {
+	if x != nil {
+		return x.DiskId
+	}
+	return ""
+}
+
+func (x *BindDiskSyncRequest) GetBound() bool {
+	if x != nil {
+		return x.Bound
+	}
+	return false
+}
+
+func (x *BindDiskSyncRequest) GetAttachRemote() bool {
+	if x != nil {
+		return x.AttachRemote
+	}
+	return false
+}
+
+func (x *BindDiskSyncRequest) GetName() string {
+	if x != nil && x.Name != nil {
+		return *x.Name
+	}
+	return ""
+}
+
+func (x *BindDiskSyncRequest) GetMaxBytes() uint64 {
+	if x != nil && x.MaxBytes != nil {
+		return *x.MaxBytes
+	}
+	return 0
+}
+
+// BindDiskSyncResponse returns the updated disk metadata and optional initial sync summary.
+type BindDiskSyncResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Disk          *Disk                  `protobuf:"bytes,1,opt,name=disk,proto3" json:"disk,omitempty"`
+	InitialSync   *SyncDiskResponse      `protobuf:"bytes,2,opt,name=initial_sync,json=initialSync,proto3,oneof" json:"initial_sync,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *BindDiskSyncResponse) Reset() {
+	*x = BindDiskSyncResponse{}
+	mi := &file_storage_v1_storage_proto_msgTypes[113]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *BindDiskSyncResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*BindDiskSyncResponse) ProtoMessage() {}
+
+func (x *BindDiskSyncResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_storage_v1_storage_proto_msgTypes[113]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use BindDiskSyncResponse.ProtoReflect.Descriptor instead.
+func (*BindDiskSyncResponse) Descriptor() ([]byte, []int) {
+	return file_storage_v1_storage_proto_rawDescGZIP(), []int{113}
+}
+
+func (x *BindDiskSyncResponse) GetDisk() *Disk {
+	if x != nil {
+		return x.Disk
+	}
+	return nil
+}
+
+func (x *BindDiskSyncResponse) GetInitialSync() *SyncDiskResponse {
+	if x != nil {
+		return x.InitialSync
+	}
+	return nil
+}
+
+// SyncDiskRequest defines input parameters for SyncDisk.
+type SyncDiskRequest struct {
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	DiskId         string                 `protobuf:"bytes,1,opt,name=disk_id,json=diskId,proto3" json:"disk_id,omitempty"`
+	ConflictPolicy SyncConflictPolicy     `protobuf:"varint,2,opt,name=conflict_policy,json=conflictPolicy,proto3,enum=storage.v1.SyncConflictPolicy" json:"conflict_policy,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *SyncDiskRequest) Reset() {
+	*x = SyncDiskRequest{}
+	mi := &file_storage_v1_storage_proto_msgTypes[114]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SyncDiskRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SyncDiskRequest) ProtoMessage() {}
+
+func (x *SyncDiskRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_storage_v1_storage_proto_msgTypes[114]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SyncDiskRequest.ProtoReflect.Descriptor instead.
+func (*SyncDiskRequest) Descriptor() ([]byte, []int) {
+	return file_storage_v1_storage_proto_rawDescGZIP(), []int{114}
+}
+
+func (x *SyncDiskRequest) GetDiskId() string {
+	if x != nil {
+		return x.DiskId
+	}
+	return ""
+}
+
+func (x *SyncDiskRequest) GetConflictPolicy() SyncConflictPolicy {
+	if x != nil {
+		return x.ConflictPolicy
+	}
+	return SyncConflictPolicy_SYNC_CONFLICT_POLICY_UNSPECIFIED
+}
+
+// SyncDiskResponse returns commit/pack counters, resurrected branches, and manifest ETag from SyncDisk.
+type SyncDiskResponse struct {
+	state               protoimpl.MessageState `protogen:"open.v1"`
+	CommitsPulled       uint64                 `protobuf:"varint,1,opt,name=commits_pulled,json=commitsPulled,proto3" json:"commits_pulled,omitempty"`
+	CommitsPushed       uint64                 `protobuf:"varint,2,opt,name=commits_pushed,json=commitsPushed,proto3" json:"commits_pushed,omitempty"`
+	CommitsReplaced     uint64                 `protobuf:"varint,3,opt,name=commits_replaced,json=commitsReplaced,proto3" json:"commits_replaced,omitempty"`
+	CommitsPrunedLocal  uint64                 `protobuf:"varint,4,opt,name=commits_pruned_local,json=commitsPrunedLocal,proto3" json:"commits_pruned_local,omitempty"`
+	LocalPacksDeleted   uint64                 `protobuf:"varint,5,opt,name=local_packs_deleted,json=localPacksDeleted,proto3" json:"local_packs_deleted,omitempty"`
+	ResurrectedBranches []*ResurrectedBranch   `protobuf:"bytes,6,rep,name=resurrected_branches,json=resurrectedBranches,proto3" json:"resurrected_branches,omitempty"`
+	ManifestEtag        string                 `protobuf:"bytes,7,opt,name=manifest_etag,json=manifestEtag,proto3" json:"manifest_etag,omitempty"`
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
+}
+
+func (x *SyncDiskResponse) Reset() {
+	*x = SyncDiskResponse{}
+	mi := &file_storage_v1_storage_proto_msgTypes[115]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SyncDiskResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SyncDiskResponse) ProtoMessage() {}
+
+func (x *SyncDiskResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_storage_v1_storage_proto_msgTypes[115]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SyncDiskResponse.ProtoReflect.Descriptor instead.
+func (*SyncDiskResponse) Descriptor() ([]byte, []int) {
+	return file_storage_v1_storage_proto_rawDescGZIP(), []int{115}
+}
+
+func (x *SyncDiskResponse) GetCommitsPulled() uint64 {
+	if x != nil {
+		return x.CommitsPulled
+	}
+	return 0
+}
+
+func (x *SyncDiskResponse) GetCommitsPushed() uint64 {
+	if x != nil {
+		return x.CommitsPushed
+	}
+	return 0
+}
+
+func (x *SyncDiskResponse) GetCommitsReplaced() uint64 {
+	if x != nil {
+		return x.CommitsReplaced
+	}
+	return 0
+}
+
+func (x *SyncDiskResponse) GetCommitsPrunedLocal() uint64 {
+	if x != nil {
+		return x.CommitsPrunedLocal
+	}
+	return 0
+}
+
+func (x *SyncDiskResponse) GetLocalPacksDeleted() uint64 {
+	if x != nil {
+		return x.LocalPacksDeleted
+	}
+	return 0
+}
+
+func (x *SyncDiskResponse) GetResurrectedBranches() []*ResurrectedBranch {
+	if x != nil {
+		return x.ResurrectedBranches
+	}
+	return nil
+}
+
+func (x *SyncDiskResponse) GetManifestEtag() string {
+	if x != nil {
+		return x.ManifestEtag
+	}
+	return ""
+}
+
+// RunDiskGCRequest defines input parameters for RunDiskGC.
+type RunDiskGCRequest struct {
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	DiskId         string                 `protobuf:"bytes,1,opt,name=disk_id,json=diskId,proto3" json:"disk_id,omitempty"`
+	LocalOnly      bool                   `protobuf:"varint,2,opt,name=local_only,json=localOnly,proto3" json:"local_only,omitempty"`
+	ConflictPolicy SyncConflictPolicy     `protobuf:"varint,3,opt,name=conflict_policy,json=conflictPolicy,proto3,enum=storage.v1.SyncConflictPolicy" json:"conflict_policy,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *RunDiskGCRequest) Reset() {
+	*x = RunDiskGCRequest{}
+	mi := &file_storage_v1_storage_proto_msgTypes[116]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RunDiskGCRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RunDiskGCRequest) ProtoMessage() {}
+
+func (x *RunDiskGCRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_storage_v1_storage_proto_msgTypes[116]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RunDiskGCRequest.ProtoReflect.Descriptor instead.
+func (*RunDiskGCRequest) Descriptor() ([]byte, []int) {
+	return file_storage_v1_storage_proto_rawDescGZIP(), []int{116}
+}
+
+func (x *RunDiskGCRequest) GetDiskId() string {
+	if x != nil {
+		return x.DiskId
+	}
+	return ""
+}
+
+func (x *RunDiskGCRequest) GetLocalOnly() bool {
+	if x != nil {
+		return x.LocalOnly
+	}
+	return false
+}
+
+func (x *RunDiskGCRequest) GetConflictPolicy() SyncConflictPolicy {
+	if x != nil {
+		return x.ConflictPolicy
+	}
+	return SyncConflictPolicy_SYNC_CONFLICT_POLICY_UNSPECIFIED
+}
+
+// RunDiskGCResponse returns the executed GC mode and reclamation counters.
+type RunDiskGCResponse struct {
+	state                protoimpl.MessageState `protogen:"open.v1"`
+	Mode                 GCMode                 `protobuf:"varint,1,opt,name=mode,proto3,enum=storage.v1.GCMode" json:"mode,omitempty"`
+	CommitsPruned        uint64                 `protobuf:"varint,2,opt,name=commits_pruned,json=commitsPruned,proto3" json:"commits_pruned,omitempty"`
+	LocalPacksReaped     uint64                 `protobuf:"varint,3,opt,name=local_packs_reaped,json=localPacksReaped,proto3" json:"local_packs_reaped,omitempty"`
+	LocalBytesReclaimed  uint64                 `protobuf:"varint,4,opt,name=local_bytes_reclaimed,json=localBytesReclaimed,proto3" json:"local_bytes_reclaimed,omitempty"`
+	RemoteObjectsDeleted uint64                 `protobuf:"varint,5,opt,name=remote_objects_deleted,json=remoteObjectsDeleted,proto3" json:"remote_objects_deleted,omitempty"`
+	OrphansDeleted       uint64                 `protobuf:"varint,6,opt,name=orphans_deleted,json=orphansDeleted,proto3" json:"orphans_deleted,omitempty"`
+	ManifestEtag         string                 `protobuf:"bytes,7,opt,name=manifest_etag,json=manifestEtag,proto3" json:"manifest_etag,omitempty"`
+	PreGcSync            *SyncDiskResponse      `protobuf:"bytes,8,opt,name=pre_gc_sync,json=preGcSync,proto3,oneof" json:"pre_gc_sync,omitempty"`
+	unknownFields        protoimpl.UnknownFields
+	sizeCache            protoimpl.SizeCache
+}
+
+func (x *RunDiskGCResponse) Reset() {
+	*x = RunDiskGCResponse{}
+	mi := &file_storage_v1_storage_proto_msgTypes[117]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RunDiskGCResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RunDiskGCResponse) ProtoMessage() {}
+
+func (x *RunDiskGCResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_storage_v1_storage_proto_msgTypes[117]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RunDiskGCResponse.ProtoReflect.Descriptor instead.
+func (*RunDiskGCResponse) Descriptor() ([]byte, []int) {
+	return file_storage_v1_storage_proto_rawDescGZIP(), []int{117}
+}
+
+func (x *RunDiskGCResponse) GetMode() GCMode {
+	if x != nil {
+		return x.Mode
+	}
+	return GCMode_GC_MODE_UNSPECIFIED
+}
+
+func (x *RunDiskGCResponse) GetCommitsPruned() uint64 {
+	if x != nil {
+		return x.CommitsPruned
+	}
+	return 0
+}
+
+func (x *RunDiskGCResponse) GetLocalPacksReaped() uint64 {
+	if x != nil {
+		return x.LocalPacksReaped
+	}
+	return 0
+}
+
+func (x *RunDiskGCResponse) GetLocalBytesReclaimed() uint64 {
+	if x != nil {
+		return x.LocalBytesReclaimed
+	}
+	return 0
+}
+
+func (x *RunDiskGCResponse) GetRemoteObjectsDeleted() uint64 {
+	if x != nil {
+		return x.RemoteObjectsDeleted
+	}
+	return 0
+}
+
+func (x *RunDiskGCResponse) GetOrphansDeleted() uint64 {
+	if x != nil {
+		return x.OrphansDeleted
+	}
+	return 0
+}
+
+func (x *RunDiskGCResponse) GetManifestEtag() string {
+	if x != nil {
+		return x.ManifestEtag
+	}
+	return ""
+}
+
+func (x *RunDiskGCResponse) GetPreGcSync() *SyncDiskResponse {
+	if x != nil {
+		return x.PreGcSync
+	}
+	return nil
+}
+
 var File_storage_v1_storage_proto protoreflect.FileDescriptor
 
 const file_storage_v1_storage_proto_rawDesc = "" +
@@ -7991,7 +8834,7 @@ const file_storage_v1_storage_proto_rawDesc = "" +
 	"\x05mtime\x18\n" +
 	" \x01(\v2\x1a.google.protobuf.TimestampB\x06\xbaH\x03\xc8\x01\x01R\x05mtime\x128\n" +
 	"\x05ctime\x18\v \x01(\v2\x1a.google.protobuf.TimestampB\x06\xbaH\x03\xc8\x01\x01R\x05ctime\x12!\n" +
-	"\x05flags\x18\f \x01(\rB\v\xbaH\b*\x06\x18\xff\xff\xff\xff\aR\x05flags\"\xe6\x04\n" +
+	"\x05flags\x18\f \x01(\rB\v\xbaH\b*\x06\x18\xff\xff\xff\xff\aR\x05flags\"\x85\x05\n" +
 	"\x04Disk\x12\x88\x01\n" +
 	"\adisk_id\x18\x01 \x01(\tBo\xbaHl\xba\x01d\n" +
 	"\x14disk_disk_id_not_nil\x12\x1cdisk_id must not be nil UUID\x1a.this != '00000000-0000-0000-0000-000000000000'r\x03\xb0\x01\x01R\x06diskId\x12g\n" +
@@ -8006,7 +8849,9 @@ const file_storage_v1_storage_proto_rawDesc = "" +
 	"\n" +
 	"created_at\x18\x06 \x01(\v2\x1a.google.protobuf.TimestampB\x06\xbaH\x03\xc8\x01\x01R\tcreatedAt\x12A\n" +
 	"\n" +
-	"updated_at\x18\a \x01(\v2\x1a.google.protobuf.TimestampB\x06\xbaH\x03\xc8\x01\x01R\tupdatedAt\"\xe3\x04\n" +
+	"updated_at\x18\a \x01(\v2\x1a.google.protobuf.TimestampB\x06\xbaH\x03\xc8\x01\x01R\tupdatedAt\x12\x1d\n" +
+	"\n" +
+	"sync_bound\x18\b \x01(\bR\tsyncBound\"\xe3\x04\n" +
 	"\x06Branch\x12\x8a\x01\n" +
 	"\adisk_id\x18\x01 \x01(\tBq\xbaHn\xba\x01f\n" +
 	"\x16branch_disk_id_not_nil\x12\x1cdisk_id must not be nil UUID\x1a.this != '00000000-0000-0000-0000-000000000000'r\x03\xb0\x01\x01R\x06diskId\x12f\n" +
@@ -8264,7 +9109,65 @@ const file_storage_v1_storage_proto_rawDesc = "" +
 	"\x0fconflict_report\x18\b \x01(\v2\x1f.storage.v1.MergeConflictReportH\x02R\x0econflictReport\x88\x01\x01B\t\n" +
 	"\a_branchB\t\n" +
 	"\a_commitB\x12\n" +
-	"\x10_conflict_report*n\n" +
+	"\x10_conflict_report\"\xba\x01\n" +
+	"\x11ResurrectedBranch\x12\x16\n" +
+	"\x06branch\x18\x01 \x01(\tR\x06branch\x12\x1b\n" +
+	"\tcommit_id\x18\x02 \x01(\tR\bcommitId\x12<\n" +
+	"\tdirection\x18\x03 \x01(\x0e2\x1e.storage.v1.ResurrectDirectionR\tdirection\x122\n" +
+	"\x15ancestor_clone_rescue\x18\x04 \x01(\bR\x13ancestorCloneRescue\"\xd6\x01\n" +
+	"\x12SyncBranchConflict\x12\x16\n" +
+	"\x06branch\x18\x01 \x01(\tR\x06branch\x120\n" +
+	"\x04kind\x18\x02 \x01(\x0e2\x1c.storage.v1.SyncConflictKindR\x04kind\x12$\n" +
+	"\x0ebase_commit_id\x18\x03 \x01(\tR\fbaseCommitId\x12&\n" +
+	"\x0flocal_commit_id\x18\x04 \x01(\tR\rlocalCommitId\x12(\n" +
+	"\x10remote_commit_id\x18\x05 \x01(\tR\x0eremoteCommitId\"R\n" +
+	"\x12SyncConflictReport\x12<\n" +
+	"\tconflicts\x18\x01 \x03(\v2\x1e.storage.v1.SyncBranchConflictR\tconflicts\"\xa9\x05\n" +
+	"\x13BindDiskSyncRequest\x12\x92\x01\n" +
+	"\adisk_id\x18\x01 \x01(\tBy\xbaHv\xba\x01n\n" +
+	"\x1ebind_disk_sync_disk_id_not_nil\x12\x1cdisk_id must not be nil UUID\x1a.this != '00000000-0000-0000-0000-000000000000'r\x03\xb0\x01\x01R\x06diskId\x12\x14\n" +
+	"\x05bound\x18\x02 \x01(\bR\x05bound\x12#\n" +
+	"\rattach_remote\x18\x03 \x01(\bR\fattachRemote\x12v\n" +
+	"\x04name\x18\x04 \x01(\tB]\xbaHZ\xba\x01R\n" +
+	"\x1abind_disk_sync_name_no_nul\x12\x1cname cannot contain NUL byte\x1a\x16!this.contains('\\x00')r\x03(\xff\x01H\x00R\x04name\x88\x01\x01\x123\n" +
+	"\tmax_bytes\x18\x05 \x01(\x04B\x11\xbaH\x0e2\f\x18\xff\xff\xff\xff\xff\xff\xff\xff\x7f \x00H\x01R\bmaxBytes\x88\x01\x01:\xfd\x01\xbaH\xf9\x01\x1ar\n" +
+	"$bind_disk_sync_attach_requires_bound\x12'attach_remote requires bound to be true\x1a!!this.attach_remote || this.bound\x1a\x82\x01\n" +
+	"(bind_disk_sync_attach_requires_max_bytes\x12*attach_remote requires max_bytes to be set\x1a*!this.attach_remote || has(this.max_bytes)B\a\n" +
+	"\x05_nameB\f\n" +
+	"\n" +
+	"_max_bytes\"\x9b\x01\n" +
+	"\x14BindDiskSyncResponse\x12,\n" +
+	"\x04disk\x18\x01 \x01(\v2\x10.storage.v1.DiskB\x06\xbaH\x03\xc8\x01\x01R\x04disk\x12D\n" +
+	"\finitial_sync\x18\x02 \x01(\v2\x1c.storage.v1.SyncDiskResponseH\x00R\vinitialSync\x88\x01\x01B\x0f\n" +
+	"\r_initial_sync\"\xf4\x01\n" +
+	"\x0fSyncDiskRequest\x12\x8d\x01\n" +
+	"\adisk_id\x18\x01 \x01(\tBt\xbaHq\xba\x01i\n" +
+	"\x19sync_disk_disk_id_not_nil\x12\x1cdisk_id must not be nil UUID\x1a.this != '00000000-0000-0000-0000-000000000000'r\x03\xb0\x01\x01R\x06diskId\x12Q\n" +
+	"\x0fconflict_policy\x18\x02 \x01(\x0e2\x1e.storage.v1.SyncConflictPolicyB\b\xbaH\x05\x82\x01\x02\x10\x01R\x0econflictPolicy\"\xe4\x02\n" +
+	"\x10SyncDiskResponse\x12%\n" +
+	"\x0ecommits_pulled\x18\x01 \x01(\x04R\rcommitsPulled\x12%\n" +
+	"\x0ecommits_pushed\x18\x02 \x01(\x04R\rcommitsPushed\x12)\n" +
+	"\x10commits_replaced\x18\x03 \x01(\x04R\x0fcommitsReplaced\x120\n" +
+	"\x14commits_pruned_local\x18\x04 \x01(\x04R\x12commitsPrunedLocal\x12.\n" +
+	"\x13local_packs_deleted\x18\x05 \x01(\x04R\x11localPacksDeleted\x12P\n" +
+	"\x14resurrected_branches\x18\x06 \x03(\v2\x1d.storage.v1.ResurrectedBranchR\x13resurrectedBranches\x12#\n" +
+	"\rmanifest_etag\x18\a \x01(\tR\fmanifestEtag\"\x96\x02\n" +
+	"\x10RunDiskGCRequest\x12\x8f\x01\n" +
+	"\adisk_id\x18\x01 \x01(\tBv\xbaHs\xba\x01k\n" +
+	"\x1brun_disk_gc_disk_id_not_nil\x12\x1cdisk_id must not be nil UUID\x1a.this != '00000000-0000-0000-0000-000000000000'r\x03\xb0\x01\x01R\x06diskId\x12\x1d\n" +
+	"\n" +
+	"local_only\x18\x02 \x01(\bR\tlocalOnly\x12Q\n" +
+	"\x0fconflict_policy\x18\x03 \x01(\x0e2\x1e.storage.v1.SyncConflictPolicyB\b\xbaH\x05\x82\x01\x02\x10\x01R\x0econflictPolicy\"\x9b\x03\n" +
+	"\x11RunDiskGCResponse\x12&\n" +
+	"\x04mode\x18\x01 \x01(\x0e2\x12.storage.v1.GCModeR\x04mode\x12%\n" +
+	"\x0ecommits_pruned\x18\x02 \x01(\x04R\rcommitsPruned\x12,\n" +
+	"\x12local_packs_reaped\x18\x03 \x01(\x04R\x10localPacksReaped\x122\n" +
+	"\x15local_bytes_reclaimed\x18\x04 \x01(\x04R\x13localBytesReclaimed\x124\n" +
+	"\x16remote_objects_deleted\x18\x05 \x01(\x04R\x14remoteObjectsDeleted\x12'\n" +
+	"\x0forphans_deleted\x18\x06 \x01(\x04R\x0eorphansDeleted\x12#\n" +
+	"\rmanifest_etag\x18\a \x01(\tR\fmanifestEtag\x12A\n" +
+	"\vpre_gc_sync\x18\b \x01(\v2\x1c.storage.v1.SyncDiskResponseH\x00R\tpreGcSync\x88\x01\x01B\x0e\n" +
+	"\f_pre_gc_sync*n\n" +
 	"\n" +
 	"CommitKind\x12\x1b\n" +
 	"\x17COMMIT_KIND_UNSPECIFIED\x10\x00\x12\x14\n" +
@@ -8295,7 +9198,25 @@ const file_storage_v1_storage_proto_rawDesc = "" +
 	"\x1aMERGE_STRATEGY_UNSPECIFIED\x10\x00\x12\x17\n" +
 	"\x13MERGE_STRATEGY_FAIL\x10\x01\x12\x17\n" +
 	"\x13MERGE_STRATEGY_OURS\x10\x02\x12\x19\n" +
-	"\x15MERGE_STRATEGY_THEIRS\x10\x032\x9e\x1c\n" +
+	"\x15MERGE_STRATEGY_THEIRS\x10\x03*\xab\x01\n" +
+	"\x12SyncConflictPolicy\x12$\n" +
+	" SYNC_CONFLICT_POLICY_UNSPECIFIED\x10\x00\x12 \n" +
+	"\x1cSYNC_CONFLICT_POLICY_DEFAULT\x10\x01\x12%\n" +
+	"!SYNC_CONFLICT_POLICY_PREFER_LOCAL\x10\x02\x12&\n" +
+	"\"SYNC_CONFLICT_POLICY_PREFER_REMOTE\x10\x03*\x80\x01\n" +
+	"\x10SyncConflictKind\x12\"\n" +
+	"\x1eSYNC_CONFLICT_KIND_UNSPECIFIED\x10\x00\x12\x1f\n" +
+	"\x1bSYNC_CONFLICT_KIND_DIVERGED\x10\x01\x12'\n" +
+	"#SYNC_CONFLICT_KIND_DIRTY_WORK_LAYER\x10\x02*\x8b\x01\n" +
+	"\x12ResurrectDirection\x12#\n" +
+	"\x1fRESURRECT_DIRECTION_UNSPECIFIED\x10\x00\x12'\n" +
+	"#RESURRECT_DIRECTION_LOCAL_TO_REMOTE\x10\x01\x12'\n" +
+	"#RESURRECT_DIRECTION_REMOTE_TO_LOCAL\x10\x02*m\n" +
+	"\x06GCMode\x12\x17\n" +
+	"\x13GC_MODE_UNSPECIFIED\x10\x00\x12\x16\n" +
+	"\x12GC_MODE_LOCAL_FULL\x10\x01\x12\x1b\n" +
+	"\x17GC_MODE_LOCAL_WORK_ONLY\x10\x02\x12\x15\n" +
+	"\x11GC_MODE_GLOBAL_S3\x10\x032\x82\x1e\n" +
 	"\x0eStorageService\x12?\n" +
 	"\x06Lookup\x12\x19.storage.v1.LookupRequest\x1a\x1a.storage.v1.LookupResponse\x12B\n" +
 	"\aGetAttr\x12\x1a.storage.v1.GetAttrRequest\x1a\x1b.storage.v1.GetAttrResponse\x12B\n" +
@@ -8351,7 +9272,10 @@ const file_storage_v1_storage_proto_rawDesc = "" +
 	"\x0eReadCommitNode\x12!.storage.v1.ReadCommitNodeRequest\x1a\".storage.v1.ReadCommitNodeResponse\x12I\n" +
 	"\fDiffBranches\x12\x1f.storage.v1.DiffBranchesRequest\x1a\x18.storage.v1.DiffResponse\x12G\n" +
 	"\vDiffCommits\x12\x1e.storage.v1.DiffCommitsRequest\x1a\x18.storage.v1.DiffResponse\x12A\n" +
-	"\bDiffWork\x12\x1b.storage.v1.DiffWorkRequest\x1a\x18.storage.v1.DiffResponseB5Z3github.com/starsrc/bowl/gen/go/storage/v1;storagev1b\x06proto3"
+	"\bDiffWork\x12\x1b.storage.v1.DiffWorkRequest\x1a\x18.storage.v1.DiffResponse\x12Q\n" +
+	"\fBindDiskSync\x12\x1f.storage.v1.BindDiskSyncRequest\x1a .storage.v1.BindDiskSyncResponse\x12E\n" +
+	"\bSyncDisk\x12\x1b.storage.v1.SyncDiskRequest\x1a\x1c.storage.v1.SyncDiskResponse\x12H\n" +
+	"\tRunDiskGC\x12\x1c.storage.v1.RunDiskGCRequest\x1a\x1d.storage.v1.RunDiskGCResponseB5Z3github.com/starsrc/bowl/gen/go/storage/v1;storagev1b\x06proto3"
 
 var (
 	file_storage_v1_storage_proto_rawDescOnce sync.Once
@@ -8365,287 +9289,316 @@ func file_storage_v1_storage_proto_rawDescGZIP() []byte {
 	return file_storage_v1_storage_proto_rawDescData
 }
 
-var file_storage_v1_storage_proto_enumTypes = make([]protoimpl.EnumInfo, 4)
-var file_storage_v1_storage_proto_msgTypes = make([]protoimpl.MessageInfo, 110)
+var file_storage_v1_storage_proto_enumTypes = make([]protoimpl.EnumInfo, 8)
+var file_storage_v1_storage_proto_msgTypes = make([]protoimpl.MessageInfo, 119)
 var file_storage_v1_storage_proto_goTypes = []any{
 	(CommitKind)(0),                // 0: storage.v1.CommitKind
 	(DiffKind)(0),                  // 1: storage.v1.DiffKind
 	(ConflictKind)(0),              // 2: storage.v1.ConflictKind
 	(MergeStrategy)(0),             // 3: storage.v1.MergeStrategy
-	(*LookupRequest)(nil),          // 4: storage.v1.LookupRequest
-	(*LookupResponse)(nil),         // 5: storage.v1.LookupResponse
-	(*GetAttrRequest)(nil),         // 6: storage.v1.GetAttrRequest
-	(*GetAttrResponse)(nil),        // 7: storage.v1.GetAttrResponse
-	(*SetAttrRequest)(nil),         // 8: storage.v1.SetAttrRequest
-	(*SetAttrResponse)(nil),        // 9: storage.v1.SetAttrResponse
-	(*MknodRequest)(nil),           // 10: storage.v1.MknodRequest
-	(*MknodResponse)(nil),          // 11: storage.v1.MknodResponse
-	(*MkdirRequest)(nil),           // 12: storage.v1.MkdirRequest
-	(*MkdirResponse)(nil),          // 13: storage.v1.MkdirResponse
-	(*SymlinkRequest)(nil),         // 14: storage.v1.SymlinkRequest
-	(*SymlinkResponse)(nil),        // 15: storage.v1.SymlinkResponse
-	(*ReadlinkRequest)(nil),        // 16: storage.v1.ReadlinkRequest
-	(*ReadlinkResponse)(nil),       // 17: storage.v1.ReadlinkResponse
-	(*LinkRequest)(nil),            // 18: storage.v1.LinkRequest
-	(*LinkResponse)(nil),           // 19: storage.v1.LinkResponse
-	(*UnlinkRequest)(nil),          // 20: storage.v1.UnlinkRequest
-	(*UnlinkResponse)(nil),         // 21: storage.v1.UnlinkResponse
-	(*RmdirRequest)(nil),           // 22: storage.v1.RmdirRequest
-	(*RmdirResponse)(nil),          // 23: storage.v1.RmdirResponse
-	(*RenameRequest)(nil),          // 24: storage.v1.RenameRequest
-	(*RenameResponse)(nil),         // 25: storage.v1.RenameResponse
-	(*CreateRequest)(nil),          // 26: storage.v1.CreateRequest
-	(*CreateResponse)(nil),         // 27: storage.v1.CreateResponse
-	(*CreateTmpfileRequest)(nil),   // 28: storage.v1.CreateTmpfileRequest
-	(*CreateTmpfileResponse)(nil),  // 29: storage.v1.CreateTmpfileResponse
-	(*ReadRequest)(nil),            // 30: storage.v1.ReadRequest
-	(*ReadResponse)(nil),           // 31: storage.v1.ReadResponse
-	(*WriteRequest)(nil),           // 32: storage.v1.WriteRequest
-	(*WriteResponse)(nil),          // 33: storage.v1.WriteResponse
-	(*FsyncRequest)(nil),           // 34: storage.v1.FsyncRequest
-	(*FsyncResponse)(nil),          // 35: storage.v1.FsyncResponse
-	(*FsyncDirRequest)(nil),        // 36: storage.v1.FsyncDirRequest
-	(*FsyncDirResponse)(nil),       // 37: storage.v1.FsyncDirResponse
-	(*DirEntry)(nil),               // 38: storage.v1.DirEntry
-	(*ReadDirRequest)(nil),         // 39: storage.v1.ReadDirRequest
-	(*ReadDirResponse)(nil),        // 40: storage.v1.ReadDirResponse
-	(*DirEntryPlus)(nil),           // 41: storage.v1.DirEntryPlus
-	(*ReadDirPlusRequest)(nil),     // 42: storage.v1.ReadDirPlusRequest
-	(*ReadDirPlusResponse)(nil),    // 43: storage.v1.ReadDirPlusResponse
-	(*FallocateRequest)(nil),       // 44: storage.v1.FallocateRequest
-	(*FallocateResponse)(nil),      // 45: storage.v1.FallocateResponse
-	(*SetXattrRequest)(nil),        // 46: storage.v1.SetXattrRequest
-	(*SetXattrResponse)(nil),       // 47: storage.v1.SetXattrResponse
-	(*GetXattrRequest)(nil),        // 48: storage.v1.GetXattrRequest
-	(*GetXattrResponse)(nil),       // 49: storage.v1.GetXattrResponse
-	(*ListXattrRequest)(nil),       // 50: storage.v1.ListXattrRequest
-	(*ListXattrResponse)(nil),      // 51: storage.v1.ListXattrResponse
-	(*RemoveXattrRequest)(nil),     // 52: storage.v1.RemoveXattrRequest
-	(*RemoveXattrResponse)(nil),    // 53: storage.v1.RemoveXattrResponse
-	(*StatFSRequest)(nil),          // 54: storage.v1.StatFSRequest
-	(*StatFSResponse)(nil),         // 55: storage.v1.StatFSResponse
-	(*ReclaimOrphanRequest)(nil),   // 56: storage.v1.ReclaimOrphanRequest
-	(*ReclaimOrphanResponse)(nil),  // 57: storage.v1.ReclaimOrphanResponse
-	(*MountBranchRequest)(nil),     // 58: storage.v1.MountBranchRequest
-	(*MountBranchResponse)(nil),    // 59: storage.v1.MountBranchResponse
-	(*RenewMountRequest)(nil),      // 60: storage.v1.RenewMountRequest
-	(*RenewMountResponse)(nil),     // 61: storage.v1.RenewMountResponse
-	(*UnmountBranchRequest)(nil),   // 62: storage.v1.UnmountBranchRequest
-	(*UnmountBranchResponse)(nil),  // 63: storage.v1.UnmountBranchResponse
-	(*MountLease)(nil),             // 64: storage.v1.MountLease
-	(*ListMountsRequest)(nil),      // 65: storage.v1.ListMountsRequest
-	(*ListMountsResponse)(nil),     // 66: storage.v1.ListMountsResponse
-	(*EvictMountsRequest)(nil),     // 67: storage.v1.EvictMountsRequest
-	(*EvictMountsResponse)(nil),    // 68: storage.v1.EvictMountsResponse
-	(*Inode)(nil),                  // 69: storage.v1.Inode
-	(*InodeAttribute)(nil),         // 70: storage.v1.InodeAttribute
-	(*Disk)(nil),                   // 71: storage.v1.Disk
-	(*Branch)(nil),                 // 72: storage.v1.Branch
-	(*Commit)(nil),                 // 73: storage.v1.Commit
-	(*CreateDiskRequest)(nil),      // 74: storage.v1.CreateDiskRequest
-	(*CreateDiskResponse)(nil),     // 75: storage.v1.CreateDiskResponse
-	(*GetDiskRequest)(nil),         // 76: storage.v1.GetDiskRequest
-	(*GetDiskResponse)(nil),        // 77: storage.v1.GetDiskResponse
-	(*ListDisksRequest)(nil),       // 78: storage.v1.ListDisksRequest
-	(*ListDisksResponse)(nil),      // 79: storage.v1.ListDisksResponse
-	(*UpdateDiskRequest)(nil),      // 80: storage.v1.UpdateDiskRequest
-	(*UpdateDiskResponse)(nil),     // 81: storage.v1.UpdateDiskResponse
-	(*DeleteDiskRequest)(nil),      // 82: storage.v1.DeleteDiskRequest
-	(*DeleteDiskResponse)(nil),     // 83: storage.v1.DeleteDiskResponse
-	(*ForkBranchRequest)(nil),      // 84: storage.v1.ForkBranchRequest
-	(*ForkBranchResponse)(nil),     // 85: storage.v1.ForkBranchResponse
-	(*ListBranchesRequest)(nil),    // 86: storage.v1.ListBranchesRequest
-	(*ListBranchesResponse)(nil),   // 87: storage.v1.ListBranchesResponse
-	(*DeleteBranchRequest)(nil),    // 88: storage.v1.DeleteBranchRequest
-	(*DeleteBranchResponse)(nil),   // 89: storage.v1.DeleteBranchResponse
-	(*ResetBranchRequest)(nil),     // 90: storage.v1.ResetBranchRequest
-	(*ResetBranchResponse)(nil),    // 91: storage.v1.ResetBranchResponse
-	(*CreateCommitRequest)(nil),    // 92: storage.v1.CreateCommitRequest
-	(*CreateCommitResponse)(nil),   // 93: storage.v1.CreateCommitResponse
-	(*ListCommitsRequest)(nil),     // 94: storage.v1.ListCommitsRequest
-	(*ListCommitsResponse)(nil),    // 95: storage.v1.ListCommitsResponse
-	(*DeleteCommitRequest)(nil),    // 96: storage.v1.DeleteCommitRequest
-	(*DeleteCommitResponse)(nil),   // 97: storage.v1.DeleteCommitResponse
-	(*PruneCommitsRequest)(nil),    // 98: storage.v1.PruneCommitsRequest
-	(*PruneCommitsResponse)(nil),   // 99: storage.v1.PruneCommitsResponse
-	(*ReadCommitNodeRequest)(nil),  // 100: storage.v1.ReadCommitNodeRequest
-	(*ReadCommitNodeResponse)(nil), // 101: storage.v1.ReadCommitNodeResponse
-	(*DiffNodeSummary)(nil),        // 102: storage.v1.DiffNodeSummary
-	(*DiffEntry)(nil),              // 103: storage.v1.DiffEntry
-	(*DiffSummary)(nil),            // 104: storage.v1.DiffSummary
-	(*DiffBranchesRequest)(nil),    // 105: storage.v1.DiffBranchesRequest
-	(*DiffCommitsRequest)(nil),     // 106: storage.v1.DiffCommitsRequest
-	(*DiffWorkRequest)(nil),        // 107: storage.v1.DiffWorkRequest
-	(*DiffResponse)(nil),           // 108: storage.v1.DiffResponse
-	(*MergeConflict)(nil),          // 109: storage.v1.MergeConflict
-	(*MergeConflictReport)(nil),    // 110: storage.v1.MergeConflictReport
-	(*MergeBranchRequest)(nil),     // 111: storage.v1.MergeBranchRequest
-	(*MergeBranchResponse)(nil),    // 112: storage.v1.MergeBranchResponse
-	nil,                            // 113: storage.v1.MergeBranchRequest.PathStrategiesEntry
-	(*timestamppb.Timestamp)(nil),  // 114: google.protobuf.Timestamp
+	(SyncConflictPolicy)(0),        // 4: storage.v1.SyncConflictPolicy
+	(SyncConflictKind)(0),          // 5: storage.v1.SyncConflictKind
+	(ResurrectDirection)(0),        // 6: storage.v1.ResurrectDirection
+	(GCMode)(0),                    // 7: storage.v1.GCMode
+	(*LookupRequest)(nil),          // 8: storage.v1.LookupRequest
+	(*LookupResponse)(nil),         // 9: storage.v1.LookupResponse
+	(*GetAttrRequest)(nil),         // 10: storage.v1.GetAttrRequest
+	(*GetAttrResponse)(nil),        // 11: storage.v1.GetAttrResponse
+	(*SetAttrRequest)(nil),         // 12: storage.v1.SetAttrRequest
+	(*SetAttrResponse)(nil),        // 13: storage.v1.SetAttrResponse
+	(*MknodRequest)(nil),           // 14: storage.v1.MknodRequest
+	(*MknodResponse)(nil),          // 15: storage.v1.MknodResponse
+	(*MkdirRequest)(nil),           // 16: storage.v1.MkdirRequest
+	(*MkdirResponse)(nil),          // 17: storage.v1.MkdirResponse
+	(*SymlinkRequest)(nil),         // 18: storage.v1.SymlinkRequest
+	(*SymlinkResponse)(nil),        // 19: storage.v1.SymlinkResponse
+	(*ReadlinkRequest)(nil),        // 20: storage.v1.ReadlinkRequest
+	(*ReadlinkResponse)(nil),       // 21: storage.v1.ReadlinkResponse
+	(*LinkRequest)(nil),            // 22: storage.v1.LinkRequest
+	(*LinkResponse)(nil),           // 23: storage.v1.LinkResponse
+	(*UnlinkRequest)(nil),          // 24: storage.v1.UnlinkRequest
+	(*UnlinkResponse)(nil),         // 25: storage.v1.UnlinkResponse
+	(*RmdirRequest)(nil),           // 26: storage.v1.RmdirRequest
+	(*RmdirResponse)(nil),          // 27: storage.v1.RmdirResponse
+	(*RenameRequest)(nil),          // 28: storage.v1.RenameRequest
+	(*RenameResponse)(nil),         // 29: storage.v1.RenameResponse
+	(*CreateRequest)(nil),          // 30: storage.v1.CreateRequest
+	(*CreateResponse)(nil),         // 31: storage.v1.CreateResponse
+	(*CreateTmpfileRequest)(nil),   // 32: storage.v1.CreateTmpfileRequest
+	(*CreateTmpfileResponse)(nil),  // 33: storage.v1.CreateTmpfileResponse
+	(*ReadRequest)(nil),            // 34: storage.v1.ReadRequest
+	(*ReadResponse)(nil),           // 35: storage.v1.ReadResponse
+	(*WriteRequest)(nil),           // 36: storage.v1.WriteRequest
+	(*WriteResponse)(nil),          // 37: storage.v1.WriteResponse
+	(*FsyncRequest)(nil),           // 38: storage.v1.FsyncRequest
+	(*FsyncResponse)(nil),          // 39: storage.v1.FsyncResponse
+	(*FsyncDirRequest)(nil),        // 40: storage.v1.FsyncDirRequest
+	(*FsyncDirResponse)(nil),       // 41: storage.v1.FsyncDirResponse
+	(*DirEntry)(nil),               // 42: storage.v1.DirEntry
+	(*ReadDirRequest)(nil),         // 43: storage.v1.ReadDirRequest
+	(*ReadDirResponse)(nil),        // 44: storage.v1.ReadDirResponse
+	(*DirEntryPlus)(nil),           // 45: storage.v1.DirEntryPlus
+	(*ReadDirPlusRequest)(nil),     // 46: storage.v1.ReadDirPlusRequest
+	(*ReadDirPlusResponse)(nil),    // 47: storage.v1.ReadDirPlusResponse
+	(*FallocateRequest)(nil),       // 48: storage.v1.FallocateRequest
+	(*FallocateResponse)(nil),      // 49: storage.v1.FallocateResponse
+	(*SetXattrRequest)(nil),        // 50: storage.v1.SetXattrRequest
+	(*SetXattrResponse)(nil),       // 51: storage.v1.SetXattrResponse
+	(*GetXattrRequest)(nil),        // 52: storage.v1.GetXattrRequest
+	(*GetXattrResponse)(nil),       // 53: storage.v1.GetXattrResponse
+	(*ListXattrRequest)(nil),       // 54: storage.v1.ListXattrRequest
+	(*ListXattrResponse)(nil),      // 55: storage.v1.ListXattrResponse
+	(*RemoveXattrRequest)(nil),     // 56: storage.v1.RemoveXattrRequest
+	(*RemoveXattrResponse)(nil),    // 57: storage.v1.RemoveXattrResponse
+	(*StatFSRequest)(nil),          // 58: storage.v1.StatFSRequest
+	(*StatFSResponse)(nil),         // 59: storage.v1.StatFSResponse
+	(*ReclaimOrphanRequest)(nil),   // 60: storage.v1.ReclaimOrphanRequest
+	(*ReclaimOrphanResponse)(nil),  // 61: storage.v1.ReclaimOrphanResponse
+	(*MountBranchRequest)(nil),     // 62: storage.v1.MountBranchRequest
+	(*MountBranchResponse)(nil),    // 63: storage.v1.MountBranchResponse
+	(*RenewMountRequest)(nil),      // 64: storage.v1.RenewMountRequest
+	(*RenewMountResponse)(nil),     // 65: storage.v1.RenewMountResponse
+	(*UnmountBranchRequest)(nil),   // 66: storage.v1.UnmountBranchRequest
+	(*UnmountBranchResponse)(nil),  // 67: storage.v1.UnmountBranchResponse
+	(*MountLease)(nil),             // 68: storage.v1.MountLease
+	(*ListMountsRequest)(nil),      // 69: storage.v1.ListMountsRequest
+	(*ListMountsResponse)(nil),     // 70: storage.v1.ListMountsResponse
+	(*EvictMountsRequest)(nil),     // 71: storage.v1.EvictMountsRequest
+	(*EvictMountsResponse)(nil),    // 72: storage.v1.EvictMountsResponse
+	(*Inode)(nil),                  // 73: storage.v1.Inode
+	(*InodeAttribute)(nil),         // 74: storage.v1.InodeAttribute
+	(*Disk)(nil),                   // 75: storage.v1.Disk
+	(*Branch)(nil),                 // 76: storage.v1.Branch
+	(*Commit)(nil),                 // 77: storage.v1.Commit
+	(*CreateDiskRequest)(nil),      // 78: storage.v1.CreateDiskRequest
+	(*CreateDiskResponse)(nil),     // 79: storage.v1.CreateDiskResponse
+	(*GetDiskRequest)(nil),         // 80: storage.v1.GetDiskRequest
+	(*GetDiskResponse)(nil),        // 81: storage.v1.GetDiskResponse
+	(*ListDisksRequest)(nil),       // 82: storage.v1.ListDisksRequest
+	(*ListDisksResponse)(nil),      // 83: storage.v1.ListDisksResponse
+	(*UpdateDiskRequest)(nil),      // 84: storage.v1.UpdateDiskRequest
+	(*UpdateDiskResponse)(nil),     // 85: storage.v1.UpdateDiskResponse
+	(*DeleteDiskRequest)(nil),      // 86: storage.v1.DeleteDiskRequest
+	(*DeleteDiskResponse)(nil),     // 87: storage.v1.DeleteDiskResponse
+	(*ForkBranchRequest)(nil),      // 88: storage.v1.ForkBranchRequest
+	(*ForkBranchResponse)(nil),     // 89: storage.v1.ForkBranchResponse
+	(*ListBranchesRequest)(nil),    // 90: storage.v1.ListBranchesRequest
+	(*ListBranchesResponse)(nil),   // 91: storage.v1.ListBranchesResponse
+	(*DeleteBranchRequest)(nil),    // 92: storage.v1.DeleteBranchRequest
+	(*DeleteBranchResponse)(nil),   // 93: storage.v1.DeleteBranchResponse
+	(*ResetBranchRequest)(nil),     // 94: storage.v1.ResetBranchRequest
+	(*ResetBranchResponse)(nil),    // 95: storage.v1.ResetBranchResponse
+	(*CreateCommitRequest)(nil),    // 96: storage.v1.CreateCommitRequest
+	(*CreateCommitResponse)(nil),   // 97: storage.v1.CreateCommitResponse
+	(*ListCommitsRequest)(nil),     // 98: storage.v1.ListCommitsRequest
+	(*ListCommitsResponse)(nil),    // 99: storage.v1.ListCommitsResponse
+	(*DeleteCommitRequest)(nil),    // 100: storage.v1.DeleteCommitRequest
+	(*DeleteCommitResponse)(nil),   // 101: storage.v1.DeleteCommitResponse
+	(*PruneCommitsRequest)(nil),    // 102: storage.v1.PruneCommitsRequest
+	(*PruneCommitsResponse)(nil),   // 103: storage.v1.PruneCommitsResponse
+	(*ReadCommitNodeRequest)(nil),  // 104: storage.v1.ReadCommitNodeRequest
+	(*ReadCommitNodeResponse)(nil), // 105: storage.v1.ReadCommitNodeResponse
+	(*DiffNodeSummary)(nil),        // 106: storage.v1.DiffNodeSummary
+	(*DiffEntry)(nil),              // 107: storage.v1.DiffEntry
+	(*DiffSummary)(nil),            // 108: storage.v1.DiffSummary
+	(*DiffBranchesRequest)(nil),    // 109: storage.v1.DiffBranchesRequest
+	(*DiffCommitsRequest)(nil),     // 110: storage.v1.DiffCommitsRequest
+	(*DiffWorkRequest)(nil),        // 111: storage.v1.DiffWorkRequest
+	(*DiffResponse)(nil),           // 112: storage.v1.DiffResponse
+	(*MergeConflict)(nil),          // 113: storage.v1.MergeConflict
+	(*MergeConflictReport)(nil),    // 114: storage.v1.MergeConflictReport
+	(*MergeBranchRequest)(nil),     // 115: storage.v1.MergeBranchRequest
+	(*MergeBranchResponse)(nil),    // 116: storage.v1.MergeBranchResponse
+	(*ResurrectedBranch)(nil),      // 117: storage.v1.ResurrectedBranch
+	(*SyncBranchConflict)(nil),     // 118: storage.v1.SyncBranchConflict
+	(*SyncConflictReport)(nil),     // 119: storage.v1.SyncConflictReport
+	(*BindDiskSyncRequest)(nil),    // 120: storage.v1.BindDiskSyncRequest
+	(*BindDiskSyncResponse)(nil),   // 121: storage.v1.BindDiskSyncResponse
+	(*SyncDiskRequest)(nil),        // 122: storage.v1.SyncDiskRequest
+	(*SyncDiskResponse)(nil),       // 123: storage.v1.SyncDiskResponse
+	(*RunDiskGCRequest)(nil),       // 124: storage.v1.RunDiskGCRequest
+	(*RunDiskGCResponse)(nil),      // 125: storage.v1.RunDiskGCResponse
+	nil,                            // 126: storage.v1.MergeBranchRequest.PathStrategiesEntry
+	(*timestamppb.Timestamp)(nil),  // 127: google.protobuf.Timestamp
 }
 var file_storage_v1_storage_proto_depIdxs = []int32{
-	69,  // 0: storage.v1.LookupResponse.inode:type_name -> storage.v1.Inode
-	69,  // 1: storage.v1.GetAttrResponse.inode:type_name -> storage.v1.Inode
-	114, // 2: storage.v1.SetAttrRequest.atime:type_name -> google.protobuf.Timestamp
-	114, // 3: storage.v1.SetAttrRequest.mtime:type_name -> google.protobuf.Timestamp
-	69,  // 4: storage.v1.SetAttrResponse.inode:type_name -> storage.v1.Inode
-	69,  // 5: storage.v1.MknodResponse.inode:type_name -> storage.v1.Inode
-	69,  // 6: storage.v1.MkdirResponse.inode:type_name -> storage.v1.Inode
-	69,  // 7: storage.v1.SymlinkResponse.inode:type_name -> storage.v1.Inode
-	69,  // 8: storage.v1.LinkResponse.inode:type_name -> storage.v1.Inode
-	69,  // 9: storage.v1.CreateResponse.inode:type_name -> storage.v1.Inode
-	69,  // 10: storage.v1.CreateTmpfileResponse.inode:type_name -> storage.v1.Inode
-	69,  // 11: storage.v1.WriteResponse.inode:type_name -> storage.v1.Inode
-	38,  // 12: storage.v1.ReadDirResponse.entries:type_name -> storage.v1.DirEntry
-	69,  // 13: storage.v1.DirEntryPlus.inode:type_name -> storage.v1.Inode
-	41,  // 14: storage.v1.ReadDirPlusResponse.entries:type_name -> storage.v1.DirEntryPlus
-	69,  // 15: storage.v1.MountBranchResponse.root_inode:type_name -> storage.v1.Inode
-	114, // 16: storage.v1.MountLease.mounted_at:type_name -> google.protobuf.Timestamp
-	114, // 17: storage.v1.MountLease.expires_at:type_name -> google.protobuf.Timestamp
-	64,  // 18: storage.v1.ListMountsResponse.mounts:type_name -> storage.v1.MountLease
-	72,  // 19: storage.v1.EvictMountsResponse.updated_branches:type_name -> storage.v1.Branch
-	70,  // 20: storage.v1.Inode.attr:type_name -> storage.v1.InodeAttribute
-	114, // 21: storage.v1.InodeAttribute.atime:type_name -> google.protobuf.Timestamp
-	114, // 22: storage.v1.InodeAttribute.mtime:type_name -> google.protobuf.Timestamp
-	114, // 23: storage.v1.InodeAttribute.ctime:type_name -> google.protobuf.Timestamp
-	114, // 24: storage.v1.Disk.created_at:type_name -> google.protobuf.Timestamp
-	114, // 25: storage.v1.Disk.updated_at:type_name -> google.protobuf.Timestamp
-	114, // 26: storage.v1.Branch.created_at:type_name -> google.protobuf.Timestamp
-	114, // 27: storage.v1.Branch.updated_at:type_name -> google.protobuf.Timestamp
+	73,  // 0: storage.v1.LookupResponse.inode:type_name -> storage.v1.Inode
+	73,  // 1: storage.v1.GetAttrResponse.inode:type_name -> storage.v1.Inode
+	127, // 2: storage.v1.SetAttrRequest.atime:type_name -> google.protobuf.Timestamp
+	127, // 3: storage.v1.SetAttrRequest.mtime:type_name -> google.protobuf.Timestamp
+	73,  // 4: storage.v1.SetAttrResponse.inode:type_name -> storage.v1.Inode
+	73,  // 5: storage.v1.MknodResponse.inode:type_name -> storage.v1.Inode
+	73,  // 6: storage.v1.MkdirResponse.inode:type_name -> storage.v1.Inode
+	73,  // 7: storage.v1.SymlinkResponse.inode:type_name -> storage.v1.Inode
+	73,  // 8: storage.v1.LinkResponse.inode:type_name -> storage.v1.Inode
+	73,  // 9: storage.v1.CreateResponse.inode:type_name -> storage.v1.Inode
+	73,  // 10: storage.v1.CreateTmpfileResponse.inode:type_name -> storage.v1.Inode
+	73,  // 11: storage.v1.WriteResponse.inode:type_name -> storage.v1.Inode
+	42,  // 12: storage.v1.ReadDirResponse.entries:type_name -> storage.v1.DirEntry
+	73,  // 13: storage.v1.DirEntryPlus.inode:type_name -> storage.v1.Inode
+	45,  // 14: storage.v1.ReadDirPlusResponse.entries:type_name -> storage.v1.DirEntryPlus
+	73,  // 15: storage.v1.MountBranchResponse.root_inode:type_name -> storage.v1.Inode
+	127, // 16: storage.v1.MountLease.mounted_at:type_name -> google.protobuf.Timestamp
+	127, // 17: storage.v1.MountLease.expires_at:type_name -> google.protobuf.Timestamp
+	68,  // 18: storage.v1.ListMountsResponse.mounts:type_name -> storage.v1.MountLease
+	76,  // 19: storage.v1.EvictMountsResponse.updated_branches:type_name -> storage.v1.Branch
+	74,  // 20: storage.v1.Inode.attr:type_name -> storage.v1.InodeAttribute
+	127, // 21: storage.v1.InodeAttribute.atime:type_name -> google.protobuf.Timestamp
+	127, // 22: storage.v1.InodeAttribute.mtime:type_name -> google.protobuf.Timestamp
+	127, // 23: storage.v1.InodeAttribute.ctime:type_name -> google.protobuf.Timestamp
+	127, // 24: storage.v1.Disk.created_at:type_name -> google.protobuf.Timestamp
+	127, // 25: storage.v1.Disk.updated_at:type_name -> google.protobuf.Timestamp
+	127, // 26: storage.v1.Branch.created_at:type_name -> google.protobuf.Timestamp
+	127, // 27: storage.v1.Branch.updated_at:type_name -> google.protobuf.Timestamp
 	0,   // 28: storage.v1.Commit.kind:type_name -> storage.v1.CommitKind
-	114, // 29: storage.v1.Commit.created_at:type_name -> google.protobuf.Timestamp
-	71,  // 30: storage.v1.CreateDiskResponse.disk:type_name -> storage.v1.Disk
-	71,  // 31: storage.v1.GetDiskResponse.disk:type_name -> storage.v1.Disk
-	71,  // 32: storage.v1.ListDisksResponse.disks:type_name -> storage.v1.Disk
-	71,  // 33: storage.v1.UpdateDiskResponse.disk:type_name -> storage.v1.Disk
-	72,  // 34: storage.v1.ForkBranchResponse.branch:type_name -> storage.v1.Branch
-	72,  // 35: storage.v1.ListBranchesResponse.branches:type_name -> storage.v1.Branch
-	72,  // 36: storage.v1.ResetBranchResponse.branch:type_name -> storage.v1.Branch
-	73,  // 37: storage.v1.CreateCommitResponse.commit:type_name -> storage.v1.Commit
+	127, // 29: storage.v1.Commit.created_at:type_name -> google.protobuf.Timestamp
+	75,  // 30: storage.v1.CreateDiskResponse.disk:type_name -> storage.v1.Disk
+	75,  // 31: storage.v1.GetDiskResponse.disk:type_name -> storage.v1.Disk
+	75,  // 32: storage.v1.ListDisksResponse.disks:type_name -> storage.v1.Disk
+	75,  // 33: storage.v1.UpdateDiskResponse.disk:type_name -> storage.v1.Disk
+	76,  // 34: storage.v1.ForkBranchResponse.branch:type_name -> storage.v1.Branch
+	76,  // 35: storage.v1.ListBranchesResponse.branches:type_name -> storage.v1.Branch
+	76,  // 36: storage.v1.ResetBranchResponse.branch:type_name -> storage.v1.Branch
+	77,  // 37: storage.v1.CreateCommitResponse.commit:type_name -> storage.v1.Commit
 	0,   // 38: storage.v1.ListCommitsRequest.kind:type_name -> storage.v1.CommitKind
-	73,  // 39: storage.v1.ListCommitsResponse.commits:type_name -> storage.v1.Commit
+	77,  // 39: storage.v1.ListCommitsResponse.commits:type_name -> storage.v1.Commit
 	1,   // 40: storage.v1.DiffEntry.kind:type_name -> storage.v1.DiffKind
 	2,   // 41: storage.v1.DiffEntry.conflict:type_name -> storage.v1.ConflictKind
-	102, // 42: storage.v1.DiffEntry.base:type_name -> storage.v1.DiffNodeSummary
-	102, // 43: storage.v1.DiffEntry.target:type_name -> storage.v1.DiffNodeSummary
-	102, // 44: storage.v1.DiffEntry.source:type_name -> storage.v1.DiffNodeSummary
-	104, // 45: storage.v1.DiffResponse.summary:type_name -> storage.v1.DiffSummary
-	103, // 46: storage.v1.DiffResponse.entries:type_name -> storage.v1.DiffEntry
+	106, // 42: storage.v1.DiffEntry.base:type_name -> storage.v1.DiffNodeSummary
+	106, // 43: storage.v1.DiffEntry.target:type_name -> storage.v1.DiffNodeSummary
+	106, // 44: storage.v1.DiffEntry.source:type_name -> storage.v1.DiffNodeSummary
+	108, // 45: storage.v1.DiffResponse.summary:type_name -> storage.v1.DiffSummary
+	107, // 46: storage.v1.DiffResponse.entries:type_name -> storage.v1.DiffEntry
 	2,   // 47: storage.v1.MergeConflict.kind:type_name -> storage.v1.ConflictKind
-	102, // 48: storage.v1.MergeConflict.base:type_name -> storage.v1.DiffNodeSummary
-	102, // 49: storage.v1.MergeConflict.target:type_name -> storage.v1.DiffNodeSummary
-	102, // 50: storage.v1.MergeConflict.source:type_name -> storage.v1.DiffNodeSummary
-	109, // 51: storage.v1.MergeConflictReport.conflicts:type_name -> storage.v1.MergeConflict
+	106, // 48: storage.v1.MergeConflict.base:type_name -> storage.v1.DiffNodeSummary
+	106, // 49: storage.v1.MergeConflict.target:type_name -> storage.v1.DiffNodeSummary
+	106, // 50: storage.v1.MergeConflict.source:type_name -> storage.v1.DiffNodeSummary
+	113, // 51: storage.v1.MergeConflictReport.conflicts:type_name -> storage.v1.MergeConflict
 	3,   // 52: storage.v1.MergeBranchRequest.strategy:type_name -> storage.v1.MergeStrategy
-	113, // 53: storage.v1.MergeBranchRequest.path_strategies:type_name -> storage.v1.MergeBranchRequest.PathStrategiesEntry
-	72,  // 54: storage.v1.MergeBranchResponse.branch:type_name -> storage.v1.Branch
-	73,  // 55: storage.v1.MergeBranchResponse.commit:type_name -> storage.v1.Commit
-	110, // 56: storage.v1.MergeBranchResponse.conflict_report:type_name -> storage.v1.MergeConflictReport
-	3,   // 57: storage.v1.MergeBranchRequest.PathStrategiesEntry.value:type_name -> storage.v1.MergeStrategy
-	4,   // 58: storage.v1.StorageService.Lookup:input_type -> storage.v1.LookupRequest
-	6,   // 59: storage.v1.StorageService.GetAttr:input_type -> storage.v1.GetAttrRequest
-	8,   // 60: storage.v1.StorageService.SetAttr:input_type -> storage.v1.SetAttrRequest
-	10,  // 61: storage.v1.StorageService.Mknod:input_type -> storage.v1.MknodRequest
-	12,  // 62: storage.v1.StorageService.Mkdir:input_type -> storage.v1.MkdirRequest
-	14,  // 63: storage.v1.StorageService.Symlink:input_type -> storage.v1.SymlinkRequest
-	16,  // 64: storage.v1.StorageService.Readlink:input_type -> storage.v1.ReadlinkRequest
-	18,  // 65: storage.v1.StorageService.Link:input_type -> storage.v1.LinkRequest
-	20,  // 66: storage.v1.StorageService.Unlink:input_type -> storage.v1.UnlinkRequest
-	22,  // 67: storage.v1.StorageService.Rmdir:input_type -> storage.v1.RmdirRequest
-	24,  // 68: storage.v1.StorageService.Rename:input_type -> storage.v1.RenameRequest
-	26,  // 69: storage.v1.StorageService.Create:input_type -> storage.v1.CreateRequest
-	28,  // 70: storage.v1.StorageService.CreateTmpfile:input_type -> storage.v1.CreateTmpfileRequest
-	30,  // 71: storage.v1.StorageService.Read:input_type -> storage.v1.ReadRequest
-	32,  // 72: storage.v1.StorageService.Write:input_type -> storage.v1.WriteRequest
-	34,  // 73: storage.v1.StorageService.Fsync:input_type -> storage.v1.FsyncRequest
-	36,  // 74: storage.v1.StorageService.FsyncDir:input_type -> storage.v1.FsyncDirRequest
-	39,  // 75: storage.v1.StorageService.ReadDir:input_type -> storage.v1.ReadDirRequest
-	42,  // 76: storage.v1.StorageService.ReadDirPlus:input_type -> storage.v1.ReadDirPlusRequest
-	44,  // 77: storage.v1.StorageService.Fallocate:input_type -> storage.v1.FallocateRequest
-	46,  // 78: storage.v1.StorageService.SetXattr:input_type -> storage.v1.SetXattrRequest
-	48,  // 79: storage.v1.StorageService.GetXattr:input_type -> storage.v1.GetXattrRequest
-	50,  // 80: storage.v1.StorageService.ListXattr:input_type -> storage.v1.ListXattrRequest
-	52,  // 81: storage.v1.StorageService.RemoveXattr:input_type -> storage.v1.RemoveXattrRequest
-	54,  // 82: storage.v1.StorageService.StatFS:input_type -> storage.v1.StatFSRequest
-	56,  // 83: storage.v1.StorageService.ReclaimOrphan:input_type -> storage.v1.ReclaimOrphanRequest
-	58,  // 84: storage.v1.StorageService.MountBranch:input_type -> storage.v1.MountBranchRequest
-	60,  // 85: storage.v1.StorageService.RenewMount:input_type -> storage.v1.RenewMountRequest
-	62,  // 86: storage.v1.StorageService.UnmountBranch:input_type -> storage.v1.UnmountBranchRequest
-	65,  // 87: storage.v1.StorageService.ListMounts:input_type -> storage.v1.ListMountsRequest
-	67,  // 88: storage.v1.StorageService.EvictMounts:input_type -> storage.v1.EvictMountsRequest
-	74,  // 89: storage.v1.StorageService.CreateDisk:input_type -> storage.v1.CreateDiskRequest
-	76,  // 90: storage.v1.StorageService.GetDisk:input_type -> storage.v1.GetDiskRequest
-	78,  // 91: storage.v1.StorageService.ListDisks:input_type -> storage.v1.ListDisksRequest
-	80,  // 92: storage.v1.StorageService.UpdateDisk:input_type -> storage.v1.UpdateDiskRequest
-	82,  // 93: storage.v1.StorageService.DeleteDisk:input_type -> storage.v1.DeleteDiskRequest
-	84,  // 94: storage.v1.StorageService.ForkBranch:input_type -> storage.v1.ForkBranchRequest
-	86,  // 95: storage.v1.StorageService.ListBranches:input_type -> storage.v1.ListBranchesRequest
-	88,  // 96: storage.v1.StorageService.DeleteBranch:input_type -> storage.v1.DeleteBranchRequest
-	90,  // 97: storage.v1.StorageService.ResetBranch:input_type -> storage.v1.ResetBranchRequest
-	111, // 98: storage.v1.StorageService.MergeBranch:input_type -> storage.v1.MergeBranchRequest
-	92,  // 99: storage.v1.StorageService.CreateCommit:input_type -> storage.v1.CreateCommitRequest
-	94,  // 100: storage.v1.StorageService.ListCommits:input_type -> storage.v1.ListCommitsRequest
-	96,  // 101: storage.v1.StorageService.DeleteCommit:input_type -> storage.v1.DeleteCommitRequest
-	98,  // 102: storage.v1.StorageService.PruneCommits:input_type -> storage.v1.PruneCommitsRequest
-	100, // 103: storage.v1.StorageService.ReadCommitNode:input_type -> storage.v1.ReadCommitNodeRequest
-	105, // 104: storage.v1.StorageService.DiffBranches:input_type -> storage.v1.DiffBranchesRequest
-	106, // 105: storage.v1.StorageService.DiffCommits:input_type -> storage.v1.DiffCommitsRequest
-	107, // 106: storage.v1.StorageService.DiffWork:input_type -> storage.v1.DiffWorkRequest
-	5,   // 107: storage.v1.StorageService.Lookup:output_type -> storage.v1.LookupResponse
-	7,   // 108: storage.v1.StorageService.GetAttr:output_type -> storage.v1.GetAttrResponse
-	9,   // 109: storage.v1.StorageService.SetAttr:output_type -> storage.v1.SetAttrResponse
-	11,  // 110: storage.v1.StorageService.Mknod:output_type -> storage.v1.MknodResponse
-	13,  // 111: storage.v1.StorageService.Mkdir:output_type -> storage.v1.MkdirResponse
-	15,  // 112: storage.v1.StorageService.Symlink:output_type -> storage.v1.SymlinkResponse
-	17,  // 113: storage.v1.StorageService.Readlink:output_type -> storage.v1.ReadlinkResponse
-	19,  // 114: storage.v1.StorageService.Link:output_type -> storage.v1.LinkResponse
-	21,  // 115: storage.v1.StorageService.Unlink:output_type -> storage.v1.UnlinkResponse
-	23,  // 116: storage.v1.StorageService.Rmdir:output_type -> storage.v1.RmdirResponse
-	25,  // 117: storage.v1.StorageService.Rename:output_type -> storage.v1.RenameResponse
-	27,  // 118: storage.v1.StorageService.Create:output_type -> storage.v1.CreateResponse
-	29,  // 119: storage.v1.StorageService.CreateTmpfile:output_type -> storage.v1.CreateTmpfileResponse
-	31,  // 120: storage.v1.StorageService.Read:output_type -> storage.v1.ReadResponse
-	33,  // 121: storage.v1.StorageService.Write:output_type -> storage.v1.WriteResponse
-	35,  // 122: storage.v1.StorageService.Fsync:output_type -> storage.v1.FsyncResponse
-	37,  // 123: storage.v1.StorageService.FsyncDir:output_type -> storage.v1.FsyncDirResponse
-	40,  // 124: storage.v1.StorageService.ReadDir:output_type -> storage.v1.ReadDirResponse
-	43,  // 125: storage.v1.StorageService.ReadDirPlus:output_type -> storage.v1.ReadDirPlusResponse
-	45,  // 126: storage.v1.StorageService.Fallocate:output_type -> storage.v1.FallocateResponse
-	47,  // 127: storage.v1.StorageService.SetXattr:output_type -> storage.v1.SetXattrResponse
-	49,  // 128: storage.v1.StorageService.GetXattr:output_type -> storage.v1.GetXattrResponse
-	51,  // 129: storage.v1.StorageService.ListXattr:output_type -> storage.v1.ListXattrResponse
-	53,  // 130: storage.v1.StorageService.RemoveXattr:output_type -> storage.v1.RemoveXattrResponse
-	55,  // 131: storage.v1.StorageService.StatFS:output_type -> storage.v1.StatFSResponse
-	57,  // 132: storage.v1.StorageService.ReclaimOrphan:output_type -> storage.v1.ReclaimOrphanResponse
-	59,  // 133: storage.v1.StorageService.MountBranch:output_type -> storage.v1.MountBranchResponse
-	61,  // 134: storage.v1.StorageService.RenewMount:output_type -> storage.v1.RenewMountResponse
-	63,  // 135: storage.v1.StorageService.UnmountBranch:output_type -> storage.v1.UnmountBranchResponse
-	66,  // 136: storage.v1.StorageService.ListMounts:output_type -> storage.v1.ListMountsResponse
-	68,  // 137: storage.v1.StorageService.EvictMounts:output_type -> storage.v1.EvictMountsResponse
-	75,  // 138: storage.v1.StorageService.CreateDisk:output_type -> storage.v1.CreateDiskResponse
-	77,  // 139: storage.v1.StorageService.GetDisk:output_type -> storage.v1.GetDiskResponse
-	79,  // 140: storage.v1.StorageService.ListDisks:output_type -> storage.v1.ListDisksResponse
-	81,  // 141: storage.v1.StorageService.UpdateDisk:output_type -> storage.v1.UpdateDiskResponse
-	83,  // 142: storage.v1.StorageService.DeleteDisk:output_type -> storage.v1.DeleteDiskResponse
-	85,  // 143: storage.v1.StorageService.ForkBranch:output_type -> storage.v1.ForkBranchResponse
-	87,  // 144: storage.v1.StorageService.ListBranches:output_type -> storage.v1.ListBranchesResponse
-	89,  // 145: storage.v1.StorageService.DeleteBranch:output_type -> storage.v1.DeleteBranchResponse
-	91,  // 146: storage.v1.StorageService.ResetBranch:output_type -> storage.v1.ResetBranchResponse
-	112, // 147: storage.v1.StorageService.MergeBranch:output_type -> storage.v1.MergeBranchResponse
-	93,  // 148: storage.v1.StorageService.CreateCommit:output_type -> storage.v1.CreateCommitResponse
-	95,  // 149: storage.v1.StorageService.ListCommits:output_type -> storage.v1.ListCommitsResponse
-	97,  // 150: storage.v1.StorageService.DeleteCommit:output_type -> storage.v1.DeleteCommitResponse
-	99,  // 151: storage.v1.StorageService.PruneCommits:output_type -> storage.v1.PruneCommitsResponse
-	101, // 152: storage.v1.StorageService.ReadCommitNode:output_type -> storage.v1.ReadCommitNodeResponse
-	108, // 153: storage.v1.StorageService.DiffBranches:output_type -> storage.v1.DiffResponse
-	108, // 154: storage.v1.StorageService.DiffCommits:output_type -> storage.v1.DiffResponse
-	108, // 155: storage.v1.StorageService.DiffWork:output_type -> storage.v1.DiffResponse
-	107, // [107:156] is the sub-list for method output_type
-	58,  // [58:107] is the sub-list for method input_type
-	58,  // [58:58] is the sub-list for extension type_name
-	58,  // [58:58] is the sub-list for extension extendee
-	0,   // [0:58] is the sub-list for field type_name
+	126, // 53: storage.v1.MergeBranchRequest.path_strategies:type_name -> storage.v1.MergeBranchRequest.PathStrategiesEntry
+	76,  // 54: storage.v1.MergeBranchResponse.branch:type_name -> storage.v1.Branch
+	77,  // 55: storage.v1.MergeBranchResponse.commit:type_name -> storage.v1.Commit
+	114, // 56: storage.v1.MergeBranchResponse.conflict_report:type_name -> storage.v1.MergeConflictReport
+	6,   // 57: storage.v1.ResurrectedBranch.direction:type_name -> storage.v1.ResurrectDirection
+	5,   // 58: storage.v1.SyncBranchConflict.kind:type_name -> storage.v1.SyncConflictKind
+	118, // 59: storage.v1.SyncConflictReport.conflicts:type_name -> storage.v1.SyncBranchConflict
+	75,  // 60: storage.v1.BindDiskSyncResponse.disk:type_name -> storage.v1.Disk
+	123, // 61: storage.v1.BindDiskSyncResponse.initial_sync:type_name -> storage.v1.SyncDiskResponse
+	4,   // 62: storage.v1.SyncDiskRequest.conflict_policy:type_name -> storage.v1.SyncConflictPolicy
+	117, // 63: storage.v1.SyncDiskResponse.resurrected_branches:type_name -> storage.v1.ResurrectedBranch
+	4,   // 64: storage.v1.RunDiskGCRequest.conflict_policy:type_name -> storage.v1.SyncConflictPolicy
+	7,   // 65: storage.v1.RunDiskGCResponse.mode:type_name -> storage.v1.GCMode
+	123, // 66: storage.v1.RunDiskGCResponse.pre_gc_sync:type_name -> storage.v1.SyncDiskResponse
+	3,   // 67: storage.v1.MergeBranchRequest.PathStrategiesEntry.value:type_name -> storage.v1.MergeStrategy
+	8,   // 68: storage.v1.StorageService.Lookup:input_type -> storage.v1.LookupRequest
+	10,  // 69: storage.v1.StorageService.GetAttr:input_type -> storage.v1.GetAttrRequest
+	12,  // 70: storage.v1.StorageService.SetAttr:input_type -> storage.v1.SetAttrRequest
+	14,  // 71: storage.v1.StorageService.Mknod:input_type -> storage.v1.MknodRequest
+	16,  // 72: storage.v1.StorageService.Mkdir:input_type -> storage.v1.MkdirRequest
+	18,  // 73: storage.v1.StorageService.Symlink:input_type -> storage.v1.SymlinkRequest
+	20,  // 74: storage.v1.StorageService.Readlink:input_type -> storage.v1.ReadlinkRequest
+	22,  // 75: storage.v1.StorageService.Link:input_type -> storage.v1.LinkRequest
+	24,  // 76: storage.v1.StorageService.Unlink:input_type -> storage.v1.UnlinkRequest
+	26,  // 77: storage.v1.StorageService.Rmdir:input_type -> storage.v1.RmdirRequest
+	28,  // 78: storage.v1.StorageService.Rename:input_type -> storage.v1.RenameRequest
+	30,  // 79: storage.v1.StorageService.Create:input_type -> storage.v1.CreateRequest
+	32,  // 80: storage.v1.StorageService.CreateTmpfile:input_type -> storage.v1.CreateTmpfileRequest
+	34,  // 81: storage.v1.StorageService.Read:input_type -> storage.v1.ReadRequest
+	36,  // 82: storage.v1.StorageService.Write:input_type -> storage.v1.WriteRequest
+	38,  // 83: storage.v1.StorageService.Fsync:input_type -> storage.v1.FsyncRequest
+	40,  // 84: storage.v1.StorageService.FsyncDir:input_type -> storage.v1.FsyncDirRequest
+	43,  // 85: storage.v1.StorageService.ReadDir:input_type -> storage.v1.ReadDirRequest
+	46,  // 86: storage.v1.StorageService.ReadDirPlus:input_type -> storage.v1.ReadDirPlusRequest
+	48,  // 87: storage.v1.StorageService.Fallocate:input_type -> storage.v1.FallocateRequest
+	50,  // 88: storage.v1.StorageService.SetXattr:input_type -> storage.v1.SetXattrRequest
+	52,  // 89: storage.v1.StorageService.GetXattr:input_type -> storage.v1.GetXattrRequest
+	54,  // 90: storage.v1.StorageService.ListXattr:input_type -> storage.v1.ListXattrRequest
+	56,  // 91: storage.v1.StorageService.RemoveXattr:input_type -> storage.v1.RemoveXattrRequest
+	58,  // 92: storage.v1.StorageService.StatFS:input_type -> storage.v1.StatFSRequest
+	60,  // 93: storage.v1.StorageService.ReclaimOrphan:input_type -> storage.v1.ReclaimOrphanRequest
+	62,  // 94: storage.v1.StorageService.MountBranch:input_type -> storage.v1.MountBranchRequest
+	64,  // 95: storage.v1.StorageService.RenewMount:input_type -> storage.v1.RenewMountRequest
+	66,  // 96: storage.v1.StorageService.UnmountBranch:input_type -> storage.v1.UnmountBranchRequest
+	69,  // 97: storage.v1.StorageService.ListMounts:input_type -> storage.v1.ListMountsRequest
+	71,  // 98: storage.v1.StorageService.EvictMounts:input_type -> storage.v1.EvictMountsRequest
+	78,  // 99: storage.v1.StorageService.CreateDisk:input_type -> storage.v1.CreateDiskRequest
+	80,  // 100: storage.v1.StorageService.GetDisk:input_type -> storage.v1.GetDiskRequest
+	82,  // 101: storage.v1.StorageService.ListDisks:input_type -> storage.v1.ListDisksRequest
+	84,  // 102: storage.v1.StorageService.UpdateDisk:input_type -> storage.v1.UpdateDiskRequest
+	86,  // 103: storage.v1.StorageService.DeleteDisk:input_type -> storage.v1.DeleteDiskRequest
+	88,  // 104: storage.v1.StorageService.ForkBranch:input_type -> storage.v1.ForkBranchRequest
+	90,  // 105: storage.v1.StorageService.ListBranches:input_type -> storage.v1.ListBranchesRequest
+	92,  // 106: storage.v1.StorageService.DeleteBranch:input_type -> storage.v1.DeleteBranchRequest
+	94,  // 107: storage.v1.StorageService.ResetBranch:input_type -> storage.v1.ResetBranchRequest
+	115, // 108: storage.v1.StorageService.MergeBranch:input_type -> storage.v1.MergeBranchRequest
+	96,  // 109: storage.v1.StorageService.CreateCommit:input_type -> storage.v1.CreateCommitRequest
+	98,  // 110: storage.v1.StorageService.ListCommits:input_type -> storage.v1.ListCommitsRequest
+	100, // 111: storage.v1.StorageService.DeleteCommit:input_type -> storage.v1.DeleteCommitRequest
+	102, // 112: storage.v1.StorageService.PruneCommits:input_type -> storage.v1.PruneCommitsRequest
+	104, // 113: storage.v1.StorageService.ReadCommitNode:input_type -> storage.v1.ReadCommitNodeRequest
+	109, // 114: storage.v1.StorageService.DiffBranches:input_type -> storage.v1.DiffBranchesRequest
+	110, // 115: storage.v1.StorageService.DiffCommits:input_type -> storage.v1.DiffCommitsRequest
+	111, // 116: storage.v1.StorageService.DiffWork:input_type -> storage.v1.DiffWorkRequest
+	120, // 117: storage.v1.StorageService.BindDiskSync:input_type -> storage.v1.BindDiskSyncRequest
+	122, // 118: storage.v1.StorageService.SyncDisk:input_type -> storage.v1.SyncDiskRequest
+	124, // 119: storage.v1.StorageService.RunDiskGC:input_type -> storage.v1.RunDiskGCRequest
+	9,   // 120: storage.v1.StorageService.Lookup:output_type -> storage.v1.LookupResponse
+	11,  // 121: storage.v1.StorageService.GetAttr:output_type -> storage.v1.GetAttrResponse
+	13,  // 122: storage.v1.StorageService.SetAttr:output_type -> storage.v1.SetAttrResponse
+	15,  // 123: storage.v1.StorageService.Mknod:output_type -> storage.v1.MknodResponse
+	17,  // 124: storage.v1.StorageService.Mkdir:output_type -> storage.v1.MkdirResponse
+	19,  // 125: storage.v1.StorageService.Symlink:output_type -> storage.v1.SymlinkResponse
+	21,  // 126: storage.v1.StorageService.Readlink:output_type -> storage.v1.ReadlinkResponse
+	23,  // 127: storage.v1.StorageService.Link:output_type -> storage.v1.LinkResponse
+	25,  // 128: storage.v1.StorageService.Unlink:output_type -> storage.v1.UnlinkResponse
+	27,  // 129: storage.v1.StorageService.Rmdir:output_type -> storage.v1.RmdirResponse
+	29,  // 130: storage.v1.StorageService.Rename:output_type -> storage.v1.RenameResponse
+	31,  // 131: storage.v1.StorageService.Create:output_type -> storage.v1.CreateResponse
+	33,  // 132: storage.v1.StorageService.CreateTmpfile:output_type -> storage.v1.CreateTmpfileResponse
+	35,  // 133: storage.v1.StorageService.Read:output_type -> storage.v1.ReadResponse
+	37,  // 134: storage.v1.StorageService.Write:output_type -> storage.v1.WriteResponse
+	39,  // 135: storage.v1.StorageService.Fsync:output_type -> storage.v1.FsyncResponse
+	41,  // 136: storage.v1.StorageService.FsyncDir:output_type -> storage.v1.FsyncDirResponse
+	44,  // 137: storage.v1.StorageService.ReadDir:output_type -> storage.v1.ReadDirResponse
+	47,  // 138: storage.v1.StorageService.ReadDirPlus:output_type -> storage.v1.ReadDirPlusResponse
+	49,  // 139: storage.v1.StorageService.Fallocate:output_type -> storage.v1.FallocateResponse
+	51,  // 140: storage.v1.StorageService.SetXattr:output_type -> storage.v1.SetXattrResponse
+	53,  // 141: storage.v1.StorageService.GetXattr:output_type -> storage.v1.GetXattrResponse
+	55,  // 142: storage.v1.StorageService.ListXattr:output_type -> storage.v1.ListXattrResponse
+	57,  // 143: storage.v1.StorageService.RemoveXattr:output_type -> storage.v1.RemoveXattrResponse
+	59,  // 144: storage.v1.StorageService.StatFS:output_type -> storage.v1.StatFSResponse
+	61,  // 145: storage.v1.StorageService.ReclaimOrphan:output_type -> storage.v1.ReclaimOrphanResponse
+	63,  // 146: storage.v1.StorageService.MountBranch:output_type -> storage.v1.MountBranchResponse
+	65,  // 147: storage.v1.StorageService.RenewMount:output_type -> storage.v1.RenewMountResponse
+	67,  // 148: storage.v1.StorageService.UnmountBranch:output_type -> storage.v1.UnmountBranchResponse
+	70,  // 149: storage.v1.StorageService.ListMounts:output_type -> storage.v1.ListMountsResponse
+	72,  // 150: storage.v1.StorageService.EvictMounts:output_type -> storage.v1.EvictMountsResponse
+	79,  // 151: storage.v1.StorageService.CreateDisk:output_type -> storage.v1.CreateDiskResponse
+	81,  // 152: storage.v1.StorageService.GetDisk:output_type -> storage.v1.GetDiskResponse
+	83,  // 153: storage.v1.StorageService.ListDisks:output_type -> storage.v1.ListDisksResponse
+	85,  // 154: storage.v1.StorageService.UpdateDisk:output_type -> storage.v1.UpdateDiskResponse
+	87,  // 155: storage.v1.StorageService.DeleteDisk:output_type -> storage.v1.DeleteDiskResponse
+	89,  // 156: storage.v1.StorageService.ForkBranch:output_type -> storage.v1.ForkBranchResponse
+	91,  // 157: storage.v1.StorageService.ListBranches:output_type -> storage.v1.ListBranchesResponse
+	93,  // 158: storage.v1.StorageService.DeleteBranch:output_type -> storage.v1.DeleteBranchResponse
+	95,  // 159: storage.v1.StorageService.ResetBranch:output_type -> storage.v1.ResetBranchResponse
+	116, // 160: storage.v1.StorageService.MergeBranch:output_type -> storage.v1.MergeBranchResponse
+	97,  // 161: storage.v1.StorageService.CreateCommit:output_type -> storage.v1.CreateCommitResponse
+	99,  // 162: storage.v1.StorageService.ListCommits:output_type -> storage.v1.ListCommitsResponse
+	101, // 163: storage.v1.StorageService.DeleteCommit:output_type -> storage.v1.DeleteCommitResponse
+	103, // 164: storage.v1.StorageService.PruneCommits:output_type -> storage.v1.PruneCommitsResponse
+	105, // 165: storage.v1.StorageService.ReadCommitNode:output_type -> storage.v1.ReadCommitNodeResponse
+	112, // 166: storage.v1.StorageService.DiffBranches:output_type -> storage.v1.DiffResponse
+	112, // 167: storage.v1.StorageService.DiffCommits:output_type -> storage.v1.DiffResponse
+	112, // 168: storage.v1.StorageService.DiffWork:output_type -> storage.v1.DiffResponse
+	121, // 169: storage.v1.StorageService.BindDiskSync:output_type -> storage.v1.BindDiskSyncResponse
+	123, // 170: storage.v1.StorageService.SyncDisk:output_type -> storage.v1.SyncDiskResponse
+	125, // 171: storage.v1.StorageService.RunDiskGC:output_type -> storage.v1.RunDiskGCResponse
+	120, // [120:172] is the sub-list for method output_type
+	68,  // [68:120] is the sub-list for method input_type
+	68,  // [68:68] is the sub-list for extension type_name
+	68,  // [68:68] is the sub-list for extension extendee
+	0,   // [0:68] is the sub-list for field type_name
 }
 
 func init() { file_storage_v1_storage_proto_init() }
@@ -8661,13 +9614,16 @@ func file_storage_v1_storage_proto_init() {
 	file_storage_v1_storage_proto_msgTypes[99].OneofWrappers = []any{}
 	file_storage_v1_storage_proto_msgTypes[105].OneofWrappers = []any{}
 	file_storage_v1_storage_proto_msgTypes[108].OneofWrappers = []any{}
+	file_storage_v1_storage_proto_msgTypes[112].OneofWrappers = []any{}
+	file_storage_v1_storage_proto_msgTypes[113].OneofWrappers = []any{}
+	file_storage_v1_storage_proto_msgTypes[117].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_storage_v1_storage_proto_rawDesc), len(file_storage_v1_storage_proto_rawDesc)),
-			NumEnums:      4,
-			NumMessages:   110,
+			NumEnums:      8,
+			NumMessages:   119,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

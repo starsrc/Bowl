@@ -60,6 +60,15 @@ var isolatedConfigEnvKeys = []string{
 	"STORAGE_MAX_OPEN_DISKS",
 	"DATA_DIR",
 	"STORAGE_DATA_DIR",
+	"STORAGE_S3_ENDPOINT",
+	"STORAGE_S3_REGION",
+	"STORAGE_S3_BUCKET",
+	"STORAGE_S3_PREFIX",
+	"STORAGE_S3_ACCESS_KEY_ID",
+	"STORAGE_S3_SECRET_ACCESS_KEY",
+	"STORAGE_S3_PATH_STYLE",
+	"STORAGE_S3_MAX_CONCURRENT_SYNCS",
+	"STORAGE_S3_RESPONSE_HEADER_TIMEOUT",
 }
 
 func runSubtests[T any](t *testing.T, cases []T, nameFn func(T) string, runFn func(*testing.T, T)) {

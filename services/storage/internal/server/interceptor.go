@@ -150,7 +150,10 @@ func classifyStorageLogLevel(procedure string, code connect.Code, err error) slo
 			storagev1connect.StorageServiceCreateCommitProcedure, "CreateCommit",
 			storagev1connect.StorageServiceDeleteCommitProcedure, "DeleteCommit",
 			storagev1connect.StorageServicePruneCommitsProcedure, "PruneCommits",
-			storagev1connect.StorageServiceReclaimOrphanProcedure, "ReclaimOrphan":
+			storagev1connect.StorageServiceReclaimOrphanProcedure, "ReclaimOrphan",
+			storagev1connect.StorageServiceBindDiskSyncProcedure, "BindDiskSync",
+			storagev1connect.StorageServiceSyncDiskProcedure, "SyncDisk",
+			storagev1connect.StorageServiceRunDiskGCProcedure, "RunDiskGC":
 			return slog.LevelInfo
 		default:
 			return slog.LevelDebug
@@ -194,7 +197,10 @@ func isControlPlaneProcedure(procedure string) bool {
 		storagev1connect.StorageServiceDiffBranchesProcedure, "DiffBranches",
 		storagev1connect.StorageServiceDiffCommitsProcedure, "DiffCommits",
 		storagev1connect.StorageServiceDiffWorkProcedure, "DiffWork",
-		storagev1connect.StorageServiceReclaimOrphanProcedure, "ReclaimOrphan":
+		storagev1connect.StorageServiceReclaimOrphanProcedure, "ReclaimOrphan",
+		storagev1connect.StorageServiceBindDiskSyncProcedure, "BindDiskSync",
+		storagev1connect.StorageServiceSyncDiskProcedure, "SyncDisk",
+		storagev1connect.StorageServiceRunDiskGCProcedure, "RunDiskGC":
 		return true
 	default:
 		return false

@@ -1940,6 +1940,18 @@ func (s *fakeStorage) DiffWork(context.Context, *connect.Request[storagev1.DiffW
 	return nil, s.failFast("DiffWork")
 }
 
+func (s *fakeStorage) BindDiskSync(context.Context, *connect.Request[storagev1.BindDiskSyncRequest]) (*connect.Response[storagev1.BindDiskSyncResponse], error) {
+	return nil, s.failFast("BindDiskSync")
+}
+
+func (s *fakeStorage) SyncDisk(context.Context, *connect.Request[storagev1.SyncDiskRequest]) (*connect.Response[storagev1.SyncDiskResponse], error) {
+	return nil, s.failFast("SyncDisk")
+}
+
+func (s *fakeStorage) RunDiskGC(context.Context, *connect.Request[storagev1.RunDiskGCRequest]) (*connect.Response[storagev1.RunDiskGCResponse], error) {
+	return nil, s.failFast("RunDiskGC")
+}
+
 type rawFSOption func(*fusefs.Config)
 
 func withMode(mode string) rawFSOption {

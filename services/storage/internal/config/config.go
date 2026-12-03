@@ -67,6 +67,7 @@ type Config struct {
 	ServerConfig
 	observability.EnvConfig
 	Meta MetaConfig
+	S3   S3Config
 }
 
 var _ observability.AdminRouteConfig = (*Config)(nil)
@@ -99,6 +100,10 @@ func (c *Config) Validate() error {
 
 	if err := c.Meta.Validate(); err != nil {
 		return fmt.Errorf("validate meta config: %w", err)
+	}
+
+	if err := c.S3.Validate(); err != nil {
+		return fmt.Errorf("validate s3 config: %w", err)
 	}
 
 	return nil

@@ -13,6 +13,8 @@ import (
 	"github.com/starsrc/bowl/internal/disk"
 )
 
+const defaultGCLockReleaseTimeout = 10 * time.Second
+
 func (s *Syncer) acquireGCLock(ctx context.Context, diskID uuid.UUID) (lockETag, leaseID string, holdStart time.Time, err error) {
 	lockKey := GCLockKey(diskID)
 	leaseUUID, err := disk.NextMonotonicUUIDv7()
@@ -122,7 +124,9 @@ func (s *Syncer) RunGlobalGC(ctx context.Context, diskID uuid.UUID, opts GlobalG
 	lockReleased := false
 	defer func() {
 		if !lockReleased && s.checkGCLockHoldDeadline(holdStart) == nil {
-			if relErr := s.releaseGCLock(context.Background(), diskID, lockETag); relErr != nil {
+			relCtx, relCancel := context.WithTimeout(context.Background(), defaultGCLockReleaseTimeout)
+			defer relCancel()
+			if relErr := s.releaseGCLock(relCtx, diskID, lockETag); relErr != nil {
 				s.logger.Warn("global gc lock release failed",
 					"disk_id", diskID.String(),
 					"error", relErr,

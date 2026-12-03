@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"errors"
+	"log/slog"
 
 	"buf.build/go/protovalidate"
 	"connectrpc.com/connect"
@@ -11,17 +12,27 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/starsrc/bowl/internal/disk"
+	"github.com/starsrc/bowl/internal/syncer"
 )
 
 const ErrorDomain = "bowl.storage"
 
 type errorMapping struct {
-	sentinel error
-	code     codes.Code
-	reason   string
+	sentinel        error
+	code            codes.Code
+	reason          string
+	sanitizeMessage bool
 }
 
 var errorMappings = []errorMapping{
+	{sentinel: ErrSyncNotConfigured, code: codes.FailedPrecondition, reason: "ESYNCUNCONFIGURED"},
+	{sentinel: ErrDiskNotSyncBound, code: codes.FailedPrecondition, reason: "ENOTSYNCBOUND"},
+	{sentinel: syncer.ErrGCLockHeld, code: codes.Aborted, reason: "EGCLOCKED", sanitizeMessage: true},
+	{sentinel: syncer.ErrGCLockTimeout, code: codes.DeadlineExceeded, reason: "EGCTIMEOUT", sanitizeMessage: true},
+	{sentinel: syncer.ErrObjectNotFound, code: codes.NotFound, reason: "ENOENT", sanitizeMessage: true},
+	{sentinel: syncer.ErrPreconditionFailed, code: codes.Aborted, reason: "EBUSY", sanitizeMessage: true},
+	{sentinel: syncer.ErrPermanentObjectDeleteForbidden, code: codes.PermissionDenied, reason: "EPERM", sanitizeMessage: true},
+	{sentinel: syncer.ErrInvalid, code: codes.InvalidArgument, reason: "EINVAL", sanitizeMessage: true},
 	{sentinel: disk.ErrQuotaShrinkBelowUsed, code: codes.FailedPrecondition, reason: "EINVAL"},
 	{sentinel: disk.ErrStaleEpoch, code: codes.FailedPrecondition, reason: "EBUSY"},
 	{sentinel: disk.ErrDirtyWorkLayer, code: codes.FailedPrecondition, reason: "EDIRTY"},
@@ -108,18 +119,35 @@ func ToStatus(err error) *status.Status {
 		return st
 	}
 
-	for _, m := range errorMappings {
-		if errors.Is(err, m.sentinel) {
-			st := status.New(m.code, err.Error())
-			stWithDetails, detailErr := st.WithDetails(&errdetails.ErrorInfo{
-				Reason: m.reason,
-				Domain: ErrorDomain,
-			})
-			if detailErr == nil {
-				return stWithDetails
-			}
-			return st
+	if syncConflictErr, ok := errors.AsType[*syncer.SyncConflictError](err); ok {
+		st := status.New(codes.Aborted, syncConflictErr.Error())
+		stWithDetails, detailErr := st.WithDetails(&errdetails.ErrorInfo{
+			Reason: "ECONFLICT",
+			Domain: ErrorDomain,
+		})
+		if detailErr == nil {
+			return stWithDetails
 		}
+		return st
+	}
+
+	for _, m := range errorMappings {
+		if !errors.Is(err, m.sentinel) {
+			continue
+		}
+		msg := err.Error()
+		if m.sanitizeMessage {
+			msg = m.sentinel.Error()
+		}
+		st := status.New(m.code, msg)
+		stWithDetails, detailErr := st.WithDetails(&errdetails.ErrorInfo{
+			Reason: m.reason,
+			Domain: ErrorDomain,
+		})
+		if detailErr == nil {
+			return stWithDetails
+		}
+		return st
 	}
 
 	if s, ok := status.FromError(err); ok {
@@ -192,7 +220,71 @@ func toConnectError(err error) error {
 		}
 		return connectErr
 	}
+	if syncConflictErr, ok := errors.AsType[*syncer.SyncConflictError](err); ok {
+		connectErr := connect.NewError(connect.CodeAborted, syncConflictErr)
+		if infoDetail, detailErr := connect.NewErrorDetail(&errdetails.ErrorInfo{
+			Reason: "ECONFLICT",
+			Domain: ErrorDomain,
+		}); detailErr == nil {
+			connectErr.AddDetail(infoDetail)
+		}
+		if reportDetail, detailErr := connect.NewErrorDetail(toProtoSyncConflictReport(syncConflictErr.Conflicts)); detailErr == nil {
+			connectErr.AddDetail(reportDetail)
+		}
+		return connectErr
+	}
 	return StatusToConnectError(ToStatus(err))
+}
+
+func isMappedServerError(err error) bool {
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	if _, ok := errors.AsType[*disk.ErrMergeConflict](err); ok {
+		return true
+	}
+	if _, ok := errors.AsType[*syncer.SyncConflictError](err); ok {
+		return true
+	}
+	for _, m := range errorMappings {
+		if errors.Is(err, m.sentinel) {
+			return true
+		}
+	}
+	if _, ok := errors.AsType[*ValidationError](err); ok {
+		return true
+	}
+	if _, ok := errors.AsType[*protovalidate.ValidationError](err); ok {
+		return true
+	}
+	if _, ok := errors.AsType[*connect.Error](err); ok {
+		return true
+	}
+	if _, ok := status.FromError(err); ok {
+		return true
+	}
+	return false
+}
+
+func toSyncConnectError(logger *slog.Logger, op string, err error) error {
+	if err == nil {
+		return nil
+	}
+	if isMappedServerError(err) {
+		return toConnectError(err)
+	}
+	if logger == nil {
+		logger = slog.Default()
+	}
+	logger.Error("sync storage backend error", "op", op, "error", err)
+	connectErr := connect.NewError(connect.CodeUnavailable, errors.New("remote object store unavailable"))
+	if infoDetail, detailErr := connect.NewErrorDetail(&errdetails.ErrorInfo{
+		Reason: "EUNAVAILABLE",
+		Domain: ErrorDomain,
+	}); detailErr == nil {
+		connectErr.AddDetail(infoDetail)
+	}
+	return connectErr
 }
 
 func ToConnectError(err error) error {

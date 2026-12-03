@@ -648,16 +648,34 @@ func (d *DiskStore) SetSyncBound(ctx context.Context, bound bool) (DiskMeta, err
 	if d.closing.Load() {
 		return DiskMeta{}, ErrClosed
 	}
-	if d.meta.SyncBound == bound {
+	if d.meta.SyncBound == bound && bound {
 		return d.meta, nil
 	}
 
 	metaCopy := d.meta
-	metaCopy.SyncBound = bound
-	metaCopy.UpdatedAt = d.now().UnixNano()
+	if d.meta.SyncBound != bound {
+		metaCopy.SyncBound = bound
+		metaCopy.UpdatedAt = d.now().UnixNano()
+	}
 
-	if err := d.setKeySync(ctx, d.keys.MetaDiskKey(), EncodeDiskMeta(metaCopy)); err != nil {
-		return DiskMeta{}, err
+	if bound {
+		if err := d.setKeySync(ctx, d.keys.MetaDiskKey(), EncodeDiskMeta(metaCopy)); err != nil {
+			return DiskMeta{}, err
+		}
+	} else {
+		batch := d.db.NewBatch()
+		defer func() { _ = batch.Close() }()
+		if d.meta.SyncBound != bound {
+			if err := batch.Set(d.keys.MetaDiskKey(), EncodeDiskMeta(metaCopy), nil); err != nil {
+				return DiskMeta{}, err
+			}
+		}
+		if err := batch.Delete(d.keys.MetaSyncStateKey(), nil); err != nil {
+			return DiskMeta{}, err
+		}
+		if err := d.commitBatchSync(ctx, batch); err != nil {
+			return DiskMeta{}, err
+		}
 	}
 	d.meta = metaCopy
 	return metaCopy, nil

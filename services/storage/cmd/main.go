@@ -17,6 +17,8 @@ import (
 	"github.com/starsrc/pkg/observability"
 
 	"github.com/starsrc/bowl/internal/disk"
+	"github.com/starsrc/bowl/internal/syncer"
+	"github.com/starsrc/bowl/internal/syncer/s3store"
 	"github.com/starsrc/bowl/services/storage/internal/config"
 	"github.com/starsrc/bowl/services/storage/internal/server"
 )
@@ -105,26 +107,65 @@ func runWithConfig(ctx context.Context, cfg *config.Config) error {
 	}
 	addCleanup("node store", node.Close)
 
+	var (
+		syncEngine  *syncer.Syncer
+		objectStore syncer.ObjectStore
+	)
+	if cfg.S3.Enabled() {
+		obsRT.Logger().Info("configuring s3 object store for sync", "s3", cfg.S3)
+		s3Store, s3Err := s3store.New(s3store.Config{
+			Endpoint:              cfg.S3.Endpoint(),
+			Region:                cfg.S3.Region(),
+			Bucket:                cfg.S3.Bucket(),
+			Prefix:                cfg.S3.Prefix(),
+			AccessKeyID:           cfg.S3.AccessKeyID(),
+			SecretAccessKey:       cfg.S3.SecretAccessKey(),
+			UsePathStyle:          cfg.S3.PathStyle(),
+			ResponseHeaderTimeout: cfg.S3.ResponseHeaderTimeout(),
+		})
+		if s3Err != nil {
+			return abort(fmt.Errorf("create s3 object store: %w", s3Err))
+		}
+		syncEngine, err = syncer.New(syncer.Options{
+			Node:   node,
+			Store:  s3Store,
+			Peer:   nil,
+			Logger: obsRT.Logger(),
+		})
+		if err != nil {
+			return abort(fmt.Errorf("create syncer: %w", err))
+		}
+		objectStore = s3Store
+	}
+
 	httpMetrics := server.NewHTTPMetrics()
 	storageCollector := server.NewStorageMetricsCollector(node)
 	if regErr := obsRT.RegisterCollector(httpMetrics, storageCollector); regErr != nil {
 		return abort(fmt.Errorf("register metrics collectors: %w", regErr))
 	}
 
+	rpcBaseCtx, rpcBaseCancel := context.WithCancel(ctx)
+	defer rpcBaseCancel()
+
 	srv, err := server.New(server.Params{
-		Config:        cfg.ServerConfig,
-		MetaCfg:       &cfg.Meta,
-		Node:          node,
-		Observability: cfg,
-		Telemetry:     &cfg.TelemetryConfig,
-		AdminCfg:      cfg,
-		Gatherer:      obsRT.Gatherer(),
-		HTTPMetrics:   httpMetrics,
-		Logger:        obsRT.Logger(),
+		Config:             cfg.ServerConfig,
+		MetaCfg:            &cfg.Meta,
+		Node:               node,
+		Syncer:             syncEngine,
+		ObjectStore:        objectStore,
+		MaxConcurrentSyncs: cfg.S3.MaxConcurrentSyncs(),
+		BaseContext:        func(net.Listener) context.Context { return rpcBaseCtx },
+		Observability:      cfg,
+		Telemetry:          &cfg.TelemetryConfig,
+		AdminCfg:           cfg,
+		Gatherer:           obsRT.Gatherer(),
+		HTTPMetrics:        httpMetrics,
+		Logger:             obsRT.Logger(),
 	})
 	if err != nil {
 		return abort(fmt.Errorf("create storage server: %w", err))
 	}
+	addCleanup("sync drain", srv.DrainSync)
 
 	servers := []namedServer{
 		{name: "public", server: srv.HTTPServer()},

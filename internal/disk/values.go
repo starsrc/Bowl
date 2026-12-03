@@ -7,7 +7,10 @@ import (
 	"github.com/google/uuid"
 )
 
-const codecVersion byte = 1
+const (
+	codecVersion         byte = 1
+	diskMetaCodecVersion byte = 2
+)
 
 const (
 	EntryValueSize    = 13
@@ -17,14 +20,16 @@ const (
 )
 
 type DiskMeta struct {
-	DiskID        string
-	Name          string
-	DefaultBranch string
-	MaxBytes      uint64
-	BlockSize     uint32
-	SyncBound     bool
-	CreatedAt     int64
-	UpdatedAt     int64
+	DiskID           string
+	Name             string
+	DefaultBranch    string
+	MaxBytes         uint64
+	BlockSize        uint32
+	SyncBound        bool
+	CreatedAt        int64
+	UpdatedAt        int64
+	Kind             DiskKind
+	VirtualSizeBytes uint64
 }
 
 type BranchMeta struct {
@@ -203,9 +208,9 @@ func EncodeDiskMeta(m DiskMeta) []byte {
 	diskIDLen := len(m.DiskID)
 	nameLen := len(m.Name)
 	defBranchLen := len(m.DefaultBranch)
-	out := make([]byte, 1+4+diskIDLen+4+nameLen+4+defBranchLen+29)
+	out := make([]byte, 1+4+diskIDLen+4+nameLen+4+defBranchLen+38)
 	off := 0
-	out[off] = codecVersion
+	out[off] = diskMetaCodecVersion
 	off++
 	binary.BigEndian.PutUint32(out[off:off+4], uint32(diskIDLen))
 	off += 4
@@ -230,11 +235,25 @@ func EncodeDiskMeta(m DiskMeta) []byte {
 	binary.BigEndian.PutUint64(out[off:off+8], uint64(m.CreatedAt))
 	off += 8
 	binary.BigEndian.PutUint64(out[off:off+8], uint64(m.UpdatedAt))
+	off += 8
+	out[off] = byte(m.Kind)
+	off++
+	binary.BigEndian.PutUint64(out[off:off+8], m.VirtualSizeBytes)
 	return out
 }
 
 func DecodeDiskMeta(b []byte) (DiskMeta, error) {
-	if len(b) < 1+4+4+4+29 || b[0] != codecVersion {
+	if len(b) < 1+4+4+4+29 {
+		return DiskMeta{}, ErrInvalidValue
+	}
+	ver := b[0]
+	var trailingLen int
+	switch ver {
+	case codecVersion:
+		trailingLen = 29
+	case diskMetaCodecVersion:
+		trailingLen = 38
+	default:
 		return DiskMeta{}, ErrInvalidValue
 	}
 	off := 1
@@ -254,7 +273,7 @@ func DecodeDiskMeta(b []byte) (DiskMeta, error) {
 	off += nameLen
 	defBranchLen := int(binary.BigEndian.Uint32(b[off : off+4]))
 	off += 4
-	if defBranchLen < 0 || off+defBranchLen+29 != len(b) {
+	if defBranchLen < 0 || off+defBranchLen+trailingLen != len(b) {
 		return DiskMeta{}, ErrInvalidValue
 	}
 	defBranch := string(b[off : off+defBranchLen])
@@ -262,7 +281,7 @@ func DecodeDiskMeta(b []byte) (DiskMeta, error) {
 	if b[off+12] != 0 && b[off+12] != 1 {
 		return DiskMeta{}, ErrInvalidValue
 	}
-	return DiskMeta{
+	meta := DiskMeta{
 		DiskID:        diskID,
 		Name:          name,
 		DefaultBranch: defBranch,
@@ -271,7 +290,17 @@ func DecodeDiskMeta(b []byte) (DiskMeta, error) {
 		SyncBound:     b[off+12] == 1,
 		CreatedAt:     int64(binary.BigEndian.Uint64(b[off+13 : off+21])),
 		UpdatedAt:     int64(binary.BigEndian.Uint64(b[off+21 : off+29])),
-	}, nil
+		Kind:          KindWorkspace,
+	}
+	if ver == diskMetaCodecVersion {
+		kind := DiskKind(b[off+29])
+		if !isValidDiskKind(kind) {
+			return DiskMeta{}, ErrInvalidValue
+		}
+		meta.Kind = kind
+		meta.VirtualSizeBytes = binary.BigEndian.Uint64(b[off+30 : off+38])
+	}
+	return meta, nil
 }
 
 func EncodeBranchMeta(m BranchMeta) []byte {

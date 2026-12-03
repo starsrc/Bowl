@@ -27,6 +27,8 @@ const (
 	MaxDiskNameBytes      = 255
 	MaxBranchNameBytes    = 255
 	MaxCommitMessageBytes = 4096
+	rootFSSectorSize      = 512
+	rootFSMinVirtualSize  = 4096
 )
 
 type diskSubcommandSpec struct {
@@ -87,14 +89,16 @@ type diskRPCErrorPolicy struct {
 }
 
 type diskJSON struct {
-	DiskID        string `json:"disk_id"`
-	Name          string `json:"name"`
-	DefaultBranch string `json:"default_branch"`
-	MaxBytes      uint64 `json:"max_bytes"`
-	UsedBytes     uint64 `json:"used_bytes"`
-	SyncBound     bool   `json:"sync_bound"`
-	CreatedAt     string `json:"created_at"`
-	UpdatedAt     string `json:"updated_at"`
+	DiskID           string `json:"disk_id"`
+	Name             string `json:"name"`
+	Kind             string `json:"kind"`
+	VirtualSizeBytes uint64 `json:"virtual_size_bytes,omitempty"`
+	DefaultBranch    string `json:"default_branch"`
+	MaxBytes         uint64 `json:"max_bytes"`
+	UsedBytes        uint64 `json:"used_bytes"`
+	SyncBound        bool   `json:"sync_bound"`
+	CreatedAt        string `json:"created_at"`
+	UpdatedAt        string `json:"updated_at"`
 }
 
 type diskListJSON struct {
@@ -107,6 +111,24 @@ type diskDeleteJSON struct {
 	Deleted bool   `json:"deleted"`
 }
 
+func diskKindLabel(k storagev1.DiskKind) string {
+	if k == storagev1.DiskKind_DISK_KIND_ROOTFS {
+		return "rootfs"
+	}
+	return "workspace"
+}
+
+func parseDiskKind(raw string) (storagev1.DiskKind, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", "workspace":
+		return storagev1.DiskKind_DISK_KIND_WORKSPACE, nil
+	case "rootfs":
+		return storagev1.DiskKind_DISK_KIND_ROOTFS, nil
+	default:
+		return storagev1.DiskKind_DISK_KIND_UNSPECIFIED, fmt.Errorf("invalid --kind %q: must be workspace or rootfs", raw)
+	}
+}
+
 func toDiskJSON(d *storagev1.Disk) diskJSON {
 	var createdAt, updatedAt string
 	if d.GetCreatedAt() != nil {
@@ -116,14 +138,16 @@ func toDiskJSON(d *storagev1.Disk) diskJSON {
 		updatedAt = d.GetUpdatedAt().AsTime().UTC().Format(time.RFC3339)
 	}
 	return diskJSON{
-		DiskID:        d.GetDiskId(),
-		Name:          d.GetName(),
-		DefaultBranch: d.GetDefaultBranch(),
-		MaxBytes:      d.GetMaxBytes(),
-		UsedBytes:     d.GetUsedBytes(),
-		SyncBound:     d.GetSyncBound(),
-		CreatedAt:     createdAt,
-		UpdatedAt:     updatedAt,
+		DiskID:           d.GetDiskId(),
+		Name:             d.GetName(),
+		Kind:             diskKindLabel(d.GetKind()),
+		VirtualSizeBytes: d.GetVirtualSizeBytes(),
+		DefaultBranch:    d.GetDefaultBranch(),
+		MaxBytes:         d.GetMaxBytes(),
+		UsedBytes:        d.GetUsedBytes(),
+		SyncBound:        d.GetSyncBound(),
+		CreatedAt:        createdAt,
+		UpdatedAt:        updatedAt,
 	}
 }
 
@@ -138,6 +162,12 @@ func printDiskDetail(w io.Writer, d *storagev1.Disk) {
 	dj := toDiskJSON(d)
 	fmt.Fprintf(w, "Disk ID:        %s\n", dj.DiskID)
 	fmt.Fprintf(w, "Name:           %s\n", dj.Name)
+	fmt.Fprintf(w, "Kind:           %s\n", dj.Kind)
+	if dj.VirtualSizeBytes > 0 {
+		fmt.Fprintf(w, "Virtual Size:   %d (%s)\n", dj.VirtualSizeBytes, FormatSize(dj.VirtualSizeBytes))
+	} else {
+		fmt.Fprintf(w, "Virtual Size:   -\n")
+	}
 	fmt.Fprintf(w, "Default Branch: %s\n", dj.DefaultBranch)
 	fmt.Fprintf(w, "Max Bytes:      %d (%s)\n", dj.MaxBytes, FormatSize(dj.MaxBytes))
 	fmt.Fprintf(w, "Used Bytes:     %d (%s)\n", dj.UsedBytes, FormatSize(dj.UsedBytes))
@@ -521,18 +551,24 @@ var diskCreateSpec = diskSubcommandSpec{
 	spanName:   "cli.disk.create",
 	timeout:    10 * time.Second,
 	buildAdapter: func(cmd *cobra.Command) diskRequestAdapter {
-		a := &diskCreateAdapter{}
+		a := &diskCreateAdapter{kindRaw: "workspace"}
 		flags := cmd.Flags()
 		flags.StringVar(&a.sizeRaw, "size", "", "Required capacity quota limit such as 10GiB")
 		flags.StringVar(&a.name, "name", "", "Optional virtual disk name up to 255 bytes")
+		flags.StringVar(&a.kindRaw, "kind", "workspace", "Disk kind: workspace or rootfs")
+		flags.StringVar(&a.virtualSizeRaw, "virtual-size", "", "Virtual block device size for --kind rootfs (512-byte aligned, >= 4096 bytes), e.g. 10GiB")
 		return a
 	},
 }
 
 type diskCreateAdapter struct {
-	sizeRaw  string
-	name     string
-	maxBytes uint64
+	sizeRaw          string
+	name             string
+	kindRaw          string
+	virtualSizeRaw   string
+	maxBytes         uint64
+	kind             storagev1.DiskKind
+	virtualSizeBytes uint64
 }
 
 func (a *diskCreateAdapter) finalize(cmd *cobra.Command, _ string, _ []string) (bool, error) {
@@ -543,10 +579,33 @@ func (a *diskCreateAdapter) finalize(cmd *cobra.Command, _ string, _ []string) (
 	if err != nil {
 		return false, fmt.Errorf("invalid --size: %w", err)
 	}
-	if err := validateDiskName(a.name); err != nil {
+	if nameErr := validateDiskName(a.name); nameErr != nil {
+		return false, nameErr
+	}
+	kind, err := parseDiskKind(a.kindRaw)
+	if err != nil {
 		return false, err
 	}
+	if kind == storagev1.DiskKind_DISK_KIND_ROOTFS {
+		if !cmd.Flags().Changed("virtual-size") || strings.TrimSpace(a.virtualSizeRaw) == "" {
+			return true, errors.New("--virtual-size is required when --kind is rootfs")
+		}
+		virtSize, parseErr := ParseSize(a.virtualSizeRaw)
+		if parseErr != nil {
+			return false, fmt.Errorf("invalid --virtual-size: %w", parseErr)
+		}
+		if virtSize < rootFSMinVirtualSize {
+			return false, fmt.Errorf("invalid --virtual-size: must be at least %d bytes", rootFSMinVirtualSize)
+		}
+		if virtSize%rootFSSectorSize != 0 {
+			return false, fmt.Errorf("invalid --virtual-size: must be %d-byte aligned", rootFSSectorSize)
+		}
+		a.virtualSizeBytes = virtSize
+	} else if cmd.Flags().Changed("virtual-size") || strings.TrimSpace(a.virtualSizeRaw) != "" {
+		return false, errors.New("--virtual-size cannot be set when --kind is workspace")
+	}
 	a.maxBytes = maxBytes
+	a.kind = kind
 	return false, nil
 }
 
@@ -560,8 +619,10 @@ func (a *diskCreateAdapter) preRPC(_ *cliRuntime, _ io.Writer) *diskCLIError {
 
 func (a *diskCreateAdapter) invoke(ctx context.Context, client storagev1connect.StorageServiceClient) (diskOutcome, *diskCLIError) {
 	resp, err := client.CreateDisk(ctx, connect.NewRequest(&storagev1.CreateDiskRequest{
-		Name:     a.name,
-		MaxBytes: a.maxBytes,
+		Name:             a.name,
+		MaxBytes:         a.maxBytes,
+		Kind:             a.kind,
+		VirtualSizeBytes: a.virtualSizeBytes,
 	}))
 	if err != nil {
 		return diskOutcome{}, mapDiskRPCError(err, diskRPCErrorPolicy{
@@ -654,11 +715,18 @@ func (a *diskListAdapter) invoke(ctx context.Context, client storagev1connect.St
 
 func renderDiskListTable(w io.Writer, items []diskJSON, nextPageToken string) {
 	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "DISK ID\tNAME\tDEFAULT BRANCH\tSYNC BOUND\tUSED\tMAX\tUSAGE%\tCREATED AT")
-	for _, dj := range items {
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%t\t%s\t%s\t%.2f%%\t%s\n",
+	fmt.Fprintln(tw, "DISK ID\tNAME\tKIND\tVIRTUAL SIZE\tDEFAULT BRANCH\tSYNC BOUND\tUSED\tMAX\tUSAGE%\tCREATED AT")
+	for i := range items {
+		dj := &items[i]
+		virtSize := "-"
+		if dj.VirtualSizeBytes > 0 {
+			virtSize = FormatSize(dj.VirtualSizeBytes)
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%t\t%s\t%s\t%.2f%%\t%s\n",
 			dj.DiskID,
 			dj.Name,
+			dj.Kind,
+			virtSize,
 			dj.DefaultBranch,
 			dj.SyncBound,
 			FormatSize(dj.UsedBytes),

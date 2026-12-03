@@ -197,6 +197,9 @@ func validateXattrName(name string) error {
 }
 
 func (d *DiskStore) Mkdir(ctx context.Context, branch string, parentIno uint64, name string, mode, uid, gid uint32) (Inode, error) {
+	if err := d.requireWorkspace("Mkdir"); err != nil {
+		return Inode{}, err
+	}
 	if parentIno == 0 || parentIno > math.MaxInt64 {
 		return Inode{}, ErrInvalid
 	}
@@ -288,6 +291,9 @@ func (d *DiskStore) Mkdir(ctx context.Context, branch string, parentIno uint64, 
 }
 
 func (d *DiskStore) Create(ctx context.Context, branch string, parentIno uint64, name string, mode, uid, gid uint32) (Inode, error) {
+	if err := d.requireWorkspace("Create"); err != nil {
+		return Inode{}, err
+	}
 	if parentIno == 0 || parentIno > math.MaxInt64 {
 		return Inode{}, ErrInvalid
 	}
@@ -372,6 +378,9 @@ func (d *DiskStore) Create(ctx context.Context, branch string, parentIno uint64,
 }
 
 func (d *DiskStore) Symlink(ctx context.Context, branch string, parentIno uint64, name, target string, uid, gid uint32) (Inode, error) {
+	if err := d.requireWorkspace("Symlink"); err != nil {
+		return Inode{}, err
+	}
 	if err := validateName(name); err != nil {
 		return Inode{}, err
 	}
@@ -450,6 +459,9 @@ func (d *DiskStore) Symlink(ctx context.Context, branch string, parentIno uint64
 }
 
 func (d *DiskStore) Link(ctx context.Context, branch string, ino, newParentIno uint64, newName string) (Inode, error) {
+	if err := d.requireWorkspace("Link"); err != nil {
+		return Inode{}, err
+	}
 	if err := validateName(newName); err != nil {
 		return Inode{}, err
 	}
@@ -551,6 +563,9 @@ func (d *DiskStore) Link(ctx context.Context, branch string, ino, newParentIno u
 }
 
 func (d *DiskStore) Unlink(ctx context.Context, branch string, parentIno uint64, name string, openInClient bool) error {
+	if err := d.requireWorkspace("Unlink"); err != nil {
+		return err
+	}
 	if err := validateName(name); err != nil {
 		return err
 	}
@@ -662,6 +677,9 @@ func tombstoneOrDecInode(batch *pebble.Batch, dk diskKeys, work uuid.UUID, targe
 }
 
 func (d *DiskStore) Rmdir(ctx context.Context, branch string, parentIno uint64, name string) error {
+	if err := d.requireWorkspace("Rmdir"); err != nil {
+		return err
+	}
 	if name == ".." {
 		return ErrNotEmpty
 	}
@@ -785,6 +803,9 @@ func recordEverLinkedParent(batch *pebble.Batch, dk diskKeys, work uuid.UUID, in
 }
 
 func (d *DiskStore) Rename(ctx context.Context, branch string, req RenameReq) error {
+	if err := d.requireWorkspace("Rename"); err != nil {
+		return err
+	}
 	if req.OldParentIno == 0 || req.OldParentIno > math.MaxInt64 || req.NewParentIno == 0 || req.NewParentIno > math.MaxInt64 {
 		return ErrInvalid
 	}
@@ -1184,6 +1205,9 @@ func (d *DiskStore) SetAttr(ctx context.Context, branch string, ino uint64, req 
 	if d.closing.Load() {
 		return Inode{}, ErrClosed
 	}
+	if err := d.requireWorkspace("SetAttr"); err != nil {
+		return Inode{}, err
+	}
 	if ctx != nil {
 		if err := ctx.Err(); err != nil {
 			return Inode{}, err
@@ -1295,6 +1319,9 @@ func (d *DiskStore) SetAttr(ctx context.Context, branch string, ino uint64, req 
 }
 
 func (d *DiskStore) SetXattr(ctx context.Context, branch string, ino uint64, name string, value []byte, flags uint32) error {
+	if err := d.requireWorkspace("SetXattr"); err != nil {
+		return err
+	}
 	if ino == 0 {
 		return ErrInvalid
 	}
@@ -1364,6 +1391,9 @@ func (d *DiskStore) SetXattr(ctx context.Context, branch string, ino uint64, nam
 }
 
 func (d *DiskStore) RemoveXattr(ctx context.Context, branch string, ino uint64, name string) error {
+	if err := d.requireWorkspace("RemoveXattr"); err != nil {
+		return err
+	}
 	if ino == 0 {
 		return ErrInvalid
 	}
@@ -1425,6 +1455,9 @@ func (d *DiskStore) WriteWithAttr(ctx context.Context, branch string, ino uint64
 func (d *DiskStore) WriteWithOptions(ctx context.Context, branch string, ino uint64, offset int64, data []byte, opts WriteOptions) (int, Inode, error) {
 	if d.closing.Load() {
 		return 0, Inode{}, ErrClosed
+	}
+	if err := d.requireWorkspace("Write"); err != nil {
+		return 0, Inode{}, err
 	}
 	if ctx != nil {
 		if err := ctx.Err(); err != nil {

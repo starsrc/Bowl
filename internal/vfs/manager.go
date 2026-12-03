@@ -3,6 +3,7 @@ package vfs
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"path/filepath"
 	"sort"
@@ -332,6 +333,23 @@ func (m *Manager) Mount(ctx context.Context, req MountRequest) (*Mount, error) {
 		}
 	}()
 
+	if diskGetter, ok := m.lease.(interface {
+		GetDisk(context.Context, uuid.UUID) (disk.DiskInfo, error)
+	}); ok {
+		info, getErr := diskGetter.GetDisk(ctx, req.DiskID)
+		if getErr != nil {
+			return nil, getErr
+		}
+		if info.Kind == disk.KindRootFS {
+			return nil, fmt.Errorf(
+				"%w: %w: rootfs disk %s cannot be mounted via POSIX FUSE; use 'bowl blk attach' instead",
+				disk.ErrDiskKindMismatch,
+				disk.ErrNotSupported,
+				req.DiskID,
+			)
+		}
+	}
+
 	mntRes, err := m.lease.MountBranch(ctx, req.DiskID, branch, req.ReadOnly, req.Force)
 	if err != nil {
 		return nil, err
@@ -339,6 +357,15 @@ func (m *Manager) Mount(ctx context.Context, req MountRequest) (*Mount, error) {
 	mountID, err := uuid.Parse(mntRes.Mount.ID)
 	if err != nil {
 		return nil, err
+	}
+	if mntRes.RootInode.Ino == 0 {
+		_ = m.lease.UnmountBranch(context.Background(), req.DiskID, mountID)
+		return nil, fmt.Errorf(
+			"%w: %w: rootfs disk %s cannot be mounted via POSIX FUSE; use 'bowl blk attach' instead",
+			disk.ErrDiskKindMismatch,
+			disk.ErrNotSupported,
+			req.DiskID,
+		)
 	}
 
 	releaseLease := func() {

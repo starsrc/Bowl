@@ -53,6 +53,7 @@ func TestMapError_GivenAll25ErrorInfos_MapsToExpectedErrno(t *testing.T) {
 	requireReasonMapping(t, "EIO", syscall.EIO)
 	requireReasonMapping(t, "EROFS", syscall.EROFS)
 	requireReasonMapping(t, "EBUSY", syscall.EBUSY)
+	requireReasonMapping(t, "EDISKKIND", syscall.EOPNOTSUPP)
 }
 
 func TestMapError_GivenEmptyReason_FallsBackToConnectCode(t *testing.T) {

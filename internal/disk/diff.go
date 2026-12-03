@@ -1962,6 +1962,9 @@ func (d *DiskStore) Diff(ctx context.Context, opts DiffOptions) (*DiffResult, er
 	if d.closing.Load() {
 		return nil, ErrClosed
 	}
+	if err := d.requireWorkspace("Diff"); err != nil {
+		return nil, err
+	}
 	if err := validateBranchName(opts.SourceBranch); err != nil {
 		return nil, err
 	}
@@ -2024,6 +2027,9 @@ func (d *DiskStore) DiffCommits(ctx context.Context, opts DiffCommitsOptions) (*
 	if d.closing.Load() {
 		return nil, ErrClosed
 	}
+	if err := d.requireWorkspace("DiffCommits"); err != nil {
+		return nil, err
+	}
 	if opts.BaseCommitID == uuid.Nil || opts.SourceCommitID == uuid.Nil {
 		return nil, ErrInvalid
 	}
@@ -2061,6 +2067,9 @@ func (d *DiskStore) DiffCommits(ctx context.Context, opts DiffCommitsOptions) (*
 func (d *DiskStore) DiffWork(ctx context.Context, branch string, opts DiffWorkOptions) (*DiffResult, error) {
 	if d.closing.Load() {
 		return nil, ErrClosed
+	}
+	if err := d.requireWorkspace("DiffWork"); err != nil {
+		return nil, err
 	}
 	if err := validateBranchName(branch); err != nil {
 		return nil, err

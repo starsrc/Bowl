@@ -214,12 +214,14 @@ func (s *Syncer) RunGlobalGC(ctx context.Context, diskID uuid.UUID, opts GlobalG
 	reachable := reachableCommitSet(branchHeads, manifestDiskCommits, nil)
 
 	postGCManifest := Manifest{
-		Version:       ManifestVersion,
-		DiskID:        preGCManifest.DiskID,
-		DefaultBranch: preGCManifest.DefaultBranch,
-		Commits:       make(map[string]ManifestCommit, len(reachable)),
-		Branches:      maps.Clone(preGCManifest.Branches),
-		UpdatedAt:     s.monoNow().UTC().UnixNano(),
+		Version:          ManifestVersion,
+		DiskID:           preGCManifest.DiskID,
+		DefaultBranch:    preGCManifest.DefaultBranch,
+		DiskKind:         preGCManifest.DiskKind,
+		VirtualSizeBytes: preGCManifest.VirtualSizeBytes,
+		Commits:          make(map[string]ManifestCommit, len(reachable)),
+		Branches:         maps.Clone(preGCManifest.Branches),
+		UpdatedAt:        s.monoNow().UTC().UnixNano(),
 	}
 	for cid := range reachable {
 		if mc, ok := preGCManifest.Commits[cid.String()]; ok {

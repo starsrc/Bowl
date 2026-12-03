@@ -62,7 +62,7 @@ func readExtentsFromLayerInto(
 	var nextGaps []logicalGap
 	for _, g := range gaps {
 		cur := g.start
-		valid := iter.SeekGE(dk.LayerExtentKey(layerID, ino, cur+1))
+		valid := iter.SeekPrefixGE(dk.LayerExtentKey(layerID, ino, cur+1))
 		for valid {
 			ext, decErr := decodeExtentKV(dk, iter.Key(), iter.Value())
 			if decErr != nil {
@@ -119,7 +119,7 @@ func resolveEffectiveExtents(r pebbleReader, dk diskKeys, layers []uuid.UUID, in
 		var nextGaps []logicalGap
 		for _, g := range gaps {
 			cur := g.start
-			valid := iter.SeekGE(dk.LayerExtentKey(layerID, ino, cur+1))
+			valid := iter.SeekPrefixGE(dk.LayerExtentKey(layerID, ino, cur+1))
 			for valid {
 				ext, decErr := decodeExtentKV(dk, iter.Key(), iter.Value())
 				if decErr != nil {
@@ -189,7 +189,7 @@ func collectOverlappingWorkExtents(r pebbleReader, dk diskKeys, workDeltaID uuid
 	defer func() { _ = iter.Close() }()
 
 	var out []Extent
-	for valid := iter.SeekGE(dk.LayerExtentKey(workDeltaID, ino, rangeStart+1)); valid; valid = iter.Next() {
+	for valid := iter.SeekPrefixGE(dk.LayerExtentKey(workDeltaID, ino, rangeStart+1)); valid; valid = iter.Next() {
 		ext, decErr := decodeExtentKV(dk, iter.Key(), iter.Value())
 		if decErr != nil {
 			return nil, decErr

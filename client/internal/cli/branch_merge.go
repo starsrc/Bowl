@@ -290,6 +290,27 @@ func (a *branchMergeAdapter) mapMergeRPCError(err error) *diskCLIError {
 		}
 	}
 
+	if reason == "EDISKKIND" {
+		if len(a.pathStrategies) > 0 {
+			return &diskCLIError{
+				exitCode: 1,
+				msg: fmt.Sprintf(
+					"rootfs disk %s is an opaque block image and does not support per-path merge resolution; re-run with `--strategy ours` or `--strategy theirs` (warning: replaces the entire rootfs disk)",
+					a.diskID,
+				),
+				cause: err,
+			}
+		}
+		return &diskCLIError{
+			exitCode: 1,
+			msg: fmt.Sprintf(
+				"rootfs disk %s is an opaque block image and cannot be 3-way merged; re-run with `--strategy ours` or `--strategy theirs` (warning: this replaces the entire rootfs disk)",
+				a.diskID,
+			),
+			cause: err,
+		}
+	}
+
 	if reason == "EDIRTY" {
 		return &diskCLIError{
 			exitCode: 1,

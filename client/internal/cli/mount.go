@@ -205,6 +205,12 @@ func mapHostMountError(diskID, branch, mountPoint, sockPath string, err error) e
 		case hostmount.CodePermissionDenied:
 			return fmt.Errorf("mount permission denied: %s", apiErr.Message)
 		case hostmount.CodeInvalidArgument:
+			if strings.Contains(strings.ToLower(apiErr.Message), "rootfs") {
+				return fmt.Errorf(
+					"cannot mount rootfs disk %s via POSIX FUSE; rootfs disks are opaque block devices — use `bowl blk attach` instead",
+					diskID,
+				)
+			}
 			return fmt.Errorf("invalid mount request: %s", apiErr.Message)
 		default:
 			return fmt.Errorf("mount failed: %s", apiErr.Message)

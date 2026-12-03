@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"maps"
 	"os"
@@ -116,22 +117,24 @@ func (s *Syncer) Sync(ctx context.Context, diskID uuid.UUID, opts SyncOptions) (
 	return res, errors.Join(syncErr, finishErr)
 }
 
-func (s *Syncer) loadRemoteManifest(ctx context.Context, diskID uuid.UUID, defaultBranch string) (m Manifest, etag string, exists bool, err error) {
-	raw, meta, err := s.store.GetObject(ctx, ManifestKey(diskID))
-	if errors.Is(err, ErrObjectNotFound) {
-		return Manifest{
-			Version:       ManifestVersion,
-			DiskID:        diskID.String(),
-			DefaultBranch: defaultBranch,
-			Commits:       make(map[string]ManifestCommit),
-			Branches:      make(map[string]ManifestBranch),
-		}, "", false, nil
+func validateManifestDiskMeta(local disk.DiskMeta, remote Manifest) error {
+	if remote.DiskKind != uint8(local.Kind) || remote.VirtualSizeBytes != local.VirtualSizeBytes {
+		return fmt.Errorf(
+			"%w: local(kind=%s, virtual_size_bytes=%d) != remote(kind=%s, virtual_size_bytes=%d)",
+			ErrDiskMetaMismatch,
+			local.Kind.String(),
+			local.VirtualSizeBytes,
+			disk.DiskKind(remote.DiskKind).String(),
+			remote.VirtualSizeBytes,
+		)
 	}
-	if err != nil {
-		return Manifest{}, "", false, err
-	}
-	if decErr := json.Unmarshal(raw, &m); decErr != nil {
-		return Manifest{}, "", false, decErr
+	return nil
+}
+
+func DecodeManifest(raw []byte) (Manifest, error) {
+	var m Manifest
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return Manifest{}, err
 	}
 	if m.Commits == nil {
 		m.Commits = make(map[string]ManifestCommit)
@@ -139,8 +142,31 @@ func (s *Syncer) loadRemoteManifest(ctx context.Context, diskID uuid.UUID, defau
 	if m.Branches == nil {
 		m.Branches = make(map[string]ManifestBranch)
 	}
+	return m, nil
+}
+
+func (s *Syncer) loadRemoteManifest(ctx context.Context, diskID uuid.UUID, diskMeta disk.DiskMeta) (m Manifest, etag string, exists bool, err error) {
+	raw, meta, err := s.store.GetObject(ctx, ManifestKey(diskID))
+	if errors.Is(err, ErrObjectNotFound) {
+		return Manifest{
+			Version:          ManifestVersion,
+			DiskID:           diskID.String(),
+			DefaultBranch:    diskMeta.DefaultBranch,
+			DiskKind:         uint8(diskMeta.Kind),
+			VirtualSizeBytes: diskMeta.VirtualSizeBytes,
+			Commits:          make(map[string]ManifestCommit),
+			Branches:         make(map[string]ManifestBranch),
+		}, "", false, nil
+	}
+	if err != nil {
+		return Manifest{}, "", false, err
+	}
+	m, decErr := DecodeManifest(raw)
+	if decErr != nil {
+		return Manifest{}, "", false, decErr
+	}
 	if m.DefaultBranch == "" {
-		m.DefaultBranch = defaultBranch
+		m.DefaultBranch = diskMeta.DefaultBranch
 	}
 	return m, meta.ETag, true, nil
 }
@@ -295,7 +321,7 @@ func commitAncestryHasAny(
 }
 
 func manifestsEqual(a, b Manifest) bool {
-	if a.DiskID != b.DiskID || a.DefaultBranch != b.DefaultBranch {
+	if a.DiskID != b.DiskID || a.DefaultBranch != b.DefaultBranch || a.DiskKind != b.DiskKind || a.VirtualSizeBytes != b.VirtualSizeBytes {
 		return false
 	}
 	if len(a.Commits) != len(b.Commits) || len(a.Branches) != len(b.Branches) {
@@ -389,9 +415,14 @@ func (s *Syncer) syncWithHandle(
 		}
 		diskMeta := ds.DiskMeta()
 
-		remoteManifest, remoteETag, manifestExists, err := s.loadRemoteManifest(ctx, diskID, diskMeta.DefaultBranch)
+		remoteManifest, remoteETag, manifestExists, err := s.loadRemoteManifest(ctx, diskID, diskMeta)
 		if err != nil {
 			return agg, Manifest{}, "", err
+		}
+		if manifestExists {
+			if valErr := validateManifestDiskMeta(diskMeta, remoteManifest); valErr != nil {
+				return agg, Manifest{}, "", valErr
+			}
 		}
 
 		localBranchByName := make(map[string]disk.BranchMeta, len(localBranches))
@@ -752,12 +783,14 @@ func (s *Syncer) syncWithHandle(
 
 		nowNano := s.monoNow().UTC().UnixNano()
 		nextManifest := Manifest{
-			Version:       ManifestVersion,
-			DiskID:        diskID.String(),
-			DefaultBranch: diskMeta.DefaultBranch,
-			Commits:       make(map[string]ManifestCommit, len(remoteManifest.Commits)+len(toPush)),
-			Branches:      make(map[string]ManifestBranch, len(plan.TargetBranches)),
-			UpdatedAt:     nowNano,
+			Version:          ManifestVersion,
+			DiskID:           diskID.String(),
+			DefaultBranch:    diskMeta.DefaultBranch,
+			DiskKind:         uint8(diskMeta.Kind),
+			VirtualSizeBytes: diskMeta.VirtualSizeBytes,
+			Commits:          make(map[string]ManifestCommit, len(remoteManifest.Commits)+len(toPush)),
+			Branches:         make(map[string]ManifestBranch, len(plan.TargetBranches)),
+			UpdatedAt:        nowNano,
 		}
 		maps.Copy(nextManifest.Commits, remoteManifest.Commits)
 		for _, cid := range toPush {

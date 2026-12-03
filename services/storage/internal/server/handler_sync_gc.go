@@ -153,11 +153,21 @@ func (s *Server) BindDiskSync(ctx context.Context, req *connect.Request[storagev
 		}
 		defer releaseSlot()
 
-		if _, headErr := s.objectStore.HeadObject(ctx, syncer.ManifestKey(diskID)); headErr != nil {
-			return nil, toSyncConnectError(s.logger, "BindDiskSync.HeadObject", headErr)
+		rawManifest, _, getErr := s.objectStore.GetObject(ctx, syncer.ManifestKey(diskID))
+		if getErr != nil {
+			return nil, toSyncConnectError(s.logger, "BindDiskSync.GetManifest", getErr)
+		}
+		remoteManifest, decErr := syncer.DecodeManifest(rawManifest)
+		if decErr != nil {
+			return nil, toSyncConnectError(s.logger, "BindDiskSync.DecodeManifest", decErr)
 		}
 
-		if _, createErr := s.node.CreateEmptySyncDisk(ctx, diskID, req.Msg.GetName(), req.Msg.GetMaxBytes()); createErr != nil {
+		if _, createErr := s.node.CreateEmptySyncDiskWithOptions(ctx, diskID, disk.CreateDiskOptions{
+			Name:             req.Msg.GetName(),
+			MaxBytes:         req.Msg.GetMaxBytes(),
+			Kind:             disk.DiskKind(remoteManifest.DiskKind),
+			VirtualSizeBytes: remoteManifest.VirtualSizeBytes,
+		}); createErr != nil {
 			return nil, toConnectError(createErr)
 		}
 

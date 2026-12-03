@@ -12,6 +12,7 @@ import (
 
 	"connectrpc.com/connect"
 	"github.com/spf13/cobra"
+	"github.com/starsrc/pkg/serverx"
 	"go.opentelemetry.io/otel/attribute"
 
 	storagev1 "github.com/starsrc/bowl/gen/go/storage/v1"
@@ -319,6 +320,13 @@ func (a *diffAdapter) invoke(ctx context.Context, client storagev1connect.Storag
 		}
 	}
 	if err != nil {
+		if serverx.ExtractErrorInfo(err).GetReason() == "EDISKKIND" {
+			return diskOutcome{}, &diskCLIError{
+				exitCode: 1,
+				msg:      fmt.Sprintf("diff is not supported for rootfs disk %s because rootfs disks are opaque block images", a.diskID),
+				cause:    err,
+			}
+		}
 		return diskOutcome{}, mapDiskRPCError(err, diskRPCErrorPolicy{
 			diskID:          a.diskID,
 			branch:          a.branch,

@@ -3,6 +3,7 @@ package wschan
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -481,6 +482,25 @@ func (sess *serverSession) handleMount(reqID uint64, payload []byte) {
 		return
 	}
 
+	if diskGetter, ok := sess.server.lease.(interface {
+		GetDisk(context.Context, uuid.UUID) (disk.DiskInfo, error)
+	}); ok {
+		info, getErr := diskGetter.GetDisk(sess.ctx, eff.DiskID)
+		if getErr != nil {
+			sess.replyErr(reqID, OpMount, getErr, true)
+			return
+		}
+		if info.Kind == disk.KindRootFS {
+			sess.replyErr(reqID, OpMount, fmt.Errorf(
+				"%w: %w: rootfs disk %s cannot be mounted over wschan POSIX channel",
+				disk.ErrDiskKindMismatch,
+				disk.ErrNotSupported,
+				eff.DiskID,
+			), true)
+			return
+		}
+	}
+
 	mntRes, err := sess.server.lease.MountBranch(sess.ctx, eff.DiskID, eff.Branch, eff.ReadOnly, eff.Force)
 	if err != nil {
 		sess.replyErr(reqID, OpMount, err, true)
@@ -489,6 +509,16 @@ func (sess *serverSession) handleMount(reqID uint64, payload []byte) {
 	mountID, err := uuid.Parse(mntRes.Mount.ID)
 	if err != nil {
 		sess.replyErr(reqID, OpMount, err, true)
+		return
+	}
+	if mntRes.RootInode.Ino == 0 {
+		_ = sess.server.lease.UnmountBranch(context.Background(), eff.DiskID, mountID)
+		sess.replyErr(reqID, OpMount, fmt.Errorf(
+			"%w: %w: rootfs disk %s cannot be mounted over wschan POSIX channel",
+			disk.ErrDiskKindMismatch,
+			disk.ErrNotSupported,
+			eff.DiskID,
+		), true)
 		return
 	}
 

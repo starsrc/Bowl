@@ -415,7 +415,9 @@ func mapManagerError(err error) *wire.APIError {
 			Code:       wire.CodePermissionDenied,
 			Message:    err.Error(),
 		}
-	case errors.Is(err, disk.ErrInvalid),
+	case errors.Is(err, disk.ErrDiskKindMismatch),
+		errors.Is(err, disk.ErrNotSupported),
+		errors.Is(err, disk.ErrInvalid),
 		errors.Is(err, syscall.EINVAL):
 		return &wire.APIError{
 			StatusCode: http.StatusBadRequest,

@@ -3,7 +3,9 @@ package disk
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"math"
+	"slices"
 	"sort"
 	"strings"
 
@@ -30,6 +32,9 @@ func (d *DiskStore) Merge(ctx context.Context, opts MergeOptions) (*MergeResult,
 	normStrategies, err := normalizePathStrategyMap(opts.PathStrategies)
 	if err != nil {
 		return nil, err
+	}
+	if d.Kind() == KindRootFS && len(normStrategies) > 0 {
+		return nil, fmt.Errorf("%w: %w: rootfs disks are opaque block images and do not support per-path merge strategies; use --strategy ours or --strategy theirs (replaces the entire rootfs disk)", ErrDiskKindMismatch, ErrNotSupported)
 	}
 
 	if opts.DryRun {
@@ -106,6 +111,18 @@ func (d *DiskStore) mergeDryRun(ctx context.Context, opts MergeOptions, normStra
 			TargetCommitID: tgtBranch.HeadCommitID,
 			SourceCommitID: srcBranch.HeadCommitID,
 			FastForward:    true,
+			WriterEpoch:    tgtBranch.WriterEpoch + 1,
+		}, nil
+	}
+
+	if d.Kind() == KindRootFS {
+		if opts.Strategy != MergeStrategyOurs && opts.Strategy != MergeStrategyTheirs {
+			return nil, fmt.Errorf("%w: %w: rootfs disks are opaque block images and cannot be 3-way merged; re-run with --strategy ours or --strategy theirs (warning: replaces the entire rootfs disk)", ErrDiskKindMismatch, ErrNotSupported)
+		}
+		return &MergeResult{
+			BaseCommitID:   lca,
+			TargetCommitID: tgtBranch.HeadCommitID,
+			SourceCommitID: srcBranch.HeadCommitID,
 			WriterEpoch:    tgtBranch.WriterEpoch + 1,
 		}, nil
 	}
@@ -263,17 +280,22 @@ func (d *DiskStore) execMerge(batch *pebble.Batch, branch BranchMeta, opts Merge
 	}
 	sourceView := layerView{r: srcReader, keys: dk, layers: sourceLayers}
 
-	plan, err := d.planDeltaMerge(
-		context.Background(),
-		lca,
-		baseView,
-		targetView,
-		sourceView,
-		targetIsBase,
-		opts,
-		normStrategies,
-		false,
-	)
+	var plan *deltaMergePlan
+	if d.Kind() == KindRootFS {
+		plan, err = d.planRootFSMerge(batch, srcReader, targetLayers, sourceLayers, opts)
+	} else {
+		plan, err = d.planDeltaMerge(
+			context.Background(),
+			lca,
+			baseView,
+			targetView,
+			sourceView,
+			targetIsBase,
+			opts,
+			normStrategies,
+			false,
+		)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -331,6 +353,124 @@ func (d *DiskStore) execMerge(batch *pebble.Batch, branch BranchMeta, opts Merge
 		WriterEpoch:    branch.WriterEpoch,
 		Summary:        plan.summary,
 	}, nil
+}
+
+func collectExtentObjIDsInLayers(r pebbleReader, dk diskKeys, layers []uuid.UUID, out map[uint64]struct{}) error {
+	for _, lid := range layers {
+		prefix := dk.LayerExtentAllPrefix(lid)
+		iter, err := r.NewIter(&pebble.IterOptions{
+			LowerBound: prefix,
+			UpperBound: PrefixUpperBound(prefix),
+		})
+		if err != nil {
+			return err
+		}
+		for iter.First(); iter.Valid(); iter.Next() {
+			_, objID, _, decErr := dk.DecodeLayerExtentKey(iter.Key())
+			if decErr != nil {
+				_ = iter.Close()
+				return decErr
+			}
+			out[objID] = struct{}{}
+		}
+		if closeErr := iter.Close(); closeErr != nil {
+			return closeErr
+		}
+	}
+	return nil
+}
+
+func subtractExtentIntervals(tgt, src []Extent) []logicalGap {
+	if len(tgt) == 0 {
+		return nil
+	}
+	var gaps []logicalGap
+	si := 0
+	for _, t := range tgt {
+		cur := t.LogicalStart
+		for si < len(src) && src[si].LogicalEnd <= cur {
+			si++
+		}
+		for si < len(src) && src[si].LogicalStart < t.LogicalEnd {
+			if src[si].LogicalStart > cur {
+				gaps = append(gaps, logicalGap{start: cur, end: src[si].LogicalStart})
+			}
+			if src[si].LogicalEnd >= t.LogicalEnd {
+				cur = t.LogicalEnd
+				break
+			}
+			cur = src[si].LogicalEnd
+			si++
+		}
+		if cur < t.LogicalEnd {
+			gaps = append(gaps, logicalGap{start: cur, end: t.LogicalEnd})
+		}
+	}
+	return gaps
+}
+
+func (d *DiskStore) planRootFSMerge(
+	tgtReader, srcReader pebbleReader,
+	targetLayers, sourceLayers []uuid.UUID,
+	opts MergeOptions,
+) (*deltaMergePlan, error) {
+	if opts.Strategy != MergeStrategyOurs && opts.Strategy != MergeStrategyTheirs {
+		return nil, fmt.Errorf("%w: %w: rootfs disks are opaque block images and cannot be 3-way merged; re-run with --strategy ours or --strategy theirs (warning: replaces the entire rootfs disk)", ErrDiskKindMismatch, ErrNotSupported)
+	}
+	plan := &deltaMergePlan{
+		deltaKV: make(map[string][]byte),
+	}
+	if opts.Strategy == MergeStrategyOurs {
+		return plan, nil
+	}
+
+	dk := d.keys
+	common := commonSuffixLen(targetLayers, sourceLayers)
+	touched := make(map[uint64]struct{})
+	if err := collectExtentObjIDsInLayers(tgtReader, dk, targetLayers[:len(targetLayers)-common], touched); err != nil {
+		return nil, err
+	}
+	if err := collectExtentObjIDsInLayers(srcReader, dk, sourceLayers[:len(sourceLayers)-common], touched); err != nil {
+		return nil, err
+	}
+	if len(touched) == 0 {
+		return plan, nil
+	}
+
+	objIDs := make([]uint64, 0, len(touched))
+	for id := range touched {
+		objIDs = append(objIDs, id)
+	}
+	slices.Sort(objIDs)
+
+	for _, objID := range objIDs {
+		srcExtents, err := resolveEffectiveExtents(srcReader, dk, sourceLayers, objID, RootFSShardSize)
+		if err != nil {
+			return nil, err
+		}
+		tgtExtents, err := resolveEffectiveExtents(tgtReader, dk, targetLayers, objID, RootFSShardSize)
+		if err != nil {
+			return nil, err
+		}
+		for _, se := range srcExtents {
+			enc, encErr := EncodeExtentVal(se.Val)
+			if encErr != nil {
+				return nil, encErr
+			}
+			plan.deltaKV[string(dk.LayerExtentKey(uuid.Nil, objID, se.LogicalEnd))] = enc
+		}
+		for _, hole := range subtractExtentIntervals(tgtExtents, srcExtents) {
+			enc, encErr := EncodeExtentVal(ExtentVal{
+				Tag:    TagHole,
+				Length: uint32(hole.end - hole.start),
+			})
+			if encErr != nil {
+				return nil, encErr
+			}
+			plan.deltaKV[string(dk.LayerExtentKey(uuid.Nil, objID, hole.end))] = enc
+		}
+	}
+	return plan, nil
 }
 
 type mergeWalkRecord struct {

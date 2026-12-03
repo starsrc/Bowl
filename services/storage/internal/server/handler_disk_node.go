@@ -77,16 +77,38 @@ func toProtoInode(inode disk.Inode) *storagev1.Inode {
 	}
 }
 
+func toProtoDiskKind(k disk.DiskKind) storagev1.DiskKind {
+	switch k {
+	case disk.KindRootFS:
+		return storagev1.DiskKind_DISK_KIND_ROOTFS
+	default:
+		return storagev1.DiskKind_DISK_KIND_WORKSPACE
+	}
+}
+
+func toEngineDiskKind(k storagev1.DiskKind) (disk.DiskKind, error) {
+	switch k {
+	case storagev1.DiskKind_DISK_KIND_UNSPECIFIED, storagev1.DiskKind_DISK_KIND_WORKSPACE:
+		return disk.KindWorkspace, nil
+	case storagev1.DiskKind_DISK_KIND_ROOTFS:
+		return disk.KindRootFS, nil
+	default:
+		return disk.KindWorkspace, disk.ErrInvalid
+	}
+}
+
 func toProtoDisk(d disk.DiskInfo) *storagev1.Disk {
 	return &storagev1.Disk{
-		DiskId:        d.DiskID,
-		Name:          d.Name,
-		DefaultBranch: d.DefaultBranch,
-		MaxBytes:      d.MaxBytes,
-		UsedBytes:     d.UsedBytes,
-		CreatedAt:     toProtoTimeFromNano(d.CreatedAt),
-		UpdatedAt:     toProtoTimeFromNano(d.UpdatedAt),
-		SyncBound:     d.SyncBound,
+		DiskId:           d.DiskID,
+		Name:             d.Name,
+		DefaultBranch:    d.DefaultBranch,
+		MaxBytes:         d.MaxBytes,
+		UsedBytes:        d.UsedBytes,
+		CreatedAt:        toProtoTimeFromNano(d.CreatedAt),
+		UpdatedAt:        toProtoTimeFromNano(d.UpdatedAt),
+		SyncBound:        d.SyncBound,
+		Kind:             toProtoDiskKind(d.Kind),
+		VirtualSizeBytes: d.VirtualSizeBytes,
 	}
 }
 
@@ -153,7 +175,16 @@ func toProtoMountLease(m disk.MountMeta) *storagev1.MountLease {
 }
 
 func (s *Server) CreateDisk(ctx context.Context, req *connect.Request[storagev1.CreateDiskRequest]) (*connect.Response[storagev1.CreateDiskResponse], error) {
-	diskInfo, err := s.node.CreateDisk(ctx, req.Msg.Name, req.Msg.MaxBytes)
+	kind, err := toEngineDiskKind(req.Msg.Kind)
+	if err != nil {
+		return nil, toConnectError(err)
+	}
+	diskInfo, err := s.node.CreateDiskWithOptions(ctx, disk.CreateDiskOptions{
+		Name:             req.Msg.Name,
+		MaxBytes:         req.Msg.MaxBytes,
+		Kind:             kind,
+		VirtualSizeBytes: req.Msg.VirtualSizeBytes,
+	})
 	if err != nil {
 		return nil, toConnectError(err)
 	}
@@ -228,9 +259,13 @@ func (s *Server) MountBranch(ctx context.Context, req *connect.Request[storagev1
 	if err != nil {
 		return nil, toConnectError(err)
 	}
+	var rootInode *storagev1.Inode
+	if res.RootInode.Ino != 0 {
+		rootInode = toProtoInode(res.RootInode)
+	}
 	return connect.NewResponse(&storagev1.MountBranchResponse{
 		Epoch:               res.Mount.WriterEpoch,
-		RootInode:           toProtoInode(res.RootInode),
+		RootInode:           rootInode,
 		EntryTimeoutSeconds: s.entryTimeoutForMode(res.RootInode.Mode),
 		AttrTimeoutSeconds:  s.attrTimeoutSeconds(),
 		MountId:             res.Mount.ID,

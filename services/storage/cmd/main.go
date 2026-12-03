@@ -19,13 +19,16 @@ import (
 	"github.com/starsrc/bowl/internal/disk"
 	"github.com/starsrc/bowl/internal/syncer"
 	"github.com/starsrc/bowl/internal/syncer/s3store"
+	"github.com/starsrc/bowl/internal/vfs"
 	"github.com/starsrc/bowl/services/storage/internal/config"
+	"github.com/starsrc/bowl/services/storage/internal/hostmount"
 	"github.com/starsrc/bowl/services/storage/internal/server"
 )
 
 type namedServer struct {
 	name   string
 	server *http.Server
+	listen func() (net.Listener, error)
 }
 
 type boundServer struct {
@@ -37,6 +40,12 @@ type boundServer struct {
 type cleanupHook struct {
 	name string
 	fn   func(context.Context) error
+}
+
+type shutdownObserverHooks struct {
+	onVFSUnmountAll func(ctx context.Context, nodeAlive func(context.Context) bool)
+	onSyncDrain     func()
+	onNodeClose     func()
 }
 
 func main() {
@@ -59,6 +68,10 @@ func run(ctx context.Context) error {
 }
 
 func runWithConfig(ctx context.Context, cfg *config.Config) error {
+	return runWithConfigAndHooks(ctx, cfg, shutdownObserverHooks{})
+}
+
+func runWithConfigAndHooks(ctx context.Context, cfg *config.Config, hooks shutdownObserverHooks) error {
 	var cleanups []cleanupHook
 	addCleanup := func(name string, fn func(context.Context) error) {
 		cleanups = append(cleanups, cleanupHook{name: name, fn: fn})
@@ -105,7 +118,14 @@ func runWithConfig(ctx context.Context, cfg *config.Config) error {
 	if err != nil {
 		return abort(fmt.Errorf("open node store: %w", err))
 	}
-	addCleanup("node store", node.Close)
+	addCleanup("node store", func(stopCtx context.Context) error {
+		if hooks.onNodeClose != nil {
+			hooks.onNodeClose()
+		}
+		return node.Close(stopCtx)
+	})
+
+	vfsManager := vfs.NewManager(node, obsRT.Logger())
 
 	var (
 		syncEngine  *syncer.Syncer
@@ -165,13 +185,47 @@ func runWithConfig(ctx context.Context, cfg *config.Config) error {
 	if err != nil {
 		return abort(fmt.Errorf("create storage server: %w", err))
 	}
-	addCleanup("sync drain", srv.DrainSync)
+	addCleanup("sync drain", func(stopCtx context.Context) error {
+		if hooks.onSyncDrain != nil {
+			hooks.onSyncDrain()
+		}
+		return srv.DrainSync(stopCtx)
+	})
+	addCleanup("vfs mounts", func(stopCtx context.Context) error {
+		if hooks.onVFSUnmountAll != nil {
+			hooks.onVFSUnmountAll(stopCtx, func(checkCtx context.Context) bool {
+				_, listErr := node.ListDisks(checkCtx, disk.ListDisksQuery{})
+				return listErr == nil
+			})
+		}
+		return vfsManager.UnmountAll(stopCtx)
+	})
 
 	servers := []namedServer{
 		{name: "public", server: srv.HTTPServer()},
 	}
 	if srv.AdminHTTPServer() != nil {
 		servers = append(servers, namedServer{name: "admin", server: srv.AdminHTTPServer()})
+	}
+	if cfg.HostMount.Enabled() {
+		hostSrv, hostErr := hostmount.NewServer(hostmount.Options{
+			Manager:           hostmount.NewVFSManagerAdapter(vfsManager),
+			MountRoot:         cfg.HostMount.MountRoot(),
+			ReadHeaderTimeout: cfg.ReadHeaderTimeout(),
+			Logger:            obsRT.Logger(),
+		})
+		if hostErr != nil {
+			return abort(fmt.Errorf("create host mount server: %w", hostErr))
+		}
+		sockPath := cfg.HostMount.SocketPath()
+		hostSrv.Addr = sockPath
+		servers = append(servers, namedServer{
+			name:   "host-uds",
+			server: hostSrv,
+			listen: func() (net.Listener, error) {
+				return hostmount.ListenUnix(sockPath)
+			},
+		})
 	}
 
 	return runManagedServers(ctx, cfg.ShutdownTimeout(), cfg.StopTimeout(), servers, cleanups, obsRT.Logger())
@@ -183,7 +237,15 @@ func bindListeners(servers []namedServer) ([]boundServer, error) {
 		if item.server == nil {
 			continue
 		}
-		ln, err := net.Listen("tcp", item.server.Addr)
+		var (
+			ln  net.Listener
+			err error
+		)
+		if item.listen != nil {
+			ln, err = item.listen()
+		} else {
+			ln, err = net.Listen("tcp", item.server.Addr)
+		}
 		if err != nil {
 			for _, b := range slices.Backward(bound) {
 				_ = b.listener.Close()

@@ -15,11 +15,12 @@ import (
 )
 
 type fakeFuseServer struct {
-	unmountCh chan struct{}
-	serveGate chan struct{}
-	once      sync.Once
-	onUnmount func()
-	onServe   func()
+	unmountCh  chan struct{}
+	serveGate  chan struct{}
+	once       sync.Once
+	onUnmount  func()
+	onServe    func()
+	unmountErr error
 }
 
 func newFakeFuseServer() *fakeFuseServer {
@@ -42,6 +43,9 @@ func (s *fakeFuseServer) WaitMount() error {
 }
 
 func (s *fakeFuseServer) Unmount() error {
+	if s.unmountErr != nil {
+		return s.unmountErr
+	}
 	s.once.Do(func() {
 		if s.onUnmount != nil {
 			s.onUnmount()
@@ -298,6 +302,47 @@ func TestStep27_Manager_UnmountAllDrainsBeforeNodeClose(t *testing.T) {
 	require.Len(t, mgr.List(), 2)
 
 	require.NoError(t, mgr.UnmountAll(ctx))
+	require.Empty(t, mgr.List())
+
+	mounts, err := node.ListMounts(ctx, diskID, disk.DefaultBranchName)
+	require.NoError(t, err)
+	require.Empty(t, mounts)
+}
+
+func TestManager_GivenBusyUnmount_WhenForceRequested_ThenDetachesAndReleasesLease(t *testing.T) {
+	node, diskID := newTestNodeAndDisk(t, 30*time.Second)
+	srv := newFakeFuseServer()
+	srv.unmountErr = syscall.EBUSY
+	srv.finishServe()
+
+	var detachedPath string
+	mgr := NewManager(node, nil)
+	mgr.factory = func(_ fuse.RawFileSystem, _ string, _ *fuse.MountOptions) (fuseServer, error) {
+		return srv, nil
+	}
+	mgr.detachMount = func(point string) error {
+		detachedPath = point
+		srv.unmountErr = nil
+		return srv.Unmount()
+	}
+
+	mp := t.TempDir()
+	ctx := context.Background()
+	mnt, err := mgr.Mount(ctx, MountRequest{
+		DiskID:     diskID,
+		Branch:     disk.DefaultBranchName,
+		MountPoint: mp,
+	})
+	require.NoError(t, err)
+
+	_, foundByID := mgr.GetByID(mnt.Info().MountID)
+	require.True(t, foundByID)
+
+	require.ErrorIs(t, mgr.UnmountWithForce(ctx, mp, false), syscall.EBUSY)
+	require.Len(t, mgr.List(), 1)
+
+	require.NoError(t, mgr.UnmountWithForce(ctx, mp, true))
+	require.Equal(t, mp, detachedPath)
 	require.Empty(t, mgr.List())
 
 	mounts, err := node.ListMounts(ctx, diskID, disk.DefaultBranchName)

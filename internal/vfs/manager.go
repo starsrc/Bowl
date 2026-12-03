@@ -166,6 +166,7 @@ func (m *Mount) UnmountWithForce(ctx context.Context, force bool) error {
 	}
 
 	m.unmounting.Store(true)
+	lazyDetached := false
 	unmountErr := m.server.Unmount()
 	if unmountErr != nil && force {
 		detachFn := lazyDetachMount
@@ -174,6 +175,7 @@ func (m *Mount) UnmountWithForce(ctx context.Context, force bool) error {
 		}
 		if detachErr := detachFn(m.mountPoint); detachErr == nil {
 			unmountErr = nil
+			lazyDetached = true
 		}
 	}
 	select {
@@ -186,19 +188,27 @@ func (m *Mount) UnmountWithForce(ctx context.Context, force bool) error {
 		return unmountErr
 	}
 
-	select {
-	case <-m.serveDone:
-	case <-ctx.Done():
-		return ctx.Err()
+	if !lazyDetached {
+		select {
+		case <-m.serveDone:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 	}
 
 	var syncErr error
-	if !m.readOnly && m.backend != nil {
+	if !m.readOnly && m.backend != nil && !m.fs.IsFenced() {
 		syncCtx := context.WithoutCancel(ctx)
+		if m.epoch != 0 {
+			syncCtx = disk.WithWriterEpoch(syncCtx, m.epoch)
+		}
 		syncErr = m.backend.Sync(syncCtx)
-		if errors.Is(syncErr, disk.ErrClosed) {
+		if errors.Is(syncErr, disk.ErrClosed) || errors.Is(syncErr, disk.ErrStaleEpoch) {
 			syncErr = nil
 		}
+	}
+	if lazyDetached {
+		m.fs.Fence(ErrUnmounted)
 	}
 
 	m.renewCancel()

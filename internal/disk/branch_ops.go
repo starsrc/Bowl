@@ -603,7 +603,16 @@ func (d *DiskStore) Unlink(ctx context.Context, branch string, parentIno uint64,
 			return setErr
 		}
 
-		if target.Nlink <= 1 && openInClient {
+		preserveOrphan := openInClient
+		if target.Nlink <= 1 && !preserveOrphan {
+			hasActiveRO, roErr := hasActiveROMountOnReader(batch, dk, bm.Name, nowNano)
+			if roErr != nil {
+				return roErr
+			}
+			preserveOrphan = hasActiveRO
+		}
+
+		if target.Nlink <= 1 && preserveOrphan {
 			target.Nlink = 0
 			target.Ctime = nowNano
 			target.WriteSeq++
@@ -1012,6 +1021,14 @@ func (d *DiskStore) Rename(ctx context.Context, branch string, req RenameReq) er
 		}
 
 		if hasDst {
+			preserveDstOrphan := req.TargetOpenInClient
+			if !dstIsDir && dstIno.Nlink <= 1 && !preserveDstOrphan {
+				hasActiveRO, roErr := hasActiveROMountOnReader(batch, dk, bm.Name, nowNano)
+				if roErr != nil {
+					return roErr
+				}
+				preserveDstOrphan = hasActiveRO
+			}
 			switch {
 			case dstIsDir:
 				if setErr := batch.Set(dk.LayerInodeKey(work, dstIno.Ino), EncodeTombstone(), nil); setErr != nil {
@@ -1026,7 +1043,7 @@ func (d *DiskStore) Rename(ctx context.Context, branch string, req RenameReq) er
 						return setErr
 					}
 				}
-			case dstIno.Nlink <= 1 && req.TargetOpenInClient:
+			case dstIno.Nlink <= 1 && preserveDstOrphan:
 				dstIno.Nlink = 0
 				dstIno.Ctime = nowNano
 				dstIno.WriteSeq++

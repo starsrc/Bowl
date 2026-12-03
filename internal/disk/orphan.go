@@ -236,6 +236,13 @@ func (d *DiskStore) PurgeOrphanInode(ctx context.Context, branch string, ino uin
 		if !hasOrphan {
 			return nil
 		}
+		hasActiveRO, roErr := hasActiveROMountOnReader(batch, dk, bm.Name, d.now().UnixNano())
+		if roErr != nil {
+			return roErr
+		}
+		if hasActiveRO {
+			return nil
+		}
 		dropWorkBytes, err := sumLayerDataExtentBytes(batch, dk, work, ino)
 		if err != nil {
 			return err

@@ -115,6 +115,37 @@ func hasActiveMountOnReader(r pebbleReader, dk diskKeys, branch string, nowNano 
 	return found, nil
 }
 
+func hasActiveROMountOnReader(r pebbleReader, dk diskKeys, branch string, nowNano int64) (bool, error) {
+	prefix := dk.MetaMountPrefix()
+	iter, err := r.NewIter(&pebble.IterOptions{
+		LowerBound: prefix,
+		UpperBound: PrefixUpperBound(prefix),
+	})
+	if err != nil {
+		return false, err
+	}
+	found := false
+	for iter.First(); iter.Valid(); iter.Next() {
+		meta, decErr := DecodeMountMeta(iter.Value())
+		if decErr != nil {
+			_ = iter.Close()
+			return false, decErr
+		}
+		if meta.ExpiresAt <= nowNano || !meta.ReadOnly {
+			continue
+		}
+		if branch != "" && meta.BranchName != branch {
+			continue
+		}
+		found = true
+		break
+	}
+	if closeErr := iter.Close(); closeErr != nil {
+		return false, closeErr
+	}
+	return found, nil
+}
+
 func maxMountExpiresAtFromReader(r pebbleReader, dk diskKeys) (int64, error) {
 	prefix := dk.MetaMountPrefix()
 	iter, err := r.NewIter(&pebble.IterOptions{

@@ -29,10 +29,13 @@ type statsOpJSON struct {
 }
 
 type statsJSON struct {
-	MountPoint string                 `json:"mount_point"`
-	ReadBytes  uint64                 `json:"read_bytes"`
-	WriteBytes uint64                 `json:"write_bytes"`
-	Ops        map[string]statsOpJSON `json:"ops"`
+	MountPoint  string                 `json:"mount_point"`
+	Fenced      bool                   `json:"fenced,omitempty"`
+	FenceReason string                 `json:"fence_reason,omitempty"`
+	Epoch       uint64                 `json:"epoch,omitempty"`
+	ReadBytes   uint64                 `json:"read_bytes"`
+	WriteBytes  uint64                 `json:"write_bytes"`
+	Ops         map[string]statsOpJSON `json:"ops"`
 }
 
 func newStatsCmd(rt *cliRuntime, rootOpts *rootOptions) *cobra.Command {
@@ -78,21 +81,32 @@ func (rt *cliRuntime) resolveStatsMountPoint(posArgs []string, hostSocket string
 	defer cancel()
 
 	mounts, err := client.ListMounts(ctx)
-	if err != nil {
-		return "", formatHostSocketConnError(sockPath, err)
-	}
-	switch len(mounts) {
-	case 0:
-		return "", errors.New("no active bowl mounts found")
-	case 1:
-		return mounts[0].MountPoint, nil
-	default:
+	if err == nil && len(mounts) > 0 {
+		if len(mounts) == 1 {
+			return mounts[0].MountPoint, nil
+		}
 		mps := make([]string, 0, len(mounts))
 		for _, m := range mounts {
 			mps = append(mps, m.MountPoint)
 		}
 		return "", fmt.Errorf("multiple active mounts found; specify a mountpoint: %s", strings.Join(mps, ", "))
 	}
+
+	bowlMounts, mpErr := rt.listBowlMountPoints()
+	if mpErr == nil && len(bowlMounts) > 0 {
+		if len(bowlMounts) == 1 {
+			return bowlMounts[0].Path, nil
+		}
+		mps := make([]string, 0, len(bowlMounts))
+		for _, m := range bowlMounts {
+			mps = append(mps, m.Path)
+		}
+		return "", fmt.Errorf("multiple active bowl mounts found; specify a mountpoint: %s", strings.Join(mps, ", "))
+	}
+	if err != nil {
+		return "", formatHostSocketConnError(sockPath, err)
+	}
+	return "", errors.New("no active bowl mounts found")
 }
 
 func parseVFSStats(mountPoint string, data []byte) statsJSON {
@@ -113,6 +127,16 @@ func parseVFSStats(mountPoint string, data []byte) statsJSON {
 		key = strings.TrimSpace(key)
 		val = strings.TrimSpace(val)
 		switch {
+		case key == "fenced":
+			if parsed, err := strconv.ParseBool(val); err == nil {
+				out.Fenced = parsed
+			}
+		case key == "fence_reason":
+			out.FenceReason = val
+		case key == "epoch":
+			if parsed, err := strconv.ParseUint(val, 10, 64); err == nil {
+				out.Epoch = parsed
+			}
 		case key == "vfs.read_bytes":
 			if parsed, err := strconv.ParseUint(val, 10, 64); err == nil {
 				out.ReadBytes = parsed

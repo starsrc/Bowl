@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -38,6 +40,29 @@ func newUmountCmd(rt *cliRuntime, rootOpts *rootOptions) *cobra.Command {
 	return cmd
 }
 
+func runLocalFUSEUnmount(ctx context.Context, mountPoint string, force bool) error {
+	bin, err := exec.LookPath("fusermount3")
+	if err != nil {
+		bin, err = exec.LookPath("fusermount")
+		if err != nil {
+			return fmt.Errorf("local FUSE unmount requires fusermount3 or fusermount in PATH: %w", err)
+		}
+	}
+	args := []string{"-u", mountPoint}
+	if force {
+		args = []string{"-uz", mountPoint}
+	}
+	out, runErr := exec.CommandContext(ctx, bin, args...).CombinedOutput()
+	if runErr != nil {
+		msg := strings.TrimSpace(string(out))
+		if msg != "" {
+			return fmt.Errorf("%s %s failed: %s: %w", filepath.Base(bin), strings.Join(args, " "), msg, runErr)
+		}
+		return fmt.Errorf("%s %s failed: %w", filepath.Base(bin), strings.Join(args, " "), runErr)
+	}
+	return nil
+}
+
 func mapHostUmountError(mountPoint, sockPath string, err error) error {
 	if apiErr, ok := errors.AsType[*hostmount.APIError](err); ok {
 		switch apiErr.Code {
@@ -54,6 +79,38 @@ func mapHostUmountError(mountPoint, sockPath string, err error) error {
 		}
 	}
 	return formatHostSocketConnError(sockPath, err)
+}
+
+func (rt *cliRuntime) finishLocalFUSEUnmount(ctx context.Context, cmd *cobra.Command, targetMP string, force, asJSON bool) error {
+	stderr := cmd.ErrOrStderr()
+	if force {
+		fmt.Fprintf(stderr, "Falling back to local FUSE lazy unmount for %s...\n", targetMP)
+	} else {
+		fmt.Fprintf(stderr, "Falling back to local FUSE unmount for %s...\n", targetMP)
+	}
+	unmountFn := rt.localFUSEUnmount
+	if unmountFn == nil {
+		unmountFn = runLocalFUSEUnmount
+	}
+	if err := unmountFn(ctx, targetMP, force); err != nil {
+		return runtimeExitErr(err)
+	}
+	if asJSON {
+		resp := hostmount.UnmountResponse{
+			MountPoint: targetMP,
+			Unmounted:  true,
+		}
+		if code := writeDiskJSON(cmd.OutOrStdout(), stderr, resp); code != 0 {
+			return &cliExitError{code: code, silent: true}
+		}
+		return nil
+	}
+	if force {
+		fmt.Fprintf(stderr, "Lazy-unmounted %s via local FUSE\n", targetMP)
+	} else {
+		fmt.Fprintf(stderr, "Unmounted %s via local FUSE\n", targetMP)
+	}
+	return nil
 }
 
 func (rt *cliRuntime) runUmount(cmd *cobra.Command, mountpoint string, force bool, hostSocket string, timeout time.Duration, asJSON bool) error {
@@ -82,6 +139,23 @@ func (rt *cliRuntime) runUmount(cmd *cobra.Command, mountpoint string, force boo
 		Force:      force,
 	})
 	if umountErr != nil {
+		apiErr, isAPI := errors.AsType[*hostmount.APIError](umountErr)
+		isConnErr := !isAPI
+		isNotFound := isAPI && apiErr.Code == hostmount.CodeNotFound
+		explicitHostSocket := cmd.Flags().Changed("host-socket")
+
+		if isConnErr || isNotFound {
+			mpInfo, mounted, mpErr := rt.resolveMountPointInfo(absMP)
+			if mpErr == nil && mounted && mpInfo.IsBowl() {
+				return rt.finishLocalFUSEUnmount(ctx, cmd, mpInfo.Path, force, asJSON)
+			}
+			if isConnErr && !explicitHostSocket {
+				if mpErr == nil && mounted && !mpInfo.IsBowl() {
+					return runtimeExitErr(fmt.Errorf("mountpoint %q is mounted as %q, not a mounted bowl filesystem", absMP, mpInfo.FSType))
+				}
+				return rt.finishLocalFUSEUnmount(ctx, cmd, absMP, force, asJSON)
+			}
+		}
 		return runtimeExitErr(mapHostUmountError(absMP, sockPath, umountErr))
 	}
 

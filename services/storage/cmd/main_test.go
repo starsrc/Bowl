@@ -482,6 +482,8 @@ func TestRunWithConfig_GivenS3Config_WhenShutdownOccursDuringSync_ThenCancelsBas
 	select {
 	case syncErr := <-syncDone:
 		require.Error(t, syncErr)
+		require.NotContains(t, syncErr.Error(), fakeS3.URL)
+		require.NotContains(t, syncErr.Error(), "test-bucket")
 	case <-time.After(3 * time.Second):
 		t.Fatal("SyncDisk RPC did not return after shutdown cancellation")
 	}

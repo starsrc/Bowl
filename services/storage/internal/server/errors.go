@@ -270,11 +270,19 @@ func toSyncConnectError(logger *slog.Logger, op string, err error) error {
 	if err == nil {
 		return nil
 	}
-	if isMappedServerError(err) {
-		return toConnectError(err)
-	}
 	if logger == nil {
 		logger = slog.Default()
+	}
+	if errors.Is(err, context.Canceled) {
+		logger.Warn("sync storage operation canceled", "op", op, "error", err)
+		return connect.NewError(connect.CodeCanceled, context.Canceled)
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		logger.Warn("sync storage operation deadline exceeded", "op", op, "error", err)
+		return connect.NewError(connect.CodeDeadlineExceeded, context.DeadlineExceeded)
+	}
+	if isMappedServerError(err) {
+		return toConnectError(err)
 	}
 	logger.Error("sync storage backend error", "op", op, "error", err)
 	connectErr := connect.NewError(connect.CodeUnavailable, errors.New("remote object store unavailable"))

@@ -370,6 +370,73 @@ func TestSyncControlPlane_AttachPullFailureDeletesShellAndSanitizesS3Error(t *te
 	requireConnectErr(t, getErr, connect.CodeNotFound, "ENOENT")
 }
 
+func TestSyncControlPlane_WrappedS3CancelAndDeadlineErrorsAreSanitized(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	cases := []struct {
+		name     string
+		cause    error
+		wantCode connect.Code
+	}{
+		{
+			name:     "WrappedContextCanceled",
+			cause:    context.Canceled,
+			wantCode: connect.CodeCanceled,
+		},
+		{
+			name:     "WrappedContextDeadlineExceeded",
+			cause:    context.DeadlineExceeded,
+			wantCode: connect.CodeDeadlineExceeded,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			mem := syncer.NewMemObjectStore(func() time.Time {
+				return time.Date(2026, 12, 3, 10, 0, 0, 0, time.UTC)
+			})
+			rawWrapped := errors.Join(
+				errors.New("operation error S3: GetObject, https://minio.secret.internal:9000/private-prod-bucket/disks/123/manifest.json, accessKey=AKIA_LEAK_TOKEN"),
+				tc.cause,
+			)
+			faultStore := &failingPullStore{
+				ObjectStore: mem,
+				rawErr:      rawWrapped,
+			}
+			faultStore.failGet.Store(true)
+
+			env := newSyncTestEnv(t, "node-cancel-sanitize", faultStore, 4)
+			diskID, _ := env.createDiskWithFile(t, "cancel-disk", "f.txt", []byte("payload"))
+			_, err := env.client.BindDiskSync(ctx, connect.NewRequest(&storagev1.BindDiskSyncRequest{
+				DiskId: diskID,
+				Bound:  true,
+			}))
+			require.NoError(t, err)
+
+			_, directErr := env.server.SyncDisk(ctx, connect.NewRequest(&storagev1.SyncDiskRequest{
+				DiskId: diskID,
+			}))
+			require.Error(t, directErr)
+			require.Equal(t, tc.wantCode, connect.CodeOf(directErr))
+			require.NotContains(t, directErr.Error(), "minio.secret.internal")
+			require.NotContains(t, directErr.Error(), "private-prod-bucket")
+			require.NotContains(t, directErr.Error(), "AKIA_LEAK_TOKEN")
+			require.Contains(t, env.logs.String(), "minio.secret.internal", "full S3 cancel/deadline error must be logged server-side")
+
+			_, wireErr := env.client.SyncDisk(ctx, connect.NewRequest(&storagev1.SyncDiskRequest{
+				DiskId: diskID,
+			}))
+			require.Error(t, wireErr)
+			require.Equal(t, tc.wantCode, connect.CodeOf(wireErr))
+			require.NotContains(t, wireErr.Error(), "minio.secret.internal")
+			require.NotContains(t, wireErr.Error(), "private-prod-bucket")
+			require.NotContains(t, wireErr.Error(), "AKIA_LEAK_TOKEN")
+		})
+	}
+}
+
 func TestSyncControlPlane_ConflictReportDetailAndErrorMappings(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

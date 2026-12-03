@@ -17,6 +17,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/starsrc/bowl/internal/blk"
 	"github.com/starsrc/bowl/internal/disk"
 	"github.com/starsrc/bowl/internal/vfs"
 	wire "github.com/starsrc/bowl/pkg/hostmount"
@@ -96,8 +97,64 @@ func (a *vfsManagerAdapter) Unmount(ctx context.Context, mountPoint string, moun
 	return info, nil
 }
 
+type BlkManager interface {
+	Attach(ctx context.Context, req blk.AttachRequest) (blk.DeviceInfo, error)
+	List() []blk.DeviceInfo
+	Detach(ctx context.Context, devicePath string, mountID uuid.UUID, force bool) (blk.DeviceInfo, error)
+}
+
+type blkManagerAdapter struct {
+	mgr *blk.Manager
+}
+
+func NewBlkManagerAdapter(mgr *blk.Manager) BlkManager {
+	if mgr == nil {
+		return nil
+	}
+	return &blkManagerAdapter{mgr: mgr}
+}
+
+func (a *blkManagerAdapter) Attach(ctx context.Context, req blk.AttachRequest) (blk.DeviceInfo, error) {
+	dev, err := a.mgr.Attach(ctx, req)
+	if err != nil {
+		return blk.DeviceInfo{}, err
+	}
+	return dev.Info(), nil
+}
+
+func (a *blkManagerAdapter) List() []blk.DeviceInfo {
+	return a.mgr.List()
+}
+
+func (a *blkManagerAdapter) Detach(ctx context.Context, devicePath string, mountID uuid.UUID, force bool) (blk.DeviceInfo, error) {
+	var (
+		dev *blk.Device
+		ok  bool
+	)
+	if mountID != uuid.Nil {
+		dev, ok = a.mgr.GetByID(mountID)
+		if !ok {
+			return blk.DeviceInfo{}, blk.ErrDeviceNotFound
+		}
+		if devicePath != "" && filepath.Clean(devicePath) != dev.Info().DevicePath {
+			return blk.DeviceInfo{}, disk.ErrInvalid
+		}
+	} else {
+		dev, ok = a.mgr.Get(devicePath)
+		if !ok {
+			return blk.DeviceInfo{}, blk.ErrDeviceNotFound
+		}
+	}
+	info := dev.Info()
+	if err := dev.Detach(ctx, force); err != nil {
+		return blk.DeviceInfo{}, err
+	}
+	return info, nil
+}
+
 type Options struct {
 	Manager           Manager
+	BlkManager        BlkManager
 	MountRoot         string
 	ReadHeaderTimeout time.Duration
 	Logger            *slog.Logger
@@ -149,6 +206,7 @@ func isAuthorizedPeerUID(peerUID, daemonUID uint32) bool {
 
 type serverHandler struct {
 	mgr       Manager
+	blkMgr    BlkManager
 	mountRoot string
 	logger    *slog.Logger
 	peerAuth  func(uid uint32) bool
@@ -176,6 +234,7 @@ func NewServer(opts Options) (*http.Server, error) {
 
 	h := &serverHandler{
 		mgr:       opts.Manager,
+		blkMgr:    opts.BlkManager,
 		mountRoot: strings.TrimSpace(opts.MountRoot),
 		logger:    logger,
 		peerAuth:  peerAuth,
@@ -185,6 +244,9 @@ func NewServer(opts Options) (*http.Server, error) {
 	mux.HandleFunc("POST "+wire.PathMounts, h.handleMount)
 	mux.HandleFunc("GET "+wire.PathMounts, h.handleListMounts)
 	mux.HandleFunc("POST "+wire.PathUnmount, h.handleUnmount)
+	mux.HandleFunc("POST "+wire.PathBlkAttach, h.handleBlkAttach)
+	mux.HandleFunc("POST "+wire.PathBlkDetach, h.handleBlkDetach)
+	mux.HandleFunc("GET "+wire.PathBlkDevices, h.handleBlkList)
 
 	return &http.Server{
 		Handler:           h.requirePeerCred(mux),
@@ -352,6 +414,207 @@ func (h *serverHandler) handleUnmount(w http.ResponseWriter, r *http.Request) {
 		MountPoint: info.MountPoint,
 		MountID:    info.MountID.String(),
 	})
+}
+
+func (h *serverHandler) handleBlkAttach(w http.ResponseWriter, r *http.Request) {
+	if h.blkMgr == nil {
+		writeAPIError(w, blkUnavailableAPIError("ublk block manager is not configured on this host"))
+		return
+	}
+
+	var req wire.BlkAttachRequest
+	if apiErr := decodeJSONBody(r, &req); apiErr != nil {
+		writeAPIError(w, apiErr)
+		return
+	}
+
+	diskID, err := uuid.Parse(strings.TrimSpace(req.DiskID))
+	if err != nil || diskID == uuid.Nil {
+		writeAPIError(w, &wire.APIError{
+			StatusCode: http.StatusBadRequest,
+			Code:       wire.CodeInvalidArgument,
+			Message:    fmt.Sprintf("invalid disk_id %q: must be a non-nil UUID", req.DiskID),
+		})
+		return
+	}
+	if req.ReadOnly && req.Force {
+		writeAPIError(w, &wire.APIError{
+			StatusCode: http.StatusBadRequest,
+			Code:       wire.CodeInvalidArgument,
+			Message:    "force cannot be set for read-only block attaches",
+		})
+		return
+	}
+
+	info, attachErr := h.blkMgr.Attach(r.Context(), blk.AttachRequest{
+		DiskID:   diskID,
+		Branch:   strings.TrimSpace(req.Branch),
+		ReadOnly: req.ReadOnly,
+		Force:    req.Force,
+	})
+	if attachErr != nil {
+		writeAPIError(w, mapBlkError(attachErr))
+		return
+	}
+
+	writeJSON(w, http.StatusOK, wire.BlkAttachResponse{
+		Device: toWireBlkDeviceInfo(info),
+	})
+}
+
+func (h *serverHandler) handleBlkList(w http.ResponseWriter, _ *http.Request) {
+	if h.blkMgr == nil {
+		writeAPIError(w, blkUnavailableAPIError("ublk block manager is not configured on this host"))
+		return
+	}
+
+	items := h.blkMgr.List()
+	devices := make([]wire.BlkDeviceInfo, 0, len(items))
+	for i := range items {
+		devices = append(devices, toWireBlkDeviceInfo(items[i]))
+	}
+	writeJSON(w, http.StatusOK, wire.BlkListDevicesResponse{
+		Devices: devices,
+	})
+}
+
+func (h *serverHandler) handleBlkDetach(w http.ResponseWriter, r *http.Request) {
+	if h.blkMgr == nil {
+		writeAPIError(w, blkUnavailableAPIError("ublk block manager is not configured on this host"))
+		return
+	}
+
+	var req wire.BlkDetachRequest
+	if apiErr := decodeJSONBody(r, &req); apiErr != nil {
+		writeAPIError(w, apiErr)
+		return
+	}
+
+	rawPath := strings.TrimSpace(req.DevicePath)
+	rawID := strings.TrimSpace(req.MountID)
+	if rawPath == "" && rawID == "" {
+		writeAPIError(w, &wire.APIError{
+			StatusCode: http.StatusBadRequest,
+			Code:       wire.CodeInvalidArgument,
+			Message:    "either device_path or mount_id is required",
+		})
+		return
+	}
+
+	var mountID uuid.UUID
+	if rawID != "" {
+		parsed, err := uuid.Parse(rawID)
+		if err != nil || parsed == uuid.Nil {
+			writeAPIError(w, &wire.APIError{
+				StatusCode: http.StatusBadRequest,
+				Code:       wire.CodeInvalidArgument,
+				Message:    fmt.Sprintf("invalid mount_id %q: must be a non-nil UUID", rawID),
+			})
+			return
+		}
+		mountID = parsed
+	}
+
+	cleanPath := ""
+	if rawPath != "" {
+		if !filepath.IsAbs(rawPath) || strings.Contains(rawPath, "\x00") {
+			writeAPIError(w, &wire.APIError{
+				StatusCode: http.StatusBadRequest,
+				Code:       wire.CodeInvalidArgument,
+				Message:    fmt.Sprintf("invalid device_path %q: must be an absolute path", rawPath),
+			})
+			return
+		}
+		cleanPath = filepath.Clean(rawPath)
+	}
+
+	info, err := h.blkMgr.Detach(r.Context(), cleanPath, mountID, req.Force)
+	if err != nil {
+		writeAPIError(w, mapBlkError(err))
+		return
+	}
+
+	writeJSON(w, http.StatusOK, wire.BlkDetachResponse{
+		Detached:   true,
+		DevicePath: info.DevicePath,
+		MountID:    info.MountID.String(),
+	})
+}
+
+func toWireBlkDeviceInfo(info blk.DeviceInfo) wire.BlkDeviceInfo {
+	return wire.BlkDeviceInfo{
+		MountID:          info.MountID.String(),
+		DiskID:           info.DiskID.String(),
+		Branch:           info.Branch,
+		DeviceID:         info.DeviceID,
+		DevicePath:       info.DevicePath,
+		VirtualSizeBytes: info.VirtualSizeBytes,
+		ReadOnly:         info.ReadOnly,
+		Epoch:            info.Epoch,
+		AttachedAt:       info.AttachedAt,
+		Fenced:           info.Fenced,
+	}
+}
+
+func blkUnavailableAPIError(detail string) *wire.APIError {
+	return &wire.APIError{
+		StatusCode: http.StatusServiceUnavailable,
+		Code:       wire.CodeNoDevice,
+		Message:    detail + "; ensure Linux 6.5+ ublk kernel support is enabled and run `modprobe ublk_drv`",
+	}
+}
+
+func mapBlkError(err error) *wire.APIError {
+	switch {
+	case errors.Is(err, blk.ErrUblkUnavailable),
+		errors.Is(err, blk.ErrUnsupportedPlatform):
+		return blkUnavailableAPIError(err.Error())
+	case errors.Is(err, disk.ErrDiskKindMismatch):
+		return &wire.APIError{
+			StatusCode: http.StatusBadRequest,
+			Code:       wire.CodeInvalidArgument,
+			Message:    err.Error() + "; workspace disks must be mounted via `bowl mount` instead of `bowl blk attach`",
+		}
+	case errors.Is(err, disk.ErrDiskMounted),
+		errors.Is(err, disk.ErrDiskInGC),
+		errors.Is(err, disk.ErrDiskInSync),
+		errors.Is(err, syscall.EBUSY),
+		strings.Contains(strings.ToLower(err.Error()), "resource busy"):
+		return &wire.APIError{
+			StatusCode: http.StatusConflict,
+			Code:       wire.CodeBusy,
+			Message:    err.Error() + "; stop any VM using this branch or retry with `--force`",
+		}
+	case errors.Is(err, blk.ErrDeviceNotFound),
+		errors.Is(err, disk.ErrNotFound):
+		return &wire.APIError{
+			StatusCode: http.StatusNotFound,
+			Code:       wire.CodeNotFound,
+			Message:    err.Error(),
+		}
+	case errors.Is(err, disk.ErrPerm),
+		errors.Is(err, syscall.EACCES),
+		errors.Is(err, syscall.EPERM):
+		return &wire.APIError{
+			StatusCode: http.StatusForbidden,
+			Code:       wire.CodePermissionDenied,
+			Message:    err.Error(),
+		}
+	case errors.Is(err, disk.ErrNotSupported),
+		errors.Is(err, disk.ErrInvalid),
+		errors.Is(err, syscall.EINVAL):
+		return &wire.APIError{
+			StatusCode: http.StatusBadRequest,
+			Code:       wire.CodeInvalidArgument,
+			Message:    err.Error(),
+		}
+	default:
+		return &wire.APIError{
+			StatusCode: http.StatusInternalServerError,
+			Code:       wire.CodeInternal,
+			Message:    err.Error(),
+		}
+	}
 }
 
 func toWireMountInfo(info vfs.MountInfo) wire.MountInfo {

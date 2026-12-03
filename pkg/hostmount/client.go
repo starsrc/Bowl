@@ -85,6 +85,30 @@ func (c *Client) ListMounts(ctx context.Context) ([]MountInfo, error) {
 	return resp.Mounts, nil
 }
 
+func (c *Client) AttachBlock(ctx context.Context, req BlkAttachRequest) (BlkDeviceInfo, error) {
+	var resp BlkAttachResponse
+	if err := c.doJSON(ctx, http.MethodPost, PathBlkAttach, req, &resp); err != nil {
+		return BlkDeviceInfo{}, err
+	}
+	return resp.Device, nil
+}
+
+func (c *Client) DetachBlock(ctx context.Context, req BlkDetachRequest) (BlkDetachResponse, error) {
+	var resp BlkDetachResponse
+	if err := c.doJSON(ctx, http.MethodPost, PathBlkDetach, req, &resp); err != nil {
+		return BlkDetachResponse{}, err
+	}
+	return resp, nil
+}
+
+func (c *Client) ListBlockDevices(ctx context.Context) ([]BlkDeviceInfo, error) {
+	var resp BlkListDevicesResponse
+	if err := c.doJSON(ctx, http.MethodGet, PathBlkDevices, nil, &resp); err != nil {
+		return nil, err
+	}
+	return resp.Devices, nil
+}
+
 func (c *Client) doJSON(ctx context.Context, method, path string, reqBody, respBody any) error {
 	if c == nil || c.httpClient == nil {
 		return errors.New("hostmount client is not initialized")
@@ -153,6 +177,8 @@ func statusToCode(status int) string {
 		return CodeNotFound
 	case http.StatusConflict:
 		return CodeBusy
+	case http.StatusServiceUnavailable:
+		return CodeNoDevice
 	default:
 		return CodeInternal
 	}

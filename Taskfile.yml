@@ -127,6 +127,11 @@ tasks:
     cmds:
       - docker run --rm --security-opt seccomp=unconfined -v bowl-go-mod-cache:/go/pkg/mod -v bowl-go-build-cache:/root/.cache/go-build -v "{{.ROOT_DIR | default .TASKFILE_DIR}}":/workspace -w /workspace -e GOWORK=off -e CGO_ENABLED=0 {{.CLIENT_TEST_IMAGE}}:{{.TAG}} go test -v -count=1 ./internal/blk/... {{.CLI_ARGS}}
 
+  test:blk:e2e:
+    desc: "Run Linux 6.5+ real-kernel ublk hardware E2E suite (requires /dev/ublk-control and root)"
+    cmds:
+      - go test -tags=ublk_e2e -v -count=1 ./internal/blk/... {{.CLI_ARGS}}
+
   test:storage:
     desc: "Run tests for internal/disk and storage service"
     cmds:

@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -29,7 +30,8 @@ type cliRuntime struct {
 	mountInfoLstat    func(string) (os.FileInfo, error)
 	mountInfoReadlink func(string) (string, error)
 
-	statsReadFile func(string) ([]byte, error)
+	statsReadFile    func(string) ([]byte, error)
+	localFUSEUnmount func(ctx context.Context, mountPoint string, force bool) error
 }
 
 func defaultCLIRuntime() *cliRuntime {
@@ -42,7 +44,8 @@ func defaultCLIRuntime() *cliRuntime {
 		mountInfoLstat:    os.Lstat,
 		mountInfoReadlink: os.Readlink,
 
-		statsReadFile: os.ReadFile,
+		statsReadFile:    os.ReadFile,
+		localFUSEUnmount: runLocalFUSEUnmount,
 	}
 }
 

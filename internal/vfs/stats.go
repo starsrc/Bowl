@@ -198,6 +198,26 @@ func (fs *RawFS) openVirtualStats(input *fuse.OpenIn, out *fuse.OpenOut) fuse.St
 	return fuse.OK
 }
 
+func sanitizeStatsValue(s string) string {
+	return strings.NewReplacer("\r", " ", "\n", " ").Replace(strings.TrimSpace(s))
+}
+
+func (fs *RawFS) formatStats() []byte {
+	var b strings.Builder
+	fenced := fs.IsFenced()
+	fmt.Fprintf(&b, "fenced: %t\n", fenced)
+	if fenced {
+		reason := ErrFenced.Error()
+		if err := fs.FenceErr(); err != nil {
+			reason = err.Error()
+		}
+		fmt.Fprintf(&b, "fence_reason: %s\n", sanitizeStatsValue(reason))
+	}
+	fmt.Fprintf(&b, "epoch: %d\n", fs.cfg.Epoch)
+	b.Write(fs.stats.format())
+	return []byte(b.String())
+}
+
 func (fs *RawFS) readVirtualStats(input *fuse.ReadIn, buf []byte) (fuse.ReadResult, fuse.Status) {
 	h, st := fs.checkedHandle(VirtualStatsIno, input.Fh, false)
 	if st != fuse.OK {
@@ -205,7 +225,7 @@ func (fs *RawFS) readVirtualStats(input *fuse.ReadIn, buf []byte) (fuse.ReadResu
 	}
 	h.statsMu.Lock()
 	if h.statsSnap == nil {
-		h.statsSnap = fs.stats.format()
+		h.statsSnap = fs.formatStats()
 	}
 	snap := h.statsSnap
 	h.statsMu.Unlock()

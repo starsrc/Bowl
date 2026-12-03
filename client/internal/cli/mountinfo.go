@@ -311,3 +311,32 @@ func (rt *cliRuntime) findBranchMountpoint(diskID, branch string) (DiskMountInfo
 	}
 	return rt.findBranchMountpointInPoints(points, diskID, branch), nil
 }
+
+func (rt *cliRuntime) listBowlMountPoints() ([]MountPointInfo, error) {
+	points, err := rt.readMountPoints()
+	if err != nil {
+		return nil, err
+	}
+	seen := make(map[string]struct{})
+	var out []MountPointInfo
+	for _, p := range points {
+		info := MountPointInfo{
+			Path:     p.path,
+			FSType:   p.fsType,
+			Source:   p.source,
+			ReadOnly: p.readOnly,
+		}
+		if !info.IsBowl() {
+			continue
+		}
+		if _, dup := seen[info.Path]; dup {
+			continue
+		}
+		seen[info.Path] = struct{}{}
+		out = append(out, info)
+	}
+	slices.SortFunc(out, func(a, b MountPointInfo) int {
+		return strings.Compare(a.Path, b.Path)
+	})
+	return out, nil
+}

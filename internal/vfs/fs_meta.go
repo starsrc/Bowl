@@ -90,6 +90,16 @@ func (fs *RawFS) GetAttr(cancel <-chan struct{}, input *fuse.GetAttrIn, out *fus
 		return nil
 	})
 	if status != fuse.OK {
+		if fs.IsFenced() && fs.cfg.EnableStatsFile && input.NodeId == fuse.FUSE_ROOT_ID {
+			out.SetTimeout(0)
+			out.Attr = fuse.Attr{
+				Ino:     fuse.FUSE_ROOT_ID,
+				Mode:    syscall.S_IFDIR | 0o555,
+				Nlink:   2,
+				Blksize: disk.DefaultStatFSBlockSize,
+			}
+			return fuse.OK
+		}
 		return status
 	}
 	fs.fillAttrOut(out, inode)

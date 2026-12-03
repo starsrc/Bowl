@@ -37,6 +37,7 @@ type FSConfig struct {
 	NoSUIDNoDev      bool
 	EntryTimeout     time.Duration
 	AttrTimeout      time.Duration
+	OnFence          func(error)
 }
 
 type RawFS struct {
@@ -158,6 +159,9 @@ func (fs *RawFS) Fence(err error) {
 		fs.fenceMu.Lock()
 		fs.fenceErr = err
 		fs.fenceMu.Unlock()
+		if fs.cfg.OnFence != nil {
+			fs.cfg.OnFence(err)
+		}
 	}
 }
 

@@ -22,6 +22,10 @@ var defaultUUIDv7Gen = &monotonicUUIDv7Generator{
 	},
 }
 
+func NextMonotonicUUIDv7() (uuid.UUID, error) {
+	return defaultUUIDv7Gen.next()
+}
+
 func nextMonotonicUUIDv7() (uuid.UUID, error) {
 	return defaultUUIDv7Gen.next()
 }

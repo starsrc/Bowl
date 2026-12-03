@@ -426,6 +426,9 @@ func (d *DiskStore) DeleteCommit(ctx context.Context, commitID uuid.UUID) error 
 	if commitID == uuid.Nil {
 		return ErrInvalid
 	}
+	if d.DiskMeta().SyncBound {
+		return ErrSyncBoundDisk
+	}
 
 	d.branchRegMu.Lock()
 	defer d.branchRegMu.Unlock()
@@ -471,6 +474,9 @@ func (d *DiskStore) DeleteCommit(ctx context.Context, commitID uuid.UUID) error 
 func (d *DiskStore) PruneCommits(ctx context.Context) (int, error) {
 	if d.closing.Load() {
 		return 0, ErrClosed
+	}
+	if d.DiskMeta().SyncBound {
+		return 0, ErrSyncBoundDisk
 	}
 
 	d.branchRegMu.Lock()

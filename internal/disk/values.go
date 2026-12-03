@@ -22,7 +22,7 @@ type DiskMeta struct {
 	DefaultBranch string
 	MaxBytes      uint64
 	BlockSize     uint32
-	StorageEpoch  uint64
+	SyncBound     bool
 	CreatedAt     int64
 	UpdatedAt     int64
 }
@@ -144,8 +144,14 @@ type GCStats struct {
 	CommitsPruned    int
 	MountsPruned     int
 	BytesReclaimed   uint64
-	StorageEpoch     uint64
 	Skipped          bool
+}
+
+type SyncState struct {
+	SyncedBranches         map[string]uuid.UUID `json:"synced_branches,omitempty"`
+	CommitSSTKeys          map[uuid.UUID]string `json:"commit_sst_keys,omitempty"`
+	AttemptedUploadCommits map[uuid.UUID]bool   `json:"attempted_upload_commits,omitempty"`
+	PendingDeletePacks     []uuid.UUID          `json:"pending_delete_packs,omitempty"`
 }
 
 type StatFSResult struct {
@@ -197,7 +203,7 @@ func EncodeDiskMeta(m DiskMeta) []byte {
 	diskIDLen := len(m.DiskID)
 	nameLen := len(m.Name)
 	defBranchLen := len(m.DefaultBranch)
-	out := make([]byte, 1+4+diskIDLen+4+nameLen+4+defBranchLen+36)
+	out := make([]byte, 1+4+diskIDLen+4+nameLen+4+defBranchLen+29)
 	off := 0
 	out[off] = codecVersion
 	off++
@@ -217,8 +223,10 @@ func EncodeDiskMeta(m DiskMeta) []byte {
 	off += 8
 	binary.BigEndian.PutUint32(out[off:off+4], m.BlockSize)
 	off += 4
-	binary.BigEndian.PutUint64(out[off:off+8], m.StorageEpoch)
-	off += 8
+	if m.SyncBound {
+		out[off] = 1
+	}
+	off++
 	binary.BigEndian.PutUint64(out[off:off+8], uint64(m.CreatedAt))
 	off += 8
 	binary.BigEndian.PutUint64(out[off:off+8], uint64(m.UpdatedAt))
@@ -226,7 +234,7 @@ func EncodeDiskMeta(m DiskMeta) []byte {
 }
 
 func DecodeDiskMeta(b []byte) (DiskMeta, error) {
-	if len(b) < 1+4+4+4+36 || b[0] != codecVersion {
+	if len(b) < 1+4+4+4+29 || b[0] != codecVersion {
 		return DiskMeta{}, ErrInvalidValue
 	}
 	off := 1
@@ -246,20 +254,23 @@ func DecodeDiskMeta(b []byte) (DiskMeta, error) {
 	off += nameLen
 	defBranchLen := int(binary.BigEndian.Uint32(b[off : off+4]))
 	off += 4
-	if defBranchLen < 0 || off+defBranchLen+36 != len(b) {
+	if defBranchLen < 0 || off+defBranchLen+29 != len(b) {
 		return DiskMeta{}, ErrInvalidValue
 	}
 	defBranch := string(b[off : off+defBranchLen])
 	off += defBranchLen
+	if b[off+12] != 0 && b[off+12] != 1 {
+		return DiskMeta{}, ErrInvalidValue
+	}
 	return DiskMeta{
 		DiskID:        diskID,
 		Name:          name,
 		DefaultBranch: defBranch,
 		MaxBytes:      binary.BigEndian.Uint64(b[off : off+8]),
 		BlockSize:     binary.BigEndian.Uint32(b[off+8 : off+12]),
-		StorageEpoch:  binary.BigEndian.Uint64(b[off+12 : off+20]),
-		CreatedAt:     int64(binary.BigEndian.Uint64(b[off+20 : off+28])),
-		UpdatedAt:     int64(binary.BigEndian.Uint64(b[off+28 : off+36])),
+		SyncBound:     b[off+12] == 1,
+		CreatedAt:     int64(binary.BigEndian.Uint64(b[off+13 : off+21])),
+		UpdatedAt:     int64(binary.BigEndian.Uint64(b[off+21 : off+29])),
 	}, nil
 }
 

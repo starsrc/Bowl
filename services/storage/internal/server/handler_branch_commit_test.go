@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"connectrpc.com/connect"
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
 	storagev1 "github.com/starsrc/bowl/gen/go/storage/v1"
@@ -221,6 +222,59 @@ func TestHandlerBranchAndCommit_FullGitModelLifecycle(t *testing.T) {
 		Branch:         mainBranch,
 		TargetCommitId: initCommitID,
 	}))
+	require.NoError(t, err)
+
+	pruneResp, err := env.client.PruneCommits(ctx, connect.NewRequest(&storagev1.PruneCommitsRequest{
+		DiskId: diskID,
+	}))
+	require.NoError(t, err)
+	require.Equal(t, uint32(1), pruneResp.Msg.GetReclaimedCount())
+}
+
+func TestHandlerBranchAndCommit_SyncBoundDiskRejectsDeleteAndPruneCommits(t *testing.T) {
+	ctx := context.Background()
+	env := newTestEnv(t, nil)
+
+	createdDisk := env.createDisk(t, "sync-bound-disk", 8*1024*1024)
+	diskID := createdDisk.GetDiskId()
+	diskUUID := uuid.MustParse(diskID)
+	mainBranch := defaultBranch()
+
+	c1Resp, err := env.client.CreateCommit(ctx, connect.NewRequest(&storagev1.CreateCommitRequest{
+		DiskId:  diskID,
+		Branch:  mainBranch,
+		Message: "c1",
+	}))
+	require.NoError(t, err)
+	c2Resp, err := env.client.CreateCommit(ctx, connect.NewRequest(&storagev1.CreateCommitRequest{
+		DiskId:  diskID,
+		Branch:  mainBranch,
+		Message: "c2",
+	}))
+	require.NoError(t, err)
+
+	_, err = env.client.ResetBranch(ctx, connect.NewRequest(&storagev1.ResetBranchRequest{
+		DiskId:         diskID,
+		Branch:         mainBranch,
+		TargetCommitId: c1Resp.Msg.GetCommit().GetCommitId(),
+	}))
+	require.NoError(t, err)
+
+	_, err = env.node.BindSync(ctx, diskUUID, true)
+	require.NoError(t, err)
+
+	_, err = env.client.DeleteCommit(ctx, connect.NewRequest(&storagev1.DeleteCommitRequest{
+		DiskId:   diskID,
+		CommitId: c2Resp.Msg.GetCommit().GetCommitId(),
+	}))
+	requireConnectErr(t, err, connect.CodeFailedPrecondition, "EPERM")
+
+	_, err = env.client.PruneCommits(ctx, connect.NewRequest(&storagev1.PruneCommitsRequest{
+		DiskId: diskID,
+	}))
+	requireConnectErr(t, err, connect.CodeFailedPrecondition, "EPERM")
+
+	_, err = env.node.BindSync(ctx, diskUUID, false)
 	require.NoError(t, err)
 
 	pruneResp, err := env.client.PruneCommits(ctx, connect.NewRequest(&storagev1.PruneCommitsRequest{

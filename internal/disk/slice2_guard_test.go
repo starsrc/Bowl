@@ -752,7 +752,7 @@ func TestStep9_ColdDiskZeroOpenPreGC_AndAutoIdleGC(t *testing.T) {
 	require.Equal(t, uint64(8192), sumPackDirBytes(dirtyPacksDir))
 }
 
-func TestStep9_ExclusiveGC_BucketSeparationCoalescing1xAndStorageEpoch(t *testing.T) {
+func TestStep9_ExclusiveGC_BucketSeparationCoalescing1xAndImmutableCommitPacks(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	dataDir := t.TempDir()
@@ -766,7 +766,6 @@ func TestStep9_ExclusiveGC_BucketSeparationCoalescing1xAndStorageEpoch(t *testin
 	info, err := node.CreateDisk(ctx, "step9-exclusive-gc", 64<<20)
 	require.NoError(t, err)
 	diskID := uuid.MustParse(info.DiskID)
-	require.Zero(t, info.StorageEpoch)
 
 	var fileIno uint64
 	initialPayload := bytes.Repeat([]byte{0x10}, 64<<10)
@@ -808,16 +807,11 @@ func TestStep9_ExclusiveGC_BucketSeparationCoalescing1xAndStorageEpoch(t *testin
 	workGCStats, err := node.RunDiskGC(ctx, diskID, true)
 	require.NoError(t, err)
 	require.GreaterOrEqual(t, workGCStats.PacksDeleted, 1)
-	require.Zero(t, workGCStats.StorageEpoch)
 
 	workDir := filepath.Join(dataDir, "disks", diskID.String(), "packs", "work")
 	commitDir := filepath.Join(dataDir, "disks", diskID.String(), "packs", "commit")
 	require.Len(t, listPackFilesInSubdir(t, workDir), 1, "work compaction must keep work extents inside packs/work/")
 	require.Empty(t, listPackFilesInSubdir(t, commitDir), "work-only compaction must not write into packs/commit/")
-
-	afterWorkGC, err := node.GetDisk(ctx, diskID)
-	require.NoError(t, err)
-	require.Zero(t, afterWorkGC.StorageEpoch, "work-only compaction must leave StorageEpoch unchanged")
 
 	require.NoError(t, node.WithDisk(ctx, diskID, func(ds *DiskStore) error {
 		require.Equal(t, uint64(len(wantPayload)), ds.PackPhysicalBytes(), "work compaction must coalesce 4KiB overwrites to 1.0x")
@@ -840,6 +834,12 @@ func TestStep9_ExclusiveGC_BucketSeparationCoalescing1xAndStorageEpoch(t *testin
 
 	c1, err := node.Commit(ctx, diskID, DefaultBranchName, "commit-1")
 	require.NoError(t, err)
+	c1PackNames := listPackFilesInSubdir(t, commitDir)
+	require.Len(t, c1PackNames, 1)
+	c1PackPath := filepath.Join(commitDir, c1PackNames[0])
+	c1PackBytesBefore, err := os.ReadFile(c1PackPath)
+	require.NoError(t, err)
+
 	require.NoError(t, node.WithDisk(ctx, diskID, func(ds *DiskStore) error {
 		f2, cErr := ds.Create(ctx, DefaultBranchName, RootIno, "commit2.bin", 0o644, 0, 0)
 		if cErr != nil {
@@ -850,17 +850,18 @@ func TestStep9_ExclusiveGC_BucketSeparationCoalescing1xAndStorageEpoch(t *testin
 	}))
 	_, err = node.Commit(ctx, diskID, DefaultBranchName, "commit-2-unreachable")
 	require.NoError(t, err)
+	require.Len(t, listPackFilesInSubdir(t, commitDir), 2)
 	_, err = node.ResetBranch(ctx, diskID, DefaultBranchName, c1.ID)
 	require.NoError(t, err)
 
 	commitGCStats, err := node.RunDiskGC(ctx, diskID, true)
 	require.NoError(t, err)
 	require.Equal(t, 1, commitGCStats.CommitsPruned)
-	require.Equal(t, uint64(1), commitGCStats.StorageEpoch)
-
-	afterCommitGC, err := node.GetDisk(ctx, diskID)
+	require.Equal(t, 1, commitGCStats.PacksDeleted)
+	require.Equal(t, c1PackNames, listPackFilesInSubdir(t, commitDir), "live commit pack must not be rewritten while unreachable commit pack is reaped")
+	c1PackBytesAfter, err := os.ReadFile(c1PackPath)
 	require.NoError(t, err)
-	require.Equal(t, uint64(1), afterCommitGC.StorageEpoch, "commit prune/compaction must increment StorageEpoch by 1")
+	require.Equal(t, c1PackBytesBefore, c1PackBytesAfter, "live commit pack must remain byte-for-byte immutable across GC")
 
 	require.NoError(t, node.Close(ctx))
 
@@ -873,11 +874,7 @@ func TestStep9_ExclusiveGC_BucketSeparationCoalescing1xAndStorageEpoch(t *testin
 		require.NoError(t, reopened.Close(ctx))
 	})
 
-	reopenedInfo, err := reopened.GetDisk(ctx, diskID)
-	require.NoError(t, err)
-	require.Equal(t, uint64(1), reopenedInfo.StorageEpoch, "StorageEpoch must persist across restart")
 	require.NoError(t, reopened.WithDisk(ctx, diskID, func(ds *DiskStore) error {
-		require.Equal(t, uint64(1), ds.DiskMeta().StorageEpoch)
 		got, rErr := ds.Read(ctx, DefaultBranchName, fileIno, 0, len(wantPayload))
 		if rErr != nil {
 			return rErr

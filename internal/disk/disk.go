@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"math"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -550,6 +551,38 @@ func (d *DiskStore) DiskMeta() DiskMeta {
 	return d.meta
 }
 
+func (d *DiskStore) DiskID() uuid.UUID {
+	return d.diskID
+}
+
+func (d *DiskStore) StagingDir() string {
+	return filepath.Join(d.dir, "staging")
+}
+
+func (d *DiskStore) Packs() *PackStore {
+	return d.packs
+}
+
+func (d *DiskStore) RefreshAfterSync() error {
+	if d.closing.Load() {
+		return ErrClosed
+	}
+	meta, err := readDiskMeta(d.db, d.keys)
+	if err != nil {
+		return err
+	}
+	d.metaMu.Lock()
+	d.meta = meta
+	d.metaMu.Unlock()
+
+	d.commitCacheMu.Lock()
+	clear(d.commitCache)
+	d.commitCacheGen.Add(1)
+	d.commitCacheMu.Unlock()
+
+	return d.recoverUsedBytes()
+}
+
 func (d *DiskStore) UpdateDiskMeta(ctx context.Context, name *string, maxBytes *uint64) (DiskMeta, error) {
 	if d.closing.Load() {
 		return DiskMeta{}, ErrClosed
@@ -590,6 +623,37 @@ func (d *DiskStore) UpdateDiskMeta(ctx context.Context, name *string, maxBytes *
 	if maxBytes != nil {
 		metaCopy.MaxBytes = *maxBytes
 	}
+	metaCopy.UpdatedAt = d.now().UnixNano()
+
+	if err := d.setKeySync(ctx, d.keys.MetaDiskKey(), EncodeDiskMeta(metaCopy)); err != nil {
+		return DiskMeta{}, err
+	}
+	d.meta = metaCopy
+	return metaCopy, nil
+}
+
+func (d *DiskStore) SetSyncBound(ctx context.Context, bound bool) (DiskMeta, error) {
+	if d.closing.Load() {
+		return DiskMeta{}, ErrClosed
+	}
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return DiskMeta{}, err
+		}
+	}
+
+	d.metaMu.Lock()
+	defer d.metaMu.Unlock()
+
+	if d.closing.Load() {
+		return DiskMeta{}, ErrClosed
+	}
+	if d.meta.SyncBound == bound {
+		return d.meta, nil
+	}
+
+	metaCopy := d.meta
+	metaCopy.SyncBound = bound
 	metaCopy.UpdatedAt = d.now().UnixNano()
 
 	if err := d.setKeySync(ctx, d.keys.MetaDiskKey(), EncodeDiskMeta(metaCopy)); err != nil {

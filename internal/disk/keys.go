@@ -24,6 +24,7 @@ const (
 
 var (
 	metaDiskKeyBytes      = []byte("meta:disk")
+	metaSyncStateKeyBytes = []byte("meta:sync_state")
 	metaBranchPrefixBytes = []byte("meta:branch:")
 	metaCommitPrefixBytes = []byte("meta:commit:")
 	metaMountPrefixBytes  = []byte("meta:mount:")
@@ -81,6 +82,10 @@ func (diskKeys) setLayerID(key []byte, layerID uuid.UUID) {
 
 func (diskKeys) MetaDiskKey() []byte {
 	return append([]byte(nil), metaDiskKeyBytes...)
+}
+
+func (diskKeys) MetaSyncStateKey() []byte {
+	return append([]byte(nil), metaSyncStateKeyBytes...)
 }
 
 func (diskKeys) MetaBranchPrefix() []byte {

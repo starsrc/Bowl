@@ -18,6 +18,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	storagev1 "github.com/starsrc/bowl/gen/go/storage/v1"
+	"github.com/starsrc/bowl/internal/disk"
 )
 
 type customGRPCStatusErr struct {
@@ -129,4 +130,9 @@ func TestErrorReasonInterceptor_RecordsSpanAttributeAndInjectsTraceparent(t *tes
 	ended := spanRec.Ended()
 	require.Len(t, ended, 1)
 	require.Contains(t, ended[0].Attributes(), attribute.String(attrKeyRPCErrorReason, "EBUSY"))
+}
+
+func TestToConnectError_MapsErrSyncBoundDiskToFailedPreconditionEPERM(t *testing.T) {
+	cErr := ToConnectError(disk.ErrSyncBoundDisk)
+	requireConnectErr(t, cErr, connect.CodeFailedPrecondition, "EPERM")
 }

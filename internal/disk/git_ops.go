@@ -99,13 +99,17 @@ func (d *DiskStore) Commit(ctx context.Context, branch, message string) (CommitM
 			}
 		}
 
-		freedWork, sweepErr := d.sweepOrphansInWorkLayer(batch, bm.WorkDeltaID, bm.HeadCommitID)
-		if sweepErr != nil {
-			return sweepErr
-		}
-		if freedWork > 0 {
-			bm.WorkOwnedBytes = saturatingSub(bm.WorkOwnedBytes, freedWork)
-			quota.release(freedWork)
+		var freedWork uint64
+		if d.Kind() != KindRootFS {
+			var sweepErr error
+			freedWork, sweepErr = d.sweepOrphansInWorkLayer(batch, bm.WorkDeltaID, bm.HeadCommitID)
+			if sweepErr != nil {
+				return sweepErr
+			}
+			if freedWork > 0 {
+				bm.WorkOwnedBytes = saturatingSub(bm.WorkOwnedBytes, freedWork)
+				quota.release(freedWork)
+			}
 		}
 
 		abandoned, purErr := d.purifyWorkLayerForCommit(ctx, batch, bm.WorkDeltaID)

@@ -215,9 +215,13 @@ func (d *DiskStore) MountBranch(ctx context.Context, branch string, readOnly, fo
 			return ErrDiskMounted
 		}
 
-		rootInode, err := cursor.getInode(RootIno)
-		if err != nil {
-			return err
+		var rootInode Inode
+		if d.Kind() != KindRootFS {
+			var rootErr error
+			rootInode, rootErr = cursor.getInode(RootIno)
+			if rootErr != nil {
+				return rootErr
+			}
 		}
 
 		var deletedIDs []string
@@ -239,9 +243,13 @@ func (d *DiskStore) MountBranch(ctx context.Context, branch string, readOnly, fo
 				}
 				deletedIDs = append(deletedIDs, id)
 			}
-			freedWork, sweepErr := d.sweepOrphansInWorkLayer(batch, bm.WorkDeltaID, bm.HeadCommitID)
-			if sweepErr != nil {
-				return sweepErr
+			var freedWork uint64
+			if d.Kind() != KindRootFS {
+				var sweepErr error
+				freedWork, sweepErr = d.sweepOrphansInWorkLayer(batch, bm.WorkDeltaID, bm.HeadCommitID)
+				if sweepErr != nil {
+					return sweepErr
+				}
 			}
 			bm.WorkOwnedBytes = saturatingSub(bm.WorkOwnedBytes, freedWork)
 			bm.WriterEpoch++

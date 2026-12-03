@@ -23,6 +23,9 @@ func clearSecurityCapability(batch *pebble.Batch, dk diskKeys, work uuid.UUID, c
 }
 
 func (d *DiskStore) Mknod(ctx context.Context, branch string, parentIno uint64, name string, mode, uid, gid, rdev uint32) (Inode, error) {
+	if err := d.requireWorkspace("Mknod"); err != nil {
+		return Inode{}, err
+	}
 	if parentIno == 0 || parentIno > math.MaxInt64 {
 		return Inode{}, ErrInvalid
 	}
@@ -146,6 +149,9 @@ func (d *DiskStore) Fsync(ctx context.Context, branch string, ino uint64) error 
 	if d.closing.Load() {
 		return ErrClosed
 	}
+	if err := d.requireWorkspace("Fsync"); err != nil {
+		return err
+	}
 	if ctx != nil {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -164,6 +170,9 @@ func (d *DiskStore) FsyncDir(ctx context.Context, branch string, ino uint64) err
 	if d.closing.Load() {
 		return ErrClosed
 	}
+	if err := d.requireWorkspace("FsyncDir"); err != nil {
+		return err
+	}
 	if ctx != nil {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -181,6 +190,9 @@ func (d *DiskStore) FsyncDir(ctx context.Context, branch string, ino uint64) err
 func (d *DiskStore) Fallocate(ctx context.Context, branch string, ino, offset, length uint64, mode uint32) error {
 	if d.closing.Load() {
 		return ErrClosed
+	}
+	if err := d.requireWorkspace("Fallocate"); err != nil {
+		return err
 	}
 	if ctx != nil {
 		if err := ctx.Err(); err != nil {

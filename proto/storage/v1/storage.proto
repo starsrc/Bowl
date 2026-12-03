@@ -294,8 +294,21 @@ message InodeAttribute {
   uint32 flags = 12 [(buf.validate.field).uint32.lte = 2147483647];
 }
 
+// DiskKind identifies the storage model of a virtual disk.
+enum DiskKind {
+  DISK_KIND_UNSPECIFIED = 0;
+  DISK_KIND_WORKSPACE = 1;
+  DISK_KIND_ROOTFS = 2;
+}
+
 // Disk describes a virtual disk entity and its quota usage.
 message Disk {
+  option (buf.validate.message).cel = {
+    id: "disk_rootfs_virtual_size"
+    message: "virtual_size_bytes must be >= 4096 and 512-byte aligned for DISK_KIND_ROOTFS, and 0 otherwise"
+    expression: "this.kind == 2 ? (this.virtual_size_bytes >= 4096u && this.virtual_size_bytes % 512u == 0u) : this.virtual_size_bytes == 0u"
+  };
+
   string disk_id = 1 [
     (buf.validate.field).string.uuid = true,
     (buf.validate.field).cel = {
@@ -335,6 +348,8 @@ message Disk {
   google.protobuf.Timestamp created_at = 6 [(buf.validate.field).required = true];
   google.protobuf.Timestamp updated_at = 7 [(buf.validate.field).required = true];
   bool sync_bound = 8;
+  DiskKind kind = 9 [(buf.validate.field).enum.defined_only = true];
+  uint64 virtual_size_bytes = 10 [(buf.validate.field).uint64.lte = 9223372036854775807];
 }
 
 // Branch describes a mutable branch within a virtual disk.
@@ -438,6 +453,12 @@ message Commit {
 
 // CreateDiskRequest defines input parameters for CreateDisk.
 message CreateDiskRequest {
+  option (buf.validate.message).cel = {
+    id: "create_disk_rootfs_virtual_size"
+    message: "virtual_size_bytes must be >= 4096 and 512-byte aligned for DISK_KIND_ROOTFS, and 0 otherwise"
+    expression: "this.kind == 2 ? (this.virtual_size_bytes >= 4096u && this.virtual_size_bytes % 512u == 0u) : this.virtual_size_bytes == 0u"
+  };
+
   string name = 1 [
     (buf.validate.field).string.max_bytes = 255,
     (buf.validate.field).cel = {
@@ -451,6 +472,9 @@ message CreateDiskRequest {
     (buf.validate.field).uint64.gt = 0,
     (buf.validate.field).uint64.lte = 9223372036854775807
   ];
+
+  DiskKind kind = 3 [(buf.validate.field).enum.defined_only = true];
+  uint64 virtual_size_bytes = 4 [(buf.validate.field).uint64.lte = 9223372036854775807];
 }
 
 // CreateDiskResponse returns the created disk entity.

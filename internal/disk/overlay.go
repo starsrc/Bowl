@@ -557,6 +557,9 @@ func (d *DiskStore) GetAttr(_ context.Context, branch string, ino uint64) (Inode
 	if d.closing.Load() {
 		return Inode{}, ErrClosed
 	}
+	if err := d.requireWorkspace("GetAttr"); err != nil {
+		return Inode{}, err
+	}
 	snap, snapGen := d.newReadSnapshot()
 	defer func() { _ = snap.Close() }()
 
@@ -572,6 +575,9 @@ func (d *DiskStore) GetAttr(_ context.Context, branch string, ino uint64) (Inode
 func (d *DiskStore) Lookup(_ context.Context, branch string, parentIno uint64, name string) (Entry, Inode, error) {
 	if d.closing.Load() {
 		return Entry{}, Inode{}, ErrClosed
+	}
+	if err := d.requireWorkspace("Lookup"); err != nil {
+		return Entry{}, Inode{}, err
 	}
 	if parentIno == 0 || parentIno > math.MaxInt64 {
 		return Entry{}, Inode{}, ErrInvalid
@@ -642,6 +648,9 @@ func (d *DiskStore) ReadDir(_ context.Context, branch string, parentIno uint64) 
 	if d.closing.Load() {
 		return nil, ErrClosed
 	}
+	if err := d.requireWorkspace("ReadDir"); err != nil {
+		return nil, err
+	}
 	snap, snapGen := d.newReadSnapshot()
 	defer func() { _ = snap.Close() }()
 
@@ -663,6 +672,9 @@ func (d *DiskStore) ReadDir(_ context.Context, branch string, parentIno uint64) 
 func (d *DiskStore) Readlink(_ context.Context, branch string, ino uint64) ([]byte, error) {
 	if d.closing.Load() {
 		return nil, ErrClosed
+	}
+	if err := d.requireWorkspace("Readlink"); err != nil {
+		return nil, err
 	}
 	if ino == 0 || ino > math.MaxInt64 {
 		return nil, ErrInvalid
@@ -690,6 +702,9 @@ func (d *DiskStore) Readlink(_ context.Context, branch string, ino uint64) ([]by
 func (d *DiskStore) ReadDirPage(_ context.Context, branch string, parentIno, offset uint64, limit uint32) ([]DirEntry, error) {
 	if d.closing.Load() {
 		return nil, ErrClosed
+	}
+	if err := d.requireWorkspace("ReadDirPage"); err != nil {
+		return nil, err
 	}
 	if parentIno == 0 || parentIno > math.MaxInt64 || limit == 0 || limit > MaxReadDirLimit || offset > math.MaxInt64 {
 		return nil, ErrInvalid
@@ -776,6 +791,9 @@ func (d *DiskStore) ReadDirPage(_ context.Context, branch string, parentIno, off
 func (d *DiskStore) ReadDirPlus(_ context.Context, branch string, parentIno, offset uint64, limit uint32) ([]DirEntryPlus, error) {
 	if d.closing.Load() {
 		return nil, ErrClosed
+	}
+	if err := d.requireWorkspace("ReadDirPlus"); err != nil {
+		return nil, err
 	}
 	if parentIno == 0 || parentIno > math.MaxInt64 || limit == 0 || limit > MaxReadDirLimit || offset > math.MaxInt64 {
 		return nil, ErrInvalid
@@ -1107,6 +1125,9 @@ func (d *DiskStore) ReadDirPlusAfter(ctx context.Context, branch string, parentI
 	if d.closing.Load() {
 		return nil, ErrClosed
 	}
+	if err := d.requireWorkspace("ReadDirPlusAfter"); err != nil {
+		return nil, err
+	}
 	if ctx != nil {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -1258,6 +1279,9 @@ func (d *DiskStore) GetXattr(_ context.Context, branch string, ino uint64, name 
 	if d.closing.Load() {
 		return nil, ErrClosed
 	}
+	if err := d.requireWorkspace("GetXattr"); err != nil {
+		return nil, err
+	}
 	if err := validateXattrName(name); err != nil {
 		return nil, err
 	}
@@ -1285,6 +1309,9 @@ func (d *DiskStore) ListXattr(_ context.Context, branch string, ino uint64) ([]s
 	if d.closing.Load() {
 		return nil, ErrClosed
 	}
+	if err := d.requireWorkspace("ListXattr"); err != nil {
+		return nil, err
+	}
 	snap, snapGen := d.newReadSnapshot()
 	defer func() { _ = snap.Close() }()
 
@@ -1306,6 +1333,9 @@ func (d *DiskStore) Read(ctx context.Context, branch string, ino uint64, offset 
 func (d *DiskStore) ReadInto(_ context.Context, branch string, ino uint64, offset int64, size int, dst []byte) ([]byte, error) {
 	if d.closing.Load() {
 		return nil, ErrClosed
+	}
+	if err := d.requireWorkspace("Read"); err != nil {
+		return nil, err
 	}
 	if offset < 0 || size < 0 {
 		return nil, ErrInvalid
@@ -1338,6 +1368,9 @@ func (d *DiskStore) GetAttrAtCommit(_ context.Context, commitID uuid.UUID, ino u
 	if d.closing.Load() {
 		return Inode{}, ErrClosed
 	}
+	if err := d.requireWorkspace("GetAttrAtCommit"); err != nil {
+		return Inode{}, err
+	}
 	snap, snapGen := d.newReadSnapshot()
 	defer func() { _ = snap.Close() }()
 
@@ -1352,6 +1385,9 @@ func (d *DiskStore) GetAttrAtCommit(_ context.Context, commitID uuid.UUID, ino u
 func (d *DiskStore) LookupAtCommit(_ context.Context, commitID uuid.UUID, parentIno uint64, name string) (Entry, Inode, error) {
 	if d.closing.Load() {
 		return Entry{}, Inode{}, ErrClosed
+	}
+	if err := d.requireWorkspace("LookupAtCommit"); err != nil {
+		return Entry{}, Inode{}, err
 	}
 	if err := validateName(name); err != nil {
 		return Entry{}, Inode{}, err
@@ -1379,6 +1415,9 @@ func (d *DiskStore) ReadDirAtCommit(_ context.Context, commitID uuid.UUID, paren
 	if d.closing.Load() {
 		return nil, ErrClosed
 	}
+	if err := d.requireWorkspace("ReadDirAtCommit"); err != nil {
+		return nil, err
+	}
 	snap, snapGen := d.newReadSnapshot()
 	defer func() { _ = snap.Close() }()
 
@@ -1394,6 +1433,9 @@ func (d *DiskStore) ReadAtCommit(_ context.Context, commitID uuid.UUID, ino uint
 	if d.closing.Load() {
 		return nil, ErrClosed
 	}
+	if err := d.requireWorkspace("ReadAtCommit"); err != nil {
+		return nil, err
+	}
 	snap, snapGen := d.newReadSnapshot()
 	defer func() { _ = snap.Close() }()
 
@@ -1407,6 +1449,9 @@ func (d *DiskStore) ReadAtCommit(_ context.Context, commitID uuid.UUID, ino uint
 func (d *DiskStore) ReadCommitNode(_ context.Context, commitID uuid.UUID, ino uint64, offset int64, size int) (CommitNodeResult, error) {
 	if d.closing.Load() {
 		return CommitNodeResult{}, ErrClosed
+	}
+	if err := d.requireWorkspace("ReadCommitNode"); err != nil {
+		return CommitNodeResult{}, err
 	}
 	if commitID == uuid.Nil || ino == 0 || ino > math.MaxInt64 || offset < 0 || size < 0 {
 		return CommitNodeResult{}, ErrInvalid
@@ -1454,6 +1499,9 @@ func (d *DiskStore) ReadCommitNode(_ context.Context, commitID uuid.UUID, ino ui
 func (d *DiskStore) ReadBranchNode(_ context.Context, branch string, ino uint64, offset int64, size int) (CommitNodeResult, error) {
 	if d.closing.Load() {
 		return CommitNodeResult{}, ErrClosed
+	}
+	if err := d.requireWorkspace("ReadBranchNode"); err != nil {
+		return CommitNodeResult{}, err
 	}
 	if branch == "" || ino == 0 || ino > math.MaxInt64 || offset < 0 || size < 0 {
 		return CommitNodeResult{}, ErrInvalid

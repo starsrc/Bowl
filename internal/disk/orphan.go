@@ -143,6 +143,9 @@ func (d *DiskStore) sweepOrphansInWorkLayer(batch *pebble.Batch, workDeltaID, he
 }
 
 func (d *DiskStore) CreateTmpfile(ctx context.Context, branch string, parentIno uint64, mode, uid, gid uint32, exclusive bool) (Inode, error) {
+	if err := d.requireWorkspace("CreateTmpfile"); err != nil {
+		return Inode{}, err
+	}
 	if parentIno == 0 || parentIno > math.MaxInt64 {
 		return Inode{}, ErrInvalid
 	}
@@ -213,6 +216,9 @@ func (d *DiskStore) CreateTmpfile(ctx context.Context, branch string, parentIno 
 }
 
 func (d *DiskStore) PurgeOrphanInode(ctx context.Context, branch string, ino uint64) error {
+	if err := d.requireWorkspace("PurgeOrphanInode"); err != nil {
+		return err
+	}
 	if ino == 0 || ino > math.MaxInt64 {
 		return ErrInvalid
 	}

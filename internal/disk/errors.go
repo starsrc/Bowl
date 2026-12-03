@@ -34,6 +34,7 @@ var (
 	ErrDiskInSync           = errors.New("disk: disk is in sync")
 	ErrTooManyOpenDisks     = errors.New("disk: too many open disks")
 	ErrSyncBoundDisk        = errors.New("disk: local commit deletion not permitted on sync-bound disk; run global gc")
+	ErrDiskKindMismatch     = errors.New("engine: operation not supported for disk kind")
 )
 
 const (
@@ -128,3 +129,33 @@ func isValidCommitKindFilter(k CommitKind) bool {
 		return false
 	}
 }
+
+type DiskKind uint8
+
+const (
+	KindWorkspace DiskKind = 0
+	KindRootFS    DiskKind = 1
+)
+
+func (k DiskKind) String() string {
+	switch k {
+	case KindWorkspace:
+		return "workspace"
+	case KindRootFS:
+		return "rootfs"
+	default:
+		return "unknown"
+	}
+}
+
+func isValidDiskKind(k DiskKind) bool {
+	return k == KindWorkspace || k == KindRootFS
+}
+
+const (
+	RootFSShardSize       uint64 = 4 << 20
+	RootFSShardShift      uint   = 22
+	RootFSSectorSize      uint64 = 512
+	RootFSMinVirtualSize  uint64 = 4096
+	RootFSMaxDiscardBytes uint64 = 4 << 20
+)

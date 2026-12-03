@@ -1515,7 +1515,38 @@ func (n *NodeStore) WithDisk(ctx context.Context, diskID uuid.UUID, fn func(*Dis
 	})
 }
 
-func (n *NodeStore) CreateDisk(ctx context.Context, name string, maxBytes uint64) (DiskInfo, error) {
+type CreateDiskOptions struct {
+	Name             string
+	MaxBytes         uint64
+	Kind             DiskKind
+	VirtualSizeBytes uint64
+}
+
+func validateCreateDiskOptions(opts CreateDiskOptions) error {
+	if err := validateDiskName(opts.Name); err != nil {
+		return err
+	}
+	if opts.MaxBytes == 0 || opts.MaxBytes > math.MaxInt64 {
+		return ErrInvalid
+	}
+	switch opts.Kind {
+	case KindWorkspace:
+		if opts.VirtualSizeBytes != 0 {
+			return ErrInvalid
+		}
+	case KindRootFS:
+		if opts.VirtualSizeBytes < RootFSMinVirtualSize ||
+			opts.VirtualSizeBytes > MaxFileSize ||
+			opts.VirtualSizeBytes%RootFSSectorSize != 0 {
+			return ErrInvalid
+		}
+	default:
+		return ErrInvalid
+	}
+	return nil
+}
+
+func (n *NodeStore) CreateDiskWithOptions(ctx context.Context, opts CreateDiskOptions) (DiskInfo, error) {
 	if ctx != nil {
 		if err := ctx.Err(); err != nil {
 			return DiskInfo{}, err
@@ -1524,21 +1555,34 @@ func (n *NodeStore) CreateDisk(ctx context.Context, name string, maxBytes uint64
 	if n.closed.Load() {
 		return DiskInfo{}, ErrClosed
 	}
-	if err := validateDiskName(name); err != nil {
+	if err := validateCreateDiskOptions(opts); err != nil {
 		return DiskInfo{}, err
-	}
-	if maxBytes == 0 || maxBytes > math.MaxInt64 {
-		return DiskInfo{}, ErrInvalid
 	}
 
 	diskID, err := uuid.NewV7()
 	if err != nil {
 		return DiskInfo{}, err
 	}
-	return n.createDiskWithID(ctx, diskID, name, maxBytes)
+	return n.createDiskWithIDAndOptions(ctx, diskID, opts)
+}
+
+func (n *NodeStore) CreateDisk(ctx context.Context, name string, maxBytes uint64) (DiskInfo, error) {
+	return n.CreateDiskWithOptions(ctx, CreateDiskOptions{
+		Name:     name,
+		MaxBytes: maxBytes,
+		Kind:     KindWorkspace,
+	})
 }
 
 func (n *NodeStore) CreateEmptySyncDisk(ctx context.Context, diskID uuid.UUID, name string, maxBytes uint64) (DiskInfo, error) {
+	return n.CreateEmptySyncDiskWithOptions(ctx, diskID, CreateDiskOptions{
+		Name:     name,
+		MaxBytes: maxBytes,
+		Kind:     KindWorkspace,
+	})
+}
+
+func (n *NodeStore) CreateEmptySyncDiskWithOptions(ctx context.Context, diskID uuid.UUID, opts CreateDiskOptions) (DiskInfo, error) {
 	if ctx != nil {
 		if err := ctx.Err(); err != nil {
 			return DiskInfo{}, err
@@ -1547,11 +1591,8 @@ func (n *NodeStore) CreateEmptySyncDisk(ctx context.Context, diskID uuid.UUID, n
 	if diskID == uuid.Nil {
 		return DiskInfo{}, ErrInvalid
 	}
-	if err := validateDiskName(name); err != nil {
+	if err := validateCreateDiskOptions(opts); err != nil {
 		return DiskInfo{}, err
-	}
-	if maxBytes == 0 || maxBytes > math.MaxInt64 {
-		return DiskInfo{}, ErrInvalid
 	}
 
 	n.closeMu.RLock()
@@ -1613,14 +1654,16 @@ func (n *NodeStore) CreateEmptySyncDisk(ctx context.Context, diskID uuid.UUID, n
 
 	nowNano := n.now().UnixNano()
 	meta := DiskMeta{
-		DiskID:        diskID.String(),
-		Name:          name,
-		DefaultBranch: DefaultBranchName,
-		MaxBytes:      maxBytes,
-		BlockSize:     n.blockSize,
-		SyncBound:     true,
-		CreatedAt:     nowNano,
-		UpdatedAt:     nowNano,
+		DiskID:           diskID.String(),
+		Name:             opts.Name,
+		DefaultBranch:    DefaultBranchName,
+		MaxBytes:         opts.MaxBytes,
+		BlockSize:        n.blockSize,
+		SyncBound:        true,
+		CreatedAt:        nowNano,
+		UpdatedAt:        nowNano,
+		Kind:             opts.Kind,
+		VirtualSizeBytes: opts.VirtualSizeBytes,
 	}
 
 	dk := newDiskKeys()
@@ -1675,6 +1718,14 @@ func (n *NodeStore) CreateEmptySyncDisk(ctx context.Context, diskID uuid.UUID, n
 }
 
 func (n *NodeStore) createDiskWithID(ctx context.Context, diskID uuid.UUID, name string, maxBytes uint64) (DiskInfo, error) {
+	return n.createDiskWithIDAndOptions(ctx, diskID, CreateDiskOptions{
+		Name:     name,
+		MaxBytes: maxBytes,
+		Kind:     KindWorkspace,
+	})
+}
+
+func (n *NodeStore) createDiskWithIDAndOptions(ctx context.Context, diskID uuid.UUID, opts CreateDiskOptions) (DiskInfo, error) {
 	if ctx != nil {
 		if err := ctx.Err(); err != nil {
 			return DiskInfo{}, err
@@ -1735,31 +1786,15 @@ func (n *NodeStore) createDiskWithID(ctx context.Context, diskID uuid.UUID, name
 
 	nowNano := n.now().UnixNano()
 	meta := DiskMeta{
-		DiskID:        diskID.String(),
-		Name:          name,
-		DefaultBranch: DefaultBranchName,
-		MaxBytes:      maxBytes,
-		BlockSize:     n.blockSize,
-		CreatedAt:     nowNano,
-		UpdatedAt:     nowNano,
-	}
-
-	rootInode := Inode{
-		Ino:        RootIno,
-		ParentIno:  RootIno,
-		Mode:       ModeDir | 0o755,
-		Nlink:      2,
-		Size:       DefaultDirSize,
-		Atime:      nowNano,
-		Mtime:      nowNano,
-		Ctime:      nowNano,
-		Generation: 1,
-	}
-	encodedRoot, encErr := EncodeInode(rootInode)
-	if encErr != nil {
-		_ = db.Close()
-		_ = os.RemoveAll(diskDir)
-		return DiskInfo{}, encErr
+		DiskID:           diskID.String(),
+		Name:             opts.Name,
+		DefaultBranch:    DefaultBranchName,
+		MaxBytes:         opts.MaxBytes,
+		BlockSize:        n.blockSize,
+		CreatedAt:        nowNano,
+		UpdatedAt:        nowNano,
+		Kind:             opts.Kind,
+		VirtualSizeBytes: opts.VirtualSizeBytes,
 	}
 
 	initCommit := CommitMeta{
@@ -1792,11 +1827,31 @@ func (n *NodeStore) createDiskWithID(ctx context.Context, diskID uuid.UUID, name
 		_ = os.RemoveAll(diskDir)
 		return DiskInfo{}, setErr
 	}
-	if setErr := batch.Set(dk.LayerInodeKey(initCommitID, RootIno), EncodeLiveEnvelope(encodedRoot), nil); setErr != nil {
-		_ = batch.Close()
-		_ = db.Close()
-		_ = os.RemoveAll(diskDir)
-		return DiskInfo{}, setErr
+	if opts.Kind == KindWorkspace {
+		rootInode := Inode{
+			Ino:        RootIno,
+			ParentIno:  RootIno,
+			Mode:       ModeDir | 0o755,
+			Nlink:      2,
+			Size:       DefaultDirSize,
+			Atime:      nowNano,
+			Mtime:      nowNano,
+			Ctime:      nowNano,
+			Generation: 1,
+		}
+		encodedRoot, encErr := EncodeInode(rootInode)
+		if encErr != nil {
+			_ = batch.Close()
+			_ = db.Close()
+			_ = os.RemoveAll(diskDir)
+			return DiskInfo{}, encErr
+		}
+		if setErr := batch.Set(dk.LayerInodeKey(initCommitID, RootIno), EncodeLiveEnvelope(encodedRoot), nil); setErr != nil {
+			_ = batch.Close()
+			_ = db.Close()
+			_ = os.RemoveAll(diskDir)
+			return DiskInfo{}, setErr
+		}
 	}
 	if setErr := batch.Set(dk.MetaBranchKey(DefaultBranchName), EncodeBranchMeta(mainBranch), nil); setErr != nil {
 		_ = batch.Close()

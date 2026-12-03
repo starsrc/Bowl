@@ -288,14 +288,20 @@ func (f *fakeStorage) CreateDisk(_ context.Context, req *connect.Request[storage
 	f.nextSeq++
 	id := fmt.Sprintf("01950000-0000-7000-8000-%012d", f.nextSeq)
 	now := timestamppb.New(time.Date(2026, 11, 12, 12, 0, 0, 0, time.UTC))
+	kind := req.Msg.GetKind()
+	if kind == storagev1.DiskKind_DISK_KIND_UNSPECIFIED {
+		kind = storagev1.DiskKind_DISK_KIND_WORKSPACE
+	}
 	d := &storagev1.Disk{
-		DiskId:        id,
-		Name:          req.Msg.GetName(),
-		DefaultBranch: defaultBranch,
-		MaxBytes:      req.Msg.GetMaxBytes(),
-		UsedBytes:     0,
-		CreatedAt:     now,
-		UpdatedAt:     now,
+		DiskId:           id,
+		Name:             req.Msg.GetName(),
+		DefaultBranch:    defaultBranch,
+		MaxBytes:         req.Msg.GetMaxBytes(),
+		UsedBytes:        0,
+		CreatedAt:        now,
+		UpdatedAt:        now,
+		Kind:             kind,
+		VirtualSizeBytes: req.Msg.GetVirtualSizeBytes(),
 	}
 	f.disks[id] = d
 	f.branches[id] = map[string]*storagev1.Branch{

@@ -14,12 +14,14 @@ const (
 )
 
 type Manifest struct {
-	Version       int                       `json:"version"`
-	DiskID        string                    `json:"disk_id"`
-	DefaultBranch string                    `json:"default_branch"`
-	Commits       map[string]ManifestCommit `json:"commits"`
-	Branches      map[string]ManifestBranch `json:"branches"`
-	UpdatedAt     int64                     `json:"updated_at"`
+	Version          int                       `json:"version"`
+	DiskID           string                    `json:"disk_id"`
+	DefaultBranch    string                    `json:"default_branch"`
+	DiskKind         uint8                     `json:"disk_kind,omitempty"`
+	VirtualSizeBytes uint64                    `json:"virtual_size_bytes,omitempty"`
+	Commits          map[string]ManifestCommit `json:"commits"`
+	Branches         map[string]ManifestBranch `json:"branches"`
+	UpdatedAt        int64                     `json:"updated_at"`
 }
 
 type ManifestCommit struct {

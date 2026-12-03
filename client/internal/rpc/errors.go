@@ -94,7 +94,7 @@ func MapError(err error) syscall.Errno {
 				return syscall.EDEADLK
 			case "EINTR":
 				return syscall.EINTR
-			case "EOPNOTSUPP":
+			case "EOPNOTSUPP", "EDISKKIND":
 				return syscall.EOPNOTSUPP
 			case "EMLINK":
 				return syscall.EMLINK

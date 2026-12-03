@@ -891,12 +891,18 @@ func (d *DiskStore) MetricsSnapshot() DiskMetricsSnapshot {
 }
 
 func (d *DiskStore) StatFS(_ context.Context) (StatFSResult, error) {
+	if err := d.requireWorkspace("StatFS"); err != nil {
+		return StatFSResult{}, err
+	}
 	return d.buildStatFS(d.allocatedInodes(), d.UsedBytes())
 }
 
 func (d *DiskStore) StatFSBranch(_ context.Context, branch string) (StatFSResult, error) {
 	if d.closing.Load() {
 		return StatFSResult{}, ErrClosed
+	}
+	if err := d.requireWorkspace("StatFSBranch"); err != nil {
+		return StatFSResult{}, err
 	}
 	if err := validateBranchName(branch); err != nil {
 		return StatFSResult{}, err

@@ -16,6 +16,7 @@ var (
 	ErrGCLockHeld                     = errors.New("syncer: gc lock held by another node")
 	ErrGCLockTimeout                  = errors.New("syncer: gc lock local hold deadline exceeded")
 	ErrBranchConflict                 = errors.New("syncer: branch reconciliation conflict")
+	ErrDiskMetaMismatch               = errors.New("syncer: disk kind or virtual size mismatch with remote manifest")
 	ErrInvalid                        = errors.New("syncer: invalid argument")
 )
 

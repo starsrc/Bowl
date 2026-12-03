@@ -50,6 +50,14 @@ type diskRequestAdapter interface {
 	invoke(ctx context.Context, client storagev1connect.StorageServiceClient) (diskOutcome, *diskCLIError)
 }
 
+type diskTimeoutProvider interface {
+	rpcTimeout() time.Duration
+}
+
+type diskPreConfirmHook interface {
+	confirmBeforeRPC(ctx context.Context, rt *cliRuntime, client storagev1connect.StorageServiceClient, stderr io.Writer) *diskCLIError
+}
+
 type diskOutcome struct {
 	disk          *storagev1.Disk
 	quietID       string
@@ -84,6 +92,7 @@ type diskJSON struct {
 	DefaultBranch string `json:"default_branch"`
 	MaxBytes      uint64 `json:"max_bytes"`
 	UsedBytes     uint64 `json:"used_bytes"`
+	SyncBound     bool   `json:"sync_bound"`
 	CreatedAt     string `json:"created_at"`
 	UpdatedAt     string `json:"updated_at"`
 }
@@ -112,6 +121,7 @@ func toDiskJSON(d *storagev1.Disk) diskJSON {
 		DefaultBranch: d.GetDefaultBranch(),
 		MaxBytes:      d.GetMaxBytes(),
 		UsedBytes:     d.GetUsedBytes(),
+		SyncBound:     d.GetSyncBound(),
 		CreatedAt:     createdAt,
 		UpdatedAt:     updatedAt,
 	}
@@ -132,6 +142,7 @@ func printDiskDetail(w io.Writer, d *storagev1.Disk) {
 	fmt.Fprintf(w, "Max Bytes:      %d (%s)\n", dj.MaxBytes, FormatSize(dj.MaxBytes))
 	fmt.Fprintf(w, "Used Bytes:     %d (%s)\n", dj.UsedBytes, FormatSize(dj.UsedBytes))
 	fmt.Fprintf(w, "Usage:          %.2f%%\n", diskUsagePct(dj.UsedBytes, dj.MaxBytes))
+	fmt.Fprintf(w, "Sync Bound:     %t\n", dj.SyncBound)
 	fmt.Fprintf(w, "Created At:     %s\n", dj.CreatedAt)
 	fmt.Fprintf(w, "Updated At:     %s\n", dj.UpdatedAt)
 }
@@ -327,6 +338,10 @@ func newDiskCmd(rt *cliRuntime, rootOpts *rootOptions) *cobra.Command {
 		&diskGetSpec,
 		&diskUpdateSpec,
 		&diskDeleteSpec,
+		&diskAttachSpec,
+		&diskBindSyncSpec,
+		&diskSyncSpec,
+		&diskGCSpec,
 	}
 	return newGroupCmd(rt, "disk", "Manage virtual disks", specs, rootOpts)
 }
@@ -409,7 +424,26 @@ func runDiskValidated(
 	}
 	defer rpc.CloseIdleConnections(client)
 
-	rpcCtx, rpcCancel := context.WithTimeout(spanCtx, spec.timeout)
+	if hook, ok := adapter.(diskPreConfirmHook); ok {
+		if cliErr := hook.confirmBeforeRPC(spanCtx, rt, client, stderr); cliErr != nil {
+			if cliErr.cause != nil {
+				finishDiskCLISpanError(span, cliErr.cause)
+			}
+			if cliErr.msg != "" {
+				return &cliExitError{code: cliErr.exitCode, err: errors.New(cliErr.msg)}
+			}
+			return &cliExitError{code: cliErr.exitCode, silent: true}
+		}
+	}
+
+	timeout := spec.timeout
+	if provider, ok := adapter.(diskTimeoutProvider); ok {
+		if override := provider.rpcTimeout(); override > 0 {
+			timeout = override
+		}
+	}
+
+	rpcCtx, rpcCancel := context.WithTimeout(spanCtx, timeout)
 	defer rpcCancel()
 
 	outcome, cliErr := adapter.invoke(rpcCtx, client)
@@ -620,12 +654,13 @@ func (a *diskListAdapter) invoke(ctx context.Context, client storagev1connect.St
 
 func renderDiskListTable(w io.Writer, items []diskJSON, nextPageToken string) {
 	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "DISK ID\tNAME\tDEFAULT BRANCH\tUSED\tMAX\tUSAGE%\tCREATED AT")
+	fmt.Fprintln(tw, "DISK ID\tNAME\tDEFAULT BRANCH\tSYNC BOUND\tUSED\tMAX\tUSAGE%\tCREATED AT")
 	for _, dj := range items {
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%.2f%%\t%s\n",
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%t\t%s\t%s\t%.2f%%\t%s\n",
 			dj.DiskID,
 			dj.Name,
 			dj.DefaultBranch,
+			dj.SyncBound,
 			FormatSize(dj.UsedBytes),
 			FormatSize(dj.MaxBytes),
 			diskUsagePct(dj.UsedBytes, dj.MaxBytes),
@@ -795,7 +830,7 @@ func (a *diskDeleteAdapter) spanAttrs() []attribute.KeyValue {
 	}
 }
 
-func (a *diskDeleteAdapter) preRPC(rt *cliRuntime, stderr io.Writer) *diskCLIError {
+func (a *diskDeleteAdapter) preRPC(rt *cliRuntime, _ io.Writer) *diskCLIError {
 	info, err := rt.findDiskMountpoint(a.diskID)
 	if err != nil {
 		return &diskCLIError{
@@ -810,12 +845,33 @@ func (a *diskDeleteAdapter) preRPC(rt *cliRuntime, stderr io.Writer) *diskCLIErr
 		}
 	}
 
-	if !a.yes {
-		prompt := fmt.Sprintf("Delete virtual disk %s and all its branches and commits? This action is irreversible [y/N]: ", a.diskID)
-		return confirmInteractive(rt.diskStdin, stderr, prompt)
+	return nil
+}
+
+func (a *diskDeleteAdapter) confirmBeforeRPC(
+	ctx context.Context,
+	rt *cliRuntime,
+	client storagev1connect.StorageServiceClient,
+	stderr io.Writer,
+) *diskCLIError {
+	if a.yes {
+		return nil
+	}
+	var syncBound bool
+	checkCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	resp, err := client.GetDisk(checkCtx, connect.NewRequest(&storagev1.GetDiskRequest{
+		DiskId: a.diskID,
+	}))
+	cancel()
+	if err == nil && resp.Msg.GetDisk() != nil {
+		syncBound = resp.Msg.GetDisk().GetSyncBound()
 	}
 
-	return nil
+	prompt := fmt.Sprintf("Delete virtual disk %s and all its branches and commits? This action is irreversible [y/N]: ", a.diskID)
+	if syncBound {
+		prompt = fmt.Sprintf("Delete virtual disk %s (sync-bound)? Only the local replica will be deleted; remote S3 objects will remain untouched [y/N]: ", a.diskID)
+	}
+	return confirmInteractive(rt.diskStdin, stderr, prompt)
 }
 
 func (a *diskDeleteAdapter) invoke(ctx context.Context, client storagev1connect.StorageServiceClient) (diskOutcome, *diskCLIError) {

@@ -122,7 +122,15 @@ type fakeStorage struct {
 	readlinkCalls       int
 	listMountsCalls     int
 	evictCalls          int
+	bindSyncCalls       int
+	syncDiskCalls       int
+	runDiskGCCalls      int
 	lastDeleteReq       *storagev1.DeleteDiskRequest
+	lastBindSyncReq     *storagev1.BindDiskSyncRequest
+	lastSyncDiskReq     *storagev1.SyncDiskRequest
+	lastRunDiskGCReq    *storagev1.RunDiskGCRequest
+	lastRPCDeadline     time.Time
+	lastHasDeadline     bool
 	lastForkBranchReq   *storagev1.ForkBranchRequest
 	lastDeleteBranchReq *storagev1.DeleteBranchRequest
 	lastResetBranchReq  *storagev1.ResetBranchRequest
@@ -141,6 +149,9 @@ type fakeStorage struct {
 	liveFiles           map[string][]byte
 	liveSymlinks        map[string][]byte
 	mergeResponse       *storagev1.MergeBranchResponse
+	bindSyncInitialSync *storagev1.SyncDiskResponse
+	syncDiskResponse    *storagev1.SyncDiskResponse
+	runDiskGCResponse   *storagev1.RunDiskGCResponse
 	forcedErr           map[string]error
 	returnNilDisk       map[string]bool
 	returnNilCommit     bool
@@ -388,6 +399,7 @@ func (f *fakeStorage) UpdateDisk(_ context.Context, req *connect.Request[storage
 		DefaultBranch: d.GetDefaultBranch(),
 		MaxBytes:      d.GetMaxBytes(),
 		UsedBytes:     d.GetUsedBytes(),
+		SyncBound:     d.GetSyncBound(),
 		CreatedAt:     d.GetCreatedAt(),
 		UpdatedAt:     d.GetUpdatedAt(),
 	}
@@ -1122,6 +1134,128 @@ func (f *fakeStorage) Readlink(_ context.Context, req *connect.Request[storagev1
 	}
 	return connect.NewResponse(&storagev1.ReadlinkResponse{
 		Target: append([]byte(nil), target...),
+	}), nil
+}
+
+func (f *fakeStorage) setDiskSyncBound(id string, bound bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if d, ok := f.disks[id]; ok {
+		d.SyncBound = bound
+	}
+}
+
+func (f *fakeStorage) recordDeadline(ctx context.Context) {
+	f.lastRPCDeadline, f.lastHasDeadline = ctx.Deadline()
+}
+
+func (f *fakeStorage) BindDiskSync(ctx context.Context, req *connect.Request[storagev1.BindDiskSyncRequest]) (*connect.Response[storagev1.BindDiskSyncResponse], error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.bindSyncCalls++
+	f.lastBindSyncReq = req.Msg
+	f.recordHeaders(req.Header())
+	f.recordDeadline(ctx)
+	if err := f.forcedErr["BindDiskSync"]; err != nil {
+		return nil, err
+	}
+	if f.returnNilDisk["BindDiskSync"] {
+		return connect.NewResponse(&storagev1.BindDiskSyncResponse{}), nil
+	}
+	id := req.Msg.GetDiskId()
+	if req.Msg.GetAttachRemote() {
+		if _, exists := f.disks[id]; exists {
+			return nil, connect.NewError(connect.CodeAlreadyExists, errors.New("disk already exists"))
+		}
+		now := timestamppb.New(time.Date(2026, 11, 12, 12, 0, 0, 0, time.UTC))
+		d := &storagev1.Disk{
+			DiskId:        id,
+			Name:          req.Msg.GetName(),
+			DefaultBranch: fusefs.DefaultBranch,
+			MaxBytes:      req.Msg.GetMaxBytes(),
+			UsedBytes:     0,
+			SyncBound:     true,
+			CreatedAt:     now,
+			UpdatedAt:     now,
+		}
+		f.disks[id] = d
+		return connect.NewResponse(&storagev1.BindDiskSyncResponse{
+			Disk:        d,
+			InitialSync: f.bindSyncInitialSync,
+		}), nil
+	}
+	d, ok := f.disks[id]
+	if !ok {
+		return nil, connect.NewError(connect.CodeNotFound, errors.New("disk not found"))
+	}
+	updated := &storagev1.Disk{
+		DiskId:        d.GetDiskId(),
+		Name:          d.GetName(),
+		DefaultBranch: d.GetDefaultBranch(),
+		MaxBytes:      d.GetMaxBytes(),
+		UsedBytes:     d.GetUsedBytes(),
+		SyncBound:     req.Msg.GetBound(),
+		CreatedAt:     d.GetCreatedAt(),
+		UpdatedAt:     d.GetUpdatedAt(),
+	}
+	f.disks[id] = updated
+	return connect.NewResponse(&storagev1.BindDiskSyncResponse{
+		Disk: updated,
+	}), nil
+}
+
+func (f *fakeStorage) SyncDisk(ctx context.Context, req *connect.Request[storagev1.SyncDiskRequest]) (*connect.Response[storagev1.SyncDiskResponse], error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.syncDiskCalls++
+	f.lastSyncDiskReq = req.Msg
+	f.recordHeaders(req.Header())
+	f.recordDeadline(ctx)
+	if err := f.forcedErr["SyncDisk"]; err != nil {
+		return nil, err
+	}
+	if f.syncDiskResponse != nil {
+		return connect.NewResponse(f.syncDiskResponse), nil
+	}
+	d, ok := f.disks[req.Msg.GetDiskId()]
+	if !ok {
+		return nil, connect.NewError(connect.CodeNotFound, errors.New("disk not found"))
+	}
+	if !d.GetSyncBound() {
+		return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("disk is not sync-bound"))
+	}
+	return connect.NewResponse(&storagev1.SyncDiskResponse{
+		ManifestEtag: "etag-default",
+	}), nil
+}
+
+func (f *fakeStorage) RunDiskGC(ctx context.Context, req *connect.Request[storagev1.RunDiskGCRequest]) (*connect.Response[storagev1.RunDiskGCResponse], error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.runDiskGCCalls++
+	f.lastRunDiskGCReq = req.Msg
+	f.recordHeaders(req.Header())
+	f.recordDeadline(ctx)
+	if err := f.forcedErr["RunDiskGC"]; err != nil {
+		return nil, err
+	}
+	if f.runDiskGCResponse != nil {
+		return connect.NewResponse(f.runDiskGCResponse), nil
+	}
+	d, ok := f.disks[req.Msg.GetDiskId()]
+	if !ok {
+		return nil, connect.NewError(connect.CodeNotFound, errors.New("disk not found"))
+	}
+	mode := storagev1.GCMode_GC_MODE_LOCAL_FULL
+	if d.GetSyncBound() {
+		if req.Msg.GetLocalOnly() {
+			mode = storagev1.GCMode_GC_MODE_LOCAL_WORK_ONLY
+		} else {
+			mode = storagev1.GCMode_GC_MODE_GLOBAL_S3
+		}
+	}
+	return connect.NewResponse(&storagev1.RunDiskGCResponse{
+		Mode: mode,
 	}), nil
 }
 

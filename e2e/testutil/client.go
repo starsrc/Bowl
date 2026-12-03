@@ -97,3 +97,23 @@ func RequireMergeConflictReport(t testing.TB, err error) *storagev1.MergeConflic
 	require.Fail(t, "MergeConflictReport detail not found on ECONFLICT error")
 	return nil
 }
+
+func RequireSyncConflictReport(t testing.TB, err error) *storagev1.SyncConflictReport {
+	t.Helper()
+	RequireConnectError(t, err, connect.CodeAborted, "ECONFLICT")
+
+	connErr, ok := errors.AsType[*connect.Error](err)
+	require.True(t, ok, "expected *connect.Error, got %T", err)
+
+	for _, detail := range connErr.Details() {
+		val, valErr := detail.Value()
+		if valErr != nil {
+			continue
+		}
+		if report, isReport := val.(*storagev1.SyncConflictReport); isReport {
+			return report
+		}
+	}
+	require.Fail(t, "SyncConflictReport detail not found on ECONFLICT error")
+	return nil
+}

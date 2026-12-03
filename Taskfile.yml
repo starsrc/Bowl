@@ -136,7 +136,27 @@ tasks:
     cmds:
       - defer: sh -c 'if [ "${KEEP_E2E_ENV:-0}" != "1" ]; then docker compose -f {{.COMPOSE_FILE}} down --remove-orphans; fi'
       - docker compose -f {{.COMPOSE_FILE}} up -d --build --wait storage-service
-      - go test -tags=e2e -v -count=1 ./e2e/... {{.CLI_ARGS}}
+      - go test -tags=e2e -v -count=1 -skip '^TestSyncMinIO' ./e2e/... {{.CLI_ARGS}}
+
+  test:e2e:sync:
+    desc: "Run cross-node S3 sync and global GC E2E tests against live MinIO (profile sync)"
+    vars:
+      MINIO_PORT: '{{.MINIO_PORT | default "19000"}}'
+      MINIO_ROOT_USER: '{{.MINIO_ROOT_USER | default "minioadmin"}}'
+      MINIO_ROOT_PASSWORD: '{{.MINIO_ROOT_PASSWORD | default "minioadmin"}}'
+      MINIO_REGION: '{{.MINIO_REGION | default "us-east-1"}}'
+    env:
+      MINIO_PORT: '{{.MINIO_PORT}}'
+      MINIO_ROOT_USER: '{{.MINIO_ROOT_USER}}'
+      MINIO_ROOT_PASSWORD: '{{.MINIO_ROOT_PASSWORD}}'
+      BOWL_E2E_MINIO_ENDPOINT: '{{.BOWL_E2E_MINIO_ENDPOINT | default (print "http://127.0.0.1:" .MINIO_PORT)}}'
+      BOWL_E2E_MINIO_ACCESS_KEY: '{{.BOWL_E2E_MINIO_ACCESS_KEY | default .MINIO_ROOT_USER}}'
+      BOWL_E2E_MINIO_SECRET_KEY: '{{.BOWL_E2E_MINIO_SECRET_KEY | default .MINIO_ROOT_PASSWORD}}'
+      BOWL_E2E_MINIO_REGION: '{{.BOWL_E2E_MINIO_REGION | default .MINIO_REGION}}'
+    cmds:
+      - defer: sh -c 'if [ "${KEEP_E2E_ENV:-0}" != "1" ]; then docker compose -f {{.COMPOSE_FILE}} --profile sync down --remove-orphans; fi'
+      - docker compose -f {{.COMPOSE_FILE}} --profile sync up -d --wait minio
+      - go test -tags=e2e -v -count=1 -run TestSyncMinIO ./e2e/... {{.CLI_ARGS}}
 
   hooks:install:
     desc: "Configure Git core.hooksPath to .githooks (shared across main repo and worktrees)"

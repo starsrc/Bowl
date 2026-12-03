@@ -38,38 +38,26 @@ func TestHandlerDiffAndReadCommitNode_Step24Contract(t *testing.T) {
 	mainBranch := defaultBranch()
 
 	mount := env.mountBranchRW(t, diskID, mainBranch, false)
-	epoch := mount.GetEpoch()
+	diskUUID := uuid.MustParse(diskID)
+	rwCtx := disk.WithWriterEpoch(ctx, mount.GetEpoch())
 
-	fResp, err := env.client.Create(ctx, connect.NewRequest(&storagev1.CreateRequest{
-		DiskId:    diskID,
-		Branch:    mainBranch,
-		ParentIno: disk.RootIno,
-		Name:      []byte("readme.txt"),
-		Mode:      0o644,
-		Epoch:     epoch,
+	var fileIno, symIno uint64
+	require.NoError(t, env.node.WithDisk(ctx, diskUUID, func(ds *disk.DiskStore) error {
+		f, cErr := ds.Create(rwCtx, mainBranch, disk.RootIno, "readme.txt", 0o644, 0, 0)
+		if cErr != nil {
+			return cErr
+		}
+		fileIno = f.Ino
+		if _, wErr := ds.Write(rwCtx, mainBranch, fileIno, 0, []byte("base-content-0123456789")); wErr != nil {
+			return wErr
+		}
+		sym, sErr := ds.Symlink(rwCtx, mainBranch, disk.RootIno, "link.txt", "readme.txt", 0, 0)
+		if sErr != nil {
+			return sErr
+		}
+		symIno = sym.Ino
+		return nil
 	}))
-	require.NoError(t, err)
-	fileIno := fResp.Msg.GetInode().GetIno()
-
-	_, err = env.client.Write(ctx, connect.NewRequest(&storagev1.WriteRequest{
-		DiskId: diskID,
-		Branch: mainBranch,
-		Ino:    fileIno,
-		Data:   []byte("base-content-0123456789"),
-		Epoch:  epoch,
-	}))
-	require.NoError(t, err)
-
-	symResp, err := env.client.Symlink(ctx, connect.NewRequest(&storagev1.SymlinkRequest{
-		DiskId:    diskID,
-		Branch:    mainBranch,
-		ParentIno: disk.RootIno,
-		Name:      []byte("link.txt"),
-		Target:    []byte("readme.txt"),
-		Epoch:     epoch,
-	}))
-	require.NoError(t, err)
-	symIno := symResp.Msg.GetInode().GetIno()
 
 	workDiff, err := env.client.DiffWork(ctx, connect.NewRequest(&storagev1.DiffWorkRequest{
 		DiskId: diskID,
@@ -159,6 +147,99 @@ func TestHandlerDiffAndReadCommitNode_Step24Contract(t *testing.T) {
 	require.Empty(t, commitsDiff2.Msg.GetNextPageToken())
 }
 
+func TestHandlerReadBranchNode_Step36Contract(t *testing.T) {
+	ctx := context.Background()
+	env := newTestEnv(t, nil)
+
+	createdDisk := env.createDisk(t, "read-branch-node-disk", 8*1024*1024)
+	diskID := createdDisk.GetDiskId()
+	diskUUID := uuid.MustParse(diskID)
+	mainBranch := defaultBranch()
+
+	var fileIno, symIno uint64
+	require.NoError(t, env.node.WithDisk(ctx, diskUUID, func(ds *disk.DiskStore) error {
+		f, err := ds.Create(ctx, mainBranch, disk.RootIno, "live.txt", 0o644, 0, 0)
+		if err != nil {
+			return err
+		}
+		fileIno = f.Ino
+		if _, err = ds.Write(ctx, mainBranch, fileIno, 0, []byte("base-live-0123456789")); err != nil {
+			return err
+		}
+		if _, err = ds.Commit(ctx, mainBranch, "seed"); err != nil {
+			return err
+		}
+		if _, err = ds.Write(ctx, mainBranch, fileIno, 0, []byte("edit")); err != nil {
+			return err
+		}
+		sym, err := ds.Symlink(ctx, mainBranch, disk.RootIno, "live.link", "/etc/bowl.conf", 0, 0)
+		if err != nil {
+			return err
+		}
+		symIno = sym.Ino
+		return nil
+	}))
+
+	chunk1, err := env.client.ReadBranchNode(ctx, connect.NewRequest(&storagev1.ReadBranchNodeRequest{
+		DiskId: diskID,
+		Branch: mainBranch,
+		Ino:    fileIno,
+		Offset: 0,
+		Size:   9,
+	}))
+	require.NoError(t, err)
+	require.Equal(t, disk.ModeRegular|0o644, chunk1.Msg.GetMode())
+	require.Equal(t, uint64(20), chunk1.Msg.GetFileSize())
+	require.Equal(t, []byte("edit-live"), chunk1.Msg.GetData())
+	require.False(t, chunk1.Msg.GetEof())
+
+	chunk2, err := env.client.ReadBranchNode(ctx, connect.NewRequest(&storagev1.ReadBranchNodeRequest{
+		DiskId: diskID,
+		Branch: mainBranch,
+		Ino:    fileIno,
+		Offset: 9,
+		Size:   128,
+	}))
+	require.NoError(t, err)
+	require.Equal(t, []byte("-0123456789"), chunk2.Msg.GetData())
+	require.True(t, chunk2.Msg.GetEof())
+
+	symNode, err := env.client.ReadBranchNode(ctx, connect.NewRequest(&storagev1.ReadBranchNodeRequest{
+		DiskId: diskID,
+		Branch: mainBranch,
+		Ino:    symIno,
+		Size:   64,
+	}))
+	require.NoError(t, err)
+	require.Equal(t, disk.ModeSymlink|0o777, symNode.Msg.GetMode())
+	require.Equal(t, []byte("/etc/bowl.conf"), symNode.Msg.GetSymlinkTarget())
+	require.True(t, symNode.Msg.GetEof())
+
+	_, err = env.client.ReadBranchNode(ctx, connect.NewRequest(&storagev1.ReadBranchNodeRequest{
+		DiskId: diskID,
+		Branch: mainBranch,
+		Ino:    disk.RootIno,
+		Size:   64,
+	}))
+	requireConnectErr(t, err, connect.CodeFailedPrecondition, "EISDIR")
+
+	_, err = env.client.ReadBranchNode(ctx, connect.NewRequest(&storagev1.ReadBranchNodeRequest{
+		DiskId: diskID,
+		Branch: "missing-branch",
+		Ino:    fileIno,
+		Size:   64,
+	}))
+	requireConnectErr(t, err, connect.CodeNotFound, "ENOENT")
+
+	_, err = env.client.ReadBranchNode(ctx, connect.NewRequest(&storagev1.ReadBranchNodeRequest{
+		DiskId: diskID,
+		Branch: "",
+		Ino:    fileIno,
+		Size:   64,
+	}))
+	require.Equal(t, connect.CodeInvalidArgument, connect.CodeOf(err))
+}
+
 func TestHandlerMergeBranch_FFNoFFConflictsAndGuards(t *testing.T) {
 	ctx := context.Background()
 	env := newTestEnv(t, nil)
@@ -168,26 +249,20 @@ func TestHandlerMergeBranch_FFNoFFConflictsAndGuards(t *testing.T) {
 	mainBranch := defaultBranch()
 
 	mainMount := env.mountBranchRW(t, diskID, mainBranch, false)
-	fResp, err := env.client.Create(ctx, connect.NewRequest(&storagev1.CreateRequest{
-		DiskId:    diskID,
-		Branch:    mainBranch,
-		ParentIno: disk.RootIno,
-		Name:      []byte("shared.txt"),
-		Mode:      0o644,
-		Epoch:     mainMount.GetEpoch(),
+	diskUUID := uuid.MustParse(diskID)
+	var sharedIno uint64
+	require.NoError(t, env.node.WithDisk(ctx, diskUUID, func(ds *disk.DiskStore) error {
+		rwCtx := disk.WithWriterEpoch(ctx, mainMount.GetEpoch())
+		f, cErr := ds.Create(rwCtx, mainBranch, disk.RootIno, "shared.txt", 0o644, 0, 0)
+		if cErr != nil {
+			return cErr
+		}
+		sharedIno = f.Ino
+		_, wErr := ds.Write(rwCtx, mainBranch, sharedIno, 0, []byte("base"))
+		return wErr
 	}))
-	require.NoError(t, err)
-	sharedIno := fResp.Msg.GetInode().GetIno()
-	_, err = env.client.Write(ctx, connect.NewRequest(&storagev1.WriteRequest{
-		DiskId: diskID,
-		Branch: mainBranch,
-		Ino:    sharedIno,
-		Data:   []byte("base"),
-		Epoch:  mainMount.GetEpoch(),
-	}))
-	require.NoError(t, err)
 
-	_, err = env.client.UnmountBranch(ctx, connect.NewRequest(&storagev1.UnmountBranchRequest{
+	_, err := env.client.UnmountBranch(ctx, connect.NewRequest(&storagev1.UnmountBranchRequest{
 		DiskId:  diskID,
 		MountId: mainMount.GetMountId(),
 	}))
@@ -210,23 +285,15 @@ func TestHandlerMergeBranch_FFNoFFConflictsAndGuards(t *testing.T) {
 
 	mainMount = env.mountBranchRW(t, diskID, mainBranch, false)
 	featMount := env.mountBranchRW(t, diskID, "feat", false)
-	featFile, err := env.client.Create(ctx, connect.NewRequest(&storagev1.CreateRequest{
-		DiskId:    diskID,
-		Branch:    "feat",
-		ParentIno: disk.RootIno,
-		Name:      []byte("feat.txt"),
-		Mode:      0o644,
-		Epoch:     featMount.GetEpoch(),
+	require.NoError(t, env.node.WithDisk(ctx, diskUUID, func(ds *disk.DiskStore) error {
+		rwCtx := disk.WithWriterEpoch(ctx, featMount.GetEpoch())
+		f, cErr := ds.Create(rwCtx, "feat", disk.RootIno, "feat.txt", 0o644, 0, 0)
+		if cErr != nil {
+			return cErr
+		}
+		_, wErr := ds.Write(rwCtx, "feat", f.Ino, 0, []byte("from-feat"))
+		return wErr
 	}))
-	require.NoError(t, err)
-	_, err = env.client.Write(ctx, connect.NewRequest(&storagev1.WriteRequest{
-		DiskId: diskID,
-		Branch: "feat",
-		Ino:    featFile.Msg.GetInode().GetIno(),
-		Data:   []byte("from-feat"),
-		Epoch:  featMount.GetEpoch(),
-	}))
-	require.NoError(t, err)
 
 	_, err = env.client.MergeBranch(ctx, connect.NewRequest(&storagev1.MergeBranchRequest{
 		DiskId:       diskID,
@@ -289,14 +356,10 @@ func TestHandlerMergeBranch_FFNoFFConflictsAndGuards(t *testing.T) {
 	conflictLCA := divFork.Msg.GetBranch().GetHeadCommitId()
 
 	mMain := env.mountBranchRW(t, diskID, mainBranch, false)
-	_, err = env.client.Write(ctx, connect.NewRequest(&storagev1.WriteRequest{
-		DiskId: diskID,
-		Branch: mainBranch,
-		Ino:    sharedIno,
-		Data:   []byte("main-edit"),
-		Epoch:  mMain.GetEpoch(),
+	require.NoError(t, env.node.WithDisk(ctx, diskUUID, func(ds *disk.DiskStore) error {
+		_, wErr := ds.Write(disk.WithWriterEpoch(ctx, mMain.GetEpoch()), mainBranch, sharedIno, 0, []byte("main-edit"))
+		return wErr
 	}))
-	require.NoError(t, err)
 	_, err = env.client.UnmountBranch(ctx, connect.NewRequest(&storagev1.UnmountBranchRequest{
 		DiskId:  diskID,
 		MountId: mMain.GetMountId(),
@@ -310,14 +373,10 @@ func TestHandlerMergeBranch_FFNoFFConflictsAndGuards(t *testing.T) {
 	require.NoError(t, err)
 
 	mConflict := env.mountBranchRW(t, diskID, "conflict-branch", false)
-	_, err = env.client.Write(ctx, connect.NewRequest(&storagev1.WriteRequest{
-		DiskId: diskID,
-		Branch: "conflict-branch",
-		Ino:    sharedIno,
-		Data:   []byte("conflict-edit"),
-		Epoch:  mConflict.GetEpoch(),
+	require.NoError(t, env.node.WithDisk(ctx, diskUUID, func(ds *disk.DiskStore) error {
+		_, wErr := ds.Write(disk.WithWriterEpoch(ctx, mConflict.GetEpoch()), "conflict-branch", sharedIno, 0, []byte("conflict-edit"))
+		return wErr
 	}))
-	require.NoError(t, err)
 	_, err = env.client.UnmountBranch(ctx, connect.NewRequest(&storagev1.UnmountBranchRequest{
 		DiskId:  diskID,
 		MountId: mConflict.GetMountId(),
@@ -379,7 +438,7 @@ func TestHandlerMergeBranch_FFNoFFConflictsAndGuards(t *testing.T) {
 	require.Equal(t, storagev1.CommitKind_COMMIT_KIND_MERGE, resolvedResp.Msg.GetCommit().GetKind())
 	require.NotEmpty(t, resolvedResp.Msg.GetCommit().GetMergeParentId())
 
-	readResolved, err := env.client.Read(ctx, connect.NewRequest(&storagev1.ReadRequest{
+	readResolved, err := env.client.ReadBranchNode(ctx, connect.NewRequest(&storagev1.ReadBranchNodeRequest{
 		DiskId: diskID,
 		Branch: mainBranch,
 		Ino:    sharedIno,
@@ -411,6 +470,7 @@ func TestHandlerDiffAndReadCommitNode_Step8_DirectWithDiskOnColdDisk(t *testing.
 	}))
 	require.NoError(t, err)
 	diskID := created.Msg.GetDisk().GetDiskId()
+	diskUUID := uuid.MustParse(diskID)
 	mainBranch := defaultBranch()
 
 	mountResp, err := seedClient.MountBranch(ctx, connect.NewRequest(&storagev1.MountBranchRequest{
@@ -418,26 +478,17 @@ func TestHandlerDiffAndReadCommitNode_Step8_DirectWithDiskOnColdDisk(t *testing.
 		Branch: mainBranch,
 	}))
 	require.NoError(t, err)
-	epoch := mountResp.Msg.GetEpoch()
-
-	fResp, err := seedClient.Create(ctx, connect.NewRequest(&storagev1.CreateRequest{
-		DiskId:    diskID,
-		Branch:    mainBranch,
-		ParentIno: disk.RootIno,
-		Name:      []byte("a.txt"),
-		Mode:      0o644,
-		Epoch:     epoch,
+	var fileIno uint64
+	require.NoError(t, seedNode.WithDisk(ctx, diskUUID, func(ds *disk.DiskStore) error {
+		rwCtx := disk.WithWriterEpoch(ctx, mountResp.Msg.GetEpoch())
+		f, cErr := ds.Create(rwCtx, mainBranch, disk.RootIno, "a.txt", 0o644, 0, 0)
+		if cErr != nil {
+			return cErr
+		}
+		fileIno = f.Ino
+		_, wErr := ds.Write(rwCtx, mainBranch, fileIno, 0, []byte("alpha-data"))
+		return wErr
 	}))
-	require.NoError(t, err)
-	fileIno := fResp.Msg.GetInode().GetIno()
-	_, err = seedClient.Write(ctx, connect.NewRequest(&storagev1.WriteRequest{
-		DiskId: diskID,
-		Branch: mainBranch,
-		Ino:    fileIno,
-		Data:   []byte("alpha-data"),
-		Epoch:  epoch,
-	}))
-	require.NoError(t, err)
 
 	_, err = seedClient.UnmountBranch(ctx, connect.NewRequest(&storagev1.UnmountBranchRequest{
 		DiskId:  diskID,
@@ -466,23 +517,15 @@ func TestHandlerDiffAndReadCommitNode_Step8_DirectWithDiskOnColdDisk(t *testing.
 		Branch: "feat",
 	}))
 	require.NoError(t, err)
-	featFile, err := seedClient.Create(ctx, connect.NewRequest(&storagev1.CreateRequest{
-		DiskId:    diskID,
-		Branch:    "feat",
-		ParentIno: disk.RootIno,
-		Name:      []byte("b.txt"),
-		Mode:      0o644,
-		Epoch:     featMount.Msg.GetEpoch(),
+	require.NoError(t, seedNode.WithDisk(ctx, diskUUID, func(ds *disk.DiskStore) error {
+		rwCtx := disk.WithWriterEpoch(ctx, featMount.Msg.GetEpoch())
+		f, cErr := ds.Create(rwCtx, "feat", disk.RootIno, "b.txt", 0o644, 0, 0)
+		if cErr != nil {
+			return cErr
+		}
+		_, wErr := ds.Write(rwCtx, "feat", f.Ino, 0, []byte("beta-data"))
+		return wErr
 	}))
-	require.NoError(t, err)
-	_, err = seedClient.Write(ctx, connect.NewRequest(&storagev1.WriteRequest{
-		DiskId: diskID,
-		Branch: "feat",
-		Ino:    featFile.Msg.GetInode().GetIno(),
-		Data:   []byte("beta-data"),
-		Epoch:  featMount.Msg.GetEpoch(),
-	}))
-	require.NoError(t, err)
 	_, err = seedClient.UnmountBranch(ctx, connect.NewRequest(&storagev1.UnmountBranchRequest{
 		DiskId:  diskID,
 		MountId: featMount.Msg.GetMountId(),
@@ -500,17 +543,11 @@ func TestHandlerDiffAndReadCommitNode_Step8_DirectWithDiskOnColdDisk(t *testing.
 		Branch: mainBranch,
 	}))
 	require.NoError(t, err)
-	epoch = mountResp.Msg.GetEpoch()
-
-	_, err = seedClient.Create(ctx, connect.NewRequest(&storagev1.CreateRequest{
-		DiskId:    diskID,
-		Branch:    mainBranch,
-		ParentIno: disk.RootIno,
-		Name:      []byte("work.txt"),
-		Mode:      0o644,
-		Epoch:     epoch,
+	require.NoError(t, seedNode.WithDisk(ctx, diskUUID, func(ds *disk.DiskStore) error {
+		rwCtx := disk.WithWriterEpoch(ctx, mountResp.Msg.GetEpoch())
+		_, cErr := ds.Create(rwCtx, mainBranch, disk.RootIno, "work.txt", 0o644, 0, 0)
+		return cErr
 	}))
-	require.NoError(t, err)
 
 	seedTS.Close()
 	require.NoError(t, seedNode.Close(ctx))

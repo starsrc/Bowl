@@ -21,18 +21,18 @@ const (
 	validTestCommitUUID2 = "019440e0-5b9a-7a31-a8d0-1b2c3d4e5f63"
 )
 
-func TestValidationInterceptor_GivenReadWriteBranchVariants_WhenValidatedUnconditionally_ThenMatchesProtoContract(t *testing.T) {
+func TestValidationInterceptor_GivenReadBranchNodeAndDiffWorkBranchVariants_WhenValidatedUnconditionally_ThenMatchesProtoContract(t *testing.T) {
 	v, err := NewStorageValidator()
 	require.NoError(t, err)
 	interceptor := NewValidationInterceptor(v)
 	noopNext := func(_ context.Context, _ connect.AnyRequest) (connect.AnyResponse, error) {
-		return connect.NewResponse(&storagev1.ReadResponse{}), nil
+		return connect.NewResponse(&storagev1.ReadBranchNodeResponse{}), nil
 	}
 	wrapped := interceptor(noopNext)
 
 	longBranch := strings.Repeat("a", 256)
 
-	writeCases := []struct {
+	branchCases := []struct {
 		name      string
 		branch    string
 		wantValid bool
@@ -44,16 +44,14 @@ func TestValidationInterceptor_GivenReadWriteBranchVariants_WhenValidatedUncondi
 		{name: "NUL byte branch rejected", branch: "feat\x00x", wantValid: false},
 	}
 
-	for _, tc := range writeCases {
-		t.Run("WriteRequest/"+tc.name, func(t *testing.T) {
-			msg := &storagev1.WriteRequest{
-				Ino:    2,
-				Fh:     1,
-				Offset: 0,
-				Data:   []byte("abc"),
+	for _, tc := range branchCases {
+		t.Run("ReadBranchNodeRequest/"+tc.name, func(t *testing.T) {
+			msg := &storagev1.ReadBranchNodeRequest{
 				DiskId: validTestDiskUUID,
-				Epoch:  2,
 				Branch: tc.branch,
+				Ino:    2,
+				Offset: 0,
+				Size:   64,
 			}
 			_, callErr := wrapped(context.Background(), connect.NewRequest(msg))
 			if tc.wantValid {
@@ -63,12 +61,8 @@ func TestValidationInterceptor_GivenReadWriteBranchVariants_WhenValidatedUncondi
 			}
 		})
 
-		t.Run("ReadRequest/"+tc.name, func(t *testing.T) {
-			msg := &storagev1.ReadRequest{
-				Ino:    2,
-				Fh:     1,
-				Offset: 0,
-				Size:   64,
+		t.Run("DiffWorkRequest/"+tc.name, func(t *testing.T) {
+			msg := &storagev1.DiffWorkRequest{
 				DiskId: validTestDiskUUID,
 				Branch: tc.branch,
 			}
@@ -87,7 +81,7 @@ func TestValidator_Step23AndStep24RPCRequests(t *testing.T) {
 	require.NoError(t, err)
 	interceptor := NewValidationInterceptor(v)
 	noopNext := func(_ context.Context, _ connect.AnyRequest) (connect.AnyResponse, error) {
-		return connect.NewResponse(&storagev1.LookupResponse{}), nil
+		return connect.NewResponse(&storagev1.ReadBranchNodeResponse{}), nil
 	}
 	wrapped := interceptor(noopNext)
 
@@ -95,22 +89,6 @@ func TestValidator_Step23AndStep24RPCRequests(t *testing.T) {
 		name string
 		req  connect.AnyRequest
 	}{
-		{
-			name: "Lookup empty branch",
-			req:  connect.NewRequest(&storagev1.LookupRequest{DiskId: validTestDiskUUID, ParentIno: 1, Name: []byte("f")}),
-		},
-		{
-			name: "Lookup parent_ino over max int64",
-			req:  connect.NewRequest(&storagev1.LookupRequest{DiskId: validTestDiskUUID, Branch: "main", ParentIno: (1 << 63), Name: []byte("f")}),
-		},
-		{
-			name: "GetAttr empty branch",
-			req:  connect.NewRequest(&storagev1.GetAttrRequest{DiskId: validTestDiskUUID, Ino: 1}),
-		},
-		{
-			name: "Create empty branch",
-			req:  connect.NewRequest(&storagev1.CreateRequest{DiskId: validTestDiskUUID, ParentIno: 1, Name: []byte("f"), Mode: 0o644, Epoch: 1}),
-		},
 		{
 			name: "MountBranch empty branch",
 			req:  connect.NewRequest(&storagev1.MountBranchRequest{DiskId: validTestDiskUUID}),
@@ -164,6 +142,14 @@ func TestValidator_Step23AndStep24RPCRequests(t *testing.T) {
 			req:  connect.NewRequest(&storagev1.ReadCommitNodeRequest{DiskId: validTestDiskUUID, CommitId: "", Ino: 2, Size: 64}),
 		},
 		{
+			name: "ReadBranchNode empty branch",
+			req:  connect.NewRequest(&storagev1.ReadBranchNodeRequest{DiskId: validTestDiskUUID, Branch: "", Ino: 2, Size: 64}),
+		},
+		{
+			name: "ReadBranchNode zero ino",
+			req:  connect.NewRequest(&storagev1.ReadBranchNodeRequest{DiskId: validTestDiskUUID, Branch: "main", Ino: 0, Size: 64}),
+		},
+		{
 			name: "ListMounts NUL branch",
 			req:  connect.NewRequest(&storagev1.ListMountsRequest{DiskId: validTestDiskUUID, Branch: "a\x00b"}),
 		},
@@ -211,6 +197,10 @@ func TestValidator_Step23AndStep24RPCRequests(t *testing.T) {
 		{
 			name: "ReadCommitNode valid",
 			req:  connect.NewRequest(&storagev1.ReadCommitNodeRequest{DiskId: validTestDiskUUID, CommitId: validTestCommitUUID1, Ino: 2, Size: 64}),
+		},
+		{
+			name: "ReadBranchNode valid",
+			req:  connect.NewRequest(&storagev1.ReadBranchNodeRequest{DiskId: validTestDiskUUID, Branch: "main", Ino: 2, Size: 64}),
 		},
 	}
 

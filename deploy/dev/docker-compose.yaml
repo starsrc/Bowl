@@ -15,6 +15,7 @@ services:
       - ./storage.env
     ports:
       - "${STORAGE_PORT:-9000}:9000"
+      - "127.0.0.1:${STORAGE_WSCHAN_PORT:-9001}:9001"
       - "127.0.0.1:${STORAGE_ADMIN_PORT:-9090}:9090"
     volumes:
       - storage_data:/var/lib/bowl/data

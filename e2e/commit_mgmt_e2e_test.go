@@ -31,20 +31,9 @@ func TestE2E_CommitDAGPaginationResetDeleteAndPruneLifecycle(t *testing.T) {
 	diskID := diskResp.Msg.GetDisk().GetDiskId()
 	e2eRegisterDiskCleanup(t, client, diskID)
 
-	mainMnt, err := client.MountBranch(ctx, connect.NewRequest(&storagev1.MountBranchRequest{
-		DiskId: diskID,
-		Branch: testutil.DefaultBranch,
-	}))
-	require.NoError(t, err)
-	mainEpoch := mainMnt.Msg.GetEpoch()
-	mainMountID := mainMnt.Msg.GetMountId()
-
-	cfgIno := e2eWriteNewFile(t, ctx, client, diskID, testutil.DefaultBranch, mainEpoch, "app.cfg", []byte("ver=1\n"))
-	_, err = client.UnmountBranch(ctx, connect.NewRequest(&storagev1.UnmountBranchRequest{
-		DiskId:  diskID,
-		MountId: mainMountID,
-	}))
-	require.NoError(t, err)
+	mainWS := testutil.OpenWSChan(ctx, t, diskID, testutil.DefaultBranch, false, false)
+	cfgIno := e2eWriteNewFile(t, ctx, mainWS, "app.cfg", []byte("ver=1\n"))
+	require.NoError(t, mainWS.Close(ctx))
 	cmt1Resp, err := client.CreateCommit(ctx, connect.NewRequest(&storagev1.CreateCommitRequest{
 		DiskId:  diskID,
 		Branch:  testutil.DefaultBranch,
@@ -55,20 +44,9 @@ func TestE2E_CommitDAGPaginationResetDeleteAndPruneLifecycle(t *testing.T) {
 	require.Equal(t, storagev1.CommitKind_COMMIT_KIND_MANUAL, cmt1.GetKind())
 	require.Equal(t, "manual-v1", cmt1.GetMessage())
 
-	mainMnt, err = client.MountBranch(ctx, connect.NewRequest(&storagev1.MountBranchRequest{
-		DiskId: diskID,
-		Branch: testutil.DefaultBranch,
-	}))
-	require.NoError(t, err)
-	mainEpoch = mainMnt.Msg.GetEpoch()
-	mainMountID = mainMnt.Msg.GetMountId()
-
-	e2eOverwriteFile(t, ctx, client, diskID, testutil.DefaultBranch, mainEpoch, "app.cfg", []byte("ver=2\n"))
-	_, err = client.UnmountBranch(ctx, connect.NewRequest(&storagev1.UnmountBranchRequest{
-		DiskId:  diskID,
-		MountId: mainMountID,
-	}))
-	require.NoError(t, err)
+	mainWS = testutil.OpenWSChan(ctx, t, diskID, testutil.DefaultBranch, false, false)
+	e2eOverwriteFile(t, ctx, mainWS, "app.cfg", []byte("ver=2\n"))
+	require.NoError(t, mainWS.Close(ctx))
 	cmt2Resp, err := client.CreateCommit(ctx, connect.NewRequest(&storagev1.CreateCommitRequest{
 		DiskId:  diskID,
 		Branch:  testutil.DefaultBranch,
@@ -78,15 +56,9 @@ func TestE2E_CommitDAGPaginationResetDeleteAndPruneLifecycle(t *testing.T) {
 	cmt2 := cmt2Resp.Msg.GetCommit()
 	require.Equal(t, cmt1.GetCommitId(), cmt2.GetParentId())
 
-	mainMnt, err = client.MountBranch(ctx, connect.NewRequest(&storagev1.MountBranchRequest{
-		DiskId: diskID,
-		Branch: testutil.DefaultBranch,
-	}))
-	require.NoError(t, err)
-	mainEpoch = mainMnt.Msg.GetEpoch()
-	mainMountID = mainMnt.Msg.GetMountId()
-
-	e2eOverwriteFile(t, ctx, client, diskID, testutil.DefaultBranch, mainEpoch, "app.cfg", []byte("ver=3-dirty\n"))
+	mainWS = testutil.OpenWSChan(ctx, t, diskID, testutil.DefaultBranch, false, false)
+	mainEpoch := mainWS.Mount.Mount.WriterEpoch
+	e2eOverwriteFile(t, ctx, mainWS, "app.cfg", []byte("ver=3-dirty\n"))
 
 	_, resetBusyErr := client.ResetBranch(ctx, connect.NewRequest(&storagev1.ResetBranchRequest{
 		DiskId:         diskID,
@@ -95,11 +67,7 @@ func TestE2E_CommitDAGPaginationResetDeleteAndPruneLifecycle(t *testing.T) {
 	}))
 	testutil.RequireConnectError(t, resetBusyErr, connect.CodeAborted, "EBUSY")
 
-	_, err = client.UnmountBranch(ctx, connect.NewRequest(&storagev1.UnmountBranchRequest{
-		DiskId:  diskID,
-		MountId: mainMountID,
-	}))
-	require.NoError(t, err)
+	require.NoError(t, mainWS.Close(ctx))
 
 	resetBack, err := client.ResetBranch(ctx, connect.NewRequest(&storagev1.ResetBranchRequest{
 		DiskId:         diskID,
@@ -109,7 +77,7 @@ func TestE2E_CommitDAGPaginationResetDeleteAndPruneLifecycle(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, cmt1.GetCommitId(), resetBack.Msg.GetBranch().GetHeadCommitId())
 	require.Equal(t, mainEpoch+1, resetBack.Msg.GetBranch().GetWriterEpoch())
-	require.Equal(t, []byte("ver=1\n"), e2eReadFileByName(t, ctx, client, diskID, testutil.DefaultBranch, "app.cfg"))
+	require.Equal(t, []byte("ver=1\n"), e2eReadFileByName(t, ctx, diskID, testutil.DefaultBranch, "app.cfg"))
 
 	resetUndo, err := client.ResetBranch(ctx, connect.NewRequest(&storagev1.ResetBranchRequest{
 		DiskId:         diskID,
@@ -118,7 +86,7 @@ func TestE2E_CommitDAGPaginationResetDeleteAndPruneLifecycle(t *testing.T) {
 	}))
 	require.NoError(t, err)
 	require.Equal(t, cmt2.GetCommitId(), resetUndo.Msg.GetBranch().GetHeadCommitId())
-	require.Equal(t, []byte("ver=2\n"), e2eReadFileByName(t, ctx, client, diskID, testutil.DefaultBranch, "app.cfg"))
+	require.Equal(t, []byte("ver=2\n"), e2eReadFileByName(t, ctx, diskID, testutil.DefaultBranch, "app.cfg"))
 
 	forkResp, err := client.ForkBranch(ctx, connect.NewRequest(&storagev1.ForkBranchRequest{
 		DiskId:       diskID,
@@ -128,18 +96,9 @@ func TestE2E_CommitDAGPaginationResetDeleteAndPruneLifecycle(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, cmt2.GetCommitId(), forkResp.Msg.GetBranch().GetHeadCommitId())
 
-	featMnt, err := client.MountBranch(ctx, connect.NewRequest(&storagev1.MountBranchRequest{
-		DiskId: diskID,
-		Branch: "feat",
-	}))
-	require.NoError(t, err)
-	e2eWriteNewFile(t, ctx, client, diskID, "feat", featMnt.Msg.GetEpoch(), "feat.txt", []byte("feat-data\n"))
-
-	_, err = client.UnmountBranch(ctx, connect.NewRequest(&storagev1.UnmountBranchRequest{
-		DiskId:  diskID,
-		MountId: featMnt.Msg.GetMountId(),
-	}))
-	require.NoError(t, err)
+	featWS := testutil.OpenWSChan(ctx, t, diskID, "feat", false, false)
+	e2eWriteNewFile(t, ctx, featWS, "feat.txt", []byte("feat-data\n"))
+	require.NoError(t, featWS.Close(ctx))
 
 	featCmtResp, err := client.CreateCommit(ctx, connect.NewRequest(&storagev1.CreateCommitRequest{
 		DiskId:  diskID,

@@ -36,31 +36,18 @@ func newTestErrorInfo(t *testing.T, domain, reason string) *connect.Error {
 }
 
 func TestIsIdempotentProcedure_GivenWhitelistAndMutatingProcedures_ReturnsExpectedClassification(t *testing.T) {
-
 	require.True(t, IsIdempotentProcedure(storagev1connect.StorageServiceGetDiskProcedure))
 	require.True(t, IsIdempotentProcedure(storagev1connect.StorageServiceListDisksProcedure))
-	require.True(t, IsIdempotentProcedure(storagev1connect.StorageServiceLookupProcedure))
-	require.True(t, IsIdempotentProcedure(storagev1connect.StorageServiceGetAttrProcedure))
-	require.True(t, IsIdempotentProcedure(storagev1connect.StorageServiceReadlinkProcedure))
-	require.True(t, IsIdempotentProcedure(storagev1connect.StorageServiceReadProcedure))
-	require.True(t, IsIdempotentProcedure(storagev1connect.StorageServiceFsyncProcedure))
-	require.True(t, IsIdempotentProcedure(storagev1connect.StorageServiceFsyncDirProcedure))
-	require.True(t, IsIdempotentProcedure(storagev1connect.StorageServiceReadDirProcedure))
-	require.True(t, IsIdempotentProcedure(storagev1connect.StorageServiceReadDirPlusProcedure))
-	require.True(t, IsIdempotentProcedure(storagev1connect.StorageServiceGetXattrProcedure))
-	require.True(t, IsIdempotentProcedure(storagev1connect.StorageServiceListXattrProcedure))
-	require.True(t, IsIdempotentProcedure(storagev1connect.StorageServiceStatFSProcedure))
-
 	require.True(t, IsIdempotentProcedure(storagev1connect.StorageServiceListBranchesProcedure))
 	require.True(t, IsIdempotentProcedure(storagev1connect.StorageServiceDiffBranchesProcedure))
 	require.True(t, IsIdempotentProcedure(storagev1connect.StorageServiceDiffCommitsProcedure))
 	require.True(t, IsIdempotentProcedure(storagev1connect.StorageServiceDiffWorkProcedure))
 	require.True(t, IsIdempotentProcedure(storagev1connect.StorageServiceListCommitsProcedure))
 	require.True(t, IsIdempotentProcedure(storagev1connect.StorageServiceReadCommitNodeProcedure))
+	require.True(t, IsIdempotentProcedure(storagev1connect.StorageServiceReadBranchNodeProcedure))
 	require.True(t, IsIdempotentProcedure(storagev1connect.StorageServiceRenewMountProcedure))
 	require.True(t, IsIdempotentProcedure(storagev1connect.StorageServiceUnmountBranchProcedure))
 	require.True(t, IsIdempotentProcedure(storagev1connect.StorageServiceListMountsProcedure))
-	require.True(t, IsIdempotentProcedure(storagev1connect.StorageServiceReclaimOrphanProcedure))
 
 	require.False(t, IsIdempotentProcedure(storagev1connect.StorageServiceMountBranchProcedure))
 	require.False(t, IsIdempotentProcedure(storagev1connect.StorageServiceEvictMountsProcedure))
@@ -72,22 +59,18 @@ func TestIsIdempotentProcedure_GivenWhitelistAndMutatingProcedures_ReturnsExpect
 	require.False(t, IsIdempotentProcedure(storagev1connect.StorageServiceCreateCommitProcedure))
 	require.False(t, IsIdempotentProcedure(storagev1connect.StorageServiceDeleteCommitProcedure))
 	require.False(t, IsIdempotentProcedure(storagev1connect.StorageServicePruneCommitsProcedure))
-	require.False(t, IsIdempotentProcedure(storagev1connect.StorageServiceCreateProcedure))
-	require.False(t, IsIdempotentProcedure(storagev1connect.StorageServiceCreateTmpfileProcedure), "CreateTmpfile is non-idempotent")
-	require.False(t, IsIdempotentProcedure(storagev1connect.StorageServiceWriteProcedure))
-	require.False(t, IsIdempotentProcedure(storagev1connect.StorageServiceUnlinkProcedure))
 }
 
 func TestRetry_GivenDisabledConfig_WhenUnavailableOccurs_DoesNotRetry(t *testing.T) {
 
 	clk := newAutoAdvanceClock(time.Date(2026, 11, 13, 10, 0, 0, 0, time.UTC))
 	handler := &scriptedReadHandler{
-		steps: []func(context.Context, *connect.Request[storagev1.ReadRequest]) (*connect.Response[storagev1.ReadResponse], error){
-			func(context.Context, *connect.Request[storagev1.ReadRequest]) (*connect.Response[storagev1.ReadResponse], error) {
+		steps: []func(context.Context, *connect.Request[storagev1.ReadBranchNodeRequest]) (*connect.Response[storagev1.ReadBranchNodeResponse], error){
+			func(context.Context, *connect.Request[storagev1.ReadBranchNodeRequest]) (*connect.Response[storagev1.ReadBranchNodeResponse], error) {
 				return nil, connect.NewError(connect.CodeUnavailable, errors.New("unavailable"))
 			},
-			func(context.Context, *connect.Request[storagev1.ReadRequest]) (*connect.Response[storagev1.ReadResponse], error) {
-				return connect.NewResponse(&storagev1.ReadResponse{Data: []byte("unreachable")}), nil
+			func(context.Context, *connect.Request[storagev1.ReadBranchNodeRequest]) (*connect.Response[storagev1.ReadBranchNodeResponse], error) {
+				return connect.NewResponse(&storagev1.ReadBranchNodeResponse{Data: []byte("unreachable")}), nil
 			},
 		},
 	}
@@ -100,7 +83,7 @@ func TestRetry_GivenDisabledConfig_WhenUnavailableOccurs_DoesNotRetry(t *testing
 	}, clk)
 	require.NoError(t, err)
 
-	_, err = client.Read(context.Background(), connect.NewRequest(&storagev1.ReadRequest{Ino: 1, Size: 4}))
+	_, err = client.ReadBranchNode(context.Background(), connect.NewRequest(&storagev1.ReadBranchNodeRequest{Ino: 1, Size: 4}))
 
 	require.Error(t, err)
 	require.Equal(t, connect.CodeUnavailable, connect.CodeOf(err))
@@ -112,18 +95,18 @@ func TestRetry_GivenIdempotentRead_WhenTransientFailuresRecover_RetriesWithBound
 
 	clk := newAutoAdvanceClock(time.Date(2026, 11, 13, 10, 0, 0, 0, time.UTC))
 	handler := &scriptedReadHandler{
-		steps: []func(context.Context, *connect.Request[storagev1.ReadRequest]) (*connect.Response[storagev1.ReadResponse], error){
-			func(context.Context, *connect.Request[storagev1.ReadRequest]) (*connect.Response[storagev1.ReadResponse], error) {
+		steps: []func(context.Context, *connect.Request[storagev1.ReadBranchNodeRequest]) (*connect.Response[storagev1.ReadBranchNodeResponse], error){
+			func(context.Context, *connect.Request[storagev1.ReadBranchNodeRequest]) (*connect.Response[storagev1.ReadBranchNodeResponse], error) {
 				return nil, connect.NewError(connect.CodeUnavailable, errors.New("transient-1"))
 			},
-			func(context.Context, *connect.Request[storagev1.ReadRequest]) (*connect.Response[storagev1.ReadResponse], error) {
+			func(context.Context, *connect.Request[storagev1.ReadBranchNodeRequest]) (*connect.Response[storagev1.ReadBranchNodeResponse], error) {
 				return nil, connect.NewError(connect.CodeUnavailable, errors.New("transient-2"))
 			},
-			func(context.Context, *connect.Request[storagev1.ReadRequest]) (*connect.Response[storagev1.ReadResponse], error) {
+			func(context.Context, *connect.Request[storagev1.ReadBranchNodeRequest]) (*connect.Response[storagev1.ReadBranchNodeResponse], error) {
 				return nil, connect.NewError(connect.CodeUnavailable, errors.New("transient-3"))
 			},
-			func(context.Context, *connect.Request[storagev1.ReadRequest]) (*connect.Response[storagev1.ReadResponse], error) {
-				return connect.NewResponse(&storagev1.ReadResponse{Data: []byte("recovered")}), nil
+			func(context.Context, *connect.Request[storagev1.ReadBranchNodeRequest]) (*connect.Response[storagev1.ReadBranchNodeResponse], error) {
+				return connect.NewResponse(&storagev1.ReadBranchNodeResponse{Data: []byte("recovered")}), nil
 			},
 		},
 	}
@@ -140,12 +123,10 @@ func TestRetry_GivenIdempotentRead_WhenTransientFailuresRecover_RetriesWithBound
 	}, clk)
 	require.NoError(t, err)
 
-	resp, err := client.Read(context.Background(), connect.NewRequest(&storagev1.ReadRequest{Ino: 1, Size: 9}))
+	resp, err := client.ReadBranchNode(context.Background(), connect.NewRequest(&storagev1.ReadBranchNodeRequest{Ino: 1, Size: 9}))
 
 	require.NoError(t, err)
-	payload := TakeReadPayload(resp.Msg)
-	require.Equal(t, []byte("recovered"), payload.Data)
-	payload.Release()
+	require.Equal(t, []byte("recovered"), resp.Msg.GetData())
 	require.Equal(t, 4, handler.calls)
 	require.Equal(t, []time.Duration{
 		100 * time.Millisecond,
@@ -158,12 +139,12 @@ func TestRetry_GivenJitterRandZero_WhenRetrying_AppliesHalfIntervalFloor(t *test
 
 	clk := newAutoAdvanceClock(time.Date(2026, 11, 13, 10, 0, 0, 0, time.UTC))
 	handler := &scriptedReadHandler{
-		steps: []func(context.Context, *connect.Request[storagev1.ReadRequest]) (*connect.Response[storagev1.ReadResponse], error){
-			func(context.Context, *connect.Request[storagev1.ReadRequest]) (*connect.Response[storagev1.ReadResponse], error) {
+		steps: []func(context.Context, *connect.Request[storagev1.ReadBranchNodeRequest]) (*connect.Response[storagev1.ReadBranchNodeResponse], error){
+			func(context.Context, *connect.Request[storagev1.ReadBranchNodeRequest]) (*connect.Response[storagev1.ReadBranchNodeResponse], error) {
 				return nil, connect.NewError(connect.CodeUnavailable, errors.New("transient"))
 			},
-			func(context.Context, *connect.Request[storagev1.ReadRequest]) (*connect.Response[storagev1.ReadResponse], error) {
-				return connect.NewResponse(&storagev1.ReadResponse{Data: []byte("ok")}), nil
+			func(context.Context, *connect.Request[storagev1.ReadBranchNodeRequest]) (*connect.Response[storagev1.ReadBranchNodeResponse], error) {
+				return connect.NewResponse(&storagev1.ReadBranchNodeResponse{Data: []byte("ok")}), nil
 			},
 		},
 	}
@@ -180,7 +161,7 @@ func TestRetry_GivenJitterRandZero_WhenRetrying_AppliesHalfIntervalFloor(t *test
 	}, clk)
 	require.NoError(t, err)
 
-	_, err = client.Read(context.Background(), connect.NewRequest(&storagev1.ReadRequest{Ino: 1, Size: 2}))
+	_, err = client.ReadBranchNode(context.Background(), connect.NewRequest(&storagev1.ReadBranchNodeRequest{Ino: 1, Size: 2}))
 
 	require.NoError(t, err)
 	require.Equal(t, []time.Duration{50 * time.Millisecond}, clk.Sleeps())
@@ -194,8 +175,8 @@ func TestRetry_GivenIdempotentRead_WhenBudgetExhausted_WrapsDeadlineExceededAndM
 	require.NoError(t, reg.Register(rpcMetrics))
 
 	handler := &scriptedReadHandler{
-		steps: []func(context.Context, *connect.Request[storagev1.ReadRequest]) (*connect.Response[storagev1.ReadResponse], error){
-			func(context.Context, *connect.Request[storagev1.ReadRequest]) (*connect.Response[storagev1.ReadResponse], error) {
+		steps: []func(context.Context, *connect.Request[storagev1.ReadBranchNodeRequest]) (*connect.Response[storagev1.ReadBranchNodeResponse], error){
+			func(context.Context, *connect.Request[storagev1.ReadBranchNodeRequest]) (*connect.Response[storagev1.ReadBranchNodeResponse], error) {
 				return nil, connect.NewError(connect.CodeUnavailable, errors.New("still down"))
 			},
 		},
@@ -214,7 +195,7 @@ func TestRetry_GivenIdempotentRead_WhenBudgetExhausted_WrapsDeadlineExceededAndM
 	}, clk)
 	require.NoError(t, err)
 
-	_, err = client.Read(context.Background(), connect.NewRequest(&storagev1.ReadRequest{Ino: 1, Size: 4}))
+	_, err = client.ReadBranchNode(context.Background(), connect.NewRequest(&storagev1.ReadBranchNodeRequest{Ino: 1, Size: 4}))
 
 	require.Error(t, err)
 	require.Equal(t, connect.CodeDeadlineExceeded, connect.CodeOf(err))
@@ -227,7 +208,7 @@ func TestRetry_GivenIdempotentRead_WhenBudgetExhausted_WrapsDeadlineExceededAndM
 
 	mfs, gatherErr := reg.Gather()
 	require.NoError(t, gatherErr)
-	proc := storagev1connect.StorageServiceReadProcedure
+	proc := storagev1connect.StorageServiceReadBranchNodeProcedure
 	require.InDelta(t, 2.0, counterValueForProcedure(mfs, "bowl_client_rpc_retries_total", proc), 1e-9)
 	require.InDelta(t, 1.0, counterValueForProcedure(mfs, "bowl_client_rpc_retry_exhausted_total", proc), 1e-9)
 }
@@ -236,8 +217,8 @@ func TestRetry_GivenBusinessErrorInfo_WhenUnavailableCodeSet_NeverRetries(t *tes
 
 	clk := newAutoAdvanceClock(time.Date(2026, 11, 13, 10, 0, 0, 0, time.UTC))
 	handler := &scriptedReadHandler{
-		steps: []func(context.Context, *connect.Request[storagev1.ReadRequest]) (*connect.Response[storagev1.ReadResponse], error){
-			func(context.Context, *connect.Request[storagev1.ReadRequest]) (*connect.Response[storagev1.ReadResponse], error) {
+		steps: []func(context.Context, *connect.Request[storagev1.ReadBranchNodeRequest]) (*connect.Response[storagev1.ReadBranchNodeResponse], error){
+			func(context.Context, *connect.Request[storagev1.ReadBranchNodeRequest]) (*connect.Response[storagev1.ReadBranchNodeResponse], error) {
 				return nil, newTestErrorInfo(t, "bowl.storage", "ENOENT")
 			},
 		},
@@ -248,7 +229,7 @@ func TestRetry_GivenBusinessErrorInfo_WhenUnavailableCodeSet_NeverRetries(t *tes
 	}, clk)
 	require.NoError(t, err)
 
-	_, err = client.Read(context.Background(), connect.NewRequest(&storagev1.ReadRequest{Ino: 1, Size: 4}))
+	_, err = client.ReadBranchNode(context.Background(), connect.NewRequest(&storagev1.ReadBranchNodeRequest{Ino: 1, Size: 4}))
 
 	require.Error(t, err)
 	require.Equal(t, syscall.ENOENT, MapError(err))
@@ -260,12 +241,12 @@ func TestRetry_GivenEmptyReasonErrorInfo_WhenUnavailable_FallsBackToRetry(t *tes
 
 	clk := newAutoAdvanceClock(time.Date(2026, 11, 13, 10, 0, 0, 0, time.UTC))
 	handler := &scriptedReadHandler{
-		steps: []func(context.Context, *connect.Request[storagev1.ReadRequest]) (*connect.Response[storagev1.ReadResponse], error){
-			func(context.Context, *connect.Request[storagev1.ReadRequest]) (*connect.Response[storagev1.ReadResponse], error) {
+		steps: []func(context.Context, *connect.Request[storagev1.ReadBranchNodeRequest]) (*connect.Response[storagev1.ReadBranchNodeResponse], error){
+			func(context.Context, *connect.Request[storagev1.ReadBranchNodeRequest]) (*connect.Response[storagev1.ReadBranchNodeResponse], error) {
 				return nil, newTestErrorInfo(t, "bowl.storage", "")
 			},
-			func(context.Context, *connect.Request[storagev1.ReadRequest]) (*connect.Response[storagev1.ReadResponse], error) {
-				return connect.NewResponse(&storagev1.ReadResponse{Data: []byte("ok")}), nil
+			func(context.Context, *connect.Request[storagev1.ReadBranchNodeRequest]) (*connect.Response[storagev1.ReadBranchNodeResponse], error) {
+				return connect.NewResponse(&storagev1.ReadBranchNodeResponse{Data: []byte("ok")}), nil
 			},
 		},
 	}
@@ -278,12 +259,10 @@ func TestRetry_GivenEmptyReasonErrorInfo_WhenUnavailable_FallsBackToRetry(t *tes
 	}, clk)
 	require.NoError(t, err)
 
-	resp, err := client.Read(context.Background(), connect.NewRequest(&storagev1.ReadRequest{Ino: 1, Size: 2}))
+	resp, err := client.ReadBranchNode(context.Background(), connect.NewRequest(&storagev1.ReadBranchNodeRequest{Ino: 1, Size: 2}))
 
 	require.NoError(t, err)
-	payload := TakeReadPayload(resp.Msg)
-	require.Equal(t, []byte("ok"), payload.Data)
-	payload.Release()
+	require.Equal(t, []byte("ok"), resp.Msg.GetData())
 	require.Equal(t, 2, handler.calls)
 }
 
@@ -291,8 +270,8 @@ func TestRetry_GivenTerminalConnectCode_WhenIdempotentRead_NeverRetries(t *testi
 
 	clk := newAutoAdvanceClock(time.Date(2026, 11, 13, 10, 0, 0, 0, time.UTC))
 	handler := &scriptedReadHandler{
-		steps: []func(context.Context, *connect.Request[storagev1.ReadRequest]) (*connect.Response[storagev1.ReadResponse], error){
-			func(context.Context, *connect.Request[storagev1.ReadRequest]) (*connect.Response[storagev1.ReadResponse], error) {
+		steps: []func(context.Context, *connect.Request[storagev1.ReadBranchNodeRequest]) (*connect.Response[storagev1.ReadBranchNodeResponse], error){
+			func(context.Context, *connect.Request[storagev1.ReadBranchNodeRequest]) (*connect.Response[storagev1.ReadBranchNodeResponse], error) {
 				return nil, connect.NewError(connect.CodePermissionDenied, errors.New("denied"))
 			},
 		},
@@ -303,7 +282,7 @@ func TestRetry_GivenTerminalConnectCode_WhenIdempotentRead_NeverRetries(t *testi
 	}, clk)
 	require.NoError(t, err)
 
-	_, err = client.Read(context.Background(), connect.NewRequest(&storagev1.ReadRequest{Ino: 1, Size: 2}))
+	_, err = client.ReadBranchNode(context.Background(), connect.NewRequest(&storagev1.ReadBranchNodeRequest{Ino: 1, Size: 2}))
 
 	require.Error(t, err)
 	require.Equal(t, syscall.EACCES, MapError(err))
@@ -315,8 +294,8 @@ func TestRetry_GivenNonIdempotentWrite_WhenUnavailableOrTransportEOF_DoesNotRetr
 
 	clk := newAutoAdvanceClock(time.Date(2026, 11, 13, 10, 0, 0, 0, time.UTC))
 	handler := &scriptedReadHandler{
-		steps: []func(context.Context, *connect.Request[storagev1.ReadRequest]) (*connect.Response[storagev1.ReadResponse], error){
-			func(context.Context, *connect.Request[storagev1.ReadRequest]) (*connect.Response[storagev1.ReadResponse], error) {
+		steps: []func(context.Context, *connect.Request[storagev1.ReadBranchNodeRequest]) (*connect.Response[storagev1.ReadBranchNodeResponse], error){
+			func(context.Context, *connect.Request[storagev1.ReadBranchNodeRequest]) (*connect.Response[storagev1.ReadBranchNodeResponse], error) {
 				return nil, connect.NewError(connect.CodeUnavailable, errors.New("mid-flight drop"))
 			},
 		},
@@ -327,7 +306,7 @@ func TestRetry_GivenNonIdempotentWrite_WhenUnavailableOrTransportEOF_DoesNotRetr
 	}, clk)
 	require.NoError(t, err)
 
-	_, err = client.Write(context.Background(), connect.NewRequest(&storagev1.WriteRequest{Ino: 1, Data: []byte("x")}))
+	_, err = client.CreateCommit(context.Background(), connect.NewRequest(&storagev1.CreateCommitRequest{Branch: "main", Message: "x"}))
 
 	require.Error(t, err)
 	require.Equal(t, 1, handler.calls)
@@ -355,10 +334,10 @@ func TestRetry_GivenNonIdempotentWrite_WhenDialConnectionRefused_RetriesAndSucce
 	}, clk)
 	require.NoError(t, err)
 
-	resp, err := client.Write(context.Background(), connect.NewRequest(&storagev1.WriteRequest{Ino: 1, Data: []byte("abc")}))
+	resp, err := client.CreateCommit(context.Background(), connect.NewRequest(&storagev1.CreateCommitRequest{Branch: "main", Message: "abc"}))
 
 	require.NoError(t, err)
-	require.Equal(t, uint32(3), resp.Msg.GetSize())
+	require.Equal(t, "33333333-3333-7333-8333-333333333301", resp.Msg.GetCommit().GetCommitId())
 	require.Equal(t, 2, attempt)
 	require.Equal(t, []time.Duration{80 * time.Millisecond}, clk.Sleeps())
 }
@@ -387,12 +366,10 @@ func TestRetry_GivenIdempotentRead_WhenTransportEOFAndReset_RetriesAndSucceeds(t
 	}, clk)
 	require.NoError(t, err)
 
-	resp, err := client.Read(context.Background(), connect.NewRequest(&storagev1.ReadRequest{Ino: 1, Size: 2}))
+	resp, err := client.ReadBranchNode(context.Background(), connect.NewRequest(&storagev1.ReadBranchNodeRequest{Ino: 1, Size: 2}))
 
 	require.NoError(t, err)
-	payload := TakeReadPayload(resp.Msg)
-	require.Equal(t, []byte("ok"), payload.Data)
-	payload.Release()
+	require.Equal(t, []byte("ok"), resp.Msg.GetData())
 	require.Equal(t, 3, transport.calls)
 	require.Equal(t, []time.Duration{50 * time.Millisecond, 100 * time.Millisecond}, clk.Sleeps())
 }
@@ -401,8 +378,8 @@ func TestRetry_GivenParentContextCanceledDuringBackoff_StopsImmediatelyWithCance
 
 	clk := newManualClock(time.Date(2026, 11, 13, 10, 0, 0, 0, time.UTC))
 	handler := &scriptedReadHandler{
-		steps: []func(context.Context, *connect.Request[storagev1.ReadRequest]) (*connect.Response[storagev1.ReadResponse], error){
-			func(context.Context, *connect.Request[storagev1.ReadRequest]) (*connect.Response[storagev1.ReadResponse], error) {
+		steps: []func(context.Context, *connect.Request[storagev1.ReadBranchNodeRequest]) (*connect.Response[storagev1.ReadBranchNodeResponse], error){
+			func(context.Context, *connect.Request[storagev1.ReadBranchNodeRequest]) (*connect.Response[storagev1.ReadBranchNodeResponse], error) {
 				return nil, connect.NewError(connect.CodeUnavailable, errors.New("unavailable"))
 			},
 		},
@@ -422,7 +399,7 @@ func TestRetry_GivenParentContextCanceledDuringBackoff_StopsImmediatelyWithCance
 	errCh := make(chan error, 1)
 
 	go func() {
-		_, callErr := client.Read(parentCtx, connect.NewRequest(&storagev1.ReadRequest{Ino: 1, Size: 2}))
+		_, callErr := client.ReadBranchNode(parentCtx, connect.NewRequest(&storagev1.ReadBranchNodeRequest{Ino: 1, Size: 2}))
 		errCh <- callErr
 	}()
 
@@ -440,14 +417,14 @@ func TestRetry_GivenSyscallConnectError_ShouldRetryEvenForNonIdempotentProcedure
 
 	connectErr := fmt.Errorf("connect failed: %w", &os.SyscallError{Syscall: "connect", Err: errors.New("refused")})
 	require.True(t, shouldRetry(storagev1connect.StorageServiceCreateDiskProcedure, connectErr))
-	require.False(t, shouldRetry(storagev1connect.StorageServiceReadProcedure, connect.NewError(connect.CodeInvalidArgument, nil)))
-	require.False(t, shouldRetry(storagev1connect.StorageServiceReadProcedure, connect.NewError(connect.CodeNotFound, nil)))
-	require.False(t, shouldRetry(storagev1connect.StorageServiceReadProcedure, connect.NewError(connect.CodeAlreadyExists, nil)))
-	require.False(t, shouldRetry(storagev1connect.StorageServiceReadProcedure, connect.NewError(connect.CodeFailedPrecondition, nil)))
-	require.False(t, shouldRetry(storagev1connect.StorageServiceReadProcedure, connect.NewError(connect.CodeResourceExhausted, nil)))
-	require.False(t, shouldRetry(storagev1connect.StorageServiceReadProcedure, connect.NewError(connect.CodeAborted, nil)))
-	require.False(t, shouldRetry(storagev1connect.StorageServiceReadProcedure, connect.NewError(connect.CodeUnimplemented, nil)))
-	require.False(t, shouldRetry(storagev1connect.StorageServiceReadProcedure, connect.NewError(connect.CodePermissionDenied, io.ErrUnexpectedEOF)))
+	require.False(t, shouldRetry(storagev1connect.StorageServiceReadBranchNodeProcedure, connect.NewError(connect.CodeInvalidArgument, nil)))
+	require.False(t, shouldRetry(storagev1connect.StorageServiceReadBranchNodeProcedure, connect.NewError(connect.CodeNotFound, nil)))
+	require.False(t, shouldRetry(storagev1connect.StorageServiceReadBranchNodeProcedure, connect.NewError(connect.CodeAlreadyExists, nil)))
+	require.False(t, shouldRetry(storagev1connect.StorageServiceReadBranchNodeProcedure, connect.NewError(connect.CodeFailedPrecondition, nil)))
+	require.False(t, shouldRetry(storagev1connect.StorageServiceReadBranchNodeProcedure, connect.NewError(connect.CodeResourceExhausted, nil)))
+	require.False(t, shouldRetry(storagev1connect.StorageServiceReadBranchNodeProcedure, connect.NewError(connect.CodeAborted, nil)))
+	require.False(t, shouldRetry(storagev1connect.StorageServiceReadBranchNodeProcedure, connect.NewError(connect.CodeUnimplemented, nil)))
+	require.False(t, shouldRetry(storagev1connect.StorageServiceReadBranchNodeProcedure, connect.NewError(connect.CodePermissionDenied, io.ErrUnexpectedEOF)))
 	require.False(t, isNeverRetryCode(connect.CodeUnauthenticated))
 }
 
@@ -650,8 +627,8 @@ func TestRetry_GivenSlowFirstAttemptWithoutRetryableErrors_WhenDeadlineExpires_R
 		logger := slog.New(slog.NewJSONHandler(&logBuf, nil))
 
 		handler := &scriptedReadHandler{
-			steps: []func(context.Context, *connect.Request[storagev1.ReadRequest]) (*connect.Response[storagev1.ReadResponse], error){
-				func(ctx context.Context, _ *connect.Request[storagev1.ReadRequest]) (*connect.Response[storagev1.ReadResponse], error) {
+			steps: []func(context.Context, *connect.Request[storagev1.ReadBranchNodeRequest]) (*connect.Response[storagev1.ReadBranchNodeResponse], error){
+				func(ctx context.Context, _ *connect.Request[storagev1.ReadBranchNodeRequest]) (*connect.Response[storagev1.ReadBranchNodeResponse], error) {
 					clk.Advance(31 * time.Second)
 					return nil, connect.NewError(connect.CodeDeadlineExceeded, ctx.Err())
 				},
@@ -669,7 +646,7 @@ func TestRetry_GivenSlowFirstAttemptWithoutRetryableErrors_WhenDeadlineExpires_R
 		}, clk)
 		require.NoError(t, err)
 
-		_, err = client.Read(context.Background(), connect.NewRequest(&storagev1.ReadRequest{Ino: 1, Size: 4}))
+		_, err = client.ReadBranchNode(context.Background(), connect.NewRequest(&storagev1.ReadBranchNodeRequest{Ino: 1, Size: 4}))
 
 		require.Error(t, err)
 		require.Equal(t, connect.CodeDeadlineExceeded, connect.CodeOf(err))
@@ -679,7 +656,7 @@ func TestRetry_GivenSlowFirstAttemptWithoutRetryableErrors_WhenDeadlineExpires_R
 
 		mfs, gatherErr := reg.Gather()
 		require.NoError(t, gatherErr)
-		proc := storagev1connect.StorageServiceReadProcedure
+		proc := storagev1connect.StorageServiceReadBranchNodeProcedure
 		require.InDelta(t, 0.0, counterValueForProcedure(mfs, "bowl_client_rpc_retry_exhausted_total", proc), 1e-9,
 			"scene=slow_first_attempt_default_deadline want=0_retry_exhausted")
 		require.Equal(t, uint64(1), histogramCountForProcedureCode(mfs, "bowl_client_rpc_logical_duration_seconds", proc, "deadline_exceeded"))
@@ -757,7 +734,7 @@ func TestRetry_GivenSlowFirstAttemptWithoutRetryableErrors_WhenDeadlineExpires_R
 		callerCtx, cancel := clk.WithDeadline(context.Background(), start.Add(-1*time.Second))
 		defer cancel()
 
-		_, err = client.Read(callerCtx, connect.NewRequest(&storagev1.ReadRequest{Ino: 1, Size: 4}))
+		_, err = client.ReadBranchNode(callerCtx, connect.NewRequest(&storagev1.ReadBranchNodeRequest{Ino: 1, Size: 4}))
 
 		require.ErrorIs(t, err, context.DeadlineExceeded)
 		require.Equal(t, syscall.EIO, MapError(err))
@@ -765,7 +742,7 @@ func TestRetry_GivenSlowFirstAttemptWithoutRetryableErrors_WhenDeadlineExpires_R
 
 		mfs, gatherErr := reg.Gather()
 		require.NoError(t, gatherErr)
-		proc := storagev1connect.StorageServiceReadProcedure
+		proc := storagev1connect.StorageServiceReadBranchNodeProcedure
 		require.InDelta(t, 0.0, counterValueForProcedure(mfs, "bowl_client_rpc_retry_exhausted_total", proc), 1e-9)
 		require.Equal(t, uint64(1), histogramCountForProcedureCode(mfs, "bowl_client_rpc_logical_duration_seconds", proc, "deadline_exceeded"))
 		require.Equal(t, uint64(0), histogramCountForProcedureCode(mfs, "bowl_client_rpc_logical_duration_seconds", proc, "unknown"))
@@ -785,11 +762,11 @@ func TestRetry_GivenParentDeadlineAndRetryableFailure_WhenDeadlineExpiresDuringN
 	logger := slog.New(slog.NewJSONHandler(&logBuf, nil))
 
 	handler := &scriptedReadHandler{
-		steps: []func(context.Context, *connect.Request[storagev1.ReadRequest]) (*connect.Response[storagev1.ReadResponse], error){
-			func(context.Context, *connect.Request[storagev1.ReadRequest]) (*connect.Response[storagev1.ReadResponse], error) {
+		steps: []func(context.Context, *connect.Request[storagev1.ReadBranchNodeRequest]) (*connect.Response[storagev1.ReadBranchNodeResponse], error){
+			func(context.Context, *connect.Request[storagev1.ReadBranchNodeRequest]) (*connect.Response[storagev1.ReadBranchNodeResponse], error) {
 				return nil, connect.NewError(connect.CodeUnavailable, errors.New("backend-down"))
 			},
-			func(ctx context.Context, _ *connect.Request[storagev1.ReadRequest]) (*connect.Response[storagev1.ReadResponse], error) {
+			func(ctx context.Context, _ *connect.Request[storagev1.ReadBranchNodeRequest]) (*connect.Response[storagev1.ReadBranchNodeResponse], error) {
 				clk.Advance(30 * time.Second)
 				return nil, connect.NewError(connect.CodeDeadlineExceeded, ctx.Err())
 			},
@@ -812,7 +789,7 @@ func TestRetry_GivenParentDeadlineAndRetryableFailure_WhenDeadlineExpiresDuringN
 	parentCtx, cancel := clk.WithDeadline(context.Background(), start.Add(30*time.Second))
 	defer cancel()
 
-	_, err = client.Read(parentCtx, connect.NewRequest(&storagev1.ReadRequest{Ino: 1, Size: 4}))
+	_, err = client.ReadBranchNode(parentCtx, connect.NewRequest(&storagev1.ReadBranchNodeRequest{Ino: 1, Size: 4}))
 
 	require.Error(t, err)
 	require.Equal(t, connect.CodeDeadlineExceeded, connect.CodeOf(err))
@@ -822,7 +799,7 @@ func TestRetry_GivenParentDeadlineAndRetryableFailure_WhenDeadlineExpiresDuringN
 
 	mfs, gatherErr := reg.Gather()
 	require.NoError(t, gatherErr)
-	proc := storagev1connect.StorageServiceReadProcedure
+	proc := storagev1connect.StorageServiceReadBranchNodeProcedure
 	require.InDelta(t, 1.0, counterValueForProcedure(mfs, "bowl_client_rpc_retry_exhausted_total", proc), 1e-9,
 		"scene=parent_deadline_during_next want=1_retry_exhausted")
 	require.Equal(t, uint64(1), histogramCountForProcedureCode(mfs, "bowl_client_rpc_logical_duration_seconds", proc, "deadline_exceeded"))
@@ -843,8 +820,8 @@ func TestRetry_GivenParentDeadlineAndRetryableFailure_WhenDeadlineExpiresDuringB
 	logger := slog.New(slog.NewJSONHandler(&logBuf, nil))
 
 	handler := &scriptedReadHandler{
-		steps: []func(context.Context, *connect.Request[storagev1.ReadRequest]) (*connect.Response[storagev1.ReadResponse], error){
-			func(context.Context, *connect.Request[storagev1.ReadRequest]) (*connect.Response[storagev1.ReadResponse], error) {
+		steps: []func(context.Context, *connect.Request[storagev1.ReadBranchNodeRequest]) (*connect.Response[storagev1.ReadBranchNodeResponse], error){
+			func(context.Context, *connect.Request[storagev1.ReadBranchNodeRequest]) (*connect.Response[storagev1.ReadBranchNodeResponse], error) {
 				return nil, connect.NewError(connect.CodeUnavailable, errors.New("backoff-root-cause"))
 			},
 		},
@@ -873,7 +850,7 @@ func TestRetry_GivenParentDeadlineAndRetryableFailure_WhenDeadlineExpiresDuringB
 	errCh := make(chan error, 1)
 
 	go func() {
-		_, callErr := client.Read(parentCtx, connect.NewRequest(&storagev1.ReadRequest{Ino: 1, Size: 4}))
+		_, callErr := client.ReadBranchNode(parentCtx, connect.NewRequest(&storagev1.ReadBranchNodeRequest{Ino: 1, Size: 4}))
 		errCh <- callErr
 	}()
 
@@ -889,7 +866,7 @@ func TestRetry_GivenParentDeadlineAndRetryableFailure_WhenDeadlineExpiresDuringB
 
 	mfs, gatherErr := reg.Gather()
 	require.NoError(t, gatherErr)
-	proc := storagev1connect.StorageServiceReadProcedure
+	proc := storagev1connect.StorageServiceReadBranchNodeProcedure
 	require.InDelta(t, 1.0, counterValueForProcedure(mfs, "bowl_client_rpc_retry_exhausted_total", proc), 1e-9,
 		"scene=parent_deadline_during_backoff want=1_retry_exhausted")
 	require.Equal(t, uint64(1), histogramCountForProcedureCode(mfs, "bowl_client_rpc_logical_duration_seconds", proc, "deadline_exceeded"))
@@ -910,8 +887,8 @@ func TestRetry_GivenKernelInterruptedCancelAfterRetryableFailure_DoesNotFireRetr
 	logger := slog.New(slog.NewJSONHandler(&logBuf, nil))
 
 	handler := &scriptedReadHandler{
-		steps: []func(context.Context, *connect.Request[storagev1.ReadRequest]) (*connect.Response[storagev1.ReadResponse], error){
-			func(context.Context, *connect.Request[storagev1.ReadRequest]) (*connect.Response[storagev1.ReadResponse], error) {
+		steps: []func(context.Context, *connect.Request[storagev1.ReadBranchNodeRequest]) (*connect.Response[storagev1.ReadBranchNodeResponse], error){
+			func(context.Context, *connect.Request[storagev1.ReadBranchNodeRequest]) (*connect.Response[storagev1.ReadBranchNodeResponse], error) {
 				return nil, connect.NewError(connect.CodeUnavailable, errors.New("transient"))
 			},
 		},
@@ -938,7 +915,7 @@ func TestRetry_GivenKernelInterruptedCancelAfterRetryableFailure_DoesNotFireRetr
 	errCh := make(chan error, 1)
 
 	go func() {
-		_, callErr := client.Read(parentCtx, connect.NewRequest(&storagev1.ReadRequest{Ino: 1, Size: 4}))
+		_, callErr := client.ReadBranchNode(parentCtx, connect.NewRequest(&storagev1.ReadBranchNodeRequest{Ino: 1, Size: 4}))
 		errCh <- callErr
 	}()
 
@@ -951,7 +928,7 @@ func TestRetry_GivenKernelInterruptedCancelAfterRetryableFailure_DoesNotFireRetr
 
 	mfs, gatherErr := reg.Gather()
 	require.NoError(t, gatherErr)
-	proc := storagev1connect.StorageServiceReadProcedure
+	proc := storagev1connect.StorageServiceReadBranchNodeProcedure
 	require.InDelta(t, 0.0, counterValueForProcedure(mfs, "bowl_client_rpc_retry_exhausted_total", proc), 1e-9)
 	require.Equal(t, uint64(1), histogramCountForProcedureCode(mfs, "bowl_client_rpc_logical_duration_seconds", proc, "canceled"))
 	require.NotContains(t, logBuf.String(), "rpc_retry_exhausted_eio")
@@ -970,8 +947,8 @@ func TestRetry_GivenBackoffExceedingRemainingBudget_WhenRetryableFailureOccurs_E
 		logger := slog.New(slog.NewJSONHandler(&logBuf, nil))
 
 		handler := &scriptedReadHandler{
-			steps: []func(context.Context, *connect.Request[storagev1.ReadRequest]) (*connect.Response[storagev1.ReadResponse], error){
-				func(context.Context, *connect.Request[storagev1.ReadRequest]) (*connect.Response[storagev1.ReadResponse], error) {
+			steps: []func(context.Context, *connect.Request[storagev1.ReadBranchNodeRequest]) (*connect.Response[storagev1.ReadBranchNodeResponse], error){
+				func(context.Context, *connect.Request[storagev1.ReadBranchNodeRequest]) (*connect.Response[storagev1.ReadBranchNodeResponse], error) {
 					return nil, connect.NewError(connect.CodeUnavailable, errors.New("unavailable-at-boundary"))
 				},
 			},
@@ -990,7 +967,7 @@ func TestRetry_GivenBackoffExceedingRemainingBudget_WhenRetryableFailureOccurs_E
 		}, clk)
 		require.NoError(t, err)
 
-		_, err = client.Read(context.Background(), connect.NewRequest(&storagev1.ReadRequest{Ino: 1, Size: 4}))
+		_, err = client.ReadBranchNode(context.Background(), connect.NewRequest(&storagev1.ReadBranchNodeRequest{Ino: 1, Size: 4}))
 
 		require.Error(t, err)
 		require.Equal(t, connect.CodeDeadlineExceeded, connect.CodeOf(err))
@@ -1000,7 +977,7 @@ func TestRetry_GivenBackoffExceedingRemainingBudget_WhenRetryableFailureOccurs_E
 
 		mfs, gatherErr := reg.Gather()
 		require.NoError(t, gatherErr)
-		proc := storagev1connect.StorageServiceReadProcedure
+		proc := storagev1connect.StorageServiceReadBranchNodeProcedure
 		require.InDelta(t, 0.0, counterValueForProcedure(mfs, "bowl_client_rpc_retries_total", proc), 1e-9)
 		require.InDelta(t, 1.0, counterValueForProcedure(mfs, "bowl_client_rpc_retry_exhausted_total", proc), 1e-9)
 		require.NotContains(t, logBuf.String(), "rpc_retry_triggered")
@@ -1016,8 +993,8 @@ func TestRetry_GivenBackoffExceedingRemainingBudget_WhenRetryableFailureOccurs_E
 		require.NoError(t, reg.Register(rpcMetrics))
 
 		handler := &scriptedReadHandler{
-			steps: []func(context.Context, *connect.Request[storagev1.ReadRequest]) (*connect.Response[storagev1.ReadResponse], error){
-				func(context.Context, *connect.Request[storagev1.ReadRequest]) (*connect.Response[storagev1.ReadResponse], error) {
+			steps: []func(context.Context, *connect.Request[storagev1.ReadBranchNodeRequest]) (*connect.Response[storagev1.ReadBranchNodeResponse], error){
+				func(context.Context, *connect.Request[storagev1.ReadBranchNodeRequest]) (*connect.Response[storagev1.ReadBranchNodeResponse], error) {
 					clk.Advance(59950 * time.Millisecond)
 					return nil, connect.NewError(connect.CodeUnavailable, errors.New("late-unavailable"))
 				},
@@ -1039,7 +1016,7 @@ func TestRetry_GivenBackoffExceedingRemainingBudget_WhenRetryableFailureOccurs_E
 		callerCtx, cancel := clk.WithDeadline(context.Background(), start.Add(60*time.Second))
 		defer cancel()
 
-		_, err = client.Read(callerCtx, connect.NewRequest(&storagev1.ReadRequest{Ino: 1, Size: 4}))
+		_, err = client.ReadBranchNode(callerCtx, connect.NewRequest(&storagev1.ReadBranchNodeRequest{Ino: 1, Size: 4}))
 
 		require.Error(t, err)
 		require.Equal(t, connect.CodeDeadlineExceeded, connect.CodeOf(err))
@@ -1048,7 +1025,7 @@ func TestRetry_GivenBackoffExceedingRemainingBudget_WhenRetryableFailureOccurs_E
 
 		mfs, gatherErr := reg.Gather()
 		require.NoError(t, gatherErr)
-		proc := storagev1connect.StorageServiceReadProcedure
+		proc := storagev1connect.StorageServiceReadBranchNodeProcedure
 		require.InDelta(t, 0.0, counterValueForProcedure(mfs, "bowl_client_rpc_retries_total", proc), 1e-9)
 		require.InDelta(t, 1.0, counterValueForProcedure(mfs, "bowl_client_rpc_retry_exhausted_total", proc), 1e-9)
 	})
@@ -1058,13 +1035,13 @@ func TestRetry_GivenBackoffExceedingRemainingBudget_WhenRetryableFailureOccurs_E
 		start := time.Date(2026, 11, 13, 10, 0, 0, 0, time.UTC)
 		clk := newAutoAdvanceClock(start)
 		handler := &scriptedReadHandler{
-			steps: []func(context.Context, *connect.Request[storagev1.ReadRequest]) (*connect.Response[storagev1.ReadResponse], error){
-				func(context.Context, *connect.Request[storagev1.ReadRequest]) (*connect.Response[storagev1.ReadResponse], error) {
+			steps: []func(context.Context, *connect.Request[storagev1.ReadBranchNodeRequest]) (*connect.Response[storagev1.ReadBranchNodeResponse], error){
+				func(context.Context, *connect.Request[storagev1.ReadBranchNodeRequest]) (*connect.Response[storagev1.ReadBranchNodeResponse], error) {
 					clk.Advance(35 * time.Second)
 					return nil, connect.NewError(connect.CodeUnavailable, errors.New("transient-at-35s"))
 				},
-				func(context.Context, *connect.Request[storagev1.ReadRequest]) (*connect.Response[storagev1.ReadResponse], error) {
-					return connect.NewResponse(&storagev1.ReadResponse{Data: []byte("ok")}), nil
+				func(context.Context, *connect.Request[storagev1.ReadBranchNodeRequest]) (*connect.Response[storagev1.ReadBranchNodeResponse], error) {
+					return connect.NewResponse(&storagev1.ReadBranchNodeResponse{Data: []byte("ok")}), nil
 				},
 			},
 		}
@@ -1083,12 +1060,10 @@ func TestRetry_GivenBackoffExceedingRemainingBudget_WhenRetryableFailureOccurs_E
 		callerCtx, cancel := clk.WithDeadline(context.Background(), start.Add(60*time.Second))
 		defer cancel()
 
-		resp, err := client.Read(callerCtx, connect.NewRequest(&storagev1.ReadRequest{Ino: 1, Size: 2}))
+		resp, err := client.ReadBranchNode(callerCtx, connect.NewRequest(&storagev1.ReadBranchNodeRequest{Ino: 1, Size: 2}))
 
 		require.NoError(t, err)
-		payload := TakeReadPayload(resp.Msg)
-		require.Equal(t, []byte("ok"), payload.Data)
-		payload.Release()
+		require.Equal(t, []byte("ok"), resp.Msg.GetData())
 		require.Equal(t, 2, handler.calls)
 		require.Equal(t, []time.Duration{100 * time.Millisecond}, clk.Sleeps())
 	})
@@ -1255,12 +1230,10 @@ func TestRetry_GivenIdempotentRead_WhenMidBodyHTTP2TransportErrorsRecover_Retrie
 			}, clk)
 			require.NoError(t, err)
 
-			resp, err := client.Read(context.Background(), connect.NewRequest(&storagev1.ReadRequest{Ino: 1, Size: 2}))
+			resp, err := client.ReadBranchNode(context.Background(), connect.NewRequest(&storagev1.ReadBranchNodeRequest{Ino: 1, Size: 2}))
 
 			require.NoError(t, err)
-			payload := TakeReadPayload(resp.Msg)
-			require.Equal(t, []byte("ok"), payload.Data)
-			payload.Release()
+			require.Equal(t, []byte("ok"), resp.Msg.GetData())
 			require.Equal(t, 2, transport.calls)
 			require.Equal(t, []time.Duration{50 * time.Millisecond}, clk.Sleeps())
 		})
@@ -1293,14 +1266,14 @@ func TestRetry_GivenServerWireErrorOrUnknownLocalError_WhenIdempotentRead_DoesNo
 
 		for _, tc := range wireErrors {
 			t.Run(tc.name, func(t *testing.T) {
-				require.False(t, shouldRetry(storagev1connect.StorageServiceReadProcedure, tc.err))
+				require.False(t, shouldRetry(storagev1connect.StorageServiceReadBranchNodeProcedure, tc.err))
 			})
 		}
 
 		clk := newAutoAdvanceClock(time.Date(2026, 11, 13, 10, 0, 0, 0, time.UTC))
 		handler := &scriptedReadHandler{
-			steps: []func(context.Context, *connect.Request[storagev1.ReadRequest]) (*connect.Response[storagev1.ReadResponse], error){
-				func(context.Context, *connect.Request[storagev1.ReadRequest]) (*connect.Response[storagev1.ReadResponse], error) {
+			steps: []func(context.Context, *connect.Request[storagev1.ReadBranchNodeRequest]) (*connect.Response[storagev1.ReadBranchNodeResponse], error){
+				func(context.Context, *connect.Request[storagev1.ReadBranchNodeRequest]) (*connect.Response[storagev1.ReadBranchNodeResponse], error) {
 					return nil, connect.NewError(connect.CodeInternal, errors.New("http2: client connection lost"))
 				},
 			},
@@ -1311,7 +1284,7 @@ func TestRetry_GivenServerWireErrorOrUnknownLocalError_WhenIdempotentRead_DoesNo
 		}, clk)
 		require.NoError(t, err)
 
-		_, err = client.Read(context.Background(), connect.NewRequest(&storagev1.ReadRequest{Ino: 1, Size: 2}))
+		_, err = client.ReadBranchNode(context.Background(), connect.NewRequest(&storagev1.ReadBranchNodeRequest{Ino: 1, Size: 2}))
 
 		require.Error(t, err)
 		require.True(t, connect.IsWireError(err))
@@ -1334,13 +1307,13 @@ func TestRetry_GivenServerWireErrorOrUnknownLocalError_WhenIdempotentRead_DoesNo
 		}, clk)
 		require.NoError(t, err)
 
-		_, err = client.Read(context.Background(), connect.NewRequest(&storagev1.ReadRequest{Ino: 1, Size: 2}))
+		_, err = client.ReadBranchNode(context.Background(), connect.NewRequest(&storagev1.ReadBranchNodeRequest{Ino: 1, Size: 2}))
 
 		require.Error(t, err)
 		require.False(t, connect.IsWireError(err))
 		require.Equal(t, 1, transport.calls)
 		require.Empty(t, clk.Sleeps())
-		require.False(t, shouldRetry(storagev1connect.StorageServiceReadProcedure, connect.NewError(connect.CodeInternal, errors.New("local failure"))))
+		require.False(t, shouldRetry(storagev1connect.StorageServiceReadBranchNodeProcedure, connect.NewError(connect.CodeInternal, errors.New("local failure"))))
 	})
 }
 
@@ -1365,12 +1338,12 @@ func TestRetry_GivenNonIdempotentProcedures_WhenMidBodyHTTP2TransportErrorsOccur
 		}, clk)
 		require.NoError(t, err)
 
-		_, err = client.Write(context.Background(), connect.NewRequest(&storagev1.WriteRequest{Ino: 1, Data: []byte("abc")}))
+		_, err = client.CreateCommit(context.Background(), connect.NewRequest(&storagev1.CreateCommitRequest{Branch: "main", Message: "abc"}))
 
 		require.Error(t, err)
 		require.Equal(t, 1, transport.calls)
 		require.Empty(t, clk.Sleeps())
-		require.False(t, shouldRetry(storagev1connect.StorageServiceCreateProcedure, err))
+		require.False(t, shouldRetry(storagev1connect.StorageServiceCreateCommitProcedure, err))
 		require.False(t, shouldRetry(storagev1connect.StorageServiceDeleteCommitProcedure, err))
 	}
 }

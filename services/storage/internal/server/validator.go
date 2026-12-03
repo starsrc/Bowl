@@ -172,35 +172,10 @@ func classifyViolationInternal(v *protovalidate.Violation) (priority int, reason
 	fullName := ""
 	if v.FieldDescriptor != nil {
 		fullName = string(v.FieldDescriptor.FullName())
-	} else if elems := v.Proto.GetField().GetElements(); len(elems) > 0 {
-		lastField := elems[len(elems)-1].GetFieldName()
-		if lastField == "names" {
-			fullName = "storage.v1.ListXattrResponse.names"
-		}
 	}
 
 	switch fullName {
-	case "storage.v1.SetXattrRequest.name",
-		"storage.v1.GetXattrRequest.name",
-		"storage.v1.RemoveXattrRequest.name",
-		"storage.v1.ListXattrResponse.names":
-		if isMaxLen {
-			return 20, ReasonRange
-		}
-		return 30, ReasonInvalidArgument
-
-	case "storage.v1.LookupRequest.name",
-		"storage.v1.MknodRequest.name",
-		"storage.v1.MkdirRequest.name",
-		"storage.v1.SymlinkRequest.name",
-		"storage.v1.LinkRequest.new_name",
-		"storage.v1.UnlinkRequest.name",
-		"storage.v1.RmdirRequest.name",
-		"storage.v1.RenameRequest.old_name",
-		"storage.v1.CreateRequest.name",
-		"storage.v1.DirEntry.name",
-		"storage.v1.DirEntryPlus.name",
-		"storage.v1.Disk.name",
+	case "storage.v1.Disk.name",
 		"storage.v1.CreateDiskRequest.name",
 		"storage.v1.UpdateDiskRequest.name",
 		"storage.v1.BindDiskSyncRequest.name":
@@ -208,26 +183,6 @@ func classifyViolationInternal(v *protovalidate.Violation) (priority int, reason
 			return 20, ReasonNameTooLong
 		}
 		return 30, ReasonInvalidArgument
-
-	case "storage.v1.RenameRequest.new_name":
-		if isMaxLen {
-			return 40, ReasonNameTooLong
-		}
-		return 50, ReasonInvalidArgument
-
-	case "storage.v1.SymlinkRequest.target",
-		"storage.v1.ReadlinkResponse.target":
-		if isMaxLen {
-			return 50, ReasonNameTooLong
-		}
-		return 40, ReasonInvalidArgument
-
-	case "storage.v1.SetXattrRequest.value",
-		"storage.v1.GetXattrResponse.value":
-		if isMaxLen {
-			return 40, ReasonRange
-		}
-		return 45, ReasonInvalidArgument
 	}
 
 	return 10, ReasonInvalidArgument

@@ -67,21 +67,10 @@ var idempotentProcedures = map[string]struct{}{
 	storagev1connect.StorageServiceDiffWorkProcedure:       {},
 	storagev1connect.StorageServiceListCommitsProcedure:    {},
 	storagev1connect.StorageServiceReadCommitNodeProcedure: {},
+	storagev1connect.StorageServiceReadBranchNodeProcedure: {},
 	storagev1connect.StorageServiceRenewMountProcedure:     {},
 	storagev1connect.StorageServiceUnmountBranchProcedure:  {},
 	storagev1connect.StorageServiceListMountsProcedure:     {},
-	storagev1connect.StorageServiceLookupProcedure:         {},
-	storagev1connect.StorageServiceGetAttrProcedure:        {},
-	storagev1connect.StorageServiceReadlinkProcedure:       {},
-	storagev1connect.StorageServiceReadProcedure:           {},
-	storagev1connect.StorageServiceFsyncProcedure:          {},
-	storagev1connect.StorageServiceFsyncDirProcedure:       {},
-	storagev1connect.StorageServiceReadDirProcedure:        {},
-	storagev1connect.StorageServiceReadDirPlusProcedure:    {},
-	storagev1connect.StorageServiceGetXattrProcedure:       {},
-	storagev1connect.StorageServiceListXattrProcedure:      {},
-	storagev1connect.StorageServiceStatFSProcedure:         {},
-	storagev1connect.StorageServiceReclaimOrphanProcedure:  {},
 }
 
 func IsIdempotentProcedure(procedure string) bool {

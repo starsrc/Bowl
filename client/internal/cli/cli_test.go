@@ -113,8 +113,7 @@ type fakeStorage struct {
 	diffCommitsCalls    int
 	diffWorkCalls       int
 	readCommitNodeCalls int
-	readCalls           int
-	readlinkCalls       int
+	readBranchNodeCalls int
 	listMountsCalls     int
 	evictCalls          int
 	bindSyncCalls       int
@@ -1066,45 +1065,44 @@ func (f *fakeStorage) ReadCommitNode(_ context.Context, req *connect.Request[sto
 	}), nil
 }
 
-func (f *fakeStorage) Read(_ context.Context, req *connect.Request[storagev1.ReadRequest]) (*connect.Response[storagev1.ReadResponse], error) {
+func (f *fakeStorage) ReadBranchNode(_ context.Context, req *connect.Request[storagev1.ReadBranchNodeRequest]) (*connect.Response[storagev1.ReadBranchNodeResponse], error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.readCalls++
+	f.readBranchNodeCalls++
 	f.recordHeaders(req.Header())
-	if err := f.forcedErr["Read"]; err != nil {
+	if err := f.forcedErr["ReadBranchNode"]; err != nil {
 		return nil, err
 	}
-	data, ok := f.liveFiles[fakeLiveBranchNodeKey(req.Msg.GetDiskId(), req.Msg.GetBranch(), req.Msg.GetIno())]
+	key := fakeLiveBranchNodeKey(req.Msg.GetDiskId(), req.Msg.GetBranch(), req.Msg.GetIno())
+	if target, ok := f.liveSymlinks[key]; ok {
+		return connect.NewResponse(&storagev1.ReadBranchNodeResponse{
+			Mode:          0o120777,
+			FileSize:      uint64(len(target)),
+			Eof:           true,
+			SymlinkTarget: append([]byte(nil), target...),
+		}), nil
+	}
+	data, ok := f.liveFiles[key]
 	if !ok {
-		return nil, connect.NewError(connect.CodeNotFound, errors.New("live file not found"))
+		return nil, connect.NewError(connect.CodeNotFound, errors.New("live branch node not found"))
 	}
 	off := int(req.Msg.GetOffset())
 	if off >= len(data) {
-		return connect.NewResponse(&storagev1.ReadResponse{}), nil
+		return connect.NewResponse(&storagev1.ReadBranchNodeResponse{
+			Mode:     0o100644,
+			FileSize: uint64(len(data)),
+			Eof:      true,
+		}), nil
 	}
 	end := len(data)
 	if sz := int(req.Msg.GetSize()); sz > 0 && off+sz < end {
 		end = off + sz
 	}
-	return connect.NewResponse(&storagev1.ReadResponse{
-		Data: append([]byte(nil), data[off:end]...),
-	}), nil
-}
-
-func (f *fakeStorage) Readlink(_ context.Context, req *connect.Request[storagev1.ReadlinkRequest]) (*connect.Response[storagev1.ReadlinkResponse], error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.readlinkCalls++
-	f.recordHeaders(req.Header())
-	if err := f.forcedErr["Readlink"]; err != nil {
-		return nil, err
-	}
-	target, ok := f.liveSymlinks[fakeLiveBranchNodeKey(req.Msg.GetDiskId(), req.Msg.GetBranch(), req.Msg.GetIno())]
-	if !ok {
-		return nil, connect.NewError(connect.CodeNotFound, errors.New("live symlink not found"))
-	}
-	return connect.NewResponse(&storagev1.ReadlinkResponse{
-		Target: append([]byte(nil), target...),
+	return connect.NewResponse(&storagev1.ReadBranchNodeResponse{
+		Mode:     0o100644,
+		FileSize: uint64(len(data)),
+		Data:     append([]byte(nil), data[off:end]...),
+		Eof:      end >= len(data),
 	}), nil
 }
 

@@ -19,6 +19,7 @@ import (
 	"github.com/starsrc/bowl/e2e/testutil"
 	storagev1 "github.com/starsrc/bowl/gen/go/storage/v1"
 	"github.com/starsrc/bowl/gen/go/storage/v1/storagev1connect"
+	"github.com/starsrc/bowl/internal/disk"
 )
 
 func registerDiskCleanup(t *testing.T, client storagev1connect.StorageServiceClient, diskID string) {
@@ -83,48 +84,20 @@ func TestStorageLive_Step23BranchFieldStrictnessGuards(t *testing.T) {
 	diskID := created.Msg.GetDisk().GetDiskId()
 	registerDiskCleanup(t, client, diskID)
 
-	mainMnt, err := client.MountBranch(ctx, connect.NewRequest(&storagev1.MountBranchRequest{
-		DiskId: diskID,
-		Branch: testutil.DefaultBranch,
-	}))
+	mainWS := testutil.OpenWSChan(ctx, t, diskID, testutil.DefaultBranch, false, false)
+	mainEpoch := mainWS.Mount.Mount.WriterEpoch
+	mainMountID := mainWS.Mount.Mount.ID
+
+	fileInode, err := mainWS.Client.Create(ctx, disk.RootIno, "guard.txt", 0o100644, 0, 0)
 	require.NoError(t, err)
-	mainEpoch := mainMnt.Msg.GetEpoch()
+	fileIno := fileInode.Ino
 
-	fileResp, err := client.Create(ctx, connect.NewRequest(&storagev1.CreateRequest{
-		DiskId:    diskID,
-		Branch:    testutil.DefaultBranch,
-		Epoch:     mainEpoch,
-		ParentIno: 1,
-		Name:      []byte("guard.txt"),
-		Mode:      0o100644,
-	}))
-	require.NoError(t, err)
-	fileIno := fileResp.Msg.GetInode().GetIno()
-
-	_, err = client.Lookup(ctx, connect.NewRequest(&storagev1.LookupRequest{
-		DiskId:    diskID,
-		Branch:    "",
-		ParentIno: 1,
-		Name:      []byte("guard.txt"),
-	}))
-	require.Equal(t, connect.CodeInvalidArgument, connect.CodeOf(err))
-
-	_, err = client.Read(ctx, connect.NewRequest(&storagev1.ReadRequest{
+	_, err = client.ReadBranchNode(ctx, connect.NewRequest(&storagev1.ReadBranchNodeRequest{
 		DiskId: diskID,
 		Branch: "",
 		Ino:    fileIno,
 		Offset: 0,
 		Size:   64,
-	}))
-	require.Equal(t, connect.CodeInvalidArgument, connect.CodeOf(err))
-
-	_, err = client.Write(ctx, connect.NewRequest(&storagev1.WriteRequest{
-		DiskId: diskID,
-		Branch: "",
-		Epoch:  mainEpoch,
-		Ino:    fileIno,
-		Offset: 0,
-		Data:   []byte("bad"),
 	}))
 	require.Equal(t, connect.CodeInvalidArgument, connect.CodeOf(err))
 
@@ -203,7 +176,7 @@ func TestStorageLive_Step23BranchFieldStrictnessGuards(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, mainOnlyMounts.Msg.GetMounts(), 1)
 	require.Equal(t, testutil.DefaultBranch, mainOnlyMounts.Msg.GetMounts()[0].GetBranch())
-	require.Equal(t, mainMnt.Msg.GetMountId(), mainOnlyMounts.Msg.GetMounts()[0].GetMountId())
+	require.Equal(t, mainMountID, mainOnlyMounts.Msg.GetMounts()[0].GetMountId())
 
 	featOnlyMounts, err := client.ListMounts(ctx, connect.NewRequest(&storagev1.ListMountsRequest{
 		DiskId: diskID,
@@ -323,18 +296,15 @@ func TestStorageLive_DiskLifecycleQuotaPaginationAndEpochFence(t *testing.T) {
 	require.Positive(t, renewRO.Msg.GetLeaseTtlSeconds())
 
 	baseEpoch := branchWriterEpoch(t, ctx, client, diskID, testutil.DefaultBranch)
-	mount1, err := client.MountBranch(ctx, connect.NewRequest(&storagev1.MountBranchRequest{
-		DiskId: diskID,
-		Branch: testutil.DefaultBranch,
-	}))
-	require.NoError(t, err)
-	epoch1 := mount1.Msg.GetEpoch()
+	ws1 := testutil.OpenWSChan(ctx, t, diskID, testutil.DefaultBranch, false, false)
+	epoch1 := ws1.Mount.Mount.WriterEpoch
+	mount1ID := ws1.Mount.Mount.ID
 	require.Equal(t, baseEpoch+1, epoch1)
 
 	renewRW, err := client.RenewMount(ctx, connect.NewRequest(&storagev1.RenewMountRequest{
 		DiskId:   diskID,
 		Branch:   testutil.DefaultBranch,
-		MountId:  mount1.Msg.GetMountId(),
+		MountId:  mount1ID,
 		ReadOnly: false,
 		Epoch:    epoch1,
 	}))
@@ -356,25 +326,13 @@ func TestStorageLive_DiskLifecycleQuotaPaginationAndEpochFence(t *testing.T) {
 	require.Equal(t, "e2e-live-expanded", expanded.Msg.GetDisk().GetName())
 	require.Equal(t, uint64(16<<20), expanded.Msg.GetDisk().GetMaxBytes())
 
-	statfs, err := client.StatFS(ctx, connect.NewRequest(&storagev1.StatFSRequest{
-		DiskId: diskID,
-		Branch: testutil.DefaultBranch,
-		Ino:    1,
-	}))
+	statfs, err := ws1.Client.StatFS(ctx)
 	require.NoError(t, err)
-	require.Equal(t, uint64(16<<20), statfs.Msg.GetTotalBytes())
+	require.Equal(t, uint64(16<<20), statfs.TotalBytes)
 
-	h2cClient := testutil.NewH2CStorageClient(testutil.GetStorageServiceAddr())
-	bigFile, err := h2cClient.Create(ctx, connect.NewRequest(&storagev1.CreateRequest{
-		DiskId:    diskID,
-		Branch:    testutil.DefaultBranch,
-		Epoch:     epoch1,
-		ParentIno: 1,
-		Name:      []byte("h2c_8m.bin"),
-		Mode:      0o100644,
-	}))
+	bigFile, err := ws1.Client.Create(ctx, disk.RootIno, "wschan_8m.bin", 0o100644, 0, 0)
 	require.NoError(t, err)
-	bigIno := bigFile.Msg.GetInode().GetIno()
+	bigIno := bigFile.Ino
 
 	const chunkBytes = 4 * 1024 * 1024
 	chunk0 := bytes.Repeat([]byte{0x11, 0xa1, 0x3c, 0xc3}, chunkBytes/4)
@@ -382,37 +340,23 @@ func TestStorageLive_DiskLifecycleQuotaPaginationAndEpochFence(t *testing.T) {
 
 	var (
 		wg           sync.WaitGroup
-		wResp0       *connect.Response[storagev1.WriteResponse]
-		wResp1       *connect.Response[storagev1.WriteResponse]
+		n0, n1       int
 		wErr0, wErr1 error
 	)
 	wg.Go(func() {
-		wResp0, wErr0 = h2cClient.Write(ctx, connect.NewRequest(&storagev1.WriteRequest{
-			DiskId: diskID,
-			Branch: testutil.DefaultBranch,
-			Epoch:  epoch1,
-			Ino:    bigIno,
-			Offset: 0,
-			Data:   chunk0,
-		}))
+		n0, _, wErr0 = ws1.Client.WriteWithOptions(ctx, bigIno, 0, chunk0, disk.WriteOptions{})
 	})
 	wg.Go(func() {
-		wResp1, wErr1 = h2cClient.Write(ctx, connect.NewRequest(&storagev1.WriteRequest{
-			DiskId: diskID,
-			Branch: testutil.DefaultBranch,
-			Epoch:  epoch1,
-			Ino:    bigIno,
-			Offset: chunkBytes,
-			Data:   chunk1,
-		}))
+		n1, _, wErr1 = ws1.Client.WriteWithOptions(ctx, bigIno, chunkBytes, chunk1, disk.WriteOptions{})
 	})
 	wg.Wait()
 	require.NoError(t, wErr0)
 	require.NoError(t, wErr1)
-	require.Equal(t, uint32(chunkBytes), wResp0.Msg.GetSize())
-	require.Equal(t, uint32(chunkBytes), wResp1.Msg.GetSize())
+	require.Equal(t, chunkBytes, n0)
+	require.Equal(t, chunkBytes, n1)
 
-	r0, err := h2cClient.Read(ctx, connect.NewRequest(&storagev1.ReadRequest{
+	h2cClient := testutil.NewH2CStorageClient(testutil.GetStorageServiceAddr())
+	r0, err := h2cClient.ReadBranchNode(ctx, connect.NewRequest(&storagev1.ReadBranchNodeRequest{
 		DiskId: diskID,
 		Branch: testutil.DefaultBranch,
 		Ino:    bigIno,
@@ -420,7 +364,7 @@ func TestStorageLive_DiskLifecycleQuotaPaginationAndEpochFence(t *testing.T) {
 		Size:   chunkBytes,
 	}))
 	require.NoError(t, err)
-	r1, err := h2cClient.Read(ctx, connect.NewRequest(&storagev1.ReadRequest{
+	r1, err := h2cClient.ReadBranchNode(ctx, connect.NewRequest(&storagev1.ReadBranchNodeRequest{
 		DiskId: diskID,
 		Branch: testutil.DefaultBranch,
 		Ino:    bigIno,
@@ -429,15 +373,13 @@ func TestStorageLive_DiskLifecycleQuotaPaginationAndEpochFence(t *testing.T) {
 	}))
 	require.NoError(t, err)
 	require.Equal(t, chunk0, r0.Msg.GetData())
+	require.False(t, r0.Msg.GetEof())
 	require.Equal(t, chunk1, r1.Msg.GetData())
+	require.True(t, r1.Msg.GetEof())
 
-	statAfterWrite, err := client.StatFS(ctx, connect.NewRequest(&storagev1.StatFSRequest{
-		DiskId: diskID,
-		Branch: testutil.DefaultBranch,
-		Ino:    1,
-	}))
+	statAfterWrite, err := ws1.Client.StatFS(ctx)
 	require.NoError(t, err)
-	require.GreaterOrEqual(t, statAfterWrite.Msg.GetUsedBytes(), uint64(2*chunkBytes))
+	require.GreaterOrEqual(t, statAfterWrite.UsedBytes, uint64(2*chunkBytes))
 
 	_, shrinkErr := client.UpdateDisk(ctx, connect.NewRequest(&storagev1.UpdateDiskRequest{
 		DiskId:   diskID,
@@ -457,21 +399,14 @@ func TestStorageLive_DiskLifecycleQuotaPaginationAndEpochFence(t *testing.T) {
 	_, staleRenewErr := client.RenewMount(ctx, connect.NewRequest(&storagev1.RenewMountRequest{
 		DiskId:   diskID,
 		Branch:   testutil.DefaultBranch,
-		MountId:  mount1.Msg.GetMountId(),
+		MountId:  mount1ID,
 		ReadOnly: false,
 		Epoch:    epoch1,
 	}))
 	testutil.RequireConnectError(t, staleRenewErr, connect.CodeFailedPrecondition, "EBUSY")
 
-	_, fencedErr := client.Write(ctx, connect.NewRequest(&storagev1.WriteRequest{
-		DiskId: diskID,
-		Branch: testutil.DefaultBranch,
-		Epoch:  epoch1,
-		Ino:    bigIno,
-		Offset: 0,
-		Data:   []byte("stale"),
-	}))
-	testutil.RequireConnectError(t, fencedErr, connect.CodeFailedPrecondition, "EBUSY")
+	_, _, fencedErr := ws1.Client.WriteWithOptions(ctx, bigIno, 0, []byte("stale"), disk.WriteOptions{})
+	require.ErrorIs(t, fencedErr, disk.ErrStaleEpoch)
 
 	_, busyDelErr := client.DeleteDisk(ctx, connect.NewRequest(&storagev1.DeleteDiskRequest{DiskId: diskID}))
 	testutil.RequireConnectError(t, busyDelErr, connect.CodeAborted, "EBUSY")
@@ -519,81 +454,32 @@ func TestStorageLive_OnlineForkBranchIsolationAndOrphanPreservation(t *testing.T
 	diskID := created.Msg.GetDisk().GetDiskId()
 	registerDiskCleanup(t, client, diskID)
 
-	mainMount, err := client.MountBranch(ctx, connect.NewRequest(&storagev1.MountBranchRequest{
-		DiskId: diskID,
-		Branch: testutil.DefaultBranch,
-	}))
-	require.NoError(t, err)
-	mainEpoch := mainMount.Msg.GetEpoch()
+	mainWS := testutil.OpenWSChan(ctx, t, diskID, testutil.DefaultBranch, false, false)
 
-	sharedCreate, err := client.Create(ctx, connect.NewRequest(&storagev1.CreateRequest{
-		DiskId:    diskID,
-		Branch:    testutil.DefaultBranch,
-		Epoch:     mainEpoch,
-		ParentIno: 1,
-		Name:      []byte("shared.bin"),
-		Mode:      0o100644,
-	}))
+	sharedInode, err := mainWS.Client.Create(ctx, disk.RootIno, "shared.bin", 0o100644, 0, 0)
 	require.NoError(t, err)
-	sharedIno := sharedCreate.Msg.GetInode().GetIno()
+	sharedIno := sharedInode.Ino
 	sharedPayload := bytes.Repeat([]byte("FORK-BASE-DATA-"), 4096)
-	_, err = client.Write(ctx, connect.NewRequest(&storagev1.WriteRequest{
-		DiskId: diskID,
-		Branch: testutil.DefaultBranch,
-		Epoch:  mainEpoch,
-		Ino:    sharedIno,
-		Offset: 0,
-		Data:   sharedPayload,
-	}))
+	_, _, err = mainWS.Client.WriteWithOptions(ctx, sharedIno, 0, sharedPayload, disk.WriteOptions{})
 	require.NoError(t, err)
 
-	_, err = client.UnmountBranch(ctx, connect.NewRequest(&storagev1.UnmountBranchRequest{
-		DiskId:  diskID,
-		MountId: mainMount.Msg.GetMountId(),
-	}))
-	require.NoError(t, err)
+	require.NoError(t, mainWS.Close(ctx))
 	baseCmtResp, err := client.CreateCommit(ctx, connect.NewRequest(&storagev1.CreateCommitRequest{
 		DiskId:  diskID,
 		Branch:  testutil.DefaultBranch,
 		Message: "commit shared base",
 	}))
 	require.NoError(t, err)
-	mainMount, err = client.MountBranch(ctx, connect.NewRequest(&storagev1.MountBranchRequest{
-		DiskId: diskID,
-		Branch: testutil.DefaultBranch,
-	}))
-	require.NoError(t, err)
-	mainEpoch = mainMount.Msg.GetEpoch()
 
-	orphanCreate, err := client.Create(ctx, connect.NewRequest(&storagev1.CreateRequest{
-		DiskId:    diskID,
-		Branch:    testutil.DefaultBranch,
-		Epoch:     mainEpoch,
-		ParentIno: 1,
-		Name:      []byte("orphan.bin"),
-		Mode:      0o100644,
-	}))
+	mainWS = testutil.OpenWSChan(ctx, t, diskID, testutil.DefaultBranch, false, false)
+
+	orphanInode, err := mainWS.Client.Create(ctx, disk.RootIno, "orphan.bin", 0o100644, 0, 0)
 	require.NoError(t, err)
-	orphanIno := orphanCreate.Msg.GetInode().GetIno()
+	orphanIno := orphanInode.Ino
 	orphanPayload := bytes.Repeat([]byte{0xEE}, 64*1024)
-	_, err = client.Write(ctx, connect.NewRequest(&storagev1.WriteRequest{
-		DiskId: diskID,
-		Branch: testutil.DefaultBranch,
-		Epoch:  mainEpoch,
-		Ino:    orphanIno,
-		Offset: 0,
-		Data:   orphanPayload,
-	}))
+	_, _, err = mainWS.Client.WriteWithOptions(ctx, orphanIno, 0, orphanPayload, disk.WriteOptions{})
 	require.NoError(t, err)
-	_, err = client.Unlink(ctx, connect.NewRequest(&storagev1.UnlinkRequest{
-		DiskId:       diskID,
-		Branch:       testutil.DefaultBranch,
-		Epoch:        mainEpoch,
-		ParentIno:    1,
-		Name:         []byte("orphan.bin"),
-		OpenInClient: new(true),
-	}))
-	require.NoError(t, err)
+	require.NoError(t, mainWS.Client.Unlink(ctx, disk.RootIno, "orphan.bin", true))
 
 	forkResp, err := client.ForkBranch(ctx, connect.NewRequest(&storagev1.ForkBranchRequest{
 		DiskId:       diskID,
@@ -605,108 +491,44 @@ func TestStorageLive_OnlineForkBranchIsolationAndOrphanPreservation(t *testing.T
 	require.Equal(t, baseCmtResp.Msg.GetCommit().GetCommitId(), forkResp.Msg.GetBranch().GetHeadCommitId())
 
 	mainMutated := []byte("MAIN-NEW-PAYLOAD-AFTER-FORK")
-	_, err = client.Write(ctx, connect.NewRequest(&storagev1.WriteRequest{
-		DiskId: diskID,
-		Branch: testutil.DefaultBranch,
-		Epoch:  mainEpoch,
-		Ino:    sharedIno,
-		Offset: 0,
-		Data:   mainMutated,
-	}))
+	_, _, err = mainWS.Client.WriteWithOptions(ctx, sharedIno, 0, mainMutated, disk.WriteOptions{})
 	require.NoError(t, err)
 
-	orphanRead, err := client.Read(ctx, connect.NewRequest(&storagev1.ReadRequest{
-		DiskId: diskID,
-		Branch: testutil.DefaultBranch,
-		Ino:    orphanIno,
-		Offset: 0,
-		Size:   uint32(len(orphanPayload)),
-	}))
+	orphanRead, err := mainWS.Client.ReadInto(ctx, orphanIno, 0, len(orphanPayload), nil)
 	require.NoError(t, err)
-	require.Equal(t, orphanPayload, orphanRead.Msg.GetData())
+	require.Equal(t, orphanPayload, orphanRead)
 
-	_, featOrphanErr := client.GetAttr(ctx, connect.NewRequest(&storagev1.GetAttrRequest{
-		DiskId: diskID,
-		Branch: "feat",
-		Ino:    orphanIno,
-	}))
-	testutil.RequireConnectError(t, featOrphanErr, connect.CodeNotFound, "ENOENT")
+	featWS := testutil.OpenWSChan(ctx, t, diskID, "feat", false, false)
 
-	featMount, err := client.MountBranch(ctx, connect.NewRequest(&storagev1.MountBranchRequest{
-		DiskId: diskID,
-		Branch: "feat",
-	}))
+	_, featOrphanErr := featWS.Client.GetAttr(ctx, orphanIno)
+	require.ErrorIs(t, featOrphanErr, disk.ErrNotFound)
+
+	_, featSharedInode, err := featWS.Client.Lookup(ctx, disk.RootIno, "shared.bin")
 	require.NoError(t, err)
-	featEpoch := featMount.Msg.GetEpoch()
-
-	featLookup, err := client.Lookup(ctx, connect.NewRequest(&storagev1.LookupRequest{
-		DiskId:    diskID,
-		Branch:    "feat",
-		ParentIno: 1,
-		Name:      []byte("shared.bin"),
-	}))
+	featRead, err := featWS.Client.ReadInto(ctx, featSharedInode.Ino, 0, len(sharedPayload), nil)
 	require.NoError(t, err)
-	featRead, err := client.Read(ctx, connect.NewRequest(&storagev1.ReadRequest{
-		DiskId: diskID,
-		Branch: "feat",
-		Ino:    featLookup.Msg.GetInode().GetIno(),
-		Offset: 0,
-		Size:   uint32(len(sharedPayload)),
-	}))
+	require.Equal(t, sharedPayload, featRead)
+
+	mainNewFile, err := mainWS.Client.Create(ctx, disk.RootIno, "main-only.txt", 0o100644, 0, 0)
 	require.NoError(t, err)
-	require.Equal(t, sharedPayload, featRead.Msg.GetData())
-
-	mainNewFile, err := client.Create(ctx, connect.NewRequest(&storagev1.CreateRequest{
-		DiskId:    diskID,
-		Branch:    testutil.DefaultBranch,
-		Epoch:     mainEpoch,
-		ParentIno: 1,
-		Name:      []byte("main-only.txt"),
-		Mode:      0o100644,
-	}))
+	featNewFile, err := featWS.Client.Create(ctx, disk.RootIno, "feat-only.txt", 0o100644, 0, 0)
 	require.NoError(t, err)
-	featNewFile, err := client.Create(ctx, connect.NewRequest(&storagev1.CreateRequest{
-		DiskId:    diskID,
-		Branch:    "feat",
-		Epoch:     featEpoch,
-		ParentIno: 1,
-		Name:      []byte("feat-only.txt"),
-		Mode:      0o100644,
-	}))
-	require.NoError(t, err)
-	require.NotEqual(t, mainNewFile.Msg.GetInode().GetIno(), featNewFile.Msg.GetInode().GetIno())
+	require.NotEqual(t, mainNewFile.Ino, featNewFile.Ino)
 
-	_, featMissingMainErr := client.Lookup(ctx, connect.NewRequest(&storagev1.LookupRequest{
-		DiskId:    diskID,
-		Branch:    "feat",
-		ParentIno: 1,
-		Name:      []byte("main-only.txt"),
-	}))
-	testutil.RequireConnectError(t, featMissingMainErr, connect.CodeNotFound, "ENOENT")
+	_, _, featMissingMainErr := featWS.Client.Lookup(ctx, disk.RootIno, "main-only.txt")
+	require.ErrorIs(t, featMissingMainErr, disk.ErrNotFound)
 
-	_, mainMissingFeatErr := client.Lookup(ctx, connect.NewRequest(&storagev1.LookupRequest{
-		DiskId:    diskID,
-		Branch:    testutil.DefaultBranch,
-		ParentIno: 1,
-		Name:      []byte("feat-only.txt"),
-	}))
-	testutil.RequireConnectError(t, mainMissingFeatErr, connect.CodeNotFound, "ENOENT")
+	_, _, mainMissingFeatErr := mainWS.Client.Lookup(ctx, disk.RootIno, "feat-only.txt")
+	require.ErrorIs(t, mainMissingFeatErr, disk.ErrNotFound)
 
+	mainMountID := mainWS.Mount.Mount.ID
+	require.NoError(t, mainWS.Close(ctx))
 	_, err = client.UnmountBranch(ctx, connect.NewRequest(&storagev1.UnmountBranchRequest{
 		DiskId:  diskID,
-		MountId: mainMount.Msg.GetMountId(),
+		MountId: mainMountID,
 	}))
 	require.NoError(t, err)
-	_, err = client.UnmountBranch(ctx, connect.NewRequest(&storagev1.UnmountBranchRequest{
-		DiskId:  diskID,
-		MountId: mainMount.Msg.GetMountId(),
-	}))
-	require.NoError(t, err)
-	_, err = client.UnmountBranch(ctx, connect.NewRequest(&storagev1.UnmountBranchRequest{
-		DiskId:  diskID,
-		MountId: featMount.Msg.GetMountId(),
-	}))
-	require.NoError(t, err)
+	require.NoError(t, featWS.Close(ctx))
 }
 
 func TestStorageLive_CreateTmpfileLinkPromotionAndOrphanSweepOnRemount(t *testing.T) {
@@ -722,160 +544,70 @@ func TestStorageLive_CreateTmpfileLinkPromotionAndOrphanSweepOnRemount(t *testin
 	diskID := created.Msg.GetDisk().GetDiskId()
 	registerDiskCleanup(t, client, diskID)
 
-	mount1, err := client.MountBranch(ctx, connect.NewRequest(&storagev1.MountBranchRequest{
-		DiskId: diskID,
-		Branch: testutil.DefaultBranch,
-	}))
-	require.NoError(t, err)
-	epoch1 := mount1.Msg.GetEpoch()
+	ws1 := testutil.OpenWSChan(ctx, t, diskID, testutil.DefaultBranch, false, false)
+	epoch1 := ws1.Mount.Mount.WriterEpoch
 	require.Positive(t, epoch1)
 
-	linkableResp, err := client.CreateTmpfile(ctx, connect.NewRequest(&storagev1.CreateTmpfileRequest{
-		DiskId:    diskID,
-		Branch:    testutil.DefaultBranch,
-		Epoch:     epoch1,
-		ParentIno: 1,
-		Mode:      0o100644,
-		Exclusive: false,
-	}))
+	linkableInode, err := ws1.Client.CreateTmpfile(ctx, disk.RootIno, 0o100644, 0, 0, false)
 	require.NoError(t, err)
-	linkableIno := linkableResp.Msg.GetInode().GetIno()
+	linkableIno := linkableInode.Ino
 	require.NotZero(t, linkableIno)
-	require.Zero(t, linkableResp.Msg.GetInode().GetAttr().GetNlink())
-	require.Equal(t, uint32(0o100644), linkableResp.Msg.GetInode().GetAttr().GetMode())
+	require.Zero(t, linkableInode.Nlink)
+	require.Equal(t, uint32(0o100644), linkableInode.Mode)
 
 	linkablePayload := bytes.Repeat([]byte{0xA5}, 8192)
-	writeResp, err := client.Write(ctx, connect.NewRequest(&storagev1.WriteRequest{
-		DiskId: diskID,
-		Branch: testutil.DefaultBranch,
-		Epoch:  epoch1,
-		Ino:    linkableIno,
-		Offset: 0,
-		Data:   linkablePayload,
-	}))
+	written, _, err := ws1.Client.WriteWithOptions(ctx, linkableIno, 0, linkablePayload, disk.WriteOptions{})
 	require.NoError(t, err)
-	require.Equal(t, uint32(len(linkablePayload)), writeResp.Msg.GetSize())
+	require.Equal(t, len(linkablePayload), written)
 
-	readResp, err := client.Read(ctx, connect.NewRequest(&storagev1.ReadRequest{
-		DiskId: diskID,
-		Branch: testutil.DefaultBranch,
-		Ino:    linkableIno,
-		Offset: 0,
-		Size:   uint32(len(linkablePayload)),
-	}))
+	readBack, err := ws1.Client.ReadInto(ctx, linkableIno, 0, len(linkablePayload), nil)
 	require.NoError(t, err)
-	require.Equal(t, linkablePayload, readResp.Msg.GetData())
+	require.Equal(t, linkablePayload, readBack)
 
-	linkResp, err := client.Link(ctx, connect.NewRequest(&storagev1.LinkRequest{
-		DiskId:       diskID,
-		Branch:       testutil.DefaultBranch,
-		Epoch:        epoch1,
-		Ino:          linkableIno,
-		NewParentIno: 1,
-		NewName:      []byte("promoted.bin"),
-	}))
+	linkedInode, err := ws1.Client.Link(ctx, linkableIno, disk.RootIno, "promoted.bin")
 	require.NoError(t, err)
-	require.Equal(t, linkableIno, linkResp.Msg.GetInode().GetIno())
-	require.Equal(t, uint32(1), linkResp.Msg.GetInode().GetAttr().GetNlink())
+	require.Equal(t, linkableIno, linkedInode.Ino)
+	require.Equal(t, uint32(1), linkedInode.Nlink)
 
-	lookupResp, err := client.Lookup(ctx, connect.NewRequest(&storagev1.LookupRequest{
-		DiskId:    diskID,
-		Branch:    testutil.DefaultBranch,
-		ParentIno: 1,
-		Name:      []byte("promoted.bin"),
-	}))
+	_, lookupInode, err := ws1.Client.Lookup(ctx, disk.RootIno, "promoted.bin")
 	require.NoError(t, err)
-	require.Equal(t, linkableIno, lookupResp.Msg.GetInode().GetIno())
-	require.Equal(t, uint32(1), lookupResp.Msg.GetInode().GetAttr().GetNlink())
-	require.Equal(t, uint64(len(linkablePayload)), lookupResp.Msg.GetInode().GetAttr().GetSize())
+	require.Equal(t, linkableIno, lookupInode.Ino)
+	require.Equal(t, uint32(1), lookupInode.Nlink)
+	require.Equal(t, uint64(len(linkablePayload)), lookupInode.Size)
 
-	exclResp, err := client.CreateTmpfile(ctx, connect.NewRequest(&storagev1.CreateTmpfileRequest{
-		DiskId:    diskID,
-		Branch:    testutil.DefaultBranch,
-		Epoch:     epoch1,
-		ParentIno: 1,
-		Mode:      0o100600,
-		Exclusive: true,
-	}))
+	exclInode, err := ws1.Client.CreateTmpfile(ctx, disk.RootIno, 0o100600, 0, 0, true)
 	require.NoError(t, err)
-	exclIno := exclResp.Msg.GetInode().GetIno()
+	exclIno := exclInode.Ino
 	require.NotZero(t, exclIno)
-	require.Zero(t, exclResp.Msg.GetInode().GetAttr().GetNlink())
+	require.Zero(t, exclInode.Nlink)
 
 	exclPayload := bytes.Repeat([]byte{0x5B}, 4096)
-	_, err = client.Write(ctx, connect.NewRequest(&storagev1.WriteRequest{
-		DiskId: diskID,
-		Branch: testutil.DefaultBranch,
-		Epoch:  epoch1,
-		Ino:    exclIno,
-		Offset: 0,
-		Data:   exclPayload,
-	}))
+	_, _, err = ws1.Client.WriteWithOptions(ctx, exclIno, 0, exclPayload, disk.WriteOptions{})
 	require.NoError(t, err)
 
-	_, linkExclErr := client.Link(ctx, connect.NewRequest(&storagev1.LinkRequest{
-		DiskId:       diskID,
-		Branch:       testutil.DefaultBranch,
-		Epoch:        epoch1,
-		Ino:          exclIno,
-		NewParentIno: 1,
-		NewName:      []byte("exclusive.bin"),
-	}))
-	testutil.RequireConnectError(t, linkExclErr, connect.CodeNotFound, "ENOENT")
+	_, linkExclErr := ws1.Client.Link(ctx, exclIno, disk.RootIno, "exclusive.bin")
+	require.ErrorIs(t, linkExclErr, disk.ErrNotFound)
 
-	_, err = client.ReclaimOrphan(ctx, connect.NewRequest(&storagev1.ReclaimOrphanRequest{
-		DiskId: diskID,
-		Branch: testutil.DefaultBranch,
-		Epoch:  epoch1,
-		Ino:    exclIno,
-	}))
+	require.NoError(t, ws1.Client.PurgeOrphanInode(ctx, exclIno))
+
+	_, err = ws1.Client.GetAttr(ctx, exclIno)
+	require.ErrorIs(t, err, disk.ErrNotFound)
+
+	lingeringInode, err := ws1.Client.CreateTmpfile(ctx, disk.RootIno, 0o100600, 0, 0, false)
 	require.NoError(t, err)
-
-	_, err = client.GetAttr(ctx, connect.NewRequest(&storagev1.GetAttrRequest{
-		DiskId: diskID,
-		Branch: testutil.DefaultBranch,
-		Ino:    exclIno,
-	}))
-	testutil.RequireConnectError(t, err, connect.CodeNotFound, "ENOENT")
-
-	lingeringResp, err := client.CreateTmpfile(ctx, connect.NewRequest(&storagev1.CreateTmpfileRequest{
-		DiskId:    diskID,
-		Branch:    testutil.DefaultBranch,
-		Epoch:     epoch1,
-		ParentIno: 1,
-		Mode:      0o100600,
-		Exclusive: false,
-	}))
-	require.NoError(t, err)
-	lingeringIno := lingeringResp.Msg.GetInode().GetIno()
+	lingeringIno := lingeringInode.Ino
 	require.NotZero(t, lingeringIno)
 
-	_, err = client.Write(ctx, connect.NewRequest(&storagev1.WriteRequest{
-		DiskId: diskID,
-		Branch: testutil.DefaultBranch,
-		Epoch:  epoch1,
-		Ino:    lingeringIno,
-		Offset: 0,
-		Data:   bytes.Repeat([]byte{0x7C}, 2048),
-	}))
+	_, _, err = ws1.Client.WriteWithOptions(ctx, lingeringIno, 0, bytes.Repeat([]byte{0x7C}, 2048), disk.WriteOptions{})
 	require.NoError(t, err)
 
-	mount2, err := client.MountBranch(ctx, connect.NewRequest(&storagev1.MountBranchRequest{
-		DiskId: diskID,
-		Branch: testutil.DefaultBranch,
-		Force:  true,
-	}))
-	require.NoError(t, err)
-	require.Equal(t, epoch1+1, mount2.Msg.GetEpoch())
+	ws2 := testutil.OpenWSChan(ctx, t, diskID, testutil.DefaultBranch, false, true)
+	require.Equal(t, epoch1+1, ws2.Mount.Mount.WriterEpoch)
 
-	_, err = client.GetAttr(ctx, connect.NewRequest(&storagev1.GetAttrRequest{
-		DiskId: diskID,
-		Branch: testutil.DefaultBranch,
-		Ino:    lingeringIno,
-	}))
-	testutil.RequireConnectError(t, err, connect.CodeNotFound, "ENOENT")
+	_, err = ws2.Client.GetAttr(ctx, lingeringIno)
+	require.ErrorIs(t, err, disk.ErrNotFound)
 
-	promotedRead, err := client.Read(ctx, connect.NewRequest(&storagev1.ReadRequest{
+	promotedRead, err := client.ReadBranchNode(ctx, connect.NewRequest(&storagev1.ReadBranchNodeRequest{
 		DiskId: diskID,
 		Branch: testutil.DefaultBranch,
 		Ino:    linkableIno,
@@ -884,6 +616,7 @@ func TestStorageLive_CreateTmpfileLinkPromotionAndOrphanSweepOnRemount(t *testin
 	}))
 	require.NoError(t, err)
 	require.Equal(t, linkablePayload, promotedRead.Msg.GetData())
+	require.True(t, promotedRead.Msg.GetEof())
 }
 
 func TestStorageLive_Step28_30_31_MetadataQuotaExt4StatFSInstantUsedBytesAndGC(t *testing.T) {
@@ -907,39 +640,19 @@ func TestStorageLive_Step28_30_31_MetadataQuotaExt4StatFSInstantUsedBytesAndGC(t
 	diskID := created.Msg.GetDisk().GetDiskId()
 	registerDiskCleanup(t, client, diskID)
 
-	mount, err := client.MountBranch(ctx, connect.NewRequest(&storagev1.MountBranchRequest{
-		DiskId: diskID,
-		Branch: testutil.DefaultBranch,
-	}))
-	require.NoError(t, err)
-	epoch := mount.Msg.GetEpoch()
+	mainWS := testutil.OpenWSChan(ctx, t, diskID, testutil.DefaultBranch, false, false)
 
 	payload := bytes.Repeat([]byte{0x5A, 0xA5, 0x3C, 0xC3}, int(chunkSize/4))
-	createAndWrite := func(branch string, writeEpoch uint64, name string, size uint64) uint64 {
+	createAndWrite := func(ws *testutil.WSChanSession, name string, size uint64) uint64 {
 		t.Helper()
-		cResp, cErr := client.Create(ctx, connect.NewRequest(&storagev1.CreateRequest{
-			DiskId:    diskID,
-			Branch:    branch,
-			ParentIno: 1,
-			Name:      []byte(name),
-			Mode:      0o100644,
-			Epoch:     writeEpoch,
-		}))
+		inode, cErr := ws.Client.Create(ctx, disk.RootIno, name, 0o100644, 0, 0)
 		require.NoError(t, cErr)
-		ino := cResp.Msg.GetInode().GetIno()
 		for off := uint64(0); off < size; off += chunkSize {
 			n := min(chunkSize, size-off)
-			_, wErr := client.Write(ctx, connect.NewRequest(&storagev1.WriteRequest{
-				DiskId: diskID,
-				Branch: branch,
-				Ino:    ino,
-				Offset: off,
-				Data:   payload[:n],
-				Epoch:  writeEpoch,
-			}))
+			_, _, wErr := ws.Client.WriteWithOptions(ctx, inode.Ino, int64(off), payload[:n], disk.WriteOptions{})
 			require.NoError(t, wErr)
 		}
-		return ino
+		return inode.Ino
 	}
 
 	assertDiskUsed := func(want uint64) {
@@ -949,73 +662,37 @@ func TestStorageLive_Step28_30_31_MetadataQuotaExt4StatFSInstantUsedBytesAndGC(t
 		require.Equal(t, want, got.Msg.GetDisk().GetUsedBytes())
 	}
 
-	createAndWrite(testutil.DefaultBranch, epoch, "temp.bin", oneMiB)
+	createAndWrite(mainWS, "temp.bin", oneMiB)
 	assertDiskUsed(oneMiB)
-	_, err = client.Unlink(ctx, connect.NewRequest(&storagev1.UnlinkRequest{
-		DiskId:    diskID,
-		Branch:    testutil.DefaultBranch,
-		ParentIno: 1,
-		Name:      []byte("temp.bin"),
-		Epoch:     epoch,
-	}))
-	require.NoError(t, err)
+	require.NoError(t, mainWS.Client.Unlink(ctx, disk.RootIno, "temp.bin", false))
 	assertDiskUsed(0)
 
-	createAndWrite(testutil.DefaultBranch, epoch, "a.bin", twoMiB)
-	bIno := createAndWrite(testutil.DefaultBranch, epoch, "b.bin", oneMiB)
+	createAndWrite(mainWS, "a.bin", twoMiB)
+	bIno := createAndWrite(mainWS, "b.bin", oneMiB)
 	assertDiskUsed(threeMiB)
 
-	stBeforeFull, err := client.StatFS(ctx, connect.NewRequest(&storagev1.StatFSRequest{
-		DiskId: diskID,
-		Branch: testutil.DefaultBranch,
-		Ino:    1,
-	}))
+	stBeforeFull, err := mainWS.Client.StatFS(ctx)
 	require.NoError(t, err)
-	frsize := uint64(stBeforeFull.Msg.GetFrsize())
-	require.Equal(t, quotaBytes, stBeforeFull.Msg.GetTotalBytes())
-	require.Equal(t, threeMiB, stBeforeFull.Msg.GetUsedBytes())
-	require.Equal(t, oneMiB, stBeforeFull.Msg.GetAvailBytes())
-	require.Equal(t, quotaBytes, stBeforeFull.Msg.GetBlocks()*frsize)
-	require.Equal(t, threeMiB, (stBeforeFull.Msg.GetBlocks()-stBeforeFull.Msg.GetBfree())*frsize)
-	require.Equal(t, oneMiB, stBeforeFull.Msg.GetBavail()*frsize)
+	frsize := uint64(stBeforeFull.Frsize)
+	require.Equal(t, quotaBytes, stBeforeFull.TotalBytes)
+	require.Equal(t, threeMiB, stBeforeFull.UsedBytes)
+	require.Equal(t, oneMiB, stBeforeFull.AvailBytes)
+	require.Equal(t, quotaBytes, stBeforeFull.Blocks*frsize)
+	require.Equal(t, threeMiB, (stBeforeFull.Blocks-stBeforeFull.Bfree)*frsize)
+	require.Equal(t, oneMiB, stBeforeFull.Bavail*frsize)
 
-	createAndWrite(testutil.DefaultBranch, epoch, "c.bin", oneMiB)
+	createAndWrite(mainWS, "c.bin", oneMiB)
 	assertDiskUsed(quotaBytes)
 
-	overflowResp, err := client.Create(ctx, connect.NewRequest(&storagev1.CreateRequest{
-		DiskId:    diskID,
-		Branch:    testutil.DefaultBranch,
-		ParentIno: 1,
-		Name:      []byte("overflow.bin"),
-		Mode:      0o100644,
-		Epoch:     epoch,
-	}))
+	overflowInode, err := mainWS.Client.Create(ctx, disk.RootIno, "overflow.bin", 0o100644, 0, 0)
 	require.NoError(t, err)
-	_, overflowErr := client.Write(ctx, connect.NewRequest(&storagev1.WriteRequest{
-		DiskId: diskID,
-		Branch: testutil.DefaultBranch,
-		Ino:    overflowResp.Msg.GetInode().GetIno(),
-		Offset: 0,
-		Data:   payload,
-		Epoch:  epoch,
-	}))
-	testutil.RequireConnectError(t, overflowErr, connect.CodeResourceExhausted, "ENOSPC")
+	_, _, overflowErr := mainWS.Client.WriteWithOptions(ctx, overflowInode.Ino, 0, payload, disk.WriteOptions{})
+	require.ErrorIs(t, overflowErr, disk.ErrNoSpace)
 
-	_, err = client.Write(ctx, connect.NewRequest(&storagev1.WriteRequest{
-		DiskId: diskID,
-		Branch: testutil.DefaultBranch,
-		Ino:    bIno,
-		Offset: 0,
-		Data:   payload,
-		Epoch:  epoch,
-	}))
+	_, _, err = mainWS.Client.WriteWithOptions(ctx, bIno, 0, payload, disk.WriteOptions{})
 	require.NoError(t, err)
 
-	_, err = client.UnmountBranch(ctx, connect.NewRequest(&storagev1.UnmountBranchRequest{
-		DiskId:  diskID,
-		MountId: mount.Msg.GetMountId(),
-	}))
-	require.NoError(t, err)
+	require.NoError(t, mainWS.Close(ctx))
 
 	cFullResp, err := client.CreateCommit(ctx, connect.NewRequest(&storagev1.CreateCommitRequest{
 		DiskId:  diskID,
@@ -1025,40 +702,20 @@ func TestStorageLive_Step28_30_31_MetadataQuotaExt4StatFSInstantUsedBytesAndGC(t
 	require.NoError(t, err)
 	initCommitID := cFullResp.Msg.GetCommit().GetParentId()
 
-	mount, err = client.MountBranch(ctx, connect.NewRequest(&storagev1.MountBranchRequest{
-		DiskId: diskID,
-		Branch: testutil.DefaultBranch,
-	}))
-	require.NoError(t, err)
-	epoch = mount.Msg.GetEpoch()
+	mainWS = testutil.OpenWSChan(ctx, t, diskID, testutil.DefaultBranch, false, false)
 
-	_, err = client.Unlink(ctx, connect.NewRequest(&storagev1.UnlinkRequest{
-		DiskId:    diskID,
-		Branch:    testutil.DefaultBranch,
-		ParentIno: 1,
-		Name:      []byte("a.bin"),
-		Epoch:     epoch,
-	}))
-	require.NoError(t, err)
+	require.NoError(t, mainWS.Client.Unlink(ctx, disk.RootIno, "a.bin", false))
 
-	stAfterUnlink, err := client.StatFS(ctx, connect.NewRequest(&storagev1.StatFSRequest{
-		DiskId: diskID,
-		Branch: testutil.DefaultBranch,
-		Ino:    1,
-	}))
+	stAfterUnlink, err := mainWS.Client.StatFS(ctx)
 	require.NoError(t, err)
-	require.Equal(t, quotaBytes, stAfterUnlink.Msg.GetTotalBytes())
-	require.Equal(t, quotaBytes, stAfterUnlink.Msg.GetUsedBytes())
-	require.Zero(t, stAfterUnlink.Msg.GetAvailBytes())
-	require.Equal(t, quotaBytes, (stAfterUnlink.Msg.GetBlocks()-stAfterUnlink.Msg.GetBfree())*frsize)
-	require.Zero(t, stAfterUnlink.Msg.GetBavail())
+	require.Equal(t, quotaBytes, stAfterUnlink.TotalBytes)
+	require.Equal(t, quotaBytes, stAfterUnlink.UsedBytes)
+	require.Zero(t, stAfterUnlink.AvailBytes)
+	require.Equal(t, quotaBytes, (stAfterUnlink.Blocks-stAfterUnlink.Bfree)*frsize)
+	require.Zero(t, stAfterUnlink.Bavail)
 	assertDiskUsed(quotaBytes)
 
-	_, err = client.UnmountBranch(ctx, connect.NewRequest(&storagev1.UnmountBranchRequest{
-		DiskId:  diskID,
-		MountId: mount.Msg.GetMountId(),
-	}))
-	require.NoError(t, err)
+	require.NoError(t, mainWS.Close(ctx))
 
 	_, err = client.ResetBranch(ctx, connect.NewRequest(&storagev1.ResetBranchRequest{
 		DiskId:         diskID,
@@ -1075,15 +732,13 @@ func TestStorageLive_Step28_30_31_MetadataQuotaExt4StatFSInstantUsedBytesAndGC(t
 	require.Equal(t, uint32(1), pruneResp.Msg.GetReclaimedCount())
 	assertDiskUsed(0)
 
-	stAfterPrune, err := client.StatFS(ctx, connect.NewRequest(&storagev1.StatFSRequest{
-		DiskId: diskID,
-		Branch: testutil.DefaultBranch,
-		Ino:    1,
-	}))
+	roWS := testutil.OpenWSChan(ctx, t, diskID, testutil.DefaultBranch, true, false)
+	stAfterPrune, err := roWS.Client.StatFS(ctx)
 	require.NoError(t, err)
-	require.Equal(t, quotaBytes, stAfterPrune.Msg.GetTotalBytes())
-	require.Zero(t, stAfterPrune.Msg.GetUsedBytes())
-	require.Equal(t, quotaBytes, stAfterPrune.Msg.GetAvailBytes())
+	require.Equal(t, quotaBytes, stAfterPrune.TotalBytes)
+	require.Zero(t, stAfterPrune.UsedBytes)
+	require.Equal(t, quotaBytes, stAfterPrune.AvailBytes)
+	require.NoError(t, roWS.Close(ctx))
 
 	_, err = client.ForkBranch(ctx, connect.NewRequest(&storagev1.ForkBranchRequest{
 		DiskId:       diskID,
@@ -1092,19 +747,11 @@ func TestStorageLive_Step28_30_31_MetadataQuotaExt4StatFSInstantUsedBytesAndGC(t
 	}))
 	require.NoError(t, err)
 
-	featMnt, err := client.MountBranch(ctx, connect.NewRequest(&storagev1.MountBranchRequest{
-		DiskId: diskID,
-		Branch: "feat-drop",
-	}))
-	require.NoError(t, err)
-	createAndWrite("feat-drop", featMnt.Msg.GetEpoch(), "feat.bin", oneMiB)
+	featWS := testutil.OpenWSChan(ctx, t, diskID, "feat-drop", false, false)
+	createAndWrite(featWS, "feat.bin", oneMiB)
 	assertDiskUsed(oneMiB)
 
-	_, err = client.UnmountBranch(ctx, connect.NewRequest(&storagev1.UnmountBranchRequest{
-		DiskId:  diskID,
-		MountId: featMnt.Msg.GetMountId(),
-	}))
-	require.NoError(t, err)
+	require.NoError(t, featWS.Close(ctx))
 
 	_, err = client.DeleteBranch(ctx, connect.NewRequest(&storagev1.DeleteBranchRequest{
 		DiskId: diskID,

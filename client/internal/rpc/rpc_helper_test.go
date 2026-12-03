@@ -200,10 +200,7 @@ func (c *fakeClock) WithDeadline(parent context.Context, deadline time.Time) (co
 }
 
 func newInMemoryHTTPClient(h storagev1connect.StorageServiceHandler) *http.Client {
-	path, connectHandler := storagev1connect.NewStorageServiceHandler(
-		h,
-		connect.WithCodec(newProtoBinaryCodec()),
-	)
+	path, connectHandler := storagev1connect.NewStorageServiceHandler(h)
 	mux := http.NewServeMux()
 	mux.Handle(path, connectHandler)
 	return &http.Client{
@@ -264,7 +261,7 @@ type scriptedReadHandler struct {
 	storagev1connect.UnimplementedStorageServiceHandler
 
 	mu              sync.Mutex
-	steps           []func(ctx context.Context, req *connect.Request[storagev1.ReadRequest]) (*connect.Response[storagev1.ReadResponse], error)
+	steps           []func(ctx context.Context, req *connect.Request[storagev1.ReadBranchNodeRequest]) (*connect.Response[storagev1.ReadBranchNodeResponse], error)
 	calls           int
 	lastAuth        string
 	lastAcceptEnc   string
@@ -273,7 +270,7 @@ type scriptedReadHandler struct {
 	onCall          func()
 }
 
-func (h *scriptedReadHandler) Read(ctx context.Context, req *connect.Request[storagev1.ReadRequest]) (*connect.Response[storagev1.ReadResponse], error) {
+func (h *scriptedReadHandler) ReadBranchNode(ctx context.Context, req *connect.Request[storagev1.ReadBranchNodeRequest]) (*connect.Response[storagev1.ReadBranchNodeResponse], error) {
 	h.mu.Lock()
 	idx := h.calls
 	h.calls++
@@ -281,7 +278,7 @@ func (h *scriptedReadHandler) Read(ctx context.Context, req *connect.Request[sto
 	h.lastAcceptEnc = req.Header().Get("Accept-Encoding")
 	h.lastRequestID = req.Header().Get(HeaderRequestID)
 	h.lastTraceparent = req.Header().Get("Traceparent")
-	var step func(context.Context, *connect.Request[storagev1.ReadRequest]) (*connect.Response[storagev1.ReadResponse], error)
+	var step func(context.Context, *connect.Request[storagev1.ReadBranchNodeRequest]) (*connect.Response[storagev1.ReadBranchNodeResponse], error)
 	if idx < len(h.steps) {
 		step = h.steps[idx]
 	} else if len(h.steps) > 0 {
@@ -296,10 +293,10 @@ func (h *scriptedReadHandler) Read(ctx context.Context, req *connect.Request[sto
 	if step != nil {
 		return step(ctx, req)
 	}
-	return connect.NewResponse(&storagev1.ReadResponse{Data: []byte("ok")}), nil
+	return connect.NewResponse(&storagev1.ReadBranchNodeResponse{Data: []byte("ok"), Eof: true}), nil
 }
 
-func (h *scriptedReadHandler) Write(_ context.Context, req *connect.Request[storagev1.WriteRequest]) (*connect.Response[storagev1.WriteResponse], error) {
+func (h *scriptedReadHandler) CreateCommit(_ context.Context, req *connect.Request[storagev1.CreateCommitRequest]) (*connect.Response[storagev1.CreateCommitResponse], error) {
 	h.mu.Lock()
 	idx := h.calls
 	h.calls++
@@ -307,7 +304,7 @@ func (h *scriptedReadHandler) Write(_ context.Context, req *connect.Request[stor
 	h.lastAcceptEnc = req.Header().Get("Accept-Encoding")
 	h.lastRequestID = req.Header().Get(HeaderRequestID)
 	h.lastTraceparent = req.Header().Get("Traceparent")
-	var step func(context.Context, *connect.Request[storagev1.ReadRequest]) (*connect.Response[storagev1.ReadResponse], error)
+	var step func(context.Context, *connect.Request[storagev1.ReadBranchNodeRequest]) (*connect.Response[storagev1.ReadBranchNodeResponse], error)
 	if idx < len(h.steps) {
 		step = h.steps[idx]
 	} else if len(h.steps) > 0 {
@@ -316,12 +313,39 @@ func (h *scriptedReadHandler) Write(_ context.Context, req *connect.Request[stor
 	h.mu.Unlock()
 
 	if step != nil {
-		_, err := step(context.Background(), connect.NewRequest(&storagev1.ReadRequest{}))
+		_, err := step(context.Background(), connect.NewRequest(&storagev1.ReadBranchNodeRequest{}))
 		if err != nil {
 			return nil, err
 		}
 	}
-	return connect.NewResponse(&storagev1.WriteResponse{Size: uint32(len(req.Msg.GetData()))}), nil
+	return connect.NewResponse(&storagev1.CreateCommitResponse{
+		Commit: &storagev1.Commit{CommitId: "33333333-3333-7333-8333-333333333301"},
+	}), nil
+}
+
+func (h *scriptedReadHandler) RenewMount(_ context.Context, req *connect.Request[storagev1.RenewMountRequest]) (*connect.Response[storagev1.RenewMountResponse], error) {
+	h.mu.Lock()
+	idx := h.calls
+	h.calls++
+	h.lastAuth = req.Header().Get("Authorization")
+	h.lastAcceptEnc = req.Header().Get("Accept-Encoding")
+	h.lastRequestID = req.Header().Get(HeaderRequestID)
+	h.lastTraceparent = req.Header().Get("Traceparent")
+	var step func(context.Context, *connect.Request[storagev1.ReadBranchNodeRequest]) (*connect.Response[storagev1.ReadBranchNodeResponse], error)
+	if idx < len(h.steps) {
+		step = h.steps[idx]
+	} else if len(h.steps) > 0 {
+		step = h.steps[len(h.steps)-1]
+	}
+	h.mu.Unlock()
+
+	if step != nil {
+		_, err := step(context.Background(), connect.NewRequest(&storagev1.ReadBranchNodeRequest{}))
+		if err != nil {
+			return nil, err
+		}
+	}
+	return connect.NewResponse(&storagev1.RenewMountResponse{LeaseTtlSeconds: 30}), nil
 }
 
 type recordingRoundTripper struct {
@@ -450,97 +474,6 @@ func requireSpanAttr(t *testing.T, sp *tracetest.SpanStub, key, want string) {
 }
 
 var _ sdkmetric.Reader = (*sdkmetric.ManualReader)(nil)
-
-type recordingNetConn struct {
-	mu        sync.Mutex
-	writes    [][]byte
-	failAfter int
-	failErr   error
-	closed    bool
-}
-
-func (c *recordingNetConn) Read(_ []byte) (int, error) {
-	return 0, io.EOF
-}
-
-func (c *recordingNetConn) Write(p []byte) (int, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.failErr != nil && len(c.writes) >= c.failAfter {
-		return 0, c.failErr
-	}
-	cp := make([]byte, len(p))
-	copy(cp, p)
-	c.writes = append(c.writes, cp)
-	return len(p), nil
-}
-
-func (c *recordingNetConn) Close() error {
-	c.mu.Lock()
-	c.closed = true
-	c.mu.Unlock()
-	return nil
-}
-
-func (c *recordingNetConn) LocalAddr() net.Addr                { return dummyAddr("local") }
-func (c *recordingNetConn) RemoteAddr() net.Addr               { return dummyAddr("remote") }
-func (c *recordingNetConn) SetDeadline(_ time.Time) error      { return nil }
-func (c *recordingNetConn) SetReadDeadline(_ time.Time) error  { return nil }
-func (c *recordingNetConn) SetWriteDeadline(_ time.Time) error { return nil }
-
-func (c *recordingNetConn) Writes() [][]byte {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	out := make([][]byte, len(c.writes))
-	copy(out, c.writes)
-	return out
-}
-
-func (c *recordingNetConn) IsClosed() bool {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.closed
-}
-
-type dummyAddr string
-
-func (a dummyAddr) Network() string { return "tcp" }
-func (a dummyAddr) String() string  { return string(a) }
-
-type manualCoalesceTimer struct {
-	mu       sync.Mutex
-	fn       func()
-	stopped  bool
-	resets   int
-	lastWait time.Duration
-}
-
-func (t *manualCoalesceTimer) Stop() bool {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	wasActive := !t.stopped
-	t.stopped = true
-	return wasActive
-}
-
-func (t *manualCoalesceTimer) Reset(d time.Duration) bool {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	wasActive := !t.stopped
-	t.stopped = false
-	t.resets++
-	t.lastWait = d
-	return wasActive
-}
-
-func (t *manualCoalesceTimer) Fire() {
-	t.mu.Lock()
-	fn := t.fn
-	t.mu.Unlock()
-	if fn != nil {
-		fn()
-	}
-}
 
 func startH2CHTTPServer(t *testing.T, handler http.Handler) string {
 	t.Helper()

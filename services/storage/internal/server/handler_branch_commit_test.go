@@ -29,25 +29,16 @@ func TestHandlerBranchAndCommit_FullGitModelLifecycle(t *testing.T) {
 	require.NotEmpty(t, initCommitID)
 
 	mount := env.mountBranchRW(t, diskID, mainBranch, false)
-	epoch := mount.GetEpoch()
-
-	f1, err := env.client.Create(ctx, connect.NewRequest(&storagev1.CreateRequest{
-		DiskId:    diskID,
-		Branch:    mainBranch,
-		ParentIno: disk.RootIno,
-		Name:      []byte("a.txt"),
-		Mode:      0o644,
-		Epoch:     epoch,
+	diskUUID := uuid.MustParse(diskID)
+	mainRWCtx := disk.WithWriterEpoch(ctx, mount.GetEpoch())
+	require.NoError(t, env.node.WithDisk(ctx, diskUUID, func(ds *disk.DiskStore) error {
+		f1, cErr := ds.Create(mainRWCtx, mainBranch, disk.RootIno, "a.txt", 0o644, 0, 0)
+		if cErr != nil {
+			return cErr
+		}
+		_, wErr := ds.Write(mainRWCtx, mainBranch, f1.Ino, 0, []byte("v1"))
+		return wErr
 	}))
-	require.NoError(t, err)
-	_, err = env.client.Write(ctx, connect.NewRequest(&storagev1.WriteRequest{
-		DiskId: diskID,
-		Branch: mainBranch,
-		Ino:    f1.Msg.GetInode().GetIno(),
-		Data:   []byte("v1"),
-		Epoch:  epoch,
-	}))
-	require.NoError(t, err)
 
 	_, err = env.client.CreateCommit(ctx, connect.NewRequest(&storagev1.CreateCommitRequest{
 		DiskId:  diskID,
@@ -115,23 +106,17 @@ func TestHandlerBranchAndCommit_FullGitModelLifecycle(t *testing.T) {
 	}))
 	requireConnectErr(t, err, connect.CodeAborted, "EBUSY")
 
-	f2, err := env.client.Create(ctx, connect.NewRequest(&storagev1.CreateRequest{
-		DiskId:    diskID,
-		Branch:    "feat",
-		ParentIno: disk.RootIno,
-		Name:      []byte("feat.txt"),
-		Mode:      0o644,
-		Epoch:     featMount.GetEpoch(),
+	featRWCtx := disk.WithWriterEpoch(ctx, featMount.GetEpoch())
+	var featIno uint64
+	require.NoError(t, env.node.WithDisk(ctx, diskUUID, func(ds *disk.DiskStore) error {
+		f2, cErr := ds.Create(featRWCtx, "feat", disk.RootIno, "feat.txt", 0o644, 0, 0)
+		if cErr != nil {
+			return cErr
+		}
+		featIno = f2.Ino
+		_, wErr := ds.Write(featRWCtx, "feat", featIno, 0, []byte("feat-only"))
+		return wErr
 	}))
-	require.NoError(t, err)
-	_, err = env.client.Write(ctx, connect.NewRequest(&storagev1.WriteRequest{
-		DiskId: diskID,
-		Branch: "feat",
-		Ino:    f2.Msg.GetInode().GetIno(),
-		Data:   []byte("feat-only"),
-		Epoch:  featMount.GetEpoch(),
-	}))
-	require.NoError(t, err)
 
 	_, err = env.client.UnmountBranch(ctx, connect.NewRequest(&storagev1.UnmountBranchRequest{
 		DiskId:  diskID,
@@ -161,11 +146,11 @@ func TestHandlerBranchAndCommit_FullGitModelLifecycle(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, c1.GetCommitId(), resetResp.Msg.GetBranch().GetHeadCommitId())
 
-	_, err = env.client.Lookup(ctx, connect.NewRequest(&storagev1.LookupRequest{
-		DiskId:    diskID,
-		Branch:    "feat",
-		ParentIno: disk.RootIno,
-		Name:      []byte("feat.txt"),
+	_, err = env.client.ReadBranchNode(ctx, connect.NewRequest(&storagev1.ReadBranchNodeRequest{
+		DiskId: diskID,
+		Branch: "feat",
+		Ino:    featIno,
+		Size:   64,
 	}))
 	requireConnectErr(t, err, connect.CodeNotFound, "ENOENT")
 
@@ -177,13 +162,14 @@ func TestHandlerBranchAndCommit_FullGitModelLifecycle(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, featCommitID, undoResp.Msg.GetBranch().GetHeadCommitId())
 
-	_, err = env.client.Lookup(ctx, connect.NewRequest(&storagev1.LookupRequest{
-		DiskId:    diskID,
-		Branch:    "feat",
-		ParentIno: disk.RootIno,
-		Name:      []byte("feat.txt"),
+	readFeatResp, err := env.client.ReadBranchNode(ctx, connect.NewRequest(&storagev1.ReadBranchNodeRequest{
+		DiskId: diskID,
+		Branch: "feat",
+		Ino:    featIno,
+		Size:   64,
 	}))
 	require.NoError(t, err)
+	require.Equal(t, []byte("feat-only"), readFeatResp.Msg.GetData())
 
 	_, err = env.client.DeleteBranch(ctx, connect.NewRequest(&storagev1.DeleteBranchRequest{
 		DiskId: diskID,

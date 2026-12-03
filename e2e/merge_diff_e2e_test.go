@@ -15,6 +15,7 @@ import (
 	"github.com/starsrc/bowl/e2e/testutil"
 	storagev1 "github.com/starsrc/bowl/gen/go/storage/v1"
 	"github.com/starsrc/bowl/gen/go/storage/v1/storagev1connect"
+	"github.com/starsrc/bowl/internal/disk"
 )
 
 func e2eRegisterDiskCleanup(t *testing.T, client storagev1connect.StorageServiceClient, diskID string) {
@@ -33,98 +34,62 @@ func e2eRegisterDiskCleanup(t *testing.T, client storagev1connect.StorageService
 func e2eWriteNewFile(
 	t *testing.T,
 	ctx context.Context,
-	client storagev1connect.StorageServiceClient,
-	diskID, branch string,
-	epoch uint64,
+	ws *testutil.WSChanSession,
 	name string,
 	data []byte,
 ) uint64 {
 	t.Helper()
-	createResp, err := client.Create(ctx, connect.NewRequest(&storagev1.CreateRequest{
-		DiskId:    diskID,
-		Branch:    branch,
-		ParentIno: 1,
-		Name:      []byte(name),
-		Mode:      0o100644,
-		Epoch:     epoch,
-	}))
+	inode, err := ws.Client.Create(ctx, disk.RootIno, name, 0o100644, 0, 0)
 	require.NoError(t, err)
-	ino := createResp.Msg.GetInode().GetIno()
 	if len(data) > 0 {
-		_, err = client.Write(ctx, connect.NewRequest(&storagev1.WriteRequest{
-			DiskId: diskID,
-			Branch: branch,
-			Ino:    ino,
-			Offset: 0,
-			Data:   data,
-			Epoch:  epoch,
-		}))
+		_, _, err = ws.Client.WriteWithOptions(ctx, inode.Ino, 0, data, disk.WriteOptions{})
 		require.NoError(t, err)
 	}
-	return ino
+	return inode.Ino
 }
 
 func e2eOverwriteFile(
 	t *testing.T,
 	ctx context.Context,
-	client storagev1connect.StorageServiceClient,
-	diskID, branch string,
-	epoch uint64,
+	ws *testutil.WSChanSession,
 	name string,
 	data []byte,
 ) {
 	t.Helper()
-	lookupResp, err := client.Lookup(ctx, connect.NewRequest(&storagev1.LookupRequest{
-		DiskId:    diskID,
-		Branch:    branch,
-		ParentIno: 1,
-		Name:      []byte(name),
-	}))
+	_, inode, err := ws.Client.Lookup(ctx, disk.RootIno, name)
 	require.NoError(t, err)
-	ino := lookupResp.Msg.GetInode().GetIno()
-	_, err = client.Write(ctx, connect.NewRequest(&storagev1.WriteRequest{
-		DiskId: diskID,
-		Branch: branch,
-		Ino:    ino,
-		Offset: 0,
-		Data:   data,
-		Epoch:  epoch,
-	}))
+	_, _, err = ws.Client.WriteWithOptions(ctx, inode.Ino, 0, data, disk.WriteOptions{})
 	require.NoError(t, err)
 	size := uint64(len(data))
-	_, err = client.SetAttr(ctx, connect.NewRequest(&storagev1.SetAttrRequest{
-		DiskId: diskID,
-		Branch: branch,
-		Ino:    ino,
-		Size:   &size,
-		Epoch:  epoch,
-	}))
+	_, err = ws.Client.SetAttr(ctx, inode.Ino, disk.SetAttrReq{Size: &size})
 	require.NoError(t, err)
+}
+
+func e2eReadFileByNameAt(
+	t *testing.T,
+	ctx context.Context,
+	wsAddr, secret, diskID, branch, name string,
+) []byte {
+	t.Helper()
+	ws := testutil.OpenWSChanAt(ctx, t, wsAddr, secret, diskID, branch, true, false)
+	defer func() { require.NoError(t, ws.Close(ctx)) }()
+	_, inode, err := ws.Client.Lookup(ctx, disk.RootIno, name)
+	require.NoError(t, err)
+	if inode.Size == 0 {
+		return nil
+	}
+	data, err := ws.Client.ReadInto(ctx, inode.Ino, 0, int(inode.Size), nil)
+	require.NoError(t, err)
+	return data
 }
 
 func e2eReadFileByName(
 	t *testing.T,
 	ctx context.Context,
-	client storagev1connect.StorageServiceClient,
 	diskID, branch, name string,
 ) []byte {
 	t.Helper()
-	lookupResp, err := client.Lookup(ctx, connect.NewRequest(&storagev1.LookupRequest{
-		DiskId:    diskID,
-		Branch:    branch,
-		ParentIno: 1,
-		Name:      []byte(name),
-	}))
-	require.NoError(t, err)
-	readResp, err := client.Read(ctx, connect.NewRequest(&storagev1.ReadRequest{
-		DiskId: diskID,
-		Branch: branch,
-		Ino:    lookupResp.Msg.GetInode().GetIno(),
-		Offset: 0,
-		Size:   1024,
-	}))
-	require.NoError(t, err)
-	return readResp.Msg.GetData()
+	return e2eReadFileByNameAt(t, ctx, testutil.GetStorageWSChanAddr(), testutil.GetStorageWSChanTokenSecret(), diskID, branch, name)
 }
 
 func e2eFindBranch(
@@ -163,27 +128,14 @@ func TestE2E_DiffWorkCommitsBranchesReadCommitNodeAndThreeWayMerge(t *testing.T)
 	mainInitHead := e2eFindBranch(t, ctx, client, diskID, testutil.DefaultBranch).GetHeadCommitId()
 	require.NotEmpty(t, mainInitHead)
 
-	mainMnt, err := client.MountBranch(ctx, connect.NewRequest(&storagev1.MountBranchRequest{
-		DiskId: diskID,
-		Branch: testutil.DefaultBranch,
-	}))
-	require.NoError(t, err)
-	mainEpoch := mainMnt.Msg.GetEpoch()
-	mainMountID := mainMnt.Msg.GetMountId()
+	mainWS := testutil.OpenWSChan(ctx, t, diskID, testutil.DefaultBranch, false, false)
 
 	sharedPayload := []byte("base-shared-payload-0123456789\n")
-	sharedIno := e2eWriteNewFile(t, ctx, client, diskID, testutil.DefaultBranch, mainEpoch, "shared.txt", sharedPayload)
-	e2eWriteNewFile(t, ctx, client, diskID, testutil.DefaultBranch, mainEpoch, "ours_or_theirs.txt", []byte("base-other\n"))
-	symResp, err := client.Symlink(ctx, connect.NewRequest(&storagev1.SymlinkRequest{
-		DiskId:    diskID,
-		Branch:    testutil.DefaultBranch,
-		Epoch:     mainEpoch,
-		ParentIno: 1,
-		Name:      []byte("cfg.link"),
-		Target:    []byte("/etc/bowl/config.toml"),
-	}))
+	sharedIno := e2eWriteNewFile(t, ctx, mainWS, "shared.txt", sharedPayload)
+	e2eWriteNewFile(t, ctx, mainWS, "ours_or_theirs.txt", []byte("base-other\n"))
+	symInode, err := mainWS.Client.Symlink(ctx, disk.RootIno, "cfg.link", "/etc/bowl/config.toml", 0, 0)
 	require.NoError(t, err)
-	symIno := symResp.Msg.GetInode().GetIno()
+	symIno := symInode.Ino
 
 	workDiffBefore, err := client.DiffWork(ctx, connect.NewRequest(&storagev1.DiffWorkRequest{
 		DiskId: diskID,
@@ -194,11 +146,49 @@ func TestE2E_DiffWorkCommitsBranchesReadCommitNodeAndThreeWayMerge(t *testing.T)
 	require.Equal(t, uint64(3), workDiffBefore.Msg.GetSummary().GetAdded())
 	require.Len(t, workDiffBefore.Msg.GetEntries(), 3)
 
-	_, err = client.UnmountBranch(ctx, connect.NewRequest(&storagev1.UnmountBranchRequest{
-		DiskId:  diskID,
-		MountId: mainMountID,
+	liveChunk1, err := client.ReadBranchNode(ctx, connect.NewRequest(&storagev1.ReadBranchNodeRequest{
+		DiskId: diskID,
+		Branch: testutil.DefaultBranch,
+		Ino:    sharedIno,
+		Offset: 0,
+		Size:   10,
 	}))
 	require.NoError(t, err)
+	require.Equal(t, sharedPayload[:10], liveChunk1.Msg.GetData())
+	require.Equal(t, uint64(len(sharedPayload)), liveChunk1.Msg.GetFileSize())
+	require.False(t, liveChunk1.Msg.GetEof())
+
+	liveChunk2, err := client.ReadBranchNode(ctx, connect.NewRequest(&storagev1.ReadBranchNodeRequest{
+		DiskId: diskID,
+		Branch: testutil.DefaultBranch,
+		Ino:    sharedIno,
+		Offset: 10,
+		Size:   1024,
+	}))
+	require.NoError(t, err)
+	require.Equal(t, sharedPayload[10:], liveChunk2.Msg.GetData())
+	require.True(t, liveChunk2.Msg.GetEof())
+
+	liveSym, err := client.ReadBranchNode(ctx, connect.NewRequest(&storagev1.ReadBranchNodeRequest{
+		DiskId: diskID,
+		Branch: testutil.DefaultBranch,
+		Ino:    symIno,
+		Offset: 0,
+		Size:   1024,
+	}))
+	require.NoError(t, err)
+	require.True(t, liveSym.Msg.GetEof())
+	require.Equal(t, []byte("/etc/bowl/config.toml"), liveSym.Msg.GetSymlinkTarget())
+
+	_, liveDirErr := client.ReadBranchNode(ctx, connect.NewRequest(&storagev1.ReadBranchNodeRequest{
+		DiskId: diskID,
+		Branch: testutil.DefaultBranch,
+		Ino:    disk.RootIno,
+		Size:   64,
+	}))
+	testutil.RequireConnectError(t, liveDirErr, connect.CodeFailedPrecondition, "EISDIR")
+
+	require.NoError(t, mainWS.Close(ctx))
 
 	baseCommitResp, err := client.CreateCommit(ctx, connect.NewRequest(&storagev1.CreateCommitRequest{
 		DiskId:  diskID,
@@ -287,38 +277,18 @@ func TestE2E_DiffWorkCommitsBranchesReadCommitNodeAndThreeWayMerge(t *testing.T)
 	lcaCommitID := forkResp.Msg.GetBranch().GetHeadCommitId()
 	require.Equal(t, baseCommitID, lcaCommitID)
 
-	mainMnt, err = client.MountBranch(ctx, connect.NewRequest(&storagev1.MountBranchRequest{
-		DiskId: diskID,
-		Branch: testutil.DefaultBranch,
-	}))
-	require.NoError(t, err)
-	mainEpoch = mainMnt.Msg.GetEpoch()
-	mainMountID = mainMnt.Msg.GetMountId()
+	mainWS = testutil.OpenWSChan(ctx, t, diskID, testutil.DefaultBranch, false, false)
+	mainEpoch := mainWS.Mount.Mount.WriterEpoch
+	featWS := testutil.OpenWSChan(ctx, t, diskID, "feat", false, false)
 
-	featMnt, err := client.MountBranch(ctx, connect.NewRequest(&storagev1.MountBranchRequest{
-		DiskId: diskID,
-		Branch: "feat",
-	}))
-	require.NoError(t, err)
-	featEpoch := featMnt.Msg.GetEpoch()
-	featMountID := featMnt.Msg.GetMountId()
+	e2eOverwriteFile(t, ctx, mainWS, "shared.txt", []byte("main-edited\n"))
+	e2eOverwriteFile(t, ctx, mainWS, "ours_or_theirs.txt", []byte("main-choice\n"))
+	e2eOverwriteFile(t, ctx, featWS, "shared.txt", []byte("feat-edited\n"))
+	e2eOverwriteFile(t, ctx, featWS, "ours_or_theirs.txt", []byte("feat-choice\n"))
+	e2eWriteNewFile(t, ctx, featWS, "feat.txt", []byte("feat-added\n"))
 
-	e2eOverwriteFile(t, ctx, client, diskID, testutil.DefaultBranch, mainEpoch, "shared.txt", []byte("main-edited\n"))
-	e2eOverwriteFile(t, ctx, client, diskID, testutil.DefaultBranch, mainEpoch, "ours_or_theirs.txt", []byte("main-choice\n"))
-	e2eOverwriteFile(t, ctx, client, diskID, "feat", featEpoch, "shared.txt", []byte("feat-edited\n"))
-	e2eOverwriteFile(t, ctx, client, diskID, "feat", featEpoch, "ours_or_theirs.txt", []byte("feat-choice\n"))
-	e2eWriteNewFile(t, ctx, client, diskID, "feat", featEpoch, "feat.txt", []byte("feat-added\n"))
-
-	_, err = client.UnmountBranch(ctx, connect.NewRequest(&storagev1.UnmountBranchRequest{
-		DiskId:  diskID,
-		MountId: mainMountID,
-	}))
-	require.NoError(t, err)
-	_, err = client.UnmountBranch(ctx, connect.NewRequest(&storagev1.UnmountBranchRequest{
-		DiskId:  diskID,
-		MountId: featMountID,
-	}))
-	require.NoError(t, err)
+	require.NoError(t, mainWS.Close(ctx))
+	require.NoError(t, featWS.Close(ctx))
 
 	_, dirtyTargetErr := client.MergeBranch(ctx, connect.NewRequest(&storagev1.MergeBranchRequest{
 		DiskId:       diskID,
@@ -474,19 +444,11 @@ func TestE2E_DiffWorkCommitsBranchesReadCommitNodeAndThreeWayMerge(t *testing.T)
 	}))
 	require.NoError(t, err)
 
-	_, staleErr := client.Create(ctx, connect.NewRequest(&storagev1.CreateRequest{
-		DiskId:    diskID,
-		Branch:    testutil.DefaultBranch,
-		ParentIno: 1,
-		Name:      []byte("stale.txt"),
-		Mode:      0o100644,
-		Epoch:     mainEpoch,
-	}))
-	testutil.RequireConnectError(t, staleErr, connect.CodeFailedPrecondition, "EBUSY")
+	require.Equal(t, mergeResp.Msg.GetWriterEpoch(), e2eFindBranch(t, ctx, client, diskID, testutil.DefaultBranch).GetWriterEpoch())
 
-	require.Equal(t, []byte("feat-added\n"), e2eReadFileByName(t, ctx, client, diskID, testutil.DefaultBranch, "feat.txt"))
-	require.Equal(t, []byte("feat-edited\n"), e2eReadFileByName(t, ctx, client, diskID, testutil.DefaultBranch, "shared.txt"))
-	require.Equal(t, []byte("main-choice\n"), e2eReadFileByName(t, ctx, client, diskID, testutil.DefaultBranch, "ours_or_theirs.txt"))
+	require.Equal(t, []byte("feat-added\n"), e2eReadFileByName(t, ctx, diskID, testutil.DefaultBranch, "feat.txt"))
+	require.Equal(t, []byte("feat-edited\n"), e2eReadFileByName(t, ctx, diskID, testutil.DefaultBranch, "shared.txt"))
+	require.Equal(t, []byte("main-choice\n"), e2eReadFileByName(t, ctx, diskID, testutil.DefaultBranch, "ours_or_theirs.txt"))
 
 	theirsMergeResp, err := client.MergeBranch(ctx, connect.NewRequest(&storagev1.MergeBranchRequest{
 		DiskId:       diskID,
@@ -500,9 +462,9 @@ func TestE2E_DiffWorkCommitsBranchesReadCommitNodeAndThreeWayMerge(t *testing.T)
 	require.False(t, theirsMergeResp.Msg.GetUpToDate())
 	require.Equal(t, lcaCommitID, theirsMergeResp.Msg.GetLcaCommitId())
 	require.NotEmpty(t, theirsMergeResp.Msg.GetCommitId())
-	require.Equal(t, []byte("feat-added\n"), e2eReadFileByName(t, ctx, client, diskID, "main-theirs", "feat.txt"))
-	require.Equal(t, []byte("feat-edited\n"), e2eReadFileByName(t, ctx, client, diskID, "main-theirs", "shared.txt"))
-	require.Equal(t, []byte("feat-choice\n"), e2eReadFileByName(t, ctx, client, diskID, "main-theirs", "ours_or_theirs.txt"))
+	require.Equal(t, []byte("feat-added\n"), e2eReadFileByName(t, ctx, diskID, "main-theirs", "feat.txt"))
+	require.Equal(t, []byte("feat-edited\n"), e2eReadFileByName(t, ctx, diskID, "main-theirs", "shared.txt"))
+	require.Equal(t, []byte("feat-choice\n"), e2eReadFileByName(t, ctx, diskID, "main-theirs", "ours_or_theirs.txt"))
 }
 
 func TestE2E_MergeBranchFastForwardNoFastForwardAndUpToDate(t *testing.T) {
@@ -520,17 +482,9 @@ func TestE2E_MergeBranchFastForwardNoFastForwardAndUpToDate(t *testing.T) {
 	diskID := diskResp.Msg.GetDisk().GetDiskId()
 	e2eRegisterDiskCleanup(t, client, diskID)
 
-	mainMnt, err := client.MountBranch(ctx, connect.NewRequest(&storagev1.MountBranchRequest{
-		DiskId: diskID,
-		Branch: testutil.DefaultBranch,
-	}))
-	require.NoError(t, err)
-	e2eWriteNewFile(t, ctx, client, diskID, testutil.DefaultBranch, mainMnt.Msg.GetEpoch(), "seed.txt", []byte("seed-v1\n"))
-	_, err = client.UnmountBranch(ctx, connect.NewRequest(&storagev1.UnmountBranchRequest{
-		DiskId:  diskID,
-		MountId: mainMnt.Msg.GetMountId(),
-	}))
-	require.NoError(t, err)
+	mainWS := testutil.OpenWSChan(ctx, t, diskID, testutil.DefaultBranch, false, false)
+	e2eWriteNewFile(t, ctx, mainWS, "seed.txt", []byte("seed-v1\n"))
+	require.NoError(t, mainWS.Close(ctx))
 
 	_, err = client.CreateCommit(ctx, connect.NewRequest(&storagev1.CreateCommitRequest{
 		DiskId:  diskID,
@@ -560,17 +514,9 @@ func TestE2E_MergeBranchFastForwardNoFastForwardAndUpToDate(t *testing.T) {
 	require.Equal(t, forkCommitID, noopResp.Msg.GetCommitId())
 	require.Equal(t, mainEpochBeforeNoOp, noopResp.Msg.GetWriterEpoch())
 
-	featMnt1, err := client.MountBranch(ctx, connect.NewRequest(&storagev1.MountBranchRequest{
-		DiskId: diskID,
-		Branch: "feat",
-	}))
-	require.NoError(t, err)
-	e2eWriteNewFile(t, ctx, client, diskID, "feat", featMnt1.Msg.GetEpoch(), "ff.txt", []byte("fast-forward\n"))
-	_, err = client.UnmountBranch(ctx, connect.NewRequest(&storagev1.UnmountBranchRequest{
-		DiskId:  diskID,
-		MountId: featMnt1.Msg.GetMountId(),
-	}))
-	require.NoError(t, err)
+	featWS1 := testutil.OpenWSChan(ctx, t, diskID, "feat", false, false)
+	e2eWriteNewFile(t, ctx, featWS1, "ff.txt", []byte("fast-forward\n"))
+	require.NoError(t, featWS1.Close(ctx))
 
 	ffCommitResp, err := client.CreateCommit(ctx, connect.NewRequest(&storagev1.CreateCommitRequest{
 		DiskId:  diskID,
@@ -591,19 +537,11 @@ func TestE2E_MergeBranchFastForwardNoFastForwardAndUpToDate(t *testing.T) {
 	require.Equal(t, forkCommitID, ffResp.Msg.GetLcaCommitId())
 	require.Equal(t, ffCommitID, ffResp.Msg.GetCommitId())
 	require.Equal(t, mainEpochBeforeNoOp+1, ffResp.Msg.GetWriterEpoch())
-	require.Equal(t, []byte("fast-forward\n"), e2eReadFileByName(t, ctx, client, diskID, testutil.DefaultBranch, "ff.txt"))
+	require.Equal(t, []byte("fast-forward\n"), e2eReadFileByName(t, ctx, diskID, testutil.DefaultBranch, "ff.txt"))
 
-	featMnt2, err := client.MountBranch(ctx, connect.NewRequest(&storagev1.MountBranchRequest{
-		DiskId: diskID,
-		Branch: "feat",
-	}))
-	require.NoError(t, err)
-	e2eWriteNewFile(t, ctx, client, diskID, "feat", featMnt2.Msg.GetEpoch(), "noff.txt", []byte("no-fast-forward\n"))
-	_, err = client.UnmountBranch(ctx, connect.NewRequest(&storagev1.UnmountBranchRequest{
-		DiskId:  diskID,
-		MountId: featMnt2.Msg.GetMountId(),
-	}))
-	require.NoError(t, err)
+	featWS2 := testutil.OpenWSChan(ctx, t, diskID, "feat", false, false)
+	e2eWriteNewFile(t, ctx, featWS2, "noff.txt", []byte("no-fast-forward\n"))
+	require.NoError(t, featWS2.Close(ctx))
 
 	noffSrcCommitResp, err := client.CreateCommit(ctx, connect.NewRequest(&storagev1.CreateCommitRequest{
 		DiskId:  diskID,
@@ -625,7 +563,7 @@ func TestE2E_MergeBranchFastForwardNoFastForwardAndUpToDate(t *testing.T) {
 	require.False(t, noffResp.Msg.GetUpToDate())
 	require.Equal(t, ffCommitID, noffResp.Msg.GetLcaCommitId())
 	require.NotEqual(t, noffSrcCommitID, noffResp.Msg.GetCommitId())
-	require.Equal(t, []byte("no-fast-forward\n"), e2eReadFileByName(t, ctx, client, diskID, testutil.DefaultBranch, "noff.txt"))
+	require.Equal(t, []byte("no-fast-forward\n"), e2eReadFileByName(t, ctx, diskID, testutil.DefaultBranch, "noff.txt"))
 
 	mergeCommits, err := client.ListCommits(ctx, connect.NewRequest(&storagev1.ListCommitsRequest{
 		DiskId: diskID,

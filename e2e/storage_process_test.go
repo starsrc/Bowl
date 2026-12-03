@@ -24,6 +24,7 @@ import (
 
 	"github.com/starsrc/bowl/e2e/testutil"
 	storagev1 "github.com/starsrc/bowl/gen/go/storage/v1"
+	"github.com/starsrc/bowl/internal/disk"
 )
 
 const (
@@ -112,9 +113,11 @@ func runStorageProcessExpectFailure(t *testing.T, binary string, env []string) (
 	return exitErr.ExitCode(), string(output)
 }
 
-func startStorageDaemon(t *testing.T, binary, dataDir string) (pubURL, adminURL string, logs *syncBuffer, stopAndWait func() int) {
+func startStorageDaemon(t *testing.T, binary, dataDir string) (pubURL, adminURL, wsAddr string, logs *syncBuffer, stopAndWait func() int) {
 	t.Helper()
 	pubPort, adminPort := freeTCPPortPair(t)
+	wsPort := freeTCPPort(t)
+	wsAddr = "tcp://" + net.JoinHostPort("127.0.0.1", strconv.Itoa(wsPort))
 	ctx, cancel := context.WithTimeout(context.Background(), storageLifecycleTimeout)
 	t.Cleanup(cancel)
 
@@ -125,6 +128,8 @@ func startStorageDaemon(t *testing.T, binary, dataDir string) (pubURL, adminURL 
 			pubPort,
 			adminPort,
 			dataDir,
+			"STORAGE_WSCHAN_ADDR="+wsAddr,
+			"STORAGE_WSCHAN_TOKEN_SECRET="+testutil.DefaultWSChanTokenSecret,
 			"METRICS_ENABLED=true",
 			"PPROF_ENABLED=true",
 			"LOG_FORMAT=json",
@@ -151,7 +156,7 @@ func startStorageDaemon(t *testing.T, binary, dataDir string) (pubURL, adminURL 
 		require.NoError(t, cmd.Wait(), "SIGTERM must trigger graceful zero-exit shutdown: %s", logs.String())
 		return cmd.ProcessState.ExitCode()
 	}
-	return pubURL, adminURL, logs, stopAndWait
+	return pubURL, adminURL, wsAddr, logs, stopAndWait
 }
 
 func waitHTTPStatus(t *testing.T, rawURL string, wantStatus int) string {
@@ -217,7 +222,7 @@ func TestStorageProcess_DualPortAdminAndRestartRecovery(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), storageLifecycleTimeout)
 	defer cancel()
 
-	pubURL1, adminURL1, logs1, stop1 := startStorageDaemon(t, binary, dataDir)
+	pubURL1, adminURL1, wsAddr1, logs1, stop1 := startStorageDaemon(t, binary, dataDir)
 
 	healthBody := getHTTPStatusAndBody(t, adminURL1+"/healthz", http.StatusOK)
 	require.Contains(t, healthBody, `"status":"ok"`)
@@ -266,32 +271,25 @@ func TestStorageProcess_DualPortAdminAndRestartRecovery(t *testing.T) {
 		assert.Contains(c, logs1.String(), `"request_id":"`+tracedReqID+`"`)
 	}, 5*time.Second, 15*time.Millisecond, "structured stdout logs must carry inbound X-Request-Id")
 
-	fileResp, err := client1.Create(ctx, connect.NewRequest(&storagev1.CreateRequest{
-		DiskId:    diskID,
-		Branch:    testutil.DefaultBranch,
-		Epoch:     epoch1,
-		ParentIno: 1,
-		Name:      []byte("persisted.bin"),
-		Mode:      0o100644,
-	}))
-	require.NoError(t, err)
-	fileIno := fileResp.Msg.GetInode().GetIno()
-
-	persistedPayload := []byte("persisted-across-sigterm")
-	_, err = client1.Write(ctx, connect.NewRequest(&storagev1.WriteRequest{
-		DiskId: diskID,
-		Branch: testutil.DefaultBranch,
-		Epoch:  epoch1,
-		Ino:    fileIno,
-		Data:   persistedPayload,
-	}))
-	require.NoError(t, err)
-
 	_, err = client1.UnmountBranch(ctx, connect.NewRequest(&storagev1.UnmountBranchRequest{
 		DiskId:  diskID,
 		MountId: mount1.Msg.GetMountId(),
 	}))
 	require.NoError(t, err)
+
+	ws1 := testutil.OpenWSChanAt(ctx, t, wsAddr1, testutil.DefaultWSChanTokenSecret, diskID, testutil.DefaultBranch, false, false)
+	wsEpoch := ws1.Mount.Mount.WriterEpoch
+	require.Equal(t, epoch1+1, wsEpoch)
+
+	fileInode, err := ws1.Client.Create(ctx, disk.RootIno, "persisted.bin", 0o100644, 0, 0)
+	require.NoError(t, err)
+	fileIno := fileInode.Ino
+
+	persistedPayload := []byte("persisted-across-sigterm")
+	_, _, err = ws1.Client.WriteWithOptions(ctx, fileIno, 0, persistedPayload, disk.WriteOptions{})
+	require.NoError(t, err)
+
+	require.NoError(t, ws1.Close(ctx))
 
 	commitResp, err := client1.CreateCommit(ctx, connect.NewRequest(&storagev1.CreateCommitRequest{
 		DiskId:  diskID,
@@ -316,14 +314,14 @@ func TestStorageProcess_DualPortAdminAndRestartRecovery(t *testing.T) {
 	}))
 	require.NoError(t, err)
 	epoch2 := mount2.Msg.GetEpoch()
-	require.Equal(t, epoch1+1, epoch2)
+	require.Equal(t, wsEpoch+1, epoch2)
 
-	_, err = client1.Write(ctx, connect.NewRequest(&storagev1.WriteRequest{
-		DiskId: diskID,
-		Branch: testutil.DefaultBranch,
-		Epoch:  epoch1,
-		Ino:    fileIno,
-		Data:   []byte("stale"),
+	_, err = client1.RenewMount(ctx, connect.NewRequest(&storagev1.RenewMountRequest{
+		DiskId:   diskID,
+		Branch:   testutil.DefaultBranch,
+		MountId:  mount1.Msg.GetMountId(),
+		ReadOnly: false,
+		Epoch:    epoch1,
 	}))
 	testutil.RequireConnectError(t, err, connect.CodeFailedPrecondition, "EBUSY")
 
@@ -339,7 +337,7 @@ func TestStorageProcess_DualPortAdminAndRestartRecovery(t *testing.T) {
 
 	require.Zero(t, stop1())
 
-	pubURL2, _, _, stop2 := startStorageDaemon(t, binary, dataDir)
+	pubURL2, _, _, _, stop2 := startStorageDaemon(t, binary, dataDir)
 	client2 := testutil.NewStorageClientAt(pubURL2)
 
 	gotAfterRestart, err := client2.GetDisk(ctx, connect.NewRequest(&storagev1.GetDiskRequest{DiskId: diskID}))
@@ -347,7 +345,7 @@ func TestStorageProcess_DualPortAdminAndRestartRecovery(t *testing.T) {
 	require.Equal(t, testutil.DefaultBranch, gotAfterRestart.Msg.GetDisk().GetDefaultBranch())
 	require.GreaterOrEqual(t, gotAfterRestart.Msg.GetDisk().GetUsedBytes(), uint64(len(persistedPayload)))
 
-	readMainAfterRestart, err := client2.Read(ctx, connect.NewRequest(&storagev1.ReadRequest{
+	readMainAfterRestart, err := client2.ReadBranchNode(ctx, connect.NewRequest(&storagev1.ReadBranchNodeRequest{
 		DiskId: diskID,
 		Branch: testutil.DefaultBranch,
 		Ino:    fileIno,
@@ -355,8 +353,9 @@ func TestStorageProcess_DualPortAdminAndRestartRecovery(t *testing.T) {
 	}))
 	require.NoError(t, err)
 	require.Equal(t, persistedPayload, readMainAfterRestart.Msg.GetData())
+	require.True(t, readMainAfterRestart.Msg.GetEof())
 
-	readFeatAfterRestart, err := client2.Read(ctx, connect.NewRequest(&storagev1.ReadRequest{
+	readFeatAfterRestart, err := client2.ReadBranchNode(ctx, connect.NewRequest(&storagev1.ReadBranchNodeRequest{
 		DiskId: diskID,
 		Branch: "feat",
 		Ino:    fileIno,
@@ -364,6 +363,7 @@ func TestStorageProcess_DualPortAdminAndRestartRecovery(t *testing.T) {
 	}))
 	require.NoError(t, err)
 	require.Equal(t, persistedPayload, readFeatAfterRestart.Msg.GetData())
+	require.True(t, readFeatAfterRestart.Msg.GetEof())
 
 	branchesAfterRestart, err := client2.ListBranches(ctx, connect.NewRequest(&storagev1.ListBranchesRequest{DiskId: diskID}))
 	require.NoError(t, err)

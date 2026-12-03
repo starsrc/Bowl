@@ -15,7 +15,7 @@ COPY go.mod go.sum ./
 COPY vendor ./vendor
 COPY gen ./gen
 COPY pkg ./pkg
-COPY internal/disk ./internal/disk
+COPY internal ./internal
 COPY services/storage ./services/storage
 
 # 编译静态二进制文件（CGO_ENABLED=0，保留符号表支持 pprof 在线剖析）
@@ -48,7 +48,7 @@ COPY --from=builder /bin/storage-service /app/storage-service
 # 切换至非 root 用户
 USER appuser:appgroup
 
-# 声明业务与内网管理监听端口
-EXPOSE 9000 9090
+# 声明业务、工作区通道与内网管理监听端口
+EXPOSE 9000 9001 9090
 
 ENTRYPOINT ["/app/storage-service"]

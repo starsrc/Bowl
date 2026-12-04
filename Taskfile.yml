@@ -140,7 +140,7 @@ tasks:
   test:
     desc: "Run unit tests across root, disk engine, vfs, blk, cmd, and storage service"
     cmds:
-      - go test -v ./internal/disk/... ./internal/vfs/... ./internal/blk/... ./internal/wschan/... ./cmd/... ./services/storage/... ./pkg/... ./tools/... {{.CLI_ARGS}}
+      - go test -v ./internal/disk/... ./internal/vfs/... ./internal/blk/... ./internal/wschan/... ./cmd/... ./services/storage/... ./pkg/... {{.CLI_ARGS}}
 
   test:e2e:
     desc: "Run cross-service E2E tests against live docker compose services"
@@ -182,8 +182,8 @@ tasks:
     desc: "Run buf lint, Go no-comment check, and golangci-lint across the unified module"
     cmds:
       - buf lint
-      - go run ./tools/nocomments .
-      - golangci-lint run ./internal/... ./services/... ./pkg/... ./tools/... ./cmd/... ./e2e/...
+      - ast-grep scan --report-style short -r .githooks/nocomments.yml .
+      - golangci-lint run ./internal/... ./services/... ./pkg/... ./cmd/... ./e2e/...
       - GOOS=linux CGO_ENABLED=0 golangci-lint run ./internal/vfs/... ./internal/blk/... ./internal/wschan/... ./cmd/...
       - GOOS=linux CGO_ENABLED=0 golangci-lint run ./client/...
 

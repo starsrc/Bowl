@@ -12,10 +12,10 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
-	"github.com/starsrc/bowl/e2e/testutil"
 	storagev1 "github.com/starsrc/bowl/gen/go/storage/v1"
 	"github.com/starsrc/bowl/gen/go/storage/v1/storagev1connect"
 	"github.com/starsrc/bowl/internal/disk"
+	"github.com/starsrc/bowl/test/e2e/testutil"
 )
 
 func e2eRegisterDiskCleanup(t *testing.T, client storagev1connect.StorageServiceClient, diskID string) {

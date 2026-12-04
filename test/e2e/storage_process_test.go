@@ -22,9 +22,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/starsrc/bowl/e2e/testutil"
 	storagev1 "github.com/starsrc/bowl/gen/go/storage/v1"
 	"github.com/starsrc/bowl/internal/disk"
+	"github.com/starsrc/bowl/test/e2e/testutil"
 )
 
 const (
@@ -54,7 +54,7 @@ func buildStorageBinary(t *testing.T) string {
 	binary := filepath.Join(t.TempDir(), "storage-service")
 	ctx, cancel := context.WithTimeout(context.Background(), storageBuildTimeout)
 	defer cancel()
-	build := exec.CommandContext(ctx, "go", "-C", "../services/storage", "build", "-o", binary, "./cmd")
+	build := exec.CommandContext(ctx, "go", "-C", "../../services/storage", "build", "-o", binary, "./cmd")
 	build.Env = append(os.Environ(), "GOWORK=off")
 	output, err := build.CombinedOutput()
 	require.NoError(t, ctx.Err(), "building storage-service timed out: %s", output)

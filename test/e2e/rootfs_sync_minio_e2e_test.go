@@ -14,10 +14,10 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
-	"github.com/starsrc/bowl/e2e/testutil"
 	storagev1 "github.com/starsrc/bowl/gen/go/storage/v1"
 	"github.com/starsrc/bowl/internal/disk"
 	"github.com/starsrc/bowl/internal/syncer"
+	"github.com/starsrc/bowl/test/e2e/testutil"
 )
 
 func TestSyncMinIO_Step44_RootFSTwoNodeAttachAndSync(t *testing.T) {

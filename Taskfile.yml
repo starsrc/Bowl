@@ -8,7 +8,7 @@ vars:
   TAG: '{{.TAG | default "latest"}}'
   PROTO_DIR: proto
   GEN_DIR: gen
-  CLIENT_DOCKERFILE: client/Dockerfile.test
+  CLIENT_DOCKERFILE: test/Dockerfile.test
   CLIENT_TEST_IMAGE: '{{.CLIENT_TEST_IMAGE | default "bowl-client-test"}}'
 
 env:
@@ -54,7 +54,7 @@ tasks:
   build:client:test:
     desc: "Build client test container image (bowl-client-test:latest)"
     cmds:
-      - docker build -t {{.CLIENT_TEST_IMAGE}}:{{.TAG}} -f {{.CLIENT_DOCKERFILE}} client {{.CLI_ARGS}}
+      - docker build -t {{.CLIENT_TEST_IMAGE}}:{{.TAG}} -f {{.CLIENT_DOCKERFILE}} test/e2e {{.CLI_ARGS}}
 
   down:
     desc: "Stop and remove docker compose containers and networks (ENV=dev|prod)"
@@ -113,7 +113,7 @@ tasks:
     desc: "Run co-located host-daemon + Linux FUSE black-box E2E tests inside a single privileged container"
     deps: [vendor, build:client:test]
     cmds:
-      - docker run --rm --device /dev/fuse --cap-add SYS_ADMIN --cap-add LINUX_IMMUTABLE --security-opt apparmor:unconfined -v bowl-go-mod-cache:/go/pkg/mod -v bowl-go-build-cache:/root/.cache/go-build -v "{{.ROOT_DIR | default .TASKFILE_DIR}}":/workspace -w /workspace -e GOWORK=off -e CGO_ENABLED=0 {{.CLIENT_TEST_IMAGE}}:{{.TAG}} sh -c 'GOOS=linux CGO_ENABLED=0 go build -o /tmp/storage-service ./services/storage/cmd && GOOS=linux CGO_ENABLED=0 go build -o /tmp/bowl ./client/cmd/bowl && GOOS=linux CGO_ENABLED=0 go build -o /tmp/bowl-guest-fs ./cmd/bowl-guest-fs && STORAGE_BIN=/tmp/storage-service BOWL_BIN=/tmp/bowl GUEST_FS_BIN=/tmp/bowl-guest-fs go test -tags=e2e -v -count=1 ./client/e2e/... {{.CLI_ARGS}}'
+      - docker run --rm --device /dev/fuse --cap-add SYS_ADMIN --cap-add LINUX_IMMUTABLE --security-opt apparmor:unconfined -v bowl-go-mod-cache:/go/pkg/mod -v bowl-go-build-cache:/root/.cache/go-build -v "{{.ROOT_DIR | default .TASKFILE_DIR}}":/workspace -w /workspace -e GOWORK=off -e CGO_ENABLED=0 {{.CLIENT_TEST_IMAGE}}:{{.TAG}} sh -c 'GOOS=linux CGO_ENABLED=0 go build -o /tmp/storage-service ./services/storage/cmd && GOOS=linux CGO_ENABLED=0 go build -o /tmp/bowl ./client/cmd/bowl && GOOS=linux CGO_ENABLED=0 go build -o /tmp/bowl-guest-fs ./cmd/bowl-guest-fs && STORAGE_BIN=/tmp/storage-service BOWL_BIN=/tmp/bowl GUEST_FS_BIN=/tmp/bowl-guest-fs go test -tags=e2e -v -count=1 ./test/e2e/fuse/... {{.CLI_ARGS}}'
 
   test:vfs:
     desc: "Run internal/vfs unit and Linux /dev/fuse integration tests inside privileged test container"
@@ -151,7 +151,7 @@ tasks:
     cmds:
       - defer: sh -c 'if [ "${KEEP_E2E_ENV:-0}" != "1" ]; then docker compose -f {{.COMPOSE_FILE}} down --remove-orphans; fi'
       - docker compose -f {{.COMPOSE_FILE}} up -d --build --wait storage-service
-      - go test -tags=e2e -v -count=1 -skip '^TestSyncMinIO' ./e2e/... {{.CLI_ARGS}}
+      - go test -tags=e2e -v -count=1 -skip '^TestSyncMinIO' ./test/e2e {{.CLI_ARGS}}
 
   test:e2e:sync:
     desc: "Run cross-node S3 sync and global GC E2E tests against live MinIO (profile sync)"
@@ -171,7 +171,7 @@ tasks:
     cmds:
       - defer: sh -c 'if [ "${KEEP_E2E_ENV:-0}" != "1" ]; then docker compose -f {{.COMPOSE_FILE}} --profile sync down --remove-orphans; fi'
       - docker compose -f {{.COMPOSE_FILE}} --profile sync up -d --wait minio
-      - go test -tags=e2e -v -count=1 -run TestSyncMinIO ./e2e/... {{.CLI_ARGS}}
+      - go test -tags=e2e -v -count=1 -run TestSyncMinIO ./test/e2e {{.CLI_ARGS}}
 
   hooks:install:
     desc: "Configure Git core.hooksPath to .githooks (shared across main repo and worktrees)"
@@ -183,14 +183,14 @@ tasks:
     cmds:
       - buf lint
       - ast-grep scan --report-style short -r .githooks/nocomments.yml .
-      - golangci-lint run ./internal/... ./services/... ./pkg/... ./cmd/... ./e2e/...
+      - golangci-lint run ./internal/... ./services/... ./pkg/... ./cmd/... ./test/e2e/...
       - GOOS=linux CGO_ENABLED=0 golangci-lint run ./internal/vfs/... ./internal/blk/... ./internal/wschan/... ./cmd/...
-      - GOOS=linux CGO_ENABLED=0 golangci-lint run ./client/...
+      - GOOS=linux CGO_ENABLED=0 golangci-lint run ./client/... ./test/e2e/fuse/...
 
   bench:smoke:
     desc: "Run local Docker smoke-local regression across all 10 benchmark suites"
     cmds:
-      - bash benchmark/infra/smoke_local.sh {{.CLI_ARGS}}
+      - bash test/benchmark/infra/smoke_local.sh {{.CLI_ARGS}}
 
   bench:pjdfstest:
     desc: "Run standalone pjdfstest POSIX compliance suite (PROFILE=smoke-local|full-vpc)"
@@ -199,9 +199,9 @@ tasks:
     cmds:
       - >-
         if [ "{{.PROFILE}}" = "full-vpc" ]; then
-          bash benchmark/infra/aliyun_ecs.sh --suite pjdfstest {{.CLI_ARGS}}
+          bash test/benchmark/infra/aliyun_ecs.sh --suite pjdfstest {{.CLI_ARGS}}
         else
-          bash benchmark/infra/smoke_local.sh --suite pjdfstest {{.CLI_ARGS}}
+          bash test/benchmark/infra/smoke_local.sh --suite pjdfstest {{.CLI_ARGS}}
         fi
 
   bench:fsx:
@@ -211,9 +211,9 @@ tasks:
     cmds:
       - >-
         if [ "{{.PROFILE}}" = "full-vpc" ]; then
-          bash benchmark/infra/aliyun_ecs.sh --suite fsx {{.CLI_ARGS}}
+          bash test/benchmark/infra/aliyun_ecs.sh --suite fsx {{.CLI_ARGS}}
         else
-          bash benchmark/infra/smoke_local.sh --suite fsx {{.CLI_ARGS}}
+          bash test/benchmark/infra/smoke_local.sh --suite fsx {{.CLI_ARGS}}
         fi
 
   bench:fsstress:
@@ -223,9 +223,9 @@ tasks:
     cmds:
       - >-
         if [ "{{.PROFILE}}" = "full-vpc" ]; then
-          bash benchmark/infra/aliyun_ecs.sh --suite fsstress {{.CLI_ARGS}}
+          bash test/benchmark/infra/aliyun_ecs.sh --suite fsstress {{.CLI_ARGS}}
         else
-          bash benchmark/infra/smoke_local.sh --suite fsstress {{.CLI_ARGS}}
+          bash test/benchmark/infra/smoke_local.sh --suite fsstress {{.CLI_ARGS}}
         fi
 
   bench:smallfile:
@@ -235,9 +235,9 @@ tasks:
     cmds:
       - >-
         if [ "{{.PROFILE}}" = "full-vpc" ]; then
-          bash benchmark/infra/aliyun_ecs.sh --suite smallfile {{.CLI_ARGS}}
+          bash test/benchmark/infra/aliyun_ecs.sh --suite smallfile {{.CLI_ARGS}}
         else
-          bash benchmark/infra/smoke_local.sh --suite smallfile {{.CLI_ARGS}}
+          bash test/benchmark/infra/smoke_local.sh --suite smallfile {{.CLI_ARGS}}
         fi
 
   bench:juicefs:
@@ -247,9 +247,9 @@ tasks:
     cmds:
       - >-
         if [ "{{.PROFILE}}" = "full-vpc" ]; then
-          bash benchmark/infra/aliyun_ecs.sh --suite juicefs-bench {{.CLI_ARGS}}
+          bash test/benchmark/infra/aliyun_ecs.sh --suite juicefs-bench {{.CLI_ARGS}}
         else
-          bash benchmark/infra/smoke_local.sh --suite juicefs-bench {{.CLI_ARGS}}
+          bash test/benchmark/infra/smoke_local.sh --suite juicefs-bench {{.CLI_ARGS}}
         fi
 
   bench:computesdk:
@@ -259,9 +259,9 @@ tasks:
     cmds:
       - >-
         if [ "{{.PROFILE}}" = "full-vpc" ]; then
-          bash benchmark/infra/aliyun_ecs.sh --suite computesdk-bench {{.CLI_ARGS}}
+          bash test/benchmark/infra/aliyun_ecs.sh --suite computesdk-bench {{.CLI_ARGS}}
         else
-          bash benchmark/infra/smoke_local.sh --suite computesdk-bench {{.CLI_ARGS}}
+          bash test/benchmark/infra/smoke_local.sh --suite computesdk-bench {{.CLI_ARGS}}
         fi
 
   bench:suite:
@@ -275,20 +275,20 @@ tasks:
         TARGET_ARGS="";
         if [ -n "{{.TARGETS}}" ]; then TARGET_ARGS="--targets {{.TARGETS}}"; fi;
         if [ "{{.PROFILE}}" = "full-vpc" ]; then
-          bash benchmark/infra/aliyun_ecs.sh --suite "{{.SUITE}}" ${TARGET_ARGS} {{.CLI_ARGS}}
+          bash test/benchmark/infra/aliyun_ecs.sh --suite "{{.SUITE}}" ${TARGET_ARGS} {{.CLI_ARGS}}
         else
-          bash benchmark/infra/smoke_local.sh --suite "{{.SUITE}}" ${TARGET_ARGS} {{.CLI_ARGS}}
+          bash test/benchmark/infra/smoke_local.sh --suite "{{.SUITE}}" ${TARGET_ARGS} {{.CLI_ARGS}}
         fi
 
   bench:full:
     desc: "Run full 10-suite VPC benchmark plus separate Profiling Pass on Aliyun ECS"
     cmds:
-      - bash benchmark/infra/aliyun_ecs.sh --suite all --profiling {{.CLI_ARGS}}
+      - bash test/benchmark/infra/aliyun_ecs.sh --suite all --profiling {{.CLI_ARGS}}
 
   bench:aliyun:
     desc: "Run Aliyun 2-node ECS benchmark orchestrator with custom flags"
     cmds:
-      - bash benchmark/infra/aliyun_ecs.sh {{.CLI_ARGS}}
+      - bash test/benchmark/infra/aliyun_ecs.sh {{.CLI_ARGS}}
 
   bench:report:
     desc: "Re-verify Validity Gates and render standalone and top-level REPORT.md (RUN=<run_id>)"
@@ -297,17 +297,17 @@ tasks:
     cmds:
       - >-
         if [ -n "{{.RUN}}" ]; then
-          RUN_DIR="benchmark/runs/{{.RUN}}";
+          RUN_DIR="test/benchmark/runs/{{.RUN}}";
         else
-          RUN_DIR="$(ls -1dt benchmark/runs/* 2>/dev/null | head -n1)";
+          RUN_DIR="$(ls -1dt test/benchmark/runs/* 2>/dev/null | head -n1)";
         fi;
         if [ -z "${RUN_DIR}" ] || [ ! -d "${RUN_DIR}" ]; then
           echo "ERROR: No benchmark run directory found. Pass RUN=<run_id> or run a suite first." >&2;
           exit 1;
         fi;
-        PYTHONPATH=. python3 benchmark/report.py --run-dir "${RUN_DIR}" {{.CLI_ARGS}}
+        PYTHONPATH=test python3 test/benchmark/report.py --run-dir "${RUN_DIR}" {{.CLI_ARGS}}
 
   bench:test:
     desc: "Run Benchmark v2 Python unit tests"
     cmds:
-      - PYTHONPATH=. python3 -m unittest discover -s benchmark/tests -v {{.CLI_ARGS}}
+      - PYTHONPATH=test python3 -m unittest discover -s test/benchmark/tests -v {{.CLI_ARGS}}

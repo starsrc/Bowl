@@ -234,5 +234,5 @@ m_sha = sha256_file(files_manifest_path)
 PY_CORPUS
 
 WORKDIR /workspace
-COPY benchmark /workspace/benchmark
+COPY test/benchmark /workspace/benchmark
 RUN chmod +x /workspace/benchmark/infra/*.sh

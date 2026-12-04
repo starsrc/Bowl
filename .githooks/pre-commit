@@ -52,7 +52,7 @@ while IFS= read -r f; do
       run_vfs=1
       lint_files+=("${f}")
       ;;
-    client/*.go)
+    client/*.go|test/e2e/fuse/*.go)
       run_client=1
       lint_files+=("${f}")
       ;;
@@ -123,7 +123,7 @@ fi
 
 if [[ ${run_core} -eq 1 ]]; then
   run_step "golangci-lint [core]" \
-    golangci-lint run --allow-serial-runners ./internal/... ./services/... ./pkg/... ./e2e/...
+    golangci-lint run --allow-serial-runners ./internal/... ./services/... ./pkg/... ./test/e2e/...
 fi
 
 if [[ ${run_vfs} -eq 1 ]]; then
@@ -133,5 +133,5 @@ fi
 
 if [[ ${run_client} -eq 1 ]]; then
   run_step "golangci-lint [client]" \
-    env GOOS=linux CGO_ENABLED=0 golangci-lint run --allow-serial-runners ./client/...
+    env GOOS=linux CGO_ENABLED=0 golangci-lint run --allow-serial-runners ./client/... ./test/e2e/fuse/...
 fi

@@ -29,7 +29,7 @@ go.work.sum
 .idea/
 .DS_Store
 .tdd_list.md
-benchmark/runs/
+test/benchmark/runs/
 .worktrees/
 .archify/
 

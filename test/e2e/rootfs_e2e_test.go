@@ -12,9 +12,9 @@ import (
 	"github.com/starsrc/pkg/serverx"
 	"github.com/stretchr/testify/require"
 
-	"github.com/starsrc/bowl/e2e/testutil"
 	storagev1 "github.com/starsrc/bowl/gen/go/storage/v1"
 	"github.com/starsrc/bowl/internal/disk"
+	"github.com/starsrc/bowl/test/e2e/testutil"
 )
 
 func TestE2E_Step44_RootFSControlPlaneAndOpaqueMerge(t *testing.T) {

@@ -4,7 +4,7 @@ services:
   storage-service:
     image: ${STORAGE_IMAGE_NAME:-bowl-storage}:${TAG:-latest}
     build:
-      context: ../..
+      context: ../../..
       dockerfile: services/storage/Dockerfile
     container_name: bowl-smoke-storage
     restart: "no"

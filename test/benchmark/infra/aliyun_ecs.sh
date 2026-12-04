@@ -3,7 +3,7 @@ set -euo pipefail
 export GOWORK=off
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
+REPO_ROOT="$(cd "${SCRIPT_DIR}/../../.." && pwd)"
 
 REGION_ID="${REGION_ID:-${REGION:-us-west-1}}"
 ZONE_ID="${ZONE_ID:-${ZONE:-us-west-1a}}"
@@ -70,9 +70,9 @@ cleanup() {
   log "=== Triggering Aliyun ECS Cleanup Trap (exit_code=${exit_code}) ==="
 
   if [[ "${exit_code}" != "0" && -n "${CLIENT_SSH_HOST}" && -f "${KEY_FILE}" ]]; then
-    mkdir -p "${REPO_ROOT}/benchmark/runs"
+    mkdir -p "${REPO_ROOT}/test/benchmark/runs"
     scp -r "${CLIENT_SSH_OPTS[@]}" "root@${CLIENT_SSH_HOST}:/opt/bowl-bench/benchmark/runs/*" \
-      "${REPO_ROOT}/benchmark/runs/" 2>/dev/null || true
+      "${REPO_ROOT}/test/benchmark/runs/" 2>/dev/null || true
   fi
 
   if [[ "${KEEP_INSTANCES}" == "1" ]]; then
@@ -231,12 +231,12 @@ if [[ -n "${DRIVE9_REPO:-}" && -d "${DRIVE9_REPO}" ]]; then
   chmod +x "${WORK_DIR}/drive9-server" "${WORK_DIR}/drive9"
 fi
 
-log "Packaging benchmark/ tree..."
+log "Packaging test/benchmark/ tree..."
 COPYFILE_DISABLE=1 tar -czf "${WORK_DIR}/benchmark-tree.tar.gz" \
   --exclude='benchmark/runs' \
   --exclude='__pycache__' \
   --exclude='*.pyc' \
-  -C "${REPO_ROOT}" benchmark
+  -C "${REPO_ROOT}/test" benchmark
 
 # Step 2: Create ephemeral SSH keypair and 2 ECS instances
 log "Creating ephemeral SSH KeyPair ${KEY_PAIR_NAME} in ${REGION_ID}..."
@@ -400,18 +400,18 @@ ssh "${CLIENT_SSH_OPTS[@]}" "root@${CLIENT_SSH_HOST}" "bash -lc '
     --update-latest${RUNNER_ARGS_STR}
 '"
 
-# Step 7: Copy runs/, latest_summary.json, and REPORT.md back to local benchmark/
-log "Downloading benchmark artifacts (runs/, latest_summary.json, REPORT.md) back to ${REPO_ROOT}/benchmark/..."
-mkdir -p "${REPO_ROOT}/benchmark/runs"
+# Step 7: Copy runs/, latest_summary.json, and REPORT.md back to local test/benchmark/
+log "Downloading benchmark artifacts (runs/, latest_summary.json, REPORT.md) back to ${REPO_ROOT}/test/benchmark/..."
+mkdir -p "${REPO_ROOT}/test/benchmark/runs"
 REMOTE_RUN_ID="$(ssh "${CLIENT_SSH_OPTS[@]}" "root@${CLIENT_SSH_HOST}" "ls -1t /opt/bowl-bench/benchmark/runs 2>/dev/null | head -n1 || true")"
 if [[ -n "${REMOTE_RUN_ID}" ]]; then
   scp -r "${CLIENT_SSH_OPTS[@]}" "root@${CLIENT_SSH_HOST}:/opt/bowl-bench/benchmark/runs/${REMOTE_RUN_ID}" \
-    "${REPO_ROOT}/benchmark/runs/"
-  log "Downloaded run directory: benchmark/runs/${REMOTE_RUN_ID}"
+    "${REPO_ROOT}/test/benchmark/runs/"
+  log "Downloaded run directory: test/benchmark/runs/${REMOTE_RUN_ID}"
 fi
 scp "${CLIENT_SSH_OPTS[@]}" "root@${CLIENT_SSH_HOST}:/opt/bowl-bench/benchmark/latest_summary.json" \
-  "${REPO_ROOT}/benchmark/latest_summary.json" 2>/dev/null || true
+  "${REPO_ROOT}/test/benchmark/latest_summary.json" 2>/dev/null || true
 scp "${CLIENT_SSH_OPTS[@]}" "root@${CLIENT_SSH_HOST}:/opt/bowl-bench/benchmark/REPORT.md" \
-  "${REPO_ROOT}/benchmark/REPORT.md" 2>/dev/null || true
+  "${REPO_ROOT}/test/benchmark/REPORT.md" 2>/dev/null || true
 
 log "Aliyun ECS benchmark run finished successfully."

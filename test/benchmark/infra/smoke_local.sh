@@ -3,7 +3,7 @@ set -euo pipefail
 export GOWORK=off
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
+REPO_ROOT="$(cd "${SCRIPT_DIR}/../../.." && pwd)"
 COMPOSE_FILE="${SCRIPT_DIR}/docker-compose.smoke.yaml"
 SMOKE_PROJECT="${COMPOSE_PROJECT_NAME:-bowl-smoke}"
 SMOKE_NET="${SMOKE_PROJECT}_bowl-smoke-net"
@@ -36,8 +36,8 @@ trap cleanup EXIT INT TERM
 log "Vendoring unified root module for offline container builds..."
 go -C "${REPO_ROOT}" mod vendor
 
-log "Building ${BENCH_IMAGE} from benchmark/Dockerfile.bench..."
-docker build -t "${BENCH_IMAGE}" -f "${REPO_ROOT}/benchmark/Dockerfile.bench" "${REPO_ROOT}"
+log "Building ${BENCH_IMAGE} from test/benchmark/Dockerfile.bench..."
+docker build -t "${BENCH_IMAGE}" -f "${REPO_ROOT}/test/benchmark/Dockerfile.bench" "${REPO_ROOT}"
 
 log "Starting storage-service via Docker Compose with named volumes (no VirtioFS bind mounts)..."
 STORAGE_IMAGE_NAME="${STORAGE_IMAGE_NAME}" TAG="${TAG}" \
@@ -71,13 +71,13 @@ docker run \
 RUN_EXIT=$?
 set -e
 
-log "Copying smoke run artifacts back to ${REPO_ROOT}/benchmark/runs/..."
-mkdir -p "${REPO_ROOT}/benchmark/runs"
-docker cp "${BENCH_CONTAINER_NAME}:/workspace/benchmark/runs/." "${REPO_ROOT}/benchmark/runs/" 2>/dev/null || true
+log "Copying smoke run artifacts back to ${REPO_ROOT}/test/benchmark/runs/..."
+mkdir -p "${REPO_ROOT}/test/benchmark/runs"
+docker cp "${BENCH_CONTAINER_NAME}:/workspace/benchmark/runs/." "${REPO_ROOT}/test/benchmark/runs/" 2>/dev/null || true
 
 if [[ "${RUN_EXIT}" -ne 0 ]]; then
   log "ERROR: smoke-local run exited with code ${RUN_EXIT}."
   exit "${RUN_EXIT}"
 fi
 
-log "smoke-local run completed. Results saved under benchmark/runs/."
+log "smoke-local run completed. Results saved under test/benchmark/runs/."

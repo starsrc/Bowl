@@ -25,10 +25,10 @@ import (
 	"connectrpc.com/connect"
 	"github.com/stretchr/testify/require"
 
-	"github.com/starsrc/bowl/client/internal/rpc"
 	storagev1 "github.com/starsrc/bowl/gen/go/storage/v1"
 	"github.com/starsrc/bowl/gen/go/storage/v1/storagev1connect"
 	"github.com/starsrc/bowl/pkg/hostmount"
+	"github.com/starsrc/bowl/test/e2e/testutil"
 )
 
 const (
@@ -233,11 +233,7 @@ func startIsolatedHostDaemon(t *testing.T) *hostDaemonInstance {
 
 func newTestStorageClientFor(t *testing.T, endpoint string) storagev1connect.StorageServiceClient {
 	t.Helper()
-	client, err := rpc.NewClientFromConfig(rpc.ClientConfig{
-		Endpoint: endpoint,
-	})
-	require.NoError(t, err)
-	return client
+	return testutil.NewH2CStorageClient(endpoint)
 }
 
 func newTestStorageClient(t *testing.T) storagev1connect.StorageServiceClient {

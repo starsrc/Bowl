@@ -60,11 +60,11 @@ linters:
         non_test:
           files:
             - "!$test"
-            - "!**/e2e/testutil/**"
+            - "!**/test/e2e/testutil/**"
           deny:
             - pkg: "github.com/stretchr/testify"
               desc: "生产代码禁止引入测试断言库 testify"
-            - pkg: "github.com/starsrc/bowl/e2e/testutil"
+            - pkg: "github.com/starsrc/bowl/test/e2e/testutil"
               desc: "生产代码禁止引入 E2E 测试辅助包"
         pkg_layer:
           files:
@@ -76,7 +76,7 @@ linters:
               desc: "公共基础包 pkg/ 禁止反向依赖盘引擎内部包"
             - pkg: "github.com/starsrc/bowl/client"
               desc: "公共基础包 pkg/ 禁止反向依赖客户端模块"
-            - pkg: "github.com/starsrc/bowl/e2e"
+            - pkg: "github.com/starsrc/bowl/test/e2e"
               desc: "公共基础包 pkg/ 禁止依赖 E2E 测试模块"
         disk_layer:
           files:

@@ -40,10 +40,11 @@ type AgentConfig struct {
 type streamSub struct {
 	id     string
 	stream *guestproto.Stream
+	mu     sync.Mutex
+	closed bool
 	ch     chan []byte
 	cancel context.CancelFunc
 	done   chan struct{}
-	once   sync.Once
 }
 
 func newStreamSub(id string, stream *guestproto.Stream, initial []byte) *streamSub {
@@ -86,31 +87,39 @@ func (s *streamSub) send(chunk []byte) {
 	}
 	cp := make([]byte, len(chunk))
 	copy(cp, chunk)
-	select {
-	case s.ch <- cp:
-	default:
+	s.mu.Lock()
+	if !s.closed {
+		select {
+		case s.ch <- cp:
+		default:
+		}
 	}
+	s.mu.Unlock()
+}
+
+func (s *streamSub) closeChannel() {
+	s.mu.Lock()
+	if !s.closed {
+		s.closed = true
+		close(s.ch)
+	}
+	s.mu.Unlock()
 }
 
 func (s *streamSub) close() {
 	if s == nil {
 		return
 	}
-	s.once.Do(func() {
-		s.cancel()
-		close(s.ch)
-	})
+	s.cancel()
+	s.closeChannel()
 	<-s.done
 }
 
-func (s *streamSub) finish() {
+func (s *streamSub) finishAsync() {
 	if s == nil {
 		return
 	}
-	s.once.Do(func() {
-		close(s.ch)
-	})
-	<-s.done
+	s.closeChannel()
 }
 
 type managedProcess struct {
@@ -127,6 +136,8 @@ type managedProcess struct {
 	stderrRing    *RingBuffer
 	stdoutSub     *streamSub
 	stderrSub     *streamSub
+	stdoutClosed  bool
+	stderrClosed  bool
 	ptyPair       PTYPair
 	ptyScrollback *RingBuffer
 	ptyAttach     *ptyAttachSession
@@ -177,12 +188,14 @@ type Agent struct {
 	bootMu    sync.Mutex
 	bootState *BootstrapState
 
-	mu         sync.Mutex
-	dataMux    *guestproto.DataMux
-	procs      map[string]*managedProcess
-	watches    map[string]*managedWatch
-	shuttingDn bool
-	serveStop  context.CancelFunc
+	mu              sync.Mutex
+	dataMux         *guestproto.DataMux
+	procs           map[string]*managedProcess
+	watches         map[string]*managedWatch
+	shuttingDn      bool
+	shutdownTimeout time.Duration
+	listenerStop    context.CancelFunc
+	connStop        context.CancelFunc
 
 	nextProcSeq   atomic.Uint64
 	nextStreamSeq atomic.Uint64
@@ -287,7 +300,7 @@ func (a *Agent) ServeConns(ctx context.Context, controlConn, dataConn net.Conn) 
 	mux := guestproto.NewDataMux(dataConn, a.cfg.DataMuxOptions)
 	a.mu.Lock()
 	a.dataMux = mux
-	a.serveStop = cancel
+	a.connStop = cancel
 	a.mu.Unlock()
 
 	defer func() {
@@ -295,11 +308,22 @@ func (a *Agent) ServeConns(ctx context.Context, controlConn, dataConn net.Conn) 
 		if a.dataMux == mux {
 			a.dataMux = nil
 		}
+		a.connStop = nil
 		a.mu.Unlock()
 		_ = mux.Close()
 	}()
 
-	ctrlSrv := guestproto.NewControlServer(a.HandleRPC, a.cfg.ControlServerOptions)
+	ctrlOpts := a.cfg.ControlServerOptions
+	prevAfter := ctrlOpts.OnAfterResponse
+	ctrlOpts.OnAfterResponse = func(method string) {
+		if prevAfter != nil {
+			prevAfter(method)
+		}
+		if method == guestproto.MethodShutdown {
+			a.triggerAsyncShutdown()
+		}
+	}
+	ctrlSrv := guestproto.NewControlServer(a.HandleRPC, ctrlOpts)
 	err := ctrlSrv.ServeConn(serveCtx, controlConn)
 	if errors.Is(err, context.Canceled) || errors.Is(err, io.EOF) || errors.Is(err, net.ErrClosed) {
 		return nil
@@ -319,8 +343,13 @@ func (a *Agent) ServeListeners(ctx context.Context, controlLn, dataLn net.Listen
 
 	a.reaper.Start(serveCtx)
 	a.mu.Lock()
-	a.serveStop = cancel
+	a.listenerStop = cancel
 	a.mu.Unlock()
+	defer func() {
+		a.mu.Lock()
+		a.listenerStop = nil
+		a.mu.Unlock()
+	}()
 
 	stopClose := context.AfterFunc(serveCtx, func() {
 		_ = controlLn.Close()
@@ -613,11 +642,12 @@ func (a *Agent) handleExecStart(req guestproto.ExecStartRequest) (guestproto.Exe
 				return mp.stdoutSub
 			})
 			mp.mu.Lock()
+			mp.stdoutClosed = true
 			sub := mp.stdoutSub
 			mp.stdoutSub = nil
 			mp.mu.Unlock()
 			if sub != nil {
-				sub.finish()
+				sub.finishAsync()
 			}
 		})
 		ioWG.Go(func() {
@@ -628,11 +658,12 @@ func (a *Agent) handleExecStart(req guestproto.ExecStartRequest) (guestproto.Exe
 				return mp.stderrSub
 			})
 			mp.mu.Lock()
+			mp.stderrClosed = true
 			sub := mp.stderrSub
 			mp.stderrSub = nil
 			mp.mu.Unlock()
 			if sub != nil {
-				sub.finish()
+				sub.finishAsync()
 			}
 		})
 		go func() {
@@ -998,10 +1029,20 @@ func (a *Agent) handleProcConnect(req guestproto.ProcConnectRequest) (guestproto
 	oldErr := mp.stderrSub
 	initOut := mp.stdoutRing.Bytes()
 	initErr := mp.stderrRing.Bytes()
+	outDone := mp.stdoutClosed
+	errDone := mp.stderrClosed
 	outSub := newStreamSub("out-"+mp.id, stdoutStream, initOut)
 	errSub := newStreamSub("err-"+mp.id, stderrStream, initErr)
-	mp.stdoutSub = outSub
-	mp.stderrSub = errSub
+	if outDone {
+		mp.stdoutSub = nil
+	} else {
+		mp.stdoutSub = outSub
+	}
+	if errDone {
+		mp.stderrSub = nil
+	} else {
+		mp.stderrSub = errSub
+	}
 	mp.mu.Unlock()
 
 	if oldOut != nil {
@@ -1010,12 +1051,11 @@ func (a *Agent) handleProcConnect(req guestproto.ProcConnectRequest) (guestproto
 	if oldErr != nil {
 		oldErr.close()
 	}
-
-	select {
-	case <-mp.ioDone:
-		outSub.finish()
-		errSub.finish()
-	default:
+	if outDone {
+		outSub.finishAsync()
+	}
+	if errDone {
+		errSub.finishAsync()
 	}
 
 	return guestproto.ProcConnectResponse{
@@ -1127,12 +1167,25 @@ func (a *Agent) handleShutdownRPC(req guestproto.ShutdownRequest) guestproto.Shu
 	if req.TimeoutMillis > 0 {
 		timeout = time.Duration(req.TimeoutMillis) * time.Millisecond
 	}
+	a.mu.Lock()
+	a.shuttingDn = true
+	a.shutdownTimeout = timeout
+	a.mu.Unlock()
+	return guestproto.ShutdownResponse{Accepted: true}
+}
+
+func (a *Agent) triggerAsyncShutdown() {
+	a.mu.Lock()
+	timeout := a.shutdownTimeout
+	a.mu.Unlock()
+	if timeout <= 0 {
+		timeout = defaultShutdownTimeout
+	}
 	go func() {
 		shutCtx, cancel := context.WithTimeout(context.Background(), timeout)
 		defer cancel()
 		_ = a.Shutdown(shutCtx)
 	}()
-	return guestproto.ShutdownResponse{Accepted: true}
 }
 
 func (a *Agent) Shutdown(ctx context.Context) error {
@@ -1154,7 +1207,8 @@ func (a *Agent) Shutdown(ctx context.Context) error {
 		for _, p := range a.procs {
 			procs = append(procs, p)
 		}
-		serveStop := a.serveStop
+		listenerStop := a.listenerStop
+		connStop := a.connStop
 		a.mu.Unlock()
 
 		for _, w := range watches {
@@ -1208,8 +1262,11 @@ func (a *Agent) Shutdown(ctx context.Context) error {
 				errs = errors.Join(errs, rErr)
 			}
 		}
-		if serveStop != nil {
-			serveStop()
+		if listenerStop != nil {
+			listenerStop()
+		}
+		if connStop != nil {
+			connStop()
 		}
 		a.shutdownErr = errs
 	})

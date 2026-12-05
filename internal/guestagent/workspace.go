@@ -124,6 +124,11 @@ func (m *WorkspaceManager) Mount(ctx context.Context, req guestproto.MountWorksp
 		DialRetry:   defaultWorkspaceDialRetry,
 		OnReady: func() {
 			readyOnce.Do(func() {
+				m.mu.Lock()
+				if m.done == done {
+					m.mounted = true
+				}
+				m.mu.Unlock()
 				close(readyCh)
 			})
 		},
@@ -146,8 +151,21 @@ func (m *WorkspaceManager) Mount(ctx context.Context, req guestproto.MountWorksp
 	select {
 	case <-readyCh:
 		m.mu.Lock()
-		m.mounted = true
+		active := m.done == done && m.mounted
 		m.mu.Unlock()
+		if !active {
+			<-done
+			m.mu.Lock()
+			runErr := m.lastRunErr
+			m.mu.Unlock()
+			if runErr != nil {
+				return guestproto.MountWorkspaceResponse{}, runErr
+			}
+			return guestproto.MountWorkspaceResponse{
+				MountPoint: mountPoint,
+				Mounted:    false,
+			}, nil
+		}
 		return guestproto.MountWorkspaceResponse{
 			MountPoint: mountPoint,
 			Mounted:    true,

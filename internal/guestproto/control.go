@@ -205,14 +205,16 @@ func (c *ControlClient) Call(ctx context.Context, method string, params, resultO
 }
 
 type ControlServerOptions struct {
-	MaxFrameBytes int
-	MaxConcurrent int
+	MaxFrameBytes   int
+	MaxConcurrent   int
+	OnAfterResponse func(method string)
 }
 
 type ControlServer struct {
-	handler       ControlHandler
-	codec         *Codec
-	maxConcurrent int
+	handler         ControlHandler
+	codec           *Codec
+	maxConcurrent   int
+	onAfterResponse func(method string)
 }
 
 func NewControlServer(handler ControlHandler, opts ControlServerOptions) *ControlServer {
@@ -221,9 +223,10 @@ func NewControlServer(handler ControlHandler, opts ControlServerOptions) *Contro
 		maxConc = MaxControlPending
 	}
 	return &ControlServer{
-		handler:       handler,
-		codec:         NewCodec(opts.MaxFrameBytes),
-		maxConcurrent: maxConc,
+		handler:         handler,
+		codec:           NewCodec(opts.MaxFrameBytes),
+		maxConcurrent:   maxConc,
+		onAfterResponse: opts.OnAfterResponse,
 	}
 }
 
@@ -309,6 +312,9 @@ func (s *ControlServer) ServeConn(ctx context.Context, conn net.Conn) error {
 				}
 			}
 			_ = writeResp(reqID, resp)
+			if s.onAfterResponse != nil {
+				s.onAfterResponse(r.Method)
+			}
 		}(frame.StreamID, req)
 	}
 }

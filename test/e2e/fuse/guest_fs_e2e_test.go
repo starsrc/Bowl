@@ -390,7 +390,16 @@ func TestStep35_GuestFS_MultiGuestCoherenceAndROOrphanSurvival(t *testing.T) {
 		require.NotEmpty(t, line)
 		require.Contains(t, line, "nosuid")
 		require.Contains(t, line, "nodev")
+		require.NotContains(t, line, "noexec")
 	}
+
+	guestBinBytes, err := os.ReadFile(getBowlBin())
+	require.NoError(t, err)
+	guestExecPath := filepath.Join(rw.mountPoint, "guest-exec-bin")
+	require.NoError(t, os.WriteFile(guestExecPath, guestBinBytes, 0o755))
+	guestExecOut, err := exec.Command(guestExecPath, "version").CombinedOutput()
+	require.NoError(t, err, "guest FUSE mount must retain binary execution; output=%s", string(guestExecOut))
+	require.Contains(t, string(guestExecOut), "bowl version")
 
 	sharedPath := filepath.Join(rw.mountPoint, "shared.txt")
 	f, err := os.OpenFile(sharedPath, os.O_CREATE|os.O_RDWR|os.O_TRUNC, 0o644)

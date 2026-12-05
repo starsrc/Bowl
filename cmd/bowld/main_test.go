@@ -957,3 +957,153 @@ func TestStep43_RunWithConfig_GivenHostMountSocket_WhenShutdownOccurs_ThenDrains
 	require.True(t, nodeClosedAfter)
 	require.Equal(t, []string{"blk_detach_all", "vfs_unmount_all", "sync_drain", "node_close"}, events)
 }
+
+func TestC2Step11And12_RunWithConfig_WiresAllowOtherGateAndWschanGrantV2Hardening(t *testing.T) {
+	pubPort := reserveFreePort(t)
+	adminPort := reserveFreePort(t)
+	pubAddr := net.JoinHostPort("127.0.0.1", strconv.Itoa(pubPort))
+	adminAddr := net.JoinHostPort("127.0.0.1", strconv.Itoa(adminPort))
+
+	sockDir, err := os.MkdirTemp("/tmp", "bowl-c2-s2-*")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
+	hostSock := filepath.Join(sockDir, "host.sock")
+	wsAddr := "unix://" + filepath.Join(sockDir, "ws.sock")
+	mountRoot := t.TempDir()
+	tokenSecret := "bowld-c2-s2-wiring-secret-32byte"
+	curUID := uint32(os.Getuid())
+
+	obsCfg := observability.DefaultConfig()
+	obsCfg.AdminAddr = "off"
+	obsCfg.MetricsEnabled = false
+	obsCfg.OtelEnabled = false
+
+	cfg := &config.Config{
+		ServerConfig: config.ServerConfig{
+			ServerHost:              "127.0.0.1",
+			ServerPort:              pubPort,
+			InternalServerHost:      "127.0.0.1",
+			InternalServerPort:      adminPort,
+			ServerReadHeaderTimeout: time.Second,
+			ServerStopTimeout:       3 * time.Second,
+			ServerReadMaxBytes:      config.DefaultServerReadMaxBytes,
+		},
+		EnvConfig: obsCfg,
+		Meta: config.MetaConfig{
+			AtimeModeVal:              config.DefaultAtimeMode,
+			EntryTimeoutSecondsVal:    config.DefaultEntryTimeoutSeconds,
+			AttrTimeoutSecondsVal:     config.DefaultAttrTimeoutSeconds,
+			DirEntryTimeoutSecondsVal: config.DefaultDirEntryTimeoutSeconds,
+			DiskIdleTTLVal:            config.DefaultDiskIdleTTL,
+			GCIdleTTLVal:              0,
+			StorageDataDirVal:         t.TempDir(),
+		},
+		HostMount: config.HostMountConfig{
+			SocketPathVal: hostSock,
+			MountRootVal:  mountRoot,
+		},
+		Workspace: config.WorkspaceConfig{
+			AddrVal:        wsAddr,
+			TokenSecretVal: tokenSecret,
+			MaxTokenTTLVal: 5 * time.Minute,
+			PeerUIDVal:     strconv.FormatUint(uint64(curUID), 10),
+		},
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- runWithConfig(ctx, cfg)
+	}()
+
+	udsClient := hostclient.NewClient(hostSock)
+	defer udsClient.CloseIdleConnections()
+	require.Eventually(t, func() bool {
+		_, listErr := udsClient.ListMounts(context.Background())
+		return listErr == nil
+	}, 3*time.Second, 15*time.Millisecond)
+
+	rpcClient := storagev1connect.NewStorageServiceClient(&http.Client{}, "http://"+pubAddr)
+	createResp, err := rpcClient.CreateDisk(context.Background(), connect.NewRequest(&storagev1.CreateDiskRequest{
+		Name:     "c2-s2-wiring-disk",
+		MaxBytes: 64 << 20,
+	}))
+	require.NoError(t, err)
+	diskIDStr := createResp.Msg.GetDisk().GetDiskId()
+	diskID, err := uuid.Parse(diskIDStr)
+	require.NoError(t, err)
+
+	mp := filepath.Join(mountRoot, "deny-allow-other")
+	require.NoError(t, os.MkdirAll(mp, 0o755))
+	_, mountErr := udsClient.Mount(context.Background(), hostclient.MountRequest{
+		DiskID:     diskIDStr,
+		MountPoint: mp,
+		AllowOther: true,
+	})
+	var apiErr *hostclient.APIError
+	require.ErrorAs(t, mountErr, &apiErr)
+	require.Equal(t, hostclient.CodePermissionDenied, apiErr.Code)
+	require.Contains(t, apiErr.Message, "allow_other")
+
+	tooLongTok, err := wschan.IssueToken([]byte(tokenSecret), wschan.Grant{
+		DiskID:    diskID,
+		Branch:    disk.DefaultBranchName,
+		PeerUID:   &curUID,
+		ExpiresAt: time.Now().Add(30 * time.Minute),
+	})
+	require.NoError(t, err)
+	var wsCli *wschan.Client
+	require.Eventually(t, func() bool {
+		c, _, dErr := wschan.Dial(context.Background(), wsAddr, wschan.ClientOptions{})
+		if dErr != nil {
+			return false
+		}
+		wsCli = c
+		return true
+	}, 3*time.Second, 15*time.Millisecond)
+	_, err = wsCli.Mount(context.Background(), wschan.MountRequest{
+		DiskID: diskID,
+		Branch: disk.DefaultBranchName,
+		Token:  tooLongTok,
+	})
+	require.ErrorIs(t, err, wschan.ErrAuthFailed, "bowld must enforce STORAGE_WSCHAN_MAX_TOKEN_TTL")
+	require.NoError(t, wsCli.Close())
+
+	goodTok, err := wschan.IssueToken([]byte(tokenSecret), wschan.Grant{
+		DiskID:    diskID,
+		Branch:    disk.DefaultBranchName,
+		PeerUID:   &curUID,
+		ExpiresAt: time.Now().Add(2 * time.Minute),
+	})
+	require.NoError(t, err)
+	wsCliOK, _, err := wschan.Dial(context.Background(), wsAddr, wschan.ClientOptions{})
+	require.NoError(t, err)
+	_, err = wsCliOK.Mount(context.Background(), wschan.MountRequest{
+		DiskID: diskID,
+		Branch: disk.DefaultBranchName,
+		Token:  goodTok,
+	})
+	require.NoError(t, err)
+	require.NoError(t, wsCliOK.Unmount(context.Background()))
+	require.NoError(t, wsCliOK.Close())
+
+	wsCliReplay, _, err := wschan.Dial(context.Background(), wsAddr, wschan.ClientOptions{})
+	require.NoError(t, err)
+	_, err = wsCliReplay.Mount(context.Background(), wschan.MountRequest{
+		DiskID: diskID,
+		Branch: disk.DefaultBranchName,
+		Token:  goodTok,
+	})
+	require.ErrorIs(t, err, wschan.ErrTokenReplayed)
+	require.NoError(t, wsCliReplay.Close())
+
+	_ = adminAddr
+	cancel()
+	select {
+	case gotErr := <-errCh:
+		require.NoError(t, gotErr)
+	case <-time.After(5 * time.Second):
+		t.Fatal("runWithConfig did not stop cleanly")
+	}
+}

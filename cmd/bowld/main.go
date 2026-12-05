@@ -322,6 +322,7 @@ func runWithConfigAndHooks(ctx context.Context, cfg *config.Config, hooks shutdo
 			Manager:           hostuds.NewVFSManagerAdapter(vfsManager),
 			BlkManager:        hostuds.NewBlkManagerAdapter(blkManager),
 			MountRoot:         cfg.HostMount.MountRoot(),
+			AllowOther:        cfg.HostMount.AllowOther(),
 			ReadHeaderTimeout: cfg.ReadHeaderTimeout(),
 			Logger:            obsRT.Logger(),
 		})

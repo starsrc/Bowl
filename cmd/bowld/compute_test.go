@@ -251,3 +251,121 @@ func TestC4Step23_Bowld_GivenComputeOrphanReconciliationFailure_WhenStarted_Then
 	require.NoError(t, err)
 	require.Equal(t, computestore.StateRunning, gotRec.State)
 }
+
+func TestC4Step29_Bowld_GivenComputeAndWorkspaceEnabled_WhenStopped_ThenExecutesLIFOVMBeforeStorageOrder(t *testing.T) {
+	pubPort := reserveFreePort(t)
+	adminPort := reserveFreePort(t)
+	adminAddr := net.JoinHostPort("127.0.0.1", strconv.Itoa(adminPort))
+
+	cfg := makeBowldTestConfig(t, pubPort, adminPort, config.AuthConfig{
+		TokenVal: "test-lifo-vm-order-token",
+	})
+	cfg.Compute = validBowldComputeConfig(t, "")
+	wsDir, err := os.MkdirTemp("/tmp", "bws-*")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = os.RemoveAll(wsDir) })
+	cfg.Workspace = config.WorkspaceConfig{
+		AddrVal:        "unix://" + filepath.Join(wsDir, "ws.sock"),
+		TokenSecretVal: "test-ws-secret-0123456789",
+	}
+
+	var (
+		mu              sync.Mutex
+		cleanupOrder    []string
+		vmSawNodeAlive  bool
+		wsSawNodeAlive  bool
+		blkSawNodeAlive bool
+		vfsSawNodeAlive bool
+		vmStopCalled    bool
+	)
+	record := func(name string) {
+		mu.Lock()
+		cleanupOrder = append(cleanupOrder, name)
+		mu.Unlock()
+	}
+
+	hooks := shutdownObserverHooks{
+		orphanCleaner: computestore.OrphanCleanerFunc(func(_ context.Context, _ computestore.SandboxRecord) error {
+			return nil
+		}),
+		vmStopper: func(_ context.Context) error {
+			mu.Lock()
+			vmStopCalled = true
+			mu.Unlock()
+			return nil
+		},
+		onVMShutdown: func(checkCtx context.Context, nodeAlive func(context.Context) bool) {
+			mu.Lock()
+			vmSawNodeAlive = nodeAlive(checkCtx)
+			cleanupOrder = append(cleanupOrder, "VM")
+			mu.Unlock()
+		},
+		onWorkspaceDrain: func(checkCtx context.Context, nodeAlive func(context.Context) bool, _ int) {
+			mu.Lock()
+			wsSawNodeAlive = nodeAlive(checkCtx)
+			cleanupOrder = append(cleanupOrder, "wschan")
+			mu.Unlock()
+		},
+		onBlkDetachAll: func(checkCtx context.Context, nodeAlive func(context.Context) bool) {
+			mu.Lock()
+			blkSawNodeAlive = nodeAlive(checkCtx)
+			cleanupOrder = append(cleanupOrder, "blk")
+			mu.Unlock()
+		},
+		onVFSUnmountAll: func(checkCtx context.Context, nodeAlive func(context.Context) bool) {
+			mu.Lock()
+			vfsSawNodeAlive = nodeAlive(checkCtx)
+			cleanupOrder = append(cleanupOrder, "vfs")
+			mu.Unlock()
+		},
+		onSyncDrain: func() {
+			record("syncer")
+		},
+		onComputeStoreClose: func() {
+			record("computestore")
+		},
+		onNodeClose: func() {
+			record("NodeStore")
+		},
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- runWithConfigAndHooks(ctx, cfg, hooks)
+	}()
+
+	waitAdminReadyz(t, adminAddr)
+	cancel()
+
+	select {
+	case runErr := <-errCh:
+		require.NoError(t, runErr)
+	case <-time.After(5 * time.Second):
+		t.Fatal("bowld did not stop cleanly")
+	}
+
+	mu.Lock()
+	gotOrder := append([]string(nil), cleanupOrder...)
+	gotVMStop := vmStopCalled
+	gotVMAlive := vmSawNodeAlive
+	gotWSAlive := wsSawNodeAlive
+	gotBlkAlive := blkSawNodeAlive
+	gotVFSAlive := vfsSawNodeAlive
+	mu.Unlock()
+
+	require.True(t, gotVMStop)
+	require.True(t, gotVMAlive)
+	require.True(t, gotWSAlive)
+	require.True(t, gotBlkAlive)
+	require.True(t, gotVFSAlive)
+	require.Equal(t, []string{
+		"VM",
+		"wschan",
+		"blk",
+		"vfs",
+		"syncer",
+		"computestore",
+		"NodeStore",
+	}, gotOrder)
+}

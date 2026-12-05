@@ -393,6 +393,9 @@ func runGuestSession(ctx context.Context, cfg Config, rt guestRuntime) error {
 			return fmt.Errorf("signal ready-fd %d: %w", cfg.ReadyFD, readyErr)
 		}
 	}
+	if cfg.OnReady != nil {
+		cfg.OnReady()
+	}
 
 	renewInterval := rt.renewInterval
 	if renewInterval <= 0 {

@@ -51,14 +51,14 @@ func (b *syncBuffer) String() string {
 
 func buildStorageBinary(t *testing.T) string {
 	t.Helper()
-	binary := filepath.Join(t.TempDir(), "storage-service")
+	binary := filepath.Join(t.TempDir(), "bowld")
 	ctx, cancel := context.WithTimeout(context.Background(), storageBuildTimeout)
 	defer cancel()
-	build := exec.CommandContext(ctx, "go", "-C", "../../services/storage", "build", "-o", binary, "./cmd")
+	build := exec.CommandContext(ctx, "go", "-C", "../..", "build", "-o", binary, "./cmd/bowld")
 	build.Env = append(os.Environ(), "GOWORK=off")
 	output, err := build.CombinedOutput()
-	require.NoError(t, ctx.Err(), "building storage-service timed out: %s", output)
-	require.NoError(t, err, "building storage-service failed: %s", output)
+	require.NoError(t, ctx.Err(), "building bowld timed out: %s", output)
+	require.NoError(t, err, "building bowld failed: %s", output)
 	return binary
 }
 

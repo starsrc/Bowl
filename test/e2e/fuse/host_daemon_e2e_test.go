@@ -18,7 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	storagev1 "github.com/starsrc/bowl/gen/go/storage/v1"
-	"github.com/starsrc/bowl/pkg/hostmount"
+	"github.com/starsrc/bowl/internal/hostuds"
 )
 
 func TestHostDaemonE2E_UDSContractSecurityFlagsAndTCPIsolation(t *testing.T) {
@@ -32,10 +32,10 @@ func TestHostDaemonE2E_UDSContractSecurityFlagsAndTCPIsolation(t *testing.T) {
 	require.Equal(t, os.FileMode(0o600), fi.Mode().Perm())
 
 	for _, method := range []string{http.MethodGet, http.MethodPost} {
-		require.Equal(t, http.StatusNotFound, httpStatus(t, method, d.endpoint+hostmount.PathMounts))
-		require.Equal(t, http.StatusNotFound, httpStatus(t, method, d.endpoint+hostmount.PathUnmount))
-		require.Equal(t, http.StatusNotFound, httpStatus(t, method, d.adminURL+hostmount.PathMounts))
-		require.Equal(t, http.StatusNotFound, httpStatus(t, method, d.adminURL+hostmount.PathUnmount))
+		require.Equal(t, http.StatusNotFound, httpStatus(t, method, d.endpoint+hostuds.PathMounts))
+		require.Equal(t, http.StatusNotFound, httpStatus(t, method, d.endpoint+hostuds.PathUnmount))
+		require.Equal(t, http.StatusNotFound, httpStatus(t, method, d.adminURL+hostuds.PathMounts))
+		require.Equal(t, http.StatusNotFound, httpStatus(t, method, d.adminURL+hostuds.PathUnmount))
 	}
 
 	outsideDir := t.TempDir()

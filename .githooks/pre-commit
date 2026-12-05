@@ -18,8 +18,7 @@ cd "${repo_root}"
 
 run_buf=0
 run_core=0
-run_vfs=0
-run_client=0
+run_linux=0
 run_nocomments_all=0
 lint_files=()
 nocomment_files=()
@@ -41,19 +40,14 @@ while IFS= read -r f; do
       run_buf=1
       lint_files+=("${f}")
       ;;
-    .golangci.yml|go.mod|go.sum|gen/*.go|pkg/*.go)
+    .golangci.yml|go.mod|go.sum|gen/*.go|gen/**/*.go)
       run_core=1
-      run_vfs=1
-      run_client=1
+      run_linux=1
       lint_files+=("${f}")
       ;;
-    internal/vfs/*.go|internal/disk/*.go)
+    cmd/bowl/*.go|cmd/bowl-guest/*.go|cmd/bowld/*.go|internal/cli/*.go|internal/rpc/*.go|internal/version/*.go|internal/hostuds/*.go|internal/guestfs/*.go|internal/vfs/*.go|internal/blk/*.go|internal/wschan/*.go|internal/fsmodel/*.go|test/e2e/fuse/*.go)
       run_core=1
-      run_vfs=1
-      lint_files+=("${f}")
-      ;;
-    client/*.go|test/e2e/fuse/*.go)
-      run_client=1
+      run_linux=1
       lint_files+=("${f}")
       ;;
     *.go)
@@ -63,7 +57,7 @@ while IFS= read -r f; do
   esac
 done < <(git -c core.quotePath=false diff --cached --name-only)
 
-if [[ ${run_buf} -eq 0 && ${run_core} -eq 0 && ${run_vfs} -eq 0 && ${run_client} -eq 0 && ${run_nocomments_all} -eq 0 && ${#nocomment_files[@]} -eq 0 ]]; then
+if [[ ${run_buf} -eq 0 && ${run_core} -eq 0 && ${run_linux} -eq 0 && ${run_nocomments_all} -eq 0 && ${#nocomment_files[@]} -eq 0 ]]; then
   exit 0
 fi
 
@@ -114,7 +108,7 @@ if [[ ${run_nocomments_all} -eq 1 || ${#nocomment_files[@]} -gt 0 ]]; then
   fi
 fi
 
-if [[ ${run_core} -eq 1 || ${run_vfs} -eq 1 || ${run_client} -eq 1 ]]; then
+if [[ ${run_core} -eq 1 || ${run_linux} -eq 1 ]]; then
   if ! command -v golangci-lint >/dev/null 2>&1; then
     echo "pre-commit: 未找到 golangci-lint 命令，请先安装 (https://golangci-lint.run/docs/welcome/install/)" >&2
     exit 1
@@ -123,15 +117,10 @@ fi
 
 if [[ ${run_core} -eq 1 ]]; then
   run_step "golangci-lint [core]" \
-    golangci-lint run --allow-serial-runners ./internal/... ./services/... ./pkg/... ./test/e2e/...
+    golangci-lint run --allow-serial-runners ./internal/... ./cmd/... ./test/e2e/...
 fi
 
-if [[ ${run_vfs} -eq 1 ]]; then
-  run_step "golangci-lint [vfs]" \
-    env GOOS=linux CGO_ENABLED=0 golangci-lint run --allow-serial-runners ./internal/vfs/...
-fi
-
-if [[ ${run_client} -eq 1 ]]; then
-  run_step "golangci-lint [client]" \
-    env GOOS=linux CGO_ENABLED=0 golangci-lint run --allow-serial-runners ./client/... ./test/e2e/fuse/...
+if [[ ${run_linux} -eq 1 ]]; then
+  run_step "golangci-lint [linux]" \
+    env GOOS=linux CGO_ENABLED=0 golangci-lint run --allow-serial-runners ./cmd/... ./internal/cli/... ./internal/rpc/... ./internal/version/... ./internal/hostuds/... ./internal/guestfs/... ./internal/vfs/... ./internal/blk/... ./internal/wschan/... ./test/e2e/fuse/...
 fi

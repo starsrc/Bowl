@@ -6,7 +6,10 @@ SLICE_NAME="${SLICE_NAME:-bench-target.slice}"
 STATE_FILE="${STATE_FILE:-/run/bowl-bench-target.state}"
 ENV_CACHE_FILE="${ENV_CACHE_FILE:-/run/bowl-bench-target.env}"
 
-STORAGE_BIN="${STORAGE_BIN:-/usr/local/bin/storage-service}"
+BOWLD_BIN="${BOWLD_BIN:-${STORAGE_BIN:-/usr/local/bin/bowld}}"
+if [[ ! -x "${BOWLD_BIN}" && -x /usr/local/bin/storage-service ]]; then
+  BOWLD_BIN="/usr/local/bin/storage-service"
+fi
 STORAGE_IMAGE="${STORAGE_IMAGE:-bowl-storage:latest}"
 MINIO_IMAGE="${MINIO_IMAGE:-bowl-bench-minio:latest}"
 PG_IMAGE="${PG_IMAGE:-postgres:16-alpine}"
@@ -117,7 +120,7 @@ EOF
 
   ensure_slice_ready
 
-  if [[ -x "${STORAGE_BIN}" ]] && command -v systemd-run >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
+  if [[ -x "${BOWLD_BIN}" ]] && command -v systemd-run >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
     log "Starting ${target} via systemd-run in ${SLICE_NAME} (gc=${gc_interval}, ttl=${entry_ttl}/${attr_ttl}/${dirent_ttl}, profiling=${profiling})..."
     systemd-run \
       --unit=bowl-bench-storage.service \
@@ -145,7 +148,7 @@ EOF
       --setenv="PPROF_ENABLED=${pprof_enabled}" \
       --setenv="PPROF_MUTEX_FRACTION=${pprof_mutex}" \
       --setenv="PPROF_BLOCK_RATE=${pprof_block}" \
-      "${STORAGE_BIN}" >/dev/null
+      "${BOWLD_BIN}" serve --storage-only >/dev/null
   else
     local cg_parent
     cg_parent="$(docker_cgroup_parent)"

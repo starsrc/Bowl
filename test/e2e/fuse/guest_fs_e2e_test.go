@@ -32,12 +32,12 @@ import (
 	"github.com/stretchr/testify/require"
 
 	storagev1 "github.com/starsrc/bowl/gen/go/storage/v1"
+	"github.com/starsrc/bowl/internal/hostuds"
 	"github.com/starsrc/bowl/internal/wschan"
-	"github.com/starsrc/bowl/pkg/hostmount"
 )
 
 func getGuestFSBin() string {
-	return cmp.Or(os.Getenv("GUEST_FS_BIN"), "/tmp/bowl-guest-fs")
+	return cmp.Or(os.Getenv("BOWL_GUEST_BIN"), os.Getenv("GUEST_FS_BIN"), "/tmp/bowl-guest")
 }
 
 type wschanDaemonConfig struct {
@@ -135,7 +135,7 @@ func startWschanDaemon(t *testing.T, cfg wschanDaemonConfig) *wschanDaemonInstan
 
 	deadline := time.Now().Add(daemonReadyTimeout)
 	httpClient := &http.Client{Timeout: time.Second}
-	udsClient := hostmount.NewClient(sockPath)
+	udsClient := hostuds.NewClient(sockPath)
 	defer udsClient.CloseIdleConnections()
 
 	for time.Now().Before(deadline) {
@@ -213,7 +213,7 @@ func (g *guestMountProcess) stop() {
 	})
 }
 
-func startGuestMount(t *testing.T, wsAddr, diskID, token, mode string, extraFlags ...string) *guestMountProcess {
+func startGuestMountWithArgs(t *testing.T, args []string) *guestMountProcess {
 	t.Helper()
 
 	mp, err := os.MkdirTemp("/tmp", "bowl-guest-mp-*")
@@ -225,22 +225,13 @@ func startGuestMount(t *testing.T, wsAddr, diskID, token, mode string, extraFlag
 	require.NoError(t, err)
 	defer func() { _ = rPipe.Close() }()
 
-	args := []string{
-		"--endpoint", wsAddr,
-		"--disk", diskID,
-		"--branch", "main",
-		"--mode", mode,
-		"--token", token,
-		"--ready-fd", "3",
-	}
-	args = append(args, extraFlags...)
-	args = append(args, mp)
+	fullArgs := append(append([]string(nil), args...), "--ready-fd", "3", mp)
 
 	var stderr bytes.Buffer
 	var stderrMu sync.Mutex
 	sw := &syncedBuffer{mu: &stderrMu, buf: &stderr}
 
-	cmd := exec.Command(getGuestFSBin(), args...)
+	cmd := exec.Command(getGuestFSBin(), fullArgs...)
 	cmd.Stdout = sw
 	cmd.Stderr = sw
 	cmd.ExtraFiles = []*os.File{wPipe}
@@ -269,15 +260,30 @@ func startGuestMount(t *testing.T, wsAddr, diskID, token, mode string, extraFlag
 
 	select {
 	case readyMsg := <-readyCh:
-		require.Equal(t, "READY\n", readyMsg, "guest-fs failed before ready; stderr=%s", proc.stderrString())
+		require.Equal(t, "READY\n", readyMsg, "bowl-guest failed before ready; stderr=%s", proc.stderrString())
 	case <-waitDone:
-		require.Failf(t, "guest-fs exited before ready", "err=%v stderr=%s", proc.waitErr, proc.stderrString())
+		require.Failf(t, "bowl-guest exited before ready", "err=%v stderr=%s", proc.waitErr, proc.stderrString())
 	case <-time.After(15 * time.Second):
 		require.Failf(t, "timed out waiting for ready-fd", "stderr=%s", proc.stderrString())
 	}
 
 	require.True(t, isMounted(mp), "mountpoint %s not active after ready-fd", mp)
 	return proc
+}
+
+func startGuestMount(t *testing.T, wsAddr, diskID, token, mode string, extraFlags ...string) *guestMountProcess {
+	t.Helper()
+
+	args := []string{
+		"mount-fs",
+		"--endpoint", wsAddr,
+		"--disk", diskID,
+		"--branch", "main",
+		"--mode", mode,
+		"--token", token,
+	}
+	args = append(args, extraFlags...)
+	return startGuestMountWithArgs(t, args)
 }
 
 func runBowlWithEnv(t *testing.T, extraEnv []string, args ...string) (exitCode int, output string) {
@@ -445,7 +451,7 @@ func TestStep35_GuestFS_MultiGuestCoherenceAndROOrphanSurvival(t *testing.T) {
 	require.NoError(t, unlinkFD.Close())
 	require.NoError(t, overwriteFD.Close())
 
-	absentEnv := []string{hostmount.EnvHostSocket + "=" + filepath.Join(t.TempDir(), "absent.sock")}
+	absentEnv := []string{hostuds.EnvHostSocket + "=" + filepath.Join(t.TempDir(), "absent.sock")}
 	for _, proc := range []*guestMountProcess{ro1, ro2, rw} {
 		code, out := runBowlWithEnv(t, absentEnv, "umount", proc.mountPoint)
 		require.Equal(t, 0, code, "umount %s output=%s", proc.mountPoint, out)
@@ -492,6 +498,7 @@ func TestStep35_GuestFS_ForcePreemptionFencingAndUnauthorizedRejection(t *testin
 	deniedMP := t.TempDir()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	deniedOut, deniedErr := exec.CommandContext(ctx, getGuestFSBin(),
+		"mount-fs",
 		"--endpoint", d.wschanAddr,
 		"--disk", diskID,
 		"--branch", "main",
@@ -547,7 +554,7 @@ func TestStep35_GuestFS_LazyUnmountUDSAbsentFallbackAndDisconnectFailClosed(t *t
 	})
 	require.NoError(t, err)
 
-	absentEnv := []string{hostmount.EnvHostSocket + "=" + filepath.Join(t.TempDir(), "nonexistent-host.sock")}
+	absentEnv := []string{hostuds.EnvHostSocket + "=" + filepath.Join(t.TempDir(), "nonexistent-host.sock")}
 
 	rw1 := startGuestMount(t, d.wschanAddr, diskID, rwTok, "rw", "--direct-io")
 	require.NoError(t, os.WriteFile(filepath.Join(rw1.mountPoint, "held.txt"), []byte("keep-open"), 0o644))
@@ -657,4 +664,49 @@ func TestStep35_GuestFS_TLSAndTokenWriteThroughSmoke(t *testing.T) {
 
 	ro.stop()
 	rw.stop()
+}
+
+func TestC1Step4_GuestBinary_RawFlagsCompatHelpAndUnknownSubcommand(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	for _, helpFlag := range []string{"-h", "--help"} {
+		out, err := exec.CommandContext(ctx, getGuestFSBin(), helpFlag).CombinedOutput()
+		require.NoError(t, err, "flag=%s out=%s", helpFlag, string(out))
+		require.Contains(t, string(out), "Usage: bowl-guest")
+	}
+
+	for _, badArgs := range [][]string{nil, {"unknown"}} {
+		cmd := exec.CommandContext(ctx, getGuestFSBin(), badArgs...)
+		out, err := cmd.CombinedOutput()
+		var exitErr *exec.ExitError
+		require.ErrorAs(t, err, &exitErr, "args=%v out=%s", badArgs, string(out))
+		require.Equal(t, 2, exitErr.ExitCode(), "args=%v out=%s", badArgs, string(out))
+		require.Contains(t, string(out), "Usage: bowl-guest")
+	}
+
+	d := startWschanDaemon(t, wschanDaemonConfig{})
+	client := newTestStorageClientFor(t, d.endpoint)
+	diskID := createTestDisk(t, client).GetDiskId()
+	diskUUID, err := uuid.Parse(diskID)
+	require.NoError(t, err)
+
+	rwTok, err := wschan.IssueToken([]byte(d.tokenSecret), wschan.Grant{
+		DiskID: diskUUID,
+		Branch: "main",
+	})
+	require.NoError(t, err)
+
+	proc := startGuestMountWithArgs(t, []string{
+		"--endpoint", d.wschanAddr,
+		"--disk", diskID,
+		"--branch", "main",
+		"--mode", "rw",
+		"--token", rwTok,
+	})
+	require.NoError(t, os.WriteFile(filepath.Join(proc.mountPoint, "rawflag.txt"), []byte("compat-ok"), 0o644))
+	got, err := os.ReadFile(filepath.Join(proc.mountPoint, "rawflag.txt"))
+	require.NoError(t, err)
+	require.Equal(t, "compat-ok", string(got))
+	proc.stop()
 }

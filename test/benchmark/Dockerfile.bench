@@ -11,10 +11,10 @@ WORKDIR /src
 COPY go.mod go.sum ./
 COPY vendor ./vendor
 COPY gen ./gen
-COPY pkg ./pkg
-COPY client ./client
+COPY internal ./internal
+COPY cmd ./cmd
 
-RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -o /out/bowl ./client/cmd/bowl
+RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -o /out/bowl ./cmd/bowl
 
 # ==============================================================================
 # Stage 2: Build pinned upstream benchmark binaries on Ubuntu 24.04

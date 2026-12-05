@@ -10,19 +10,19 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/starsrc/bowl/pkg/hostmount"
+	"github.com/starsrc/bowl/internal/hostuds"
 )
 
 func TestStep44_HostDaemonBlkCLIAndCrossKindGates(t *testing.T) {
 	d := startIsolatedHostDaemon(t)
 
 	for _, method := range []string{http.MethodGet, http.MethodPost} {
-		require.Equal(t, http.StatusNotFound, httpStatus(t, method, d.endpoint+hostmount.PathBlkAttach))
-		require.Equal(t, http.StatusNotFound, httpStatus(t, method, d.endpoint+hostmount.PathBlkDetach))
-		require.Equal(t, http.StatusNotFound, httpStatus(t, method, d.endpoint+hostmount.PathBlkDevices))
-		require.Equal(t, http.StatusNotFound, httpStatus(t, method, d.adminURL+hostmount.PathBlkAttach))
-		require.Equal(t, http.StatusNotFound, httpStatus(t, method, d.adminURL+hostmount.PathBlkDetach))
-		require.Equal(t, http.StatusNotFound, httpStatus(t, method, d.adminURL+hostmount.PathBlkDevices))
+		require.Equal(t, http.StatusNotFound, httpStatus(t, method, d.endpoint+hostuds.PathBlkAttach))
+		require.Equal(t, http.StatusNotFound, httpStatus(t, method, d.endpoint+hostuds.PathBlkDetach))
+		require.Equal(t, http.StatusNotFound, httpStatus(t, method, d.endpoint+hostuds.PathBlkDevices))
+		require.Equal(t, http.StatusNotFound, httpStatus(t, method, d.adminURL+hostuds.PathBlkAttach))
+		require.Equal(t, http.StatusNotFound, httpStatus(t, method, d.adminURL+hostuds.PathBlkDetach))
+		require.Equal(t, http.StatusNotFound, httpStatus(t, method, d.adminURL+hostuds.PathBlkDevices))
 	}
 
 	createRootFSJSON := runBowlSuccess(
@@ -62,7 +62,7 @@ func TestStep44_HostDaemonBlkCLIAndCrossKindGates(t *testing.T) {
 	require.NotContains(t, lsOut, "/dev/ublkb")
 
 	lsJSON := runBowlSuccess(t, "--json", "blk", "ls", "--host-socket", d.sockPath)
-	var lsResp hostmount.BlkListDevicesResponse
+	var lsResp hostuds.BlkListDevicesResponse
 	require.NoError(t, json.Unmarshal([]byte(lsJSON), &lsResp))
 	require.Empty(t, lsResp.Devices)
 

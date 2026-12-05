@@ -643,6 +643,83 @@ func TestC3Step20_ClientHotReconnect_GraceTimeoutFencesAndUnblocksParkedUnsent(t
 	require.False(t, cli.IsReconnecting())
 }
 
+func TestC3Step20_ClientHotReconnect_FatalFenceConcurrentWithCallsNeverEntersGrace(t *testing.T) {
+	node, diskID := newTestNodeAndDisk(t)
+	ctx := context.Background()
+	secret := []byte("c3-step20-fatal-fence-secret-32b")
+	sandboxUID := uuid.MustParse("ffffffff-ffff-4fff-8fff-ffffffffffff")
+
+	ln, _, err := Listen(ListenConfig{Addr: "tcp://127.0.0.1:0"})
+	require.NoError(t, err)
+	addr := "tcp://" + ln.Addr().String()
+	startTestServer(t, ln, ServerOptions{
+		LeaseClient:    node,
+		BackendFactory: nodeBackendFactory(node),
+		Authenticator:  NewHMACAuthenticator(secret, nil),
+	})
+
+	var disconnectCalled atomic.Bool
+	fencedCh := make(chan error, 1)
+	cli, _, err := Dial(ctx, addr, ClientOptions{
+		ReconnectTimeout: 3 * time.Second,
+		OnDisconnect: func(error) {
+			disconnectCalled.Store(true)
+		},
+		OnFence: func(err error) {
+			select {
+			case fencedCh <- err:
+			default:
+			}
+		},
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = cli.Close() })
+
+	tok, err := IssueToken(secret, Grant{
+		DiskID:             diskID,
+		Branch:             fsmodel.DefaultBranchName,
+		SandboxInstanceUID: sandboxUID,
+		ExpiresAt:          time.Now().Add(time.Hour),
+	})
+	require.NoError(t, err)
+	_, err = cli.Mount(ctx, MountRequest{
+		DiskID: diskID,
+		Branch: fsmodel.DefaultBranchName,
+		Token:  tok,
+	})
+	require.NoError(t, err)
+
+	_, err = node.MountBranch(ctx, diskID, fsmodel.DefaultBranchName, false, true)
+	require.NoError(t, err)
+
+	const workers = 16
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	for range workers {
+		wg.Go(func() {
+			<-start
+			for range 8 {
+				_, _ = cli.GetAttr(ctx, fsmodel.RootIno)
+			}
+		})
+	}
+	close(start)
+
+	_, renewErr := cli.Renew(ctx)
+	require.ErrorIs(t, renewErr, fsmodel.ErrStaleEpoch)
+	wg.Wait()
+
+	select {
+	case fErr := <-fencedCh:
+		require.ErrorIs(t, fErr, fsmodel.ErrStaleEpoch)
+	case <-time.After(time.Second):
+		t.Fatal("OnFence was not invoked on fatal OpFence(ErrStaleEpoch)")
+	}
+	require.True(t, cli.IsFenced())
+	require.False(t, cli.IsReconnecting(), "fatal fence must never leave client in reconnect grace")
+	require.False(t, disconnectCalled.Load(), "fatal fence must never trigger transient OnDisconnect grace")
+}
+
 type countingWriteBackend struct {
 	vfs.Backend
 	writes *atomic.Int32

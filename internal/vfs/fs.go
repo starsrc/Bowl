@@ -269,6 +269,9 @@ func (fs *RawFS) Quiesce(ctx context.Context) error {
 }
 
 func (fs *RawFS) Resume() {
+	fs.quiesceOpMu.Lock()
+	defer fs.quiesceOpMu.Unlock()
+
 	fs.quiesceMu.Lock()
 	if !fs.quiesced && !fs.quiescing {
 		fs.quiesceMu.Unlock()

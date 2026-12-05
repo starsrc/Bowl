@@ -461,6 +461,9 @@ func (sess *serverSession) enterQuiesce(ctx context.Context, pinned []uint64) er
 }
 
 func (sess *serverSession) leaveQuiesce() {
+	sess.quiesceOpMu.Lock()
+	defer sess.quiesceOpMu.Unlock()
+
 	sess.quiesceMu.Lock()
 	sess.pinnedOpenInos = nil
 	if !sess.quiesced && !sess.quiescing {

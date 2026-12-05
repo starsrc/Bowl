@@ -324,6 +324,62 @@ func TestC3Step21_RawFS_QuiesceAndResume_DrainsInFlightParksNewAndRollsBackOnCan
 	require.Equal(t, fuse.OK, <-parkedDone)
 }
 
+func TestC3Step21_RawFS_ConcurrentResumeWhileQuiesceDrainsDoesNotHangQuiesce(t *testing.T) {
+	node, diskID := newTestNodeAndDisk(t, 30*time.Second)
+	ctx := context.Background()
+
+	mntRes, err := node.MountBranch(ctx, diskID, fsmodel.DefaultBranchName, false, false)
+	require.NoError(t, err)
+	mountID := uuid.MustParse(mntRes.Mount.ID)
+
+	bb := &blockingBackend{
+		Backend: disk.NewBranchBackend(node, diskID, fsmodel.DefaultBranchName),
+		started: make(chan struct{}),
+		release: make(chan struct{}),
+	}
+	rawFS := NewRawFS(bb, FSConfig{
+		DiskID:  diskID,
+		Branch:  fsmodel.DefaultBranchName,
+		MountID: mountID,
+		Epoch:   mntRes.Mount.WriterEpoch,
+	})
+
+	inFlightDone := make(chan fuse.Status, 1)
+	go func() {
+		var out fuse.AttrOut
+		inFlightDone <- rawFS.GetAttr(nil, &fuse.GetAttrIn{InHeader: fuse.InHeader{NodeId: fuse.FUSE_ROOT_ID}}, &out)
+	}()
+	<-bb.started
+
+	qCtx, qCancel := context.WithTimeout(ctx, 500*time.Millisecond)
+	defer qCancel()
+	quiesceDone := make(chan error, 1)
+	go func() {
+		quiesceDone <- rawFS.Quiesce(qCtx)
+	}()
+
+	time.Sleep(30 * time.Millisecond)
+
+	resumeDone := make(chan struct{})
+	go func() {
+		defer close(resumeDone)
+		rawFS.Resume()
+	}()
+
+	time.Sleep(30 * time.Millisecond)
+	close(bb.release)
+
+	require.Equal(t, fuse.OK, <-inFlightDone)
+	require.NoError(t, <-quiesceDone, "Quiesce must not hang when Resume is called concurrently during drain")
+
+	select {
+	case <-resumeDone:
+	case <-time.After(time.Second):
+		t.Fatal("Resume did not complete after Quiesce finished")
+	}
+	require.False(t, rawFS.IsQuiesced())
+}
+
 func TestC3Step21_RawFS_SingleSourceSessionStateAndRebindCacheInvalidation(t *testing.T) {
 	node, diskID := newTestNodeAndDisk(t, 30*time.Second)
 	ctx := context.Background()

@@ -123,12 +123,12 @@ func (tr *clientTransport) failAndNotifyFatal(cause error) {
 	if cause == nil {
 		cause = ErrSessionClosed
 	}
-	tr.failPending(cause)
 	tr.notifyOnce.Do(func() {
 		if tr.onFatalFence != nil {
 			tr.onFatalFence(tr, cause)
 		}
 	})
+	tr.failPending(cause)
 }
 
 func (tr *clientTransport) close(cause error) error {
@@ -541,7 +541,8 @@ func (c *Client) call(ctx context.Context, op uint8, segs [][]byte, highPri bool
 		if sendErr == nil {
 			return buf, nil
 		}
-		if !sent && c.reconnectTimeout > 0 && !c.IsFenced() && ctx.Err() == nil {
+		if !sent && c.reconnectTimeout > 0 && !c.IsFenced() && ctx.Err() == nil &&
+			(errors.Is(sendErr, ErrSessionClosed) || errors.Is(sendErr, ErrServerClosed)) {
 			c.handleTransportDrop(tr, ErrSessionClosed)
 			continue
 		}

@@ -3,6 +3,7 @@ package wschan
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"sync"
 	"sync/atomic"
@@ -380,10 +381,11 @@ func (c *Client) onReconnectGraceExpired(gen uint64, cause error) {
 	}
 	c.connMu.Unlock()
 	if expired {
-		if cause == nil {
-			cause = ErrSessionClosed
+		fenceErr := ErrSessionClosed
+		if cause != nil && !errors.Is(cause, ErrSessionClosed) {
+			fenceErr = fmt.Errorf("%w: %w", ErrSessionClosed, cause)
 		}
-		c.fence(cause)
+		c.fence(fenceErr)
 	}
 }
 

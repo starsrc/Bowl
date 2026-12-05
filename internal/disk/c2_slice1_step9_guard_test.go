@@ -285,3 +285,134 @@ func TestStep9_MergeStripPrivBits_ThreeWayMergeSubtreeFuseHardlinkAndDryRun(t *t
 		}
 	}
 }
+
+func TestStep9_MergeStripPrivBits_HardlinkToPreexistingPrivilegedFile(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	dir := t.TempDir()
+
+	d, err := openTestDisk(testDiskOptions{
+		Dir:         dir,
+		DiskID:      "disk-step9-hardlink-priv",
+		MaxBytes:    16 << 20,
+		BlockSize:   4096,
+		MaxPackSize: 64 << 10,
+	})
+	require.NoError(t, err)
+
+	origSuid, err := d.Create(ctx, DefaultBranchName, RootIno, "orig-suid.bin", 0o4755, 0, 0)
+	require.NoError(t, err)
+	_, err = d.Write(ctx, DefaultBranchName, origSuid.Ino, 0, []byte("suid-payload"))
+	require.NoError(t, err)
+	suidMode := uint32(0o4755)
+	origSuid, err = d.SetAttr(ctx, DefaultBranchName, origSuid.Ino, SetAttrReq{Mode: &suidMode})
+	require.NoError(t, err)
+	require.Equal(t, ModeRegular|0o4755, origSuid.Mode)
+
+	origCap, err := d.Create(ctx, DefaultBranchName, RootIno, "orig-cap.bin", 0o755, 0, 0)
+	require.NoError(t, err)
+	_, err = d.Write(ctx, DefaultBranchName, origCap.Ino, 0, []byte("cap-payload"))
+	require.NoError(t, err)
+	require.NoError(t, d.SetXattr(ctx, DefaultBranchName, origCap.Ino, "security.capability", []byte{0x01, 0x02}, 0))
+	require.NoError(t, d.SetXattr(ctx, DefaultBranchName, origCap.Ino, "user.keep", []byte("ok"), 0))
+
+	_, err = d.Commit(ctx, DefaultBranchName, "base with privileged files")
+	require.NoError(t, err)
+
+	_, err = d.Fork(ctx, DefaultBranchName, "feat", uuid.Nil)
+	require.NoError(t, err)
+	_, err = d.Link(ctx, "feat", origSuid.Ino, RootIno, "link-suid-1.bin")
+	require.NoError(t, err)
+	_, err = d.Link(ctx, "feat", origSuid.Ino, RootIno, "link-suid-2.bin")
+	require.NoError(t, err)
+	_, err = d.Link(ctx, "feat", origCap.Ino, RootIno, "link-cap.bin")
+	require.NoError(t, err)
+	_, err = d.Commit(ctx, "feat", "hardlinks to preexisting privileged files")
+	require.NoError(t, err)
+
+	dryRes, err := d.Merge(ctx, MergeOptions{
+		SourceBranch:  "feat",
+		TargetBranch:  DefaultBranchName,
+		StripPrivBits: true,
+		DryRun:        true,
+	})
+	require.NoError(t, err)
+	require.False(t, dryRes.FastForward)
+	require.Equal(t, uint64(2), dryRes.StrippedCount)
+
+	realRes, err := d.Merge(ctx, MergeOptions{
+		SourceBranch:  "feat",
+		TargetBranch:  DefaultBranchName,
+		StripPrivBits: true,
+	})
+	require.NoError(t, err)
+	require.False(t, realRes.FastForward)
+	require.Equal(t, uint64(2), realRes.StrippedCount)
+
+	_, gotOrigSuid, err := d.Lookup(ctx, DefaultBranchName, RootIno, "orig-suid.bin")
+	require.NoError(t, err)
+	require.Equal(t, origSuid.Ino, gotOrigSuid.Ino)
+	require.Equal(t, ModeRegular|0o4755, gotOrigSuid.Mode)
+	require.Equal(t, uint32(1), gotOrigSuid.Nlink)
+
+	_, gotOrigCap, err := d.Lookup(ctx, DefaultBranchName, RootIno, "orig-cap.bin")
+	require.NoError(t, err)
+	require.Equal(t, origCap.Ino, gotOrigCap.Ino)
+	require.Equal(t, uint32(1), gotOrigCap.Nlink)
+	capVal, err := d.GetXattr(ctx, DefaultBranchName, origCap.Ino, "security.capability")
+	require.NoError(t, err)
+	require.Equal(t, []byte{0x01, 0x02}, capVal)
+
+	_, gotLinkSuid1, err := d.Lookup(ctx, DefaultBranchName, RootIno, "link-suid-1.bin")
+	require.NoError(t, err)
+	_, gotLinkSuid2, err := d.Lookup(ctx, DefaultBranchName, RootIno, "link-suid-2.bin")
+	require.NoError(t, err)
+	require.NotEqual(t, origSuid.Ino, gotLinkSuid1.Ino)
+	require.Equal(t, gotLinkSuid1.Ino, gotLinkSuid2.Ino)
+	require.Equal(t, ModeRegular|0o755, gotLinkSuid1.Mode)
+	require.Equal(t, uint32(2), gotLinkSuid1.Nlink)
+	suidData, err := d.Read(ctx, DefaultBranchName, gotLinkSuid1.Ino, 0, 64)
+	require.NoError(t, err)
+	require.Equal(t, []byte("suid-payload"), suidData)
+
+	_, gotLinkCap, err := d.Lookup(ctx, DefaultBranchName, RootIno, "link-cap.bin")
+	require.NoError(t, err)
+	require.NotEqual(t, origCap.Ino, gotLinkCap.Ino)
+	require.Equal(t, ModeRegular|0o755, gotLinkCap.Mode)
+	require.Equal(t, uint32(1), gotLinkCap.Nlink)
+	_, err = d.GetXattr(ctx, DefaultBranchName, gotLinkCap.Ino, "security.capability")
+	require.ErrorIs(t, err, ErrNoData)
+	keepVal, err := d.GetXattr(ctx, DefaultBranchName, gotLinkCap.Ino, "user.keep")
+	require.NoError(t, err)
+	require.Equal(t, []byte("ok"), keepVal)
+	capData, err := d.Read(ctx, DefaultBranchName, gotLinkCap.Ino, 0, 64)
+	require.NoError(t, err)
+	require.Equal(t, []byte("cap-payload"), capData)
+
+	entries, err := d.ReadDir(ctx, DefaultBranchName, RootIno)
+	require.NoError(t, err)
+	entryModes := make(map[string]uint32, len(entries))
+	for _, e := range entries {
+		entryModes[e.Name] = e.Mode
+	}
+	require.Equal(t, ModeRegular|0o4755, entryModes["orig-suid.bin"])
+	require.Equal(t, ModeRegular|0o755, entryModes["link-suid-1.bin"])
+	require.Equal(t, ModeRegular|0o755, entryModes["link-suid-2.bin"])
+	require.Equal(t, ModeRegular|0o755, entryModes["link-cap.bin"])
+
+	liveUsedInodes := d.UsedInodes()
+	require.NoError(t, d.Close())
+
+	reopened, err := openTestDisk(testDiskOptions{
+		Dir:         dir,
+		DiskID:      "disk-step9-hardlink-priv",
+		MaxBytes:    16 << 20,
+		BlockSize:   4096,
+		MaxPackSize: 64 << 10,
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		require.NoError(t, reopened.Close())
+	})
+	require.Equal(t, liveUsedInodes, reopened.UsedInodes())
+}

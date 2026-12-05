@@ -968,6 +968,21 @@ func (b *deltaMergeBuilder) stripMode(mode uint32) (uint32, bool) {
 	return mode, false
 }
 
+func (b *deltaMergeBuilder) sourceNodeHasPriv(sNode *Inode) (bool, error) {
+	if !b.stripPrivBits || sNode == nil {
+		return false, nil
+	}
+	if sNode.Mode&(ModeSetUID|ModeSetGID) != 0 {
+		return true, nil
+	}
+	xattrs, err := b.tc.source.readAllXattrs(sNode.Ino)
+	if err != nil {
+		return false, err
+	}
+	_, hasCap := xattrs[securityCapabilityXattrName]
+	return hasCap, nil
+}
+
 func (b *deltaMergeBuilder) plannedHasSecurityCapability(w *plannedInodeWrite) (bool, error) {
 	switch w.xattrMode {
 	case xattrDeltaCopySource:
@@ -1410,13 +1425,19 @@ func (b *deltaMergeBuilder) resolveAdoptedNonDirIno(tNode, sNode *Inode, tWasDir
 			b.adoptedSrcIno[sNode.Ino] = sNode.Ino
 			return sNode.Ino, true, tgtExisting, true, nil
 		}
-		eq, eqErr := b.tc.nodesEqual(b.tc.target, &tgtExisting, b.tc.source, sNode)
-		if eqErr != nil {
-			return 0, false, Inode{}, false, eqErr
+		priv, privErr := b.sourceNodeHasPriv(sNode)
+		if privErr != nil {
+			return 0, false, Inode{}, false, privErr
 		}
-		if eq {
-			b.adoptedSrcIno[sNode.Ino] = sNode.Ino
-			return sNode.Ino, true, tgtExisting, false, nil
+		if !priv {
+			eq, eqErr := b.tc.nodesEqual(b.tc.target, &tgtExisting, b.tc.source, sNode)
+			if eqErr != nil {
+				return 0, false, Inode{}, false, eqErr
+			}
+			if eq {
+				b.adoptedSrcIno[sNode.Ino] = sNode.Ino
+				return sNode.Ino, true, tgtExisting, false, nil
+			}
 		}
 	}
 

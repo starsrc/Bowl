@@ -9,7 +9,7 @@ import (
 
 func TestStep32_Load_WorkspaceConfig_ParsesValidatesAndRedactsSecret(t *testing.T) {
 	t.Run("DisabledByDefault", func(t *testing.T) {
-		isolateConfigEnv(t)
+		isolateConfigEnvWithAuth(t)
 		cfg, err := loadConfigWithinDeadline(t)
 		require.NoError(t, err)
 		require.False(t, cfg.Workspace.Enabled())
@@ -17,7 +17,7 @@ func TestStep32_Load_WorkspaceConfig_ParsesValidatesAndRedactsSecret(t *testing.
 	})
 
 	t.Run("ValidUnixAndTokenRedaction", func(t *testing.T) {
-		isolateConfigEnv(t)
+		isolateConfigEnvWithAuth(t)
 		applyEnvOverrides(t, map[string]string{
 			"STORAGE_WSCHAN_ADDR":          " unix:///run/bowl/ws.sock ",
 			"STORAGE_WSCHAN_TOKEN_SECRET":  "my-top-secret-hmac-key",
@@ -38,7 +38,7 @@ func TestStep32_Load_WorkspaceConfig_ParsesValidatesAndRedactsSecret(t *testing.
 	})
 
 	t.Run("RejectsNonLoopbackPlaintextTCPByDefault", func(t *testing.T) {
-		isolateConfigEnv(t)
+		isolateConfigEnvWithAuth(t)
 		applyEnvOverrides(t, map[string]string{
 			"STORAGE_WSCHAN_ADDR": "tcp://0.0.0.0:9100",
 		})
@@ -48,7 +48,7 @@ func TestStep32_Load_WorkspaceConfig_ParsesValidatesAndRedactsSecret(t *testing.
 	})
 
 	t.Run("AllowsNonLoopbackTCPWithExplicitInsecureOptIn", func(t *testing.T) {
-		isolateConfigEnv(t)
+		isolateConfigEnvWithAuth(t)
 		applyEnvOverrides(t, map[string]string{
 			"STORAGE_WSCHAN_ADDR":               "tcp://0.0.0.0:9100",
 			"STORAGE_WSCHAN_ALLOW_INSECURE_TCP": "true",
@@ -60,7 +60,7 @@ func TestStep32_Load_WorkspaceConfig_ParsesValidatesAndRedactsSecret(t *testing.
 	})
 
 	t.Run("AllowsLoopbackPlaintextTCP", func(t *testing.T) {
-		isolateConfigEnv(t)
+		isolateConfigEnvWithAuth(t)
 		applyEnvOverrides(t, map[string]string{
 			"STORAGE_WSCHAN_ADDR":         "tcp://127.0.0.1:9100",
 			"STORAGE_WSCHAN_TOKEN_SECRET": "loopback-secret-123",
@@ -71,7 +71,7 @@ func TestStep32_Load_WorkspaceConfig_ParsesValidatesAndRedactsSecret(t *testing.
 	})
 
 	t.Run("TLSRequiresCertKeyAndTokenSecret", func(t *testing.T) {
-		isolateConfigEnv(t)
+		isolateConfigEnvWithAuth(t)
 		applyEnvOverrides(t, map[string]string{
 			"STORAGE_WSCHAN_ADDR":         "tls://0.0.0.0:9443",
 			"STORAGE_WSCHAN_TOKEN_SECRET": "secret-123",
@@ -80,7 +80,7 @@ func TestStep32_Load_WorkspaceConfig_ParsesValidatesAndRedactsSecret(t *testing.
 		require.Error(t, err)
 		require.Contains(t, err.Error(), "STORAGE_WSCHAN_TLS_CERT")
 
-		isolateConfigEnv(t)
+		isolateConfigEnvWithAuth(t)
 		applyEnvOverrides(t, map[string]string{
 			"STORAGE_WSCHAN_ADDR":         "tls://0.0.0.0:9443",
 			"STORAGE_WSCHAN_TLS_CERT":     "/etc/bowl/server.crt",
@@ -90,7 +90,7 @@ func TestStep32_Load_WorkspaceConfig_ParsesValidatesAndRedactsSecret(t *testing.
 		require.Error(t, err)
 		require.Contains(t, err.Error(), "STORAGE_WSCHAN_TLS_KEY")
 
-		isolateConfigEnv(t)
+		isolateConfigEnvWithAuth(t)
 		applyEnvOverrides(t, map[string]string{
 			"STORAGE_WSCHAN_ADDR":     "tls://0.0.0.0:9443",
 			"STORAGE_WSCHAN_TLS_CERT": "/etc/bowl/server.crt",
@@ -100,7 +100,7 @@ func TestStep32_Load_WorkspaceConfig_ParsesValidatesAndRedactsSecret(t *testing.
 		require.Error(t, err)
 		require.Contains(t, err.Error(), "STORAGE_WSCHAN_TOKEN_SECRET")
 
-		isolateConfigEnv(t)
+		isolateConfigEnvWithAuth(t)
 		applyEnvOverrides(t, map[string]string{
 			"STORAGE_WSCHAN_ADDR":          "tls://0.0.0.0:9443",
 			"STORAGE_WSCHAN_TLS_CERT":      "/etc/bowl/server.crt",
@@ -116,7 +116,7 @@ func TestStep32_Load_WorkspaceConfig_ParsesValidatesAndRedactsSecret(t *testing.
 	})
 
 	t.Run("RejectsClientCAWithoutCertAndKey", func(t *testing.T) {
-		isolateConfigEnv(t)
+		isolateConfigEnvWithAuth(t)
 		applyEnvOverrides(t, map[string]string{
 			"STORAGE_WSCHAN_ADDR":          "unix:///run/bowl/ws.sock",
 			"STORAGE_WSCHAN_TLS_CLIENT_CA": "/etc/bowl/ca.crt",
@@ -127,7 +127,7 @@ func TestStep32_Load_WorkspaceConfig_ParsesValidatesAndRedactsSecret(t *testing.
 	})
 
 	t.Run("RejectsInvalidAddr", func(t *testing.T) {
-		isolateConfigEnv(t)
+		isolateConfigEnvWithAuth(t)
 		applyEnvOverrides(t, map[string]string{
 			"STORAGE_WSCHAN_ADDR": "unix://relative.sock",
 		})
@@ -137,7 +137,7 @@ func TestStep32_Load_WorkspaceConfig_ParsesValidatesAndRedactsSecret(t *testing.
 	})
 
 	t.Run("RequiresTokenSecretForAnyEnabledWorkspaceAddr", func(t *testing.T) {
-		isolateConfigEnv(t)
+		isolateConfigEnvWithAuth(t)
 		applyEnvOverrides(t, map[string]string{
 			"STORAGE_WSCHAN_ADDR": "unix:///run/bowl/ws.sock",
 		})
@@ -147,7 +147,7 @@ func TestStep32_Load_WorkspaceConfig_ParsesValidatesAndRedactsSecret(t *testing.
 	})
 
 	t.Run("ParsesMaxTokenTTLAndPeerPolicy", func(t *testing.T) {
-		isolateConfigEnv(t)
+		isolateConfigEnvWithAuth(t)
 		applyEnvOverrides(t, map[string]string{
 			"STORAGE_WSCHAN_ADDR":          "unix:///run/bowl/ws.sock",
 			"STORAGE_WSCHAN_TOKEN_SECRET":  "peer-secret-123",
@@ -168,7 +168,7 @@ func TestStep32_Load_WorkspaceConfig_ParsesValidatesAndRedactsSecret(t *testing.
 	})
 
 	t.Run("RejectsNegativeMaxTokenTTL", func(t *testing.T) {
-		isolateConfigEnv(t)
+		isolateConfigEnvWithAuth(t)
 		applyEnvOverrides(t, map[string]string{
 			"STORAGE_WSCHAN_ADDR":          "unix:///run/bowl/ws.sock",
 			"STORAGE_WSCHAN_TOKEN_SECRET":  "peer-secret-123",
@@ -180,7 +180,7 @@ func TestStep32_Load_WorkspaceConfig_ParsesValidatesAndRedactsSecret(t *testing.
 	})
 
 	t.Run("RejectsInvalidPeerUID", func(t *testing.T) {
-		isolateConfigEnv(t)
+		isolateConfigEnvWithAuth(t)
 		applyEnvOverrides(t, map[string]string{
 			"STORAGE_WSCHAN_ADDR":         "unix:///run/bowl/ws.sock",
 			"STORAGE_WSCHAN_TOKEN_SECRET": "peer-secret-123",
@@ -192,7 +192,7 @@ func TestStep32_Load_WorkspaceConfig_ParsesValidatesAndRedactsSecret(t *testing.
 	})
 
 	t.Run("RejectsInvalidPeerCID", func(t *testing.T) {
-		isolateConfigEnv(t)
+		isolateConfigEnvWithAuth(t)
 		applyEnvOverrides(t, map[string]string{
 			"STORAGE_WSCHAN_ADDR":         "unix:///run/bowl/ws.sock",
 			"STORAGE_WSCHAN_TOKEN_SECRET": "peer-secret-123",

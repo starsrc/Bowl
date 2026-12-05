@@ -9,7 +9,7 @@ import (
 
 func isolateHostMountAllowOtherEnv(t *testing.T) {
 	t.Helper()
-	isolateConfigEnv(t)
+	isolateConfigEnvWithAuth(t)
 	for _, key := range []string{"STORAGE_HOST_MOUNT_ALLOW_OTHER", "HOST_MOUNT_ALLOW_OTHER"} {
 		t.Setenv(key, "")
 		require.NoError(t, os.Unsetenv(key))
@@ -58,7 +58,7 @@ func TestStep11_HostMountConfig_AllowOtherDefaultsFalseAndParsesEnvOptIn(t *test
 
 func TestLoad_GivenHostMountEnvVars_ThenParsesAndValidatesOptInConfig(t *testing.T) {
 	t.Run("DisabledByDefault", func(t *testing.T) {
-		isolateConfigEnv(t)
+		isolateConfigEnvWithAuth(t)
 		cfg, err := loadConfigWithinDeadline(t)
 		require.NoError(t, err)
 		require.False(t, cfg.HostMount.Enabled())
@@ -67,7 +67,7 @@ func TestLoad_GivenHostMountEnvVars_ThenParsesAndValidatesOptInConfig(t *testing
 	})
 
 	t.Run("ValidSocketAndMountRoot", func(t *testing.T) {
-		isolateConfigEnv(t)
+		isolateConfigEnvWithAuth(t)
 		applyEnvOverrides(t, map[string]string{
 			"STORAGE_HOST_SOCKET":     " /run/bowl/host.sock ",
 			"STORAGE_HOST_MOUNT_ROOT": " /mnt/bowl/ ",
@@ -80,7 +80,7 @@ func TestLoad_GivenHostMountEnvVars_ThenParsesAndValidatesOptInConfig(t *testing
 	})
 
 	t.Run("RejectsRelativeSocketPath", func(t *testing.T) {
-		isolateConfigEnv(t)
+		isolateConfigEnvWithAuth(t)
 		applyEnvOverrides(t, map[string]string{
 			"STORAGE_HOST_SOCKET": "relative/host.sock",
 		})
@@ -90,7 +90,7 @@ func TestLoad_GivenHostMountEnvVars_ThenParsesAndValidatesOptInConfig(t *testing
 	})
 
 	t.Run("RejectsRelativeMountRoot", func(t *testing.T) {
-		isolateConfigEnv(t)
+		isolateConfigEnvWithAuth(t)
 		applyEnvOverrides(t, map[string]string{
 			"STORAGE_HOST_SOCKET":     "/run/bowl/host.sock",
 			"STORAGE_HOST_MOUNT_ROOT": "relative/mounts",

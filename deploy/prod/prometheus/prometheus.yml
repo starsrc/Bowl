@@ -4,6 +4,9 @@ global:
 
 scrape_configs:
   - job_name: "bowl-storage"
+    # If ADMIN_METRICS_TOKEN is set on storage-service, add:
+    # authorization:
+    #   credentials_file: /etc/prometheus/bowl-metrics.token
     static_configs:
       - targets: ["storage-service:9090"]
         labels:

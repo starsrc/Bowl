@@ -79,6 +79,19 @@ var isolatedConfigEnvKeys = []string{
 	"STORAGE_WSCHAN_ALLOW_INSECURE_TCP",
 	"STORAGE_WSCHAN_READ_TIMEOUT",
 	"STORAGE_WSCHAN_WRITE_TIMEOUT",
+	"STORAGE_WSCHAN_MAX_TOKEN_TTL",
+	"STORAGE_WSCHAN_PEER_UID",
+	"STORAGE_WSCHAN_PEER_CID",
+	"BOWL_AUTH_TOKEN",
+	"STORAGE_AUTH_TOKEN",
+	"BOWL_TLS_CERT_FILE",
+	"BOWL_TLS_KEY_FILE",
+	"BOWL_TLS_CLIENT_CA_FILE",
+	"BOWL_ALLOW_INSECURE_LOOPBACK_DEV",
+	"ADMIN_METRICS_TOKEN",
+	"STORAGE_ADMIN_METRICS_TOKEN",
+	"ADMIN_ENABLE_PPROF",
+	"STORAGE_ADMIN_ENABLE_PPROF",
 }
 
 func runSubtests[T any](t *testing.T, cases []T, nameFn func(T) string, runFn func(*testing.T, T)) {
@@ -97,6 +110,12 @@ func isolateConfigEnv(t *testing.T) {
 		t.Setenv(key, "")
 		require.NoError(t, os.Unsetenv(key), "清理测试环境变量 %s 失败", key)
 	}
+}
+
+func isolateConfigEnvWithAuth(t *testing.T) {
+	t.Helper()
+	isolateConfigEnv(t)
+	t.Setenv("BOWL_AUTH_TOKEN", "test-control-plane-token")
 }
 
 func applyEnvOverrides(t *testing.T, overrides map[string]string) {
@@ -138,7 +157,7 @@ func loadConfigWithinDeadline(t *testing.T, filenames ...string) (*config.Config
 }
 
 func TestConfigLoad_GivenMinimalRequiredEnv_WhenLoaded_ThenAppliesDefaults(t *testing.T) {
-	isolateConfigEnv(t)
+	isolateConfigEnvWithAuth(t)
 
 	cfg, err := loadConfigWithinDeadline(t)
 	require.NoError(t, err, "空环境加载默认配置不应失败")
@@ -270,7 +289,7 @@ func TestConfigLoad_GivenExtremeValidEnv_WhenLoaded_ThenPreservesExplicitValues(
 	}
 
 	runSubtests(t, cases, func(tc extremeCase) string { return tc.name }, func(t *testing.T, tc extremeCase) {
-		isolateConfigEnv(t)
+		isolateConfigEnvWithAuth(t)
 		applyEnvOverrides(t, tc.env)
 
 		cfg, err := loadConfigWithinDeadline(t)
@@ -293,7 +312,7 @@ func TestConfigLoad_GivenExtremeValidEnv_WhenLoaded_ThenPreservesExplicitValues(
 
 func TestConfigLoad_GivenEmptyOrMalformedEnvFiles_WhenLoaded_ThenFailsWithinDeadline(t *testing.T) {
 	t.Run("empty_env_file_applies_defaults", func(t *testing.T) {
-		isolateConfigEnv(t)
+		isolateConfigEnvWithAuth(t)
 		emptyFile := writeEnvFile(t, "empty.env", "")
 
 		cfg, err := loadConfigWithinDeadline(t, emptyFile)
@@ -304,7 +323,7 @@ func TestConfigLoad_GivenEmptyOrMalformedEnvFiles_WhenLoaded_ThenFailsWithinDead
 	})
 
 	t.Run("missing_explicit_env_file", func(t *testing.T) {
-		isolateConfigEnv(t)
+		isolateConfigEnvWithAuth(t)
 		missingPath := filepath.Join(t.TempDir(), "does-not-exist.env")
 
 		cfg, err := loadConfigWithinDeadline(t, missingPath)
@@ -312,7 +331,7 @@ func TestConfigLoad_GivenEmptyOrMalformedEnvFiles_WhenLoaded_ThenFailsWithinDead
 	})
 
 	t.Run("malformed_unterminated_quote_env_file", func(t *testing.T) {
-		isolateConfigEnv(t)
+		isolateConfigEnvWithAuth(t)
 		badFile := writeEnvFile(t, "malformed.env", "DATA_DIR=\"unterminated\n")
 
 		cfg, err := loadConfigWithinDeadline(t, badFile)
@@ -320,7 +339,7 @@ func TestConfigLoad_GivenEmptyOrMalformedEnvFiles_WhenLoaded_ThenFailsWithinDead
 	})
 
 	t.Run("oversized_env_value_completes_within_deadline", func(t *testing.T) {
-		isolateConfigEnv(t)
+		isolateConfigEnvWithAuth(t)
 		hugeVal := strings.Repeat("x", 64*1024)
 		hugeFile := writeEnvFile(t, "huge.env", "DATA_DIR=/tmp/"+hugeVal+"\n")
 
@@ -463,7 +482,7 @@ func TestConfigLoad_GivenInvalidEnvValues_WhenLoaded_ThenReturnsError(t *testing
 	}
 
 	runSubtests(t, cases, func(tc invalidCase) string { return tc.name }, func(t *testing.T, tc invalidCase) {
-		isolateConfigEnv(t)
+		isolateConfigEnvWithAuth(t)
 		applyEnvOverrides(t, tc.env)
 
 		cfg, err := loadConfigWithinDeadline(t)
@@ -472,7 +491,7 @@ func TestConfigLoad_GivenInvalidEnvValues_WhenLoaded_ThenReturnsError(t *testing
 }
 
 func TestConfigLoad_GivenBareOTLPEndpoints_WhenLoaded_ThenNormalizesSchemeForTracerProvider(t *testing.T) {
-	isolateConfigEnv(t)
+	isolateConfigEnvWithAuth(t)
 	require.Empty(t, config.NormalizeOTLPEndpoint("   "))
 	require.Equal(t, "http://jaeger:4317", config.NormalizeOTLPEndpoint("jaeger:4317"))
 	require.Equal(t, "http://172.16.1.205:4317", config.NormalizeOTLPEndpoint(" 172.16.1.205:4317 "))
@@ -574,7 +593,7 @@ func TestServerConfig_GivenDualPortsAndTimeouts_WhenValidated_ThenMatchesContrac
 }
 
 func TestMetaConfig_DiskBudgets_OverridesAndNegativeValidation(t *testing.T) {
-	isolateConfigEnv(t)
+	isolateConfigEnvWithAuth(t)
 	applyEnvOverrides(t, map[string]string{
 		"STORAGE_CACHE_SIZE_BYTES":    "33554432",
 		"STORAGE_MEMTABLE_SIZE_BYTES": "2097152",
@@ -603,7 +622,7 @@ func TestMetaConfig_DiskBudgets_OverridesAndNegativeValidation(t *testing.T) {
 	}
 	for _, tc := range invalidCases {
 		t.Run(tc.key, func(t *testing.T) {
-			isolateConfigEnv(t)
+			isolateConfigEnvWithAuth(t)
 			applyEnvOverrides(t, map[string]string{tc.key: tc.val})
 			_, loadErr := loadConfigWithinDeadline(t)
 			require.Error(t, loadErr)

@@ -13,7 +13,7 @@ import (
 type ServerConfig struct {
 	ServerHost              string        `env:"SERVER_HOST" envDefault:"0.0.0.0"`
 	ServerPort              int           `env:"SERVER_PORT" envDefault:"8080"`
-	InternalServerHost      string        `env:"INTERNAL_SERVER_HOST" envDefault:"0.0.0.0"`
+	InternalServerHost      string        `env:"INTERNAL_SERVER_HOST" envDefault:"127.0.0.1"`
 	InternalServerPort      int           `env:"INTERNAL_SERVER_PORT" envDefault:"8090"`
 	ServerReadHeaderTimeout time.Duration `env:"SERVER_READ_HEADER_TIMEOUT" envDefault:"10s"`
 	ServerStopTimeout       time.Duration `env:"SERVER_STOP_TIMEOUT" envDefault:"10s"`

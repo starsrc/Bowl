@@ -147,6 +147,10 @@ def _run_profiling_pass(
         try:
             ctx._deploy_remote_target("bowl_staged", profiling=True)
             sampler = ctx.sample_metrics_background(interval_s, stop_ev, samples)
+            pprof_headers: dict[str, str] = {}
+            pprof_token = ctx.admin_metrics_token() or ctx.control_plane_token()
+            if pprof_token:
+                pprof_headers["Authorization"] = f"Bearer {pprof_token}"
             pprof_files: dict[str, str] = {}
             for kind, endpoint in (
                 ("cpu", f"{server_metrics_url}/debug/pprof/profile?seconds={duration_s}"),
@@ -154,7 +158,8 @@ def _run_profiling_pass(
                 ("block", f"{server_metrics_url}/debug/pprof/block"),
             ):
                 try:
-                    with urllib.request.urlopen(endpoint, timeout=duration_s + 15) as resp:
+                    req = urllib.request.Request(endpoint, headers=pprof_headers, method="GET")
+                    with urllib.request.urlopen(req, timeout=duration_s + 15) as resp:
                         dest = out_dir / f"server_{kind}.pprof"
                         dest.write_bytes(resp.read())
                         pprof_files[kind] = str(dest.relative_to(run_dir))

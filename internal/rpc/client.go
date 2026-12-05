@@ -24,6 +24,8 @@ const (
 
 	EnvStorageEndpoint = "BOWL_STORAGE_ENDPOINT"
 
+	EnvToken = "BOWL_TOKEN"
+
 	HTTP2MaxReadFrameSize = 1 << 20
 
 	HTTP2MaxReceiveBufferPerStream = 8 << 20
@@ -43,6 +45,8 @@ const (
 
 type ClientConfig struct {
 	Endpoint string
+
+	Token string
 
 	HTTPClient *http.Client
 
@@ -90,6 +94,45 @@ func ResolveEndpoint(endpoint string) (string, error) {
 	}
 
 	return strings.TrimRight(endpoint, "/"), nil
+}
+
+func ResolveToken(token string) string {
+	token = strings.TrimSpace(token)
+	if token == "" {
+		token = strings.TrimSpace(os.Getenv(EnvToken))
+	}
+	return token
+}
+
+type bearerAuthInterceptor struct {
+	headerValue string
+}
+
+func newBearerAuthInterceptor(token string) connect.Interceptor {
+	return bearerAuthInterceptor{
+		headerValue: "Bearer " + token,
+	}
+}
+
+func (b bearerAuthInterceptor) WrapUnary(next connect.UnaryFunc) connect.UnaryFunc {
+	return func(ctx context.Context, req connect.AnyRequest) (connect.AnyResponse, error) {
+		req.Header().Set("Authorization", b.headerValue)
+		return next(ctx, req)
+	}
+}
+
+func (b bearerAuthInterceptor) WrapStreamingClient(next connect.StreamingClientFunc) connect.StreamingClientFunc {
+	return func(ctx context.Context, spec connect.Spec) connect.StreamingClientConn {
+		conn := next(ctx, spec)
+		if conn != nil {
+			conn.RequestHeader().Set("Authorization", b.headerValue)
+		}
+		return conn
+	}
+}
+
+func (b bearerAuthInterceptor) WrapStreamingHandler(next connect.StreamingHandlerFunc) connect.StreamingHandlerFunc {
+	return next
 }
 
 func newHTTPTransport(endpoint string, tlsConfig *tls.Config, maxRecvBufPerConn int) (*http.Transport, error) {
@@ -312,6 +355,9 @@ func newClientWithClock(cfg ClientConfig, clk rpcClock, opts ...connect.ClientOp
 			}
 		}),
 	)
+	if token := ResolveToken(cfg.Token); token != "" {
+		interceptors = append(interceptors, newBearerAuthInterceptor(token))
+	}
 
 	var clientOpts []connect.ClientOption
 	if len(interceptors) > 0 {

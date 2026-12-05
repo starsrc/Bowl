@@ -90,6 +90,8 @@ start_bowl() {
   local attr_ttl="${STORAGE_ATTR_TIMEOUT_SECONDS:-1.0}"
   local dirent_ttl="${STORAGE_DIR_ENTRY_TIMEOUT_SECONDS:-1.0}"
   local profiling="${PROFILING:-0}"
+  local auth_token="${BOWL_AUTH_TOKEN:-${BOWL_TOKEN:-bench-vpc-token}}"
+  local admin_metrics_token="${ADMIN_METRICS_TOKEN:-}"
 
   local pprof_enabled="false"
   local pprof_mutex="0"
@@ -99,6 +101,9 @@ start_bowl() {
     pprof_enabled="true"
     pprof_mutex="${PPROF_MUTEX_FRACTION:-5}"
     pprof_block="${PPROF_BLOCK_RATE:-10000}"
+    if [[ -z "${admin_metrics_token}" ]]; then
+      admin_metrics_token="${auth_token}"
+    fi
   fi
 
   if [[ "${RESET_DATA:-0}" == "1" ]]; then
@@ -132,6 +137,9 @@ EOF
       --setenv="INTERNAL_SERVER_HOST=0.0.0.0" \
       --setenv="INTERNAL_SERVER_PORT=9090" \
       --setenv="SERVER_READ_MAX_BYTES=16777216" \
+      --setenv="BOWL_AUTH_TOKEN=${auth_token}" \
+      --setenv="ADMIN_METRICS_TOKEN=${admin_metrics_token}" \
+      --setenv="ADMIN_ENABLE_PPROF=${pprof_enabled}" \
       --setenv="STORAGE_DATA_DIR=${data_dir}" \
       --setenv="STORAGE_ATIME_MODE=noatime" \
       --setenv="STORAGE_ENTRY_TIMEOUT_SECONDS=${entry_ttl}" \
@@ -164,6 +172,9 @@ EOF
       -e INTERNAL_SERVER_HOST=0.0.0.0 \
       -e INTERNAL_SERVER_PORT=9090 \
       -e SERVER_READ_MAX_BYTES=16777216 \
+      -e BOWL_AUTH_TOKEN="${auth_token}" \
+      -e ADMIN_METRICS_TOKEN="${admin_metrics_token}" \
+      -e ADMIN_ENABLE_PPROF="${pprof_enabled}" \
       -e STORAGE_DATA_DIR=/var/lib/bowl/data \
       -e STORAGE_ATIME_MODE=noatime \
       -e STORAGE_ENTRY_TIMEOUT_SECONDS="${entry_ttl}" \

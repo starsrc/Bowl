@@ -51,6 +51,7 @@ func defaultCLIRuntime() *cliRuntime {
 
 type rootOptions struct {
 	endpoint string
+	token    string
 	jsonOut  bool
 	diskID   string
 }
@@ -126,6 +127,7 @@ func newRootCmd(rt *cliRuntime, args []string, stdout, stderr io.Writer) *cobra.
 
 	pflags := rootCmd.PersistentFlags()
 	pflags.StringVar(&rootOpts.endpoint, "endpoint", "", "StorageService base URL, defaults to $BOWL_STORAGE_ENDPOINT or http://127.0.0.1:9000")
+	pflags.StringVar(&rootOpts.token, "token", "", "Bearer authentication token for StorageService, defaults to $BOWL_TOKEN")
 	pflags.BoolVar(&rootOpts.jsonOut, "json", false, "Output result in JSON format")
 	pflags.StringVarP(&rootOpts.diskID, "disk", "d", "", "Target virtual disk UUID, defaults to $BOWL_DISK")
 

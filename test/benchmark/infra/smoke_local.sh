@@ -11,6 +11,7 @@ SMOKE_NVME_VOL="${SMOKE_PROJECT}_bench_nvme_data"
 BENCH_IMAGE="${BENCH_IMAGE:-bowl-bench:latest}"
 STORAGE_IMAGE_NAME="${STORAGE_IMAGE_NAME:-bowl-storage}"
 TAG="${TAG:-latest}"
+BOWL_TOKEN="${BOWL_TOKEN:-${BOWL_AUTH_TOKEN:-bench-smoke-token}}"
 KEEP_SMOKE_ENV="${KEEP_SMOKE_ENV:-0}"
 
 RUNNER_ARGS=("$@")
@@ -40,7 +41,7 @@ log "Building ${BENCH_IMAGE} from test/benchmark/Dockerfile.bench..."
 docker build -t "${BENCH_IMAGE}" -f "${REPO_ROOT}/test/benchmark/Dockerfile.bench" "${REPO_ROOT}"
 
 log "Starting storage-service via Docker Compose with named volumes (no VirtioFS bind mounts)..."
-STORAGE_IMAGE_NAME="${STORAGE_IMAGE_NAME}" TAG="${TAG}" \
+STORAGE_IMAGE_NAME="${STORAGE_IMAGE_NAME}" TAG="${TAG}" BOWL_AUTH_TOKEN="${BOWL_TOKEN}" \
   docker compose -p "${SMOKE_PROJECT}" -f "${COMPOSE_FILE}" up -d --build --wait storage-service
 
 docker volume create "${SMOKE_NVME_VOL}" >/dev/null
@@ -61,6 +62,7 @@ docker run \
   -e PYTHONDONTWRITEBYTECODE=1 \
   -e PYTHONUNBUFFERED=1 \
   -e BOWL_BENCH_IN_CONTAINER=1 \
+  -e BOWL_TOKEN="${BOWL_TOKEN}" \
   "${BENCH_IMAGE}" \
   python3 /workspace/benchmark/runner.py \
     --profile smoke-local \

@@ -63,9 +63,14 @@ func NewObservabilityConfig(cfg *ObservabilityConfig) observability.Config {
 	return noDefaultMetricsObsConfig{ObservabilityConfig: cfg}
 }
 
+type LoadOptions struct {
+	AllowInsecureLoopbackDev bool
+}
+
 type Config struct {
 	ServerConfig
 	observability.EnvConfig
+	Auth      AuthConfig
 	Meta      MetaConfig
 	S3        S3Config
 	HostMount HostMountConfig
@@ -73,6 +78,13 @@ type Config struct {
 }
 
 var _ observability.AdminRouteConfig = (*Config)(nil)
+
+func (c *Config) IsPprofEnabled() bool {
+	if c == nil {
+		return false
+	}
+	return c.Auth.AdminEnablePprof()
+}
 
 func (c *Config) InternalPort() int {
 	if c == nil {
@@ -94,6 +106,10 @@ func (c *Config) ApplyDefaultInternalPort(defaultPort int) {
 func (c *Config) Validate() error {
 	if err := c.ValidateDualPorts(); err != nil {
 		return fmt.Errorf("validate server config: %w", err)
+	}
+
+	if err := c.Auth.ValidateForServer(c.ServerConfig); err != nil {
+		return fmt.Errorf("validate auth config: %w", err)
 	}
 
 	if err := c.EnvConfig.Validate(); err != nil {
@@ -120,6 +136,10 @@ func (c *Config) Validate() error {
 }
 
 func Load(filenames ...string) (*Config, error) {
+	return LoadWithOptions(LoadOptions{}, filenames...)
+}
+
+func LoadWithOptions(opts LoadOptions, filenames ...string) (*Config, error) {
 	if len(filenames) == 0 {
 		if err := godotenv.Load(); err != nil && !errors.Is(err, os.ErrNotExist) && !os.IsNotExist(err) {
 			return nil, fmt.Errorf("load .env: %w", err)
@@ -136,6 +156,11 @@ func Load(filenames ...string) (*Config, error) {
 	if err := env.Parse(&cfg); err != nil {
 		return nil, fmt.Errorf("parse environment variables: %w", err)
 	}
+
+	if opts.AllowInsecureLoopbackDev {
+		cfg.Auth.AllowInsecureLoopbackDevVal = true
+	}
+	cfg.PprofEnabled = cfg.IsPprofEnabled()
 
 	cfg.OtelEndpoint = NormalizeOTLPEndpoint(cfg.OtelEndpoint)
 	cfg.OtelTracesEndpoint = NormalizeOTLPEndpoint(cfg.OtelTracesEndpoint)

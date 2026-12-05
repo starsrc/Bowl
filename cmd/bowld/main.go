@@ -91,12 +91,13 @@ Commands:
   serve    Start the Bowl host storage daemon (default when omitted)
 
 Flags:
-  --storage-only    Run storage services only
-  -h, --help        Show this help message
+  --storage-only                  Run storage services only
+  --allow-insecure-loopback-dev   Allow unauthenticated control-plane access on loopback SERVER_HOST only
+  -h, --help                      Show this help message
 `
 
 func main() {
-	os.Exit(runMain(os.Args[1:], os.Stdout, os.Stderr, run))
+	os.Exit(runMain(os.Args[1:], os.Stdout, os.Stderr, nil))
 }
 
 func runMain(args []string, stdout, stderr io.Writer, serve func(context.Context) error) int {
@@ -124,10 +125,14 @@ func runMain(args []string, stdout, stderr io.Writer, serve func(context.Context
 		}
 	}
 
-	var storageOnly bool
+	var (
+		storageOnly              bool
+		allowInsecureLoopbackDev bool
+	)
 	fs := flag.NewFlagSet("bowld", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	fs.BoolVar(&storageOnly, "storage-only", false, "Run storage services only")
+	fs.BoolVar(&allowInsecureLoopbackDev, "allow-insecure-loopback-dev", false, "Allow unauthenticated control-plane access on loopback SERVER_HOST only")
 	if err := fs.Parse(flagArgs); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			_, _ = io.WriteString(stdout, bowldUsage)
@@ -143,7 +148,12 @@ func runMain(args []string, stdout, stderr io.Writer, serve func(context.Context
 	_ = storageOnly
 
 	if serve == nil {
-		serve = run
+		loadOpts := config.LoadOptions{
+			AllowInsecureLoopbackDev: allowInsecureLoopbackDev,
+		}
+		serve = func(ctx context.Context) error {
+			return runWithLoadOptions(ctx, loadOpts)
+		}
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -156,8 +166,8 @@ func runMain(args []string, stdout, stderr io.Writer, serve func(context.Context
 	return 0
 }
 
-func run(ctx context.Context) error {
-	cfg, err := config.Load()
+func runWithLoadOptions(ctx context.Context, opts config.LoadOptions) error {
+	cfg, err := config.LoadWithOptions(opts)
 	if err != nil {
 		return fmt.Errorf("load config: %w", err)
 	}
@@ -169,6 +179,15 @@ func runWithConfig(ctx context.Context, cfg *config.Config) error {
 }
 
 func runWithConfigAndHooks(ctx context.Context, cfg *config.Config, hooks shutdownObserverHooks) error {
+	if err := cfg.Auth.ValidateForServer(cfg.ServerConfig); err != nil {
+		return fmt.Errorf("validate auth config: %w", err)
+	}
+
+	publicTLS, err := loadControlPlaneTLSConfig(cfg.Auth)
+	if err != nil {
+		return fmt.Errorf("load control-plane tls config: %w", err)
+	}
+
 	var cleanups []cleanupHook
 	addCleanup := func(name string, fn func(context.Context) error) {
 		cleanups = append(cleanups, cleanupHook{name: name, fn: fn})
@@ -270,6 +289,7 @@ func runWithConfigAndHooks(ctx context.Context, cfg *config.Config, hooks shutdo
 
 	srv, err := storage.New(storage.Params{
 		Config:             cfg.ServerConfig,
+		Auth:               cfg.Auth,
 		MetaCfg:            &cfg.Meta,
 		Node:               node,
 		Syncer:             syncEngine,
@@ -286,6 +306,7 @@ func runWithConfigAndHooks(ctx context.Context, cfg *config.Config, hooks shutdo
 	if err != nil {
 		return abort(fmt.Errorf("create storage server: %w", err))
 	}
+	obsRT.Logger().Info("configured control-plane auth", "auth", cfg.Auth)
 	addCleanup("sync drain", func(stopCtx context.Context) error {
 		if hooks.onSyncDrain != nil {
 			hooks.onSyncDrain()
@@ -311,8 +332,23 @@ func runWithConfigAndHooks(ctx context.Context, cfg *config.Config, hooks shutdo
 		return blkManager.DetachAll(stopCtx)
 	})
 
+	publicHTTPServer := srv.HTTPServer()
+	publicNamed := namedServer{name: "public", server: publicHTTPServer}
+	if publicTLS != nil {
+		publicHTTPServer.TLSConfig = publicTLS
+		publicAddr := publicHTTPServer.Addr
+		publicNamed.addr = publicAddr
+		publicNamed.listen = func() (net.Listener, error) {
+			tcpLn, listenErr := net.Listen("tcp", publicAddr)
+			if listenErr != nil {
+				return nil, listenErr
+			}
+			return tls.NewListener(tcpLn, publicTLS), nil
+		}
+	}
+
 	servers := []namedServer{
-		{name: "public", server: srv.HTTPServer()},
+		publicNamed,
 	}
 	if srv.AdminHTTPServer() != nil {
 		servers = append(servers, namedServer{name: "admin", server: srv.AdminHTTPServer()})
@@ -395,26 +431,35 @@ func runWithConfigAndHooks(ctx context.Context, cfg *config.Config, hooks shutdo
 	return runManagedServers(ctx, cfg.ShutdownTimeout(), cfg.StopTimeout(), servers, cleanups, obsRT.Logger())
 }
 
+func loadControlPlaneTLSConfig(cfg config.AuthConfig) (*tls.Config, error) {
+	return loadServerTLSConfig(cfg.TLSCertFile(), cfg.TLSKeyFile(), cfg.TLSClientCAFile(), []string{"h2", "http/1.1"}, "control-plane")
+}
+
 func loadWorkspaceTLSConfig(cfg config.WorkspaceConfig) (*tls.Config, error) {
-	if cfg.TLSCert() == "" && cfg.TLSKey() == "" {
+	return loadServerTLSConfig(cfg.TLSCert(), cfg.TLSKey(), cfg.TLSClientCA(), nil, "workspace")
+}
+
+func loadServerTLSConfig(certPath, keyPath, caPath string, nextProtos []string, scope string) (*tls.Config, error) {
+	if certPath == "" && keyPath == "" {
 		return nil, nil
 	}
-	cert, err := tls.LoadX509KeyPair(cfg.TLSCert(), cfg.TLSKey())
+	cert, err := tls.LoadX509KeyPair(certPath, keyPath)
 	if err != nil {
 		return nil, err
 	}
 	tlsCfg := &tls.Config{
 		MinVersion:   tls.VersionTLS13,
 		Certificates: []tls.Certificate{cert},
+		NextProtos:   nextProtos,
 	}
-	if caPath := cfg.TLSClientCA(); caPath != "" {
+	if caPath != "" {
 		pemBytes, readErr := os.ReadFile(caPath)
 		if readErr != nil {
 			return nil, readErr
 		}
 		pool := x509.NewCertPool()
 		if !pool.AppendCertsFromPEM(pemBytes) {
-			return nil, fmt.Errorf("parse workspace client ca %q: invalid pem", caPath)
+			return nil, fmt.Errorf("parse %s client ca %q: invalid pem", scope, caPath)
 		}
 		tlsCfg.ClientCAs = pool
 		tlsCfg.ClientAuth = tls.RequireAndVerifyClientCert

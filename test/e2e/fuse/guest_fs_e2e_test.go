@@ -34,6 +34,7 @@ import (
 	storagev1 "github.com/starsrc/bowl/gen/go/storage/v1"
 	"github.com/starsrc/bowl/internal/hostuds"
 	"github.com/starsrc/bowl/internal/wschan"
+	"github.com/starsrc/bowl/test/e2e/testutil"
 )
 
 func getGuestFSBin() string {
@@ -99,6 +100,7 @@ func startWschanDaemon(t *testing.T, cfg wschanDaemonConfig) *wschanDaemonInstan
 		"STORAGE_HOST_MOUNT_ROOT="+mountRoot,
 		"STORAGE_WSCHAN_ADDR="+wsAddr,
 		"STORAGE_WSCHAN_TOKEN_SECRET="+secret,
+		"BOWL_AUTH_TOKEN="+testutil.GetStorageAuthToken(),
 		"METRICS_ENABLED=false",
 		"OTEL_ENABLED=false",
 		"OBS_ADMIN_ADDR=off",

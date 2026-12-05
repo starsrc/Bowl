@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"testing"
@@ -24,6 +25,7 @@ import (
 
 	storagev1 "github.com/starsrc/bowl/gen/go/storage/v1"
 	"github.com/starsrc/bowl/internal/disk"
+	"github.com/starsrc/bowl/internal/rpc"
 	"github.com/starsrc/bowl/test/e2e/testutil"
 )
 
@@ -89,6 +91,35 @@ func freeTCPPortPair(t *testing.T) (pubPort, adminPort int) {
 	return pubPort, adminPort
 }
 
+func cleanStorageBaseEnv() []string {
+	strippedPrefixes := []string{
+		"BOWL_AUTH_TOKEN=",
+		"STORAGE_AUTH_TOKEN=",
+		"BOWL_TLS_",
+		"BOWL_ALLOW_INSECURE_LOOPBACK_DEV=",
+		"ADMIN_METRICS_TOKEN=",
+		"STORAGE_ADMIN_METRICS_TOKEN=",
+		"ADMIN_ENABLE_PPROF=",
+		"STORAGE_ADMIN_ENABLE_PPROF=",
+		"PPROF_ENABLED=",
+	}
+	raw := os.Environ()
+	filtered := make([]string, 0, len(raw)+1)
+	for _, entry := range raw {
+		skip := false
+		for _, prefix := range strippedPrefixes {
+			if strings.HasPrefix(entry, prefix) {
+				skip = true
+				break
+			}
+		}
+		if !skip {
+			filtered = append(filtered, entry)
+		}
+	}
+	return append(filtered, "OTEL_ENABLED=false")
+}
+
 func storageProcessEnv(publicPort, internalPort int, dataDir string, extra ...string) []string {
 	base := []string{
 		"SERVER_HOST=127.0.0.1",
@@ -96,16 +127,17 @@ func storageProcessEnv(publicPort, internalPort int, dataDir string, extra ...st
 		"INTERNAL_SERVER_HOST=127.0.0.1",
 		"INTERNAL_SERVER_PORT=" + strconv.Itoa(internalPort),
 		"STORAGE_DATA_DIR=" + dataDir,
+		"BOWL_AUTH_TOKEN=" + testutil.GetStorageAuthToken(),
 	}
 	return append(base, extra...)
 }
 
-func runStorageProcessExpectFailure(t *testing.T, binary string, env []string) (exitCode int, out string) {
+func runStorageProcessExpectFailure(t *testing.T, binary string, env []string, args ...string) (exitCode int, out string) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, binary)
-	cmd.Env = append(append(os.Environ(), "OTEL_ENABLED=false"), env...)
+	cmd := exec.CommandContext(ctx, binary, args...)
+	cmd.Env = append(cleanStorageBaseEnv(), env...)
 	output, err := cmd.CombinedOutput()
 	require.NoError(t, ctx.Err(), "storage-service did not exit within timeout: %s", output)
 	var exitErr *exec.ExitError
@@ -123,7 +155,7 @@ func startStorageDaemon(t *testing.T, binary, dataDir string) (pubURL, adminURL,
 
 	cmd := exec.CommandContext(ctx, binary)
 	cmd.Env = append(
-		append(os.Environ(), "OTEL_ENABLED=false"),
+		cleanStorageBaseEnv(),
 		storageProcessEnv(
 			pubPort,
 			adminPort,
@@ -131,7 +163,6 @@ func startStorageDaemon(t *testing.T, binary, dataDir string) (pubURL, adminURL,
 			"STORAGE_WSCHAN_ADDR="+wsAddr,
 			"STORAGE_WSCHAN_TOKEN_SECRET="+testutil.DefaultWSChanTokenSecret,
 			"METRICS_ENABLED=true",
-			"PPROF_ENABLED=true",
 			"LOG_FORMAT=json",
 			"LOG_LEVEL=info",
 			"LOG_CONNECT_MESSAGE=handled rpc",
@@ -177,12 +208,17 @@ func waitHTTPStatus(t *testing.T, rawURL string, wantStatus int) string {
 	return bodyText
 }
 
-func getHTTPStatusAndBody(t *testing.T, rawURL string, wantStatus int) string {
+func getHTTPStatusAndBodyWithHeaders(t *testing.T, rawURL string, headers http.Header, wantStatus int) string {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	req, reqErr := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, http.NoBody)
 	require.NoError(t, reqErr)
+	for k, vals := range headers {
+		for _, v := range vals {
+			req.Header.Add(k, v)
+		}
+	}
 	resp, doErr := (&http.Client{Timeout: 5 * time.Second}).Do(req)
 	require.NoError(t, doErr)
 	defer func() { _ = resp.Body.Close() }()
@@ -190,6 +226,11 @@ func getHTTPStatusAndBody(t *testing.T, rawURL string, wantStatus int) string {
 	require.NoError(t, readErr)
 	require.Equal(t, wantStatus, resp.StatusCode, "GET %s status mismatch: want=%d got=%d body=%s", rawURL, wantStatus, resp.StatusCode, string(raw))
 	return string(raw)
+}
+
+func getHTTPStatusAndBody(t *testing.T, rawURL string, wantStatus int) string {
+	t.Helper()
+	return getHTTPStatusAndBodyWithHeaders(t, rawURL, nil, wantStatus)
 }
 
 func TestStorageProcess_RejectsInvalidStartupConfig(t *testing.T) {
@@ -228,7 +269,7 @@ func TestStorageProcess_DualPortAdminAndRestartRecovery(t *testing.T) {
 	require.Contains(t, healthBody, `"status":"ok"`)
 	readyBody := getHTTPStatusAndBody(t, adminURL1+"/readyz", http.StatusOK)
 	require.Contains(t, readyBody, `"storage":"ok"`)
-	_ = getHTTPStatusAndBody(t, adminURL1+"/debug/pprof/cmdline", http.StatusOK)
+	_ = getHTTPStatusAndBody(t, adminURL1+"/debug/pprof/cmdline", http.StatusNotFound)
 
 	_ = getHTTPStatusAndBody(t, pubURL1+"/healthz", http.StatusNotFound)
 	_ = getHTTPStatusAndBody(t, pubURL1+"/readyz", http.StatusNotFound)
@@ -409,4 +450,142 @@ func TestStorageProcess_DualPortAdminAndRestartRecovery(t *testing.T) {
 	_, err = client2.GetDisk(ctx, connect.NewRequest(&storagev1.GetDiskRequest{DiskId: diskID}))
 	testutil.RequireConnectError(t, err, connect.CodeNotFound, "ENOENT")
 	require.Zero(t, stop2())
+}
+
+func TestC2Step13And14_StorageProcess_AuthFailClosedBearerAndTieredAdmin(t *testing.T) {
+	binary := buildStorageBinary(t)
+
+	t.Run("fails_closed_without_auth_or_dev_opt_out", func(t *testing.T) {
+		pubPort, adminPort := freeTCPPortPair(t)
+		exitCode, out := runStorageProcessExpectFailure(t, binary, []string{
+			"SERVER_HOST=0.0.0.0",
+			"SERVER_PORT=" + strconv.Itoa(pubPort),
+			"INTERNAL_SERVER_HOST=127.0.0.1",
+			"INTERNAL_SERVER_PORT=" + strconv.Itoa(adminPort),
+			"STORAGE_DATA_DIR=" + t.TempDir(),
+		})
+		require.NotZero(t, exitCode)
+		require.Contains(t, out, "control-plane auth required")
+	})
+
+	t.Run("rejects_allow_insecure_loopback_dev_flag_on_non_loopback_host", func(t *testing.T) {
+		pubPort, adminPort := freeTCPPortPair(t)
+		exitCode, out := runStorageProcessExpectFailure(t, binary, []string{
+			"SERVER_HOST=0.0.0.0",
+			"SERVER_PORT=" + strconv.Itoa(pubPort),
+			"INTERNAL_SERVER_HOST=127.0.0.1",
+			"INTERNAL_SERVER_PORT=" + strconv.Itoa(adminPort),
+			"STORAGE_DATA_DIR=" + t.TempDir(),
+		}, "serve", "--allow-insecure-loopback-dev")
+		require.NotZero(t, exitCode)
+		require.Contains(t, out, "loopback")
+	})
+
+	t.Run("allows_insecure_loopback_dev_flag_on_loopback_host", func(t *testing.T) {
+		pubPort, adminPort := freeTCPPortPair(t)
+		ctx, cancel := context.WithTimeout(context.Background(), storageLifecycleTimeout)
+		t.Cleanup(cancel)
+
+		cmd := exec.CommandContext(ctx, binary, "serve", "--allow-insecure-loopback-dev")
+		cmd.Env = append(cleanStorageBaseEnv(),
+			"SERVER_HOST=127.0.0.1",
+			"SERVER_PORT="+strconv.Itoa(pubPort),
+			"INTERNAL_SERVER_HOST=127.0.0.1",
+			"INTERNAL_SERVER_PORT="+strconv.Itoa(adminPort),
+			"STORAGE_DATA_DIR="+t.TempDir(),
+		)
+		logs := &syncBuffer{}
+		cmd.Stdout = logs
+		cmd.Stderr = logs
+		require.NoError(t, cmd.Start())
+		t.Cleanup(func() {
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+		})
+
+		pubURL := "http://" + net.JoinHostPort("127.0.0.1", strconv.Itoa(pubPort))
+		adminURL := "http://" + net.JoinHostPort("127.0.0.1", strconv.Itoa(adminPort))
+		_ = waitHTTPStatus(t, adminURL+"/readyz", http.StatusOK)
+
+		unauthClient := testutil.NewUnauthenticatedStorageClientAt(pubURL)
+		_, err := unauthClient.ListDisks(ctx, connect.NewRequest(&storagev1.ListDisksRequest{PageSize: 5}))
+		require.NoError(t, err)
+
+		require.NoError(t, cmd.Process.Signal(syscall.SIGTERM))
+		require.NoError(t, cmd.Wait(), "logs=%s", logs.String())
+	})
+
+	t.Run("enforces_bearer_token_on_control_plane_and_tiered_admin_routes", func(t *testing.T) {
+		pubPort, adminPort := freeTCPPortPair(t)
+		ctx, cancel := context.WithTimeout(context.Background(), storageLifecycleTimeout)
+		t.Cleanup(cancel)
+
+		const (
+			controlToken = "e2e-control-secret-token"
+			adminToken   = "e2e-admin-metrics-secret"
+		)
+
+		cmd := exec.CommandContext(ctx, binary, "serve", "--storage-only")
+		cmd.Env = append(cleanStorageBaseEnv(),
+			"SERVER_HOST=127.0.0.1",
+			"SERVER_PORT="+strconv.Itoa(pubPort),
+			"INTERNAL_SERVER_HOST=127.0.0.1",
+			"INTERNAL_SERVER_PORT="+strconv.Itoa(adminPort),
+			"STORAGE_DATA_DIR="+t.TempDir(),
+			"BOWL_AUTH_TOKEN="+controlToken,
+			"ADMIN_METRICS_TOKEN="+adminToken,
+			"ADMIN_ENABLE_PPROF=true",
+			"METRICS_ENABLED=true",
+		)
+		logs := &syncBuffer{}
+		cmd.Stdout = logs
+		cmd.Stderr = logs
+		require.NoError(t, cmd.Start())
+		t.Cleanup(func() {
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+		})
+
+		pubURL := "http://" + net.JoinHostPort("127.0.0.1", strconv.Itoa(pubPort))
+		adminURL := "http://" + net.JoinHostPort("127.0.0.1", strconv.Itoa(adminPort))
+		_ = waitHTTPStatus(t, adminURL+"/readyz", http.StatusOK)
+
+		unauthClient := testutil.NewUnauthenticatedStorageClientAt(pubURL)
+		_, err := unauthClient.ListDisks(ctx, connect.NewRequest(&storagev1.ListDisksRequest{PageSize: 5}))
+		require.Error(t, err)
+		require.Equal(t, connect.CodeUnauthenticated, connect.CodeOf(err))
+
+		wrongClient := testutil.NewStorageClientWithToken(pubURL, "wrong-secret")
+		_, err = wrongClient.ListDisks(ctx, connect.NewRequest(&storagev1.ListDisksRequest{PageSize: 5}))
+		require.Error(t, err)
+		require.Equal(t, connect.CodeUnauthenticated, connect.CodeOf(err))
+
+		rpcClient, err := rpc.NewClientFromConfig(rpc.ClientConfig{
+			Endpoint: pubURL,
+			Token:    controlToken,
+		})
+		require.NoError(t, err)
+		_, err = rpcClient.ListDisks(ctx, connect.NewRequest(&storagev1.ListDisksRequest{PageSize: 5}))
+		require.NoError(t, err)
+
+		_ = getHTTPStatusAndBody(t, adminURL+"/healthz", http.StatusOK)
+		_ = getHTTPStatusAndBody(t, adminURL+"/readyz", http.StatusOK)
+		_ = getHTTPStatusAndBody(t, adminURL+"/metrics", http.StatusUnauthorized)
+		_ = getHTTPStatusAndBody(t, adminURL+"/debug/pprof/cmdline", http.StatusUnauthorized)
+
+		wrongAdminHeader := http.Header{"Authorization": []string{"Bearer wrong-admin"}}
+		_ = getHTTPStatusAndBodyWithHeaders(t, adminURL+"/metrics", wrongAdminHeader, http.StatusUnauthorized)
+		_ = getHTTPStatusAndBodyWithHeaders(t, adminURL+"/debug/pprof/cmdline", wrongAdminHeader, http.StatusUnauthorized)
+
+		validAdminHeader := http.Header{"Authorization": []string{"Bearer " + adminToken}}
+		metricsBody := getHTTPStatusAndBodyWithHeaders(t, adminURL+"/metrics", validAdminHeader, http.StatusOK)
+		require.Contains(t, metricsBody, "bowl_storage_disks_loaded")
+		_ = getHTTPStatusAndBodyWithHeaders(t, adminURL+"/debug/pprof/cmdline", validAdminHeader, http.StatusOK)
+
+		require.NotContains(t, logs.String(), controlToken)
+		require.NotContains(t, logs.String(), adminToken)
+
+		require.NoError(t, cmd.Process.Signal(syscall.SIGTERM))
+		require.NoError(t, cmd.Wait(), "logs=%s", logs.String())
+	})
 }

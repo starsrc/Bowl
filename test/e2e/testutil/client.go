@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"os"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -27,6 +28,7 @@ import (
 const (
 	defaultStorageServiceAddr = "http://localhost:9000"
 	defaultStorageWSChanAddr  = "tcp://127.0.0.1:9001"
+	DefaultAuthToken          = "dev-e2e-bowl-token"
 	DefaultWSChanTokenSecret  = "dev-e2e-wschan-secret"
 	expectedErrorDomain       = "bowl.storage"
 	DefaultBranch             = "main"
@@ -38,6 +40,44 @@ func GetStorageServiceAddr() string {
 
 func GetStorageAdminAddr() string {
 	return cmp.Or(os.Getenv("STORAGE_ADMIN_ADDR"), "http://127.0.0.1:9090")
+}
+
+func GetStorageAuthToken() string {
+	return cmp.Or(
+		strings.TrimSpace(os.Getenv("BOWL_TOKEN")),
+		strings.TrimSpace(os.Getenv("BOWL_AUTH_TOKEN")),
+		strings.TrimSpace(os.Getenv("STORAGE_AUTH_TOKEN")),
+		DefaultAuthToken,
+	)
+}
+
+type bearerTokenInterceptor string
+
+func (t bearerTokenInterceptor) WrapUnary(next connect.UnaryFunc) connect.UnaryFunc {
+	return func(ctx context.Context, req connect.AnyRequest) (connect.AnyResponse, error) {
+		if t != "" && req.Header().Get("Authorization") == "" {
+			req.Header().Set("Authorization", "Bearer "+string(t))
+		}
+		return next(ctx, req)
+	}
+}
+
+func (t bearerTokenInterceptor) WrapStreamingClient(next connect.StreamingClientFunc) connect.StreamingClientFunc {
+	return func(ctx context.Context, spec connect.Spec) connect.StreamingClientConn {
+		conn := next(ctx, spec)
+		if t != "" && conn.RequestHeader().Get("Authorization") == "" {
+			conn.RequestHeader().Set("Authorization", "Bearer "+string(t))
+		}
+		return conn
+	}
+}
+
+func (t bearerTokenInterceptor) WrapStreamingHandler(next connect.StreamingHandlerFunc) connect.StreamingHandlerFunc {
+	return next
+}
+
+func WithBearerToken(token string) connect.ClientOption {
+	return connect.WithInterceptors(bearerTokenInterceptor(strings.TrimSpace(token)))
 }
 
 func GetStorageWSChanAddr() string {
@@ -53,10 +93,23 @@ func NewStorageClient(opts ...connect.ClientOption) storagev1connect.StorageServ
 }
 
 func NewStorageClientAt(addr string, opts ...connect.ClientOption) storagev1connect.StorageServiceClient {
+	return NewStorageClientWithToken(addr, GetStorageAuthToken(), opts...)
+}
+
+func NewStorageClientWithToken(addr, token string, opts ...connect.ClientOption) storagev1connect.StorageServiceClient {
 	client := &http.Client{
 		Timeout: 15 * time.Second,
 	}
-	return storagev1connect.NewStorageServiceClient(client, addr, opts...)
+	allOpts := make([]connect.ClientOption, 0, len(opts)+1)
+	if trimmed := strings.TrimSpace(token); trimmed != "" {
+		allOpts = append(allOpts, WithBearerToken(trimmed))
+	}
+	allOpts = append(allOpts, opts...)
+	return storagev1connect.NewStorageServiceClient(client, addr, allOpts...)
+}
+
+func NewUnauthenticatedStorageClientAt(addr string, opts ...connect.ClientOption) storagev1connect.StorageServiceClient {
+	return NewStorageClientWithToken(addr, "", opts...)
 }
 
 func NewH2CStorageClient(addr string, opts ...connect.ClientOption) storagev1connect.StorageServiceClient {
@@ -73,7 +126,12 @@ func NewH2CStorageClient(addr string, opts ...connect.ClientOption) storagev1con
 			},
 		},
 	}
-	return storagev1connect.NewStorageServiceClient(client, addr, opts...)
+	allOpts := make([]connect.ClientOption, 0, len(opts)+1)
+	if tok := GetStorageAuthToken(); tok != "" {
+		allOpts = append(allOpts, WithBearerToken(tok))
+	}
+	allOpts = append(allOpts, opts...)
+	return storagev1connect.NewStorageServiceClient(client, addr, allOpts...)
 }
 
 type WSChanSession struct {

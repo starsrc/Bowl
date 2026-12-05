@@ -13,6 +13,13 @@ services:
     restart: unless-stopped
     env_file:
       - ./storage.env
+    environment:
+      BOWL_AUTH_TOKEN: ${BOWL_AUTH_TOKEN:-}
+      BOWL_TLS_CERT_FILE: ${BOWL_TLS_CERT_FILE:-}
+      BOWL_TLS_KEY_FILE: ${BOWL_TLS_KEY_FILE:-}
+      BOWL_TLS_CLIENT_CA_FILE: ${BOWL_TLS_CLIENT_CA_FILE:-}
+      ADMIN_METRICS_TOKEN: ${ADMIN_METRICS_TOKEN:-}
+      ADMIN_ENABLE_PPROF: ${ADMIN_ENABLE_PPROF:-false}
     ports:
       - "${STORAGE_PORT:-9000}:9000"
       - "127.0.0.1:${STORAGE_ADMIN_PORT:-9090}:9090"

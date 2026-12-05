@@ -3,13 +3,26 @@ package blk
 import (
 	"context"
 	"io/fs"
+	"runtime"
 )
 
 const (
-	DefaultQueueDepth    uint16 = 64
-	DefaultMaxIOBufBytes uint32 = 512 << 10
-	DefaultNrHWQueues    uint16 = 1
+	DefaultQueueDepth    uint16 = 32
+	DefaultMaxIOBufBytes uint32 = 128 << 10
+	maxDefaultHWQueues   uint16 = 4
 )
+
+var DefaultNrHWQueues = defaultNrHWQueuesForCPU(runtime.NumCPU())
+
+func defaultNrHWQueuesForCPU(numCPU int) uint16 {
+	if numCPU <= 1 {
+		return 1
+	}
+	if numCPU >= int(maxDefaultHWQueues) {
+		return maxDefaultHWQueues
+	}
+	return uint16(numCPU)
+}
 
 type DeviceConfig struct {
 	VirtualSizeBytes uint64

@@ -57,6 +57,28 @@ type MountRequest struct {
 	Token    string
 }
 
+type QuiesceRequest struct {
+	Quiesce        bool
+	PinnedOpenInos []uint64
+}
+
+type QuiesceResponse struct {
+	Quiesced       bool
+	Branch         string
+	WriterEpoch    uint64
+	PinnedOpenInos []uint64
+}
+
+type RebindBranchRequest struct {
+	DiskID             uuid.UUID
+	Branch             string
+	ReadOnly           bool
+	Token              string
+	SandboxInstanceUID uuid.UUID
+	WriterEpoch        uint64
+	PinnedOpenInos     []uint64
+}
+
 type EffectiveMount struct {
 	DiskID             uuid.UUID
 	Branch             string
@@ -501,6 +523,53 @@ func AuthorizeMount(grant Grant, req MountRequest, now time.Time) (EffectiveMoun
 		Branch:             norm.Branch,
 		ReadOnly:           norm.ReadOnly || req.ReadOnly,
 		Force:              req.Force,
+		SandboxInstanceUID: norm.SandboxInstanceUID,
+		WriterEpoch:        norm.WriterEpoch,
+	}, nil
+}
+
+func AuthorizeRebind(grant Grant, req RebindBranchRequest, now time.Time) (EffectiveMount, error) {
+	norm, err := normalizeGrant(grant)
+	if err != nil {
+		return EffectiveMount{}, err
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	if now.After(norm.ExpiresAt) {
+		return EffectiveMount{}, ErrAuthExpired
+	}
+	if norm.SandboxInstanceUID == uuid.Nil {
+		return EffectiveMount{}, ErrAuthDenied
+	}
+	if req.SandboxInstanceUID != uuid.Nil && req.SandboxInstanceUID != norm.SandboxInstanceUID {
+		return EffectiveMount{}, ErrAuthDenied
+	}
+	if req.DiskID != uuid.Nil && req.DiskID != norm.DiskID {
+		return EffectiveMount{}, ErrAuthDenied
+	}
+	reqBranch := strings.TrimSpace(req.Branch)
+	if reqBranch != "" && reqBranch != norm.Branch {
+		return EffectiveMount{}, ErrAuthDenied
+	}
+	if norm.ReadOnly && !req.ReadOnly {
+		return EffectiveMount{}, ErrAuthDenied
+	}
+	effectiveRO := norm.ReadOnly || req.ReadOnly
+	if !effectiveRO && norm.WriterEpoch == 0 {
+		return EffectiveMount{}, ErrAuthDenied
+	}
+	if effectiveRO && norm.WriterEpoch != 0 {
+		return EffectiveMount{}, ErrAuthDenied
+	}
+	if req.WriterEpoch != 0 && req.WriterEpoch != norm.WriterEpoch {
+		return EffectiveMount{}, ErrAuthDenied
+	}
+	return EffectiveMount{
+		DiskID:             norm.DiskID,
+		Branch:             norm.Branch,
+		ReadOnly:           effectiveRO,
+		Force:              norm.AllowForce,
 		SandboxInstanceUID: norm.SandboxInstanceUID,
 		WriterEpoch:        norm.WriterEpoch,
 	}, nil

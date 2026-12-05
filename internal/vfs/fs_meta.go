@@ -37,6 +37,10 @@ func (fs *RawFS) Lookup(cancel <-chan struct{}, header *fuse.InHeader, name stri
 	if fs.isVirtualStatsIno(header.NodeId) {
 		return fuse.Status(syscall.ENOTDIR)
 	}
+	if status = fs.beginOp(cancel); status != fuse.OK {
+		return status
+	}
+	defer fs.endOp()
 
 	ctx, done := fs.readContext(cancel)
 	defer done()
@@ -53,12 +57,14 @@ func (fs *RawFS) Lookup(cancel <-chan struct{}, header *fuse.InHeader, name stri
 	if status != fuse.OK {
 		return status
 	}
+	fs.trackCachedEntry(header.NodeId, name, inode.Ino)
 	fs.fillEntryOut(out, inode)
 	return fuse.OK
 }
 
-func (fs *RawFS) Forget(_, _ uint64) {
+func (fs *RawFS) Forget(nodeid, _ uint64) {
 	start := time.Now()
+	fs.forgetCachedInode(nodeid)
 	fs.stats.record(opForget, start, fuse.OK, 0)
 }
 
@@ -71,6 +77,10 @@ func (fs *RawFS) GetAttr(cancel <-chan struct{}, input *fuse.GetAttrIn, out *fus
 		fs.fillVirtualStatsAttr(&out.Attr)
 		return fuse.OK
 	}
+	if status = fs.beginOp(cancel); status != fuse.OK {
+		return status
+	}
+	defer fs.endOp()
 	if removed, ok := fs.handles.removedDirInode(input.NodeId); ok {
 		out.SetTimeout(0)
 		fs.fillAttrOut(out, removed)
@@ -102,6 +112,7 @@ func (fs *RawFS) GetAttr(cancel <-chan struct{}, input *fuse.GetAttrIn, out *fus
 		}
 		return status
 	}
+	fs.trackCachedInode(inode.Ino)
 	fs.fillAttrOut(out, inode)
 	return fuse.OK
 }
@@ -109,6 +120,11 @@ func (fs *RawFS) GetAttr(cancel <-chan struct{}, input *fuse.GetAttrIn, out *fus
 func (fs *RawFS) SetAttr(cancel <-chan struct{}, input *fuse.SetAttrIn, out *fuse.AttrOut) (status fuse.Status) {
 	start := time.Now()
 	defer func() { fs.stats.record(opSetAttr, start, status, 0) }()
+
+	if status = fs.beginOp(cancel); status != fuse.OK {
+		return status
+	}
+	defer fs.endOp()
 
 	if status = fs.checkWritable(); status != fuse.OK {
 		return status
@@ -205,9 +221,14 @@ func (fs *RawFS) SetAttr(cancel <-chan struct{}, input *fuse.SetAttrIn, out *fus
 	return fuse.OK
 }
 
-func (fs *RawFS) Mkdir(_ <-chan struct{}, input *fuse.MkdirIn, name string, out *fuse.EntryOut) (status fuse.Status) {
+func (fs *RawFS) Mkdir(cancel <-chan struct{}, input *fuse.MkdirIn, name string, out *fuse.EntryOut) (status fuse.Status) {
 	start := time.Now()
 	defer func() { fs.stats.record(opMkdir, start, status, 0) }()
+
+	if status = fs.beginOp(cancel); status != fuse.OK {
+		return status
+	}
+	defer fs.endOp()
 
 	if status = fs.checkWritable(); status != fuse.OK {
 		return status
@@ -232,13 +253,19 @@ func (fs *RawFS) Mkdir(_ <-chan struct{}, input *fuse.MkdirIn, name string, out 
 	if status != fuse.OK {
 		return status
 	}
+	fs.trackCachedEntry(input.NodeId, name, inode.Ino)
 	fs.fillEntryOut(out, inode)
 	return fuse.OK
 }
 
-func (fs *RawFS) Mknod(_ <-chan struct{}, input *fuse.MknodIn, name string, out *fuse.EntryOut) (status fuse.Status) {
+func (fs *RawFS) Mknod(cancel <-chan struct{}, input *fuse.MknodIn, name string, out *fuse.EntryOut) (status fuse.Status) {
 	start := time.Now()
 	defer func() { fs.stats.record(opMknod, start, status, 0) }()
+
+	if status = fs.beginOp(cancel); status != fuse.OK {
+		return status
+	}
+	defer fs.endOp()
 
 	if status = fs.checkWritable(); status != fuse.OK {
 		return status
@@ -263,13 +290,19 @@ func (fs *RawFS) Mknod(_ <-chan struct{}, input *fuse.MknodIn, name string, out 
 	if status != fuse.OK {
 		return status
 	}
+	fs.trackCachedEntry(input.NodeId, name, inode.Ino)
 	fs.fillEntryOut(out, inode)
 	return fuse.OK
 }
 
-func (fs *RawFS) Symlink(_ <-chan struct{}, header *fuse.InHeader, pointedTo, linkName string, out *fuse.EntryOut) (status fuse.Status) {
+func (fs *RawFS) Symlink(cancel <-chan struct{}, header *fuse.InHeader, pointedTo, linkName string, out *fuse.EntryOut) (status fuse.Status) {
 	start := time.Now()
 	defer func() { fs.stats.record(opSymlink, start, status, 0) }()
+
+	if status = fs.beginOp(cancel); status != fuse.OK {
+		return status
+	}
+	defer fs.endOp()
 
 	if status = fs.checkWritable(); status != fuse.OK {
 		return status
@@ -294,6 +327,7 @@ func (fs *RawFS) Symlink(_ <-chan struct{}, header *fuse.InHeader, pointedTo, li
 	if status != fuse.OK {
 		return status
 	}
+	fs.trackCachedEntry(header.NodeId, linkName, inode.Ino)
 	fs.fillEntryOut(out, inode)
 	return fuse.OK
 }
@@ -305,6 +339,10 @@ func (fs *RawFS) Readlink(cancel <-chan struct{}, header *fuse.InHeader) (target
 	if fs.isVirtualStatsIno(header.NodeId) {
 		return nil, fuse.EINVAL
 	}
+	if status = fs.beginOp(cancel); status != fuse.OK {
+		return nil, status
+	}
+	defer fs.endOp()
 
 	ctx, done := fs.readContext(cancel)
 	defer done()
@@ -323,9 +361,14 @@ func (fs *RawFS) Readlink(cancel <-chan struct{}, header *fuse.InHeader) (target
 	return target, fuse.OK
 }
 
-func (fs *RawFS) Link(_ <-chan struct{}, input *fuse.LinkIn, filename string, out *fuse.EntryOut) (status fuse.Status) {
+func (fs *RawFS) Link(cancel <-chan struct{}, input *fuse.LinkIn, filename string, out *fuse.EntryOut) (status fuse.Status) {
 	start := time.Now()
 	defer func() { fs.stats.record(opLink, start, status, 0) }()
+
+	if status = fs.beginOp(cancel); status != fuse.OK {
+		return status
+	}
+	defer fs.endOp()
 
 	if status = fs.checkWritable(); status != fuse.OK {
 		return status
@@ -354,13 +397,19 @@ func (fs *RawFS) Link(_ <-chan struct{}, input *fuse.LinkIn, filename string, ou
 		return status
 	}
 	fs.handles.clearOrphan(input.Oldnodeid)
+	fs.trackCachedEntry(input.NodeId, filename, inode.Ino)
 	fs.fillEntryOut(out, inode)
 	return fuse.OK
 }
 
-func (fs *RawFS) Unlink(_ <-chan struct{}, header *fuse.InHeader, name string) (status fuse.Status) {
+func (fs *RawFS) Unlink(cancel <-chan struct{}, header *fuse.InHeader, name string) (status fuse.Status) {
 	start := time.Now()
 	defer func() { fs.stats.record(opUnlink, start, status, 0) }()
+
+	if status = fs.beginOp(cancel); status != fuse.OK {
+		return status
+	}
+	defer fs.endOp()
 
 	if status = fs.checkWritable(); status != fuse.OK {
 		return status
@@ -400,15 +449,21 @@ func (fs *RawFS) Unlink(_ <-chan struct{}, header *fuse.InHeader, name string) (
 	if status != fuse.OK {
 		return status
 	}
+	fs.forgetCachedEntry(header.NodeId, name)
 	if openInClient {
 		fs.handles.markOrphan(childIno)
 	}
 	return fuse.OK
 }
 
-func (fs *RawFS) Rmdir(_ <-chan struct{}, header *fuse.InHeader, name string) (status fuse.Status) {
+func (fs *RawFS) Rmdir(cancel <-chan struct{}, header *fuse.InHeader, name string) (status fuse.Status) {
 	start := time.Now()
 	defer func() { fs.stats.record(opRmdir, start, status, 0) }()
+
+	if status = fs.beginOp(cancel); status != fuse.OK {
+		return status
+	}
+	defer fs.endOp()
 
 	if status = fs.checkWritable(); status != fuse.OK {
 		return status
@@ -440,15 +495,21 @@ func (fs *RawFS) Rmdir(_ <-chan struct{}, header *fuse.InHeader, name string) (s
 	if status != fuse.OK {
 		return status
 	}
+	fs.forgetCachedEntry(header.NodeId, name)
 	if hasChild {
 		fs.handles.markRemovedDir(childInode)
 	}
 	return fuse.OK
 }
 
-func (fs *RawFS) Rename(_ <-chan struct{}, input *fuse.RenameIn, oldName, newName string) (status fuse.Status) {
+func (fs *RawFS) Rename(cancel <-chan struct{}, input *fuse.RenameIn, oldName, newName string) (status fuse.Status) {
 	start := time.Now()
 	defer func() { fs.stats.record(opRename, start, status, 0) }()
+
+	if status = fs.beginOp(cancel); status != fuse.OK {
+		return status
+	}
+	defer fs.endOp()
 
 	if status = fs.checkWritable(); status != fuse.OK {
 		return status
@@ -511,6 +572,8 @@ func (fs *RawFS) Rename(_ <-chan struct{}, input *fuse.RenameIn, oldName, newNam
 	if status != fuse.OK {
 		return status
 	}
+	fs.forgetCachedEntry(input.NodeId, oldName)
+	fs.trackCachedEntry(input.Newdir, newName, 0)
 	if hasTarget && input.Flags&renameExchange == 0 {
 		if targetInode.Mode&fsmodel.ModeTypeMask == fsmodel.ModeDir {
 			fs.handles.markRemovedDir(targetInode)
@@ -524,6 +587,11 @@ func (fs *RawFS) Rename(_ <-chan struct{}, input *fuse.RenameIn, oldName, newNam
 func (fs *RawFS) StatFs(cancel <-chan struct{}, _ *fuse.InHeader, out *fuse.StatfsOut) (status fuse.Status) {
 	start := time.Now()
 	defer func() { fs.stats.record(opStatFs, start, status, 0) }()
+
+	if status = fs.beginOp(cancel); status != fuse.OK {
+		return status
+	}
+	defer fs.endOp()
 
 	ctx, done := fs.readContext(cancel)
 	defer done()

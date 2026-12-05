@@ -213,7 +213,7 @@ func (fs *RawFS) formatStats() []byte {
 		}
 		fmt.Fprintf(&b, "fence_reason: %s\n", sanitizeStatsValue(reason))
 	}
-	fmt.Fprintf(&b, "epoch: %d\n", fs.cfg.Epoch)
+	fmt.Fprintf(&b, "epoch: %d\n", fs.SessionState().Epoch)
 	b.Write(fs.stats.format())
 	return []byte(b.String())
 }

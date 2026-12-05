@@ -90,14 +90,15 @@ type Mount struct {
 }
 
 func (m *Mount) Info() MountInfo {
+	st := m.fs.SessionState()
 	return MountInfo{
-		MountID:    m.mountID,
+		MountID:    st.MountID,
 		DiskID:     m.diskID,
-		Branch:     m.branch,
+		Branch:     st.Branch,
 		MountPoint: m.mountPoint,
 		ReadOnly:   m.readOnly,
 		DirectIO:   m.directIO,
-		Epoch:      m.epoch,
+		Epoch:      st.Epoch,
 		MountedAt:  m.mountedAt,
 		Fenced:     m.fs.IsFenced(),
 	}
@@ -131,7 +132,8 @@ func (m *Mount) runLeaseLoop(ctx context.Context, interval time.Duration) {
 			}
 			return
 		case <-ticker.C:
-			_, err := m.lease.RenewMount(ctx, m.diskID, m.branch, m.mountID, m.readOnly, m.epoch)
+			st := m.fs.SessionState()
+			_, err := m.lease.RenewMount(ctx, m.diskID, st.Branch, st.MountID, m.readOnly, st.Epoch)
 			if err == nil {
 				continue
 			}
@@ -145,8 +147,8 @@ func (m *Mount) runLeaseLoop(ctx context.Context, interval time.Duration) {
 			if m.logger != nil {
 				m.logger.Warn("vfs lease renewal failed",
 					"disk_id", m.diskID.String(),
-					"branch", m.branch,
-					"mount_id", m.mountID.String(),
+					"branch", st.Branch,
+					"mount_id", st.MountID.String(),
 					"error", err,
 				)
 			}
@@ -210,11 +212,12 @@ func (m *Mount) UnmountWithForce(ctx context.Context, force bool) error {
 		}
 	}
 
+	st := m.fs.SessionState()
 	var syncErr error
 	if !m.readOnly && m.backend != nil && !m.fs.IsFenced() {
 		syncCtx := context.WithoutCancel(ctx)
-		if m.epoch != 0 {
-			syncCtx = fsmodel.WithWriterEpoch(syncCtx, m.epoch)
+		if st.Epoch != 0 {
+			syncCtx = fsmodel.WithWriterEpoch(syncCtx, st.Epoch)
 		}
 		syncErr = m.backend.Sync(syncCtx)
 		if errors.Is(syncErr, fsmodel.ErrClosed) || errors.Is(syncErr, fsmodel.ErrStaleEpoch) {
@@ -229,7 +232,7 @@ func (m *Mount) UnmountWithForce(ctx context.Context, force bool) error {
 	<-m.renewDone
 
 	releaseCtx := context.WithoutCancel(ctx)
-	releaseErr := m.lease.UnmountBranch(releaseCtx, m.diskID, m.mountID)
+	releaseErr := m.lease.UnmountBranch(releaseCtx, m.diskID, st.MountID)
 	if errors.Is(releaseErr, fsmodel.ErrNotFound) || errors.Is(releaseErr, fsmodel.ErrClosed) {
 		releaseErr = nil
 	}

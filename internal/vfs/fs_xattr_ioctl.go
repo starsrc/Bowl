@@ -66,6 +66,10 @@ func (fs *RawFS) GetXAttr(cancel <-chan struct{}, header *fuse.InHeader, attr st
 	if fs.isVirtualStatsIno(header.NodeId) {
 		return 0, fuse.Status(syscall.ENODATA)
 	}
+	if status = fs.beginOp(cancel); status != fuse.OK {
+		return 0, status
+	}
+	defer fs.endOp()
 
 	ctx, done := fs.readContext(cancel)
 	defer done()
@@ -92,6 +96,10 @@ func (fs *RawFS) ListXAttr(cancel <-chan struct{}, header *fuse.InHeader, dest [
 	if fs.isVirtualStatsIno(header.NodeId) {
 		return 0, fuse.OK
 	}
+	if status = fs.beginOp(cancel); status != fuse.OK {
+		return 0, status
+	}
+	defer fs.endOp()
 
 	ctx, done := fs.readContext(cancel)
 	defer done()
@@ -111,9 +119,14 @@ func (fs *RawFS) ListXAttr(cancel <-chan struct{}, header *fuse.InHeader, dest [
 	return formatXattrList(names, dest)
 }
 
-func (fs *RawFS) SetXAttr(_ <-chan struct{}, input *fuse.SetXAttrIn, attr string, data []byte) (status fuse.Status) {
+func (fs *RawFS) SetXAttr(cancel <-chan struct{}, input *fuse.SetXAttrIn, attr string, data []byte) (status fuse.Status) {
 	start := time.Now()
 	defer func() { fs.stats.record(opSetXAttr, start, status, 0) }()
+
+	if status = fs.beginOp(cancel); status != fuse.OK {
+		return status
+	}
+	defer fs.endOp()
 
 	if status = fs.checkWritable(); status != fuse.OK {
 		return status
@@ -128,9 +141,14 @@ func (fs *RawFS) SetXAttr(_ <-chan struct{}, input *fuse.SetXAttrIn, attr string
 	})
 }
 
-func (fs *RawFS) RemoveXAttr(_ <-chan struct{}, header *fuse.InHeader, attr string) (status fuse.Status) {
+func (fs *RawFS) RemoveXAttr(cancel <-chan struct{}, header *fuse.InHeader, attr string) (status fuse.Status) {
 	start := time.Now()
 	defer func() { fs.stats.record(opRemoveXAttr, start, status, 0) }()
+
+	if status = fs.beginOp(cancel); status != fuse.OK {
+		return status
+	}
+	defer fs.endOp()
 
 	if status = fs.checkWritable(); status != fuse.OK {
 		return status
@@ -238,6 +256,10 @@ func (fs *RawFS) Ioctl(cancel <-chan struct{}, input *fuse.IoctlIn, inbuf []byte
 	if fs.isVirtualStatsIno(input.NodeId) {
 		return fuse.Status(syscall.ENOTTY)
 	}
+	if status = fs.beginOp(cancel); status != fuse.OK {
+		return status
+	}
+	defer fs.endOp()
 
 	switch input.Cmd {
 	case fsIocGetFlags, fsIoc32GetFlags, fsIocFSGetXattr:

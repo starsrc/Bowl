@@ -1,6 +1,7 @@
 package guestfs
 
 import (
+	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
@@ -24,9 +25,21 @@ const (
 	envWschanEndpoint = "BOWL_WSCHAN_ENDPOINT"
 	envWschanToken    = "BOWL_WSCHAN_TOKEN"
 
-	defaultDialTimeout = 5 * time.Second
-	defaultDialRetry   = 5
+	defaultDialTimeout      = 5 * time.Second
+	defaultDialRetry        = 5
+	DefaultReconnectTimeout = wschan.DefaultReconnectTimeout
 )
+
+type ReconnectRequest struct {
+	Cause          error
+	DiskID         uuid.UUID
+	Branch         string
+	MountID        uuid.UUID
+	WriterEpoch    uint64
+	PinnedOpenInos []uint64
+}
+
+type ReconnectFunc func(ctx context.Context, req ReconnectRequest) (wschan.ReconnectParams, error)
 
 type optionalBoolFlag struct {
 	set bool
@@ -63,25 +76,28 @@ func (f *optionalBoolFlag) Ptr() *bool {
 }
 
 type Config struct {
-	Endpoint      string
-	DiskID        uuid.UUID
-	Branch        string
-	MountPoint    string
-	ReadOnly      bool
-	Token         string
-	TLSCA         string
-	TLSCert       string
-	TLSKey        string
-	TLSServerName string
-	DirectIO      bool
-	AllowOther    bool
-	Writeback     *bool
-	Force         bool
-	StatsFile     bool
-	Debug         bool
-	ReadyFD       int
-	DialTimeout   time.Duration
-	DialRetry     int
+	Endpoint         string
+	DiskID           uuid.UUID
+	Branch           string
+	MountPoint       string
+	ReadOnly         bool
+	Token            string
+	TLSCA            string
+	TLSCert          string
+	TLSKey           string
+	TLSServerName    string
+	DirectIO         bool
+	AllowOther       bool
+	Writeback        *bool
+	Force            bool
+	StatsFile        bool
+	Debug            bool
+	ReadyFD          int
+	DialTimeout      time.Duration
+	DialRetry        int
+	ReconnectTimeout time.Duration
+	ReconnectFunc    ReconnectFunc
+	CacheInvalidator vfs.CacheInvalidator
 }
 
 func ParseConfig(args []string, getenv func(string) string, stderr io.Writer) (Config, error) {
@@ -93,25 +109,26 @@ func ParseConfig(args []string, getenv func(string) string, stderr io.Writer) (C
 	}
 
 	var (
-		endpointFlag  string
-		diskFlag      string
-		branchFlag    string
-		mountFlag     string
-		modeFlag      string
-		tokenFlag     string
-		tlsCA         string
-		tlsCert       string
-		tlsKey        string
-		tlsServerName string
-		directIO      bool
-		allowOther    bool
-		writebackFlag optionalBoolFlag
-		force         bool
-		statsFile     bool
-		debug         bool
-		readyFD       int
-		dialTimeout   time.Duration
-		dialRetry     int
+		endpointFlag     string
+		diskFlag         string
+		branchFlag       string
+		mountFlag        string
+		modeFlag         string
+		tokenFlag        string
+		tlsCA            string
+		tlsCert          string
+		tlsKey           string
+		tlsServerName    string
+		directIO         bool
+		allowOther       bool
+		writebackFlag    optionalBoolFlag
+		force            bool
+		statsFile        bool
+		debug            bool
+		readyFD          int
+		dialTimeout      time.Duration
+		dialRetry        int
+		reconnectTimeout time.Duration
 	)
 
 	fs := flag.NewFlagSet("bowl-guest mount-fs", flag.ContinueOnError)
@@ -135,6 +152,7 @@ func ParseConfig(args []string, getenv func(string) string, stderr io.Writer) (C
 	fs.IntVar(&readyFD, "ready-fd", -1, "File descriptor to write READY\\n and close after WaitMount succeeds")
 	fs.DurationVar(&dialTimeout, "dial-timeout", defaultDialTimeout, "Per-attempt timeout when connecting to host wschan")
 	fs.IntVar(&dialRetry, "dial-retry", defaultDialRetry, "Maximum startup dial retry attempts with backoff")
+	fs.DurationVar(&reconnectTimeout, "reconnect-timeout", 0, "Bounded hot-reconnect grace window (0 disables hot-reconnect)")
 
 	if err := fs.Parse(args); err != nil {
 		return Config{}, err
@@ -213,27 +231,31 @@ func ParseConfig(args []string, getenv func(string) string, stderr io.Writer) (C
 	if dialRetry < 0 {
 		return Config{}, fmt.Errorf("invalid --dial-retry %d: must be >= 0", dialRetry)
 	}
+	if reconnectTimeout < 0 {
+		return Config{}, fmt.Errorf("invalid --reconnect-timeout %s: must be >= 0", reconnectTimeout)
+	}
 
 	return Config{
-		Endpoint:      endpoint,
-		DiskID:        diskID,
-		Branch:        branch,
-		MountPoint:    mountPoint,
-		ReadOnly:      readOnly,
-		Token:         token,
-		TLSCA:         tlsCA,
-		TLSCert:       tlsCert,
-		TLSKey:        tlsKey,
-		TLSServerName: tlsServerName,
-		DirectIO:      directIO,
-		AllowOther:    allowOther,
-		Writeback:     writebackFlag.Ptr(),
-		Force:         force,
-		StatsFile:     statsFile,
-		Debug:         debug,
-		ReadyFD:       readyFD,
-		DialTimeout:   dialTimeout,
-		DialRetry:     dialRetry,
+		Endpoint:         endpoint,
+		DiskID:           diskID,
+		Branch:           branch,
+		MountPoint:       mountPoint,
+		ReadOnly:         readOnly,
+		Token:            token,
+		TLSCA:            tlsCA,
+		TLSCert:          tlsCert,
+		TLSKey:           tlsKey,
+		TLSServerName:    tlsServerName,
+		DirectIO:         directIO,
+		AllowOther:       allowOther,
+		Writeback:        writebackFlag.Ptr(),
+		Force:            force,
+		StatsFile:        statsFile,
+		Debug:            debug,
+		ReadyFD:          readyFD,
+		DialTimeout:      dialTimeout,
+		DialRetry:        dialRetry,
+		ReconnectTimeout: reconnectTimeout,
 	}, nil
 }
 
@@ -269,6 +291,10 @@ func buildTLSConfig(cfg Config, ep wschan.Endpoint) (*tls.Config, error) {
 }
 
 func buildGuestFSConfig(cfg Config, ep wschan.Endpoint, mountID uuid.UUID, branch string, epoch uint64, onFence func(error)) vfs.FSConfig {
+	return buildGuestFSConfigWithSession(cfg, ep, mountID, branch, epoch, nil, onFence)
+}
+
+func buildGuestFSConfigWithSession(cfg Config, ep wschan.Endpoint, mountID uuid.UUID, branch string, epoch uint64, sessionState *vfs.SessionStateOwner, onFence func(error)) vfs.FSConfig {
 	if branch == "" {
 		branch = cfg.Branch
 	}
@@ -281,17 +307,19 @@ func buildGuestFSConfig(cfg Config, ep wschan.Endpoint, mountID uuid.UUID, branc
 		disableWritebackOverride = &v
 	}
 	base := vfs.FSConfig{
-		DiskID:          cfg.DiskID,
-		Branch:          branch,
-		MountID:         mountID,
-		Epoch:           epoch,
-		ReadOnly:        cfg.ReadOnly,
-		DirectIO:        cfg.DirectIO,
-		AllowOther:      cfg.AllowOther,
-		EnableStatsFile: cfg.StatsFile,
-		Debug:           cfg.Debug,
-		NoSUIDNoDev:     true,
-		OnFence:         onFence,
+		DiskID:           cfg.DiskID,
+		Branch:           branch,
+		MountID:          mountID,
+		Epoch:            epoch,
+		ReadOnly:         cfg.ReadOnly,
+		DirectIO:         cfg.DirectIO,
+		AllowOther:       cfg.AllowOther,
+		EnableStatsFile:  cfg.StatsFile,
+		Debug:            cfg.Debug,
+		NoSUIDNoDev:      true,
+		OnFence:          onFence,
+		SessionState:     sessionState,
+		CacheInvalidator: cfg.CacheInvalidator,
 	}
 	return wschan.ResolveFSConfig(base, ep.Kind, disableWritebackOverride)
 }

@@ -3,11 +3,31 @@ package wschan
 import (
 	"encoding/binary"
 	"math"
+	"slices"
 
 	"github.com/google/uuid"
 
 	"github.com/starsrc/bowl/internal/fsmodel"
 )
+
+const maxControlInodeListLen = 8192
+
+func normalizeInodes(in []uint64) []uint64 {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]uint64, 0, len(in))
+	for _, ino := range in {
+		if ino != 0 {
+			out = append(out, ino)
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}
 
 type binWriter struct {
 	buf []byte
@@ -294,6 +314,158 @@ func decodeMountResp(raw []byte) (mountResp, error) {
 			RootInode: rootIno,
 		},
 		LeaseTTLNs: ttlNs,
+	}, nil
+}
+
+func (w *binWriter) u64Slice(vals []uint64) {
+	w.u32(uint32(len(vals)))
+	for _, v := range vals {
+		w.u64(v)
+	}
+}
+
+func (r *binReader) u64Slice(maxLen int) ([]uint64, error) {
+	n, err := r.u32()
+	if err != nil {
+		return nil, err
+	}
+	if int(n) > maxLen || uint64(n)*8 > uint64(r.remaining()) {
+		return nil, ErrProtocol
+	}
+	if n == 0 {
+		return nil, nil
+	}
+	out := make([]uint64, n)
+	for i := range out {
+		v, decErr := r.u64()
+		if decErr != nil {
+			return nil, decErr
+		}
+		out[i] = v
+	}
+	return out, nil
+}
+
+func encodeQuiesceReq(req QuiesceRequest) []byte {
+	inos := normalizeInodes(req.PinnedOpenInos)
+	w := newBinWriter(5 + len(inos)*8)
+	w.boolVal(req.Quiesce)
+	w.u64Slice(inos)
+	return w.buf
+}
+
+func decodeQuiesceReq(raw []byte) (QuiesceRequest, error) {
+	r := newBinReader(raw)
+	quiesce, err := r.boolVal()
+	if err != nil {
+		return QuiesceRequest{}, err
+	}
+	inos, err := r.u64Slice(maxControlInodeListLen)
+	if err != nil {
+		return QuiesceRequest{}, err
+	}
+	if r.remaining() != 0 {
+		return QuiesceRequest{}, ErrProtocol
+	}
+	return QuiesceRequest{
+		Quiesce:        quiesce,
+		PinnedOpenInos: normalizeInodes(inos),
+	}, nil
+}
+
+func encodeQuiesceResp(resp QuiesceResponse) []byte {
+	inos := normalizeInodes(resp.PinnedOpenInos)
+	w := newBinWriter(17 + len(resp.Branch) + len(inos)*8)
+	w.boolVal(resp.Quiesced)
+	w.str32(resp.Branch)
+	w.u64(resp.WriterEpoch)
+	w.u64Slice(inos)
+	return w.buf
+}
+
+func decodeQuiesceResp(raw []byte) (QuiesceResponse, error) {
+	r := newBinReader(raw)
+	quiesced, err := r.boolVal()
+	if err != nil {
+		return QuiesceResponse{}, err
+	}
+	branch, err := r.str32()
+	if err != nil {
+		return QuiesceResponse{}, err
+	}
+	epoch, err := r.u64()
+	if err != nil {
+		return QuiesceResponse{}, err
+	}
+	inos, err := r.u64Slice(maxControlInodeListLen)
+	if err != nil {
+		return QuiesceResponse{}, err
+	}
+	if r.remaining() != 0 {
+		return QuiesceResponse{}, ErrProtocol
+	}
+	return QuiesceResponse{
+		Quiesced:       quiesced,
+		Branch:         branch,
+		WriterEpoch:    epoch,
+		PinnedOpenInos: normalizeInodes(inos),
+	}, nil
+}
+
+func encodeRebindBranchReq(req RebindBranchRequest) []byte {
+	inos := normalizeInodes(req.PinnedOpenInos)
+	w := newBinWriter(53 + len(req.Branch) + len(req.Token) + len(inos)*8)
+	w.uuidVal(req.DiskID)
+	w.str32(req.Branch)
+	w.boolVal(req.ReadOnly)
+	w.str32(req.Token)
+	w.uuidVal(req.SandboxInstanceUID)
+	w.u64(req.WriterEpoch)
+	w.u64Slice(inos)
+	return w.buf
+}
+
+func decodeRebindBranchReq(raw []byte) (RebindBranchRequest, error) {
+	r := newBinReader(raw)
+	diskID, err := r.uuidVal()
+	if err != nil {
+		return RebindBranchRequest{}, err
+	}
+	branch, err := r.str32()
+	if err != nil {
+		return RebindBranchRequest{}, err
+	}
+	readOnly, err := r.boolVal()
+	if err != nil {
+		return RebindBranchRequest{}, err
+	}
+	token, err := r.str32()
+	if err != nil {
+		return RebindBranchRequest{}, err
+	}
+	sandboxUID, err := r.uuidVal()
+	if err != nil {
+		return RebindBranchRequest{}, err
+	}
+	writerEpoch, err := r.u64()
+	if err != nil {
+		return RebindBranchRequest{}, err
+	}
+	inos, err := r.u64Slice(maxControlInodeListLen)
+	if err != nil {
+		return RebindBranchRequest{}, err
+	}
+	if r.remaining() != 0 {
+		return RebindBranchRequest{}, ErrProtocol
+	}
+	return RebindBranchRequest{
+		DiskID:             diskID,
+		Branch:             branch,
+		ReadOnly:           readOnly,
+		Token:              token,
+		SandboxInstanceUID: sandboxUID,
+		WriterEpoch:        writerEpoch,
+		PinnedOpenInos:     normalizeInodes(inos),
 	}, nil
 }
 

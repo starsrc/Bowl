@@ -7,9 +7,11 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"golang.org/x/sys/unix"
 )
 
 func TestStep42_LinuxIOUring_GivenSQE128Ring_SubmitsAndCompletesNOPBatchesAndWrapsCleanly(t *testing.T) {
@@ -151,4 +153,66 @@ func TestStep42_LinuxUblkDriver_GivenMissingControlDevice_ReturnsErrUblkUnavaila
 		return 0
 	})
 	require.ErrorIs(t, err, ErrUblkUnavailable)
+}
+
+func TestStep19_LinuxSharedCdev_GivenFourQueues_OpensOnceSharesFDAndNeverDoubleCloses(t *testing.T) {
+	t.Parallel()
+
+	var openCalls atomic.Int32
+	var closeCalls atomic.Int32
+	var openedPath string
+	var closedFD atomic.Int32
+	const fakeFD = 4242
+
+	ctrl := &linuxUblkControl{
+		ctrlFD: -1,
+		openFD: func(path string, _ int, _ uint32) (int, error) {
+			if openCalls.Add(1) > 1 {
+				return -1, unix.EBUSY
+			}
+			openedPath = path
+			return fakeFD, nil
+		},
+		closeFD: func(fd int) error {
+			if closeCalls.Add(1) > 1 {
+				return unix.EBADF
+			}
+			closedFD.Store(int32(fd))
+			return nil
+		},
+	}
+
+	cdev, err := ctrl.OpenCdev(context.Background(), 7)
+	require.NoError(t, err)
+	require.Equal(t, "/dev/ublkc7", openedPath)
+	require.Equal(t, int32(1), openCalls.Load())
+
+	cfg := DeviceConfig{
+		VirtualSizeBytes: 16 << 20,
+		QueueDepth:       DefaultQueueDepth,
+		MaxIOBufBytes:    DefaultMaxIOBufBytes,
+		NrHWQueues:       4,
+	}
+	queues := make([]*linuxUblkQueue, 0, 4)
+	for qid := range uint16(4) {
+		qCh, qErr := cdev.OpenQueue(context.Background(), qid, cfg)
+		require.NoError(t, qErr)
+		lq, ok := qCh.(*linuxUblkQueue)
+		require.True(t, ok)
+		require.Equal(t, fakeFD, lq.cdevFD)
+		require.Equal(t, qid, lq.qid)
+		require.NotNil(t, lq.pool)
+		queues = append(queues, lq)
+	}
+	require.Equal(t, int32(1), openCalls.Load())
+
+	for _, lq := range queues {
+		require.NoError(t, lq.Close())
+	}
+	require.Equal(t, int32(0), closeCalls.Load())
+
+	require.NoError(t, cdev.Close())
+	require.NoError(t, cdev.Close())
+	require.Equal(t, int32(1), closeCalls.Load())
+	require.Equal(t, int32(fakeFD), closedFD.Load())
 }

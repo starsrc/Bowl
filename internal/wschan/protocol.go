@@ -25,6 +25,7 @@ const (
 	DefaultReadTimeout         = 30 * time.Second
 	DefaultWriteTimeout        = 15 * time.Second
 	DefaultAuthTimeout         = 10 * time.Second
+	DefaultReconnectTimeout    = 5 * time.Second
 
 	maxControlPayloadBytes  = 64 << 10
 	defaultMaxPreAuthFrames = 16
@@ -43,6 +44,8 @@ const (
 	OpRenew            uint8 = 0x03
 	OpUnmount          uint8 = 0x04
 	OpFence            uint8 = 0x05
+	OpQuiesce          uint8 = 0x06
+	OpRebindBranch     uint8 = 0x07
 	OpLookup           uint8 = 0x10
 	OpGetAttr          uint8 = 0x11
 	OpSetAttr          uint8 = 0x12
@@ -74,7 +77,7 @@ const (
 
 func isControlOp(op uint8) bool {
 	switch op {
-	case OpHello, OpMount, OpRenew, OpUnmount, OpFence:
+	case OpHello, OpMount, OpRenew, OpUnmount, OpFence, OpQuiesce, OpRebindBranch:
 		return true
 	default:
 		return false
@@ -166,6 +169,7 @@ const (
 	errCodeSessionClosed    uint16 = 31
 	errCodeTokenReplayed    uint16 = 32
 	errCodePeerMismatch     uint16 = 33
+	errCodeServerClosed     uint16 = 34
 )
 
 func errorToCode(err error) uint16 {
@@ -234,6 +238,8 @@ func errorToCode(err error) uint16 {
 		return errCodeAlreadyMounted
 	case errors.Is(err, ErrSessionClosed):
 		return errCodeSessionClosed
+	case errors.Is(err, ErrServerClosed):
+		return errCodeServerClosed
 	default:
 		return errCodeUnknown
 	}
@@ -306,6 +312,8 @@ func codeToError(code uint16, msg string) error {
 		base = ErrAlreadyMounted
 	case errCodeSessionClosed:
 		base = ErrSessionClosed
+	case errCodeServerClosed:
+		base = ErrServerClosed
 	default:
 		if msg == "" {
 			return errors.New("wschan: remote error")

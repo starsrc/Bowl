@@ -1,6 +1,7 @@
 package vfs
 
 import (
+	"slices"
 	"sync"
 	"syscall"
 
@@ -208,4 +209,33 @@ func (t *handleTable) dirCacheLen(fh uint64) int {
 	n := len(h.dirPage)
 	h.dirMu.Unlock()
 	return n
+}
+
+func (t *handleTable) openInodes() []uint64 {
+	t.mu.Lock()
+	out := make([]uint64, 0, len(t.openCount))
+	for ino, count := range t.openCount {
+		if count > 0 && ino != VirtualStatsIno {
+			out = append(out, ino)
+		}
+	}
+	t.mu.Unlock()
+	slices.Sort(out)
+	return out
+}
+
+func (t *handleTable) resetAllDirCaches() {
+	t.mu.Lock()
+	dirs := make([]*fileHandle, 0, t.openDirs)
+	for _, h := range t.handles {
+		if h.isDir {
+			dirs = append(dirs, h)
+		}
+	}
+	t.mu.Unlock()
+	for _, h := range dirs {
+		h.dirMu.Lock()
+		h.resetDirCacheLocked()
+		h.dirMu.Unlock()
+	}
 }

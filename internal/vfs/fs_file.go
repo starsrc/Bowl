@@ -1,6 +1,7 @@
 package vfs
 
 import (
+	"context"
 	"syscall"
 	"time"
 
@@ -9,9 +10,14 @@ import (
 	"github.com/starsrc/bowl/internal/fsmodel"
 )
 
-func (fs *RawFS) Create(_ <-chan struct{}, input *fuse.CreateIn, name string, out *fuse.CreateOut) (status fuse.Status) {
+func (fs *RawFS) Create(cancel <-chan struct{}, input *fuse.CreateIn, name string, out *fuse.CreateOut) (status fuse.Status) {
 	start := time.Now()
 	defer func() { fs.stats.record(opCreate, start, status, 0) }()
+
+	if status = fs.beginOp(cancel); status != fuse.OK {
+		return status
+	}
+	defer fs.endOp()
 
 	if status = fs.checkWritable(); status != fuse.OK {
 		return status
@@ -45,6 +51,7 @@ func (fs *RawFS) Create(_ <-chan struct{}, input *fuse.CreateIn, name string, ou
 		inode.Flags&(fsmodel.FlagAppend|fsmodel.FlagImmutable) != 0
 
 	h := fs.handles.open(inode.Ino, input.Flags, false, directIO)
+	fs.trackCachedEntry(input.NodeId, name, inode.Ino)
 	fs.fillEntryOut(&out.EntryOut, inode)
 	out.Fh = h.fh
 	switch {
@@ -58,9 +65,14 @@ func (fs *RawFS) Create(_ <-chan struct{}, input *fuse.CreateIn, name string, ou
 	return fuse.OK
 }
 
-func (fs *RawFS) Tmpfile(_ <-chan struct{}, input *fuse.CreateIn, out *fuse.CreateOut) (status fuse.Status) {
+func (fs *RawFS) Tmpfile(cancel <-chan struct{}, input *fuse.CreateIn, out *fuse.CreateOut) (status fuse.Status) {
 	start := time.Now()
 	defer func() { fs.stats.record(opTmpfile, start, status, 0) }()
+
+	if status = fs.beginOp(cancel); status != fuse.OK {
+		return status
+	}
+	defer fs.endOp()
 
 	if status = fs.checkWritable(); status != fuse.OK {
 		return status
@@ -94,6 +106,7 @@ func (fs *RawFS) Tmpfile(_ <-chan struct{}, input *fuse.CreateIn, out *fuse.Crea
 
 	h := fs.handles.open(inode.Ino, input.Flags, false, directIO)
 	fs.handles.markOrphan(inode.Ino)
+	fs.trackCachedInode(inode.Ino)
 	fs.fillEntryOut(&out.EntryOut, inode)
 	out.Fh = h.fh
 	if directIO {
@@ -111,6 +124,10 @@ func (fs *RawFS) Open(cancel <-chan struct{}, input *fuse.OpenIn, out *fuse.Open
 	if fs.isVirtualStatsIno(input.NodeId) {
 		return fs.openVirtualStats(input, out)
 	}
+	if status = fs.beginOp(cancel); status != fuse.OK {
+		return status
+	}
+	defer fs.endOp()
 	accMode := input.Flags & uint32(syscall.O_ACCMODE)
 	if accMode == syscall.O_ACCMODE {
 		return fuse.EINVAL
@@ -195,6 +212,10 @@ func (fs *RawFS) Read(cancel <-chan struct{}, input *fuse.ReadIn, buf []byte) (r
 	if fs.isVirtualStatsIno(input.NodeId) {
 		return fs.readVirtualStats(input, buf)
 	}
+	if status = fs.beginOp(cancel); status != fuse.OK {
+		return nil, status
+	}
+	defer fs.endOp()
 	if _, status = fs.checkedHandle(input.NodeId, input.Fh, false); status != fuse.OK {
 		return nil, status
 	}
@@ -232,7 +253,12 @@ func (fs *RawFS) Read(cancel <-chan struct{}, input *fuse.ReadIn, buf []byte) (r
 	return fuse.ReadResultData(data), fuse.OK
 }
 
-func (fs *RawFS) writeData(input *fuse.WriteIn, data []byte) (uint32, fuse.Status) {
+func (fs *RawFS) writeData(cancel <-chan struct{}, input *fuse.WriteIn, data []byte) (uint32, fuse.Status) {
+	if st := fs.beginOp(cancel); st != fuse.OK {
+		return 0, st
+	}
+	defer fs.endOp()
+
 	if st := fs.checkWritable(); st != fuse.OK {
 		return 0, st
 	}
@@ -271,7 +297,7 @@ func (fs *RawFS) writeData(input *fuse.WriteIn, data []byte) (uint32, fuse.Statu
 	return uint32(written), fuse.OK
 }
 
-func (fs *RawFS) Write(_ <-chan struct{}, input *fuse.WriteIn, data []byte) (written uint32, status fuse.Status) {
+func (fs *RawFS) Write(cancel <-chan struct{}, input *fuse.WriteIn, data []byte) (written uint32, status fuse.Status) {
 	start := time.Now()
 	defer func() {
 		var n uint64
@@ -280,10 +306,10 @@ func (fs *RawFS) Write(_ <-chan struct{}, input *fuse.WriteIn, data []byte) (wri
 		}
 		fs.stats.record(opWrite, start, status, n)
 	}()
-	return fs.writeData(input, data)
+	return fs.writeData(cancel, input, data)
 }
 
-func (fs *RawFS) Writev(_ <-chan struct{}, input *fuse.WriteIn, data [][]byte) (written uint32, status fuse.Status) {
+func (fs *RawFS) Writev(cancel <-chan struct{}, input *fuse.WriteIn, data [][]byte) (written uint32, status fuse.Status) {
 	start := time.Now()
 	defer func() {
 		var n uint64
@@ -295,9 +321,9 @@ func (fs *RawFS) Writev(_ <-chan struct{}, input *fuse.WriteIn, data [][]byte) (
 
 	switch len(data) {
 	case 0:
-		return fs.writeData(input, nil)
+		return fs.writeData(cancel, input, nil)
 	case 1:
-		return fs.writeData(input, data[0])
+		return fs.writeData(cancel, input, data[0])
 	default:
 		var total int
 		for _, seg := range data {
@@ -307,11 +333,11 @@ func (fs *RawFS) Writev(_ <-chan struct{}, input *fuse.WriteIn, data [][]byte) (
 		for _, seg := range data {
 			merged = append(merged, seg...)
 		}
-		return fs.writeData(input, merged)
+		return fs.writeData(cancel, input, merged)
 	}
 }
 
-func (fs *RawFS) Flush(_ <-chan struct{}, input *fuse.FlushIn) (status fuse.Status) {
+func (fs *RawFS) Flush(cancel <-chan struct{}, input *fuse.FlushIn) (status fuse.Status) {
 	start := time.Now()
 	defer func() { fs.stats.record(opFlush, start, status, 0) }()
 
@@ -319,6 +345,11 @@ func (fs *RawFS) Flush(_ <-chan struct{}, input *fuse.FlushIn) (status fuse.Stat
 		_, status = fs.checkedHandle(VirtualStatsIno, input.Fh, false)
 		return status
 	}
+	if status = fs.beginOp(cancel); status != fuse.OK {
+		return status
+	}
+	defer fs.endOp()
+
 	h, status := fs.checkedHandle(input.NodeId, input.Fh, false)
 	if status != fuse.OK {
 		return status
@@ -326,14 +357,15 @@ func (fs *RawFS) Flush(_ <-chan struct{}, input *fuse.FlushIn) (status fuse.Stat
 	if fs.IsFenced() {
 		return fuse.EBUSY
 	}
-	if !fs.cfg.ReadOnly && h.canWrite && fs.cfg.Epoch != 0 {
-		ctx := fs.writeContext()
+	epoch := fs.SessionState().Epoch
+	if !fs.cfg.ReadOnly && h.canWrite && epoch != 0 {
+		ctx := fsmodel.WithWriterEpoch(context.Background(), epoch)
 		status = fs.withBackend(func(b Backend) error {
 			bm, err := b.BranchInfo(ctx)
 			if err != nil {
 				return err
 			}
-			if bm.WriterEpoch != fs.cfg.Epoch {
+			if bm.WriterEpoch != epoch {
 				return fsmodel.ErrStaleEpoch
 			}
 			return nil
@@ -353,6 +385,11 @@ func (fs *RawFS) Fsync(cancel <-chan struct{}, input *fuse.FsyncIn) (status fuse
 		_, status = fs.checkedHandle(VirtualStatsIno, input.Fh, false)
 		return status
 	}
+	if status = fs.beginOp(cancel); status != fuse.OK {
+		return status
+	}
+	defer fs.endOp()
+
 	if _, status = fs.checkedHandle(input.NodeId, input.Fh, false); status != fuse.OK {
 		return status
 	}
@@ -365,8 +402,8 @@ func (fs *RawFS) Fsync(cancel <-chan struct{}, input *fuse.FsyncIn) (status fuse
 
 	ctx, done := fs.readContext(cancel)
 	defer done()
-	if fs.cfg.Epoch != 0 {
-		ctx = fsmodel.WithWriterEpoch(ctx, fs.cfg.Epoch)
+	if epoch := fs.SessionState().Epoch; epoch != 0 {
+		ctx = fsmodel.WithWriterEpoch(ctx, epoch)
 	}
 	return fs.withBackend(func(b Backend) error {
 		return b.Fsync(ctx, input.NodeId)
@@ -381,6 +418,10 @@ func (fs *RawFS) Release(_ <-chan struct{}, input *fuse.ReleaseIn) {
 		fs.handles.release(input.Fh)
 		return
 	}
+	if fs.beginOp(nil) != fuse.OK {
+		return
+	}
+	defer fs.endOp()
 
 	unlock := fs.inodeLocks.lock(input.NodeId)
 	defer unlock()
@@ -397,9 +438,14 @@ func (fs *RawFS) Release(_ <-chan struct{}, input *fuse.ReleaseIn) {
 	}
 }
 
-func (fs *RawFS) Fallocate(_ <-chan struct{}, input *fuse.FallocateIn) (status fuse.Status) {
+func (fs *RawFS) Fallocate(cancel <-chan struct{}, input *fuse.FallocateIn) (status fuse.Status) {
 	start := time.Now()
 	defer func() { fs.stats.record(opFallocate, start, status, 0) }()
+
+	if status = fs.beginOp(cancel); status != fuse.OK {
+		return status
+	}
+	defer fs.endOp()
 
 	if status = fs.checkWritable(); status != fuse.OK {
 		return status

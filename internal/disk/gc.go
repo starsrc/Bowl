@@ -169,10 +169,11 @@ func (d *DiskStore) collectAllLiveLayerIDs() ([]uuid.UUID, error) {
 		}
 	}
 	for _, c := range commits {
-		if c.ID != uuid.Nil {
-			if _, ok := seen[c.ID]; !ok {
-				seen[c.ID] = struct{}{}
-				layerIDs = append(layerIDs, c.ID)
+		lid := c.EffectiveLayerID()
+		if lid != uuid.Nil {
+			if _, ok := seen[lid]; !ok {
+				seen[lid] = struct{}{}
+				layerIDs = append(layerIDs, lid)
 			}
 		}
 	}
@@ -238,7 +239,7 @@ func (d *DiskStore) pruneMetadataDuringExclusiveGC(ctx context.Context, pruneCom
 		if delErr := batch.Delete(dk.MetaCommitKey(cmt.ID), nil); delErr != nil {
 			return 0, 0, delErr
 		}
-		start, end := dk.LayerRangeBounds(cmt.ID)
+		start, end := dk.LayerRangeBounds(cmt.EffectiveLayerID())
 		if delErr := batch.DeleteRange(start, end, nil); delErr != nil {
 			return 0, 0, delErr
 		}

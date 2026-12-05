@@ -2,6 +2,7 @@ package disk
 
 import (
 	"errors"
+	"fmt"
 
 	"github.com/starsrc/bowl/internal/fsmodel"
 )
@@ -36,7 +37,23 @@ var (
 	ErrTooManyOpenDisks     = fsmodel.ErrTooManyOpenDisks
 	ErrSyncBoundDisk        = fsmodel.ErrSyncBoundDisk
 	ErrDiskKindMismatch     = fsmodel.ErrDiskKindMismatch
+	ErrPinnedInodeConflict  = errors.New("engine: pinned inode conflict")
 )
+
+type PinnedInodeConflictError struct {
+	ConflictingInos []uint64
+}
+
+func (e *PinnedInodeConflictError) Error() string {
+	if e == nil {
+		return ErrPinnedInodeConflict.Error()
+	}
+	return fmt.Sprintf("%s (%d inodes)", ErrPinnedInodeConflict.Error(), len(e.ConflictingInos))
+}
+
+func (e *PinnedInodeConflictError) Unwrap() error {
+	return ErrPinnedInodeConflict
+}
 
 const (
 	ModeTypeMask = fsmodel.ModeTypeMask

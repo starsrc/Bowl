@@ -68,27 +68,31 @@ func (d *DiskStore) invalidateCommitCache(commitIDs ...uuid.UUID) {
 	d.commitCacheMu.Unlock()
 }
 
-func (d *DiskStore) lookupCommitParentWithGen(r pebbleReader, commitID uuid.UUID, snapGen uint64) (uuid.UUID, error) {
+func (d *DiskStore) lookupCommitLinkWithGen(r pebbleReader, commitID uuid.UUID, snapGen uint64) (commitCacheEntry, error) {
 	if commitID == uuid.Nil {
-		return uuid.Nil, ErrInvalid
+		return commitCacheEntry{}, ErrInvalid
 	}
 	d.commitCacheMu.RLock()
-	if parentID, ok := d.commitCache[commitID]; ok {
+	if entry, ok := d.commitCache[commitID]; ok {
 		d.commitCacheMu.RUnlock()
-		return parentID, nil
+		return entry, nil
 	}
 	d.commitCacheMu.RUnlock()
 
 	cmt, err := readCommitMeta(r, d.keys, commitID)
 	if err != nil {
-		return uuid.Nil, err
+		return commitCacheEntry{}, err
+	}
+	entry := commitCacheEntry{
+		parentID: cmt.ParentID,
+		layerID:  cmt.EffectiveLayerID(),
 	}
 	d.commitCacheMu.Lock()
 	if d.commitCacheGen.Load() == snapGen {
-		d.commitCache[commitID] = cmt.ParentID
+		d.commitCache[commitID] = entry
 	}
 	d.commitCacheMu.Unlock()
-	return cmt.ParentID, nil
+	return entry, nil
 }
 
 func (d *DiskStore) resolveBranchLayersWithGen(r pebbleReader, branchName string, snapGen uint64) (BranchMeta, []uuid.UUID, error) {
@@ -102,12 +106,12 @@ func (d *DiskStore) resolveBranchLayersWithGen(r pebbleReader, branchName string
 	}
 	commitID := branch.HeadCommitID
 	for commitID != uuid.Nil {
-		parentID, linkErr := d.lookupCommitParentWithGen(r, commitID, snapGen)
+		link, linkErr := d.lookupCommitLinkWithGen(r, commitID, snapGen)
 		if linkErr != nil {
 			return BranchMeta{}, nil, linkErr
 		}
-		layers = append(layers, commitID)
-		commitID = parentID
+		layers = append(layers, link.layerID)
+		commitID = link.parentID
 	}
 	return branch, layers, nil
 }
@@ -122,15 +126,15 @@ func (d *DiskStore) resolveCommitLayersWithGen(r pebbleReader, commitID uuid.UUI
 		return CommitMeta{}, nil, err
 	}
 	layers := make([]uuid.UUID, 0, 8)
-	layers = append(layers, head.ID)
+	layers = append(layers, head.EffectiveLayerID())
 	curID := head.ParentID
 	for curID != uuid.Nil {
-		parentID, linkErr := d.lookupCommitParentWithGen(r, curID, snapGen)
+		link, linkErr := d.lookupCommitLinkWithGen(r, curID, snapGen)
 		if linkErr != nil {
 			return CommitMeta{}, nil, linkErr
 		}
-		layers = append(layers, curID)
-		curID = parentID
+		layers = append(layers, link.layerID)
+		curID = link.parentID
 	}
 	return head, layers, nil
 }
@@ -186,13 +190,13 @@ func (c *branchLayerCursor) getEnvelope(keyFn func(layerID uuid.UUID) []byte) (t
 	}
 	for c.nextCommitID != uuid.Nil {
 		curID := c.nextCommitID
-		parentID, linkErr := c.disk.lookupCommitParentWithGen(c.r, curID, c.snapGen)
+		link, linkErr := c.disk.lookupCommitLinkWithGen(c.r, curID, c.snapGen)
 		if linkErr != nil {
 			return 0, nil, false, linkErr
 		}
-		c.nextCommitID = parentID
-		c.layers = append(c.layers, curID)
-		tag, payload, found, err = readLayerEnvelope(c.r, keyFn(curID))
+		c.nextCommitID = link.parentID
+		c.layers = append(c.layers, link.layerID)
+		tag, payload, found, err = readLayerEnvelope(c.r, keyFn(link.layerID))
 		if err != nil || found {
 			return tag, payload, found, err
 		}
@@ -203,12 +207,12 @@ func (c *branchLayerCursor) getEnvelope(keyFn func(layerID uuid.UUID) []byte) (t
 func (c *branchLayerCursor) allLayers() ([]uuid.UUID, error) {
 	for c.nextCommitID != uuid.Nil {
 		curID := c.nextCommitID
-		parentID, linkErr := c.disk.lookupCommitParentWithGen(c.r, curID, c.snapGen)
+		link, linkErr := c.disk.lookupCommitLinkWithGen(c.r, curID, c.snapGen)
 		if linkErr != nil {
 			return nil, linkErr
 		}
-		c.nextCommitID = parentID
-		c.layers = append(c.layers, curID)
+		c.nextCommitID = link.parentID
+		c.layers = append(c.layers, link.layerID)
 	}
 	return c.layers, nil
 }
@@ -219,12 +223,12 @@ func (c *branchLayerCursor) nextLayerAt(idx int) (layerID uuid.UUID, ok bool, er
 	}
 	for c.nextCommitID != uuid.Nil {
 		curID := c.nextCommitID
-		parentID, linkErr := c.disk.lookupCommitParentWithGen(c.r, curID, c.snapGen)
+		link, linkErr := c.disk.lookupCommitLinkWithGen(c.r, curID, c.snapGen)
 		if linkErr != nil {
 			return uuid.Nil, false, linkErr
 		}
-		c.nextCommitID = parentID
-		c.layers = append(c.layers, curID)
+		c.nextCommitID = link.parentID
+		c.layers = append(c.layers, link.layerID)
 		if idx < len(c.layers) {
 			return c.layers[idx], true, nil
 		}

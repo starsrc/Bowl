@@ -18,6 +18,11 @@ import (
 
 const defaultLatchedBarrierBackoff = 100 * time.Millisecond
 
+type commitCacheEntry struct {
+	parentID uuid.UUID
+	layerID  uuid.UUID
+}
+
 type DiskStore struct {
 	node        *NodeStore
 	diskID      uuid.UUID
@@ -42,7 +47,7 @@ type DiskStore struct {
 	branchLocks   map[string]*branchLockEntry
 
 	commitCacheMu  sync.RWMutex
-	commitCache    map[uuid.UUID]uuid.UUID
+	commitCache    map[uuid.UUID]commitCacheEntry
 	commitCacheGen atomic.Uint64
 
 	branchRegMu sync.RWMutex
@@ -261,10 +266,11 @@ func computeColdUsedInodes(r pebbleReader, dk diskKeys) (uint64, error) {
 		}
 	}
 	for _, c := range commits {
-		if c.ID != uuid.Nil {
-			if _, ok := seenLayers[c.ID]; !ok {
-				seenLayers[c.ID] = struct{}{}
-				layerIDs = append(layerIDs, c.ID)
+		lid := c.EffectiveLayerID()
+		if lid != uuid.Nil {
+			if _, ok := seenLayers[lid]; !ok {
+				seenLayers[lid] = struct{}{}
+				layerIDs = append(layerIDs, lid)
 			}
 		}
 	}

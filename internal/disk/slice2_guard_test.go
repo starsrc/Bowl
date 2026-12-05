@@ -103,13 +103,14 @@ func TestStep6_DualTierPacks_WorkCommitSeparationPurificationAndDeferredWorkUnli
 	commitBeforeCommit := listPackFilesInSubdir(t, commitDir)
 	require.Len(t, workBeforeCommit, 1, "active writes must land in packs/work/")
 	require.Empty(t, commitBeforeCommit, "uncommitted writes must not create packs/commit/ files")
-	promotedPackName := workBeforeCommit[0]
+	_, promotedPackID, parseErr := parseWorkPackName(workBeforeCommit[0])
+	require.NoError(t, parseErr)
 
 	c1, err := node.Commit(ctx, diskID, DefaultBranchName, "promote >=95% pack")
 	require.NoError(t, err)
 
 	require.Empty(t, listPackFilesInSubdir(t, workDir), "100% live work pack must be O(1) renamed out of packs/work/")
-	require.Equal(t, []string{promotedPackName}, listPackFilesInSubdir(t, commitDir), "100% live work pack must keep same PackID in packs/commit/")
+	require.Equal(t, []string{packFileName(promotedPackID)}, listPackFilesInSubdir(t, commitDir), "100% live work pack must keep same PackID in packs/commit/")
 
 	overwritePayload := bytes.Repeat([]byte{0x42}, 64<<10)
 	require.NoError(t, node.WithDisk(ctx, diskID, func(ds *DiskStore) error {

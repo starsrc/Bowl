@@ -25,6 +25,7 @@ import (
 	"github.com/starsrc/bowl/internal/api/hostuds"
 	"github.com/starsrc/bowl/internal/api/storage"
 	"github.com/starsrc/bowl/internal/blk"
+	"github.com/starsrc/bowl/internal/computestore"
 	"github.com/starsrc/bowl/internal/config"
 	"github.com/starsrc/bowl/internal/disk"
 	"github.com/starsrc/bowl/internal/syncer"
@@ -78,11 +79,13 @@ type cleanupHook struct {
 }
 
 type shutdownObserverHooks struct {
-	onWorkspaceDrain func(ctx context.Context, nodeAlive func(context.Context) bool, activeSessions int)
-	onBlkDetachAll   func(ctx context.Context, nodeAlive func(context.Context) bool)
-	onVFSUnmountAll  func(ctx context.Context, nodeAlive func(context.Context) bool)
-	onSyncDrain      func()
-	onNodeClose      func()
+	orphanCleaner       computestore.OrphanCleaner
+	onWorkspaceDrain    func(ctx context.Context, nodeAlive func(context.Context) bool, activeSessions int)
+	onBlkDetachAll      func(ctx context.Context, nodeAlive func(context.Context) bool)
+	onVFSUnmountAll     func(ctx context.Context, nodeAlive func(context.Context) bool)
+	onSyncDrain         func()
+	onComputeStoreClose func()
+	onNodeClose         func()
 }
 
 const bowldUsage = `Usage: bowld [serve] [flags]
@@ -101,6 +104,12 @@ func main() {
 }
 
 func runMain(args []string, stdout, stderr io.Writer, serve func(context.Context) error) int {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	return runMainWithContext(ctx, args, stdout, stderr, serve)
+}
+
+func runMainWithContext(ctx context.Context, args []string, stdout, stderr io.Writer, serve func(context.Context) error) int {
 	if stdout == nil {
 		stdout = io.Discard
 	}
@@ -145,19 +154,15 @@ func runMain(args []string, stdout, stderr io.Writer, serve func(context.Context
 		fmt.Fprintf(stderr, "bowld: unexpected argument %q\n\n%s", fs.Arg(0), bowldUsage)
 		return 2
 	}
-	_ = storageOnly
-
 	if serve == nil {
 		loadOpts := config.LoadOptions{
 			AllowInsecureLoopbackDev: allowInsecureLoopbackDev,
+			StorageOnly:              storageOnly,
 		}
 		serve = func(ctx context.Context) error {
 			return runWithLoadOptions(ctx, loadOpts)
 		}
 	}
-
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 
 	if err := serve(ctx); err != nil {
 		slog.Error("service terminated with error", "error", err)
@@ -181,6 +186,11 @@ func runWithConfig(ctx context.Context, cfg *config.Config) error {
 func runWithConfigAndHooks(ctx context.Context, cfg *config.Config, hooks shutdownObserverHooks) error {
 	if err := cfg.Auth.ValidateForServer(cfg.ServerConfig); err != nil {
 		return fmt.Errorf("validate auth config: %w", err)
+	}
+	if cfg.Compute.Enabled() {
+		if err := cfg.Compute.Validate(); err != nil {
+			return fmt.Errorf("validate compute config: %w", err)
+		}
 	}
 
 	publicTLS, err := loadControlPlaneTLSConfig(cfg.Auth)
@@ -240,6 +250,42 @@ func runWithConfigAndHooks(ctx context.Context, cfg *config.Config, hooks shutdo
 		}
 		return node.Close(stopCtx)
 	})
+
+	if cfg.Compute.Enabled() {
+		stateDir := cfg.Compute.ResolvedStateDir(cfg.Meta.DataDir())
+		computeStore, computeErr := computestore.Open(computestore.Options{
+			Dir:          stateDir,
+			UIDPoolStart: cfg.Compute.UIDPoolStart(),
+			UIDPoolEnd:   cfg.Compute.UIDPoolEnd(),
+		})
+		if computeErr != nil {
+			return abort(fmt.Errorf("open compute state store: %w", computeErr))
+		}
+		addCleanup("compute state store", func(_ context.Context) error {
+			if hooks.onComputeStoreClose != nil {
+				hooks.onComputeStoreClose()
+			}
+			return computeStore.Close()
+		})
+
+		cleaner := hooks.orphanCleaner
+		if cleaner == nil {
+			cleaner = computestore.NewOSOrphanCleaner(computestore.OSOrphanCleanerOptions{
+				AllowedChrootBaseDir: cfg.Compute.ChrootBaseDir(),
+			})
+		}
+		report, recErr := computeStore.ReconcileOrphans(ctx, cleaner)
+		if recErr != nil {
+			return abort(fmt.Errorf("reconcile compute orphans: %w", recErr))
+		}
+		obsRT.Logger().Info(
+			"configured compute state store",
+			"compute", cfg.Compute,
+			"state_dir", stateDir,
+			"orphans_found", report.Found,
+			"orphans_cleaned", report.Cleaned,
+		)
+	}
 
 	vfsBackendFactory := func(diskID uuid.UUID, branch string) vfs.Backend {
 		return disk.NewBranchBackend(node, diskID, branch)

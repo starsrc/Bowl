@@ -65,6 +65,7 @@ func NewObservabilityConfig(cfg *ObservabilityConfig) observability.Config {
 
 type LoadOptions struct {
 	AllowInsecureLoopbackDev bool
+	StorageOnly              bool
 }
 
 type Config struct {
@@ -75,6 +76,7 @@ type Config struct {
 	S3        S3Config
 	HostMount HostMountConfig
 	Workspace WorkspaceConfig
+	Compute   ComputeConfig `env:"-"`
 }
 
 var _ observability.AdminRouteConfig = (*Config)(nil)
@@ -132,6 +134,10 @@ func (c *Config) Validate() error {
 		return fmt.Errorf("validate workspace config: %w", err)
 	}
 
+	if err := c.Compute.Validate(); err != nil {
+		return fmt.Errorf("validate compute config: %w", err)
+	}
+
 	return nil
 }
 
@@ -155,6 +161,15 @@ func LoadWithOptions(opts LoadOptions, filenames ...string) (*Config, error) {
 	var cfg Config
 	if err := env.Parse(&cfg); err != nil {
 		return nil, fmt.Errorf("parse environment variables: %w", err)
+	}
+
+	if !opts.StorageOnly {
+		if err := env.Parse(&cfg.Compute); err != nil {
+			return nil, fmt.Errorf("parse compute environment variables: %w", err)
+		}
+		if strings.TrimSpace(cfg.Compute.StateDirVal) == "" {
+			cfg.Compute.StateDirVal = cfg.Compute.ResolvedStateDir(cfg.Meta.DataDir())
+		}
 	}
 
 	if opts.AllowInsecureLoopbackDev {

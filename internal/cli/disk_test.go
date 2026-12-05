@@ -78,7 +78,7 @@ func TestDisk_GivenHelpAndRoutingArgs_ReturnsExpectedUsageAndExitCodes(t *testin
 }
 
 func TestDisk_GivenInvalidValidationInputs_ReturnsExit2WithDiagnostics(t *testing.T) {
-	requireCLIError2(t, "unknown flag: --token", "disk", "create", "--size", "1GiB", "--token", "sec-tok")
+	requireCLIError2(t, "unknown flag: --unknown-opt", "disk", "create", "--size", "1GiB", "--unknown-opt", "val")
 	requireCLIError2(t, `unknown command "extra"`, "disk", "create", "--size", "1GiB", "extra")
 	requireCLIError2(t, "--size is required", "disk", "create")
 	requireCLIError2(t, "cannot be used together", "disk", "create", "--size", "1GiB", "-q", "--json")
@@ -125,7 +125,7 @@ func TestDisk_GivenInvalidValidationInputs_ReturnsExit2WithDiagnostics(t *testin
 	requireCLIError2(t, "Error:", "disk", "delete", testDiskID1, "--json=bad")
 }
 
-func TestDiskCreate_GivenValidSizeAndBowlTokenEnv_CreatesDiskInQuietAndJSONModesWithoutAuth(t *testing.T) {
+func TestDiskCreate_GivenValidSizeAndBowlTokenEnv_CreatesDiskInQuietAndJSONModesWithBearerAuth(t *testing.T) {
 	t.Setenv("BOWL_TOKEN", "env-sec-tok")
 	rt := defaultCLIRuntime()
 	storage := newFakeStorage()
@@ -137,7 +137,7 @@ func TestDiskCreate_GivenValidSizeAndBowlTokenEnv_CreatesDiskInQuietAndJSONModes
 	require.Empty(t, errOut)
 	createdID := strings.TrimSpace(quietOut)
 	require.NotEmpty(t, createdID)
-	require.Empty(t, storage.lastAuth)
+	require.Equal(t, "Bearer env-sec-tok", storage.lastAuth)
 
 	code, jsonOut, errOut := runCLIWithRuntime(rt, "--json", "disk", "create", "--size=2GiB", "--name=c2")
 

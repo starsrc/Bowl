@@ -122,7 +122,7 @@ func TestControlIsolatedRoundTripper_WhenCloseIdleConnectionsCalled_ForwardsToCo
 	require.Equal(t, int64(1), businessRT.idleClosed.Load())
 }
 
-func TestNewClientFromConfig_GivenEndpointAndBowlTokenEnv_ResolvesEndpointAndOmitsAuthorizationHeader(t *testing.T) {
+func TestNewClientFromConfig_GivenEndpointAndBowlTokenEnv_ResolvesEndpointAndAttachesBearerHeader(t *testing.T) {
 	t.Setenv(EnvStorageEndpoint, "http://10.0.0.5:9001/")
 	t.Setenv("BOWL_TOKEN", "env-secret")
 	resolvedEP, epErr := ResolveEndpoint("")
@@ -143,7 +143,7 @@ func TestNewClientFromConfig_GivenEndpointAndBowlTokenEnv_ResolvesEndpointAndOmi
 	_, err = client.ReadBranchNode(context.Background(), connect.NewRequest(&storagev1.ReadBranchNodeRequest{Ino: 1, Size: 2}))
 
 	require.NoError(t, err)
-	require.Empty(t, handler.lastAuth)
+	require.Equal(t, "Bearer env-secret", handler.lastAuth)
 	require.Equal(t, "identity", handler.lastAcceptEnc)
 }
 

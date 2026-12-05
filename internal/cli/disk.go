@@ -274,6 +274,12 @@ func requireNonNilDisk(d *storagev1.Disk) (*storagev1.Disk, *diskCLIError) {
 func mapDiskRPCError(err error, policy diskRPCErrorPolicy) *diskCLIError {
 	if connectErr, ok := errors.AsType[*connect.Error](err); ok {
 		switch connectErr.Code() {
+		case connect.CodeUnauthenticated:
+			return &diskCLIError{
+				exitCode: 1,
+				msg:      fmt.Sprintf("authentication failed: set %s or pass --token and verify the token matches the storage server configuration: %v", rpc.EnvToken, err),
+				cause:    err,
+			}
 		case connect.CodeNotFound:
 			if policy.branch != "" && policy.diskID != "" {
 				return &diskCLIError{
@@ -336,7 +342,7 @@ func mapDiskRPCError(err error, policy diskRPCErrorPolicy) *diskCLIError {
 	}
 }
 
-func (rt *cliRuntime) newDiskStorageClient(endpoint string) (storagev1connect.StorageServiceClient, int, error) {
+func (rt *cliRuntime) newDiskStorageClient(endpoint, token string) (storagev1connect.StorageServiceClient, int, error) {
 	resolvedEndpoint, err := rpc.ResolveEndpoint(endpoint)
 	if err != nil {
 		return nil, 2, fmt.Errorf("invalid endpoint: %w", err)
@@ -344,6 +350,7 @@ func (rt *cliRuntime) newDiskStorageClient(endpoint string) (storagev1connect.St
 
 	client, err := rpc.NewClientFromConfig(rpc.ClientConfig{
 		Endpoint:   resolvedEndpoint,
+		Token:      token,
 		HTTPClient: rt.diskHTTPClient,
 	})
 	if err != nil {
@@ -421,7 +428,7 @@ func newDiskSubcommand(rt *cliRuntime, spec *diskSubcommandSpec, rootOpts *rootO
 			if showUsage, err := adapter.finalize(cmd, diskID, posArgs); err != nil {
 				return usageExitErr(err, showUsage)
 			}
-			return runDiskValidated(rt, spec, adapter, quiet, rootOpts.jsonOut, rootOpts.endpoint, cmd.OutOrStdout(), cmd.ErrOrStderr())
+			return runDiskValidated(rt, spec, adapter, quiet, rootOpts.jsonOut, rootOpts.endpoint, rootOpts.token, cmd.OutOrStdout(), cmd.ErrOrStderr())
 		},
 	}
 
@@ -443,7 +450,7 @@ func runDiskValidated(
 	spec *diskSubcommandSpec,
 	adapter diskRequestAdapter,
 	quiet, jsonOut bool,
-	endpoint string,
+	endpoint, token string,
 	stdout, stderr io.Writer,
 ) error {
 	if cliErr := adapter.preRPC(rt, stderr); cliErr != nil {
@@ -460,7 +467,7 @@ func runDiskValidated(
 	)
 	defer finishSpan()
 
-	client, exitCode, clientErr := rt.newDiskStorageClient(endpoint)
+	client, exitCode, clientErr := rt.newDiskStorageClient(endpoint, token)
 	if clientErr != nil {
 		finishDiskCLISpanError(span, clientErr)
 		return &cliExitError{code: exitCode, err: clientErr}

@@ -7,8 +7,10 @@ import (
 )
 
 type HostMountConfig struct {
-	SocketPathVal string `env:"STORAGE_HOST_SOCKET"`
-	MountRootVal  string `env:"STORAGE_HOST_MOUNT_ROOT"`
+	SocketPathVal          string `env:"STORAGE_HOST_SOCKET"`
+	MountRootVal           string `env:"STORAGE_HOST_MOUNT_ROOT"`
+	AllowOtherVal          bool   `env:"STORAGE_HOST_MOUNT_ALLOW_OTHER"`
+	HostMountAllowOtherVal bool   `env:"HOST_MOUNT_ALLOW_OTHER"`
 }
 
 func (c HostMountConfig) Enabled() bool {
@@ -29,6 +31,10 @@ func (c HostMountConfig) MountRoot() string {
 		return ""
 	}
 	return filepath.Clean(trimmed)
+}
+
+func (c HostMountConfig) AllowOther() bool {
+	return c.AllowOtherVal || c.HostMountAllowOtherVal
 }
 
 func (c HostMountConfig) Validate() error {

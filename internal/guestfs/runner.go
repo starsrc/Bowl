@@ -76,6 +76,17 @@ func Run(ctx context.Context, cfg Config, stderr io.Writer) error {
 	return runGuestSession(ctx, cfg, defaultGuestRuntime(stderr))
 }
 
+func isNonRetryableDialError(err error) bool {
+	return errors.Is(err, wschan.ErrInvalidAddr) ||
+		errors.Is(err, wschan.ErrVsockUnsupported) ||
+		errors.Is(err, wschan.ErrTokenReplayed) ||
+		errors.Is(err, wschan.ErrAuthFailed) ||
+		errors.Is(err, wschan.ErrAuthExpired) ||
+		errors.Is(err, wschan.ErrAuthDenied) ||
+		errors.Is(err, wschan.ErrForceDenied) ||
+		errors.Is(err, wschan.ErrPeerMismatch)
+}
+
 func dialWithRetry(ctx context.Context, cfg Config, opts wschan.ClientOptions, rt guestRuntime) (*wschan.Client, wschan.Endpoint, error) {
 	backoff := rt.dialRetryBase
 	if backoff <= 0 {
@@ -95,7 +106,7 @@ func dialWithRetry(ctx context.Context, cfg Config, opts wschan.ClientOptions, r
 			return client, ep, nil
 		}
 		lastErr = err
-		if errors.Is(err, wschan.ErrInvalidAddr) || errors.Is(err, wschan.ErrVsockUnsupported) {
+		if isNonRetryableDialError(err) {
 			return nil, wschan.Endpoint{}, err
 		}
 		if attempt == cfg.DialRetry {
@@ -119,7 +130,12 @@ func isFatalRenewError(err error) bool {
 		errors.Is(err, fsmodel.ErrClosed) ||
 		errors.Is(err, wschan.ErrSessionClosed) ||
 		errors.Is(err, wschan.ErrServerClosed) ||
-		errors.Is(err, wschan.ErrNotMounted)
+		errors.Is(err, wschan.ErrNotMounted) ||
+		errors.Is(err, wschan.ErrTokenReplayed) ||
+		errors.Is(err, wschan.ErrAuthFailed) ||
+		errors.Is(err, wschan.ErrAuthExpired) ||
+		errors.Is(err, wschan.ErrAuthDenied) ||
+		errors.Is(err, wschan.ErrPeerMismatch)
 }
 
 func runGuestSession(ctx context.Context, cfg Config, rt guestRuntime) error {
@@ -153,17 +169,23 @@ func runGuestSession(ctx context.Context, cfg Config, rt guestRuntime) error {
 
 	var (
 		fenceMu         sync.Mutex
+		stderrMu        sync.Mutex
 		rawFSRef        *vfs.RawFS
 		pendingFenceErr error
 		epochAtomic     atomic.Uint64
 		fenceLogOnce    sync.Once
 	)
+	writeStderr := func(format string, args ...any) {
+		stderrMu.Lock()
+		_, _ = fmt.Fprintf(rt.stderr, format, args...)
+		stderrMu.Unlock()
+	}
 	logFence := func(cause error) {
 		fenceLogOnce.Do(func() {
 			if cause == nil {
 				cause = vfs.ErrFenced
 			}
-			fmt.Fprintf(rt.stderr, "bowl-guest: fenced mount %s (epoch=%d): %v\n", cfg.MountPoint, epochAtomic.Load(), cause)
+			writeStderr("bowl-guest: fenced mount %s (epoch=%d): %v\n", cfg.MountPoint, epochAtomic.Load(), cause)
 		})
 	}
 	onClientFence := func(cause error) {
@@ -204,6 +226,10 @@ func runGuestSession(ctx context.Context, cfg Config, rt guestRuntime) error {
 	})
 	mountCancel()
 	if err != nil {
+		if errors.Is(err, wschan.ErrTokenReplayed) {
+			writeStderr("bowl-guest: mount handshake rejected: single-use capability token already consumed (%v); halting without retry, issue a fresh token\n", err)
+			return fmt.Errorf("mount handshake halted: single-use capability token already consumed (issue a fresh token): %w", err)
+		}
 		return fmt.Errorf("mount handshake failed: %w", err)
 	}
 
@@ -301,7 +327,7 @@ func runGuestSession(ctx context.Context, cfg Config, rt guestRuntime) error {
 				if renewCtx.Err() != nil {
 					return
 				}
-				fmt.Fprintf(rt.stderr, "bowl-guest: lease renewal warning for %s: %v\n", cfg.MountPoint, rErr)
+				writeStderr("bowl-guest: lease renewal warning for %s: %v\n", cfg.MountPoint, rErr)
 			}
 		}
 	}()
@@ -372,7 +398,7 @@ func runGuestSession(ctx context.Context, cfg Config, rt guestRuntime) error {
 		default:
 		}
 		if unmountErr != nil {
-			fmt.Fprintf(rt.stderr, "bowl-guest: unmount %s failed: %v\n", cfg.MountPoint, unmountErr)
+			writeStderr("bowl-guest: unmount %s failed: %v\n", cfg.MountPoint, unmountErr)
 		}
 		if !lazy {
 			timer := time.NewTimer(rt.unmountTimeout)

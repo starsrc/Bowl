@@ -322,6 +322,7 @@ func runWithConfigAndHooks(ctx context.Context, cfg *config.Config, hooks shutdo
 			Manager:           hostuds.NewVFSManagerAdapter(vfsManager),
 			BlkManager:        hostuds.NewBlkManagerAdapter(blkManager),
 			MountRoot:         cfg.HostMount.MountRoot(),
+			AllowOther:        cfg.HostMount.AllowOther(),
 			ReadHeaderTimeout: cfg.ReadHeaderTimeout(),
 			Logger:            obsRT.Logger(),
 		})
@@ -345,15 +346,22 @@ func runWithConfigAndHooks(ctx context.Context, cfg *config.Config, hooks shutdo
 		if tlsErr != nil {
 			return abort(fmt.Errorf("load workspace tls config: %w", tlsErr))
 		}
+		peerPolicy, policyErr := cfg.Workspace.PeerPolicy()
+		if policyErr != nil {
+			return abort(fmt.Errorf("parse workspace peer policy: %w", policyErr))
+		}
 		var wsAuth wschan.Authenticator
 		if secret := cfg.Workspace.TokenSecret(); secret != "" {
-			wsAuth = wschan.NewHMACAuthenticator([]byte(secret), nil)
+			wsAuth = wschan.NewHMACAuthenticatorWithOptions([]byte(secret), wschan.HMACAuthenticatorOptions{
+				MaxTTL: cfg.Workspace.MaxTokenTTL(),
+			})
 		}
 		wsSrv := wschan.NewServer(wschan.ServerOptions{
 			LeaseClient:    node,
 			BackendFactory: vfsBackendFactory,
 			DiskInfoGetter: node,
 			Authenticator:  wsAuth,
+			PeerPolicy:     peerPolicy,
 			ReadTimeout:    cfg.Workspace.ReadTimeout(),
 			WriteTimeout:   cfg.Workspace.WriteTimeout(),
 			Logger:         obsRT.Logger(),
@@ -371,6 +379,7 @@ func runWithConfigAndHooks(ctx context.Context, cfg *config.Config, hooks shutdo
 			Addr:             cfg.Workspace.Addr(),
 			AllowInsecureTCP: cfg.Workspace.AllowInsecureTCP(),
 			TLSConfig:        wsTLS,
+			PeerPolicy:       peerPolicy,
 		}
 		servers = append(servers, namedServer{
 			name:   "workspace",

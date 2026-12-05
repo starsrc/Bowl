@@ -21,32 +21,36 @@ type ServerOptions struct {
 	LeaseClient         vfs.LeaseClient
 	BackendFactory      vfs.BackendFactory
 	DiskInfoGetter      vfs.DiskInfoGetter
-	PreboundGrant       *Grant
 	Authenticator       Authenticator
+	PeerPolicy          *PeerPolicy
 	Hardening           *HardeningPolicy
 	MaxInFlightRequests int
 	MaxInFlightBytes    int
+	MaxInFlightControl  int
 	ReadTimeout         time.Duration
 	WriteTimeout        time.Duration
+	AuthTimeout         time.Duration
 	Logger              *slog.Logger
 	Now                 func() time.Time
 	BackendDecorator    func(vfs.Backend) vfs.Backend
 }
 
 type Server struct {
-	lease            vfs.LeaseClient
-	backendFactory   vfs.BackendFactory
-	diskInfo         vfs.DiskInfoGetter
-	preboundGrant    *Grant
-	authenticator    Authenticator
-	hardening        HardeningPolicy
-	maxInFlightReqs  int
-	maxInFlightBytes int
-	readTimeout      time.Duration
-	writeTimeout     time.Duration
-	logger           *slog.Logger
-	now              func() time.Time
-	backendDecorator func(vfs.Backend) vfs.Backend
+	lease              vfs.LeaseClient
+	backendFactory     vfs.BackendFactory
+	diskInfo           vfs.DiskInfoGetter
+	authenticator      Authenticator
+	peerPolicy         *PeerPolicy
+	hardening          HardeningPolicy
+	maxInFlightReqs    int
+	maxInFlightBytes   int
+	maxInFlightControl int
+	readTimeout        time.Duration
+	writeTimeout       time.Duration
+	authTimeout        time.Duration
+	logger             *slog.Logger
+	now                func() time.Time
+	backendDecorator   func(vfs.Backend) vfs.Backend
 
 	mu            sync.Mutex
 	acceptStopped bool
@@ -77,6 +81,10 @@ func NewServer(opts ServerOptions) *Server {
 	if maxBytes <= 0 {
 		maxBytes = DefaultMaxInFlightBytes
 	}
+	maxControl := opts.MaxInFlightControl
+	if maxControl <= 0 {
+		maxControl = DefaultMaxInFlightControl
+	}
 	readTimeout := opts.ReadTimeout
 	if readTimeout <= 0 {
 		readTimeout = DefaultReadTimeout
@@ -84,6 +92,13 @@ func NewServer(opts ServerOptions) *Server {
 	writeTimeout := opts.WriteTimeout
 	if writeTimeout <= 0 {
 		writeTimeout = DefaultWriteTimeout
+	}
+	authTimeout := opts.AuthTimeout
+	if authTimeout <= 0 {
+		authTimeout = DefaultAuthTimeout
+		if opts.ReadTimeout > 0 && opts.ReadTimeout < authTimeout {
+			authTimeout = opts.ReadTimeout
+		}
 	}
 	logger := opts.Logger
 	if logger == nil {
@@ -93,40 +108,28 @@ func NewServer(opts ServerOptions) *Server {
 	if nowFn == nil {
 		nowFn = time.Now
 	}
-	var prebound *Grant
-	if opts.PreboundGrant != nil {
-		cp := *opts.PreboundGrant
-		prebound = &cp
-	}
 	return &Server{
-		lease:            lease,
-		backendFactory:   backendFactory,
-		diskInfo:         diskInfo,
-		preboundGrant:    prebound,
-		authenticator:    opts.Authenticator,
-		hardening:        hardening,
-		maxInFlightReqs:  maxReqs,
-		maxInFlightBytes: maxBytes,
-		readTimeout:      readTimeout,
-		writeTimeout:     writeTimeout,
-		logger:           logger,
-		now:              nowFn,
-		backendDecorator: opts.BackendDecorator,
-		listeners:        make(map[net.Listener]struct{}),
-		sessions:         make(map[*serverSession]struct{}),
+		lease:              lease,
+		backendFactory:     backendFactory,
+		diskInfo:           diskInfo,
+		authenticator:      opts.Authenticator,
+		peerPolicy:         clonePeerPolicy(opts.PeerPolicy),
+		hardening:          hardening,
+		maxInFlightReqs:    maxReqs,
+		maxInFlightBytes:   maxBytes,
+		maxInFlightControl: maxControl,
+		readTimeout:        readTimeout,
+		writeTimeout:       writeTimeout,
+		authTimeout:        authTimeout,
+		logger:             logger,
+		now:                nowFn,
+		backendDecorator:   opts.BackendDecorator,
+		listeners:          make(map[net.Listener]struct{}),
+		sessions:           make(map[*serverSession]struct{}),
 	}
 }
 
 func (s *Server) Serve(ln net.Listener) error {
-	return s.serveListener(ln, s.preboundGrant)
-}
-
-func (s *Server) ServePrebound(ln net.Listener, grant Grant) error {
-	cp := grant
-	return s.serveListener(ln, &cp)
-}
-
-func (s *Server) serveListener(ln net.Listener, prebound *Grant) error {
 	if ln == nil {
 		return ErrInvalidAddr
 	}
@@ -158,21 +161,29 @@ func (s *Server) serveListener(ln net.Listener, prebound *Grant) error {
 			return err
 		}
 		go func(c net.Conn) {
-			_ = s.serveConnWithGrant(context.Background(), c, prebound)
+			_ = s.ServeConn(context.Background(), c)
 		}(conn)
 	}
 }
 
 func (s *Server) ServeConn(ctx context.Context, conn net.Conn) error {
-	return s.serveConnWithGrant(ctx, conn, s.preboundGrant)
-}
-
-func (s *Server) serveConnWithGrant(ctx context.Context, conn net.Conn, prebound *Grant) error {
 	if conn == nil {
 		return ErrSessionClosed
 	}
 	if ctx == nil {
 		ctx = context.Background()
+	}
+
+	peer, peerErr := ExtractPeerIdentity(conn)
+	if peerErr != nil {
+		_ = conn.Close()
+		return peerErr
+	}
+	if s.peerPolicy != nil {
+		if err := VerifyPeerPolicy(*s.peerPolicy, peer); err != nil {
+			_ = conn.Close()
+			return err
+		}
 	}
 
 	s.mu.Lock()
@@ -183,12 +194,13 @@ func (s *Server) serveConnWithGrant(ctx context.Context, conn net.Conn, prebound
 	}
 	sessCtx, sessCancel := context.WithCancel(ctx)
 	sess := &serverSession{
-		server:        s,
-		conn:          conn,
-		preboundGrant: prebound,
-		ctx:           sessCtx,
-		cancel:        sessCancel,
-		dataLimiter:   newFlowLimiter(s.maxInFlightReqs, s.maxInFlightBytes),
+		server:         s,
+		conn:           conn,
+		peer:           peer,
+		ctx:            sessCtx,
+		cancel:         sessCancel,
+		dataLimiter:    newFlowLimiter(s.maxInFlightReqs, s.maxInFlightBytes),
+		controlLimiter: newFlowLimiter(s.maxInFlightControl, s.maxInFlightControl*maxControlPayloadBytes),
 	}
 	sess.writer = newPriorityWriter(conn, s.writeTimeout, func(error) {
 		sess.abort()
@@ -267,33 +279,43 @@ func (s *Server) Shutdown(ctx context.Context) error {
 }
 
 type serverSession struct {
-	server        *Server
-	conn          net.Conn
-	preboundGrant *Grant
-	ctx           context.Context
-	cancel        context.CancelFunc
-	writer        *priorityWriter
-	dataLimiter   *flowLimiter
+	server         *Server
+	conn           net.Conn
+	peer           PeerIdentity
+	ctx            context.Context
+	cancel         context.CancelFunc
+	writer         *priorityWriter
+	dataLimiter    *flowLimiter
+	controlLimiter *flowLimiter
 
 	opsWg     sync.WaitGroup
 	abortOnce sync.Once
 	fenced    atomic.Bool
 
-	stateMu     sync.RWMutex
-	mounted     bool
-	unmounted   bool
-	diskID      uuid.UUID
-	branch      string
-	mountID     uuid.UUID
-	writerEpoch uint64
-	readOnly    bool
-	backend     vfs.Backend
+	stateMu            sync.RWMutex
+	mounted            bool
+	unmounted          bool
+	diskID             uuid.UUID
+	branch             string
+	mountID            uuid.UUID
+	sandboxInstanceUID uuid.UUID
+	writerEpoch        uint64
+	readOnly           bool
+	backend            vfs.Backend
+}
+
+func (sess *serverSession) isMounted() bool {
+	sess.stateMu.RLock()
+	m := sess.mounted
+	sess.stateMu.RUnlock()
+	return m
 }
 
 func (sess *serverSession) abort() {
 	sess.abortOnce.Do(func() {
 		sess.cancel()
 		sess.dataLimiter.close()
+		sess.controlLimiter.close()
 		_ = sess.conn.Close()
 	})
 }
@@ -336,7 +358,42 @@ func (sess *serverSession) closeAndRelease() {
 }
 
 func (sess *serverSession) readLoop() error {
+	authDeadline := time.Now().Add(sess.server.authTimeout)
+	preAuthFrames := 0
+
 	for {
+		mounted := sess.isMounted()
+		if !mounted {
+			if preAuthFrames >= defaultMaxPreAuthFrames {
+				return ErrAuthFailed
+			}
+			hdr, err := readFrameHeaderWithDeadline(sess.conn, authDeadline)
+			if err != nil {
+				if errors.Is(err, io.EOF) || errors.Is(err, net.ErrClosed) {
+					return nil
+				}
+				return err
+			}
+			if hdr.Flags&FlagResponse != 0 {
+				return ErrProtocol
+			}
+			if hdr.PayloadLen > maxControlPayloadBytes {
+				return ErrFrameTooLarge
+			}
+			pb, pErr := readFramePayloadWithDeadline(sess.conn, hdr.PayloadLen, authDeadline)
+			if pErr != nil {
+				return pErr
+			}
+			preAuthFrames++
+			if isControlOp(hdr.Op) {
+				sess.handleControl(hdr, pb.data)
+			} else {
+				sess.replyErr(hdr.ReqID, hdr.Op, ErrNotMounted, false)
+			}
+			pb.release()
+			continue
+		}
+
 		hdr, err := readFrameHeader(sess.conn)
 		if err != nil {
 			if errors.Is(err, io.EOF) || errors.Is(err, net.ErrClosed) {
@@ -350,19 +407,25 @@ func (sess *serverSession) readLoop() error {
 
 		control := isControlOp(hdr.Op)
 		if control {
-			if hdr.PayloadLen > 64<<10 {
+			if hdr.PayloadLen > maxControlPayloadBytes {
 				return ErrFrameTooLarge
+			}
+			cost := int(hdr.PayloadLen)
+			if err := sess.controlLimiter.acquire(sess.ctx, cost); err != nil {
+				return err
 			}
 			pb, pErr := readFramePayload(sess.conn, hdr.PayloadLen, sess.server.readTimeout)
 			if pErr != nil {
+				sess.controlLimiter.release(cost)
 				return pErr
 			}
 			sess.opsWg.Add(1)
-			go func(h FrameHeader, buf pooledBuf) {
+			go func(h FrameHeader, buf pooledBuf, credit int) {
 				defer sess.opsWg.Done()
+				defer sess.controlLimiter.release(credit)
 				defer buf.release()
 				sess.handleControl(h, buf.data)
-			}(hdr, pb)
+			}(hdr, pb, cost)
 			continue
 		}
 
@@ -453,23 +516,17 @@ func (sess *serverSession) handleMount(reqID uint64, payload []byte) {
 		return
 	}
 
-	var grant Grant
-	switch {
-	case sess.preboundGrant != nil:
-		grant = *sess.preboundGrant
-	case sess.server.authenticator != nil:
-		if req.Token == "" {
-			sess.replyErr(reqID, OpMount, ErrAuthFailed, true)
-			return
-		}
-		g, authErr := sess.server.authenticator.Authenticate(sess.ctx, req.Token)
-		if authErr != nil {
-			sess.replyErr(reqID, OpMount, authErr, true)
-			return
-		}
-		grant = g
-	default:
+	if sess.server.authenticator == nil || req.Token == "" {
 		sess.replyErr(reqID, OpMount, ErrAuthFailed, true)
+		return
+	}
+	grant, authErr := sess.server.authenticator.Authenticate(sess.ctx, req.Token)
+	if authErr != nil {
+		sess.replyErr(reqID, OpMount, authErr, true)
+		return
+	}
+	if peerErr := AuthorizePeer(grant, sess.peer); peerErr != nil {
+		sess.replyErr(reqID, OpMount, peerErr, true)
 		return
 	}
 
@@ -534,6 +591,7 @@ func (sess *serverSession) handleMount(reqID uint64, payload []byte) {
 	sess.diskID = eff.DiskID
 	sess.branch = eff.Branch
 	sess.mountID = mountID
+	sess.sandboxInstanceUID = eff.SandboxInstanceUID
 	sess.writerEpoch = mntRes.Mount.WriterEpoch
 	sess.readOnly = eff.ReadOnly
 	sess.backend = backend

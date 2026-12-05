@@ -61,7 +61,17 @@ func startTestServer(t *testing.T, ln net.Listener, opts ServerOptions) *Server 
 	return srv
 }
 
-func TestStep31_AuthIsolation_PreboundGrantAndTLSToken(t *testing.T) {
+func issueTestToken(t *testing.T, secret []byte, grant Grant) string {
+	t.Helper()
+	if grant.ExpiresAt.IsZero() {
+		grant.ExpiresAt = time.Now().Add(time.Hour)
+	}
+	tok, err := IssueToken(secret, grant)
+	require.NoError(t, err)
+	return tok
+}
+
+func TestStep31_AuthIsolation_UnixTokenAndTLSToken(t *testing.T) {
 	node, diskID := newTestNodeAndDisk(t)
 	otherInfo, err := node.CreateDisk(context.Background(), "other-disk", 1<<30)
 	require.NoError(t, err)
@@ -77,34 +87,48 @@ func TestStep31_AuthIsolation_PreboundGrantAndTLSToken(t *testing.T) {
 	ln, _, err := Listen(ListenConfig{Addr: unixAddr})
 	require.NoError(t, err)
 
-	prebound := &Grant{
-		DiskID:     diskID,
-		Branch:     disk.DefaultBranchName,
-		ReadOnly:   false,
-		AllowForce: false,
-	}
+	unixSecret := []byte("unix-wschan-hmac-secret-key-0123")
 	startTestServer(t, ln, ServerOptions{
 		LeaseClient:    node,
 		BackendFactory: nodeBackendFactory(node),
-		PreboundGrant:  prebound,
+		Authenticator:  NewHMACAuthenticator(unixSecret, nil),
 	})
 
 	ctx := context.Background()
+	cNoTokUnix, _, err := Dial(ctx, unixAddr, ClientOptions{})
+	require.NoError(t, err)
+	_, err = cNoTokUnix.Mount(ctx, MountRequest{DiskID: diskID, Branch: disk.DefaultBranchName})
+	require.ErrorIs(t, err, ErrAuthFailed)
+	require.NoError(t, cNoTokUnix.Close())
+
 	cBadDisk, _, err := Dial(ctx, unixAddr, ClientOptions{})
 	require.NoError(t, err)
-	_, err = cBadDisk.Mount(ctx, MountRequest{DiskID: otherDiskID, Branch: disk.DefaultBranchName})
+	_, err = cBadDisk.Mount(ctx, MountRequest{
+		DiskID: otherDiskID,
+		Branch: disk.DefaultBranchName,
+		Token:  issueTestToken(t, unixSecret, Grant{DiskID: diskID, Branch: disk.DefaultBranchName}),
+	})
 	require.ErrorIs(t, err, ErrAuthDenied)
 	require.NoError(t, cBadDisk.Close())
 
 	cGood, _, err := Dial(ctx, unixAddr, ClientOptions{})
 	require.NoError(t, err)
-	mntRes, err := cGood.Mount(ctx, MountRequest{DiskID: diskID, Branch: disk.DefaultBranchName})
+	mntRes, err := cGood.Mount(ctx, MountRequest{
+		DiskID: diskID,
+		Branch: disk.DefaultBranchName,
+		Token:  issueTestToken(t, unixSecret, Grant{DiskID: diskID, Branch: disk.DefaultBranchName}),
+	})
 	require.NoError(t, err)
 	require.NotEmpty(t, mntRes.Mount.ID)
 
 	cForceDenied, _, err := Dial(ctx, unixAddr, ClientOptions{})
 	require.NoError(t, err)
-	_, err = cForceDenied.Mount(ctx, MountRequest{DiskID: diskID, Branch: disk.DefaultBranchName, Force: true})
+	_, err = cForceDenied.Mount(ctx, MountRequest{
+		DiskID: diskID,
+		Branch: disk.DefaultBranchName,
+		Force:  true,
+		Token:  issueTestToken(t, unixSecret, Grant{DiskID: diskID, Branch: disk.DefaultBranchName}),
+	})
 	require.ErrorIs(t, err, ErrForceDenied)
 	require.NoError(t, cForceDenied.Close())
 
@@ -131,34 +155,42 @@ func TestStep31_AuthIsolation_PreboundGrantAndTLSToken(t *testing.T) {
 	require.ErrorIs(t, err, ErrAuthFailed)
 	require.NoError(t, cNoTok.Close())
 
-	tokRW, err := IssueToken(secret, Grant{
+	tokRW := issueTestToken(t, secret, Grant{
 		DiskID:     diskID,
 		Branch:     disk.DefaultBranchName,
 		ReadOnly:   false,
 		AllowForce: false,
-		ExpiresAt:  time.Now().Add(time.Hour),
 	})
-	require.NoError(t, err)
 
 	cTLS1, _, err := Dial(ctx, tlsAddr, ClientOptions{DialConfig: DialConfig{TLSConfig: cliTLS}})
 	require.NoError(t, err)
 	_, err = cTLS1.Mount(ctx, MountRequest{DiskID: diskID, Branch: disk.DefaultBranchName, Token: tokRW})
 	require.NoError(t, err)
 
+	cTLSReplay, _, err := Dial(ctx, tlsAddr, ClientOptions{DialConfig: DialConfig{TLSConfig: cliTLS}})
+	require.NoError(t, err)
+	_, err = cTLSReplay.Mount(ctx, MountRequest{DiskID: diskID, Branch: disk.DefaultBranchName, Token: tokRW})
+	require.ErrorIs(t, err, ErrTokenReplayed)
+	require.NoError(t, cTLSReplay.Close())
+
+	tokNoForce := issueTestToken(t, secret, Grant{
+		DiskID:     diskID,
+		Branch:     disk.DefaultBranchName,
+		ReadOnly:   false,
+		AllowForce: false,
+	})
 	cTLSForceBad, _, err := Dial(ctx, tlsAddr, ClientOptions{DialConfig: DialConfig{TLSConfig: cliTLS}})
 	require.NoError(t, err)
-	_, err = cTLSForceBad.Mount(ctx, MountRequest{DiskID: diskID, Branch: disk.DefaultBranchName, Force: true, Token: tokRW})
+	_, err = cTLSForceBad.Mount(ctx, MountRequest{DiskID: diskID, Branch: disk.DefaultBranchName, Force: true, Token: tokNoForce})
 	require.ErrorIs(t, err, ErrForceDenied)
 	require.NoError(t, cTLSForceBad.Close())
 
-	tokForce, err := IssueToken(secret, Grant{
+	tokForce := issueTestToken(t, secret, Grant{
 		DiskID:     diskID,
 		Branch:     disk.DefaultBranchName,
 		ReadOnly:   false,
 		AllowForce: true,
-		ExpiresAt:  time.Now().Add(time.Hour),
 	})
-	require.NoError(t, err)
 
 	cTLS2, _, err := Dial(ctx, tlsAddr, ClientOptions{DialConfig: DialConfig{TLSConfig: cliTLS}})
 	require.NoError(t, err)
@@ -176,6 +208,7 @@ func TestStep31_AuthIsolation_PreboundGrantAndTLSToken(t *testing.T) {
 
 func TestStep31_OneToOneStreamLeaseBinding_EOFCleanupAndDoubleMountRejected(t *testing.T) {
 	node, diskID := newTestNodeAndDisk(t)
+	secret := []byte("step31-lease-binding-secret-32b!")
 
 	ln, _, err := Listen(ListenConfig{Addr: "tcp://127.0.0.1:0"})
 	require.NoError(t, err)
@@ -184,20 +217,25 @@ func TestStep31_OneToOneStreamLeaseBinding_EOFCleanupAndDoubleMountRejected(t *t
 	srv := startTestServer(t, ln, ServerOptions{
 		LeaseClient:    node,
 		BackendFactory: nodeBackendFactory(node),
-		PreboundGrant: &Grant{
-			DiskID: diskID,
-			Branch: disk.DefaultBranchName,
-		},
+		Authenticator:  NewHMACAuthenticator(secret, nil),
 	})
 
 	ctx := context.Background()
 	cli, _, err := Dial(ctx, addr, ClientOptions{})
 	require.NoError(t, err)
 
-	_, err = cli.Mount(ctx, MountRequest{DiskID: diskID, Branch: disk.DefaultBranchName})
+	_, err = cli.Mount(ctx, MountRequest{
+		DiskID: diskID,
+		Branch: disk.DefaultBranchName,
+		Token:  issueTestToken(t, secret, Grant{DiskID: diskID, Branch: disk.DefaultBranchName}),
+	})
 	require.NoError(t, err)
 
-	_, err = cli.Mount(ctx, MountRequest{DiskID: diskID, Branch: disk.DefaultBranchName})
+	_, err = cli.Mount(ctx, MountRequest{
+		DiskID: diskID,
+		Branch: disk.DefaultBranchName,
+		Token:  issueTestToken(t, secret, Grant{DiskID: diskID, Branch: disk.DefaultBranchName}),
+	})
 	require.ErrorIs(t, err, ErrAlreadyMounted)
 
 	mounts, err := node.ListMounts(ctx, diskID, disk.DefaultBranchName)
@@ -218,6 +256,7 @@ func TestStep31_OneToOneStreamLeaseBinding_EOFCleanupAndDoubleMountRejected(t *t
 
 func TestStep32_OversizedAndMalformedFrameRejectedWithoutOOM(t *testing.T) {
 	node, diskID := newTestNodeAndDisk(t)
+	secret := []byte("step32-oversized-frame-secret32!")
 
 	ln, _, err := Listen(ListenConfig{Addr: "tcp://127.0.0.1:0"})
 	require.NoError(t, err)
@@ -226,10 +265,7 @@ func TestStep32_OversizedAndMalformedFrameRejectedWithoutOOM(t *testing.T) {
 	startTestServer(t, ln, ServerOptions{
 		LeaseClient:    node,
 		BackendFactory: nodeBackendFactory(node),
-		PreboundGrant: &Grant{
-			DiskID: diskID,
-			Branch: disk.DefaultBranchName,
-		},
+		Authenticator:  NewHMACAuthenticator(secret, nil),
 	})
 
 	rawConn, _, err := DialConn(context.Background(), addr, DialConfig{})
@@ -271,7 +307,11 @@ func TestStep32_OversizedAndMalformedFrameRejectedWithoutOOM(t *testing.T) {
 	cli, _, err := Dial(ctx, addr, ClientOptions{})
 	require.NoError(t, err)
 	defer func() { _ = cli.Close() }()
-	_, err = cli.Mount(ctx, MountRequest{DiskID: diskID, Branch: disk.DefaultBranchName})
+	_, err = cli.Mount(ctx, MountRequest{
+		DiskID: diskID,
+		Branch: disk.DefaultBranchName,
+		Token:  issueTestToken(t, secret, Grant{DiskID: diskID, Branch: disk.DefaultBranchName}),
+	})
 	require.NoError(t, err)
 	fIno, err := cli.Create(ctx, disk.RootIno, "big.bin", disk.ModeRegular|0o644, 0, 0)
 	require.NoError(t, err)
@@ -329,6 +369,7 @@ func (b *writeBarrierBackend) WriteWithOptions(ctx context.Context, ino uint64, 
 
 func TestStep32_FlowControlAndAntiHoL_64xLargeWritesDoNotStarveRenewMount(t *testing.T) {
 	node, diskID := newTestNodeAndDisk(t)
+	secret := []byte("step32-flow-control-secret-32by!")
 
 	barrier := &writeBarrierBackend{
 		release:     make(chan struct{}),
@@ -343,10 +384,7 @@ func TestStep32_FlowControlAndAntiHoL_64xLargeWritesDoNotStarveRenewMount(t *tes
 	startTestServer(t, ln, ServerOptions{
 		LeaseClient:    node,
 		BackendFactory: nodeBackendFactory(node),
-		PreboundGrant: &Grant{
-			DiskID: diskID,
-			Branch: disk.DefaultBranchName,
-		},
+		Authenticator:  NewHMACAuthenticator(secret, nil),
 		BackendDecorator: func(base vfs.Backend) vfs.Backend {
 			barrier.Backend = base
 			return barrier
@@ -358,7 +396,11 @@ func TestStep32_FlowControlAndAntiHoL_64xLargeWritesDoNotStarveRenewMount(t *tes
 	require.NoError(t, err)
 	defer func() { _ = cli.Close() }()
 
-	_, err = cli.Mount(ctx, MountRequest{DiskID: diskID, Branch: disk.DefaultBranchName})
+	_, err = cli.Mount(ctx, MountRequest{
+		DiskID: diskID,
+		Branch: disk.DefaultBranchName,
+		Token:  issueTestToken(t, secret, Grant{DiskID: diskID, Branch: disk.DefaultBranchName}),
+	})
 	require.NoError(t, err)
 
 	fIno, err := cli.Create(ctx, disk.RootIno, "burst.bin", disk.ModeRegular|0o644, 0, 0)
@@ -417,6 +459,7 @@ func TestStep32_FlowControlAndAntiHoL_64xLargeWritesDoNotStarveRenewMount(t *tes
 
 func TestStep32_GuestPrivilegeHardening_DevicesSUIDAndPrivilegedXattrs(t *testing.T) {
 	node, diskID := newTestNodeAndDisk(t)
+	secret := []byte("step32-priv-hardening-secret-32!")
 
 	ln, _, err := Listen(ListenConfig{Addr: "tcp://127.0.0.1:0"})
 	require.NoError(t, err)
@@ -425,10 +468,7 @@ func TestStep32_GuestPrivilegeHardening_DevicesSUIDAndPrivilegedXattrs(t *testin
 	startTestServer(t, ln, ServerOptions{
 		LeaseClient:    node,
 		BackendFactory: nodeBackendFactory(node),
-		PreboundGrant: &Grant{
-			DiskID: diskID,
-			Branch: disk.DefaultBranchName,
-		},
+		Authenticator:  NewHMACAuthenticator(secret, nil),
 	})
 
 	ctx := context.Background()
@@ -436,7 +476,11 @@ func TestStep32_GuestPrivilegeHardening_DevicesSUIDAndPrivilegedXattrs(t *testin
 	require.NoError(t, err)
 	defer func() { _ = cli.Close() }()
 
-	_, err = cli.Mount(ctx, MountRequest{DiskID: diskID, Branch: disk.DefaultBranchName})
+	_, err = cli.Mount(ctx, MountRequest{
+		DiskID: diskID,
+		Branch: disk.DefaultBranchName,
+		Token:  issueTestToken(t, secret, Grant{DiskID: diskID, Branch: disk.DefaultBranchName}),
+	})
 	require.NoError(t, err)
 
 	_, err = cli.Mknod(ctx, disk.RootIno, "blk0", disk.ModeBlock|0o660, 0, 0, 1)
@@ -487,6 +531,7 @@ func TestStep32_GuestPrivilegeHardening_DevicesSUIDAndPrivilegedXattrs(t *testin
 
 func TestStep32_VFSRawFS_OverWSChanClientBackend_EndToEnd(t *testing.T) {
 	node, diskID := newTestNodeAndDisk(t)
+	secret := []byte("step32-vfs-rawfs-wschan-secret32")
 
 	sockDir, err := os.MkdirTemp("/tmp", "bowl-ws-vfs-*")
 	require.NoError(t, err)
@@ -499,10 +544,7 @@ func TestStep32_VFSRawFS_OverWSChanClientBackend_EndToEnd(t *testing.T) {
 	startTestServer(t, ln, ServerOptions{
 		LeaseClient:    node,
 		BackendFactory: nodeBackendFactory(node),
-		PreboundGrant: &Grant{
-			DiskID: diskID,
-			Branch: disk.DefaultBranchName,
-		},
+		Authenticator:  NewHMACAuthenticator(secret, nil),
 	})
 
 	ctx := context.Background()
@@ -516,7 +558,11 @@ func TestStep32_VFSRawFS_OverWSChanClientBackend_EndToEnd(t *testing.T) {
 	require.Equal(t, uint32(DefaultMaxInFlightRequests), hello.MaxInFlightReqs)
 	require.Equal(t, uint32(DefaultMaxInFlightBytes), hello.MaxInFlightBytes)
 
-	mntRes, err := cli.Mount(ctx, MountRequest{DiskID: diskID, Branch: disk.DefaultBranchName})
+	mntRes, err := cli.Mount(ctx, MountRequest{
+		DiskID: diskID,
+		Branch: disk.DefaultBranchName,
+		Token:  issueTestToken(t, secret, Grant{DiskID: diskID, Branch: disk.DefaultBranchName}),
+	})
 	require.NoError(t, err)
 	mountID, err := uuid.Parse(mntRes.Mount.ID)
 	require.NoError(t, err)
@@ -641,7 +687,12 @@ func TestStep32_VFSRawFS_OverWSChanClientBackend_EndToEnd(t *testing.T) {
 
 	roCli, _, err := Dial(ctx, unixAddr, ClientOptions{})
 	require.NoError(t, err)
-	_, err = roCli.Mount(ctx, MountRequest{DiskID: diskID, Branch: disk.DefaultBranchName, ReadOnly: true})
+	_, err = roCli.Mount(ctx, MountRequest{
+		DiskID:   diskID,
+		Branch:   disk.DefaultBranchName,
+		ReadOnly: true,
+		Token:    issueTestToken(t, secret, Grant{DiskID: diskID, Branch: disk.DefaultBranchName, ReadOnly: true}),
+	})
 	require.NoError(t, err)
 	_, err = roCli.Create(ctx, disk.RootIno, "ro-denied.txt", disk.ModeRegular|0o644, 0, 0)
 	require.ErrorIs(t, err, disk.ErrPerm)
@@ -665,6 +716,7 @@ func TestStep32_VFSRawFS_OverWSChanClientBackend_EndToEnd(t *testing.T) {
 
 func TestStep32_ClientOnFenceCallbackCallingCloseDoesNotDeadlock(t *testing.T) {
 	node, diskID := newTestNodeAndDisk(t)
+	secret := []byte("step32-onfence-deadlock-secret32")
 
 	ln, _, err := Listen(ListenConfig{Addr: "tcp://127.0.0.1:0"})
 	require.NoError(t, err)
@@ -673,10 +725,7 @@ func TestStep32_ClientOnFenceCallbackCallingCloseDoesNotDeadlock(t *testing.T) {
 	srv := NewServer(ServerOptions{
 		LeaseClient:    node,
 		BackendFactory: nodeBackendFactory(node),
-		PreboundGrant: &Grant{
-			DiskID: diskID,
-			Branch: disk.DefaultBranchName,
-		},
+		Authenticator:  NewHMACAuthenticator(secret, nil),
 	})
 	serveDone := make(chan struct{})
 	go func() {
@@ -694,7 +743,11 @@ func TestStep32_ClientOnFenceCallbackCallingCloseDoesNotDeadlock(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	_, err = cli.Mount(ctx, MountRequest{DiskID: diskID, Branch: disk.DefaultBranchName})
+	_, err = cli.Mount(ctx, MountRequest{
+		DiskID: diskID,
+		Branch: disk.DefaultBranchName,
+		Token:  issueTestToken(t, secret, Grant{DiskID: diskID, Branch: disk.DefaultBranchName}),
+	})
 	require.NoError(t, err)
 
 	shutdownCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
@@ -736,15 +789,11 @@ func TestWSChanServer_GivenRootFSDisk_RejectsMountWithoutAcquiringLease(t *testi
 	ln, _, err := Listen(ListenConfig{Addr: unixAddr})
 	require.NoError(t, err)
 
+	secret := []byte("step32-rootfs-reject-secret-32b!")
 	startTestServer(t, ln, ServerOptions{
 		LeaseClient:    node,
 		BackendFactory: nodeBackendFactory(node),
-		PreboundGrant: &Grant{
-			DiskID:     diskID,
-			Branch:     disk.DefaultBranchName,
-			ReadOnly:   false,
-			AllowForce: true,
-		},
+		Authenticator:  NewHMACAuthenticator(secret, nil),
 	})
 
 	cli, _, err := Dial(ctx, unixAddr, ClientOptions{})
@@ -755,6 +804,7 @@ func TestWSChanServer_GivenRootFSDisk_RejectsMountWithoutAcquiringLease(t *testi
 		DiskID: diskID,
 		Branch: disk.DefaultBranchName,
 		Force:  true,
+		Token:  issueTestToken(t, secret, Grant{DiskID: diskID, Branch: disk.DefaultBranchName, AllowForce: true}),
 	})
 	require.ErrorIs(t, err, disk.ErrNotSupported)
 	require.Contains(t, err.Error(), "rootfs")

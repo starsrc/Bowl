@@ -35,13 +35,27 @@ func (a vsockAddr) String() string {
 }
 
 type vsockConn struct {
-	file   *os.File
-	local  vsockAddr
-	remote vsockAddr
-	once   sync.Once
+	file         *os.File
+	local        vsockAddr
+	remote       vsockAddr
+	hasRemoteCID bool
+	once         sync.Once
 }
 
-var _ net.Conn = (*vsockConn)(nil)
+var (
+	_ net.Conn             = (*vsockConn)(nil)
+	_ peerIdentityProvider = (*vsockConn)(nil)
+)
+
+func (c *vsockConn) PeerIdentity() (PeerIdentity, error) {
+	if !c.hasRemoteCID {
+		return PeerIdentity{}, ErrPeerMismatch
+	}
+	return PeerIdentity{
+		HasCID: true,
+		CID:    c.remote.cid,
+	}, nil
+}
 
 func (c *vsockConn) Read(b []byte) (int, error) {
 	return c.file.Read(b)
@@ -145,14 +159,24 @@ func (l *vsockListener) Accept() (net.Conn, error) {
 		return nil, acceptErr
 	}
 	localAddr := getsocknameVsock(nfd, l.addr)
-	var remoteAddr vsockAddr
+	var (
+		remoteAddr   vsockAddr
+		hasRemoteCID bool
+	)
 	if vm, ok := peerSA.(*unix.SockaddrVM); ok {
 		remoteAddr = vsockAddr{cid: vm.CID, port: vm.Port}
+		hasRemoteCID = true
+	} else if peerName, err := unix.Getpeername(nfd); err == nil {
+		if vm, ok := peerName.(*unix.SockaddrVM); ok {
+			remoteAddr = vsockAddr{cid: vm.CID, port: vm.Port}
+			hasRemoteCID = true
+		}
 	}
 	return &vsockConn{
-		file:   os.NewFile(uintptr(nfd), "vsock-conn"),
-		local:  localAddr,
-		remote: remoteAddr,
+		file:         os.NewFile(uintptr(nfd), "vsock-conn"),
+		local:        localAddr,
+		remote:       remoteAddr,
+		hasRemoteCID: hasRemoteCID,
 	}, nil
 }
 
@@ -232,8 +256,9 @@ func dialVsock(ctx context.Context, cid, port uint32) (net.Conn, error) {
 	localAddr := getsocknameVsock(fd, vsockAddr{})
 	closeFile = false
 	return &vsockConn{
-		file:   file,
-		local:  localAddr,
-		remote: vsockAddr{cid: cid, port: port},
+		file:         file,
+		local:        localAddr,
+		remote:       vsockAddr{cid: cid, port: port},
+		hasRemoteCID: true,
 	}, nil
 }

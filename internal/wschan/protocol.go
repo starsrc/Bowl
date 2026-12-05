@@ -21,8 +21,13 @@ const (
 
 	DefaultMaxInFlightRequests = 64
 	DefaultMaxInFlightBytes    = 16 << 20
+	DefaultMaxInFlightControl  = 8
 	DefaultReadTimeout         = 30 * time.Second
 	DefaultWriteTimeout        = 15 * time.Second
+	DefaultAuthTimeout         = 10 * time.Second
+
+	maxControlPayloadBytes  = 64 << 10
+	defaultMaxPreAuthFrames = 16
 )
 
 const (
@@ -159,6 +164,8 @@ const (
 	errCodeNotMounted       uint16 = 29
 	errCodeAlreadyMounted   uint16 = 30
 	errCodeSessionClosed    uint16 = 31
+	errCodeTokenReplayed    uint16 = 32
+	errCodePeerMismatch     uint16 = 33
 )
 
 func errorToCode(err error) uint16 {
@@ -209,6 +216,10 @@ func errorToCode(err error) uint16 {
 		return errCodeAuthFailed
 	case errors.Is(err, ErrAuthExpired):
 		return errCodeAuthExpired
+	case errors.Is(err, ErrTokenReplayed):
+		return errCodeTokenReplayed
+	case errors.Is(err, ErrPeerMismatch):
+		return errCodePeerMismatch
 	case errors.Is(err, ErrAuthDenied):
 		return errCodeAuthDenied
 	case errors.Is(err, ErrForceDenied):
@@ -277,6 +288,10 @@ func codeToError(code uint16, msg string) error {
 		base = ErrAuthFailed
 	case errCodeAuthExpired:
 		base = ErrAuthExpired
+	case errCodeTokenReplayed:
+		base = ErrTokenReplayed
+	case errCodePeerMismatch:
+		base = ErrPeerMismatch
 	case errCodeAuthDenied:
 		base = ErrAuthDenied
 	case errCodeForceDenied:

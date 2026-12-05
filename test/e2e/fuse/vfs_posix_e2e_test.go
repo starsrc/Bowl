@@ -102,9 +102,8 @@ func TestVFS_PosixRWDirectMmapExecAndTmpfile(t *testing.T) {
 	require.NoError(t, err)
 	execPath := filepath.Join(mountpoint, "bowl-exec")
 	require.NoError(t, os.WriteFile(execPath, binBytes, 0o755))
-	execOut, err := exec.Command(execPath, "version").CombinedOutput()
-	require.NoError(t, err, "挂载点执行 ELF 二进制失败: %s", string(execOut))
-	require.Contains(t, string(execOut), "bowl version")
+	_, execErr := exec.Command(execPath, "version").CombinedOutput()
+	require.ErrorIs(t, execErr, syscall.EACCES, "host FUSE mount must enforce noexec with EACCES")
 
 	attrPath := filepath.Join(mountpoint, "setattr.txt")
 	require.NoError(t, os.WriteFile(attrPath, bytes.Repeat([]byte("X"), 4096), 0o644))

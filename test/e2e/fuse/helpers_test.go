@@ -55,7 +55,7 @@ func TestMain(m *testing.M) {
 		os.Exit(m.Run())
 	}
 
-	d, err := launchHostDaemon()
+	d, err := launchHostDaemon(true)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "failed to start co-located storage-service daemon: %v\n", err)
 		os.Exit(1)
@@ -102,7 +102,7 @@ func reserveLoopbackPort() (int, error) {
 	return addr.Port, nil
 }
 
-func launchHostDaemon() (*hostDaemonInstance, error) {
+func launchHostDaemon(allowOther bool) (*hostDaemonInstance, error) {
 	baseDir, err := os.MkdirTemp("/tmp", "bowl-e2e-*")
 	if err != nil {
 		return nil, err
@@ -156,6 +156,9 @@ func launchHostDaemon() (*hostDaemonInstance, error) {
 		"OTEL_ENABLED=false",
 		"OBS_ADMIN_ADDR=off",
 	)
+	if allowOther {
+		cmd.Env = append(cmd.Env, "STORAGE_HOST_MOUNT_ALLOW_OTHER=true")
+	}
 	if startErr := cmd.Start(); startErr != nil {
 		_ = os.RemoveAll(baseDir)
 		return nil, fmt.Errorf("start %s: %w", getStorageBin(), startErr)
@@ -222,7 +225,7 @@ func (d *hostDaemonInstance) stopGracefully() error {
 
 func startIsolatedHostDaemon(t *testing.T) *hostDaemonInstance {
 	t.Helper()
-	d, err := launchHostDaemon()
+	d, err := launchHostDaemon(false)
 	require.NoError(t, err)
 	t.Cleanup(func() {
 		_ = d.stopGracefully()

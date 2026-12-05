@@ -508,3 +508,39 @@ func TestLinuxFUSE_LifecycleDrainFencingAndUnmountAll(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, active)
 }
+
+func TestLinuxFUSE_Step11_PinnedDirMountEnforcesNoExecAndLogicalUnmount(t *testing.T) {
+	node, diskID := newTestNodeAndDisk(t, 30*time.Second)
+	ctx := context.Background()
+
+	mntPoint := t.TempDir()
+	fd, err := unix.Open(mntPoint, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	require.NoError(t, err)
+	pinnedDir := os.NewFile(uintptr(fd), mntPoint)
+	t.Cleanup(func() { _ = pinnedDir.Close() })
+
+	mgr := newTestManager(node)
+	mnt, err := mgr.Mount(ctx, MountRequest{
+		DiskID:     diskID,
+		Branch:     disk.DefaultBranchName,
+		MountPoint: mntPoint,
+		PinnedDir:  pinnedDir,
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = mnt.Unmount(context.Background()) })
+
+	require.ErrorIs(t, pinnedDir.Close(), os.ErrClosed)
+
+	scriptPath := filepath.Join(mntPoint, "run.sh")
+	require.NoError(t, os.WriteFile(scriptPath, []byte("#!/bin/sh\necho blocked\n"), 0o755))
+
+	_, execErr := exec.Command(scriptPath).CombinedOutput()
+	require.ErrorIs(t, execErr, syscall.EACCES)
+
+	require.NoError(t, mnt.Unmount(ctx))
+	require.Empty(t, mgr.List())
+
+	active, err := node.ListMounts(ctx, diskID, disk.DefaultBranchName)
+	require.NoError(t, err)
+	require.Empty(t, active)
+}

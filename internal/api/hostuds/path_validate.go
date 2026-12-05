@@ -10,8 +10,6 @@ import (
 	"strings"
 	"syscall"
 
-	"golang.org/x/sys/unix"
-
 	wire "github.com/starsrc/bowl/internal/hostuds"
 )
 
@@ -30,30 +28,30 @@ func isStrictlyInsideRoot(root, target string) bool {
 	return !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
-func validateMountPoint(rawPath, mountRoot string) (string, *wire.APIError) {
+func openMountPointPinned(rawPath, mountRoot string) (string, *os.File, *wire.APIError) {
 	if rawPath == "" {
-		return "", &wire.APIError{
+		return "", nil, &wire.APIError{
 			StatusCode: http.StatusBadRequest,
 			Code:       wire.CodeInvalidArgument,
 			Message:    "mount_point is required",
 		}
 	}
 	if strings.Contains(rawPath, "\x00") {
-		return "", &wire.APIError{
+		return "", nil, &wire.APIError{
 			StatusCode: http.StatusBadRequest,
 			Code:       wire.CodeInvalidArgument,
 			Message:    "mount_point must not contain NUL bytes",
 		}
 	}
 	if !filepath.IsAbs(rawPath) {
-		return "", &wire.APIError{
+		return "", nil, &wire.APIError{
 			StatusCode: http.StatusBadRequest,
 			Code:       wire.CodeInvalidArgument,
 			Message:    "mount_point must be an absolute path",
 		}
 	}
 	if hasDotDotSegment(rawPath) {
-		return "", &wire.APIError{
+		return "", nil, &wire.APIError{
 			StatusCode: http.StatusBadRequest,
 			Code:       wire.CodeInvalidArgument,
 			Message:    "mount_point must not contain '..' path segments",
@@ -62,17 +60,18 @@ func validateMountPoint(rawPath, mountRoot string) (string, *wire.APIError) {
 
 	cleanPath := filepath.Clean(rawPath)
 	if cleanPath == "/" {
-		return "", &wire.APIError{
+		return "", nil, &wire.APIError{
 			StatusCode: http.StatusBadRequest,
 			Code:       wire.CodeInvalidArgument,
 			Message:    "mount_point cannot be '/'",
 		}
 	}
 
+	cleanRoot := ""
 	if mountRoot != "" {
-		cleanRoot := filepath.Clean(mountRoot)
+		cleanRoot = filepath.Clean(mountRoot)
 		if !isStrictlyInsideRoot(cleanRoot, cleanPath) {
-			return "", &wire.APIError{
+			return "", nil, &wire.APIError{
 				StatusCode: http.StatusForbidden,
 				Code:       wire.CodePermissionDenied,
 				Message:    fmt.Sprintf("mount_point %q must reside strictly inside mount root %q", cleanPath, cleanRoot),
@@ -80,41 +79,21 @@ func validateMountPoint(rawPath, mountRoot string) (string, *wire.APIError) {
 		}
 	}
 
-	if err := verifyDirNoFollow(cleanPath); err != nil {
-		return "", err
-	}
-	return cleanPath, nil
-}
-
-func verifyDirNoFollow(cleanAbsPath string) *wire.APIError {
-	curFD, err := unix.Open("/", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	pinnedDir, err := openDirPinned(cleanPath, cleanRoot)
 	if err != nil {
-		return &wire.APIError{
-			StatusCode: http.StatusInternalServerError,
-			Code:       wire.CodeInternal,
-			Message:    fmt.Sprintf("open root directory: %v", err),
-		}
+		return "", nil, err
 	}
-
-	parts := strings.Split(strings.TrimPrefix(cleanAbsPath, "/"), "/")
-	curPath := ""
-	for _, part := range parts {
-		if part == "" || part == "." {
-			continue
-		}
-		curPath = curPath + "/" + part
-		nextFD, openErr := unix.Openat(curFD, part, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
-		_ = unix.Close(curFD)
-		if openErr != nil {
-			return mapMountPointOpenError(curPath, openErr)
-		}
-		curFD = nextFD
-	}
-	_ = unix.Close(curFD)
-	return nil
+	return cleanPath, pinnedDir, nil
 }
 
 func mapMountPointOpenError(path string, err error) *wire.APIError {
+	if errors.Is(err, syscall.EXDEV) {
+		return &wire.APIError{
+			StatusCode: http.StatusForbidden,
+			Code:       wire.CodePermissionDenied,
+			Message:    fmt.Sprintf("mount_point %q escapes allowed mount root", path),
+		}
+	}
 	if errors.Is(err, syscall.ELOOP) {
 		return &wire.APIError{
 			StatusCode: http.StatusBadRequest,

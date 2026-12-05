@@ -9,6 +9,8 @@ var (
 	ErrVsockUnsupported  = errors.New("wschan: vsock transport is only supported on linux")
 	ErrAuthFailed        = errors.New("wschan: authentication failed")
 	ErrAuthExpired       = errors.New("wschan: capability token expired")
+	ErrTokenReplayed     = errors.New("wschan: capability token already used")
+	ErrPeerMismatch      = errors.New("wschan: peer identity mismatch")
 	ErrAuthDenied        = errors.New("wschan: operation denied by grant")
 	ErrForceDenied       = errors.New("wschan: force preemption not authorized by grant")
 	ErrProtocol          = errors.New("wschan: protocol error")

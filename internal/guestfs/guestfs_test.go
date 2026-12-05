@@ -241,8 +241,9 @@ func TestStep34_GuestFS_BuildFSConfig_AlwaysNoSUIDNoDevAndTransportWritebackPoli
 func TestStep34_GuestFS_ReadyFD_WrittenStrictlyAfterWaitMountAndClosed(t *testing.T) {
 	_, diskID, sockAddr, secret, _ := setupTestWschanServer(t, 30*time.Second)
 	tok, err := wschan.IssueToken([]byte(secret), wschan.Grant{
-		DiskID: diskID,
-		Branch: disk.DefaultBranchName,
+		DiskID:    diskID,
+		Branch:    disk.DefaultBranchName,
+		ExpiresAt: time.Now().Add(10 * time.Minute),
 	})
 	require.NoError(t, err)
 
@@ -329,8 +330,9 @@ func TestStep34_GuestFS_StartupDialRetry_SucceedsWhenServerStartsLater(t *testin
 
 	secret := "retry-secret-0123456789"
 	tok, err := wschan.IssueToken([]byte(secret), wschan.Grant{
-		DiskID: diskID,
-		Branch: disk.DefaultBranchName,
+		DiskID:    diskID,
+		Branch:    disk.DefaultBranchName,
+		ExpiresAt: time.Now().Add(10 * time.Minute),
 	})
 	require.NoError(t, err)
 
@@ -400,8 +402,9 @@ func TestStep34_GuestFS_StartupDialRetry_SucceedsWhenServerStartsLater(t *testin
 func TestStep34_GuestFS_DisconnectAndPreemption_FencesRawFSLogsStderrAndUpdatesStats(t *testing.T) {
 	node, diskID, sockAddr, secret, wsSrv := setupTestWschanServer(t, 30*time.Second)
 	tok, err := wschan.IssueToken([]byte(secret), wschan.Grant{
-		DiskID: diskID,
-		Branch: disk.DefaultBranchName,
+		DiskID:    diskID,
+		Branch:    disk.DefaultBranchName,
+		ExpiresAt: time.Now().Add(10 * time.Minute),
 	})
 	require.NoError(t, err)
 
@@ -478,8 +481,9 @@ func TestStep34_GuestFS_DisconnectAndPreemption_FencesRawFSLogsStderrAndUpdatesS
 func TestStep34_GuestFS_BusySIGINT_LazyDetachReleasesLeaseWithoutBlockingOnServeDone(t *testing.T) {
 	node, diskID, sockAddr, secret, _ := setupTestWschanServer(t, 30*time.Second)
 	tok, err := wschan.IssueToken([]byte(secret), wschan.Grant{
-		DiskID: diskID,
-		Branch: disk.DefaultBranchName,
+		DiskID:    diskID,
+		Branch:    disk.DefaultBranchName,
+		ExpiresAt: time.Now().Add(10 * time.Minute),
 	})
 	require.NoError(t, err)
 
@@ -561,8 +565,9 @@ func TestStep34_GuestFS_BusySIGINT_LazyDetachReleasesLeaseWithoutBlockingOnServe
 func TestStep34_GuestFS_ExternalLazyDetach_ReleasesLeasePromptly(t *testing.T) {
 	node, diskID, sockAddr, secret, _ := setupTestWschanServer(t, 30*time.Second)
 	tok, err := wschan.IssueToken([]byte(secret), wschan.Grant{
-		DiskID: diskID,
-		Branch: disk.DefaultBranchName,
+		DiskID:    diskID,
+		Branch:    disk.DefaultBranchName,
+		ExpiresAt: time.Now().Add(10 * time.Minute),
 	})
 	require.NoError(t, err)
 
@@ -662,4 +667,56 @@ func TestStep34_GuestFS_DialRetryZeroFailsFastOnInvalidOrUnreachable(t *testing.
 	require.Error(t, err)
 	require.NotContains(t, err.Error(), "not implemented")
 	require.NotErrorIs(t, err, context.DeadlineExceeded)
+}
+
+func TestC2Step12_GuestFS_ReplayedTokenHaltsImmediatelyWithClearMessage(t *testing.T) {
+	_, diskID, sockAddr, secret, _ := setupTestWschanServer(t, 30*time.Second)
+	uid := uint32(os.Getuid())
+	tok, err := wschan.IssueToken([]byte(secret), wschan.Grant{
+		DiskID:    diskID,
+		Branch:    disk.DefaultBranchName,
+		PeerUID:   &uid,
+		ExpiresAt: time.Now().Add(10 * time.Minute),
+	})
+	require.NoError(t, err)
+
+	firstCli, _, err := wschan.Dial(context.Background(), sockAddr, wschan.ClientOptions{})
+	require.NoError(t, err)
+	_, err = firstCli.Mount(context.Background(), wschan.MountRequest{
+		DiskID: diskID,
+		Branch: disk.DefaultBranchName,
+		Token:  tok,
+	})
+	require.NoError(t, err)
+	require.NoError(t, firstCli.Unmount(context.Background()))
+	require.NoError(t, firstCli.Close())
+
+	var (
+		stderrBuf bytes.Buffer
+		stderrMu  sync.Mutex
+	)
+	rt := defaultGuestRuntime(&syncWriter{mu: &stderrMu, buf: &stderrBuf})
+	rt.dialRetryBase = 200 * time.Millisecond
+	rt.dialRetryMax = 500 * time.Millisecond
+
+	cfg := Config{
+		Endpoint:    sockAddr,
+		DiskID:      diskID,
+		Branch:      disk.DefaultBranchName,
+		MountPoint:  t.TempDir(),
+		Token:       tok,
+		DialTimeout: 2 * time.Second,
+		DialRetry:   5,
+	}
+	start := time.Now()
+	runErr := runGuestSession(context.Background(), cfg, rt)
+	elapsed := time.Since(start)
+
+	require.ErrorIs(t, runErr, wschan.ErrTokenReplayed)
+	require.Less(t, elapsed, 500*time.Millisecond, "replayed token must halt immediately without retry spin")
+	stderrMu.Lock()
+	stderrOut := stderrBuf.String()
+	stderrMu.Unlock()
+	require.Contains(t, stderrOut, "single-use")
+	require.Contains(t, runErr.Error(), "single-use")
 }

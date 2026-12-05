@@ -63,7 +63,22 @@ func TestHostDaemonE2E_UDSContractSecurityFlagsAndTCPIsolation(t *testing.T) {
 		require.Contains(t, out, "removed")
 	}
 
+	allowOtherMP := newMountPointInRoot(t, d.mountRoot)
+	allowOtherOut := runBowlExpectExit(t, 1, "mount", "--host-socket", d.sockPath, diskID, allowOtherMP, "--allow-other")
+	require.Contains(t, allowOtherOut, "allow_other")
+
 	mpRW, stopRW := mountOnDaemonWithCleanup(t, d, diskID, "--mode", "rw")
+	hostMountInfo := mountInfoLineFor(t, mpRW)
+	require.NotEmpty(t, hostMountInfo)
+	require.Contains(t, hostMountInfo, "nosuid")
+	require.Contains(t, hostMountInfo, "nodev")
+	require.Contains(t, hostMountInfo, "noexec")
+	binBytes, err := os.ReadFile(getBowlBin())
+	require.NoError(t, err)
+	noexecBin := filepath.Join(mpRW, "host-noexec-bin")
+	require.NoError(t, os.WriteFile(noexecBin, binBytes, 0o755))
+	_, noexecErr := exec.Command(noexecBin, "version").CombinedOutput()
+	require.ErrorIs(t, noexecErr, syscall.EACCES, "host FUSE mount must reject direct binary execution with EACCES")
 	require.NoError(t, os.WriteFile(filepath.Join(mpRW, "hello.txt"), []byte("via-uds-rw"), 0o644))
 	statsOut := runBowlSuccess(t, "stats", mpRW)
 	require.Contains(t, statsOut, "vfs.write_bytes:")

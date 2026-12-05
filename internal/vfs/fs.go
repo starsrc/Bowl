@@ -35,6 +35,7 @@ type FSConfig struct {
 	Debug            bool
 	DisableWriteback bool
 	NoSUIDNoDev      bool
+	NoExec           bool
 	EntryTimeout     time.Duration
 	AttrTimeout      time.Duration
 	OnFence          func(error)
@@ -94,6 +95,9 @@ func BuildMountOptions(cfg FSConfig) *fuse.MountOptions {
 	if cfg.NoSUIDNoDev {
 		options = append(options, "nosuid", "nodev")
 	}
+	if cfg.NoExec {
+		options = append(options, "noexec")
+	}
 	branch := cfg.Branch
 	if branch == "" {
 		branch = fsmodel.DefaultBranchName
@@ -114,6 +118,7 @@ func BuildMountOptions(cfg FSConfig) *fuse.MountOptions {
 		ExtraCapabilities:    platformExtraCapabilities(cfg.ReadOnly, disableWriteback),
 		DisabledCapabilities: platformDisabledCapabilities(cfg.ReadOnly, disableWriteback),
 		DirectMount:          true,
+		DirectMountStrict:    true,
 		Debug:                cfg.Debug,
 	}
 }

@@ -83,6 +83,17 @@ func (d *DiskStore) LayerHasAnyKey(layerID uuid.UUID) (bool, error) {
 	return has, nil
 }
 
+func (d *DiskStore) resolveCommitEffectiveLayerID(commitID uuid.UUID) (uuid.UUID, error) {
+	cmt, err := readCommitMeta(d.db, d.keys, commitID)
+	if errors.Is(err, ErrNotFound) {
+		return commitID, nil
+	}
+	if err != nil {
+		return uuid.Nil, err
+	}
+	return cmt.EffectiveLayerID(), nil
+}
+
 func (d *DiskStore) CommitPackIDs(commitID uuid.UUID) ([]uuid.UUID, error) {
 	if d.closing.Load() {
 		return nil, ErrClosed
@@ -90,7 +101,11 @@ func (d *DiskStore) CommitPackIDs(commitID uuid.UUID) ([]uuid.UUID, error) {
 	if commitID == uuid.Nil {
 		return nil, ErrInvalid
 	}
-	prefix := d.keys.LayerExtentAllPrefix(commitID)
+	layerID, err := d.resolveCommitEffectiveLayerID(commitID)
+	if err != nil {
+		return nil, err
+	}
+	prefix := d.keys.LayerExtentAllPrefix(layerID)
 	iter, err := d.db.NewIter(&pebble.IterOptions{
 		LowerBound: prefix,
 		UpperBound: PrefixUpperBound(prefix),
@@ -136,7 +151,11 @@ func (d *DiskStore) ExportCommitSST(ctx context.Context, commitID uuid.UUID, dst
 		return 0, nil, mkErr
 	}
 
-	start, end := d.keys.LayerRangeBounds(commitID)
+	layerID, err := d.resolveCommitEffectiveLayerID(commitID)
+	if err != nil {
+		return 0, nil, err
+	}
+	start, end := d.keys.LayerRangeBounds(layerID)
 	iter, err := d.db.NewIter(&pebble.IterOptions{
 		LowerBound: start,
 		UpperBound: end,
@@ -171,6 +190,11 @@ func (d *DiskStore) ExportCommitSST(ctx context.Context, commitID uuid.UUID, dst
 			}
 		}
 		k := iter.Key()
+		if layerID != commitID {
+			normKey := append([]byte(nil), k...)
+			d.keys.setLayerID(normKey, commitID)
+			k = normKey
+		}
 		v := iter.Value()
 		if setErr := w.Set(k, v); setErr != nil {
 			_ = w.Close()
@@ -286,7 +310,19 @@ func (d *DiskStore) ReplaceCommitSST(ctx context.Context, commitID uuid.UUID, ss
 	if commitID == uuid.Nil || meta.ID != commitID {
 		return ErrInvalid
 	}
-	start, end := d.keys.LayerRangeBounds(commitID)
+	var (
+		hasExisting bool
+		oldLayerID  uuid.UUID
+	)
+	if existing, getErr := readCommitMeta(d.db, d.keys, commitID); getErr == nil {
+		hasExisting = true
+		oldLayerID = existing.EffectiveLayerID()
+	} else if !errors.Is(getErr, ErrNotFound) {
+		return getErr
+	}
+
+	newLayerID := meta.EffectiveLayerID()
+	start, end := d.keys.LayerRangeBounds(newLayerID)
 	var paths []string
 	if sstPath != "" {
 		paths = []string{sstPath}
@@ -297,7 +333,20 @@ func (d *DiskStore) ReplaceCommitSST(ctx context.Context, commitID uuid.UUID, ss
 		}
 		return err
 	}
-	if err := d.setKeySync(ctx, d.keys.MetaCommitKey(meta.ID), EncodeCommitMeta(meta)); err != nil {
+	if hasExisting && oldLayerID != newLayerID {
+		batch := d.db.NewBatch()
+		defer func() { _ = batch.Close() }()
+		oldStart, oldEnd := d.keys.LayerRangeBounds(oldLayerID)
+		if delErr := batch.DeleteRange(oldStart, oldEnd, nil); delErr != nil {
+			return delErr
+		}
+		if setErr := batch.Set(d.keys.MetaCommitKey(meta.ID), EncodeCommitMeta(meta), nil); setErr != nil {
+			return setErr
+		}
+		if commitErr := d.commitBatchSync(ctx, batch); commitErr != nil {
+			return commitErr
+		}
+	} else if err := d.setKeySync(ctx, d.keys.MetaCommitKey(meta.ID), EncodeCommitMeta(meta)); err != nil {
 		return err
 	}
 	d.invalidateCommitCache(commitID)
@@ -315,7 +364,11 @@ func (d *DiskStore) RemapCommitPackIDs(ctx context.Context, commitID uuid.UUID, 
 		return false, nil
 	}
 
-	prefix := d.keys.LayerExtentAllPrefix(commitID)
+	layerID, err := d.resolveCommitEffectiveLayerID(commitID)
+	if err != nil {
+		return false, err
+	}
+	prefix := d.keys.LayerExtentAllPrefix(layerID)
 	iter, err := d.db.NewIter(&pebble.IterOptions{
 		LowerBound: prefix,
 		UpperBound: PrefixUpperBound(prefix),
@@ -507,7 +560,7 @@ func (d *DiskStore) DeleteCommitForSync(ctx context.Context, commitID uuid.UUID)
 	if delErr := batch.Delete(dk.MetaCommitKey(commitID), nil); delErr != nil {
 		return delErr
 	}
-	start, end := dk.LayerRangeBounds(commitID)
+	start, end := dk.LayerRangeBounds(cmt.EffectiveLayerID())
 	if delErr := batch.DeleteRange(start, end, nil); delErr != nil {
 		return delErr
 	}

@@ -9,8 +9,9 @@ import (
 )
 
 const (
-	codecVersion         byte = 1
-	diskMetaCodecVersion byte = 2
+	codecVersion           byte = 1
+	diskMetaCodecVersion   byte = 2
+	commitMetaCodecVersion byte = 2
 )
 
 const (
@@ -25,13 +26,21 @@ type DiskMeta = fsmodel.DiskMeta
 type BranchMeta = fsmodel.BranchMeta
 
 type CommitMeta struct {
-	ID            uuid.UUID
-	ParentID      uuid.UUID
-	MergeParentID uuid.UUID
-	Kind          CommitKind
-	OwnedBytes    uint64
-	Message       string
-	CreatedAt     int64
+	ID             uuid.UUID
+	ParentID       uuid.UUID
+	MergeParentID  uuid.UUID
+	Kind           CommitKind
+	OwnedBytes     uint64
+	Message        string
+	CreatedAt      int64
+	StorageLayerID uuid.UUID
+}
+
+func (m CommitMeta) EffectiveLayerID() uuid.UUID {
+	if m.StorageLayerID != uuid.Nil {
+		return m.StorageLayerID
+	}
+	return m.ID
 }
 
 type MountMeta = fsmodel.MountMeta
@@ -243,8 +252,8 @@ func DecodeBranchMeta(b []byte) (BranchMeta, error) {
 
 func EncodeCommitMeta(m CommitMeta) []byte {
 	msgLen := len(m.Message)
-	out := make([]byte, 70+msgLen)
-	out[0] = codecVersion
+	out := make([]byte, 86+msgLen)
+	out[0] = commitMetaCodecVersion
 	copy(out[1:17], m.ID[:])
 	copy(out[17:33], m.ParentID[:])
 	copy(out[33:49], m.MergeParentID[:])
@@ -252,30 +261,45 @@ func EncodeCommitMeta(m CommitMeta) []byte {
 	binary.BigEndian.PutUint64(out[50:58], m.OwnedBytes)
 	binary.BigEndian.PutUint64(out[58:66], uint64(m.CreatedAt))
 	binary.BigEndian.PutUint32(out[66:70], uint32(msgLen))
-	copy(out[70:], m.Message)
+	copy(out[70:70+msgLen], m.Message)
+	copy(out[70+msgLen:86+msgLen], m.StorageLayerID[:])
 	return out
 }
 
 func DecodeCommitMeta(b []byte) (CommitMeta, error) {
-	if len(b) < 70 || b[0] != codecVersion {
+	if len(b) < 70 {
+		return CommitMeta{}, ErrInvalidValue
+	}
+	ver := b[0]
+	var trailingLen int
+	switch ver {
+	case codecVersion:
+		trailingLen = 0
+	case commitMetaCodecVersion:
+		trailingLen = 16
+	default:
 		return CommitMeta{}, ErrInvalidValue
 	}
 	msgLen := int(binary.BigEndian.Uint32(b[66:70]))
-	if 70+msgLen != len(b) {
+	if msgLen < 0 || 70+msgLen+trailingLen != len(b) {
 		return CommitMeta{}, ErrInvalidValue
 	}
-	var id, parentID, mergeParentID uuid.UUID
+	var id, parentID, mergeParentID, storageLayerID uuid.UUID
 	copy(id[:], b[1:17])
 	copy(parentID[:], b[17:33])
 	copy(mergeParentID[:], b[33:49])
+	if ver == commitMetaCodecVersion {
+		copy(storageLayerID[:], b[70+msgLen:86+msgLen])
+	}
 	return CommitMeta{
-		ID:            id,
-		ParentID:      parentID,
-		MergeParentID: mergeParentID,
-		Kind:          CommitKind(b[49]),
-		OwnedBytes:    binary.BigEndian.Uint64(b[50:58]),
-		CreatedAt:     int64(binary.BigEndian.Uint64(b[58:66])),
-		Message:       string(b[70:]),
+		ID:             id,
+		ParentID:       parentID,
+		MergeParentID:  mergeParentID,
+		Kind:           CommitKind(b[49]),
+		OwnedBytes:     binary.BigEndian.Uint64(b[50:58]),
+		CreatedAt:      int64(binary.BigEndian.Uint64(b[58:66])),
+		Message:        string(b[70 : 70+msgLen]),
+		StorageLayerID: storageLayerID,
 	}, nil
 }
 

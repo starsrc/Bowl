@@ -288,13 +288,13 @@ func TestPackStore_PromoteAndDeletePacks_DualTierSeparation(t *testing.T) {
 	require.NoError(t, err)
 	p1, p2 := vals1[0], vals2[0]
 
-	_, statErr := os.Stat(packFilePath(store.workDir, p1.PackID))
+	_, statErr := os.Stat(store.workPackPath(w1, p1.PackID))
 	require.NoError(t, statErr)
-	_, statErr = os.Stat(packFilePath(store.workDir, p2.PackID))
+	_, statErr = os.Stat(store.workPackPath(w2, p2.PackID))
 	require.NoError(t, statErr)
 
 	require.NoError(t, store.PromoteWorkPackToCommit(ctx, p1.PackID))
-	_, statErr = os.Stat(packFilePath(store.workDir, p1.PackID))
+	_, statErr = os.Stat(store.workPackPath(w1, p1.PackID))
 	require.ErrorIs(t, statErr, os.ErrNotExist)
 	_, statErr = os.Stat(packFilePath(store.commitDir, p1.PackID))
 	require.NoError(t, statErr)
@@ -312,7 +312,7 @@ func TestPackStore_PromoteAndDeletePacks_DualTierSeparation(t *testing.T) {
 	require.Equal(t, uint64(4096), reclaimed)
 	require.Equal(t, uint64(4096), store.PhysicalBytes())
 
-	_, statErr = os.Stat(packFilePath(store.workDir, p2.PackID))
+	_, statErr = os.Stat(store.workPackPath(w2, p2.PackID))
 	require.ErrorIs(t, statErr, os.ErrNotExist)
 }
 

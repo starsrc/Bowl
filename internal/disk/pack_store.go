@@ -59,6 +59,7 @@ func (h *packReadHandle) releaseWithErr() error {
 type workPackWriter struct {
 	workDeltaID uuid.UUID
 	packID      uuid.UUID
+	path        string
 	handle      *packReadHandle
 	offset      uint32
 	lastUsedSeq uint64
@@ -86,6 +87,7 @@ type PackStore struct {
 	workWriters        map[uuid.UUID]*workPackWriter
 	workLayerPacks     map[uuid.UUID][]uuid.UUID
 	workPacks          map[uuid.UUID]uint64
+	unscopedWorkPacks  map[uuid.UUID]struct{}
 	commitPacks        map[uuid.UUID]uint64
 	dirtyGen           uint64
 	syncedGen          uint64
@@ -105,6 +107,7 @@ type PackStore struct {
 
 	filesMu            sync.RWMutex
 	activeWriteHandles map[uuid.UUID]*packReadHandle
+	workPackPathByID   map[uuid.UUID]string
 	readFiles          map[uuid.UUID]*packReadHandle
 	readClock          []uuid.UUID
 	readClockIdx       map[uuid.UUID]int
@@ -134,9 +137,11 @@ func newPackStore(dir string, maxPackSize uint32, onDirty func()) (*PackStore, e
 		workWriters:        make(map[uuid.UUID]*workPackWriter),
 		workLayerPacks:     make(map[uuid.UUID][]uuid.UUID),
 		workPacks:          make(map[uuid.UUID]uint64),
+		unscopedWorkPacks:  make(map[uuid.UUID]struct{}),
 		commitPacks:        make(map[uuid.UUID]uint64),
 		dirtyWorkPacks:     make(map[uuid.UUID]uint64),
 		activeWriteHandles: make(map[uuid.UUID]*packReadHandle),
+		workPackPathByID:   make(map[uuid.UUID]string),
 		readFiles:          make(map[uuid.UUID]*packReadHandle),
 		readClockIdx:       make(map[uuid.UUID]int),
 		closeDone:          make(chan struct{}),
@@ -181,8 +186,48 @@ func (p *PackStore) recoverTierDir(dir string, dest map[uuid.UUID]uint64) error 
 	return nil
 }
 
+func (p *PackStore) recoverWorkDir() error {
+	entries, err := os.ReadDir(p.workDir)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		if strings.HasSuffix(name, ".tmp") {
+			if rmErr := os.Remove(filepath.Join(p.workDir, name)); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
+				return rmErr
+			}
+			continue
+		}
+		if !strings.HasSuffix(name, ".pack") {
+			continue
+		}
+		workDeltaID, packID, parseErr := parseWorkPackName(name)
+		if parseErr != nil || packID == uuid.Nil {
+			continue
+		}
+		info, infoErr := entry.Info()
+		if infoErr != nil {
+			return infoErr
+		}
+		sz := uint64(max(info.Size(), 0))
+		p.workPacks[packID] = sz
+		p.workPackPathByID[packID] = filepath.Join(p.workDir, name)
+		if workDeltaID != uuid.Nil {
+			p.workLayerPacks[workDeltaID] = append(p.workLayerPacks[workDeltaID], packID)
+		} else {
+			p.unscopedWorkPacks[packID] = struct{}{}
+		}
+		p.totalPhysicalBytes += sz
+	}
+	return nil
+}
+
 func (p *PackStore) recoverExistingPacks() error {
-	if err := p.recoverTierDir(p.workDir, p.workPacks); err != nil {
+	if err := p.recoverWorkDir(); err != nil {
 		return err
 	}
 	if err := p.recoverTierDir(p.commitDir, p.commitPacks); err != nil {
@@ -295,8 +340,22 @@ func (p *PackStore) OpenWriteFDCount() int {
 	return p.openWriteFDs
 }
 
-func (p *PackStore) workPackPath(packID uuid.UUID) string {
-	return packFilePath(p.workDir, packID)
+func (p *PackStore) workPackPath(workDeltaID, packID uuid.UUID) string {
+	return filepath.Join(p.workDir, workPackFileName(workDeltaID, packID))
+}
+
+func (p *PackStore) lookupWorkPackPath(packID uuid.UUID) string {
+	p.filesMu.RLock()
+	path := p.workPackPathByID[packID]
+	p.filesMu.RUnlock()
+	return path
+}
+
+func (p *PackStore) HasUnscopedWorkPacks() bool {
+	p.packMu.Lock()
+	has := len(p.unscopedWorkPacks) > 0
+	p.packMu.Unlock()
+	return has
 }
 
 func (p *PackStore) commitPackPath(packID uuid.UUID) string {
@@ -375,7 +434,8 @@ func (p *PackStore) openNextWorkPackLocked(workDeltaID uuid.UUID) (*workPackWrit
 	if err != nil {
 		return nil, err
 	}
-	file, err := os.OpenFile(p.workPackPath(packID), os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0o644)
+	packPath := p.workPackPath(workDeltaID, packID)
+	file, err := os.OpenFile(packPath, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0o644)
 	if err != nil {
 		return nil, err
 	}
@@ -386,6 +446,7 @@ func (p *PackStore) openNextWorkPackLocked(workDeltaID uuid.UUID) (*workPackWrit
 	w := &workPackWriter{
 		workDeltaID: workDeltaID,
 		packID:      packID,
+		path:        packPath,
 		handle:      handle,
 		offset:      0,
 		lastUsedSeq: p.writeSeq,
@@ -397,6 +458,7 @@ func (p *PackStore) openNextWorkPackLocked(workDeltaID uuid.UUID) (*workPackWrit
 
 	p.filesMu.Lock()
 	p.activeWriteHandles[packID] = handle
+	p.workPackPathByID[packID] = packPath
 	p.filesMu.Unlock()
 	return w, nil
 }
@@ -408,7 +470,7 @@ func (p *PackStore) reopenWorkWriterLocked(w *workPackWriter) error {
 	if err := p.evictLRUWriteFDLocked(w.workDeltaID); err != nil {
 		return err
 	}
-	file, err := os.OpenFile(p.workPackPath(w.packID), os.O_RDWR, 0o644)
+	file, err := os.OpenFile(w.path, os.O_RDWR, 0o644)
 	if err != nil {
 		return err
 	}
@@ -542,7 +604,6 @@ func (p *PackStore) SealAllWorkWriters() error {
 	if p.closed {
 		return ErrClosed
 	}
-	clear(p.workLayerPacks)
 	return p.closeAllWorkWritersLocked()
 }
 
@@ -619,7 +680,11 @@ func (p *PackStore) PromoteWorkPackToCommit(ctx context.Context, packID uuid.UUI
 		return err
 	}
 
-	if err := os.Rename(p.workPackPath(packID), p.commitPackPath(packID)); err != nil {
+	srcPath := p.lookupWorkPackPath(packID)
+	if srcPath == "" {
+		srcPath = packFilePath(p.workDir, packID)
+	}
+	if err := os.Rename(srcPath, p.commitPackPath(packID)); err != nil {
 		return err
 	}
 	if err := p.syncTierDir(p.commitDir); err != nil {
@@ -631,7 +696,11 @@ func (p *PackStore) PromoteWorkPackToCommit(ctx context.Context, packID uuid.UUI
 
 	p.packMu.Lock()
 	delete(p.workPacks, packID)
+	delete(p.unscopedWorkPacks, packID)
 	p.commitPacks[packID] = sz
+	p.filesMu.Lock()
+	delete(p.workPackPathByID, packID)
+	p.filesMu.Unlock()
 	if curGen, ok := p.dirtyWorkPacks[packID]; ok && curGen <= flushGen {
 		delete(p.dirtyWorkPacks, packID)
 	}
@@ -641,6 +710,195 @@ func (p *PackStore) PromoteWorkPackToCommit(ctx context.Context, packID uuid.UUI
 	p.updateDirtyAtomic()
 	p.packMu.Unlock()
 	return nil
+}
+
+type promotePackCandidate struct {
+	packID uuid.UUID
+	size   uint64
+	dirty  bool
+}
+
+func (p *PackStore) removeWorkLayerPackLocked(workDeltaID, packID uuid.UUID) {
+	list := p.workLayerPacks[workDeltaID]
+	if len(list) == 0 {
+		return
+	}
+	filtered := list[:0]
+	for _, id := range list {
+		if id != packID {
+			filtered = append(filtered, id)
+		}
+	}
+	if len(filtered) == 0 {
+		delete(p.workLayerPacks, workDeltaID)
+		return
+	}
+	p.workLayerPacks[workDeltaID] = filtered
+}
+
+func (p *PackStore) PromoteWorkLayerPacks(ctx context.Context, workDeltaID uuid.UUID, extraPackIDs []uuid.UUID) ([]uuid.UUID, error) {
+	if workDeltaID == uuid.Nil {
+		return nil, ErrInvalidValue
+	}
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+	}
+
+	p.syncMu.Lock()
+	defer p.syncMu.Unlock()
+
+	p.packMu.Lock()
+	if p.closed {
+		p.packMu.Unlock()
+		return nil, ErrClosed
+	}
+
+	var (
+		activePackID uuid.UUID
+		activeHandle *packReadHandle
+	)
+	if w, ok := p.workWriters[workDeltaID]; ok {
+		if w.handle != nil && w.handle.acquire() {
+			activePackID = w.packID
+			activeHandle = w.handle
+		}
+		closeErr := p.releaseWorkWriterHandleLocked(w)
+		delete(p.workWriters, workDeltaID)
+		if closeErr != nil {
+			p.packMu.Unlock()
+			if activeHandle != nil {
+				activeHandle.release()
+			}
+			return nil, closeErr
+		}
+	}
+
+	seen := make(map[uuid.UUID]struct{}, len(p.workLayerPacks[workDeltaID])+len(extraPackIDs))
+	candidates := make([]promotePackCandidate, 0, len(p.workLayerPacks[workDeltaID])+len(extraPackIDs))
+	addCandidate := func(packID uuid.UUID) {
+		if packID == uuid.Nil {
+			return
+		}
+		if _, dup := seen[packID]; dup {
+			return
+		}
+		sz, isWork := p.workPacks[packID]
+		if !isWork {
+			return
+		}
+		seen[packID] = struct{}{}
+		_, isDirty := p.dirtyWorkPacks[packID]
+		candidates = append(candidates, promotePackCandidate{
+			packID: packID,
+			size:   sz,
+			dirty:  isDirty,
+		})
+	}
+	for _, pid := range p.workLayerPacks[workDeltaID] {
+		addCandidate(pid)
+	}
+	for _, pid := range extraPackIDs {
+		addCandidate(pid)
+	}
+	flushGen := p.dirtyGen
+	if len(candidates) == 0 {
+		delete(p.workLayerPacks, workDeltaID)
+		p.packMu.Unlock()
+		if activeHandle != nil {
+			activeHandle.release()
+		}
+		return nil, nil
+	}
+	p.packMu.Unlock()
+
+	defer func() {
+		if activeHandle != nil {
+			activeHandle.release()
+		}
+	}()
+
+	slices.SortFunc(candidates, func(a, b promotePackCandidate) int {
+		return compareUUID(a.packID, b.packID)
+	})
+
+	for _, c := range candidates {
+		if ctx != nil {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+		}
+		if !c.dirty {
+			continue
+		}
+		var (
+			h      *packReadHandle
+			acqErr error
+		)
+		if c.packID == activePackID && activeHandle != nil {
+			h = activeHandle
+			activeHandle = nil
+		} else {
+			h, acqErr = p.acquireReadHandle(c.packID)
+			if acqErr != nil {
+				return nil, acqErr
+			}
+		}
+		syncErr := p.syncPackFile(c.packID, h.file)
+		h.release()
+		if syncErr != nil {
+			return nil, syncErr
+		}
+	}
+	if activeHandle != nil {
+		activeHandle.release()
+		activeHandle = nil
+	}
+
+	promoted := make([]uuid.UUID, 0, len(candidates))
+	for _, c := range candidates {
+		srcPath := p.lookupWorkPackPath(c.packID)
+		if srcPath == "" {
+			srcPath = p.workPackPath(workDeltaID, c.packID)
+		}
+		dstPath := p.commitPackPath(c.packID)
+		if renErr := os.Rename(srcPath, dstPath); renErr != nil {
+			return promoted, renErr
+		}
+		p.packMu.Lock()
+		delete(p.workPacks, c.packID)
+		delete(p.unscopedWorkPacks, c.packID)
+		p.commitPacks[c.packID] = c.size
+		p.removeWorkLayerPackLocked(workDeltaID, c.packID)
+		p.filesMu.Lock()
+		delete(p.workPackPathByID, c.packID)
+		p.filesMu.Unlock()
+		if curGen, ok := p.dirtyWorkPacks[c.packID]; ok && curGen <= flushGen {
+			delete(p.dirtyWorkPacks, c.packID)
+		}
+		p.updateDirtyAtomic()
+		p.packMu.Unlock()
+		promoted = append(promoted, c.packID)
+	}
+
+	if len(promoted) > 0 {
+		if err := p.syncTierDir(p.commitDir); err != nil {
+			return promoted, err
+		}
+		if err := p.syncTierDir(p.workDir); err != nil {
+			return promoted, err
+		}
+	}
+
+	p.packMu.Lock()
+	delete(p.workLayerPacks, workDeltaID)
+	if p.dirtyWorkDirGen <= flushGen {
+		p.dirtyWorkDirGen = 0
+	}
+	p.updateDirtyAtomic()
+	p.packMu.Unlock()
+	return promoted, nil
 }
 
 func (p *PackStore) AdoptCommitPack(ctx context.Context, packID uuid.UUID, r io.Reader) (uint64, error) {
@@ -829,6 +1087,10 @@ func (p *PackStore) WriteTierPacks(ctx context.Context, tier packTier, chunks []
 			p.commitPacks[pack.packID] = uint64(pack.offset)
 		} else {
 			p.workPacks[pack.packID] = uint64(pack.offset)
+			p.unscopedWorkPacks[pack.packID] = struct{}{}
+			p.filesMu.Lock()
+			p.workPackPathByID[pack.packID] = pack.dstPath
+			p.filesMu.Unlock()
 		}
 		p.totalPhysicalBytes += uint64(pack.offset)
 		p.atomicPhysical.Store(p.totalPhysicalBytes)
@@ -921,7 +1183,7 @@ func (p *PackStore) DeletePacks(workIDs, commitIDs []uuid.UUID) (uint64, error) 
 		errs          []error
 	)
 
-	removeFrom := func(dir string, ids []uuid.UUID) []uuid.UUID {
+	removeFrom := func(dir string, isWork bool, ids []uuid.UUID) []uuid.UUID {
 		var okIDs []uuid.UUID
 		for _, id := range ids {
 			if id == uuid.Nil {
@@ -933,7 +1195,13 @@ func (p *PackStore) DeletePacks(workIDs, commitIDs []uuid.UUID) (uint64, error) 
 					continue
 				}
 			}
-			if rmErr := os.Remove(packFilePath(dir, id)); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
+			targetPath := packFilePath(dir, id)
+			if isWork {
+				if indexed := p.lookupWorkPackPath(id); indexed != "" {
+					targetPath = indexed
+				}
+			}
+			if rmErr := os.Remove(targetPath); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
 				errs = append(errs, rmErr)
 				continue
 			}
@@ -942,26 +1210,45 @@ func (p *PackStore) DeletePacks(workIDs, commitIDs []uuid.UUID) (uint64, error) 
 		return okIDs
 	}
 
-	removedWork = removeFrom(p.workDir, workIDs)
-	removedCommit = removeFrom(p.commitDir, commitIDs)
+	removedWork = removeFrom(p.workDir, true, workIDs)
+	removedCommit = removeFrom(p.commitDir, false, commitIDs)
 
 	if len(removedWork) > 0 || len(removedCommit) > 0 {
 		p.packMu.Lock()
 		p.filesMu.Lock()
 		for _, id := range removedWork {
 			p.removeReadFileLocked(id)
+			delete(p.workPackPathByID, id)
 		}
 		for _, id := range removedCommit {
 			p.removeReadFileLocked(id)
 		}
 		p.filesMu.Unlock()
 
+		removedWorkSet := make(map[uuid.UUID]struct{}, len(removedWork))
 		for _, id := range removedWork {
+			removedWorkSet[id] = struct{}{}
 			delete(p.dirtyWorkPacks, id)
+			delete(p.unscopedWorkPacks, id)
 			if sz, ok := p.workPacks[id]; ok {
 				delete(p.workPacks, id)
 				reclaimed += sz
 				p.totalPhysicalBytes = saturatingSub(p.totalPhysicalBytes, sz)
+			}
+		}
+		if len(removedWorkSet) > 0 {
+			for lid, list := range p.workLayerPacks {
+				filtered := list[:0]
+				for _, pid := range list {
+					if _, removed := removedWorkSet[pid]; !removed {
+						filtered = append(filtered, pid)
+					}
+				}
+				if len(filtered) == 0 {
+					delete(p.workLayerPacks, lid)
+				} else {
+					p.workLayerPacks[lid] = filtered
+				}
 			}
 		}
 		for _, id := range removedCommit {
@@ -1251,12 +1538,14 @@ func (p *PackStore) openPackFileForRead(packID uuid.UUID) (*os.File, error) {
 		return nil, err
 	}
 
-	file, err = os.Open(p.workPackPath(packID))
-	if err == nil {
-		return file, nil
-	}
-	if !errors.Is(err, os.ErrNotExist) {
-		return nil, err
+	if workPath := p.lookupWorkPackPath(packID); workPath != "" {
+		file, err = os.Open(workPath)
+		if err == nil {
+			return file, nil
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return nil, err
+		}
 	}
 
 	file, err = os.Open(p.commitPackPath(packID))
@@ -1362,6 +1651,13 @@ func packFileName(packID uuid.UUID) string {
 	return packID.String() + ".pack"
 }
 
+func workPackFileName(workDeltaID, packID uuid.UUID) string {
+	if workDeltaID == uuid.Nil {
+		return packFileName(packID)
+	}
+	return workDeltaID.String() + "-" + packID.String() + ".pack"
+}
+
 func packFilePath(dir string, packID uuid.UUID) string {
 	return filepath.Join(dir, packFileName(packID))
 }
@@ -1379,6 +1675,34 @@ func parsePackID(name string) (uuid.UUID, error) {
 		return uuid.Nil, ErrInvalidValue
 	}
 	return id, nil
+}
+
+func parseWorkPackName(name string) (workDeltaID, packID uuid.UUID, err error) {
+	if !strings.HasSuffix(name, ".pack") {
+		return uuid.Nil, uuid.Nil, ErrInvalidValue
+	}
+	raw := strings.TrimSuffix(name, ".pack")
+	if len(raw) == 36 {
+		id, parseErr := parsePackID(name)
+		if parseErr != nil {
+			return uuid.Nil, uuid.Nil, parseErr
+		}
+		return uuid.Nil, id, nil
+	}
+	if len(raw) == 73 && raw[36] == '-' {
+		deltaRaw := raw[:36]
+		packRaw := raw[37:]
+		did, dErr := uuid.Parse(deltaRaw)
+		if dErr != nil || did == uuid.Nil || did.String() != deltaRaw {
+			return uuid.Nil, uuid.Nil, ErrInvalidValue
+		}
+		pid, pErr := uuid.Parse(packRaw)
+		if pErr != nil || pid == uuid.Nil || pid.String() != packRaw {
+			return uuid.Nil, uuid.Nil, ErrInvalidValue
+		}
+		return did, pid, nil
+	}
+	return uuid.Nil, uuid.Nil, ErrInvalidValue
 }
 
 func syncDir(dir string) error {

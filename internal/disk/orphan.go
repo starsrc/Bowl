@@ -99,17 +99,26 @@ func purgeOrphanFromLayer(batch *pebble.Batch, dk diskKeys, workDeltaID uuid.UUI
 }
 
 func (d *DiskStore) sweepOrphansInWorkLayer(batch *pebble.Batch, workDeltaID, headCommitID uuid.UUID) (freedWork, freedInodes uint64, err error) {
+	freedWork, freedInodes, _, err = d.sweepOrphansInWorkLayerExcept(batch, workDeltaID, headCommitID, nil)
+	return freedWork, freedInodes, err
+}
+
+func (d *DiskStore) sweepOrphansInWorkLayerExcept(
+	batch *pebble.Batch,
+	workDeltaID, headCommitID uuid.UUID,
+	pinnedOpenInos map[uint64]struct{},
+) (freedWork, freedInodes uint64, preserved []orphanRecord, err error) {
 	dk := d.keys
 	orphans, err := collectLayerOrphans(batch, dk, workDeltaID)
 	if err != nil || len(orphans) == 0 {
-		return 0, 0, err
+		return 0, 0, nil, err
 	}
 
 	var ancestorLayers []uuid.UUID
 	if headCommitID != uuid.Nil {
 		_, ancestorLayers, err = d.resolveCommitLayers(batch, headCommitID)
 		if err != nil {
-			return 0, 0, err
+			return 0, 0, nil, err
 		}
 	}
 	allLayers := make([]uuid.UUID, 0, 1+len(ancestorLayers))
@@ -120,27 +129,33 @@ func (d *DiskStore) sweepOrphansInWorkLayer(batch *pebble.Batch, workDeltaID, he
 		inode, getErr := overlayGetInode(batch, dk, allLayers, rec.ino)
 		if getErr == nil && inode.Nlink > 0 {
 			if delErr := batch.Delete(dk.LayerOrphanKey(workDeltaID, rec.ino), nil); delErr != nil {
-				return 0, 0, delErr
+				return 0, 0, nil, delErr
 			}
 			continue
 		}
 		if getErr != nil && !errors.Is(getErr, ErrNotFound) {
-			return 0, 0, getErr
+			return 0, 0, nil, getErr
+		}
+		if getErr == nil && len(pinnedOpenInos) > 0 {
+			if _, pinned := pinnedOpenInos[rec.ino]; pinned {
+				preserved = append(preserved, rec)
+				continue
+			}
 		}
 		var ownBytes uint64
 		if getErr == nil {
 			ownBytes, err = sumLayerDataExtentBytes(batch, dk, workDeltaID, rec.ino)
 			if err != nil {
-				return 0, 0, err
+				return 0, 0, nil, err
 			}
 			xBytes, xErr := sumAllWorkXattrBytes(batch, dk, workDeltaID, rec.ino)
 			if xErr != nil {
-				return 0, 0, xErr
+				return 0, 0, nil, xErr
 			}
 			ownBytes += xBytes
 			inAnc, ancErr := inodeExistsInAncestors(batch, dk, ancestorLayers, rec.ino)
 			if ancErr != nil {
-				return 0, 0, ancErr
+				return 0, 0, nil, ancErr
 			}
 			if !inAnc {
 				ownBytes += MetadataBaseBytes + uint64(len(inode.SymlinkTarget))
@@ -148,11 +163,11 @@ func (d *DiskStore) sweepOrphansInWorkLayer(batch *pebble.Batch, workDeltaID, he
 			}
 		}
 		if purgeErr := purgeOrphanFromLayer(batch, dk, workDeltaID, ancestorLayers, rec.ino); purgeErr != nil {
-			return 0, 0, purgeErr
+			return 0, 0, nil, purgeErr
 		}
 		freedWork += ownBytes
 	}
-	return freedWork, freedInodes, nil
+	return freedWork, freedInodes, preserved, nil
 }
 
 func (d *DiskStore) CreateTmpfile(ctx context.Context, branch string, parentIno uint64, mode, uid, gid uint32, exclusive bool) (Inode, error) {

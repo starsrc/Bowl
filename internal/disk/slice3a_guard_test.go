@@ -582,7 +582,7 @@ func TestStep14_MonotonicUUIDv7_CommitTimeMintRePrefixRenameGCAndInvalidCursors(
 		}
 		require.NotEmpty(t, exts)
 		workPackID = exts[0].Val.PackID
-		workPath := filepath.Join(diskRootDir, "packs", "work", workPackID.String()+".pack")
+		workPath := filepath.Join(diskRootDir, "packs", "work", workPackFileName(branchB.WorkDeltaID, workPackID))
 		var sErr error
 		workPackStat, sErr = os.Stat(workPath)
 		return sErr
@@ -595,7 +595,7 @@ func TestStep14_MonotonicUUIDv7_CommitTimeMintRePrefixRenameGCAndInvalidCursors(
 	commitPackStat, err := os.Stat(commitPackPath)
 	require.NoError(t, err)
 	require.True(t, os.SameFile(workPackStat, commitPackStat), "clean work pack must O(1) rename without copying payload")
-	_, err = os.Stat(filepath.Join(diskRootDir, "packs", "work", workPackID.String()+".pack"))
+	_, err = os.Stat(filepath.Join(diskRootDir, "packs", "work", workPackFileName(branchB.WorkDeltaID, workPackID)))
 	require.ErrorIs(t, err, os.ErrNotExist)
 
 	cmtA, err := node.Commit(ctx, diskID, "branch-a", "commit A second")

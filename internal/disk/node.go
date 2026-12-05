@@ -1070,7 +1070,7 @@ func (n *NodeStore) instantiateDiskStore(diskID uuid.UUID, db *pebble.DB, hooks 
 		meta:        meta,
 		inoAlloc:    n.inoAlloc,
 		branchLocks: make(map[string]*branchLockEntry),
-		commitCache: make(map[uuid.UUID]uuid.UUID),
+		commitCache: make(map[uuid.UUID]commitCacheEntry),
 		syncSem:     make(chan struct{}, 1),
 		closeCh:     make(chan struct{}),
 	}
@@ -2359,11 +2359,43 @@ func (n *NodeStore) ResetBranch(ctx context.Context, diskID uuid.UUID, branch st
 	return br, nil
 }
 
+func (n *NodeStore) ResetBranchOnline(
+	ctx context.Context,
+	diskID uuid.UUID,
+	branch string,
+	targetCommitID uuid.UUID,
+	opts ResetBranchOnlineOptions,
+) (BranchMeta, error) {
+	var br BranchMeta
+	err := n.withDiskOp(ctx, diskID, true, false, func(_ *diskEntry, ds *DiskStore) error {
+		var rErr error
+		br, rErr = ds.ResetBranchOnline(ctx, branch, targetCommitID, opts)
+		return rErr
+	})
+	if err != nil {
+		return BranchMeta{}, err
+	}
+	return br, nil
+}
+
 func (n *NodeStore) Commit(ctx context.Context, diskID uuid.UUID, branch, message string) (CommitMeta, error) {
 	var cmt CommitMeta
 	err := n.withDiskOp(ctx, diskID, true, false, func(_ *diskEntry, ds *DiskStore) error {
 		var cErr error
 		cmt, cErr = ds.Commit(ctx, branch, message)
+		return cErr
+	})
+	if err != nil {
+		return CommitMeta{}, err
+	}
+	return cmt, nil
+}
+
+func (n *NodeStore) SealOnlineCommit(ctx context.Context, diskID uuid.UUID, branch string, opts SealOnlineCommitOptions) (CommitMeta, error) {
+	var cmt CommitMeta
+	err := n.withDiskOp(ctx, diskID, true, false, func(_ *diskEntry, ds *DiskStore) error {
+		var cErr error
+		cmt, cErr = ds.SealOnlineCommit(ctx, branch, opts)
 		return cErr
 	})
 	if err != nil {

@@ -267,8 +267,12 @@ func (w *priorityWriter) close() {
 }
 
 func readFrameHeader(conn net.Conn) (FrameHeader, error) {
+	return readFrameHeaderWithDeadline(conn, time.Time{})
+}
+
+func readFrameHeaderWithDeadline(conn net.Conn, deadline time.Time) (FrameHeader, error) {
 	var hdrBuf [FrameHeaderSize]byte
-	_ = conn.SetReadDeadline(time.Time{})
+	_ = conn.SetReadDeadline(deadline)
 	if _, err := io.ReadFull(conn, hdrBuf[:]); err != nil {
 		return FrameHeader{}, err
 	}
@@ -276,6 +280,14 @@ func readFrameHeader(conn net.Conn) (FrameHeader, error) {
 }
 
 func readFramePayload(conn net.Conn, length uint32, readTimeout time.Duration) (pooledBuf, error) {
+	var deadline time.Time
+	if readTimeout > 0 {
+		deadline = time.Now().Add(readTimeout)
+	}
+	return readFramePayloadWithDeadline(conn, length, deadline)
+}
+
+func readFramePayloadWithDeadline(conn net.Conn, length uint32, deadline time.Time) (pooledBuf, error) {
 	if length == 0 {
 		return pooledBuf{}, nil
 	}
@@ -283,8 +295,8 @@ func readFramePayload(conn net.Conn, length uint32, readTimeout time.Duration) (
 		return pooledBuf{}, ErrFrameTooLarge
 	}
 	pb := getPooledBuf(int(length))
-	if readTimeout > 0 {
-		_ = conn.SetReadDeadline(time.Now().Add(readTimeout))
+	if !deadline.IsZero() {
+		_ = conn.SetReadDeadline(deadline)
 	}
 	if _, err := io.ReadFull(conn, pb.data); err != nil {
 		pb.release()

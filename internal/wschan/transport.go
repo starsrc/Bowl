@@ -39,6 +39,7 @@ type ListenConfig struct {
 	AllowInsecureTCP bool
 	TLSConfig        *tls.Config
 	SocketMode       fs.FileMode
+	PeerPolicy       *PeerPolicy
 }
 
 type DialConfig struct {
@@ -159,28 +160,29 @@ func Listen(cfg ListenConfig) (net.Listener, Endpoint, error) {
 	if err != nil {
 		return nil, Endpoint{}, err
 	}
+	var ln net.Listener
 	switch ep.Kind {
 	case TransportUnix:
-		ln, listenErr := listenUnix(ep.Path, cfg.SocketMode)
+		var listenErr error
+		ln, listenErr = listenUnix(ep.Path, cfg.SocketMode)
 		if listenErr != nil {
 			return nil, Endpoint{}, listenErr
 		}
-		return ln, ep, nil
 	case TransportVsock:
-		ln, listenErr := listenVsock(ep.CID, ep.Port)
+		var listenErr error
+		ln, listenErr = listenVsock(ep.CID, ep.Port)
 		if listenErr != nil {
 			return nil, Endpoint{}, listenErr
 		}
-		return ln, ep, nil
 	case TransportTCP:
 		if !IsLoopbackHost(ep.Host) && !cfg.AllowInsecureTCP {
 			return nil, Endpoint{}, fmt.Errorf("%w: %s", ErrInsecureTCPDenied, ep.Raw)
 		}
-		ln, listenErr := net.Listen("tcp", net.JoinHostPort(ep.Host, strconv.FormatUint(uint64(ep.Port), 10)))
+		var listenErr error
+		ln, listenErr = net.Listen("tcp", net.JoinHostPort(ep.Host, strconv.FormatUint(uint64(ep.Port), 10)))
 		if listenErr != nil {
 			return nil, Endpoint{}, listenErr
 		}
-		return ln, ep, nil
 	case TransportTLS:
 		if cfg.TLSConfig == nil || (len(cfg.TLSConfig.Certificates) == 0 && cfg.TLSConfig.GetCertificate == nil) {
 			return nil, Endpoint{}, ErrTLSRequired
@@ -193,10 +195,14 @@ func Listen(cfg ListenConfig) (net.Listener, Endpoint, error) {
 		if listenErr != nil {
 			return nil, Endpoint{}, listenErr
 		}
-		return tls.NewListener(tcpLn, tlsCfg), ep, nil
+		ln = tls.NewListener(tcpLn, tlsCfg)
 	default:
 		return nil, Endpoint{}, ErrInvalidAddr
 	}
+	if cfg.PeerPolicy != nil {
+		ln = newPeerCheckedListener(ln, *cfg.PeerPolicy)
+	}
+	return ln, ep, nil
 }
 
 func listenUnix(sockPath string, mode fs.FileMode) (net.Listener, error) {

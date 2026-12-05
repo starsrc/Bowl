@@ -18,14 +18,16 @@ func TestStep31_VsockConn_ReadWriteAddrAndDeadlines(t *testing.T) {
 	localA := vsockAddr{cid: 2, port: 5000}
 	remoteA := vsockAddr{cid: 3, port: 40001}
 	connA := &vsockConn{
-		file:   os.NewFile(uintptr(fds[0]), "vsock-test-a"),
-		local:  localA,
-		remote: remoteA,
+		file:         os.NewFile(uintptr(fds[0]), "vsock-test-a"),
+		local:        localA,
+		remote:       remoteA,
+		hasRemoteCID: true,
 	}
 	connB := &vsockConn{
-		file:   os.NewFile(uintptr(fds[1]), "vsock-test-b"),
-		local:  remoteA,
-		remote: localA,
+		file:         os.NewFile(uintptr(fds[1]), "vsock-test-b"),
+		local:        remoteA,
+		remote:       localA,
+		hasRemoteCID: true,
 	}
 	t.Cleanup(func() {
 		_ = connA.Close()
@@ -35,6 +37,10 @@ func TestStep31_VsockConn_ReadWriteAddrAndDeadlines(t *testing.T) {
 	require.Equal(t, "vsock", connA.LocalAddr().Network())
 	require.Equal(t, "vsock://2:5000", connA.LocalAddr().String())
 	require.Equal(t, "vsock://3:40001", connA.RemoteAddr().String())
+	peer, err := ExtractPeerIdentity(connA)
+	require.NoError(t, err)
+	require.True(t, peer.HasCID)
+	require.Equal(t, uint32(3), peer.CID)
 
 	n, err := connA.Write([]byte("ping-vsock"))
 	require.NoError(t, err)

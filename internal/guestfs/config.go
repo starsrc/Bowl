@@ -117,7 +117,7 @@ func ParseConfig(args []string, getenv func(string) string, stderr io.Writer) (C
 	fs := flag.NewFlagSet("bowl-guest mount-fs", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	fs.StringVar(&endpointFlag, "endpoint", "", "Host wschan endpoint (vsock://, unix://, tls://, tcp://), defaults to $"+envWschanEndpoint)
-	fs.StringVar(&diskFlag, "disk", "", "Target disk UUID (optional when host uses pre-bound per-VM grant)")
+	fs.StringVar(&diskFlag, "disk", "", "Target disk UUID (defaults to the disk bound in the capability token)")
 	fs.StringVar(&branchFlag, "branch", fsmodel.DefaultBranchName, "Target branch name")
 	fs.StringVar(&mountFlag, "mountpoint", "", "Guest mountpoint directory (or pass as positional argument)")
 	fs.StringVar(&modeFlag, "mode", "rw", "Mount mode: rw or ro")

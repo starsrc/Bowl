@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -15,6 +16,7 @@ import (
 func TestC1Step2_WSChan_GivenStaleWriterEpoch_WhenWriteCrossesIntoDisk_ThenRejectsWithErrStaleEpochAndFences(t *testing.T) {
 	node, diskID := newTestNodeAndDisk(t)
 	ctx := context.Background()
+	secret := []byte("c1-step2-wschan-guard-secret-32b")
 
 	sockDir, err := os.MkdirTemp("/tmp", "bowl-ws-c1-epoch-*")
 	require.NoError(t, err)
@@ -28,13 +30,17 @@ func TestC1Step2_WSChan_GivenStaleWriterEpoch_WhenWriteCrossesIntoDisk_ThenRejec
 		LeaseClient:    node,
 		BackendFactory: nodeBackendFactory(node),
 		DiskInfoGetter: node,
-		PreboundGrant: &Grant{
-			DiskID:     diskID,
-			Branch:     fsmodel.DefaultBranchName,
-			ReadOnly:   false,
-			AllowForce: true,
-		},
+		Authenticator:  NewHMACAuthenticator(secret, nil),
 	})
+
+	tok, err := IssueToken(secret, Grant{
+		DiskID:     diskID,
+		Branch:     fsmodel.DefaultBranchName,
+		ReadOnly:   false,
+		AllowForce: true,
+		ExpiresAt:  time.Now().Add(time.Hour),
+	})
+	require.NoError(t, err)
 
 	cli, _, err := Dial(ctx, unixAddr, ClientOptions{})
 	require.NoError(t, err)
@@ -43,6 +49,7 @@ func TestC1Step2_WSChan_GivenStaleWriterEpoch_WhenWriteCrossesIntoDisk_ThenRejec
 	_, err = cli.Mount(ctx, MountRequest{
 		DiskID: diskID,
 		Branch: fsmodel.DefaultBranchName,
+		Token:  tok,
 	})
 	require.NoError(t, err)
 

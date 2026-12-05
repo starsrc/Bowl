@@ -367,21 +367,23 @@ func TestStep35_GuestFS_MultiGuestCoherenceAndROOrphanSurvival(t *testing.T) {
 	diskUUID, err := uuid.Parse(diskID)
 	require.NoError(t, err)
 
-	rwTok, err := wschan.IssueToken([]byte(d.tokenSecret), wschan.Grant{
-		DiskID: diskUUID,
-		Branch: "main",
-	})
-	require.NoError(t, err)
-	roTok, err := wschan.IssueToken([]byte(d.tokenSecret), wschan.Grant{
-		DiskID:   diskUUID,
-		Branch:   "main",
-		ReadOnly: true,
-	})
-	require.NoError(t, err)
+	uid := uint32(os.Getuid())
+	issueGrant := func(readOnly, allowForce bool) string {
+		tok, tErr := wschan.IssueToken([]byte(d.tokenSecret), wschan.Grant{
+			DiskID:     diskUUID,
+			Branch:     "main",
+			ReadOnly:   readOnly,
+			AllowForce: allowForce,
+			PeerUID:    &uid,
+			ExpiresAt:  time.Now().Add(10 * time.Minute),
+		})
+		require.NoError(t, tErr)
+		return tok
+	}
 
-	rw := startGuestMount(t, d.wschanAddr, diskID, rwTok, "rw")
-	ro1 := startGuestMount(t, d.wschanAddr, diskID, roTok, "ro")
-	ro2 := startGuestMount(t, d.wschanAddr, diskID, roTok, "ro")
+	rw := startGuestMount(t, d.wschanAddr, diskID, issueGrant(false, false), "rw")
+	ro1 := startGuestMount(t, d.wschanAddr, diskID, issueGrant(true, false), "ro")
+	ro2 := startGuestMount(t, d.wschanAddr, diskID, issueGrant(true, false), "ro")
 
 	for _, mp := range []string{rw.mountPoint, ro1.mountPoint, ro2.mountPoint} {
 		line := mountInfoLineFor(t, mp)
@@ -474,20 +476,29 @@ func TestStep35_GuestFS_ForcePreemptionFencingAndUnauthorizedRejection(t *testin
 	diskUUID, err := uuid.Parse(diskID)
 	require.NoError(t, err)
 
-	noForceTok, err := wschan.IssueToken([]byte(d.tokenSecret), wschan.Grant{
+	noForceTok1, err := wschan.IssueToken([]byte(d.tokenSecret), wschan.Grant{
 		DiskID:     diskUUID,
 		Branch:     "main",
 		AllowForce: false,
+		ExpiresAt:  time.Now().Add(10 * time.Minute),
+	})
+	require.NoError(t, err)
+	noForceTok2, err := wschan.IssueToken([]byte(d.tokenSecret), wschan.Grant{
+		DiskID:     diskUUID,
+		Branch:     "main",
+		AllowForce: false,
+		ExpiresAt:  time.Now().Add(10 * time.Minute),
 	})
 	require.NoError(t, err)
 	forceTok, err := wschan.IssueToken([]byte(d.tokenSecret), wschan.Grant{
 		DiskID:     diskUUID,
 		Branch:     "main",
 		AllowForce: true,
+		ExpiresAt:  time.Now().Add(10 * time.Minute),
 	})
 	require.NoError(t, err)
 
-	rw1 := startGuestMount(t, d.wschanAddr, diskID, noForceTok, "rw", "--direct-io")
+	rw1 := startGuestMount(t, d.wschanAddr, diskID, noForceTok1, "rw", "--direct-io")
 
 	fOld, err := os.OpenFile(filepath.Join(rw1.mountPoint, "preempt.txt"), os.O_CREATE|os.O_RDWR, 0o644)
 	require.NoError(t, err)
@@ -503,7 +514,7 @@ func TestStep35_GuestFS_ForcePreemptionFencingAndUnauthorizedRejection(t *testin
 		"--disk", diskID,
 		"--branch", "main",
 		"--mode", "rw",
-		"--token", noForceTok,
+		"--token", noForceTok2,
 		"--force",
 		"--dial-retry", "0",
 		deniedMP,
@@ -511,6 +522,22 @@ func TestStep35_GuestFS_ForcePreemptionFencingAndUnauthorizedRejection(t *testin
 	cancel()
 	require.Error(t, deniedErr, "unauthorized --force must be rejected; output=%s", string(deniedOut))
 	require.Contains(t, string(deniedOut), "force")
+
+	replayMP := t.TempDir()
+	ctxReplay, cancelReplay := context.WithTimeout(context.Background(), 10*time.Second)
+	replayOut, replayErr := exec.CommandContext(ctxReplay, getGuestFSBin(),
+		"mount-fs",
+		"--endpoint", d.wschanAddr,
+		"--disk", diskID,
+		"--branch", "main",
+		"--mode", "rw",
+		"--token", noForceTok1,
+		"--dial-retry", "3",
+		replayMP,
+	).CombinedOutput()
+	cancelReplay()
+	require.Error(t, replayErr, "replayed single-use token must be rejected; output=%s", string(replayOut))
+	require.Contains(t, string(replayOut), "single-use")
 
 	rw2 := startGuestMount(t, d.wschanAddr, diskID, forceTok, "rw", "--force", "--direct-io")
 
@@ -548,15 +575,22 @@ func TestStep35_GuestFS_LazyUnmountUDSAbsentFallbackAndDisconnectFailClosed(t *t
 	diskUUID, err := uuid.Parse(diskID)
 	require.NoError(t, err)
 
-	rwTok, err := wschan.IssueToken([]byte(d.tokenSecret), wschan.Grant{
-		DiskID: diskUUID,
-		Branch: "main",
+	rwTok1, err := wschan.IssueToken([]byte(d.tokenSecret), wschan.Grant{
+		DiskID:    diskUUID,
+		Branch:    "main",
+		ExpiresAt: time.Now().Add(10 * time.Minute),
+	})
+	require.NoError(t, err)
+	rwTok2, err := wschan.IssueToken([]byte(d.tokenSecret), wschan.Grant{
+		DiskID:    diskUUID,
+		Branch:    "main",
+		ExpiresAt: time.Now().Add(10 * time.Minute),
 	})
 	require.NoError(t, err)
 
 	absentEnv := []string{hostuds.EnvHostSocket + "=" + filepath.Join(t.TempDir(), "nonexistent-host.sock")}
 
-	rw1 := startGuestMount(t, d.wschanAddr, diskID, rwTok, "rw", "--direct-io")
+	rw1 := startGuestMount(t, d.wschanAddr, diskID, rwTok1, "rw", "--direct-io")
 	require.NoError(t, os.WriteFile(filepath.Join(rw1.mountPoint, "held.txt"), []byte("keep-open"), 0o644))
 	heldFD, err := os.Open(filepath.Join(rw1.mountPoint, "held.txt"))
 	require.NoError(t, err)
@@ -588,7 +622,7 @@ func TestStep35_GuestFS_LazyUnmountUDSAbsentFallbackAndDisconnectFailClosed(t *t
 	}, 5*time.Second, 50*time.Millisecond)
 	_ = heldFD.Close()
 
-	rw2 := startGuestMount(t, d.wschanAddr, diskID, rwTok, "rw", "--direct-io")
+	rw2 := startGuestMount(t, d.wschanAddr, diskID, rwTok2, "rw", "--direct-io")
 	openWriteFD, err := os.OpenFile(filepath.Join(rw2.mountPoint, "before-stop.txt"), os.O_CREATE|os.O_RDWR|os.O_TRUNC, 0o644)
 	require.NoError(t, err)
 	defer func() { _ = openWriteFD.Close() }()
@@ -641,14 +675,16 @@ func TestStep35_GuestFS_TLSAndTokenWriteThroughSmoke(t *testing.T) {
 	require.NoError(t, err)
 
 	rwTok, err := wschan.IssueToken([]byte(d.tokenSecret), wschan.Grant{
-		DiskID: diskUUID,
-		Branch: "main",
+		DiskID:    diskUUID,
+		Branch:    "main",
+		ExpiresAt: time.Now().Add(10 * time.Minute),
 	})
 	require.NoError(t, err)
 	roTok, err := wschan.IssueToken([]byte(d.tokenSecret), wschan.Grant{
-		DiskID:   diskUUID,
-		Branch:   "main",
-		ReadOnly: true,
+		DiskID:    diskUUID,
+		Branch:    "main",
+		ReadOnly:  true,
+		ExpiresAt: time.Now().Add(10 * time.Minute),
 	})
 	require.NoError(t, err)
 
@@ -692,8 +728,9 @@ func TestC1Step4_GuestBinary_RawFlagsCompatHelpAndUnknownSubcommand(t *testing.T
 	require.NoError(t, err)
 
 	rwTok, err := wschan.IssueToken([]byte(d.tokenSecret), wschan.Grant{
-		DiskID: diskUUID,
-		Branch: "main",
+		DiskID:    diskUUID,
+		Branch:    "main",
+		ExpiresAt: time.Now().Add(10 * time.Minute),
 	})
 	require.NoError(t, err)
 

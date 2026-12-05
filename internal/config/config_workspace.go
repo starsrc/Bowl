@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strconv"
 	"strings"
 	"time"
 
@@ -19,6 +20,9 @@ type WorkspaceConfig struct {
 	AllowInsecureTCPVal bool          `env:"STORAGE_WSCHAN_ALLOW_INSECURE_TCP"`
 	ReadTimeoutVal      time.Duration `env:"STORAGE_WSCHAN_READ_TIMEOUT"`
 	WriteTimeoutVal     time.Duration `env:"STORAGE_WSCHAN_WRITE_TIMEOUT"`
+	MaxTokenTTLVal      time.Duration `env:"STORAGE_WSCHAN_MAX_TOKEN_TTL"`
+	PeerUIDVal          string        `env:"STORAGE_WSCHAN_PEER_UID"`
+	PeerCIDVal          string        `env:"STORAGE_WSCHAN_PEER_CID"`
 }
 
 var _ slog.LogValuer = WorkspaceConfig{}
@@ -59,12 +63,51 @@ func (c WorkspaceConfig) WriteTimeout() time.Duration {
 	return c.WriteTimeoutVal
 }
 
+func (c WorkspaceConfig) MaxTokenTTL() time.Duration {
+	if c.MaxTokenTTLVal <= 0 {
+		return wschan.DefaultMaxTokenTTL
+	}
+	return c.MaxTokenTTLVal
+}
+
+func (c WorkspaceConfig) PeerPolicy() (*wschan.PeerPolicy, error) {
+	rawUID := strings.TrimSpace(c.PeerUIDVal)
+	rawCID := strings.TrimSpace(c.PeerCIDVal)
+	if rawUID == "" && rawCID == "" {
+		return nil, nil
+	}
+	policy := &wschan.PeerPolicy{}
+	if rawUID != "" {
+		v, err := strconv.ParseUint(rawUID, 10, 32)
+		if err != nil {
+			return nil, fmt.Errorf("invalid STORAGE_WSCHAN_PEER_UID %q: must be uint32", rawUID)
+		}
+		uid := uint32(v)
+		policy.ExpectedUID = &uid
+	}
+	if rawCID != "" {
+		v, err := strconv.ParseUint(rawCID, 10, 32)
+		if err != nil {
+			return nil, fmt.Errorf("invalid STORAGE_WSCHAN_PEER_CID %q: must be uint32", rawCID)
+		}
+		cid := uint32(v)
+		policy.ExpectedCID = &cid
+	}
+	return policy, nil
+}
+
 func (c WorkspaceConfig) Validate() error {
 	if c.ReadTimeoutVal < 0 {
 		return fmt.Errorf("invalid STORAGE_WSCHAN_READ_TIMEOUT %s: must be non-negative", c.ReadTimeoutVal)
 	}
 	if c.WriteTimeoutVal < 0 {
 		return fmt.Errorf("invalid STORAGE_WSCHAN_WRITE_TIMEOUT %s: must be non-negative", c.WriteTimeoutVal)
+	}
+	if c.MaxTokenTTLVal < 0 {
+		return fmt.Errorf("invalid STORAGE_WSCHAN_MAX_TOKEN_TTL %s: must be non-negative", c.MaxTokenTTLVal)
+	}
+	if _, err := c.PeerPolicy(); err != nil {
+		return err
 	}
 
 	cert := c.TLSCert()
@@ -96,10 +139,11 @@ func (c WorkspaceConfig) Validate() error {
 		if cert == "" || key == "" {
 			return errors.New("tls:// STORAGE_WSCHAN_ADDR requires STORAGE_WSCHAN_TLS_CERT and STORAGE_WSCHAN_TLS_KEY")
 		}
-		if c.TokenSecret() == "" {
-			return errors.New("tls:// STORAGE_WSCHAN_ADDR requires STORAGE_WSCHAN_TOKEN_SECRET")
-		}
 	case wschan.TransportUnix, wschan.TransportVsock:
+	}
+
+	if c.TokenSecret() == "" {
+		return errors.New("STORAGE_WSCHAN_ADDR requires STORAGE_WSCHAN_TOKEN_SECRET")
 	}
 
 	return nil
@@ -116,5 +160,8 @@ func (c WorkspaceConfig) LogValue() slog.Value {
 		slog.Bool("allow_insecure_tcp", c.AllowInsecureTCP()),
 		slog.Duration("read_timeout", c.ReadTimeout()),
 		slog.Duration("write_timeout", c.WriteTimeout()),
+		slog.Duration("max_token_ttl", c.MaxTokenTTL()),
+		slog.String("peer_uid", strings.TrimSpace(c.PeerUIDVal)),
+		slog.String("peer_cid", strings.TrimSpace(c.PeerCIDVal)),
 	)
 }

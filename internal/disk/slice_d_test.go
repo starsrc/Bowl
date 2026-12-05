@@ -139,10 +139,16 @@ func TestStep7_GC_QuotaExemptRelocationReclaimsSpaceOnFullDisk(t *testing.T) {
 	dir := t.TempDir()
 	ctx := context.Background()
 
+	metaKeep := entryQuotaBytes("keep.bin")
+	metaDrop := entryQuotaBytes("drop.bin")
+	metaFull := entryQuotaBytes("full.bin")
+	metaExtra := entryQuotaBytes("extra.bin")
+	maxQuota := uint64(16384) + metaKeep + metaDrop + metaFull + metaExtra
+
 	disk, err := openTestDisk(testDiskOptions{
 		Dir:         dir,
 		DiskID:      "disk-gc-full",
-		MaxBytes:    16384,
+		MaxBytes:    maxQuota,
 		BlockSize:   4096,
 		MaxPackSize: 8192,
 	})
@@ -180,8 +186,8 @@ func TestStep7_GC_QuotaExemptRelocationReclaimsSpaceOnFullDisk(t *testing.T) {
 
 	statAfter, err := disk.StatFS(ctx)
 	require.NoError(t, err)
-	require.Equal(t, uint64(12288), statAfter.UsedBytes)
-	require.Equal(t, uint64(4096), statAfter.AvailBytes)
+	require.Equal(t, uint64(12288)+metaKeep+metaFull+metaExtra, statAfter.UsedBytes)
+	require.Equal(t, uint64(4096)+metaDrop, statAfter.AvailBytes)
 
 	extraPayload := bytes.Repeat([]byte{0xee}, 4096)
 	_, err = disk.Write(ctx, DefaultBranchName, fExtra.Ino, 0, extraPayload)

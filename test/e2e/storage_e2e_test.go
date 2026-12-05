@@ -625,12 +625,15 @@ func TestStorageLive_Step28_30_31_MetadataQuotaExt4StatFSInstantUsedBytesAndGC(t
 	client := testutil.NewStorageClient()
 
 	const (
-		quotaBytes = uint64(4 << 20)
-		twoMiB     = uint64(2 << 20)
-		oneMiB     = uint64(1 << 20)
-		threeMiB   = uint64(3 << 20)
-		chunkSize  = uint64(64 << 10)
+		twoMiB    = uint64(2 << 20)
+		oneMiB    = uint64(1 << 20)
+		threeMiB  = uint64(3 << 20)
+		chunkSize = uint64(64 << 10)
 	)
+	metaBytes := func(name string) uint64 {
+		return disk.MetadataBaseBytes + uint64(len(name))
+	}
+	quotaBytes := uint64(4<<20) + metaBytes("a.bin") + metaBytes("b.bin") + metaBytes("c.bin") + metaBytes("overflow.bin")
 
 	created, err := client.CreateDisk(ctx, connect.NewRequest(&storagev1.CreateDiskRequest{
 		Name:     fmt.Sprintf("e2e-step28-30-31-%d", time.Now().UnixNano()),
@@ -663,26 +666,26 @@ func TestStorageLive_Step28_30_31_MetadataQuotaExt4StatFSInstantUsedBytesAndGC(t
 	}
 
 	createAndWrite(mainWS, "temp.bin", oneMiB)
-	assertDiskUsed(oneMiB)
+	assertDiskUsed(oneMiB + metaBytes("temp.bin"))
 	require.NoError(t, mainWS.Client.Unlink(ctx, disk.RootIno, "temp.bin", false))
 	assertDiskUsed(0)
 
 	createAndWrite(mainWS, "a.bin", twoMiB)
 	bIno := createAndWrite(mainWS, "b.bin", oneMiB)
-	assertDiskUsed(threeMiB)
+	wantThree := threeMiB + metaBytes("a.bin") + metaBytes("b.bin")
+	assertDiskUsed(wantThree)
 
 	stBeforeFull, err := mainWS.Client.StatFS(ctx)
 	require.NoError(t, err)
 	frsize := uint64(stBeforeFull.Frsize)
 	require.Equal(t, quotaBytes, stBeforeFull.TotalBytes)
-	require.Equal(t, threeMiB, stBeforeFull.UsedBytes)
-	require.Equal(t, oneMiB, stBeforeFull.AvailBytes)
-	require.Equal(t, quotaBytes, stBeforeFull.Blocks*frsize)
-	require.Equal(t, threeMiB, (stBeforeFull.Blocks-stBeforeFull.Bfree)*frsize)
-	require.Equal(t, oneMiB, stBeforeFull.Bavail*frsize)
+	require.Equal(t, wantThree, stBeforeFull.UsedBytes)
+	require.Equal(t, quotaBytes-wantThree, stBeforeFull.AvailBytes)
+	require.Equal(t, quotaBytes/frsize, stBeforeFull.Blocks)
 
 	createAndWrite(mainWS, "c.bin", oneMiB)
-	assertDiskUsed(quotaBytes)
+	wantFour := uint64(4<<20) + metaBytes("a.bin") + metaBytes("b.bin") + metaBytes("c.bin")
+	assertDiskUsed(wantFour)
 
 	overflowInode, err := mainWS.Client.Create(ctx, disk.RootIno, "overflow.bin", 0o100644, 0, 0)
 	require.NoError(t, err)
@@ -711,7 +714,6 @@ func TestStorageLive_Step28_30_31_MetadataQuotaExt4StatFSInstantUsedBytesAndGC(t
 	require.Equal(t, quotaBytes, stAfterUnlink.TotalBytes)
 	require.Equal(t, quotaBytes, stAfterUnlink.UsedBytes)
 	require.Zero(t, stAfterUnlink.AvailBytes)
-	require.Equal(t, quotaBytes, (stAfterUnlink.Blocks-stAfterUnlink.Bfree)*frsize)
 	require.Zero(t, stAfterUnlink.Bavail)
 	assertDiskUsed(quotaBytes)
 

@@ -45,11 +45,13 @@ type EvictMountsResult struct {
 }
 
 type ControlSnapshot struct {
-	Disk      DiskMeta
-	UsedBytes uint64
-	Branches  []BranchMeta
-	Commits   []CommitMeta
-	Mounts    []MountMeta
+	Disk       DiskMeta
+	UsedBytes  uint64
+	UsedInodes uint64
+	MaxInodes  uint64
+	Branches   []BranchMeta
+	Commits    []CommitMeta
+	Mounts     []MountMeta
 }
 
 type Inode = fsmodel.Inode

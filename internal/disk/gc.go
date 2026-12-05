@@ -251,6 +251,7 @@ func (d *DiskStore) pruneMetadataDuringExclusiveGC(ctx context.Context, pruneCom
 	if len(prunedIDs) > 0 {
 		d.invalidateCommitCache(prunedIDs...)
 		d.releaseQuota(freedBytes)
+		_ = d.recoverUsedInodes()
 	}
 	return len(unreachable), len(expiredMounts), nil
 }

@@ -83,6 +83,7 @@ type NodeOptions struct {
 	GCIdleTTL             time.Duration
 	GCDeadRatioThreshold  float64
 	GCSparsePackLiveRatio float64
+	MaxInodes             uint64
 	Logger                *slog.Logger
 }
 
@@ -119,6 +120,7 @@ type MergeBranchResult struct {
 	UpToDate       bool
 	WriterEpoch    uint64
 	Summary        DiffSummary
+	StrippedCount  uint64
 	Branch         *BranchMeta
 	Commit         *CommitMeta
 }
@@ -173,6 +175,7 @@ type NodeStore struct {
 	gcSparsePackLiveRatio float64
 	maxOpenIdleDisks      int
 	maxOpenDisks          int
+	maxInodesOverride     uint64
 
 	disksMu       sync.RWMutex
 	disks         map[uuid.UUID]*diskEntry
@@ -379,6 +382,7 @@ func OpenNode(opts NodeOptions) (*NodeStore, error) {
 		gcSparsePackLiveRatio: sparsePackLiveRatio,
 		maxOpenIdleDisks:      opts.MaxOpenIdleDisks,
 		maxOpenDisks:          opts.MaxOpenDisks,
+		maxInodesOverride:     opts.MaxInodes,
 		disks:                 make(map[uuid.UUID]*diskEntry),
 		creatingDisks:         make(map[uuid.UUID]struct{}),
 		catalogMap:            make(map[uuid.UUID]catalogRecord),
@@ -507,6 +511,13 @@ func (n *NodeStore) calibrateDiskFromStorage(diskID uuid.UUID, marker diskMarker
 		return catalogRecord{}, nil, false, usedErr
 	}
 
+	usedInodes, inoErr := computeColdUsedInodes(db, dk)
+	if inoErr != nil {
+		n.foldClosedMetrics(db.Metrics())
+		_ = db.Close()
+		return catalogRecord{}, nil, false, inoErr
+	}
+
 	maxMountExp, mntErr := maxMountExpiresAtFromReader(db, dk)
 	if mntErr != nil {
 		n.foldClosedMetrics(db.Metrics())
@@ -524,6 +535,7 @@ func (n *NodeStore) calibrateDiskFromStorage(diskID uuid.UUID, marker diskMarker
 	rec := catalogRecord{
 		Meta:              meta,
 		UsedBytes:         used,
+		UsedInodes:        usedInodes,
 		PackPhysicalBytes: packPhys,
 		HasGarbage:        false,
 		MutatedSinceGC:    true,
@@ -838,6 +850,7 @@ func (h *DiskMaintenanceHandle) Finish(ctx context.Context, closeDisk bool) erro
 	rec := catalogRecord{
 		Meta:              meta,
 		UsedBytes:         ds.UsedBytes(),
+		UsedInodes:        ds.UsedInodes(),
 		PackPhysicalBytes: h.entry.packPhysicalBytes,
 		HasGarbage:        h.entry.hasGarbage,
 		MutatedSinceGC:    h.entry.mutatedSinceGC,
@@ -1030,7 +1043,17 @@ func (n *NodeStore) detachAndFoldOpenDB(diskID uuid.UUID, db *pebble.DB) {
 	n.metricsMu.Unlock()
 }
 
-func (n *NodeStore) instantiateDiskStore(diskID uuid.UUID, db *pebble.DB, hooks *diskPebbleHooks, meta DiskMeta, fresh bool) (*DiskStore, error) {
+func (n *NodeStore) effectiveMaxInodes(meta DiskMeta) uint64 {
+	if meta.Kind == KindRootFS {
+		return 0
+	}
+	if n.maxInodesOverride > 0 {
+		return n.maxInodesOverride
+	}
+	return DeriveMaxInodes(meta.MaxBytes)
+}
+
+func (n *NodeStore) instantiateDiskStore(diskID uuid.UUID, db *pebble.DB, hooks *diskPebbleHooks, meta DiskMeta, fresh bool, initialInodes uint64) (*DiskStore, error) {
 	if n.maxPackSize < meta.BlockSize {
 		return nil, ErrInvalid
 	}
@@ -1051,11 +1074,18 @@ func (n *NodeStore) instantiateDiskStore(diskID uuid.UUID, db *pebble.DB, hooks 
 		syncSem:     make(chan struct{}, 1),
 		closeCh:     make(chan struct{}),
 	}
+	if n.maxInodesOverride > 0 {
+		ds.maxInodesOverride.Store(n.maxInodesOverride)
+	}
 
 	if fresh {
 		ds.usedBytes.Store(0)
+		ds.usedInodes.Store(initialInodes)
 	} else {
 		if err := ds.recoverUsedBytes(); err != nil {
+			return nil, err
+		}
+		if err := ds.recoverUsedInodes(); err != nil {
 			return nil, err
 		}
 	}
@@ -1180,7 +1210,7 @@ func (n *NodeStore) openDiskLocked(entry *diskEntry) (*DiskStore, error) {
 		return nil, err
 	}
 
-	ds, err := n.instantiateDiskStore(entry.id, db, hooks, meta, false)
+	ds, err := n.instantiateDiskStore(entry.id, db, hooks, meta, false, 0)
 	if err != nil {
 		n.foldClosedMetrics(db.Metrics())
 		_ = db.Close()
@@ -1225,6 +1255,7 @@ func (n *NodeStore) closeDiskLocked(entry *diskEntry) error {
 
 	finalMeta := ds.DiskMeta()
 	finalUsed := ds.UsedBytes()
+	finalUsedInodes := ds.UsedInodes()
 	finalPackPhys := ds.PackPhysicalBytes()
 	finalHasGarbage := entry.hasGarbage || ds.hasGCGarbage()
 	finalMutated := entry.mutatedSinceGC || ds.mutatedForGC.Load()
@@ -1259,6 +1290,7 @@ func (n *NodeStore) closeDiskLocked(entry *diskEntry) error {
 		rec := catalogRecord{
 			Meta:              finalMeta,
 			UsedBytes:         finalUsed,
+			UsedInodes:        finalUsedInodes,
 			PackPhysicalBytes: finalPackPhys,
 			HasGarbage:        finalHasGarbage,
 			MutatedSinceGC:    finalMutated,
@@ -1309,6 +1341,7 @@ func (n *NodeStore) pushCatalogSnapshotBestEffort(entry *diskEntry, ds *DiskStor
 	rec := catalogRecord{
 		Meta:              ds.DiskMeta(),
 		UsedBytes:         ds.UsedBytes(),
+		UsedInodes:        ds.UsedInodes(),
 		PackPhysicalBytes: ds.PackPhysicalBytes(),
 		HasGarbage:        hasGarbage,
 		MutatedSinceGC:    mutatedSinceGC,
@@ -1672,7 +1705,7 @@ func (n *NodeStore) CreateEmptySyncDiskWithOptions(ctx context.Context, diskID u
 		return DiskInfo{}, setErr
 	}
 
-	ds, err := n.instantiateDiskStore(diskID, db, hooks, meta, true)
+	ds, err := n.instantiateDiskStore(diskID, db, hooks, meta, true, 0)
 	if err != nil {
 		_ = db.Close()
 		_ = os.RemoveAll(diskDir)
@@ -1711,8 +1744,10 @@ func (n *NodeStore) CreateEmptySyncDiskWithOptions(ctx context.Context, diskID u
 	}
 
 	return DiskInfo{
-		DiskMeta:  meta,
-		UsedBytes: 0,
+		DiskMeta:   meta,
+		UsedBytes:  0,
+		UsedInodes: ds.UsedInodes(),
+		MaxInodes:  ds.MaxInodes(),
 	}, nil
 }
 
@@ -1866,7 +1901,11 @@ func (n *NodeStore) createDiskWithIDAndOptions(ctx context.Context, diskID uuid.
 		return DiskInfo{}, commitErr
 	}
 
-	ds, err := n.instantiateDiskStore(diskID, db, hooks, meta, true)
+	var initialInodes uint64
+	if opts.Kind == KindWorkspace {
+		initialInodes = 1
+	}
+	ds, err := n.instantiateDiskStore(diskID, db, hooks, meta, true, initialInodes)
 	if err != nil {
 		_ = db.Close()
 		_ = os.RemoveAll(diskDir)
@@ -1897,8 +1936,10 @@ func (n *NodeStore) createDiskWithIDAndOptions(ctx context.Context, diskID uuid.
 	}
 
 	return DiskInfo{
-		DiskMeta:  meta,
-		UsedBytes: 0,
+		DiskMeta:   meta,
+		UsedBytes:  0,
+		UsedInodes: ds.UsedInodes(),
+		MaxInodes:  ds.MaxInodes(),
 	}, nil
 }
 
@@ -1911,16 +1952,20 @@ func (n *NodeStore) readDiskInfoEntry(entry *diskEntry) (info DiskInfo, ok bool,
 	}
 	if entry.store != nil {
 		return DiskInfo{
-			DiskMeta:  entry.store.DiskMeta(),
-			UsedBytes: entry.store.UsedBytes(),
+			DiskMeta:   entry.store.DiskMeta(),
+			UsedBytes:  entry.store.UsedBytes(),
+			UsedInodes: entry.store.UsedInodes(),
+			MaxInodes:  entry.store.MaxInodes(),
 		}, true, nil
 	}
 
 	catRec, hasCat := n.lookupCatalogProjection(entry.id)
 	if hasCat && entry.markerClean && entry.markerEpoch == catRec.Epoch && verifyDiskCleanMarker(n.diskDir(entry.id), entry.markerEpoch) {
 		return DiskInfo{
-			DiskMeta:  catRec.Meta,
-			UsedBytes: catRec.UsedBytes,
+			DiskMeta:   catRec.Meta,
+			UsedBytes:  catRec.UsedBytes,
+			UsedInodes: catRec.UsedInodes,
+			MaxInodes:  n.effectiveMaxInodes(catRec.Meta),
 		}, true, nil
 	}
 
@@ -1946,8 +1991,10 @@ func (n *NodeStore) readDiskInfoEntry(entry *diskEntry) (info DiskInfo, ok bool,
 	entry.idleSinceNano = max(entry.idleSinceNano, calEntry.idleSinceNano)
 	n.upsertCatalogProjection(entry.id, rec)
 	return DiskInfo{
-		DiskMeta:  rec.Meta,
-		UsedBytes: rec.UsedBytes,
+		DiskMeta:   rec.Meta,
+		UsedBytes:  rec.UsedBytes,
+		UsedInodes: rec.UsedInodes,
+		MaxInodes:  n.effectiveMaxInodes(rec.Meta),
 	}, true, nil
 }
 
@@ -2094,8 +2141,10 @@ func (n *NodeStore) UpdateDisk(ctx context.Context, diskID uuid.UUID, name *stri
 			return uErr
 		}
 		out = DiskInfo{
-			DiskMeta:  meta,
-			UsedBytes: ds.UsedBytes(),
+			DiskMeta:   meta,
+			UsedBytes:  ds.UsedBytes(),
+			UsedInodes: ds.UsedInodes(),
+			MaxInodes:  ds.MaxInodes(),
 		}
 		return nil
 	})
@@ -2125,8 +2174,10 @@ func (n *NodeStore) BindSync(ctx context.Context, diskID uuid.UUID, bound bool) 
 		entry.syncBound = meta.SyncBound
 		entry.mu.Unlock()
 		out = DiskInfo{
-			DiskMeta:  meta,
-			UsedBytes: ds.UsedBytes(),
+			DiskMeta:   meta,
+			UsedBytes:  ds.UsedBytes(),
+			UsedInodes: ds.UsedInodes(),
+			MaxInodes:  ds.MaxInodes(),
 		}
 		return nil
 	})
@@ -2441,6 +2492,7 @@ func (n *NodeStore) MergeBranch(ctx context.Context, diskID uuid.UUID, opts Merg
 			UpToDate:       res.UpToDate,
 			WriterEpoch:    res.WriterEpoch,
 			Summary:        res.Summary,
+			StrippedCount:  res.StrippedCount,
 		}
 		if opts.DryRun {
 			return nil

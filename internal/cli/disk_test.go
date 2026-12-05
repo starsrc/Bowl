@@ -150,7 +150,8 @@ func TestDiskCreate_GivenValidSizeAndBowlTokenEnv_CreatesDiskInQuietAndJSONModes
 	require.Equal(t, uint64(2<<30), dj.MaxBytes)
 	require.NotContains(t, jsonOut, "parent_disk_id")
 	require.NotContains(t, jsonOut, "root_ino")
-	require.NotContains(t, jsonOut, "used_inodes")
+	require.Contains(t, jsonOut, "used_inodes")
+	require.Contains(t, jsonOut, "max_inodes")
 }
 
 func TestDiskGet_GivenSeededDisk_RendersGitModelFieldsAndViewAlias(t *testing.T) {
@@ -166,7 +167,8 @@ func TestDiskGet_GivenSeededDisk_RendersGitModelFieldsAndViewAlias(t *testing.T)
 	require.Contains(t, out, "Default Branch: main")
 	require.NotContains(t, out, "Parent Disk:")
 	require.NotContains(t, out, "Root Ino:")
-	require.NotContains(t, out, "Used Inodes:")
+	require.Contains(t, out, "Used Inodes:")
+	require.Contains(t, out, "Max Inodes:")
 
 	code, jsonOut, errOut := runCLIWithRuntime(rt, "disk", "get", testDiskID1, "--json")
 	require.Equal(t, 0, code)

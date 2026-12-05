@@ -1388,6 +1388,8 @@ type Disk struct {
 	SyncBound        bool                   `protobuf:"varint,8,opt,name=sync_bound,json=syncBound,proto3" json:"sync_bound,omitempty"`
 	Kind             DiskKind               `protobuf:"varint,9,opt,name=kind,proto3,enum=storage.v1.DiskKind" json:"kind,omitempty"`
 	VirtualSizeBytes uint64                 `protobuf:"varint,10,opt,name=virtual_size_bytes,json=virtualSizeBytes,proto3" json:"virtual_size_bytes,omitempty"`
+	UsedInodes       uint64                 `protobuf:"varint,11,opt,name=used_inodes,json=usedInodes,proto3" json:"used_inodes,omitempty"`
+	MaxInodes        uint64                 `protobuf:"varint,12,opt,name=max_inodes,json=maxInodes,proto3" json:"max_inodes,omitempty"`
 	unknownFields    protoimpl.UnknownFields
 	sizeCache        protoimpl.SizeCache
 }
@@ -1488,6 +1490,20 @@ func (x *Disk) GetKind() DiskKind {
 func (x *Disk) GetVirtualSizeBytes() uint64 {
 	if x != nil {
 		return x.VirtualSizeBytes
+	}
+	return 0
+}
+
+func (x *Disk) GetUsedInodes() uint64 {
+	if x != nil {
+		return x.UsedInodes
+	}
+	return 0
+}
+
+func (x *Disk) GetMaxInodes() uint64 {
+	if x != nil {
+		return x.MaxInodes
 	}
 	return 0
 }
@@ -4012,6 +4028,7 @@ type MergeBranchRequest struct {
 	DryRun         bool                     `protobuf:"varint,6,opt,name=dry_run,json=dryRun,proto3" json:"dry_run,omitempty"`
 	NoFastForward  bool                     `protobuf:"varint,7,opt,name=no_fast_forward,json=noFastForward,proto3" json:"no_fast_forward,omitempty"`
 	Message        string                   `protobuf:"bytes,8,opt,name=message,proto3" json:"message,omitempty"`
+	StripPrivBits  bool                     `protobuf:"varint,9,opt,name=strip_priv_bits,json=stripPrivBits,proto3" json:"strip_priv_bits,omitempty"`
 	unknownFields  protoimpl.UnknownFields
 	sizeCache      protoimpl.SizeCache
 }
@@ -4102,6 +4119,13 @@ func (x *MergeBranchRequest) GetMessage() string {
 	return ""
 }
 
+func (x *MergeBranchRequest) GetStripPrivBits() bool {
+	if x != nil {
+		return x.StripPrivBits
+	}
+	return false
+}
+
 // MergeBranchResponse returns the merge outcome, updated branch/commit, or conflict report.
 type MergeBranchResponse struct {
 	state          protoimpl.MessageState `protogen:"open.v1"`
@@ -4113,6 +4137,7 @@ type MergeBranchResponse struct {
 	Branch         *Branch                `protobuf:"bytes,6,opt,name=branch,proto3,oneof" json:"branch,omitempty"`
 	Commit         *Commit                `protobuf:"bytes,7,opt,name=commit,proto3,oneof" json:"commit,omitempty"`
 	ConflictReport *MergeConflictReport   `protobuf:"bytes,8,opt,name=conflict_report,json=conflictReport,proto3,oneof" json:"conflict_report,omitempty"`
+	StrippedCount  uint64                 `protobuf:"varint,9,opt,name=stripped_count,json=strippedCount,proto3" json:"stripped_count,omitempty"`
 	unknownFields  protoimpl.UnknownFields
 	sizeCache      protoimpl.SizeCache
 }
@@ -4201,6 +4226,13 @@ func (x *MergeBranchResponse) GetConflictReport() *MergeConflictReport {
 		return x.ConflictReport
 	}
 	return nil
+}
+
+func (x *MergeBranchResponse) GetStrippedCount() uint64 {
+	if x != nil {
+		return x.StrippedCount
+	}
+	return 0
 }
 
 // ResurrectedBranch records a branch recreated on one side during SyncDisk reconciliation.
@@ -4919,7 +4951,7 @@ const file_storage_v1_storage_proto_rawDesc = "" +
 	"\x05mtime\x18\n" +
 	" \x01(\v2\x1a.google.protobuf.TimestampB\x06\xbaH\x03\xc8\x01\x01R\x05mtime\x128\n" +
 	"\x05ctime\x18\v \x01(\v2\x1a.google.protobuf.TimestampB\x06\xbaH\x03\xc8\x01\x01R\x05ctime\x12!\n" +
-	"\x05flags\x18\f \x01(\rB\v\xbaH\b*\x06\x18\xff\xff\xff\xff\aR\x05flags\"\xf8\a\n" +
+	"\x05flags\x18\f \x01(\rB\v\xbaH\b*\x06\x18\xff\xff\xff\xff\aR\x05flags\"\xda\b\n" +
 	"\x04Disk\x12\x88\x01\n" +
 	"\adisk_id\x18\x01 \x01(\tBo\xbaHl\xba\x01d\n" +
 	"\x14disk_disk_id_not_nil\x12\x1cdisk_id must not be nil UUID\x1a.this != '00000000-0000-0000-0000-000000000000'r\x03\xb0\x01\x01R\x06diskId\x12g\n" +
@@ -4940,7 +4972,13 @@ const file_storage_v1_storage_proto_rawDesc = "" +
 	"\x04kind\x18\t \x01(\x0e2\x14.storage.v1.DiskKindB\b\xbaH\x05\x82\x01\x02\x10\x01R\x04kind\x12=\n" +
 	"\x12virtual_size_bytes\x18\n" +
 	" \x01(\x04B\x0f\xbaH\f2\n" +
-	"\x18\xff\xff\xff\xff\xff\xff\xff\xff\x7fR\x10virtualSizeBytes:\xfd\x01\xbaH\xf9\x01\x1a\xf6\x01\n" +
+	"\x18\xff\xff\xff\xff\xff\xff\xff\xff\x7fR\x10virtualSizeBytes\x120\n" +
+	"\vused_inodes\x18\v \x01(\x04B\x0f\xbaH\f2\n" +
+	"\x18\xff\xff\xff\xff\xff\xff\xff\xff\x7fR\n" +
+	"usedInodes\x12.\n" +
+	"\n" +
+	"max_inodes\x18\f \x01(\x04B\x0f\xbaH\f2\n" +
+	"\x18\xff\xff\xff\xff\xff\xff\xff\xff\x7fR\tmaxInodes:\xfd\x01\xbaH\xf9\x01\x1a\xf6\x01\n" +
 	"\x18disk_rootfs_virtual_size\x12]virtual_size_bytes must be >= 4096 and 512-byte aligned for DISK_KIND_ROOTFS, and 0 otherwise\x1a{this.kind == 2 ? (this.virtual_size_bytes >= 4096u && this.virtual_size_bytes % 512u == 0u) : this.virtual_size_bytes == 0u\"\xe3\x04\n" +
 	"\x06Branch\x12\x8a\x01\n" +
 	"\adisk_id\x18\x01 \x01(\tBq\xbaHn\xba\x01f\n" +
@@ -5188,7 +5226,7 @@ const file_storage_v1_storage_proto_rawDesc = "" +
 	"\rlca_commit_id\x18\x01 \x01(\tR\vlcaCommitId\x12'\n" +
 	"\x0ftotal_conflicts\x18\x02 \x01(\x04R\x0etotalConflicts\x127\n" +
 	"\tconflicts\x18\x03 \x03(\v2\x19.storage.v1.MergeConflictR\tconflicts\x12/\n" +
-	"\x13conflicts_truncated\x18\x04 \x01(\bR\x12conflictsTruncated\"\x80\t\n" +
+	"\x13conflicts_truncated\x18\x04 \x01(\bR\x12conflictsTruncated\"\xa8\t\n" +
 	"\x12MergeBranchRequest\x12\x90\x01\n" +
 	"\adisk_id\x18\x01 \x01(\tBw\xbaHt\xba\x01l\n" +
 	"\x1cmerge_branch_disk_id_not_nil\x12\x1cdisk_id must not be nil UUID\x1a.this != '00000000-0000-0000-0000-000000000000'r\x03\xb0\x01\x01R\x06diskId\x12\x80\x01\n" +
@@ -5202,11 +5240,12 @@ const file_storage_v1_storage_proto_rawDesc = "" +
 	"\adry_run\x18\x06 \x01(\bR\x06dryRun\x12&\n" +
 	"\x0fno_fast_forward\x18\a \x01(\bR\rnoFastForward\x12u\n" +
 	"\amessage\x18\b \x01(\tB[\xbaHX\xba\x01P\n" +
-	"\x15commit_message_no_nul\x12\x1fmessage cannot contain NUL byte\x1a\x16!this.contains('\\x00')r\x03(\x80 R\amessage\x1a\\\n" +
+	"\x15commit_message_no_nul\x12\x1fmessage cannot contain NUL byte\x1a\x16!this.contains('\\x00')r\x03(\x80 R\amessage\x12&\n" +
+	"\x0fstrip_priv_bits\x18\t \x01(\bR\rstripPrivBits\x1a\\\n" +
 	"\x13PathStrategiesEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12/\n" +
 	"\x05value\x18\x02 \x01(\x0e2\x19.storage.v1.MergeStrategyR\x05value:\x028\x01:\x8a\x01\xbaH\x86\x01\x1a\x83\x01\n" +
-	"$merge_branch_source_not_equal_target\x121source_branch and target_branch must be different\x1a(this.source_branch != this.target_branch\"\x95\x03\n" +
+	"$merge_branch_source_not_equal_target\x121source_branch and target_branch must be different\x1a(this.source_branch != this.target_branch\"\xbc\x03\n" +
 	"\x13MergeBranchResponse\x12\"\n" +
 	"\rlca_commit_id\x18\x01 \x01(\tR\vlcaCommitId\x12\x1b\n" +
 	"\tcommit_id\x18\x02 \x01(\tR\bcommitId\x12!\n" +
@@ -5216,7 +5255,8 @@ const file_storage_v1_storage_proto_rawDesc = "" +
 	"\fwriter_epoch\x18\x05 \x01(\x04R\vwriterEpoch\x12/\n" +
 	"\x06branch\x18\x06 \x01(\v2\x12.storage.v1.BranchH\x00R\x06branch\x88\x01\x01\x12/\n" +
 	"\x06commit\x18\a \x01(\v2\x12.storage.v1.CommitH\x01R\x06commit\x88\x01\x01\x12M\n" +
-	"\x0fconflict_report\x18\b \x01(\v2\x1f.storage.v1.MergeConflictReportH\x02R\x0econflictReport\x88\x01\x01B\t\n" +
+	"\x0fconflict_report\x18\b \x01(\v2\x1f.storage.v1.MergeConflictReportH\x02R\x0econflictReport\x88\x01\x01\x12%\n" +
+	"\x0estripped_count\x18\t \x01(\x04R\rstrippedCountB\t\n" +
 	"\a_branchB\t\n" +
 	"\a_commitB\x12\n" +
 	"\x10_conflict_report\"\xba\x01\n" +

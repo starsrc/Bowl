@@ -31,9 +31,11 @@ type SetAttrReq = fsmodel.SetAttrReq
 type RenameReq = fsmodel.RenameReq
 
 type opQuotaTracker struct {
-	disk     *DiskStore
-	reserved uint64
-	released uint64
+	disk           *DiskStore
+	reserved       uint64
+	released       uint64
+	reservedInodes uint64
+	releasedInodes uint64
 }
 
 func (q *opQuotaTracker) reserve(delta uint64) error {
@@ -57,10 +59,35 @@ func (q *opQuotaTracker) release(delta uint64) {
 	q.released += delta
 }
 
+func (q *opQuotaTracker) reserveInodes(delta uint64) error {
+	if delta == 0 {
+		return nil
+	}
+	if delta <= q.releasedInodes {
+		q.releasedInodes -= delta
+		return nil
+	}
+	extra := delta - q.releasedInodes
+	if err := q.disk.reserveInodes(extra); err != nil {
+		return err
+	}
+	q.releasedInodes = 0
+	q.reservedInodes += extra
+	return nil
+}
+
+func (q *opQuotaTracker) releaseInodes(delta uint64) {
+	q.releasedInodes += delta
+}
+
 func (q *opQuotaTracker) onCommit() {
 	if q.released > 0 {
 		q.disk.releaseQuota(q.released)
 		q.released = 0
+	}
+	if q.releasedInodes > 0 {
+		q.disk.releaseInodes(q.releasedInodes)
+		q.releasedInodes = 0
 	}
 }
 
@@ -70,6 +97,11 @@ func (q *opQuotaTracker) onRollback() {
 		q.reserved = 0
 	}
 	q.released = 0
+	if q.reservedInodes > 0 {
+		q.disk.releaseInodes(q.reservedInodes)
+		q.reservedInodes = 0
+	}
+	q.releasedInodes = 0
 }
 
 func (d *DiskStore) execBranchOp(
@@ -187,7 +219,7 @@ func (d *DiskStore) Mkdir(ctx context.Context, branch string, parentIno uint64, 
 	normMode := ModeDir | (mode & ModePermMask)
 
 	var child Inode
-	err := d.execBranchWrite(ctx, branch, func(batch *pebble.Batch, _ *opQuotaTracker, bm BranchMeta, cursor *branchLayerCursor) error {
+	err := d.execBranchWrite(ctx, branch, func(batch *pebble.Batch, quota *opQuotaTracker, bm BranchMeta, cursor *branchLayerCursor) error {
 		dk := d.keys
 		parent, err := cursor.getInode(parentIno)
 		if err != nil {
@@ -206,6 +238,14 @@ func (d *DiskStore) Mkdir(ctx context.Context, branch string, parentIno uint64, 
 		}
 		if parent.Nlink >= MaxNlink {
 			return ErrTooManyLinks
+		}
+
+		charge := entryQuotaBytes(name)
+		if resErr := quota.reserve(charge); resErr != nil {
+			return resErr
+		}
+		if resErr := quota.reserveInodes(1); resErr != nil {
+			return resErr
 		}
 
 		inoNum, err := d.allocIno()
@@ -253,7 +293,11 @@ func (d *DiskStore) Mkdir(ctx context.Context, branch string, parentIno uint64, 
 			return setErr
 		}
 		ent := Entry{Ino: child.Ino, Mode: child.Mode}
-		return batch.Set(dk.LayerEntryKey(work, parentIno, []byte(name)), EncodeLiveEnvelope(EncodeEntry(ent)), nil)
+		if setErr := batch.Set(dk.LayerEntryKey(work, parentIno, []byte(name)), EncodeLiveEnvelope(EncodeEntry(ent)), nil); setErr != nil {
+			return setErr
+		}
+		bm.WorkOwnedBytes += charge
+		return batch.Set(dk.MetaBranchKey(bm.Name), EncodeBranchMeta(bm), nil)
 	})
 	if err != nil {
 		return Inode{}, err
@@ -281,7 +325,7 @@ func (d *DiskStore) Create(ctx context.Context, branch string, parentIno uint64,
 	normMode := ModeRegular | (mode & ModePermMask)
 
 	var child Inode
-	err := d.execBranchWrite(ctx, branch, func(batch *pebble.Batch, _ *opQuotaTracker, bm BranchMeta, cursor *branchLayerCursor) error {
+	err := d.execBranchWrite(ctx, branch, func(batch *pebble.Batch, quota *opQuotaTracker, bm BranchMeta, cursor *branchLayerCursor) error {
 		dk := d.keys
 		parent, err := cursor.getInode(parentIno)
 		if err != nil {
@@ -297,6 +341,14 @@ func (d *DiskStore) Create(ctx context.Context, branch string, parentIno uint64,
 			return ErrExist
 		} else if !errors.Is(entryErr, ErrNotFound) {
 			return entryErr
+		}
+
+		charge := entryQuotaBytes(name)
+		if resErr := quota.reserve(charge); resErr != nil {
+			return resErr
+		}
+		if resErr := quota.reserveInodes(1); resErr != nil {
+			return resErr
 		}
 
 		inoNum, err := d.allocIno()
@@ -340,7 +392,11 @@ func (d *DiskStore) Create(ctx context.Context, branch string, parentIno uint64,
 			return setErr
 		}
 		ent := Entry{Ino: child.Ino, Mode: child.Mode}
-		return batch.Set(dk.LayerEntryKey(work, parentIno, []byte(name)), EncodeLiveEnvelope(EncodeEntry(ent)), nil)
+		if setErr := batch.Set(dk.LayerEntryKey(work, parentIno, []byte(name)), EncodeLiveEnvelope(EncodeEntry(ent)), nil); setErr != nil {
+			return setErr
+		}
+		bm.WorkOwnedBytes += charge
+		return batch.Set(dk.MetaBranchKey(bm.Name), EncodeBranchMeta(bm), nil)
 	})
 	if err != nil {
 		return Inode{}, err
@@ -360,7 +416,7 @@ func (d *DiskStore) Symlink(ctx context.Context, branch string, parentIno uint64
 	}
 
 	var child Inode
-	err := d.execBranchWrite(ctx, branch, func(batch *pebble.Batch, _ *opQuotaTracker, bm BranchMeta, cursor *branchLayerCursor) error {
+	err := d.execBranchWrite(ctx, branch, func(batch *pebble.Batch, quota *opQuotaTracker, bm BranchMeta, cursor *branchLayerCursor) error {
 		dk := d.keys
 		parent, err := cursor.getInode(parentIno)
 		if err != nil {
@@ -376,6 +432,14 @@ func (d *DiskStore) Symlink(ctx context.Context, branch string, parentIno uint64
 			return ErrExist
 		} else if !errors.Is(entryErr, ErrNotFound) {
 			return entryErr
+		}
+
+		charge := entryQuotaBytes(name) + uint64(len(target))
+		if resErr := quota.reserve(charge); resErr != nil {
+			return resErr
+		}
+		if resErr := quota.reserveInodes(1); resErr != nil {
+			return resErr
 		}
 
 		inoNum, err := d.allocIno()
@@ -421,7 +485,11 @@ func (d *DiskStore) Symlink(ctx context.Context, branch string, parentIno uint64
 			return setErr
 		}
 		ent := Entry{Ino: child.Ino, Mode: child.Mode}
-		return batch.Set(dk.LayerEntryKey(work, parentIno, []byte(name)), EncodeLiveEnvelope(EncodeEntry(ent)), nil)
+		if setErr := batch.Set(dk.LayerEntryKey(work, parentIno, []byte(name)), EncodeLiveEnvelope(EncodeEntry(ent)), nil); setErr != nil {
+			return setErr
+		}
+		bm.WorkOwnedBytes += charge
+		return batch.Set(dk.MetaBranchKey(bm.Name), EncodeBranchMeta(bm), nil)
 	})
 	if err != nil {
 		return Inode{}, err
@@ -438,7 +506,7 @@ func (d *DiskStore) Link(ctx context.Context, branch string, ino, newParentIno u
 	}
 
 	var out Inode
-	err := d.execBranchWrite(ctx, branch, func(batch *pebble.Batch, _ *opQuotaTracker, bm BranchMeta, cursor *branchLayerCursor) error {
+	err := d.execBranchWrite(ctx, branch, func(batch *pebble.Batch, quota *opQuotaTracker, bm BranchMeta, cursor *branchLayerCursor) error {
 		dk := d.keys
 		parent, err := cursor.getInode(newParentIno)
 		if err != nil {
@@ -483,6 +551,14 @@ func (d *DiskStore) Link(ctx context.Context, branch string, ino, newParentIno u
 			return entryErr
 		}
 
+		charge := entryQuotaBytes(newName)
+		if promoteOrphan {
+			charge = uint64(len(newName))
+		}
+		if resErr := quota.reserve(charge); resErr != nil {
+			return resErr
+		}
+
 		wasEverLinked := target.Flags&InodeFlagEverLinked != 0
 		nowNano := d.now().UnixNano()
 		if promoteOrphan {
@@ -518,14 +594,21 @@ func (d *DiskStore) Link(ctx context.Context, branch string, ino, newParentIno u
 		}
 		out = target
 		if promoteOrphan {
-			return batch.Delete(dk.LayerOrphanKey(work, target.Ino), nil)
-		}
-		if !wasEverLinked && target.ParentIno != 0 {
-			if setErr := batch.Set(dk.LayerParentKey(work, target.Ino, target.ParentIno), EncodeLiveEnvelope(nil), nil); setErr != nil {
+			if delErr := batch.Delete(dk.LayerOrphanKey(work, target.Ino), nil); delErr != nil {
+				return delErr
+			}
+		} else {
+			if !wasEverLinked && target.ParentIno != 0 {
+				if setErr := batch.Set(dk.LayerParentKey(work, target.Ino, target.ParentIno), EncodeLiveEnvelope(nil), nil); setErr != nil {
+					return setErr
+				}
+			}
+			if setErr := batch.Set(dk.LayerParentKey(work, target.Ino, newParentIno), EncodeLiveEnvelope(nil), nil); setErr != nil {
 				return setErr
 			}
 		}
-		return batch.Set(dk.LayerParentKey(work, target.Ino, newParentIno), EncodeLiveEnvelope(nil), nil)
+		bm.WorkOwnedBytes += charge
+		return batch.Set(dk.MetaBranchKey(bm.Name), EncodeBranchMeta(bm), nil)
 	})
 	if err != nil {
 		return Inode{}, err
@@ -582,13 +665,6 @@ func (d *DiskStore) Unlink(ctx context.Context, branch string, parentIno uint64,
 			return err
 		}
 
-		if setErr := batch.Set(dk.LayerEntryKey(work, parentIno, []byte(name)), EncodeTombstone(), nil); setErr != nil {
-			return setErr
-		}
-		if setErr := batch.Set(dk.LayerInodeKey(work, parent.Ino), EncodeLiveEnvelope(parentRaw), nil); setErr != nil {
-			return setErr
-		}
-
 		preserveOrphan := openInClient
 		if target.Nlink <= 1 && !preserveOrphan {
 			hasActiveRO, roErr := hasActiveROMountOnReader(batch, dk, bm.Name, nowNano)
@@ -598,6 +674,19 @@ func (d *DiskStore) Unlink(ctx context.Context, branch string, parentIno uint64,
 			preserveOrphan = hasActiveRO
 		}
 
+		freedMeta, freedInodes, metaErr := computeUnlinkWorkRelease(batch, dk, work, cursor, parentIno, name, target, preserveOrphan)
+		if metaErr != nil {
+			return metaErr
+		}
+
+		if setErr := batch.Set(dk.LayerEntryKey(work, parentIno, []byte(name)), EncodeTombstone(), nil); setErr != nil {
+			return setErr
+		}
+		if setErr := batch.Set(dk.LayerInodeKey(work, parent.Ino), EncodeLiveEnvelope(parentRaw), nil); setErr != nil {
+			return setErr
+		}
+
+		var freedWork uint64
 		if target.Nlink <= 1 && preserveOrphan {
 			target.Nlink = 0
 			target.Ctime = nowNano
@@ -609,12 +698,16 @@ func (d *DiskStore) Unlink(ctx context.Context, branch string, parentIno uint64,
 			if setErr := batch.Set(dk.LayerInodeKey(work, target.Ino), EncodeLiveEnvelope(rawTarget), nil); setErr != nil {
 				return setErr
 			}
-			return batch.Set(dk.LayerOrphanKey(work, target.Ino), []byte{OrphanUnlinked}, nil)
-		}
-
-		freedWork, tbErr := tombstoneOrDecInode(batch, dk, work, target, nowNano)
-		if tbErr != nil {
-			return tbErr
+			if setErr := batch.Set(dk.LayerOrphanKey(work, target.Ino), []byte{OrphanUnlinked}, nil); setErr != nil {
+				return setErr
+			}
+			freedWork = freedMeta
+		} else {
+			freedExtents, tbErr := tombstoneOrDecInode(batch, dk, work, target, nowNano)
+			if tbErr != nil {
+				return tbErr
+			}
+			freedWork = freedMeta + freedExtents
 		}
 		if freedWork > 0 {
 			bm.WorkOwnedBytes = saturatingSub(bm.WorkOwnedBytes, freedWork)
@@ -622,6 +715,9 @@ func (d *DiskStore) Unlink(ctx context.Context, branch string, parentIno uint64,
 				return setErr
 			}
 			quota.release(freedWork)
+		}
+		if freedInodes > 0 {
+			quota.releaseInodes(freedInodes)
 		}
 		return nil
 	})
@@ -657,7 +753,7 @@ func (d *DiskStore) Rmdir(ctx context.Context, branch string, parentIno uint64, 
 	if err := validateName(name); err != nil {
 		return err
 	}
-	return d.execBranchWrite(ctx, branch, func(batch *pebble.Batch, _ *opQuotaTracker, bm BranchMeta, cursor *branchLayerCursor) error {
+	return d.execBranchWrite(ctx, branch, func(batch *pebble.Batch, quota *opQuotaTracker, bm BranchMeta, cursor *branchLayerCursor) error {
 		dk := d.keys
 		parent, err := cursor.getInode(parentIno)
 		if err != nil {
@@ -699,6 +795,11 @@ func (d *DiskStore) Rmdir(ctx context.Context, branch string, parentIno uint64, 
 		}
 
 		work := bm.WorkDeltaID
+		freedWork, freedInodes, metaErr := computeDirDestroyWorkRelease(batch, dk, work, cursor, parentIno, name, target.Ino)
+		if metaErr != nil {
+			return metaErr
+		}
+
 		nowNano := d.now().UnixNano()
 		if parent.Nlink > 2 {
 			parent.Nlink--
@@ -726,6 +827,16 @@ func (d *DiskStore) Rmdir(ctx context.Context, branch string, parentIno uint64, 
 			if setErr := batch.Set(dk.LayerXattrKey(work, target.Ino, []byte(xname)), EncodeTombstone(), nil); setErr != nil {
 				return setErr
 			}
+		}
+		if freedWork > 0 {
+			bm.WorkOwnedBytes = saturatingSub(bm.WorkOwnedBytes, freedWork)
+			if setErr := batch.Set(dk.MetaBranchKey(bm.Name), EncodeBranchMeta(bm), nil); setErr != nil {
+				return setErr
+			}
+			quota.release(freedWork)
+		}
+		if freedInodes > 0 {
+			quota.releaseInodes(freedInodes)
 		}
 		return nil
 	})
@@ -906,6 +1017,27 @@ func (d *DiskStore) Rename(ctx context.Context, branch string, req RenameReq) er
 				return ErrTooManyLinks
 			}
 
+			oldLiveInWork, liveErr := isEntryLiveInWork(batch, dk, work, req.OldParentIno, []byte(req.OldName))
+			if liveErr != nil {
+				return liveErr
+			}
+			newLiveInWork, liveErr := isEntryLiveInWork(batch, dk, work, req.NewParentIno, []byte(req.NewName))
+			if liveErr != nil {
+				return liveErr
+			}
+			var exchangeCharge uint64
+			if !oldLiveInWork {
+				exchangeCharge += entryQuotaBytes(req.OldName)
+			}
+			if !newLiveInWork {
+				exchangeCharge += entryQuotaBytes(req.NewName)
+			}
+			if exchangeCharge > 0 {
+				if resErr := quota.reserve(exchangeCharge); resErr != nil {
+					return resErr
+				}
+			}
+
 			if setErr := batch.Set(dk.LayerEntryKey(work, req.OldParentIno, []byte(req.OldName)), EncodeLiveEnvelope(EncodeEntry(Entry{Ino: dstIno.Ino, Mode: dstIno.Mode})), nil); setErr != nil {
 				return setErr
 			}
@@ -973,7 +1105,13 @@ func (d *DiskStore) Rename(ctx context.Context, branch string, req RenameReq) er
 				if newEncErr != nil {
 					return newEncErr
 				}
-				return batch.Set(dk.LayerInodeKey(work, newParent.Ino), EncodeLiveEnvelope(newParentRaw), nil)
+				if setErr := batch.Set(dk.LayerInodeKey(work, newParent.Ino), EncodeLiveEnvelope(newParentRaw), nil); setErr != nil {
+					return setErr
+				}
+			}
+			if exchangeCharge > 0 {
+				bm.WorkOwnedBytes += exchangeCharge
+				return batch.Set(dk.MetaBranchKey(bm.Name), EncodeBranchMeta(bm), nil)
 			}
 			return nil
 		}
@@ -1005,6 +1143,60 @@ func (d *DiskStore) Rename(ctx context.Context, branch string, req RenameReq) er
 			return ErrTooManyLinks
 		}
 
+		oldLiveInWork, liveErr := isEntryLiveInWork(batch, dk, work, req.OldParentIno, []byte(req.OldName))
+		if liveErr != nil {
+			return liveErr
+		}
+		var moveDelta int64
+		if oldLiveInWork {
+			moveDelta = int64(len(req.NewName)) - int64(len(req.OldName))
+		} else {
+			moveDelta = int64(entryQuotaBytes(req.NewName))
+		}
+
+		var (
+			preserveDstOrphan bool
+			dstFreedWork      uint64
+			dstFreedInodes    uint64
+		)
+		if hasDst {
+			preserveDstOrphan = req.TargetOpenInClient
+			if !dstIsDir && dstIno.Nlink <= 1 && !preserveDstOrphan {
+				hasActiveRO, roErr := hasActiveROMountOnReader(batch, dk, bm.Name, nowNano)
+				if roErr != nil {
+					return roErr
+				}
+				preserveDstOrphan = hasActiveRO
+			}
+			if dstIsDir {
+				var dirRelErr error
+				dstFreedWork, dstFreedInodes, dirRelErr = computeDirDestroyWorkRelease(batch, dk, work, cursor, req.NewParentIno, req.NewName, dstIno.Ino)
+				if dirRelErr != nil {
+					return dirRelErr
+				}
+			} else {
+				var unlRelErr error
+				dstFreedWork, dstFreedInodes, unlRelErr = computeUnlinkWorkRelease(batch, dk, work, cursor, req.NewParentIno, req.NewName, dstIno, preserveDstOrphan)
+				if unlRelErr != nil {
+					return unlRelErr
+				}
+				if dstIno.Nlink <= 1 && !preserveDstOrphan {
+					extBytes, extErr := sumLayerDataExtentBytes(batch, dk, work, dstIno.Ino)
+					if extErr != nil {
+						return extErr
+					}
+					dstFreedWork += extBytes
+				}
+			}
+		}
+
+		netDelta := moveDelta - int64(dstFreedWork)
+		if netDelta > 0 {
+			if resErr := quota.reserve(uint64(netDelta)); resErr != nil {
+				return resErr
+			}
+		}
+
 		if setErr := batch.Set(dk.LayerEntryKey(work, req.OldParentIno, []byte(req.OldName)), EncodeTombstone(), nil); setErr != nil {
 			return setErr
 		}
@@ -1013,14 +1205,6 @@ func (d *DiskStore) Rename(ctx context.Context, branch string, req RenameReq) er
 		}
 
 		if hasDst {
-			preserveDstOrphan := req.TargetOpenInClient
-			if !dstIsDir && dstIno.Nlink <= 1 && !preserveDstOrphan {
-				hasActiveRO, roErr := hasActiveROMountOnReader(batch, dk, bm.Name, nowNano)
-				if roErr != nil {
-					return roErr
-				}
-				preserveDstOrphan = hasActiveRO
-			}
 			switch {
 			case dstIsDir:
 				if setErr := batch.Set(dk.LayerInodeKey(work, dstIno.Ino), EncodeTombstone(), nil); setErr != nil {
@@ -1050,18 +1234,23 @@ func (d *DiskStore) Rename(ctx context.Context, branch string, req RenameReq) er
 					return setErr
 				}
 			default:
-				freedWork, tbErr := tombstoneOrDecInode(batch, dk, work, dstIno, nowNano)
-				if tbErr != nil {
+				if _, tbErr := tombstoneOrDecInode(batch, dk, work, dstIno, nowNano); tbErr != nil {
 					return tbErr
 				}
-				if freedWork > 0 {
-					bm.WorkOwnedBytes = saturatingSub(bm.WorkOwnedBytes, freedWork)
-					if setErr := batch.Set(dk.MetaBranchKey(bm.Name), EncodeBranchMeta(bm), nil); setErr != nil {
-						return setErr
-					}
-					quota.release(freedWork)
-				}
 			}
+		}
+
+		if netDelta != 0 {
+			bm.WorkOwnedBytes = applySignedDelta(bm.WorkOwnedBytes, netDelta)
+			if setErr := batch.Set(dk.MetaBranchKey(bm.Name), EncodeBranchMeta(bm), nil); setErr != nil {
+				return setErr
+			}
+		}
+		if netDelta < 0 {
+			quota.release(uint64(-netDelta))
+		}
+		if dstFreedInodes > 0 {
+			quota.releaseInodes(dstFreedInodes)
 		}
 
 		if recErr := recordEverLinkedParent(batch, dk, work, &srcIno, req.NewParentIno); recErr != nil {
@@ -1255,9 +1444,11 @@ func (d *DiskStore) SetAttr(ctx context.Context, branch string, ino uint64, req 
 			clearCap = req.Size != nil || req.UID != nil || req.GID != nil || req.Mode != nil
 		}
 		if clearCap {
-			if capErr := clearSecurityCapability(batch, dk, work, cursor, inode.Ino); capErr != nil {
+			freedCap, capErr := clearSecurityCapability(batch, dk, work, cursor, inode.Ino)
+			if capErr != nil {
 				return capErr
 			}
+			freedWork += freedCap
 		}
 		if req.Ctime != nil {
 			inode.Ctime = *req.Ctime
@@ -1306,7 +1497,7 @@ func (d *DiskStore) SetXattr(ctx context.Context, branch string, ino uint64, nam
 		return ErrInvalid
 	}
 	valCopy := append([]byte(nil), value...)
-	return d.execBranchWrite(ctx, branch, func(batch *pebble.Batch, _ *opQuotaTracker, bm BranchMeta, cursor *branchLayerCursor) error {
+	return d.execBranchWrite(ctx, branch, func(batch *pebble.Batch, quota *opQuotaTracker, bm BranchMeta, cursor *branchLayerCursor) error {
 		dk := d.keys
 		inode, err := cursor.getInode(ino)
 		if err != nil {
@@ -1348,6 +1539,22 @@ func (d *DiskStore) SetXattr(ctx context.Context, branch string, ino uint64, nam
 		}
 
 		work := bm.WorkDeltaID
+		oldWorkLen, liveInWork, wlErr := readWorkXattrLiveLen(batch, dk, work, ino, []byte(name))
+		if wlErr != nil {
+			return wlErr
+		}
+		var byteDelta int64
+		if liveInWork {
+			byteDelta = int64(len(valCopy)) - int64(oldWorkLen)
+		} else {
+			byteDelta = int64(xattrQuotaBytes(name, len(valCopy)))
+		}
+		if byteDelta > 0 {
+			if resErr := quota.reserve(uint64(byteDelta)); resErr != nil {
+				return resErr
+			}
+		}
+
 		if setErr := batch.Set(dk.LayerXattrKey(work, ino, []byte(name)), EncodeLiveEnvelope(valCopy), nil); setErr != nil {
 			return setErr
 		}
@@ -1357,7 +1564,19 @@ func (d *DiskStore) SetXattr(ctx context.Context, branch string, ino uint64, nam
 		if err != nil {
 			return err
 		}
-		return batch.Set(dk.LayerInodeKey(work, inode.Ino), EncodeLiveEnvelope(encoded), nil)
+		if setErr := batch.Set(dk.LayerInodeKey(work, inode.Ino), EncodeLiveEnvelope(encoded), nil); setErr != nil {
+			return setErr
+		}
+		if byteDelta != 0 {
+			bm.WorkOwnedBytes = applySignedDelta(bm.WorkOwnedBytes, byteDelta)
+			if setErr := batch.Set(dk.MetaBranchKey(bm.Name), EncodeBranchMeta(bm), nil); setErr != nil {
+				return setErr
+			}
+		}
+		if byteDelta < 0 {
+			quota.release(uint64(-byteDelta))
+		}
+		return nil
 	})
 }
 
@@ -1371,7 +1590,7 @@ func (d *DiskStore) RemoveXattr(ctx context.Context, branch string, ino uint64, 
 	if err := validateXattrName(name); err != nil {
 		return err
 	}
-	return d.execBranchWrite(ctx, branch, func(batch *pebble.Batch, _ *opQuotaTracker, bm BranchMeta, cursor *branchLayerCursor) error {
+	return d.execBranchWrite(ctx, branch, func(batch *pebble.Batch, quota *opQuotaTracker, bm BranchMeta, cursor *branchLayerCursor) error {
 		dk := d.keys
 		inode, err := cursor.getInode(ino)
 		if err != nil {
@@ -1384,6 +1603,10 @@ func (d *DiskStore) RemoveXattr(ctx context.Context, branch string, ino uint64, 
 			return curErr
 		}
 		work := bm.WorkDeltaID
+		oldWorkLen, liveInWork, wlErr := readWorkXattrLiveLen(batch, dk, work, ino, []byte(name))
+		if wlErr != nil {
+			return wlErr
+		}
 		if setErr := batch.Set(dk.LayerXattrKey(work, ino, []byte(name)), EncodeTombstone(), nil); setErr != nil {
 			return setErr
 		}
@@ -1393,7 +1616,18 @@ func (d *DiskStore) RemoveXattr(ctx context.Context, branch string, ino uint64, 
 		if err != nil {
 			return err
 		}
-		return batch.Set(dk.LayerInodeKey(work, inode.Ino), EncodeLiveEnvelope(encoded), nil)
+		if setErr := batch.Set(dk.LayerInodeKey(work, inode.Ino), EncodeLiveEnvelope(encoded), nil); setErr != nil {
+			return setErr
+		}
+		if liveInWork {
+			freedWork := xattrQuotaBytes(name, int(oldWorkLen))
+			bm.WorkOwnedBytes = saturatingSub(bm.WorkOwnedBytes, freedWork)
+			if setErr := batch.Set(dk.MetaBranchKey(bm.Name), EncodeBranchMeta(bm), nil); setErr != nil {
+				return setErr
+			}
+			quota.release(freedWork)
+		}
+		return nil
 	})
 }
 
@@ -1528,22 +1762,29 @@ func (d *DiskStore) WriteWithOptions(ctx context.Context, branch string, ino uin
 			return encErr
 		}
 
+		var freedCap uint64
 		if shouldKillPriv {
-			if capErr := clearSecurityCapability(batch, dk, work, cursor, inode.Ino); capErr != nil {
+			var capErr error
+			freedCap, capErr = clearSecurityCapability(batch, dk, work, cursor, inode.Ino)
+			if capErr != nil {
 				return capErr
 			}
 		}
 		if setErr := batch.Set(dk.LayerInodeKey(work, inode.Ino), EncodeLiveEnvelope(encoded), nil); setErr != nil {
 			return setErr
 		}
-		if workOwnedDelta != 0 {
-			bm.WorkOwnedBytes = applySignedDelta(bm.WorkOwnedBytes, workOwnedDelta)
+		netWorkDelta := workOwnedDelta - int64(freedCap)
+		if netWorkDelta != 0 {
+			bm.WorkOwnedBytes = applySignedDelta(bm.WorkOwnedBytes, netWorkDelta)
 			if setErr := batch.Set(dk.MetaBranchKey(bm.Name), EncodeBranchMeta(bm), nil); setErr != nil {
 				return setErr
 			}
 		}
 		if workOwnedDelta < 0 {
 			quota.release(uint64(-workOwnedDelta))
+		}
+		if freedCap > 0 {
+			quota.release(freedCap)
 		}
 		outInode = inode
 		return nil

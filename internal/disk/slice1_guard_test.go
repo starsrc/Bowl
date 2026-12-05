@@ -107,7 +107,7 @@ func TestStep1_PerDiskPebble_100CleanColdDisks_ListAndGetZeroOpens(t *testing.T)
 	for _, id := range diskIDs {
 		got, gErr := node2.GetDisk(ctx, id)
 		require.NoError(t, gErr)
-		require.Equal(t, uint64(4096), got.UsedBytes)
+		require.Equal(t, uint64(4096)+entryQuotaBytes("payload.bin"), got.UsedBytes)
 	}
 	require.Zero(t, node2.MetricsSnapshot().DisksLoaded, "GetDisk on 100 clean cold disks must open 0 per-disk Pebbles")
 }
@@ -139,7 +139,7 @@ func TestStep1And3_DeletedCatalog_Rebuilds100PercentOnRestartWithZeroOpenDisks(t
 			_, wErr := ds.Write(ctx, DefaultBranchName, f.Ino, 0, bytes.Repeat([]byte("R"), blocks*4096))
 			return wErr
 		}))
-		wantUsed[id] = uint64(blocks * 4096)
+		wantUsed[id] = uint64(blocks*4096) + entryQuotaBytes("data.bin")
 	}
 	require.NoError(t, node1.Close(ctx))
 
@@ -237,12 +237,12 @@ func TestStep1And3_DirtyMarker_StartupCalibrationAndQuotaShrinkReject(t *testing
 	require.Equal(t, cleanMarkersBefore, cleanMarkersAfter, "clean sibling disk marker/epoch must remain untouched when only dirty disk calibrates")
 	gotClean, err := node2.GetDisk(ctx, cleanDiskID)
 	require.NoError(t, err)
-	require.Equal(t, uint64(4096), gotClean.UsedBytes)
+	require.Equal(t, uint64(4096)+entryQuotaBytes("clean.bin"), gotClean.UsedBytes)
 	require.Zero(t, node2.MetricsSnapshot().DisksLoaded)
 
 	got, err := node2.GetDisk(ctx, diskID)
 	require.NoError(t, err)
-	require.Equal(t, uint64(3*4096), got.UsedBytes)
+	require.Equal(t, uint64(3*4096)+entryQuotaBytes("big.bin"), got.UsedBytes)
 
 	calibratedMarkers := findDiskMarkers(t, diskDir)
 	require.Len(t, calibratedMarkers, 1)
@@ -648,7 +648,7 @@ func TestStep1_CatalogWriteFailure_NeverBlocksDiskAndLeavesDirtyMarker(t *testin
 	got, err := node2.GetDisk(ctx, diskID)
 	require.NoError(t, err)
 	require.Equal(t, renamed, got.Name)
-	require.Equal(t, uint64(4096), got.UsedBytes)
+	require.Equal(t, uint64(4096)+entryQuotaBytes("ok.bin"), got.UsedBytes)
 
 	healedMarkers := findDiskMarkers(t, filepath.Join(dataDir, "disks", diskID.String()))
 	require.Len(t, healedMarkers, 1)

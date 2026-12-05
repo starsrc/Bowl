@@ -50,6 +50,7 @@ type branchMergeJSON struct {
 	LCACommitID    string                   `json:"lca_commit_id,omitempty"`
 	CommitID       string                   `json:"commit_id,omitempty"`
 	WriterEpoch    uint64                   `json:"writer_epoch,omitempty"`
+	StrippedCount  uint64                   `json:"stripped_count"`
 	Branch         *branchJSON              `json:"branch,omitempty"`
 	Commit         *commitJSON              `json:"commit,omitempty"`
 	ConflictReport *mergeConflictReportJSON `json:"conflict_report,omitempty"`
@@ -72,6 +73,7 @@ var branchMergeSpec = diskSubcommandSpec{
 		flags.StringArrayVar(&a.resolveRaw, "resolve", nil, "Per-path conflict strategy override as <path>=ours|theirs")
 		flags.BoolVar(&a.noFastForward, "no-ff", false, "Create a merge commit even when fast-forward is possible")
 		flags.BoolVar(&a.dryRun, "dry-run", false, "Run conflict checks without modifying the target branch")
+		flags.BoolVar(&a.stripPrivBits, "strip-priv-bits", false, "Strip SUID/SGID mode bits and security.capability xattrs from merged entries")
 		flags.StringVarP(&a.message, "message", "m", "", "Optional merge commit message")
 		return a
 	},
@@ -87,6 +89,7 @@ type branchMergeAdapter struct {
 	pathStrategies map[string]storagev1.MergeStrategy
 	noFastForward  bool
 	dryRun         bool
+	stripPrivBits  bool
 	message        string
 }
 
@@ -194,6 +197,7 @@ func (a *branchMergeAdapter) invoke(ctx context.Context, client storagev1connect
 		DryRun:         a.dryRun,
 		NoFastForward:  a.noFastForward,
 		Message:        a.message,
+		StripPrivBits:  a.stripPrivBits,
 	}))
 	if err != nil {
 		return diskOutcome{}, a.mapMergeRPCError(err)
@@ -224,6 +228,7 @@ func (a *branchMergeAdapter) invoke(ctx context.Context, client storagev1connect
 		LCACommitID:    msg.GetLcaCommitId(),
 		CommitID:       msg.GetCommitId(),
 		WriterEpoch:    msg.GetWriterEpoch(),
+		StrippedCount:  msg.GetStrippedCount(),
 		Branch:         branchPtr,
 		Commit:         commitPtr,
 		ConflictReport: reportJSON,
@@ -255,7 +260,7 @@ func (a *branchMergeAdapter) invoke(ctx context.Context, client storagev1connect
 		quietID:     quietCommitID,
 		jsonPayload: payload,
 		renderHuman: func(w io.Writer) {
-			renderBranchMergeHuman(w, &payload, msg.GetBranch())
+			renderBranchMergeHuman(w, &payload, msg.GetBranch(), a.stripPrivBits)
 		},
 	}, nil
 }
@@ -336,7 +341,7 @@ func (a *branchMergeAdapter) mapMergeRPCError(err error) *diskCLIError {
 	if isConnect && connectErr.Code() == connect.CodeResourceExhausted {
 		return &diskCLIError{
 			exitCode: 1,
-			msg:      fmt.Sprintf("disk %s quota exceeded; expand with `bowl disk update %s --size <new-size>` and retry: %v", a.diskID, a.diskID, err),
+			msg:      fmt.Sprintf("disk %s byte or inode quota exceeded; inspect usage with `bowl disk get %s`, prune unreachable commits, or expand with `bowl disk update %s --size <new-size>` and retry: %v", a.diskID, a.diskID, a.diskID, err),
 			cause:    err,
 		}
 	}
@@ -389,7 +394,7 @@ func toMergeConflictReportJSON(r *storagev1.MergeConflictReport) *mergeConflictR
 	}
 }
 
-func renderBranchMergeHuman(w io.Writer, res *branchMergeJSON, branch *storagev1.Branch) {
+func renderBranchMergeHuman(w io.Writer, res *branchMergeJSON, branch *storagev1.Branch, showStripped bool) {
 	switch {
 	case res.DryRun:
 		fmt.Fprintln(w, "[Dry Run] Merge check passed with no unresolved conflicts; target branch was not modified")
@@ -411,6 +416,9 @@ func renderBranchMergeHuman(w io.Writer, res *branchMergeJSON, branch *storagev1
 	}
 	if res.WriterEpoch > 0 {
 		fmt.Fprintf(w, "Writer Epoch:  %d\n", res.WriterEpoch)
+	}
+	if showStripped || res.StrippedCount > 0 {
+		fmt.Fprintf(w, "Stripped Priv: %d\n", res.StrippedCount)
 	}
 	if branch != nil {
 		fmt.Fprintln(w)

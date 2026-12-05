@@ -350,6 +350,8 @@ message Disk {
   bool sync_bound = 8;
   DiskKind kind = 9 [(buf.validate.field).enum.defined_only = true];
   uint64 virtual_size_bytes = 10 [(buf.validate.field).uint64.lte = 9223372036854775807];
+  uint64 used_inodes = 11 [(buf.validate.field).uint64.lte = 9223372036854775807];
+  uint64 max_inodes = 12 [(buf.validate.field).uint64.lte = 9223372036854775807];
 }
 
 // Branch describes a mutable branch within a virtual disk.
@@ -1217,6 +1219,8 @@ message MergeBranchRequest {
       expression: "!this.contains('\\x00')"
     }
   ];
+
+  bool strip_priv_bits = 9;
 }
 
 // MergeBranchResponse returns the merge outcome, updated branch/commit, or conflict report.
@@ -1229,6 +1233,7 @@ message MergeBranchResponse {
   optional Branch branch = 6;
   optional Commit commit = 7;
   optional MergeConflictReport conflict_report = 8;
+  uint64 stripped_count = 9;
 }
 
 // SyncConflictPolicy controls how branch reconciliation handles conflicts during SyncDisk or pre-GC sync.

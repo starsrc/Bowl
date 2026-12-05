@@ -945,8 +945,8 @@ func TestVFS_Step31_StatfsExt4BranchUsageAndQuotaCap(t *testing.T) {
 
 	total, used, avail = statfsBytes(mountpoint)
 	require.Equal(t, quotaBytes, total)
-	require.Equal(t, sixMiB, used)
-	require.Equal(t, twoMiB, avail)
+	require.Equal(t, sixMiB+4096, used)
+	require.Equal(t, twoMiB-4096, avail)
 
 	stop()
 
@@ -957,12 +957,12 @@ func TestVFS_Step31_StatfsExt4BranchUsageAndQuotaCap(t *testing.T) {
 
 	total, used, avail = statfsBytes(mountpoint2)
 	require.Equal(t, quotaBytes, total)
-	require.Equal(t, sixMiB, used)
-	require.Equal(t, twoMiB, avail)
+	require.Equal(t, sixMiB+4096, used)
+	require.Equal(t, twoMiB-4096, avail)
 
 	diskAfterUnlink, err := client.GetDisk(ctx, connect.NewRequest(&storagev1.GetDiskRequest{DiskId: diskID}))
 	require.NoError(t, err)
-	require.Equal(t, sixMiB, diskAfterUnlink.Msg.GetDisk().GetUsedBytes())
+	require.Equal(t, sixMiB+2*(256+uint64(len("a.bin"))), diskAfterUnlink.Msg.GetDisk().GetUsedBytes())
 
 	stop2()
 

@@ -11,15 +11,25 @@ import (
 
 var securityCapabilityXattr = []byte("security.capability")
 
-func clearSecurityCapability(batch *pebble.Batch, dk diskKeys, work uuid.UUID, cursor *branchLayerCursor, ino uint64) error {
+func clearSecurityCapability(batch *pebble.Batch, dk diskKeys, work uuid.UUID, cursor *branchLayerCursor, ino uint64) (uint64, error) {
 	_, err := cursor.getXattr(ino, securityCapabilityXattr)
 	if errors.Is(err, ErrNoData) {
-		return nil
+		return 0, nil
 	}
 	if err != nil {
-		return err
+		return 0, err
 	}
-	return batch.Set(dk.LayerXattrKey(work, ino, securityCapabilityXattr), EncodeTombstone(), nil)
+	oldWorkLen, liveInWork, wlErr := readWorkXattrLiveLen(batch, dk, work, ino, securityCapabilityXattr)
+	if wlErr != nil {
+		return 0, wlErr
+	}
+	if setErr := batch.Set(dk.LayerXattrKey(work, ino, securityCapabilityXattr), EncodeTombstone(), nil); setErr != nil {
+		return 0, setErr
+	}
+	if liveInWork {
+		return xattrQuotaBytes(string(securityCapabilityXattr), int(oldWorkLen)), nil
+	}
+	return 0, nil
 }
 
 func (d *DiskStore) Mknod(ctx context.Context, branch string, parentIno uint64, name string, mode, uid, gid, rdev uint32) (Inode, error) {
@@ -44,7 +54,7 @@ func (d *DiskStore) Mknod(ctx context.Context, branch string, parentIno uint64, 
 	normMode := modeType | (mode & ModePermMask)
 
 	var child Inode
-	err := d.execBranchWrite(ctx, branch, func(batch *pebble.Batch, _ *opQuotaTracker, bm BranchMeta, cursor *branchLayerCursor) error {
+	err := d.execBranchWrite(ctx, branch, func(batch *pebble.Batch, quota *opQuotaTracker, bm BranchMeta, cursor *branchLayerCursor) error {
 		dk := d.keys
 		parent, err := cursor.getInode(parentIno)
 		if err != nil {
@@ -60,6 +70,14 @@ func (d *DiskStore) Mknod(ctx context.Context, branch string, parentIno uint64, 
 			return ErrExist
 		} else if !errors.Is(entryErr, ErrNotFound) {
 			return entryErr
+		}
+
+		charge := entryQuotaBytes(name)
+		if resErr := quota.reserve(charge); resErr != nil {
+			return resErr
+		}
+		if resErr := quota.reserveInodes(1); resErr != nil {
+			return resErr
 		}
 
 		inoNum, err := d.allocIno()
@@ -110,7 +128,11 @@ func (d *DiskStore) Mknod(ctx context.Context, branch string, parentIno uint64, 
 			return setErr
 		}
 		ent := Entry{Ino: child.Ino, Mode: child.Mode}
-		return batch.Set(dk.LayerEntryKey(work, parentIno, []byte(name)), EncodeLiveEnvelope(EncodeEntry(ent)), nil)
+		if setErr := batch.Set(dk.LayerEntryKey(work, parentIno, []byte(name)), EncodeLiveEnvelope(EncodeEntry(ent)), nil); setErr != nil {
+			return setErr
+		}
+		bm.WorkOwnedBytes += charge
+		return batch.Set(dk.MetaBranchKey(bm.Name), EncodeBranchMeta(bm), nil)
 	})
 	if err != nil {
 		return Inode{}, err
@@ -257,9 +279,11 @@ func (d *DiskStore) Fallocate(ctx context.Context, branch string, ino, offset, l
 			inode.Mode &^= ModeSetUID | ModeSetGID
 		}
 
-		if capErr := clearSecurityCapability(batch, dk, work, cursor, inode.Ino); capErr != nil {
+		freedCap, capErr := clearSecurityCapability(batch, dk, work, cursor, inode.Ino)
+		if capErr != nil {
 			return capErr
 		}
+		freedWork += freedCap
 
 		nowNano := d.now().UnixNano()
 		inode.Size = newSize

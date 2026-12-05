@@ -243,10 +243,13 @@ func (d *DiskStore) MountBranch(ctx context.Context, branch string, readOnly, fo
 				}
 				deletedIDs = append(deletedIDs, id)
 			}
-			var freedWork uint64
+			var (
+				freedWork   uint64
+				freedInodes uint64
+			)
 			if d.Kind() != KindRootFS {
 				var sweepErr error
-				freedWork, sweepErr = d.sweepOrphansInWorkLayer(batch, bm.WorkDeltaID, bm.HeadCommitID)
+				freedWork, freedInodes, sweepErr = d.sweepOrphansInWorkLayer(batch, bm.WorkDeltaID, bm.HeadCommitID)
 				if sweepErr != nil {
 					return sweepErr
 				}
@@ -258,6 +261,9 @@ func (d *DiskStore) MountBranch(ctx context.Context, branch string, readOnly, fo
 				return setErr
 			}
 			quota.release(freedWork)
+			if freedInodes > 0 {
+				quota.releaseInodes(freedInodes)
+			}
 			epoch = bm.WriterEpoch
 			updated := bm
 			updatedBranch = &updated

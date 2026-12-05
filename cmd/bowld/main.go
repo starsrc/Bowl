@@ -80,6 +80,8 @@ type cleanupHook struct {
 
 type shutdownObserverHooks struct {
 	orphanCleaner       computestore.OrphanCleaner
+	vmStopper           func(ctx context.Context) error
+	onVMShutdown        func(ctx context.Context, nodeAlive func(context.Context) bool)
 	onWorkspaceDrain    func(ctx context.Context, nodeAlive func(context.Context) bool, activeSessions int)
 	onBlkDetachAll      func(ctx context.Context, nodeAlive func(context.Context) bool)
 	onVFSUnmountAll     func(ctx context.Context, nodeAlive func(context.Context) bool)
@@ -471,6 +473,21 @@ func runWithConfigAndHooks(ctx context.Context, cfg *config.Config, hooks shutdo
 				ln, _, lErr := wschan.Listen(listenCfg)
 				return ln, lErr
 			},
+		})
+	}
+
+	if cfg.Compute.Enabled() || hooks.vmStopper != nil || hooks.onVMShutdown != nil {
+		addCleanup("compute vms", func(stopCtx context.Context) error {
+			if hooks.onVMShutdown != nil {
+				hooks.onVMShutdown(stopCtx, func(checkCtx context.Context) bool {
+					_, listErr := node.ListDisks(checkCtx, disk.ListDisksQuery{})
+					return listErr == nil
+				})
+			}
+			if hooks.vmStopper != nil {
+				return hooks.vmStopper(stopCtx)
+			}
+			return nil
 		})
 	}
 

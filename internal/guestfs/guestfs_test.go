@@ -720,3 +720,118 @@ func TestC2Step12_GuestFS_ReplayedTokenHaltsImmediatelyWithClearMessage(t *testi
 	require.Contains(t, stderrOut, "single-use")
 	require.Contains(t, runErr.Error(), "single-use")
 }
+
+func TestC4Step27_GuestFS_GivenOnReadyCallback_WhenWaitMountSucceedsAndFails_ThenFiresOnlyOnReady(t *testing.T) {
+	_, diskID, sockAddr, secret, _ := setupTestWschanServer(t, 30*time.Second)
+	uid := uint32(os.Getuid())
+
+	t.Run("fires_after_wait_mount_succeeds", func(t *testing.T) {
+		tok, err := wschan.IssueToken([]byte(secret), wschan.Grant{
+			DiskID:    diskID,
+			Branch:    disk.DefaultBranchName,
+			PeerUID:   &uid,
+			ExpiresAt: time.Now().Add(10 * time.Minute),
+		})
+		require.NoError(t, err)
+
+		srv := newFakeGuestFuseServer()
+		srv.waitGate = make(chan struct{})
+		rt := defaultGuestRuntime(io.Discard)
+		rt.serverFactory = func(fs fuse.RawFileSystem, _ string, opts *fuse.MountOptions) (fuseServer, error) {
+			raw, ok := fs.(*vfs.RawFS)
+			require.True(t, ok)
+			srv.rawFS = raw
+			srv.opts = opts
+			return srv, nil
+		}
+		rt.isMounted = func(string) (bool, error) { return true, nil }
+
+		readyCh := make(chan struct{})
+		var readyCount atomic.Int32
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		cfg := Config{
+			Endpoint:    sockAddr,
+			DiskID:      diskID,
+			Branch:      disk.DefaultBranchName,
+			MountPoint:  t.TempDir(),
+			Token:       tok,
+			ReadyFD:     -1,
+			DialTimeout: 2 * time.Second,
+			DialRetry:   1,
+			OnReady: func() {
+				readyCount.Add(1)
+				close(readyCh)
+			},
+		}
+
+		errCh := make(chan error, 1)
+		go func() {
+			errCh <- runGuestSession(ctx, cfg, rt)
+		}()
+
+		select {
+		case <-readyCh:
+			t.Fatal("OnReady must not fire before WaitMount succeeds")
+		case <-time.After(60 * time.Millisecond):
+		}
+
+		close(srv.waitGate)
+
+		select {
+		case <-readyCh:
+		case <-time.After(2 * time.Second):
+			t.Fatal("OnReady was not called after WaitMount succeeded")
+		}
+		require.Equal(t, int32(1), readyCount.Load())
+
+		cancel()
+		select {
+		case runErr := <-errCh:
+			require.NoError(t, runErr)
+		case <-time.After(2 * time.Second):
+			t.Fatal("runGuestSession did not exit after cancel")
+		}
+	})
+
+	t.Run("does_not_fire_when_wait_mount_fails", func(t *testing.T) {
+		tok, err := wschan.IssueToken([]byte(secret), wschan.Grant{
+			DiskID:    diskID,
+			Branch:    disk.DefaultBranchName,
+			PeerUID:   &uid,
+			ExpiresAt: time.Now().Add(10 * time.Minute),
+		})
+		require.NoError(t, err)
+
+		srv := newFakeGuestFuseServer()
+		srv.waitErr = syscall.EINVAL
+		rt := defaultGuestRuntime(io.Discard)
+		rt.serverFactory = func(fs fuse.RawFileSystem, _ string, opts *fuse.MountOptions) (fuseServer, error) {
+			raw, ok := fs.(*vfs.RawFS)
+			require.True(t, ok)
+			srv.rawFS = raw
+			srv.opts = opts
+			return srv, nil
+		}
+
+		var readyCount atomic.Int32
+		cfg := Config{
+			Endpoint:    sockAddr,
+			DiskID:      diskID,
+			Branch:      disk.DefaultBranchName,
+			MountPoint:  t.TempDir(),
+			Token:       tok,
+			ReadyFD:     -1,
+			DialTimeout: 2 * time.Second,
+			DialRetry:   1,
+			OnReady: func() {
+				readyCount.Add(1)
+			},
+		}
+
+		runErr := runGuestSession(context.Background(), cfg, rt)
+		require.Error(t, runErr)
+		require.Equal(t, int32(0), readyCount.Load())
+	})
+}

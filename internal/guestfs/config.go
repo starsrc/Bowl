@@ -93,6 +93,7 @@ type Config struct {
 	StatsFile        bool
 	Debug            bool
 	ReadyFD          int
+	OnReady          func()
 	DialTimeout      time.Duration
 	DialRetry        int
 	ReconnectTimeout time.Duration

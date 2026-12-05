@@ -1,6 +1,7 @@
 package disk
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -74,6 +75,7 @@ type PackStore struct {
 	dir               string
 	workDir           string
 	commitDir         string
+	sharedPool        *SharedPackPool
 	maxPackSize       uint32
 	maxOpenReadPacks  int
 	maxOpenWritePacks int
@@ -120,6 +122,10 @@ type PackStore struct {
 }
 
 func newPackStore(dir string, maxPackSize uint32, onDirty func()) (*PackStore, error) {
+	return newPackStoreWithSharedPool(dir, maxPackSize, nil, onDirty)
+}
+
+func newPackStoreWithSharedPool(dir string, maxPackSize uint32, sharedPool *SharedPackPool, onDirty func()) (*PackStore, error) {
 	workDir := filepath.Join(dir, "work")
 	commitDir := filepath.Join(dir, "commit")
 	if err := os.MkdirAll(workDir, 0o755); err != nil {
@@ -132,6 +138,7 @@ func newPackStore(dir string, maxPackSize uint32, onDirty func()) (*PackStore, e
 		dir:                dir,
 		workDir:            workDir,
 		commitDir:          commitDir,
+		sharedPool:         sharedPool,
 		maxPackSize:        maxPackSize,
 		onDirty:            onDirty,
 		workWriters:        make(map[uuid.UUID]*workPackWriter),
@@ -616,9 +623,15 @@ func (p *PackStore) WorkPackSize(packID uuid.UUID) (uint64, bool) {
 
 func (p *PackStore) CommitPackSize(packID uuid.UUID) (uint64, bool) {
 	p.packMu.Lock()
-	defer p.packMu.Unlock()
 	sz, ok := p.commitPacks[packID]
-	return sz, ok
+	p.packMu.Unlock()
+	if ok {
+		return sz, true
+	}
+	if p.sharedPool != nil {
+		return p.sharedPool.PackSize(packID)
+	}
+	return 0, false
 }
 
 func (p *PackStore) ListPacksByTier() (work, commit map[uuid.UUID]uint64) {
@@ -987,26 +1000,42 @@ func (p *PackStore) CloneCommitPack(ctx context.Context, srcPackID uuid.UUID) (u
 		p.packMu.Unlock()
 		return uuid.Nil, 0, ErrClosed
 	}
-	if _, ok := p.commitPacks[srcPackID]; !ok {
-		p.packMu.Unlock()
-		return uuid.Nil, 0, ErrNotFound
-	}
+	_, isLocalCommit := p.commitPacks[srcPackID]
 	p.packMu.Unlock()
 
-	srcFile, err := os.Open(p.commitPackPath(srcPackID))
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return uuid.Nil, 0, ErrNotFound
+	var (
+		srcReader io.Reader
+		srcCloser io.Closer
+	)
+	switch {
+	case isLocalCommit:
+		srcFile, err := os.Open(p.commitPackPath(srcPackID))
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				return uuid.Nil, 0, ErrNotFound
+			}
+			return uuid.Nil, 0, err
 		}
-		return uuid.Nil, 0, err
+		srcReader = srcFile
+		srcCloser = srcFile
+	case p.sharedPool != nil:
+		raw, err := p.sharedPool.ReadPackBytes(srcPackID)
+		if err != nil {
+			return uuid.Nil, 0, err
+		}
+		srcReader = bytes.NewReader(raw)
+	default:
+		return uuid.Nil, 0, ErrNotFound
 	}
-	defer func() { _ = srcFile.Close() }()
+	if srcCloser != nil {
+		defer func() { _ = srcCloser.Close() }()
+	}
 
 	newPackID, err := nextMonotonicUUIDv7()
 	if err != nil {
 		return uuid.Nil, 0, err
 	}
-	sz, err := p.AdoptCommitPack(ctx, newPackID, srcFile)
+	sz, err := p.AdoptCommitPack(ctx, newPackID, srcReader)
 	if err != nil {
 		return uuid.Nil, 0, err
 	}
@@ -1022,19 +1051,22 @@ func (p *PackStore) ReadCommitPackBytes(packID uuid.UUID) ([]byte, error) {
 		p.packMu.Unlock()
 		return nil, ErrClosed
 	}
-	if _, ok := p.commitPacks[packID]; !ok {
-		p.packMu.Unlock()
-		return nil, ErrNotFound
-	}
+	_, ok := p.commitPacks[packID]
 	p.packMu.Unlock()
-	raw, err := os.ReadFile(p.commitPackPath(packID))
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil, ErrNotFound
+	if ok {
+		raw, err := os.ReadFile(p.commitPackPath(packID))
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				return nil, ErrNotFound
+			}
+			return nil, err
 		}
-		return nil, err
+		return raw, nil
 	}
-	return raw, nil
+	if p.sharedPool != nil {
+		return p.sharedPool.ReadPackBytes(packID)
+	}
+	return nil, ErrNotFound
 }
 
 func (p *PackStore) WriteTierPacks(ctx context.Context, tier packTier, chunks [][]byte) ([]ExtentVal, []uuid.UUID, error) {
@@ -1504,6 +1536,9 @@ func (p *PackStore) ReadAt(packID uuid.UUID, offset uint32, dst []byte) error {
 	}
 	handle, err := p.acquireReadHandle(packID)
 	if err != nil {
+		if errors.Is(err, ErrNotFound) && p.sharedPool != nil {
+			return p.sharedPool.ReadAt(packID, offset, dst)
+		}
 		return err
 	}
 	defer handle.release()

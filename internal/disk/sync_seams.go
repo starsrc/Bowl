@@ -277,6 +277,50 @@ func (d *DiskStore) StageSSTBytes(raw []byte) (string, error) {
 	return dstPath, nil
 }
 
+func (d *DiskStore) registerSharedPacksForLayer(layerID uuid.UUID) error {
+	if d.node == nil || d.packs == nil || d.packs.sharedPool == nil || layerID == uuid.Nil {
+		return nil
+	}
+	prefix := d.keys.LayerExtentAllPrefix(layerID)
+	iter, err := d.db.NewIter(&pebble.IterOptions{
+		LowerBound: prefix,
+		UpperBound: PrefixUpperBound(prefix),
+	})
+	if err != nil {
+		return err
+	}
+	_, localCommits := d.packs.ListPacksByTier()
+	seen := make(map[uuid.UUID]struct{})
+	for iter.First(); iter.Valid(); iter.Next() {
+		ev, decErr := DecodeExtentVal(iter.Value())
+		if decErr != nil {
+			_ = iter.Close()
+			return decErr
+		}
+		if ev.Tag != TagData || ev.PackID == uuid.Nil {
+			continue
+		}
+		if _, isLocal := localCommits[ev.PackID]; isLocal {
+			continue
+		}
+		if _, isShared := d.packs.sharedPool.PackSize(ev.PackID); isShared {
+			seen[ev.PackID] = struct{}{}
+		}
+	}
+	if closeErr := iter.Close(); closeErr != nil {
+		return closeErr
+	}
+	if len(seen) == 0 {
+		return nil
+	}
+	packIDs := make([]uuid.UUID, 0, len(seen))
+	for pid := range seen {
+		packIDs = append(packIDs, pid)
+	}
+	slices.SortFunc(packIDs, compareUUID)
+	return d.node.registerDiskSharedRefs(d.diskID, packIDs)
+}
+
 func (d *DiskStore) IngestCommitSST(ctx context.Context, sstPath string, meta CommitMeta) error {
 	if d.closing.Load() {
 		return ErrClosed
@@ -292,6 +336,9 @@ func (d *DiskStore) IngestCommitSST(ctx context.Context, sstPath string, meta Co
 			_ = os.Remove(sstPath)
 			return err
 		}
+	}
+	if err := d.registerSharedPacksForLayer(meta.EffectiveLayerID()); err != nil {
+		return err
 	}
 	if err := d.setKeySync(ctx, d.keys.MetaCommitKey(meta.ID), EncodeCommitMeta(meta)); err != nil {
 		return err
@@ -331,6 +378,9 @@ func (d *DiskStore) ReplaceCommitSST(ctx context.Context, commitID uuid.UUID, ss
 		if sstPath != "" {
 			_ = os.Remove(sstPath)
 		}
+		return err
+	}
+	if err := d.registerSharedPacksForLayer(newLayerID); err != nil {
 		return err
 	}
 	if hasExisting && oldLayerID != newLayerID {
@@ -584,8 +634,8 @@ func (d *DiskStore) ReapPendingCommitPacks(ctx context.Context, candidates []uui
 		ctx = context.Background()
 	}
 
-	_, commitPacks := d.packs.ListPacksByTier()
-	_, commitRefs, err := d.scanLiveExtentsByTier(nil, commitPacks)
+	workPacks, commitPacks := d.packs.ListPacksByTier()
+	_, commitRefs, liveExternalPacks, err := d.scanLiveExtentsByTier(workPacks, commitPacks)
 	if err != nil {
 		return nil, nil, 0, err
 	}
@@ -604,8 +654,14 @@ func (d *DiskStore) ReapPendingCommitPacks(ctx context.Context, candidates []uui
 	}
 	slices.SortFunc(uniqueCandidates, compareUUID)
 
+	var deadSharedRefs []uuid.UUID
 	for _, pid := range uniqueCandidates {
 		if _, exists := commitPacks[pid]; !exists {
+			if _, stillShared := liveExternalPacks[pid]; !stillShared {
+				deadSharedRefs = append(deadSharedRefs, pid)
+			} else {
+				stillLive = append(stillLive, pid)
+			}
 			continue
 		}
 		if computeUniquePhysicalLiveBytes(commitRefs[pid]) == 0 {
@@ -622,6 +678,11 @@ func (d *DiskStore) ReapPendingCommitPacks(ctx context.Context, candidates []uui
 		bytesReclaimed, err = d.packs.DeletePacks(nil, deleted)
 		if err != nil {
 			return nil, stillLive, 0, err
+		}
+	}
+	if len(deadSharedRefs) > 0 && d.node != nil {
+		if relErr := d.node.removeDiskSharedRefs(d.diskID, deadSharedRefs); relErr != nil {
+			return deleted, stillLive, bytesReclaimed, relErr
 		}
 	}
 	return deleted, stillLive, bytesReclaimed, nil
@@ -646,8 +707,8 @@ func (d *DiskStore) PruneAndReapForGlobalGC(ctx context.Context) (commitsPruned 
 		return commitsPruned, nil, 0, sealErr
 	}
 
-	_, commitPacks := d.packs.ListPacksByTier()
-	_, commitRefs, err := d.scanLiveExtentsByTier(nil, commitPacks)
+	workPacks, commitPacks := d.packs.ListPacksByTier()
+	_, commitRefs, liveExternalPacks, err := d.scanLiveExtentsByTier(workPacks, commitPacks)
 	if err != nil {
 		return commitsPruned, nil, 0, err
 	}
@@ -660,6 +721,11 @@ func (d *DiskStore) PruneAndReapForGlobalGC(ctx context.Context) (commitsPruned 
 		bytesReclaimed, err = d.packs.DeletePacks(nil, packsReaped)
 		if err != nil {
 			return commitsPruned, nil, 0, err
+		}
+	}
+	if d.node != nil {
+		if _, relErr := d.node.reconcileDiskSharedRefs(d.diskID, liveExternalPacks); relErr != nil {
+			return commitsPruned, packsReaped, bytesReclaimed, relErr
 		}
 	}
 	return commitsPruned, packsReaped, bytesReclaimed, nil

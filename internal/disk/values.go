@@ -93,14 +93,15 @@ type Extent struct {
 }
 
 type GCStats struct {
-	PacksScanned     int
-	PacksDeleted     int
-	ExtentsRelocated int
-	ExtentsCoalesced int
-	CommitsPruned    int
-	MountsPruned     int
-	BytesReclaimed   uint64
-	Skipped          bool
+	PacksScanned       int
+	PacksDeleted       int
+	ExtentsRelocated   int
+	ExtentsCoalesced   int
+	CommitsPruned      int
+	MountsPruned       int
+	SharedRefsReleased int
+	BytesReclaimed     uint64
+	Skipped            bool
 }
 
 type SyncState struct {

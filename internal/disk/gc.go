@@ -259,14 +259,15 @@ func (d *DiskStore) pruneMetadataDuringExclusiveGC(ctx context.Context, pruneCom
 
 func (d *DiskStore) scanLiveExtentsByTier(
 	workPacks, commitPacks map[uuid.UUID]uint64,
-) (workRefs, commitRefs map[uuid.UUID][]gcExtentRef, err error) {
+) (workRefs, commitRefs map[uuid.UUID][]gcExtentRef, externalPackIDs map[uuid.UUID]struct{}, err error) {
 	layerIDs, err := d.collectAllLiveLayerIDs()
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	dk := d.keys
 	workRefs = make(map[uuid.UUID][]gcExtentRef, len(workPacks))
 	commitRefs = make(map[uuid.UUID][]gcExtentRef, len(commitPacks))
+	externalPackIDs = make(map[uuid.UUID]struct{})
 
 	for _, lid := range layerIDs {
 		prefix := dk.LayerExtentAllPrefix(lid)
@@ -275,25 +276,25 @@ func (d *DiskStore) scanLiveExtentsByTier(
 			UpperBound: PrefixUpperBound(prefix),
 		})
 		if iterErr != nil {
-			return nil, nil, iterErr
+			return nil, nil, nil, iterErr
 		}
 		for iter.First(); iter.Valid(); iter.Next() {
 			_, objID, logicalEnd, keyErr := dk.DecodeLayerExtentKey(iter.Key())
 			if keyErr != nil {
 				_ = iter.Close()
-				return nil, nil, keyErr
+				return nil, nil, nil, keyErr
 			}
 			ev, valErr := DecodeExtentVal(iter.Value())
 			if valErr != nil {
 				_ = iter.Close()
-				return nil, nil, valErr
+				return nil, nil, nil, valErr
 			}
 			if ev.Tag != TagData {
 				continue
 			}
 			if uint64(ev.Length) > logicalEnd {
 				_ = iter.Close()
-				return nil, nil, ErrInvalidValue
+				return nil, nil, nil, ErrInvalidValue
 			}
 			ref := gcExtentRef{
 				layerID:      lid,
@@ -306,13 +307,15 @@ func (d *DiskStore) scanLiveExtentsByTier(
 				workRefs[ev.PackID] = append(workRefs[ev.PackID], ref)
 			} else if _, isCommit := commitPacks[ev.PackID]; isCommit {
 				commitRefs[ev.PackID] = append(commitRefs[ev.PackID], ref)
+			} else if ev.PackID != uuid.Nil {
+				externalPackIDs[ev.PackID] = struct{}{}
 			}
 		}
 		if closeErr := iter.Close(); closeErr != nil {
-			return nil, nil, closeErr
+			return nil, nil, nil, closeErr
 		}
 	}
-	return workRefs, commitRefs, nil
+	return workRefs, commitRefs, externalPackIDs, nil
 }
 
 func (d *DiskStore) compactTierBucket(
@@ -478,7 +481,7 @@ func (d *DiskStore) runExclusiveGC(ctx context.Context, sparseLiveRatio float64,
 	if mode == gcModeFull {
 		scanCommitPacks = commitPacks
 	}
-	workRefs, commitRefs, scanErr := d.scanLiveExtentsByTier(workPacks, scanCommitPacks)
+	workRefs, commitRefs, liveExternalPacks, scanErr := d.scanLiveExtentsByTier(workPacks, scanCommitPacks)
 	if scanErr != nil {
 		return stats, scanErr
 	}
@@ -503,6 +506,14 @@ func (d *DiskStore) runExclusiveGC(ctx context.Context, sparseLiveRatio float64,
 		}
 		stats.PacksDeleted = len(workDead) + len(commitDead)
 		stats.BytesReclaimed = reclaimed
+	}
+
+	if mode == gcModeFull && d.node != nil {
+		released, relErr := d.node.reconcileDiskSharedRefs(d.diskID, liveExternalPacks)
+		if relErr != nil {
+			return stats, relErr
+		}
+		stats.SharedRefsReleased = released
 	}
 
 	d.hasGarbage.Store(false)

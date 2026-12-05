@@ -26,7 +26,7 @@ const (
 
 	DefaultCacheSizeBytes int64 = 64 << 20
 
-	DefaultMemTableSizeBytes int64 = 4 << 20
+	DefaultMemTableSizeBytes int64 = 512 << 10
 
 	DefaultFileCacheSize = 512
 
@@ -47,7 +47,7 @@ type MetaConfig struct {
 	DiskIdleTTLVal            time.Duration `env:"STORAGE_DISK_IDLE_TTL" envDefault:"5m"`
 	GCIdleTTLVal              time.Duration `env:"STORAGE_GC_IDLE_TTL" envDefault:"30m"`
 	CacheSizeBytesVal         int64         `env:"STORAGE_CACHE_SIZE_BYTES" envDefault:"67108864"`
-	MemTableSizeBytesVal      int64         `env:"STORAGE_MEMTABLE_SIZE_BYTES" envDefault:"4194304"`
+	MemTableSizeBytesVal      int64         `env:"STORAGE_MEMTABLE_SIZE_BYTES" envDefault:"524288"`
 	FileCacheSizeVal          int           `env:"STORAGE_FILE_CACHE_SIZE" envDefault:"512"`
 	MaxOpenIdleDisksVal       int           `env:"STORAGE_MAX_OPEN_IDLE_DISKS" envDefault:"64"`
 	MaxOpenDisksVal           int           `env:"STORAGE_MAX_OPEN_DISKS" envDefault:"0"`

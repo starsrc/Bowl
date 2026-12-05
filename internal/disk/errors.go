@@ -72,7 +72,21 @@ const (
 	MaxXattrListBytes             = fsmodel.MaxXattrListBytes
 	MaxReadDirLimit               = fsmodel.MaxReadDirLimit
 	MaxReadDirAfterLimit          = fsmodel.MaxReadDirAfterLimit
+	MetadataBaseBytes      uint64 = 256
+	DefaultBytesPerInode   uint64 = 16 << 10
+	DefaultMinMaxInodes    uint64 = 64
 )
+
+func DeriveMaxInodes(maxBytes uint64) uint64 {
+	if maxBytes == 0 {
+		return 0
+	}
+	derived := maxBytes / DefaultBytesPerInode
+	if derived < DefaultMinMaxInodes {
+		return DefaultMinMaxInodes
+	}
+	return derived
+}
 
 const (
 	FlagImmutable       = fsmodel.FlagImmutable

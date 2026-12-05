@@ -633,7 +633,8 @@ func TestStep8_PoolQuotaStatFS_UnifiedAcrossBranchesAndZeroAncestorScanQuota(t *
 			return sErr
 		}
 
-		require.Equal(t, uint64(40*4096), stDisk.UsedBytes)
+		wantBoth := uint64(40*4096) + entryQuotaBytes("a.bin") + entryQuotaBytes("b.bin")
+		require.Equal(t, wantBoth, stDisk.UsedBytes)
 		require.Equal(t, stDisk.UsedBytes, stMain.UsedBytes, "StatFSBranch must report unified disk pool UsedBytes")
 		require.Equal(t, stDisk.AvailBytes, stMain.AvailBytes, "StatFSBranch must report unified disk pool AvailBytes")
 		require.Equal(t, stDisk.UsedBytes, stFeat.UsedBytes)
@@ -647,7 +648,7 @@ func TestStep8_PoolQuotaStatFS_UnifiedAcrossBranchesAndZeroAncestorScanQuota(t *
 			return bErr
 		}
 		require.Zero(t, bmAfterUnlink.WorkOwnedBytes)
-		require.Equal(t, uint64(40*4096), ds.UsedBytes(), "unlinking committed file must write tombstone without scanning/releasing ancestor quota")
+		require.Equal(t, wantBoth, ds.UsedBytes(), "unlinking committed file must write tombstone without scanning/releasing ancestor quota")
 
 		if uErr := ds.Unlink(ctx, "feat", RootIno, "b.bin", false); uErr != nil {
 			return uErr
@@ -657,7 +658,7 @@ func TestStep8_PoolQuotaStatFS_UnifiedAcrossBranchesAndZeroAncestorScanQuota(t *
 			return bErr
 		}
 		require.Zero(t, featAfterUnlink.WorkOwnedBytes)
-		require.Equal(t, uint64(4*4096), ds.UsedBytes(), "unlinking work-layer file must immediately release WorkOwnedBytes")
+		require.Equal(t, uint64(4*4096)+entryQuotaBytes("a.bin"), ds.UsedBytes(), "unlinking work-layer file must immediately release WorkOwnedBytes")
 
 		if dErr := ds.DeleteBranch(ctx, "feat"); dErr != nil {
 			return dErr

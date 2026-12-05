@@ -223,10 +223,15 @@ func TestStep30_MetadataQuota_EnforcesDiskWideLimitAndReclaimsImmediatelyOnUnlin
 	dir := t.TempDir()
 	ctx := context.Background()
 
+	metaA := entryQuotaBytes("a.bin")
+	metaB := entryQuotaBytes("b.bin")
+	metaC := entryQuotaBytes("c.bin")
+	maxQuota := uint64(8192) + metaA + metaB + metaC
+
 	disk, err := openTestDisk(testDiskOptions{
 		Dir:         dir,
 		DiskID:      "disk-quota",
-		MaxBytes:    8192,
+		MaxBytes:    maxQuota,
 		BlockSize:   4096,
 		MaxPackSize: 4096,
 	})
@@ -253,16 +258,16 @@ func TestStep30_MetadataQuota_EnforcesDiskWideLimitAndReclaimsImmediatelyOnUnlin
 
 	stat, err := disk.StatFS(ctx)
 	require.NoError(t, err)
-	require.Equal(t, uint64(8192), stat.TotalBytes)
-	require.Equal(t, uint64(8192), stat.UsedBytes)
+	require.Equal(t, maxQuota, stat.TotalBytes)
+	require.Equal(t, maxQuota, stat.UsedBytes)
 	require.Zero(t, stat.AvailBytes)
 
 	require.NoError(t, disk.Unlink(ctx, DefaultBranchName, RootIno, "a.bin", false))
 
 	statAfter, err := disk.StatFS(ctx)
 	require.NoError(t, err)
-	require.Equal(t, uint64(4096), statAfter.UsedBytes)
-	require.Equal(t, uint64(4096), statAfter.AvailBytes)
+	require.Equal(t, uint64(4096)+metaB+metaC, statAfter.UsedBytes)
+	require.Equal(t, uint64(4096)+metaA, statAfter.AvailBytes)
 
 	_, err = disk.Write(ctx, DefaultBranchName, f3.Ino, 0, blk)
 	require.NoError(t, err)

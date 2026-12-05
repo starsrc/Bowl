@@ -95,6 +95,8 @@ type diskJSON struct {
 	DefaultBranch    string `json:"default_branch"`
 	MaxBytes         uint64 `json:"max_bytes"`
 	UsedBytes        uint64 `json:"used_bytes"`
+	UsedInodes       uint64 `json:"used_inodes"`
+	MaxInodes        uint64 `json:"max_inodes"`
 	SyncBound        bool   `json:"sync_bound"`
 	CreatedAt        string `json:"created_at"`
 	UpdatedAt        string `json:"updated_at"`
@@ -144,6 +146,8 @@ func toDiskJSON(d *storagev1.Disk) diskJSON {
 		DefaultBranch:    d.GetDefaultBranch(),
 		MaxBytes:         d.GetMaxBytes(),
 		UsedBytes:        d.GetUsedBytes(),
+		UsedInodes:       d.GetUsedInodes(),
+		MaxInodes:        d.GetMaxInodes(),
 		SyncBound:        d.GetSyncBound(),
 		CreatedAt:        createdAt,
 		UpdatedAt:        updatedAt,
@@ -171,6 +175,8 @@ func printDiskDetail(w io.Writer, d *storagev1.Disk) {
 	fmt.Fprintf(w, "Max Bytes:      %d (%s)\n", dj.MaxBytes, FormatSize(dj.MaxBytes))
 	fmt.Fprintf(w, "Used Bytes:     %d (%s)\n", dj.UsedBytes, FormatSize(dj.UsedBytes))
 	fmt.Fprintf(w, "Usage:          %.2f%%\n", diskUsagePct(dj.UsedBytes, dj.MaxBytes))
+	fmt.Fprintf(w, "Max Inodes:     %d\n", dj.MaxInodes)
+	fmt.Fprintf(w, "Used Inodes:    %d\n", dj.UsedInodes)
 	fmt.Fprintf(w, "Sync Bound:     %t\n", dj.SyncBound)
 	fmt.Fprintf(w, "Created At:     %s\n", dj.CreatedAt)
 	fmt.Fprintf(w, "Updated At:     %s\n", dj.UpdatedAt)
@@ -288,6 +294,14 @@ func mapDiskRPCError(err error, policy diskRPCErrorPolicy) *diskCLIError {
 				return &diskCLIError{
 					exitCode: 1,
 					msg:      policy.preconditionMsg(policy.diskID, err),
+					cause:    err,
+				}
+			}
+		case connect.CodeResourceExhausted:
+			if policy.diskID != "" && rpc.ExtractErrorInfo(err).GetReason() == "ENOSPC" {
+				return &diskCLIError{
+					exitCode: 1,
+					msg:      fmt.Sprintf("disk %s byte or inode quota exceeded; inspect usage with `bowl disk get %s`, prune unreachable commits, or expand with `bowl disk update %s --size <new-size>`: %v", policy.diskID, policy.diskID, policy.diskID, err),
 					cause:    err,
 				}
 			}
@@ -855,7 +869,7 @@ func (a *diskUpdateAdapter) invoke(ctx context.Context, client storagev1connect.
 			diskID:    a.diskID,
 			defaultOp: "update disk metadata failed",
 			preconditionMsg: func(_ string, rpcErr error) string {
-				return fmt.Sprintf("shrink failed because target size is smaller than current used bytes: %v", rpcErr)
+				return fmt.Sprintf("shrink failed because target size is smaller than current used bytes or inode limit: %v", rpcErr)
 			},
 		})
 	}

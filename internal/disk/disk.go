@@ -30,9 +30,11 @@ type DiskStore struct {
 	now         func() time.Time
 	blockSize   uint32
 
-	metaMu    sync.RWMutex
-	meta      DiskMeta
-	usedBytes atomic.Uint64
+	metaMu            sync.RWMutex
+	meta              DiskMeta
+	usedBytes         atomic.Uint64
+	usedInodes        atomic.Uint64
+	maxInodesOverride atomic.Uint64
 
 	inoAlloc *nodeInoAllocator
 
@@ -211,6 +213,15 @@ func (d *DiskStore) recoverUsedBytes() error {
 	return nil
 }
 
+func (d *DiskStore) recoverUsedInodes() error {
+	total, err := computeColdUsedInodes(d.db, d.keys)
+	if err != nil {
+		return err
+	}
+	d.usedInodes.Store(total)
+	return nil
+}
+
 func computeColdUsedBytes(r pebbleReader, dk diskKeys) (uint64, error) {
 	branches, err := listBranchesFromReader(r, dk)
 	if err != nil {
@@ -230,8 +241,88 @@ func computeColdUsedBytes(r pebbleReader, dk diskKeys) (uint64, error) {
 	return total, nil
 }
 
+func computeColdUsedInodes(r pebbleReader, dk diskKeys) (uint64, error) {
+	branches, err := listBranchesFromReader(r, dk)
+	if err != nil {
+		return 0, err
+	}
+	commits, err := listCommitsFromReader(r, dk)
+	if err != nil {
+		return 0, err
+	}
+	seenLayers := make(map[uuid.UUID]struct{}, len(branches)+len(commits))
+	layerIDs := make([]uuid.UUID, 0, len(branches)+len(commits))
+	for _, b := range branches {
+		if b.WorkDeltaID != uuid.Nil {
+			if _, ok := seenLayers[b.WorkDeltaID]; !ok {
+				seenLayers[b.WorkDeltaID] = struct{}{}
+				layerIDs = append(layerIDs, b.WorkDeltaID)
+			}
+		}
+	}
+	for _, c := range commits {
+		if c.ID != uuid.Nil {
+			if _, ok := seenLayers[c.ID]; !ok {
+				seenLayers[c.ID] = struct{}{}
+				layerIDs = append(layerIDs, c.ID)
+			}
+		}
+	}
+	liveInos := make(map[uint64]struct{})
+	for _, lid := range layerIDs {
+		prefix := dk.LayerInodePrefix(lid)
+		iter, iterErr := r.NewIter(&pebble.IterOptions{
+			LowerBound: prefix,
+			UpperBound: PrefixUpperBound(prefix),
+		})
+		if iterErr != nil {
+			return 0, iterErr
+		}
+		for iter.First(); iter.Valid(); iter.Next() {
+			_, ino, keyErr := dk.DecodeLayerInodeKey(iter.Key())
+			if keyErr != nil {
+				_ = iter.Close()
+				return 0, keyErr
+			}
+			tag, _, envErr := DecodeEnvelope(iter.Value())
+			if envErr != nil {
+				_ = iter.Close()
+				return 0, envErr
+			}
+			if tag == TagLive {
+				liveInos[ino] = struct{}{}
+			}
+		}
+		if closeErr := iter.Close(); closeErr != nil {
+			return 0, closeErr
+		}
+	}
+	return uint64(len(liveInos)), nil
+}
+
 func (d *DiskStore) UsedBytes() uint64 {
 	return d.usedBytes.Load()
+}
+
+func (d *DiskStore) UsedInodes() uint64 {
+	return d.usedInodes.Load()
+}
+
+func (d *DiskStore) MaxInodes() uint64 {
+	d.metaMu.RLock()
+	meta := d.meta
+	d.metaMu.RUnlock()
+	if meta.Kind == KindRootFS {
+		return 0
+	}
+	if ov := d.maxInodesOverride.Load(); ov > 0 {
+		return ov
+	}
+	return DeriveMaxInodes(meta.MaxBytes)
+}
+
+func (d *DiskStore) SetMaxInodes(limit uint64) {
+	d.maxInodesOverride.Store(limit)
 }
 
 func (d *DiskStore) PackPhysicalBytes() uint64 {
@@ -268,6 +359,45 @@ func (d *DiskStore) releaseQuota(delta uint64) {
 		cur := d.usedBytes.Load()
 		next := saturatingSub(cur, delta)
 		if d.usedBytes.CompareAndSwap(cur, next) {
+			return
+		}
+	}
+}
+
+func (d *DiskStore) reserveInodes(delta uint64) error {
+	if delta == 0 {
+		return nil
+	}
+	d.metaMu.RLock()
+	var maxI uint64
+	if d.meta.Kind != KindRootFS {
+		if ov := d.maxInodesOverride.Load(); ov > 0 {
+			maxI = ov
+		} else {
+			maxI = DeriveMaxInodes(d.meta.MaxBytes)
+		}
+	}
+	for {
+		cur := d.usedInodes.Load()
+		if maxI > 0 && (cur > maxI || delta > maxI-cur) {
+			d.metaMu.RUnlock()
+			return ErrNoSpace
+		}
+		if d.usedInodes.CompareAndSwap(cur, cur+delta) {
+			d.metaMu.RUnlock()
+			return nil
+		}
+	}
+}
+
+func (d *DiskStore) releaseInodes(delta uint64) {
+	if delta == 0 {
+		return
+	}
+	for {
+		cur := d.usedInodes.Load()
+		next := saturatingSub(cur, delta)
+		if d.usedInodes.CompareAndSwap(cur, next) {
 			return
 		}
 	}
@@ -592,7 +722,10 @@ func (d *DiskStore) RefreshAfterSync() error {
 	d.commitCacheGen.Add(1)
 	d.commitCacheMu.Unlock()
 
-	return d.recoverUsedBytes()
+	if err := d.recoverUsedBytes(); err != nil {
+		return err
+	}
+	return d.recoverUsedInodes()
 }
 
 func (d *DiskStore) UpdateDiskMeta(ctx context.Context, name *string, maxBytes *uint64) (DiskMeta, error) {
@@ -624,8 +757,13 @@ func (d *DiskStore) UpdateDiskMeta(ctx context.Context, name *string, maxBytes *
 	if d.closing.Load() {
 		return DiskMeta{}, ErrClosed
 	}
-	if maxBytes != nil && *maxBytes < d.UsedBytes() {
-		return DiskMeta{}, ErrQuotaShrinkBelowUsed
+	if maxBytes != nil {
+		if *maxBytes < d.UsedBytes() {
+			return DiskMeta{}, ErrQuotaShrinkBelowUsed
+		}
+		if d.meta.Kind != KindRootFS && d.maxInodesOverride.Load() == 0 && DeriveMaxInodes(*maxBytes) < d.UsedInodes() {
+			return DiskMeta{}, ErrQuotaShrinkBelowUsed
+		}
 	}
 
 	metaCopy := d.meta
@@ -812,6 +950,8 @@ func (d *DiskStore) SnapshotControlMeta(now time.Time) (ControlSnapshot, error) 
 
 	dk := d.keys
 	usedBytes := d.UsedBytes()
+	usedInodes := d.UsedInodes()
+	maxInodes := d.MaxInodes()
 	diskMeta, err := readDiskMeta(snap, dk)
 	if err != nil {
 		return ControlSnapshot{}, err
@@ -829,11 +969,13 @@ func (d *DiskStore) SnapshotControlMeta(now time.Time) (ControlSnapshot, error) 
 		return ControlSnapshot{}, err
 	}
 	return ControlSnapshot{
-		Disk:      diskMeta,
-		UsedBytes: usedBytes,
-		Branches:  branches,
-		Commits:   commits,
-		Mounts:    mounts,
+		Disk:       diskMeta,
+		UsedBytes:  usedBytes,
+		UsedInodes: usedInodes,
+		MaxInodes:  maxInodes,
+		Branches:   branches,
+		Commits:    commits,
+		Mounts:     mounts,
 	}, nil
 }
 
@@ -866,13 +1008,6 @@ type DiskMetricsSnapshot struct {
 	Pebble            *pebble.Metrics
 }
 
-func (d *DiskStore) allocatedInodes() uint64 {
-	if d.inoAlloc == nil {
-		return 1
-	}
-	return uint64(d.inoAlloc.LastAllocatedLo()) + 1
-}
-
 func (d *DiskStore) MetricsSnapshot() DiskMetricsSnapshot {
 	if d.closing.Load() {
 		return DiskMetricsSnapshot{}
@@ -885,7 +1020,7 @@ func (d *DiskStore) MetricsSnapshot() DiskMetricsSnapshot {
 	return DiskMetricsSnapshot{
 		UsedBytes:         d.UsedBytes(),
 		PackPhysicalBytes: d.PackPhysicalBytes(),
-		Inodes:            d.allocatedInodes(),
+		Inodes:            d.UsedInodes(),
 		Pebble:            pm,
 	}
 }
@@ -894,7 +1029,7 @@ func (d *DiskStore) StatFS(_ context.Context) (StatFSResult, error) {
 	if err := d.requireWorkspace("StatFS"); err != nil {
 		return StatFSResult{}, err
 	}
-	return d.buildStatFS(d.allocatedInodes(), d.UsedBytes())
+	return d.buildStatFS(d.UsedInodes(), d.UsedBytes())
 }
 
 func (d *DiskStore) StatFSBranch(_ context.Context, branch string) (StatFSResult, error) {
@@ -907,54 +1042,20 @@ func (d *DiskStore) StatFSBranch(_ context.Context, branch string) (StatFSResult
 	if err := validateBranchName(branch); err != nil {
 		return StatFSResult{}, err
 	}
-	snap, snapGen := d.newReadSnapshot()
-	defer func() { _ = snap.Close() }()
-
-	dk := d.keys
-	_, layers, err := d.resolveBranchLayersWithGen(snap, branch, snapGen)
-	if err != nil {
+	if _, err := readBranchMeta(d.db, d.keys, branch); err != nil {
 		return StatFSResult{}, err
 	}
-	liveInodes, err := countLiveInodes(snap, dk, layers)
-	if err != nil {
-		return StatFSResult{}, err
-	}
-	return d.buildStatFS(liveInodes, d.UsedBytes())
+	return d.buildStatFS(d.UsedInodes(), d.UsedBytes())
 }
 
-func countLiveInodes(r pebbleReader, dk diskKeys, layers []uuid.UUID) (uint64, error) {
-	var liveCount uint64
-	err := overlayScanFirstWins(
-		r,
-		layers,
-		dk.LayerInodePrefix,
-		func(rawKey []byte) (uint64, bool, error) {
-			_, ino, decErr := dk.DecodeLayerInodeKey(rawKey)
-			return ino, true, decErr
-		},
-		func(_ int, _ uint64, rawVal []byte) error {
-			tag, _, envErr := DecodeEnvelope(rawVal)
-			if envErr != nil {
-				return envErr
-			}
-			if tag == TagLive {
-				liveCount++
-			}
-			return nil
-		},
-	)
-	if err != nil {
-		return 0, err
-	}
-	return liveCount, nil
-}
-
-func (d *DiskStore) buildStatFS(files, diskUsedBytes uint64) (StatFSResult, error) {
+func (d *DiskStore) buildStatFS(usedInodes, diskUsedBytes uint64) (StatFSResult, error) {
 	if d.closing.Load() {
 		return StatFSResult{}, ErrClosed
 	}
 	total := d.DiskMeta().MaxBytes
 	avail := saturatingSub(total, diskUsedBytes)
+	maxInodes := d.MaxInodes()
+	ffree := saturatingSub(maxInodes, usedInodes)
 
 	const blockSz = uint64(DefaultStatFSBlockSize)
 	blocks := total / blockSz
@@ -977,8 +1078,8 @@ func (d *DiskStore) buildStatFS(files, diskUsedBytes uint64) (StatFSResult, erro
 		Blocks:     blocks,
 		Bfree:      bfree,
 		Bavail:     bavail,
-		Files:      files,
-		Ffree:      0,
+		Files:      maxInodes,
+		Ffree:      ffree,
 		Namelen:    MaxFileNameBytes,
 	}, nil
 }

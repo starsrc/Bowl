@@ -141,7 +141,7 @@ func TestNodeStore_BloomFilterAfterFlushAndCrossDiskIsolation(t *testing.T) {
 	gotB, err := node.GetDisk(ctx, idB)
 	require.NoError(t, err)
 	require.Equal(t, idB.String(), gotB.DiskID)
-	require.Equal(t, uint64(4096), gotB.UsedBytes)
+	require.Equal(t, uint64(4096)+entryQuotaBytes("only-in-b.txt")+xattrQuotaBytes("user.disk", 1), gotB.UsedBytes)
 
 	require.NoError(t, node.WithDisk(ctx, idB, func(ds *DiskStore) error {
 		got, dErr := ds.Read(ctx, DefaultBranchName, fileBIno, 0, len(payloadB))
@@ -355,14 +355,14 @@ func TestNodeStore_LazyLoadColdReadsAndIdleEviction(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, page.Disks, 2)
 	require.Equal(t, idB.String(), page.Disks[0].DiskID)
-	require.Equal(t, uint64(8192), page.Disks[0].UsedBytes)
+	require.Equal(t, uint64(8192)+entryQuotaBytes("b.bin"), page.Disks[0].UsedBytes)
 	require.Equal(t, idA.String(), page.Disks[1].DiskID)
-	require.Equal(t, uint64(8192), page.Disks[1].UsedBytes)
+	require.Equal(t, uint64(8192)+entryQuotaBytes("a.bin"), page.Disks[1].UsedBytes)
 	require.Zero(t, node2.MetricsSnapshot().DisksLoaded)
 
 	gotA, err := node2.GetDisk(ctx, idA)
 	require.NoError(t, err)
-	require.Equal(t, uint64(8192), gotA.UsedBytes)
+	require.Equal(t, uint64(8192)+entryQuotaBytes("a.bin"), gotA.UsedBytes)
 	require.Zero(t, node2.MetricsSnapshot().DisksLoaded)
 
 	branchesA, err := node2.ListBranches(ctx, idA)

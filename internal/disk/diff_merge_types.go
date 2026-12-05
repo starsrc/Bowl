@@ -206,6 +206,7 @@ type MergeOptions struct {
 	DryRun         bool
 	NoFastForward  bool
 	Message        string
+	StripPrivBits  bool
 }
 
 type MergeResult struct {
@@ -217,6 +218,7 @@ type MergeResult struct {
 	UpToDate       bool
 	WriterEpoch    uint64
 	Summary        DiffSummary
+	StrippedCount  uint64
 }
 
 type diffPageCursor struct {

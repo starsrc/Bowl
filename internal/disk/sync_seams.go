@@ -481,6 +481,7 @@ func (d *DiskStore) DeleteBranchForSync(ctx context.Context, name string) error 
 		_ = d.packs.AbandonWorkLayer(bm.WorkDeltaID)
 	}
 	d.releaseQuota(bm.WorkOwnedBytes)
+	_ = d.recoverUsedInodes()
 	return nil
 }
 
@@ -515,6 +516,7 @@ func (d *DiskStore) DeleteCommitForSync(ctx context.Context, commitID uuid.UUID)
 	}
 	d.invalidateCommitCache(commitID)
 	d.releaseQuota(cmt.OwnedBytes)
+	_ = d.recoverUsedInodes()
 	return nil
 }
 

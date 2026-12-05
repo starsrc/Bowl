@@ -109,6 +109,8 @@ func toProtoDisk(d disk.DiskInfo) *storagev1.Disk {
 		SyncBound:        d.SyncBound,
 		Kind:             toProtoDiskKind(d.Kind),
 		VirtualSizeBytes: d.VirtualSizeBytes,
+		UsedInodes:       d.UsedInodes,
+		MaxInodes:        d.MaxInodes,
 	}
 }
 

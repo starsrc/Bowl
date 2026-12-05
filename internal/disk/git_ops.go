@@ -99,16 +99,22 @@ func (d *DiskStore) Commit(ctx context.Context, branch, message string) (CommitM
 			}
 		}
 
-		var freedWork uint64
+		var (
+			freedWork   uint64
+			freedInodes uint64
+		)
 		if d.Kind() != KindRootFS {
 			var sweepErr error
-			freedWork, sweepErr = d.sweepOrphansInWorkLayer(batch, bm.WorkDeltaID, bm.HeadCommitID)
+			freedWork, freedInodes, sweepErr = d.sweepOrphansInWorkLayer(batch, bm.WorkDeltaID, bm.HeadCommitID)
 			if sweepErr != nil {
 				return sweepErr
 			}
 			if freedWork > 0 {
 				bm.WorkOwnedBytes = saturatingSub(bm.WorkOwnedBytes, freedWork)
 				quota.release(freedWork)
+			}
+			if freedInodes > 0 {
+				quota.releaseInodes(freedInodes)
 			}
 		}
 
@@ -272,6 +278,21 @@ func (d *DiskStore) Reset(ctx context.Context, branch string, targetCommitID uui
 			return err
 		}
 
+		var freedWorkInodes uint64
+		if d.Kind() != KindRootFS && bm.WorkDeltaID != uuid.Nil {
+			var ancestorLayers []uuid.UUID
+			if bm.HeadCommitID != uuid.Nil {
+				_, ancestorLayers, err = d.resolveCommitLayers(batch, bm.HeadCommitID)
+				if err != nil {
+					return err
+				}
+			}
+			freedWorkInodes, err = countWorkOnlyLiveInodes(batch, dk, bm.WorkDeltaID, ancestorLayers)
+			if err != nil {
+				return err
+			}
+		}
+
 		oldWorkDeltaID = bm.WorkDeltaID
 		if bm.WorkDeltaID != uuid.Nil {
 			start, end := dk.LayerRangeBounds(bm.WorkDeltaID)
@@ -291,6 +312,9 @@ func (d *DiskStore) Reset(ctx context.Context, branch string, targetCommitID uui
 			return setErr
 		}
 		quota.release(freedWork)
+		if freedWorkInodes > 0 {
+			quota.releaseInodes(freedWorkInodes)
+		}
 		out = bm
 		return nil
 	})
@@ -365,6 +389,7 @@ func (d *DiskStore) DeleteBranch(ctx context.Context, branch string) error {
 		_ = d.packs.AbandonWorkLayer(bm.WorkDeltaID)
 	}
 	d.releaseQuota(bm.WorkOwnedBytes)
+	_ = d.recoverUsedInodes()
 	d.markHasGCGarbage()
 	return nil
 }
@@ -471,6 +496,7 @@ func (d *DiskStore) DeleteCommit(ctx context.Context, commitID uuid.UUID) error 
 	}
 	d.invalidateCommitCache(commitID)
 	d.releaseQuota(cmt.OwnedBytes)
+	_ = d.recoverUsedInodes()
 	d.markHasGCGarbage()
 	return nil
 }
@@ -545,6 +571,7 @@ func (d *DiskStore) PruneCommits(ctx context.Context) (int, error) {
 	}
 	d.invalidateCommitCache(prunedIDs...)
 	d.releaseQuota(freedBytes)
+	_ = d.recoverUsedInodes()
 	d.markHasGCGarbage()
 	return len(unreachable), nil
 }

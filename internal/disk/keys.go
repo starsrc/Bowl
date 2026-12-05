@@ -205,6 +205,14 @@ func (diskKeys) DecodeLayerEntryKey(key []byte) (layerID uuid.UUID, parent uint6
 	return layerID, binary.BigEndian.Uint64(key[25:33]), name, nil
 }
 
+func (diskKeys) LayerXattrAllPrefix(layerID uuid.UUID) []byte {
+	out := make([]byte, 25)
+	copy(out, layerKeyPrefixBytes)
+	copy(out[2:18], layerID[:])
+	copy(out[18:25], layerXattrTagBytes)
+	return out
+}
+
 func (diskKeys) LayerXattrPrefix(layerID uuid.UUID, ino uint64) []byte {
 	out := make([]byte, LayerXattrPrefixLen)
 	copy(out, layerKeyPrefixBytes)

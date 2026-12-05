@@ -292,7 +292,7 @@ func TestStep12_Commit_RejectsActiveRWMountAllowsROAndAutoSweepsOrphans(t *testi
 		return rErr
 	}))
 	require.Equal(t, livePayload, beforeRO)
-	require.Equal(t, uint64(len(livePayload)+len(orphanPayload)+len(tmpPayload)), usedBefore)
+	require.Equal(t, uint64(len(livePayload)+len(orphanPayload)+len(tmpPayload))+entryQuotaBytes("live.bin")+MetadataBaseBytes+MetadataBaseBytes, usedBefore)
 
 	cmt, err := node.Commit(ctx, diskID, DefaultBranchName, "commit-with-ro-and-expired-rw-orphans")
 	require.NoError(t, err, "Commit must succeed when only active RO mount exists and prior RW lease expired")
@@ -308,8 +308,8 @@ func TestStep12_Commit_RejectsActiveRWMountAllowsROAndAutoSweepsOrphans(t *testi
 		return rErr
 	}))
 	require.Equal(t, livePayload, afterRO, "RO reads must be byte-identical before and after Commit")
-	require.Equal(t, uint64(len(livePayload)), usedAfter, "Commit must sweep crash orphans and reclaim quota")
-	require.Equal(t, uint64(len(livePayload)), cmt.OwnedBytes)
+	require.Equal(t, uint64(len(livePayload))+entryQuotaBytes("live.bin"), usedAfter, "Commit must sweep crash orphans and reclaim quota")
+	require.Equal(t, uint64(len(livePayload))+entryQuotaBytes("live.bin"), cmt.OwnedBytes)
 	require.Zero(t, committedOrphanKeys, "immutable commit layers must contain zero orphan keys")
 
 	assertASTHasNoIdentifier(t, "migrateOrphansAcrossLayerSwap")
@@ -409,7 +409,7 @@ func TestStep13_NodeSaltedInoAllocator_20kFilesZeroMetaWritesCrashRecoveryAndWra
 	require.NoError(t, err)
 
 	nodeJSONPath := filepath.Join(dataDir, "node.json")
-	info, err := node.CreateDisk(ctx, "step13-20k", 64<<20)
+	info, err := node.CreateDisk(ctx, "step13-20k", 512<<20)
 	require.NoError(t, err)
 	diskID := uuid.MustParse(info.DiskID)
 

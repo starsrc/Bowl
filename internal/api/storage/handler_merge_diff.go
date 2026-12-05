@@ -285,17 +285,19 @@ func (s *Server) MergeBranch(ctx context.Context, req *connect.Request[storagev1
 		DryRun:         req.Msg.DryRun,
 		NoFastForward:  req.Msg.NoFastForward,
 		Message:        req.Msg.Message,
+		StripPrivBits:  req.Msg.StripPrivBits,
 	})
 	if err != nil {
 		return nil, toConnectError(err)
 	}
 
 	resp := &storagev1.MergeBranchResponse{
-		LcaCommitId: formatOptionalUUID(res.BaseCommitID),
-		CommitId:    formatOptionalUUID(res.CommitID),
-		FastForward: res.FastForward,
-		UpToDate:    res.UpToDate,
-		WriterEpoch: res.WriterEpoch,
+		LcaCommitId:   formatOptionalUUID(res.BaseCommitID),
+		CommitId:      formatOptionalUUID(res.CommitID),
+		FastForward:   res.FastForward,
+		UpToDate:      res.UpToDate,
+		WriterEpoch:   res.WriterEpoch,
+		StrippedCount: res.StrippedCount,
 	}
 	if res.Branch != nil {
 		resp.Branch = toProtoBranch(diskID, *res.Branch)

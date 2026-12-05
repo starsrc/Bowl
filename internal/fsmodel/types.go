@@ -17,7 +17,9 @@ type DiskMeta struct {
 
 type DiskInfo struct {
 	DiskMeta
-	UsedBytes uint64
+	UsedBytes  uint64
+	UsedInodes uint64
+	MaxInodes  uint64
 }
 
 type BranchMeta struct {

@@ -38,6 +38,12 @@ func newTestNodeAndDisk(t *testing.T) (*disk.NodeStore, uuid.UUID) {
 	return node, diskID
 }
 
+func nodeBackendFactory(node *disk.NodeStore) vfs.BackendFactory {
+	return func(diskID uuid.UUID, branch string) vfs.Backend {
+		return disk.NewBranchBackend(node, diskID, branch)
+	}
+}
+
 func startTestServer(t *testing.T, ln net.Listener, opts ServerOptions) *Server {
 	t.Helper()
 	srv := NewServer(opts)
@@ -78,8 +84,9 @@ func TestStep31_AuthIsolation_PreboundGrantAndTLSToken(t *testing.T) {
 		AllowForce: false,
 	}
 	startTestServer(t, ln, ServerOptions{
-		Node:          node,
-		PreboundGrant: prebound,
+		LeaseClient:    node,
+		BackendFactory: nodeBackendFactory(node),
+		PreboundGrant:  prebound,
 	})
 
 	ctx := context.Background()
@@ -113,8 +120,9 @@ func TestStep31_AuthIsolation_PreboundGrantAndTLSToken(t *testing.T) {
 
 	secret := []byte("host-wschan-hmac-secret-key-0123")
 	startTestServer(t, tlsLn, ServerOptions{
-		Node:          node,
-		Authenticator: NewHMACAuthenticator(secret, nil),
+		LeaseClient:    node,
+		BackendFactory: nodeBackendFactory(node),
+		Authenticator:  NewHMACAuthenticator(secret, nil),
 	})
 
 	cNoTok, _, err := Dial(ctx, tlsAddr, ClientOptions{DialConfig: DialConfig{TLSConfig: cliTLS}})
@@ -174,7 +182,8 @@ func TestStep31_OneToOneStreamLeaseBinding_EOFCleanupAndDoubleMountRejected(t *t
 	addr := "tcp://" + ln.Addr().String()
 
 	srv := startTestServer(t, ln, ServerOptions{
-		Node: node,
+		LeaseClient:    node,
+		BackendFactory: nodeBackendFactory(node),
 		PreboundGrant: &Grant{
 			DiskID: diskID,
 			Branch: disk.DefaultBranchName,
@@ -215,7 +224,8 @@ func TestStep32_OversizedAndMalformedFrameRejectedWithoutOOM(t *testing.T) {
 	addr := "tcp://" + ln.Addr().String()
 
 	startTestServer(t, ln, ServerOptions{
-		Node: node,
+		LeaseClient:    node,
+		BackendFactory: nodeBackendFactory(node),
 		PreboundGrant: &Grant{
 			DiskID: diskID,
 			Branch: disk.DefaultBranchName,
@@ -284,7 +294,7 @@ type writeBarrierBackend struct {
 	hitOnce     sync.Once
 }
 
-func (b *writeBarrierBackend) WriteWithOptions(ctx context.Context, ino uint64, offset int64, data []byte, opts disk.WriteOptions) (int, disk.Inode, error) {
+func (b *writeBarrierBackend) WriteWithOptions(ctx context.Context, ino uint64, offset int64, data []byte, opts disk.WriteOptions) (written int, inode disk.Inode, err error) {
 	cw := b.curWrites.Add(1)
 	for {
 		prev := b.maxWrites.Load()
@@ -331,7 +341,8 @@ func TestStep32_FlowControlAndAntiHoL_64xLargeWritesDoNotStarveRenewMount(t *tes
 	addr := "tcp://" + ln.Addr().String()
 
 	startTestServer(t, ln, ServerOptions{
-		Node: node,
+		LeaseClient:    node,
+		BackendFactory: nodeBackendFactory(node),
 		PreboundGrant: &Grant{
 			DiskID: diskID,
 			Branch: disk.DefaultBranchName,
@@ -412,7 +423,8 @@ func TestStep32_GuestPrivilegeHardening_DevicesSUIDAndPrivilegedXattrs(t *testin
 	addr := "tcp://" + ln.Addr().String()
 
 	startTestServer(t, ln, ServerOptions{
-		Node: node,
+		LeaseClient:    node,
+		BackendFactory: nodeBackendFactory(node),
 		PreboundGrant: &Grant{
 			DiskID: diskID,
 			Branch: disk.DefaultBranchName,
@@ -485,7 +497,8 @@ func TestStep32_VFSRawFS_OverWSChanClientBackend_EndToEnd(t *testing.T) {
 	require.NoError(t, err)
 
 	startTestServer(t, ln, ServerOptions{
-		Node: node,
+		LeaseClient:    node,
+		BackendFactory: nodeBackendFactory(node),
 		PreboundGrant: &Grant{
 			DiskID: diskID,
 			Branch: disk.DefaultBranchName,
@@ -658,7 +671,8 @@ func TestStep32_ClientOnFenceCallbackCallingCloseDoesNotDeadlock(t *testing.T) {
 	addr := "tcp://" + ln.Addr().String()
 
 	srv := NewServer(ServerOptions{
-		Node: node,
+		LeaseClient:    node,
+		BackendFactory: nodeBackendFactory(node),
 		PreboundGrant: &Grant{
 			DiskID: diskID,
 			Branch: disk.DefaultBranchName,

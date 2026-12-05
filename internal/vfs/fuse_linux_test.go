@@ -24,7 +24,7 @@ import (
 
 func mountLinuxTestFS(t *testing.T, node *disk.NodeStore, diskID uuid.UUID, reqOverride func(*MountRequest)) (*Manager, *Mount, string) {
 	t.Helper()
-	mgr := NewManager(node, nil)
+	mgr := newTestManager(node)
 	mntPoint := t.TempDir()
 	req := MountRequest{
 		DiskID:          diskID,
@@ -440,7 +440,7 @@ func TestLinuxFUSE_LifecycleDrainFencingAndUnmountAll(t *testing.T) {
 	node, diskID := newTestNodeAndDisk(t, 30*time.Second)
 	ctx := context.Background()
 
-	mgr := NewManager(node, nil)
+	mgr := newTestManager(node)
 	mntPoint := t.TempDir()
 	mnt, err := mgr.Mount(ctx, MountRequest{
 		DiskID:     diskID,

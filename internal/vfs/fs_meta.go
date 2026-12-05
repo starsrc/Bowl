@@ -6,7 +6,7 @@ import (
 
 	"github.com/hanwen/go-fuse/v2/fuse"
 
-	"github.com/starsrc/bowl/internal/disk"
+	"github.com/starsrc/bowl/internal/fsmodel"
 )
 
 const (
@@ -41,7 +41,7 @@ func (fs *RawFS) Lookup(cancel <-chan struct{}, header *fuse.InHeader, name stri
 	ctx, done := fs.readContext(cancel)
 	defer done()
 
-	var inode disk.Inode
+	var inode fsmodel.Inode
 	status = fs.withBackend(func(b Backend) error {
 		_, got, err := b.Lookup(ctx, header.NodeId, name)
 		if err != nil {
@@ -80,7 +80,7 @@ func (fs *RawFS) GetAttr(cancel <-chan struct{}, input *fuse.GetAttrIn, out *fus
 	ctx, done := fs.readContext(cancel)
 	defer done()
 
-	var inode disk.Inode
+	var inode fsmodel.Inode
 	status = fs.withBackend(func(b Backend) error {
 		got, err := b.GetAttr(ctx, input.NodeId)
 		if err != nil {
@@ -96,7 +96,7 @@ func (fs *RawFS) GetAttr(cancel <-chan struct{}, input *fuse.GetAttrIn, out *fus
 				Ino:     fuse.FUSE_ROOT_ID,
 				Mode:    syscall.S_IFDIR | 0o555,
 				Nlink:   2,
-				Blksize: disk.DefaultStatFSBlockSize,
+				Blksize: fsmodel.DefaultStatFSBlockSize,
 			}
 			return fuse.OK
 		}
@@ -132,7 +132,7 @@ func (fs *RawFS) SetAttr(cancel <-chan struct{}, input *fuse.SetAttrIn, out *fus
 	if !hasUpdate {
 		ctx, done := fs.readContext(cancel)
 		defer done()
-		var inode disk.Inode
+		var inode fsmodel.Inode
 		status = fs.withBackend(func(b Backend) error {
 			got, err := b.GetAttr(ctx, input.NodeId)
 			if err != nil {
@@ -151,7 +151,7 @@ func (fs *RawFS) SetAttr(cancel <-chan struct{}, input *fuse.SetAttrIn, out *fus
 	unlock := fs.inodeLocks.lock(input.NodeId)
 	defer unlock()
 
-	req := disk.SetAttrReq{
+	req := fsmodel.SetAttrReq{
 		ExplicitKillPriv: fs.explicitKillPriv.Load(),
 		KillSUIDGID:      valid&fuse.FATTR_KILL_SUIDGID != 0,
 	}
@@ -189,7 +189,7 @@ func (fs *RawFS) SetAttr(cancel <-chan struct{}, input *fuse.SetAttrIn, out *fus
 	}
 
 	ctx := fs.writeContext()
-	var inode disk.Inode
+	var inode fsmodel.Inode
 	status = fs.withBackend(func(b Backend) error {
 		got, err := b.SetAttr(ctx, input.NodeId, req)
 		if err != nil {
@@ -220,7 +220,7 @@ func (fs *RawFS) Mkdir(_ <-chan struct{}, input *fuse.MkdirIn, name string, out 
 	}
 
 	ctx := fs.writeContext()
-	var inode disk.Inode
+	var inode fsmodel.Inode
 	status = fs.withBackend(func(b Backend) error {
 		got, err := b.Mkdir(ctx, input.NodeId, name, input.Mode&0o7777, input.Uid, input.Gid)
 		if err != nil {
@@ -251,7 +251,7 @@ func (fs *RawFS) Mknod(_ <-chan struct{}, input *fuse.MknodIn, name string, out 
 	}
 
 	ctx := fs.writeContext()
-	var inode disk.Inode
+	var inode fsmodel.Inode
 	status = fs.withBackend(func(b Backend) error {
 		got, err := b.Mknod(ctx, input.NodeId, name, input.Mode&0o177777, input.Uid, input.Gid, input.Rdev)
 		if err != nil {
@@ -282,7 +282,7 @@ func (fs *RawFS) Symlink(_ <-chan struct{}, header *fuse.InHeader, pointedTo, li
 	}
 
 	ctx := fs.writeContext()
-	var inode disk.Inode
+	var inode fsmodel.Inode
 	status = fs.withBackend(func(b Backend) error {
 		got, err := b.Symlink(ctx, header.NodeId, linkName, pointedTo, header.Uid, header.Gid)
 		if err != nil {
@@ -341,7 +341,7 @@ func (fs *RawFS) Link(_ <-chan struct{}, input *fuse.LinkIn, filename string, ou
 	defer unlock()
 
 	ctx := fs.writeContext()
-	var inode disk.Inode
+	var inode fsmodel.Inode
 	status = fs.withBackend(func(b Backend) error {
 		got, err := b.Link(ctx, input.Oldnodeid, input.NodeId, filename)
 		if err != nil {
@@ -419,7 +419,7 @@ func (fs *RawFS) Rmdir(_ <-chan struct{}, header *fuse.InHeader, name string) (s
 
 	ctx := fs.writeContext()
 	var (
-		childInode disk.Inode
+		childInode fsmodel.Inode
 		hasChild   bool
 	)
 	if fs.handles.anyOpenDirs() {
@@ -461,7 +461,7 @@ func (fs *RawFS) Rename(_ <-chan struct{}, input *fuse.RenameIn, oldName, newNam
 	}
 
 	ctx := fs.writeContext()
-	var targetInode disk.Inode
+	var targetInode fsmodel.Inode
 	var hasTarget bool
 	if input.Flags&(renameExchange|renameNoReplace) == 0 && (fs.handles.anyOpenFiles() || fs.handles.anyOpenDirs()) {
 		_ = fs.withBackend(func(b Backend) error {
@@ -479,27 +479,27 @@ func (fs *RawFS) Rename(_ <-chan struct{}, input *fuse.RenameIn, oldName, newNam
 	if hasTarget {
 		unlock := fs.inodeLocks.lock(targetInode.Ino)
 		defer unlock()
-		if targetInode.Mode&disk.ModeTypeMask != disk.ModeDir {
+		if targetInode.Mode&fsmodel.ModeTypeMask != fsmodel.ModeDir {
 			targetOpen = fs.handles.isOpen(targetInode.Ino)
 		}
 	}
 
 	var diskFlags uint32
 	if input.Flags&renameNoReplace != 0 {
-		diskFlags |= disk.RenameNoReplace
+		diskFlags |= fsmodel.RenameNoReplace
 	}
 	if input.Flags&renameExchange != 0 {
-		diskFlags |= disk.RenameExchange
+		diskFlags |= fsmodel.RenameExchange
 	}
 	if input.Flags&renameWhiteout != 0 {
-		diskFlags |= disk.RenameWhiteout
+		diskFlags |= fsmodel.RenameWhiteout
 	}
 	if unknown := input.Flags &^ (renameNoReplace | renameExchange | renameWhiteout); unknown != 0 {
 		diskFlags |= unknown
 	}
 
 	status = fs.withBackend(func(b Backend) error {
-		return b.Rename(ctx, disk.RenameReq{
+		return b.Rename(ctx, fsmodel.RenameReq{
 			OldParentIno:       input.NodeId,
 			OldName:            oldName,
 			NewParentIno:       input.Newdir,
@@ -512,7 +512,7 @@ func (fs *RawFS) Rename(_ <-chan struct{}, input *fuse.RenameIn, oldName, newNam
 		return status
 	}
 	if hasTarget && input.Flags&renameExchange == 0 {
-		if targetInode.Mode&disk.ModeTypeMask == disk.ModeDir {
+		if targetInode.Mode&fsmodel.ModeTypeMask == fsmodel.ModeDir {
 			fs.handles.markRemovedDir(targetInode)
 		} else if targetOpen {
 			fs.handles.markOrphan(targetInode.Ino)
@@ -528,7 +528,7 @@ func (fs *RawFS) StatFs(cancel <-chan struct{}, _ *fuse.InHeader, out *fuse.Stat
 	ctx, done := fs.readContext(cancel)
 	defer done()
 
-	var res disk.StatFSResult
+	var res fsmodel.StatFSResult
 	status = fs.withBackend(func(b Backend) error {
 		got, err := b.StatFS(ctx)
 		if err != nil {

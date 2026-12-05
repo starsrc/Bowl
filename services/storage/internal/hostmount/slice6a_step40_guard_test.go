@@ -43,7 +43,9 @@ func TestStep40_HostMountServer_GivenRootFSDisk_ReturnsInvalidArgumentWithBlkAtt
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = ln.Close() })
 
-	mgr := vfs.NewManager(node, nil)
+	mgr := vfs.NewManager(node, func(diskID uuid.UUID, branch string) vfs.Backend {
+		return disk.NewBranchBackend(node, diskID, branch)
+	}, nil)
 	srv, err := hostmount.NewServer(hostmount.Options{
 		Manager: hostmount.NewVFSManagerAdapter(mgr),
 	})

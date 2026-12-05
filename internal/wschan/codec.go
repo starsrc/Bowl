@@ -6,7 +6,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/starsrc/bowl/internal/disk"
+	"github.com/starsrc/bowl/internal/fsmodel"
 )
 
 type binWriter struct {
@@ -246,13 +246,13 @@ func decodeMountReq(raw []byte) (MountRequest, error) {
 }
 
 type mountResp struct {
-	Result     disk.MountBranchResult
+	Result     fsmodel.MountBranchResult
 	LeaseTTLNs int64
 }
 
 func encodeMountResp(resp mountResp) ([]byte, error) {
-	mountRaw := disk.EncodeMountMeta(resp.Result.Mount)
-	rootRaw, err := disk.EncodeInode(resp.Result.RootInode)
+	mountRaw := fsmodel.EncodeMountMeta(resp.Result.Mount)
+	rootRaw, err := fsmodel.EncodeInode(resp.Result.RootInode)
 	if err != nil {
 		return nil, err
 	}
@@ -280,16 +280,16 @@ func decodeMountResp(raw []byte) (mountResp, error) {
 	if r.remaining() != 0 {
 		return mountResp{}, ErrProtocol
 	}
-	mm, err := disk.DecodeMountMeta(mountRaw)
+	mm, err := fsmodel.DecodeMountMeta(mountRaw)
 	if err != nil {
 		return mountResp{}, err
 	}
-	rootIno, err := disk.DecodeInode(rootRaw)
+	rootIno, err := fsmodel.DecodeInode(rootRaw)
 	if err != nil {
 		return mountResp{}, err
 	}
 	return mountResp{
-		Result: disk.MountBranchResult{
+		Result: fsmodel.MountBranchResult{
 			Mount:     mm,
 			RootInode: rootIno,
 		},
@@ -320,9 +320,9 @@ func decodeLookupReq(raw []byte) (parentIno uint64, name string, err error) {
 	return parentIno, name, nil
 }
 
-func encodeLookupResp(ent disk.Entry, inode disk.Inode) ([]byte, error) {
-	entRaw := disk.EncodeEntry(ent)
-	inoRaw, err := disk.EncodeInode(inode)
+func encodeLookupResp(ent fsmodel.Entry, inode fsmodel.Inode) ([]byte, error) {
+	entRaw := fsmodel.EncodeEntry(ent)
+	inoRaw, err := fsmodel.EncodeInode(inode)
 	if err != nil {
 		return nil, err
 	}
@@ -332,26 +332,26 @@ func encodeLookupResp(ent disk.Entry, inode disk.Inode) ([]byte, error) {
 	return w.buf, nil
 }
 
-func decodeLookupResp(raw []byte) (disk.Entry, disk.Inode, error) {
+func decodeLookupResp(raw []byte) (fsmodel.Entry, fsmodel.Inode, error) {
 	r := newBinReader(raw)
 	entRaw, err := r.bytes32Slice()
 	if err != nil {
-		return disk.Entry{}, disk.Inode{}, err
+		return fsmodel.Entry{}, fsmodel.Inode{}, err
 	}
 	inoRaw, err := r.bytes32Slice()
 	if err != nil {
-		return disk.Entry{}, disk.Inode{}, err
+		return fsmodel.Entry{}, fsmodel.Inode{}, err
 	}
 	if r.remaining() != 0 {
-		return disk.Entry{}, disk.Inode{}, ErrProtocol
+		return fsmodel.Entry{}, fsmodel.Inode{}, ErrProtocol
 	}
-	ent, err := disk.DecodeEntry(entRaw)
+	ent, err := fsmodel.DecodeEntry(entRaw)
 	if err != nil {
-		return disk.Entry{}, disk.Inode{}, err
+		return fsmodel.Entry{}, fsmodel.Inode{}, err
 	}
-	ino, err := disk.DecodeInode(inoRaw)
+	ino, err := fsmodel.DecodeInode(inoRaw)
 	if err != nil {
-		return disk.Entry{}, disk.Inode{}, err
+		return fsmodel.Entry{}, fsmodel.Inode{}, err
 	}
 	return ent, ino, nil
 }
@@ -385,7 +385,7 @@ const (
 	setAttrExplicitKillPriv
 )
 
-func encodeSetAttrReq(ino uint64, req disk.SetAttrReq) []byte {
+func encodeSetAttrReq(ino uint64, req fsmodel.SetAttrReq) []byte {
 	var mask uint32
 	if req.Mode != nil {
 		mask |= setAttrHasMode
@@ -456,17 +456,17 @@ func encodeSetAttrReq(ino uint64, req disk.SetAttrReq) []byte {
 	return w.buf
 }
 
-func decodeSetAttrReq(raw []byte) (uint64, disk.SetAttrReq, error) {
+func decodeSetAttrReq(raw []byte) (uint64, fsmodel.SetAttrReq, error) {
 	r := newBinReader(raw)
 	ino, err := r.u64()
 	if err != nil {
-		return 0, disk.SetAttrReq{}, err
+		return 0, fsmodel.SetAttrReq{}, err
 	}
 	mask, err := r.u32()
 	if err != nil {
-		return 0, disk.SetAttrReq{}, err
+		return 0, fsmodel.SetAttrReq{}, err
 	}
-	req := disk.SetAttrReq{
+	req := fsmodel.SetAttrReq{
 		AtimeNow:         mask&setAttrAtimeNow != 0,
 		MtimeNow:         mask&setAttrMtimeNow != 0,
 		CtimeNow:         mask&setAttrCtimeNow != 0,
@@ -476,61 +476,61 @@ func decodeSetAttrReq(raw []byte) (uint64, disk.SetAttrReq, error) {
 	if mask&setAttrHasMode != 0 {
 		v, decErr := r.u32()
 		if decErr != nil {
-			return 0, disk.SetAttrReq{}, decErr
+			return 0, fsmodel.SetAttrReq{}, decErr
 		}
 		req.Mode = &v
 	}
 	if mask&setAttrHasUID != 0 {
 		v, decErr := r.u32()
 		if decErr != nil {
-			return 0, disk.SetAttrReq{}, decErr
+			return 0, fsmodel.SetAttrReq{}, decErr
 		}
 		req.UID = &v
 	}
 	if mask&setAttrHasGID != 0 {
 		v, decErr := r.u32()
 		if decErr != nil {
-			return 0, disk.SetAttrReq{}, decErr
+			return 0, fsmodel.SetAttrReq{}, decErr
 		}
 		req.GID = &v
 	}
 	if mask&setAttrHasSize != 0 {
 		v, decErr := r.u64()
 		if decErr != nil {
-			return 0, disk.SetAttrReq{}, decErr
+			return 0, fsmodel.SetAttrReq{}, decErr
 		}
 		req.Size = &v
 	}
 	if mask&setAttrHasAtime != 0 {
 		v, decErr := r.i64()
 		if decErr != nil {
-			return 0, disk.SetAttrReq{}, decErr
+			return 0, fsmodel.SetAttrReq{}, decErr
 		}
 		req.Atime = &v
 	}
 	if mask&setAttrHasMtime != 0 {
 		v, decErr := r.i64()
 		if decErr != nil {
-			return 0, disk.SetAttrReq{}, decErr
+			return 0, fsmodel.SetAttrReq{}, decErr
 		}
 		req.Mtime = &v
 	}
 	if mask&setAttrHasCtime != 0 {
 		v, decErr := r.i64()
 		if decErr != nil {
-			return 0, disk.SetAttrReq{}, decErr
+			return 0, fsmodel.SetAttrReq{}, decErr
 		}
 		req.Ctime = &v
 	}
 	if mask&setAttrHasFlags != 0 {
 		v, decErr := r.u32()
 		if decErr != nil {
-			return 0, disk.SetAttrReq{}, decErr
+			return 0, fsmodel.SetAttrReq{}, decErr
 		}
 		req.Flags = &v
 	}
 	if r.remaining() != 0 {
-		return 0, disk.SetAttrReq{}, ErrProtocol
+		return 0, fsmodel.SetAttrReq{}, ErrProtocol
 	}
 	return ino, req, nil
 }
@@ -762,7 +762,7 @@ func decodeUnlinkReq(raw []byte) (parentIno uint64, name string, openInClient bo
 	return
 }
 
-func encodeRenameReq(req disk.RenameReq) []byte {
+func encodeRenameReq(req fsmodel.RenameReq) []byte {
 	w := newBinWriter(32 + len(req.OldName) + len(req.NewName))
 	w.u64(req.OldParentIno)
 	w.str32(req.OldName)
@@ -773,30 +773,30 @@ func encodeRenameReq(req disk.RenameReq) []byte {
 	return w.buf
 }
 
-func decodeRenameReq(raw []byte) (disk.RenameReq, error) {
+func decodeRenameReq(raw []byte) (fsmodel.RenameReq, error) {
 	r := newBinReader(raw)
-	var req disk.RenameReq
+	var req fsmodel.RenameReq
 	var err error
 	if req.OldParentIno, err = r.u64(); err != nil {
-		return disk.RenameReq{}, err
+		return fsmodel.RenameReq{}, err
 	}
 	if req.OldName, err = r.str32(); err != nil {
-		return disk.RenameReq{}, err
+		return fsmodel.RenameReq{}, err
 	}
 	if req.NewParentIno, err = r.u64(); err != nil {
-		return disk.RenameReq{}, err
+		return fsmodel.RenameReq{}, err
 	}
 	if req.NewName, err = r.str32(); err != nil {
-		return disk.RenameReq{}, err
+		return fsmodel.RenameReq{}, err
 	}
 	if req.Flags, err = r.u32(); err != nil {
-		return disk.RenameReq{}, err
+		return fsmodel.RenameReq{}, err
 	}
 	if req.TargetOpenInClient, err = r.boolVal(); err != nil {
-		return disk.RenameReq{}, err
+		return fsmodel.RenameReq{}, err
 	}
 	if r.remaining() != 0 {
-		return disk.RenameReq{}, ErrProtocol
+		return fsmodel.RenameReq{}, ErrProtocol
 	}
 	return req, nil
 }
@@ -831,7 +831,7 @@ func decodeReadReq(raw []byte) (ino uint64, offset int64, size int, err error) {
 
 const writeMetaHeaderSize = 21
 
-func encodeWriteMetaHeader(dst []byte, ino uint64, offset int64, opts disk.WriteOptions, dataLen uint32) {
+func encodeWriteMetaHeader(dst []byte, ino uint64, offset int64, opts fsmodel.WriteOptions, dataLen uint32) {
 	binary.BigEndian.PutUint64(dst[0:8], ino)
 	binary.BigEndian.PutUint64(dst[8:16], uint64(offset))
 	var flags byte
@@ -851,7 +851,7 @@ func encodeWriteMetaHeader(dst []byte, ino uint64, offset int64, opts disk.Write
 	binary.BigEndian.PutUint32(dst[17:21], dataLen)
 }
 
-func decodeWriteReq(raw []byte) (ino uint64, offset int64, opts disk.WriteOptions, data []byte, err error) {
+func decodeWriteReq(raw []byte) (ino uint64, offset int64, opts fsmodel.WriteOptions, data []byte, err error) {
 	if len(raw) < writeMetaHeaderSize {
 		err = ErrProtocol
 		return
@@ -863,7 +863,7 @@ func decodeWriteReq(raw []byte) (ino uint64, offset int64, opts disk.WriteOption
 		err = ErrProtocol
 		return
 	}
-	opts = disk.WriteOptions{
+	opts = fsmodel.WriteOptions{
 		WriteCache:       flags&(1<<0) != 0,
 		KillSUIDGID:      flags&(1<<1) != 0,
 		ExplicitKillPriv: flags&(1<<2) != 0,
@@ -882,8 +882,8 @@ func decodeWriteReq(raw []byte) (ino uint64, offset int64, opts disk.WriteOption
 	return
 }
 
-func encodeWriteResp(written int, inode disk.Inode) ([]byte, error) {
-	inoRaw, err := disk.EncodeInode(inode)
+func encodeWriteResp(written int, inode fsmodel.Inode) ([]byte, error) {
+	inoRaw, err := fsmodel.EncodeInode(inode)
 	if err != nil {
 		return nil, err
 	}
@@ -893,22 +893,22 @@ func encodeWriteResp(written int, inode disk.Inode) ([]byte, error) {
 	return w.buf, nil
 }
 
-func decodeWriteResp(raw []byte) (int, disk.Inode, error) {
+func decodeWriteResp(raw []byte) (int, fsmodel.Inode, error) {
 	r := newBinReader(raw)
 	n, err := r.u32()
 	if err != nil {
-		return 0, disk.Inode{}, err
+		return 0, fsmodel.Inode{}, err
 	}
 	inoRaw, err := r.bytes32Slice()
 	if err != nil {
-		return 0, disk.Inode{}, err
+		return 0, fsmodel.Inode{}, err
 	}
 	if r.remaining() != 0 {
-		return 0, disk.Inode{}, ErrProtocol
+		return 0, fsmodel.Inode{}, ErrProtocol
 	}
-	ino, err := disk.DecodeInode(inoRaw)
+	ino, err := fsmodel.DecodeInode(inoRaw)
 	if err != nil {
-		return 0, disk.Inode{}, err
+		return 0, fsmodel.Inode{}, err
 	}
 	return int(n), ino, nil
 }
@@ -967,12 +967,12 @@ func decodeReadDirPlusAfterReq(raw []byte) (parentIno uint64, startAfter string,
 	return
 }
 
-func encodeDirEntryPlusList(entries []disk.DirEntryPlus) ([]byte, error) {
+func encodeDirEntryPlusList(entries []fsmodel.DirEntryPlus) ([]byte, error) {
 	w := newBinWriter(4 + len(entries)*128)
 	w.u32(uint32(len(entries)))
 	for i := range entries {
 		ent := &entries[i]
-		inoRaw, err := disk.EncodeInode(ent.Inode)
+		inoRaw, err := fsmodel.EncodeInode(ent.Inode)
 		if err != nil {
 			return nil, err
 		}
@@ -985,16 +985,16 @@ func encodeDirEntryPlusList(entries []disk.DirEntryPlus) ([]byte, error) {
 	return w.buf, nil
 }
 
-func decodeDirEntryPlusList(raw []byte) ([]disk.DirEntryPlus, error) {
+func decodeDirEntryPlusList(raw []byte) ([]fsmodel.DirEntryPlus, error) {
 	r := newBinReader(raw)
 	count, err := r.u32()
 	if err != nil {
 		return nil, err
 	}
-	if uint64(count) > uint64(disk.MaxReadDirLimit) {
+	if uint64(count) > uint64(fsmodel.MaxReadDirLimit) {
 		return nil, ErrProtocol
 	}
-	out := make([]disk.DirEntryPlus, 0, count)
+	out := make([]fsmodel.DirEntryPlus, 0, count)
 	for range count {
 		name, nErr := r.str32()
 		if nErr != nil {
@@ -1016,11 +1016,11 @@ func decodeDirEntryPlusList(raw []byte) ([]disk.DirEntryPlus, error) {
 		if bErr != nil {
 			return nil, bErr
 		}
-		inode, dErr := disk.DecodeInode(inoRaw)
+		inode, dErr := fsmodel.DecodeInode(inoRaw)
 		if dErr != nil {
 			return nil, dErr
 		}
-		out = append(out, disk.DirEntryPlus{
+		out = append(out, fsmodel.DirEntryPlus{
 			Name:       name,
 			Ino:        inoNum,
 			Mode:       mode,
@@ -1034,7 +1034,7 @@ func decodeDirEntryPlusList(raw []byte) ([]disk.DirEntryPlus, error) {
 	return out, nil
 }
 
-func encodeStatFSResp(res disk.StatFSResult) []byte {
+func encodeStatFSResp(res fsmodel.StatFSResult) []byte {
 	w := newBinWriter(76)
 	w.u64(res.TotalBytes)
 	w.u64(res.UsedBytes)
@@ -1050,45 +1050,45 @@ func encodeStatFSResp(res disk.StatFSResult) []byte {
 	return w.buf
 }
 
-func decodeStatFSResp(raw []byte) (disk.StatFSResult, error) {
+func decodeStatFSResp(raw []byte) (fsmodel.StatFSResult, error) {
 	r := newBinReader(raw)
-	var res disk.StatFSResult
+	var res fsmodel.StatFSResult
 	var err error
 	if res.TotalBytes, err = r.u64(); err != nil {
-		return disk.StatFSResult{}, err
+		return fsmodel.StatFSResult{}, err
 	}
 	if res.UsedBytes, err = r.u64(); err != nil {
-		return disk.StatFSResult{}, err
+		return fsmodel.StatFSResult{}, err
 	}
 	if res.AvailBytes, err = r.u64(); err != nil {
-		return disk.StatFSResult{}, err
+		return fsmodel.StatFSResult{}, err
 	}
 	if res.Bsize, err = r.u32(); err != nil {
-		return disk.StatFSResult{}, err
+		return fsmodel.StatFSResult{}, err
 	}
 	if res.Frsize, err = r.u32(); err != nil {
-		return disk.StatFSResult{}, err
+		return fsmodel.StatFSResult{}, err
 	}
 	if res.Blocks, err = r.u64(); err != nil {
-		return disk.StatFSResult{}, err
+		return fsmodel.StatFSResult{}, err
 	}
 	if res.Bfree, err = r.u64(); err != nil {
-		return disk.StatFSResult{}, err
+		return fsmodel.StatFSResult{}, err
 	}
 	if res.Bavail, err = r.u64(); err != nil {
-		return disk.StatFSResult{}, err
+		return fsmodel.StatFSResult{}, err
 	}
 	if res.Files, err = r.u64(); err != nil {
-		return disk.StatFSResult{}, err
+		return fsmodel.StatFSResult{}, err
 	}
 	if res.Ffree, err = r.u64(); err != nil {
-		return disk.StatFSResult{}, err
+		return fsmodel.StatFSResult{}, err
 	}
 	if res.Namelen, err = r.u32(); err != nil {
-		return disk.StatFSResult{}, err
+		return fsmodel.StatFSResult{}, err
 	}
 	if r.remaining() != 0 {
-		return disk.StatFSResult{}, ErrProtocol
+		return fsmodel.StatFSResult{}, ErrProtocol
 	}
 	return res, nil
 }

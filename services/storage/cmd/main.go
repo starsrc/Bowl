@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/starsrc/pkg/observability"
 
 	"github.com/starsrc/bowl/internal/blk"
@@ -158,7 +159,10 @@ func runWithConfigAndHooks(ctx context.Context, cfg *config.Config, hooks shutdo
 		return node.Close(stopCtx)
 	})
 
-	vfsManager := vfs.NewManager(node, obsRT.Logger())
+	vfsBackendFactory := func(diskID uuid.UUID, branch string) vfs.Backend {
+		return disk.NewBranchBackend(node, diskID, branch)
+	}
+	vfsManager := vfs.NewManager(node, vfsBackendFactory, obsRT.Logger())
 	blkManager := blk.NewManager(node, obsRT.Logger())
 
 	var (
@@ -283,11 +287,13 @@ func runWithConfigAndHooks(ctx context.Context, cfg *config.Config, hooks shutdo
 			wsAuth = wschan.NewHMACAuthenticator([]byte(secret), nil)
 		}
 		wsSrv := wschan.NewServer(wschan.ServerOptions{
-			Node:          node,
-			Authenticator: wsAuth,
-			ReadTimeout:   cfg.Workspace.ReadTimeout(),
-			WriteTimeout:  cfg.Workspace.WriteTimeout(),
-			Logger:        obsRT.Logger(),
+			LeaseClient:    node,
+			BackendFactory: vfsBackendFactory,
+			DiskInfoGetter: node,
+			Authenticator:  wsAuth,
+			ReadTimeout:    cfg.Workspace.ReadTimeout(),
+			WriteTimeout:   cfg.Workspace.WriteTimeout(),
+			Logger:         obsRT.Logger(),
 		})
 		addCleanup("workspace sessions", func(stopCtx context.Context) error {
 			if hooks.onWorkspaceDrain != nil {

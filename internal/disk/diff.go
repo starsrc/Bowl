@@ -18,7 +18,7 @@ type layerView struct {
 	layers []uuid.UUID
 }
 
-func (v layerView) getInode(ino uint64) (Inode, bool, error) {
+func (v layerView) getInode(ino uint64) (got Inode, found bool, getErr error) {
 	if v.r == nil || len(v.layers) == 0 {
 		return Inode{}, false, nil
 	}

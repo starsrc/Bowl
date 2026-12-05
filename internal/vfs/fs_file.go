@@ -6,7 +6,7 @@ import (
 
 	"github.com/hanwen/go-fuse/v2/fuse"
 
-	"github.com/starsrc/bowl/internal/disk"
+	"github.com/starsrc/bowl/internal/fsmodel"
 )
 
 func (fs *RawFS) Create(_ <-chan struct{}, input *fuse.CreateIn, name string, out *fuse.CreateOut) (status fuse.Status) {
@@ -27,9 +27,9 @@ func (fs *RawFS) Create(_ <-chan struct{}, input *fuse.CreateIn, name string, ou
 	}
 
 	ctx := fs.writeContext()
-	var inode disk.Inode
+	var inode fsmodel.Inode
 	status = fs.withBackend(func(b Backend) error {
-		got, err := b.Create(ctx, input.NodeId, name, disk.ModeRegular|(input.Mode&0o7777), input.Uid, input.Gid)
+		got, err := b.Create(ctx, input.NodeId, name, fsmodel.ModeRegular|(input.Mode&0o7777), input.Uid, input.Gid)
 		if err != nil {
 			return err
 		}
@@ -42,7 +42,7 @@ func (fs *RawFS) Create(_ <-chan struct{}, input *fuse.CreateIn, name string, ou
 
 	directIO := fs.cfg.DirectIO ||
 		input.Flags&openFlagDirect != 0 ||
-		inode.Flags&(disk.FlagAppend|disk.FlagImmutable) != 0
+		inode.Flags&(fsmodel.FlagAppend|fsmodel.FlagImmutable) != 0
 
 	h := fs.handles.open(inode.Ino, input.Flags, false, directIO)
 	fs.fillEntryOut(&out.EntryOut, inode)
@@ -75,9 +75,9 @@ func (fs *RawFS) Tmpfile(_ <-chan struct{}, input *fuse.CreateIn, out *fuse.Crea
 
 	ctx := fs.writeContext()
 	exclusive := input.Flags&uint32(syscall.O_EXCL) != 0
-	var inode disk.Inode
+	var inode fsmodel.Inode
 	status = fs.withBackend(func(b Backend) error {
-		got, err := b.CreateTmpfile(ctx, input.NodeId, disk.ModeRegular|(input.Mode&0o7777), input.Uid, input.Gid, exclusive)
+		got, err := b.CreateTmpfile(ctx, input.NodeId, fsmodel.ModeRegular|(input.Mode&0o7777), input.Uid, input.Gid, exclusive)
 		if err != nil {
 			return err
 		}
@@ -90,7 +90,7 @@ func (fs *RawFS) Tmpfile(_ <-chan struct{}, input *fuse.CreateIn, out *fuse.Crea
 
 	directIO := fs.cfg.DirectIO ||
 		input.Flags&openFlagDirect != 0 ||
-		inode.Flags&(disk.FlagAppend|disk.FlagImmutable) != 0
+		inode.Flags&(fsmodel.FlagAppend|fsmodel.FlagImmutable) != 0
 
 	h := fs.handles.open(inode.Ino, input.Flags, false, directIO)
 	fs.handles.markOrphan(inode.Ino)
@@ -130,12 +130,12 @@ func (fs *RawFS) Open(cancel <-chan struct{}, input *fuse.OpenIn, out *fuse.Open
 	}
 	defer unlock()
 
-	var inode disk.Inode
+	var inode fsmodel.Inode
 	if trunc {
 		ctx := fs.writeContext()
 		zero := uint64(0)
 		status = fs.withBackend(func(b Backend) error {
-			got, err := b.SetAttr(ctx, input.NodeId, disk.SetAttrReq{
+			got, err := b.SetAttr(ctx, input.NodeId, fsmodel.SetAttrReq{
 				Size:             &zero,
 				ExplicitKillPriv: fs.explicitKillPriv.Load(),
 				KillSUIDGID:      input.Mode&fuseOpenKillSUIDGID != 0,
@@ -154,8 +154,8 @@ func (fs *RawFS) Open(cancel <-chan struct{}, input *fuse.OpenIn, out *fuse.Open
 			if err != nil {
 				return err
 			}
-			if got.Mode&disk.ModeTypeMask == disk.ModeDir {
-				return disk.ErrIsDir
+			if got.Mode&fsmodel.ModeTypeMask == fsmodel.ModeDir {
+				return fsmodel.ErrIsDir
 			}
 			inode = got
 			return nil
@@ -167,7 +167,7 @@ func (fs *RawFS) Open(cancel <-chan struct{}, input *fuse.OpenIn, out *fuse.Open
 
 	directIO := fs.cfg.DirectIO ||
 		input.Flags&openFlagDirect != 0 ||
-		inode.Flags&(disk.FlagAppend|disk.FlagImmutable) != 0
+		inode.Flags&(fsmodel.FlagAppend|fsmodel.FlagImmutable) != 0
 
 	h := fs.handles.open(input.NodeId, input.Flags, false, directIO)
 	out.Fh = h.fh
@@ -248,7 +248,7 @@ func (fs *RawFS) writeData(input *fuse.WriteIn, data []byte) (uint32, fuse.Statu
 	}
 
 	isWriteCache := input.WriteFlags&fuseWriteCache != 0
-	opts := disk.WriteOptions{
+	opts := fsmodel.WriteOptions{
 		WriteCache:       isWriteCache,
 		ExplicitKillPriv: fs.explicitKillPriv.Load(),
 		KillSUIDGID:      input.WriteFlags&fuseWriteKillSUIDGID != 0,
@@ -334,7 +334,7 @@ func (fs *RawFS) Flush(_ <-chan struct{}, input *fuse.FlushIn) (status fuse.Stat
 				return err
 			}
 			if bm.WriterEpoch != fs.cfg.Epoch {
-				return disk.ErrStaleEpoch
+				return fsmodel.ErrStaleEpoch
 			}
 			return nil
 		})
@@ -366,7 +366,7 @@ func (fs *RawFS) Fsync(cancel <-chan struct{}, input *fuse.FsyncIn) (status fuse
 	ctx, done := fs.readContext(cancel)
 	defer done()
 	if fs.cfg.Epoch != 0 {
-		ctx = disk.WithWriterEpoch(ctx, fs.cfg.Epoch)
+		ctx = fsmodel.WithWriterEpoch(ctx, fs.cfg.Epoch)
 	}
 	return fs.withBackend(func(b Backend) error {
 		return b.Fsync(ctx, input.NodeId)

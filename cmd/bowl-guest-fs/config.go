@@ -15,7 +15,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/starsrc/bowl/internal/disk"
+	"github.com/starsrc/bowl/internal/fsmodel"
 	"github.com/starsrc/bowl/internal/vfs"
 	"github.com/starsrc/bowl/internal/wschan"
 )
@@ -118,7 +118,7 @@ func parseGuestConfig(args []string, getenv func(string) string, stderr io.Write
 	fs.SetOutput(stderr)
 	fs.StringVar(&endpointFlag, "endpoint", "", "Host wschan endpoint (vsock://, unix://, tls://, tcp://), defaults to $"+envWschanEndpoint)
 	fs.StringVar(&diskFlag, "disk", "", "Target disk UUID (optional when host uses pre-bound per-VM grant)")
-	fs.StringVar(&branchFlag, "branch", disk.DefaultBranchName, "Target branch name")
+	fs.StringVar(&branchFlag, "branch", fsmodel.DefaultBranchName, "Target branch name")
 	fs.StringVar(&mountFlag, "mountpoint", "", "Guest mountpoint directory (or pass as positional argument)")
 	fs.StringVar(&modeFlag, "mode", "rw", "Mount mode: rw or ro")
 	fs.StringVar(&tokenFlag, "token", "", "Scoped capability token, defaults to $"+envWschanToken)
@@ -182,7 +182,7 @@ func parseGuestConfig(args []string, getenv func(string) string, stderr io.Write
 
 	branch := strings.TrimSpace(branchFlag)
 	if branch == "" {
-		branch = disk.DefaultBranchName
+		branch = fsmodel.DefaultBranchName
 	}
 
 	var readOnly bool
@@ -273,7 +273,7 @@ func buildGuestFSConfig(cfg guestConfig, ep wschan.Endpoint, mountID uuid.UUID, 
 		branch = cfg.Branch
 	}
 	if branch == "" {
-		branch = disk.DefaultBranchName
+		branch = fsmodel.DefaultBranchName
 	}
 	var disableWritebackOverride *bool
 	if cfg.Writeback != nil {

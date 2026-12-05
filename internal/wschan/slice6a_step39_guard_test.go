@@ -40,7 +40,8 @@ func TestStep39_WSChanServer_GivenRootFSDisk_RejectsMountWithoutAcquiringLease(t
 	require.NoError(t, err)
 
 	startTestServer(t, ln, ServerOptions{
-		Node: node,
+		LeaseClient:    node,
+		BackendFactory: nodeBackendFactory(node),
 		PreboundGrant: &Grant{
 			DiskID:     diskID,
 			Branch:     disk.DefaultBranchName,

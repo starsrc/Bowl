@@ -19,6 +19,8 @@ import (
 	"github.com/cockroachdb/pebble/v2/bloom"
 	"github.com/cockroachdb/pebble/v2/vfs"
 	"github.com/google/uuid"
+
+	"github.com/starsrc/bowl/internal/fsmodel"
 )
 
 const (
@@ -84,10 +86,7 @@ type NodeOptions struct {
 	Logger                *slog.Logger
 }
 
-type DiskInfo struct {
-	DiskMeta
-	UsedBytes uint64
-}
+type DiskInfo = fsmodel.DiskInfo
 
 type ListDisksQuery struct {
 	PageSize  uint32
@@ -1903,7 +1902,7 @@ func (n *NodeStore) createDiskWithIDAndOptions(ctx context.Context, diskID uuid.
 	}, nil
 }
 
-func (n *NodeStore) readDiskInfoEntry(entry *diskEntry) (DiskInfo, bool, error) {
+func (n *NodeStore) readDiskInfoEntry(entry *diskEntry) (info DiskInfo, ok bool, readErr error) {
 	entry.mu.Lock()
 	defer entry.mu.Unlock()
 

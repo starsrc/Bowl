@@ -11,7 +11,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/hanwen/go-fuse/v2/fuse"
 
-	"github.com/starsrc/bowl/internal/disk"
+	"github.com/starsrc/bowl/internal/fsmodel"
 )
 
 const (
@@ -56,17 +56,9 @@ type RawFS struct {
 	server           atomic.Pointer[fuse.Server]
 }
 
-func NewRawFS(node *disk.NodeStore, cfg FSConfig) *RawFS {
-	branch := cfg.Branch
-	if branch == "" {
-		branch = disk.DefaultBranchName
-	}
-	return NewRawFSWithBackend(NewNodeBackend(node, cfg.DiskID, branch), cfg)
-}
-
-func NewRawFSWithBackend(backend Backend, cfg FSConfig) *RawFS {
+func NewRawFS(backend Backend, cfg FSConfig) *RawFS {
 	if cfg.Branch == "" {
-		cfg.Branch = disk.DefaultBranchName
+		cfg.Branch = fsmodel.DefaultBranchName
 	}
 	entryTimeout := cfg.EntryTimeout
 	attrTimeout := cfg.AttrTimeout
@@ -90,6 +82,10 @@ func NewRawFSWithBackend(backend Backend, cfg FSConfig) *RawFS {
 	return fs
 }
 
+func NewRawFSWithBackend(backend Backend, cfg FSConfig) *RawFS {
+	return NewRawFS(backend, cfg)
+}
+
 func BuildMountOptions(cfg FSConfig) *fuse.MountOptions {
 	options := []string{"default_permissions"}
 	if cfg.ReadOnly {
@@ -100,7 +96,7 @@ func BuildMountOptions(cfg FSConfig) *fuse.MountOptions {
 	}
 	branch := cfg.Branch
 	if branch == "" {
-		branch = disk.DefaultBranchName
+		branch = fsmodel.DefaultBranchName
 	}
 	disableWriteback := cfg.ReadOnly || cfg.DisableWriteback
 	fsName := "bowl:" + cfg.DiskID.String() + "@" + branch
@@ -178,7 +174,7 @@ func (fs *RawFS) checkWritable() fuse.Status {
 func (fs *RawFS) writeContext() context.Context {
 	ctx := context.Background()
 	if !fs.cfg.ReadOnly && fs.cfg.Epoch != 0 {
-		return disk.WithWriterEpoch(ctx, fs.cfg.Epoch)
+		return fsmodel.WithWriterEpoch(ctx, fs.cfg.Epoch)
 	}
 	return ctx
 }
@@ -208,7 +204,7 @@ func (fs *RawFS) withBackend(fn func(Backend) error) fuse.Status {
 	}
 	err := fn(fs.backend)
 	if err != nil {
-		if errors.Is(err, disk.ErrStaleEpoch) {
+		if errors.Is(err, fsmodel.ErrStaleEpoch) {
 			fs.Fence(err)
 			return fuse.EBUSY
 		}
@@ -242,7 +238,7 @@ func fuseTimeToNano(sec uint64, nsec uint32) int64 {
 	return int64(sec)*1_000_000_000 + int64(nsec)
 }
 
-func fillFuseAttr(out *fuse.Attr, ino disk.Inode) {
+func fillFuseAttr(out *fuse.Attr, ino fsmodel.Inode) {
 	if out == nil {
 		return
 	}
@@ -266,11 +262,11 @@ func fillFuseAttr(out *fuse.Attr, ino disk.Inode) {
 			Gid: ino.GID,
 		},
 		Rdev:    ino.Rdev,
-		Blksize: disk.DefaultStatFSBlockSize,
+		Blksize: fsmodel.DefaultStatFSBlockSize,
 	}
 }
 
-func (fs *RawFS) fillAttrOut(out *fuse.AttrOut, ino disk.Inode) {
+func (fs *RawFS) fillAttrOut(out *fuse.AttrOut, ino fsmodel.Inode) {
 	if out == nil {
 		return
 	}
@@ -282,7 +278,7 @@ func (fs *RawFS) fillAttrOut(out *fuse.AttrOut, ino disk.Inode) {
 	fillFuseAttr(&out.Attr, ino)
 }
 
-func (fs *RawFS) fillEntryOut(out *fuse.EntryOut, ino disk.Inode) {
+func (fs *RawFS) fillEntryOut(out *fuse.EntryOut, ino fsmodel.Inode) {
 	if out == nil {
 		return
 	}

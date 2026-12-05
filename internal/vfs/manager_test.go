@@ -59,6 +59,12 @@ func (s *fakeFuseServer) finishServe() {
 	close(s.serveGate)
 }
 
+func newTestManager(node *disk.NodeStore) *Manager {
+	return NewManager(node, func(diskID uuid.UUID, branch string) Backend {
+		return disk.NewBranchBackend(node, diskID, branch)
+	}, nil)
+}
+
 func newTestNodeAndDisk(t *testing.T, leaseTTL time.Duration) (*disk.NodeStore, uuid.UUID) {
 	t.Helper()
 	node, err := disk.OpenNode(disk.NodeOptions{
@@ -81,7 +87,7 @@ func TestStep27_Manager_LeasePinningAndAutoRenew(t *testing.T) {
 	srv := newFakeFuseServer()
 	srv.finishServe()
 
-	mgr := NewManager(node, nil)
+	mgr := newTestManager(node)
 	mgr.factory = func(_ fuse.RawFileSystem, _ string, _ *fuse.MountOptions) (fuseServer, error) {
 		return srv, nil
 	}
@@ -149,7 +155,7 @@ func TestStep27_Manager_CleanUnmountStrictDrainOrder(t *testing.T) {
 		record("serve.DrainWrite")
 	}
 
-	mgr := NewManager(node, nil)
+	mgr := newTestManager(node)
 	mgr.factory = func(fs fuse.RawFileSystem, _ string, _ *fuse.MountOptions) (fuseServer, error) {
 		rawFSRef, _ = fs.(*RawFS)
 		return srv, nil
@@ -208,7 +214,7 @@ func TestStep27_Manager_ForcePreemptionFencesImmediately(t *testing.T) {
 	srv := newFakeFuseServer()
 	srv.finishServe()
 
-	mgr := NewManager(node, nil)
+	mgr := newTestManager(node)
 	mgr.factory = func(_ fuse.RawFileSystem, _ string, _ *fuse.MountOptions) (fuseServer, error) {
 		return srv, nil
 	}
@@ -252,7 +258,7 @@ func TestStep27_Manager_LazyUnmountFencesMount(t *testing.T) {
 	srv := newFakeFuseServer()
 	srv.finishServe()
 
-	mgr := NewManager(node, nil)
+	mgr := newTestManager(node)
 	mgr.factory = func(_ fuse.RawFileSystem, _ string, _ *fuse.MountOptions) (fuseServer, error) {
 		return srv, nil
 	}
@@ -278,7 +284,7 @@ func TestStep27_Manager_LazyUnmountFencesMount(t *testing.T) {
 func TestStep27_Manager_UnmountAllDrainsBeforeNodeClose(t *testing.T) {
 	node, diskID := newTestNodeAndDisk(t, 30*time.Second)
 
-	mgr := NewManager(node, nil)
+	mgr := newTestManager(node)
 	mgr.factory = func(_ fuse.RawFileSystem, _ string, _ *fuse.MountOptions) (fuseServer, error) {
 		srv := newFakeFuseServer()
 		srv.finishServe()
@@ -316,7 +322,7 @@ func TestManager_GivenBusyUnmount_WhenForceRequested_ThenDetachesAndReleasesLeas
 	srv.finishServe()
 
 	var detachedPath string
-	mgr := NewManager(node, nil)
+	mgr := newTestManager(node)
 	mgr.factory = func(_ fuse.RawFileSystem, _ string, _ *fuse.MountOptions) (fuseServer, error) {
 		return srv, nil
 	}

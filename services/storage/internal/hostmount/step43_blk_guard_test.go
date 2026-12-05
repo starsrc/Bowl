@@ -87,7 +87,9 @@ func TestStep43_HostMountBlk_GivenRealNodeAndFakeDriver_WhenAttachListDetach_The
 
 	driver := &fakeBlkDriver{}
 	blkMgr := newTestBlkManager(t, node, driver)
-	vfsMgr := vfs.NewManager(node, nil)
+	vfsMgr := vfs.NewManager(node, func(diskID uuid.UUID, branch string) vfs.Backend {
+		return disk.NewBranchBackend(node, diskID, branch)
+	}, nil)
 
 	_, client := startHostMountServer(t, hostmount.Options{
 		Manager:    hostmount.NewVFSManagerAdapter(vfsMgr),

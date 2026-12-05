@@ -94,7 +94,10 @@ func setupTestWschanServer(t *testing.T, leaseTTL time.Duration) (node *disk.Nod
 	require.NoError(t, err)
 
 	srv = wschan.NewServer(wschan.ServerOptions{
-		Node:          node,
+		LeaseClient: node,
+		BackendFactory: func(id uuid.UUID, branch string) vfs.Backend {
+			return disk.NewBranchBackend(node, id, branch)
+		},
 		Authenticator: wschan.NewHMACAuthenticator([]byte(secret), nil),
 	})
 	go func() {
@@ -373,7 +376,10 @@ func TestStep34_GuestFS_StartupDialRetry_SucceedsWhenServerStartsLater(t *testin
 	ln, _, err := wschan.Listen(wschan.ListenConfig{Addr: sockAddr})
 	require.NoError(t, err)
 	wsSrv := wschan.NewServer(wschan.ServerOptions{
-		Node:          node,
+		LeaseClient: node,
+		BackendFactory: func(id uuid.UUID, branch string) vfs.Backend {
+			return disk.NewBranchBackend(node, id, branch)
+		},
 		Authenticator: wschan.NewHMACAuthenticator([]byte(secret), nil),
 	})
 	go func() { _ = wsSrv.Serve(ln) }()

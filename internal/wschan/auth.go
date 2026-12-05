@@ -14,7 +14,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/starsrc/bowl/internal/disk"
+	"github.com/starsrc/bowl/internal/fsmodel"
 )
 
 const tokenVersion byte = 1
@@ -51,7 +51,7 @@ func normalizeGrant(g Grant) (Grant, error) {
 		return Grant{}, ErrAuthFailed
 	}
 	if strings.TrimSpace(g.Branch) == "" {
-		g.Branch = disk.DefaultBranchName
+		g.Branch = fsmodel.DefaultBranchName
 	}
 	return g, nil
 }

@@ -8,7 +8,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/starsrc/bowl/internal/disk"
+	"github.com/starsrc/bowl/internal/fsmodel"
 )
 
 const (
@@ -163,43 +163,43 @@ const (
 
 func errorToCode(err error) uint16 {
 	switch {
-	case errors.Is(err, disk.ErrNotFound):
+	case errors.Is(err, fsmodel.ErrNotFound):
 		return errCodeNotFound
-	case errors.Is(err, disk.ErrExist):
+	case errors.Is(err, fsmodel.ErrExist):
 		return errCodeExist
-	case errors.Is(err, disk.ErrNotDir):
+	case errors.Is(err, fsmodel.ErrNotDir):
 		return errCodeNotDir
-	case errors.Is(err, disk.ErrIsDir):
+	case errors.Is(err, fsmodel.ErrIsDir):
 		return errCodeIsDir
-	case errors.Is(err, disk.ErrNotEmpty):
+	case errors.Is(err, fsmodel.ErrNotEmpty):
 		return errCodeNotEmpty
-	case errors.Is(err, disk.ErrInvalid), errors.Is(err, disk.ErrInvalidKey), errors.Is(err, disk.ErrInvalidValue):
+	case errors.Is(err, fsmodel.ErrInvalid), errors.Is(err, fsmodel.ErrInvalidKey), errors.Is(err, fsmodel.ErrInvalidValue):
 		return errCodeInvalid
-	case errors.Is(err, disk.ErrPerm):
+	case errors.Is(err, fsmodel.ErrPerm):
 		return errCodePerm
-	case errors.Is(err, disk.ErrNotSupported):
+	case errors.Is(err, fsmodel.ErrNotSupported):
 		return errCodeNotSupported
-	case errors.Is(err, disk.ErrNoData):
+	case errors.Is(err, fsmodel.ErrNoData):
 		return errCodeNoData
-	case errors.Is(err, disk.ErrNoSpace):
+	case errors.Is(err, fsmodel.ErrNoSpace):
 		return errCodeNoSpace
-	case errors.Is(err, disk.ErrStaleEpoch):
+	case errors.Is(err, fsmodel.ErrStaleEpoch):
 		return errCodeStaleEpoch
-	case errors.Is(err, disk.ErrNameTooLong):
+	case errors.Is(err, fsmodel.ErrNameTooLong):
 		return errCodeNameTooLong
-	case errors.Is(err, disk.ErrTooManyLinks):
+	case errors.Is(err, fsmodel.ErrTooManyLinks):
 		return errCodeTooManyLinks
-	case errors.Is(err, disk.ErrFileTooLarge):
+	case errors.Is(err, fsmodel.ErrFileTooLarge):
 		return errCodeFileTooLarge
-	case errors.Is(err, disk.ErrInodeExhausted):
+	case errors.Is(err, fsmodel.ErrInodeExhausted):
 		return errCodeInodeExhausted
-	case errors.Is(err, disk.ErrDiskMounted):
+	case errors.Is(err, fsmodel.ErrDiskMounted):
 		return errCodeDiskMounted
-	case errors.Is(err, disk.ErrDiskInGC):
+	case errors.Is(err, fsmodel.ErrDiskInGC):
 		return errCodeDiskInGC
-	case errors.Is(err, disk.ErrDiskInSync):
+	case errors.Is(err, fsmodel.ErrDiskInSync):
 		return errCodeDiskInSync
-	case errors.Is(err, disk.ErrClosed):
+	case errors.Is(err, fsmodel.ErrClosed):
 		return errCodeClosed
 	case errors.Is(err, context.Canceled):
 		return errCodeCanceled
@@ -232,43 +232,43 @@ func codeToError(code uint16, msg string) error {
 	var base error
 	switch code {
 	case errCodeNotFound:
-		base = disk.ErrNotFound
+		base = fsmodel.ErrNotFound
 	case errCodeExist:
-		base = disk.ErrExist
+		base = fsmodel.ErrExist
 	case errCodeNotDir:
-		base = disk.ErrNotDir
+		base = fsmodel.ErrNotDir
 	case errCodeIsDir:
-		base = disk.ErrIsDir
+		base = fsmodel.ErrIsDir
 	case errCodeNotEmpty:
-		base = disk.ErrNotEmpty
+		base = fsmodel.ErrNotEmpty
 	case errCodeInvalid:
-		base = disk.ErrInvalid
+		base = fsmodel.ErrInvalid
 	case errCodePerm:
-		base = disk.ErrPerm
+		base = fsmodel.ErrPerm
 	case errCodeNotSupported:
-		base = disk.ErrNotSupported
+		base = fsmodel.ErrNotSupported
 	case errCodeNoData:
-		base = disk.ErrNoData
+		base = fsmodel.ErrNoData
 	case errCodeNoSpace:
-		base = disk.ErrNoSpace
+		base = fsmodel.ErrNoSpace
 	case errCodeStaleEpoch:
-		base = disk.ErrStaleEpoch
+		base = fsmodel.ErrStaleEpoch
 	case errCodeNameTooLong:
-		base = disk.ErrNameTooLong
+		base = fsmodel.ErrNameTooLong
 	case errCodeTooManyLinks:
-		base = disk.ErrTooManyLinks
+		base = fsmodel.ErrTooManyLinks
 	case errCodeFileTooLarge:
-		base = disk.ErrFileTooLarge
+		base = fsmodel.ErrFileTooLarge
 	case errCodeInodeExhausted:
-		base = disk.ErrInodeExhausted
+		base = fsmodel.ErrInodeExhausted
 	case errCodeDiskMounted:
-		base = disk.ErrDiskMounted
+		base = fsmodel.ErrDiskMounted
 	case errCodeDiskInGC:
-		base = disk.ErrDiskInGC
+		base = fsmodel.ErrDiskInGC
 	case errCodeDiskInSync:
-		base = disk.ErrDiskInSync
+		base = fsmodel.ErrDiskInSync
 	case errCodeClosed:
-		base = disk.ErrClosed
+		base = fsmodel.ErrClosed
 	case errCodeCanceled:
 		base = context.Canceled
 	case errCodeDeadlineExceeded:

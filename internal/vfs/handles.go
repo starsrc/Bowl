@@ -4,7 +4,7 @@ import (
 	"sync"
 	"syscall"
 
-	"github.com/starsrc/bowl/internal/disk"
+	"github.com/starsrc/bowl/internal/fsmodel"
 )
 
 type fileHandle struct {
@@ -17,7 +17,7 @@ type fileHandle struct {
 	canWrite   bool
 
 	dirMu       sync.Mutex
-	dirPage     []disk.DirEntryPlus
+	dirPage     []fsmodel.DirEntryPlus
 	dirBaseOff  uint64
 	dirLastName string
 	dirEOF      bool
@@ -42,7 +42,7 @@ type handleTable struct {
 	openCount        map[uint64]int
 	cachedWriteCount map[uint64]int
 	orphans          map[uint64]struct{}
-	removedDirs      map[uint64]disk.Inode
+	removedDirs      map[uint64]fsmodel.Inode
 }
 
 func newHandleTable() *handleTable {
@@ -52,7 +52,7 @@ func newHandleTable() *handleTable {
 		openCount:        make(map[uint64]int),
 		cachedWriteCount: make(map[uint64]int),
 		orphans:          make(map[uint64]struct{}),
-		removedDirs:      make(map[uint64]disk.Inode),
+		removedDirs:      make(map[uint64]fsmodel.Inode),
 	}
 }
 
@@ -176,7 +176,7 @@ func (t *handleTable) clearOrphan(ino uint64) {
 	t.mu.Unlock()
 }
 
-func (t *handleTable) markRemovedDir(inode disk.Inode) {
+func (t *handleTable) markRemovedDir(inode fsmodel.Inode) {
 	t.mu.Lock()
 	if t.openCount[inode.Ino] > 0 {
 		inode.Nlink = 0
@@ -192,7 +192,7 @@ func (t *handleTable) isRemovedDir(ino uint64) bool {
 	return removed
 }
 
-func (t *handleTable) removedDirInode(ino uint64) (disk.Inode, bool) {
+func (t *handleTable) removedDirInode(ino uint64) (fsmodel.Inode, bool) {
 	t.mu.Lock()
 	inode, ok := t.removedDirs[ino]
 	t.mu.Unlock()

@@ -60,7 +60,7 @@ func newTestVFSEnv(t *testing.T, cfgOverride func(*FSConfig)) *testVFSEnv {
 		node:   node,
 		diskID: diskID,
 		epoch:  cfg.Epoch,
-		fs:     NewRawFS(node, cfg),
+		fs:     NewRawFS(disk.NewBranchBackend(node, cfg.DiskID, cfg.Branch), cfg),
 		now:    &cur,
 	}
 }

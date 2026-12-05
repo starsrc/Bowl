@@ -24,7 +24,7 @@ import (
 )
 
 const (
-	DefaultMemTableSizeBytes     = 4 << 20
+	DefaultMemTableSizeBytes     = 512 << 10
 	DefaultSharedCacheBytes      = 64 << 20
 	DefaultFileCacheSize         = 512
 	DefaultMaxOpenIdleDisks      = 64
@@ -69,22 +69,23 @@ func (s DiskState) String() string {
 }
 
 type NodeOptions struct {
-	DataDir               string
-	BlockSize             uint32
-	MaxPackSize           uint32
-	CacheSizeBytes        int64
-	MemTableSizeBytes     int64
-	FileCacheSize         int
-	MaxOpenIdleDisks      int
-	MaxOpenDisks          int
-	Now                   func() time.Time
-	MountLeaseTTL         time.Duration
-	DiskIdleTTL           time.Duration
-	GCIdleTTL             time.Duration
-	GCDeadRatioThreshold  float64
-	GCSparsePackLiveRatio float64
-	MaxInodes             uint64
-	Logger                *slog.Logger
+	DataDir                string
+	BlockSize              uint32
+	MaxPackSize            uint32
+	CacheSizeBytes         int64
+	MemTableSizeBytes      int64
+	FileCacheSize          int
+	MaxOpenIdleDisks       int
+	MaxOpenDisks           int
+	MaxOpenSharedReadPacks int
+	Now                    func() time.Time
+	MountLeaseTTL          time.Duration
+	DiskIdleTTL            time.Duration
+	GCIdleTTL              time.Duration
+	GCDeadRatioThreshold   float64
+	GCSparsePackLiveRatio  float64
+	MaxInodes              uint64
+	Logger                 *slog.Logger
 }
 
 type DiskInfo = fsmodel.DiskInfo
@@ -126,14 +127,15 @@ type MergeBranchResult struct {
 }
 
 type NodeMetricsSnapshot struct {
-	DisksLoaded         int
-	LogicalBytes        uint64
-	PackPhysicalBytes   uint64
-	Inodes              uint64
-	SyncLatchedDisks    int
-	PackSyncErrorsTotal uint64
-	Pebble              *pebble.Metrics
-	BlockCache          pebble.CacheMetrics
+	DisksLoaded             int
+	LogicalBytes            uint64
+	PackPhysicalBytes       uint64
+	SharedPackPhysicalBytes uint64
+	Inodes                  uint64
+	SyncLatchedDisks        int
+	PackSyncErrorsTotal     uint64
+	Pebble                  *pebble.Metrics
+	BlockCache              pebble.CacheMetrics
 }
 
 type diskEntry struct {
@@ -159,9 +161,13 @@ type NodeStore struct {
 	dataDir               string
 	disksDir              string
 	catalogDir            string
+	sharedPacksDir        string
 	cache                 *pebble.Cache
 	fileCache             *pebble.FileCache
 	catalog               diskCatalog
+	sharedCat             sharedPackCatalog
+	sharedPool            *SharedPackPool
+	sharedPackMu          sync.RWMutex
 	inoAlloc              *nodeInoAllocator
 	logger                *slog.Logger
 	now                   func() time.Time
@@ -271,7 +277,7 @@ func OpenNode(opts NodeOptions) (*NodeStore, error) {
 	if opts.CacheSizeBytes < 0 || opts.MemTableSizeBytes < 0 || opts.FileCacheSize < 0 {
 		return nil, ErrInvalid
 	}
-	if opts.MaxOpenIdleDisks < 0 || opts.MaxOpenDisks < 0 {
+	if opts.MaxOpenIdleDisks < 0 || opts.MaxOpenDisks < 0 || opts.MaxOpenSharedReadPacks < 0 {
 		return nil, ErrInvalid
 	}
 	if opts.MountLeaseTTL < 0 || opts.DiskIdleTTL < 0 || opts.GCIdleTTL < 0 {
@@ -341,6 +347,7 @@ func OpenNode(opts NodeOptions) (*NodeStore, error) {
 
 	disksDir := filepath.Join(opts.DataDir, "disks")
 	catalogDir := filepath.Join(opts.DataDir, "catalog")
+	sharedPacksDir := filepath.Join(opts.DataDir, "shared-packs")
 	if err := os.MkdirAll(disksDir, 0o755); err != nil {
 		return nil, err
 	}
@@ -361,14 +368,25 @@ func OpenNode(opts NodeOptions) (*NodeStore, error) {
 		return nil, err
 	}
 
+	sharedPool, err := openSharedPackPool(sharedPacksDir, catalog, opts.MaxOpenSharedReadPacks)
+	if err != nil {
+		_ = catalog.Close()
+		fileCache.Unref()
+		cache.Unref()
+		return nil, err
+	}
+
 	bgCtx, bgCancel := context.WithCancel(context.Background())
 	n := &NodeStore{
 		dataDir:               opts.DataDir,
 		disksDir:              disksDir,
 		catalogDir:            catalogDir,
+		sharedPacksDir:        sharedPacksDir,
 		cache:                 cache,
 		fileCache:             fileCache,
 		catalog:               catalog,
+		sharedCat:             catalog,
+		sharedPool:            sharedPool,
 		inoAlloc:              inoAlloc,
 		logger:                logger,
 		now:                   nowFn,
@@ -394,6 +412,7 @@ func OpenNode(opts NodeOptions) (*NodeStore, error) {
 
 	if err = n.scanAndCalibrateAtStartup(); err != nil {
 		bgCancel()
+		_ = sharedPool.Close()
 		_ = catalog.Close()
 		fileCache.Unref()
 		cache.Unref()
@@ -475,7 +494,7 @@ func (n *NodeStore) scanAndCalibrateAtStartup() error {
 
 	for id := range catRecords {
 		if _, ok := seen[id]; !ok {
-			if delErr := n.catalog.Delete(id, true); delErr != nil {
+			if delErr := n.deleteCatalogDiskAndRefs(id, true); delErr != nil {
 				return delErr
 			}
 		}
@@ -906,6 +925,13 @@ func (n *NodeStore) Close(_ context.Context) error {
 			entry.mu.Unlock()
 		}
 
+		n.sharedPackMu.Lock()
+		if n.sharedPool != nil {
+			if closeErr := n.sharedPool.Close(); closeErr != nil {
+				errs = append(errs, closeErr)
+			}
+		}
+
 		if n.inoAlloc != nil {
 			if closeErr := n.inoAlloc.Close(); closeErr != nil {
 				errs = append(errs, closeErr)
@@ -917,6 +943,7 @@ func (n *NodeStore) Close(_ context.Context) error {
 				errs = append(errs, closeErr)
 			}
 		}
+		n.sharedPackMu.Unlock()
 		if n.fileCache != nil {
 			n.fileCache.Unref()
 		}
@@ -1090,7 +1117,7 @@ func (n *NodeStore) instantiateDiskStore(diskID uuid.UUID, db *pebble.DB, hooks 
 		}
 	}
 
-	packs, err := newPackStore(n.packsDir(diskID), n.maxPackSize, nil)
+	packs, err := newPackStoreWithSharedPool(n.packsDir(diskID), n.maxPackSize, n.sharedPool, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -1389,28 +1416,32 @@ func (n *NodeStore) acquireDiskForOp(ctx context.Context, diskID uuid.UUID) (*di
 		n.closeMu.RUnlock()
 		return nil, nil, ErrClosed
 	}
+	entry, ds, err := n.acquireDiskForOpUnderCloseRLock(diskID)
+	if err != nil {
+		n.closeMu.RUnlock()
+		return nil, nil, err
+	}
+	return entry, ds, nil
+}
 
+func (n *NodeStore) acquireDiskForOpUnderCloseRLock(diskID uuid.UUID) (*diskEntry, *DiskStore, error) {
 	entry := n.lookupDiskEntry(diskID)
 	if entry == nil {
-		n.closeMu.RUnlock()
 		return nil, nil, ErrNotFound
 	}
 
 	entry.mu.Lock()
 	if entry.deleted {
 		entry.mu.Unlock()
-		n.closeMu.RUnlock()
 		return nil, nil, ErrNotFound
 	}
 
 	switch entry.state {
 	case DiskGC:
 		entry.mu.Unlock()
-		n.closeMu.RUnlock()
 		return nil, nil, ErrDiskInGC
 	case DiskSync:
 		entry.mu.Unlock()
-		n.closeMu.RUnlock()
 		return nil, nil, ErrDiskInSync
 	case DiskActive:
 		entry.inFlightOps++
@@ -1427,26 +1458,22 @@ func (n *NodeStore) acquireDiskForOp(ctx context.Context, diskID uuid.UUID) (*di
 	case DiskClosed:
 		entry.mu.Unlock()
 		if slotErr := n.reserveOpenSlot(diskID); slotErr != nil {
-			n.closeMu.RUnlock()
 			return nil, nil, slotErr
 		}
 		entry.mu.Lock()
 		if entry.deleted {
 			entry.mu.Unlock()
 			n.releaseOpenSlot()
-			n.closeMu.RUnlock()
 			return nil, nil, ErrNotFound
 		}
 		switch entry.state {
 		case DiskGC:
 			entry.mu.Unlock()
 			n.releaseOpenSlot()
-			n.closeMu.RUnlock()
 			return nil, nil, ErrDiskInGC
 		case DiskSync:
 			entry.mu.Unlock()
 			n.releaseOpenSlot()
-			n.closeMu.RUnlock()
 			return nil, nil, ErrDiskInSync
 		case DiskActive:
 			entry.inFlightOps++
@@ -1467,7 +1494,6 @@ func (n *NodeStore) acquireDiskForOp(ctx context.Context, diskID uuid.UUID) (*di
 			if err != nil {
 				entry.mu.Unlock()
 				n.releaseOpenSlot()
-				n.closeMu.RUnlock()
 				return nil, nil, err
 			}
 			entry.state = DiskActive
@@ -1477,17 +1503,15 @@ func (n *NodeStore) acquireDiskForOp(ctx context.Context, diskID uuid.UUID) (*di
 		default:
 			entry.mu.Unlock()
 			n.releaseOpenSlot()
-			n.closeMu.RUnlock()
 			return nil, nil, ErrInvalid
 		}
 	default:
 		entry.mu.Unlock()
-		n.closeMu.RUnlock()
 		return nil, nil, ErrInvalid
 	}
 }
 
-func (n *NodeStore) releaseDiskAfterOp(entry *diskEntry, refreshMounts bool) {
+func (n *NodeStore) releaseDiskAfterOpUnderCloseRLock(entry *diskEntry, refreshMounts bool) {
 	entry.mu.Lock()
 	if refreshMounts && entry.store != nil {
 		n.refreshMountLeaseLocked(entry, entry.store)
@@ -1507,6 +1531,10 @@ func (n *NodeStore) releaseDiskAfterOp(entry *diskEntry, refreshMounts bool) {
 		}
 	}
 	entry.mu.Unlock()
+}
+
+func (n *NodeStore) releaseDiskAfterOp(entry *diskEntry, refreshMounts bool) {
+	n.releaseDiskAfterOpUnderCloseRLock(entry, refreshMounts)
 	n.closeMu.RUnlock()
 }
 
@@ -2309,7 +2337,9 @@ func (n *NodeStore) DeleteDisk(ctx context.Context, diskID uuid.UUID) error {
 	entry.mu.Unlock()
 
 	n.deleteCatalogProjection(diskID)
-	catErr := n.catalog.Delete(diskID, true)
+	n.sharedPackMu.RLock()
+	catErr := n.deleteCatalogDiskAndRefs(diskID, true)
+	n.sharedPackMu.RUnlock()
 	rmErr := os.RemoveAll(n.diskDir(diskID))
 	return errors.Join(packCloseErr, dbCloseErr, catErr, rmErr)
 }
@@ -2663,6 +2693,9 @@ func (n *NodeStore) MetricsSnapshot() NodeMetricsSnapshot {
 			}
 		}
 		entry.mu.Unlock()
+	}
+	if n.sharedPool != nil {
+		snap.SharedPackPhysicalBytes = n.sharedPool.PhysicalBytes()
 	}
 	if n.inoAlloc != nil {
 		snap.Inodes = uint64(n.inoAlloc.LastAllocatedLo()) + uint64(snap.DisksLoaded)

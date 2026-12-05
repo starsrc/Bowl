@@ -292,7 +292,11 @@ func TestStep25_ReadDirPlusAfter_MultiLayerSeekGEAndBudget(t *testing.T) {
 			require.Equal(t, ModeRegular|0o600, ent.Inode.Mode)
 		}
 	}
-	require.LessOrEqual(t, elapsed, 10*time.Millisecond)
+	budget := 10 * time.Millisecond
+	if raceDetectorEnabled {
+		budget = 50 * time.Millisecond
+	}
+	require.LessOrEqual(t, elapsed, budget)
 
 	metrics := td.db.Metrics()
 	require.Zero(t, metrics.TableIters)

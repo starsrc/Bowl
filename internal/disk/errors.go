@@ -38,6 +38,7 @@ var (
 	ErrSyncBoundDisk        = fsmodel.ErrSyncBoundDisk
 	ErrDiskKindMismatch     = fsmodel.ErrDiskKindMismatch
 	ErrPinnedInodeConflict  = errors.New("engine: pinned inode conflict")
+	ErrPackIntegrity        = errors.New("engine: shared pack integrity mismatch")
 )
 
 type PinnedInodeConflictError struct {

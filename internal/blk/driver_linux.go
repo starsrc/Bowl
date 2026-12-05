@@ -12,8 +12,6 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/unix"
-
-	"github.com/starsrc/bowl/internal/disk"
 )
 
 const defaultUblkControlPath = "/dev/ublk-control"
@@ -301,6 +299,7 @@ func (q *linuxUblkQueue) Run(ctx context.Context, onArmed func(), handler IOHand
 	onArmed()
 
 	activeTags := int(q.cfg.QueueDepth)
+	dispatcher := newUblkQueueDispatcher(q.pool, q.cfg.QueueDepth, q.cfg.MaxIOBufBytes)
 	cqeBuf := make([]ioUringCQE, int(q.cfg.QueueDepth))
 	for activeTags > 0 {
 		if _, waitErr := ring.SubmitAndWait(1); waitErr != nil {
@@ -310,6 +309,7 @@ func (q *linuxUblkQueue) Run(ctx context.Context, onArmed func(), handler IOHand
 		for _, cqe := range cqes {
 			tag := uint16(cqe.UserData)
 			if cqe.Res == UblkIOResAbort || cqe.Res < 0 {
+				dispatcher.AbortTag(tag)
 				activeTags--
 				continue
 			}
@@ -318,32 +318,7 @@ func (q *linuxUblkQueue) Run(ctx context.Context, onArmed func(), handler IOHand
 				continue
 			}
 
-			iod := ioDescs[tag]
-			op := uint8(iod.OpFlags & 0xff)
-			flags := iod.OpFlags >> 8
-			nrBytes := uint64(iod.NrSectors) * disk.RootFSSectorSize
-
-			var res int32
-			if op == UblkIOOpRead || op == UblkIOOpWrite {
-				if nrBytes > uint64(q.cfg.MaxIOBufBytes) {
-					res = -linuxEINVAL
-				} else {
-					res = handler(ctx, IORequest{
-						Op:          op,
-						Flags:       flags,
-						StartSector: iod.StartSector,
-						NrSectors:   iod.NrSectors,
-						Buf:         q.pool.Slice(tag, uint32(nrBytes)),
-					})
-				}
-			} else {
-				res = handler(ctx, IORequest{
-					Op:          op,
-					Flags:       flags,
-					StartSector: iod.StartSector,
-					NrSectors:   iod.NrSectors,
-				})
-			}
+			res := dispatcher.Dispatch(ctx, tag, ioDescs[tag], handler)
 
 			if qErr := q.queueIOCmd(ring, UblkUIOCommitAndFetchReq, tag, res); qErr != nil {
 				return qErr

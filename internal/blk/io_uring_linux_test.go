@@ -105,6 +105,38 @@ func TestStep42_LinuxMmapBufferPool_GivenTagSlots_IsPageAlignedIsolatedAndMunmap
 	require.NoError(t, pool.Close())
 }
 
+func TestStep10_LinuxMmapBufferPool_GivenExactRangeClearAndClose_ZeroesRangeAndWipesBeforeMunmap(t *testing.T) {
+	t.Parallel()
+
+	pool, err := newMmapBufferPool(2, 65536)
+	require.NoError(t, err)
+
+	slot0 := pool.Slice(0, 65536)
+	copy(slot0[:4096], bytes.Repeat([]byte{0xAA}, 4096))
+	copy(slot0[4096:], bytes.Repeat([]byte{0xBB}, 65536-4096))
+
+	pool.ClearRange(0, 0, 4096)
+	require.Equal(t, make([]byte, 4096), slot0[:4096])
+	require.Equal(t, bytes.Repeat([]byte{0xBB}, 65536-4096), slot0[4096:])
+
+	var sawAllZero bool
+	origUnmap := pool.unmap
+	pool.unmap = func(mem []byte) error {
+		sawAllZero = true
+		for _, b := range mem {
+			if b != 0 {
+				sawAllZero = false
+				break
+			}
+		}
+		return origUnmap(mem)
+	}
+
+	require.NoError(t, pool.Close())
+	require.True(t, sawAllZero)
+	require.Nil(t, pool.Slice(0, 4096))
+}
+
 func TestStep42_LinuxUblkDriver_GivenMissingControlDevice_ReturnsErrUblkUnavailable(t *testing.T) {
 	t.Parallel()
 

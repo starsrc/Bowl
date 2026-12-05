@@ -18,6 +18,10 @@ func (fs *RawFS) OpenDir(cancel <-chan struct{}, input *fuse.OpenIn, out *fuse.O
 	if fs.isVirtualStatsIno(input.NodeId) {
 		return fuse.Status(syscall.ENOTDIR)
 	}
+	if status = fs.beginOp(cancel); status != fuse.OK {
+		return status
+	}
+	defer fs.endOp()
 
 	ctx, done := fs.readContext(cancel)
 	defer done()
@@ -59,6 +63,11 @@ func (fs *RawFS) readDirStream(
 	input *fuse.ReadIn,
 	emit func(ent fsmodel.DirEntryPlus, off uint64, isDot bool) bool,
 ) fuse.Status {
+	if st := fs.beginOp(cancel); st != fuse.OK {
+		return st
+	}
+	defer fs.endOp()
+
 	h, st := fs.checkedHandle(input.NodeId, input.Fh, true)
 	if st != fuse.OK {
 		return st
@@ -231,6 +240,7 @@ func (fs *RawFS) ReadDirPlus(cancel <-chan struct{}, input *fuse.ReadIn, out *fu
 		if isDot {
 			*eo = fuse.EntryOut{}
 		} else {
+			fs.trackCachedEntry(input.NodeId, ent.Name, ent.Inode.Ino)
 			fs.fillEntryOut(eo, ent.Inode)
 		}
 		return true
@@ -240,6 +250,11 @@ func (fs *RawFS) ReadDirPlus(cancel <-chan struct{}, input *fuse.ReadIn, out *fu
 func (fs *RawFS) FsyncDir(cancel <-chan struct{}, input *fuse.FsyncIn) (status fuse.Status) {
 	start := time.Now()
 	defer func() { fs.stats.record(opFsyncDir, start, status, 0) }()
+
+	if status = fs.beginOp(cancel); status != fuse.OK {
+		return status
+	}
+	defer fs.endOp()
 
 	if _, status = fs.checkedHandle(input.NodeId, input.Fh, true); status != fuse.OK {
 		return status
@@ -256,8 +271,8 @@ func (fs *RawFS) FsyncDir(cancel <-chan struct{}, input *fuse.FsyncIn) (status f
 
 	ctx, done := fs.readContext(cancel)
 	defer done()
-	if fs.cfg.Epoch != 0 {
-		ctx = fsmodel.WithWriterEpoch(ctx, fs.cfg.Epoch)
+	if epoch := fs.SessionState().Epoch; epoch != 0 {
+		ctx = fsmodel.WithWriterEpoch(ctx, epoch)
 	}
 	return fs.withBackend(func(b Backend) error {
 		return b.FsyncDir(ctx, input.NodeId)
@@ -267,6 +282,11 @@ func (fs *RawFS) FsyncDir(cancel <-chan struct{}, input *fuse.FsyncIn) (status f
 func (fs *RawFS) ReleaseDir(input *fuse.ReleaseIn) {
 	start := time.Now()
 	defer func() { fs.stats.record(opReleaseDir, start, fuse.OK, 0) }()
+
+	if fs.beginOp(nil) != fuse.OK {
+		return
+	}
+	defer fs.endOp()
 
 	h, ok := fs.handles.get(input.Fh)
 	if !ok || !h.isDir || h.ino != input.NodeId {

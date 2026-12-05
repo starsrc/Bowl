@@ -46,6 +46,10 @@ type LeaseClient interface {
 	MountLeaseTTL() time.Duration
 }
 
+type LeaseReattacher interface {
+	ReattachBranch(ctx context.Context, diskID uuid.UUID, branch string, readOnly bool, expectedEpoch uint64) (fsmodel.MountBranchResult, error)
+}
+
 type DiskInfoGetter interface {
 	GetDisk(ctx context.Context, diskID uuid.UUID) (fsmodel.DiskInfo, error)
 }

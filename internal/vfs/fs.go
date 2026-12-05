@@ -1,8 +1,10 @@
 package vfs
 
 import (
+	"cmp"
 	"context"
 	"errors"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -21,7 +23,59 @@ const (
 	defaultMaxReadAhead   = 1 << 20
 	defaultMaxBackground  = 64
 	defaultCongestion     = 48
+	maxTrackedCacheItems  = 8192
 )
+
+type SessionState struct {
+	Branch  string
+	Epoch   uint64
+	MountID uuid.UUID
+}
+
+type SessionStateOwner struct {
+	cur atomic.Pointer[SessionState]
+}
+
+func NewSessionStateOwner(branch string, epoch uint64, mountID uuid.UUID) *SessionStateOwner {
+	o := &SessionStateOwner{}
+	o.Update(branch, epoch, mountID)
+	return o
+}
+
+func (o *SessionStateOwner) Load() SessionState {
+	if o == nil {
+		return SessionState{Branch: fsmodel.DefaultBranchName}
+	}
+	if ptr := o.cur.Load(); ptr != nil {
+		return *ptr
+	}
+	return SessionState{Branch: fsmodel.DefaultBranchName}
+}
+
+func (o *SessionStateOwner) Update(branch string, epoch uint64, mountID uuid.UUID) {
+	if o == nil {
+		return
+	}
+	if branch == "" {
+		branch = fsmodel.DefaultBranchName
+	}
+	next := &SessionState{
+		Branch:  branch,
+		Epoch:   epoch,
+		MountID: mountID,
+	}
+	o.cur.Store(next)
+}
+
+type EntryInvalidation struct {
+	ParentIno uint64
+	Name      string
+}
+
+type CacheInvalidator interface {
+	InodeNotify(node uint64, off, length int64) fuse.Status
+	EntryNotify(parent uint64, name string) fuse.Status
+}
 
 type FSConfig struct {
 	DiskID           uuid.UUID
@@ -39,12 +93,16 @@ type FSConfig struct {
 	EntryTimeout     time.Duration
 	AttrTimeout      time.Duration
 	OnFence          func(error)
+	SessionState     *SessionStateOwner
+	CacheInvalidator CacheInvalidator
 }
 
 type RawFS struct {
 	fuse.RawFileSystem
 	backend          Backend
 	cfg              FSConfig
+	session          *SessionStateOwner
+	invalidator      CacheInvalidator
 	entryTimeout     time.Duration
 	attrTimeout      time.Duration
 	explicitKillPriv atomic.Bool
@@ -55,6 +113,18 @@ type RawFS struct {
 	inodeLocks       inodeLockTable
 	stats            vfsStats
 	server           atomic.Pointer[fuse.Server]
+
+	quiesceOpMu sync.Mutex
+	quiesceMu   sync.Mutex
+	quiescing   bool
+	quiesced    bool
+	activeOps   int
+	resumeCh    chan struct{}
+	drainCh     chan struct{}
+
+	cacheMu       sync.Mutex
+	cachedInodes  map[uint64]struct{}
+	cachedEntries map[EntryInvalidation]struct{}
 }
 
 func NewRawFS(backend Backend, cfg FSConfig) *RawFS {
@@ -71,13 +141,24 @@ func NewRawFS(backend Backend, cfg FSConfig) *RawFS {
 			attrTimeout = defaultRWAttrTimeout
 		}
 	}
+	session := cfg.SessionState
+	if session == nil {
+		session = NewSessionStateOwner(cfg.Branch, cfg.Epoch, cfg.MountID)
+	} else if session.cur.Load() == nil {
+		session.Update(cfg.Branch, cfg.Epoch, cfg.MountID)
+	}
 	fs := &RawFS{
 		RawFileSystem: fuse.NewDefaultRawFileSystem(),
 		backend:       backend,
 		cfg:           cfg,
+		session:       session,
+		invalidator:   cfg.CacheInvalidator,
 		entryTimeout:  entryTimeout,
 		attrTimeout:   attrTimeout,
 		handles:       newHandleTable(),
+		resumeCh:      make(chan struct{}),
+		cachedInodes:  make(map[uint64]struct{}),
+		cachedEntries: make(map[EntryInvalidation]struct{}),
 	}
 	fs.explicitKillPriv.Store(!cfg.ReadOnly)
 	return fs
@@ -124,7 +205,234 @@ func BuildMountOptions(cfg FSConfig) *fuse.MountOptions {
 }
 
 func (fs *RawFS) String() string {
-	return "bowl-vfs:" + fs.cfg.DiskID.String() + "@" + fs.cfg.Branch
+	return "bowl-vfs:" + fs.cfg.DiskID.String() + "@" + fs.SessionState().Branch
+}
+
+func (fs *RawFS) SessionState() SessionState {
+	return fs.session.Load()
+}
+
+func (fs *RawFS) OpenInodes() []uint64 {
+	return fs.handles.openInodes()
+}
+
+func (fs *RawFS) IsQuiesced() bool {
+	fs.quiesceMu.Lock()
+	q := fs.quiesced
+	fs.quiesceMu.Unlock()
+	return q
+}
+
+func (fs *RawFS) Quiesce(ctx context.Context) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	fs.quiesceOpMu.Lock()
+	defer fs.quiesceOpMu.Unlock()
+
+	fs.quiesceMu.Lock()
+	if fs.quiesced {
+		fs.quiesceMu.Unlock()
+		return nil
+	}
+	fs.quiescing = true
+	if fs.activeOps == 0 {
+		fs.quiesced = true
+		fs.quiescing = false
+		fs.quiesceMu.Unlock()
+		return nil
+	}
+	if fs.drainCh == nil {
+		fs.drainCh = make(chan struct{})
+	}
+	waitCh := fs.drainCh
+	fs.quiesceMu.Unlock()
+
+	select {
+	case <-waitCh:
+		fs.quiesceMu.Lock()
+		fs.quiesced = true
+		fs.quiescing = false
+		fs.quiesceMu.Unlock()
+		return nil
+	case <-ctx.Done():
+		fs.quiesceMu.Lock()
+		if !fs.quiesced {
+			fs.quiescing = false
+			fs.drainCh = nil
+			close(fs.resumeCh)
+			fs.resumeCh = make(chan struct{})
+		}
+		fs.quiesceMu.Unlock()
+		return ctx.Err()
+	}
+}
+
+func (fs *RawFS) Resume() {
+	fs.quiesceMu.Lock()
+	if !fs.quiesced && !fs.quiescing {
+		fs.quiesceMu.Unlock()
+		return
+	}
+	fs.quiesced = false
+	fs.quiescing = false
+	fs.drainCh = nil
+	close(fs.resumeCh)
+	fs.resumeCh = make(chan struct{})
+	fs.quiesceMu.Unlock()
+}
+
+func (fs *RawFS) beginOp(cancel <-chan struct{}) fuse.Status {
+	for {
+		fs.quiesceMu.Lock()
+		if !fs.quiescing && !fs.quiesced {
+			fs.activeOps++
+			fs.quiesceMu.Unlock()
+			return fuse.OK
+		}
+		waitCh := fs.resumeCh
+		fs.quiesceMu.Unlock()
+
+		select {
+		case <-waitCh:
+		case <-cancel:
+			return fuse.EINTR
+		}
+	}
+}
+
+func (fs *RawFS) endOp() {
+	fs.quiesceMu.Lock()
+	if fs.activeOps > 0 {
+		fs.activeOps--
+	}
+	if fs.activeOps == 0 && fs.drainCh != nil {
+		close(fs.drainCh)
+		fs.drainCh = nil
+	}
+	fs.quiesceMu.Unlock()
+}
+
+func (fs *RawFS) trackCachedInode(ino uint64) {
+	if ino == 0 || ino == VirtualStatsIno {
+		return
+	}
+	fs.cacheMu.Lock()
+	if len(fs.cachedInodes) < maxTrackedCacheItems {
+		fs.cachedInodes[ino] = struct{}{}
+	}
+	fs.cacheMu.Unlock()
+}
+
+func (fs *RawFS) trackCachedEntry(parentIno uint64, name string, childIno uint64) {
+	if parentIno != 0 && name != "" && name != "." && name != ".." {
+		fs.cacheMu.Lock()
+		if len(fs.cachedEntries) < maxTrackedCacheItems {
+			fs.cachedEntries[EntryInvalidation{ParentIno: parentIno, Name: name}] = struct{}{}
+		}
+		if childIno != 0 && childIno != VirtualStatsIno && len(fs.cachedInodes) < maxTrackedCacheItems {
+			fs.cachedInodes[childIno] = struct{}{}
+		}
+		fs.cacheMu.Unlock()
+		return
+	}
+	fs.trackCachedInode(childIno)
+}
+
+func (fs *RawFS) forgetCachedInode(ino uint64) {
+	if ino == 0 {
+		return
+	}
+	fs.cacheMu.Lock()
+	delete(fs.cachedInodes, ino)
+	fs.cacheMu.Unlock()
+}
+
+func (fs *RawFS) forgetCachedEntry(parentIno uint64, name string) {
+	if parentIno == 0 || name == "" {
+		return
+	}
+	fs.cacheMu.Lock()
+	delete(fs.cachedEntries, EntryInvalidation{ParentIno: parentIno, Name: name})
+	fs.cacheMu.Unlock()
+}
+
+func (fs *RawFS) activeInvalidator() CacheInvalidator {
+	if fs.invalidator != nil {
+		return fs.invalidator
+	}
+	if srv := fs.server.Load(); srv != nil {
+		return srv
+	}
+	return nil
+}
+
+func (fs *RawFS) InvalidateCache(inodes []uint64, entries []EntryInvalidation) {
+	fs.handles.resetAllDirCaches()
+
+	inv := fs.activeInvalidator()
+
+	fs.cacheMu.Lock()
+	inoSet := make(map[uint64]struct{}, len(fs.cachedInodes)+len(inodes)+4)
+	inoSet[fuse.FUSE_ROOT_ID] = struct{}{}
+	for ino := range fs.cachedInodes {
+		inoSet[ino] = struct{}{}
+	}
+	clear(fs.cachedInodes)
+
+	entSet := make(map[EntryInvalidation]struct{}, len(fs.cachedEntries)+len(entries))
+	for e := range fs.cachedEntries {
+		entSet[e] = struct{}{}
+	}
+	clear(fs.cachedEntries)
+	fs.cacheMu.Unlock()
+
+	for _, ino := range fs.OpenInodes() {
+		inoSet[ino] = struct{}{}
+	}
+	for _, ino := range inodes {
+		if ino != 0 && ino != VirtualStatsIno {
+			inoSet[ino] = struct{}{}
+		}
+	}
+	for _, e := range entries {
+		if e.ParentIno != 0 && e.Name != "" {
+			entSet[e] = struct{}{}
+		}
+	}
+
+	if inv == nil {
+		return
+	}
+
+	sortedInos := make([]uint64, 0, len(inoSet))
+	for ino := range inoSet {
+		sortedInos = append(sortedInos, ino)
+	}
+	slices.Sort(sortedInos)
+
+	sortedEnts := make([]EntryInvalidation, 0, len(entSet))
+	for e := range entSet {
+		sortedEnts = append(sortedEnts, e)
+	}
+	slices.SortFunc(sortedEnts, func(a, b EntryInvalidation) int {
+		if c := cmp.Compare(a.ParentIno, b.ParentIno); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.Name, b.Name)
+	})
+
+	for _, e := range sortedEnts {
+		_ = inv.EntryNotify(e.ParentIno, e.Name)
+	}
+	for _, ino := range sortedInos {
+		_ = inv.InodeNotify(ino, 0, 0)
+	}
+}
+
+func (fs *RawFS) RebindBranch(branch string, epoch uint64, mountID uuid.UUID) {
+	fs.session.Update(branch, epoch, mountID)
+	fs.InvalidateCache(nil, nil)
 }
 
 func (fs *RawFS) Init(server *fuse.Server) {
@@ -178,8 +486,9 @@ func (fs *RawFS) checkWritable() fuse.Status {
 
 func (fs *RawFS) writeContext() context.Context {
 	ctx := context.Background()
-	if !fs.cfg.ReadOnly && fs.cfg.Epoch != 0 {
-		return fsmodel.WithWriterEpoch(ctx, fs.cfg.Epoch)
+	epoch := fs.SessionState().Epoch
+	if !fs.cfg.ReadOnly && epoch != 0 {
+		return fsmodel.WithWriterEpoch(ctx, epoch)
 	}
 	return ctx
 }

@@ -201,6 +201,7 @@ func (s *Server) ServeConn(ctx context.Context, conn net.Conn) error {
 		cancel:         sessCancel,
 		dataLimiter:    newFlowLimiter(s.maxInFlightReqs, s.maxInFlightBytes),
 		controlLimiter: newFlowLimiter(s.maxInFlightControl, s.maxInFlightControl*maxControlPayloadBytes),
+		quiesceResume:  make(chan struct{}),
 	}
 	sess.writer = newPriorityWriter(conn, s.writeTimeout, func(error) {
 		sess.abort()
@@ -225,6 +226,30 @@ func (s *Server) ActiveSessions() int {
 	n := len(s.sessions)
 	s.mu.Unlock()
 	return n
+}
+
+func (s *Server) SessionPinnedOpenInos(diskID uuid.UUID, branch string) []uint64 {
+	if branch == "" {
+		branch = fsmodel.DefaultBranchName
+	}
+	s.mu.Lock()
+	active := make([]*serverSession, 0, len(s.sessions))
+	for sess := range s.sessions {
+		active = append(active, sess)
+	}
+	s.mu.Unlock()
+
+	var merged []uint64
+	for _, sess := range active {
+		sess.stateMu.RLock()
+		match := sess.mounted && !sess.unmounted && sess.diskID == diskID && sess.branch == branch
+		sess.stateMu.RUnlock()
+		if !match {
+			continue
+		}
+		merged = append(merged, sess.getPinnedOpenInos()...)
+	}
+	return normalizeInodes(merged)
 }
 
 func (s *Server) StopAccepting() error {
@@ -302,6 +327,15 @@ type serverSession struct {
 	writerEpoch        uint64
 	readOnly           bool
 	backend            vfs.Backend
+
+	quiesceOpMu    sync.Mutex
+	quiesceMu      sync.Mutex
+	quiescing      bool
+	quiesced       bool
+	activeDataOps  int
+	quiesceResume  chan struct{}
+	quiesceDrain   chan struct{}
+	pinnedOpenInos []uint64
 }
 
 func (sess *serverSession) isMounted() bool {
@@ -327,6 +361,176 @@ func (sess *serverSession) sendFenceBestEffort(cause error) {
 		Flags: FlagError,
 		ReqID: 0,
 	}, [][]byte{encodeErrorPayload(cause)}, true, nil)
+}
+
+func (sess *serverSession) sendFenceAndAbort(cause error) {
+	sess.fenced.Store(true)
+	flushed := make(chan struct{})
+	err := sess.writer.enqueue(FrameHeader{
+		Op:    OpFence,
+		Flags: FlagError,
+		ReqID: 0,
+	}, [][]byte{encodeErrorPayload(cause)}, true, func() {
+		close(flushed)
+	})
+	if err == nil {
+		timer := time.NewTimer(50 * time.Millisecond)
+		select {
+		case <-flushed:
+			timer.Stop()
+		case <-timer.C:
+		}
+	}
+	sess.abort()
+}
+
+func (sess *serverSession) enterDataOp() bool {
+	for {
+		sess.quiesceMu.Lock()
+		if !sess.quiescing && !sess.quiesced {
+			sess.activeDataOps++
+			sess.quiesceMu.Unlock()
+			return true
+		}
+		waitCh := sess.quiesceResume
+		sess.quiesceMu.Unlock()
+
+		select {
+		case <-waitCh:
+		case <-sess.ctx.Done():
+			return false
+		}
+	}
+}
+
+func (sess *serverSession) leaveDataOp() {
+	sess.quiesceMu.Lock()
+	if sess.activeDataOps > 0 {
+		sess.activeDataOps--
+	}
+	if sess.activeDataOps == 0 && sess.quiesceDrain != nil {
+		close(sess.quiesceDrain)
+		sess.quiesceDrain = nil
+	}
+	sess.quiesceMu.Unlock()
+}
+
+func (sess *serverSession) enterQuiesce(ctx context.Context, pinned []uint64) error {
+	sess.quiesceOpMu.Lock()
+	defer sess.quiesceOpMu.Unlock()
+
+	sess.quiesceMu.Lock()
+	if sess.quiesced {
+		sess.pinnedOpenInos = normalizeInodes(pinned)
+		sess.quiesceMu.Unlock()
+		return nil
+	}
+	sess.quiescing = true
+	if sess.activeDataOps == 0 {
+		sess.quiesced = true
+		sess.quiescing = false
+		sess.pinnedOpenInos = normalizeInodes(pinned)
+		sess.quiesceMu.Unlock()
+		return nil
+	}
+	if sess.quiesceDrain == nil {
+		sess.quiesceDrain = make(chan struct{})
+	}
+	waitCh := sess.quiesceDrain
+	sess.quiesceMu.Unlock()
+
+	select {
+	case <-waitCh:
+		sess.quiesceMu.Lock()
+		sess.quiesced = true
+		sess.quiescing = false
+		sess.pinnedOpenInos = normalizeInodes(pinned)
+		sess.quiesceMu.Unlock()
+		return nil
+	case <-ctx.Done():
+		sess.quiesceMu.Lock()
+		if !sess.quiesced {
+			sess.quiescing = false
+			sess.quiesceDrain = nil
+			close(sess.quiesceResume)
+			sess.quiesceResume = make(chan struct{})
+		}
+		sess.quiesceMu.Unlock()
+		return ctx.Err()
+	}
+}
+
+func (sess *serverSession) leaveQuiesce() {
+	sess.quiesceMu.Lock()
+	sess.pinnedOpenInos = nil
+	if !sess.quiesced && !sess.quiescing {
+		sess.quiesceMu.Unlock()
+		return
+	}
+	sess.quiesced = false
+	sess.quiescing = false
+	sess.quiesceDrain = nil
+	close(sess.quiesceResume)
+	sess.quiesceResume = make(chan struct{})
+	sess.quiesceMu.Unlock()
+}
+
+func (sess *serverSession) drainDataOpsForSwap(ctx context.Context) (wasQuiesced bool, err error) {
+	sess.quiesceOpMu.Lock()
+	sess.quiesceMu.Lock()
+	if sess.quiesced {
+		sess.quiesceMu.Unlock()
+		return true, nil
+	}
+	sess.quiescing = true
+	if sess.activeDataOps == 0 {
+		sess.quiesceMu.Unlock()
+		return false, nil
+	}
+	if sess.quiesceDrain == nil {
+		sess.quiesceDrain = make(chan struct{})
+	}
+	waitCh := sess.quiesceDrain
+	sess.quiesceMu.Unlock()
+
+	select {
+	case <-waitCh:
+		return false, nil
+	case <-ctx.Done():
+		sess.quiesceMu.Lock()
+		sess.quiescing = false
+		sess.quiesceDrain = nil
+		close(sess.quiesceResume)
+		sess.quiesceResume = make(chan struct{})
+		sess.quiesceMu.Unlock()
+		sess.quiesceOpMu.Unlock()
+		return false, ctx.Err()
+	}
+}
+
+func (sess *serverSession) finishSwapDrain(wasQuiesced bool) {
+	if !wasQuiesced {
+		sess.quiesceMu.Lock()
+		sess.quiescing = false
+		sess.quiesceDrain = nil
+		close(sess.quiesceResume)
+		sess.quiesceResume = make(chan struct{})
+		sess.quiesceMu.Unlock()
+	}
+	sess.quiesceOpMu.Unlock()
+}
+
+func (sess *serverSession) getPinnedOpenInos() []uint64 {
+	sess.quiesceMu.Lock()
+	out := append([]uint64(nil), sess.pinnedOpenInos...)
+	sess.quiesceMu.Unlock()
+	return out
+}
+
+func (sess *serverSession) setPinnedOpenInos(inos []uint64) {
+	sess.quiesceMu.Lock()
+	sess.pinnedOpenInos = normalizeInodes(inos)
+	sess.quiesceMu.Unlock()
 }
 
 func (sess *serverSession) closeAndRelease() {
@@ -491,6 +695,12 @@ func (sess *serverSession) handleControl(hdr FrameHeader, payload []byte) {
 
 	case OpUnmount:
 		sess.handleUnmount(hdr.ReqID)
+
+	case OpQuiesce:
+		sess.handleQuiesce(hdr.ReqID, payload)
+
+	case OpRebindBranch:
+		sess.handleRebindBranch(hdr.ReqID, payload)
 
 	default:
 		sess.replyErr(hdr.ReqID, hdr.Op, ErrProtocol, true)
@@ -682,6 +892,264 @@ func (sess *serverSession) handleUnmount(reqID uint64) {
 	sess.replyOK(reqID, OpUnmount, nil, true)
 }
 
+func (sess *serverSession) handleQuiesce(reqID uint64, payload []byte) {
+	req, err := decodeQuiesceReq(payload)
+	if err != nil {
+		sess.replyErr(reqID, OpQuiesce, err, true)
+		return
+	}
+
+	sess.stateMu.RLock()
+	mounted := sess.mounted
+	unmounted := sess.unmounted
+	branch := sess.branch
+	epoch := sess.writerEpoch
+	sess.stateMu.RUnlock()
+
+	if !mounted || unmounted {
+		sess.replyErr(reqID, OpQuiesce, ErrNotMounted, true)
+		return
+	}
+	if sess.fenced.Load() {
+		sess.replyErr(reqID, OpQuiesce, fsmodel.ErrStaleEpoch, true)
+		return
+	}
+
+	if req.Quiesce {
+		if qErr := sess.enterQuiesce(sess.ctx, req.PinnedOpenInos); qErr != nil {
+			sess.replyErr(reqID, OpQuiesce, qErr, true)
+			return
+		}
+		resp := QuiesceResponse{
+			Quiesced:       true,
+			Branch:         branch,
+			WriterEpoch:    epoch,
+			PinnedOpenInos: sess.getPinnedOpenInos(),
+		}
+		sess.replyOK(reqID, OpQuiesce, encodeQuiesceResp(resp), true)
+		return
+	}
+
+	sess.leaveQuiesce()
+	resp := QuiesceResponse{
+		Quiesced:    false,
+		Branch:      branch,
+		WriterEpoch: epoch,
+	}
+	sess.replyOK(reqID, OpQuiesce, encodeQuiesceResp(resp), true)
+}
+
+func (sess *serverSession) handleRebindBranch(reqID uint64, payload []byte) {
+	req, err := decodeRebindBranchReq(payload)
+	if err != nil {
+		sess.replyErr(reqID, OpRebindBranch, err, true)
+		return
+	}
+	if sess.server.lease == nil || sess.server.backendFactory == nil {
+		sess.replyErr(reqID, OpRebindBranch, fsmodel.ErrInvalid, true)
+		return
+	}
+	if sess.server.authenticator == nil || req.Token == "" {
+		sess.replyErr(reqID, OpRebindBranch, ErrAuthFailed, true)
+		return
+	}
+
+	grant, authErr := sess.server.authenticator.Authenticate(sess.ctx, req.Token)
+	if authErr != nil {
+		sess.replyErr(reqID, OpRebindBranch, authErr, true)
+		return
+	}
+	if peerErr := AuthorizePeer(grant, sess.peer); peerErr != nil {
+		sess.replyErr(reqID, OpRebindBranch, peerErr, true)
+		return
+	}
+
+	eff, err := AuthorizeRebind(grant, req, sess.server.now())
+	if err != nil {
+		sess.replyErr(reqID, OpRebindBranch, err, true)
+		return
+	}
+
+	sess.stateMu.RLock()
+	wasMounted := sess.mounted
+	wasUnmounted := sess.unmounted
+	curDiskID := sess.diskID
+	curSandbox := sess.sandboxInstanceUID
+	sess.stateMu.RUnlock()
+
+	if wasMounted {
+		if wasUnmounted {
+			sess.replyErr(reqID, OpRebindBranch, ErrNotMounted, true)
+			return
+		}
+		if sess.fenced.Load() {
+			sess.replyErr(reqID, OpRebindBranch, fsmodel.ErrStaleEpoch, true)
+			return
+		}
+		if curDiskID != eff.DiskID {
+			sess.replyErr(reqID, OpRebindBranch, ErrAuthDenied, true)
+			return
+		}
+		if curSandbox != uuid.Nil && curSandbox != eff.SandboxInstanceUID {
+			sess.replyErr(reqID, OpRebindBranch, ErrAuthDenied, true)
+			return
+		}
+	}
+
+	if sess.server.diskInfo != nil {
+		info, getErr := sess.server.diskInfo.GetDisk(sess.ctx, eff.DiskID)
+		if getErr != nil {
+			sess.replyErr(reqID, OpRebindBranch, getErr, true)
+			return
+		}
+		if info.Kind == fsmodel.KindRootFS {
+			sess.replyErr(reqID, OpRebindBranch, fmt.Errorf(
+				"%w: %w: rootfs disk %s cannot be mounted over wschan POSIX channel",
+				fsmodel.ErrDiskKindMismatch,
+				fsmodel.ErrNotSupported,
+				eff.DiskID,
+			), true)
+			return
+		}
+	}
+
+	if !eff.ReadOnly {
+		if conflictErr := sess.server.checkRebindConflicts(sess, eff.DiskID, eff.Branch, eff.SandboxInstanceUID); conflictErr != nil {
+			sess.replyErr(reqID, OpRebindBranch, conflictErr, true)
+			return
+		}
+	}
+
+	var mntRes fsmodel.MountBranchResult
+	if reattacher, ok := sess.server.lease.(vfs.LeaseReattacher); ok {
+		mntRes, err = reattacher.ReattachBranch(sess.ctx, eff.DiskID, eff.Branch, eff.ReadOnly, eff.WriterEpoch)
+	} else {
+		mntRes, err = sess.server.lease.MountBranch(sess.ctx, eff.DiskID, eff.Branch, eff.ReadOnly, true)
+	}
+	if err != nil {
+		sess.replyErr(reqID, OpRebindBranch, err, true)
+		return
+	}
+	mountID, err := uuid.Parse(mntRes.Mount.ID)
+	if err != nil {
+		sess.replyErr(reqID, OpRebindBranch, err, true)
+		return
+	}
+	if mntRes.RootInode.Ino == 0 {
+		_ = sess.server.lease.UnmountBranch(context.Background(), eff.DiskID, mountID)
+		sess.replyErr(reqID, OpRebindBranch, fmt.Errorf(
+			"%w: %w: rootfs disk %s cannot be mounted over wschan POSIX channel",
+			fsmodel.ErrDiskKindMismatch,
+			fsmodel.ErrNotSupported,
+			eff.DiskID,
+		), true)
+		return
+	}
+
+	if !eff.ReadOnly {
+		sess.server.fencePriorBranchSessions(sess, eff.DiskID, eff.Branch)
+	}
+
+	backend := sess.server.backendFactory(eff.DiskID, eff.Branch)
+	backend = newGuardedBackend(backend, sess.server.hardening)
+	if sess.server.backendDecorator != nil {
+		backend = sess.server.backendDecorator(backend)
+	}
+
+	wasQuiesced, drainErr := sess.drainDataOpsForSwap(sess.ctx)
+	if drainErr != nil {
+		_ = sess.server.lease.UnmountBranch(context.Background(), eff.DiskID, mountID)
+		sess.replyErr(reqID, OpRebindBranch, drainErr, true)
+		return
+	}
+
+	sess.stateMu.Lock()
+	oldMounted := sess.mounted && !sess.unmounted
+	oldDiskID := sess.diskID
+	oldBranch := sess.branch
+	oldMountID := sess.mountID
+
+	sess.mounted = true
+	sess.unmounted = false
+	sess.diskID = eff.DiskID
+	sess.branch = eff.Branch
+	sess.mountID = mountID
+	sess.sandboxInstanceUID = eff.SandboxInstanceUID
+	sess.writerEpoch = mntRes.Mount.WriterEpoch
+	sess.readOnly = eff.ReadOnly
+	sess.backend = backend
+	sess.stateMu.Unlock()
+
+	if len(req.PinnedOpenInos) > 0 {
+		sess.setPinnedOpenInos(req.PinnedOpenInos)
+	}
+	sess.finishSwapDrain(wasQuiesced)
+
+	if oldMounted && oldBranch != eff.Branch && oldMountID != uuid.Nil {
+		releaseCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		_ = sess.server.lease.UnmountBranch(releaseCtx, oldDiskID, oldMountID)
+		cancel()
+	}
+
+	respBytes, err := encodeMountResp(mountResp{
+		Result:     mntRes,
+		LeaseTTLNs: int64(sess.server.lease.MountLeaseTTL()),
+	})
+	if err != nil {
+		sess.replyErr(reqID, OpRebindBranch, err, true)
+		return
+	}
+	sess.replyOK(reqID, OpRebindBranch, respBytes, true)
+}
+
+func (s *Server) checkRebindConflicts(self *serverSession, diskID uuid.UUID, branch string, sandboxUID uuid.UUID) error {
+	s.mu.Lock()
+	active := make([]*serverSession, 0, len(s.sessions))
+	for other := range s.sessions {
+		if other != self {
+			active = append(active, other)
+		}
+	}
+	s.mu.Unlock()
+
+	for _, other := range active {
+		other.stateMu.RLock()
+		match := other.mounted && !other.unmounted && !other.readOnly && other.diskID == diskID && other.branch == branch
+		otherSandbox := other.sandboxInstanceUID
+		other.stateMu.RUnlock()
+		if !match {
+			continue
+		}
+		if otherSandbox != uuid.Nil && otherSandbox != sandboxUID {
+			return ErrAuthDenied
+		}
+	}
+	return nil
+}
+
+func (s *Server) fencePriorBranchSessions(self *serverSession, diskID uuid.UUID, branch string) {
+	s.mu.Lock()
+	active := make([]*serverSession, 0, len(s.sessions))
+	for other := range s.sessions {
+		if other != self {
+			active = append(active, other)
+		}
+	}
+	s.mu.Unlock()
+
+	for _, other := range active {
+		other.stateMu.Lock()
+		match := other.mounted && !other.unmounted && !other.readOnly && other.diskID == diskID && other.branch == branch
+		if match {
+			other.unmounted = true
+		}
+		other.stateMu.Unlock()
+		if match {
+			other.sendFenceAndAbort(fsmodel.ErrStaleEpoch)
+		}
+	}
+}
+
 func (sess *serverSession) sessionBackend() (backend vfs.Backend, readOnly bool, epoch uint64, err error) {
 	sess.stateMu.RLock()
 	mounted := sess.mounted
@@ -701,6 +1169,12 @@ func (sess *serverSession) sessionBackend() (backend vfs.Backend, readOnly bool,
 }
 
 func (sess *serverSession) handleData(hdr FrameHeader, payload []byte) {
+	if !sess.enterDataOp() {
+		sess.replyErr(hdr.ReqID, hdr.Op, ErrSessionClosed, false)
+		return
+	}
+	defer sess.leaveDataOp()
+
 	backend, readOnly, epoch, err := sess.sessionBackend()
 	if err != nil {
 		sess.replyErr(hdr.ReqID, hdr.Op, err, false)

@@ -2592,6 +2592,19 @@ func (n *NodeStore) MountBranch(ctx context.Context, diskID uuid.UUID, branch st
 	return out, nil
 }
 
+func (n *NodeStore) ReattachBranch(ctx context.Context, diskID uuid.UUID, branch string, readOnly bool, expectedEpoch uint64) (MountBranchResult, error) {
+	var out MountBranchResult
+	err := n.withDiskOp(ctx, diskID, true, true, func(_ *diskEntry, ds *DiskStore) error {
+		var rErr error
+		out, rErr = ds.ReattachBranch(ctx, branch, readOnly, expectedEpoch, n.mountLeaseTTL)
+		return rErr
+	})
+	if err != nil {
+		return MountBranchResult{}, err
+	}
+	return out, nil
+}
+
 func (n *NodeStore) RenewMount(ctx context.Context, diskID uuid.UUID, branch string, mountID uuid.UUID, readOnly bool, epoch uint64) (MountMeta, error) {
 	if diskID == uuid.Nil || mountID == uuid.Nil {
 		return MountMeta{}, ErrInvalid

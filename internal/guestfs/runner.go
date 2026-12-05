@@ -7,7 +7,6 @@ import (
 	"io"
 	"os"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -138,6 +137,25 @@ func isFatalRenewError(err error) bool {
 		errors.Is(err, wschan.ErrPeerMismatch)
 }
 
+func isFatalReconnectError(err error) bool {
+	return errors.Is(err, fsmodel.ErrStaleEpoch) ||
+		errors.Is(err, wschan.ErrTokenReplayed) ||
+		errors.Is(err, wschan.ErrAuthFailed) ||
+		errors.Is(err, wschan.ErrAuthExpired) ||
+		errors.Is(err, wschan.ErrAuthDenied) ||
+		errors.Is(err, wschan.ErrPeerMismatch)
+}
+
+func effectiveReconnectTimeout(cfg Config) time.Duration {
+	if cfg.ReconnectTimeout > 0 {
+		return cfg.ReconnectTimeout
+	}
+	if cfg.ReconnectFunc != nil {
+		return DefaultReconnectTimeout
+	}
+	return 0
+}
+
 func runGuestSession(ctx context.Context, cfg Config, rt guestRuntime) error {
 	if ctx == nil {
 		ctx = context.Background()
@@ -167,12 +185,18 @@ func runGuestSession(ctx context.Context, cfg Config, rt guestRuntime) error {
 		return err
 	}
 
+	reconnectTimeout := effectiveReconnectTimeout(cfg)
+	sessionState := vfs.NewSessionStateOwner(cfg.Branch, 0, uuid.Nil)
+	reconnectCtx, reconnectCancel := context.WithCancel(ctx)
+	var reconnectWG sync.WaitGroup
+	var reconnectMu sync.Mutex
+
 	var (
 		fenceMu         sync.Mutex
 		stderrMu        sync.Mutex
 		rawFSRef        *vfs.RawFS
+		clientRef       *wschan.Client
 		pendingFenceErr error
-		epochAtomic     atomic.Uint64
 		fenceLogOnce    sync.Once
 	)
 	writeStderr := func(format string, args ...any) {
@@ -185,7 +209,7 @@ func runGuestSession(ctx context.Context, cfg Config, rt guestRuntime) error {
 			if cause == nil {
 				cause = vfs.ErrFenced
 			}
-			writeStderr("bowl-guest: fenced mount %s (epoch=%d): %v\n", cfg.MountPoint, epochAtomic.Load(), cause)
+			writeStderr("bowl-guest: fenced mount %s (epoch=%d): %v\n", cfg.MountPoint, sessionState.Load().Epoch, cause)
 		})
 	}
 	onClientFence := func(cause error) {
@@ -201,10 +225,76 @@ func runGuestSession(ctx context.Context, cfg Config, rt guestRuntime) error {
 		}
 		logFence(cause)
 	}
+	onClientReconnect := func(res fsmodel.MountBranchResult) {
+		newMountID, parseErr := uuid.Parse(res.Mount.ID)
+		if parseErr != nil {
+			return
+		}
+		fenceMu.Lock()
+		target := rawFSRef
+		fenceMu.Unlock()
+		if target != nil {
+			target.RebindBranch(res.Mount.BranchName, res.Mount.WriterEpoch, newMountID)
+		} else {
+			sessionState.Update(res.Mount.BranchName, res.Mount.WriterEpoch, newMountID)
+		}
+	}
+	var onClientDisconnect func(error)
+	if reconnectTimeout > 0 && cfg.ReconnectFunc != nil {
+		onClientDisconnect = func(cause error) {
+			reconnectWG.Go(func() {
+				reconnectMu.Lock()
+				defer reconnectMu.Unlock()
+
+				fenceMu.Lock()
+				target := rawFSRef
+				cli := clientRef
+				fenceMu.Unlock()
+				if target == nil || cli == nil || target.IsFenced() || !cli.IsReconnecting() {
+					return
+				}
+
+				graceCtx, graceCancel := context.WithTimeout(reconnectCtx, reconnectTimeout)
+				defer graceCancel()
+
+				if qErr := target.Quiesce(graceCtx); qErr != nil {
+					return
+				}
+				defer target.Resume()
+
+				st := sessionState.Load()
+				params, pErr := cfg.ReconnectFunc(graceCtx, ReconnectRequest{
+					Cause:          cause,
+					DiskID:         cfg.DiskID,
+					Branch:         st.Branch,
+					MountID:        st.MountID,
+					WriterEpoch:    st.Epoch,
+					PinnedOpenInos: target.OpenInodes(),
+				})
+				if pErr != nil {
+					if isFatalReconnectError(pErr) {
+						writeStderr("bowl-guest: hot-reconnect rejected for %s: %v\n", cfg.MountPoint, pErr)
+						target.Fence(pErr)
+					}
+					return
+				}
+				if _, rErr := cli.Reconnect(graceCtx, params); rErr != nil {
+					if isFatalReconnectError(rErr) {
+						writeStderr("bowl-guest: hot-reconnect failed for %s: %v\n", cfg.MountPoint, rErr)
+						target.Fence(rErr)
+					}
+				}
+			})
+		}
+	}
 
 	clientOpts := wschan.ClientOptions{
-		Token:   cfg.Token,
-		OnFence: onClientFence,
+		Token:            cfg.Token,
+		ReconnectTimeout: reconnectTimeout,
+		SessionState:     sessionState,
+		OnFence:          onClientFence,
+		OnDisconnect:     onClientDisconnect,
+		OnReconnect:      onClientReconnect,
 		DialConfig: wschan.DialConfig{
 			TLSConfig: tlsCfg,
 		},
@@ -212,9 +302,17 @@ func runGuestSession(ctx context.Context, cfg Config, rt guestRuntime) error {
 
 	client, dialedEp, err := dialWithRetry(ctx, cfg, clientOpts, rt)
 	if err != nil {
+		reconnectCancel()
 		return err
 	}
-	defer func() { _ = client.Close() }()
+	fenceMu.Lock()
+	clientRef = client
+	fenceMu.Unlock()
+	defer func() {
+		reconnectCancel()
+		reconnectWG.Wait()
+		_ = client.Close()
+	}()
 
 	mountCtx, mountCancel := context.WithTimeout(ctx, cfg.DialTimeout)
 	mntRes, err := client.Mount(mountCtx, wschan.MountRequest{
@@ -237,10 +335,10 @@ func runGuestSession(ctx context.Context, cfg Config, rt guestRuntime) error {
 	if err != nil {
 		return fmt.Errorf("invalid mount_id %q: %w", mntRes.Mount.ID, err)
 	}
-	epochAtomic.Store(mntRes.Mount.WriterEpoch)
+	sessionState.Update(mntRes.Mount.BranchName, mntRes.Mount.WriterEpoch, mountID)
 
 	releaseLease := func() {
-		if client.IsFenced() {
+		if client.IsFenced() || client.IsReconnecting() {
 			return
 		}
 		relCtx, cancel := context.WithTimeout(context.Background(), cleanupRPCTimeout)
@@ -248,7 +346,7 @@ func runGuestSession(ctx context.Context, cfg Config, rt guestRuntime) error {
 		_ = client.Unmount(relCtx)
 	}
 
-	fsCfg := buildGuestFSConfig(cfg, dialedEp, mountID, mntRes.Mount.BranchName, mntRes.Mount.WriterEpoch, logFence)
+	fsCfg := buildGuestFSConfigWithSession(cfg, dialedEp, mountID, mntRes.Mount.BranchName, mntRes.Mount.WriterEpoch, sessionState, logFence)
 	rawFS := vfs.NewRawFSWithBackend(client, fsCfg)
 
 	fenceMu.Lock()
@@ -314,10 +412,16 @@ func runGuestSession(ctx context.Context, cfg Config, rt guestRuntime) error {
 				if rawFS.IsFenced() || client.IsFenced() {
 					return
 				}
+				if reconnectTimeout > 0 && client.IsReconnecting() {
+					continue
+				}
 				callCtx, cancel := context.WithTimeout(renewCtx, cfg.DialTimeout)
 				_, rErr := client.Renew(callCtx)
 				cancel()
 				if rErr == nil {
+					continue
+				}
+				if reconnectTimeout > 0 && client.IsReconnecting() && !isFatalReconnectError(rErr) {
 					continue
 				}
 				if isFatalRenewError(rErr) {
@@ -413,7 +517,7 @@ func runGuestSession(ctx context.Context, cfg Config, rt guestRuntime) error {
 		}
 	}
 
-	if !cfg.ReadOnly && !rawFS.IsFenced() && !client.IsFenced() {
+	if !cfg.ReadOnly && !rawFS.IsFenced() && !client.IsFenced() && !client.IsReconnecting() {
 		syncCtx, syncCancel := context.WithTimeout(context.Background(), cleanupRPCTimeout)
 		_ = client.Sync(syncCtx)
 		syncCancel()
@@ -421,6 +525,9 @@ func runGuestSession(ctx context.Context, cfg Config, rt guestRuntime) error {
 	if lazy {
 		rawFS.Fence(vfs.ErrUnmounted)
 	}
+
+	reconnectCancel()
+	reconnectWG.Wait()
 
 	renewCancel()
 	<-renewDone

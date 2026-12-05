@@ -19,9 +19,26 @@ type ClientOptions struct {
 	MaxInFlightBytes    int
 	ReadTimeout         time.Duration
 	WriteTimeout        time.Duration
+	ReconnectTimeout    time.Duration
 	OnFence             func(error)
+	OnDisconnect        func(error)
+	OnReconnect         func(fsmodel.MountBranchResult)
+	SessionState        *vfs.SessionStateOwner
 	Token               string
 	DialConfig          DialConfig
+}
+
+type ReconnectParams struct {
+	Endpoint           string
+	Conn               net.Conn
+	DialConfig         *DialConfig
+	DiskID             uuid.UUID
+	Branch             string
+	ReadOnly           bool
+	Token              string
+	SandboxInstanceUID uuid.UUID
+	WriterEpoch        uint64
+	PinnedOpenInos     []uint64
 }
 
 type callResult struct {
@@ -30,18 +47,234 @@ type callResult struct {
 	err error
 }
 
-type Client struct {
-	conn        net.Conn
-	writer      *priorityWriter
-	dataLimiter *flowLimiter
-	readTimeout time.Duration
-	token       string
-	onFence     func(error)
-
-	nextReqID atomic.Uint64
+type clientTransport struct {
+	conn         net.Conn
+	writer       *priorityWriter
+	readTimeout  time.Duration
+	onDrop       func(*clientTransport, error)
+	onFatalFence func(*clientTransport, error)
 
 	pendingMu sync.Mutex
 	pending   map[uint64]chan callResult
+	closed    bool
+	closeErr  error
+
+	notifyOnce sync.Once
+	closeOnce  sync.Once
+	readDone   chan struct{}
+}
+
+func newClientTransport(
+	conn net.Conn,
+	readTimeout time.Duration,
+	writeTimeout time.Duration,
+	onDrop func(*clientTransport, error),
+	onFatalFence func(*clientTransport, error),
+) *clientTransport {
+	tr := &clientTransport{
+		conn:         conn,
+		readTimeout:  readTimeout,
+		onDrop:       onDrop,
+		onFatalFence: onFatalFence,
+		pending:      make(map[uint64]chan callResult),
+		readDone:     make(chan struct{}),
+	}
+	tr.writer = newPriorityWriter(conn, writeTimeout, func(error) {
+		tr.failAndNotifyDrop(ErrSessionClosed)
+	})
+	go tr.readLoop()
+	return tr
+}
+
+func (tr *clientTransport) isClosed() bool {
+	tr.pendingMu.Lock()
+	closed := tr.closed
+	tr.pendingMu.Unlock()
+	return closed
+}
+
+func (tr *clientTransport) failPending(err error) {
+	if err == nil {
+		err = ErrSessionClosed
+	}
+	tr.pendingMu.Lock()
+	if !tr.closed {
+		tr.closed = true
+		tr.closeErr = err
+	}
+	for id, ch := range tr.pending {
+		ch <- callResult{err: tr.closeErr}
+		delete(tr.pending, id)
+	}
+	tr.pendingMu.Unlock()
+}
+
+func (tr *clientTransport) failAndNotifyDrop(cause error) {
+	tr.failPending(ErrSessionClosed)
+	tr.notifyOnce.Do(func() {
+		if tr.onDrop != nil {
+			tr.onDrop(tr, cause)
+		}
+	})
+}
+
+func (tr *clientTransport) failAndNotifyFatal(cause error) {
+	if cause == nil {
+		cause = ErrSessionClosed
+	}
+	tr.failPending(cause)
+	tr.notifyOnce.Do(func() {
+		if tr.onFatalFence != nil {
+			tr.onFatalFence(tr, cause)
+		}
+	})
+}
+
+func (tr *clientTransport) close(cause error) error {
+	var closeErr error
+	tr.closeOnce.Do(func() {
+		tr.failPending(cause)
+		closeErr = tr.conn.Close()
+		tr.writer.close()
+		<-tr.readDone
+	})
+	return closeErr
+}
+
+func (tr *clientTransport) readLoop() {
+	defer close(tr.readDone)
+	for {
+		hdr, err := readFrameHeader(tr.conn)
+		if err != nil {
+			tr.failAndNotifyDrop(ErrSessionClosed)
+			return
+		}
+		pb, err := readFramePayload(tr.conn, hdr.PayloadLen, tr.readTimeout)
+		if err != nil {
+			tr.failAndNotifyDrop(ErrSessionClosed)
+			return
+		}
+		if hdr.Op == OpFence {
+			fenceCause := decodeErrorPayload(pb.data)
+			pb.release()
+			if errors.Is(fenceCause, ErrServerClosed) || errors.Is(fenceCause, ErrSessionClosed) {
+				tr.failAndNotifyDrop(fenceCause)
+				return
+			}
+			tr.failAndNotifyFatal(fenceCause)
+			return
+		}
+		tr.pendingMu.Lock()
+		ch, ok := tr.pending[hdr.ReqID]
+		if ok {
+			delete(tr.pending, hdr.ReqID)
+		}
+		tr.pendingMu.Unlock()
+		if !ok {
+			pb.release()
+			continue
+		}
+		ch <- callResult{hdr: hdr, buf: pb}
+	}
+}
+
+func (tr *clientTransport) send(
+	ctx context.Context,
+	reqID uint64,
+	op uint8,
+	segs [][]byte,
+	highPri bool,
+	fenceCh <-chan struct{},
+) (pooledBuf, bool, error) {
+	resCh := make(chan callResult, 1)
+
+	tr.pendingMu.Lock()
+	if tr.closed {
+		err := tr.closeErr
+		tr.pendingMu.Unlock()
+		if err == nil {
+			err = ErrSessionClosed
+		}
+		return pooledBuf{}, false, err
+	}
+	tr.pending[reqID] = resCh
+	tr.pendingMu.Unlock()
+
+	writeDone := make(chan struct{})
+	enqErr := tr.writer.enqueue(FrameHeader{
+		Op:    op,
+		ReqID: reqID,
+	}, segs, highPri, func() {
+		close(writeDone)
+	})
+	if enqErr != nil {
+		tr.pendingMu.Lock()
+		delete(tr.pending, reqID)
+		tr.pendingMu.Unlock()
+		return pooledBuf{}, false, enqErr
+	}
+
+	select {
+	case res := <-resCh:
+		<-writeDone
+		if res.err != nil {
+			res.buf.release()
+			return pooledBuf{}, true, res.err
+		}
+		if res.hdr.Flags&FlagError != 0 {
+			remoteErr := decodeErrorPayload(res.buf.data)
+			res.buf.release()
+			return pooledBuf{}, true, remoteErr
+		}
+		return res.buf, true, nil
+	case <-fenceCh:
+		<-writeDone
+		tr.pendingMu.Lock()
+		delete(tr.pending, reqID)
+		tr.pendingMu.Unlock()
+		select {
+		case res := <-resCh:
+			res.buf.release()
+		default:
+		}
+		return pooledBuf{}, true, ErrSessionClosed
+	case <-ctx.Done():
+		<-writeDone
+		tr.pendingMu.Lock()
+		delete(tr.pending, reqID)
+		tr.pendingMu.Unlock()
+		select {
+		case res := <-resCh:
+			res.buf.release()
+		default:
+		}
+		return pooledBuf{}, true, ctx.Err()
+	}
+}
+
+type Client struct {
+	dataLimiter      *flowLimiter
+	readTimeout      time.Duration
+	writeTimeout     time.Duration
+	reconnectTimeout time.Duration
+	dialConfig       DialConfig
+	onFence          func(error)
+	onDisconnect     func(error)
+	onReconnect      func(fsmodel.MountBranchResult)
+	session          *vfs.SessionStateOwner
+
+	nextReqID atomic.Uint64
+
+	reconnectOpMu sync.Mutex
+
+	connMu       sync.Mutex
+	transport    *clientTransport
+	reconnecting bool
+	reconnectGen uint64
+	reconnectCh  chan struct{}
+	graceTimer   *time.Timer
+	closed       bool
+	token        string
 
 	fenced    atomic.Bool
 	fenceCh   chan struct{}
@@ -55,7 +288,6 @@ type Client struct {
 	leaseTTL time.Duration
 
 	closeOnce sync.Once
-	readDone  chan struct{}
 }
 
 var (
@@ -76,22 +308,83 @@ func NewClient(conn net.Conn, opts ClientOptions) *Client {
 	if readTimeout <= 0 {
 		readTimeout = DefaultReadTimeout
 	}
-	c := &Client{
-		conn:        conn,
-		dataLimiter: newFlowLimiter(opts.MaxInFlightRequests, opts.MaxInFlightBytes),
-		readTimeout: readTimeout,
-		token:       opts.Token,
-		onFence:     opts.OnFence,
-		pending:     make(map[uint64]chan callResult),
-		fenceCh:     make(chan struct{}),
-		readDone:    make(chan struct{}),
+	session := opts.SessionState
+	if session == nil {
+		session = vfs.NewSessionStateOwner(fsmodel.DefaultBranchName, 0, uuid.Nil)
 	}
-	c.writer = newPriorityWriter(conn, opts.WriteTimeout, func(err error) {
-		c.fence(ErrSessionClosed)
-		_ = err
-	})
-	go c.readLoop()
+	c := &Client{
+		dataLimiter:      newFlowLimiter(opts.MaxInFlightRequests, opts.MaxInFlightBytes),
+		readTimeout:      readTimeout,
+		writeTimeout:     opts.WriteTimeout,
+		reconnectTimeout: opts.ReconnectTimeout,
+		dialConfig:       opts.DialConfig,
+		onFence:          opts.OnFence,
+		onDisconnect:     opts.OnDisconnect,
+		onReconnect:      opts.OnReconnect,
+		session:          session,
+		reconnectCh:      make(chan struct{}),
+		token:            opts.Token,
+		fenceCh:          make(chan struct{}),
+	}
+	c.transport = newClientTransport(conn, readTimeout, opts.WriteTimeout, c.handleTransportDrop, c.handleTransportFatal)
 	return c
+}
+
+func (c *Client) handleTransportDrop(tr *clientTransport, cause error) {
+	c.connMu.Lock()
+	if c.transport != tr || c.closed || c.IsFenced() {
+		c.connMu.Unlock()
+		return
+	}
+	if c.reconnectTimeout <= 0 {
+		c.connMu.Unlock()
+		c.fence(cause)
+		return
+	}
+	c.transport = nil
+	c.reconnecting = true
+	c.reconnectGen++
+	gen := c.reconnectGen
+	if c.graceTimer != nil {
+		c.graceTimer.Stop()
+	}
+	c.graceTimer = time.AfterFunc(c.reconnectTimeout, func() {
+		c.onReconnectGraceExpired(gen, cause)
+	})
+	c.connMu.Unlock()
+
+	go func() {
+		_ = tr.close(ErrSessionClosed)
+	}()
+	if c.onDisconnect != nil {
+		go c.onDisconnect(cause)
+	}
+}
+
+func (c *Client) handleTransportFatal(tr *clientTransport, cause error) {
+	c.connMu.Lock()
+	if c.transport != tr {
+		c.connMu.Unlock()
+		return
+	}
+	c.connMu.Unlock()
+	c.fence(cause)
+}
+
+func (c *Client) onReconnectGraceExpired(gen uint64, cause error) {
+	c.connMu.Lock()
+	expired := c.reconnecting && c.reconnectGen == gen && !c.closed
+	if expired {
+		c.reconnecting = false
+		c.graceTimer = nil
+	}
+	c.connMu.Unlock()
+	if expired {
+		if cause == nil {
+			cause = ErrSessionClosed
+		}
+		c.fence(cause)
+	}
 }
 
 func (c *Client) fence(err error) {
@@ -106,12 +399,20 @@ func (c *Client) fence(err error) {
 		close(c.fenceCh)
 		c.dataLimiter.close()
 
-		c.pendingMu.Lock()
-		for id, ch := range c.pending {
-			ch <- callResult{err: err}
-			delete(c.pending, id)
+		c.connMu.Lock()
+		c.reconnecting = false
+		if c.graceTimer != nil {
+			c.graceTimer.Stop()
+			c.graceTimer = nil
 		}
-		c.pendingMu.Unlock()
+		tr := c.transport
+		close(c.reconnectCh)
+		c.reconnectCh = make(chan struct{})
+		c.connMu.Unlock()
+
+		if tr != nil {
+			tr.failPending(err)
+		}
 
 		if c.onFence != nil {
 			go c.onFence(err)
@@ -137,47 +438,65 @@ func (c *Client) Fenced() <-chan struct{} {
 	return c.fenceCh
 }
 
+func (c *Client) IsReconnecting() bool {
+	c.connMu.Lock()
+	r := c.reconnecting && !c.IsFenced() && !c.closed
+	c.connMu.Unlock()
+	return r
+}
+
+func (c *Client) SessionState() vfs.SessionState {
+	return c.session.Load()
+}
+
 func (c *Client) Close() error {
 	var closeErr error
 	c.closeOnce.Do(func() {
+		c.connMu.Lock()
+		c.closed = true
+		c.reconnecting = false
+		if c.graceTimer != nil {
+			c.graceTimer.Stop()
+			c.graceTimer = nil
+		}
+		tr := c.transport
+		c.transport = nil
+		c.connMu.Unlock()
+
 		c.fence(ErrSessionClosed)
-		closeErr = c.conn.Close()
-		c.writer.close()
-		<-c.readDone
+		if tr != nil {
+			closeErr = tr.close(ErrSessionClosed)
+		}
 	})
 	return closeErr
 }
 
-func (c *Client) readLoop() {
-	defer close(c.readDone)
+func (c *Client) acquireTransport(ctx context.Context) (*clientTransport, error) {
 	for {
-		hdr, err := readFrameHeader(c.conn)
-		if err != nil {
-			c.fence(ErrSessionClosed)
-			return
+		c.connMu.Lock()
+		if c.IsFenced() || c.closed {
+			c.connMu.Unlock()
+			return nil, c.effectiveErr()
 		}
-		pb, err := readFramePayload(c.conn, hdr.PayloadLen, c.readTimeout)
-		if err != nil {
-			c.fence(ErrSessionClosed)
-			return
+		if c.transport != nil {
+			tr := c.transport
+			c.connMu.Unlock()
+			return tr, nil
 		}
-		if hdr.Op == OpFence {
-			fenceCause := decodeErrorPayload(pb.data)
-			pb.release()
-			c.fence(fenceCause)
-			continue
+		if !c.reconnecting {
+			c.connMu.Unlock()
+			return nil, c.effectiveErr()
 		}
-		c.pendingMu.Lock()
-		ch, ok := c.pending[hdr.ReqID]
-		if ok {
-			delete(c.pending, hdr.ReqID)
+		waitCh := c.reconnectCh
+		c.connMu.Unlock()
+
+		select {
+		case <-waitCh:
+		case <-c.fenceCh:
+			return nil, c.effectiveErr()
+		case <-ctx.Done():
+			return nil, ctx.Err()
 		}
-		c.pendingMu.Unlock()
-		if !ok {
-			pb.release()
-			continue
-		}
-		ch <- callResult{hdr: hdr, buf: pb}
 	}
 }
 
@@ -210,73 +529,38 @@ func (c *Client) call(ctx context.Context, op uint8, segs [][]byte, highPri bool
 		defer c.dataLimiter.release(totalLen)
 	}
 
-	reqID := c.nextReqID.Add(1)
-	resCh := make(chan callResult, 1)
-
-	c.pendingMu.Lock()
-	if c.IsFenced() {
-		c.pendingMu.Unlock()
-		return pooledBuf{}, c.effectiveErr()
-	}
-	c.pending[reqID] = resCh
-	c.pendingMu.Unlock()
-
-	writeDone := make(chan struct{})
-	enqErr := c.writer.enqueue(FrameHeader{
-		Op:    op,
-		ReqID: reqID,
-	}, segs, highPri, func() {
-		close(writeDone)
-	})
-	if enqErr != nil {
-		c.pendingMu.Lock()
-		delete(c.pending, reqID)
-		c.pendingMu.Unlock()
-		if c.IsFenced() {
+	for {
+		tr, err := c.acquireTransport(ctx)
+		if err != nil {
+			return pooledBuf{}, err
+		}
+		reqID := c.nextReqID.Add(1)
+		buf, sent, sendErr := tr.send(ctx, reqID, op, segs, highPri, c.fenceCh)
+		if sendErr == nil {
+			return buf, nil
+		}
+		if !sent && c.reconnectTimeout > 0 && !c.IsFenced() && ctx.Err() == nil {
+			c.handleTransportDrop(tr, ErrSessionClosed)
+			continue
+		}
+		if errors.Is(sendErr, fsmodel.ErrStaleEpoch) {
+			c.fence(sendErr)
+		}
+		if c.IsFenced() && errors.Is(sendErr, ErrSessionClosed) {
 			return pooledBuf{}, c.effectiveErr()
 		}
-		return pooledBuf{}, enqErr
+		return pooledBuf{}, sendErr
 	}
+}
 
-	select {
-	case res := <-resCh:
-		<-writeDone
-		if res.err != nil {
-			res.buf.release()
-			return pooledBuf{}, res.err
-		}
-		if res.hdr.Flags&FlagError != 0 {
-			remoteErr := decodeErrorPayload(res.buf.data)
-			res.buf.release()
-			if errors.Is(remoteErr, fsmodel.ErrStaleEpoch) {
-				c.fence(remoteErr)
-			}
-			return pooledBuf{}, remoteErr
-		}
-		return res.buf, nil
-	case <-c.fenceCh:
-		<-writeDone
-		c.pendingMu.Lock()
-		delete(c.pending, reqID)
-		c.pendingMu.Unlock()
-		select {
-		case res := <-resCh:
-			res.buf.release()
-		default:
-		}
-		return pooledBuf{}, c.effectiveErr()
-	case <-ctx.Done():
-		<-writeDone
-		c.pendingMu.Lock()
-		delete(c.pending, reqID)
-		c.pendingMu.Unlock()
-		select {
-		case res := <-resCh:
-			res.buf.release()
-		default:
-		}
-		return pooledBuf{}, ctx.Err()
-	}
+func (c *Client) recordMountResult(res fsmodel.MountBranchResult, leaseTTLNs int64) {
+	mountID, _ := uuid.Parse(res.Mount.ID)
+	c.mountMu.Lock()
+	c.mounted = true
+	c.mountRes = res
+	c.leaseTTL = time.Duration(leaseTTLNs)
+	c.mountMu.Unlock()
+	c.session.Update(res.Mount.BranchName, res.Mount.WriterEpoch, mountID)
 }
 
 func (c *Client) Hello(ctx context.Context) (HelloResponse, error) {
@@ -289,8 +573,10 @@ func (c *Client) Hello(ctx context.Context) (HelloResponse, error) {
 }
 
 func (c *Client) Mount(ctx context.Context, req MountRequest) (fsmodel.MountBranchResult, error) {
-	if req.Token == "" && c.token != "" {
+	if req.Token == "" {
+		c.connMu.Lock()
 		req.Token = c.token
+		c.connMu.Unlock()
 	}
 	pb, err := c.call(ctx, OpMount, [][]byte{encodeMountReq(req)}, true)
 	if err != nil {
@@ -302,11 +588,116 @@ func (c *Client) Mount(ctx context.Context, req MountRequest) (fsmodel.MountBran
 	if err != nil {
 		return fsmodel.MountBranchResult{}, err
 	}
-	c.mountMu.Lock()
-	c.mounted = true
-	c.mountRes = resp.Result
-	c.leaseTTL = time.Duration(resp.LeaseTTLNs)
-	c.mountMu.Unlock()
+	c.recordMountResult(resp.Result, resp.LeaseTTLNs)
+	return resp.Result, nil
+}
+
+func (c *Client) Quiesce(ctx context.Context, req QuiesceRequest) (QuiesceResponse, error) {
+	pb, err := c.call(ctx, OpQuiesce, [][]byte{encodeQuiesceReq(req)}, true)
+	if err != nil {
+		return QuiesceResponse{}, err
+	}
+	defer pb.release()
+	return decodeQuiesceResp(pb.data)
+}
+
+func (c *Client) RebindBranch(ctx context.Context, req RebindBranchRequest) (fsmodel.MountBranchResult, error) {
+	pb, err := c.call(ctx, OpRebindBranch, [][]byte{encodeRebindBranchReq(req)}, true)
+	if err != nil {
+		return fsmodel.MountBranchResult{}, err
+	}
+	defer pb.release()
+
+	resp, err := decodeMountResp(pb.data)
+	if err != nil {
+		return fsmodel.MountBranchResult{}, err
+	}
+	c.recordMountResult(resp.Result, resp.LeaseTTLNs)
+	return resp.Result, nil
+}
+
+func (c *Client) Reconnect(ctx context.Context, params ReconnectParams) (fsmodel.MountBranchResult, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	c.reconnectOpMu.Lock()
+	defer c.reconnectOpMu.Unlock()
+
+	if c.IsFenced() {
+		return fsmodel.MountBranchResult{}, c.effectiveErr()
+	}
+	if params.Token == "" {
+		return fsmodel.MountBranchResult{}, ErrAuthFailed
+	}
+
+	conn := params.Conn
+	if conn == nil {
+		if params.Endpoint == "" {
+			return fsmodel.MountBranchResult{}, ErrInvalidAddr
+		}
+		dialCfg := c.dialConfig
+		if params.DialConfig != nil {
+			dialCfg = *params.DialConfig
+		}
+		dialed, _, err := DialConn(ctx, params.Endpoint, dialCfg)
+		if err != nil {
+			return fsmodel.MountBranchResult{}, err
+		}
+		conn = dialed
+	}
+
+	newTr := newClientTransport(conn, c.readTimeout, c.writeTimeout, c.handleTransportDrop, c.handleTransportFatal)
+	rebindReq := RebindBranchRequest{
+		DiskID:             params.DiskID,
+		Branch:             params.Branch,
+		ReadOnly:           params.ReadOnly,
+		Token:              params.Token,
+		SandboxInstanceUID: params.SandboxInstanceUID,
+		WriterEpoch:        params.WriterEpoch,
+		PinnedOpenInos:     params.PinnedOpenInos,
+	}
+
+	reqID := c.nextReqID.Add(1)
+	pb, _, err := newTr.send(ctx, reqID, OpRebindBranch, [][]byte{encodeRebindBranchReq(rebindReq)}, true, c.fenceCh)
+	if err != nil {
+		_ = newTr.close(ErrSessionClosed)
+		return fsmodel.MountBranchResult{}, err
+	}
+	resp, decErr := decodeMountResp(pb.data)
+	pb.release()
+	if decErr != nil {
+		_ = newTr.close(ErrSessionClosed)
+		return fsmodel.MountBranchResult{}, decErr
+	}
+
+	c.connMu.Lock()
+	if c.closed || c.IsFenced() || newTr.isClosed() {
+		c.connMu.Unlock()
+		_ = newTr.close(ErrSessionClosed)
+		return fsmodel.MountBranchResult{}, c.effectiveErr()
+	}
+	if c.graceTimer != nil {
+		c.graceTimer.Stop()
+		c.graceTimer = nil
+	}
+	c.reconnectGen++
+	oldTr := c.transport
+	c.transport = newTr
+	c.reconnecting = false
+	c.token = params.Token
+	c.recordMountResult(resp.Result, resp.LeaseTTLNs)
+	close(c.reconnectCh)
+	c.reconnectCh = make(chan struct{})
+	c.connMu.Unlock()
+
+	if oldTr != nil {
+		go func() {
+			_ = oldTr.close(ErrSessionClosed)
+		}()
+	}
+	if c.onReconnect != nil {
+		c.onReconnect(resp.Result)
+	}
 	return resp.Result, nil
 }
 
@@ -329,12 +720,15 @@ func (c *Client) Unmount(ctx context.Context) error {
 }
 
 func (c *Client) MountBranch(ctx context.Context, diskID uuid.UUID, branch string, readOnly, force bool) (fsmodel.MountBranchResult, error) {
+	c.connMu.Lock()
+	tok := c.token
+	c.connMu.Unlock()
 	return c.Mount(ctx, MountRequest{
 		DiskID:   diskID,
 		Branch:   branch,
 		ReadOnly: readOnly,
 		Force:    force,
-		Token:    c.token,
+		Token:    tok,
 	})
 }
 

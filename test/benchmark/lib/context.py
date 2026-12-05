@@ -181,6 +181,32 @@ class BenchContext:
             text=True,
         )
 
+    def control_plane_token(self) -> str:
+        """Return effective control-plane Bearer token from deployed remote env or process env."""
+        with self._deploy_lock:
+            deployed = self._current_remote_env.get("BOWL_AUTH_TOKEN", "").strip()
+        if deployed:
+            return deployed
+        return (
+            os.environ.get("BOWL_TOKEN")
+            or os.environ.get("BOWL_AUTH_TOKEN")
+            or ""
+        ).strip()
+
+    def admin_metrics_token(self) -> str:
+        """Return effective admin metrics/pprof Bearer token from deployed remote env or process env."""
+        with self._deploy_lock:
+            deployed = self._current_remote_env.get("ADMIN_METRICS_TOKEN", "").strip()
+        if deployed:
+            return deployed
+        return os.environ.get("ADMIN_METRICS_TOKEN", "").strip()
+
+    def _server_admin_headers(self) -> dict[str, str] | None:
+        tok = self.admin_metrics_token()
+        if tok:
+            return {"Authorization": f"Bearer {tok}"}
+        return None
+
     def bowl_rpc_cli(
         self,
         args: list[str],
@@ -189,7 +215,11 @@ class BenchContext:
     ) -> dict[str, Any] | list[Any] | str:
         """Run the bowl CLI against self.server_endpoint."""
         cmd = [self.bowl_bin, "--endpoint", self.server_endpoint, *args]
-        proc = self.run_cmd(cmd, check=check)
+        cli_env: dict[str, str] | None = None
+        token = self.control_plane_token()
+        if token:
+            cli_env = {"BOWL_TOKEN": token}
+        proc = self.run_cmd(cmd, env=cli_env, check=check)
         out = proc.stdout.strip()
         if "--json" in args and out:
             return json.loads(out)
@@ -223,11 +253,13 @@ class BenchContext:
         ).strip()
         if auth_token:
             env_map["BOWL_AUTH_TOKEN"] = auth_token
+        admin_token = os.environ.get("ADMIN_METRICS_TOKEN", "").strip()
         if profiling:
             env_map["PROFILING"] = "1"
-            admin_token = os.environ.get("ADMIN_METRICS_TOKEN", "").strip() or auth_token
-            if admin_token:
-                env_map["ADMIN_METRICS_TOKEN"] = admin_token
+            if not admin_token:
+                admin_token = auth_token
+        if admin_token:
+            env_map["ADMIN_METRICS_TOKEN"] = admin_token
         if ttl_override is not None:
             ttl_s = f"{ttl_override:g}"
             env_map["STORAGE_ENTRY_TIMEOUT_SECONDS"] = ttl_s
@@ -575,7 +607,10 @@ class BenchContext:
         }
 
         if target.startswith("bowl"):
-            status, body = metrics_audit.scrape_http_text(f"{self.server_metrics_url}/metrics")
+            status, body = metrics_audit.scrape_http_text(
+                f"{self.server_metrics_url}/metrics",
+                headers=self._server_admin_headers(),
+            )
             if status == 200 and body:
                 snap["server_metrics"] = metrics_audit.parse_prometheus_text(
                     body, allowed_names=metrics_audit.ALLOWED_SERVER_METRICS
@@ -645,7 +680,10 @@ class BenchContext:
                     "ts": time.time(),
                     "elapsed_s": round(time.monotonic() - t_start, 2),
                 }
-                status, body = metrics_audit.scrape_http_text(f"{self.server_metrics_url}/metrics")
+                status, body = metrics_audit.scrape_http_text(
+                    f"{self.server_metrics_url}/metrics",
+                    headers=self._server_admin_headers(),
+                )
                 if status == 200 and body:
                     parsed = metrics_audit.parse_prometheus_text(
                         body, allowed_names=metrics_audit.ALLOWED_SERVER_METRICS

@@ -258,6 +258,41 @@ class TestMetricsAudit(unittest.TestCase):
         deltas = compute_snapshot_deltas(before, after)
         self.assertAlmostEqual(deltas["server_space_amplification"], 2.0)
 
+    def test_bench_context_auth_token_and_admin_header_propagation(self) -> None:
+        import os
+        import tempfile
+        from pathlib import Path
+        from unittest import mock
+
+        from benchmark.lib.context import BenchContext
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ctx = BenchContext(
+                profile="full-vpc",
+                profile_cfg={},
+                targets=["bowl_staged"],
+                run_dir=Path(tmp),
+                suite_dir=Path(tmp),
+                server_endpoint="http://10.0.0.2:9000",
+                server_metrics_url="http://10.0.0.2:9090",
+            )
+            ctx._current_remote_env = {
+                "BOWL_AUTH_TOKEN": "bench-vpc-token",
+                "ADMIN_METRICS_TOKEN": "bench-admin-token",
+            }
+            with mock.patch.dict(os.environ, {}, clear=True):
+                self.assertEqual(ctx.control_plane_token(), "bench-vpc-token")
+                self.assertEqual(ctx.admin_metrics_token(), "bench-admin-token")
+                self.assertEqual(
+                    ctx._server_admin_headers(),
+                    {"Authorization": "Bearer bench-admin-token"},
+                )
+                with mock.patch.object(ctx, "run_cmd") as mock_run:
+                    mock_run.return_value = mock.Mock(stdout="[]")
+                    ctx.bowl_rpc_cli(["disk", "list", "--json"])
+                    _, kwargs = mock_run.call_args
+                    self.assertEqual(kwargs["env"], {"BOWL_TOKEN": "bench-vpc-token"})
+
 
 if __name__ == "__main__":
     unittest.main()

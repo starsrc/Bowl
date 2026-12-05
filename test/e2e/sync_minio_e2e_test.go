@@ -192,15 +192,15 @@ func (m *minioTestEnv) readGCLock(t *testing.T, ctx context.Context, diskID stri
 }
 
 func baseEnvWithoutS3() []string {
-	raw := os.Environ()
-	filtered := make([]string, 0, len(raw)+1)
+	raw := cleanStorageBaseEnv()
+	filtered := make([]string, 0, len(raw))
 	for _, entry := range raw {
 		if strings.HasPrefix(entry, "STORAGE_S3_") {
 			continue
 		}
 		filtered = append(filtered, entry)
 	}
-	return append(filtered, "OTEL_ENABLED=false")
+	return filtered
 }
 
 func startSyncStorageNode(t *testing.T, binary string, minioEnv *minioTestEnv) *syncNodeProcess {
@@ -259,7 +259,11 @@ func startSyncStorageNode(t *testing.T, binary string, minioEnv *minioTestEnv) *
 	require.Contains(t, readyBody, `"storage":"ok"`, "storage node not ready: %s", logs.String())
 
 	httpClient := &http.Client{Timeout: 60 * time.Second}
-	client := storagev1connect.NewStorageServiceClient(httpClient, pubURL)
+	client := storagev1connect.NewStorageServiceClient(
+		httpClient,
+		pubURL,
+		testutil.WithBearerToken(testutil.GetStorageAuthToken()),
+	)
 
 	stopFn := func() int {
 		stopOnce.Do(func() {
@@ -958,7 +962,11 @@ func runBowlCLI(t *testing.T, ctx context.Context, bowlBin, endpoint string, arg
 	t.Helper()
 	fullArgs := append([]string{"--endpoint", endpoint}, args...)
 	cmd := exec.CommandContext(ctx, bowlBin, fullArgs...)
-	cmd.Env = append(baseEnvWithoutS3(), "BOWL_STORAGE_ENDPOINT="+endpoint)
+	cmd.Env = append(
+		baseEnvWithoutS3(),
+		"BOWL_STORAGE_ENDPOINT="+endpoint,
+		"BOWL_TOKEN="+testutil.GetStorageAuthToken(),
+	)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr

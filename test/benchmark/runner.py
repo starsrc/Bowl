@@ -148,12 +148,7 @@ def _run_profiling_pass(
             ctx._deploy_remote_target("bowl_staged", profiling=True)
             sampler = ctx.sample_metrics_background(interval_s, stop_ev, samples)
             pprof_headers: dict[str, str] = {}
-            pprof_token = (
-                os.environ.get("ADMIN_METRICS_TOKEN")
-                or os.environ.get("BOWL_AUTH_TOKEN")
-                or os.environ.get("BOWL_TOKEN")
-                or ""
-            ).strip()
+            pprof_token = ctx.admin_metrics_token() or ctx.control_plane_token()
             if pprof_token:
                 pprof_headers["Authorization"] = f"Bearer {pprof_token}"
             pprof_files: dict[str, str] = {}

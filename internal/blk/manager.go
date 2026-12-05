@@ -27,6 +27,7 @@ type AttachRequest struct {
 	Force              bool
 	QueueDepth         uint16
 	MaxIOBufBytes      uint32
+	NrHWQueues         uint16
 	LeaseRenewInterval time.Duration
 }
 
@@ -451,12 +452,16 @@ func (m *Manager) Attach(ctx context.Context, req AttachRequest) (*Device, error
 		detachedCh:       make(chan struct{}),
 	}
 
+	nrHWQueues := req.NrHWQueues
+	if nrHWQueues == 0 {
+		nrHWQueues = DefaultNrHWQueues
+	}
 	devCfg := DeviceConfig{
 		VirtualSizeBytes: diskInfo.VirtualSizeBytes,
 		ReadOnly:         req.ReadOnly,
 		QueueDepth:       req.QueueDepth,
 		MaxIOBufBytes:    req.MaxIOBufBytes,
-		NrHWQueues:       DefaultNrHWQueues,
+		NrHWQueues:       nrHWQueues,
 	}
 
 	handle, err := m.driver.Attach(ctx, devCfg, dev.handleIO)

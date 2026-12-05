@@ -108,7 +108,7 @@ type fakeUblkHarness struct {
 	devInfos     map[uint32]ublksrvCtrlDevInfo
 	params       map[uint32]ublkParams
 	chmodModes   map[string]fs.FileMode
-	queues       map[uint32]*fakeUblkQueue
+	queues       map[uint32][]*fakeUblkQueue
 	beforeIOHook func(uint32, IORequest)
 }
 
@@ -117,7 +117,7 @@ func newFakeUblkHarness() *fakeUblkHarness {
 		devInfos:   make(map[uint32]ublksrvCtrlDevInfo),
 		params:     make(map[uint32]ublkParams),
 		chmodModes: make(map[string]fs.FileMode),
-		queues:     make(map[uint32]*fakeUblkQueue),
+		queues:     make(map[uint32][]*fakeUblkQueue),
 	}
 }
 
@@ -138,7 +138,18 @@ func (h *fakeUblkHarness) snapshotEvents() []string {
 func (h *fakeUblkHarness) queueFor(devID uint32) *fakeUblkQueue {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return h.queues[devID]
+	if len(h.queues[devID]) == 0 {
+		return nil
+	}
+	return h.queues[devID][0]
+}
+
+func (h *fakeUblkHarness) queuesFor(devID uint32) []*fakeUblkQueue {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	out := make([]*fakeUblkQueue, len(h.queues[devID]))
+	copy(out, h.queues[devID])
+	return out
 }
 
 func (h *fakeUblkHarness) driver() Driver {
@@ -181,18 +192,41 @@ func (c *fakeUblkControl) SetParams(_ context.Context, devID uint32, params *ubl
 	return nil
 }
 
-func (c *fakeUblkControl) OpenQueue(_ context.Context, devID uint32, qid uint16, cfg DeviceConfig) (ublkQueueChannel, error) {
-	q := newFakeUblkQueue(devID, qid, cfg.QueueDepth, c.harness.record)
-	c.harness.mu.Lock()
-	if c.harness.beforeIOHook != nil {
-		hook := c.harness.beforeIOHook
+type fakeUblkCdev struct {
+	harness   *fakeUblkHarness
+	devID     uint32
+	closeOnce sync.Once
+	closed    atomic.Bool
+}
+
+func (d *fakeUblkCdev) OpenQueue(_ context.Context, qid uint16, cfg DeviceConfig) (ublkQueueChannel, error) {
+	q := newFakeUblkQueue(d.devID, qid, cfg.QueueDepth, d.harness.record)
+	d.harness.mu.Lock()
+	if d.harness.beforeIOHook != nil {
+		hook := d.harness.beforeIOHook
 		q.beforeIO = func(req IORequest) {
-			hook(devID, req)
+			hook(d.devID, req)
 		}
 	}
-	c.harness.queues[devID] = q
-	c.harness.mu.Unlock()
+	d.harness.queues[d.devID] = append(d.harness.queues[d.devID], q)
+	d.harness.mu.Unlock()
 	return q, nil
+}
+
+func (d *fakeUblkCdev) Close() error {
+	d.closeOnce.Do(func() {
+		d.closed.Store(true)
+		d.harness.record(fmt.Sprintf("dev%d:cdev_close", d.devID))
+	})
+	return nil
+}
+
+func (c *fakeUblkControl) OpenCdev(_ context.Context, devID uint32) (ublkCdev, error) {
+	c.harness.record(fmt.Sprintf("dev%d:cdev_open", devID))
+	return &fakeUblkCdev{
+		harness: c.harness,
+		devID:   devID,
+	}, nil
 }
 
 func (c *fakeUblkControl) StartDev(_ context.Context, devID uint32, _ int32) error {
@@ -202,7 +236,7 @@ func (c *fakeUblkControl) StartDev(_ context.Context, devID uint32, _ int32) err
 
 func (c *fakeUblkControl) StopDev(_ context.Context, devID uint32) error {
 	c.harness.record(fmt.Sprintf("dev%d:stop_dev", devID))
-	if q := c.harness.queueFor(devID); q != nil {
+	for _, q := range c.harness.queuesFor(devID) {
 		q.stop()
 	}
 	return nil

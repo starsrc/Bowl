@@ -3,6 +3,7 @@ package blk
 import (
 	"bytes"
 	"context"
+	"runtime"
 	"testing"
 	"time"
 	"unsafe"
@@ -60,17 +61,39 @@ func TestStep41_UAPI_GivenLinux610ABI_MatchesStructSizesAndIoctlEncodings(t *tes
 func TestStep41_DriverConfig_GivenRootFSConfig_EnforcesKernelSafetyInvariants(t *testing.T) {
 	t.Parallel()
 
+	defaultCfg := DeviceConfig{
+		VirtualSizeBytes: 64 << 20,
+		ReadOnly:         false,
+	}
+	defaultInfo := buildUblkDevInfo(defaultCfg, 4242)
+	wantDefaultQueues := uint16(min(4, max(1, runtime.NumCPU())))
+	require.Equal(t, ^uint32(0), defaultInfo.DevID)
+	require.Equal(t, wantDefaultQueues, defaultInfo.NrHWQueues)
+	require.Equal(t, uint16(32), defaultInfo.QueueDepth)
+	require.Equal(t, uint32(128<<10), defaultInfo.MaxIOBufBytes)
+	require.Equal(t, int32(4242), defaultInfo.UblksrvPID)
+	require.NotZero(t, defaultInfo.Flags&UblkFCmdIoctlEncode)
+	require.Zero(t, defaultInfo.Flags&UblkFUserRecovery)
+	require.Zero(t, defaultInfo.Flags&UblkFUserRecoveryReissue)
+
+	defaultParams := buildUblkParams(defaultCfg)
+	require.Equal(t, uint32(112), defaultParams.Len)
+	require.Equal(t, UblkParamTypeBasic|UblkParamTypeDiscard, defaultParams.Types)
+	require.Zero(t, defaultParams.Basic.Attrs&UblkAttrReadOnly)
+	require.Equal(t, uint32(256), defaultParams.Basic.MaxSectors)
+	require.Equal(t, uint64(131072), defaultParams.Basic.DevSectors)
+
 	roCfg := DeviceConfig{
 		VirtualSizeBytes: 64 << 20,
 		ReadOnly:         true,
 		QueueDepth:       32,
 		MaxIOBufBytes:    256 << 10,
-		NrHWQueues:       1,
+		NrHWQueues:       4,
 	}
 
 	devInfo := buildUblkDevInfo(roCfg, 4242)
 	require.Equal(t, ^uint32(0), devInfo.DevID)
-	require.Equal(t, uint16(1), devInfo.NrHWQueues)
+	require.Equal(t, uint16(4), devInfo.NrHWQueues)
 	require.Equal(t, uint16(32), devInfo.QueueDepth)
 	require.Equal(t, uint32(256<<10), devInfo.MaxIOBufBytes)
 	require.Equal(t, int32(4242), devInfo.UblksrvPID)
@@ -99,8 +122,10 @@ func TestStep41_DriverConfig_GivenRootFSConfig_EnforcesKernelSafetyInvariants(t 
 		ReadOnly:         false,
 		QueueDepth:       64,
 		MaxIOBufBytes:    512 << 10,
-		NrHWQueues:       1,
+		NrHWQueues:       2,
 	}
+	rwInfo := buildUblkDevInfo(rwCfg, 4242)
+	require.Equal(t, uint16(2), rwInfo.NrHWQueues)
 	rwParams := buildUblkParams(rwCfg)
 	require.Zero(t, rwParams.Basic.Attrs&UblkAttrReadOnly)
 	require.Equal(t, uint32(1024), rwParams.Basic.MaxSectors)

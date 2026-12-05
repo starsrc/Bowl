@@ -378,14 +378,18 @@ func (c *pooledCloseTestControl) SetParams(_ context.Context, _ uint32, _ *ublkP
 	return nil
 }
 
-func (c *pooledCloseTestControl) OpenQueue(_ context.Context, _ uint32, _ uint16, cfg DeviceConfig) (ublkQueueChannel, error) {
+type pooledCloseTestCdev struct {
+	ctrl *pooledCloseTestControl
+}
+
+func (d *pooledCloseTestCdev) OpenQueue(_ context.Context, _ uint16, cfg DeviceConfig) (ublkQueueChannel, error) {
 	slotSize := pageAlign(int(cfg.MaxIOBufBytes))
 	mem := make([]byte, int(cfg.QueueDepth)*slotSize)
 	for i := range mem {
 		mem[i] = 0x5E
 	}
 	pool, err := newBufferPoolWithBacking(cfg.QueueDepth, slotSize, mem, func(buf []byte) error {
-		c.unmapCalls.Add(1)
+		d.ctrl.unmapCalls.Add(1)
 		allZero := true
 		for _, b := range buf {
 			if b != 0 {
@@ -393,22 +397,30 @@ func (c *pooledCloseTestControl) OpenQueue(_ context.Context, _ uint32, _ uint16
 				break
 			}
 		}
-		c.unmapAllZero.Store(allZero)
-		c.record("pool_unmap")
+		d.ctrl.unmapAllZero.Store(allZero)
+		d.ctrl.record("pool_unmap")
 		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
-	c.queue = &pooledCloseTestQueue{
+	d.ctrl.queue = &pooledCloseTestQueue{
 		pool:       pool,
 		dispatcher: newUblkQueueDispatcher(pool, cfg.QueueDepth, cfg.MaxIOBufBytes),
 		stopCh:     make(chan struct{}),
 		inFlightCh: make(chan struct{}),
 		releaseCh:  make(chan struct{}),
-		record:     c.record,
+		record:     d.ctrl.record,
 	}
-	return c.queue, nil
+	return d.ctrl.queue, nil
+}
+
+func (d *pooledCloseTestCdev) Close() error {
+	return nil
+}
+
+func (c *pooledCloseTestControl) OpenCdev(_ context.Context, _ uint32) (ublkCdev, error) {
+	return &pooledCloseTestCdev{ctrl: c}, nil
 }
 
 func (c *pooledCloseTestControl) StartDev(_ context.Context, _ uint32, _ int32) error {

@@ -16,10 +16,15 @@ type ublkQueueChannel interface {
 	Close() error
 }
 
+type ublkCdev interface {
+	OpenQueue(ctx context.Context, qid uint16, cfg DeviceConfig) (ublkQueueChannel, error)
+	Close() error
+}
+
 type ublkControlChannel interface {
 	AddDev(ctx context.Context, info *ublksrvCtrlDevInfo) (uint32, error)
 	SetParams(ctx context.Context, devID uint32, params *ublkParams) error
-	OpenQueue(ctx context.Context, devID uint32, qid uint16, cfg DeviceConfig) (ublkQueueChannel, error)
+	OpenCdev(ctx context.Context, devID uint32) (ublkCdev, error)
 	StartDev(ctx context.Context, devID uint32, pid int32) error
 	StopDev(ctx context.Context, devID uint32) error
 	DelDev(ctx context.Context, devID uint32) error
@@ -46,6 +51,7 @@ type ublkDeviceHandle struct {
 	devID       uint32
 	devicePath  string
 	ctrl        ublkControlChannel
+	cdev        ublkCdev
 	queues      []ublkQueueChannel
 	queueCancel context.CancelFunc
 	wg          sync.WaitGroup
@@ -83,6 +89,11 @@ func (h *ublkDeviceHandle) Stop(ctx context.Context) error {
 		h.queueCancel()
 		for _, q := range h.queues {
 			if err := q.Close(); err != nil {
+				errs = append(errs, err)
+			}
+		}
+		if h.cdev != nil {
+			if err := h.cdev.Close(); err != nil {
 				errs = append(errs, err)
 			}
 		}
@@ -134,13 +145,21 @@ func (d *ublkSessionDriver) Attach(ctx context.Context, cfg DeviceConfig, handle
 		return nil, setErr
 	}
 
+	cdev, err := ctrl.OpenCdev(ctx, devID)
+	if err != nil {
+		_ = ctrl.DelDev(context.Background(), devID)
+		_ = ctrl.Close()
+		return nil, err
+	}
+
 	queues := make([]ublkQueueChannel, 0, int(cfg.NrHWQueues))
 	for qid := uint16(0); qid < cfg.NrHWQueues; qid++ {
-		q, openErr := ctrl.OpenQueue(ctx, devID, qid, cfg)
+		q, openErr := cdev.OpenQueue(ctx, qid, cfg)
 		if openErr != nil {
 			for _, opened := range queues {
 				_ = opened.Close()
 			}
+			_ = cdev.Close()
 			_ = ctrl.DelDev(context.Background(), devID)
 			_ = ctrl.Close()
 			return nil, openErr
@@ -153,6 +172,7 @@ func (d *ublkSessionDriver) Attach(ctx context.Context, cfg DeviceConfig, handle
 		devID:       devID,
 		devicePath:  fmt.Sprintf("/dev/ublkb%d", devID),
 		ctrl:        ctrl,
+		cdev:        cdev,
 		queues:      queues,
 		queueCancel: queueCancel,
 		doneCh:      make(chan struct{}),
@@ -183,27 +203,27 @@ func (d *ublkSessionDriver) Attach(ctx context.Context, cfg DeviceConfig, handle
 		}(q)
 	}
 
+	abortPartialArm := func() {
+		queueCancel()
+		_ = ctrl.StopDev(context.Background(), devID)
+		handle.wg.Wait()
+		for _, q := range queues {
+			_ = q.Close()
+		}
+		_ = cdev.Close()
+		_ = ctrl.DelDev(context.Background(), devID)
+		_ = ctrl.Close()
+	}
+
 	for armedCount := 0; armedCount < len(queues); {
 		select {
 		case <-armedCh:
 			armedCount++
 		case armErr := <-earlyErrCh:
-			queueCancel()
-			handle.wg.Wait()
-			for _, q := range queues {
-				_ = q.Close()
-			}
-			_ = ctrl.DelDev(context.Background(), devID)
-			_ = ctrl.Close()
+			abortPartialArm()
 			return nil, armErr
 		case <-ctx.Done():
-			queueCancel()
-			handle.wg.Wait()
-			for _, q := range queues {
-				_ = q.Close()
-			}
-			_ = ctrl.DelDev(context.Background(), devID)
-			_ = ctrl.Close()
+			abortPartialArm()
 			return nil, ctx.Err()
 		}
 	}

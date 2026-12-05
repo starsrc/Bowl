@@ -333,6 +333,9 @@ func normalizeDeviceConfig(cfg DeviceConfig) DeviceConfig {
 	if cfg.NrHWQueues == 0 {
 		cfg.NrHWQueues = DefaultNrHWQueues
 	}
+	if cfg.NrHWQueues == 0 {
+		cfg.NrHWQueues = 1
+	}
 	if cfg.QueueDepth == 0 {
 		cfg.QueueDepth = DefaultQueueDepth
 	}

@@ -38,10 +38,12 @@ func NewUblkDriverWithControlPath(controlPath string) Driver {
 }
 
 type linuxUblkControl struct {
-	mu     sync.Mutex
-	ctrlFD int
-	ring   *ioUring
-	closed bool
+	mu      sync.Mutex
+	ctrlFD  int
+	ring    *ioUring
+	closed  bool
+	openFD  func(path string, mode int, perm uint32) (int, error)
+	closeFD func(fd int) error
 }
 
 func openLinuxUblkControl(controlPath string) (*linuxUblkControl, error) {
@@ -133,24 +135,80 @@ func (c *linuxUblkControl) SetParams(_ context.Context, devID uint32, params *ub
 	return nil
 }
 
-func (c *linuxUblkControl) OpenQueue(_ context.Context, devID uint32, qid uint16, cfg DeviceConfig) (ublkQueueChannel, error) {
+func (c *linuxUblkControl) OpenCdev(_ context.Context, devID uint32) (ublkCdev, error) {
+	c.mu.Lock()
+	closed := c.closed
+	openFn := c.openFD
+	closeFn := c.closeFD
+	c.mu.Unlock()
+	if closed {
+		return nil, ErrDetached
+	}
+	if openFn == nil {
+		openFn = unix.Open
+	}
+	if closeFn == nil {
+		closeFn = unix.Close
+	}
 	cdevPath := fmt.Sprintf("/dev/ublkc%d", devID)
-	cdevFD, err := unix.Open(cdevPath, unix.O_RDWR|unix.O_CLOEXEC, 0)
+	cdevFD, err := openFn(cdevPath, unix.O_RDWR|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return nil, fmt.Errorf("open %s: %w", cdevPath, err)
 	}
+	return &linuxUblkCdev{
+		devID:   devID,
+		cdevFD:  cdevFD,
+		closeFD: closeFn,
+	}, nil
+}
+
+type linuxUblkCdev struct {
+	devID   uint32
+	closeFD func(fd int) error
+
+	mu     sync.Mutex
+	cdevFD int
+	closed bool
+}
+
+func (c *linuxUblkCdev) OpenQueue(_ context.Context, qid uint16, cfg DeviceConfig) (ublkQueueChannel, error) {
+	c.mu.Lock()
+	fd := c.cdevFD
+	closed := c.closed
+	c.mu.Unlock()
+	if closed || fd < 0 {
+		return nil, ErrDetached
+	}
 	pool, err := newMmapBufferPool(cfg.QueueDepth, cfg.MaxIOBufBytes)
 	if err != nil {
-		_ = unix.Close(cdevFD)
 		return nil, err
 	}
 	return &linuxUblkQueue{
-		devID:  devID,
+		devID:  c.devID,
 		qid:    qid,
 		cfg:    cfg,
-		cdevFD: cdevFD,
+		cdevFD: fd,
 		pool:   pool,
 	}, nil
+}
+
+func (c *linuxUblkCdev) Close() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		return nil
+	}
+	c.closed = true
+	if c.cdevFD < 0 {
+		return nil
+	}
+	fd := c.cdevFD
+	c.cdevFD = -1
+	closeFn := c.closeFD
+	if closeFn == nil {
+		closeFn = unix.Close
+	}
+	return closeFn(fd)
 }
 
 func (c *linuxUblkControl) StartDev(_ context.Context, devID uint32, pid int32) error {
@@ -267,6 +325,9 @@ func (q *linuxUblkQueue) queueIOCmd(ring *ioUring, cmdOp uint32, tag uint16, res
 }
 
 func (q *linuxUblkQueue) Run(ctx context.Context, onArmed func(), handler IOHandler) error {
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return ctxErr
+	}
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 
@@ -278,7 +339,7 @@ func (q *linuxUblkQueue) Run(ctx context.Context, onArmed func(), handler IOHand
 	defer func() { _ = ring.Close() }()
 
 	cmdBufSize := pageAlign(int(q.cfg.QueueDepth) * int(unsafe.Sizeof(ublksrvIODesc{})))
-	cmdBufOff := UblksrvCmdBufOffset + int64(q.qid)*int64(int(UblkMaxQueueDepth)*int(unsafe.Sizeof(ublksrvIODesc{})))
+	cmdBufOff := UblksrvCmdBufOffset + int64(q.qid)*int64(pageAlign(int(UblkMaxQueueDepth)*int(unsafe.Sizeof(ublksrvIODesc{}))))
 	cmdBuf, err := unix.Mmap(q.cdevFD, cmdBufOff, cmdBufSize, unix.PROT_READ, unix.MAP_SHARED)
 	if err != nil {
 		return fmt.Errorf("mmap ublkc cmd buf: %w", err)
@@ -287,6 +348,9 @@ func (q *linuxUblkQueue) Run(ctx context.Context, onArmed func(), handler IOHand
 
 	ioDescs := unsafe.Slice((*ublksrvIODesc)(unsafe.Pointer(&cmdBuf[0])), int(q.cfg.QueueDepth))
 
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return ctxErr
+	}
 	for tag := uint16(0); tag < q.cfg.QueueDepth; tag++ {
 		if qErr := q.queueIOCmd(ring, UblkUIOFetchReq, tag, 0); qErr != nil {
 			return qErr
@@ -297,6 +361,9 @@ func (q *linuxUblkQueue) Run(ctx context.Context, onArmed func(), handler IOHand
 	}
 
 	onArmed()
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return ctxErr
+	}
 
 	activeTags := int(q.cfg.QueueDepth)
 	dispatcher := newUblkQueueDispatcher(q.pool, q.cfg.QueueDepth, q.cfg.MaxIOBufBytes)
@@ -335,17 +402,8 @@ func (q *linuxUblkQueue) Close() error {
 		return nil
 	}
 	q.closed = true
-	var errs []error
 	if q.pool != nil {
-		if err := q.pool.Close(); err != nil {
-			errs = append(errs, err)
-		}
+		return q.pool.Close()
 	}
-	if q.cdevFD >= 0 {
-		if err := unix.Close(q.cdevFD); err != nil {
-			errs = append(errs, err)
-		}
-		q.cdevFD = -1
-	}
-	return errors.Join(errs...)
+	return nil
 }

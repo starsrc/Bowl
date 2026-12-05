@@ -156,6 +156,7 @@ type Options struct {
 	Manager           Manager
 	BlkManager        BlkManager
 	MountRoot         string
+	AllowOther        bool
 	ReadHeaderTimeout time.Duration
 	Logger            *slog.Logger
 	PeerAuth          func(uid uint32) bool
@@ -205,11 +206,12 @@ func isAuthorizedPeerUID(peerUID, daemonUID uint32) bool {
 }
 
 type serverHandler struct {
-	mgr       Manager
-	blkMgr    BlkManager
-	mountRoot string
-	logger    *slog.Logger
-	peerAuth  func(uid uint32) bool
+	mgr        Manager
+	blkMgr     BlkManager
+	mountRoot  string
+	allowOther bool
+	logger     *slog.Logger
+	peerAuth   func(uid uint32) bool
 }
 
 func NewServer(opts Options) (*http.Server, error) {
@@ -233,11 +235,12 @@ func NewServer(opts Options) (*http.Server, error) {
 	}
 
 	h := &serverHandler{
-		mgr:       opts.Manager,
-		blkMgr:    opts.BlkManager,
-		mountRoot: strings.TrimSpace(opts.MountRoot),
-		logger:    logger,
-		peerAuth:  peerAuth,
+		mgr:        opts.Manager,
+		blkMgr:     opts.BlkManager,
+		mountRoot:  strings.TrimSpace(opts.MountRoot),
+		allowOther: opts.AllowOther,
+		logger:     logger,
+		peerAuth:   peerAuth,
 	}
 
 	mux := http.NewServeMux()
@@ -319,23 +322,37 @@ func (h *serverHandler) handleMount(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
+	if req.AllowOther && !h.allowOther {
+		writeAPIError(w, &wire.APIError{
+			StatusCode: http.StatusForbidden,
+			Code:       wire.CodePermissionDenied,
+			Message:    "allow_other is disabled by host daemon policy",
+		})
+		return
+	}
 
-	cleanMP, apiErr := validateMountPoint(req.MountPoint, h.mountRoot)
+	cleanMP, pinnedDir, apiErr := openMountPointPinned(req.MountPoint, h.mountRoot)
 	if apiErr != nil {
 		writeAPIError(w, apiErr)
 		return
 	}
+	defer func() {
+		_ = pinnedDir.Close()
+	}()
 
 	info, mountErr := h.mgr.Mount(r.Context(), vfs.MountRequest{
 		DiskID:          diskID,
 		Branch:          req.Branch,
 		MountPoint:      cleanMP,
+		PinnedDir:       pinnedDir,
 		ReadOnly:        req.ReadOnly,
 		DirectIO:        req.DirectIO,
 		AllowOther:      req.AllowOther,
 		Force:           req.Force,
 		EnableStatsFile: req.EnableStatsFile,
 		Debug:           req.Debug,
+		NoSUIDNoDev:     true,
+		NoExec:          true,
 	})
 	if mountErr != nil {
 		writeAPIError(w, mapManagerError(mountErr))

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"sort"
 	"sync"
@@ -35,6 +36,7 @@ type MountRequest struct {
 	DiskID             uuid.UUID
 	Branch             string
 	MountPoint         string
+	PinnedDir          *os.File
 	ReadOnly           bool
 	Force              bool
 	DirectIO           bool
@@ -43,6 +45,7 @@ type MountRequest struct {
 	Debug              bool
 	DisableWriteback   bool
 	NoSUIDNoDev        bool
+	NoExec             bool
 	EntryTimeout       time.Duration
 	AttrTimeout        time.Duration
 	LeaseRenewInterval time.Duration
@@ -61,20 +64,21 @@ type MountInfo struct {
 }
 
 type Mount struct {
-	manager    *Manager
-	lease      LeaseClient
-	backend    Backend
-	logger     *slog.Logger
-	fs         *RawFS
-	server     fuseServer
-	mountID    uuid.UUID
-	diskID     uuid.UUID
-	branch     string
-	mountPoint string
-	readOnly   bool
-	directIO   bool
-	epoch      uint64
-	mountedAt  time.Time
+	manager      *Manager
+	lease        LeaseClient
+	backend      Backend
+	logger       *slog.Logger
+	fs           *RawFS
+	server       fuseServer
+	mountID      uuid.UUID
+	diskID       uuid.UUID
+	branch       string
+	mountPoint   string
+	mountedViaFD bool
+	readOnly     bool
+	directIO     bool
+	epoch        uint64
+	mountedAt    time.Time
 
 	serveDone   chan struct{}
 	renewCancel context.CancelFunc
@@ -168,7 +172,16 @@ func (m *Mount) UnmountWithForce(ctx context.Context, force bool) error {
 
 	m.unmounting.Store(true)
 	lazyDetached := false
-	unmountErr := m.server.Unmount()
+	var unmountErr error
+	if m.mountedViaFD {
+		unmountFn := unmountMount
+		if m.manager != nil && m.manager.unmountMount != nil {
+			unmountFn = m.manager.unmountMount
+		}
+		unmountErr = unmountFn(m.mountPoint)
+	} else {
+		unmountErr = m.server.Unmount()
+	}
 	if unmountErr != nil && force {
 		detachFn := lazyDetachMount
 		if m.manager != nil && m.manager.detachMount != nil {
@@ -233,6 +246,7 @@ type Manager struct {
 	backendFactory BackendFactory
 	logger         *slog.Logger
 	factory        serverFactory
+	unmountMount   func(string) error
 	detachMount    func(string) error
 
 	mu      sync.Mutex
@@ -250,6 +264,7 @@ func NewManager(lease LeaseClient, backendFactory BackendFactory, logger *slog.L
 		backendFactory: backendFactory,
 		logger:         logger,
 		factory:        defaultServerFactory,
+		unmountMount:   unmountMount,
 		detachMount:    lazyDetachMount,
 		byPoint:        make(map[string]*Mount),
 		byID:           make(map[uuid.UUID]*Mount),
@@ -300,6 +315,13 @@ func (m *Manager) unregister(mnt *Mount) {
 }
 
 func (m *Manager) Mount(ctx context.Context, req MountRequest) (*Mount, error) {
+	closePinnedDir := func() {
+		if req.PinnedDir != nil {
+			_ = req.PinnedDir.Close()
+		}
+	}
+	defer closePinnedDir()
+
 	if m == nil || m.lease == nil || m.backendFactory == nil {
 		return nil, fsmodel.ErrInvalid
 	}
@@ -308,6 +330,17 @@ func (m *Manager) Mount(ctx context.Context, req MountRequest) (*Mount, error) {
 	}
 	if req.DiskID == uuid.Nil || req.MountPoint == "" {
 		return nil, fsmodel.ErrInvalid
+	}
+	var (
+		mountedViaFD bool
+		pinnedFD     uintptr
+	)
+	if req.PinnedDir != nil {
+		pinnedFD = req.PinnedDir.Fd()
+		if pinnedFD == ^uintptr(0) {
+			return nil, fsmodel.ErrInvalid
+		}
+		mountedViaFD = true
 	}
 	branch := req.Branch
 	if branch == "" {
@@ -373,7 +406,8 @@ func (m *Manager) Mount(ctx context.Context, req MountRequest) (*Mount, error) {
 		EnableStatsFile:  req.EnableStatsFile,
 		Debug:            req.Debug,
 		DisableWriteback: req.DisableWriteback,
-		NoSUIDNoDev:      req.NoSUIDNoDev,
+		NoSUIDNoDev:      true,
+		NoExec:           true,
 		EntryTimeout:     req.EntryTimeout,
 		AttrTimeout:      req.AttrTimeout,
 	}
@@ -385,7 +419,11 @@ func (m *Manager) Mount(ctx context.Context, req MountRequest) (*Mount, error) {
 	if factory == nil {
 		factory = defaultServerFactory
 	}
-	srv, err := factory(rawFS, mountPoint, opts)
+	mountTarget := mountPoint
+	if mountedViaFD {
+		mountTarget = pinnedMountTarget(mountPoint, pinnedFD)
+	}
+	srv, err := factory(rawFS, mountTarget, opts)
 	if err != nil {
 		releaseLease()
 		return nil, err
@@ -398,11 +436,21 @@ func (m *Manager) Mount(ctx context.Context, req MountRequest) (*Mount, error) {
 	}()
 
 	if waitErr := srv.WaitMount(); waitErr != nil {
-		_ = srv.Unmount()
+		if mountedViaFD {
+			unmountFn := unmountMount
+			if m.unmountMount != nil {
+				unmountFn = m.unmountMount
+			}
+			_ = unmountFn(mountPoint)
+		} else {
+			_ = srv.Unmount()
+		}
+		closePinnedDir()
 		<-serveDone
 		releaseLease()
 		return nil, waitErr
 	}
+	closePinnedDir()
 
 	renewInterval := req.LeaseRenewInterval
 	if renewInterval <= 0 {
@@ -411,23 +459,24 @@ func (m *Manager) Mount(ctx context.Context, req MountRequest) (*Mount, error) {
 
 	renewCtx, renewCancel := context.WithCancel(context.Background())
 	mnt := &Mount{
-		manager:     m,
-		lease:       m.lease,
-		backend:     backend,
-		logger:      m.logger,
-		fs:          rawFS,
-		server:      srv,
-		mountID:     mountID,
-		diskID:      req.DiskID,
-		branch:      branch,
-		mountPoint:  mountPoint,
-		readOnly:    req.ReadOnly,
-		directIO:    req.DirectIO,
-		epoch:       mntRes.Mount.WriterEpoch,
-		mountedAt:   time.Unix(0, mntRes.Mount.MountedAt).UTC(),
-		serveDone:   serveDone,
-		renewCancel: renewCancel,
-		renewDone:   make(chan struct{}),
+		manager:      m,
+		lease:        m.lease,
+		backend:      backend,
+		logger:       m.logger,
+		fs:           rawFS,
+		server:       srv,
+		mountID:      mountID,
+		diskID:       req.DiskID,
+		branch:       branch,
+		mountPoint:   mountPoint,
+		mountedViaFD: mountedViaFD,
+		readOnly:     req.ReadOnly,
+		directIO:     req.DirectIO,
+		epoch:        mntRes.Mount.WriterEpoch,
+		mountedAt:    time.Unix(0, mntRes.Mount.MountedAt).UTC(),
+		serveDone:    serveDone,
+		renewCancel:  renewCancel,
+		renewDone:    make(chan struct{}),
 	}
 
 	go mnt.runLeaseLoop(renewCtx, renewInterval)

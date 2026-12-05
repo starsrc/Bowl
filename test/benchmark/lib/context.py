@@ -211,12 +211,23 @@ class BenchContext:
             "LOG_ADD_SOURCE": "false",
             "OTEL_ENABLED": "false",
             "PPROF_ENABLED": "true" if profiling else "false",
+            "ADMIN_ENABLE_PPROF": "true" if profiling else "false",
             "PPROF_MUTEX_FRACTION": "5" if profiling else "0",
             "PPROF_BLOCK_RATE": "10000" if profiling else "0",
             "METRICS_ENABLED": "true",
         }
+        auth_token = (
+            os.environ.get("BOWL_AUTH_TOKEN")
+            or os.environ.get("BOWL_TOKEN")
+            or "bench-vpc-token"
+        ).strip()
+        if auth_token:
+            env_map["BOWL_AUTH_TOKEN"] = auth_token
         if profiling:
             env_map["PROFILING"] = "1"
+            admin_token = os.environ.get("ADMIN_METRICS_TOKEN", "").strip() or auth_token
+            if admin_token:
+                env_map["ADMIN_METRICS_TOKEN"] = admin_token
         if ttl_override is not None:
             ttl_s = f"{ttl_override:g}"
             env_map["STORAGE_ENTRY_TIMEOUT_SECONDS"] = ttl_s

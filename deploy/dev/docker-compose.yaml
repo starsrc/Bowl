@@ -13,6 +13,8 @@ services:
     restart: unless-stopped
     env_file:
       - ./storage.env
+    environment:
+      BOWL_AUTH_TOKEN: ${BOWL_AUTH_TOKEN:-dev-e2e-bowl-token}
     ports:
       - "${STORAGE_PORT:-9000}:9000"
       - "127.0.0.1:${STORAGE_WSCHAN_PORT:-9001}:9001"

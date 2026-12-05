@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import re
 import urllib.error
 import urllib.request
@@ -162,9 +163,19 @@ def parse_cgroup_io_stat(text: str) -> dict[str, int]:
     return totals
 
 
-def scrape_http_text(url: str, timeout_s: float = 5.0) -> tuple[int, str]:
+def scrape_http_text(
+    url: str,
+    timeout_s: float = 5.0,
+    *,
+    headers: dict[str, str] | None = None,
+) -> tuple[int, str]:
     """Perform an HTTP GET and return (status_code, body_text)."""
-    req = urllib.request.Request(url, method="GET")
+    req_headers: dict[str, str] = dict(headers) if headers else {}
+    if "Authorization" not in req_headers and ("/metrics" in url or "/debug/pprof/" in url):
+        admin_tok = os.environ.get("ADMIN_METRICS_TOKEN", "").strip()
+        if admin_tok:
+            req_headers["Authorization"] = f"Bearer {admin_tok}"
+    req = urllib.request.Request(url, headers=req_headers, method="GET")
     try:
         with urllib.request.urlopen(req, timeout=timeout_s) as resp:
             status = getattr(resp, "status", 200)

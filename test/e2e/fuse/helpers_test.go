@@ -152,6 +152,7 @@ func launchHostDaemon(allowOther bool) (*hostDaemonInstance, error) {
 		"STORAGE_GC_IDLE_TTL=0s",
 		"STORAGE_HOST_SOCKET="+sockPath,
 		"STORAGE_HOST_MOUNT_ROOT="+mountRoot,
+		"BOWL_AUTH_TOKEN="+testutil.GetStorageAuthToken(),
 		"METRICS_ENABLED=false",
 		"OTEL_ENABLED=false",
 		"OBS_ADMIN_ADDR=off",
@@ -367,7 +368,9 @@ func runBowlSuccess(t *testing.T, args ...string) string {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), helperProcessTimeout)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, getBowlBin(), args...).CombinedOutput()
+	cmd := exec.CommandContext(ctx, getBowlBin(), args...)
+	cmd.Env = append(os.Environ(), "BOWL_TOKEN="+testutil.GetStorageAuthToken())
+	out, err := cmd.CombinedOutput()
 	require.NoError(t, err, "bowl %v failed: %s", args, string(out))
 	return string(out)
 }
@@ -376,7 +379,9 @@ func runBowlExpectExit(t *testing.T, wantCode int, args ...string) string {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), helperProcessTimeout)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, getBowlBin(), args...).CombinedOutput()
+	cmd := exec.CommandContext(ctx, getBowlBin(), args...)
+	cmd.Env = append(os.Environ(), "BOWL_TOKEN="+testutil.GetStorageAuthToken())
+	out, err := cmd.CombinedOutput()
 	require.Error(t, err, "expected bowl %v to exit %d, got 0: %s", args, wantCode, string(out))
 	var exitErr *exec.ExitError
 	require.ErrorAs(t, err, &exitErr)

@@ -7,7 +7,7 @@ import (
 
 	"github.com/hanwen/go-fuse/v2/fuse"
 
-	"github.com/starsrc/bowl/internal/disk"
+	"github.com/starsrc/bowl/internal/fsmodel"
 )
 
 const (
@@ -147,10 +147,10 @@ func (fs *RawFS) RemoveXAttr(_ <-chan struct{}, header *fuse.InHeader, attr stri
 
 func diskFlagsToVFS(flags uint32) uint32 {
 	var out uint32
-	if flags&disk.FlagImmutable != 0 {
+	if flags&fsmodel.FlagImmutable != 0 {
 		out |= fsImmutableFl
 	}
-	if flags&disk.FlagAppend != 0 {
+	if flags&fsmodel.FlagAppend != 0 {
 		out |= fsAppendFl
 	}
 	return out
@@ -158,10 +158,10 @@ func diskFlagsToVFS(flags uint32) uint32 {
 
 func diskFlagsToXFlags(flags uint32) uint32 {
 	var out uint32
-	if flags&disk.FlagImmutable != 0 {
+	if flags&fsmodel.FlagImmutable != 0 {
 		out |= fsXflagImmutable
 	}
-	if flags&disk.FlagAppend != 0 {
+	if flags&fsmodel.FlagAppend != 0 {
 		out |= fsXflagAppend
 	}
 	return out
@@ -182,10 +182,10 @@ func parseVFSFlags(inbuf []byte) (uint32, fuse.Status) {
 	}
 	var out uint32
 	if uint32(raw)&fsImmutableFl != 0 {
-		out |= disk.FlagImmutable
+		out |= fsmodel.FlagImmutable
 	}
 	if uint32(raw)&fsAppendFl != 0 {
-		out |= disk.FlagAppend
+		out |= fsmodel.FlagAppend
 	}
 	return out, fuse.OK
 }
@@ -200,10 +200,10 @@ func parseXFlags(inbuf []byte) (uint32, fuse.Status) {
 	}
 	var out uint32
 	if xflags&fsXflagImmutable != 0 {
-		out |= disk.FlagImmutable
+		out |= fsmodel.FlagImmutable
 	}
 	if xflags&fsXflagAppend != 0 {
-		out |= disk.FlagAppend
+		out |= fsmodel.FlagAppend
 	}
 	return out, fuse.OK
 }
@@ -296,7 +296,7 @@ func (fs *RawFS) Ioctl(cancel <-chan struct{}, input *fuse.IoctlIn, inbuf []byte
 
 		ctx := fs.writeContext()
 		status = fs.withBackend(func(b Backend) error {
-			_, err := b.SetAttr(ctx, input.NodeId, disk.SetAttrReq{
+			_, err := b.SetAttr(ctx, input.NodeId, fsmodel.SetAttrReq{
 				Flags: &diskFlags,
 			})
 			return err

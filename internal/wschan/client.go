@@ -10,7 +10,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/starsrc/bowl/internal/disk"
+	"github.com/starsrc/bowl/internal/fsmodel"
 	"github.com/starsrc/bowl/internal/vfs"
 )
 
@@ -51,7 +51,7 @@ type Client struct {
 
 	mountMu  sync.RWMutex
 	mounted  bool
-	mountRes disk.MountBranchResult
+	mountRes fsmodel.MountBranchResult
 	leaseTTL time.Duration
 
 	closeOnce sync.Once
@@ -248,7 +248,7 @@ func (c *Client) call(ctx context.Context, op uint8, segs [][]byte, highPri bool
 		if res.hdr.Flags&FlagError != 0 {
 			remoteErr := decodeErrorPayload(res.buf.data)
 			res.buf.release()
-			if errors.Is(remoteErr, disk.ErrStaleEpoch) {
+			if errors.Is(remoteErr, fsmodel.ErrStaleEpoch) {
 				c.fence(remoteErr)
 			}
 			return pooledBuf{}, remoteErr
@@ -288,19 +288,19 @@ func (c *Client) Hello(ctx context.Context) (HelloResponse, error) {
 	return decodeHelloResp(pb.data)
 }
 
-func (c *Client) Mount(ctx context.Context, req MountRequest) (disk.MountBranchResult, error) {
+func (c *Client) Mount(ctx context.Context, req MountRequest) (fsmodel.MountBranchResult, error) {
 	if req.Token == "" && c.token != "" {
 		req.Token = c.token
 	}
 	pb, err := c.call(ctx, OpMount, [][]byte{encodeMountReq(req)}, true)
 	if err != nil {
-		return disk.MountBranchResult{}, err
+		return fsmodel.MountBranchResult{}, err
 	}
 	defer pb.release()
 
 	resp, err := decodeMountResp(pb.data)
 	if err != nil {
-		return disk.MountBranchResult{}, err
+		return fsmodel.MountBranchResult{}, err
 	}
 	c.mountMu.Lock()
 	c.mounted = true
@@ -310,13 +310,13 @@ func (c *Client) Mount(ctx context.Context, req MountRequest) (disk.MountBranchR
 	return resp.Result, nil
 }
 
-func (c *Client) Renew(ctx context.Context) (disk.MountMeta, error) {
+func (c *Client) Renew(ctx context.Context) (fsmodel.MountMeta, error) {
 	pb, err := c.call(ctx, OpRenew, nil, true)
 	if err != nil {
-		return disk.MountMeta{}, err
+		return fsmodel.MountMeta{}, err
 	}
 	defer pb.release()
-	return disk.DecodeMountMeta(pb.data)
+	return fsmodel.DecodeMountMeta(pb.data)
 }
 
 func (c *Client) Unmount(ctx context.Context) error {
@@ -328,7 +328,7 @@ func (c *Client) Unmount(ctx context.Context) error {
 	return nil
 }
 
-func (c *Client) MountBranch(ctx context.Context, diskID uuid.UUID, branch string, readOnly, force bool) (disk.MountBranchResult, error) {
+func (c *Client) MountBranch(ctx context.Context, diskID uuid.UUID, branch string, readOnly, force bool) (fsmodel.MountBranchResult, error) {
 	return c.Mount(ctx, MountRequest{
 		DiskID:   diskID,
 		Branch:   branch,
@@ -338,7 +338,7 @@ func (c *Client) MountBranch(ctx context.Context, diskID uuid.UUID, branch strin
 	})
 }
 
-func (c *Client) RenewMount(ctx context.Context, _ uuid.UUID, _ string, _ uuid.UUID, _ bool, _ uint64) (disk.MountMeta, error) {
+func (c *Client) RenewMount(ctx context.Context, _ uuid.UUID, _ string, _ uuid.UUID, _ bool, _ uint64) (fsmodel.MountMeta, error) {
 	return c.Renew(ctx)
 }
 
@@ -356,76 +356,76 @@ func (c *Client) MountLeaseTTL() time.Duration {
 	return ttl
 }
 
-func (c *Client) Lookup(ctx context.Context, parentIno uint64, name string) (disk.Entry, disk.Inode, error) {
+func (c *Client) Lookup(ctx context.Context, parentIno uint64, name string) (fsmodel.Entry, fsmodel.Inode, error) {
 	pb, err := c.call(ctx, OpLookup, [][]byte{encodeLookupReq(parentIno, name)}, false)
 	if err != nil {
-		return disk.Entry{}, disk.Inode{}, err
+		return fsmodel.Entry{}, fsmodel.Inode{}, err
 	}
 	defer pb.release()
 	return decodeLookupResp(pb.data)
 }
 
-func (c *Client) GetAttr(ctx context.Context, ino uint64) (disk.Inode, error) {
+func (c *Client) GetAttr(ctx context.Context, ino uint64) (fsmodel.Inode, error) {
 	pb, err := c.call(ctx, OpGetAttr, [][]byte{encodeInoReq(ino)}, false)
 	if err != nil {
-		return disk.Inode{}, err
+		return fsmodel.Inode{}, err
 	}
 	defer pb.release()
-	return disk.DecodeInode(pb.data)
+	return fsmodel.DecodeInode(pb.data)
 }
 
-func (c *Client) SetAttr(ctx context.Context, ino uint64, req disk.SetAttrReq) (disk.Inode, error) {
+func (c *Client) SetAttr(ctx context.Context, ino uint64, req fsmodel.SetAttrReq) (fsmodel.Inode, error) {
 	pb, err := c.call(ctx, OpSetAttr, [][]byte{encodeSetAttrReq(ino, req)}, false)
 	if err != nil {
-		return disk.Inode{}, err
+		return fsmodel.Inode{}, err
 	}
 	defer pb.release()
-	return disk.DecodeInode(pb.data)
+	return fsmodel.DecodeInode(pb.data)
 }
 
-func (c *Client) Create(ctx context.Context, parentIno uint64, name string, mode, uid, gid uint32) (disk.Inode, error) {
+func (c *Client) Create(ctx context.Context, parentIno uint64, name string, mode, uid, gid uint32) (fsmodel.Inode, error) {
 	pb, err := c.call(ctx, OpCreate, [][]byte{encodeCreateReq(parentIno, name, mode, uid, gid)}, false)
 	if err != nil {
-		return disk.Inode{}, err
+		return fsmodel.Inode{}, err
 	}
 	defer pb.release()
-	return disk.DecodeInode(pb.data)
+	return fsmodel.DecodeInode(pb.data)
 }
 
-func (c *Client) CreateTmpfile(ctx context.Context, parentIno uint64, mode, uid, gid uint32, exclusive bool) (disk.Inode, error) {
+func (c *Client) CreateTmpfile(ctx context.Context, parentIno uint64, mode, uid, gid uint32, exclusive bool) (fsmodel.Inode, error) {
 	pb, err := c.call(ctx, OpCreateTmpfile, [][]byte{encodeCreateTmpfileReq(parentIno, mode, uid, gid, exclusive)}, false)
 	if err != nil {
-		return disk.Inode{}, err
+		return fsmodel.Inode{}, err
 	}
 	defer pb.release()
-	return disk.DecodeInode(pb.data)
+	return fsmodel.DecodeInode(pb.data)
 }
 
-func (c *Client) Mkdir(ctx context.Context, parentIno uint64, name string, mode, uid, gid uint32) (disk.Inode, error) {
+func (c *Client) Mkdir(ctx context.Context, parentIno uint64, name string, mode, uid, gid uint32) (fsmodel.Inode, error) {
 	pb, err := c.call(ctx, OpMkdir, [][]byte{encodeCreateReq(parentIno, name, mode, uid, gid)}, false)
 	if err != nil {
-		return disk.Inode{}, err
+		return fsmodel.Inode{}, err
 	}
 	defer pb.release()
-	return disk.DecodeInode(pb.data)
+	return fsmodel.DecodeInode(pb.data)
 }
 
-func (c *Client) Mknod(ctx context.Context, parentIno uint64, name string, mode, uid, gid, rdev uint32) (disk.Inode, error) {
+func (c *Client) Mknod(ctx context.Context, parentIno uint64, name string, mode, uid, gid, rdev uint32) (fsmodel.Inode, error) {
 	pb, err := c.call(ctx, OpMknod, [][]byte{encodeMknodReq(parentIno, name, mode, uid, gid, rdev)}, false)
 	if err != nil {
-		return disk.Inode{}, err
+		return fsmodel.Inode{}, err
 	}
 	defer pb.release()
-	return disk.DecodeInode(pb.data)
+	return fsmodel.DecodeInode(pb.data)
 }
 
-func (c *Client) Symlink(ctx context.Context, parentIno uint64, name, target string, uid, gid uint32) (disk.Inode, error) {
+func (c *Client) Symlink(ctx context.Context, parentIno uint64, name, target string, uid, gid uint32) (fsmodel.Inode, error) {
 	pb, err := c.call(ctx, OpSymlink, [][]byte{encodeSymlinkReq(parentIno, name, target, uid, gid)}, false)
 	if err != nil {
-		return disk.Inode{}, err
+		return fsmodel.Inode{}, err
 	}
 	defer pb.release()
-	return disk.DecodeInode(pb.data)
+	return fsmodel.DecodeInode(pb.data)
 }
 
 func (c *Client) Readlink(ctx context.Context, ino uint64) ([]byte, error) {
@@ -437,13 +437,13 @@ func (c *Client) Readlink(ctx context.Context, ino uint64) ([]byte, error) {
 	return append([]byte(nil), pb.data...), nil
 }
 
-func (c *Client) Link(ctx context.Context, ino, newParentIno uint64, newName string) (disk.Inode, error) {
+func (c *Client) Link(ctx context.Context, ino, newParentIno uint64, newName string) (fsmodel.Inode, error) {
 	pb, err := c.call(ctx, OpLink, [][]byte{encodeLinkReq(ino, newParentIno, newName)}, false)
 	if err != nil {
-		return disk.Inode{}, err
+		return fsmodel.Inode{}, err
 	}
 	defer pb.release()
-	return disk.DecodeInode(pb.data)
+	return fsmodel.DecodeInode(pb.data)
 }
 
 func (c *Client) Unlink(ctx context.Context, parentIno uint64, name string, openInClient bool) error {
@@ -464,7 +464,7 @@ func (c *Client) Rmdir(ctx context.Context, parentIno uint64, name string) error
 	return nil
 }
 
-func (c *Client) Rename(ctx context.Context, req disk.RenameReq) error {
+func (c *Client) Rename(ctx context.Context, req fsmodel.RenameReq) error {
 	pb, err := c.call(ctx, OpRename, [][]byte{encodeRenameReq(req)}, false)
 	if err != nil {
 		return err
@@ -489,15 +489,15 @@ func (c *Client) ReadInto(ctx context.Context, ino uint64, offset int64, size in
 	return append([]byte(nil), pb.data...), nil
 }
 
-func (c *Client) WriteWithOptions(ctx context.Context, ino uint64, offset int64, data []byte, opts disk.WriteOptions) (int, disk.Inode, error) {
+func (c *Client) WriteWithOptions(ctx context.Context, ino uint64, offset int64, data []byte, opts fsmodel.WriteOptions) (int, fsmodel.Inode, error) {
 	if len(data) > MaxDataPayloadBytes {
-		return 0, disk.Inode{}, ErrFrameTooLarge
+		return 0, fsmodel.Inode{}, ErrFrameTooLarge
 	}
 	var meta [writeMetaHeaderSize]byte
 	encodeWriteMetaHeader(meta[:], ino, offset, opts, uint32(len(data)))
 	pb, err := c.call(ctx, OpWrite, [][]byte{meta[:], data}, false)
 	if err != nil {
-		return 0, disk.Inode{}, err
+		return 0, fsmodel.Inode{}, err
 	}
 	defer pb.release()
 	return decodeWriteResp(pb.data)
@@ -530,7 +530,7 @@ func (c *Client) Fallocate(ctx context.Context, ino, offset, length uint64, mode
 	return nil
 }
 
-func (c *Client) ReadDirPlusAfter(ctx context.Context, parentIno uint64, startAfterName string, limit uint32) ([]disk.DirEntryPlus, error) {
+func (c *Client) ReadDirPlusAfter(ctx context.Context, parentIno uint64, startAfterName string, limit uint32) ([]fsmodel.DirEntryPlus, error) {
 	pb, err := c.call(ctx, OpReadDirPlusAfter, [][]byte{encodeReadDirPlusAfterReq(parentIno, startAfterName, limit)}, false)
 	if err != nil {
 		return nil, err
@@ -539,10 +539,10 @@ func (c *Client) ReadDirPlusAfter(ctx context.Context, parentIno uint64, startAf
 	return decodeDirEntryPlusList(pb.data)
 }
 
-func (c *Client) StatFS(ctx context.Context) (disk.StatFSResult, error) {
+func (c *Client) StatFS(ctx context.Context) (fsmodel.StatFSResult, error) {
 	pb, err := c.call(ctx, OpStatFS, nil, false)
 	if err != nil {
-		return disk.StatFSResult{}, err
+		return fsmodel.StatFSResult{}, err
 	}
 	defer pb.release()
 	return decodeStatFSResp(pb.data)
@@ -602,11 +602,11 @@ func (c *Client) Sync(ctx context.Context) error {
 	return nil
 }
 
-func (c *Client) BranchInfo(ctx context.Context) (disk.BranchMeta, error) {
+func (c *Client) BranchInfo(ctx context.Context) (fsmodel.BranchMeta, error) {
 	pb, err := c.call(ctx, OpBranchInfo, nil, false)
 	if err != nil {
-		return disk.BranchMeta{}, err
+		return fsmodel.BranchMeta{}, err
 	}
 	defer pb.release()
-	return disk.DecodeBranchMeta(pb.data)
+	return fsmodel.DecodeBranchMeta(pb.data)
 }

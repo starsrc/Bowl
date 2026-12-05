@@ -13,7 +13,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/hanwen/go-fuse/v2/fuse"
 
-	"github.com/starsrc/bowl/internal/disk"
+	"github.com/starsrc/bowl/internal/fsmodel"
 	"github.com/starsrc/bowl/internal/vfs"
 	"github.com/starsrc/bowl/internal/wschan"
 )
@@ -110,9 +110,9 @@ func dialWithRetry(ctx context.Context, cfg guestConfig, opts wschan.ClientOptio
 }
 
 func isFatalRenewError(err error) bool {
-	return errors.Is(err, disk.ErrStaleEpoch) ||
-		errors.Is(err, disk.ErrNotFound) ||
-		errors.Is(err, disk.ErrClosed) ||
+	return errors.Is(err, fsmodel.ErrStaleEpoch) ||
+		errors.Is(err, fsmodel.ErrNotFound) ||
+		errors.Is(err, fsmodel.ErrClosed) ||
 		errors.Is(err, wschan.ErrSessionClosed) ||
 		errors.Is(err, wschan.ErrServerClosed) ||
 		errors.Is(err, wschan.ErrNotMounted)

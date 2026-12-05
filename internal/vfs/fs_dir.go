@@ -8,7 +8,7 @@ import (
 
 	"github.com/hanwen/go-fuse/v2/fuse"
 
-	"github.com/starsrc/bowl/internal/disk"
+	"github.com/starsrc/bowl/internal/fsmodel"
 )
 
 func (fs *RawFS) OpenDir(cancel <-chan struct{}, input *fuse.OpenIn, out *fuse.OpenOut) (status fuse.Status) {
@@ -27,8 +27,8 @@ func (fs *RawFS) OpenDir(cancel <-chan struct{}, input *fuse.OpenIn, out *fuse.O
 		if err != nil {
 			return err
 		}
-		if inode.Mode&disk.ModeTypeMask != disk.ModeDir {
-			return disk.ErrNotDir
+		if inode.Mode&fsmodel.ModeTypeMask != fsmodel.ModeDir {
+			return fsmodel.ErrNotDir
 		}
 		return nil
 	})
@@ -41,10 +41,10 @@ func (fs *RawFS) OpenDir(cancel <-chan struct{}, input *fuse.OpenIn, out *fuse.O
 	return fuse.OK
 }
 
-func (fs *RawFS) fetchDirPage(ctx context.Context, parentIno uint64, startAfter string) ([]disk.DirEntryPlus, fuse.Status) {
-	var page []disk.DirEntryPlus
+func (fs *RawFS) fetchDirPage(ctx context.Context, parentIno uint64, startAfter string) ([]fsmodel.DirEntryPlus, fuse.Status) {
+	var page []fsmodel.DirEntryPlus
 	st := fs.withBackend(func(b Backend) error {
-		got, err := b.ReadDirPlusAfter(ctx, parentIno, startAfter, disk.MaxReadDirAfterLimit)
+		got, err := b.ReadDirPlusAfter(ctx, parentIno, startAfter, fsmodel.MaxReadDirAfterLimit)
 		if err != nil {
 			return err
 		}
@@ -57,7 +57,7 @@ func (fs *RawFS) fetchDirPage(ctx context.Context, parentIno uint64, startAfter 
 func (fs *RawFS) readDirStream(
 	cancel <-chan struct{},
 	input *fuse.ReadIn,
-	emit func(ent disk.DirEntryPlus, off uint64, isDot bool) bool,
+	emit func(ent fsmodel.DirEntryPlus, off uint64, isDot bool) bool,
 ) fuse.Status {
 	h, st := fs.checkedHandle(input.NodeId, input.Fh, true)
 	if st != fuse.OK {
@@ -78,22 +78,22 @@ func (fs *RawFS) readDirStream(
 	defer done()
 
 	if input.Offset < 2 {
-		var dirInode, parentInode disk.Inode
+		var dirInode, parentInode fsmodel.Inode
 		st = fs.withBackend(func(b Backend) error {
 			got, err := b.GetAttr(ctx, input.NodeId)
 			if err != nil {
 				return err
 			}
-			if got.Mode&disk.ModeTypeMask != disk.ModeDir {
-				return disk.ErrNotDir
+			if got.Mode&fsmodel.ModeTypeMask != fsmodel.ModeDir {
+				return fsmodel.ErrNotDir
 			}
 			dirInode = got
 			parentInode = got
-			if input.NodeId != disk.RootIno && got.ParentIno > 0 {
+			if input.NodeId != fsmodel.RootIno && got.ParentIno > 0 {
 				p, pErr := b.GetAttr(ctx, got.ParentIno)
 				if pErr == nil {
 					parentInode = p
-				} else if !errors.Is(pErr, disk.ErrNotFound) {
+				} else if !errors.Is(pErr, fsmodel.ErrNotFound) {
 					return pErr
 				}
 			}
@@ -106,12 +106,12 @@ func (fs *RawFS) readDirStream(
 			return fuse.OK
 		}
 		if input.Offset < 1 {
-			if !emit(disk.DirEntryPlus{Name: ".", Ino: dirInode.Ino, Mode: dirInode.Mode, Inode: dirInode}, 1, true) {
+			if !emit(fsmodel.DirEntryPlus{Name: ".", Ino: dirInode.Ino, Mode: dirInode.Mode, Inode: dirInode}, 1, true) {
 				return fuse.OK
 			}
 		}
 		if input.Offset < 2 {
-			if !emit(disk.DirEntryPlus{Name: "..", Ino: parentInode.Ino, Mode: parentInode.Mode, Inode: parentInode}, 2, true) {
+			if !emit(fsmodel.DirEntryPlus{Name: "..", Ino: parentInode.Ino, Mode: parentInode.Mode, Inode: parentInode}, 2, true) {
 				return fuse.OK
 			}
 		}
@@ -145,7 +145,7 @@ func (fs *RawFS) readDirStream(
 			if len(page) > 0 {
 				h.dirLastName = page[len(page)-1].Name
 			}
-			if len(page) < int(disk.MaxReadDirAfterLimit) {
+			if len(page) < int(fsmodel.MaxReadDirAfterLimit) {
 				h.dirEOF = true
 			}
 			if len(page) == 0 {
@@ -164,7 +164,7 @@ func (fs *RawFS) readDirStream(
 			if len(page) > 0 {
 				h.dirLastName = page[len(page)-1].Name
 			}
-			if len(page) < int(disk.MaxReadDirAfterLimit) {
+			if len(page) < int(fsmodel.MaxReadDirAfterLimit) {
 				h.dirEOF = true
 			}
 			if len(page) == 0 {
@@ -181,7 +181,7 @@ func (fs *RawFS) readDirStream(
 			if fetchSt != fuse.OK {
 				return fetchSt
 			}
-			eof := len(page) < int(disk.MaxReadDirAfterLimit)
+			eof := len(page) < int(fsmodel.MaxReadDirAfterLimit)
 			if len(page) > 0 {
 				cursor = page[len(page)-1].Name
 			}
@@ -204,7 +204,7 @@ func (fs *RawFS) ReadDir(cancel <-chan struct{}, input *fuse.ReadIn, out *fuse.D
 	start := time.Now()
 	defer func() { fs.stats.record(opReadDir, start, status, 0) }()
 
-	return fs.readDirStream(cancel, input, func(ent disk.DirEntryPlus, off uint64, _ bool) bool {
+	return fs.readDirStream(cancel, input, func(ent fsmodel.DirEntryPlus, off uint64, _ bool) bool {
 		return out.AddDirEntry(fuse.DirEntry{
 			Ino:  ent.Ino,
 			Name: ent.Name,
@@ -218,7 +218,7 @@ func (fs *RawFS) ReadDirPlus(cancel <-chan struct{}, input *fuse.ReadIn, out *fu
 	start := time.Now()
 	defer func() { fs.stats.record(opReadDirPlus, start, status, 0) }()
 
-	return fs.readDirStream(cancel, input, func(ent disk.DirEntryPlus, off uint64, isDot bool) bool {
+	return fs.readDirStream(cancel, input, func(ent fsmodel.DirEntryPlus, off uint64, isDot bool) bool {
 		eo := out.AddDirLookupEntry(fuse.DirEntry{
 			Ino:  ent.Ino,
 			Name: ent.Name,
@@ -257,7 +257,7 @@ func (fs *RawFS) FsyncDir(cancel <-chan struct{}, input *fuse.FsyncIn) (status f
 	ctx, done := fs.readContext(cancel)
 	defer done()
 	if fs.cfg.Epoch != 0 {
-		ctx = disk.WithWriterEpoch(ctx, fs.cfg.Epoch)
+		ctx = fsmodel.WithWriterEpoch(ctx, fs.cfg.Epoch)
 	}
 	return fs.withBackend(func(b Backend) error {
 		return b.FsyncDir(ctx, input.NodeId)

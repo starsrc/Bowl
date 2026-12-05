@@ -43,7 +43,7 @@ func readVirtualStatsContent(t *testing.T, raw *RawFS) string {
 
 func TestStep33_RawFS_GivenROConfig_ThenZeroEntryAndAttrTimeoutsPreserved(t *testing.T) {
 	node, diskID := newTestNodeAndDisk(t, 30*time.Second)
-	rawRO := NewRawFS(node, FSConfig{
+	rawRO := NewRawFS(disk.NewBranchBackend(node, diskID, disk.DefaultBranchName), FSConfig{
 		DiskID:   diskID,
 		Branch:   disk.DefaultBranchName,
 		ReadOnly: true,
@@ -77,7 +77,7 @@ func TestStep34_RawFS_GivenStatsEnabled_WhenFenced_ThenStatsReportsFencedReasonA
 
 	var callbackCount atomic.Int32
 	var callbackErr atomic.Value
-	raw := NewRawFS(node, FSConfig{
+	raw := NewRawFS(disk.NewBranchBackend(node, diskID, disk.DefaultBranchName), FSConfig{
 		DiskID:          diskID,
 		Branch:          disk.DefaultBranchName,
 		MountID:         uuid.New(),
@@ -129,7 +129,7 @@ func TestStep34_Manager_GivenBusyLazyDetachWhereServeNeverExits_WhenForceUnmount
 	srv.unmountErr = syscall.EBUSY
 
 	var detachedPath string
-	mgr := NewManager(node, nil)
+	mgr := newTestManager(node)
 	mgr.factory = func(_ fuse.RawFileSystem, _ string, _ *fuse.MountOptions) (fuseServer, error) {
 		return srv, nil
 	}

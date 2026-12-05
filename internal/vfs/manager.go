@@ -14,7 +14,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/hanwen/go-fuse/v2/fuse"
 
-	"github.com/starsrc/bowl/internal/disk"
+	"github.com/starsrc/bowl/internal/fsmodel"
 )
 
 const minLeaseRenewInterval = 25 * time.Millisecond
@@ -131,7 +131,7 @@ func (m *Mount) runLeaseLoop(ctx context.Context, interval time.Duration) {
 			if err == nil {
 				continue
 			}
-			if errors.Is(err, disk.ErrStaleEpoch) || errors.Is(err, disk.ErrNotFound) || errors.Is(err, disk.ErrClosed) {
+			if errors.Is(err, fsmodel.ErrStaleEpoch) || errors.Is(err, fsmodel.ErrNotFound) || errors.Is(err, fsmodel.ErrClosed) {
 				m.fs.Fence(err)
 				return
 			}
@@ -201,10 +201,10 @@ func (m *Mount) UnmountWithForce(ctx context.Context, force bool) error {
 	if !m.readOnly && m.backend != nil && !m.fs.IsFenced() {
 		syncCtx := context.WithoutCancel(ctx)
 		if m.epoch != 0 {
-			syncCtx = disk.WithWriterEpoch(syncCtx, m.epoch)
+			syncCtx = fsmodel.WithWriterEpoch(syncCtx, m.epoch)
 		}
 		syncErr = m.backend.Sync(syncCtx)
-		if errors.Is(syncErr, disk.ErrClosed) || errors.Is(syncErr, disk.ErrStaleEpoch) {
+		if errors.Is(syncErr, fsmodel.ErrClosed) || errors.Is(syncErr, fsmodel.ErrStaleEpoch) {
 			syncErr = nil
 		}
 	}
@@ -217,7 +217,7 @@ func (m *Mount) UnmountWithForce(ctx context.Context, force bool) error {
 
 	releaseCtx := context.WithoutCancel(ctx)
 	releaseErr := m.lease.UnmountBranch(releaseCtx, m.diskID, m.mountID)
-	if errors.Is(releaseErr, disk.ErrNotFound) || errors.Is(releaseErr, disk.ErrClosed) {
+	if errors.Is(releaseErr, fsmodel.ErrNotFound) || errors.Is(releaseErr, fsmodel.ErrClosed) {
 		releaseErr = nil
 	}
 
@@ -241,19 +241,7 @@ type Manager struct {
 	pending map[string]struct{}
 }
 
-func NewManager(node *disk.NodeStore, logger *slog.Logger) *Manager {
-	var lease LeaseClient
-	var backendFactory BackendFactory
-	if node != nil {
-		lease = node
-		backendFactory = func(diskID uuid.UUID, branch string) Backend {
-			return NewNodeBackend(node, diskID, branch)
-		}
-	}
-	return NewManagerWithClient(lease, backendFactory, logger)
-}
-
-func NewManagerWithClient(lease LeaseClient, backendFactory BackendFactory, logger *slog.Logger) *Manager {
+func NewManager(lease LeaseClient, backendFactory BackendFactory, logger *slog.Logger) *Manager {
 	if logger == nil {
 		logger = slog.Default()
 	}
@@ -267,6 +255,10 @@ func NewManagerWithClient(lease LeaseClient, backendFactory BackendFactory, logg
 		byID:           make(map[uuid.UUID]*Mount),
 		pending:        make(map[string]struct{}),
 	}
+}
+
+func NewManagerWithClient(lease LeaseClient, backendFactory BackendFactory, logger *slog.Logger) *Manager {
+	return NewManager(lease, backendFactory, logger)
 }
 
 func (m *Manager) reserveMountPoint(point string) error {
@@ -309,17 +301,17 @@ func (m *Manager) unregister(mnt *Mount) {
 
 func (m *Manager) Mount(ctx context.Context, req MountRequest) (*Mount, error) {
 	if m == nil || m.lease == nil || m.backendFactory == nil {
-		return nil, disk.ErrInvalid
+		return nil, fsmodel.ErrInvalid
 	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	if req.DiskID == uuid.Nil || req.MountPoint == "" {
-		return nil, disk.ErrInvalid
+		return nil, fsmodel.ErrInvalid
 	}
 	branch := req.Branch
 	if branch == "" {
-		branch = disk.DefaultBranchName
+		branch = fsmodel.DefaultBranchName
 	}
 	mountPoint := filepath.Clean(req.MountPoint)
 	if err := m.reserveMountPoint(mountPoint); err != nil {
@@ -333,18 +325,16 @@ func (m *Manager) Mount(ctx context.Context, req MountRequest) (*Mount, error) {
 		}
 	}()
 
-	if diskGetter, ok := m.lease.(interface {
-		GetDisk(context.Context, uuid.UUID) (disk.DiskInfo, error)
-	}); ok {
+	if diskGetter, ok := m.lease.(DiskInfoGetter); ok {
 		info, getErr := diskGetter.GetDisk(ctx, req.DiskID)
 		if getErr != nil {
 			return nil, getErr
 		}
-		if info.Kind == disk.KindRootFS {
+		if info.Kind == fsmodel.KindRootFS {
 			return nil, fmt.Errorf(
 				"%w: %w: rootfs disk %s cannot be mounted via POSIX FUSE; use 'bowl blk attach' instead",
-				disk.ErrDiskKindMismatch,
-				disk.ErrNotSupported,
+				fsmodel.ErrDiskKindMismatch,
+				fsmodel.ErrNotSupported,
 				req.DiskID,
 			)
 		}
@@ -362,8 +352,8 @@ func (m *Manager) Mount(ctx context.Context, req MountRequest) (*Mount, error) {
 		_ = m.lease.UnmountBranch(context.Background(), req.DiskID, mountID)
 		return nil, fmt.Errorf(
 			"%w: %w: rootfs disk %s cannot be mounted via POSIX FUSE; use 'bowl blk attach' instead",
-			disk.ErrDiskKindMismatch,
-			disk.ErrNotSupported,
+			fsmodel.ErrDiskKindMismatch,
+			fsmodel.ErrNotSupported,
 			req.DiskID,
 		)
 	}

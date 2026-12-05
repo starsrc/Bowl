@@ -30,7 +30,7 @@ func TestStep39_VFSManager_GivenRootFSDisk_RejectsMountWithoutAcquiringLease(t *
 	require.NoError(t, err)
 	diskID := uuid.MustParse(info.DiskID)
 
-	mgr := NewManager(node, nil)
+	mgr := newTestManager(node)
 	mgr.factory = func(_ fuse.RawFileSystem, _ string, _ *fuse.MountOptions) (fuseServer, error) {
 		t.Fatal("fuse server factory must not be called for RootFS disk")
 		return nil, nil

@@ -14,12 +14,18 @@ import (
 	"github.com/starsrc/bowl/internal/disk"
 )
 
+var (
+	_ Backend        = (*disk.BranchBackend)(nil)
+	_ LeaseClient    = (*disk.NodeStore)(nil)
+	_ DiskInfoGetter = (*disk.NodeStore)(nil)
+)
+
 type countingBackend struct {
 	Backend
 	calls atomic.Int64
 }
 
-func (c *countingBackend) Lookup(ctx context.Context, parentIno uint64, name string) (disk.Entry, disk.Inode, error) {
+func (c *countingBackend) Lookup(ctx context.Context, parentIno uint64, name string) (ent disk.Entry, inode disk.Inode, err error) {
 	c.calls.Add(1)
 	return c.Backend.Lookup(ctx, parentIno, name)
 }
@@ -29,7 +35,7 @@ func (c *countingBackend) Create(ctx context.Context, parentIno uint64, name str
 	return c.Backend.Create(ctx, parentIno, name, mode, uid, gid)
 }
 
-func (c *countingBackend) WriteWithOptions(ctx context.Context, ino uint64, offset int64, data []byte, opts disk.WriteOptions) (int, disk.Inode, error) {
+func (c *countingBackend) WriteWithOptions(ctx context.Context, ino uint64, offset int64, data []byte, opts disk.WriteOptions) (written int, inode disk.Inode, err error) {
 	c.calls.Add(1)
 	return c.Backend.WriteWithOptions(ctx, ino, offset, data, opts)
 }
@@ -77,7 +83,7 @@ func TestStep32_NewRawFSWithBackend_RoutesThroughBackendAndFencesOnStaleEpoch(t 
 	mountID, err := uuid.Parse(mntRes.Mount.ID)
 	require.NoError(t, err)
 
-	base := NewNodeBackend(node, diskID, disk.DefaultBranchName)
+	base := disk.NewBranchBackend(node, diskID, disk.DefaultBranchName)
 	require.NotNil(t, base)
 	wrapped := &countingBackend{Backend: base}
 

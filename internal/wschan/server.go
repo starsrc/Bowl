@@ -13,14 +13,14 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/starsrc/bowl/internal/disk"
+	"github.com/starsrc/bowl/internal/fsmodel"
 	"github.com/starsrc/bowl/internal/vfs"
 )
 
 type ServerOptions struct {
-	Node                *disk.NodeStore
 	LeaseClient         vfs.LeaseClient
 	BackendFactory      vfs.BackendFactory
+	DiskInfoGetter      vfs.DiskInfoGetter
 	PreboundGrant       *Grant
 	Authenticator       Authenticator
 	Hardening           *HardeningPolicy
@@ -36,6 +36,7 @@ type ServerOptions struct {
 type Server struct {
 	lease            vfs.LeaseClient
 	backendFactory   vfs.BackendFactory
+	diskInfo         vfs.DiskInfoGetter
 	preboundGrant    *Grant
 	authenticator    Authenticator
 	hardening        HardeningPolicy
@@ -58,15 +59,10 @@ type Server struct {
 func NewServer(opts ServerOptions) *Server {
 	lease := opts.LeaseClient
 	backendFactory := opts.BackendFactory
-	if opts.Node != nil {
-		if lease == nil {
-			lease = opts.Node
-		}
-		if backendFactory == nil {
-			node := opts.Node
-			backendFactory = func(diskID uuid.UUID, branch string) vfs.Backend {
-				return vfs.NewNodeBackend(node, diskID, branch)
-			}
+	diskInfo := opts.DiskInfoGetter
+	if diskInfo == nil {
+		if getter, ok := lease.(vfs.DiskInfoGetter); ok {
+			diskInfo = getter
 		}
 	}
 	hardening := DefaultGuestHardening()
@@ -105,6 +101,7 @@ func NewServer(opts ServerOptions) *Server {
 	return &Server{
 		lease:            lease,
 		backendFactory:   backendFactory,
+		diskInfo:         diskInfo,
 		preboundGrant:    prebound,
 		authenticator:    opts.Authenticator,
 		hardening:        hardening,
@@ -328,7 +325,7 @@ func (sess *serverSession) closeAndRelease() {
 		releaseCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		err := sess.server.lease.UnmountBranch(releaseCtx, diskID, mountID)
-		if err != nil && !errors.Is(err, disk.ErrNotFound) && !errors.Is(err, disk.ErrClosed) {
+		if err != nil && !errors.Is(err, fsmodel.ErrNotFound) && !errors.Is(err, fsmodel.ErrClosed) {
 			sess.server.logger.Warn("wschan lease release failed",
 				"disk_id", diskID.String(),
 				"mount_id", mountID.String(),
@@ -444,7 +441,7 @@ func (sess *serverSession) handleMount(reqID uint64, payload []byte) {
 		return
 	}
 	if sess.server.lease == nil || sess.server.backendFactory == nil {
-		sess.replyErr(reqID, OpMount, disk.ErrInvalid, true)
+		sess.replyErr(reqID, OpMount, fsmodel.ErrInvalid, true)
 		return
 	}
 
@@ -482,19 +479,17 @@ func (sess *serverSession) handleMount(reqID uint64, payload []byte) {
 		return
 	}
 
-	if diskGetter, ok := sess.server.lease.(interface {
-		GetDisk(context.Context, uuid.UUID) (disk.DiskInfo, error)
-	}); ok {
-		info, getErr := diskGetter.GetDisk(sess.ctx, eff.DiskID)
+	if sess.server.diskInfo != nil {
+		info, getErr := sess.server.diskInfo.GetDisk(sess.ctx, eff.DiskID)
 		if getErr != nil {
 			sess.replyErr(reqID, OpMount, getErr, true)
 			return
 		}
-		if info.Kind == disk.KindRootFS {
+		if info.Kind == fsmodel.KindRootFS {
 			sess.replyErr(reqID, OpMount, fmt.Errorf(
 				"%w: %w: rootfs disk %s cannot be mounted over wschan POSIX channel",
-				disk.ErrDiskKindMismatch,
-				disk.ErrNotSupported,
+				fsmodel.ErrDiskKindMismatch,
+				fsmodel.ErrNotSupported,
 				eff.DiskID,
 			), true)
 			return
@@ -515,8 +510,8 @@ func (sess *serverSession) handleMount(reqID uint64, payload []byte) {
 		_ = sess.server.lease.UnmountBranch(context.Background(), eff.DiskID, mountID)
 		sess.replyErr(reqID, OpMount, fmt.Errorf(
 			"%w: %w: rootfs disk %s cannot be mounted over wschan POSIX channel",
-			disk.ErrDiskKindMismatch,
-			disk.ErrNotSupported,
+			fsmodel.ErrDiskKindMismatch,
+			fsmodel.ErrNotSupported,
 			eff.DiskID,
 		), true)
 		return
@@ -571,19 +566,19 @@ func (sess *serverSession) handleRenew(reqID uint64) {
 		return
 	}
 	if sess.fenced.Load() {
-		sess.replyErr(reqID, OpRenew, disk.ErrStaleEpoch, true)
+		sess.replyErr(reqID, OpRenew, fsmodel.ErrStaleEpoch, true)
 		return
 	}
 
 	mm, err := sess.server.lease.RenewMount(sess.ctx, diskID, branch, mountID, readOnly, epoch)
 	if err != nil {
-		if errors.Is(err, disk.ErrStaleEpoch) || errors.Is(err, disk.ErrNotFound) || errors.Is(err, disk.ErrClosed) {
+		if errors.Is(err, fsmodel.ErrStaleEpoch) || errors.Is(err, fsmodel.ErrNotFound) || errors.Is(err, fsmodel.ErrClosed) {
 			sess.sendFenceBestEffort(err)
 		}
 		sess.replyErr(reqID, OpRenew, err, true)
 		return
 	}
-	sess.replyOK(reqID, OpRenew, disk.EncodeMountMeta(mm), true)
+	sess.replyOK(reqID, OpRenew, fsmodel.EncodeMountMeta(mm), true)
 }
 
 func (sess *serverSession) handleUnmount(reqID uint64) {
@@ -610,16 +605,16 @@ func (sess *serverSession) handleUnmount(reqID uint64) {
 	if !readOnly && !sess.fenced.Load() && backend != nil {
 		syncCtx := sess.ctx
 		if epoch != 0 {
-			syncCtx = disk.WithWriterEpoch(syncCtx, epoch)
+			syncCtx = fsmodel.WithWriterEpoch(syncCtx, epoch)
 		}
 		syncErr = backend.Sync(syncCtx)
-		if errors.Is(syncErr, disk.ErrClosed) || errors.Is(syncErr, disk.ErrStaleEpoch) {
+		if errors.Is(syncErr, fsmodel.ErrClosed) || errors.Is(syncErr, fsmodel.ErrStaleEpoch) {
 			syncErr = nil
 		}
 	}
 
 	releaseErr := sess.server.lease.UnmountBranch(sess.ctx, diskID, mountID)
-	if errors.Is(releaseErr, disk.ErrNotFound) || errors.Is(releaseErr, disk.ErrClosed) {
+	if errors.Is(releaseErr, fsmodel.ErrNotFound) || errors.Is(releaseErr, fsmodel.ErrClosed) {
 		releaseErr = nil
 	}
 	if err := errors.Join(syncErr, releaseErr); err != nil {
@@ -642,7 +637,7 @@ func (sess *serverSession) sessionBackend() (backend vfs.Backend, readOnly bool,
 		return nil, false, 0, ErrNotMounted
 	}
 	if sess.fenced.Load() {
-		return nil, readOnly, epoch, disk.ErrStaleEpoch
+		return nil, readOnly, epoch, fsmodel.ErrStaleEpoch
 	}
 	return backend, readOnly, epoch, nil
 }
@@ -655,7 +650,7 @@ func (sess *serverSession) handleData(hdr FrameHeader, payload []byte) {
 	}
 	ctx := sess.ctx
 	if !readOnly && epoch != 0 {
-		ctx = disk.WithWriterEpoch(ctx, epoch)
+		ctx = fsmodel.WithWriterEpoch(ctx, epoch)
 	}
 
 	resp, release, opErr := sess.dispatchPOSIX(ctx, backend, readOnly, hdr.Op, payload)
@@ -663,7 +658,7 @@ func (sess *serverSession) handleData(hdr FrameHeader, payload []byte) {
 		if release != nil {
 			release()
 		}
-		if errors.Is(opErr, disk.ErrStaleEpoch) {
+		if errors.Is(opErr, fsmodel.ErrStaleEpoch) {
 			sess.sendFenceBestEffort(opErr)
 		}
 		sess.replyErr(hdr.ReqID, hdr.Op, opErr, false)
@@ -686,7 +681,7 @@ func isMutatingPOSIXOp(op uint8) bool {
 
 func (sess *serverSession) dispatchPOSIX(ctx context.Context, backend vfs.Backend, readOnly bool, op uint8, payload []byte) (resp []byte, release func(), err error) {
 	if readOnly && isMutatingPOSIXOp(op) {
-		return nil, nil, disk.ErrPerm
+		return nil, nil, fsmodel.ErrPerm
 	}
 
 	if op == OpRead {
@@ -732,7 +727,7 @@ func (sess *serverSession) dispatchPOSIXSimple(ctx context.Context, backend vfs.
 		if err != nil {
 			return nil, err
 		}
-		return disk.EncodeInode(inode)
+		return fsmodel.EncodeInode(inode)
 
 	case OpSetAttr:
 		ino, req, err := decodeSetAttrReq(payload)
@@ -743,7 +738,7 @@ func (sess *serverSession) dispatchPOSIXSimple(ctx context.Context, backend vfs.
 		if err != nil {
 			return nil, err
 		}
-		return disk.EncodeInode(inode)
+		return fsmodel.EncodeInode(inode)
 
 	case OpCreate:
 		req, err := decodeCreateReq(payload)
@@ -754,7 +749,7 @@ func (sess *serverSession) dispatchPOSIXSimple(ctx context.Context, backend vfs.
 		if err != nil {
 			return nil, err
 		}
-		return disk.EncodeInode(inode)
+		return fsmodel.EncodeInode(inode)
 
 	case OpCreateTmpfile:
 		req, err := decodeCreateTmpfileReq(payload)
@@ -765,7 +760,7 @@ func (sess *serverSession) dispatchPOSIXSimple(ctx context.Context, backend vfs.
 		if err != nil {
 			return nil, err
 		}
-		return disk.EncodeInode(inode)
+		return fsmodel.EncodeInode(inode)
 
 	case OpMkdir:
 		req, err := decodeCreateReq(payload)
@@ -776,7 +771,7 @@ func (sess *serverSession) dispatchPOSIXSimple(ctx context.Context, backend vfs.
 		if err != nil {
 			return nil, err
 		}
-		return disk.EncodeInode(inode)
+		return fsmodel.EncodeInode(inode)
 
 	case OpMknod:
 		req, err := decodeMknodReq(payload)
@@ -787,7 +782,7 @@ func (sess *serverSession) dispatchPOSIXSimple(ctx context.Context, backend vfs.
 		if err != nil {
 			return nil, err
 		}
-		return disk.EncodeInode(inode)
+		return fsmodel.EncodeInode(inode)
 
 	case OpSymlink:
 		req, err := decodeSymlinkReq(payload)
@@ -798,7 +793,7 @@ func (sess *serverSession) dispatchPOSIXSimple(ctx context.Context, backend vfs.
 		if err != nil {
 			return nil, err
 		}
-		return disk.EncodeInode(inode)
+		return fsmodel.EncodeInode(inode)
 
 	case OpReadlink:
 		ino, err := decodeInoReq(payload)
@@ -816,7 +811,7 @@ func (sess *serverSession) dispatchPOSIXSimple(ctx context.Context, backend vfs.
 		if err != nil {
 			return nil, err
 		}
-		return disk.EncodeInode(inode)
+		return fsmodel.EncodeInode(inode)
 
 	case OpUnlink:
 		parentIno, name, openInClient, err := decodeUnlinkReq(payload)
@@ -945,7 +940,7 @@ func (sess *serverSession) dispatchPOSIXSimple(ctx context.Context, backend vfs.
 		if err != nil {
 			return nil, err
 		}
-		return disk.EncodeBranchMeta(bm), nil
+		return fsmodel.EncodeBranchMeta(bm), nil
 
 	default:
 		return nil, ErrProtocol

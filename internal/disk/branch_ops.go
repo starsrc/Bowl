@@ -8,56 +8,27 @@ import (
 
 	"github.com/cockroachdb/pebble/v2"
 	"github.com/google/uuid"
+
+	"github.com/starsrc/bowl/internal/fsmodel"
 )
 
-type epochCtxKey struct{}
-
 func WithWriterEpoch(ctx context.Context, epoch uint64) context.Context {
-	return context.WithValue(ctx, epochCtxKey{}, epoch)
+	return fsmodel.WithWriterEpoch(ctx, epoch)
+}
+
+func WriterEpochFromContext(ctx context.Context) uint64 {
+	return fsmodel.WriterEpochFromContext(ctx)
 }
 
 func writerEpochFromContext(ctx context.Context) uint64 {
-	if ctx == nil {
-		return 0
-	}
-	v, ok := ctx.Value(epochCtxKey{}).(uint64)
-	if !ok {
-		return 0
-	}
-	return v
+	return fsmodel.WriterEpochFromContext(ctx)
 }
 
-type WriteOptions struct {
-	WriteCache       bool
-	KillSUIDGID      bool
-	ExplicitKillPriv bool
-	Append           bool
-}
+type WriteOptions = fsmodel.WriteOptions
 
-type SetAttrReq struct {
-	Mode             *uint32
-	UID              *uint32
-	GID              *uint32
-	Size             *uint64
-	Atime            *int64
-	Mtime            *int64
-	Ctime            *int64
-	AtimeNow         bool
-	MtimeNow         bool
-	CtimeNow         bool
-	Flags            *uint32
-	KillSUIDGID      bool
-	ExplicitKillPriv bool
-}
+type SetAttrReq = fsmodel.SetAttrReq
 
-type RenameReq struct {
-	OldParentIno       uint64
-	OldName            string
-	NewParentIno       uint64
-	NewName            string
-	Flags              uint32
-	TargetOpenInClient bool
-}
+type RenameReq = fsmodel.RenameReq
 
 type opQuotaTracker struct {
 	disk     *DiskStore
@@ -1448,11 +1419,11 @@ func (d *DiskStore) Write(ctx context.Context, branch string, ino uint64, offset
 	return n, err
 }
 
-func (d *DiskStore) WriteWithAttr(ctx context.Context, branch string, ino uint64, offset int64, data []byte) (int, Inode, error) {
+func (d *DiskStore) WriteWithAttr(ctx context.Context, branch string, ino uint64, offset int64, data []byte) (written int, updated Inode, writeErr error) {
 	return d.WriteWithOptions(ctx, branch, ino, offset, data, WriteOptions{})
 }
 
-func (d *DiskStore) WriteWithOptions(ctx context.Context, branch string, ino uint64, offset int64, data []byte, opts WriteOptions) (int, Inode, error) {
+func (d *DiskStore) WriteWithOptions(ctx context.Context, branch string, ino uint64, offset int64, data []byte, opts WriteOptions) (written int, updated Inode, writeErr error) {
 	if d.closing.Load() {
 		return 0, Inode{}, ErrClosed
 	}

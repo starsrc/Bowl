@@ -572,7 +572,7 @@ func (d *DiskStore) GetAttr(_ context.Context, branch string, ino uint64) (Inode
 	return cursor.getInode(ino)
 }
 
-func (d *DiskStore) Lookup(_ context.Context, branch string, parentIno uint64, name string) (Entry, Inode, error) {
+func (d *DiskStore) Lookup(_ context.Context, branch string, parentIno uint64, name string) (entry Entry, got Inode, lookupErr error) {
 	if d.closing.Load() {
 		return Entry{}, Inode{}, ErrClosed
 	}
@@ -1382,7 +1382,7 @@ func (d *DiskStore) GetAttrAtCommit(_ context.Context, commitID uuid.UUID, ino u
 	return overlayGetInode(snap, dk, layers, ino)
 }
 
-func (d *DiskStore) LookupAtCommit(_ context.Context, commitID uuid.UUID, parentIno uint64, name string) (Entry, Inode, error) {
+func (d *DiskStore) LookupAtCommit(_ context.Context, commitID uuid.UUID, parentIno uint64, name string) (entry Entry, got Inode, lookupErr error) {
 	if d.closing.Load() {
 		return Entry{}, Inode{}, ErrClosed
 	}

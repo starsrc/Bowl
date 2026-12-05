@@ -4,7 +4,7 @@ import (
 	"context"
 	"strings"
 
-	"github.com/starsrc/bowl/internal/disk"
+	"github.com/starsrc/bowl/internal/fsmodel"
 	"github.com/starsrc/bowl/internal/vfs"
 )
 
@@ -44,34 +44,34 @@ func (g *guardedBackend) stripSpecialBits(mode uint32) uint32 {
 	if !g.policy.StripSUIDSGID {
 		return mode
 	}
-	return mode &^ (disk.ModeSetUID | disk.ModeSetGID)
+	return mode &^ (fsmodel.ModeSetUID | fsmodel.ModeSetGID)
 }
 
-func (g *guardedBackend) Create(ctx context.Context, parentIno uint64, name string, mode, uid, gid uint32) (disk.Inode, error) {
+func (g *guardedBackend) Create(ctx context.Context, parentIno uint64, name string, mode, uid, gid uint32) (fsmodel.Inode, error) {
 	return g.Backend.Create(ctx, parentIno, name, g.stripSpecialBits(mode), uid, gid)
 }
 
-func (g *guardedBackend) CreateTmpfile(ctx context.Context, parentIno uint64, mode, uid, gid uint32, exclusive bool) (disk.Inode, error) {
+func (g *guardedBackend) CreateTmpfile(ctx context.Context, parentIno uint64, mode, uid, gid uint32, exclusive bool) (fsmodel.Inode, error) {
 	return g.Backend.CreateTmpfile(ctx, parentIno, g.stripSpecialBits(mode), uid, gid, exclusive)
 }
 
-func (g *guardedBackend) Mkdir(ctx context.Context, parentIno uint64, name string, mode, uid, gid uint32) (disk.Inode, error) {
+func (g *guardedBackend) Mkdir(ctx context.Context, parentIno uint64, name string, mode, uid, gid uint32) (fsmodel.Inode, error) {
 	return g.Backend.Mkdir(ctx, parentIno, name, g.stripSpecialBits(mode), uid, gid)
 }
 
-func (g *guardedBackend) Mknod(ctx context.Context, parentIno uint64, name string, mode, uid, gid, rdev uint32) (disk.Inode, error) {
+func (g *guardedBackend) Mknod(ctx context.Context, parentIno uint64, name string, mode, uid, gid, rdev uint32) (fsmodel.Inode, error) {
 	if g.policy.DenyDeviceMknod {
-		modeType := mode & disk.ModeTypeMask
-		if modeType == disk.ModeBlock || modeType == disk.ModeChar {
-			return disk.Inode{}, disk.ErrPerm
+		modeType := mode & fsmodel.ModeTypeMask
+		if modeType == fsmodel.ModeBlock || modeType == fsmodel.ModeChar {
+			return fsmodel.Inode{}, fsmodel.ErrPerm
 		}
 	}
 	return g.Backend.Mknod(ctx, parentIno, name, g.stripSpecialBits(mode), uid, gid, rdev)
 }
 
-func (g *guardedBackend) SetAttr(ctx context.Context, ino uint64, req disk.SetAttrReq) (disk.Inode, error) {
+func (g *guardedBackend) SetAttr(ctx context.Context, ino uint64, req fsmodel.SetAttrReq) (fsmodel.Inode, error) {
 	if g.policy.StripSUIDSGID && req.Mode != nil {
-		stripped := *req.Mode &^ (disk.ModeSetUID | disk.ModeSetGID)
+		stripped := *req.Mode &^ (fsmodel.ModeSetUID | fsmodel.ModeSetGID)
 		req.Mode = &stripped
 	}
 	return g.Backend.SetAttr(ctx, ino, req)
@@ -79,7 +79,7 @@ func (g *guardedBackend) SetAttr(ctx context.Context, ino uint64, req disk.SetAt
 
 func (g *guardedBackend) GetXattr(ctx context.Context, ino uint64, name string) ([]byte, error) {
 	if g.policy.DenyPrivilegedXattrs && isPrivilegedXattr(name) {
-		return nil, disk.ErrNoData
+		return nil, fsmodel.ErrNoData
 	}
 	return g.Backend.GetXattr(ctx, ino, name)
 }
@@ -100,14 +100,14 @@ func (g *guardedBackend) ListXattr(ctx context.Context, ino uint64) ([]string, e
 
 func (g *guardedBackend) SetXattr(ctx context.Context, ino uint64, name string, value []byte, flags uint32) error {
 	if g.policy.DenyPrivilegedXattrs && isPrivilegedXattr(name) {
-		return disk.ErrPerm
+		return fsmodel.ErrPerm
 	}
 	return g.Backend.SetXattr(ctx, ino, name, value, flags)
 }
 
 func (g *guardedBackend) RemoveXattr(ctx context.Context, ino uint64, name string) error {
 	if g.policy.DenyPrivilegedXattrs && isPrivilegedXattr(name) {
-		return disk.ErrPerm
+		return fsmodel.ErrPerm
 	}
 	return g.Backend.RemoveXattr(ctx, ino, name)
 }

@@ -22,6 +22,7 @@ import (
 
 	storagev1 "github.com/starsrc/bowl/gen/go/storage/v1"
 	"github.com/starsrc/bowl/gen/go/storage/v1/storagev1connect"
+	"github.com/starsrc/bowl/internal/config"
 )
 
 const (
@@ -376,6 +377,14 @@ func BuildInterceptors(
 	obsCfg ObservabilityConfig,
 	logger *slog.Logger,
 ) ([]connect.Interceptor, error) {
+	return buildInterceptors(obsCfg, logger, config.AuthConfig{})
+}
+
+func buildInterceptors(
+	obsCfg ObservabilityConfig,
+	logger *slog.Logger,
+	auth config.AuthConfig,
+) ([]connect.Interceptor, error) {
 	val, err := NewValidator()
 	if err != nil {
 		return nil, fmt.Errorf("create storage validator: %w", err)
@@ -392,7 +401,7 @@ func BuildInterceptors(
 		return nil, fmt.Errorf("create otelconnect interceptor: %w", err)
 	}
 
-	return []connect.Interceptor{
+	interceptors := []connect.Interceptor{
 		slogx.NewMaskInterceptor(logger),
 		otelInterceptor,
 		errorReasonInterceptor{},
@@ -403,6 +412,10 @@ func BuildInterceptors(
 			slogx.WithAttrExtractor(extractStorageAttrs),
 		),
 		NewObservabilityInterceptor(logger),
-		NewValidationInterceptor(val),
-	}, nil
+	}
+	if auth.Token() != "" || auth.HasMTLS() {
+		interceptors = append(interceptors, NewAuthInterceptor(auth))
+	}
+	interceptors = append(interceptors, NewValidationInterceptor(val))
+	return interceptors, nil
 }

@@ -118,6 +118,7 @@ func (s *Server) leaseTTLSeconds() uint32 {
 
 type Params struct {
 	Config             config.ServerConfig
+	Auth               config.AuthConfig
 	MetaCfg            *config.MetaConfig
 	MetaVal            config.MetaConfig
 	Node               *disk.NodeStore
@@ -145,10 +146,14 @@ func defaultMetaConfig() config.MetaConfig {
 	}
 }
 
-func newHTTPServer(addr string, handler http.Handler, cfg config.ServerConfig) *http.Server {
+func newHTTPServer(addr string, handler http.Handler, cfg config.ServerConfig, enableTLS bool) *http.Server {
 	var protocols http.Protocols
 	protocols.SetHTTP1(true)
-	protocols.SetUnencryptedHTTP2(true)
+	if enableTLS {
+		protocols.SetHTTP2(true)
+	} else {
+		protocols.SetUnencryptedHTTP2(true)
+	}
 
 	return &http.Server{
 		Addr:              addr,
@@ -160,17 +165,51 @@ func newHTTPServer(addr string, handler http.Handler, cfg config.ServerConfig) *
 
 func newAdminServer(
 	cfg config.ServerConfig,
+	auth config.AuthConfig,
 	gatherer prometheus.Gatherer,
 	adminCfg observability.AdminRouteConfig,
 	opts ...observability.AdminOption,
 ) *http.Server {
 	addr := cfg.InternalServerAddress()
 	if addr == "" {
-		addr = "0.0.0.0:8090"
+		addr = "127.0.0.1:8090"
 	}
+
+	metricsEnabled := true
+	if adminCfg != nil {
+		metricsEnabled = adminCfg.IsMetricsEnabled()
+	}
+
 	mux := http.NewServeMux()
-	observability.RegisterAdminRoutes(mux, gatherer, adminCfg, opts...)
-	return newHTTPServer(addr, mux, cfg)
+	observability.RegisterAdminRoutes(
+		mux,
+		nil,
+		observability.AdminConfig{MetricsEnabled: false, PprofEnabled: false},
+		opts...,
+	)
+
+	adminToken := auth.AdminMetricsToken()
+	if metricsEnabled && gatherer != nil {
+		metricsMux := http.NewServeMux()
+		observability.RegisterAdminRoutes(
+			metricsMux,
+			gatherer,
+			observability.AdminConfig{MetricsEnabled: true, PprofEnabled: false},
+		)
+		mux.Handle("/metrics", wrapAdminAuth(adminToken, metricsMux))
+	}
+
+	if auth.AdminEnablePprof() {
+		pprofMux := http.NewServeMux()
+		observability.RegisterAdminRoutes(
+			pprofMux,
+			nil,
+			observability.AdminConfig{MetricsEnabled: false, PprofEnabled: true},
+		)
+		mux.Handle("/debug/pprof/", wrapAdminAuth(adminToken, pprofMux))
+	}
+
+	return newHTTPServer(addr, mux, cfg, false)
 }
 
 func New(p Params) (*Server, error) {
@@ -185,13 +224,28 @@ func New(p Params) (*Server, error) {
 			return nil, err
 		}
 	}
+	if p.Config.Port() > 0 {
+		if err := p.Auth.ValidateForServer(p.Config); err != nil {
+			return nil, err
+		}
+	} else {
+		if err := p.Auth.ValidateTLS(); err != nil {
+			return nil, err
+		}
+		if p.Auth.AllowInsecureLoopbackDev() && !config.IsLoopbackHost(p.Config.ServerHost) {
+			return nil, fmt.Errorf("BOWL_ALLOW_INSECURE_LOOPBACK_DEV/--allow-insecure-loopback-dev requires loopback SERVER_HOST (127.0.0.1, ::1, or localhost), got %q", p.Config.ServerHost)
+		}
+		if err := p.Auth.ValidateAdmin(p.Config.InternalServerHost); err != nil {
+			return nil, err
+		}
+	}
 
 	obsCfg := p.Observability
 	if obsCfg == nil && p.Telemetry != nil {
 		obsCfg = toObservabilityConfig(p.Telemetry)
 	}
 
-	interceptors, err := BuildInterceptors(obsCfg, p.Logger)
+	interceptors, err := buildInterceptors(obsCfg, p.Logger, p.Auth)
 	if err != nil {
 		return nil, fmt.Errorf("build interceptors: %w", err)
 	}
@@ -244,11 +298,15 @@ func New(p Params) (*Server, error) {
 	)
 	mux.Handle(path, handler)
 
-	httpServer := newHTTPServer(p.Config.Addr(), mux, p.Config)
+	httpServer := newHTTPServer(p.Config.Addr(), mux, p.Config, p.Auth.HasTLS())
 	if p.BaseContext != nil {
 		httpServer.BaseContext = p.BaseContext
 	}
-	httpServer.Handler = WrapHTTPHandler(httpServer.Handler, httpMetrics)
+	httpHandler := httpServer.Handler
+	if p.Auth.HasMTLS() {
+		httpHandler = wrapMTLSContext(httpHandler)
+	}
+	httpServer.Handler = WrapHTTPHandler(httpHandler, httpMetrics)
 	httpServer.HTTP2 = &http.HTTP2Config{
 		MaxReadFrameSize:              HTTP2MaxReadFrameSize,
 		MaxReceiveBufferPerStream:     HTTP2MaxReceiveBufferPerStream,
@@ -261,7 +319,7 @@ func New(p Params) (*Server, error) {
 		if p.Node != nil {
 			readyOpts = append(readyOpts, observability.WithReadyCheck("storage", p.Node.Ready))
 		}
-		srv.adminServer = newAdminServer(p.Config, p.Gatherer, p.AdminCfg, readyOpts...)
+		srv.adminServer = newAdminServer(p.Config, p.Auth, p.Gatherer, p.AdminCfg, readyOpts...)
 	}
 
 	return srv, nil

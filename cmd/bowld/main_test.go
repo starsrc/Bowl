@@ -278,6 +278,9 @@ func TestRunWithConfig_GivenUnwritableDataDir_WhenBootstrapping_ThenFailsFast(t 
 			ServerReadMaxBytes:      config.DefaultServerReadMaxBytes,
 		},
 		EnvConfig: obsCfg,
+		Auth: config.AuthConfig{
+			AllowInsecureLoopbackDevVal: true,
+		},
 		Meta: config.MetaConfig{
 			AtimeModeVal:              config.DefaultAtimeMode,
 			EntryTimeoutSecondsVal:    config.DefaultEntryTimeoutSeconds,
@@ -318,6 +321,9 @@ func TestRunWithConfig_GivenValidConfig_WhenRunning_ThenServesReadyzAndStopsClea
 			ServerReadMaxBytes:      config.DefaultServerReadMaxBytes,
 		},
 		EnvConfig: obsCfg,
+		Auth: config.AuthConfig{
+			AllowInsecureLoopbackDevVal: true,
+		},
 		Meta: config.MetaConfig{
 			AtimeModeVal:              config.DefaultAtimeMode,
 			EntryTimeoutSecondsVal:    config.DefaultEntryTimeoutSeconds,
@@ -404,6 +410,9 @@ func TestRunWithConfig_GivenS3Config_WhenShutdownOccursDuringSync_ThenCancelsBas
 			ServerReadMaxBytes:      config.DefaultServerReadMaxBytes,
 		},
 		EnvConfig: obsCfg,
+		Auth: config.AuthConfig{
+			AllowInsecureLoopbackDevVal: true,
+		},
 		Meta: config.MetaConfig{
 			AtimeModeVal:              config.DefaultAtimeMode,
 			EntryTimeoutSecondsVal:    config.DefaultEntryTimeoutSeconds,
@@ -527,6 +536,9 @@ func TestRunWithConfig_GivenHostMountSocket_WhenRunning_ThenServesUDS0600AndNeve
 			ServerReadMaxBytes:      config.DefaultServerReadMaxBytes,
 		},
 		EnvConfig: obsCfg,
+		Auth: config.AuthConfig{
+			AllowInsecureLoopbackDevVal: true,
+		},
 		Meta: config.MetaConfig{
 			AtimeModeVal:              config.DefaultAtimeMode,
 			EntryTimeoutSecondsVal:    config.DefaultEntryTimeoutSeconds,
@@ -610,6 +622,9 @@ func TestRunWithConfig_GivenHostMountSocket_WhenShutdownOccurs_ThenClosesUDSAndD
 			ServerReadMaxBytes:      config.DefaultServerReadMaxBytes,
 		},
 		EnvConfig: obsCfg,
+		Auth: config.AuthConfig{
+			AllowInsecureLoopbackDevVal: true,
+		},
 		Meta: config.MetaConfig{
 			AtimeModeVal:              config.DefaultAtimeMode,
 			EntryTimeoutSecondsVal:    config.DefaultEntryTimeoutSeconds,
@@ -711,6 +726,9 @@ func TestStep32_RunWithConfig_GivenWorkspaceServer_WhenShutdownOccurs_ThenDrains
 			ServerReadMaxBytes:      config.DefaultServerReadMaxBytes,
 		},
 		EnvConfig: obsCfg,
+		Auth: config.AuthConfig{
+			AllowInsecureLoopbackDevVal: true,
+		},
 		Meta: config.MetaConfig{
 			AtimeModeVal:              config.DefaultAtimeMode,
 			EntryTimeoutSecondsVal:    config.DefaultEntryTimeoutSeconds,
@@ -867,6 +885,9 @@ func TestStep43_RunWithConfig_GivenHostMountSocket_WhenShutdownOccurs_ThenDrains
 			ServerReadMaxBytes:      config.DefaultServerReadMaxBytes,
 		},
 		EnvConfig: obsCfg,
+		Auth: config.AuthConfig{
+			AllowInsecureLoopbackDevVal: true,
+		},
 		Meta: config.MetaConfig{
 			AtimeModeVal:              config.DefaultAtimeMode,
 			EntryTimeoutSecondsVal:    config.DefaultEntryTimeoutSeconds,
@@ -989,6 +1010,9 @@ func TestC2Step11And12_RunWithConfig_WiresAllowOtherGateAndWschanGrantV2Hardenin
 			ServerReadMaxBytes:      config.DefaultServerReadMaxBytes,
 		},
 		EnvConfig: obsCfg,
+		Auth: config.AuthConfig{
+			AllowInsecureLoopbackDevVal: true,
+		},
 		Meta: config.MetaConfig{
 			AtimeModeVal:              config.DefaultAtimeMode,
 			EntryTimeoutSecondsVal:    config.DefaultEntryTimeoutSeconds,

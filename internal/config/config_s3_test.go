@@ -12,7 +12,7 @@ import (
 )
 
 func TestS3Config_PureLocalModeWhenUnset(t *testing.T) {
-	isolateConfigEnv(t)
+	isolateConfigEnvWithAuth(t)
 
 	cfg, err := loadConfigWithinDeadline(t)
 	require.NoError(t, err)
@@ -22,7 +22,7 @@ func TestS3Config_PureLocalModeWhenUnset(t *testing.T) {
 }
 
 func TestS3Config_FullConfigValidatesAndParses(t *testing.T) {
-	isolateConfigEnv(t)
+	isolateConfigEnvWithAuth(t)
 	applyEnvOverrides(t, map[string]string{
 		"STORAGE_S3_ENDPOINT":                "http://127.0.0.1:9000",
 		"STORAGE_S3_REGION":                  "us-east-1",
@@ -115,7 +115,7 @@ func TestS3Config_PartialOrInvalidConfigFailsStartup(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			isolateConfigEnv(t)
+			isolateConfigEnvWithAuth(t)
 			applyEnvOverrides(t, tc.env)
 			_, err := loadConfigWithinDeadline(t)
 			require.Error(t, err)
@@ -124,7 +124,7 @@ func TestS3Config_PartialOrInvalidConfigFailsStartup(t *testing.T) {
 }
 
 func TestS3Config_LogValuerRedactsSecrets(t *testing.T) {
-	isolateConfigEnv(t)
+	isolateConfigEnvWithAuth(t)
 	applyEnvOverrides(t, map[string]string{
 		"STORAGE_S3_ENDPOINT":          "https://s3.example.internal:9000",
 		"STORAGE_S3_REGION":            "auto",

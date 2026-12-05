@@ -946,7 +946,7 @@ func buildBowlCLIBinary(t *testing.T) string {
 	binary := filepath.Join(t.TempDir(), "bowl")
 	ctx, cancel := context.WithTimeout(context.Background(), storageBuildTimeout)
 	defer cancel()
-	build := exec.CommandContext(ctx, "go", "-C", "../..", "build", "-o", binary, "./client/cmd/bowl")
+	build := exec.CommandContext(ctx, "go", "-C", "../..", "build", "-o", binary, "./cmd/bowl")
 	build.Env = append(os.Environ(), "GOWORK=off", "CGO_ENABLED=0")
 	output, err := build.CombinedOutput()
 	require.NoError(t, ctx.Err(), "building bowl CLI timed out: %s", output)

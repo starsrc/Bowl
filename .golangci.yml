@@ -66,34 +66,127 @@ linters:
               desc: "生产代码禁止引入测试断言库 testify"
             - pkg: "github.com/starsrc/bowl/test/e2e/testutil"
               desc: "生产代码禁止引入 E2E 测试辅助包"
-        pkg_layer:
+        fsmodel_leaf:
           files:
-            - "**/pkg/**"
+            - "**/internal/fsmodel/**"
           deny:
-            - pkg: "github.com/starsrc/bowl/services"
-              desc: "公共基础包 pkg/ 禁止反向依赖具体微服务"
             - pkg: "github.com/starsrc/bowl/internal/disk"
-              desc: "公共基础包 pkg/ 禁止反向依赖盘引擎内部包"
-            - pkg: "github.com/starsrc/bowl/client"
-              desc: "公共基础包 pkg/ 禁止反向依赖客户端模块"
+              desc: "internal/fsmodel 必须保持无盘引擎依赖的纯叶包"
+            - pkg: "github.com/starsrc/bowl/internal/vfs"
+              desc: "internal/fsmodel 禁止反向依赖 internal/vfs"
+            - pkg: "github.com/starsrc/bowl/internal/wschan"
+              desc: "internal/fsmodel 禁止反向依赖 internal/wschan"
+            - pkg: "github.com/starsrc/bowl/internal/blk"
+              desc: "internal/fsmodel 禁止反向依赖 internal/blk"
+            - pkg: "github.com/starsrc/bowl/internal/api"
+              desc: "internal/fsmodel 禁止反向依赖 internal/api"
+            - pkg: "github.com/starsrc/bowl/internal/cli"
+              desc: "internal/fsmodel 禁止反向依赖 internal/cli"
+            - pkg: "github.com/starsrc/bowl/internal/guestfs"
+              desc: "internal/fsmodel 禁止反向依赖 internal/guestfs"
+            - pkg: "github.com/cockroachdb/pebble"
+              desc: "internal/fsmodel 禁止依赖 Pebble"
+            - pkg: "github.com/prometheus/"
+              desc: "internal/fsmodel 禁止依赖 Prometheus"
+        hostuds_client_leaf:
+          files:
+            - "**/internal/hostuds/**"
+          deny:
+            - pkg: "github.com/starsrc/bowl/internal/api"
+              desc: "internal/hostuds 为纯 stdlib 客户端与线协议包，禁止反向依赖 internal/api"
+            - pkg: "github.com/starsrc/bowl/internal/disk"
+              desc: "internal/hostuds 禁止依赖 internal/disk"
+            - pkg: "github.com/starsrc/bowl/internal/blk"
+              desc: "internal/hostuds 禁止依赖 internal/blk"
+            - pkg: "github.com/starsrc/bowl/internal/vfs"
+              desc: "internal/hostuds 禁止依赖 internal/vfs"
+            - pkg: "github.com/starsrc/bowl/internal/wschan"
+              desc: "internal/hostuds 禁止依赖 internal/wschan"
+            - pkg: "github.com/starsrc/bowl/internal/cli"
+              desc: "internal/hostuds 禁止反向依赖 internal/cli"
+            - pkg: "github.com/starsrc/bowl/internal/guestfs"
+              desc: "internal/hostuds 禁止反向依赖 internal/guestfs"
             - pkg: "github.com/starsrc/bowl/test/e2e"
-              desc: "公共基础包 pkg/ 禁止依赖 E2E 测试模块"
+              desc: "internal/hostuds 禁止依赖 E2E 测试包"
+            - pkg: "github.com/cockroachdb/pebble"
+              desc: "internal/hostuds 禁止依赖 Pebble"
+            - pkg: "github.com/prometheus/"
+              desc: "internal/hostuds 禁止依赖 Prometheus"
+        bowl_cli_isolation:
+          files:
+            - "**/cmd/bowl/**"
+            - "**/internal/cli/**"
+            - "**/internal/rpc/**"
+            - "**/internal/version/**"
+          deny:
+            - pkg: "github.com/starsrc/bowl/internal/api"
+              desc: "bowl CLI 禁止依赖服务端 internal/api 实现，仅允许通过 internal/hostuds 与 gen/go 交互"
+            - pkg: "github.com/starsrc/bowl/internal/disk"
+              desc: "bowl CLI 禁止依赖 internal/disk"
+            - pkg: "github.com/starsrc/bowl/internal/blk"
+              desc: "bowl CLI 禁止依赖 internal/blk"
+            - pkg: "github.com/starsrc/bowl/internal/vfs"
+              desc: "bowl CLI 禁止依赖 internal/vfs"
+            - pkg: "github.com/starsrc/bowl/internal/wschan"
+              desc: "bowl CLI 禁止依赖 internal/wschan"
+            - pkg: "github.com/starsrc/bowl/internal/guestfs"
+              desc: "bowl CLI 禁止依赖 internal/guestfs"
+            - pkg: "github.com/starsrc/bowl/internal/config"
+              desc: "bowl CLI 禁止依赖服务端 internal/config"
+            - pkg: "github.com/starsrc/bowl/internal/syncer"
+              desc: "bowl CLI 禁止依赖 internal/syncer"
+            - pkg: "github.com/cockroachdb/pebble"
+              desc: "bowl CLI 禁止依赖 Pebble"
+            - pkg: "github.com/prometheus/"
+              desc: "bowl CLI 禁止依赖 Prometheus"
+            - pkg: "github.com/starsrc/pkg/serverx"
+              desc: "bowl CLI 禁止依赖会传递引入 Prometheus 的 serverx"
+        guest_binary_isolation:
+          files:
+            - "!$test"
+            - "**/cmd/bowl-guest/**"
+            - "**/internal/guestfs/**"
+            - "**/internal/vfs/**"
+            - "**/internal/wschan/**"
+          deny:
+            - pkg: "github.com/starsrc/bowl/internal/disk"
+              desc: "bowl-guest 及其依赖包禁止链接 internal/disk"
+            - pkg: "github.com/starsrc/bowl/internal/blk"
+              desc: "bowl-guest 及其依赖包禁止链接 internal/blk"
+            - pkg: "github.com/starsrc/bowl/internal/api"
+              desc: "bowl-guest 及其依赖包禁止链接服务端 internal/api"
+            - pkg: "github.com/starsrc/bowl/internal/cli"
+              desc: "bowl-guest 及其依赖包禁止链接 internal/cli"
+            - pkg: "github.com/starsrc/bowl/internal/config"
+              desc: "bowl-guest 及其依赖包禁止链接服务端 internal/config"
+            - pkg: "github.com/starsrc/bowl/internal/syncer"
+              desc: "bowl-guest 及其依赖包禁止链接 internal/syncer"
+            - pkg: "github.com/cockroachdb/pebble"
+              desc: "bowl-guest 及其依赖包禁止链接 Pebble"
+            - pkg: "github.com/prometheus/"
+              desc: "bowl-guest 及其依赖包禁止链接 Prometheus"
         disk_layer:
           files:
             - "**/internal/disk/**"
           deny:
-            - pkg: "github.com/starsrc/bowl/services/storage/internal/server"
-              desc: "底层盘引擎包禁止反向依赖上层 RPC server 层"
-            - pkg: "github.com/starsrc/bowl/client"
-              desc: "底层盘引擎包禁止反向依赖客户端模块"
-        client_isolation:
+            - pkg: "github.com/starsrc/bowl/internal/api"
+              desc: "底层盘引擎包禁止反向依赖上层 internal/api 层"
+            - pkg: "github.com/starsrc/bowl/internal/cli"
+              desc: "底层盘引擎包禁止反向依赖客户端 internal/cli"
+            - pkg: "github.com/starsrc/bowl/internal/guestfs"
+              desc: "底层盘引擎包禁止反向依赖 internal/guestfs"
+            - pkg: "github.com/starsrc/bowl/cmd"
+              desc: "底层盘引擎包禁止反向依赖 cmd 入口包"
+        api_layer:
           files:
-            - "**/client/**"
+            - "**/internal/api/**"
           deny:
-            - pkg: "github.com/starsrc/bowl/services"
-              desc: "client 模块禁止直接依赖服务端内部实现，仅允许通过 gen/go 契约交互"
-            - pkg: "github.com/starsrc/bowl/internal/disk"
-              desc: "client 模块在 Slice 1 阶段禁止直接依赖 internal/disk，仅允许通过 gen/go 契约交互"
+            - pkg: "github.com/starsrc/bowl/internal/cli"
+              desc: "服务端 internal/api 禁止反向依赖 internal/cli"
+            - pkg: "github.com/starsrc/bowl/internal/guestfs"
+              desc: "服务端 internal/api 禁止反向依赖 internal/guestfs"
+            - pkg: "github.com/starsrc/bowl/cmd"
+              desc: "服务端 internal/api 禁止反向依赖 cmd 入口包"
     errcheck:
       check-type-assertions: true
     forbidigo:
@@ -133,10 +226,6 @@ linters:
         linters:
           - revive
         text: "context-as-argument:"
-      - path: 'internal/fusefs/fs_ioctl\.go$'
-        linters:
-          - revive
-        text: "var-naming: don't use ALL_CAPS in Go names"
       - path: 'internal/disk/'
         linters:
           - revive

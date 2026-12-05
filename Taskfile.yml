@@ -3,7 +3,7 @@ version: '3'
 vars:
   ENV: '{{.ENV | default "dev"}}'
   COMPOSE_FILE: 'deploy/{{.ENV}}/docker-compose.yaml'
-  STORAGE_DOCKERFILE: services/storage/Dockerfile
+  STORAGE_DOCKERFILE: deploy/bowld.Dockerfile
   STORAGE_IMAGE_NAME: '{{.STORAGE_IMAGE_NAME | default "bowl-storage"}}'
   TAG: '{{.TAG | default "latest"}}'
   PROTO_DIR: proto
@@ -97,7 +97,7 @@ tasks:
       - go mod tidy {{.CLI_ARGS}}
 
   test:client:
-    desc: "Build client and run unit tests inside Linux Docker container"
+    desc: "Build bowl CLI and run client unit tests inside Linux Docker container"
     deps: [vendor, build:client:test]
     cmds:
       - docker run --rm
@@ -107,13 +107,13 @@ tasks:
         -w /workspace
         -e GOWORK=off
         {{.CLIENT_TEST_IMAGE}}:{{.TAG}}
-        sh -c 'CGO_ENABLED=0 GOOS=linux go build -o /tmp/bowl ./client/cmd/bowl && /tmp/bowl version && go test -v -count=1 ./client/... {{.CLI_ARGS}}'
+        sh -c 'CGO_ENABLED=0 GOOS=linux go build -o /tmp/bowl ./cmd/bowl && /tmp/bowl version && go test -v -count=1 ./cmd/bowl/... ./internal/cli/... ./internal/rpc/... ./internal/version/... ./internal/hostuds/... {{.CLI_ARGS}}'
 
   test:client:e2e:
     desc: "Run co-located host-daemon + Linux FUSE black-box E2E tests inside a single privileged container"
     deps: [vendor, build:client:test]
     cmds:
-      - docker run --rm --device /dev/fuse --cap-add SYS_ADMIN --cap-add LINUX_IMMUTABLE --security-opt apparmor:unconfined -v bowl-go-mod-cache:/go/pkg/mod -v bowl-go-build-cache:/root/.cache/go-build -v "{{.ROOT_DIR | default .TASKFILE_DIR}}":/workspace -w /workspace -e GOWORK=off -e CGO_ENABLED=0 {{.CLIENT_TEST_IMAGE}}:{{.TAG}} sh -c 'GOOS=linux CGO_ENABLED=0 go build -o /tmp/storage-service ./services/storage/cmd && GOOS=linux CGO_ENABLED=0 go build -o /tmp/bowl ./client/cmd/bowl && GOOS=linux CGO_ENABLED=0 go build -o /tmp/bowl-guest-fs ./cmd/bowl-guest-fs && STORAGE_BIN=/tmp/storage-service BOWL_BIN=/tmp/bowl GUEST_FS_BIN=/tmp/bowl-guest-fs go test -tags=e2e -v -count=1 ./test/e2e/fuse/... {{.CLI_ARGS}}'
+      - docker run --rm --device /dev/fuse --cap-add SYS_ADMIN --cap-add LINUX_IMMUTABLE --security-opt apparmor:unconfined -v bowl-go-mod-cache:/go/pkg/mod -v bowl-go-build-cache:/root/.cache/go-build -v "{{.ROOT_DIR | default .TASKFILE_DIR}}":/workspace -w /workspace -e GOWORK=off -e CGO_ENABLED=0 {{.CLIENT_TEST_IMAGE}}:{{.TAG}} sh -c 'GOOS=linux CGO_ENABLED=0 go build -o /tmp/bowld ./cmd/bowld && GOOS=linux CGO_ENABLED=0 go build -o /tmp/bowl ./cmd/bowl && GOOS=linux CGO_ENABLED=0 go build -o /tmp/bowl-guest ./cmd/bowl-guest && BOWLD_BIN=/tmp/bowld BOWL_BIN=/tmp/bowl BOWL_GUEST_BIN=/tmp/bowl-guest go test -tags=e2e -v -count=1 ./test/e2e/fuse/... {{.CLI_ARGS}}'
 
   test:vfs:
     desc: "Run internal/vfs unit and Linux /dev/fuse integration tests inside privileged test container"
@@ -133,14 +133,14 @@ tasks:
       - go test -tags=ublk_e2e -v -count=1 ./internal/blk/... {{.CLI_ARGS}}
 
   test:storage:
-    desc: "Run tests for internal/disk and storage service"
+    desc: "Run tests for internal/disk, config, storage/hostuds APIs, and bowld"
     cmds:
-      - go test -v ./internal/disk/... ./services/storage/... {{.CLI_ARGS}}
+      - go test -v ./internal/disk/... ./internal/config/... ./internal/api/... ./cmd/bowld/... {{.CLI_ARGS}}
 
   test:
-    desc: "Run unit tests across root, disk engine, vfs, blk, cmd, and storage service"
+    desc: "Run unit tests across internal packages and cmd binaries"
     cmds:
-      - go test -v ./internal/disk/... ./internal/vfs/... ./internal/blk/... ./internal/wschan/... ./cmd/... ./services/storage/... ./pkg/... {{.CLI_ARGS}}
+      - go test -v ./internal/... ./cmd/... {{.CLI_ARGS}}
 
   test:e2e:
     desc: "Run cross-service E2E tests against live docker compose services"
@@ -183,9 +183,8 @@ tasks:
     cmds:
       - buf lint
       - ast-grep scan --report-style short -r .githooks/nocomments.yml .
-      - golangci-lint run ./internal/... ./services/... ./pkg/... ./cmd/... ./test/e2e/...
-      - GOOS=linux CGO_ENABLED=0 golangci-lint run ./internal/vfs/... ./internal/blk/... ./internal/wschan/... ./cmd/...
-      - GOOS=linux CGO_ENABLED=0 golangci-lint run ./client/... ./test/e2e/fuse/...
+      - golangci-lint run ./internal/... ./cmd/... ./test/e2e/...
+      - GOOS=linux CGO_ENABLED=0 golangci-lint run ./cmd/... ./internal/cli/... ./internal/rpc/... ./internal/version/... ./internal/hostuds/... ./internal/guestfs/... ./internal/vfs/... ./internal/blk/... ./internal/wschan/... ./test/e2e/fuse/...
 
   bench:smoke:
     desc: "Run local Docker smoke-local regression across all 10 benchmark suites"

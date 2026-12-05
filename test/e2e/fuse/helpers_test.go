@@ -27,7 +27,7 @@ import (
 
 	storagev1 "github.com/starsrc/bowl/gen/go/storage/v1"
 	"github.com/starsrc/bowl/gen/go/storage/v1/storagev1connect"
-	"github.com/starsrc/bowl/pkg/hostmount"
+	"github.com/starsrc/bowl/internal/hostuds"
 	"github.com/starsrc/bowl/test/e2e/testutil"
 )
 
@@ -72,7 +72,7 @@ func getBowlBin() string {
 }
 
 func getStorageBin() string {
-	return cmp.Or(os.Getenv("STORAGE_BIN"), "/tmp/storage-service")
+	return cmp.Or(os.Getenv("BOWLD_BIN"), os.Getenv("STORAGE_BIN"), "/tmp/bowld")
 }
 
 func getStorageEndpoint() string {
@@ -86,7 +86,7 @@ func getHostSocket() string {
 	if sharedDaemon != nil {
 		return sharedDaemon.sockPath
 	}
-	return hostmount.ResolveSocketPath("")
+	return hostuds.ResolveSocketPath("")
 }
 
 func reserveLoopbackPort() (int, error) {
@@ -174,7 +174,7 @@ func launchHostDaemon() (*hostDaemonInstance, error) {
 
 	deadline := time.Now().Add(daemonReadyTimeout)
 	httpClient := &http.Client{Timeout: time.Second}
-	udsClient := hostmount.NewClient(sockPath)
+	udsClient := hostuds.NewClient(sockPath)
 	defer udsClient.CloseIdleConnections()
 
 	for time.Now().Before(deadline) {

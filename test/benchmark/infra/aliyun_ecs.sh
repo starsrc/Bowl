@@ -212,14 +212,14 @@ require_tool tar
 discover_network
 
 # Step 1: Cross-compile Bowl binaries for linux/amd64
-log "Cross-compiling storage-service and bowl for linux/amd64 (GOWORK=off CGO_ENABLED=0)..."
+log "Cross-compiling bowld and bowl for linux/amd64 (GOWORK=off CGO_ENABLED=0)..."
 GOWORK=off CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
-  go -C "${REPO_ROOT}" build -mod=mod -trimpath -o "${WORK_DIR}/storage-service" ./services/storage/cmd
+  go -C "${REPO_ROOT}" build -mod=mod -trimpath -o "${WORK_DIR}/bowld" ./cmd/bowld
 
 GOWORK=off CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
-  go -C "${REPO_ROOT}" build -mod=mod -trimpath -o "${WORK_DIR}/bowl" ./client/cmd/bowl
+  go -C "${REPO_ROOT}" build -mod=mod -trimpath -o "${WORK_DIR}/bowl" ./cmd/bowl
 
-chmod +x "${WORK_DIR}/storage-service" "${WORK_DIR}/bowl"
+chmod +x "${WORK_DIR}/bowld" "${WORK_DIR}/bowl"
 
 if [[ -n "${DRIVE9_REPO:-}" && -d "${DRIVE9_REPO}" ]]; then
   log "Cross-compiling optional Drive9 binaries from ${DRIVE9_REPO}..."
@@ -352,7 +352,7 @@ log "Uploading binaries and benchmark/ tree to Server and Client..."
 ssh "${SERVER_SSH_OPTS[@]}" "root@${SERVER_SSH_HOST}" "mkdir -p /opt/bowl-bench"
 ssh "${CLIENT_SSH_OPTS[@]}" "root@${CLIENT_SSH_HOST}" "mkdir -p /opt/bowl-bench"
 
-scp "${SERVER_SSH_OPTS[@]}" "${WORK_DIR}/storage-service" "root@${SERVER_SSH_HOST}:/usr/local/bin/storage-service"
+scp "${SERVER_SSH_OPTS[@]}" "${WORK_DIR}/bowld" "root@${SERVER_SSH_HOST}:/usr/local/bin/bowld"
 scp "${SERVER_SSH_OPTS[@]}" "${WORK_DIR}/benchmark-tree.tar.gz" "root@${SERVER_SSH_HOST}:/tmp/benchmark-tree.tar.gz"
 scp "${CLIENT_SSH_OPTS[@]}" "${WORK_DIR}/bowl" "root@${CLIENT_SSH_HOST}:/usr/local/bin/bowl"
 scp "${CLIENT_SSH_OPTS[@]}" "${WORK_DIR}/benchmark-tree.tar.gz" "root@${CLIENT_SSH_HOST}:/tmp/benchmark-tree.tar.gz"
@@ -363,7 +363,7 @@ if [[ -x "${WORK_DIR}/drive9-server" && -x "${WORK_DIR}/drive9" ]]; then
 fi
 
 ssh "${SERVER_SSH_OPTS[@]}" "root@${SERVER_SSH_HOST}" \
-  "chmod +x /usr/local/bin/storage-service && tar -xzf /tmp/benchmark-tree.tar.gz -C /opt/bowl-bench && rm -f /tmp/benchmark-tree.tar.gz && chmod +x /opt/bowl-bench/benchmark/infra/*.sh"
+  "chmod +x /usr/local/bin/bowld && tar -xzf /tmp/benchmark-tree.tar.gz -C /opt/bowl-bench && rm -f /tmp/benchmark-tree.tar.gz && chmod +x /opt/bowl-bench/benchmark/infra/*.sh"
 ssh "${CLIENT_SSH_OPTS[@]}" "root@${CLIENT_SSH_HOST}" \
   "chmod +x /usr/local/bin/bowl && tar -xzf /tmp/benchmark-tree.tar.gz -C /opt/bowl-bench && rm -f /tmp/benchmark-tree.tar.gz && chmod +x /opt/bowl-bench/benchmark/infra/*.sh"
 

@@ -29,21 +29,25 @@ func (f OrphanCleanerFunc) CleanOrphan(ctx context.Context, rec SandboxRecord) e
 }
 
 type OSOrphanCleanerOptions struct {
-	CgroupRoot           string
-	AllowedChrootBaseDir string
-	VerifyTimeout        time.Duration
-	VerifyPollInterval   time.Duration
-	KillPID              func(pid int) error
-	UblkCleaner          func(ctx context.Context, devID int32) error
+	CgroupRoot             string
+	AllowedChrootBaseDir   string
+	AllowedSnapshotBaseDir string
+	VerifyTimeout          time.Duration
+	VerifyPollInterval     time.Duration
+	KillPID                func(pid int) error
+	UblkCleaner            func(ctx context.Context, devID int32) error
+	SnapshotCleaner        func(ctx context.Context, rec SnapshotRecord) error
 }
 
 type OSOrphanCleaner struct {
-	cgroupRoot           string
-	allowedChrootBaseDir string
-	verifyTimeout        time.Duration
-	verifyPollInterval   time.Duration
-	killPID              func(pid int) error
-	ublkCleaner          func(ctx context.Context, devID int32) error
+	cgroupRoot             string
+	allowedChrootBaseDir   string
+	allowedSnapshotBaseDir string
+	verifyTimeout          time.Duration
+	verifyPollInterval     time.Duration
+	killPID                func(pid int) error
+	ublkCleaner            func(ctx context.Context, devID int32) error
+	snapshotCleaner        func(ctx context.Context, rec SnapshotRecord) error
 }
 
 func NewOSOrphanCleaner(opts OSOrphanCleanerOptions) *OSOrphanCleaner {
@@ -67,14 +71,106 @@ func NewOSOrphanCleaner(opts OSOrphanCleanerOptions) *OSOrphanCleaner {
 	if raw := strings.TrimSpace(opts.AllowedChrootBaseDir); raw != "" {
 		allowedChroot = filepath.Clean(raw)
 	}
-	return &OSOrphanCleaner{
-		cgroupRoot:           filepath.Clean(cgroupRoot),
-		allowedChrootBaseDir: allowedChroot,
-		verifyTimeout:        verifyTimeout,
-		verifyPollInterval:   pollInterval,
-		killPID:              killPID,
-		ublkCleaner:          opts.UblkCleaner,
+	var allowedSnapshot string
+	if raw := strings.TrimSpace(opts.AllowedSnapshotBaseDir); raw != "" {
+		allowedSnapshot = filepath.Clean(raw)
 	}
+	return &OSOrphanCleaner{
+		cgroupRoot:             filepath.Clean(cgroupRoot),
+		allowedChrootBaseDir:   allowedChroot,
+		allowedSnapshotBaseDir: allowedSnapshot,
+		verifyTimeout:          verifyTimeout,
+		verifyPollInterval:     pollInterval,
+		killPID:                killPID,
+		ublkCleaner:            opts.UblkCleaner,
+		snapshotCleaner:        opts.SnapshotCleaner,
+	}
+}
+
+func (c *OSOrphanCleaner) CleanOrphanSnapshot(ctx context.Context, rec SnapshotRecord) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
+	rawPaths := []string{rec.VMStatePath, rec.MemFilePath, rec.REAPPath}
+	seenPaths := make(map[string]struct{}, len(rawPaths))
+	candidateDirs := make(map[string]struct{}, len(rawPaths))
+
+	for _, raw := range rawPaths {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			continue
+		}
+		if _, dup := seenPaths[trimmed]; dup {
+			continue
+		}
+		seenPaths[trimmed] = struct{}{}
+
+		cleanedPath, err := c.cleanSnapshotArtifactFile(ctx, trimmed)
+		if err != nil {
+			return err
+		}
+		if cleanedPath != "" {
+			candidateDirs[filepath.Dir(cleanedPath)] = struct{}{}
+		}
+	}
+
+	if c.allowedSnapshotBaseDir != "" && rec.SnapshotID != "" {
+		for dir := range candidateDirs {
+			if filepath.Base(dir) != rec.SnapshotID {
+				continue
+			}
+			if containedDir, err := resolveContainedPath(c.allowedSnapshotBaseDir, dir, false); err == nil {
+				_ = os.Remove(containedDir)
+			}
+		}
+	}
+
+	if c.snapshotCleaner != nil {
+		if err := c.snapshotCleaner(ctx, rec); err != nil {
+			return fmt.Errorf("clean orphan snapshot hook %s: %w", rec.SnapshotID, err)
+		}
+	}
+
+	return nil
+}
+
+func (c *OSOrphanCleaner) cleanSnapshotArtifactFile(ctx context.Context, rawPath string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	if strings.Contains(rawPath, "\x00") || !filepath.IsAbs(rawPath) {
+		return "", fmt.Errorf("invalid orphan snapshot artifact path %q: must be an absolute path", rawPath)
+	}
+	cleanPath := filepath.Clean(rawPath)
+	if cleanPath == string(filepath.Separator) || cleanPath == "." {
+		return "", fmt.Errorf("refusing to remove root snapshot artifact path %q", cleanPath)
+	}
+	if c.allowedSnapshotBaseDir != "" {
+		contained, err := resolveContainedPath(c.allowedSnapshotBaseDir, cleanPath, false)
+		if err != nil {
+			return "", fmt.Errorf("orphan snapshot artifact %q outside allowed snapshot base %q: %w", cleanPath, c.allowedSnapshotBaseDir, err)
+		}
+		cleanPath = contained
+	}
+
+	if _, statErr := os.Lstat(cleanPath); errors.Is(statErr, os.ErrNotExist) {
+		return cleanPath, nil
+	} else if statErr != nil {
+		return "", fmt.Errorf("stat orphan snapshot artifact %q: %w", cleanPath, statErr)
+	}
+
+	if rmErr := os.Remove(cleanPath); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
+		return "", fmt.Errorf("remove orphan snapshot artifact %q: %w", cleanPath, rmErr)
+	}
+
+	if _, verifyErr := os.Lstat(cleanPath); verifyErr == nil {
+		return "", fmt.Errorf("verify orphan snapshot artifact removed %q: path still exists", cleanPath)
+	} else if !errors.Is(verifyErr, os.ErrNotExist) {
+		return "", fmt.Errorf("verify orphan snapshot artifact removed %q: %w", cleanPath, verifyErr)
+	}
+
+	return cleanPath, nil
 }
 
 func (c *OSOrphanCleaner) CleanOrphan(ctx context.Context, rec SandboxRecord) error {

@@ -92,7 +92,10 @@ type RunningUpdate struct {
 }
 
 type ReconcileReport struct {
-	Found   int
-	Cleaned int
-	Failed  int
+	Found            int
+	Cleaned          int
+	Failed           int
+	SnapshotsFound   int
+	SnapshotsCleaned int
+	SnapshotsFailed  int
 }

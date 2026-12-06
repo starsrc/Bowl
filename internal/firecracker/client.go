@@ -20,6 +20,12 @@ const (
 	VMStatePaused  = "Paused"
 	VMStateResumed = "Resumed"
 
+	SnapshotTypeFull = "Full"
+	SnapshotTypeDiff = "Diff"
+
+	MemBackendUffd = "Uffd"
+	MemBackendFile = "File"
+
 	defaultClientTimeout   = 10 * time.Second
 	maxAPIErrorBodyBytes   = 64 * 1024
 	maxAPIResponseBodySize = 1 << 20
@@ -80,6 +86,32 @@ type Vsock struct {
 	GuestCID uint32 `json:"guest_cid"`
 	UDSPath  string `json:"uds_path"`
 }
+
+type SnapshotCreateParams struct {
+	SnapshotType string `json:"snapshot_type"`
+	SnapshotPath string `json:"snapshot_path"`
+	MemFilePath  string `json:"mem_file_path"`
+}
+
+type MemBackend struct {
+	BackendType string `json:"backend_type"`
+	BackendPath string `json:"backend_path"`
+}
+
+type SnapshotLoadParams struct {
+	SnapshotPath    string     `json:"snapshot_path"`
+	MemBackend      MemBackend `json:"mem_backend"`
+	TrackDirtyPages bool       `json:"track_dirty_pages"`
+	ResumeVM        bool       `json:"resume_vm"`
+	SharedMemory    bool       `json:"-"`
+}
+
+type DrivePatch struct {
+	DriveID    string `json:"drive_id"`
+	PathOnHost string `json:"path_on_host"`
+}
+
+type entropyDeviceConfig struct{}
 
 type actionRequest struct {
 	ActionType string `json:"action_type"`
@@ -246,6 +278,93 @@ func (c *Client) PatchVM(ctx context.Context, state string) error {
 		return fmt.Errorf("%w: unsupported vm state %q", ErrInvalidSpec, state)
 	}
 	return c.doJSON(ctx, http.MethodPatch, "/vm", vmStateRequest{State: state}, nil)
+}
+
+func validateAPIPathField(fieldName, raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || strings.Contains(trimmed, "\x00") {
+		return "", fmt.Errorf("%w: %s must be non-empty without NUL bytes", ErrInvalidSpec, fieldName)
+	}
+	if containsVhostUserToken(trimmed) {
+		return "", fmt.Errorf("%w: %s %q", ErrForbiddenVhostUser, fieldName, raw)
+	}
+	if containsSharedMemoryToken(trimmed) {
+		return "", fmt.Errorf("%w: %s %q", ErrForbiddenSharedMemory, fieldName, raw)
+	}
+	return trimmed, nil
+}
+
+func (c *Client) PutSnapshotCreate(ctx context.Context, params SnapshotCreateParams) error {
+	switch params.SnapshotType {
+	case SnapshotTypeFull, SnapshotTypeDiff:
+	default:
+		return fmt.Errorf("%w: unsupported snapshot_type %q", ErrInvalidSpec, params.SnapshotType)
+	}
+	snapPath, err := validateAPIPathField("snapshot_path", params.SnapshotPath)
+	if err != nil {
+		return err
+	}
+	memPath, err := validateAPIPathField("mem_file_path", params.MemFilePath)
+	if err != nil {
+		return err
+	}
+	return c.doJSON(ctx, http.MethodPut, "/snapshot/create", SnapshotCreateParams{
+		SnapshotType: params.SnapshotType,
+		SnapshotPath: snapPath,
+		MemFilePath:  memPath,
+	}, nil)
+}
+
+func (c *Client) PutSnapshotLoad(ctx context.Context, params SnapshotLoadParams) error {
+	if params.SharedMemory {
+		return fmt.Errorf("%w: snapshot load shared memory backend rejected", ErrForbiddenSharedMemory)
+	}
+	snapPath, err := validateAPIPathField("snapshot_path", params.SnapshotPath)
+	if err != nil {
+		return err
+	}
+	if containsVhostUserToken(params.MemBackend.BackendType) {
+		return fmt.Errorf("%w: mem_backend backend_type %q", ErrForbiddenVhostUser, params.MemBackend.BackendType)
+	}
+	if containsSharedMemoryToken(params.MemBackend.BackendType) {
+		return fmt.Errorf("%w: mem_backend backend_type %q", ErrForbiddenSharedMemory, params.MemBackend.BackendType)
+	}
+	switch params.MemBackend.BackendType {
+	case MemBackendUffd, MemBackendFile:
+	default:
+		return fmt.Errorf("%w: unsupported mem_backend backend_type %q", ErrInvalidSpec, params.MemBackend.BackendType)
+	}
+	backendPath, err := validateAPIPathField("mem_backend.backend_path", params.MemBackend.BackendPath)
+	if err != nil {
+		return err
+	}
+	return c.doJSON(ctx, http.MethodPut, "/snapshot/load", SnapshotLoadParams{
+		SnapshotPath: snapPath,
+		MemBackend: MemBackend{
+			BackendType: params.MemBackend.BackendType,
+			BackendPath: backendPath,
+		},
+		TrackDirtyPages: params.TrackDirtyPages,
+		ResumeVM:        params.ResumeVM,
+	}, nil)
+}
+
+func (c *Client) PatchDrive(ctx context.Context, patch DrivePatch) error {
+	if err := validateDeviceID("drive", patch.DriveID); err != nil {
+		return err
+	}
+	pathOnHost, err := validateAPIPathField("drive path_on_host", patch.PathOnHost)
+	if err != nil {
+		return err
+	}
+	return c.doJSON(ctx, http.MethodPatch, "/drives/"+url.PathEscape(patch.DriveID), DrivePatch{
+		DriveID:    patch.DriveID,
+		PathOnHost: pathOnHost,
+	}, nil)
+}
+
+func (c *Client) PutEntropy(ctx context.Context) error {
+	return c.doJSON(ctx, http.MethodPut, "/entropy", entropyDeviceConfig{}, nil)
 }
 
 func (c *Client) doJSON(ctx context.Context, method, path string, reqBody, respBody any) error {

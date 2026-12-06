@@ -31,6 +31,7 @@ type fakeFirecrackerServer struct {
 	mu         sync.Mutex
 	requests   []recordedAPIRequest
 	version    string
+	onRequest  func(method, path string, body map[string]any)
 	failRoutes map[string]struct {
 		status int
 		fault  string
@@ -61,6 +62,12 @@ func startFakeFirecrackerServer(t *testing.T, socketPath, version string) *fakeF
 		_ = ln.Close()
 	})
 	return fs
+}
+
+func (f *fakeFirecrackerServer) setOnRequest(fn func(method, path string, body map[string]any)) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.onRequest = fn
 }
 
 func (f *fakeFirecrackerServer) setRouteFailure(method, path string, status int, fault string) {
@@ -99,6 +106,7 @@ func (f *fakeFirecrackerServer) handle(w http.ResponseWriter, r *http.Request) {
 	})
 	failSpec, shouldFail := f.failRoutes[r.Method+" "+r.URL.Path]
 	ver := f.version
+	onReq := f.onRequest
 	f.mu.Unlock()
 
 	if shouldFail {
@@ -106,6 +114,10 @@ func (f *fakeFirecrackerServer) handle(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(failSpec.status)
 		_ = json.NewEncoder(w).Encode(map[string]string{"fault_message": failSpec.fault})
 		return
+	}
+
+	if onReq != nil {
+		onReq(r.Method, r.URL.Path, decoded)
 	}
 
 	if r.Method == http.MethodGet && r.URL.Path == "/version" {

@@ -19,6 +19,22 @@ func defaultChrootPreparer() ChrootPreparer {
 	return linuxChrootPreparer{}
 }
 
+func defaultRestoreChrootPreparer() RestoreChrootPreparer {
+	return linuxChrootPreparer{}
+}
+
+func (linuxChrootPreparer) PrepareRestore(ctx context.Context, spec RestoreSpec, layout RestoreChrootLayout) error {
+	return prepareRestoreChroot(ctx, spec, layout, restoreStageOps{
+		link:             os.Link,
+		stageBlockDevice: stageBlockDevice,
+		chown:            os.Chown,
+		geteuid:          os.Geteuid,
+		cloneFile: func(dst, src *os.File) error {
+			return unix.IoctlFileClone(int(dst.Fd()), int(src.Fd()))
+		},
+	})
+}
+
 func (linuxChrootPreparer) Prepare(ctx context.Context, spec VMSpec, layout ChrootLayout) error {
 	if err := ctx.Err(); err != nil {
 		return err

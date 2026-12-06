@@ -38,9 +38,10 @@ type activeSandbox struct {
 	stopWatchMu  sync.Mutex
 	watchStopped bool
 
-	teardownMu sync.Mutex
-	stopping   bool
-	tornDown   bool
+	teardownMu   sync.Mutex
+	stopping     bool
+	tornDown     bool
+	teardownDone chan struct{}
 }
 
 func (a *activeSandbox) stopWatcher() {
@@ -183,6 +184,7 @@ func (m *Manager) CreateSandbox(ctx context.Context, req CreateSandboxRequest) (
 
 	var (
 		rollbacks             []func(context.Context) error
+		vmStopFailed          bool
 		resourceCleanupFailed bool
 	)
 	pushRollback := func(fn func(context.Context) error) {
@@ -278,6 +280,9 @@ func (m *Manager) CreateSandbox(ctx context.Context, req CreateSandboxRequest) (
 		return failCreate(fmt.Errorf("attach rootfs ublk: %w", err))
 	}
 	pushRollback(func(rbCtx context.Context) error {
+		if vmStopFailed {
+			return nil
+		}
 		detErr := blkDev.Detach(rbCtx, true)
 		if detErr != nil {
 			resourceCleanupFailed = true
@@ -358,8 +363,11 @@ func (m *Manager) CreateSandbox(ctx context.Context, req CreateSandboxRequest) (
 		return failCreate(fmt.Errorf("start firecracker vm: %w", err))
 	}
 	pushRollback(func(rbCtx context.Context) error {
-		stopErr := vm.Stop(rbCtx)
+		stopErr := callWithRecover("stop vm "+sandboxID, func() error {
+			return vm.Stop(rbCtx)
+		})
 		if stopErr != nil {
+			vmStopFailed = true
 			resourceCleanupFailed = true
 		}
 		return stopErr
@@ -578,6 +586,51 @@ func (m *Manager) buildVMSpec(req CreateSandboxRequest, sandboxID string, uid, g
 	}
 }
 
+func (m *Manager) beginTeardown(ctx context.Context, inst *activeSandbox) (bool, error) {
+	for {
+		inst.teardownMu.Lock()
+		if inst.tornDown {
+			inst.teardownMu.Unlock()
+			return false, nil
+		}
+		if !inst.stopping {
+			inst.stopping = true
+			inst.teardownDone = make(chan struct{})
+			inst.teardownMu.Unlock()
+			return true, nil
+		}
+		waitCh := inst.teardownDone
+		inst.teardownMu.Unlock()
+
+		select {
+		case <-waitCh:
+		case <-ctx.Done():
+			return false, ctx.Err()
+		}
+	}
+}
+
+func (m *Manager) finishTeardown(inst *activeSandbox, succeeded bool) {
+	inst.teardownMu.Lock()
+	if succeeded {
+		inst.tornDown = true
+	}
+	inst.stopping = false
+	doneCh := inst.teardownDone
+	inst.teardownDone = nil
+	inst.teardownMu.Unlock()
+	if doneCh != nil {
+		close(doneCh)
+	}
+	if succeeded {
+		m.mu.Lock()
+		if cur, ok := m.active[inst.sandboxID]; ok && cur == inst {
+			delete(m.active, inst.sandboxID)
+		}
+		m.mu.Unlock()
+	}
+}
+
 func (m *Manager) watchVMExit(inst *activeSandbox) {
 	defer m.watcherWg.Done()
 
@@ -593,6 +646,7 @@ func (m *Manager) watchVMExit(inst *activeSandbox) {
 		return
 	}
 	inst.stopping = true
+	inst.teardownDone = make(chan struct{})
 	inst.teardownMu.Unlock()
 
 	reason := "vm exited unexpectedly"
@@ -603,19 +657,31 @@ func (m *Manager) watchVMExit(inst *activeSandbox) {
 	cleanCtx, cancel := context.WithTimeout(context.Background(), m.opts.RollbackTimeout)
 	defer cancel()
 
-	var errs error
+	_, _ = m.opts.ComputeStore.MarkStopping(cleanCtx, inst.instanceUID)
+
+	var (
+		guestErr  error
+		vmStopErr error
+		wsErr     error
+		blkErr    error
+		markErr   error
+	)
 	if inst.guest != nil {
-		errs = errors.Join(errs, inst.guest.Close())
+		guestErr = callWithRecover("close guest "+inst.sandboxID, inst.guest.Close)
 	}
 	if inst.vm != nil {
-		errs = errors.Join(errs, inst.vm.Stop(cleanCtx))
+		vmStopErr = callWithRecover("stop vm "+inst.sandboxID, func() error {
+			return inst.vm.Stop(cleanCtx)
+		})
 	}
-	errs = errors.Join(errs, shutdownWSChan(cleanCtx, inst.wsServer, inst.wsListener, inst.wsServeDone))
-	if inst.blkDev != nil {
-		errs = errors.Join(errs, inst.blkDev.Detach(cleanCtx, true))
+	wsErr = shutdownWSChan(cleanCtx, inst.wsServer, inst.wsListener, inst.wsServeDone)
+	if vmStopErr == nil && inst.blkDev != nil {
+		blkErr = callWithRecover("detach ublk "+inst.sandboxID, func() error {
+			return inst.blkDev.Detach(cleanCtx, true)
+		})
 	}
 
-	if errs != nil {
+	if errs := errors.Join(guestErr, vmStopErr, wsErr, blkErr); errs != nil {
 		m.logger.Warn("unexpected vm exit cleanup failed",
 			"sandbox_id", inst.sandboxID,
 			"instance_uid", inst.instanceUID.String(),
@@ -623,23 +689,22 @@ func (m *Manager) watchVMExit(inst *activeSandbox) {
 		)
 	}
 
-	if _, markErr := m.opts.ComputeStore.MarkFailed(cleanCtx, inst.instanceUID, reason); markErr != nil && !errors.Is(markErr, computestore.ErrInvalidStateTransition) && !errors.Is(markErr, computestore.ErrNotFound) {
-		m.logger.Warn("mark crashed sandbox failed",
-			"sandbox_id", inst.sandboxID,
-			"instance_uid", inst.instanceUID.String(),
-			"error", markErr,
-		)
+	succeeded := false
+	if vmStopErr == nil && blkErr == nil {
+		_, mErr := m.opts.ComputeStore.MarkFailed(cleanCtx, inst.instanceUID, reason)
+		if mErr != nil && !errors.Is(mErr, computestore.ErrInvalidStateTransition) && !errors.Is(mErr, computestore.ErrNotFound) {
+			markErr = mErr
+			m.logger.Warn("mark crashed sandbox failed",
+				"sandbox_id", inst.sandboxID,
+				"instance_uid", inst.instanceUID.String(),
+				"error", markErr,
+			)
+		} else {
+			succeeded = true
+		}
 	}
 
-	inst.teardownMu.Lock()
-	inst.tornDown = true
-	inst.teardownMu.Unlock()
-
-	m.mu.Lock()
-	if cur, ok := m.active[inst.sandboxID]; ok && cur == inst {
-		delete(m.active, inst.sandboxID)
-	}
-	m.mu.Unlock()
+	m.finishTeardown(inst, succeeded)
 }
 
 func (m *Manager) GetSandbox(ctx context.Context, sandboxID string) (Info, error) {
@@ -704,62 +769,77 @@ func (m *Manager) StopSandbox(ctx context.Context, sandboxID string) (Info, erro
 func (m *Manager) stopInstance(ctx context.Context, inst *activeSandbox) error {
 	inst.stopWatcher()
 
-	inst.teardownMu.Lock()
-	if inst.tornDown {
-		inst.teardownMu.Unlock()
-		return nil
+	acquired, acqErr := m.beginTeardown(ctx, inst)
+	if acqErr != nil || !acquired {
+		return acqErr
 	}
-	inst.stopping = true
-	inst.teardownMu.Unlock()
 
 	cleanCtx := context.WithoutCancel(ctx)
 	_, _ = m.opts.ComputeStore.MarkStopping(cleanCtx, inst.instanceUID)
 
-	var errs error
-	errs = errors.Join(errs, m.stopVMOnly(ctx, inst))
-	errs = errors.Join(errs, shutdownWSChan(cleanCtx, inst.wsServer, inst.wsListener, inst.wsServeDone))
-	if inst.blkDev != nil {
-		errs = errors.Join(errs, inst.blkDev.Detach(cleanCtx, false))
+	vmStopped, vmErr := m.stopVMOnly(ctx, inst)
+	wsErr := shutdownWSChan(cleanCtx, inst.wsServer, inst.wsListener, inst.wsServeDone)
+
+	var (
+		blkErr  error
+		markErr error
+	)
+	if vmStopped && inst.blkDev != nil {
+		blkErr = callWithRecover("detach ublk "+inst.sandboxID, func() error {
+			return inst.blkDev.Detach(cleanCtx, false)
+		})
 	}
-	if _, markErr := m.opts.ComputeStore.MarkStopped(cleanCtx, inst.instanceUID); markErr != nil && !errors.Is(markErr, computestore.ErrInvalidStateTransition) && !errors.Is(markErr, computestore.ErrNotFound) {
-		errs = errors.Join(errs, markErr)
+	if vmStopped && blkErr == nil {
+		if _, mErr := m.opts.ComputeStore.MarkStopped(cleanCtx, inst.instanceUID); mErr != nil && !errors.Is(mErr, computestore.ErrInvalidStateTransition) && !errors.Is(mErr, computestore.ErrNotFound) {
+			markErr = mErr
+		}
 	}
 
-	inst.teardownMu.Lock()
-	inst.tornDown = true
-	inst.teardownMu.Unlock()
+	succeeded := vmStopped && blkErr == nil && markErr == nil
+	m.finishTeardown(inst, succeeded)
 
-	m.mu.Lock()
-	if cur, ok := m.active[inst.sandboxID]; ok && cur == inst {
-		delete(m.active, inst.sandboxID)
-	}
-	m.mu.Unlock()
-
-	return errs
+	return errors.Join(vmErr, wsErr, blkErr, markErr)
 }
 
-func (m *Manager) stopVMOnly(ctx context.Context, inst *activeSandbox) (retErr error) {
+func (m *Manager) stopVMOnly(ctx context.Context, inst *activeSandbox) (bool, error) {
+	var guestErr error
+	if inst.guest != nil {
+		guestErr = callWithRecover("shutdown guest "+inst.sandboxID, func() error {
+			graceCtx, cancel := context.WithTimeout(ctx, m.opts.ShutdownGracePeriod)
+			_, _ = inst.guest.Shutdown(graceCtx, guestproto.ShutdownRequest{
+				TimeoutMillis: m.opts.ShutdownGracePeriod.Milliseconds(),
+			})
+			cancel()
+			return inst.guest.Close()
+		})
+	}
+	if inst.vm == nil {
+		return true, guestErr
+	}
+
+	graceErr := callWithRecover("graceful shutdown vm "+inst.sandboxID, func() error {
+		return inst.vm.GracefulShutdown(ctx)
+	})
+	if graceErr == nil {
+		return true, guestErr
+	}
+
+	stopErr := callWithRecover("stop vm "+inst.sandboxID, func() error {
+		return inst.vm.Stop(context.WithoutCancel(ctx))
+	})
+	if stopErr == nil {
+		return true, errors.Join(guestErr, graceErr)
+	}
+	return false, errors.Join(guestErr, graceErr, stopErr)
+}
+
+func callWithRecover(op string, fn func() error) (retErr error) {
 	defer func() {
 		if r := recover(); r != nil {
-			retErr = errors.Join(retErr, fmt.Errorf("panic stopping vm %s: %v", inst.sandboxID, r))
+			retErr = fmt.Errorf("panic during %s: %v", op, r)
 		}
 	}()
-
-	var errs error
-	if inst.guest != nil {
-		graceCtx, cancel := context.WithTimeout(ctx, m.opts.ShutdownGracePeriod)
-		_, _ = inst.guest.Shutdown(graceCtx, guestproto.ShutdownRequest{
-			TimeoutMillis: m.opts.ShutdownGracePeriod.Milliseconds(),
-		})
-		cancel()
-		errs = errors.Join(errs, inst.guest.Close())
-	}
-	if inst.vm != nil {
-		if err := inst.vm.GracefulShutdown(ctx); err != nil {
-			errs = errors.Join(errs, inst.vm.Stop(context.WithoutCancel(ctx)))
-		}
-	}
-	return errs
+	return fn()
 }
 
 func (m *Manager) DeleteSandbox(ctx context.Context, req DeleteSandboxRequest) error {
@@ -786,6 +866,16 @@ func (m *Manager) DeleteSandbox(ctx context.Context, req DeleteSandboxRequest) e
 		if stopErr := m.stopInstance(ctx, inst); stopErr != nil {
 			return stopErr
 		}
+		rec, err = m.opts.ComputeStore.GetBySandboxID(ctx, id)
+		if err != nil {
+			if errors.Is(err, computestore.ErrNotFound) {
+				return ErrNotFound
+			}
+			return err
+		}
+	}
+	if rec.State.IsActive() {
+		return fmt.Errorf("%w: sandbox %s is still %s", ErrInvalidRequest, id, rec.State)
 	}
 
 	var errs error
@@ -821,18 +911,6 @@ func (m *Manager) StopAll(ctx context.Context) error {
 	}
 	m.mu.Unlock()
 
-	toStop := make([]*activeSandbox, 0, len(instances))
-	for _, inst := range instances {
-		inst.stopWatcher()
-		inst.teardownMu.Lock()
-		if !inst.tornDown && !inst.stopping {
-			inst.stopping = true
-			toStop = append(toStop, inst)
-		}
-		inst.teardownMu.Unlock()
-	}
-
-	cleanCtx := context.WithoutCancel(ctx)
 	var (
 		errMu sync.Mutex
 		errs  error
@@ -846,11 +924,29 @@ func (m *Manager) StopAll(ctx context.Context) error {
 		errMu.Unlock()
 	}
 
+	toStop := make([]*activeSandbox, 0, len(instances))
+	for _, inst := range instances {
+		inst.stopWatcher()
+		acquired, acqErr := m.beginTeardown(ctx, inst)
+		if acqErr != nil {
+			recordErr(acqErr)
+			continue
+		}
+		if acquired {
+			toStop = append(toStop, inst)
+		}
+	}
+
+	cleanCtx := context.WithoutCancel(ctx)
+	vmStopped := make([]bool, len(toStop))
+
 	var vmWG sync.WaitGroup
-	for _, inst := range toStop {
+	for i, inst := range toStop {
 		vmWG.Go(func() {
 			_, _ = m.opts.ComputeStore.MarkStopping(cleanCtx, inst.instanceUID)
-			recordErr(m.stopVMOnly(ctx, inst))
+			stopped, vmErr := m.stopVMOnly(ctx, inst)
+			vmStopped[i] = stopped
+			recordErr(vmErr)
 		})
 	}
 	vmWG.Wait()
@@ -858,38 +954,37 @@ func (m *Manager) StopAll(ctx context.Context) error {
 	var wsWG sync.WaitGroup
 	for _, inst := range toStop {
 		wsWG.Go(func() {
-			defer func() {
-				if r := recover(); r != nil {
-					recordErr(fmt.Errorf("panic shutting down wschan for %s: %v", inst.sandboxID, r))
-				}
-			}()
-			recordErr(shutdownWSChan(cleanCtx, inst.wsServer, inst.wsListener, inst.wsServeDone))
+			recordErr(callWithRecover("shutdown wschan "+inst.sandboxID, func() error {
+				return shutdownWSChan(cleanCtx, inst.wsServer, inst.wsListener, inst.wsServeDone)
+			}))
 		})
 	}
 	wsWG.Wait()
 
 	var blkWG sync.WaitGroup
-	for _, inst := range toStop {
+	for i, inst := range toStop {
 		blkWG.Go(func() {
-			defer func() {
-				if r := recover(); r != nil {
-					recordErr(fmt.Errorf("panic detaching ublk for %s: %v", inst.sandboxID, r))
-				}
-			}()
+			if !vmStopped[i] {
+				m.finishTeardown(inst, false)
+				return
+			}
+			var (
+				blkErr  error
+				markErr error
+			)
 			if inst.blkDev != nil {
-				recordErr(inst.blkDev.Detach(cleanCtx, false))
+				blkErr = callWithRecover("detach ublk "+inst.sandboxID, func() error {
+					return inst.blkDev.Detach(cleanCtx, false)
+				})
+				recordErr(blkErr)
 			}
-			if _, markErr := m.opts.ComputeStore.MarkStopped(cleanCtx, inst.instanceUID); markErr != nil && !errors.Is(markErr, computestore.ErrInvalidStateTransition) && !errors.Is(markErr, computestore.ErrNotFound) {
-				recordErr(markErr)
+			if blkErr == nil {
+				if _, mErr := m.opts.ComputeStore.MarkStopped(cleanCtx, inst.instanceUID); mErr != nil && !errors.Is(mErr, computestore.ErrInvalidStateTransition) && !errors.Is(mErr, computestore.ErrNotFound) {
+					markErr = mErr
+					recordErr(markErr)
+				}
 			}
-			inst.teardownMu.Lock()
-			inst.tornDown = true
-			inst.teardownMu.Unlock()
-			m.mu.Lock()
-			if cur, ok := m.active[inst.sandboxID]; ok && cur == inst {
-				delete(m.active, inst.sandboxID)
-			}
-			m.mu.Unlock()
+			m.finishTeardown(inst, blkErr == nil && markErr == nil)
 		})
 	}
 	blkWG.Wait()

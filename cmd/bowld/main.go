@@ -226,9 +226,7 @@ func runEgressCommand(
 	}
 	if runEgress == nil {
 		runEgress = func(runCtx context.Context) error {
-			cfg := egress.DefaultChildConfig()
-			cfg.Logger = slog.New(slog.NewTextHandler(stderr, nil))
-			return egress.RunChild(runCtx, cfg)
+			return egress.RunChild(runCtx, defaultEgressChildConfig(stderr))
 		}
 	}
 	if err := runEgress(ctx); err != nil {
@@ -353,14 +351,31 @@ func runWithConfigAndHooks(ctx context.Context, cfg *config.Config, hooks shutdo
 			return computeStore.Close()
 		})
 
-		var tapCleaner func(context.Context, string) error
+		var (
+			tapCleaner       func(context.Context, string) error
+			secCallbacks     = newBowldSecurityCallbacks(obsRT.Logger())
+			secretVault      sandbox.SecretVault
+			egressVaultStore *egress.SecretVault
+		)
+		var vaultErr error
+		egressVaultStore, vaultErr = openBowldSecretVault(cfg.Compute, cfg.Meta.DataDir())
+		if vaultErr != nil {
+			return abort(fmt.Errorf("open compute secret vault: %w", vaultErr))
+		}
+		if egressVaultStore != nil {
+			secretVault = newEgressVaultAdapter(egressVaultStore)
+			addCleanup("compute secret vault", func(_ context.Context) error {
+				return egressVaultStore.Close()
+			})
+		}
+
 		if cfg.Compute.NetworkEnabled() {
-			initNet := hooks.networkInit
-			if initNet == nil {
-				initNet = newBowldNetworkController
-			}
 			var netErr error
-			networkCtrl, netErr = initNet(ctx, cfg.Compute, obsRT.Logger())
+			if hooks.networkInit != nil {
+				networkCtrl, netErr = hooks.networkInit(ctx, cfg.Compute, obsRT.Logger())
+			} else {
+				networkCtrl, netErr = newBowldNetworkControllerWithCallbacks(ctx, cfg.Compute, obsRT.Logger(), secCallbacks)
+			}
 			if netErr != nil {
 				return abort(fmt.Errorf("initialize compute network: %w", netErr))
 			}
@@ -412,30 +427,41 @@ func runWithConfigAndHooks(ctx context.Context, cfg *config.Config, hooks shutdo
 			return abort(fmt.Errorf("resolve compute restore backend: %w", backendErr))
 		}
 		globalBudget := uffd.NewGlobalBudget(cfg.Compute.REAPGlobalMaxBytes())
+		previewDomain := ""
+		if cfg.Compute.PreviewEnabled() {
+			previewDomain = cfg.Compute.PreviewDomain()
+		}
 		mgrOpts := sandbox.ManagerOptions{
-			Node:              node,
-			BlkManager:        blkManager,
-			ComputeStore:      computeStore,
-			FirecrackerBin:    cfg.Compute.FirecrackerBin(),
-			JailerBin:         cfg.Compute.JailerBin(),
-			KernelPath:        cfg.Compute.KernelPath(),
-			BaseEROFSPath:     cfg.Compute.BaseEROFSPath(),
-			BaseMountMode:     cfg.Compute.BaseMountMode(),
-			CPUTemplatePolicy: cfg.Compute.CPUTemplate(),
-			ChrootBaseDir:     cfg.Compute.ChrootBaseDir(),
-			ParentCgroup:      cfg.Compute.ParentCgroup(),
-			DefaultVCPUs:      cfg.Compute.DefaultVCPUs(),
-			DefaultMemMiB:     cfg.Compute.DefaultMemMiB(),
-			SnapshotDir:       snapshotDir,
-			GlobalBudget:      globalBudget,
-			PerVMREAPMaxBytes: cfg.Compute.REAPMaxBytes(),
-			RestoreBackend:    restoreBackend,
-			MaxForkFanout:     cfg.Compute.MaxForkFanout(),
-			IdleTimeout:       cfg.Compute.IdleTimeout(),
-			MaxDiffChainDepth: cfg.Compute.MaxDiffChainDepth(),
-			AutoCheckpoint:    cfg.Compute.AutoCheckpoint(),
-			Network:           networkCtrl,
-			Logger:            obsRT.Logger(),
+			Node:                     node,
+			BlkManager:               blkManager,
+			ComputeStore:             computeStore,
+			FirecrackerBin:           cfg.Compute.FirecrackerBin(),
+			JailerBin:                cfg.Compute.JailerBin(),
+			KernelPath:               cfg.Compute.KernelPath(),
+			BaseEROFSPath:            cfg.Compute.BaseEROFSPath(),
+			BaseMountMode:            cfg.Compute.BaseMountMode(),
+			CPUTemplatePolicy:        cfg.Compute.CPUTemplate(),
+			ChrootBaseDir:            cfg.Compute.ChrootBaseDir(),
+			ParentCgroup:             cfg.Compute.ParentCgroup(),
+			DefaultVCPUs:             cfg.Compute.DefaultVCPUs(),
+			DefaultMemMiB:            cfg.Compute.DefaultMemMiB(),
+			SnapshotDir:              snapshotDir,
+			GlobalBudget:             globalBudget,
+			PerVMREAPMaxBytes:        cfg.Compute.REAPMaxBytes(),
+			RestoreBackend:           restoreBackend,
+			MaxForkFanout:            cfg.Compute.MaxForkFanout(),
+			IdleTimeout:              cfg.Compute.IdleTimeout(),
+			MaxDiffChainDepth:        cfg.Compute.MaxDiffChainDepth(),
+			AutoCheckpoint:           cfg.Compute.AutoCheckpoint(),
+			Network:                  networkCtrl,
+			SecretVault:              secretVault,
+			MITMEnabled:              cfg.Compute.MITMEnabled(),
+			HITLDefaultAction:        sandbox.HITLAction(cfg.Compute.HITLDefaultAction()),
+			HITLTimeout:              cfg.Compute.HITLTimeout(),
+			PreviewDomain:            previewDomain,
+			PreviewDefaultVisibility: sandbox.PreviewVisibility(cfg.Compute.PreviewDefaultVisibility()),
+			TraceEnabled:             cfg.Compute.TraceEnabled(),
+			Logger:                   obsRT.Logger(),
 		}
 		if hooks.onSandboxManagerOptions != nil {
 			hooks.onSandboxManagerOptions(mgrOpts)
@@ -446,6 +472,7 @@ func runWithConfigAndHooks(ctx context.Context, cfg *config.Config, hooks shutdo
 		if mgrErr != nil {
 			return abort(fmt.Errorf("create sandbox manager: %w", mgrErr))
 		}
+		secCallbacks.bind(sandboxMgr)
 	}
 
 	var (
@@ -593,6 +620,17 @@ func runWithConfigAndHooks(ctx context.Context, cfg *config.Config, hooks shutdo
 	}
 	if srv.AdminHTTPServer() != nil {
 		servers = append(servers, namedServer{name: "admin", server: srv.AdminHTTPServer()})
+	}
+	if sandboxMgr != nil && cfg.Compute.PreviewEnabled() {
+		previewSrv, prevErr := newPreviewHTTPServer(rpcBaseCtx, cfg, sandboxMgr, obsRT.Logger())
+		if prevErr != nil {
+			return abort(fmt.Errorf("create preview server: %w", prevErr))
+		}
+		servers = append(servers, namedServer{
+			name:   "preview",
+			addr:   cfg.Compute.PreviewListenAddr(),
+			server: previewSrv,
+		})
 	}
 	if cfg.HostMount.Enabled() {
 		hostSrv, hostErr := hostuds.NewServer(hostuds.Options{

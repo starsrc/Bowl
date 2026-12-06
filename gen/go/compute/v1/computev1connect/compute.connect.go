@@ -93,6 +93,33 @@ const (
 	// ComputeServiceWakeSandboxProcedure is the fully-qualified name of the ComputeService's
 	// WakeSandbox RPC.
 	ComputeServiceWakeSandboxProcedure = "/compute.v1.ComputeService/WakeSandbox"
+	// ComputeServicePutSecretProcedure is the fully-qualified name of the ComputeService's PutSecret
+	// RPC.
+	ComputeServicePutSecretProcedure = "/compute.v1.ComputeService/PutSecret"
+	// ComputeServiceListSecretsProcedure is the fully-qualified name of the ComputeService's
+	// ListSecrets RPC.
+	ComputeServiceListSecretsProcedure = "/compute.v1.ComputeService/ListSecrets"
+	// ComputeServiceDeleteSecretProcedure is the fully-qualified name of the ComputeService's
+	// DeleteSecret RPC.
+	ComputeServiceDeleteSecretProcedure = "/compute.v1.ComputeService/DeleteSecret"
+	// ComputeServiceListCanaryIncidentsProcedure is the fully-qualified name of the ComputeService's
+	// ListCanaryIncidents RPC.
+	ComputeServiceListCanaryIncidentsProcedure = "/compute.v1.ComputeService/ListCanaryIncidents"
+	// ComputeServiceListApprovalsProcedure is the fully-qualified name of the ComputeService's
+	// ListApprovals RPC.
+	ComputeServiceListApprovalsProcedure = "/compute.v1.ComputeService/ListApprovals"
+	// ComputeServiceResolveApprovalProcedure is the fully-qualified name of the ComputeService's
+	// ResolveApproval RPC.
+	ComputeServiceResolveApprovalProcedure = "/compute.v1.ComputeService/ResolveApproval"
+	// ComputeServiceCreatePreviewProcedure is the fully-qualified name of the ComputeService's
+	// CreatePreview RPC.
+	ComputeServiceCreatePreviewProcedure = "/compute.v1.ComputeService/CreatePreview"
+	// ComputeServiceListPreviewsProcedure is the fully-qualified name of the ComputeService's
+	// ListPreviews RPC.
+	ComputeServiceListPreviewsProcedure = "/compute.v1.ComputeService/ListPreviews"
+	// ComputeServiceDeletePreviewProcedure is the fully-qualified name of the ComputeService's
+	// DeletePreview RPC.
+	ComputeServiceDeletePreviewProcedure = "/compute.v1.ComputeService/DeletePreview"
 )
 
 // ComputeServiceClient is a client for the compute.v1.ComputeService service.
@@ -137,6 +164,24 @@ type ComputeServiceClient interface {
 	HibernateSandbox(context.Context, *connect.Request[v1.HibernateSandboxRequest]) (*connect.Response[v1.HibernateSandboxResponse], error)
 	// WakeSandbox restores a hibernated sandbox from its hibernate snapshot back to running state.
 	WakeSandbox(context.Context, *connect.Request[v1.WakeSandboxRequest]) (*connect.Response[v1.WakeSandboxResponse], error)
+	// PutSecret stores or updates a Ghost Credential or Canary secret in the host vault.
+	PutSecret(context.Context, *connect.Request[v1.PutSecretRequest]) (*connect.Response[v1.PutSecretResponse], error)
+	// ListSecrets lists stored secret metadata and placeholders without returning raw secret values.
+	ListSecrets(context.Context, *connect.Request[v1.ListSecretsRequest]) (*connect.Response[v1.ListSecretsResponse], error)
+	// DeleteSecret removes a secret from the host vault by name.
+	DeleteSecret(context.Context, *connect.Request[v1.DeleteSecretRequest]) (*connect.Response[v1.DeleteSecretResponse], error)
+	// ListCanaryIncidents lists recorded canary credential leak incidents, optionally filtered by sandbox_id.
+	ListCanaryIncidents(context.Context, *connect.Request[v1.ListCanaryIncidentsRequest]) (*connect.Response[v1.ListCanaryIncidentsResponse], error)
+	// ListApprovals lists pending HITL egress approval requests, optionally filtered by sandbox_id.
+	ListApprovals(context.Context, *connect.Request[v1.ListApprovalsRequest]) (*connect.Response[v1.ListApprovalsResponse], error)
+	// ResolveApproval approves or denies a pending HITL egress approval request.
+	ResolveApproval(context.Context, *connect.Request[v1.ResolveApprovalRequest]) (*connect.Response[v1.ResolveApprovalResponse], error)
+	// CreatePreview registers a preview URL route for a running sandbox port.
+	CreatePreview(context.Context, *connect.Request[v1.CreatePreviewRequest]) (*connect.Response[v1.CreatePreviewResponse], error)
+	// ListPreviews lists persisted preview URL routes, optionally filtered by sandbox_id.
+	ListPreviews(context.Context, *connect.Request[v1.ListPreviewsRequest]) (*connect.Response[v1.ListPreviewsResponse], error)
+	// DeletePreview removes a preview URL route by preview_id.
+	DeletePreview(context.Context, *connect.Request[v1.DeletePreviewRequest]) (*connect.Response[v1.DeletePreviewResponse], error)
 }
 
 // NewComputeServiceClient constructs a client for the compute.v1.ComputeService service. By
@@ -270,6 +315,60 @@ func NewComputeServiceClient(httpClient connect.HTTPClient, baseURL string, opts
 			connect.WithSchema(computeServiceMethods.ByName("WakeSandbox")),
 			connect.WithClientOptions(opts...),
 		),
+		putSecret: connect.NewClient[v1.PutSecretRequest, v1.PutSecretResponse](
+			httpClient,
+			baseURL+ComputeServicePutSecretProcedure,
+			connect.WithSchema(computeServiceMethods.ByName("PutSecret")),
+			connect.WithClientOptions(opts...),
+		),
+		listSecrets: connect.NewClient[v1.ListSecretsRequest, v1.ListSecretsResponse](
+			httpClient,
+			baseURL+ComputeServiceListSecretsProcedure,
+			connect.WithSchema(computeServiceMethods.ByName("ListSecrets")),
+			connect.WithClientOptions(opts...),
+		),
+		deleteSecret: connect.NewClient[v1.DeleteSecretRequest, v1.DeleteSecretResponse](
+			httpClient,
+			baseURL+ComputeServiceDeleteSecretProcedure,
+			connect.WithSchema(computeServiceMethods.ByName("DeleteSecret")),
+			connect.WithClientOptions(opts...),
+		),
+		listCanaryIncidents: connect.NewClient[v1.ListCanaryIncidentsRequest, v1.ListCanaryIncidentsResponse](
+			httpClient,
+			baseURL+ComputeServiceListCanaryIncidentsProcedure,
+			connect.WithSchema(computeServiceMethods.ByName("ListCanaryIncidents")),
+			connect.WithClientOptions(opts...),
+		),
+		listApprovals: connect.NewClient[v1.ListApprovalsRequest, v1.ListApprovalsResponse](
+			httpClient,
+			baseURL+ComputeServiceListApprovalsProcedure,
+			connect.WithSchema(computeServiceMethods.ByName("ListApprovals")),
+			connect.WithClientOptions(opts...),
+		),
+		resolveApproval: connect.NewClient[v1.ResolveApprovalRequest, v1.ResolveApprovalResponse](
+			httpClient,
+			baseURL+ComputeServiceResolveApprovalProcedure,
+			connect.WithSchema(computeServiceMethods.ByName("ResolveApproval")),
+			connect.WithClientOptions(opts...),
+		),
+		createPreview: connect.NewClient[v1.CreatePreviewRequest, v1.CreatePreviewResponse](
+			httpClient,
+			baseURL+ComputeServiceCreatePreviewProcedure,
+			connect.WithSchema(computeServiceMethods.ByName("CreatePreview")),
+			connect.WithClientOptions(opts...),
+		),
+		listPreviews: connect.NewClient[v1.ListPreviewsRequest, v1.ListPreviewsResponse](
+			httpClient,
+			baseURL+ComputeServiceListPreviewsProcedure,
+			connect.WithSchema(computeServiceMethods.ByName("ListPreviews")),
+			connect.WithClientOptions(opts...),
+		),
+		deletePreview: connect.NewClient[v1.DeletePreviewRequest, v1.DeletePreviewResponse](
+			httpClient,
+			baseURL+ComputeServiceDeletePreviewProcedure,
+			connect.WithSchema(computeServiceMethods.ByName("DeletePreview")),
+			connect.WithClientOptions(opts...),
+		),
 	}
 }
 
@@ -295,6 +394,15 @@ type computeServiceClient struct {
 	mergeSandbox             *connect.Client[v1.MergeSandboxRequest, v1.MergeSandboxResponse]
 	hibernateSandbox         *connect.Client[v1.HibernateSandboxRequest, v1.HibernateSandboxResponse]
 	wakeSandbox              *connect.Client[v1.WakeSandboxRequest, v1.WakeSandboxResponse]
+	putSecret                *connect.Client[v1.PutSecretRequest, v1.PutSecretResponse]
+	listSecrets              *connect.Client[v1.ListSecretsRequest, v1.ListSecretsResponse]
+	deleteSecret             *connect.Client[v1.DeleteSecretRequest, v1.DeleteSecretResponse]
+	listCanaryIncidents      *connect.Client[v1.ListCanaryIncidentsRequest, v1.ListCanaryIncidentsResponse]
+	listApprovals            *connect.Client[v1.ListApprovalsRequest, v1.ListApprovalsResponse]
+	resolveApproval          *connect.Client[v1.ResolveApprovalRequest, v1.ResolveApprovalResponse]
+	createPreview            *connect.Client[v1.CreatePreviewRequest, v1.CreatePreviewResponse]
+	listPreviews             *connect.Client[v1.ListPreviewsRequest, v1.ListPreviewsResponse]
+	deletePreview            *connect.Client[v1.DeletePreviewRequest, v1.DeletePreviewResponse]
 }
 
 // CreateSandbox calls compute.v1.ComputeService.CreateSandbox.
@@ -397,6 +505,51 @@ func (c *computeServiceClient) WakeSandbox(ctx context.Context, req *connect.Req
 	return c.wakeSandbox.CallUnary(ctx, req)
 }
 
+// PutSecret calls compute.v1.ComputeService.PutSecret.
+func (c *computeServiceClient) PutSecret(ctx context.Context, req *connect.Request[v1.PutSecretRequest]) (*connect.Response[v1.PutSecretResponse], error) {
+	return c.putSecret.CallUnary(ctx, req)
+}
+
+// ListSecrets calls compute.v1.ComputeService.ListSecrets.
+func (c *computeServiceClient) ListSecrets(ctx context.Context, req *connect.Request[v1.ListSecretsRequest]) (*connect.Response[v1.ListSecretsResponse], error) {
+	return c.listSecrets.CallUnary(ctx, req)
+}
+
+// DeleteSecret calls compute.v1.ComputeService.DeleteSecret.
+func (c *computeServiceClient) DeleteSecret(ctx context.Context, req *connect.Request[v1.DeleteSecretRequest]) (*connect.Response[v1.DeleteSecretResponse], error) {
+	return c.deleteSecret.CallUnary(ctx, req)
+}
+
+// ListCanaryIncidents calls compute.v1.ComputeService.ListCanaryIncidents.
+func (c *computeServiceClient) ListCanaryIncidents(ctx context.Context, req *connect.Request[v1.ListCanaryIncidentsRequest]) (*connect.Response[v1.ListCanaryIncidentsResponse], error) {
+	return c.listCanaryIncidents.CallUnary(ctx, req)
+}
+
+// ListApprovals calls compute.v1.ComputeService.ListApprovals.
+func (c *computeServiceClient) ListApprovals(ctx context.Context, req *connect.Request[v1.ListApprovalsRequest]) (*connect.Response[v1.ListApprovalsResponse], error) {
+	return c.listApprovals.CallUnary(ctx, req)
+}
+
+// ResolveApproval calls compute.v1.ComputeService.ResolveApproval.
+func (c *computeServiceClient) ResolveApproval(ctx context.Context, req *connect.Request[v1.ResolveApprovalRequest]) (*connect.Response[v1.ResolveApprovalResponse], error) {
+	return c.resolveApproval.CallUnary(ctx, req)
+}
+
+// CreatePreview calls compute.v1.ComputeService.CreatePreview.
+func (c *computeServiceClient) CreatePreview(ctx context.Context, req *connect.Request[v1.CreatePreviewRequest]) (*connect.Response[v1.CreatePreviewResponse], error) {
+	return c.createPreview.CallUnary(ctx, req)
+}
+
+// ListPreviews calls compute.v1.ComputeService.ListPreviews.
+func (c *computeServiceClient) ListPreviews(ctx context.Context, req *connect.Request[v1.ListPreviewsRequest]) (*connect.Response[v1.ListPreviewsResponse], error) {
+	return c.listPreviews.CallUnary(ctx, req)
+}
+
+// DeletePreview calls compute.v1.ComputeService.DeletePreview.
+func (c *computeServiceClient) DeletePreview(ctx context.Context, req *connect.Request[v1.DeletePreviewRequest]) (*connect.Response[v1.DeletePreviewResponse], error) {
+	return c.deletePreview.CallUnary(ctx, req)
+}
+
 // ComputeServiceHandler is an implementation of the compute.v1.ComputeService service.
 type ComputeServiceHandler interface {
 	// CreateSandbox provisions and boots a new Firecracker sandbox bound to rootfs and workspace disks.
@@ -439,6 +592,24 @@ type ComputeServiceHandler interface {
 	HibernateSandbox(context.Context, *connect.Request[v1.HibernateSandboxRequest]) (*connect.Response[v1.HibernateSandboxResponse], error)
 	// WakeSandbox restores a hibernated sandbox from its hibernate snapshot back to running state.
 	WakeSandbox(context.Context, *connect.Request[v1.WakeSandboxRequest]) (*connect.Response[v1.WakeSandboxResponse], error)
+	// PutSecret stores or updates a Ghost Credential or Canary secret in the host vault.
+	PutSecret(context.Context, *connect.Request[v1.PutSecretRequest]) (*connect.Response[v1.PutSecretResponse], error)
+	// ListSecrets lists stored secret metadata and placeholders without returning raw secret values.
+	ListSecrets(context.Context, *connect.Request[v1.ListSecretsRequest]) (*connect.Response[v1.ListSecretsResponse], error)
+	// DeleteSecret removes a secret from the host vault by name.
+	DeleteSecret(context.Context, *connect.Request[v1.DeleteSecretRequest]) (*connect.Response[v1.DeleteSecretResponse], error)
+	// ListCanaryIncidents lists recorded canary credential leak incidents, optionally filtered by sandbox_id.
+	ListCanaryIncidents(context.Context, *connect.Request[v1.ListCanaryIncidentsRequest]) (*connect.Response[v1.ListCanaryIncidentsResponse], error)
+	// ListApprovals lists pending HITL egress approval requests, optionally filtered by sandbox_id.
+	ListApprovals(context.Context, *connect.Request[v1.ListApprovalsRequest]) (*connect.Response[v1.ListApprovalsResponse], error)
+	// ResolveApproval approves or denies a pending HITL egress approval request.
+	ResolveApproval(context.Context, *connect.Request[v1.ResolveApprovalRequest]) (*connect.Response[v1.ResolveApprovalResponse], error)
+	// CreatePreview registers a preview URL route for a running sandbox port.
+	CreatePreview(context.Context, *connect.Request[v1.CreatePreviewRequest]) (*connect.Response[v1.CreatePreviewResponse], error)
+	// ListPreviews lists persisted preview URL routes, optionally filtered by sandbox_id.
+	ListPreviews(context.Context, *connect.Request[v1.ListPreviewsRequest]) (*connect.Response[v1.ListPreviewsResponse], error)
+	// DeletePreview removes a preview URL route by preview_id.
+	DeletePreview(context.Context, *connect.Request[v1.DeletePreviewRequest]) (*connect.Response[v1.DeletePreviewResponse], error)
 }
 
 // NewComputeServiceHandler builds an HTTP handler from the service implementation. It returns the
@@ -568,6 +739,60 @@ func NewComputeServiceHandler(svc ComputeServiceHandler, opts ...connect.Handler
 		connect.WithSchema(computeServiceMethods.ByName("WakeSandbox")),
 		connect.WithHandlerOptions(opts...),
 	)
+	computeServicePutSecretHandler := connect.NewUnaryHandler(
+		ComputeServicePutSecretProcedure,
+		svc.PutSecret,
+		connect.WithSchema(computeServiceMethods.ByName("PutSecret")),
+		connect.WithHandlerOptions(opts...),
+	)
+	computeServiceListSecretsHandler := connect.NewUnaryHandler(
+		ComputeServiceListSecretsProcedure,
+		svc.ListSecrets,
+		connect.WithSchema(computeServiceMethods.ByName("ListSecrets")),
+		connect.WithHandlerOptions(opts...),
+	)
+	computeServiceDeleteSecretHandler := connect.NewUnaryHandler(
+		ComputeServiceDeleteSecretProcedure,
+		svc.DeleteSecret,
+		connect.WithSchema(computeServiceMethods.ByName("DeleteSecret")),
+		connect.WithHandlerOptions(opts...),
+	)
+	computeServiceListCanaryIncidentsHandler := connect.NewUnaryHandler(
+		ComputeServiceListCanaryIncidentsProcedure,
+		svc.ListCanaryIncidents,
+		connect.WithSchema(computeServiceMethods.ByName("ListCanaryIncidents")),
+		connect.WithHandlerOptions(opts...),
+	)
+	computeServiceListApprovalsHandler := connect.NewUnaryHandler(
+		ComputeServiceListApprovalsProcedure,
+		svc.ListApprovals,
+		connect.WithSchema(computeServiceMethods.ByName("ListApprovals")),
+		connect.WithHandlerOptions(opts...),
+	)
+	computeServiceResolveApprovalHandler := connect.NewUnaryHandler(
+		ComputeServiceResolveApprovalProcedure,
+		svc.ResolveApproval,
+		connect.WithSchema(computeServiceMethods.ByName("ResolveApproval")),
+		connect.WithHandlerOptions(opts...),
+	)
+	computeServiceCreatePreviewHandler := connect.NewUnaryHandler(
+		ComputeServiceCreatePreviewProcedure,
+		svc.CreatePreview,
+		connect.WithSchema(computeServiceMethods.ByName("CreatePreview")),
+		connect.WithHandlerOptions(opts...),
+	)
+	computeServiceListPreviewsHandler := connect.NewUnaryHandler(
+		ComputeServiceListPreviewsProcedure,
+		svc.ListPreviews,
+		connect.WithSchema(computeServiceMethods.ByName("ListPreviews")),
+		connect.WithHandlerOptions(opts...),
+	)
+	computeServiceDeletePreviewHandler := connect.NewUnaryHandler(
+		ComputeServiceDeletePreviewProcedure,
+		svc.DeletePreview,
+		connect.WithSchema(computeServiceMethods.ByName("DeletePreview")),
+		connect.WithHandlerOptions(opts...),
+	)
 	return "/compute.v1.ComputeService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case ComputeServiceCreateSandboxProcedure:
@@ -610,6 +835,24 @@ func NewComputeServiceHandler(svc ComputeServiceHandler, opts ...connect.Handler
 			computeServiceHibernateSandboxHandler.ServeHTTP(w, r)
 		case ComputeServiceWakeSandboxProcedure:
 			computeServiceWakeSandboxHandler.ServeHTTP(w, r)
+		case ComputeServicePutSecretProcedure:
+			computeServicePutSecretHandler.ServeHTTP(w, r)
+		case ComputeServiceListSecretsProcedure:
+			computeServiceListSecretsHandler.ServeHTTP(w, r)
+		case ComputeServiceDeleteSecretProcedure:
+			computeServiceDeleteSecretHandler.ServeHTTP(w, r)
+		case ComputeServiceListCanaryIncidentsProcedure:
+			computeServiceListCanaryIncidentsHandler.ServeHTTP(w, r)
+		case ComputeServiceListApprovalsProcedure:
+			computeServiceListApprovalsHandler.ServeHTTP(w, r)
+		case ComputeServiceResolveApprovalProcedure:
+			computeServiceResolveApprovalHandler.ServeHTTP(w, r)
+		case ComputeServiceCreatePreviewProcedure:
+			computeServiceCreatePreviewHandler.ServeHTTP(w, r)
+		case ComputeServiceListPreviewsProcedure:
+			computeServiceListPreviewsHandler.ServeHTTP(w, r)
+		case ComputeServiceDeletePreviewProcedure:
+			computeServiceDeletePreviewHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -697,4 +940,40 @@ func (UnimplementedComputeServiceHandler) HibernateSandbox(context.Context, *con
 
 func (UnimplementedComputeServiceHandler) WakeSandbox(context.Context, *connect.Request[v1.WakeSandboxRequest]) (*connect.Response[v1.WakeSandboxResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("compute.v1.ComputeService.WakeSandbox is not implemented"))
+}
+
+func (UnimplementedComputeServiceHandler) PutSecret(context.Context, *connect.Request[v1.PutSecretRequest]) (*connect.Response[v1.PutSecretResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("compute.v1.ComputeService.PutSecret is not implemented"))
+}
+
+func (UnimplementedComputeServiceHandler) ListSecrets(context.Context, *connect.Request[v1.ListSecretsRequest]) (*connect.Response[v1.ListSecretsResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("compute.v1.ComputeService.ListSecrets is not implemented"))
+}
+
+func (UnimplementedComputeServiceHandler) DeleteSecret(context.Context, *connect.Request[v1.DeleteSecretRequest]) (*connect.Response[v1.DeleteSecretResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("compute.v1.ComputeService.DeleteSecret is not implemented"))
+}
+
+func (UnimplementedComputeServiceHandler) ListCanaryIncidents(context.Context, *connect.Request[v1.ListCanaryIncidentsRequest]) (*connect.Response[v1.ListCanaryIncidentsResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("compute.v1.ComputeService.ListCanaryIncidents is not implemented"))
+}
+
+func (UnimplementedComputeServiceHandler) ListApprovals(context.Context, *connect.Request[v1.ListApprovalsRequest]) (*connect.Response[v1.ListApprovalsResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("compute.v1.ComputeService.ListApprovals is not implemented"))
+}
+
+func (UnimplementedComputeServiceHandler) ResolveApproval(context.Context, *connect.Request[v1.ResolveApprovalRequest]) (*connect.Response[v1.ResolveApprovalResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("compute.v1.ComputeService.ResolveApproval is not implemented"))
+}
+
+func (UnimplementedComputeServiceHandler) CreatePreview(context.Context, *connect.Request[v1.CreatePreviewRequest]) (*connect.Response[v1.CreatePreviewResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("compute.v1.ComputeService.CreatePreview is not implemented"))
+}
+
+func (UnimplementedComputeServiceHandler) ListPreviews(context.Context, *connect.Request[v1.ListPreviewsRequest]) (*connect.Response[v1.ListPreviewsResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("compute.v1.ComputeService.ListPreviews is not implemented"))
+}
+
+func (UnimplementedComputeServiceHandler) DeletePreview(context.Context, *connect.Request[v1.DeletePreviewRequest]) (*connect.Response[v1.DeletePreviewResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("compute.v1.ComputeService.DeletePreview is not implemented"))
 }

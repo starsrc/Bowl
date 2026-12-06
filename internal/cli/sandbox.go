@@ -24,26 +24,30 @@ const (
 )
 
 type sandboxJSON struct {
-	SandboxID           string              `json:"sandbox_id"`
-	SandboxInstanceUID  string              `json:"sandbox_instance_uid"`
-	State               string              `json:"state"`
-	RootFSDiskID        string              `json:"rootfs_disk_id"`
-	RootFSBranch        string              `json:"rootfs_branch"`
-	OwnsRootFSDisk      bool                `json:"owns_rootfs_disk"`
-	WorkspaceDiskID     string              `json:"workspace_disk_id"`
-	WorkspaceBranch     string              `json:"workspace_branch"`
-	OwnsWorkspaceDisk   bool                `json:"owns_workspace_disk"`
-	JailerUID           uint32              `json:"jailer_uid"`
-	JailerGID           uint32              `json:"jailer_gid"`
-	UblkDevID           *int32              `json:"ublk_dev_id,omitempty"`
-	VMPID               int32               `json:"vm_pid"`
-	CreatedAt           string              `json:"created_at,omitempty"`
-	UpdatedAt           string              `json:"updated_at,omitempty"`
-	LastError           string              `json:"last_error,omitempty"`
-	HibernateSnapshotID string              `json:"hibernate_snapshot_id,omitempty"`
-	SourceSnapshotID    string              `json:"source_snapshot_id,omitempty"`
-	ParentSandboxID     string              `json:"parent_sandbox_id,omitempty"`
-	Network             *sandboxNetworkJSON `json:"network,omitempty"`
+	SandboxID           string               `json:"sandbox_id"`
+	SandboxInstanceUID  string               `json:"sandbox_instance_uid"`
+	State               string               `json:"state"`
+	RootFSDiskID        string               `json:"rootfs_disk_id"`
+	RootFSBranch        string               `json:"rootfs_branch"`
+	OwnsRootFSDisk      bool                 `json:"owns_rootfs_disk"`
+	WorkspaceDiskID     string               `json:"workspace_disk_id"`
+	WorkspaceBranch     string               `json:"workspace_branch"`
+	OwnsWorkspaceDisk   bool                 `json:"owns_workspace_disk"`
+	JailerUID           uint32               `json:"jailer_uid"`
+	JailerGID           uint32               `json:"jailer_gid"`
+	UblkDevID           *int32               `json:"ublk_dev_id,omitempty"`
+	VMPID               int32                `json:"vm_pid"`
+	CreatedAt           string               `json:"created_at,omitempty"`
+	UpdatedAt           string               `json:"updated_at,omitempty"`
+	LastError           string               `json:"last_error,omitempty"`
+	HibernateSnapshotID string               `json:"hibernate_snapshot_id,omitempty"`
+	SourceSnapshotID    string               `json:"source_snapshot_id,omitempty"`
+	ParentSandboxID     string               `json:"parent_sandbox_id,omitempty"`
+	Network             *sandboxNetworkJSON  `json:"network,omitempty"`
+	SecretNames         []string             `json:"secret_names,omitempty"`
+	MITMEnabled         bool                 `json:"mitm_enabled,omitempty"`
+	TraceEnabled        bool                 `json:"trace_enabled,omitempty"`
+	CanaryIncidents     []canaryIncidentJSON `json:"canary_incidents,omitempty"`
 }
 
 type sandboxListJSON struct {
@@ -191,6 +195,10 @@ func toSandboxJSON(sb *computev1.Sandbox) sandboxJSON {
 		SourceSnapshotID:    sb.GetSourceSnapshotId(),
 		ParentSandboxID:     sb.GetParentSandboxId(),
 		Network:             toSandboxNetworkJSON(sb.GetNetwork()),
+		SecretNames:         append([]string(nil), sb.GetSecretNames()...),
+		MITMEnabled:         sb.GetMitmEnabled(),
+		TraceEnabled:        sb.GetTraceEnabled(),
+		CanaryIncidents:     toCanaryIncidentJSONList(sb.GetCanaryIncidents()),
 	}
 }
 
@@ -203,6 +211,7 @@ func printSandboxDetail(w io.Writer, sb *computev1.Sandbox) {
 	fmt.Fprintf(w, "Workspace Disk: %s (branch=%s owned=%t)\n", sj.WorkspaceDiskID, sj.WorkspaceBranch, sj.OwnsWorkspaceDisk)
 	fmt.Fprintf(w, "VM PID:         %d\n", sj.VMPID)
 	printSandboxNetworkDetail(w, sj.Network)
+	printSandboxSecurityDetail(w, &sj)
 	if sj.UblkDevID != nil {
 		fmt.Fprintf(w, "Ublk Dev ID:    %d\n", *sj.UblkDevID)
 	}
@@ -296,7 +305,10 @@ func hasOtherNotFoundResource(lowerMsg string) bool {
 		strings.Contains(lowerMsg, "process") ||
 		strings.Contains(lowerMsg, "disk") ||
 		strings.Contains(lowerMsg, "branch") ||
-		strings.Contains(lowerMsg, "commit")
+		strings.Contains(lowerMsg, "commit") ||
+		strings.Contains(lowerMsg, "secret") ||
+		strings.Contains(lowerMsg, "approval") ||
+		strings.Contains(lowerMsg, "preview")
 }
 
 func mapComputeRPCError(err error, op, sandboxID string) *cliExitError {
@@ -415,6 +427,10 @@ func newSandboxCmd(rt *cliRuntime, rootOpts *rootOptions) *cobra.Command {
 		newSandboxMergeCmd(rt, rootOpts),
 		newSandboxHibernateCmd(rt, rootOpts),
 		newSandboxWakeCmd(rt, rootOpts),
+		newSandboxSecretCmd(rt, rootOpts),
+		newSandboxApprovalCmd(rt, rootOpts),
+		newSandboxCanaryCmd(rt, rootOpts),
+		newSandboxPreviewCmd(rt, rootOpts),
 	)
 	return groupCmd
 }
@@ -430,6 +446,7 @@ func newSandboxCreateCmd(rt *cliRuntime, rootOpts *rootOptions) *cobra.Command {
 		vcpus           uint32
 		memMiB          uint32
 		netFlags        sandboxNetworkFlags
+		secFlags        sandboxSecurityFlags
 	)
 
 	cmd := &cobra.Command{
@@ -475,6 +492,10 @@ func newSandboxCreateCmd(rt *cliRuntime, rootOpts *rootOptions) *cobra.Command {
 			if err != nil {
 				return usageExitErr(err, false)
 			}
+			secretNames, hitlRules, mitmEnabled, traceEnabled, err := secFlags.build()
+			if err != nil {
+				return usageExitErr(err, false)
+			}
 
 			client, exitCode, err := rt.newComputeClient(rootOpts.endpoint, rootOpts.token)
 			if err != nil {
@@ -495,6 +516,10 @@ func newSandboxCreateCmd(rt *cliRuntime, rootOpts *rootOptions) *cobra.Command {
 				MemSizeMib:        memMiB,
 				NetworkMode:       networkMode,
 				EgressPolicy:      egressPolicy,
+				SecretNames:       secretNames,
+				HitlRules:         hitlRules,
+				MitmEnabled:       mitmEnabled,
+				TraceEnabled:      traceEnabled,
 			}
 			resp, rpcErr := client.CreateSandbox(context.Background(), connect.NewRequest(req))
 			if rpcErr != nil {
@@ -525,6 +550,7 @@ func newSandboxCreateCmd(rt *cliRuntime, rootOpts *rootOptions) *cobra.Command {
 	flags.Uint32Var(&vcpus, "vcpus", 0, "Number of vCPUs for the sandbox VM (optional)")
 	flags.Uint32Var(&memMiB, "mem-mib", 0, "Memory size in MiB for the sandbox VM (optional)")
 	netFlags.bindFlags(flags, "none")
+	secFlags.bindFlags(flags)
 	return cmd
 }
 

@@ -48,7 +48,12 @@ type bowldNetworkController struct {
 
 var _ managedNetworkController = (*bowldNetworkController)(nil)
 
-func newBowldNetworkController(ctx context.Context, cfg config.ComputeConfig, logger *slog.Logger) (managedNetworkController, error) {
+func newBowldNetworkControllerWithCallbacks(
+	ctx context.Context,
+	cfg config.ComputeConfig,
+	logger *slog.Logger,
+	callbacks *bowldSecurityCallbacks,
+) (managedNetworkController, error) {
 	netnsName := strings.TrimSpace(cfg.NetworkNetNS())
 	if netnsName == "" {
 		netnsName = bowlvs.DefaultNetNSName
@@ -71,14 +76,27 @@ func newBowldNetworkController(ctx context.Context, cfg config.ComputeConfig, lo
 		return nil, fmt.Errorf("resolve bowld executable for egress supervisor: %w", err)
 	}
 
-	sup, err := egress.NewSupervisor(egress.SupervisorConfig{
+	mitmCA, err := egress.NewEphemeralCA()
+	if err != nil {
+		_ = dp.Close()
+		return nil, fmt.Errorf("create ephemeral mitm ca: %w", err)
+	}
+
+	supCfg := egress.SupervisorConfig{
 		BinaryPath:      exePath,
 		Args:            []string{"egress"},
 		EgressUID:       cfg.EgressUID(),
 		EgressGID:       cfg.EgressGID(),
 		PreBoundSockets: dp.PreBoundSockets(),
+		CA:              mitmCA,
 		Logger:          logger,
-	})
+	}
+	if callbacks != nil {
+		supCfg.OnCanaryLeak = callbacks.handleCanaryLeak
+		supCfg.OnHITLRequest = callbacks.evaluateHITL
+	}
+
+	sup, err := egress.NewSupervisor(supCfg)
 	if err != nil {
 		_ = dp.Close()
 		return nil, fmt.Errorf("create egress supervisor: %w", err)
@@ -166,6 +184,78 @@ func (c *bowldNetworkController) toEgressPolicy(p *sandbox.EgressPolicy) egress.
 	return out
 }
 
+func cloneSandboxSecrets(in []sandbox.BoundSecret) []sandbox.BoundSecret {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]sandbox.BoundSecret, len(in))
+	for i := range in {
+		out[i] = sandbox.BoundSecret{
+			Name:         in[i].Name,
+			Placeholder:  in[i].Placeholder,
+			RealValue:    append([]byte(nil), in[i].RealValue...),
+			AllowedHosts: append([]string(nil), in[i].AllowedHosts...),
+			IsCanary:     in[i].IsCanary,
+		}
+	}
+	return out
+}
+
+func cloneSandboxHITLRules(in []sandbox.HITLRule) []sandbox.HITLRule {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]sandbox.HITLRule, len(in))
+	for i := range in {
+		out[i] = sandbox.HITLRule{
+			DomainPatterns: append([]string(nil), in[i].DomainPatterns...),
+			Action:         in[i].Action,
+			Timeout:        in[i].Timeout,
+		}
+	}
+	return out
+}
+
+func toEgressSecretBindings(in []sandbox.BoundSecret) []egress.SlotSecretBinding {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]egress.SlotSecretBinding, len(in))
+	for i := range in {
+		out[i] = egress.SlotSecretBinding{
+			Name:         in[i].Name,
+			Placeholder:  in[i].Placeholder,
+			RealValue:    append([]byte(nil), in[i].RealValue...),
+			AllowedHosts: append([]string(nil), in[i].AllowedHosts...),
+			IsCanary:     in[i].IsCanary,
+		}
+	}
+	return out
+}
+
+func toEgressHITLRules(in []sandbox.HITLRule) []egress.HITLRule {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]egress.HITLRule, len(in))
+	for i := range in {
+		out[i] = egress.HITLRule{
+			DomainPatterns: append([]string(nil), in[i].DomainPatterns...),
+			Action:         egress.HITLAction(in[i].Action),
+			Timeout:        in[i].Timeout,
+		}
+	}
+	return out
+}
+
+func zeroizeEgressSlotBindings(bindings []egress.SlotBinding) {
+	for i := range bindings {
+		for j := range bindings[i].Secrets {
+			bindings[i].Secrets[j].Zeroize()
+		}
+	}
+}
+
 func (c *bowldNetworkController) Allocate(ctx context.Context, req sandbox.NetworkAllocateRequest) (sandbox.NetworkAllocation, error) {
 	if err := c.Healthy(); err != nil {
 		return sandbox.NetworkAllocation{}, err
@@ -192,6 +282,9 @@ func (c *bowldNetworkController) Allocate(ctx context.Context, req sandbox.Netwo
 		GuestMAC:           net.HardwareAddr(tapAlloc.Slot.GuestMAC[:]).String(),
 		Generation:         c.genSeq.Add(1),
 		EgressPolicy:       req.EgressPolicy.Clone(),
+		Secrets:            cloneSandboxSecrets(req.Secrets),
+		HITLRules:          cloneSandboxHITLRules(req.HITLRules),
+		MITMEnabled:        req.MITMEnabled,
 	}, nil
 }
 
@@ -211,8 +304,12 @@ func (c *bowldNetworkController) BatchRegister(ctx context.Context, allocs []san
 			SandboxInstanceUID: a.SandboxInstanceUID.String(),
 			Generation:         a.Generation,
 			Policy:             c.toEgressPolicy(a.EgressPolicy),
+			Secrets:            toEgressSecretBindings(a.Secrets),
+			HITLRules:          toEgressHITLRules(a.HITLRules),
+			MITMEnabled:        a.MITMEnabled,
 		})
 	}
+	defer zeroizeEgressSlotBindings(bindings)
 	return c.sup.BatchUpsertSlots(ctx, bindings)
 }
 

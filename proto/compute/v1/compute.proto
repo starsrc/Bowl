@@ -69,6 +69,33 @@ service ComputeService {
 
   // WakeSandbox restores a hibernated sandbox from its hibernate snapshot back to running state.
   rpc WakeSandbox(WakeSandboxRequest) returns (WakeSandboxResponse);
+
+  // PutSecret stores or updates a Ghost Credential or Canary secret in the host vault.
+  rpc PutSecret(PutSecretRequest) returns (PutSecretResponse);
+
+  // ListSecrets lists stored secret metadata and placeholders without returning raw secret values.
+  rpc ListSecrets(ListSecretsRequest) returns (ListSecretsResponse);
+
+  // DeleteSecret removes a secret from the host vault by name.
+  rpc DeleteSecret(DeleteSecretRequest) returns (DeleteSecretResponse);
+
+  // ListCanaryIncidents lists recorded canary credential leak incidents, optionally filtered by sandbox_id.
+  rpc ListCanaryIncidents(ListCanaryIncidentsRequest) returns (ListCanaryIncidentsResponse);
+
+  // ListApprovals lists pending HITL egress approval requests, optionally filtered by sandbox_id.
+  rpc ListApprovals(ListApprovalsRequest) returns (ListApprovalsResponse);
+
+  // ResolveApproval approves or denies a pending HITL egress approval request.
+  rpc ResolveApproval(ResolveApprovalRequest) returns (ResolveApprovalResponse);
+
+  // CreatePreview registers a preview URL route for a running sandbox port.
+  rpc CreatePreview(CreatePreviewRequest) returns (CreatePreviewResponse);
+
+  // ListPreviews lists persisted preview URL routes, optionally filtered by sandbox_id.
+  rpc ListPreviews(ListPreviewsRequest) returns (ListPreviewsResponse);
+
+  // DeletePreview removes a preview URL route by preview_id.
+  rpc DeletePreview(DeletePreviewRequest) returns (DeletePreviewResponse);
 }
 
 // SandboxState mirrors the persistent compute-store lifecycle states of a sandbox instance.
@@ -220,6 +247,10 @@ message Sandbox {
   string source_snapshot_id = 18;
   string parent_sandbox_id = 19;
   NetworkStatus network = 20;
+  repeated string secret_names = 21;
+  bool mitm_enabled = 22;
+  bool trace_enabled = 23;
+  repeated CanaryIncident canary_incidents = 24;
 }
 
 // CreateSandboxRequest defines input parameters for CreateSandbox.
@@ -293,6 +324,26 @@ message CreateSandboxRequest {
   uint32 mem_size_mib = 12;
   NetworkMode network_mode = 13 [(buf.validate.field).enum.defined_only = true];
   EgressPolicy egress_policy = 14;
+  repeated string secret_names = 15 [(buf.validate.field).repeated = {
+    max_items: 256
+    unique: true
+    items: {
+      string: {
+        min_len: 1
+        max_bytes: 128
+      }
+      cel: [
+        {
+          id: "create_sandbox_secret_name_safe"
+          message: "secret_names entry cannot contain NUL or '=' characters"
+          expression: "!this.contains('\\x00') && !this.contains('=')"
+        }
+      ]
+    }
+  }];
+  repeated HITLRule hitl_rules = 16 [(buf.validate.field).repeated.max_items = 256];
+  bool mitm_enabled = 17;
+  bool trace_enabled = 18;
 }
 
 // CreateSandboxResponse returns the newly created sandbox metadata.
@@ -1107,3 +1158,306 @@ message WakeSandboxRequest {
 message WakeSandboxResponse {
   Sandbox sandbox = 1;
 }
+
+// PreviewVisibility controls authentication mode for a sandbox preview URL route.
+enum PreviewVisibility {
+  PREVIEW_VISIBILITY_UNSPECIFIED = 0;
+  PREVIEW_VISIBILITY_PRIVATE = 1;
+  PREVIEW_VISIBILITY_TOKEN = 2;
+}
+
+// HITLRule defines a human-in-the-loop egress approval rule for matching destination domains.
+message HITLRule {
+  repeated string domain_patterns = 1 [(buf.validate.field).repeated = {
+    max_items: 256
+    items: {
+      string: {
+        min_len: 1
+        max_bytes: 255
+      }
+      cel: [
+        {
+          id: "hitl_rule_domain_pattern_no_nul"
+          message: "domain_patterns entry cannot contain NUL byte"
+          expression: "!this.contains('\\x00')"
+        }
+      ]
+    }
+  }];
+  string action = 2 [(buf.validate.field).string = {
+    in: [
+      "",
+      "deny",
+      "wait"
+    ]
+  }];
+  uint32 timeout_ms = 3 [(buf.validate.field).uint32.lte = 3600000];
+}
+
+// SecretInfo describes non-sensitive metadata and the Ghost Credential placeholder of a stored secret.
+message SecretInfo {
+  string name = 1;
+  string placeholder = 2;
+  repeated string allowed_hosts = 3;
+  string format = 4;
+  bool is_canary = 5;
+  google.protobuf.Timestamp created_at = 6;
+  google.protobuf.Timestamp updated_at = 7;
+}
+
+// PutSecretRequest stores or updates a secret in the host vault.
+message PutSecretRequest {
+  option (buf.validate.message).cel = {
+    id: "put_secret_value_required_for_non_canary"
+    message: "value is required unless is_canary is true or format is canary"
+    expression: "this.is_canary || this.format == 'canary' || this.value != ''"
+  };
+
+  string name = 1 [
+    (buf.validate.field).string = {
+      min_len: 1
+      max_bytes: 128
+    },
+    (buf.validate.field).cel = {
+      id: "put_secret_name_safe"
+      message: "secret name cannot contain NUL or '=' characters"
+      expression: "!this.contains('\\x00') && !this.contains('=')"
+    }
+  ];
+
+  string value = 2 [
+    (buf.validate.field).string.max_bytes = 65536,
+    (buf.validate.field).cel = {
+      id: "put_secret_value_no_nul"
+      message: "secret value cannot contain NUL byte"
+      expression: "!this.contains('\\x00')"
+    }
+  ];
+
+  repeated string allowed_hosts = 3 [(buf.validate.field).repeated = {
+    max_items: 256
+    items: {
+      string: {
+        min_len: 1
+        max_bytes: 255
+      }
+      cel: [
+        {
+          id: "put_secret_allowed_host_no_nul"
+          message: "allowed_hosts entry cannot contain NUL byte"
+          expression: "!this.contains('\\x00')"
+        }
+      ]
+    }
+  }];
+
+  string format = 4 [(buf.validate.field).string = {
+    in: [
+      "",
+      "generic",
+      "openai",
+      "github",
+      "aws",
+      "canary"
+    ]
+  }];
+
+  bool is_canary = 5;
+}
+
+// PutSecretResponse returns the stored secret metadata without its raw value.
+message PutSecretResponse {
+  SecretInfo secret = 1;
+}
+
+// ListSecretsRequest requests metadata for all secrets stored in the host vault.
+message ListSecretsRequest {}
+
+// ListSecretsResponse returns metadata for all secrets without raw secret values.
+message ListSecretsResponse {
+  repeated SecretInfo secrets = 1;
+}
+
+// DeleteSecretRequest identifies a secret to remove from the host vault.
+message DeleteSecretRequest {
+  string name = 1 [
+    (buf.validate.field).string = {
+      min_len: 1
+      max_bytes: 128
+    },
+    (buf.validate.field).cel = {
+      id: "delete_secret_name_safe"
+      message: "secret name cannot contain NUL or '=' characters"
+      expression: "!this.contains('\\x00') && !this.contains('=')"
+    }
+  ];
+}
+
+// DeleteSecretResponse acknowledges secret deletion.
+message DeleteSecretResponse {}
+
+// CanaryIncident records a detected canary or unauthorized secret egress attempt and its forensic snapshot.
+message CanaryIncident {
+  string incident_id = 1;
+  string sandbox_id = 2;
+  string sandbox_instance_uid = 3;
+  string secret_name = 4;
+  string target_host = 5;
+  string forensic_snapshot_id = 6;
+  google.protobuf.Timestamp detected_at = 7;
+}
+
+// ListCanaryIncidentsRequest lists canary leak incidents with an optional sandbox_id filter.
+message ListCanaryIncidentsRequest {
+  string sandbox_id = 1 [
+    (buf.validate.field).string.max_bytes = 128,
+    (buf.validate.field).cel = {
+      id: "list_canary_incidents_sandbox_id_no_nul"
+      message: "sandbox_id cannot contain NUL byte"
+      expression: "!this.contains('\\x00')"
+    }
+  ];
+}
+
+// ListCanaryIncidentsResponse returns matching canary leak incidents.
+message ListCanaryIncidentsResponse {
+  repeated CanaryIncident incidents = 1;
+}
+
+// PendingApproval describes a human-in-the-loop egress approval request and its resolution state.
+message PendingApproval {
+  string approval_id = 1;
+  string sandbox_id = 2;
+  string sandbox_instance_uid = 3;
+  string target_host = 4;
+  uint32 port = 5;
+  string method = 6;
+  string path = 7;
+  string status = 8;
+  string reason = 9;
+  google.protobuf.Timestamp created_at = 10;
+  google.protobuf.Timestamp expires_at = 11;
+  google.protobuf.Timestamp resolved_at = 12;
+}
+
+// ListApprovalsRequest lists pending HITL egress approval requests with an optional sandbox_id filter.
+message ListApprovalsRequest {
+  string sandbox_id = 1 [
+    (buf.validate.field).string.max_bytes = 128,
+    (buf.validate.field).cel = {
+      id: "list_approvals_sandbox_id_no_nul"
+      message: "sandbox_id cannot contain NUL byte"
+      expression: "!this.contains('\\x00')"
+    }
+  ];
+}
+
+// ListApprovalsResponse returns matching pending HITL approval requests.
+message ListApprovalsResponse {
+  repeated PendingApproval approvals = 1;
+}
+
+// ResolveApprovalRequest approves or denies a pending HITL approval request.
+message ResolveApprovalRequest {
+  string approval_id = 1 [
+    (buf.validate.field).string = {
+      min_len: 1
+      max_bytes: 128
+    },
+    (buf.validate.field).cel = {
+      id: "resolve_approval_id_no_nul"
+      message: "approval_id cannot contain NUL byte"
+      expression: "!this.contains('\\x00')"
+    }
+  ];
+
+  bool approved = 2;
+
+  string reason = 3 [
+    (buf.validate.field).string.max_bytes = 1024,
+    (buf.validate.field).cel = {
+      id: "resolve_approval_reason_no_nul"
+      message: "reason cannot contain NUL byte"
+      expression: "!this.contains('\\x00')"
+    }
+  ];
+}
+
+// ResolveApprovalResponse returns the resolved HITL approval record.
+message ResolveApprovalResponse {
+  PendingApproval approval = 1;
+}
+
+// PreviewRoute describes a registered sandbox preview URL route bound to a live sandbox instance UID.
+message PreviewRoute {
+  string preview_id = 1;
+  string sandbox_id = 2;
+  string sandbox_instance_uid = 3;
+  uint32 port = 4;
+  PreviewVisibility visibility = 5;
+  string token = 6;
+  string url = 7;
+  google.protobuf.Timestamp created_at = 8;
+}
+
+// CreatePreviewRequest registers a preview URL route for a running sandbox port.
+message CreatePreviewRequest {
+  string sandbox_id = 1 [
+    (buf.validate.field).string = {
+      min_len: 1
+      max_bytes: 128
+    },
+    (buf.validate.field).cel = {
+      id: "create_preview_sandbox_id_safe"
+      message: "sandbox_id cannot contain NUL or slash characters"
+      expression: "!this.contains('\\x00') && !this.contains('/')"
+    }
+  ];
+
+  uint32 port = 2 [(buf.validate.field).uint32 = {
+    gte: 1
+    lte: 65535
+  }];
+
+  PreviewVisibility visibility = 3 [(buf.validate.field).enum.defined_only = true];
+}
+
+// CreatePreviewResponse returns the newly registered preview URL route.
+message CreatePreviewResponse {
+  PreviewRoute preview = 1;
+}
+
+// ListPreviewsRequest lists registered preview URL routes with an optional sandbox_id filter.
+message ListPreviewsRequest {
+  string sandbox_id = 1 [
+    (buf.validate.field).string.max_bytes = 128,
+    (buf.validate.field).cel = {
+      id: "list_previews_sandbox_id_no_nul"
+      message: "sandbox_id cannot contain NUL byte"
+      expression: "!this.contains('\\x00')"
+    }
+  ];
+}
+
+// ListPreviewsResponse returns matching preview URL routes.
+message ListPreviewsResponse {
+  repeated PreviewRoute previews = 1;
+}
+
+// DeletePreviewRequest identifies a preview URL route to delete.
+message DeletePreviewRequest {
+  string preview_id = 1 [
+    (buf.validate.field).string = {
+      min_len: 1
+      max_bytes: 128
+    },
+    (buf.validate.field).cel = {
+      id: "delete_preview_id_no_nul"
+      message: "preview_id cannot contain NUL byte"
+      expression: "!this.contains('\\x00')"
+    }
+  ];
+}
+
+// DeletePreviewResponse acknowledges preview URL route deletion.
+message DeletePreviewResponse {}

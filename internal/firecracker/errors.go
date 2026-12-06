@@ -19,4 +19,6 @@ var (
 	ErrForbiddenBootArgs        = errors.New("firecracker: secrets or grant tokens are forbidden in kernel boot_args")
 	ErrAPISocketTimeout         = errors.New("firecracker: timed out waiting for api socket")
 	ErrVMExitedEarly            = errors.New("firecracker: vm process exited before api became ready")
+	ErrUnsafeSnapshotArtifact   = errors.New("firecracker: unsafe snapshot artifact (symlink or non-regular file)")
+	ErrCrossDeviceLink          = errors.New("firecracker: cross-device link (EXDEV) forbidden during restore staging")
 )

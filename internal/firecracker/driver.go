@@ -17,12 +17,13 @@ import (
 )
 
 const (
-	defaultAPISocketTimeout      = 5 * time.Second
-	defaultAPISocketPollInterval = 15 * time.Millisecond
-	defaultStopTimeout           = 3 * time.Second
-	defaultStopPollInterval      = 15 * time.Millisecond
-	defaultGracefulWait          = 2 * time.Second
-	maxProcessStderrCapture      = 4096
+	defaultAPISocketTimeout             = 5 * time.Second
+	defaultAPISocketPollInterval        = 15 * time.Millisecond
+	defaultRestoreAPISocketPollInterval = 1 * time.Millisecond
+	defaultStopTimeout                  = 3 * time.Second
+	defaultStopPollInterval             = 15 * time.Millisecond
+	defaultGracefulWait                 = 2 * time.Second
+	maxProcessStderrCapture             = 4096
 )
 
 type ProcessHandle interface {
@@ -179,28 +180,40 @@ func (m *managedProcess) waitContext(ctx context.Context, timeout time.Duration)
 	}
 }
 
+type preflightCacheKey struct {
+	firecrackerBin    string
+	cpuTemplatePolicy string
+}
+
 type DriverOptions struct {
-	Probe                 HostProbe
-	ProcessStarter        ProcessStarter
-	ChrootPreparer        ChrootPreparer
-	CgroupRoot            string
-	KillPID               func(pid int) error
-	APISocketTimeout      time.Duration
-	APISocketPollInterval time.Duration
-	StopTimeout           time.Duration
-	StopPollInterval      time.Duration
+	Probe                        HostProbe
+	ProcessStarter               ProcessStarter
+	ChrootPreparer               ChrootPreparer
+	RestoreChrootPreparer        RestoreChrootPreparer
+	CgroupRoot                   string
+	KillPID                      func(pid int) error
+	APISocketTimeout             time.Duration
+	APISocketPollInterval        time.Duration
+	RestoreAPISocketPollInterval time.Duration
+	StopTimeout                  time.Duration
+	StopPollInterval             time.Duration
 }
 
 type Driver struct {
-	probe                 HostProbe
-	processStarter        ProcessStarter
-	chrootPreparer        ChrootPreparer
-	cgroupRoot            string
-	killPID               func(pid int) error
-	apiSocketTimeout      time.Duration
-	apiSocketPollInterval time.Duration
-	stopTimeout           time.Duration
-	stopPollInterval      time.Duration
+	probe                        HostProbe
+	processStarter               ProcessStarter
+	chrootPreparer               ChrootPreparer
+	restoreChrootPreparer        RestoreChrootPreparer
+	cgroupRoot                   string
+	killPID                      func(pid int) error
+	apiSocketTimeout             time.Duration
+	apiSocketPollInterval        time.Duration
+	restoreAPISocketPollInterval time.Duration
+	stopTimeout                  time.Duration
+	stopPollInterval             time.Duration
+
+	preflightMu    sync.Mutex
+	preflightCache map[preflightCacheKey]PreflightReport
 }
 
 func NewDriver(opts DriverOptions) *Driver {
@@ -212,6 +225,14 @@ func NewDriver(opts DriverOptions) *Driver {
 	preparer := opts.ChrootPreparer
 	if preparer == nil {
 		preparer = defaultChrootPreparer()
+	}
+	restorePreparer := opts.RestoreChrootPreparer
+	if restorePreparer == nil {
+		if rp, ok := preparer.(RestoreChrootPreparer); ok {
+			restorePreparer = rp
+		} else {
+			restorePreparer = defaultRestoreChrootPreparer()
+		}
 	}
 	cgroupRoot := strings.TrimSpace(opts.CgroupRoot)
 	if cgroupRoot == "" {
@@ -229,6 +250,10 @@ func NewDriver(opts DriverOptions) *Driver {
 	if apiPoll <= 0 {
 		apiPoll = defaultAPISocketPollInterval
 	}
+	restoreAPIPoll := opts.RestoreAPISocketPollInterval
+	if restoreAPIPoll <= 0 {
+		restoreAPIPoll = defaultRestoreAPISocketPollInterval
+	}
 	stopTimeout := opts.StopTimeout
 	if stopTimeout <= 0 {
 		stopTimeout = defaultStopTimeout
@@ -238,20 +263,46 @@ func NewDriver(opts DriverOptions) *Driver {
 		stopPoll = defaultStopPollInterval
 	}
 	return &Driver{
-		probe:                 probe,
-		processStarter:        starter,
-		chrootPreparer:        preparer,
-		cgroupRoot:            filepath.Clean(cgroupRoot),
-		killPID:               killPID,
-		apiSocketTimeout:      apiTimeout,
-		apiSocketPollInterval: apiPoll,
-		stopTimeout:           stopTimeout,
-		stopPollInterval:      stopPoll,
+		probe:                        probe,
+		processStarter:               starter,
+		chrootPreparer:               preparer,
+		restoreChrootPreparer:        restorePreparer,
+		cgroupRoot:                   filepath.Clean(cgroupRoot),
+		killPID:                      killPID,
+		apiSocketTimeout:             apiTimeout,
+		apiSocketPollInterval:        apiPoll,
+		restoreAPISocketPollInterval: restoreAPIPoll,
+		stopTimeout:                  stopTimeout,
+		stopPollInterval:             stopPoll,
+		preflightCache:               make(map[preflightCacheKey]PreflightReport),
 	}
 }
 
 func (d *Driver) Preflight(ctx context.Context, req PreflightRequest) (PreflightReport, error) {
 	return RunPreflight(ctx, req, d.probe)
+}
+
+func (d *Driver) cachedPreflight(ctx context.Context, req PreflightRequest) (PreflightReport, error) {
+	key := preflightCacheKey{
+		firecrackerBin:    filepath.Clean(strings.TrimSpace(req.FirecrackerBin)),
+		cpuTemplatePolicy: strings.TrimSpace(req.CPUTemplatePolicy),
+	}
+	d.preflightMu.Lock()
+	if cached, ok := d.preflightCache[key]; ok {
+		d.preflightMu.Unlock()
+		return cached, nil
+	}
+	d.preflightMu.Unlock()
+
+	report, err := RunPreflight(ctx, req, d.probe)
+	if err != nil {
+		return PreflightReport{}, err
+	}
+
+	d.preflightMu.Lock()
+	d.preflightCache[key] = report
+	d.preflightMu.Unlock()
+	return report, nil
 }
 
 func (d *Driver) Start(ctx context.Context, spec VMSpec) (*VM, error) {
@@ -271,10 +322,10 @@ func (d *Driver) Start(ctx context.Context, spec VMSpec) (*VM, error) {
 		return nil, err
 	}
 
-	report, err := RunPreflight(ctx, PreflightRequest{
+	report, err := d.cachedPreflight(ctx, PreflightRequest{
 		FirecrackerBin:    spec.FirecrackerBin,
 		CPUTemplatePolicy: spec.CPUTemplatePolicy,
-	}, d.probe)
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -301,7 +352,7 @@ func (d *Driver) Start(ctx context.Context, spec VMSpec) (*VM, error) {
 		return failWithCleanup(fmt.Errorf("%w: isolate vm pid %d: %w", ErrSchedCoreUnavailable, mp.pid(), schedErr))
 	}
 
-	if sockErr := d.waitForAPISocket(ctx, layout.HostAPISocketPath, mp); sockErr != nil {
+	if sockErr := d.waitForAPISocket(ctx, layout.HostAPISocketPath, mp, d.apiSocketPollInterval); sockErr != nil {
 		return failWithCleanup(sockErr)
 	}
 
@@ -326,14 +377,120 @@ func (d *Driver) Start(ctx context.Context, spec VMSpec) (*VM, error) {
 	}, nil
 }
 
-func (d *Driver) configureAndBootVM(
-	ctx context.Context,
-	client *Client,
-	spec VMSpec,
-	layout ChrootLayout,
-	mountMode string,
-	cpuTemplate string,
-) error {
+func (d *Driver) Restore(ctx context.Context, spec RestoreSpec) (*VM, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	validated, err := validateRestoreSpec(spec)
+	if err != nil {
+		return nil, err
+	}
+	mountMode := validated.mountMode
+	memBackend := validated.memBackend
+	jailerArgs, err := BuildRestoreJailerArgs(spec)
+	if err != nil {
+		return nil, err
+	}
+	layout, err := ComputeRestoreChrootLayout(spec, d.cgroupRoot)
+	if err != nil {
+		return nil, err
+	}
+
+	report, err := d.cachedPreflight(ctx, PreflightRequest{
+		FirecrackerBin:    spec.FirecrackerBin,
+		CPUTemplatePolicy: spec.CPUTemplatePolicy,
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	if prepErr := d.restoreChrootPreparer.PrepareRestore(ctx, spec, layout); prepErr != nil {
+		cleanupErr := d.cleanupArtifacts(context.Background(), spec.ChrootBaseDir, layout.ChrootLayout, nil, nil)
+		return nil, errors.Join(fmt.Errorf("prepare restore jailer chroot: %w", prepErr), cleanupErr)
+	}
+
+	if spec.PrepareUFFD != nil {
+		if uffdErr := spec.PrepareUFFD(ctx, layout); uffdErr != nil {
+			cleanupErr := d.cleanupArtifacts(context.Background(), spec.ChrootBaseDir, layout.ChrootLayout, nil, nil)
+			return nil, errors.Join(fmt.Errorf("prepare restore uffd socket: %w", uffdErr), cleanupErr)
+		}
+	}
+
+	procHandle, err := d.processStarter.Start(ctx, filepath.Clean(strings.TrimSpace(spec.JailerBin)), jailerArgs)
+	if err != nil {
+		cleanupErr := d.cleanupArtifacts(context.Background(), spec.ChrootBaseDir, layout.ChrootLayout, nil, nil)
+		return nil, errors.Join(fmt.Errorf("start restore jailer process: %w", err), cleanupErr)
+	}
+	mp := newManagedProcess(procHandle)
+
+	var client *Client
+	failWithCleanup := func(restoreErr error) (*VM, error) {
+		cleanupErr := d.cleanupArtifacts(context.Background(), spec.ChrootBaseDir, layout.ChrootLayout, mp, client)
+		return nil, errors.Join(restoreErr, cleanupErr)
+	}
+
+	if schedErr := d.probe.IsolateCoreSched(mp.pid()); schedErr != nil {
+		return failWithCleanup(fmt.Errorf("%w: isolate restored vm pid %d: %w", ErrSchedCoreUnavailable, mp.pid(), schedErr))
+	}
+
+	if sockErr := d.waitForAPISocket(ctx, layout.HostAPISocketPath, mp, d.restoreAPISocketPollInterval); sockErr != nil {
+		return failWithCleanup(sockErr)
+	}
+
+	client, err = NewClient(layout.HostAPISocketPath)
+	if err != nil {
+		return failWithCleanup(err)
+	}
+
+	if verErr := d.verifyRuntimeVersion(ctx, client); verErr != nil {
+		return failWithCleanup(verErr)
+	}
+
+	backendPath := layout.ChrootUFFDSocketPath
+	if memBackend == MemBackendFile {
+		backendPath = layout.ChrootMemFilePath
+	}
+
+	loadResume := spec.ResumeVM && len(spec.DrivePatches) == 0
+	if loadErr := client.PutSnapshotLoad(ctx, SnapshotLoadParams{
+		SnapshotPath: layout.ChrootVMStatePath,
+		MemBackend: MemBackend{
+			BackendType: memBackend,
+			BackendPath: backendPath,
+		},
+		TrackDirtyPages: spec.TrackDirtyPages,
+		ResumeVM:        loadResume,
+		SharedMemory:    spec.SharedMemory,
+	}); loadErr != nil {
+		return failWithCleanup(loadErr)
+	}
+
+	if len(spec.DrivePatches) > 0 {
+		for _, patch := range spec.DrivePatches {
+			if patchErr := client.PatchDrive(ctx, patch); patchErr != nil {
+				return failWithCleanup(patchErr)
+			}
+		}
+		if spec.ResumeVM {
+			if resumeErr := client.PatchVM(ctx, VMStateResumed); resumeErr != nil {
+				return failWithCleanup(resumeErr)
+			}
+		}
+	}
+
+	return &VM{
+		id:                  spec.VMID,
+		chrootBaseDir:       filepath.Clean(strings.TrimSpace(spec.ChrootBaseDir)),
+		layout:              layout.ChrootLayout,
+		mountMode:           mountMode,
+		resolvedCPUTemplate: report.CPUTemplate,
+		proc:                mp,
+		client:              client,
+		driver:              d,
+	}, nil
+}
+
+func (d *Driver) verifyRuntimeVersion(ctx context.Context, client *Client) error {
 	verInfo, err := client.GetVersion(ctx)
 	if err != nil {
 		return fmt.Errorf("query firecracker runtime version: %w", err)
@@ -350,13 +507,28 @@ func (d *Driver) configureAndBootVM(
 			MinFirecrackerVersion.String(),
 		)
 	}
+	return nil
+}
+
+func (d *Driver) configureAndBootVM(
+	ctx context.Context,
+	client *Client,
+	spec VMSpec,
+	layout ChrootLayout,
+	mountMode string,
+	cpuTemplate string,
+) error {
+	if err := d.verifyRuntimeVersion(ctx, client); err != nil {
+		return err
+	}
 
 	if err := client.PutMachineConfig(ctx, MachineConfig{
-		VCPUCount:    spec.VCPUs,
-		MemSizeMiB:   spec.MemSizeMiB,
-		SMT:          spec.SMT,
-		CPUTemplate:  cpuTemplate,
-		SharedMemory: spec.SharedMemory,
+		VCPUCount:       spec.VCPUs,
+		MemSizeMiB:      spec.MemSizeMiB,
+		SMT:             spec.SMT,
+		CPUTemplate:     cpuTemplate,
+		TrackDirtyPages: spec.TrackDirtyPages,
+		SharedMemory:    spec.SharedMemory,
 	}); err != nil {
 		return err
 	}
@@ -408,13 +580,19 @@ func (d *Driver) configureAndBootVM(
 		return err
 	}
 
+	if spec.EnableEntropy {
+		if err := client.PutEntropy(ctx); err != nil {
+			return err
+		}
+	}
+
 	if err := client.PutAction(ctx, ActionInstanceStart); err != nil {
 		return err
 	}
 	return nil
 }
 
-func (d *Driver) waitForAPISocket(ctx context.Context, socketPath string, mp *managedProcess) error {
+func (d *Driver) waitForAPISocket(ctx context.Context, socketPath string, mp *managedProcess, pollInterval time.Duration) error {
 	deadline := time.Now().Add(d.apiSocketTimeout)
 	for {
 		select {
@@ -428,7 +606,7 @@ func (d *Driver) waitForAPISocket(ctx context.Context, socketPath string, mp *ma
 		default:
 		}
 
-		dialer := net.Dialer{Timeout: d.apiSocketPollInterval}
+		dialer := net.Dialer{Timeout: pollInterval}
 		conn, dialErr := dialer.DialContext(ctx, "unix", socketPath)
 		if dialErr == nil {
 			_ = conn.Close()
@@ -438,7 +616,7 @@ func (d *Driver) waitForAPISocket(ctx context.Context, socketPath string, mp *ma
 			return fmt.Errorf("%w: socket %q not ready within %s (%w)", ErrAPISocketTimeout, socketPath, d.apiSocketTimeout, dialErr)
 		}
 
-		timer := time.NewTimer(d.apiSocketPollInterval)
+		timer := time.NewTimer(pollInterval)
 		select {
 		case <-mp.done:
 			timer.Stop()

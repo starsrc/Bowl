@@ -44,7 +44,39 @@ type VMSpec struct {
 	VCPUs                int
 	MemSizeMiB           int
 	SMT                  bool
+	TrackDirtyPages      bool
+	EnableEntropy        bool
 	GuestCID             uint32
+	CgroupCPUMax         string
+	CgroupMemoryMaxBytes uint64
+	CgroupPIDsMax        uint64
+	SharedMemory         bool
+	VhostUserDevices     []string
+	ExtraFirecrackerArgs []string
+}
+
+type RestoreSpec struct {
+	VMID                 string
+	FirecrackerBin       string
+	JailerBin            string
+	UID                  uint32
+	GID                  uint32
+	ChrootBaseDir        string
+	ParentCgroup         string
+	BaseEROFSPath        string
+	BaseMountMode        string
+	RootFSDevicePath     string
+	CPUTemplatePolicy    string
+	VCPUs                int
+	MemSizeMiB           int
+	VMStatePath          string
+	MemBackendType       string
+	MemFilePath          string
+	IsDiffSnapshot       bool
+	TrackDirtyPages      bool
+	ResumeVM             bool
+	DrivePatches         []DrivePatch
+	PrepareUFFD          func(ctx context.Context, layout RestoreChrootLayout) error
 	CgroupCPUMax         string
 	CgroupMemoryMaxBytes uint64
 	CgroupPIDsMax        uint64
@@ -72,6 +104,16 @@ type ChrootLayout struct {
 	HostCgroupPath      string
 }
 
+type RestoreChrootLayout struct {
+	ChrootLayout
+	HostVMStatePath      string
+	ChrootVMStatePath    string
+	HostMemFilePath      string
+	ChrootMemFilePath    string
+	HostUFFDSocketPath   string
+	ChrootUFFDSocketPath string
+}
+
 type ChrootPreparer interface {
 	Prepare(ctx context.Context, spec VMSpec, layout ChrootLayout) error
 }
@@ -79,6 +121,16 @@ type ChrootPreparer interface {
 type ChrootPreparerFunc func(ctx context.Context, spec VMSpec, layout ChrootLayout) error
 
 func (f ChrootPreparerFunc) Prepare(ctx context.Context, spec VMSpec, layout ChrootLayout) error {
+	return f(ctx, spec, layout)
+}
+
+type RestoreChrootPreparer interface {
+	PrepareRestore(ctx context.Context, spec RestoreSpec, layout RestoreChrootLayout) error
+}
+
+type RestoreChrootPreparerFunc func(ctx context.Context, spec RestoreSpec, layout RestoreChrootLayout) error
+
+func (f RestoreChrootPreparerFunc) PrepareRestore(ctx context.Context, spec RestoreSpec, layout RestoreChrootLayout) error {
 	return f(ctx, spec, layout)
 }
 
@@ -260,36 +312,223 @@ func ComputeChrootLayout(spec VMSpec, cgroupRoot string) (ChrootLayout, error) {
 	return layout, nil
 }
 
-func BuildJailerArgs(spec VMSpec) ([]string, error) {
-	if _, err := validateVMSpec(spec); err != nil {
-		return nil, err
+func NormalizeMemBackendType(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return MemBackendUffd, nil
 	}
-	fcBin := filepath.Clean(strings.TrimSpace(spec.FirecrackerBin))
-	chrootBase := filepath.Clean(strings.TrimSpace(spec.ChrootBaseDir))
+	if containsVhostUserToken(trimmed) {
+		return "", fmt.Errorf("%w: mem_backend %q", ErrForbiddenVhostUser, raw)
+	}
+	if containsSharedMemoryToken(trimmed) {
+		return "", fmt.Errorf("%w: mem_backend %q", ErrForbiddenSharedMemory, raw)
+	}
+	switch trimmed {
+	case MemBackendUffd, MemBackendFile:
+		return trimmed, nil
+	default:
+		return "", fmt.Errorf("%w: unsupported mem_backend %q (allowed: %q, %q)", ErrInvalidSpec, raw, MemBackendUffd, MemBackendFile)
+	}
+}
+
+type validatedRestoreSpec struct {
+	mountMode  string
+	memBackend string
+}
+
+func validateRestoreSpec(spec RestoreSpec) (validatedRestoreSpec, error) {
+	if spec.SharedMemory {
+		return validatedRestoreSpec{}, fmt.Errorf("%w: restore spec enables shared memory", ErrForbiddenSharedMemory)
+	}
+	if len(spec.VhostUserDevices) > 0 {
+		return validatedRestoreSpec{}, fmt.Errorf("%w: restore spec requested %d vhost-user device(s)", ErrForbiddenVhostUser, len(spec.VhostUserDevices))
+	}
+	for _, arg := range spec.ExtraFirecrackerArgs {
+		if containsVhostUserToken(arg) {
+			return validatedRestoreSpec{}, fmt.Errorf("%w: extra firecracker arg %q", ErrForbiddenVhostUser, arg)
+		}
+		if containsSharedMemoryToken(arg) {
+			return validatedRestoreSpec{}, fmt.Errorf("%w: extra firecracker arg %q", ErrForbiddenSharedMemory, arg)
+		}
+		if strings.Contains(arg, "\x00") {
+			return validatedRestoreSpec{}, fmt.Errorf("%w: extra firecracker arg contains NUL byte", ErrInvalidSpec)
+		}
+	}
+	if err := validateVMID(spec.VMID); err != nil {
+		return validatedRestoreSpec{}, err
+	}
+	if _, err := validateRequiredAbsPath("firecracker_bin", spec.FirecrackerBin); err != nil {
+		return validatedRestoreSpec{}, err
+	}
+	if _, err := validateRequiredAbsPath("jailer_bin", spec.JailerBin); err != nil {
+		return validatedRestoreSpec{}, err
+	}
+	if _, err := validateRequiredAbsPath("chroot_base_dir", spec.ChrootBaseDir); err != nil {
+		return validatedRestoreSpec{}, err
+	}
+	if _, err := validateRequiredAbsPath("base_erofs_path", spec.BaseEROFSPath); err != nil {
+		return validatedRestoreSpec{}, err
+	}
+	if _, err := validateRequiredAbsPath("rootfs_device_path", spec.RootFSDevicePath); err != nil {
+		return validatedRestoreSpec{}, err
+	}
+	if _, err := validateDestArtifactPath("vmstate_path", spec.VMStatePath); err != nil {
+		return validatedRestoreSpec{}, err
+	}
+	if _, err := validateParentCgroup(spec.ParentCgroup); err != nil {
+		return validatedRestoreSpec{}, err
+	}
+	if spec.UID == 0 {
+		return validatedRestoreSpec{}, fmt.Errorf("%w: jailer uid must be > 0", ErrInvalidSpec)
+	}
+	if spec.GID == 0 {
+		return validatedRestoreSpec{}, fmt.Errorf("%w: jailer gid must be > 0", ErrInvalidSpec)
+	}
+	if spec.VCPUs <= 0 {
+		return validatedRestoreSpec{}, fmt.Errorf("%w: vcpus must be positive, got %d", ErrInvalidSpec, spec.VCPUs)
+	}
+	if spec.MemSizeMiB <= 0 {
+		return validatedRestoreSpec{}, fmt.Errorf("%w: mem_size_mib must be positive, got %d", ErrInvalidSpec, spec.MemSizeMiB)
+	}
+	if strings.ContainsAny(spec.CgroupCPUMax, "\x00\r\n") {
+		return validatedRestoreSpec{}, fmt.Errorf("%w: cgroup cpu.max must not contain NUL or newline characters", ErrInvalidSpec)
+	}
+	mountMode, err := NormalizeBaseMountMode(spec.BaseMountMode)
+	if err != nil {
+		return validatedRestoreSpec{}, err
+	}
+	memBackend, err := NormalizeMemBackendType(spec.MemBackendType)
+	if err != nil {
+		return validatedRestoreSpec{}, err
+	}
+	switch memBackend {
+	case MemBackendFile:
+		if spec.IsDiffSnapshot {
+			return validatedRestoreSpec{}, fmt.Errorf("%w: File memory backend supports single-layer Full snapshots only; use Uffd for Diff snapshots", ErrInvalidSpec)
+		}
+		if _, err := validateDestArtifactPath("mem_file_path", spec.MemFilePath); err != nil {
+			return validatedRestoreSpec{}, err
+		}
+	case MemBackendUffd:
+		if strings.TrimSpace(spec.MemFilePath) != "" {
+			if _, err := validateDestArtifactPath("mem_file_path", spec.MemFilePath); err != nil {
+				return validatedRestoreSpec{}, err
+			}
+		}
+	}
+	for _, patch := range spec.DrivePatches {
+		if err := validateDeviceID("drive", patch.DriveID); err != nil {
+			return validatedRestoreSpec{}, err
+		}
+		if _, err := validateAPIPathField("drive path_on_host", patch.PathOnHost); err != nil {
+			return validatedRestoreSpec{}, err
+		}
+	}
+	return validatedRestoreSpec{mountMode: mountMode, memBackend: memBackend}, nil
+}
+
+func ComputeRestoreChrootLayout(spec RestoreSpec, cgroupRoot string) (RestoreChrootLayout, error) {
+	if err := validateVMID(spec.VMID); err != nil {
+		return RestoreChrootLayout{}, err
+	}
+	fcBin, err := validateRequiredAbsPath("firecracker_bin", spec.FirecrackerBin)
+	if err != nil {
+		return RestoreChrootLayout{}, err
+	}
+	chrootBase, err := validateRequiredAbsPath("chroot_base_dir", spec.ChrootBaseDir)
+	if err != nil {
+		return RestoreChrootLayout{}, err
+	}
 	parentCgroup, err := validateParentCgroup(spec.ParentCgroup)
+	if err != nil {
+		return RestoreChrootLayout{}, err
+	}
+	memBackend, err := NormalizeMemBackendType(spec.MemBackendType)
+	if err != nil {
+		return RestoreChrootLayout{}, err
+	}
+
+	resolvedCgroupRoot := strings.TrimSpace(cgroupRoot)
+	if resolvedCgroupRoot == "" {
+		resolvedCgroupRoot = DefaultCgroupRoot
+	}
+	resolvedCgroupRoot = filepath.Clean(resolvedCgroupRoot)
+
+	chrootDir := filepath.Join(chrootBase, filepath.Base(fcBin), spec.VMID)
+	rootDir := filepath.Join(chrootDir, "root")
+	relCgroup := path.Join(parentCgroup, spec.VMID)
+
+	layout := RestoreChrootLayout{
+		ChrootLayout: ChrootLayout{
+			ChrootDir:           chrootDir,
+			RootDir:             rootDir,
+			HostAPISocketPath:   filepath.Join(rootDir, "run", "firecracker.socket"),
+			ChrootAPISocketPath: DefaultAPISocketChrootPath,
+			HostVsockUDSPath:    filepath.Join(rootDir, "v.sock"),
+			ChrootVsockUDSPath:  DefaultVsockChrootPath,
+			HostBaseEROFSPath:   filepath.Join(rootDir, "base.erofs"),
+			ChrootBaseEROFSPath: DefaultBaseEROFSChrootPath,
+			HostRootFSPath:      filepath.Join(rootDir, "rootfs.blk"),
+			ChrootRootFSPath:    DefaultRootFSChrootPath,
+			RelativeCgroupPath:  relCgroup,
+			HostCgroupPath:      filepath.Join(resolvedCgroupRoot, filepath.FromSlash(relCgroup)),
+		},
+		HostVMStatePath:   filepath.Join(rootDir, "snapshot.vmstate"),
+		ChrootVMStatePath: DefaultSnapshotVMStateChrootPath,
+	}
+	switch memBackend {
+	case MemBackendUffd:
+		layout.HostUFFDSocketPath = filepath.Join(rootDir, "run", "uffd.sock")
+		layout.ChrootUFFDSocketPath = DefaultUFFDSocketChrootPath
+	case MemBackendFile:
+		layout.HostMemFilePath = filepath.Join(rootDir, "snapshot.mem")
+		layout.ChrootMemFilePath = DefaultSnapshotMemChrootPath
+	}
+	return layout, nil
+}
+
+type jailerArgsInput struct {
+	vmID                 string
+	firecrackerBin       string
+	uid                  uint32
+	gid                  uint32
+	chrootBaseDir        string
+	parentCgroup         string
+	vcpus                int
+	memSizeMiB           int
+	cgroupCPUMax         string
+	cgroupMemoryMaxBytes uint64
+	cgroupPIDsMax        uint64
+	extraFirecrackerArgs []string
+}
+
+func buildJailerArgsCore(in jailerArgsInput) ([]string, error) {
+	fcBin := filepath.Clean(strings.TrimSpace(in.firecrackerBin))
+	chrootBase := filepath.Clean(strings.TrimSpace(in.chrootBaseDir))
+	parentCgroup, err := validateParentCgroup(in.parentCgroup)
 	if err != nil {
 		return nil, err
 	}
 
-	cpuMax := strings.TrimSpace(spec.CgroupCPUMax)
+	cpuMax := strings.TrimSpace(in.cgroupCPUMax)
 	if cpuMax == "" {
-		quota := uint64(spec.VCPUs) * DefaultCPUPeriodMicros
+		quota := uint64(in.vcpus) * DefaultCPUPeriodMicros
 		cpuMax = fmt.Sprintf("%d %d", quota, DefaultCPUPeriodMicros)
 	}
-	memMaxBytes := spec.CgroupMemoryMaxBytes
+	memMaxBytes := in.cgroupMemoryMaxBytes
 	if memMaxBytes == 0 {
-		memMaxBytes = uint64(spec.MemSizeMiB+DefaultMemoryOverheadMiB) * 1024 * 1024
+		memMaxBytes = uint64(in.memSizeMiB+DefaultMemoryOverheadMiB) * 1024 * 1024
 	}
-	pidsMax := spec.CgroupPIDsMax
+	pidsMax := in.cgroupPIDsMax
 	if pidsMax == 0 {
 		pidsMax = DefaultPIDsMax
 	}
 
 	args := []string{
-		"--id", spec.VMID,
+		"--id", in.vmID,
 		"--exec-file", fcBin,
-		"--uid", strconv.FormatUint(uint64(spec.UID), 10),
-		"--gid", strconv.FormatUint(uint64(spec.GID), 10),
+		"--uid", strconv.FormatUint(uint64(in.uid), 10),
+		"--gid", strconv.FormatUint(uint64(in.gid), 10),
 		"--chroot-base-dir", chrootBase,
 		"--cgroup-version", "2",
 		"--parent-cgroup", parentCgroup,
@@ -299,8 +538,48 @@ func BuildJailerArgs(spec VMSpec) ([]string, error) {
 		"--",
 		"--api-sock", DefaultAPISocketChrootPath,
 	}
-	if len(spec.ExtraFirecrackerArgs) > 0 {
-		args = append(args, spec.ExtraFirecrackerArgs...)
+	if len(in.extraFirecrackerArgs) > 0 {
+		args = append(args, in.extraFirecrackerArgs...)
 	}
 	return args, nil
+}
+
+func BuildJailerArgs(spec VMSpec) ([]string, error) {
+	if _, err := validateVMSpec(spec); err != nil {
+		return nil, err
+	}
+	return buildJailerArgsCore(jailerArgsInput{
+		vmID:                 spec.VMID,
+		firecrackerBin:       spec.FirecrackerBin,
+		uid:                  spec.UID,
+		gid:                  spec.GID,
+		chrootBaseDir:        spec.ChrootBaseDir,
+		parentCgroup:         spec.ParentCgroup,
+		vcpus:                spec.VCPUs,
+		memSizeMiB:           spec.MemSizeMiB,
+		cgroupCPUMax:         spec.CgroupCPUMax,
+		cgroupMemoryMaxBytes: spec.CgroupMemoryMaxBytes,
+		cgroupPIDsMax:        spec.CgroupPIDsMax,
+		extraFirecrackerArgs: spec.ExtraFirecrackerArgs,
+	})
+}
+
+func BuildRestoreJailerArgs(spec RestoreSpec) ([]string, error) {
+	if _, err := validateRestoreSpec(spec); err != nil {
+		return nil, err
+	}
+	return buildJailerArgsCore(jailerArgsInput{
+		vmID:                 spec.VMID,
+		firecrackerBin:       spec.FirecrackerBin,
+		uid:                  spec.UID,
+		gid:                  spec.GID,
+		chrootBaseDir:        spec.ChrootBaseDir,
+		parentCgroup:         spec.ParentCgroup,
+		vcpus:                spec.VCPUs,
+		memSizeMiB:           spec.MemSizeMiB,
+		cgroupCPUMax:         spec.CgroupCPUMax,
+		cgroupMemoryMaxBytes: spec.CgroupMemoryMaxBytes,
+		cgroupPIDsMax:        spec.CgroupPIDsMax,
+		extraFirecrackerArgs: spec.ExtraFirecrackerArgs,
+	})
 }

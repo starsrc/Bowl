@@ -57,7 +57,7 @@ func BuildChildSysProcAttr(uid, gid uint32) *syscall.SysProcAttr {
 	}
 }
 
-func spawnPlatformChild(_ context.Context, cfg SupervisorConfig) (ChildProcess, net.Conn, error) {
+func spawnPlatformChild(_ context.Context, cfg SupervisorConfig) (proc ChildProcess, ipcConn, eventConn net.Conn, err error) {
 	binPath := strings.TrimSpace(cfg.BinaryPath)
 	if binPath == "" {
 		binPath = "/proc/self/exe"
@@ -65,7 +65,7 @@ func spawnPlatformChild(_ context.Context, cfg SupervisorConfig) (ChildProcess, 
 
 	preboundFiles, err := cfg.PreBoundSockets.ExtraFiles()
 	if err != nil {
-		return nil, nil, fmt.Errorf("dup pre-bound sockets: %w", err)
+		return nil, nil, nil, fmt.Errorf("dup pre-bound sockets: %w", err)
 	}
 	closeExtra := func(files []*os.File) {
 		for _, f := range files {
@@ -78,21 +78,39 @@ func spawnPlatformChild(_ context.Context, cfg SupervisorConfig) (ChildProcess, 
 	fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
 	if err != nil {
 		closeExtra(preboundFiles)
-		return nil, nil, fmt.Errorf("socketpair for egress ipc: %w", err)
+		return nil, nil, nil, fmt.Errorf("socketpair for egress ipc: %w", err)
 	}
 	if _, fcntlErr := unix.FcntlInt(uintptr(fds[1]), unix.F_SETFD, 0); fcntlErr != nil {
 		_ = unix.Close(fds[0])
 		_ = unix.Close(fds[1])
 		closeExtra(preboundFiles)
-		return nil, nil, fmt.Errorf("clear cloexec on child ipc fd: %w", fcntlErr)
+		return nil, nil, nil, fmt.Errorf("clear cloexec on child ipc fd: %w", fcntlErr)
+	}
+
+	evFDs, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		_ = unix.Close(fds[0])
+		_ = unix.Close(fds[1])
+		closeExtra(preboundFiles)
+		return nil, nil, nil, fmt.Errorf("socketpair for egress events: %w", err)
+	}
+	if _, fcntlErr := unix.FcntlInt(uintptr(evFDs[1]), unix.F_SETFD, 0); fcntlErr != nil {
+		_ = unix.Close(evFDs[0])
+		_ = unix.Close(evFDs[1])
+		_ = unix.Close(fds[0])
+		_ = unix.Close(fds[1])
+		closeExtra(preboundFiles)
+		return nil, nil, nil, fmt.Errorf("clear cloexec on child event fd: %w", fcntlErr)
 	}
 
 	parentIPCFile := os.NewFile(uintptr(fds[0]), "egress-ipc-parent")
 	childIPCFile := os.NewFile(uintptr(fds[1]), "egress-ipc-child")
+	parentEventFile := os.NewFile(uintptr(evFDs[0]), "egress-event-parent")
+	childEventFile := os.NewFile(uintptr(evFDs[1]), "egress-event-child")
 
-	extraFiles := make([]*os.File, 0, len(preboundFiles)+1)
+	extraFiles := make([]*os.File, 0, len(preboundFiles)+2)
 	extraFiles = append(extraFiles, preboundFiles...)
-	extraFiles = append(extraFiles, childIPCFile)
+	extraFiles = append(extraFiles, childIPCFile, childEventFile)
 
 	cmd := exec.Command(binPath, cfg.Args...)
 	cmd.ExtraFiles = extraFiles
@@ -107,17 +125,28 @@ func spawnPlatformChild(_ context.Context, cfg SupervisorConfig) (ChildProcess, 
 	if startErr := cmd.Start(); startErr != nil {
 		closeExtra(extraFiles)
 		_ = parentIPCFile.Close()
-		return nil, nil, fmt.Errorf("start egress child %s: %w", binPath, startErr)
+		_ = parentEventFile.Close()
+		return nil, nil, nil, fmt.Errorf("start egress child %s: %w", binPath, startErr)
 	}
 	closeExtra(extraFiles)
 
 	parentConn, err := net.FileConn(parentIPCFile)
 	_ = parentIPCFile.Close()
 	if err != nil {
+		_ = parentEventFile.Close()
 		_ = cmd.Process.Kill()
 		_ = cmd.Wait()
-		return nil, nil, fmt.Errorf("wrap parent ipc socket: %w", err)
+		return nil, nil, nil, fmt.Errorf("wrap parent ipc socket: %w", err)
 	}
 
-	return &osChildProcess{cmd: cmd}, parentConn, nil
+	parentEventConn, err := net.FileConn(parentEventFile)
+	_ = parentEventFile.Close()
+	if err != nil {
+		_ = parentConn.Close()
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		return nil, nil, nil, fmt.Errorf("wrap parent event socket: %w", err)
+	}
+
+	return &osChildProcess{cmd: cmd}, parentConn, parentEventConn, nil
 }

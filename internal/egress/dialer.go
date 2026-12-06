@@ -20,6 +20,12 @@ type UpstreamDialer interface {
 	DialContext(ctx context.Context, network, address string) (net.Conn, error)
 }
 
+type UpstreamDialerFunc func(ctx context.Context, network, address string) (net.Conn, error)
+
+func (f UpstreamDialerFunc) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
+	return f(ctx, network, address)
+}
+
 type SmokescreenDialerOptions struct {
 	Resolver        Resolver
 	BaseDialContext func(ctx context.Context, network, address string) (net.Conn, error)

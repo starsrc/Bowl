@@ -7,6 +7,6 @@ import (
 	"net"
 )
 
-func spawnPlatformChild(_ context.Context, _ SupervisorConfig) (ChildProcess, net.Conn, error) {
-	return nil, nil, ErrUnsupportedPlatform
+func spawnPlatformChild(_ context.Context, _ SupervisorConfig) (proc ChildProcess, ipcConn, eventConn net.Conn, err error) {
+	return nil, nil, nil, ErrUnsupportedPlatform
 }

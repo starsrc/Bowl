@@ -297,6 +297,8 @@ linters:
               desc: "internal/api/httpauth 必须保持无业务依赖的共享鉴权叶包"
             - pkg: "github.com/starsrc/bowl/internal/api/compute"
               desc: "internal/api/httpauth 必须保持无业务依赖的共享鉴权叶包"
+            - pkg: "github.com/starsrc/bowl/internal/api/preview"
+              desc: "internal/api/httpauth 必须保持无业务依赖的共享鉴权叶包"
             - pkg: "github.com/starsrc/bowl/internal/disk"
               desc: "internal/api/httpauth 禁止依赖 internal/disk"
             - pkg: "github.com/starsrc/bowl/internal/sandbox"
@@ -307,6 +309,8 @@ linters:
           deny:
             - pkg: "github.com/starsrc/bowl/internal/api/compute"
               desc: "internal/api/storage 与 internal/api/compute 必须保持无环平级关系"
+            - pkg: "github.com/starsrc/bowl/internal/api/preview"
+              desc: "internal/api/storage 与 internal/api/preview 必须保持无环平级关系"
             - pkg: "github.com/starsrc/bowl/internal/sandbox"
               desc: "internal/api/storage 禁止依赖 internal/sandbox"
             - pkg: "github.com/starsrc/bowl/internal/bowlvs"
@@ -320,12 +324,44 @@ linters:
           deny:
             - pkg: "os/exec"
               desc: "internal/bowlvs 必须为纯 Go 实现，禁止通过 os/exec 调用 ip/tc/clang 等外部命令"
+        egress_isolation:
+          files:
+            - "**/internal/egress/**"
+          deny:
+            - pkg: "github.com/starsrc/bowl/internal/sandbox"
+              desc: "internal/egress 禁止反向依赖 internal/sandbox"
+            - pkg: "github.com/starsrc/bowl/internal/computestore"
+              desc: "internal/egress 禁止依赖 internal/computestore"
+            - pkg: "github.com/starsrc/bowl/internal/api"
+              desc: "internal/egress 禁止反向依赖 internal/api"
+            - pkg: "github.com/starsrc/bowl/internal/disk"
+              desc: "internal/egress 禁止依赖 internal/disk"
+            - pkg: "github.com/starsrc/bowl/gen/go"
+              desc: "internal/egress 必须保持 proto-free，禁止依赖 gen/go"
+            - pkg: "github.com/cockroachdb/pebble"
+              desc: "internal/egress 禁止依赖 Pebble"
         api_compute_storage_acyclic:
           files:
             - "**/internal/api/compute/**"
           deny:
             - pkg: "github.com/starsrc/bowl/internal/api/storage"
               desc: "internal/api/compute 与 internal/api/storage 必须保持无环平级关系"
+            - pkg: "github.com/starsrc/bowl/internal/api/preview"
+              desc: "internal/api/compute 与 internal/api/preview 必须保持无环平级关系"
+        api_preview_acyclic:
+          files:
+            - "**/internal/api/preview/**"
+          deny:
+            - pkg: "github.com/starsrc/bowl/internal/api/storage"
+              desc: "internal/api/preview 与 internal/api/storage 必须保持无环平级关系"
+            - pkg: "github.com/starsrc/bowl/internal/api/compute"
+              desc: "internal/api/preview 与 internal/api/compute 必须保持无环平级关系"
+            - pkg: "github.com/starsrc/bowl/internal/egress"
+              desc: "internal/api/preview 禁止依赖 internal/egress"
+            - pkg: "github.com/starsrc/bowl/internal/bowlvs"
+              desc: "internal/api/preview 禁止依赖 internal/bowlvs"
+            - pkg: "github.com/starsrc/bowl/internal/disk"
+              desc: "internal/api/preview 禁止依赖 internal/disk"
     errcheck:
       check-type-assertions: true
     forbidigo:

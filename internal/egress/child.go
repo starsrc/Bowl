@@ -17,6 +17,7 @@ type ChildConfig struct {
 	UDPv4DNSFD  int
 	UDPv6DNSFD  int
 	IPCFD       int
+	EventFD     int
 	Resolver    Resolver
 	ConnHandler ConnHandler
 	SandboxFn   func() error
@@ -30,6 +31,7 @@ func DefaultChildConfig() ChildConfig {
 		UDPv4DNSFD: ChildFDUDPv4DNS,
 		UDPv6DNSFD: ChildFDUDPv6DNS,
 		IPCFD:      ChildFDIPC,
+		EventFD:    ChildFDEvent,
 	}
 }
 
@@ -77,16 +79,37 @@ func RunChild(ctx context.Context, cfg ChildConfig) error {
 	}
 	defer func() { _ = ipcConn.Close() }()
 
+	var eventDispatcher EventDispatcher
+	if cfg.EventFD > 0 {
+		eventConn, evErr := fileConnFromFD(cfg.EventFD, "egress-events")
+		if evErr != nil {
+			return fmt.Errorf("adopt event fd %d: %w", cfg.EventFD, evErr)
+		}
+		evClient := NewEventClient(eventConn)
+		defer func() {
+			_ = evClient.Close()
+		}()
+		eventDispatcher = evClient
+	}
+
 	table := NewSlotTable(SlotTableOptions{})
 	defer table.CloseAllFlows()
 
 	dialer := NewSmokescreenDialer(SmokescreenDialerOptions{
 		Resolver: cfg.Resolver,
 	})
+	connHandler := cfg.ConnHandler
+	if connHandler == nil {
+		connHandler = NewMITMConnHandler(MITMHandlerOptions{
+			CASource: table.CA,
+			Events:   eventDispatcher,
+			Logger:   logger,
+		})
+	}
 	tcpProxy := NewTCPProxy(TCPProxyOptions{
 		Slots:       table,
 		Dialer:      dialer,
-		ConnHandler: cfg.ConnHandler,
+		ConnHandler: connHandler,
 		Logger:      logger,
 	})
 	dnsSrv := NewDNSServer(DNSServerOptions{

@@ -174,6 +174,9 @@ func LoadWithOptions(opts LoadOptions, filenames ...string) (*Config, error) {
 		if strings.TrimSpace(cfg.Compute.SnapshotDirVal) == "" {
 			cfg.Compute.SnapshotDirVal = cfg.Compute.ResolvedSnapshotDir(cfg.Meta.DataDir())
 		}
+		if strings.TrimSpace(cfg.Compute.VaultPathVal) == "" {
+			cfg.Compute.VaultPathVal = cfg.Compute.ResolvedVaultPath(cfg.Meta.DataDir())
+		}
 	}
 
 	if opts.AllowInsecureLoopbackDev {

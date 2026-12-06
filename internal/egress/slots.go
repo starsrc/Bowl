@@ -53,15 +53,18 @@ func (b *dnsTokenBucket) allow(now time.Time) bool {
 }
 
 type slotState struct {
-	sandboxUID string
-	generation uint64
-	policy     Policy
-	compiled   *CompiledPolicy
-	addrs      []netip.Addr
-	flows      map[uint64]activeFlow
-	dnsBucket  *dnsTokenBucket
-	dnsCache   map[netip.Addr]string
-	dnsOrder   []netip.Addr
+	sandboxUID  string
+	generation  uint64
+	policy      Policy
+	compiled    *CompiledPolicy
+	secrets     []SlotSecretBinding
+	hitlRules   []HITLRule
+	mitmEnabled bool
+	addrs       []netip.Addr
+	flows       map[uint64]activeFlow
+	dnsBucket   *dnsTokenBucket
+	dnsCache    map[netip.Addr]string
+	dnsOrder    []netip.Addr
 }
 
 type SlotTable struct {
@@ -72,6 +75,7 @@ type SlotTable struct {
 	byAddr          map[netip.Addr]*slotState
 	stats           map[string]*DenialStats
 	statsOrder      []string
+	ca              *MITMCA
 }
 
 func NewSlotTable(opts SlotTableOptions) *SlotTable {
@@ -132,6 +136,15 @@ func (t *SlotTable) UpsertSlot(binding SlotBinding) error {
 	if err != nil {
 		return err
 	}
+	secrets, err := validateAndCloneSecretBindings(binding.Secrets)
+	if err != nil {
+		return err
+	}
+	hitlRules, err := validateAndCloneHITLRules(binding.HITLRules)
+	if err != nil {
+		zeroizeSecretBindings(secrets)
+		return err
+	}
 
 	var toClose []activeFlow
 
@@ -140,6 +153,7 @@ func (t *SlotTable) UpsertSlot(binding SlotBinding) error {
 		if existing, ok := t.byAddr[addr]; ok {
 			if binding.Generation < existing.generation {
 				t.mu.Unlock()
+				zeroizeSecretBindings(secrets)
 				return fmt.Errorf("%w: slot %s generation %d < current %d", ErrStaleGeneration, addr, binding.Generation, existing.generation)
 			}
 		}
@@ -158,8 +172,12 @@ func (t *SlotTable) UpsertSlot(binding SlotBinding) error {
 	}
 
 	if reused != nil {
+		zeroizeSecretBindings(reused.secrets)
 		reused.policy = binding.Policy
 		reused.compiled = compiled
+		reused.secrets = secrets
+		reused.hitlRules = hitlRules
+		reused.mitmEnabled = binding.MITMEnabled
 		reused.dnsBucket = newDNSTokenBucket(compiled.MaxDNSQPS(), now)
 		for _, oldAddr := range reused.addrs {
 			delete(t.byAddr, oldAddr)
@@ -170,14 +188,17 @@ func (t *SlotTable) UpsertSlot(binding SlotBinding) error {
 		}
 	} else {
 		st := &slotState{
-			sandboxUID: binding.SandboxInstanceUID,
-			generation: binding.Generation,
-			policy:     binding.Policy,
-			compiled:   compiled,
-			addrs:      addrs,
-			flows:      make(map[uint64]activeFlow),
-			dnsBucket:  newDNSTokenBucket(compiled.MaxDNSQPS(), now),
-			dnsCache:   make(map[netip.Addr]string),
+			sandboxUID:  binding.SandboxInstanceUID,
+			generation:  binding.Generation,
+			policy:      binding.Policy,
+			compiled:    compiled,
+			secrets:     secrets,
+			hitlRules:   hitlRules,
+			mitmEnabled: binding.MITMEnabled,
+			addrs:       addrs,
+			flows:       make(map[uint64]activeFlow),
+			dnsBucket:   newDNSTokenBucket(compiled.MaxDNSQPS(), now),
+			dnsCache:    make(map[netip.Addr]string),
 		}
 		for _, addr := range addrs {
 			t.byAddr[addr] = st
@@ -231,25 +252,52 @@ func (t *SlotTable) DeregisterSlot(req DeregisterSlotRequest) error {
 
 func (t *SlotTable) ResyncSlots(bindings []SlotBinding) error {
 	type parsedBinding struct {
-		binding  SlotBinding
-		addrs    []netip.Addr
-		compiled *CompiledPolicy
+		binding   SlotBinding
+		addrs     []netip.Addr
+		compiled  *CompiledPolicy
+		secrets   []SlotSecretBinding
+		hitlRules []HITLRule
 	}
 	parsed := make([]parsedBinding, 0, len(bindings))
+	cleanupParsed := func() {
+		for i := range parsed {
+			zeroizeSecretBindings(parsed[i].secrets)
+		}
+	}
 	for i := range bindings {
 		b := &bindings[i]
 		addrs, err := parseBindingAddrs(b.SlotIPv4, b.SlotIPv6)
 		if err != nil {
+			cleanupParsed()
 			return err
 		}
 		if strings.TrimSpace(b.SandboxInstanceUID) == "" {
+			cleanupParsed()
 			return fmt.Errorf("%w: sandbox_instance_uid is required", ErrInvalidConfig)
 		}
 		compiled, err := b.Policy.Compile()
 		if err != nil {
+			cleanupParsed()
 			return err
 		}
-		parsed = append(parsed, parsedBinding{binding: *b, addrs: addrs, compiled: compiled})
+		secrets, err := validateAndCloneSecretBindings(b.Secrets)
+		if err != nil {
+			cleanupParsed()
+			return err
+		}
+		hitlRules, err := validateAndCloneHITLRules(b.HITLRules)
+		if err != nil {
+			zeroizeSecretBindings(secrets)
+			cleanupParsed()
+			return err
+		}
+		parsed = append(parsed, parsedBinding{
+			binding:   *b,
+			addrs:     addrs,
+			compiled:  compiled,
+			secrets:   secrets,
+			hitlRules: hitlRules,
+		})
 	}
 
 	t.mu.Lock()
@@ -267,8 +315,12 @@ func (t *SlotTable) ResyncSlots(bindings []SlotBinding) error {
 			}
 		}
 		if reused != nil {
+			zeroizeSecretBindings(reused.secrets)
 			reused.policy = item.binding.Policy
 			reused.compiled = item.compiled
+			reused.secrets = item.secrets
+			reused.hitlRules = item.hitlRules
+			reused.mitmEnabled = item.binding.MITMEnabled
 			reused.addrs = item.addrs
 			reused.dnsBucket = newDNSTokenBucket(item.compiled.MaxDNSQPS(), now)
 			keep[reused] = struct{}{}
@@ -278,14 +330,17 @@ func (t *SlotTable) ResyncSlots(bindings []SlotBinding) error {
 			continue
 		}
 		st := &slotState{
-			sandboxUID: item.binding.SandboxInstanceUID,
-			generation: item.binding.Generation,
-			policy:     item.binding.Policy,
-			compiled:   item.compiled,
-			addrs:      item.addrs,
-			flows:      make(map[uint64]activeFlow),
-			dnsBucket:  newDNSTokenBucket(item.compiled.MaxDNSQPS(), now),
-			dnsCache:   make(map[netip.Addr]string),
+			sandboxUID:  item.binding.SandboxInstanceUID,
+			generation:  item.binding.Generation,
+			policy:      item.binding.Policy,
+			compiled:    item.compiled,
+			secrets:     item.secrets,
+			hitlRules:   item.hitlRules,
+			mitmEnabled: item.binding.MITMEnabled,
+			addrs:       item.addrs,
+			flows:       make(map[uint64]activeFlow),
+			dnsBucket:   newDNSTokenBucket(item.compiled.MaxDNSQPS(), now),
+			dnsCache:    make(map[netip.Addr]string),
 		}
 		for _, addr := range item.addrs {
 			nextByAddr[addr] = st
@@ -302,6 +357,8 @@ func (t *SlotTable) ResyncSlots(bindings []SlotBinding) error {
 			continue
 		}
 		seen[old] = struct{}{}
+		zeroizeSecretBindings(old.secrets)
+		old.secrets = nil
 		for _, f := range old.flows {
 			toClose = append(toClose, f)
 		}
@@ -312,6 +369,27 @@ func (t *SlotTable) ResyncSlots(bindings []SlotBinding) error {
 
 	closeFlows(toClose)
 	return nil
+}
+
+func (t *SlotTable) SetCA(certPEM, keyPEM []byte) error {
+	ca, err := LoadMITMCA(certPEM, keyPEM)
+	if err != nil {
+		return err
+	}
+	t.mu.Lock()
+	prev := t.ca
+	t.ca = ca
+	t.mu.Unlock()
+	if prev != nil {
+		prev.Zeroize()
+	}
+	return nil
+}
+
+func (t *SlotTable) CA() *MITMCA {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.ca
 }
 
 func (t *SlotTable) Lookup(addr netip.Addr) (SlotSnapshot, bool) {
@@ -331,6 +409,9 @@ func (t *SlotTable) Lookup(addr netip.Addr) (SlotSnapshot, bool) {
 		Generation:         st.generation,
 		Policy:             st.policy,
 		Compiled:           st.compiled,
+		Secrets:            cloneSecretBindings(st.secrets),
+		HITLRules:          cloneHITLRules(st.hitlRules),
+		MITMEnabled:        st.mitmEnabled,
 	}, true
 }
 
@@ -519,12 +600,109 @@ func (t *SlotTable) detachStateLocked(st *slotState) []activeFlow {
 			delete(t.byAddr, addr)
 		}
 	}
+	zeroizeSecretBindings(st.secrets)
+	st.secrets = nil
 	toClose := make([]activeFlow, 0, len(st.flows))
 	for _, f := range st.flows {
 		toClose = append(toClose, f)
 	}
 	st.flows = make(map[uint64]activeFlow)
 	return toClose
+}
+
+func validateAndCloneSecretBindings(src []SlotSecretBinding) ([]SlotSecretBinding, error) {
+	if len(src) == 0 {
+		return nil, nil
+	}
+	out := make([]SlotSecretBinding, 0, len(src))
+	for i := range src {
+		s := &src[i]
+		if strings.TrimSpace(s.Placeholder) == "" {
+			zeroizeSecretBindings(out)
+			return nil, fmt.Errorf("%w: secret binding placeholder is required", ErrInvalidConfig)
+		}
+		normHosts, err := normalizeAndValidateHostPatterns(s.AllowedHosts)
+		if err != nil {
+			zeroizeSecretBindings(out)
+			return nil, err
+		}
+		out = append(out, SlotSecretBinding{
+			Name:         strings.TrimSpace(s.Name),
+			Placeholder:  s.Placeholder,
+			RealValue:    slices.Clone(s.RealValue),
+			AllowedHosts: normHosts,
+			IsCanary:     s.IsCanary,
+		})
+	}
+	return out, nil
+}
+
+func validateAndCloneHITLRules(src []HITLRule) ([]HITLRule, error) {
+	if len(src) == 0 {
+		return nil, nil
+	}
+	out := make([]HITLRule, 0, len(src))
+	for i := range src {
+		r := &src[i]
+		normPatterns, err := normalizeAndValidateHostPatterns(r.DomainPatterns)
+		if err != nil {
+			return nil, err
+		}
+		if len(normPatterns) == 0 {
+			return nil, fmt.Errorf("%w: hitl rule requires at least one domain pattern", ErrInvalidConfig)
+		}
+		action := r.Action
+		if action == "" {
+			action = HITLActionDeny
+		}
+		if action != HITLActionDeny && action != HITLActionWait {
+			return nil, fmt.Errorf("%w: unsupported hitl action %q", ErrInvalidConfig, action)
+		}
+		out = append(out, HITLRule{
+			DomainPatterns: normPatterns,
+			Action:         action,
+			Timeout:        r.Timeout,
+		})
+	}
+	return out, nil
+}
+
+func cloneSecretBindings(src []SlotSecretBinding) []SlotSecretBinding {
+	if len(src) == 0 {
+		return nil
+	}
+	out := make([]SlotSecretBinding, len(src))
+	for i := range src {
+		out[i] = SlotSecretBinding{
+			Name:         src[i].Name,
+			Placeholder:  src[i].Placeholder,
+			RealValue:    slices.Clone(src[i].RealValue),
+			AllowedHosts: slices.Clone(src[i].AllowedHosts),
+			IsCanary:     src[i].IsCanary,
+		}
+	}
+	return out
+}
+
+func cloneHITLRules(src []HITLRule) []HITLRule {
+	if len(src) == 0 {
+		return nil
+	}
+	out := make([]HITLRule, len(src))
+	for i := range src {
+		out[i] = HITLRule{
+			DomainPatterns: slices.Clone(src[i].DomainPatterns),
+			Action:         src[i].Action,
+			Timeout:        src[i].Timeout,
+		}
+	}
+	return out
+}
+
+func zeroizeSecretBindings(bindings []SlotSecretBinding) {
+	for i := range bindings {
+		bindings[i].Zeroize()
+	}
 }
 
 func closeFlows(flows []activeFlow) {

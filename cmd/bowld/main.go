@@ -29,6 +29,7 @@ import (
 	"github.com/starsrc/bowl/internal/computestore"
 	"github.com/starsrc/bowl/internal/config"
 	"github.com/starsrc/bowl/internal/disk"
+	"github.com/starsrc/bowl/internal/egress"
 	"github.com/starsrc/bowl/internal/firecracker"
 	"github.com/starsrc/bowl/internal/sandbox"
 	"github.com/starsrc/bowl/internal/syncer"
@@ -98,14 +99,21 @@ type shutdownObserverHooks struct {
 	onNodeClose             func()
 }
 
-const bowldUsage = `Usage: bowld [serve] [flags]
+const bowldUsage = `Usage: bowld [serve|egress] [flags]
 
 Commands:
   serve    Start the Bowl host storage daemon (default when omitted)
+  egress   Run the zero-privilege host egress proxy child process
 
 Flags:
   --storage-only                  Run storage services only
   --allow-insecure-loopback-dev   Allow unauthenticated control-plane access on loopback SERVER_HOST only
+  -h, --help                      Show this help message
+`
+
+const bowldEgressUsage = `Usage: bowld egress [flags]
+
+Flags:
   -h, --help                      Show this help message
 `
 
@@ -120,6 +128,16 @@ func runMain(args []string, stdout, stderr io.Writer, serve func(context.Context
 }
 
 func runMainWithContext(ctx context.Context, args []string, stdout, stderr io.Writer, serve func(context.Context) error) int {
+	return runMainWithRunners(ctx, args, stdout, stderr, serve, nil)
+}
+
+func runMainWithRunners(
+	ctx context.Context,
+	args []string,
+	stdout, stderr io.Writer,
+	serve func(context.Context) error,
+	runEgress func(context.Context) error,
+) int {
 	if stdout == nil {
 		stdout = io.Discard
 	}
@@ -136,6 +154,8 @@ func runMainWithContext(ctx context.Context, args []string, stdout, stderr io.Wr
 			return 0
 		case first == "serve":
 			flagArgs = args[1:]
+		case first == "egress":
+			return runEgressCommand(ctx, args[1:], stdout, stderr, runEgress)
 		case strings.HasPrefix(first, "-"):
 			flagArgs = args
 		default:
@@ -176,6 +196,40 @@ func runMainWithContext(ctx context.Context, args []string, stdout, stderr io.Wr
 
 	if err := serve(ctx); err != nil {
 		slog.Error("service terminated with error", "error", err)
+		return 1
+	}
+	return 0
+}
+
+func runEgressCommand(
+	ctx context.Context,
+	args []string,
+	stdout, stderr io.Writer,
+	runEgress func(context.Context) error,
+) int {
+	fs := flag.NewFlagSet("bowld egress", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			_, _ = io.WriteString(stdout, bowldEgressUsage)
+			return 0
+		}
+		fmt.Fprintf(stderr, "bowld egress: %v\n\n%s", err, bowldEgressUsage)
+		return 2
+	}
+	if fs.NArg() > 0 {
+		fmt.Fprintf(stderr, "bowld egress: unexpected argument %q\n\n%s", fs.Arg(0), bowldEgressUsage)
+		return 2
+	}
+	if runEgress == nil {
+		runEgress = func(runCtx context.Context) error {
+			cfg := egress.DefaultChildConfig()
+			cfg.Logger = slog.New(slog.NewTextHandler(stderr, nil))
+			return egress.RunChild(runCtx, cfg)
+		}
+	}
+	if err := runEgress(ctx); err != nil {
+		fmt.Fprintf(stderr, "bowld egress: %v\n", err)
 		return 1
 	}
 	return 0

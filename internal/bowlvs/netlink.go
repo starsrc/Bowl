@@ -24,6 +24,7 @@ const (
 	RTMNewAddr  = uint16(20)
 	RTMNewRoute = uint16(24)
 	RTMDelRoute = uint16(25)
+	RTMNewNeigh = uint16(28)
 	RTMNewRule  = uint16(32)
 	RTMNewQdisc = uint16(36)
 
@@ -32,9 +33,14 @@ const (
 
 	IFFUp = uint32(0x1)
 
-	IFLAIfName = uint16(3)
-	IFALocal   = uint16(2)
-	IFAAddress = uint16(1)
+	IFLAAddress = uint16(1)
+	IFLAIfName  = uint16(3)
+	IFALocal    = uint16(2)
+	IFAAddress  = uint16(1)
+
+	NDADst       = uint16(1)
+	NDALLAddr    = uint16(2)
+	NUDPermanent = uint16(0x80)
 
 	TCAKind = uint16(1)
 	TCHRoot = uint32(0xffffffff)
@@ -90,6 +96,33 @@ func BuildLinkUpMessage(ifIndex int32, seq uint32) []byte {
 	binary.LittleEndian.PutUint32(body[8:12], IFFUp)
 	binary.LittleEndian.PutUint32(body[12:16], IFFUp)
 	return finalizeNLMsg(RTMNewLink, NLMFRequest|NLMFAck, seq, body)
+}
+
+func BuildSetLinkMACMessage(ifIndex int32, mac [6]byte, seq uint32) []byte {
+	body := make([]byte, 16)
+	body[0] = AFUnspec
+	binary.LittleEndian.PutUint32(body[4:8], uint32(ifIndex))
+	body = appendNLA(body, IFLAAddress, mac[:])
+	return finalizeNLMsg(RTMNewLink, NLMFRequest|NLMFAck, seq, body)
+}
+
+func BuildPermanentNeighborMessage(ifIndex int32, dst netip.Addr, mac [6]byte, seq uint32) []byte {
+	body := make([]byte, 12)
+	var raw []byte
+	if dst.Is4() {
+		body[0] = AFInet
+		a4 := dst.As4()
+		raw = a4[:]
+	} else {
+		body[0] = AFInet6
+		a16 := dst.As16()
+		raw = a16[:]
+	}
+	binary.LittleEndian.PutUint32(body[4:8], uint32(ifIndex))
+	binary.LittleEndian.PutUint16(body[8:10], NUDPermanent)
+	body = appendNLA(body, NDADst, raw)
+	body = appendNLA(body, NDALLAddr, mac[:])
+	return finalizeNLMsg(RTMNewNeigh, NLMFRequest|NLMFAck|NLMFCreate|NLMFReplace, seq, body)
 }
 
 func BuildDelLinkByNameMessage(ifName string, seq uint32) []byte {

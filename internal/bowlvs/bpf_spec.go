@@ -598,7 +598,7 @@ func buildIngressIPv4(insns *asm.Instructions) {
 		asm.LoadImm(asm.R4, BPFFlagCurrentNetNS, asm.DWord),
 		asm.Mov.Imm(asm.R5, 0),
 		asm.FnSkLookupTcp.Call(),
-		asm.JNE.Imm(asm.R0, 0, "ipv4_tcp_have_sk"),
+		asm.JNE.Imm(asm.R0, 0, "ipv4_tcp_release_pass"),
 
 		asm.LoadMem(asm.R3, asm.R8, proxyOffDNSListenerIPv4, asm.Word),
 		asm.StoreMem(asm.RFP, stackSockTuple+4, asm.R3, asm.Word),
@@ -626,6 +626,10 @@ func buildIngressIPv4(insns *asm.Instructions) {
 
 		asm.LoadMem(asm.R0, asm.RFP, stackKeyU32, asm.Word),
 		asm.JNE.Imm(asm.R0, 0, "drop"),
+		asm.Ja.Label("pass"),
+
+		asm.Mov.Reg(asm.R1, asm.R0).WithSymbol("ipv4_tcp_release_pass"),
+		asm.FnSkRelease.Call(),
 		asm.Ja.Label("pass"),
 	)
 }
@@ -929,7 +933,7 @@ func buildIngressIPv6(insns *asm.Instructions) {
 		asm.LoadImm(asm.R4, BPFFlagCurrentNetNS, asm.DWord),
 		asm.Mov.Imm(asm.R5, 0),
 		asm.FnSkLookupTcp.Call(),
-		asm.JNE.Imm(asm.R0, 0, "ipv6_tcp_have_sk"),
+		asm.JNE.Imm(asm.R0, 0, "ipv6_tcp_release_pass"),
 
 		asm.LoadMem(asm.R3, asm.R8, proxyOffDNSListenerIPv6, asm.DWord),
 		asm.StoreMem(asm.RFP, stackSockTuple+16, asm.R3, asm.DWord),
@@ -959,6 +963,10 @@ func buildIngressIPv6(insns *asm.Instructions) {
 
 		asm.LoadMem(asm.R0, asm.RFP, stackKeyU32, asm.Word),
 		asm.JNE.Imm(asm.R0, 0, "drop"),
+		asm.Ja.Label("pass"),
+
+		asm.Mov.Reg(asm.R1, asm.R0).WithSymbol("ipv6_tcp_release_pass"),
+		asm.FnSkRelease.Call(),
 		asm.Ja.Label("pass"),
 	)
 }

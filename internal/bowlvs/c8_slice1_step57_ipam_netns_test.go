@@ -209,6 +209,22 @@ func TestC8Step57_NetlinkEncoders_ValidMessagesAndAckParsing(t *testing.T) {
 	require.Equal(t, bowlvs.RTMDelRoute, binary.LittleEndian.Uint16(delRoute4[4:6]))
 	require.Zero(t, len(delRoute4)%4)
 
+	setMAC := bowlvs.BuildSetLinkMACMessage(7, bowlvs.DefaultGatewayMAC(), 12)
+	require.Equal(t, bowlvs.RTMNewLink, binary.LittleEndian.Uint16(setMAC[4:6]))
+	require.Zero(t, len(setMAC)%4)
+
+	neigh4 := bowlvs.BuildPermanentNeighborMessage(7, netip.MustParseAddr("100.64.0.2"), [6]byte{0x02, 0xb0, 0, 0, 0, 2}, 13)
+	require.Equal(t, bowlvs.RTMNewNeigh, binary.LittleEndian.Uint16(neigh4[4:6]))
+	require.Equal(t, bowlvs.AFInet, neigh4[16])
+	require.Equal(t, bowlvs.NUDPermanent, binary.LittleEndian.Uint16(neigh4[24:26]))
+	require.Zero(t, len(neigh4)%4)
+
+	neigh6 := bowlvs.BuildPermanentNeighborMessage(7, netip.MustParseAddr("fd00:b001:64::2"), [6]byte{0x02, 0xb0, 0, 0, 0, 2}, 14)
+	require.Equal(t, bowlvs.RTMNewNeigh, binary.LittleEndian.Uint16(neigh6[4:6]))
+	require.Equal(t, bowlvs.AFInet6, neigh6[16])
+	require.Equal(t, bowlvs.NUDPermanent, binary.LittleEndian.Uint16(neigh6[24:26]))
+	require.Zero(t, len(neigh6)%4)
+
 	ackOK := make([]byte, 36)
 	binary.LittleEndian.PutUint32(ackOK[0:4], 36)
 	binary.LittleEndian.PutUint16(ackOK[4:6], bowlvs.NLMsgError)

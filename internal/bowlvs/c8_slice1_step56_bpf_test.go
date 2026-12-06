@@ -329,6 +329,17 @@ func TestC8Step56_BPFSpec_RejectsMisalignedStackAccessAndEnforcesEgressUDPDrop(t
 			require.Equal(t, "egress_drop", ins.Reference(), "egress UDP mismatch must jump to egress_drop, not %q", ins.Reference())
 		}
 	}
+
+	ingress := spec.Programs[bowlvs.ProgTCXIngress]
+	require.NotNil(t, ingress)
+	symbols := make(map[string]bool)
+	for _, ins := range ingress.Instructions {
+		if sym := ins.Symbol(); sym != "" {
+			symbols[sym] = true
+		}
+	}
+	require.True(t, symbols["ipv4_tcp_release_pass"], "4-tuple IPv4 lookup hit must release socket and pass without bpf_sk_assign on request_sock")
+	require.True(t, symbols["ipv6_tcp_release_pass"], "4-tuple IPv6 lookup hit must release socket and pass without bpf_sk_assign on request_sock")
 }
 
 func countHelperCalls(insns asm.Instructions, target asm.BuiltinFunc) int {

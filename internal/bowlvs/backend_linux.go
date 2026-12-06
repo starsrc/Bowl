@@ -335,7 +335,11 @@ func (b *linuxBackend) CreateTAP(ctx context.Context, req BackendCreateTAPReques
 			_ = b.sendNetlink(BuildDelLinkByNameMessage(req.TapName, b.nextSeq()), unix.ENODEV, unix.ENOENT)
 		}
 
-		if err = b.sendNetlink(BuildFQRootQdiscMessage(int32(ifIndex), b.nextSeq())); err != nil {
+		var ignoreFQ []unix.Errno
+		if req.TapConfig.RateBytesPerSec == 0 {
+			ignoreFQ = []unix.Errno{unix.ENOENT}
+		}
+		if err = b.sendNetlink(BuildFQRootQdiscMessage(int32(ifIndex), b.nextSeq()), ignoreFQ...); err != nil {
 			cleanupOnErr()
 			return fmt.Errorf("attach sch_fq on %s: %w", req.TapName, err)
 		}
@@ -376,6 +380,14 @@ func (b *linuxBackend) CreateTAP(ctx context.Context, req BackendCreateTAPReques
 			return fmt.Errorf("attach tcx egress on %s: %w", req.TapName, err)
 		}
 
+		if err := b.sendNetlink(BuildSetLinkMACMessage(int32(ifIndex), req.TapConfig.GatewayMAC, b.nextSeq())); err != nil {
+			_ = egLink.Close()
+			_ = inLink.Close()
+			b.deleteTapMaps(ifIndex, req.Slot)
+			cleanupOnErr()
+			return fmt.Errorf("set tap %s gateway mac: %w", req.TapName, err)
+		}
+
 		if err := b.sendNetlink(BuildLinkUpMessage(int32(ifIndex), b.nextSeq())); err != nil {
 			_ = egLink.Close()
 			_ = inLink.Close()
@@ -399,6 +411,22 @@ func (b *linuxBackend) CreateTAP(ctx context.Context, req BackendCreateTAPReques
 			b.deleteTapMaps(ifIndex, req.Slot)
 			cleanupOnErr()
 			return fmt.Errorf("install v6 host route for %s: %w", req.TapName, err)
+		}
+
+		if err := b.sendNetlink(BuildPermanentNeighborMessage(int32(ifIndex), req.Slot.NATIPv4, req.Slot.GuestMAC, b.nextSeq()), unix.EEXIST); err != nil {
+			_ = egLink.Close()
+			_ = inLink.Close()
+			b.deleteTapMaps(ifIndex, req.Slot)
+			cleanupOnErr()
+			return fmt.Errorf("install v4 permanent neighbor for %s: %w", req.TapName, err)
+		}
+
+		if err := b.sendNetlink(BuildPermanentNeighborMessage(int32(ifIndex), req.Slot.NATIPv6, req.Slot.GuestMAC, b.nextSeq()), unix.EEXIST); err != nil {
+			_ = egLink.Close()
+			_ = inLink.Close()
+			b.deleteTapMaps(ifIndex, req.Slot)
+			cleanupOnErr()
+			return fmt.Errorf("install v6 permanent neighbor for %s: %w", req.TapName, err)
 		}
 
 		b.mu.Lock()

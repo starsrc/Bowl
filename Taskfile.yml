@@ -193,8 +193,7 @@ tasks:
       - golangci-lint run ./internal/... ./cmd/... ./test/e2e/...
       - >-
         sh -c '
-        pkgs="./cmd/... ./internal/cli/... ./internal/rpc/... ./internal/version/... ./internal/hostuds/... ./internal/guestfs/... ./internal/vfs/... ./internal/blk/... ./internal/wschan/... ./internal/bowlvs/... ./test/e2e/fuse/...";
-        if [ -d internal/egress ]; then pkgs="$pkgs ./internal/egress/..."; fi;
+        pkgs="./cmd/... ./internal/cli/... ./internal/rpc/... ./internal/version/... ./internal/hostuds/... ./internal/guestfs/... ./internal/vfs/... ./internal/blk/... ./internal/wschan/... ./internal/bowlvs/... ./internal/egress/... ./test/e2e/fuse/...";
         GOOS=linux CGO_ENABLED=0 golangci-lint run $pkgs
         '
 

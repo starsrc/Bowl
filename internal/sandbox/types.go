@@ -81,6 +81,8 @@ type ManagerOptions struct {
 	IdleReaperInterval       time.Duration
 	MaxDiffChainDepth        int
 	AutoCheckpoint           bool
+	SocketChown              func(path string, uid, gid int) error
+	UFFDListenerFactory      func(socketPath string) (uffd.Listener, error)
 	Logger                   *slog.Logger
 	Now                      func() time.Time
 }

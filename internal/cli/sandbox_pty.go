@@ -9,6 +9,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/spf13/cobra"
 
@@ -155,7 +156,7 @@ func newSandboxPTYCmd(rt *cliRuntime, rootOpts *rootOptions) *cobra.Command {
 			var (
 				ptyIDMu  sync.Mutex
 				activeID = attachID
-				detached bool
+				detached atomic.Bool
 				resizeWG sync.WaitGroup
 			)
 			setActiveID := func(id string) {
@@ -201,7 +202,6 @@ func newSandboxPTYCmd(rt *cliRuntime, rootOpts *rootOptions) *cobra.Command {
 				})
 			}
 
-			detachCh := make(chan struct{}, 1)
 			go func() {
 				buf := make([]byte, ptyReadBufSize)
 				for {
@@ -217,14 +217,11 @@ func newSandboxPTYCmd(rt *cliRuntime, rootOpts *rootOptions) *cobra.Command {
 									return
 								}
 							}
+							detached.Store(true)
 							_ = sendMsg(&computev1.PTYSandboxRequest{
 								Event: &computev1.PTYSandboxRequest_Detach{Detach: &computev1.PTYDetach{}},
 							})
 							closeReq()
-							select {
-							case detachCh <- struct{}{}:
-							default:
-							}
 							return
 						}
 						payload := append([]byte(nil), chunk...)
@@ -251,12 +248,7 @@ func newSandboxPTYCmd(rt *cliRuntime, rootOpts *rootOptions) *cobra.Command {
 					if errors.Is(rErr, io.EOF) {
 						break
 					}
-					select {
-					case <-detachCh:
-						detached = true
-					default:
-					}
-					if detached {
+					if detached.Load() {
 						break
 					}
 					cancel()
@@ -283,12 +275,6 @@ func newSandboxPTYCmd(rt *cliRuntime, rootOpts *rootOptions) *cobra.Command {
 			cancel()
 			resizeWG.Wait()
 
-			select {
-			case <-detachCh:
-				detached = true
-			default:
-			}
-
 			if takeoverEv != nil {
 				ptyID := takeoverEv.GetPtyId()
 				if ptyID == "" {
@@ -302,7 +288,7 @@ func newSandboxPTYCmd(rt *cliRuntime, rootOpts *rootOptions) *cobra.Command {
 				return nil
 			}
 
-			if detached {
+			if detached.Load() {
 				fmt.Fprintf(stderr, "\r\nDetached from PTY session %s\r\n", getActiveID())
 				return nil
 			}

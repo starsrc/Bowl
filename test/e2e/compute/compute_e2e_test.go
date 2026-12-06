@@ -1130,10 +1130,10 @@ func TestStep37_38_ComputeFullStackE2E_GivenRealH2CServerWithAuth_WhenRunningFul
 	require.Contains(t, stdout.String(), "stopped")
 	require.Equal(t, 0, blkDrv.activeCount(), "stopping sandbox must detach ublk device")
 
+	t.Setenv(rpc.EnvToken, "")
 	unauthVC, err := rpc.NewVolumeContentClient(rpc.ClientConfig{Endpoint: endpoint})
 	require.NoError(t, err)
 	defer unauthVC.CloseIdleConnections()
-	t.Setenv(rpc.EnvToken, "")
 	_, unauthErr := unauthVC.ReadSandboxFile(context.Background(), "sb-e2e-1", "report.txt", rpc.VolumeContentReadOptions{})
 	var vcErr *rpc.VolumeContentError
 	require.ErrorAs(t, unauthErr, &vcErr)

@@ -24,6 +24,7 @@ type cliRuntime struct {
 	diskHTTPClient    *http.Client
 	computeHTTPClient *http.Client
 	diskStdin         io.Reader
+	mcpCtx            context.Context
 	ptyTerm           ptyTerminal
 
 	hostMountClientFn func(socketPath string) *hostuds.Client
@@ -152,6 +153,7 @@ func newRootCmd(rt *cliRuntime, args []string, stdout, stderr io.Writer) *cobra.
 		newMountCmd(rt, rootOpts),
 		newUmountCmd(rt, rootOpts),
 		newStatsCmd(rt, rootOpts),
+		newMCPCmd(rt, rootOpts),
 		newVersionCmd(),
 	)
 

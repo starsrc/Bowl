@@ -40,10 +40,6 @@ type PreviewRoute struct {
 	CreatedAt          time.Time
 }
 
-type guestPreviewDialer interface {
-	PreviewDial(ctx context.Context, port uint16) (net.Conn, error)
-}
-
 func (m *Manager) formatPreviewURL(sandboxID string, port uint16) string {
 	domain := strings.ToLower(strings.TrimSpace(m.opts.PreviewDomain))
 	if domain == "" {
@@ -248,10 +244,5 @@ func (m *Manager) DialPreviewByInstanceUID(ctx context.Context, instanceUID uuid
 		return nil, fmt.Errorf("%w: sandbox %s guest client unavailable", ErrSandboxNotRunning, matched.sandboxID)
 	}
 	matched.touchActivity(m.now())
-
-	dialer, ok := any(matched.guest).(guestPreviewDialer)
-	if !ok {
-		return nil, fmt.Errorf("%w: guest client does not support preview dial", ErrPreviewDisabled)
-	}
-	return dialer.PreviewDial(ctx, port)
+	return matched.guest.PreviewDial(ctx, port)
 }

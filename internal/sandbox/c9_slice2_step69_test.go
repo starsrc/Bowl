@@ -3,6 +3,7 @@ package sandbox
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -547,4 +548,76 @@ func TestC9Step69_PreviewCRUDDeleteCleanupAndRunningOnlyDialFailClosed(t *testin
 
 	_, err = mgr.DialPreviewByInstanceUID(ctx, woken.SandboxInstanceUID, 8080)
 	require.ErrorIs(t, err, ErrSandboxNotRunning)
+}
+
+func TestC9Step69_DialPreviewByInstanceUIDWiresThroughGuestProtoPreviewDial(t *testing.T) {
+	ctx := context.Background()
+	h := newSandboxHarness(t)
+	_, rt := newC7RuntimeHarness(t, h)
+
+	var (
+		mu       sync.Mutex
+		dialedPt uint16
+	)
+	rt.dialer = guestDialerFunc(func(_ context.Context, _ vmHandle, _ guestproto.ClientOptions) (*guestproto.Client, error) {
+		var gs *testGuestServer
+		cli, srv := startTestGuest(t, nil, func(_ context.Context, method string, params json.RawMessage) (any, error) {
+			if method != guestproto.MethodPreviewDial {
+				return nil, nil
+			}
+			var req guestproto.PreviewDialRequest
+			if err := json.Unmarshal(params, &req); err != nil {
+				return nil, err
+			}
+			mu.Lock()
+			dialedPt = req.Port
+			mu.Unlock()
+			const streamID uint64 = 77
+			st := gs.dataMux.OpenStream(streamID)
+			go func() {
+				defer func() { _ = st.CloseWrite() }()
+				buf := make([]byte, 64)
+				n, rErr := st.Read(buf)
+				if rErr != nil && n == 0 {
+					return
+				}
+				_, _ = st.Write(append([]byte("echo:"), buf[:n]...))
+			}()
+			return guestproto.PreviewDialResponse{StreamID: streamID}, nil
+		})
+		gs = srv
+		return cli, nil
+	})
+
+	opts := h.baseOptions()
+	opts.PreviewDomain = "preview.example.com"
+	mgr, err := newManagerWithRuntime(opts, rt)
+	require.NoError(t, err)
+	defer func() { _ = mgr.StopAll(context.Background()) }()
+
+	sb, err := mgr.CreateSandbox(ctx, CreateSandboxRequest{SandboxID: "sb-prev-dial"})
+	require.NoError(t, err)
+
+	route, err := mgr.CreatePreview(ctx, CreatePreviewRequest{
+		SandboxID: "sb-prev-dial",
+		Port:      8080,
+	})
+	require.NoError(t, err)
+	require.Equal(t, sb.SandboxInstanceUID, route.SandboxInstanceUID)
+
+	conn, err := mgr.DialPreviewByInstanceUID(ctx, route.SandboxInstanceUID, route.Port)
+	require.NoError(t, err)
+	defer func() { _ = conn.Close() }()
+
+	_, err = conn.Write([]byte("hello-preview"))
+	require.NoError(t, err)
+
+	reply, err := io.ReadAll(conn)
+	require.NoError(t, err)
+	require.Equal(t, "echo:hello-preview", string(reply))
+
+	mu.Lock()
+	gotPort := dialedPt
+	mu.Unlock()
+	require.Equal(t, uint16(8080), gotPort)
 }

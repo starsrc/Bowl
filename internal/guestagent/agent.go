@@ -447,14 +447,24 @@ func (a *Agent) ServeListeners(ctx context.Context, controlLn, dataLn net.Listen
 		return fmt.Errorf("%w: control and data listeners are required", ErrInvalidArgument)
 	}
 	serveCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
-
 	a.reaper.Start(serveCtx)
 	a.mu.Lock()
 	a.listenerStop = cancel
 	a.listeningData = true
 	a.mu.Unlock()
+
+	stopClose := context.AfterFunc(serveCtx, func() {
+		_ = controlLn.Close()
+		_ = dataLn.Close()
+	})
+
+	var dataWG sync.WaitGroup
 	defer func() {
+		cancel()
+		stopClose()
+		_ = controlLn.Close()
+		_ = dataLn.Close()
+		dataWG.Wait()
 		a.mu.Lock()
 		a.listenerStop = nil
 		a.listeningData = false
@@ -466,13 +476,6 @@ func (a *Agent) ServeListeners(ctx context.Context, controlLn, dataLn net.Listen
 		}
 	}()
 
-	stopClose := context.AfterFunc(serveCtx, func() {
-		_ = controlLn.Close()
-		_ = dataLn.Close()
-	})
-	defer stopClose()
-
-	var dataWG sync.WaitGroup
 	dataWG.Go(func() {
 		for {
 			conn, err := dataLn.Accept()
@@ -489,7 +492,6 @@ func (a *Agent) ServeListeners(ctx context.Context, controlLn, dataLn net.Listen
 			}
 		}
 	})
-	defer dataWG.Wait()
 
 	for {
 		ctrlConn, err := controlLn.Accept()

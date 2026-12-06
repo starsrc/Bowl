@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"golang.org/x/net/publicsuffix"
 )
@@ -70,6 +71,8 @@ const (
 
 	DefaultComputePreviewListenAddr        = "127.0.0.1:9002"
 	DefaultComputePreviewDefaultVisibility = ComputePreviewVisibilityPrivate
+
+	DefaultComputeE2BPrefix = "/e2b/v1"
 )
 
 type ComputeConfig struct {
@@ -116,6 +119,8 @@ type ComputeConfig struct {
 	PreviewDomainVal             string        `env:"BOWL_COMPUTE_PREVIEW_DOMAIN"`
 	PreviewDefaultVisibilityVal  string        `env:"BOWL_COMPUTE_PREVIEW_DEFAULT_VISIBILITY" envDefault:"private"`
 	TraceEnabledVal              bool          `env:"BOWL_COMPUTE_TRACE_ENABLED" envDefault:"false"`
+	E2BEnabledVal                bool          `env:"BOWL_COMPUTE_E2B_ENABLED" envDefault:"false"`
+	E2BPrefixVal                 string        `env:"BOWL_COMPUTE_E2B_PREFIX" envDefault:"/e2b/v1"`
 	reapParsedFromEnv            bool          `env:"-"`
 }
 
@@ -395,6 +400,25 @@ func (c ComputeConfig) TraceEnabled() bool {
 	return c.TraceEnabledVal
 }
 
+func (c ComputeConfig) E2BEnabled() bool {
+	return c.E2BEnabledVal
+}
+
+func (c ComputeConfig) E2BPrefix() string {
+	raw := c.E2BPrefixVal
+	if !c.reapParsedFromEnv && raw == "" {
+		return DefaultComputeE2BPrefix
+	}
+	if raw == "" {
+		return ""
+	}
+	normalized := strings.TrimRight(raw, "/")
+	if normalized == "" {
+		return raw
+	}
+	return normalized
+}
+
 func (c ComputeConfig) ResolvedStateDir(dataDir string) string {
 	if explicit := c.StateDir(); explicit != "" {
 		return explicit
@@ -575,6 +599,10 @@ func (c ComputeConfig) Validate() error {
 	}
 
 	if err := c.validateSecurityAndPreview(); err != nil {
+		return err
+	}
+
+	if err := c.validateE2B(); err != nil {
 		return err
 	}
 
@@ -759,6 +787,50 @@ func (c ComputeConfig) validateSecurityAndPreview() error {
 	return validatePreviewDomain(c.PreviewDomainVal)
 }
 
+func validateE2BPrefix(raw string) error {
+	if raw == "" {
+		return errors.New("missing required BOWL_COMPUTE_E2B_PREFIX: must start with '/'")
+	}
+	if strings.Contains(raw, "\x00") {
+		return fmt.Errorf("invalid BOWL_COMPUTE_E2B_PREFIX %q: must not contain NUL bytes", raw)
+	}
+	for _, r := range raw {
+		if unicode.IsSpace(r) {
+			return fmt.Errorf("invalid BOWL_COMPUTE_E2B_PREFIX %q: must not contain whitespace", raw)
+		}
+	}
+	if !strings.HasPrefix(raw, "/") {
+		return fmt.Errorf("invalid BOWL_COMPUTE_E2B_PREFIX %q: must start with '/'", raw)
+	}
+	if strings.ContainsAny(raw, "?#\\") {
+		return fmt.Errorf("invalid BOWL_COMPUTE_E2B_PREFIX %q: must not contain query, fragment, or backslash characters", raw)
+	}
+	normalized := strings.TrimRight(raw, "/")
+	if normalized == "" {
+		return fmt.Errorf("invalid BOWL_COMPUTE_E2B_PREFIX %q: must not be root '/'", raw)
+	}
+	if strings.Contains(normalized, "//") {
+		return fmt.Errorf("invalid BOWL_COMPUTE_E2B_PREFIX %q: must not contain empty path segments", raw)
+	}
+	for seg := range strings.SplitSeq(strings.TrimPrefix(normalized, "/"), "/") {
+		if seg == "." || seg == ".." {
+			return fmt.Errorf("invalid BOWL_COMPUTE_E2B_PREFIX %q: must not contain dot segments", raw)
+		}
+	}
+	return nil
+}
+
+func (c ComputeConfig) validateE2B() error {
+	if !c.E2BEnabled() && c.E2BPrefixVal == "" {
+		return nil
+	}
+	raw := c.E2BPrefixVal
+	if !c.reapParsedFromEnv && raw == "" {
+		raw = DefaultComputeE2BPrefix
+	}
+	return validateE2BPrefix(raw)
+}
+
 func (c ComputeConfig) LogValue() slog.Value {
 	return slog.GroupValue(
 		slog.Bool("enabled", c.Enabled()),
@@ -804,5 +876,7 @@ func (c ComputeConfig) LogValue() slog.Value {
 		slog.String("preview_domain", c.PreviewDomain()),
 		slog.String("preview_default_visibility", c.PreviewDefaultVisibility()),
 		slog.Bool("trace_enabled", c.TraceEnabled()),
+		slog.Bool("e2b_enabled", c.E2BEnabled()),
+		slog.String("e2b_prefix", c.E2BPrefix()),
 	)
 }

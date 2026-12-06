@@ -24,23 +24,49 @@ import (
 type stubComputeService struct {
 	computev1connect.UnimplementedComputeServiceHandler
 
-	mu              sync.Mutex
-	lastCreateReq   *computev1.CreateSandboxRequest
-	lastListReq     *computev1.ListSandboxesRequest
-	lastDeleteReq   *computev1.DeleteSandboxRequest
-	lastExecReq     *computev1.ExecSandboxRequest
-	lastConnectReq  *computev1.ConnectSandboxProcessRequest
-	deleteCalled    int
-	computeDisabled bool
+	mu                sync.Mutex
+	lastCreateReq     *computev1.CreateSandboxRequest
+	lastListReq       *computev1.ListSandboxesRequest
+	lastDeleteReq     *computev1.DeleteSandboxRequest
+	lastExecReq       *computev1.ExecSandboxRequest
+	lastConnectReq    *computev1.ConnectSandboxProcessRequest
+	lastCheckpointReq *computev1.CheckpointSandboxRequest
+	lastListSnapsReq  *computev1.ListSnapshotsRequest
+	lastDeleteSnapReq *computev1.DeleteSnapshotRequest
+	lastForkReq       *computev1.ForkSandboxRequest
+	lastRewindReq     *computev1.RewindSandboxRequest
+	lastMergeReq      *computev1.MergeSandboxRequest
+	lastHibernateReq  *computev1.HibernateSandboxRequest
+	lastWakeReq       *computev1.WakeSandboxRequest
+	checkpointCalls   int
+	deleteCalled      int
+	computeDisabled   bool
 
 	sandboxes     map[string]*computev1.Sandbox
 	listSandboxes []*computev1.Sandbox
+	snapshots     []*computev1.Snapshot
 	procs         []*computev1.SandboxProcess
 
-	execStdout []byte
-	execStderr []byte
-	execExit   *computev1.ProcessExit
-	execErr    error
+	checkpointResp *computev1.CheckpointSandboxResponse
+	checkpointErr  error
+	listSnapsErr   error
+	deleteSnapErr  error
+	forkResp       *computev1.ForkSandboxResponse
+	forkErr        error
+	rewindResp     *computev1.RewindSandboxResponse
+	rewindErr      error
+	mergeResp      *computev1.MergeSandboxResponse
+	mergeErr       error
+	hibernateResp  *computev1.HibernateSandboxResponse
+	hibernateErr   error
+	wakeResp       *computev1.WakeSandboxResponse
+	wakeErr        error
+
+	execStdout            []byte
+	execStderr            []byte
+	execExit              *computev1.ProcessExit
+	execErr               error
+	execStartedSnapshotID string
 
 	logsStdout []byte
 	logsStderr []byte
@@ -195,6 +221,229 @@ func (s *stubComputeService) ListSandboxProcesses(_ context.Context, _ *connect.
 	return connect.NewResponse(&computev1.ListSandboxProcessesResponse{Processes: out}), nil
 }
 
+func (s *stubComputeService) CheckpointSandbox(_ context.Context, req *connect.Request[computev1.CheckpointSandboxRequest]) (*connect.Response[computev1.CheckpointSandboxResponse], error) {
+	if err := s.checkDisabled(); err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	s.lastCheckpointReq = req.Msg
+	s.checkpointCalls++
+	resp := s.checkpointResp
+	err := s.checkpointErr
+	s.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	if resp == nil {
+		now := timestamppb.New(time.Date(2026, 12, 6, 12, 10, 0, 0, time.UTC))
+		resp = &computev1.CheckpointSandboxResponse{
+			Snapshot: &computev1.Snapshot{
+				SnapshotId:        "snap-ckpt-1",
+				SandboxId:         req.Msg.GetSandboxId(),
+				Kind:              "checkpoint",
+				MemMode:           "full",
+				State:             "ready",
+				RootfsDiskId:      "22222222-2222-7222-8222-222222222222",
+				RootfsBranch:      "main",
+				RootfsCommitId:    "aaaa1111-1111-7111-8111-111111111111",
+				WorkspaceDiskId:   "33333333-3333-7333-8333-333333333333",
+				WorkspaceBranch:   "main",
+				WorkspaceCommitId: "bbbb1111-1111-7111-8111-111111111111",
+				MemSizeMib:        512,
+				Vcpus:             2,
+				CreatedAt:         now,
+				UpdatedAt:         now,
+			},
+		}
+	}
+	return connect.NewResponse(resp), nil
+}
+
+func (s *stubComputeService) ListSnapshots(_ context.Context, req *connect.Request[computev1.ListSnapshotsRequest]) (*connect.Response[computev1.ListSnapshotsResponse], error) {
+	if err := s.checkDisabled(); err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	s.lastListSnapsReq = req.Msg
+	out := append([]*computev1.Snapshot(nil), s.snapshots...)
+	err := s.listSnapsErr
+	s.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	return connect.NewResponse(&computev1.ListSnapshotsResponse{Snapshots: out}), nil
+}
+
+func (s *stubComputeService) DeleteSnapshot(_ context.Context, req *connect.Request[computev1.DeleteSnapshotRequest]) (*connect.Response[computev1.DeleteSnapshotResponse], error) {
+	if err := s.checkDisabled(); err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	s.lastDeleteSnapReq = req.Msg
+	err := s.deleteSnapErr
+	s.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	return connect.NewResponse(&computev1.DeleteSnapshotResponse{}), nil
+}
+
+func (s *stubComputeService) ForkSandbox(_ context.Context, req *connect.Request[computev1.ForkSandboxRequest]) (*connect.Response[computev1.ForkSandboxResponse], error) {
+	if err := s.checkDisabled(); err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	s.lastForkReq = req.Msg
+	resp := s.forkResp
+	err := s.forkErr
+	s.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	if resp == nil {
+		now := timestamppb.New(time.Date(2026, 12, 6, 12, 15, 0, 0, time.UTC))
+		var sbs []*computev1.Sandbox
+		for _, id := range req.Msg.GetTargetSandboxIds() {
+			sbs = append(sbs, &computev1.Sandbox{
+				SandboxId:        id,
+				State:            computev1.SandboxState_SANDBOX_STATE_RUNNING,
+				SourceSnapshotId: "snap-fork-1",
+				ParentSandboxId:  req.Msg.GetSourceSandboxId(),
+				CreatedAt:        now,
+				UpdatedAt:        now,
+			})
+		}
+		if len(sbs) == 0 && req.Msg.GetCount() > 0 {
+			for i := uint32(1); i <= req.Msg.GetCount(); i++ {
+				sbs = append(sbs, &computev1.Sandbox{
+					SandboxId:        req.Msg.GetPrefix() + string(rune('0'+i)),
+					State:            computev1.SandboxState_SANDBOX_STATE_RUNNING,
+					SourceSnapshotId: "snap-fork-1",
+					ParentSandboxId:  req.Msg.GetSourceSandboxId(),
+					CreatedAt:        now,
+					UpdatedAt:        now,
+				})
+			}
+		}
+		resp = &computev1.ForkSandboxResponse{
+			SnapshotId: "snap-fork-1",
+			Sandboxes:  sbs,
+		}
+	}
+	return connect.NewResponse(resp), nil
+}
+
+func (s *stubComputeService) RewindSandbox(_ context.Context, req *connect.Request[computev1.RewindSandboxRequest]) (*connect.Response[computev1.RewindSandboxResponse], error) {
+	if err := s.checkDisabled(); err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	s.lastRewindReq = req.Msg
+	resp := s.rewindResp
+	err := s.rewindErr
+	s.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	if resp == nil {
+		resp = &computev1.RewindSandboxResponse{
+			ModeUsed:    "fs",
+			VmRestarted: false,
+			Sandbox: &computev1.Sandbox{
+				SandboxId: req.Msg.GetSandboxId(),
+				State:     computev1.SandboxState_SANDBOX_STATE_RUNNING,
+			},
+		}
+	}
+	return connect.NewResponse(resp), nil
+}
+
+func (s *stubComputeService) MergeSandbox(_ context.Context, req *connect.Request[computev1.MergeSandboxRequest]) (*connect.Response[computev1.MergeSandboxResponse], error) {
+	if err := s.checkDisabled(); err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	s.lastMergeReq = req.Msg
+	resp := s.mergeResp
+	err := s.mergeErr
+	s.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	if resp == nil {
+		resp = &computev1.MergeSandboxResponse{
+			BaseCommitId:   "11111111-1111-7111-8111-111111111111",
+			TargetCommitId: "22222222-2222-7222-8222-222222222222",
+			SourceCommitId: "33333333-3333-7333-8333-333333333333",
+			CommitId:       "44444444-4444-7444-8444-444444444444",
+			FastForward:    false,
+			UpToDate:       false,
+			StrippedCount:  2,
+			Added:          1,
+			Modified:       2,
+			Deleted:        0,
+			Conflicts:      0,
+			TargetRebound:  true,
+		}
+	}
+	return connect.NewResponse(resp), nil
+}
+
+func (s *stubComputeService) HibernateSandbox(_ context.Context, req *connect.Request[computev1.HibernateSandboxRequest]) (*connect.Response[computev1.HibernateSandboxResponse], error) {
+	if err := s.checkDisabled(); err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	s.lastHibernateReq = req.Msg
+	resp := s.hibernateResp
+	err := s.hibernateErr
+	s.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	if resp == nil {
+		resp = &computev1.HibernateSandboxResponse{
+			Sandbox: &computev1.Sandbox{
+				SandboxId:           req.Msg.GetSandboxId(),
+				State:               computev1.SandboxState_SANDBOX_STATE_HIBERNATED,
+				HibernateSnapshotId: "snap-hib-99",
+			},
+			Snapshot: &computev1.Snapshot{
+				SnapshotId: "snap-hib-99",
+				SandboxId:  req.Msg.GetSandboxId(),
+				Kind:       "hibernate",
+				MemMode:    "full",
+				State:      "ready",
+			},
+		}
+	}
+	return connect.NewResponse(resp), nil
+}
+
+func (s *stubComputeService) WakeSandbox(_ context.Context, req *connect.Request[computev1.WakeSandboxRequest]) (*connect.Response[computev1.WakeSandboxResponse], error) {
+	if err := s.checkDisabled(); err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	s.lastWakeReq = req.Msg
+	resp := s.wakeResp
+	err := s.wakeErr
+	s.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	if resp == nil {
+		resp = &computev1.WakeSandboxResponse{
+			Sandbox: &computev1.Sandbox{
+				SandboxId: req.Msg.GetSandboxId(),
+				State:     computev1.SandboxState_SANDBOX_STATE_RUNNING,
+				VmPid:     8888,
+			},
+		}
+	}
+	return connect.NewResponse(resp), nil
+}
+
 func (s *stubComputeService) ExecSandbox(_ context.Context, req *connect.Request[computev1.ExecSandboxRequest], stream *connect.ServerStream[computev1.ExecSandboxResponse]) error {
 	if err := s.checkDisabled(); err != nil {
 		return err
@@ -205,6 +454,7 @@ func (s *stubComputeService) ExecSandbox(_ context.Context, req *connect.Request
 	outBytes := append([]byte(nil), s.execStdout...)
 	errBytes := append([]byte(nil), s.execStderr...)
 	exit := s.execExit
+	snapID := s.execStartedSnapshotID
 	s.mu.Unlock()
 
 	if execErr != nil {
@@ -213,13 +463,13 @@ func (s *stubComputeService) ExecSandbox(_ context.Context, req *connect.Request
 	if req.Msg.GetBackground() {
 		return stream.Send(&computev1.ExecSandboxResponse{
 			Event: &computev1.ExecSandboxResponse_Started{
-				Started: &computev1.ExecStarted{ProcId: "proc-bg-9", Pid: 9001},
+				Started: &computev1.ExecStarted{ProcId: "proc-bg-9", Pid: 9001, SnapshotId: snapID},
 			},
 		})
 	}
 	if err := stream.Send(&computev1.ExecSandboxResponse{
 		Event: &computev1.ExecSandboxResponse_Started{
-			Started: &computev1.ExecStarted{ProcId: "proc-fg-1", Pid: 1001},
+			Started: &computev1.ExecStarted{ProcId: "proc-fg-1", Pid: 1001, SnapshotId: snapID},
 		},
 	}); err != nil {
 		return err

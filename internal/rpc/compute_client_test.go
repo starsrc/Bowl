@@ -23,11 +23,20 @@ type scriptedComputeHandler struct {
 	getCalls    atomic.Int32
 	createCalls atomic.Int32
 	execCalls   atomic.Int32
+	c7Calls     atomic.Int32
 	lastAuth    atomic.Value
 
-	getFn    func(context.Context, *connect.Request[computev1.GetSandboxRequest]) (*connect.Response[computev1.GetSandboxResponse], error)
-	createFn func(context.Context, *connect.Request[computev1.CreateSandboxRequest]) (*connect.Response[computev1.CreateSandboxResponse], error)
-	execFn   func(context.Context, *connect.Request[computev1.ExecSandboxRequest], *connect.ServerStream[computev1.ExecSandboxResponse]) error
+	getFn        func(context.Context, *connect.Request[computev1.GetSandboxRequest]) (*connect.Response[computev1.GetSandboxResponse], error)
+	createFn     func(context.Context, *connect.Request[computev1.CreateSandboxRequest]) (*connect.Response[computev1.CreateSandboxResponse], error)
+	execFn       func(context.Context, *connect.Request[computev1.ExecSandboxRequest], *connect.ServerStream[computev1.ExecSandboxResponse]) error
+	listSnapsFn  func(context.Context, *connect.Request[computev1.ListSnapshotsRequest]) (*connect.Response[computev1.ListSnapshotsResponse], error)
+	checkpointFn func(context.Context, *connect.Request[computev1.CheckpointSandboxRequest]) (*connect.Response[computev1.CheckpointSandboxResponse], error)
+	delSnapFn    func(context.Context, *connect.Request[computev1.DeleteSnapshotRequest]) (*connect.Response[computev1.DeleteSnapshotResponse], error)
+	forkFn       func(context.Context, *connect.Request[computev1.ForkSandboxRequest]) (*connect.Response[computev1.ForkSandboxResponse], error)
+	rewindFn     func(context.Context, *connect.Request[computev1.RewindSandboxRequest]) (*connect.Response[computev1.RewindSandboxResponse], error)
+	mergeFn      func(context.Context, *connect.Request[computev1.MergeSandboxRequest]) (*connect.Response[computev1.MergeSandboxResponse], error)
+	hibernateFn  func(context.Context, *connect.Request[computev1.HibernateSandboxRequest]) (*connect.Response[computev1.HibernateSandboxResponse], error)
+	wakeFn       func(context.Context, *connect.Request[computev1.WakeSandboxRequest]) (*connect.Response[computev1.WakeSandboxResponse], error)
 }
 
 func (h *scriptedComputeHandler) GetSandbox(ctx context.Context, req *connect.Request[computev1.GetSandboxRequest]) (*connect.Response[computev1.GetSandboxResponse], error) {
@@ -61,6 +70,71 @@ func (h *scriptedComputeHandler) ExecSandbox(ctx context.Context, req *connect.R
 	return stream.Send(&computev1.ExecSandboxResponse{
 		Event: &computev1.ExecSandboxResponse_Stdout{Stdout: []byte("hello")},
 	})
+}
+
+func (h *scriptedComputeHandler) ListSnapshots(ctx context.Context, req *connect.Request[computev1.ListSnapshotsRequest]) (*connect.Response[computev1.ListSnapshotsResponse], error) {
+	h.lastAuth.Store(req.Header().Get("Authorization"))
+	h.c7Calls.Add(1)
+	if h.listSnapsFn != nil {
+		return h.listSnapsFn(ctx, req)
+	}
+	return connect.NewResponse(&computev1.ListSnapshotsResponse{}), nil
+}
+
+func (h *scriptedComputeHandler) CheckpointSandbox(ctx context.Context, req *connect.Request[computev1.CheckpointSandboxRequest]) (*connect.Response[computev1.CheckpointSandboxResponse], error) {
+	h.c7Calls.Add(1)
+	if h.checkpointFn != nil {
+		return h.checkpointFn(ctx, req)
+	}
+	return connect.NewResponse(&computev1.CheckpointSandboxResponse{Snapshot: &computev1.Snapshot{SnapshotId: "snap-1"}}), nil
+}
+
+func (h *scriptedComputeHandler) DeleteSnapshot(ctx context.Context, req *connect.Request[computev1.DeleteSnapshotRequest]) (*connect.Response[computev1.DeleteSnapshotResponse], error) {
+	h.c7Calls.Add(1)
+	if h.delSnapFn != nil {
+		return h.delSnapFn(ctx, req)
+	}
+	return connect.NewResponse(&computev1.DeleteSnapshotResponse{}), nil
+}
+
+func (h *scriptedComputeHandler) ForkSandbox(ctx context.Context, req *connect.Request[computev1.ForkSandboxRequest]) (*connect.Response[computev1.ForkSandboxResponse], error) {
+	h.c7Calls.Add(1)
+	if h.forkFn != nil {
+		return h.forkFn(ctx, req)
+	}
+	return connect.NewResponse(&computev1.ForkSandboxResponse{SnapshotId: "snap-fork"}), nil
+}
+
+func (h *scriptedComputeHandler) RewindSandbox(ctx context.Context, req *connect.Request[computev1.RewindSandboxRequest]) (*connect.Response[computev1.RewindSandboxResponse], error) {
+	h.c7Calls.Add(1)
+	if h.rewindFn != nil {
+		return h.rewindFn(ctx, req)
+	}
+	return connect.NewResponse(&computev1.RewindSandboxResponse{ModeUsed: "fs"}), nil
+}
+
+func (h *scriptedComputeHandler) MergeSandbox(ctx context.Context, req *connect.Request[computev1.MergeSandboxRequest]) (*connect.Response[computev1.MergeSandboxResponse], error) {
+	h.c7Calls.Add(1)
+	if h.mergeFn != nil {
+		return h.mergeFn(ctx, req)
+	}
+	return connect.NewResponse(&computev1.MergeSandboxResponse{FastForward: true}), nil
+}
+
+func (h *scriptedComputeHandler) HibernateSandbox(ctx context.Context, req *connect.Request[computev1.HibernateSandboxRequest]) (*connect.Response[computev1.HibernateSandboxResponse], error) {
+	h.c7Calls.Add(1)
+	if h.hibernateFn != nil {
+		return h.hibernateFn(ctx, req)
+	}
+	return connect.NewResponse(&computev1.HibernateSandboxResponse{Sandbox: &computev1.Sandbox{SandboxId: req.Msg.GetSandboxId()}}), nil
+}
+
+func (h *scriptedComputeHandler) WakeSandbox(ctx context.Context, req *connect.Request[computev1.WakeSandboxRequest]) (*connect.Response[computev1.WakeSandboxResponse], error) {
+	h.c7Calls.Add(1)
+	if h.wakeFn != nil {
+		return h.wakeFn(ctx, req)
+	}
+	return connect.NewResponse(&computev1.WakeSandboxResponse{Sandbox: &computev1.Sandbox{SandboxId: req.Msg.GetSandboxId()}}), nil
 }
 
 func newInMemoryComputeHTTPClient(handler computev1connect.ComputeServiceHandler) *http.Client {
@@ -355,4 +429,226 @@ func TestStep37_VolumeContentClient_GivenTraversalOrNoToken_ThenRejectsTraversal
 	require.False(t, sawAuthHeader)
 
 	CloseComputeIdleConnections(nil)
+}
+
+func TestStep54_ComputeClient_GivenListSnapshotsTransientError_ThenRetriesAndPropagatesBearerAuth(t *testing.T) {
+	clk := newAutoAdvanceClock(time.Date(2026, 12, 6, 11, 0, 0, 0, time.UTC))
+	handler := &scriptedComputeHandler{}
+	handler.listSnapsFn = func(_ context.Context, _ *connect.Request[computev1.ListSnapshotsRequest]) (*connect.Response[computev1.ListSnapshotsResponse], error) {
+		if handler.c7Calls.Load() == 1 {
+			return nil, connect.NewError(connect.CodeUnavailable, errors.New("transient"))
+		}
+		return connect.NewResponse(&computev1.ListSnapshotsResponse{
+			Snapshots: []*computev1.Snapshot{{SnapshotId: "snap-retry-1"}},
+		}), nil
+	}
+
+	client, err := newComputeClientWithClock(ClientConfig{
+		Endpoint:   "http://127.0.0.1:9000",
+		Token:      "snap-secret-token",
+		HTTPClient: newInMemoryComputeHTTPClient(handler),
+		RetryConfig: &RetryConfig{
+			InitialInterval: 50 * time.Millisecond,
+			RandFloat64:     func() float64 { return 1.0 },
+		},
+	}, clk)
+	require.NoError(t, err)
+	defer CloseComputeIdleConnections(client)
+
+	resp, err := client.ListSnapshots(context.Background(), connect.NewRequest(&computev1.ListSnapshotsRequest{}))
+	require.NoError(t, err)
+	require.Len(t, resp.Msg.GetSnapshots(), 1)
+	require.Equal(t, "snap-retry-1", resp.Msg.GetSnapshots()[0].GetSnapshotId())
+	require.Equal(t, int32(2), handler.c7Calls.Load())
+	require.Equal(t, "Bearer snap-secret-token", handler.lastAuth.Load())
+	require.Equal(t, []time.Duration{50 * time.Millisecond}, clk.Sleeps())
+}
+
+func TestStep54_ComputeClient_GivenC7MutatingRPCsSlowOrUnavailable_ThenNeverRetryAndBypass30sCap(t *testing.T) {
+	cases := []struct {
+		name      string
+		setupSlow func(h *scriptedComputeHandler, clk *fakeClock)
+		setupFail func(h *scriptedComputeHandler)
+		call      func(ctx context.Context, c computev1connect.ComputeServiceClient) error
+	}{
+		{
+			name: "CheckpointSandbox",
+			setupSlow: func(h *scriptedComputeHandler, clk *fakeClock) {
+				h.checkpointFn = func(ctx context.Context, _ *connect.Request[computev1.CheckpointSandboxRequest]) (*connect.Response[computev1.CheckpointSandboxResponse], error) {
+					clk.Advance(45 * time.Second)
+					if err := ctx.Err(); err != nil {
+						return nil, connect.NewError(connect.CodeDeadlineExceeded, err)
+					}
+					return connect.NewResponse(&computev1.CheckpointSandboxResponse{Snapshot: &computev1.Snapshot{SnapshotId: "snap-slow"}}), nil
+				}
+			},
+			setupFail: func(h *scriptedComputeHandler) {
+				h.checkpointFn = func(_ context.Context, _ *connect.Request[computev1.CheckpointSandboxRequest]) (*connect.Response[computev1.CheckpointSandboxResponse], error) {
+					return nil, connect.NewError(connect.CodeUnavailable, errors.New("boom"))
+				}
+			},
+			call: func(ctx context.Context, c computev1connect.ComputeServiceClient) error {
+				_, err := c.CheckpointSandbox(ctx, connect.NewRequest(&computev1.CheckpointSandboxRequest{SandboxId: "sb-1"}))
+				return err
+			},
+		},
+		{
+			name: "DeleteSnapshot",
+			setupSlow: func(h *scriptedComputeHandler, clk *fakeClock) {
+				h.delSnapFn = func(ctx context.Context, _ *connect.Request[computev1.DeleteSnapshotRequest]) (*connect.Response[computev1.DeleteSnapshotResponse], error) {
+					clk.Advance(45 * time.Second)
+					if err := ctx.Err(); err != nil {
+						return nil, connect.NewError(connect.CodeDeadlineExceeded, err)
+					}
+					return connect.NewResponse(&computev1.DeleteSnapshotResponse{}), nil
+				}
+			},
+			setupFail: func(h *scriptedComputeHandler) {
+				h.delSnapFn = func(_ context.Context, _ *connect.Request[computev1.DeleteSnapshotRequest]) (*connect.Response[computev1.DeleteSnapshotResponse], error) {
+					return nil, connect.NewError(connect.CodeUnavailable, errors.New("boom"))
+				}
+			},
+			call: func(ctx context.Context, c computev1connect.ComputeServiceClient) error {
+				_, err := c.DeleteSnapshot(ctx, connect.NewRequest(&computev1.DeleteSnapshotRequest{SnapshotId: "snap-1"}))
+				return err
+			},
+		},
+		{
+			name: "ForkSandbox",
+			setupSlow: func(h *scriptedComputeHandler, clk *fakeClock) {
+				h.forkFn = func(ctx context.Context, _ *connect.Request[computev1.ForkSandboxRequest]) (*connect.Response[computev1.ForkSandboxResponse], error) {
+					clk.Advance(45 * time.Second)
+					if err := ctx.Err(); err != nil {
+						return nil, connect.NewError(connect.CodeDeadlineExceeded, err)
+					}
+					return connect.NewResponse(&computev1.ForkSandboxResponse{SnapshotId: "snap-1"}), nil
+				}
+			},
+			setupFail: func(h *scriptedComputeHandler) {
+				h.forkFn = func(_ context.Context, _ *connect.Request[computev1.ForkSandboxRequest]) (*connect.Response[computev1.ForkSandboxResponse], error) {
+					return nil, connect.NewError(connect.CodeUnavailable, errors.New("boom"))
+				}
+			},
+			call: func(ctx context.Context, c computev1connect.ComputeServiceClient) error {
+				_, err := c.ForkSandbox(ctx, connect.NewRequest(&computev1.ForkSandboxRequest{SourceSandboxId: "sb-1", Count: 1}))
+				return err
+			},
+		},
+		{
+			name: "RewindSandbox",
+			setupSlow: func(h *scriptedComputeHandler, clk *fakeClock) {
+				h.rewindFn = func(ctx context.Context, _ *connect.Request[computev1.RewindSandboxRequest]) (*connect.Response[computev1.RewindSandboxResponse], error) {
+					clk.Advance(45 * time.Second)
+					if err := ctx.Err(); err != nil {
+						return nil, connect.NewError(connect.CodeDeadlineExceeded, err)
+					}
+					return connect.NewResponse(&computev1.RewindSandboxResponse{ModeUsed: "vm"}), nil
+				}
+			},
+			setupFail: func(h *scriptedComputeHandler) {
+				h.rewindFn = func(_ context.Context, _ *connect.Request[computev1.RewindSandboxRequest]) (*connect.Response[computev1.RewindSandboxResponse], error) {
+					return nil, connect.NewError(connect.CodeUnavailable, errors.New("boom"))
+				}
+			},
+			call: func(ctx context.Context, c computev1connect.ComputeServiceClient) error {
+				_, err := c.RewindSandbox(ctx, connect.NewRequest(&computev1.RewindSandboxRequest{SandboxId: "sb-1", TargetSnapshotId: "snap-1"}))
+				return err
+			},
+		},
+		{
+			name: "MergeSandbox",
+			setupSlow: func(h *scriptedComputeHandler, clk *fakeClock) {
+				h.mergeFn = func(ctx context.Context, _ *connect.Request[computev1.MergeSandboxRequest]) (*connect.Response[computev1.MergeSandboxResponse], error) {
+					clk.Advance(45 * time.Second)
+					if err := ctx.Err(); err != nil {
+						return nil, connect.NewError(connect.CodeDeadlineExceeded, err)
+					}
+					return connect.NewResponse(&computev1.MergeSandboxResponse{FastForward: true}), nil
+				}
+			},
+			setupFail: func(h *scriptedComputeHandler) {
+				h.mergeFn = func(_ context.Context, _ *connect.Request[computev1.MergeSandboxRequest]) (*connect.Response[computev1.MergeSandboxResponse], error) {
+					return nil, connect.NewError(connect.CodeUnavailable, errors.New("boom"))
+				}
+			},
+			call: func(ctx context.Context, c computev1connect.ComputeServiceClient) error {
+				_, err := c.MergeSandbox(ctx, connect.NewRequest(&computev1.MergeSandboxRequest{SourceSandboxId: "sb-2", TargetSandboxId: "sb-1"}))
+				return err
+			},
+		},
+		{
+			name: "HibernateSandbox",
+			setupSlow: func(h *scriptedComputeHandler, clk *fakeClock) {
+				h.hibernateFn = func(ctx context.Context, _ *connect.Request[computev1.HibernateSandboxRequest]) (*connect.Response[computev1.HibernateSandboxResponse], error) {
+					clk.Advance(45 * time.Second)
+					if err := ctx.Err(); err != nil {
+						return nil, connect.NewError(connect.CodeDeadlineExceeded, err)
+					}
+					return connect.NewResponse(&computev1.HibernateSandboxResponse{}), nil
+				}
+			},
+			setupFail: func(h *scriptedComputeHandler) {
+				h.hibernateFn = func(_ context.Context, _ *connect.Request[computev1.HibernateSandboxRequest]) (*connect.Response[computev1.HibernateSandboxResponse], error) {
+					return nil, connect.NewError(connect.CodeUnavailable, errors.New("boom"))
+				}
+			},
+			call: func(ctx context.Context, c computev1connect.ComputeServiceClient) error {
+				_, err := c.HibernateSandbox(ctx, connect.NewRequest(&computev1.HibernateSandboxRequest{SandboxId: "sb-1"}))
+				return err
+			},
+		},
+		{
+			name: "WakeSandbox",
+			setupSlow: func(h *scriptedComputeHandler, clk *fakeClock) {
+				h.wakeFn = func(ctx context.Context, _ *connect.Request[computev1.WakeSandboxRequest]) (*connect.Response[computev1.WakeSandboxResponse], error) {
+					clk.Advance(45 * time.Second)
+					if err := ctx.Err(); err != nil {
+						return nil, connect.NewError(connect.CodeDeadlineExceeded, err)
+					}
+					return connect.NewResponse(&computev1.WakeSandboxResponse{}), nil
+				}
+			},
+			setupFail: func(h *scriptedComputeHandler) {
+				h.wakeFn = func(_ context.Context, _ *connect.Request[computev1.WakeSandboxRequest]) (*connect.Response[computev1.WakeSandboxResponse], error) {
+					return nil, connect.NewError(connect.CodeUnavailable, errors.New("boom"))
+				}
+			},
+			call: func(ctx context.Context, c computev1connect.ComputeServiceClient) error {
+				_, err := c.WakeSandbox(ctx, connect.NewRequest(&computev1.WakeSandboxRequest{SandboxId: "sb-1"}))
+				return err
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			clk := newAutoAdvanceClock(time.Date(2026, 12, 6, 11, 0, 0, 0, time.UTC))
+			slowHandler := &scriptedComputeHandler{}
+			tc.setupSlow(slowHandler, clk)
+
+			slowClient, err := newComputeClientWithClock(ClientConfig{
+				Endpoint:   "http://127.0.0.1:9000",
+				HTTPClient: newInMemoryComputeHTTPClient(slowHandler),
+				RetryConfig: &RetryConfig{
+					MaxElapsedTime: DefaultMaxElapsedTime,
+				},
+			}, clk)
+			require.NoError(t, err)
+			require.NoError(t, tc.call(context.Background(), slowClient))
+			require.Equal(t, int32(1), slowHandler.c7Calls.Load())
+			require.Empty(t, clk.Sleeps())
+
+			failHandler := &scriptedComputeHandler{}
+			tc.setupFail(failHandler)
+			failClient, err := newComputeClientWithClock(ClientConfig{
+				Endpoint:   "http://127.0.0.1:9000",
+				HTTPClient: newInMemoryComputeHTTPClient(failHandler),
+			}, clk)
+			require.NoError(t, err)
+			err = tc.call(context.Background(), failClient)
+			require.Error(t, err)
+			require.Equal(t, connect.CodeUnavailable, connect.CodeOf(err))
+			require.Equal(t, int32(1), failHandler.c7Calls.Load())
+		})
+	}
 }

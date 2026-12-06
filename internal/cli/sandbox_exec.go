@@ -15,28 +15,45 @@ import (
 )
 
 type sandboxExecBgJSON struct {
-	ProcID string `json:"proc_id"`
-	PID    int32  `json:"pid"`
+	ProcID     string `json:"proc_id"`
+	PID        int32  `json:"pid"`
+	SnapshotID string `json:"snapshot_id,omitempty"`
 }
 
 type sandboxExecJSON struct {
-	ProcID   string `json:"proc_id"`
-	PID      int32  `json:"pid"`
-	ExitCode int32  `json:"exit_code"`
-	Signal   int32  `json:"signal"`
-	Stdout   string `json:"stdout"`
-	Stderr   string `json:"stderr"`
+	ProcID     string `json:"proc_id"`
+	PID        int32  `json:"pid"`
+	SnapshotID string `json:"snapshot_id,omitempty"`
+	ExitCode   int32  `json:"exit_code"`
+	Signal     int32  `json:"signal"`
+	Stdout     string `json:"stdout"`
+	Stderr     string `json:"stderr"`
+}
+
+func parseAutoCheckpointMode(raw string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "":
+		return "", nil
+	case "workspace":
+		return "workspace", nil
+	case "full_vm":
+		return "full_vm", nil
+	default:
+		return "", fmt.Errorf("invalid --auto-checkpoint-mode %q: must be workspace or full_vm", raw)
+	}
 }
 
 func newSandboxExecCmd(rt *cliRuntime, rootOpts *rootOptions) *cobra.Command {
 	var (
-		background bool
-		workDir    string
-		envFlags   []string
+		background         bool
+		workDir            string
+		envFlags           []string
+		autoCheckpoint     bool
+		autoCheckpointMode string
 	)
 
 	cmd := &cobra.Command{
-		Use:   "exec <sandbox-id> [--bg] [--workdir <dir>] [--env K=V]... -- <cmd...>",
+		Use:   "exec <sandbox-id> [--bg] [--workdir <dir>] [--env K=V]... [--auto-checkpoint] [--auto-checkpoint-mode workspace|full_vm] -- <cmd...>",
 		Short: "Execute a command inside a running sandbox",
 		Args:  cobra.MinimumNArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -55,6 +72,10 @@ func newSandboxExecCmd(rt *cliRuntime, rootOpts *rootOptions) *cobra.Command {
 			if strings.ContainsRune(workDir, '\x00') {
 				return usageExitErr(errors.New("--workdir cannot contain NUL bytes"), false)
 			}
+			normalizedMode, err := parseAutoCheckpointMode(autoCheckpointMode)
+			if err != nil {
+				return usageExitErr(err, false)
+			}
 
 			client, exitCode, err := rt.newComputeClient(rootOpts.endpoint, rootOpts.token)
 			if err != nil {
@@ -63,11 +84,13 @@ func newSandboxExecCmd(rt *cliRuntime, rootOpts *rootOptions) *cobra.Command {
 			defer rpc.CloseComputeIdleConnections(client)
 
 			stream, rpcErr := client.ExecSandbox(context.Background(), connect.NewRequest(&computev1.ExecSandboxRequest{
-				SandboxId:  sandboxID,
-				Command:    command,
-				Env:        env,
-				WorkDir:    workDir,
-				Background: background,
+				SandboxId:          sandboxID,
+				Command:            command,
+				Env:                env,
+				WorkDir:            workDir,
+				Background:         background,
+				AutoCheckpoint:     autoCheckpoint,
+				AutoCheckpointMode: normalizedMode,
 			}))
 			if rpcErr != nil {
 				return mapComputeRPCError(rpcErr, "bowl sandbox exec transport/rpc error", sandboxID)
@@ -89,6 +112,9 @@ func newSandboxExecCmd(rt *cliRuntime, rootOpts *rootOptions) *cobra.Command {
 				switch ev := msg.GetEvent().(type) {
 				case *computev1.ExecSandboxResponse_Started:
 					started = ev.Started
+					if !rootOpts.jsonOut && !background && started != nil && started.GetSnapshotId() != "" {
+						fmt.Fprintf(stderr, "Auto-checkpoint snapshot: %s\n", started.GetSnapshotId())
+					}
 				case *computev1.ExecSandboxResponse_Stdout:
 					if rootOpts.jsonOut {
 						_, _ = stdoutBuf.Write(ev.Stdout)
@@ -113,20 +139,27 @@ func newSandboxExecCmd(rt *cliRuntime, rootOpts *rootOptions) *cobra.Command {
 			if background {
 				var procID string
 				var pid int32
+				var snapshotID string
 				if started != nil {
 					procID = started.GetProcId()
 					pid = started.GetPid()
+					snapshotID = started.GetSnapshotId()
 				}
 				if rootOpts.jsonOut {
 					if code := writeDiskJSON(stdout, stderr, sandboxExecBgJSON{
-						ProcID: procID,
-						PID:    pid,
+						ProcID:     procID,
+						PID:        pid,
+						SnapshotID: snapshotID,
 					}); code != 0 {
 						return &cliExitError{code: code, silent: true}
 					}
 					return nil
 				}
-				fmt.Fprintf(stdout, "Started background process %s (pid %d)\n", procID, pid)
+				if snapshotID != "" {
+					fmt.Fprintf(stdout, "Started background process %s (pid %d, snapshot %s)\n", procID, pid, snapshotID)
+				} else {
+					fmt.Fprintf(stdout, "Started background process %s (pid %d)\n", procID, pid)
+				}
 				return nil
 			}
 
@@ -138,6 +171,7 @@ func newSandboxExecCmd(rt *cliRuntime, rootOpts *rootOptions) *cobra.Command {
 				if started != nil {
 					res.ProcID = started.GetProcId()
 					res.PID = started.GetPid()
+					res.SnapshotID = started.GetSnapshotId()
 				}
 				if exitEv != nil {
 					if exitEv.GetProcId() != "" {
@@ -165,6 +199,8 @@ func newSandboxExecCmd(rt *cliRuntime, rootOpts *rootOptions) *cobra.Command {
 	flags.BoolVar(&background, "bg", false, "Start process in background and return immediately with proc_id and pid")
 	flags.StringVar(&workDir, "workdir", "", "Working directory inside the sandbox")
 	flags.StringArrayVar(&envFlags, "env", nil, "Environment variable in KEY=VALUE form (repeatable)")
+	flags.BoolVar(&autoCheckpoint, "auto-checkpoint", false, "Capture an automatic checkpoint before executing the command")
+	flags.StringVar(&autoCheckpointMode, "auto-checkpoint-mode", "", "Auto-checkpoint mode: workspace or full_vm")
 	return cmd
 }
 

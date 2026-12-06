@@ -74,6 +74,7 @@ var idempotentProcedures = map[string]struct{}{
 	computev1connect.ComputeServiceGetSandboxProcedure:           {},
 	computev1connect.ComputeServiceListSandboxesProcedure:        {},
 	computev1connect.ComputeServiceListSandboxProcessesProcedure: {},
+	computev1connect.ComputeServiceListSnapshotsProcedure:        {},
 }
 
 var neverRetryProcedures = map[string]struct{}{
@@ -86,6 +87,13 @@ var neverRetryProcedures = map[string]struct{}{
 	computev1connect.ComputeServicePTYSandboxProcedure:               {},
 	computev1connect.ComputeServiceConnectSandboxProcessProcedure:    {},
 	computev1connect.ComputeServiceWatchSandboxFilesProcedure:        {},
+	computev1connect.ComputeServiceCheckpointSandboxProcedure:        {},
+	computev1connect.ComputeServiceDeleteSnapshotProcedure:           {},
+	computev1connect.ComputeServiceForkSandboxProcedure:              {},
+	computev1connect.ComputeServiceRewindSandboxProcedure:            {},
+	computev1connect.ComputeServiceMergeSandboxProcedure:             {},
+	computev1connect.ComputeServiceHibernateSandboxProcedure:         {},
+	computev1connect.ComputeServiceWakeSandboxProcedure:              {},
 }
 
 func isNeverRetryProcedure(procedure string) bool {

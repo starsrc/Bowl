@@ -19,7 +19,10 @@ type ConnMeta struct {
 	SandboxInstanceUID string
 	Generation         uint64
 	OriginalDst        netip.AddrPort
+	ResolvedDomain     string
 	Policy             Policy
+	Slot               *SlotSnapshot
+	RecordDenial       func(reason DenialReason, target string)
 }
 
 type ConnHandler interface {
@@ -186,12 +189,18 @@ func (p *TCPProxy) handleConn(parentCtx context.Context, conn net.Conn) {
 		}
 	}
 
+	slotCopy := slot
 	meta := ConnMeta{
 		SlotIP:             slotIP,
 		SandboxInstanceUID: slot.SandboxInstanceUID,
 		Generation:         slot.Generation,
 		OriginalDst:        dstAP,
+		ResolvedDomain:     resolvedDomain,
 		Policy:             slot.Policy,
+		Slot:               &slotCopy,
+		RecordDenial: func(reason DenialReason, target string) {
+			p.slots.RecordDenial(slot.SandboxInstanceUID, slot.Generation, reason, target)
+		},
 	}
 	if err := p.handler.HandleTCP(flowCtx, meta, clientConn, p.dialer); err != nil {
 		if errors.Is(err, ErrSSRFBlocked) {

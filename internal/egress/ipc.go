@@ -21,6 +21,7 @@ const (
 	IPCDeregisterSlot   IPCMessageType = "deregister_slot"
 	IPCResyncSlots      IPCMessageType = "resync_slots"
 	IPCGetDenialStats   IPCMessageType = "get_denial_stats"
+	IPCSetCA            IPCMessageType = "set_ca"
 )
 
 type IPCRequest struct {
@@ -49,6 +50,11 @@ type getDenialStatsPayload struct {
 
 type getDenialStatsResponse struct {
 	Stats []DenialStats `json:"stats"`
+}
+
+type setCAPayload struct {
+	CertPEM []byte `json:"cert_pem"`
+	KeyPEM  []byte `json:"key_pem"`
 }
 
 const (
@@ -222,6 +228,22 @@ func (s *IPCServer) handleRequest(req IPCRequest) IPCResponse {
 		resp.Payload = raw
 		return resp
 
+	case IPCSetCA:
+		var payload setCAPayload
+		if err := json.Unmarshal(req.Payload, &payload); err != nil {
+			resp.Code = ipcErrCodeInvalidConfig
+			resp.Error = fmt.Sprintf("invalid set_ca payload: %v", err)
+			return resp
+		}
+		defer clear(payload.KeyPEM)
+		if err := s.table.SetCA(payload.CertPEM, payload.KeyPEM); err != nil {
+			resp.Code = errorToIPCCode(err)
+			resp.Error = err.Error()
+			return resp
+		}
+		resp.OK = true
+		return resp
+
 	default:
 		resp.Error = fmt.Sprintf("unknown ipc command %q", req.Type)
 		return resp
@@ -339,6 +361,13 @@ func (c *IPCClient) GetDenialStats(ctx context.Context, sandboxInstanceUID strin
 		return nil, err
 	}
 	return resp.Stats, nil
+}
+
+func (c *IPCClient) SetCA(ctx context.Context, certPEM, keyPEM []byte) error {
+	return c.call(ctx, IPCSetCA, setCAPayload{
+		CertPEM: certPEM,
+		KeyPEM:  keyPEM,
+	}, nil)
 }
 
 func (c *IPCClient) Close() error {

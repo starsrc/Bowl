@@ -17,6 +17,10 @@ type StreamReader struct {
 	stopCancel func() bool
 }
 
+func NewStreamReader(ctx context.Context, stream *guestproto.Stream) *StreamReader {
+	return newStreamReader(ctx, stream)
+}
+
 func newStreamReader(ctx context.Context, stream *guestproto.Stream) *StreamReader {
 	if stream == nil {
 		return nil
@@ -117,6 +121,10 @@ type PTYSession struct {
 	Input      *guestproto.Stream
 	closeOnce  sync.Once
 	stopCancel func() bool
+}
+
+func NewPTYSession(ctx context.Context, ptyID string, att *guestproto.PTYAttachment) *PTYSession {
+	return newPTYSession(ctx, ptyID, att)
 }
 
 func newPTYSession(ctx context.Context, ptyID string, att *guestproto.PTYAttachment) *PTYSession {

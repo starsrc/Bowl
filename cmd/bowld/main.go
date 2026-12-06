@@ -22,12 +22,14 @@ import (
 	"github.com/google/uuid"
 	"github.com/starsrc/pkg/observability"
 
+	computeapi "github.com/starsrc/bowl/internal/api/compute"
 	"github.com/starsrc/bowl/internal/api/hostuds"
 	"github.com/starsrc/bowl/internal/api/storage"
 	"github.com/starsrc/bowl/internal/blk"
 	"github.com/starsrc/bowl/internal/computestore"
 	"github.com/starsrc/bowl/internal/config"
 	"github.com/starsrc/bowl/internal/disk"
+	"github.com/starsrc/bowl/internal/sandbox"
 	"github.com/starsrc/bowl/internal/syncer"
 	"github.com/starsrc/bowl/internal/syncer/s3store"
 	"github.com/starsrc/bowl/internal/vfs"
@@ -80,6 +82,7 @@ type cleanupHook struct {
 
 type shutdownObserverHooks struct {
 	orphanCleaner       computestore.OrphanCleaner
+	extraRoutes         []storage.ExtraRoute
 	vmStopper           func(ctx context.Context) error
 	onVMShutdown        func(ctx context.Context, nodeAlive func(context.Context) bool)
 	onWorkspaceDrain    func(ctx context.Context, nodeAlive func(context.Context) bool, activeSessions int)
@@ -253,6 +256,13 @@ func runWithConfigAndHooks(ctx context.Context, cfg *config.Config, hooks shutdo
 		return node.Close(stopCtx)
 	})
 
+	vfsBackendFactory := func(diskID uuid.UUID, branch string) vfs.Backend {
+		return disk.NewBranchBackend(node, diskID, branch)
+	}
+	vfsManager := vfs.NewManager(node, vfsBackendFactory, obsRT.Logger())
+	blkManager := blk.NewManager(node, obsRT.Logger())
+
+	var sandboxMgr *sandbox.Manager
 	if cfg.Compute.Enabled() {
 		stateDir := cfg.Compute.ResolvedStateDir(cfg.Meta.DataDir())
 		computeStore, computeErr := computestore.Open(computestore.Options{
@@ -274,6 +284,7 @@ func runWithConfigAndHooks(ctx context.Context, cfg *config.Config, hooks shutdo
 		if cleaner == nil {
 			cleaner = computestore.NewOSOrphanCleaner(computestore.OSOrphanCleanerOptions{
 				AllowedChrootBaseDir: cfg.Compute.ChrootBaseDir(),
+				UblkCleaner:          blk.CleanupOrphanDevice,
 			})
 		}
 		report, recErr := computeStore.ReconcileOrphans(ctx, cleaner)
@@ -287,13 +298,28 @@ func runWithConfigAndHooks(ctx context.Context, cfg *config.Config, hooks shutdo
 			"orphans_found", report.Found,
 			"orphans_cleaned", report.Cleaned,
 		)
-	}
 
-	vfsBackendFactory := func(diskID uuid.UUID, branch string) vfs.Backend {
-		return disk.NewBranchBackend(node, diskID, branch)
+		var mgrErr error
+		sandboxMgr, mgrErr = sandbox.NewManager(sandbox.ManagerOptions{
+			Node:              node,
+			BlkManager:        blkManager,
+			ComputeStore:      computeStore,
+			FirecrackerBin:    cfg.Compute.FirecrackerBin(),
+			JailerBin:         cfg.Compute.JailerBin(),
+			KernelPath:        cfg.Compute.KernelPath(),
+			BaseEROFSPath:     cfg.Compute.BaseEROFSPath(),
+			BaseMountMode:     cfg.Compute.BaseMountMode(),
+			CPUTemplatePolicy: cfg.Compute.CPUTemplate(),
+			ChrootBaseDir:     cfg.Compute.ChrootBaseDir(),
+			ParentCgroup:      cfg.Compute.ParentCgroup(),
+			DefaultVCPUs:      cfg.Compute.DefaultVCPUs(),
+			DefaultMemMiB:     cfg.Compute.DefaultMemMiB(),
+			Logger:            obsRT.Logger(),
+		})
+		if mgrErr != nil {
+			return abort(fmt.Errorf("create sandbox manager: %w", mgrErr))
+		}
 	}
-	vfsManager := vfs.NewManager(node, vfsBackendFactory, obsRT.Logger())
-	blkManager := blk.NewManager(node, obsRT.Logger())
 
 	var (
 		syncEngine  *syncer.Syncer
@@ -335,6 +361,44 @@ func runWithConfigAndHooks(ctx context.Context, cfg *config.Config, hooks shutdo
 	rpcBaseCtx, rpcBaseCancel := context.WithCancel(ctx)
 	defer rpcBaseCancel()
 
+	var (
+		computeBackend  computeapi.Backend
+		sandboxResolver storage.SandboxWorkspaceResolver
+	)
+	if sandboxMgr != nil {
+		computeBackend = sandboxMgr
+		sandboxResolver = storage.SandboxWorkspaceResolverFunc(func(resolveCtx context.Context, sandboxID string) (storage.SandboxWorkspace, error) {
+			info, getErr := sandboxMgr.GetSandbox(resolveCtx, sandboxID)
+			if getErr != nil {
+				if errors.Is(getErr, sandbox.ErrNotFound) {
+					return storage.SandboxWorkspace{}, storage.ErrSandboxNotFound
+				}
+				return storage.SandboxWorkspace{}, getErr
+			}
+			return storage.SandboxWorkspace{
+				DiskID: info.WorkspaceDiskID,
+				Branch: info.WorkspaceBranch,
+			}, nil
+		})
+	}
+	computeSrv, err := computeapi.New(computeapi.Params{
+		Backend:      computeBackend,
+		Auth:         cfg.Auth,
+		ReadMaxBytes: cfg.ReadMaxBytes(),
+		Logger:       obsRT.Logger(),
+	})
+	if err != nil {
+		return abort(fmt.Errorf("create compute server: %w", err))
+	}
+	computePattern, computeHandler := computeSrv.HTTPHandler()
+	extraRoutes := make([]storage.ExtraRoute, 0, 1+len(hooks.extraRoutes))
+	extraRoutes = append(extraRoutes, storage.ExtraRoute{
+		Pattern:        computePattern,
+		Handler:        computeHandler,
+		ExemptMaxBytes: true,
+	})
+	extraRoutes = append(extraRoutes, hooks.extraRoutes...)
+
 	srv, err := storage.New(storage.Params{
 		Config:             cfg.ServerConfig,
 		Auth:               cfg.Auth,
@@ -350,6 +414,8 @@ func runWithConfigAndHooks(ctx context.Context, cfg *config.Config, hooks shutdo
 		Gatherer:           obsRT.Gatherer(),
 		HTTPMetrics:        httpMetrics,
 		Logger:             obsRT.Logger(),
+		ExtraRoutes:        extraRoutes,
+		SandboxResolver:    sandboxResolver,
 	})
 	if err != nil {
 		return abort(fmt.Errorf("create storage server: %w", err))
@@ -476,18 +542,25 @@ func runWithConfigAndHooks(ctx context.Context, cfg *config.Config, hooks shutdo
 		})
 	}
 
-	if cfg.Compute.Enabled() || hooks.vmStopper != nil || hooks.onVMShutdown != nil {
-		addCleanup("compute vms", func(stopCtx context.Context) error {
+	if sandboxMgr != nil || cfg.Compute.Enabled() || hooks.vmStopper != nil || hooks.onVMShutdown != nil {
+		vmTeardownBudget := cfg.StopTimeout()
+		addCleanup("compute vms", func(_ context.Context) error {
+			vmStopCtx, vmCancel := context.WithTimeout(context.Background(), vmTeardownBudget)
+			defer vmCancel()
 			if hooks.onVMShutdown != nil {
-				hooks.onVMShutdown(stopCtx, func(checkCtx context.Context) bool {
+				hooks.onVMShutdown(vmStopCtx, func(checkCtx context.Context) bool {
 					_, listErr := node.ListDisks(checkCtx, disk.ListDisksQuery{})
 					return listErr == nil
 				})
 			}
+			var vmErr error
 			if hooks.vmStopper != nil {
-				return hooks.vmStopper(stopCtx)
+				vmErr = errors.Join(vmErr, hooks.vmStopper(vmStopCtx))
 			}
-			return nil
+			if sandboxMgr != nil {
+				vmErr = errors.Join(vmErr, sandboxMgr.StopAll(vmStopCtx))
+			}
+			return vmErr
 		})
 	}
 
@@ -707,7 +780,10 @@ func runManagedServers(
 		defer fallbackCancel()
 	}
 
-	cleanupErr := runCleanups(stopCtx, cleanups)
+	cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), stopTimeout)
+	defer cleanupCancel()
+
+	cleanupErr := runCleanups(cleanupCtx, cleanups)
 	if finalErr := errors.Join(serveErr, shutdownErr, cleanupErr); finalErr != nil {
 		return finalErr
 	}

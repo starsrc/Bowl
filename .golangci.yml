@@ -253,6 +253,32 @@ linters:
               desc: "服务端 internal/api 禁止反向依赖 internal/guestfs"
             - pkg: "github.com/starsrc/bowl/cmd"
               desc: "服务端 internal/api 禁止反向依赖 cmd 入口包"
+        api_httpauth_leaf:
+          files:
+            - "**/internal/api/httpauth/**"
+          deny:
+            - pkg: "github.com/starsrc/bowl/internal/api/storage"
+              desc: "internal/api/httpauth 必须保持无业务依赖的共享鉴权叶包"
+            - pkg: "github.com/starsrc/bowl/internal/api/compute"
+              desc: "internal/api/httpauth 必须保持无业务依赖的共享鉴权叶包"
+            - pkg: "github.com/starsrc/bowl/internal/disk"
+              desc: "internal/api/httpauth 禁止依赖 internal/disk"
+            - pkg: "github.com/starsrc/bowl/internal/sandbox"
+              desc: "internal/api/httpauth 禁止依赖 internal/sandbox"
+        api_storage_compute_acyclic:
+          files:
+            - "**/internal/api/storage/**"
+          deny:
+            - pkg: "github.com/starsrc/bowl/internal/api/compute"
+              desc: "internal/api/storage 与 internal/api/compute 必须保持无环平级关系"
+            - pkg: "github.com/starsrc/bowl/internal/sandbox"
+              desc: "internal/api/storage 禁止依赖 internal/sandbox"
+        api_compute_storage_acyclic:
+          files:
+            - "**/internal/api/compute/**"
+          deny:
+            - pkg: "github.com/starsrc/bowl/internal/api/storage"
+              desc: "internal/api/compute 与 internal/api/storage 必须保持无环平级关系"
     errcheck:
       check-type-assertions: true
     forbidigo:

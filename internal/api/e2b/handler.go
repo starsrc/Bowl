@@ -3,6 +3,8 @@ package e2b
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -280,7 +282,15 @@ func (h *handler) handleCreateSandbox(w http.ResponseWriter, r *http.Request) {
 		netMode = sandbox.NetworkModeEgress
 	}
 
+	sandboxID, err := generateSandboxID()
+	if err != nil {
+		h.logger.Error("e2b generate sandbox id failed", "error", err)
+		writeError(w, http.StatusInternalServerError, "failed to generate sandbox id")
+		return
+	}
+
 	info, err := h.backend.CreateSandbox(r.Context(), sandbox.CreateSandboxRequest{
+		SandboxID:   sandboxID,
 		NetworkMode: netMode,
 	})
 	if err != nil {
@@ -613,6 +623,14 @@ func mapSandboxState(state computestore.SandboxState) string {
 	default:
 		return string(state)
 	}
+}
+
+func generateSandboxID() (string, error) {
+	var buf [8]byte
+	if _, err := rand.Read(buf[:]); err != nil {
+		return "", err
+	}
+	return "e2b-" + hex.EncodeToString(buf[:]), nil
 }
 
 func validateEnvMap(envs map[string]string) error {

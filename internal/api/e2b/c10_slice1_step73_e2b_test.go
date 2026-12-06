@@ -14,6 +14,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -57,11 +58,11 @@ func newFakeBackend(now func() time.Time) *fakeBackend {
 func (f *fakeBackend) CreateSandbox(_ context.Context, req sandbox.CreateSandboxRequest) (sandbox.Info, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.nextSeq++
-	id := req.SandboxID
+	id := strings.TrimSpace(req.SandboxID)
 	if id == "" {
-		id = fmt.Sprintf("sb-%d", f.nextSeq)
+		return sandbox.Info{}, fmt.Errorf("%w: sandbox_id must not be empty", sandbox.ErrInvalidRequest)
 	}
+	f.nextSeq++
 	now := f.now()
 	netMode := req.NetworkMode
 	if netMode == "" {
@@ -395,7 +396,7 @@ func TestC10Step73_SandboxCRUD_GivenValidCreateListGetDelete_ThenMapsFieldsAndNe
 	require.Equal(t, http.StatusCreated, recCreate.Code)
 	var created e2b.SandboxResponse
 	require.NoError(t, json.Unmarshal(recCreate.Body.Bytes(), &created))
-	require.Equal(t, "sb-1", created.SandboxID)
+	require.True(t, strings.HasPrefix(created.SandboxID, "e2b-"))
 	require.Equal(t, "code-interpreter-v1", created.TemplateID)
 	require.NotEmpty(t, created.ClientID)
 	require.Equal(t, "python-env", created.Alias)
@@ -432,9 +433,10 @@ func TestC10Step73_SandboxCRUD_GivenValidCreateListGetDelete_ThenMapsFieldsAndNe
 	var listed []e2b.SandboxResponse
 	require.NoError(t, json.Unmarshal(recList.Body.Bytes(), &listed))
 	require.Len(t, listed, 2)
-	require.Equal(t, "sb-1", listed[0].SandboxID)
+	listedIDs := []string{listed[0].SandboxID, listed[1].SandboxID}
+	require.Contains(t, listedIDs, created.SandboxID)
 
-	reqGet := httptest.NewRequest(http.MethodGet, "/sandboxes/sb-1", http.NoBody)
+	reqGet := httptest.NewRequest(http.MethodGet, "/sandboxes/"+created.SandboxID, http.NoBody)
 	reqGet.Header.Set("X-API-Key", "crud-key")
 	recGet := httptest.NewRecorder()
 	h.ServeHTTP(recGet, reqGet)
@@ -443,19 +445,19 @@ func TestC10Step73_SandboxCRUD_GivenValidCreateListGetDelete_ThenMapsFieldsAndNe
 	require.NoError(t, json.Unmarshal(recGet.Body.Bytes(), &got))
 	require.Equal(t, created, got)
 
-	reqDel := httptest.NewRequest(http.MethodDelete, "/sandboxes/sb-1", http.NoBody)
+	reqDel := httptest.NewRequest(http.MethodDelete, "/sandboxes/"+created.SandboxID, http.NoBody)
 	reqDel.Header.Set("X-API-Key", "crud-key")
 	recDel := httptest.NewRecorder()
 	h.ServeHTTP(recDel, reqDel)
 	require.Equal(t, http.StatusNoContent, recDel.Code)
 
-	reqGetMissing := httptest.NewRequest(http.MethodGet, "/sandboxes/sb-1", http.NoBody)
+	reqGetMissing := httptest.NewRequest(http.MethodGet, "/sandboxes/"+created.SandboxID, http.NoBody)
 	reqGetMissing.Header.Set("X-API-Key", "crud-key")
 	recGetMissing := httptest.NewRecorder()
 	h.ServeHTTP(recGetMissing, reqGetMissing)
 	require.Equal(t, http.StatusNotFound, recGetMissing.Code)
 
-	reqDelMissing := httptest.NewRequest(http.MethodDelete, "/sandboxes/sb-1", http.NoBody)
+	reqDelMissing := httptest.NewRequest(http.MethodDelete, "/sandboxes/"+created.SandboxID, http.NoBody)
 	reqDelMissing.Header.Set("X-API-Key", "crud-key")
 	recDelMissing := httptest.NewRecorder()
 	h.ServeHTTP(recDelMissing, reqDelMissing)
@@ -501,26 +503,27 @@ func TestC10Step73_Lifecycle_GivenTimeoutCommandsPauseResumeAndDelete_ThenExecut
 	require.Equal(t, http.StatusCreated, recCreate.Code)
 	var created e2b.SandboxResponse
 	require.NoError(t, json.Unmarshal(recCreate.Body.Bytes(), &created))
-	require.Equal(t, "sb-1", created.SandboxID)
+	require.True(t, strings.HasPrefix(created.SandboxID, "e2b-"))
 	require.Equal(t, now.Add(60*time.Second), created.EndAt)
+	sbID := created.SandboxID
 
 	now = now.Add(30 * time.Second)
-	recTimeout := doReq(http.MethodPost, "/sandboxes/sb-1/timeout", e2b.SetTimeoutRequest{Timeout: 600})
+	recTimeout := doReq(http.MethodPost, "/sandboxes/"+sbID+"/timeout", e2b.SetTimeoutRequest{Timeout: 600})
 	require.Equal(t, http.StatusNoContent, recTimeout.Code)
 
-	recGetAfterTimeout := doReq(http.MethodGet, "/sandboxes/sb-1", nil)
+	recGetAfterTimeout := doReq(http.MethodGet, "/sandboxes/"+sbID, nil)
 	require.Equal(t, http.StatusOK, recGetAfterTimeout.Code)
 	var afterTimeout e2b.SandboxResponse
 	require.NoError(t, json.Unmarshal(recGetAfterTimeout.Body.Bytes(), &afterTimeout))
 	require.Equal(t, now.Add(600*time.Second), afterTimeout.EndAt)
 
-	recBadTimeout := doReq(http.MethodPost, "/sandboxes/sb-1/timeout", e2b.SetTimeoutRequest{Timeout: 0})
+	recBadTimeout := doReq(http.MethodPost, "/sandboxes/"+sbID+"/timeout", e2b.SetTimeoutRequest{Timeout: 0})
 	require.Equal(t, http.StatusBadRequest, recBadTimeout.Code)
 
 	recMissingTimeout := doReq(http.MethodPost, "/sandboxes/does-not-exist/timeout", e2b.SetTimeoutRequest{Timeout: 60})
 	require.Equal(t, http.StatusNotFound, recMissingTimeout.Code)
 
-	recCmd := doReq(http.MethodPost, "/sandboxes/sb-1/commands", e2b.RunCommandRequest{
+	recCmd := doReq(http.MethodPost, "/sandboxes/"+sbID+"/commands", e2b.RunCommandRequest{
 		Cmd:  "python3",
 		Args: []string{"-c", "print(1)"},
 		Envs: map[string]string{"OVERRIDE": "new", "EXTRA": "yes"},
@@ -539,31 +542,31 @@ func TestC10Step73_Lifecycle_GivenTimeoutCommandsPauseResumeAndDelete_ThenExecut
 	require.Equal(t, "/workspace", execReqs[0].WorkDir)
 	require.Equal(t, []string{"BASE=1", "EXTRA=yes", "OVERRIDE=new"}, execReqs[0].Env)
 
-	recEmptyCmd := doReq(http.MethodPost, "/sandboxes/sb-1/commands", e2b.RunCommandRequest{Cmd: "   "})
+	recEmptyCmd := doReq(http.MethodPost, "/sandboxes/"+sbID+"/commands", e2b.RunCommandRequest{Cmd: "   "})
 	require.Equal(t, http.StatusBadRequest, recEmptyCmd.Code)
 
-	recPause := doReq(http.MethodPost, "/sandboxes/sb-1/pause", nil)
+	recPause := doReq(http.MethodPost, "/sandboxes/"+sbID+"/pause", nil)
 	require.Equal(t, http.StatusNoContent, recPause.Code)
 
-	recGetPaused := doReq(http.MethodGet, "/sandboxes/sb-1", nil)
+	recGetPaused := doReq(http.MethodGet, "/sandboxes/"+sbID, nil)
 	require.Equal(t, http.StatusOK, recGetPaused.Code)
 	var paused e2b.SandboxResponse
 	require.NoError(t, json.Unmarshal(recGetPaused.Body.Bytes(), &paused))
 	require.Equal(t, "paused", paused.State)
 
-	recPauseAgain := doReq(http.MethodPost, "/sandboxes/sb-1/pause", nil)
+	recPauseAgain := doReq(http.MethodPost, "/sandboxes/"+sbID+"/pause", nil)
 	require.Equal(t, http.StatusConflict, recPauseAgain.Code)
 
 	now = now.Add(10 * time.Second)
-	recResume := doReq(http.MethodPost, "/sandboxes/sb-1/resume", e2b.ResumeSandboxRequest{Timeout: 900})
+	recResume := doReq(http.MethodPost, "/sandboxes/"+sbID+"/resume", e2b.ResumeSandboxRequest{Timeout: 900})
 	require.Equal(t, http.StatusOK, recResume.Code)
 	var resumed e2b.SandboxResponse
 	require.NoError(t, json.Unmarshal(recResume.Body.Bytes(), &resumed))
-	require.Equal(t, "sb-1", resumed.SandboxID)
+	require.Equal(t, sbID, resumed.SandboxID)
 	require.Equal(t, "running", resumed.State)
 	require.Equal(t, now.Add(900*time.Second), resumed.EndAt)
 
-	recDel := doReq(http.MethodDelete, "/sandboxes/sb-1", nil)
+	recDel := doReq(http.MethodDelete, "/sandboxes/"+sbID, nil)
 	require.Equal(t, http.StatusNoContent, recDel.Code)
 }
 
@@ -582,8 +585,11 @@ func TestC10Step73_Preview_GivenSandboxAndPort_ThenCreatesOrResolvesPreviewAndVa
 	recCreate := httptest.NewRecorder()
 	h.ServeHTTP(recCreate, reqCreate)
 	require.Equal(t, http.StatusCreated, recCreate.Code)
+	var created e2b.SandboxResponse
+	require.NoError(t, json.Unmarshal(recCreate.Body.Bytes(), &created))
+	sbID := created.SandboxID
 
-	reqPreview1 := httptest.NewRequest(http.MethodGet, "/sandboxes/sb-1/previews/3000", http.NoBody)
+	reqPreview1 := httptest.NewRequest(http.MethodGet, "/sandboxes/"+sbID+"/previews/3000", http.NoBody)
 	reqPreview1.Header.Set("X-API-Key", "preview-key")
 	recPreview1 := httptest.NewRecorder()
 	h.ServeHTTP(recPreview1, reqPreview1)
@@ -591,13 +597,13 @@ func TestC10Step73_Preview_GivenSandboxAndPort_ThenCreatesOrResolvesPreviewAndVa
 
 	var p1 e2b.PreviewResponse
 	require.NoError(t, json.Unmarshal(recPreview1.Body.Bytes(), &p1))
-	require.Equal(t, "https://3000-sb-1.preview.example.com", p1.URL)
+	require.Equal(t, "https://3000-"+sbID+".preview.example.com", p1.URL)
 	require.Equal(t, uint16(3000), p1.Port)
-	require.Equal(t, "sb-1", p1.SandboxID)
+	require.Equal(t, sbID, p1.SandboxID)
 	require.Equal(t, "token", p1.Visibility)
-	require.Equal(t, "tok-sb-1-3000", p1.Token)
+	require.Equal(t, "tok-"+sbID+"-3000", p1.Token)
 
-	reqPreview2 := httptest.NewRequest(http.MethodGet, "/sandboxes/sb-1/previews/3000", http.NoBody)
+	reqPreview2 := httptest.NewRequest(http.MethodGet, "/sandboxes/"+sbID+"/previews/3000", http.NoBody)
 	reqPreview2.Header.Set("X-API-Key", "preview-key")
 	recPreview2 := httptest.NewRecorder()
 	h.ServeHTTP(recPreview2, reqPreview2)
@@ -607,7 +613,7 @@ func TestC10Step73_Preview_GivenSandboxAndPort_ThenCreatesOrResolvesPreviewAndVa
 	require.Equal(t, p1, p2)
 
 	for _, badPort := range []string{"0", "70000", "abc"} {
-		reqBad := httptest.NewRequest(http.MethodGet, "/sandboxes/sb-1/previews/"+badPort, http.NoBody)
+		reqBad := httptest.NewRequest(http.MethodGet, "/sandboxes/"+sbID+"/previews/"+badPort, http.NoBody)
 		reqBad.Header.Set("X-API-Key", "preview-key")
 		recBad := httptest.NewRecorder()
 		h.ServeHTTP(recBad, reqBad)
@@ -623,7 +629,7 @@ func TestC10Step73_Preview_GivenSandboxAndPort_ThenCreatesOrResolvesPreviewAndVa
 	backend.mu.Lock()
 	backend.previewDom = ""
 	backend.mu.Unlock()
-	reqDisabled := httptest.NewRequest(http.MethodGet, "/sandboxes/sb-1/previews/8080", http.NoBody)
+	reqDisabled := httptest.NewRequest(http.MethodGet, "/sandboxes/"+sbID+"/previews/8080", http.NoBody)
 	reqDisabled.Header.Set("X-API-Key", "preview-key")
 	recDisabled := httptest.NewRecorder()
 	h.ServeHTTP(recDisabled, reqDisabled)
@@ -689,9 +695,12 @@ func TestC10Step73_ZeroVMFiles_GivenRealNodeStore_ThenReadsWritesRejectsTraversa
 	recCreate := httptest.NewRecorder()
 	h.ServeHTTP(recCreate, reqCreate)
 	require.Equal(t, http.StatusCreated, recCreate.Code)
+	var created e2b.SandboxResponse
+	require.NoError(t, json.Unmarshal(recCreate.Body.Bytes(), &created))
+	sbID := created.SandboxID
 
 	t.Run("CreateReadAndOverwriteTruncatesCleanly", func(t *testing.T) {
-		reqPut := httptest.NewRequest(http.MethodPut, "/sandboxes/sb-1/files?path="+url.QueryEscape("/nested/dir/hello.txt"), bytes.NewReader([]byte("initial-longer-payload-12345")))
+		reqPut := httptest.NewRequest(http.MethodPut, "/sandboxes/"+sbID+"/files?path="+url.QueryEscape("/nested/dir/hello.txt"), bytes.NewReader([]byte("initial-longer-payload-12345")))
 		reqPut.Header.Set("X-API-Key", "files-key")
 		recPut := httptest.NewRecorder()
 		h.ServeHTTP(recPut, reqPut)
@@ -701,20 +710,20 @@ func TestC10Step73_ZeroVMFiles_GivenRealNodeStore_ThenReadsWritesRejectsTraversa
 		require.Equal(t, "/nested/dir/hello.txt", wr.Path)
 		require.Equal(t, len("initial-longer-payload-12345"), wr.Size)
 
-		reqGet := httptest.NewRequest(http.MethodGet, "/sandboxes/sb-1/files?path="+url.QueryEscape("/nested/dir/hello.txt"), http.NoBody)
+		reqGet := httptest.NewRequest(http.MethodGet, "/sandboxes/"+sbID+"/files?path="+url.QueryEscape("/nested/dir/hello.txt"), http.NoBody)
 		reqGet.Header.Set("X-API-Key", "files-key")
 		recGet := httptest.NewRecorder()
 		h.ServeHTTP(recGet, reqGet)
 		require.Equal(t, http.StatusOK, recGet.Code)
 		require.Equal(t, "initial-longer-payload-12345", recGet.Body.String())
 
-		reqOverwrite := httptest.NewRequest(http.MethodPost, "/sandboxes/sb-1/files?path="+url.QueryEscape("nested/dir/hello.txt"), bytes.NewReader([]byte("short")))
+		reqOverwrite := httptest.NewRequest(http.MethodPost, "/sandboxes/"+sbID+"/files?path="+url.QueryEscape("nested/dir/hello.txt"), bytes.NewReader([]byte("short")))
 		reqOverwrite.Header.Set("X-API-Key", "files-key")
 		recOverwrite := httptest.NewRecorder()
 		h.ServeHTTP(recOverwrite, reqOverwrite)
 		require.Equal(t, http.StatusOK, recOverwrite.Code)
 
-		reqGet2 := httptest.NewRequest(http.MethodGet, "/sandboxes/sb-1/files?path="+url.QueryEscape("/nested/dir/hello.txt"), http.NoBody)
+		reqGet2 := httptest.NewRequest(http.MethodGet, "/sandboxes/"+sbID+"/files?path="+url.QueryEscape("/nested/dir/hello.txt"), http.NoBody)
 		reqGet2.Header.Set("X-API-Key", "files-key")
 		recGet2 := httptest.NewRecorder()
 		h.ServeHTTP(recGet2, reqGet2)
@@ -739,14 +748,14 @@ func TestC10Step73_ZeroVMFiles_GivenRealNodeStore_ThenReadsWritesRejectsTraversa
 		})
 		require.NoError(t, hErr)
 
-		reqPost := httptest.NewRequest(http.MethodPost, "/sandboxes/sb-1/files?path="+url.QueryEscape("/multi.txt"), &body)
+		reqPost := httptest.NewRequest(http.MethodPost, "/sandboxes/"+sbID+"/files?path="+url.QueryEscape("/multi.txt"), &body)
 		reqPost.Header.Set("X-API-Key", "files-key")
 		reqPost.Header.Set("Content-Type", mw.FormDataContentType())
 		recPost := httptest.NewRecorder()
 		hLarge.ServeHTTP(recPost, reqPost)
 		require.Equal(t, http.StatusOK, recPost.Code)
 
-		reqGet := httptest.NewRequest(http.MethodGet, "/sandboxes/sb-1/files?path="+url.QueryEscape("/multi.txt"), http.NoBody)
+		reqGet := httptest.NewRequest(http.MethodGet, "/sandboxes/"+sbID+"/files?path="+url.QueryEscape("/multi.txt"), http.NoBody)
 		reqGet.Header.Set("X-API-Key", "files-key")
 		recGet := httptest.NewRecorder()
 		hLarge.ServeHTTP(recGet, reqGet)
@@ -772,7 +781,7 @@ func TestC10Step73_ZeroVMFiles_GivenRealNodeStore_ThenReadsWritesRejectsTraversa
 				if method == http.MethodPut {
 					rdr = bytes.NewReader([]byte("x"))
 				}
-				req := httptest.NewRequest(method, "/sandboxes/sb-1/files?path="+url.QueryEscape(bad), rdr)
+				req := httptest.NewRequest(method, "/sandboxes/"+sbID+"/files?path="+url.QueryEscape(bad), rdr)
 				req.Header.Set("X-API-Key", "files-key")
 				rec := httptest.NewRecorder()
 				h.ServeHTTP(rec, req)
@@ -783,13 +792,13 @@ func TestC10Step73_ZeroVMFiles_GivenRealNodeStore_ThenReadsWritesRejectsTraversa
 
 	t.Run("RejectsSymlinkEscapeWithNOFOLLOW", func(t *testing.T) {
 		for _, symPath := range []string{"/escape-link", "/dir-link/inside.txt", "/dir-link/new-file.txt"} {
-			reqGet := httptest.NewRequest(http.MethodGet, "/sandboxes/sb-1/files?path="+url.QueryEscape(symPath), http.NoBody)
+			reqGet := httptest.NewRequest(http.MethodGet, "/sandboxes/"+sbID+"/files?path="+url.QueryEscape(symPath), http.NoBody)
 			reqGet.Header.Set("X-API-Key", "files-key")
 			recGet := httptest.NewRecorder()
 			h.ServeHTTP(recGet, reqGet)
 			require.Equal(t, http.StatusForbidden, recGet.Code, "GET %s", symPath)
 
-			reqPut := httptest.NewRequest(http.MethodPut, "/sandboxes/sb-1/files?path="+url.QueryEscape(symPath), bytes.NewReader([]byte("overwrite")))
+			reqPut := httptest.NewRequest(http.MethodPut, "/sandboxes/"+sbID+"/files?path="+url.QueryEscape(symPath), bytes.NewReader([]byte("overwrite")))
 			reqPut.Header.Set("X-API-Key", "files-key")
 			recPut := httptest.NewRecorder()
 			h.ServeHTTP(recPut, reqPut)
@@ -799,14 +808,14 @@ func TestC10Step73_ZeroVMFiles_GivenRealNodeStore_ThenReadsWritesRejectsTraversa
 
 	t.Run("EnforcesMaxFileBodyCap", func(t *testing.T) {
 		exact := bytes.Repeat([]byte("a"), 64)
-		reqOK := httptest.NewRequest(http.MethodPut, "/sandboxes/sb-1/files?path=/cap-ok.bin", bytes.NewReader(exact))
+		reqOK := httptest.NewRequest(http.MethodPut, "/sandboxes/"+sbID+"/files?path=/cap-ok.bin", bytes.NewReader(exact))
 		reqOK.Header.Set("X-API-Key", "files-key")
 		recOK := httptest.NewRecorder()
 		h.ServeHTTP(recOK, reqOK)
 		require.Equal(t, http.StatusOK, recOK.Code)
 
 		tooBig := bytes.Repeat([]byte("b"), 65)
-		reqBig := httptest.NewRequest(http.MethodPut, "/sandboxes/sb-1/files?path=/cap-big.bin", bytes.NewReader(tooBig))
+		reqBig := httptest.NewRequest(http.MethodPut, "/sandboxes/"+sbID+"/files?path=/cap-big.bin", bytes.NewReader(tooBig))
 		reqBig.Header.Set("X-API-Key", "files-key")
 		recBig := httptest.NewRecorder()
 		h.ServeHTTP(recBig, reqBig)
@@ -814,7 +823,7 @@ func TestC10Step73_ZeroVMFiles_GivenRealNodeStore_ThenReadsWritesRejectsTraversa
 	})
 
 	t.Run("MissingFileAndMissingSandboxReturn404", func(t *testing.T) {
-		reqNoFile := httptest.NewRequest(http.MethodGet, "/sandboxes/sb-1/files?path=/does-not-exist.txt", http.NoBody)
+		reqNoFile := httptest.NewRequest(http.MethodGet, "/sandboxes/"+sbID+"/files?path=/does-not-exist.txt", http.NoBody)
 		reqNoFile.Header.Set("X-API-Key", "files-key")
 		recNoFile := httptest.NewRecorder()
 		h.ServeHTTP(recNoFile, reqNoFile)

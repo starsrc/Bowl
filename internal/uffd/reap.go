@@ -26,6 +26,7 @@ type REAPRecorder struct {
 	mu       sync.Mutex
 	pageSize uint64
 	maxPages int
+	seeded   int
 	seen     map[uint64]struct{}
 	offsets  []uint64
 }
@@ -66,6 +67,40 @@ func (r *REAPRecorder) Record(fileOffset uint64) bool {
 	r.seen[fileOffset] = struct{}{}
 	r.offsets = append(r.offsets, fileOffset)
 	return true
+}
+
+func (r *REAPRecorder) SeedOffsets(offsets []uint64) int {
+	if r == nil || len(offsets) == 0 {
+		return 0
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	added := 0
+	for _, fileOffset := range offsets {
+		if len(r.offsets) >= r.maxPages {
+			break
+		}
+		if fileOffset%r.pageSize != 0 {
+			continue
+		}
+		if _, exists := r.seen[fileOffset]; exists {
+			continue
+		}
+		r.seen[fileOffset] = struct{}{}
+		r.offsets = append(r.offsets, fileOffset)
+		added++
+	}
+	r.seeded += added
+	return added
+}
+
+func (r *REAPRecorder) SeededCount() int {
+	if r == nil {
+		return 0
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.seeded
 }
 
 func (r *REAPRecorder) Offsets() []uint64 {

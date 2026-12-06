@@ -12,21 +12,36 @@ import (
 	"github.com/starsrc/bowl/internal/disk"
 	"github.com/starsrc/bowl/internal/firecracker"
 	"github.com/starsrc/bowl/internal/guestproto"
+	"github.com/starsrc/bowl/internal/uffd"
 )
 
 const (
-	DefaultRootFSBytes         uint64 = 1 << 30
-	DefaultRootFSMaxBytes      uint64 = 1 << 30
-	DefaultWorkspaceMaxBytes   uint64 = 1 << 30
-	DefaultWorkspaceMountPoint        = "/workspace"
-	DefaultWorkspaceGrantTTL          = 10 * time.Minute
-	DefaultGuestCID            uint32 = 3
-	DefaultBootArgs                   = "console=ttyS0 reboot=k panic=1 pci=off"
-	DefaultMaxProcWaitsPerVM          = guestproto.DefaultMaxProcWaits
-	MaxProcWaitsPerVMLimit            = guestproto.MaxProcWaitsLimit
-	DefaultGuestReadyTimeout          = 15 * time.Second
-	DefaultShutdownGracePeriod        = 3 * time.Second
-	DefaultRollbackTimeout            = 10 * time.Second
+	DefaultRootFSBytes            uint64 = 1 << 30
+	DefaultRootFSMaxBytes         uint64 = 1 << 30
+	DefaultWorkspaceMaxBytes      uint64 = 1 << 30
+	DefaultWorkspaceMountPoint           = "/workspace"
+	DefaultWorkspaceGrantTTL             = 10 * time.Minute
+	DefaultGuestCID               uint32 = 3
+	DefaultBootArgs                      = "console=ttyS0 reboot=k panic=1 pci=off"
+	DefaultMaxProcWaitsPerVM             = guestproto.DefaultMaxProcWaits
+	MaxProcWaitsPerVMLimit               = guestproto.MaxProcWaitsLimit
+	DefaultGuestReadyTimeout             = 15 * time.Second
+	DefaultShutdownGracePeriod           = 3 * time.Second
+	DefaultRollbackTimeout               = 10 * time.Second
+	DefaultMaxForkFanout                 = 16
+	MaxForkFanoutCap                     = 32
+	DefaultIdleTimeout                   = 5 * time.Minute
+	DefaultIdleReaperInterval            = 5 * time.Second
+	DefaultMaxDiffChainDepth             = 8
+	DefaultPerVMREAPMaxBytes      uint64 = uffd.DefaultPerVMREAPMaxBytes
+	DefaultRestoreBackend                = firecracker.MemBackendUffd
+	AutoCheckpointModeWorkspace          = "workspace"
+	AutoCheckpointModeFullVM             = "full_vm"
+	RewindModeAuto                       = "auto"
+	RewindModeFS                         = "fs"
+	RewindModeVM                         = "vm"
+	RewindReasonRootFSChanged            = "rootfs_changed"
+	RewindReasonOpenInodeConflict        = "open_inode_conflict"
 )
 
 type ManagerOptions struct {
@@ -57,6 +72,15 @@ type ManagerOptions struct {
 	GuestReadyTimeout        time.Duration
 	ShutdownGracePeriod      time.Duration
 	RollbackTimeout          time.Duration
+	SnapshotDir              string
+	GlobalBudget             *uffd.GlobalBudget
+	RestoreBackend           string
+	PerVMREAPMaxBytes        uint64
+	MaxForkFanout            int
+	IdleTimeout              time.Duration
+	IdleReaperInterval       time.Duration
+	MaxDiffChainDepth        int
+	AutoCheckpoint           bool
 	Logger                   *slog.Logger
 	Now                      func() time.Time
 }
@@ -82,30 +106,41 @@ type DeleteSandboxRequest struct {
 }
 
 type Info struct {
-	SandboxID          string
-	SandboxInstanceUID uuid.UUID
-	State              computestore.SandboxState
-	RootFSDiskID       uuid.UUID
-	RootFSBranch       string
-	OwnsRootFSDisk     bool
-	WorkspaceDiskID    uuid.UUID
-	WorkspaceBranch    string
-	OwnsWorkspaceDisk  bool
-	JailerUID          uint32
-	JailerGID          uint32
-	UblkDevID          *int32
-	VMPID              int
-	CreatedAt          time.Time
-	UpdatedAt          time.Time
-	LastError          string
+	SandboxID           string
+	SandboxInstanceUID  uuid.UUID
+	State               computestore.SandboxState
+	RootFSDiskID        uuid.UUID
+	RootFSBranch        string
+	OwnsRootFSDisk      bool
+	WorkspaceDiskID     uuid.UUID
+	WorkspaceBranch     string
+	OwnsWorkspaceDisk   bool
+	HibernateSnapshotID string
+	SourceSnapshotID    string
+	ParentSandboxID     string
+	JailerUID           uint32
+	JailerGID           uint32
+	UblkDevID           *int32
+	VMPID               int
+	CreatedAt           time.Time
+	UpdatedAt           time.Time
+	LastError           string
 }
 
 type ExecRequest struct {
-	Command    []string
-	Env        []string
-	WorkDir    string
-	Stdin      []byte
-	Background bool
+	Command            []string
+	Env                []string
+	WorkDir            string
+	Stdin              []byte
+	Background         bool
+	AutoCheckpoint     bool
+	AutoCheckpointMode string
+}
+
+type ExecStartResult struct {
+	guestproto.ExecStartResponse
+	SnapshotID        string
+	WorkspaceCommitID uuid.UUID
 }
 
 var _ slog.LogValuer = ExecRequest{}
@@ -117,7 +152,98 @@ func (r ExecRequest) LogValue() slog.Value {
 		slog.String("work_dir", r.WorkDir),
 		slog.Int("stdin_bytes", len(r.Stdin)),
 		slog.Bool("background", r.Background),
+		slog.Bool("auto_checkpoint", r.AutoCheckpoint),
+		slog.String("auto_checkpoint_mode", r.AutoCheckpointMode),
 	)
+}
+
+type SnapshotInfo struct {
+	SnapshotID         string
+	ParentSnapshotID   string
+	SandboxID          string
+	SandboxInstanceUID uuid.UUID
+	Kind               computestore.SnapshotKind
+	MemMode            computestore.SnapshotMemMode
+	State              computestore.SnapshotState
+	RootFSDiskID       uuid.UUID
+	RootFSBranch       string
+	RootFSCommitID     uuid.UUID
+	WorkspaceDiskID    uuid.UUID
+	WorkspaceBranch    string
+	WorkspaceCommitID  uuid.UUID
+	VMStatePath        string
+	MemFilePath        string
+	REAPPath           string
+	MemSizeMiB         int
+	VCPUs              int
+	BaseMountMode      string
+	CPUTemplate        string
+	ChildRefCount      int64
+	CreatedAt          time.Time
+	UpdatedAt          time.Time
+	LastError          string
+}
+
+type CheckpointRequest struct {
+	SandboxID  string
+	SnapshotID string
+	Kind       computestore.SnapshotKind
+	MemMode    computestore.SnapshotMemMode
+	Message    string
+}
+
+type ForkSandboxRequest struct {
+	SourceSandboxID  string
+	FromSnapshotID   string
+	Count            int
+	Prefix           string
+	TargetSandboxIDs []string
+}
+
+type ForkSandboxResult struct {
+	SourceSnapshotID string
+	Sandboxes        []Info
+}
+
+type RewindSandboxRequest struct {
+	SandboxID               string
+	TargetSnapshotID        string
+	TargetWorkspaceCommitID uuid.UUID
+	Mode                    string
+	AllowVMRestart          bool
+}
+
+type RewindSandboxResult struct {
+	Sandbox           Info
+	ModeUsed          string
+	VMRestarted       bool
+	WorkspaceCommitID uuid.UUID
+	RootFSCommitID    uuid.UUID
+}
+
+type MergeSandboxRequest struct {
+	SourceSandboxID string
+	TargetSandboxID string
+	Strategy        disk.MergeStrategy
+	Resolve         map[string]disk.MergeStrategy
+	DryRun          bool
+	AutoSeal        bool
+	StripPrivBits   *bool
+	NoFastForward   bool
+	Message         string
+}
+
+type MergeSandboxResult struct {
+	CommitID       uuid.UUID
+	BaseCommitID   uuid.UUID
+	TargetCommitID uuid.UUID
+	SourceCommitID uuid.UUID
+	FastForward    bool
+	UpToDate       bool
+	WriterEpoch    uint64
+	Summary        disk.DiffSummary
+	StrippedCount  uint64
+	TargetRebound  bool
 }
 
 type PTYSpawnRequest struct {
@@ -181,19 +307,51 @@ func infoFromRecord(rec computestore.SandboxRecord) Info {
 		ublkCopy = &v
 	}
 	return Info{
+		SandboxID:           rec.SandboxID,
+		SandboxInstanceUID:  rec.SandboxInstanceUID,
+		State:               rec.State,
+		RootFSDiskID:        rec.RootFSDiskID,
+		RootFSBranch:        rec.RootFSBranch,
+		OwnsRootFSDisk:      rec.OwnsRootFSDisk,
+		WorkspaceDiskID:     rec.WorkspaceDiskID,
+		WorkspaceBranch:     rec.WorkspaceBranch,
+		OwnsWorkspaceDisk:   rec.OwnsWorkspaceDisk,
+		HibernateSnapshotID: rec.HibernateSnapshotID,
+		SourceSnapshotID:    rec.SourceSnapshotID,
+		ParentSandboxID:     rec.ParentSandboxID,
+		JailerUID:           rec.JailerUID,
+		JailerGID:           rec.JailerGID,
+		UblkDevID:           ublkCopy,
+		VMPID:               rec.VMPID,
+		CreatedAt:           rec.CreatedAt,
+		UpdatedAt:           rec.UpdatedAt,
+		LastError:           rec.LastError,
+	}
+}
+
+func snapshotInfoFromRecord(rec computestore.SnapshotRecord) SnapshotInfo {
+	return SnapshotInfo{
+		SnapshotID:         rec.SnapshotID,
+		ParentSnapshotID:   rec.ParentSnapshotID,
 		SandboxID:          rec.SandboxID,
 		SandboxInstanceUID: rec.SandboxInstanceUID,
+		Kind:               rec.Kind,
+		MemMode:            rec.MemMode,
 		State:              rec.State,
 		RootFSDiskID:       rec.RootFSDiskID,
 		RootFSBranch:       rec.RootFSBranch,
-		OwnsRootFSDisk:     rec.OwnsRootFSDisk,
+		RootFSCommitID:     rec.RootFSCommitID,
 		WorkspaceDiskID:    rec.WorkspaceDiskID,
 		WorkspaceBranch:    rec.WorkspaceBranch,
-		OwnsWorkspaceDisk:  rec.OwnsWorkspaceDisk,
-		JailerUID:          rec.JailerUID,
-		JailerGID:          rec.JailerGID,
-		UblkDevID:          ublkCopy,
-		VMPID:              rec.VMPID,
+		WorkspaceCommitID:  rec.WorkspaceCommitID,
+		VMStatePath:        rec.VMStatePath,
+		MemFilePath:        rec.MemFilePath,
+		REAPPath:           rec.REAPPath,
+		MemSizeMiB:         rec.MemSizeMiB,
+		VCPUs:              rec.VCPUs,
+		BaseMountMode:      rec.BaseMountMode,
+		CPUTemplate:        rec.CPUTemplate,
+		ChildRefCount:      rec.ChildRefCount,
 		CreatedAt:          rec.CreatedAt,
 		UpdatedAt:          rec.UpdatedAt,
 		LastError:          rec.LastError,

@@ -104,13 +104,18 @@ type fakeVMHandle struct {
 	stopped    atomic.Bool
 	onStop     func(ctx context.Context) error
 	onGraceful func(ctx context.Context) error
+	onSnapshot func(ctx context.Context, spec firecracker.SnapshotSpec) error
+	cpuTmpl    string
+	mountMode  string
 }
 
 func newFakeVMHandle(pid int, layout firecracker.ChrootLayout) *fakeVMHandle {
 	return &fakeVMHandle{
-		pid:    pid,
-		layout: layout,
-		done:   make(chan struct{}),
+		pid:       pid,
+		layout:    layout,
+		done:      make(chan struct{}),
+		cpuTmpl:   firecracker.CPUTemplateAuto,
+		mountMode: firecracker.BaseMountModeVirtioPmem,
 	}
 }
 
@@ -118,10 +123,28 @@ func (v *fakeVMHandle) PID() int                         { return v.pid }
 func (v *fakeVMHandle) Layout() firecracker.ChrootLayout { return v.layout }
 func (v *fakeVMHandle) VsockUDSPath() string             { return v.layout.HostVsockUDSPath }
 func (v *fakeVMHandle) Done() <-chan struct{}            { return v.done }
+func (v *fakeVMHandle) ResolvedCPUTemplate() string      { return v.cpuTmpl }
+func (v *fakeVMHandle) BaseMountMode() string            { return v.mountMode }
 func (v *fakeVMHandle) ExitErr() error {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	return v.exitErr
+}
+
+func (v *fakeVMHandle) CreateSnapshot(ctx context.Context, spec firecracker.SnapshotSpec) error {
+	if v.onSnapshot != nil {
+		return v.onSnapshot(ctx, spec)
+	}
+	if err := os.MkdirAll(filepath.Dir(spec.DestVMStatePath), 0o700); err != nil {
+		return err
+	}
+	if err := os.WriteFile(spec.DestVMStatePath, []byte("vmstate-"+spec.Type), 0o600); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(spec.DestMemFilePath), 0o700); err != nil {
+		return err
+	}
+	return os.WriteFile(spec.DestMemFilePath, make([]byte, 4096), 0o600)
 }
 
 func (v *fakeVMHandle) crash(err error) {

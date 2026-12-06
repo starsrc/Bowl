@@ -371,7 +371,10 @@ func TestC6Step42_Pager_DemandFaultsStrictlyPreemptREAPPrefetchAndEnforceDualBud
 
 	firstPrefetchEntered := make(chan struct{})
 	releaseFirstPrefetch := make(chan struct{})
+	lastPrefetchEntered := make(chan struct{})
+	releaseLastPrefetch := make(chan struct{})
 	var firstOnce sync.Once
+	var lastOnce sync.Once
 
 	backend := newFakeBackend()
 	backend.onOp = func(op Op, dst uint64) {
@@ -379,6 +382,12 @@ func TestC6Step42_Pager_DemandFaultsStrictlyPreemptREAPPrefetchAndEnforceDualBud
 			firstOnce.Do(func() {
 				close(firstPrefetchEntered)
 				<-releaseFirstPrefetch
+			})
+		}
+		if op == OpMove && dst == baseAddr+4*4096 {
+			lastOnce.Do(func() {
+				close(lastPrefetchEntered)
+				<-releaseLastPrefetch
 			})
 		}
 	}
@@ -416,9 +425,11 @@ func TestC6Step42_Pager_DemandFaultsStrictlyPreemptREAPPrefetchAndEnforceDualBud
 
 	close(releaseFirstPrefetch)
 
-	waitForCondition(t, 2*time.Second, func() bool {
-		return pager.Stats().PrefetchPages == 5
-	}, "remaining REAP prefetch pages should finish after demand faults")
+	select {
+	case <-lastPrefetchEntered:
+	case <-time.After(2 * time.Second):
+		require.Fail(t, "REAP prefetcher never reached fifth page")
+	}
 
 	ops := backend.Ops()
 	lastDemandIdx := -1
@@ -449,16 +460,25 @@ func TestC6Step42_Pager_DemandFaultsStrictlyPreemptREAPPrefetchAndEnforceDualBud
 	t.Cleanup(func() { require.NoError(t, pager2.Close()) })
 
 	waitForCondition(t, 2*time.Second, func() bool {
-		return pager2.Stats().PrefetchPages == 7 && global.Available() == 0
-	}, "second VM REAP prefetch should stop cleanly at global budget limit")
+		st := pager2.Stats()
+		return st.PrefetchPages == 7 && st.PrefetchLeaseReleased
+	}, "second VM REAP prefetch should stop cleanly at global budget limit and release its lease")
+
+	require.Equal(t, uint64(5*4096), global.Used())
 
 	backend2.pushFault(baseAddr + 15*4096)
 	waitForCondition(t, 2*time.Second, func() bool {
 		return pager2.Stats().DemandFaults == 1
 	}, "demand faults must still succeed when REAP budget is exhausted")
 
+	close(releaseLastPrefetch)
+	waitForCondition(t, 2*time.Second, func() bool {
+		st := pager.Stats()
+		return st.PrefetchPages == 5 && st.PrefetchLeaseReleased
+	}, "first VM REAP prefetch should finish and immediately release its lease before Close")
+
+	require.Equal(t, uint64(0), global.Used())
 	require.NoError(t, pager.Close())
-	require.Equal(t, uint64(7*4096), global.Used())
 	require.NoError(t, pager2.Close())
 	require.Equal(t, uint64(0), global.Used())
 }

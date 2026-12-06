@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -20,23 +21,55 @@ import (
 	"github.com/starsrc/bowl/internal/disk"
 	"github.com/starsrc/bowl/internal/firecracker"
 	"github.com/starsrc/bowl/internal/guestproto"
+	"github.com/starsrc/bowl/internal/uffd"
 	"github.com/starsrc/bowl/internal/vfs"
 	"github.com/starsrc/bowl/internal/wschan"
 )
 
+type sandboxOpLock struct {
+	mu   sync.Mutex
+	refs int
+}
+
+type wakeCall struct {
+	done chan struct{}
+	info Info
+	err  error
+}
+
 type activeSandbox struct {
-	sandboxID    string
-	instanceUID  uuid.UUID
-	vm           vmHandle
-	guest        *guestproto.Client
-	wsServer     *wschan.Server
-	wsListener   net.Listener
-	wsServeDone  chan struct{}
-	blkDev       *blk.Device
-	procWaitSem  chan struct{}
-	stopWatchCh  chan struct{}
-	stopWatchMu  sync.Mutex
-	watchStopped bool
+	sandboxID       string
+	instanceUID     uuid.UUID
+	vm              vmHandle
+	guest           *guestproto.Client
+	wsServer        *wschan.Server
+	wsListener      net.Listener
+	wsServeDone     chan struct{}
+	wsSecret        []byte
+	wsDiskID        uuid.UUID
+	wsBranch        string
+	wsReadOnly      bool
+	wsMountPoint    string
+	rootfsDiskID    uuid.UUID
+	rootfsBranch    string
+	jailerUID       uint32
+	jailerGID       uint32
+	vcpus           int
+	memSizeMiB      int
+	blkDev          *blk.Device
+	pager           pagerHandle
+	pinnedSnapshots []string
+	procWaitSem     chan struct{}
+	stopWatchCh     chan struct{}
+	stopWatchMu     sync.Mutex
+	watchStopped    bool
+
+	snapMu            sync.Mutex
+	lastSnapshotID    string
+	diffBaselineValid bool
+
+	activeOps      atomic.Int64
+	lastActiveNano atomic.Int64
 
 	teardownMu   sync.Mutex
 	stopping     bool
@@ -53,6 +86,34 @@ func (a *activeSandbox) stopWatcher() {
 	a.stopWatchMu.Unlock()
 }
 
+func (a *activeSandbox) touchActivity(now time.Time) {
+	if a == nil {
+		return
+	}
+	a.lastActiveNano.Store(now.UTC().UnixNano())
+}
+
+func (a *activeSandbox) lastActiveAt() time.Time {
+	if a == nil {
+		return time.Time{}
+	}
+	return time.Unix(0, a.lastActiveNano.Load()).UTC()
+}
+
+func (a *activeSandbox) beginActiveOp(now time.Time) func() {
+	if a == nil {
+		return func() {}
+	}
+	a.activeOps.Add(1)
+	a.touchActivity(now)
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			a.activeOps.Add(-1)
+		})
+	}
+}
+
 type Manager struct {
 	opts    ManagerOptions
 	runtime sandboxRuntime
@@ -63,6 +124,19 @@ type Manager struct {
 	closed    bool
 	active    map[string]*activeSandbox
 	watcherWg sync.WaitGroup
+
+	opLocksMu sync.Mutex
+	opLocks   map[string]*sandboxOpLock
+
+	leaseMu        sync.Mutex
+	snapshotLeases map[string]map[string]struct{}
+
+	wakeMu       sync.Mutex
+	wakeInFlight map[string]*wakeCall
+
+	reaperMu     sync.Mutex
+	reaperCancel context.CancelFunc
+	reaperDone   chan struct{}
 }
 
 func NewManager(opts ManagerOptions) (*Manager, error) {
@@ -72,9 +146,12 @@ func NewManager(opts ManagerOptions) (*Manager, error) {
 			CgroupRoot: opts.CgroupRoot,
 		})
 	}
+	fcLauncher := firecrackerVMLauncher{driver: drv}
 	return newManagerWithRuntime(opts, sandboxRuntime{
-		launcher: firecrackerVMLauncher{driver: drv},
-		dialer:   hybridVsockGuestDialer{},
+		launcher:     fcLauncher,
+		restorer:     fcLauncher,
+		pagerStarter: defaultUFFDPagerStarter{},
+		dialer:       hybridVsockGuestDialer{},
 	})
 }
 
@@ -91,11 +168,56 @@ func newManagerWithRuntime(opts ManagerOptions, rt sandboxRuntime) (*Manager, er
 	if rt.launcher == nil || rt.dialer == nil {
 		return nil, fmt.Errorf("%w: vm launcher and guest dialer are required", ErrInvalidOptions)
 	}
+	if rt.restorer == nil {
+		if r, ok := rt.launcher.(vmRestorer); ok {
+			rt.restorer = r
+		}
+	}
+	if rt.pagerStarter == nil {
+		rt.pagerStarter = defaultUFFDPagerStarter{}
+	}
 	if opts.MaxProcWaitsPerVM < 0 || opts.MaxProcWaitsPerVM >= 32 {
 		return nil, fmt.Errorf("%w: max_proc_waits_per_vm must be in [0, 31], got %d", ErrInvalidOptions, opts.MaxProcWaitsPerVM)
 	}
 	if opts.MaxProcWaitsPerVM == 0 {
 		opts.MaxProcWaitsPerVM = DefaultMaxProcWaitsPerVM
+	}
+	if opts.MaxForkFanout < 0 || opts.MaxForkFanout > MaxForkFanoutCap {
+		return nil, fmt.Errorf("%w: max_fork_fanout must be in [0, %d], got %d", ErrInvalidOptions, MaxForkFanoutCap, opts.MaxForkFanout)
+	}
+	if opts.MaxForkFanout == 0 {
+		opts.MaxForkFanout = DefaultMaxForkFanout
+	}
+	if opts.IdleTimeout < 0 {
+		return nil, fmt.Errorf("%w: idle_timeout must be >= 0, got %s", ErrInvalidOptions, opts.IdleTimeout)
+	}
+	if opts.IdleReaperInterval < 0 {
+		return nil, fmt.Errorf("%w: idle_reaper_interval must be >= 0, got %s", ErrInvalidOptions, opts.IdleReaperInterval)
+	}
+	if opts.IdleReaperInterval == 0 {
+		opts.IdleReaperInterval = DefaultIdleReaperInterval
+	}
+	if opts.MaxDiffChainDepth < 0 {
+		return nil, fmt.Errorf("%w: max_diff_chain_depth must be >= 0, got %d", ErrInvalidOptions, opts.MaxDiffChainDepth)
+	}
+	if opts.MaxDiffChainDepth == 0 {
+		opts.MaxDiffChainDepth = DefaultMaxDiffChainDepth
+	}
+	restoreBackend := strings.TrimSpace(opts.RestoreBackend)
+	if restoreBackend == "" {
+		restoreBackend = DefaultRestoreBackend
+	}
+	switch restoreBackend {
+	case firecracker.MemBackendUffd, firecracker.MemBackendFile:
+	default:
+		return nil, fmt.Errorf("%w: unsupported restore_backend %q", ErrInvalidOptions, opts.RestoreBackend)
+	}
+	opts.RestoreBackend = restoreBackend
+	if opts.PerVMREAPMaxBytes == 0 {
+		opts.PerVMREAPMaxBytes = DefaultPerVMREAPMaxBytes
+	}
+	if opts.GlobalBudget == nil {
+		opts.GlobalBudget = uffd.NewGlobalBudget(0)
 	}
 	if opts.DefaultVCPUs <= 0 {
 		opts.DefaultVCPUs = 2
@@ -151,12 +273,122 @@ func newManagerWithRuntime(opts ManagerOptions, rt sandboxRuntime) (*Manager, er
 		nowFn = time.Now
 	}
 	return &Manager{
-		opts:    opts,
-		runtime: rt,
-		logger:  logger,
-		now:     nowFn,
-		active:  make(map[string]*activeSandbox),
+		opts:           opts,
+		runtime:        rt,
+		logger:         logger,
+		now:            nowFn,
+		active:         make(map[string]*activeSandbox),
+		opLocks:        make(map[string]*sandboxOpLock),
+		snapshotLeases: make(map[string]map[string]struct{}),
+		wakeInFlight:   make(map[string]*wakeCall),
 	}, nil
+}
+
+func (m *Manager) lockSandboxOp(sandboxID string) func() {
+	m.opLocksMu.Lock()
+	entry, ok := m.opLocks[sandboxID]
+	if !ok {
+		entry = &sandboxOpLock{}
+		m.opLocks[sandboxID] = entry
+	}
+	entry.refs++
+	m.opLocksMu.Unlock()
+
+	entry.mu.Lock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			entry.mu.Unlock()
+			m.opLocksMu.Lock()
+			entry.refs--
+			if entry.refs == 0 && m.opLocks[sandboxID] == entry {
+				delete(m.opLocks, sandboxID)
+			}
+			m.opLocksMu.Unlock()
+		})
+	}
+}
+
+func (m *Manager) lockTwoSandboxOps(a, b string) func() {
+	if a == b {
+		return m.lockSandboxOp(a)
+	}
+	first, second := a, b
+	if first > second {
+		first, second = second, first
+	}
+	unlockFirst := m.lockSandboxOp(first)
+	unlockSecond := m.lockSandboxOp(second)
+	return func() {
+		unlockSecond()
+		unlockFirst()
+	}
+}
+
+func (m *Manager) pinSnapshots(holderID string, snapshotIDs []string) {
+	if holderID == "" || len(snapshotIDs) == 0 {
+		return
+	}
+	m.leaseMu.Lock()
+	defer m.leaseMu.Unlock()
+	for _, snapID := range snapshotIDs {
+		if snapID == "" {
+			continue
+		}
+		holders, ok := m.snapshotLeases[snapID]
+		if !ok {
+			holders = make(map[string]struct{})
+			m.snapshotLeases[snapID] = holders
+		}
+		holders[holderID] = struct{}{}
+	}
+}
+
+func (m *Manager) unpinSnapshots(holderID string, snapshotIDs []string) {
+	if holderID == "" || len(snapshotIDs) == 0 {
+		return
+	}
+	m.leaseMu.Lock()
+	defer m.leaseMu.Unlock()
+	for _, snapID := range snapshotIDs {
+		holders, ok := m.snapshotLeases[snapID]
+		if !ok {
+			continue
+		}
+		delete(holders, holderID)
+		if len(holders) == 0 {
+			delete(m.snapshotLeases, snapID)
+		}
+	}
+}
+
+func (m *Manager) activeLeaseHolders(snapshotID string) []string {
+	m.leaseMu.Lock()
+	defer m.leaseMu.Unlock()
+	holders := m.snapshotLeases[snapshotID]
+	if len(holders) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(holders))
+	for h := range holders {
+		out = append(out, h)
+	}
+	slices.Sort(out)
+	return out
+}
+
+func (m *Manager) releaseInstancePager(inst *activeSandbox) error {
+	if inst == nil {
+		return nil
+	}
+	var err error
+	if inst.pager != nil {
+		err = callWithRecover("close uffd pager "+inst.sandboxID, inst.pager.Close)
+	}
+	if len(inst.pinnedSnapshots) > 0 {
+		m.unpinSnapshots(inst.sandboxID, inst.pinnedSnapshots)
+	}
+	return err
 }
 
 func (m *Manager) CreateSandbox(ctx context.Context, req CreateSandboxRequest) (Info, error) {
@@ -170,6 +402,9 @@ func (m *Manager) CreateSandbox(ctx context.Context, req CreateSandboxRequest) (
 	if sandboxID == "" {
 		return Info{}, fmt.Errorf("%w: sandbox_id must not be empty", ErrInvalidRequest)
 	}
+
+	unlock := m.lockSandboxOp(sandboxID)
+	defer unlock()
 
 	m.mu.Lock()
 	if m.closed {
@@ -256,7 +491,7 @@ func (m *Manager) CreateSandbox(ctx context.Context, req CreateSandboxRequest) (
 		OwnsWorkspaceDisk: ownsWS,
 	})
 	if err != nil {
-		if errors.Is(err, computestore.ErrSandboxAlreadyActive) {
+		if errors.Is(err, computestore.ErrSandboxAlreadyActive) || errors.Is(err, computestore.ErrSandboxHibernated) {
 			return failCreate(fmt.Errorf("%w: %w", ErrAlreadyExists, err))
 		}
 		return failCreate(err)
@@ -424,17 +659,30 @@ func (m *Manager) CreateSandbox(ctx context.Context, req CreateSandboxRequest) (
 	}
 
 	inst := &activeSandbox{
-		sandboxID:   sandboxID,
-		instanceUID: runningRec.SandboxInstanceUID,
-		vm:          vm,
-		guest:       guestCli,
-		wsServer:    wsServer,
-		wsListener:  wsLn,
-		wsServeDone: wsServeDone,
-		blkDev:      blkDev,
-		procWaitSem: make(chan struct{}, m.opts.MaxProcWaitsPerVM),
-		stopWatchCh: make(chan struct{}),
+		sandboxID:         sandboxID,
+		instanceUID:       runningRec.SandboxInstanceUID,
+		vm:                vm,
+		guest:             guestCli,
+		wsServer:          wsServer,
+		wsListener:        wsLn,
+		wsServeDone:       wsServeDone,
+		wsSecret:          wsSecret,
+		wsDiskID:          wsDiskID,
+		wsBranch:          wsBranch,
+		wsReadOnly:        req.WorkspaceReadOnly,
+		wsMountPoint:      mountPoint,
+		rootfsDiskID:      rootfsDiskID,
+		rootfsBranch:      rootfsBranch,
+		jailerUID:         runningRec.JailerUID,
+		jailerGID:         runningRec.JailerGID,
+		vcpus:             vmSpec.VCPUs,
+		memSizeMiB:        vmSpec.MemSizeMiB,
+		blkDev:            blkDev,
+		procWaitSem:       make(chan struct{}, m.opts.MaxProcWaitsPerVM),
+		stopWatchCh:       make(chan struct{}),
+		diffBaselineValid: true,
 	}
+	inst.touchActivity(m.now())
 
 	m.mu.Lock()
 	if m.closed {
@@ -582,6 +830,8 @@ func (m *Manager) buildVMSpec(req CreateSandboxRequest, sandboxID string, uid, g
 		CPUTemplatePolicy: m.opts.CPUTemplatePolicy,
 		VCPUs:             vcpus,
 		MemSizeMiB:        memMiB,
+		TrackDirtyPages:   true,
+		EnableEntropy:     true,
 		GuestCID:          m.opts.GuestCID,
 	}
 }
@@ -675,13 +925,14 @@ func (m *Manager) watchVMExit(inst *activeSandbox) {
 		})
 	}
 	wsErr = shutdownWSChan(cleanCtx, inst.wsServer, inst.wsListener, inst.wsServeDone)
+	pagerErr := m.releaseInstancePager(inst)
 	if vmStopErr == nil && inst.blkDev != nil {
 		blkErr = callWithRecover("detach ublk "+inst.sandboxID, func() error {
 			return inst.blkDev.Detach(cleanCtx, true)
 		})
 	}
 
-	if errs := errors.Join(guestErr, vmStopErr, wsErr, blkErr); errs != nil {
+	if errs := errors.Join(guestErr, vmStopErr, wsErr, pagerErr, blkErr); errs != nil {
 		m.logger.Warn("unexpected vm exit cleanup failed",
 			"sandbox_id", inst.sandboxID,
 			"instance_uid", inst.instanceUID.String(),
@@ -745,6 +996,9 @@ func (m *Manager) StopSandbox(ctx context.Context, sandboxID string) (Info, erro
 		return Info{}, fmt.Errorf("%w: sandbox_id must not be empty", ErrInvalidRequest)
 	}
 
+	unlock := m.lockSandboxOp(id)
+	defer unlock()
+
 	m.mu.Lock()
 	inst := m.active[id]
 	m.mu.Unlock()
@@ -756,6 +1010,13 @@ func (m *Manager) StopSandbox(ctx context.Context, sandboxID string) (Info, erro
 				return Info{}, ErrNotFound
 			}
 			return Info{}, err
+		}
+		if rec.State == computestore.StateHibernated {
+			stoppedRec, mErr := m.opts.ComputeStore.MarkStopped(ctx, rec.SandboxInstanceUID)
+			if mErr != nil {
+				return Info{}, mErr
+			}
+			return infoFromRecord(stoppedRec), nil
 		}
 		return infoFromRecord(rec), nil
 	}
@@ -779,6 +1040,7 @@ func (m *Manager) stopInstance(ctx context.Context, inst *activeSandbox) error {
 
 	vmStopped, vmErr := m.stopVMOnly(ctx, inst)
 	wsErr := shutdownWSChan(cleanCtx, inst.wsServer, inst.wsListener, inst.wsServeDone)
+	pagerErr := m.releaseInstancePager(inst)
 
 	var (
 		blkErr  error
@@ -798,7 +1060,7 @@ func (m *Manager) stopInstance(ctx context.Context, inst *activeSandbox) error {
 	succeeded := vmStopped && blkErr == nil && markErr == nil
 	m.finishTeardown(inst, succeeded)
 
-	return errors.Join(vmErr, wsErr, blkErr, markErr)
+	return errors.Join(vmErr, wsErr, pagerErr, blkErr, markErr)
 }
 
 func (m *Manager) stopVMOnly(ctx context.Context, inst *activeSandbox) (bool, error) {
@@ -851,6 +1113,9 @@ func (m *Manager) DeleteSandbox(ctx context.Context, req DeleteSandboxRequest) e
 		return fmt.Errorf("%w: sandbox_id must not be empty", ErrInvalidRequest)
 	}
 
+	unlock := m.lockSandboxOp(id)
+	defer unlock()
+
 	rec, err := m.opts.ComputeStore.GetBySandboxID(ctx, id)
 	if err != nil {
 		if errors.Is(err, computestore.ErrNotFound) {
@@ -879,21 +1144,71 @@ func (m *Manager) DeleteSandbox(ctx context.Context, req DeleteSandboxRequest) e
 	}
 
 	var errs error
-	if rec.WorkspaceDiskID != uuid.Nil && (rec.OwnsWorkspaceDisk || req.ForceDeleteDisks) {
-		if delErr := m.opts.Node.DeleteDisk(ctx, rec.WorkspaceDiskID); delErr != nil && !errors.Is(delErr, disk.ErrNotFound) {
-			errs = errors.Join(errs, fmt.Errorf("delete workspace disk %s: %w", rec.WorkspaceDiskID, delErr))
+	if rec.WorkspaceDiskID != uuid.Nil {
+		shouldDeleteWS := rec.OwnsWorkspaceDisk || req.ForceDeleteDisks
+		if shouldDeleteWS {
+			refs, refErr := m.opts.ComputeStore.DiskReferences(ctx, rec.WorkspaceDiskID, id)
+			switch {
+			case refErr != nil:
+				errs = errors.Join(errs, fmt.Errorf("check workspace disk references %s: %w", rec.WorkspaceDiskID, refErr))
+			case refs.Referenced():
+				m.logger.Info("preserving shared workspace disk on sandbox delete",
+					"sandbox_id", id,
+					"disk_id", rec.WorkspaceDiskID.String(),
+					"ref_sandboxes", refs.SandboxIDs,
+					"ref_snapshots", refs.SnapshotIDs,
+				)
+				if !rec.OwnsWorkspaceDisk && rec.ParentSandboxID != "" && rec.WorkspaceBranch != "" && rec.WorkspaceBranch != disk.DefaultBranchName {
+					if brErr := m.opts.Node.DeleteBranch(ctx, rec.WorkspaceDiskID, rec.WorkspaceBranch); brErr != nil && !errors.Is(brErr, disk.ErrNotFound) && !errors.Is(brErr, disk.ErrDefaultBranch) {
+						errs = errors.Join(errs, fmt.Errorf("delete forked workspace branch %s: %w", rec.WorkspaceBranch, brErr))
+					}
+				}
+			default:
+				if delErr := m.opts.Node.DeleteDisk(ctx, rec.WorkspaceDiskID); delErr != nil && !errors.Is(delErr, disk.ErrNotFound) {
+					errs = errors.Join(errs, fmt.Errorf("delete workspace disk %s: %w", rec.WorkspaceDiskID, delErr))
+				}
+			}
+		} else if rec.ParentSandboxID != "" && rec.WorkspaceBranch != "" && rec.WorkspaceBranch != disk.DefaultBranchName {
+			if brErr := m.opts.Node.DeleteBranch(ctx, rec.WorkspaceDiskID, rec.WorkspaceBranch); brErr != nil && !errors.Is(brErr, disk.ErrNotFound) && !errors.Is(brErr, disk.ErrDefaultBranch) {
+				errs = errors.Join(errs, fmt.Errorf("delete forked workspace branch %s: %w", rec.WorkspaceBranch, brErr))
+			}
 		}
 	}
-	if rec.RootFSDiskID != uuid.Nil && (rec.OwnsRootFSDisk || req.ForceDeleteDisks) {
-		if delErr := m.opts.Node.DeleteDisk(ctx, rec.RootFSDiskID); delErr != nil && !errors.Is(delErr, disk.ErrNotFound) {
-			errs = errors.Join(errs, fmt.Errorf("delete rootfs disk %s: %w", rec.RootFSDiskID, delErr))
+	if rec.RootFSDiskID != uuid.Nil {
+		shouldDeleteRoot := rec.OwnsRootFSDisk || req.ForceDeleteDisks
+		if shouldDeleteRoot {
+			refs, refErr := m.opts.ComputeStore.DiskReferences(ctx, rec.RootFSDiskID, id)
+			switch {
+			case refErr != nil:
+				errs = errors.Join(errs, fmt.Errorf("check rootfs disk references %s: %w", rec.RootFSDiskID, refErr))
+			case refs.Referenced():
+				m.logger.Info("preserving shared rootfs disk on sandbox delete",
+					"sandbox_id", id,
+					"disk_id", rec.RootFSDiskID.String(),
+					"ref_sandboxes", refs.SandboxIDs,
+					"ref_snapshots", refs.SnapshotIDs,
+				)
+				if !rec.OwnsRootFSDisk && rec.ParentSandboxID != "" && rec.RootFSBranch != "" && rec.RootFSBranch != disk.DefaultBranchName {
+					if brErr := m.opts.Node.DeleteBranch(ctx, rec.RootFSDiskID, rec.RootFSBranch); brErr != nil && !errors.Is(brErr, disk.ErrNotFound) && !errors.Is(brErr, disk.ErrDefaultBranch) {
+						errs = errors.Join(errs, fmt.Errorf("delete forked rootfs branch %s: %w", rec.RootFSBranch, brErr))
+					}
+				}
+			default:
+				if delErr := m.opts.Node.DeleteDisk(ctx, rec.RootFSDiskID); delErr != nil && !errors.Is(delErr, disk.ErrNotFound) {
+					errs = errors.Join(errs, fmt.Errorf("delete rootfs disk %s: %w", rec.RootFSDiskID, delErr))
+				}
+			}
+		} else if rec.ParentSandboxID != "" && rec.RootFSBranch != "" && rec.RootFSBranch != disk.DefaultBranchName {
+			if brErr := m.opts.Node.DeleteBranch(ctx, rec.RootFSDiskID, rec.RootFSBranch); brErr != nil && !errors.Is(brErr, disk.ErrNotFound) && !errors.Is(brErr, disk.ErrDefaultBranch) {
+				errs = errors.Join(errs, fmt.Errorf("delete forked rootfs branch %s: %w", rec.RootFSBranch, brErr))
+			}
 		}
 	}
 	if errs != nil {
 		return errs
 	}
-	if relErr := m.opts.ComputeStore.Release(ctx, rec.SandboxInstanceUID); relErr != nil && !errors.Is(relErr, computestore.ErrNotFound) {
-		return relErr
+	if _, delRecErr := m.opts.ComputeStore.DeleteSandboxRecords(ctx, id); delRecErr != nil && !errors.Is(delRecErr, computestore.ErrNotFound) {
+		return delRecErr
 	}
 	return nil
 }
@@ -902,6 +1217,8 @@ func (m *Manager) StopAll(ctx context.Context) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+
+	m.StopIdleReaper()
 
 	m.mu.Lock()
 	m.closed = true
@@ -957,6 +1274,7 @@ func (m *Manager) StopAll(ctx context.Context) error {
 			recordErr(callWithRecover("shutdown wschan "+inst.sandboxID, func() error {
 				return shutdownWSChan(cleanCtx, inst.wsServer, inst.wsListener, inst.wsServeDone)
 			}))
+			recordErr(m.releaseInstancePager(inst))
 		})
 	}
 	wsWG.Wait()
@@ -1015,27 +1333,85 @@ func (m *Manager) Ping(ctx context.Context, sandboxID string) (guestproto.PingRe
 	return inst.guest.Ping(ctx)
 }
 
-func (m *Manager) ExecStart(ctx context.Context, sandboxID string, req ExecRequest) (guestproto.ExecStartResponse, error) {
-	inst, err := m.runningInstance(sandboxID)
-	if err != nil {
-		return guestproto.ExecStartResponse{}, err
+func (m *Manager) maybeAutoCheckpoint(ctx context.Context, sandboxID string, req ExecRequest) (string, uuid.UUID, error) {
+	if !req.AutoCheckpoint && !m.opts.AutoCheckpoint {
+		return "", uuid.Nil, nil
 	}
+	mode := strings.TrimSpace(req.AutoCheckpointMode)
+	switch mode {
+	case "", AutoCheckpointModeWorkspace:
+		unlock := m.lockSandboxOp(sandboxID)
+		defer unlock()
+		inst, err := m.runningInstanceOrStateErr(ctx, sandboxID)
+		if err != nil {
+			return "", uuid.Nil, err
+		}
+		cmtID, err := m.sealWorkspaceOnlineLocked(ctx, inst, "auto-checkpoint")
+		if err != nil {
+			return "", uuid.Nil, err
+		}
+		return cmtID.String(), cmtID, nil
+	case AutoCheckpointModeFullVM:
+		snap, err := m.CheckpointSandbox(ctx, CheckpointRequest{
+			SandboxID: sandboxID,
+			Kind:      computestore.SnapshotKindCheckpoint,
+			Message:   "auto-checkpoint",
+		})
+		if err != nil {
+			return "", uuid.Nil, err
+		}
+		return snap.SnapshotID, snap.WorkspaceCommitID, nil
+	default:
+		return "", uuid.Nil, fmt.Errorf("%w: unsupported auto_checkpoint_mode %q", ErrInvalidRequest, req.AutoCheckpointMode)
+	}
+}
+
+func (m *Manager) ExecStartWithResult(ctx context.Context, sandboxID string, req ExecRequest) (ExecStartResult, error) {
+	inst, err := m.ensureRunningForMutatingOp(ctx, sandboxID)
+	if err != nil {
+		return ExecStartResult{}, err
+	}
+	snapID, wsCommitID, err := m.maybeAutoCheckpoint(ctx, inst.sandboxID, req)
+	if err != nil {
+		return ExecStartResult{}, err
+	}
+	endOp := inst.beginActiveOp(m.now())
+	defer endOp()
 	m.logger.Debug("sandbox exec start", "sandbox_id", inst.sandboxID, "request", req)
-	return inst.guest.ExecStart(ctx, guestproto.ExecStartRequest{
+	resp, err := inst.guest.ExecStart(ctx, guestproto.ExecStartRequest{
 		Command:    req.Command,
 		Env:        req.Env,
 		WorkDir:    req.WorkDir,
 		Stdin:      req.Stdin,
 		Background: req.Background,
 	})
+	inst.touchActivity(m.now())
+	if err != nil {
+		return ExecStartResult{}, err
+	}
+	return ExecStartResult{
+		ExecStartResponse: resp,
+		SnapshotID:        snapID,
+		WorkspaceCommitID: wsCommitID,
+	}, nil
+}
+
+func (m *Manager) ExecStart(ctx context.Context, sandboxID string, req ExecRequest) (guestproto.ExecStartResponse, error) {
+	res, err := m.ExecStartWithResult(ctx, sandboxID, req)
+	return res.ExecStartResponse, err
 }
 
 func (m *Manager) ExecStream(ctx context.Context, sandboxID string, req ExecRequest) (*ExecSession, error) {
-	inst, err := m.runningInstance(sandboxID)
+	inst, err := m.ensureRunningForMutatingOp(ctx, sandboxID)
 	if err != nil {
 		return nil, err
 	}
 	req.Background = false
+	snapID, wsCommitID, err := m.maybeAutoCheckpoint(ctx, inst.sandboxID, req)
+	if err != nil {
+		return nil, err
+	}
+	endOp := inst.beginActiveOp(m.now())
 	m.logger.Debug("sandbox exec stream", "sandbox_id", inst.sandboxID, "request", req)
 	started, err := inst.guest.ExecStart(ctx, guestproto.ExecStartRequest{
 		Command:    req.Command,
@@ -1045,11 +1421,18 @@ func (m *Manager) ExecStream(ctx context.Context, sandboxID string, req ExecRequ
 		Background: false,
 	})
 	if err != nil {
+		endOp()
 		return nil, err
 	}
 	sess := &ExecSession{
-		ProcID: started.ProcID,
-		PID:    started.PID,
+		ProcID:            started.ProcID,
+		PID:               started.PID,
+		SnapshotID:        snapID,
+		WorkspaceCommitID: wsCommitID,
+		onClose: func() {
+			endOp()
+			inst.touchActivity(m.now())
+		},
 	}
 	if started.StdoutStreamID != 0 {
 		sess.Stdout = newStreamReader(ctx, inst.guest.OpenDataStream(started.StdoutStreamID))
@@ -1061,10 +1444,18 @@ func (m *Manager) ExecStream(ctx context.Context, sandboxID string, req ExecRequ
 }
 
 func (m *Manager) Exec(ctx context.Context, sandboxID string, req ExecRequest, stdout, stderr io.Writer) (guestproto.ProcWaitResponse, error) {
-	inst, err := m.runningInstance(sandboxID)
+	inst, err := m.ensureRunningForMutatingOp(ctx, sandboxID)
 	if err != nil {
 		return guestproto.ProcWaitResponse{}, err
 	}
+	if _, _, ckptErr := m.maybeAutoCheckpoint(ctx, inst.sandboxID, req); ckptErr != nil {
+		return guestproto.ProcWaitResponse{}, ckptErr
+	}
+	endOp := inst.beginActiveOp(m.now())
+	defer func() {
+		endOp()
+		inst.touchActivity(m.now())
+	}()
 	m.logger.Debug("sandbox exec", "sandbox_id", inst.sandboxID, "request", req)
 	select {
 	case inst.procWaitSem <- struct{}{}:
@@ -1086,7 +1477,7 @@ func (m *Manager) Exec(ctx context.Context, sandboxID string, req ExecRequest, s
 }
 
 func (m *Manager) ProcList(ctx context.Context, sandboxID string) (guestproto.ProcListResponse, error) {
-	inst, err := m.runningInstance(sandboxID)
+	inst, err := m.runningInstanceOrStateErr(ctx, sandboxID)
 	if err != nil {
 		return guestproto.ProcListResponse{}, err
 	}
@@ -1094,18 +1485,20 @@ func (m *Manager) ProcList(ctx context.Context, sandboxID string) (guestproto.Pr
 }
 
 func (m *Manager) ProcKill(ctx context.Context, sandboxID string, req guestproto.ProcKillRequest) error {
-	inst, err := m.runningInstance(sandboxID)
+	inst, err := m.runningInstanceOrStateErr(ctx, sandboxID)
 	if err != nil {
 		return err
 	}
+	inst.touchActivity(m.now())
 	return inst.guest.ProcKill(ctx, req)
 }
 
 func (m *Manager) ProcStdin(ctx context.Context, sandboxID string, req ProcStdinRequest) error {
-	inst, err := m.runningInstance(sandboxID)
+	inst, err := m.runningInstanceOrStateErr(ctx, sandboxID)
 	if err != nil {
 		return err
 	}
+	inst.touchActivity(m.now())
 	m.logger.Debug("sandbox proc stdin", "sandbox_id", inst.sandboxID, "request", req)
 	return inst.guest.ProcStdin(ctx, guestproto.ProcStdinRequest{
 		ProcID:   req.ProcID,
@@ -1115,10 +1508,11 @@ func (m *Manager) ProcStdin(ctx context.Context, sandboxID string, req ProcStdin
 }
 
 func (m *Manager) ProcConnect(ctx context.Context, sandboxID, procID string) (*ProcStreamSession, error) {
-	inst, err := m.runningInstance(sandboxID)
+	inst, err := m.runningInstanceOrStateErr(ctx, sandboxID)
 	if err != nil {
 		return nil, err
 	}
+	inst.touchActivity(m.now())
 	resp, outStream, errStream, err := inst.guest.ProcConnect(ctx, guestproto.ProcConnectRequest{ProcID: procID})
 	if err != nil {
 		return nil, err
@@ -1131,10 +1525,15 @@ func (m *Manager) ProcConnect(ctx context.Context, sandboxID, procID string) (*P
 }
 
 func (m *Manager) ProcWait(ctx context.Context, sandboxID, procID string) (guestproto.ProcWaitResponse, error) {
-	inst, err := m.runningInstance(sandboxID)
+	inst, err := m.runningInstanceOrStateErr(ctx, sandboxID)
 	if err != nil {
 		return guestproto.ProcWaitResponse{}, err
 	}
+	endOp := inst.beginActiveOp(m.now())
+	defer func() {
+		endOp()
+		inst.touchActivity(m.now())
+	}()
 	select {
 	case inst.procWaitSem <- struct{}{}:
 		defer func() { <-inst.procWaitSem }()
@@ -1149,10 +1548,15 @@ func (m *Manager) ProcWait(ctx context.Context, sandboxID, procID string) (guest
 }
 
 func (m *Manager) PTYSpawn(ctx context.Context, sandboxID string, req PTYSpawnRequest) (guestproto.PTYSpawnResponse, error) {
-	inst, err := m.runningInstance(sandboxID)
+	inst, err := m.ensureRunningForMutatingOp(ctx, sandboxID)
 	if err != nil {
 		return guestproto.PTYSpawnResponse{}, err
 	}
+	endOp := inst.beginActiveOp(m.now())
+	defer func() {
+		endOp()
+		inst.touchActivity(m.now())
+	}()
 	m.logger.Debug("sandbox pty spawn", "sandbox_id", inst.sandboxID, "request", req)
 	return inst.guest.PTYSpawn(ctx, guestproto.PTYSpawnRequest{
 		Command:         req.Command,
@@ -1165,53 +1569,69 @@ func (m *Manager) PTYSpawn(ctx context.Context, sandboxID string, req PTYSpawnRe
 }
 
 func (m *Manager) PTYAttach(ctx context.Context, sandboxID string, req guestproto.PTYAttachRequest) (*PTYSession, error) {
-	inst, err := m.runningInstance(sandboxID)
+	inst, err := m.ensureRunningForMutatingOp(ctx, sandboxID)
 	if err != nil {
 		return nil, err
 	}
+	endOp := inst.beginActiveOp(m.now())
 	att, err := inst.guest.PTYAttach(ctx, req)
 	if err != nil {
+		endOp()
 		return nil, err
 	}
-	return newPTYSession(ctx, req.PTYID, att), nil
+	sess := newPTYSession(ctx, req.PTYID, att)
+	sess.onClose = func() {
+		endOp()
+		inst.touchActivity(m.now())
+	}
+	return sess, nil
 }
 
 func (m *Manager) PTYDetach(ctx context.Context, sandboxID string, req guestproto.PTYDetachRequest) error {
-	inst, err := m.runningInstance(sandboxID)
+	inst, err := m.runningInstanceOrStateErr(ctx, sandboxID)
 	if err != nil {
 		return err
 	}
+	inst.touchActivity(m.now())
 	return inst.guest.PTYDetach(ctx, req)
 }
 
 func (m *Manager) PTYResize(ctx context.Context, sandboxID string, req guestproto.PTYResizeRequest) error {
-	inst, err := m.runningInstance(sandboxID)
+	inst, err := m.runningInstanceOrStateErr(ctx, sandboxID)
 	if err != nil {
 		return err
 	}
+	inst.touchActivity(m.now())
 	return inst.guest.PTYResize(ctx, req)
 }
 
 func (m *Manager) WatchSubscribe(ctx context.Context, sandboxID string, req guestproto.WatchSubscribeRequest) (*WatchSession, error) {
-	inst, err := m.runningInstance(sandboxID)
+	inst, err := m.runningInstanceOrStateErr(ctx, sandboxID)
 	if err != nil {
 		return nil, err
 	}
+	endOp := inst.beginActiveOp(m.now())
 	resp, stream, err := inst.guest.WatchSubscribe(ctx, req)
 	if err != nil {
+		endOp()
 		return nil, err
 	}
 	return &WatchSession{
 		WatchID: resp.WatchID,
 		Stream:  newStreamReader(ctx, stream),
+		onClose: func() {
+			endOp()
+			inst.touchActivity(m.now())
+		},
 	}, nil
 }
 
 func (m *Manager) WatchUnsubscribe(ctx context.Context, sandboxID, watchID string) error {
-	inst, err := m.runningInstance(sandboxID)
+	inst, err := m.runningInstanceOrStateErr(ctx, sandboxID)
 	if err != nil {
 		return err
 	}
+	inst.touchActivity(m.now())
 	return inst.guest.WatchUnsubscribe(ctx, guestproto.WatchUnsubscribeRequest{WatchID: watchID})
 }
 

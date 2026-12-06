@@ -13,66 +13,75 @@ import (
 )
 
 type Config struct {
-	SocketPath        string
-	Listener          Listener
-	PeerPolicy        PeerPolicy
-	Layers            *LayerChain
-	REAPRecorder      *REAPRecorder
-	REAPOffsets       []uint64
-	REAPPath          string
-	PerVMREAPMaxBytes uint64
-	GlobalBudget      *GlobalBudget
-	PrefetchOp        Op
-	DemandOp          Op
-	MaxInvalidFaults  int
-	Logger            *slog.Logger
-	OnPanic           func(recovered any)
+	SocketPath         string
+	Listener           Listener
+	PeerPolicy         PeerPolicy
+	Layers             *LayerChain
+	REAPRecorder       *REAPRecorder
+	REAPOffsets        []uint64
+	SeedREAPOffsets    []uint64
+	InheritREAPOffsets bool
+	REAPPath           string
+	PerVMREAPMaxBytes  uint64
+	GlobalBudget       *GlobalBudget
+	PrefetchOp         Op
+	DemandOp           Op
+	MaxInvalidFaults   int
+	Logger             *slog.Logger
+	OnPanic            func(recovered any)
+	OnPrefetchComplete func(Stats)
 }
 
 type Stats struct {
-	DemandFaults    uint64
-	DemandCopyOps   uint64
-	DemandZeroOps   uint64
-	PrefetchPages   uint64
-	PrefetchMoveOps uint64
-	PrefetchCopyOps uint64
-	PrefetchZeroOps uint64
-	MoveFallbacks   uint64
-	AlreadyMapped   uint64
-	RejectedFaults  uint64
-	RecoveredPanics uint64
-	PrefetchedBytes uint64
+	DemandFaults          uint64
+	DemandCopyOps         uint64
+	DemandZeroOps         uint64
+	PrefetchPages         uint64
+	PrefetchMoveOps       uint64
+	PrefetchCopyOps       uint64
+	PrefetchZeroOps       uint64
+	MoveFallbacks         uint64
+	AlreadyMapped         uint64
+	RejectedFaults        uint64
+	RecoveredPanics       uint64
+	PrefetchedBytes       uint64
+	SeededREAPOffsets     uint64
+	PrefetchLeaseReleased bool
 }
 
 type atomicStats struct {
-	demandFaults    atomic.Uint64
-	demandCopyOps   atomic.Uint64
-	demandZeroOps   atomic.Uint64
-	prefetchPages   atomic.Uint64
-	prefetchMoveOps atomic.Uint64
-	prefetchCopyOps atomic.Uint64
-	prefetchZeroOps atomic.Uint64
-	moveFallbacks   atomic.Uint64
-	alreadyMapped   atomic.Uint64
-	rejectedFaults  atomic.Uint64
-	recoveredPanics atomic.Uint64
-	prefetchedBytes atomic.Uint64
+	demandFaults          atomic.Uint64
+	demandCopyOps         atomic.Uint64
+	demandZeroOps         atomic.Uint64
+	prefetchPages         atomic.Uint64
+	prefetchMoveOps       atomic.Uint64
+	prefetchCopyOps       atomic.Uint64
+	prefetchZeroOps       atomic.Uint64
+	moveFallbacks         atomic.Uint64
+	alreadyMapped         atomic.Uint64
+	rejectedFaults        atomic.Uint64
+	recoveredPanics       atomic.Uint64
+	prefetchedBytes       atomic.Uint64
+	seededREAPOffsets     atomic.Uint64
+	prefetchLeaseReleased atomic.Bool
 }
 
 func (s *atomicStats) snapshot() Stats {
 	return Stats{
-		DemandFaults:    s.demandFaults.Load(),
-		DemandCopyOps:   s.demandCopyOps.Load(),
-		DemandZeroOps:   s.demandZeroOps.Load(),
-		PrefetchPages:   s.prefetchPages.Load(),
-		PrefetchMoveOps: s.prefetchMoveOps.Load(),
-		PrefetchCopyOps: s.prefetchCopyOps.Load(),
-		PrefetchZeroOps: s.prefetchZeroOps.Load(),
-		MoveFallbacks:   s.moveFallbacks.Load(),
-		AlreadyMapped:   s.alreadyMapped.Load(),
-		RejectedFaults:  s.rejectedFaults.Load(),
-		RecoveredPanics: s.recoveredPanics.Load(),
-		PrefetchedBytes: s.prefetchedBytes.Load(),
+		DemandFaults:          s.demandFaults.Load(),
+		DemandCopyOps:         s.demandCopyOps.Load(),
+		DemandZeroOps:         s.demandZeroOps.Load(),
+		PrefetchPages:         s.prefetchPages.Load(),
+		PrefetchMoveOps:       s.prefetchMoveOps.Load(),
+		PrefetchCopyOps:       s.prefetchCopyOps.Load(),
+		PrefetchZeroOps:       s.prefetchZeroOps.Load(),
+		MoveFallbacks:         s.moveFallbacks.Load(),
+		AlreadyMapped:         s.alreadyMapped.Load(),
+		RejectedFaults:        s.rejectedFaults.Load(),
+		RecoveredPanics:       s.recoveredPanics.Load(),
+		PrefetchedBytes:       s.prefetchedBytes.Load(),
+		SeededREAPOffsets:     s.seededREAPOffsets.Load(),
+		PrefetchLeaseReleased: s.prefetchLeaseReleased.Load(),
 	}
 }
 
@@ -144,8 +153,9 @@ type Pager struct {
 	resolvedMu sync.Mutex
 	resolved   map[uint64]struct{}
 
-	stats atomicStats
-	done  chan struct{}
+	stats            atomicStats
+	prefetchDoneOnce sync.Once
+	done             chan struct{}
 }
 
 func NewPager(cfg Config) (*Pager, error) {
@@ -197,7 +207,7 @@ func NewPager(cfg Config) (*Pager, error) {
 		logger = slog.Default()
 	}
 
-	return &Pager{
+	p := &Pager{
 		cfg:           cfg,
 		logger:        logger,
 		demandOp:      demandOp,
@@ -208,7 +218,19 @@ func NewPager(cfg Config) (*Pager, error) {
 		listener:      cfg.Listener,
 		resolved:      make(map[uint64]struct{}),
 		done:          make(chan struct{}),
-	}, nil
+	}
+
+	if cfg.REAPRecorder != nil {
+		if len(cfg.SeedREAPOffsets) > 0 {
+			cfg.REAPRecorder.SeedOffsets(cfg.SeedREAPOffsets)
+		}
+		if cfg.InheritREAPOffsets && len(reapOffsets) > 0 {
+			cfg.REAPRecorder.SeedOffsets(reapOffsets)
+		}
+		p.stats.seededREAPOffsets.Store(uint64(cfg.REAPRecorder.SeededCount()))
+	}
+
+	return p, nil
 }
 
 func (p *Pager) Start(ctx context.Context) error {
@@ -334,7 +356,22 @@ func (p *Pager) releaseLease() {
 	p.mu.Unlock()
 	if lease != nil {
 		lease.Release()
+		p.stats.prefetchLeaseReleased.Store(true)
 	}
+}
+
+func (p *Pager) completePrefetch() {
+	p.releaseLease()
+	p.prefetchDoneOnce.Do(func() {
+		if p.cfg.OnPrefetchComplete != nil {
+			func() {
+				defer func() {
+					_ = recover()
+				}()
+				p.cfg.OnPrefetchComplete(p.stats.snapshot())
+			}()
+		}
+	})
 }
 
 func (p *Pager) triggerStop() {
@@ -439,6 +476,7 @@ func (p *Pager) run(ctx context.Context, ln Listener) {
 
 	if len(p.reapOffsets) > 0 {
 		childWG.Go(func() {
+			defer p.completePrefetch()
 			defer func() {
 				if r := recover(); r != nil {
 					p.handlePanic("reap-prefetch", r)
@@ -446,6 +484,8 @@ func (p *Pager) run(ctx context.Context, ln Listener) {
 			}()
 			p.runREAPPrefetch(ctx, res.Backend, res.Regions, gate)
 		})
+	} else {
+		p.completePrefetch()
 	}
 
 	childWG.Wait()

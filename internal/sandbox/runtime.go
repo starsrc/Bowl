@@ -4,10 +4,16 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
+	"os"
+	"strings"
+	"sync"
 	"time"
 
+	"github.com/starsrc/bowl/internal/computestore"
 	"github.com/starsrc/bowl/internal/firecracker"
 	"github.com/starsrc/bowl/internal/guestproto"
+	"github.com/starsrc/bowl/internal/uffd"
 )
 
 type vmHandle interface {
@@ -18,6 +24,9 @@ type vmHandle interface {
 	ExitErr() error
 	GracefulShutdown(ctx context.Context) error
 	Stop(ctx context.Context) error
+	CreateSnapshot(ctx context.Context, spec firecracker.SnapshotSpec) error
+	ResolvedCPUTemplate() string
+	BaseMountMode() string
 }
 
 type vmLauncher interface {
@@ -28,6 +37,44 @@ type vmLauncherFunc func(ctx context.Context, spec firecracker.VMSpec) (vmHandle
 
 func (f vmLauncherFunc) Start(ctx context.Context, spec firecracker.VMSpec) (vmHandle, error) {
 	return f(ctx, spec)
+}
+
+type vmRestorer interface {
+	Restore(ctx context.Context, spec firecracker.RestoreSpec) (vmHandle, error)
+}
+
+type vmRestorerFunc func(ctx context.Context, spec firecracker.RestoreSpec) (vmHandle, error)
+
+func (f vmRestorerFunc) Restore(ctx context.Context, spec firecracker.RestoreSpec) (vmHandle, error) {
+	return f(ctx, spec)
+}
+
+type pagerHandle interface {
+	REAPRecorder() *uffd.REAPRecorder
+	Stats() uffd.Stats
+	Close() error
+}
+
+type pagerStartRequest struct {
+	SocketPath        string
+	PeerUID           uint32
+	PeerGID           uint32
+	Lineage           []computestore.SnapshotRecord
+	REAPPath          string
+	PerVMREAPMaxBytes uint64
+	GlobalBudget      *uffd.GlobalBudget
+	Logger            *slog.Logger
+	SocketChown       func(path string, uid, gid int) error
+}
+
+type pagerStarter interface {
+	Start(ctx context.Context, req pagerStartRequest) (pagerHandle, error)
+}
+
+type pagerStarterFunc func(ctx context.Context, req pagerStartRequest) (pagerHandle, error)
+
+func (f pagerStarterFunc) Start(ctx context.Context, req pagerStartRequest) (pagerHandle, error) {
+	return f(ctx, req)
 }
 
 type guestDialer interface {
@@ -41,9 +88,11 @@ func (f guestDialerFunc) Dial(ctx context.Context, vm vmHandle, opts guestproto.
 }
 
 type sandboxRuntime struct {
-	launcher    vmLauncher
-	dialer      guestDialer
-	socketChown func(path string, uid, gid int) error
+	launcher     vmLauncher
+	restorer     vmRestorer
+	pagerStarter pagerStarter
+	dialer       guestDialer
+	socketChown  func(path string, uid, gid int) error
 }
 
 type firecrackerVMLauncher struct {
@@ -52,6 +101,168 @@ type firecrackerVMLauncher struct {
 
 func (l firecrackerVMLauncher) Start(ctx context.Context, spec firecracker.VMSpec) (vmHandle, error) {
 	return l.driver.Start(ctx, spec)
+}
+
+func (l firecrackerVMLauncher) Restore(ctx context.Context, spec firecracker.RestoreSpec) (vmHandle, error) {
+	return l.driver.Restore(ctx, spec)
+}
+
+type defaultUFFDPagerStarter struct{}
+
+type defaultPagerHandle struct {
+	pager     *uffd.Pager
+	layers    *uffd.LayerChain
+	recorder  *uffd.REAPRecorder
+	closeOnce sync.Once
+	closeErr  error
+}
+
+func (h *defaultPagerHandle) REAPRecorder() *uffd.REAPRecorder {
+	if h == nil {
+		return nil
+	}
+	return h.recorder
+}
+
+func (h *defaultPagerHandle) Stats() uffd.Stats {
+	if h == nil || h.pager == nil {
+		return uffd.Stats{}
+	}
+	return h.pager.Stats()
+}
+
+func (h *defaultPagerHandle) Close() error {
+	if h == nil {
+		return nil
+	}
+	h.closeOnce.Do(func() {
+		var errs error
+		if h.pager != nil {
+			errs = errors.Join(errs, h.pager.Close())
+		}
+		if h.layers != nil {
+			errs = errors.Join(errs, h.layers.Close())
+		}
+		h.closeErr = errs
+	})
+	return h.closeErr
+}
+
+func (defaultUFFDPagerStarter) Start(ctx context.Context, req pagerStartRequest) (pagerHandle, error) {
+	if len(req.Lineage) == 0 {
+		return nil, fmt.Errorf("%w: snapshot lineage is empty", ErrInvalidRequest)
+	}
+	policy := uffd.FileSecurityPolicy{RequireMode0600: true}
+	if os.Geteuid() == 0 {
+		policy = uffd.StrictHostSnapshotPolicy()
+	}
+
+	layers := make([]uffd.Layer, 0, len(req.Lineage))
+	closeLayers := func() {
+		for _, l := range layers {
+			_ = l.Close()
+		}
+	}
+	for i := range req.Lineage {
+		snap := req.Lineage[i]
+		kind := uffd.LayerKindFull
+		if snap.MemMode == computestore.SnapshotMemModeDiff {
+			kind = uffd.LayerKindDiff
+		}
+		fl, err := uffd.OpenFileLayer(snap.MemFilePath, kind, policy)
+		if err != nil {
+			closeLayers()
+			return nil, fmt.Errorf("open snapshot layer %s: %w", snap.SnapshotID, err)
+		}
+		layers = append(layers, fl)
+	}
+
+	chain, err := uffd.NewLayerChain(layers...)
+	if err != nil {
+		closeLayers()
+		return nil, err
+	}
+
+	perVMMax := req.PerVMREAPMaxBytes
+	if perVMMax == 0 {
+		perVMMax = uffd.DefaultPerVMREAPMaxBytes
+	}
+	recorder, err := uffd.NewREAPRecorder(uffd.DefaultPageSize, perVMMax)
+	if err != nil {
+		_ = chain.Close()
+		return nil, err
+	}
+
+	var parentOffsets []uint64
+	if reapPath := strings.TrimSpace(req.REAPPath); reapPath != "" {
+		if _, statErr := os.Stat(reapPath); statErr == nil {
+			_, loaded, loadErr := uffd.LoadREAPFile(reapPath, perVMMax)
+			if loadErr != nil {
+				_ = chain.Close()
+				return nil, fmt.Errorf("load parent reap profile %q: %w", reapPath, loadErr)
+			}
+			parentOffsets = loaded
+		}
+	}
+
+	ln, err := uffd.ListenUDS(req.SocketPath)
+	if err != nil {
+		_ = chain.Close()
+		return nil, err
+	}
+	if req.SocketChown != nil {
+		if chownErr := req.SocketChown(req.SocketPath, 0, int(req.PeerGID)); chownErr != nil {
+			_ = ln.Close()
+			_ = chain.Close()
+			return nil, fmt.Errorf("chown uffd socket %q: %w", req.SocketPath, chownErr)
+		}
+		if chmodErr := os.Chmod(req.SocketPath, 0o660); chmodErr != nil {
+			_ = ln.Close()
+			_ = chain.Close()
+			return nil, fmt.Errorf("chmod uffd socket %q: %w", req.SocketPath, chmodErr)
+		}
+	} else if os.Geteuid() == 0 {
+		if chownErr := os.Chown(req.SocketPath, 0, int(req.PeerGID)); chownErr != nil {
+			_ = ln.Close()
+			_ = chain.Close()
+			return nil, fmt.Errorf("chown uffd socket %q: %w", req.SocketPath, chownErr)
+		}
+		if chmodErr := os.Chmod(req.SocketPath, 0o660); chmodErr != nil {
+			_ = ln.Close()
+			_ = chain.Close()
+			return nil, fmt.Errorf("chmod uffd socket %q: %w", req.SocketPath, chmodErr)
+		}
+	}
+
+	pager, err := uffd.NewPager(uffd.Config{
+		Listener:           ln,
+		PeerPolicy:         uffd.PeerPolicy{UID: req.PeerUID, GID: req.PeerGID},
+		Layers:             chain,
+		REAPRecorder:       recorder,
+		REAPOffsets:        parentOffsets,
+		SeedREAPOffsets:    parentOffsets,
+		InheritREAPOffsets: true,
+		PerVMREAPMaxBytes:  perVMMax,
+		GlobalBudget:       req.GlobalBudget,
+		Logger:             req.Logger,
+	})
+	if err != nil {
+		_ = ln.Close()
+		_ = chain.Close()
+		return nil, err
+	}
+
+	if startErr := pager.Start(ctx); startErr != nil {
+		_ = pager.Close()
+		_ = chain.Close()
+		return nil, startErr
+	}
+
+	return &defaultPagerHandle{
+		pager:    pager,
+		layers:   chain,
+		recorder: recorder,
+	}, nil
 }
 
 type hybridVsockGuestDialer struct {

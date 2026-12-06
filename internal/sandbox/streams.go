@@ -7,6 +7,8 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/google/uuid"
+
 	"github.com/starsrc/bowl/internal/guestproto"
 )
 
@@ -74,10 +76,14 @@ func (r *StreamReader) Close() error {
 }
 
 type ExecSession struct {
-	ProcID string
-	PID    int
-	Stdout *StreamReader
-	Stderr *StreamReader
+	ProcID            string
+	PID               int
+	SnapshotID        string
+	WorkspaceCommitID uuid.UUID
+	Stdout            *StreamReader
+	Stderr            *StreamReader
+	closeOnce         sync.Once
+	onClose           func()
 }
 
 func (s *ExecSession) Close() error {
@@ -85,12 +91,17 @@ func (s *ExecSession) Close() error {
 		return nil
 	}
 	var errs error
-	if s.Stdout != nil {
-		errs = errors.Join(errs, s.Stdout.Close())
-	}
-	if s.Stderr != nil {
-		errs = errors.Join(errs, s.Stderr.Close())
-	}
+	s.closeOnce.Do(func() {
+		if s.Stdout != nil {
+			errs = errors.Join(errs, s.Stdout.Close())
+		}
+		if s.Stderr != nil {
+			errs = errors.Join(errs, s.Stderr.Close())
+		}
+		if s.onClose != nil {
+			s.onClose()
+		}
+	})
 	return errs
 }
 
@@ -121,6 +132,7 @@ type PTYSession struct {
 	Input      *guestproto.Stream
 	closeOnce  sync.Once
 	stopCancel func() bool
+	onClose    func()
 }
 
 func NewPTYSession(ctx context.Context, ptyID string, att *guestproto.PTYAttachment) *PTYSession {
@@ -164,18 +176,32 @@ func (s *PTYSession) Close() error {
 		if s.Input != nil {
 			errs = errors.Join(errs, s.Input.Reset("canceled"))
 		}
+		if s.onClose != nil {
+			s.onClose()
+		}
 	})
 	return errs
 }
 
 type WatchSession struct {
-	WatchID string
-	Stream  *StreamReader
+	WatchID   string
+	Stream    *StreamReader
+	closeOnce sync.Once
+	onClose   func()
 }
 
 func (s *WatchSession) Close() error {
-	if s == nil || s.Stream == nil {
+	if s == nil {
 		return nil
 	}
-	return s.Stream.Close()
+	var err error
+	s.closeOnce.Do(func() {
+		if s.Stream != nil {
+			err = s.Stream.Close()
+		}
+		if s.onClose != nil {
+			s.onClose()
+		}
+	})
+	return err
 }

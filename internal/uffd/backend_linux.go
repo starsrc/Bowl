@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"unsafe"
@@ -93,6 +94,7 @@ func readLinuxPeerCreds(conn *net.UnixConn) (PeerCredentials, error) {
 
 type linuxBackend struct {
 	opMu   sync.RWMutex
+	wakeMu sync.Mutex
 	closed atomic.Bool
 	fd     int
 	wakeR  int
@@ -118,6 +120,11 @@ func NewLinuxBackend(fd int) (Backend, error) {
 }
 
 func (b *linuxBackend) wake() {
+	b.wakeMu.Lock()
+	defer b.wakeMu.Unlock()
+	if b.wakeW < 0 {
+		return
+	}
 	var one [1]byte
 	one[0] = 1
 	_, _ = unix.Write(b.wakeW, one[:])
@@ -226,6 +233,7 @@ func (b *linuxBackend) Copy(dst uint64, src []byte) error {
 		Len: uint64(len(src)),
 	}
 	_, _, errno := unix.Syscall(unix.SYS_IOCTL, uintptr(b.fd), uffdioCopyIoctl, uintptr(unsafe.Pointer(&arg)))
+	runtime.KeepAlive(src)
 	if errno != 0 {
 		if errno == unix.EEXIST {
 			return ErrPageAlreadyMapped
@@ -277,6 +285,7 @@ func (b *linuxBackend) Move(dst uint64, src []byte) error {
 		Len: uint64(len(src)),
 	}
 	_, _, errno := unix.Syscall(unix.SYS_IOCTL, uintptr(b.fd), uffdioMoveIoctl, uintptr(unsafe.Pointer(&arg)))
+	runtime.KeepAlive(src)
 	if errno != 0 {
 		if errno == unix.EEXIST {
 			return ErrPageAlreadyMapped
@@ -302,6 +311,14 @@ func (b *linuxBackend) Close() error {
 	defer b.opMu.Unlock()
 
 	var errs []error
+	b.wakeMu.Lock()
+	if b.wakeW >= 0 {
+		if err := unix.Close(b.wakeW); err != nil {
+			errs = append(errs, err)
+		}
+		b.wakeW = -1
+	}
+	b.wakeMu.Unlock()
 	if b.fd >= 0 {
 		if err := unix.Close(b.fd); err != nil {
 			errs = append(errs, err)
@@ -313,12 +330,6 @@ func (b *linuxBackend) Close() error {
 			errs = append(errs, err)
 		}
 		b.wakeR = -1
-	}
-	if b.wakeW >= 0 {
-		if err := unix.Close(b.wakeW); err != nil {
-			errs = append(errs, err)
-		}
-		b.wakeW = -1
 	}
 	return errors.Join(errs...)
 }

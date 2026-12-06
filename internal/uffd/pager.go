@@ -129,6 +129,7 @@ type Pager struct {
 	prefetchOp      Op
 	perVMMaxBytes   uint64
 	reapOffsets     []uint64
+	allocPrivate    func(size uint64) ([]byte, func(), error)
 	moveUnsupported atomic.Bool
 
 	mu       sync.Mutex
@@ -203,6 +204,7 @@ func NewPager(cfg Config) (*Pager, error) {
 		prefetchOp:    prefetchOp,
 		perVMMaxBytes: perVMMaxBytes,
 		reapOffsets:   reapOffsets,
+		allocPrivate:  allocPrivatePage,
 		listener:      cfg.Listener,
 		resolved:      make(map[uint64]struct{}),
 		done:          make(chan struct{}),
@@ -571,58 +573,71 @@ func (p *Pager) runREAPPrefetch(ctx context.Context, backend Backend, regions *R
 		if p.isPageResolved(fileOffset) {
 			continue
 		}
-		if lease != nil && !lease.Acquire(pageSize) {
+		if stop := p.prefetchPage(ctx, backend, gate, lease, fileOffset, hostAddr, pageSize); stop {
 			return
 		}
-
-		privBuf, freeBuf, err := allocPrivatePage(pageSize)
-		if err != nil {
-			lease.Refund(pageSize)
-			p.setErr(err)
-			return
-		}
-
-		isZero, readErr := p.readPrefetchPage(fileOffset, privBuf)
-		if readErr != nil {
-			freeBuf()
-			lease.Refund(pageSize)
-			if !errors.Is(readErr, context.Canceled) {
-				p.logger.Warn("reap prefetch read error", "offset", fileOffset, "err", readErr)
-			}
-			continue
-		}
-
-		if err = gate.WaitIfDemandActive(ctx); err != nil {
-			freeBuf()
-			lease.Refund(pageSize)
-			return
-		}
-		if p.isPageResolved(fileOffset) {
-			freeBuf()
-			lease.Refund(pageSize)
-			continue
-		}
-
-		installErr := p.installPrefetchPage(backend, hostAddr, pageSize, privBuf, isZero)
-		freeBuf()
-		if installErr != nil {
-			lease.Refund(pageSize)
-			if errors.Is(installErr, ErrPageAlreadyMapped) {
-				p.stats.alreadyMapped.Add(1)
-				p.markPageResolved(fileOffset)
-				continue
-			}
-			if errors.Is(installErr, context.Canceled) || errors.Is(installErr, ErrPagerClosed) {
-				return
-			}
-			p.logger.Warn("reap prefetch install error", "addr", hostAddr, "err", installErr)
-			continue
-		}
-
-		p.markPageResolved(fileOffset)
-		p.stats.prefetchPages.Add(1)
-		p.stats.prefetchedBytes.Add(pageSize)
 	}
+}
+
+func (p *Pager) prefetchPage(
+	ctx context.Context,
+	backend Backend,
+	gate *demandPriorityGate,
+	lease *BudgetLease,
+	fileOffset, hostAddr, pageSize uint64,
+) bool {
+	if lease != nil && !lease.Acquire(pageSize) {
+		return true
+	}
+
+	committed := false
+	defer func() {
+		if !committed {
+			lease.Refund(pageSize)
+		}
+	}()
+
+	privBuf, freeBuf, err := p.allocPrivate(pageSize)
+	if err != nil {
+		p.setErr(err)
+		return true
+	}
+	defer freeBuf()
+
+	isZero, readErr := p.readPrefetchPage(fileOffset, privBuf)
+	if readErr != nil {
+		if !errors.Is(readErr, context.Canceled) {
+			p.logger.Warn("reap prefetch read error", "offset", fileOffset, "err", readErr)
+		}
+		return false
+	}
+
+	if err = gate.WaitIfDemandActive(ctx); err != nil {
+		return true
+	}
+	if p.isPageResolved(fileOffset) {
+		return false
+	}
+
+	installErr := p.installPrefetchPage(backend, hostAddr, pageSize, privBuf, isZero)
+	if installErr != nil {
+		if errors.Is(installErr, ErrPageAlreadyMapped) {
+			p.stats.alreadyMapped.Add(1)
+			p.markPageResolved(fileOffset)
+			return false
+		}
+		if errors.Is(installErr, context.Canceled) || errors.Is(installErr, ErrPagerClosed) {
+			return true
+		}
+		p.logger.Warn("reap prefetch install error", "addr", hostAddr, "err", installErr)
+		return false
+	}
+
+	committed = true
+	p.markPageResolved(fileOffset)
+	p.stats.prefetchPages.Add(1)
+	p.stats.prefetchedBytes.Add(pageSize)
+	return false
 }
 
 func (p *Pager) readPrefetchPage(fileOffset uint64, buf []byte) (bool, error) {

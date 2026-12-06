@@ -472,6 +472,8 @@ func TestC6Step42_Pager_IsolatesPanicsInDemandAndPrefetchAndCleansUpFDsAndBudget
 	require.NoError(t, err)
 
 	var panicCount atomic.Int64
+	var privatePageAllocated atomic.Int64
+	var privatePageReleased atomic.Int64
 	global := NewGlobalBudget(64 * 4096)
 	backend := newFakeBackend()
 	ln := newFakeListener(backend, table)
@@ -488,10 +490,20 @@ func TestC6Step42_Pager_IsolatesPanicsInDemandAndPrefetchAndCleansUpFDsAndBudget
 		},
 	})
 	require.NoError(t, err)
+	pager.allocPrivate = func(size uint64) ([]byte, func(), error) {
+		privatePageAllocated.Add(1)
+		return make([]byte, size), func() {
+			privatePageReleased.Add(1)
+		}, nil
+	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	require.NoError(t, pager.Start(ctx))
+
+	waitForCondition(t, 2*time.Second, func() bool {
+		return privatePageAllocated.Load() >= 1
+	}, "expected REAP prefetcher to allocate private page before panic")
 
 	backend.pushFault(baseAddr + 4096)
 
@@ -503,6 +515,7 @@ func TestC6Step42_Pager_IsolatesPanicsInDemandAndPrefetchAndCleansUpFDsAndBudget
 
 	require.GreaterOrEqual(t, panicCount.Load(), int64(1))
 	require.GreaterOrEqual(t, pager.Stats().RecoveredPanics, uint64(1))
+	require.Equal(t, privatePageAllocated.Load(), privatePageReleased.Load())
 	require.NoError(t, pager.Close())
 	require.True(t, backend.closed.Load())
 	require.True(t, ln.closed.Load())

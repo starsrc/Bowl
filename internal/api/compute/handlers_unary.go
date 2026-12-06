@@ -77,6 +77,9 @@ func toProtoSandbox(info sandbox.Info) *computev1.Sandbox {
 		SourceSnapshotId:    info.SourceSnapshotID,
 		ParentSandboxId:     info.ParentSandboxID,
 		Network:             toProtoNetworkStatus(info),
+		SecretNames:         append([]string(nil), info.SecretNames...),
+		MitmEnabled:         info.MITMEnabled,
+		TraceEnabled:        info.TraceEnabled,
 	}
 	if info.UblkDevID != nil {
 		v := *info.UblkDevID
@@ -217,6 +220,11 @@ func (s *Server) CreateSandbox(
 		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("egress_policy is only allowed when network_mode is egress"))
 	}
 
+	hitlRules, err := fromProtoHITLRules(req.Msg.GetHitlRules())
+	if err != nil {
+		return nil, toConnectError(err, nil, nil)
+	}
+
 	info, err := backend.CreateSandbox(ctx, sandbox.CreateSandboxRequest{
 		SandboxID:           req.Msg.GetSandboxId(),
 		RootFSDiskID:        rootfsID,
@@ -232,6 +240,10 @@ func (s *Server) CreateSandbox(
 		MemSizeMiB:          int(req.Msg.GetMemSizeMib()),
 		NetworkMode:         netMode,
 		EgressPolicy:        egressPolicy,
+		SecretNames:         append([]string(nil), req.Msg.GetSecretNames()...),
+		HITLRules:           hitlRules,
+		MITMEnabled:         req.Msg.GetMitmEnabled(),
+		TraceEnabled:        req.Msg.GetTraceEnabled(),
 	})
 	if err != nil {
 		return nil, toConnectError(err, nil, nil)
@@ -253,8 +265,14 @@ func (s *Server) GetSandbox(
 	if err != nil {
 		return nil, toConnectError(err, nil, nil)
 	}
+	pb := toProtoSandbox(info)
+	if secBackend, ok := backend.(SecurityBackend); ok {
+		if incidents, incErr := secBackend.ListCanaryIncidents(ctx, info.SandboxID); incErr == nil && len(incidents) > 0 {
+			pb.CanaryIncidents = filterAndConvertCanaryIncidents(incidents, info.SandboxInstanceUID)
+		}
+	}
 	return connect.NewResponse(&computev1.GetSandboxResponse{
-		Sandbox: toProtoSandbox(info),
+		Sandbox: pb,
 	}), nil
 }
 
@@ -273,9 +291,23 @@ func (s *Server) ListSandboxes(
 	if !req.Msg.GetIncludeAll() {
 		infos = filterActiveAndLatestSandboxes(infos)
 	}
+	var incidentsBySandbox map[string][]sandbox.CanaryIncident
+	if secBackend, ok := backend.(SecurityBackend); ok {
+		if allIncidents, incErr := secBackend.ListCanaryIncidents(ctx, ""); incErr == nil && len(allIncidents) > 0 {
+			incidentsBySandbox = make(map[string][]sandbox.CanaryIncident)
+			for i := range allIncidents {
+				inc := allIncidents[i]
+				incidentsBySandbox[inc.SandboxID] = append(incidentsBySandbox[inc.SandboxID], inc)
+			}
+		}
+	}
 	out := make([]*computev1.Sandbox, 0, len(infos))
 	for i := range infos {
-		out = append(out, toProtoSandbox(infos[i]))
+		pb := toProtoSandbox(infos[i])
+		if incs := incidentsBySandbox[infos[i].SandboxID]; len(incs) > 0 {
+			pb.CanaryIncidents = filterAndConvertCanaryIncidents(incs, infos[i].SandboxInstanceUID)
+		}
+		out = append(out, pb)
 	}
 	return connect.NewResponse(&computev1.ListSandboxesResponse{
 		Sandboxes: out,

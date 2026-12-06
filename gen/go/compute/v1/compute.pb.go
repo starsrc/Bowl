@@ -138,6 +138,56 @@ func (NetworkMode) EnumDescriptor() ([]byte, []int) {
 	return file_compute_v1_compute_proto_rawDescGZIP(), []int{1}
 }
 
+// PreviewVisibility controls authentication mode for a sandbox preview URL route.
+type PreviewVisibility int32
+
+const (
+	PreviewVisibility_PREVIEW_VISIBILITY_UNSPECIFIED PreviewVisibility = 0
+	PreviewVisibility_PREVIEW_VISIBILITY_PRIVATE     PreviewVisibility = 1
+	PreviewVisibility_PREVIEW_VISIBILITY_TOKEN       PreviewVisibility = 2
+)
+
+// Enum value maps for PreviewVisibility.
+var (
+	PreviewVisibility_name = map[int32]string{
+		0: "PREVIEW_VISIBILITY_UNSPECIFIED",
+		1: "PREVIEW_VISIBILITY_PRIVATE",
+		2: "PREVIEW_VISIBILITY_TOKEN",
+	}
+	PreviewVisibility_value = map[string]int32{
+		"PREVIEW_VISIBILITY_UNSPECIFIED": 0,
+		"PREVIEW_VISIBILITY_PRIVATE":     1,
+		"PREVIEW_VISIBILITY_TOKEN":       2,
+	}
+)
+
+func (x PreviewVisibility) Enum() *PreviewVisibility {
+	p := new(PreviewVisibility)
+	*p = x
+	return p
+}
+
+func (x PreviewVisibility) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (PreviewVisibility) Descriptor() protoreflect.EnumDescriptor {
+	return file_compute_v1_compute_proto_enumTypes[2].Descriptor()
+}
+
+func (PreviewVisibility) Type() protoreflect.EnumType {
+	return &file_compute_v1_compute_proto_enumTypes[2]
+}
+
+func (x PreviewVisibility) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use PreviewVisibility.Descriptor instead.
+func (PreviewVisibility) EnumDescriptor() ([]byte, []int) {
+	return file_compute_v1_compute_proto_rawDescGZIP(), []int{2}
+}
+
 // EgressPolicy defines per-sandbox outbound filtering and rate limits when network_mode is egress.
 type EgressPolicy struct {
 	state           protoimpl.MessageState `protogen:"open.v1"`
@@ -432,6 +482,10 @@ type Sandbox struct {
 	SourceSnapshotId    string                 `protobuf:"bytes,18,opt,name=source_snapshot_id,json=sourceSnapshotId,proto3" json:"source_snapshot_id,omitempty"`
 	ParentSandboxId     string                 `protobuf:"bytes,19,opt,name=parent_sandbox_id,json=parentSandboxId,proto3" json:"parent_sandbox_id,omitempty"`
 	Network             *NetworkStatus         `protobuf:"bytes,20,opt,name=network,proto3" json:"network,omitempty"`
+	SecretNames         []string               `protobuf:"bytes,21,rep,name=secret_names,json=secretNames,proto3" json:"secret_names,omitempty"`
+	MitmEnabled         bool                   `protobuf:"varint,22,opt,name=mitm_enabled,json=mitmEnabled,proto3" json:"mitm_enabled,omitempty"`
+	TraceEnabled        bool                   `protobuf:"varint,23,opt,name=trace_enabled,json=traceEnabled,proto3" json:"trace_enabled,omitempty"`
+	CanaryIncidents     []*CanaryIncident      `protobuf:"bytes,24,rep,name=canary_incidents,json=canaryIncidents,proto3" json:"canary_incidents,omitempty"`
 	unknownFields       protoimpl.UnknownFields
 	sizeCache           protoimpl.SizeCache
 }
@@ -606,6 +660,34 @@ func (x *Sandbox) GetNetwork() *NetworkStatus {
 	return nil
 }
 
+func (x *Sandbox) GetSecretNames() []string {
+	if x != nil {
+		return x.SecretNames
+	}
+	return nil
+}
+
+func (x *Sandbox) GetMitmEnabled() bool {
+	if x != nil {
+		return x.MitmEnabled
+	}
+	return false
+}
+
+func (x *Sandbox) GetTraceEnabled() bool {
+	if x != nil {
+		return x.TraceEnabled
+	}
+	return false
+}
+
+func (x *Sandbox) GetCanaryIncidents() []*CanaryIncident {
+	if x != nil {
+		return x.CanaryIncidents
+	}
+	return nil
+}
+
 // CreateSandboxRequest defines input parameters for CreateSandbox.
 type CreateSandboxRequest struct {
 	state               protoimpl.MessageState `protogen:"open.v1"`
@@ -623,6 +705,10 @@ type CreateSandboxRequest struct {
 	MemSizeMib          uint32                 `protobuf:"varint,12,opt,name=mem_size_mib,json=memSizeMib,proto3" json:"mem_size_mib,omitempty"`
 	NetworkMode         NetworkMode            `protobuf:"varint,13,opt,name=network_mode,json=networkMode,proto3,enum=compute.v1.NetworkMode" json:"network_mode,omitempty"`
 	EgressPolicy        *EgressPolicy          `protobuf:"bytes,14,opt,name=egress_policy,json=egressPolicy,proto3" json:"egress_policy,omitempty"`
+	SecretNames         []string               `protobuf:"bytes,15,rep,name=secret_names,json=secretNames,proto3" json:"secret_names,omitempty"`
+	HitlRules           []*HITLRule            `protobuf:"bytes,16,rep,name=hitl_rules,json=hitlRules,proto3" json:"hitl_rules,omitempty"`
+	MitmEnabled         bool                   `protobuf:"varint,17,opt,name=mitm_enabled,json=mitmEnabled,proto3" json:"mitm_enabled,omitempty"`
+	TraceEnabled        bool                   `protobuf:"varint,18,opt,name=trace_enabled,json=traceEnabled,proto3" json:"trace_enabled,omitempty"`
 	unknownFields       protoimpl.UnknownFields
 	sizeCache           protoimpl.SizeCache
 }
@@ -753,6 +839,34 @@ func (x *CreateSandboxRequest) GetEgressPolicy() *EgressPolicy {
 		return x.EgressPolicy
 	}
 	return nil
+}
+
+func (x *CreateSandboxRequest) GetSecretNames() []string {
+	if x != nil {
+		return x.SecretNames
+	}
+	return nil
+}
+
+func (x *CreateSandboxRequest) GetHitlRules() []*HITLRule {
+	if x != nil {
+		return x.HitlRules
+	}
+	return nil
+}
+
+func (x *CreateSandboxRequest) GetMitmEnabled() bool {
+	if x != nil {
+		return x.MitmEnabled
+	}
+	return false
+}
+
+func (x *CreateSandboxRequest) GetTraceEnabled() bool {
+	if x != nil {
+		return x.TraceEnabled
+	}
+	return false
 }
 
 // CreateSandboxResponse returns the newly created sandbox metadata.
@@ -4032,6 +4146,1337 @@ func (x *WakeSandboxResponse) GetSandbox() *Sandbox {
 	return nil
 }
 
+// HITLRule defines a human-in-the-loop egress approval rule for matching destination domains.
+type HITLRule struct {
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	DomainPatterns []string               `protobuf:"bytes,1,rep,name=domain_patterns,json=domainPatterns,proto3" json:"domain_patterns,omitempty"`
+	Action         string                 `protobuf:"bytes,2,opt,name=action,proto3" json:"action,omitempty"`
+	TimeoutMs      uint32                 `protobuf:"varint,3,opt,name=timeout_ms,json=timeoutMs,proto3" json:"timeout_ms,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *HITLRule) Reset() {
+	*x = HITLRule{}
+	mi := &file_compute_v1_compute_proto_msgTypes[54]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *HITLRule) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*HITLRule) ProtoMessage() {}
+
+func (x *HITLRule) ProtoReflect() protoreflect.Message {
+	mi := &file_compute_v1_compute_proto_msgTypes[54]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use HITLRule.ProtoReflect.Descriptor instead.
+func (*HITLRule) Descriptor() ([]byte, []int) {
+	return file_compute_v1_compute_proto_rawDescGZIP(), []int{54}
+}
+
+func (x *HITLRule) GetDomainPatterns() []string {
+	if x != nil {
+		return x.DomainPatterns
+	}
+	return nil
+}
+
+func (x *HITLRule) GetAction() string {
+	if x != nil {
+		return x.Action
+	}
+	return ""
+}
+
+func (x *HITLRule) GetTimeoutMs() uint32 {
+	if x != nil {
+		return x.TimeoutMs
+	}
+	return 0
+}
+
+// SecretInfo describes non-sensitive metadata and the Ghost Credential placeholder of a stored secret.
+type SecretInfo struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Name          string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+	Placeholder   string                 `protobuf:"bytes,2,opt,name=placeholder,proto3" json:"placeholder,omitempty"`
+	AllowedHosts  []string               `protobuf:"bytes,3,rep,name=allowed_hosts,json=allowedHosts,proto3" json:"allowed_hosts,omitempty"`
+	Format        string                 `protobuf:"bytes,4,opt,name=format,proto3" json:"format,omitempty"`
+	IsCanary      bool                   `protobuf:"varint,5,opt,name=is_canary,json=isCanary,proto3" json:"is_canary,omitempty"`
+	CreatedAt     *timestamppb.Timestamp `protobuf:"bytes,6,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`
+	UpdatedAt     *timestamppb.Timestamp `protobuf:"bytes,7,opt,name=updated_at,json=updatedAt,proto3" json:"updated_at,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SecretInfo) Reset() {
+	*x = SecretInfo{}
+	mi := &file_compute_v1_compute_proto_msgTypes[55]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SecretInfo) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SecretInfo) ProtoMessage() {}
+
+func (x *SecretInfo) ProtoReflect() protoreflect.Message {
+	mi := &file_compute_v1_compute_proto_msgTypes[55]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SecretInfo.ProtoReflect.Descriptor instead.
+func (*SecretInfo) Descriptor() ([]byte, []int) {
+	return file_compute_v1_compute_proto_rawDescGZIP(), []int{55}
+}
+
+func (x *SecretInfo) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *SecretInfo) GetPlaceholder() string {
+	if x != nil {
+		return x.Placeholder
+	}
+	return ""
+}
+
+func (x *SecretInfo) GetAllowedHosts() []string {
+	if x != nil {
+		return x.AllowedHosts
+	}
+	return nil
+}
+
+func (x *SecretInfo) GetFormat() string {
+	if x != nil {
+		return x.Format
+	}
+	return ""
+}
+
+func (x *SecretInfo) GetIsCanary() bool {
+	if x != nil {
+		return x.IsCanary
+	}
+	return false
+}
+
+func (x *SecretInfo) GetCreatedAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.CreatedAt
+	}
+	return nil
+}
+
+func (x *SecretInfo) GetUpdatedAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.UpdatedAt
+	}
+	return nil
+}
+
+// PutSecretRequest stores or updates a secret in the host vault.
+type PutSecretRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Name          string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+	Value         string                 `protobuf:"bytes,2,opt,name=value,proto3" json:"value,omitempty"`
+	AllowedHosts  []string               `protobuf:"bytes,3,rep,name=allowed_hosts,json=allowedHosts,proto3" json:"allowed_hosts,omitempty"`
+	Format        string                 `protobuf:"bytes,4,opt,name=format,proto3" json:"format,omitempty"`
+	IsCanary      bool                   `protobuf:"varint,5,opt,name=is_canary,json=isCanary,proto3" json:"is_canary,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *PutSecretRequest) Reset() {
+	*x = PutSecretRequest{}
+	mi := &file_compute_v1_compute_proto_msgTypes[56]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PutSecretRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PutSecretRequest) ProtoMessage() {}
+
+func (x *PutSecretRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_compute_v1_compute_proto_msgTypes[56]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PutSecretRequest.ProtoReflect.Descriptor instead.
+func (*PutSecretRequest) Descriptor() ([]byte, []int) {
+	return file_compute_v1_compute_proto_rawDescGZIP(), []int{56}
+}
+
+func (x *PutSecretRequest) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *PutSecretRequest) GetValue() string {
+	if x != nil {
+		return x.Value
+	}
+	return ""
+}
+
+func (x *PutSecretRequest) GetAllowedHosts() []string {
+	if x != nil {
+		return x.AllowedHosts
+	}
+	return nil
+}
+
+func (x *PutSecretRequest) GetFormat() string {
+	if x != nil {
+		return x.Format
+	}
+	return ""
+}
+
+func (x *PutSecretRequest) GetIsCanary() bool {
+	if x != nil {
+		return x.IsCanary
+	}
+	return false
+}
+
+// PutSecretResponse returns the stored secret metadata without its raw value.
+type PutSecretResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Secret        *SecretInfo            `protobuf:"bytes,1,opt,name=secret,proto3" json:"secret,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *PutSecretResponse) Reset() {
+	*x = PutSecretResponse{}
+	mi := &file_compute_v1_compute_proto_msgTypes[57]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PutSecretResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PutSecretResponse) ProtoMessage() {}
+
+func (x *PutSecretResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_compute_v1_compute_proto_msgTypes[57]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PutSecretResponse.ProtoReflect.Descriptor instead.
+func (*PutSecretResponse) Descriptor() ([]byte, []int) {
+	return file_compute_v1_compute_proto_rawDescGZIP(), []int{57}
+}
+
+func (x *PutSecretResponse) GetSecret() *SecretInfo {
+	if x != nil {
+		return x.Secret
+	}
+	return nil
+}
+
+// ListSecretsRequest requests metadata for all secrets stored in the host vault.
+type ListSecretsRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListSecretsRequest) Reset() {
+	*x = ListSecretsRequest{}
+	mi := &file_compute_v1_compute_proto_msgTypes[58]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListSecretsRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListSecretsRequest) ProtoMessage() {}
+
+func (x *ListSecretsRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_compute_v1_compute_proto_msgTypes[58]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListSecretsRequest.ProtoReflect.Descriptor instead.
+func (*ListSecretsRequest) Descriptor() ([]byte, []int) {
+	return file_compute_v1_compute_proto_rawDescGZIP(), []int{58}
+}
+
+// ListSecretsResponse returns metadata for all secrets without raw secret values.
+type ListSecretsResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Secrets       []*SecretInfo          `protobuf:"bytes,1,rep,name=secrets,proto3" json:"secrets,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListSecretsResponse) Reset() {
+	*x = ListSecretsResponse{}
+	mi := &file_compute_v1_compute_proto_msgTypes[59]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListSecretsResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListSecretsResponse) ProtoMessage() {}
+
+func (x *ListSecretsResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_compute_v1_compute_proto_msgTypes[59]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListSecretsResponse.ProtoReflect.Descriptor instead.
+func (*ListSecretsResponse) Descriptor() ([]byte, []int) {
+	return file_compute_v1_compute_proto_rawDescGZIP(), []int{59}
+}
+
+func (x *ListSecretsResponse) GetSecrets() []*SecretInfo {
+	if x != nil {
+		return x.Secrets
+	}
+	return nil
+}
+
+// DeleteSecretRequest identifies a secret to remove from the host vault.
+type DeleteSecretRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Name          string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DeleteSecretRequest) Reset() {
+	*x = DeleteSecretRequest{}
+	mi := &file_compute_v1_compute_proto_msgTypes[60]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DeleteSecretRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DeleteSecretRequest) ProtoMessage() {}
+
+func (x *DeleteSecretRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_compute_v1_compute_proto_msgTypes[60]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DeleteSecretRequest.ProtoReflect.Descriptor instead.
+func (*DeleteSecretRequest) Descriptor() ([]byte, []int) {
+	return file_compute_v1_compute_proto_rawDescGZIP(), []int{60}
+}
+
+func (x *DeleteSecretRequest) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+// DeleteSecretResponse acknowledges secret deletion.
+type DeleteSecretResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DeleteSecretResponse) Reset() {
+	*x = DeleteSecretResponse{}
+	mi := &file_compute_v1_compute_proto_msgTypes[61]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DeleteSecretResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DeleteSecretResponse) ProtoMessage() {}
+
+func (x *DeleteSecretResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_compute_v1_compute_proto_msgTypes[61]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DeleteSecretResponse.ProtoReflect.Descriptor instead.
+func (*DeleteSecretResponse) Descriptor() ([]byte, []int) {
+	return file_compute_v1_compute_proto_rawDescGZIP(), []int{61}
+}
+
+// CanaryIncident records a detected canary or unauthorized secret egress attempt and its forensic snapshot.
+type CanaryIncident struct {
+	state              protoimpl.MessageState `protogen:"open.v1"`
+	IncidentId         string                 `protobuf:"bytes,1,opt,name=incident_id,json=incidentId,proto3" json:"incident_id,omitempty"`
+	SandboxId          string                 `protobuf:"bytes,2,opt,name=sandbox_id,json=sandboxId,proto3" json:"sandbox_id,omitempty"`
+	SandboxInstanceUid string                 `protobuf:"bytes,3,opt,name=sandbox_instance_uid,json=sandboxInstanceUid,proto3" json:"sandbox_instance_uid,omitempty"`
+	SecretName         string                 `protobuf:"bytes,4,opt,name=secret_name,json=secretName,proto3" json:"secret_name,omitempty"`
+	TargetHost         string                 `protobuf:"bytes,5,opt,name=target_host,json=targetHost,proto3" json:"target_host,omitempty"`
+	ForensicSnapshotId string                 `protobuf:"bytes,6,opt,name=forensic_snapshot_id,json=forensicSnapshotId,proto3" json:"forensic_snapshot_id,omitempty"`
+	DetectedAt         *timestamppb.Timestamp `protobuf:"bytes,7,opt,name=detected_at,json=detectedAt,proto3" json:"detected_at,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
+}
+
+func (x *CanaryIncident) Reset() {
+	*x = CanaryIncident{}
+	mi := &file_compute_v1_compute_proto_msgTypes[62]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CanaryIncident) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CanaryIncident) ProtoMessage() {}
+
+func (x *CanaryIncident) ProtoReflect() protoreflect.Message {
+	mi := &file_compute_v1_compute_proto_msgTypes[62]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CanaryIncident.ProtoReflect.Descriptor instead.
+func (*CanaryIncident) Descriptor() ([]byte, []int) {
+	return file_compute_v1_compute_proto_rawDescGZIP(), []int{62}
+}
+
+func (x *CanaryIncident) GetIncidentId() string {
+	if x != nil {
+		return x.IncidentId
+	}
+	return ""
+}
+
+func (x *CanaryIncident) GetSandboxId() string {
+	if x != nil {
+		return x.SandboxId
+	}
+	return ""
+}
+
+func (x *CanaryIncident) GetSandboxInstanceUid() string {
+	if x != nil {
+		return x.SandboxInstanceUid
+	}
+	return ""
+}
+
+func (x *CanaryIncident) GetSecretName() string {
+	if x != nil {
+		return x.SecretName
+	}
+	return ""
+}
+
+func (x *CanaryIncident) GetTargetHost() string {
+	if x != nil {
+		return x.TargetHost
+	}
+	return ""
+}
+
+func (x *CanaryIncident) GetForensicSnapshotId() string {
+	if x != nil {
+		return x.ForensicSnapshotId
+	}
+	return ""
+}
+
+func (x *CanaryIncident) GetDetectedAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.DetectedAt
+	}
+	return nil
+}
+
+// ListCanaryIncidentsRequest lists canary leak incidents with an optional sandbox_id filter.
+type ListCanaryIncidentsRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	SandboxId     string                 `protobuf:"bytes,1,opt,name=sandbox_id,json=sandboxId,proto3" json:"sandbox_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListCanaryIncidentsRequest) Reset() {
+	*x = ListCanaryIncidentsRequest{}
+	mi := &file_compute_v1_compute_proto_msgTypes[63]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListCanaryIncidentsRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListCanaryIncidentsRequest) ProtoMessage() {}
+
+func (x *ListCanaryIncidentsRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_compute_v1_compute_proto_msgTypes[63]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListCanaryIncidentsRequest.ProtoReflect.Descriptor instead.
+func (*ListCanaryIncidentsRequest) Descriptor() ([]byte, []int) {
+	return file_compute_v1_compute_proto_rawDescGZIP(), []int{63}
+}
+
+func (x *ListCanaryIncidentsRequest) GetSandboxId() string {
+	if x != nil {
+		return x.SandboxId
+	}
+	return ""
+}
+
+// ListCanaryIncidentsResponse returns matching canary leak incidents.
+type ListCanaryIncidentsResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Incidents     []*CanaryIncident      `protobuf:"bytes,1,rep,name=incidents,proto3" json:"incidents,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListCanaryIncidentsResponse) Reset() {
+	*x = ListCanaryIncidentsResponse{}
+	mi := &file_compute_v1_compute_proto_msgTypes[64]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListCanaryIncidentsResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListCanaryIncidentsResponse) ProtoMessage() {}
+
+func (x *ListCanaryIncidentsResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_compute_v1_compute_proto_msgTypes[64]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListCanaryIncidentsResponse.ProtoReflect.Descriptor instead.
+func (*ListCanaryIncidentsResponse) Descriptor() ([]byte, []int) {
+	return file_compute_v1_compute_proto_rawDescGZIP(), []int{64}
+}
+
+func (x *ListCanaryIncidentsResponse) GetIncidents() []*CanaryIncident {
+	if x != nil {
+		return x.Incidents
+	}
+	return nil
+}
+
+// PendingApproval describes a human-in-the-loop egress approval request and its resolution state.
+type PendingApproval struct {
+	state              protoimpl.MessageState `protogen:"open.v1"`
+	ApprovalId         string                 `protobuf:"bytes,1,opt,name=approval_id,json=approvalId,proto3" json:"approval_id,omitempty"`
+	SandboxId          string                 `protobuf:"bytes,2,opt,name=sandbox_id,json=sandboxId,proto3" json:"sandbox_id,omitempty"`
+	SandboxInstanceUid string                 `protobuf:"bytes,3,opt,name=sandbox_instance_uid,json=sandboxInstanceUid,proto3" json:"sandbox_instance_uid,omitempty"`
+	TargetHost         string                 `protobuf:"bytes,4,opt,name=target_host,json=targetHost,proto3" json:"target_host,omitempty"`
+	Port               uint32                 `protobuf:"varint,5,opt,name=port,proto3" json:"port,omitempty"`
+	Method             string                 `protobuf:"bytes,6,opt,name=method,proto3" json:"method,omitempty"`
+	Path               string                 `protobuf:"bytes,7,opt,name=path,proto3" json:"path,omitempty"`
+	Status             string                 `protobuf:"bytes,8,opt,name=status,proto3" json:"status,omitempty"`
+	Reason             string                 `protobuf:"bytes,9,opt,name=reason,proto3" json:"reason,omitempty"`
+	CreatedAt          *timestamppb.Timestamp `protobuf:"bytes,10,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`
+	ExpiresAt          *timestamppb.Timestamp `protobuf:"bytes,11,opt,name=expires_at,json=expiresAt,proto3" json:"expires_at,omitempty"`
+	ResolvedAt         *timestamppb.Timestamp `protobuf:"bytes,12,opt,name=resolved_at,json=resolvedAt,proto3" json:"resolved_at,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
+}
+
+func (x *PendingApproval) Reset() {
+	*x = PendingApproval{}
+	mi := &file_compute_v1_compute_proto_msgTypes[65]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PendingApproval) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PendingApproval) ProtoMessage() {}
+
+func (x *PendingApproval) ProtoReflect() protoreflect.Message {
+	mi := &file_compute_v1_compute_proto_msgTypes[65]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PendingApproval.ProtoReflect.Descriptor instead.
+func (*PendingApproval) Descriptor() ([]byte, []int) {
+	return file_compute_v1_compute_proto_rawDescGZIP(), []int{65}
+}
+
+func (x *PendingApproval) GetApprovalId() string {
+	if x != nil {
+		return x.ApprovalId
+	}
+	return ""
+}
+
+func (x *PendingApproval) GetSandboxId() string {
+	if x != nil {
+		return x.SandboxId
+	}
+	return ""
+}
+
+func (x *PendingApproval) GetSandboxInstanceUid() string {
+	if x != nil {
+		return x.SandboxInstanceUid
+	}
+	return ""
+}
+
+func (x *PendingApproval) GetTargetHost() string {
+	if x != nil {
+		return x.TargetHost
+	}
+	return ""
+}
+
+func (x *PendingApproval) GetPort() uint32 {
+	if x != nil {
+		return x.Port
+	}
+	return 0
+}
+
+func (x *PendingApproval) GetMethod() string {
+	if x != nil {
+		return x.Method
+	}
+	return ""
+}
+
+func (x *PendingApproval) GetPath() string {
+	if x != nil {
+		return x.Path
+	}
+	return ""
+}
+
+func (x *PendingApproval) GetStatus() string {
+	if x != nil {
+		return x.Status
+	}
+	return ""
+}
+
+func (x *PendingApproval) GetReason() string {
+	if x != nil {
+		return x.Reason
+	}
+	return ""
+}
+
+func (x *PendingApproval) GetCreatedAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.CreatedAt
+	}
+	return nil
+}
+
+func (x *PendingApproval) GetExpiresAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.ExpiresAt
+	}
+	return nil
+}
+
+func (x *PendingApproval) GetResolvedAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.ResolvedAt
+	}
+	return nil
+}
+
+// ListApprovalsRequest lists pending HITL egress approval requests with an optional sandbox_id filter.
+type ListApprovalsRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	SandboxId     string                 `protobuf:"bytes,1,opt,name=sandbox_id,json=sandboxId,proto3" json:"sandbox_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListApprovalsRequest) Reset() {
+	*x = ListApprovalsRequest{}
+	mi := &file_compute_v1_compute_proto_msgTypes[66]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListApprovalsRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListApprovalsRequest) ProtoMessage() {}
+
+func (x *ListApprovalsRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_compute_v1_compute_proto_msgTypes[66]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListApprovalsRequest.ProtoReflect.Descriptor instead.
+func (*ListApprovalsRequest) Descriptor() ([]byte, []int) {
+	return file_compute_v1_compute_proto_rawDescGZIP(), []int{66}
+}
+
+func (x *ListApprovalsRequest) GetSandboxId() string {
+	if x != nil {
+		return x.SandboxId
+	}
+	return ""
+}
+
+// ListApprovalsResponse returns matching pending HITL approval requests.
+type ListApprovalsResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Approvals     []*PendingApproval     `protobuf:"bytes,1,rep,name=approvals,proto3" json:"approvals,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListApprovalsResponse) Reset() {
+	*x = ListApprovalsResponse{}
+	mi := &file_compute_v1_compute_proto_msgTypes[67]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListApprovalsResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListApprovalsResponse) ProtoMessage() {}
+
+func (x *ListApprovalsResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_compute_v1_compute_proto_msgTypes[67]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListApprovalsResponse.ProtoReflect.Descriptor instead.
+func (*ListApprovalsResponse) Descriptor() ([]byte, []int) {
+	return file_compute_v1_compute_proto_rawDescGZIP(), []int{67}
+}
+
+func (x *ListApprovalsResponse) GetApprovals() []*PendingApproval {
+	if x != nil {
+		return x.Approvals
+	}
+	return nil
+}
+
+// ResolveApprovalRequest approves or denies a pending HITL approval request.
+type ResolveApprovalRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	ApprovalId    string                 `protobuf:"bytes,1,opt,name=approval_id,json=approvalId,proto3" json:"approval_id,omitempty"`
+	Approved      bool                   `protobuf:"varint,2,opt,name=approved,proto3" json:"approved,omitempty"`
+	Reason        string                 `protobuf:"bytes,3,opt,name=reason,proto3" json:"reason,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ResolveApprovalRequest) Reset() {
+	*x = ResolveApprovalRequest{}
+	mi := &file_compute_v1_compute_proto_msgTypes[68]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ResolveApprovalRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ResolveApprovalRequest) ProtoMessage() {}
+
+func (x *ResolveApprovalRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_compute_v1_compute_proto_msgTypes[68]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ResolveApprovalRequest.ProtoReflect.Descriptor instead.
+func (*ResolveApprovalRequest) Descriptor() ([]byte, []int) {
+	return file_compute_v1_compute_proto_rawDescGZIP(), []int{68}
+}
+
+func (x *ResolveApprovalRequest) GetApprovalId() string {
+	if x != nil {
+		return x.ApprovalId
+	}
+	return ""
+}
+
+func (x *ResolveApprovalRequest) GetApproved() bool {
+	if x != nil {
+		return x.Approved
+	}
+	return false
+}
+
+func (x *ResolveApprovalRequest) GetReason() string {
+	if x != nil {
+		return x.Reason
+	}
+	return ""
+}
+
+// ResolveApprovalResponse returns the resolved HITL approval record.
+type ResolveApprovalResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Approval      *PendingApproval       `protobuf:"bytes,1,opt,name=approval,proto3" json:"approval,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ResolveApprovalResponse) Reset() {
+	*x = ResolveApprovalResponse{}
+	mi := &file_compute_v1_compute_proto_msgTypes[69]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ResolveApprovalResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ResolveApprovalResponse) ProtoMessage() {}
+
+func (x *ResolveApprovalResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_compute_v1_compute_proto_msgTypes[69]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ResolveApprovalResponse.ProtoReflect.Descriptor instead.
+func (*ResolveApprovalResponse) Descriptor() ([]byte, []int) {
+	return file_compute_v1_compute_proto_rawDescGZIP(), []int{69}
+}
+
+func (x *ResolveApprovalResponse) GetApproval() *PendingApproval {
+	if x != nil {
+		return x.Approval
+	}
+	return nil
+}
+
+// PreviewRoute describes a registered sandbox preview URL route bound to a live sandbox instance UID.
+type PreviewRoute struct {
+	state              protoimpl.MessageState `protogen:"open.v1"`
+	PreviewId          string                 `protobuf:"bytes,1,opt,name=preview_id,json=previewId,proto3" json:"preview_id,omitempty"`
+	SandboxId          string                 `protobuf:"bytes,2,opt,name=sandbox_id,json=sandboxId,proto3" json:"sandbox_id,omitempty"`
+	SandboxInstanceUid string                 `protobuf:"bytes,3,opt,name=sandbox_instance_uid,json=sandboxInstanceUid,proto3" json:"sandbox_instance_uid,omitempty"`
+	Port               uint32                 `protobuf:"varint,4,opt,name=port,proto3" json:"port,omitempty"`
+	Visibility         PreviewVisibility      `protobuf:"varint,5,opt,name=visibility,proto3,enum=compute.v1.PreviewVisibility" json:"visibility,omitempty"`
+	Token              string                 `protobuf:"bytes,6,opt,name=token,proto3" json:"token,omitempty"`
+	Url                string                 `protobuf:"bytes,7,opt,name=url,proto3" json:"url,omitempty"`
+	CreatedAt          *timestamppb.Timestamp `protobuf:"bytes,8,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
+}
+
+func (x *PreviewRoute) Reset() {
+	*x = PreviewRoute{}
+	mi := &file_compute_v1_compute_proto_msgTypes[70]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PreviewRoute) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PreviewRoute) ProtoMessage() {}
+
+func (x *PreviewRoute) ProtoReflect() protoreflect.Message {
+	mi := &file_compute_v1_compute_proto_msgTypes[70]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PreviewRoute.ProtoReflect.Descriptor instead.
+func (*PreviewRoute) Descriptor() ([]byte, []int) {
+	return file_compute_v1_compute_proto_rawDescGZIP(), []int{70}
+}
+
+func (x *PreviewRoute) GetPreviewId() string {
+	if x != nil {
+		return x.PreviewId
+	}
+	return ""
+}
+
+func (x *PreviewRoute) GetSandboxId() string {
+	if x != nil {
+		return x.SandboxId
+	}
+	return ""
+}
+
+func (x *PreviewRoute) GetSandboxInstanceUid() string {
+	if x != nil {
+		return x.SandboxInstanceUid
+	}
+	return ""
+}
+
+func (x *PreviewRoute) GetPort() uint32 {
+	if x != nil {
+		return x.Port
+	}
+	return 0
+}
+
+func (x *PreviewRoute) GetVisibility() PreviewVisibility {
+	if x != nil {
+		return x.Visibility
+	}
+	return PreviewVisibility_PREVIEW_VISIBILITY_UNSPECIFIED
+}
+
+func (x *PreviewRoute) GetToken() string {
+	if x != nil {
+		return x.Token
+	}
+	return ""
+}
+
+func (x *PreviewRoute) GetUrl() string {
+	if x != nil {
+		return x.Url
+	}
+	return ""
+}
+
+func (x *PreviewRoute) GetCreatedAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.CreatedAt
+	}
+	return nil
+}
+
+// CreatePreviewRequest registers a preview URL route for a running sandbox port.
+type CreatePreviewRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	SandboxId     string                 `protobuf:"bytes,1,opt,name=sandbox_id,json=sandboxId,proto3" json:"sandbox_id,omitempty"`
+	Port          uint32                 `protobuf:"varint,2,opt,name=port,proto3" json:"port,omitempty"`
+	Visibility    PreviewVisibility      `protobuf:"varint,3,opt,name=visibility,proto3,enum=compute.v1.PreviewVisibility" json:"visibility,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CreatePreviewRequest) Reset() {
+	*x = CreatePreviewRequest{}
+	mi := &file_compute_v1_compute_proto_msgTypes[71]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CreatePreviewRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CreatePreviewRequest) ProtoMessage() {}
+
+func (x *CreatePreviewRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_compute_v1_compute_proto_msgTypes[71]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CreatePreviewRequest.ProtoReflect.Descriptor instead.
+func (*CreatePreviewRequest) Descriptor() ([]byte, []int) {
+	return file_compute_v1_compute_proto_rawDescGZIP(), []int{71}
+}
+
+func (x *CreatePreviewRequest) GetSandboxId() string {
+	if x != nil {
+		return x.SandboxId
+	}
+	return ""
+}
+
+func (x *CreatePreviewRequest) GetPort() uint32 {
+	if x != nil {
+		return x.Port
+	}
+	return 0
+}
+
+func (x *CreatePreviewRequest) GetVisibility() PreviewVisibility {
+	if x != nil {
+		return x.Visibility
+	}
+	return PreviewVisibility_PREVIEW_VISIBILITY_UNSPECIFIED
+}
+
+// CreatePreviewResponse returns the newly registered preview URL route.
+type CreatePreviewResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Preview       *PreviewRoute          `protobuf:"bytes,1,opt,name=preview,proto3" json:"preview,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CreatePreviewResponse) Reset() {
+	*x = CreatePreviewResponse{}
+	mi := &file_compute_v1_compute_proto_msgTypes[72]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CreatePreviewResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CreatePreviewResponse) ProtoMessage() {}
+
+func (x *CreatePreviewResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_compute_v1_compute_proto_msgTypes[72]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CreatePreviewResponse.ProtoReflect.Descriptor instead.
+func (*CreatePreviewResponse) Descriptor() ([]byte, []int) {
+	return file_compute_v1_compute_proto_rawDescGZIP(), []int{72}
+}
+
+func (x *CreatePreviewResponse) GetPreview() *PreviewRoute {
+	if x != nil {
+		return x.Preview
+	}
+	return nil
+}
+
+// ListPreviewsRequest lists registered preview URL routes with an optional sandbox_id filter.
+type ListPreviewsRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	SandboxId     string                 `protobuf:"bytes,1,opt,name=sandbox_id,json=sandboxId,proto3" json:"sandbox_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListPreviewsRequest) Reset() {
+	*x = ListPreviewsRequest{}
+	mi := &file_compute_v1_compute_proto_msgTypes[73]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListPreviewsRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListPreviewsRequest) ProtoMessage() {}
+
+func (x *ListPreviewsRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_compute_v1_compute_proto_msgTypes[73]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListPreviewsRequest.ProtoReflect.Descriptor instead.
+func (*ListPreviewsRequest) Descriptor() ([]byte, []int) {
+	return file_compute_v1_compute_proto_rawDescGZIP(), []int{73}
+}
+
+func (x *ListPreviewsRequest) GetSandboxId() string {
+	if x != nil {
+		return x.SandboxId
+	}
+	return ""
+}
+
+// ListPreviewsResponse returns matching preview URL routes.
+type ListPreviewsResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Previews      []*PreviewRoute        `protobuf:"bytes,1,rep,name=previews,proto3" json:"previews,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListPreviewsResponse) Reset() {
+	*x = ListPreviewsResponse{}
+	mi := &file_compute_v1_compute_proto_msgTypes[74]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListPreviewsResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListPreviewsResponse) ProtoMessage() {}
+
+func (x *ListPreviewsResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_compute_v1_compute_proto_msgTypes[74]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListPreviewsResponse.ProtoReflect.Descriptor instead.
+func (*ListPreviewsResponse) Descriptor() ([]byte, []int) {
+	return file_compute_v1_compute_proto_rawDescGZIP(), []int{74}
+}
+
+func (x *ListPreviewsResponse) GetPreviews() []*PreviewRoute {
+	if x != nil {
+		return x.Previews
+	}
+	return nil
+}
+
+// DeletePreviewRequest identifies a preview URL route to delete.
+type DeletePreviewRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	PreviewId     string                 `protobuf:"bytes,1,opt,name=preview_id,json=previewId,proto3" json:"preview_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DeletePreviewRequest) Reset() {
+	*x = DeletePreviewRequest{}
+	mi := &file_compute_v1_compute_proto_msgTypes[75]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DeletePreviewRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DeletePreviewRequest) ProtoMessage() {}
+
+func (x *DeletePreviewRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_compute_v1_compute_proto_msgTypes[75]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DeletePreviewRequest.ProtoReflect.Descriptor instead.
+func (*DeletePreviewRequest) Descriptor() ([]byte, []int) {
+	return file_compute_v1_compute_proto_rawDescGZIP(), []int{75}
+}
+
+func (x *DeletePreviewRequest) GetPreviewId() string {
+	if x != nil {
+		return x.PreviewId
+	}
+	return ""
+}
+
+// DeletePreviewResponse acknowledges preview URL route deletion.
+type DeletePreviewResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DeletePreviewResponse) Reset() {
+	*x = DeletePreviewResponse{}
+	mi := &file_compute_v1_compute_proto_msgTypes[76]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DeletePreviewResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DeletePreviewResponse) ProtoMessage() {}
+
+func (x *DeletePreviewResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_compute_v1_compute_proto_msgTypes[76]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DeletePreviewResponse.ProtoReflect.Descriptor instead.
+func (*DeletePreviewResponse) Descriptor() ([]byte, []int) {
+	return file_compute_v1_compute_proto_rawDescGZIP(), []int{76}
+}
+
 var File_compute_v1_compute_proto protoreflect.FileDescriptor
 
 const file_compute_v1_compute_proto_rawDesc = "" +
@@ -4074,7 +5519,7 @@ const file_compute_v1_compute_proto_rawDesc = "" +
 	"\tslot_ipv6\x18\x03 \x01(\tR\bslotIpv6\x12\x19\n" +
 	"\btap_name\x18\x04 \x01(\tR\atapName\x120\n" +
 	"\x06policy\x18\x05 \x01(\v2\x18.compute.v1.EgressPolicyR\x06policy\x128\n" +
-	"\adenials\x18\x06 \x01(\v2\x1e.compute.v1.NetworkDenialStatsR\adenials\"\xe8\x06\n" +
+	"\adenials\x18\x06 \x01(\v2\x1e.compute.v1.NetworkDenialStatsR\adenials\"\x9a\b\n" +
 	"\aSandbox\x12\x1d\n" +
 	"\n" +
 	"sandbox_id\x18\x01 \x01(\tR\tsandboxId\x120\n" +
@@ -4102,8 +5547,12 @@ const file_compute_v1_compute_proto_rawDesc = "" +
 	"\x15hibernate_snapshot_id\x18\x11 \x01(\tR\x13hibernateSnapshotId\x12,\n" +
 	"\x12source_snapshot_id\x18\x12 \x01(\tR\x10sourceSnapshotId\x12*\n" +
 	"\x11parent_sandbox_id\x18\x13 \x01(\tR\x0fparentSandboxId\x123\n" +
-	"\anetwork\x18\x14 \x01(\v2\x19.compute.v1.NetworkStatusR\anetworkB\x0e\n" +
-	"\f_ublk_dev_id\"\x92\v\n" +
+	"\anetwork\x18\x14 \x01(\v2\x19.compute.v1.NetworkStatusR\anetwork\x12!\n" +
+	"\fsecret_names\x18\x15 \x03(\tR\vsecretNames\x12!\n" +
+	"\fmitm_enabled\x18\x16 \x01(\bR\vmitmEnabled\x12#\n" +
+	"\rtrace_enabled\x18\x17 \x01(\bR\ftraceEnabled\x12E\n" +
+	"\x10canary_incidents\x18\x18 \x03(\v2\x1a.compute.v1.CanaryIncidentR\x0fcanaryIncidentsB\x0e\n" +
+	"\f_ublk_dev_id\"\xe5\r\n" +
 	"\x14CreateSandboxRequest\x12\xa8\x01\n" +
 	"\n" +
 	"sandbox_id\x18\x01 \x01(\tB\x88\x01\xbaH\x84\x01\xba\x01z\n" +
@@ -4127,7 +5576,13 @@ const file_compute_v1_compute_proto_rawDesc = "" +
 	"\fmem_size_mib\x18\f \x01(\rR\n" +
 	"memSizeMib\x12D\n" +
 	"\fnetwork_mode\x18\r \x01(\x0e2\x17.compute.v1.NetworkModeB\b\xbaH\x05\x82\x01\x02\x10\x01R\vnetworkMode\x12=\n" +
-	"\regress_policy\x18\x0e \x01(\v2\x18.compute.v1.EgressPolicyR\fegressPolicy\"F\n" +
+	"\regress_policy\x18\x0e \x01(\v2\x18.compute.v1.EgressPolicyR\fegressPolicy\x12\xc8\x01\n" +
+	"\fsecret_names\x18\x0f \x03(\tB\xa4\x01\xbaH\xa0\x01\x92\x01\x9c\x01\x10\x80\x02\x18\x01\"\x94\x01\xba\x01\x89\x01\n" +
+	"\x1fcreate_sandbox_secret_name_safe\x127secret_names entry cannot contain NUL or '=' characters\x1a-!this.contains('\\x00') && !this.contains('=')r\x05\x10\x01(\x80\x01R\vsecretNames\x12>\n" +
+	"\n" +
+	"hitl_rules\x18\x10 \x03(\v2\x14.compute.v1.HITLRuleB\t\xbaH\x06\x92\x01\x03\x10\x80\x02R\thitlRules\x12!\n" +
+	"\fmitm_enabled\x18\x11 \x01(\bR\vmitmEnabled\x12#\n" +
+	"\rtrace_enabled\x18\x12 \x01(\bR\ftraceEnabled\"F\n" +
 	"\x15CreateSandboxResponse\x12-\n" +
 	"\asandbox\x18\x01 \x01(\v2\x13.compute.v1.SandboxR\asandbox\"\x94\x01\n" +
 	"\x11GetSandboxRequest\x12\x7f\n" +
@@ -4420,7 +5875,133 @@ const file_compute_v1_compute_proto_rawDesc = "" +
 	"sandbox_id\x18\x01 \x01(\tBa\xbaH^\xba\x01T\n" +
 	"\x16wake_sandbox_id_no_nul\x12\"sandbox_id cannot contain NUL byte\x1a\x16!this.contains('\\x00')r\x05\x10\x01(\x80\x01R\tsandboxId\"D\n" +
 	"\x13WakeSandboxResponse\x12-\n" +
-	"\asandbox\x18\x01 \x01(\v2\x13.compute.v1.SandboxR\asandbox*\xef\x01\n" +
+	"\asandbox\x18\x01 \x01(\v2\x13.compute.v1.SandboxR\asandbox\"\x8b\x02\n" +
+	"\bHITLRule\x12\xa6\x01\n" +
+	"\x0fdomain_patterns\x18\x01 \x03(\tB}\xbaHz\x92\x01w\x10\x80\x02\"r\xba\x01h\n" +
+	"\x1fhitl_rule_domain_pattern_no_nul\x12-domain_patterns entry cannot contain NUL byte\x1a\x16!this.contains('\\x00')r\x05\x10\x01(\xff\x01R\x0edomainPatterns\x12+\n" +
+	"\x06action\x18\x02 \x01(\tB\x13\xbaH\x10r\x0eR\x00R\x04denyR\x04waitR\x06action\x12)\n" +
+	"\n" +
+	"timeout_ms\x18\x03 \x01(\rB\n" +
+	"\xbaH\a*\x05\x18\x80\xdd\xdb\x01R\ttimeoutMs\"\x92\x02\n" +
+	"\n" +
+	"SecretInfo\x12\x12\n" +
+	"\x04name\x18\x01 \x01(\tR\x04name\x12 \n" +
+	"\vplaceholder\x18\x02 \x01(\tR\vplaceholder\x12#\n" +
+	"\rallowed_hosts\x18\x03 \x03(\tR\fallowedHosts\x12\x16\n" +
+	"\x06format\x18\x04 \x01(\tR\x06format\x12\x1b\n" +
+	"\tis_canary\x18\x05 \x01(\bR\bisCanary\x129\n" +
+	"\n" +
+	"created_at\x18\x06 \x01(\v2\x1a.google.protobuf.TimestampR\tcreatedAt\x129\n" +
+	"\n" +
+	"updated_at\x18\a \x01(\v2\x1a.google.protobuf.TimestampR\tupdatedAt\"\xe3\x05\n" +
+	"\x10PutSecretRequest\x12\x9a\x01\n" +
+	"\x04name\x18\x01 \x01(\tB\x85\x01\xbaH\x81\x01\xba\x01w\n" +
+	"\x14put_secret_name_safe\x120secret name cannot contain NUL or '=' characters\x1a-!this.contains('\\x00') && !this.contains('=')r\x05\x10\x01(\x80\x01R\x04name\x12y\n" +
+	"\x05value\x18\x02 \x01(\tBc\xbaH`\xba\x01W\n" +
+	"\x17put_secret_value_no_nul\x12$secret value cannot contain NUL byte\x1a\x16!this.contains('\\x00')r\x04(\x80\x80\x04R\x05value\x12\x9f\x01\n" +
+	"\rallowed_hosts\x18\x03 \x03(\tBz\xbaHw\x92\x01t\x10\x80\x02\"o\xba\x01e\n" +
+	"\x1eput_secret_allowed_host_no_nul\x12+allowed_hosts entry cannot contain NUL byte\x1a\x16!this.contains('\\x00')r\x05\x10\x01(\xff\x01R\fallowedHosts\x12E\n" +
+	"\x06format\x18\x04 \x01(\tB-\xbaH*r(R\x00R\agenericR\x06openaiR\x06githubR\x03awsR\x06canaryR\x06format\x12\x1b\n" +
+	"\tis_canary\x18\x05 \x01(\bR\bisCanary:\xb0\x01\xbaH\xac\x01\x1a\xa9\x01\n" +
+	"(put_secret_value_required_for_non_canary\x12>value is required unless is_canary is true or format is canary\x1a=this.is_canary || this.format == 'canary' || this.value != ''\"C\n" +
+	"\x11PutSecretResponse\x12.\n" +
+	"\x06secret\x18\x01 \x01(\v2\x16.compute.v1.SecretInfoR\x06secret\"\x14\n" +
+	"\x12ListSecretsRequest\"G\n" +
+	"\x13ListSecretsResponse\x120\n" +
+	"\asecrets\x18\x01 \x03(\v2\x16.compute.v1.SecretInfoR\asecrets\"\xb5\x01\n" +
+	"\x13DeleteSecretRequest\x12\x9d\x01\n" +
+	"\x04name\x18\x01 \x01(\tB\x88\x01\xbaH\x84\x01\xba\x01z\n" +
+	"\x17delete_secret_name_safe\x120secret name cannot contain NUL or '=' characters\x1a-!this.contains('\\x00') && !this.contains('=')r\x05\x10\x01(\x80\x01R\x04name\"\x16\n" +
+	"\x14DeleteSecretResponse\"\xb3\x02\n" +
+	"\x0eCanaryIncident\x12\x1f\n" +
+	"\vincident_id\x18\x01 \x01(\tR\n" +
+	"incidentId\x12\x1d\n" +
+	"\n" +
+	"sandbox_id\x18\x02 \x01(\tR\tsandboxId\x120\n" +
+	"\x14sandbox_instance_uid\x18\x03 \x01(\tR\x12sandboxInstanceUid\x12\x1f\n" +
+	"\vsecret_name\x18\x04 \x01(\tR\n" +
+	"secretName\x12\x1f\n" +
+	"\vtarget_host\x18\x05 \x01(\tR\n" +
+	"targetHost\x120\n" +
+	"\x14forensic_snapshot_id\x18\x06 \x01(\tR\x12forensicSnapshotId\x12;\n" +
+	"\vdetected_at\x18\a \x01(\v2\x1a.google.protobuf.TimestampR\n" +
+	"detectedAt\"\xae\x01\n" +
+	"\x1aListCanaryIncidentsRequest\x12\x8f\x01\n" +
+	"\n" +
+	"sandbox_id\x18\x01 \x01(\tBp\xbaHm\xba\x01e\n" +
+	"'list_canary_incidents_sandbox_id_no_nul\x12\"sandbox_id cannot contain NUL byte\x1a\x16!this.contains('\\x00')r\x03(\x80\x01R\tsandboxId\"W\n" +
+	"\x1bListCanaryIncidentsResponse\x128\n" +
+	"\tincidents\x18\x01 \x03(\v2\x1a.compute.v1.CanaryIncidentR\tincidents\"\xc7\x03\n" +
+	"\x0fPendingApproval\x12\x1f\n" +
+	"\vapproval_id\x18\x01 \x01(\tR\n" +
+	"approvalId\x12\x1d\n" +
+	"\n" +
+	"sandbox_id\x18\x02 \x01(\tR\tsandboxId\x120\n" +
+	"\x14sandbox_instance_uid\x18\x03 \x01(\tR\x12sandboxInstanceUid\x12\x1f\n" +
+	"\vtarget_host\x18\x04 \x01(\tR\n" +
+	"targetHost\x12\x12\n" +
+	"\x04port\x18\x05 \x01(\rR\x04port\x12\x16\n" +
+	"\x06method\x18\x06 \x01(\tR\x06method\x12\x12\n" +
+	"\x04path\x18\a \x01(\tR\x04path\x12\x16\n" +
+	"\x06status\x18\b \x01(\tR\x06status\x12\x16\n" +
+	"\x06reason\x18\t \x01(\tR\x06reason\x129\n" +
+	"\n" +
+	"created_at\x18\n" +
+	" \x01(\v2\x1a.google.protobuf.TimestampR\tcreatedAt\x129\n" +
+	"\n" +
+	"expires_at\x18\v \x01(\v2\x1a.google.protobuf.TimestampR\texpiresAt\x12;\n" +
+	"\vresolved_at\x18\f \x01(\v2\x1a.google.protobuf.TimestampR\n" +
+	"resolvedAt\"\xa1\x01\n" +
+	"\x14ListApprovalsRequest\x12\x88\x01\n" +
+	"\n" +
+	"sandbox_id\x18\x01 \x01(\tBi\xbaHf\xba\x01^\n" +
+	" list_approvals_sandbox_id_no_nul\x12\"sandbox_id cannot contain NUL byte\x1a\x16!this.contains('\\x00')r\x03(\x80\x01R\tsandboxId\"R\n" +
+	"\x15ListApprovalsResponse\x129\n" +
+	"\tapprovals\x18\x01 \x03(\v2\x1b.compute.v1.PendingApprovalR\tapprovals\"\xbb\x02\n" +
+	"\x16ResolveApprovalRequest\x12\x87\x01\n" +
+	"\vapproval_id\x18\x01 \x01(\tBf\xbaHc\xba\x01Y\n" +
+	"\x1aresolve_approval_id_no_nul\x12#approval_id cannot contain NUL byte\x1a\x16!this.contains('\\x00')r\x05\x10\x01(\x80\x01R\n" +
+	"approvalId\x12\x1a\n" +
+	"\bapproved\x18\x02 \x01(\bR\bapproved\x12{\n" +
+	"\x06reason\x18\x03 \x01(\tBc\xbaH`\xba\x01X\n" +
+	"\x1eresolve_approval_reason_no_nul\x12\x1ereason cannot contain NUL byte\x1a\x16!this.contains('\\x00')r\x03(\x80\bR\x06reason\"R\n" +
+	"\x17ResolveApprovalResponse\x127\n" +
+	"\bapproval\x18\x01 \x01(\v2\x1b.compute.v1.PendingApprovalR\bapproval\"\xb4\x02\n" +
+	"\fPreviewRoute\x12\x1d\n" +
+	"\n" +
+	"preview_id\x18\x01 \x01(\tR\tpreviewId\x12\x1d\n" +
+	"\n" +
+	"sandbox_id\x18\x02 \x01(\tR\tsandboxId\x120\n" +
+	"\x14sandbox_instance_uid\x18\x03 \x01(\tR\x12sandboxInstanceUid\x12\x12\n" +
+	"\x04port\x18\x04 \x01(\rR\x04port\x12=\n" +
+	"\n" +
+	"visibility\x18\x05 \x01(\x0e2\x1d.compute.v1.PreviewVisibilityR\n" +
+	"visibility\x12\x14\n" +
+	"\x05token\x18\x06 \x01(\tR\x05token\x12\x10\n" +
+	"\x03url\x18\a \x01(\tR\x03url\x129\n" +
+	"\n" +
+	"created_at\x18\b \x01(\v2\x1a.google.protobuf.TimestampR\tcreatedAt\"\xb4\x02\n" +
+	"\x14CreatePreviewRequest\x12\xb1\x01\n" +
+	"\n" +
+	"sandbox_id\x18\x01 \x01(\tB\x91\x01\xbaH\x8d\x01\xba\x01\x82\x01\n" +
+	"\x1ecreate_preview_sandbox_id_safe\x121sandbox_id cannot contain NUL or slash characters\x1a-!this.contains('\\x00') && !this.contains('/')r\x05\x10\x01(\x80\x01R\tsandboxId\x12\x1f\n" +
+	"\x04port\x18\x02 \x01(\rB\v\xbaH\b*\x06\x18\xff\xff\x03(\x01R\x04port\x12G\n" +
+	"\n" +
+	"visibility\x18\x03 \x01(\x0e2\x1d.compute.v1.PreviewVisibilityB\b\xbaH\x05\x82\x01\x02\x10\x01R\n" +
+	"visibility\"K\n" +
+	"\x15CreatePreviewResponse\x122\n" +
+	"\apreview\x18\x01 \x01(\v2\x18.compute.v1.PreviewRouteR\apreview\"\x9f\x01\n" +
+	"\x13ListPreviewsRequest\x12\x87\x01\n" +
+	"\n" +
+	"sandbox_id\x18\x01 \x01(\tBh\xbaHe\xba\x01]\n" +
+	"\x1flist_previews_sandbox_id_no_nul\x12\"sandbox_id cannot contain NUL byte\x1a\x16!this.contains('\\x00')r\x03(\x80\x01R\tsandboxId\"L\n" +
+	"\x14ListPreviewsResponse\x124\n" +
+	"\bpreviews\x18\x01 \x03(\v2\x18.compute.v1.PreviewRouteR\bpreviews\"\x9b\x01\n" +
+	"\x14DeletePreviewRequest\x12\x82\x01\n" +
+	"\n" +
+	"preview_id\x18\x01 \x01(\tBc\xbaH`\xba\x01V\n" +
+	"\x18delete_preview_id_no_nul\x12\"preview_id cannot contain NUL byte\x1a\x16!this.contains('\\x00')r\x05\x10\x01(\x80\x01R\tpreviewId\"\x17\n" +
+	"\x15DeletePreviewResponse*\xef\x01\n" +
 	"\fSandboxState\x12\x1d\n" +
 	"\x19SANDBOX_STATE_UNSPECIFIED\x10\x00\x12\x1a\n" +
 	"\x16SANDBOX_STATE_SPAWNING\x10\x01\x12\x19\n" +
@@ -4433,7 +6014,11 @@ const file_compute_v1_compute_proto_rawDesc = "" +
 	"\vNetworkMode\x12\x1c\n" +
 	"\x18NETWORK_MODE_UNSPECIFIED\x10\x00\x12\x15\n" +
 	"\x11NETWORK_MODE_NONE\x10\x01\x12\x17\n" +
-	"\x13NETWORK_MODE_EGRESS\x10\x022\xa6\x0e\n" +
+	"\x13NETWORK_MODE_EGRESS\x10\x02*u\n" +
+	"\x11PreviewVisibility\x12\"\n" +
+	"\x1ePREVIEW_VISIBILITY_UNSPECIFIED\x10\x00\x12\x1e\n" +
+	"\x1aPREVIEW_VISIBILITY_PRIVATE\x10\x01\x12\x1c\n" +
+	"\x18PREVIEW_VISIBILITY_TOKEN\x10\x022\xac\x14\n" +
 	"\x0eComputeService\x12T\n" +
 	"\rCreateSandbox\x12 .compute.v1.CreateSandboxRequest\x1a!.compute.v1.CreateSandboxResponse\x12K\n" +
 	"\n" +
@@ -4456,7 +6041,16 @@ const file_compute_v1_compute_proto_rawDesc = "" +
 	"\rRewindSandbox\x12 .compute.v1.RewindSandboxRequest\x1a!.compute.v1.RewindSandboxResponse\x12Q\n" +
 	"\fMergeSandbox\x12\x1f.compute.v1.MergeSandboxRequest\x1a .compute.v1.MergeSandboxResponse\x12]\n" +
 	"\x10HibernateSandbox\x12#.compute.v1.HibernateSandboxRequest\x1a$.compute.v1.HibernateSandboxResponse\x12N\n" +
-	"\vWakeSandbox\x12\x1e.compute.v1.WakeSandboxRequest\x1a\x1f.compute.v1.WakeSandboxResponseB5Z3github.com/starsrc/bowl/gen/go/compute/v1;computev1b\x06proto3"
+	"\vWakeSandbox\x12\x1e.compute.v1.WakeSandboxRequest\x1a\x1f.compute.v1.WakeSandboxResponse\x12H\n" +
+	"\tPutSecret\x12\x1c.compute.v1.PutSecretRequest\x1a\x1d.compute.v1.PutSecretResponse\x12N\n" +
+	"\vListSecrets\x12\x1e.compute.v1.ListSecretsRequest\x1a\x1f.compute.v1.ListSecretsResponse\x12Q\n" +
+	"\fDeleteSecret\x12\x1f.compute.v1.DeleteSecretRequest\x1a .compute.v1.DeleteSecretResponse\x12f\n" +
+	"\x13ListCanaryIncidents\x12&.compute.v1.ListCanaryIncidentsRequest\x1a'.compute.v1.ListCanaryIncidentsResponse\x12T\n" +
+	"\rListApprovals\x12 .compute.v1.ListApprovalsRequest\x1a!.compute.v1.ListApprovalsResponse\x12Z\n" +
+	"\x0fResolveApproval\x12\".compute.v1.ResolveApprovalRequest\x1a#.compute.v1.ResolveApprovalResponse\x12T\n" +
+	"\rCreatePreview\x12 .compute.v1.CreatePreviewRequest\x1a!.compute.v1.CreatePreviewResponse\x12Q\n" +
+	"\fListPreviews\x12\x1f.compute.v1.ListPreviewsRequest\x1a .compute.v1.ListPreviewsResponse\x12T\n" +
+	"\rDeletePreview\x12 .compute.v1.DeletePreviewRequest\x1a!.compute.v1.DeletePreviewResponseB5Z3github.com/starsrc/bowl/gen/go/compute/v1;computev1b\x06proto3"
 
 var (
 	file_compute_v1_compute_proto_rawDescOnce sync.Once
@@ -4470,155 +6064,215 @@ func file_compute_v1_compute_proto_rawDescGZIP() []byte {
 	return file_compute_v1_compute_proto_rawDescData
 }
 
-var file_compute_v1_compute_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
-var file_compute_v1_compute_proto_msgTypes = make([]protoimpl.MessageInfo, 56)
+var file_compute_v1_compute_proto_enumTypes = make([]protoimpl.EnumInfo, 3)
+var file_compute_v1_compute_proto_msgTypes = make([]protoimpl.MessageInfo, 79)
 var file_compute_v1_compute_proto_goTypes = []any{
 	(SandboxState)(0),                        // 0: compute.v1.SandboxState
 	(NetworkMode)(0),                         // 1: compute.v1.NetworkMode
-	(*EgressPolicy)(nil),                     // 2: compute.v1.EgressPolicy
-	(*NetworkDenialStats)(nil),               // 3: compute.v1.NetworkDenialStats
-	(*NetworkStatus)(nil),                    // 4: compute.v1.NetworkStatus
-	(*Sandbox)(nil),                          // 5: compute.v1.Sandbox
-	(*CreateSandboxRequest)(nil),             // 6: compute.v1.CreateSandboxRequest
-	(*CreateSandboxResponse)(nil),            // 7: compute.v1.CreateSandboxResponse
-	(*GetSandboxRequest)(nil),                // 8: compute.v1.GetSandboxRequest
-	(*GetSandboxResponse)(nil),               // 9: compute.v1.GetSandboxResponse
-	(*ListSandboxesRequest)(nil),             // 10: compute.v1.ListSandboxesRequest
-	(*ListSandboxesResponse)(nil),            // 11: compute.v1.ListSandboxesResponse
-	(*StopSandboxRequest)(nil),               // 12: compute.v1.StopSandboxRequest
-	(*StopSandboxResponse)(nil),              // 13: compute.v1.StopSandboxResponse
-	(*DeleteSandboxRequest)(nil),             // 14: compute.v1.DeleteSandboxRequest
-	(*DeleteSandboxResponse)(nil),            // 15: compute.v1.DeleteSandboxResponse
-	(*SandboxProcess)(nil),                   // 16: compute.v1.SandboxProcess
-	(*ListSandboxProcessesRequest)(nil),      // 17: compute.v1.ListSandboxProcessesRequest
-	(*ListSandboxProcessesResponse)(nil),     // 18: compute.v1.ListSandboxProcessesResponse
-	(*KillSandboxProcessRequest)(nil),        // 19: compute.v1.KillSandboxProcessRequest
-	(*KillSandboxProcessResponse)(nil),       // 20: compute.v1.KillSandboxProcessResponse
-	(*WriteSandboxProcessStdinRequest)(nil),  // 21: compute.v1.WriteSandboxProcessStdinRequest
-	(*WriteSandboxProcessStdinResponse)(nil), // 22: compute.v1.WriteSandboxProcessStdinResponse
-	(*ExecSandboxRequest)(nil),               // 23: compute.v1.ExecSandboxRequest
-	(*ExecStarted)(nil),                      // 24: compute.v1.ExecStarted
-	(*ProcessExit)(nil),                      // 25: compute.v1.ProcessExit
-	(*ExecSandboxResponse)(nil),              // 26: compute.v1.ExecSandboxResponse
-	(*ConnectSandboxProcessRequest)(nil),     // 27: compute.v1.ConnectSandboxProcessRequest
-	(*ConnectSandboxProcessResponse)(nil),    // 28: compute.v1.ConnectSandboxProcessResponse
-	(*WatchSandboxFilesRequest)(nil),         // 29: compute.v1.WatchSandboxFilesRequest
-	(*WatchSandboxFilesResponse)(nil),        // 30: compute.v1.WatchSandboxFilesResponse
-	(*PTYSpawnInit)(nil),                     // 31: compute.v1.PTYSpawnInit
-	(*PTYAttachInit)(nil),                    // 32: compute.v1.PTYAttachInit
-	(*PTYResize)(nil),                        // 33: compute.v1.PTYResize
-	(*PTYDetach)(nil),                        // 34: compute.v1.PTYDetach
-	(*PTYSandboxRequest)(nil),                // 35: compute.v1.PTYSandboxRequest
-	(*PTYReady)(nil),                         // 36: compute.v1.PTYReady
-	(*PTYTakeoverNotice)(nil),                // 37: compute.v1.PTYTakeoverNotice
-	(*PTYSandboxResponse)(nil),               // 38: compute.v1.PTYSandboxResponse
-	(*Snapshot)(nil),                         // 39: compute.v1.Snapshot
-	(*CheckpointSandboxRequest)(nil),         // 40: compute.v1.CheckpointSandboxRequest
-	(*CheckpointSandboxResponse)(nil),        // 41: compute.v1.CheckpointSandboxResponse
-	(*ListSnapshotsRequest)(nil),             // 42: compute.v1.ListSnapshotsRequest
-	(*ListSnapshotsResponse)(nil),            // 43: compute.v1.ListSnapshotsResponse
-	(*DeleteSnapshotRequest)(nil),            // 44: compute.v1.DeleteSnapshotRequest
-	(*DeleteSnapshotResponse)(nil),           // 45: compute.v1.DeleteSnapshotResponse
-	(*ForkSandboxRequest)(nil),               // 46: compute.v1.ForkSandboxRequest
-	(*ForkSandboxResponse)(nil),              // 47: compute.v1.ForkSandboxResponse
-	(*RewindSandboxRequest)(nil),             // 48: compute.v1.RewindSandboxRequest
-	(*RewindSandboxResponse)(nil),            // 49: compute.v1.RewindSandboxResponse
-	(*MergeSandboxRequest)(nil),              // 50: compute.v1.MergeSandboxRequest
-	(*MergeSandboxResponse)(nil),             // 51: compute.v1.MergeSandboxResponse
-	(*HibernateSandboxRequest)(nil),          // 52: compute.v1.HibernateSandboxRequest
-	(*HibernateSandboxResponse)(nil),         // 53: compute.v1.HibernateSandboxResponse
-	(*WakeSandboxRequest)(nil),               // 54: compute.v1.WakeSandboxRequest
-	(*WakeSandboxResponse)(nil),              // 55: compute.v1.WakeSandboxResponse
-	nil,                                      // 56: compute.v1.NetworkDenialStats.CountsEntry
-	nil,                                      // 57: compute.v1.MergeSandboxRequest.ResolveEntry
-	(*timestamppb.Timestamp)(nil),            // 58: google.protobuf.Timestamp
+	(PreviewVisibility)(0),                   // 2: compute.v1.PreviewVisibility
+	(*EgressPolicy)(nil),                     // 3: compute.v1.EgressPolicy
+	(*NetworkDenialStats)(nil),               // 4: compute.v1.NetworkDenialStats
+	(*NetworkStatus)(nil),                    // 5: compute.v1.NetworkStatus
+	(*Sandbox)(nil),                          // 6: compute.v1.Sandbox
+	(*CreateSandboxRequest)(nil),             // 7: compute.v1.CreateSandboxRequest
+	(*CreateSandboxResponse)(nil),            // 8: compute.v1.CreateSandboxResponse
+	(*GetSandboxRequest)(nil),                // 9: compute.v1.GetSandboxRequest
+	(*GetSandboxResponse)(nil),               // 10: compute.v1.GetSandboxResponse
+	(*ListSandboxesRequest)(nil),             // 11: compute.v1.ListSandboxesRequest
+	(*ListSandboxesResponse)(nil),            // 12: compute.v1.ListSandboxesResponse
+	(*StopSandboxRequest)(nil),               // 13: compute.v1.StopSandboxRequest
+	(*StopSandboxResponse)(nil),              // 14: compute.v1.StopSandboxResponse
+	(*DeleteSandboxRequest)(nil),             // 15: compute.v1.DeleteSandboxRequest
+	(*DeleteSandboxResponse)(nil),            // 16: compute.v1.DeleteSandboxResponse
+	(*SandboxProcess)(nil),                   // 17: compute.v1.SandboxProcess
+	(*ListSandboxProcessesRequest)(nil),      // 18: compute.v1.ListSandboxProcessesRequest
+	(*ListSandboxProcessesResponse)(nil),     // 19: compute.v1.ListSandboxProcessesResponse
+	(*KillSandboxProcessRequest)(nil),        // 20: compute.v1.KillSandboxProcessRequest
+	(*KillSandboxProcessResponse)(nil),       // 21: compute.v1.KillSandboxProcessResponse
+	(*WriteSandboxProcessStdinRequest)(nil),  // 22: compute.v1.WriteSandboxProcessStdinRequest
+	(*WriteSandboxProcessStdinResponse)(nil), // 23: compute.v1.WriteSandboxProcessStdinResponse
+	(*ExecSandboxRequest)(nil),               // 24: compute.v1.ExecSandboxRequest
+	(*ExecStarted)(nil),                      // 25: compute.v1.ExecStarted
+	(*ProcessExit)(nil),                      // 26: compute.v1.ProcessExit
+	(*ExecSandboxResponse)(nil),              // 27: compute.v1.ExecSandboxResponse
+	(*ConnectSandboxProcessRequest)(nil),     // 28: compute.v1.ConnectSandboxProcessRequest
+	(*ConnectSandboxProcessResponse)(nil),    // 29: compute.v1.ConnectSandboxProcessResponse
+	(*WatchSandboxFilesRequest)(nil),         // 30: compute.v1.WatchSandboxFilesRequest
+	(*WatchSandboxFilesResponse)(nil),        // 31: compute.v1.WatchSandboxFilesResponse
+	(*PTYSpawnInit)(nil),                     // 32: compute.v1.PTYSpawnInit
+	(*PTYAttachInit)(nil),                    // 33: compute.v1.PTYAttachInit
+	(*PTYResize)(nil),                        // 34: compute.v1.PTYResize
+	(*PTYDetach)(nil),                        // 35: compute.v1.PTYDetach
+	(*PTYSandboxRequest)(nil),                // 36: compute.v1.PTYSandboxRequest
+	(*PTYReady)(nil),                         // 37: compute.v1.PTYReady
+	(*PTYTakeoverNotice)(nil),                // 38: compute.v1.PTYTakeoverNotice
+	(*PTYSandboxResponse)(nil),               // 39: compute.v1.PTYSandboxResponse
+	(*Snapshot)(nil),                         // 40: compute.v1.Snapshot
+	(*CheckpointSandboxRequest)(nil),         // 41: compute.v1.CheckpointSandboxRequest
+	(*CheckpointSandboxResponse)(nil),        // 42: compute.v1.CheckpointSandboxResponse
+	(*ListSnapshotsRequest)(nil),             // 43: compute.v1.ListSnapshotsRequest
+	(*ListSnapshotsResponse)(nil),            // 44: compute.v1.ListSnapshotsResponse
+	(*DeleteSnapshotRequest)(nil),            // 45: compute.v1.DeleteSnapshotRequest
+	(*DeleteSnapshotResponse)(nil),           // 46: compute.v1.DeleteSnapshotResponse
+	(*ForkSandboxRequest)(nil),               // 47: compute.v1.ForkSandboxRequest
+	(*ForkSandboxResponse)(nil),              // 48: compute.v1.ForkSandboxResponse
+	(*RewindSandboxRequest)(nil),             // 49: compute.v1.RewindSandboxRequest
+	(*RewindSandboxResponse)(nil),            // 50: compute.v1.RewindSandboxResponse
+	(*MergeSandboxRequest)(nil),              // 51: compute.v1.MergeSandboxRequest
+	(*MergeSandboxResponse)(nil),             // 52: compute.v1.MergeSandboxResponse
+	(*HibernateSandboxRequest)(nil),          // 53: compute.v1.HibernateSandboxRequest
+	(*HibernateSandboxResponse)(nil),         // 54: compute.v1.HibernateSandboxResponse
+	(*WakeSandboxRequest)(nil),               // 55: compute.v1.WakeSandboxRequest
+	(*WakeSandboxResponse)(nil),              // 56: compute.v1.WakeSandboxResponse
+	(*HITLRule)(nil),                         // 57: compute.v1.HITLRule
+	(*SecretInfo)(nil),                       // 58: compute.v1.SecretInfo
+	(*PutSecretRequest)(nil),                 // 59: compute.v1.PutSecretRequest
+	(*PutSecretResponse)(nil),                // 60: compute.v1.PutSecretResponse
+	(*ListSecretsRequest)(nil),               // 61: compute.v1.ListSecretsRequest
+	(*ListSecretsResponse)(nil),              // 62: compute.v1.ListSecretsResponse
+	(*DeleteSecretRequest)(nil),              // 63: compute.v1.DeleteSecretRequest
+	(*DeleteSecretResponse)(nil),             // 64: compute.v1.DeleteSecretResponse
+	(*CanaryIncident)(nil),                   // 65: compute.v1.CanaryIncident
+	(*ListCanaryIncidentsRequest)(nil),       // 66: compute.v1.ListCanaryIncidentsRequest
+	(*ListCanaryIncidentsResponse)(nil),      // 67: compute.v1.ListCanaryIncidentsResponse
+	(*PendingApproval)(nil),                  // 68: compute.v1.PendingApproval
+	(*ListApprovalsRequest)(nil),             // 69: compute.v1.ListApprovalsRequest
+	(*ListApprovalsResponse)(nil),            // 70: compute.v1.ListApprovalsResponse
+	(*ResolveApprovalRequest)(nil),           // 71: compute.v1.ResolveApprovalRequest
+	(*ResolveApprovalResponse)(nil),          // 72: compute.v1.ResolveApprovalResponse
+	(*PreviewRoute)(nil),                     // 73: compute.v1.PreviewRoute
+	(*CreatePreviewRequest)(nil),             // 74: compute.v1.CreatePreviewRequest
+	(*CreatePreviewResponse)(nil),            // 75: compute.v1.CreatePreviewResponse
+	(*ListPreviewsRequest)(nil),              // 76: compute.v1.ListPreviewsRequest
+	(*ListPreviewsResponse)(nil),             // 77: compute.v1.ListPreviewsResponse
+	(*DeletePreviewRequest)(nil),             // 78: compute.v1.DeletePreviewRequest
+	(*DeletePreviewResponse)(nil),            // 79: compute.v1.DeletePreviewResponse
+	nil,                                      // 80: compute.v1.NetworkDenialStats.CountsEntry
+	nil,                                      // 81: compute.v1.MergeSandboxRequest.ResolveEntry
+	(*timestamppb.Timestamp)(nil),            // 82: google.protobuf.Timestamp
 }
 var file_compute_v1_compute_proto_depIdxs = []int32{
-	58, // 0: compute.v1.NetworkDenialStats.last_at:type_name -> google.protobuf.Timestamp
-	56, // 1: compute.v1.NetworkDenialStats.counts:type_name -> compute.v1.NetworkDenialStats.CountsEntry
+	82, // 0: compute.v1.NetworkDenialStats.last_at:type_name -> google.protobuf.Timestamp
+	80, // 1: compute.v1.NetworkDenialStats.counts:type_name -> compute.v1.NetworkDenialStats.CountsEntry
 	1,  // 2: compute.v1.NetworkStatus.mode:type_name -> compute.v1.NetworkMode
-	2,  // 3: compute.v1.NetworkStatus.policy:type_name -> compute.v1.EgressPolicy
-	3,  // 4: compute.v1.NetworkStatus.denials:type_name -> compute.v1.NetworkDenialStats
+	3,  // 3: compute.v1.NetworkStatus.policy:type_name -> compute.v1.EgressPolicy
+	4,  // 4: compute.v1.NetworkStatus.denials:type_name -> compute.v1.NetworkDenialStats
 	0,  // 5: compute.v1.Sandbox.state:type_name -> compute.v1.SandboxState
-	58, // 6: compute.v1.Sandbox.created_at:type_name -> google.protobuf.Timestamp
-	58, // 7: compute.v1.Sandbox.updated_at:type_name -> google.protobuf.Timestamp
-	4,  // 8: compute.v1.Sandbox.network:type_name -> compute.v1.NetworkStatus
-	1,  // 9: compute.v1.CreateSandboxRequest.network_mode:type_name -> compute.v1.NetworkMode
-	2,  // 10: compute.v1.CreateSandboxRequest.egress_policy:type_name -> compute.v1.EgressPolicy
-	5,  // 11: compute.v1.CreateSandboxResponse.sandbox:type_name -> compute.v1.Sandbox
-	5,  // 12: compute.v1.GetSandboxResponse.sandbox:type_name -> compute.v1.Sandbox
-	5,  // 13: compute.v1.ListSandboxesResponse.sandboxes:type_name -> compute.v1.Sandbox
-	5,  // 14: compute.v1.StopSandboxResponse.sandbox:type_name -> compute.v1.Sandbox
-	16, // 15: compute.v1.ListSandboxProcessesResponse.processes:type_name -> compute.v1.SandboxProcess
-	24, // 16: compute.v1.ExecSandboxResponse.started:type_name -> compute.v1.ExecStarted
-	25, // 17: compute.v1.ExecSandboxResponse.exit:type_name -> compute.v1.ProcessExit
-	25, // 18: compute.v1.ConnectSandboxProcessResponse.exit:type_name -> compute.v1.ProcessExit
-	31, // 19: compute.v1.PTYSandboxRequest.spawn:type_name -> compute.v1.PTYSpawnInit
-	32, // 20: compute.v1.PTYSandboxRequest.attach:type_name -> compute.v1.PTYAttachInit
-	33, // 21: compute.v1.PTYSandboxRequest.resize:type_name -> compute.v1.PTYResize
-	34, // 22: compute.v1.PTYSandboxRequest.detach:type_name -> compute.v1.PTYDetach
-	36, // 23: compute.v1.PTYSandboxResponse.ready:type_name -> compute.v1.PTYReady
-	25, // 24: compute.v1.PTYSandboxResponse.exit:type_name -> compute.v1.ProcessExit
-	37, // 25: compute.v1.PTYSandboxResponse.takeover:type_name -> compute.v1.PTYTakeoverNotice
-	58, // 26: compute.v1.Snapshot.created_at:type_name -> google.protobuf.Timestamp
-	58, // 27: compute.v1.Snapshot.updated_at:type_name -> google.protobuf.Timestamp
-	1,  // 28: compute.v1.Snapshot.network_mode:type_name -> compute.v1.NetworkMode
-	2,  // 29: compute.v1.Snapshot.egress_policy:type_name -> compute.v1.EgressPolicy
-	39, // 30: compute.v1.CheckpointSandboxResponse.snapshot:type_name -> compute.v1.Snapshot
-	39, // 31: compute.v1.ListSnapshotsResponse.snapshots:type_name -> compute.v1.Snapshot
-	1,  // 32: compute.v1.ForkSandboxRequest.network_mode:type_name -> compute.v1.NetworkMode
-	2,  // 33: compute.v1.ForkSandboxRequest.egress_policy:type_name -> compute.v1.EgressPolicy
-	5,  // 34: compute.v1.ForkSandboxResponse.sandboxes:type_name -> compute.v1.Sandbox
-	5,  // 35: compute.v1.RewindSandboxResponse.sandbox:type_name -> compute.v1.Sandbox
-	57, // 36: compute.v1.MergeSandboxRequest.resolve:type_name -> compute.v1.MergeSandboxRequest.ResolveEntry
-	5,  // 37: compute.v1.HibernateSandboxResponse.sandbox:type_name -> compute.v1.Sandbox
-	39, // 38: compute.v1.HibernateSandboxResponse.snapshot:type_name -> compute.v1.Snapshot
-	5,  // 39: compute.v1.WakeSandboxResponse.sandbox:type_name -> compute.v1.Sandbox
-	6,  // 40: compute.v1.ComputeService.CreateSandbox:input_type -> compute.v1.CreateSandboxRequest
-	8,  // 41: compute.v1.ComputeService.GetSandbox:input_type -> compute.v1.GetSandboxRequest
-	10, // 42: compute.v1.ComputeService.ListSandboxes:input_type -> compute.v1.ListSandboxesRequest
-	12, // 43: compute.v1.ComputeService.StopSandbox:input_type -> compute.v1.StopSandboxRequest
-	14, // 44: compute.v1.ComputeService.DeleteSandbox:input_type -> compute.v1.DeleteSandboxRequest
-	17, // 45: compute.v1.ComputeService.ListSandboxProcesses:input_type -> compute.v1.ListSandboxProcessesRequest
-	19, // 46: compute.v1.ComputeService.KillSandboxProcess:input_type -> compute.v1.KillSandboxProcessRequest
-	21, // 47: compute.v1.ComputeService.WriteSandboxProcessStdin:input_type -> compute.v1.WriteSandboxProcessStdinRequest
-	23, // 48: compute.v1.ComputeService.ExecSandbox:input_type -> compute.v1.ExecSandboxRequest
-	27, // 49: compute.v1.ComputeService.ConnectSandboxProcess:input_type -> compute.v1.ConnectSandboxProcessRequest
-	29, // 50: compute.v1.ComputeService.WatchSandboxFiles:input_type -> compute.v1.WatchSandboxFilesRequest
-	35, // 51: compute.v1.ComputeService.PTYSandbox:input_type -> compute.v1.PTYSandboxRequest
-	40, // 52: compute.v1.ComputeService.CheckpointSandbox:input_type -> compute.v1.CheckpointSandboxRequest
-	42, // 53: compute.v1.ComputeService.ListSnapshots:input_type -> compute.v1.ListSnapshotsRequest
-	44, // 54: compute.v1.ComputeService.DeleteSnapshot:input_type -> compute.v1.DeleteSnapshotRequest
-	46, // 55: compute.v1.ComputeService.ForkSandbox:input_type -> compute.v1.ForkSandboxRequest
-	48, // 56: compute.v1.ComputeService.RewindSandbox:input_type -> compute.v1.RewindSandboxRequest
-	50, // 57: compute.v1.ComputeService.MergeSandbox:input_type -> compute.v1.MergeSandboxRequest
-	52, // 58: compute.v1.ComputeService.HibernateSandbox:input_type -> compute.v1.HibernateSandboxRequest
-	54, // 59: compute.v1.ComputeService.WakeSandbox:input_type -> compute.v1.WakeSandboxRequest
-	7,  // 60: compute.v1.ComputeService.CreateSandbox:output_type -> compute.v1.CreateSandboxResponse
-	9,  // 61: compute.v1.ComputeService.GetSandbox:output_type -> compute.v1.GetSandboxResponse
-	11, // 62: compute.v1.ComputeService.ListSandboxes:output_type -> compute.v1.ListSandboxesResponse
-	13, // 63: compute.v1.ComputeService.StopSandbox:output_type -> compute.v1.StopSandboxResponse
-	15, // 64: compute.v1.ComputeService.DeleteSandbox:output_type -> compute.v1.DeleteSandboxResponse
-	18, // 65: compute.v1.ComputeService.ListSandboxProcesses:output_type -> compute.v1.ListSandboxProcessesResponse
-	20, // 66: compute.v1.ComputeService.KillSandboxProcess:output_type -> compute.v1.KillSandboxProcessResponse
-	22, // 67: compute.v1.ComputeService.WriteSandboxProcessStdin:output_type -> compute.v1.WriteSandboxProcessStdinResponse
-	26, // 68: compute.v1.ComputeService.ExecSandbox:output_type -> compute.v1.ExecSandboxResponse
-	28, // 69: compute.v1.ComputeService.ConnectSandboxProcess:output_type -> compute.v1.ConnectSandboxProcessResponse
-	30, // 70: compute.v1.ComputeService.WatchSandboxFiles:output_type -> compute.v1.WatchSandboxFilesResponse
-	38, // 71: compute.v1.ComputeService.PTYSandbox:output_type -> compute.v1.PTYSandboxResponse
-	41, // 72: compute.v1.ComputeService.CheckpointSandbox:output_type -> compute.v1.CheckpointSandboxResponse
-	43, // 73: compute.v1.ComputeService.ListSnapshots:output_type -> compute.v1.ListSnapshotsResponse
-	45, // 74: compute.v1.ComputeService.DeleteSnapshot:output_type -> compute.v1.DeleteSnapshotResponse
-	47, // 75: compute.v1.ComputeService.ForkSandbox:output_type -> compute.v1.ForkSandboxResponse
-	49, // 76: compute.v1.ComputeService.RewindSandbox:output_type -> compute.v1.RewindSandboxResponse
-	51, // 77: compute.v1.ComputeService.MergeSandbox:output_type -> compute.v1.MergeSandboxResponse
-	53, // 78: compute.v1.ComputeService.HibernateSandbox:output_type -> compute.v1.HibernateSandboxResponse
-	55, // 79: compute.v1.ComputeService.WakeSandbox:output_type -> compute.v1.WakeSandboxResponse
-	60, // [60:80] is the sub-list for method output_type
-	40, // [40:60] is the sub-list for method input_type
-	40, // [40:40] is the sub-list for extension type_name
-	40, // [40:40] is the sub-list for extension extendee
-	0,  // [0:40] is the sub-list for field type_name
+	82, // 6: compute.v1.Sandbox.created_at:type_name -> google.protobuf.Timestamp
+	82, // 7: compute.v1.Sandbox.updated_at:type_name -> google.protobuf.Timestamp
+	5,  // 8: compute.v1.Sandbox.network:type_name -> compute.v1.NetworkStatus
+	65, // 9: compute.v1.Sandbox.canary_incidents:type_name -> compute.v1.CanaryIncident
+	1,  // 10: compute.v1.CreateSandboxRequest.network_mode:type_name -> compute.v1.NetworkMode
+	3,  // 11: compute.v1.CreateSandboxRequest.egress_policy:type_name -> compute.v1.EgressPolicy
+	57, // 12: compute.v1.CreateSandboxRequest.hitl_rules:type_name -> compute.v1.HITLRule
+	6,  // 13: compute.v1.CreateSandboxResponse.sandbox:type_name -> compute.v1.Sandbox
+	6,  // 14: compute.v1.GetSandboxResponse.sandbox:type_name -> compute.v1.Sandbox
+	6,  // 15: compute.v1.ListSandboxesResponse.sandboxes:type_name -> compute.v1.Sandbox
+	6,  // 16: compute.v1.StopSandboxResponse.sandbox:type_name -> compute.v1.Sandbox
+	17, // 17: compute.v1.ListSandboxProcessesResponse.processes:type_name -> compute.v1.SandboxProcess
+	25, // 18: compute.v1.ExecSandboxResponse.started:type_name -> compute.v1.ExecStarted
+	26, // 19: compute.v1.ExecSandboxResponse.exit:type_name -> compute.v1.ProcessExit
+	26, // 20: compute.v1.ConnectSandboxProcessResponse.exit:type_name -> compute.v1.ProcessExit
+	32, // 21: compute.v1.PTYSandboxRequest.spawn:type_name -> compute.v1.PTYSpawnInit
+	33, // 22: compute.v1.PTYSandboxRequest.attach:type_name -> compute.v1.PTYAttachInit
+	34, // 23: compute.v1.PTYSandboxRequest.resize:type_name -> compute.v1.PTYResize
+	35, // 24: compute.v1.PTYSandboxRequest.detach:type_name -> compute.v1.PTYDetach
+	37, // 25: compute.v1.PTYSandboxResponse.ready:type_name -> compute.v1.PTYReady
+	26, // 26: compute.v1.PTYSandboxResponse.exit:type_name -> compute.v1.ProcessExit
+	38, // 27: compute.v1.PTYSandboxResponse.takeover:type_name -> compute.v1.PTYTakeoverNotice
+	82, // 28: compute.v1.Snapshot.created_at:type_name -> google.protobuf.Timestamp
+	82, // 29: compute.v1.Snapshot.updated_at:type_name -> google.protobuf.Timestamp
+	1,  // 30: compute.v1.Snapshot.network_mode:type_name -> compute.v1.NetworkMode
+	3,  // 31: compute.v1.Snapshot.egress_policy:type_name -> compute.v1.EgressPolicy
+	40, // 32: compute.v1.CheckpointSandboxResponse.snapshot:type_name -> compute.v1.Snapshot
+	40, // 33: compute.v1.ListSnapshotsResponse.snapshots:type_name -> compute.v1.Snapshot
+	1,  // 34: compute.v1.ForkSandboxRequest.network_mode:type_name -> compute.v1.NetworkMode
+	3,  // 35: compute.v1.ForkSandboxRequest.egress_policy:type_name -> compute.v1.EgressPolicy
+	6,  // 36: compute.v1.ForkSandboxResponse.sandboxes:type_name -> compute.v1.Sandbox
+	6,  // 37: compute.v1.RewindSandboxResponse.sandbox:type_name -> compute.v1.Sandbox
+	81, // 38: compute.v1.MergeSandboxRequest.resolve:type_name -> compute.v1.MergeSandboxRequest.ResolveEntry
+	6,  // 39: compute.v1.HibernateSandboxResponse.sandbox:type_name -> compute.v1.Sandbox
+	40, // 40: compute.v1.HibernateSandboxResponse.snapshot:type_name -> compute.v1.Snapshot
+	6,  // 41: compute.v1.WakeSandboxResponse.sandbox:type_name -> compute.v1.Sandbox
+	82, // 42: compute.v1.SecretInfo.created_at:type_name -> google.protobuf.Timestamp
+	82, // 43: compute.v1.SecretInfo.updated_at:type_name -> google.protobuf.Timestamp
+	58, // 44: compute.v1.PutSecretResponse.secret:type_name -> compute.v1.SecretInfo
+	58, // 45: compute.v1.ListSecretsResponse.secrets:type_name -> compute.v1.SecretInfo
+	82, // 46: compute.v1.CanaryIncident.detected_at:type_name -> google.protobuf.Timestamp
+	65, // 47: compute.v1.ListCanaryIncidentsResponse.incidents:type_name -> compute.v1.CanaryIncident
+	82, // 48: compute.v1.PendingApproval.created_at:type_name -> google.protobuf.Timestamp
+	82, // 49: compute.v1.PendingApproval.expires_at:type_name -> google.protobuf.Timestamp
+	82, // 50: compute.v1.PendingApproval.resolved_at:type_name -> google.protobuf.Timestamp
+	68, // 51: compute.v1.ListApprovalsResponse.approvals:type_name -> compute.v1.PendingApproval
+	68, // 52: compute.v1.ResolveApprovalResponse.approval:type_name -> compute.v1.PendingApproval
+	2,  // 53: compute.v1.PreviewRoute.visibility:type_name -> compute.v1.PreviewVisibility
+	82, // 54: compute.v1.PreviewRoute.created_at:type_name -> google.protobuf.Timestamp
+	2,  // 55: compute.v1.CreatePreviewRequest.visibility:type_name -> compute.v1.PreviewVisibility
+	73, // 56: compute.v1.CreatePreviewResponse.preview:type_name -> compute.v1.PreviewRoute
+	73, // 57: compute.v1.ListPreviewsResponse.previews:type_name -> compute.v1.PreviewRoute
+	7,  // 58: compute.v1.ComputeService.CreateSandbox:input_type -> compute.v1.CreateSandboxRequest
+	9,  // 59: compute.v1.ComputeService.GetSandbox:input_type -> compute.v1.GetSandboxRequest
+	11, // 60: compute.v1.ComputeService.ListSandboxes:input_type -> compute.v1.ListSandboxesRequest
+	13, // 61: compute.v1.ComputeService.StopSandbox:input_type -> compute.v1.StopSandboxRequest
+	15, // 62: compute.v1.ComputeService.DeleteSandbox:input_type -> compute.v1.DeleteSandboxRequest
+	18, // 63: compute.v1.ComputeService.ListSandboxProcesses:input_type -> compute.v1.ListSandboxProcessesRequest
+	20, // 64: compute.v1.ComputeService.KillSandboxProcess:input_type -> compute.v1.KillSandboxProcessRequest
+	22, // 65: compute.v1.ComputeService.WriteSandboxProcessStdin:input_type -> compute.v1.WriteSandboxProcessStdinRequest
+	24, // 66: compute.v1.ComputeService.ExecSandbox:input_type -> compute.v1.ExecSandboxRequest
+	28, // 67: compute.v1.ComputeService.ConnectSandboxProcess:input_type -> compute.v1.ConnectSandboxProcessRequest
+	30, // 68: compute.v1.ComputeService.WatchSandboxFiles:input_type -> compute.v1.WatchSandboxFilesRequest
+	36, // 69: compute.v1.ComputeService.PTYSandbox:input_type -> compute.v1.PTYSandboxRequest
+	41, // 70: compute.v1.ComputeService.CheckpointSandbox:input_type -> compute.v1.CheckpointSandboxRequest
+	43, // 71: compute.v1.ComputeService.ListSnapshots:input_type -> compute.v1.ListSnapshotsRequest
+	45, // 72: compute.v1.ComputeService.DeleteSnapshot:input_type -> compute.v1.DeleteSnapshotRequest
+	47, // 73: compute.v1.ComputeService.ForkSandbox:input_type -> compute.v1.ForkSandboxRequest
+	49, // 74: compute.v1.ComputeService.RewindSandbox:input_type -> compute.v1.RewindSandboxRequest
+	51, // 75: compute.v1.ComputeService.MergeSandbox:input_type -> compute.v1.MergeSandboxRequest
+	53, // 76: compute.v1.ComputeService.HibernateSandbox:input_type -> compute.v1.HibernateSandboxRequest
+	55, // 77: compute.v1.ComputeService.WakeSandbox:input_type -> compute.v1.WakeSandboxRequest
+	59, // 78: compute.v1.ComputeService.PutSecret:input_type -> compute.v1.PutSecretRequest
+	61, // 79: compute.v1.ComputeService.ListSecrets:input_type -> compute.v1.ListSecretsRequest
+	63, // 80: compute.v1.ComputeService.DeleteSecret:input_type -> compute.v1.DeleteSecretRequest
+	66, // 81: compute.v1.ComputeService.ListCanaryIncidents:input_type -> compute.v1.ListCanaryIncidentsRequest
+	69, // 82: compute.v1.ComputeService.ListApprovals:input_type -> compute.v1.ListApprovalsRequest
+	71, // 83: compute.v1.ComputeService.ResolveApproval:input_type -> compute.v1.ResolveApprovalRequest
+	74, // 84: compute.v1.ComputeService.CreatePreview:input_type -> compute.v1.CreatePreviewRequest
+	76, // 85: compute.v1.ComputeService.ListPreviews:input_type -> compute.v1.ListPreviewsRequest
+	78, // 86: compute.v1.ComputeService.DeletePreview:input_type -> compute.v1.DeletePreviewRequest
+	8,  // 87: compute.v1.ComputeService.CreateSandbox:output_type -> compute.v1.CreateSandboxResponse
+	10, // 88: compute.v1.ComputeService.GetSandbox:output_type -> compute.v1.GetSandboxResponse
+	12, // 89: compute.v1.ComputeService.ListSandboxes:output_type -> compute.v1.ListSandboxesResponse
+	14, // 90: compute.v1.ComputeService.StopSandbox:output_type -> compute.v1.StopSandboxResponse
+	16, // 91: compute.v1.ComputeService.DeleteSandbox:output_type -> compute.v1.DeleteSandboxResponse
+	19, // 92: compute.v1.ComputeService.ListSandboxProcesses:output_type -> compute.v1.ListSandboxProcessesResponse
+	21, // 93: compute.v1.ComputeService.KillSandboxProcess:output_type -> compute.v1.KillSandboxProcessResponse
+	23, // 94: compute.v1.ComputeService.WriteSandboxProcessStdin:output_type -> compute.v1.WriteSandboxProcessStdinResponse
+	27, // 95: compute.v1.ComputeService.ExecSandbox:output_type -> compute.v1.ExecSandboxResponse
+	29, // 96: compute.v1.ComputeService.ConnectSandboxProcess:output_type -> compute.v1.ConnectSandboxProcessResponse
+	31, // 97: compute.v1.ComputeService.WatchSandboxFiles:output_type -> compute.v1.WatchSandboxFilesResponse
+	39, // 98: compute.v1.ComputeService.PTYSandbox:output_type -> compute.v1.PTYSandboxResponse
+	42, // 99: compute.v1.ComputeService.CheckpointSandbox:output_type -> compute.v1.CheckpointSandboxResponse
+	44, // 100: compute.v1.ComputeService.ListSnapshots:output_type -> compute.v1.ListSnapshotsResponse
+	46, // 101: compute.v1.ComputeService.DeleteSnapshot:output_type -> compute.v1.DeleteSnapshotResponse
+	48, // 102: compute.v1.ComputeService.ForkSandbox:output_type -> compute.v1.ForkSandboxResponse
+	50, // 103: compute.v1.ComputeService.RewindSandbox:output_type -> compute.v1.RewindSandboxResponse
+	52, // 104: compute.v1.ComputeService.MergeSandbox:output_type -> compute.v1.MergeSandboxResponse
+	54, // 105: compute.v1.ComputeService.HibernateSandbox:output_type -> compute.v1.HibernateSandboxResponse
+	56, // 106: compute.v1.ComputeService.WakeSandbox:output_type -> compute.v1.WakeSandboxResponse
+	60, // 107: compute.v1.ComputeService.PutSecret:output_type -> compute.v1.PutSecretResponse
+	62, // 108: compute.v1.ComputeService.ListSecrets:output_type -> compute.v1.ListSecretsResponse
+	64, // 109: compute.v1.ComputeService.DeleteSecret:output_type -> compute.v1.DeleteSecretResponse
+	67, // 110: compute.v1.ComputeService.ListCanaryIncidents:output_type -> compute.v1.ListCanaryIncidentsResponse
+	70, // 111: compute.v1.ComputeService.ListApprovals:output_type -> compute.v1.ListApprovalsResponse
+	72, // 112: compute.v1.ComputeService.ResolveApproval:output_type -> compute.v1.ResolveApprovalResponse
+	75, // 113: compute.v1.ComputeService.CreatePreview:output_type -> compute.v1.CreatePreviewResponse
+	77, // 114: compute.v1.ComputeService.ListPreviews:output_type -> compute.v1.ListPreviewsResponse
+	79, // 115: compute.v1.ComputeService.DeletePreview:output_type -> compute.v1.DeletePreviewResponse
+	87, // [87:116] is the sub-list for method output_type
+	58, // [58:87] is the sub-list for method input_type
+	58, // [58:58] is the sub-list for extension type_name
+	58, // [58:58] is the sub-list for extension extendee
+	0,  // [0:58] is the sub-list for field type_name
 }
 
 func init() { file_compute_v1_compute_proto_init() }
@@ -4657,8 +6311,8 @@ func file_compute_v1_compute_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_compute_v1_compute_proto_rawDesc), len(file_compute_v1_compute_proto_rawDesc)),
-			NumEnums:      2,
-			NumMessages:   56,
+			NumEnums:      3,
+			NumMessages:   79,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

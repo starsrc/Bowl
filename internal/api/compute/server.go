@@ -29,6 +29,7 @@ var (
 	_ computev1connect.ComputeServiceHandler = (*Server)(nil)
 	_ Backend                                = (*sandbox.Manager)(nil)
 	_ SnapshotBackend                        = (*sandbox.Manager)(nil)
+	_ SecurityBackend                        = (*sandbox.Manager)(nil)
 )
 
 const (
@@ -68,6 +69,19 @@ type SnapshotBackend interface {
 	MergeSandbox(ctx context.Context, req sandbox.MergeSandboxRequest) (sandbox.MergeSandboxResult, error)
 	HibernateSandbox(ctx context.Context, sandboxID string) (sandbox.Info, error)
 	WakeSandbox(ctx context.Context, sandboxID string) (sandbox.Info, error)
+}
+
+type SecurityBackend interface {
+	Backend
+	PutSecret(ctx context.Context, req sandbox.PutSecretRequest) (sandbox.SecretInfo, error)
+	ListSecrets(ctx context.Context) ([]sandbox.SecretInfo, error)
+	DeleteSecret(ctx context.Context, name string) error
+	ListCanaryIncidents(ctx context.Context, sandboxID string) ([]sandbox.CanaryIncident, error)
+	ListApprovals(ctx context.Context, sandboxID string) ([]sandbox.PendingApproval, error)
+	ResolveApproval(ctx context.Context, approvalID string, approved bool, reason string) (sandbox.PendingApproval, error)
+	CreatePreview(ctx context.Context, req sandbox.CreatePreviewRequest) (sandbox.PreviewRoute, error)
+	ListPreviews(ctx context.Context, sandboxID string) ([]sandbox.PreviewRoute, error)
+	DeletePreview(ctx context.Context, previewID string) error
 }
 
 type Params struct {
@@ -178,6 +192,18 @@ func (s *Server) requireSnapshotBackend() (SnapshotBackend, error) {
 	return sb, nil
 }
 
+func (s *Server) requireSecurityBackend() (SecurityBackend, error) {
+	backend, err := s.requireBackend()
+	if err != nil {
+		return nil, err
+	}
+	sb, ok := backend.(SecurityBackend)
+	if !ok {
+		return nil, connect.NewError(connect.CodeUnimplemented, errors.New("compute backend does not support security and preview operations"))
+	}
+	return sb, nil
+}
+
 func (s *Server) validateMessage(msg proto.Message, env []string, stdin []byte) error {
 	if msg == nil {
 		return connect.NewError(connect.CodeInvalidArgument, errors.New("request message must not be nil"))
@@ -242,6 +268,13 @@ func extractLogSandboxID(msg any) string {
 	}
 }
 
+func secretValueEnv(val string) []string {
+	if val == "" {
+		return nil
+	}
+	return []string{"secret=" + val}
+}
+
 func extractRequestSecrets(msg any) (env []string, stdin []byte) {
 	switch m := msg.(type) {
 	case *computev1.ExecSandboxRequest:
@@ -255,6 +288,8 @@ func extractRequestSecrets(msg any) (env []string, stdin []byte) {
 			return sp.GetEnv(), nil
 		}
 		return nil, m.GetStdin()
+	case *computev1.PutSecretRequest:
+		return secretValueEnv(m.GetValue()), nil
 	default:
 		return nil, nil
 	}
@@ -428,11 +463,21 @@ func toConnectError(err error, env []string, stdin []byte) error {
 		return connect.NewError(connect.CodeFailedPrecondition, fmt.Errorf("sandbox egress network is unavailable; verify bowld egress health (BOWL_COMPUTE_NETWORK_ENABLED=true): %s", cleanMsg))
 	case errors.Is(err, sandbox.ErrNetworkModeToggleForbidden):
 		return connect.NewError(connect.CodeFailedPrecondition, safeErr)
+	case errors.Is(err, sandbox.ErrSecretVaultUnavailable):
+		return connect.NewError(connect.CodeFailedPrecondition, fmt.Errorf("sandbox secret vault is not configured; set BOWL_COMPUTE_VAULT_MASTER_KEY or BOWL_COMPUTE_VAULT_MASTER_KEY_FILE: %s", cleanMsg))
+	case errors.Is(err, sandbox.ErrPreviewDisabled):
+		return connect.NewError(connect.CodeFailedPrecondition, fmt.Errorf("sandbox preview is disabled; set BOWL_COMPUTE_PREVIEW_ENABLED=true and BOWL_COMPUTE_PREVIEW_DOMAIN: %s", cleanMsg))
 	case errors.Is(err, sandbox.ErrAlreadyExists),
 		errors.Is(err, computestore.ErrSandboxAlreadyActive),
 		errors.Is(err, computestore.ErrSnapshotAlreadyExists),
 		errors.Is(err, disk.ErrExist):
 		return connect.NewError(connect.CodeAlreadyExists, safeErr)
+	case errors.Is(err, sandbox.ErrSecretNotFound):
+		return connect.NewError(connect.CodeNotFound, errors.New(ensureResourcePrefix(cleanMsg, "secret", "secret")))
+	case errors.Is(err, sandbox.ErrApprovalNotFound):
+		return connect.NewError(connect.CodeNotFound, errors.New(ensureResourcePrefix(cleanMsg, "approval", "approval")))
+	case errors.Is(err, sandbox.ErrPreviewNotFound), errors.Is(err, computestore.ErrPreviewNotFound):
+		return connect.NewError(connect.CodeNotFound, errors.New(ensureResourcePrefix(cleanMsg, "preview", "preview")))
 	case errors.Is(err, sandbox.ErrSnapshotNotFound),
 		errors.Is(err, computestore.ErrSnapshotNotFound),
 		errors.Is(err, computestore.ErrSnapshotParentNotFound):
@@ -444,6 +489,8 @@ func toConnectError(err error, env []string, stdin []byte) error {
 	case errors.Is(err, sandbox.ErrHibernated), errors.Is(err, computestore.ErrSandboxHibernated):
 		return connect.NewError(connect.CodeFailedPrecondition, fmt.Errorf("sandbox is hibernated and was not woken: %s", cleanMsg))
 	case errors.Is(err, sandbox.ErrNotRunning),
+		errors.Is(err, sandbox.ErrApprovalAlreadyResolved),
+		errors.Is(err, sandbox.ErrInstanceUIDMismatch),
 		errors.Is(err, sandbox.ErrSnapshotBlocked),
 		errors.Is(err, computestore.ErrSnapshotHasChildren),
 		errors.Is(err, computestore.ErrSnapshotPinned),

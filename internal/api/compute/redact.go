@@ -122,6 +122,7 @@ func SanitizeText(raw string, env []string, stdin []byte) string {
 	}
 	out := redactGrantV2Tokens(raw)
 	out = redactBearerTokens(out)
+	out = redactPreviewTokens(out)
 	for _, v := range extractEnvValues(env) {
 		if v != "" {
 			out = strings.ReplaceAll(out, v, redactedValuePlaceholder)
@@ -218,6 +219,57 @@ func redactBearerTokens(raw string) string {
 		valStart := start + len(prefix)
 		valEnd := valStart
 		for valEnd < len(raw) && raw[valEnd] != ' ' && raw[valEnd] != '\t' && raw[valEnd] != '\n' && raw[valEnd] != '\r' && raw[valEnd] != '"' && raw[valEnd] != '\'' && raw[valEnd] != ',' && raw[valEnd] != ';' {
+			valEnd++
+		}
+		if valEnd > valStart {
+			b.WriteString(redactedTokenPlaceholder)
+		}
+		pos = valEnd
+	}
+	return b.String()
+}
+
+var previewTokenPrefixes = []string{
+	"bowl_preview_token=",
+	"x-bowl-preview-token:",
+	"x-bowl-preview-token=",
+	"preview_token=",
+	"preview_token:",
+	"?token=",
+	"&token=",
+}
+
+func redactPreviewTokens(raw string) string {
+	out := raw
+	for _, prefix := range previewTokenPrefixes {
+		out = redactAfterPrefix(out, prefix)
+	}
+	return out
+}
+
+func redactAfterPrefix(raw, prefix string) string {
+	lower := strings.ToLower(raw)
+	if !strings.Contains(lower, prefix) {
+		return raw
+	}
+	var b strings.Builder
+	b.Grow(len(raw))
+	pos := 0
+	for {
+		idx := strings.Index(lower[pos:], prefix)
+		if idx < 0 {
+			b.WriteString(raw[pos:])
+			break
+		}
+		start := pos + idx
+		valStart := start + len(prefix)
+		b.WriteString(raw[pos:valStart])
+		for valStart < len(raw) && (raw[valStart] == ' ' || raw[valStart] == '\t') {
+			b.WriteByte(raw[valStart])
+			valStart++
+		}
+		valEnd := valStart
+		for valEnd < len(raw) && raw[valEnd] != ' ' && raw[valEnd] != '\t' && raw[valEnd] != '\n' && raw[valEnd] != '\r' && raw[valEnd] != '"' && raw[valEnd] != '\'' && raw[valEnd] != ',' && raw[valEnd] != ';' && raw[valEnd] != '&' && raw[valEnd] != '#' {
 			valEnd++
 		}
 		if valEnd > valStart {

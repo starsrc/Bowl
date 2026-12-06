@@ -53,6 +53,7 @@ const (
 	MethodQuiesce          = "quiesce"
 	MethodThaw             = "thaw"
 	MethodPostRestore      = "post_restore"
+	MethodPreviewDial      = "preview_dial"
 )
 
 type RPCRequest struct {
@@ -295,6 +296,14 @@ type PostRestoreResponse struct {
 	CacheInvalidated bool   `json:"cache_invalidated"`
 	FSThawed         bool   `json:"fs_thawed"`
 	CgroupThawed     bool   `json:"cgroup_thawed"`
+}
+
+type PreviewDialRequest struct {
+	Port uint16 `json:"port"`
+}
+
+type PreviewDialResponse struct {
+	StreamID uint64 `json:"stream_id"`
 }
 
 func ValidatePrivilegedPort(port uint32) error {

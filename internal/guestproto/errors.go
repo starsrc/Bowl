@@ -18,6 +18,7 @@ var (
 	ErrMethodNotFound       = errors.New("guestproto: method not found")
 	ErrControlQueueFull     = errors.New("guestproto: control request queue full")
 	ErrProcWaitLimitReached = errors.New("guestproto: concurrent proc wait limit reached")
+	ErrInvalidPreviewPort   = errors.New("guestproto: preview port must be between 1 and 65535")
 )
 
 type RPCError struct {

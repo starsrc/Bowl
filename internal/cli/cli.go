@@ -21,8 +21,10 @@ const (
 )
 
 type cliRuntime struct {
-	diskHTTPClient *http.Client
-	diskStdin      io.Reader
+	diskHTTPClient    *http.Client
+	computeHTTPClient *http.Client
+	diskStdin         io.Reader
+	ptyTerm           ptyTerminal
 
 	hostMountClientFn func(socketPath string) *hostuds.Client
 
@@ -37,6 +39,7 @@ type cliRuntime struct {
 func defaultCLIRuntime() *cliRuntime {
 	return &cliRuntime{
 		diskStdin: os.Stdin,
+		ptyTerm:   defaultPTYTerminal(),
 
 		hostMountClientFn: hostuds.NewClient,
 
@@ -140,6 +143,7 @@ func newRootCmd(rt *cliRuntime, args []string, stdout, stderr io.Writer) *cobra.
 
 	rootCmd.AddCommand(
 		newDiskCmd(rt, rootOpts),
+		newSandboxCmd(rt, rootOpts),
 		newBranchCmd(rt, rootOpts),
 		newCommitCmd(rt, rootOpts),
 		newLeaseCmd(rt, rootOpts),

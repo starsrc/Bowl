@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"sync/atomic"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -206,13 +207,13 @@ func (m *HTTPMetrics) observe(procedure string, statusCode int, d time.Duration,
 
 type countingReadCloser struct {
 	io.ReadCloser
-	readBytes int64
+	readBytes atomic.Int64
 }
 
 func (r *countingReadCloser) Read(p []byte) (int, error) {
 	n, err := r.ReadCloser.Read(p)
 	if n > 0 {
-		r.readBytes += int64(n)
+		r.readBytes.Add(int64(n))
 	}
 	return n, err
 }
@@ -221,7 +222,7 @@ type countingResponseWriter struct {
 	http.ResponseWriter
 	statusCode  int
 	wroteHeader bool
-	wroteBytes  int64
+	wroteBytes  atomic.Int64
 }
 
 func (w *countingResponseWriter) WriteHeader(statusCode int) {
@@ -239,7 +240,7 @@ func (w *countingResponseWriter) Write(p []byte) (int, error) {
 	}
 	n, err := w.ResponseWriter.Write(p)
 	if n > 0 {
-		w.wroteBytes += int64(n)
+		w.wroteBytes.Add(int64(n))
 	}
 	return n, err
 }
@@ -283,9 +284,9 @@ func WrapHTTPHandler(next http.Handler, metrics *HTTPMetrics) http.Handler {
 		defer func() {
 			var rx int64
 			if bodyReader != nil {
-				rx = bodyReader.readBytes
+				rx = bodyReader.readBytes.Load()
 			}
-			metrics.observe(procedure, cw.statusCode, time.Since(start), rx, cw.wroteBytes)
+			metrics.observe(procedure, cw.statusCode, time.Since(start), rx, cw.wroteBytes.Load())
 		}()
 
 		next.ServeHTTP(cw, r)

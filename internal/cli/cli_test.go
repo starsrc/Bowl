@@ -1274,7 +1274,7 @@ func TestExecute_GivenNoArgs_PrintsUsageToStderrAndReturns2(t *testing.T) {
 }
 
 func TestExecute_GivenUnknownCommand_PrintsErrorAndReturns2(t *testing.T) {
-	for _, cmdName := range []string{"unknown-cmd", "sandbox", "snapshot"} {
+	for _, cmdName := range []string{"unknown-cmd", "snapshot"} {
 		code, out, errOut := runCLI(cmdName)
 		require.Equal(t, 2, code, "cmd=%s", cmdName)
 		require.Empty(t, out, "cmd=%s", cmdName)
@@ -1322,11 +1322,10 @@ func TestExecute_GivenHelpFlags_PrintsNativeScopeAndReturns0(t *testing.T) {
 		require.Equal(t, 0, code, "args=%v stderr=%s", args, errOut)
 		require.Empty(t, errOut)
 		require.Contains(t, out, "Available Commands:")
-		for _, wantCmd := range []string{"disk", "branch", "commit", "lease", "diff", "mount", "umount", "stats", "version", "help", "completion"} {
+		for _, wantCmd := range []string{"disk", "sandbox", "branch", "commit", "lease", "diff", "blk", "mount", "umount", "stats", "version", "help", "completion"} {
 			require.Contains(t, out, wantCmd, "args=%v", args)
 		}
 		require.NotContains(t, out, "snapshot", "args=%v", args)
-		require.NotContains(t, out, "sandbox", "args=%v", args)
 	}
 }
 

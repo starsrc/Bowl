@@ -289,13 +289,13 @@ func NewClientFromConfig(cfg ClientConfig, opts ...connect.ClientOption) (storag
 	return newClientWithClock(cfg, realClock{}, opts...)
 }
 
-func newClientWithClock(cfg ClientConfig, clk rpcClock, opts ...connect.ClientOption) (storagev1connect.StorageServiceClient, error) {
+func prepareClientDeps(cfg ClientConfig, clk rpcClock, opts ...connect.ClientOption) (*http.Client, string, []connect.ClientOption, idleConnCloser, error) {
 	if clk == nil {
 		clk = realClock{}
 	}
 	endpoint, err := ResolveEndpoint(cfg.Endpoint)
 	if err != nil {
-		return nil, err
+		return nil, "", nil, nil, err
 	}
 
 	var ownedCloser idleConnCloser
@@ -305,14 +305,14 @@ func newClientWithClock(cfg ClientConfig, clk rpcClock, opts ...connect.ClientOp
 		if cfg.IsolateControl {
 			tr, trErr := newControlIsolatedRoundTripper(endpoint, cfg.TLSConfig)
 			if trErr != nil {
-				return nil, trErr
+				return nil, "", nil, nil, trErr
 			}
 			rt = tr
 			ownedCloser = tr
 		} else {
 			tr, trErr := newHTTPTransport(endpoint, cfg.TLSConfig, HTTP2ControlMaxReceiveBufferPerConnection)
 			if trErr != nil {
-				return nil, trErr
+				return nil, "", nil, nil, trErr
 			}
 			rt = tr
 			ownedCloser = tr
@@ -342,7 +342,7 @@ func newClientWithClock(cfg ClientConfig, clk rpcClock, opts ...connect.ClientOp
 		if ownedCloser != nil {
 			ownedCloser.CloseIdleConnections()
 		}
-		return nil, fmt.Errorf("create otelconnect interceptor: %w", err)
+		return nil, "", nil, nil, fmt.Errorf("create otelconnect interceptor: %w", err)
 	}
 	interceptors = append(
 		interceptors,
@@ -366,6 +366,15 @@ func newClientWithClock(cfg ClientConfig, clk rpcClock, opts ...connect.ClientOp
 
 	if len(opts) > 0 {
 		clientOpts = append(clientOpts, opts...)
+	}
+
+	return httpClient, endpoint, clientOpts, ownedCloser, nil
+}
+
+func newClientWithClock(cfg ClientConfig, clk rpcClock, opts ...connect.ClientOption) (storagev1connect.StorageServiceClient, error) {
+	httpClient, endpoint, clientOpts, ownedCloser, err := prepareClientDeps(cfg, clk, opts...)
+	if err != nil {
+		return nil, err
 	}
 
 	client := storagev1connect.NewStorageServiceClient(httpClient, endpoint, clientOpts...)

@@ -14,6 +14,7 @@ import (
 
 	"connectrpc.com/connect"
 
+	"github.com/starsrc/bowl/gen/go/compute/v1/computev1connect"
 	"github.com/starsrc/bowl/gen/go/storage/v1/storagev1connect"
 )
 
@@ -58,18 +59,38 @@ func (c RetryConfig) withDefaults() RetryConfig {
 }
 
 var idempotentProcedures = map[string]struct{}{
-	storagev1connect.StorageServiceGetDiskProcedure:        {},
-	storagev1connect.StorageServiceListDisksProcedure:      {},
-	storagev1connect.StorageServiceListBranchesProcedure:   {},
-	storagev1connect.StorageServiceDiffBranchesProcedure:   {},
-	storagev1connect.StorageServiceDiffCommitsProcedure:    {},
-	storagev1connect.StorageServiceDiffWorkProcedure:       {},
-	storagev1connect.StorageServiceListCommitsProcedure:    {},
-	storagev1connect.StorageServiceReadCommitNodeProcedure: {},
-	storagev1connect.StorageServiceReadBranchNodeProcedure: {},
-	storagev1connect.StorageServiceRenewMountProcedure:     {},
-	storagev1connect.StorageServiceUnmountBranchProcedure:  {},
-	storagev1connect.StorageServiceListMountsProcedure:     {},
+	storagev1connect.StorageServiceGetDiskProcedure:              {},
+	storagev1connect.StorageServiceListDisksProcedure:            {},
+	storagev1connect.StorageServiceListBranchesProcedure:         {},
+	storagev1connect.StorageServiceDiffBranchesProcedure:         {},
+	storagev1connect.StorageServiceDiffCommitsProcedure:          {},
+	storagev1connect.StorageServiceDiffWorkProcedure:             {},
+	storagev1connect.StorageServiceListCommitsProcedure:          {},
+	storagev1connect.StorageServiceReadCommitNodeProcedure:       {},
+	storagev1connect.StorageServiceReadBranchNodeProcedure:       {},
+	storagev1connect.StorageServiceRenewMountProcedure:           {},
+	storagev1connect.StorageServiceUnmountBranchProcedure:        {},
+	storagev1connect.StorageServiceListMountsProcedure:           {},
+	computev1connect.ComputeServiceGetSandboxProcedure:           {},
+	computev1connect.ComputeServiceListSandboxesProcedure:        {},
+	computev1connect.ComputeServiceListSandboxProcessesProcedure: {},
+}
+
+var neverRetryProcedures = map[string]struct{}{
+	computev1connect.ComputeServiceCreateSandboxProcedure:            {},
+	computev1connect.ComputeServiceStopSandboxProcedure:              {},
+	computev1connect.ComputeServiceDeleteSandboxProcedure:            {},
+	computev1connect.ComputeServiceKillSandboxProcessProcedure:       {},
+	computev1connect.ComputeServiceWriteSandboxProcessStdinProcedure: {},
+	computev1connect.ComputeServiceExecSandboxProcedure:              {},
+	computev1connect.ComputeServicePTYSandboxProcedure:               {},
+	computev1connect.ComputeServiceConnectSandboxProcessProcedure:    {},
+	computev1connect.ComputeServiceWatchSandboxFilesProcedure:        {},
+}
+
+func isNeverRetryProcedure(procedure string) bool {
+	_, ok := neverRetryProcedures[procedure]
+	return ok
 }
 
 func IsIdempotentProcedure(procedure string) bool {
@@ -157,6 +178,10 @@ func isHTTP2TransportError(err error) bool {
 
 func shouldRetry(procedure string, err error) bool {
 	if err == nil {
+		return false
+	}
+
+	if isNeverRetryProcedure(procedure) {
 		return false
 	}
 
@@ -291,7 +316,8 @@ func newRetryInterceptor(cfg RetryConfig, logger *slog.Logger, metrics *Metrics,
 				}()
 			}
 
-			if config.Disable {
+			if config.Disable || isNeverRetryProcedure(procedure) {
+				ctx, _ = ensureRequestID(ctx)
 				return next(ctx, req)
 			}
 

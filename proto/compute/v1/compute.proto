@@ -83,6 +83,121 @@ enum SandboxState {
   SANDBOX_STATE_HIBERNATED = 7;
 }
 
+// NetworkMode controls whether a sandbox is air-gapped or attached to the BowlVS egress network plane.
+enum NetworkMode {
+  NETWORK_MODE_UNSPECIFIED = 0;
+  NETWORK_MODE_NONE = 1;
+  NETWORK_MODE_EGRESS = 2;
+}
+
+// EgressPolicy defines per-sandbox outbound filtering and rate limits when network_mode is egress.
+message EgressPolicy {
+  bool default_deny = 1;
+  repeated string allow_cidrs = 2 [(buf.validate.field).repeated = {
+    max_items: 1024
+    items: {
+      string: {
+        min_len: 1
+        max_bytes: 128
+      }
+      cel: [
+        {
+          id: "egress_allow_cidr_no_nul"
+          message: "allow_cidrs entry cannot contain NUL byte"
+          expression: "!this.contains('\\x00')"
+        }
+      ]
+    }
+  }];
+  repeated string deny_cidrs = 3 [(buf.validate.field).repeated = {
+    max_items: 1024
+    items: {
+      string: {
+        min_len: 1
+        max_bytes: 128
+      }
+      cel: [
+        {
+          id: "egress_deny_cidr_no_nul"
+          message: "deny_cidrs entry cannot contain NUL byte"
+          expression: "!this.contains('\\x00')"
+        }
+      ]
+    }
+  }];
+  repeated string allow_domains = 4 [(buf.validate.field).repeated = {
+    max_items: 1024
+    items: {
+      string: {
+        min_len: 1
+        max_bytes: 255
+      }
+      cel: [
+        {
+          id: "egress_allow_domain_no_nul"
+          message: "allow_domains entry cannot contain NUL byte"
+          expression: "!this.contains('\\x00')"
+        }
+      ]
+    }
+  }];
+  repeated string deny_domains = 5 [(buf.validate.field).repeated = {
+    max_items: 1024
+    items: {
+      string: {
+        min_len: 1
+        max_bytes: 255
+      }
+      cel: [
+        {
+          id: "egress_deny_domain_no_nul"
+          message: "deny_domains entry cannot contain NUL byte"
+          expression: "!this.contains('\\x00')"
+        }
+      ]
+    }
+  }];
+  repeated uint32 allow_ports = 6 [(buf.validate.field).repeated = {
+    max_items: 1024
+    items: {
+      uint32: {
+        gte: 1
+        lte: 65535
+      }
+    }
+  }];
+  repeated uint32 deny_ports = 7 [(buf.validate.field).repeated = {
+    max_items: 1024
+    items: {
+      uint32: {
+        gte: 1
+        lte: 65535
+      }
+    }
+  }];
+  uint64 rate_bytes_per_sec = 8;
+  uint32 max_conns = 9;
+  uint32 max_dns_qps = 10;
+}
+
+// NetworkDenialStats reports bounded egress denial diagnostics for an active sandbox.
+message NetworkDenialStats {
+  string last_reason = 1;
+  string last_target = 2;
+  google.protobuf.Timestamp last_at = 3;
+  map<string, uint64> counts = 4;
+}
+
+// NetworkStatus reports a sandbox's network mode, allocated slot addresses, policy, and denial stats.
+message NetworkStatus {
+  NetworkMode mode = 1;
+  string slot_ipv4 = 2;
+  string slot_ipv6 = 3;
+  string tap_name = 4;
+  EgressPolicy policy = 5;
+  NetworkDenialStats denials = 6;
+}
+
 // Sandbox describes a sandbox instance and its attached storage disks and isolation metadata.
 message Sandbox {
   string sandbox_id = 1;
@@ -104,6 +219,7 @@ message Sandbox {
   string hibernate_snapshot_id = 17;
   string source_snapshot_id = 18;
   string parent_sandbox_id = 19;
+  NetworkStatus network = 20;
 }
 
 // CreateSandboxRequest defines input parameters for CreateSandbox.
@@ -175,6 +291,8 @@ message CreateSandboxRequest {
 
   uint32 vcpus = 11;
   uint32 mem_size_mib = 12;
+  NetworkMode network_mode = 13 [(buf.validate.field).enum.defined_only = true];
+  EgressPolicy egress_policy = 14;
 }
 
 // CreateSandboxResponse returns the newly created sandbox metadata.
@@ -600,6 +718,8 @@ message Snapshot {
   google.protobuf.Timestamp created_at = 17;
   google.protobuf.Timestamp updated_at = 18;
   string last_error = 19;
+  NetworkMode network_mode = 20;
+  EgressPolicy egress_policy = 21;
 }
 
 // CheckpointSandboxRequest defines input parameters for CheckpointSandbox.
@@ -775,6 +895,9 @@ message ForkSandboxRequest {
       expression: "!this.contains('\\x00')"
     }
   ];
+
+  NetworkMode network_mode = 7 [(buf.validate.field).enum.defined_only = true];
+  EgressPolicy egress_policy = 8;
 }
 
 // ForkSandboxResponse returns the base snapshot ID and newly forked sandboxes.

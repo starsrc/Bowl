@@ -24,25 +24,26 @@ const (
 )
 
 type sandboxJSON struct {
-	SandboxID           string `json:"sandbox_id"`
-	SandboxInstanceUID  string `json:"sandbox_instance_uid"`
-	State               string `json:"state"`
-	RootFSDiskID        string `json:"rootfs_disk_id"`
-	RootFSBranch        string `json:"rootfs_branch"`
-	OwnsRootFSDisk      bool   `json:"owns_rootfs_disk"`
-	WorkspaceDiskID     string `json:"workspace_disk_id"`
-	WorkspaceBranch     string `json:"workspace_branch"`
-	OwnsWorkspaceDisk   bool   `json:"owns_workspace_disk"`
-	JailerUID           uint32 `json:"jailer_uid"`
-	JailerGID           uint32 `json:"jailer_gid"`
-	UblkDevID           *int32 `json:"ublk_dev_id,omitempty"`
-	VMPID               int32  `json:"vm_pid"`
-	CreatedAt           string `json:"created_at,omitempty"`
-	UpdatedAt           string `json:"updated_at,omitempty"`
-	LastError           string `json:"last_error,omitempty"`
-	HibernateSnapshotID string `json:"hibernate_snapshot_id,omitempty"`
-	SourceSnapshotID    string `json:"source_snapshot_id,omitempty"`
-	ParentSandboxID     string `json:"parent_sandbox_id,omitempty"`
+	SandboxID           string              `json:"sandbox_id"`
+	SandboxInstanceUID  string              `json:"sandbox_instance_uid"`
+	State               string              `json:"state"`
+	RootFSDiskID        string              `json:"rootfs_disk_id"`
+	RootFSBranch        string              `json:"rootfs_branch"`
+	OwnsRootFSDisk      bool                `json:"owns_rootfs_disk"`
+	WorkspaceDiskID     string              `json:"workspace_disk_id"`
+	WorkspaceBranch     string              `json:"workspace_branch"`
+	OwnsWorkspaceDisk   bool                `json:"owns_workspace_disk"`
+	JailerUID           uint32              `json:"jailer_uid"`
+	JailerGID           uint32              `json:"jailer_gid"`
+	UblkDevID           *int32              `json:"ublk_dev_id,omitempty"`
+	VMPID               int32               `json:"vm_pid"`
+	CreatedAt           string              `json:"created_at,omitempty"`
+	UpdatedAt           string              `json:"updated_at,omitempty"`
+	LastError           string              `json:"last_error,omitempty"`
+	HibernateSnapshotID string              `json:"hibernate_snapshot_id,omitempty"`
+	SourceSnapshotID    string              `json:"source_snapshot_id,omitempty"`
+	ParentSandboxID     string              `json:"parent_sandbox_id,omitempty"`
+	Network             *sandboxNetworkJSON `json:"network,omitempty"`
 }
 
 type sandboxListJSON struct {
@@ -189,6 +190,7 @@ func toSandboxJSON(sb *computev1.Sandbox) sandboxJSON {
 		HibernateSnapshotID: sb.GetHibernateSnapshotId(),
 		SourceSnapshotID:    sb.GetSourceSnapshotId(),
 		ParentSandboxID:     sb.GetParentSandboxId(),
+		Network:             toSandboxNetworkJSON(sb.GetNetwork()),
 	}
 }
 
@@ -200,6 +202,7 @@ func printSandboxDetail(w io.Writer, sb *computev1.Sandbox) {
 	fmt.Fprintf(w, "RootFS Disk:    %s (branch=%s owned=%t)\n", sj.RootFSDiskID, sj.RootFSBranch, sj.OwnsRootFSDisk)
 	fmt.Fprintf(w, "Workspace Disk: %s (branch=%s owned=%t)\n", sj.WorkspaceDiskID, sj.WorkspaceBranch, sj.OwnsWorkspaceDisk)
 	fmt.Fprintf(w, "VM PID:         %d\n", sj.VMPID)
+	printSandboxNetworkDetail(w, sj.Network)
 	if sj.UblkDevID != nil {
 		fmt.Fprintf(w, "Ublk Dev ID:    %d\n", *sj.UblkDevID)
 	}
@@ -225,13 +228,14 @@ func printSandboxDetail(w io.Writer, sb *computev1.Sandbox) {
 
 func renderSandboxListTable(w io.Writer, items []sandboxJSON) {
 	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "SANDBOX ID\tINSTANCE UID\tSTATE\tROOTFS DISK\tWORKSPACE DISK\tVM PID\tUPDATED AT")
+	fmt.Fprintln(tw, "SANDBOX ID\tINSTANCE UID\tSTATE\tNETWORK\tROOTFS DISK\tWORKSPACE DISK\tVM PID\tUPDATED AT")
 	for i := range items {
 		sj := &items[i]
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%d\t%s\n",
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%d\t%s\n",
 			sj.SandboxID,
 			sj.SandboxInstanceUID,
 			sj.State,
+			formatSandboxNetworkSummary(sj.Network),
 			sj.RootFSDiskID,
 			sj.WorkspaceDiskID,
 			sj.VMPID,
@@ -425,6 +429,7 @@ func newSandboxCreateCmd(rt *cliRuntime, rootOpts *rootOptions) *cobra.Command {
 		workspaceRO     bool
 		vcpus           uint32
 		memMiB          uint32
+		netFlags        sandboxNetworkFlags
 	)
 
 	cmd := &cobra.Command{
@@ -466,6 +471,10 @@ func newSandboxCreateCmd(rt *cliRuntime, rootOpts *rootOptions) *cobra.Command {
 			if err := validateOptionalBranchName(workspaceBranch, "workspace-branch"); err != nil {
 				return usageExitErr(err, false)
 			}
+			networkMode, egressPolicy, err := netFlags.build(cmd.Flags(), false)
+			if err != nil {
+				return usageExitErr(err, false)
+			}
 
 			client, exitCode, err := rt.newComputeClient(rootOpts.endpoint, rootOpts.token)
 			if err != nil {
@@ -484,6 +493,8 @@ func newSandboxCreateCmd(rt *cliRuntime, rootOpts *rootOptions) *cobra.Command {
 				WorkspaceReadOnly: workspaceRO,
 				Vcpus:             vcpus,
 				MemSizeMib:        memMiB,
+				NetworkMode:       networkMode,
+				EgressPolicy:      egressPolicy,
 			}
 			resp, rpcErr := client.CreateSandbox(context.Background(), connect.NewRequest(req))
 			if rpcErr != nil {
@@ -513,6 +524,7 @@ func newSandboxCreateCmd(rt *cliRuntime, rootOpts *rootOptions) *cobra.Command {
 	flags.BoolVar(&workspaceRO, "workspace-ro", false, "Mount workspace read-only inside the sandbox")
 	flags.Uint32Var(&vcpus, "vcpus", 0, "Number of vCPUs for the sandbox VM (optional)")
 	flags.Uint32Var(&memMiB, "mem-mib", 0, "Memory size in MiB for the sandbox VM (optional)")
+	netFlags.bindFlags(flags, "none")
 	return cmd
 }
 

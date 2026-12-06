@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/netip"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -39,32 +40,52 @@ const (
 
 	ComputeRestoreBackendUFFD = "uffd"
 	ComputeRestoreBackendFile = "file"
+
+	DefaultComputeNetworkNetNS                     = "bowl-data"
+	DefaultComputeNetworkCIDR                      = "100.64.0.0/16"
+	DefaultComputeNetworkIPv6CIDR                  = "fd00:b001:64::/64"
+	DefaultComputeEgressUID                 uint32 = 65532
+	DefaultComputeEgressGID                 uint32 = 65532
+	DefaultComputeEgressDefaultBPS          uint64 = 12500000
+	DefaultComputeEgressMaxConnsPerSandbox         = 256
+	DefaultComputeEgressMaxDNSQPSPerSandbox        = 50
+	DefaultComputeNetworkSlotCooldown              = 5 * time.Second
 )
 
 type ComputeConfig struct {
-	EnabledVal            bool          `env:"BOWL_COMPUTE_ENABLED" envDefault:"false"`
-	FirecrackerBinVal     string        `env:"BOWL_COMPUTE_FIRECRACKER_BIN"`
-	JailerBinVal          string        `env:"BOWL_COMPUTE_JAILER_BIN"`
-	KernelPathVal         string        `env:"BOWL_COMPUTE_KERNEL_PATH"`
-	BaseEROFSPathVal      string        `env:"BOWL_COMPUTE_BASE_EROFS_PATH"`
-	ChrootBaseDirVal      string        `env:"BOWL_COMPUTE_CHROOT_BASE_DIR"`
-	ParentCgroupVal       string        `env:"BOWL_COMPUTE_PARENT_CGROUP" envDefault:"bowl"`
-	UIDPoolStartVal       uint32        `env:"BOWL_COMPUTE_UID_POOL_START" envDefault:"100000"`
-	UIDPoolEndVal         uint32        `env:"BOWL_COMPUTE_UID_POOL_END" envDefault:"165535"`
-	BaseMountModeVal      string        `env:"BOWL_COMPUTE_BASE_MOUNT_MODE" envDefault:"virtio-pmem"`
-	CPUTemplateVal        string        `env:"BOWL_COMPUTE_CPU_TEMPLATE" envDefault:"auto"`
-	DefaultVCPUsVal       int           `env:"BOWL_COMPUTE_DEFAULT_VCPUS" envDefault:"2"`
-	DefaultMemMiBVal      int           `env:"BOWL_COMPUTE_DEFAULT_MEM_MIB" envDefault:"512"`
-	StateDirVal           string        `env:"BOWL_COMPUTE_STATE_DIR"`
-	SnapshotDirVal        string        `env:"BOWL_COMPUTE_SNAPSHOT_DIR"`
-	REAPMaxBytesVal       uint64        `env:"BOWL_COMPUTE_REAP_MAX_BYTES" envDefault:"67108864"`
-	REAPGlobalMaxBytesVal uint64        `env:"BOWL_COMPUTE_REAP_GLOBAL_MAX_BYTES" envDefault:"268435456"`
-	RestoreBackendVal     string        `env:"BOWL_COMPUTE_RESTORE_BACKEND" envDefault:"uffd"`
-	MaxForkFanoutVal      int           `env:"BOWL_COMPUTE_MAX_FORK_FANOUT" envDefault:"16"`
-	IdleTimeoutVal        time.Duration `env:"BOWL_COMPUTE_IDLE_TIMEOUT" envDefault:"5m"`
-	MaxDiffChainDepthVal  int           `env:"BOWL_COMPUTE_MAX_DIFF_CHAIN_DEPTH" envDefault:"8"`
-	AutoCheckpointVal     bool          `env:"BOWL_COMPUTE_AUTO_CHECKPOINT" envDefault:"false"`
-	reapParsedFromEnv     bool          `env:"-"`
+	EnabledVal                   bool          `env:"BOWL_COMPUTE_ENABLED" envDefault:"false"`
+	FirecrackerBinVal            string        `env:"BOWL_COMPUTE_FIRECRACKER_BIN"`
+	JailerBinVal                 string        `env:"BOWL_COMPUTE_JAILER_BIN"`
+	KernelPathVal                string        `env:"BOWL_COMPUTE_KERNEL_PATH"`
+	BaseEROFSPathVal             string        `env:"BOWL_COMPUTE_BASE_EROFS_PATH"`
+	ChrootBaseDirVal             string        `env:"BOWL_COMPUTE_CHROOT_BASE_DIR"`
+	ParentCgroupVal              string        `env:"BOWL_COMPUTE_PARENT_CGROUP" envDefault:"bowl"`
+	UIDPoolStartVal              uint32        `env:"BOWL_COMPUTE_UID_POOL_START" envDefault:"100000"`
+	UIDPoolEndVal                uint32        `env:"BOWL_COMPUTE_UID_POOL_END" envDefault:"165535"`
+	BaseMountModeVal             string        `env:"BOWL_COMPUTE_BASE_MOUNT_MODE" envDefault:"virtio-pmem"`
+	CPUTemplateVal               string        `env:"BOWL_COMPUTE_CPU_TEMPLATE" envDefault:"auto"`
+	DefaultVCPUsVal              int           `env:"BOWL_COMPUTE_DEFAULT_VCPUS" envDefault:"2"`
+	DefaultMemMiBVal             int           `env:"BOWL_COMPUTE_DEFAULT_MEM_MIB" envDefault:"512"`
+	StateDirVal                  string        `env:"BOWL_COMPUTE_STATE_DIR"`
+	SnapshotDirVal               string        `env:"BOWL_COMPUTE_SNAPSHOT_DIR"`
+	REAPMaxBytesVal              uint64        `env:"BOWL_COMPUTE_REAP_MAX_BYTES" envDefault:"67108864"`
+	REAPGlobalMaxBytesVal        uint64        `env:"BOWL_COMPUTE_REAP_GLOBAL_MAX_BYTES" envDefault:"268435456"`
+	RestoreBackendVal            string        `env:"BOWL_COMPUTE_RESTORE_BACKEND" envDefault:"uffd"`
+	MaxForkFanoutVal             int           `env:"BOWL_COMPUTE_MAX_FORK_FANOUT" envDefault:"16"`
+	IdleTimeoutVal               time.Duration `env:"BOWL_COMPUTE_IDLE_TIMEOUT" envDefault:"5m"`
+	MaxDiffChainDepthVal         int           `env:"BOWL_COMPUTE_MAX_DIFF_CHAIN_DEPTH" envDefault:"8"`
+	AutoCheckpointVal            bool          `env:"BOWL_COMPUTE_AUTO_CHECKPOINT" envDefault:"false"`
+	NetworkEnabledVal            bool          `env:"BOWL_COMPUTE_NETWORK_ENABLED" envDefault:"false"`
+	NetworkNetNSVal              string        `env:"BOWL_COMPUTE_NETWORK_NETNS" envDefault:"bowl-data"`
+	NetworkCIDRVal               string        `env:"BOWL_COMPUTE_NETWORK_CIDR" envDefault:"100.64.0.0/16"`
+	NetworkIPv6CIDRVal           string        `env:"BOWL_COMPUTE_NETWORK_IPV6_CIDR" envDefault:"fd00:b001:64::/64"`
+	EgressUIDVal                 uint32        `env:"BOWL_COMPUTE_EGRESS_UID" envDefault:"65532"`
+	EgressGIDVal                 uint32        `env:"BOWL_COMPUTE_EGRESS_GID" envDefault:"65532"`
+	EgressDefaultBPSVal          uint64        `env:"BOWL_COMPUTE_EGRESS_DEFAULT_BPS" envDefault:"12500000"`
+	EgressMaxConnsPerSandboxVal  int           `env:"BOWL_COMPUTE_EGRESS_MAX_CONNS_PER_SANDBOX" envDefault:"256"`
+	EgressMaxDNSQPSPerSandboxVal int           `env:"BOWL_COMPUTE_EGRESS_MAX_DNS_QPS_PER_SANDBOX" envDefault:"50"`
+	NetworkSlotCooldownVal       time.Duration `env:"BOWL_COMPUTE_NETWORK_SLOT_COOLDOWN" envDefault:"5s"`
+	reapParsedFromEnv            bool          `env:"-"`
 }
 
 var _ slog.LogValuer = ComputeConfig{}
@@ -201,6 +222,76 @@ func (c ComputeConfig) MaxDiffChainDepth() int {
 
 func (c ComputeConfig) AutoCheckpoint() bool {
 	return c.AutoCheckpointVal
+}
+
+func (c ComputeConfig) NetworkEnabled() bool {
+	return c.NetworkEnabledVal
+}
+
+func (c ComputeConfig) NetworkNetNS() string {
+	trimmed := strings.TrimSpace(c.NetworkNetNSVal)
+	if !c.reapParsedFromEnv && trimmed == "" {
+		return DefaultComputeNetworkNetNS
+	}
+	return trimmed
+}
+
+func (c ComputeConfig) NetworkCIDR() string {
+	trimmed := strings.TrimSpace(c.NetworkCIDRVal)
+	if !c.reapParsedFromEnv && trimmed == "" {
+		return DefaultComputeNetworkCIDR
+	}
+	return trimmed
+}
+
+func (c ComputeConfig) NetworkIPv6CIDR() string {
+	trimmed := strings.TrimSpace(c.NetworkIPv6CIDRVal)
+	if !c.reapParsedFromEnv && trimmed == "" {
+		return DefaultComputeNetworkIPv6CIDR
+	}
+	return trimmed
+}
+
+func (c ComputeConfig) EgressUID() uint32 {
+	if !c.reapParsedFromEnv && c.EgressUIDVal == 0 {
+		return DefaultComputeEgressUID
+	}
+	return c.EgressUIDVal
+}
+
+func (c ComputeConfig) EgressGID() uint32 {
+	if !c.reapParsedFromEnv && c.EgressGIDVal == 0 {
+		return DefaultComputeEgressGID
+	}
+	return c.EgressGIDVal
+}
+
+func (c ComputeConfig) EgressDefaultBPS() uint64 {
+	if !c.reapParsedFromEnv && c.EgressDefaultBPSVal == 0 {
+		return DefaultComputeEgressDefaultBPS
+	}
+	return c.EgressDefaultBPSVal
+}
+
+func (c ComputeConfig) EgressMaxConnsPerSandbox() int {
+	if !c.reapParsedFromEnv && c.EgressMaxConnsPerSandboxVal == 0 {
+		return DefaultComputeEgressMaxConnsPerSandbox
+	}
+	return c.EgressMaxConnsPerSandboxVal
+}
+
+func (c ComputeConfig) EgressMaxDNSQPSPerSandbox() int {
+	if !c.reapParsedFromEnv && c.EgressMaxDNSQPSPerSandboxVal == 0 {
+		return DefaultComputeEgressMaxDNSQPSPerSandbox
+	}
+	return c.EgressMaxDNSQPSPerSandboxVal
+}
+
+func (c ComputeConfig) NetworkSlotCooldown() time.Duration {
+	if !c.reapParsedFromEnv && c.NetworkSlotCooldownVal == 0 {
+		return DefaultComputeNetworkSlotCooldown
+	}
+	return c.NetworkSlotCooldownVal
 }
 
 func (c ComputeConfig) ResolvedStateDir(dataDir string) string {
@@ -364,6 +455,61 @@ func (c ComputeConfig) Validate() error {
 		return fmt.Errorf("invalid BOWL_COMPUTE_MAX_DIFF_CHAIN_DEPTH %d: must be at least 1", maxDiffChainDepth)
 	}
 
+	if err := c.validateNetwork(); err != nil {
+		return err
+	}
+
+	return nil
+}
+
+func validateNetNSName(raw string) error {
+	if raw == "" {
+		return errors.New("missing required BOWL_COMPUTE_NETWORK_NETNS: must not be empty")
+	}
+	if strings.Contains(raw, "\x00") {
+		return fmt.Errorf("invalid BOWL_COMPUTE_NETWORK_NETNS %q: must not contain NUL bytes", raw)
+	}
+	if strings.Contains(raw, "/") || raw == "." || raw == ".." {
+		return fmt.Errorf("invalid BOWL_COMPUTE_NETWORK_NETNS %q: must be a plain netns name without path separators", raw)
+	}
+	return nil
+}
+
+func (c ComputeConfig) validateNetwork() error {
+	if !c.NetworkEnabled() {
+		return nil
+	}
+	if err := validateNetNSName(c.NetworkNetNS()); err != nil {
+		return err
+	}
+
+	v4Raw := c.NetworkCIDR()
+	v4Prefix, err := netip.ParsePrefix(v4Raw)
+	if err != nil || !v4Prefix.Addr().Is4() || v4Prefix.Bits() > 30 {
+		return fmt.Errorf("invalid BOWL_COMPUTE_NETWORK_CIDR %q: must be a valid IPv4 CIDR with prefix length <= 30", v4Raw)
+	}
+
+	v6Raw := c.NetworkIPv6CIDR()
+	v6Prefix, err := netip.ParsePrefix(v6Raw)
+	if err != nil || !v6Prefix.Addr().Is6() || v6Prefix.Addr().Is4In6() || v6Prefix.Bits() > 126 {
+		return fmt.Errorf("invalid BOWL_COMPUTE_NETWORK_IPV6_CIDR %q: must be a valid IPv6 CIDR with prefix length <= 126", v6Raw)
+	}
+
+	if c.EgressUID() == 0 {
+		return fmt.Errorf("invalid BOWL_COMPUTE_EGRESS_UID %d: must be greater than 0", c.EgressUID())
+	}
+	if c.EgressGID() == 0 {
+		return fmt.Errorf("invalid BOWL_COMPUTE_EGRESS_GID %d: must be greater than 0", c.EgressGID())
+	}
+	if c.EgressMaxConnsPerSandbox() <= 0 {
+		return fmt.Errorf("invalid BOWL_COMPUTE_EGRESS_MAX_CONNS_PER_SANDBOX %d: must be positive", c.EgressMaxConnsPerSandbox())
+	}
+	if c.EgressMaxDNSQPSPerSandbox() <= 0 {
+		return fmt.Errorf("invalid BOWL_COMPUTE_EGRESS_MAX_DNS_QPS_PER_SANDBOX %d: must be positive", c.EgressMaxDNSQPSPerSandbox())
+	}
+	if c.NetworkSlotCooldown() < 0 {
+		return fmt.Errorf("invalid BOWL_COMPUTE_NETWORK_SLOT_COOLDOWN %s: must be non-negative", c.NetworkSlotCooldown())
+	}
 	return nil
 }
 
@@ -391,5 +537,15 @@ func (c ComputeConfig) LogValue() slog.Value {
 		slog.Duration("idle_timeout", c.IdleTimeout()),
 		slog.Int("max_diff_chain_depth", c.MaxDiffChainDepth()),
 		slog.Bool("auto_checkpoint", c.AutoCheckpoint()),
+		slog.Bool("network_enabled", c.NetworkEnabled()),
+		slog.String("network_netns", c.NetworkNetNS()),
+		slog.String("network_cidr", c.NetworkCIDR()),
+		slog.String("network_ipv6_cidr", c.NetworkIPv6CIDR()),
+		slog.Uint64("egress_uid", uint64(c.EgressUID())),
+		slog.Uint64("egress_gid", uint64(c.EgressGID())),
+		slog.Uint64("egress_default_bps", c.EgressDefaultBPS()),
+		slog.Int("egress_max_conns_per_sandbox", c.EgressMaxConnsPerSandbox()),
+		slog.Int("egress_max_dns_qps_per_sandbox", c.EgressMaxDNSQPSPerSandbox()),
+		slog.Duration("network_slot_cooldown", c.NetworkSlotCooldown()),
 	)
 }

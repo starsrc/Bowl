@@ -191,7 +191,12 @@ tasks:
       - buf lint
       - ast-grep scan --report-style short -r .githooks/nocomments.yml .
       - golangci-lint run ./internal/... ./cmd/... ./test/e2e/...
-      - GOOS=linux CGO_ENABLED=0 golangci-lint run ./cmd/... ./internal/cli/... ./internal/rpc/... ./internal/version/... ./internal/hostuds/... ./internal/guestfs/... ./internal/vfs/... ./internal/blk/... ./internal/wschan/... ./test/e2e/fuse/...
+      - >-
+        sh -c '
+        pkgs="./cmd/... ./internal/cli/... ./internal/rpc/... ./internal/version/... ./internal/hostuds/... ./internal/guestfs/... ./internal/vfs/... ./internal/blk/... ./internal/wschan/... ./internal/bowlvs/... ./test/e2e/fuse/...";
+        if [ -d internal/egress ]; then pkgs="$pkgs ./internal/egress/..."; fi;
+        GOOS=linux CGO_ENABLED=0 golangci-lint run $pkgs
+        '
 
   bench:smoke:
     desc: "Run local Docker smoke-local regression across all 10 benchmark suites"

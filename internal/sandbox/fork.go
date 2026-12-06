@@ -19,13 +19,18 @@ import (
 	"github.com/starsrc/bowl/internal/wschan"
 )
 
+const defaultForkConcurrency = 8
+
 type restoreSandboxParams struct {
-	sandboxID    string
-	rec          computestore.SandboxRecord
-	lineage      []computestore.SnapshotRecord
-	wsReadOnly   bool
-	wsMountPoint string
-	onFailStore  func(ctx context.Context) error
+	sandboxID       string
+	rec             computestore.SandboxRecord
+	lineage         []computestore.SnapshotRecord
+	wsReadOnly      bool
+	wsMountPoint    string
+	networkMode     NetworkMode
+	egressPolicy    *EgressPolicy
+	preAllocatedNet *NetworkAllocation
+	onFailStore     func(ctx context.Context) error
 }
 
 func snapshotLineageIDs(lineage []computestore.SnapshotRecord) []string {
@@ -58,6 +63,14 @@ func (m *Manager) restoreSandboxFromSnapshot(
 	leaf := params.lineage[0]
 	sandboxID := params.sandboxID
 	rec := params.rec
+	netMode := effectiveNetworkMode(params.networkMode, rec.NetworkMode, leaf.NetworkMode)
+	netPolicy := params.egressPolicy.Clone()
+	if netPolicy == nil {
+		netPolicy = rec.EgressPolicy.Clone()
+	}
+	if netPolicy == nil {
+		netPolicy = leaf.EgressPolicy.Clone()
+	}
 
 	var (
 		rollbacks             []func(context.Context) error
@@ -82,6 +95,55 @@ func (m *Manager) restoreSandboxFromSnapshot(
 			}
 		}
 		return nil, computestore.SandboxRecord{}, errors.Join(cause, errs)
+	}
+
+	var (
+		netAlloc            *NetworkAllocation
+		needsSingleRegister bool
+	)
+	if netMode == NetworkModeEgress {
+		if err := m.ensureEgressHealthy(); err != nil {
+			if params.preAllocatedNet != nil && m.opts.Network != nil {
+				allocCopy := *params.preAllocatedNet
+				pushRollback(func(rbCtx context.Context) error {
+					relErr := m.opts.Network.Release(rbCtx, allocCopy)
+					if relErr != nil {
+						resourceCleanupFailed = true
+					}
+					return relErr
+				})
+			}
+			return failRestore(err)
+		}
+		if params.preAllocatedNet != nil {
+			allocCopy := *params.preAllocatedNet
+			netAlloc = &allocCopy
+		} else {
+			alloc, allocErr := m.opts.Network.Allocate(ctx, NetworkAllocateRequest{
+				SandboxID:          sandboxID,
+				SandboxInstanceUID: rec.SandboxInstanceUID,
+				JailerUID:          rec.JailerUID,
+				JailerGID:          rec.JailerGID,
+				EgressPolicy:       netPolicy,
+			})
+			if allocErr != nil {
+				return failRestore(fmt.Errorf("allocate restored sandbox network: %w", allocErr))
+			}
+			allocCopy := alloc
+			netAlloc = &allocCopy
+			needsSingleRegister = true
+		}
+		allocToRelease := *netAlloc
+		pushRollback(func(rbCtx context.Context) error {
+			if vmStopFailed {
+				return nil
+			}
+			relErr := m.opts.Network.Release(rbCtx, allocToRelease)
+			if relErr != nil {
+				resourceCleanupFailed = true
+			}
+			return relErr
+		})
 	}
 
 	blkDev, err := m.opts.BlkManager.Attach(ctx, blk.AttachRequest{
@@ -143,20 +205,42 @@ func (m *Manager) restoreSandboxFromSnapshot(
 		TrackDirtyPages:   true,
 		ResumeVM:          true,
 	}
+	spawnUpdate := computestore.SpawnResourcesUpdate{
+		UblkDevID:    &ublkDevID,
+		NetworkMode:  netMode,
+		EgressPolicy: netPolicy,
+	}
+	if netAlloc != nil {
+		restoreSpec.NetNSPath = m.opts.Network.NetNSPath()
+		restoreSpec.NetworkOverrides = []firecracker.NetworkOverride{
+			{
+				IfaceID:     firecracker.DefaultNetworkIfaceID,
+				HostDevName: netAlloc.TapName,
+			},
+		}
+		spawnUpdate.SlotIPv4 = netAlloc.SlotIPv4
+		spawnUpdate.SlotIPv6 = netAlloc.SlotIPv6
+		spawnUpdate.TapName = netAlloc.TapName
+		spawnUpdate.GuestMAC = netAlloc.GuestMAC
+		spawnUpdate.NetworkGeneration = netAlloc.Generation
+	}
 
 	layout, err := firecracker.ComputeRestoreChrootLayout(restoreSpec, m.opts.CgroupRoot)
 	if err != nil {
 		return failRestore(fmt.Errorf("compute restore chroot layout: %w", err))
 	}
+	spawnUpdate.CgroupPath = layout.RelativeCgroupPath
+	spawnUpdate.ChrootDir = layout.ChrootDir
+	spawnUpdate.VsockUDSPath = layout.HostVsockUDSPath
 
-	rec, err = m.opts.ComputeStore.UpdateSpawnResources(ctx, rec.SandboxInstanceUID, computestore.SpawnResourcesUpdate{
-		CgroupPath:   layout.RelativeCgroupPath,
-		ChrootDir:    layout.ChrootDir,
-		UblkDevID:    &ublkDevID,
-		VsockUDSPath: layout.HostVsockUDSPath,
-	})
+	rec, err = m.opts.ComputeStore.UpdateSpawnResources(ctx, rec.SandboxInstanceUID, spawnUpdate)
 	if err != nil {
 		return failRestore(fmt.Errorf("persist restore spawn resources: %w", err))
+	}
+	if needsSingleRegister && netAlloc != nil {
+		if regErr := m.opts.Network.BatchRegister(ctx, []NetworkAllocation{*netAlloc}); regErr != nil {
+			return failRestore(fmt.Errorf("register restored sandbox network slot: %w", regErr))
+		}
 	}
 
 	wsSecret, err := randomSecret(32)
@@ -366,6 +450,9 @@ func (m *Manager) restoreSandboxFromSnapshot(
 		jailerGID:         runningRec.JailerGID,
 		vcpus:             vcpus,
 		memSizeMiB:        memMiB,
+		networkMode:       netMode,
+		egressPolicy:      netPolicy.Clone(),
+		networkAlloc:      netAlloc,
 		blkDev:            blkDev,
 		pager:             activePager,
 		pinnedSnapshots:   pinnedIDs,
@@ -433,13 +520,19 @@ func (m *Manager) resolveForkTargetIDs(req ForkSandboxRequest, sourceID string) 
 	return out, nil
 }
 
-type createdForkChild struct {
-	sandboxID    string
-	inst         *activeSandbox
-	rootfsDiskID uuid.UUID
-	rootfsBranch string
-	wsDiskID     uuid.UUID
-	wsBranch     string
+type preparedForkChild struct {
+	sandboxID         string
+	rootfsDiskID      uuid.UUID
+	rootfsBranch      string
+	wsDiskID          uuid.UUID
+	wsBranch          string
+	spawnRec          computestore.SandboxRecord
+	hasSpawnRec       bool
+	netAlloc          *NetworkAllocation
+	netOwnedByRestore bool
+	restoreStarted    bool
+	inst              *activeSandbox
+	runningRec        computestore.SandboxRecord
 }
 
 func (m *Manager) ForkSandbox(ctx context.Context, req ForkSandboxRequest) (ForkSandboxResult, error) {
@@ -467,6 +560,18 @@ func (m *Manager) ForkSandbox(ctx context.Context, req ForkSandboxRequest) (Fork
 	if err != nil {
 		return ForkSandboxResult{}, err
 	}
+
+	sortedLockIDs := slices.Clone(targetIDs)
+	slices.Sort(sortedLockIDs)
+	childUnlocks := make([]func(), 0, len(sortedLockIDs))
+	for _, tid := range sortedLockIDs {
+		childUnlocks = append(childUnlocks, m.lockSandboxOp(tid))
+	}
+	defer func() {
+		for _, unlock := range slices.Backward(childUnlocks) {
+			unlock()
+		}
+	}()
 
 	for _, tid := range targetIDs {
 		m.mu.Lock()
@@ -498,6 +603,16 @@ func (m *Manager) ForkSandbox(ctx context.Context, req ForkSandboxRequest) (Fork
 		if rErr != nil {
 			unlockSrc()
 			return ForkSandboxResult{}, rErr
+		}
+		if _, _, netCheckErr := m.resolveForkNetwork(
+			inst.networkMode,
+			inst.egressPolicy,
+			req.NetworkMode,
+			req.EgressPolicy,
+			"sandbox "+sourceID,
+		); netCheckErr != nil {
+			unlockSrc()
+			return ForkSandboxResult{}, netCheckErr
 		}
 		inst.snapMu.Lock()
 		prevSourceSnapID = inst.lastSnapshotID
@@ -542,33 +657,74 @@ func (m *Manager) ForkSandbox(ctx context.Context, req ForkSandboxRequest) (Fork
 		parentSandboxID = leaf.SandboxID
 	}
 
-	created := make([]createdForkChild, 0, len(targetIDs))
-	results := make([]Info, 0, len(targetIDs))
+	netMode, netPolicy, err := m.resolveForkNetwork(
+		leaf.NetworkMode,
+		leaf.EgressPolicy,
+		req.NetworkMode,
+		req.EgressPolicy,
+		"snapshot "+fromSnapID,
+	)
+	if err != nil {
+		if implicitForkBase {
+			_ = m.rollbackImplicitForkBase(ctx, fromSnapID, sourceInst, prevSourceSnapID, prevSourceDiffOK)
+		}
+		return ForkSandboxResult{}, err
+	}
+
+	prepared := make([]preparedForkChild, len(targetIDs))
+	for i, childID := range targetIDs {
+		prepared[i].sandboxID = childID
+		prepared[i].rootfsDiskID = leaf.RootFSDiskID
+		prepared[i].wsDiskID = leaf.WorkspaceDiskID
+	}
 
 	rollbackAll := func(cause error) (ForkSandboxResult, error) {
 		rbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), m.opts.RollbackTimeout)
 		defer cancel()
-		var rbErr error
-		for _, ch := range slices.Backward(created) {
-			if ch.inst != nil {
-				if stopErr := m.stopInstance(rbCtx, ch.inst); stopErr != nil {
-					rbErr = errors.Join(rbErr, stopErr)
-				}
+		var (
+			errMu sync.Mutex
+			rbErr error
+		)
+		addErr := func(e error) {
+			if e == nil {
+				return
 			}
-			if ch.wsDiskID != uuid.Nil && ch.wsBranch != "" {
-				if brErr := m.opts.Node.DeleteBranch(rbCtx, ch.wsDiskID, ch.wsBranch); brErr != nil && !errors.Is(brErr, disk.ErrNotFound) {
-					rbErr = errors.Join(rbErr, brErr)
-				}
-			}
-			if ch.rootfsDiskID != uuid.Nil && ch.rootfsBranch != "" {
-				if brErr := m.opts.Node.DeleteBranch(rbCtx, ch.rootfsDiskID, ch.rootfsBranch); brErr != nil && !errors.Is(brErr, disk.ErrNotFound) {
-					rbErr = errors.Join(rbErr, brErr)
-				}
-			}
-			if _, delErr := m.opts.ComputeStore.DeleteSandboxRecords(rbCtx, ch.sandboxID); delErr != nil && !errors.Is(delErr, computestore.ErrNotFound) {
-				rbErr = errors.Join(rbErr, delErr)
-			}
+			errMu.Lock()
+			rbErr = errors.Join(rbErr, e)
+			errMu.Unlock()
 		}
+
+		var rbWG sync.WaitGroup
+		for i := range prepared {
+			ch := &prepared[i]
+			rbWG.Go(func() {
+				if ch.inst != nil {
+					addErr(m.stopInstance(rbCtx, ch.inst))
+				} else if !ch.netOwnedByRestore && ch.netAlloc != nil && m.opts.Network != nil {
+					addErr(m.opts.Network.Release(rbCtx, *ch.netAlloc))
+				}
+				if ch.hasSpawnRec && ch.inst == nil && !ch.restoreStarted {
+					if relErr := m.opts.ComputeStore.Release(rbCtx, ch.spawnRec.SandboxInstanceUID); relErr != nil && !errors.Is(relErr, computestore.ErrNotFound) {
+						addErr(relErr)
+					}
+				}
+				if ch.wsDiskID != uuid.Nil && ch.wsBranch != "" {
+					if brErr := m.opts.Node.DeleteBranch(rbCtx, ch.wsDiskID, ch.wsBranch); brErr != nil && !errors.Is(brErr, disk.ErrNotFound) {
+						addErr(brErr)
+					}
+				}
+				if ch.rootfsDiskID != uuid.Nil && ch.rootfsBranch != "" {
+					if brErr := m.opts.Node.DeleteBranch(rbCtx, ch.rootfsDiskID, ch.rootfsBranch); brErr != nil && !errors.Is(brErr, disk.ErrNotFound) {
+						addErr(brErr)
+					}
+				}
+				if _, delErr := m.opts.ComputeStore.DeleteSandboxRecords(rbCtx, ch.sandboxID); delErr != nil && !errors.Is(delErr, computestore.ErrNotFound) {
+					addErr(delErr)
+				}
+			})
+		}
+		rbWG.Wait()
+
 		if implicitForkBase {
 			if snapErr := m.rollbackImplicitForkBase(rbCtx, fromSnapID, sourceInst, prevSourceSnapID, prevSourceDiffOK); snapErr != nil {
 				rbErr = errors.Join(rbErr, snapErr)
@@ -577,77 +733,143 @@ func (m *Manager) ForkSandbox(ctx context.Context, req ForkSandboxRequest) (Fork
 		return ForkSandboxResult{}, errors.Join(cause, rbErr)
 	}
 
-	for _, childID := range targetIDs {
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return rollbackAll(ctxErr)
-		}
+	maxConc := min(len(targetIDs), defaultForkConcurrency)
+	sem := make(chan struct{}, maxConc)
 
-		unlockChild := m.lockSandboxOp(childID)
-		shortSuffix := uuid.NewString()[:8]
-		childRootBranch := fmt.Sprintf("fork-%s-%s", childID, shortSuffix)
-		childWSBranch := fmt.Sprintf("fork-%s-%s", childID, shortSuffix)
+	prepErrs := make([]error, len(targetIDs))
+	var prepWG sync.WaitGroup
+	for i := range prepared {
+		ch := &prepared[i]
+		prepWG.Go(func() {
+			sem <- struct{}{}
+			defer func() { <-sem }()
 
-		if _, fErr := m.opts.Node.ForkBranch(ctx, leaf.RootFSDiskID, "", childRootBranch, leaf.RootFSCommitID); fErr != nil {
-			unlockChild()
-			return rollbackAll(fmt.Errorf("fork rootfs branch for %s: %w", childID, fErr))
-		}
-		if _, fErr := m.opts.Node.ForkBranch(ctx, leaf.WorkspaceDiskID, "", childWSBranch, leaf.WorkspaceCommitID); fErr != nil {
-			_ = m.opts.Node.DeleteBranch(context.WithoutCancel(ctx), leaf.RootFSDiskID, childRootBranch)
-			unlockChild()
-			return rollbackAll(fmt.Errorf("fork workspace branch for %s: %w", childID, fErr))
-		}
-
-		spawnRec, spawnErr := m.opts.ComputeStore.ReserveSpawnIntent(ctx, computestore.SpawnIntentRequest{
-			SandboxID:         childID,
-			RootFSDiskID:      leaf.RootFSDiskID,
-			RootFSBranch:      childRootBranch,
-			WorkspaceDiskID:   leaf.WorkspaceDiskID,
-			WorkspaceBranch:   childWSBranch,
-			OwnsRootFSDisk:    false,
-			OwnsWorkspaceDisk: false,
-			SourceSnapshotID:  fromSnapID,
-			ParentSandboxID:   parentSandboxID,
-		})
-		if spawnErr != nil {
-			_ = m.opts.Node.DeleteBranch(context.WithoutCancel(ctx), leaf.WorkspaceDiskID, childWSBranch)
-			_ = m.opts.Node.DeleteBranch(context.WithoutCancel(ctx), leaf.RootFSDiskID, childRootBranch)
-			unlockChild()
-			if errors.Is(spawnErr, computestore.ErrSandboxAlreadyActive) || errors.Is(spawnErr, computestore.ErrSandboxHibernated) {
-				return rollbackAll(fmt.Errorf("%w: %w", ErrAlreadyExists, spawnErr))
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				prepErrs[i] = ctxErr
+				return
 			}
-			return rollbackAll(fmt.Errorf("reserve fork spawn intent for %s: %w", childID, spawnErr))
-		}
 
-		childInst, runningRec, restoreErr := m.restoreSandboxFromSnapshot(ctx, restoreSandboxParams{
-			sandboxID:    childID,
-			rec:          spawnRec,
-			lineage:      lineage,
-			wsReadOnly:   wsReadOnly,
-			wsMountPoint: wsMountPoint,
-			onFailStore: func(rbCtx context.Context) error {
-				relErr := m.opts.ComputeStore.Release(rbCtx, spawnRec.SandboxInstanceUID)
-				if errors.Is(relErr, computestore.ErrNotFound) {
-					return nil
+			shortSuffix := uuid.NewString()[:8]
+			childRootBranch := fmt.Sprintf("fork-%s-%s", ch.sandboxID, shortSuffix)
+			childWSBranch := fmt.Sprintf("fork-%s-%s", ch.sandboxID, shortSuffix)
+
+			if _, fErr := m.opts.Node.ForkBranch(ctx, leaf.RootFSDiskID, "", childRootBranch, leaf.RootFSCommitID); fErr != nil {
+				prepErrs[i] = fmt.Errorf("fork rootfs branch for %s: %w", ch.sandboxID, fErr)
+				return
+			}
+			ch.rootfsBranch = childRootBranch
+
+			if _, fErr := m.opts.Node.ForkBranch(ctx, leaf.WorkspaceDiskID, "", childWSBranch, leaf.WorkspaceCommitID); fErr != nil {
+				prepErrs[i] = fmt.Errorf("fork workspace branch for %s: %w", ch.sandboxID, fErr)
+				return
+			}
+			ch.wsBranch = childWSBranch
+
+			spawnRec, spawnErr := m.opts.ComputeStore.ReserveSpawnIntent(ctx, computestore.SpawnIntentRequest{
+				SandboxID:         ch.sandboxID,
+				RootFSDiskID:      leaf.RootFSDiskID,
+				RootFSBranch:      childRootBranch,
+				WorkspaceDiskID:   leaf.WorkspaceDiskID,
+				WorkspaceBranch:   childWSBranch,
+				OwnsRootFSDisk:    false,
+				OwnsWorkspaceDisk: false,
+				SourceSnapshotID:  fromSnapID,
+				ParentSandboxID:   parentSandboxID,
+				NetworkMode:       netMode,
+				EgressPolicy:      netPolicy,
+			})
+			if spawnErr != nil {
+				if errors.Is(spawnErr, computestore.ErrSandboxAlreadyActive) || errors.Is(spawnErr, computestore.ErrSandboxHibernated) {
+					prepErrs[i] = fmt.Errorf("%w: %w", ErrAlreadyExists, spawnErr)
+				} else {
+					prepErrs[i] = fmt.Errorf("reserve fork spawn intent for %s: %w", ch.sandboxID, spawnErr)
 				}
-				return relErr
-			},
-		})
-		unlockChild()
-		if restoreErr != nil {
-			_ = m.opts.Node.DeleteBranch(context.WithoutCancel(ctx), leaf.WorkspaceDiskID, childWSBranch)
-			_ = m.opts.Node.DeleteBranch(context.WithoutCancel(ctx), leaf.RootFSDiskID, childRootBranch)
-			return rollbackAll(fmt.Errorf("restore forked sandbox %s: %w", childID, restoreErr))
-		}
+				return
+			}
+			ch.spawnRec = spawnRec
+			ch.hasSpawnRec = true
 
-		created = append(created, createdForkChild{
-			sandboxID:    childID,
-			inst:         childInst,
-			rootfsDiskID: leaf.RootFSDiskID,
-			rootfsBranch: childRootBranch,
-			wsDiskID:     leaf.WorkspaceDiskID,
-			wsBranch:     childWSBranch,
+			if netMode == NetworkModeEgress {
+				alloc, allocErr := m.opts.Network.Allocate(ctx, NetworkAllocateRequest{
+					SandboxID:          ch.sandboxID,
+					SandboxInstanceUID: spawnRec.SandboxInstanceUID,
+					JailerUID:          spawnRec.JailerUID,
+					JailerGID:          spawnRec.JailerGID,
+					EgressPolicy:       netPolicy,
+				})
+				if allocErr != nil {
+					prepErrs[i] = fmt.Errorf("allocate fork network for %s: %w", ch.sandboxID, allocErr)
+					return
+				}
+				allocCopy := alloc
+				ch.netAlloc = &allocCopy
+			}
 		})
-		results = append(results, infoFromRecord(runningRec))
+	}
+	prepWG.Wait()
+
+	if firstPrepErr := errors.Join(prepErrs...); firstPrepErr != nil {
+		return rollbackAll(firstPrepErr)
+	}
+
+	if netMode == NetworkModeEgress {
+		allocs := make([]NetworkAllocation, 0, len(prepared))
+		for i := range prepared {
+			if prepared[i].netAlloc != nil {
+				allocs = append(allocs, *prepared[i].netAlloc)
+			}
+		}
+		if len(allocs) > 0 {
+			if batchErr := m.opts.Network.BatchRegister(ctx, allocs); batchErr != nil {
+				return rollbackAll(fmt.Errorf("batch register fork network slots: %w", batchErr))
+			}
+		}
+	}
+
+	restoreErrs := make([]error, len(prepared))
+	var restoreWG sync.WaitGroup
+	for i := range prepared {
+		ch := &prepared[i]
+		ch.restoreStarted = true
+		ch.netOwnedByRestore = true
+		restoreWG.Go(func() {
+			sem <- struct{}{}
+			defer func() { <-sem }()
+
+			childInst, runningRec, restoreErr := m.restoreSandboxFromSnapshot(ctx, restoreSandboxParams{
+				sandboxID:       ch.sandboxID,
+				rec:             ch.spawnRec,
+				lineage:         lineage,
+				wsReadOnly:      wsReadOnly,
+				wsMountPoint:    wsMountPoint,
+				networkMode:     netMode,
+				egressPolicy:    netPolicy,
+				preAllocatedNet: ch.netAlloc,
+				onFailStore: func(rbCtx context.Context) error {
+					relErr := m.opts.ComputeStore.Release(rbCtx, ch.spawnRec.SandboxInstanceUID)
+					if errors.Is(relErr, computestore.ErrNotFound) {
+						return nil
+					}
+					return relErr
+				},
+			})
+			if restoreErr != nil {
+				restoreErrs[i] = fmt.Errorf("restore forked sandbox %s: %w", ch.sandboxID, restoreErr)
+				return
+			}
+			ch.inst = childInst
+			ch.runningRec = runningRec
+		})
+	}
+	restoreWG.Wait()
+
+	if firstRestoreErr := errors.Join(restoreErrs...); firstRestoreErr != nil {
+		return rollbackAll(firstRestoreErr)
+	}
+
+	results := make([]Info, len(prepared))
+	for i := range prepared {
+		results[i] = infoFromRecord(prepared[i].runningRec)
 	}
 
 	return ForkSandboxResult{

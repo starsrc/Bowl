@@ -47,6 +47,8 @@ type VMSpec struct {
 	TrackDirtyPages      bool
 	EnableEntropy        bool
 	GuestCID             uint32
+	NetworkInterface     *NetworkInterface
+	NetNSPath            string
 	CgroupCPUMax         string
 	CgroupMemoryMaxBytes uint64
 	CgroupPIDsMax        uint64
@@ -76,6 +78,8 @@ type RestoreSpec struct {
 	TrackDirtyPages      bool
 	ResumeVM             bool
 	DrivePatches         []DrivePatch
+	NetworkOverrides     []NetworkOverride
+	NetNSPath            string
 	PrepareUFFD          func(ctx context.Context, layout RestoreChrootLayout) error
 	CgroupCPUMax         string
 	CgroupMemoryMaxBytes uint64
@@ -255,6 +259,16 @@ func validateVMSpec(spec VMSpec) (string, error) {
 	if strings.ContainsAny(spec.CgroupCPUMax, "\x00\r\n") {
 		return "", fmt.Errorf("%w: cgroup cpu.max must not contain NUL or newline characters", ErrInvalidSpec)
 	}
+	if strings.TrimSpace(spec.NetNSPath) != "" {
+		if _, err := validateRequiredAbsPath("netns_path", spec.NetNSPath); err != nil {
+			return "", err
+		}
+	}
+	if spec.NetworkInterface != nil {
+		if _, err := validateNetworkInterface(*spec.NetworkInterface); err != nil {
+			return "", err
+		}
+	}
 	mountMode, err := NormalizeBaseMountMode(spec.BaseMountMode)
 	if err != nil {
 		return "", err
@@ -424,6 +438,16 @@ func validateRestoreSpec(spec RestoreSpec) (validatedRestoreSpec, error) {
 			return validatedRestoreSpec{}, err
 		}
 	}
+	if strings.TrimSpace(spec.NetNSPath) != "" {
+		if _, err := validateRequiredAbsPath("netns_path", spec.NetNSPath); err != nil {
+			return validatedRestoreSpec{}, err
+		}
+	}
+	for _, ov := range spec.NetworkOverrides {
+		if _, err := validateNetworkOverride(ov); err != nil {
+			return validatedRestoreSpec{}, err
+		}
+	}
 	return validatedRestoreSpec{mountMode: mountMode, memBackend: memBackend}, nil
 }
 
@@ -499,6 +523,7 @@ type jailerArgsInput struct {
 	cgroupCPUMax         string
 	cgroupMemoryMaxBytes uint64
 	cgroupPIDsMax        uint64
+	netnsPath            string
 	extraFirecrackerArgs []string
 }
 
@@ -535,9 +560,14 @@ func buildJailerArgsCore(in jailerArgsInput) ([]string, error) {
 		"--cgroup", "cpu.max=" + cpuMax,
 		"--cgroup", "memory.max=" + strconv.FormatUint(memMaxBytes, 10),
 		"--cgroup", "pids.max=" + strconv.FormatUint(pidsMax, 10),
+	}
+	if netnsPath := strings.TrimSpace(in.netnsPath); netnsPath != "" {
+		args = append(args, "--netns", filepath.Clean(netnsPath))
+	}
+	args = append(args,
 		"--",
 		"--api-sock", DefaultAPISocketChrootPath,
-	}
+	)
 	if len(in.extraFirecrackerArgs) > 0 {
 		args = append(args, in.extraFirecrackerArgs...)
 	}
@@ -560,6 +590,7 @@ func BuildJailerArgs(spec VMSpec) ([]string, error) {
 		cgroupCPUMax:         spec.CgroupCPUMax,
 		cgroupMemoryMaxBytes: spec.CgroupMemoryMaxBytes,
 		cgroupPIDsMax:        spec.CgroupPIDsMax,
+		netnsPath:            spec.NetNSPath,
 		extraFirecrackerArgs: spec.ExtraFirecrackerArgs,
 	})
 }
@@ -580,6 +611,7 @@ func BuildRestoreJailerArgs(spec RestoreSpec) ([]string, error) {
 		cgroupCPUMax:         spec.CgroupCPUMax,
 		cgroupMemoryMaxBytes: spec.CgroupMemoryMaxBytes,
 		cgroupPIDsMax:        spec.CgroupPIDsMax,
+		netnsPath:            spec.NetNSPath,
 		extraFirecrackerArgs: spec.ExtraFirecrackerArgs,
 	})
 }

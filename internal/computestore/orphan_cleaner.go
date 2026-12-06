@@ -36,6 +36,7 @@ type OSOrphanCleanerOptions struct {
 	VerifyPollInterval     time.Duration
 	KillPID                func(pid int) error
 	UblkCleaner            func(ctx context.Context, devID int32) error
+	TapCleaner             func(ctx context.Context, tapName string) error
 	SnapshotCleaner        func(ctx context.Context, rec SnapshotRecord) error
 }
 
@@ -47,6 +48,7 @@ type OSOrphanCleaner struct {
 	verifyPollInterval     time.Duration
 	killPID                func(pid int) error
 	ublkCleaner            func(ctx context.Context, devID int32) error
+	tapCleaner             func(ctx context.Context, tapName string) error
 	snapshotCleaner        func(ctx context.Context, rec SnapshotRecord) error
 }
 
@@ -83,6 +85,7 @@ func NewOSOrphanCleaner(opts OSOrphanCleanerOptions) *OSOrphanCleaner {
 		verifyPollInterval:     pollInterval,
 		killPID:                killPID,
 		ublkCleaner:            opts.UblkCleaner,
+		tapCleaner:             opts.TapCleaner,
 		snapshotCleaner:        opts.SnapshotCleaner,
 	}
 }
@@ -193,6 +196,12 @@ func (c *OSOrphanCleaner) CleanOrphan(ctx context.Context, rec SandboxRecord) er
 	if rec.UblkDevID != nil && c.ublkCleaner != nil {
 		if err := c.ublkCleaner(ctx, *rec.UblkDevID); err != nil {
 			return fmt.Errorf("clean orphan ublk device %d: %w", *rec.UblkDevID, err)
+		}
+	}
+
+	if tapName := strings.TrimSpace(rec.TapName); tapName != "" && c.tapCleaner != nil {
+		if err := c.tapCleaner(ctx, tapName); err != nil {
+			return fmt.Errorf("clean orphan tap %q: %w", tapName, err)
 		}
 	}
 

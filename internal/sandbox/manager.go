@@ -56,6 +56,9 @@ type activeSandbox struct {
 	jailerGID       uint32
 	vcpus           int
 	memSizeMiB      int
+	networkMode     NetworkMode
+	egressPolicy    *EgressPolicy
+	networkAlloc    *NetworkAllocation
 	blkDev          *blk.Device
 	pager           pagerHandle
 	pinnedSnapshots []string
@@ -403,6 +406,10 @@ func (m *Manager) CreateSandbox(ctx context.Context, req CreateSandboxRequest) (
 	if sandboxID == "" {
 		return Info{}, fmt.Errorf("%w: sandbox_id must not be empty", ErrInvalidRequest)
 	}
+	netMode, netPolicy, netErr := m.validateCreateNetwork(req.NetworkMode, req.EgressPolicy)
+	if netErr != nil {
+		return Info{}, netErr
+	}
 
 	unlock := m.lockSandboxOp(sandboxID)
 	defer unlock()
@@ -490,6 +497,8 @@ func (m *Manager) CreateSandbox(ctx context.Context, req CreateSandboxRequest) (
 		WorkspaceBranch:   wsBranch,
 		OwnsRootFSDisk:    ownsRootFS,
 		OwnsWorkspaceDisk: ownsWS,
+		NetworkMode:       netMode,
+		EgressPolicy:      netPolicy,
 	})
 	if err != nil {
 		if errors.Is(err, computestore.ErrSandboxAlreadyActive) || errors.Is(err, computestore.ErrSandboxHibernated) {
@@ -530,19 +539,64 @@ func (m *Manager) CreateSandbox(ctx context.Context, req CreateSandboxRequest) (
 	ublkDevID := int32(blkInfo.DeviceID)
 
 	vmSpec := m.buildVMSpec(req, sandboxID, rec.JailerUID, rec.JailerGID, blkInfo.DevicePath)
+	var netAlloc *NetworkAllocation
+	spawnUpdate := computestore.SpawnResourcesUpdate{
+		UblkDevID:    &ublkDevID,
+		NetworkMode:  netMode,
+		EgressPolicy: netPolicy,
+	}
+	if netMode == NetworkModeEgress {
+		alloc, allocErr := m.opts.Network.Allocate(ctx, NetworkAllocateRequest{
+			SandboxID:          sandboxID,
+			SandboxInstanceUID: rec.SandboxInstanceUID,
+			JailerUID:          rec.JailerUID,
+			JailerGID:          rec.JailerGID,
+			EgressPolicy:       netPolicy,
+		})
+		if allocErr != nil {
+			return failCreate(fmt.Errorf("allocate sandbox network: %w", allocErr))
+		}
+		allocCopy := alloc
+		netAlloc = &allocCopy
+		pushRollback(func(rbCtx context.Context) error {
+			if vmStopFailed {
+				return nil
+			}
+			relErr := m.opts.Network.Release(rbCtx, allocCopy)
+			if relErr != nil {
+				resourceCleanupFailed = true
+			}
+			return relErr
+		})
+		vmSpec.NetNSPath = m.opts.Network.NetNSPath()
+		vmSpec.NetworkInterface = &firecracker.NetworkInterface{
+			IfaceID:     firecracker.DefaultNetworkIfaceID,
+			HostDevName: allocCopy.TapName,
+			GuestMAC:    allocCopy.GuestMAC,
+		}
+		spawnUpdate.SlotIPv4 = allocCopy.SlotIPv4
+		spawnUpdate.SlotIPv6 = allocCopy.SlotIPv6
+		spawnUpdate.TapName = allocCopy.TapName
+		spawnUpdate.GuestMAC = allocCopy.GuestMAC
+		spawnUpdate.NetworkGeneration = allocCopy.Generation
+	}
+
 	layout, err := firecracker.ComputeChrootLayout(vmSpec, m.opts.CgroupRoot)
 	if err != nil {
 		return failCreate(fmt.Errorf("compute chroot layout: %w", err))
 	}
+	spawnUpdate.CgroupPath = layout.RelativeCgroupPath
+	spawnUpdate.ChrootDir = layout.ChrootDir
+	spawnUpdate.VsockUDSPath = layout.HostVsockUDSPath
 
-	rec, err = m.opts.ComputeStore.UpdateSpawnResources(ctx, rec.SandboxInstanceUID, computestore.SpawnResourcesUpdate{
-		CgroupPath:   layout.RelativeCgroupPath,
-		ChrootDir:    layout.ChrootDir,
-		UblkDevID:    &ublkDevID,
-		VsockUDSPath: layout.HostVsockUDSPath,
-	})
+	rec, err = m.opts.ComputeStore.UpdateSpawnResources(ctx, rec.SandboxInstanceUID, spawnUpdate)
 	if err != nil {
 		return failCreate(fmt.Errorf("persist pre-exec spawn resources: %w", err))
+	}
+	if netAlloc != nil {
+		if regErr := m.opts.Network.BatchRegister(ctx, []NetworkAllocation{*netAlloc}); regErr != nil {
+			return failCreate(fmt.Errorf("register sandbox network slot: %w", regErr))
+		}
 	}
 
 	wsSecret, err := randomSecret(32)
@@ -678,6 +732,9 @@ func (m *Manager) CreateSandbox(ctx context.Context, req CreateSandboxRequest) (
 		jailerGID:         runningRec.JailerGID,
 		vcpus:             vmSpec.VCPUs,
 		memSizeMiB:        vmSpec.MemSizeMiB,
+		networkMode:       netMode,
+		egressPolicy:      netPolicy.Clone(),
+		networkAlloc:      netAlloc,
 		blkDev:            blkDev,
 		procWaitSem:       make(chan struct{}, m.opts.MaxProcWaitsPerVM),
 		stopWatchCh:       make(chan struct{}),
@@ -915,6 +972,7 @@ func (m *Manager) watchVMExit(inst *activeSandbox) {
 		vmStopErr error
 		wsErr     error
 		blkErr    error
+		netErr    error
 		markErr   error
 	)
 	if inst.guest != nil {
@@ -927,13 +985,16 @@ func (m *Manager) watchVMExit(inst *activeSandbox) {
 	}
 	wsErr = shutdownWSChan(cleanCtx, inst.wsServer, inst.wsListener, inst.wsServeDone)
 	pagerErr := m.releaseInstancePager(inst)
-	if vmStopErr == nil && inst.blkDev != nil {
-		blkErr = callWithRecover("detach ublk "+inst.sandboxID, func() error {
-			return inst.blkDev.Detach(cleanCtx, true)
-		})
+	if vmStopErr == nil {
+		if inst.blkDev != nil {
+			blkErr = callWithRecover("detach ublk "+inst.sandboxID, func() error {
+				return inst.blkDev.Detach(cleanCtx, true)
+			})
+		}
+		netErr = m.releaseInstanceNetwork(cleanCtx, inst)
 	}
 
-	if errs := errors.Join(guestErr, vmStopErr, wsErr, pagerErr, blkErr); errs != nil {
+	if errs := errors.Join(guestErr, vmStopErr, wsErr, pagerErr, blkErr, netErr); errs != nil {
 		m.logger.Warn("unexpected vm exit cleanup failed",
 			"sandbox_id", inst.sandboxID,
 			"instance_uid", inst.instanceUID.String(),
@@ -942,7 +1003,7 @@ func (m *Manager) watchVMExit(inst *activeSandbox) {
 	}
 
 	succeeded := false
-	if vmStopErr == nil && blkErr == nil {
+	if vmStopErr == nil && blkErr == nil && netErr == nil {
 		_, mErr := m.opts.ComputeStore.MarkFailed(cleanCtx, inst.instanceUID, reason)
 		if mErr != nil && !errors.Is(mErr, computestore.ErrInvalidStateTransition) && !errors.Is(mErr, computestore.ErrNotFound) {
 			markErr = mErr
@@ -970,7 +1031,19 @@ func (m *Manager) GetSandbox(ctx context.Context, sandboxID string) (Info, error
 		}
 		return Info{}, err
 	}
-	return infoFromRecord(rec), nil
+	info := infoFromRecord(rec)
+	if info.NetworkMode == NetworkModeEgress && rec.State.IsActive() && m.opts.Network != nil {
+		if stats, sErr := m.opts.Network.GetDenialStats(ctx, rec.SandboxInstanceUID); sErr == nil {
+			info.NetworkDenials = stats.Clone()
+		} else {
+			m.logger.Debug("fetch sandbox network denial stats failed",
+				"sandbox_id", rec.SandboxID,
+				"instance_uid", rec.SandboxInstanceUID.String(),
+				"error", sErr,
+			)
+		}
+	}
+	return info, nil
 }
 
 func (m *Manager) ListSandboxes(ctx context.Context) ([]Info, error) {
@@ -1045,23 +1118,27 @@ func (m *Manager) stopInstance(ctx context.Context, inst *activeSandbox) error {
 
 	var (
 		blkErr  error
+		netErr  error
 		markErr error
 	)
-	if vmStopped && inst.blkDev != nil {
-		blkErr = callWithRecover("detach ublk "+inst.sandboxID, func() error {
-			return inst.blkDev.Detach(cleanCtx, false)
-		})
+	if vmStopped {
+		if inst.blkDev != nil {
+			blkErr = callWithRecover("detach ublk "+inst.sandboxID, func() error {
+				return inst.blkDev.Detach(cleanCtx, false)
+			})
+		}
+		netErr = m.releaseInstanceNetwork(cleanCtx, inst)
 	}
-	if vmStopped && blkErr == nil {
+	if vmStopped && blkErr == nil && netErr == nil {
 		if _, mErr := m.opts.ComputeStore.MarkStopped(cleanCtx, inst.instanceUID); mErr != nil && !errors.Is(mErr, computestore.ErrInvalidStateTransition) && !errors.Is(mErr, computestore.ErrNotFound) {
 			markErr = mErr
 		}
 	}
 
-	succeeded := vmStopped && blkErr == nil && markErr == nil
+	succeeded := vmStopped && blkErr == nil && netErr == nil && markErr == nil
 	m.finishTeardown(inst, succeeded)
 
-	return errors.Join(vmErr, wsErr, pagerErr, blkErr, markErr)
+	return errors.Join(vmErr, wsErr, pagerErr, blkErr, netErr, markErr)
 }
 
 func (m *Manager) stopVMOnly(ctx context.Context, inst *activeSandbox) (bool, error) {
@@ -1289,6 +1366,7 @@ func (m *Manager) StopAll(ctx context.Context) error {
 			}
 			var (
 				blkErr  error
+				netErr  error
 				markErr error
 			)
 			if inst.blkDev != nil {
@@ -1297,13 +1375,15 @@ func (m *Manager) StopAll(ctx context.Context) error {
 				})
 				recordErr(blkErr)
 			}
-			if blkErr == nil {
+			netErr = m.releaseInstanceNetwork(cleanCtx, inst)
+			recordErr(netErr)
+			if blkErr == nil && netErr == nil {
 				if _, mErr := m.opts.ComputeStore.MarkStopped(cleanCtx, inst.instanceUID); mErr != nil && !errors.Is(mErr, computestore.ErrInvalidStateTransition) && !errors.Is(mErr, computestore.ErrNotFound) {
 					markErr = mErr
 					recordErr(markErr)
 				}
 			}
-			m.finishTeardown(inst, blkErr == nil && markErr == nil)
+			m.finishTeardown(inst, blkErr == nil && netErr == nil && markErr == nil)
 		})
 	}
 	blkWG.Wait()

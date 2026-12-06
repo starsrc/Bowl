@@ -417,8 +417,17 @@ func toConnectError(err error, env []string, stdin []byte) error {
 		return connect.NewError(connect.CodeCanceled, context.Canceled)
 	case errors.Is(err, context.DeadlineExceeded):
 		return connect.NewError(connect.CodeDeadlineExceeded, context.DeadlineExceeded)
-	case errors.Is(err, sandbox.ErrInvalidRequest), errors.Is(err, computestore.ErrInvalidRequest), errors.Is(err, disk.ErrInvalid):
+	case errors.Is(err, sandbox.ErrInvalidRequest),
+		errors.Is(err, sandbox.ErrInvalidNetworkMode),
+		errors.Is(err, computestore.ErrInvalidRequest),
+		errors.Is(err, disk.ErrInvalid):
 		return connect.NewError(connect.CodeInvalidArgument, safeErr)
+	case errors.Is(err, sandbox.ErrNetworkDisabled):
+		return connect.NewError(connect.CodeFailedPrecondition, fmt.Errorf("sandbox egress network is disabled; set BOWL_COMPUTE_NETWORK_ENABLED=true and verify bowld egress health: %s", cleanMsg))
+	case errors.Is(err, sandbox.ErrNetworkUnavailable):
+		return connect.NewError(connect.CodeFailedPrecondition, fmt.Errorf("sandbox egress network is unavailable; verify bowld egress health (BOWL_COMPUTE_NETWORK_ENABLED=true): %s", cleanMsg))
+	case errors.Is(err, sandbox.ErrNetworkModeToggleForbidden):
+		return connect.NewError(connect.CodeFailedPrecondition, safeErr)
 	case errors.Is(err, sandbox.ErrAlreadyExists),
 		errors.Is(err, computestore.ErrSandboxAlreadyActive),
 		errors.Is(err, computestore.ErrSnapshotAlreadyExists),

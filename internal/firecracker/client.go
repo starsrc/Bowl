@@ -14,6 +14,8 @@ import (
 )
 
 const (
+	DefaultNetworkIfaceID = "eth0"
+
 	ActionInstanceStart  = "InstanceStart"
 	ActionSendCtrlAltDel = "SendCtrlAltDel"
 
@@ -29,6 +31,7 @@ const (
 	defaultClientTimeout   = 10 * time.Second
 	maxAPIErrorBodyBytes   = 64 * 1024
 	maxAPIResponseBodySize = 1 << 20
+	maxHostDevNameLen      = 15
 )
 
 type APIError struct {
@@ -87,6 +90,30 @@ type Vsock struct {
 	UDSPath  string `json:"uds_path"`
 }
 
+type TokenBucket struct {
+	Size         int64 `json:"size"`
+	OneTimeBurst int64 `json:"one_time_burst,omitempty"`
+	RefillTime   int64 `json:"refill_time"`
+}
+
+type RateLimiter struct {
+	Bandwidth *TokenBucket `json:"bandwidth,omitempty"`
+	Ops       *TokenBucket `json:"ops,omitempty"`
+}
+
+type NetworkInterface struct {
+	IfaceID       string       `json:"iface_id"`
+	HostDevName   string       `json:"host_dev_name"`
+	GuestMAC      string       `json:"guest_mac,omitempty"`
+	RxRateLimiter *RateLimiter `json:"rx_rate_limiter,omitempty"`
+	TxRateLimiter *RateLimiter `json:"tx_rate_limiter,omitempty"`
+}
+
+type NetworkOverride struct {
+	IfaceID     string `json:"iface_id"`
+	HostDevName string `json:"host_dev_name"`
+}
+
 type SnapshotCreateParams struct {
 	SnapshotType string `json:"snapshot_type"`
 	SnapshotPath string `json:"snapshot_path"`
@@ -99,11 +126,12 @@ type MemBackend struct {
 }
 
 type SnapshotLoadParams struct {
-	SnapshotPath    string     `json:"snapshot_path"`
-	MemBackend      MemBackend `json:"mem_backend"`
-	TrackDirtyPages bool       `json:"track_dirty_pages"`
-	ResumeVM        bool       `json:"resume_vm"`
-	SharedMemory    bool       `json:"-"`
+	SnapshotPath     string            `json:"snapshot_path"`
+	MemBackend       MemBackend        `json:"mem_backend"`
+	TrackDirtyPages  bool              `json:"track_dirty_pages"`
+	ResumeVM         bool              `json:"resume_vm"`
+	NetworkOverrides []NetworkOverride `json:"network_overrides,omitempty"`
+	SharedMemory     bool              `json:"-"`
 }
 
 type DrivePatch struct {
@@ -262,6 +290,67 @@ func (c *Client) PutVsock(ctx context.Context, vsock Vsock) error {
 	return c.doJSON(ctx, http.MethodPut, "/vsock", vsock, nil)
 }
 
+func validateHostDevName(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || len(trimmed) > maxHostDevNameLen {
+		return "", fmt.Errorf("%w: host_dev_name %q must be 1..%d bytes", ErrInvalidSpec, raw, maxHostDevNameLen)
+	}
+	if strings.ContainsAny(trimmed, "/ \t\r\n\x00") {
+		return "", fmt.Errorf("%w: host_dev_name %q contains invalid characters", ErrInvalidSpec, raw)
+	}
+	if containsVhostUserToken(trimmed) {
+		return "", fmt.Errorf("%w: host_dev_name %q", ErrForbiddenVhostUser, raw)
+	}
+	return trimmed, nil
+}
+
+func validateNetworkInterface(iface NetworkInterface) (NetworkInterface, error) {
+	if err := validateDeviceID("network interface", iface.IfaceID); err != nil {
+		return NetworkInterface{}, err
+	}
+	hostDev, err := validateHostDevName(iface.HostDevName)
+	if err != nil {
+		return NetworkInterface{}, err
+	}
+	guestMAC := strings.TrimSpace(iface.GuestMAC)
+	if guestMAC != "" {
+		hw, macErr := net.ParseMAC(guestMAC)
+		if macErr != nil || len(hw) != 6 {
+			return NetworkInterface{}, fmt.Errorf("%w: invalid guest_mac %q", ErrInvalidSpec, iface.GuestMAC)
+		}
+		guestMAC = hw.String()
+	}
+	return NetworkInterface{
+		IfaceID:       iface.IfaceID,
+		HostDevName:   hostDev,
+		GuestMAC:      guestMAC,
+		RxRateLimiter: iface.RxRateLimiter,
+		TxRateLimiter: iface.TxRateLimiter,
+	}, nil
+}
+
+func validateNetworkOverride(ov NetworkOverride) (NetworkOverride, error) {
+	if err := validateDeviceID("network override", ov.IfaceID); err != nil {
+		return NetworkOverride{}, err
+	}
+	hostDev, err := validateHostDevName(ov.HostDevName)
+	if err != nil {
+		return NetworkOverride{}, err
+	}
+	return NetworkOverride{
+		IfaceID:     ov.IfaceID,
+		HostDevName: hostDev,
+	}, nil
+}
+
+func (c *Client) PutNetworkInterface(ctx context.Context, iface NetworkInterface) error {
+	validated, err := validateNetworkInterface(iface)
+	if err != nil {
+		return err
+	}
+	return c.doJSON(ctx, http.MethodPut, "/network-interfaces/"+url.PathEscape(validated.IfaceID), validated, nil)
+}
+
 func (c *Client) PutAction(ctx context.Context, actionType string) error {
 	switch actionType {
 	case ActionInstanceStart, ActionSendCtrlAltDel:
@@ -338,14 +427,26 @@ func (c *Client) PutSnapshotLoad(ctx context.Context, params SnapshotLoadParams)
 	if err != nil {
 		return err
 	}
+	var overrides []NetworkOverride
+	if len(params.NetworkOverrides) > 0 {
+		overrides = make([]NetworkOverride, 0, len(params.NetworkOverrides))
+		for _, ov := range params.NetworkOverrides {
+			validOv, ovErr := validateNetworkOverride(ov)
+			if ovErr != nil {
+				return ovErr
+			}
+			overrides = append(overrides, validOv)
+		}
+	}
 	return c.doJSON(ctx, http.MethodPut, "/snapshot/load", SnapshotLoadParams{
 		SnapshotPath: snapPath,
 		MemBackend: MemBackend{
 			BackendType: params.MemBackend.BackendType,
 			BackendPath: backendPath,
 		},
-		TrackDirtyPages: params.TrackDirtyPages,
-		ResumeVM:        params.ResumeVM,
+		TrackDirtyPages:  params.TrackDirtyPages,
+		ResumeVM:         params.ResumeVM,
+		NetworkOverrides: overrides,
 	}, nil)
 }
 

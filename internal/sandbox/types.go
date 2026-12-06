@@ -83,6 +83,7 @@ type ManagerOptions struct {
 	AutoCheckpoint           bool
 	SocketChown              func(path string, uid, gid int) error
 	UFFDListenerFactory      func(socketPath string) (uffd.Listener, error)
+	Network                  NetworkController
 	Logger                   *slog.Logger
 	Now                      func() time.Time
 }
@@ -100,6 +101,8 @@ type CreateSandboxRequest struct {
 	WorkspaceMountPoint string
 	VCPUs               int
 	MemSizeMiB          int
+	NetworkMode         NetworkMode
+	EgressPolicy        *EgressPolicy
 }
 
 type DeleteSandboxRequest struct {
@@ -124,6 +127,14 @@ type Info struct {
 	JailerGID           uint32
 	UblkDevID           *int32
 	VMPID               int
+	NetworkMode         NetworkMode
+	SlotIPv4            string
+	SlotIPv6            string
+	TapName             string
+	GuestMAC            string
+	NetworkGeneration   uint64
+	EgressPolicy        *EgressPolicy
+	NetworkDenials      *NetworkDenialStats
 	CreatedAt           time.Time
 	UpdatedAt           time.Time
 	LastError           string
@@ -180,6 +191,13 @@ type SnapshotInfo struct {
 	VCPUs              int
 	BaseMountMode      string
 	CPUTemplate        string
+	NetworkMode        NetworkMode
+	SlotIPv4           string
+	SlotIPv6           string
+	TapName            string
+	GuestMAC           string
+	NetworkGeneration  uint64
+	EgressPolicy       *EgressPolicy
 	ChildRefCount      int64
 	CreatedAt          time.Time
 	UpdatedAt          time.Time
@@ -200,6 +218,8 @@ type ForkSandboxRequest struct {
 	Count            int
 	Prefix           string
 	TargetSandboxIDs []string
+	NetworkMode      NetworkMode
+	EgressPolicy     *EgressPolicy
 }
 
 type ForkSandboxResult struct {
@@ -325,6 +345,13 @@ func infoFromRecord(rec computestore.SandboxRecord) Info {
 		JailerGID:           rec.JailerGID,
 		UblkDevID:           ublkCopy,
 		VMPID:               rec.VMPID,
+		NetworkMode:         effectiveNetworkMode(rec.NetworkMode),
+		SlotIPv4:            rec.SlotIPv4,
+		SlotIPv6:            rec.SlotIPv6,
+		TapName:             rec.TapName,
+		GuestMAC:            rec.GuestMAC,
+		NetworkGeneration:   rec.NetworkGeneration,
+		EgressPolicy:        rec.EgressPolicy.Clone(),
 		CreatedAt:           rec.CreatedAt,
 		UpdatedAt:           rec.UpdatedAt,
 		LastError:           rec.LastError,
@@ -353,6 +380,13 @@ func snapshotInfoFromRecord(rec computestore.SnapshotRecord) SnapshotInfo {
 		VCPUs:              rec.VCPUs,
 		BaseMountMode:      rec.BaseMountMode,
 		CPUTemplate:        rec.CPUTemplate,
+		NetworkMode:        effectiveNetworkMode(rec.NetworkMode),
+		SlotIPv4:           rec.SlotIPv4,
+		SlotIPv6:           rec.SlotIPv6,
+		TapName:            rec.TapName,
+		GuestMAC:           rec.GuestMAC,
+		NetworkGeneration:  rec.NetworkGeneration,
+		EgressPolicy:       rec.EgressPolicy.Clone(),
 		ChildRefCount:      rec.ChildRefCount,
 		CreatedAt:          rec.CreatedAt,
 		UpdatedAt:          rec.UpdatedAt,

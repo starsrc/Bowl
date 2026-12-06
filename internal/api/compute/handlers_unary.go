@@ -76,6 +76,7 @@ func toProtoSandbox(info sandbox.Info) *computev1.Sandbox {
 		HibernateSnapshotId: info.HibernateSnapshotID,
 		SourceSnapshotId:    info.SourceSnapshotID,
 		ParentSandboxId:     info.ParentSandboxID,
+		Network:             toProtoNetworkStatus(info),
 	}
 	if info.UblkDevID != nil {
 		v := *info.UblkDevID
@@ -109,6 +110,8 @@ func toProtoSnapshot(info sandbox.SnapshotInfo) *computev1.Snapshot {
 		Vcpus:              uint32(max(info.VCPUs, 0)),
 		ChildRefCount:      info.ChildRefCount,
 		LastError:          SanitizeText(info.LastError, nil, nil),
+		NetworkMode:        toProtoNetworkMode(info.NetworkMode),
+		EgressPolicy:       toProtoEgressPolicy(info.EgressPolicy),
 	}
 	if !info.CreatedAt.IsZero() {
 		pb.CreatedAt = timestamppb.New(info.CreatedAt.UTC())
@@ -202,6 +205,17 @@ func (s *Server) CreateSandbox(
 	if err != nil {
 		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("invalid workspace_disk_id"))
 	}
+	netMode, err := fromProtoNetworkMode(req.Msg.GetNetworkMode())
+	if err != nil {
+		return nil, toConnectError(err, nil, nil)
+	}
+	egressPolicy, err := fromProtoEgressPolicy(req.Msg.GetEgressPolicy())
+	if err != nil {
+		return nil, toConnectError(err, nil, nil)
+	}
+	if req.Msg.GetEgressPolicy() != nil && netMode != sandbox.NetworkModeEgress {
+		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("egress_policy is only allowed when network_mode is egress"))
+	}
 
 	info, err := backend.CreateSandbox(ctx, sandbox.CreateSandboxRequest{
 		SandboxID:           req.Msg.GetSandboxId(),
@@ -216,6 +230,8 @@ func (s *Server) CreateSandbox(
 		WorkspaceMountPoint: req.Msg.GetWorkspaceMountPoint(),
 		VCPUs:               int(req.Msg.GetVcpus()),
 		MemSizeMiB:          int(req.Msg.GetMemSizeMib()),
+		NetworkMode:         netMode,
+		EgressPolicy:        egressPolicy,
 	})
 	if err != nil {
 		return nil, toConnectError(err, nil, nil)

@@ -24,25 +24,27 @@ const (
 )
 
 type snapshotJSON struct {
-	SnapshotID         string `json:"snapshot_id"`
-	ParentSnapshotID   string `json:"parent_snapshot_id,omitempty"`
-	SandboxID          string `json:"sandbox_id"`
-	SandboxInstanceUID string `json:"sandbox_instance_uid,omitempty"`
-	Kind               string `json:"kind"`
-	MemMode            string `json:"mem_mode"`
-	State              string `json:"state"`
-	RootFSDiskID       string `json:"rootfs_disk_id,omitempty"`
-	RootFSBranch       string `json:"rootfs_branch,omitempty"`
-	RootFSCommitID     string `json:"rootfs_commit_id,omitempty"`
-	WorkspaceDiskID    string `json:"workspace_disk_id,omitempty"`
-	WorkspaceBranch    string `json:"workspace_branch,omitempty"`
-	WorkspaceCommitID  string `json:"workspace_commit_id,omitempty"`
-	MemSizeMiB         uint32 `json:"mem_size_mib,omitempty"`
-	VCPUs              uint32 `json:"vcpus,omitempty"`
-	ChildRefCount      int64  `json:"child_ref_count"`
-	CreatedAt          string `json:"created_at,omitempty"`
-	UpdatedAt          string `json:"updated_at,omitempty"`
-	LastError          string `json:"last_error,omitempty"`
+	SnapshotID         string            `json:"snapshot_id"`
+	ParentSnapshotID   string            `json:"parent_snapshot_id,omitempty"`
+	SandboxID          string            `json:"sandbox_id"`
+	SandboxInstanceUID string            `json:"sandbox_instance_uid,omitempty"`
+	Kind               string            `json:"kind"`
+	MemMode            string            `json:"mem_mode"`
+	State              string            `json:"state"`
+	RootFSDiskID       string            `json:"rootfs_disk_id,omitempty"`
+	RootFSBranch       string            `json:"rootfs_branch,omitempty"`
+	RootFSCommitID     string            `json:"rootfs_commit_id,omitempty"`
+	WorkspaceDiskID    string            `json:"workspace_disk_id,omitempty"`
+	WorkspaceBranch    string            `json:"workspace_branch,omitempty"`
+	WorkspaceCommitID  string            `json:"workspace_commit_id,omitempty"`
+	MemSizeMiB         uint32            `json:"mem_size_mib,omitempty"`
+	VCPUs              uint32            `json:"vcpus,omitempty"`
+	ChildRefCount      int64             `json:"child_ref_count"`
+	CreatedAt          string            `json:"created_at,omitempty"`
+	UpdatedAt          string            `json:"updated_at,omitempty"`
+	LastError          string            `json:"last_error,omitempty"`
+	NetworkMode        string            `json:"network_mode,omitempty"`
+	EgressPolicy       *egressPolicyJSON `json:"egress_policy,omitempty"`
 }
 
 type snapshotListJSON struct {
@@ -209,6 +211,8 @@ func toSnapshotJSON(s *computev1.Snapshot) snapshotJSON {
 		CreatedAt:          createdAt,
 		UpdatedAt:          updatedAt,
 		LastError:          s.GetLastError(),
+		NetworkMode:        networkModeLabel(s.GetNetworkMode()),
+		EgressPolicy:       toEgressPolicyJSON(s.GetEgressPolicy()),
 	}
 }
 
@@ -222,6 +226,9 @@ func printSnapshotDetail(w io.Writer, s *computev1.Snapshot) {
 	fmt.Fprintf(w, "Kind:           %s\n", sj.Kind)
 	fmt.Fprintf(w, "Mem Mode:       %s\n", sj.MemMode)
 	fmt.Fprintf(w, "State:          %s\n", sj.State)
+	if sj.NetworkMode != "" {
+		fmt.Fprintf(w, "Network Mode:   %s\n", sj.NetworkMode)
+	}
 	if sj.RootFSCommitID != "" {
 		fmt.Fprintf(w, "RootFS Commit:  %s (disk=%s branch=%s)\n", sj.RootFSCommitID, sj.RootFSDiskID, sj.RootFSBranch)
 	}
@@ -510,6 +517,7 @@ func newSandboxForkCmd(rt *cliRuntime, rootOpts *rootOptions) *cobra.Command {
 		prefix       string
 		fromSnapshot string
 		label        string
+		netFlags     sandboxNetworkFlags
 	)
 
 	cmd := &cobra.Command{
@@ -544,6 +552,10 @@ func newSandboxForkCmd(rt *cliRuntime, rootOpts *rootOptions) *cobra.Command {
 			} else if count == 0 || count > maxForkCount {
 				return usageExitErr(fmt.Errorf("invalid --count %d: must be in [1, %d]", count, maxForkCount), false)
 			}
+			networkMode, egressPolicy, err := netFlags.build(flags, true)
+			if err != nil {
+				return usageExitErr(err, false)
+			}
 
 			return executeForkSandbox(rt, rootOpts, cmd, &computev1.ForkSandboxRequest{
 				SourceSandboxId:  sourceID,
@@ -552,6 +564,8 @@ func newSandboxForkCmd(rt *cliRuntime, rootOpts *rootOptions) *cobra.Command {
 				TargetSandboxIds: targets,
 				FromSnapshotId:   fromSnapshot,
 				Label:            label,
+				NetworkMode:      networkMode,
+				EgressPolicy:     egressPolicy,
 			})
 		},
 	}
@@ -562,6 +576,7 @@ func newSandboxForkCmd(rt *cliRuntime, rootOpts *rootOptions) *cobra.Command {
 	flags.StringVar(&prefix, "prefix", "", "Prefix for generated forked sandbox IDs")
 	flags.StringVar(&fromSnapshot, "from-snapshot", "", "Existing ready snapshot ID to fork from")
 	flags.StringVar(&label, "label", "", "Optional label for the fork base snapshot")
+	netFlags.bindFlags(flags, "")
 	return cmd
 }
 
@@ -572,6 +587,7 @@ func newSandboxForkManyCmd(rt *cliRuntime, rootOpts *rootOptions) *cobra.Command
 		targets      []string
 		fromSnapshot string
 		label        string
+		netFlags     sandboxNetworkFlags
 	)
 
 	cmd := &cobra.Command{
@@ -610,6 +626,10 @@ func newSandboxForkManyCmd(rt *cliRuntime, rootOpts *rootOptions) *cobra.Command
 			if len(targets) > 0 && count > 0 && count != uint32(len(targets)) {
 				return usageExitErr(fmt.Errorf("--count (%d) must match --targets length (%d)", count, len(targets)), false)
 			}
+			networkMode, egressPolicy, err := netFlags.build(cmd.Flags(), true)
+			if err != nil {
+				return usageExitErr(err, false)
+			}
 
 			return executeForkSandbox(rt, rootOpts, cmd, &computev1.ForkSandboxRequest{
 				SourceSandboxId:  sourceID,
@@ -618,6 +638,8 @@ func newSandboxForkManyCmd(rt *cliRuntime, rootOpts *rootOptions) *cobra.Command
 				TargetSandboxIds: targets,
 				FromSnapshotId:   fromSnapshot,
 				Label:            label,
+				NetworkMode:      networkMode,
+				EgressPolicy:     egressPolicy,
 			})
 		},
 	}
@@ -628,6 +650,7 @@ func newSandboxForkManyCmd(rt *cliRuntime, rootOpts *rootOptions) *cobra.Command
 	flags.StringSliceVar(&targets, "targets", nil, "Comma-separated or repeatable explicit target sandbox IDs")
 	flags.StringVar(&fromSnapshot, "from-snapshot", "", "Existing ready snapshot ID to fork from")
 	flags.StringVar(&label, "label", "", "Optional label for the fork base snapshot")
+	netFlags.bindFlags(flags, "")
 	return cmd
 }
 

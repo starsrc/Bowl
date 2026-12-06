@@ -22,6 +22,9 @@ type BootstrapConfig struct {
 	OverlayMountDir   string
 	PivotRoot         bool
 	OldRootDir        string
+	SkipNetwork       bool
+	NetOps            NetBootstrapOps
+	ResolvConfPath    string
 }
 
 type pseudoFSMount struct {
@@ -51,6 +54,7 @@ type BootstrapState struct {
 	workloadCgroupFD  int
 	overlayMounted    bool
 	pseudoFSMounted   []string
+	networkConfigured bool
 }
 
 func Bootstrap(cfg BootstrapConfig, ops SysOps) (*BootstrapState, error) {
@@ -188,6 +192,17 @@ func Bootstrap(cfg BootstrapConfig, ops SysOps) (*BootstrapState, error) {
 		}
 	}
 
+	if !cfg.SkipNetwork && (cfg.NetOps != nil || ops == DefaultSysOps()) {
+		configured, netErr := BootstrapNetwork(NetBootstrapConfig{
+			ResolvConfPath: cfg.ResolvConfPath,
+		}, cfg.NetOps)
+		if netErr != nil {
+			_ = st.Close()
+			return nil, fmt.Errorf("bootstrap guest network: %w", netErr)
+		}
+		st.networkConfigured = configured
+	}
+
 	return st, nil
 }
 
@@ -231,6 +246,15 @@ func (s *BootstrapState) WorkloadCgroupDir() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.workloadCgroupDir
+}
+
+func (s *BootstrapState) NetworkConfigured() bool {
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.networkConfigured
 }
 
 func (s *BootstrapState) Close() error {

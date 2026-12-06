@@ -252,6 +252,10 @@ func (s *Store) ReserveSpawnIntent(ctx context.Context, req SpawnIntentRequest) 
 	if sandboxID == "" {
 		return SandboxRecord{}, fmt.Errorf("%w: sandbox_id must not be empty", ErrInvalidRequest)
 	}
+	netMode, err := normalizeNetworkMode(req.NetworkMode)
+	if err != nil {
+		return SandboxRecord{}, err
+	}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -303,6 +307,13 @@ func (s *Store) ReserveSpawnIntent(ctx context.Context, req SpawnIntentRequest) 
 		ChrootDir:          strings.TrimSpace(req.ChrootDir),
 		UblkDevID:          cloneInt32Ptr(req.UblkDevID),
 		VsockUDSPath:       strings.TrimSpace(req.VsockUDSPath),
+		NetworkMode:        netMode,
+		SlotIPv4:           strings.TrimSpace(req.SlotIPv4),
+		SlotIPv6:           strings.TrimSpace(req.SlotIPv6),
+		TapName:            strings.TrimSpace(req.TapName),
+		GuestMAC:           strings.TrimSpace(req.GuestMAC),
+		NetworkGeneration:  req.NetworkGeneration,
+		EgressPolicy:       req.EgressPolicy.Clone(),
 		CreatedAt:          now,
 		UpdatedAt:          now,
 	}
@@ -353,6 +364,31 @@ func (s *Store) UpdateSpawnResources(ctx context.Context, instanceUID uuid.UUID,
 	}
 	if vsock := strings.TrimSpace(update.VsockUDSPath); vsock != "" {
 		next.VsockUDSPath = vsock
+	}
+	if strings.TrimSpace(string(update.NetworkMode)) != "" {
+		mode, mErr := normalizeNetworkMode(update.NetworkMode)
+		if mErr != nil {
+			return SandboxRecord{}, mErr
+		}
+		next.NetworkMode = mode
+	}
+	if v := strings.TrimSpace(update.SlotIPv4); v != "" {
+		next.SlotIPv4 = v
+	}
+	if v := strings.TrimSpace(update.SlotIPv6); v != "" {
+		next.SlotIPv6 = v
+	}
+	if v := strings.TrimSpace(update.TapName); v != "" {
+		next.TapName = v
+	}
+	if v := strings.TrimSpace(update.GuestMAC); v != "" {
+		next.GuestMAC = v
+	}
+	if update.NetworkGeneration > 0 {
+		next.NetworkGeneration = update.NetworkGeneration
+	}
+	if update.EgressPolicy != nil {
+		next.EgressPolicy = update.EgressPolicy.Clone()
 	}
 	if update.UblkDevID != nil {
 		newDevID := *update.UblkDevID
@@ -540,6 +576,11 @@ func (s *Store) MarkHibernated(ctx context.Context, instanceUID uuid.UUID, hiber
 	next.CgroupPath = ""
 	next.ChrootDir = ""
 	next.VsockUDSPath = ""
+	next.SlotIPv4 = ""
+	next.SlotIPv6 = ""
+	next.TapName = ""
+	next.GuestMAC = ""
+	next.NetworkGeneration = 0
 	next.LastError = ""
 	next.UpdatedAt = s.now().UTC()
 
@@ -637,6 +678,8 @@ func (s *Store) ReserveWakeIntent(ctx context.Context, sandboxID string) (hibern
 		HibernateSnapshotID: hib.HibernateSnapshotID,
 		SourceSnapshotID:    hib.SourceSnapshotID,
 		ParentSandboxID:     hib.ParentSandboxID,
+		NetworkMode:         defaultNetworkMode(hib.NetworkMode),
+		EgressPolicy:        hib.EgressPolicy.Clone(),
 		JailerUID:           uid,
 		JailerGID:           uid,
 		CreatedAt:           now,
@@ -1158,7 +1201,26 @@ func cloneInt32Ptr(p *int32) *int32 {
 
 func cloneRecord(rec SandboxRecord) SandboxRecord {
 	rec.UblkDevID = cloneInt32Ptr(rec.UblkDevID)
+	rec.EgressPolicy = rec.EgressPolicy.Clone()
 	return rec
+}
+
+func normalizeNetworkMode(raw NetworkMode) (NetworkMode, error) {
+	trimmed := NetworkMode(strings.TrimSpace(string(raw)))
+	if trimmed == "" {
+		return NetworkModeNone, nil
+	}
+	if !trimmed.IsValid() {
+		return "", fmt.Errorf("%w: invalid network_mode %q", ErrInvalidRequest, raw)
+	}
+	return trimmed, nil
+}
+
+func defaultNetworkMode(mode NetworkMode) NetworkMode {
+	if strings.TrimSpace(string(mode)) == "" {
+		return NetworkModeNone
+	}
+	return mode
 }
 
 func compareRecords(a, b SandboxRecord) int {

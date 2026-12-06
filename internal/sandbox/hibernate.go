@@ -97,22 +97,26 @@ func (m *Manager) teardownForHibernateLocked(
 
 	var (
 		blkErr  error
+		netErr  error
 		hibRec  computestore.SandboxRecord
 		markErr error
 	)
-	if vmStopped && inst.blkDev != nil {
-		blkErr = callWithRecover("detach ublk for hibernate "+inst.sandboxID, func() error {
-			return inst.blkDev.Detach(cleanCtx, false)
-		})
+	if vmStopped {
+		if inst.blkDev != nil {
+			blkErr = callWithRecover("detach ublk for hibernate "+inst.sandboxID, func() error {
+				return inst.blkDev.Detach(cleanCtx, false)
+			})
+		}
+		netErr = m.releaseInstanceNetwork(cleanCtx, inst)
 	}
-	if vmStopped && blkErr == nil {
+	if vmStopped && blkErr == nil && netErr == nil {
 		hibRec, markErr = m.opts.ComputeStore.MarkHibernated(cleanCtx, inst.instanceUID, hibernateSnapshotID)
 	}
 
-	succeeded := vmStopped && blkErr == nil && markErr == nil
+	succeeded := vmStopped && blkErr == nil && netErr == nil && markErr == nil
 	m.finishTeardown(inst, succeeded)
 
-	if err := errors.Join(vmStopErr, wsErr, pagerErr, blkErr, markErr); err != nil {
+	if err := errors.Join(vmStopErr, wsErr, pagerErr, blkErr, netErr, markErr); err != nil {
 		return computestore.SandboxRecord{}, err
 	}
 	return hibRec, nil
@@ -227,12 +231,20 @@ func (m *Manager) wakeSandboxOnce(ctx context.Context, sandboxID string) (Info, 
 		}
 	}
 
+	wakeNetMode := effectiveNetworkMode(lineage[0].NetworkMode, hibRec.NetworkMode)
+	wakePolicy := lineage[0].EgressPolicy.Clone()
+	if wakePolicy == nil {
+		wakePolicy = hibRec.EgressPolicy.Clone()
+	}
+
 	_, runningRec, err := m.restoreSandboxFromSnapshot(ctx, restoreSandboxParams{
 		sandboxID:    sandboxID,
 		rec:          wakeRec,
 		lineage:      lineage,
 		wsReadOnly:   false,
 		wsMountPoint: m.opts.WorkspaceMountPoint,
+		networkMode:  wakeNetMode,
+		egressPolicy: wakePolicy,
 		onFailStore:  abortWake,
 	})
 	if err != nil {

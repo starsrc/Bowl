@@ -458,9 +458,10 @@ func (d *Driver) Restore(ctx context.Context, spec RestoreSpec) (*VM, error) {
 			BackendType: memBackend,
 			BackendPath: backendPath,
 		},
-		TrackDirtyPages: spec.TrackDirtyPages,
-		ResumeVM:        loadResume,
-		SharedMemory:    spec.SharedMemory,
+		TrackDirtyPages:  spec.TrackDirtyPages,
+		ResumeVM:         loadResume,
+		NetworkOverrides: spec.NetworkOverrides,
+		SharedMemory:     spec.SharedMemory,
 	}); loadErr != nil {
 		return failWithCleanup(loadErr)
 	}
@@ -582,6 +583,12 @@ func (d *Driver) configureAndBootVM(
 
 	if spec.EnableEntropy {
 		if err := client.PutEntropy(ctx); err != nil {
+			return err
+		}
+	}
+
+	if spec.NetworkInterface != nil {
+		if err := client.PutNetworkInterface(ctx, *spec.NetworkInterface); err != nil {
 			return err
 		}
 	}

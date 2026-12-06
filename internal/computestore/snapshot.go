@@ -102,6 +102,13 @@ type SnapshotRecord struct {
 	VCPUs              int             `json:"vcpus,omitempty"`
 	BaseMountMode      string          `json:"base_mount_mode,omitempty"`
 	CPUTemplate        string          `json:"cpu_template,omitempty"`
+	NetworkMode        NetworkMode     `json:"network_mode,omitempty"`
+	SlotIPv4           string          `json:"slot_ipv4,omitempty"`
+	SlotIPv6           string          `json:"slot_ipv6,omitempty"`
+	TapName            string          `json:"tap_name,omitempty"`
+	GuestMAC           string          `json:"guest_mac,omitempty"`
+	NetworkGeneration  uint64          `json:"network_generation,omitempty"`
+	EgressPolicy       *EgressPolicy   `json:"egress_policy,omitempty"`
 	ChildRefCount      int64           `json:"child_ref_count"`
 	CreatedAt          time.Time       `json:"created_at"`
 	UpdatedAt          time.Time       `json:"updated_at"`
@@ -128,6 +135,13 @@ type CreateSnapshotIntentRequest struct {
 	VCPUs              int
 	BaseMountMode      string
 	CPUTemplate        string
+	NetworkMode        NetworkMode
+	SlotIPv4           string
+	SlotIPv6           string
+	TapName            string
+	GuestMAC           string
+	NetworkGeneration  uint64
+	EgressPolicy       *EgressPolicy
 }
 
 type SnapshotReadyUpdate struct {
@@ -144,6 +158,13 @@ type SnapshotReadyUpdate struct {
 	VCPUs             int
 	BaseMountMode     string
 	CPUTemplate       string
+	NetworkMode       NetworkMode
+	SlotIPv4          string
+	SlotIPv6          string
+	TapName           string
+	GuestMAC          string
+	NetworkGeneration uint64
+	EgressPolicy      *EgressPolicy
 }
 
 type SnapshotFilter struct {
@@ -250,6 +271,10 @@ func (s *Store) CreateSnapshotIntent(ctx context.Context, req CreateSnapshotInte
 	if req.VCPUs < 0 {
 		return SnapshotRecord{}, fmt.Errorf("%w: vcpus must be non-negative", ErrInvalidRequest)
 	}
+	netMode, modeErr := normalizeNetworkMode(req.NetworkMode)
+	if modeErr != nil {
+		return SnapshotRecord{}, modeErr
+	}
 
 	snapshotID := strings.TrimSpace(req.SnapshotID)
 	if snapshotID == "" {
@@ -329,6 +354,13 @@ func (s *Store) CreateSnapshotIntent(ctx context.Context, req CreateSnapshotInte
 		VCPUs:              req.VCPUs,
 		BaseMountMode:      strings.TrimSpace(req.BaseMountMode),
 		CPUTemplate:        strings.TrimSpace(req.CPUTemplate),
+		NetworkMode:        netMode,
+		SlotIPv4:           strings.TrimSpace(req.SlotIPv4),
+		SlotIPv6:           strings.TrimSpace(req.SlotIPv6),
+		TapName:            strings.TrimSpace(req.TapName),
+		GuestMAC:           strings.TrimSpace(req.GuestMAC),
+		NetworkGeneration:  req.NetworkGeneration,
+		EgressPolicy:       req.EgressPolicy.Clone(),
 		ChildRefCount:      0,
 		CreatedAt:          now,
 		UpdatedAt:          now,
@@ -366,7 +398,7 @@ func (s *Store) CreateSnapshotIntent(ctx context.Context, req CreateSnapshotInte
 		s.snapshots[nextParent.SnapshotID] = nextParent
 	}
 
-	return rec, nil
+	return cloneSnapshotRecord(rec), nil
 }
 
 func (s *Store) MarkSnapshotReady(ctx context.Context, snapshotID string, update SnapshotReadyUpdate) (SnapshotRecord, error) {
@@ -403,7 +435,7 @@ func (s *Store) MarkSnapshotReady(ctx context.Context, snapshotID string, update
 		return SnapshotRecord{}, fmt.Errorf("%w: cannot mark snapshot %s from %s", ErrInvalidStateTransition, SnapshotStateReady, cur.State)
 	}
 
-	next := cur
+	next := cloneSnapshotRecord(cur)
 	next.State = SnapshotStateReady
 	next.LastError = ""
 	if update.RootFSDiskID != uuid.Nil {
@@ -445,6 +477,31 @@ func (s *Store) MarkSnapshotReady(ctx context.Context, snapshotID string, update
 	if v := strings.TrimSpace(update.CPUTemplate); v != "" {
 		next.CPUTemplate = v
 	}
+	if strings.TrimSpace(string(update.NetworkMode)) != "" {
+		mode, mErr := normalizeNetworkMode(update.NetworkMode)
+		if mErr != nil {
+			return SnapshotRecord{}, mErr
+		}
+		next.NetworkMode = mode
+	}
+	if v := strings.TrimSpace(update.SlotIPv4); v != "" {
+		next.SlotIPv4 = v
+	}
+	if v := strings.TrimSpace(update.SlotIPv6); v != "" {
+		next.SlotIPv6 = v
+	}
+	if v := strings.TrimSpace(update.TapName); v != "" {
+		next.TapName = v
+	}
+	if v := strings.TrimSpace(update.GuestMAC); v != "" {
+		next.GuestMAC = v
+	}
+	if update.NetworkGeneration > 0 {
+		next.NetworkGeneration = update.NetworkGeneration
+	}
+	if update.EgressPolicy != nil {
+		next.EgressPolicy = update.EgressPolicy.Clone()
+	}
 	next.UpdatedAt = s.now().UTC()
 
 	if err := s.putSnapshotSyncLocked(next); err != nil {
@@ -452,7 +509,7 @@ func (s *Store) MarkSnapshotReady(ctx context.Context, snapshotID string, update
 	}
 
 	s.snapshots[id] = next
-	return next, nil
+	return cloneSnapshotRecord(next), nil
 }
 
 func (s *Store) MarkSnapshotDeleting(ctx context.Context, snapshotID string) (SnapshotRecord, error) {
@@ -549,7 +606,12 @@ func (s *Store) GetSnapshot(ctx context.Context, snapshotID string) (SnapshotRec
 	if !ok {
 		return SnapshotRecord{}, ErrSnapshotNotFound
 	}
-	return rec, nil
+	return cloneSnapshotRecord(rec), nil
+}
+
+func cloneSnapshotRecord(rec SnapshotRecord) SnapshotRecord {
+	rec.EgressPolicy = rec.EgressPolicy.Clone()
+	return rec
 }
 
 func (s *Store) CheckSnapshotDeletable(ctx context.Context, snapshotID string) error {
@@ -630,7 +692,7 @@ func (s *Store) snapshotLineageLocked(snapshotID string) ([]SnapshotRecord, erro
 			}
 			return nil, fmt.Errorf("%w: %s", ErrSnapshotParentNotFound, curID)
 		}
-		chain = append(chain, rec)
+		chain = append(chain, cloneSnapshotRecord(rec))
 		curID = rec.ParentSnapshotID
 	}
 	return chain, nil
@@ -746,7 +808,7 @@ func (s *Store) ListSnapshots(ctx context.Context, filter SnapshotFilter) ([]Sna
 		if filter.Kind != "" && rec.Kind != filter.Kind {
 			continue
 		}
-		out = append(out, rec)
+		out = append(out, cloneSnapshotRecord(rec))
 	}
 	slices.SortFunc(out, compareSnapshots)
 	return out, nil

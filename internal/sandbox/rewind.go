@@ -317,6 +317,12 @@ func (m *Manager) fullVMRewindLocked(
 		return RewindSandboxResult{}, fmt.Errorf("reset workspace branch for vm rewind: %w", rErr)
 	}
 
+	rewindNetMode := effectiveNetworkMode(oldRec.NetworkMode, leaf.NetworkMode)
+	rewindPolicy := oldRec.EgressPolicy.Clone()
+	if rewindPolicy == nil {
+		rewindPolicy = leaf.EgressPolicy.Clone()
+	}
+
 	spawnRec, err := m.opts.ComputeStore.ReserveSpawnIntent(ctx, computestore.SpawnIntentRequest{
 		SandboxID:         sandboxID,
 		RootFSDiskID:      oldRec.RootFSDiskID,
@@ -327,6 +333,8 @@ func (m *Manager) fullVMRewindLocked(
 		OwnsWorkspaceDisk: oldRec.OwnsWorkspaceDisk,
 		SourceSnapshotID:  leaf.SnapshotID,
 		ParentSandboxID:   oldRec.ParentSandboxID,
+		NetworkMode:       rewindNetMode,
+		EgressPolicy:      rewindPolicy,
 	})
 	if err != nil {
 		return RewindSandboxResult{}, fmt.Errorf("reserve spawn intent for vm rewind: %w", err)
@@ -338,6 +346,8 @@ func (m *Manager) fullVMRewindLocked(
 		lineage:      lineage,
 		wsReadOnly:   wsReadOnly,
 		wsMountPoint: wsMountPoint,
+		networkMode:  rewindNetMode,
+		egressPolicy: rewindPolicy,
 		onFailStore: func(rbCtx context.Context) error {
 			relErr := m.opts.ComputeStore.Release(rbCtx, spawnRec.SandboxInstanceUID)
 			if errors.Is(relErr, computestore.ErrNotFound) {

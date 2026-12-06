@@ -153,20 +153,26 @@ func (m *Manager) failClosedVM(ctx context.Context, inst *activeSandbox, cause e
 	_ = shutdownWSChan(cleanCtx, inst.wsServer, inst.wsListener, inst.wsServeDone)
 	_ = m.releaseInstancePager(inst)
 
-	var blkErr error
-	if vmStopped && inst.blkDev != nil {
-		blkErr = callWithRecover("detach ublk "+inst.sandboxID, func() error {
-			return inst.blkDev.Detach(cleanCtx, true)
-		})
+	var (
+		blkErr error
+		netErr error
+	)
+	if vmStopped {
+		if inst.blkDev != nil {
+			blkErr = callWithRecover("detach ublk "+inst.sandboxID, func() error {
+				return inst.blkDev.Detach(cleanCtx, true)
+			})
+		}
+		netErr = m.releaseInstanceNetwork(cleanCtx, inst)
 	}
 	reason := "fail-closed vm termination"
 	if cause != nil {
 		reason = cause.Error()
 	}
-	if vmStopped && blkErr == nil {
+	if vmStopped && blkErr == nil && netErr == nil {
 		_, _ = m.opts.ComputeStore.MarkFailed(cleanCtx, inst.instanceUID, reason)
 	}
-	m.finishTeardown(inst, vmStopped && blkErr == nil)
+	m.finishTeardown(inst, vmStopped && blkErr == nil && netErr == nil)
 }
 
 func (m *Manager) resolveSnapshotMode(
@@ -319,6 +325,22 @@ func (m *Manager) captureSnapshotLocked(
 		cpuTemplate = m.opts.CPUTemplatePolicy
 	}
 
+	snapNetMode := effectiveNetworkMode(inst.networkMode)
+	var (
+		snapSlotIPv4 string
+		snapSlotIPv6 string
+		snapTapName  string
+		snapGuestMAC string
+		snapNetGen   uint64
+	)
+	if inst.networkAlloc != nil {
+		snapSlotIPv4 = inst.networkAlloc.SlotIPv4
+		snapSlotIPv6 = inst.networkAlloc.SlotIPv6
+		snapTapName = inst.networkAlloc.TapName
+		snapGuestMAC = inst.networkAlloc.GuestMAC
+		snapNetGen = inst.networkAlloc.Generation
+	}
+
 	if _, intentErr := m.opts.ComputeStore.CreateSnapshotIntent(ctx, computestore.CreateSnapshotIntentRequest{
 		SnapshotID:         snapID,
 		ParentSnapshotID:   parentSnapID,
@@ -338,6 +360,13 @@ func (m *Manager) captureSnapshotLocked(
 		VCPUs:              inst.vcpus,
 		BaseMountMode:      baseMountMode,
 		CPUTemplate:        cpuTemplate,
+		NetworkMode:        snapNetMode,
+		SlotIPv4:           snapSlotIPv4,
+		SlotIPv6:           snapSlotIPv6,
+		TapName:            snapTapName,
+		GuestMAC:           snapGuestMAC,
+		NetworkGeneration:  snapNetGen,
+		EgressPolicy:       inst.egressPolicy.Clone(),
 	}); intentErr != nil {
 		return failWithThaw(fmt.Errorf("create snapshot intent: %w", intentErr))
 	}
@@ -385,6 +414,13 @@ func (m *Manager) captureSnapshotLocked(
 		VCPUs:             inst.vcpus,
 		BaseMountMode:     baseMountMode,
 		CPUTemplate:       cpuTemplate,
+		NetworkMode:       snapNetMode,
+		SlotIPv4:          snapSlotIPv4,
+		SlotIPv6:          snapSlotIPv6,
+		TapName:           snapTapName,
+		GuestMAC:          snapGuestMAC,
+		NetworkGeneration: snapNetGen,
+		EgressPolicy:      inst.egressPolicy.Clone(),
 	})
 	if err != nil {
 		return failWithThaw(fmt.Errorf("mark snapshot ready: %w", err))

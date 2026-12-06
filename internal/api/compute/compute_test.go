@@ -390,6 +390,7 @@ func TestC5Step35_ComputeService_GivenUnaryAndServerStreams_ThenHandlesLifecycle
 	backend.procs["sb-1"] = []guestproto.ProcessInfo{
 		{ProcID: "proc-bg-1", PID: 4242, Command: []string{"sleep", "10"}, State: "running", Background: true, IsPTY: false},
 		{ProcID: "pty-1", PID: 7001, Command: []string{"/bin/sh"}, State: "running", Background: false, IsPTY: true},
+		{ProcID: "proc-fg-1", PID: 1001, Command: []string{"echo", "hi"}, State: "running", Background: false, IsPTY: false},
 	}
 	backend.watchEvents = []guestproto.WatchEvent{
 		{Path: "/workspace/a.txt", Op: "create"},
@@ -473,6 +474,17 @@ func TestC5Step35_ComputeService_GivenUnaryAndServerStreams_ThenHandlesLifecycle
 	require.Contains(t, ptyConnStream.Err().Error(), "PTYSandbox")
 	require.NoError(t, ptyConnStream.Close())
 
+	fgConnStream, err := client.ConnectSandboxProcess(context.Background(), connect.NewRequest(&computev1.ConnectSandboxProcessRequest{
+		SandboxId: "sb-1",
+		ProcId:    "proc-fg-1",
+	}))
+	require.NoError(t, err)
+	require.False(t, fgConnStream.Receive())
+	require.Error(t, fgConnStream.Err())
+	require.Equal(t, connect.CodeInvalidArgument, connect.CodeOf(fgConnStream.Err()))
+	require.Contains(t, fgConnStream.Err().Error(), "background=true")
+	require.NoError(t, fgConnStream.Close())
+
 	bgConnStream, err := client.ConnectSandboxProcess(context.Background(), connect.NewRequest(&computev1.ConnectSandboxProcessRequest{
 		SandboxId: "sb-1",
 		ProcId:    "proc-bg-1",
@@ -527,7 +539,7 @@ func TestC5Step35_ComputeService_GivenUnaryAndServerStreams_ThenHandlesLifecycle
 		SandboxId: "sb-1",
 	}))
 	require.NoError(t, err)
-	require.Len(t, procsResp.Msg.GetProcesses(), 2)
+	require.Len(t, procsResp.Msg.GetProcesses(), 3)
 
 	stopped, err := client.StopSandbox(context.Background(), connect.NewRequest(&computev1.StopSandboxRequest{SandboxId: "sb-1"}))
 	require.NoError(t, err)
@@ -662,6 +674,142 @@ func TestC5Step35_PTYSandbox_GivenOver128KiBInputAndSecondClientTakeover_ThenSta
 	require.NoError(t, err)
 	require.Equal(t, ptyID, ready2.GetReady().GetPtyId())
 	require.NotEqual(t, sess1ID, ready2.GetReady().GetSessionId())
+
+	require.NoError(t, stream2.Send(&computev1.PTYSandboxRequest{
+		Event: &computev1.PTYSandboxRequest_Detach{Detach: &computev1.PTYDetach{}},
+	}))
+	require.NoError(t, stream2.CloseRequest())
+	_, end2Err := stream2.Receive()
+	require.ErrorIs(t, end2Err, io.EOF)
+}
+
+func TestC5Step35_PTYSandbox_GivenActiveStreamingOutputDuringTakeover_ThenDrainsOutputBeforeTakeoverAsFinalFrame(t *testing.T) {
+	t.Parallel()
+
+	backend := newFakeComputeBackend()
+	srv, err := New(Params{
+		Backend: backend,
+		Auth:    config.AuthConfig{AllowInsecureLoopbackDevVal: true},
+	})
+	require.NoError(t, err)
+
+	pattern, handler := srv.HTTPHandler()
+	mux := http.NewServeMux()
+	mux.Handle(pattern, handler)
+	ts, httpCli := newH2CTestServer(t, mux)
+	client := computev1connect.NewComputeServiceClient(httpCli, ts.URL)
+
+	ctx1, cancel1 := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel1()
+	stream1 := client.PTYSandbox(ctx1)
+	require.NoError(t, stream1.Send(&computev1.PTYSandboxRequest{
+		Event: &computev1.PTYSandboxRequest_Spawn{
+			Spawn: &computev1.PTYSpawnInit{
+				SandboxId: "sb-pty-active",
+				Command:   []string{"yes"},
+				Cols:      80,
+				Rows:      24,
+			},
+		},
+	}))
+
+	ready1, err := stream1.Receive()
+	require.NoError(t, err)
+	ptyID := ready1.GetReady().GetPtyId()
+	sess1ID := ready1.GetReady().GetSessionId()
+
+	backend.ptySessionsMu.Lock()
+	guestOut := backend.ptyGuestOut[sess1ID]
+	backend.ptySessionsMu.Unlock()
+	require.NotNil(t, guestOut)
+
+	stopFlood := make(chan struct{})
+	floodDone := make(chan struct{})
+	go func() {
+		defer close(floodDone)
+		payload := bytes.Repeat([]byte("A"), 1024)
+		for {
+			select {
+			case <-stopFlood:
+				return
+			default:
+			}
+			if _, wErr := guestOut.WriteContext(ctx1, payload); wErr != nil {
+				return
+			}
+		}
+	}()
+	t.Cleanup(func() {
+		close(stopFlood)
+		<-floodDone
+	})
+
+	firstOutSeen := make(chan struct{}, 1)
+	type streamResult struct {
+		sawTakeover      bool
+		framesAfterTake  int
+		outputBeforeTake int
+		finalErr         error
+	}
+	resCh := make(chan streamResult, 1)
+	go func() {
+		var res streamResult
+		for {
+			msg, rErr := stream1.Receive()
+			if rErr != nil {
+				res.finalErr = rErr
+				resCh <- res
+				return
+			}
+			if res.sawTakeover {
+				res.framesAfterTake++
+				continue
+			}
+			if msg.GetTakeover() != nil {
+				res.sawTakeover = true
+				continue
+			}
+			if len(msg.GetOutput()) > 0 {
+				res.outputBeforeTake++
+				select {
+				case firstOutSeen <- struct{}{}:
+				default:
+				}
+			}
+		}
+	}()
+
+	select {
+	case <-firstOutSeen:
+	case <-time.After(3 * time.Second):
+		t.Fatal("did not observe active PTY output before takeover")
+	}
+
+	ctx2, cancel2 := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel2()
+	stream2 := client.PTYSandbox(ctx2)
+	require.NoError(t, stream2.Send(&computev1.PTYSandboxRequest{
+		Event: &computev1.PTYSandboxRequest_Attach{
+			Attach: &computev1.PTYAttachInit{
+				SandboxId: "sb-pty-active",
+				PtyId:     ptyID,
+			},
+		},
+	}))
+
+	ready2, err := stream2.Receive()
+	require.NoError(t, err)
+	require.Equal(t, ptyID, ready2.GetReady().GetPtyId())
+
+	select {
+	case res := <-resCh:
+		require.True(t, res.sawTakeover, "prior client must receive PTYTakeoverNotice")
+		require.Positive(t, res.outputBeforeTake, "prior client must have observed active output before takeover")
+		require.Equal(t, 0, res.framesAfterTake, "PTYTakeoverNotice must be the final frame before EOF")
+		require.ErrorIs(t, res.finalErr, io.EOF)
+	case <-time.After(5 * time.Second):
+		t.Fatal("prior client stream did not finish cleanly after takeover")
+	}
 
 	require.NoError(t, stream2.Send(&computev1.PTYSandboxRequest{
 		Event: &computev1.PTYSandboxRequest_Detach{Detach: &computev1.PTYDetach{}},

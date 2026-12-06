@@ -575,13 +575,22 @@ func (s *Server) PTYSandbox(
 	}
 
 	outDone := make(chan error, 1)
+	outClosed := make(chan struct{})
 	go func() {
+		defer close(outClosed)
 		outDone <- pumpStreamChunks(ioCtx, sess.Output, func(chunk []byte) error {
 			return sendResp(&computev1.PTYSandboxResponse{
 				Event: &computev1.PTYSandboxResponse_Output{Output: chunk},
 			})
 		})
 	}()
+
+	stopOutput := func() {
+		ioCancel()
+		_ = sess.Close()
+		<-outClosed
+	}
+	defer stopOutput()
 
 	inErrCh := make(chan error, 1)
 	detachCh := make(chan struct{}, 1)
@@ -637,7 +646,7 @@ func (s *Server) PTYSandbox(
 	}()
 
 	handleTakeover := func(notice *computev1.PTYTakeoverNotice) error {
-		ioCancel()
+		stopOutput()
 		_ = sendResp(&computev1.PTYSandboxResponse{
 			Event: &computev1.PTYSandboxResponse_Takeover{Takeover: notice},
 		})
@@ -649,7 +658,7 @@ func (s *Server) PTYSandbox(
 	case notice := <-entry.takeoverCh:
 		return handleTakeover(notice)
 	case <-detachCh:
-		ioCancel()
+		stopOutput()
 		return nil
 	case outErr := <-outDone:
 		select {
@@ -677,10 +686,10 @@ func (s *Server) PTYSandbox(
 			return handleTakeover(notice)
 		default:
 		}
-		ioCancel()
+		stopOutput()
 		return inErr
 	case <-ctx.Done():
-		ioCancel()
+		stopOutput()
 		return toConnectError(ctx.Err(), env, nil)
 	}
 }

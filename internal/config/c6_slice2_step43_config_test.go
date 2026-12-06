@@ -78,7 +78,6 @@ func TestC6Step43_ComputeConfig_DefaultsOverridesLogValueAndNoC7Knobs(t *testing
 		for field := range typ.Fields() {
 			envTag := strings.ToUpper(field.Tag.Get("env"))
 			require.NotContains(t, envTag, "FORK_MANY")
-			require.NotContains(t, envTag, "IDLE")
 			require.NotContains(t, envTag, "GRACE")
 		}
 	})

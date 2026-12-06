@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 )
 
 const (
@@ -30,30 +31,40 @@ const (
 
 	DefaultComputeREAPGlobalMaxBytes uint64 = 256 << 20
 
+	DefaultComputeMaxForkFanout     = 16
+	HardMaxComputeForkFanout        = 32
+	DefaultComputeIdleTimeout       = 5 * time.Minute
+	DefaultComputeMaxDiffChainDepth = 8
+	DefaultComputeAutoCheckpoint    = false
+
 	ComputeRestoreBackendUFFD = "uffd"
 	ComputeRestoreBackendFile = "file"
 )
 
 type ComputeConfig struct {
-	EnabledVal            bool   `env:"BOWL_COMPUTE_ENABLED" envDefault:"false"`
-	FirecrackerBinVal     string `env:"BOWL_COMPUTE_FIRECRACKER_BIN"`
-	JailerBinVal          string `env:"BOWL_COMPUTE_JAILER_BIN"`
-	KernelPathVal         string `env:"BOWL_COMPUTE_KERNEL_PATH"`
-	BaseEROFSPathVal      string `env:"BOWL_COMPUTE_BASE_EROFS_PATH"`
-	ChrootBaseDirVal      string `env:"BOWL_COMPUTE_CHROOT_BASE_DIR"`
-	ParentCgroupVal       string `env:"BOWL_COMPUTE_PARENT_CGROUP" envDefault:"bowl"`
-	UIDPoolStartVal       uint32 `env:"BOWL_COMPUTE_UID_POOL_START" envDefault:"100000"`
-	UIDPoolEndVal         uint32 `env:"BOWL_COMPUTE_UID_POOL_END" envDefault:"165535"`
-	BaseMountModeVal      string `env:"BOWL_COMPUTE_BASE_MOUNT_MODE" envDefault:"virtio-pmem"`
-	CPUTemplateVal        string `env:"BOWL_COMPUTE_CPU_TEMPLATE" envDefault:"auto"`
-	DefaultVCPUsVal       int    `env:"BOWL_COMPUTE_DEFAULT_VCPUS" envDefault:"2"`
-	DefaultMemMiBVal      int    `env:"BOWL_COMPUTE_DEFAULT_MEM_MIB" envDefault:"512"`
-	StateDirVal           string `env:"BOWL_COMPUTE_STATE_DIR"`
-	SnapshotDirVal        string `env:"BOWL_COMPUTE_SNAPSHOT_DIR"`
-	REAPMaxBytesVal       uint64 `env:"BOWL_COMPUTE_REAP_MAX_BYTES" envDefault:"67108864"`
-	REAPGlobalMaxBytesVal uint64 `env:"BOWL_COMPUTE_REAP_GLOBAL_MAX_BYTES" envDefault:"268435456"`
-	RestoreBackendVal     string `env:"BOWL_COMPUTE_RESTORE_BACKEND" envDefault:"uffd"`
-	reapParsedFromEnv     bool   `env:"-"`
+	EnabledVal            bool          `env:"BOWL_COMPUTE_ENABLED" envDefault:"false"`
+	FirecrackerBinVal     string        `env:"BOWL_COMPUTE_FIRECRACKER_BIN"`
+	JailerBinVal          string        `env:"BOWL_COMPUTE_JAILER_BIN"`
+	KernelPathVal         string        `env:"BOWL_COMPUTE_KERNEL_PATH"`
+	BaseEROFSPathVal      string        `env:"BOWL_COMPUTE_BASE_EROFS_PATH"`
+	ChrootBaseDirVal      string        `env:"BOWL_COMPUTE_CHROOT_BASE_DIR"`
+	ParentCgroupVal       string        `env:"BOWL_COMPUTE_PARENT_CGROUP" envDefault:"bowl"`
+	UIDPoolStartVal       uint32        `env:"BOWL_COMPUTE_UID_POOL_START" envDefault:"100000"`
+	UIDPoolEndVal         uint32        `env:"BOWL_COMPUTE_UID_POOL_END" envDefault:"165535"`
+	BaseMountModeVal      string        `env:"BOWL_COMPUTE_BASE_MOUNT_MODE" envDefault:"virtio-pmem"`
+	CPUTemplateVal        string        `env:"BOWL_COMPUTE_CPU_TEMPLATE" envDefault:"auto"`
+	DefaultVCPUsVal       int           `env:"BOWL_COMPUTE_DEFAULT_VCPUS" envDefault:"2"`
+	DefaultMemMiBVal      int           `env:"BOWL_COMPUTE_DEFAULT_MEM_MIB" envDefault:"512"`
+	StateDirVal           string        `env:"BOWL_COMPUTE_STATE_DIR"`
+	SnapshotDirVal        string        `env:"BOWL_COMPUTE_SNAPSHOT_DIR"`
+	REAPMaxBytesVal       uint64        `env:"BOWL_COMPUTE_REAP_MAX_BYTES" envDefault:"67108864"`
+	REAPGlobalMaxBytesVal uint64        `env:"BOWL_COMPUTE_REAP_GLOBAL_MAX_BYTES" envDefault:"268435456"`
+	RestoreBackendVal     string        `env:"BOWL_COMPUTE_RESTORE_BACKEND" envDefault:"uffd"`
+	MaxForkFanoutVal      int           `env:"BOWL_COMPUTE_MAX_FORK_FANOUT" envDefault:"16"`
+	IdleTimeoutVal        time.Duration `env:"BOWL_COMPUTE_IDLE_TIMEOUT" envDefault:"5m"`
+	MaxDiffChainDepthVal  int           `env:"BOWL_COMPUTE_MAX_DIFF_CHAIN_DEPTH" envDefault:"8"`
+	AutoCheckpointVal     bool          `env:"BOWL_COMPUTE_AUTO_CHECKPOINT" envDefault:"false"`
+	reapParsedFromEnv     bool          `env:"-"`
 }
 
 var _ slog.LogValuer = ComputeConfig{}
@@ -165,6 +176,31 @@ func (c ComputeConfig) RestoreBackend() string {
 		return ComputeRestoreBackendUFFD
 	}
 	return trimmed
+}
+
+func (c ComputeConfig) MaxForkFanout() int {
+	if !c.reapParsedFromEnv && c.MaxForkFanoutVal == 0 {
+		return DefaultComputeMaxForkFanout
+	}
+	return c.MaxForkFanoutVal
+}
+
+func (c ComputeConfig) IdleTimeout() time.Duration {
+	if !c.reapParsedFromEnv && c.IdleTimeoutVal == 0 {
+		return DefaultComputeIdleTimeout
+	}
+	return c.IdleTimeoutVal
+}
+
+func (c ComputeConfig) MaxDiffChainDepth() int {
+	if !c.reapParsedFromEnv && c.MaxDiffChainDepthVal == 0 {
+		return DefaultComputeMaxDiffChainDepth
+	}
+	return c.MaxDiffChainDepthVal
+}
+
+func (c ComputeConfig) AutoCheckpoint() bool {
+	return c.AutoCheckpointVal
 }
 
 func (c ComputeConfig) ResolvedStateDir(dataDir string) string {
@@ -309,6 +345,25 @@ func (c ComputeConfig) Validate() error {
 		)
 	}
 
+	maxForkFanout := c.MaxForkFanout()
+	if maxForkFanout < 1 || maxForkFanout > HardMaxComputeForkFanout {
+		return fmt.Errorf(
+			"invalid BOWL_COMPUTE_MAX_FORK_FANOUT %d: must be between 1 and %d",
+			maxForkFanout,
+			HardMaxComputeForkFanout,
+		)
+	}
+
+	idleTimeout := c.IdleTimeout()
+	if idleTimeout < 0 {
+		return fmt.Errorf("invalid BOWL_COMPUTE_IDLE_TIMEOUT %s: must be non-negative", idleTimeout)
+	}
+
+	maxDiffChainDepth := c.MaxDiffChainDepth()
+	if maxDiffChainDepth < 1 {
+		return fmt.Errorf("invalid BOWL_COMPUTE_MAX_DIFF_CHAIN_DEPTH %d: must be at least 1", maxDiffChainDepth)
+	}
+
 	return nil
 }
 
@@ -332,5 +387,9 @@ func (c ComputeConfig) LogValue() slog.Value {
 		slog.Uint64("reap_max_bytes", c.REAPMaxBytes()),
 		slog.Uint64("reap_global_max_bytes", c.REAPGlobalMaxBytes()),
 		slog.String("restore_backend", c.RestoreBackend()),
+		slog.Int("max_fork_fanout", c.MaxForkFanout()),
+		slog.Duration("idle_timeout", c.IdleTimeout()),
+		slog.Int("max_diff_chain_depth", c.MaxDiffChainDepth()),
+		slog.Bool("auto_checkpoint", c.AutoCheckpoint()),
 	)
 }

@@ -20,9 +20,11 @@ var snapshotKeyPrefix = []byte("snap/")
 var (
 	ErrSnapshotNotFound       = errors.New("computestore: snapshot record not found")
 	ErrSnapshotAlreadyExists  = errors.New("computestore: snapshot already exists")
+	ErrSnapshotNotReady       = errors.New("computestore: snapshot is not ready")
 	ErrSnapshotParentNotFound = errors.New("computestore: parent snapshot not found")
 	ErrSnapshotParentNotReady = errors.New("computestore: parent snapshot is not ready")
 	ErrSnapshotHasChildren    = errors.New("computestore: snapshot has active child snapshots")
+	ErrSnapshotPinned         = errors.New("computestore: snapshot is pinned by sandboxes")
 )
 
 type SnapshotKind string
@@ -149,6 +151,47 @@ type SnapshotFilter struct {
 	ParentSnapshotID string
 	State            SnapshotState
 	Kind             SnapshotKind
+}
+
+type SnapshotBlockedError struct {
+	SnapshotID           string
+	ChildSnapshotIDs     []string
+	HibernatedSandboxIDs []string
+	ActiveLeaseIDs       []string
+}
+
+func (e *SnapshotBlockedError) Error() string {
+	if e == nil {
+		return ""
+	}
+	parts := make([]string, 0, 3)
+	if len(e.ChildSnapshotIDs) > 0 {
+		parts = append(parts, fmt.Sprintf("children=%v", e.ChildSnapshotIDs))
+	}
+	if len(e.HibernatedSandboxIDs) > 0 {
+		parts = append(parts, fmt.Sprintf("hibernated_sandboxes=%v", e.HibernatedSandboxIDs))
+	}
+	if len(e.ActiveLeaseIDs) > 0 {
+		parts = append(parts, fmt.Sprintf("active_leases=%v", e.ActiveLeaseIDs))
+	}
+	if len(parts) == 0 {
+		return fmt.Sprintf("computestore: snapshot %s is blocked from deletion", e.SnapshotID)
+	}
+	return fmt.Sprintf("computestore: snapshot %s is blocked from deletion (%s)", e.SnapshotID, strings.Join(parts, ", "))
+}
+
+func (e *SnapshotBlockedError) Unwrap() []error {
+	if e == nil {
+		return nil
+	}
+	var errs []error
+	if len(e.ChildSnapshotIDs) > 0 {
+		errs = append(errs, ErrSnapshotHasChildren)
+	}
+	if len(e.HibernatedSandboxIDs) > 0 || len(e.ActiveLeaseIDs) > 0 {
+		errs = append(errs, ErrSnapshotPinned)
+	}
+	return errs
 }
 
 type SnapshotOrphanCleaner interface {
@@ -436,8 +479,8 @@ func (s *Store) MarkSnapshotDeleting(ctx context.Context, snapshotID string) (Sn
 	if !ok {
 		return SnapshotRecord{}, ErrSnapshotNotFound
 	}
-	if cur.ChildRefCount > 0 {
-		return SnapshotRecord{}, fmt.Errorf("%w: snapshot %s has %d child(ren)", ErrSnapshotHasChildren, id, cur.ChildRefCount)
+	if blockErr := s.snapshotDeletionBlockersLocked(cur); blockErr != nil {
+		return SnapshotRecord{}, blockErr
 	}
 	if cur.State != SnapshotStateCreating && cur.State != SnapshotStateReady {
 		return SnapshotRecord{}, fmt.Errorf("%w: cannot mark snapshot %s from %s", ErrInvalidStateTransition, SnapshotStateDeleting, cur.State)
@@ -479,8 +522,8 @@ func (s *Store) DeleteSnapshot(ctx context.Context, snapshotID string) error {
 	if !ok {
 		return ErrSnapshotNotFound
 	}
-	if cur.ChildRefCount > 0 {
-		return fmt.Errorf("%w: snapshot %s has %d child(ren)", ErrSnapshotHasChildren, id, cur.ChildRefCount)
+	if blockErr := s.snapshotDeletionBlockersLocked(cur); blockErr != nil {
+		return blockErr
 	}
 
 	return s.deleteSnapshotBatchLocked(cur)
@@ -507,6 +550,170 @@ func (s *Store) GetSnapshot(ctx context.Context, snapshotID string) (SnapshotRec
 		return SnapshotRecord{}, ErrSnapshotNotFound
 	}
 	return rec, nil
+}
+
+func (s *Store) CheckSnapshotDeletable(ctx context.Context, snapshotID string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
+	id := strings.TrimSpace(snapshotID)
+	if id == "" {
+		return fmt.Errorf("%w: snapshot_id must not be empty", ErrInvalidRequest)
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.closed {
+		return ErrStoreClosed
+	}
+	if _, pending := s.pendingOrphanSnapshots[id]; pending {
+		return ErrReconciliationRequired
+	}
+
+	cur, ok := s.snapshots[id]
+	if !ok {
+		return ErrSnapshotNotFound
+	}
+	return s.snapshotDeletionBlockersLocked(cur)
+}
+
+func (s *Store) SnapshotLineage(ctx context.Context, snapshotID string) ([]SnapshotRecord, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	id := strings.TrimSpace(snapshotID)
+	if id == "" {
+		return nil, fmt.Errorf("%w: snapshot_id must not be empty", ErrInvalidRequest)
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.closed {
+		return nil, ErrStoreClosed
+	}
+
+	return s.snapshotLineageLocked(id)
+}
+
+func (s *Store) DiffChainDepth(ctx context.Context, snapshotID string) (int, error) {
+	lineage, err := s.SnapshotLineage(ctx, snapshotID)
+	if err != nil {
+		return 0, err
+	}
+	depth := 0
+	for i := range lineage {
+		if lineage[i].MemMode != SnapshotMemModeDiff {
+			break
+		}
+		depth++
+	}
+	return depth, nil
+}
+
+func (s *Store) snapshotLineageLocked(snapshotID string) ([]SnapshotRecord, error) {
+	visited := make(map[string]struct{})
+	var chain []SnapshotRecord
+	curID := snapshotID
+	for curID != "" {
+		if _, dup := visited[curID]; dup {
+			return nil, fmt.Errorf("%w: cycle detected at snapshot %s", ErrInvalidRequest, curID)
+		}
+		visited[curID] = struct{}{}
+		rec, ok := s.snapshots[curID]
+		if !ok {
+			if len(chain) == 0 {
+				return nil, ErrSnapshotNotFound
+			}
+			return nil, fmt.Errorf("%w: %s", ErrSnapshotParentNotFound, curID)
+		}
+		chain = append(chain, rec)
+		curID = rec.ParentSnapshotID
+	}
+	return chain, nil
+}
+
+func (s *Store) snapshotContainsAncestorLocked(leafID, targetID string) bool {
+	if leafID == "" || targetID == "" {
+		return false
+	}
+	visited := make(map[string]struct{})
+	curID := leafID
+	for curID != "" {
+		if curID == targetID {
+			return true
+		}
+		if _, dup := visited[curID]; dup {
+			return false
+		}
+		visited[curID] = struct{}{}
+		rec, ok := s.snapshots[curID]
+		if !ok {
+			return false
+		}
+		curID = rec.ParentSnapshotID
+	}
+	return false
+}
+
+func (s *Store) snapshotDeletionBlockersLocked(cur SnapshotRecord) error {
+	id := cur.SnapshotID
+
+	var childIDs []string
+	for snapID := range s.snapshots {
+		snap := s.snapshots[snapID]
+		if snap.ParentSnapshotID == id {
+			childIDs = append(childIDs, snap.SnapshotID)
+		}
+	}
+	slices.Sort(childIDs)
+
+	hibernatedSet := make(map[string]struct{})
+	activeSet := make(map[string]struct{})
+	for uid := range s.records {
+		rec := s.records[uid]
+		if rec.State == StateHibernated {
+			if rec.HibernateSnapshotID != "" && s.snapshotContainsAncestorLocked(rec.HibernateSnapshotID, id) {
+				hibernatedSet[rec.SandboxID] = struct{}{}
+			}
+			continue
+		}
+		if rec.State.IsActive() {
+			if (rec.SourceSnapshotID != "" && s.snapshotContainsAncestorLocked(rec.SourceSnapshotID, id)) ||
+				(rec.HibernateSnapshotID != "" && s.snapshotContainsAncestorLocked(rec.HibernateSnapshotID, id)) {
+				activeSet[rec.SandboxID] = struct{}{}
+			}
+		}
+	}
+
+	hibernatedIDs := make([]string, 0, len(hibernatedSet))
+	for sbID := range hibernatedSet {
+		hibernatedIDs = append(hibernatedIDs, sbID)
+	}
+	slices.Sort(hibernatedIDs)
+
+	activeIDs := make([]string, 0, len(activeSet))
+	for sbID := range activeSet {
+		activeIDs = append(activeIDs, sbID)
+	}
+	slices.Sort(activeIDs)
+
+	if len(childIDs) == 0 && len(hibernatedIDs) == 0 && len(activeIDs) == 0 {
+		if cur.ChildRefCount > 0 {
+			return fmt.Errorf("%w: snapshot %s has %d child(ren)", ErrSnapshotHasChildren, id, cur.ChildRefCount)
+		}
+		return nil
+	}
+
+	return &SnapshotBlockedError{
+		SnapshotID:           id,
+		ChildSnapshotIDs:     childIDs,
+		HibernatedSandboxIDs: hibernatedIDs,
+		ActiveLeaseIDs:       activeIDs,
+	}
 }
 
 func (s *Store) ListSnapshots(ctx context.Context, filter SnapshotFilter) ([]SnapshotRecord, error) {

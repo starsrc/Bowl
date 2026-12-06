@@ -27,6 +27,9 @@ type NetworkAllocateRequest struct {
 	JailerUID          uint32
 	JailerGID          uint32
 	EgressPolicy       *EgressPolicy
+	Secrets            []BoundSecret
+	HITLRules          []HITLRule
+	MITMEnabled        bool
 }
 
 type NetworkAllocation struct {
@@ -37,6 +40,9 @@ type NetworkAllocation struct {
 	GuestMAC           string
 	Generation         uint64
 	EgressPolicy       *EgressPolicy
+	Secrets            []BoundSecret
+	HITLRules          []HITLRule
+	MITMEnabled        bool
 }
 
 type NetworkDenialStats struct {

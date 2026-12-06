@@ -84,6 +84,15 @@ type ManagerOptions struct {
 	SocketChown              func(path string, uid, gid int) error
 	UFFDListenerFactory      func(socketPath string) (uffd.Listener, error)
 	Network                  NetworkController
+	SecretVault              SecretVault
+	Security                 SecurityController
+	MITMEnabled              bool
+	HITLDefaultAction        HITLAction
+	HITLTimeout              time.Duration
+	PreviewDomain            string
+	PreviewScheme            string
+	PreviewDefaultVisibility PreviewVisibility
+	TraceEnabled             bool
 	Logger                   *slog.Logger
 	Now                      func() time.Time
 }
@@ -103,6 +112,10 @@ type CreateSandboxRequest struct {
 	MemSizeMiB          int
 	NetworkMode         NetworkMode
 	EgressPolicy        *EgressPolicy
+	SecretNames         []string
+	HITLRules           []HITLRule
+	MITMEnabled         bool
+	TraceEnabled        bool
 }
 
 type DeleteSandboxRequest struct {
@@ -135,6 +148,10 @@ type Info struct {
 	NetworkGeneration   uint64
 	EgressPolicy        *EgressPolicy
 	NetworkDenials      *NetworkDenialStats
+	SecretNames         []string
+	HITLRules           []HITLRule
+	MITMEnabled         bool
+	TraceEnabled        bool
 	CreatedAt           time.Time
 	UpdatedAt           time.Time
 	LastError           string
@@ -352,6 +369,10 @@ func infoFromRecord(rec computestore.SandboxRecord) Info {
 		GuestMAC:            rec.GuestMAC,
 		NetworkGeneration:   rec.NetworkGeneration,
 		EgressPolicy:        rec.EgressPolicy.Clone(),
+		SecretNames:         append([]string(nil), rec.SecretNames...),
+		HITLRules:           hitlRulesFromRecords(rec.HITLRules),
+		MITMEnabled:         rec.MITMEnabled,
+		TraceEnabled:        rec.TraceEnabled,
 		CreatedAt:           rec.CreatedAt,
 		UpdatedAt:           rec.UpdatedAt,
 		LastError:           rec.LastError,

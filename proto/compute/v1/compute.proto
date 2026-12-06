@@ -1,0 +1,543 @@
+syntax = "proto3";
+
+package compute.v1;
+
+import "buf/validate/validate.proto";
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/starsrc/bowl/gen/go/compute/v1;computev1";
+
+// ComputeService exposes sandbox lifecycle, process execution, background process streaming,
+// interactive PTY sessions, and bounded file watch APIs over ConnectRPC.
+service ComputeService {
+  // CreateSandbox provisions and boots a new Firecracker sandbox bound to rootfs and workspace disks.
+  rpc CreateSandbox(CreateSandboxRequest) returns (CreateSandboxResponse);
+
+  // GetSandbox returns the current or latest state record for a sandbox_id.
+  rpc GetSandbox(GetSandboxRequest) returns (GetSandboxResponse);
+
+  // ListSandboxes lists active sandboxes plus the latest record per sandbox_id, or all historical records when include_all is true.
+  rpc ListSandboxes(ListSandboxesRequest) returns (ListSandboxesResponse);
+
+  // StopSandbox gracefully stops a running sandbox and detaches its VM and storage resources.
+  rpc StopSandbox(StopSandboxRequest) returns (StopSandboxResponse);
+
+  // DeleteSandbox stops (if running) and deletes a sandbox record and any managed disks (or all attached disks when force_delete_disks is true).
+  rpc DeleteSandbox(DeleteSandboxRequest) returns (DeleteSandboxResponse);
+
+  // ListSandboxProcesses lists active and recently exited processes inside a running sandbox.
+  rpc ListSandboxProcesses(ListSandboxProcessesRequest) returns (ListSandboxProcessesResponse);
+
+  // KillSandboxProcess delivers a signal to a process inside a running sandbox.
+  rpc KillSandboxProcess(KillSandboxProcessRequest) returns (KillSandboxProcessResponse);
+
+  // WriteSandboxProcessStdin writes bytes and optional EOF to a process's stdin inside a running sandbox.
+  rpc WriteSandboxProcessStdin(WriteSandboxProcessStdinRequest) returns (WriteSandboxProcessStdinResponse);
+
+  // ExecSandbox runs a command inside a running sandbox, streaming stdout/stderr and final exit status (or returning initial proc_id/pid for background processes).
+  rpc ExecSandbox(ExecSandboxRequest) returns (stream ExecSandboxResponse);
+
+  // ConnectSandboxProcess attaches to a background exec process to stream its stdout/stderr and exit status.
+  rpc ConnectSandboxProcess(ConnectSandboxProcessRequest) returns (stream ConnectSandboxProcessResponse);
+
+  // WatchSandboxFiles streams bounded filesystem watch events from inside a running sandbox.
+  rpc WatchSandboxFiles(WatchSandboxFilesRequest) returns (stream WatchSandboxFilesResponse);
+
+  // PTYSandbox runs an interactive bidirectional PTY session over HTTP/2 supporting spawn, attach with explicit takeover notice, stdin, resize, and detach.
+  rpc PTYSandbox(stream PTYSandboxRequest) returns (stream PTYSandboxResponse);
+}
+
+// SandboxState mirrors the persistent compute-store lifecycle states of a sandbox instance.
+enum SandboxState {
+  SANDBOX_STATE_UNSPECIFIED = 0;
+  SANDBOX_STATE_SPAWNING = 1;
+  SANDBOX_STATE_RUNNING = 2;
+  SANDBOX_STATE_STOPPING = 3;
+  SANDBOX_STATE_STOPPED = 4;
+  SANDBOX_STATE_FAILED = 5;
+  SANDBOX_STATE_ORPHANED = 6;
+}
+
+// Sandbox describes a sandbox instance and its attached storage disks and isolation metadata.
+message Sandbox {
+  string sandbox_id = 1;
+  string sandbox_instance_uid = 2;
+  SandboxState state = 3;
+  string rootfs_disk_id = 4;
+  string rootfs_branch = 5;
+  bool owns_rootfs_disk = 6;
+  string workspace_disk_id = 7;
+  string workspace_branch = 8;
+  bool owns_workspace_disk = 9;
+  uint32 jailer_uid = 10;
+  uint32 jailer_gid = 11;
+  optional int32 ublk_dev_id = 12;
+  int32 vm_pid = 13;
+  google.protobuf.Timestamp created_at = 14;
+  google.protobuf.Timestamp updated_at = 15;
+  string last_error = 16;
+}
+
+// CreateSandboxRequest defines input parameters for CreateSandbox.
+message CreateSandboxRequest {
+  string sandbox_id = 1 [
+    (buf.validate.field).string = {
+      min_len: 1
+      max_bytes: 128
+    },
+    (buf.validate.field).cel = {
+      id: "create_sandbox_id_safe"
+      message: "sandbox_id cannot contain NUL or slash characters"
+      expression: "!this.contains('\\x00') && !this.contains('/')"
+    }
+  ];
+
+  string rootfs_disk_id = 2 [
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).cel = {
+      id: "create_sandbox_rootfs_disk_id_not_nil"
+      message: "rootfs_disk_id must not be nil UUID"
+      expression: "this != '00000000-0000-0000-0000-000000000000'"
+    }
+  ];
+
+  string rootfs_branch = 3 [
+    (buf.validate.field).string.max_bytes = 255,
+    (buf.validate.field).cel = {
+      id: "create_sandbox_rootfs_branch_no_nul"
+      message: "rootfs_branch cannot contain NUL byte"
+      expression: "!this.contains('\\x00')"
+    }
+  ];
+
+  uint64 rootfs_bytes = 4;
+  uint64 rootfs_max_bytes = 5;
+
+  string workspace_disk_id = 6 [
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).cel = {
+      id: "create_sandbox_workspace_disk_id_not_nil"
+      message: "workspace_disk_id must not be nil UUID"
+      expression: "this != '00000000-0000-0000-0000-000000000000'"
+    }
+  ];
+
+  string workspace_branch = 7 [
+    (buf.validate.field).string.max_bytes = 255,
+    (buf.validate.field).cel = {
+      id: "create_sandbox_workspace_branch_no_nul"
+      message: "workspace_branch cannot contain NUL byte"
+      expression: "!this.contains('\\x00')"
+    }
+  ];
+
+  uint64 workspace_max_bytes = 8;
+  bool workspace_read_only = 9;
+
+  string workspace_mount_point = 10 [
+    (buf.validate.field).string.max_bytes = 1024,
+    (buf.validate.field).cel = {
+      id: "create_sandbox_workspace_mount_point_no_nul"
+      message: "workspace_mount_point cannot contain NUL byte"
+      expression: "!this.contains('\\x00')"
+    }
+  ];
+
+  uint32 vcpus = 11;
+  uint32 mem_size_mib = 12;
+}
+
+// CreateSandboxResponse returns the newly created sandbox metadata.
+message CreateSandboxResponse {
+  Sandbox sandbox = 1;
+}
+
+// GetSandboxRequest defines input parameters for GetSandbox.
+message GetSandboxRequest {
+  string sandbox_id = 1 [
+    (buf.validate.field).string = {
+      min_len: 1
+      max_bytes: 128
+    },
+    (buf.validate.field).cel = {
+      id: "get_sandbox_id_no_nul"
+      message: "sandbox_id cannot contain NUL byte"
+      expression: "!this.contains('\\x00')"
+    }
+  ];
+}
+
+// GetSandboxResponse returns the resolved sandbox record.
+message GetSandboxResponse {
+  Sandbox sandbox = 1;
+}
+
+// ListSandboxesRequest defines input parameters for ListSandboxes.
+message ListSandboxesRequest {
+  bool include_all = 1;
+}
+
+// ListSandboxesResponse returns matching sandbox records.
+message ListSandboxesResponse {
+  repeated Sandbox sandboxes = 1;
+}
+
+// StopSandboxRequest defines input parameters for StopSandbox.
+message StopSandboxRequest {
+  string sandbox_id = 1 [
+    (buf.validate.field).string = {
+      min_len: 1
+      max_bytes: 128
+    },
+    (buf.validate.field).cel = {
+      id: "stop_sandbox_id_no_nul"
+      message: "sandbox_id cannot contain NUL byte"
+      expression: "!this.contains('\\x00')"
+    }
+  ];
+}
+
+// StopSandboxResponse returns the updated sandbox record after stopping.
+message StopSandboxResponse {
+  Sandbox sandbox = 1;
+}
+
+// DeleteSandboxRequest defines input parameters for DeleteSandbox.
+message DeleteSandboxRequest {
+  string sandbox_id = 1 [
+    (buf.validate.field).string = {
+      min_len: 1
+      max_bytes: 128
+    },
+    (buf.validate.field).cel = {
+      id: "delete_sandbox_id_no_nul"
+      message: "sandbox_id cannot contain NUL byte"
+      expression: "!this.contains('\\x00')"
+    }
+  ];
+
+  bool force_delete_disks = 2;
+}
+
+// DeleteSandboxResponse acknowledges sandbox deletion.
+message DeleteSandboxResponse {}
+
+// SandboxProcess describes a process tracked by the guest agent inside a sandbox.
+message SandboxProcess {
+  string proc_id = 1;
+  int32 pid = 2;
+  repeated string command = 3;
+  string state = 4;
+  int32 exit_code = 5;
+  int32 signal = 6;
+  bool is_pty = 7;
+  bool background = 8;
+}
+
+// ListSandboxProcessesRequest defines input parameters for ListSandboxProcesses.
+message ListSandboxProcessesRequest {
+  string sandbox_id = 1 [
+    (buf.validate.field).string = {
+      min_len: 1
+      max_bytes: 128
+    },
+    (buf.validate.field).cel = {
+      id: "list_procs_sandbox_id_no_nul"
+      message: "sandbox_id cannot contain NUL byte"
+      expression: "!this.contains('\\x00')"
+    }
+  ];
+}
+
+// ListSandboxProcessesResponse returns the processes tracked in the sandbox.
+message ListSandboxProcessesResponse {
+  repeated SandboxProcess processes = 1;
+}
+
+// KillSandboxProcessRequest defines input parameters for KillSandboxProcess.
+message KillSandboxProcessRequest {
+  string sandbox_id = 1 [
+    (buf.validate.field).string = {
+      min_len: 1
+      max_bytes: 128
+    },
+    (buf.validate.field).cel = {
+      id: "kill_proc_sandbox_id_no_nul"
+      message: "sandbox_id cannot contain NUL byte"
+      expression: "!this.contains('\\x00')"
+    }
+  ];
+
+  string proc_id = 2 [
+    (buf.validate.field).string = {
+      min_len: 1
+      max_bytes: 128
+    },
+    (buf.validate.field).cel = {
+      id: "kill_proc_id_no_nul"
+      message: "proc_id cannot contain NUL byte"
+      expression: "!this.contains('\\x00')"
+    }
+  ];
+
+  int32 signal = 3;
+}
+
+// KillSandboxProcessResponse acknowledges signal delivery.
+message KillSandboxProcessResponse {}
+
+// WriteSandboxProcessStdinRequest defines input parameters for WriteSandboxProcessStdin.
+message WriteSandboxProcessStdinRequest {
+  string sandbox_id = 1 [
+    (buf.validate.field).string = {
+      min_len: 1
+      max_bytes: 128
+    },
+    (buf.validate.field).cel = {
+      id: "stdin_sandbox_id_no_nul"
+      message: "sandbox_id cannot contain NUL byte"
+      expression: "!this.contains('\\x00')"
+    }
+  ];
+
+  string proc_id = 2 [
+    (buf.validate.field).string = {
+      min_len: 1
+      max_bytes: 128
+    },
+    (buf.validate.field).cel = {
+      id: "stdin_proc_id_no_nul"
+      message: "proc_id cannot contain NUL byte"
+      expression: "!this.contains('\\x00')"
+    }
+  ];
+
+  bytes data = 3;
+  bool close_eof = 4;
+}
+
+// WriteSandboxProcessStdinResponse acknowledges writing stdin bytes.
+message WriteSandboxProcessStdinResponse {}
+
+// ExecSandboxRequest defines input parameters for ExecSandbox.
+message ExecSandboxRequest {
+  string sandbox_id = 1 [
+    (buf.validate.field).string = {
+      min_len: 1
+      max_bytes: 128
+    },
+    (buf.validate.field).cel = {
+      id: "exec_sandbox_id_no_nul"
+      message: "sandbox_id cannot contain NUL byte"
+      expression: "!this.contains('\\x00')"
+    }
+  ];
+
+  repeated string command = 2 [(buf.validate.field).repeated.min_items = 1];
+  repeated string env = 3;
+  string work_dir = 4;
+  bytes stdin = 5;
+  bool background = 6;
+}
+
+// ExecStarted reports the spawned process ID and guest PID.
+message ExecStarted {
+  string proc_id = 1;
+  int32 pid = 2;
+}
+
+// ProcessExit reports the terminal exit status of a sandbox process.
+message ProcessExit {
+  string proc_id = 1;
+  int32 pid = 2;
+  int32 exit_code = 3;
+  int32 signal = 4;
+  bool exited = 5;
+}
+
+// ExecSandboxResponse streams process startup, stdout/stderr chunks, and final exit status.
+message ExecSandboxResponse {
+  oneof event {
+    ExecStarted started = 1;
+    bytes stdout = 2;
+    bytes stderr = 3;
+    ProcessExit exit = 4;
+  }
+}
+
+// ConnectSandboxProcessRequest defines input parameters for ConnectSandboxProcess.
+message ConnectSandboxProcessRequest {
+  string sandbox_id = 1 [
+    (buf.validate.field).string = {
+      min_len: 1
+      max_bytes: 128
+    },
+    (buf.validate.field).cel = {
+      id: "connect_proc_sandbox_id_no_nul"
+      message: "sandbox_id cannot contain NUL byte"
+      expression: "!this.contains('\\x00')"
+    }
+  ];
+
+  string proc_id = 2 [
+    (buf.validate.field).string = {
+      min_len: 1
+      max_bytes: 128
+    },
+    (buf.validate.field).cel = {
+      id: "connect_proc_id_no_nul"
+      message: "proc_id cannot contain NUL byte"
+      expression: "!this.contains('\\x00')"
+    }
+  ];
+}
+
+// ConnectSandboxProcessResponse streams background process stdout/stderr chunks and optional final exit status.
+message ConnectSandboxProcessResponse {
+  oneof event {
+    bytes stdout = 1;
+    bytes stderr = 2;
+    ProcessExit exit = 3;
+  }
+}
+
+// WatchSandboxFilesRequest defines input parameters for WatchSandboxFiles.
+message WatchSandboxFilesRequest {
+  string sandbox_id = 1 [
+    (buf.validate.field).string = {
+      min_len: 1
+      max_bytes: 128
+    },
+    (buf.validate.field).cel = {
+      id: "watch_sandbox_id_no_nul"
+      message: "sandbox_id cannot contain NUL byte"
+      expression: "!this.contains('\\x00')"
+    }
+  ];
+
+  string path = 2 [
+    (buf.validate.field).string = {
+      min_len: 1
+      max_bytes: 4096
+    },
+    (buf.validate.field).cel = {
+      id: "watch_path_no_nul"
+      message: "path cannot contain NUL byte"
+      expression: "!this.contains('\\x00')"
+    }
+  ];
+
+  uint32 max_queue = 3;
+}
+
+// WatchSandboxFilesResponse streams a single bounded file watch event.
+message WatchSandboxFilesResponse {
+  string watch_id = 1;
+  string path = 2;
+  string op = 3;
+  bool overflow = 4;
+}
+
+// PTYSpawnInit starts and attaches to a new PTY process inside a sandbox.
+message PTYSpawnInit {
+  string sandbox_id = 1 [
+    (buf.validate.field).string = {
+      min_len: 1
+      max_bytes: 128
+    },
+    (buf.validate.field).cel = {
+      id: "pty_spawn_sandbox_id_no_nul"
+      message: "sandbox_id cannot contain NUL byte"
+      expression: "!this.contains('\\x00')"
+    }
+  ];
+
+  repeated string command = 2 [(buf.validate.field).repeated.min_items = 1];
+  repeated string env = 3;
+  string work_dir = 4;
+  uint32 cols = 5;
+  uint32 rows = 6;
+  uint32 scrollback_bytes = 7;
+}
+
+// PTYAttachInit attaches to an existing PTY process inside a sandbox.
+message PTYAttachInit {
+  string sandbox_id = 1 [
+    (buf.validate.field).string = {
+      min_len: 1
+      max_bytes: 128
+    },
+    (buf.validate.field).cel = {
+      id: "pty_attach_sandbox_id_no_nul"
+      message: "sandbox_id cannot contain NUL byte"
+      expression: "!this.contains('\\x00')"
+    }
+  ];
+
+  string pty_id = 2 [
+    (buf.validate.field).string = {
+      min_len: 1
+      max_bytes: 128
+    },
+    (buf.validate.field).cel = {
+      id: "pty_attach_id_no_nul"
+      message: "pty_id cannot contain NUL byte"
+      expression: "!this.contains('\\x00')"
+    }
+  ];
+
+  bool replay_scrollback = 3;
+}
+
+// PTYResize updates the terminal dimensions of an attached PTY.
+message PTYResize {
+  uint32 cols = 1 [(buf.validate.field).uint32 = {
+    gte: 1
+    lte: 65535
+  }];
+  uint32 rows = 2 [(buf.validate.field).uint32 = {
+    gte: 1
+    lte: 65535
+  }];
+}
+
+// PTYDetach cleanly detaches the current client from the PTY without terminating it.
+message PTYDetach {}
+
+// PTYSandboxRequest represents client-to-server events in a bidirectional PTY stream.
+message PTYSandboxRequest {
+  oneof event {
+    PTYSpawnInit spawn = 1;
+    PTYAttachInit attach = 2;
+    bytes stdin = 3;
+    PTYResize resize = 4;
+    PTYDetach detach = 5;
+  }
+}
+
+// PTYReady confirms that a PTY session is spawned or attached and ready for I/O.
+message PTYReady {
+  string pty_id = 1;
+  string session_id = 2;
+  int32 pid = 3;
+}
+
+// PTYTakeoverNotice notifies an attached PTY client before detaching it due to another client attaching.
+message PTYTakeoverNotice {
+  string pty_id = 1;
+  string previous_session_id = 2;
+  string new_session_id = 3;
+  string reason = 4;
+}
+
+// PTYSandboxResponse represents server-to-client events in a bidirectional PTY stream.
+message PTYSandboxResponse {
+  oneof event {
+    PTYReady ready = 1;
+    bytes output = 2;
+    ProcessExit exit = 3;
+    PTYTakeoverNotice takeover = 4;
+  }
+}

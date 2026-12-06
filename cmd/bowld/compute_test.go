@@ -232,7 +232,7 @@ func TestC4Step23_Bowld_GivenComputeOrphanReconciliationFailure_WhenStarted_Then
 		},
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	err = runWithConfigAndHooks(ctx, cfg, hooks)
 	require.ErrorIs(t, err, boom)

@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"strings"
 	"sync"
 
 	"connectrpc.com/connect"
@@ -15,6 +16,7 @@ import (
 	"github.com/starsrc/pkg/observability/telemetry"
 
 	"github.com/starsrc/bowl/gen/go/storage/v1/storagev1connect"
+	"github.com/starsrc/bowl/internal/api/httpauth"
 	"github.com/starsrc/bowl/internal/config"
 	"github.com/starsrc/bowl/internal/disk"
 	"github.com/starsrc/bowl/internal/syncer"
@@ -116,6 +118,12 @@ func (s *Server) leaseTTLSeconds() uint32 {
 	return uint32(secs)
 }
 
+type ExtraRoute struct {
+	Pattern        string
+	Handler        http.Handler
+	ExemptMaxBytes bool
+}
+
 type Params struct {
 	Config             config.ServerConfig
 	Auth               config.AuthConfig
@@ -132,6 +140,8 @@ type Params struct {
 	Gatherer           prometheus.Gatherer
 	HTTPMetrics        *HTTPMetrics
 	Logger             *slog.Logger
+	ExtraRoutes        []ExtraRoute
+	SandboxResolver    SandboxWorkspaceResolver
 }
 
 func defaultMetaConfig() config.MetaConfig {
@@ -146,7 +156,14 @@ func defaultMetaConfig() config.MetaConfig {
 	}
 }
 
-func newHTTPServer(addr string, handler http.Handler, cfg config.ServerConfig, enableTLS bool) *http.Server {
+func wrapMaxBytes(next http.Handler, maxBytes int64) http.Handler {
+	if maxBytes <= 0 {
+		return next
+	}
+	return http.MaxBytesHandler(next, maxBytes)
+}
+
+func newHTTPServer(addr string, handler http.Handler, cfg config.ServerConfig, enableTLS, applyGlobalMaxBytes bool) *http.Server {
 	var protocols http.Protocols
 	protocols.SetHTTP1(true)
 	if enableTLS {
@@ -155,9 +172,13 @@ func newHTTPServer(addr string, handler http.Handler, cfg config.ServerConfig, e
 		protocols.SetUnencryptedHTTP2(true)
 	}
 
+	if applyGlobalMaxBytes {
+		handler = wrapMaxBytes(handler, cfg.ReadMaxBytes())
+	}
+
 	return &http.Server{
 		Addr:              addr,
-		Handler:           http.MaxBytesHandler(handler, cfg.ReadMaxBytes()),
+		Handler:           handler,
 		Protocols:         &protocols,
 		ReadHeaderTimeout: cfg.ReadHeaderTimeout(),
 	}
@@ -209,7 +230,7 @@ func newAdminServer(
 		mux.Handle("/debug/pprof/", wrapAdminAuth(adminToken, pprofMux))
 	}
 
-	return newHTTPServer(addr, mux, cfg, false)
+	return newHTTPServer(addr, mux, cfg, false, true)
 }
 
 func New(p Params) (*Server, error) {
@@ -292,13 +313,44 @@ func New(p Params) (*Server, error) {
 		handlerOpts = append(handlerOpts, connect.WithReadMaxBytes(int(p.Config.ReadMaxBytes())))
 	}
 
+	maxBytes := p.Config.ReadMaxBytes()
 	path, handler := storagev1connect.NewStorageServiceHandler(
 		srv,
 		handlerOpts...,
 	)
-	mux.Handle(path, handler)
+	mux.Handle(path, wrapMaxBytes(handler, maxBytes))
 
-	httpServer := newHTTPServer(p.Config.Addr(), mux, p.Config, p.Auth.HasTLS())
+	for _, extra := range p.ExtraRoutes {
+		if extra.Pattern == "" || extra.Handler == nil {
+			continue
+		}
+		h := extra.Handler
+		if !extra.ExemptMaxBytes {
+			h = wrapMaxBytes(h, maxBytes)
+		}
+		mux.Handle(extra.Pattern, h)
+	}
+
+	var rootHandler http.Handler = mux
+	if p.Node != nil {
+		vcHandler := wrapMaxBytes(
+			httpauth.WrapHTTP(p.Auth, newVolumeContentHandler(p.Node, p.SandboxResolver)),
+			maxBytes,
+		)
+		rootHandler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			rawPath := r.URL.RawPath
+			if rawPath == "" {
+				rawPath = r.URL.Path
+			}
+			if rawPath == volumeContentPrefix || strings.HasPrefix(rawPath, volumeContentPrefix+"/") {
+				vcHandler.ServeHTTP(w, r)
+				return
+			}
+			mux.ServeHTTP(w, r)
+		})
+	}
+
+	httpServer := newHTTPServer(p.Config.Addr(), rootHandler, p.Config, p.Auth.HasTLS(), false)
 	if p.BaseContext != nil {
 		httpServer.BaseContext = p.BaseContext
 	}

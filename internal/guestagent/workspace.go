@@ -17,8 +17,9 @@ import (
 type WorkspaceRunner func(ctx context.Context, cfg guestfs.Config, stderr io.Writer) error
 
 const (
-	defaultWorkspaceDialTimeout = 5 * time.Second
-	defaultWorkspaceDialRetry   = 5
+	defaultWorkspaceDialTimeout      = 5 * time.Second
+	defaultWorkspaceDialRetry        = 5
+	defaultWorkspaceReconnectTimeout = guestfs.DefaultReconnectTimeout
 )
 
 type ramGrant struct {
@@ -30,12 +31,14 @@ type ramGrant struct {
 }
 
 type WorkspaceManager struct {
-	runner WorkspaceRunner
-	stderr io.Writer
+	runner                  WorkspaceRunner
+	stderr                  io.Writer
+	defaultReconnectTimeout time.Duration
 
 	mu         sync.Mutex
 	mounted    bool
 	grant      ramGrant
+	controller guestfs.SessionController
 	cancel     context.CancelFunc
 	done       chan struct{}
 	lastRunErr error
@@ -49,8 +52,9 @@ func NewWorkspaceManager(runner WorkspaceRunner, stderr io.Writer) *WorkspaceMan
 		stderr = io.Discard
 	}
 	return &WorkspaceManager{
-		runner: runner,
-		stderr: stderr,
+		runner:                  runner,
+		stderr:                  stderr,
+		defaultReconnectTimeout: defaultWorkspaceReconnectTimeout,
 	}
 }
 
@@ -64,6 +68,13 @@ func (m *WorkspaceManager) MountPoint() string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.grant.mountPoint
+}
+
+func (m *WorkspaceManager) sessionController() guestfs.SessionController {
+	m.mu.Lock()
+	ctrl := m.controller
+	m.mu.Unlock()
+	return ctrl
 }
 
 func (m *WorkspaceManager) Mount(ctx context.Context, req guestproto.MountWorkspaceRequest) (guestproto.MountWorkspaceResponse, error) {
@@ -87,6 +98,10 @@ func (m *WorkspaceManager) Mount(ctx context.Context, req guestproto.MountWorksp
 		diskID = parsed
 	}
 	branch := strings.TrimSpace(req.Branch)
+	reconnectTimeout := m.defaultReconnectTimeout
+	if req.ReconnectTimeoutMillis > 0 {
+		reconnectTimeout = time.Duration(req.ReconnectTimeoutMillis) * time.Millisecond
+	}
 
 	m.mu.Lock()
 	if m.mounted || m.done != nil {
@@ -97,6 +112,7 @@ func (m *WorkspaceManager) Mount(ctx context.Context, req guestproto.MountWorksp
 	done := make(chan struct{})
 	m.cancel = cancel
 	m.done = done
+	m.controller = nil
 	m.grant = ramGrant{
 		endpoint:   endpoint,
 		token:      req.Token,
@@ -109,24 +125,33 @@ func (m *WorkspaceManager) Mount(ctx context.Context, req guestproto.MountWorksp
 	readyCh := make(chan struct{})
 	var readyOnce sync.Once
 	cfg := guestfs.Config{
-		Endpoint:    endpoint,
-		DiskID:      diskID,
-		Branch:      branch,
-		MountPoint:  mountPoint,
-		ReadOnly:    req.ReadOnly,
-		Token:       req.Token,
-		DirectIO:    req.DirectIO,
-		AllowOther:  req.AllowOther,
-		Force:       req.Force,
-		StatsFile:   true,
-		ReadyFD:     -1,
-		DialTimeout: defaultWorkspaceDialTimeout,
-		DialRetry:   defaultWorkspaceDialRetry,
+		Endpoint:         endpoint,
+		DiskID:           diskID,
+		Branch:           branch,
+		MountPoint:       mountPoint,
+		ReadOnly:         req.ReadOnly,
+		Token:            req.Token,
+		DirectIO:         req.DirectIO,
+		AllowOther:       req.AllowOther,
+		Force:            req.Force,
+		StatsFile:        true,
+		ReadyFD:          -1,
+		DialTimeout:      defaultWorkspaceDialTimeout,
+		DialRetry:        defaultWorkspaceDialRetry,
+		ReconnectTimeout: reconnectTimeout,
+		OnSessionReady: func(ctrl guestfs.SessionController) {
+			m.mu.Lock()
+			if m.done == done {
+				m.controller = ctrl
+			}
+			m.mu.Unlock()
+		},
 		OnReady: func() {
 			readyOnce.Do(func() {
 				m.mu.Lock()
 				if m.done == done {
 					m.mounted = true
+					m.grant.token = ""
 				}
 				m.mu.Unlock()
 				close(readyCh)
@@ -142,6 +167,7 @@ func (m *WorkspaceManager) Mount(ctx context.Context, req guestproto.MountWorksp
 		m.mounted = false
 		m.lastRunErr = runErr
 		m.grant = ramGrant{}
+		m.controller = nil
 		m.cancel = nil
 		m.done = nil
 		m.mu.Unlock()
@@ -151,6 +177,7 @@ func (m *WorkspaceManager) Mount(ctx context.Context, req guestproto.MountWorksp
 	select {
 	case <-readyCh:
 		m.mu.Lock()
+		m.grant.token = ""
 		active := m.done == done && m.mounted
 		m.mu.Unlock()
 		if !active {
@@ -172,6 +199,9 @@ func (m *WorkspaceManager) Mount(ctx context.Context, req guestproto.MountWorksp
 		}, nil
 	case runErr := <-errCh:
 		cancel()
+		m.mu.Lock()
+		m.grant.token = ""
+		m.mu.Unlock()
 		if runErr == nil {
 			return guestproto.MountWorkspaceResponse{}, fmt.Errorf("workspace runner exited before ready")
 		}
@@ -179,8 +209,68 @@ func (m *WorkspaceManager) Mount(ctx context.Context, req guestproto.MountWorksp
 	case <-ctx.Done():
 		cancel()
 		<-done
+		m.mu.Lock()
+		m.grant.token = ""
+		m.mu.Unlock()
 		return guestproto.MountWorkspaceResponse{}, ctx.Err()
 	}
+}
+
+func (m *WorkspaceManager) Quiesce(ctx context.Context) ([]uint64, error) {
+	ctrl := m.sessionController()
+	if ctrl == nil {
+		return nil, nil
+	}
+	if err := ctrl.Quiesce(ctx); err != nil {
+		return nil, err
+	}
+	return ctrl.OpenInodes(), nil
+}
+
+func (m *WorkspaceManager) Resume(ctx context.Context) error {
+	ctrl := m.sessionController()
+	if ctrl == nil {
+		return nil
+	}
+	return ctrl.Resume(ctx)
+}
+
+func (m *WorkspaceManager) InvalidateCache() bool {
+	ctrl := m.sessionController()
+	if ctrl == nil {
+		return false
+	}
+	ctrl.InvalidateCache()
+	return true
+}
+
+func (m *WorkspaceManager) Rebind(ctx context.Context, req guestfs.RebindRequest) (guestfs.RebindResult, error) {
+	ctrl := m.sessionController()
+	if ctrl == nil {
+		return guestfs.RebindResult{}, ErrWorkspaceNotMounted
+	}
+	res, err := ctrl.Rebind(ctx, req)
+	if err != nil {
+		return guestfs.RebindResult{}, err
+	}
+	m.mu.Lock()
+	m.grant.token = ""
+	if req.Endpoint != "" {
+		m.grant.endpoint = req.Endpoint
+	}
+	if res.Branch != "" {
+		m.grant.branch = res.Branch
+	}
+	m.mu.Unlock()
+	return res, nil
+}
+
+func (m *WorkspaceManager) OpenInodes() []uint64 {
+	ctrl := m.sessionController()
+	if ctrl == nil {
+		return nil
+	}
+	return ctrl.OpenInodes()
 }
 
 func (m *WorkspaceManager) Unmount(ctx context.Context) error {

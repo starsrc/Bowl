@@ -4,13 +4,20 @@ package guestagent
 
 import "syscall"
 
-func ptySysProcAttr(realTTY bool) *syscall.SysProcAttr {
+func workloadSysProcAttr(realTTY bool, cgroupFD int) *syscall.SysProcAttr {
+	var attr *syscall.SysProcAttr
 	if realTTY {
-		return &syscall.SysProcAttr{
+		attr = &syscall.SysProcAttr{
 			Setsid:  true,
 			Setctty: true,
 			Ctty:    0,
 		}
+	} else {
+		attr = &syscall.SysProcAttr{Setpgid: true}
 	}
-	return &syscall.SysProcAttr{Setpgid: true}
+	if cgroupFD >= 0 {
+		attr.UseCgroupFD = true
+		attr.CgroupFD = cgroupFD
+	}
+	return attr
 }

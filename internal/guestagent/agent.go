@@ -21,7 +21,10 @@ import (
 const (
 	defaultShutdownTimeout = 3 * time.Second
 	maxAttachQueue         = 128
+	dataLaneWaitTimeout    = 500 * time.Millisecond
 )
+
+type ProcessStarter func(binPath string, argv []string, attr *os.ProcAttr, cgroupFD int) (int, error)
 
 type AgentConfig struct {
 	Bootstrap              BootstrapConfig
@@ -30,6 +33,9 @@ type AgentConfig struct {
 	PTYBackend             PTYBackend
 	WatcherBackend         WatcherBackend
 	WorkspaceRunner        WorkspaceRunner
+	ProcessStarter         ProcessStarter
+	DefaultFreezeWatchdog  time.Duration
+	OnFatalThaw            func(error)
 	Stderr                 io.Writer
 	DefaultScrollbackBytes int
 	DefaultWatchQueue      int
@@ -190,12 +196,25 @@ type Agent struct {
 
 	mu              sync.Mutex
 	dataMux         *guestproto.DataMux
+	dataReady       chan struct{}
+	listeningData   bool
 	procs           map[string]*managedProcess
 	watches         map[string]*managedWatch
 	shuttingDn      bool
 	shutdownTimeout time.Duration
 	listenerStop    context.CancelFunc
 	connStop        context.CancelFunc
+
+	defaultFreezeWatchdog time.Duration
+	freezeWorker          *freezeWorker
+	freezeMu              sync.Mutex
+	quiesced              bool
+	cgroupFrozen          bool
+	workspaceQuiesced     bool
+	fsFrozen              bool
+	pinnedOpenInos        []uint64
+	freezeGen             uint64
+	freezeTimer           *time.Timer
 
 	nextProcSeq   atomic.Uint64
 	nextStreamSeq atomic.Uint64
@@ -234,19 +253,26 @@ func NewAgent(cfg AgentConfig) (*Agent, error) {
 	if cfg.DefaultWatchQueue <= 0 {
 		cfg.DefaultWatchQueue = DefaultWatchQueue
 	}
+	freezeWatchdog := cfg.DefaultFreezeWatchdog
+	if freezeWatchdog <= 0 {
+		freezeWatchdog = defaultFreezeWatchdog
+	}
 
 	return &Agent{
-		cfg:          cfg,
-		startedAt:    time.Now(),
-		sysOps:       cfg.SysOps,
-		reaper:       reaper,
-		ownsReaper:   ownsReaper,
-		ptyBackend:   ptyBackend,
-		watcher:      watcher,
-		workspace:    NewWorkspaceManager(cfg.WorkspaceRunner, cfg.Stderr),
-		procs:        make(map[string]*managedProcess),
-		watches:      make(map[string]*managedWatch),
-		shutdownDone: make(chan struct{}),
+		cfg:                   cfg,
+		startedAt:             time.Now(),
+		sysOps:                cfg.SysOps,
+		reaper:                reaper,
+		ownsReaper:            ownsReaper,
+		ptyBackend:            ptyBackend,
+		watcher:               watcher,
+		workspace:             NewWorkspaceManager(cfg.WorkspaceRunner, cfg.Stderr),
+		dataReady:             make(chan struct{}),
+		procs:                 make(map[string]*managedProcess),
+		watches:               make(map[string]*managedWatch),
+		defaultFreezeWatchdog: freezeWatchdog,
+		freezeWorker:          newFreezeWorker(cfg.SysOps),
+		shutdownDone:          make(chan struct{}),
 	}, nil
 }
 
@@ -271,6 +297,20 @@ func (a *Agent) LowerExt4FD() (int, bool) {
 	return st.LowerExt4FD()
 }
 
+func (a *Agent) WorkloadCgroupFD() (int, bool) {
+	a.bootMu.Lock()
+	st := a.bootState
+	a.bootMu.Unlock()
+	return st.WorkloadCgroupFD()
+}
+
+func (a *Agent) WorkloadCgroupDir() string {
+	a.bootMu.Lock()
+	st := a.bootState
+	a.bootMu.Unlock()
+	return st.WorkloadCgroupDir()
+}
+
 func (a *Agent) ShutdownDone() <-chan struct{} {
 	return a.shutdownDone
 }
@@ -279,38 +319,78 @@ func (a *Agent) allocStreamID() uint64 {
 	return a.nextStreamSeq.Add(1)
 }
 
-func (a *Agent) currentDataMux() (*guestproto.DataMux, error) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.dataMux == nil {
-		return nil, ErrNoDataLane
+func isDataMuxAlive(mux *guestproto.DataMux) bool {
+	if mux == nil {
+		return false
 	}
-	return a.dataMux, nil
+	select {
+	case <-mux.Done():
+		return false
+	default:
+		return true
+	}
 }
 
-func (a *Agent) ServeConns(ctx context.Context, controlConn, dataConn net.Conn) error {
+func (a *Agent) installDataMux(mux *guestproto.DataMux) *guestproto.DataMux {
+	a.mu.Lock()
+	old := a.dataMux
+	a.dataMux = mux
+	close(a.dataReady)
+	a.dataReady = make(chan struct{})
+	a.mu.Unlock()
+	return old
+}
+
+func (a *Agent) currentDataMux(ctx context.Context) (*guestproto.DataMux, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	var deadline <-chan time.Time
+	var timer *time.Timer
+	defer func() {
+		if timer != nil {
+			timer.Stop()
+		}
+	}()
+
+	for {
+		a.mu.Lock()
+		mux := a.dataMux
+		listening := a.listeningData
+		waitCh := a.dataReady
+		a.mu.Unlock()
+
+		if isDataMuxAlive(mux) {
+			return mux, nil
+		}
+		if !listening {
+			return nil, ErrNoDataLane
+		}
+		if timer == nil {
+			timer = time.NewTimer(dataLaneWaitTimeout)
+			deadline = timer.C
+		}
+		select {
+		case <-waitCh:
+		case <-deadline:
+			return nil, ErrNoDataLane
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+}
+
+func (a *Agent) serveControlConn(ctx context.Context, controlConn net.Conn) error {
 	serveCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
-	a.reaper.Start(serveCtx)
-
-	mux := guestproto.NewDataMux(dataConn, a.cfg.DataMuxOptions)
 	a.mu.Lock()
-	a.dataMux = mux
 	a.connStop = cancel
 	a.mu.Unlock()
-
 	defer func() {
 		a.mu.Lock()
-		if a.dataMux == mux {
-			a.dataMux = nil
-		}
 		a.connStop = nil
 		a.mu.Unlock()
-		_ = mux.Close()
 	}()
 
 	ctrlOpts := a.cfg.ControlServerOptions
@@ -331,6 +411,34 @@ func (a *Agent) ServeConns(ctx context.Context, controlConn, dataConn net.Conn) 
 	return err
 }
 
+func (a *Agent) ServeConns(ctx context.Context, controlConn, dataConn net.Conn) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	serveCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	a.reaper.Start(serveCtx)
+
+	var mux *guestproto.DataMux
+	if dataConn != nil {
+		mux = guestproto.NewDataMux(dataConn, a.cfg.DataMuxOptions)
+		if old := a.installDataMux(mux); old != nil {
+			_ = old.Close()
+		}
+		defer func() {
+			a.mu.Lock()
+			if a.dataMux == mux {
+				a.dataMux = nil
+			}
+			a.mu.Unlock()
+			_ = mux.Close()
+		}()
+	}
+
+	return a.serveControlConn(serveCtx, controlConn)
+}
+
 func (a *Agent) ServeListeners(ctx context.Context, controlLn, dataLn net.Listener) error {
 	if ctx == nil {
 		ctx = context.Background()
@@ -339,41 +447,51 @@ func (a *Agent) ServeListeners(ctx context.Context, controlLn, dataLn net.Listen
 		return fmt.Errorf("%w: control and data listeners are required", ErrInvalidArgument)
 	}
 	serveCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
-
 	a.reaper.Start(serveCtx)
 	a.mu.Lock()
 	a.listenerStop = cancel
+	a.listeningData = true
 	a.mu.Unlock()
-	defer func() {
-		a.mu.Lock()
-		a.listenerStop = nil
-		a.mu.Unlock()
-	}()
 
 	stopClose := context.AfterFunc(serveCtx, func() {
 		_ = controlLn.Close()
 		_ = dataLn.Close()
 	})
-	defer stopClose()
 
-	dataCh := make(chan net.Conn, 4)
 	var dataWG sync.WaitGroup
+	defer func() {
+		cancel()
+		stopClose()
+		_ = controlLn.Close()
+		_ = dataLn.Close()
+		dataWG.Wait()
+		a.mu.Lock()
+		a.listenerStop = nil
+		a.listeningData = false
+		activeMux := a.dataMux
+		a.dataMux = nil
+		a.mu.Unlock()
+		if activeMux != nil {
+			_ = activeMux.Close()
+		}
+	}()
+
 	dataWG.Go(func() {
 		for {
 			conn, err := dataLn.Accept()
 			if err != nil {
 				return
 			}
-			select {
-			case dataCh <- conn:
-			case <-serveCtx.Done():
+			if serveCtx.Err() != nil {
 				_ = conn.Close()
 				return
 			}
+			newMux := guestproto.NewDataMux(conn, a.cfg.DataMuxOptions)
+			if old := a.installDataMux(newMux); old != nil {
+				_ = old.Close()
+			}
 		}
 	})
-	defer dataWG.Wait()
 
 	for {
 		ctrlConn, err := controlLn.Accept()
@@ -383,16 +501,8 @@ func (a *Agent) ServeListeners(ctx context.Context, controlLn, dataLn net.Listen
 			}
 			return err
 		}
-		var dataConn net.Conn
-		select {
-		case dataConn = <-dataCh:
-		case <-serveCtx.Done():
-			_ = ctrlConn.Close()
-			return nil
-		}
-		_ = a.ServeConns(serveCtx, ctrlConn, dataConn)
+		_ = a.serveControlConn(serveCtx, ctrlConn)
 		_ = ctrlConn.Close()
-		_ = dataConn.Close()
 		if serveCtx.Err() != nil {
 			return nil
 		}
@@ -414,7 +524,7 @@ func (a *Agent) HandleRPC(ctx context.Context, method string, params json.RawMes
 		if err := unmarshalParams(params, &req); err != nil {
 			return nil, err
 		}
-		return a.handleExecStart(req)
+		return a.handleExecStart(ctx, req)
 	case guestproto.MethodPTYSpawn:
 		var req guestproto.PTYSpawnRequest
 		if err := unmarshalParams(params, &req); err != nil {
@@ -426,7 +536,7 @@ func (a *Agent) HandleRPC(ctx context.Context, method string, params json.RawMes
 		if err := unmarshalParams(params, &req); err != nil {
 			return nil, err
 		}
-		return a.handlePTYAttach(req)
+		return a.handlePTYAttach(ctx, req)
 	case guestproto.MethodPTYDetach:
 		var req guestproto.PTYDetachRequest
 		if err := unmarshalParams(params, &req); err != nil {
@@ -458,7 +568,7 @@ func (a *Agent) HandleRPC(ctx context.Context, method string, params json.RawMes
 		if err := unmarshalParams(params, &req); err != nil {
 			return nil, err
 		}
-		return a.handleProcConnect(req)
+		return a.handleProcConnect(ctx, req)
 	case guestproto.MethodProcWait:
 		var req guestproto.ProcWaitRequest
 		if err := unmarshalParams(params, &req); err != nil {
@@ -470,13 +580,31 @@ func (a *Agent) HandleRPC(ctx context.Context, method string, params json.RawMes
 		if err := unmarshalParams(params, &req); err != nil {
 			return nil, err
 		}
-		return a.handleWatchSubscribe(req)
+		return a.handleWatchSubscribe(ctx, req)
 	case guestproto.MethodWatchUnsubscribe:
 		var req guestproto.WatchUnsubscribeRequest
 		if err := unmarshalParams(params, &req); err != nil {
 			return nil, err
 		}
 		return a.handleWatchUnsubscribe(req)
+	case guestproto.MethodQuiesce:
+		var req guestproto.QuiesceRequest
+		if err := unmarshalParams(params, &req); err != nil {
+			return nil, err
+		}
+		return a.handleQuiesce(ctx, req)
+	case guestproto.MethodThaw:
+		var req guestproto.ThawRequest
+		if err := unmarshalParams(params, &req); err != nil {
+			return nil, err
+		}
+		return a.handleThaw(ctx, req)
+	case guestproto.MethodPostRestore:
+		var req guestproto.PostRestoreRequest
+		if err := unmarshalParams(params, &req); err != nil {
+			return nil, err
+		}
+		return a.handlePostRestore(ctx, req)
 	case guestproto.MethodShutdown:
 		var req guestproto.ShutdownRequest
 		if err := unmarshalParams(params, &req); err != nil {
@@ -519,13 +647,29 @@ func resolveBinaryAndEnv(command []string, extraEnv []string) (string, []string,
 	return binPath, env, nil
 }
 
-func (a *Agent) handleExecStart(req guestproto.ExecStartRequest) (guestproto.ExecStartResponse, error) {
+func (a *Agent) startWorkloadProcess(binPath string, argv []string, attr *os.ProcAttr, cgroupFD int) (int, error) {
+	if a.cfg.ProcessStarter != nil {
+		return a.cfg.ProcessStarter(binPath, argv, attr, cgroupFD)
+	}
+	proc, err := os.StartProcess(binPath, argv, attr)
+	if err != nil {
+		return 0, err
+	}
+	pid := proc.Pid
+	_ = proc.Release()
+	return pid, nil
+}
+
+func (a *Agent) handleExecStart(ctx context.Context, req guestproto.ExecStartRequest) (guestproto.ExecStartResponse, error) {
 	a.mu.Lock()
 	if a.shuttingDn {
 		a.mu.Unlock()
 		return guestproto.ExecStartResponse{}, ErrAgentShuttingDown
 	}
 	a.mu.Unlock()
+	if a.isQuiesced() {
+		return guestproto.ExecStartResponse{}, ErrAgentQuiesced
+	}
 
 	binPath, env, err := resolveBinaryAndEnv(req.Command, req.Env)
 	if err != nil {
@@ -534,7 +678,7 @@ func (a *Agent) handleExecStart(req guestproto.ExecStartRequest) (guestproto.Exe
 
 	var mux *guestproto.DataMux
 	if !req.Background {
-		mux, err = a.currentDataMux()
+		mux, err = a.currentDataMux(ctx)
 		if err != nil {
 			return guestproto.ExecStartResponse{}, err
 		}
@@ -559,21 +703,16 @@ func (a *Agent) handleExecStart(req guestproto.ExecStartRequest) (guestproto.Exe
 		return guestproto.ExecStartResponse{}, err
 	}
 
+	cgFD, _ := a.WorkloadCgroupFD()
 	attr := &os.ProcAttr{
 		Dir:   req.WorkDir,
 		Env:   env,
 		Files: []*os.File{stdinR, stdoutW, stderrW},
-		Sys:   ptySysProcAttr(false),
+		Sys:   workloadSysProcAttr(false, cgFD),
 	}
 
 	handle, spawnErr := a.reaper.Spawn(func() (int, error) {
-		proc, sErr := os.StartProcess(binPath, req.Command, attr)
-		if sErr != nil {
-			return 0, sErr
-		}
-		pid := proc.Pid
-		_ = proc.Release()
-		return pid, nil
+		return a.startWorkloadProcess(binPath, req.Command, attr, cgFD)
 	})
 	_ = stdinR.Close()
 	_ = stdoutW.Close()
@@ -718,6 +857,9 @@ func (a *Agent) handlePTYSpawn(req guestproto.PTYSpawnRequest) (guestproto.PTYSp
 		return guestproto.PTYSpawnResponse{}, ErrAgentShuttingDown
 	}
 	a.mu.Unlock()
+	if a.isQuiesced() {
+		return guestproto.PTYSpawnResponse{}, ErrAgentQuiesced
+	}
 
 	binPath, env, err := resolveBinaryAndEnv(req.Command, req.Env)
 	if err != nil {
@@ -744,21 +886,16 @@ func (a *Agent) handlePTYSpawn(req guestproto.PTYSpawnRequest) (guestproto.PTYSp
 		isSplit = true
 	}
 
+	cgFD, _ := a.WorkloadCgroupFD()
 	attr := &os.ProcAttr{
 		Dir:   req.WorkDir,
 		Env:   env,
 		Files: []*os.File{slaveIn, slaveOut, slaveOut},
-		Sys:   ptySysProcAttr(!isSplit),
+		Sys:   workloadSysProcAttr(!isSplit, cgFD),
 	}
 
 	handle, spawnErr := a.reaper.Spawn(func() (int, error) {
-		proc, sErr := os.StartProcess(binPath, req.Command, attr)
-		if sErr != nil {
-			return 0, sErr
-		}
-		pid := proc.Pid
-		_ = proc.Release()
-		return pid, nil
+		return a.startWorkloadProcess(binPath, req.Command, attr, cgFD)
 	})
 	_ = pair.CloseSlave()
 	if spawnErr != nil {
@@ -827,8 +964,8 @@ func (a *Agent) handlePTYSpawn(req guestproto.PTYSpawnRequest) (guestproto.PTYSp
 	}, nil
 }
 
-func (a *Agent) handlePTYAttach(req guestproto.PTYAttachRequest) (guestproto.PTYAttachResponse, error) {
-	mux, err := a.currentDataMux()
+func (a *Agent) handlePTYAttach(ctx context.Context, req guestproto.PTYAttachRequest) (guestproto.PTYAttachResponse, error) {
+	mux, err := a.currentDataMux(ctx)
 	if err != nil {
 		return guestproto.PTYAttachResponse{}, err
 	}
@@ -1006,8 +1143,8 @@ func (a *Agent) handleProcStdin(req guestproto.ProcStdinRequest) (guestproto.Pro
 	return guestproto.ProcStdinResponse{Written: written}, nil
 }
 
-func (a *Agent) handleProcConnect(req guestproto.ProcConnectRequest) (guestproto.ProcConnectResponse, error) {
-	mux, err := a.currentDataMux()
+func (a *Agent) handleProcConnect(ctx context.Context, req guestproto.ProcConnectRequest) (guestproto.ProcConnectResponse, error) {
+	mux, err := a.currentDataMux(ctx)
 	if err != nil {
 		return guestproto.ProcConnectResponse{}, err
 	}
@@ -1090,8 +1227,8 @@ func (a *Agent) handleProcWait(ctx context.Context, req guestproto.ProcWaitReque
 	}, nil
 }
 
-func (a *Agent) handleWatchSubscribe(req guestproto.WatchSubscribeRequest) (guestproto.WatchSubscribeResponse, error) {
-	mux, err := a.currentDataMux()
+func (a *Agent) handleWatchSubscribe(ctx context.Context, req guestproto.WatchSubscribeRequest) (guestproto.WatchSubscribeResponse, error) {
+	mux, err := a.currentDataMux(ctx)
 	if err != nil {
 		return guestproto.WatchSubscribeResponse{}, err
 	}
@@ -1196,6 +1333,10 @@ func (a *Agent) Shutdown(ctx context.Context) error {
 		defer close(a.shutdownDone)
 		var errs error
 
+		a.freezeMu.Lock()
+		a.stopWatchdogLocked()
+		a.freezeMu.Unlock()
+
 		a.mu.Lock()
 		a.shuttingDn = true
 		watches := make([]*managedWatch, 0, len(a.watches))
@@ -1247,6 +1388,8 @@ func (a *Agent) Shutdown(ctx context.Context) error {
 		if uErr := a.workspace.Unmount(ctx); uErr != nil {
 			errs = errors.Join(errs, uErr)
 		}
+
+		a.freezeWorker.close()
 
 		a.bootMu.Lock()
 		st := a.bootState

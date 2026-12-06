@@ -126,6 +126,7 @@ func parseInitConfig(args []string, stderr io.Writer) (initConfig, error) {
 	fs.StringVar(&cfg.ControlAddr, "control-addr", defaultCtrl, "Control channel listen address (vsock://<port>, unix://<path>, tcp://<addr>)")
 	fs.StringVar(&cfg.DataAddr, "data-addr", defaultData, "Data channel listen address (vsock://<port>, unix://<path>, tcp://<addr>)")
 	fs.BoolVar(&cfg.Bootstrap.SkipPseudoFS, "skip-pseudo-fs", false, "Skip mounting Linux pseudo-filesystems during bootstrap")
+	fs.StringVar(&cfg.Bootstrap.WorkloadCgroupDir, "workload-cgroup-dir", "", "Cgroup v2 directory for isolating guest workloads")
 	fs.BoolVar(&cfg.Bootstrap.MountOverlay, "mount-overlay", false, "Assemble OverlayFS root with detached lower ext4 FD")
 	fs.StringVar(&cfg.Bootstrap.LowerSource, "lower-source", "", "RO EROFS lower block/pmem device path")
 	fs.StringVar(&cfg.Bootstrap.LowerFSType, "lower-fstype", "erofs", "RO lower filesystem type")

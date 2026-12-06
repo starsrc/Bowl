@@ -50,6 +50,9 @@ const (
 	MethodWatchSubscribe   = "watch_subscribe"
 	MethodWatchUnsubscribe = "watch_unsubscribe"
 	MethodShutdown         = "shutdown"
+	MethodQuiesce          = "quiesce"
+	MethodThaw             = "thaw"
+	MethodPostRestore      = "post_restore"
 )
 
 type RPCRequest struct {
@@ -72,15 +75,16 @@ type PingResponse struct {
 }
 
 type MountWorkspaceRequest struct {
-	Endpoint   string `json:"endpoint"`
-	Token      string `json:"token"`
-	DiskID     string `json:"disk_id,omitempty"`
-	Branch     string `json:"branch,omitempty"`
-	MountPoint string `json:"mount_point"`
-	ReadOnly   bool   `json:"read_only,omitempty"`
-	Force      bool   `json:"force,omitempty"`
-	AllowOther bool   `json:"allow_other,omitempty"`
-	DirectIO   bool   `json:"direct_io,omitempty"`
+	Endpoint               string `json:"endpoint"`
+	Token                  string `json:"token"`
+	DiskID                 string `json:"disk_id,omitempty"`
+	Branch                 string `json:"branch,omitempty"`
+	MountPoint             string `json:"mount_point"`
+	ReadOnly               bool   `json:"read_only,omitempty"`
+	Force                  bool   `json:"force,omitempty"`
+	AllowOther             bool   `json:"allow_other,omitempty"`
+	DirectIO               bool   `json:"direct_io,omitempty"`
+	ReconnectTimeoutMillis int64  `json:"reconnect_timeout_millis,omitempty"`
 }
 
 type MountWorkspaceResponse struct {
@@ -235,6 +239,62 @@ type ShutdownRequest struct {
 
 type ShutdownResponse struct {
 	Accepted bool `json:"accepted"`
+}
+
+type QuiesceRequest struct {
+	TimeoutMillis        int64 `json:"timeout_millis,omitempty"`
+	FreezeWatchdogMillis int64 `json:"freeze_watchdog_millis,omitempty"`
+}
+
+type QuiesceResponse struct {
+	Quiesced          bool     `json:"quiesced"`
+	CgroupFrozen      bool     `json:"cgroup_frozen"`
+	WorkspaceQuiesced bool     `json:"workspace_quiesced"`
+	FSFrozen          bool     `json:"fs_frozen"`
+	PinnedOpenInos    []uint64 `json:"pinned_open_inos,omitempty"`
+}
+
+type ThawRequest struct {
+	TimeoutMillis int64 `json:"timeout_millis,omitempty"`
+}
+
+type ThawResponse struct {
+	Thawed           bool `json:"thawed"`
+	FSThawed         bool `json:"fs_thawed"`
+	WorkspaceResumed bool `json:"workspace_resumed"`
+	CgroupThawed     bool `json:"cgroup_thawed"`
+}
+
+type WorkspaceRebindParams struct {
+	Endpoint           string `json:"endpoint,omitempty"`
+	Token              string `json:"token"`
+	DiskID             string `json:"disk_id,omitempty"`
+	Branch             string `json:"branch,omitempty"`
+	ReadOnly           bool   `json:"read_only,omitempty"`
+	SandboxInstanceUID string `json:"sandbox_instance_uid,omitempty"`
+	WriterEpoch        uint64 `json:"writer_epoch,omitempty"`
+}
+
+type PostRestoreRequest struct {
+	Workspace         *WorkspaceRebindParams `json:"workspace,omitempty"`
+	EntropySeed       []byte                 `json:"entropy_seed,omitempty"`
+	VMGenID           string                 `json:"vm_gen_id,omitempty"`
+	WallClockUnixNano int64                  `json:"wall_clock_unix_nano,omitempty"`
+	DropCaches        bool                   `json:"drop_caches,omitempty"`
+	TimeoutMillis     int64                  `json:"timeout_millis,omitempty"`
+}
+
+type PostRestoreResponse struct {
+	Restored         bool   `json:"restored"`
+	WorkspaceRebound bool   `json:"workspace_rebound"`
+	Branch           string `json:"branch,omitempty"`
+	WriterEpoch      uint64 `json:"writer_epoch,omitempty"`
+	EntropyReseeded  bool   `json:"entropy_reseeded"`
+	ClockSynced      bool   `json:"clock_synced"`
+	CachesDropped    bool   `json:"caches_dropped"`
+	CacheInvalidated bool   `json:"cache_invalidated"`
+	FSThawed         bool   `json:"fs_thawed"`
+	CgroupThawed     bool   `json:"cgroup_thawed"`
 }
 
 func ValidatePrivilegedPort(port uint32) error {

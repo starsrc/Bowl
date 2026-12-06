@@ -323,6 +323,8 @@ func runGuestSession(ctx context.Context, cfg Config, rt guestRuntime) error {
 		Token:    cfg.Token,
 	})
 	mountCancel()
+	cfg.Token = ""
+	clientOpts.Token = ""
 	if err != nil {
 		if errors.Is(err, wschan.ErrTokenReplayed) {
 			writeStderr("bowl-guest: mount handshake rejected: single-use capability token already consumed (%v); halting without retry, issue a fresh token\n", err)
@@ -393,6 +395,11 @@ func runGuestSession(ctx context.Context, cfg Config, rt guestRuntime) error {
 			return fmt.Errorf("signal ready-fd %d: %w", cfg.ReadyFD, readyErr)
 		}
 	}
+	renewCtrl := &renewGate{}
+	ctrl := newSessionController(rawFS, client, sessionState, renewCtrl, cfg.Endpoint, cfg.DiskID)
+	if cfg.OnSessionReady != nil {
+		cfg.OnSessionReady(ctrl)
+	}
 	if cfg.OnReady != nil {
 		cfg.OnReady()
 	}
@@ -418,10 +425,17 @@ func runGuestSession(ctx context.Context, cfg Config, rt guestRuntime) error {
 				if reconnectTimeout > 0 && client.IsReconnecting() {
 					continue
 				}
-				callCtx, cancel := context.WithTimeout(renewCtx, cfg.DialTimeout)
+				callCtx, cancel, ok := renewCtrl.begin(renewCtx, cfg.DialTimeout)
+				if !ok {
+					continue
+				}
 				_, rErr := client.Renew(callCtx)
 				cancel()
+				renewCtrl.end()
 				if rErr == nil {
+					continue
+				}
+				if renewCtrl.isPaused() {
 					continue
 				}
 				if reconnectTimeout > 0 && client.IsReconnecting() && !isFatalReconnectError(rErr) {

@@ -2,7 +2,11 @@
 
 package guestagent
 
-import "os"
+import (
+	"context"
+	"os"
+	"time"
+)
 
 type unsupportedSysOps struct{}
 
@@ -36,4 +40,44 @@ func (unsupportedSysOps) PivotRoot(_, _ string) error {
 
 func (unsupportedSysOps) Chdir(path string) error {
 	return os.Chdir(path)
+}
+
+func (unsupportedSysOps) OpenCgroupFD(_ string) (int, error) {
+	return -1, ErrUnsupportedOS
+}
+
+func (unsupportedSysOps) CloseCgroupFD(_ int) error {
+	return ErrUnsupportedOS
+}
+
+func (unsupportedSysOps) FreezeCgroup(_ context.Context, _ string) error {
+	return ErrUnsupportedOS
+}
+
+func (unsupportedSysOps) ThawCgroup(_ context.Context, _ string) error {
+	return ErrUnsupportedOS
+}
+
+func (unsupportedSysOps) FIFreeze(_ int) error {
+	return ErrUnsupportedOS
+}
+
+func (unsupportedSysOps) FIThaw(_ int) error {
+	return ErrUnsupportedOS
+}
+
+func (unsupportedSysOps) AddEntropy(_ []byte) error {
+	return ErrUnsupportedOS
+}
+
+func (unsupportedSysOps) NotifyVMGenID(_ string) error {
+	return ErrUnsupportedOS
+}
+
+func (unsupportedSysOps) SetWallClock(_ time.Time) error {
+	return ErrUnsupportedOS
+}
+
+func (unsupportedSysOps) DropCaches() error {
+	return ErrUnsupportedOS
 }

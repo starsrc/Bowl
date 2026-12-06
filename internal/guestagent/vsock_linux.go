@@ -80,9 +80,13 @@ func ListenPrivilegedVsock(port uint32) (net.Listener, error) {
 }
 
 func (l *vsockListener) Accept() (net.Conn, error) {
+	return acceptHostOnly(l.acceptRaw)
+}
+
+func (l *vsockListener) acceptRaw() (net.Conn, uint32, bool, error) {
 	rawConn, err := l.file.SyscallConn()
 	if err != nil {
-		return nil, err
+		return nil, 0, false, err
 	}
 	var (
 		nfd       int
@@ -100,20 +104,23 @@ func (l *vsockListener) Accept() (net.Conn, error) {
 		return true
 	})
 	if readErr != nil {
-		return nil, readErr
+		return nil, 0, false, readErr
 	}
 	if acceptErr != nil {
-		return nil, acceptErr
+		return nil, 0, false, acceptErr
 	}
-	var remote vsockAddr
-	if vm, ok := peerSA.(*unix.SockaddrVM); ok {
-		remote = vsockAddr{cid: vm.CID, port: vm.Port}
+	vm, ok := peerSA.(*unix.SockaddrVM)
+	if !ok {
+		_ = unix.Close(nfd)
+		return nil, 0, false, nil
 	}
-	return &vsockConn{
+	remote := vsockAddr{cid: vm.CID, port: vm.Port}
+	conn := &vsockConn{
 		file:   os.NewFile(uintptr(nfd), "guestagent-vsock-conn"),
 		local:  l.addr,
 		remote: remote,
-	}, nil
+	}
+	return conn, vm.CID, true, nil
 }
 
 func (l *vsockListener) Close() error {

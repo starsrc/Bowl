@@ -116,12 +116,25 @@ func (s *Server) ForkSandbox(
 	if err != nil {
 		return nil, err
 	}
+	netMode, err := fromProtoNetworkMode(req.Msg.GetNetworkMode())
+	if err != nil {
+		return nil, toConnectError(err, nil, nil)
+	}
+	egressPolicy, err := fromProtoEgressPolicy(req.Msg.GetEgressPolicy())
+	if err != nil {
+		return nil, toConnectError(err, nil, nil)
+	}
+	if req.Msg.GetEgressPolicy() != nil && netMode == sandbox.NetworkModeNone {
+		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("egress_policy is not allowed when network_mode is none"))
+	}
 	res, err := backend.ForkSandbox(ctx, sandbox.ForkSandboxRequest{
 		SourceSandboxID:  req.Msg.GetSourceSandboxId(),
 		FromSnapshotID:   req.Msg.GetFromSnapshotId(),
 		Count:            int(req.Msg.GetCount()),
 		Prefix:           req.Msg.GetPrefix(),
 		TargetSandboxIDs: append([]string(nil), req.Msg.GetTargetSandboxIds()...),
+		NetworkMode:      netMode,
+		EgressPolicy:     egressPolicy,
 	})
 	if err != nil {
 		return nil, toConnectError(err, nil, nil)

@@ -84,19 +84,22 @@ type cleanupHook struct {
 }
 
 type shutdownObserverHooks struct {
-	orphanCleaner           computestore.OrphanCleaner
-	snapshotOrphanCleaner   computestore.SnapshotOrphanCleaner
-	onSandboxManagerOptions func(sandbox.ManagerOptions)
-	extraRoutes             []storage.ExtraRoute
-	vmStopper               func(ctx context.Context) error
-	onIdleReaperStop        func()
-	onVMShutdown            func(ctx context.Context, nodeAlive func(context.Context) bool)
-	onWorkspaceDrain        func(ctx context.Context, nodeAlive func(context.Context) bool, activeSessions int)
-	onBlkDetachAll          func(ctx context.Context, nodeAlive func(context.Context) bool)
-	onVFSUnmountAll         func(ctx context.Context, nodeAlive func(context.Context) bool)
-	onSyncDrain             func()
-	onComputeStoreClose     func()
-	onNodeClose             func()
+	orphanCleaner            computestore.OrphanCleaner
+	snapshotOrphanCleaner    computestore.SnapshotOrphanCleaner
+	networkInit              func(ctx context.Context, cfg config.ComputeConfig, logger *slog.Logger) (managedNetworkController, error)
+	onBeforeReconcileOrphans func()
+	onSandboxManagerOptions  func(sandbox.ManagerOptions)
+	extraRoutes              []storage.ExtraRoute
+	vmStopper                func(ctx context.Context) error
+	onIdleReaperStop         func()
+	onVMShutdown             func(ctx context.Context, nodeAlive func(context.Context) bool)
+	onNetworkShutdown        func(ctx context.Context)
+	onWorkspaceDrain         func(ctx context.Context, nodeAlive func(context.Context) bool, activeSessions int)
+	onBlkDetachAll           func(ctx context.Context, nodeAlive func(context.Context) bool)
+	onVFSUnmountAll          func(ctx context.Context, nodeAlive func(context.Context) bool)
+	onSyncDrain              func()
+	onComputeStoreClose      func()
+	onNodeClose              func()
 }
 
 const bowldUsage = `Usage: bowld [serve|egress] [flags]
@@ -262,14 +265,24 @@ func runWithConfigAndHooks(ctx context.Context, cfg *config.Config, hooks shutdo
 		return fmt.Errorf("load control-plane tls config: %w", err)
 	}
 
-	var cleanups []cleanupHook
+	var (
+		cleanups             []cleanupHook
+		networkCtrl          managedNetworkController
+		networkCleanupHooked bool
+	)
 	addCleanup := func(name string, fn func(context.Context) error) {
 		cleanups = append(cleanups, cleanupHook{name: name, fn: fn})
 	}
 	abort := func(cause error) error {
+		var netCloseErr error
+		if networkCtrl != nil && !networkCleanupHooked {
+			netStopCtx, netCancel := context.WithTimeout(context.Background(), cfg.StopTimeout())
+			netCloseErr = networkCtrl.Close(netStopCtx)
+			netCancel()
+		}
 		stopCtx, cancel := context.WithTimeout(context.Background(), cfg.StopTimeout())
 		defer cancel()
-		return errors.Join(cause, runCleanups(stopCtx, cleanups))
+		return errors.Join(cause, netCloseErr, runCleanups(stopCtx, cleanups))
 	}
 
 	obsRT, err := observability.Setup(ctx, config.NewObservabilityConfig(&cfg.EnvConfig))
@@ -340,10 +353,25 @@ func runWithConfigAndHooks(ctx context.Context, cfg *config.Config, hooks shutdo
 			return computeStore.Close()
 		})
 
+		var tapCleaner func(context.Context, string) error
+		if cfg.Compute.NetworkEnabled() {
+			initNet := hooks.networkInit
+			if initNet == nil {
+				initNet = newBowldNetworkController
+			}
+			var netErr error
+			networkCtrl, netErr = initNet(ctx, cfg.Compute, obsRT.Logger())
+			if netErr != nil {
+				return abort(fmt.Errorf("initialize compute network: %w", netErr))
+			}
+			tapCleaner = networkCtrl.CleanOrphanTAP
+		}
+
 		osCleaner := computestore.NewOSOrphanCleaner(computestore.OSOrphanCleanerOptions{
 			AllowedChrootBaseDir:   cfg.Compute.ChrootBaseDir(),
 			AllowedSnapshotBaseDir: snapshotDir,
 			UblkCleaner:            blk.CleanupOrphanDevice,
+			TapCleaner:             tapCleaner,
 		})
 		sandboxCleaner := hooks.orphanCleaner
 		if sandboxCleaner == nil {
@@ -360,6 +388,9 @@ func runWithConfigAndHooks(ctx context.Context, cfg *config.Config, hooks shutdo
 		cleaner := computestore.CompositeOrphanCleaner{
 			Sandbox:  sandboxCleaner,
 			Snapshot: snapshotCleaner,
+		}
+		if hooks.onBeforeReconcileOrphans != nil {
+			hooks.onBeforeReconcileOrphans()
 		}
 		report, recErr := computeStore.ReconcileOrphans(ctx, cleaner)
 		if recErr != nil {
@@ -403,6 +434,7 @@ func runWithConfigAndHooks(ctx context.Context, cfg *config.Config, hooks shutdo
 			IdleTimeout:       cfg.Compute.IdleTimeout(),
 			MaxDiffChainDepth: cfg.Compute.MaxDiffChainDepth(),
 			AutoCheckpoint:    cfg.Compute.AutoCheckpoint(),
+			Network:           networkCtrl,
 			Logger:            obsRT.Logger(),
 		}
 		if hooks.onSandboxManagerOptions != nil {
@@ -634,6 +666,22 @@ func runWithConfigAndHooks(ctx context.Context, cfg *config.Config, hooks shutdo
 				ln, _, lErr := wschan.Listen(listenCfg)
 				return ln, lErr
 			},
+		})
+	}
+
+	if networkCtrl != nil || hooks.onNetworkShutdown != nil {
+		netTeardownBudget := cfg.StopTimeout()
+		networkCleanupHooked = true
+		addCleanup("compute network", func(_ context.Context) error {
+			netStopCtx, netCancel := context.WithTimeout(context.Background(), netTeardownBudget)
+			defer netCancel()
+			if hooks.onNetworkShutdown != nil {
+				hooks.onNetworkShutdown(netStopCtx)
+			}
+			if networkCtrl != nil {
+				return networkCtrl.Close(netStopCtx)
+			}
+			return nil
 		})
 	}
 

@@ -426,10 +426,9 @@ func TestC7Step49_ForkSandbox_PartialFailure_AtomicallyRollsBackChildrenAndImpli
 	srcInfo, err := mgr.CreateSandbox(ctx, CreateSandboxRequest{SandboxID: "sb-atomic-src"})
 	require.NoError(t, err)
 
-	var restoreAttempt atomic.Int32
 	cr.mu.Lock()
-	cr.onRestore = func(_ context.Context, _ firecracker.RestoreSpec) error {
-		if restoreAttempt.Add(1) == 2 {
+	cr.onRestore = func(_ context.Context, spec firecracker.RestoreSpec) error {
+		if spec.VMID == "sb-c2" || spec.VMID == "sb-e2" {
 			return errors.New("injected restore failure on child 2")
 		}
 		return nil
@@ -445,7 +444,10 @@ func TestC7Step49_ForkSandbox_PartialFailure_AtomicallyRollsBackChildrenAndImpli
 
 	_, err = mgr.GetSandbox(ctx, "sb-c1")
 	require.ErrorIs(t, err, ErrNotFound, "first child must be completely rolled back on partial fork failure")
+	require.NotNil(t, cr.vmHandle("sb-c1"))
 	require.True(t, cr.vmHandle("sb-c1").stopped.Load(), "first child VM must be stopped on rollback")
+	require.NotNil(t, cr.vmHandle("sb-c3"))
+	require.True(t, cr.vmHandle("sb-c3").stopped.Load(), "third child VM must be stopped on rollback")
 
 	snaps, err := mgr.ListSnapshots(ctx, computestore.SnapshotFilter{SandboxID: "sb-atomic-src"})
 	require.NoError(t, err)
@@ -464,7 +466,6 @@ func TestC7Step49_ForkSandbox_PartialFailure_AtomicallyRollsBackChildrenAndImpli
 	})
 	require.NoError(t, err)
 
-	restoreAttempt.Store(0)
 	_, err = mgr.ForkSandbox(ctx, ForkSandboxRequest{
 		FromSnapshotID:   explicitSnap.SnapshotID,
 		TargetSandboxIDs: []string{"sb-e1", "sb-e2"},

@@ -26,23 +26,45 @@ type unmountCall struct {
 }
 
 type fakeSysOps struct {
-	mu          sync.Mutex
-	mounts      []mountCall
-	unmounts    []unmountCall
-	mkdirs      []string
-	openedDirs  map[int]string
-	closedFDs   []int
-	pivots      [][2]string
-	chdirs      []string
-	nextFD      int
-	activePaths map[string]bool
+	mu            sync.Mutex
+	mounts        []mountCall
+	unmounts      []unmountCall
+	mkdirs        []string
+	openedDirs    map[int]string
+	closedFDs     []int
+	pivots        [][2]string
+	chdirs        []string
+	nextFD        int
+	activePaths   map[string]bool
+	cgroupFD      int
+	openCgroupErr error
+	closedCgroup  []int
+	events        []string
+	freezeCgErr   error
+	thawCgErr     error
+	fiFreezeErr   error
+	fiThawErr     error
+	fiThawErrs    []error
+	entropyErr    error
+	vmGenIDErr    error
+	clockErr      error
+	dropCachesErr error
+	entropySeeds  [][]byte
+	vmGenIDs      []string
+	wallClocks    []time.Time
+	onFIFreeze    func(fd int) error
+	onFIThaw      func(fd int) error
+	onFreezeCg    func(dir string) error
+	onThawCg      func(dir string) error
 }
 
 func newFakeSysOps() *fakeSysOps {
 	return &fakeSysOps{
-		openedDirs:  make(map[int]string),
-		nextFD:      40,
-		activePaths: make(map[string]bool),
+		openedDirs:    make(map[int]string),
+		nextFD:        40,
+		activePaths:   make(map[string]bool),
+		cgroupFD:      -1,
+		openCgroupErr: ErrUnsupportedOS,
 	}
 }
 
@@ -104,6 +126,121 @@ func (f *fakeSysOps) Chdir(path string) error {
 	defer f.mu.Unlock()
 	f.chdirs = append(f.chdirs, path)
 	return nil
+}
+
+func (f *fakeSysOps) OpenCgroupFD(path string) (int, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.openCgroupErr != nil {
+		return -1, f.openCgroupErr
+	}
+	f.events = append(f.events, "open_cgroup:"+path)
+	return f.cgroupFD, nil
+}
+
+func (f *fakeSysOps) CloseCgroupFD(fd int) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.closedCgroup = append(f.closedCgroup, fd)
+	f.events = append(f.events, "close_cgroup:"+strconv.Itoa(fd))
+	return nil
+}
+
+func (f *fakeSysOps) FreezeCgroup(_ context.Context, cgroupDir string) error {
+	f.mu.Lock()
+	f.events = append(f.events, "freeze_cgroup:"+cgroupDir)
+	hook := f.onFreezeCg
+	err := f.freezeCgErr
+	f.mu.Unlock()
+	if hook != nil {
+		return hook(cgroupDir)
+	}
+	return err
+}
+
+func (f *fakeSysOps) ThawCgroup(_ context.Context, cgroupDir string) error {
+	f.mu.Lock()
+	f.events = append(f.events, "thaw_cgroup:"+cgroupDir)
+	hook := f.onThawCg
+	err := f.thawCgErr
+	f.mu.Unlock()
+	if hook != nil {
+		return hook(cgroupDir)
+	}
+	return err
+}
+
+func (f *fakeSysOps) FIFreeze(fd int) error {
+	f.mu.Lock()
+	f.events = append(f.events, "fifreeze:"+strconv.Itoa(fd))
+	hook := f.onFIFreeze
+	err := f.fiFreezeErr
+	f.mu.Unlock()
+	if hook != nil {
+		return hook(fd)
+	}
+	return err
+}
+
+func (f *fakeSysOps) FIThaw(fd int) error {
+	f.mu.Lock()
+	f.events = append(f.events, "fithaw:"+strconv.Itoa(fd))
+	hook := f.onFIThaw
+	var err error
+	if len(f.fiThawErrs) > 0 {
+		err = f.fiThawErrs[0]
+		f.fiThawErrs = f.fiThawErrs[1:]
+	} else {
+		err = f.fiThawErr
+	}
+	f.mu.Unlock()
+	if hook != nil {
+		return hook(fd)
+	}
+	return err
+}
+
+func (f *fakeSysOps) AddEntropy(seed []byte) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.events = append(f.events, "add_entropy")
+	f.entropySeeds = append(f.entropySeeds, append([]byte(nil), seed...))
+	return f.entropyErr
+}
+
+func (f *fakeSysOps) NotifyVMGenID(id string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.events = append(f.events, "notify_vmgenid:"+id)
+	f.vmGenIDs = append(f.vmGenIDs, id)
+	return f.vmGenIDErr
+}
+
+func (f *fakeSysOps) SetWallClock(t time.Time) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.events = append(f.events, "set_wall_clock")
+	f.wallClocks = append(f.wallClocks, t)
+	return f.clockErr
+}
+
+func (f *fakeSysOps) DropCaches() error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.events = append(f.events, "drop_caches")
+	return f.dropCachesErr
+}
+
+func (f *fakeSysOps) recordEvent(ev string) {
+	f.mu.Lock()
+	f.events = append(f.events, ev)
+	f.mu.Unlock()
+}
+
+func (f *fakeSysOps) snapshotEvents() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.events...)
 }
 
 func TestC4Step28_GuestAgent_Bootstrap_MountsPseudoFSAndOverlayAndRetainsDetachedLowerExt4FD(t *testing.T) {

@@ -41,6 +41,30 @@ type ReconnectRequest struct {
 
 type ReconnectFunc func(ctx context.Context, req ReconnectRequest) (wschan.ReconnectParams, error)
 
+type RebindRequest struct {
+	Endpoint           string
+	DiskID             uuid.UUID
+	Branch             string
+	ReadOnly           bool
+	Token              string
+	SandboxInstanceUID uuid.UUID
+	WriterEpoch        uint64
+}
+
+type RebindResult struct {
+	MountID     uuid.UUID
+	Branch      string
+	WriterEpoch uint64
+}
+
+type SessionController interface {
+	Quiesce(ctx context.Context) error
+	Resume(ctx context.Context) error
+	InvalidateCache()
+	Rebind(ctx context.Context, req RebindRequest) (RebindResult, error)
+	OpenInodes() []uint64
+}
+
 type optionalBoolFlag struct {
 	set bool
 	val bool
@@ -94,6 +118,7 @@ type Config struct {
 	Debug            bool
 	ReadyFD          int
 	OnReady          func()
+	OnSessionReady   func(SessionController)
 	DialTimeout      time.Duration
 	DialRetry        int
 	ReconnectTimeout time.Duration

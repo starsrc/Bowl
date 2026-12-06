@@ -35,9 +35,13 @@ func NewClient(controlConn, dataConn net.Conn, opts ClientOptions) *Client {
 	if maxWaits > MaxProcWaitsLimit {
 		maxWaits = MaxProcWaitsLimit
 	}
+	var dataMux *DataMux
+	if dataConn != nil {
+		dataMux = NewDataMux(dataConn, opts.Data)
+	}
 	return &Client{
 		control:      NewControlClient(controlConn, opts.Control),
-		data:         NewDataMux(dataConn, opts.Data),
+		data:         dataMux,
 		procWaitSem:  make(chan struct{}, maxWaits),
 		maxProcWaits: maxWaits,
 	}
@@ -243,5 +247,23 @@ func (c *Client) WatchUnsubscribe(ctx context.Context, req WatchUnsubscribeReque
 func (c *Client) Shutdown(ctx context.Context, req ShutdownRequest) (ShutdownResponse, error) {
 	var resp ShutdownResponse
 	err := c.control.Call(ctx, MethodShutdown, req, &resp)
+	return resp, err
+}
+
+func (c *Client) Quiesce(ctx context.Context, req QuiesceRequest) (QuiesceResponse, error) {
+	var resp QuiesceResponse
+	err := c.control.Call(ctx, MethodQuiesce, req, &resp)
+	return resp, err
+}
+
+func (c *Client) Thaw(ctx context.Context, req ThawRequest) (ThawResponse, error) {
+	var resp ThawResponse
+	err := c.control.Call(ctx, MethodThaw, req, &resp)
+	return resp, err
+}
+
+func (c *Client) PostRestore(ctx context.Context, req PostRestoreRequest) (PostRestoreResponse, error) {
+	var resp PostRestoreResponse
+	err := c.control.Call(ctx, MethodPostRestore, req, &resp)
 	return resp, err
 }

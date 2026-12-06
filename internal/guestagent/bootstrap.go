@@ -4,22 +4,24 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"sync"
 	"syscall"
 )
 
 type BootstrapConfig struct {
-	SkipPseudoFS    bool
-	MountOverlay    bool
-	LowerSource     string
-	LowerFSType     string
-	LowerMountDir   string
-	UpperSource     string
-	UpperFSType     string
-	UpperMountDir   string
-	OverlayMountDir string
-	PivotRoot       bool
-	OldRootDir      string
+	SkipPseudoFS      bool
+	WorkloadCgroupDir string
+	MountOverlay      bool
+	LowerSource       string
+	LowerFSType       string
+	LowerMountDir     string
+	UpperSource       string
+	UpperFSType       string
+	UpperMountDir     string
+	OverlayMountDir   string
+	PivotRoot         bool
+	OldRootDir        string
 }
 
 type pseudoFSMount struct {
@@ -45,6 +47,8 @@ type BootstrapState struct {
 	ops               SysOps
 	lowerExt4FD       int
 	lowerExt4Detached bool
+	workloadCgroupDir string
+	workloadCgroupFD  int
 	overlayMounted    bool
 	pseudoFSMounted   []string
 }
@@ -54,8 +58,9 @@ func Bootstrap(cfg BootstrapConfig, ops SysOps) (*BootstrapState, error) {
 		ops = DefaultSysOps()
 	}
 	st := &BootstrapState{
-		ops:         ops,
-		lowerExt4FD: -1,
+		ops:              ops,
+		lowerExt4FD:      -1,
+		workloadCgroupFD: -1,
 	}
 
 	if !cfg.SkipPseudoFS {
@@ -164,6 +169,25 @@ func Bootstrap(cfg BootstrapConfig, ops SysOps) (*BootstrapState, error) {
 		}
 	}
 
+	cgDir := strings.TrimSpace(cfg.WorkloadCgroupDir)
+	if cgDir == "" && !cfg.SkipPseudoFS {
+		cgDir = DefaultWorkloadCgroupDir
+	}
+	if cgDir != "" {
+		if err := ops.MkdirAll(cgDir, 0o755); err != nil {
+			_ = st.Close()
+			return nil, fmt.Errorf("mkdir workload cgroup %s: %w", cgDir, err)
+		}
+		cgFD, err := ops.OpenCgroupFD(cgDir)
+		if err == nil {
+			st.workloadCgroupDir = cgDir
+			st.workloadCgroupFD = cgFD
+		} else if !errors.Is(err, ErrUnsupportedOS) {
+			_ = st.Close()
+			return nil, fmt.Errorf("open workload cgroup fd %s: %w", cgDir, err)
+		}
+	}
+
 	return st, nil
 }
 
@@ -188,6 +212,27 @@ func (s *BootstrapState) LowerExt4Detached() bool {
 	return s.lowerExt4Detached
 }
 
+func (s *BootstrapState) WorkloadCgroupFD() (int, bool) {
+	if s == nil {
+		return -1, false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.workloadCgroupFD < 0 {
+		return -1, false
+	}
+	return s.workloadCgroupFD, true
+}
+
+func (s *BootstrapState) WorkloadCgroupDir() string {
+	if s == nil {
+		return ""
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.workloadCgroupDir
+}
+
 func (s *BootstrapState) Close() error {
 	if s == nil {
 		return nil
@@ -195,10 +240,19 @@ func (s *BootstrapState) Close() error {
 	s.mu.Lock()
 	fd := s.lowerExt4FD
 	s.lowerExt4FD = -1
+	cgFD := s.workloadCgroupFD
+	s.workloadCgroupFD = -1
 	ops := s.ops
 	s.mu.Unlock()
-	if fd < 0 || ops == nil {
+	if ops == nil {
 		return nil
 	}
-	return ops.CloseFD(fd)
+	var errs error
+	if fd >= 0 {
+		errs = errors.Join(errs, ops.CloseFD(fd))
+	}
+	if cgFD >= 0 {
+		errs = errors.Join(errs, ops.CloseCgroupFD(cgFD))
+	}
+	return errs
 }

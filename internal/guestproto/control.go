@@ -235,18 +235,22 @@ func (s *ControlServer) ServeConn(ctx context.Context, conn net.Conn) error {
 		ctx = context.Background()
 	}
 	connCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
-
 	stopClose := context.AfterFunc(connCtx, func() {
 		_ = conn.Close()
 	})
-	defer stopClose()
 
 	var (
 		writeMu sync.Mutex
 		wg      sync.WaitGroup
 		sem     = make(chan struct{}, s.maxConcurrent)
 	)
+
+	defer func() {
+		cancel()
+		stopClose()
+		_ = conn.Close()
+		wg.Wait()
+	}()
 
 	writeResp := func(reqID uint64, resp RPCResponse) error {
 		payload, err := json.Marshal(resp)
@@ -263,7 +267,6 @@ func (s *ControlServer) ServeConn(ctx context.Context, conn net.Conn) error {
 		})
 	}
 
-	defer wg.Wait()
 	for {
 		frame, err := s.codec.ReadFrame(conn)
 		if err != nil {

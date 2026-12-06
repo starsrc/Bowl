@@ -265,6 +265,8 @@ func (s *Store) ReserveSpawnIntent(ctx context.Context, req SpawnIntentRequest) 
 		RootFSBranch:       strings.TrimSpace(req.RootFSBranch),
 		WorkspaceDiskID:    req.WorkspaceDiskID,
 		WorkspaceBranch:    strings.TrimSpace(req.WorkspaceBranch),
+		OwnsRootFSDisk:     req.OwnsRootFSDisk,
+		OwnsWorkspaceDisk:  req.OwnsWorkspaceDisk,
 		JailerUID:          uid,
 		JailerGID:          uid,
 		CgroupPath:         strings.TrimSpace(req.CgroupPath),
@@ -287,6 +289,63 @@ func (s *Store) ReserveSpawnIntent(ctx context.Context, req SpawnIntentRequest) 
 	}
 
 	return cloneRecord(rec), nil
+}
+
+func (s *Store) UpdateSpawnResources(ctx context.Context, instanceUID uuid.UUID, update SpawnResourcesUpdate) (SandboxRecord, error) {
+	if err := ctx.Err(); err != nil {
+		return SandboxRecord{}, err
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.closed {
+		return SandboxRecord{}, ErrStoreClosed
+	}
+	if _, pending := s.pendingOrphans[instanceUID]; pending {
+		return SandboxRecord{}, ErrReconciliationRequired
+	}
+
+	cur, ok := s.records[instanceUID]
+	if !ok {
+		return SandboxRecord{}, ErrNotFound
+	}
+	if cur.State != StateSpawning {
+		return SandboxRecord{}, fmt.Errorf("%w: cannot update spawn resources from %s", ErrInvalidStateTransition, cur.State)
+	}
+
+	next := cloneRecord(cur)
+	if cg := strings.TrimSpace(update.CgroupPath); cg != "" {
+		next.CgroupPath = cg
+	}
+	if chroot := strings.TrimSpace(update.ChrootDir); chroot != "" {
+		next.ChrootDir = chroot
+	}
+	if vsock := strings.TrimSpace(update.VsockUDSPath); vsock != "" {
+		next.VsockUDSPath = vsock
+	}
+	if update.UblkDevID != nil {
+		newDevID := *update.UblkDevID
+		if holder, inUse := s.usedUblkDevIDs[newDevID]; inUse && holder != instanceUID {
+			return SandboxRecord{}, fmt.Errorf("%w: %d", ErrUblkDevIDInUse, newDevID)
+		}
+		next.UblkDevID = cloneInt32Ptr(update.UblkDevID)
+	}
+	next.UpdatedAt = s.now().UTC()
+
+	if err := s.putRecordSyncLocked(next); err != nil {
+		return SandboxRecord{}, fmt.Errorf("persist spawn resources: %w", err)
+	}
+
+	if cur.UblkDevID != nil && (next.UblkDevID == nil || *cur.UblkDevID != *next.UblkDevID) {
+		delete(s.usedUblkDevIDs, *cur.UblkDevID)
+	}
+	if next.UblkDevID != nil {
+		s.usedUblkDevIDs[*next.UblkDevID] = instanceUID
+	}
+	s.records[instanceUID] = next
+
+	return cloneRecord(next), nil
 }
 
 func (s *Store) MarkRunning(ctx context.Context, instanceUID uuid.UUID, update RunningUpdate) (SandboxRecord, error) {

@@ -39,6 +39,9 @@ type ListenConfig struct {
 	AllowInsecureTCP bool
 	TLSConfig        *tls.Config
 	SocketMode       fs.FileMode
+	SocketUID        *int
+	SocketGID        *int
+	SocketChown      func(path string, uid, gid int) error
 	PeerPolicy       *PeerPolicy
 }
 
@@ -164,7 +167,7 @@ func Listen(cfg ListenConfig) (net.Listener, Endpoint, error) {
 	switch ep.Kind {
 	case TransportUnix:
 		var listenErr error
-		ln, listenErr = listenUnix(ep.Path, cfg.SocketMode)
+		ln, listenErr = listenUnix(ep.Path, cfg.SocketMode, cfg.SocketUID, cfg.SocketGID, cfg.SocketChown)
 		if listenErr != nil {
 			return nil, Endpoint{}, listenErr
 		}
@@ -205,7 +208,7 @@ func Listen(cfg ListenConfig) (net.Listener, Endpoint, error) {
 	return ln, ep, nil
 }
 
-func listenUnix(sockPath string, mode fs.FileMode) (net.Listener, error) {
+func listenUnix(sockPath string, mode fs.FileMode, uid, gid *int, chownFn func(string, int, int) error) (net.Listener, error) {
 	if mode == 0 {
 		mode = 0o600
 	}
@@ -225,6 +228,23 @@ func listenUnix(sockPath string, mode fs.FileMode) (net.Listener, error) {
 	ln, err := net.Listen("unix", sockPath)
 	if err != nil {
 		return nil, err
+	}
+	if uid != nil || gid != nil {
+		targetUID := -1
+		targetGID := -1
+		if uid != nil {
+			targetUID = *uid
+		}
+		if gid != nil {
+			targetGID = *gid
+		}
+		if chownFn == nil {
+			chownFn = os.Chown
+		}
+		if chownErr := chownFn(sockPath, targetUID, targetGID); chownErr != nil {
+			_ = ln.Close()
+			return nil, chownErr
+		}
 	}
 	if err := os.Chmod(sockPath, mode); err != nil {
 		_ = ln.Close()

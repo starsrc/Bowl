@@ -9,13 +9,16 @@ import (
 )
 
 type ClientOptions struct {
-	Control ControlClientOptions
-	Data    DataMuxOptions
+	Control                ControlClientOptions
+	Data                   DataMuxOptions
+	MaxConcurrentProcWaits int
 }
 
 type Client struct {
-	control *ControlClient
-	data    *DataMux
+	control      *ControlClient
+	data         *DataMux
+	procWaitSem  chan struct{}
+	maxProcWaits int
 }
 
 type PTYAttachment struct {
@@ -25,11 +28,22 @@ type PTYAttachment struct {
 }
 
 func NewClient(controlConn, dataConn net.Conn, opts ClientOptions) *Client {
+	maxWaits := opts.MaxConcurrentProcWaits
+	if maxWaits <= 0 {
+		maxWaits = DefaultMaxProcWaits
+	}
+	if maxWaits > MaxProcWaitsLimit {
+		maxWaits = MaxProcWaitsLimit
+	}
 	return &Client{
-		control: NewControlClient(controlConn, opts.Control),
-		data:    NewDataMux(dataConn, opts.Data),
+		control:      NewControlClient(controlConn, opts.Control),
+		data:         NewDataMux(dataConn, opts.Data),
+		procWaitSem:  make(chan struct{}, maxWaits),
+		maxProcWaits: maxWaits,
 	}
 }
+
+func (c *Client) MaxConcurrentProcWaits() int { return c.maxProcWaits }
 
 func (c *Client) Data() *DataMux { return c.data }
 
@@ -73,6 +87,9 @@ func (c *Client) Exec(ctx context.Context, req ExecStartRequest, stdout, stderr 
 		return ProcWaitResponse{}, err
 	}
 
+	pumpCtx, cancelPump := context.WithCancel(ctx)
+	defer cancelPump()
+
 	var (
 		wg       sync.WaitGroup
 		pumpMu   sync.Mutex
@@ -87,10 +104,17 @@ func (c *Client) Exec(ctx context.Context, req ExecStartRequest, stdout, stderr 
 		}
 		s := c.OpenDataStream(streamID)
 		wg.Go(func() {
-			defer func() { _ = s.Close() }()
+			sawEOF := false
+			defer func() {
+				if !sawEOF {
+					_ = s.Reset("canceled")
+					return
+				}
+				_ = s.Close()
+			}()
 			buf := make([]byte, 32*1024)
 			for {
-				n, rErr := s.ReadContext(ctx, buf)
+				n, rErr := s.ReadContext(pumpCtx, buf)
 				if n > 0 {
 					if _, wErr := dst.Write(buf[:n]); wErr != nil {
 						pumpMu.Lock()
@@ -98,9 +122,16 @@ func (c *Client) Exec(ctx context.Context, req ExecStartRequest, stdout, stderr 
 						pumpMu.Unlock()
 						return
 					}
+					if pumpCtx.Err() != nil {
+						return
+					}
 				}
 				if rErr != nil {
-					if !errors.Is(rErr, io.EOF) && !errors.Is(rErr, context.Canceled) {
+					if errors.Is(rErr, io.EOF) {
+						sawEOF = true
+						return
+					}
+					if !errors.Is(rErr, context.Canceled) {
 						pumpMu.Lock()
 						pumpErrs = errors.Join(pumpErrs, rErr)
 						pumpMu.Unlock()
@@ -114,6 +145,9 @@ func (c *Client) Exec(ctx context.Context, req ExecStartRequest, stdout, stderr 
 	pump(started.StderrStreamID, stderr)
 
 	waitResp, waitErr := c.ProcWait(ctx, ProcWaitRequest{ProcID: started.ProcID})
+	if waitErr != nil {
+		cancelPump()
+	}
 	wg.Wait()
 	if waitErr != nil {
 		return waitResp, waitErr
@@ -180,6 +214,14 @@ func (c *Client) ProcConnect(ctx context.Context, req ProcConnectRequest) (resp 
 }
 
 func (c *Client) ProcWait(ctx context.Context, req ProcWaitRequest) (ProcWaitResponse, error) {
+	if c.procWaitSem != nil {
+		select {
+		case c.procWaitSem <- struct{}{}:
+			defer func() { <-c.procWaitSem }()
+		default:
+			return ProcWaitResponse{}, ErrProcWaitLimitReached
+		}
+	}
 	var resp ProcWaitResponse
 	err := c.control.Call(ctx, MethodProcWait, req, &resp)
 	return resp, err

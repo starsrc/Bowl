@@ -247,3 +247,23 @@ func (d *ublkSessionDriver) Attach(ctx context.Context, cfg DeviceConfig, handle
 
 	return handle, nil
 }
+
+func cleanupOrphanUblkDevice(ctx context.Context, opener ublkTransportOpener, devID int32) error {
+	if opener == nil || devID < 0 {
+		return disk.ErrInvalid
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	ctrl, err := opener(ctx)
+	if err != nil {
+		return err
+	}
+	stopErr := ctrl.StopDev(ctx, uint32(devID))
+	delErr := ctrl.DelDev(ctx, uint32(devID))
+	closeErr := ctrl.Close()
+	return errors.Join(stopErr, delErr, closeErr)
+}

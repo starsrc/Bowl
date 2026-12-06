@@ -232,6 +232,7 @@ type Stream struct {
 	recvEOF     bool
 	writeClosed bool
 	closed      bool
+	resetSent   bool
 	resetErr    error
 	readNotify  chan struct{}
 	writeNotify chan struct{}
@@ -483,12 +484,17 @@ func (s *Stream) Reset(reason string) error {
 			s.resetErr = ErrStreamReset
 		}
 	}
+	alreadySent := s.resetSent
+	s.resetSent = true
 	s.closed = true
 	s.writeClosed = true
 	s.readNotify = replaceNotifyChan(s.readNotify)
 	s.writeNotify = replaceNotifyChan(s.writeNotify)
 	s.mu.Unlock()
 	s.mux.removeStream(s.id)
+	if alreadySent {
+		return nil
+	}
 	return s.mux.writeFrame(Frame{
 		Version:  ProtocolVersion,
 		Type:     FrameStreamReset,

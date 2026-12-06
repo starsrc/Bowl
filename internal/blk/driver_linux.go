@@ -37,6 +37,23 @@ func NewUblkDriverWithControlPath(controlPath string) Driver {
 	)
 }
 
+func CleanupOrphanDevice(ctx context.Context, devID int32) error {
+	return CleanupOrphanDeviceWithControlPath(ctx, defaultUblkControlPath, devID)
+}
+
+func CleanupOrphanDeviceWithControlPath(ctx context.Context, controlPath string, devID int32) error {
+	if controlPath == "" {
+		controlPath = defaultUblkControlPath
+	}
+	return cleanupOrphanUblkDevice(
+		ctx,
+		func(_ context.Context) (ublkControlChannel, error) {
+			return openLinuxUblkControl(controlPath)
+		},
+		devID,
+	)
+}
+
 type linuxUblkControl struct {
 	mu      sync.Mutex
 	ctrlFD  int

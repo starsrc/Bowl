@@ -696,6 +696,26 @@ func (v *VM) Client() *Client             { return v.client }
 func (v *VM) ResolvedCPUTemplate() string { return v.resolvedCPUTemplate }
 func (v *VM) BaseMountMode() string       { return v.mountMode }
 
+var closedVMChan = func() chan struct{} {
+	ch := make(chan struct{})
+	close(ch)
+	return ch
+}()
+
+func (v *VM) Done() <-chan struct{} {
+	if v == nil || v.proc == nil {
+		return closedVMChan
+	}
+	return v.proc.done
+}
+
+func (v *VM) ExitErr() error {
+	if v == nil || v.proc == nil {
+		return nil
+	}
+	return v.proc.err()
+}
+
 func (v *VM) GracefulShutdown(ctx context.Context) error {
 	if v == nil {
 		return nil

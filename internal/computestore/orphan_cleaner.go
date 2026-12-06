@@ -34,6 +34,7 @@ type OSOrphanCleanerOptions struct {
 	VerifyTimeout        time.Duration
 	VerifyPollInterval   time.Duration
 	KillPID              func(pid int) error
+	UblkCleaner          func(ctx context.Context, devID int32) error
 }
 
 type OSOrphanCleaner struct {
@@ -42,6 +43,7 @@ type OSOrphanCleaner struct {
 	verifyTimeout        time.Duration
 	verifyPollInterval   time.Duration
 	killPID              func(pid int) error
+	ublkCleaner          func(ctx context.Context, devID int32) error
 }
 
 func NewOSOrphanCleaner(opts OSOrphanCleanerOptions) *OSOrphanCleaner {
@@ -71,6 +73,7 @@ func NewOSOrphanCleaner(opts OSOrphanCleanerOptions) *OSOrphanCleaner {
 		verifyTimeout:        verifyTimeout,
 		verifyPollInterval:   pollInterval,
 		killPID:              killPID,
+		ublkCleaner:          opts.UblkCleaner,
 	}
 }
 
@@ -88,6 +91,12 @@ func (c *OSOrphanCleaner) CleanOrphan(ctx context.Context, rec SandboxRecord) er
 	if chrootDir := strings.TrimSpace(rec.ChrootDir); chrootDir != "" {
 		if err := c.cleanChroot(ctx, chrootDir); err != nil {
 			return err
+		}
+	}
+
+	if rec.UblkDevID != nil && c.ublkCleaner != nil {
+		if err := c.ublkCleaner(ctx, *rec.UblkDevID); err != nil {
+			return fmt.Errorf("clean orphan ublk device %d: %w", *rec.UblkDevID, err)
 		}
 	}
 

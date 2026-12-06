@@ -19,6 +19,8 @@ const (
 	DefaultInitialStreamWindow = 256 * 1024
 	MaxStreamBufferBytes       = 512 * 1024
 	MaxControlPending          = 64
+	DefaultMaxProcWaits        = 24
+	MaxProcWaitsLimit          = 31
 )
 
 type FrameType uint8

@@ -50,6 +50,8 @@ type SandboxRecord struct {
 	RootFSBranch       string       `json:"rootfs_branch,omitempty"`
 	WorkspaceDiskID    uuid.UUID    `json:"workspace_disk_id,omitempty"`
 	WorkspaceBranch    string       `json:"workspace_branch,omitempty"`
+	OwnsRootFSDisk     bool         `json:"owns_rootfs_disk,omitempty"`
+	OwnsWorkspaceDisk  bool         `json:"owns_workspace_disk,omitempty"`
 	JailerUID          uint32       `json:"jailer_uid"`
 	JailerGID          uint32       `json:"jailer_gid"`
 	CgroupPath         string       `json:"cgroup_path,omitempty"`
@@ -63,15 +65,24 @@ type SandboxRecord struct {
 }
 
 type SpawnIntentRequest struct {
-	SandboxID       string
-	RootFSDiskID    uuid.UUID
-	RootFSBranch    string
-	WorkspaceDiskID uuid.UUID
-	WorkspaceBranch string
-	CgroupPath      string
-	ChrootDir       string
-	UblkDevID       *int32
-	VsockUDSPath    string
+	SandboxID         string
+	RootFSDiskID      uuid.UUID
+	RootFSBranch      string
+	WorkspaceDiskID   uuid.UUID
+	WorkspaceBranch   string
+	OwnsRootFSDisk    bool
+	OwnsWorkspaceDisk bool
+	CgroupPath        string
+	ChrootDir         string
+	UblkDevID         *int32
+	VsockUDSPath      string
+}
+
+type SpawnResourcesUpdate struct {
+	CgroupPath   string
+	ChrootDir    string
+	UblkDevID    *int32
+	VsockUDSPath string
 }
 
 type RunningUpdate struct {

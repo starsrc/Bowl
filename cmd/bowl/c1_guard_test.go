@@ -30,10 +30,16 @@ func TestC1Step6_DepGuard_BowlCLIBinaryHasZeroServerEngineOrPrometheusDeps(t *te
 			strings.HasPrefix(pkg, "github.com/starsrc/bowl/internal/api/storage/") ||
 			pkg == "github.com/starsrc/bowl/internal/api/hostuds" ||
 			strings.HasPrefix(pkg, "github.com/starsrc/bowl/internal/api/hostuds/") ||
+			pkg == "github.com/starsrc/bowl/internal/sandbox" ||
+			strings.HasPrefix(pkg, "github.com/starsrc/bowl/internal/sandbox/") ||
+			pkg == "github.com/starsrc/bowl/internal/firecracker" ||
+			strings.HasPrefix(pkg, "github.com/starsrc/bowl/internal/firecracker/") ||
+			pkg == "github.com/starsrc/bowl/internal/computestore" ||
+			strings.HasPrefix(pkg, "github.com/starsrc/bowl/internal/computestore/") ||
 			strings.Contains(pkg, "pebble") ||
 			strings.Contains(pkg, "prometheus") {
 			forbidden = append(forbidden, pkg)
 		}
 	}
-	require.Empty(t, forbidden, "cmd/bowl must not transitively depend on internal/disk, internal/blk, internal/vfs, internal/api/*, pebble, or prometheus")
+	require.Empty(t, forbidden, "cmd/bowl must not transitively depend on internal/disk, internal/blk, internal/vfs, internal/api/*, internal/sandbox, internal/firecracker, internal/computestore, pebble, or prometheus")
 }

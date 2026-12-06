@@ -59,6 +59,11 @@ type activeSandbox struct {
 	networkMode     NetworkMode
 	egressPolicy    *EgressPolicy
 	networkAlloc    *NetworkAllocation
+	secretNames     []string
+	secretEnv       []string
+	hitlRules       []HITLRule
+	mitmEnabled     bool
+	traceEnabled    bool
 	blkDev          *blk.Device
 	pager           pagerHandle
 	pinnedSnapshots []string
@@ -125,6 +130,7 @@ type Manager struct {
 
 	mu        sync.Mutex
 	closed    bool
+	closedCh  chan struct{}
 	active    map[string]*activeSandbox
 	watcherWg sync.WaitGroup
 
@@ -140,6 +146,13 @@ type Manager struct {
 	reaperMu     sync.Mutex
 	reaperCancel context.CancelFunc
 	reaperDone   chan struct{}
+
+	forensicMu       sync.Mutex
+	forensicInFlight map[uuid.UUID][]string
+	forensicWg       sync.WaitGroup
+
+	hitlMu    sync.Mutex
+	approvals map[string]*hitlEntry
 }
 
 func NewManager(opts ManagerOptions) (*Manager, error) {
@@ -268,6 +281,43 @@ func newManagerWithRuntime(opts ManagerOptions, rt sandboxRuntime) (*Manager, er
 	if strings.TrimSpace(opts.CPUTemplatePolicy) == "" {
 		opts.CPUTemplatePolicy = firecracker.CPUTemplateAuto
 	}
+	hitlAction := HITLAction(strings.ToLower(strings.TrimSpace(string(opts.HITLDefaultAction))))
+	if hitlAction == "" {
+		hitlAction = HITLActionDeny
+	}
+	switch hitlAction {
+	case HITLActionDeny, HITLActionWait:
+	default:
+		return nil, fmt.Errorf("%w: invalid hitl_default_action %q", ErrInvalidOptions, opts.HITLDefaultAction)
+	}
+	opts.HITLDefaultAction = hitlAction
+	if opts.HITLTimeout < 0 {
+		return nil, fmt.Errorf("%w: hitl_timeout must be >= 0, got %s", ErrInvalidOptions, opts.HITLTimeout)
+	}
+	if opts.HITLTimeout == 0 {
+		opts.HITLTimeout = DefaultHITLTimeout
+	}
+	prevVis := PreviewVisibility(strings.ToLower(strings.TrimSpace(string(opts.PreviewDefaultVisibility))))
+	if prevVis == "" {
+		prevVis = PreviewVisibilityPrivate
+	}
+	switch prevVis {
+	case PreviewVisibilityPrivate, PreviewVisibilityToken:
+	default:
+		return nil, fmt.Errorf("%w: invalid preview_default_visibility %q", ErrInvalidOptions, opts.PreviewDefaultVisibility)
+	}
+	opts.PreviewDefaultVisibility = prevVis
+	prevScheme := strings.ToLower(strings.TrimSpace(opts.PreviewScheme))
+	if prevScheme == "" {
+		prevScheme = DefaultPreviewScheme
+	}
+	switch prevScheme {
+	case "http", "https":
+	default:
+		return nil, fmt.Errorf("%w: invalid preview_scheme %q", ErrInvalidOptions, opts.PreviewScheme)
+	}
+	opts.PreviewScheme = prevScheme
+	opts.PreviewDomain = strings.ToLower(strings.TrimSpace(opts.PreviewDomain))
 	logger := opts.Logger
 	if logger == nil {
 		logger = slog.Default()
@@ -277,14 +327,17 @@ func newManagerWithRuntime(opts ManagerOptions, rt sandboxRuntime) (*Manager, er
 		nowFn = time.Now
 	}
 	return &Manager{
-		opts:           opts,
-		runtime:        rt,
-		logger:         logger,
-		now:            nowFn,
-		active:         make(map[string]*activeSandbox),
-		opLocks:        make(map[string]*sandboxOpLock),
-		snapshotLeases: make(map[string]map[string]struct{}),
-		wakeInFlight:   make(map[string]*wakeCall),
+		opts:             opts,
+		runtime:          rt,
+		logger:           logger,
+		now:              nowFn,
+		closedCh:         make(chan struct{}),
+		active:           make(map[string]*activeSandbox),
+		opLocks:          make(map[string]*sandboxOpLock),
+		snapshotLeases:   make(map[string]map[string]struct{}),
+		wakeInFlight:     make(map[string]*wakeCall),
+		forensicInFlight: make(map[uuid.UUID][]string),
+		approvals:        make(map[string]*hitlEntry),
 	}, nil
 }
 
@@ -410,6 +463,20 @@ func (m *Manager) CreateSandbox(ctx context.Context, req CreateSandboxRequest) (
 	if netErr != nil {
 		return Info{}, netErr
 	}
+	secretNames, secNameErr := normalizeSecretNames(req.SecretNames)
+	if secNameErr != nil {
+		return Info{}, secNameErr
+	}
+	hitlRules, hitlErr := normalizeHITLRules(req.HITLRules)
+	if hitlErr != nil {
+		return Info{}, hitlErr
+	}
+	boundSecrets, secretEnv, secErr := m.resolveGhostSecrets(ctx, secretNames)
+	if secErr != nil {
+		return Info{}, secErr
+	}
+	mitmEnabled := req.MITMEnabled || m.opts.MITMEnabled || len(boundSecrets) > 0
+	traceEnabled := req.TraceEnabled || m.opts.TraceEnabled
 
 	unlock := m.lockSandboxOp(sandboxID)
 	defer unlock()
@@ -499,6 +566,10 @@ func (m *Manager) CreateSandbox(ctx context.Context, req CreateSandboxRequest) (
 		OwnsWorkspaceDisk: ownsWS,
 		NetworkMode:       netMode,
 		EgressPolicy:      netPolicy,
+		SecretNames:       secretNames,
+		HITLRules:         hitlRulesToRecords(hitlRules),
+		MITMEnabled:       mitmEnabled,
+		TraceEnabled:      traceEnabled,
 	})
 	if err != nil {
 		if errors.Is(err, computestore.ErrSandboxAlreadyActive) || errors.Is(err, computestore.ErrSandboxHibernated) {
@@ -552,11 +623,24 @@ func (m *Manager) CreateSandbox(ctx context.Context, req CreateSandboxRequest) (
 			JailerUID:          rec.JailerUID,
 			JailerGID:          rec.JailerGID,
 			EgressPolicy:       netPolicy,
+			Secrets:            cloneBoundSecrets(boundSecrets),
+			HITLRules:          cloneHITLRules(hitlRules),
+			MITMEnabled:        mitmEnabled,
 		})
 		if allocErr != nil {
+			zeroizeBoundSecrets(boundSecrets)
 			return failCreate(fmt.Errorf("allocate sandbox network: %w", allocErr))
 		}
 		allocCopy := alloc
+		if len(allocCopy.Secrets) == 0 && len(boundSecrets) > 0 {
+			allocCopy.Secrets = cloneBoundSecrets(boundSecrets)
+		}
+		if len(allocCopy.HITLRules) == 0 && len(hitlRules) > 0 {
+			allocCopy.HITLRules = cloneHITLRules(hitlRules)
+		}
+		if mitmEnabled {
+			allocCopy.MITMEnabled = true
+		}
 		netAlloc = &allocCopy
 		pushRollback(func(rbCtx context.Context) error {
 			if vmStopFailed {
@@ -595,9 +679,23 @@ func (m *Manager) CreateSandbox(ctx context.Context, req CreateSandboxRequest) (
 	}
 	if netAlloc != nil {
 		if regErr := m.opts.Network.BatchRegister(ctx, []NetworkAllocation{*netAlloc}); regErr != nil {
+			zeroizeBoundSecrets(boundSecrets)
 			return failCreate(fmt.Errorf("register sandbox network slot: %w", regErr))
 		}
 	}
+	if m.opts.Security != nil && (len(boundSecrets) > 0 || len(hitlRules) > 0 || mitmEnabled) {
+		if cfgErr := m.opts.Security.ConfigureSandboxSecurity(ctx, SecurityConfig{
+			SandboxID:          sandboxID,
+			SandboxInstanceUID: rec.SandboxInstanceUID,
+			Secrets:            cloneBoundSecrets(boundSecrets),
+			HITLRules:          cloneHITLRules(hitlRules),
+			MITMEnabled:        mitmEnabled,
+		}); cfgErr != nil {
+			zeroizeBoundSecrets(boundSecrets)
+			return failCreate(fmt.Errorf("configure sandbox security: %w", cfgErr))
+		}
+	}
+	zeroizeBoundSecrets(boundSecrets)
 
 	wsSecret, err := randomSecret(32)
 	if err != nil {
@@ -735,6 +833,11 @@ func (m *Manager) CreateSandbox(ctx context.Context, req CreateSandboxRequest) (
 		networkMode:       netMode,
 		egressPolicy:      netPolicy.Clone(),
 		networkAlloc:      netAlloc,
+		secretNames:       secretNames,
+		secretEnv:         secretEnv,
+		hitlRules:         hitlRules,
+		mitmEnabled:       mitmEnabled,
+		traceEnabled:      traceEnabled,
 		blkDev:            blkDev,
 		procWaitSem:       make(chan struct{}, m.opts.MaxProcWaitsPerVM),
 		stopWatchCh:       make(chan struct{}),
@@ -1285,6 +1388,9 @@ func (m *Manager) DeleteSandbox(ctx context.Context, req DeleteSandboxRequest) e
 	if errs != nil {
 		return errs
 	}
+	if _, delPrevErr := m.opts.ComputeStore.DeletePreviewRoutesBySandbox(ctx, id); delPrevErr != nil {
+		return delPrevErr
+	}
 	if _, delRecErr := m.opts.ComputeStore.DeleteSandboxRecords(ctx, id); delRecErr != nil && !errors.Is(delRecErr, computestore.ErrNotFound) {
 		return delRecErr
 	}
@@ -1299,12 +1405,17 @@ func (m *Manager) StopAll(ctx context.Context) error {
 	m.StopIdleReaper()
 
 	m.mu.Lock()
-	m.closed = true
+	if !m.closed {
+		m.closed = true
+		close(m.closedCh)
+	}
 	instances := make([]*activeSandbox, 0, len(m.active))
 	for _, inst := range m.active {
 		instances = append(instances, inst)
 	}
 	m.mu.Unlock()
+
+	m.denyAllPendingApprovals("sandbox manager closed")
 
 	var (
 		errMu sync.Mutex
@@ -1389,6 +1500,7 @@ func (m *Manager) StopAll(ctx context.Context) error {
 	blkWG.Wait()
 
 	m.watcherWg.Wait()
+	m.forensicWg.Wait()
 	return errs
 }
 
@@ -1461,7 +1573,7 @@ func (m *Manager) ExecStartWithResult(ctx context.Context, sandboxID string, req
 	m.logger.Debug("sandbox exec start", "sandbox_id", inst.sandboxID, "request", req)
 	resp, err := inst.guest.ExecStart(ctx, guestproto.ExecStartRequest{
 		Command:    req.Command,
-		Env:        req.Env,
+		Env:        mergeSandboxEnv(inst.secretEnv, req.Env),
 		WorkDir:    req.WorkDir,
 		Stdin:      req.Stdin,
 		Background: req.Background,
@@ -1496,7 +1608,7 @@ func (m *Manager) ExecStream(ctx context.Context, sandboxID string, req ExecRequ
 	m.logger.Debug("sandbox exec stream", "sandbox_id", inst.sandboxID, "request", req)
 	started, err := inst.guest.ExecStart(ctx, guestproto.ExecStartRequest{
 		Command:    req.Command,
-		Env:        req.Env,
+		Env:        mergeSandboxEnv(inst.secretEnv, req.Env),
 		WorkDir:    req.WorkDir,
 		Stdin:      req.Stdin,
 		Background: false,
@@ -1546,7 +1658,7 @@ func (m *Manager) Exec(ctx context.Context, sandboxID string, req ExecRequest, s
 	}
 	resp, err := inst.guest.Exec(ctx, guestproto.ExecStartRequest{
 		Command:    req.Command,
-		Env:        req.Env,
+		Env:        mergeSandboxEnv(inst.secretEnv, req.Env),
 		WorkDir:    req.WorkDir,
 		Stdin:      req.Stdin,
 		Background: false,
@@ -1641,7 +1753,7 @@ func (m *Manager) PTYSpawn(ctx context.Context, sandboxID string, req PTYSpawnRe
 	m.logger.Debug("sandbox pty spawn", "sandbox_id", inst.sandboxID, "request", req)
 	return inst.guest.PTYSpawn(ctx, guestproto.PTYSpawnRequest{
 		Command:         req.Command,
-		Env:             req.Env,
+		Env:             mergeSandboxEnv(inst.secretEnv, req.Env),
 		WorkDir:         req.WorkDir,
 		Cols:            req.Cols,
 		Rows:            req.Rows,

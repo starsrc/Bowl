@@ -49,6 +49,8 @@ type Store struct {
 	pendingOrphans         map[uuid.UUID]struct{}
 	snapshots              map[string]SnapshotRecord
 	pendingOrphanSnapshots map[string]struct{}
+	previewRoutes          map[string]PreviewRouteRecord
+	canaryIncidents        map[string]CanaryIncidentRecord
 }
 
 func Open(opts Options) (*Store, error) {
@@ -95,6 +97,8 @@ func Open(opts Options) (*Store, error) {
 		pendingOrphans:         make(map[uuid.UUID]struct{}),
 		snapshots:              make(map[string]SnapshotRecord),
 		pendingOrphanSnapshots: make(map[string]struct{}),
+		previewRoutes:          make(map[string]PreviewRouteRecord),
+		canaryIncidents:        make(map[string]CanaryIncidentRecord),
 	}
 
 	if err := s.loadAllLocked(); err != nil {
@@ -256,6 +260,14 @@ func (s *Store) ReserveSpawnIntent(ctx context.Context, req SpawnIntentRequest) 
 	if err != nil {
 		return SandboxRecord{}, err
 	}
+	secretNames, err := normalizeSecretNames(req.SecretNames)
+	if err != nil {
+		return SandboxRecord{}, err
+	}
+	hitlRules, err := normalizeHITLRules(req.HITLRules)
+	if err != nil {
+		return SandboxRecord{}, err
+	}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -314,6 +326,10 @@ func (s *Store) ReserveSpawnIntent(ctx context.Context, req SpawnIntentRequest) 
 		GuestMAC:           strings.TrimSpace(req.GuestMAC),
 		NetworkGeneration:  req.NetworkGeneration,
 		EgressPolicy:       req.EgressPolicy.Clone(),
+		SecretNames:        secretNames,
+		HITLRules:          hitlRules,
+		MITMEnabled:        req.MITMEnabled,
+		TraceEnabled:       req.TraceEnabled,
 		CreatedAt:          now,
 		UpdatedAt:          now,
 	}
@@ -680,6 +696,10 @@ func (s *Store) ReserveWakeIntent(ctx context.Context, sandboxID string) (hibern
 		ParentSandboxID:     hib.ParentSandboxID,
 		NetworkMode:         defaultNetworkMode(hib.NetworkMode),
 		EgressPolicy:        hib.EgressPolicy.Clone(),
+		SecretNames:         cloneStringSlice(hib.SecretNames),
+		HITLRules:           cloneHITLRules(hib.HITLRules),
+		MITMEnabled:         hib.MITMEnabled,
+		TraceEnabled:        hib.TraceEnabled,
 		JailerUID:           uid,
 		JailerGID:           uid,
 		CreatedAt:           now,
@@ -1097,7 +1117,13 @@ func (s *Store) loadAllLocked() error {
 	if closeErr := iter.Close(); closeErr != nil {
 		return closeErr
 	}
-	return s.loadAllSnapshotsLocked()
+	if err := s.loadAllSnapshotsLocked(); err != nil {
+		return err
+	}
+	if err := s.loadAllPreviewRoutesLocked(); err != nil {
+		return err
+	}
+	return s.loadAllCanaryIncidentsLocked()
 }
 
 func (s *Store) pendingOrphansLocked() []SandboxRecord {
@@ -1199,9 +1225,66 @@ func cloneInt32Ptr(p *int32) *int32 {
 	return &v
 }
 
+func cloneStringSlice(in []string) []string {
+	if in == nil {
+		return nil
+	}
+	return append([]string(nil), in...)
+}
+
+func cloneHITLRules(in []HITLRuleRecord) []HITLRuleRecord {
+	if in == nil {
+		return nil
+	}
+	out := make([]HITLRuleRecord, len(in))
+	for i := range in {
+		out[i] = in[i].Clone()
+	}
+	return out
+}
+
+func normalizeSecretNames(in []string) ([]string, error) {
+	if len(in) == 0 {
+		return nil, nil
+	}
+	out := make([]string, 0, len(in))
+	for _, raw := range in {
+		name := strings.TrimSpace(raw)
+		if name == "" {
+			return nil, fmt.Errorf("%w: secret name must not be empty", ErrInvalidRequest)
+		}
+		out = append(out, name)
+	}
+	return out, nil
+}
+
+func normalizeHITLRules(in []HITLRuleRecord) ([]HITLRuleRecord, error) {
+	if len(in) == 0 {
+		return nil, nil
+	}
+	out := make([]HITLRuleRecord, 0, len(in))
+	for i := range in {
+		rule := in[i].Clone()
+		action := strings.ToLower(strings.TrimSpace(rule.Action))
+		switch action {
+		case "", HITLActionDeny, HITLActionWait:
+		default:
+			return nil, fmt.Errorf("%w: invalid hitl action %q", ErrInvalidRequest, rule.Action)
+		}
+		if rule.TimeoutMillis < 0 {
+			return nil, fmt.Errorf("%w: hitl timeout_millis must be non-negative", ErrInvalidRequest)
+		}
+		rule.Action = action
+		out = append(out, rule)
+	}
+	return out, nil
+}
+
 func cloneRecord(rec SandboxRecord) SandboxRecord {
 	rec.UblkDevID = cloneInt32Ptr(rec.UblkDevID)
 	rec.EgressPolicy = rec.EgressPolicy.Clone()
+	rec.SecretNames = cloneStringSlice(rec.SecretNames)
+	rec.HITLRules = cloneHITLRules(rec.HITLRules)
 	return rec
 }
 

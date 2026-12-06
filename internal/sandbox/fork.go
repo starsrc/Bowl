@@ -71,6 +71,18 @@ func (m *Manager) restoreSandboxFromSnapshot(
 	if netPolicy == nil {
 		netPolicy = leaf.EgressPolicy.Clone()
 	}
+	hitlRules := hitlRulesFromRecords(rec.HITLRules)
+	secretNames := append([]string(nil), rec.SecretNames...)
+	boundSecrets, secretEnv, secErr := m.resolveGhostSecrets(ctx, secretNames)
+	if secErr != nil {
+		if params.onFailStore != nil {
+			_ = params.onFailStore(context.WithoutCancel(ctx))
+		}
+		return nil, computestore.SandboxRecord{}, secErr
+	}
+	defer zeroizeBoundSecrets(boundSecrets)
+	mitmEnabled := rec.MITMEnabled || m.opts.MITMEnabled || len(boundSecrets) > 0
+	traceEnabled := rec.TraceEnabled || m.opts.TraceEnabled
 
 	var (
 		rollbacks             []func(context.Context) error
@@ -125,11 +137,23 @@ func (m *Manager) restoreSandboxFromSnapshot(
 				JailerUID:          rec.JailerUID,
 				JailerGID:          rec.JailerGID,
 				EgressPolicy:       netPolicy,
+				Secrets:            cloneBoundSecrets(boundSecrets),
+				HITLRules:          cloneHITLRules(hitlRules),
+				MITMEnabled:        mitmEnabled,
 			})
 			if allocErr != nil {
 				return failRestore(fmt.Errorf("allocate restored sandbox network: %w", allocErr))
 			}
 			allocCopy := alloc
+			if len(allocCopy.Secrets) == 0 && len(boundSecrets) > 0 {
+				allocCopy.Secrets = cloneBoundSecrets(boundSecrets)
+			}
+			if len(allocCopy.HITLRules) == 0 && len(hitlRules) > 0 {
+				allocCopy.HITLRules = cloneHITLRules(hitlRules)
+			}
+			if mitmEnabled {
+				allocCopy.MITMEnabled = true
+			}
 			netAlloc = &allocCopy
 			needsSingleRegister = true
 		}
@@ -453,6 +477,11 @@ func (m *Manager) restoreSandboxFromSnapshot(
 		networkMode:       netMode,
 		egressPolicy:      netPolicy.Clone(),
 		networkAlloc:      netAlloc,
+		secretNames:       secretNames,
+		secretEnv:         secretEnv,
+		hitlRules:         hitlRules,
+		mitmEnabled:       mitmEnabled,
+		traceEnabled:      traceEnabled,
 		blkDev:            blkDev,
 		pager:             activePager,
 		pinnedSnapshots:   pinnedIDs,

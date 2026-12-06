@@ -19,9 +19,10 @@ import (
 )
 
 const (
-	defaultShutdownTimeout = 3 * time.Second
-	maxAttachQueue         = 128
-	dataLaneWaitTimeout    = 500 * time.Millisecond
+	defaultShutdownTimeout   = 3 * time.Second
+	maxAttachQueue           = 128
+	dataLaneWaitTimeout      = 500 * time.Millisecond
+	DefaultMaxPreviewStreams = 32
 )
 
 type ProcessStarter func(binPath string, argv []string, attr *os.ProcAttr, cgroupFD int) (int, error)
@@ -39,6 +40,8 @@ type AgentConfig struct {
 	Stderr                 io.Writer
 	DefaultScrollbackBytes int
 	DefaultWatchQueue      int
+	PreviewDialer          func(ctx context.Context, network, addr string) (net.Conn, error)
+	MaxPreviewStreams      int
 	DataMuxOptions         guestproto.DataMuxOptions
 	ControlServerOptions   guestproto.ControlServerOptions
 }
@@ -200,6 +203,8 @@ type Agent struct {
 	listeningData   bool
 	procs           map[string]*managedProcess
 	watches         map[string]*managedWatch
+	previewTunnels  map[uint64]*managedPreviewTunnel
+	previewInFlight int
 	shuttingDn      bool
 	shutdownTimeout time.Duration
 	listenerStop    context.CancelFunc
@@ -253,6 +258,9 @@ func NewAgent(cfg AgentConfig) (*Agent, error) {
 	if cfg.DefaultWatchQueue <= 0 {
 		cfg.DefaultWatchQueue = DefaultWatchQueue
 	}
+	if cfg.MaxPreviewStreams <= 0 {
+		cfg.MaxPreviewStreams = DefaultMaxPreviewStreams
+	}
 	freezeWatchdog := cfg.DefaultFreezeWatchdog
 	if freezeWatchdog <= 0 {
 		freezeWatchdog = defaultFreezeWatchdog
@@ -270,6 +278,7 @@ func NewAgent(cfg AgentConfig) (*Agent, error) {
 		dataReady:             make(chan struct{}),
 		procs:                 make(map[string]*managedProcess),
 		watches:               make(map[string]*managedWatch),
+		previewTunnels:        make(map[uint64]*managedPreviewTunnel),
 		defaultFreezeWatchdog: freezeWatchdog,
 		freezeWorker:          newFreezeWorker(cfg.SysOps),
 		shutdownDone:          make(chan struct{}),
@@ -605,6 +614,12 @@ func (a *Agent) HandleRPC(ctx context.Context, method string, params json.RawMes
 			return nil, err
 		}
 		return a.handlePostRestore(ctx, req)
+	case guestproto.MethodPreviewDial:
+		var req guestproto.PreviewDialRequest
+		if err := unmarshalParams(params, &req); err != nil {
+			return nil, err
+		}
+		return a.handlePreviewDial(ctx, req)
 	case guestproto.MethodShutdown:
 		var req guestproto.ShutdownRequest
 		if err := unmarshalParams(params, &req); err != nil {
@@ -1344,6 +1359,11 @@ func (a *Agent) Shutdown(ctx context.Context) error {
 			watches = append(watches, w)
 		}
 		clear(a.watches)
+		tunnels := make([]*managedPreviewTunnel, 0, len(a.previewTunnels))
+		for _, t := range a.previewTunnels {
+			tunnels = append(tunnels, t)
+		}
+		clear(a.previewTunnels)
 		procs := make([]*managedProcess, 0, len(a.procs))
 		for _, p := range a.procs {
 			procs = append(procs, p)
@@ -1355,6 +1375,10 @@ func (a *Agent) Shutdown(ctx context.Context) error {
 		for _, w := range watches {
 			w.cancel()
 			<-w.done
+		}
+
+		for _, t := range tunnels {
+			t.close()
 		}
 
 		for _, p := range procs {

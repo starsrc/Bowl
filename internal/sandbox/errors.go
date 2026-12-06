@@ -24,6 +24,14 @@ var (
 	ErrNetworkUnavailable         = errors.New("sandbox: network is unavailable")
 	ErrInvalidNetworkMode         = errors.New("sandbox: invalid network mode")
 	ErrNetworkModeToggleForbidden = errors.New("sandbox: cannot toggle network mode between none and egress")
+	ErrSecretVaultUnavailable     = errors.New("sandbox: secret vault is not configured")
+	ErrSecretNotFound             = errors.New("sandbox: secret not found")
+	ErrApprovalNotFound           = errors.New("sandbox: hitl approval not found")
+	ErrApprovalAlreadyResolved    = errors.New("sandbox: hitl approval already resolved")
+	ErrPreviewNotFound            = errors.New("sandbox: preview route not found")
+	ErrPreviewDisabled            = errors.New("sandbox: preview is not configured")
+	ErrSandboxNotRunning          = ErrNotRunning
+	ErrInstanceUIDMismatch        = errors.New("sandbox: sandbox instance uid mismatch")
 )
 
 type SnapshotBlockedError = computestore.SnapshotBlockedError

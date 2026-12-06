@@ -19,6 +19,8 @@ var (
 	ErrReconciliationRequired = errors.New("computestore: startup orphan reconciliation required")
 	ErrNilOrphanCleaner       = errors.New("computestore: orphan cleaner must not be nil")
 	ErrStoreClosed            = errors.New("computestore: store is closed")
+	ErrPreviewNotFound        = errors.New("computestore: preview route not found")
+	ErrCanaryIncidentNotFound = errors.New("computestore: canary incident not found")
 )
 
 type SandboxState string
@@ -115,36 +117,82 @@ func (s SandboxState) IsActive() bool {
 	}
 }
 
+const (
+	PreviewVisibilityPrivate = "private"
+	PreviewVisibilityToken   = "token"
+
+	HITLActionDeny = "deny"
+	HITLActionWait = "wait"
+)
+
+type HITLRuleRecord struct {
+	DomainPatterns []string `json:"domain_patterns,omitempty"`
+	Action         string   `json:"action,omitempty"`
+	TimeoutMillis  int64    `json:"timeout_millis,omitempty"`
+}
+
+func (r HITLRuleRecord) Clone() HITLRuleRecord {
+	cp := r
+	if r.DomainPatterns != nil {
+		cp.DomainPatterns = append([]string(nil), r.DomainPatterns...)
+	}
+	return cp
+}
+
+type PreviewRouteRecord struct {
+	PreviewID          string    `json:"preview_id"`
+	SandboxID          string    `json:"sandbox_id"`
+	SandboxInstanceUID uuid.UUID `json:"sandbox_instance_uid"`
+	Port               uint16    `json:"port"`
+	Visibility         string    `json:"visibility"`
+	Token              string    `json:"token,omitempty"`
+	CreatedAt          time.Time `json:"created_at"`
+}
+
+type CanaryIncidentRecord struct {
+	IncidentID         string    `json:"incident_id"`
+	SandboxID          string    `json:"sandbox_id"`
+	SandboxInstanceUID uuid.UUID `json:"sandbox_instance_uid"`
+	SecretName         string    `json:"secret_name"`
+	TargetHost         string    `json:"target_host"`
+	ForensicSnapshotID string    `json:"forensic_snapshot_id,omitempty"`
+	DetectedAt         time.Time `json:"detected_at"`
+}
+
 type SandboxRecord struct {
-	SandboxID           string        `json:"sandbox_id"`
-	SandboxInstanceUID  uuid.UUID     `json:"sandbox_instance_uid"`
-	State               SandboxState  `json:"state"`
-	RootFSDiskID        uuid.UUID     `json:"rootfs_disk_id,omitempty"`
-	RootFSBranch        string        `json:"rootfs_branch,omitempty"`
-	WorkspaceDiskID     uuid.UUID     `json:"workspace_disk_id,omitempty"`
-	WorkspaceBranch     string        `json:"workspace_branch,omitempty"`
-	OwnsRootFSDisk      bool          `json:"owns_rootfs_disk,omitempty"`
-	OwnsWorkspaceDisk   bool          `json:"owns_workspace_disk,omitempty"`
-	HibernateSnapshotID string        `json:"hibernate_snapshot_id,omitempty"`
-	SourceSnapshotID    string        `json:"source_snapshot_id,omitempty"`
-	ParentSandboxID     string        `json:"parent_sandbox_id,omitempty"`
-	JailerUID           uint32        `json:"jailer_uid"`
-	JailerGID           uint32        `json:"jailer_gid"`
-	CgroupPath          string        `json:"cgroup_path,omitempty"`
-	ChrootDir           string        `json:"chroot_dir,omitempty"`
-	UblkDevID           *int32        `json:"ublk_dev_id,omitempty"`
-	VsockUDSPath        string        `json:"vsock_uds_path,omitempty"`
-	NetworkMode         NetworkMode   `json:"network_mode,omitempty"`
-	SlotIPv4            string        `json:"slot_ipv4,omitempty"`
-	SlotIPv6            string        `json:"slot_ipv6,omitempty"`
-	TapName             string        `json:"tap_name,omitempty"`
-	GuestMAC            string        `json:"guest_mac,omitempty"`
-	NetworkGeneration   uint64        `json:"network_generation,omitempty"`
-	EgressPolicy        *EgressPolicy `json:"egress_policy,omitempty"`
-	VMPID               int           `json:"vm_pid,omitempty"`
-	CreatedAt           time.Time     `json:"created_at"`
-	UpdatedAt           time.Time     `json:"updated_at"`
-	LastError           string        `json:"last_error,omitempty"`
+	SandboxID           string           `json:"sandbox_id"`
+	SandboxInstanceUID  uuid.UUID        `json:"sandbox_instance_uid"`
+	State               SandboxState     `json:"state"`
+	RootFSDiskID        uuid.UUID        `json:"rootfs_disk_id,omitempty"`
+	RootFSBranch        string           `json:"rootfs_branch,omitempty"`
+	WorkspaceDiskID     uuid.UUID        `json:"workspace_disk_id,omitempty"`
+	WorkspaceBranch     string           `json:"workspace_branch,omitempty"`
+	OwnsRootFSDisk      bool             `json:"owns_rootfs_disk,omitempty"`
+	OwnsWorkspaceDisk   bool             `json:"owns_workspace_disk,omitempty"`
+	HibernateSnapshotID string           `json:"hibernate_snapshot_id,omitempty"`
+	SourceSnapshotID    string           `json:"source_snapshot_id,omitempty"`
+	ParentSandboxID     string           `json:"parent_sandbox_id,omitempty"`
+	JailerUID           uint32           `json:"jailer_uid"`
+	JailerGID           uint32           `json:"jailer_gid"`
+	CgroupPath          string           `json:"cgroup_path,omitempty"`
+	ChrootDir           string           `json:"chroot_dir,omitempty"`
+	UblkDevID           *int32           `json:"ublk_dev_id,omitempty"`
+	VsockUDSPath        string           `json:"vsock_uds_path,omitempty"`
+	NetworkMode         NetworkMode      `json:"network_mode,omitempty"`
+	SlotIPv4            string           `json:"slot_ipv4,omitempty"`
+	SlotIPv6            string           `json:"slot_ipv6,omitempty"`
+	TapName             string           `json:"tap_name,omitempty"`
+	GuestMAC            string           `json:"guest_mac,omitempty"`
+	NetworkGeneration   uint64           `json:"network_generation,omitempty"`
+	EgressPolicy        *EgressPolicy    `json:"egress_policy,omitempty"`
+	SecretNames         []string         `json:"secret_names,omitempty"`
+	HITLRules           []HITLRuleRecord `json:"hitl_rules,omitempty"`
+	MITMEnabled         bool             `json:"mitm_enabled,omitempty"`
+	TraceEnabled        bool             `json:"trace_enabled,omitempty"`
+	VMPID               int              `json:"vm_pid,omitempty"`
+	CreatedAt           time.Time        `json:"created_at"`
+	UpdatedAt           time.Time        `json:"updated_at"`
+	LastError           string           `json:"last_error,omitempty"`
 }
 
 type SpawnIntentRequest struct {
@@ -168,6 +216,10 @@ type SpawnIntentRequest struct {
 	GuestMAC          string
 	NetworkGeneration uint64
 	EgressPolicy      *EgressPolicy
+	SecretNames       []string
+	HITLRules         []HITLRuleRecord
+	MITMEnabled       bool
+	TraceEnabled      bool
 }
 
 type SpawnResourcesUpdate struct {

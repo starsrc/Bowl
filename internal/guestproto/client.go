@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"strconv"
 	"sync"
 )
 
@@ -266,4 +267,30 @@ func (c *Client) PostRestore(ctx context.Context, req PostRestoreRequest) (PostR
 	var resp PostRestoreResponse
 	err := c.control.Call(ctx, MethodPostRestore, req, &resp)
 	return resp, err
+}
+
+func (c *Client) PreviewDial(ctx context.Context, port uint16) (net.Conn, error) {
+	if port == 0 {
+		return nil, ErrInvalidPreviewPort
+	}
+	if c.data == nil {
+		return nil, ErrClosed
+	}
+	var resp PreviewDialResponse
+	if err := c.control.Call(ctx, MethodPreviewDial, PreviewDialRequest{Port: port}, &resp); err != nil {
+		return nil, err
+	}
+	if resp.StreamID == 0 {
+		return nil, ErrInvalidFrame
+	}
+	stream := c.OpenDataStream(resp.StreamID)
+	local := streamAddr{
+		network: "vsock",
+		address: "stream:" + strconv.FormatUint(resp.StreamID, 10),
+	}
+	remote := streamAddr{
+		network: "tcp",
+		address: net.JoinHostPort("127.0.0.1", strconv.Itoa(int(port))),
+	}
+	return NewStreamConn(stream, local, remote), nil
 }

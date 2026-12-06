@@ -242,6 +242,13 @@ func (m *Manager) wakeSandboxOnce(ctx context.Context, sandboxID string) (Info, 
 	return infoFromRecord(runningRec), nil
 }
 
+func (m *Manager) hasWakeInFlight(sandboxID string) bool {
+	m.wakeMu.Lock()
+	_, ok := m.wakeInFlight[sandboxID]
+	m.wakeMu.Unlock()
+	return ok
+}
+
 func (m *Manager) ensureRunningForMutatingOp(ctx context.Context, sandboxID string) (*activeSandbox, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -258,8 +265,14 @@ func (m *Manager) ensureRunningForMutatingOp(ctx context.Context, sandboxID stri
 		return inst, nil
 	}
 
-	rec, err := m.opts.ComputeStore.GetBySandboxID(ctx, id)
-	if err == nil && rec.State == computestore.StateHibernated {
+	shouldWake := m.hasWakeInFlight(id)
+	if !shouldWake {
+		rec, err := m.opts.ComputeStore.GetBySandboxID(ctx, id)
+		if err == nil && (rec.State == computestore.StateHibernated || (rec.State == computestore.StateSpawning && rec.HibernateSnapshotID != "")) {
+			shouldWake = true
+		}
+	}
+	if shouldWake {
 		if _, wakeErr := m.WakeSandbox(ctx, id); wakeErr != nil {
 			return nil, wakeErr
 		}

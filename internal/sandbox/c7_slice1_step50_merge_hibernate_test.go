@@ -210,12 +210,24 @@ func TestC7Step50_HibernateAndWake_PreservesDisksSingleFlightAndAutoWakeBoundary
 	}
 
 	<-restoreEntered
+	lateErrs := make([]error, 2)
+	var lateWG sync.WaitGroup
+	lateWG.Go(func() {
+		_, lateErrs[0] = mgr.ExecStart(ctx, "sb-hib", ExecRequest{Command: []string{"echo", "late-wake"}, Background: true})
+	})
+	lateWG.Go(func() {
+		_, lateErrs[1] = mgr.PTYSpawn(ctx, "sb-hib", PTYSpawnRequest{Command: []string{"sh"}})
+	})
 	time.Sleep(25 * time.Millisecond)
 	close(releaseRestore)
 	wg.Wait()
+	lateWG.Wait()
 
 	for i := range callers {
 		require.NoError(t, errs[i], "caller %d should succeed via single-flight auto-wake", i)
+	}
+	for i := range lateErrs {
+		require.NoError(t, lateErrs[i], "late mid-wake caller %d must join in-flight single-flight wake", i)
 	}
 	require.Equal(t, int32(1), restoreCalls.Load(), "concurrent wake/auto-wake callers must share a single restore attempt")
 

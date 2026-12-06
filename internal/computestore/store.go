@@ -46,6 +46,8 @@ type Store struct {
 	usedUIDs               map[uint32]uuid.UUID
 	usedUblkDevIDs         map[int32]uuid.UUID
 	pendingOrphans         map[uuid.UUID]struct{}
+	snapshots              map[string]SnapshotRecord
+	pendingOrphanSnapshots map[string]struct{}
 }
 
 func Open(opts Options) (*Store, error) {
@@ -79,16 +81,18 @@ func Open(opts Options) (*Store, error) {
 	}
 
 	s := &Store{
-		db:                db,
-		uidStart:          opts.UIDPoolStart,
-		uidEnd:            opts.UIDPoolEnd,
-		nextUID:           opts.UIDPoolStart,
-		now:               nowFn,
-		records:           make(map[uuid.UUID]SandboxRecord),
-		activeBySandboxID: make(map[string]uuid.UUID),
-		usedUIDs:          make(map[uint32]uuid.UUID),
-		usedUblkDevIDs:    make(map[int32]uuid.UUID),
-		pendingOrphans:    make(map[uuid.UUID]struct{}),
+		db:                     db,
+		uidStart:               opts.UIDPoolStart,
+		uidEnd:                 opts.UIDPoolEnd,
+		nextUID:                opts.UIDPoolStart,
+		now:                    nowFn,
+		records:                make(map[uuid.UUID]SandboxRecord),
+		activeBySandboxID:      make(map[string]uuid.UUID),
+		usedUIDs:               make(map[uint32]uuid.UUID),
+		usedUblkDevIDs:         make(map[int32]uuid.UUID),
+		pendingOrphans:         make(map[uuid.UUID]struct{}),
+		snapshots:              make(map[string]SnapshotRecord),
+		pendingOrphanSnapshots: make(map[string]struct{}),
 	}
 
 	if err := s.loadAllLocked(); err != nil {
@@ -140,7 +144,8 @@ func (s *Store) ReconcileOrphans(ctx context.Context, cleaner OrphanCleaner) (Re
 		return ReconcileReport{}, ErrStoreClosed
 	}
 	pending := s.pendingOrphansLocked()
-	if len(pending) == 0 {
+	pendingSnaps := s.pendingOrphanSnapshotsLocked()
+	if len(pending) == 0 && len(pendingSnaps) == 0 {
 		s.reconciliationRequired = false
 		s.mu.Unlock()
 		return ReconcileReport{}, nil
@@ -148,10 +153,16 @@ func (s *Store) ReconcileOrphans(ctx context.Context, cleaner OrphanCleaner) (Re
 	s.mu.Unlock()
 
 	if cleaner == nil {
-		return ReconcileReport{Found: len(pending)}, ErrNilOrphanCleaner
+		return ReconcileReport{
+			Found:          len(pending) + len(pendingSnaps),
+			SnapshotsFound: len(pendingSnaps),
+		}, ErrNilOrphanCleaner
 	}
 
-	report := ReconcileReport{Found: len(pending)}
+	report := ReconcileReport{
+		Found:          len(pending) + len(pendingSnaps),
+		SnapshotsFound: len(pendingSnaps),
+	}
 	var joinedErr error
 
 	for i := range pending {
@@ -209,8 +220,20 @@ func (s *Store) ReconcileOrphans(ctx context.Context, cleaner OrphanCleaner) (Re
 		s.mu.Unlock()
 	}
 
+	if len(pendingSnaps) > 0 {
+		var snapshotCleaner SnapshotOrphanCleaner
+		if sc, ok := cleaner.(SnapshotOrphanCleaner); ok {
+			snapshotCleaner = sc
+		} else {
+			snapshotCleaner = NewOSOrphanCleaner(OSOrphanCleanerOptions{})
+		}
+		if snapErr := s.reconcileOrphanSnapshots(ctx, pendingSnaps, snapshotCleaner, &report); snapErr != nil {
+			joinedErr = errors.Join(joinedErr, snapErr)
+		}
+	}
+
 	s.mu.Lock()
-	if len(s.pendingOrphans) == 0 && joinedErr == nil {
+	if len(s.pendingOrphans) == 0 && len(s.pendingOrphanSnapshots) == 0 && joinedErr == nil {
 		s.reconciliationRequired = false
 	}
 	s.mu.Unlock()
@@ -624,7 +647,10 @@ func (s *Store) loadAllLocked() error {
 			s.reconciliationRequired = true
 		}
 	}
-	return iter.Close()
+	if closeErr := iter.Close(); closeErr != nil {
+		return closeErr
+	}
+	return s.loadAllSnapshotsLocked()
 }
 
 func (s *Store) pendingOrphansLocked() []SandboxRecord {

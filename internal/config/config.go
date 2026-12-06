@@ -167,8 +167,12 @@ func LoadWithOptions(opts LoadOptions, filenames ...string) (*Config, error) {
 		if err := env.Parse(&cfg.Compute); err != nil {
 			return nil, fmt.Errorf("parse compute environment variables: %w", err)
 		}
+		cfg.Compute.reapParsedFromEnv = true
 		if strings.TrimSpace(cfg.Compute.StateDirVal) == "" {
 			cfg.Compute.StateDirVal = cfg.Compute.ResolvedStateDir(cfg.Meta.DataDir())
+		}
+		if strings.TrimSpace(cfg.Compute.SnapshotDirVal) == "" {
+			cfg.Compute.SnapshotDirVal = cfg.Compute.ResolvedSnapshotDir(cfg.Meta.DataDir())
 		}
 	}
 

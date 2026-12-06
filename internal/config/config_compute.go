@@ -19,29 +19,41 @@ const (
 	ComputeCPUTemplateT2A  = "T2A"
 	ComputeCPUTemplateV1N1 = "V1N1"
 
-	DefaultComputeParentCgroup        = "bowl"
-	DefaultComputeUIDPoolStart uint32 = 100000
-	DefaultComputeUIDPoolEnd   uint32 = 165535
-	DefaultComputeVCPUs               = 2
-	DefaultComputeMemMiB              = 512
-	DefaultComputeStateDirName        = "compute-state"
+	DefaultComputeParentCgroup           = "bowl"
+	DefaultComputeUIDPoolStart    uint32 = 100000
+	DefaultComputeUIDPoolEnd      uint32 = 165535
+	DefaultComputeVCPUs                  = 2
+	DefaultComputeMemMiB                 = 512
+	DefaultComputeStateDirName           = "compute-state"
+	DefaultComputeSnapshotDirName        = "compute-snapshots"
+	DefaultComputeREAPMaxBytes    uint64 = 64 << 20
+
+	DefaultComputeREAPGlobalMaxBytes uint64 = 256 << 20
+
+	ComputeRestoreBackendUFFD = "uffd"
+	ComputeRestoreBackendFile = "file"
 )
 
 type ComputeConfig struct {
-	EnabledVal        bool   `env:"BOWL_COMPUTE_ENABLED" envDefault:"false"`
-	FirecrackerBinVal string `env:"BOWL_COMPUTE_FIRECRACKER_BIN"`
-	JailerBinVal      string `env:"BOWL_COMPUTE_JAILER_BIN"`
-	KernelPathVal     string `env:"BOWL_COMPUTE_KERNEL_PATH"`
-	BaseEROFSPathVal  string `env:"BOWL_COMPUTE_BASE_EROFS_PATH"`
-	ChrootBaseDirVal  string `env:"BOWL_COMPUTE_CHROOT_BASE_DIR"`
-	ParentCgroupVal   string `env:"BOWL_COMPUTE_PARENT_CGROUP" envDefault:"bowl"`
-	UIDPoolStartVal   uint32 `env:"BOWL_COMPUTE_UID_POOL_START" envDefault:"100000"`
-	UIDPoolEndVal     uint32 `env:"BOWL_COMPUTE_UID_POOL_END" envDefault:"165535"`
-	BaseMountModeVal  string `env:"BOWL_COMPUTE_BASE_MOUNT_MODE" envDefault:"virtio-pmem"`
-	CPUTemplateVal    string `env:"BOWL_COMPUTE_CPU_TEMPLATE" envDefault:"auto"`
-	DefaultVCPUsVal   int    `env:"BOWL_COMPUTE_DEFAULT_VCPUS" envDefault:"2"`
-	DefaultMemMiBVal  int    `env:"BOWL_COMPUTE_DEFAULT_MEM_MIB" envDefault:"512"`
-	StateDirVal       string `env:"BOWL_COMPUTE_STATE_DIR"`
+	EnabledVal            bool   `env:"BOWL_COMPUTE_ENABLED" envDefault:"false"`
+	FirecrackerBinVal     string `env:"BOWL_COMPUTE_FIRECRACKER_BIN"`
+	JailerBinVal          string `env:"BOWL_COMPUTE_JAILER_BIN"`
+	KernelPathVal         string `env:"BOWL_COMPUTE_KERNEL_PATH"`
+	BaseEROFSPathVal      string `env:"BOWL_COMPUTE_BASE_EROFS_PATH"`
+	ChrootBaseDirVal      string `env:"BOWL_COMPUTE_CHROOT_BASE_DIR"`
+	ParentCgroupVal       string `env:"BOWL_COMPUTE_PARENT_CGROUP" envDefault:"bowl"`
+	UIDPoolStartVal       uint32 `env:"BOWL_COMPUTE_UID_POOL_START" envDefault:"100000"`
+	UIDPoolEndVal         uint32 `env:"BOWL_COMPUTE_UID_POOL_END" envDefault:"165535"`
+	BaseMountModeVal      string `env:"BOWL_COMPUTE_BASE_MOUNT_MODE" envDefault:"virtio-pmem"`
+	CPUTemplateVal        string `env:"BOWL_COMPUTE_CPU_TEMPLATE" envDefault:"auto"`
+	DefaultVCPUsVal       int    `env:"BOWL_COMPUTE_DEFAULT_VCPUS" envDefault:"2"`
+	DefaultMemMiBVal      int    `env:"BOWL_COMPUTE_DEFAULT_MEM_MIB" envDefault:"512"`
+	StateDirVal           string `env:"BOWL_COMPUTE_STATE_DIR"`
+	SnapshotDirVal        string `env:"BOWL_COMPUTE_SNAPSHOT_DIR"`
+	REAPMaxBytesVal       uint64 `env:"BOWL_COMPUTE_REAP_MAX_BYTES" envDefault:"67108864"`
+	REAPGlobalMaxBytesVal uint64 `env:"BOWL_COMPUTE_REAP_GLOBAL_MAX_BYTES" envDefault:"268435456"`
+	RestoreBackendVal     string `env:"BOWL_COMPUTE_RESTORE_BACKEND" envDefault:"uffd"`
+	reapParsedFromEnv     bool   `env:"-"`
 }
 
 var _ slog.LogValuer = ComputeConfig{}
@@ -116,6 +128,43 @@ func (c ComputeConfig) DefaultMemMiB() int {
 
 func (c ComputeConfig) StateDir() string {
 	return cleanOptionalPath(c.StateDirVal)
+}
+
+func (c ComputeConfig) SnapshotDir() string {
+	return cleanOptionalPath(c.SnapshotDirVal)
+}
+
+func (c ComputeConfig) ResolvedSnapshotDir(dataDir string) string {
+	if explicit := c.SnapshotDir(); explicit != "" {
+		return explicit
+	}
+	base := strings.TrimSpace(dataDir)
+	if base == "" {
+		base = DefaultDataDir
+	}
+	return filepath.Join(filepath.Clean(base), DefaultComputeSnapshotDirName)
+}
+
+func (c ComputeConfig) REAPMaxBytes() uint64 {
+	if !c.reapParsedFromEnv && c.REAPMaxBytesVal == 0 && c.REAPGlobalMaxBytesVal == 0 {
+		return DefaultComputeREAPMaxBytes
+	}
+	return c.REAPMaxBytesVal
+}
+
+func (c ComputeConfig) REAPGlobalMaxBytes() uint64 {
+	if !c.reapParsedFromEnv && c.REAPMaxBytesVal == 0 && c.REAPGlobalMaxBytesVal == 0 {
+		return DefaultComputeREAPGlobalMaxBytes
+	}
+	return c.REAPGlobalMaxBytesVal
+}
+
+func (c ComputeConfig) RestoreBackend() string {
+	trimmed := strings.ToLower(strings.TrimSpace(c.RestoreBackendVal))
+	if trimmed == "" {
+		return ComputeRestoreBackendUFFD
+	}
+	return trimmed
 }
 
 func (c ComputeConfig) ResolvedStateDir(dataDir string) string {
@@ -193,6 +242,15 @@ func (c ComputeConfig) Validate() error {
 		}
 	}
 
+	if rawSnapshotDir := strings.TrimSpace(c.SnapshotDirVal); rawSnapshotDir != "" {
+		if strings.Contains(rawSnapshotDir, "\x00") {
+			return fmt.Errorf("invalid BOWL_COMPUTE_SNAPSHOT_DIR %q: must not contain NUL bytes", rawSnapshotDir)
+		}
+		if !filepath.IsAbs(rawSnapshotDir) {
+			return fmt.Errorf("invalid BOWL_COMPUTE_SNAPSHOT_DIR %q: must be an absolute path", rawSnapshotDir)
+		}
+	}
+
 	if c.UIDPoolStartVal == 0 {
 		return fmt.Errorf("invalid BOWL_COMPUTE_UID_POOL_START %d: must be greater than 0", c.UIDPoolStartVal)
 	}
@@ -227,6 +285,30 @@ func (c ComputeConfig) Validate() error {
 		return fmt.Errorf("invalid BOWL_COMPUTE_DEFAULT_MEM_MIB %d: must be positive", c.DefaultMemMiBVal)
 	}
 
+	reapMax := c.REAPMaxBytes()
+	reapGlobalMax := c.REAPGlobalMaxBytes()
+	if reapMax == 0 {
+		return fmt.Errorf("invalid BOWL_COMPUTE_REAP_MAX_BYTES %d: must be greater than 0", reapMax)
+	}
+	if reapGlobalMax < reapMax {
+		return fmt.Errorf(
+			"invalid BOWL_COMPUTE_REAP_GLOBAL_MAX_BYTES %d: must be greater than or equal to BOWL_COMPUTE_REAP_MAX_BYTES (%d)",
+			reapGlobalMax,
+			reapMax,
+		)
+	}
+
+	switch c.RestoreBackend() {
+	case ComputeRestoreBackendUFFD, ComputeRestoreBackendFile:
+	default:
+		return fmt.Errorf(
+			"invalid BOWL_COMPUTE_RESTORE_BACKEND %q: must be one of %q, %q",
+			c.RestoreBackendVal,
+			ComputeRestoreBackendUFFD,
+			ComputeRestoreBackendFile,
+		)
+	}
+
 	return nil
 }
 
@@ -246,5 +328,9 @@ func (c ComputeConfig) LogValue() slog.Value {
 		slog.Int("default_vcpus", c.DefaultVCPUs()),
 		slog.Int("default_mem_mib", c.DefaultMemMiB()),
 		slog.String("state_dir", c.StateDir()),
+		slog.String("snapshot_dir", c.SnapshotDir()),
+		slog.Uint64("reap_max_bytes", c.REAPMaxBytes()),
+		slog.Uint64("reap_global_max_bytes", c.REAPGlobalMaxBytes()),
+		slog.String("restore_backend", c.RestoreBackend()),
 	)
 }

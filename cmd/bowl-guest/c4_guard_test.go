@@ -103,6 +103,7 @@ func TestC4Step29_DepGuard_BowlGuestBinaryHasZeroForbiddenServerStorageOrCompute
 		"github.com/starsrc/bowl/internal/firecracker",
 		"github.com/starsrc/bowl/internal/sandbox",
 		"github.com/starsrc/bowl/internal/syncer",
+		"github.com/starsrc/bowl/internal/uffd",
 	}
 	var forbidden []string
 	for line := range strings.SplitSeq(strings.TrimSpace(string(out)), "\n") {

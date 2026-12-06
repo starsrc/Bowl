@@ -121,10 +121,7 @@ if [[ ${run_core} -eq 1 ]]; then
 fi
 
 if [[ ${run_linux} -eq 1 ]]; then
-  linux_pkgs=(./cmd/... ./internal/cli/... ./internal/rpc/... ./internal/version/... ./internal/hostuds/... ./internal/guestfs/... ./internal/vfs/... ./internal/blk/... ./internal/wschan/... ./internal/bowlvs/... ./test/e2e/fuse/...)
-  if [[ -d internal/egress ]]; then
-    linux_pkgs+=(./internal/egress/...)
-  fi
+  linux_pkgs=(./cmd/... ./internal/cli/... ./internal/rpc/... ./internal/version/... ./internal/hostuds/... ./internal/guestfs/... ./internal/vfs/... ./internal/blk/... ./internal/wschan/... ./internal/bowlvs/... ./internal/egress/... ./test/e2e/fuse/...)
   run_step "golangci-lint [linux]" \
     env GOOS=linux CGO_ENABLED=0 golangci-lint run --allow-serial-runners "${linux_pkgs[@]}"
 fi

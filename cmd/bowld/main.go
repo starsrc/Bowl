@@ -23,7 +23,9 @@ import (
 	"github.com/starsrc/pkg/observability"
 
 	computeapi "github.com/starsrc/bowl/internal/api/compute"
+	e2bapi "github.com/starsrc/bowl/internal/api/e2b"
 	"github.com/starsrc/bowl/internal/api/hostuds"
+	"github.com/starsrc/bowl/internal/api/httpauth"
 	"github.com/starsrc/bowl/internal/api/storage"
 	"github.com/starsrc/bowl/internal/blk"
 	"github.com/starsrc/bowl/internal/computestore"
@@ -545,12 +547,30 @@ func runWithConfigAndHooks(ctx context.Context, cfg *config.Config, hooks shutdo
 		return abort(fmt.Errorf("create compute server: %w", err))
 	}
 	computePattern, computeHandler := computeSrv.HTTPHandler()
-	extraRoutes := make([]storage.ExtraRoute, 0, 1+len(hooks.extraRoutes))
+	extraRoutes := make([]storage.ExtraRoute, 0, 2+len(hooks.extraRoutes))
 	extraRoutes = append(extraRoutes, storage.ExtraRoute{
 		Pattern:        computePattern,
 		Handler:        computeHandler,
 		ExemptMaxBytes: true,
 	})
+	if sandboxMgr != nil && cfg.Compute.E2BEnabled() {
+		e2bAuth := httpauth.NewAuthenticator(cfg.Auth)
+		e2bHandler, e2bErr := e2bapi.NewHandler(e2bapi.HandlerOptions{
+			Backend:       sandboxMgr,
+			Workspace:     node,
+			Authenticator: &e2bAuth,
+			Logger:        obsRT.Logger(),
+		})
+		if e2bErr != nil {
+			return abort(fmt.Errorf("create e2b handler: %w", e2bErr))
+		}
+		prefix := cfg.Compute.E2BPrefix()
+		extraRoutes = append(extraRoutes, storage.ExtraRoute{
+			Pattern:        prefix + "/",
+			Handler:        http.StripPrefix(prefix, e2bHandler),
+			ExemptMaxBytes: true,
+		})
+	}
 	extraRoutes = append(extraRoutes, hooks.extraRoutes...)
 
 	srv, err := storage.New(storage.Params{

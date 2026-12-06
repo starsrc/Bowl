@@ -107,7 +107,9 @@ func (l firecrackerVMLauncher) Restore(ctx context.Context, spec firecracker.Res
 	return l.driver.Restore(ctx, spec)
 }
 
-type defaultUFFDPagerStarter struct{}
+type defaultUFFDPagerStarter struct {
+	listenerFactory func(socketPath string) (uffd.Listener, error)
+}
 
 type defaultPagerHandle struct {
 	pager     *uffd.Pager
@@ -148,7 +150,7 @@ func (h *defaultPagerHandle) Close() error {
 	return h.closeErr
 }
 
-func (defaultUFFDPagerStarter) Start(ctx context.Context, req pagerStartRequest) (pagerHandle, error) {
+func (s defaultUFFDPagerStarter) Start(ctx context.Context, req pagerStartRequest) (pagerHandle, error) {
 	if len(req.Lineage) == 0 {
 		return nil, fmt.Errorf("%w: snapshot lineage is empty", ErrInvalidRequest)
 	}
@@ -205,7 +207,11 @@ func (defaultUFFDPagerStarter) Start(ctx context.Context, req pagerStartRequest)
 		}
 	}
 
-	ln, err := uffd.ListenUDS(req.SocketPath)
+	listenFn := s.listenerFactory
+	if listenFn == nil {
+		listenFn = uffd.ListenUDS
+	}
+	ln, err := listenFn(req.SocketPath)
 	if err != nil {
 		_ = chain.Close()
 		return nil, err

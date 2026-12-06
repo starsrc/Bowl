@@ -150,8 +150,9 @@ func NewManager(opts ManagerOptions) (*Manager, error) {
 	return newManagerWithRuntime(opts, sandboxRuntime{
 		launcher:     fcLauncher,
 		restorer:     fcLauncher,
-		pagerStarter: defaultUFFDPagerStarter{},
+		pagerStarter: defaultUFFDPagerStarter{listenerFactory: opts.UFFDListenerFactory},
 		dialer:       hybridVsockGuestDialer{},
+		socketChown:  opts.SocketChown,
 	})
 }
 

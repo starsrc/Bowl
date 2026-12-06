@@ -24,22 +24,25 @@ const (
 )
 
 type sandboxJSON struct {
-	SandboxID          string `json:"sandbox_id"`
-	SandboxInstanceUID string `json:"sandbox_instance_uid"`
-	State              string `json:"state"`
-	RootFSDiskID       string `json:"rootfs_disk_id"`
-	RootFSBranch       string `json:"rootfs_branch"`
-	OwnsRootFSDisk     bool   `json:"owns_rootfs_disk"`
-	WorkspaceDiskID    string `json:"workspace_disk_id"`
-	WorkspaceBranch    string `json:"workspace_branch"`
-	OwnsWorkspaceDisk  bool   `json:"owns_workspace_disk"`
-	JailerUID          uint32 `json:"jailer_uid"`
-	JailerGID          uint32 `json:"jailer_gid"`
-	UblkDevID          *int32 `json:"ublk_dev_id,omitempty"`
-	VMPID              int32  `json:"vm_pid"`
-	CreatedAt          string `json:"created_at,omitempty"`
-	UpdatedAt          string `json:"updated_at,omitempty"`
-	LastError          string `json:"last_error,omitempty"`
+	SandboxID           string `json:"sandbox_id"`
+	SandboxInstanceUID  string `json:"sandbox_instance_uid"`
+	State               string `json:"state"`
+	RootFSDiskID        string `json:"rootfs_disk_id"`
+	RootFSBranch        string `json:"rootfs_branch"`
+	OwnsRootFSDisk      bool   `json:"owns_rootfs_disk"`
+	WorkspaceDiskID     string `json:"workspace_disk_id"`
+	WorkspaceBranch     string `json:"workspace_branch"`
+	OwnsWorkspaceDisk   bool   `json:"owns_workspace_disk"`
+	JailerUID           uint32 `json:"jailer_uid"`
+	JailerGID           uint32 `json:"jailer_gid"`
+	UblkDevID           *int32 `json:"ublk_dev_id,omitempty"`
+	VMPID               int32  `json:"vm_pid"`
+	CreatedAt           string `json:"created_at,omitempty"`
+	UpdatedAt           string `json:"updated_at,omitempty"`
+	LastError           string `json:"last_error,omitempty"`
+	HibernateSnapshotID string `json:"hibernate_snapshot_id,omitempty"`
+	SourceSnapshotID    string `json:"source_snapshot_id,omitempty"`
+	ParentSandboxID     string `json:"parent_sandbox_id,omitempty"`
 }
 
 type sandboxListJSON struct {
@@ -146,6 +149,8 @@ func sandboxStateLabel(st computev1.SandboxState) string {
 		return "failed"
 	case computev1.SandboxState_SANDBOX_STATE_ORPHANED:
 		return "orphaned"
+	case computev1.SandboxState_SANDBOX_STATE_HIBERNATED:
+		return "hibernated"
 	default:
 		return "unspecified"
 	}
@@ -165,22 +170,25 @@ func toSandboxJSON(sb *computev1.Sandbox) sandboxJSON {
 		ublkID = &v
 	}
 	return sandboxJSON{
-		SandboxID:          sb.GetSandboxId(),
-		SandboxInstanceUID: sb.GetSandboxInstanceUid(),
-		State:              sandboxStateLabel(sb.GetState()),
-		RootFSDiskID:       sb.GetRootfsDiskId(),
-		RootFSBranch:       sb.GetRootfsBranch(),
-		OwnsRootFSDisk:     sb.GetOwnsRootfsDisk(),
-		WorkspaceDiskID:    sb.GetWorkspaceDiskId(),
-		WorkspaceBranch:    sb.GetWorkspaceBranch(),
-		OwnsWorkspaceDisk:  sb.GetOwnsWorkspaceDisk(),
-		JailerUID:          sb.GetJailerUid(),
-		JailerGID:          sb.GetJailerGid(),
-		UblkDevID:          ublkID,
-		VMPID:              sb.GetVmPid(),
-		CreatedAt:          createdAt,
-		UpdatedAt:          updatedAt,
-		LastError:          sb.GetLastError(),
+		SandboxID:           sb.GetSandboxId(),
+		SandboxInstanceUID:  sb.GetSandboxInstanceUid(),
+		State:               sandboxStateLabel(sb.GetState()),
+		RootFSDiskID:        sb.GetRootfsDiskId(),
+		RootFSBranch:        sb.GetRootfsBranch(),
+		OwnsRootFSDisk:      sb.GetOwnsRootfsDisk(),
+		WorkspaceDiskID:     sb.GetWorkspaceDiskId(),
+		WorkspaceBranch:     sb.GetWorkspaceBranch(),
+		OwnsWorkspaceDisk:   sb.GetOwnsWorkspaceDisk(),
+		JailerUID:           sb.GetJailerUid(),
+		JailerGID:           sb.GetJailerGid(),
+		UblkDevID:           ublkID,
+		VMPID:               sb.GetVmPid(),
+		CreatedAt:           createdAt,
+		UpdatedAt:           updatedAt,
+		LastError:           sb.GetLastError(),
+		HibernateSnapshotID: sb.GetHibernateSnapshotId(),
+		SourceSnapshotID:    sb.GetSourceSnapshotId(),
+		ParentSandboxID:     sb.GetParentSandboxId(),
 	}
 }
 
@@ -194,6 +202,15 @@ func printSandboxDetail(w io.Writer, sb *computev1.Sandbox) {
 	fmt.Fprintf(w, "VM PID:         %d\n", sj.VMPID)
 	if sj.UblkDevID != nil {
 		fmt.Fprintf(w, "Ublk Dev ID:    %d\n", *sj.UblkDevID)
+	}
+	if sj.ParentSandboxID != "" {
+		fmt.Fprintf(w, "Parent Sandbox: %s\n", sj.ParentSandboxID)
+	}
+	if sj.SourceSnapshotID != "" {
+		fmt.Fprintf(w, "Source Snap:    %s\n", sj.SourceSnapshotID)
+	}
+	if sj.HibernateSnapshotID != "" {
+		fmt.Fprintf(w, "Hibernate Snap: %s\n", sj.HibernateSnapshotID)
 	}
 	if sj.CreatedAt != "" {
 		fmt.Fprintf(w, "Created At:     %s\n", sj.CreatedAt)
@@ -270,6 +287,14 @@ func isComputeDisabledError(err error) bool {
 	return false
 }
 
+func hasOtherNotFoundResource(lowerMsg string) bool {
+	return strings.Contains(lowerMsg, "snapshot") ||
+		strings.Contains(lowerMsg, "process") ||
+		strings.Contains(lowerMsg, "disk") ||
+		strings.Contains(lowerMsg, "branch") ||
+		strings.Contains(lowerMsg, "commit")
+}
+
 func mapComputeRPCError(err error, op, sandboxID string) *cliExitError {
 	if isComputeDisabledError(err) {
 		return &cliExitError{
@@ -278,6 +303,7 @@ func mapComputeRPCError(err error, op, sandboxID string) *cliExitError {
 		}
 	}
 	if connectErr, ok := errors.AsType[*connect.Error](err); ok {
+		lower := strings.ToLower(connectErr.Message())
 		switch connectErr.Code() {
 		case connect.CodeUnauthenticated:
 			return &cliExitError{
@@ -285,11 +311,48 @@ func mapComputeRPCError(err error, op, sandboxID string) *cliExitError {
 				err:  fmt.Errorf("%s: authentication failed: set %s or pass --token and verify the token matches bowld configuration: %w", op, rpc.EnvToken, err),
 			}
 		case connect.CodeNotFound:
-			if sandboxID != "" {
+			if sandboxID != "" && !hasOtherNotFoundResource(lower) && !strings.Contains(lower, "not found") {
 				return &cliExitError{
 					code: 1,
 					err:  fmt.Errorf("%s: sandbox %q not found: %w", op, sandboxID, err),
 				}
+			}
+			return &cliExitError{
+				code: 1,
+				err:  fmt.Errorf("%s: %w", op, err),
+			}
+		case connect.CodeFailedPrecondition:
+			switch {
+			case strings.Contains(lower, "rewind requires vm restart"):
+				return &cliExitError{
+					code: 1,
+					err:  fmt.Errorf("%s: %w; hint: re-run with --allow-vm-restart or --mode vm", op, err),
+				}
+			case strings.Contains(lower, "hibernated") && strings.Contains(lower, "not woken"):
+				wakeCmd := "bowl sandbox wake <sandbox-id>"
+				if sandboxID != "" {
+					wakeCmd = "bowl sandbox wake " + sandboxID
+				}
+				return &cliExitError{
+					code: 1,
+					err:  fmt.Errorf("%s: %w; hint: run `%s` first", op, err, wakeCmd),
+				}
+			default:
+				return &cliExitError{
+					code: 1,
+					err:  fmt.Errorf("%s: %w", op, err),
+				}
+			}
+		case connect.CodeAborted:
+			if strings.Contains(lower, "merge conflict") {
+				return &cliExitError{
+					code: 1,
+					err:  fmt.Errorf("%s: %w; hint: re-run with --strategy ours|theirs or --resolve <path>=ours|theirs", op, err),
+				}
+			}
+			return &cliExitError{
+				code: 1,
+				err:  fmt.Errorf("%s: %w", op, err),
 			}
 		}
 	}
@@ -338,6 +401,16 @@ func newSandboxCmd(rt *cliRuntime, rootOpts *rootOptions) *cobra.Command {
 		newSandboxLogsCmd(rt, rootOpts),
 		newSandboxStopCmd(rt, rootOpts),
 		newSandboxRmCmd(rt, rootOpts),
+		newSandboxCheckpointCmd(rt, rootOpts),
+		newSandboxSnapshotsCmd(rt, rootOpts),
+		newSandboxSnapshotRmCmd(rt, rootOpts),
+		newSandboxForkCmd(rt, rootOpts),
+		newSandboxForkManyCmd(rt, rootOpts),
+		newSandboxRewindCmd(rt, rootOpts),
+		newSandboxDiffCmd(rt, rootOpts),
+		newSandboxMergeCmd(rt, rootOpts),
+		newSandboxHibernateCmd(rt, rootOpts),
+		newSandboxWakeCmd(rt, rootOpts),
 	)
 	return groupCmd
 }

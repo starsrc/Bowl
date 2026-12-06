@@ -1,13 +1,45 @@
 package sandbox
 
-import "errors"
+import (
+	"errors"
+	"fmt"
+
+	"github.com/starsrc/bowl/internal/computestore"
+)
 
 var (
-	ErrInvalidOptions       = errors.New("sandbox: invalid manager options")
-	ErrInvalidRequest       = errors.New("sandbox: invalid request")
-	ErrNotFound             = errors.New("sandbox: not found")
-	ErrAlreadyExists        = errors.New("sandbox: already active")
-	ErrNotRunning           = errors.New("sandbox: not running")
-	ErrManagerClosed        = errors.New("sandbox: manager is closed")
-	ErrProcWaitLimitReached = errors.New("sandbox: concurrent proc wait limit reached")
+	ErrInvalidOptions        = errors.New("sandbox: invalid manager options")
+	ErrInvalidRequest        = errors.New("sandbox: invalid request")
+	ErrNotFound              = errors.New("sandbox: not found")
+	ErrAlreadyExists         = errors.New("sandbox: already active")
+	ErrNotRunning            = errors.New("sandbox: not running")
+	ErrHibernated            = errors.New("sandbox: hibernated")
+	ErrManagerClosed         = errors.New("sandbox: manager is closed")
+	ErrProcWaitLimitReached  = errors.New("sandbox: concurrent proc wait limit reached")
+	ErrSnapshotNotFound      = errors.New("sandbox: snapshot not found")
+	ErrSnapshotBlocked       = errors.New("sandbox: snapshot deletion blocked")
+	ErrRewindRestartRequired = errors.New("sandbox: rewind requires vm restart")
+	ErrThawFailed            = errors.New("sandbox: guest thaw failed")
 )
+
+type SnapshotBlockedError = computestore.SnapshotBlockedError
+
+type RewindRestartRequiredError struct {
+	SandboxID       string
+	Reason          string
+	ConflictingInos []uint64
+}
+
+func (e *RewindRestartRequiredError) Error() string {
+	if e == nil {
+		return ErrRewindRestartRequired.Error()
+	}
+	if len(e.ConflictingInos) > 0 {
+		return fmt.Sprintf("%s: sandbox %s (%s, %d conflicting inodes)", ErrRewindRestartRequired.Error(), e.SandboxID, e.Reason, len(e.ConflictingInos))
+	}
+	return fmt.Sprintf("%s: sandbox %s (%s)", ErrRewindRestartRequired.Error(), e.SandboxID, e.Reason)
+}
+
+func (e *RewindRestartRequiredError) Unwrap() error {
+	return ErrRewindRestartRequired
+}

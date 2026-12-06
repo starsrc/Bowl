@@ -34,6 +34,7 @@ const (
 	SandboxState_SANDBOX_STATE_STOPPED     SandboxState = 4
 	SandboxState_SANDBOX_STATE_FAILED      SandboxState = 5
 	SandboxState_SANDBOX_STATE_ORPHANED    SandboxState = 6
+	SandboxState_SANDBOX_STATE_HIBERNATED  SandboxState = 7
 )
 
 // Enum value maps for SandboxState.
@@ -46,6 +47,7 @@ var (
 		4: "SANDBOX_STATE_STOPPED",
 		5: "SANDBOX_STATE_FAILED",
 		6: "SANDBOX_STATE_ORPHANED",
+		7: "SANDBOX_STATE_HIBERNATED",
 	}
 	SandboxState_value = map[string]int32{
 		"SANDBOX_STATE_UNSPECIFIED": 0,
@@ -55,6 +57,7 @@ var (
 		"SANDBOX_STATE_STOPPED":     4,
 		"SANDBOX_STATE_FAILED":      5,
 		"SANDBOX_STATE_ORPHANED":    6,
+		"SANDBOX_STATE_HIBERNATED":  7,
 	}
 )
 
@@ -87,25 +90,28 @@ func (SandboxState) EnumDescriptor() ([]byte, []int) {
 
 // Sandbox describes a sandbox instance and its attached storage disks and isolation metadata.
 type Sandbox struct {
-	state              protoimpl.MessageState `protogen:"open.v1"`
-	SandboxId          string                 `protobuf:"bytes,1,opt,name=sandbox_id,json=sandboxId,proto3" json:"sandbox_id,omitempty"`
-	SandboxInstanceUid string                 `protobuf:"bytes,2,opt,name=sandbox_instance_uid,json=sandboxInstanceUid,proto3" json:"sandbox_instance_uid,omitempty"`
-	State              SandboxState           `protobuf:"varint,3,opt,name=state,proto3,enum=compute.v1.SandboxState" json:"state,omitempty"`
-	RootfsDiskId       string                 `protobuf:"bytes,4,opt,name=rootfs_disk_id,json=rootfsDiskId,proto3" json:"rootfs_disk_id,omitempty"`
-	RootfsBranch       string                 `protobuf:"bytes,5,opt,name=rootfs_branch,json=rootfsBranch,proto3" json:"rootfs_branch,omitempty"`
-	OwnsRootfsDisk     bool                   `protobuf:"varint,6,opt,name=owns_rootfs_disk,json=ownsRootfsDisk,proto3" json:"owns_rootfs_disk,omitempty"`
-	WorkspaceDiskId    string                 `protobuf:"bytes,7,opt,name=workspace_disk_id,json=workspaceDiskId,proto3" json:"workspace_disk_id,omitempty"`
-	WorkspaceBranch    string                 `protobuf:"bytes,8,opt,name=workspace_branch,json=workspaceBranch,proto3" json:"workspace_branch,omitempty"`
-	OwnsWorkspaceDisk  bool                   `protobuf:"varint,9,opt,name=owns_workspace_disk,json=ownsWorkspaceDisk,proto3" json:"owns_workspace_disk,omitempty"`
-	JailerUid          uint32                 `protobuf:"varint,10,opt,name=jailer_uid,json=jailerUid,proto3" json:"jailer_uid,omitempty"`
-	JailerGid          uint32                 `protobuf:"varint,11,opt,name=jailer_gid,json=jailerGid,proto3" json:"jailer_gid,omitempty"`
-	UblkDevId          *int32                 `protobuf:"varint,12,opt,name=ublk_dev_id,json=ublkDevId,proto3,oneof" json:"ublk_dev_id,omitempty"`
-	VmPid              int32                  `protobuf:"varint,13,opt,name=vm_pid,json=vmPid,proto3" json:"vm_pid,omitempty"`
-	CreatedAt          *timestamppb.Timestamp `protobuf:"bytes,14,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`
-	UpdatedAt          *timestamppb.Timestamp `protobuf:"bytes,15,opt,name=updated_at,json=updatedAt,proto3" json:"updated_at,omitempty"`
-	LastError          string                 `protobuf:"bytes,16,opt,name=last_error,json=lastError,proto3" json:"last_error,omitempty"`
-	unknownFields      protoimpl.UnknownFields
-	sizeCache          protoimpl.SizeCache
+	state               protoimpl.MessageState `protogen:"open.v1"`
+	SandboxId           string                 `protobuf:"bytes,1,opt,name=sandbox_id,json=sandboxId,proto3" json:"sandbox_id,omitempty"`
+	SandboxInstanceUid  string                 `protobuf:"bytes,2,opt,name=sandbox_instance_uid,json=sandboxInstanceUid,proto3" json:"sandbox_instance_uid,omitempty"`
+	State               SandboxState           `protobuf:"varint,3,opt,name=state,proto3,enum=compute.v1.SandboxState" json:"state,omitempty"`
+	RootfsDiskId        string                 `protobuf:"bytes,4,opt,name=rootfs_disk_id,json=rootfsDiskId,proto3" json:"rootfs_disk_id,omitempty"`
+	RootfsBranch        string                 `protobuf:"bytes,5,opt,name=rootfs_branch,json=rootfsBranch,proto3" json:"rootfs_branch,omitempty"`
+	OwnsRootfsDisk      bool                   `protobuf:"varint,6,opt,name=owns_rootfs_disk,json=ownsRootfsDisk,proto3" json:"owns_rootfs_disk,omitempty"`
+	WorkspaceDiskId     string                 `protobuf:"bytes,7,opt,name=workspace_disk_id,json=workspaceDiskId,proto3" json:"workspace_disk_id,omitempty"`
+	WorkspaceBranch     string                 `protobuf:"bytes,8,opt,name=workspace_branch,json=workspaceBranch,proto3" json:"workspace_branch,omitempty"`
+	OwnsWorkspaceDisk   bool                   `protobuf:"varint,9,opt,name=owns_workspace_disk,json=ownsWorkspaceDisk,proto3" json:"owns_workspace_disk,omitempty"`
+	JailerUid           uint32                 `protobuf:"varint,10,opt,name=jailer_uid,json=jailerUid,proto3" json:"jailer_uid,omitempty"`
+	JailerGid           uint32                 `protobuf:"varint,11,opt,name=jailer_gid,json=jailerGid,proto3" json:"jailer_gid,omitempty"`
+	UblkDevId           *int32                 `protobuf:"varint,12,opt,name=ublk_dev_id,json=ublkDevId,proto3,oneof" json:"ublk_dev_id,omitempty"`
+	VmPid               int32                  `protobuf:"varint,13,opt,name=vm_pid,json=vmPid,proto3" json:"vm_pid,omitempty"`
+	CreatedAt           *timestamppb.Timestamp `protobuf:"bytes,14,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`
+	UpdatedAt           *timestamppb.Timestamp `protobuf:"bytes,15,opt,name=updated_at,json=updatedAt,proto3" json:"updated_at,omitempty"`
+	LastError           string                 `protobuf:"bytes,16,opt,name=last_error,json=lastError,proto3" json:"last_error,omitempty"`
+	HibernateSnapshotId string                 `protobuf:"bytes,17,opt,name=hibernate_snapshot_id,json=hibernateSnapshotId,proto3" json:"hibernate_snapshot_id,omitempty"`
+	SourceSnapshotId    string                 `protobuf:"bytes,18,opt,name=source_snapshot_id,json=sourceSnapshotId,proto3" json:"source_snapshot_id,omitempty"`
+	ParentSandboxId     string                 `protobuf:"bytes,19,opt,name=parent_sandbox_id,json=parentSandboxId,proto3" json:"parent_sandbox_id,omitempty"`
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
 }
 
 func (x *Sandbox) Reset() {
@@ -246,6 +252,27 @@ func (x *Sandbox) GetUpdatedAt() *timestamppb.Timestamp {
 func (x *Sandbox) GetLastError() string {
 	if x != nil {
 		return x.LastError
+	}
+	return ""
+}
+
+func (x *Sandbox) GetHibernateSnapshotId() string {
+	if x != nil {
+		return x.HibernateSnapshotId
+	}
+	return ""
+}
+
+func (x *Sandbox) GetSourceSnapshotId() string {
+	if x != nil {
+		return x.SourceSnapshotId
+	}
+	return ""
+}
+
+func (x *Sandbox) GetParentSandboxId() string {
+	if x != nil {
+		return x.ParentSandboxId
 	}
 	return ""
 }
@@ -1185,15 +1212,17 @@ func (*WriteSandboxProcessStdinResponse) Descriptor() ([]byte, []int) {
 
 // ExecSandboxRequest defines input parameters for ExecSandbox.
 type ExecSandboxRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	SandboxId     string                 `protobuf:"bytes,1,opt,name=sandbox_id,json=sandboxId,proto3" json:"sandbox_id,omitempty"`
-	Command       []string               `protobuf:"bytes,2,rep,name=command,proto3" json:"command,omitempty"`
-	Env           []string               `protobuf:"bytes,3,rep,name=env,proto3" json:"env,omitempty"`
-	WorkDir       string                 `protobuf:"bytes,4,opt,name=work_dir,json=workDir,proto3" json:"work_dir,omitempty"`
-	Stdin         []byte                 `protobuf:"bytes,5,opt,name=stdin,proto3" json:"stdin,omitempty"`
-	Background    bool                   `protobuf:"varint,6,opt,name=background,proto3" json:"background,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state              protoimpl.MessageState `protogen:"open.v1"`
+	SandboxId          string                 `protobuf:"bytes,1,opt,name=sandbox_id,json=sandboxId,proto3" json:"sandbox_id,omitempty"`
+	Command            []string               `protobuf:"bytes,2,rep,name=command,proto3" json:"command,omitempty"`
+	Env                []string               `protobuf:"bytes,3,rep,name=env,proto3" json:"env,omitempty"`
+	WorkDir            string                 `protobuf:"bytes,4,opt,name=work_dir,json=workDir,proto3" json:"work_dir,omitempty"`
+	Stdin              []byte                 `protobuf:"bytes,5,opt,name=stdin,proto3" json:"stdin,omitempty"`
+	Background         bool                   `protobuf:"varint,6,opt,name=background,proto3" json:"background,omitempty"`
+	AutoCheckpoint     bool                   `protobuf:"varint,7,opt,name=auto_checkpoint,json=autoCheckpoint,proto3" json:"auto_checkpoint,omitempty"`
+	AutoCheckpointMode string                 `protobuf:"bytes,8,opt,name=auto_checkpoint_mode,json=autoCheckpointMode,proto3" json:"auto_checkpoint_mode,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
 }
 
 func (x *ExecSandboxRequest) Reset() {
@@ -1268,11 +1297,26 @@ func (x *ExecSandboxRequest) GetBackground() bool {
 	return false
 }
 
-// ExecStarted reports the spawned process ID and guest PID.
+func (x *ExecSandboxRequest) GetAutoCheckpoint() bool {
+	if x != nil {
+		return x.AutoCheckpoint
+	}
+	return false
+}
+
+func (x *ExecSandboxRequest) GetAutoCheckpointMode() string {
+	if x != nil {
+		return x.AutoCheckpointMode
+	}
+	return ""
+}
+
+// ExecStarted reports the spawned process ID, guest PID, and optional auto-checkpoint snapshot or commit ID.
 type ExecStarted struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	ProcId        string                 `protobuf:"bytes,1,opt,name=proc_id,json=procId,proto3" json:"proc_id,omitempty"`
 	Pid           int32                  `protobuf:"varint,2,opt,name=pid,proto3" json:"pid,omitempty"`
+	SnapshotId    string                 `protobuf:"bytes,3,opt,name=snapshot_id,json=snapshotId,proto3" json:"snapshot_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1319,6 +1363,13 @@ func (x *ExecStarted) GetPid() int32 {
 		return x.Pid
 	}
 	return 0
+}
+
+func (x *ExecStarted) GetSnapshotId() string {
+	if x != nil {
+		return x.SnapshotId
+	}
+	return ""
 }
 
 // ProcessExit reports the terminal exit status of a sandbox process.
@@ -2415,12 +2466,1201 @@ func (*PTYSandboxResponse_Exit) isPTYSandboxResponse_Event() {}
 
 func (*PTYSandboxResponse_Takeover) isPTYSandboxResponse_Event() {}
 
+// Snapshot describes a persisted sandbox snapshot and its storage commits and lineage metadata.
+type Snapshot struct {
+	state              protoimpl.MessageState `protogen:"open.v1"`
+	SnapshotId         string                 `protobuf:"bytes,1,opt,name=snapshot_id,json=snapshotId,proto3" json:"snapshot_id,omitempty"`
+	ParentSnapshotId   string                 `protobuf:"bytes,2,opt,name=parent_snapshot_id,json=parentSnapshotId,proto3" json:"parent_snapshot_id,omitempty"`
+	SandboxId          string                 `protobuf:"bytes,3,opt,name=sandbox_id,json=sandboxId,proto3" json:"sandbox_id,omitempty"`
+	SandboxInstanceUid string                 `protobuf:"bytes,4,opt,name=sandbox_instance_uid,json=sandboxInstanceUid,proto3" json:"sandbox_instance_uid,omitempty"`
+	Kind               string                 `protobuf:"bytes,5,opt,name=kind,proto3" json:"kind,omitempty"`
+	MemMode            string                 `protobuf:"bytes,6,opt,name=mem_mode,json=memMode,proto3" json:"mem_mode,omitempty"`
+	State              string                 `protobuf:"bytes,7,opt,name=state,proto3" json:"state,omitempty"`
+	RootfsDiskId       string                 `protobuf:"bytes,8,opt,name=rootfs_disk_id,json=rootfsDiskId,proto3" json:"rootfs_disk_id,omitempty"`
+	RootfsBranch       string                 `protobuf:"bytes,9,opt,name=rootfs_branch,json=rootfsBranch,proto3" json:"rootfs_branch,omitempty"`
+	RootfsCommitId     string                 `protobuf:"bytes,10,opt,name=rootfs_commit_id,json=rootfsCommitId,proto3" json:"rootfs_commit_id,omitempty"`
+	WorkspaceDiskId    string                 `protobuf:"bytes,11,opt,name=workspace_disk_id,json=workspaceDiskId,proto3" json:"workspace_disk_id,omitempty"`
+	WorkspaceBranch    string                 `protobuf:"bytes,12,opt,name=workspace_branch,json=workspaceBranch,proto3" json:"workspace_branch,omitempty"`
+	WorkspaceCommitId  string                 `protobuf:"bytes,13,opt,name=workspace_commit_id,json=workspaceCommitId,proto3" json:"workspace_commit_id,omitempty"`
+	MemSizeMib         uint32                 `protobuf:"varint,14,opt,name=mem_size_mib,json=memSizeMib,proto3" json:"mem_size_mib,omitempty"`
+	Vcpus              uint32                 `protobuf:"varint,15,opt,name=vcpus,proto3" json:"vcpus,omitempty"`
+	ChildRefCount      int64                  `protobuf:"varint,16,opt,name=child_ref_count,json=childRefCount,proto3" json:"child_ref_count,omitempty"`
+	CreatedAt          *timestamppb.Timestamp `protobuf:"bytes,17,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`
+	UpdatedAt          *timestamppb.Timestamp `protobuf:"bytes,18,opt,name=updated_at,json=updatedAt,proto3" json:"updated_at,omitempty"`
+	LastError          string                 `protobuf:"bytes,19,opt,name=last_error,json=lastError,proto3" json:"last_error,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
+}
+
+func (x *Snapshot) Reset() {
+	*x = Snapshot{}
+	mi := &file_compute_v1_compute_proto_msgTypes[34]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *Snapshot) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*Snapshot) ProtoMessage() {}
+
+func (x *Snapshot) ProtoReflect() protoreflect.Message {
+	mi := &file_compute_v1_compute_proto_msgTypes[34]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use Snapshot.ProtoReflect.Descriptor instead.
+func (*Snapshot) Descriptor() ([]byte, []int) {
+	return file_compute_v1_compute_proto_rawDescGZIP(), []int{34}
+}
+
+func (x *Snapshot) GetSnapshotId() string {
+	if x != nil {
+		return x.SnapshotId
+	}
+	return ""
+}
+
+func (x *Snapshot) GetParentSnapshotId() string {
+	if x != nil {
+		return x.ParentSnapshotId
+	}
+	return ""
+}
+
+func (x *Snapshot) GetSandboxId() string {
+	if x != nil {
+		return x.SandboxId
+	}
+	return ""
+}
+
+func (x *Snapshot) GetSandboxInstanceUid() string {
+	if x != nil {
+		return x.SandboxInstanceUid
+	}
+	return ""
+}
+
+func (x *Snapshot) GetKind() string {
+	if x != nil {
+		return x.Kind
+	}
+	return ""
+}
+
+func (x *Snapshot) GetMemMode() string {
+	if x != nil {
+		return x.MemMode
+	}
+	return ""
+}
+
+func (x *Snapshot) GetState() string {
+	if x != nil {
+		return x.State
+	}
+	return ""
+}
+
+func (x *Snapshot) GetRootfsDiskId() string {
+	if x != nil {
+		return x.RootfsDiskId
+	}
+	return ""
+}
+
+func (x *Snapshot) GetRootfsBranch() string {
+	if x != nil {
+		return x.RootfsBranch
+	}
+	return ""
+}
+
+func (x *Snapshot) GetRootfsCommitId() string {
+	if x != nil {
+		return x.RootfsCommitId
+	}
+	return ""
+}
+
+func (x *Snapshot) GetWorkspaceDiskId() string {
+	if x != nil {
+		return x.WorkspaceDiskId
+	}
+	return ""
+}
+
+func (x *Snapshot) GetWorkspaceBranch() string {
+	if x != nil {
+		return x.WorkspaceBranch
+	}
+	return ""
+}
+
+func (x *Snapshot) GetWorkspaceCommitId() string {
+	if x != nil {
+		return x.WorkspaceCommitId
+	}
+	return ""
+}
+
+func (x *Snapshot) GetMemSizeMib() uint32 {
+	if x != nil {
+		return x.MemSizeMib
+	}
+	return 0
+}
+
+func (x *Snapshot) GetVcpus() uint32 {
+	if x != nil {
+		return x.Vcpus
+	}
+	return 0
+}
+
+func (x *Snapshot) GetChildRefCount() int64 {
+	if x != nil {
+		return x.ChildRefCount
+	}
+	return 0
+}
+
+func (x *Snapshot) GetCreatedAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.CreatedAt
+	}
+	return nil
+}
+
+func (x *Snapshot) GetUpdatedAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.UpdatedAt
+	}
+	return nil
+}
+
+func (x *Snapshot) GetLastError() string {
+	if x != nil {
+		return x.LastError
+	}
+	return ""
+}
+
+// CheckpointSandboxRequest defines input parameters for CheckpointSandbox.
+type CheckpointSandboxRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	SandboxId     string                 `protobuf:"bytes,1,opt,name=sandbox_id,json=sandboxId,proto3" json:"sandbox_id,omitempty"`
+	Label         string                 `protobuf:"bytes,2,opt,name=label,proto3" json:"label,omitempty"`
+	MemMode       string                 `protobuf:"bytes,3,opt,name=mem_mode,json=memMode,proto3" json:"mem_mode,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CheckpointSandboxRequest) Reset() {
+	*x = CheckpointSandboxRequest{}
+	mi := &file_compute_v1_compute_proto_msgTypes[35]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CheckpointSandboxRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CheckpointSandboxRequest) ProtoMessage() {}
+
+func (x *CheckpointSandboxRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_compute_v1_compute_proto_msgTypes[35]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CheckpointSandboxRequest.ProtoReflect.Descriptor instead.
+func (*CheckpointSandboxRequest) Descriptor() ([]byte, []int) {
+	return file_compute_v1_compute_proto_rawDescGZIP(), []int{35}
+}
+
+func (x *CheckpointSandboxRequest) GetSandboxId() string {
+	if x != nil {
+		return x.SandboxId
+	}
+	return ""
+}
+
+func (x *CheckpointSandboxRequest) GetLabel() string {
+	if x != nil {
+		return x.Label
+	}
+	return ""
+}
+
+func (x *CheckpointSandboxRequest) GetMemMode() string {
+	if x != nil {
+		return x.MemMode
+	}
+	return ""
+}
+
+// CheckpointSandboxResponse returns the newly created snapshot metadata.
+type CheckpointSandboxResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Snapshot      *Snapshot              `protobuf:"bytes,1,opt,name=snapshot,proto3" json:"snapshot,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CheckpointSandboxResponse) Reset() {
+	*x = CheckpointSandboxResponse{}
+	mi := &file_compute_v1_compute_proto_msgTypes[36]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CheckpointSandboxResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CheckpointSandboxResponse) ProtoMessage() {}
+
+func (x *CheckpointSandboxResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_compute_v1_compute_proto_msgTypes[36]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CheckpointSandboxResponse.ProtoReflect.Descriptor instead.
+func (*CheckpointSandboxResponse) Descriptor() ([]byte, []int) {
+	return file_compute_v1_compute_proto_rawDescGZIP(), []int{36}
+}
+
+func (x *CheckpointSandboxResponse) GetSnapshot() *Snapshot {
+	if x != nil {
+		return x.Snapshot
+	}
+	return nil
+}
+
+// ListSnapshotsRequest defines optional filters for ListSnapshots.
+type ListSnapshotsRequest struct {
+	state            protoimpl.MessageState `protogen:"open.v1"`
+	SandboxId        string                 `protobuf:"bytes,1,opt,name=sandbox_id,json=sandboxId,proto3" json:"sandbox_id,omitempty"`
+	ParentSnapshotId string                 `protobuf:"bytes,2,opt,name=parent_snapshot_id,json=parentSnapshotId,proto3" json:"parent_snapshot_id,omitempty"`
+	State            string                 `protobuf:"bytes,3,opt,name=state,proto3" json:"state,omitempty"`
+	Kind             string                 `protobuf:"bytes,4,opt,name=kind,proto3" json:"kind,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
+}
+
+func (x *ListSnapshotsRequest) Reset() {
+	*x = ListSnapshotsRequest{}
+	mi := &file_compute_v1_compute_proto_msgTypes[37]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListSnapshotsRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListSnapshotsRequest) ProtoMessage() {}
+
+func (x *ListSnapshotsRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_compute_v1_compute_proto_msgTypes[37]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListSnapshotsRequest.ProtoReflect.Descriptor instead.
+func (*ListSnapshotsRequest) Descriptor() ([]byte, []int) {
+	return file_compute_v1_compute_proto_rawDescGZIP(), []int{37}
+}
+
+func (x *ListSnapshotsRequest) GetSandboxId() string {
+	if x != nil {
+		return x.SandboxId
+	}
+	return ""
+}
+
+func (x *ListSnapshotsRequest) GetParentSnapshotId() string {
+	if x != nil {
+		return x.ParentSnapshotId
+	}
+	return ""
+}
+
+func (x *ListSnapshotsRequest) GetState() string {
+	if x != nil {
+		return x.State
+	}
+	return ""
+}
+
+func (x *ListSnapshotsRequest) GetKind() string {
+	if x != nil {
+		return x.Kind
+	}
+	return ""
+}
+
+// ListSnapshotsResponse returns matching snapshot records.
+type ListSnapshotsResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Snapshots     []*Snapshot            `protobuf:"bytes,1,rep,name=snapshots,proto3" json:"snapshots,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListSnapshotsResponse) Reset() {
+	*x = ListSnapshotsResponse{}
+	mi := &file_compute_v1_compute_proto_msgTypes[38]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListSnapshotsResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListSnapshotsResponse) ProtoMessage() {}
+
+func (x *ListSnapshotsResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_compute_v1_compute_proto_msgTypes[38]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListSnapshotsResponse.ProtoReflect.Descriptor instead.
+func (*ListSnapshotsResponse) Descriptor() ([]byte, []int) {
+	return file_compute_v1_compute_proto_rawDescGZIP(), []int{38}
+}
+
+func (x *ListSnapshotsResponse) GetSnapshots() []*Snapshot {
+	if x != nil {
+		return x.Snapshots
+	}
+	return nil
+}
+
+// DeleteSnapshotRequest defines input parameters for DeleteSnapshot.
+type DeleteSnapshotRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	SnapshotId    string                 `protobuf:"bytes,1,opt,name=snapshot_id,json=snapshotId,proto3" json:"snapshot_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DeleteSnapshotRequest) Reset() {
+	*x = DeleteSnapshotRequest{}
+	mi := &file_compute_v1_compute_proto_msgTypes[39]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DeleteSnapshotRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DeleteSnapshotRequest) ProtoMessage() {}
+
+func (x *DeleteSnapshotRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_compute_v1_compute_proto_msgTypes[39]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DeleteSnapshotRequest.ProtoReflect.Descriptor instead.
+func (*DeleteSnapshotRequest) Descriptor() ([]byte, []int) {
+	return file_compute_v1_compute_proto_rawDescGZIP(), []int{39}
+}
+
+func (x *DeleteSnapshotRequest) GetSnapshotId() string {
+	if x != nil {
+		return x.SnapshotId
+	}
+	return ""
+}
+
+// DeleteSnapshotResponse acknowledges snapshot deletion.
+type DeleteSnapshotResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DeleteSnapshotResponse) Reset() {
+	*x = DeleteSnapshotResponse{}
+	mi := &file_compute_v1_compute_proto_msgTypes[40]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DeleteSnapshotResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DeleteSnapshotResponse) ProtoMessage() {}
+
+func (x *DeleteSnapshotResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_compute_v1_compute_proto_msgTypes[40]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DeleteSnapshotResponse.ProtoReflect.Descriptor instead.
+func (*DeleteSnapshotResponse) Descriptor() ([]byte, []int) {
+	return file_compute_v1_compute_proto_rawDescGZIP(), []int{40}
+}
+
+// ForkSandboxRequest defines input parameters for ForkSandbox.
+type ForkSandboxRequest struct {
+	state            protoimpl.MessageState `protogen:"open.v1"`
+	SourceSandboxId  string                 `protobuf:"bytes,1,opt,name=source_sandbox_id,json=sourceSandboxId,proto3" json:"source_sandbox_id,omitempty"`
+	Count            uint32                 `protobuf:"varint,2,opt,name=count,proto3" json:"count,omitempty"`
+	Prefix           string                 `protobuf:"bytes,3,opt,name=prefix,proto3" json:"prefix,omitempty"`
+	TargetSandboxIds []string               `protobuf:"bytes,4,rep,name=target_sandbox_ids,json=targetSandboxIds,proto3" json:"target_sandbox_ids,omitempty"`
+	FromSnapshotId   string                 `protobuf:"bytes,5,opt,name=from_snapshot_id,json=fromSnapshotId,proto3" json:"from_snapshot_id,omitempty"`
+	Label            string                 `protobuf:"bytes,6,opt,name=label,proto3" json:"label,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
+}
+
+func (x *ForkSandboxRequest) Reset() {
+	*x = ForkSandboxRequest{}
+	mi := &file_compute_v1_compute_proto_msgTypes[41]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ForkSandboxRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ForkSandboxRequest) ProtoMessage() {}
+
+func (x *ForkSandboxRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_compute_v1_compute_proto_msgTypes[41]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ForkSandboxRequest.ProtoReflect.Descriptor instead.
+func (*ForkSandboxRequest) Descriptor() ([]byte, []int) {
+	return file_compute_v1_compute_proto_rawDescGZIP(), []int{41}
+}
+
+func (x *ForkSandboxRequest) GetSourceSandboxId() string {
+	if x != nil {
+		return x.SourceSandboxId
+	}
+	return ""
+}
+
+func (x *ForkSandboxRequest) GetCount() uint32 {
+	if x != nil {
+		return x.Count
+	}
+	return 0
+}
+
+func (x *ForkSandboxRequest) GetPrefix() string {
+	if x != nil {
+		return x.Prefix
+	}
+	return ""
+}
+
+func (x *ForkSandboxRequest) GetTargetSandboxIds() []string {
+	if x != nil {
+		return x.TargetSandboxIds
+	}
+	return nil
+}
+
+func (x *ForkSandboxRequest) GetFromSnapshotId() string {
+	if x != nil {
+		return x.FromSnapshotId
+	}
+	return ""
+}
+
+func (x *ForkSandboxRequest) GetLabel() string {
+	if x != nil {
+		return x.Label
+	}
+	return ""
+}
+
+// ForkSandboxResponse returns the base snapshot ID and newly forked sandboxes.
+type ForkSandboxResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	SnapshotId    string                 `protobuf:"bytes,1,opt,name=snapshot_id,json=snapshotId,proto3" json:"snapshot_id,omitempty"`
+	Sandboxes     []*Sandbox             `protobuf:"bytes,2,rep,name=sandboxes,proto3" json:"sandboxes,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ForkSandboxResponse) Reset() {
+	*x = ForkSandboxResponse{}
+	mi := &file_compute_v1_compute_proto_msgTypes[42]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ForkSandboxResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ForkSandboxResponse) ProtoMessage() {}
+
+func (x *ForkSandboxResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_compute_v1_compute_proto_msgTypes[42]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ForkSandboxResponse.ProtoReflect.Descriptor instead.
+func (*ForkSandboxResponse) Descriptor() ([]byte, []int) {
+	return file_compute_v1_compute_proto_rawDescGZIP(), []int{42}
+}
+
+func (x *ForkSandboxResponse) GetSnapshotId() string {
+	if x != nil {
+		return x.SnapshotId
+	}
+	return ""
+}
+
+func (x *ForkSandboxResponse) GetSandboxes() []*Sandbox {
+	if x != nil {
+		return x.Sandboxes
+	}
+	return nil
+}
+
+// RewindSandboxRequest defines input parameters for RewindSandbox.
+type RewindSandboxRequest struct {
+	state                   protoimpl.MessageState `protogen:"open.v1"`
+	SandboxId               string                 `protobuf:"bytes,1,opt,name=sandbox_id,json=sandboxId,proto3" json:"sandbox_id,omitempty"`
+	TargetSnapshotId        string                 `protobuf:"bytes,2,opt,name=target_snapshot_id,json=targetSnapshotId,proto3" json:"target_snapshot_id,omitempty"`
+	TargetWorkspaceCommitId string                 `protobuf:"bytes,3,opt,name=target_workspace_commit_id,json=targetWorkspaceCommitId,proto3" json:"target_workspace_commit_id,omitempty"`
+	Mode                    string                 `protobuf:"bytes,4,opt,name=mode,proto3" json:"mode,omitempty"`
+	AllowVmRestart          bool                   `protobuf:"varint,5,opt,name=allow_vm_restart,json=allowVmRestart,proto3" json:"allow_vm_restart,omitempty"`
+	unknownFields           protoimpl.UnknownFields
+	sizeCache               protoimpl.SizeCache
+}
+
+func (x *RewindSandboxRequest) Reset() {
+	*x = RewindSandboxRequest{}
+	mi := &file_compute_v1_compute_proto_msgTypes[43]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RewindSandboxRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RewindSandboxRequest) ProtoMessage() {}
+
+func (x *RewindSandboxRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_compute_v1_compute_proto_msgTypes[43]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RewindSandboxRequest.ProtoReflect.Descriptor instead.
+func (*RewindSandboxRequest) Descriptor() ([]byte, []int) {
+	return file_compute_v1_compute_proto_rawDescGZIP(), []int{43}
+}
+
+func (x *RewindSandboxRequest) GetSandboxId() string {
+	if x != nil {
+		return x.SandboxId
+	}
+	return ""
+}
+
+func (x *RewindSandboxRequest) GetTargetSnapshotId() string {
+	if x != nil {
+		return x.TargetSnapshotId
+	}
+	return ""
+}
+
+func (x *RewindSandboxRequest) GetTargetWorkspaceCommitId() string {
+	if x != nil {
+		return x.TargetWorkspaceCommitId
+	}
+	return ""
+}
+
+func (x *RewindSandboxRequest) GetMode() string {
+	if x != nil {
+		return x.Mode
+	}
+	return ""
+}
+
+func (x *RewindSandboxRequest) GetAllowVmRestart() bool {
+	if x != nil {
+		return x.AllowVmRestart
+	}
+	return false
+}
+
+// RewindSandboxResponse returns the rewind mode used, whether VM restarted, and updated sandbox record.
+type RewindSandboxResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	ModeUsed      string                 `protobuf:"bytes,1,opt,name=mode_used,json=modeUsed,proto3" json:"mode_used,omitempty"`
+	VmRestarted   bool                   `protobuf:"varint,2,opt,name=vm_restarted,json=vmRestarted,proto3" json:"vm_restarted,omitempty"`
+	Sandbox       *Sandbox               `protobuf:"bytes,3,opt,name=sandbox,proto3" json:"sandbox,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RewindSandboxResponse) Reset() {
+	*x = RewindSandboxResponse{}
+	mi := &file_compute_v1_compute_proto_msgTypes[44]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RewindSandboxResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RewindSandboxResponse) ProtoMessage() {}
+
+func (x *RewindSandboxResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_compute_v1_compute_proto_msgTypes[44]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RewindSandboxResponse.ProtoReflect.Descriptor instead.
+func (*RewindSandboxResponse) Descriptor() ([]byte, []int) {
+	return file_compute_v1_compute_proto_rawDescGZIP(), []int{44}
+}
+
+func (x *RewindSandboxResponse) GetModeUsed() string {
+	if x != nil {
+		return x.ModeUsed
+	}
+	return ""
+}
+
+func (x *RewindSandboxResponse) GetVmRestarted() bool {
+	if x != nil {
+		return x.VmRestarted
+	}
+	return false
+}
+
+func (x *RewindSandboxResponse) GetSandbox() *Sandbox {
+	if x != nil {
+		return x.Sandbox
+	}
+	return nil
+}
+
+// MergeSandboxRequest defines input parameters for MergeSandbox.
+type MergeSandboxRequest struct {
+	state           protoimpl.MessageState `protogen:"open.v1"`
+	SourceSandboxId string                 `protobuf:"bytes,1,opt,name=source_sandbox_id,json=sourceSandboxId,proto3" json:"source_sandbox_id,omitempty"`
+	TargetSandboxId string                 `protobuf:"bytes,2,opt,name=target_sandbox_id,json=targetSandboxId,proto3" json:"target_sandbox_id,omitempty"`
+	StripPrivBits   *bool                  `protobuf:"varint,3,opt,name=strip_priv_bits,json=stripPrivBits,proto3,oneof" json:"strip_priv_bits,omitempty"`
+	Strategy        string                 `protobuf:"bytes,4,opt,name=strategy,proto3" json:"strategy,omitempty"`
+	Resolve         map[string]string      `protobuf:"bytes,5,rep,name=resolve,proto3" json:"resolve,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	DryRun          bool                   `protobuf:"varint,6,opt,name=dry_run,json=dryRun,proto3" json:"dry_run,omitempty"`
+	AutoSeal        bool                   `protobuf:"varint,7,opt,name=auto_seal,json=autoSeal,proto3" json:"auto_seal,omitempty"`
+	Message         string                 `protobuf:"bytes,8,opt,name=message,proto3" json:"message,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
+}
+
+func (x *MergeSandboxRequest) Reset() {
+	*x = MergeSandboxRequest{}
+	mi := &file_compute_v1_compute_proto_msgTypes[45]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *MergeSandboxRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*MergeSandboxRequest) ProtoMessage() {}
+
+func (x *MergeSandboxRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_compute_v1_compute_proto_msgTypes[45]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use MergeSandboxRequest.ProtoReflect.Descriptor instead.
+func (*MergeSandboxRequest) Descriptor() ([]byte, []int) {
+	return file_compute_v1_compute_proto_rawDescGZIP(), []int{45}
+}
+
+func (x *MergeSandboxRequest) GetSourceSandboxId() string {
+	if x != nil {
+		return x.SourceSandboxId
+	}
+	return ""
+}
+
+func (x *MergeSandboxRequest) GetTargetSandboxId() string {
+	if x != nil {
+		return x.TargetSandboxId
+	}
+	return ""
+}
+
+func (x *MergeSandboxRequest) GetStripPrivBits() bool {
+	if x != nil && x.StripPrivBits != nil {
+		return *x.StripPrivBits
+	}
+	return false
+}
+
+func (x *MergeSandboxRequest) GetStrategy() string {
+	if x != nil {
+		return x.Strategy
+	}
+	return ""
+}
+
+func (x *MergeSandboxRequest) GetResolve() map[string]string {
+	if x != nil {
+		return x.Resolve
+	}
+	return nil
+}
+
+func (x *MergeSandboxRequest) GetDryRun() bool {
+	if x != nil {
+		return x.DryRun
+	}
+	return false
+}
+
+func (x *MergeSandboxRequest) GetAutoSeal() bool {
+	if x != nil {
+		return x.AutoSeal
+	}
+	return false
+}
+
+func (x *MergeSandboxRequest) GetMessage() string {
+	if x != nil {
+		return x.Message
+	}
+	return ""
+}
+
+// MergeSandboxResponse returns commit IDs, diff counts, stripped privilege count, and target rebind status.
+type MergeSandboxResponse struct {
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	BaseCommitId   string                 `protobuf:"bytes,1,opt,name=base_commit_id,json=baseCommitId,proto3" json:"base_commit_id,omitempty"`
+	TargetCommitId string                 `protobuf:"bytes,2,opt,name=target_commit_id,json=targetCommitId,proto3" json:"target_commit_id,omitempty"`
+	SourceCommitId string                 `protobuf:"bytes,3,opt,name=source_commit_id,json=sourceCommitId,proto3" json:"source_commit_id,omitempty"`
+	CommitId       string                 `protobuf:"bytes,4,opt,name=commit_id,json=commitId,proto3" json:"commit_id,omitempty"`
+	FastForward    bool                   `protobuf:"varint,5,opt,name=fast_forward,json=fastForward,proto3" json:"fast_forward,omitempty"`
+	UpToDate       bool                   `protobuf:"varint,6,opt,name=up_to_date,json=upToDate,proto3" json:"up_to_date,omitempty"`
+	StrippedCount  uint64                 `protobuf:"varint,7,opt,name=stripped_count,json=strippedCount,proto3" json:"stripped_count,omitempty"`
+	Added          uint64                 `protobuf:"varint,8,opt,name=added,proto3" json:"added,omitempty"`
+	Modified       uint64                 `protobuf:"varint,9,opt,name=modified,proto3" json:"modified,omitempty"`
+	Deleted        uint64                 `protobuf:"varint,10,opt,name=deleted,proto3" json:"deleted,omitempty"`
+	Conflicts      uint64                 `protobuf:"varint,11,opt,name=conflicts,proto3" json:"conflicts,omitempty"`
+	TargetRebound  bool                   `protobuf:"varint,12,opt,name=target_rebound,json=targetRebound,proto3" json:"target_rebound,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *MergeSandboxResponse) Reset() {
+	*x = MergeSandboxResponse{}
+	mi := &file_compute_v1_compute_proto_msgTypes[46]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *MergeSandboxResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*MergeSandboxResponse) ProtoMessage() {}
+
+func (x *MergeSandboxResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_compute_v1_compute_proto_msgTypes[46]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use MergeSandboxResponse.ProtoReflect.Descriptor instead.
+func (*MergeSandboxResponse) Descriptor() ([]byte, []int) {
+	return file_compute_v1_compute_proto_rawDescGZIP(), []int{46}
+}
+
+func (x *MergeSandboxResponse) GetBaseCommitId() string {
+	if x != nil {
+		return x.BaseCommitId
+	}
+	return ""
+}
+
+func (x *MergeSandboxResponse) GetTargetCommitId() string {
+	if x != nil {
+		return x.TargetCommitId
+	}
+	return ""
+}
+
+func (x *MergeSandboxResponse) GetSourceCommitId() string {
+	if x != nil {
+		return x.SourceCommitId
+	}
+	return ""
+}
+
+func (x *MergeSandboxResponse) GetCommitId() string {
+	if x != nil {
+		return x.CommitId
+	}
+	return ""
+}
+
+func (x *MergeSandboxResponse) GetFastForward() bool {
+	if x != nil {
+		return x.FastForward
+	}
+	return false
+}
+
+func (x *MergeSandboxResponse) GetUpToDate() bool {
+	if x != nil {
+		return x.UpToDate
+	}
+	return false
+}
+
+func (x *MergeSandboxResponse) GetStrippedCount() uint64 {
+	if x != nil {
+		return x.StrippedCount
+	}
+	return 0
+}
+
+func (x *MergeSandboxResponse) GetAdded() uint64 {
+	if x != nil {
+		return x.Added
+	}
+	return 0
+}
+
+func (x *MergeSandboxResponse) GetModified() uint64 {
+	if x != nil {
+		return x.Modified
+	}
+	return 0
+}
+
+func (x *MergeSandboxResponse) GetDeleted() uint64 {
+	if x != nil {
+		return x.Deleted
+	}
+	return 0
+}
+
+func (x *MergeSandboxResponse) GetConflicts() uint64 {
+	if x != nil {
+		return x.Conflicts
+	}
+	return 0
+}
+
+func (x *MergeSandboxResponse) GetTargetRebound() bool {
+	if x != nil {
+		return x.TargetRebound
+	}
+	return false
+}
+
+// HibernateSandboxRequest defines input parameters for HibernateSandbox.
+type HibernateSandboxRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	SandboxId     string                 `protobuf:"bytes,1,opt,name=sandbox_id,json=sandboxId,proto3" json:"sandbox_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *HibernateSandboxRequest) Reset() {
+	*x = HibernateSandboxRequest{}
+	mi := &file_compute_v1_compute_proto_msgTypes[47]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *HibernateSandboxRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*HibernateSandboxRequest) ProtoMessage() {}
+
+func (x *HibernateSandboxRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_compute_v1_compute_proto_msgTypes[47]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use HibernateSandboxRequest.ProtoReflect.Descriptor instead.
+func (*HibernateSandboxRequest) Descriptor() ([]byte, []int) {
+	return file_compute_v1_compute_proto_rawDescGZIP(), []int{47}
+}
+
+func (x *HibernateSandboxRequest) GetSandboxId() string {
+	if x != nil {
+		return x.SandboxId
+	}
+	return ""
+}
+
+// HibernateSandboxResponse returns the hibernated sandbox record and its hibernate snapshot metadata.
+type HibernateSandboxResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Sandbox       *Sandbox               `protobuf:"bytes,1,opt,name=sandbox,proto3" json:"sandbox,omitempty"`
+	Snapshot      *Snapshot              `protobuf:"bytes,2,opt,name=snapshot,proto3" json:"snapshot,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *HibernateSandboxResponse) Reset() {
+	*x = HibernateSandboxResponse{}
+	mi := &file_compute_v1_compute_proto_msgTypes[48]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *HibernateSandboxResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*HibernateSandboxResponse) ProtoMessage() {}
+
+func (x *HibernateSandboxResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_compute_v1_compute_proto_msgTypes[48]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use HibernateSandboxResponse.ProtoReflect.Descriptor instead.
+func (*HibernateSandboxResponse) Descriptor() ([]byte, []int) {
+	return file_compute_v1_compute_proto_rawDescGZIP(), []int{48}
+}
+
+func (x *HibernateSandboxResponse) GetSandbox() *Sandbox {
+	if x != nil {
+		return x.Sandbox
+	}
+	return nil
+}
+
+func (x *HibernateSandboxResponse) GetSnapshot() *Snapshot {
+	if x != nil {
+		return x.Snapshot
+	}
+	return nil
+}
+
+// WakeSandboxRequest defines input parameters for WakeSandbox.
+type WakeSandboxRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	SandboxId     string                 `protobuf:"bytes,1,opt,name=sandbox_id,json=sandboxId,proto3" json:"sandbox_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *WakeSandboxRequest) Reset() {
+	*x = WakeSandboxRequest{}
+	mi := &file_compute_v1_compute_proto_msgTypes[49]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *WakeSandboxRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*WakeSandboxRequest) ProtoMessage() {}
+
+func (x *WakeSandboxRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_compute_v1_compute_proto_msgTypes[49]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use WakeSandboxRequest.ProtoReflect.Descriptor instead.
+func (*WakeSandboxRequest) Descriptor() ([]byte, []int) {
+	return file_compute_v1_compute_proto_rawDescGZIP(), []int{49}
+}
+
+func (x *WakeSandboxRequest) GetSandboxId() string {
+	if x != nil {
+		return x.SandboxId
+	}
+	return ""
+}
+
+// WakeSandboxResponse returns the woken running sandbox record.
+type WakeSandboxResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Sandbox       *Sandbox               `protobuf:"bytes,1,opt,name=sandbox,proto3" json:"sandbox,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *WakeSandboxResponse) Reset() {
+	*x = WakeSandboxResponse{}
+	mi := &file_compute_v1_compute_proto_msgTypes[50]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *WakeSandboxResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*WakeSandboxResponse) ProtoMessage() {}
+
+func (x *WakeSandboxResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_compute_v1_compute_proto_msgTypes[50]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use WakeSandboxResponse.ProtoReflect.Descriptor instead.
+func (*WakeSandboxResponse) Descriptor() ([]byte, []int) {
+	return file_compute_v1_compute_proto_rawDescGZIP(), []int{50}
+}
+
+func (x *WakeSandboxResponse) GetSandbox() *Sandbox {
+	if x != nil {
+		return x.Sandbox
+	}
+	return nil
+}
+
 var File_compute_v1_compute_proto protoreflect.FileDescriptor
 
 const file_compute_v1_compute_proto_rawDesc = "" +
 	"\n" +
 	"\x18compute/v1/compute.proto\x12\n" +
-	"compute.v1\x1a\x1bbuf/validate/validate.proto\x1a\x1fgoogle/protobuf/timestamp.proto\"\xa5\x05\n" +
+	"compute.v1\x1a\x1bbuf/validate/validate.proto\x1a\x1fgoogle/protobuf/timestamp.proto\"\xb3\x06\n" +
 	"\aSandbox\x12\x1d\n" +
 	"\n" +
 	"sandbox_id\x18\x01 \x01(\tR\tsandboxId\x120\n" +
@@ -2444,7 +3684,10 @@ const file_compute_v1_compute_proto_rawDesc = "" +
 	"\n" +
 	"updated_at\x18\x0f \x01(\v2\x1a.google.protobuf.TimestampR\tupdatedAt\x12\x1d\n" +
 	"\n" +
-	"last_error\x18\x10 \x01(\tR\tlastErrorB\x0e\n" +
+	"last_error\x18\x10 \x01(\tR\tlastError\x122\n" +
+	"\x15hibernate_snapshot_id\x18\x11 \x01(\tR\x13hibernateSnapshotId\x12,\n" +
+	"\x12source_snapshot_id\x18\x12 \x01(\tR\x10sourceSnapshotId\x12*\n" +
+	"\x11parent_sandbox_id\x18\x13 \x01(\tR\x0fparentSandboxIdB\x0e\n" +
 	"\f_ublk_dev_id\"\x8d\n" +
 	"\n" +
 	"\x14CreateSandboxRequest\x12\xa8\x01\n" +
@@ -2527,7 +3770,7 @@ const file_compute_v1_compute_proto_rawDesc = "" +
 	"\x14stdin_proc_id_no_nul\x12\x1fproc_id cannot contain NUL byte\x1a\x16!this.contains('\\x00')r\x05\x10\x01(\x80\x01R\x06procId\x12\x12\n" +
 	"\x04data\x18\x03 \x01(\fR\x04data\x12\x1b\n" +
 	"\tclose_eof\x18\x04 \x01(\bR\bcloseEof\"\"\n" +
-	" WriteSandboxProcessStdinResponse\"\x9e\x02\n" +
+	" WriteSandboxProcessStdinResponse\"\x96\x03\n" +
 	"\x12ExecSandboxRequest\x12\x80\x01\n" +
 	"\n" +
 	"sandbox_id\x18\x01 \x01(\tBa\xbaH^\xba\x01T\n" +
@@ -2538,10 +3781,14 @@ const file_compute_v1_compute_proto_rawDesc = "" +
 	"\x05stdin\x18\x05 \x01(\fR\x05stdin\x12\x1e\n" +
 	"\n" +
 	"background\x18\x06 \x01(\bR\n" +
-	"background\"8\n" +
+	"background\x12'\n" +
+	"\x0fauto_checkpoint\x18\a \x01(\bR\x0eautoCheckpoint\x12M\n" +
+	"\x14auto_checkpoint_mode\x18\b \x01(\tB\x1b\xbaH\x18r\x16R\x00R\tworkspaceR\afull_vmR\x12autoCheckpointMode\"Y\n" +
 	"\vExecStarted\x12\x17\n" +
 	"\aproc_id\x18\x01 \x01(\tR\x06procId\x12\x10\n" +
-	"\x03pid\x18\x02 \x01(\x05R\x03pid\"\x85\x01\n" +
+	"\x03pid\x18\x02 \x01(\x05R\x03pid\x12\x1f\n" +
+	"\vsnapshot_id\x18\x03 \x01(\tR\n" +
+	"snapshotId\"\x85\x01\n" +
 	"\vProcessExit\x12\x17\n" +
 	"\aproc_id\x18\x01 \x01(\tR\x06procId\x12\x10\n" +
 	"\x03pid\x18\x02 \x01(\x05R\x03pid\x12\x1b\n" +
@@ -2620,7 +3867,140 @@ const file_compute_v1_compute_proto_rawDesc = "" +
 	"\x06output\x18\x02 \x01(\fH\x00R\x06output\x12-\n" +
 	"\x04exit\x18\x03 \x01(\v2\x17.compute.v1.ProcessExitH\x00R\x04exit\x12;\n" +
 	"\btakeover\x18\x04 \x01(\v2\x1d.compute.v1.PTYTakeoverNoticeH\x00R\btakeoverB\a\n" +
-	"\x05event*\xd1\x01\n" +
+	"\x05event\"\xe0\x05\n" +
+	"\bSnapshot\x12\x1f\n" +
+	"\vsnapshot_id\x18\x01 \x01(\tR\n" +
+	"snapshotId\x12,\n" +
+	"\x12parent_snapshot_id\x18\x02 \x01(\tR\x10parentSnapshotId\x12\x1d\n" +
+	"\n" +
+	"sandbox_id\x18\x03 \x01(\tR\tsandboxId\x120\n" +
+	"\x14sandbox_instance_uid\x18\x04 \x01(\tR\x12sandboxInstanceUid\x12\x12\n" +
+	"\x04kind\x18\x05 \x01(\tR\x04kind\x12\x19\n" +
+	"\bmem_mode\x18\x06 \x01(\tR\amemMode\x12\x14\n" +
+	"\x05state\x18\a \x01(\tR\x05state\x12$\n" +
+	"\x0erootfs_disk_id\x18\b \x01(\tR\frootfsDiskId\x12#\n" +
+	"\rrootfs_branch\x18\t \x01(\tR\frootfsBranch\x12(\n" +
+	"\x10rootfs_commit_id\x18\n" +
+	" \x01(\tR\x0erootfsCommitId\x12*\n" +
+	"\x11workspace_disk_id\x18\v \x01(\tR\x0fworkspaceDiskId\x12)\n" +
+	"\x10workspace_branch\x18\f \x01(\tR\x0fworkspaceBranch\x12.\n" +
+	"\x13workspace_commit_id\x18\r \x01(\tR\x11workspaceCommitId\x12 \n" +
+	"\fmem_size_mib\x18\x0e \x01(\rR\n" +
+	"memSizeMib\x12\x14\n" +
+	"\x05vcpus\x18\x0f \x01(\rR\x05vcpus\x12&\n" +
+	"\x0fchild_ref_count\x18\x10 \x01(\x03R\rchildRefCount\x129\n" +
+	"\n" +
+	"created_at\x18\x11 \x01(\v2\x1a.google.protobuf.TimestampR\tcreatedAt\x129\n" +
+	"\n" +
+	"updated_at\x18\x12 \x01(\v2\x1a.google.protobuf.TimestampR\tupdatedAt\x12\x1d\n" +
+	"\n" +
+	"last_error\x18\x13 \x01(\tR\tlastError\"\xcc\x02\n" +
+	"\x18CheckpointSandboxRequest\x12\x86\x01\n" +
+	"\n" +
+	"sandbox_id\x18\x01 \x01(\tBg\xbaHd\xba\x01Z\n" +
+	"\x1ccheckpoint_sandbox_id_no_nul\x12\"sandbox_id cannot contain NUL byte\x1a\x16!this.contains('\\x00')r\x05\x10\x01(\x80\x01R\tsandboxId\x12q\n" +
+	"\x05label\x18\x02 \x01(\tB[\xbaHX\xba\x01P\n" +
+	"\x17checkpoint_label_no_nul\x12\x1dlabel cannot contain NUL byte\x1a\x16!this.contains('\\x00')r\x03(\x80\x02R\x05label\x124\n" +
+	"\bmem_mode\x18\x03 \x01(\tB\x19\xbaH\x16r\x14R\x00R\x04autoR\x04fullR\x04diffR\amemMode\"M\n" +
+	"\x19CheckpointSandboxResponse\x120\n" +
+	"\bsnapshot\x18\x01 \x01(\v2\x14.compute.v1.SnapshotR\bsnapshot\"\xbb\x03\n" +
+	"\x14ListSnapshotsRequest\x12\x88\x01\n" +
+	"\n" +
+	"sandbox_id\x18\x01 \x01(\tBi\xbaHf\xba\x01^\n" +
+	" list_snapshots_sandbox_id_no_nul\x12\"sandbox_id cannot contain NUL byte\x1a\x16!this.contains('\\x00')r\x03(\x80\x01R\tsandboxId\x12\x9e\x01\n" +
+	"\x12parent_snapshot_id\x18\x02 \x01(\tBp\xbaHm\xba\x01e\n" +
+	"\x1flist_snapshots_parent_id_no_nul\x12*parent_snapshot_id cannot contain NUL byte\x1a\x16!this.contains('\\x00')r\x03(\x80\x01R\x10parentSnapshotId\x128\n" +
+	"\x05state\x18\x03 \x01(\tB\"\xbaH\x1fr\x1dR\x00R\bcreatingR\x05readyR\bdeletingR\x05state\x12=\n" +
+	"\x04kind\x18\x04 \x01(\tB)\xbaH&r$R\x00R\n" +
+	"checkpointR\thibernateR\tfork_baseR\x04kind\"K\n" +
+	"\x15ListSnapshotsResponse\x122\n" +
+	"\tsnapshots\x18\x01 \x03(\v2\x14.compute.v1.SnapshotR\tsnapshots\"\x8d\x02\n" +
+	"\x15DeleteSnapshotRequest\x12\xf3\x01\n" +
+	"\vsnapshot_id\x18\x01 \x01(\tB\xd1\x01\xbaH\xcd\x01\xba\x01\xc2\x01\n" +
+	"\x17delete_snapshot_id_safe\x12Asnapshot_id cannot contain NUL, slash, backslash, or dot segments\x1ad!this.contains('\\x00') && !this.contains('/') && !this.contains('\\\\') && this != '.' && this != '..'r\x05\x10\x01(\x80\x01R\n" +
+	"snapshotId\"\x18\n" +
+	"\x16DeleteSnapshotResponse\"\xcf\v\n" +
+	"\x12ForkSandboxRequest\x12\x99\x01\n" +
+	"\x11source_sandbox_id\x18\x01 \x01(\tBm\xbaHj\xba\x01b\n" +
+	"\x1dfork_source_sandbox_id_no_nul\x12)source_sandbox_id cannot contain NUL byte\x1a\x16!this.contains('\\x00')r\x03(\x80\x01R\x0fsourceSandboxId\x12\x1d\n" +
+	"\x05count\x18\x02 \x01(\rB\a\xbaH\x04*\x02\x18 R\x05count\x12\x92\x01\n" +
+	"\x06prefix\x18\x03 \x01(\tBz\xbaHw\xba\x01p\n" +
+	"\x10fork_prefix_safe\x12-prefix cannot contain NUL or slash characters\x1a-!this.contains('\\x00') && !this.contains('/')r\x02(`R\x06prefix\x12\xd0\x01\n" +
+	"\x12target_sandbox_ids\x18\x04 \x03(\tB\xa1\x01\xbaH\x9d\x01\x92\x01\x99\x01\x10 \x18\x01\"\x92\x01\xba\x01\x87\x01\n" +
+	"\x1bfork_target_sandbox_id_safe\x129target_sandbox_ids cannot contain NUL or slash characters\x1a-!this.contains('\\x00') && !this.contains('/')r\x05\x10\x01(\x80\x01R\x10targetSandboxIds\x12\x92\x02\n" +
+	"\x10from_snapshot_id\x18\x05 \x01(\tB\xe7\x01\xbaH\xe3\x01\xba\x01\xda\x01\n" +
+	"\x1afork_from_snapshot_id_safe\x12Ffrom_snapshot_id cannot contain NUL, slash, backslash, or dot segments\x1atthis == '' || (!this.contains('\\x00') && !this.contains('/') && !this.contains('\\\\') && this != '.' && this != '..')r\x03(\x80\x01R\x0efromSnapshotId\x12k\n" +
+	"\x05label\x18\x06 \x01(\tBU\xbaHR\xba\x01J\n" +
+	"\x11fork_label_no_nul\x12\x1dlabel cannot contain NUL byte\x1a\x16!this.contains('\\x00')r\x03(\x80\x02R\x05label:\x93\x04\xbaH\x8f\x04\x1a\x95\x01\n" +
+	"\x1cfork_sandbox_source_required\x128either source_sandbox_id or from_snapshot_id is required\x1a;this.source_sandbox_id != '' || this.from_snapshot_id != ''\x1a\x9d\x01\n" +
+	"%fork_sandbox_target_or_count_required\x12=either count >= 1 or non-empty target_sandbox_ids is required\x1a5size(this.target_sandbox_ids) > 0 || this.count >= 1u\x1a\xd4\x01\n" +
+	"\"fork_sandbox_count_matches_targets\x12Acount must match target_sandbox_ids length when both are provided\x1aksize(this.target_sandbox_ids) == 0 || this.count == 0u || this.count == uint(size(this.target_sandbox_ids))\"i\n" +
+	"\x13ForkSandboxResponse\x12\x1f\n" +
+	"\vsnapshot_id\x18\x01 \x01(\tR\n" +
+	"snapshotId\x121\n" +
+	"\tsandboxes\x18\x02 \x03(\v2\x13.compute.v1.SandboxR\tsandboxes\"\xb0\b\n" +
+	"\x14RewindSandboxRequest\x12\x82\x01\n" +
+	"\n" +
+	"sandbox_id\x18\x01 \x01(\tBc\xbaH`\xba\x01V\n" +
+	"\x18rewind_sandbox_id_no_nul\x12\"sandbox_id cannot contain NUL byte\x1a\x16!this.contains('\\x00')r\x05\x10\x01(\x80\x01R\tsandboxId\x12\x9c\x02\n" +
+	"\x12target_snapshot_id\x18\x02 \x01(\tB\xed\x01\xbaH\xe9\x01\xba\x01\xe0\x01\n" +
+	"\x1erewind_target_snapshot_id_safe\x12Htarget_snapshot_id cannot contain NUL, slash, backslash, or dot segments\x1atthis == '' || (!this.contains('\\x00') && !this.contains('/') && !this.contains('\\\\') && this != '.' && this != '..')r\x03(\x80\x01R\x10targetSnapshotId\x12\xda\x01\n" +
+	"\x1atarget_workspace_commit_id\x18\x03 \x01(\tB\x9c\x01\xbaH\x98\x01\xba\x01\x8c\x01\n" +
+	")rewind_target_workspace_commit_id_not_nil\x12/target_workspace_commit_id must not be nil UUID\x1a.this != '00000000-0000-0000-0000-000000000000'\xd8\x01\x01r\x03\xb0\x01\x01R\x17targetWorkspaceCommitId\x12)\n" +
+	"\x04mode\x18\x04 \x01(\tB\x15\xbaH\x12r\x10R\x00R\x04autoR\x02fsR\x02vmR\x04mode\x12(\n" +
+	"\x10allow_vm_restart\x18\x05 \x01(\bR\x0eallowVmRestart:\xc1\x02\xbaH\xbd\x02\x1a\xad\x01\n" +
+	"\x1erewind_sandbox_target_required\x12Ceither target_snapshot_id or target_workspace_commit_id is required\x1aFthis.target_snapshot_id != '' || this.target_workspace_commit_id != ''\x1a\x8a\x01\n" +
+	"(rewind_sandbox_vm_mode_requires_snapshot\x12*vm rewind mode requires target_snapshot_id\x1a2this.mode != 'vm' || this.target_snapshot_id != ''\"\x86\x01\n" +
+	"\x15RewindSandboxResponse\x12\x1b\n" +
+	"\tmode_used\x18\x01 \x01(\tR\bmodeUsed\x12!\n" +
+	"\fvm_restarted\x18\x02 \x01(\bR\vvmRestarted\x12-\n" +
+	"\asandbox\x18\x03 \x01(\v2\x13.compute.v1.SandboxR\asandbox\"\xb5\b\n" +
+	"\x13MergeSandboxRequest\x12\x9c\x01\n" +
+	"\x11source_sandbox_id\x18\x01 \x01(\tBp\xbaHm\xba\x01c\n" +
+	"\x1emerge_source_sandbox_id_no_nul\x12)source_sandbox_id cannot contain NUL byte\x1a\x16!this.contains('\\x00')r\x05\x10\x01(\x80\x01R\x0fsourceSandboxId\x12\x9c\x01\n" +
+	"\x11target_sandbox_id\x18\x02 \x01(\tBp\xbaHm\xba\x01c\n" +
+	"\x1emerge_target_sandbox_id_no_nul\x12)target_sandbox_id cannot contain NUL byte\x1a\x16!this.contains('\\x00')r\x05\x10\x01(\x80\x01R\x0ftargetSandboxId\x12+\n" +
+	"\x0fstrip_priv_bits\x18\x03 \x01(\bH\x00R\rstripPrivBits\x88\x01\x01\x127\n" +
+	"\bstrategy\x18\x04 \x01(\tB\x1b\xbaH\x18r\x16R\x00R\x04failR\x04oursR\x06theirsR\bstrategy\x12\xd7\x01\n" +
+	"\aresolve\x18\x05 \x03(\v2,.compute.v1.MergeSandboxRequest.ResolveEntryB\x8e\x01\xbaH\x8a\x01\x9a\x01\x86\x01\x10\x80 \"i\xba\x01_\n" +
+	" merge_sandbox_resolve_key_no_nul\x12#resolve key cannot contain NUL byte\x1a\x16!this.contains('\\x00')r\x05\x10\x01\x18\x80 *\x16r\x14R\x04failR\x04oursR\x06theirsR\aresolve\x12\x17\n" +
+	"\adry_run\x18\x06 \x01(\bR\x06dryRun\x12\x1b\n" +
+	"\tauto_seal\x18\a \x01(\bR\bautoSeal\x12|\n" +
+	"\amessage\x18\b \x01(\tBb\xbaH_\xba\x01W\n" +
+	"\x1cmerge_sandbox_message_no_nul\x12\x1fmessage cannot contain NUL byte\x1a\x16!this.contains('\\x00')r\x03(\x80 R\amessage\x1a:\n" +
+	"\fResolveEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01:\x9b\x01\xbaH\x97\x01\x1a\x94\x01\n" +
+	"%merge_sandbox_source_not_equal_target\x129source_sandbox_id and target_sandbox_id must be different\x1a0this.source_sandbox_id != this.target_sandbox_idB\x12\n" +
+	"\x10_strip_priv_bits\"\xa6\x03\n" +
+	"\x14MergeSandboxResponse\x12$\n" +
+	"\x0ebase_commit_id\x18\x01 \x01(\tR\fbaseCommitId\x12(\n" +
+	"\x10target_commit_id\x18\x02 \x01(\tR\x0etargetCommitId\x12(\n" +
+	"\x10source_commit_id\x18\x03 \x01(\tR\x0esourceCommitId\x12\x1b\n" +
+	"\tcommit_id\x18\x04 \x01(\tR\bcommitId\x12!\n" +
+	"\ffast_forward\x18\x05 \x01(\bR\vfastForward\x12\x1c\n" +
+	"\n" +
+	"up_to_date\x18\x06 \x01(\bR\bupToDate\x12%\n" +
+	"\x0estripped_count\x18\a \x01(\x04R\rstrippedCount\x12\x14\n" +
+	"\x05added\x18\b \x01(\x04R\x05added\x12\x1a\n" +
+	"\bmodified\x18\t \x01(\x04R\bmodified\x12\x18\n" +
+	"\adeleted\x18\n" +
+	" \x01(\x04R\adeleted\x12\x1c\n" +
+	"\tconflicts\x18\v \x01(\x04R\tconflicts\x12%\n" +
+	"\x0etarget_rebound\x18\f \x01(\bR\rtargetRebound\"\xa1\x01\n" +
+	"\x17HibernateSandboxRequest\x12\x85\x01\n" +
+	"\n" +
+	"sandbox_id\x18\x01 \x01(\tBf\xbaHc\xba\x01Y\n" +
+	"\x1bhibernate_sandbox_id_no_nul\x12\"sandbox_id cannot contain NUL byte\x1a\x16!this.contains('\\x00')r\x05\x10\x01(\x80\x01R\tsandboxId\"{\n" +
+	"\x18HibernateSandboxResponse\x12-\n" +
+	"\asandbox\x18\x01 \x01(\v2\x13.compute.v1.SandboxR\asandbox\x120\n" +
+	"\bsnapshot\x18\x02 \x01(\v2\x14.compute.v1.SnapshotR\bsnapshot\"\x97\x01\n" +
+	"\x12WakeSandboxRequest\x12\x80\x01\n" +
+	"\n" +
+	"sandbox_id\x18\x01 \x01(\tBa\xbaH^\xba\x01T\n" +
+	"\x16wake_sandbox_id_no_nul\x12\"sandbox_id cannot contain NUL byte\x1a\x16!this.contains('\\x00')r\x05\x10\x01(\x80\x01R\tsandboxId\"D\n" +
+	"\x13WakeSandboxResponse\x12-\n" +
+	"\asandbox\x18\x01 \x01(\v2\x13.compute.v1.SandboxR\asandbox*\xef\x01\n" +
 	"\fSandboxState\x12\x1d\n" +
 	"\x19SANDBOX_STATE_UNSPECIFIED\x10\x00\x12\x1a\n" +
 	"\x16SANDBOX_STATE_SPAWNING\x10\x01\x12\x19\n" +
@@ -2628,7 +4008,8 @@ const file_compute_v1_compute_proto_rawDesc = "" +
 	"\x16SANDBOX_STATE_STOPPING\x10\x03\x12\x19\n" +
 	"\x15SANDBOX_STATE_STOPPED\x10\x04\x12\x18\n" +
 	"\x14SANDBOX_STATE_FAILED\x10\x05\x12\x1a\n" +
-	"\x16SANDBOX_STATE_ORPHANED\x10\x062\xed\b\n" +
+	"\x16SANDBOX_STATE_ORPHANED\x10\x06\x12\x1c\n" +
+	"\x18SANDBOX_STATE_HIBERNATED\x10\a2\xa6\x0e\n" +
 	"\x0eComputeService\x12T\n" +
 	"\rCreateSandbox\x12 .compute.v1.CreateSandboxRequest\x1a!.compute.v1.CreateSandboxResponse\x12K\n" +
 	"\n" +
@@ -2643,7 +4024,15 @@ const file_compute_v1_compute_proto_rawDesc = "" +
 	"\x15ConnectSandboxProcess\x12(.compute.v1.ConnectSandboxProcessRequest\x1a).compute.v1.ConnectSandboxProcessResponse0\x01\x12b\n" +
 	"\x11WatchSandboxFiles\x12$.compute.v1.WatchSandboxFilesRequest\x1a%.compute.v1.WatchSandboxFilesResponse0\x01\x12O\n" +
 	"\n" +
-	"PTYSandbox\x12\x1d.compute.v1.PTYSandboxRequest\x1a\x1e.compute.v1.PTYSandboxResponse(\x010\x01B5Z3github.com/starsrc/bowl/gen/go/compute/v1;computev1b\x06proto3"
+	"PTYSandbox\x12\x1d.compute.v1.PTYSandboxRequest\x1a\x1e.compute.v1.PTYSandboxResponse(\x010\x01\x12`\n" +
+	"\x11CheckpointSandbox\x12$.compute.v1.CheckpointSandboxRequest\x1a%.compute.v1.CheckpointSandboxResponse\x12T\n" +
+	"\rListSnapshots\x12 .compute.v1.ListSnapshotsRequest\x1a!.compute.v1.ListSnapshotsResponse\x12W\n" +
+	"\x0eDeleteSnapshot\x12!.compute.v1.DeleteSnapshotRequest\x1a\".compute.v1.DeleteSnapshotResponse\x12N\n" +
+	"\vForkSandbox\x12\x1e.compute.v1.ForkSandboxRequest\x1a\x1f.compute.v1.ForkSandboxResponse\x12T\n" +
+	"\rRewindSandbox\x12 .compute.v1.RewindSandboxRequest\x1a!.compute.v1.RewindSandboxResponse\x12Q\n" +
+	"\fMergeSandbox\x12\x1f.compute.v1.MergeSandboxRequest\x1a .compute.v1.MergeSandboxResponse\x12]\n" +
+	"\x10HibernateSandbox\x12#.compute.v1.HibernateSandboxRequest\x1a$.compute.v1.HibernateSandboxResponse\x12N\n" +
+	"\vWakeSandbox\x12\x1e.compute.v1.WakeSandboxRequest\x1a\x1f.compute.v1.WakeSandboxResponseB5Z3github.com/starsrc/bowl/gen/go/compute/v1;computev1b\x06proto3"
 
 var (
 	file_compute_v1_compute_proto_rawDescOnce sync.Once
@@ -2658,7 +4047,7 @@ func file_compute_v1_compute_proto_rawDescGZIP() []byte {
 }
 
 var file_compute_v1_compute_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_compute_v1_compute_proto_msgTypes = make([]protoimpl.MessageInfo, 34)
+var file_compute_v1_compute_proto_msgTypes = make([]protoimpl.MessageInfo, 52)
 var file_compute_v1_compute_proto_goTypes = []any{
 	(SandboxState)(0),                        // 0: compute.v1.SandboxState
 	(*Sandbox)(nil),                          // 1: compute.v1.Sandbox
@@ -2695,12 +4084,30 @@ var file_compute_v1_compute_proto_goTypes = []any{
 	(*PTYReady)(nil),                         // 32: compute.v1.PTYReady
 	(*PTYTakeoverNotice)(nil),                // 33: compute.v1.PTYTakeoverNotice
 	(*PTYSandboxResponse)(nil),               // 34: compute.v1.PTYSandboxResponse
-	(*timestamppb.Timestamp)(nil),            // 35: google.protobuf.Timestamp
+	(*Snapshot)(nil),                         // 35: compute.v1.Snapshot
+	(*CheckpointSandboxRequest)(nil),         // 36: compute.v1.CheckpointSandboxRequest
+	(*CheckpointSandboxResponse)(nil),        // 37: compute.v1.CheckpointSandboxResponse
+	(*ListSnapshotsRequest)(nil),             // 38: compute.v1.ListSnapshotsRequest
+	(*ListSnapshotsResponse)(nil),            // 39: compute.v1.ListSnapshotsResponse
+	(*DeleteSnapshotRequest)(nil),            // 40: compute.v1.DeleteSnapshotRequest
+	(*DeleteSnapshotResponse)(nil),           // 41: compute.v1.DeleteSnapshotResponse
+	(*ForkSandboxRequest)(nil),               // 42: compute.v1.ForkSandboxRequest
+	(*ForkSandboxResponse)(nil),              // 43: compute.v1.ForkSandboxResponse
+	(*RewindSandboxRequest)(nil),             // 44: compute.v1.RewindSandboxRequest
+	(*RewindSandboxResponse)(nil),            // 45: compute.v1.RewindSandboxResponse
+	(*MergeSandboxRequest)(nil),              // 46: compute.v1.MergeSandboxRequest
+	(*MergeSandboxResponse)(nil),             // 47: compute.v1.MergeSandboxResponse
+	(*HibernateSandboxRequest)(nil),          // 48: compute.v1.HibernateSandboxRequest
+	(*HibernateSandboxResponse)(nil),         // 49: compute.v1.HibernateSandboxResponse
+	(*WakeSandboxRequest)(nil),               // 50: compute.v1.WakeSandboxRequest
+	(*WakeSandboxResponse)(nil),              // 51: compute.v1.WakeSandboxResponse
+	nil,                                      // 52: compute.v1.MergeSandboxRequest.ResolveEntry
+	(*timestamppb.Timestamp)(nil),            // 53: google.protobuf.Timestamp
 }
 var file_compute_v1_compute_proto_depIdxs = []int32{
 	0,  // 0: compute.v1.Sandbox.state:type_name -> compute.v1.SandboxState
-	35, // 1: compute.v1.Sandbox.created_at:type_name -> google.protobuf.Timestamp
-	35, // 2: compute.v1.Sandbox.updated_at:type_name -> google.protobuf.Timestamp
+	53, // 1: compute.v1.Sandbox.created_at:type_name -> google.protobuf.Timestamp
+	53, // 2: compute.v1.Sandbox.updated_at:type_name -> google.protobuf.Timestamp
 	1,  // 3: compute.v1.CreateSandboxResponse.sandbox:type_name -> compute.v1.Sandbox
 	1,  // 4: compute.v1.GetSandboxResponse.sandbox:type_name -> compute.v1.Sandbox
 	1,  // 5: compute.v1.ListSandboxesResponse.sandboxes:type_name -> compute.v1.Sandbox
@@ -2716,35 +4123,61 @@ var file_compute_v1_compute_proto_depIdxs = []int32{
 	32, // 15: compute.v1.PTYSandboxResponse.ready:type_name -> compute.v1.PTYReady
 	21, // 16: compute.v1.PTYSandboxResponse.exit:type_name -> compute.v1.ProcessExit
 	33, // 17: compute.v1.PTYSandboxResponse.takeover:type_name -> compute.v1.PTYTakeoverNotice
-	2,  // 18: compute.v1.ComputeService.CreateSandbox:input_type -> compute.v1.CreateSandboxRequest
-	4,  // 19: compute.v1.ComputeService.GetSandbox:input_type -> compute.v1.GetSandboxRequest
-	6,  // 20: compute.v1.ComputeService.ListSandboxes:input_type -> compute.v1.ListSandboxesRequest
-	8,  // 21: compute.v1.ComputeService.StopSandbox:input_type -> compute.v1.StopSandboxRequest
-	10, // 22: compute.v1.ComputeService.DeleteSandbox:input_type -> compute.v1.DeleteSandboxRequest
-	13, // 23: compute.v1.ComputeService.ListSandboxProcesses:input_type -> compute.v1.ListSandboxProcessesRequest
-	15, // 24: compute.v1.ComputeService.KillSandboxProcess:input_type -> compute.v1.KillSandboxProcessRequest
-	17, // 25: compute.v1.ComputeService.WriteSandboxProcessStdin:input_type -> compute.v1.WriteSandboxProcessStdinRequest
-	19, // 26: compute.v1.ComputeService.ExecSandbox:input_type -> compute.v1.ExecSandboxRequest
-	23, // 27: compute.v1.ComputeService.ConnectSandboxProcess:input_type -> compute.v1.ConnectSandboxProcessRequest
-	25, // 28: compute.v1.ComputeService.WatchSandboxFiles:input_type -> compute.v1.WatchSandboxFilesRequest
-	31, // 29: compute.v1.ComputeService.PTYSandbox:input_type -> compute.v1.PTYSandboxRequest
-	3,  // 30: compute.v1.ComputeService.CreateSandbox:output_type -> compute.v1.CreateSandboxResponse
-	5,  // 31: compute.v1.ComputeService.GetSandbox:output_type -> compute.v1.GetSandboxResponse
-	7,  // 32: compute.v1.ComputeService.ListSandboxes:output_type -> compute.v1.ListSandboxesResponse
-	9,  // 33: compute.v1.ComputeService.StopSandbox:output_type -> compute.v1.StopSandboxResponse
-	11, // 34: compute.v1.ComputeService.DeleteSandbox:output_type -> compute.v1.DeleteSandboxResponse
-	14, // 35: compute.v1.ComputeService.ListSandboxProcesses:output_type -> compute.v1.ListSandboxProcessesResponse
-	16, // 36: compute.v1.ComputeService.KillSandboxProcess:output_type -> compute.v1.KillSandboxProcessResponse
-	18, // 37: compute.v1.ComputeService.WriteSandboxProcessStdin:output_type -> compute.v1.WriteSandboxProcessStdinResponse
-	22, // 38: compute.v1.ComputeService.ExecSandbox:output_type -> compute.v1.ExecSandboxResponse
-	24, // 39: compute.v1.ComputeService.ConnectSandboxProcess:output_type -> compute.v1.ConnectSandboxProcessResponse
-	26, // 40: compute.v1.ComputeService.WatchSandboxFiles:output_type -> compute.v1.WatchSandboxFilesResponse
-	34, // 41: compute.v1.ComputeService.PTYSandbox:output_type -> compute.v1.PTYSandboxResponse
-	30, // [30:42] is the sub-list for method output_type
-	18, // [18:30] is the sub-list for method input_type
-	18, // [18:18] is the sub-list for extension type_name
-	18, // [18:18] is the sub-list for extension extendee
-	0,  // [0:18] is the sub-list for field type_name
+	53, // 18: compute.v1.Snapshot.created_at:type_name -> google.protobuf.Timestamp
+	53, // 19: compute.v1.Snapshot.updated_at:type_name -> google.protobuf.Timestamp
+	35, // 20: compute.v1.CheckpointSandboxResponse.snapshot:type_name -> compute.v1.Snapshot
+	35, // 21: compute.v1.ListSnapshotsResponse.snapshots:type_name -> compute.v1.Snapshot
+	1,  // 22: compute.v1.ForkSandboxResponse.sandboxes:type_name -> compute.v1.Sandbox
+	1,  // 23: compute.v1.RewindSandboxResponse.sandbox:type_name -> compute.v1.Sandbox
+	52, // 24: compute.v1.MergeSandboxRequest.resolve:type_name -> compute.v1.MergeSandboxRequest.ResolveEntry
+	1,  // 25: compute.v1.HibernateSandboxResponse.sandbox:type_name -> compute.v1.Sandbox
+	35, // 26: compute.v1.HibernateSandboxResponse.snapshot:type_name -> compute.v1.Snapshot
+	1,  // 27: compute.v1.WakeSandboxResponse.sandbox:type_name -> compute.v1.Sandbox
+	2,  // 28: compute.v1.ComputeService.CreateSandbox:input_type -> compute.v1.CreateSandboxRequest
+	4,  // 29: compute.v1.ComputeService.GetSandbox:input_type -> compute.v1.GetSandboxRequest
+	6,  // 30: compute.v1.ComputeService.ListSandboxes:input_type -> compute.v1.ListSandboxesRequest
+	8,  // 31: compute.v1.ComputeService.StopSandbox:input_type -> compute.v1.StopSandboxRequest
+	10, // 32: compute.v1.ComputeService.DeleteSandbox:input_type -> compute.v1.DeleteSandboxRequest
+	13, // 33: compute.v1.ComputeService.ListSandboxProcesses:input_type -> compute.v1.ListSandboxProcessesRequest
+	15, // 34: compute.v1.ComputeService.KillSandboxProcess:input_type -> compute.v1.KillSandboxProcessRequest
+	17, // 35: compute.v1.ComputeService.WriteSandboxProcessStdin:input_type -> compute.v1.WriteSandboxProcessStdinRequest
+	19, // 36: compute.v1.ComputeService.ExecSandbox:input_type -> compute.v1.ExecSandboxRequest
+	23, // 37: compute.v1.ComputeService.ConnectSandboxProcess:input_type -> compute.v1.ConnectSandboxProcessRequest
+	25, // 38: compute.v1.ComputeService.WatchSandboxFiles:input_type -> compute.v1.WatchSandboxFilesRequest
+	31, // 39: compute.v1.ComputeService.PTYSandbox:input_type -> compute.v1.PTYSandboxRequest
+	36, // 40: compute.v1.ComputeService.CheckpointSandbox:input_type -> compute.v1.CheckpointSandboxRequest
+	38, // 41: compute.v1.ComputeService.ListSnapshots:input_type -> compute.v1.ListSnapshotsRequest
+	40, // 42: compute.v1.ComputeService.DeleteSnapshot:input_type -> compute.v1.DeleteSnapshotRequest
+	42, // 43: compute.v1.ComputeService.ForkSandbox:input_type -> compute.v1.ForkSandboxRequest
+	44, // 44: compute.v1.ComputeService.RewindSandbox:input_type -> compute.v1.RewindSandboxRequest
+	46, // 45: compute.v1.ComputeService.MergeSandbox:input_type -> compute.v1.MergeSandboxRequest
+	48, // 46: compute.v1.ComputeService.HibernateSandbox:input_type -> compute.v1.HibernateSandboxRequest
+	50, // 47: compute.v1.ComputeService.WakeSandbox:input_type -> compute.v1.WakeSandboxRequest
+	3,  // 48: compute.v1.ComputeService.CreateSandbox:output_type -> compute.v1.CreateSandboxResponse
+	5,  // 49: compute.v1.ComputeService.GetSandbox:output_type -> compute.v1.GetSandboxResponse
+	7,  // 50: compute.v1.ComputeService.ListSandboxes:output_type -> compute.v1.ListSandboxesResponse
+	9,  // 51: compute.v1.ComputeService.StopSandbox:output_type -> compute.v1.StopSandboxResponse
+	11, // 52: compute.v1.ComputeService.DeleteSandbox:output_type -> compute.v1.DeleteSandboxResponse
+	14, // 53: compute.v1.ComputeService.ListSandboxProcesses:output_type -> compute.v1.ListSandboxProcessesResponse
+	16, // 54: compute.v1.ComputeService.KillSandboxProcess:output_type -> compute.v1.KillSandboxProcessResponse
+	18, // 55: compute.v1.ComputeService.WriteSandboxProcessStdin:output_type -> compute.v1.WriteSandboxProcessStdinResponse
+	22, // 56: compute.v1.ComputeService.ExecSandbox:output_type -> compute.v1.ExecSandboxResponse
+	24, // 57: compute.v1.ComputeService.ConnectSandboxProcess:output_type -> compute.v1.ConnectSandboxProcessResponse
+	26, // 58: compute.v1.ComputeService.WatchSandboxFiles:output_type -> compute.v1.WatchSandboxFilesResponse
+	34, // 59: compute.v1.ComputeService.PTYSandbox:output_type -> compute.v1.PTYSandboxResponse
+	37, // 60: compute.v1.ComputeService.CheckpointSandbox:output_type -> compute.v1.CheckpointSandboxResponse
+	39, // 61: compute.v1.ComputeService.ListSnapshots:output_type -> compute.v1.ListSnapshotsResponse
+	41, // 62: compute.v1.ComputeService.DeleteSnapshot:output_type -> compute.v1.DeleteSnapshotResponse
+	43, // 63: compute.v1.ComputeService.ForkSandbox:output_type -> compute.v1.ForkSandboxResponse
+	45, // 64: compute.v1.ComputeService.RewindSandbox:output_type -> compute.v1.RewindSandboxResponse
+	47, // 65: compute.v1.ComputeService.MergeSandbox:output_type -> compute.v1.MergeSandboxResponse
+	49, // 66: compute.v1.ComputeService.HibernateSandbox:output_type -> compute.v1.HibernateSandboxResponse
+	51, // 67: compute.v1.ComputeService.WakeSandbox:output_type -> compute.v1.WakeSandboxResponse
+	48, // [48:68] is the sub-list for method output_type
+	28, // [28:48] is the sub-list for method input_type
+	28, // [28:28] is the sub-list for extension type_name
+	28, // [28:28] is the sub-list for extension extendee
+	0,  // [0:28] is the sub-list for field type_name
 }
 
 func init() { file_compute_v1_compute_proto_init() }
@@ -2777,13 +4210,14 @@ func file_compute_v1_compute_proto_init() {
 		(*PTYSandboxResponse_Exit)(nil),
 		(*PTYSandboxResponse_Takeover)(nil),
 	}
+	file_compute_v1_compute_proto_msgTypes[45].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_compute_v1_compute_proto_rawDesc), len(file_compute_v1_compute_proto_rawDesc)),
 			NumEnums:      1,
-			NumMessages:   34,
+			NumMessages:   52,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

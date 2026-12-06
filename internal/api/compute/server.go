@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -27,6 +28,7 @@ import (
 var (
 	_ computev1connect.ComputeServiceHandler = (*Server)(nil)
 	_ Backend                                = (*sandbox.Manager)(nil)
+	_ SnapshotBackend                        = (*sandbox.Manager)(nil)
 )
 
 const (
@@ -53,6 +55,19 @@ type Backend interface {
 	PTYResize(ctx context.Context, sandboxID string, req guestproto.PTYResizeRequest) error
 	WatchSubscribe(ctx context.Context, sandboxID string, req guestproto.WatchSubscribeRequest) (*sandbox.WatchSession, error)
 	WatchUnsubscribe(ctx context.Context, sandboxID, watchID string) error
+}
+
+type SnapshotBackend interface {
+	Backend
+	ExecStartWithResult(ctx context.Context, sandboxID string, req sandbox.ExecRequest) (sandbox.ExecStartResult, error)
+	CheckpointSandbox(ctx context.Context, req sandbox.CheckpointRequest) (sandbox.SnapshotInfo, error)
+	ListSnapshots(ctx context.Context, filter computestore.SnapshotFilter) ([]sandbox.SnapshotInfo, error)
+	DeleteSnapshot(ctx context.Context, snapshotID string) error
+	ForkSandbox(ctx context.Context, req sandbox.ForkSandboxRequest) (sandbox.ForkSandboxResult, error)
+	RewindSandbox(ctx context.Context, req sandbox.RewindSandboxRequest) (sandbox.RewindSandboxResult, error)
+	MergeSandbox(ctx context.Context, req sandbox.MergeSandboxRequest) (sandbox.MergeSandboxResult, error)
+	HibernateSandbox(ctx context.Context, sandboxID string) (sandbox.Info, error)
+	WakeSandbox(ctx context.Context, sandboxID string) (sandbox.Info, error)
 }
 
 type Params struct {
@@ -151,6 +166,18 @@ func (s *Server) requireBackend() (Backend, error) {
 	return s.backend, nil
 }
 
+func (s *Server) requireSnapshotBackend() (SnapshotBackend, error) {
+	backend, err := s.requireBackend()
+	if err != nil {
+		return nil, err
+	}
+	sb, ok := backend.(SnapshotBackend)
+	if !ok {
+		return nil, connect.NewError(connect.CodeUnimplemented, errors.New("compute backend does not support snapshot lifecycle operations"))
+	}
+	return sb, nil
+}
+
 func (s *Server) validateMessage(msg proto.Message, env []string, stdin []byte) error {
 	if msg == nil {
 		return connect.NewError(connect.CodeInvalidArgument, errors.New("request message must not be nil"))
@@ -199,6 +226,22 @@ type sandboxIDGetter interface {
 	GetSandboxId() string
 }
 
+func extractLogSandboxID(msg any) string {
+	if g, ok := msg.(sandboxIDGetter); ok {
+		if id := g.GetSandboxId(); id != "" {
+			return id
+		}
+	}
+	switch m := msg.(type) {
+	case *computev1.ForkSandboxRequest:
+		return m.GetSourceSandboxId()
+	case *computev1.MergeSandboxRequest:
+		return m.GetTargetSandboxId()
+	default:
+		return ""
+	}
+}
+
 func extractRequestSecrets(msg any) (env []string, stdin []byte) {
 	switch m := msg.(type) {
 	case *computev1.ExecSandboxRequest:
@@ -226,9 +269,7 @@ func (l *computeLoggingInterceptor) WrapUnary(next connect.UnaryFunc) connect.Un
 		var stdin []byte
 		if req != nil {
 			procedure = req.Spec().Procedure
-			if g, ok := req.Any().(sandboxIDGetter); ok {
-				sandboxID = g.GetSandboxId()
-			}
+			sandboxID = extractLogSandboxID(req.Any())
 			env, stdin = extractRequestSecrets(req.Any())
 		}
 		l.logCall(ctx, procedure, sandboxID, time.Since(start), err, env, stdin)
@@ -291,6 +332,62 @@ func (l *computeLoggingInterceptor) logCall(
 	l.logger.LogAttrs(ctx, level, "compute rpc completed", attrs...)
 }
 
+func formatSnapshotBlockedMessage(blocked *computestore.SnapshotBlockedError) string {
+	parts := make([]string, 0, 3)
+	if len(blocked.ChildSnapshotIDs) > 0 {
+		parts = append(parts, fmt.Sprintf("child_snapshots=%v", blocked.ChildSnapshotIDs))
+	}
+	if len(blocked.HibernatedSandboxIDs) > 0 {
+		parts = append(parts, fmt.Sprintf("hibernated_sandboxes=%v", blocked.HibernatedSandboxIDs))
+	}
+	if len(blocked.ActiveLeaseIDs) > 0 {
+		parts = append(parts, fmt.Sprintf("active_leases=%v", blocked.ActiveLeaseIDs))
+	}
+	if len(parts) == 0 {
+		return fmt.Sprintf("snapshot %s cannot be deleted because it is still referenced", blocked.SnapshotID)
+	}
+	return fmt.Sprintf("snapshot %s cannot be deleted (%s)", blocked.SnapshotID, strings.Join(parts, ", "))
+}
+
+func formatRewindRestartMessage(rw *sandbox.RewindRestartRequiredError) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "sandbox %s rewind requires VM restart (%s", rw.SandboxID, rw.Reason)
+	if len(rw.ConflictingInos) > 0 {
+		inos := make([]string, 0, len(rw.ConflictingInos))
+		for _, ino := range rw.ConflictingInos {
+			inos = append(inos, strconv.FormatUint(ino, 10))
+		}
+		fmt.Fprintf(&b, ", conflicting_inodes=[%s]", strings.Join(inos, ","))
+	}
+	b.WriteString("); pass allow_vm_restart=true or mode=vm")
+	return b.String()
+}
+
+func formatMergeConflictMessage(conflict *disk.ErrMergeConflict, env []string, stdin []byte) string {
+	const maxSamplePaths = 5
+	n := min(len(conflict.Report.Conflicts), maxSamplePaths)
+	if n == 0 {
+		return SanitizeText(conflict.Error(), env, stdin)
+	}
+	samples := make([]string, 0, n)
+	for i := range n {
+		c := conflict.Report.Conflicts[i]
+		samples = append(samples, fmt.Sprintf("%s(%s)", string(c.Path), c.Kind.String()))
+	}
+	raw := fmt.Sprintf("merge conflict (%d conflicts): %s", conflict.Report.TotalConflicts, strings.Join(samples, ", "))
+	return SanitizeText(raw, env, stdin)
+}
+
+func ensureResourcePrefix(msg, resource string, keywords ...string) string {
+	lower := strings.ToLower(msg)
+	for _, kw := range keywords {
+		if strings.Contains(lower, kw) {
+			return msg
+		}
+	}
+	return fmt.Sprintf("%s not found: %s", resource, msg)
+}
+
 func toConnectError(err error, env []string, stdin []byte) error {
 	if err == nil {
 		return nil
@@ -305,19 +402,54 @@ func toConnectError(err error, env []string, stdin []byte) error {
 	cleanMsg := SanitizeText(err.Error(), env, stdin)
 	safeErr := errors.New(cleanMsg)
 
+	if blocked, ok := errors.AsType[*computestore.SnapshotBlockedError](err); ok {
+		return connect.NewError(connect.CodeFailedPrecondition, errors.New(SanitizeText(formatSnapshotBlockedMessage(blocked), env, stdin)))
+	}
+	if rewindErr, ok := errors.AsType[*sandbox.RewindRestartRequiredError](err); ok {
+		return connect.NewError(connect.CodeFailedPrecondition, errors.New(SanitizeText(formatRewindRestartMessage(rewindErr), env, stdin)))
+	}
+	if mergeConflict, ok := errors.AsType[*disk.ErrMergeConflict](err); ok {
+		return connect.NewError(connect.CodeAborted, errors.New(formatMergeConflictMessage(mergeConflict, env, stdin)))
+	}
+
 	switch {
 	case errors.Is(err, context.Canceled):
 		return connect.NewError(connect.CodeCanceled, context.Canceled)
 	case errors.Is(err, context.DeadlineExceeded):
 		return connect.NewError(connect.CodeDeadlineExceeded, context.DeadlineExceeded)
-	case errors.Is(err, sandbox.ErrInvalidRequest), errors.Is(err, disk.ErrInvalid):
+	case errors.Is(err, sandbox.ErrInvalidRequest), errors.Is(err, computestore.ErrInvalidRequest), errors.Is(err, disk.ErrInvalid):
 		return connect.NewError(connect.CodeInvalidArgument, safeErr)
-	case errors.Is(err, sandbox.ErrNotFound), errors.Is(err, computestore.ErrNotFound), errors.Is(err, disk.ErrNotFound):
-		return connect.NewError(connect.CodeNotFound, safeErr)
-	case errors.Is(err, sandbox.ErrAlreadyExists), errors.Is(err, computestore.ErrSandboxAlreadyActive), errors.Is(err, disk.ErrExist):
+	case errors.Is(err, sandbox.ErrAlreadyExists),
+		errors.Is(err, computestore.ErrSandboxAlreadyActive),
+		errors.Is(err, computestore.ErrSnapshotAlreadyExists),
+		errors.Is(err, disk.ErrExist):
 		return connect.NewError(connect.CodeAlreadyExists, safeErr)
-	case errors.Is(err, sandbox.ErrNotRunning), errors.Is(err, disk.ErrDiskKindMismatch), errors.Is(err, computestore.ErrInvalidStateTransition):
+	case errors.Is(err, sandbox.ErrSnapshotNotFound),
+		errors.Is(err, computestore.ErrSnapshotNotFound),
+		errors.Is(err, computestore.ErrSnapshotParentNotFound):
+		return connect.NewError(connect.CodeNotFound, errors.New(ensureResourcePrefix(cleanMsg, "snapshot", "snapshot")))
+	case errors.Is(err, sandbox.ErrNotFound), errors.Is(err, computestore.ErrNotFound):
+		return connect.NewError(connect.CodeNotFound, errors.New(ensureResourcePrefix(cleanMsg, "sandbox", "sandbox")))
+	case errors.Is(err, disk.ErrNotFound):
+		return connect.NewError(connect.CodeNotFound, errors.New(ensureResourcePrefix(cleanMsg, "disk or branch", "disk", "branch", "commit")))
+	case errors.Is(err, sandbox.ErrHibernated), errors.Is(err, computestore.ErrSandboxHibernated):
+		return connect.NewError(connect.CodeFailedPrecondition, fmt.Errorf("sandbox is hibernated and was not woken: %s", cleanMsg))
+	case errors.Is(err, sandbox.ErrNotRunning),
+		errors.Is(err, sandbox.ErrSnapshotBlocked),
+		errors.Is(err, computestore.ErrSnapshotHasChildren),
+		errors.Is(err, computestore.ErrSnapshotPinned),
+		errors.Is(err, computestore.ErrSnapshotNotReady),
+		errors.Is(err, computestore.ErrSnapshotParentNotReady),
+		errors.Is(err, computestore.ErrInvalidStateTransition),
+		errors.Is(err, disk.ErrDiskKindMismatch),
+		errors.Is(err, disk.ErrDirtyWorkLayer),
+		errors.Is(err, disk.ErrAmbiguousLCA),
+		errors.Is(err, disk.ErrCommitInUse),
+		errors.Is(err, disk.ErrStaleEpoch),
+		errors.Is(err, disk.ErrDefaultBranch):
 		return connect.NewError(connect.CodeFailedPrecondition, safeErr)
+	case errors.Is(err, disk.ErrDiskMounted), errors.Is(err, disk.ErrDiskInGC), errors.Is(err, disk.ErrDiskInSync):
+		return connect.NewError(connect.CodeAborted, safeErr)
 	case errors.Is(err, sandbox.ErrProcWaitLimitReached), errors.Is(err, guestproto.ErrProcWaitLimitReached), errors.Is(err, computestore.ErrUIDPoolExhausted):
 		return connect.NewError(connect.CodeResourceExhausted, safeErr)
 	case errors.Is(err, sandbox.ErrManagerClosed), errors.Is(err, computestore.ErrStoreClosed):
@@ -328,7 +460,7 @@ func toConnectError(err error, env []string, stdin []byte) error {
 		lower := strings.ToLower(rpcErr.Code + " " + rpcErr.Message)
 		switch {
 		case strings.Contains(lower, "not found"):
-			return connect.NewError(connect.CodeNotFound, safeErr)
+			return connect.NewError(connect.CodeNotFound, errors.New(ensureResourcePrefix(cleanMsg, "process", "process", "pty", "watch", "sandbox", "snapshot")))
 		case strings.Contains(lower, "invalid argument"), strings.Contains(lower, "invalid_request"):
 			return connect.NewError(connect.CodeInvalidArgument, safeErr)
 		case strings.Contains(lower, "limit reached"), strings.Contains(lower, "queue full"):

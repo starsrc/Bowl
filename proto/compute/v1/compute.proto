@@ -45,6 +45,30 @@ service ComputeService {
 
   // PTYSandbox runs an interactive bidirectional PTY session over HTTP/2 supporting spawn, attach with explicit takeover notice, stdin, resize, and detach.
   rpc PTYSandbox(stream PTYSandboxRequest) returns (stream PTYSandboxResponse);
+
+  // CheckpointSandbox captures a consistent VM memory and storage snapshot for a running sandbox.
+  rpc CheckpointSandbox(CheckpointSandboxRequest) returns (CheckpointSandboxResponse);
+
+  // ListSnapshots lists persisted sandbox snapshots matching optional filters.
+  rpc ListSnapshots(ListSnapshotsRequest) returns (ListSnapshotsResponse);
+
+  // DeleteSnapshot removes a snapshot and its artifacts when no children, hibernated sandboxes, or active leases pin it.
+  rpc DeleteSnapshot(DeleteSnapshotRequest) returns (DeleteSnapshotResponse);
+
+  // ForkSandbox creates one or more CoW child sandboxes from a running sandbox or existing ready snapshot.
+  rpc ForkSandbox(ForkSandboxRequest) returns (ForkSandboxResponse);
+
+  // RewindSandbox rewinds a running sandbox online at the workspace layer or via full VM snapshot restore.
+  rpc RewindSandbox(RewindSandboxRequest) returns (RewindSandboxResponse);
+
+  // MergeSandbox merges workspace changes from a source sandbox branch into a target sandbox branch.
+  rpc MergeSandbox(MergeSandboxRequest) returns (MergeSandboxResponse);
+
+  // HibernateSandbox captures a hibernate snapshot and stops the live VM while retaining sandbox identity and disks.
+  rpc HibernateSandbox(HibernateSandboxRequest) returns (HibernateSandboxResponse);
+
+  // WakeSandbox restores a hibernated sandbox from its hibernate snapshot back to running state.
+  rpc WakeSandbox(WakeSandboxRequest) returns (WakeSandboxResponse);
 }
 
 // SandboxState mirrors the persistent compute-store lifecycle states of a sandbox instance.
@@ -56,6 +80,7 @@ enum SandboxState {
   SANDBOX_STATE_STOPPED = 4;
   SANDBOX_STATE_FAILED = 5;
   SANDBOX_STATE_ORPHANED = 6;
+  SANDBOX_STATE_HIBERNATED = 7;
 }
 
 // Sandbox describes a sandbox instance and its attached storage disks and isolation metadata.
@@ -76,6 +101,9 @@ message Sandbox {
   google.protobuf.Timestamp created_at = 14;
   google.protobuf.Timestamp updated_at = 15;
   string last_error = 16;
+  string hibernate_snapshot_id = 17;
+  string source_snapshot_id = 18;
+  string parent_sandbox_id = 19;
 }
 
 // CreateSandboxRequest defines input parameters for CreateSandbox.
@@ -340,12 +368,21 @@ message ExecSandboxRequest {
   string work_dir = 4;
   bytes stdin = 5;
   bool background = 6;
+  bool auto_checkpoint = 7;
+  string auto_checkpoint_mode = 8 [(buf.validate.field).string = {
+    in: [
+      "",
+      "workspace",
+      "full_vm"
+    ]
+  }];
 }
 
-// ExecStarted reports the spawned process ID and guest PID.
+// ExecStarted reports the spawned process ID, guest PID, and optional auto-checkpoint snapshot or commit ID.
 message ExecStarted {
   string proc_id = 1;
   int32 pid = 2;
+  string snapshot_id = 3;
 }
 
 // ProcessExit reports the terminal exit status of a sandbox process.
@@ -540,4 +577,410 @@ message PTYSandboxResponse {
     ProcessExit exit = 3;
     PTYTakeoverNotice takeover = 4;
   }
+}
+
+// Snapshot describes a persisted sandbox snapshot and its storage commits and lineage metadata.
+message Snapshot {
+  string snapshot_id = 1;
+  string parent_snapshot_id = 2;
+  string sandbox_id = 3;
+  string sandbox_instance_uid = 4;
+  string kind = 5;
+  string mem_mode = 6;
+  string state = 7;
+  string rootfs_disk_id = 8;
+  string rootfs_branch = 9;
+  string rootfs_commit_id = 10;
+  string workspace_disk_id = 11;
+  string workspace_branch = 12;
+  string workspace_commit_id = 13;
+  uint32 mem_size_mib = 14;
+  uint32 vcpus = 15;
+  int64 child_ref_count = 16;
+  google.protobuf.Timestamp created_at = 17;
+  google.protobuf.Timestamp updated_at = 18;
+  string last_error = 19;
+}
+
+// CheckpointSandboxRequest defines input parameters for CheckpointSandbox.
+message CheckpointSandboxRequest {
+  string sandbox_id = 1 [
+    (buf.validate.field).string = {
+      min_len: 1
+      max_bytes: 128
+    },
+    (buf.validate.field).cel = {
+      id: "checkpoint_sandbox_id_no_nul"
+      message: "sandbox_id cannot contain NUL byte"
+      expression: "!this.contains('\\x00')"
+    }
+  ];
+
+  string label = 2 [
+    (buf.validate.field).string.max_bytes = 256,
+    (buf.validate.field).cel = {
+      id: "checkpoint_label_no_nul"
+      message: "label cannot contain NUL byte"
+      expression: "!this.contains('\\x00')"
+    }
+  ];
+
+  string mem_mode = 3 [(buf.validate.field).string = {
+    in: [
+      "",
+      "auto",
+      "full",
+      "diff"
+    ]
+  }];
+}
+
+// CheckpointSandboxResponse returns the newly created snapshot metadata.
+message CheckpointSandboxResponse {
+  Snapshot snapshot = 1;
+}
+
+// ListSnapshotsRequest defines optional filters for ListSnapshots.
+message ListSnapshotsRequest {
+  string sandbox_id = 1 [
+    (buf.validate.field).string.max_bytes = 128,
+    (buf.validate.field).cel = {
+      id: "list_snapshots_sandbox_id_no_nul"
+      message: "sandbox_id cannot contain NUL byte"
+      expression: "!this.contains('\\x00')"
+    }
+  ];
+
+  string parent_snapshot_id = 2 [
+    (buf.validate.field).string.max_bytes = 128,
+    (buf.validate.field).cel = {
+      id: "list_snapshots_parent_id_no_nul"
+      message: "parent_snapshot_id cannot contain NUL byte"
+      expression: "!this.contains('\\x00')"
+    }
+  ];
+
+  string state = 3 [(buf.validate.field).string = {
+    in: [
+      "",
+      "creating",
+      "ready",
+      "deleting"
+    ]
+  }];
+
+  string kind = 4 [(buf.validate.field).string = {
+    in: [
+      "",
+      "checkpoint",
+      "hibernate",
+      "fork_base"
+    ]
+  }];
+}
+
+// ListSnapshotsResponse returns matching snapshot records.
+message ListSnapshotsResponse {
+  repeated Snapshot snapshots = 1;
+}
+
+// DeleteSnapshotRequest defines input parameters for DeleteSnapshot.
+message DeleteSnapshotRequest {
+  string snapshot_id = 1 [
+    (buf.validate.field).string = {
+      min_len: 1
+      max_bytes: 128
+    },
+    (buf.validate.field).cel = {
+      id: "delete_snapshot_id_safe"
+      message: "snapshot_id cannot contain NUL, slash, backslash, or dot segments"
+      expression: "!this.contains('\\x00') && !this.contains('/') && !this.contains('\\\\') && this != '.' && this != '..'"
+    }
+  ];
+}
+
+// DeleteSnapshotResponse acknowledges snapshot deletion.
+message DeleteSnapshotResponse {}
+
+// ForkSandboxRequest defines input parameters for ForkSandbox.
+message ForkSandboxRequest {
+  option (buf.validate.message).cel = {
+    id: "fork_sandbox_source_required"
+    message: "either source_sandbox_id or from_snapshot_id is required"
+    expression: "this.source_sandbox_id != '' || this.from_snapshot_id != ''"
+  };
+  option (buf.validate.message).cel = {
+    id: "fork_sandbox_target_or_count_required"
+    message: "either count >= 1 or non-empty target_sandbox_ids is required"
+    expression: "size(this.target_sandbox_ids) > 0 || this.count >= 1u"
+  };
+  option (buf.validate.message).cel = {
+    id: "fork_sandbox_count_matches_targets"
+    message: "count must match target_sandbox_ids length when both are provided"
+    expression: "size(this.target_sandbox_ids) == 0 || this.count == 0u || this.count == uint(size(this.target_sandbox_ids))"
+  };
+
+  string source_sandbox_id = 1 [
+    (buf.validate.field).string.max_bytes = 128,
+    (buf.validate.field).cel = {
+      id: "fork_source_sandbox_id_no_nul"
+      message: "source_sandbox_id cannot contain NUL byte"
+      expression: "!this.contains('\\x00')"
+    }
+  ];
+
+  uint32 count = 2 [(buf.validate.field).uint32.lte = 32];
+
+  string prefix = 3 [
+    (buf.validate.field).string.max_bytes = 96,
+    (buf.validate.field).cel = {
+      id: "fork_prefix_safe"
+      message: "prefix cannot contain NUL or slash characters"
+      expression: "!this.contains('\\x00') && !this.contains('/')"
+    }
+  ];
+
+  repeated string target_sandbox_ids = 4 [(buf.validate.field).repeated = {
+    max_items: 32
+    unique: true
+    items: {
+      string: {
+        min_len: 1
+        max_bytes: 128
+      }
+      cel: [
+        {
+          id: "fork_target_sandbox_id_safe"
+          message: "target_sandbox_ids cannot contain NUL or slash characters"
+          expression: "!this.contains('\\x00') && !this.contains('/')"
+        }
+      ]
+    }
+  }];
+
+  string from_snapshot_id = 5 [
+    (buf.validate.field).string.max_bytes = 128,
+    (buf.validate.field).cel = {
+      id: "fork_from_snapshot_id_safe"
+      message: "from_snapshot_id cannot contain NUL, slash, backslash, or dot segments"
+      expression: "this == '' || (!this.contains('\\x00') && !this.contains('/') && !this.contains('\\\\') && this != '.' && this != '..')"
+    }
+  ];
+
+  string label = 6 [
+    (buf.validate.field).string.max_bytes = 256,
+    (buf.validate.field).cel = {
+      id: "fork_label_no_nul"
+      message: "label cannot contain NUL byte"
+      expression: "!this.contains('\\x00')"
+    }
+  ];
+}
+
+// ForkSandboxResponse returns the base snapshot ID and newly forked sandboxes.
+message ForkSandboxResponse {
+  string snapshot_id = 1;
+  repeated Sandbox sandboxes = 2;
+}
+
+// RewindSandboxRequest defines input parameters for RewindSandbox.
+message RewindSandboxRequest {
+  option (buf.validate.message).cel = {
+    id: "rewind_sandbox_target_required"
+    message: "either target_snapshot_id or target_workspace_commit_id is required"
+    expression: "this.target_snapshot_id != '' || this.target_workspace_commit_id != ''"
+  };
+  option (buf.validate.message).cel = {
+    id: "rewind_sandbox_vm_mode_requires_snapshot"
+    message: "vm rewind mode requires target_snapshot_id"
+    expression: "this.mode != 'vm' || this.target_snapshot_id != ''"
+  };
+
+  string sandbox_id = 1 [
+    (buf.validate.field).string = {
+      min_len: 1
+      max_bytes: 128
+    },
+    (buf.validate.field).cel = {
+      id: "rewind_sandbox_id_no_nul"
+      message: "sandbox_id cannot contain NUL byte"
+      expression: "!this.contains('\\x00')"
+    }
+  ];
+
+  string target_snapshot_id = 2 [
+    (buf.validate.field).string.max_bytes = 128,
+    (buf.validate.field).cel = {
+      id: "rewind_target_snapshot_id_safe"
+      message: "target_snapshot_id cannot contain NUL, slash, backslash, or dot segments"
+      expression: "this == '' || (!this.contains('\\x00') && !this.contains('/') && !this.contains('\\\\') && this != '.' && this != '..')"
+    }
+  ];
+
+  string target_workspace_commit_id = 3 [
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).cel = {
+      id: "rewind_target_workspace_commit_id_not_nil"
+      message: "target_workspace_commit_id must not be nil UUID"
+      expression: "this != '00000000-0000-0000-0000-000000000000'"
+    }
+  ];
+
+  string mode = 4 [(buf.validate.field).string = {
+    in: [
+      "",
+      "auto",
+      "fs",
+      "vm"
+    ]
+  }];
+
+  bool allow_vm_restart = 5;
+}
+
+// RewindSandboxResponse returns the rewind mode used, whether VM restarted, and updated sandbox record.
+message RewindSandboxResponse {
+  string mode_used = 1;
+  bool vm_restarted = 2;
+  Sandbox sandbox = 3;
+}
+
+// MergeSandboxRequest defines input parameters for MergeSandbox.
+message MergeSandboxRequest {
+  option (buf.validate.message).cel = {
+    id: "merge_sandbox_source_not_equal_target"
+    message: "source_sandbox_id and target_sandbox_id must be different"
+    expression: "this.source_sandbox_id != this.target_sandbox_id"
+  };
+
+  string source_sandbox_id = 1 [
+    (buf.validate.field).string = {
+      min_len: 1
+      max_bytes: 128
+    },
+    (buf.validate.field).cel = {
+      id: "merge_source_sandbox_id_no_nul"
+      message: "source_sandbox_id cannot contain NUL byte"
+      expression: "!this.contains('\\x00')"
+    }
+  ];
+
+  string target_sandbox_id = 2 [
+    (buf.validate.field).string = {
+      min_len: 1
+      max_bytes: 128
+    },
+    (buf.validate.field).cel = {
+      id: "merge_target_sandbox_id_no_nul"
+      message: "target_sandbox_id cannot contain NUL byte"
+      expression: "!this.contains('\\x00')"
+    }
+  ];
+
+  optional bool strip_priv_bits = 3;
+
+  string strategy = 4 [(buf.validate.field).string = {
+    in: [
+      "",
+      "fail",
+      "ours",
+      "theirs"
+    ]
+  }];
+
+  map<string, string> resolve = 5 [
+    (buf.validate.field).map.max_pairs = 4096,
+    (buf.validate.field).map.keys = {
+      string: {
+        min_len: 1
+        max_len: 4096
+      }
+      cel: [
+        {
+          id: "merge_sandbox_resolve_key_no_nul"
+          message: "resolve key cannot contain NUL byte"
+          expression: "!this.contains('\\x00')"
+        }
+      ]
+    },
+    (buf.validate.field).map.values = {
+      string: {
+        in: [
+          "fail",
+          "ours",
+          "theirs"
+        ]
+      }
+    }
+  ];
+
+  bool dry_run = 6;
+  bool auto_seal = 7;
+
+  string message = 8 [
+    (buf.validate.field).string.max_bytes = 4096,
+    (buf.validate.field).cel = {
+      id: "merge_sandbox_message_no_nul"
+      message: "message cannot contain NUL byte"
+      expression: "!this.contains('\\x00')"
+    }
+  ];
+}
+
+// MergeSandboxResponse returns commit IDs, diff counts, stripped privilege count, and target rebind status.
+message MergeSandboxResponse {
+  string base_commit_id = 1;
+  string target_commit_id = 2;
+  string source_commit_id = 3;
+  string commit_id = 4;
+  bool fast_forward = 5;
+  bool up_to_date = 6;
+  uint64 stripped_count = 7;
+  uint64 added = 8;
+  uint64 modified = 9;
+  uint64 deleted = 10;
+  uint64 conflicts = 11;
+  bool target_rebound = 12;
+}
+
+// HibernateSandboxRequest defines input parameters for HibernateSandbox.
+message HibernateSandboxRequest {
+  string sandbox_id = 1 [
+    (buf.validate.field).string = {
+      min_len: 1
+      max_bytes: 128
+    },
+    (buf.validate.field).cel = {
+      id: "hibernate_sandbox_id_no_nul"
+      message: "sandbox_id cannot contain NUL byte"
+      expression: "!this.contains('\\x00')"
+    }
+  ];
+}
+
+// HibernateSandboxResponse returns the hibernated sandbox record and its hibernate snapshot metadata.
+message HibernateSandboxResponse {
+  Sandbox sandbox = 1;
+  Snapshot snapshot = 2;
+}
+
+// WakeSandboxRequest defines input parameters for WakeSandbox.
+message WakeSandboxRequest {
+  string sandbox_id = 1 [
+    (buf.validate.field).string = {
+      min_len: 1
+      max_bytes: 128
+    },
+    (buf.validate.field).cel = {
+      id: "wake_sandbox_id_no_nul"
+      message: "sandbox_id cannot contain NUL byte"
+      expression: "!this.contains('\\x00')"
+    }
+  ];
+}
+
+// WakeSandboxResponse returns the woken running sandbox record.
+message WakeSandboxResponse {
+  Sandbox sandbox = 1;
 }

@@ -17,12 +17,14 @@ const (
 )
 
 type redactedExecLog struct {
-	sandboxID  string
-	commandLen int
-	env        []string
-	workDir    string
-	stdinBytes int
-	background bool
+	sandboxID          string
+	commandLen         int
+	env                []string
+	workDir            string
+	stdinBytes         int
+	background         bool
+	autoCheckpoint     bool
+	autoCheckpointMode string
 }
 
 var _ slog.LogValuer = redactedExecLog{}
@@ -35,6 +37,8 @@ func (r redactedExecLog) LogValue() slog.Value {
 		slog.String("work_dir", r.workDir),
 		slog.Int("stdin_bytes", r.stdinBytes),
 		slog.Bool("background", r.background),
+		slog.Bool("auto_checkpoint", r.autoCheckpoint),
+		slog.String("auto_checkpoint_mode", r.autoCheckpointMode),
 	)
 }
 

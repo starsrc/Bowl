@@ -45,6 +45,8 @@ func toProtoSandboxState(state computestore.SandboxState) computev1.SandboxState
 		return computev1.SandboxState_SANDBOX_STATE_RUNNING
 	case computestore.StateStopping:
 		return computev1.SandboxState_SANDBOX_STATE_STOPPING
+	case computestore.StateHibernated:
+		return computev1.SandboxState_SANDBOX_STATE_HIBERNATED
 	case computestore.StateStopped:
 		return computev1.SandboxState_SANDBOX_STATE_STOPPED
 	case computestore.StateFailed:
@@ -58,23 +60,55 @@ func toProtoSandboxState(state computestore.SandboxState) computev1.SandboxState
 
 func toProtoSandbox(info sandbox.Info) *computev1.Sandbox {
 	pb := &computev1.Sandbox{
-		SandboxId:          info.SandboxID,
-		SandboxInstanceUid: formatOptionalUUID(info.SandboxInstanceUID),
-		State:              toProtoSandboxState(info.State),
-		RootfsDiskId:       formatOptionalUUID(info.RootFSDiskID),
-		RootfsBranch:       info.RootFSBranch,
-		OwnsRootfsDisk:     info.OwnsRootFSDisk,
-		WorkspaceDiskId:    formatOptionalUUID(info.WorkspaceDiskID),
-		WorkspaceBranch:    info.WorkspaceBranch,
-		OwnsWorkspaceDisk:  info.OwnsWorkspaceDisk,
-		JailerUid:          info.JailerUID,
-		JailerGid:          info.JailerGID,
-		VmPid:              int32(info.VMPID),
-		LastError:          SanitizeText(info.LastError, nil, nil),
+		SandboxId:           info.SandboxID,
+		SandboxInstanceUid:  formatOptionalUUID(info.SandboxInstanceUID),
+		State:               toProtoSandboxState(info.State),
+		RootfsDiskId:        formatOptionalUUID(info.RootFSDiskID),
+		RootfsBranch:        info.RootFSBranch,
+		OwnsRootfsDisk:      info.OwnsRootFSDisk,
+		WorkspaceDiskId:     formatOptionalUUID(info.WorkspaceDiskID),
+		WorkspaceBranch:     info.WorkspaceBranch,
+		OwnsWorkspaceDisk:   info.OwnsWorkspaceDisk,
+		JailerUid:           info.JailerUID,
+		JailerGid:           info.JailerGID,
+		VmPid:               int32(info.VMPID),
+		LastError:           SanitizeText(info.LastError, nil, nil),
+		HibernateSnapshotId: info.HibernateSnapshotID,
+		SourceSnapshotId:    info.SourceSnapshotID,
+		ParentSandboxId:     info.ParentSandboxID,
 	}
 	if info.UblkDevID != nil {
 		v := *info.UblkDevID
 		pb.UblkDevId = &v
+	}
+	if !info.CreatedAt.IsZero() {
+		pb.CreatedAt = timestamppb.New(info.CreatedAt.UTC())
+	}
+	if !info.UpdatedAt.IsZero() {
+		pb.UpdatedAt = timestamppb.New(info.UpdatedAt.UTC())
+	}
+	return pb
+}
+
+func toProtoSnapshot(info sandbox.SnapshotInfo) *computev1.Snapshot {
+	pb := &computev1.Snapshot{
+		SnapshotId:         info.SnapshotID,
+		ParentSnapshotId:   info.ParentSnapshotID,
+		SandboxId:          info.SandboxID,
+		SandboxInstanceUid: formatOptionalUUID(info.SandboxInstanceUID),
+		Kind:               string(info.Kind),
+		MemMode:            string(info.MemMode),
+		State:              string(info.State),
+		RootfsDiskId:       formatOptionalUUID(info.RootFSDiskID),
+		RootfsBranch:       info.RootFSBranch,
+		RootfsCommitId:     formatOptionalUUID(info.RootFSCommitID),
+		WorkspaceDiskId:    formatOptionalUUID(info.WorkspaceDiskID),
+		WorkspaceBranch:    info.WorkspaceBranch,
+		WorkspaceCommitId:  formatOptionalUUID(info.WorkspaceCommitID),
+		MemSizeMib:         uint32(max(info.MemSizeMiB, 0)),
+		Vcpus:              uint32(max(info.VCPUs, 0)),
+		ChildRefCount:      info.ChildRefCount,
+		LastError:          SanitizeText(info.LastError, nil, nil),
 	}
 	if !info.CreatedAt.IsZero() {
 		pb.CreatedAt = timestamppb.New(info.CreatedAt.UTC())

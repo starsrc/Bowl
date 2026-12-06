@@ -136,32 +136,54 @@ func (s *Server) ExecSandbox(
 	}
 
 	s.logger.Debug("exec sandbox", "request", redactedExecLog{
-		sandboxID:  req.Msg.GetSandboxId(),
-		commandLen: len(req.Msg.GetCommand()),
-		env:        env,
-		workDir:    req.Msg.GetWorkDir(),
-		stdinBytes: len(stdin),
-		background: req.Msg.GetBackground(),
+		sandboxID:          req.Msg.GetSandboxId(),
+		commandLen:         len(req.Msg.GetCommand()),
+		env:                env,
+		workDir:            req.Msg.GetWorkDir(),
+		stdinBytes:         len(stdin),
+		background:         req.Msg.GetBackground(),
+		autoCheckpoint:     req.Msg.GetAutoCheckpoint(),
+		autoCheckpointMode: req.Msg.GetAutoCheckpointMode(),
 	})
 
 	execReq := sandbox.ExecRequest{
-		Command:    req.Msg.GetCommand(),
-		Env:        env,
-		WorkDir:    req.Msg.GetWorkDir(),
-		Stdin:      stdin,
-		Background: req.Msg.GetBackground(),
+		Command:            req.Msg.GetCommand(),
+		Env:                env,
+		WorkDir:            req.Msg.GetWorkDir(),
+		Stdin:              stdin,
+		Background:         req.Msg.GetBackground(),
+		AutoCheckpoint:     req.Msg.GetAutoCheckpoint(),
+		AutoCheckpointMode: req.Msg.GetAutoCheckpointMode(),
 	}
 
 	if req.Msg.GetBackground() {
-		started, startErr := backend.ExecStart(ctx, req.Msg.GetSandboxId(), execReq)
-		if startErr != nil {
-			return toConnectError(startErr, env, stdin)
+		var (
+			procID     string
+			pid        int
+			snapshotID string
+		)
+		if sb, ok := backend.(SnapshotBackend); ok {
+			started, startErr := sb.ExecStartWithResult(ctx, req.Msg.GetSandboxId(), execReq)
+			if startErr != nil {
+				return toConnectError(startErr, env, stdin)
+			}
+			procID = started.ProcID
+			pid = started.PID
+			snapshotID = started.SnapshotID
+		} else {
+			started, startErr := backend.ExecStart(ctx, req.Msg.GetSandboxId(), execReq)
+			if startErr != nil {
+				return toConnectError(startErr, env, stdin)
+			}
+			procID = started.ProcID
+			pid = started.PID
 		}
 		return stream.Send(&computev1.ExecSandboxResponse{
 			Event: &computev1.ExecSandboxResponse_Started{
 				Started: &computev1.ExecStarted{
-					ProcId: started.ProcID,
-					Pid:    int32(started.PID),
+					ProcId:     procID,
+					Pid:        int32(pid),
+					SnapshotId: snapshotID,
 				},
 			},
 		})
@@ -176,8 +198,9 @@ func (s *Server) ExecSandbox(
 	if sendErr := stream.Send(&computev1.ExecSandboxResponse{
 		Event: &computev1.ExecSandboxResponse_Started{
 			Started: &computev1.ExecStarted{
-				ProcId: sess.ProcID,
-				Pid:    int32(sess.PID),
+				ProcId:     sess.ProcID,
+				Pid:        int32(sess.PID),
+				SnapshotId: sess.SnapshotID,
 			},
 		},
 	}); sendErr != nil {

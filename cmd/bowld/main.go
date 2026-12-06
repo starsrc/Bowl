@@ -29,9 +29,11 @@ import (
 	"github.com/starsrc/bowl/internal/computestore"
 	"github.com/starsrc/bowl/internal/config"
 	"github.com/starsrc/bowl/internal/disk"
+	"github.com/starsrc/bowl/internal/firecracker"
 	"github.com/starsrc/bowl/internal/sandbox"
 	"github.com/starsrc/bowl/internal/syncer"
 	"github.com/starsrc/bowl/internal/syncer/s3store"
+	"github.com/starsrc/bowl/internal/uffd"
 	"github.com/starsrc/bowl/internal/vfs"
 	"github.com/starsrc/bowl/internal/wschan"
 )
@@ -81,16 +83,19 @@ type cleanupHook struct {
 }
 
 type shutdownObserverHooks struct {
-	orphanCleaner       computestore.OrphanCleaner
-	extraRoutes         []storage.ExtraRoute
-	vmStopper           func(ctx context.Context) error
-	onVMShutdown        func(ctx context.Context, nodeAlive func(context.Context) bool)
-	onWorkspaceDrain    func(ctx context.Context, nodeAlive func(context.Context) bool, activeSessions int)
-	onBlkDetachAll      func(ctx context.Context, nodeAlive func(context.Context) bool)
-	onVFSUnmountAll     func(ctx context.Context, nodeAlive func(context.Context) bool)
-	onSyncDrain         func()
-	onComputeStoreClose func()
-	onNodeClose         func()
+	orphanCleaner           computestore.OrphanCleaner
+	snapshotOrphanCleaner   computestore.SnapshotOrphanCleaner
+	onSandboxManagerOptions func(sandbox.ManagerOptions)
+	extraRoutes             []storage.ExtraRoute
+	vmStopper               func(ctx context.Context) error
+	onIdleReaperStop        func()
+	onVMShutdown            func(ctx context.Context, nodeAlive func(context.Context) bool)
+	onWorkspaceDrain        func(ctx context.Context, nodeAlive func(context.Context) bool, activeSessions int)
+	onBlkDetachAll          func(ctx context.Context, nodeAlive func(context.Context) bool)
+	onVFSUnmountAll         func(ctx context.Context, nodeAlive func(context.Context) bool)
+	onSyncDrain             func()
+	onComputeStoreClose     func()
+	onNodeClose             func()
 }
 
 const bowldUsage = `Usage: bowld [serve] [flags]
@@ -265,6 +270,7 @@ func runWithConfigAndHooks(ctx context.Context, cfg *config.Config, hooks shutdo
 	var sandboxMgr *sandbox.Manager
 	if cfg.Compute.Enabled() {
 		stateDir := cfg.Compute.ResolvedStateDir(cfg.Meta.DataDir())
+		snapshotDir := cfg.Compute.ResolvedSnapshotDir(cfg.Meta.DataDir())
 		computeStore, computeErr := computestore.Open(computestore.Options{
 			Dir:          stateDir,
 			UIDPoolStart: cfg.Compute.UIDPoolStart(),
@@ -280,12 +286,26 @@ func runWithConfigAndHooks(ctx context.Context, cfg *config.Config, hooks shutdo
 			return computeStore.Close()
 		})
 
-		cleaner := hooks.orphanCleaner
-		if cleaner == nil {
-			cleaner = computestore.NewOSOrphanCleaner(computestore.OSOrphanCleanerOptions{
-				AllowedChrootBaseDir: cfg.Compute.ChrootBaseDir(),
-				UblkCleaner:          blk.CleanupOrphanDevice,
-			})
+		osCleaner := computestore.NewOSOrphanCleaner(computestore.OSOrphanCleanerOptions{
+			AllowedChrootBaseDir:   cfg.Compute.ChrootBaseDir(),
+			AllowedSnapshotBaseDir: snapshotDir,
+			UblkCleaner:            blk.CleanupOrphanDevice,
+		})
+		sandboxCleaner := hooks.orphanCleaner
+		if sandboxCleaner == nil {
+			sandboxCleaner = osCleaner
+		}
+		var snapshotCleaner computestore.SnapshotOrphanCleaner = osCleaner
+		if hooks.snapshotOrphanCleaner != nil {
+			snapshotCleaner = hooks.snapshotOrphanCleaner
+		} else if hooks.orphanCleaner != nil {
+			if sc, ok := hooks.orphanCleaner.(computestore.SnapshotOrphanCleaner); ok {
+				snapshotCleaner = sc
+			}
+		}
+		cleaner := computestore.CompositeOrphanCleaner{
+			Sandbox:  sandboxCleaner,
+			Snapshot: snapshotCleaner,
 		}
 		report, recErr := computeStore.ReconcileOrphans(ctx, cleaner)
 		if recErr != nil {
@@ -295,12 +315,19 @@ func runWithConfigAndHooks(ctx context.Context, cfg *config.Config, hooks shutdo
 			"configured compute state store",
 			"compute", cfg.Compute,
 			"state_dir", stateDir,
+			"snapshot_dir", snapshotDir,
 			"orphans_found", report.Found,
 			"orphans_cleaned", report.Cleaned,
+			"orphan_snapshots_found", report.SnapshotsFound,
+			"orphan_snapshots_cleaned", report.SnapshotsCleaned,
 		)
 
-		var mgrErr error
-		sandboxMgr, mgrErr = sandbox.NewManager(sandbox.ManagerOptions{
+		restoreBackend, backendErr := resolveFirecrackerRestoreBackend(cfg.Compute.RestoreBackend())
+		if backendErr != nil {
+			return abort(fmt.Errorf("resolve compute restore backend: %w", backendErr))
+		}
+		globalBudget := uffd.NewGlobalBudget(cfg.Compute.REAPGlobalMaxBytes())
+		mgrOpts := sandbox.ManagerOptions{
 			Node:              node,
 			BlkManager:        blkManager,
 			ComputeStore:      computeStore,
@@ -314,8 +341,22 @@ func runWithConfigAndHooks(ctx context.Context, cfg *config.Config, hooks shutdo
 			ParentCgroup:      cfg.Compute.ParentCgroup(),
 			DefaultVCPUs:      cfg.Compute.DefaultVCPUs(),
 			DefaultMemMiB:     cfg.Compute.DefaultMemMiB(),
+			SnapshotDir:       snapshotDir,
+			GlobalBudget:      globalBudget,
+			PerVMREAPMaxBytes: cfg.Compute.REAPMaxBytes(),
+			RestoreBackend:    restoreBackend,
+			MaxForkFanout:     cfg.Compute.MaxForkFanout(),
+			IdleTimeout:       cfg.Compute.IdleTimeout(),
+			MaxDiffChainDepth: cfg.Compute.MaxDiffChainDepth(),
+			AutoCheckpoint:    cfg.Compute.AutoCheckpoint(),
 			Logger:            obsRT.Logger(),
-		})
+		}
+		if hooks.onSandboxManagerOptions != nil {
+			hooks.onSandboxManagerOptions(mgrOpts)
+		}
+
+		var mgrErr error
+		sandboxMgr, mgrErr = sandbox.NewManager(mgrOpts)
 		if mgrErr != nil {
 			return abort(fmt.Errorf("create sandbox manager: %w", mgrErr))
 		}
@@ -564,7 +605,33 @@ func runWithConfigAndHooks(ctx context.Context, cfg *config.Config, hooks shutdo
 		})
 	}
 
+	if sandboxMgr != nil {
+		sandboxMgr.StartIdleReaper(ctx)
+	}
+	if sandboxMgr != nil || hooks.onIdleReaperStop != nil {
+		addCleanup("compute idle reaper", func(_ context.Context) error {
+			if hooks.onIdleReaperStop != nil {
+				hooks.onIdleReaperStop()
+			}
+			if sandboxMgr != nil {
+				sandboxMgr.StopIdleReaper()
+			}
+			return nil
+		})
+	}
+
 	return runManagedServers(ctx, cfg.ShutdownTimeout(), cfg.StopTimeout(), servers, cleanups, obsRT.Logger())
+}
+
+func resolveFirecrackerRestoreBackend(raw string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", config.ComputeRestoreBackendUFFD:
+		return firecracker.MemBackendUffd, nil
+	case config.ComputeRestoreBackendFile:
+		return firecracker.MemBackendFile, nil
+	default:
+		return "", fmt.Errorf("unsupported compute restore backend %q", raw)
+	}
 }
 
 func loadControlPlaneTLSConfig(cfg config.AuthConfig) (*tls.Config, error) {

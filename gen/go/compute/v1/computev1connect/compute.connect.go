@@ -69,6 +69,30 @@ const (
 	// ComputeServicePTYSandboxProcedure is the fully-qualified name of the ComputeService's PTYSandbox
 	// RPC.
 	ComputeServicePTYSandboxProcedure = "/compute.v1.ComputeService/PTYSandbox"
+	// ComputeServiceCheckpointSandboxProcedure is the fully-qualified name of the ComputeService's
+	// CheckpointSandbox RPC.
+	ComputeServiceCheckpointSandboxProcedure = "/compute.v1.ComputeService/CheckpointSandbox"
+	// ComputeServiceListSnapshotsProcedure is the fully-qualified name of the ComputeService's
+	// ListSnapshots RPC.
+	ComputeServiceListSnapshotsProcedure = "/compute.v1.ComputeService/ListSnapshots"
+	// ComputeServiceDeleteSnapshotProcedure is the fully-qualified name of the ComputeService's
+	// DeleteSnapshot RPC.
+	ComputeServiceDeleteSnapshotProcedure = "/compute.v1.ComputeService/DeleteSnapshot"
+	// ComputeServiceForkSandboxProcedure is the fully-qualified name of the ComputeService's
+	// ForkSandbox RPC.
+	ComputeServiceForkSandboxProcedure = "/compute.v1.ComputeService/ForkSandbox"
+	// ComputeServiceRewindSandboxProcedure is the fully-qualified name of the ComputeService's
+	// RewindSandbox RPC.
+	ComputeServiceRewindSandboxProcedure = "/compute.v1.ComputeService/RewindSandbox"
+	// ComputeServiceMergeSandboxProcedure is the fully-qualified name of the ComputeService's
+	// MergeSandbox RPC.
+	ComputeServiceMergeSandboxProcedure = "/compute.v1.ComputeService/MergeSandbox"
+	// ComputeServiceHibernateSandboxProcedure is the fully-qualified name of the ComputeService's
+	// HibernateSandbox RPC.
+	ComputeServiceHibernateSandboxProcedure = "/compute.v1.ComputeService/HibernateSandbox"
+	// ComputeServiceWakeSandboxProcedure is the fully-qualified name of the ComputeService's
+	// WakeSandbox RPC.
+	ComputeServiceWakeSandboxProcedure = "/compute.v1.ComputeService/WakeSandbox"
 )
 
 // ComputeServiceClient is a client for the compute.v1.ComputeService service.
@@ -97,6 +121,22 @@ type ComputeServiceClient interface {
 	WatchSandboxFiles(context.Context, *connect.Request[v1.WatchSandboxFilesRequest]) (*connect.ServerStreamForClient[v1.WatchSandboxFilesResponse], error)
 	// PTYSandbox runs an interactive bidirectional PTY session over HTTP/2 supporting spawn, attach with explicit takeover notice, stdin, resize, and detach.
 	PTYSandbox(context.Context) *connect.BidiStreamForClient[v1.PTYSandboxRequest, v1.PTYSandboxResponse]
+	// CheckpointSandbox captures a consistent VM memory and storage snapshot for a running sandbox.
+	CheckpointSandbox(context.Context, *connect.Request[v1.CheckpointSandboxRequest]) (*connect.Response[v1.CheckpointSandboxResponse], error)
+	// ListSnapshots lists persisted sandbox snapshots matching optional filters.
+	ListSnapshots(context.Context, *connect.Request[v1.ListSnapshotsRequest]) (*connect.Response[v1.ListSnapshotsResponse], error)
+	// DeleteSnapshot removes a snapshot and its artifacts when no children, hibernated sandboxes, or active leases pin it.
+	DeleteSnapshot(context.Context, *connect.Request[v1.DeleteSnapshotRequest]) (*connect.Response[v1.DeleteSnapshotResponse], error)
+	// ForkSandbox creates one or more CoW child sandboxes from a running sandbox or existing ready snapshot.
+	ForkSandbox(context.Context, *connect.Request[v1.ForkSandboxRequest]) (*connect.Response[v1.ForkSandboxResponse], error)
+	// RewindSandbox rewinds a running sandbox online at the workspace layer or via full VM snapshot restore.
+	RewindSandbox(context.Context, *connect.Request[v1.RewindSandboxRequest]) (*connect.Response[v1.RewindSandboxResponse], error)
+	// MergeSandbox merges workspace changes from a source sandbox branch into a target sandbox branch.
+	MergeSandbox(context.Context, *connect.Request[v1.MergeSandboxRequest]) (*connect.Response[v1.MergeSandboxResponse], error)
+	// HibernateSandbox captures a hibernate snapshot and stops the live VM while retaining sandbox identity and disks.
+	HibernateSandbox(context.Context, *connect.Request[v1.HibernateSandboxRequest]) (*connect.Response[v1.HibernateSandboxResponse], error)
+	// WakeSandbox restores a hibernated sandbox from its hibernate snapshot back to running state.
+	WakeSandbox(context.Context, *connect.Request[v1.WakeSandboxRequest]) (*connect.Response[v1.WakeSandboxResponse], error)
 }
 
 // NewComputeServiceClient constructs a client for the compute.v1.ComputeService service. By
@@ -182,6 +222,54 @@ func NewComputeServiceClient(httpClient connect.HTTPClient, baseURL string, opts
 			connect.WithSchema(computeServiceMethods.ByName("PTYSandbox")),
 			connect.WithClientOptions(opts...),
 		),
+		checkpointSandbox: connect.NewClient[v1.CheckpointSandboxRequest, v1.CheckpointSandboxResponse](
+			httpClient,
+			baseURL+ComputeServiceCheckpointSandboxProcedure,
+			connect.WithSchema(computeServiceMethods.ByName("CheckpointSandbox")),
+			connect.WithClientOptions(opts...),
+		),
+		listSnapshots: connect.NewClient[v1.ListSnapshotsRequest, v1.ListSnapshotsResponse](
+			httpClient,
+			baseURL+ComputeServiceListSnapshotsProcedure,
+			connect.WithSchema(computeServiceMethods.ByName("ListSnapshots")),
+			connect.WithClientOptions(opts...),
+		),
+		deleteSnapshot: connect.NewClient[v1.DeleteSnapshotRequest, v1.DeleteSnapshotResponse](
+			httpClient,
+			baseURL+ComputeServiceDeleteSnapshotProcedure,
+			connect.WithSchema(computeServiceMethods.ByName("DeleteSnapshot")),
+			connect.WithClientOptions(opts...),
+		),
+		forkSandbox: connect.NewClient[v1.ForkSandboxRequest, v1.ForkSandboxResponse](
+			httpClient,
+			baseURL+ComputeServiceForkSandboxProcedure,
+			connect.WithSchema(computeServiceMethods.ByName("ForkSandbox")),
+			connect.WithClientOptions(opts...),
+		),
+		rewindSandbox: connect.NewClient[v1.RewindSandboxRequest, v1.RewindSandboxResponse](
+			httpClient,
+			baseURL+ComputeServiceRewindSandboxProcedure,
+			connect.WithSchema(computeServiceMethods.ByName("RewindSandbox")),
+			connect.WithClientOptions(opts...),
+		),
+		mergeSandbox: connect.NewClient[v1.MergeSandboxRequest, v1.MergeSandboxResponse](
+			httpClient,
+			baseURL+ComputeServiceMergeSandboxProcedure,
+			connect.WithSchema(computeServiceMethods.ByName("MergeSandbox")),
+			connect.WithClientOptions(opts...),
+		),
+		hibernateSandbox: connect.NewClient[v1.HibernateSandboxRequest, v1.HibernateSandboxResponse](
+			httpClient,
+			baseURL+ComputeServiceHibernateSandboxProcedure,
+			connect.WithSchema(computeServiceMethods.ByName("HibernateSandbox")),
+			connect.WithClientOptions(opts...),
+		),
+		wakeSandbox: connect.NewClient[v1.WakeSandboxRequest, v1.WakeSandboxResponse](
+			httpClient,
+			baseURL+ComputeServiceWakeSandboxProcedure,
+			connect.WithSchema(computeServiceMethods.ByName("WakeSandbox")),
+			connect.WithClientOptions(opts...),
+		),
 	}
 }
 
@@ -199,6 +287,14 @@ type computeServiceClient struct {
 	connectSandboxProcess    *connect.Client[v1.ConnectSandboxProcessRequest, v1.ConnectSandboxProcessResponse]
 	watchSandboxFiles        *connect.Client[v1.WatchSandboxFilesRequest, v1.WatchSandboxFilesResponse]
 	pTYSandbox               *connect.Client[v1.PTYSandboxRequest, v1.PTYSandboxResponse]
+	checkpointSandbox        *connect.Client[v1.CheckpointSandboxRequest, v1.CheckpointSandboxResponse]
+	listSnapshots            *connect.Client[v1.ListSnapshotsRequest, v1.ListSnapshotsResponse]
+	deleteSnapshot           *connect.Client[v1.DeleteSnapshotRequest, v1.DeleteSnapshotResponse]
+	forkSandbox              *connect.Client[v1.ForkSandboxRequest, v1.ForkSandboxResponse]
+	rewindSandbox            *connect.Client[v1.RewindSandboxRequest, v1.RewindSandboxResponse]
+	mergeSandbox             *connect.Client[v1.MergeSandboxRequest, v1.MergeSandboxResponse]
+	hibernateSandbox         *connect.Client[v1.HibernateSandboxRequest, v1.HibernateSandboxResponse]
+	wakeSandbox              *connect.Client[v1.WakeSandboxRequest, v1.WakeSandboxResponse]
 }
 
 // CreateSandbox calls compute.v1.ComputeService.CreateSandbox.
@@ -261,6 +357,46 @@ func (c *computeServiceClient) PTYSandbox(ctx context.Context) *connect.BidiStre
 	return c.pTYSandbox.CallBidiStream(ctx)
 }
 
+// CheckpointSandbox calls compute.v1.ComputeService.CheckpointSandbox.
+func (c *computeServiceClient) CheckpointSandbox(ctx context.Context, req *connect.Request[v1.CheckpointSandboxRequest]) (*connect.Response[v1.CheckpointSandboxResponse], error) {
+	return c.checkpointSandbox.CallUnary(ctx, req)
+}
+
+// ListSnapshots calls compute.v1.ComputeService.ListSnapshots.
+func (c *computeServiceClient) ListSnapshots(ctx context.Context, req *connect.Request[v1.ListSnapshotsRequest]) (*connect.Response[v1.ListSnapshotsResponse], error) {
+	return c.listSnapshots.CallUnary(ctx, req)
+}
+
+// DeleteSnapshot calls compute.v1.ComputeService.DeleteSnapshot.
+func (c *computeServiceClient) DeleteSnapshot(ctx context.Context, req *connect.Request[v1.DeleteSnapshotRequest]) (*connect.Response[v1.DeleteSnapshotResponse], error) {
+	return c.deleteSnapshot.CallUnary(ctx, req)
+}
+
+// ForkSandbox calls compute.v1.ComputeService.ForkSandbox.
+func (c *computeServiceClient) ForkSandbox(ctx context.Context, req *connect.Request[v1.ForkSandboxRequest]) (*connect.Response[v1.ForkSandboxResponse], error) {
+	return c.forkSandbox.CallUnary(ctx, req)
+}
+
+// RewindSandbox calls compute.v1.ComputeService.RewindSandbox.
+func (c *computeServiceClient) RewindSandbox(ctx context.Context, req *connect.Request[v1.RewindSandboxRequest]) (*connect.Response[v1.RewindSandboxResponse], error) {
+	return c.rewindSandbox.CallUnary(ctx, req)
+}
+
+// MergeSandbox calls compute.v1.ComputeService.MergeSandbox.
+func (c *computeServiceClient) MergeSandbox(ctx context.Context, req *connect.Request[v1.MergeSandboxRequest]) (*connect.Response[v1.MergeSandboxResponse], error) {
+	return c.mergeSandbox.CallUnary(ctx, req)
+}
+
+// HibernateSandbox calls compute.v1.ComputeService.HibernateSandbox.
+func (c *computeServiceClient) HibernateSandbox(ctx context.Context, req *connect.Request[v1.HibernateSandboxRequest]) (*connect.Response[v1.HibernateSandboxResponse], error) {
+	return c.hibernateSandbox.CallUnary(ctx, req)
+}
+
+// WakeSandbox calls compute.v1.ComputeService.WakeSandbox.
+func (c *computeServiceClient) WakeSandbox(ctx context.Context, req *connect.Request[v1.WakeSandboxRequest]) (*connect.Response[v1.WakeSandboxResponse], error) {
+	return c.wakeSandbox.CallUnary(ctx, req)
+}
+
 // ComputeServiceHandler is an implementation of the compute.v1.ComputeService service.
 type ComputeServiceHandler interface {
 	// CreateSandbox provisions and boots a new Firecracker sandbox bound to rootfs and workspace disks.
@@ -287,6 +423,22 @@ type ComputeServiceHandler interface {
 	WatchSandboxFiles(context.Context, *connect.Request[v1.WatchSandboxFilesRequest], *connect.ServerStream[v1.WatchSandboxFilesResponse]) error
 	// PTYSandbox runs an interactive bidirectional PTY session over HTTP/2 supporting spawn, attach with explicit takeover notice, stdin, resize, and detach.
 	PTYSandbox(context.Context, *connect.BidiStream[v1.PTYSandboxRequest, v1.PTYSandboxResponse]) error
+	// CheckpointSandbox captures a consistent VM memory and storage snapshot for a running sandbox.
+	CheckpointSandbox(context.Context, *connect.Request[v1.CheckpointSandboxRequest]) (*connect.Response[v1.CheckpointSandboxResponse], error)
+	// ListSnapshots lists persisted sandbox snapshots matching optional filters.
+	ListSnapshots(context.Context, *connect.Request[v1.ListSnapshotsRequest]) (*connect.Response[v1.ListSnapshotsResponse], error)
+	// DeleteSnapshot removes a snapshot and its artifacts when no children, hibernated sandboxes, or active leases pin it.
+	DeleteSnapshot(context.Context, *connect.Request[v1.DeleteSnapshotRequest]) (*connect.Response[v1.DeleteSnapshotResponse], error)
+	// ForkSandbox creates one or more CoW child sandboxes from a running sandbox or existing ready snapshot.
+	ForkSandbox(context.Context, *connect.Request[v1.ForkSandboxRequest]) (*connect.Response[v1.ForkSandboxResponse], error)
+	// RewindSandbox rewinds a running sandbox online at the workspace layer or via full VM snapshot restore.
+	RewindSandbox(context.Context, *connect.Request[v1.RewindSandboxRequest]) (*connect.Response[v1.RewindSandboxResponse], error)
+	// MergeSandbox merges workspace changes from a source sandbox branch into a target sandbox branch.
+	MergeSandbox(context.Context, *connect.Request[v1.MergeSandboxRequest]) (*connect.Response[v1.MergeSandboxResponse], error)
+	// HibernateSandbox captures a hibernate snapshot and stops the live VM while retaining sandbox identity and disks.
+	HibernateSandbox(context.Context, *connect.Request[v1.HibernateSandboxRequest]) (*connect.Response[v1.HibernateSandboxResponse], error)
+	// WakeSandbox restores a hibernated sandbox from its hibernate snapshot back to running state.
+	WakeSandbox(context.Context, *connect.Request[v1.WakeSandboxRequest]) (*connect.Response[v1.WakeSandboxResponse], error)
 }
 
 // NewComputeServiceHandler builds an HTTP handler from the service implementation. It returns the
@@ -368,6 +520,54 @@ func NewComputeServiceHandler(svc ComputeServiceHandler, opts ...connect.Handler
 		connect.WithSchema(computeServiceMethods.ByName("PTYSandbox")),
 		connect.WithHandlerOptions(opts...),
 	)
+	computeServiceCheckpointSandboxHandler := connect.NewUnaryHandler(
+		ComputeServiceCheckpointSandboxProcedure,
+		svc.CheckpointSandbox,
+		connect.WithSchema(computeServiceMethods.ByName("CheckpointSandbox")),
+		connect.WithHandlerOptions(opts...),
+	)
+	computeServiceListSnapshotsHandler := connect.NewUnaryHandler(
+		ComputeServiceListSnapshotsProcedure,
+		svc.ListSnapshots,
+		connect.WithSchema(computeServiceMethods.ByName("ListSnapshots")),
+		connect.WithHandlerOptions(opts...),
+	)
+	computeServiceDeleteSnapshotHandler := connect.NewUnaryHandler(
+		ComputeServiceDeleteSnapshotProcedure,
+		svc.DeleteSnapshot,
+		connect.WithSchema(computeServiceMethods.ByName("DeleteSnapshot")),
+		connect.WithHandlerOptions(opts...),
+	)
+	computeServiceForkSandboxHandler := connect.NewUnaryHandler(
+		ComputeServiceForkSandboxProcedure,
+		svc.ForkSandbox,
+		connect.WithSchema(computeServiceMethods.ByName("ForkSandbox")),
+		connect.WithHandlerOptions(opts...),
+	)
+	computeServiceRewindSandboxHandler := connect.NewUnaryHandler(
+		ComputeServiceRewindSandboxProcedure,
+		svc.RewindSandbox,
+		connect.WithSchema(computeServiceMethods.ByName("RewindSandbox")),
+		connect.WithHandlerOptions(opts...),
+	)
+	computeServiceMergeSandboxHandler := connect.NewUnaryHandler(
+		ComputeServiceMergeSandboxProcedure,
+		svc.MergeSandbox,
+		connect.WithSchema(computeServiceMethods.ByName("MergeSandbox")),
+		connect.WithHandlerOptions(opts...),
+	)
+	computeServiceHibernateSandboxHandler := connect.NewUnaryHandler(
+		ComputeServiceHibernateSandboxProcedure,
+		svc.HibernateSandbox,
+		connect.WithSchema(computeServiceMethods.ByName("HibernateSandbox")),
+		connect.WithHandlerOptions(opts...),
+	)
+	computeServiceWakeSandboxHandler := connect.NewUnaryHandler(
+		ComputeServiceWakeSandboxProcedure,
+		svc.WakeSandbox,
+		connect.WithSchema(computeServiceMethods.ByName("WakeSandbox")),
+		connect.WithHandlerOptions(opts...),
+	)
 	return "/compute.v1.ComputeService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case ComputeServiceCreateSandboxProcedure:
@@ -394,6 +594,22 @@ func NewComputeServiceHandler(svc ComputeServiceHandler, opts ...connect.Handler
 			computeServiceWatchSandboxFilesHandler.ServeHTTP(w, r)
 		case ComputeServicePTYSandboxProcedure:
 			computeServicePTYSandboxHandler.ServeHTTP(w, r)
+		case ComputeServiceCheckpointSandboxProcedure:
+			computeServiceCheckpointSandboxHandler.ServeHTTP(w, r)
+		case ComputeServiceListSnapshotsProcedure:
+			computeServiceListSnapshotsHandler.ServeHTTP(w, r)
+		case ComputeServiceDeleteSnapshotProcedure:
+			computeServiceDeleteSnapshotHandler.ServeHTTP(w, r)
+		case ComputeServiceForkSandboxProcedure:
+			computeServiceForkSandboxHandler.ServeHTTP(w, r)
+		case ComputeServiceRewindSandboxProcedure:
+			computeServiceRewindSandboxHandler.ServeHTTP(w, r)
+		case ComputeServiceMergeSandboxProcedure:
+			computeServiceMergeSandboxHandler.ServeHTTP(w, r)
+		case ComputeServiceHibernateSandboxProcedure:
+			computeServiceHibernateSandboxHandler.ServeHTTP(w, r)
+		case ComputeServiceWakeSandboxProcedure:
+			computeServiceWakeSandboxHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -449,4 +665,36 @@ func (UnimplementedComputeServiceHandler) WatchSandboxFiles(context.Context, *co
 
 func (UnimplementedComputeServiceHandler) PTYSandbox(context.Context, *connect.BidiStream[v1.PTYSandboxRequest, v1.PTYSandboxResponse]) error {
 	return connect.NewError(connect.CodeUnimplemented, errors.New("compute.v1.ComputeService.PTYSandbox is not implemented"))
+}
+
+func (UnimplementedComputeServiceHandler) CheckpointSandbox(context.Context, *connect.Request[v1.CheckpointSandboxRequest]) (*connect.Response[v1.CheckpointSandboxResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("compute.v1.ComputeService.CheckpointSandbox is not implemented"))
+}
+
+func (UnimplementedComputeServiceHandler) ListSnapshots(context.Context, *connect.Request[v1.ListSnapshotsRequest]) (*connect.Response[v1.ListSnapshotsResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("compute.v1.ComputeService.ListSnapshots is not implemented"))
+}
+
+func (UnimplementedComputeServiceHandler) DeleteSnapshot(context.Context, *connect.Request[v1.DeleteSnapshotRequest]) (*connect.Response[v1.DeleteSnapshotResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("compute.v1.ComputeService.DeleteSnapshot is not implemented"))
+}
+
+func (UnimplementedComputeServiceHandler) ForkSandbox(context.Context, *connect.Request[v1.ForkSandboxRequest]) (*connect.Response[v1.ForkSandboxResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("compute.v1.ComputeService.ForkSandbox is not implemented"))
+}
+
+func (UnimplementedComputeServiceHandler) RewindSandbox(context.Context, *connect.Request[v1.RewindSandboxRequest]) (*connect.Response[v1.RewindSandboxResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("compute.v1.ComputeService.RewindSandbox is not implemented"))
+}
+
+func (UnimplementedComputeServiceHandler) MergeSandbox(context.Context, *connect.Request[v1.MergeSandboxRequest]) (*connect.Response[v1.MergeSandboxResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("compute.v1.ComputeService.MergeSandbox is not implemented"))
+}
+
+func (UnimplementedComputeServiceHandler) HibernateSandbox(context.Context, *connect.Request[v1.HibernateSandboxRequest]) (*connect.Response[v1.HibernateSandboxResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("compute.v1.ComputeService.HibernateSandbox is not implemented"))
+}
+
+func (UnimplementedComputeServiceHandler) WakeSandbox(context.Context, *connect.Request[v1.WakeSandboxRequest]) (*connect.Response[v1.WakeSandboxResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("compute.v1.ComputeService.WakeSandbox is not implemented"))
 }

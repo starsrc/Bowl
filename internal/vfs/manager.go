@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -26,10 +27,25 @@ type fuseServer interface {
 	Unmount() error
 }
 
+type pinnedFuseServer struct {
+	*fuse.Server
+}
+
+func (s pinnedFuseServer) WaitMount() error {
+	return nil
+}
+
 type serverFactory func(fs fuse.RawFileSystem, mountPoint string, opts *fuse.MountOptions) (fuseServer, error)
 
 func defaultServerFactory(fs fuse.RawFileSystem, mountPoint string, opts *fuse.MountOptions) (fuseServer, error) {
-	return fuse.NewServer(fs, mountPoint, opts)
+	srv, err := fuse.NewServer(fs, mountPoint, opts)
+	if err != nil {
+		return nil, err
+	}
+	if strings.HasPrefix(mountPoint, "/proc/self/fd/") {
+		return pinnedFuseServer{Server: srv}, nil
+	}
+	return srv, nil
 }
 
 type MountRequest struct {

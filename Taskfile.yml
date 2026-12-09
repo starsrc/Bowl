@@ -185,11 +185,19 @@ tasks:
     cmds:
       - git config core.hooksPath .githooks
 
+  fmt:
+    desc: "Format Protocol Buffers and Go files in place using buf format and golangci-lint fmt"
+    cmds:
+      - buf format -w
+      - golangci-lint fmt
+
   lint:
-    desc: "Run buf lint, Go no-comment check, and golangci-lint across the unified module"
+    desc: "Run buf lint/format, Go no-comment check, golangci-lint fmt, and golangci-lint run across the unified module"
     cmds:
       - buf lint
+      - buf format -d --exit-code
       - ast-grep scan --report-style short -r .githooks/nocomments.yml .
+      - golangci-lint fmt --diff
       - golangci-lint run ./internal/... ./cmd/... ./test/e2e/...
       - >-
         sh -c '

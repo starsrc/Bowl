@@ -39,8 +39,8 @@
   - 通过清晰命名、类型与函数拆分表达意图；无法避免的静态检查豁免统一写入 `.golangci.yml`，不得在 Go 源码中写 `//nolint:`。
 - **静态检查与 Git Hook**：
   - 执行 `task hooks:install` 配置 `git config core.hooksPath .githooks`。
-  - `.githooks/pre-commit` 按暂存区变更按需执行 `buf lint`、Go 无注释检查（`ast-grep` 规则 `.githooks/nocomments.yml`）及对应包的 `golangci-lint`（覆盖 `./cmd/...` 与 `GOOS=linux CGO_ENABLED=0` 交叉检查）。
-  - 手动全量检查执行 `task lint`。
+  - `.githooks/pre-commit` 按暂存区变更按需执行 `buf lint`、Go 无注释检查（`ast-grep` 规则 `.githooks/nocomments.yml`）及全模块 `golangci-lint`（宿主机与 `GOOS=linux CGO_ENABLED=0` 均覆盖 `./internal/... ./cmd/... ./test/e2e/...`，并启用 `.golangci.yml` 中的 `e2e` 与 `ublk_e2e` build tags）。
+  - 手动全量检查执行 `task lint`（依次执行 `buf lint`、`ast-grep` 无注释检查，以及宿主机与 `GOOS=linux CGO_ENABLED=0` 的全模块 `golangci-lint`，同样启用 `e2e` 与 `ublk_e2e` build tags）。
 
 ## 4. 契约同步
 

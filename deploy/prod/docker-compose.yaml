@@ -5,7 +5,7 @@ services:
   # Storage Service (ConnectRPC)
   # ==============================================================================
   storage-service:
-    image: ${STORAGE_IMAGE_NAME:-bowl-storage}:${TAG:?TAG is required}
+    image: ${STORAGE_IMAGE_NAME:-ghcr.io/starsrc/bowl-storage}:${TAG:?TAG is required}
     container_name: bowl-storage-service
     restart: unless-stopped
     read_only: true

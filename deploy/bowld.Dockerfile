@@ -1,10 +1,12 @@
 # ==============================================================================
 # Build Stage
 # ==============================================================================
-FROM golang:1.26-alpine3.24 AS builder
+FROM --platform=$BUILDPLATFORM golang:1.26-alpine3.24 AS builder
 
 RUN apk --no-cache add ca-certificates tzdata git
 
+ARG TARGETOS=linux
+ARG TARGETARCH
 ARG GOPROXY=https://goproxy.cn,direct
 ENV GOPROXY=${GOPROXY}
 
@@ -22,7 +24,7 @@ ARG COMMIT=
 ARG BUILD_DATE=
 
 # 编译静态二进制文件（CGO_ENABLED=0，保留符号表支持 pprof 在线剖析）
-RUN GOWORK=off CGO_ENABLED=0 GOOS=linux go build \
+RUN GOWORK=off CGO_ENABLED=0 GOOS="${TARGETOS:-linux}" GOARCH="${TARGETARCH:-$(go env GOARCH)}" go build \
     -trimpath \
     -ldflags "-X github.com/starsrc/bowl/internal/version.Version=${VERSION} -X github.com/starsrc/bowl/internal/version.Commit=${COMMIT} -X github.com/starsrc/bowl/internal/version.BuildDate=${BUILD_DATE}" \
     -o /bin/bowld \

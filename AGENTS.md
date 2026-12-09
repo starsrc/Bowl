@@ -1,6 +1,6 @@
 # Bowl 仓库开发与测试规范
 
-## 1. 单 Go 模块与离线容器构建
+## 1. 单 Go 模块与独立 BuildKit 容器构建
 
 本仓库采用单一根 Go 模块 `github.com/starsrc/bowl`：
 
@@ -14,7 +14,7 @@
 | `gen/`、`deploy/`、`test/` | 共享 Protobuf/Connect 生成代码、容器部署编排（`deploy/bowld.Dockerfile`）、跨服务 E2E 与基准测试套件 |
 
 - **强制关闭 Workspace**：`Taskfile.yml` 与 `.githooks/pre-commit` 默认设置 `GOWORK=off`，确保主仓与 `.worktrees/*` 构建行为一致，禁止引入或依赖 `go.work` 掩盖模块依赖问题。
-- **Vendor 容器构建**：根目录 `vendor/` 已加入 `.gitignore`，容器构建与测试前由 `task vendor` 自动更新（`go mod vendor`）。修改依赖或 `gen/` 后需同步执行 `task tidy`。
+- **独立 BuildKit 容器构建**：根目录 `vendor/` 保持在 `.gitignore` 中且容器构建不再依赖 `vendor/`。`deploy/bowld.Dockerfile` 与 `test/benchmark/Dockerfile.bench` 使用 BuildKit 缓存挂载（`/go/pkg/mod`、`/root/.cache/go-build`）和 `-mod=readonly` 直接在干净检出上构建（如 `docker build -f deploy/bowld.Dockerfile .`、`docker compose -f deploy/prod/docker-compose.yaml build storage-service` 或 `task build:storage`）。默认 `GOPROXY=https://proxy.golang.org,direct`，受限网络可通过 `--build-arg GOPROXY=https://goproxy.cn,direct` 覆盖（例如 `docker build --build-arg GOPROXY=https://goproxy.cn,direct -f deploy/bowld.Dockerfile .` 或 `task build:storage -- --build-arg GOPROXY=https://goproxy.cn,direct`）。修改依赖或 `gen/` 后需同步执行 `task tidy`。所有 Dockerfile 基础镜像均固定 `@sha256:` 摘要，升级基础镜像时使用 `docker buildx imagetools inspect <image:tag>` 获取最新多架构摘要并更新对应 `FROM` 行。
 - **单栈 Compose 约束**：`Taskfile.yml` 固定 `COMPOSE_PROJECT_NAME=bowl`，本机仅运行一套容器栈（默认 `deploy/dev/docker-compose.yaml`）。
 
 ## 2. 生成文件禁止手改

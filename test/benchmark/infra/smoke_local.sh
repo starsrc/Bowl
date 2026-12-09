@@ -34,9 +34,6 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
-log "Vendoring unified root module for offline container builds..."
-go -C "${REPO_ROOT}" mod vendor
-
 log "Building ${BENCH_IMAGE} from test/benchmark/Dockerfile.bench..."
 docker build -t "${BENCH_IMAGE}" -f "${REPO_ROOT}/test/benchmark/Dockerfile.bench" "${REPO_ROOT}"
 

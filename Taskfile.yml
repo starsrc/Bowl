@@ -22,12 +22,6 @@ tasks:
     cmds:
       - task --list
 
-  vendor:
-    desc: "Vendor dependencies for root module (ensures offline docker build and test)"
-    internal: true
-    cmds:
-      - go mod vendor
-
   run:
     desc: "Start services via docker compose (ENV=dev|prod, default dev; supports TAG=xxx)"
     env:
@@ -38,7 +32,6 @@ tasks:
 
   build:
     desc: "Build docker image(s) via docker compose (ENV=dev|prod, default dev; supports TAG=xxx)"
-    deps: [vendor]
     env:
       STORAGE_IMAGE_NAME: '{{.STORAGE_IMAGE_NAME}}'
       TAG: '{{.TAG}}'
@@ -47,7 +40,6 @@ tasks:
 
   build:storage:
     desc: "Build storage service docker image directly with docker build (supports TAG=xxx, e.g. task build:storage TAG=test)"
-    deps: [vendor]
     cmds:
       - docker build -t {{.STORAGE_IMAGE_NAME}}:{{.TAG}} -f {{.STORAGE_DOCKERFILE}} . {{.CLI_ARGS}}
 
@@ -98,7 +90,7 @@ tasks:
 
   test:client:
     desc: "Build bowl CLI and run client unit tests inside Linux Docker container"
-    deps: [vendor, build:client:test]
+    deps: [build:client:test]
     cmds:
       - docker run --rm
         -v bowl-go-mod-cache:/go/pkg/mod
@@ -111,19 +103,19 @@ tasks:
 
   test:client:e2e:
     desc: "Run co-located host-daemon + Linux FUSE black-box E2E tests inside a single privileged container"
-    deps: [vendor, build:client:test]
+    deps: [build:client:test]
     cmds:
       - docker run --rm --device /dev/fuse --cap-add SYS_ADMIN --cap-add LINUX_IMMUTABLE --security-opt apparmor:unconfined -v bowl-go-mod-cache:/go/pkg/mod -v bowl-go-build-cache:/root/.cache/go-build -v "{{.ROOT_DIR | default .TASKFILE_DIR}}":/workspace -w /workspace -e GOWORK=off -e CGO_ENABLED=0 {{.CLIENT_TEST_IMAGE}}:{{.TAG}} sh -c 'GOOS=linux CGO_ENABLED=0 go build -o /tmp/bowld ./cmd/bowld && GOOS=linux CGO_ENABLED=0 go build -o /tmp/bowl ./cmd/bowl && GOOS=linux CGO_ENABLED=0 go build -o /tmp/bowl-guest ./cmd/bowl-guest && BOWLD_BIN=/tmp/bowld BOWL_BIN=/tmp/bowl BOWL_GUEST_BIN=/tmp/bowl-guest go test -tags=e2e -v -count=1 ./test/e2e/fuse/... {{.CLI_ARGS}}'
 
   test:vfs:
     desc: "Run internal/vfs unit and Linux /dev/fuse integration tests inside privileged test container"
-    deps: [vendor, build:client:test]
+    deps: [build:client:test]
     cmds:
       - docker run --rm --device /dev/fuse --cap-add SYS_ADMIN --cap-add LINUX_IMMUTABLE --security-opt apparmor:unconfined -v bowl-go-mod-cache:/go/pkg/mod -v bowl-go-build-cache:/root/.cache/go-build -v "{{.ROOT_DIR | default .TASKFILE_DIR}}":/workspace -w /workspace -e GOWORK=off -e CGO_ENABLED=0 {{.CLIENT_TEST_IMAGE}}:{{.TAG}} go test -v -count=1 ./internal/vfs/... {{.CLI_ARGS}}
 
   test:blk:
     desc: "Run internal/blk unit and Linux io_uring SQE128 tests inside Linux test container"
-    deps: [vendor, build:client:test]
+    deps: [build:client:test]
     cmds:
       - docker run --rm --security-opt seccomp=unconfined -v bowl-go-mod-cache:/go/pkg/mod -v bowl-go-build-cache:/root/.cache/go-build -v "{{.ROOT_DIR | default .TASKFILE_DIR}}":/workspace -w /workspace -e GOWORK=off -e CGO_ENABLED=0 {{.CLIENT_TEST_IMAGE}}:{{.TAG}} go test -v -count=1 ./internal/blk/... {{.CLI_ARGS}}
 
@@ -149,7 +141,6 @@ tasks:
 
   test:e2e:
     desc: "Run cross-service E2E tests against live docker compose services"
-    deps: [vendor]
     env:
       STORAGE_IMAGE_NAME: '{{.STORAGE_IMAGE_NAME}}'
       TAG: '{{.TAG}}'

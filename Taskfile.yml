@@ -22,12 +22,6 @@ tasks:
     cmds:
       - task --list
 
-  vendor:
-    desc: "Vendor dependencies for root module (ensures offline docker build and test)"
-    internal: true
-    cmds:
-      - go mod vendor
-
   run:
     desc: "Start services via docker compose (ENV=dev|prod, default dev; supports TAG=xxx)"
     env:
@@ -38,7 +32,6 @@ tasks:
 
   build:
     desc: "Build docker image(s) via docker compose (ENV=dev|prod, default dev; supports TAG=xxx)"
-    deps: [vendor]
     env:
       STORAGE_IMAGE_NAME: '{{.STORAGE_IMAGE_NAME}}'
       TAG: '{{.TAG}}'
@@ -47,7 +40,6 @@ tasks:
 
   build:storage:
     desc: "Build storage service docker image directly with docker build (supports TAG=xxx, e.g. task build:storage TAG=test)"
-    deps: [vendor]
     cmds:
       - docker build -t {{.STORAGE_IMAGE_NAME}}:{{.TAG}} -f {{.STORAGE_DOCKERFILE}} . {{.CLI_ARGS}}
 
@@ -55,6 +47,58 @@ tasks:
     desc: "Build client test container image (bowl-client-test:latest)"
     cmds:
       - docker build -t {{.CLIENT_TEST_IMAGE}}:{{.TAG}} -f {{.CLIENT_DOCKERFILE}} test/e2e {{.CLI_ARGS}}
+
+  release:build:
+    desc: "Cross-compile all release binaries (bowld, bowl, bowl-guest) into dist/ and generate checksums.txt (supports VERSION=vX.Y.Z)"
+    vars:
+      VERSION: '{{.VERSION | default "v0.1.0-dev"}}'
+    cmds:
+      - >-
+        sh -eu -c '
+        VERSION="{{.VERSION}}";
+        rm -rf dist && mkdir -p dist;
+        STAGE_DIR="$(mktemp -d)";
+        trap "rm -rf \"${STAGE_DIR}\"" EXIT;
+        for target in \
+          "bowld ./cmd/bowld linux amd64" \
+          "bowld ./cmd/bowld linux arm64" \
+          "bowl-guest ./cmd/bowl-guest linux amd64" \
+          "bowl-guest ./cmd/bowl-guest linux arm64" \
+          "bowl ./cmd/bowl linux amd64" \
+          "bowl ./cmd/bowl linux arm64" \
+          "bowl ./cmd/bowl darwin amd64" \
+          "bowl ./cmd/bowl darwin arm64"; do
+          set -- $target;
+          binary="$1"; pkg="$2"; goos="$3"; goarch="$4";
+          echo "Building ${binary} (${goos}/${goarch}) ${VERSION}...";
+          GOWORK=off CGO_ENABLED=0 GOOS="${goos}" GOARCH="${goarch}" go build \
+            -trimpath \
+            -ldflags "-X github.com/starsrc/bowl/internal/version.Version=${VERSION}" \
+            -o "${STAGE_DIR}/${binary}" \
+            "${pkg}";
+          tar -C "${STAGE_DIR}" -czf "dist/${binary}_${VERSION}_${goos}_${goarch}.tar.gz" "${binary}";
+          rm -f "${STAGE_DIR}/${binary}";
+        done
+        '
+      - task: release:checksums
+
+  release:checksums:
+    desc: "Generate SHA-256 dist/checksums.txt for all release archives in dist/"
+    cmds:
+      - >-
+        sh -eu -c '
+        if [ ! -d dist ]; then
+          echo "ERROR: dist/ directory not found. Run task release:build first." >&2;
+          exit 1;
+        fi;
+        cd dist;
+        if command -v sha256sum >/dev/null 2>&1; then
+          LC_ALL=C sha256sum -- *.tar.gz > checksums.txt;
+        else
+          LC_ALL=C shasum -a 256 -- *.tar.gz > checksums.txt;
+        fi;
+        cat checksums.txt
+        '
 
   down:
     desc: "Stop and remove docker compose containers and networks (ENV=dev|prod)"
@@ -81,6 +125,25 @@ tasks:
     cmds:
       - buf lint {{.CLI_ARGS}}
 
+  buf:breaking:
+    desc: "Check Protocol Buffers definitions for breaking changes against a Git ref (BUF_BREAKING_AGAINST=.git#branch=main)"
+    vars:
+      BUF_BREAKING_AGAINST: '{{.BUF_BREAKING_AGAINST | default ".git#branch=main"}}'
+    cmds:
+      - buf breaking --against '{{.BUF_BREAKING_AGAINST}}' {{.CLI_ARGS}}
+
+  buf:check-gen:
+    desc: "Verify gen/ matches buf generate output without modifying the working tree"
+    cmds:
+      - >-
+        sh -c '
+        set -eu;
+        tmp_dir="$(mktemp -d)";
+        trap "rm -rf \"${tmp_dir}\"" EXIT INT TERM;
+        buf generate --output "${tmp_dir}" {{.CLI_ARGS}};
+        diff -ru "{{.GEN_DIR}}" "${tmp_dir}/{{.GEN_DIR}}"
+        '
+
   buf:format:
     desc: "Format Protocol Buffers definitions"
     cmds:
@@ -96,9 +159,16 @@ tasks:
     cmds:
       - go mod tidy {{.CLI_ARGS}}
 
+  tidy:check:
+    desc: "Verify go.mod and go.sum are tidy without modifying the working tree"
+    env:
+      GOWORK: "off"
+    cmds:
+      - go mod tidy -diff {{.CLI_ARGS}}
+
   test:client:
     desc: "Build bowl CLI and run client unit tests inside Linux Docker container"
-    deps: [vendor, build:client:test]
+    deps: [build:client:test]
     cmds:
       - docker run --rm
         -v bowl-go-mod-cache:/go/pkg/mod
@@ -111,19 +181,19 @@ tasks:
 
   test:client:e2e:
     desc: "Run co-located host-daemon + Linux FUSE black-box E2E tests inside a single privileged container"
-    deps: [vendor, build:client:test]
+    deps: [build:client:test]
     cmds:
       - docker run --rm --device /dev/fuse --cap-add SYS_ADMIN --cap-add LINUX_IMMUTABLE --security-opt apparmor:unconfined -v bowl-go-mod-cache:/go/pkg/mod -v bowl-go-build-cache:/root/.cache/go-build -v "{{.ROOT_DIR | default .TASKFILE_DIR}}":/workspace -w /workspace -e GOWORK=off -e CGO_ENABLED=0 {{.CLIENT_TEST_IMAGE}}:{{.TAG}} sh -c 'GOOS=linux CGO_ENABLED=0 go build -o /tmp/bowld ./cmd/bowld && GOOS=linux CGO_ENABLED=0 go build -o /tmp/bowl ./cmd/bowl && GOOS=linux CGO_ENABLED=0 go build -o /tmp/bowl-guest ./cmd/bowl-guest && BOWLD_BIN=/tmp/bowld BOWL_BIN=/tmp/bowl BOWL_GUEST_BIN=/tmp/bowl-guest go test -tags=e2e -v -count=1 ./test/e2e/fuse/... {{.CLI_ARGS}}'
 
   test:vfs:
     desc: "Run internal/vfs unit and Linux /dev/fuse integration tests inside privileged test container"
-    deps: [vendor, build:client:test]
+    deps: [build:client:test]
     cmds:
       - docker run --rm --device /dev/fuse --cap-add SYS_ADMIN --cap-add LINUX_IMMUTABLE --security-opt apparmor:unconfined -v bowl-go-mod-cache:/go/pkg/mod -v bowl-go-build-cache:/root/.cache/go-build -v "{{.ROOT_DIR | default .TASKFILE_DIR}}":/workspace -w /workspace -e GOWORK=off -e CGO_ENABLED=0 {{.CLIENT_TEST_IMAGE}}:{{.TAG}} go test -tags=fuse_e2e -v -count=1 ./internal/vfs/... {{.CLI_ARGS}}
 
   test:blk:
     desc: "Run internal/blk unit and Linux io_uring SQE128 tests inside Linux test container"
-    deps: [vendor, build:client:test]
+    deps: [build:client:test]
     cmds:
       - docker run --rm --security-opt seccomp=unconfined -v bowl-go-mod-cache:/go/pkg/mod -v bowl-go-build-cache:/root/.cache/go-build -v "{{.ROOT_DIR | default .TASKFILE_DIR}}":/workspace -w /workspace -e GOWORK=off -e CGO_ENABLED=0 {{.CLIENT_TEST_IMAGE}}:{{.TAG}} go test -v -count=1 ./internal/blk/... {{.CLI_ARGS}}
 
@@ -135,7 +205,7 @@ tasks:
   test:compute:e2e:
     desc: "Run full-stack black-box compute E2E tests (and Linux KVM/Firecracker gated E2E when available)"
     cmds:
-      - go test -race -v -count=1 ./test/e2e/compute/... {{.CLI_ARGS}}
+      - go test -tags=e2e -race -v -count=1 ./test/e2e/compute/... {{.CLI_ARGS}}
 
   test:storage:
     desc: "Run tests for internal/disk, config, storage/hostuds APIs, and bowld"
@@ -149,7 +219,6 @@ tasks:
 
   test:e2e:
     desc: "Run cross-service E2E tests against live docker compose services"
-    deps: [vendor]
     env:
       STORAGE_IMAGE_NAME: '{{.STORAGE_IMAGE_NAME}}'
       TAG: '{{.TAG}}'
@@ -192,10 +261,13 @@ tasks:
       - golangci-lint fmt
 
   lint:
-    desc: "Run buf lint/format, Go no-comment check, golangci-lint fmt, and golangci-lint run across the unified module"
+    desc: "Run buf lint/format/breaking, gen/ drift check, go mod tidy check, Go no-comment check, golangci-lint fmt, and golangci-lint run across the unified module"
     cmds:
-      - buf lint
+      - task: buf:lint
       - buf format -d --exit-code
+      - task: buf:breaking
+      - task: buf:check-gen
+      - task: tidy:check
       - ast-grep scan --report-style short -r .githooks/nocomments.yml .
       - golangci-lint fmt --diff
       - golangci-lint run ./internal/... ./cmd/... ./test/e2e/...

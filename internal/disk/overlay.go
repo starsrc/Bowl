@@ -903,8 +903,8 @@ type dirMergeHeap []*dirMergeItem
 func (h dirMergeHeap) Len() int { return len(h) }
 
 func (h dirMergeHeap) Less(i, j int) bool {
-	if cmp := bytes.Compare(h[i].name, h[j].name); cmp != 0 {
-		return cmp < 0
+	if order := bytes.Compare(h[i].name, h[j].name); order != 0 {
+		return order < 0
 	}
 	return h[i].layerIdx < h[j].layerIdx
 }

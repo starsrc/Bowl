@@ -306,8 +306,7 @@ func TestC4Step28_GuestAgent_Bootstrap_MountsPseudoFSAndOverlayAndRetainsDetache
 }
 
 func TestC4Step28_GuestAgent_Reaper_SingleWait4TableDeliversExactExitCodesAndReapsOrphansWithoutECHILD(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 
 	reaper := NewReaper(ReaperOptions{})
 	reaper.Start(ctx)

@@ -47,12 +47,7 @@ type SharedPackPool struct {
 	syncDirHook    func(dir string) error
 	removePackHook func(packID uuid.UUID) error
 
-	filesMu       sync.RWMutex
-	readFiles     map[uuid.UUID]*packReadHandle
-	readClock     []uuid.UUID
-	readClockIdx  map[uuid.UUID]int
-	readClockHand int
-	closedFiles   bool
+	readCache packReadCache
 
 	closeOnce sync.Once
 	closeErr  error
@@ -80,8 +75,7 @@ func openSharedPackPool(dir string, catalog sharedPackCatalog, maxOpenReadPacks 
 		maxOpenReadPacks: maxOpenReadPacks,
 		packs:            make(map[uuid.UUID]uint64, len(metaMap)),
 		meta:             metaMap,
-		readFiles:        make(map[uuid.UUID]*packReadHandle),
-		readClockIdx:     make(map[uuid.UUID]int),
+		readCache:        newPackReadCache(),
 	}
 
 	entries, err := os.ReadDir(dir)
@@ -160,12 +154,7 @@ func (p *SharedPackPool) Close() error {
 		p.closed = true
 		p.mu.Unlock()
 
-		p.filesMu.Lock()
-		p.closedFiles = true
-		for id := range p.readFiles {
-			p.removeReadFileLocked(id)
-		}
-		p.filesMu.Unlock()
+		p.readCache.close()
 	})
 	return p.closeErr
 }
@@ -176,9 +165,7 @@ func (p *SharedPackPool) Stats() SharedPackStats {
 	physBytes := p.totalPhysicalBytes
 	p.mu.Unlock()
 
-	p.filesMu.RLock()
-	openFDs := len(p.readFiles)
-	p.filesMu.RUnlock()
+	openFDs := p.readCache.len()
 
 	return SharedPackStats{
 		PackCount:     packCount,
@@ -457,88 +444,11 @@ func (p *SharedPackPool) ReadSlice(packID uuid.UUID, offset, length uint32) ([]b
 	return buf, nil
 }
 
-func (p *SharedPackPool) removeReadFileLocked(packID uuid.UUID) {
-	handle, ok := p.readFiles[packID]
-	if !ok {
-		return
-	}
-	delete(p.readFiles, packID)
-	if idx, hasIdx := p.readClockIdx[packID]; hasIdx {
-		delete(p.readClockIdx, packID)
-		last := len(p.readClock) - 1
-		if idx != last {
-			moved := p.readClock[last]
-			p.readClock[idx] = moved
-			p.readClockIdx[moved] = idx
-		}
-		p.readClock = p.readClock[:last]
-		if len(p.readClock) == 0 || p.readClockHand >= len(p.readClock) {
-			p.readClockHand = 0
-		}
-	}
-	handle.release()
-}
-
-func (p *SharedPackPool) evictReadFileForInsertLocked(limit int) {
-	for len(p.readFiles) >= limit && len(p.readClock) > 0 {
-		if p.readClockHand >= len(p.readClock) {
-			p.readClockHand = 0
-		}
-		packID := p.readClock[p.readClockHand]
-		h := p.readFiles[packID]
-		if h != nil && h.accessed.Swap(false) {
-			p.readClockHand++
-			if p.readClockHand >= len(p.readClock) {
-				p.readClockHand = 0
-			}
-			continue
-		}
-		p.removeReadFileLocked(packID)
-	}
-}
-
 func (p *SharedPackPool) acquireReadHandle(packID uuid.UUID) (*packReadHandle, error) {
-	p.filesMu.RLock()
-	if p.closedFiles {
-		p.filesMu.RUnlock()
-		return nil, ErrClosed
-	}
-	if h := p.readFiles[packID]; h != nil && h.acquire() {
-		if !h.accessed.Load() {
-			h.accessed.Store(true)
-		}
-		p.filesMu.RUnlock()
-		return h, nil
-	}
-	p.filesMu.RUnlock()
-
-	file, _, err := p.openAndVerifyReadOnly(packID)
-	if err != nil {
-		return nil, err
-	}
-
-	p.filesMu.Lock()
-	if p.closedFiles {
-		p.filesMu.Unlock()
-		_ = file.Close()
-		return nil, ErrClosed
-	}
-	if existing := p.readFiles[packID]; existing != nil && existing.acquire() {
-		if !existing.accessed.Load() {
-			existing.accessed.Store(true)
-		}
-		p.filesMu.Unlock()
-		_ = file.Close()
-		return existing, nil
-	}
-	nh := &packReadHandle{file: file}
-	p.evictReadFileForInsertLocked(p.openReadPackLimit())
-	nh.refs.Store(2)
-	p.readFiles[packID] = nh
-	p.readClockIdx[packID] = len(p.readClock)
-	p.readClock = append(p.readClock, packID)
-	p.filesMu.Unlock()
-	return nh, nil
+	return p.readCache.acquire(packID, p.openReadPackLimit(), true, nil, func(id uuid.UUID) (*os.File, error) {
+		file, _, err := p.openAndVerifyReadOnly(id)
+		return file, err
+	})
 }
 
 func (p *SharedPackPool) sweepUnreferencedPacks(ctx context.Context, livePacks map[uuid.UUID]struct{}) (scanned, deleted int, reclaimed uint64, err error) {
@@ -620,9 +530,7 @@ func (p *SharedPackPool) sweepUnreferencedPacks(ctx context.Context, livePacks m
 			}
 		}
 
-		p.filesMu.Lock()
-		p.removeReadFileLocked(pid)
-		p.filesMu.Unlock()
+		p.readCache.remove(pid)
 
 		fileRemoved := false
 		if rmErr := os.Remove(p.packPath(pid)); rmErr != nil {

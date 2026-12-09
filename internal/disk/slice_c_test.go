@@ -366,7 +366,7 @@ func TestStep8_CommitAndPruneCommits_ConcurrentNeverDeletesLiveCommit(t *testing
 
 	commits := make([]CommitMeta, 0, commitCount)
 	for i := range commitCount {
-		payload := []byte(fmt.Sprintf("commit-payload-%03d", i))
+		payload := fmt.Appendf(nil, "commit-payload-%03d", i)
 		_, wErr := disk.Write(ctx, DefaultBranchName, f.Ino, 0, payload)
 		require.NoError(t, wErr)
 		cmt, cErr := disk.Commit(ctx, DefaultBranchName, fmt.Sprintf("c-%d", i))
@@ -387,6 +387,6 @@ func TestStep8_CommitAndPruneCommits_ConcurrentNeverDeletesLiveCommit(t *testing
 		require.NoErrorf(t, getErr, "commit %d (id=%s) was deleted while reachable", i, cmt.ID)
 		got, readErr := disk.ReadAtCommit(ctx, cmt.ID, f.Ino, 0, 64)
 		require.NoErrorf(t, readErr, "commit %d (id=%s) data missing", i, cmt.ID)
-		require.Equal(t, []byte(fmt.Sprintf("commit-payload-%03d", i)), got)
+		require.Equal(t, fmt.Appendf(nil, "commit-payload-%03d", i), got)
 	}
 }

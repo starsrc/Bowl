@@ -21,6 +21,10 @@ jobs:
     name: Lint
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    env:
+      BUF_VERSION: "1.76.0"
+      AST_GREP_VERSION: "0.51.3"
+      GOLANGCI_LINT_VERSION: "v2.15.0"
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -33,12 +37,14 @@ jobs:
 
       - name: Set up Buf
         uses: bufbuild/buf-setup-action@v1
+        with:
+          version: ${{ env.BUF_VERSION }}
 
       - name: Lint Protobuf definitions
         run: buf lint
 
       - name: Install ast-grep
-        run: npm install -g @ast-grep/cli
+        run: npm install -g "@ast-grep/cli@${AST_GREP_VERSION}"
 
       - name: Check Go no-comment rule
         run: ast-grep scan --report-style short -r .githooks/nocomments.yml .
@@ -46,7 +52,7 @@ jobs:
       - name: Run golangci-lint (native)
         uses: golangci/golangci-lint-action@v7
         with:
-          version: latest
+          version: ${{ env.GOLANGCI_LINT_VERSION }}
           args: ./internal/... ./cmd/... ./test/e2e/...
 
       - name: Run golangci-lint (linux/CGO_ENABLED=0)
@@ -55,7 +61,7 @@ jobs:
           GOOS: linux
           CGO_ENABLED: "0"
         with:
-          version: latest
+          version: ${{ env.GOLANGCI_LINT_VERSION }}
           skip-cache: true
           args: >-
             ./cmd/...

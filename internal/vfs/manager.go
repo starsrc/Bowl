@@ -1,13 +1,14 @@
 package vfs
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -507,8 +508,8 @@ func (m *Manager) List() []MountInfo {
 		out = append(out, mnt.Info())
 	}
 	m.mu.Unlock()
-	sort.Slice(out, func(i, j int) bool {
-		return out[i].MountPoint < out[j].MountPoint
+	slices.SortFunc(out, func(a, b MountInfo) int {
+		return cmp.Compare(a.MountPoint, b.MountPoint)
 	})
 	return out
 }

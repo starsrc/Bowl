@@ -1,9 +1,10 @@
 package disk
 
 import (
+	"cmp"
 	"context"
 	"errors"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -61,8 +62,8 @@ func listAllMountsFromReader(r pebbleReader, dk diskKeys, branch string) ([]Moun
 	if closeErr := iter.Close(); closeErr != nil {
 		return nil, closeErr
 	}
-	sort.Slice(out, func(i, j int) bool {
-		return out[i].ID < out[j].ID
+	slices.SortFunc(out, func(a, b MountMeta) int {
+		return cmp.Compare(a.ID, b.ID)
 	})
 	return out, nil
 }
@@ -281,7 +282,7 @@ func (d *DiskStore) MountBranch(ctx context.Context, branch string, readOnly, fo
 			return setErr
 		}
 		if len(deletedIDs) > 0 {
-			sort.Strings(deletedIDs)
+			slices.Sort(deletedIDs)
 		}
 		res = MountBranchResult{
 			Mount:           mount,
@@ -383,7 +384,7 @@ func (d *DiskStore) ReattachBranch(ctx context.Context, branch string, readOnly 
 			return setErr
 		}
 		if len(deletedIDs) > 0 {
-			sort.Strings(deletedIDs)
+			slices.Sort(deletedIDs)
 		}
 		res = MountBranchResult{
 			Mount:           mount,
@@ -552,7 +553,7 @@ func (d *DiskStore) EvictMounts(ctx context.Context, branch, mountID string) (Ev
 	for bName := range byBranch {
 		branchNames = append(branchNames, bName)
 	}
-	sort.Strings(branchNames)
+	slices.Sort(branchNames)
 
 	nowNano := d.now().UnixNano()
 	var total EvictMountsResult
@@ -585,9 +586,9 @@ func (d *DiskStore) EvictMounts(ctx context.Context, branch, mountID string) (Ev
 		total.UpdatedBranches = append(total.UpdatedBranches, part.UpdatedBranches...)
 	}
 
-	sort.Strings(total.EvictedMountIDs)
-	sort.Slice(total.UpdatedBranches, func(i, j int) bool {
-		return total.UpdatedBranches[i].Name < total.UpdatedBranches[j].Name
+	slices.Sort(total.EvictedMountIDs)
+	slices.SortFunc(total.UpdatedBranches, func(a, b BranchMeta) int {
+		return cmp.Compare(a.Name, b.Name)
 	})
 	return total, nil
 }
@@ -661,7 +662,7 @@ func (d *DiskStore) evictMountsOnBranch(ctx context.Context, branch, mountID str
 			}
 			res.UpdatedBranches = []BranchMeta{bm}
 		}
-		sort.Strings(res.EvictedMountIDs)
+		slices.Sort(res.EvictedMountIDs)
 		return nil
 	})
 	if err != nil {
@@ -736,6 +737,6 @@ func (d *DiskStore) PruneExpiredMounts(now time.Time) ([]string, error) {
 	if commitErr := d.commitBatchSync(context.Background(), batch); commitErr != nil {
 		return nil, commitErr
 	}
-	sort.Strings(expired)
+	slices.Sort(expired)
 	return expired, nil
 }

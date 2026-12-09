@@ -14,6 +14,7 @@ import (
 	"github.com/starsrc/bowl/gen/go/compute/v1/computev1connect"
 	storagev1 "github.com/starsrc/bowl/gen/go/storage/v1"
 	"github.com/starsrc/bowl/gen/go/storage/v1/storagev1connect"
+	"github.com/starsrc/bowl/internal/diffpatch"
 	"github.com/starsrc/bowl/internal/rpc"
 )
 
@@ -157,8 +158,8 @@ func newSandboxDiffCmd(rt *cliRuntime, rootOpts *rootOptions) *cobra.Command {
 			if work && autoSeal {
 				return usageExitErr(errors.New("cannot combine --work and --auto-seal"), false)
 			}
-			if len(pathPrefix) > maxDiffPathBytes {
-				return usageExitErr(fmt.Errorf("--path cannot exceed %d bytes", maxDiffPathBytes), false)
+			if len(pathPrefix) > diffpatch.MaxPathBytes {
+				return usageExitErr(fmt.Errorf("--path cannot exceed %d bytes", diffpatch.MaxPathBytes), false)
 			}
 			if strings.ContainsRune(pathPrefix, '\x00') {
 				return usageExitErr(errors.New("--path cannot contain NUL bytes"), false)
@@ -254,7 +255,7 @@ func newSandboxDiffCmd(rt *cliRuntime, rootOpts *rootOptions) *cobra.Command {
 						}
 					}
 					adapter.diskID = tgtSB.GetWorkspaceDiskId()
-					adapter.mode = diffModeBranches
+					adapter.mode = diffpatch.ModeBranches
 					adapter.targetBranch = tgtBranch
 					adapter.sourceBranch = srcBranch
 					resultMeta.TargetSandboxID = targetID
@@ -273,7 +274,7 @@ func newSandboxDiffCmd(rt *cliRuntime, rootOpts *rootOptions) *cobra.Command {
 						return runtimeExitErr(fmt.Errorf("sandbox %q has no attached workspace disk", specArg))
 					}
 					adapter.diskID = sb.GetWorkspaceDiskId()
-					adapter.mode = diffModeWork
+					adapter.mode = diffpatch.ModeWork
 					adapter.branch = resolveSandboxWorkspaceBranch(sb)
 					resultMeta.SandboxID = specArg
 
@@ -321,7 +322,7 @@ func newSandboxDiffCmd(rt *cliRuntime, rootOpts *rootOptions) *cobra.Command {
 						sourceCommitID = headCommit
 					}
 					adapter.diskID = sb.GetWorkspaceDiskId()
-					adapter.mode = diffModeCommits
+					adapter.mode = diffpatch.ModeCommits
 					adapter.baseCommitID = snap.GetWorkspaceCommitId()
 					adapter.sourceCommitID = sourceCommitID
 					resultMeta.SandboxID = specArg

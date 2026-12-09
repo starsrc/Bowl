@@ -133,6 +133,25 @@ tasks:
     cmds:
       - buf lint {{.CLI_ARGS}}
 
+  buf:breaking:
+    desc: "Check Protocol Buffers definitions for breaking changes against a Git ref (BUF_BREAKING_AGAINST=.git#branch=main)"
+    vars:
+      BUF_BREAKING_AGAINST: '{{.BUF_BREAKING_AGAINST | default ".git#branch=main"}}'
+    cmds:
+      - buf breaking --against '{{.BUF_BREAKING_AGAINST}}' {{.CLI_ARGS}}
+
+  buf:check-gen:
+    desc: "Verify gen/ matches buf generate output without modifying the working tree"
+    cmds:
+      - >-
+        sh -c '
+        set -eu;
+        tmp_dir="$(mktemp -d)";
+        trap "rm -rf \"${tmp_dir}\"" EXIT INT TERM;
+        buf generate --output "${tmp_dir}" {{.CLI_ARGS}};
+        diff -ru "{{.GEN_DIR}}" "${tmp_dir}/{{.GEN_DIR}}"
+        '
+
   buf:format:
     desc: "Format Protocol Buffers definitions"
     cmds:
@@ -148,6 +167,13 @@ tasks:
     cmds:
       - go mod tidy {{.CLI_ARGS}}
 
+  tidy:check:
+    desc: "Verify go.mod and go.sum are tidy without modifying the working tree"
+    env:
+      GOWORK: "off"
+    cmds:
+      - go mod tidy -diff {{.CLI_ARGS}}
+
   test:client:
     desc: "Build bowl CLI and run client unit tests inside Linux Docker container"
     deps: [vendor, build:client:test]
@@ -159,7 +185,7 @@ tasks:
         -w /workspace
         -e GOWORK=off
         {{.CLIENT_TEST_IMAGE}}:{{.TAG}}
-        sh -c 'CGO_ENABLED=0 GOOS=linux go build -o /tmp/bowl ./cmd/bowl && /tmp/bowl version && go test -v -count=1 ./cmd/bowl/... ./internal/cli/... ./internal/rpc/... ./internal/version/... ./internal/hostuds/... {{.CLI_ARGS}}'
+        sh -c 'CGO_ENABLED=0 GOOS=linux go build -o /tmp/bowl ./cmd/bowl && /tmp/bowl version && go test -v -count=1 ./cmd/bowl/... ./internal/cli/... ./internal/diffpatch/... ./internal/rpc/... ./internal/version/... ./internal/hostuds/... {{.CLI_ARGS}}'
 
   test:client:e2e:
     desc: "Run co-located host-daemon + Linux FUSE black-box E2E tests inside a single privileged container"
@@ -187,7 +213,7 @@ tasks:
   test:compute:e2e:
     desc: "Run full-stack black-box compute E2E tests (and Linux KVM/Firecracker gated E2E when available)"
     cmds:
-      - go test -race -v -count=1 ./test/e2e/compute/... {{.CLI_ARGS}}
+      - go test -tags=e2e -race -v -count=1 ./test/e2e/compute/... {{.CLI_ARGS}}
 
   test:storage:
     desc: "Run tests for internal/disk, config, storage/hostuds APIs, and bowld"
@@ -244,16 +270,19 @@ tasks:
       - golangci-lint fmt
 
   lint:
-    desc: "Run buf lint/format, Go no-comment check, golangci-lint fmt, and golangci-lint run across the unified module"
+    desc: "Run buf lint/format/breaking, gen/ drift check, go mod tidy check, Go no-comment check, golangci-lint fmt, and golangci-lint run across the unified module"
     cmds:
-      - buf lint
+      - task: buf:lint
       - buf format -d --exit-code
+      - task: buf:breaking
+      - task: buf:check-gen
+      - task: tidy:check
       - ast-grep scan --report-style short -r .githooks/nocomments.yml .
       - golangci-lint fmt --diff
       - golangci-lint run ./internal/... ./cmd/... ./test/e2e/...
       - >-
         sh -c '
-        pkgs="./cmd/... ./internal/cli/... ./internal/rpc/... ./internal/version/... ./internal/hostuds/... ./internal/guestfs/... ./internal/vfs/... ./internal/blk/... ./internal/wschan/... ./internal/bowlvs/... ./internal/egress/... ./test/e2e/fuse/...";
+        pkgs="./cmd/... ./internal/cli/... ./internal/diffpatch/... ./internal/rpc/... ./internal/version/... ./internal/hostuds/... ./internal/guestfs/... ./internal/vfs/... ./internal/blk/... ./internal/wschan/... ./internal/bowlvs/... ./internal/egress/... ./test/e2e/fuse/...";
         GOOS=linux CGO_ENABLED=0 golangci-lint run $pkgs
         '
 

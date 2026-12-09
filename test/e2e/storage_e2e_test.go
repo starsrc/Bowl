@@ -751,7 +751,7 @@ func TestStorageLive_Step28_30_31_MetadataQuotaExt4StatFSInstantUsedBytesAndGC(t
 
 	featWS := testutil.OpenWSChan(ctx, t, diskID, "feat-drop", false, false)
 	createAndWrite(featWS, "feat.bin", oneMiB)
-	assertDiskUsed(oneMiB)
+	assertDiskUsed(oneMiB + metaBytes("feat.bin"))
 
 	require.NoError(t, featWS.Close(ctx))
 

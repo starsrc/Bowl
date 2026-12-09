@@ -434,7 +434,13 @@ func (m *Manager) Mount(ctx context.Context, req MountRequest) (*Mount, error) {
 		srv.Serve()
 	}()
 
-	if waitErr := srv.WaitMount(); waitErr != nil {
+	var waitErr error
+	if _, isRealServer := srv.(*fuse.Server); mountedViaFD && isRealServer {
+		waitErr = waitPinnedMount(mountPoint)
+	} else {
+		waitErr = srv.WaitMount()
+	}
+	if waitErr != nil {
 		if mountedViaFD {
 			unmountFn := unmountMount
 			if m.unmountMount != nil {

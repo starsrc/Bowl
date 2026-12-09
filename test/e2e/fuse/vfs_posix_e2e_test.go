@@ -220,7 +220,7 @@ func TestVFS_PosixDirLinksRenameAndXattr(t *testing.T) {
 	var hardStat unix.Stat_t
 	require.NoError(t, unix.Stat(hardlinkPath, &hardStat))
 	require.Equal(t, origStat.Ino, hardStat.Ino)
-	require.Equal(t, uint64(2), uint64(hardStat.Nlink))
+	require.Equal(t, 2, int(hardStat.Nlink))
 
 	symPath := filepath.Join(mountpoint, "sym.txt")
 	require.NoError(t, os.Symlink("orig.txt", symPath))
@@ -299,10 +299,10 @@ func TestVFS_RenameDirNlinkAndParentCoherence(t *testing.T) {
 	require.NoError(t, os.Mkdir(sameSrc, 0o755))
 	require.NoError(t, os.Mkdir(sameDst, 0o755))
 	require.NoError(t, os.WriteFile(filepath.Join(sameSrc, "keep.txt"), []byte("ok"), 0o644))
-	require.Equal(t, uint64(4), uint64(statOf(sameParent).Nlink))
+	require.Equal(t, 4, int(statOf(sameParent).Nlink))
 
 	require.NoError(t, unix.Rename(sameSrc, sameDst))
-	require.Equal(t, uint64(3), uint64(statOf(sameParent).Nlink), "same-parent dir overwrite must decrement parent nlink")
+	require.Equal(t, 3, int(statOf(sameParent).Nlink), "same-parent dir overwrite must decrement parent nlink")
 	require.Equal(t, statOf(sameParent).Ino, statOf(filepath.Join(sameDst, "..")).Ino)
 	gotKeep, err := os.ReadFile(filepath.Join(sameDst, "keep.txt"))
 	require.NoError(t, err)
@@ -316,12 +316,12 @@ func TestVFS_RenameDirNlinkAndParentCoherence(t *testing.T) {
 	crossDst := filepath.Join(crossNew, "victim")
 	require.NoError(t, os.Mkdir(crossSrc, 0o755))
 	require.NoError(t, os.Mkdir(crossDst, 0o755))
-	require.Equal(t, uint64(3), uint64(statOf(crossOld).Nlink))
-	require.Equal(t, uint64(3), uint64(statOf(crossNew).Nlink))
+	require.Equal(t, 3, int(statOf(crossOld).Nlink))
+	require.Equal(t, 3, int(statOf(crossNew).Nlink))
 
 	require.NoError(t, unix.Rename(crossSrc, crossDst))
-	require.Equal(t, uint64(2), uint64(statOf(crossOld).Nlink), "cross-parent dir overwrite must decrement old parent nlink")
-	require.Equal(t, uint64(3), uint64(statOf(crossNew).Nlink), "cross-parent dir overwrite must keep new parent nlink unchanged")
+	require.Equal(t, 2, int(statOf(crossOld).Nlink), "cross-parent dir overwrite must decrement old parent nlink")
+	require.Equal(t, 3, int(statOf(crossNew).Nlink), "cross-parent dir overwrite must keep new parent nlink unchanged")
 	require.Equal(t, statOf(crossNew).Ino, statOf(filepath.Join(crossDst, "..")).Ino)
 
 	exOld := filepath.Join(mountpoint, "ex-old")
@@ -332,17 +332,17 @@ func TestVFS_RenameDirNlinkAndParentCoherence(t *testing.T) {
 	exB := filepath.Join(exNew, "slot-b")
 	require.NoError(t, os.Mkdir(exA, 0o755))
 	require.NoError(t, os.WriteFile(exB, []byte("file-b"), 0o644))
-	require.Equal(t, uint64(3), uint64(statOf(exOld).Nlink))
-	require.Equal(t, uint64(2), uint64(statOf(exNew).Nlink))
+	require.Equal(t, 3, int(statOf(exOld).Nlink))
+	require.Equal(t, 2, int(statOf(exNew).Nlink))
 
 	require.NoError(t, unix.Renameat2(unix.AT_FDCWD, exA, unix.AT_FDCWD, exB, unix.RENAME_EXCHANGE))
-	require.Equal(t, uint64(2), uint64(statOf(exOld).Nlink), "dir->file cross-parent exchange must decrement old parent nlink")
-	require.Equal(t, uint64(3), uint64(statOf(exNew).Nlink), "dir->file cross-parent exchange must increment new parent nlink")
+	require.Equal(t, 2, int(statOf(exOld).Nlink), "dir->file cross-parent exchange must decrement old parent nlink")
+	require.Equal(t, 3, int(statOf(exNew).Nlink), "dir->file cross-parent exchange must increment new parent nlink")
 	require.Equal(t, statOf(exNew).Ino, statOf(filepath.Join(exB, "..")).Ino)
 
 	require.NoError(t, unix.Renameat2(unix.AT_FDCWD, exA, unix.AT_FDCWD, exB, unix.RENAME_EXCHANGE))
-	require.Equal(t, uint64(3), uint64(statOf(exOld).Nlink), "file->dir cross-parent exchange must restore old parent nlink")
-	require.Equal(t, uint64(2), uint64(statOf(exNew).Nlink), "file->dir cross-parent exchange must restore new parent nlink")
+	require.Equal(t, 3, int(statOf(exOld).Nlink), "file->dir cross-parent exchange must restore old parent nlink")
+	require.Equal(t, 2, int(statOf(exNew).Nlink), "file->dir cross-parent exchange must restore new parent nlink")
 	require.Equal(t, statOf(exOld).Ino, statOf(filepath.Join(exA, "..")).Ino)
 }
 

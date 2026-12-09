@@ -48,7 +48,7 @@
   - 手动全量检查执行 `task lint`（只读，不改写工作区文件），依次运行 `task buf:lint`、`buf format -d --exit-code`、`task buf:breaking`（默认对比 `.git#branch=main`）、只读 `task buf:check-gen`（生成到临时目录并与 `gen/` 执行 `diff -ru`）、`task tidy:check`、`ast-grep`、`golangci-lint fmt --diff` 与宿主机/`GOOS=linux CGO_ENABLED=0` 全模块 `golangci-lint run`（同样启用 `e2e`、`fuse_e2e` 与 `ublk_e2e` build tags）；本地一键格式化执行 `task fmt`（就地运行 `buf format -w` 与 `golangci-lint fmt`）。
 - **GitHub Actions CI 与本地 `task` 对等映射**（所有工作流均设置 `GOWORK=off` 与最小权限 `permissions: { contents: read }`，并在 PR 上自动取消旧运行）：
   - 快速 PR 门禁（`.github/workflows/ci.yml`，在 `push` 到 `main` 与 `pull_request` 触发）：
-    - `lint`：对应 `task lint`（依次执行 `buf lint`、`ast-grep scan --report-style short -r .githooks/nocomments.yml .`、原生与 `GOOS=linux CGO_ENABLED=0` 的 `golangci-lint` v2）。
+    - `lint`：直接执行 `task lint`（依次运行全部 9 项静态检查：`task buf:lint`、`buf format -d --exit-code`、`task buf:breaking`、只读 `task buf:check-gen`（调用 `buf.gen.yaml` 远程插件校验 `gen/` 漂移）、`task tidy:check`、`ast-grep scan --report-style short -r .githooks/nocomments.yml .`、`golangci-lint fmt --diff`、宿主机原生与 `GOOS=linux CGO_ENABLED=0` 全模块 `golangci-lint run ./internal/... ./cmd/... ./test/e2e/...`）；工作流使用 `fetch-depth: 0` 并按触发事件动态传入 `BUF_BREAKING_AGAINST`（PR 对比 `.git#ref=${{ github.event.pull_request.base.sha }}`，`main` 推送存在前驱提交时对比 `.git#ref=${{ github.event.before }}`）。本地复现执行 `task lint`。
     - `unit-test`：对应 `task test` 与 `task test:compute:e2e`（其中硬件依赖的 KVM 测试在标准 runner 上通过 `t.Skipf` 跳过）。
     - `python-bench-test`：对应 `task bench:test`。
     - `build-binaries`：验证 `GOOS=linux CGO_ENABLED=0` 下 `./cmd/bowld`、`./cmd/bowl`、`./cmd/bowl-guest` 静态二进制编译（与 `task test:client:e2e` 内构建步骤一致）。

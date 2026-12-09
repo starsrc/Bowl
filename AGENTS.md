@@ -31,6 +31,7 @@
   - `task test`：运行全部 `internal/...` 与 `cmd/...` 单元测试。
   - `task test:storage`：仅运行 `internal/disk`、`internal/config`、`internal/api` 与 `cmd/bowld` 单元测试。
   - `task test:e2e`：启动 `storage-service`（`bowld`）容器并运行根模块 `test/e2e/` 跨服务集成测试。
+  - `task test:compute:e2e`：运行 `./test/e2e/compute/...` 全栈计算 E2E 测试（默认传递 `-tags=e2e`；部分计算 E2E 测试文件声明了 `//go:build e2e`，本地直接运行 `go test` 时需显式附加 `-tags=e2e`）。
 - **Linux FUSE 客户端测试（Docker 容器内执行）**：
   - `task test:client`：在 `bowl-client-test` Linux 容器内构建 `GOOS=linux CGO_ENABLED=0` 的 `bowl` 二进制并运行 CLI/RPC/hostuds 单元测试。
   - `task test:client:e2e`：在带 `/dev/fuse` 与 `SYS_ADMIN` 权限的测试容器内编译 `bowld`、`bowl`、`bowl-guest` 并运行 `./test/e2e/fuse/...` 黑盒 FUSE 测试。

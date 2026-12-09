@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 提交前静态守门：按暂存区变更按需执行 buf lint 与统一 Go 模块 golangci-lint（只读检查，不改写工作区文件）。
+# 提交前静态守门：按暂存区变更按需执行 buf lint / buf format、Go 无注释检查与统一 Go 模块 golangci-lint fmt / run（只读检查，不改写工作区文件）。
 # 启用：task hooks:install（即 git config core.hooksPath .githooks，主仓与所有 .worktrees 共享）
 
 set -euo pipefail
@@ -85,6 +85,7 @@ if [[ ${run_buf} -eq 1 ]]; then
     exit 1
   fi
   run_step "buf lint" buf lint
+  run_step "buf format" buf format -d --exit-code
 fi
 
 if [[ ${run_nocomments_all} -eq 1 || ${#nocomment_files[@]} -gt 0 ]]; then
@@ -104,6 +105,7 @@ if [[ ${run_core} -eq 1 || ${run_linux} -eq 1 ]]; then
     echo "pre-commit: 未找到 golangci-lint 命令，请先安装 (https://golangci-lint.run/docs/welcome/install/)" >&2
     exit 1
   fi
+  run_step "golangci-lint fmt" golangci-lint fmt --diff
 fi
 
 if [[ ${run_core} -eq 1 ]]; then

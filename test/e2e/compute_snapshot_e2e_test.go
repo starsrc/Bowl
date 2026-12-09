@@ -799,11 +799,11 @@ func TestC6Step46_ComputeSnapshotE2E_FullPipelineZeroESTALEZeroDeadlockAndAtomic
 	t.Cleanup(func() { _ = pager.Close() })
 
 	const baseHVA uint64 = 0x40000000
-	regions, err := uffd.ParseMemoryRegions([]byte(fmt.Sprintf(
+	regions, err := uffd.ParseMemoryRegions(fmt.Appendf(nil,
 		`[{"base_host_virt_addr": %d, "size": %d, "offset": 0, "page_size_kib": 4}]`,
 		baseHVA,
 		3*uffd.DefaultPageSize,
-	)))
+	))
 	require.NoError(t, err)
 
 	childVM, err := driver.Restore(ctx, firecracker.RestoreSpec{

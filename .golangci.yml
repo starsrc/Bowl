@@ -4,6 +4,7 @@ run:
   timeout: 5m
   build-tags:
     - e2e
+    - fuse_e2e
     - ublk_e2e
 
 formatters:

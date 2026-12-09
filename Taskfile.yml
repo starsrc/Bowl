@@ -119,7 +119,7 @@ tasks:
     desc: "Run internal/vfs unit and Linux /dev/fuse integration tests inside privileged test container"
     deps: [vendor, build:client:test]
     cmds:
-      - docker run --rm --device /dev/fuse --cap-add SYS_ADMIN --cap-add LINUX_IMMUTABLE --security-opt apparmor:unconfined -v bowl-go-mod-cache:/go/pkg/mod -v bowl-go-build-cache:/root/.cache/go-build -v "{{.ROOT_DIR | default .TASKFILE_DIR}}":/workspace -w /workspace -e GOWORK=off -e CGO_ENABLED=0 {{.CLIENT_TEST_IMAGE}}:{{.TAG}} go test -v -count=1 ./internal/vfs/... {{.CLI_ARGS}}
+      - docker run --rm --device /dev/fuse --cap-add SYS_ADMIN --cap-add LINUX_IMMUTABLE --security-opt apparmor:unconfined -v bowl-go-mod-cache:/go/pkg/mod -v bowl-go-build-cache:/root/.cache/go-build -v "{{.ROOT_DIR | default .TASKFILE_DIR}}":/workspace -w /workspace -e GOWORK=off -e CGO_ENABLED=0 {{.CLIENT_TEST_IMAGE}}:{{.TAG}} go test -tags=fuse_e2e -v -count=1 ./internal/vfs/... {{.CLI_ARGS}}
 
   test:blk:
     desc: "Run internal/blk unit and Linux io_uring SQE128 tests inside Linux test container"
@@ -185,11 +185,19 @@ tasks:
     cmds:
       - git config core.hooksPath .githooks
 
+  fmt:
+    desc: "Format Protocol Buffers and Go files in place using buf format and golangci-lint fmt"
+    cmds:
+      - buf format -w
+      - golangci-lint fmt
+
   lint:
-    desc: "Run buf lint, Go no-comment check, and golangci-lint across the unified module"
+    desc: "Run buf lint/format, Go no-comment check, golangci-lint fmt, and golangci-lint run across the unified module"
     cmds:
       - buf lint
+      - buf format -d --exit-code
       - ast-grep scan --report-style short -r .githooks/nocomments.yml .
+      - golangci-lint fmt --diff
       - golangci-lint run ./internal/... ./cmd/... ./test/e2e/...
       - GOOS=linux CGO_ENABLED=0 golangci-lint run ./internal/... ./cmd/... ./test/e2e/...
 

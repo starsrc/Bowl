@@ -5,13 +5,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 
 	"connectrpc.com/connect"
 	"github.com/spf13/cobra"
 
 	computev1 "github.com/starsrc/bowl/gen/go/compute/v1"
-	"github.com/starsrc/bowl/internal/rpc"
+	"github.com/starsrc/bowl/gen/go/compute/v1/computev1connect"
 )
 
 type sandboxExecBgJSON struct {
@@ -77,121 +78,112 @@ func newSandboxExecCmd(rt *cliRuntime, rootOpts *rootOptions) *cobra.Command {
 				return usageExitErr(err, false)
 			}
 
-			client, exitCode, err := rt.newComputeClient(rootOpts.endpoint, rootOpts.token)
-			if err != nil {
-				return &cliExitError{code: exitCode, err: err}
-			}
-			defer rpc.CloseComputeIdleConnections(client)
-
-			stream, rpcErr := client.ExecSandbox(context.Background(), connect.NewRequest(&computev1.ExecSandboxRequest{
-				SandboxId:          sandboxID,
-				Command:            command,
-				Env:                env,
-				WorkDir:            workDir,
-				Background:         background,
-				AutoCheckpoint:     autoCheckpoint,
-				AutoCheckpointMode: normalizedMode,
-			}))
-			if rpcErr != nil {
-				return mapComputeRPCError(rpcErr, "bowl sandbox exec transport/rpc error", sandboxID)
-			}
-			defer func() { _ = stream.Close() }()
-
-			var (
-				started   *computev1.ExecStarted
-				exitEv    *computev1.ProcessExit
-				stdoutBuf bytes.Buffer
-				stderrBuf bytes.Buffer
-			)
-
-			stdout := cmd.OutOrStdout()
-			stderr := cmd.ErrOrStderr()
-
-			for stream.Receive() {
-				msg := stream.Msg()
-				switch ev := msg.GetEvent().(type) {
-				case *computev1.ExecSandboxResponse_Started:
-					started = ev.Started
-					if !rootOpts.jsonOut && !background && started != nil && started.GetSnapshotId() != "" {
-						fmt.Fprintf(stderr, "Auto-checkpoint snapshot: %s\n", started.GetSnapshotId())
-					}
-				case *computev1.ExecSandboxResponse_Stdout:
-					if rootOpts.jsonOut {
-						_, _ = stdoutBuf.Write(ev.Stdout)
-					} else if len(ev.Stdout) > 0 {
-						_, _ = stdout.Write(ev.Stdout)
-					}
-				case *computev1.ExecSandboxResponse_Stderr:
-					if rootOpts.jsonOut {
-						_, _ = stderrBuf.Write(ev.Stderr)
-					} else if len(ev.Stderr) > 0 {
-						_, _ = stderr.Write(ev.Stderr)
-					}
-				case *computev1.ExecSandboxResponse_Exit:
-					exitEv = ev.Exit
+			return rt.withComputeClient(rootOpts, func(client computev1connect.ComputeServiceClient) error {
+				stream, rpcErr := client.ExecSandbox(context.Background(), connect.NewRequest(&computev1.ExecSandboxRequest{
+					SandboxId:          sandboxID,
+					Command:            command,
+					Env:                env,
+					WorkDir:            workDir,
+					Background:         background,
+					AutoCheckpoint:     autoCheckpoint,
+					AutoCheckpointMode: normalizedMode,
+				}))
+				if rpcErr != nil {
+					return mapComputeRPCError(rpcErr, "bowl sandbox exec transport/rpc error", sandboxID)
 				}
-			}
+				defer func() { _ = stream.Close() }()
 
-			if streamErr := stream.Err(); streamErr != nil {
-				return mapComputeRPCError(streamErr, "bowl sandbox exec transport/rpc error", sandboxID)
-			}
+				var (
+					started   *computev1.ExecStarted
+					exitEv    *computev1.ProcessExit
+					stdoutBuf bytes.Buffer
+					stderrBuf bytes.Buffer
+				)
 
-			if background {
-				var procID string
-				var pid int32
-				var snapshotID string
-				if started != nil {
-					procID = started.GetProcId()
-					pid = started.GetPid()
-					snapshotID = started.GetSnapshotId()
+				stdout := cmd.OutOrStdout()
+				stderr := cmd.ErrOrStderr()
+
+				for stream.Receive() {
+					msg := stream.Msg()
+					switch ev := msg.GetEvent().(type) {
+					case *computev1.ExecSandboxResponse_Started:
+						started = ev.Started
+						if !rootOpts.jsonOut && !background && started != nil && started.GetSnapshotId() != "" {
+							fmt.Fprintf(stderr, "Auto-checkpoint snapshot: %s\n", started.GetSnapshotId())
+						}
+					case *computev1.ExecSandboxResponse_Stdout:
+						if rootOpts.jsonOut {
+							_, _ = stdoutBuf.Write(ev.Stdout)
+						} else if len(ev.Stdout) > 0 {
+							_, _ = stdout.Write(ev.Stdout)
+						}
+					case *computev1.ExecSandboxResponse_Stderr:
+						if rootOpts.jsonOut {
+							_, _ = stderrBuf.Write(ev.Stderr)
+						} else if len(ev.Stderr) > 0 {
+							_, _ = stderr.Write(ev.Stderr)
+						}
+					case *computev1.ExecSandboxResponse_Exit:
+						exitEv = ev.Exit
+					}
 				}
-				if rootOpts.jsonOut {
-					if code := writeDiskJSON(stdout, stderr, sandboxExecBgJSON{
+
+				if streamErr := stream.Err(); streamErr != nil {
+					return mapComputeRPCError(streamErr, "bowl sandbox exec transport/rpc error", sandboxID)
+				}
+
+				if background {
+					var procID string
+					var pid int32
+					var snapshotID string
+					if started != nil {
+						procID = started.GetProcId()
+						pid = started.GetPid()
+						snapshotID = started.GetSnapshotId()
+					}
+					return writeSandboxOutput(cmd, rootOpts, sandboxExecBgJSON{
 						ProcID:     procID,
 						PID:        pid,
 						SnapshotID: snapshotID,
-					}); code != 0 {
-						return &cliExitError{code: code, silent: true}
-					}
-					return nil
+					}, func(w io.Writer) {
+						if snapshotID != "" {
+							fmt.Fprintf(w, "Started background process %s (pid %d, snapshot %s)\n", procID, pid, snapshotID)
+						} else {
+							fmt.Fprintf(w, "Started background process %s (pid %d)\n", procID, pid)
+						}
+					})
 				}
-				if snapshotID != "" {
-					fmt.Fprintf(stdout, "Started background process %s (pid %d, snapshot %s)\n", procID, pid, snapshotID)
-				} else {
-					fmt.Fprintf(stdout, "Started background process %s (pid %d)\n", procID, pid)
-				}
-				return nil
-			}
 
-			if rootOpts.jsonOut {
-				res := sandboxExecJSON{
-					Stdout: stdoutBuf.String(),
-					Stderr: stderrBuf.String(),
-				}
-				if started != nil {
-					res.ProcID = started.GetProcId()
-					res.PID = started.GetPid()
-					res.SnapshotID = started.GetSnapshotId()
-				}
-				if exitEv != nil {
-					if exitEv.GetProcId() != "" {
-						res.ProcID = exitEv.GetProcId()
+				if rootOpts.jsonOut {
+					res := sandboxExecJSON{
+						Stdout: stdoutBuf.String(),
+						Stderr: stderrBuf.String(),
 					}
-					if exitEv.GetPid() != 0 {
-						res.PID = exitEv.GetPid()
+					if started != nil {
+						res.ProcID = started.GetProcId()
+						res.PID = started.GetPid()
+						res.SnapshotID = started.GetSnapshotId()
 					}
-					res.ExitCode = exitEv.GetExitCode()
-					res.Signal = exitEv.GetSignal()
+					if exitEv != nil {
+						if exitEv.GetProcId() != "" {
+							res.ProcID = exitEv.GetProcId()
+						}
+						if exitEv.GetPid() != 0 {
+							res.PID = exitEv.GetPid()
+						}
+						res.ExitCode = exitEv.GetExitCode()
+						res.Signal = exitEv.GetSignal()
+					}
+					if writeErr := writeSandboxJSON(cmd, res); writeErr != nil {
+						return writeErr
+					}
 				}
-				if code := writeDiskJSON(stdout, stderr, res); code != 0 {
+
+				if code := processExitToExitCode(exitEv); code != 0 {
 					return &cliExitError{code: code, silent: true}
 				}
-			}
-
-			if code := processExitToExitCode(exitEv); code != 0 {
-				return &cliExitError{code: code, silent: true}
-			}
-			return nil
+				return nil
+			})
 		},
 	}
 
@@ -229,49 +221,45 @@ func newSandboxLogsCmd(rt *cliRuntime, rootOpts *rootOptions) *cobra.Command {
 				return usageExitErr(err, false)
 			}
 
-			client, exitCode, err := rt.newComputeClient(rootOpts.endpoint, rootOpts.token)
-			if err != nil {
-				return &cliExitError{code: exitCode, err: err}
-			}
-			defer rpc.CloseComputeIdleConnections(client)
-
-			stream, rpcErr := client.ConnectSandboxProcess(context.Background(), connect.NewRequest(&computev1.ConnectSandboxProcessRequest{
-				SandboxId: sandboxID,
-				ProcId:    procID,
-			}))
-			if rpcErr != nil {
-				return mapLogsRPCError(rpcErr, sandboxID, procID)
-			}
-			defer func() { _ = stream.Close() }()
-
-			var exitEv *computev1.ProcessExit
-			stdout := cmd.OutOrStdout()
-			stderr := cmd.ErrOrStderr()
-
-			for stream.Receive() {
-				msg := stream.Msg()
-				switch ev := msg.GetEvent().(type) {
-				case *computev1.ConnectSandboxProcessResponse_Stdout:
-					if len(ev.Stdout) > 0 {
-						_, _ = stdout.Write(ev.Stdout)
-					}
-				case *computev1.ConnectSandboxProcessResponse_Stderr:
-					if len(ev.Stderr) > 0 {
-						_, _ = stderr.Write(ev.Stderr)
-					}
-				case *computev1.ConnectSandboxProcessResponse_Exit:
-					exitEv = ev.Exit
+			return rt.withComputeClient(rootOpts, func(client computev1connect.ComputeServiceClient) error {
+				stream, rpcErr := client.ConnectSandboxProcess(context.Background(), connect.NewRequest(&computev1.ConnectSandboxProcessRequest{
+					SandboxId: sandboxID,
+					ProcId:    procID,
+				}))
+				if rpcErr != nil {
+					return mapLogsRPCError(rpcErr, sandboxID, procID)
 				}
-			}
+				defer func() { _ = stream.Close() }()
 
-			if streamErr := stream.Err(); streamErr != nil {
-				return mapLogsRPCError(streamErr, sandboxID, procID)
-			}
+				var exitEv *computev1.ProcessExit
+				stdout := cmd.OutOrStdout()
+				stderr := cmd.ErrOrStderr()
 
-			if code := processExitToExitCode(exitEv); code != 0 {
-				return &cliExitError{code: code, silent: true}
-			}
-			return nil
+				for stream.Receive() {
+					msg := stream.Msg()
+					switch ev := msg.GetEvent().(type) {
+					case *computev1.ConnectSandboxProcessResponse_Stdout:
+						if len(ev.Stdout) > 0 {
+							_, _ = stdout.Write(ev.Stdout)
+						}
+					case *computev1.ConnectSandboxProcessResponse_Stderr:
+						if len(ev.Stderr) > 0 {
+							_, _ = stderr.Write(ev.Stderr)
+						}
+					case *computev1.ConnectSandboxProcessResponse_Exit:
+						exitEv = ev.Exit
+					}
+				}
+
+				if streamErr := stream.Err(); streamErr != nil {
+					return mapLogsRPCError(streamErr, sandboxID, procID)
+				}
+
+				if code := processExitToExitCode(exitEv); code != 0 {
+					return &cliExitError{code: code, silent: true}
+				}
+				return nil
+			})
 		},
 	}
 }

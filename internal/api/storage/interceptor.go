@@ -373,13 +373,6 @@ func logSlowStorageRPC(
 	target.LogAttrs(ctx, slog.LevelWarn, "slow storage rpc", attrs...)
 }
 
-func BuildInterceptors(
-	obsCfg ObservabilityConfig,
-	logger *slog.Logger,
-) ([]connect.Interceptor, error) {
-	return buildInterceptors(obsCfg, logger, config.AuthConfig{})
-}
-
 func buildInterceptors(
 	obsCfg ObservabilityConfig,
 	logger *slog.Logger,

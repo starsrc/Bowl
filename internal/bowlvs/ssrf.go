@@ -24,18 +24,6 @@ var defaultSSRFDenyIPv6 = []netip.Prefix{
 	netip.MustParsePrefix("ff00::/8"),
 }
 
-func DefaultSSRFDenyIPv4Prefixes() []netip.Prefix {
-	out := make([]netip.Prefix, len(defaultSSRFDenyIPv4))
-	copy(out, defaultSSRFDenyIPv4)
-	return out
-}
-
-func DefaultSSRFDenyIPv6Prefixes() []netip.Prefix {
-	out := make([]netip.Prefix, len(defaultSSRFDenyIPv6))
-	copy(out, defaultSSRFDenyIPv6)
-	return out
-}
-
 func IsSSRFDenied(addr netip.Addr) bool {
 	if !addr.IsValid() {
 		return true

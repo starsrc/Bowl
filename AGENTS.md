@@ -44,8 +44,8 @@
   - 通过清晰命名、类型与函数拆分表达意图；无法避免的静态检查豁免统一写入 `.golangci.yml`，不得在 Go 源码中写 `//nolint:`。
 - **静态检查、格式化与 Git Hook**：
   - 执行 `task hooks:install` 配置 `git config core.hooksPath .githooks`。
-  - `.githooks/pre-commit` 严格保持离线与只读，按暂存区变更按需执行：`buf lint`、`buf format -d --exit-code`、离线 `buf breaking --against '.git#ref=HEAD'`、只读 `go mod tidy -diff`（`GOWORK=off`）、Go 无注释检查（`ast-grep` 规则 `.githooks/nocomments.yml`）、`golangci-lint fmt --diff` 及对应包的 `golangci-lint run`（覆盖 `./cmd/...` 与 `GOOS=linux CGO_ENABLED=0` 交叉检查）。
-  - 手动全量检查执行 `task lint`（只读，不改写工作区文件），依次运行 `task buf:lint`、`buf format -d --exit-code`、`task buf:breaking`（默认对比 `.git#branch=main`）、只读 `task buf:check-gen`（生成到临时目录并与 `gen/` 执行 `diff -ru`）、`task tidy:check`、`ast-grep`、`golangci-lint fmt --diff` 与 `golangci-lint run`；本地一键格式化执行 `task fmt`（就地运行 `buf format -w` 与 `golangci-lint fmt`）。
+  - `.githooks/pre-commit` 严格保持离线与只读，按暂存区变更按需执行：`buf lint`、`buf format -d --exit-code`、离线 `buf breaking --against '.git#ref=HEAD'`、只读 `go mod tidy -diff`（`GOWORK=off`）、Go 无注释检查（`ast-grep` 规则 `.githooks/nocomments.yml`）、`golangci-lint fmt --diff` 及全模块 `golangci-lint run`（宿主机与 `GOOS=linux CGO_ENABLED=0` 均覆盖 `./internal/... ./cmd/... ./test/e2e/...`，并启用 `.golangci.yml` 中的 `e2e`、`fuse_e2e` 与 `ublk_e2e` build tags）。
+  - 手动全量检查执行 `task lint`（只读，不改写工作区文件），依次运行 `task buf:lint`、`buf format -d --exit-code`、`task buf:breaking`（默认对比 `.git#branch=main`）、只读 `task buf:check-gen`（生成到临时目录并与 `gen/` 执行 `diff -ru`）、`task tidy:check`、`ast-grep`、`golangci-lint fmt --diff` 与宿主机/`GOOS=linux CGO_ENABLED=0` 全模块 `golangci-lint run`（同样启用 `e2e`、`fuse_e2e` 与 `ublk_e2e` build tags）；本地一键格式化执行 `task fmt`（就地运行 `buf format -w` 与 `golangci-lint fmt`）。
 - **GitHub Actions CI 与本地 `task` 对等映射**（所有工作流均设置 `GOWORK=off` 与最小权限 `permissions: { contents: read }`，并在 PR 上自动取消旧运行）：
   - 快速 PR 门禁（`.github/workflows/ci.yml`，在 `push` 到 `main` 与 `pull_request` 触发）：
     - `lint`：对应 `task lint`（依次执行 `buf lint`、`ast-grep scan --report-style short -r .githooks/nocomments.yml .`、原生与 `GOOS=linux CGO_ENABLED=0` 的 `golangci-lint` v2）。

@@ -46,20 +46,9 @@ while IFS= read -r f; do
       run_linux=1
       lint_files+=("${f}")
       ;;
-    go.mod|go.sum|gen/*)
+    go.mod|go.sum|gen/*|*.go)
       run_core=1
       run_linux=1
-      run_tidy=1
-      lint_files+=("${f}")
-      ;;
-    cmd/bowl/*.go|cmd/bowl-guest/*.go|cmd/bowld/*.go|internal/cli/*.go|internal/rpc/*.go|internal/version/*.go|internal/hostuds/*.go|internal/guestfs/*.go|internal/vfs/*.go|internal/blk/*.go|internal/wschan/*.go|internal/fsmodel/*.go|internal/bowlvs/*.go|internal/bowlvs/**/*.go|internal/egress/*.go|internal/egress/**/*.go|test/e2e/fuse/*.go)
-      run_core=1
-      run_linux=1
-      run_tidy=1
-      lint_files+=("${f}")
-      ;;
-    *.go)
-      run_core=1
       run_tidy=1
       lint_files+=("${f}")
       ;;
@@ -143,7 +132,6 @@ if [[ ${run_core} -eq 1 ]]; then
 fi
 
 if [[ ${run_linux} -eq 1 ]]; then
-  linux_pkgs=(./cmd/... ./internal/cli/... ./internal/rpc/... ./internal/version/... ./internal/hostuds/... ./internal/guestfs/... ./internal/vfs/... ./internal/blk/... ./internal/wschan/... ./internal/bowlvs/... ./internal/egress/... ./test/e2e/fuse/...)
   run_step "golangci-lint [linux]" \
-    env GOOS=linux CGO_ENABLED=0 golangci-lint run --allow-serial-runners "${linux_pkgs[@]}"
+    env GOOS=linux CGO_ENABLED=0 golangci-lint run --allow-serial-runners ./internal/... ./cmd/... ./test/e2e/...
 fi

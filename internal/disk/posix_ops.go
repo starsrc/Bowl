@@ -52,92 +52,21 @@ func (d *DiskStore) Mknod(ctx context.Context, branch string, parentIno uint64, 
 		return Inode{}, ErrInvalid
 	}
 	normMode := modeType | (mode & ModePermMask)
-
-	var child Inode
-	err := d.execBranchWrite(ctx, branch, func(batch *pebble.Batch, quota *opQuotaTracker, bm BranchMeta, cursor *branchLayerCursor) error {
-		dk := d.keys
-		parent, err := cursor.getInode(parentIno)
-		if err != nil {
-			return err
-		}
-		if parent.Mode&ModeTypeMask != ModeDir {
-			return ErrNotDir
-		}
-		if parent.Nlink == 0 {
-			return ErrNotFound
-		}
-		if _, entryErr := cursor.getEntry(parentIno, []byte(name)); entryErr == nil {
-			return ErrExist
-		} else if !errors.Is(entryErr, ErrNotFound) {
-			return entryErr
-		}
-
-		charge := entryQuotaBytes(name)
-		if resErr := quota.reserve(charge); resErr != nil {
-			return resErr
-		}
-		if resErr := quota.reserveInodes(1); resErr != nil {
-			return resErr
-		}
-
-		inoNum, err := d.allocIno()
-		if err != nil {
-			return err
-		}
-		childGID := gid
-		if parent.Mode&ModeSetGID != 0 {
-			childGID = parent.GID
-		}
-		var childRdev uint32
-		if modeType == ModeChar || modeType == ModeBlock {
-			childRdev = rdev
-		}
-
-		nowNano := d.now().UnixNano()
-		child = Inode{
-			Ino:        inoNum,
-			ParentIno:  parentIno,
-			Mode:       normMode,
-			Nlink:      1,
-			UID:        uid,
-			GID:        childGID,
-			Rdev:       childRdev,
-			Atime:      nowNano,
-			Mtime:      nowNano,
-			Ctime:      nowNano,
-			Generation: 1,
-			WriteSeq:   1,
-		}
-		parent.Mtime = nowNano
-		parent.Ctime = nowNano
-
-		childRaw, err := EncodeInode(child)
-		if err != nil {
-			return err
-		}
-		parentRaw, err := EncodeInode(parent)
-		if err != nil {
-			return err
-		}
-
-		work := bm.WorkDeltaID
-		if setErr := batch.Set(dk.LayerInodeKey(work, child.Ino), EncodeLiveEnvelope(childRaw), nil); setErr != nil {
-			return setErr
-		}
-		if setErr := batch.Set(dk.LayerInodeKey(work, parent.Ino), EncodeLiveEnvelope(parentRaw), nil); setErr != nil {
-			return setErr
-		}
-		ent := Entry{Ino: child.Ino, Mode: child.Mode}
-		if setErr := batch.Set(dk.LayerEntryKey(work, parentIno, []byte(name)), EncodeLiveEnvelope(EncodeEntry(ent)), nil); setErr != nil {
-			return setErr
-		}
-		bm.WorkOwnedBytes += charge
-		return batch.Set(dk.MetaBranchKey(bm.Name), EncodeBranchMeta(bm), nil)
-	})
-	if err != nil {
-		return Inode{}, err
+	var childRdev uint32
+	if modeType == ModeChar || modeType == ModeBlock {
+		childRdev = rdev
 	}
-	return child, nil
+
+	return d.createChildInode(ctx, branch, childInodeSpec{
+		parentIno: parentIno,
+		name:      name,
+		mode:      normMode,
+		uid:       uid,
+		gid:       gid,
+		nlink:     1,
+		rdev:      childRdev,
+		writeSeq:  1,
+	})
 }
 
 func (d *DiskStore) validateFsyncTarget(ctx context.Context, branch string, ino uint64, wantDir bool) error {

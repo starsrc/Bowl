@@ -2,7 +2,7 @@
 // 1. 容器标准输出日志与 Pebble 落盘事件采集 -> Loki
 // =============================================================================
 discovery.docker "bowl" {
-	host = "unix:///var/run/docker.sock"
+	host = "tcp://docker-socket-proxy:2375"
 }
 
 discovery.relabel "bowl" {
@@ -27,7 +27,7 @@ discovery.relabel "bowl" {
 }
 
 loki.source.docker "bowl" {
-	host       = "unix:///var/run/docker.sock"
+	host       = "tcp://docker-socket-proxy:2375"
 	targets    = discovery.relabel.bowl.output
 	forward_to = [loki.process.bowl.receiver]
 }
@@ -194,9 +194,10 @@ otelcol.exporter.otlp "jaeger" {
 	client {
 		endpoint = "jaeger:4317"
 
+		// Internal OTLP export uses plaintext gRPC over the isolated bowl-net bridge network
+		// (mTLS between internal observability containers is out of scope for single-host Compose).
 		tls {
-			insecure             = true
-			insecure_skip_verify = true
+			insecure = true
 		}
 	}
 }

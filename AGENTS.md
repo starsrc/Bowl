@@ -16,6 +16,9 @@
 - **强制关闭 Workspace**：`Taskfile.yml` 与 `.githooks/pre-commit` 默认设置 `GOWORK=off`，确保主仓与 `.worktrees/*` 构建行为一致，禁止引入或依赖 `go.work` 掩盖模块依赖问题。
 - **Vendor 容器构建**：根目录 `vendor/` 已加入 `.gitignore`，容器构建与测试前由 `task vendor` 自动更新（`go mod vendor`）。修改依赖或 `gen/` 后需同步执行 `task tidy`。
 - **单栈 Compose 约束**：`Taskfile.yml` 固定 `COMPOSE_PROJECT_NAME=bowl`，本机仅运行一套容器栈（默认 `deploy/dev/docker-compose.yaml`）。
+- **构建时版本注入**：`internal/version` 中的 `Version`、`Commit`、`BuildDate` 为包级变量（未注入时默认 `Version=0.1.0`，`Commit`/`BuildDate` 自动回退读取 `runtime/debug.ReadBuildInfo` 中的 VCS 元数据）。本地编译与容器构建均可通过 `-ldflags` / `--build-arg` 注入（保留符号表，不加 `-s -w`）：
+  - 本地编译：`GOWORK=off go build -trimpath -ldflags "-X github.com/starsrc/bowl/internal/version.Version=0.2.0 -X github.com/starsrc/bowl/internal/version.Commit=$(git rev-parse --short HEAD) -X github.com/starsrc/bowl/internal/version.BuildDate=$(date -u +%Y-%m-%dT%H:%M:%SZ)" ./cmd/bowld`（同样适用于 `./cmd/bowl` 与 `./cmd/bowl-guest`）。
+  - 容器构建：`docker build -f deploy/bowld.Dockerfile --build-arg VERSION=0.2.0 --build-arg COMMIT=$(git rev-parse --short HEAD) --build-arg BUILD_DATE=$(date -u +%Y-%m-%dT%H:%M:%SZ) .`。
 
 ## 2. 生成文件禁止手改
 
@@ -28,23 +31,24 @@
 ## 3. 测试与质量守门
 
 - **常规 Go 测试**：
-  - `task test`：运行全部 `internal/...` 与 `cmd/...` 单元测试。
+  - `task test`：运行全部非特权 `internal/...` 与 `cmd/...` 单元测试（跳过需 `fuse_e2e` 构建标签的 Linux `/dev/fuse` 测试）。
   - `task test:storage`：仅运行 `internal/disk`、`internal/config`、`internal/api` 与 `cmd/bowld` 单元测试。
   - `task test:e2e`：启动 `storage-service`（`bowld`）容器并运行根模块 `test/e2e/` 跨服务集成测试。
-- **Linux FUSE 客户端测试（Docker 容器内执行）**：
+- **Linux FUSE 测试（Docker 容器内执行）**：
+  - `task test:vfs`：在带 `/dev/fuse` 与 `SYS_ADMIN` 权限的测试容器内使用 `-tags=fuse_e2e` 运行 `./internal/vfs/...` 单元测试与真实 Linux `/dev/fuse` 集成测试。
   - `task test:client`：在 `bowl-client-test` Linux 容器内构建 `GOOS=linux CGO_ENABLED=0` 的 `bowl` 二进制并运行 CLI/RPC/hostuds 单元测试。
   - `task test:client:e2e`：在带 `/dev/fuse` 与 `SYS_ADMIN` 权限的测试容器内编译 `bowld`、`bowl`、`bowl-guest` 并运行 `./test/e2e/fuse/...` 黑盒 FUSE 测试。
 - **手写 Go 文件零注释约束**：
   - 所有手写 `.go` 文件禁止包含注释（含行注释、块注释与 `//nolint:` 指令），仅允许位于第 1 列的合法 `//go:` 编译器指令（如 `//go:build`，由 `gocheckcompilerdirectives` 校验）。生成文件（带 `// Code generated ... DO NOT EDIT.` 头）自动跳过。
   - 通过清晰命名、类型与函数拆分表达意图；无法避免的静态检查豁免统一写入 `.golangci.yml`，不得在 Go 源码中写 `//nolint:`。
-- **静态检查与 Git Hook**：
+- **静态检查、格式化与 Git Hook**：
   - 执行 `task hooks:install` 配置 `git config core.hooksPath .githooks`。
-  - `.githooks/pre-commit` 按暂存区变更按需执行 `buf lint`、Go 无注释检查（`ast-grep` 规则 `.githooks/nocomments.yml`）及对应包的 `golangci-lint`（覆盖 `./cmd/...` 与 `GOOS=linux CGO_ENABLED=0` 交叉检查）。
-  - 手动全量检查执行 `task lint`。
+  - `.githooks/pre-commit` 按暂存区变更按需执行只读检查：`buf lint`、`buf format -d --exit-code`、Go 无注释检查（`ast-grep` 规则 `.githooks/nocomments.yml`）、`golangci-lint fmt --diff` 及对应包的 `golangci-lint run`（覆盖 `./cmd/...` 与 `GOOS=linux CGO_ENABLED=0` 交叉检查）。
+  - 手动全量检查执行 `task lint`（包含只读格式检查，不改写工作区文件）；本地一键格式化执行 `task fmt`（就地运行 `buf format -w` 与 `golangci-lint fmt`）。
 
 ## 4. 契约同步
 
-- 修改 `proto/` 后须依次执行：`task buf:lint` → `task buf:generate`。
+- 修改 `proto/` 后须依次执行：`task buf:format`（或 `task fmt`）→ `task buf:lint` → `task buf:generate`。
 
 ## 5. 发布构建与本地验证
 
@@ -54,4 +58,3 @@
 - **GitHub Actions 自动发布**：
   - 推送符合 SemVer 规范的标签（`v*.*.*`）将触发 `.github/workflows/release.yml`，自动构建全部归档、生成 `checksums.txt` 与 SLSA 构建来源证明（`actions/attest-build-provenance`）、创建 GitHub Release，并向 `ghcr.io/starsrc/bowl-storage` 推送多架构（`linux/amd64`、`linux/arm64`）容器镜像及其摘要证明。
   - 可通过 `workflow_dispatch` 手动触发 dry-run 验证标签校验与全矩阵交叉编译（不发布 Release 与容器镜像）。
-

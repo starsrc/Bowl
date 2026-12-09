@@ -25,6 +25,7 @@ go.work.sum
 
 # env file
 .env
+deploy/prod/prometheus/bowl-metrics.token
 
 .idea/
 .DS_Store

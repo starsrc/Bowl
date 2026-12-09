@@ -120,6 +120,45 @@ func hostNetlinkAddrOp(msgType uint16, ifIndex uint32, prefix netip.Prefix) erro
 	return errno
 }
 
+func foldIPv4Checksum(sum uint32) uint16 {
+	for sum>>16 != 0 {
+		sum = (sum & 0xffff) + (sum >> 16)
+	}
+	return ^uint16(sum)
+}
+
+func accumulateIPv4ChecksumBytes(sum uint32, b []byte) uint32 {
+	n := len(b)
+	for i := 0; i+1 < n; i += 2 {
+		sum += uint32(binary.BigEndian.Uint16(b[i : i+2]))
+	}
+	if n%2 == 1 {
+		sum += uint32(b[n-1]) << 8
+	}
+	return sum
+}
+
+func ipv4HeaderChecksum(hdr []byte) uint16 {
+	var sum uint32
+	for i := 0; i+1 < len(hdr); i += 2 {
+		if i == 10 {
+			continue
+		}
+		sum += uint32(binary.BigEndian.Uint16(hdr[i : i+2]))
+	}
+	return foldIPv4Checksum(sum)
+}
+
+func ipv4TransportChecksum(src, dst [4]byte, proto uint8, payload []byte) uint16 {
+	var sum uint32
+	sum = accumulateIPv4ChecksumBytes(sum, src[:])
+	sum = accumulateIPv4ChecksumBytes(sum, dst[:])
+	sum += uint32(proto)
+	sum += uint32(len(payload))
+	sum = accumulateIPv4ChecksumBytes(sum, payload)
+	return foldIPv4Checksum(sum)
+}
+
 func buildGuestIPv4TCPFrame(srcMAC, dstMAC [6]byte, srcIP, dstIP netip.Addr, srcPort, dstPort uint16, seq, ack uint32, flags byte, payload []byte) []byte {
 	tcpLen := 20 + len(payload)
 	ipLen := 20 + tcpLen
@@ -138,7 +177,7 @@ func buildGuestIPv4TCPFrame(srcMAC, dstMAC [6]byte, srcIP, dstIP netip.Addr, src
 	d4 := dstIP.As4()
 	copy(ip[12:16], s4[:])
 	copy(ip[16:20], d4[:])
-	binary.BigEndian.PutUint16(ip[10:12], bowlvs.IPv4HeaderChecksum(ip))
+	binary.BigEndian.PutUint16(ip[10:12], ipv4HeaderChecksum(ip))
 
 	tcp := frame[34:]
 	binary.BigEndian.PutUint16(tcp[0:2], srcPort)
@@ -149,7 +188,7 @@ func buildGuestIPv4TCPFrame(srcMAC, dstMAC [6]byte, srcIP, dstIP netip.Addr, src
 	tcp[13] = flags
 	binary.BigEndian.PutUint16(tcp[14:16], 65535)
 	copy(tcp[20:], payload)
-	binary.BigEndian.PutUint16(tcp[16:18], bowlvs.TransportChecksumV4(s4, d4, 6, tcp))
+	binary.BigEndian.PutUint16(tcp[16:18], ipv4TransportChecksum(s4, d4, 6, tcp))
 	return frame
 }
 
@@ -171,14 +210,14 @@ func buildGuestIPv4UDPFrame(srcMAC, dstMAC [6]byte, srcIP, dstIP netip.Addr, src
 	d4 := dstIP.As4()
 	copy(ip[12:16], s4[:])
 	copy(ip[16:20], d4[:])
-	binary.BigEndian.PutUint16(ip[10:12], bowlvs.IPv4HeaderChecksum(ip))
+	binary.BigEndian.PutUint16(ip[10:12], ipv4HeaderChecksum(ip))
 
 	udp := frame[34:]
 	binary.BigEndian.PutUint16(udp[0:2], srcPort)
 	binary.BigEndian.PutUint16(udp[2:4], dstPort)
 	binary.BigEndian.PutUint16(udp[4:6], uint16(udpLen))
 	copy(udp[8:], payload)
-	csum := bowlvs.TransportChecksumV4(s4, d4, 17, udp)
+	csum := ipv4TransportChecksum(s4, d4, 17, udp)
 	if csum == 0 {
 		csum = 0xFFFF
 	}

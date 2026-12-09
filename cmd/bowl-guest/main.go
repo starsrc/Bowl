@@ -16,6 +16,7 @@ import (
 	"github.com/starsrc/bowl/internal/guestagent"
 	"github.com/starsrc/bowl/internal/guestfs"
 	"github.com/starsrc/bowl/internal/guestproto"
+	"github.com/starsrc/bowl/internal/version"
 )
 
 type mountRunnerFunc func(ctx context.Context, cfg guestfs.Config, stderr io.Writer) error
@@ -33,6 +34,11 @@ const usageText = `Usage: bowl-guest <subcommand> [flags]
 Subcommands:
   mount-fs    Mount a Bowl workspace inside the guest via FUSE
   init        Run the Bowl guest PID 1 agent runtime
+  version     Print guest agent version information
+
+Flags:
+  -v, --version  Print guest agent version information
+  -h, --help     Show this help message
 
 Run 'bowl-guest mount-fs --help' or 'bowl-guest init --help' for options.
 `
@@ -81,6 +87,13 @@ func runMainWithDeps(
 	switch {
 	case first == "-h" || first == "--help":
 		_, _ = io.WriteString(stdout, usageText)
+		return 0
+	case first == "version" || first == "-v" || first == "--version":
+		if len(args) > 1 {
+			fmt.Fprintf(stderr, "bowl-guest: unexpected argument %q\n\n%s", args[1], usageText)
+			return 2
+		}
+		fmt.Fprintln(stdout, version.Format("bowl-guest"))
 		return 0
 	case first == "init":
 		return dispatchInit(args[1:], stderr, runInit)

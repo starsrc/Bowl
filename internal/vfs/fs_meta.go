@@ -1,6 +1,7 @@
 package vfs
 
 import (
+	"context"
 	"syscall"
 	"time"
 
@@ -221,9 +222,17 @@ func (fs *RawFS) SetAttr(cancel <-chan struct{}, input *fuse.SetAttrIn, out *fus
 	return fuse.OK
 }
 
-func (fs *RawFS) Mkdir(cancel <-chan struct{}, input *fuse.MkdirIn, name string, out *fuse.EntryOut) (status fuse.Status) {
+func (fs *RawFS) createEntry(
+	cancel <-chan struct{},
+	op opKind,
+	parent uint64,
+	name string,
+	oldNodeID uint64,
+	out *fuse.EntryOut,
+	fn func(context.Context, Backend) (fsmodel.Inode, error),
+) (status fuse.Status) {
 	start := time.Now()
-	defer func() { fs.stats.record(opMkdir, start, status, 0) }()
+	defer func() { fs.stats.record(op, start, status, 0) }()
 
 	if status = fs.beginOp(cancel); status != fuse.OK {
 		return status
@@ -233,17 +242,22 @@ func (fs *RawFS) Mkdir(cancel <-chan struct{}, input *fuse.MkdirIn, name string,
 	if status = fs.checkWritable(); status != fuse.OK {
 		return status
 	}
-	if fs.isVirtualStatsName(input.NodeId, name) {
+	if (oldNodeID != 0 && fs.isVirtualStatsIno(oldNodeID)) || fs.isVirtualStatsName(parent, name) {
 		return fuse.EACCES
 	}
-	if fs.isVirtualStatsIno(input.NodeId) {
+	if fs.isVirtualStatsIno(parent) {
 		return fuse.Status(syscall.ENOTDIR)
+	}
+
+	if oldNodeID != 0 {
+		unlock := fs.inodeLocks.lock(oldNodeID)
+		defer unlock()
 	}
 
 	ctx := fs.writeContext()
 	var inode fsmodel.Inode
 	status = fs.withBackend(func(b Backend) error {
-		got, err := b.Mkdir(ctx, input.NodeId, name, input.Mode&0o7777, input.Uid, input.Gid)
+		got, err := fn(ctx, b)
 		if err != nil {
 			return err
 		}
@@ -253,83 +267,30 @@ func (fs *RawFS) Mkdir(cancel <-chan struct{}, input *fuse.MkdirIn, name string,
 	if status != fuse.OK {
 		return status
 	}
-	fs.trackCachedEntry(input.NodeId, name, inode.Ino)
+	if oldNodeID != 0 {
+		fs.handles.clearOrphan(oldNodeID)
+	}
+	fs.trackCachedEntry(parent, name, inode.Ino)
 	fs.fillEntryOut(out, inode)
 	return fuse.OK
 }
 
-func (fs *RawFS) Mknod(cancel <-chan struct{}, input *fuse.MknodIn, name string, out *fuse.EntryOut) (status fuse.Status) {
-	start := time.Now()
-	defer func() { fs.stats.record(opMknod, start, status, 0) }()
-
-	if status = fs.beginOp(cancel); status != fuse.OK {
-		return status
-	}
-	defer fs.endOp()
-
-	if status = fs.checkWritable(); status != fuse.OK {
-		return status
-	}
-	if fs.isVirtualStatsName(input.NodeId, name) {
-		return fuse.EACCES
-	}
-	if fs.isVirtualStatsIno(input.NodeId) {
-		return fuse.Status(syscall.ENOTDIR)
-	}
-
-	ctx := fs.writeContext()
-	var inode fsmodel.Inode
-	status = fs.withBackend(func(b Backend) error {
-		got, err := b.Mknod(ctx, input.NodeId, name, input.Mode&0o177777, input.Uid, input.Gid, input.Rdev)
-		if err != nil {
-			return err
-		}
-		inode = got
-		return nil
+func (fs *RawFS) Mkdir(cancel <-chan struct{}, input *fuse.MkdirIn, name string, out *fuse.EntryOut) fuse.Status {
+	return fs.createEntry(cancel, opMkdir, input.NodeId, name, 0, out, func(ctx context.Context, b Backend) (fsmodel.Inode, error) {
+		return b.Mkdir(ctx, input.NodeId, name, input.Mode&0o7777, input.Uid, input.Gid)
 	})
-	if status != fuse.OK {
-		return status
-	}
-	fs.trackCachedEntry(input.NodeId, name, inode.Ino)
-	fs.fillEntryOut(out, inode)
-	return fuse.OK
 }
 
-func (fs *RawFS) Symlink(cancel <-chan struct{}, header *fuse.InHeader, pointedTo, linkName string, out *fuse.EntryOut) (status fuse.Status) {
-	start := time.Now()
-	defer func() { fs.stats.record(opSymlink, start, status, 0) }()
-
-	if status = fs.beginOp(cancel); status != fuse.OK {
-		return status
-	}
-	defer fs.endOp()
-
-	if status = fs.checkWritable(); status != fuse.OK {
-		return status
-	}
-	if fs.isVirtualStatsName(header.NodeId, linkName) {
-		return fuse.EACCES
-	}
-	if fs.isVirtualStatsIno(header.NodeId) {
-		return fuse.Status(syscall.ENOTDIR)
-	}
-
-	ctx := fs.writeContext()
-	var inode fsmodel.Inode
-	status = fs.withBackend(func(b Backend) error {
-		got, err := b.Symlink(ctx, header.NodeId, linkName, pointedTo, header.Uid, header.Gid)
-		if err != nil {
-			return err
-		}
-		inode = got
-		return nil
+func (fs *RawFS) Mknod(cancel <-chan struct{}, input *fuse.MknodIn, name string, out *fuse.EntryOut) fuse.Status {
+	return fs.createEntry(cancel, opMknod, input.NodeId, name, 0, out, func(ctx context.Context, b Backend) (fsmodel.Inode, error) {
+		return b.Mknod(ctx, input.NodeId, name, input.Mode&0o177777, input.Uid, input.Gid, input.Rdev)
 	})
-	if status != fuse.OK {
-		return status
-	}
-	fs.trackCachedEntry(header.NodeId, linkName, inode.Ino)
-	fs.fillEntryOut(out, inode)
-	return fuse.OK
+}
+
+func (fs *RawFS) Symlink(cancel <-chan struct{}, header *fuse.InHeader, pointedTo, linkName string, out *fuse.EntryOut) fuse.Status {
+	return fs.createEntry(cancel, opSymlink, header.NodeId, linkName, 0, out, func(ctx context.Context, b Backend) (fsmodel.Inode, error) {
+		return b.Symlink(ctx, header.NodeId, linkName, pointedTo, header.Uid, header.Gid)
+	})
 }
 
 func (fs *RawFS) Readlink(cancel <-chan struct{}, header *fuse.InHeader) (target []byte, status fuse.Status) {
@@ -361,45 +322,10 @@ func (fs *RawFS) Readlink(cancel <-chan struct{}, header *fuse.InHeader) (target
 	return target, fuse.OK
 }
 
-func (fs *RawFS) Link(cancel <-chan struct{}, input *fuse.LinkIn, filename string, out *fuse.EntryOut) (status fuse.Status) {
-	start := time.Now()
-	defer func() { fs.stats.record(opLink, start, status, 0) }()
-
-	if status = fs.beginOp(cancel); status != fuse.OK {
-		return status
-	}
-	defer fs.endOp()
-
-	if status = fs.checkWritable(); status != fuse.OK {
-		return status
-	}
-	if fs.isVirtualStatsIno(input.Oldnodeid) || fs.isVirtualStatsName(input.NodeId, filename) {
-		return fuse.EACCES
-	}
-	if fs.isVirtualStatsIno(input.NodeId) {
-		return fuse.Status(syscall.ENOTDIR)
-	}
-
-	unlock := fs.inodeLocks.lock(input.Oldnodeid)
-	defer unlock()
-
-	ctx := fs.writeContext()
-	var inode fsmodel.Inode
-	status = fs.withBackend(func(b Backend) error {
-		got, err := b.Link(ctx, input.Oldnodeid, input.NodeId, filename)
-		if err != nil {
-			return err
-		}
-		inode = got
-		return nil
+func (fs *RawFS) Link(cancel <-chan struct{}, input *fuse.LinkIn, filename string, out *fuse.EntryOut) fuse.Status {
+	return fs.createEntry(cancel, opLink, input.NodeId, filename, input.Oldnodeid, out, func(ctx context.Context, b Backend) (fsmodel.Inode, error) {
+		return b.Link(ctx, input.Oldnodeid, input.NodeId, filename)
 	})
-	if status != fuse.OK {
-		return status
-	}
-	fs.handles.clearOrphan(input.Oldnodeid)
-	fs.trackCachedEntry(input.NodeId, filename, inode.Ino)
-	fs.fillEntryOut(out, inode)
-	return fuse.OK
 }
 
 func (fs *RawFS) Unlink(cancel <-chan struct{}, header *fuse.InHeader, name string) (status fuse.Status) {

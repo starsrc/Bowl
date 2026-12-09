@@ -308,10 +308,6 @@ func rpcStatusCode(err error) string {
 	return connect.CodeOf(err).String()
 }
 
-func NewRetryInterceptor(cfg RetryConfig) connect.UnaryInterceptorFunc {
-	return newRetryInterceptor(cfg, nil, nil, realClock{})
-}
-
 func newRetryInterceptor(cfg RetryConfig, logger *slog.Logger, metrics *Metrics, clk rpcClock) connect.UnaryInterceptorFunc {
 	if clk == nil {
 		clk = realClock{}

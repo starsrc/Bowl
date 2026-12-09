@@ -2,6 +2,7 @@ package disk
 
 import (
 	"bytes"
+	"cmp"
 	"container/heap"
 	"context"
 	"encoding/binary"
@@ -9,7 +10,6 @@ import (
 	"io"
 	"math"
 	"slices"
-	"sort"
 	"strings"
 
 	"github.com/cockroachdb/pebble/v2"
@@ -350,7 +350,12 @@ func overlayScanFirstWins[K comparable](
 				continue
 			}
 			seen[k] = struct{}{}
-			if visitErr := visit(i, k, iter.Value()); visitErr != nil {
+			val, valErr := iter.ValueAndErr()
+			if valErr != nil {
+				_ = iter.Close()
+				return valErr
+			}
+			if visitErr := visit(i, k, val); visitErr != nil {
 				_ = iter.Close()
 				return visitErr
 			}
@@ -398,8 +403,8 @@ func overlayReadDir(r pebbleReader, dk diskKeys, layers []uuid.UUID, parent uint
 	if err != nil {
 		return nil, err
 	}
-	sort.Slice(entries, func(i, j int) bool {
-		return entries[i].Name < entries[j].Name
+	slices.SortFunc(entries, func(a, b DirEntry) int {
+		return cmp.Compare(a.Name, b.Name)
 	})
 	return entries, nil
 }
@@ -432,7 +437,7 @@ func overlayListXattr(r pebbleReader, dk diskKeys, layers []uuid.UUID, ino uint6
 	if err != nil {
 		return nil, err
 	}
-	sort.Strings(names)
+	slices.Sort(names)
 	return names, nil
 }
 
@@ -903,8 +908,8 @@ type dirMergeHeap []*dirMergeItem
 func (h dirMergeHeap) Len() int { return len(h) }
 
 func (h dirMergeHeap) Less(i, j int) bool {
-	if cmp := bytes.Compare(h[i].name, h[j].name); cmp != 0 {
-		return cmp < 0
+	if order := bytes.Compare(h[i].name, h[j].name); order != 0 {
+		return order < 0
 	}
 	return h[i].layerIdx < h[j].layerIdx
 }
@@ -1096,7 +1101,11 @@ func resolveDirBatchInodes(
 				continue
 			}
 
-			tag, payload, decErr := DecodeEnvelope(iter.Value())
+			val, valErr := iter.ValueAndErr()
+			if valErr != nil {
+				return valErr
+			}
+			tag, payload, decErr := DecodeEnvelope(val)
 			if decErr != nil {
 				return decErr
 			}
@@ -1230,7 +1239,11 @@ func (d *DiskStore) ReadDirPlusAfter(ctx context.Context, branch string, parentI
 		for len(h) > 0 && len(pending) < need {
 			top := h[0]
 			curName := string(top.name)
-			tag, payload, envErr := DecodeEnvelope(top.iter.Value())
+			val, valErr := top.iter.ValueAndErr()
+			if valErr != nil {
+				return nil, valErr
+			}
+			tag, payload, envErr := DecodeEnvelope(val)
 			if envErr != nil {
 				return nil, envErr
 			}

@@ -179,8 +179,13 @@ func (c *pebbleCatalog) LoadAll() (map[uuid.UUID]catalogRecord, error) {
 			_ = iter.Close()
 			return nil, keyErr
 		}
+		val, valErr := iter.ValueAndErr()
+		if valErr != nil {
+			_ = iter.Close()
+			return nil, valErr
+		}
 		var rec catalogRecord
-		if decErr := json.Unmarshal(iter.Value(), &rec); decErr != nil {
+		if decErr := json.Unmarshal(val, &rec); decErr != nil {
 			_ = iter.Close()
 			return nil, decErr
 		}
@@ -416,8 +421,13 @@ func (c *pebbleCatalog) LoadAllSharedPackMeta() (map[uuid.UUID]sharedPackMeta, e
 			_ = iter.Close()
 			return nil, keyErr
 		}
+		val, valErr := iter.ValueAndErr()
+		if valErr != nil {
+			_ = iter.Close()
+			return nil, valErr
+		}
 		var meta sharedPackMeta
-		if decErr := json.Unmarshal(iter.Value(), &meta); decErr != nil {
+		if decErr := json.Unmarshal(val, &meta); decErr != nil {
 			_ = iter.Close()
 			return nil, decErr
 		}

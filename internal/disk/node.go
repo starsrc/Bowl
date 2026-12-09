@@ -2487,7 +2487,12 @@ func (n *NodeStore) ListCommits(ctx context.Context, q ListCommitsQuery) (ListCo
 		commits := make([]CommitMeta, 0, min(int(limit), 64))
 		hasMore := false
 		for ; valid; valid = iter.Prev() {
-			cmt, decErr := DecodeCommitMeta(iter.Value())
+			val, valErr := iter.ValueAndErr()
+			if valErr != nil {
+				_ = iter.Close()
+				return valErr
+			}
+			cmt, decErr := DecodeCommitMeta(val)
 			if decErr != nil {
 				_ = iter.Close()
 				return decErr

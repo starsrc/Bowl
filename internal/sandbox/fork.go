@@ -82,7 +82,6 @@ func (m *Manager) restoreSandboxFromSnapshot(
 	}
 	defer zeroizeBoundSecrets(boundSecrets)
 	mitmEnabled := rec.MITMEnabled || m.opts.MITMEnabled || len(boundSecrets) > 0
-	traceEnabled := rec.TraceEnabled || m.opts.TraceEnabled
 
 	var (
 		rollbacks             []func(context.Context) error
@@ -471,17 +470,13 @@ func (m *Manager) restoreSandboxFromSnapshot(
 		rootfsDiskID:      rec.RootFSDiskID,
 		rootfsBranch:      rec.RootFSBranch,
 		jailerUID:         runningRec.JailerUID,
-		jailerGID:         runningRec.JailerGID,
 		vcpus:             vcpus,
 		memSizeMiB:        memMiB,
 		networkMode:       netMode,
 		egressPolicy:      netPolicy.Clone(),
 		networkAlloc:      netAlloc,
-		secretNames:       secretNames,
 		secretEnv:         secretEnv,
 		hitlRules:         hitlRules,
-		mitmEnabled:       mitmEnabled,
-		traceEnabled:      traceEnabled,
 		blkDev:            blkDev,
 		pager:             activePager,
 		pinnedSnapshots:   pinnedIDs,

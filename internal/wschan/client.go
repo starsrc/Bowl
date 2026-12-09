@@ -284,8 +284,6 @@ type Client struct {
 	fenceErr  error
 
 	mountMu  sync.RWMutex
-	mounted  bool
-	mountRes fsmodel.MountBranchResult
 	leaseTTL time.Duration
 
 	closeOnce sync.Once
@@ -447,10 +445,6 @@ func (c *Client) IsReconnecting() bool {
 	return r
 }
 
-func (c *Client) SessionState() vfs.SessionState {
-	return c.session.Load()
-}
-
 func (c *Client) Close() error {
 	var closeErr error
 	c.closeOnce.Do(func() {
@@ -559,8 +553,6 @@ func (c *Client) call(ctx context.Context, op uint8, segs [][]byte, highPri bool
 func (c *Client) recordMountResult(res fsmodel.MountBranchResult, leaseTTLNs int64) {
 	mountID, _ := uuid.Parse(res.Mount.ID)
 	c.mountMu.Lock()
-	c.mounted = true
-	c.mountRes = res
 	c.leaseTTL = time.Duration(leaseTTLNs)
 	c.mountMu.Unlock()
 	c.session.Update(res.Mount.BranchName, res.Mount.WriterEpoch, mountID)

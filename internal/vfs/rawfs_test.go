@@ -590,3 +590,77 @@ func TestRawFS_GivenOpenDirRemovedByRmdir_WhenGetAttrCalled_ThenReturnsZeroNlink
 	st = env.fs.GetAttr(nil, &fuse.GetAttrIn{InHeader: fuse.InHeader{NodeId: dirOut.NodeId}}, &attrOut)
 	require.Equal(t, fuse.ENOENT, st)
 }
+
+func TestRawFS_GivenVirtualStatsEnabled_WhenCreateEntryTargetsStats_ThenReturnsGuardErrorsAndRecordsStats(t *testing.T) {
+	env := newTestVFSEnv(t, nil)
+
+	var fileOut fuse.CreateOut
+	st := env.fs.Create(nil, &fuse.CreateIn{
+		InHeader: fuse.InHeader{NodeId: fuse.FUSE_ROOT_ID},
+		Flags:    uint32(syscall.O_RDWR | syscall.O_CREAT),
+		Mode:     syscall.S_IFREG | 0o644,
+	}, "target.txt", &fileOut)
+	require.Equal(t, fuse.OK, st)
+	env.fs.Release(nil, &fuse.ReleaseIn{InHeader: fuse.InHeader{NodeId: fileOut.NodeId}, Fh: fileOut.Fh})
+
+	var entryOut fuse.EntryOut
+
+	st = env.fs.Mkdir(nil, &fuse.MkdirIn{
+		InHeader: fuse.InHeader{NodeId: fuse.FUSE_ROOT_ID},
+		Mode:     0o755,
+	}, ".stats", &entryOut)
+	require.Equal(t, fuse.EACCES, st)
+
+	st = env.fs.Mkdir(nil, &fuse.MkdirIn{
+		InHeader: fuse.InHeader{NodeId: VirtualStatsIno},
+		Mode:     0o755,
+	}, "sub", &entryOut)
+	require.Equal(t, fuse.Status(syscall.ENOTDIR), st)
+
+	st = env.fs.Mknod(nil, &fuse.MknodIn{
+		InHeader: fuse.InHeader{NodeId: fuse.FUSE_ROOT_ID},
+		Mode:     syscall.S_IFIFO | 0o644,
+	}, ".stats", &entryOut)
+	require.Equal(t, fuse.EACCES, st)
+
+	st = env.fs.Mknod(nil, &fuse.MknodIn{
+		InHeader: fuse.InHeader{NodeId: VirtualStatsIno},
+		Mode:     syscall.S_IFIFO | 0o644,
+	}, "pipe", &entryOut)
+	require.Equal(t, fuse.Status(syscall.ENOTDIR), st)
+
+	st = env.fs.Symlink(nil, &fuse.InHeader{NodeId: fuse.FUSE_ROOT_ID}, "/target", ".stats", &entryOut)
+	require.Equal(t, fuse.EACCES, st)
+
+	st = env.fs.Symlink(nil, &fuse.InHeader{NodeId: VirtualStatsIno}, "/target", "sym", &entryOut)
+	require.Equal(t, fuse.Status(syscall.ENOTDIR), st)
+
+	st = env.fs.Link(nil, &fuse.LinkIn{
+		InHeader:  fuse.InHeader{NodeId: fuse.FUSE_ROOT_ID},
+		Oldnodeid: fileOut.NodeId,
+	}, ".stats", &entryOut)
+	require.Equal(t, fuse.EACCES, st)
+
+	st = env.fs.Link(nil, &fuse.LinkIn{
+		InHeader:  fuse.InHeader{NodeId: VirtualStatsIno},
+		Oldnodeid: fileOut.NodeId,
+	}, "hard", &entryOut)
+	require.Equal(t, fuse.Status(syscall.ENOTDIR), st)
+
+	st = env.fs.Link(nil, &fuse.LinkIn{
+		InHeader:  fuse.InHeader{NodeId: fuse.FUSE_ROOT_ID},
+		Oldnodeid: VirtualStatsIno,
+	}, "stats-link", &entryOut)
+	require.Equal(t, fuse.EACCES, st)
+
+	st = env.fs.Link(nil, &fuse.LinkIn{
+		InHeader:  fuse.InHeader{NodeId: VirtualStatsIno},
+		Oldnodeid: VirtualStatsIno,
+	}, "stats-link-under-stats", &entryOut)
+	require.Equal(t, fuse.EACCES, st)
+
+	require.Equal(t, uint64(2), env.fs.stats.ops[opMkdir].errors.Load())
+	require.Equal(t, uint64(2), env.fs.stats.ops[opMknod].errors.Load())
+	require.Equal(t, uint64(2), env.fs.stats.ops[opSymlink].errors.Load())
+	require.Equal(t, uint64(4), env.fs.stats.ops[opLink].errors.Load())
+}

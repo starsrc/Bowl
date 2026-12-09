@@ -225,6 +225,19 @@ func (b *BranchBackend) Fallocate(ctx context.Context, ino, offset, length uint6
 	})
 }
 
+func (b *BranchBackend) ReadDirAfter(ctx context.Context, parentIno uint64, startAfterName string, limit uint32) ([]DirEntry, error) {
+	var entries []DirEntry
+	err := b.withDisk(ctx, func(ds *DiskStore) error {
+		got, opErr := ds.ReadDirAfter(ctx, b.branch, parentIno, startAfterName, limit)
+		if opErr != nil {
+			return opErr
+		}
+		entries = got
+		return nil
+	})
+	return entries, err
+}
+
 func (b *BranchBackend) ReadDirPlusAfter(ctx context.Context, parentIno uint64, startAfterName string, limit uint32) ([]DirEntryPlus, error) {
 	var entries []DirEntryPlus
 	err := b.withDisk(ctx, func(ds *DiskStore) error {

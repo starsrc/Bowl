@@ -1125,6 +1125,159 @@ func resolveDirBatchInodes(
 	return nil
 }
 
+func openDirMergeHeap(
+	snap *pebble.Snapshot,
+	dk diskKeys,
+	layers []uuid.UUID,
+	parentIno uint64,
+	startAfterName string,
+) (h dirMergeHeap, iters []*pebble.Iterator, retErr error) {
+	iters = make([]*pebble.Iterator, 0, len(layers))
+	var seekSuffix []byte
+	if startAfterName != "" {
+		seekSuffix = make([]byte, len(startAfterName)+1)
+		copy(seekSuffix, startAfterName)
+	}
+
+	h = make(dirMergeHeap, 0, len(layers))
+	for i, layerID := range layers {
+		prefix := dk.LayerEntryPrefix(layerID, parentIno)
+		iter, iterErr := snap.NewIter(&pebble.IterOptions{
+			LowerBound: prefix,
+			UpperBound: PrefixUpperBound(prefix),
+		})
+		if iterErr != nil {
+			for _, opened := range iters {
+				_ = opened.Close()
+			}
+			return nil, nil, iterErr
+		}
+		iters = append(iters, iter)
+
+		var valid bool
+		if len(seekSuffix) == 0 {
+			valid = iter.First()
+		} else {
+			valid = iter.SeekGE(dk.LayerEntryKey(layerID, parentIno, seekSuffix))
+		}
+		if !valid {
+			if iterErr := iter.Error(); iterErr != nil {
+				for _, opened := range iters {
+					_ = opened.Close()
+				}
+				return nil, nil, iterErr
+			}
+			continue
+		}
+		name, keyErr := extractLayerEntryName(iter.Key())
+		if keyErr != nil {
+			for _, opened := range iters {
+				_ = opened.Close()
+			}
+			return nil, nil, keyErr
+		}
+		h = append(h, &dirMergeItem{
+			layerIdx: i,
+			iter:     iter,
+			name:     name,
+		})
+	}
+	heap.Init(&h)
+	return h, iters, nil
+}
+
+func (d *DiskStore) ReadDirAfter(ctx context.Context, branch string, parentIno uint64, startAfterName string, limit uint32) (entries []DirEntry, retErr error) {
+	if d.closing.Load() {
+		return nil, ErrClosed
+	}
+	if err := d.requireWorkspace("ReadDirAfter"); err != nil {
+		return nil, err
+	}
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+	}
+	if parentIno == 0 || parentIno > math.MaxInt64 || limit == 0 {
+		return nil, ErrInvalid
+	}
+	if limit > MaxReadDirAfterLimit {
+		limit = MaxReadDirAfterLimit
+	}
+
+	snap, snapGen := d.newReadSnapshot()
+	defer func() {
+		if closeErr := snap.Close(); closeErr != nil && retErr == nil {
+			retErr = closeErr
+		}
+	}()
+
+	dk := d.keys
+	_, layers, err := d.resolveBranchLayersWithGen(snap, branch, snapGen)
+	if err != nil {
+		return nil, err
+	}
+	var inodeKeyBuf [LayerInodeKeyLen]byte
+	initLayerInodeKeyBuf(&inodeKeyBuf)
+	dir, err := overlayGetInodeWithBuf(snap, layers, parentIno, &inodeKeyBuf)
+	if err != nil {
+		return nil, err
+	}
+	if dir.Mode&ModeTypeMask != ModeDir {
+		return nil, ErrNotDir
+	}
+	if dir.Nlink == 0 {
+		return []DirEntry{}, nil
+	}
+
+	h, iters, err := openDirMergeHeap(snap, dk, layers, parentIno, startAfterName)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		for _, it := range iters {
+			if closeErr := it.Close(); closeErr != nil && retErr == nil {
+				retErr = closeErr
+			}
+		}
+	}()
+
+	maxCount := int(limit)
+	entries = make([]DirEntry, 0, min(maxCount, 64))
+	for len(h) > 0 && len(entries) < maxCount {
+		top := h[0]
+		curName := string(top.name)
+		tag, payload, envErr := DecodeEnvelope(top.iter.Value())
+		if envErr != nil {
+			return nil, envErr
+		}
+		var ent Entry
+		if tag != TagTombstone {
+			ent, err = DecodeEntry(payload)
+			if err != nil {
+				return nil, err
+			}
+		}
+		if advErr := advanceDirMergeHead(&h); advErr != nil {
+			return nil, advErr
+		}
+		for len(h) > 0 && string(h[0].name) == curName {
+			if advErr := advanceDirMergeHead(&h); advErr != nil {
+				return nil, advErr
+			}
+		}
+		if tag == TagTombstone {
+			continue
+		}
+		entries = append(entries, DirEntry{
+			Name: curName,
+			Ino:  ent.Ino,
+			Mode: ent.Mode,
+		})
+	}
+	return entries, nil
+}
+
 func (d *DiskStore) ReadDirPlusAfter(ctx context.Context, branch string, parentIno uint64, startAfterName string, limit uint32) (entries []DirEntryPlus, retErr error) {
 	if d.closing.Load() {
 		return nil, ErrClosed
@@ -1169,7 +1322,10 @@ func (d *DiskStore) ReadDirPlusAfter(ctx context.Context, branch string, parentI
 		return []DirEntryPlus{}, nil
 	}
 
-	iters := make([]*pebble.Iterator, 0, len(layers))
+	h, iters, err := openDirMergeHeap(snap, dk, layers, parentIno, startAfterName)
+	if err != nil {
+		return nil, err
+	}
 	defer func() {
 		for _, it := range iters {
 			if closeErr := it.Close(); closeErr != nil && retErr == nil {
@@ -1177,48 +1333,6 @@ func (d *DiskStore) ReadDirPlusAfter(ctx context.Context, branch string, parentI
 			}
 		}
 	}()
-
-	var seekSuffix []byte
-	if startAfterName != "" {
-		seekSuffix = make([]byte, len(startAfterName)+1)
-		copy(seekSuffix, startAfterName)
-	}
-
-	h := make(dirMergeHeap, 0, len(layers))
-	for i, layerID := range layers {
-		prefix := dk.LayerEntryPrefix(layerID, parentIno)
-		iter, iterErr := snap.NewIter(&pebble.IterOptions{
-			LowerBound: prefix,
-			UpperBound: PrefixUpperBound(prefix),
-		})
-		if iterErr != nil {
-			return nil, iterErr
-		}
-		iters = append(iters, iter)
-
-		var valid bool
-		if len(seekSuffix) == 0 {
-			valid = iter.First()
-		} else {
-			valid = iter.SeekGE(dk.LayerEntryKey(layerID, parentIno, seekSuffix))
-		}
-		if !valid {
-			if iterErr := iter.Error(); iterErr != nil {
-				return nil, iterErr
-			}
-			continue
-		}
-		name, keyErr := extractLayerEntryName(iter.Key())
-		if keyErr != nil {
-			return nil, keyErr
-		}
-		h = append(h, &dirMergeItem{
-			layerIdx: i,
-			iter:     iter,
-			name:     name,
-		})
-	}
-	heap.Init(&h)
 
 	maxCount := int(limit)
 	entries = make([]DirEntryPlus, 0, min(maxCount, 64))

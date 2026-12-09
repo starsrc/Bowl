@@ -131,6 +131,7 @@ jobs:
             -v "${{ github.workspace }}:/workspace" \
             -w /workspace \
             -e GOWORK=off \
+            -e GOFLAGS=-buildvcs=false \
             -e GOPROXY=https://proxy.golang.org,direct \
             bowl-client-test:latest \
             sh -c 'CGO_ENABLED=0 GOOS=linux go build -o /tmp/bowl ./cmd/bowl && /tmp/bowl version && go test -v -count=1 ./cmd/bowl/... ./internal/cli/... ./internal/rpc/... ./internal/version/... ./internal/hostuds/...'
@@ -146,6 +147,7 @@ jobs:
             -v "${{ github.workspace }}:/workspace" \
             -w /workspace \
             -e GOWORK=off \
+            -e GOFLAGS=-buildvcs=false \
             -e CGO_ENABLED=0 \
             -e GOPROXY=https://proxy.golang.org,direct \
             bowl-client-test:latest \
@@ -162,6 +164,7 @@ jobs:
             -v "${{ github.workspace }}:/workspace" \
             -w /workspace \
             -e GOWORK=off \
+            -e GOFLAGS=-buildvcs=false \
             -e CGO_ENABLED=0 \
             -e GOPROXY=https://proxy.golang.org,direct \
             bowl-client-test:latest \
@@ -175,6 +178,7 @@ jobs:
             -v "${{ github.workspace }}:/workspace" \
             -w /workspace \
             -e GOWORK=off \
+            -e GOFLAGS=-buildvcs=false \
             -e CGO_ENABLED=0 \
             -e GOPROXY=https://proxy.golang.org,direct \
             bowl-client-test:latest \

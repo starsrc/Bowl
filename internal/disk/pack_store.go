@@ -28,35 +28,6 @@ const (
 	packTierCommit
 )
 
-type packReadHandle struct {
-	file     *os.File
-	refs     atomic.Int32
-	accessed atomic.Bool
-}
-
-func (h *packReadHandle) acquire() bool {
-	for {
-		cur := h.refs.Load()
-		if cur <= 0 {
-			return false
-		}
-		if h.refs.CompareAndSwap(cur, cur+1) {
-			return true
-		}
-	}
-}
-
-func (h *packReadHandle) release() {
-	_ = h.releaseWithErr()
-}
-
-func (h *packReadHandle) releaseWithErr() error {
-	if h.refs.Add(-1) == 0 {
-		return h.file.Close()
-	}
-	return nil
-}
-
 type workPackWriter struct {
 	workDeltaID uuid.UUID
 	packID      uuid.UUID
@@ -110,11 +81,7 @@ type PackStore struct {
 	filesMu            sync.RWMutex
 	activeWriteHandles map[uuid.UUID]*packReadHandle
 	workPackPathByID   map[uuid.UUID]string
-	readFiles          map[uuid.UUID]*packReadHandle
-	readClock          []uuid.UUID
-	readClockIdx       map[uuid.UUID]int
-	readClockHand      int
-	closedFiles        bool
+	readCache          packReadCache
 
 	closeDone chan struct{}
 	closeOnce sync.Once
@@ -149,8 +116,7 @@ func newPackStoreWithSharedPool(dir string, maxPackSize uint32, sharedPool *Shar
 		dirtyWorkPacks:     make(map[uuid.UUID]uint64),
 		activeWriteHandles: make(map[uuid.UUID]*packReadHandle),
 		workPackPathByID:   make(map[uuid.UUID]string),
-		readFiles:          make(map[uuid.UUID]*packReadHandle),
-		readClockIdx:       make(map[uuid.UUID]int),
+		readCache:          newPackReadCache(),
 		closeDone:          make(chan struct{}),
 	}
 	if err := p.recoverExistingPacks(); err != nil {
@@ -297,12 +263,7 @@ func (p *PackStore) closeInternal(flushDirty bool) error {
 		closeErr := p.closeAllWorkWritersLocked()
 		p.packMu.Unlock()
 
-		p.filesMu.Lock()
-		p.closedFiles = true
-		for id := range p.readFiles {
-			p.removeReadFileLocked(id)
-		}
-		p.filesMu.Unlock()
+		p.readCache.close()
 
 		p.closeErr = errors.Join(flushErr, closeErr)
 	})
@@ -1247,15 +1208,19 @@ func (p *PackStore) DeletePacks(workIDs, commitIDs []uuid.UUID) (uint64, error) 
 
 	if len(removedWork) > 0 || len(removedCommit) > 0 {
 		p.packMu.Lock()
-		p.filesMu.Lock()
 		for _, id := range removedWork {
-			p.removeReadFileLocked(id)
-			delete(p.workPackPathByID, id)
+			p.readCache.remove(id)
 		}
 		for _, id := range removedCommit {
-			p.removeReadFileLocked(id)
+			p.readCache.remove(id)
 		}
-		p.filesMu.Unlock()
+		if len(removedWork) > 0 {
+			p.filesMu.Lock()
+			for _, id := range removedWork {
+				delete(p.workPackPathByID, id)
+			}
+			p.filesMu.Unlock()
+		}
 
 		removedWorkSet := make(map[uuid.UUID]struct{}, len(removedWork))
 		for _, id := range removedWork {
@@ -1593,93 +1558,18 @@ func (p *PackStore) openPackFileForRead(packID uuid.UUID) (*os.File, error) {
 	return nil, err
 }
 
-func (p *PackStore) removeReadFileLocked(packID uuid.UUID) {
-	handle, ok := p.readFiles[packID]
-	if !ok {
-		return
+func (p *PackStore) lookupActiveWriteHandle(packID uuid.UUID) *packReadHandle {
+	p.filesMu.RLock()
+	h := p.activeWriteHandles[packID]
+	if h != nil && !h.acquire() {
+		h = nil
 	}
-	delete(p.readFiles, packID)
-	if idx, hasIdx := p.readClockIdx[packID]; hasIdx {
-		delete(p.readClockIdx, packID)
-		last := len(p.readClock) - 1
-		if idx != last {
-			moved := p.readClock[last]
-			p.readClock[idx] = moved
-			p.readClockIdx[moved] = idx
-		}
-		p.readClock = p.readClock[:last]
-		if len(p.readClock) == 0 || p.readClockHand >= len(p.readClock) {
-			p.readClockHand = 0
-		}
-	}
-	handle.release()
-}
-
-func (p *PackStore) evictReadFileForInsertLocked(limit int) {
-	for len(p.readFiles) >= limit && len(p.readClock) > 0 {
-		if p.readClockHand >= len(p.readClock) {
-			p.readClockHand = 0
-		}
-		packID := p.readClock[p.readClockHand]
-		h := p.readFiles[packID]
-		if h != nil && h.accessed.Swap(false) {
-			p.readClockHand++
-			if p.readClockHand >= len(p.readClock) {
-				p.readClockHand = 0
-			}
-			continue
-		}
-		p.removeReadFileLocked(packID)
-	}
+	p.filesMu.RUnlock()
+	return h
 }
 
 func (p *PackStore) acquireReadHandle(packID uuid.UUID) (*packReadHandle, error) {
-	p.filesMu.RLock()
-	if h := p.activeWriteHandles[packID]; h != nil && h.acquire() {
-		p.filesMu.RUnlock()
-		return h, nil
-	}
-	if h := p.readFiles[packID]; h != nil && h.acquire() {
-		if !h.accessed.Load() {
-			h.accessed.Store(true)
-		}
-		p.filesMu.RUnlock()
-		return h, nil
-	}
-	p.filesMu.RUnlock()
-
-	file, err := p.openPackFileForRead(packID)
-	if err != nil {
-		return nil, err
-	}
-
-	p.filesMu.Lock()
-	if h := p.activeWriteHandles[packID]; h != nil && h.acquire() {
-		p.filesMu.Unlock()
-		_ = file.Close()
-		return h, nil
-	}
-	if existing := p.readFiles[packID]; existing != nil && existing.acquire() {
-		if !existing.accessed.Load() {
-			existing.accessed.Store(true)
-		}
-		p.filesMu.Unlock()
-		_ = file.Close()
-		return existing, nil
-	}
-	nh := &packReadHandle{file: file}
-	if p.closedFiles {
-		nh.refs.Store(1)
-		p.filesMu.Unlock()
-		return nh, nil
-	}
-	p.evictReadFileForInsertLocked(p.openReadPackLimit())
-	nh.refs.Store(2)
-	p.readFiles[packID] = nh
-	p.readClockIdx[packID] = len(p.readClock)
-	p.readClock = append(p.readClock, packID)
-	p.filesMu.Unlock()
-	return nh, nil
+	return p.readCache.acquire(packID, p.openReadPackLimit(), false, p.lookupActiveWriteHandle, p.openPackFileForRead)
 }
 
 func packFileName(packID uuid.UUID) string {

@@ -53,17 +53,13 @@ type activeSandbox struct {
 	rootfsDiskID    uuid.UUID
 	rootfsBranch    string
 	jailerUID       uint32
-	jailerGID       uint32
 	vcpus           int
 	memSizeMiB      int
 	networkMode     NetworkMode
 	egressPolicy    *EgressPolicy
 	networkAlloc    *NetworkAllocation
-	secretNames     []string
 	secretEnv       []string
 	hitlRules       []HITLRule
-	mitmEnabled     bool
-	traceEnabled    bool
 	blkDev          *blk.Device
 	pager           pagerHandle
 	pinnedSnapshots []string
@@ -683,18 +679,6 @@ func (m *Manager) CreateSandbox(ctx context.Context, req CreateSandboxRequest) (
 			return failCreate(fmt.Errorf("register sandbox network slot: %w", regErr))
 		}
 	}
-	if m.opts.Security != nil && (len(boundSecrets) > 0 || len(hitlRules) > 0 || mitmEnabled) {
-		if cfgErr := m.opts.Security.ConfigureSandboxSecurity(ctx, SecurityConfig{
-			SandboxID:          sandboxID,
-			SandboxInstanceUID: rec.SandboxInstanceUID,
-			Secrets:            cloneBoundSecrets(boundSecrets),
-			HITLRules:          cloneHITLRules(hitlRules),
-			MITMEnabled:        mitmEnabled,
-		}); cfgErr != nil {
-			zeroizeBoundSecrets(boundSecrets)
-			return failCreate(fmt.Errorf("configure sandbox security: %w", cfgErr))
-		}
-	}
 	zeroizeBoundSecrets(boundSecrets)
 
 	wsSecret, err := randomSecret(32)
@@ -827,17 +811,13 @@ func (m *Manager) CreateSandbox(ctx context.Context, req CreateSandboxRequest) (
 		rootfsDiskID:      rootfsDiskID,
 		rootfsBranch:      rootfsBranch,
 		jailerUID:         runningRec.JailerUID,
-		jailerGID:         runningRec.JailerGID,
 		vcpus:             vmSpec.VCPUs,
 		memSizeMiB:        vmSpec.MemSizeMiB,
 		networkMode:       netMode,
 		egressPolicy:      netPolicy.Clone(),
 		networkAlloc:      netAlloc,
-		secretNames:       secretNames,
 		secretEnv:         secretEnv,
 		hitlRules:         hitlRules,
-		mitmEnabled:       mitmEnabled,
-		traceEnabled:      traceEnabled,
 		blkDev:            blkDev,
 		procWaitSem:       make(chan struct{}, m.opts.MaxProcWaitsPerVM),
 		stopWatchCh:       make(chan struct{}),

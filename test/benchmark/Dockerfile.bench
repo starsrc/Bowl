@@ -1,25 +1,31 @@
+# syntax=docker/dockerfile:1
+
 # ==============================================================================
 # Stage 1: Build Linux bowl CLI binary (Go 1.26)
 # ==============================================================================
-FROM golang:1.26-bookworm AS go-builder
+FROM golang:1.26-bookworm@sha256:3b99e9aac875be108f84977411858dff8155b1ee26f154a4c025139f7b3353ff AS go-builder
 
-ARG GOPROXY=https://goproxy.cn,direct
+ARG GOPROXY=https://proxy.golang.org,direct
 ENV GOPROXY=${GOPROXY}
 ENV GOWORK=off
 
 WORKDIR /src
 COPY go.mod go.sum ./
-COPY vendor ./vendor
+RUN --mount=type=cache,target=/go/pkg/mod \
+    GOWORK=off go mod download
+
 COPY gen ./gen
 COPY internal ./internal
 COPY cmd ./cmd
 
-RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -o /out/bowl ./cmd/bowl
+RUN --mount=type=cache,target=/go/pkg/mod \
+    --mount=type=cache,target=/root/.cache/go-build \
+    GOWORK=off CGO_ENABLED=0 GOOS=linux go build -mod=readonly -trimpath -o /out/bowl ./cmd/bowl
 
 # ==============================================================================
 # Stage 2: Build pinned upstream benchmark binaries on Ubuntu 24.04
 # ==============================================================================
-FROM ubuntu:24.04 AS tools-builder
+FROM ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391 AS tools-builder
 
 ARG TARGETARCH
 ARG XFSTESTS_COMMIT=22348afe338c0f6d540c0d7ef0db749eaa51b218
@@ -99,7 +105,7 @@ RUN git clone --quiet https://github.com/distributed-system-analysis/smallfile.g
 # ==============================================================================
 # Stage 3: Final lean benchmark runtime image
 # ==============================================================================
-FROM ubuntu:24.04 AS runtime
+FROM ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391 AS runtime
 
 ENV DEBIAN_FRONTEND=noninteractive
 ENV PATH="/usr/local/bench/bin:/usr/local/go/bin:${PATH}"

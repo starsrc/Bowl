@@ -274,16 +274,16 @@ func TestHasActiveMountOnReader_FilterModes(t *testing.T) {
 	assertFilters := func(branch string, wantAny, wantRW, wantRO bool) {
 		t.Helper()
 		nowNano := clk.Now().UnixNano()
-		gotAny, err := hasActiveMountOnReader(disk.db, disk.keys, branch, nowNano, activeMountAny)
-		require.NoError(t, err)
+		gotAny, anyErr := hasActiveMountOnReader(disk.db, disk.keys, branch, nowNano, activeMountAny)
+		require.NoError(t, anyErr)
 		require.Equal(t, wantAny, gotAny)
 
-		gotRW, err := hasActiveMountOnReader(disk.db, disk.keys, branch, nowNano, activeMountRWOnly)
-		require.NoError(t, err)
+		gotRW, rwErr := hasActiveMountOnReader(disk.db, disk.keys, branch, nowNano, activeMountRWOnly)
+		require.NoError(t, rwErr)
 		require.Equal(t, wantRW, gotRW)
 
-		gotRO, err := hasActiveMountOnReader(disk.db, disk.keys, branch, nowNano, activeMountROOnly)
-		require.NoError(t, err)
+		gotRO, roErr := hasActiveMountOnReader(disk.db, disk.keys, branch, nowNano, activeMountROOnly)
+		require.NoError(t, roErr)
 		require.Equal(t, wantRO, gotRO)
 	}
 

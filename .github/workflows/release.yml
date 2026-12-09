@@ -19,9 +19,12 @@ jobs:
   validate-tag:
     name: Validate release tag
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     outputs:
       version: ${{ steps.validate.outputs.version }}
       is_prerelease: ${{ steps.validate.outputs.is_prerelease }}
+      commit: ${{ steps.validate.outputs.commit }}
+      build_date: ${{ steps.validate.outputs.build_date }}
     steps:
       - name: Validate SemVer tag
         id: validate
@@ -48,13 +51,19 @@ jobs:
             IS_PRERELEASE="true"
           fi
 
+          COMMIT="${GITHUB_SHA}"
+          BUILD_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+
           printf 'version=%s\n' "${VERSION}" >> "${GITHUB_OUTPUT}"
           printf 'is_prerelease=%s\n' "${IS_PRERELEASE}" >> "${GITHUB_OUTPUT}"
+          printf 'commit=%s\n' "${COMMIT}" >> "${GITHUB_OUTPUT}"
+          printf 'build_date=%s\n' "${BUILD_DATE}" >> "${GITHUB_OUTPUT}"
 
   build-binaries:
     name: Build ${{ matrix.binary }} (${{ matrix.goos }}/${{ matrix.goarch }})
     needs: [validate-tag]
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
@@ -98,7 +107,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
-          go-version: '1.26.5'
+          go-version-file: go.mod
           cache: true
 
       - name: Build and archive binary
@@ -110,6 +119,8 @@ jobs:
           TARGET_GOOS: ${{ matrix.goos }}
           TARGET_GOARCH: ${{ matrix.goarch }}
           VERSION: ${{ needs.validate-tag.outputs.version }}
+          COMMIT: ${{ needs.validate-tag.outputs.commit }}
+          BUILD_DATE: ${{ needs.validate-tag.outputs.build_date }}
         run: |
           set -euo pipefail
 
@@ -119,7 +130,7 @@ jobs:
           mkdir -p dist
           GOOS="${TARGET_GOOS}" GOARCH="${TARGET_GOARCH}" go build \
             -trimpath \
-            -ldflags "-X github.com/starsrc/bowl/internal/version.Version=${VERSION}" \
+            -ldflags "-X github.com/starsrc/bowl/internal/version.Version=${VERSION} -X github.com/starsrc/bowl/internal/version.Commit=${COMMIT} -X github.com/starsrc/bowl/internal/version.BuildDate=${BUILD_DATE}" \
             -o "${STAGE_DIR}/${BINARY}" \
             "${PKG}"
 
@@ -138,6 +149,7 @@ jobs:
     needs: [validate-tag, build-binaries]
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: write
       id-token: write
@@ -191,6 +203,7 @@ jobs:
     needs: [validate-tag, build-binaries]
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
       contents: read
       packages: write
@@ -199,19 +212,6 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-
-      - name: Set up Go
-        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
-        with:
-          go-version: '1.26.5'
-          cache: true
-
-      - name: Vendor Go dependencies for Docker build
-        env:
-          GOWORK: 'off'
-        run: |
-          set -euo pipefail
-          go mod vendor
 
       - name: Set up QEMU
         uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3.7.0
@@ -249,8 +249,10 @@ jobs:
           build-args: |
             GOPROXY=https://proxy.golang.org,direct
             VERSION=${{ needs.validate-tag.outputs.version }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+            COMMIT=${{ needs.validate-tag.outputs.commit }}
+            BUILD_DATE=${{ needs.validate-tag.outputs.build_date }}
+          cache-from: type=gha,scope=release-bowld
+          cache-to: type=gha,mode=max,scope=release-bowld
 
       - name: Attest build provenance for container image
         uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2.4.0

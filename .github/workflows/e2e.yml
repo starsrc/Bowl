@@ -32,27 +32,21 @@ jobs:
         include:
           - suite: test:e2e
             kind: compose-storage
-            needs_vendor: true
             compose_profile: ""
           - suite: test:e2e:sync
             kind: compose-sync
-            needs_vendor: false
             compose_profile: sync
           - suite: test:client
             kind: client-container
-            needs_vendor: true
             compose_profile: ""
           - suite: test:client:e2e
             kind: client-container
-            needs_vendor: true
             compose_profile: ""
           - suite: test:vfs
             kind: client-container
-            needs_vendor: true
             compose_profile: ""
           - suite: test:blk
             kind: client-container
-            needs_vendor: true
             compose_profile: ""
 
     steps:
@@ -65,13 +59,20 @@ jobs:
           go-version-file: go.mod
           cache: true
 
+      - name: Prepare Go cache directories
+        if: matrix.kind == 'client-container'
+        run: |
+          GOMODCACHE="$(go env GOMODCACHE)"
+          GOCACHE="$(go env GOCACHE)"
+          mkdir -p "${GOMODCACHE}" "${GOCACHE}"
+          {
+            echo "GOMODCACHE=${GOMODCACHE}"
+            echo "GOCACHE=${GOCACHE}"
+          } >> "${GITHUB_ENV}"
+
       - name: Set up Docker Buildx
         if: matrix.kind == 'compose-storage' || matrix.kind == 'client-container'
         uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
-
-      - name: Vendor Go dependencies
-        if: matrix.needs_vendor
-        run: go mod vendor
 
       - name: Build storage-service Docker image
         if: matrix.kind == 'compose-storage'
@@ -128,6 +129,8 @@ jobs:
         if: matrix.suite == 'test:client'
         run: |
           docker run --rm \
+            -v "${GOMODCACHE}:/go/pkg/mod" \
+            -v "${GOCACHE}:/root/.cache/go-build" \
             -v "${{ github.workspace }}:/workspace" \
             -w /workspace \
             -e GOWORK=off \
@@ -143,6 +146,8 @@ jobs:
             --cap-add SYS_ADMIN \
             --cap-add LINUX_IMMUTABLE \
             --security-opt apparmor:unconfined \
+            -v "${GOMODCACHE}:/go/pkg/mod" \
+            -v "${GOCACHE}:/root/.cache/go-build" \
             -v "${{ github.workspace }}:/workspace" \
             -w /workspace \
             -e GOWORK=off \
@@ -159,6 +164,8 @@ jobs:
             --cap-add SYS_ADMIN \
             --cap-add LINUX_IMMUTABLE \
             --security-opt apparmor:unconfined \
+            -v "${GOMODCACHE}:/go/pkg/mod" \
+            -v "${GOCACHE}:/root/.cache/go-build" \
             -v "${{ github.workspace }}:/workspace" \
             -w /workspace \
             -e GOWORK=off \
@@ -172,6 +179,8 @@ jobs:
         run: |
           docker run --rm \
             --security-opt seccomp=unconfined \
+            -v "${GOMODCACHE}:/go/pkg/mod" \
+            -v "${GOCACHE}:/root/.cache/go-build" \
             -v "${{ github.workspace }}:/workspace" \
             -w /workspace \
             -e GOWORK=off \
@@ -179,6 +188,13 @@ jobs:
             -e GOPROXY=https://proxy.golang.org,direct \
             bowl-client-test:latest \
             go test -v -count=1 ./internal/blk/...
+
+      - name: Restore Go cache ownership
+        if: always() && matrix.kind == 'client-container'
+        run: |
+          if [ -n "${GOMODCACHE:-}" ] && [ -n "${GOCACHE:-}" ]; then
+            sudo chown -R "$(id -u):$(id -g)" "${GOMODCACHE}" "${GOCACHE}"
+          fi
 
       - name: Tear down Docker Compose stack
         if: always() && (matrix.kind == 'compose-storage' || matrix.kind == 'compose-sync')

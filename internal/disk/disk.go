@@ -1,12 +1,13 @@
 package disk
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"log/slog"
 	"math"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -887,8 +888,8 @@ func listBranchesFromReader(r pebbleReader, dk diskKeys) ([]BranchMeta, error) {
 	if closeErr := iter.Close(); closeErr != nil {
 		return nil, closeErr
 	}
-	sort.Slice(out, func(i, j int) bool {
-		return out[i].Name < out[j].Name
+	slices.SortFunc(out, func(a, b BranchMeta) int {
+		return cmp.Compare(a.Name, b.Name)
 	})
 	return out, nil
 }
@@ -921,8 +922,8 @@ func listCommitsFromReader(r pebbleReader, dk diskKeys) ([]CommitMeta, error) {
 	if closeErr := iter.Close(); closeErr != nil {
 		return nil, closeErr
 	}
-	sort.Slice(out, func(i, j int) bool {
-		return compareUUID(out[i].ID, out[j].ID) > 0
+	slices.SortFunc(out, func(a, b CommitMeta) int {
+		return compareUUID(b.ID, a.ID)
 	})
 	return out, nil
 }

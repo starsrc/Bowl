@@ -1,6 +1,7 @@
 package blk
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -8,7 +9,6 @@ import (
 	"math"
 	"path/filepath"
 	"slices"
-	"sort"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -516,8 +516,8 @@ func (m *Manager) List() []DeviceInfo {
 		out = append(out, dev.Info())
 	}
 	m.mu.Unlock()
-	sort.Slice(out, func(i, j int) bool {
-		return out[i].DevicePath < out[j].DevicePath
+	slices.SortFunc(out, func(a, b DeviceInfo) int {
+		return cmp.Compare(a.DevicePath, b.DevicePath)
 	})
 	return out
 }

@@ -19,4 +19,6 @@ ARG GOPROXY=https://proxy.golang.org,direct
 ENV GOPROXY=${GOPROXY}
 ENV GOWORK=off
 
+RUN git config --global --add safe.directory /workspace
+
 WORKDIR /workspace

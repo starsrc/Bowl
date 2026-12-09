@@ -3,10 +3,12 @@
 # ==============================================================================
 # Build Stage
 # ==============================================================================
-FROM golang:1.26-alpine3.24@sha256:dde8e0cba37b3c6306a9b1a45c66edf82189af16c2c1a0cb33f7c59babb2e2f8 AS builder
+FROM --platform=$BUILDPLATFORM golang:1.26-alpine3.24@sha256:dde8e0cba37b3c6306a9b1a45c66edf82189af16c2c1a0cb33f7c59babb2e2f8 AS builder
 
 RUN apk --no-cache add ca-certificates tzdata git
 
+ARG TARGETOS=linux
+ARG TARGETARCH
 ARG GOPROXY=https://proxy.golang.org,direct
 ENV GOPROXY=${GOPROXY}
 ENV GOWORK=off
@@ -29,7 +31,7 @@ ARG BUILD_DATE=
 # 编译静态二进制文件（CGO_ENABLED=0，-mod=readonly，保留符号表支持 pprof 在线剖析）
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
-    GOWORK=off CGO_ENABLED=0 GOOS=linux go build \
+    GOWORK=off CGO_ENABLED=0 GOOS="${TARGETOS:-linux}" GOARCH="${TARGETARCH:-$(go env GOARCH)}" go build \
     -mod=readonly \
     -trimpath \
     -ldflags "-X github.com/starsrc/bowl/internal/version.Version=${VERSION} -X github.com/starsrc/bowl/internal/version.Commit=${COMMIT} -X github.com/starsrc/bowl/internal/version.BuildDate=${BUILD_DATE}" \

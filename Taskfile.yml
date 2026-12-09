@@ -48,6 +48,58 @@ tasks:
     cmds:
       - docker build -t {{.CLIENT_TEST_IMAGE}}:{{.TAG}} -f {{.CLIENT_DOCKERFILE}} test/e2e {{.CLI_ARGS}}
 
+  release:build:
+    desc: "Cross-compile all release binaries (bowld, bowl, bowl-guest) into dist/ and generate checksums.txt (supports VERSION=vX.Y.Z)"
+    vars:
+      VERSION: '{{.VERSION | default "v0.1.0-dev"}}'
+    cmds:
+      - >-
+        sh -eu -c '
+        VERSION="{{.VERSION}}";
+        rm -rf dist && mkdir -p dist;
+        STAGE_DIR="$(mktemp -d)";
+        trap "rm -rf \"${STAGE_DIR}\"" EXIT;
+        for target in \
+          "bowld ./cmd/bowld linux amd64" \
+          "bowld ./cmd/bowld linux arm64" \
+          "bowl-guest ./cmd/bowl-guest linux amd64" \
+          "bowl-guest ./cmd/bowl-guest linux arm64" \
+          "bowl ./cmd/bowl linux amd64" \
+          "bowl ./cmd/bowl linux arm64" \
+          "bowl ./cmd/bowl darwin amd64" \
+          "bowl ./cmd/bowl darwin arm64"; do
+          set -- $target;
+          binary="$1"; pkg="$2"; goos="$3"; goarch="$4";
+          echo "Building ${binary} (${goos}/${goarch}) ${VERSION}...";
+          GOWORK=off CGO_ENABLED=0 GOOS="${goos}" GOARCH="${goarch}" go build \
+            -trimpath \
+            -ldflags "-X github.com/starsrc/bowl/internal/version.Version=${VERSION}" \
+            -o "${STAGE_DIR}/${binary}" \
+            "${pkg}";
+          tar -C "${STAGE_DIR}" -czf "dist/${binary}_${VERSION}_${goos}_${goarch}.tar.gz" "${binary}";
+          rm -f "${STAGE_DIR}/${binary}";
+        done
+        '
+      - task: release:checksums
+
+  release:checksums:
+    desc: "Generate SHA-256 dist/checksums.txt for all release archives in dist/"
+    cmds:
+      - >-
+        sh -eu -c '
+        if [ ! -d dist ]; then
+          echo "ERROR: dist/ directory not found. Run task release:build first." >&2;
+          exit 1;
+        fi;
+        cd dist;
+        if command -v sha256sum >/dev/null 2>&1; then
+          LC_ALL=C sha256sum -- *.tar.gz > checksums.txt;
+        else
+          LC_ALL=C shasum -a 256 -- *.tar.gz > checksums.txt;
+        fi;
+        cat checksums.txt
+        '
+
   down:
     desc: "Stop and remove docker compose containers and networks (ENV=dev|prod)"
     cmds:
@@ -73,6 +125,25 @@ tasks:
     cmds:
       - buf lint {{.CLI_ARGS}}
 
+  buf:breaking:
+    desc: "Check Protocol Buffers definitions for breaking changes against a Git ref (BUF_BREAKING_AGAINST=.git#branch=main)"
+    vars:
+      BUF_BREAKING_AGAINST: '{{.BUF_BREAKING_AGAINST | default ".git#branch=main"}}'
+    cmds:
+      - buf breaking --against '{{.BUF_BREAKING_AGAINST}}' {{.CLI_ARGS}}
+
+  buf:check-gen:
+    desc: "Verify gen/ matches buf generate output without modifying the working tree"
+    cmds:
+      - >-
+        sh -c '
+        set -eu;
+        tmp_dir="$(mktemp -d)";
+        trap "rm -rf \"${tmp_dir}\"" EXIT INT TERM;
+        buf generate --output "${tmp_dir}" {{.CLI_ARGS}};
+        diff -ru "{{.GEN_DIR}}" "${tmp_dir}/{{.GEN_DIR}}"
+        '
+
   buf:format:
     desc: "Format Protocol Buffers definitions"
     cmds:
@@ -88,6 +159,13 @@ tasks:
     cmds:
       - go mod tidy {{.CLI_ARGS}}
 
+  tidy:check:
+    desc: "Verify go.mod and go.sum are tidy without modifying the working tree"
+    env:
+      GOWORK: "off"
+    cmds:
+      - go mod tidy -diff {{.CLI_ARGS}}
+
   test:client:
     desc: "Build bowl CLI and run client unit tests inside Linux Docker container"
     deps: [build:client:test]
@@ -99,7 +177,7 @@ tasks:
         -w /workspace
         -e GOWORK=off
         {{.CLIENT_TEST_IMAGE}}:{{.TAG}}
-        sh -c 'CGO_ENABLED=0 GOOS=linux go build -o /tmp/bowl ./cmd/bowl && /tmp/bowl version && go test -v -count=1 ./cmd/bowl/... ./internal/cli/... ./internal/rpc/... ./internal/version/... ./internal/hostuds/... {{.CLI_ARGS}}'
+        sh -c 'CGO_ENABLED=0 GOOS=linux go build -o /tmp/bowl ./cmd/bowl && /tmp/bowl version && go test -v -count=1 ./cmd/bowl/... ./internal/cli/... ./internal/diffpatch/... ./internal/rpc/... ./internal/version/... ./internal/hostuds/... {{.CLI_ARGS}}'
 
   test:client:e2e:
     desc: "Run co-located host-daemon + Linux FUSE black-box E2E tests inside a single privileged container"
@@ -127,7 +205,7 @@ tasks:
   test:compute:e2e:
     desc: "Run full-stack black-box compute E2E tests (and Linux KVM/Firecracker gated E2E when available)"
     cmds:
-      - go test -race -v -count=1 ./test/e2e/compute/... {{.CLI_ARGS}}
+      - go test -tags=e2e -race -v -count=1 ./test/e2e/compute/... {{.CLI_ARGS}}
 
   test:storage:
     desc: "Run tests for internal/disk, config, storage/hostuds APIs, and bowld"
@@ -183,16 +261,19 @@ tasks:
       - golangci-lint fmt
 
   lint:
-    desc: "Run buf lint/format, Go no-comment check, golangci-lint fmt, and golangci-lint run across the unified module"
+    desc: "Run buf lint/format/breaking, gen/ drift check, go mod tidy check, Go no-comment check, golangci-lint fmt, and golangci-lint run across the unified module"
     cmds:
-      - buf lint
+      - task: buf:lint
       - buf format -d --exit-code
+      - task: buf:breaking
+      - task: buf:check-gen
+      - task: tidy:check
       - ast-grep scan --report-style short -r .githooks/nocomments.yml .
       - golangci-lint fmt --diff
       - golangci-lint run ./internal/... ./cmd/... ./test/e2e/...
       - >-
         sh -c '
-        pkgs="./cmd/... ./internal/cli/... ./internal/rpc/... ./internal/version/... ./internal/hostuds/... ./internal/guestfs/... ./internal/vfs/... ./internal/blk/... ./internal/wschan/... ./internal/bowlvs/... ./internal/egress/... ./test/e2e/fuse/...";
+        pkgs="./cmd/... ./internal/cli/... ./internal/diffpatch/... ./internal/rpc/... ./internal/version/... ./internal/hostuds/... ./internal/guestfs/... ./internal/vfs/... ./internal/blk/... ./internal/wschan/... ./internal/bowlvs/... ./internal/egress/... ./test/e2e/fuse/...";
         GOOS=linux CGO_ENABLED=0 golangci-lint run $pkgs
         '
 

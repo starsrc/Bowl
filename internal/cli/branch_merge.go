@@ -15,6 +15,7 @@ import (
 
 	storagev1 "github.com/starsrc/bowl/gen/go/storage/v1"
 	"github.com/starsrc/bowl/gen/go/storage/v1/storagev1connect"
+	"github.com/starsrc/bowl/internal/diffpatch"
 	"github.com/starsrc/bowl/internal/rpc"
 )
 
@@ -25,11 +26,11 @@ const (
 )
 
 type mergeConflictJSON struct {
-	Path   string               `json:"path"`
-	Kind   string               `json:"kind"`
-	Base   *diffNodeSummaryJSON `json:"base,omitempty"`
-	Target *diffNodeSummaryJSON `json:"target,omitempty"`
-	Source *diffNodeSummaryJSON `json:"source,omitempty"`
+	Path   string                 `json:"path"`
+	Kind   string                 `json:"kind"`
+	Base   *diffpatch.NodeSummary `json:"base,omitempty"`
+	Target *diffpatch.NodeSummary `json:"target,omitempty"`
+	Source *diffpatch.NodeSummary `json:"source,omitempty"`
 }
 
 type mergeConflictReportJSON struct {
@@ -380,10 +381,10 @@ func toMergeConflictReportJSON(r *storagev1.MergeConflictReport) *mergeConflictR
 	for _, c := range r.GetConflicts() {
 		items = append(items, mergeConflictJSON{
 			Path:   string(c.GetPath()),
-			Kind:   conflictKindLabel(c.GetKind()),
-			Base:   toDiffNodeSummaryJSON(c.GetBase()),
-			Target: toDiffNodeSummaryJSON(c.GetTarget()),
-			Source: toDiffNodeSummaryJSON(c.GetSource()),
+			Kind:   diffpatch.ConflictLabel(c.GetKind()),
+			Base:   diffpatch.ToNodeSummary(c.GetBase()),
+			Target: diffpatch.ToNodeSummary(c.GetTarget()),
+			Source: diffpatch.ToNodeSummary(c.GetSource()),
 		})
 	}
 	return &mergeConflictReportJSON{
@@ -464,7 +465,7 @@ func renderMergeConflictHuman(w io.Writer, diskID, sourceBranch, targetBranch st
 	)
 }
 
-func formatConflictNodeCell(n *diffNodeSummaryJSON) string {
+func formatConflictNodeCell(n *diffpatch.NodeSummary) string {
 	if n == nil {
 		return "-"
 	}

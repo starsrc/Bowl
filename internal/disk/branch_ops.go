@@ -563,7 +563,7 @@ func (d *DiskStore) Unlink(ctx context.Context, branch string, parentIno uint64,
 
 		preserveOrphan := openInClient
 		if target.Nlink <= 1 && !preserveOrphan {
-			hasActiveRO, roErr := hasActiveROMountOnReader(batch, dk, bm.Name, nowNano)
+			hasActiveRO, roErr := hasActiveMountOnReader(batch, dk, bm.Name, nowNano, activeMountROOnly)
 			if roErr != nil {
 				return roErr
 			}
@@ -1058,7 +1058,7 @@ func (d *DiskStore) Rename(ctx context.Context, branch string, req RenameReq) er
 		if hasDst {
 			preserveDstOrphan = req.TargetOpenInClient
 			if !dstIsDir && dstIno.Nlink <= 1 && !preserveDstOrphan {
-				hasActiveRO, roErr := hasActiveROMountOnReader(batch, dk, bm.Name, nowNano)
+				hasActiveRO, roErr := hasActiveMountOnReader(batch, dk, bm.Name, nowNano, activeMountROOnly)
 				if roErr != nil {
 					return roErr
 				}

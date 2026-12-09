@@ -749,7 +749,7 @@ func (n *NodeStore) enterDiskMaintenance(ctx context.Context, diskID uuid.UUID, 
 		}
 	}
 
-	mounted, err := hasActiveMountOnReader(entry.store.db, entry.store.keys, "", nowNano, false)
+	mounted, err := hasActiveMountOnReader(entry.store.db, entry.store.keys, "", nowNano, activeMountAny)
 	if err != nil {
 		if !wasIdle {
 			entry.state = DiskIdle
@@ -2301,7 +2301,7 @@ func (n *NodeStore) DeleteDisk(ctx context.Context, diskID uuid.UUID) error {
 	}
 
 	nowNano := n.now().UnixNano()
-	mounted, err := hasActiveMountOnReader(entry.store.db, entry.store.keys, "", nowNano, false)
+	mounted, err := hasActiveMountOnReader(entry.store.db, entry.store.keys, "", nowNano, activeMountAny)
 	if err != nil {
 		entry.state = DiskIdle
 		entry.idleSinceNano = max(nowNano, entry.maxMountExpiresAt)
@@ -3083,7 +3083,7 @@ func (n *NodeStore) tryEvictIdleDisk(entry *diskEntry, checkTTL bool) bool {
 		return false
 	}
 
-	mounted, err := hasActiveMountOnReader(entry.store.db, entry.store.keys, "", nowNano, false)
+	mounted, err := hasActiveMountOnReader(entry.store.db, entry.store.keys, "", nowNano, activeMountAny)
 	if err != nil || mounted {
 		if mounted {
 			n.refreshMountLeaseLocked(entry, entry.store)

@@ -194,3 +194,128 @@ func TestMountBranch_Step13_ReturnsRootInodeUpdatedBranchAndSortedDeletedMountID
 	require.Equal(t, rwForce.Mount.WriterEpoch+1, rwClean.UpdatedBranch.WriterEpoch)
 	require.Nil(t, rwClean.DeletedMountIDs)
 }
+
+func TestReattachBranch_ValidationAndNilUpdatedBranch(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	clk := newStepClock(time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC))
+
+	disk, err := openTestDisk(testDiskOptions{
+		Dir:       t.TempDir(),
+		DiskID:    "disk-reattach-validation",
+		BlockSize: 4096,
+		Now:       clk.Now,
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		require.NoError(t, disk.Close())
+	})
+
+	_, err = disk.ReattachBranch(ctx, DefaultBranchName, true, 1, 30*time.Second)
+	require.ErrorIs(t, err, ErrInvalid)
+
+	roClean, err := disk.ReattachBranch(ctx, DefaultBranchName, true, 0, 30*time.Second)
+	require.NoError(t, err)
+	require.True(t, roClean.Mount.ReadOnly)
+	require.Zero(t, roClean.Mount.WriterEpoch)
+	require.Equal(t, RootIno, roClean.RootInode.Ino)
+	require.Nil(t, roClean.UpdatedBranch)
+	require.Nil(t, roClean.DeletedMountIDs)
+
+	rwInit, err := disk.MountBranch(ctx, DefaultBranchName, false, false, 300*time.Second)
+	require.NoError(t, err)
+	require.NotNil(t, rwInit.UpdatedBranch)
+	epoch := rwInit.Mount.WriterEpoch
+
+	expRO, err := disk.MountBranch(ctx, DefaultBranchName, true, false, 5*time.Second)
+	require.NoError(t, err)
+	clk.Advance(10 * time.Second)
+
+	_, err = disk.ReattachBranch(ctx, DefaultBranchName, false, epoch+1, 300*time.Second)
+	require.ErrorIs(t, err, ErrStaleEpoch)
+
+	branchBefore, err := disk.GetBranch(DefaultBranchName)
+	require.NoError(t, err)
+
+	rwReattach, err := disk.ReattachBranch(ctx, DefaultBranchName, false, epoch, 300*time.Second)
+	require.NoError(t, err)
+	require.False(t, rwReattach.Mount.ReadOnly)
+	require.Equal(t, epoch, rwReattach.Mount.WriterEpoch)
+	require.Equal(t, RootIno, rwReattach.RootInode.Ino)
+	require.Nil(t, rwReattach.UpdatedBranch)
+	wantDeleted := []string{expRO.Mount.ID, rwInit.Mount.ID}
+	sort.Strings(wantDeleted)
+	require.Equal(t, wantDeleted, rwReattach.DeletedMountIDs)
+
+	branchAfter, err := disk.GetBranch(DefaultBranchName)
+	require.NoError(t, err)
+	require.Equal(t, branchBefore, branchAfter)
+}
+
+func TestHasActiveMountOnReader_FilterModes(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	clk := newStepClock(time.Date(2026, 11, 26, 14, 0, 0, 0, time.UTC))
+
+	disk, err := openTestDisk(testDiskOptions{
+		Dir:       t.TempDir(),
+		DiskID:    "disk-active-mount-filters",
+		BlockSize: 4096,
+		Now:       clk.Now,
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		require.NoError(t, disk.Close())
+	})
+
+	_, err = disk.Fork(ctx, DefaultBranchName, "feat", uuid.Nil)
+	require.NoError(t, err)
+
+	assertFilters := func(branch string, wantAny, wantRW, wantRO bool) {
+		t.Helper()
+		nowNano := clk.Now().UnixNano()
+		gotAny, err := hasActiveMountOnReader(disk.db, disk.keys, branch, nowNano, activeMountAny)
+		require.NoError(t, err)
+		require.Equal(t, wantAny, gotAny)
+
+		gotRW, err := hasActiveMountOnReader(disk.db, disk.keys, branch, nowNano, activeMountRWOnly)
+		require.NoError(t, err)
+		require.Equal(t, wantRW, gotRW)
+
+		gotRO, err := hasActiveMountOnReader(disk.db, disk.keys, branch, nowNano, activeMountROOnly)
+		require.NoError(t, err)
+		require.Equal(t, wantRO, gotRO)
+	}
+
+	assertFilters(DefaultBranchName, false, false, false)
+	assertFilters("", false, false, false)
+
+	_, err = disk.MountBranch(ctx, DefaultBranchName, true, false, 30*time.Second)
+	require.NoError(t, err)
+	assertFilters(DefaultBranchName, true, false, true)
+	assertFilters("feat", false, false, false)
+	assertFilters("", true, false, true)
+
+	rwFeat, err := disk.MountBranch(ctx, "feat", false, false, 60*time.Second)
+	require.NoError(t, err)
+	assertFilters(DefaultBranchName, true, false, true)
+	assertFilters("feat", true, true, false)
+	assertFilters("", true, true, true)
+
+	_, err = disk.MountBranch(ctx, DefaultBranchName, false, false, 15*time.Second)
+	require.NoError(t, err)
+	assertFilters(DefaultBranchName, true, true, true)
+
+	clk.Advance(20 * time.Second)
+	assertFilters(DefaultBranchName, true, false, true)
+	assertFilters("feat", true, true, false)
+
+	clk.Advance(15 * time.Second)
+	assertFilters(DefaultBranchName, false, false, false)
+	assertFilters("feat", true, true, false)
+	assertFilters("", true, true, false)
+
+	require.NoError(t, disk.Unmount(ctx, rwFeat.Mount.ID))
+	assertFilters("feat", false, false, false)
+	assertFilters("", false, false, false)
+}

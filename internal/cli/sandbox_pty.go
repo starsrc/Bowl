@@ -14,7 +14,7 @@ import (
 	"github.com/spf13/cobra"
 
 	computev1 "github.com/starsrc/bowl/gen/go/compute/v1"
-	"github.com/starsrc/bowl/internal/rpc"
+	"github.com/starsrc/bowl/gen/go/compute/v1/computev1connect"
 )
 
 const (
@@ -90,213 +90,209 @@ func newSandboxPTYCmd(rt *cliRuntime, rootOpts *rootOptions) *cobra.Command {
 				return usageExitErr(errors.New("--cols and --rows must be between 1 and 65535"), false)
 			}
 
-			client, exitCode, err := rt.newComputeClient(rootOpts.endpoint, rootOpts.token)
-			if err != nil {
-				return &cliExitError{code: exitCode, err: err}
-			}
-			defer rpc.CloseComputeIdleConnections(client)
+			return rt.withComputeClient(rootOpts, func(client computev1connect.ComputeServiceClient) error {
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
 
-			ctx, cancel := context.WithCancel(context.Background())
-			defer cancel()
+				stream := client.PTYSandbox(ctx)
+				var sendMu sync.Mutex
+				sendMsg := func(req *computev1.PTYSandboxRequest) error {
+					sendMu.Lock()
+					defer sendMu.Unlock()
+					return stream.Send(req)
+				}
+				closeReq := func() {
+					sendMu.Lock()
+					_ = stream.CloseRequest()
+					sendMu.Unlock()
+				}
+				defer func() {
+					closeReq()
+					_ = stream.CloseResponse()
+				}()
 
-			stream := client.PTYSandbox(ctx)
-			var sendMu sync.Mutex
-			sendMsg := func(req *computev1.PTYSandboxRequest) error {
-				sendMu.Lock()
-				defer sendMu.Unlock()
-				return stream.Send(req)
-			}
-			closeReq := func() {
-				sendMu.Lock()
-				_ = stream.CloseRequest()
-				sendMu.Unlock()
-			}
-			defer func() {
-				closeReq()
-				_ = stream.CloseResponse()
-			}()
-
-			var initReq *computev1.PTYSandboxRequest
-			if attachID != "" {
-				initReq = &computev1.PTYSandboxRequest{
-					Event: &computev1.PTYSandboxRequest_Attach{
-						Attach: &computev1.PTYAttachInit{
-							SandboxId:        sandboxID,
-							PtyId:            attachID,
-							ReplayScrollback: true,
+				var initReq *computev1.PTYSandboxRequest
+				if attachID != "" {
+					initReq = &computev1.PTYSandboxRequest{
+						Event: &computev1.PTYSandboxRequest_Attach{
+							Attach: &computev1.PTYAttachInit{
+								SandboxId:        sandboxID,
+								PtyId:            attachID,
+								ReplayScrollback: true,
+							},
 						},
-					},
-				}
-			} else {
-				initReq = &computev1.PTYSandboxRequest{
-					Event: &computev1.PTYSandboxRequest_Spawn{
-						Spawn: &computev1.PTYSpawnInit{
-							SandboxId: sandboxID,
-							Command:   command,
-							Env:       env,
-							WorkDir:   workDir,
-							Cols:      initCols,
-							Rows:      initRows,
-						},
-					},
-				}
-			}
-
-			if sendErr := sendMsg(initReq); sendErr != nil {
-				return mapComputeRPCError(sendErr, "start PTY session failed", sandboxID)
-			}
-
-			if term.IsTTY(stdin) {
-				restore, rawErr := term.MakeRaw(stdin)
-				if rawErr == nil && restore != nil {
-					defer restore()
-				}
-			}
-
-			var (
-				ptyIDMu  sync.Mutex
-				activeID = attachID
-				detached atomic.Bool
-				resizeWG sync.WaitGroup
-			)
-			setActiveID := func(id string) {
-				if id == "" {
-					return
-				}
-				ptyIDMu.Lock()
-				activeID = id
-				ptyIDMu.Unlock()
-			}
-			getActiveID := func() string {
-				ptyIDMu.Lock()
-				defer ptyIDMu.Unlock()
-				return activeID
-			}
-
-			resizeCh := term.WatchResize(ctx, stdin)
-			if resizeCh != nil {
-				resizeWG.Go(func() {
-					for {
-						select {
-						case <-ctx.Done():
-							return
-						case sz, ok := <-resizeCh:
-							if !ok {
-								return
-							}
-							if sz.Cols < 1 || sz.Cols > 65535 || sz.Rows < 1 || sz.Rows > 65535 {
-								continue
-							}
-							if rErr := sendMsg(&computev1.PTYSandboxRequest{
-								Event: &computev1.PTYSandboxRequest_Resize{
-									Resize: &computev1.PTYResize{
-										Cols: sz.Cols,
-										Rows: sz.Rows,
-									},
-								},
-							}); rErr != nil {
-								return
-							}
-						}
 					}
-				})
-			}
+				} else {
+					initReq = &computev1.PTYSandboxRequest{
+						Event: &computev1.PTYSandboxRequest_Spawn{
+							Spawn: &computev1.PTYSpawnInit{
+								SandboxId: sandboxID,
+								Command:   command,
+								Env:       env,
+								WorkDir:   workDir,
+								Cols:      initCols,
+								Rows:      initRows,
+							},
+						},
+					}
+				}
 
-			go func() {
-				buf := make([]byte, ptyReadBufSize)
-				for {
-					n, rErr := stdin.Read(buf)
-					if n > 0 {
-						chunk := buf[:n]
-						if idx := bytes.IndexByte(chunk, ptyDetachByte); idx >= 0 {
-							if idx > 0 {
-								prefix := append([]byte(nil), chunk[:idx]...)
-								if sErr := sendMsg(&computev1.PTYSandboxRequest{
-									Event: &computev1.PTYSandboxRequest_Stdin{Stdin: prefix},
-								}); sErr != nil {
+				if sendErr := sendMsg(initReq); sendErr != nil {
+					return mapComputeRPCError(sendErr, "start PTY session failed", sandboxID)
+				}
+
+				if term.IsTTY(stdin) {
+					restore, rawErr := term.MakeRaw(stdin)
+					if rawErr == nil && restore != nil {
+						defer restore()
+					}
+				}
+
+				var (
+					ptyIDMu  sync.Mutex
+					activeID = attachID
+					detached atomic.Bool
+					resizeWG sync.WaitGroup
+				)
+				setActiveID := func(id string) {
+					if id == "" {
+						return
+					}
+					ptyIDMu.Lock()
+					activeID = id
+					ptyIDMu.Unlock()
+				}
+				getActiveID := func() string {
+					ptyIDMu.Lock()
+					defer ptyIDMu.Unlock()
+					return activeID
+				}
+
+				resizeCh := term.WatchResize(ctx, stdin)
+				if resizeCh != nil {
+					resizeWG.Go(func() {
+						for {
+							select {
+							case <-ctx.Done():
+								return
+							case sz, ok := <-resizeCh:
+								if !ok {
+									return
+								}
+								if sz.Cols < 1 || sz.Cols > 65535 || sz.Rows < 1 || sz.Rows > 65535 {
+									continue
+								}
+								if rErr := sendMsg(&computev1.PTYSandboxRequest{
+									Event: &computev1.PTYSandboxRequest_Resize{
+										Resize: &computev1.PTYResize{
+											Cols: sz.Cols,
+											Rows: sz.Rows,
+										},
+									},
+								}); rErr != nil {
 									return
 								}
 							}
-							detached.Store(true)
-							_ = sendMsg(&computev1.PTYSandboxRequest{
-								Event: &computev1.PTYSandboxRequest_Detach{Detach: &computev1.PTYDetach{}},
-							})
-							closeReq()
-							return
 						}
-						payload := append([]byte(nil), chunk...)
-						if sErr := sendMsg(&computev1.PTYSandboxRequest{
-							Event: &computev1.PTYSandboxRequest_Stdin{Stdin: payload},
-						}); sErr != nil {
+					})
+				}
+
+				go func() {
+					buf := make([]byte, ptyReadBufSize)
+					for {
+						n, rErr := stdin.Read(buf)
+						if n > 0 {
+							chunk := buf[:n]
+							if idx := bytes.IndexByte(chunk, ptyDetachByte); idx >= 0 {
+								if idx > 0 {
+									prefix := append([]byte(nil), chunk[:idx]...)
+									if sErr := sendMsg(&computev1.PTYSandboxRequest{
+										Event: &computev1.PTYSandboxRequest_Stdin{Stdin: prefix},
+									}); sErr != nil {
+										return
+									}
+								}
+								detached.Store(true)
+								_ = sendMsg(&computev1.PTYSandboxRequest{
+									Event: &computev1.PTYSandboxRequest_Detach{Detach: &computev1.PTYDetach{}},
+								})
+								closeReq()
+								return
+							}
+							payload := append([]byte(nil), chunk...)
+							if sErr := sendMsg(&computev1.PTYSandboxRequest{
+								Event: &computev1.PTYSandboxRequest_Stdin{Stdin: payload},
+							}); sErr != nil {
+								return
+							}
+						}
+						if rErr != nil {
 							return
 						}
 					}
+				}()
+
+				stdout := cmd.OutOrStdout()
+				stderr := cmd.ErrOrStderr()
+				var exitEv *computev1.ProcessExit
+				var takeoverEv *computev1.PTYTakeoverNotice
+
+				for {
+					resp, rErr := stream.Receive()
 					if rErr != nil {
-						return
+						if errors.Is(rErr, io.EOF) {
+							break
+						}
+						if detached.Load() {
+							break
+						}
+						cancel()
+						resizeWG.Wait()
+						return mapComputeRPCError(rErr, "PTY session failed", sandboxID)
+					}
+
+					switch ev := resp.GetEvent().(type) {
+					case *computev1.PTYSandboxResponse_Ready:
+						if ev.Ready != nil {
+							setActiveID(ev.Ready.GetPtyId())
+						}
+					case *computev1.PTYSandboxResponse_Output:
+						if len(ev.Output) > 0 {
+							_, _ = stdout.Write(ev.Output)
+						}
+					case *computev1.PTYSandboxResponse_Takeover:
+						takeoverEv = ev.Takeover
+					case *computev1.PTYSandboxResponse_Exit:
+						exitEv = ev.Exit
 					}
 				}
-			}()
 
-			stdout := cmd.OutOrStdout()
-			stderr := cmd.ErrOrStderr()
-			var exitEv *computev1.ProcessExit
-			var takeoverEv *computev1.PTYTakeoverNotice
+				cancel()
+				resizeWG.Wait()
 
-			for {
-				resp, rErr := stream.Receive()
-				if rErr != nil {
-					if errors.Is(rErr, io.EOF) {
-						break
+				if takeoverEv != nil {
+					ptyID := takeoverEv.GetPtyId()
+					if ptyID == "" {
+						ptyID = getActiveID()
 					}
-					if detached.Load() {
-						break
+					reason := takeoverEv.GetReason()
+					if reason == "" {
+						reason = "session taken over by another client"
 					}
-					cancel()
-					resizeWG.Wait()
-					return mapComputeRPCError(rErr, "PTY session failed", sandboxID)
+					fmt.Fprintf(stderr, "\r\nPTY session %s was taken over: %s\r\n", ptyID, reason)
+					return nil
 				}
 
-				switch ev := resp.GetEvent().(type) {
-				case *computev1.PTYSandboxResponse_Ready:
-					if ev.Ready != nil {
-						setActiveID(ev.Ready.GetPtyId())
-					}
-				case *computev1.PTYSandboxResponse_Output:
-					if len(ev.Output) > 0 {
-						_, _ = stdout.Write(ev.Output)
-					}
-				case *computev1.PTYSandboxResponse_Takeover:
-					takeoverEv = ev.Takeover
-				case *computev1.PTYSandboxResponse_Exit:
-					exitEv = ev.Exit
+				if detached.Load() {
+					fmt.Fprintf(stderr, "\r\nDetached from PTY session %s\r\n", getActiveID())
+					return nil
 				}
-			}
 
-			cancel()
-			resizeWG.Wait()
-
-			if takeoverEv != nil {
-				ptyID := takeoverEv.GetPtyId()
-				if ptyID == "" {
-					ptyID = getActiveID()
+				if code := processExitToExitCode(exitEv); code != 0 {
+					return &cliExitError{code: code, silent: true}
 				}
-				reason := takeoverEv.GetReason()
-				if reason == "" {
-					reason = "session taken over by another client"
-				}
-				fmt.Fprintf(stderr, "\r\nPTY session %s was taken over: %s\r\n", ptyID, reason)
 				return nil
-			}
-
-			if detached.Load() {
-				fmt.Fprintf(stderr, "\r\nDetached from PTY session %s\r\n", getActiveID())
-				return nil
-			}
-
-			if code := processExitToExitCode(exitEv); code != 0 {
-				return &cliExitError{code: code, silent: true}
-			}
-			return nil
+			})
 		},
 	}
 

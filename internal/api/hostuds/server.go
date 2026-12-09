@@ -305,21 +305,9 @@ func (h *serverHandler) handleMount(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	diskID, err := uuid.Parse(strings.TrimSpace(req.DiskID))
-	if err != nil || diskID == uuid.Nil {
-		writeAPIError(w, &wire.APIError{
-			StatusCode: http.StatusBadRequest,
-			Code:       wire.CodeInvalidArgument,
-			Message:    fmt.Sprintf("invalid disk_id %q: must be a non-nil UUID", req.DiskID),
-		})
-		return
-	}
-	if req.ReadOnly && req.Force {
-		writeAPIError(w, &wire.APIError{
-			StatusCode: http.StatusBadRequest,
-			Code:       wire.CodeInvalidArgument,
-			Message:    "force cannot be set for read-only mounts",
-		})
+	diskID, validateErr := validateDiskAttachInput(req.DiskID, req.ReadOnly, req.Force, "mounts")
+	if validateErr != nil {
+		writeAPIError(w, validateErr)
 		return
 	}
 	if req.AllowOther && !h.allowOther {
@@ -382,42 +370,10 @@ func (h *serverHandler) handleUnmount(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	rawPoint := strings.TrimSpace(req.MountPoint)
-	rawID := strings.TrimSpace(req.MountID)
-	if rawPoint == "" && rawID == "" {
-		writeAPIError(w, &wire.APIError{
-			StatusCode: http.StatusBadRequest,
-			Code:       wire.CodeInvalidArgument,
-			Message:    "either mount_point or mount_id is required",
-		})
+	cleanPoint, mountID, targetErr := parseTargetSpec(req.MountPoint, req.MountID, "mount_point")
+	if targetErr != nil {
+		writeAPIError(w, targetErr)
 		return
-	}
-
-	var mountID uuid.UUID
-	if rawID != "" {
-		parsed, err := uuid.Parse(rawID)
-		if err != nil || parsed == uuid.Nil {
-			writeAPIError(w, &wire.APIError{
-				StatusCode: http.StatusBadRequest,
-				Code:       wire.CodeInvalidArgument,
-				Message:    fmt.Sprintf("invalid mount_id %q: must be a non-nil UUID", rawID),
-			})
-			return
-		}
-		mountID = parsed
-	}
-
-	cleanPoint := ""
-	if rawPoint != "" {
-		if !filepath.IsAbs(rawPoint) || strings.Contains(rawPoint, "\x00") {
-			writeAPIError(w, &wire.APIError{
-				StatusCode: http.StatusBadRequest,
-				Code:       wire.CodeInvalidArgument,
-				Message:    fmt.Sprintf("invalid mount_point %q: must be an absolute path", rawPoint),
-			})
-			return
-		}
-		cleanPoint = filepath.Clean(rawPoint)
 	}
 
 	info, err := h.mgr.Unmount(r.Context(), cleanPoint, mountID, req.Force)
@@ -445,21 +401,9 @@ func (h *serverHandler) handleBlkAttach(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	diskID, err := uuid.Parse(strings.TrimSpace(req.DiskID))
-	if err != nil || diskID == uuid.Nil {
-		writeAPIError(w, &wire.APIError{
-			StatusCode: http.StatusBadRequest,
-			Code:       wire.CodeInvalidArgument,
-			Message:    fmt.Sprintf("invalid disk_id %q: must be a non-nil UUID", req.DiskID),
-		})
-		return
-	}
-	if req.ReadOnly && req.Force {
-		writeAPIError(w, &wire.APIError{
-			StatusCode: http.StatusBadRequest,
-			Code:       wire.CodeInvalidArgument,
-			Message:    "force cannot be set for read-only block attaches",
-		})
+	diskID, validateErr := validateDiskAttachInput(req.DiskID, req.ReadOnly, req.Force, "block attaches")
+	if validateErr != nil {
+		writeAPIError(w, validateErr)
 		return
 	}
 
@@ -507,42 +451,10 @@ func (h *serverHandler) handleBlkDetach(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	rawPath := strings.TrimSpace(req.DevicePath)
-	rawID := strings.TrimSpace(req.MountID)
-	if rawPath == "" && rawID == "" {
-		writeAPIError(w, &wire.APIError{
-			StatusCode: http.StatusBadRequest,
-			Code:       wire.CodeInvalidArgument,
-			Message:    "either device_path or mount_id is required",
-		})
+	cleanPath, mountID, targetErr := parseTargetSpec(req.DevicePath, req.MountID, "device_path")
+	if targetErr != nil {
+		writeAPIError(w, targetErr)
 		return
-	}
-
-	var mountID uuid.UUID
-	if rawID != "" {
-		parsed, err := uuid.Parse(rawID)
-		if err != nil || parsed == uuid.Nil {
-			writeAPIError(w, &wire.APIError{
-				StatusCode: http.StatusBadRequest,
-				Code:       wire.CodeInvalidArgument,
-				Message:    fmt.Sprintf("invalid mount_id %q: must be a non-nil UUID", rawID),
-			})
-			return
-		}
-		mountID = parsed
-	}
-
-	cleanPath := ""
-	if rawPath != "" {
-		if !filepath.IsAbs(rawPath) || strings.Contains(rawPath, "\x00") {
-			writeAPIError(w, &wire.APIError{
-				StatusCode: http.StatusBadRequest,
-				Code:       wire.CodeInvalidArgument,
-				Message:    fmt.Sprintf("invalid device_path %q: must be an absolute path", rawPath),
-			})
-			return
-		}
-		cleanPath = filepath.Clean(rawPath)
 	}
 
 	info, err := h.blkMgr.Detach(r.Context(), cleanPath, mountID, req.Force)
@@ -581,6 +493,68 @@ func blkUnavailableAPIError(detail string) *wire.APIError {
 	}
 }
 
+func parseNonNilUUID(raw, fieldName string) (uuid.UUID, *wire.APIError) {
+	parsed, err := uuid.Parse(strings.TrimSpace(raw))
+	if err != nil || parsed == uuid.Nil {
+		return uuid.Nil, &wire.APIError{
+			StatusCode: http.StatusBadRequest,
+			Code:       wire.CodeInvalidArgument,
+			Message:    fmt.Sprintf("invalid %s %q: must be a non-nil UUID", fieldName, raw),
+		}
+	}
+	return parsed, nil
+}
+
+func validateDiskAttachInput(rawDiskID string, readOnly, force bool, opLabel string) (uuid.UUID, *wire.APIError) {
+	diskID, apiErr := parseNonNilUUID(rawDiskID, "disk_id")
+	if apiErr != nil {
+		return uuid.Nil, apiErr
+	}
+	if readOnly && force {
+		return uuid.Nil, &wire.APIError{
+			StatusCode: http.StatusBadRequest,
+			Code:       wire.CodeInvalidArgument,
+			Message:    "force cannot be set for read-only " + opLabel,
+		}
+	}
+	return diskID, nil
+}
+
+func parseTargetSpec(rawPath, rawMountID, pathField string) (string, uuid.UUID, *wire.APIError) {
+	trimmedPath := strings.TrimSpace(rawPath)
+	trimmedID := strings.TrimSpace(rawMountID)
+	if trimmedPath == "" && trimmedID == "" {
+		return "", uuid.Nil, &wire.APIError{
+			StatusCode: http.StatusBadRequest,
+			Code:       wire.CodeInvalidArgument,
+			Message:    "either " + pathField + " or mount_id is required",
+		}
+	}
+
+	var mountID uuid.UUID
+	if trimmedID != "" {
+		parsed, apiErr := parseNonNilUUID(trimmedID, "mount_id")
+		if apiErr != nil {
+			return "", uuid.Nil, apiErr
+		}
+		mountID = parsed
+	}
+
+	cleanPath := ""
+	if trimmedPath != "" {
+		if !filepath.IsAbs(trimmedPath) || strings.Contains(trimmedPath, "\x00") {
+			return "", uuid.Nil, &wire.APIError{
+				StatusCode: http.StatusBadRequest,
+				Code:       wire.CodeInvalidArgument,
+				Message:    fmt.Sprintf("invalid %s %q: must be an absolute path", pathField, trimmedPath),
+			}
+		}
+		cleanPath = filepath.Clean(trimmedPath)
+	}
+
+	return cleanPath, mountID, nil
+}
+
 func mapBlkError(err error) *wire.APIError {
 	switch {
 	case errors.Is(err, blk.ErrUblkUnavailable),
@@ -592,45 +566,8 @@ func mapBlkError(err error) *wire.APIError {
 			Code:       wire.CodeInvalidArgument,
 			Message:    err.Error() + "; workspace disks must be mounted via `bowl mount` instead of `bowl blk attach`",
 		}
-	case errors.Is(err, disk.ErrDiskMounted),
-		errors.Is(err, disk.ErrDiskInGC),
-		errors.Is(err, disk.ErrDiskInSync),
-		errors.Is(err, syscall.EBUSY),
-		strings.Contains(strings.ToLower(err.Error()), "resource busy"):
-		return &wire.APIError{
-			StatusCode: http.StatusConflict,
-			Code:       wire.CodeBusy,
-			Message:    err.Error() + "; stop any VM using this branch or retry with `--force`",
-		}
-	case errors.Is(err, blk.ErrDeviceNotFound),
-		errors.Is(err, disk.ErrNotFound):
-		return &wire.APIError{
-			StatusCode: http.StatusNotFound,
-			Code:       wire.CodeNotFound,
-			Message:    err.Error(),
-		}
-	case errors.Is(err, disk.ErrPerm),
-		errors.Is(err, syscall.EACCES),
-		errors.Is(err, syscall.EPERM):
-		return &wire.APIError{
-			StatusCode: http.StatusForbidden,
-			Code:       wire.CodePermissionDenied,
-			Message:    err.Error(),
-		}
-	case errors.Is(err, disk.ErrNotSupported),
-		errors.Is(err, disk.ErrInvalid),
-		errors.Is(err, syscall.EINVAL):
-		return &wire.APIError{
-			StatusCode: http.StatusBadRequest,
-			Code:       wire.CodeInvalidArgument,
-			Message:    err.Error(),
-		}
 	default:
-		return &wire.APIError{
-			StatusCode: http.StatusInternalServerError,
-			Code:       wire.CodeInternal,
-			Message:    err.Error(),
-		}
+		return mapCommonDiskError(err, nil, blk.ErrDeviceNotFound, "; stop any VM using this branch or retry with `--force`")
 	}
 }
 
@@ -667,9 +604,9 @@ func decodeJSONBody(r *http.Request, dst any) *wire.APIError {
 	return nil
 }
 
-func mapManagerError(err error) *wire.APIError {
+func mapCommonDiskError(err, extraBusyErr, extraNotFoundErr error, busySuffix string) *wire.APIError {
 	switch {
-	case errors.Is(err, vfs.ErrAlreadyMounted),
+	case extraBusyErr != nil && errors.Is(err, extraBusyErr),
 		errors.Is(err, disk.ErrDiskMounted),
 		errors.Is(err, disk.ErrDiskInGC),
 		errors.Is(err, disk.ErrDiskInSync),
@@ -678,10 +615,10 @@ func mapManagerError(err error) *wire.APIError {
 		return &wire.APIError{
 			StatusCode: http.StatusConflict,
 			Code:       wire.CodeBusy,
-			Message:    err.Error(),
+			Message:    err.Error() + busySuffix,
 		}
-	case errors.Is(err, disk.ErrNotFound),
-		errors.Is(err, vfs.ErrMountNotFound):
+	case extraNotFoundErr != nil && errors.Is(err, extraNotFoundErr),
+		errors.Is(err, disk.ErrNotFound):
 		return &wire.APIError{
 			StatusCode: http.StatusNotFound,
 			Code:       wire.CodeNotFound,
@@ -711,6 +648,10 @@ func mapManagerError(err error) *wire.APIError {
 			Message:    err.Error(),
 		}
 	}
+}
+
+func mapManagerError(err error) *wire.APIError {
+	return mapCommonDiskError(err, vfs.ErrAlreadyMounted, vfs.ErrMountNotFound, "")
 }
 
 func writeAPIError(w http.ResponseWriter, apiErr *wire.APIError) {

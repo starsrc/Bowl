@@ -349,197 +349,122 @@ func (s *Store) ReserveSpawnIntent(ctx context.Context, req SpawnIntentRequest) 
 }
 
 func (s *Store) UpdateSpawnResources(ctx context.Context, instanceUID uuid.UUID, update SpawnResourcesUpdate) (SandboxRecord, error) {
-	if err := ctx.Err(); err != nil {
+	var out SandboxRecord
+	if err := s.withMutableRecord(ctx, instanceUID, func(cur SandboxRecord) error {
+		if cur.State != StateSpawning {
+			return fmt.Errorf("%w: cannot update spawn resources from %s", ErrInvalidStateTransition, cur.State)
+		}
+
+		next := cloneRecord(cur)
+		if cg := strings.TrimSpace(update.CgroupPath); cg != "" {
+			next.CgroupPath = cg
+		}
+		if chroot := strings.TrimSpace(update.ChrootDir); chroot != "" {
+			next.ChrootDir = chroot
+		}
+		if vsock := strings.TrimSpace(update.VsockUDSPath); vsock != "" {
+			next.VsockUDSPath = vsock
+		}
+		if strings.TrimSpace(string(update.NetworkMode)) != "" {
+			mode, mErr := normalizeNetworkMode(update.NetworkMode)
+			if mErr != nil {
+				return mErr
+			}
+			next.NetworkMode = mode
+		}
+		if v := strings.TrimSpace(update.SlotIPv4); v != "" {
+			next.SlotIPv4 = v
+		}
+		if v := strings.TrimSpace(update.SlotIPv6); v != "" {
+			next.SlotIPv6 = v
+		}
+		if v := strings.TrimSpace(update.TapName); v != "" {
+			next.TapName = v
+		}
+		if v := strings.TrimSpace(update.GuestMAC); v != "" {
+			next.GuestMAC = v
+		}
+		if update.NetworkGeneration > 0 {
+			next.NetworkGeneration = update.NetworkGeneration
+		}
+		if update.EgressPolicy != nil {
+			next.EgressPolicy = update.EgressPolicy.Clone()
+		}
+		if ublkErr := s.applyUblkDevIDLocked(&next, update.UblkDevID); ublkErr != nil {
+			return ublkErr
+		}
+		next.UpdatedAt = s.now().UTC()
+
+		if persistErr := s.putRecordSyncLocked(next); persistErr != nil {
+			return fmt.Errorf("persist spawn resources: %w", persistErr)
+		}
+
+		s.syncUblkDevIDLocked(cur, next)
+		s.records[instanceUID] = next
+		out = cloneRecord(next)
+		return nil
+	}); err != nil {
 		return SandboxRecord{}, err
 	}
-
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	if s.closed {
-		return SandboxRecord{}, ErrStoreClosed
-	}
-	if _, pending := s.pendingOrphans[instanceUID]; pending {
-		return SandboxRecord{}, ErrReconciliationRequired
-	}
-
-	cur, ok := s.records[instanceUID]
-	if !ok {
-		return SandboxRecord{}, ErrNotFound
-	}
-	if cur.State != StateSpawning {
-		return SandboxRecord{}, fmt.Errorf("%w: cannot update spawn resources from %s", ErrInvalidStateTransition, cur.State)
-	}
-
-	next := cloneRecord(cur)
-	if cg := strings.TrimSpace(update.CgroupPath); cg != "" {
-		next.CgroupPath = cg
-	}
-	if chroot := strings.TrimSpace(update.ChrootDir); chroot != "" {
-		next.ChrootDir = chroot
-	}
-	if vsock := strings.TrimSpace(update.VsockUDSPath); vsock != "" {
-		next.VsockUDSPath = vsock
-	}
-	if strings.TrimSpace(string(update.NetworkMode)) != "" {
-		mode, mErr := normalizeNetworkMode(update.NetworkMode)
-		if mErr != nil {
-			return SandboxRecord{}, mErr
-		}
-		next.NetworkMode = mode
-	}
-	if v := strings.TrimSpace(update.SlotIPv4); v != "" {
-		next.SlotIPv4 = v
-	}
-	if v := strings.TrimSpace(update.SlotIPv6); v != "" {
-		next.SlotIPv6 = v
-	}
-	if v := strings.TrimSpace(update.TapName); v != "" {
-		next.TapName = v
-	}
-	if v := strings.TrimSpace(update.GuestMAC); v != "" {
-		next.GuestMAC = v
-	}
-	if update.NetworkGeneration > 0 {
-		next.NetworkGeneration = update.NetworkGeneration
-	}
-	if update.EgressPolicy != nil {
-		next.EgressPolicy = update.EgressPolicy.Clone()
-	}
-	if update.UblkDevID != nil {
-		newDevID := *update.UblkDevID
-		if holder, inUse := s.usedUblkDevIDs[newDevID]; inUse && holder != instanceUID {
-			return SandboxRecord{}, fmt.Errorf("%w: %d", ErrUblkDevIDInUse, newDevID)
-		}
-		next.UblkDevID = cloneInt32Ptr(update.UblkDevID)
-	}
-	next.UpdatedAt = s.now().UTC()
-
-	if err := s.putRecordSyncLocked(next); err != nil {
-		return SandboxRecord{}, fmt.Errorf("persist spawn resources: %w", err)
-	}
-
-	if cur.UblkDevID != nil && (next.UblkDevID == nil || *cur.UblkDevID != *next.UblkDevID) {
-		delete(s.usedUblkDevIDs, *cur.UblkDevID)
-	}
-	if next.UblkDevID != nil {
-		s.usedUblkDevIDs[*next.UblkDevID] = instanceUID
-	}
-	s.records[instanceUID] = next
-
-	return cloneRecord(next), nil
+	return out, nil
 }
 
 func (s *Store) MarkRunning(ctx context.Context, instanceUID uuid.UUID, update RunningUpdate) (SandboxRecord, error) {
-	if err := ctx.Err(); err != nil {
+	var out SandboxRecord
+	if err := s.withMutableRecord(ctx, instanceUID, func(cur SandboxRecord) error {
+		if cur.State != StateSpawning {
+			return fmt.Errorf("%w: cannot mark %s from %s", ErrInvalidStateTransition, StateRunning, cur.State)
+		}
+
+		next := cloneRecord(cur)
+		next.State = StateRunning
+		if update.VMPID > 0 {
+			next.VMPID = update.VMPID
+		}
+		if vsock := strings.TrimSpace(update.VsockUDSPath); vsock != "" {
+			next.VsockUDSPath = vsock
+		}
+		if ublkErr := s.applyUblkDevIDLocked(&next, update.UblkDevID); ublkErr != nil {
+			return ublkErr
+		}
+		next.UpdatedAt = s.now().UTC()
+
+		if persistErr := s.persistRecordSupersedingHibernatedLocked(next, "running"); persistErr != nil {
+			return persistErr
+		}
+
+		s.syncUblkDevIDLocked(cur, next)
+		s.records[instanceUID] = next
+		out = cloneRecord(next)
+		return nil
+	}); err != nil {
 		return SandboxRecord{}, err
 	}
-
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	if s.closed {
-		return SandboxRecord{}, ErrStoreClosed
-	}
-	if _, pending := s.pendingOrphans[instanceUID]; pending {
-		return SandboxRecord{}, ErrReconciliationRequired
-	}
-
-	cur, ok := s.records[instanceUID]
-	if !ok {
-		return SandboxRecord{}, ErrNotFound
-	}
-	if cur.State != StateSpawning {
-		return SandboxRecord{}, fmt.Errorf("%w: cannot mark %s from %s", ErrInvalidStateTransition, StateRunning, cur.State)
-	}
-
-	next := cloneRecord(cur)
-	next.State = StateRunning
-	if update.VMPID > 0 {
-		next.VMPID = update.VMPID
-	}
-	if vsock := strings.TrimSpace(update.VsockUDSPath); vsock != "" {
-		next.VsockUDSPath = vsock
-	}
-	if update.UblkDevID != nil {
-		newDevID := *update.UblkDevID
-		if holder, inUse := s.usedUblkDevIDs[newDevID]; inUse && holder != instanceUID {
-			return SandboxRecord{}, fmt.Errorf("%w: %d", ErrUblkDevIDInUse, newDevID)
-		}
-		next.UblkDevID = cloneInt32Ptr(update.UblkDevID)
-	}
-	next.UpdatedAt = s.now().UTC()
-
-	hibUID, hasHib := s.hibernatedBySandboxID[cur.SandboxID]
-	if hasHib && hibUID != instanceUID {
-		batch := s.db.NewBatch()
-		defer func() { _ = batch.Close() }()
-
-		payload, marshalErr := json.Marshal(next)
-		if marshalErr != nil {
-			return SandboxRecord{}, fmt.Errorf("marshal running sandbox record: %w", marshalErr)
-		}
-		if setErr := batch.Set(instanceKey(instanceUID), payload, nil); setErr != nil {
-			return SandboxRecord{}, fmt.Errorf("stage running state: %w", setErr)
-		}
-		if delErr := batch.Delete(instanceKey(hibUID), nil); delErr != nil {
-			return SandboxRecord{}, fmt.Errorf("stage delete superseded hibernated record: %w", delErr)
-		}
-		if commitErr := batch.Commit(pebble.Sync); commitErr != nil {
-			return SandboxRecord{}, fmt.Errorf("commit running state batch: %w", commitErr)
-		}
-		delete(s.hibernatedBySandboxID, cur.SandboxID)
-		delete(s.records, hibUID)
-	} else {
-		if err := s.putRecordSyncLocked(next); err != nil {
-			return SandboxRecord{}, fmt.Errorf("persist running state: %w", err)
-		}
-	}
-
-	if cur.UblkDevID != nil && (next.UblkDevID == nil || *cur.UblkDevID != *next.UblkDevID) {
-		delete(s.usedUblkDevIDs, *cur.UblkDevID)
-	}
-	if next.UblkDevID != nil {
-		s.usedUblkDevIDs[*next.UblkDevID] = instanceUID
-	}
-	s.records[instanceUID] = next
-
-	return cloneRecord(next), nil
+	return out, nil
 }
 
 func (s *Store) MarkStopping(ctx context.Context, instanceUID uuid.UUID) (SandboxRecord, error) {
-	if err := ctx.Err(); err != nil {
+	var out SandboxRecord
+	if err := s.withMutableRecord(ctx, instanceUID, func(cur SandboxRecord) error {
+		if cur.State != StateSpawning && cur.State != StateRunning {
+			return fmt.Errorf("%w: cannot mark %s from %s", ErrInvalidStateTransition, StateStopping, cur.State)
+		}
+
+		next := cloneRecord(cur)
+		next.State = StateStopping
+		next.UpdatedAt = s.now().UTC()
+
+		if persistErr := s.putRecordSyncLocked(next); persistErr != nil {
+			return fmt.Errorf("persist stopping state: %w", persistErr)
+		}
+
+		s.records[instanceUID] = next
+		out = cloneRecord(next)
+		return nil
+	}); err != nil {
 		return SandboxRecord{}, err
 	}
-
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	if s.closed {
-		return SandboxRecord{}, ErrStoreClosed
-	}
-	if _, pending := s.pendingOrphans[instanceUID]; pending {
-		return SandboxRecord{}, ErrReconciliationRequired
-	}
-
-	cur, ok := s.records[instanceUID]
-	if !ok {
-		return SandboxRecord{}, ErrNotFound
-	}
-	if cur.State != StateSpawning && cur.State != StateRunning {
-		return SandboxRecord{}, fmt.Errorf("%w: cannot mark %s from %s", ErrInvalidStateTransition, StateStopping, cur.State)
-	}
-
-	next := cloneRecord(cur)
-	next.State = StateStopping
-	next.UpdatedAt = s.now().UTC()
-
-	if err := s.putRecordSyncLocked(next); err != nil {
-		return SandboxRecord{}, fmt.Errorf("persist stopping state: %w", err)
-	}
-
-	s.records[instanceUID] = next
-	return cloneRecord(next), nil
+	return out, nil
 }
 
 func (s *Store) MarkStopped(ctx context.Context, instanceUID uuid.UUID) (SandboxRecord, error) {
@@ -556,80 +481,51 @@ func (s *Store) MarkHibernated(ctx context.Context, instanceUID uuid.UUID, hiber
 		return SandboxRecord{}, fmt.Errorf("%w: hibernate_snapshot_id must not be empty", ErrInvalidRequest)
 	}
 
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	if s.closed {
-		return SandboxRecord{}, ErrStoreClosed
-	}
-	if _, pending := s.pendingOrphans[instanceUID]; pending {
-		return SandboxRecord{}, ErrReconciliationRequired
-	}
-
-	cur, ok := s.records[instanceUID]
-	if !ok {
-		return SandboxRecord{}, ErrNotFound
-	}
-	if cur.State != StateRunning && cur.State != StateStopping {
-		return SandboxRecord{}, fmt.Errorf("%w: cannot mark %s from %s", ErrInvalidStateTransition, StateHibernated, cur.State)
-	}
-
-	snap, snapExists := s.snapshots[snapID]
-	if !snapExists {
-		return SandboxRecord{}, fmt.Errorf("%w: %s", ErrSnapshotNotFound, snapID)
-	}
-	if snap.State != SnapshotStateReady {
-		return SandboxRecord{}, fmt.Errorf("%w: snapshot %s is %s", ErrSnapshotNotReady, snapID, snap.State)
-	}
-
-	next := cloneRecord(cur)
-	next.State = StateHibernated
-	next.HibernateSnapshotID = snapID
-	next.VMPID = 0
-	next.UblkDevID = nil
-	next.JailerUID = 0
-	next.JailerGID = 0
-	next.CgroupPath = ""
-	next.ChrootDir = ""
-	next.VsockUDSPath = ""
-	next.SlotIPv4 = ""
-	next.SlotIPv6 = ""
-	next.TapName = ""
-	next.GuestMAC = ""
-	next.NetworkGeneration = 0
-	next.LastError = ""
-	next.UpdatedAt = s.now().UTC()
-
-	oldHibUID, hasOldHib := s.hibernatedBySandboxID[cur.SandboxID]
-	if hasOldHib && oldHibUID != instanceUID {
-		batch := s.db.NewBatch()
-		defer func() { _ = batch.Close() }()
-
-		payload, marshalErr := json.Marshal(next)
-		if marshalErr != nil {
-			return SandboxRecord{}, fmt.Errorf("marshal hibernated sandbox record: %w", marshalErr)
+	var out SandboxRecord
+	if err := s.withMutableRecord(ctx, instanceUID, func(cur SandboxRecord) error {
+		if cur.State != StateRunning && cur.State != StateStopping {
+			return fmt.Errorf("%w: cannot mark %s from %s", ErrInvalidStateTransition, StateHibernated, cur.State)
 		}
-		if setErr := batch.Set(instanceKey(instanceUID), payload, nil); setErr != nil {
-			return SandboxRecord{}, fmt.Errorf("stage hibernated state: %w", setErr)
+
+		snap, snapExists := s.snapshots[snapID]
+		if !snapExists {
+			return fmt.Errorf("%w: %s", ErrSnapshotNotFound, snapID)
 		}
-		if delErr := batch.Delete(instanceKey(oldHibUID), nil); delErr != nil {
-			return SandboxRecord{}, fmt.Errorf("stage delete superseded hibernated record: %w", delErr)
+		if snap.State != SnapshotStateReady {
+			return fmt.Errorf("%w: snapshot %s is %s", ErrSnapshotNotReady, snapID, snap.State)
 		}
-		if commitErr := batch.Commit(pebble.Sync); commitErr != nil {
-			return SandboxRecord{}, fmt.Errorf("commit hibernated state batch: %w", commitErr)
+
+		next := cloneRecord(cur)
+		next.State = StateHibernated
+		next.HibernateSnapshotID = snapID
+		next.VMPID = 0
+		next.UblkDevID = nil
+		next.JailerUID = 0
+		next.JailerGID = 0
+		next.CgroupPath = ""
+		next.ChrootDir = ""
+		next.VsockUDSPath = ""
+		next.SlotIPv4 = ""
+		next.SlotIPv6 = ""
+		next.TapName = ""
+		next.GuestMAC = ""
+		next.NetworkGeneration = 0
+		next.LastError = ""
+		next.UpdatedAt = s.now().UTC()
+
+		if persistErr := s.persistRecordSupersedingHibernatedLocked(next, "hibernated"); persistErr != nil {
+			return persistErr
 		}
-		delete(s.records, oldHibUID)
-	} else {
-		if err := s.putRecordSyncLocked(next); err != nil {
-			return SandboxRecord{}, fmt.Errorf("persist hibernated state: %w", err)
-		}
+
+		s.records[instanceUID] = next
+		s.releaseActiveResourcesLocked(cur)
+		s.hibernatedBySandboxID[next.SandboxID] = instanceUID
+		out = cloneRecord(next)
+		return nil
+	}); err != nil {
+		return SandboxRecord{}, err
 	}
-
-	s.records[instanceUID] = next
-	s.releaseActiveResourcesLocked(cur)
-	s.hibernatedBySandboxID[next.SandboxID] = instanceUID
-
-	return cloneRecord(next), nil
+	return out, nil
 }
 
 func (s *Store) ReserveWakeIntent(ctx context.Context, sandboxID string) (hibernated, wakeRec SandboxRecord, err error) {
@@ -718,84 +614,56 @@ func (s *Store) ReserveWakeIntent(ctx context.Context, sandboxID string) (hibern
 }
 
 func (s *Store) AbortWake(ctx context.Context, wakeInstanceUID uuid.UUID) (SandboxRecord, error) {
-	if err := ctx.Err(); err != nil {
+	var out SandboxRecord
+	if err := s.withMutableRecord(ctx, wakeInstanceUID, func(cur SandboxRecord) error {
+		if cur.State != StateSpawning && cur.State != StateStopping {
+			return fmt.Errorf("%w: cannot abort wake from %s", ErrInvalidStateTransition, cur.State)
+		}
+
+		hibUID, hasHib := s.hibernatedBySandboxID[cur.SandboxID]
+		if !hasHib || hibUID == wakeInstanceUID {
+			return fmt.Errorf("%w: sandbox %s has no hibernated record to restore", ErrInvalidStateTransition, cur.SandboxID)
+		}
+		hib, ok := s.records[hibUID]
+		if !ok || hib.State != StateHibernated {
+			return fmt.Errorf("%w: sandbox %s hibernated record missing", ErrInvalidStateTransition, cur.SandboxID)
+		}
+
+		if delErr := s.db.Delete(instanceKey(wakeInstanceUID), pebble.Sync); delErr != nil {
+			return fmt.Errorf("delete aborted wake record: %w", delErr)
+		}
+
+		delete(s.records, wakeInstanceUID)
+		s.releaseActiveResourcesLocked(cur)
+		out = cloneRecord(hib)
+		return nil
+	}); err != nil {
 		return SandboxRecord{}, err
 	}
-
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	if s.closed {
-		return SandboxRecord{}, ErrStoreClosed
-	}
-	if _, pending := s.pendingOrphans[wakeInstanceUID]; pending {
-		return SandboxRecord{}, ErrReconciliationRequired
-	}
-
-	cur, ok := s.records[wakeInstanceUID]
-	if !ok {
-		return SandboxRecord{}, ErrNotFound
-	}
-	if cur.State != StateSpawning && cur.State != StateStopping {
-		return SandboxRecord{}, fmt.Errorf("%w: cannot abort wake from %s", ErrInvalidStateTransition, cur.State)
-	}
-
-	hibUID, hasHib := s.hibernatedBySandboxID[cur.SandboxID]
-	if !hasHib || hibUID == wakeInstanceUID {
-		return SandboxRecord{}, fmt.Errorf("%w: sandbox %s has no hibernated record to restore", ErrInvalidStateTransition, cur.SandboxID)
-	}
-	hib, ok := s.records[hibUID]
-	if !ok || hib.State != StateHibernated {
-		return SandboxRecord{}, fmt.Errorf("%w: sandbox %s hibernated record missing", ErrInvalidStateTransition, cur.SandboxID)
-	}
-
-	if err := s.db.Delete(instanceKey(wakeInstanceUID), pebble.Sync); err != nil {
-		return SandboxRecord{}, fmt.Errorf("delete aborted wake record: %w", err)
-	}
-
-	delete(s.records, wakeInstanceUID)
-	s.releaseActiveResourcesLocked(cur)
-
-	return cloneRecord(hib), nil
+	return out, nil
 }
 
 func (s *Store) DeleteSandboxRecord(ctx context.Context, instanceUID uuid.UUID) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	if s.closed {
-		return ErrStoreClosed
-	}
-	if _, pending := s.pendingOrphans[instanceUID]; pending {
-		return ErrReconciliationRequired
-	}
-
-	cur, ok := s.records[instanceUID]
-	if !ok {
-		return ErrNotFound
-	}
-	if cur.State.IsActive() {
-		return fmt.Errorf("%w: cannot delete active sandbox record in state %s", ErrInvalidStateTransition, cur.State)
-	}
-	if cur.State == StateHibernated {
-		if _, waking := s.activeBySandboxID[cur.SandboxID]; waking {
-			return fmt.Errorf("%w: cannot delete hibernated sandbox %s while wake is active", ErrInvalidStateTransition, cur.SandboxID)
+	return s.withMutableRecord(ctx, instanceUID, func(cur SandboxRecord) error {
+		if cur.State.IsActive() {
+			return fmt.Errorf("%w: cannot delete active sandbox record in state %s", ErrInvalidStateTransition, cur.State)
 		}
-	}
+		if cur.State == StateHibernated {
+			if _, waking := s.activeBySandboxID[cur.SandboxID]; waking {
+				return fmt.Errorf("%w: cannot delete hibernated sandbox %s while wake is active", ErrInvalidStateTransition, cur.SandboxID)
+			}
+		}
 
-	if err := s.db.Delete(instanceKey(instanceUID), pebble.Sync); err != nil {
-		return fmt.Errorf("delete sandbox record: %w", err)
-	}
+		if delErr := s.db.Delete(instanceKey(instanceUID), pebble.Sync); delErr != nil {
+			return fmt.Errorf("delete sandbox record: %w", delErr)
+		}
 
-	delete(s.records, instanceUID)
-	if hibUID, ok := s.hibernatedBySandboxID[cur.SandboxID]; ok && hibUID == instanceUID {
-		delete(s.hibernatedBySandboxID, cur.SandboxID)
-	}
-	return nil
+		delete(s.records, instanceUID)
+		if hibUID, ok := s.hibernatedBySandboxID[cur.SandboxID]; ok && hibUID == instanceUID {
+			delete(s.hibernatedBySandboxID, cur.SandboxID)
+		}
+		return nil
+	})
 }
 
 func (s *Store) DeleteSandboxRecords(ctx context.Context, sandboxID string) (int, error) {
@@ -856,88 +724,59 @@ func (s *Store) MarkFailed(ctx context.Context, instanceUID uuid.UUID, lastErr s
 }
 
 func (s *Store) transitionToTerminal(ctx context.Context, instanceUID uuid.UUID, target SandboxState, lastErr string) (SandboxRecord, error) {
-	if err := ctx.Err(); err != nil {
+	var out SandboxRecord
+	if err := s.withMutableRecord(ctx, instanceUID, func(cur SandboxRecord) error {
+		allowFromHibernated := target == StateStopped && cur.State == StateHibernated
+		if !cur.State.IsActive() && !allowFromHibernated {
+			return fmt.Errorf("%w: cannot mark %s from %s", ErrInvalidStateTransition, target, cur.State)
+		}
+		if allowFromHibernated {
+			if _, waking := s.activeBySandboxID[cur.SandboxID]; waking {
+				return fmt.Errorf("%w: cannot mark %s from %s while wake is active", ErrInvalidStateTransition, target, cur.State)
+			}
+		}
+
+		next := cloneRecord(cur)
+		next.State = target
+		if lastErr != "" {
+			next.LastError = lastErr
+		}
+		next.UpdatedAt = s.now().UTC()
+
+		if persistErr := s.putRecordSyncLocked(next); persistErr != nil {
+			return fmt.Errorf("persist %s state: %w", target, persistErr)
+		}
+
+		s.records[instanceUID] = next
+		if cur.State.IsActive() {
+			s.releaseActiveResourcesLocked(cur)
+		}
+		if hibUID, ok := s.hibernatedBySandboxID[cur.SandboxID]; ok && hibUID == instanceUID {
+			delete(s.hibernatedBySandboxID, cur.SandboxID)
+		}
+		out = cloneRecord(next)
+		return nil
+	}); err != nil {
 		return SandboxRecord{}, err
 	}
-
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	if s.closed {
-		return SandboxRecord{}, ErrStoreClosed
-	}
-	if _, pending := s.pendingOrphans[instanceUID]; pending {
-		return SandboxRecord{}, ErrReconciliationRequired
-	}
-
-	cur, ok := s.records[instanceUID]
-	if !ok {
-		return SandboxRecord{}, ErrNotFound
-	}
-	allowFromHibernated := target == StateStopped && cur.State == StateHibernated
-	if !cur.State.IsActive() && !allowFromHibernated {
-		return SandboxRecord{}, fmt.Errorf("%w: cannot mark %s from %s", ErrInvalidStateTransition, target, cur.State)
-	}
-	if allowFromHibernated {
-		if _, waking := s.activeBySandboxID[cur.SandboxID]; waking {
-			return SandboxRecord{}, fmt.Errorf("%w: cannot mark %s from %s while wake is active", ErrInvalidStateTransition, target, cur.State)
-		}
-	}
-
-	next := cloneRecord(cur)
-	next.State = target
-	if lastErr != "" {
-		next.LastError = lastErr
-	}
-	next.UpdatedAt = s.now().UTC()
-
-	if err := s.putRecordSyncLocked(next); err != nil {
-		return SandboxRecord{}, fmt.Errorf("persist %s state: %w", target, err)
-	}
-
-	s.records[instanceUID] = next
-	if cur.State.IsActive() {
-		s.releaseActiveResourcesLocked(cur)
-	}
-	if hibUID, ok := s.hibernatedBySandboxID[cur.SandboxID]; ok && hibUID == instanceUID {
-		delete(s.hibernatedBySandboxID, cur.SandboxID)
-	}
-
-	return cloneRecord(next), nil
+	return out, nil
 }
 
 func (s *Store) Release(ctx context.Context, instanceUID uuid.UUID) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
+	return s.withMutableRecord(ctx, instanceUID, func(cur SandboxRecord) error {
+		if delErr := s.db.Delete(instanceKey(instanceUID), pebble.Sync); delErr != nil {
+			return fmt.Errorf("delete sandbox record: %w", delErr)
+		}
 
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	if s.closed {
-		return ErrStoreClosed
-	}
-	if _, pending := s.pendingOrphans[instanceUID]; pending {
-		return ErrReconciliationRequired
-	}
-
-	cur, ok := s.records[instanceUID]
-	if !ok {
-		return ErrNotFound
-	}
-
-	if err := s.db.Delete(instanceKey(instanceUID), pebble.Sync); err != nil {
-		return fmt.Errorf("delete sandbox record: %w", err)
-	}
-
-	delete(s.records, instanceUID)
-	if cur.State.IsActive() {
-		s.releaseActiveResourcesLocked(cur)
-	}
-	if hibUID, ok := s.hibernatedBySandboxID[cur.SandboxID]; ok && hibUID == instanceUID {
-		delete(s.hibernatedBySandboxID, cur.SandboxID)
-	}
-	return nil
+		delete(s.records, instanceUID)
+		if cur.State.IsActive() {
+			s.releaseActiveResourcesLocked(cur)
+		}
+		if hibUID, ok := s.hibernatedBySandboxID[cur.SandboxID]; ok && hibUID == instanceUID {
+			delete(s.hibernatedBySandboxID, cur.SandboxID)
+		}
+		return nil
+	})
 }
 
 func (s *Store) Get(ctx context.Context, instanceUID uuid.UUID) (SandboxRecord, error) {
@@ -1176,6 +1015,78 @@ func (s *Store) releaseActiveResourcesLocked(rec SandboxRecord) {
 			delete(s.usedUblkDevIDs, *rec.UblkDevID)
 		}
 	}
+}
+
+func (s *Store) withMutableRecord(ctx context.Context, instanceUID uuid.UUID, fn func(cur SandboxRecord) error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.closed {
+		return ErrStoreClosed
+	}
+	if _, pending := s.pendingOrphans[instanceUID]; pending {
+		return ErrReconciliationRequired
+	}
+
+	cur, ok := s.records[instanceUID]
+	if !ok {
+		return ErrNotFound
+	}
+	return fn(cur)
+}
+
+func (s *Store) applyUblkDevIDLocked(next *SandboxRecord, ublkDevID *int32) error {
+	if ublkDevID == nil {
+		return nil
+	}
+	newDevID := *ublkDevID
+	if holder, inUse := s.usedUblkDevIDs[newDevID]; inUse && holder != next.SandboxInstanceUID {
+		return fmt.Errorf("%w: %d", ErrUblkDevIDInUse, newDevID)
+	}
+	next.UblkDevID = cloneInt32Ptr(ublkDevID)
+	return nil
+}
+
+func (s *Store) syncUblkDevIDLocked(prev, next SandboxRecord) {
+	if prev.UblkDevID != nil && (next.UblkDevID == nil || *prev.UblkDevID != *next.UblkDevID) {
+		delete(s.usedUblkDevIDs, *prev.UblkDevID)
+	}
+	if next.UblkDevID != nil {
+		s.usedUblkDevIDs[*next.UblkDevID] = next.SandboxInstanceUID
+	}
+}
+
+func (s *Store) persistRecordSupersedingHibernatedLocked(next SandboxRecord, stateLabel string) error {
+	hibUID, hasHib := s.hibernatedBySandboxID[next.SandboxID]
+	if hasHib && hibUID != next.SandboxInstanceUID {
+		batch := s.db.NewBatch()
+		defer func() { _ = batch.Close() }()
+
+		payload, marshalErr := json.Marshal(next)
+		if marshalErr != nil {
+			return fmt.Errorf("marshal %s sandbox record: %w", stateLabel, marshalErr)
+		}
+		if setErr := batch.Set(instanceKey(next.SandboxInstanceUID), payload, nil); setErr != nil {
+			return fmt.Errorf("stage %s state: %w", stateLabel, setErr)
+		}
+		if delErr := batch.Delete(instanceKey(hibUID), nil); delErr != nil {
+			return fmt.Errorf("stage delete superseded hibernated record: %w", delErr)
+		}
+		if commitErr := batch.Commit(pebble.Sync); commitErr != nil {
+			return fmt.Errorf("commit %s state batch: %w", stateLabel, commitErr)
+		}
+		delete(s.hibernatedBySandboxID, next.SandboxID)
+		delete(s.records, hibUID)
+		return nil
+	}
+	if err := s.putRecordSyncLocked(next); err != nil {
+		return fmt.Errorf("persist %s state: %w", stateLabel, err)
+	}
+	return nil
 }
 
 func (s *Store) putRecordSyncLocked(rec SandboxRecord) error {

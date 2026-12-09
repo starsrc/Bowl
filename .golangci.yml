@@ -4,6 +4,7 @@ run:
   timeout: 5m
   build-tags:
     - e2e
+    - fuse_e2e
 
 formatters:
   enable:
@@ -172,6 +173,7 @@ linters:
           files:
             - "**/cmd/bowl/**"
             - "**/internal/cli/**"
+            - "**/internal/diffpatch/**"
             - "**/internal/rpc/**"
             - "**/internal/version/**"
             - "**/internal/mcp/**"

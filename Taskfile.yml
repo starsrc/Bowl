@@ -133,7 +133,7 @@ tasks:
         -w /workspace
         -e GOWORK=off
         {{.CLIENT_TEST_IMAGE}}:{{.TAG}}
-        sh -c 'CGO_ENABLED=0 GOOS=linux go build -o /tmp/bowl ./cmd/bowl && /tmp/bowl version && go test -v -count=1 ./cmd/bowl/... ./internal/cli/... ./internal/rpc/... ./internal/version/... ./internal/hostuds/... {{.CLI_ARGS}}'
+        sh -c 'CGO_ENABLED=0 GOOS=linux go build -o /tmp/bowl ./cmd/bowl && /tmp/bowl version && go test -v -count=1 ./cmd/bowl/... ./internal/cli/... ./internal/diffpatch/... ./internal/rpc/... ./internal/version/... ./internal/hostuds/... {{.CLI_ARGS}}'
 
   test:client:e2e:
     desc: "Run co-located host-daemon + Linux FUSE black-box E2E tests inside a single privileged container"
@@ -145,7 +145,7 @@ tasks:
     desc: "Run internal/vfs unit and Linux /dev/fuse integration tests inside privileged test container"
     deps: [vendor, build:client:test]
     cmds:
-      - docker run --rm --device /dev/fuse --cap-add SYS_ADMIN --cap-add LINUX_IMMUTABLE --security-opt apparmor:unconfined -v bowl-go-mod-cache:/go/pkg/mod -v bowl-go-build-cache:/root/.cache/go-build -v "{{.ROOT_DIR | default .TASKFILE_DIR}}":/workspace -w /workspace -e GOWORK=off -e CGO_ENABLED=0 {{.CLIENT_TEST_IMAGE}}:{{.TAG}} go test -v -count=1 ./internal/vfs/... {{.CLI_ARGS}}
+      - docker run --rm --device /dev/fuse --cap-add SYS_ADMIN --cap-add LINUX_IMMUTABLE --security-opt apparmor:unconfined -v bowl-go-mod-cache:/go/pkg/mod -v bowl-go-build-cache:/root/.cache/go-build -v "{{.ROOT_DIR | default .TASKFILE_DIR}}":/workspace -w /workspace -e GOWORK=off -e CGO_ENABLED=0 {{.CLIENT_TEST_IMAGE}}:{{.TAG}} go test -tags=fuse_e2e -v -count=1 ./internal/vfs/... {{.CLI_ARGS}}
 
   test:blk:
     desc: "Run internal/blk unit and Linux io_uring SQE128 tests inside Linux test container"
@@ -211,18 +211,26 @@ tasks:
     cmds:
       - git config core.hooksPath .githooks
 
+  fmt:
+    desc: "Format Protocol Buffers and Go files in place using buf format and golangci-lint fmt"
+    cmds:
+      - buf format -w
+      - golangci-lint fmt
+
   lint:
-    desc: "Run buf lint, buf breaking, gen/ drift check, go mod tidy check, Go no-comment check, and golangci-lint across the unified module"
+    desc: "Run buf lint/format/breaking, gen/ drift check, go mod tidy check, Go no-comment check, golangci-lint fmt, and golangci-lint run across the unified module"
     cmds:
       - task: buf:lint
+      - buf format -d --exit-code
       - task: buf:breaking
       - task: buf:check-gen
       - task: tidy:check
       - ast-grep scan --report-style short -r .githooks/nocomments.yml .
+      - golangci-lint fmt --diff
       - golangci-lint run ./internal/... ./cmd/... ./test/e2e/...
       - >-
         sh -c '
-        pkgs="./cmd/... ./internal/cli/... ./internal/rpc/... ./internal/version/... ./internal/hostuds/... ./internal/guestfs/... ./internal/vfs/... ./internal/blk/... ./internal/wschan/... ./internal/bowlvs/... ./internal/egress/... ./test/e2e/fuse/...";
+        pkgs="./cmd/... ./internal/cli/... ./internal/diffpatch/... ./internal/rpc/... ./internal/version/... ./internal/hostuds/... ./internal/guestfs/... ./internal/vfs/... ./internal/blk/... ./internal/wschan/... ./internal/bowlvs/... ./internal/egress/... ./test/e2e/fuse/...";
         GOOS=linux CGO_ENABLED=0 golangci-lint run $pkgs
         '
 

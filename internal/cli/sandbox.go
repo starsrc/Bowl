@@ -96,6 +96,90 @@ func (rt *cliRuntime) newComputeClient(endpoint, token string) (computev1connect
 	return client, 0, nil
 }
 
+func (rt *cliRuntime) withComputeClient(
+	rootOpts *rootOptions,
+	fn func(client computev1connect.ComputeServiceClient) error,
+) error {
+	client, exitCode, err := rt.newComputeClient(rootOpts.endpoint, rootOpts.token)
+	if err != nil {
+		return &cliExitError{code: exitCode, err: err}
+	}
+	defer rpc.CloseComputeIdleConnections(client)
+	return fn(client)
+}
+
+func (rt *cliRuntime) withComputeClientContext(
+	rootOpts *rootOptions,
+	timeout time.Duration,
+	fn func(ctx context.Context, client computev1connect.ComputeServiceClient) error,
+) error {
+	return rt.withComputeClient(rootOpts, func(client computev1connect.ComputeServiceClient) error {
+		if timeout > 0 {
+			ctx, cancel := context.WithTimeout(context.Background(), timeout)
+			defer cancel()
+			return fn(ctx, client)
+		}
+		return fn(context.Background(), client)
+	})
+}
+
+func writeSandboxJSON(cmd *cobra.Command, payload any) error {
+	if code := writeDiskJSON(cmd.OutOrStdout(), cmd.ErrOrStderr(), payload); code != 0 {
+		return &cliExitError{code: code, silent: true}
+	}
+	return nil
+}
+
+func writeSandboxOutput(cmd *cobra.Command, rootOpts *rootOptions, payload any, renderHuman func(io.Writer)) error {
+	if rootOpts.jsonOut {
+		return writeSandboxJSON(cmd, payload)
+	}
+	if renderHuman != nil {
+		renderHuman(cmd.OutOrStdout())
+	}
+	return nil
+}
+
+func writeSandboxDetail(cmd *cobra.Command, rootOpts *rootOptions, sb *computev1.Sandbox) error {
+	if sb == nil {
+		return runtimeExitErr(errors.New("server returned empty sandbox metadata"))
+	}
+	return writeSandboxOutput(cmd, rootOpts, toSandboxJSON(sb), func(w io.Writer) {
+		printSandboxDetail(w, sb)
+	})
+}
+
+type singleSandboxCmdSpec struct {
+	use     string
+	aliases []string
+	short   string
+	timeout time.Duration
+	errOp   string
+	invoke  func(ctx context.Context, client computev1connect.ComputeServiceClient, sandboxID string) (*computev1.Sandbox, error)
+}
+
+func newSingleSandboxCmd(rt *cliRuntime, rootOpts *rootOptions, spec singleSandboxCmdSpec) *cobra.Command {
+	return &cobra.Command{
+		Use:     spec.use,
+		Aliases: spec.aliases,
+		Short:   spec.short,
+		Args:    cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			sandboxID := args[0]
+			if err := validateSandboxID(sandboxID); err != nil {
+				return usageExitErr(err, false)
+			}
+			return rt.withComputeClientContext(rootOpts, spec.timeout, func(ctx context.Context, client computev1connect.ComputeServiceClient) error {
+				sb, rpcErr := spec.invoke(ctx, client, sandboxID)
+				if rpcErr != nil {
+					return mapComputeRPCError(rpcErr, spec.errOp, sandboxID)
+				}
+				return writeSandboxDetail(cmd, rootOpts, sb)
+			})
+		},
+	}
+}
+
 func validateSandboxID(raw string) error {
 	if raw == "" {
 		return errors.New("sandbox-id cannot be empty")
@@ -497,46 +581,31 @@ func newSandboxCreateCmd(rt *cliRuntime, rootOpts *rootOptions) *cobra.Command {
 				return usageExitErr(err, false)
 			}
 
-			client, exitCode, err := rt.newComputeClient(rootOpts.endpoint, rootOpts.token)
-			if err != nil {
-				return &cliExitError{code: exitCode, err: err}
-			}
-			defer rpc.CloseComputeIdleConnections(client)
-
-			req := &computev1.CreateSandboxRequest{
-				SandboxId:         sandboxID,
-				RootfsDiskId:      rootfsDisk,
-				RootfsBranch:      rootfsBranch,
-				RootfsBytes:       rootfsBytes,
-				RootfsMaxBytes:    rootfsBytes,
-				WorkspaceDiskId:   workspaceDisk,
-				WorkspaceBranch:   workspaceBranch,
-				WorkspaceReadOnly: workspaceRO,
-				Vcpus:             vcpus,
-				MemSizeMib:        memMiB,
-				NetworkMode:       networkMode,
-				EgressPolicy:      egressPolicy,
-				SecretNames:       secretNames,
-				HitlRules:         hitlRules,
-				MitmEnabled:       mitmEnabled,
-				TraceEnabled:      traceEnabled,
-			}
-			resp, rpcErr := client.CreateSandbox(context.Background(), connect.NewRequest(req))
-			if rpcErr != nil {
-				return mapComputeRPCError(rpcErr, "create sandbox failed", sandboxID)
-			}
-			sb := resp.Msg.GetSandbox()
-			if sb == nil {
-				return runtimeExitErr(errors.New("server returned empty sandbox metadata"))
-			}
-			if rootOpts.jsonOut {
-				if code := writeDiskJSON(cmd.OutOrStdout(), cmd.ErrOrStderr(), toSandboxJSON(sb)); code != 0 {
-					return &cliExitError{code: code, silent: true}
+			return rt.withComputeClient(rootOpts, func(client computev1connect.ComputeServiceClient) error {
+				req := &computev1.CreateSandboxRequest{
+					SandboxId:         sandboxID,
+					RootfsDiskId:      rootfsDisk,
+					RootfsBranch:      rootfsBranch,
+					RootfsBytes:       rootfsBytes,
+					RootfsMaxBytes:    rootfsBytes,
+					WorkspaceDiskId:   workspaceDisk,
+					WorkspaceBranch:   workspaceBranch,
+					WorkspaceReadOnly: workspaceRO,
+					Vcpus:             vcpus,
+					MemSizeMib:        memMiB,
+					NetworkMode:       networkMode,
+					EgressPolicy:      egressPolicy,
+					SecretNames:       secretNames,
+					HitlRules:         hitlRules,
+					MitmEnabled:       mitmEnabled,
+					TraceEnabled:      traceEnabled,
 				}
-				return nil
-			}
-			printSandboxDetail(cmd.OutOrStdout(), sb)
-			return nil
+				resp, rpcErr := client.CreateSandbox(context.Background(), connect.NewRequest(req))
+				if rpcErr != nil {
+					return mapComputeRPCError(rpcErr, "create sandbox failed", sandboxID)
+				}
+				return writeSandboxDetail(cmd, rootOpts, resp.Msg.GetSandbox())
+			})
 		},
 	}
 
@@ -555,45 +624,22 @@ func newSandboxCreateCmd(rt *cliRuntime, rootOpts *rootOptions) *cobra.Command {
 }
 
 func newSandboxGetCmd(rt *cliRuntime, rootOpts *rootOptions) *cobra.Command {
-	return &cobra.Command{
-		Use:     "get <sandbox-id>",
-		Aliases: []string{"view"},
-		Short:   "Show details of a sandbox",
-		Args:    cobra.ExactArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			sandboxID := args[0]
-			if err := validateSandboxID(sandboxID); err != nil {
-				return usageExitErr(err, false)
-			}
-			client, exitCode, err := rt.newComputeClient(rootOpts.endpoint, rootOpts.token)
-			if err != nil {
-				return &cliExitError{code: exitCode, err: err}
-			}
-			defer rpc.CloseComputeIdleConnections(client)
-
-			ctx, cancel := context.WithTimeout(context.Background(), defaultSandboxRPCTimeout)
-			defer cancel()
-
-			resp, rpcErr := client.GetSandbox(ctx, connect.NewRequest(&computev1.GetSandboxRequest{
+	return newSingleSandboxCmd(rt, rootOpts, singleSandboxCmdSpec{
+		use:     "get <sandbox-id>",
+		aliases: []string{"view"},
+		short:   "Show details of a sandbox",
+		timeout: defaultSandboxRPCTimeout,
+		errOp:   "get sandbox failed",
+		invoke: func(ctx context.Context, client computev1connect.ComputeServiceClient, sandboxID string) (*computev1.Sandbox, error) {
+			resp, err := client.GetSandbox(ctx, connect.NewRequest(&computev1.GetSandboxRequest{
 				SandboxId: sandboxID,
 			}))
-			if rpcErr != nil {
-				return mapComputeRPCError(rpcErr, "get sandbox failed", sandboxID)
+			if err != nil {
+				return nil, err
 			}
-			sb := resp.Msg.GetSandbox()
-			if sb == nil {
-				return runtimeExitErr(errors.New("server returned empty sandbox metadata"))
-			}
-			if rootOpts.jsonOut {
-				if code := writeDiskJSON(cmd.OutOrStdout(), cmd.ErrOrStderr(), toSandboxJSON(sb)); code != 0 {
-					return &cliExitError{code: code, silent: true}
-				}
-				return nil
-			}
-			printSandboxDetail(cmd.OutOrStdout(), sb)
-			return nil
+			return resp.Msg.GetSandbox(), nil
 		},
-	}
+	})
 }
 
 func newSandboxLsCmd(rt *cliRuntime, rootOpts *rootOptions) *cobra.Command {
@@ -605,35 +651,23 @@ func newSandboxLsCmd(rt *cliRuntime, rootOpts *rootOptions) *cobra.Command {
 		Short:   "List sandboxes",
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			client, exitCode, err := rt.newComputeClient(rootOpts.endpoint, rootOpts.token)
-			if err != nil {
-				return &cliExitError{code: exitCode, err: err}
-			}
-			defer rpc.CloseComputeIdleConnections(client)
-
-			ctx, cancel := context.WithTimeout(context.Background(), defaultSandboxRPCTimeout)
-			defer cancel()
-
-			resp, rpcErr := client.ListSandboxes(ctx, connect.NewRequest(&computev1.ListSandboxesRequest{
-				IncludeAll: includeAll,
-			}))
-			if rpcErr != nil {
-				return mapComputeRPCError(rpcErr, "list sandboxes failed", "")
-			}
-
-			sandboxes := resp.Msg.GetSandboxes()
-			items := make([]sandboxJSON, 0, len(sandboxes))
-			for _, sb := range sandboxes {
-				items = append(items, toSandboxJSON(sb))
-			}
-			if rootOpts.jsonOut {
-				if code := writeDiskJSON(cmd.OutOrStdout(), cmd.ErrOrStderr(), sandboxListJSON{Sandboxes: items}); code != 0 {
-					return &cliExitError{code: code, silent: true}
+			return rt.withComputeClientContext(rootOpts, defaultSandboxRPCTimeout, func(ctx context.Context, client computev1connect.ComputeServiceClient) error {
+				resp, rpcErr := client.ListSandboxes(ctx, connect.NewRequest(&computev1.ListSandboxesRequest{
+					IncludeAll: includeAll,
+				}))
+				if rpcErr != nil {
+					return mapComputeRPCError(rpcErr, "list sandboxes failed", "")
 				}
-				return nil
-			}
-			renderSandboxListTable(cmd.OutOrStdout(), items)
-			return nil
+
+				sandboxes := resp.Msg.GetSandboxes()
+				items := make([]sandboxJSON, 0, len(sandboxes))
+				for _, sb := range sandboxes {
+					items = append(items, toSandboxJSON(sb))
+				}
+				return writeSandboxOutput(cmd, rootOpts, sandboxListJSON{Sandboxes: items}, func(w io.Writer) {
+					renderSandboxListTable(w, items)
+				})
+			})
 		},
 	}
 	cmd.Flags().BoolVar(&includeAll, "all", false, "Include full sandbox history instead of only active and latest records")
@@ -650,87 +684,56 @@ func newSandboxPsCmd(rt *cliRuntime, rootOpts *rootOptions) *cobra.Command {
 			if err := validateSandboxID(sandboxID); err != nil {
 				return usageExitErr(err, false)
 			}
-			client, exitCode, err := rt.newComputeClient(rootOpts.endpoint, rootOpts.token)
-			if err != nil {
-				return &cliExitError{code: exitCode, err: err}
-			}
-			defer rpc.CloseComputeIdleConnections(client)
+			return rt.withComputeClientContext(rootOpts, defaultSandboxRPCTimeout, func(ctx context.Context, client computev1connect.ComputeServiceClient) error {
+				resp, rpcErr := client.ListSandboxProcesses(ctx, connect.NewRequest(&computev1.ListSandboxProcessesRequest{
+					SandboxId: sandboxID,
+				}))
+				if rpcErr != nil {
+					return mapComputeRPCError(rpcErr, "list sandbox processes failed", sandboxID)
+				}
 
-			ctx, cancel := context.WithTimeout(context.Background(), defaultSandboxRPCTimeout)
-			defer cancel()
-
-			resp, rpcErr := client.ListSandboxProcesses(ctx, connect.NewRequest(&computev1.ListSandboxProcessesRequest{
-				SandboxId: sandboxID,
-			}))
-			if rpcErr != nil {
-				return mapComputeRPCError(rpcErr, "list sandbox processes failed", sandboxID)
-			}
-
-			procs := resp.Msg.GetProcesses()
-			if rootOpts.jsonOut {
-				items := make([]sandboxProcessJSON, 0, len(procs))
-				for _, p := range procs {
-					items = append(items, sandboxProcessJSON{
-						ProcID:     p.GetProcId(),
-						PID:        p.GetPid(),
-						Command:    append([]string(nil), p.GetCommand()...),
-						State:      p.GetState(),
-						ExitCode:   p.GetExitCode(),
-						Signal:     p.GetSignal(),
-						IsPTY:      p.GetIsPty(),
-						Background: p.GetBackground(),
+				procs := resp.Msg.GetProcesses()
+				if rootOpts.jsonOut {
+					items := make([]sandboxProcessJSON, 0, len(procs))
+					for _, p := range procs {
+						items = append(items, sandboxProcessJSON{
+							ProcID:     p.GetProcId(),
+							PID:        p.GetPid(),
+							Command:    append([]string(nil), p.GetCommand()...),
+							State:      p.GetState(),
+							ExitCode:   p.GetExitCode(),
+							Signal:     p.GetSignal(),
+							IsPTY:      p.GetIsPty(),
+							Background: p.GetBackground(),
+						})
+					}
+					return writeSandboxJSON(cmd, sandboxProcessListJSON{
+						SandboxID: sandboxID,
+						Processes: items,
 					})
 				}
-				if code := writeDiskJSON(cmd.OutOrStdout(), cmd.ErrOrStderr(), sandboxProcessListJSON{
-					SandboxID: sandboxID,
-					Processes: items,
-				}); code != 0 {
-					return &cliExitError{code: code, silent: true}
-				}
+				renderSandboxProcessTable(cmd.OutOrStdout(), procs)
 				return nil
-			}
-			renderSandboxProcessTable(cmd.OutOrStdout(), procs)
-			return nil
+			})
 		},
 	}
 }
 
 func newSandboxStopCmd(rt *cliRuntime, rootOpts *rootOptions) *cobra.Command {
-	return &cobra.Command{
-		Use:   "stop <sandbox-id>",
-		Short: "Gracefully stop a running sandbox",
-		Args:  cobra.ExactArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			sandboxID := args[0]
-			if err := validateSandboxID(sandboxID); err != nil {
-				return usageExitErr(err, false)
-			}
-			client, exitCode, err := rt.newComputeClient(rootOpts.endpoint, rootOpts.token)
-			if err != nil {
-				return &cliExitError{code: exitCode, err: err}
-			}
-			defer rpc.CloseComputeIdleConnections(client)
-
-			resp, rpcErr := client.StopSandbox(context.Background(), connect.NewRequest(&computev1.StopSandboxRequest{
+	return newSingleSandboxCmd(rt, rootOpts, singleSandboxCmdSpec{
+		use:   "stop <sandbox-id>",
+		short: "Gracefully stop a running sandbox",
+		errOp: "stop sandbox failed",
+		invoke: func(ctx context.Context, client computev1connect.ComputeServiceClient, sandboxID string) (*computev1.Sandbox, error) {
+			resp, err := client.StopSandbox(ctx, connect.NewRequest(&computev1.StopSandboxRequest{
 				SandboxId: sandboxID,
 			}))
-			if rpcErr != nil {
-				return mapComputeRPCError(rpcErr, "stop sandbox failed", sandboxID)
+			if err != nil {
+				return nil, err
 			}
-			sb := resp.Msg.GetSandbox()
-			if sb == nil {
-				return runtimeExitErr(errors.New("server returned empty sandbox metadata"))
-			}
-			if rootOpts.jsonOut {
-				if code := writeDiskJSON(cmd.OutOrStdout(), cmd.ErrOrStderr(), toSandboxJSON(sb)); code != 0 {
-					return &cliExitError{code: code, silent: true}
-				}
-				return nil
-			}
-			printSandboxDetail(cmd.OutOrStdout(), sb)
-			return nil
+			return resp.Msg.GetSandbox(), nil
 		},
-	}
+	})
 }
 
 func newSandboxRmCmd(rt *cliRuntime, rootOpts *rootOptions) *cobra.Command {
@@ -749,42 +752,33 @@ func newSandboxRmCmd(rt *cliRuntime, rootOpts *rootOptions) *cobra.Command {
 			if err := validateSandboxID(sandboxID); err != nil {
 				return usageExitErr(err, false)
 			}
-			client, exitCode, err := rt.newComputeClient(rootOpts.endpoint, rootOpts.token)
-			if err != nil {
-				return &cliExitError{code: exitCode, err: err}
-			}
-			defer rpc.CloseComputeIdleConnections(client)
-
-			if deleteDisks && !yes {
-				prompt := buildSandboxForceDeletePrompt(client, sandboxID)
-				if cliErr := confirmInteractive(rt.diskStdin, cmd.ErrOrStderr(), prompt); cliErr != nil {
-					if cliErr.msg != "" {
-						return &cliExitError{code: cliErr.exitCode, err: errors.New(cliErr.msg)}
+			return rt.withComputeClient(rootOpts, func(client computev1connect.ComputeServiceClient) error {
+				if deleteDisks && !yes {
+					prompt := buildSandboxForceDeletePrompt(client, sandboxID)
+					if cliErr := confirmInteractive(rt.diskStdin, cmd.ErrOrStderr(), prompt); cliErr != nil {
+						if cliErr.msg != "" {
+							return &cliExitError{code: cliErr.exitCode, err: errors.New(cliErr.msg)}
+						}
+						return &cliExitError{code: cliErr.exitCode, silent: true}
 					}
-					return &cliExitError{code: cliErr.exitCode, silent: true}
 				}
-			}
 
-			_, rpcErr := client.DeleteSandbox(context.Background(), connect.NewRequest(&computev1.DeleteSandboxRequest{
-				SandboxId:        sandboxID,
-				ForceDeleteDisks: deleteDisks,
-			}))
-			if rpcErr != nil {
-				return mapComputeRPCError(rpcErr, "remove sandbox failed", sandboxID)
-			}
+				_, rpcErr := client.DeleteSandbox(context.Background(), connect.NewRequest(&computev1.DeleteSandboxRequest{
+					SandboxId:        sandboxID,
+					ForceDeleteDisks: deleteDisks,
+				}))
+				if rpcErr != nil {
+					return mapComputeRPCError(rpcErr, "remove sandbox failed", sandboxID)
+				}
 
-			if rootOpts.jsonOut {
-				if code := writeDiskJSON(cmd.OutOrStdout(), cmd.ErrOrStderr(), sandboxDeleteJSON{
+				return writeSandboxOutput(cmd, rootOpts, sandboxDeleteJSON{
 					SandboxID:        sandboxID,
 					Deleted:          true,
 					ForceDeleteDisks: deleteDisks,
-				}); code != 0 {
-					return &cliExitError{code: code, silent: true}
-				}
-				return nil
-			}
-			fmt.Fprintf(cmd.OutOrStdout(), "Removed sandbox %s\n", sandboxID)
-			return nil
+				}, func(w io.Writer) {
+					fmt.Fprintf(w, "Removed sandbox %s\n", sandboxID)
+				})
+			})
 		},
 	}
 

@@ -188,14 +188,14 @@ func (c *fakeClock) WithDeadline(parent context.Context, deadline time.Time) (co
 	}
 	c.mu.Unlock()
 	return &fakeDeadlineContext{
-			Context:  ctx,
-			deadline: deadline,
-		}, func() {
-			c.mu.Lock()
-			dl.done = true
-			c.mu.Unlock()
-			cancelCause(nil)
-		}
+		Context:  ctx,
+		deadline: deadline,
+	}, func() {
+		c.mu.Lock()
+		dl.done = true
+		c.mu.Unlock()
+		cancelCause(nil)
+	}
 }
 
 func newInMemoryHTTPClient(h storagev1connect.StorageServiceHandler) *http.Client {

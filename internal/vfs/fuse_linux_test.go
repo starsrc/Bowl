@@ -1,4 +1,4 @@
-//go:build linux
+//go:build linux && fuse_e2e
 
 package vfs
 

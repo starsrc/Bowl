@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/starsrc/bowl/internal/guestfs"
+	"github.com/starsrc/bowl/internal/version"
 )
 
 func TestC1Step4_BowlGuest_GivenEmptyArgsOrUnknownSubcommand_ThenPrintsUsageToStderrAndExits2(t *testing.T) {
@@ -123,4 +124,111 @@ func TestC1Step4_BowlGuest_GivenInvalidMountFSFlagsOrRunnerError_ThenUsesBowlGue
 	})
 	require.Equal(t, 1, code)
 	require.Contains(t, stderr.String(), "bowl-guest: boom")
+}
+
+func TestBowlGuest_GivenVersionCommandOrFlags_ThenPrintsVersionAndExits0(t *testing.T) {
+	want := version.Format("bowl-guest") + "\n"
+	cases := []struct {
+		name string
+		args []string
+	}{
+		{name: "subcommand", args: []string{"version"}},
+		{name: "short_flag", args: []string{"-v"}},
+		{name: "long_flag", args: []string{"--version"}},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			mountCalled := false
+			initCalled := false
+			code := runMainWithDeps(
+				func() int { return 42 },
+				tc.args,
+				func(string) string { return "" },
+				&stdout,
+				&stderr,
+				func(_ context.Context, _ guestfs.Config, _ io.Writer) error {
+					mountCalled = true
+					return nil
+				},
+				func(_ context.Context, _ initConfig, _ io.Writer) error {
+					initCalled = true
+					return nil
+				},
+			)
+			require.Equal(t, 0, code, "stderr=%s", stderr.String())
+			require.False(t, mountCalled)
+			require.False(t, initCalled)
+			require.Empty(t, stderr.String())
+			require.Equal(t, want, stdout.String())
+		})
+	}
+}
+
+func TestBowlGuest_GivenVersionExtraArgsOrInvalidFlag_ThenPrintsErrorToStderrAndExits2(t *testing.T) {
+	cases := []struct {
+		name string
+		args []string
+	}{
+		{name: "subcommand_extra_arg", args: []string{"version", "extra"}},
+		{name: "subcommand_bogus_flag", args: []string{"version", "--bogus"}},
+		{name: "short_flag_extra_arg", args: []string{"-v", "extra"}},
+		{name: "long_flag_extra_arg", args: []string{"--version", "extra"}},
+		{name: "long_flag_value", args: []string{"--version=bad"}},
+		{name: "short_flag_value", args: []string{"-v=bad"}},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			mountCalled := false
+			initCalled := false
+			code := runMainWithDeps(
+				func() int { return 42 },
+				tc.args,
+				func(string) string { return "" },
+				&stdout,
+				&stderr,
+				func(_ context.Context, _ guestfs.Config, _ io.Writer) error {
+					mountCalled = true
+					return nil
+				},
+				func(_ context.Context, _ initConfig, _ io.Writer) error {
+					initCalled = true
+					return nil
+				},
+			)
+			require.Equal(t, 2, code)
+			require.False(t, mountCalled)
+			require.False(t, initCalled)
+			require.Empty(t, stdout.String())
+			require.Contains(t, stderr.String(), "bowl-guest:")
+		})
+	}
+}
+
+func TestBowlGuest_GivenPID1WithVersionArgs_DoesNotInterceptVersion(t *testing.T) {
+	for _, args := range [][]string{{"version"}, {"-v"}, {"--version"}} {
+		t.Run(args[0], func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			initCalled := false
+			code := runMainWithDeps(
+				func() int { return 1 },
+				args,
+				func(string) string { return "" },
+				&stdout,
+				&stderr,
+				nil,
+				func(_ context.Context, _ initConfig, _ io.Writer) error {
+					initCalled = true
+					return nil
+				},
+			)
+			require.Equal(t, 2, code)
+			require.False(t, initCalled)
+			require.Empty(t, stdout.String())
+			require.Contains(t, stderr.String(), "bowl-guest:")
+		})
+	}
 }

@@ -107,7 +107,7 @@ tasks:
         -w /workspace
         -e GOWORK=off
         {{.CLIENT_TEST_IMAGE}}:{{.TAG}}
-        sh -c 'CGO_ENABLED=0 GOOS=linux go build -o /tmp/bowl ./cmd/bowl && /tmp/bowl version && go test -v -count=1 ./cmd/bowl/... ./internal/cli/... ./internal/rpc/... ./internal/version/... ./internal/hostuds/... {{.CLI_ARGS}}'
+        sh -c 'CGO_ENABLED=0 GOOS=linux go build -o /tmp/bowl ./cmd/bowl && /tmp/bowl version && go test -v -count=1 ./cmd/bowl/... ./internal/cli/... ./internal/diffpatch/... ./internal/rpc/... ./internal/version/... ./internal/hostuds/... {{.CLI_ARGS}}'
 
   test:client:e2e:
     desc: "Run co-located host-daemon + Linux FUSE black-box E2E tests inside a single privileged container"

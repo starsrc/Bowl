@@ -1,0 +1,190 @@
+name: E2E
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  schedule:
+    - cron: "0 2 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  GOWORK: "off"
+  COMPOSE_PROJECT_NAME: bowl
+  GOPROXY: https://proxy.golang.org,direct
+
+jobs:
+  e2e:
+    name: E2E (${{ matrix.suite }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - suite: test:e2e
+            kind: compose-storage
+            needs_vendor: true
+            compose_profile: ""
+          - suite: test:e2e:sync
+            kind: compose-sync
+            needs_vendor: false
+            compose_profile: sync
+          - suite: test:client
+            kind: client-container
+            needs_vendor: true
+            compose_profile: ""
+          - suite: test:client:e2e
+            kind: client-container
+            needs_vendor: true
+            compose_profile: ""
+          - suite: test:vfs
+            kind: client-container
+            needs_vendor: true
+            compose_profile: ""
+          - suite: test:blk
+            kind: client-container
+            needs_vendor: true
+            compose_profile: ""
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Set up Docker Buildx
+        if: matrix.kind == 'compose-storage' || matrix.kind == 'client-container'
+        uses: docker/setup-buildx-action@v3
+
+      - name: Vendor Go dependencies
+        if: matrix.needs_vendor
+        run: go mod vendor
+
+      - name: Build storage-service Docker image
+        if: matrix.kind == 'compose-storage'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/bowld.Dockerfile
+          load: true
+          tags: bowl-storage:latest
+          build-args: |
+            GOPROXY=https://proxy.golang.org,direct
+          cache-from: type=gha,scope=bowld
+          cache-to: type=gha,mode=max,scope=bowld
+
+      - name: Build client test Docker image
+        if: matrix.kind == 'client-container'
+        uses: docker/build-push-action@v6
+        with:
+          context: test/e2e
+          file: test/Dockerfile.test
+          load: true
+          tags: bowl-client-test:latest
+          build-args: |
+            GOPROXY=https://proxy.golang.org,direct
+          cache-from: type=gha,scope=client-test
+          cache-to: type=gha,mode=max,scope=client-test
+
+      - name: Run cross-service Compose E2E tests (test:e2e)
+        if: matrix.suite == 'test:e2e'
+        env:
+          STORAGE_IMAGE_NAME: bowl-storage
+          TAG: latest
+          BOWL_AUTH_TOKEN: dev-e2e-bowl-token
+          BOWL_TOKEN: dev-e2e-bowl-token
+        run: |
+          docker compose -f deploy/dev/docker-compose.yaml up -d --no-build --wait storage-service
+          go test -tags=e2e -v -count=1 -skip '^TestSyncMinIO' ./test/e2e
+
+      - name: Run MinIO S3 sync E2E tests (test:e2e:sync)
+        if: matrix.suite == 'test:e2e:sync'
+        env:
+          MINIO_PORT: "19000"
+          MINIO_ROOT_USER: minioadmin
+          MINIO_ROOT_PASSWORD: minioadmin
+          BOWL_E2E_MINIO_ENDPOINT: http://127.0.0.1:19000
+          BOWL_E2E_MINIO_ACCESS_KEY: minioadmin
+          BOWL_E2E_MINIO_SECRET_KEY: minioadmin
+          BOWL_E2E_MINIO_REGION: us-east-1
+        run: |
+          docker compose -f deploy/dev/docker-compose.yaml --profile sync up -d --wait minio
+          go test -tags=e2e -v -count=1 -run TestSyncMinIO ./test/e2e
+
+      - name: Run Linux client unit tests in container (test:client)
+        if: matrix.suite == 'test:client'
+        run: |
+          docker run --rm \
+            -v "${{ github.workspace }}:/workspace" \
+            -w /workspace \
+            -e GOWORK=off \
+            -e GOPROXY=https://proxy.golang.org,direct \
+            bowl-client-test:latest \
+            sh -c 'CGO_ENABLED=0 GOOS=linux go build -o /tmp/bowl ./cmd/bowl && /tmp/bowl version && go test -v -count=1 ./cmd/bowl/... ./internal/cli/... ./internal/rpc/... ./internal/version/... ./internal/hostuds/...'
+
+      - name: Run Linux FUSE black-box E2E tests in container (test:client:e2e)
+        if: matrix.suite == 'test:client:e2e'
+        run: |
+          docker run --rm \
+            --device /dev/fuse \
+            --cap-add SYS_ADMIN \
+            --cap-add LINUX_IMMUTABLE \
+            --security-opt apparmor:unconfined \
+            -v "${{ github.workspace }}:/workspace" \
+            -w /workspace \
+            -e GOWORK=off \
+            -e CGO_ENABLED=0 \
+            -e GOPROXY=https://proxy.golang.org,direct \
+            bowl-client-test:latest \
+            sh -c 'GOOS=linux CGO_ENABLED=0 go build -o /tmp/bowld ./cmd/bowld && GOOS=linux CGO_ENABLED=0 go build -o /tmp/bowl ./cmd/bowl && GOOS=linux CGO_ENABLED=0 go build -o /tmp/bowl-guest ./cmd/bowl-guest && BOWLD_BIN=/tmp/bowld BOWL_BIN=/tmp/bowl BOWL_GUEST_BIN=/tmp/bowl-guest go test -tags=e2e -v -count=1 ./test/e2e/fuse/...'
+
+      - name: Run internal/vfs FUSE integration tests in container (test:vfs)
+        if: matrix.suite == 'test:vfs'
+        run: |
+          docker run --rm \
+            --device /dev/fuse \
+            --cap-add SYS_ADMIN \
+            --cap-add LINUX_IMMUTABLE \
+            --security-opt apparmor:unconfined \
+            -v "${{ github.workspace }}:/workspace" \
+            -w /workspace \
+            -e GOWORK=off \
+            -e CGO_ENABLED=0 \
+            -e GOPROXY=https://proxy.golang.org,direct \
+            bowl-client-test:latest \
+            go test -v -count=1 ./internal/vfs/...
+
+      - name: Run internal/blk io_uring tests in container (test:blk)
+        if: matrix.suite == 'test:blk'
+        run: |
+          docker run --rm \
+            --security-opt seccomp=unconfined \
+            -v "${{ github.workspace }}:/workspace" \
+            -w /workspace \
+            -e GOWORK=off \
+            -e CGO_ENABLED=0 \
+            -e GOPROXY=https://proxy.golang.org,direct \
+            bowl-client-test:latest \
+            go test -v -count=1 ./internal/blk/...
+
+      - name: Tear down Docker Compose stack
+        if: always() && (matrix.kind == 'compose-storage' || matrix.kind == 'compose-sync')
+        run: |
+          if [ -n "${{ matrix.compose_profile }}" ]; then
+            docker compose -f deploy/dev/docker-compose.yaml --profile "${{ matrix.compose_profile }}" down --remove-orphans
+          else
+            docker compose -f deploy/dev/docker-compose.yaml down --remove-orphans
+          fi

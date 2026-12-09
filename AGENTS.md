@@ -41,6 +41,20 @@
   - 执行 `task hooks:install` 配置 `git config core.hooksPath .githooks`。
   - `.githooks/pre-commit` 按暂存区变更按需执行 `buf lint`、Go 无注释检查（`ast-grep` 规则 `.githooks/nocomments.yml`）及对应包的 `golangci-lint`（覆盖 `./cmd/...` 与 `GOOS=linux CGO_ENABLED=0` 交叉检查）。
   - 手动全量检查执行 `task lint`。
+- **GitHub Actions CI 与本地 `task` 对等映射**（所有工作流均设置 `GOWORK=off` 与最小权限 `permissions: { contents: read }`，并在 PR 上自动取消旧运行）：
+  - 快速 PR 门禁（`.github/workflows/ci.yml`，在 `push` 到 `main` 与 `pull_request` 触发）：
+    - `lint`：对应 `task lint`（依次执行 `buf lint`、`ast-grep scan --report-style short -r .githooks/nocomments.yml .`、原生与 `GOOS=linux CGO_ENABLED=0` 的 `golangci-lint` v2）。
+    - `unit-test`：对应 `task test` 与 `task test:compute:e2e`（其中硬件依赖的 KVM 测试在标准 runner 上通过 `t.Skipf` 跳过）。
+    - `python-bench-test`：对应 `task bench:test`。
+    - `build-binaries`：验证 `GOOS=linux CGO_ENABLED=0` 下 `./cmd/bowld`、`./cmd/bowl`、`./cmd/bowl-guest` 静态二进制编译（与 `task test:client:e2e` 内构建步骤一致）。
+  - 隔离容器 E2E 工作流（`.github/workflows/e2e.yml`，在 `push` 到 `main`、`pull_request`、每日定时 `schedule` 与 `workflow_dispatch` 触发，矩阵 `fail-fast: false`）：
+    - `E2E (test:e2e)`：对应 `task test:e2e`（`deploy/dev/docker-compose.yaml` 启动 `storage-service`）。
+    - `E2E (test:e2e:sync)`：对应 `task test:e2e:sync`（`--profile sync` 启动 MinIO）。
+    - `E2E (test:client)`：对应 `task test:client`（`test/Dockerfile.test` 容器内构建并测试 CLI/RPC/hostuds）。
+    - `E2E (test:client:e2e)`：对应 `task test:client:e2e`（`/dev/fuse` 权限容器内运行 `./test/e2e/fuse/...`）。
+    - `E2E (test:vfs)`：对应 `task test:vfs`（`/dev/fuse` 权限容器内运行 `./internal/vfs/...`）。
+    - `E2E (test:blk)`：对应 `task test:blk`（`seccomp=unconfined` 容器内运行 `./internal/blk/...`）。
+  - 硬件依赖套件（`task test:blk:e2e` 需 `/dev/ublk-control`、KVM 测试需 `/dev/kvm`）不在 GitHub 托管 runner 范围内，在缺少设备时通过 `t.Skipf` 跳过。
 
 ## 4. 契约同步
 

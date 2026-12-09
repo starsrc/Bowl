@@ -161,7 +161,7 @@ tasks:
   test:compute:e2e:
     desc: "Run full-stack black-box compute E2E tests (and Linux KVM/Firecracker gated E2E when available)"
     cmds:
-      - go test -race -v -count=1 ./test/e2e/compute/... {{.CLI_ARGS}}
+      - go test -tags=e2e -race -v -count=1 ./test/e2e/compute/... {{.CLI_ARGS}}
 
   test:storage:
     desc: "Run tests for internal/disk, config, storage/hostuds APIs, and bowld"

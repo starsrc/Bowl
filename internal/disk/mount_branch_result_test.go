@@ -3,7 +3,7 @@ package disk
 import (
 	"bytes"
 	"context"
-	"sort"
+	"slices"
 	"testing"
 	"time"
 
@@ -138,7 +138,7 @@ func TestMountBranch_Step13_ReturnsRootInodeUpdatedBranchAndSortedDeletedMountID
 	require.Equal(t, RootIno, roPrune.RootInode.Ino)
 	require.Nil(t, roPrune.UpdatedBranch)
 	wantRODeleted := []string{expRO1.Mount.ID, expRW1.Mount.ID}
-	sort.Strings(wantRODeleted)
+	slices.Sort(wantRODeleted)
 	require.Equal(t, wantRODeleted, roPrune.DeletedMountIDs)
 
 	_, err = disk.GetMount(featExp.Mount.ID)
@@ -180,9 +180,9 @@ func TestMountBranch_Step13_ReturnsRootInodeUpdatedBranchAndSortedDeletedMountID
 	require.Equal(t, rwPrune.Mount.WriterEpoch+1, rwForce.UpdatedBranch.WriterEpoch)
 	require.Equal(t, rwForce.Mount.WriterEpoch, rwForce.UpdatedBranch.WriterEpoch)
 	wantForceDeleted := []string{expRO3.Mount.ID, expRO4.Mount.ID, rwPrune.Mount.ID}
-	sort.Strings(wantForceDeleted)
+	slices.Sort(wantForceDeleted)
 	require.Equal(t, wantForceDeleted, rwForce.DeletedMountIDs)
-	require.True(t, sort.StringsAreSorted(rwForce.DeletedMountIDs))
+	require.True(t, slices.IsSorted(rwForce.DeletedMountIDs))
 	gotBranchAfterForce, err := disk.GetBranch(DefaultBranchName)
 	require.NoError(t, err)
 	require.Equal(t, gotBranchAfterForce, *rwForce.UpdatedBranch)
@@ -244,7 +244,7 @@ func TestReattachBranch_ValidationAndNilUpdatedBranch(t *testing.T) {
 	require.Equal(t, RootIno, rwReattach.RootInode.Ino)
 	require.Nil(t, rwReattach.UpdatedBranch)
 	wantDeleted := []string{expRO.Mount.ID, rwInit.Mount.ID}
-	sort.Strings(wantDeleted)
+	slices.Sort(wantDeleted)
 	require.Equal(t, wantDeleted, rwReattach.DeletedMountIDs)
 
 	branchAfter, err := disk.GetBranch(DefaultBranchName)

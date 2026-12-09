@@ -7,7 +7,6 @@ import (
 	"maps"
 	"math"
 	"slices"
-	"sort"
 	"strings"
 
 	"github.com/cockroachdb/pebble/v2"
@@ -68,7 +67,12 @@ func (d *DiskStore) sourceDeltaHasPrivileged(r pebbleReader, targetLayers, sourc
 				_ = inoIter.Close()
 				return false, keyErr
 			}
-			tag, _, envErr := DecodeEnvelope(inoIter.Value())
+			val, valErr := inoIter.ValueAndErr()
+			if valErr != nil {
+				_ = inoIter.Close()
+				return false, valErr
+			}
+			tag, _, envErr := DecodeEnvelope(val)
 			if envErr != nil {
 				_ = inoIter.Close()
 				return false, envErr
@@ -109,7 +113,12 @@ func (d *DiskStore) sourceDeltaHasPrivileged(r pebbleReader, targetLayers, sourc
 			if !bytes.Equal(nameBytes, securityCapabilityXattr) {
 				continue
 			}
-			tag, _, envErr := DecodeEnvelope(xIter.Value())
+			val, valErr := xIter.ValueAndErr()
+			if valErr != nil {
+				_ = xIter.Close()
+				return false, valErr
+			}
+			tag, _, envErr := DecodeEnvelope(val)
 			if envErr != nil {
 				_ = xIter.Close()
 				return false, envErr
@@ -475,7 +484,7 @@ func (d *DiskStore) execMerge(batch *pebble.Batch, quota *opQuotaTracker, branch
 		for k := range plan.deltaKV {
 			keys = append(keys, k)
 		}
-		sort.Strings(keys)
+		slices.Sort(keys)
 		for _, k := range keys {
 			rawKey := []byte(k)
 			dk.setLayerID(rawKey, commitID)
@@ -906,8 +915,8 @@ func (d *DiskStore) planDeltaMerge(
 	}
 
 	if len(b.conflicts) > 0 {
-		sort.Slice(b.conflicts, func(i, j int) bool {
-			return compareDiffPath(b.conflicts[i].Path, b.conflicts[j].Path) < 0
+		slices.SortFunc(b.conflicts, func(a, b MergeConflict) int {
+			return compareDiffPath(a.Path, b.Path)
 		})
 		total := uint64(len(b.conflicts))
 		samples := b.conflicts

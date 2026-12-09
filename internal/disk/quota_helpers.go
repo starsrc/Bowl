@@ -50,7 +50,12 @@ func sumAllWorkXattrBytes(r pebbleReader, dk diskKeys, work uuid.UUID, ino uint6
 			_ = iter.Close()
 			return 0, keyErr
 		}
-		tag, payload, envErr := DecodeEnvelope(iter.Value())
+		val, valErr := iter.ValueAndErr()
+		if valErr != nil {
+			_ = iter.Close()
+			return 0, valErr
+		}
+		tag, payload, envErr := DecodeEnvelope(val)
 		if envErr != nil {
 			_ = iter.Close()
 			return 0, envErr
@@ -109,7 +114,12 @@ func countWorkOnlyLiveInodes(r pebbleReader, dk diskKeys, work uuid.UUID, ancest
 			_ = iter.Close()
 			return 0, keyErr
 		}
-		tag, _, envErr := DecodeEnvelope(iter.Value())
+		val, valErr := iter.ValueAndErr()
+		if valErr != nil {
+			_ = iter.Close()
+			return 0, valErr
+		}
+		tag, _, envErr := DecodeEnvelope(val)
 		if envErr != nil {
 			_ = iter.Close()
 			return 0, envErr

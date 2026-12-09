@@ -38,7 +38,12 @@ func rePrefixLayerInBatch(batch *pebble.Batch, dk diskKeys, srcLayerID, dstLayer
 		var lastKey []byte
 		for iter.First(); iter.Valid() && len(buf) < chunkCap; iter.Next() {
 			k := append([]byte(nil), iter.Key()...)
-			v := append([]byte(nil), iter.Value()...)
+			rawVal, valErr := iter.ValueAndErr()
+			if valErr != nil {
+				_ = iter.Close()
+				return valErr
+			}
+			v := append([]byte(nil), rawVal...)
 			buf = append(buf, kvItem{key: k, val: v})
 			lastKey = k
 		}
@@ -186,7 +191,12 @@ func collectWorkLayerUnscopedPackIDs(r pebbleReader, dk diskKeys, workDeltaID uu
 	seen := make(map[uuid.UUID]struct{})
 	var out []uuid.UUID
 	for iter.First(); iter.Valid(); iter.Next() {
-		ev, decErr := DecodeExtentVal(iter.Value())
+		val, valErr := iter.ValueAndErr()
+		if valErr != nil {
+			_ = iter.Close()
+			return nil, valErr
+		}
+		ev, decErr := DecodeExtentVal(val)
 		if decErr != nil {
 			_ = iter.Close()
 			return nil, decErr
@@ -792,7 +802,12 @@ func reachableCommitsFromReader(r pebbleReader, dk diskKeys) (map[uuid.UUID]stru
 	}
 	var heads []uuid.UUID
 	for bIter.First(); bIter.Valid(); bIter.Next() {
-		bm, decErr := DecodeBranchMeta(bIter.Value())
+		val, valErr := bIter.ValueAndErr()
+		if valErr != nil {
+			_ = bIter.Close()
+			return nil, valErr
+		}
+		bm, decErr := DecodeBranchMeta(val)
 		if decErr != nil {
 			_ = bIter.Close()
 			return nil, decErr
@@ -918,7 +933,13 @@ func (d *DiskStore) PruneCommits(ctx context.Context) (int, error) {
 	}
 	var unreachable []CommitMeta
 	for iter.First(); iter.Valid(); iter.Next() {
-		cmt, decErr := DecodeCommitMeta(iter.Value())
+		val, valErr := iter.ValueAndErr()
+		if valErr != nil {
+			_ = iter.Close()
+			_ = snap.Close()
+			return 0, valErr
+		}
+		cmt, decErr := DecodeCommitMeta(val)
 		if decErr != nil {
 			_ = iter.Close()
 			_ = snap.Close()

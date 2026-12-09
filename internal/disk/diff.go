@@ -5,7 +5,7 @@ import (
 	"container/heap"
 	"context"
 	"errors"
-	"sort"
+	"slices"
 	"strings"
 
 	"github.com/cockroachdb/pebble/v2"
@@ -1923,8 +1923,8 @@ func (d *DiskStore) diffViews(ctx context.Context, p diffRunParams) (*DiffResult
 		}
 	}
 
-	sort.Slice(allMatched, func(i, j int) bool {
-		return compareDiffPath(allMatched[i].Path, allMatched[j].Path) < 0
+	slices.SortFunc(allMatched, func(a, b *DiffEntry) int {
+		return compareDiffPath(a.Path, b.Path)
 	})
 
 	var hasMore bool

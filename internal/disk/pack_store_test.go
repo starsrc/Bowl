@@ -381,21 +381,21 @@ func TestPackStore_Close_FlushesDirtyPacksAndRejectsSubsequentOps(t *testing.T) 
 
 func assertReadClockCacheInvariant(t *testing.T, store *PackStore, maxCap int) {
 	t.Helper()
-	store.filesMu.RLock()
-	defer store.filesMu.RUnlock()
+	store.readCache.mu.RLock()
+	defer store.readCache.mu.RUnlock()
 
-	require.LessOrEqual(t, len(store.readFiles), maxCap)
-	require.Len(t, store.readClock, len(store.readFiles))
-	require.Len(t, store.readClockIdx, len(store.readFiles))
-	for idx, packID := range store.readClock {
-		require.Contains(t, store.readFiles, packID)
-		require.Equal(t, idx, store.readClockIdx[packID])
+	require.LessOrEqual(t, len(store.readCache.files), maxCap)
+	require.Len(t, store.readCache.clock, len(store.readCache.files))
+	require.Len(t, store.readCache.clockIdx, len(store.readCache.files))
+	for idx, packID := range store.readCache.clock {
+		require.Contains(t, store.readCache.files, packID)
+		require.Equal(t, idx, store.readCache.clockIdx[packID])
 	}
-	if len(store.readClock) == 0 {
-		require.Equal(t, 0, store.readClockHand)
+	if len(store.readCache.clock) == 0 {
+		require.Equal(t, 0, store.readCache.clockHand)
 	} else {
-		require.GreaterOrEqual(t, store.readClockHand, 0)
-		require.Less(t, store.readClockHand, len(store.readClock))
+		require.GreaterOrEqual(t, store.readCache.clockHand, 0)
+		require.Less(t, store.readCache.clockHand, len(store.readCache.clock))
 	}
 }
 
@@ -437,34 +437,34 @@ func TestPackStore_ReadFilesClockCache_CapsOpenFDsAndPreservesSecondChance(t *te
 	}
 
 	readAndCheck(6)
-	store.filesMu.RLock()
-	require.Empty(t, store.readFiles)
-	store.filesMu.RUnlock()
+	store.readCache.mu.RLock()
+	require.Empty(t, store.readCache.files)
+	store.readCache.mu.RUnlock()
 	assertReadClockCacheInvariant(t, store, 3)
 
 	readAndCheck(0)
 	readAndCheck(1)
 	readAndCheck(2)
 
-	store.filesMu.RLock()
-	require.Len(t, store.readFiles, 3)
-	require.Len(t, store.readClock, 3)
-	require.Len(t, store.readClockIdx, 3)
-	require.Contains(t, store.readFiles, refs[0].PackID)
-	require.Contains(t, store.readFiles, refs[1].PackID)
-	require.Contains(t, store.readFiles, refs[2].PackID)
-	store.filesMu.RUnlock()
+	store.readCache.mu.RLock()
+	require.Len(t, store.readCache.files, 3)
+	require.Len(t, store.readCache.clock, 3)
+	require.Len(t, store.readCache.clockIdx, 3)
+	require.Contains(t, store.readCache.files, refs[0].PackID)
+	require.Contains(t, store.readCache.files, refs[1].PackID)
+	require.Contains(t, store.readCache.files, refs[2].PackID)
+	store.readCache.mu.RUnlock()
 	assertReadClockCacheInvariant(t, store, 3)
 
 	readAndCheck(0)
 	readAndCheck(3)
 
-	store.filesMu.RLock()
-	require.Len(t, store.readFiles, 3)
-	require.Contains(t, store.readFiles, refs[0].PackID)
-	require.NotContains(t, store.readFiles, refs[1].PackID)
-	require.Contains(t, store.readFiles, refs[3].PackID)
-	store.filesMu.RUnlock()
+	store.readCache.mu.RLock()
+	require.Len(t, store.readCache.files, 3)
+	require.Contains(t, store.readCache.files, refs[0].PackID)
+	require.NotContains(t, store.readCache.files, refs[1].PackID)
+	require.Contains(t, store.readCache.files, refs[3].PackID)
+	store.readCache.mu.RUnlock()
 	assertReadClockCacheInvariant(t, store, 3)
 
 	readAndCheck(4)
@@ -473,35 +473,35 @@ func TestPackStore_ReadFilesClockCache_CapsOpenFDsAndPreservesSecondChance(t *te
 	readAndCheck(5)
 	assertReadClockCacheInvariant(t, store, 3)
 
-	store.filesMu.RLock()
-	require.NotContains(t, store.readFiles, refs[1].PackID)
-	store.filesMu.RUnlock()
+	store.readCache.mu.RLock()
+	require.NotContains(t, store.readCache.files, refs[1].PackID)
+	store.readCache.mu.RUnlock()
 
 	readAndCheck(1)
-	store.filesMu.RLock()
-	require.Contains(t, store.readFiles, refs[1].PackID)
-	store.filesMu.RUnlock()
+	store.readCache.mu.RLock()
+	require.Contains(t, store.readCache.files, refs[1].PackID)
+	store.readCache.mu.RUnlock()
 	assertReadClockCacheInvariant(t, store, 3)
 
 	_, delErr := store.DeletePacks([]uuid.UUID{refs[1].PackID}, nil)
 	require.NoError(t, delErr)
 
-	store.filesMu.RLock()
-	require.Len(t, store.readFiles, 2)
-	require.Len(t, store.readClock, 2)
-	require.Len(t, store.readClockIdx, 2)
-	require.NotContains(t, store.readFiles, refs[1].PackID)
-	require.NotContains(t, store.readClockIdx, refs[1].PackID)
-	store.filesMu.RUnlock()
+	store.readCache.mu.RLock()
+	require.Len(t, store.readCache.files, 2)
+	require.Len(t, store.readCache.clock, 2)
+	require.Len(t, store.readCache.clockIdx, 2)
+	require.NotContains(t, store.readCache.files, refs[1].PackID)
+	require.NotContains(t, store.readCache.clockIdx, refs[1].PackID)
+	store.readCache.mu.RUnlock()
 	assertReadClockCacheInvariant(t, store, 3)
 
 	require.NoError(t, store.Close())
-	store.filesMu.RLock()
-	require.Empty(t, store.readFiles)
-	require.Empty(t, store.readClock)
-	require.Empty(t, store.readClockIdx)
-	require.Equal(t, 0, store.readClockHand)
-	store.filesMu.RUnlock()
+	store.readCache.mu.RLock()
+	require.Empty(t, store.readCache.files)
+	require.Empty(t, store.readCache.clock)
+	require.Empty(t, store.readCache.clockIdx)
+	require.Equal(t, 0, store.readCache.clockHand)
+	store.readCache.mu.RUnlock()
 }
 
 func TestPackStore_ReadFilesClockCache_ConcurrentEvictionAndReadsNoEBADF(t *testing.T) {

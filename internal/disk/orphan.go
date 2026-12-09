@@ -55,7 +55,11 @@ func collectLayerOrphans(r pebbleReader, dk diskKeys, layerID uuid.UUID) ([]orph
 			_ = iter.Close()
 			return nil, keyErr
 		}
-		val := iter.Value()
+		val, valErr := iter.ValueAndErr()
+		if valErr != nil {
+			_ = iter.Close()
+			return nil, valErr
+		}
 		if len(val) != 1 || !isValidOrphanKind(val[0]) {
 			_ = iter.Close()
 			return nil, ErrInvalidValue

@@ -115,7 +115,12 @@ func (d *DiskStore) CommitPackIDs(commitID uuid.UUID) ([]uuid.UUID, error) {
 	}
 	seen := make(map[uuid.UUID]struct{})
 	for iter.First(); iter.Valid(); iter.Next() {
-		ev, decErr := DecodeExtentVal(iter.Value())
+		val, valErr := iter.ValueAndErr()
+		if valErr != nil {
+			_ = iter.Close()
+			return nil, valErr
+		}
+		ev, decErr := DecodeExtentVal(val)
 		if decErr != nil {
 			_ = iter.Close()
 			return nil, decErr
@@ -195,7 +200,12 @@ func (d *DiskStore) ExportCommitSST(ctx context.Context, commitID uuid.UUID, dst
 			d.keys.setLayerID(normKey, commitID)
 			k = normKey
 		}
-		v := iter.Value()
+		v, valErr := iter.ValueAndErr()
+		if valErr != nil {
+			_ = w.Close()
+			_ = os.Remove(tmpPath)
+			return 0, nil, valErr
+		}
 		if setErr := w.Set(k, v); setErr != nil {
 			_ = w.Close()
 			_ = os.Remove(tmpPath)
@@ -292,7 +302,12 @@ func (d *DiskStore) registerSharedPacksForLayer(layerID uuid.UUID) error {
 	_, localCommits := d.packs.ListPacksByTier()
 	seen := make(map[uuid.UUID]struct{})
 	for iter.First(); iter.Valid(); iter.Next() {
-		ev, decErr := DecodeExtentVal(iter.Value())
+		val, valErr := iter.ValueAndErr()
+		if valErr != nil {
+			_ = iter.Close()
+			return valErr
+		}
+		ev, decErr := DecodeExtentVal(val)
 		if decErr != nil {
 			_ = iter.Close()
 			return decErr
@@ -432,7 +447,12 @@ func (d *DiskStore) RemapCommitPackIDs(ctx context.Context, commitID uuid.UUID, 
 
 	changed := false
 	for iter.First(); iter.Valid(); iter.Next() {
-		ev, decErr := DecodeExtentVal(iter.Value())
+		val, valErr := iter.ValueAndErr()
+		if valErr != nil {
+			_ = iter.Close()
+			return false, valErr
+		}
+		ev, decErr := DecodeExtentVal(val)
 		if decErr != nil {
 			_ = iter.Close()
 			return false, decErr

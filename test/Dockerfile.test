@@ -13,11 +13,12 @@ RUN apk --no-cache add \
     tzdata \
     git \
     sqlite \
-    python3 && \
-    git config --system --add safe.directory /workspace
+    python3
 
 ARG GOPROXY=https://proxy.golang.org,direct
 ENV GOPROXY=${GOPROXY}
 ENV GOWORK=off
+
+RUN git config --global --add safe.directory /workspace
 
 WORKDIR /workspace

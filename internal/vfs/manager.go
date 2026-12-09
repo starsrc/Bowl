@@ -1,13 +1,14 @@
 package vfs
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -72,12 +73,10 @@ type Mount struct {
 	server       fuseServer
 	mountID      uuid.UUID
 	diskID       uuid.UUID
-	branch       string
 	mountPoint   string
 	mountedViaFD bool
 	readOnly     bool
 	directIO     bool
-	epoch        uint64
 	mountedAt    time.Time
 
 	serveDone   chan struct{}
@@ -110,10 +109,6 @@ func (m *Mount) FS() *RawFS {
 
 func (m *Mount) IsFenced() bool {
 	return m.fs.IsFenced()
-}
-
-func (m *Mount) Wait() <-chan struct{} {
-	return m.serveDone
 }
 
 func (m *Mount) runLeaseLoop(ctx context.Context, interval time.Duration) {
@@ -472,12 +467,10 @@ func (m *Manager) Mount(ctx context.Context, req MountRequest) (*Mount, error) {
 		server:       srv,
 		mountID:      mountID,
 		diskID:       req.DiskID,
-		branch:       branch,
 		mountPoint:   mountPoint,
 		mountedViaFD: mountedViaFD,
 		readOnly:     req.ReadOnly,
 		directIO:     req.DirectIO,
-		epoch:        mntRes.Mount.WriterEpoch,
 		mountedAt:    time.Unix(0, mntRes.Mount.MountedAt).UTC(),
 		serveDone:    serveDone,
 		renewCancel:  renewCancel,
@@ -513,8 +506,8 @@ func (m *Manager) List() []MountInfo {
 		out = append(out, mnt.Info())
 	}
 	m.mu.Unlock()
-	sort.Slice(out, func(i, j int) bool {
-		return out[i].MountPoint < out[j].MountPoint
+	slices.SortFunc(out, func(a, b MountInfo) int {
+		return cmp.Compare(a.MountPoint, b.MountPoint)
 	})
 	return out
 }
@@ -525,18 +518,6 @@ func (m *Manager) Unmount(ctx context.Context, mountPoint string) error {
 
 func (m *Manager) UnmountWithForce(ctx context.Context, mountPoint string, force bool) error {
 	mnt, ok := m.Get(mountPoint)
-	if !ok {
-		return ErrMountNotFound
-	}
-	return mnt.UnmountWithForce(ctx, force)
-}
-
-func (m *Manager) UnmountByID(ctx context.Context, mountID uuid.UUID) error {
-	return m.UnmountByIDWithForce(ctx, mountID, false)
-}
-
-func (m *Manager) UnmountByIDWithForce(ctx context.Context, mountID uuid.UUID, force bool) error {
-	mnt, ok := m.GetByID(mountID)
 	if !ok {
 		return ErrMountNotFound
 	}

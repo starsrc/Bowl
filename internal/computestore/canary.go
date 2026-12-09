@@ -204,8 +204,13 @@ func (s *Store) loadAllCanaryIncidentsLocked() error {
 			_ = iter.Close()
 			return keyErr
 		}
+		val, valErr := iter.ValueAndErr()
+		if valErr != nil {
+			_ = iter.Close()
+			return valErr
+		}
 		var rec CanaryIncidentRecord
-		if decErr := json.Unmarshal(iter.Value(), &rec); decErr != nil {
+		if decErr := json.Unmarshal(val, &rec); decErr != nil {
 			_ = iter.Close()
 			return fmt.Errorf("decode canary incident %s: %w", id, decErr)
 		}

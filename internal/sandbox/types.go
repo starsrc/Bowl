@@ -85,7 +85,6 @@ type ManagerOptions struct {
 	UFFDListenerFactory      func(socketPath string) (uffd.Listener, error)
 	Network                  NetworkController
 	SecretVault              SecretVault
-	Security                 SecurityController
 	MITMEnabled              bool
 	HITLDefaultAction        HITLAction
 	HITLTimeout              time.Duration

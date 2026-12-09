@@ -1,12 +1,13 @@
 package disk
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"log/slog"
 	"math"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -290,7 +291,12 @@ func computeColdUsedInodes(r pebbleReader, dk diskKeys) (uint64, error) {
 				_ = iter.Close()
 				return 0, keyErr
 			}
-			tag, _, envErr := DecodeEnvelope(iter.Value())
+			val, valErr := iter.ValueAndErr()
+			if valErr != nil {
+				_ = iter.Close()
+				return 0, valErr
+			}
+			tag, _, envErr := DecodeEnvelope(val)
 			if envErr != nil {
 				_ = iter.Close()
 				return 0, envErr
@@ -877,7 +883,12 @@ func listBranchesFromReader(r pebbleReader, dk diskKeys) ([]BranchMeta, error) {
 	}
 	var out []BranchMeta
 	for iter.First(); iter.Valid(); iter.Next() {
-		meta, decErr := DecodeBranchMeta(iter.Value())
+		val, valErr := iter.ValueAndErr()
+		if valErr != nil {
+			_ = iter.Close()
+			return nil, valErr
+		}
+		meta, decErr := DecodeBranchMeta(val)
 		if decErr != nil {
 			_ = iter.Close()
 			return nil, decErr
@@ -887,8 +898,8 @@ func listBranchesFromReader(r pebbleReader, dk diskKeys) ([]BranchMeta, error) {
 	if closeErr := iter.Close(); closeErr != nil {
 		return nil, closeErr
 	}
-	sort.Slice(out, func(i, j int) bool {
-		return out[i].Name < out[j].Name
+	slices.SortFunc(out, func(a, b BranchMeta) int {
+		return cmp.Compare(a.Name, b.Name)
 	})
 	return out, nil
 }
@@ -911,7 +922,12 @@ func listCommitsFromReader(r pebbleReader, dk diskKeys) ([]CommitMeta, error) {
 	}
 	var out []CommitMeta
 	for iter.First(); iter.Valid(); iter.Next() {
-		meta, decErr := DecodeCommitMeta(iter.Value())
+		val, valErr := iter.ValueAndErr()
+		if valErr != nil {
+			_ = iter.Close()
+			return nil, valErr
+		}
+		meta, decErr := DecodeCommitMeta(val)
 		if decErr != nil {
 			_ = iter.Close()
 			return nil, decErr
@@ -921,8 +937,8 @@ func listCommitsFromReader(r pebbleReader, dk diskKeys) ([]CommitMeta, error) {
 	if closeErr := iter.Close(); closeErr != nil {
 		return nil, closeErr
 	}
-	sort.Slice(out, func(i, j int) bool {
-		return compareUUID(out[i].ID, out[j].ID) > 0
+	slices.SortFunc(out, func(a, b CommitMeta) int {
+		return compareUUID(b.ID, a.ID)
 	})
 	return out, nil
 }

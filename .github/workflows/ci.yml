@@ -21,6 +21,10 @@ jobs:
     name: Lint
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    env:
+      BUF_VERSION: "1.76.0"
+      AST_GREP_VERSION: "0.51.3"
+      GOLANGCI_LINT_VERSION: "v2.15.0"
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -35,6 +39,8 @@ jobs:
 
       - name: Set up Buf
         uses: bufbuild/buf-setup-action@v1
+        with:
+          version: ${{ env.BUF_VERSION }}
 
       - name: Set up Task
         uses: arduino/setup-task@v2
@@ -42,12 +48,12 @@ jobs:
           repo-token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Install ast-grep
-        run: npm install -g @ast-grep/cli
+        run: npm install -g "@ast-grep/cli@${AST_GREP_VERSION}"
 
       - name: Set up golangci-lint
         uses: golangci/golangci-lint-action@v9
         with:
-          version: latest
+          version: ${{ env.GOLANGCI_LINT_VERSION }}
           install-only: true
 
       - name: Run task lint

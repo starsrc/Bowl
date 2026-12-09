@@ -182,7 +182,11 @@ func copyCommitLayersToDerivedDB(
 				dk.setLayerID(normKey, cmt.ID)
 				k = normKey
 			}
-			v := iter.Value()
+			v, valErr := iter.ValueAndErr()
+			if valErr != nil {
+				_ = iter.Close()
+				return nil, 0, valErr
+			}
 			if setErr := batch.Set(k, v, nil); setErr != nil {
 				_ = iter.Close()
 				return nil, 0, setErr

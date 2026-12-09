@@ -68,18 +68,6 @@ type SecretVault interface {
 	ResolveSecrets(ctx context.Context, names []string) ([]BoundSecret, error)
 }
 
-type SecurityConfig struct {
-	SandboxID          string
-	SandboxInstanceUID uuid.UUID
-	Secrets            []BoundSecret
-	HITLRules          []HITLRule
-	MITMEnabled        bool
-}
-
-type SecurityController interface {
-	ConfigureSandboxSecurity(ctx context.Context, cfg SecurityConfig) error
-}
-
 type CanaryLeakEvent struct {
 	SandboxInstanceUID uuid.UUID
 	Generation         uint64

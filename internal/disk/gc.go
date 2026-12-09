@@ -284,10 +284,15 @@ func (d *DiskStore) scanLiveExtentsByTier(
 				_ = iter.Close()
 				return nil, nil, nil, keyErr
 			}
-			ev, valErr := DecodeExtentVal(iter.Value())
+			val, valErr := iter.ValueAndErr()
 			if valErr != nil {
 				_ = iter.Close()
 				return nil, nil, nil, valErr
+			}
+			ev, decErr := DecodeExtentVal(val)
+			if decErr != nil {
+				_ = iter.Close()
+				return nil, nil, nil, decErr
 			}
 			if ev.Tag != TagData {
 				continue

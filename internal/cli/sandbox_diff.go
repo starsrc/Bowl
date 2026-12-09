@@ -186,175 +186,166 @@ func newSandboxDiffCmd(rt *cliRuntime, rootOpts *rootOptions) *cobra.Command {
 				return usageExitErr(errors.New("specify <target-sandbox>..<source-sandbox>, or <sandbox-id> with --work or --from-snapshot"), true)
 			}
 
-			computeClient, exitCode, err := rt.newComputeClient(rootOpts.endpoint, rootOpts.token)
-			if err != nil {
-				return &cliExitError{code: exitCode, err: err}
-			}
-			defer rpc.CloseComputeIdleConnections(computeClient)
+			return rt.withComputeClient(rootOpts, func(computeClient computev1connect.ComputeServiceClient) error {
+				storageClient, exitCode, err := rt.newDiskStorageClient(rootOpts.endpoint, rootOpts.token)
+				if err != nil {
+					return &cliExitError{code: exitCode, err: err}
+				}
+				defer rpc.CloseIdleConnections(storageClient)
 
-			storageClient, exitCode, err := rt.newDiskStorageClient(rootOpts.endpoint, rootOpts.token)
-			if err != nil {
-				return &cliExitError{code: exitCode, err: err}
-			}
-			defer rpc.CloseIdleConnections(storageClient)
+				ctx := context.Background()
+				adapter := &diffAdapter{
+					prefix:        pathPrefix,
+					conflictsOnly: conflictsOnly,
+					patch:         patch,
+					pageSize:      pageSize,
+					pageToken:     pageToken,
+				}
+				var resultMeta sandboxDiffResultJSON
 
-			ctx := context.Background()
-			adapter := &diffAdapter{
-				prefix:        pathPrefix,
-				conflictsOnly: conflictsOnly,
-				patch:         patch,
-				pageSize:      pageSize,
-				pageToken:     pageToken,
-			}
-			var resultMeta sandboxDiffResultJSON
-
-			switch {
-			case isRange:
-				targetID, sourceID, splitErr := splitRangePair(specArg, "sandbox range")
-				if splitErr != nil {
-					return usageExitErr(splitErr, false)
-				}
-				if err := validateSandboxID(targetID); err != nil {
-					return usageExitErr(fmt.Errorf("invalid target sandbox ID: %w", err), false)
-				}
-				if err := validateSandboxID(sourceID); err != nil {
-					return usageExitErr(fmt.Errorf("invalid source sandbox ID: %w", err), false)
-				}
-				if targetID == sourceID {
-					return usageExitErr(errors.New("target sandbox and source sandbox must be different"), false)
-				}
-
-				tgtResp, rpcErr := computeClient.GetSandbox(ctx, connect.NewRequest(&computev1.GetSandboxRequest{SandboxId: targetID}))
-				if rpcErr != nil {
-					return mapComputeRPCError(rpcErr, "get target sandbox failed", targetID)
-				}
-				srcResp, rpcErr := computeClient.GetSandbox(ctx, connect.NewRequest(&computev1.GetSandboxRequest{SandboxId: sourceID}))
-				if rpcErr != nil {
-					return mapComputeRPCError(rpcErr, "get source sandbox failed", sourceID)
-				}
-				tgtSB := tgtResp.Msg.GetSandbox()
-				srcSB := srcResp.Msg.GetSandbox()
-				if tgtSB == nil || srcSB == nil {
-					return runtimeExitErr(errors.New("server returned empty sandbox metadata"))
-				}
-				if tgtSB.GetWorkspaceDiskId() == "" || srcSB.GetWorkspaceDiskId() == "" {
-					return runtimeExitErr(errors.New("both sandboxes must have an attached workspace disk to diff"))
-				}
-				if tgtSB.GetWorkspaceDiskId() != srcSB.GetWorkspaceDiskId() {
-					return runtimeExitErr(fmt.Errorf(
-						"sandboxes %q and %q do not share the same workspace disk (%s != %s)",
-						targetID, sourceID, tgtSB.GetWorkspaceDiskId(), srcSB.GetWorkspaceDiskId(),
-					))
-				}
-				tgtBranch := resolveSandboxWorkspaceBranch(tgtSB)
-				srcBranch := resolveSandboxWorkspaceBranch(srcSB)
-				if tgtBranch == srcBranch {
-					return runtimeExitErr(fmt.Errorf("sandboxes %q and %q share the same workspace branch %q", targetID, sourceID, tgtBranch))
-				}
-				if autoSeal {
-					if _, sealErr := sealSandboxForDiff(ctx, computeClient, storageClient, tgtSB); sealErr != nil {
-						return sealErr
+				switch {
+				case isRange:
+					targetID, sourceID, splitErr := splitRangePair(specArg, "sandbox range")
+					if splitErr != nil {
+						return usageExitErr(splitErr, false)
 					}
-					if _, sealErr := sealSandboxForDiff(ctx, computeClient, storageClient, srcSB); sealErr != nil {
-						return sealErr
+					if err := validateSandboxID(targetID); err != nil {
+						return usageExitErr(fmt.Errorf("invalid target sandbox ID: %w", err), false)
 					}
-				}
-				adapter.diskID = tgtSB.GetWorkspaceDiskId()
-				adapter.mode = diffpatch.ModeBranches
-				adapter.targetBranch = tgtBranch
-				adapter.sourceBranch = srcBranch
-				resultMeta.TargetSandboxID = targetID
-				resultMeta.SourceSandboxID = sourceID
-
-			case work:
-				if err := validateSandboxID(specArg); err != nil {
-					return usageExitErr(err, false)
-				}
-				sbResp, rpcErr := computeClient.GetSandbox(ctx, connect.NewRequest(&computev1.GetSandboxRequest{SandboxId: specArg}))
-				if rpcErr != nil {
-					return mapComputeRPCError(rpcErr, "get sandbox failed", specArg)
-				}
-				sb := sbResp.Msg.GetSandbox()
-				if sb == nil || sb.GetWorkspaceDiskId() == "" {
-					return runtimeExitErr(fmt.Errorf("sandbox %q has no attached workspace disk", specArg))
-				}
-				adapter.diskID = sb.GetWorkspaceDiskId()
-				adapter.mode = diffpatch.ModeWork
-				adapter.branch = resolveSandboxWorkspaceBranch(sb)
-				resultMeta.SandboxID = specArg
-
-			case hasFromSnap:
-				if err := validateSandboxID(specArg); err != nil {
-					return usageExitErr(err, false)
-				}
-				if err := validateSnapshotID(fromSnapshot, "--from-snapshot"); err != nil {
-					return usageExitErr(err, false)
-				}
-				sbResp, rpcErr := computeClient.GetSandbox(ctx, connect.NewRequest(&computev1.GetSandboxRequest{SandboxId: specArg}))
-				if rpcErr != nil {
-					return mapComputeRPCError(rpcErr, "get sandbox failed", specArg)
-				}
-				sb := sbResp.Msg.GetSandbox()
-				if sb == nil || sb.GetWorkspaceDiskId() == "" {
-					return runtimeExitErr(fmt.Errorf("sandbox %q has no attached workspace disk", specArg))
-				}
-				snap, snapErr := findSnapshotForDiff(ctx, computeClient, fromSnapshot)
-				if snapErr != nil {
-					return snapErr
-				}
-				if snap.GetWorkspaceDiskId() != sb.GetWorkspaceDiskId() {
-					return runtimeExitErr(fmt.Errorf(
-						"snapshot %q workspace disk (%s) does not match sandbox %q workspace disk (%s)",
-						fromSnapshot, snap.GetWorkspaceDiskId(), specArg, sb.GetWorkspaceDiskId(),
-					))
-				}
-				if snap.GetWorkspaceCommitId() == "" {
-					return runtimeExitErr(fmt.Errorf("snapshot %q has no workspace commit ID", fromSnapshot))
-				}
-				var sourceCommitID string
-				if autoSeal {
-					sealedCommit, sealErr := sealSandboxForDiff(ctx, computeClient, storageClient, sb)
-					if sealErr != nil {
-						return sealErr
+					if err := validateSandboxID(sourceID); err != nil {
+						return usageExitErr(fmt.Errorf("invalid source sandbox ID: %w", err), false)
 					}
-					sourceCommitID = sealedCommit
-				}
-				if sourceCommitID == "" {
-					headCommit, headErr := resolveSandboxBranchHeadCommit(ctx, storageClient, sb.GetWorkspaceDiskId(), resolveSandboxWorkspaceBranch(sb))
-					if headErr != nil {
-						return headErr
+					if targetID == sourceID {
+						return usageExitErr(errors.New("target sandbox and source sandbox must be different"), false)
 					}
-					sourceCommitID = headCommit
+
+					tgtResp, rpcErr := computeClient.GetSandbox(ctx, connect.NewRequest(&computev1.GetSandboxRequest{SandboxId: targetID}))
+					if rpcErr != nil {
+						return mapComputeRPCError(rpcErr, "get target sandbox failed", targetID)
+					}
+					srcResp, rpcErr := computeClient.GetSandbox(ctx, connect.NewRequest(&computev1.GetSandboxRequest{SandboxId: sourceID}))
+					if rpcErr != nil {
+						return mapComputeRPCError(rpcErr, "get source sandbox failed", sourceID)
+					}
+					tgtSB := tgtResp.Msg.GetSandbox()
+					srcSB := srcResp.Msg.GetSandbox()
+					if tgtSB == nil || srcSB == nil {
+						return runtimeExitErr(errors.New("server returned empty sandbox metadata"))
+					}
+					if tgtSB.GetWorkspaceDiskId() == "" || srcSB.GetWorkspaceDiskId() == "" {
+						return runtimeExitErr(errors.New("both sandboxes must have an attached workspace disk to diff"))
+					}
+					if tgtSB.GetWorkspaceDiskId() != srcSB.GetWorkspaceDiskId() {
+						return runtimeExitErr(fmt.Errorf(
+							"sandboxes %q and %q do not share the same workspace disk (%s != %s)",
+							targetID, sourceID, tgtSB.GetWorkspaceDiskId(), srcSB.GetWorkspaceDiskId(),
+						))
+					}
+					tgtBranch := resolveSandboxWorkspaceBranch(tgtSB)
+					srcBranch := resolveSandboxWorkspaceBranch(srcSB)
+					if tgtBranch == srcBranch {
+						return runtimeExitErr(fmt.Errorf("sandboxes %q and %q share the same workspace branch %q", targetID, sourceID, tgtBranch))
+					}
+					if autoSeal {
+						if _, sealErr := sealSandboxForDiff(ctx, computeClient, storageClient, tgtSB); sealErr != nil {
+							return sealErr
+						}
+						if _, sealErr := sealSandboxForDiff(ctx, computeClient, storageClient, srcSB); sealErr != nil {
+							return sealErr
+						}
+					}
+					adapter.diskID = tgtSB.GetWorkspaceDiskId()
+					adapter.mode = diffpatch.ModeBranches
+					adapter.targetBranch = tgtBranch
+					adapter.sourceBranch = srcBranch
+					resultMeta.TargetSandboxID = targetID
+					resultMeta.SourceSandboxID = sourceID
+
+				case work:
+					if err := validateSandboxID(specArg); err != nil {
+						return usageExitErr(err, false)
+					}
+					sbResp, rpcErr := computeClient.GetSandbox(ctx, connect.NewRequest(&computev1.GetSandboxRequest{SandboxId: specArg}))
+					if rpcErr != nil {
+						return mapComputeRPCError(rpcErr, "get sandbox failed", specArg)
+					}
+					sb := sbResp.Msg.GetSandbox()
+					if sb == nil || sb.GetWorkspaceDiskId() == "" {
+						return runtimeExitErr(fmt.Errorf("sandbox %q has no attached workspace disk", specArg))
+					}
+					adapter.diskID = sb.GetWorkspaceDiskId()
+					adapter.mode = diffpatch.ModeWork
+					adapter.branch = resolveSandboxWorkspaceBranch(sb)
+					resultMeta.SandboxID = specArg
+
+				case hasFromSnap:
+					if err := validateSandboxID(specArg); err != nil {
+						return usageExitErr(err, false)
+					}
+					if err := validateSnapshotID(fromSnapshot, "--from-snapshot"); err != nil {
+						return usageExitErr(err, false)
+					}
+					sbResp, rpcErr := computeClient.GetSandbox(ctx, connect.NewRequest(&computev1.GetSandboxRequest{SandboxId: specArg}))
+					if rpcErr != nil {
+						return mapComputeRPCError(rpcErr, "get sandbox failed", specArg)
+					}
+					sb := sbResp.Msg.GetSandbox()
+					if sb == nil || sb.GetWorkspaceDiskId() == "" {
+						return runtimeExitErr(fmt.Errorf("sandbox %q has no attached workspace disk", specArg))
+					}
+					snap, snapErr := findSnapshotForDiff(ctx, computeClient, fromSnapshot)
+					if snapErr != nil {
+						return snapErr
+					}
+					if snap.GetWorkspaceDiskId() != sb.GetWorkspaceDiskId() {
+						return runtimeExitErr(fmt.Errorf(
+							"snapshot %q workspace disk (%s) does not match sandbox %q workspace disk (%s)",
+							fromSnapshot, snap.GetWorkspaceDiskId(), specArg, sb.GetWorkspaceDiskId(),
+						))
+					}
+					if snap.GetWorkspaceCommitId() == "" {
+						return runtimeExitErr(fmt.Errorf("snapshot %q has no workspace commit ID", fromSnapshot))
+					}
+					var sourceCommitID string
+					if autoSeal {
+						sealedCommit, sealErr := sealSandboxForDiff(ctx, computeClient, storageClient, sb)
+						if sealErr != nil {
+							return sealErr
+						}
+						sourceCommitID = sealedCommit
+					}
+					if sourceCommitID == "" {
+						headCommit, headErr := resolveSandboxBranchHeadCommit(ctx, storageClient, sb.GetWorkspaceDiskId(), resolveSandboxWorkspaceBranch(sb))
+						if headErr != nil {
+							return headErr
+						}
+						sourceCommitID = headCommit
+					}
+					adapter.diskID = sb.GetWorkspaceDiskId()
+					adapter.mode = diffpatch.ModeCommits
+					adapter.baseCommitID = snap.GetWorkspaceCommitId()
+					adapter.sourceCommitID = sourceCommitID
+					resultMeta.SandboxID = specArg
+					resultMeta.FromSnapshotID = fromSnapshot
 				}
-				adapter.diskID = sb.GetWorkspaceDiskId()
-				adapter.mode = diffpatch.ModeCommits
-				adapter.baseCommitID = snap.GetWorkspaceCommitId()
-				adapter.sourceCommitID = sourceCommitID
-				resultMeta.SandboxID = specArg
-				resultMeta.FromSnapshotID = fromSnapshot
-			}
 
-			diffCtx, cancel := context.WithTimeout(ctx, diffRPCTimeout)
-			defer cancel()
+				diffCtx, cancel := context.WithTimeout(ctx, diffRPCTimeout)
+				defer cancel()
 
-			outcome, dErr := adapter.invoke(diffCtx, storageClient)
-			if dErr != nil {
-				return toCLIExitErrorFromDiskErr(dErr)
-			}
-			diffPayload, ok := outcome.jsonPayload.(diffResultJSON)
-			if !ok {
-				return runtimeExitErr(errors.New("unexpected diff result payload"))
-			}
-			resultMeta.diffResultJSON = diffPayload
-
-			if rootOpts.jsonOut {
-				if code := writeDiskJSON(cmd.OutOrStdout(), cmd.ErrOrStderr(), resultMeta); code != 0 {
-					return &cliExitError{code: code, silent: true}
+				outcome, dErr := adapter.invoke(diffCtx, storageClient)
+				if dErr != nil {
+					return toCLIExitErrorFromDiskErr(dErr)
 				}
-				return nil
-			}
-			renderSandboxDiffHuman(cmd.OutOrStdout(), &resultMeta, patch)
-			return nil
+				diffPayload, ok := outcome.jsonPayload.(diffResultJSON)
+				if !ok {
+					return runtimeExitErr(errors.New("unexpected diff result payload"))
+				}
+				resultMeta.diffResultJSON = diffPayload
+
+				return writeSandboxOutput(cmd, rootOpts, resultMeta, func(w io.Writer) {
+					renderSandboxDiffHuman(w, &resultMeta, patch)
+				})
+			})
 		},
 	}
 

@@ -275,10 +275,6 @@ func NewManager(lease LeaseClient, backendFactory BackendFactory, logger *slog.L
 	}
 }
 
-func NewManagerWithClient(lease LeaseClient, backendFactory BackendFactory, logger *slog.Logger) *Manager {
-	return NewManager(lease, backendFactory, logger)
-}
-
 func (m *Manager) reserveMountPoint(point string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()

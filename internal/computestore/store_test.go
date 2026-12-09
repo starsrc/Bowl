@@ -443,3 +443,227 @@ func TestC4Step23_Store_GivenInvalidTransitionsOrClosedStore_ThenRejects(t *test
 	_, err = st.List(ctx)
 	require.ErrorIs(t, err, computestore.ErrStoreClosed)
 }
+
+func TestStore_GivenMutableRecordGuards_WhenInvalidContextOrState_ThenEnforcesPrecedence(t *testing.T) {
+	ctx := context.Background()
+	canceledCtx, cancel := context.WithCancel(ctx)
+	cancel()
+
+	dir := filepath.Join(t.TempDir(), "compute-state")
+	st1, err := computestore.Open(computestore.Options{
+		Dir:          dir,
+		UIDPoolStart: 71000,
+		UIDPoolEnd:   71010,
+	})
+	require.NoError(t, err)
+
+	orphanRec, err := st1.ReserveSpawnIntent(ctx, computestore.SpawnIntentRequest{SandboxID: "sb-guard-orphan"})
+	require.NoError(t, err)
+	require.NoError(t, st1.Close())
+
+	st2, err := computestore.Open(computestore.Options{
+		Dir:          dir,
+		UIDPoolStart: 71000,
+		UIDPoolEnd:   71010,
+	})
+	require.NoError(t, err)
+
+	unknownUID := uuid.MustParse("33333333-3333-7333-8333-333333333333")
+
+	_, err = st2.UpdateSpawnResources(canceledCtx, orphanRec.SandboxInstanceUID, computestore.SpawnResourcesUpdate{})
+	require.ErrorIs(t, err, context.Canceled)
+	_, err = st2.MarkRunning(canceledCtx, orphanRec.SandboxInstanceUID, computestore.RunningUpdate{})
+	require.ErrorIs(t, err, context.Canceled)
+	_, err = st2.MarkStopping(canceledCtx, orphanRec.SandboxInstanceUID)
+	require.ErrorIs(t, err, context.Canceled)
+	_, err = st2.MarkHibernated(canceledCtx, orphanRec.SandboxInstanceUID, "")
+	require.ErrorIs(t, err, context.Canceled)
+	_, err = st2.AbortWake(canceledCtx, orphanRec.SandboxInstanceUID)
+	require.ErrorIs(t, err, context.Canceled)
+	require.ErrorIs(t, st2.DeleteSandboxRecord(canceledCtx, orphanRec.SandboxInstanceUID), context.Canceled)
+	_, err = st2.MarkStopped(canceledCtx, orphanRec.SandboxInstanceUID)
+	require.ErrorIs(t, err, context.Canceled)
+	require.ErrorIs(t, st2.Release(canceledCtx, orphanRec.SandboxInstanceUID), context.Canceled)
+
+	_, err = st2.UpdateSpawnResources(ctx, orphanRec.SandboxInstanceUID, computestore.SpawnResourcesUpdate{})
+	require.ErrorIs(t, err, computestore.ErrReconciliationRequired)
+	_, err = st2.MarkRunning(ctx, orphanRec.SandboxInstanceUID, computestore.RunningUpdate{})
+	require.ErrorIs(t, err, computestore.ErrReconciliationRequired)
+	_, err = st2.MarkStopping(ctx, orphanRec.SandboxInstanceUID)
+	require.ErrorIs(t, err, computestore.ErrReconciliationRequired)
+	_, err = st2.MarkHibernated(ctx, orphanRec.SandboxInstanceUID, "snap-1")
+	require.ErrorIs(t, err, computestore.ErrReconciliationRequired)
+	_, err = st2.AbortWake(ctx, orphanRec.SandboxInstanceUID)
+	require.ErrorIs(t, err, computestore.ErrReconciliationRequired)
+	require.ErrorIs(t, st2.DeleteSandboxRecord(ctx, orphanRec.SandboxInstanceUID), computestore.ErrReconciliationRequired)
+	_, err = st2.MarkStopped(ctx, orphanRec.SandboxInstanceUID)
+	require.ErrorIs(t, err, computestore.ErrReconciliationRequired)
+	require.ErrorIs(t, st2.Release(ctx, orphanRec.SandboxInstanceUID), computestore.ErrReconciliationRequired)
+
+	_, err = st2.UpdateSpawnResources(ctx, unknownUID, computestore.SpawnResourcesUpdate{})
+	require.ErrorIs(t, err, computestore.ErrNotFound)
+	_, err = st2.MarkRunning(ctx, unknownUID, computestore.RunningUpdate{})
+	require.ErrorIs(t, err, computestore.ErrNotFound)
+	_, err = st2.MarkStopping(ctx, unknownUID)
+	require.ErrorIs(t, err, computestore.ErrNotFound)
+	_, err = st2.MarkHibernated(ctx, unknownUID, "snap-1")
+	require.ErrorIs(t, err, computestore.ErrNotFound)
+	_, err = st2.AbortWake(ctx, unknownUID)
+	require.ErrorIs(t, err, computestore.ErrNotFound)
+	require.ErrorIs(t, st2.DeleteSandboxRecord(ctx, unknownUID), computestore.ErrNotFound)
+	_, err = st2.MarkStopped(ctx, unknownUID)
+	require.ErrorIs(t, err, computestore.ErrNotFound)
+	require.ErrorIs(t, st2.Release(ctx, unknownUID), computestore.ErrNotFound)
+
+	require.NoError(t, st2.Close())
+
+	_, err = st2.MarkHibernated(ctx, orphanRec.SandboxInstanceUID, "   ")
+	require.ErrorIs(t, err, computestore.ErrInvalidRequest)
+	_, err = st2.MarkHibernated(ctx, orphanRec.SandboxInstanceUID, "snap-1")
+	require.ErrorIs(t, err, computestore.ErrStoreClosed)
+	_, err = st2.UpdateSpawnResources(ctx, orphanRec.SandboxInstanceUID, computestore.SpawnResourcesUpdate{})
+	require.ErrorIs(t, err, computestore.ErrStoreClosed)
+	_, err = st2.MarkRunning(ctx, orphanRec.SandboxInstanceUID, computestore.RunningUpdate{})
+	require.ErrorIs(t, err, computestore.ErrStoreClosed)
+	_, err = st2.MarkStopping(ctx, orphanRec.SandboxInstanceUID)
+	require.ErrorIs(t, err, computestore.ErrStoreClosed)
+	_, err = st2.AbortWake(ctx, orphanRec.SandboxInstanceUID)
+	require.ErrorIs(t, err, computestore.ErrStoreClosed)
+	require.ErrorIs(t, st2.DeleteSandboxRecord(ctx, orphanRec.SandboxInstanceUID), computestore.ErrStoreClosed)
+	_, err = st2.MarkStopped(ctx, orphanRec.SandboxInstanceUID)
+	require.ErrorIs(t, err, computestore.ErrStoreClosed)
+	require.ErrorIs(t, st2.Release(ctx, orphanRec.SandboxInstanceUID), computestore.ErrStoreClosed)
+}
+
+func TestStore_GivenUblkDevIDSwap_WhenUpdatingOrMarkingRunning_ThenSyncsIndexAndRejectsConflicts(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t, filepath.Join(t.TempDir(), "compute-state"), 72000, 72010)
+
+	rec1, err := st.ReserveSpawnIntent(ctx, computestore.SpawnIntentRequest{
+		SandboxID: "sb-ublk-1",
+		UblkDevID: new(int32(20)),
+	})
+	require.NoError(t, err)
+
+	rec2, err := st.ReserveSpawnIntent(ctx, computestore.SpawnIntentRequest{
+		SandboxID: "sb-ublk-2",
+		UblkDevID: new(int32(21)),
+	})
+	require.NoError(t, err)
+
+	updated1, err := st.UpdateSpawnResources(ctx, rec1.SandboxInstanceUID, computestore.SpawnResourcesUpdate{
+		UblkDevID: new(int32(22)),
+	})
+	require.NoError(t, err)
+	require.NotNil(t, updated1.UblkDevID)
+	require.Equal(t, int32(22), *updated1.UblkDevID)
+
+	updated2, err := st.UpdateSpawnResources(ctx, rec2.SandboxInstanceUID, computestore.SpawnResourcesUpdate{
+		UblkDevID: new(int32(20)),
+	})
+	require.NoError(t, err)
+	require.NotNil(t, updated2.UblkDevID)
+	require.Equal(t, int32(20), *updated2.UblkDevID)
+
+	_, err = st.MarkRunning(ctx, rec1.SandboxInstanceUID, computestore.RunningUpdate{
+		VMPID:     1001,
+		UblkDevID: new(int32(20)),
+	})
+	require.ErrorIs(t, err, computestore.ErrUblkDevIDInUse)
+
+	running1, err := st.MarkRunning(ctx, rec1.SandboxInstanceUID, computestore.RunningUpdate{
+		VMPID:     1001,
+		UblkDevID: new(int32(23)),
+	})
+	require.NoError(t, err)
+	require.NotNil(t, running1.UblkDevID)
+	require.Equal(t, int32(23), *running1.UblkDevID)
+
+	running2, err := st.MarkRunning(ctx, rec2.SandboxInstanceUID, computestore.RunningUpdate{
+		VMPID:     1002,
+		UblkDevID: new(int32(22)),
+	})
+	require.NoError(t, err)
+	require.NotNil(t, running2.UblkDevID)
+	require.Equal(t, int32(22), *running2.UblkDevID)
+
+	rec3, err := st.ReserveSpawnIntent(ctx, computestore.SpawnIntentRequest{
+		SandboxID: "sb-ublk-3",
+		UblkDevID: new(int32(20)),
+	})
+	require.NoError(t, err)
+	require.NotNil(t, rec3.UblkDevID)
+	require.Equal(t, int32(20), *rec3.UblkDevID)
+}
+
+func TestStore_GivenWakingSandbox_WhenMarkedHibernatedFromStopping_ThenSupersedesOldHibernatedRecord(t *testing.T) {
+	ctx := context.Background()
+	dir := filepath.Join(t.TempDir(), "compute-state")
+	st1, err := computestore.Open(computestore.Options{
+		Dir:          dir,
+		UIDPoolStart: 73000,
+		UIDPoolEnd:   73010,
+	})
+	require.NoError(t, err)
+
+	_, err = st1.CreateSnapshotIntent(ctx, computestore.CreateSnapshotIntentRequest{
+		SnapshotID: "snap-hib-old",
+		SandboxID:  "sb-rehib",
+		Kind:       computestore.SnapshotKindHibernate,
+		MemMode:    computestore.SnapshotMemModeFull,
+	})
+	require.NoError(t, err)
+	_, err = st1.MarkSnapshotReady(ctx, "snap-hib-old", computestore.SnapshotReadyUpdate{
+		VMStatePath: "/var/lib/bowl/compute-snapshots/snap-hib-old/vmstate",
+		MemFilePath: "/var/lib/bowl/compute-snapshots/snap-hib-old/mem",
+	})
+	require.NoError(t, err)
+
+	_, err = st1.CreateSnapshotIntent(ctx, computestore.CreateSnapshotIntentRequest{
+		SnapshotID: "snap-hib-new",
+		SandboxID:  "sb-rehib",
+		Kind:       computestore.SnapshotKindHibernate,
+		MemMode:    computestore.SnapshotMemModeFull,
+	})
+	require.NoError(t, err)
+	_, err = st1.MarkSnapshotReady(ctx, "snap-hib-new", computestore.SnapshotReadyUpdate{
+		VMStatePath: "/var/lib/bowl/compute-snapshots/snap-hib-new/vmstate",
+		MemFilePath: "/var/lib/bowl/compute-snapshots/snap-hib-new/mem",
+	})
+	require.NoError(t, err)
+
+	rec, err := st1.ReserveSpawnIntent(ctx, computestore.SpawnIntentRequest{SandboxID: "sb-rehib"})
+	require.NoError(t, err)
+	_, err = st1.MarkRunning(ctx, rec.SandboxInstanceUID, computestore.RunningUpdate{VMPID: 2001})
+	require.NoError(t, err)
+	oldHib, err := st1.MarkHibernated(ctx, rec.SandboxInstanceUID, "snap-hib-old")
+	require.NoError(t, err)
+
+	_, wakeRec, err := st1.ReserveWakeIntent(ctx, "sb-rehib")
+	require.NoError(t, err)
+	_, err = st1.MarkStopping(ctx, wakeRec.SandboxInstanceUID)
+	require.NoError(t, err)
+
+	newHib, err := st1.MarkHibernated(ctx, wakeRec.SandboxInstanceUID, "snap-hib-new")
+	require.NoError(t, err)
+	require.Equal(t, computestore.StateHibernated, newHib.State)
+	require.Equal(t, "snap-hib-new", newHib.HibernateSnapshotID)
+
+	_, err = st1.Get(ctx, oldHib.SandboxInstanceUID)
+	require.ErrorIs(t, err, computestore.ErrNotFound)
+
+	got, err := st1.GetBySandboxID(ctx, "sb-rehib")
+	require.NoError(t, err)
+	require.Equal(t, newHib.SandboxInstanceUID, got.SandboxInstanceUID)
+	require.Equal(t, "snap-hib-new", got.HibernateSnapshotID)
+
+	require.NoError(t, st1.Close())
+
+	st2 := openTestStore(t, dir, 73000, 73010)
+	require.False(t, st2.NeedsReconciliation())
+	all, err := st2.List(ctx)
+	require.NoError(t, err)
+	require.Len(t, all, 1)
+	require.Equal(t, newHib.SandboxInstanceUID, all[0].SandboxInstanceUID)
+	require.Equal(t, "snap-hib-new", all[0].HibernateSnapshotID)
+}

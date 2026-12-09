@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/starsrc/bowl/internal/api/hostuds"
+	"github.com/starsrc/bowl/internal/blk"
 	"github.com/starsrc/bowl/internal/disk"
 	hostclient "github.com/starsrc/bowl/internal/hostuds"
 	"github.com/starsrc/bowl/internal/vfs"
@@ -433,4 +434,466 @@ func TestHostUDSServer_GivenRootFSDisk_ReturnsInvalidArgumentWithBlkAttachHint(t
 	mounts, err := node.ListMounts(ctx, uuid.MustParse(info.DiskID), disk.DefaultBranchName)
 	require.NoError(t, err)
 	require.Empty(t, mounts)
+}
+
+type fakeBlkManager struct {
+	mu             sync.Mutex
+	byPath         map[string]blk.DeviceInfo
+	byID           map[uuid.UUID]blk.DeviceInfo
+	attachErr      error
+	detachErr      error
+	lastDetachPath string
+	lastDetachID   uuid.UUID
+}
+
+func newFakeBlkManager() *fakeBlkManager {
+	return &fakeBlkManager{
+		byPath: make(map[string]blk.DeviceInfo),
+		byID:   make(map[uuid.UUID]blk.DeviceInfo),
+	}
+}
+
+func (f *fakeBlkManager) Attach(_ context.Context, req blk.AttachRequest) (blk.DeviceInfo, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.attachErr != nil {
+		return blk.DeviceInfo{}, f.attachErr
+	}
+	info := blk.DeviceInfo{
+		MountID:          uuid.New(),
+		DiskID:           req.DiskID,
+		Branch:           req.Branch,
+		DeviceID:         0,
+		DevicePath:       "/dev/ublkb0",
+		VirtualSizeBytes: 64 << 20,
+		ReadOnly:         req.ReadOnly,
+		Epoch:            1,
+		AttachedAt:       time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC),
+	}
+	f.byPath[info.DevicePath] = info
+	f.byID[info.MountID] = info
+	return info, nil
+}
+
+func (f *fakeBlkManager) List() []blk.DeviceInfo {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make([]blk.DeviceInfo, 0, len(f.byPath))
+	for _, info := range f.byPath {
+		out = append(out, info)
+	}
+	return out
+}
+
+func (f *fakeBlkManager) Detach(_ context.Context, devicePath string, mountID uuid.UUID, _ bool) (blk.DeviceInfo, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.lastDetachPath = devicePath
+	f.lastDetachID = mountID
+	if f.detachErr != nil {
+		return blk.DeviceInfo{}, f.detachErr
+	}
+	var (
+		info blk.DeviceInfo
+		ok   bool
+	)
+	if mountID != uuid.Nil {
+		info, ok = f.byID[mountID]
+	} else {
+		info, ok = f.byPath[devicePath]
+	}
+	if !ok {
+		return blk.DeviceInfo{}, blk.ErrDeviceNotFound
+	}
+	delete(f.byPath, info.DevicePath)
+	delete(f.byID, info.MountID)
+	return info, nil
+}
+
+func TestServer_Validation_DiskAttachInputs(t *testing.T) {
+	mgr := newFakeManager()
+	blkMgr := newFakeBlkManager()
+	rootDir := realTempDir(t)
+	mp := filepath.Join(rootDir, "mnt-valid")
+	require.NoError(t, os.Mkdir(mp, 0o755))
+
+	_, client := startHostMountServer(t, hostuds.Options{
+		Manager:    mgr,
+		BlkManager: blkMgr,
+		MountRoot:  rootDir,
+	})
+
+	validDiskID := uuid.NewString()
+	tests := []struct {
+		name           string
+		diskID         string
+		readOnly       bool
+		force          bool
+		wantMountMsg   string
+		wantBlkCallMsg string
+	}{
+		{
+			name:           "EmptyDiskID",
+			diskID:         "",
+			wantMountMsg:   `invalid disk_id "": must be a non-nil UUID`,
+			wantBlkCallMsg: `invalid disk_id "": must be a non-nil UUID`,
+		},
+		{
+			name:           "UntrimmedInvalidDiskID",
+			diskID:         "  not-a-uuid  ",
+			wantMountMsg:   `invalid disk_id "  not-a-uuid  ": must be a non-nil UUID`,
+			wantBlkCallMsg: `invalid disk_id "  not-a-uuid  ": must be a non-nil UUID`,
+		},
+		{
+			name:           "NilUUID",
+			diskID:         uuid.Nil.String(),
+			wantMountMsg:   `invalid disk_id "00000000-0000-0000-0000-000000000000": must be a non-nil UUID`,
+			wantBlkCallMsg: `invalid disk_id "00000000-0000-0000-0000-000000000000": must be a non-nil UUID`,
+		},
+		{
+			name:           "ReadOnlyAndForce",
+			diskID:         validDiskID,
+			readOnly:       true,
+			force:          true,
+			wantMountMsg:   "force cannot be set for read-only mounts",
+			wantBlkCallMsg: "force cannot be set for read-only block attaches",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			_, mountErr := client.Mount(t.Context(), hostclient.MountRequest{
+				DiskID:     tc.diskID,
+				MountPoint: mp,
+				ReadOnly:   tc.readOnly,
+				Force:      tc.force,
+			})
+			var mountAPIErr *hostclient.APIError
+			require.ErrorAs(t, mountErr, &mountAPIErr)
+			require.Equal(t, http.StatusBadRequest, mountAPIErr.StatusCode)
+			require.Equal(t, hostclient.CodeInvalidArgument, mountAPIErr.Code)
+			require.Equal(t, tc.wantMountMsg, mountAPIErr.Message)
+
+			_, blkErr := client.AttachBlock(t.Context(), hostclient.BlkAttachRequest{
+				DiskID:   tc.diskID,
+				ReadOnly: tc.readOnly,
+				Force:    tc.force,
+			})
+			var blkAPIErr *hostclient.APIError
+			require.ErrorAs(t, blkErr, &blkAPIErr)
+			require.Equal(t, http.StatusBadRequest, blkAPIErr.StatusCode)
+			require.Equal(t, hostclient.CodeInvalidArgument, blkAPIErr.Code)
+			require.Equal(t, tc.wantBlkCallMsg, blkAPIErr.Message)
+		})
+	}
+}
+
+func TestServer_Validation_TargetSpecs(t *testing.T) {
+	mgr := newFakeManager()
+	blkMgr := newFakeBlkManager()
+	rootDir := realTempDir(t)
+	mp := filepath.Join(rootDir, "mnt-target")
+	require.NoError(t, os.Mkdir(mp, 0o755))
+
+	_, client := startHostMountServer(t, hostuds.Options{
+		Manager:    mgr,
+		BlkManager: blkMgr,
+		MountRoot:  rootDir,
+	})
+
+	tests := []struct {
+		name           string
+		path           string
+		mountID        string
+		wantUnmountMsg string
+		wantDetachMsg  string
+	}{
+		{
+			name:           "BothEmpty",
+			path:           "   ",
+			mountID:        "   ",
+			wantUnmountMsg: "either mount_point or mount_id is required",
+			wantDetachMsg:  "either device_path or mount_id is required",
+		},
+		{
+			name:           "TrimmedInvalidMountID",
+			mountID:        "  bad-mount-id  ",
+			wantUnmountMsg: `invalid mount_id "bad-mount-id": must be a non-nil UUID`,
+			wantDetachMsg:  `invalid mount_id "bad-mount-id": must be a non-nil UUID`,
+		},
+		{
+			name:           "NilMountID",
+			mountID:        uuid.Nil.String(),
+			wantUnmountMsg: `invalid mount_id "00000000-0000-0000-0000-000000000000": must be a non-nil UUID`,
+			wantDetachMsg:  `invalid mount_id "00000000-0000-0000-0000-000000000000": must be a non-nil UUID`,
+		},
+		{
+			name:           "RelativePath",
+			path:           "relative/path",
+			wantUnmountMsg: `invalid mount_point "relative/path": must be an absolute path`,
+			wantDetachMsg:  `invalid device_path "relative/path": must be an absolute path`,
+		},
+		{
+			name:           "PathWithNulByte",
+			path:           "/tmp/bad\x00path",
+			wantUnmountMsg: "invalid mount_point \"/tmp/bad\\x00path\": must be an absolute path",
+			wantDetachMsg:  "invalid device_path \"/tmp/bad\\x00path\": must be an absolute path",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			_, unmountErr := client.Unmount(t.Context(), hostclient.UnmountRequest{
+				MountPoint: tc.path,
+				MountID:    tc.mountID,
+			})
+			var unmountAPIErr *hostclient.APIError
+			require.ErrorAs(t, unmountErr, &unmountAPIErr)
+			require.Equal(t, http.StatusBadRequest, unmountAPIErr.StatusCode)
+			require.Equal(t, hostclient.CodeInvalidArgument, unmountAPIErr.Code)
+			require.Equal(t, tc.wantUnmountMsg, unmountAPIErr.Message)
+
+			_, detachErr := client.DetachBlock(t.Context(), hostclient.BlkDetachRequest{
+				DevicePath: tc.path,
+				MountID:    tc.mountID,
+			})
+			var detachAPIErr *hostclient.APIError
+			require.ErrorAs(t, detachErr, &detachAPIErr)
+			require.Equal(t, http.StatusBadRequest, detachAPIErr.StatusCode)
+			require.Equal(t, hostclient.CodeInvalidArgument, detachAPIErr.Code)
+			require.Equal(t, tc.wantDetachMsg, detachAPIErr.Message)
+		})
+	}
+
+	t.Run("CleansValidPaths", func(t *testing.T) {
+		diskID := uuid.NewString()
+		mounted, err := client.Mount(t.Context(), hostclient.MountRequest{
+			DiskID:     diskID,
+			MountPoint: mp,
+		})
+		require.NoError(t, err)
+
+		unmountResp, err := client.Unmount(t.Context(), hostclient.UnmountRequest{
+			MountPoint: "  " + mp + "/./  ",
+		})
+		require.NoError(t, err)
+		require.Equal(t, mounted.MountID, unmountResp.MountID)
+
+		attached, err := client.AttachBlock(t.Context(), hostclient.BlkAttachRequest{
+			DiskID: diskID,
+		})
+		require.NoError(t, err)
+
+		detachResp, err := client.DetachBlock(t.Context(), hostclient.BlkDetachRequest{
+			DevicePath: "  /dev//ublkb0/.  ",
+		})
+		require.NoError(t, err)
+		require.Equal(t, attached.MountID, detachResp.MountID)
+		require.Equal(t, "/dev/ublkb0", blkMgr.lastDetachPath)
+	})
+}
+
+func TestServer_ErrorMapping_ManagerErrors(t *testing.T) {
+	mgr := newFakeManager()
+	rootDir := realTempDir(t)
+	mp := filepath.Join(rootDir, "mnt-errs")
+	require.NoError(t, os.Mkdir(mp, 0o755))
+
+	_, client := startHostMountServer(t, hostuds.Options{
+		Manager:   mgr,
+		MountRoot: rootDir,
+	})
+	diskID := uuid.NewString()
+
+	tests := []struct {
+		name       string
+		err        error
+		wantStatus int
+		wantCode   string
+	}{
+		{name: "AlreadyMounted", err: vfs.ErrAlreadyMounted, wantStatus: http.StatusConflict, wantCode: hostclient.CodeBusy},
+		{name: "DiskMounted", err: disk.ErrDiskMounted, wantStatus: http.StatusConflict, wantCode: hostclient.CodeBusy},
+		{name: "DiskInGC", err: disk.ErrDiskInGC, wantStatus: http.StatusConflict, wantCode: hostclient.CodeBusy},
+		{name: "DiskInSync", err: disk.ErrDiskInSync, wantStatus: http.StatusConflict, wantCode: hostclient.CodeBusy},
+		{name: "SyscallEBUSY", err: syscall.EBUSY, wantStatus: http.StatusConflict, wantCode: hostclient.CodeBusy},
+		{name: "ResourceBusyString", err: errors.New("fuse: Resource Busy"), wantStatus: http.StatusConflict, wantCode: hostclient.CodeBusy},
+		{name: "DiskNotFound", err: disk.ErrNotFound, wantStatus: http.StatusNotFound, wantCode: hostclient.CodeNotFound},
+		{name: "MountNotFound", err: vfs.ErrMountNotFound, wantStatus: http.StatusNotFound, wantCode: hostclient.CodeNotFound},
+		{name: "DiskPerm", err: disk.ErrPerm, wantStatus: http.StatusForbidden, wantCode: hostclient.CodePermissionDenied},
+		{name: "SyscallEACCES", err: syscall.EACCES, wantStatus: http.StatusForbidden, wantCode: hostclient.CodePermissionDenied},
+		{name: "SyscallEPERM", err: syscall.EPERM, wantStatus: http.StatusForbidden, wantCode: hostclient.CodePermissionDenied},
+		{name: "DiskKindMismatch", err: disk.ErrDiskKindMismatch, wantStatus: http.StatusBadRequest, wantCode: hostclient.CodeInvalidArgument},
+		{name: "DiskNotSupported", err: disk.ErrNotSupported, wantStatus: http.StatusBadRequest, wantCode: hostclient.CodeInvalidArgument},
+		{name: "DiskInvalid", err: disk.ErrInvalid, wantStatus: http.StatusBadRequest, wantCode: hostclient.CodeInvalidArgument},
+		{name: "SyscallEINVAL", err: syscall.EINVAL, wantStatus: http.StatusBadRequest, wantCode: hostclient.CodeInvalidArgument},
+		{name: "Internal", err: errors.New("unexpected manager failure"), wantStatus: http.StatusInternalServerError, wantCode: hostclient.CodeInternal},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			mgr.mountErr = tc.err
+			_, err := client.Mount(t.Context(), hostclient.MountRequest{
+				DiskID:     diskID,
+				MountPoint: mp,
+			})
+			var apiErr *hostclient.APIError
+			require.ErrorAs(t, err, &apiErr)
+			require.Equal(t, tc.wantStatus, apiErr.StatusCode)
+			require.Equal(t, tc.wantCode, apiErr.Code)
+			require.Equal(t, tc.err.Error(), apiErr.Message)
+		})
+	}
+}
+
+func TestServer_ErrorMapping_BlkErrors(t *testing.T) {
+	mgr := newFakeManager()
+	blkMgr := newFakeBlkManager()
+
+	_, client := startHostMountServer(t, hostuds.Options{
+		Manager:    mgr,
+		BlkManager: blkMgr,
+	})
+	diskID := uuid.NewString()
+
+	tests := []struct {
+		name        string
+		err         error
+		wantStatus  int
+		wantCode    string
+		wantMessage string
+	}{
+		{
+			name:        "UblkUnavailable",
+			err:         blk.ErrUblkUnavailable,
+			wantStatus:  http.StatusServiceUnavailable,
+			wantCode:    hostclient.CodeNoDevice,
+			wantMessage: blk.ErrUblkUnavailable.Error() + "; ensure Linux 6.5+ ublk kernel support is enabled and run `modprobe ublk_drv`",
+		},
+		{
+			name:        "UnsupportedPlatform",
+			err:         blk.ErrUnsupportedPlatform,
+			wantStatus:  http.StatusServiceUnavailable,
+			wantCode:    hostclient.CodeNoDevice,
+			wantMessage: blk.ErrUnsupportedPlatform.Error() + "; ensure Linux 6.5+ ublk kernel support is enabled and run `modprobe ublk_drv`",
+		},
+		{
+			name:        "DiskKindMismatch",
+			err:         disk.ErrDiskKindMismatch,
+			wantStatus:  http.StatusBadRequest,
+			wantCode:    hostclient.CodeInvalidArgument,
+			wantMessage: disk.ErrDiskKindMismatch.Error() + "; workspace disks must be mounted via `bowl mount` instead of `bowl blk attach`",
+		},
+		{
+			name:        "DiskMounted",
+			err:         disk.ErrDiskMounted,
+			wantStatus:  http.StatusConflict,
+			wantCode:    hostclient.CodeBusy,
+			wantMessage: disk.ErrDiskMounted.Error() + "; stop any VM using this branch or retry with `--force`",
+		},
+		{
+			name:        "DiskInGC",
+			err:         disk.ErrDiskInGC,
+			wantStatus:  http.StatusConflict,
+			wantCode:    hostclient.CodeBusy,
+			wantMessage: disk.ErrDiskInGC.Error() + "; stop any VM using this branch or retry with `--force`",
+		},
+		{
+			name:        "DiskInSync",
+			err:         disk.ErrDiskInSync,
+			wantStatus:  http.StatusConflict,
+			wantCode:    hostclient.CodeBusy,
+			wantMessage: disk.ErrDiskInSync.Error() + "; stop any VM using this branch or retry with `--force`",
+		},
+		{
+			name:        "SyscallEBUSY",
+			err:         syscall.EBUSY,
+			wantStatus:  http.StatusConflict,
+			wantCode:    hostclient.CodeBusy,
+			wantMessage: syscall.EBUSY.Error() + "; stop any VM using this branch or retry with `--force`",
+		},
+		{
+			name:        "ResourceBusyString",
+			err:         errors.New("ublk: Resource Busy"),
+			wantStatus:  http.StatusConflict,
+			wantCode:    hostclient.CodeBusy,
+			wantMessage: "ublk: Resource Busy; stop any VM using this branch or retry with `--force`",
+		},
+		{
+			name:        "DeviceNotFound",
+			err:         blk.ErrDeviceNotFound,
+			wantStatus:  http.StatusNotFound,
+			wantCode:    hostclient.CodeNotFound,
+			wantMessage: blk.ErrDeviceNotFound.Error(),
+		},
+		{
+			name:        "DiskNotFound",
+			err:         disk.ErrNotFound,
+			wantStatus:  http.StatusNotFound,
+			wantCode:    hostclient.CodeNotFound,
+			wantMessage: disk.ErrNotFound.Error(),
+		},
+		{
+			name:        "DiskPerm",
+			err:         disk.ErrPerm,
+			wantStatus:  http.StatusForbidden,
+			wantCode:    hostclient.CodePermissionDenied,
+			wantMessage: disk.ErrPerm.Error(),
+		},
+		{
+			name:        "SyscallEACCES",
+			err:         syscall.EACCES,
+			wantStatus:  http.StatusForbidden,
+			wantCode:    hostclient.CodePermissionDenied,
+			wantMessage: syscall.EACCES.Error(),
+		},
+		{
+			name:        "SyscallEPERM",
+			err:         syscall.EPERM,
+			wantStatus:  http.StatusForbidden,
+			wantCode:    hostclient.CodePermissionDenied,
+			wantMessage: syscall.EPERM.Error(),
+		},
+		{
+			name:        "DiskNotSupported",
+			err:         disk.ErrNotSupported,
+			wantStatus:  http.StatusBadRequest,
+			wantCode:    hostclient.CodeInvalidArgument,
+			wantMessage: disk.ErrNotSupported.Error(),
+		},
+		{
+			name:        "DiskInvalid",
+			err:         disk.ErrInvalid,
+			wantStatus:  http.StatusBadRequest,
+			wantCode:    hostclient.CodeInvalidArgument,
+			wantMessage: disk.ErrInvalid.Error(),
+		},
+		{
+			name:        "SyscallEINVAL",
+			err:         syscall.EINVAL,
+			wantStatus:  http.StatusBadRequest,
+			wantCode:    hostclient.CodeInvalidArgument,
+			wantMessage: syscall.EINVAL.Error(),
+		},
+		{
+			name:        "Internal",
+			err:         errors.New("unexpected blk failure"),
+			wantStatus:  http.StatusInternalServerError,
+			wantCode:    hostclient.CodeInternal,
+			wantMessage: "unexpected blk failure",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			blkMgr.attachErr = tc.err
+			_, err := client.AttachBlock(t.Context(), hostclient.BlkAttachRequest{
+				DiskID: diskID,
+			})
+			var apiErr *hostclient.APIError
+			require.ErrorAs(t, err, &apiErr)
+			require.Equal(t, tc.wantStatus, apiErr.StatusCode)
+			require.Equal(t, tc.wantCode, apiErr.Code)
+			require.Equal(t, tc.wantMessage, apiErr.Message)
+		})
+	}
 }

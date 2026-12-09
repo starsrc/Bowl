@@ -17,9 +17,14 @@ COPY gen ./gen
 COPY internal ./internal
 COPY cmd ./cmd
 
+ARG VERSION=0.1.0
+ARG COMMIT=
+ARG BUILD_DATE=
+
 # 编译静态二进制文件（CGO_ENABLED=0，保留符号表支持 pprof 在线剖析）
 RUN GOWORK=off CGO_ENABLED=0 GOOS=linux go build \
     -trimpath \
+    -ldflags "-X github.com/starsrc/bowl/internal/version.Version=${VERSION} -X github.com/starsrc/bowl/internal/version.Commit=${COMMIT} -X github.com/starsrc/bowl/internal/version.BuildDate=${BUILD_DATE}" \
     -o /bin/bowld \
     ./cmd/bowld
 

@@ -15,7 +15,7 @@ import (
 	"github.com/spf13/pflag"
 
 	computev1 "github.com/starsrc/bowl/gen/go/compute/v1"
-	"github.com/starsrc/bowl/internal/rpc"
+	"github.com/starsrc/bowl/gen/go/compute/v1/computev1connect"
 )
 
 const (
@@ -411,44 +411,32 @@ func newSandboxSecretSetCmd(rt *cliRuntime, rootOpts *rootOptions) *cobra.Comman
 				return usageExitErr(err, false)
 			}
 
-			client, exitCode, err := rt.newComputeClient(rootOpts.endpoint, rootOpts.token)
-			if err != nil {
-				return &cliExitError{code: exitCode, err: err}
-			}
-			defer rpc.CloseComputeIdleConnections(client)
-
-			ctx, cancel := context.WithTimeout(context.Background(), defaultSandboxRPCTimeout)
-			defer cancel()
-
-			resp, rpcErr := client.PutSecret(ctx, connect.NewRequest(&computev1.PutSecretRequest{
-				Name:         name,
-				Value:        value,
-				AllowedHosts: hosts,
-				Format:       normFormat,
-				IsCanary:     isCanary,
-			}))
-			if rpcErr != nil {
-				return mapComputeRPCError(rpcErr, "set secret failed", "")
-			}
-			sec := resp.Msg.GetSecret()
-			if sec == nil {
-				return runtimeExitErr(errors.New("server returned empty secret metadata"))
-			}
-			sj := toSecretInfoJSON(sec)
-			if rootOpts.jsonOut {
-				if code := writeDiskJSON(cmd.OutOrStdout(), cmd.ErrOrStderr(), sj); code != 0 {
-					return &cliExitError{code: code, silent: true}
+			return rt.withComputeClientContext(rootOpts, defaultSandboxRPCTimeout, func(ctx context.Context, client computev1connect.ComputeServiceClient) error {
+				resp, rpcErr := client.PutSecret(ctx, connect.NewRequest(&computev1.PutSecretRequest{
+					Name:         name,
+					Value:        value,
+					AllowedHosts: hosts,
+					Format:       normFormat,
+					IsCanary:     isCanary,
+				}))
+				if rpcErr != nil {
+					return mapComputeRPCError(rpcErr, "set secret failed", "")
 				}
-				return nil
-			}
-			fmt.Fprintf(cmd.OutOrStdout(), "Secret:        %s\n", sj.Name)
-			fmt.Fprintf(cmd.OutOrStdout(), "Placeholder:   %s\n", sj.Placeholder)
-			fmt.Fprintf(cmd.OutOrStdout(), "Format:        %s\n", sj.Format)
-			fmt.Fprintf(cmd.OutOrStdout(), "Canary:        %t\n", sj.IsCanary)
-			if len(sj.AllowedHosts) > 0 {
-				fmt.Fprintf(cmd.OutOrStdout(), "Allowed Hosts: %s\n", strings.Join(sj.AllowedHosts, ", "))
-			}
-			return nil
+				sec := resp.Msg.GetSecret()
+				if sec == nil {
+					return runtimeExitErr(errors.New("server returned empty secret metadata"))
+				}
+				sj := toSecretInfoJSON(sec)
+				return writeSandboxOutput(cmd, rootOpts, sj, func(w io.Writer) {
+					fmt.Fprintf(w, "Secret:        %s\n", sj.Name)
+					fmt.Fprintf(w, "Placeholder:   %s\n", sj.Placeholder)
+					fmt.Fprintf(w, "Format:        %s\n", sj.Format)
+					fmt.Fprintf(w, "Canary:        %t\n", sj.IsCanary)
+					if len(sj.AllowedHosts) > 0 {
+						fmt.Fprintf(w, "Allowed Hosts: %s\n", strings.Join(sj.AllowedHosts, ", "))
+					}
+				})
+			})
 		},
 	}
 
@@ -468,41 +456,29 @@ func newSandboxSecretLsCmd(rt *cliRuntime, rootOpts *rootOptions) *cobra.Command
 		Short:   "List stored secrets without revealing raw values",
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			client, exitCode, err := rt.newComputeClient(rootOpts.endpoint, rootOpts.token)
-			if err != nil {
-				return &cliExitError{code: exitCode, err: err}
-			}
-			defer rpc.CloseComputeIdleConnections(client)
-
-			ctx, cancel := context.WithTimeout(context.Background(), defaultSandboxRPCTimeout)
-			defer cancel()
-
-			resp, rpcErr := client.ListSecrets(ctx, connect.NewRequest(&computev1.ListSecretsRequest{}))
-			if rpcErr != nil {
-				return mapComputeRPCError(rpcErr, "list secrets failed", "")
-			}
-			items := make([]secretInfoJSON, 0, len(resp.Msg.GetSecrets()))
-			for _, s := range resp.Msg.GetSecrets() {
-				items = append(items, toSecretInfoJSON(s))
-			}
-			if rootOpts.jsonOut {
-				if code := writeDiskJSON(cmd.OutOrStdout(), cmd.ErrOrStderr(), secretListJSON{Secrets: items}); code != 0 {
-					return &cliExitError{code: code, silent: true}
+			return rt.withComputeClientContext(rootOpts, defaultSandboxRPCTimeout, func(ctx context.Context, client computev1connect.ComputeServiceClient) error {
+				resp, rpcErr := client.ListSecrets(ctx, connect.NewRequest(&computev1.ListSecretsRequest{}))
+				if rpcErr != nil {
+					return mapComputeRPCError(rpcErr, "list secrets failed", "")
 				}
-				return nil
-			}
-			tw := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
-			fmt.Fprintln(tw, "NAME\tFORMAT\tCANARY\tALLOWED HOSTS\tPLACEHOLDER\tUPDATED AT")
-			for i := range items {
-				s := &items[i]
-				hosts := "-"
-				if len(s.AllowedHosts) > 0 {
-					hosts = strings.Join(s.AllowedHosts, ",")
+				items := make([]secretInfoJSON, 0, len(resp.Msg.GetSecrets()))
+				for _, s := range resp.Msg.GetSecrets() {
+					items = append(items, toSecretInfoJSON(s))
 				}
-				fmt.Fprintf(tw, "%s\t%s\t%t\t%s\t%s\t%s\n", s.Name, s.Format, s.IsCanary, hosts, s.Placeholder, s.UpdatedAt)
-			}
-			_ = tw.Flush()
-			return nil
+				return writeSandboxOutput(cmd, rootOpts, secretListJSON{Secrets: items}, func(w io.Writer) {
+					tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
+					fmt.Fprintln(tw, "NAME\tFORMAT\tCANARY\tALLOWED HOSTS\tPLACEHOLDER\tUPDATED AT")
+					for i := range items {
+						s := &items[i]
+						hosts := "-"
+						if len(s.AllowedHosts) > 0 {
+							hosts = strings.Join(s.AllowedHosts, ",")
+						}
+						fmt.Fprintf(tw, "%s\t%s\t%t\t%s\t%s\t%s\n", s.Name, s.Format, s.IsCanary, hosts, s.Placeholder, s.UpdatedAt)
+					}
+					_ = tw.Flush()
+				})
+			})
 		},
 	}
 }
@@ -518,27 +494,15 @@ func newSandboxSecretRmCmd(rt *cliRuntime, rootOpts *rootOptions) *cobra.Command
 			if err := validateSecretName(name); err != nil {
 				return usageExitErr(err, false)
 			}
-			client, exitCode, err := rt.newComputeClient(rootOpts.endpoint, rootOpts.token)
-			if err != nil {
-				return &cliExitError{code: exitCode, err: err}
-			}
-			defer rpc.CloseComputeIdleConnections(client)
-
-			ctx, cancel := context.WithTimeout(context.Background(), defaultSandboxRPCTimeout)
-			defer cancel()
-
-			_, rpcErr := client.DeleteSecret(ctx, connect.NewRequest(&computev1.DeleteSecretRequest{Name: name}))
-			if rpcErr != nil {
-				return mapComputeRPCError(rpcErr, "remove secret failed", "")
-			}
-			if rootOpts.jsonOut {
-				if code := writeDiskJSON(cmd.OutOrStdout(), cmd.ErrOrStderr(), secretDeleteJSON{Name: name, Deleted: true}); code != 0 {
-					return &cliExitError{code: code, silent: true}
+			return rt.withComputeClientContext(rootOpts, defaultSandboxRPCTimeout, func(ctx context.Context, client computev1connect.ComputeServiceClient) error {
+				_, rpcErr := client.DeleteSecret(ctx, connect.NewRequest(&computev1.DeleteSecretRequest{Name: name}))
+				if rpcErr != nil {
+					return mapComputeRPCError(rpcErr, "remove secret failed", "")
 				}
-				return nil
-			}
-			fmt.Fprintf(cmd.OutOrStdout(), "Removed secret %s\n", name)
-			return nil
+				return writeSandboxOutput(cmd, rootOpts, secretDeleteJSON{Name: name, Deleted: true}, func(w io.Writer) {
+					fmt.Fprintf(w, "Removed secret %s\n", name)
+				})
+			})
 		},
 	}
 }
@@ -567,43 +531,31 @@ func newSandboxApprovalLsCmd(rt *cliRuntime, rootOpts *rootOptions) *cobra.Comma
 					return usageExitErr(err, false)
 				}
 			}
-			client, exitCode, err := rt.newComputeClient(rootOpts.endpoint, rootOpts.token)
-			if err != nil {
-				return &cliExitError{code: exitCode, err: err}
-			}
-			defer rpc.CloseComputeIdleConnections(client)
-
-			ctx, cancel := context.WithTimeout(context.Background(), defaultSandboxRPCTimeout)
-			defer cancel()
-
-			resp, rpcErr := client.ListApprovals(ctx, connect.NewRequest(&computev1.ListApprovalsRequest{
-				SandboxId: sandboxID,
-			}))
-			if rpcErr != nil {
-				return mapComputeRPCError(rpcErr, "list approvals failed", sandboxID)
-			}
-			items := make([]pendingApprovalJSON, 0, len(resp.Msg.GetApprovals()))
-			for _, a := range resp.Msg.GetApprovals() {
-				items = append(items, toPendingApprovalJSON(a))
-			}
-			if rootOpts.jsonOut {
-				if code := writeDiskJSON(cmd.OutOrStdout(), cmd.ErrOrStderr(), approvalListJSON{Approvals: items}); code != 0 {
-					return &cliExitError{code: code, silent: true}
+			return rt.withComputeClientContext(rootOpts, defaultSandboxRPCTimeout, func(ctx context.Context, client computev1connect.ComputeServiceClient) error {
+				resp, rpcErr := client.ListApprovals(ctx, connect.NewRequest(&computev1.ListApprovalsRequest{
+					SandboxId: sandboxID,
+				}))
+				if rpcErr != nil {
+					return mapComputeRPCError(rpcErr, "list approvals failed", sandboxID)
 				}
-				return nil
-			}
-			tw := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
-			fmt.Fprintln(tw, "APPROVAL ID\tSANDBOX ID\tTARGET\tMETHOD\tPATH\tSTATUS\tEXPIRES AT")
-			for i := range items {
-				a := &items[i]
-				target := a.TargetHost
-				if a.Port > 0 {
-					target = fmt.Sprintf("%s:%d", a.TargetHost, a.Port)
+				items := make([]pendingApprovalJSON, 0, len(resp.Msg.GetApprovals()))
+				for _, a := range resp.Msg.GetApprovals() {
+					items = append(items, toPendingApprovalJSON(a))
 				}
-				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", a.ApprovalID, a.SandboxID, target, a.Method, a.Path, a.Status, a.ExpiresAt)
-			}
-			_ = tw.Flush()
-			return nil
+				return writeSandboxOutput(cmd, rootOpts, approvalListJSON{Approvals: items}, func(w io.Writer) {
+					tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
+					fmt.Fprintln(tw, "APPROVAL ID\tSANDBOX ID\tTARGET\tMETHOD\tPATH\tSTATUS\tEXPIRES AT")
+					for i := range items {
+						a := &items[i]
+						target := a.TargetHost
+						if a.Port > 0 {
+							target = fmt.Sprintf("%s:%d", a.TargetHost, a.Port)
+						}
+						fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", a.ApprovalID, a.SandboxID, target, a.Method, a.Path, a.Status, a.ExpiresAt)
+					}
+					_ = tw.Flush()
+				})
+			})
 		},
 	}
 
@@ -632,36 +584,24 @@ func newSandboxApprovalResolveCmd(rt *cliRuntime, rootOpts *rootOptions, approve
 			if strings.ContainsRune(reason, '\x00') {
 				return usageExitErr(errors.New("--reason cannot contain NUL bytes"), false)
 			}
-			client, exitCode, err := rt.newComputeClient(rootOpts.endpoint, rootOpts.token)
-			if err != nil {
-				return &cliExitError{code: exitCode, err: err}
-			}
-			defer rpc.CloseComputeIdleConnections(client)
-
-			ctx, cancel := context.WithTimeout(context.Background(), defaultSandboxRPCTimeout)
-			defer cancel()
-
-			resp, rpcErr := client.ResolveApproval(ctx, connect.NewRequest(&computev1.ResolveApprovalRequest{
-				ApprovalId: approvalID,
-				Approved:   approved,
-				Reason:     reason,
-			}))
-			if rpcErr != nil {
-				return mapComputeRPCError(rpcErr, verb+" approval failed", "")
-			}
-			appr := resp.Msg.GetApproval()
-			if appr == nil {
-				return runtimeExitErr(errors.New("server returned empty approval metadata"))
-			}
-			aj := toPendingApprovalJSON(appr)
-			if rootOpts.jsonOut {
-				if code := writeDiskJSON(cmd.OutOrStdout(), cmd.ErrOrStderr(), aj); code != 0 {
-					return &cliExitError{code: code, silent: true}
+			return rt.withComputeClientContext(rootOpts, defaultSandboxRPCTimeout, func(ctx context.Context, client computev1connect.ComputeServiceClient) error {
+				resp, rpcErr := client.ResolveApproval(ctx, connect.NewRequest(&computev1.ResolveApprovalRequest{
+					ApprovalId: approvalID,
+					Approved:   approved,
+					Reason:     reason,
+				}))
+				if rpcErr != nil {
+					return mapComputeRPCError(rpcErr, verb+" approval failed", "")
 				}
-				return nil
-			}
-			fmt.Fprintf(cmd.OutOrStdout(), "Approval %s: %s\n", aj.ApprovalID, aj.Status)
-			return nil
+				appr := resp.Msg.GetApproval()
+				if appr == nil {
+					return runtimeExitErr(errors.New("server returned empty approval metadata"))
+				}
+				aj := toPendingApprovalJSON(appr)
+				return writeSandboxOutput(cmd, rootOpts, aj, func(w io.Writer) {
+					fmt.Fprintf(w, "Approval %s: %s\n", aj.ApprovalID, aj.Status)
+				})
+			})
 		},
 	}
 
@@ -689,43 +629,31 @@ func newSandboxCanaryLsCmd(rt *cliRuntime, rootOpts *rootOptions) *cobra.Command
 					return usageExitErr(err, false)
 				}
 			}
-			client, exitCode, err := rt.newComputeClient(rootOpts.endpoint, rootOpts.token)
-			if err != nil {
-				return &cliExitError{code: exitCode, err: err}
-			}
-			defer rpc.CloseComputeIdleConnections(client)
-
-			ctx, cancel := context.WithTimeout(context.Background(), defaultSandboxRPCTimeout)
-			defer cancel()
-
-			resp, rpcErr := client.ListCanaryIncidents(ctx, connect.NewRequest(&computev1.ListCanaryIncidentsRequest{
-				SandboxId: sandboxID,
-			}))
-			if rpcErr != nil {
-				return mapComputeRPCError(rpcErr, "list canary incidents failed", sandboxID)
-			}
-			items := make([]canaryIncidentJSON, 0, len(resp.Msg.GetIncidents()))
-			for _, inc := range resp.Msg.GetIncidents() {
-				items = append(items, toCanaryIncidentJSON(inc))
-			}
-			if rootOpts.jsonOut {
-				if code := writeDiskJSON(cmd.OutOrStdout(), cmd.ErrOrStderr(), canaryListJSON{Incidents: items}); code != 0 {
-					return &cliExitError{code: code, silent: true}
+			return rt.withComputeClientContext(rootOpts, defaultSandboxRPCTimeout, func(ctx context.Context, client computev1connect.ComputeServiceClient) error {
+				resp, rpcErr := client.ListCanaryIncidents(ctx, connect.NewRequest(&computev1.ListCanaryIncidentsRequest{
+					SandboxId: sandboxID,
+				}))
+				if rpcErr != nil {
+					return mapComputeRPCError(rpcErr, "list canary incidents failed", sandboxID)
 				}
-				return nil
-			}
-			tw := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
-			fmt.Fprintln(tw, "INCIDENT ID\tSANDBOX ID\tSECRET\tTARGET HOST\tFORENSIC SNAPSHOT\tDETECTED AT")
-			for i := range items {
-				inc := &items[i]
-				snap := inc.ForensicSnapshotID
-				if snap == "" {
-					snap = "-"
+				items := make([]canaryIncidentJSON, 0, len(resp.Msg.GetIncidents()))
+				for _, inc := range resp.Msg.GetIncidents() {
+					items = append(items, toCanaryIncidentJSON(inc))
 				}
-				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", inc.IncidentID, inc.SandboxID, inc.SecretName, inc.TargetHost, snap, inc.DetectedAt)
-			}
-			_ = tw.Flush()
-			return nil
+				return writeSandboxOutput(cmd, rootOpts, canaryListJSON{Incidents: items}, func(w io.Writer) {
+					tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
+					fmt.Fprintln(tw, "INCIDENT ID\tSANDBOX ID\tSECRET\tTARGET HOST\tFORENSIC SNAPSHOT\tDETECTED AT")
+					for i := range items {
+						inc := &items[i]
+						snap := inc.ForensicSnapshotID
+						if snap == "" {
+							snap = "-"
+						}
+						fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", inc.IncidentID, inc.SandboxID, inc.SecretName, inc.TargetHost, snap, inc.DetectedAt)
+					}
+					_ = tw.Flush()
+				})
+			})
 		},
 	}
 
@@ -777,44 +705,32 @@ func newSandboxPreviewCreateCmd(rt *cliRuntime, rootOpts *rootOptions) *cobra.Co
 				return usageExitErr(err, false)
 			}
 
-			client, exitCode, err := rt.newComputeClient(rootOpts.endpoint, rootOpts.token)
-			if err != nil {
-				return &cliExitError{code: exitCode, err: err}
-			}
-			defer rpc.CloseComputeIdleConnections(client)
-
-			ctx, cancel := context.WithTimeout(context.Background(), defaultSandboxRPCTimeout)
-			defer cancel()
-
-			resp, rpcErr := client.CreatePreview(ctx, connect.NewRequest(&computev1.CreatePreviewRequest{
-				SandboxId:  sandboxID,
-				Port:       effectivePort,
-				Visibility: vis,
-			}))
-			if rpcErr != nil {
-				return mapComputeRPCError(rpcErr, "create preview failed", sandboxID)
-			}
-			prev := resp.Msg.GetPreview()
-			if prev == nil {
-				return runtimeExitErr(errors.New("server returned empty preview metadata"))
-			}
-			pj := toPreviewRouteJSON(prev)
-			if rootOpts.jsonOut {
-				if code := writeDiskJSON(cmd.OutOrStdout(), cmd.ErrOrStderr(), pj); code != 0 {
-					return &cliExitError{code: code, silent: true}
+			return rt.withComputeClientContext(rootOpts, defaultSandboxRPCTimeout, func(ctx context.Context, client computev1connect.ComputeServiceClient) error {
+				resp, rpcErr := client.CreatePreview(ctx, connect.NewRequest(&computev1.CreatePreviewRequest{
+					SandboxId:  sandboxID,
+					Port:       effectivePort,
+					Visibility: vis,
+				}))
+				if rpcErr != nil {
+					return mapComputeRPCError(rpcErr, "create preview failed", sandboxID)
 				}
-				return nil
-			}
-			fmt.Fprintf(cmd.OutOrStdout(), "Preview ID:   %s\n", pj.PreviewID)
-			fmt.Fprintf(cmd.OutOrStdout(), "Sandbox ID:   %s\n", pj.SandboxID)
-			fmt.Fprintf(cmd.OutOrStdout(), "Instance UID: %s\n", pj.SandboxInstanceUID)
-			fmt.Fprintf(cmd.OutOrStdout(), "Port:         %d\n", pj.Port)
-			fmt.Fprintf(cmd.OutOrStdout(), "Visibility:   %s\n", pj.Visibility)
-			fmt.Fprintf(cmd.OutOrStdout(), "URL:          %s\n", pj.URL)
-			if pj.Token != "" {
-				fmt.Fprintf(cmd.OutOrStdout(), "Token:        %s\n", pj.Token)
-			}
-			return nil
+				prev := resp.Msg.GetPreview()
+				if prev == nil {
+					return runtimeExitErr(errors.New("server returned empty preview metadata"))
+				}
+				pj := toPreviewRouteJSON(prev)
+				return writeSandboxOutput(cmd, rootOpts, pj, func(w io.Writer) {
+					fmt.Fprintf(w, "Preview ID:   %s\n", pj.PreviewID)
+					fmt.Fprintf(w, "Sandbox ID:   %s\n", pj.SandboxID)
+					fmt.Fprintf(w, "Instance UID: %s\n", pj.SandboxInstanceUID)
+					fmt.Fprintf(w, "Port:         %d\n", pj.Port)
+					fmt.Fprintf(w, "Visibility:   %s\n", pj.Visibility)
+					fmt.Fprintf(w, "URL:          %s\n", pj.URL)
+					if pj.Token != "" {
+						fmt.Fprintf(w, "Token:        %s\n", pj.Token)
+					}
+				})
+			})
 		},
 	}
 
@@ -838,39 +754,27 @@ func newSandboxPreviewLsCmd(rt *cliRuntime, rootOpts *rootOptions) *cobra.Comman
 					return usageExitErr(err, false)
 				}
 			}
-			client, exitCode, err := rt.newComputeClient(rootOpts.endpoint, rootOpts.token)
-			if err != nil {
-				return &cliExitError{code: exitCode, err: err}
-			}
-			defer rpc.CloseComputeIdleConnections(client)
-
-			ctx, cancel := context.WithTimeout(context.Background(), defaultSandboxRPCTimeout)
-			defer cancel()
-
-			resp, rpcErr := client.ListPreviews(ctx, connect.NewRequest(&computev1.ListPreviewsRequest{
-				SandboxId: sandboxID,
-			}))
-			if rpcErr != nil {
-				return mapComputeRPCError(rpcErr, "list previews failed", sandboxID)
-			}
-			items := make([]previewRouteJSON, 0, len(resp.Msg.GetPreviews()))
-			for _, p := range resp.Msg.GetPreviews() {
-				items = append(items, toPreviewRouteJSON(p))
-			}
-			if rootOpts.jsonOut {
-				if code := writeDiskJSON(cmd.OutOrStdout(), cmd.ErrOrStderr(), previewListJSON{Previews: items}); code != 0 {
-					return &cliExitError{code: code, silent: true}
+			return rt.withComputeClientContext(rootOpts, defaultSandboxRPCTimeout, func(ctx context.Context, client computev1connect.ComputeServiceClient) error {
+				resp, rpcErr := client.ListPreviews(ctx, connect.NewRequest(&computev1.ListPreviewsRequest{
+					SandboxId: sandboxID,
+				}))
+				if rpcErr != nil {
+					return mapComputeRPCError(rpcErr, "list previews failed", sandboxID)
 				}
-				return nil
-			}
-			tw := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
-			fmt.Fprintln(tw, "PREVIEW ID\tSANDBOX ID\tPORT\tVISIBILITY\tURL\tCREATED AT")
-			for i := range items {
-				p := &items[i]
-				fmt.Fprintf(tw, "%s\t%s\t%d\t%s\t%s\t%s\n", p.PreviewID, p.SandboxID, p.Port, p.Visibility, p.URL, p.CreatedAt)
-			}
-			_ = tw.Flush()
-			return nil
+				items := make([]previewRouteJSON, 0, len(resp.Msg.GetPreviews()))
+				for _, p := range resp.Msg.GetPreviews() {
+					items = append(items, toPreviewRouteJSON(p))
+				}
+				return writeSandboxOutput(cmd, rootOpts, previewListJSON{Previews: items}, func(w io.Writer) {
+					tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
+					fmt.Fprintln(tw, "PREVIEW ID\tSANDBOX ID\tPORT\tVISIBILITY\tURL\tCREATED AT")
+					for i := range items {
+						p := &items[i]
+						fmt.Fprintf(tw, "%s\t%s\t%d\t%s\t%s\t%s\n", p.PreviewID, p.SandboxID, p.Port, p.Visibility, p.URL, p.CreatedAt)
+					}
+					_ = tw.Flush()
+				})
+			})
 		},
 	}
 
@@ -889,29 +793,17 @@ func newSandboxPreviewRmCmd(rt *cliRuntime, rootOpts *rootOptions) *cobra.Comman
 			if previewID == "" || strings.ContainsRune(previewID, '\x00') {
 				return usageExitErr(errors.New("preview-id must be non-empty without NUL bytes"), false)
 			}
-			client, exitCode, err := rt.newComputeClient(rootOpts.endpoint, rootOpts.token)
-			if err != nil {
-				return &cliExitError{code: exitCode, err: err}
-			}
-			defer rpc.CloseComputeIdleConnections(client)
-
-			ctx, cancel := context.WithTimeout(context.Background(), defaultSandboxRPCTimeout)
-			defer cancel()
-
-			_, rpcErr := client.DeletePreview(ctx, connect.NewRequest(&computev1.DeletePreviewRequest{
-				PreviewId: previewID,
-			}))
-			if rpcErr != nil {
-				return mapComputeRPCError(rpcErr, "remove preview failed", "")
-			}
-			if rootOpts.jsonOut {
-				if code := writeDiskJSON(cmd.OutOrStdout(), cmd.ErrOrStderr(), previewDeleteJSON{PreviewID: previewID, Deleted: true}); code != 0 {
-					return &cliExitError{code: code, silent: true}
+			return rt.withComputeClientContext(rootOpts, defaultSandboxRPCTimeout, func(ctx context.Context, client computev1connect.ComputeServiceClient) error {
+				_, rpcErr := client.DeletePreview(ctx, connect.NewRequest(&computev1.DeletePreviewRequest{
+					PreviewId: previewID,
+				}))
+				if rpcErr != nil {
+					return mapComputeRPCError(rpcErr, "remove preview failed", "")
 				}
-				return nil
-			}
-			fmt.Fprintf(cmd.OutOrStdout(), "Removed preview %s\n", previewID)
-			return nil
+				return writeSandboxOutput(cmd, rootOpts, previewDeleteJSON{PreviewID: previewID, Deleted: true}, func(w io.Writer) {
+					fmt.Fprintf(w, "Removed preview %s\n", previewID)
+				})
+			})
 		},
 	}
 }

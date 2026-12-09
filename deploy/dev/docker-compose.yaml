@@ -37,7 +37,7 @@ services:
   # Tracing Backend (Jaeger All-In-One — http://127.0.0.1:9686)
   # ==============================================================================
   jaeger:
-    image: jaegertracing/all-in-one:latest
+    image: jaegertracing/all-in-one:1.76.0
     container_name: bowl-jaeger
     restart: unless-stopped
     ports:
@@ -53,7 +53,7 @@ services:
   # MinIO Object Storage (S3 Sync E2E — opt-in via --profile sync)
   # ==============================================================================
   minio:
-    image: ${MINIO_IMAGE:-cgr.dev/chainguard/minio:latest}
+    image: ${MINIO_IMAGE:-cgr.dev/chainguard/minio@sha256:b76ffa2ab2e8ce1e2616995370c6c512c8acca40643f3c4240be6b1a67ae504c}
     container_name: bowl-minio
     profiles:
       - sync

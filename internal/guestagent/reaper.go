@@ -127,9 +127,7 @@ func (r *Reaper) Start(ctx context.Context) {
 	sigCh := make(chan os.Signal, 32)
 	notifySIGCHLD(sigCh)
 
-	r.wg.Add(1)
-	go func() {
-		defer r.wg.Done()
+	r.wg.Go(func() {
 		defer stopSIGCHLD(sigCh)
 		ticker := time.NewTicker(r.pollPeriod)
 		defer ticker.Stop()
@@ -144,7 +142,7 @@ func (r *Reaper) Start(ctx context.Context) {
 			case <-ticker.C:
 			}
 		}
-	}()
+	})
 }
 
 func (r *Reaper) Notify() {

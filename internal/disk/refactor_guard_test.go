@@ -487,7 +487,7 @@ func TestStep13_CommitCacheInvalidation_StaleSnapshotAndConcurrentPrune_Race(t *
 
 	var createdIDs []uuid.UUID
 	for i := range 20 {
-		_, wErr := disk.Write(ctx, DefaultBranchName, f.Ino, 0, []byte(fmt.Sprintf("r-%d", i)))
+		_, wErr := disk.Write(ctx, DefaultBranchName, f.Ino, 0, fmt.Appendf(nil, "r-%d", i))
 		require.NoError(t, wErr)
 		c, cErr := disk.Commit(ctx, DefaultBranchName, fmt.Sprintf("r-%d", i))
 		require.NoError(t, cErr)

@@ -37,6 +37,7 @@ import (
 	"github.com/starsrc/bowl/internal/syncer"
 	"github.com/starsrc/bowl/internal/syncer/s3store"
 	"github.com/starsrc/bowl/internal/uffd"
+	"github.com/starsrc/bowl/internal/version"
 	"github.com/starsrc/bowl/internal/vfs"
 	"github.com/starsrc/bowl/internal/wschan"
 )
@@ -104,15 +105,17 @@ type shutdownObserverHooks struct {
 	onNodeClose              func()
 }
 
-const bowldUsage = `Usage: bowld [serve|egress] [flags]
+const bowldUsage = `Usage: bowld [serve|egress|version] [flags]
 
 Commands:
   serve    Start the Bowl host storage daemon (default when omitted)
   egress   Run the zero-privilege host egress proxy child process
+  version  Print daemon version information
 
 Flags:
   --storage-only                  Run storage services only
   --allow-insecure-loopback-dev   Allow unauthenticated control-plane access on loopback SERVER_HOST only
+  -v, --version                   Print daemon version information
   -h, --help                      Show this help message
 `
 
@@ -156,6 +159,13 @@ func runMainWithRunners(
 		switch {
 		case first == "-h" || first == "--help":
 			_, _ = io.WriteString(stdout, bowldUsage)
+			return 0
+		case first == "version" || first == "-v" || first == "--version":
+			if len(args) > 1 {
+				fmt.Fprintf(stderr, "bowld: unexpected argument %q\n\n%s", args[1], bowldUsage)
+				return 2
+			}
+			fmt.Fprintln(stdout, version.Format("bowld"))
 			return 0
 		case first == "serve":
 			flagArgs = args[1:]

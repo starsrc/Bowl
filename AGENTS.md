@@ -16,6 +16,9 @@
 - **强制关闭 Workspace**：`Taskfile.yml` 与 `.githooks/pre-commit` 默认设置 `GOWORK=off`，确保主仓与 `.worktrees/*` 构建行为一致，禁止引入或依赖 `go.work` 掩盖模块依赖问题。
 - **Vendor 容器构建**：根目录 `vendor/` 已加入 `.gitignore`，容器构建与测试前由 `task vendor` 自动更新（`go mod vendor`）。修改依赖或 `gen/` 后需同步执行 `task tidy`。
 - **单栈 Compose 约束**：`Taskfile.yml` 固定 `COMPOSE_PROJECT_NAME=bowl`，本机仅运行一套容器栈（默认 `deploy/dev/docker-compose.yaml`）。
+- **构建时版本注入**：`internal/version` 中的 `Version`、`Commit`、`BuildDate` 为包级变量（未注入时默认 `Version=0.1.0`，`Commit`/`BuildDate` 自动回退读取 `runtime/debug.ReadBuildInfo` 中的 VCS 元数据）。本地编译与容器构建均可通过 `-ldflags` / `--build-arg` 注入（保留符号表，不加 `-s -w`）：
+  - 本地编译：`GOWORK=off go build -trimpath -ldflags "-X github.com/starsrc/bowl/internal/version.Version=0.2.0 -X github.com/starsrc/bowl/internal/version.Commit=$(git rev-parse --short HEAD) -X github.com/starsrc/bowl/internal/version.BuildDate=$(date -u +%Y-%m-%dT%H:%M:%SZ)" ./cmd/bowld`（同样适用于 `./cmd/bowl` 与 `./cmd/bowl-guest`）。
+  - 容器构建：`docker build -f deploy/bowld.Dockerfile --build-arg VERSION=0.2.0 --build-arg COMMIT=$(git rev-parse --short HEAD) --build-arg BUILD_DATE=$(date -u +%Y-%m-%dT%H:%M:%SZ) .`。
 
 ## 2. 生成文件禁止手改
 

@@ -2,6 +2,7 @@ package disk
 
 import (
 	"bytes"
+	"cmp"
 	"container/heap"
 	"context"
 	"encoding/binary"
@@ -9,7 +10,6 @@ import (
 	"io"
 	"math"
 	"slices"
-	"sort"
 	"strings"
 
 	"github.com/cockroachdb/pebble/v2"
@@ -398,8 +398,8 @@ func overlayReadDir(r pebbleReader, dk diskKeys, layers []uuid.UUID, parent uint
 	if err != nil {
 		return nil, err
 	}
-	sort.Slice(entries, func(i, j int) bool {
-		return entries[i].Name < entries[j].Name
+	slices.SortFunc(entries, func(a, b DirEntry) int {
+		return cmp.Compare(a.Name, b.Name)
 	})
 	return entries, nil
 }
@@ -432,7 +432,7 @@ func overlayListXattr(r pebbleReader, dk diskKeys, layers []uuid.UUID, ino uint6
 	if err != nil {
 		return nil, err
 	}
-	sort.Strings(names)
+	slices.Sort(names)
 	return names, nil
 }
 

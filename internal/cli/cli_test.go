@@ -12,7 +12,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"sort"
 	"sync"
 	"testing"
 	"time"
@@ -345,7 +344,7 @@ func (f *fakeStorage) ListDisks(_ context.Context, req *connect.Request[storagev
 	for k := range f.disks {
 		keys = append(keys, k)
 	}
-	sort.Strings(keys)
+	slices.Sort(keys)
 
 	start := 0
 	if req.Msg.GetPageToken() != "" {
@@ -555,7 +554,7 @@ func (f *fakeStorage) ListMounts(_ context.Context, req *connect.Request[storage
 		}
 		ids = append(ids, id)
 	}
-	sort.Strings(ids)
+	slices.Sort(ids)
 	out := make([]*storagev1.MountLease, 0, len(ids))
 	for _, id := range ids {
 		out = append(out, leases[id])
@@ -612,7 +611,7 @@ func (f *fakeStorage) EvictMounts(_ context.Context, req *connect.Request[storag
 	for name := range updatedBranchNames {
 		names = append(names, name)
 	}
-	sort.Strings(names)
+	slices.Sort(names)
 	now := timestamppb.New(time.Date(2026, 11, 20, 12, 1, 0, 0, time.UTC))
 	for _, name := range names {
 		f.epochSeq++
@@ -700,7 +699,7 @@ func (f *fakeStorage) ListBranches(_ context.Context, req *connect.Request[stora
 	for name := range branchMap {
 		names = append(names, name)
 	}
-	sort.Strings(names)
+	slices.Sort(names)
 	out := make([]*storagev1.Branch, 0, len(names))
 	for _, name := range names {
 		out = append(out, branchMap[name])

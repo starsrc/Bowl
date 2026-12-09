@@ -199,29 +199,27 @@ func validateXattrName(name string) error {
 	return nil
 }
 
-func (d *DiskStore) Mkdir(ctx context.Context, branch string, parentIno uint64, name string, mode, uid, gid uint32) (Inode, error) {
-	if err := d.requireWorkspace("Mkdir"); err != nil {
-		return Inode{}, err
-	}
-	if parentIno == 0 || parentIno > math.MaxInt64 {
-		return Inode{}, ErrInvalid
-	}
-	if err := validateName(name); err != nil {
-		return Inode{}, err
-	}
-	if mode > 0o177777 || uid > math.MaxInt32 || gid > math.MaxInt32 {
-		return Inode{}, ErrInvalid
-	}
-	modeType := mode & ModeTypeMask
-	if modeType != 0 && modeType != ModeDir {
-		return Inode{}, ErrInvalid
-	}
-	normMode := ModeDir | (mode & ModePermMask)
+type childInodeSpec struct {
+	parentIno       uint64
+	name            string
+	mode            uint32
+	uid             uint32
+	gid             uint32
+	nlink           uint32
+	size            uint64
+	rdev            uint32
+	writeSeq        uint64
+	symlinkTarget   []byte
+	extraQuotaBytes uint64
+}
+
+func (d *DiskStore) createChildInode(ctx context.Context, branch string, spec childInodeSpec) (Inode, error) {
+	isDir := spec.mode&ModeTypeMask == ModeDir
 
 	var child Inode
 	err := d.execBranchWrite(ctx, branch, func(batch *pebble.Batch, quota *opQuotaTracker, bm BranchMeta, cursor *branchLayerCursor) error {
 		dk := d.keys
-		parent, err := cursor.getInode(parentIno)
+		parent, err := cursor.getInode(spec.parentIno)
 		if err != nil {
 			return err
 		}
@@ -231,16 +229,16 @@ func (d *DiskStore) Mkdir(ctx context.Context, branch string, parentIno uint64, 
 		if parent.Nlink == 0 {
 			return ErrNotFound
 		}
-		if _, entryErr := cursor.getEntry(parentIno, []byte(name)); entryErr == nil {
+		if _, entryErr := cursor.getEntry(spec.parentIno, []byte(spec.name)); entryErr == nil {
 			return ErrExist
 		} else if !errors.Is(entryErr, ErrNotFound) {
 			return entryErr
 		}
-		if parent.Nlink >= MaxNlink {
+		if isDir && parent.Nlink >= MaxNlink {
 			return ErrTooManyLinks
 		}
 
-		charge := entryQuotaBytes(name)
+		charge := entryQuotaBytes(spec.name) + spec.extraQuotaBytes
 		if resErr := quota.reserve(charge); resErr != nil {
 			return resErr
 		}
@@ -252,27 +250,34 @@ func (d *DiskStore) Mkdir(ctx context.Context, branch string, parentIno uint64, 
 		if err != nil {
 			return err
 		}
-		childMode := normMode
-		childGID := gid
+		childMode := spec.mode
+		childGID := spec.gid
 		if parent.Mode&ModeSetGID != 0 {
 			childGID = parent.GID
-			childMode |= ModeSetGID
+			if isDir {
+				childMode |= ModeSetGID
+			}
 		}
 		nowNano := d.now().UnixNano()
 		child = Inode{
-			Ino:        inoNum,
-			ParentIno:  parentIno,
-			Mode:       childMode,
-			Nlink:      2,
-			UID:        uid,
-			GID:        childGID,
-			Size:       DefaultDirSize,
-			Atime:      nowNano,
-			Mtime:      nowNano,
-			Ctime:      nowNano,
-			Generation: 1,
+			Ino:           inoNum,
+			ParentIno:     spec.parentIno,
+			Mode:          childMode,
+			Nlink:         spec.nlink,
+			UID:           spec.uid,
+			GID:           childGID,
+			Rdev:          spec.rdev,
+			Size:          spec.size,
+			Atime:         nowNano,
+			Mtime:         nowNano,
+			Ctime:         nowNano,
+			Generation:    1,
+			WriteSeq:      spec.writeSeq,
+			SymlinkTarget: spec.symlinkTarget,
 		}
-		parent.Nlink++
+		if isDir {
+			parent.Nlink++
+		}
 		parent.Mtime = nowNano
 		parent.Ctime = nowNano
 
@@ -293,7 +298,7 @@ func (d *DiskStore) Mkdir(ctx context.Context, branch string, parentIno uint64, 
 			return setErr
 		}
 		ent := Entry{Ino: child.Ino, Mode: child.Mode}
-		if setErr := batch.Set(dk.LayerEntryKey(work, parentIno, []byte(name)), EncodeLiveEnvelope(EncodeEntry(ent)), nil); setErr != nil {
+		if setErr := batch.Set(dk.LayerEntryKey(work, spec.parentIno, []byte(spec.name)), EncodeLiveEnvelope(EncodeEntry(ent)), nil); setErr != nil {
 			return setErr
 		}
 		bm.WorkOwnedBytes += charge
@@ -303,6 +308,36 @@ func (d *DiskStore) Mkdir(ctx context.Context, branch string, parentIno uint64, 
 		return Inode{}, err
 	}
 	return child, nil
+}
+
+func (d *DiskStore) Mkdir(ctx context.Context, branch string, parentIno uint64, name string, mode, uid, gid uint32) (Inode, error) {
+	if err := d.requireWorkspace("Mkdir"); err != nil {
+		return Inode{}, err
+	}
+	if parentIno == 0 || parentIno > math.MaxInt64 {
+		return Inode{}, ErrInvalid
+	}
+	if err := validateName(name); err != nil {
+		return Inode{}, err
+	}
+	if mode > 0o177777 || uid > math.MaxInt32 || gid > math.MaxInt32 {
+		return Inode{}, ErrInvalid
+	}
+	modeType := mode & ModeTypeMask
+	if modeType != 0 && modeType != ModeDir {
+		return Inode{}, ErrInvalid
+	}
+	normMode := ModeDir | (mode & ModePermMask)
+
+	return d.createChildInode(ctx, branch, childInodeSpec{
+		parentIno: parentIno,
+		name:      name,
+		mode:      normMode,
+		uid:       uid,
+		gid:       gid,
+		nlink:     2,
+		size:      DefaultDirSize,
+	})
 }
 
 func (d *DiskStore) Create(ctx context.Context, branch string, parentIno uint64, name string, mode, uid, gid uint32) (Inode, error) {
@@ -324,84 +359,14 @@ func (d *DiskStore) Create(ctx context.Context, branch string, parentIno uint64,
 	}
 	normMode := ModeRegular | (mode & ModePermMask)
 
-	var child Inode
-	err := d.execBranchWrite(ctx, branch, func(batch *pebble.Batch, quota *opQuotaTracker, bm BranchMeta, cursor *branchLayerCursor) error {
-		dk := d.keys
-		parent, err := cursor.getInode(parentIno)
-		if err != nil {
-			return err
-		}
-		if parent.Mode&ModeTypeMask != ModeDir {
-			return ErrNotDir
-		}
-		if parent.Nlink == 0 {
-			return ErrNotFound
-		}
-		if _, entryErr := cursor.getEntry(parentIno, []byte(name)); entryErr == nil {
-			return ErrExist
-		} else if !errors.Is(entryErr, ErrNotFound) {
-			return entryErr
-		}
-
-		charge := entryQuotaBytes(name)
-		if resErr := quota.reserve(charge); resErr != nil {
-			return resErr
-		}
-		if resErr := quota.reserveInodes(1); resErr != nil {
-			return resErr
-		}
-
-		inoNum, err := d.allocIno()
-		if err != nil {
-			return err
-		}
-		childGID := gid
-		if parent.Mode&ModeSetGID != 0 {
-			childGID = parent.GID
-		}
-		nowNano := d.now().UnixNano()
-		child = Inode{
-			Ino:        inoNum,
-			ParentIno:  parentIno,
-			Mode:       normMode,
-			Nlink:      1,
-			UID:        uid,
-			GID:        childGID,
-			Atime:      nowNano,
-			Mtime:      nowNano,
-			Ctime:      nowNano,
-			Generation: 1,
-		}
-		parent.Mtime = nowNano
-		parent.Ctime = nowNano
-
-		childRaw, err := EncodeInode(child)
-		if err != nil {
-			return err
-		}
-		parentRaw, err := EncodeInode(parent)
-		if err != nil {
-			return err
-		}
-
-		work := bm.WorkDeltaID
-		if setErr := batch.Set(dk.LayerInodeKey(work, child.Ino), EncodeLiveEnvelope(childRaw), nil); setErr != nil {
-			return setErr
-		}
-		if setErr := batch.Set(dk.LayerInodeKey(work, parent.Ino), EncodeLiveEnvelope(parentRaw), nil); setErr != nil {
-			return setErr
-		}
-		ent := Entry{Ino: child.Ino, Mode: child.Mode}
-		if setErr := batch.Set(dk.LayerEntryKey(work, parentIno, []byte(name)), EncodeLiveEnvelope(EncodeEntry(ent)), nil); setErr != nil {
-			return setErr
-		}
-		bm.WorkOwnedBytes += charge
-		return batch.Set(dk.MetaBranchKey(bm.Name), EncodeBranchMeta(bm), nil)
+	return d.createChildInode(ctx, branch, childInodeSpec{
+		parentIno: parentIno,
+		name:      name,
+		mode:      normMode,
+		uid:       uid,
+		gid:       gid,
+		nlink:     1,
 	})
-	if err != nil {
-		return Inode{}, err
-	}
-	return child, nil
 }
 
 func (d *DiskStore) Symlink(ctx context.Context, branch string, parentIno uint64, name, target string, uid, gid uint32) (Inode, error) {
@@ -415,86 +380,17 @@ func (d *DiskStore) Symlink(ctx context.Context, branch string, parentIno uint64
 		return Inode{}, ErrInvalid
 	}
 
-	var child Inode
-	err := d.execBranchWrite(ctx, branch, func(batch *pebble.Batch, quota *opQuotaTracker, bm BranchMeta, cursor *branchLayerCursor) error {
-		dk := d.keys
-		parent, err := cursor.getInode(parentIno)
-		if err != nil {
-			return err
-		}
-		if parent.Mode&ModeTypeMask != ModeDir {
-			return ErrNotDir
-		}
-		if parent.Nlink == 0 {
-			return ErrNotFound
-		}
-		if _, entryErr := cursor.getEntry(parentIno, []byte(name)); entryErr == nil {
-			return ErrExist
-		} else if !errors.Is(entryErr, ErrNotFound) {
-			return entryErr
-		}
-
-		charge := entryQuotaBytes(name) + uint64(len(target))
-		if resErr := quota.reserve(charge); resErr != nil {
-			return resErr
-		}
-		if resErr := quota.reserveInodes(1); resErr != nil {
-			return resErr
-		}
-
-		inoNum, err := d.allocIno()
-		if err != nil {
-			return err
-		}
-		childGID := gid
-		if parent.Mode&ModeSetGID != 0 {
-			childGID = parent.GID
-		}
-		nowNano := d.now().UnixNano()
-		child = Inode{
-			Ino:           inoNum,
-			ParentIno:     parentIno,
-			Mode:          ModeSymlink | 0o777,
-			Nlink:         1,
-			UID:           uid,
-			GID:           childGID,
-			Size:          uint64(len(target)),
-			Atime:         nowNano,
-			Mtime:         nowNano,
-			Ctime:         nowNano,
-			Generation:    1,
-			SymlinkTarget: []byte(target),
-		}
-		parent.Mtime = nowNano
-		parent.Ctime = nowNano
-
-		childRaw, err := EncodeInode(child)
-		if err != nil {
-			return err
-		}
-		parentRaw, err := EncodeInode(parent)
-		if err != nil {
-			return err
-		}
-
-		work := bm.WorkDeltaID
-		if setErr := batch.Set(dk.LayerInodeKey(work, child.Ino), EncodeLiveEnvelope(childRaw), nil); setErr != nil {
-			return setErr
-		}
-		if setErr := batch.Set(dk.LayerInodeKey(work, parent.Ino), EncodeLiveEnvelope(parentRaw), nil); setErr != nil {
-			return setErr
-		}
-		ent := Entry{Ino: child.Ino, Mode: child.Mode}
-		if setErr := batch.Set(dk.LayerEntryKey(work, parentIno, []byte(name)), EncodeLiveEnvelope(EncodeEntry(ent)), nil); setErr != nil {
-			return setErr
-		}
-		bm.WorkOwnedBytes += charge
-		return batch.Set(dk.MetaBranchKey(bm.Name), EncodeBranchMeta(bm), nil)
+	return d.createChildInode(ctx, branch, childInodeSpec{
+		parentIno:       parentIno,
+		name:            name,
+		mode:            ModeSymlink | 0o777,
+		uid:             uid,
+		gid:             gid,
+		nlink:           1,
+		size:            uint64(len(target)),
+		symlinkTarget:   []byte(target),
+		extraQuotaBytes: uint64(len(target)),
 	})
-	if err != nil {
-		return Inode{}, err
-	}
-	return child, nil
 }
 
 func (d *DiskStore) Link(ctx context.Context, branch string, ino, newParentIno uint64, newName string) (Inode, error) {

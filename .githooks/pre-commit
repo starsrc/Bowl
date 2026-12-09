@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 提交前静态守门：按暂存区变更按需执行 buf lint 与统一 Go 模块 golangci-lint（只读检查，不改写工作区文件）。
+# 提交前静态守门：按暂存区变更按需执行 buf lint、buf breaking、go mod tidy -diff 与统一 Go 模块 golangci-lint（只读检查，不改写工作区文件）。
 # 启用：task hooks:install（即 git config core.hooksPath .githooks，主仓与所有 .worktrees 共享）
 
 set -euo pipefail
@@ -17,6 +17,7 @@ repo_root="$(git rev-parse --show-toplevel)"
 cd "${repo_root}"
 
 run_buf=0
+run_tidy=0
 run_core=0
 run_linux=0
 run_nocomments_all=0
@@ -40,24 +41,32 @@ while IFS= read -r f; do
       run_buf=1
       lint_files+=("${f}")
       ;;
-    .golangci.yml|go.mod|go.sum|gen/*.go|gen/**/*.go)
+    .golangci.yml)
       run_core=1
       run_linux=1
+      lint_files+=("${f}")
+      ;;
+    go.mod|go.sum|gen/*)
+      run_core=1
+      run_linux=1
+      run_tidy=1
       lint_files+=("${f}")
       ;;
     cmd/bowl/*.go|cmd/bowl-guest/*.go|cmd/bowld/*.go|internal/cli/*.go|internal/rpc/*.go|internal/version/*.go|internal/hostuds/*.go|internal/guestfs/*.go|internal/vfs/*.go|internal/blk/*.go|internal/wschan/*.go|internal/fsmodel/*.go|internal/bowlvs/*.go|internal/bowlvs/**/*.go|internal/egress/*.go|internal/egress/**/*.go|test/e2e/fuse/*.go)
       run_core=1
       run_linux=1
+      run_tidy=1
       lint_files+=("${f}")
       ;;
     *.go)
       run_core=1
+      run_tidy=1
       lint_files+=("${f}")
       ;;
   esac
 done < <(git -c core.quotePath=false diff --cached --name-only)
 
-if [[ ${run_buf} -eq 0 && ${run_core} -eq 0 && ${run_linux} -eq 0 && ${run_nocomments_all} -eq 0 && ${#nocomment_files[@]} -eq 0 ]]; then
+if [[ ${run_buf} -eq 0 && ${run_tidy} -eq 0 && ${run_core} -eq 0 && ${run_linux} -eq 0 && ${run_nocomments_all} -eq 0 && ${#nocomment_files[@]} -eq 0 ]]; then
   exit 0
 fi
 
@@ -94,6 +103,17 @@ if [[ ${run_buf} -eq 1 ]]; then
     exit 1
   fi
   run_step "buf lint" buf lint
+  if git rev-parse --verify HEAD >/dev/null 2>&1; then
+    run_step "buf breaking" buf breaking --against '.git#ref=HEAD'
+  fi
+fi
+
+if [[ ${run_tidy} -eq 1 ]]; then
+  if ! command -v go >/dev/null 2>&1; then
+    echo "pre-commit: 未找到 go 命令，请先安装 Go" >&2
+    exit 1
+  fi
+  run_step "go mod tidy -diff" go mod tidy -diff
 fi
 
 if [[ ${run_nocomments_all} -eq 1 || ${#nocomment_files[@]} -gt 0 ]]; then

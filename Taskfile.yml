@@ -81,6 +81,25 @@ tasks:
     cmds:
       - buf lint {{.CLI_ARGS}}
 
+  buf:breaking:
+    desc: "Check Protocol Buffers definitions for breaking changes against a Git ref (BUF_BREAKING_AGAINST=.git#branch=main)"
+    vars:
+      BUF_BREAKING_AGAINST: '{{.BUF_BREAKING_AGAINST | default ".git#branch=main"}}'
+    cmds:
+      - buf breaking --against '{{.BUF_BREAKING_AGAINST}}' {{.CLI_ARGS}}
+
+  buf:check-gen:
+    desc: "Verify gen/ matches buf generate output without modifying the working tree"
+    cmds:
+      - >-
+        sh -c '
+        set -eu;
+        tmp_dir="$(mktemp -d)";
+        trap "rm -rf \"${tmp_dir}\"" EXIT INT TERM;
+        buf generate --output "${tmp_dir}" {{.CLI_ARGS}};
+        diff -ru "{{.GEN_DIR}}" "${tmp_dir}/{{.GEN_DIR}}"
+        '
+
   buf:format:
     desc: "Format Protocol Buffers definitions"
     cmds:
@@ -95,6 +114,13 @@ tasks:
     desc: "Run go mod tidy for the unified root module"
     cmds:
       - go mod tidy {{.CLI_ARGS}}
+
+  tidy:check:
+    desc: "Verify go.mod and go.sum are tidy without modifying the working tree"
+    env:
+      GOWORK: "off"
+    cmds:
+      - go mod tidy -diff {{.CLI_ARGS}}
 
   test:client:
     desc: "Build bowl CLI and run client unit tests inside Linux Docker container"
@@ -186,9 +212,12 @@ tasks:
       - git config core.hooksPath .githooks
 
   lint:
-    desc: "Run buf lint, Go no-comment check, and golangci-lint across the unified module"
+    desc: "Run buf lint, buf breaking, gen/ drift check, go mod tidy check, Go no-comment check, and golangci-lint across the unified module"
     cmds:
-      - buf lint
+      - task: buf:lint
+      - task: buf:breaking
+      - task: buf:check-gen
+      - task: tidy:check
       - ast-grep scan --report-style short -r .githooks/nocomments.yml .
       - golangci-lint run ./internal/... ./cmd/... ./test/e2e/...
       - >-

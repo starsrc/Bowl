@@ -14,7 +14,7 @@
 | `gen/`、`deploy/`、`test/` | 共享 Protobuf/Connect 生成代码、容器部署编排（`deploy/bowld.Dockerfile`）、跨服务 E2E 与基准测试套件 |
 
 - **强制关闭 Workspace**：`Taskfile.yml` 与 `.githooks/pre-commit` 默认设置 `GOWORK=off`，确保主仓与 `.worktrees/*` 构建行为一致，禁止引入或依赖 `go.work` 掩盖模块依赖问题。
-- **Vendor 容器构建**：根目录 `vendor/` 已加入 `.gitignore`，容器构建与测试前由 `task vendor` 自动更新（`go mod vendor`）。修改依赖或 `gen/` 后需同步执行 `task tidy`。
+- **Vendor 容器构建**：根目录 `vendor/` 已加入 `.gitignore`，容器构建与测试前由 `task vendor` 自动更新（`go mod vendor`）。修改依赖或 `gen/` 后需同步执行 `task tidy`，可通过只读 `task tidy:check`（`GOWORK=off go mod tidy -diff`）校验模块整洁度。
 - **单栈 Compose 约束**：`Taskfile.yml` 固定 `COMPOSE_PROJECT_NAME=bowl`，本机仅运行一套容器栈（默认 `deploy/dev/docker-compose.yaml`）。
 
 ## 2. 生成文件禁止手改
@@ -23,7 +23,7 @@
 
 | 禁止手改路径 | 生成方式 | 源定义 |
 | --- | --- | --- |
-| `gen/**` | `task buf:generate` | `proto/storage/v1/storage.proto`、`buf.gen.yaml` |
+| `gen/**` | `task buf:generate` | `proto/storage/v1/storage.proto`、`proto/compute/v1/compute.proto`、`buf.gen.yaml` |
 
 ## 3. 测试与质量守门
 
@@ -39,9 +39,9 @@
   - 通过清晰命名、类型与函数拆分表达意图；无法避免的静态检查豁免统一写入 `.golangci.yml`，不得在 Go 源码中写 `//nolint:`。
 - **静态检查与 Git Hook**：
   - 执行 `task hooks:install` 配置 `git config core.hooksPath .githooks`。
-  - `.githooks/pre-commit` 按暂存区变更按需执行 `buf lint`、Go 无注释检查（`ast-grep` 规则 `.githooks/nocomments.yml`）及对应包的 `golangci-lint`（覆盖 `./cmd/...` 与 `GOOS=linux CGO_ENABLED=0` 交叉检查）。
-  - 手动全量检查执行 `task lint`。
+  - `.githooks/pre-commit` 严格保持离线与只读，按暂存区变更按需执行 `buf lint`、离线 `buf breaking --against '.git#ref=HEAD'`、只读 `go mod tidy -diff`（`GOWORK=off`）、Go 无注释检查（`ast-grep` 规则 `.githooks/nocomments.yml`）及对应包的 `golangci-lint`（覆盖 `./cmd/...` 与 `GOOS=linux CGO_ENABLED=0` 交叉检查）。
+  - 手动全量检查执行 `task lint`，依次运行 `task buf:lint`、`task buf:breaking`（默认对比 `.git#branch=main`）、只读 `task buf:check-gen`（生成到临时目录并与 `gen/` 执行 `diff -ru`）、`task tidy:check`、`ast-grep` 与 `golangci-lint`。
 
 ## 4. 契约同步
 
-- 修改 `proto/` 后须依次执行：`task buf:lint` → `task buf:generate`。
+- 修改 `proto/` 后须依次执行：`task buf:lint` → `task buf:breaking` → `task buf:generate`，推送前可用 `task buf:check-gen` 与 `task tidy:check`（或 `task lint`）验证生成代码与模块依赖无漂移。

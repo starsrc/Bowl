@@ -350,7 +350,12 @@ func overlayScanFirstWins[K comparable](
 				continue
 			}
 			seen[k] = struct{}{}
-			if visitErr := visit(i, k, iter.Value()); visitErr != nil {
+			val, valErr := iter.ValueAndErr()
+			if valErr != nil {
+				_ = iter.Close()
+				return valErr
+			}
+			if visitErr := visit(i, k, val); visitErr != nil {
 				_ = iter.Close()
 				return visitErr
 			}
@@ -1096,7 +1101,11 @@ func resolveDirBatchInodes(
 				continue
 			}
 
-			tag, payload, decErr := DecodeEnvelope(iter.Value())
+			val, valErr := iter.ValueAndErr()
+			if valErr != nil {
+				return valErr
+			}
+			tag, payload, decErr := DecodeEnvelope(val)
 			if decErr != nil {
 				return decErr
 			}
@@ -1230,7 +1239,11 @@ func (d *DiskStore) ReadDirPlusAfter(ctx context.Context, branch string, parentI
 		for len(h) > 0 && len(pending) < need {
 			top := h[0]
 			curName := string(top.name)
-			tag, payload, envErr := DecodeEnvelope(top.iter.Value())
+			val, valErr := top.iter.ValueAndErr()
+			if valErr != nil {
+				return nil, valErr
+			}
+			tag, payload, envErr := DecodeEnvelope(val)
 			if envErr != nil {
 				return nil, envErr
 			}

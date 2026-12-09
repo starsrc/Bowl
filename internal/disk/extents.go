@@ -64,7 +64,11 @@ func readExtentsFromLayerInto(
 		cur := g.start
 		valid := iter.SeekPrefixGE(dk.LayerExtentKey(layerID, ino, cur+1))
 		for valid {
-			ext, decErr := decodeExtentKV(dk, iter.Key(), iter.Value())
+			val, valErr := iter.ValueAndErr()
+			if valErr != nil {
+				return nil, valErr
+			}
+			ext, decErr := decodeExtentKV(dk, iter.Key(), val)
 			if decErr != nil {
 				return nil, decErr
 			}
@@ -121,7 +125,12 @@ func resolveEffectiveExtents(r pebbleReader, dk diskKeys, layers []uuid.UUID, in
 			cur := g.start
 			valid := iter.SeekPrefixGE(dk.LayerExtentKey(layerID, ino, cur+1))
 			for valid {
-				ext, decErr := decodeExtentKV(dk, iter.Key(), iter.Value())
+				val, valErr := iter.ValueAndErr()
+				if valErr != nil {
+					_ = iter.Close()
+					return nil, valErr
+				}
+				ext, decErr := decodeExtentKV(dk, iter.Key(), val)
 				if decErr != nil {
 					_ = iter.Close()
 					return nil, decErr
@@ -190,7 +199,11 @@ func collectOverlappingWorkExtents(r pebbleReader, dk diskKeys, workDeltaID uuid
 
 	var out []Extent
 	for valid := iter.SeekPrefixGE(dk.LayerExtentKey(workDeltaID, ino, rangeStart+1)); valid; valid = iter.Next() {
-		ext, decErr := decodeExtentKV(dk, iter.Key(), iter.Value())
+		val, valErr := iter.ValueAndErr()
+		if valErr != nil {
+			return nil, valErr
+		}
+		ext, decErr := decodeExtentKV(dk, iter.Key(), val)
 		if decErr != nil {
 			return nil, decErr
 		}
@@ -440,7 +453,11 @@ func sumLayerDataExtentBytes(r pebbleReader, dk diskKeys, layerID uuid.UUID, ino
 
 	var total uint64
 	for iter.First(); iter.Valid(); iter.Next() {
-		ev, decErr := DecodeExtentVal(iter.Value())
+		val, valErr := iter.ValueAndErr()
+		if valErr != nil {
+			return 0, valErr
+		}
+		ev, decErr := DecodeExtentVal(val)
 		if decErr != nil {
 			return 0, decErr
 		}
@@ -549,10 +566,15 @@ func (d *DiskStore) purifyWorkLayerForCommit(ctx context.Context, batch *pebble.
 			_ = iter.Close()
 			return false, keyErr
 		}
-		ev, valErr := DecodeExtentVal(iter.Value())
+		val, valErr := iter.ValueAndErr()
 		if valErr != nil {
 			_ = iter.Close()
 			return false, valErr
+		}
+		ev, decErr := DecodeExtentVal(val)
+		if decErr != nil {
+			_ = iter.Close()
+			return false, decErr
 		}
 		if ev.Tag != TagData {
 			continue

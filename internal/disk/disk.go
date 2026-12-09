@@ -291,7 +291,12 @@ func computeColdUsedInodes(r pebbleReader, dk diskKeys) (uint64, error) {
 				_ = iter.Close()
 				return 0, keyErr
 			}
-			tag, _, envErr := DecodeEnvelope(iter.Value())
+			val, valErr := iter.ValueAndErr()
+			if valErr != nil {
+				_ = iter.Close()
+				return 0, valErr
+			}
+			tag, _, envErr := DecodeEnvelope(val)
 			if envErr != nil {
 				_ = iter.Close()
 				return 0, envErr
@@ -878,7 +883,12 @@ func listBranchesFromReader(r pebbleReader, dk diskKeys) ([]BranchMeta, error) {
 	}
 	var out []BranchMeta
 	for iter.First(); iter.Valid(); iter.Next() {
-		meta, decErr := DecodeBranchMeta(iter.Value())
+		val, valErr := iter.ValueAndErr()
+		if valErr != nil {
+			_ = iter.Close()
+			return nil, valErr
+		}
+		meta, decErr := DecodeBranchMeta(val)
 		if decErr != nil {
 			_ = iter.Close()
 			return nil, decErr
@@ -912,7 +922,12 @@ func listCommitsFromReader(r pebbleReader, dk diskKeys) ([]CommitMeta, error) {
 	}
 	var out []CommitMeta
 	for iter.First(); iter.Valid(); iter.Next() {
-		meta, decErr := DecodeCommitMeta(iter.Value())
+		val, valErr := iter.ValueAndErr()
+		if valErr != nil {
+			_ = iter.Close()
+			return nil, valErr
+		}
+		meta, decErr := DecodeCommitMeta(val)
 		if decErr != nil {
 			_ = iter.Close()
 			return nil, decErr

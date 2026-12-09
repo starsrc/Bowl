@@ -274,8 +274,13 @@ func (s *Store) loadAllPreviewRoutesLocked() error {
 			_ = iter.Close()
 			return keyErr
 		}
+		val, valErr := iter.ValueAndErr()
+		if valErr != nil {
+			_ = iter.Close()
+			return valErr
+		}
 		var rec PreviewRouteRecord
-		if decErr := json.Unmarshal(iter.Value(), &rec); decErr != nil {
+		if decErr := json.Unmarshal(val, &rec); decErr != nil {
 			_ = iter.Close()
 			return fmt.Errorf("decode preview route %s: %w", id, decErr)
 		}

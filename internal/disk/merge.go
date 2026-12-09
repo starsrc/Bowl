@@ -68,7 +68,12 @@ func (d *DiskStore) sourceDeltaHasPrivileged(r pebbleReader, targetLayers, sourc
 				_ = inoIter.Close()
 				return false, keyErr
 			}
-			tag, _, envErr := DecodeEnvelope(inoIter.Value())
+			val, valErr := inoIter.ValueAndErr()
+			if valErr != nil {
+				_ = inoIter.Close()
+				return false, valErr
+			}
+			tag, _, envErr := DecodeEnvelope(val)
 			if envErr != nil {
 				_ = inoIter.Close()
 				return false, envErr
@@ -109,7 +114,12 @@ func (d *DiskStore) sourceDeltaHasPrivileged(r pebbleReader, targetLayers, sourc
 			if !bytes.Equal(nameBytes, securityCapabilityXattr) {
 				continue
 			}
-			tag, _, envErr := DecodeEnvelope(xIter.Value())
+			val, valErr := xIter.ValueAndErr()
+			if valErr != nil {
+				_ = xIter.Close()
+				return false, valErr
+			}
+			tag, _, envErr := DecodeEnvelope(val)
 			if envErr != nil {
 				_ = xIter.Close()
 				return false, envErr

@@ -48,7 +48,12 @@ func listAllMountsFromReader(r pebbleReader, dk diskKeys, branch string) ([]Moun
 	}
 	var out []MountMeta
 	for iter.First(); iter.Valid(); iter.Next() {
-		meta, decErr := DecodeMountMeta(iter.Value())
+		val, valErr := iter.ValueAndErr()
+		if valErr != nil {
+			_ = iter.Close()
+			return nil, valErr
+		}
+		meta, decErr := DecodeMountMeta(val)
 		if decErr != nil {
 			_ = iter.Close()
 			return nil, decErr
@@ -92,7 +97,12 @@ func hasActiveMountOnReader(r pebbleReader, dk diskKeys, branch string, nowNano 
 	}
 	found := false
 	for iter.First(); iter.Valid(); iter.Next() {
-		meta, decErr := DecodeMountMeta(iter.Value())
+		val, valErr := iter.ValueAndErr()
+		if valErr != nil {
+			_ = iter.Close()
+			return false, valErr
+		}
+		meta, decErr := DecodeMountMeta(val)
 		if decErr != nil {
 			_ = iter.Close()
 			return false, decErr
@@ -126,7 +136,12 @@ func hasActiveROMountOnReader(r pebbleReader, dk diskKeys, branch string, nowNan
 	}
 	found := false
 	for iter.First(); iter.Valid(); iter.Next() {
-		meta, decErr := DecodeMountMeta(iter.Value())
+		val, valErr := iter.ValueAndErr()
+		if valErr != nil {
+			_ = iter.Close()
+			return false, valErr
+		}
+		meta, decErr := DecodeMountMeta(val)
 		if decErr != nil {
 			_ = iter.Close()
 			return false, decErr
@@ -157,7 +172,12 @@ func maxMountExpiresAtFromReader(r pebbleReader, dk diskKeys) (int64, error) {
 	}
 	var maxExp int64
 	for iter.First(); iter.Valid(); iter.Next() {
-		meta, decErr := DecodeMountMeta(iter.Value())
+		val, valErr := iter.ValueAndErr()
+		if valErr != nil {
+			_ = iter.Close()
+			return 0, valErr
+		}
+		meta, decErr := DecodeMountMeta(val)
 		if decErr != nil {
 			_ = iter.Close()
 			return 0, decErr

@@ -172,6 +172,7 @@ linters:
           files:
             - "**/cmd/bowl/**"
             - "**/internal/cli/**"
+            - "**/internal/diffpatch/**"
             - "**/internal/rpc/**"
             - "**/internal/version/**"
             - "**/internal/mcp/**"

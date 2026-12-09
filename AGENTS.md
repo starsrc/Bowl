@@ -38,11 +38,11 @@
 - **手写 Go 文件零注释约束**：
   - 所有手写 `.go` 文件禁止包含注释（含行注释、块注释与 `//nolint:` 指令），仅允许位于第 1 列的合法 `//go:` 编译器指令（如 `//go:build`，由 `gocheckcompilerdirectives` 校验）。生成文件（带 `// Code generated ... DO NOT EDIT.` 头）自动跳过。
   - 通过清晰命名、类型与函数拆分表达意图；无法避免的静态检查豁免统一写入 `.golangci.yml`，不得在 Go 源码中写 `//nolint:`。
-- **静态检查与 Git Hook**：
+- **静态检查、格式化与 Git Hook**：
   - 执行 `task hooks:install` 配置 `git config core.hooksPath .githooks`。
-  - `.githooks/pre-commit` 按暂存区变更按需执行 `buf lint`、Go 无注释检查（`ast-grep` 规则 `.githooks/nocomments.yml`）及对应包的 `golangci-lint`（覆盖 `./cmd/...` 与 `GOOS=linux CGO_ENABLED=0` 交叉检查）。
-  - 手动全量检查执行 `task lint`。
+  - `.githooks/pre-commit` 按暂存区变更按需执行只读检查：`buf lint`、`buf format -d --exit-code`、Go 无注释检查（`ast-grep` 规则 `.githooks/nocomments.yml`）、`golangci-lint fmt --diff` 及对应包的 `golangci-lint run`（覆盖 `./cmd/...` 与 `GOOS=linux CGO_ENABLED=0` 交叉检查）。
+  - 手动全量检查执行 `task lint`（包含只读格式检查，不改写工作区文件）；本地一键格式化执行 `task fmt`（就地运行 `buf format -w` 与 `golangci-lint fmt`）。
 
 ## 4. 契约同步
 
-- 修改 `proto/` 后须依次执行：`task buf:lint` → `task buf:generate`。
+- 修改 `proto/` 后须依次执行：`task buf:format`（或 `task fmt`）→ `task buf:lint` → `task buf:generate`。

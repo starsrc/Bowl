@@ -13,13 +13,13 @@ var (
 
 var readBuildInfo = debug.ReadBuildInfo
 
-func resolveMetadata() (string, string, string) {
-	ver := strings.TrimSpace(Version)
+func resolveMetadata() (ver, commit, buildDate string) {
+	ver = strings.TrimSpace(Version)
 	if ver == "" {
 		ver = "unknown"
 	}
-	commit := strings.TrimSpace(Commit)
-	buildDate := strings.TrimSpace(BuildDate)
+	commit = strings.TrimSpace(Commit)
+	buildDate = strings.TrimSpace(BuildDate)
 
 	if commit == "" || buildDate == "" {
 		if info, ok := readBuildInfo(); ok && info != nil {

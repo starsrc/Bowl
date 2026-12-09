@@ -45,3 +45,13 @@
 ## 4. 契约同步
 
 - 修改 `proto/` 后须依次执行：`task buf:lint` → `task buf:generate`。
+
+## 5. 发布构建与本地验证
+
+- **本地交叉编译与校验和验证**：
+  - `task release:build VERSION=v0.1.0`：以 `GOWORK=off CGO_ENABLED=0 -trimpath` 与 `-ldflags "-X github.com/starsrc/bowl/internal/version.Version=<VERSION>"` 交叉编译全部三二进制（`bowld` 与 `bowl-guest` 覆盖 `linux/amd64`、`linux/arm64`；`bowl` 覆盖 `linux/amd64`、`linux/arm64`、`darwin/amd64`、`darwin/arm64`），打包至 `dist/*.tar.gz` 并生成 `dist/checksums.txt`。
+  - `task release:checksums`：重新生成 `dist/checksums.txt`（优先使用 `sha256sum`，macOS 自动回退 `shasum -a 256`）。
+- **GitHub Actions 自动发布**：
+  - 推送符合 SemVer 规范的标签（`v*.*.*`）将触发 `.github/workflows/release.yml`，自动构建全部归档、生成 `checksums.txt` 与 SLSA 构建来源证明（`actions/attest-build-provenance`）、创建 GitHub Release，并向 `ghcr.io/starsrc/bowl-storage` 推送多架构（`linux/amd64`、`linux/arm64`）容器镜像及其摘要证明。
+  - 可通过 `workflow_dispatch` 手动触发 dry-run 验证标签校验与全矩阵交叉编译（不发布 Release 与容器镜像）。
+

@@ -56,6 +56,58 @@ tasks:
     cmds:
       - docker build -t {{.CLIENT_TEST_IMAGE}}:{{.TAG}} -f {{.CLIENT_DOCKERFILE}} test/e2e {{.CLI_ARGS}}
 
+  release:build:
+    desc: "Cross-compile all release binaries (bowld, bowl, bowl-guest) into dist/ and generate checksums.txt (supports VERSION=vX.Y.Z)"
+    vars:
+      VERSION: '{{.VERSION | default "v0.1.0-dev"}}'
+    cmds:
+      - >-
+        sh -eu -c '
+        VERSION="{{.VERSION}}";
+        rm -rf dist && mkdir -p dist;
+        STAGE_DIR="$(mktemp -d)";
+        trap "rm -rf \"${STAGE_DIR}\"" EXIT;
+        for target in \
+          "bowld ./cmd/bowld linux amd64" \
+          "bowld ./cmd/bowld linux arm64" \
+          "bowl-guest ./cmd/bowl-guest linux amd64" \
+          "bowl-guest ./cmd/bowl-guest linux arm64" \
+          "bowl ./cmd/bowl linux amd64" \
+          "bowl ./cmd/bowl linux arm64" \
+          "bowl ./cmd/bowl darwin amd64" \
+          "bowl ./cmd/bowl darwin arm64"; do
+          set -- $target;
+          binary="$1"; pkg="$2"; goos="$3"; goarch="$4";
+          echo "Building ${binary} (${goos}/${goarch}) ${VERSION}...";
+          GOWORK=off CGO_ENABLED=0 GOOS="${goos}" GOARCH="${goarch}" go build \
+            -trimpath \
+            -ldflags "-X github.com/starsrc/bowl/internal/version.Version=${VERSION}" \
+            -o "${STAGE_DIR}/${binary}" \
+            "${pkg}";
+          tar -C "${STAGE_DIR}" -czf "dist/${binary}_${VERSION}_${goos}_${goarch}.tar.gz" "${binary}";
+          rm -f "${STAGE_DIR}/${binary}";
+        done
+        '
+      - task: release:checksums
+
+  release:checksums:
+    desc: "Generate SHA-256 dist/checksums.txt for all release archives in dist/"
+    cmds:
+      - >-
+        sh -eu -c '
+        if [ ! -d dist ]; then
+          echo "ERROR: dist/ directory not found. Run task release:build first." >&2;
+          exit 1;
+        fi;
+        cd dist;
+        if command -v sha256sum >/dev/null 2>&1; then
+          LC_ALL=C sha256sum -- *.tar.gz > checksums.txt;
+        else
+          LC_ALL=C shasum -a 256 -- *.tar.gz > checksums.txt;
+        fi;
+        cat checksums.txt
+        '
+
   down:
     desc: "Stop and remove docker compose containers and networks (ENV=dev|prod)"
     cmds:

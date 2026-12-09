@@ -5,7 +5,7 @@ services:
   # Storage Service (ConnectRPC)
   # ==============================================================================
   storage-service:
-    image: ${STORAGE_IMAGE_NAME:-bowl-storage}:${TAG:-latest}
+    image: ${STORAGE_IMAGE_NAME:-ghcr.io/starsrc/bowl-storage}:${TAG:-latest}
     build:
       context: ../..
       dockerfile: deploy/bowld.Dockerfile

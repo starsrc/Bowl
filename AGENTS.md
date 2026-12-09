@@ -28,10 +28,11 @@
 ## 3. 测试与质量守门
 
 - **常规 Go 测试**：
-  - `task test`：运行全部 `internal/...` 与 `cmd/...` 单元测试。
+  - `task test`：运行全部非特权 `internal/...` 与 `cmd/...` 单元测试（跳过需 `fuse_e2e` 构建标签的 Linux `/dev/fuse` 测试）。
   - `task test:storage`：仅运行 `internal/disk`、`internal/config`、`internal/api` 与 `cmd/bowld` 单元测试。
   - `task test:e2e`：启动 `storage-service`（`bowld`）容器并运行根模块 `test/e2e/` 跨服务集成测试。
-- **Linux FUSE 客户端测试（Docker 容器内执行）**：
+- **Linux FUSE 测试（Docker 容器内执行）**：
+  - `task test:vfs`：在带 `/dev/fuse` 与 `SYS_ADMIN` 权限的测试容器内使用 `-tags=fuse_e2e` 运行 `./internal/vfs/...` 单元测试与真实 Linux `/dev/fuse` 集成测试。
   - `task test:client`：在 `bowl-client-test` Linux 容器内构建 `GOOS=linux CGO_ENABLED=0` 的 `bowl` 二进制并运行 CLI/RPC/hostuds 单元测试。
   - `task test:client:e2e`：在带 `/dev/fuse` 与 `SYS_ADMIN` 权限的测试容器内编译 `bowld`、`bowl`、`bowl-guest` 并运行 `./test/e2e/fuse/...` 黑盒 FUSE 测试。
 - **手写 Go 文件零注释约束**：

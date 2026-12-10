@@ -321,7 +321,7 @@ func (d *DiskStore) mergeDryRun(ctx context.Context, opts MergeOptions, normStra
 func (d *DiskStore) execMerge(batch *pebble.Batch, quota *opQuotaTracker, branch BranchMeta, opts MergeOptions, normStrategies map[string]MergeStrategy) (*MergeResult, error) {
 	dk := d.keys
 	gateNow := d.now().UnixNano()
-	tgtMounted, err := hasActiveMountOnReader(batch, dk, branch.Name, gateNow, false)
+	tgtMounted, err := hasActiveMountOnReader(batch, dk, branch.Name, gateNow, activeMountAny)
 	if err != nil {
 		return nil, err
 	}
@@ -329,7 +329,7 @@ func (d *DiskStore) execMerge(batch *pebble.Batch, quota *opQuotaTracker, branch
 		return nil, ErrDiskMounted
 	}
 	if opts.SourceBranch != branch.Name {
-		srcMounted, srcMountErr := hasActiveMountOnReader(batch, dk, opts.SourceBranch, gateNow, true)
+		srcMounted, srcMountErr := hasActiveMountOnReader(batch, dk, opts.SourceBranch, gateNow, activeMountRWOnly)
 		if srcMountErr != nil {
 			return nil, srcMountErr
 		}

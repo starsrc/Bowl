@@ -87,7 +87,15 @@ func listActiveMountsFromReader(r pebbleReader, dk diskKeys, branch string, nowN
 	return active, nil
 }
 
-func hasActiveMountOnReader(r pebbleReader, dk diskKeys, branch string, nowNano int64, rwOnly bool) (bool, error) {
+type activeMountFilter uint8
+
+const (
+	activeMountAny activeMountFilter = iota
+	activeMountRWOnly
+	activeMountROOnly
+)
+
+func hasActiveMountOnReader(r pebbleReader, dk diskKeys, branch string, nowNano int64, filter activeMountFilter) (bool, error) {
 	prefix := dk.MetaMountPrefix()
 	iter, err := r.NewIter(&pebble.IterOptions{
 		LowerBound: prefix,
@@ -114,43 +122,10 @@ func hasActiveMountOnReader(r pebbleReader, dk diskKeys, branch string, nowNano 
 		if branch != "" && meta.BranchName != branch {
 			continue
 		}
-		if rwOnly && meta.ReadOnly {
+		if filter == activeMountRWOnly && meta.ReadOnly {
 			continue
 		}
-		found = true
-		break
-	}
-	if closeErr := iter.Close(); closeErr != nil {
-		return false, closeErr
-	}
-	return found, nil
-}
-
-func hasActiveROMountOnReader(r pebbleReader, dk diskKeys, branch string, nowNano int64) (bool, error) {
-	prefix := dk.MetaMountPrefix()
-	iter, err := r.NewIter(&pebble.IterOptions{
-		LowerBound: prefix,
-		UpperBound: PrefixUpperBound(prefix),
-	})
-	if err != nil {
-		return false, err
-	}
-	found := false
-	for iter.First(); iter.Valid(); iter.Next() {
-		val, valErr := iter.ValueAndErr()
-		if valErr != nil {
-			_ = iter.Close()
-			return false, valErr
-		}
-		meta, decErr := DecodeMountMeta(val)
-		if decErr != nil {
-			_ = iter.Close()
-			return false, decErr
-		}
-		if meta.ExpiresAt <= nowNano || !meta.ReadOnly {
-			continue
-		}
-		if branch != "" && meta.BranchName != branch {
+		if filter == activeMountROOnly && !meta.ReadOnly {
 			continue
 		}
 		found = true
@@ -193,7 +168,15 @@ func maxMountExpiresAtFromReader(r pebbleReader, dk diskKeys) (int64, error) {
 	return maxExp, nil
 }
 
-func (d *DiskStore) MountBranch(ctx context.Context, branch string, readOnly, force bool, ttl time.Duration) (MountBranchResult, error) {
+type mountBranchOptions struct {
+	readOnly      bool
+	force         bool
+	expectedEpoch uint64
+	advanceEpoch  bool
+	ttl           time.Duration
+}
+
+func (d *DiskStore) mountBranch(ctx context.Context, branch string, opts mountBranchOptions) (MountBranchResult, error) {
 	if d.closing.Load() {
 		return MountBranchResult{}, ErrClosed
 	}
@@ -203,7 +186,10 @@ func (d *DiskStore) MountBranch(ctx context.Context, branch string, readOnly, fo
 	if err := validateBranchName(branch); err != nil {
 		return MountBranchResult{}, err
 	}
-	if ttl <= 0 {
+	if opts.ttl <= 0 {
+		return MountBranchResult{}, ErrInvalid
+	}
+	if opts.readOnly && opts.expectedEpoch != 0 {
 		return MountBranchResult{}, ErrInvalid
 	}
 
@@ -212,6 +198,10 @@ func (d *DiskStore) MountBranch(ctx context.Context, branch string, readOnly, fo
 
 	var res MountBranchResult
 	err := d.execBranchOp(ctx, branch, true, false, func(batch *pebble.Batch, quota *opQuotaTracker, bm BranchMeta, cursor *branchLayerCursor) error {
+		if !opts.readOnly && opts.expectedEpoch != 0 && opts.expectedEpoch != bm.WriterEpoch {
+			return ErrStaleEpoch
+		}
+
 		dk := d.keys
 		now := d.now()
 		nowNano := now.UnixNano()
@@ -232,7 +222,7 @@ func (d *DiskStore) MountBranch(ctx context.Context, branch string, readOnly, fo
 			}
 		}
 
-		if !readOnly && len(activeRWIDs) > 0 && !force {
+		if !opts.readOnly && len(activeRWIDs) > 0 && !opts.force {
 			return ErrDiskMounted
 		}
 
@@ -257,46 +247,48 @@ func (d *DiskStore) MountBranch(ctx context.Context, branch string, readOnly, fo
 			epoch         uint64
 			updatedBranch *BranchMeta
 		)
-		if !readOnly {
+		if !opts.readOnly {
 			for _, id := range activeRWIDs {
 				if delErr := batch.Delete(dk.MetaMountKey(id), nil); delErr != nil {
 					return delErr
 				}
 				deletedIDs = append(deletedIDs, id)
 			}
-			var (
-				freedWork   uint64
-				freedInodes uint64
-			)
-			if d.Kind() != KindRootFS {
-				var sweepErr error
-				freedWork, freedInodes, sweepErr = d.sweepOrphansInWorkLayer(batch, bm.WorkDeltaID, bm.HeadCommitID)
-				if sweepErr != nil {
-					return sweepErr
+			if opts.advanceEpoch {
+				var (
+					freedWork   uint64
+					freedInodes uint64
+				)
+				if d.Kind() != KindRootFS {
+					var sweepErr error
+					freedWork, freedInodes, sweepErr = d.sweepOrphansInWorkLayer(batch, bm.WorkDeltaID, bm.HeadCommitID)
+					if sweepErr != nil {
+						return sweepErr
+					}
 				}
-			}
-			bm.WorkOwnedBytes = saturatingSub(bm.WorkOwnedBytes, freedWork)
-			bm.WriterEpoch++
-			bm.UpdatedAt = nowNano
-			if setErr := batch.Set(dk.MetaBranchKey(bm.Name), EncodeBranchMeta(bm), nil); setErr != nil {
-				return setErr
-			}
-			quota.release(freedWork)
-			if freedInodes > 0 {
-				quota.releaseInodes(freedInodes)
+				bm.WorkOwnedBytes = saturatingSub(bm.WorkOwnedBytes, freedWork)
+				bm.WriterEpoch++
+				bm.UpdatedAt = nowNano
+				if setErr := batch.Set(dk.MetaBranchKey(bm.Name), EncodeBranchMeta(bm), nil); setErr != nil {
+					return setErr
+				}
+				quota.release(freedWork)
+				if freedInodes > 0 {
+					quota.releaseInodes(freedInodes)
+				}
+				updated := bm
+				updatedBranch = &updated
 			}
 			epoch = bm.WriterEpoch
-			updated := bm
-			updatedBranch = &updated
 		}
 
 		mount := MountMeta{
 			ID:          uuid.NewString(),
 			BranchName:  bm.Name,
-			ReadOnly:    readOnly,
+			ReadOnly:    opts.readOnly,
 			WriterEpoch: epoch,
 			MountedAt:   nowNano,
-			ExpiresAt:   now.Add(ttl).UnixNano(),
+			ExpiresAt:   now.Add(opts.ttl).UnixNano(),
 		}
 		if setErr := batch.Set(dk.MetaMountKey(mount.ID), EncodeMountMeta(mount), nil); setErr != nil {
 			return setErr
@@ -318,105 +310,23 @@ func (d *DiskStore) MountBranch(ctx context.Context, branch string, readOnly, fo
 	return res, nil
 }
 
-func (d *DiskStore) ReattachBranch(ctx context.Context, branch string, readOnly bool, expectedEpoch uint64, ttl time.Duration) (MountBranchResult, error) {
-	if d.closing.Load() {
-		return MountBranchResult{}, ErrClosed
-	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	if err := validateBranchName(branch); err != nil {
-		return MountBranchResult{}, err
-	}
-	if ttl <= 0 {
-		return MountBranchResult{}, ErrInvalid
-	}
-	if readOnly && expectedEpoch != 0 {
-		return MountBranchResult{}, ErrInvalid
-	}
-
-	d.branchRegMu.RLock()
-	defer d.branchRegMu.RUnlock()
-
-	var res MountBranchResult
-	err := d.execBranchOp(ctx, branch, true, false, func(batch *pebble.Batch, _ *opQuotaTracker, bm BranchMeta, cursor *branchLayerCursor) error {
-		if !readOnly && expectedEpoch != 0 && expectedEpoch != bm.WriterEpoch {
-			return ErrStaleEpoch
-		}
-
-		dk := d.keys
-		now := d.now()
-		nowNano := now.UnixNano()
-		existing, err := listAllMountsFromReader(batch, dk, bm.Name)
-		if err != nil {
-			return err
-		}
-
-		var expiredIDs []string
-		var activeRWIDs []string
-		for _, m := range existing {
-			if m.ExpiresAt <= nowNano {
-				expiredIDs = append(expiredIDs, m.ID)
-				continue
-			}
-			if !m.ReadOnly {
-				activeRWIDs = append(activeRWIDs, m.ID)
-			}
-		}
-
-		var rootInode Inode
-		if d.Kind() != KindRootFS {
-			var rootErr error
-			rootInode, rootErr = cursor.getInode(RootIno)
-			if rootErr != nil {
-				return rootErr
-			}
-		}
-
-		var deletedIDs []string
-		for _, id := range expiredIDs {
-			if delErr := batch.Delete(dk.MetaMountKey(id), nil); delErr != nil {
-				return delErr
-			}
-			deletedIDs = append(deletedIDs, id)
-		}
-
-		var epoch uint64
-		if !readOnly {
-			for _, id := range activeRWIDs {
-				if delErr := batch.Delete(dk.MetaMountKey(id), nil); delErr != nil {
-					return delErr
-				}
-				deletedIDs = append(deletedIDs, id)
-			}
-			epoch = bm.WriterEpoch
-		}
-
-		mount := MountMeta{
-			ID:          uuid.NewString(),
-			BranchName:  bm.Name,
-			ReadOnly:    readOnly,
-			WriterEpoch: epoch,
-			MountedAt:   nowNano,
-			ExpiresAt:   now.Add(ttl).UnixNano(),
-		}
-		if setErr := batch.Set(dk.MetaMountKey(mount.ID), EncodeMountMeta(mount), nil); setErr != nil {
-			return setErr
-		}
-		if len(deletedIDs) > 0 {
-			slices.Sort(deletedIDs)
-		}
-		res = MountBranchResult{
-			Mount:           mount,
-			RootInode:       rootInode,
-			DeletedMountIDs: deletedIDs,
-		}
-		return nil
+func (d *DiskStore) MountBranch(ctx context.Context, branch string, readOnly, force bool, ttl time.Duration) (MountBranchResult, error) {
+	return d.mountBranch(ctx, branch, mountBranchOptions{
+		readOnly:     readOnly,
+		force:        force,
+		advanceEpoch: !readOnly,
+		ttl:          ttl,
 	})
-	if err != nil {
-		return MountBranchResult{}, err
-	}
-	return res, nil
+}
+
+func (d *DiskStore) ReattachBranch(ctx context.Context, branch string, readOnly bool, expectedEpoch uint64, ttl time.Duration) (MountBranchResult, error) {
+	return d.mountBranch(ctx, branch, mountBranchOptions{
+		readOnly:      readOnly,
+		force:         true,
+		expectedEpoch: expectedEpoch,
+		advanceEpoch:  false,
+		ttl:           ttl,
+	})
 }
 
 func (d *DiskStore) RenewMount(ctx context.Context, branch, mountID string, readOnly bool, epoch uint64, ttl time.Duration) (MountMeta, error) {
@@ -718,7 +628,7 @@ func (d *DiskStore) HasActiveMounts(branch string, now time.Time) (bool, error) 
 	if now.IsZero() {
 		now = d.now()
 	}
-	return hasActiveMountOnReader(d.db, d.keys, branch, now.UnixNano(), false)
+	return hasActiveMountOnReader(d.db, d.keys, branch, now.UnixNano(), activeMountAny)
 }
 
 func (d *DiskStore) PruneExpiredMounts(now time.Time) ([]string, error) {

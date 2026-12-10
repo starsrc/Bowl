@@ -92,7 +92,7 @@ func (d *DiskStore) Commit(ctx context.Context, branch, message string) (CommitM
 	)
 	err := d.execBranchOp(ctx, branch, true, true, func(batch *pebble.Batch, quota *opQuotaTracker, bm BranchMeta, _ *branchLayerCursor) error {
 		dk := d.keys
-		mountedRW, mntErr := hasActiveMountOnReader(batch, dk, bm.Name, d.now().UnixNano(), true)
+		mountedRW, mntErr := hasActiveMountOnReader(batch, dk, bm.Name, d.now().UnixNano(), activeMountRWOnly)
 		if mntErr != nil {
 			return mntErr
 		}
@@ -431,7 +431,7 @@ func (d *DiskStore) Reset(ctx context.Context, branch string, targetCommitID uui
 	)
 	err := d.execBranchOp(ctx, branch, true, true, func(batch *pebble.Batch, quota *opQuotaTracker, bm BranchMeta, _ *branchLayerCursor) error {
 		dk := d.keys
-		mounted, err := hasActiveMountOnReader(batch, dk, bm.Name, d.now().UnixNano(), false)
+		mounted, err := hasActiveMountOnReader(batch, dk, bm.Name, d.now().UnixNano(), activeMountAny)
 		if err != nil {
 			return err
 		}
@@ -744,7 +744,7 @@ func (d *DiskStore) DeleteBranch(ctx context.Context, branch string) error {
 		return err
 	}
 	dk := d.keys
-	mounted, err := hasActiveMountOnReader(d.db, dk, branch, d.now().UnixNano(), false)
+	mounted, err := hasActiveMountOnReader(d.db, dk, branch, d.now().UnixNano(), activeMountAny)
 	if err != nil {
 		return err
 	}

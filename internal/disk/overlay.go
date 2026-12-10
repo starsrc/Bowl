@@ -471,9 +471,18 @@ func layerHasAnyKey(r pebbleReader, dk diskKeys, layerID uuid.UUID) (bool, error
 	return has, nil
 }
 
-func (d *DiskStore) readRegularExtentsCursor(
+func sliceLayerAt(layers []uuid.UUID) func(idx int) (uuid.UUID, bool, error) {
+	return func(idx int) (uuid.UUID, bool, error) {
+		if idx >= len(layers) {
+			return uuid.Nil, false, nil
+		}
+		return layers[idx], true, nil
+	}
+}
+
+func (d *DiskStore) readRegularExtents(
 	snap *pebble.Snapshot,
-	cursor *branchLayerCursor,
+	nextLayer func(idx int) (uuid.UUID, bool, error),
 	inode Inode,
 	offset int64,
 	size int,
@@ -494,48 +503,13 @@ func (d *DiskStore) readRegularExtentsCursor(
 
 	gaps := []logicalGap{{start: uint64(offset), end: end}}
 	for idx := 0; len(gaps) > 0; idx++ {
-		layerID, ok, err := cursor.nextLayerAt(idx)
+		layerID, ok, err := nextLayer(idx)
 		if err != nil {
 			return nil, err
 		}
 		if !ok {
 			break
 		}
-		gaps, err = readExtentsFromLayerInto(snap, d.keys, d.packs, layerID, inode.Ino, uint64(offset), out, gaps)
-		if err != nil {
-			return nil, err
-		}
-	}
-	return out, nil
-}
-
-func (d *DiskStore) readRegularExtentsLayers(
-	snap *pebble.Snapshot,
-	layers []uuid.UUID,
-	inode Inode,
-	offset int64,
-	size int,
-	dst []byte,
-) ([]byte, error) {
-	if size == 0 || uint64(offset) >= inode.Size {
-		return []byte{}, nil
-	}
-	end := min(uint64(offset)+uint64(size), inode.Size)
-	outLen := int(end - uint64(offset))
-	var out []byte
-	if cap(dst) >= outLen {
-		out = dst[:outLen]
-		clear(out)
-	} else {
-		out = make([]byte, outLen)
-	}
-
-	gaps := []logicalGap{{start: uint64(offset), end: end}}
-	for _, layerID := range layers {
-		if len(gaps) == 0 {
-			break
-		}
-		var err error
 		gaps, err = readExtentsFromLayerInto(snap, d.keys, d.packs, layerID, inode.Ino, uint64(offset), out, gaps)
 		if err != nil {
 			return nil, err
@@ -559,7 +533,7 @@ func (d *DiskStore) readDataFromLayers(snap *pebble.Snapshot, layers []uuid.UUID
 	default:
 		return nil, ErrInvalid
 	}
-	return d.readRegularExtentsLayers(snap, layers, inode, offset, size, nil)
+	return d.readRegularExtents(snap, sliceLayerAt(layers), inode, offset, size, nil)
 }
 
 func (d *DiskStore) GetAttr(_ context.Context, branch string, ino uint64) (Inode, error) {
@@ -708,11 +682,20 @@ func (d *DiskStore) Readlink(_ context.Context, branch string, ino uint64) ([]by
 	return append([]byte(nil), inode.SymlinkTarget...), nil
 }
 
-func (d *DiskStore) ReadDirPage(_ context.Context, branch string, parentIno, offset uint64, limit uint32) ([]DirEntry, error) {
+func readDirPage[T any](
+	d *DiskStore,
+	opName string,
+	branch string,
+	parentIno uint64,
+	offset uint64,
+	limit uint32,
+	buildDot func(name string, inode Inode, nextOffset uint64) T,
+	buildChild func(snap *pebble.Snapshot, dk diskKeys, layers []uuid.UUID, ch DirEntry, nextOffset uint64) (T, bool, error),
+) ([]T, error) {
 	if d.closing.Load() {
 		return nil, ErrClosed
 	}
-	if err := d.requireWorkspace("ReadDirPage"); err != nil {
+	if err := d.requireWorkspace(opName); err != nil {
 		return nil, err
 	}
 	if parentIno == 0 || parentIno > math.MaxInt64 || limit == 0 || limit > MaxReadDirLimit || offset > math.MaxInt64 {
@@ -734,108 +717,13 @@ func (d *DiskStore) ReadDirPage(_ context.Context, branch string, parentIno, off
 		return nil, ErrNotDir
 	}
 	if dir.Nlink == 0 {
-		return []DirEntry{}, nil
+		return []T{}, nil
 	}
 
 	maxCount := int(limit)
-	entries := make([]DirEntry, 0, min(maxCount, 16))
+	entries := make([]T, 0, min(maxCount, 16))
 	if offset < 1 && len(entries) < maxCount {
-		entries = append(entries, DirEntry{
-			Name:       ".",
-			Ino:        dir.Ino,
-			Mode:       dir.Mode,
-			NextOffset: 1,
-		})
-	}
-	if offset < 2 && len(entries) < maxCount {
-		dotDotIno := dir.Ino
-		dotDotMode := dir.Mode
-		if parentIno != RootIno && dir.ParentIno > 0 {
-			parent, readErr := overlayGetInode(snap, dk, layers, dir.ParentIno)
-			if readErr == nil {
-				dotDotIno = parent.Ino
-				dotDotMode = parent.Mode
-			} else if !errors.Is(readErr, ErrNotFound) {
-				return nil, readErr
-			}
-		}
-		entries = append(entries, DirEntry{
-			Name:       "..",
-			Ino:        dotDotIno,
-			Mode:       dotDotMode,
-			NextOffset: 2,
-		})
-	}
-	if len(entries) == maxCount {
-		return entries, nil
-	}
-
-	children, err := overlayReadDir(snap, dk, layers, parentIno)
-	if err != nil {
-		return nil, err
-	}
-	var skip uint64
-	if offset > 2 {
-		skip = offset - 2
-	}
-	if skip >= uint64(len(children)) {
-		return entries, nil
-	}
-	next := max(offset, uint64(2))
-	for _, ch := range children[skip:] {
-		if len(entries) >= maxCount {
-			break
-		}
-		next++
-		entries = append(entries, DirEntry{
-			Name:       ch.Name,
-			Ino:        ch.Ino,
-			Mode:       ch.Mode,
-			NextOffset: next,
-		})
-	}
-	return entries, nil
-}
-
-func (d *DiskStore) ReadDirPlus(_ context.Context, branch string, parentIno, offset uint64, limit uint32) ([]DirEntryPlus, error) {
-	if d.closing.Load() {
-		return nil, ErrClosed
-	}
-	if err := d.requireWorkspace("ReadDirPlus"); err != nil {
-		return nil, err
-	}
-	if parentIno == 0 || parentIno > math.MaxInt64 || limit == 0 || limit > MaxReadDirLimit || offset > math.MaxInt64 {
-		return nil, ErrInvalid
-	}
-	snap, snapGen := d.newReadSnapshot()
-	defer func() { _ = snap.Close() }()
-
-	dk := d.keys
-	_, layers, err := d.resolveBranchLayersWithGen(snap, branch, snapGen)
-	if err != nil {
-		return nil, err
-	}
-	dir, err := overlayGetInode(snap, dk, layers, parentIno)
-	if err != nil {
-		return nil, err
-	}
-	if dir.Mode&ModeTypeMask != ModeDir {
-		return nil, ErrNotDir
-	}
-	if dir.Nlink == 0 {
-		return []DirEntryPlus{}, nil
-	}
-
-	maxCount := int(limit)
-	entries := make([]DirEntryPlus, 0, min(maxCount, 16))
-	if offset < 1 && len(entries) < maxCount {
-		entries = append(entries, DirEntryPlus{
-			Name:       ".",
-			Ino:        dir.Ino,
-			Mode:       dir.Mode,
-			NextOffset: 1,
-			Inode:      dir,
-		})
+		entries = append(entries, buildDot(".", dir, 1))
 	}
 	if offset < 2 && len(entries) < maxCount {
 		dotDot := dir
@@ -847,13 +735,7 @@ func (d *DiskStore) ReadDirPlus(_ context.Context, branch string, parentIno, off
 				return nil, readErr
 			}
 		}
-		entries = append(entries, DirEntryPlus{
-			Name:       "..",
-			Ino:        dotDot.Ino,
-			Mode:       dotDot.Mode,
-			NextOffset: 2,
-			Inode:      dotDot,
-		})
+		entries = append(entries, buildDot("..", dotDot, 2))
 	}
 	if len(entries) == maxCount {
 		return entries, nil
@@ -876,25 +758,82 @@ func (d *DiskStore) ReadDirPlus(_ context.Context, branch string, parentIno, off
 			break
 		}
 		next++
-		childInode, getErr := overlayGetInode(snap, dk, layers, ch.Ino)
-		if errors.Is(getErr, ErrNotFound) {
+		entry, keep, buildErr := buildChild(snap, dk, layers, ch, next)
+		if buildErr != nil {
+			return nil, buildErr
+		}
+		if !keep {
 			continue
 		}
-		if getErr != nil {
-			return nil, getErr
-		}
-		if childInode.Nlink == 0 {
-			continue
-		}
-		entries = append(entries, DirEntryPlus{
-			Name:       ch.Name,
-			Ino:        childInode.Ino,
-			Mode:       childInode.Mode,
-			NextOffset: next,
-			Inode:      childInode,
-		})
+		entries = append(entries, entry)
 	}
 	return entries, nil
+}
+
+func (d *DiskStore) ReadDirPage(_ context.Context, branch string, parentIno, offset uint64, limit uint32) ([]DirEntry, error) {
+	return readDirPage(
+		d,
+		"ReadDirPage",
+		branch,
+		parentIno,
+		offset,
+		limit,
+		func(name string, inode Inode, nextOffset uint64) DirEntry {
+			return DirEntry{
+				Name:       name,
+				Ino:        inode.Ino,
+				Mode:       inode.Mode,
+				NextOffset: nextOffset,
+			}
+		},
+		func(_ *pebble.Snapshot, _ diskKeys, _ []uuid.UUID, ch DirEntry, nextOffset uint64) (DirEntry, bool, error) {
+			return DirEntry{
+				Name:       ch.Name,
+				Ino:        ch.Ino,
+				Mode:       ch.Mode,
+				NextOffset: nextOffset,
+			}, true, nil
+		},
+	)
+}
+
+func (d *DiskStore) ReadDirPlus(_ context.Context, branch string, parentIno, offset uint64, limit uint32) ([]DirEntryPlus, error) {
+	return readDirPage(
+		d,
+		"ReadDirPlus",
+		branch,
+		parentIno,
+		offset,
+		limit,
+		func(name string, inode Inode, nextOffset uint64) DirEntryPlus {
+			return DirEntryPlus{
+				Name:       name,
+				Ino:        inode.Ino,
+				Mode:       inode.Mode,
+				NextOffset: nextOffset,
+				Inode:      inode,
+			}
+		},
+		func(snap *pebble.Snapshot, dk diskKeys, layers []uuid.UUID, ch DirEntry, nextOffset uint64) (DirEntryPlus, bool, error) {
+			childInode, getErr := overlayGetInode(snap, dk, layers, ch.Ino)
+			if errors.Is(getErr, ErrNotFound) {
+				return DirEntryPlus{}, false, nil
+			}
+			if getErr != nil {
+				return DirEntryPlus{}, false, getErr
+			}
+			if childInode.Nlink == 0 {
+				return DirEntryPlus{}, false, nil
+			}
+			return DirEntryPlus{
+				Name:       ch.Name,
+				Ino:        childInode.Ino,
+				Mode:       childInode.Mode,
+				NextOffset: nextOffset,
+				Inode:      childInode,
+			}, true, nil
+		},
+	)
 }
 
 type dirMergeItem struct {
@@ -1496,7 +1435,7 @@ func (d *DiskStore) ReadInto(_ context.Context, branch string, ino uint64, offse
 	default:
 		return nil, ErrInvalid
 	}
-	return d.readRegularExtentsCursor(snap, &cursor, inode, offset, size, dst)
+	return d.readRegularExtents(snap, cursor.nextLayerAt, inode, offset, size, dst)
 }
 
 func (d *DiskStore) GetAttrAtCommit(_ context.Context, commitID uuid.UUID, ino uint64) (Inode, error) {
@@ -1581,25 +1520,27 @@ func (d *DiskStore) ReadAtCommit(_ context.Context, commitID uuid.UUID, ino uint
 	return d.readDataFromLayers(snap, layers, ino, offset, size)
 }
 
-func (d *DiskStore) ReadCommitNode(_ context.Context, commitID uuid.UUID, ino uint64, offset int64, size int) (CommitNodeResult, error) {
+func (d *DiskStore) readNodeResult(
+	opName string,
+	targetValid bool,
+	ino uint64,
+	offset int64,
+	size int,
+	resolve func(snap *pebble.Snapshot, snapGen uint64) (Inode, func(idx int) (uuid.UUID, bool, error), error),
+) (CommitNodeResult, error) {
 	if d.closing.Load() {
 		return CommitNodeResult{}, ErrClosed
 	}
-	if err := d.requireWorkspace("ReadCommitNode"); err != nil {
+	if err := d.requireWorkspace(opName); err != nil {
 		return CommitNodeResult{}, err
 	}
-	if commitID == uuid.Nil || ino == 0 || ino > math.MaxInt64 || offset < 0 || size < 0 {
+	if !targetValid || ino == 0 || ino > math.MaxInt64 || offset < 0 || size < 0 {
 		return CommitNodeResult{}, ErrInvalid
 	}
 	snap, snapGen := d.newReadSnapshot()
 	defer func() { _ = snap.Close() }()
 
-	dk := d.keys
-	_, layers, err := d.resolveCommitLayersWithGen(snap, commitID, snapGen)
-	if err != nil {
-		return CommitNodeResult{}, err
-	}
-	inode, err := overlayGetInode(snap, dk, layers, ino)
+	inode, nextLayer, err := resolve(snap, snapGen)
 	if err != nil {
 		return CommitNodeResult{}, err
 	}
@@ -1615,7 +1556,7 @@ func (d *DiskStore) ReadCommitNode(_ context.Context, commitID uuid.UUID, ino ui
 			SymlinkTarget: append([]byte(nil), inode.SymlinkTarget...),
 		}, nil
 	case ModeRegular:
-		data, readErr := d.readRegularExtentsLayers(snap, layers, inode, offset, size, nil)
+		data, readErr := d.readRegularExtents(snap, nextLayer, inode, offset, size, nil)
 		if readErr != nil {
 			return CommitNodeResult{}, readErr
 		}
@@ -1631,54 +1572,46 @@ func (d *DiskStore) ReadCommitNode(_ context.Context, commitID uuid.UUID, ino ui
 	}
 }
 
+func (d *DiskStore) ReadCommitNode(_ context.Context, commitID uuid.UUID, ino uint64, offset int64, size int) (CommitNodeResult, error) {
+	return d.readNodeResult(
+		"ReadCommitNode",
+		commitID != uuid.Nil,
+		ino,
+		offset,
+		size,
+		func(snap *pebble.Snapshot, snapGen uint64) (Inode, func(idx int) (uuid.UUID, bool, error), error) {
+			_, layers, err := d.resolveCommitLayersWithGen(snap, commitID, snapGen)
+			if err != nil {
+				return Inode{}, nil, err
+			}
+			inode, err := overlayGetInode(snap, d.keys, layers, ino)
+			if err != nil {
+				return Inode{}, nil, err
+			}
+			return inode, sliceLayerAt(layers), nil
+		},
+	)
+}
+
 func (d *DiskStore) ReadBranchNode(_ context.Context, branch string, ino uint64, offset int64, size int) (CommitNodeResult, error) {
-	if d.closing.Load() {
-		return CommitNodeResult{}, ErrClosed
-	}
-	if err := d.requireWorkspace("ReadBranchNode"); err != nil {
-		return CommitNodeResult{}, err
-	}
-	if branch == "" || ino == 0 || ino > math.MaxInt64 || offset < 0 || size < 0 {
-		return CommitNodeResult{}, ErrInvalid
-	}
-	snap, snapGen := d.newReadSnapshot()
-	defer func() { _ = snap.Close() }()
-
-	bm, err := readBranchMeta(snap, d.keys, branch)
-	if err != nil {
-		return CommitNodeResult{}, err
-	}
-	var cursor branchLayerCursor
-	d.initBranchCursor(&cursor, snap, bm, snapGen)
-
-	inode, err := cursor.getInode(ino)
-	if err != nil {
-		return CommitNodeResult{}, err
-	}
-
-	switch inode.Mode & ModeTypeMask {
-	case ModeDir:
-		return CommitNodeResult{}, ErrIsDir
-	case ModeSymlink:
-		return CommitNodeResult{
-			Mode:          inode.Mode,
-			FileSize:      inode.Size,
-			EOF:           true,
-			SymlinkTarget: append([]byte(nil), inode.SymlinkTarget...),
-		}, nil
-	case ModeRegular:
-		data, readErr := d.readRegularExtentsCursor(snap, &cursor, inode, offset, size, nil)
-		if readErr != nil {
-			return CommitNodeResult{}, readErr
-		}
-		eof := uint64(offset) >= inode.Size || uint64(offset)+uint64(len(data)) >= inode.Size
-		return CommitNodeResult{
-			Mode:     inode.Mode,
-			FileSize: inode.Size,
-			Data:     data,
-			EOF:      eof,
-		}, nil
-	default:
-		return CommitNodeResult{}, ErrInvalid
-	}
+	return d.readNodeResult(
+		"ReadBranchNode",
+		branch != "",
+		ino,
+		offset,
+		size,
+		func(snap *pebble.Snapshot, snapGen uint64) (Inode, func(idx int) (uuid.UUID, bool, error), error) {
+			bm, err := readBranchMeta(snap, d.keys, branch)
+			if err != nil {
+				return Inode{}, nil, err
+			}
+			var cursor branchLayerCursor
+			d.initBranchCursor(&cursor, snap, bm, snapGen)
+			inode, err := cursor.getInode(ino)
+			if err != nil {
+				return Inode{}, nil, err
+			}
+			return inode, cursor.nextLayerAt, nil
+		},
+	)
 }

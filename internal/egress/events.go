@@ -51,6 +51,7 @@ type HITLRequest struct {
 
 type HITLDecision struct {
 	Approved bool   `json:"approved"`
+	TimedOut bool   `json:"timed_out,omitempty"`
 	Reason   string `json:"reason,omitempty"`
 }
 
@@ -146,6 +147,9 @@ func (c *EventClient) RequestHITL(ctx context.Context, req HITLRequest) (HITLDec
 
 	select {
 	case dec := <-respCh:
+		if dec.TimedOut {
+			return HITLDecision{}, wrapHITLContextErr(context.DeadlineExceeded)
+		}
 		return dec, nil
 	case <-ctx.Done():
 		return HITLDecision{}, wrapHITLContextErr(ctx.Err())
@@ -356,6 +360,9 @@ func (s *EventServer) evaluateHITL(parentCtx context.Context, req HITLRequest) H
 
 	dec, err := s.onHITLRequest(evalCtx, req)
 	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrHITLTimeout) || errors.Is(evalCtx.Err(), context.DeadlineExceeded) {
+			return HITLDecision{Approved: false, TimedOut: true, Reason: err.Error()}
+		}
 		return HITLDecision{Approved: false, Reason: err.Error()}
 	}
 	return dec

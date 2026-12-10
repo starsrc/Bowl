@@ -8,6 +8,10 @@ func pinnedMountTarget(mountPoint string, _ uintptr) string {
 	return mountPoint
 }
 
+func waitPinnedMount(_ string) error {
+	return nil
+}
+
 func unmountMount(_ string) error {
 	return syscall.ENOTSUP
 }

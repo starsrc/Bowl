@@ -17,11 +17,12 @@ type fileHandle struct {
 	appendMode bool
 	canWrite   bool
 
-	dirMu       sync.Mutex
-	dirPage     []fsmodel.DirEntryPlus
-	dirBaseOff  uint64
-	dirLastName string
-	dirEOF      bool
+	dirMu            sync.Mutex
+	dirPage          []fsmodel.DirEntryPlus
+	dirPageHasInodes bool
+	dirBaseOff       uint64
+	dirLastName      string
+	dirEOF           bool
 
 	statsMu   sync.Mutex
 	statsSnap []byte
@@ -29,6 +30,7 @@ type fileHandle struct {
 
 func (h *fileHandle) resetDirCacheLocked() {
 	h.dirPage = nil
+	h.dirPageHasInodes = false
 	h.dirBaseOff = 0
 	h.dirLastName = ""
 	h.dirEOF = false

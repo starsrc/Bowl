@@ -45,22 +45,42 @@ func (fs *RawFS) OpenDir(cancel <-chan struct{}, input *fuse.OpenIn, out *fuse.O
 	return fuse.OK
 }
 
-func (fs *RawFS) fetchDirPage(ctx context.Context, parentIno uint64, startAfter string) ([]fsmodel.DirEntryPlus, fuse.Status) {
-	var page []fsmodel.DirEntryPlus
-	st := fs.withBackend(func(b Backend) error {
+func (fs *RawFS) fetchDirPage(ctx context.Context, parentIno uint64, startAfter string, needInodes bool) (page []fsmodel.DirEntryPlus, hasInodes bool, st fuse.Status) {
+	st = fs.withBackend(func(b Backend) error {
+		if !needInodes {
+			if dr, ok := b.(DirReader); ok {
+				got, err := dr.ReadDirAfter(ctx, parentIno, startAfter, fsmodel.MaxReadDirAfterLimit)
+				if err != nil {
+					return err
+				}
+				page = make([]fsmodel.DirEntryPlus, len(got))
+				for i, ent := range got {
+					page[i] = fsmodel.DirEntryPlus{
+						Name:       ent.Name,
+						Ino:        ent.Ino,
+						Mode:       ent.Mode,
+						NextOffset: ent.NextOffset,
+					}
+				}
+				hasInodes = false
+				return nil
+			}
+		}
 		got, err := b.ReadDirPlusAfter(ctx, parentIno, startAfter, fsmodel.MaxReadDirAfterLimit)
 		if err != nil {
 			return err
 		}
 		page = got
+		hasInodes = true
 		return nil
 	})
-	return page, st
+	return page, hasInodes, st
 }
 
 func (fs *RawFS) readDirStream(
 	cancel <-chan struct{},
 	input *fuse.ReadIn,
+	needInodes bool,
 	emit func(ent fsmodel.DirEntryPlus, off uint64, isDot bool) bool,
 ) fuse.Status {
 	if st := fs.beginOp(cancel); st != fuse.OK {
@@ -129,7 +149,7 @@ func (fs *RawFS) readDirStream(
 	curOff := max(input.Offset, uint64(2))
 	for {
 		nextOff := curOff + 1
-		if h.dirBaseOff > 0 && nextOff >= h.dirBaseOff && nextOff < h.dirBaseOff+uint64(len(h.dirPage)) {
+		if h.dirBaseOff > 0 && (!needInodes || h.dirPageHasInodes) && nextOff >= h.dirBaseOff && nextOff < h.dirBaseOff+uint64(len(h.dirPage)) {
 			startIdx := int(nextOff - h.dirBaseOff)
 			for i := startIdx; i < len(h.dirPage); i++ {
 				entOff := h.dirBaseOff + uint64(i)
@@ -145,11 +165,12 @@ func (fs *RawFS) readDirStream(
 			if h.dirEOF {
 				return fuse.OK
 			}
-			page, fetchSt := fs.fetchDirPage(ctx, input.NodeId, h.dirLastName)
+			page, hasInodes, fetchSt := fs.fetchDirPage(ctx, input.NodeId, h.dirLastName, needInodes)
 			if fetchSt != fuse.OK {
 				return fetchSt
 			}
 			h.dirPage = page
+			h.dirPageHasInodes = hasInodes
 			h.dirBaseOff = nextOff
 			if len(page) > 0 {
 				h.dirLastName = page[len(page)-1].Name
@@ -164,11 +185,12 @@ func (fs *RawFS) readDirStream(
 		}
 
 		if h.dirBaseOff == 0 && curOff == 2 {
-			page, fetchSt := fs.fetchDirPage(ctx, input.NodeId, "")
+			page, hasInodes, fetchSt := fs.fetchDirPage(ctx, input.NodeId, "", needInodes)
 			if fetchSt != fuse.OK {
 				return fetchSt
 			}
 			h.dirPage = page
+			h.dirPageHasInodes = hasInodes
 			h.dirBaseOff = 3
 			if len(page) > 0 {
 				h.dirLastName = page[len(page)-1].Name
@@ -186,7 +208,7 @@ func (fs *RawFS) readDirStream(
 		base := uint64(3)
 		cursor := ""
 		for {
-			page, fetchSt := fs.fetchDirPage(ctx, input.NodeId, cursor)
+			page, hasInodes, fetchSt := fs.fetchDirPage(ctx, input.NodeId, cursor, needInodes)
 			if fetchSt != fuse.OK {
 				return fetchSt
 			}
@@ -196,6 +218,7 @@ func (fs *RawFS) readDirStream(
 			}
 			if nextOff < base+uint64(len(page)) || eof {
 				h.dirPage = page
+				h.dirPageHasInodes = hasInodes
 				h.dirBaseOff = base
 				h.dirLastName = cursor
 				h.dirEOF = eof
@@ -213,7 +236,7 @@ func (fs *RawFS) ReadDir(cancel <-chan struct{}, input *fuse.ReadIn, out *fuse.D
 	start := time.Now()
 	defer func() { fs.stats.record(opReadDir, start, status, 0) }()
 
-	return fs.readDirStream(cancel, input, func(ent fsmodel.DirEntryPlus, off uint64, _ bool) bool {
+	return fs.readDirStream(cancel, input, false, func(ent fsmodel.DirEntryPlus, off uint64, _ bool) bool {
 		return out.AddDirEntry(fuse.DirEntry{
 			Ino:  ent.Ino,
 			Name: ent.Name,
@@ -227,7 +250,7 @@ func (fs *RawFS) ReadDirPlus(cancel <-chan struct{}, input *fuse.ReadIn, out *fu
 	start := time.Now()
 	defer func() { fs.stats.record(opReadDirPlus, start, status, 0) }()
 
-	return fs.readDirStream(cancel, input, func(ent fsmodel.DirEntryPlus, off uint64, isDot bool) bool {
+	return fs.readDirStream(cancel, input, true, func(ent fsmodel.DirEntryPlus, off uint64, isDot bool) bool {
 		eo := out.AddDirLookupEntry(fuse.DirEntry{
 			Ino:  ent.Ino,
 			Name: ent.Name,

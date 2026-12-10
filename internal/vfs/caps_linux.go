@@ -18,12 +18,13 @@ const (
 
 func platformExtraCapabilities(readOnly, disableWriteback bool) uint64 {
 	if readOnly {
-		return fuse.CAP_IOCTL_DIR | fuse.CAP_DIRECT_IO_ALLOW_MMAP
+		return fuse.CAP_IOCTL_DIR | fuse.CAP_DIRECT_IO_ALLOW_MMAP | fuse.CAP_READDIRPLUS_AUTO
 	}
 	caps := uint64(fuse.CAP_HANDLE_KILLPRIV_V2 |
 		fuse.CAP_ATOMIC_O_TRUNC |
 		fuse.CAP_IOCTL_DIR |
-		fuse.CAP_DIRECT_IO_ALLOW_MMAP)
+		fuse.CAP_DIRECT_IO_ALLOW_MMAP |
+		fuse.CAP_READDIRPLUS_AUTO)
 	if !disableWriteback {
 		caps |= fuse.CAP_WRITEBACK_CACHE
 	}

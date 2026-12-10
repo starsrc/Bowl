@@ -28,6 +28,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
 
       - name: Set up Go
         uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
@@ -40,42 +42,36 @@ jobs:
         with:
           version: ${{ env.BUF_VERSION }}
 
-      - name: Lint Protobuf definitions
-        run: buf lint
+      - name: Set up Task
+        uses: arduino/setup-task@b91d5d2c96a56797b48ac1e0e89220bf64044611 # v2.0.0
+        with:
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Install ast-grep
         run: npm install -g "@ast-grep/cli@${AST_GREP_VERSION}"
 
-      - name: Check Go no-comment rule
-        run: ast-grep scan --report-style short -r .githooks/nocomments.yml .
-
-      - name: Run golangci-lint (native)
-        uses: golangci/golangci-lint-action@9fae48acfc02a90574d7c304a1758ef9895495fa # v7.0.1
+      - name: Set up golangci-lint
+        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
         with:
           version: ${{ env.GOLANGCI_LINT_VERSION }}
-          args: ./internal/... ./cmd/... ./test/e2e/...
+          install-only: true
 
-      - name: Run golangci-lint (linux/CGO_ENABLED=0)
-        uses: golangci/golangci-lint-action@9fae48acfc02a90574d7c304a1758ef9895495fa # v7.0.1
+      - name: Run task lint
         env:
-          GOOS: linux
-          CGO_ENABLED: "0"
-        with:
-          version: ${{ env.GOLANGCI_LINT_VERSION }}
-          skip-cache: true
-          args: >-
-            ./cmd/...
-            ./internal/cli/...
-            ./internal/rpc/...
-            ./internal/version/...
-            ./internal/hostuds/...
-            ./internal/guestfs/...
-            ./internal/vfs/...
-            ./internal/blk/...
-            ./internal/wschan/...
-            ./internal/bowlvs/...
-            ./internal/egress/...
-            ./test/e2e/fuse/...
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          if [ "${EVENT_NAME}" = "pull_request" ] && [ -n "${PR_BASE_SHA}" ]; then
+            BUF_BREAKING_AGAINST=".git#ref=${PR_BASE_SHA}"
+          elif [ -n "${PUSH_BEFORE_SHA}" ] && [ "${PUSH_BEFORE_SHA}" != "0000000000000000000000000000000000000000" ] && git cat-file -e "${PUSH_BEFORE_SHA}^{commit}" 2>/dev/null; then
+            BUF_BREAKING_AGAINST=".git#ref=${PUSH_BEFORE_SHA}"
+          else
+            BUF_BREAKING_AGAINST=".git#ref=HEAD"
+          fi
+          echo "Running task lint with BUF_BREAKING_AGAINST=${BUF_BREAKING_AGAINST}"
+          task lint "BUF_BREAKING_AGAINST=${BUF_BREAKING_AGAINST}"
 
   unit-test:
     name: Go Unit & Compute E2E Tests

@@ -39,6 +39,10 @@ type Backend interface {
 	BranchInfo(ctx context.Context) (fsmodel.BranchMeta, error)
 }
 
+type DirReader interface {
+	ReadDirAfter(ctx context.Context, parentIno uint64, startAfterName string, limit uint32) ([]fsmodel.DirEntry, error)
+}
+
 type LeaseClient interface {
 	MountBranch(ctx context.Context, diskID uuid.UUID, branch string, readOnly, force bool) (fsmodel.MountBranchResult, error)
 	RenewMount(ctx context.Context, diskID uuid.UUID, branch string, mountID uuid.UUID, readOnly bool, epoch uint64) (fsmodel.MountMeta, error)

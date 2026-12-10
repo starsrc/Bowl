@@ -146,12 +146,9 @@ type Params struct {
 
 func defaultMetaConfig() config.MetaConfig {
 	return config.MetaConfig{
-		AtimeModeVal:              config.DefaultAtimeMode,
 		EntryTimeoutSecondsVal:    config.DefaultEntryTimeoutSeconds,
 		AttrTimeoutSecondsVal:     config.DefaultAttrTimeoutSeconds,
 		DirEntryTimeoutSecondsVal: config.DefaultDirEntryTimeoutSeconds,
-		OpenKeepCacheVal:          config.DefaultOpenKeepCache,
-		OpenDirCacheVal:           config.DefaultOpenDirCache,
 		DiskIdleTTLVal:            config.DefaultDiskIdleTTL,
 	}
 }

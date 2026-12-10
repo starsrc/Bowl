@@ -26,11 +26,6 @@ const (
 	ComputeCPUTemplateT2A  = "T2A"
 	ComputeCPUTemplateV1N1 = "V1N1"
 
-	DefaultComputeParentCgroup           = "bowl"
-	DefaultComputeUIDPoolStart    uint32 = 100000
-	DefaultComputeUIDPoolEnd      uint32 = 165535
-	DefaultComputeVCPUs                  = 2
-	DefaultComputeMemMiB                 = 512
 	DefaultComputeStateDirName           = "compute-state"
 	DefaultComputeSnapshotDirName        = "compute-snapshots"
 	DefaultComputeREAPMaxBytes    uint64 = 64 << 20
@@ -41,7 +36,6 @@ const (
 	HardMaxComputeForkFanout        = 32
 	DefaultComputeIdleTimeout       = 5 * time.Minute
 	DefaultComputeMaxDiffChainDepth = 8
-	DefaultComputeAutoCheckpoint    = false
 
 	ComputeRestoreBackendUFFD = "uffd"
 	ComputeRestoreBackendFile = "file"

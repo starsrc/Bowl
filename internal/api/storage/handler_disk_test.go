@@ -111,7 +111,6 @@ func TestHandlerDisk_LifecycleAndQuotaGuards(t *testing.T) {
 func TestHandlerMount_LeasesEpochFencingAndEvictMounts(t *testing.T) {
 	ctx := context.Background()
 	env := newTestEnv(t, &config.MetaConfig{
-		AtimeModeVal:              config.DefaultAtimeMode,
 		EntryTimeoutSecondsVal:    2.5,
 		AttrTimeoutSecondsVal:     3.5,
 		DirEntryTimeoutSecondsVal: 4.5,

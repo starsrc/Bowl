@@ -354,7 +354,6 @@ def _run_pjdfstest_full(ctx: BenchContext, target: str) -> dict[str, Any]:
         note_parts = [
             f"subset={len(test_files)} files (smoke)" if smoke else f"full={len(test_files)} files",
             "ttl_override=0.0, allow_other=True",
-            "STORAGE_ATIME_MODE is inactive on HEAD 68d787b",
             f"upstream_tap_todo={parsed['todo_tests']} (expected_failures={parsed['todo_expected_failures']})",
         ]
         if reasons:

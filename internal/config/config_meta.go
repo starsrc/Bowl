@@ -8,17 +8,11 @@ import (
 )
 
 const (
-	DefaultAtimeMode = "noatime"
-
 	DefaultEntryTimeoutSeconds = 1.0
 
 	DefaultAttrTimeoutSeconds = 1.0
 
 	DefaultDirEntryTimeoutSeconds = 1.0
-
-	DefaultOpenKeepCache = false
-
-	DefaultOpenDirCache = false
 
 	DefaultDiskIdleTTL = 5 * time.Minute
 
@@ -38,12 +32,9 @@ const (
 )
 
 type MetaConfig struct {
-	AtimeModeVal              string        `env:"STORAGE_ATIME_MODE" envDefault:"noatime"`
 	EntryTimeoutSecondsVal    float64       `env:"STORAGE_ENTRY_TIMEOUT_SECONDS" envDefault:"1.0"`
 	AttrTimeoutSecondsVal     float64       `env:"STORAGE_ATTR_TIMEOUT_SECONDS" envDefault:"1.0"`
 	DirEntryTimeoutSecondsVal float64       `env:"STORAGE_DIR_ENTRY_TIMEOUT_SECONDS" envDefault:"1.0"`
-	OpenKeepCacheVal          bool          `env:"STORAGE_OPEN_KEEP_CACHE" envDefault:"false"`
-	OpenDirCacheVal           bool          `env:"STORAGE_OPEN_DIR_CACHE" envDefault:"false"`
 	DiskIdleTTLVal            time.Duration `env:"STORAGE_DISK_IDLE_TTL" envDefault:"5m"`
 	GCIdleTTLVal              time.Duration `env:"STORAGE_GC_IDLE_TTL" envDefault:"30m"`
 	CacheSizeBytesVal         int64         `env:"STORAGE_CACHE_SIZE_BYTES" envDefault:"67108864"`
@@ -53,13 +44,6 @@ type MetaConfig struct {
 	MaxOpenDisksVal           int           `env:"STORAGE_MAX_OPEN_DISKS" envDefault:"0"`
 	DataDirVal                string        `env:"DATA_DIR"`
 	StorageDataDirVal         string        `env:"STORAGE_DATA_DIR"`
-}
-
-func (c *MetaConfig) AtimeMode() string {
-	if c.AtimeModeVal == "" {
-		return DefaultAtimeMode
-	}
-	return strings.ToLower(strings.TrimSpace(c.AtimeModeVal))
 }
 
 func (c *MetaConfig) EntryTimeoutSeconds() float64 {
@@ -72,14 +56,6 @@ func (c *MetaConfig) AttrTimeoutSeconds() float64 {
 
 func (c *MetaConfig) DirEntryTimeoutSeconds() float64 {
 	return c.DirEntryTimeoutSecondsVal
-}
-
-func (c *MetaConfig) OpenKeepCache() bool {
-	return c.OpenKeepCacheVal
-}
-
-func (c *MetaConfig) OpenDirCache() bool {
-	return c.OpenDirCacheVal
 }
 
 func (c *MetaConfig) DiskIdleTTL() time.Duration {
@@ -129,13 +105,6 @@ func (c *MetaConfig) DataDir() string {
 func (c *MetaConfig) Validate() error {
 	if strings.TrimSpace(c.DataDir()) == "" {
 		return fmt.Errorf("invalid data dir %q: must not be empty", c.DataDir())
-	}
-
-	mode := strings.ToLower(strings.TrimSpace(c.AtimeModeVal))
-	switch mode {
-	case "noatime", "relatime", "strictatime":
-	default:
-		return fmt.Errorf("invalid atime mode %q: must be one of 'noatime', 'relatime', 'strictatime'", c.AtimeModeVal)
 	}
 
 	if err := validateNonNegativeTimeout("entry timeout", c.EntryTimeoutSecondsVal); err != nil {

@@ -45,12 +45,9 @@ var isolatedConfigEnvKeys = []string{
 	"METRICS_ENABLED",
 	"PPROF_ENABLED",
 	"OBS_ADMIN_ADDR",
-	"STORAGE_ATIME_MODE",
 	"STORAGE_ENTRY_TIMEOUT_SECONDS",
 	"STORAGE_ATTR_TIMEOUT_SECONDS",
 	"STORAGE_DIR_ENTRY_TIMEOUT_SECONDS",
-	"STORAGE_OPEN_KEEP_CACHE",
-	"STORAGE_OPEN_DIR_CACHE",
 	"STORAGE_DISK_IDLE_TTL",
 	"STORAGE_GC_IDLE_TTL",
 	"STORAGE_CACHE_SIZE_BYTES",
@@ -180,12 +177,9 @@ func TestConfigLoad_GivenMinimalRequiredEnv_WhenLoaded_ThenAppliesDefaults(t *te
 	require.Equal(t, int64(config.DefaultServerReadMaxBytes), cfg.ServerReadMaxBytes, "默认最大读取字节 want=%d, got=%d", config.DefaultServerReadMaxBytes, cfg.ServerReadMaxBytes)
 	require.Equal(t, "bowl-storage", cfg.OtelServiceName, "默认遥测名称 want=bowl-storage, got=%s", cfg.OtelServiceName)
 	require.True(t, cfg.OtelTrustRemote, "默认应信任远端追踪上下文")
-	require.Equal(t, config.DefaultAtimeMode, cfg.Meta.AtimeMode(), "默认访问时间策略 want=%s, got=%s", config.DefaultAtimeMode, cfg.Meta.AtimeMode())
 	require.InDelta(t, config.DefaultEntryTimeoutSeconds, cfg.Meta.EntryTimeoutSeconds(), 0, "默认条目缓存时长 mismatch")
 	require.InDelta(t, config.DefaultAttrTimeoutSeconds, cfg.Meta.AttrTimeoutSeconds(), 0, "默认属性缓存时长 mismatch")
 	require.InDelta(t, config.DefaultDirEntryTimeoutSeconds, cfg.Meta.DirEntryTimeoutSeconds(), 0, "默认目录缓存时长 mismatch")
-	require.False(t, cfg.Meta.OpenKeepCache(), "默认应关闭文件页缓存保留")
-	require.False(t, cfg.Meta.OpenDirCache(), "默认应关闭目录缓存保留")
 	require.Equal(t, config.DefaultDiskIdleTTL, cfg.Meta.DiskIdleTTL(), "默认空闲淘汰时长 want=%s, got=%s", config.DefaultDiskIdleTTL, cfg.Meta.DiskIdleTTL())
 	require.Equal(t, config.DefaultGCIdleTTL, cfg.Meta.GCIdleTTL(), "默认空闲 GC 时长 want=%s, got=%s", config.DefaultGCIdleTTL, cfg.Meta.GCIdleTTL())
 	require.Equal(t, config.DefaultCacheSizeBytes, cfg.Meta.CacheSizeBytes())
@@ -203,12 +197,9 @@ func TestConfigLoad_GivenExtremeValidEnv_WhenLoaded_ThenPreservesExplicitValues(
 		wantPort           int
 		wantInternalPort   int
 		wantReadMaxBytes   int64
-		wantAtimeMode      string
 		wantEntryTimeout   float64
 		wantAttrTimeout    float64
 		wantDirTimeout     float64
-		wantOpenKeepCache  bool
-		wantOpenDirCache   bool
 		wantDiskIdleTTL    time.Duration
 		wantGCIdleTTL      time.Duration
 		wantDataDir        string
@@ -223,12 +214,9 @@ func TestConfigLoad_GivenExtremeValidEnv_WhenLoaded_ThenPreservesExplicitValues(
 				"INTERNAL_SERVER_HOST":              "127.0.0.2",
 				"INTERNAL_SERVER_PORT":              "1",
 				"SERVER_READ_MAX_BYTES":             "4096",
-				"STORAGE_ATIME_MODE":                "  ReLaTiMe ",
 				"STORAGE_ENTRY_TIMEOUT_SECONDS":     "0",
 				"STORAGE_ATTR_TIMEOUT_SECONDS":      "0",
 				"STORAGE_DIR_ENTRY_TIMEOUT_SECONDS": "0",
-				"STORAGE_OPEN_KEEP_CACHE":           "true",
-				"STORAGE_OPEN_DIR_CACHE":            "true",
 				"STORAGE_DISK_IDLE_TTL":             "0",
 				"STORAGE_GC_IDLE_TTL":               "0",
 				"STORAGE_DATA_DIR":                  "/var/lib/bowl-fallback",
@@ -239,12 +227,9 @@ func TestConfigLoad_GivenExtremeValidEnv_WhenLoaded_ThenPreservesExplicitValues(
 			wantPort:           1,
 			wantInternalPort:   1,
 			wantReadMaxBytes:   4096,
-			wantAtimeMode:      "relatime",
 			wantEntryTimeout:   0,
 			wantAttrTimeout:    0,
 			wantDirTimeout:     0,
-			wantOpenKeepCache:  true,
-			wantOpenDirCache:   true,
 			wantDiskIdleTTL:    0,
 			wantGCIdleTTL:      0,
 			wantDataDir:        "/var/lib/bowl-fallback",
@@ -255,7 +240,6 @@ func TestConfigLoad_GivenExtremeValidEnv_WhenLoaded_ThenPreservesExplicitValues(
 			env: map[string]string{
 				"SERVER_PORT":                       "8080",
 				"INTERNAL_SERVER_PORT":              "8090",
-				"STORAGE_ATIME_MODE":                "strictatime",
 				"STORAGE_ENTRY_TIMEOUT_SECONDS":     "86400",
 				"STORAGE_ATTR_TIMEOUT_SECONDS":      "3600",
 				"STORAGE_DIR_ENTRY_TIMEOUT_SECONDS": "60",
@@ -269,12 +253,9 @@ func TestConfigLoad_GivenExtremeValidEnv_WhenLoaded_ThenPreservesExplicitValues(
 			wantPort:           8080,
 			wantInternalPort:   8090,
 			wantReadMaxBytes:   config.DefaultServerReadMaxBytes,
-			wantAtimeMode:      "strictatime",
 			wantEntryTimeout:   86400,
 			wantAttrTimeout:    3600,
 			wantDirTimeout:     60,
-			wantOpenKeepCache:  false,
-			wantOpenDirCache:   false,
 			wantDiskIdleTTL:    15 * time.Minute,
 			wantGCIdleTTL:      2 * time.Minute,
 			wantDataDir:        "/var/lib/bowl-primary",
@@ -289,12 +270,9 @@ func TestConfigLoad_GivenExtremeValidEnv_WhenLoaded_ThenPreservesExplicitValues(
 			wantPort:           65535,
 			wantInternalPort:   65534,
 			wantReadMaxBytes:   config.DefaultServerReadMaxBytes,
-			wantAtimeMode:      "noatime",
 			wantEntryTimeout:   1.0,
 			wantAttrTimeout:    1.0,
 			wantDirTimeout:     1.0,
-			wantOpenKeepCache:  false,
-			wantOpenDirCache:   false,
 			wantDiskIdleTTL:    5 * time.Minute,
 			wantGCIdleTTL:      config.DefaultGCIdleTTL,
 			wantDataDir:        config.DefaultDataDir,
@@ -311,12 +289,9 @@ func TestConfigLoad_GivenExtremeValidEnv_WhenLoaded_ThenPreservesExplicitValues(
 		require.Equal(t, tc.wantPort, cfg.ServerPort, "ServerPort want=%d, got=%d", tc.wantPort, cfg.ServerPort)
 		require.Equal(t, tc.wantInternalPort, cfg.InternalPort(), "InternalPort want=%d, got=%d", tc.wantInternalPort, cfg.InternalPort())
 		require.Equal(t, tc.wantReadMaxBytes, cfg.ServerReadMaxBytes, "ServerReadMaxBytes want=%d, got=%d", tc.wantReadMaxBytes, cfg.ServerReadMaxBytes)
-		require.Equal(t, tc.wantAtimeMode, cfg.Meta.AtimeMode(), "AtimeMode want=%s, got=%s", tc.wantAtimeMode, cfg.Meta.AtimeMode())
 		require.InDelta(t, tc.wantEntryTimeout, cfg.Meta.EntryTimeoutSeconds(), 0, "EntryTimeoutSeconds want=%v, got=%v", tc.wantEntryTimeout, cfg.Meta.EntryTimeoutSeconds())
 		require.InDelta(t, tc.wantAttrTimeout, cfg.Meta.AttrTimeoutSeconds(), 0, "AttrTimeoutSeconds want=%v, got=%v", tc.wantAttrTimeout, cfg.Meta.AttrTimeoutSeconds())
 		require.InDelta(t, tc.wantDirTimeout, cfg.Meta.DirEntryTimeoutSeconds(), 0, "DirEntryTimeoutSeconds want=%v, got=%v", tc.wantDirTimeout, cfg.Meta.DirEntryTimeoutSeconds())
-		require.Equal(t, tc.wantOpenKeepCache, cfg.Meta.OpenKeepCache(), "OpenKeepCache want=%v, got=%v", tc.wantOpenKeepCache, cfg.Meta.OpenKeepCache())
-		require.Equal(t, tc.wantOpenDirCache, cfg.Meta.OpenDirCache(), "OpenDirCache want=%v, got=%v", tc.wantOpenDirCache, cfg.Meta.OpenDirCache())
 		require.Equal(t, tc.wantDiskIdleTTL, cfg.Meta.DiskIdleTTL(), "DiskIdleTTL want=%s, got=%s", tc.wantDiskIdleTTL, cfg.Meta.DiskIdleTTL())
 		require.Equal(t, tc.wantGCIdleTTL, cfg.Meta.GCIdleTTL(), "GCIdleTTL want=%s, got=%s", tc.wantGCIdleTTL, cfg.Meta.GCIdleTTL())
 		require.Equal(t, tc.wantDataDir, cfg.Meta.DataDir(), "DataDir want=%s, got=%s", tc.wantDataDir, cfg.Meta.DataDir())
@@ -408,14 +383,6 @@ func TestConfigLoad_GivenInvalidEnvValues_WhenLoaded_ThenReturnsError(t *testing
 		{
 			name: "storage_data_dir_whitespace_only",
 			env:  map[string]string{"STORAGE_DATA_DIR": "\t\n"},
-		},
-		{
-			name: "atime_mode_invalid",
-			env:  map[string]string{"STORAGE_ATIME_MODE": "invalid-mode"},
-		},
-		{
-			name: "atime_mode_whitespace_only",
-			env:  map[string]string{"STORAGE_ATIME_MODE": "   "},
 		},
 		{
 			name: "entry_timeout_negative",
@@ -557,10 +524,6 @@ func TestConfig_GivenNilPointers_WhenAccessorsCalled_ThenHandlesSafely(t *testin
 	obsCfg := config.NewObservabilityConfig(&config.ObservabilityConfig{MetricsEnabled: true})
 	require.False(t, obsCfg.IsMetricsEnabled(), "NewObservabilityConfig 应抑制默认指标提供器")
 	require.False(t, obsCfg.Enabled(), "NewObservabilityConfig 应抑制默认链路提供器")
-
-	var zeroMeta config.MetaConfig
-	require.Equal(t, config.DefaultAtimeMode, zeroMeta.AtimeMode(), "零值 MetaConfig.AtimeMode 应回退默认值")
-	require.Error(t, zeroMeta.Validate(), "未经过默认填充的零值 MetaConfig.Validate 应拒绝空 AtimeMode")
 }
 
 func TestServerConfig_GivenDualPortsAndTimeouts_WhenValidated_ThenMatchesContract(t *testing.T) {

@@ -566,46 +566,14 @@ func (d *DiskStore) DeleteBranchForSync(ctx context.Context, name string) error 
 	if err := validateBranchName(name); err != nil {
 		return err
 	}
-	dk := d.keys
-	bm, err := readBranchMeta(d.db, dk, name)
+	bm, err := readBranchMeta(d.db, d.keys, name)
 	if errors.Is(err, ErrNotFound) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	staleMounts, err := listAllMountsFromReader(d.db, dk, name)
-	if err != nil {
-		return err
-	}
-	d.removeBranchLock(name)
-
-	batch := d.db.NewBatch()
-	defer func() { _ = batch.Close() }()
-
-	if delErr := batch.Delete(dk.MetaBranchKey(name), nil); delErr != nil {
-		return delErr
-	}
-	for _, m := range staleMounts {
-		if delErr := batch.Delete(dk.MetaMountKey(m.ID), nil); delErr != nil {
-			return delErr
-		}
-	}
-	if bm.WorkDeltaID != uuid.Nil {
-		start, end := dk.LayerRangeBounds(bm.WorkDeltaID)
-		if delErr := batch.DeleteRange(start, end, nil); delErr != nil {
-			return delErr
-		}
-	}
-	if commitErr := d.commitBatchSync(ctx, batch); commitErr != nil {
-		return commitErr
-	}
-	if bm.WorkDeltaID != uuid.Nil && d.packs != nil {
-		_ = d.packs.AbandonWorkLayer(bm.WorkDeltaID)
-	}
-	d.releaseQuota(bm.WorkOwnedBytes)
-	_ = d.recoverUsedInodes()
-	return nil
+	return d.deleteBranchRecord(ctx, name, bm, nil)
 }
 
 func (d *DiskStore) DeleteCommitForSync(ctx context.Context, commitID uuid.UUID) error {
@@ -615,32 +583,14 @@ func (d *DiskStore) DeleteCommitForSync(ctx context.Context, commitID uuid.UUID)
 	if commitID == uuid.Nil {
 		return ErrInvalid
 	}
-	dk := d.keys
-	cmt, err := readCommitMeta(d.db, dk, commitID)
+	cmt, err := readCommitMeta(d.db, d.keys, commitID)
 	if errors.Is(err, ErrNotFound) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-
-	batch := d.db.NewBatch()
-	defer func() { _ = batch.Close() }()
-
-	if delErr := batch.Delete(dk.MetaCommitKey(commitID), nil); delErr != nil {
-		return delErr
-	}
-	start, end := dk.LayerRangeBounds(cmt.EffectiveLayerID())
-	if delErr := batch.DeleteRange(start, end, nil); delErr != nil {
-		return delErr
-	}
-	if commitErr := d.commitBatchSync(ctx, batch); commitErr != nil {
-		return commitErr
-	}
-	d.invalidateCommitCache(commitID)
-	d.releaseQuota(cmt.OwnedBytes)
-	_ = d.recoverUsedInodes()
-	return nil
+	return d.deleteCommitRecord(ctx, commitID, cmt)
 }
 
 func (d *DiskStore) ReapPendingCommitPacks(ctx context.Context, candidates []uuid.UUID) (deleted, stillLive []uuid.UUID, bytesReclaimed uint64, err error) {

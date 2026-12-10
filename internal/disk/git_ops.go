@@ -72,7 +72,15 @@ func rePrefixLayerInBatch(batch *pebble.Batch, dk diskKeys, srcLayerID, dstLayer
 	return batch.DeleteRange(start, end, nil)
 }
 
-func (d *DiskStore) Commit(ctx context.Context, branch, message string) (CommitMeta, error) {
+type commitOpSpec struct {
+	message    string
+	beforeHook func(batch *pebble.Batch, bm BranchMeta) error
+	sweep      func(batch *pebble.Batch, bm BranchMeta) (freedWork, freedInodes uint64, err error)
+	prepare    func(ctx context.Context, batch *pebble.Batch, bm BranchMeta) (abandoned bool, err error)
+	finalize   func(batch *pebble.Batch, bm BranchMeta, commitID, newWorkDeltaID uuid.UUID) (storageLayerID uuid.UUID, err error)
+}
+
+func (d *DiskStore) commitBranch(ctx context.Context, branch string, spec commitOpSpec) (CommitMeta, error) {
 	if d.closing.Load() {
 		return CommitMeta{}, ErrClosed
 	}
@@ -92,12 +100,10 @@ func (d *DiskStore) Commit(ctx context.Context, branch, message string) (CommitM
 	)
 	err := d.execBranchOp(ctx, branch, true, true, func(batch *pebble.Batch, quota *opQuotaTracker, bm BranchMeta, _ *branchLayerCursor) error {
 		dk := d.keys
-		mountedRW, mntErr := hasActiveMountOnReader(batch, dk, bm.Name, d.now().UnixNano(), activeMountRWOnly)
-		if mntErr != nil {
-			return mntErr
-		}
-		if mountedRW {
-			return ErrDiskMounted
+		if spec.beforeHook != nil {
+			if preErr := spec.beforeHook(batch, bm); preErr != nil {
+				return preErr
+			}
 		}
 		if d.beforeCommitExecHook != nil {
 			if hookErr := d.beforeCommitExecHook(bm.Name); hookErr != nil {
@@ -109,9 +115,9 @@ func (d *DiskStore) Commit(ctx context.Context, branch, message string) (CommitM
 			freedWork   uint64
 			freedInodes uint64
 		)
-		if d.Kind() != KindRootFS {
+		if d.Kind() != KindRootFS && spec.sweep != nil {
 			var sweepErr error
-			freedWork, freedInodes, sweepErr = d.sweepOrphansInWorkLayer(batch, bm.WorkDeltaID, bm.HeadCommitID)
+			freedWork, freedInodes, sweepErr = spec.sweep(batch, bm)
 			if sweepErr != nil {
 				return sweepErr
 			}
@@ -124,9 +130,13 @@ func (d *DiskStore) Commit(ctx context.Context, branch, message string) (CommitM
 			}
 		}
 
-		abandoned, purErr := d.purifyWorkLayerForCommit(ctx, batch, bm.WorkDeltaID)
-		if purErr != nil {
-			return purErr
+		var abandoned bool
+		if spec.prepare != nil {
+			var prepErr error
+			abandoned, prepErr = spec.prepare(ctx, batch, bm)
+			if prepErr != nil {
+				return prepErr
+			}
 		}
 		hasAbandoned = abandoned || freedWork > 0
 
@@ -139,18 +149,24 @@ func (d *DiskStore) Commit(ctx context.Context, branch, message string) (CommitM
 			return idErr
 		}
 
-		if reprefixErr := rePrefixLayerInBatch(batch, dk, bm.WorkDeltaID, commitID); reprefixErr != nil {
-			return reprefixErr
+		var storageLayerID uuid.UUID
+		if spec.finalize != nil {
+			var finErr error
+			storageLayerID, finErr = spec.finalize(batch, bm, commitID, newWorkDeltaID)
+			if finErr != nil {
+				return finErr
+			}
 		}
 
 		nowNano := d.now().UnixNano()
 		cmt = CommitMeta{
-			ID:         commitID,
-			ParentID:   bm.HeadCommitID,
-			Kind:       CommitKindManual,
-			OwnedBytes: bm.WorkOwnedBytes,
-			Message:    message,
-			CreatedAt:  nowNano,
+			ID:             commitID,
+			ParentID:       bm.HeadCommitID,
+			Kind:           CommitKindManual,
+			OwnedBytes:     bm.WorkOwnedBytes,
+			Message:        spec.message,
+			CreatedAt:      nowNano,
+			StorageLayerID: storageLayerID,
 		}
 		bm.HeadCommitID = commitID
 		bm.WorkDeltaID = newWorkDeltaID
@@ -169,6 +185,34 @@ func (d *DiskStore) Commit(ctx context.Context, branch, message string) (CommitM
 		d.markHasGCGarbage()
 	}
 	return cmt, nil
+}
+
+func (d *DiskStore) Commit(ctx context.Context, branch, message string) (CommitMeta, error) {
+	return d.commitBranch(ctx, branch, commitOpSpec{
+		message: message,
+		beforeHook: func(batch *pebble.Batch, bm BranchMeta) error {
+			mountedRW, mntErr := hasActiveMountOnReader(batch, d.keys, bm.Name, d.now().UnixNano(), activeMountRWOnly)
+			if mntErr != nil {
+				return mntErr
+			}
+			if mountedRW {
+				return ErrDiskMounted
+			}
+			return nil
+		},
+		sweep: func(batch *pebble.Batch, bm BranchMeta) (freedWork, freedInodes uint64, err error) {
+			return d.sweepOrphansInWorkLayer(batch, bm.WorkDeltaID, bm.HeadCommitID)
+		},
+		prepare: func(opCtx context.Context, batch *pebble.Batch, bm BranchMeta) (abandoned bool, err error) {
+			return d.purifyWorkLayerForCommit(opCtx, batch, bm.WorkDeltaID)
+		},
+		finalize: func(batch *pebble.Batch, bm BranchMeta, commitID, _ uuid.UUID) (storageLayerID uuid.UUID, err error) {
+			if reprefixErr := rePrefixLayerInBatch(batch, d.keys, bm.WorkDeltaID, commitID); reprefixErr != nil {
+				return uuid.Nil, reprefixErr
+			}
+			return uuid.Nil, nil
+		},
+	})
 }
 
 type SealOnlineCommitOptions struct {
@@ -219,118 +263,48 @@ func collectWorkLayerUnscopedPackIDs(r pebbleReader, dk diskKeys, workDeltaID uu
 }
 
 func (d *DiskStore) SealOnlineCommit(ctx context.Context, branch string, opts SealOnlineCommitOptions) (CommitMeta, error) {
-	if d.closing.Load() {
-		return CommitMeta{}, ErrClosed
-	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	if err := validateBranchName(branch); err != nil {
-		return CommitMeta{}, err
-	}
-
-	var pinnedSet map[uint64]struct{}
-	if len(opts.PinnedOpenInos) > 0 {
-		pinnedSet = make(map[uint64]struct{}, len(opts.PinnedOpenInos))
-		for _, ino := range opts.PinnedOpenInos {
-			if ino != 0 {
-				pinnedSet[ino] = struct{}{}
+	var preservedOrphan []orphanRecord
+	return d.commitBranch(ctx, branch, commitOpSpec{
+		message: opts.Message,
+		sweep: func(batch *pebble.Batch, bm BranchMeta) (freedWork, freedInodes uint64, err error) {
+			var pinnedSet map[uint64]struct{}
+			if len(opts.PinnedOpenInos) > 0 {
+				pinnedSet = make(map[uint64]struct{}, len(opts.PinnedOpenInos))
+				for _, ino := range opts.PinnedOpenInos {
+					if ino != 0 {
+						pinnedSet[ino] = struct{}{}
+					}
+				}
 			}
-		}
-	}
-
-	d.branchRegMu.RLock()
-	defer d.branchRegMu.RUnlock()
-
-	var (
-		cmt          CommitMeta
-		hasAbandoned bool
-	)
-	err := d.execBranchOp(ctx, branch, true, true, func(batch *pebble.Batch, quota *opQuotaTracker, bm BranchMeta, _ *branchLayerCursor) error {
-		dk := d.keys
-		if d.beforeCommitExecHook != nil {
-			if hookErr := d.beforeCommitExecHook(bm.Name); hookErr != nil {
-				return hookErr
+			freedWork, freedInodes, preservedOrphan, err = d.sweepOrphansInWorkLayerExcept(batch, bm.WorkDeltaID, bm.HeadCommitID, pinnedSet)
+			return freedWork, freedInodes, err
+		},
+		prepare: func(opCtx context.Context, batch *pebble.Batch, bm BranchMeta) (abandoned bool, err error) {
+			if d.packs != nil && bm.WorkDeltaID != uuid.Nil {
+				extraPackIDs, extraErr := collectWorkLayerUnscopedPackIDs(batch, d.keys, bm.WorkDeltaID, d.packs)
+				if extraErr != nil {
+					return false, extraErr
+				}
+				if _, promErr := d.packs.PromoteWorkLayerPacks(opCtx, bm.WorkDeltaID, extraPackIDs); promErr != nil {
+					d.latchSyncErr("online_commit_promote", promErr)
+					return false, promErr
+				}
 			}
-		}
-
-		var (
-			freedWork       uint64
-			freedInodes     uint64
-			preservedOrphan []orphanRecord
-		)
-		if d.Kind() != KindRootFS {
-			var sweepErr error
-			freedWork, freedInodes, preservedOrphan, sweepErr = d.sweepOrphansInWorkLayerExcept(batch, bm.WorkDeltaID, bm.HeadCommitID, pinnedSet)
-			if sweepErr != nil {
-				return sweepErr
+			return false, nil
+		},
+		finalize: func(batch *pebble.Batch, bm BranchMeta, _, newWorkDeltaID uuid.UUID) (storageLayerID uuid.UUID, err error) {
+			dk := d.keys
+			for _, rec := range preservedOrphan {
+				if delErr := batch.Delete(dk.LayerOrphanKey(bm.WorkDeltaID, rec.ino), nil); delErr != nil {
+					return uuid.Nil, delErr
+				}
+				if setErr := batch.Set(dk.LayerOrphanKey(newWorkDeltaID, rec.ino), []byte{rec.kind}, nil); setErr != nil {
+					return uuid.Nil, setErr
+				}
 			}
-			if freedWork > 0 {
-				bm.WorkOwnedBytes = saturatingSub(bm.WorkOwnedBytes, freedWork)
-				quota.release(freedWork)
-			}
-			if freedInodes > 0 {
-				quota.releaseInodes(freedInodes)
-			}
-		}
-		hasAbandoned = freedWork > 0
-
-		if d.packs != nil && bm.WorkDeltaID != uuid.Nil {
-			extraPackIDs, extraErr := collectWorkLayerUnscopedPackIDs(batch, dk, bm.WorkDeltaID, d.packs)
-			if extraErr != nil {
-				return extraErr
-			}
-			if _, promErr := d.packs.PromoteWorkLayerPacks(ctx, bm.WorkDeltaID, extraPackIDs); promErr != nil {
-				d.latchSyncErr("online_commit_promote", promErr)
-				return promErr
-			}
-		}
-
-		commitID, idErr := nextMonotonicUUIDv7()
-		if idErr != nil {
-			return idErr
-		}
-		newWorkDeltaID, idErr := nextMonotonicUUIDv7()
-		if idErr != nil {
-			return idErr
-		}
-
-		for _, rec := range preservedOrphan {
-			if delErr := batch.Delete(dk.LayerOrphanKey(bm.WorkDeltaID, rec.ino), nil); delErr != nil {
-				return delErr
-			}
-			if setErr := batch.Set(dk.LayerOrphanKey(newWorkDeltaID, rec.ino), []byte{rec.kind}, nil); setErr != nil {
-				return setErr
-			}
-		}
-
-		nowNano := d.now().UnixNano()
-		cmt = CommitMeta{
-			ID:             commitID,
-			ParentID:       bm.HeadCommitID,
-			Kind:           CommitKindManual,
-			OwnedBytes:     bm.WorkOwnedBytes,
-			Message:        opts.Message,
-			CreatedAt:      nowNano,
-			StorageLayerID: bm.WorkDeltaID,
-		}
-		bm.HeadCommitID = commitID
-		bm.WorkDeltaID = newWorkDeltaID
-		bm.WorkOwnedBytes = 0
-		bm.UpdatedAt = nowNano
-
-		if setErr := batch.Set(dk.MetaCommitKey(commitID), EncodeCommitMeta(cmt), nil); setErr != nil {
-			return setErr
-		}
-		return batch.Set(dk.MetaBranchKey(bm.Name), EncodeBranchMeta(bm), nil)
+			return bm.WorkDeltaID, nil
+		},
 	})
-	if err != nil {
-		return CommitMeta{}, err
-	}
-	if hasAbandoned {
-		d.markHasGCGarbage()
-	}
-	return cmt, nil
 }
 
 func (d *DiskStore) Fork(ctx context.Context, srcBranch, newBranch string, fromCommitID uuid.UUID) (BranchMeta, error) {
@@ -414,7 +388,13 @@ func (d *DiskStore) Fork(ctx context.Context, srcBranch, newBranch string, fromC
 	return dstBranch, nil
 }
 
-func (d *DiskStore) Reset(ctx context.Context, branch string, targetCommitID uuid.UUID) (BranchMeta, error) {
+func (d *DiskStore) resetBranch(
+	ctx context.Context,
+	branch string,
+	targetCommitID uuid.UUID,
+	incrementEpoch bool,
+	prepare func(batch *pebble.Batch, bm BranchMeta, cursor *branchLayerCursor) ([]uuid.UUID, error),
+) (BranchMeta, error) {
 	if err := validateBranchName(branch); err != nil {
 		return BranchMeta{}, err
 	}
@@ -429,35 +409,23 @@ func (d *DiskStore) Reset(ctx context.Context, branch string, targetCommitID uui
 		out            BranchMeta
 		oldWorkDeltaID uuid.UUID
 	)
-	err := d.execBranchOp(ctx, branch, true, true, func(batch *pebble.Batch, quota *opQuotaTracker, bm BranchMeta, _ *branchLayerCursor) error {
+	err := d.execBranchOp(ctx, branch, true, true, func(batch *pebble.Batch, quota *opQuotaTracker, bm BranchMeta, cursor *branchLayerCursor) error {
 		dk := d.keys
-		mounted, err := hasActiveMountOnReader(batch, dk, bm.Name, d.now().UnixNano(), activeMountAny)
-		if err != nil {
-			return err
+		ancestorLayers, prepErr := prepare(batch, bm, cursor)
+		if prepErr != nil {
+			return prepErr
 		}
-		if mounted {
-			return ErrDiskMounted
-		}
-		if _, cmtErr := readCommitMeta(batch, dk, targetCommitID); cmtErr != nil {
-			return cmtErr
-		}
-		newWorkID, err := nextMonotonicUUIDv7()
-		if err != nil {
-			return err
+		newWorkID, idErr := nextMonotonicUUIDv7()
+		if idErr != nil {
+			return idErr
 		}
 
 		var freedWorkInodes uint64
 		if d.Kind() != KindRootFS && bm.WorkDeltaID != uuid.Nil {
-			var ancestorLayers []uuid.UUID
-			if bm.HeadCommitID != uuid.Nil {
-				_, ancestorLayers, err = d.resolveCommitLayers(batch, bm.HeadCommitID)
-				if err != nil {
-					return err
-				}
-			}
-			freedWorkInodes, err = countWorkOnlyLiveInodes(batch, dk, bm.WorkDeltaID, ancestorLayers)
-			if err != nil {
-				return err
+			var countErr error
+			freedWorkInodes, countErr = countWorkOnlyLiveInodes(batch, dk, bm.WorkDeltaID, ancestorLayers)
+			if countErr != nil {
+				return countErr
 			}
 		}
 
@@ -472,7 +440,9 @@ func (d *DiskStore) Reset(ctx context.Context, branch string, targetCommitID uui
 		freedWork := bm.WorkOwnedBytes
 		bm.HeadCommitID = targetCommitID
 		bm.WorkDeltaID = newWorkID
-		bm.WriterEpoch++
+		if incrementEpoch {
+			bm.WriterEpoch++
+		}
 		bm.WorkOwnedBytes = 0
 		bm.UpdatedAt = d.now().UnixNano()
 
@@ -494,6 +464,30 @@ func (d *DiskStore) Reset(ctx context.Context, branch string, targetCommitID uui
 	}
 	d.markHasGCGarbage()
 	return out, nil
+}
+
+func (d *DiskStore) Reset(ctx context.Context, branch string, targetCommitID uuid.UUID) (BranchMeta, error) {
+	return d.resetBranch(ctx, branch, targetCommitID, true, func(batch *pebble.Batch, bm BranchMeta, _ *branchLayerCursor) ([]uuid.UUID, error) {
+		dk := d.keys
+		mounted, mntErr := hasActiveMountOnReader(batch, dk, bm.Name, d.now().UnixNano(), activeMountAny)
+		if mntErr != nil {
+			return nil, mntErr
+		}
+		if mounted {
+			return nil, ErrDiskMounted
+		}
+		if _, cmtErr := readCommitMeta(batch, dk, targetCommitID); cmtErr != nil {
+			return nil, cmtErr
+		}
+		if d.Kind() != KindRootFS && bm.WorkDeltaID != uuid.Nil && bm.HeadCommitID != uuid.Nil {
+			_, ancestorLayers, resErr := d.resolveCommitLayers(batch, bm.HeadCommitID)
+			if resErr != nil {
+				return nil, resErr
+			}
+			return ancestorLayers, nil
+		}
+		return nil, nil
+	})
 }
 
 type ResetBranchOnlineOptions struct {
@@ -638,128 +632,46 @@ func (d *DiskStore) ResetBranchOnline(
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if err := validateBranchName(branch); err != nil {
-		return BranchMeta{}, err
-	}
-	if targetCommitID == uuid.Nil {
-		return BranchMeta{}, ErrInvalid
-	}
-
-	d.branchRegMu.RLock()
-	defer d.branchRegMu.RUnlock()
-
-	var (
-		out            BranchMeta
-		oldWorkDeltaID uuid.UUID
-	)
-	err := d.execBranchOp(ctx, branch, true, true, func(batch *pebble.Batch, quota *opQuotaTracker, bm BranchMeta, cursor *branchLayerCursor) error {
+	return d.resetBranch(ctx, branch, targetCommitID, false, func(batch *pebble.Batch, _ BranchMeta, cursor *branchLayerCursor) ([]uuid.UUID, error) {
 		dk := d.keys
 		_, targetLayers, cmtErr := d.resolveCommitLayersWithGen(batch, targetCommitID, cursor.snapGen)
 		if cmtErr != nil {
-			return cmtErr
+			return nil, cmtErr
 		}
 		currentLayers, layerErr := cursor.allLayers()
 		if layerErr != nil {
-			return layerErr
+			return nil, layerErr
 		}
 
 		if len(opts.PinnedOpenInos) > 0 {
 			conflicts, confErr := findConflictingPinnedInodes(batch, dk, currentLayers, targetLayers, opts.PinnedOpenInos, d.Kind() == KindRootFS)
 			if confErr != nil {
-				return confErr
+				return nil, confErr
 			}
 			if len(conflicts) > 0 {
-				return &PinnedInodeConflictError{ConflictingInos: conflicts}
+				return nil, &PinnedInodeConflictError{ConflictingInos: conflicts}
 			}
 		}
 
-		newWorkID, idErr := nextMonotonicUUIDv7()
-		if idErr != nil {
-			return idErr
+		if len(currentLayers) > 1 {
+			return currentLayers[1:], nil
 		}
-
-		var freedWorkInodes uint64
-		if d.Kind() != KindRootFS && bm.WorkDeltaID != uuid.Nil {
-			var ancestorLayers []uuid.UUID
-			if len(currentLayers) > 1 {
-				ancestorLayers = currentLayers[1:]
-			}
-			var countErr error
-			freedWorkInodes, countErr = countWorkOnlyLiveInodes(batch, dk, bm.WorkDeltaID, ancestorLayers)
-			if countErr != nil {
-				return countErr
-			}
-		}
-
-		oldWorkDeltaID = bm.WorkDeltaID
-		if bm.WorkDeltaID != uuid.Nil {
-			start, end := dk.LayerRangeBounds(bm.WorkDeltaID)
-			if delErr := batch.DeleteRange(start, end, nil); delErr != nil {
-				return delErr
-			}
-		}
-
-		freedWork := bm.WorkOwnedBytes
-		bm.HeadCommitID = targetCommitID
-		bm.WorkDeltaID = newWorkID
-		bm.WorkOwnedBytes = 0
-		bm.UpdatedAt = d.now().UnixNano()
-
-		if setErr := batch.Set(dk.MetaBranchKey(bm.Name), EncodeBranchMeta(bm), nil); setErr != nil {
-			return setErr
-		}
-		quota.release(freedWork)
-		if freedWorkInodes > 0 {
-			quota.releaseInodes(freedWorkInodes)
-		}
-		out = bm
-		return nil
+		return nil, nil
 	})
-	if err != nil {
-		return BranchMeta{}, err
-	}
-	if oldWorkDeltaID != uuid.Nil && d.packs != nil {
-		_ = d.packs.AbandonWorkLayer(oldWorkDeltaID)
-	}
-	d.markHasGCGarbage()
-	return out, nil
 }
 
-func (d *DiskStore) DeleteBranch(ctx context.Context, branch string) error {
-	if d.closing.Load() {
-		return ErrClosed
-	}
-	if err := validateBranchName(branch); err != nil {
-		return err
-	}
-	if branch == d.DiskMeta().DefaultBranch {
-		return ErrDefaultBranch
-	}
-
-	d.branchRegMu.Lock()
-	defer d.branchRegMu.Unlock()
-
-	bm, err := d.GetBranch(branch)
-	if err != nil {
-		return err
-	}
+func (d *DiskStore) deleteBranchRecord(ctx context.Context, branch string, bm BranchMeta, refresh func() (BranchMeta, error)) error {
 	dk := d.keys
-	mounted, err := hasActiveMountOnReader(d.db, dk, branch, d.now().UnixNano(), activeMountAny)
-	if err != nil {
-		return err
-	}
-	if mounted {
-		return ErrDiskMounted
-	}
 	staleMounts, err := listAllMountsFromReader(d.db, dk, branch)
 	if err != nil {
 		return err
 	}
 	d.removeBranchLock(branch)
-
-	bm, err = d.GetBranch(branch)
-	if err != nil {
-		return err
+	if refresh != nil {
+		bm, err = refresh()
+		if err != nil {
+			return err
+		}
 	}
 
 	batch := d.db.NewBatch()
@@ -787,6 +699,38 @@ func (d *DiskStore) DeleteBranch(ctx context.Context, branch string) error {
 	}
 	d.releaseQuota(bm.WorkOwnedBytes)
 	_ = d.recoverUsedInodes()
+	return nil
+}
+
+func (d *DiskStore) DeleteBranch(ctx context.Context, branch string) error {
+	if d.closing.Load() {
+		return ErrClosed
+	}
+	if err := validateBranchName(branch); err != nil {
+		return err
+	}
+	if branch == d.DiskMeta().DefaultBranch {
+		return ErrDefaultBranch
+	}
+
+	d.branchRegMu.Lock()
+	defer d.branchRegMu.Unlock()
+
+	if _, err := d.GetBranch(branch); err != nil {
+		return err
+	}
+	mounted, err := hasActiveMountOnReader(d.db, d.keys, branch, d.now().UnixNano(), activeMountAny)
+	if err != nil {
+		return err
+	}
+	if mounted {
+		return ErrDiskMounted
+	}
+	if delErr := d.deleteBranchRecord(ctx, branch, BranchMeta{}, func() (BranchMeta, error) {
+		return d.GetBranch(branch)
+	}); delErr != nil {
+		return delErr
+	}
 	d.markHasGCGarbage()
 	return nil
 }
@@ -850,6 +794,27 @@ func reachableCommitsFromReader(r pebbleReader, dk diskKeys) (map[uuid.UUID]stru
 	return reachable, nil
 }
 
+func (d *DiskStore) deleteCommitRecord(ctx context.Context, commitID uuid.UUID, cmt CommitMeta) error {
+	dk := d.keys
+	batch := d.db.NewBatch()
+	defer func() { _ = batch.Close() }()
+
+	if delErr := batch.Delete(dk.MetaCommitKey(commitID), nil); delErr != nil {
+		return delErr
+	}
+	start, end := dk.LayerRangeBounds(cmt.EffectiveLayerID())
+	if delErr := batch.DeleteRange(start, end, nil); delErr != nil {
+		return delErr
+	}
+	if commitErr := d.commitBatchSync(ctx, batch); commitErr != nil {
+		return commitErr
+	}
+	d.invalidateCommitCache(commitID)
+	d.releaseQuota(cmt.OwnedBytes)
+	_ = d.recoverUsedInodes()
+	return nil
+}
+
 func (d *DiskStore) DeleteCommit(ctx context.Context, commitID uuid.UUID) error {
 	if d.closing.Load() {
 		return ErrClosed
@@ -883,22 +848,9 @@ func (d *DiskStore) DeleteCommit(ctx context.Context, commitID uuid.UUID) error 
 		return ErrCommitInUse
 	}
 
-	batch := d.db.NewBatch()
-	defer func() { _ = batch.Close() }()
-
-	if delErr := batch.Delete(dk.MetaCommitKey(commitID), nil); delErr != nil {
+	if delErr := d.deleteCommitRecord(ctx, commitID, cmt); delErr != nil {
 		return delErr
 	}
-	start, end := dk.LayerRangeBounds(cmt.EffectiveLayerID())
-	if delErr := batch.DeleteRange(start, end, nil); delErr != nil {
-		return delErr
-	}
-	if commitErr := d.commitBatchSync(ctx, batch); commitErr != nil {
-		return commitErr
-	}
-	d.invalidateCommitCache(commitID)
-	d.releaseQuota(cmt.OwnedBytes)
-	_ = d.recoverUsedInodes()
 	d.markHasGCGarbage()
 	return nil
 }

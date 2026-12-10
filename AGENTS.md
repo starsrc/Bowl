@@ -60,6 +60,7 @@
     - `E2E (test:vfs)`：对应 `task test:vfs`（`/dev/fuse` 权限容器内运行 `./internal/vfs/...`）。
     - `E2E (test:blk)`：对应 `task test:blk`（`seccomp=unconfined` 容器内运行 `./internal/blk/...`）。
   - 硬件依赖套件（`task test:blk:e2e` 需 `/dev/ublk-control`、KVM 测试需 `/dev/kvm`）不在 GitHub 托管 runner 范围内，在缺少设备时通过 `t.Skipf` 跳过。
+  - **外部 Action 固定 40 位 Commit SHA**：与 Dockerfile `@sha256:` 摘要固定规则一致，`.github/workflows/*.yml` 中所有外部 Action `uses:` 均须固定完整 40 位十六进制 Commit SHA 并附带 `# vX.Y.Z` 版本注释（禁止引用可变主版本标签），由 `.github/dependabot.yml` 每周自动分组发起更新 PR。新增或手动升级 Action 时使用 `git ls-remote --tags https://github.com/<owner>/<repo>.git 'refs/tags/<tag>*'`（annotated tag 取 `^{}` 对应的提交 SHA，分支引用查 `refs/heads/<ref>`）解析目标提交，并在提交前执行 `grep -rn 'uses:' .github/workflows/ | grep -Ev '@[0-9a-f]{40} # v[0-9]+\.[0-9]+\.[0-9]+$'` 确认零未固定引用。
 
 ## 4. 契约同步
 
@@ -72,4 +73,5 @@
   - `task release:checksums`：重新生成 `dist/checksums.txt`（优先使用 `sha256sum`，macOS 自动回退 `shasum -a 256`）。
 - **GitHub Actions 自动发布**：
   - 推送符合 SemVer 规范的标签（`v*.*.*`）将触发 `.github/workflows/release.yml`，自动构建全部归档、生成 `checksums.txt` 与 SLSA 构建来源证明（`actions/attest-build-provenance`）、创建 GitHub Release，并向 `ghcr.io/starsrc/bowl-storage` 推送多架构（`linux/amd64`、`linux/arm64`）容器镜像及其摘要证明。
+  - `.github/workflows/release.yml` 与 CI/E2E 工作流一致，所有外部 Action 均固定为 40 位 Commit SHA（附 `# vX.Y.Z` 注释）并由 `.github/dependabot.yml` 每周自动维护更新，确保发布产物、容器镜像与来源证明不受上游标签篡改影响。
   - 可通过 `workflow_dispatch` 手动触发 dry-run 验证标签校验与全矩阵交叉编译（不发布 Release 与容器镜像）。

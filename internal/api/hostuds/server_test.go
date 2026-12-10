@@ -479,8 +479,8 @@ func (f *fakeBlkManager) List() []blk.DeviceInfo {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	out := make([]blk.DeviceInfo, 0, len(f.byPath))
-	for k := range f.byPath {
-		out = append(out, f.byPath[k])
+	for path := range f.byPath {
+		out = append(out, f.byPath[path])
 	}
 	return out
 }

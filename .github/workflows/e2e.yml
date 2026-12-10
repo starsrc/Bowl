@@ -136,7 +136,7 @@ jobs:
             -e GOWORK=off \
             -e GOPROXY=https://proxy.golang.org,direct \
             bowl-client-test:latest \
-            sh -c 'CGO_ENABLED=0 GOOS=linux go build -o /tmp/bowl ./cmd/bowl && /tmp/bowl version && go test -v -count=1 ./cmd/bowl/... ./internal/cli/... ./internal/rpc/... ./internal/version/... ./internal/hostuds/...'
+            sh -c 'CGO_ENABLED=0 GOOS=linux go build -o /tmp/bowl ./cmd/bowl && /tmp/bowl version && go test -v -count=1 ./cmd/bowl/... ./internal/cli/... ./internal/diffpatch/... ./internal/rpc/... ./internal/version/... ./internal/hostuds/...'
 
       - name: Run Linux FUSE black-box E2E tests in container (test:client:e2e)
         if: matrix.suite == 'test:client:e2e'
@@ -172,7 +172,7 @@ jobs:
             -e CGO_ENABLED=0 \
             -e GOPROXY=https://proxy.golang.org,direct \
             bowl-client-test:latest \
-            go test -v -count=1 ./internal/vfs/...
+            go test -tags=fuse_e2e -v -count=1 ./internal/vfs/...
 
       - name: Run internal/blk io_uring tests in container (test:blk)
         if: matrix.suite == 'test:blk'

@@ -37,7 +37,7 @@
   - `task test:compute:e2e`：运行 `./test/e2e/compute/...` 全栈计算 E2E 测试（默认传递 `-tags=e2e`；部分计算 E2E 测试文件声明了 `//go:build e2e`，本地直接运行 `go test` 时需显式附加 `-tags=e2e`）。
 - **Linux FUSE 测试（Docker 容器内执行）**：
   - `task test:vfs`：在带 `/dev/fuse` 与 `SYS_ADMIN` 权限的测试容器内使用 `-tags=fuse_e2e` 运行 `./internal/vfs/...` 单元测试与真实 Linux `/dev/fuse` 集成测试。
-  - `task test:client`：在 `bowl-client-test` Linux 容器内构建 `GOOS=linux CGO_ENABLED=0` 的 `bowl` 二进制并运行 CLI/RPC/hostuds 单元测试。
+  - `task test:client`：在 `bowl-client-test` Linux 容器内构建 `GOOS=linux CGO_ENABLED=0` 的 `bowl` 二进制并运行 CLI/diffpatch/RPC/hostuds 单元测试。
   - `task test:client:e2e`：在带 `/dev/fuse` 与 `SYS_ADMIN` 权限的测试容器内编译 `bowld`、`bowl`、`bowl-guest` 并运行 `./test/e2e/fuse/...` 黑盒 FUSE 测试。
 - **手写 Go 文件零注释约束**：
   - 所有手写 `.go` 文件禁止包含注释（含行注释、块注释与 `//nolint:` 指令），仅允许位于第 1 列的合法 `//go:` 编译器指令（如 `//go:build`，由 `gocheckcompilerdirectives` 校验）。生成文件（带 `// Code generated ... DO NOT EDIT.` 头）自动跳过。
@@ -55,7 +55,7 @@
   - 隔离容器 E2E 工作流（`.github/workflows/e2e.yml`，在 `push` 到 `main`、`pull_request`、每日定时 `schedule` 与 `workflow_dispatch` 触发，矩阵 `fail-fast: false`）：
     - `E2E (test:e2e)`：对应 `task test:e2e`（`deploy/dev/docker-compose.yaml` 启动 `storage-service`）。
     - `E2E (test:e2e:sync)`：对应 `task test:e2e:sync`（`--profile sync` 启动 MinIO）。
-    - `E2E (test:client)`：对应 `task test:client`（`test/Dockerfile.test` 容器内构建并测试 CLI/RPC/hostuds）。
+    - `E2E (test:client)`：对应 `task test:client`（`test/Dockerfile.test` 容器内构建并测试 CLI/diffpatch/RPC/hostuds）。
     - `E2E (test:client:e2e)`：对应 `task test:client:e2e`（`/dev/fuse` 权限容器内运行 `./test/e2e/fuse/...`）。
     - `E2E (test:vfs)`：对应 `task test:vfs`（`/dev/fuse` 权限容器内运行 `./internal/vfs/...`）。
     - `E2E (test:blk)`：对应 `task test:blk`（`seccomp=unconfined` 容器内运行 `./internal/blk/...`）。

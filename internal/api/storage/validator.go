@@ -7,9 +7,6 @@ import (
 
 	"buf.build/go/protovalidate"
 	"connectrpc.com/connect"
-	"google.golang.org/genproto/googleapis/rpc/errdetails"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
 
@@ -46,10 +43,6 @@ func (e *ValidationError) Domain() string {
 		return e.domain
 	}
 	return ErrorDomain
-}
-
-func (e *ValidationError) GRPCStatus() *status.Status {
-	return buildInvalidArgumentStatus(e.err.Error(), e.reason, e.Domain())
 }
 
 type storageValidator struct {
@@ -102,21 +95,6 @@ func ErrnoReason(err error) (string, bool) {
 		return translateValidationReason(protoValErr), true
 	}
 	return "", false
-}
-
-func buildInvalidArgumentStatus(msg, reason, domain string) *status.Status {
-	if domain == "" {
-		domain = ErrorDomain
-	}
-	st := status.New(codes.InvalidArgument, msg)
-	stWithDetails, detailErr := st.WithDetails(&errdetails.ErrorInfo{
-		Reason: reason,
-		Domain: domain,
-	})
-	if detailErr == nil {
-		return stWithDetails
-	}
-	return st
 }
 
 func translateValidationReason(valErr *protovalidate.ValidationError) string {
@@ -194,7 +172,7 @@ func NewValidationInterceptor(v protovalidate.Validator) connect.UnaryIntercepto
 			if req != nil {
 				if msg, ok := req.Any().(proto.Message); ok {
 					if err := v.Validate(msg); err != nil {
-						return nil, statusToConnectError(ToStatus(err))
+						return nil, toConnectError(err)
 					}
 				}
 			}

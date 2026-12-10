@@ -293,6 +293,8 @@ linters:
               desc: "服务端 internal/api 禁止反向依赖 internal/guestfs"
             - pkg: "github.com/starsrc/bowl/cmd"
               desc: "服务端 internal/api 禁止反向依赖 cmd 入口包"
+            - pkg: "google.golang.org/grpc"
+              desc: "服务端 internal/api 禁止依赖 google.golang.org/grpc，请直接使用 connectrpc.com/connect"
         api_httpauth_leaf:
           files:
             - "**/internal/api/httpauth/**"

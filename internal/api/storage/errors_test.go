@@ -14,89 +14,84 @@ import (
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
 
 	storagev1 "github.com/starsrc/bowl/gen/go/storage/v1"
 	"github.com/starsrc/bowl/internal/disk"
+	"github.com/starsrc/bowl/internal/syncer"
 )
 
-type customGRPCStatusErr struct {
-	st *status.Status
-}
+func TestToConnectError_MapsAllDomainSentinelsAndPreservesDetails(t *testing.T) {
+	require.NoError(t, ToConnectError(nil))
 
-func (e customGRPCStatusErr) Error() string {
-	return e.st.Message()
-}
+	for _, m := range errorMappings {
+		t.Run(m.sentinel.Error(), func(t *testing.T) {
+			wrapped := fmt.Errorf("secret context: %w", m.sentinel)
+			cErr := ToConnectError(wrapped)
+			requireConnectErr(t, cErr, m.code, m.reason)
 
-func (e customGRPCStatusErr) GRPCStatus() *status.Status {
-	return e.st
-}
-
-func TestStatusToConnectError_MapsAll17GRPCCodesAndPreservesDetails(t *testing.T) {
-	require.NoError(t, StatusToConnectError(nil))
-	require.NoError(t, StatusToConnectError(status.New(codes.OK, "ok")))
-
-	cases := []struct {
-		grpcCode    codes.Code
-		connectCode connect.Code
-	}{
-		{grpcCode: codes.Canceled, connectCode: connect.CodeCanceled},
-		{grpcCode: codes.Unknown, connectCode: connect.CodeUnknown},
-		{grpcCode: codes.InvalidArgument, connectCode: connect.CodeInvalidArgument},
-		{grpcCode: codes.DeadlineExceeded, connectCode: connect.CodeDeadlineExceeded},
-		{grpcCode: codes.NotFound, connectCode: connect.CodeNotFound},
-		{grpcCode: codes.AlreadyExists, connectCode: connect.CodeAlreadyExists},
-		{grpcCode: codes.PermissionDenied, connectCode: connect.CodePermissionDenied},
-		{grpcCode: codes.ResourceExhausted, connectCode: connect.CodeResourceExhausted},
-		{grpcCode: codes.FailedPrecondition, connectCode: connect.CodeFailedPrecondition},
-		{grpcCode: codes.Aborted, connectCode: connect.CodeAborted},
-		{grpcCode: codes.OutOfRange, connectCode: connect.CodeOutOfRange},
-		{grpcCode: codes.Unimplemented, connectCode: connect.CodeUnimplemented},
-		{grpcCode: codes.Internal, connectCode: connect.CodeInternal},
-		{grpcCode: codes.Unavailable, connectCode: connect.CodeUnavailable},
-		{grpcCode: codes.DataLoss, connectCode: connect.CodeDataLoss},
-		{grpcCode: codes.Unauthenticated, connectCode: connect.CodeUnauthenticated},
-	}
-
-	for _, tc := range cases {
-		t.Run(tc.grpcCode.String(), func(t *testing.T) {
-			st, err := status.New(tc.grpcCode, "boom").WithDetails(&errdetails.ErrorInfo{
-				Reason: "EBUSY",
-				Domain: ErrorDomain,
-			})
-			require.NoError(t, err)
-
-			cErr := StatusToConnectError(st)
-			requireConnectErr(t, cErr, tc.connectCode, "EBUSY")
+			var got *connect.Error
+			require.ErrorAs(t, cErr, &got)
+			if m.sanitizeMessage {
+				require.Equal(t, m.sentinel.Error(), got.Message())
+			} else {
+				require.Equal(t, wrapped.Error(), got.Message())
+			}
 		})
 	}
 }
 
-func TestExtractErrorInfo_SupportsConnectGRPCChainAndCustomGRPCStatus(t *testing.T) {
+func TestToConnectError_HandlesContextConflictsPassthroughAndUnknown(t *testing.T) {
+	canceledErr := ToConnectError(fmt.Errorf("op: %w", context.Canceled))
+	require.Equal(t, connect.CodeCanceled, connect.CodeOf(canceledErr))
+
+	deadlineErr := ToConnectError(fmt.Errorf("op: %w", context.DeadlineExceeded))
+	require.Equal(t, connect.CodeDeadlineExceeded, connect.CodeOf(deadlineErr))
+
+	mergeConflict := &disk.ErrMergeConflict{
+		Report: disk.MergeConflictReport{
+			TotalConflicts: 1,
+			Conflicts:      []disk.MergeConflict{{Path: []byte("a.txt")}},
+		},
+	}
+	mergeErr := ToConnectError(mergeConflict)
+	requireConnectErr(t, mergeErr, connect.CodeAborted, "ECONFLICT")
+
+	syncConflict := &syncer.SyncConflictError{
+		Conflicts: []syncer.BranchConflict{{Branch: "main"}},
+	}
+	syncErr := ToConnectError(syncConflict)
+	requireConnectErr(t, syncErr, connect.CodeAborted, "ECONFLICT")
+
+	existing := newConnectErrorWithInfo(connect.CodeUnavailable, errors.New("upstream"), "EUNAVAILABLE", ErrorDomain)
+	require.Same(t, existing, ToConnectError(existing))
+
+	unknownErr := ToConnectError(errors.New("unmapped boom"))
+	require.Equal(t, connect.CodeUnknown, connect.CodeOf(unknownErr))
+	require.Nil(t, ExtractErrorInfo(unknownErr))
+}
+
+func TestExtractErrorInfo_ExtractsFromConnectErrorChain(t *testing.T) {
 	require.Nil(t, ExtractErrorInfo(nil))
 	require.Nil(t, ExtractErrorInfo(errors.New("plain")))
 
-	st, err := status.New(codes.NotFound, "missing").WithDetails(&errdetails.ErrorInfo{
+	connectErr := connect.NewError(connect.CodeNotFound, errors.New("missing"))
+	detail, err := connect.NewErrorDetail(&errdetails.ErrorInfo{
 		Reason: "ENOENT",
 		Domain: ErrorDomain,
 	})
 	require.NoError(t, err)
+	connectErr.AddDetail(detail)
 
-	wrappedConnect := fmt.Errorf("wrap connect: %w", StatusToConnectError(st))
+	gotDirect := ExtractErrorInfo(connectErr)
+	require.NotNil(t, gotDirect)
+	require.Equal(t, "ENOENT", gotDirect.GetReason())
+	require.Equal(t, ErrorDomain, gotDirect.GetDomain())
+
+	wrappedConnect := fmt.Errorf("wrap connect: %w", connectErr)
 	gotConnect := ExtractErrorInfo(wrappedConnect)
 	require.NotNil(t, gotConnect)
 	require.Equal(t, "ENOENT", gotConnect.GetReason())
-
-	wrappedGRPC := fmt.Errorf("wrap grpc: %w", st.Err())
-	gotGRPC := ExtractErrorInfo(wrappedGRPC)
-	require.NotNil(t, gotGRPC)
-	require.Equal(t, "ENOENT", gotGRPC.GetReason())
-
-	customWrapped := fmt.Errorf("wrap custom: %w", customGRPCStatusErr{st: st})
-	gotCustom := ExtractErrorInfo(customWrapped)
-	require.NotNil(t, gotCustom)
-	require.Equal(t, "ENOENT", gotCustom.GetReason())
+	require.Equal(t, ErrorDomain, gotConnect.GetDomain())
 }
 
 func TestErrorReasonInterceptor_RecordsSpanAttributeAndInjectsTraceparent(t *testing.T) {
@@ -110,15 +105,9 @@ func TestErrorReasonInterceptor_RecordsSpanAttributeAndInjectsTraceparent(t *tes
 	otel.SetTracerProvider(tp)
 	otel.SetTextMapPropagator(propagation.TraceContext{})
 
-	st, err := status.New(codes.FailedPrecondition, "stale").WithDetails(&errdetails.ErrorInfo{
-		Reason: "EBUSY",
-		Domain: ErrorDomain,
-	})
-	require.NoError(t, err)
-
 	ctx, span := tp.Tracer("test").Start(context.Background(), "test-rpc")
 	wrapped := (errorReasonInterceptor{}).WrapUnary(func(_ context.Context, _ connect.AnyRequest) (connect.AnyResponse, error) {
-		return nil, StatusToConnectError(st)
+		return nil, ToConnectError(disk.ErrStaleEpoch)
 	})
 	_, callErr := wrapped(ctx, connect.NewRequest(&storagev1.GetDiskRequest{}))
 	span.End()

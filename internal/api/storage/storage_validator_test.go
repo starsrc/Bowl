@@ -8,10 +8,8 @@ import (
 	"testing"
 
 	"buf.build/go/protovalidate"
+	"connectrpc.com/connect"
 	"github.com/stretchr/testify/require"
-	"google.golang.org/genproto/googleapis/rpc/errdetails"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
@@ -31,14 +29,14 @@ const (
 	testMaxReadWrite   = 4 << 20
 )
 
-func requireValidationErrorInfo(t *testing.T, st *status.Status, wantReason string) {
+func requireValidationConnectError(t *testing.T, err error, wantReason string) {
 	t.Helper()
-	require.NotNil(t, st, "gRPC status must not be nil")
-	require.Equal(t, codes.InvalidArgument, st.Code(), "gRPC code want=%s, got=%s", codes.InvalidArgument, st.Code())
-	details := st.Details()
-	require.Len(t, details, 1, "ErrorInfo details len want=1, got=%d", len(details))
-	info, ok := details[0].(*errdetails.ErrorInfo)
-	require.True(t, ok, "detail type want=*errdetails.ErrorInfo, got=%T", details[0])
+	require.Error(t, err, "connect error must not be nil")
+	var cErr *connect.Error
+	require.ErrorAs(t, err, &cErr, "error type want=*connect.Error, got=%T", err)
+	require.Equal(t, connect.CodeInvalidArgument, cErr.Code(), "connect code want=%s, got=%s", connect.CodeInvalidArgument, cErr.Code())
+	info := storage.ExtractErrorInfo(cErr)
+	require.NotNil(t, info, "missing ErrorInfo detail for err=%v", err)
 	require.Equal(t, storage.ErrorDomain, info.GetDomain(), "ErrorInfo.Domain want=%s, got=%s", storage.ErrorDomain, info.GetDomain())
 	require.Equal(t, wantReason, info.GetReason(), "ErrorInfo.Reason want=%s, got=%s", wantReason, info.GetReason())
 }
@@ -63,18 +61,7 @@ func assertValidationReason(t *testing.T, err error, wantReason string) {
 	require.True(t, ok, "storage.ErrnoReason must recognize validation error: %v", err)
 	require.Equal(t, wantReason, reason, "ErrnoReason want=%s, got=%s", wantReason, reason)
 
-	requireValidationErrorInfo(t, storage.ToStatus(err), wantReason)
-
-	grpcStatus, ok := status.FromError(err)
-	require.True(t, ok, "validation error must implement GRPCStatus(): %v", err)
-	requireValidationErrorInfo(t, grpcStatus, wantReason)
-
-	connectErr := storage.ToConnectError(err)
-	require.Error(t, connectErr)
-	info := storage.ExtractErrorInfo(connectErr)
-	require.NotNil(t, info)
-	require.Equal(t, wantReason, info.GetReason())
-	require.Equal(t, storage.ErrorDomain, info.GetDomain())
+	requireValidationConnectError(t, storage.ToConnectError(err), wantReason)
 }
 
 func TestStorageValidator_GivenValidExtremeRequests_WhenValidated_ThenSucceeds(t *testing.T) {
@@ -406,14 +393,14 @@ func TestStorageValidator_GivenExternalProtovalidateError_WhenTranslated_ThenMap
 		MaxBytes: 1024,
 	})
 	require.Error(t, rawErr)
-	requireValidationErrorInfo(t, storage.ToStatus(rawErr), storage.ReasonNameTooLong)
+	requireValidationConnectError(t, storage.ToConnectError(rawErr), storage.ReasonNameTooLong)
 
 	rawReason, ok := storage.ErrnoReason(rawErr)
 	require.True(t, ok)
 	require.Equal(t, storage.ReasonNameTooLong, rawReason)
 
 	wrappedRaw := fmt.Errorf("wrap: %w", rawErr)
-	requireValidationErrorInfo(t, storage.ToStatus(wrappedRaw), storage.ReasonNameTooLong)
+	requireValidationConnectError(t, storage.ToConnectError(wrappedRaw), storage.ReasonNameTooLong)
 }
 
 func TestStorageValidator_GivenNilOrNonValidationError_WhenTranslated_ThenReturnsEmptyOrUnknown(t *testing.T) {
@@ -421,12 +408,11 @@ func TestStorageValidator_GivenNilOrNonValidationError_WhenTranslated_ThenReturn
 	plainReason, ok := storage.ErrnoReason(plainErr)
 	require.False(t, ok)
 	require.Empty(t, plainReason)
-	unknownStatus := storage.ToStatus(plainErr)
-	require.Equal(t, codes.Unknown, unknownStatus.Code(), "non-validation error code want=%s, got=%s", codes.Unknown, unknownStatus.Code())
+	unknownErr := storage.ToConnectError(plainErr)
+	require.Equal(t, connect.CodeUnknown, connect.CodeOf(unknownErr), "non-validation error code want=%s, got=%s", connect.CodeUnknown, connect.CodeOf(unknownErr))
 
 	nilReason, ok := storage.ErrnoReason(nil)
 	require.False(t, ok)
 	require.Empty(t, nilReason)
-	require.Nil(t, storage.ToStatus(nil))
 	require.NoError(t, storage.ToConnectError(nil))
 }

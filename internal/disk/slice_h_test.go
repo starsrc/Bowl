@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cockroachdb/pebble/v2"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 )
@@ -1040,4 +1041,106 @@ func TestSliceH_ReadInto_And_ReadCommitNode_RegularSymlinkDir(t *testing.T) {
 
 	_, err = disk.ReadCommitNode(ctx, cmt.ID, RootIno, 0, 64)
 	require.ErrorIs(t, err, ErrIsDir)
+}
+
+func TestSliceH_ReadDirPage_And_ReadDirPlus_EdgeCases(t *testing.T) {
+	ctx := context.Background()
+	disk, err := openTestDisk(testDiskOptions{
+		Dir:       t.TempDir(),
+		DiskID:    "slice-h-readdir-edge",
+		BlockSize: 4096,
+	})
+	require.NoError(t, err)
+	defer func() { require.NoError(t, disk.Close()) }()
+
+	sub, err := disk.Mkdir(ctx, DefaultBranchName, RootIno, "sub", 0o755, 0, 0)
+	require.NoError(t, err)
+	_, err = disk.Create(ctx, DefaultBranchName, sub.Ino, "a.txt", 0o644, 0, 0)
+	require.NoError(t, err)
+	fB, err := disk.Create(ctx, DefaultBranchName, sub.Ino, "b.txt", 0o644, 0, 0)
+	require.NoError(t, err)
+	fC, err := disk.Create(ctx, DefaultBranchName, sub.Ino, "c.txt", 0o644, 0, 0)
+	require.NoError(t, err)
+	fD, err := disk.Create(ctx, DefaultBranchName, sub.Ino, "d.txt", 0o644, 0, 0)
+	require.NoError(t, err)
+
+	bm, err := readBranchMeta(disk.db, disk.keys, DefaultBranchName)
+	require.NoError(t, err)
+
+	fB.Nlink = 0
+	fBRaw, err := EncodeInode(fB)
+	require.NoError(t, err)
+	require.NoError(t, disk.db.Set(disk.keys.LayerInodeKey(bm.WorkDeltaID, fB.Ino), EncodeLiveEnvelope(fBRaw), pebble.Sync))
+	require.NoError(t, disk.db.Set(disk.keys.LayerInodeKey(bm.WorkDeltaID, fC.Ino), EncodeTombstone(), pebble.Sync))
+
+	plus, err := disk.ReadDirPlus(ctx, DefaultBranchName, sub.Ino, 2, 10)
+	require.NoError(t, err)
+	require.Len(t, plus, 2)
+	require.Equal(t, "a.txt", plus[0].Name)
+	require.Equal(t, uint64(3), plus[0].NextOffset)
+	require.Equal(t, "d.txt", plus[1].Name)
+	require.Equal(t, fD.Ino, plus[1].Inode.Ino)
+	require.Equal(t, uint64(6), plus[1].NextOffset)
+
+	page, err := disk.ReadDirPage(ctx, DefaultBranchName, sub.Ino, 2, 10)
+	require.NoError(t, err)
+	require.Len(t, page, 4)
+	require.Equal(t, uint64(6), page[3].NextOffset)
+
+	orphanParentDir, err := disk.Mkdir(ctx, DefaultBranchName, RootIno, "orphan-parent", 0o755, 0, 0)
+	require.NoError(t, err)
+	orphanParentDir.ParentIno = 999999
+	orphanParentRaw, err := EncodeInode(orphanParentDir)
+	require.NoError(t, err)
+	require.NoError(t, disk.db.Set(disk.keys.LayerInodeKey(bm.WorkDeltaID, orphanParentDir.Ino), EncodeLiveEnvelope(orphanParentRaw), pebble.Sync))
+
+	pageDotDot, err := disk.ReadDirPage(ctx, DefaultBranchName, orphanParentDir.Ino, 0, 2)
+	require.NoError(t, err)
+	require.Len(t, pageDotDot, 2)
+	require.Equal(t, "..", pageDotDot[1].Name)
+	require.Equal(t, orphanParentDir.Ino, pageDotDot[1].Ino)
+	require.Equal(t, orphanParentDir.Mode, pageDotDot[1].Mode)
+	require.Equal(t, uint64(2), pageDotDot[1].NextOffset)
+
+	plusDotDot, err := disk.ReadDirPlus(ctx, DefaultBranchName, orphanParentDir.Ino, 0, 2)
+	require.NoError(t, err)
+	require.Len(t, plusDotDot, 2)
+	require.Equal(t, "..", plusDotDot[1].Name)
+	require.Equal(t, orphanParentDir.Ino, plusDotDot[1].Ino)
+	require.Equal(t, orphanParentDir.Ino, plusDotDot[1].Inode.Ino)
+	require.Equal(t, uint64(2), plusDotDot[1].NextOffset)
+
+	unlinkedDir, err := disk.Mkdir(ctx, DefaultBranchName, RootIno, "unlinked-dir", 0o755, 0, 0)
+	require.NoError(t, err)
+	unlinkedDir.Nlink = 0
+	unlinkedDirRaw, err := EncodeInode(unlinkedDir)
+	require.NoError(t, err)
+	require.NoError(t, disk.db.Set(disk.keys.LayerInodeKey(bm.WorkDeltaID, unlinkedDir.Ino), EncodeLiveEnvelope(unlinkedDirRaw), pebble.Sync))
+
+	emptyPage, err := disk.ReadDirPage(ctx, DefaultBranchName, unlinkedDir.Ino, 0, 10)
+	require.NoError(t, err)
+	require.NotNil(t, emptyPage)
+	require.Empty(t, emptyPage)
+
+	emptyPlus, err := disk.ReadDirPlus(ctx, DefaultBranchName, unlinkedDir.Ino, 0, 10)
+	require.NoError(t, err)
+	require.NotNil(t, emptyPlus)
+	require.Empty(t, emptyPlus)
+}
+
+func TestSliceH_ReadNode_ClosedGuardPrecedence(t *testing.T) {
+	ctx := context.Background()
+	disk, err := openTestDisk(testDiskOptions{
+		Dir:       t.TempDir(),
+		DiskID:    "slice-h-readnode-closed",
+		BlockSize: 4096,
+	})
+	require.NoError(t, err)
+	require.NoError(t, disk.Close())
+
+	_, err = disk.ReadCommitNode(ctx, uuid.Nil, 0, -1, -1)
+	require.ErrorIs(t, err, ErrClosed)
+
+	_, err = disk.ReadBranchNode(ctx, "", 0, -1, -1)
+	require.ErrorIs(t, err, ErrClosed)
 }

@@ -65,9 +65,7 @@ type Device struct {
 	renewCancel context.CancelFunc
 	renewDone   chan struct{}
 
-	fenced    atomic.Bool
-	fenceOnce sync.Once
-	fenceErr  atomic.Pointer[error]
+	fenced atomic.Bool
 
 	asyncDetachOnce sync.Once
 	detachMu        sync.Mutex
@@ -98,25 +96,12 @@ func (d *Device) Fenced() bool {
 	return d.fenced.Load()
 }
 
-func (d *Device) FenceErr() error {
-	if p := d.fenceErr.Load(); p != nil {
-		return *p
-	}
-	return nil
-}
-
 func (d *Device) Wait() <-chan struct{} {
 	return d.detachedCh
 }
 
-func (d *Device) Fence(err error) {
-	if err == nil {
-		err = ErrFenced
-	}
+func (d *Device) Fence(_ error) {
 	d.fenced.Store(true)
-	d.fenceOnce.Do(func() {
-		d.fenceErr.Store(&err)
-	})
 	d.triggerAsyncFenceDetach()
 }
 
@@ -274,10 +259,6 @@ func (d *Device) Detach(ctx context.Context, force bool) error {
 
 	if force {
 		d.fenced.Store(true)
-		d.fenceOnce.Do(func() {
-			err := ErrDetached
-			d.fenceErr.Store(&err)
-		})
 	}
 
 	d.handleMu.Lock()

@@ -21,7 +21,6 @@ const (
 )
 
 type Client struct {
-	socketPath string
 	transport  *http.Transport
 	httpClient *http.Client
 }
@@ -44,14 +43,9 @@ func NewClient(socketPath string) *Client {
 		},
 	}
 	return &Client{
-		socketPath: socketPath,
 		transport:  transport,
 		httpClient: &http.Client{Transport: transport},
 	}
-}
-
-func (c *Client) SocketPath() string {
-	return c.socketPath
 }
 
 func (c *Client) CloseIdleConnections() {

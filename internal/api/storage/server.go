@@ -41,16 +41,8 @@ type Server struct {
 	metaCfg     config.MetaConfig
 	config      config.ServerConfig
 	logger      *slog.Logger
-	httpMetrics *HTTPMetrics
 	httpServer  *http.Server
 	adminServer *http.Server
-}
-
-func (s *Server) HTTPMetrics() *HTTPMetrics {
-	if s == nil {
-		return nil
-	}
-	return s.httpMetrics
 }
 
 func (s *Server) Handler() http.Handler {
@@ -73,27 +65,6 @@ func (s *Server) AdminHandler() http.Handler {
 
 func (s *Server) AdminHTTPServer() *http.Server {
 	return s.adminServer
-}
-
-func (s *Server) Node() *disk.NodeStore {
-	return s.node
-}
-
-func (s *Server) Addr() string {
-	if s.httpServer != nil {
-		return s.httpServer.Addr
-	}
-	return s.config.Addr()
-}
-
-func (s *Server) AdminAddr() string {
-	if s.adminServer != nil {
-		return s.adminServer.Addr
-	}
-	if s.config.InternalServerPort > 0 {
-		return s.config.InternalAddr()
-	}
-	return ""
 }
 
 func (s *Server) entryTimeoutForMode(mode uint32) float64 {
@@ -299,7 +270,6 @@ func New(p Params) (*Server, error) {
 		metaCfg:     metaCfg,
 		config:      p.Config,
 		logger:      logger,
-		httpMetrics: httpMetrics,
 	}
 
 	mux := http.NewServeMux()

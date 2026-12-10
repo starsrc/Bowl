@@ -23,11 +23,10 @@ const (
 )
 
 type ramGrant struct {
-	endpoint   string
-	token      string
-	diskID     uuid.UUID
-	branch     string
-	mountPoint string
+	endpoint string
+	token    string
+	diskID   uuid.UUID
+	branch   string
 }
 
 type WorkspaceManager struct {
@@ -62,12 +61,6 @@ func (m *WorkspaceManager) IsMounted() bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.mounted
-}
-
-func (m *WorkspaceManager) MountPoint() string {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.grant.mountPoint
 }
 
 func (m *WorkspaceManager) sessionController() guestfs.SessionController {
@@ -114,11 +107,10 @@ func (m *WorkspaceManager) Mount(ctx context.Context, req guestproto.MountWorksp
 	m.done = done
 	m.controller = nil
 	m.grant = ramGrant{
-		endpoint:   endpoint,
-		token:      req.Token,
-		diskID:     diskID,
-		branch:     branch,
-		mountPoint: mountPoint,
+		endpoint: endpoint,
+		token:    req.Token,
+		diskID:   diskID,
+		branch:   branch,
 	}
 	m.mu.Unlock()
 
@@ -263,14 +255,6 @@ func (m *WorkspaceManager) Rebind(ctx context.Context, req guestfs.RebindRequest
 	}
 	m.mu.Unlock()
 	return res, nil
-}
-
-func (m *WorkspaceManager) OpenInodes() []uint64 {
-	ctrl := m.sessionController()
-	if ctrl == nil {
-		return nil
-	}
-	return ctrl.OpenInodes()
 }
 
 func (m *WorkspaceManager) Unmount(ctx context.Context) error {

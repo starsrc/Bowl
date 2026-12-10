@@ -161,10 +161,3 @@ func (t *RegionTable) HostAddrForFileOffset(fileOffset uint64) (hostAddr, pageSi
 	}
 	return region.BaseHostVirtAddr + delta, pageSize, true
 }
-
-func (t *RegionTable) Regions() []MemoryRegion {
-	if t == nil {
-		return nil
-	}
-	return slices.Clone(t.byHostAddr)
-}

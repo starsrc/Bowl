@@ -14,7 +14,6 @@ type netnsTask struct {
 }
 
 type NetNSWorker struct {
-	name      string
 	tasks     chan netnsTask
 	stopCh    chan struct{}
 	exitedCh  chan struct{}
@@ -38,7 +37,6 @@ func NewNetNSWorkerWithInit(name string, initFn func() error) (*NetNSWorker, err
 	}
 
 	w := &NetNSWorker{
-		name:     trimmed,
 		tasks:    make(chan netnsTask),
 		stopCh:   make(chan struct{}),
 		exitedCh: make(chan struct{}),
@@ -72,10 +70,6 @@ func NewNetNSWorkerWithInit(name string, initFn func() error) (*NetNSWorker, err
 		return nil, err
 	}
 	return w, nil
-}
-
-func (w *NetNSWorker) Name() string {
-	return w.name
 }
 
 func (w *NetNSWorker) Do(ctx context.Context, fn func() error) error {

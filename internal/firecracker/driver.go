@@ -278,10 +278,6 @@ func NewDriver(opts DriverOptions) *Driver {
 	}
 }
 
-func (d *Driver) Preflight(ctx context.Context, req PreflightRequest) (PreflightReport, error) {
-	return RunPreflight(ctx, req, d.probe)
-}
-
 func (d *Driver) cachedPreflight(ctx context.Context, req PreflightRequest) (PreflightReport, error) {
 	key := preflightCacheKey{
 		firecrackerBin:    filepath.Clean(strings.TrimSpace(req.FirecrackerBin)),
@@ -869,15 +865,13 @@ type VM struct {
 	stopped bool
 }
 
-func (v *VM) ID() string                    { return v.id }
-func (v *VM) PID() int                      { return v.proc.pid() }
-func (v *VM) Layout() ChrootLayout          { return v.layout }
-func (v *VM) VsockUDSPath() string          { return v.layout.HostVsockUDSPath }
-func (v *VM) VsockPortPath(p uint32) string { return VsockHostPortPath(v.layout.HostVsockUDSPath, p) }
+func (v *VM) ID() string           { return v.id }
+func (v *VM) PID() int             { return v.proc.pid() }
+func (v *VM) Layout() ChrootLayout { return v.layout }
+func (v *VM) VsockUDSPath() string { return v.layout.HostVsockUDSPath }
 func (v *VM) VsockControlPortPath() string {
 	return VsockGuestControlPortPath(v.layout.HostVsockUDSPath)
 }
-func (v *VM) Client() *Client             { return v.client }
 func (v *VM) ResolvedCPUTemplate() string { return v.resolvedCPUTemplate }
 func (v *VM) BaseMountMode() string       { return v.mountMode }
 

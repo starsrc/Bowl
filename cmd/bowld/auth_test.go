@@ -132,7 +132,6 @@ func makeBowldTestConfig(t *testing.T, pubPort, adminPort int, auth config.AuthC
 		EnvConfig: obsCfg,
 		Auth:      auth,
 		Meta: config.MetaConfig{
-			AtimeModeVal:              config.DefaultAtimeMode,
 			EntryTimeoutSecondsVal:    config.DefaultEntryTimeoutSeconds,
 			AttrTimeoutSecondsVal:     config.DefaultAttrTimeoutSeconds,
 			DirEntryTimeoutSecondsVal: config.DefaultDirEntryTimeoutSeconds,

@@ -50,11 +50,6 @@ func (c *ServerConfig) ApplyDefaultPort(defaultPort int) {
 	}
 }
 
-func (c ServerConfig) WithDefaultPort(defaultPort int) ServerConfig {
-	c.ApplyDefaultPort(defaultPort)
-	return c
-}
-
 func (c ServerConfig) ReadHeaderTimeout() time.Duration {
 	if c.ServerReadHeaderTimeout <= 0 {
 		return 10 * time.Second
@@ -78,17 +73,6 @@ func (c ServerConfig) ReadMaxBytes() int64 {
 		return 128 << 10
 	}
 	return c.ServerReadMaxBytes
-}
-
-func (c ServerConfig) Validate() error {
-	return c.ValidateSinglePort()
-}
-
-func (c ServerConfig) ValidateSinglePort() error {
-	if c.ServerPort < 1 || c.ServerPort > 65535 {
-		return fmt.Errorf("invalid SERVER_PORT %d: must be between 1 and 65535", c.ServerPort)
-	}
-	return nil
 }
 
 func isHostConflict(h1, h2 string) bool {

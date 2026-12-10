@@ -282,7 +282,6 @@ func TestRunWithConfig_GivenUnwritableDataDir_WhenBootstrapping_ThenFailsFast(t 
 			AllowInsecureLoopbackDevVal: true,
 		},
 		Meta: config.MetaConfig{
-			AtimeModeVal:              config.DefaultAtimeMode,
 			EntryTimeoutSecondsVal:    config.DefaultEntryTimeoutSeconds,
 			AttrTimeoutSecondsVal:     config.DefaultAttrTimeoutSeconds,
 			DirEntryTimeoutSecondsVal: config.DefaultDirEntryTimeoutSeconds,
@@ -325,7 +324,6 @@ func TestRunWithConfig_GivenValidConfig_WhenRunning_ThenServesReadyzAndStopsClea
 			AllowInsecureLoopbackDevVal: true,
 		},
 		Meta: config.MetaConfig{
-			AtimeModeVal:              config.DefaultAtimeMode,
 			EntryTimeoutSecondsVal:    config.DefaultEntryTimeoutSeconds,
 			AttrTimeoutSecondsVal:     config.DefaultAttrTimeoutSeconds,
 			DirEntryTimeoutSecondsVal: config.DefaultDirEntryTimeoutSeconds,
@@ -414,7 +412,6 @@ func TestRunWithConfig_GivenS3Config_WhenShutdownOccursDuringSync_ThenCancelsBas
 			AllowInsecureLoopbackDevVal: true,
 		},
 		Meta: config.MetaConfig{
-			AtimeModeVal:              config.DefaultAtimeMode,
 			EntryTimeoutSecondsVal:    config.DefaultEntryTimeoutSeconds,
 			AttrTimeoutSecondsVal:     config.DefaultAttrTimeoutSeconds,
 			DirEntryTimeoutSecondsVal: config.DefaultDirEntryTimeoutSeconds,
@@ -540,7 +537,6 @@ func TestRunWithConfig_GivenHostMountSocket_WhenRunning_ThenServesUDS0600AndNeve
 			AllowInsecureLoopbackDevVal: true,
 		},
 		Meta: config.MetaConfig{
-			AtimeModeVal:              config.DefaultAtimeMode,
 			EntryTimeoutSecondsVal:    config.DefaultEntryTimeoutSeconds,
 			AttrTimeoutSecondsVal:     config.DefaultAttrTimeoutSeconds,
 			DirEntryTimeoutSecondsVal: config.DefaultDirEntryTimeoutSeconds,
@@ -626,7 +622,6 @@ func TestRunWithConfig_GivenHostMountSocket_WhenShutdownOccurs_ThenClosesUDSAndD
 			AllowInsecureLoopbackDevVal: true,
 		},
 		Meta: config.MetaConfig{
-			AtimeModeVal:              config.DefaultAtimeMode,
 			EntryTimeoutSecondsVal:    config.DefaultEntryTimeoutSeconds,
 			AttrTimeoutSecondsVal:     config.DefaultAttrTimeoutSeconds,
 			DirEntryTimeoutSecondsVal: config.DefaultDirEntryTimeoutSeconds,
@@ -730,7 +725,6 @@ func TestStep32_RunWithConfig_GivenWorkspaceServer_WhenShutdownOccurs_ThenDrains
 			AllowInsecureLoopbackDevVal: true,
 		},
 		Meta: config.MetaConfig{
-			AtimeModeVal:              config.DefaultAtimeMode,
 			EntryTimeoutSecondsVal:    config.DefaultEntryTimeoutSeconds,
 			AttrTimeoutSecondsVal:     config.DefaultAttrTimeoutSeconds,
 			DirEntryTimeoutSecondsVal: config.DefaultDirEntryTimeoutSeconds,
@@ -889,7 +883,6 @@ func TestStep43_RunWithConfig_GivenHostMountSocket_WhenShutdownOccurs_ThenDrains
 			AllowInsecureLoopbackDevVal: true,
 		},
 		Meta: config.MetaConfig{
-			AtimeModeVal:              config.DefaultAtimeMode,
 			EntryTimeoutSecondsVal:    config.DefaultEntryTimeoutSeconds,
 			AttrTimeoutSecondsVal:     config.DefaultAttrTimeoutSeconds,
 			DirEntryTimeoutSecondsVal: config.DefaultDirEntryTimeoutSeconds,
@@ -1014,7 +1007,6 @@ func TestC2Step11And12_RunWithConfig_WiresAllowOtherGateAndWschanGrantV2Hardenin
 			AllowInsecureLoopbackDevVal: true,
 		},
 		Meta: config.MetaConfig{
-			AtimeModeVal:              config.DefaultAtimeMode,
 			EntryTimeoutSecondsVal:    config.DefaultEntryTimeoutSeconds,
 			AttrTimeoutSecondsVal:     config.DefaultAttrTimeoutSeconds,
 			DirEntryTimeoutSecondsVal: config.DefaultDirEntryTimeoutSeconds,

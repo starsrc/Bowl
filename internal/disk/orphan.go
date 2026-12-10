@@ -285,7 +285,7 @@ func (d *DiskStore) PurgeOrphanInode(ctx context.Context, branch string, ino uin
 		if !hasOrphan {
 			return nil
 		}
-		hasActiveRO, roErr := hasActiveROMountOnReader(batch, dk, bm.Name, d.now().UnixNano())
+		hasActiveRO, roErr := hasActiveMountOnReader(batch, dk, bm.Name, d.now().UnixNano(), activeMountROOnly)
 		if roErr != nil {
 			return roErr
 		}

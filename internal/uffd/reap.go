@@ -121,13 +121,6 @@ func (r *REAPRecorder) Bytes() uint64 {
 	return uint64(len(r.offsets)) * r.pageSize
 }
 
-func (r *REAPRecorder) PageSize() uint64 {
-	if r == nil {
-		return DefaultPageSize
-	}
-	return r.pageSize
-}
-
 func (r *REAPRecorder) WriteTo(w io.Writer) (int64, error) {
 	if r == nil {
 		return 0, fmt.Errorf("%w: nil reap recorder", ErrInvalidREAPFile)

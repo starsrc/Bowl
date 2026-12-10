@@ -528,10 +528,6 @@ func (m *Manager) List() []MountInfo {
 	return out
 }
 
-func (m *Manager) Unmount(ctx context.Context, mountPoint string) error {
-	return m.UnmountWithForce(ctx, mountPoint, false)
-}
-
 func (m *Manager) UnmountWithForce(ctx context.Context, mountPoint string, force bool) error {
 	mnt, ok := m.Get(mountPoint)
 	if !ok {

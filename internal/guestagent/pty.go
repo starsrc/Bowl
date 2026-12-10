@@ -71,9 +71,3 @@ func (r *RingBuffer) Bytes() []byte {
 	copy(out, r.data)
 	return out
 }
-
-func (r *RingBuffer) Len() int {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return len(r.data)
-}

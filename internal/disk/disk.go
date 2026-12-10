@@ -333,10 +333,6 @@ func (d *DiskStore) MaxInodes() uint64 {
 	return DeriveMaxInodes(meta.MaxBytes)
 }
 
-func (d *DiskStore) SetMaxInodes(limit uint64) {
-	d.maxInodesOverride.Store(limit)
-}
-
 func (d *DiskStore) PackPhysicalBytes() uint64 {
 	if d.packs == nil {
 		return 0
@@ -703,10 +699,6 @@ func (d *DiskStore) DiskMeta() DiskMeta {
 	d.metaMu.RLock()
 	defer d.metaMu.RUnlock()
 	return d.meta
-}
-
-func (d *DiskStore) DiskID() uuid.UUID {
-	return d.diskID
 }
 
 func (d *DiskStore) StagingDir() string {

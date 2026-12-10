@@ -50,8 +50,6 @@ func NewClient(controlConn, dataConn net.Conn, opts ClientOptions) *Client {
 
 func (c *Client) MaxConcurrentProcWaits() int { return c.maxProcWaits }
 
-func (c *Client) Data() *DataMux { return c.data }
-
 func (c *Client) OpenDataStream(streamID uint64) *Stream {
 	return c.data.OpenStream(streamID)
 }

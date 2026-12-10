@@ -56,17 +56,6 @@ func (m *MemObjectStore) PermanentDeleteViolations() int64 {
 	return m.permanentDeleteViolations.Load()
 }
 
-func (m *MemObjectStore) Keys() []string {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	out := make([]string, 0, len(m.objects))
-	for k := range m.objects {
-		out = append(out, k)
-	}
-	slices.Sort(out)
-	return out
-}
-
 func (m *MemObjectStore) HasKey(key string) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()

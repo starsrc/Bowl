@@ -115,10 +115,6 @@ func openSharedPackPool(dir string, catalog sharedPackCatalog, maxOpenReadPacks 
 	return p, nil
 }
 
-func (p *SharedPackPool) Dir() string {
-	return p.dir
-}
-
 func (p *SharedPackPool) packPath(packID uuid.UUID) string {
 	return packFilePath(p.dir, packID)
 }

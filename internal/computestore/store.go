@@ -916,16 +916,22 @@ func (s *Store) List(ctx context.Context) ([]SandboxRecord, error) {
 	return out, nil
 }
 
-func (s *Store) loadAllLocked() error {
-	iter, err := s.db.NewIter(&pebble.IterOptions{
-		LowerBound: instanceKeyPrefix,
-		UpperBound: prefixUpperBound(instanceKeyPrefix),
+func scanJSONRecords[K any, V any](
+	db *pebble.DB,
+	prefix []byte,
+	recordLabel string,
+	decodeKey func([]byte) (K, error),
+	onRecord func(K, V),
+) error {
+	iter, err := db.NewIter(&pebble.IterOptions{
+		LowerBound: prefix,
+		UpperBound: prefixUpperBound(prefix),
 	})
 	if err != nil {
 		return err
 	}
 	for iter.First(); iter.Valid(); iter.Next() {
-		uid, keyErr := decodeInstanceKey(iter.Key())
+		key, keyErr := decodeKey(iter.Key())
 		if keyErr != nil {
 			_ = iter.Close()
 			return keyErr
@@ -935,11 +941,18 @@ func (s *Store) loadAllLocked() error {
 			_ = iter.Close()
 			return valErr
 		}
-		var rec SandboxRecord
+		var rec V
 		if decErr := json.Unmarshal(val, &rec); decErr != nil {
 			_ = iter.Close()
-			return fmt.Errorf("decode record %s: %w", uid, decErr)
+			return fmt.Errorf("decode %s %v: %w", recordLabel, key, decErr)
 		}
+		onRecord(key, rec)
+	}
+	return iter.Close()
+}
+
+func (s *Store) loadAllLocked() error {
+	if err := scanJSONRecords(s.db, instanceKeyPrefix, "record", decodeInstanceKey, func(uid uuid.UUID, rec SandboxRecord) {
 		if rec.SandboxInstanceUID == uuid.Nil {
 			rec.SandboxInstanceUID = uid
 		}
@@ -957,9 +970,8 @@ func (s *Store) loadAllLocked() error {
 				s.hibernatedBySandboxID[rec.SandboxID] = rec.SandboxInstanceUID
 			}
 		}
-	}
-	if closeErr := iter.Close(); closeErr != nil {
-		return closeErr
+	}); err != nil {
+		return err
 	}
 	if err := s.loadAllSnapshotsLocked(); err != nil {
 		return err

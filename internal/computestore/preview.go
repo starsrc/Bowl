@@ -261,35 +261,12 @@ func (s *Store) DeletePreviewRoutesBySandbox(ctx context.Context, sandboxID stri
 }
 
 func (s *Store) loadAllPreviewRoutesLocked() error {
-	iter, err := s.db.NewIter(&pebble.IterOptions{
-		LowerBound: previewKeyPrefix,
-		UpperBound: prefixUpperBound(previewKeyPrefix),
-	})
-	if err != nil {
-		return err
-	}
-	for iter.First(); iter.Valid(); iter.Next() {
-		id, keyErr := decodePreviewKey(iter.Key())
-		if keyErr != nil {
-			_ = iter.Close()
-			return keyErr
-		}
-		val, valErr := iter.ValueAndErr()
-		if valErr != nil {
-			_ = iter.Close()
-			return valErr
-		}
-		var rec PreviewRouteRecord
-		if decErr := json.Unmarshal(val, &rec); decErr != nil {
-			_ = iter.Close()
-			return fmt.Errorf("decode preview route %s: %w", id, decErr)
-		}
+	return scanJSONRecords(s.db, previewKeyPrefix, "preview route", decodePreviewKey, func(id string, rec PreviewRouteRecord) {
 		if rec.PreviewID == "" {
 			rec.PreviewID = id
 		}
 		s.previewRoutes[rec.PreviewID] = rec
-	}
-	return iter.Close()
+	})
 }
 
 func (s *Store) putPreviewRouteSyncLocked(rec PreviewRouteRecord) error {

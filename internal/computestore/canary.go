@@ -191,35 +191,12 @@ func (s *Store) ListCanaryIncidents(ctx context.Context, sandboxID string) ([]Ca
 }
 
 func (s *Store) loadAllCanaryIncidentsLocked() error {
-	iter, err := s.db.NewIter(&pebble.IterOptions{
-		LowerBound: canaryKeyPrefix,
-		UpperBound: prefixUpperBound(canaryKeyPrefix),
-	})
-	if err != nil {
-		return err
-	}
-	for iter.First(); iter.Valid(); iter.Next() {
-		id, keyErr := decodeCanaryKey(iter.Key())
-		if keyErr != nil {
-			_ = iter.Close()
-			return keyErr
-		}
-		val, valErr := iter.ValueAndErr()
-		if valErr != nil {
-			_ = iter.Close()
-			return valErr
-		}
-		var rec CanaryIncidentRecord
-		if decErr := json.Unmarshal(val, &rec); decErr != nil {
-			_ = iter.Close()
-			return fmt.Errorf("decode canary incident %s: %w", id, decErr)
-		}
+	return scanJSONRecords(s.db, canaryKeyPrefix, "canary incident", decodeCanaryKey, func(id string, rec CanaryIncidentRecord) {
 		if rec.IncidentID == "" {
 			rec.IncidentID = id
 		}
 		s.canaryIncidents[rec.IncidentID] = rec
-	}
-	return iter.Close()
+	})
 }
 
 func (s *Store) putCanaryIncidentSyncLocked(rec CanaryIncidentRecord) error {

@@ -555,7 +555,7 @@ func (s *Store) MarkSnapshotDeleting(ctx context.Context, snapshotID string) (Sn
 	return next, nil
 }
 
-func (s *Store) DeleteSnapshot(ctx context.Context, snapshotID string) error {
+func (s *Store) withDeletableSnapshot(ctx context.Context, snapshotID string, fn func(SnapshotRecord) error) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -582,8 +582,14 @@ func (s *Store) DeleteSnapshot(ctx context.Context, snapshotID string) error {
 	if blockErr := s.snapshotDeletionBlockersLocked(cur); blockErr != nil {
 		return blockErr
 	}
+	if fn == nil {
+		return nil
+	}
+	return fn(cur)
+}
 
-	return s.deleteSnapshotBatchLocked(cur)
+func (s *Store) DeleteSnapshot(ctx context.Context, snapshotID string) error {
+	return s.withDeletableSnapshot(ctx, snapshotID, s.deleteSnapshotBatchLocked)
 }
 
 func (s *Store) GetSnapshot(ctx context.Context, snapshotID string) (SnapshotRecord, error) {
@@ -615,30 +621,7 @@ func cloneSnapshotRecord(rec SnapshotRecord) SnapshotRecord {
 }
 
 func (s *Store) CheckSnapshotDeletable(ctx context.Context, snapshotID string) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-
-	id := strings.TrimSpace(snapshotID)
-	if id == "" {
-		return fmt.Errorf("%w: snapshot_id must not be empty", ErrInvalidRequest)
-	}
-
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	if s.closed {
-		return ErrStoreClosed
-	}
-	if _, pending := s.pendingOrphanSnapshots[id]; pending {
-		return ErrReconciliationRequired
-	}
-
-	cur, ok := s.snapshots[id]
-	if !ok {
-		return ErrSnapshotNotFound
-	}
-	return s.snapshotDeletionBlockersLocked(cur)
+	return s.withDeletableSnapshot(ctx, snapshotID, nil)
 }
 
 func (s *Store) SnapshotLineage(ctx context.Context, snapshotID string) ([]SnapshotRecord, error) {
@@ -815,29 +798,7 @@ func (s *Store) ListSnapshots(ctx context.Context, filter SnapshotFilter) ([]Sna
 }
 
 func (s *Store) loadAllSnapshotsLocked() error {
-	iter, err := s.db.NewIter(&pebble.IterOptions{
-		LowerBound: snapshotKeyPrefix,
-		UpperBound: prefixUpperBound(snapshotKeyPrefix),
-	})
-	if err != nil {
-		return err
-	}
-	for iter.First(); iter.Valid(); iter.Next() {
-		id, keyErr := decodeSnapshotKey(iter.Key())
-		if keyErr != nil {
-			_ = iter.Close()
-			return keyErr
-		}
-		val, valErr := iter.ValueAndErr()
-		if valErr != nil {
-			_ = iter.Close()
-			return valErr
-		}
-		var rec SnapshotRecord
-		if decErr := json.Unmarshal(val, &rec); decErr != nil {
-			_ = iter.Close()
-			return fmt.Errorf("decode snapshot record %s: %w", id, decErr)
-		}
+	return scanJSONRecords(s.db, snapshotKeyPrefix, "snapshot record", decodeSnapshotKey, func(id string, rec SnapshotRecord) {
 		if rec.SnapshotID == "" {
 			rec.SnapshotID = id
 		}
@@ -846,8 +807,7 @@ func (s *Store) loadAllSnapshotsLocked() error {
 			s.pendingOrphanSnapshots[rec.SnapshotID] = struct{}{}
 			s.reconciliationRequired = true
 		}
-	}
-	return iter.Close()
+	})
 }
 
 func (s *Store) pendingOrphanSnapshotsLocked() []SnapshotRecord {

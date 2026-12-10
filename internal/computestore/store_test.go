@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cockroachdb/pebble/v2"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
@@ -666,4 +667,195 @@ func TestStore_GivenWakingSandbox_WhenMarkedHibernatedFromStopping_ThenSupersede
 	require.Len(t, all, 1)
 	require.Equal(t, newHib.SandboxInstanceUID, all[0].SandboxInstanceUID)
 	require.Equal(t, "snap-hib-new", all[0].HibernateSnapshotID)
+}
+
+func seedRawPebbleEntry(t *testing.T, dir string, key, val []byte) {
+	t.Helper()
+	db, err := pebble.Open(dir, &pebble.Options{})
+	require.NoError(t, err)
+	require.NoError(t, db.Set(key, val, pebble.Sync))
+	require.NoError(t, db.Close())
+}
+
+func TestStore_GivenCorruptKeys_WhenOpened_ThenReturnsError(t *testing.T) {
+	cases := []struct {
+		name      string
+		key       string
+		errSubstr string
+	}{
+		{
+			name:      "instance",
+			key:       "inst/not-a-uuid",
+			errSubstr: "invalid compute instance key",
+		},
+		{
+			name:      "snapshot",
+			key:       "snap/..",
+			errSubstr: "invalid compute snapshot key id",
+		},
+		{
+			name:      "preview",
+			key:       "prev/..",
+			errSubstr: "invalid compute preview key id",
+		},
+		{
+			name:      "canary",
+			key:       "canary/..",
+			errSubstr: "invalid compute canary key id",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "compute-state")
+			seedRawPebbleEntry(t, dir, []byte(tc.key), []byte("{}"))
+
+			_, err := computestore.Open(computestore.Options{
+				Dir:          dir,
+				UIDPoolStart: 74000,
+				UIDPoolEnd:   74010,
+			})
+			require.ErrorContains(t, err, tc.errSubstr)
+		})
+	}
+}
+
+func TestStore_GivenCorruptJSONPayloads_WhenOpened_ThenReturnsLabeledDecodeError(t *testing.T) {
+	uid := "11111111-1111-7111-8111-111111111111"
+	cases := []struct {
+		name      string
+		key       string
+		errSubstr string
+	}{
+		{
+			name:      "instance",
+			key:       "inst/" + uid,
+			errSubstr: "decode record " + uid + ":",
+		},
+		{
+			name:      "snapshot",
+			key:       "snap/snap-corrupt",
+			errSubstr: "decode snapshot record snap-corrupt:",
+		},
+		{
+			name:      "preview",
+			key:       "prev/prev-corrupt",
+			errSubstr: "decode preview route prev-corrupt:",
+		},
+		{
+			name:      "canary",
+			key:       "canary/canary-corrupt",
+			errSubstr: "decode canary incident canary-corrupt:",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "compute-state")
+			seedRawPebbleEntry(t, dir, []byte(tc.key), []byte("{corrupt-json"))
+
+			_, err := computestore.Open(computestore.Options{
+				Dir:          dir,
+				UIDPoolStart: 74100,
+				UIDPoolEnd:   74110,
+			})
+			require.ErrorContains(t, err, tc.errSubstr)
+		})
+	}
+}
+
+func TestStore_CheckSnapshotDeletableAndDeleteSnapshot_ErrorParity(t *testing.T) {
+	ctx := context.Background()
+	dir := filepath.Join(t.TempDir(), "compute-state")
+	st, err := computestore.Open(computestore.Options{
+		Dir:          dir,
+		UIDPoolStart: 74200,
+		UIDPoolEnd:   74210,
+	})
+	require.NoError(t, err)
+
+	assertBothErrorIs := func(callCtx context.Context, store *computestore.Store, snapshotID string, target error) {
+		t.Helper()
+		require.ErrorIs(t, store.CheckSnapshotDeletable(callCtx, snapshotID), target)
+		require.ErrorIs(t, store.DeleteSnapshot(callCtx, snapshotID), target)
+	}
+
+	canceledCtx, cancel := context.WithCancel(ctx)
+	cancel()
+	assertBothErrorIs(canceledCtx, st, "snap-any", context.Canceled)
+	assertBothErrorIs(ctx, st, "   ", computestore.ErrInvalidRequest)
+	assertBothErrorIs(ctx, st, "snap-missing", computestore.ErrSnapshotNotFound)
+
+	_, err = st.CreateSnapshotIntent(ctx, computestore.CreateSnapshotIntentRequest{
+		SnapshotID: "snap-parent",
+		SandboxID:  "sb-snap",
+		Kind:       computestore.SnapshotKindCheckpoint,
+		MemMode:    computestore.SnapshotMemModeFull,
+	})
+	require.NoError(t, err)
+	_, err = st.MarkSnapshotReady(ctx, "snap-parent", computestore.SnapshotReadyUpdate{
+		VMStatePath: "/var/lib/bowl/compute-snapshots/snap-parent/vmstate",
+		MemFilePath: "/var/lib/bowl/compute-snapshots/snap-parent/mem",
+	})
+	require.NoError(t, err)
+
+	_, err = st.CreateSnapshotIntent(ctx, computestore.CreateSnapshotIntentRequest{
+		SnapshotID:       "snap-child",
+		ParentSnapshotID: "snap-parent",
+		SandboxID:        "sb-snap",
+		Kind:             computestore.SnapshotKindCheckpoint,
+		MemMode:          computestore.SnapshotMemModeDiff,
+	})
+	require.NoError(t, err)
+	_, err = st.MarkSnapshotReady(ctx, "snap-child", computestore.SnapshotReadyUpdate{
+		VMStatePath: "/var/lib/bowl/compute-snapshots/snap-child/vmstate",
+		MemFilePath: "/var/lib/bowl/compute-snapshots/snap-child/mem",
+	})
+	require.NoError(t, err)
+
+	assertBothErrorIs(ctx, st, "snap-parent", computestore.ErrSnapshotHasChildren)
+
+	_, err = st.CreateSnapshotIntent(ctx, computestore.CreateSnapshotIntentRequest{
+		SnapshotID: "snap-pinned",
+		SandboxID:  "sb-pinned",
+		Kind:       computestore.SnapshotKindHibernate,
+		MemMode:    computestore.SnapshotMemModeFull,
+	})
+	require.NoError(t, err)
+	_, err = st.MarkSnapshotReady(ctx, "snap-pinned", computestore.SnapshotReadyUpdate{
+		VMStatePath: "/var/lib/bowl/compute-snapshots/snap-pinned/vmstate",
+		MemFilePath: "/var/lib/bowl/compute-snapshots/snap-pinned/mem",
+	})
+	require.NoError(t, err)
+
+	rec, err := st.ReserveSpawnIntent(ctx, computestore.SpawnIntentRequest{SandboxID: "sb-pinned"})
+	require.NoError(t, err)
+	_, err = st.MarkRunning(ctx, rec.SandboxInstanceUID, computestore.RunningUpdate{VMPID: 3001})
+	require.NoError(t, err)
+	_, err = st.MarkHibernated(ctx, rec.SandboxInstanceUID, "snap-pinned")
+	require.NoError(t, err)
+
+	assertBothErrorIs(ctx, st, "snap-pinned", computestore.ErrSnapshotPinned)
+
+	_, err = st.CreateSnapshotIntent(ctx, computestore.CreateSnapshotIntentRequest{
+		SnapshotID: "snap-orphan",
+		SandboxID:  "sb-orphan",
+		Kind:       computestore.SnapshotKindCheckpoint,
+		MemMode:    computestore.SnapshotMemModeFull,
+	})
+	require.NoError(t, err)
+
+	require.NoError(t, st.Close())
+	assertBothErrorIs(ctx, st, "snap-child", computestore.ErrStoreClosed)
+
+	reopened := openTestStore(t, dir, 74200, 74210)
+	assertBothErrorIs(ctx, reopened, "snap-orphan", computestore.ErrReconciliationRequired)
+
+	require.NoError(t, reopened.CheckSnapshotDeletable(ctx, "snap-child"))
+	_, err = reopened.GetSnapshot(ctx, "snap-child")
+	require.NoError(t, err)
+
+	require.NoError(t, reopened.DeleteSnapshot(ctx, "snap-child"))
+	_, err = reopened.GetSnapshot(ctx, "snap-child")
+	require.ErrorIs(t, err, computestore.ErrSnapshotNotFound)
 }

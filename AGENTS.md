@@ -51,7 +51,7 @@
     - `lint`：直接执行 `task lint`（依次运行全部 9 项静态检查：`task buf:lint`、`buf format -d --exit-code`、`task buf:breaking`、只读 `task buf:check-gen`（调用 `buf.gen.yaml` 远程插件校验 `gen/` 漂移）、`task tidy:check`、`ast-grep scan --report-style short -r .githooks/nocomments.yml .`、`golangci-lint fmt --diff`、宿主机原生与 `GOOS=linux CGO_ENABLED=0` 全模块 `golangci-lint run ./internal/... ./cmd/... ./test/e2e/...`）；工作流使用 `fetch-depth: 0` 并按触发事件动态传入 `BUF_BREAKING_AGAINST`（PR 对比 `.git#ref=${{ github.event.pull_request.base.sha }}`，`main` 推送存在前驱提交时对比 `.git#ref=${{ github.event.before }}`）。`.github/workflows/ci.yml` 在 `lint` 作业的 `env` 块中固定了 `buf`（`BUF_VERSION`）、`@ast-grep/cli`（`AST_GREP_VERSION`）与 `golangci-lint`（`GOLANGCI_LINT_VERSION`）的精确版本；本地使用 `task lint` 或 `.githooks/pre-commit` 复现 CI 失败时，请保持本地工具版本与这些固定版本一致。
     - `unit-test`：对应 `task test` 与 `task test:compute:e2e`（其中硬件依赖的 KVM 测试在标准 runner 上通过 `t.Skipf` 跳过）。
     - `python-bench-test`：对应 `task bench:test`。
-    - `build-binaries`：验证 `GOOS=linux CGO_ENABLED=0` 下 `./cmd/bowld`、`./cmd/bowl`、`./cmd/bowl-guest` 静态二进制编译（与 `task test:client:e2e` 内构建步骤一致）。
+    - `build-binaries`：在 `ubuntu-latest` 上以 `GOWORK=off CGO_ENABLED=0 -trimpath` 交叉编译全部 8 个发布目标（`bowld` 与 `bowl-guest` 覆盖 `linux/amd64`、`linux/arm64`；`bowl` 覆盖 `linux/amd64`、`linux/arm64`、`darwin/amd64`、`darwin/arm64`），对应 `Taskfile.yml` 中的 `task release:build`；贡献者可在本地运行 `task release:build` 复现完全一致的 8 目标 `GOWORK=off CGO_ENABLED=0` 交叉编译检查。
   - 隔离容器 E2E 工作流（`.github/workflows/e2e.yml`，在 `push` 到 `main`、`pull_request`、每日定时 `schedule` 与 `workflow_dispatch` 触发，矩阵 `fail-fast: false`）：
     - `E2E (test:e2e)`：对应 `task test:e2e`（`deploy/dev/docker-compose.yaml` 启动 `storage-service`）。
     - `E2E (test:e2e:sync)`：对应 `task test:e2e:sync`（`--profile sync` 启动 MinIO）。

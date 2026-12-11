@@ -128,12 +128,22 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      - name: Build bowld, bowl, and bowl-guest
+      - name: Cross-compile all release binaries
         env:
-          GOOS: linux
           CGO_ENABLED: "0"
         run: |
+          set -euo pipefail
           mkdir -p bin
-          go build -trimpath -o bin/bowld ./cmd/bowld
-          go build -trimpath -o bin/bowl ./cmd/bowl
-          go build -trimpath -o bin/bowl-guest ./cmd/bowl-guest
+          for target in \
+            "bowld ./cmd/bowld linux amd64" \
+            "bowld ./cmd/bowld linux arm64" \
+            "bowl-guest ./cmd/bowl-guest linux amd64" \
+            "bowl-guest ./cmd/bowl-guest linux arm64" \
+            "bowl ./cmd/bowl linux amd64" \
+            "bowl ./cmd/bowl linux arm64" \
+            "bowl ./cmd/bowl darwin amd64" \
+            "bowl ./cmd/bowl darwin arm64"; do
+            read -r binary pkg goos goarch <<< "${target}"
+            echo "Building ${binary} (${goos}/${goarch})..."
+            GOOS="${goos}" GOARCH="${goarch}" go build -trimpath -o "bin/${binary}-${goos}-${goarch}" "${pkg}"
+          done

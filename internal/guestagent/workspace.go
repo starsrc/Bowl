@@ -2,6 +2,7 @@ package guestagent
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -195,7 +196,7 @@ func (m *WorkspaceManager) Mount(ctx context.Context, req guestproto.MountWorksp
 		m.grant.token = ""
 		m.mu.Unlock()
 		if runErr == nil {
-			return guestproto.MountWorkspaceResponse{}, fmt.Errorf("workspace runner exited before ready")
+			return guestproto.MountWorkspaceResponse{}, errors.New("workspace runner exited before ready")
 		}
 		return guestproto.MountWorkspaceResponse{}, runErr
 	case <-ctx.Done():

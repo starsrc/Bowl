@@ -2,7 +2,7 @@ package guestagent
 
 import "strings"
 
-func parseCgroupFrozen(events []byte) (bool, bool) {
+func parseCgroupFrozen(events []byte) (frozen, found bool) {
 	for line := range strings.SplitSeq(string(events), "\n") {
 		fields := strings.Fields(line)
 		if len(fields) == 2 && fields[0] == "frozen" {

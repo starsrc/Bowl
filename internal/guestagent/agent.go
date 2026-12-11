@@ -650,7 +650,7 @@ func (a *Agent) handlePing() guestproto.PingResponse {
 	}
 }
 
-func resolveBinaryAndEnv(command []string, extraEnv []string) (string, []string, error) {
+func resolveBinaryAndEnv(command, extraEnv []string) (resolvedPath string, mergedEnv []string, resolveErr error) {
 	if len(command) == 0 || command[0] == "" {
 		return "", nil, fmt.Errorf("%w: command must not be empty", ErrInvalidArgument)
 	}

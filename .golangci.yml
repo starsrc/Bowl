@@ -21,9 +21,9 @@ formatters:
   exclusions:
     generated: lax
     paths:
-      - .worktrees
-      - vendor
-      - gen
+      - '^\.worktrees/'
+      - '^vendor/'
+      - '^gen/'
 
 linters:
   # 显式声明使用标准默认集 (包含 errcheck, govet, ineffassign, staticcheck, unused)
@@ -427,9 +427,9 @@ linters:
       - common-false-positives
       - std-error-handling
     paths:
-      - .worktrees
-      - vendor
-      - gen
+      - '^\.worktrees/'
+      - '^vendor/'
+      - '^gen/'
     rules:
       - path: '_test\.go$'
         linters:

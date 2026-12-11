@@ -39,9 +39,10 @@ func TestC6Step40_GuestAgent_ServeListeners_AcceptsControlOnlyConnectionAfterRes
 	require.NoError(t, agent.Bootstrap())
 
 	ctx, cancel := context.WithCancel(context.Background())
-	serveDone := make(chan error, 1)
+	serveDone := make(chan struct{})
 	go func() {
-		serveDone <- agent.ServeListeners(ctx, ctrlLn, dataLn)
+		defer close(serveDone)
+		_ = agent.ServeListeners(ctx, ctrlLn, dataLn)
 	}()
 	t.Cleanup(func() {
 		_ = agent.Shutdown(context.Background())
@@ -64,17 +65,17 @@ func TestC6Step40_GuestAgent_ServeListeners_AcceptsControlOnlyConnectionAfterRes
 	})
 	require.NoError(t, err)
 
-	waitErrCh := make(chan error, 1)
+	waitDone := make(chan struct{})
 	go func() {
-		_, wErr := cli1.ProcWait(context.Background(), guestproto.ProcWaitRequest{ProcID: bg.ProcID})
-		waitErrCh <- wErr
+		defer close(waitDone)
+		_, _ = cli1.ProcWait(context.Background(), guestproto.ProcWaitRequest{ProcID: bg.ProcID})
 	}()
 	time.Sleep(50 * time.Millisecond)
 
 	_ = cli1.Close()
 
 	select {
-	case <-waitErrCh:
+	case <-waitDone:
 	case <-time.After(time.Second):
 		t.Fatal("blocked ProcWait did not unwind after transport reset")
 	}

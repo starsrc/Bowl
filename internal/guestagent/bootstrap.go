@@ -166,7 +166,7 @@ func Bootstrap(cfg BootstrapConfig, ops SysOps) (*BootstrapState, error) {
 				_ = st.Close()
 				return nil, fmt.Errorf("chdir /: %w", err)
 			}
-			if err := ops.Unmount(filepath.Join("/", oldRootDir), MNTDetach); err != nil {
+			if err := ops.Unmount(filepath.Clean("/"+oldRootDir), MNTDetach); err != nil {
 				_ = st.Close()
 				return nil, fmt.Errorf("detach oldroot: %w", err)
 			}

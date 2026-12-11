@@ -169,9 +169,10 @@ func TestC4Step27_28_GuestAgent_Defect3_ProcConnectOnExitedProcessLargerThanWind
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	serveDone := make(chan error, 1)
+	serveDone := make(chan struct{})
 	go func() {
-		serveDone <- agent.ServeConns(ctx, ctrlSrv, dataSrv)
+		defer close(serveDone)
+		_ = agent.ServeConns(ctx, ctrlSrv, dataSrv)
 	}()
 
 	client := guestproto.NewClient(ctrlCli, dataCli, guestproto.ClientOptions{

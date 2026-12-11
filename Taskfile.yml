@@ -217,6 +217,16 @@ tasks:
     cmds:
       - go test -v ./internal/... ./cmd/... {{.CLI_ARGS}}
 
+  test:race:
+    desc: "Run race-detector unit tests across all non-disk internal packages and cmd binaries"
+    cmds:
+      - >-
+        sh -eu -c '
+        all_pkgs="$(go list ./internal/... ./cmd/...)";
+        pkgs="$(printf "%s\n" "${all_pkgs}" | grep -Fvx "github.com/starsrc/bowl/internal/disk")";
+        go test -race -v -count=1 ${pkgs} {{.CLI_ARGS}}
+        '
+
   test:e2e:
     desc: "Run cross-service E2E tests against live docker compose services"
     env:

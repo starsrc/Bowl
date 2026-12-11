@@ -32,6 +32,7 @@
 
 - **常规 Go 测试**：
   - `task test`：运行全部非特权 `internal/...` 与 `cmd/...` 单元测试（跳过需 `fuse_e2e` 构建标签的 Linux `/dev/fuse` 测试）。
+  - `task test:race`：以 `-race -count=1` 运行全部非 `internal/disk` 的 `internal/...` 与 `cmd/...` 单元测试（动态通过 `go list` 过滤排除 `github.com/starsrc/bowl/internal/disk`，与 CI `unit-test` 竞态检测步骤保持一致）。
   - `task test:storage`：仅运行 `internal/disk`、`internal/config`、`internal/api` 与 `cmd/bowld` 单元测试。
   - `task test:e2e`：启动 `storage-service`（`bowld`）容器并运行根模块 `test/e2e/` 跨服务集成测试。
   - `task test:compute:e2e`：运行 `./test/e2e/compute/...` 全栈计算 E2E 测试（默认传递 `-tags=e2e`；部分计算 E2E 测试文件声明了 `//go:build e2e`，本地直接运行 `go test` 时需显式附加 `-tags=e2e`）。
@@ -49,7 +50,7 @@
 - **GitHub Actions CI 与本地 `task` 对等映射**（所有工作流均设置 `GOWORK=off` 与最小权限 `permissions: { contents: read }`，并在 PR 上自动取消旧运行）：
   - 快速 PR 门禁（`.github/workflows/ci.yml`，在 `push` 到 `main` 与 `pull_request` 触发）：
     - `lint`：直接执行 `task lint`（依次运行全部 9 项静态检查：`task buf:lint`、`buf format -d --exit-code`、`task buf:breaking`、只读 `task buf:check-gen`（调用 `buf.gen.yaml` 远程插件校验 `gen/` 漂移）、`task tidy:check`、`ast-grep scan --report-style short -r .githooks/nocomments.yml .`、`golangci-lint fmt --diff`、宿主机原生与 `GOOS=linux CGO_ENABLED=0` 全模块 `golangci-lint run ./internal/... ./cmd/... ./test/e2e/...`）；工作流使用 `fetch-depth: 0` 并按触发事件动态传入 `BUF_BREAKING_AGAINST`（PR 对比 `.git#ref=${{ github.event.pull_request.base.sha }}`，`main` 推送存在前驱提交时对比 `.git#ref=${{ github.event.before }}`）。`.github/workflows/ci.yml` 在 `lint` 作业的 `env` 块中固定了 `buf`（`BUF_VERSION`）、`@ast-grep/cli`（`AST_GREP_VERSION`）与 `golangci-lint`（`GOLANGCI_LINT_VERSION`）的精确版本；本地使用 `task lint` 或 `.githooks/pre-commit` 复现 CI 失败时，请保持本地工具版本与这些固定版本一致。
-    - `unit-test`：对应 `task test` 与 `task test:compute:e2e`（其中硬件依赖的 KVM 测试在标准 runner 上通过 `t.Skipf` 跳过）。
+    - `unit-test`：依次对应 `task test:race`（对全部非 `internal/disk` 包启用 `-race -count=1`）、独立无 `-race` 的 `go test -v -count=1 ./internal/disk`（`internal/disk` 含 Pebble 重载与 `internal/disk/slice4a_guard_test.go` 中的 `10ms` 延迟预算守卫，启用 `-race` 会导致超时或触发时序预算抖动，因此单独以非竞态模式运行）与 `task test:compute:e2e`（启用 `-race`，其中硬件依赖的 KVM 测试在标准 runner 上通过 `t.Skipf` 跳过）。
     - `python-bench-test`：对应 `task bench:test`。
     - `build-binaries`：验证 `GOOS=linux CGO_ENABLED=0` 下 `./cmd/bowld`、`./cmd/bowl`、`./cmd/bowl-guest` 静态二进制编译（与 `task test:client:e2e` 内构建步骤一致）。
   - 隔离容器 E2E 工作流（`.github/workflows/e2e.yml`，在 `push` 到 `main`、`pull_request`、每日定时 `schedule` 与 `workflow_dispatch` 触发，矩阵 `fail-fast: false`）：

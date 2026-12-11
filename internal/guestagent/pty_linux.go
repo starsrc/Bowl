@@ -29,7 +29,7 @@ func (linuxPTYBackend) Open(cols, rows uint16) (PTYPair, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open /dev/ptmx: %w", err)
 	}
-	if err := unix.IoctlSetPointerInt(masterFD, unix.TIOCSPTLCK, 0); err != nil {
+	if err = unix.IoctlSetPointerInt(masterFD, unix.TIOCSPTLCK, 0); err != nil {
 		_ = unix.Close(masterFD)
 		return nil, fmt.Errorf("unlock ptmx: %w", err)
 	}

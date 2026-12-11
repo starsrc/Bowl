@@ -718,9 +718,10 @@ func TestC6Step40_41_GuestAgent_ServeListeners_EndToEndQuiesceResetAndControlOnl
 	require.NoError(t, agent.Bootstrap())
 
 	ctx, cancel := context.WithCancel(context.Background())
-	serveDone := make(chan error, 1)
+	serveDone := make(chan struct{})
 	go func() {
-		serveDone <- agent.ServeListeners(ctx, ctrlLn, dataLn)
+		defer close(serveDone)
+		_ = agent.ServeListeners(ctx, ctrlLn, dataLn)
 	}()
 	t.Cleanup(func() {
 		_ = agent.Shutdown(context.Background())
@@ -751,10 +752,10 @@ func TestC6Step40_41_GuestAgent_ServeListeners_EndToEndQuiesceResetAndControlOnl
 	})
 	require.NoError(t, err)
 
-	waitDone := make(chan error, 1)
+	waitDone := make(chan struct{})
 	go func() {
-		_, wErr := cli1.ProcWait(context.Background(), guestproto.ProcWaitRequest{ProcID: bg.ProcID})
-		waitDone <- wErr
+		defer close(waitDone)
+		_, _ = cli1.ProcWait(context.Background(), guestproto.ProcWaitRequest{ProcID: bg.ProcID})
 	}()
 	time.Sleep(40 * time.Millisecond)
 

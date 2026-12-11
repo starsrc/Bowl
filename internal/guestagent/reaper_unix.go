@@ -9,7 +9,7 @@ import (
 	"syscall"
 )
 
-func defaultWait4NoHang() (int, ExitStatus, bool, error) {
+func defaultWait4NoHang() (reapedPID int, status ExitStatus, ok bool, waitErr error) {
 	var ws syscall.WaitStatus
 	for {
 		pid, err := syscall.Wait4(-1, &ws, syscall.WNOHANG, nil)
@@ -45,7 +45,7 @@ func stopSIGCHLD(ch chan<- os.Signal) {
 	signal.Stop(ch)
 }
 
-func killProcess(pid int, sig int) error {
+func killProcess(pid, sig int) error {
 	if pid <= 0 {
 		return ErrProcessNotFound
 	}

@@ -37,7 +37,7 @@ func (linuxNetBootstrapOps) LookupInterfaceIndex(name string) (int, error) {
 	defer func() { _ = unix.Close(fd) }()
 
 	req := BuildGetLinkByNameNetlinkMessage(name, 1)
-	if err := unix.Sendto(fd, req, 0, &unix.SockaddrNetlink{Family: unix.AF_NETLINK}); err != nil {
+	if err = unix.Sendto(fd, req, 0, &unix.SockaddrNetlink{Family: unix.AF_NETLINK}); err != nil {
 		return 0, fmt.Errorf("send netlink getlink: %w", err)
 	}
 
@@ -68,7 +68,7 @@ func (linuxNetBootstrapOps) SendNetlink(req []byte) error {
 	}
 	defer func() { _ = unix.Close(fd) }()
 
-	if err := unix.Sendto(fd, req, 0, &unix.SockaddrNetlink{Family: unix.AF_NETLINK}); err != nil {
+	if err = unix.Sendto(fd, req, 0, &unix.SockaddrNetlink{Family: unix.AF_NETLINK}); err != nil {
 		return fmt.Errorf("send netlink message: %w", err)
 	}
 

@@ -83,7 +83,7 @@ func (l *vsockListener) Accept() (net.Conn, error) {
 	return acceptHostOnly(l.acceptRaw)
 }
 
-func (l *vsockListener) acceptRaw() (net.Conn, uint32, bool, error) {
+func (l *vsockListener) acceptRaw() (acceptedConn net.Conn, peerCID uint32, hasPeer bool, retErr error) {
 	rawConn, err := l.file.SyscallConn()
 	if err != nil {
 		return nil, 0, false, err

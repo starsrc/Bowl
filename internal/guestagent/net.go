@@ -173,7 +173,7 @@ func ParseNetlinkAck(resp []byte) (int32, error) {
 	return code, nil
 }
 
-func ParseNetlinkLinkIndex(resp []byte) (int, int32, error) {
+func ParseNetlinkLinkIndex(resp []byte) (linkIndex int, errCode int32, err error) {
 	if len(resp) < nlErrorHeaderLen {
 		return 0, 0, errors.New("guestagent: short netlink link response")
 	}

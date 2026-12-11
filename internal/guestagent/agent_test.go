@@ -139,9 +139,10 @@ func startTestAgentPair(t *testing.T, cfg AgentConfig) (*Agent, *guestproto.Clie
 	require.NoError(t, agent.Bootstrap())
 
 	ctx, cancel := context.WithCancel(context.Background())
-	serveDone := make(chan error, 1)
+	serveDone := make(chan struct{})
 	go func() {
-		serveDone <- agent.ServeConns(ctx, ctrlSrv, dataSrv)
+		defer close(serveDone)
+		_ = agent.ServeConns(ctx, ctrlSrv, dataSrv)
 	}()
 
 	client := guestproto.NewClient(ctrlCli, dataCli, guestproto.ClientOptions{})

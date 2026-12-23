@@ -1877,6 +1877,7 @@ func TestSandboxBootstrapEnvHardeningAndDialIngress(t *testing.T) {
 				Placeholder:  "BOWL_SECRET_BOOTSTRAP",
 				Value:        "real-secret-value",
 				AllowedHosts: []string{"api.example.com"},
+				HeaderNames:  []string{"Authorization"},
 			},
 		},
 		ExposedPorts: []uint16{8080},

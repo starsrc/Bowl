@@ -949,3 +949,21 @@ func TestAdminServerUnixSocketAndCleanup(t *testing.T) {
 		t.Fatalf("expected admin unix socket removed on shutdown, err=%v", err)
 	}
 }
+
+func TestRunMainVersionFlag(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	called := false
+	code := runMain([]string{"--version"}, func(string) (string, bool) { return "", false }, &stdout, &stderr, func(context.Context, Config) error {
+		called = true
+		return nil
+	})
+	if code != 0 {
+		t.Fatalf("expected exit 0 for --version, got %d (stderr=%q)", code, stderr.String())
+	}
+	if called {
+		t.Fatalf("expected runFn not to be called for --version")
+	}
+	if !strings.HasPrefix(stdout.String(), "bowld ") {
+		t.Fatalf("unexpected --version stdout: %q", stdout.String())
+	}
+}

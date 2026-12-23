@@ -59,8 +59,8 @@ curl -fsSL https://raw.githubusercontent.com/starsrc/Bowl/main/install.sh | bash
 What [`install.sh`](./install.sh) does:
 
 - **Checks hardware & OS compatibility first** — verifies Linux (`>= 4.14`), CPU architecture (`x86_64` / `aarch64`), KVM (`/dev/kvm`), TUN/TAP (`/dev/net/tun`), FUSE (`/dev/fuse`), and eBPF support, failing fast with actionable diagnostics before making any changes.
-- **Auto-installs missing dependencies** — uses `apt-get`, `dnf`, or `yum` and official releases to install missing packages (`fuse3`, `openssl`, etc.), Go `1.26.5+`, Firecracker `v1.11.0` + Jailer, a guest `vmlinux` kernel, and local PostgreSQL (skipped if `BOWL_DATABASE_URL` is set).
-- **Installs Bowl and the `bowl` CLI** — builds and installs `bowld`, `bowl`, and `bowl-agent` into `/usr/local/bin`, places the guest kernel at `/var/lib/bowl/vmlinux`, prepares `/var/lib/bowl/data`, and writes `/etc/bowl/bowl.yaml` (preserving any existing config).
+- **Auto-installs missing dependencies** — uses `apt-get`, `dnf`, or `yum` and official releases to install missing packages (`fuse3`, `openssl`, etc.), Firecracker `v1.11.0` + Jailer, a guest `vmlinux` kernel, and local PostgreSQL (skipped if `BOWL_DATABASE_URL` is set).
+- **Installs Bowl and the `bowl` CLI** — downloads SHA256-verified prebuilt `bowld`, `bowl`, and `bowl-agent` release binaries into `/usr/local/bin` (falling back to building from source when `BOWL_FROM_SOURCE=1`, `BOWL_SRC_DIR`, or `BOWL_REF` is set), places the guest kernel at `/var/lib/bowl/vmlinux`, prepares `/var/lib/bowl/data`, and writes `/etc/bowl/bowl.yaml` (preserving any existing config).
 
 Pass `--check-only` (`... | bash -s -- --check-only`) to run compatibility checks without installing, or set `BOWL_DATABASE_URL` to use an existing PostgreSQL instance (see [`install.sh`](./install.sh) for all environment overrides).
 
@@ -131,6 +131,7 @@ Building from source requires Go `1.26.5` (build the guest agent for Linux rootf
 
 ## Further reading
 
+- [openapi.yaml](./openapi.yaml) — OpenAPI 3.1 specification for the `/v1/` control plane HTTP API
 - [bowl.example.yaml](./bowl.example.yaml) — Full unified configuration template for `bowld` and `bowl`
 - [Architecture/README.md](./Architecture/README.md) — Internal module dependency graph and boundaries
 - [tests/benchmark/README.md](./tests/benchmark/README.md) — Reproducible benchmark suite and full report ([中文版](./tests/benchmark/README_ZH.md))

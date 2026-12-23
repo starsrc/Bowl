@@ -59,8 +59,8 @@ curl -fsSL https://raw.githubusercontent.com/starsrc/Bowl/main/install.sh | bash
 [`install.sh`](./install.sh) 会按顺序完成以下步骤：
 
 - **硬件与环境预检** — 在修改系统前优先检测 Linux（内核 `>= 4.14`）、CPU 架构（`x86_64` / `aarch64`）、KVM（`/dev/kvm`）、TUN/TAP（`/dev/net/tun`）、FUSE（`/dev/fuse`）及 eBPF 支持；不满足条件时立即失败并给出明确排查指引。
-- **自动补齐缺失依赖** — 自动识别 `apt-get`、`dnf` 或 `yum` 并安装缺失系统包（`fuse3`、`openssl` 等），同时下载安装 Go `1.26.5+`、Firecracker `v1.11.0` + Jailer、客体内核 `vmlinux` 及本地 PostgreSQL（若已设置 `BOWL_DATABASE_URL` 则跳过本地数据库配置）。
-- **安装 Bowl 与 `bowl` CLI** — 编译并安装 `bowld`、`bowl` 与 `bowl-agent` 至 `/usr/local/bin`，放置客体内核至 `/var/lib/bowl/vmlinux`、准备数据目录 `/var/lib/bowl/data`，并生成统一配置文件 `/etc/bowl/bowl.yaml`（如已存在则保留原配置）。
+- **自动补齐缺失依赖** — 自动识别 `apt-get`、`dnf` 或 `yum` 并安装缺失系统包（`fuse3`、`openssl` 等），同时下载安装 Firecracker `v1.11.0` + Jailer、客体内核 `vmlinux` 及本地 PostgreSQL（若已设置 `BOWL_DATABASE_URL` 则跳过本地数据库配置）。
+- **安装 Bowl 与 `bowl` CLI** — 优先下载经 SHA256 校验的预编译 Release 二进制（`bowld`、`bowl`、`bowl-agent`）并安装至 `/usr/local/bin`（设置 `BOWL_FROM_SOURCE=1`、`BOWL_SRC_DIR` 或 `BOWL_REF` 时回退为源码编译），放置客体内核至 `/var/lib/bowl/vmlinux`、准备数据目录 `/var/lib/bowl/data`，并生成统一配置文件 `/etc/bowl/bowl.yaml`（如已存在则保留原配置）。
 
 可传入 `--check-only`（`... | bash -s -- --check-only`）仅运行环境兼容性检测，或通过 `BOWL_DATABASE_URL` 连接已有 PostgreSQL（全部可选环境变量见 [`install.sh`](./install.sh)）。
 
@@ -131,6 +131,7 @@ sudo bowl sandbox rm demo
 
 ## 更多资料
 
+- [openapi.yaml](./openapi.yaml) — 控制面 `/v1/` HTTP API 的 OpenAPI 3.1 规范
 - [bowl.example.yaml](./bowl.example.yaml) — `bowld` 与 `bowl` 共用的完整统一配置模板
 - [Architecture/README.md](./Architecture/README.md) — 内部模块依赖图与边界说明（EN）
 - [tests/benchmark/README_ZH.md](./tests/benchmark/README_ZH.md) — 可复现基准测试套件与完整报告（[English](./tests/benchmark/README.md)）

@@ -1,0 +1,3434 @@
+openapi: 3.1.0
+info:
+  title: Bowl Control Plane API
+  version: 0.1.0
+  description: >-
+    HTTP/JSON control plane API served by `bowld` (defaulting to local Unix
+    domain socket `/tmp/bowl/bowld.sock`, or optional TCP `listen_addr`).
+    Covers OCI images, versioned volumes (branches, commits, tags, diff, merge,
+    direct filesystem access, and FUSE mount leases), isolated sandboxes,
+    egress policies/secrets/audit, and background tasks.
+  license:
+    name: MIT
+    url: https://github.com/starsrc/Bowl/blob/main/LICENSE
+servers:
+  - url: http://127.0.0.1:8080
+    description: Local TCP listener (or connect over Unix socket /tmp/bowl/bowld.sock)
+tags:
+  - name: System
+    description: Health checks and coordinated garbage collection
+  - name: Images
+    description: OCI container image pull, inspection, tagging, and pruning
+  - name: Volumes
+    description: Durable versioned disks, branches, commits, tags, diff, merge, and direct filesystem access
+  - name: Mounts
+    description: Mount lease management and low-level FUSE filesystem protocol
+  - name: Sandboxes
+    description: Isolated microVM sandbox lifecycle, command execution, live commits, forking, and ingress tokens
+  - name: Egress
+    description: Outbound network policies, proxy-injected secrets, and audit logs
+  - name: Tasks
+    description: Asynchronous background task inspection and retry
+
+paths:
+  /v1/health:
+    get:
+      tags: [System]
+      operationId: getHealth
+      summary: Check control plane health
+      responses:
+        "200":
+          description: Control plane is healthy
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthResponse"
+        "503":
+          description: Control plane is degraded (e.g. database unreachable)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /v1/gc:
+    post:
+      tags: [System]
+      operationId: runGC
+      summary: Run coordinated garbage collection across images and layers
+      responses:
+        "200":
+          description: Garbage collection result
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GCResponse"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /v1/images/pull:
+    post:
+      tags: [Images]
+      operationId: pullImage
+      summary: Pull an OCI container image
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PullImageRequest"
+      responses:
+        "200":
+          description: Pulled or cached image metadata
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ImageInfo"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /v1/images:
+    get:
+      tags: [Images]
+      operationId: listImages
+      summary: List stored OCI images
+      responses:
+        "200":
+          description: List of stored images
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/ImageInfo"
+        default:
+          $ref: "#/components/responses/Error"
+    delete:
+      tags: [Images]
+      operationId: removeImage
+      summary: Remove an image tag or digest
+      parameters:
+        - name: ref
+          in: query
+          required: true
+          description: Image reference or digest
+          schema:
+            type: string
+        - name: platform
+          in: query
+          required: false
+          description: Target OCI platform (e.g. linux/amd64)
+          schema:
+            type: string
+        - name: force
+          in: query
+          required: false
+          description: Force removal even if multiple tags reference the image
+          schema:
+            type: boolean
+            default: false
+      responses:
+        "200":
+          description: Image removal summary
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RemoveImageResponse"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /v1/images/inspect:
+    get:
+      tags: [Images]
+      operationId: inspectImage
+      summary: Resolve and inspect a stored OCI image
+      parameters:
+        - name: ref
+          in: query
+          required: true
+          schema:
+            type: string
+        - name: platform
+          in: query
+          required: false
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Resolved image metadata
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ImageInfo"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /v1/images/tag:
+    post:
+      tags: [Images]
+      operationId: tagImage
+      summary: Create or update an image tag pointing to a digest
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TagImageRequest"
+      responses:
+        "200":
+          description: Created or updated image tag
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ImageTagInfo"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /v1/images/tags:
+    get:
+      tags: [Images]
+      operationId: listImageTags
+      summary: List all image tags
+      responses:
+        "200":
+          description: List of image tags
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/ImageTagInfo"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /v1/images/prune:
+    post:
+      tags: [Images]
+      operationId: pruneImages
+      summary: Remove unreferenced OCI images and layers
+      responses:
+        "200":
+          description: Prune summary
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PruneImagesResponse"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /v1/volumes:
+    post:
+      tags: [Volumes]
+      operationId: createVolume
+      summary: Create a new data or rootfs volume
+      parameters:
+        - $ref: "#/components/parameters/WaitQuery"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateVolumeRequest"
+      responses:
+        "201":
+          description: Created volume and initial commit
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CreateVolumeResponse"
+        default:
+          $ref: "#/components/responses/Error"
+    get:
+      tags: [Volumes]
+      operationId: listVolumes
+      summary: List all volumes
+      responses:
+        "200":
+          description: List of volumes
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/VolumeInfo"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /v1/volumes/{id}:
+    parameters:
+      - $ref: "#/components/parameters/VolumeID"
+    get:
+      tags: [Volumes]
+      operationId: getVolume
+      summary: Get volume metadata
+      responses:
+        "200":
+          description: Volume metadata
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/VolumeInfo"
+        default:
+          $ref: "#/components/responses/Error"
+    delete:
+      tags: [Volumes]
+      operationId: deleteVolume
+      summary: Delete a volume
+      responses:
+        "204":
+          description: Volume deleted
+        default:
+          $ref: "#/components/responses/Error"
+
+  /v1/volumes/{id}/quota:
+    parameters:
+      - $ref: "#/components/parameters/VolumeID"
+    patch:
+      tags: [Volumes]
+      operationId: updateVolumeQuota
+      summary: Update volume byte and file count quotas
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateQuotaRequest"
+      responses:
+        "200":
+          description: Updated volume metadata
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/VolumeInfo"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /v1/volumes/{id}/branches:
+    parameters:
+      - $ref: "#/components/parameters/VolumeID"
+    post:
+      tags: [Volumes]
+      operationId: createBranch
+      summary: Create a new branch from a ref
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateBranchRequest"
+      responses:
+        "201":
+          description: Created branch
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BranchInfo"
+        default:
+          $ref: "#/components/responses/Error"
+    get:
+      tags: [Volumes]
+      operationId: listBranches
+      summary: List branches of a volume
+      responses:
+        "200":
+          description: List of branches
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/BranchInfo"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /v1/volumes/{id}/branch:
+    parameters:
+      - $ref: "#/components/parameters/VolumeID"
+      - name: name
+        in: query
+        required: true
+        description: Branch name
+        schema:
+          type: string
+    get:
+      tags: [Volumes]
+      operationId: getBranch
+      summary: Get branch metadata
+      responses:
+        "200":
+          description: Branch metadata
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BranchInfo"
+        default:
+          $ref: "#/components/responses/Error"
+    delete:
+      tags: [Volumes]
+      operationId: deleteBranch
+      summary: Delete a branch
+      responses:
+        "204":
+          description: Branch deleted
+        default:
+          $ref: "#/components/responses/Error"
+
+  /v1/volumes/{id}/branch/reset:
+    parameters:
+      - $ref: "#/components/parameters/VolumeID"
+    post:
+      tags: [Volumes]
+      operationId: resetBranch
+      summary: Reset a branch head to a target ref
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ResetBranchRequest"
+      responses:
+        "200":
+          description: Updated branch metadata
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BranchInfo"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /v1/volumes/{id}/branch/discard:
+    parameters:
+      - $ref: "#/components/parameters/VolumeID"
+    post:
+      tags: [Volumes]
+      operationId: discardBranchUpper
+      summary: Discard uncommitted upper-layer changes on a branch
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DiscardUpperRequest"
+      responses:
+        "200":
+          description: Updated branch metadata
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BranchInfo"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /v1/volumes/{id}/commit:
+    parameters:
+      - $ref: "#/components/parameters/VolumeID"
+      - $ref: "#/components/parameters/WaitQuery"
+    post:
+      tags: [Volumes]
+      operationId: commitVolume
+      summary: Commit uncommitted changes on a volume branch
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CommitRequest"
+      responses:
+        "201":
+          description: Created commit
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CommitInfo"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /v1/volumes/{id}/commits/{commit_id}:
+    parameters:
+      - $ref: "#/components/parameters/VolumeID"
+      - $ref: "#/components/parameters/CommitID"
+    get:
+      tags: [Volumes]
+      operationId: getCommit
+      summary: Get commit metadata
+      responses:
+        "200":
+          description: Commit metadata
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CommitInfo"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /v1/volumes/{id}/commits/{commit_id}/wait:
+    parameters:
+      - $ref: "#/components/parameters/VolumeID"
+      - $ref: "#/components/parameters/CommitID"
+    post:
+      tags: [Volumes]
+      operationId: waitCommitReady
+      summary: Wait until a commit's asynchronous cache build finishes
+      responses:
+        "200":
+          description: Ready commit metadata
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CommitInfo"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /v1/volumes/{id}/commits/{commit_id}/retry-cache:
+    parameters:
+      - $ref: "#/components/parameters/VolumeID"
+      - $ref: "#/components/parameters/CommitID"
+    post:
+      tags: [Volumes]
+      operationId: retryCommitCache
+      summary: Retry a failed commit cache build task
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RetryCommitCacheRequest"
+      responses:
+        "200":
+          description: Updated commit metadata
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CommitInfo"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /v1/volumes/{id}/log:
+    parameters:
+      - $ref: "#/components/parameters/VolumeID"
+      - name: ref
+        in: query
+        required: false
+        description: Branch, tag, or commit ID (defaults to volume default branch)
+        schema:
+          type: string
+      - $ref: "#/components/parameters/LimitQuery"
+      - $ref: "#/components/parameters/OffsetQuery"
+    get:
+      tags: [Volumes]
+      operationId: logCommits
+      summary: List commit history reachable from a ref
+      responses:
+        "200":
+          description: Commit history
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/CommitInfo"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /v1/volumes/{id}/resolve:
+    parameters:
+      - $ref: "#/components/parameters/VolumeID"
+      - name: ref
+        in: query
+        required: false
+        description: Branch name, tag name, or commit ID
+        schema:
+          type: string
+    get:
+      tags: [Volumes]
+      operationId: resolveRef
+      summary: Resolve a ref to its commit
+      responses:
+        "200":
+          description: Resolved commit
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CommitInfo"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /v1/volumes/{id}/tags:
+    parameters:
+      - $ref: "#/components/parameters/VolumeID"
+    post:
+      tags: [Volumes]
+      operationId: createTag
+      summary: Create a tag pointing to a commit or ref
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateTagRequest"
+      responses:
+        "201":
+          description: Created tag
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TagInfo"
+        default:
+          $ref: "#/components/responses/Error"
+    get:
+      tags: [Volumes]
+      operationId: listTags
+      summary: List tags on a volume
+      responses:
+        "200":
+          description: List of tags
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/TagInfo"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /v1/volumes/{id}/tag:
+    parameters:
+      - $ref: "#/components/parameters/VolumeID"
+      - name: name
+        in: query
+        required: true
+        description: Tag name
+        schema:
+          type: string
+    get:
+      tags: [Volumes]
+      operationId: getTag
+      summary: Get tag metadata
+      responses:
+        "200":
+          description: Tag metadata
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TagInfo"
+        default:
+          $ref: "#/components/responses/Error"
+    delete:
+      tags: [Volumes]
+      operationId: deleteTag
+      summary: Delete a tag
+      responses:
+        "204":
+          description: Tag deleted
+        default:
+          $ref: "#/components/responses/Error"
+
+  /v1/volumes/{id}/diff:
+    parameters:
+      - $ref: "#/components/parameters/VolumeID"
+      - name: base
+        in: query
+        required: true
+        description: Base ref (branch, tag, or commit ID)
+        schema:
+          type: string
+      - name: target
+        in: query
+        required: true
+        description: Target ref (branch, tag, or commit ID)
+        schema:
+          type: string
+      - name: subpath
+        in: query
+        required: false
+        description: Optional directory subpath to restrict diff
+        schema:
+          type: string
+    get:
+      tags: [Volumes]
+      operationId: diffVolume
+      summary: Compute filesystem diff between two refs
+      responses:
+        "200":
+          description: Diff entries
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/DiffEntryInfo"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /v1/volumes/{id}/merge:
+    parameters:
+      - $ref: "#/components/parameters/VolumeID"
+      - $ref: "#/components/parameters/WaitQuery"
+    post:
+      tags: [Volumes]
+      operationId: mergeVolume
+      summary: Three-way merge a source ref into a target branch
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MergeRequest"
+      responses:
+        "200":
+          description: Merge result
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MergeResponse"
+        "409":
+          description: Merge conflict (with conflict list) or dirty branch conflict
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /v1/volumes/{id}/fs/stat:
+    parameters:
+      - $ref: "#/components/parameters/VolumeID"
+      - name: ref
+        in: query
+        required: false
+        schema:
+          type: string
+      - name: path
+        in: query
+        required: true
+        schema:
+          type: string
+    get:
+      tags: [Volumes]
+      operationId: statVolumePath
+      summary: Stat a file or directory inside a volume
+      responses:
+        "200":
+          description: File attributes
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FileAttrInfo"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /v1/volumes/{id}/fs/ls:
+    parameters:
+      - $ref: "#/components/parameters/VolumeID"
+      - name: ref
+        in: query
+        required: false
+        schema:
+          type: string
+      - name: path
+        in: query
+        required: false
+        schema:
+          type: string
+          default: /
+    get:
+      tags: [Volumes]
+      operationId: listVolumeDir
+      summary: List directory entries inside a volume
+      responses:
+        "200":
+          description: Directory entries
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/DirEntryInfo"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /v1/volumes/{id}/fs/file:
+    parameters:
+      - $ref: "#/components/parameters/VolumeID"
+    get:
+      tags: [Volumes]
+      operationId: readVolumeFile
+      summary: Read raw bytes of a file inside a volume
+      parameters:
+        - name: ref
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: path
+          in: query
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Raw file content
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        default:
+          $ref: "#/components/responses/Error"
+    put:
+      tags: [Volumes]
+      operationId: writeVolumeFile
+      summary: Write or replace a file on a volume branch
+      parameters:
+        - name: branch
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: path
+          in: query
+          required: true
+          schema:
+            type: string
+        - name: mode
+          in: query
+          required: false
+          description: Optional POSIX permission mode (decimal or octal, e.g. 0644)
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema:
+              type: string
+              format: binary
+      responses:
+        "204":
+          description: File written
+        default:
+          $ref: "#/components/responses/Error"
+
+  /v1/volumes/{id}/fs/path:
+    parameters:
+      - $ref: "#/components/parameters/VolumeID"
+      - name: branch
+        in: query
+        required: false
+        schema:
+          type: string
+      - name: path
+        in: query
+        required: true
+        schema:
+          type: string
+    delete:
+      tags: [Volumes]
+      operationId: deleteVolumePath
+      summary: Delete a file or directory on a volume branch
+      responses:
+        "204":
+          description: Path deleted
+        default:
+          $ref: "#/components/responses/Error"
+
+  /v1/volumes/{id}/mounts:
+    parameters:
+      - $ref: "#/components/parameters/VolumeID"
+    get:
+      tags: [Mounts]
+      operationId: listMounts
+      summary: List active mount leases on a volume
+      responses:
+        "200":
+          description: Active mounts
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/MountInfo"
+        default:
+          $ref: "#/components/responses/Error"
+    post:
+      tags: [Mounts]
+      operationId: acquireMount
+      summary: Acquire a read-only or read-write mount lease on a volume branch
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AcquireMountRequest"
+      responses:
+        "201":
+          description: Acquired mount lease
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MountInfo"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /v1/volumes/{id}/mounts/{mount_id}/heartbeat:
+    parameters:
+      - $ref: "#/components/parameters/VolumeID"
+      - $ref: "#/components/parameters/MountID"
+    post:
+      tags: [Mounts]
+      operationId: heartbeatMount
+      summary: Renew an active mount lease
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/HeartbeatMountRequest"
+      responses:
+        "200":
+          description: Renewed mount lease
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MountInfo"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /v1/volumes/{id}/mounts/{mount_id}:
+    parameters:
+      - $ref: "#/components/parameters/VolumeID"
+      - $ref: "#/components/parameters/MountID"
+    delete:
+      tags: [Mounts]
+      operationId: releaseMount
+      summary: Release a mount lease
+      responses:
+        "204":
+          description: Mount lease released
+        default:
+          $ref: "#/components/responses/Error"
+
+  /v1/volumes/{id}/mounts/{mount_id}/fs/statfs:
+    parameters:
+      - $ref: "#/components/parameters/VolumeID"
+      - $ref: "#/components/parameters/MountID"
+    get:
+      tags: [Mounts]
+      operationId: mountStatFS
+      summary: Get filesystem capacity and usage statistics for a FUSE mount
+      responses:
+        "200":
+          description: Filesystem stats
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MountStatFSResponse"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /v1/volumes/{id}/mounts/{mount_id}/fs/lookup:
+    parameters:
+      - $ref: "#/components/parameters/VolumeID"
+      - $ref: "#/components/parameters/MountID"
+      - name: dir_ino
+        in: query
+        required: true
+        schema:
+          type: integer
+          format: int64
+      - name: name
+        in: query
+        required: true
+        schema:
+          type: string
+    get:
+      tags: [Mounts]
+      operationId: mountLookup
+      summary: Lookup a directory entry by parent inode and name
+      responses:
+        "200":
+          description: Child inode attributes
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FileAttrInfo"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /v1/volumes/{id}/mounts/{mount_id}/fs/attr:
+    parameters:
+      - $ref: "#/components/parameters/VolumeID"
+      - $ref: "#/components/parameters/MountID"
+    get:
+      tags: [Mounts]
+      operationId: mountGetAttr
+      summary: Get inode attributes
+      parameters:
+        - name: ino
+          in: query
+          required: true
+          schema:
+            type: integer
+            format: int64
+      responses:
+        "200":
+          description: Inode attributes
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FileAttrInfo"
+        default:
+          $ref: "#/components/responses/Error"
+    patch:
+      tags: [Mounts]
+      operationId: mountSetAttr
+      summary: Update inode attributes (mode, uid, gid, size, timestamps)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MountSetAttrRequest"
+      responses:
+        "200":
+          description: Updated inode attributes
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FileAttrInfo"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /v1/volumes/{id}/mounts/{mount_id}/fs/readdir:
+    parameters:
+      - $ref: "#/components/parameters/VolumeID"
+      - $ref: "#/components/parameters/MountID"
+      - name: dir_ino
+        in: query
+        required: true
+        schema:
+          type: integer
+          format: int64
+    get:
+      tags: [Mounts]
+      operationId: mountReadDir
+      summary: Read directory entries by directory inode
+      responses:
+        "200":
+          description: Directory entries
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/DirEntryInfo"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /v1/volumes/{id}/mounts/{mount_id}/fs/readlink:
+    parameters:
+      - $ref: "#/components/parameters/VolumeID"
+      - $ref: "#/components/parameters/MountID"
+      - name: ino
+        in: query
+        required: true
+        schema:
+          type: integer
+          format: int64
+    get:
+      tags: [Mounts]
+      operationId: mountReadLink
+      summary: Read symbolic link target
+      responses:
+        "200":
+          description: Symlink target
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MountReadLinkResponse"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /v1/volumes/{id}/mounts/{mount_id}/fs/create:
+    parameters:
+      - $ref: "#/components/parameters/VolumeID"
+      - $ref: "#/components/parameters/MountID"
+    post:
+      tags: [Mounts]
+      operationId: mountCreateFile
+      summary: Create a regular file
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MountCreateRequest"
+      responses:
+        "201":
+          description: Created file attributes
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FileAttrInfo"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /v1/volumes/{id}/mounts/{mount_id}/fs/mkdir:
+    parameters:
+      - $ref: "#/components/parameters/VolumeID"
+      - $ref: "#/components/parameters/MountID"
+    post:
+      tags: [Mounts]
+      operationId: mountMkdir
+      summary: Create a directory
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MountCreateRequest"
+      responses:
+        "201":
+          description: Created directory attributes
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FileAttrInfo"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /v1/volumes/{id}/mounts/{mount_id}/fs/symlink:
+    parameters:
+      - $ref: "#/components/parameters/VolumeID"
+      - $ref: "#/components/parameters/MountID"
+    post:
+      tags: [Mounts]
+      operationId: mountSymlink
+      summary: Create a symbolic link
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MountCreateRequest"
+      responses:
+        "201":
+          description: Created symlink attributes
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FileAttrInfo"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /v1/volumes/{id}/mounts/{mount_id}/fs/mknod:
+    parameters:
+      - $ref: "#/components/parameters/VolumeID"
+      - $ref: "#/components/parameters/MountID"
+    post:
+      tags: [Mounts]
+      operationId: mountMknod
+      summary: Create a special file node (fifo, char, block, socket, or regular)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MountCreateRequest"
+      responses:
+        "201":
+          description: Created node attributes
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FileAttrInfo"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /v1/volumes/{id}/mounts/{mount_id}/fs/link:
+    parameters:
+      - $ref: "#/components/parameters/VolumeID"
+      - $ref: "#/components/parameters/MountID"
+    post:
+      tags: [Mounts]
+      operationId: mountLink
+      summary: Create a hard link
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MountLinkRequest"
+      responses:
+        "201":
+          description: Linked inode attributes
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FileAttrInfo"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /v1/volumes/{id}/mounts/{mount_id}/fs/unlink:
+    parameters:
+      - $ref: "#/components/parameters/VolumeID"
+      - $ref: "#/components/parameters/MountID"
+    post:
+      tags: [Mounts]
+      operationId: mountUnlink
+      summary: Unlink a directory entry
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MountEntryRequest"
+      responses:
+        "204":
+          description: Entry unlinked
+        default:
+          $ref: "#/components/responses/Error"
+
+  /v1/volumes/{id}/mounts/{mount_id}/fs/rmdir:
+    parameters:
+      - $ref: "#/components/parameters/VolumeID"
+      - $ref: "#/components/parameters/MountID"
+    post:
+      tags: [Mounts]
+      operationId: mountRmdir
+      summary: Remove an empty directory
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MountEntryRequest"
+      responses:
+        "204":
+          description: Directory removed
+        default:
+          $ref: "#/components/responses/Error"
+
+  /v1/volumes/{id}/mounts/{mount_id}/fs/rename:
+    parameters:
+      - $ref: "#/components/parameters/VolumeID"
+      - $ref: "#/components/parameters/MountID"
+    post:
+      tags: [Mounts]
+      operationId: mountRename
+      summary: Rename or move a directory entry
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MountRenameRequest"
+      responses:
+        "204":
+          description: Entry renamed
+        default:
+          $ref: "#/components/responses/Error"
+
+  /v1/volumes/{id}/mounts/{mount_id}/fs/data:
+    parameters:
+      - $ref: "#/components/parameters/VolumeID"
+      - $ref: "#/components/parameters/MountID"
+    get:
+      tags: [Mounts]
+      operationId: mountReadData
+      summary: Read file bytes at an offset
+      parameters:
+        - name: ino
+          in: query
+          required: true
+          schema:
+            type: integer
+            format: int64
+        - name: offset
+          in: query
+          required: false
+          schema:
+            type: integer
+            format: int64
+            default: 0
+        - name: size
+          in: query
+          required: true
+          description: Number of bytes to read (clamped to 32 MiB)
+          schema:
+            type: integer
+            format: int64
+      responses:
+        "200":
+          description: Raw file bytes
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        default:
+          $ref: "#/components/responses/Error"
+    put:
+      tags: [Mounts]
+      operationId: mountWriteData
+      summary: Write file bytes at an offset
+      parameters:
+        - name: ino
+          in: query
+          required: true
+          schema:
+            type: integer
+            format: int64
+        - name: offset
+          in: query
+          required: false
+          schema:
+            type: integer
+            format: int64
+            default: 0
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema:
+              type: string
+              format: binary
+      responses:
+        "200":
+          description: Bytes written count
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MountWriteDataResponse"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /v1/volumes/{id}/mounts/{mount_id}/fs/sync:
+    parameters:
+      - $ref: "#/components/parameters/VolumeID"
+      - $ref: "#/components/parameters/MountID"
+    post:
+      tags: [Mounts]
+      operationId: mountSync
+      summary: Flush pending writes for a FUSE mount
+      responses:
+        "204":
+          description: Mount synced
+        default:
+          $ref: "#/components/responses/Error"
+
+  /v1/volumes/{id}/mounts/{mount_id}/fs/xattr:
+    parameters:
+      - $ref: "#/components/parameters/VolumeID"
+      - $ref: "#/components/parameters/MountID"
+      - name: ino
+        in: query
+        required: true
+        schema:
+          type: integer
+          format: int64
+      - name: name
+        in: query
+        required: true
+        schema:
+          type: string
+    get:
+      tags: [Mounts]
+      operationId: mountGetXattr
+      summary: Get an extended attribute value
+      responses:
+        "200":
+          description: Raw extended attribute bytes
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        default:
+          $ref: "#/components/responses/Error"
+    put:
+      tags: [Mounts]
+      operationId: mountSetXattr
+      summary: Set an extended attribute value (max 1 MiB)
+      parameters:
+        - name: flags
+          in: query
+          required: false
+          schema:
+            type: integer
+            default: 0
+      requestBody:
+        required: false
+        content:
+          application/octet-stream:
+            schema:
+              type: string
+              format: binary
+      responses:
+        "204":
+          description: Extended attribute set
+        default:
+          $ref: "#/components/responses/Error"
+    delete:
+      tags: [Mounts]
+      operationId: mountRemoveXattr
+      summary: Remove an extended attribute
+      responses:
+        "204":
+          description: Extended attribute removed
+        default:
+          $ref: "#/components/responses/Error"
+
+  /v1/volumes/{id}/mounts/{mount_id}/fs/xattrs:
+    parameters:
+      - $ref: "#/components/parameters/VolumeID"
+      - $ref: "#/components/parameters/MountID"
+      - name: ino
+        in: query
+        required: true
+        schema:
+          type: integer
+          format: int64
+    get:
+      tags: [Mounts]
+      operationId: mountListXattr
+      summary: List extended attribute names on an inode
+      responses:
+        "200":
+          description: Extended attribute names
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MountListXattrResponse"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /v1/sandboxes:
+    post:
+      tags: [Sandboxes]
+      operationId: createSandbox
+      summary: Create and start a sandbox from an existing volume or an OCI image
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateSandboxRequest"
+      responses:
+        "201":
+          description: Started sandbox
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SandboxInfo"
+        default:
+          $ref: "#/components/responses/Error"
+    get:
+      tags: [Sandboxes]
+      operationId: listSandboxes
+      summary: List running (or all) sandboxes
+      parameters:
+        - name: all
+          in: query
+          required: false
+          description: Include stopped sandboxes
+          schema:
+            type: boolean
+            default: false
+      responses:
+        "200":
+          description: List of sandboxes
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/SandboxInfo"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /v1/sandboxes/{id}:
+    parameters:
+      - $ref: "#/components/parameters/SandboxID"
+    get:
+      tags: [Sandboxes]
+      operationId: getSandbox
+      summary: Get sandbox details
+      responses:
+        "200":
+          description: Sandbox details
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SandboxInfo"
+        default:
+          $ref: "#/components/responses/Error"
+    delete:
+      tags: [Sandboxes]
+      operationId: destroySandbox
+      summary: Stop and destroy a sandbox (does not auto-commit unsaved writes)
+      responses:
+        "204":
+          description: Sandbox destroyed
+        default:
+          $ref: "#/components/responses/Error"
+
+  /v1/sandboxes/{id}/exec:
+    parameters:
+      - $ref: "#/components/parameters/SandboxID"
+    post:
+      tags: [Sandboxes]
+      operationId: execSandbox
+      summary: Execute a command inside a running sandbox
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ExecRequest"
+      responses:
+        "200":
+          description: Command execution result
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ExecResponse"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /v1/sandboxes/{id}/commit:
+    parameters:
+      - $ref: "#/components/parameters/SandboxID"
+      - $ref: "#/components/parameters/WaitQuery"
+    post:
+      tags: [Sandboxes]
+      operationId: commitSandbox
+      summary: Live-snapshot a running sandbox into an immutable volume commit
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SandboxCommitRequest"
+      responses:
+        "201":
+          description: Created commit
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CommitInfo"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /v1/sandboxes/{id}/fork:
+    parameters:
+      - $ref: "#/components/parameters/SandboxID"
+    post:
+      tags: [Sandboxes]
+      operationId: forkSandbox
+      summary: Fork a sandbox onto a new volume branch
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ForkSandboxRequest"
+      responses:
+        "201":
+          description: Forked child sandbox
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SandboxInfo"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /v1/sandboxes/{id}/ingress-token:
+    parameters:
+      - $ref: "#/components/parameters/SandboxID"
+    post:
+      tags: [Sandboxes]
+      operationId: mintIngressToken
+      summary: Mint a short-lived authentication token for sandbox ingress URLs
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/IngressTokenRequest"
+      responses:
+        "200":
+          description: Minted ingress token and port URLs
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/IngressTokenResponse"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /v1/egress/policies:
+    post:
+      tags: [Egress]
+      operationId: createEgressPolicy
+      summary: Create an outbound egress policy
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateEgressPolicyRequest"
+      responses:
+        "201":
+          description: Created egress policy
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EgressPolicyInfo"
+        default:
+          $ref: "#/components/responses/Error"
+    get:
+      tags: [Egress]
+      operationId: listEgressPolicies
+      summary: List egress policies
+      responses:
+        "200":
+          description: List of egress policies
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/EgressPolicyInfo"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /v1/egress/policies/{id}:
+    parameters:
+      - $ref: "#/components/parameters/PolicyID"
+    get:
+      tags: [Egress]
+      operationId: getEgressPolicy
+      summary: Get an egress policy
+      responses:
+        "200":
+          description: Egress policy details
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EgressPolicyInfo"
+        default:
+          $ref: "#/components/responses/Error"
+    put:
+      tags: [Egress]
+      operationId: updateEgressPolicy
+      summary: Update an egress policy
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateEgressPolicyRequest"
+      responses:
+        "200":
+          description: Updated egress policy
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EgressPolicyInfo"
+        default:
+          $ref: "#/components/responses/Error"
+    delete:
+      tags: [Egress]
+      operationId: deleteEgressPolicy
+      summary: Delete an egress policy
+      responses:
+        "204":
+          description: Egress policy deleted
+        default:
+          $ref: "#/components/responses/Error"
+
+  /v1/egress/policies/{id}/secrets/{secret_id}:
+    parameters:
+      - $ref: "#/components/parameters/PolicyID"
+      - $ref: "#/components/parameters/SecretID"
+    post:
+      tags: [Egress]
+      operationId: bindEgressSecret
+      summary: Bind an egress secret to a policy
+      responses:
+        "204":
+          description: Secret bound to policy
+        default:
+          $ref: "#/components/responses/Error"
+    delete:
+      tags: [Egress]
+      operationId: unbindEgressSecret
+      summary: Unbind an egress secret from a policy
+      responses:
+        "204":
+          description: Secret unbound from policy
+        default:
+          $ref: "#/components/responses/Error"
+
+  /v1/egress/secrets:
+    post:
+      tags: [Egress]
+      operationId: createEgressSecret
+      summary: Create a proxy-injected egress secret
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateEgressSecretRequest"
+      responses:
+        "201":
+          description: Created secret metadata (secret value is never returned)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EgressSecretInfo"
+        default:
+          $ref: "#/components/responses/Error"
+    get:
+      tags: [Egress]
+      operationId: listEgressSecrets
+      summary: List egress secrets (values redacted)
+      responses:
+        "200":
+          description: List of egress secrets
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/EgressSecretInfo"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /v1/egress/secrets/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: Egress secret ID
+        schema:
+          type: string
+    get:
+      tags: [Egress]
+      operationId: getEgressSecret
+      summary: Get egress secret metadata (value redacted)
+      responses:
+        "200":
+          description: Egress secret metadata
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EgressSecretInfo"
+        default:
+          $ref: "#/components/responses/Error"
+    put:
+      tags: [Egress]
+      operationId: updateEgressSecret
+      summary: Update an egress secret
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateEgressSecretRequest"
+      responses:
+        "200":
+          description: Updated egress secret metadata
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EgressSecretInfo"
+        default:
+          $ref: "#/components/responses/Error"
+    delete:
+      tags: [Egress]
+      operationId: deleteEgressSecret
+      summary: Delete an egress secret
+      responses:
+        "204":
+          description: Egress secret deleted
+        default:
+          $ref: "#/components/responses/Error"
+
+  /v1/egress/audit:
+    get:
+      tags: [Egress]
+      operationId: listEgressAudit
+      summary: Query redacted outbound egress audit events
+      parameters:
+        - name: sandbox_id
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: decision
+          in: query
+          required: false
+          schema:
+            $ref: "#/components/schemas/EgressAction"
+        - $ref: "#/components/parameters/LimitQuery"
+        - $ref: "#/components/parameters/OffsetQuery"
+      responses:
+        "200":
+          description: Audit events
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/EgressAuditEventInfo"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /v1/tasks:
+    get:
+      tags: [Tasks]
+      operationId: listTasks
+      summary: List background tasks
+      parameters:
+        - name: module
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: kind
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: status
+          in: query
+          required: false
+          schema:
+            $ref: "#/components/schemas/TaskStatus"
+        - $ref: "#/components/parameters/LimitQuery"
+        - $ref: "#/components/parameters/OffsetQuery"
+      responses:
+        "200":
+          description: List of tasks
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/TaskInfo"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /v1/tasks/{id}:
+    parameters:
+      - $ref: "#/components/parameters/TaskID"
+    get:
+      tags: [Tasks]
+      operationId: getTask
+      summary: Get background task details
+      responses:
+        "200":
+          description: Task details
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TaskInfo"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /v1/tasks/{id}/logs:
+    parameters:
+      - $ref: "#/components/parameters/TaskID"
+      - $ref: "#/components/parameters/LimitQuery"
+    get:
+      tags: [Tasks]
+      operationId: listTaskLogs
+      summary: List execution attempt logs for a background task
+      responses:
+        "200":
+          description: Task attempt logs
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/TaskLogInfo"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /v1/tasks/{id}/retry:
+    parameters:
+      - $ref: "#/components/parameters/TaskID"
+    post:
+      tags: [Tasks]
+      operationId: retryTask
+      summary: Retry a failed background task
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RetryTaskRequest"
+      responses:
+        "200":
+          description: Retried task details
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TaskInfo"
+        default:
+          $ref: "#/components/responses/Error"
+
+components:
+  parameters:
+    VolumeID:
+      name: id
+      in: path
+      required: true
+      description: Volume ID
+      schema:
+        type: string
+    CommitID:
+      name: commit_id
+      in: path
+      required: true
+      description: Commit ID
+      schema:
+        type: string
+    MountID:
+      name: mount_id
+      in: path
+      required: true
+      description: Mount lease ID
+      schema:
+        type: string
+    SandboxID:
+      name: id
+      in: path
+      required: true
+      description: Sandbox ID
+      schema:
+        type: string
+    PolicyID:
+      name: id
+      in: path
+      required: true
+      description: Egress policy ID
+      schema:
+        type: string
+    SecretID:
+      name: secret_id
+      in: path
+      required: true
+      description: Egress secret ID
+      schema:
+        type: string
+    TaskID:
+      name: id
+      in: path
+      required: true
+      description: Background task ID
+      schema:
+        type: string
+    WaitQuery:
+      name: wait
+      in: query
+      required: false
+      description: Wait for asynchronous commit cache build to finish before returning
+      schema:
+        type: boolean
+        default: false
+    LimitQuery:
+      name: limit
+      in: query
+      required: false
+      schema:
+        type: integer
+        minimum: 0
+    OffsetQuery:
+      name: offset
+      in: query
+      required: false
+      schema:
+        type: integer
+        minimum: 0
+
+  responses:
+    Error:
+      description: Structured API error response
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+
+  schemas:
+    ErrorCode:
+      type: string
+      enum:
+        - invalid_input
+        - forbidden
+        - not_found
+        - conflict
+        - already_exists
+        - mount_active
+        - commit_not_ready
+        - not_running
+        - quota_exceeded
+        - commit_failed
+        - integrity_mismatch
+        - unsupported
+        - upstream_error
+        - internal
+
+    ErrorResponse:
+      type: object
+      required: [error]
+      properties:
+        error:
+          $ref: "#/components/schemas/ErrorBody"
+
+    ErrorBody:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          $ref: "#/components/schemas/ErrorCode"
+        message:
+          type: string
+        errno:
+          type: string
+          description: Optional POSIX errno name (e.g. ENOENT, EEXIST, ENOTDIR, EDQUOT, EROFS)
+        conflicts:
+          type: array
+          items:
+            $ref: "#/components/schemas/MergeConflict"
+
+    HealthDBPoolInfo:
+      type: object
+      required:
+        - acquired_conns
+        - idle_conns
+        - total_conns
+        - max_conns
+        - empty_acquire_count
+      properties:
+        acquired_conns:
+          type: integer
+          format: int32
+        idle_conns:
+          type: integer
+          format: int32
+        total_conns:
+          type: integer
+          format: int32
+        max_conns:
+          type: integer
+          format: int32
+        empty_acquire_count:
+          type: integer
+          format: int64
+
+    HealthResponse:
+      type: object
+      required: [status, egress_enabled, ingress_enabled]
+      properties:
+        status:
+          type: string
+          enum: [ok, degraded]
+        version:
+          type: string
+        driver:
+          type: string
+        database:
+          type: string
+          enum: [ok, error]
+        egress_enabled:
+          type: boolean
+        ingress_enabled:
+          type: boolean
+        sandbox_domain:
+          type: string
+        db_pool:
+          $ref: "#/components/schemas/HealthDBPoolInfo"
+        tasks_by_status:
+          type: object
+          additionalProperties:
+            type: integer
+            format: int64
+        active_sandboxes:
+          type: integer
+        active_mounts:
+          type: integer
+        image_cache_total:
+          type: integer
+        image_cache_idle:
+          type: integer
+
+    GCResponse:
+      type: object
+      required: [deleted_images]
+      properties:
+        deleted_images:
+          type: integer
+          format: int64
+        deleted_layer_ids:
+          type: array
+          items:
+            type: string
+
+    PullImageRequest:
+      type: object
+      required: [ref]
+      properties:
+        ref:
+          type: string
+        platform:
+          type: string
+        policy:
+          type: string
+          enum: [if_not_present, if-not-present, always]
+
+    TagImageRequest:
+      type: object
+      required: [digest, ref]
+      properties:
+        digest:
+          type: string
+        ref:
+          type: string
+        platform:
+          type: string
+
+    ImageConfigInfo:
+      type: object
+      properties:
+        user:
+          type: string
+        exposed_ports:
+          type: array
+          items:
+            type: string
+        env:
+          type: array
+          items:
+            type: string
+        entrypoint:
+          type: array
+          items:
+            type: string
+        cmd:
+          type: array
+          items:
+            type: string
+        volumes:
+          type: array
+          items:
+            type: string
+        working_dir:
+          type: string
+        labels:
+          type: object
+          additionalProperties:
+            type: string
+        stop_signal:
+          type: string
+
+    ImageInfo:
+      type: object
+      required: [digest, platform, layer_id, config, manifest_size, usage, pulled_at]
+      properties:
+        digest:
+          type: string
+        config_digest:
+          type: string
+        media_type:
+          type: string
+        platform:
+          type: string
+        layer_id:
+          type: string
+        diff_ids:
+          type: array
+          items:
+            type: string
+        chain_ids:
+          type: array
+          items:
+            type: string
+        config:
+          $ref: "#/components/schemas/ImageConfigInfo"
+        manifest_size:
+          type: integer
+          format: int64
+        usage:
+          $ref: "#/components/schemas/UsageInfo"
+        created_at:
+          type: string
+          format: date-time
+        pulled_at:
+          type: string
+          format: date-time
+
+    ImageTagInfo:
+      type: object
+      required: [ref, platform, image_digest, updated_at]
+      properties:
+        ref:
+          type: string
+        platform:
+          type: string
+        image_digest:
+          type: string
+        updated_at:
+          type: string
+          format: date-time
+
+    RemoveImageResponse:
+      type: object
+      required: [digest, deleted]
+      properties:
+        digest:
+          type: string
+        untagged:
+          type: array
+          items:
+            type: string
+        deleted:
+          type: boolean
+        deleted_layer_ids:
+          type: array
+          items:
+            type: string
+
+    PruneImagesResponse:
+      type: object
+      required: [deleted_images]
+      properties:
+        deleted_images:
+          type: integer
+          format: int64
+        deleted_layer_ids:
+          type: array
+          items:
+            type: string
+
+    QuotaInfo:
+      type: object
+      properties:
+        max_bytes:
+          type: integer
+          format: int64
+        max_files:
+          type: integer
+          format: int64
+
+    UsageInfo:
+      type: object
+      required: [bytes, files]
+      properties:
+        bytes:
+          type: integer
+          format: int64
+        files:
+          type: integer
+          format: int64
+
+    VolumeKind:
+      type: string
+      enum: [data, rootfs]
+
+    CommitStatus:
+      type: string
+      enum: [processing, success, failed]
+
+    FileKind:
+      type: string
+      enum: [dir, regular, symlink, fifo, char, block, socket]
+
+    MountMode:
+      type: string
+      enum: [ro, rw]
+
+    MountHolderKind:
+      type: string
+      enum: [sandbox, fuse]
+
+    CreateVolumeRequest:
+      type: object
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        kind:
+          $ref: "#/components/schemas/VolumeKind"
+        image_ref:
+          type: string
+        platform:
+          type: string
+        pull_policy:
+          type: string
+          enum: [if_not_present, if-not-present, always]
+        default_branch:
+          type: string
+        quota:
+          $ref: "#/components/schemas/QuotaInfo"
+        message:
+          type: string
+        author:
+          type: string
+
+    CreateVolumeResponse:
+      type: object
+      required: [volume, commit]
+      properties:
+        volume:
+          $ref: "#/components/schemas/VolumeInfo"
+        commit:
+          $ref: "#/components/schemas/CommitInfo"
+
+    VolumeInfo:
+      type: object
+      required: [id, name, kind, default_branch, quota, created_at, updated_at]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        kind:
+          $ref: "#/components/schemas/VolumeKind"
+        image_ref:
+          type: string
+        default_branch:
+          type: string
+        quota:
+          $ref: "#/components/schemas/QuotaInfo"
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+
+    UpdateQuotaRequest:
+      type: object
+      required: [max_bytes, max_files]
+      properties:
+        max_bytes:
+          type: integer
+          format: int64
+        max_files:
+          type: integer
+          format: int64
+
+    CreateBranchRequest:
+      type: object
+      required: [name, from_ref]
+      properties:
+        name:
+          type: string
+        from_ref:
+          type: string
+
+    BranchInfo:
+      type: object
+      required: [volume_id, name, commit_id, upper_usage, upper_dirty, created_at, updated_at]
+      properties:
+        volume_id:
+          type: string
+        name:
+          type: string
+        commit_id:
+          type: string
+        upper_layer_id:
+          type: string
+        upper_usage:
+          $ref: "#/components/schemas/UsageInfo"
+        upper_dirty:
+          type: boolean
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+
+    ResetBranchRequest:
+      type: object
+      required: [name, target_ref]
+      properties:
+        name:
+          type: string
+        target_ref:
+          type: string
+        prune:
+          type: boolean
+
+    DiscardUpperRequest:
+      type: object
+      required: [name]
+      properties:
+        name:
+          type: string
+
+    CommitRequest:
+      type: object
+      required: [branch]
+      properties:
+        branch:
+          type: string
+        expected_parent:
+          type: string
+        message:
+          type: string
+        author:
+          type: string
+
+    CommitInfo:
+      type: object
+      required: [id, volume_id, layer_id, parent_ids, usage, status, created_at]
+      properties:
+        id:
+          type: string
+        volume_id:
+          type: string
+        layer_id:
+          type: string
+        parent_ids:
+          type: array
+          items:
+            type: string
+        merged_subpath:
+          type: string
+        message:
+          type: string
+        author:
+          type: string
+        usage:
+          $ref: "#/components/schemas/UsageInfo"
+        status:
+          $ref: "#/components/schemas/CommitStatus"
+        cache_task_id:
+          type: string
+        status_error:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+
+    RetryCommitCacheRequest:
+      type: object
+      properties:
+        bypass_dependency:
+          type: boolean
+        reset_attempts:
+          type: boolean
+
+    CreateTagRequest:
+      type: object
+      required: [name, target_ref]
+      properties:
+        name:
+          type: string
+        target_ref:
+          type: string
+        message:
+          type: string
+
+    TagInfo:
+      type: object
+      required: [volume_id, name, commit_id, created_at]
+      properties:
+        volume_id:
+          type: string
+        name:
+          type: string
+        commit_id:
+          type: string
+        message:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+
+    DiffEntryInfo:
+      type: object
+      required: [path, kind]
+      properties:
+        path:
+          type: string
+        kind:
+          type: string
+          enum: [added, modified, deleted]
+        old_kind:
+          type: string
+        new_kind:
+          type: string
+
+    MergeRequest:
+      type: object
+      required: [target_branch, source_ref]
+      properties:
+        target_branch:
+          type: string
+        source_ref:
+          type: string
+        subpath:
+          type: string
+        strategy:
+          type: string
+          enum: [fail, ours, theirs]
+          default: fail
+        no_fast_forward:
+          type: boolean
+        message:
+          type: string
+        author:
+          type: string
+
+    MergeResponse:
+      type: object
+      required: [commit, fast_forward, already_up_to_date]
+      properties:
+        commit:
+          $ref: "#/components/schemas/CommitInfo"
+        fast_forward:
+          type: boolean
+        already_up_to_date:
+          type: boolean
+
+    MergeConflict:
+      type: object
+      required: [path, reason]
+      properties:
+        path:
+          type: string
+        reason:
+          type: string
+          enum: [both_modified, both_added, modify_delete, type_mismatch]
+
+    FileAttrInfo:
+      type: object
+      required: [ino, kind, mode, uid, gid, nlink, size]
+      properties:
+        ino:
+          type: integer
+          format: int64
+        kind:
+          $ref: "#/components/schemas/FileKind"
+        mode:
+          type: integer
+          format: int32
+        uid:
+          type: integer
+          format: int32
+        gid:
+          type: integer
+          format: int32
+        nlink:
+          type: integer
+          format: int32
+        size:
+          type: integer
+          format: int64
+        rdev:
+          type: integer
+          format: int64
+        atime:
+          type: string
+          format: date-time
+        mtime:
+          type: string
+          format: date-time
+        ctime:
+          type: string
+          format: date-time
+
+    DirEntryInfo:
+      type: object
+      required: [name, ino, kind]
+      properties:
+        name:
+          type: string
+        ino:
+          type: integer
+          format: int64
+        kind:
+          $ref: "#/components/schemas/FileKind"
+
+    MountInfo:
+      type: object
+      required:
+        - id
+        - volume_id
+        - branch
+        - commit_id
+        - layer_id
+        - upper_dirty
+        - mode
+        - holder_kind
+        - holder_id
+        - created_at
+        - heartbeat_at
+        - expires_at
+      properties:
+        id:
+          type: string
+        volume_id:
+          type: string
+        branch:
+          type: string
+        subpath:
+          type: string
+        root_ino:
+          type: integer
+          format: int64
+        commit_id:
+          type: string
+        layer_id:
+          type: string
+        upper_layer_id:
+          type: string
+        upper_dirty:
+          type: boolean
+        mode:
+          $ref: "#/components/schemas/MountMode"
+        holder_kind:
+          $ref: "#/components/schemas/MountHolderKind"
+        holder_id:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+        heartbeat_at:
+          type: string
+          format: date-time
+        expires_at:
+          type: string
+          format: date-time
+
+    AcquireMountRequest:
+      type: object
+      required: [mode, holder_id]
+      properties:
+        branch:
+          type: string
+        subpath:
+          type: string
+        mode:
+          $ref: "#/components/schemas/MountMode"
+        holder_kind:
+          $ref: "#/components/schemas/MountHolderKind"
+        holder_id:
+          type: string
+        ttl_seconds:
+          type: integer
+          format: int64
+
+    HeartbeatMountRequest:
+      type: object
+      properties:
+        ttl_seconds:
+          type: integer
+          format: int64
+
+    MountStatFSResponse:
+      type: object
+      required: [quota, usage, block_size, max_name_len]
+      properties:
+        quota:
+          $ref: "#/components/schemas/QuotaInfo"
+        usage:
+          $ref: "#/components/schemas/UsageInfo"
+        block_size:
+          type: integer
+          format: int32
+        max_name_len:
+          type: integer
+          format: int32
+
+    MountSetAttrRequest:
+      type: object
+      required: [ino]
+      properties:
+        ino:
+          type: integer
+          format: int64
+        mode:
+          type: integer
+          format: int32
+        uid:
+          type: integer
+          format: int32
+        gid:
+          type: integer
+          format: int32
+        rdev:
+          type: integer
+          format: int64
+        size:
+          type: integer
+          format: int64
+        atime:
+          type: string
+          format: date-time
+        mtime:
+          type: string
+          format: date-time
+        ctime:
+          type: string
+          format: date-time
+
+    MountReadLinkResponse:
+      type: object
+      required: [target]
+      properties:
+        target:
+          type: string
+
+    MountCreateRequest:
+      type: object
+      required: [dir_ino, name, mode]
+      properties:
+        dir_ino:
+          type: integer
+          format: int64
+        name:
+          type: string
+        kind:
+          $ref: "#/components/schemas/FileKind"
+        target:
+          type: string
+        mode:
+          type: integer
+          format: int32
+        uid:
+          type: integer
+          format: int32
+        gid:
+          type: integer
+          format: int32
+        rdev:
+          type: integer
+          format: int64
+
+    MountLinkRequest:
+      type: object
+      required: [dir_ino, name, target_ino]
+      properties:
+        dir_ino:
+          type: integer
+          format: int64
+        name:
+          type: string
+        target_ino:
+          type: integer
+          format: int64
+
+    MountEntryRequest:
+      type: object
+      required: [dir_ino, name]
+      properties:
+        dir_ino:
+          type: integer
+          format: int64
+        name:
+          type: string
+
+    MountRenameRequest:
+      type: object
+      required: [old_dir_ino, old_name, new_dir_ino, new_name]
+      properties:
+        old_dir_ino:
+          type: integer
+          format: int64
+        old_name:
+          type: string
+        new_dir_ino:
+          type: integer
+          format: int64
+        new_name:
+          type: string
+
+    MountWriteDataResponse:
+      type: object
+      required: [written]
+      properties:
+        written:
+          type: integer
+
+    MountListXattrResponse:
+      type: object
+      required: [names]
+      properties:
+        names:
+          type: array
+          items:
+            type: string
+
+    ExistingVolumeSpec:
+      type: object
+      required: [volume_id]
+      properties:
+        volume_id:
+          type: string
+        branch:
+          type: string
+        read_only:
+          type: boolean
+
+    NewRootfsVolumeSpec:
+      type: object
+      required: [image_ref]
+      properties:
+        image_ref:
+          type: string
+        volume_name:
+          type: string
+        quota:
+          $ref: "#/components/schemas/QuotaInfo"
+        default_branch:
+          type: string
+        message:
+          type: string
+        author:
+          type: string
+
+    IngressConfig:
+      type: object
+      properties:
+        public:
+          type: boolean
+        auth_secret:
+          type: string
+        max_conns:
+          type: integer
+        max_bytes_per_sec:
+          type: integer
+          format: int64
+
+    IngressSummary:
+      type: object
+      required: [public]
+      properties:
+        public:
+          type: boolean
+        max_conns:
+          type: integer
+        max_bytes_per_sec:
+          type: integer
+          format: int64
+
+    EgressAttachmentInfo:
+      type: object
+      properties:
+        policy_id:
+          type: string
+        proxy_addr:
+          type: string
+        proxy_url:
+          type: string
+        tap_device_name:
+          type: string
+        host_ip:
+          type: string
+        guest_ip:
+          type: string
+        subnet_cidr:
+          type: string
+        guest_mac:
+          type: string
+
+    EgressAction:
+      type: string
+      enum: [allow, deny]
+
+    InlineEgressPolicy:
+      type: object
+      properties:
+        default_action:
+          $ref: "#/components/schemas/EgressAction"
+        allow_domains:
+          type: array
+          items:
+            type: string
+        deny_domains:
+          type: array
+          items:
+            type: string
+        allow_cidrs:
+          type: array
+          items:
+            type: string
+        deny_cidrs:
+          type: array
+          items:
+            type: string
+        allowed_ports:
+          type: array
+          items:
+            type: integer
+        allow_private_ips:
+          type: boolean
+
+    InlineSecretInput:
+      type: object
+      required: [placeholder, value, allowed_hosts]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        placeholder:
+          type: string
+        value:
+          type: string
+        allowed_hosts:
+          type: array
+          items:
+            type: string
+        header_names:
+          type: array
+          items:
+            type: string
+
+    CreateSandboxRequest:
+      type: object
+      description: Exactly one of `existing` or `new_volume` must be provided.
+      properties:
+        id:
+          type: string
+        existing:
+          $ref: "#/components/schemas/ExistingVolumeSpec"
+        new_volume:
+          $ref: "#/components/schemas/NewRootfsVolumeSpec"
+        egress_policy_id:
+          type: string
+        inline_egress:
+          $ref: "#/components/schemas/InlineEgressPolicy"
+        inline_secrets:
+          type: array
+          items:
+            $ref: "#/components/schemas/InlineSecretInput"
+        vcpu_count:
+          type: integer
+        mem_size_mib:
+          type: integer
+        kernel_image:
+          type: string
+        kernel_boot_args:
+          type: string
+        agent_port:
+          type: integer
+        exposed_ports:
+          type: array
+          items:
+            type: integer
+            minimum: 1
+            maximum: 65535
+        ingress:
+          $ref: "#/components/schemas/IngressConfig"
+        env:
+          type: object
+          additionalProperties:
+            type: string
+
+    SandboxInfo:
+      type: object
+      required:
+        - id
+        - status
+        - volume_id
+        - branch
+        - base_commit_id
+        - base_layer_id
+        - read_only
+        - created_at
+      properties:
+        id:
+          type: string
+        status:
+          type: string
+          enum: [running, stopped]
+        volume_id:
+          type: string
+        branch:
+          type: string
+        base_commit_id:
+          type: string
+        base_layer_id:
+          type: string
+        mount_id:
+          type: string
+        read_only:
+          type: boolean
+        vcpu_count:
+          type: integer
+        mem_size_mib:
+          type: integer
+        egress_policy_id:
+          type: string
+        exposed_ports:
+          type: array
+          items:
+            type: integer
+        ingress:
+          $ref: "#/components/schemas/IngressSummary"
+        egress:
+          $ref: "#/components/schemas/EgressAttachmentInfo"
+        work_dir:
+          type: string
+        vhost_socket:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+        stopped_at:
+          type: string
+          format: date-time
+
+    ExecRequest:
+      type: object
+      required: [command]
+      properties:
+        command:
+          type: string
+        args:
+          type: array
+          items:
+            type: string
+        env:
+          type: array
+          description: Environment entries in `KEY=VALUE` format
+          items:
+            type: string
+        workdir:
+          type: string
+        stdin:
+          type: string
+          format: byte
+          description: Base64-encoded stdin bytes
+        timeout_ms:
+          type: integer
+          format: int64
+
+    ExecResponse:
+      type: object
+      required: [exit_code]
+      properties:
+        exit_code:
+          type: integer
+        stdout:
+          type: string
+          format: byte
+          description: Base64-encoded stdout bytes
+        stderr:
+          type: string
+          format: byte
+          description: Base64-encoded stderr bytes
+        timed_out:
+          type: boolean
+
+    SandboxCommitRequest:
+      type: object
+      properties:
+        message:
+          type: string
+        author:
+          type: string
+
+    ForkSandboxRequest:
+      type: object
+      required: [new_branch]
+      properties:
+        new_branch:
+          type: string
+        sandbox_id:
+          type: string
+        commit_before_fork:
+          type: boolean
+        commit_message:
+          type: string
+        commit_author:
+          type: string
+        read_only:
+          type: boolean
+        egress_policy_id:
+          type: string
+        inline_egress:
+          $ref: "#/components/schemas/InlineEgressPolicy"
+        inline_secrets:
+          type: array
+          items:
+            $ref: "#/components/schemas/InlineSecretInput"
+        vcpu_count:
+          type: integer
+        mem_size_mib:
+          type: integer
+        kernel_image:
+          type: string
+        kernel_boot_args:
+          type: string
+        agent_port:
+          type: integer
+        exposed_ports:
+          type: array
+          items:
+            type: integer
+            minimum: 1
+            maximum: 65535
+        ingress:
+          $ref: "#/components/schemas/IngressConfig"
+        env:
+          type: object
+          additionalProperties:
+            type: string
+
+    IngressTokenRequest:
+      type: object
+      properties:
+        ttl_seconds:
+          type: integer
+          format: int64
+
+    IngressTokenResponse:
+      type: object
+      required: [sandbox_id, token, expires_at]
+      properties:
+        sandbox_id:
+          type: string
+        token:
+          type: string
+        expires_at:
+          type: string
+          format: date-time
+        exposed_ports:
+          type: array
+          items:
+            type: integer
+        urls:
+          type: object
+          description: Map of exposed guest port (stringified uint16) to ingress URL
+          additionalProperties:
+            type: string
+
+    EgressPolicyInfo:
+      type: object
+      required: [id, name, default_action, allow_private_ips, created_at, updated_at]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        default_action:
+          $ref: "#/components/schemas/EgressAction"
+        allow_domains:
+          type: array
+          items:
+            type: string
+        deny_domains:
+          type: array
+          items:
+            type: string
+        allow_cidrs:
+          type: array
+          items:
+            type: string
+        deny_cidrs:
+          type: array
+          items:
+            type: string
+        allowed_ports:
+          type: array
+          items:
+            type: integer
+        allow_private_ips:
+          type: boolean
+        secret_ids:
+          type: array
+          items:
+            type: string
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+
+    CreateEgressPolicyRequest:
+      type: object
+      required: [name]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        default_action:
+          $ref: "#/components/schemas/EgressAction"
+        allow_domains:
+          type: array
+          items:
+            type: string
+        deny_domains:
+          type: array
+          items:
+            type: string
+        allow_cidrs:
+          type: array
+          items:
+            type: string
+        deny_cidrs:
+          type: array
+          items:
+            type: string
+        allowed_ports:
+          type: array
+          items:
+            type: integer
+        allow_private_ips:
+          type: boolean
+        secret_ids:
+          type: array
+          items:
+            type: string
+
+    UpdateEgressPolicyRequest:
+      type: object
+      required: [name, default_action, allow_private_ips]
+      properties:
+        name:
+          type: string
+        default_action:
+          $ref: "#/components/schemas/EgressAction"
+        allow_domains:
+          type: array
+          items:
+            type: string
+        deny_domains:
+          type: array
+          items:
+            type: string
+        allow_cidrs:
+          type: array
+          items:
+            type: string
+        deny_cidrs:
+          type: array
+          items:
+            type: string
+        allowed_ports:
+          type: array
+          items:
+            type: integer
+        allow_private_ips:
+          type: boolean
+
+    EgressSecretInfo:
+      type: object
+      required: [id, name, placeholder, created_at, updated_at]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        placeholder:
+          type: string
+        allowed_hosts:
+          type: array
+          items:
+            type: string
+        header_names:
+          type: array
+          items:
+            type: string
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+
+    CreateEgressSecretRequest:
+      type: object
+      required: [name, placeholder, value, allowed_hosts]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        placeholder:
+          type: string
+        value:
+          type: string
+        allowed_hosts:
+          type: array
+          items:
+            type: string
+        header_names:
+          type: array
+          items:
+            type: string
+
+    UpdateEgressSecretRequest:
+      type: object
+      required: [name, placeholder, allowed_hosts]
+      properties:
+        name:
+          type: string
+        placeholder:
+          type: string
+        value:
+          type: string
+          description: Optional replacement secret value; omit to keep existing secret value
+        allowed_hosts:
+          type: array
+          items:
+            type: string
+        header_names:
+          type: array
+          items:
+            type: string
+
+    EgressAuditEventInfo:
+      type: object
+      required:
+        - id
+        - sandbox_id
+        - protocol
+        - host
+        - port
+        - decision
+        - secret_injected
+        - bytes_sent
+        - bytes_received
+        - duration_ms
+        - created_at
+      properties:
+        id:
+          type: integer
+          format: int64
+        sandbox_id:
+          type: string
+        policy_id:
+          type: string
+        protocol:
+          type: string
+        method:
+          type: string
+        host:
+          type: string
+        port:
+          type: integer
+        resolved_ip:
+          type: string
+        path:
+          type: string
+        decision:
+          $ref: "#/components/schemas/EgressAction"
+        reason:
+          type: string
+        status_code:
+          type: integer
+        secret_injected:
+          type: boolean
+        secret_ids:
+          type: array
+          items:
+            type: string
+        bytes_sent:
+          type: integer
+          format: int64
+        bytes_received:
+          type: integer
+          format: int64
+        duration_ms:
+          type: integer
+          format: int64
+        created_at:
+          type: string
+          format: date-time
+
+    TaskStatus:
+      type: string
+      enum: [pending, processing, failed, success]
+
+    TaskInfo:
+      type: object
+      required: [id, module, kind, status, attempt, max_attempts, created_at, updated_at]
+      properties:
+        id:
+          type: string
+        module:
+          type: string
+        kind:
+          type: string
+        dedupe_key:
+          type: string
+        depends_on_task_id:
+          type: string
+        depends_on_mode:
+          type: string
+        status:
+          $ref: "#/components/schemas/TaskStatus"
+        payload: {}
+        result: {}
+        last_error:
+          type: string
+        attempt:
+          type: integer
+        max_attempts:
+          type: integer
+        worker_id:
+          type: string
+        lease_expires_at:
+          type: string
+          format: date-time
+        next_run_at:
+          type: string
+          format: date-time
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+        started_at:
+          type: string
+          format: date-time
+        finished_at:
+          type: string
+          format: date-time
+
+    TaskLogInfo:
+      type: object
+      required: [id, task_id, attempt, status, duration_ms, created_at]
+      properties:
+        id:
+          type: integer
+          format: int64
+        task_id:
+          type: string
+        attempt:
+          type: integer
+        status:
+          type: string
+        worker_id:
+          type: string
+        message:
+          type: string
+        detail: {}
+        duration_ms:
+          type: integer
+          format: int64
+        created_at:
+          type: string
+          format: date-time
+
+    RetryTaskRequest:
+      type: object
+      properties:
+        bypass_dependency:
+          type: boolean
+        reset_attempts:
+          type: boolean

@@ -11,6 +11,7 @@ import (
 	"github.com/starsrc/bowl/internal/config"
 	"github.com/starsrc/bowl/internal/control/client"
 	"github.com/starsrc/bowl/internal/mount"
+	"github.com/starsrc/bowl/internal/version"
 )
 
 type Deps struct {
@@ -72,9 +73,11 @@ func newRoot(deps Deps) (*app, *cobra.Command) {
 	cmd := &cobra.Command{
 		Use:           "bowl",
 		Short:         "CLI for the Bowl sandbox control plane",
+		Version:       version.String("bowl"),
 		SilenceUsage:  true,
 		SilenceErrors: true,
 	}
+	cmd.SetVersionTemplate("{{.Version}}\n")
 
 	cmd.SetIn(deps.Stdin)
 	cmd.SetOut(deps.Stdout)
@@ -91,6 +94,7 @@ func newRoot(deps Deps) (*app, *cobra.Command) {
 	pf.BoolVarP(&a.quiet, "quiet", "q", false, "Output primary IDs/names only (env: BOWL_QUIET)")
 
 	cmd.AddCommand(
+		a.newVersionCmd(),
 		a.newHealthCmd(),
 		a.newGCCmd(),
 		a.newImageCmd(),

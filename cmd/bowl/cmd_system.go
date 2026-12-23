@@ -9,7 +9,33 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/starsrc/bowl/internal/control/client"
+	"github.com/starsrc/bowl/internal/version"
 )
+
+func (a *app) newVersionCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "version",
+		Short: "Show bowl CLI version",
+		Args:  cobra.NoArgs,
+		RunE: func(_ *cobra.Command, _ []string) error {
+			info := version.Get()
+			if a.jsonOut {
+				return writeJSON(a.deps.Stdout, info)
+			}
+			if a.quiet {
+				return writeQuiet(a.deps.Stdout, info.Version)
+			}
+			rows := [][2]string{
+				{"VERSION", dash(info.Version)},
+				{"COMMIT", dash(info.Commit)},
+				{"DATE", dash(info.Date)},
+				{"GO_VERSION", dash(info.GoVersion)},
+				{"PLATFORM", dash(info.Platform)},
+			}
+			return writeKV(a.deps.Stdout, rows)
+		},
+	}
+}
 
 func (a *app) newHealthCmd() *cobra.Command {
 	return &cobra.Command{
@@ -29,12 +55,17 @@ func (a *app) newHealthCmd() *cobra.Command {
 			}
 			rows := [][2]string{
 				{"STATUS", dash(resp.Status)},
-				{"DRIVER", dash(resp.Driver)},
-				{"DATABASE", dash(resp.Database)},
-				{"EGRESS", strconv.FormatBool(resp.EgressEnabled)},
-				{"INGRESS", strconv.FormatBool(resp.IngressEnabled)},
-				{"SANDBOX_DOMAIN", dash(resp.SandboxDomain)},
 			}
+			if resp.Version != "" {
+				rows = append(rows, [2]string{"VERSION", resp.Version})
+			}
+			rows = append(rows,
+				[2]string{"DRIVER", dash(resp.Driver)},
+				[2]string{"DATABASE", dash(resp.Database)},
+				[2]string{"EGRESS", strconv.FormatBool(resp.EgressEnabled)},
+				[2]string{"INGRESS", strconv.FormatBool(resp.IngressEnabled)},
+				[2]string{"SANDBOX_DOMAIN", dash(resp.SandboxDomain)},
+			)
 			if resp.DBPool != nil {
 				rows = append(rows, [2]string{
 					"DB_POOL",

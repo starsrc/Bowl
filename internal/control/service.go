@@ -18,6 +18,7 @@ import (
 	"github.com/starsrc/bowl/internal/oci"
 	"github.com/starsrc/bowl/internal/sandbox"
 	"github.com/starsrc/bowl/internal/sandbox/egress"
+	"github.com/starsrc/bowl/internal/version"
 	"github.com/starsrc/bowl/internal/volume"
 )
 
@@ -34,6 +35,7 @@ type Options struct {
 	SandboxDomain     string
 	IngressScheme     string
 	DriverName        string
+	Version           string
 	Logger            *slog.Logger
 	SlowFUSEThreshold time.Duration
 }
@@ -49,6 +51,7 @@ type Service struct {
 	sandboxDomain     string
 	ingressScheme     string
 	driverName        string
+	version           string
 	logger            *slog.Logger
 	slowFUSEThreshold time.Duration
 	httpMetrics       *httpMetrics
@@ -72,6 +75,10 @@ func New(opts Options) (*Service, error) {
 	if logger == nil {
 		logger = obs.DiscardLogger()
 	}
+	ver := strings.TrimSpace(opts.Version)
+	if ver == "" {
+		ver = version.Get().Version
+	}
 	return &Service{
 		db:                opts.DB,
 		images:            opts.Images,
@@ -83,6 +90,7 @@ func New(opts Options) (*Service, error) {
 		sandboxDomain:     domain,
 		ingressScheme:     scheme,
 		driverName:        strings.TrimSpace(opts.DriverName),
+		version:           ver,
 		logger:            logger,
 		slowFUSEThreshold: opts.SlowFUSEThreshold,
 		httpMetrics:       newHTTPMetrics(),
@@ -118,6 +126,7 @@ type activeSandboxCounter interface {
 func (s *Service) Health(ctx context.Context) (api.HealthResponse, error) {
 	resp := api.HealthResponse{
 		Status:         "ok",
+		Version:        s.version,
 		Driver:         s.driverName,
 		EgressEnabled:  s.egress != nil,
 		IngressEnabled: s.sandboxDomain != "",

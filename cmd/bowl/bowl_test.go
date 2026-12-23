@@ -1132,3 +1132,38 @@ func TestVolumeMountsTableIncludesSubpath(t *testing.T) {
 		t.Fatalf("unexpected rows:\n%s", stdout)
 	}
 }
+
+func TestVersionFlagAndCommand(t *testing.T) {
+	code, stdout, stderr := runCLI(t, []string{"--version"}, nil, nil)
+	if code != ExitOK || stderr != "" {
+		t.Fatalf("--version failed: code=%d stderr=%q", code, stderr)
+	}
+	if !strings.HasPrefix(stdout, "bowl ") {
+		t.Fatalf("unexpected --version output: %q", stdout)
+	}
+
+	code, stdout, stderr = runCLI(t, []string{"version"}, nil, nil)
+	if code != ExitOK || stderr != "" {
+		t.Fatalf("version cmd failed: code=%d stderr=%q", code, stderr)
+	}
+	if !strings.Contains(stdout, "VERSION") || !strings.Contains(stdout, "PLATFORM") {
+		t.Fatalf("unexpected version table output: %q", stdout)
+	}
+
+	code, stdout, stderr = runCLI(t, []string{"--json", "version"}, nil, nil)
+	if code != ExitOK || stderr != "" {
+		t.Fatalf("version --json failed: code=%d stderr=%q", code, stderr)
+	}
+	var parsed map[string]any
+	if err := json.Unmarshal([]byte(stdout), &parsed); err != nil {
+		t.Fatalf("invalid json from version: %v (%q)", err, stdout)
+	}
+	if parsed["version"] == "" || parsed["go_version"] == "" {
+		t.Fatalf("missing fields in version json: %+v", parsed)
+	}
+
+	code, stdout, stderr = runCLI(t, []string{"-q", "version"}, nil, nil)
+	if code != ExitOK || stderr != "" || strings.TrimSpace(stdout) == "" {
+		t.Fatalf("version -q failed: code=%d stdout=%q stderr=%q", code, stdout, stderr)
+	}
+}

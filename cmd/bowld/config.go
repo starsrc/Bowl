@@ -37,6 +37,8 @@ type parseOptions struct {
 	usageOut    io.Writer
 }
 
+var errShowVersion = errors.New("show version")
+
 var bowldFlagKeyMap = map[string]string{
 	"data-dir":                           "data_dir",
 	"unix-socket":                        "unix_socket",
@@ -121,10 +123,12 @@ func parseConfigWithOptions(args []string, lookupEnv func(string) (string, bool)
 	defaults := config.Default()
 	cfg := defaults
 	var configPath string
+	var showVersion bool
 
 	fs := flag.NewFlagSet("bowld", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 
+	fs.BoolVar(&showVersion, "version", false, "Print version and exit")
 	fs.StringVar(&configPath, "config", "", "Path to YAML config file (empty disables default config search; env: BOWL_CONFIG)")
 
 	fs.StringVar(&cfg.Database.URL, "database-url", defaults.Database.URL, "Postgres connection URL")
@@ -212,6 +216,9 @@ func parseConfigWithOptions(args []string, lookupEnv func(string) (string, bool)
 			fs.Usage()
 		}
 		return Config{}, err
+	}
+	if showVersion {
+		return Config{}, errShowVersion
 	}
 	if fs.NArg() > 0 {
 		return Config{}, fmt.Errorf("bowld: unexpected arguments: %s", strings.Join(fs.Args(), " "))

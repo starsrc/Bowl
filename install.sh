@@ -7,7 +7,10 @@ set -euo pipefail
 #   bash install.sh --check-only
 
 BOWL_REPO_URL="${BOWL_REPO_URL:-https://github.com/starsrc/Bowl.git}"
-BOWL_REF="${BOWL_REF:-main}"
+BOWL_RELEASE_BASE_URL="${BOWL_RELEASE_BASE_URL:-https://github.com/starsrc/Bowl/releases}"
+BOWL_VERSION="${BOWL_VERSION:-latest}"
+BOWL_FROM_SOURCE="${BOWL_FROM_SOURCE:-0}"
+BOWL_REF="${BOWL_REF:-}"
 BOWL_SRC_DIR="${BOWL_SRC_DIR:-}"
 BOWL_BIN_DIR="${BOWL_BIN_DIR:-/usr/local/bin}"
 BOWL_DATA_DIR="${BOWL_DATA_DIR:-/var/lib/bowl/data}"
@@ -29,6 +32,7 @@ FC_ARCH=""
 TMP_WORK_DIR=""
 EFFECTIVE_DB_URL=""
 CONFIG_CREATED=0
+INSTALLED_VERSION=""
 
 # --- Logging (auto-degrades when non-TTY or NO_COLOR is set) ---
 
@@ -73,15 +77,18 @@ Options:
   -h, --help      Show this help message and exit.
 
 Environment variables (all optional):
-  BOWL_REPO_URL             Git repository URL (default: ${BOWL_REPO_URL})
-  BOWL_REF                  Git branch, tag, or commit to build (default: ${BOWL_REF})
-  BOWL_SRC_DIR              Existing local Bowl source directory (skips git clone)
+  BOWL_VERSION              Release tag to install (e.g. v0.1.0), or 'latest' (default: ${BOWL_VERSION})
+  BOWL_FROM_SOURCE          Set to 1 to force building from source instead of prebuilt release binaries
+  BOWL_RELEASE_BASE_URL     GitHub Releases base URL (default: ${BOWL_RELEASE_BASE_URL})
+  BOWL_REPO_URL             Git repository URL for source builds (default: ${BOWL_REPO_URL})
+  BOWL_REF                  Git branch, tag, or commit to build from source (forces source build when set)
+  BOWL_SRC_DIR              Existing local Bowl source directory (forces source build, skips git clone)
   BOWL_BIN_DIR              Install directory for binaries (default: ${BOWL_BIN_DIR})
   BOWL_DATA_DIR             Default bowld data_dir (default: ${BOWL_DATA_DIR})
   BOWL_KERNEL_IMAGE         Guest vmlinux kernel path (default: ${BOWL_KERNEL_IMAGE})
   BOWL_CONFIG_FILE          Unified bowl.yaml path (default: ${BOWL_CONFIG_FILE})
   BOWL_DATABASE_URL         External PostgreSQL URL (skips local PostgreSQL setup)
-  BOWL_GO_VERSION           Minimum / installed Go version (default: ${BOWL_GO_VERSION})
+  BOWL_GO_VERSION           Minimum / installed Go version for source builds (default: ${BOWL_GO_VERSION})
   BOWL_FIRECRACKER_VERSION  Firecracker release version (default: ${BOWL_FIRECRACKER_VERSION})
 EOF
 }
@@ -273,9 +280,6 @@ install_system_packages() {
   command -v curl >/dev/null 2>&1    || missing_pkgs+=("curl")
   command -v tar >/dev/null 2>&1     || missing_pkgs+=("tar")
   command -v openssl >/dev/null 2>&1 || missing_pkgs+=("openssl")
-  if [[ -z "${BOWL_SRC_DIR}" ]] && ! command -v git >/dev/null 2>&1; then
-    missing_pkgs+=("git")
-  fi
   if [[ ! -e "${SYS_ROOT}/etc/ssl/certs/ca-certificates.crt" && ! -e "${SYS_ROOT}/etc/pki/tls/certs/ca-bundle.crt" ]]; then
     missing_pkgs+=("ca-certificates")
   fi
@@ -496,21 +500,112 @@ setup_postgres() {
   log_ok "PostgreSQL database 'bowl' is ready."
 }
 
-# --- Step 4: Build & install Bowl (bowld, bowl CLI, bowl-agent) ---
+# --- Step 4: Install Bowl binaries (prebuilt release preferred, source build fallback) ---
+
+verify_sha256() {
+  local file="$1"
+  local expected="$2"
+  local actual=""
+  if command -v sha256sum >/dev/null 2>&1; then
+    actual="$(sha256sum "${file}" | awk '{print $1}')"
+  elif command -v shasum >/dev/null 2>&1; then
+    actual="$(shasum -a 256 "${file}" | awk '{print $1}')"
+  elif command -v openssl >/dev/null 2>&1; then
+    actual="$(openssl dgst -sha256 "${file}" | awk '{print $NF}')"
+  else
+    die "No SHA256 tool found (sha256sum, shasum, or openssl) to verify release artifact."
+  fi
+  if [[ "${actual}" != "${expected}" ]]; then
+    die "SHA256 mismatch for $(basename "${file}"): expected ${expected}, got ${actual}."
+  fi
+}
+
+resolve_latest_release_tag() {
+  local eff_url=""
+  eff_url="$(curl -fsSLI -o /dev/null -w '%{url_effective}' "${BOWL_RELEASE_BASE_URL}/latest" 2>/dev/null || true)"
+  if [[ "${eff_url}" =~ /releases/tag/([^/?#]+)$ ]]; then
+    printf '%s' "${BASH_REMATCH[1]}"
+    return 0
+  fi
+  return 1
+}
+
+install_binaries_from_dir() {
+  local bin_dir="$1"
+  run_root install -d -m 0755 "${BOWL_BIN_DIR}" "${BOWL_DATA_DIR}"
+  run_root install -m 0755 "${bin_dir}/bowld" "${BOWL_BIN_DIR}/bowld"
+  run_root install -m 0755 "${bin_dir}/bowl" "${BOWL_BIN_DIR}/bowl"
+  run_root install -m 0755 "${bin_dir}/bowl-agent" "${BOWL_BIN_DIR}/bowl-agent"
+
+  "${BOWL_BIN_DIR}/bowld" --version >/dev/null
+  "${BOWL_BIN_DIR}/bowl" --version >/dev/null
+  "${BOWL_BIN_DIR}/bowl-agent" --version >/dev/null
+  INSTALLED_VERSION="$("${BOWL_BIN_DIR}/bowl" -q version 2>/dev/null || "${BOWL_BIN_DIR}/bowl" --version)"
+
+  log_ok "Installed bowld, bowl, and bowl-agent (${INSTALLED_VERSION}) to ${BOWL_BIN_DIR}."
+}
+
+install_bowl_release() {
+  local tag="$1"
+  local asset="bowl_${tag}_linux_${GO_ARCH}.tar.gz"
+  local dl_base="${BOWL_RELEASE_BASE_URL}/download/${tag}"
+  local rel_dir="${TMP_WORK_DIR}/bowl-release"
+  mkdir -p "${rel_dir}"
+
+  log_info "Downloading Bowl ${tag} prebuilt binaries (${asset})..."
+  curl -fsSL "${dl_base}/${asset}" -o "${rel_dir}/${asset}"
+  curl -fsSL "${dl_base}/checksums.txt" -o "${rel_dir}/checksums.txt"
+
+  local expected_sha
+  expected_sha="$(awk -v f="${asset}" '$2 == f || $2 == ("*" f) { print $1; exit }' "${rel_dir}/checksums.txt")"
+  if [[ -z "${expected_sha}" ]]; then
+    die "Checksum entry for ${asset} not found in ${dl_base}/checksums.txt."
+  fi
+  verify_sha256 "${rel_dir}/${asset}" "${expected_sha}"
+  log_ok "Verified SHA256 checksum for ${asset}."
+
+  tar -xzf "${rel_dir}/${asset}" -C "${rel_dir}"
+  [[ -f "${rel_dir}/bowld" && -f "${rel_dir}/bowl" && -f "${rel_dir}/bowl-agent" ]] \
+    || die "Release archive ${asset} is missing one or more required binaries (bowld, bowl, bowl-agent)."
+
+  install_binaries_from_dir "${rel_dir}"
+}
+
+ensure_git() {
+  if command -v git >/dev/null 2>&1; then
+    return 0
+  fi
+  if [[ -z "${PKG_MGR}" ]]; then
+    die "git is required to build Bowl from source, and no supported package manager was found."
+  fi
+  log_info "Installing git via ${PKG_MGR}..."
+  case "${PKG_MGR}" in
+    apt)
+      run_root env DEBIAN_FRONTEND=noninteractive apt-get update -qq
+      run_root env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends git
+      ;;
+    dnf) run_root dnf install -y -q git ;;
+    yum) run_root yum install -y -q git ;;
+  esac
+}
 
 build_and_install_bowl() {
+  install_go
+
   local src_dir=""
+  local ref="${BOWL_REF:-main}"
   if [[ -n "${BOWL_SRC_DIR}" ]]; then
     [[ -f "${BOWL_SRC_DIR}/go.mod" ]] || die "BOWL_SRC_DIR (${BOWL_SRC_DIR}) does not contain go.mod."
     src_dir="${BOWL_SRC_DIR}"
     log_info "Building Bowl from local source: ${src_dir}"
   else
+    ensure_git
     src_dir="${TMP_WORK_DIR}/bowl-src"
-    log_info "Fetching Bowl source (${BOWL_REPO_URL} @ ${BOWL_REF})..."
-    if ! git clone --depth 1 --branch "${BOWL_REF}" "${BOWL_REPO_URL}" "${src_dir}" >/dev/null 2>&1; then
+    log_info "Fetching Bowl source (${BOWL_REPO_URL} @ ${ref})..."
+    if ! git clone --depth 1 --branch "${ref}" "${BOWL_REPO_URL}" "${src_dir}" >/dev/null 2>&1; then
       rm -rf "${src_dir}"
       git clone "${BOWL_REPO_URL}" "${src_dir}" >/dev/null
-      git -C "${src_dir}" checkout "${BOWL_REF}" >/dev/null
+      git -C "${src_dir}" checkout "${ref}" >/dev/null
     fi
   fi
 
@@ -522,24 +617,42 @@ build_and_install_bowl() {
   local out_dir="${TMP_WORK_DIR}/bin"
   mkdir -p "${out_dir}"
 
-  log_info "Building bowld, bowl, and bowl-agent..."
+  local build_ver="${ref}"
+  local build_commit=""
+  local build_date=""
+  build_commit="$(git -C "${src_dir}" rev-parse --short=12 HEAD 2>/dev/null || true)"
+  build_date="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  local ldflags="-s -w -X github.com/starsrc/bowl/internal/version.Version=${build_ver} -X github.com/starsrc/bowl/internal/version.Commit=${build_commit} -X github.com/starsrc/bowl/internal/version.Date=${build_date}"
+
+  log_info "Building bowld, bowl, and bowl-agent from source..."
   (
     cd "${src_dir}"
-    CGO_ENABLED=0 go build ${mod_flags[@]+"${mod_flags[@]}"} -o "${out_dir}/bowld" ./cmd/bowld
-    CGO_ENABLED=0 go build ${mod_flags[@]+"${mod_flags[@]}"} -o "${out_dir}/bowl" ./cmd/bowl
-    CGO_ENABLED=0 GOOS=linux GOARCH="${GO_ARCH}" go build ${mod_flags[@]+"${mod_flags[@]}"} -o "${out_dir}/bowl-agent" ./cmd/bowl-agent
+    CGO_ENABLED=0 go build ${mod_flags[@]+"${mod_flags[@]}"} -ldflags "${ldflags}" -o "${out_dir}/bowld" ./cmd/bowld
+    CGO_ENABLED=0 go build ${mod_flags[@]+"${mod_flags[@]}"} -ldflags "${ldflags}" -o "${out_dir}/bowl" ./cmd/bowl
+    CGO_ENABLED=0 GOOS=linux GOARCH="${GO_ARCH}" go build ${mod_flags[@]+"${mod_flags[@]}"} -ldflags "${ldflags}" -o "${out_dir}/bowl-agent" ./cmd/bowl-agent
   )
 
-  run_root install -d -m 0755 "${BOWL_BIN_DIR}" "${BOWL_DATA_DIR}"
-  run_root install -m 0755 "${out_dir}/bowld" "${BOWL_BIN_DIR}/bowld"
-  run_root install -m 0755 "${out_dir}/bowl" "${BOWL_BIN_DIR}/bowl"
-  run_root install -m 0755 "${out_dir}/bowl-agent" "${BOWL_BIN_DIR}/bowl-agent"
+  install_binaries_from_dir "${out_dir}"
+}
 
-  "${BOWL_BIN_DIR}/bowld" --help >/dev/null
-  "${BOWL_BIN_DIR}/bowl" --help >/dev/null
-  [[ -x "${BOWL_BIN_DIR}/bowl-agent" ]] || die "Failed to verify installed bowl-agent binary."
+install_bowl() {
+  if [[ -n "${BOWL_SRC_DIR}" || "${BOWL_FROM_SOURCE}" == "1" || -n "${BOWL_REF}" ]]; then
+    build_and_install_bowl
+    return 0
+  fi
 
-  log_ok "Installed bowld, bowl, and bowl-agent to ${BOWL_BIN_DIR}."
+  local tag="${BOWL_VERSION}"
+  if [[ "${tag}" == "latest" ]]; then
+    if tag="$(resolve_latest_release_tag)"; then
+      install_bowl_release "${tag}"
+      return 0
+    fi
+    log_info "No published GitHub Release found at ${BOWL_RELEASE_BASE_URL}; falling back to building from source."
+    build_and_install_bowl
+    return 0
+  fi
+
+  install_bowl_release "${tag}"
 }
 
 # --- Step 5: Write unified default configuration ---
@@ -633,11 +746,10 @@ main() {
   TMP_WORK_DIR="$(mktemp -d)"
 
   install_system_packages
-  install_go
   install_firecracker
   install_guest_kernel
   setup_postgres
-  build_and_install_bowl
+  install_bowl
   write_default_config
   print_summary
 }

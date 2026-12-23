@@ -1,0 +1,74 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build & Publish Release
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Build release artifacts
+        env:
+          VERSION: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          COMMIT="$(git rev-parse --short=12 HEAD)"
+          DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          LDFLAGS="-s -w -X github.com/starsrc/bowl/internal/version.Version=${VERSION} -X github.com/starsrc/bowl/internal/version.Commit=${COMMIT} -X github.com/starsrc/bowl/internal/version.Date=${DATE}"
+
+          mkdir -p dist
+          for arch in amd64 arm64; do
+            stage="dist/stage_${arch}"
+            mkdir -p "${stage}"
+            CGO_ENABLED=0 GOOS=linux GOARCH="${arch}" go build -trimpath -ldflags "${LDFLAGS}" -o "${stage}/bowld" ./cmd/bowld
+            CGO_ENABLED=0 GOOS=linux GOARCH="${arch}" go build -trimpath -ldflags "${LDFLAGS}" -o "${stage}/bowl" ./cmd/bowl
+            CGO_ENABLED=0 GOOS=linux GOARCH="${arch}" go build -trimpath -ldflags "${LDFLAGS}" -o "${stage}/bowl-agent" ./cmd/bowl-agent
+            if [[ "${arch}" == "amd64" ]]; then
+              "${stage}/bowld" --version
+              "${stage}/bowl" --version
+              "${stage}/bowl-agent" --version
+            fi
+            cp LICENSE bowl.example.yaml "${stage}/"
+            tar -C "${stage}" -czf "dist/bowl_${VERSION}_linux_${arch}.tar.gz" bowld bowl bowl-agent LICENSE bowl.example.yaml
+            rm -rf "${stage}"
+          done
+
+          (cd dist && sha256sum bowl_*.tar.gz > checksums.txt)
+          cat dist/checksums.txt
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          extra_flags=()
+          if [[ "${VERSION}" == *-* ]]; then
+            extra_flags+=(--prerelease)
+          fi
+          gh release create "${VERSION}" \
+            dist/bowl_*.tar.gz \
+            dist/checksums.txt \
+            --title "${VERSION}" \
+            --generate-notes \
+            ${extra_flags[@]+"${extra_flags[@]}"}

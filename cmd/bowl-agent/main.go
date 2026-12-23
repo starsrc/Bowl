@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/starsrc/bowl/internal/sandbox/agentproto"
+	"github.com/starsrc/bowl/internal/version"
 )
 
 const (
@@ -518,13 +519,20 @@ func main() {
 		ingressPort       uint
 		ingressListenUnix string
 		caCertPath        string
+		showVersion       bool
 	)
+	flag.BoolVar(&showVersion, "version", false, "print version and exit")
 	flag.UintVar(&port, "port", uint(agentproto.DefaultPort), "vsock listen port")
 	flag.StringVar(&listenUnix, "listen-unix", "", "optional unix domain socket path for local testing")
 	flag.UintVar(&ingressPort, "ingress-port", uint(IngressPort), "vsock ingress bridge listen port")
 	flag.StringVar(&ingressListenUnix, "ingress-listen-unix", "", "optional unix domain socket path for ingress bridge testing")
 	flag.StringVar(&caCertPath, "ca-cert-path", defaultCACertPath, "path where egress CA PEM is written by Bootstrap")
 	flag.Parse()
+
+	if showVersion {
+		fmt.Println(version.String("bowl-agent"))
+		return
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()

@@ -15,6 +15,7 @@ type HealthDBPoolInfo struct {
 
 type HealthResponse struct {
 	Status          string            `json:"status"`
+	Version         string            `json:"version,omitempty"`
 	Driver          string            `json:"driver,omitempty"`
 	Database        string            `json:"database,omitempty"`
 	EgressEnabled   bool              `json:"egress_enabled"`

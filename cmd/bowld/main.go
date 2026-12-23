@@ -30,6 +30,7 @@ import (
 	"github.com/starsrc/bowl/internal/sandbox/egress"
 	"github.com/starsrc/bowl/internal/sandbox/ingress"
 	"github.com/starsrc/bowl/internal/sandbox/vhostblk"
+	"github.com/starsrc/bowl/internal/version"
 	"github.com/starsrc/bowl/internal/volume"
 )
 
@@ -594,6 +595,7 @@ func NewApp(ctx context.Context, cfg Config) (*App, error) {
 		SandboxDomain:     cfg.Ingress.SandboxDomain,
 		IngressScheme:     ingressScheme(cfg),
 		DriverName:        drivers.Name,
+		Version:           version.Get().Version,
 		Logger:            logger,
 		SlowFUSEThreshold: cfg.Observability.SlowFUSEThreshold,
 	})
@@ -686,6 +688,7 @@ func Run(ctx context.Context, cfg Config) error {
 		return err
 	}
 	app.logger.Info("bowld.started",
+		"version", version.Get().Version,
 		"driver", app.driverName,
 		"unix", app.servers.UnixSocketPath(),
 		"tcp", app.servers.TCPAddr(),
@@ -709,6 +712,10 @@ func runMainWithSearchPaths(args []string, lookupEnv func(string) (string, bool)
 	})
 	if err != nil {
 		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		if errors.Is(err, errShowVersion) {
+			fmt.Fprintln(stdout, version.String("bowld"))
 			return 0
 		}
 		fmt.Fprintf(stderr, "%v\n", err)

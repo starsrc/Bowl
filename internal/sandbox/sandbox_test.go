@@ -762,6 +762,20 @@ func TestHotCommitUnblockedConsecutiveAndMountGating(t *testing.T) {
 		t.Fatalf("expected C2 and C3 success, got %s and %s", c2Ready.Status, c3Ready.Status)
 	}
 
+	if _, err := env.volumes.AcquireMount(ctx, volume.AcquireMountOptions{
+		VolumeID:   sb.VolumeID,
+		Branch:     sb.Branch,
+		Mode:       volume.MountModeRO,
+		HolderKind: volume.MountHolderFUSE,
+		HolderID:   "fuse-reader-1",
+	}); !errors.Is(err, volume.ErrMountActive) {
+		t.Fatalf("expected FUSE AcquireMount(ro) while sandbox active to fail with ErrMountActive, got %v", err)
+	}
+
+	if err := env.mgr.Destroy(ctx, sb.ID); err != nil {
+		t.Fatalf("Destroy original sandbox: %v", err)
+	}
+
 	fuseMount, err := env.volumes.AcquireMount(ctx, volume.AcquireMountOptions{
 		VolumeID:   sb.VolumeID,
 		Branch:     sb.Branch,
@@ -785,10 +799,6 @@ func TestHotCommitUnblockedConsecutiveAndMountGating(t *testing.T) {
 	}
 	if err := env.volumes.ReleaseMount(ctx, fuseMount.ID); err != nil {
 		t.Fatalf("ReleaseMount FUSE: %v", err)
-	}
-
-	if err := env.mgr.Destroy(ctx, sb.ID); err != nil {
-		t.Fatalf("Destroy original sandbox: %v", err)
 	}
 
 	sb2, err := env.mgr.Create(ctx, sandbox.CreateOptions{
@@ -1860,6 +1870,14 @@ func TestSandboxBootstrapEnvHardeningAndDialIngress(t *testing.T) {
 		NewVolume: &sandbox.NewRootfsVolumeSpec{
 			ImageRef:   "bowl/base:v8",
 			VolumeName: "ingress-bootstrap-vol",
+		},
+		InlineSecrets: []egress.InlineSecret{
+			{
+				Name:         "bootstrap-secret",
+				Placeholder:  "BOWL_SECRET_BOOTSTRAP",
+				Value:        "real-secret-value",
+				AllowedHosts: []string{"api.example.com"},
+			},
 		},
 		ExposedPorts: []uint16{8080},
 	})

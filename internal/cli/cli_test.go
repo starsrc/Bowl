@@ -1283,7 +1283,7 @@ func TestExecute_GivenUnknownCommand_PrintsErrorAndReturns2(t *testing.T) {
 }
 
 func TestExecute_GivenVersionFlags_PrintsVersionAndReturns0(t *testing.T) {
-	want := "bowl version " + version.Version + "\n"
+	want := version.Format("bowl") + "\n"
 
 	code, out, errOut := runCLI("version")
 	require.Equal(t, 0, code)
@@ -1299,6 +1299,55 @@ func TestExecute_GivenVersionFlags_PrintsVersionAndReturns0(t *testing.T) {
 	require.Equal(t, 0, code)
 	require.Empty(t, errOut)
 	require.Equal(t, want, out)
+}
+
+func TestExecute_GivenInjectedVersionMetadata_PrintsFormattedVersionAndReturns0(t *testing.T) {
+	cases := []struct {
+		name      string
+		ver       string
+		commit    string
+		buildDate string
+		want      string
+	}{
+		{
+			name:      "all_fields",
+			ver:       "0.2.0",
+			commit:    "abc1234",
+			buildDate: "2026-12-23T00:00:00Z",
+			want:      "bowl version 0.2.0 (commit abc1234, built 2026-12-23T00:00:00Z)\n",
+		},
+		{
+			name:      "blank_version_falls_back_to_unknown",
+			ver:       "   ",
+			commit:    "abc1234",
+			buildDate: "2026-12-23T00:00:00Z",
+			want:      "bowl version unknown (commit abc1234, built 2026-12-23T00:00:00Z)\n",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			origVersion := version.Version
+			origCommit := version.Commit
+			origBuildDate := version.BuildDate
+			t.Cleanup(func() {
+				version.Version = origVersion
+				version.Commit = origCommit
+				version.BuildDate = origBuildDate
+			})
+
+			version.Version = tc.ver
+			version.Commit = tc.commit
+			version.BuildDate = tc.buildDate
+
+			for _, args := range [][]string{{"version"}, {"--version"}, {"-v"}} {
+				code, out, errOut := runCLI(args...)
+				require.Equal(t, 0, code, "args=%v stderr=%s", args, errOut)
+				require.Empty(t, errOut, "args=%v", args)
+				require.Equal(t, tc.want, out, "args=%v", args)
+			}
+		})
+	}
 }
 
 func TestExecute_GivenVersionExtraArgsOrInvalidFlag_Returns2(t *testing.T) {

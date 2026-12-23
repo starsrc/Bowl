@@ -103,7 +103,7 @@ func newVersionCmd() *cobra.Command {
 		Short: "Print client version information",
 		Args:  cobra.NoArgs,
 		Run: func(cmd *cobra.Command, _ []string) {
-			fmt.Fprintf(cmd.OutOrStdout(), "bowl version %s\n", version.Version)
+			fmt.Fprintln(cmd.OutOrStdout(), version.Format("bowl"))
 		},
 	}
 }
@@ -114,7 +114,7 @@ func newRootCmd(rt *cliRuntime, args []string, stdout, stderr io.Writer) *cobra.
 	rootCmd := &cobra.Command{
 		Use:           "bowl",
 		Short:         "Distributed virtual disk Linux FUSE client",
-		Version:       version.Version,
+		Version:       version.String(),
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		Args: func(cmd *cobra.Command, posArgs []string) error {

@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"crypto/tls"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -33,6 +34,8 @@ type ServerOptions struct {
 
 	Dialer GuestDialer
 
+	EnvdDialer func(ctx context.Context, sandboxID string) (net.Conn, error)
+
 	AllowInsecureHTTP bool
 
 	ResponseHeaderTimeout  time.Duration
@@ -47,6 +50,7 @@ type Proxy struct {
 	parser                 *SubdomainParser
 	store                  RouteStore
 	dialer                 GuestDialer
+	envdDialer             func(ctx context.Context, sandboxID string) (net.Conn, error)
 	requireTLS             bool
 	responseHeaderTimeout  time.Duration
 	idleConnTimeout        time.Duration
@@ -71,6 +75,7 @@ type sandboxPool struct {
 	readBucket     *tokenBucket
 	writeBucket    *tokenBucket
 	transport      *http.Transport
+	envdTransport  *http.Transport
 }
 
 func NewProxy(opts ServerOptions) (*Proxy, error) {
@@ -111,6 +116,7 @@ func NewProxy(opts ServerOptions) (*Proxy, error) {
 		parser:                 parser,
 		store:                  store,
 		dialer:                 opts.Dialer,
+		envdDialer:             opts.EnvdDialer,
 		requireTLS:             !opts.AllowInsecureHTTP,
 		responseHeaderTimeout:  respHeaderTimeout,
 		idleConnTimeout:        idleConnTimeout,
@@ -148,7 +154,7 @@ func (p *Proxy) Close() {
 	p.mu.Unlock()
 
 	for _, pool := range pools {
-		pool.transport.CloseIdleConnections()
+		pool.closeIdle()
 	}
 }
 
@@ -161,7 +167,16 @@ func (p *Proxy) evictPool(sandboxID string) {
 	p.mu.Unlock()
 
 	if ok && pool != nil {
-		pool.transport.CloseIdleConnections()
+		pool.closeIdle()
+	}
+}
+
+func (sp *sandboxPool) closeIdle() {
+	if sp.transport != nil {
+		sp.transport.CloseIdleConnections()
+	}
+	if sp.envdTransport != nil {
+		sp.envdTransport.CloseIdleConnections()
 	}
 }
 
@@ -179,7 +194,7 @@ func (p *Proxy) getOrCreatePool(route Route) *sandboxPool {
 		}
 		delete(p.pools, route.SandboxID)
 		p.mu.Unlock()
-		existing.transport.CloseIdleConnections()
+		existing.closeIdle()
 		p.mu.Lock()
 
 		if raced, ok := p.pools[route.SandboxID]; ok && raced.maxConns == maxConns && raced.maxBytesPerSec == route.MaxBytesPerSec {
@@ -213,7 +228,7 @@ func (p *Proxy) getOrCreatePool(route Route) *sandboxPool {
 				return nil, fmt.Errorf("invalid dial address: %w", err)
 			}
 			portNum, err := strconv.ParseUint(portStr, 10, 16)
-			if err != nil || portNum == 0 || uint16(portNum) == ReservedControlPort {
+			if err != nil || portNum == 0 || isReservedPort(uint16(portNum)) {
 				return nil, ErrForbiddenPort
 			}
 			conn, err := p.dialer.DialIngress(ctx, sandboxID, uint16(portNum))
@@ -227,6 +242,22 @@ func (p *Proxy) getOrCreatePool(route Route) *sandboxPool {
 		},
 	}
 
+	var envdTr *http.Transport
+	if p.envdDialer != nil {
+		envdDialer := p.envdDialer
+		envdTr = &http.Transport{
+			ForceAttemptHTTP2:      false,
+			MaxResponseHeaderBytes: p.maxResponseHeaderBytes,
+			ResponseHeaderTimeout:  0,
+			IdleConnTimeout:        p.idleConnTimeout,
+			MaxConnsPerHost:        maxConns,
+			MaxIdleConnsPerHost:    maxConns,
+			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+				return envdDialer(ctx, sandboxID)
+			},
+		}
+	}
+
 	pool := &sandboxPool{
 		sandboxID:      sandboxID,
 		maxConns:       maxConns,
@@ -235,6 +266,7 @@ func (p *Proxy) getOrCreatePool(route Route) *sandboxPool {
 		readBucket:     readBucket,
 		writeBucket:    writeBucket,
 		transport:      tr,
+		envdTransport:  envdTr,
 	}
 	p.pools[sandboxID] = pool
 	p.mu.Unlock()
@@ -330,41 +362,75 @@ func (p *Proxy) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "forbidden port", http.StatusForbidden)
 			return
 		}
-		http.Error(w, "not found", http.StatusNotFound)
-		return
+		target, err = ParseHeaderTarget(r.Header, normHost)
+		if err != nil {
+			if errors.Is(err, ErrForbiddenPort) {
+				http.Error(w, "forbidden port", http.StatusForbidden)
+				return
+			}
+			http.Error(w, "not found", http.StatusNotFound)
+			return
+		}
 	}
+
+	e2bReq := isE2BRequest(r, target)
 
 	route, ok := p.store.Lookup(target.SandboxID)
 	if !ok {
-		http.Error(w, "not found", http.StatusNotFound)
-		return
-	}
-	if _, exposed := route.ExposedPorts[target.Port]; !exposed {
-		http.Error(w, "not found", http.StatusNotFound)
-		return
-	}
-
-	if !route.Public && r.URL.Path == AuthExchangePath {
-		p.handleAuthExchange(w, r, route)
-		return
-	}
-
-	method, err := authenticateRequest(r, route, p.nowFn())
-	if err != nil {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
-		return
-	}
-
-	if method == authCookie && isWebSocketOrUpgrade(r) {
-		expectedOrigin := expectedHTTPSOrigin(r.Host, target.NormalizedHost)
-		if r.Header.Get("Origin") != expectedOrigin {
-			http.Error(w, "forbidden origin", http.StatusForbidden)
+		if e2bReq {
+			writeE2BError(w, http.StatusBadGateway, fmt.Sprintf("The sandbox %s was not found", target.SandboxID))
 			return
+		}
+		http.Error(w, "not found", http.StatusNotFound)
+		return
+	}
+
+	if isEnvdIntercept(route, target, p.envdDialer != nil) {
+		if !authenticateEnvdRequest(r, route, p.nowFn()) {
+			writeE2BError(w, http.StatusUnauthorized, "unauthorized")
+			return
+		}
+		p.serveEnvd(w, r, route)
+		return
+	}
+
+	if !isPortAllowed(route, target.Port) {
+		http.Error(w, "not found", http.StatusNotFound)
+		return
+	}
+
+	if route.E2B {
+		if !authenticateE2BTrafficRequest(r, route) {
+			writeE2BError(w, http.StatusUnauthorized, "unauthorized")
+			return
+		}
+	} else {
+		if !route.Public && r.URL.Path == AuthExchangePath {
+			p.handleAuthExchange(w, r, route)
+			return
+		}
+
+		method, err := authenticateRequest(r, route, p.nowFn())
+		if err != nil {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+
+		if method == authCookie && isWebSocketOrUpgrade(r) {
+			expectedOrigin := expectedHTTPSOrigin(r.Host, target.NormalizedHost)
+			if r.Header.Get("Origin") != expectedOrigin {
+				http.Error(w, "forbidden origin", http.StatusForbidden)
+				return
+			}
 		}
 	}
 
 	pool := p.getOrCreatePool(route)
 	if pool == nil {
+		if route.E2B || e2bReq {
+			writeE2BError(w, http.StatusBadGateway, fmt.Sprintf("The sandbox %s was not found", target.SandboxID))
+			return
+		}
 		http.Error(w, "not found", http.StatusNotFound)
 		return
 	}
@@ -377,6 +443,7 @@ func (p *Proxy) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	targetPort := target.Port
+	e2bMode := route.E2B
 	rp := &httputil.ReverseProxy{
 		Transport: pool.transport,
 		Rewrite: func(pr *httputil.ProxyRequest) {
@@ -385,8 +452,65 @@ func (p *Proxy) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			pr.Out.Host = pr.In.Host
 			pr.SetXForwarded()
 			stripIngressCredentials(pr.Out.Header)
+			if e2bMode {
+				pr.Out.Header.Del(HeaderE2BTrafficAccessToken)
+			}
 		},
-		ErrorHandler: p.handleProxyError,
+		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
+			p.handleProxyError(w, r, err, e2bMode, targetPort)
+		},
+	}
+	rp.ServeHTTP(w, r)
+}
+
+func isE2BRequest(r *http.Request, target ParsedTarget) bool {
+	if target.Port == EnvdExternalPort || target.FromHeaders {
+		return true
+	}
+	return strings.TrimSpace(r.Header.Get(HeaderE2BSandboxID)) != ""
+}
+
+func isEnvdIntercept(route Route, target ParsedTarget, hasEnvdDialer bool) bool {
+	if target.Port != EnvdExternalPort {
+		return false
+	}
+	if route.E2B || route.EnvdAccessToken != "" {
+		return true
+	}
+	return route.Public && hasEnvdDialer && isPortAllowed(route, target.Port)
+}
+
+func (p *Proxy) serveEnvd(w http.ResponseWriter, r *http.Request, route Route) {
+	pool := p.getOrCreatePool(route)
+	if pool == nil {
+		writeE2BError(w, http.StatusBadGateway, fmt.Sprintf("The sandbox %s was not found", route.SandboxID))
+		return
+	}
+	if pool.envdTransport == nil {
+		writeE2BError(w, http.StatusBadGateway, fmt.Sprintf("The port %d is not open", EnvdExternalPort))
+		return
+	}
+	select {
+	case pool.sem <- struct{}{}:
+		defer func() { <-pool.sem }()
+	default:
+		http.Error(w, "too many requests", http.StatusTooManyRequests)
+		return
+	}
+
+	rp := &httputil.ReverseProxy{
+		Transport:     pool.envdTransport,
+		FlushInterval: -1,
+		Rewrite: func(pr *httputil.ProxyRequest) {
+			pr.Out.URL.Scheme = "http"
+			pr.Out.URL.Host = fmt.Sprintf("127.0.0.1:%d", EnvdExternalPort)
+			pr.Out.Host = pr.In.Host
+			pr.SetXForwarded()
+			stripIngressCredentials(pr.Out.Header)
+		},
+		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
+			p.handleProxyError(w, r, err, true, EnvdExternalPort)
+		},
 	}
 	rp.ServeHTTP(w, r)
 }
@@ -451,7 +575,21 @@ func (p *Proxy) handleAuthExchange(w http.ResponseWriter, r *http.Request, route
 	http.Redirect(w, r, sanitizeNextPath(next), http.StatusSeeOther)
 }
 
-func (p *Proxy) handleProxyError(w http.ResponseWriter, r *http.Request, err error) {
+type e2bErrorResponse struct {
+	Code    int    `json:"code"`
+	Message string `json:"message"`
+}
+
+func writeE2BError(w http.ResponseWriter, status int, msg string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(e2bErrorResponse{
+		Code:    status,
+		Message: msg,
+	})
+}
+
+func (p *Proxy) handleProxyError(w http.ResponseWriter, r *http.Request, err error, e2bMode bool, targetPort uint16) {
 	if r.Context().Err() != nil && errors.Is(err, context.Canceled) {
 		return
 	}
@@ -474,6 +612,14 @@ func (p *Proxy) handleProxyError(w http.ResponseWriter, r *http.Request, err err
 			"status", status,
 			"error", err,
 		)
+	}
+	if e2bMode {
+		if status == http.StatusBadGateway {
+			writeE2BError(w, http.StatusBadGateway, fmt.Sprintf("The port %d is not open", targetPort))
+			return
+		}
+		writeE2BError(w, status, msg)
+		return
 	}
 	http.Error(w, msg, status)
 }

@@ -4,6 +4,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/base64"
 	"encoding/hex"
 	"fmt"
 	"net"
@@ -108,6 +109,86 @@ func computeTokenMAC(secret []byte, payload string) []byte {
 	mac := hmac.New(sha256.New, secret)
 	_, _ = mac.Write([]byte(payload))
 	return mac.Sum(nil)
+}
+
+func VerifyE2BFileSignature(token, path, operation, username, sig, expStr string, now time.Time) bool {
+	if token == "" || sig == "" || !strings.HasPrefix(sig, "v1_") {
+		return false
+	}
+	if operation != "read" && operation != "write" {
+		return false
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+
+	var raw string
+	if expStr != "" {
+		expUnix, err := strconv.ParseInt(expStr, 10, 64)
+		if err != nil || expUnix <= 0 || strconv.FormatInt(expUnix, 10) != expStr {
+			return false
+		}
+		if !now.Before(time.Unix(expUnix, 0)) {
+			return false
+		}
+		raw = path + ":" + operation + ":" + username + ":" + token + ":" + expStr
+	} else {
+		raw = path + ":" + operation + ":" + username + ":" + token
+	}
+
+	sum := sha256.Sum256([]byte(raw))
+	expected := "v1_" + base64.RawStdEncoding.EncodeToString(sum[:])
+	return subtle.ConstantTimeCompare([]byte(sig), []byte(expected)) == 1
+}
+
+func constantTimeHeaderEquals(h http.Header, key, expected string) bool {
+	vals := h.Values(key)
+	if len(vals) != 1 {
+		return false
+	}
+	got := strings.TrimSpace(vals[0])
+	return subtle.ConstantTimeCompare([]byte(got), []byte(expected)) == 1
+}
+
+func authenticateEnvdRequest(r *http.Request, route Route, now time.Time) bool {
+	if r.Method == http.MethodGet && r.URL.Path == "/health" {
+		return true
+	}
+	if route.EnvdAccessToken == "" {
+		return true
+	}
+	if constantTimeHeaderEquals(r.Header, HeaderE2BAccessToken, route.EnvdAccessToken) {
+		return true
+	}
+	if r.URL.Path == "/files" {
+		var op string
+		switch r.Method {
+		case http.MethodGet:
+			op = "read"
+		case http.MethodPost:
+			op = "write"
+		default:
+			return false
+		}
+		q := r.URL.Query()
+		return VerifyE2BFileSignature(
+			route.EnvdAccessToken,
+			q.Get("path"),
+			op,
+			q.Get("username"),
+			q.Get("signature"),
+			q.Get("signature_expiration"),
+			now,
+		)
+	}
+	return false
+}
+
+func authenticateE2BTrafficRequest(r *http.Request, route Route) bool {
+	if route.AllowPublicTraffic || route.TrafficAccessToken == "" {
+		return true
+	}
+	return constantTimeHeaderEquals(r.Header, HeaderE2BTrafficAccessToken, route.TrafficAccessToken)
 }
 
 func authenticateRequest(r *http.Request, route Route, now time.Time) (authMethod, error) {

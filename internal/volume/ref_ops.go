@@ -313,7 +313,6 @@ func (s *pgStore) ResetBranch(ctx context.Context, volID VolumeID, name, targetR
 			}
 			return Branch{}, err
 		}
-		s.removeBranchDeltaDir(volID, name)
 		return branchRowToBranch(row), nil
 	}
 }
@@ -437,7 +436,6 @@ func (s *pgStore) DiscardUpper(ctx context.Context, volID VolumeID, branch strin
 			}
 			return Branch{}, err
 		}
-		s.removeBranchDeltaDir(volID, branch)
 		return branchRowToBranch(row), nil
 	}
 }
@@ -516,7 +514,6 @@ func (s *pgStore) DeleteBranch(ctx context.Context, volID VolumeID, name string)
 	if err != nil {
 		return err
 	}
-	s.removeBranchDeltaDir(volID, name)
 	return nil
 }
 

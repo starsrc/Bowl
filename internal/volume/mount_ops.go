@@ -148,6 +148,10 @@ func (s *pgStore) AcquireMount(ctx context.Context, opts AcquireMountOptions) (M
 			return fmt.Errorf("%w: unexpected commit status %q", ErrCommitNotReady, commitRow.Status)
 		}
 
+		if opts.HolderKind == MountHolderSandbox && opts.Mode == MountModeRW && branchRow.UpperDirty {
+			return ErrUpperDirty
+		}
+
 		otherCount, err := q.CountActiveBranchMountsOtherKind(ctx, sqlcgen.CountActiveBranchMountsOtherKindParams{
 			VolumeID:    string(opts.VolumeID),
 			Branch:      opts.Branch,

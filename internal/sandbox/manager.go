@@ -1794,11 +1794,6 @@ func (m *Manager) teardownInstance(ctx context.Context, inst *instance) error {
 		}
 	}
 
-	if !inst.readOnly && inst.agent != nil {
-		freezeCtx, freezeCancel := context.WithTimeout(stopCtx, thawTimeout)
-		_, _ = inst.agent.Freeze(freezeCtx, "/")
-		freezeCancel()
-	}
 	if inst.agent != nil {
 		recordErr(inst.agent.Close())
 	}

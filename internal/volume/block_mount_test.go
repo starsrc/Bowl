@@ -3,7 +3,6 @@ package volume
 import (
 	"bytes"
 	"context"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -202,13 +201,13 @@ func TestOpenBlockMountRequiresConfiguration(t *testing.T) {
 	}
 }
 
-func TestBlockMountPersistenceROCommitAndQuota(t *testing.T) {
+func TestBlockMountEphemeralCloseROCommitAndQuota(t *testing.T) {
 	const diskSize = int64(128 << 20)
 	env := newBlockTestEnv(t, diskSize)
 	ctx := context.Background()
 
 	vol, c0, err := env.store.CreateVolume(ctx, CreateVolumeOptions{
-		Name: "blk-persist",
+		Name: "blk-ephemeral",
 	})
 	if err != nil {
 		t.Fatalf("CreateVolume: %v", err)
@@ -237,15 +236,19 @@ func TestBlockMountPersistenceROCommitAndQuota(t *testing.T) {
 	if bm1.ReadOnly() || bm1.BaseCommitID() != c0.ID || bm1.BaseLayerID() != c0.LayerID || bm1.ID() != "sb-1" {
 		t.Fatalf("unexpected bm1 metadata: ro=%v commit=%s layer=%s id=%q", bm1.ReadOnly(), bm1.BaseCommitID(), bm1.BaseLayerID(), bm1.ID())
 	}
+	bm1DeltaDir := env.store.mountDeltaDir(vol.ID, bm1.Mount().ID)
+	if _, err := os.Stat(bm1DeltaDir); err != nil {
+		t.Fatalf("expected active RW mountDeltaDir %s: %v", bm1DeltaDir, err)
+	}
+
+	sbOrig := make([]byte, 4096)
+	if _, err := bm1.ReadAt(sbOrig, 0); err != nil {
+		t.Fatalf("bm1.ReadAt(0 orig): %v", err)
+	}
 
 	writeSyntheticExt4ToBlockMount(t, bm1, map[string][]byte{
 		"a.txt": []byte("hello-a"),
 	})
-	sbSnap := make([]byte, 4096)
-	if _, err := bm1.ReadAt(sbSnap, 0); err != nil {
-		t.Fatalf("bm1.ReadAt(0): %v", err)
-	}
-
 	if err := bm1.Close(ctx); err != nil {
 		t.Fatalf("bm1.Close(): %v", err)
 	}
@@ -253,26 +256,15 @@ func TestBlockMountPersistenceROCommitAndQuota(t *testing.T) {
 		t.Fatalf("second bm1.Close(): %v", err)
 	}
 
+	if _, err := os.Stat(bm1DeltaDir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected Close to delete %s, stat err = %v", bm1DeltaDir, err)
+	}
 	br, err := env.store.GetBranch(ctx, vol.ID, "main")
 	if err != nil {
 		t.Fatalf("GetBranch(main): %v", err)
 	}
-	if br.CommitID != c0.ID || !br.UpperDirty {
-		t.Fatalf("branch after dirty BlockMount.Close = %+v, want CommitID=%s UpperDirty=true", br, c0.ID)
-	}
-	deltaDir := env.store.branchDeltaDir(vol.ID, "main")
-	for _, f := range []string{"state.json", "active.delta", "active.idx"} {
-		if _, err := os.Stat(filepath.Join(deltaDir, f)); err != nil {
-			t.Fatalf("expected persisted delta file %s: %v", f, err)
-		}
-	}
-
-	if _, err := env.store.CreateBranch(ctx, vol.ID, "other", string(c0.ID)); err != nil {
-		t.Fatalf("CreateBranch(other): %v", err)
-	}
-	env.mustWriteAndCommit(t, vol.ID, "other", "/o.txt", []byte("o"), WritePathOptions{}, CommitOptions{})
-	if _, err := env.store.Merge(ctx, vol.ID, "main", "other", MergeOptions{}); !errors.Is(err, ErrUpperDirty) {
-		t.Fatalf("Merge onto dirty block branch = %v, want ErrUpperDirty", err)
+	if br.CommitID != c0.ID || br.UpperDirty {
+		t.Fatalf("branch after ephemeral BlockMount.Close = %+v, want CommitID=%s UpperDirty=false", br, c0.ID)
 	}
 
 	bmRO, err := env.store.OpenBlockMount(ctx, AcquireMountOptions{
@@ -289,12 +281,23 @@ func TestBlockMountPersistenceROCommitAndQuota(t *testing.T) {
 	if !bmRO.ReadOnly() {
 		t.Fatalf("expected bmRO.ReadOnly() == true")
 	}
+	bmRODeltaDir := env.store.mountDeltaDir(vol.ID, bmRO.Mount().ID)
+	if _, err := os.Stat(bmRODeltaDir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected RO mount not to create %s, stat err = %v", bmRODeltaDir, err)
+	}
 	sbRO := make([]byte, 4096)
 	if _, err := bmRO.ReadAt(sbRO, 0); err != nil {
 		t.Fatalf("bmRO.ReadAt(0): %v", err)
 	}
-	if !bytes.Equal(sbRO, sbSnap) {
-		t.Fatalf("RO BlockMount did not see persisted dirty blocks")
+	if !bytes.Equal(sbRO, sbOrig) {
+		t.Fatalf("RO BlockMount unexpectedly saw discarded writes from closed RW mount")
+	}
+	parsedRO, err := ext4blk.ReadFS(bmRO)
+	if err != nil {
+		t.Fatalf("ReadFS(bmRO): %v", err)
+	}
+	if _, exists := parsedRO.ByPath["/a.txt"]; exists {
+		t.Fatalf("RO BlockMount must not see uncommitted /a.txt after RW Close")
 	}
 	if _, err := bmRO.WriteAt([]byte("x"), 0); !errors.Is(err, ErrReadOnly) {
 		t.Fatalf("bmRO.WriteAt = %v, want ErrReadOnly", err)
@@ -308,9 +311,6 @@ func TestBlockMountPersistenceROCommitAndQuota(t *testing.T) {
 	if err := bmRO.Close(ctx); err != nil {
 		t.Fatalf("bmRO.Close(): %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(deltaDir, "state.json")); err != nil {
-		t.Fatalf("RO Close must not delete state.json: %v", err)
-	}
 
 	bm2, err := env.store.OpenBlockMount(ctx, AcquireMountOptions{
 		VolumeID:   vol.ID,
@@ -323,12 +323,13 @@ func TestBlockMountPersistenceROCommitAndQuota(t *testing.T) {
 	if err != nil {
 		t.Fatalf("OpenBlockMount(rw #2): %v", err)
 	}
-	sbRW2 := make([]byte, 4096)
-	if _, err := bm2.ReadAt(sbRW2, 0); err != nil {
-		t.Fatalf("bm2.ReadAt(0): %v", err)
+	bm2DeltaDir := env.store.mountDeltaDir(vol.ID, bm2.Mount().ID)
+	parsedRW2, err := ext4blk.ReadFS(bm2)
+	if err != nil {
+		t.Fatalf("ReadFS(bm2): %v", err)
 	}
-	if !bytes.Equal(sbRW2, sbSnap) {
-		t.Fatalf("reopened RW BlockMount did not see persisted dirty blocks")
+	if _, exists := parsedRW2.ByPath["/a.txt"]; exists {
+		t.Fatalf("reopened RW BlockMount must not see discarded /a.txt")
 	}
 	if _, err := bm2.Heartbeat(ctx, 45*time.Second); err != nil {
 		t.Fatalf("bm2.Heartbeat: %v", err)
@@ -361,54 +362,30 @@ func TestBlockMountPersistenceROCommitAndQuota(t *testing.T) {
 		"b.txt": []byte("hello-b"),
 		"c.txt": []byte("hello-c"),
 	})
-	if err := bm2.Close(ctx); err != nil {
-		t.Fatalf("bm2.Close(): %v", err)
-	}
-	for _, f := range []string{"state.json", "committed.delta", "committed.idx", "active.delta", "active.idx"} {
-		if _, err := os.Stat(filepath.Join(deltaDir, f)); err != nil {
-			t.Fatalf("expected persisted file %s after post-commit dirty close: %v", f, err)
-		}
-	}
-
-	if _, err := env.store.WaitCommitReady(waitCtx, vol.ID, c1.ID); err != nil {
-		t.Fatalf("WaitCommitReady(c1): %v", err)
-	}
-	bm3, err := env.store.OpenBlockMount(ctx, AcquireMountOptions{
-		VolumeID:   vol.ID,
-		Branch:     "main",
-		Mode:       MountModeRW,
-		HolderKind: MountHolderSandbox,
-		HolderID:   "sb-3",
-		TTL:        30 * time.Second,
-	})
-	if err != nil {
-		t.Fatalf("OpenBlockMount(rw #3): %v", err)
-	}
-
 	if _, err := env.store.UpdateQuota(ctx, vol.ID, Quota{MaxBytes: diskSize, MaxFiles: 2}); err != nil {
 		t.Fatalf("UpdateQuota(MaxFiles=2): %v", err)
 	}
-	snapQuota, err := bm3.Snapshot()
+	snapQuota, err := bm2.Snapshot()
 	if err != nil {
-		t.Fatalf("bm3.Snapshot(quota): %v", err)
+		t.Fatalf("bm2.Snapshot(quota): %v", err)
 	}
-	if _, err := bm3.Commit(ctx, snapQuota, CommitOptions{Message: "over quota"}); !errors.Is(err, ErrQuotaExceeded) {
-		t.Fatalf("bm3.Commit(over quota) = %v, want ErrQuotaExceeded", err)
+	if _, err := bm2.Commit(ctx, snapQuota, CommitOptions{Message: "over quota"}); !errors.Is(err, ErrQuotaExceeded) {
+		t.Fatalf("bm2.Commit(over quota) = %v, want ErrQuotaExceeded", err)
 	}
-	if err := bm3.AbortSnapshot(snapQuota); err != nil {
-		t.Fatalf("bm3.AbortSnapshot(quota): %v", err)
+	if err := bm2.AbortSnapshot(snapQuota); err != nil {
+		t.Fatalf("bm2.AbortSnapshot(quota): %v", err)
 	}
 
 	if _, err := env.store.UpdateQuota(ctx, vol.ID, Quota{MaxBytes: diskSize, MaxFiles: 100}); err != nil {
 		t.Fatalf("UpdateQuota(restore): %v", err)
 	}
-	snap2, err := bm3.Snapshot()
+	snap2, err := bm2.Snapshot()
 	if err != nil {
-		t.Fatalf("bm3.Snapshot(c2): %v", err)
+		t.Fatalf("bm2.Snapshot(c2): %v", err)
 	}
-	c2, err := bm3.Commit(ctx, snap2, CommitOptions{Message: "commit c2"})
+	c2, err := bm2.Commit(ctx, snap2, CommitOptions{Message: "commit c2"})
 	if err != nil {
-		t.Fatalf("bm3.Commit(c2): %v", err)
+		t.Fatalf("bm2.Commit(c2): %v", err)
 	}
 	if got := env.mustReadFile(t, vol.ID, string(c2.ID), "/a.txt"); got != "hello-a" {
 		t.Fatalf("c2 /a.txt = %q", got)
@@ -420,24 +397,61 @@ func TestBlockMountPersistenceROCommitAndQuota(t *testing.T) {
 		t.Fatalf("c2 /c.txt = %q", got)
 	}
 
-	if err := bm3.Close(ctx); err != nil {
-		t.Fatalf("bm3.Close(): %v", err)
+	writeSyntheticExt4ToBlockMount(t, bm2, map[string][]byte{
+		"a.txt": []byte("hello-a"),
+		"b.txt": []byte("hello-b"),
+		"c.txt": []byte("hello-c"),
+		"d.txt": []byte("uncommitted-d"),
+	})
+	if err := bm2.Close(ctx); err != nil {
+		t.Fatalf("bm2.Close(): %v", err)
 	}
-	if _, err := os.Stat(deltaDir); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("expected clean Close to remove %s, stat err = %v", deltaDir, err)
+	if _, err := os.Stat(bm2DeltaDir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected Close to remove %s, stat err = %v", bm2DeltaDir, err)
 	}
 	brClean, err := env.store.GetBranch(ctx, vol.ID, "main")
 	if err != nil || brClean.UpperDirty {
-		t.Fatalf("branch after clean Close = (%+v, %v), want UpperDirty=false", brClean, err)
+		t.Fatalf("branch after Close = (%+v, %v), want UpperDirty=false", brClean, err)
+	}
+	if _, err := env.store.ReadFile(ctx, vol.ID, "main", "/d.txt"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("ReadFile(/d.txt) = %v, want ErrNotFound", err)
+	}
+
+	if _, err := env.store.WaitCommitReady(waitCtx, vol.ID, c2.ID); err != nil {
+		t.Fatalf("WaitCommitReady(c2): %v", err)
+	}
+	bmRO2, err := env.store.OpenBlockMount(ctx, AcquireMountOptions{
+		VolumeID:   vol.ID,
+		Branch:     "main",
+		Mode:       MountModeRO,
+		HolderKind: MountHolderSandbox,
+		HolderID:   "sb-ro-2",
+		TTL:        30 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("OpenBlockMount(ro #2): %v", err)
+	}
+	defer func() { _ = bmRO2.Close(context.Background()) }()
+	parsedRO2, err := ext4blk.ReadFS(bmRO2)
+	if err != nil {
+		t.Fatalf("ReadFS(bmRO2): %v", err)
+	}
+	for _, want := range []string{"/a.txt", "/b.txt", "/c.txt"} {
+		if _, ok := parsedRO2.ByPath[want]; !ok {
+			t.Fatalf("RO BlockMount missing committed %s", want)
+		}
+	}
+	if _, exists := parsedRO2.ByPath["/d.txt"]; exists {
+		t.Fatalf("RO BlockMount unexpectedly saw discarded /d.txt")
 	}
 }
 
-func TestBlockMountDeltaCleanupOnDiscardResetDelete(t *testing.T) {
+func TestBlockMountRejectsDirtyBranchAndVolumeCommitSafe(t *testing.T) {
 	const diskSize = int64(128 << 20)
 	env := newBlockTestEnv(t, diskSize)
 	ctx := context.Background()
 
-	vol, c0, err := env.store.CreateVolume(ctx, CreateVolumeOptions{Name: "blk-cleanup"})
+	vol, c0, err := env.store.CreateVolume(ctx, CreateVolumeOptions{Name: "blk-dirty-guard"})
 	if err != nil {
 		t.Fatalf("CreateVolume: %v", err)
 	}
@@ -447,68 +461,183 @@ func TestBlockMountDeltaCleanupOnDiscardResetDelete(t *testing.T) {
 		t.Fatalf("WaitCommitReady(c0): %v", err)
 	}
 
-	makeDirty := func(branch string) string {
-		t.Helper()
-		bm, err := env.store.OpenBlockMount(ctx, AcquireMountOptions{
-			VolumeID:   vol.ID,
-			Branch:     branch,
-			Mode:       MountModeRW,
-			HolderKind: MountHolderSandbox,
-			HolderID:   "sb-" + branch,
-			TTL:        30 * time.Second,
-		})
-		if err != nil {
-			t.Fatalf("OpenBlockMount(%s): %v", branch, err)
-		}
-		writeSyntheticExt4ToBlockMount(t, bm, map[string][]byte{"dirty.txt": []byte("x")})
-		if err := bm.Close(ctx); err != nil {
-			t.Fatalf("bm.Close(%s): %v", branch, err)
-		}
-		dir := env.store.branchDeltaDir(vol.ID, branch)
-		if _, err := os.Stat(filepath.Join(dir, "state.json")); err != nil {
-			t.Fatalf("expected state.json in %s: %v", dir, err)
-		}
-		return dir
+	if err := env.store.WriteFile(ctx, vol.ID, "main", "/staged.txt", []byte("staged"), WritePathOptions{}); err != nil {
+		t.Fatalf("WriteFile(staged.txt): %v", err)
+	}
+	brDirty, err := env.store.GetBranch(ctx, vol.ID, "main")
+	if err != nil || !brDirty.UpperDirty {
+		t.Fatalf("GetBranch after WriteFile = (%+v, %v), want UpperDirty=true", brDirty, err)
 	}
 
-	mainDir := makeDirty("main")
-	br, err := env.store.DiscardUpper(ctx, vol.ID, "main")
-	if err != nil || br.UpperDirty {
-		t.Fatalf("DiscardUpper(main) = (%+v, %v)", br, err)
-	}
-	if _, err := os.Stat(mainDir); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("DiscardUpper did not remove %s: %v", mainDir, err)
-	}
-
-	if _, err := env.store.CreateBranch(ctx, vol.ID, "b-reset", "main"); err != nil {
-		t.Fatalf("CreateBranch(b-reset): %v", err)
-	}
-	resetDir := makeDirty("b-reset")
-	if _, err := env.store.ResetBranch(ctx, vol.ID, "b-reset", string(c0.ID), ResetBranchOptions{}); err != nil {
-		t.Fatalf("ResetBranch(b-reset): %v", err)
-	}
-	if _, err := os.Stat(resetDir); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("ResetBranch did not remove %s: %v", resetDir, err)
+	if _, err := env.store.OpenBlockMount(ctx, AcquireMountOptions{
+		VolumeID:   vol.ID,
+		Branch:     "main",
+		Mode:       MountModeRW,
+		HolderKind: MountHolderSandbox,
+		HolderID:   "sb-rw-blocked",
+		TTL:        30 * time.Second,
+	}); !errors.Is(err, ErrUpperDirty) {
+		t.Fatalf("OpenBlockMount(rw on dirty branch) = %v, want ErrUpperDirty", err)
 	}
 
-	if _, err := env.store.CreateBranch(ctx, vol.ID, "b-del", "main"); err != nil {
-		t.Fatalf("CreateBranch(b-del): %v", err)
+	bmRO, err := env.store.OpenBlockMount(ctx, AcquireMountOptions{
+		VolumeID:   vol.ID,
+		Branch:     "main",
+		Mode:       MountModeRO,
+		HolderKind: MountHolderSandbox,
+		HolderID:   "sb-ro-dirty",
+		TTL:        30 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("OpenBlockMount(ro on dirty branch): %v", err)
 	}
-	delDir := makeDirty("b-del")
-	if err := env.store.DeleteBranch(ctx, vol.ID, "b-del"); err != nil {
-		t.Fatalf("DeleteBranch(b-del): %v", err)
+	parsedRO, err := ext4blk.ReadFS(bmRO)
+	if err != nil {
+		_ = bmRO.Close(ctx)
+		t.Fatalf("ReadFS(bmRO): %v", err)
 	}
-	if _, err := os.Stat(delDir); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("DeleteBranch did not remove %s: %v", delDir, err)
+	if _, exists := parsedRO.ByPath["/staged.txt"]; exists {
+		_ = bmRO.Close(ctx)
+		t.Fatalf("RO BlockMount should read committed Head, not dirty upper /staged.txt")
+	}
+	if err := bmRO.Close(ctx); err != nil {
+		t.Fatalf("bmRO.Close: %v", err)
 	}
 
-	_ = makeDirty("main")
-	volDir := env.store.volumeDeltaDir(vol.ID)
+	c1, err := env.store.Commit(ctx, vol.ID, "main", CommitOptions{Message: "commit staged"})
+	if err != nil {
+		t.Fatalf("Commit(staged): %v", err)
+	}
+	if _, err := env.store.WaitCommitReady(waitCtx, vol.ID, c1.ID); err != nil {
+		t.Fatalf("WaitCommitReady(c1): %v", err)
+	}
+
+	bmAfterCommit, err := env.store.OpenBlockMount(ctx, AcquireMountOptions{
+		VolumeID:   vol.ID,
+		Branch:     "main",
+		Mode:       MountModeRW,
+		HolderKind: MountHolderSandbox,
+		HolderID:   "sb-rw-after-commit",
+		TTL:        30 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("OpenBlockMount(rw after Commit): %v", err)
+	}
+	parsedAfterCommit, err := ext4blk.ReadFS(bmAfterCommit)
+	if err != nil {
+		_ = bmAfterCommit.Close(ctx)
+		t.Fatalf("ReadFS(bmAfterCommit): %v", err)
+	}
+	if _, ok := parsedAfterCommit.ByPath["/staged.txt"]; !ok {
+		_ = bmAfterCommit.Close(ctx)
+		t.Fatalf("RW BlockMount after Commit missing /staged.txt")
+	}
+	if err := bmAfterCommit.Close(ctx); err != nil {
+		t.Fatalf("bmAfterCommit.Close: %v", err)
+	}
+
+	if err := env.store.WriteFile(ctx, vol.ID, "main", "/discarded.txt", []byte("drop"), WritePathOptions{}); err != nil {
+		t.Fatalf("WriteFile(discarded.txt): %v", err)
+	}
+	if _, err := env.store.OpenBlockMount(ctx, AcquireMountOptions{
+		VolumeID:   vol.ID,
+		Branch:     "main",
+		Mode:       MountModeRW,
+		HolderKind: MountHolderSandbox,
+		HolderID:   "sb-rw-blocked-2",
+		TTL:        30 * time.Second,
+	}); !errors.Is(err, ErrUpperDirty) {
+		t.Fatalf("OpenBlockMount(rw on dirty branch #2) = %v, want ErrUpperDirty", err)
+	}
+	if _, err := env.store.DiscardUpper(ctx, vol.ID, "main"); err != nil {
+		t.Fatalf("DiscardUpper: %v", err)
+	}
+	bmAfterDiscard, err := env.store.OpenBlockMount(ctx, AcquireMountOptions{
+		VolumeID:   vol.ID,
+		Branch:     "main",
+		Mode:       MountModeRW,
+		HolderKind: MountHolderSandbox,
+		HolderID:   "sb-rw-after-discard",
+		TTL:        30 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("OpenBlockMount(rw after DiscardUpper): %v", err)
+	}
+	writeSyntheticExt4ToBlockMount(t, bmAfterDiscard, map[string][]byte{
+		"staged.txt":      []byte("staged"),
+		"uncommitted.txt": []byte("never-committed"),
+	})
+	discardDeltaDir := env.store.mountDeltaDir(vol.ID, bmAfterDiscard.Mount().ID)
+	if err := bmAfterDiscard.Close(ctx); err != nil {
+		t.Fatalf("bmAfterDiscard.Close: %v", err)
+	}
+	if _, err := os.Stat(discardDeltaDir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected Close to remove %s, stat err = %v", discardDeltaDir, err)
+	}
+
+	brAfterClose, err := env.store.GetBranch(ctx, vol.ID, "main")
+	if err != nil || brAfterClose.UpperDirty {
+		t.Fatalf("GetBranch after uncommitted RW Close = (%+v, %v), want UpperDirty=false", brAfterClose, err)
+	}
+
+	c2, err := env.store.Commit(ctx, vol.ID, "main", CommitOptions{Message: "clean volume commit"})
+	if err != nil {
+		t.Fatalf("store.Commit after uncommitted RW Close: %v", err)
+	}
+	if _, err := env.store.WaitCommitReady(waitCtx, vol.ID, c2.ID); err != nil {
+		t.Fatalf("WaitCommitReady(c2): %v", err)
+	}
+	if got := env.mustReadFile(t, vol.ID, "main", "/staged.txt"); got != "staged" {
+		t.Fatalf("/staged.txt = %q, want staged", got)
+	}
+	if _, err := env.store.ReadFile(ctx, vol.ID, "main", "/uncommitted.txt"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("ReadFile(/uncommitted.txt) = %v, want ErrNotFound", err)
+	}
+
+	volDeltaDir := env.store.volumeDeltaDir(vol.ID)
+	if entries, err := os.ReadDir(volDeltaDir); err == nil && len(entries) != 0 {
+		t.Fatalf("expected no orphaned delta entries under %s, got %d", volDeltaDir, len(entries))
+	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("ReadDir(%s): %v", volDeltaDir, err)
+	}
+
+	bmNext, err := env.store.OpenBlockMount(ctx, AcquireMountOptions{
+		VolumeID:   vol.ID,
+		Branch:     "main",
+		Mode:       MountModeRW,
+		HolderKind: MountHolderSandbox,
+		HolderID:   "sb-rw-clean-next",
+		TTL:        30 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("OpenBlockMount(next rw): %v", err)
+	}
+	parsedNext, err := ext4blk.ReadFS(bmNext)
+	if err != nil {
+		_ = bmNext.Close(ctx)
+		t.Fatalf("ReadFS(bmNext): %v", err)
+	}
+	if _, ok := parsedNext.ByPath["/staged.txt"]; !ok {
+		_ = bmNext.Close(ctx)
+		t.Fatalf("next RW BlockMount missing /staged.txt")
+	}
+	if _, exists := parsedNext.ByPath["/uncommitted.txt"]; exists {
+		_ = bmNext.Close(ctx)
+		t.Fatalf("next RW BlockMount unexpectedly saw /uncommitted.txt")
+	}
+	if err := bmNext.Close(ctx); err != nil {
+		t.Fatalf("bmNext.Close: %v", err)
+	}
+
+	remnantDir := filepath.Join(volDeltaDir, "mnt-crash-remnant")
+	if err := os.MkdirAll(remnantDir, 0o755); err != nil {
+		t.Fatalf("MkdirAll(remnant): %v", err)
+	}
 	if err := env.store.DeleteVolume(ctx, vol.ID); err != nil {
 		t.Fatalf("DeleteVolume: %v", err)
 	}
-	if _, err := os.Stat(volDir); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("DeleteVolume did not remove %s: %v", volDir, err)
+	if _, err := os.Stat(volDeltaDir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("DeleteVolume did not remove %s: %v", volDeltaDir, err)
 	}
 }
 
@@ -1058,88 +1187,6 @@ func TestCoWAndSharedImageReadCoalescing(t *testing.T) {
 		if !bytes.Equal(spanBuf[runOff:runOff+int64(r.ValidBytes)], wantRun) {
 			t.Fatalf("multi-run span data mismatch for run StartLBA=%d", r.StartLBA)
 		}
-	}
-}
-
-func TestBlockMountCloseSuperblockOnlyUpdateClean(t *testing.T) {
-	const diskSize = int64(128 << 20)
-	env := newBlockTestEnv(t, diskSize)
-	ctx := context.Background()
-
-	vol, c0, err := env.store.CreateVolume(ctx, CreateVolumeOptions{
-		Name: "blk-sb-housekeeping",
-	})
-	if err != nil {
-		t.Fatalf("CreateVolume: %v", err)
-	}
-	waitCtx, waitCancel := context.WithTimeout(ctx, 15*time.Second)
-	defer waitCancel()
-	if _, err := env.store.WaitCommitReady(waitCtx, vol.ID, c0.ID); err != nil {
-		t.Fatalf("WaitCommitReady(c0): %v", err)
-	}
-
-	bm, err := env.store.OpenBlockMount(ctx, AcquireMountOptions{
-		VolumeID:   vol.ID,
-		Branch:     "main",
-		Mode:       MountModeRW,
-		HolderKind: MountHolderSandbox,
-		HolderID:   "sb-housekeeping",
-		TTL:        30 * time.Second,
-	})
-	if err != nil {
-		t.Fatalf("OpenBlockMount: %v", err)
-	}
-
-	writeSyntheticExt4ToBlockMount(t, bm, map[string][]byte{
-		"hello.txt": []byte("hello"),
-	})
-	snap, err := bm.Snapshot()
-	if err != nil {
-		t.Fatalf("bm.Snapshot: %v", err)
-	}
-	c1, err := bm.Commit(ctx, snap, CommitOptions{Message: "c1"})
-	if err != nil {
-		t.Fatalf("bm.Commit: %v", err)
-	}
-
-	blk0 := make([]byte, ext4meta.BlockSize)
-	if _, err := bm.ReadAt(blk0, 0); err != nil {
-		t.Fatalf("bm.ReadAt(0): %v", err)
-	}
-	sbOff := ext4meta.SuperblockOffset
-	binary.LittleEndian.PutUint32(blk0[sbOff+0x30:sbOff+0x34], uint32(time.Now().Unix()))
-	binary.LittleEndian.PutUint16(blk0[sbOff+0x3A:sbOff+0x3C], 0)
-	binary.LittleEndian.PutUint64(blk0[sbOff+0x178:sbOff+0x180], 42)
-	binary.LittleEndian.PutUint32(blk0[sbOff+0x3FC:sbOff+0x400], 0xdeadbeef)
-	if _, err := bm.WriteAt(blk0, 0); err != nil {
-		t.Fatalf("bm.WriteAt(0): %v", err)
-	}
-	if err := bm.Flush(); err != nil {
-		t.Fatalf("bm.Flush: %v", err)
-	}
-
-	if err := bm.Close(ctx); err != nil {
-		t.Fatalf("bm.Close: %v", err)
-	}
-
-	deltaDir := env.store.branchDeltaDir(vol.ID, "main")
-	if _, err := os.Stat(deltaDir); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("expected clean Close to remove %s, stat err = %v", deltaDir, err)
-	}
-	br, err := env.store.GetBranch(ctx, vol.ID, "main")
-	if err != nil || br.UpperDirty {
-		t.Fatalf("branch after superblock-only Close = (%+v, %v), want UpperDirty=false", br, err)
-	}
-
-	if _, err := env.store.CreateBranch(ctx, vol.ID, "other", string(c1.ID)); err != nil {
-		t.Fatalf("CreateBranch(other): %v", err)
-	}
-	env.mustWriteAndCommit(t, vol.ID, "other", "/from-other.txt", []byte("merged"), WritePathOptions{}, CommitOptions{Message: "other"})
-	if _, err := env.store.Merge(ctx, vol.ID, "main", "other", MergeOptions{}); err != nil {
-		t.Fatalf("Merge onto main after superblock-only Close failed: %v", err)
-	}
-	if got := env.mustReadFile(t, vol.ID, "main", "/from-other.txt"); got != "merged" {
-		t.Fatalf("/from-other.txt = %q, want merged", got)
 	}
 }
 

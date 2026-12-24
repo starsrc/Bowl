@@ -5,8 +5,6 @@ import (
 	"encoding/binary"
 	"io"
 	"math"
-	"os"
-	"path/filepath"
 	"slices"
 	"testing"
 
@@ -289,260 +287,6 @@ func TestFrozenSnapshotDirty(t *testing.T) {
 	}
 }
 
-func TestHasMeaningfulUncommittedDelta(t *testing.T) {
-	ic, img := makeInternalBaseImage(t)
-	defer ic.Close()
-	defer img.Release()
-
-	const bs = 4096
-	readBaseLBA := func(lba uint64) []byte {
-		buf := make([]byte, bs)
-		if _, err := img.ReadAt(buf, int64(lba*bs)); err != nil {
-			t.Fatalf("img.ReadAt(%d): %v", lba, err)
-		}
-		return buf
-	}
-	newDev := func(t *testing.T) *CoWDevice {
-		t.Helper()
-		d, err := NewCoWDevice(img, t.TempDir(), "delta-check", false)
-		if err != nil {
-			t.Fatalf("NewCoWDevice: %v", err)
-		}
-		t.Cleanup(func() { _ = d.Close() })
-		return d
-	}
-
-	t.Run("empty-active", func(t *testing.T) {
-		dev := newDev(t)
-		if dev.HasUncommittedDelta() || dev.HasMeaningfulUncommittedDelta() {
-			t.Fatalf("expected false on clean device")
-		}
-	})
-
-	t.Run("identical-rewrite", func(t *testing.T) {
-		dev := newDev(t)
-		orig0 := readBaseLBA(0)
-		if _, err := dev.WriteAt(orig0, 0); err != nil {
-			t.Fatalf("WriteAt: %v", err)
-		}
-		if !dev.HasUncommittedDelta() {
-			t.Fatalf("expected HasUncommittedDelta=true for raw rewrite")
-		}
-		if dev.HasMeaningfulUncommittedDelta() {
-			t.Fatalf("expected HasMeaningfulUncommittedDelta=false for identical rewrite")
-		}
-	})
-
-	t.Run("discard-zero-vs-nonzero", func(t *testing.T) {
-		dev := newDev(t)
-
-		const zeroLBA uint64 = 5000
-		if !isAllZero(readBaseLBA(zeroLBA)) {
-			t.Fatalf("expected LBA %d to be zero in base image", zeroLBA)
-		}
-		if err := dev.Discard(int64(zeroLBA*bs), bs); err != nil {
-			t.Fatalf("Discard zero LBA: %v", err)
-		}
-		if !dev.HasUncommittedDelta() {
-			t.Fatalf("expected HasUncommittedDelta=true after discard")
-		}
-		if dev.HasMeaningfulUncommittedDelta() {
-			t.Fatalf("expected HasMeaningfulUncommittedDelta=false when discarding already-zero block")
-		}
-
-		if err := dev.Discard(0, bs); err != nil {
-			t.Fatalf("Discard non-zero LBA 0: %v", err)
-		}
-		if !dev.HasMeaningfulUncommittedDelta() {
-			t.Fatalf("expected HasMeaningfulUncommittedDelta=true when discarding non-zero block")
-		}
-	})
-
-	t.Run("lba0-ext4-superblock-housekeeping-only", func(t *testing.T) {
-		dev := newDev(t)
-		blk0 := readBaseLBA(0)
-		sb := blk0[ext4meta.SuperblockOffset : ext4meta.SuperblockOffset+ext4meta.SuperblockSize]
-
-		binary.LittleEndian.PutUint32(sb[0x2C:0x30], 0x67001122)
-		binary.LittleEndian.PutUint32(sb[0x30:0x34], 0x67003344)
-		binary.LittleEndian.PutUint16(sb[0x34:0x36], 7)
-		binary.LittleEndian.PutUint16(sb[0x3A:0x3C], 0x0002)
-		binary.LittleEndian.PutUint32(sb[0x40:0x44], 0x67005566)
-		copy(sb[0x88:0xC8], "/mnt/bowl-root")
-		binary.LittleEndian.PutUint64(sb[0x178:0x180], 123456)
-		sb[0x274], sb[0x275], sb[0x277] = 0x01, 0x02, 0x03
-		binary.LittleEndian.PutUint32(sb[0x3FC:0x400], 0xDEADBEEF)
-
-		if _, err := dev.WriteAt(blk0, 0); err != nil {
-			t.Fatalf("WriteAt LBA 0: %v", err)
-		}
-		if !dev.HasUncommittedDelta() {
-			t.Fatalf("expected HasUncommittedDelta=true")
-		}
-		if dev.HasMeaningfulUncommittedDelta() {
-			t.Fatalf("expected HasMeaningfulUncommittedDelta=false for superblock housekeeping-only update")
-		}
-	})
-
-	t.Run("lba0-non-housekeeping-fields-are-meaningful", func(t *testing.T) {
-		cases := []struct {
-			name   string
-			mutate func(blk0, sb []byte)
-		}{
-			{
-				name: "s_free_blocks_count",
-				mutate: func(_, sb []byte) {
-					cur := binary.LittleEndian.Uint32(sb[0x0C:0x10])
-					binary.LittleEndian.PutUint32(sb[0x0C:0x10], cur-1)
-				},
-			},
-			{
-				name: "s_free_inodes_count",
-				mutate: func(_, sb []byte) {
-					cur := binary.LittleEndian.Uint32(sb[0x10:0x14])
-					binary.LittleEndian.PutUint32(sb[0x10:0x14], cur-1)
-				},
-			},
-			{
-				name: "s_last_orphan",
-				mutate: func(_, sb []byte) {
-					binary.LittleEndian.PutUint32(sb[0xE8:0xEC], 42)
-				},
-			},
-			{
-				name: "s_mkfs_time_hi",
-				mutate: func(_, sb []byte) {
-					sb[0x276] ^= 0x01
-				},
-			},
-			{
-				name: "s_reserved_0x2C1",
-				mutate: func(_, sb []byte) {
-					sb[0x2C1] ^= 0x01
-				},
-			},
-			{
-				name: "boot-sector-byte-0",
-				mutate: func(blk0, _ []byte) {
-					blk0[0] ^= 0xFF
-				},
-			},
-			{
-				name: "post-superblock-2048",
-				mutate: func(blk0, _ []byte) {
-					blk0[ext4meta.SuperblockOffset+ext4meta.SuperblockSize] ^= 0xFF
-				},
-			},
-		}
-		for _, tc := range cases {
-			t.Run(tc.name, func(t *testing.T) {
-				dev := newDev(t)
-				blk0 := readBaseLBA(0)
-				sb := blk0[ext4meta.SuperblockOffset : ext4meta.SuperblockOffset+ext4meta.SuperblockSize]
-				tc.mutate(blk0, sb)
-				if _, err := dev.WriteAt(blk0, 0); err != nil {
-					t.Fatalf("WriteAt LBA 0: %v", err)
-				}
-				if !dev.HasMeaningfulUncommittedDelta() {
-					t.Fatalf("expected HasMeaningfulUncommittedDelta=true for %s change", tc.name)
-				}
-			})
-		}
-	})
-
-	t.Run("lba-gt-0-change", func(t *testing.T) {
-		dev := newDev(t)
-		if _, err := dev.WriteAt(bytes.Repeat([]byte{0x5A}, bs), 5001*bs); err != nil {
-			t.Fatalf("WriteAt LBA 5001: %v", err)
-		}
-		if !dev.HasMeaningfulUncommittedDelta() {
-			t.Fatalf("expected HasMeaningfulUncommittedDelta=true for LBA > 0 change")
-		}
-	})
-
-	t.Run("non-empty-frozen", func(t *testing.T) {
-		dev := newDev(t)
-
-		orig0 := readBaseLBA(0)
-		if _, err := dev.WriteAt(orig0, 0); err != nil {
-			t.Fatalf("WriteAt: %v", err)
-		}
-		if dev.HasMeaningfulUncommittedDelta() {
-			t.Fatalf("expected false before snapshot")
-		}
-		snap, err := dev.Snapshot()
-		if err != nil {
-			t.Fatalf("Snapshot: %v", err)
-		}
-		if !dev.HasMeaningfulUncommittedDelta() {
-			t.Fatalf("expected HasMeaningfulUncommittedDelta=true when frozen has slots")
-		}
-		if err := dev.CommitSnapshot(snap); err != nil {
-			t.Fatalf("CommitSnapshot: %v", err)
-		}
-		if dev.HasMeaningfulUncommittedDelta() {
-			t.Fatalf("expected HasMeaningfulUncommittedDelta=false after commit with empty active")
-		}
-	})
-
-	t.Run("over-16-active-slots-fast-path", func(t *testing.T) {
-		dev := newDev(t)
-		for i := uint64(0); i < 17; i++ {
-			lba := 5100 + i
-			orig := readBaseLBA(lba)
-			if _, err := dev.WriteAt(orig, int64(lba*bs)); err != nil {
-				t.Fatalf("WriteAt %d: %v", lba, err)
-			}
-		}
-		if !dev.HasMeaningfulUncommittedDelta() {
-			t.Fatalf("expected HasMeaningfulUncommittedDelta=true when len(active.slots) > 16")
-		}
-	})
-
-	t.Run("committed-overlay-comparison", func(t *testing.T) {
-		dev := newDev(t)
-		const lba uint64 = 5200
-		data := bytes.Repeat([]byte{0x77}, bs)
-		if _, err := dev.WriteAt(data, int64(lba*bs)); err != nil {
-			t.Fatalf("WriteAt: %v", err)
-		}
-		snap, err := dev.Snapshot()
-		if err != nil {
-			t.Fatalf("Snapshot: %v", err)
-		}
-		if err := dev.CommitSnapshot(snap); err != nil {
-			t.Fatalf("CommitSnapshot: %v", err)
-		}
-
-		if _, err := dev.WriteAt(data, int64(lba*bs)); err != nil {
-			t.Fatalf("WriteAt same as committed: %v", err)
-		}
-		if dev.HasMeaningfulUncommittedDelta() {
-			t.Fatalf("expected false when active matches committed block")
-		}
-
-		if err := dev.Discard(int64(lba*bs), bs); err != nil {
-			t.Fatalf("Discard committed non-zero block: %v", err)
-		}
-		if !dev.HasMeaningfulUncommittedDelta() {
-			t.Fatalf("expected true when discarding non-zero committed block")
-		}
-	})
-
-	t.Run("closed-device", func(t *testing.T) {
-		dev := newDev(t)
-		if _, err := dev.WriteAt(bytes.Repeat([]byte{0x33}, bs), 5300*bs); err != nil {
-			t.Fatalf("WriteAt: %v", err)
-		}
-		if err := dev.Close(); err != nil {
-			t.Fatalf("Close: %v", err)
-		}
-		if dev.HasMeaningfulUncommittedDelta() {
-			t.Fatalf("expected false on closed device")
-		}
-	})
-}
-
 func TestCommitSnapshotAdoptAndBatchMerge(t *testing.T) {
 	ic, img := makeInternalBaseImage(t)
 	defer ic.Close()
@@ -555,6 +299,7 @@ func TestCommitSnapshotAdoptAndBatchMerge(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewCoWDevice: %v", err)
 	}
+	defer dev.Close()
 
 	makeBlock := func(tag byte, idx uint64) []byte {
 		b := bytes.Repeat([]byte{tag}, bs)
@@ -588,10 +333,6 @@ func TestCommitSnapshotAdoptAndBatchMerge(t *testing.T) {
 	}
 	if dev.committed != origTarget {
 		t.Fatalf("expected first commit to adopt frozen deltaStore directly")
-	}
-	committedPath := filepath.Join(workDir, committedDeltaFile)
-	if _, err := os.Stat(committedPath); err != nil {
-		t.Fatalf("expected adopted committed.delta at %s: %v", committedPath, err)
 	}
 
 	for i := uint64(50); i < 120; i++ {
@@ -648,14 +389,4 @@ func TestCommitSnapshotAdoptAndBatchMerge(t *testing.T) {
 		}
 	}
 	verifyAll(dev)
-
-	if err := dev.Detach(); err != nil {
-		t.Fatalf("Detach: %v", err)
-	}
-	dev2, err := OpenCoWDevice(img, workDir, "adopt-merge-reopen", false)
-	if err != nil {
-		t.Fatalf("OpenCoWDevice reopen: %v", err)
-	}
-	defer dev2.Close()
-	verifyAll(dev2)
 }

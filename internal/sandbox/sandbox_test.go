@@ -3,10 +3,8 @@ package sandbox_test
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -295,9 +293,23 @@ func (e *sandboxTestEnv) retryCommitCache(ctx context.Context, volID volume.Volu
 	})
 }
 
-func (e *sandboxTestEnv) branchDeltaDir(volID volume.VolumeID, branch string) string {
-	sum := sha256.Sum256([]byte(branch))
-	return filepath.Join(e.blockDataDir, "branch-deltas", string(volID), hex.EncodeToString(sum[:])[:16])
+func (e *sandboxTestEnv) assertNoVolumeDeltaEntries(t *testing.T, volID volume.VolumeID) {
+	t.Helper()
+	dir := filepath.Join(e.blockDataDir, "branch-deltas", string(volID))
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return
+	}
+	if err != nil {
+		t.Fatalf("ReadDir %s: %v", dir, err)
+	}
+	if len(entries) != 0 {
+		names := make([]string, 0, len(entries))
+		for _, entry := range entries {
+			names = append(names, entry.Name())
+		}
+		t.Fatalf("expected no residual mount delta entries under %s, got %v", dir, names)
+	}
 }
 
 func setupSandboxEnv(t *testing.T, startRunner bool, egressOpts *egress.ManagerOptions) *sandboxTestEnv {
@@ -1336,26 +1348,39 @@ func TestLeaseExclusivityAndMountProtection(t *testing.T) {
 	}
 }
 
-func TestHostDeltaPersistenceAcrossRestartAndCleanDestroy(t *testing.T) {
+func TestUncommittedDestroyDiscardsDeltaAndLeavesBranchClean(t *testing.T) {
 	env := setupSandboxEnv(t, true, nil)
 	ctx := context.Background()
 
 	sb1, err := env.mgr.Create(ctx, sandbox.CreateOptions{
 		NewVolume: &sandbox.NewRootfsVolumeSpec{
 			ImageRef:   "bowl/base:v8",
-			VolumeName: "delta-persist-vol",
+			VolumeName: "ephemeral-destroy-vol",
 		},
 	})
 	if err != nil {
 		t.Fatalf("Create sb1: %v", err)
 	}
 
+	if _, err := env.volumes.CreateBranch(ctx, sb1.VolumeID, "feat", sb1.Branch); err != nil {
+		t.Fatalf("CreateBranch feat: %v", err)
+	}
+	if err := env.volumes.WriteFile(ctx, sb1.VolumeID, "feat", "/feat.txt", []byte("from-feat\n"), volume.WritePathOptions{Mode: 0o644}); err != nil {
+		t.Fatalf("WriteFile feat: %v", err)
+	}
+	featCommit, err := env.volumes.Commit(ctx, sb1.VolumeID, "feat", volume.CommitOptions{Message: "feat commit"})
+	if err != nil {
+		t.Fatalf("Commit feat: %v", err)
+	}
+	if _, err := env.volumes.WaitCommitReady(ctx, sb1.VolumeID, featCommit.ID); err != nil {
+		t.Fatalf("WaitCommitReady feat: %v", err)
+	}
+
 	dev1, err := env.mgr.BlockDevice(sb1.ID)
 	if err != nil {
 		t.Fatalf("BlockDevice sb1: %v", err)
 	}
-	payloadDir := t.TempDir()
-	fileA := filepath.Join(payloadDir, "a.txt")
+	fileA := filepath.Join(t.TempDir(), "a.txt")
 	if err := os.WriteFile(fileA, []byte("alpha-uncommitted\n"), 0o644); err != nil {
 		t.Fatalf("WriteFile a.txt: %v", err)
 	}
@@ -1372,8 +1397,8 @@ func TestHostDeltaPersistenceAcrossRestartAndCleanDestroy(t *testing.T) {
 	if !ok {
 		t.Fatalf("expected mock VM record for %s", sb1.ID)
 	}
-	if vm1.FreezeCount() == 0 {
-		t.Fatalf("expected best-effort Freeze on RW teardown, got freezeCount=0")
+	if vm1.FreezeCount() != 0 {
+		t.Fatalf("expected no Freeze on uncommitted RW destroy, got freezeCount=%d", vm1.FreezeCount())
 	}
 
 	commitsAfterDestroy, err := env.volumes.Log(ctx, sb1.VolumeID, sb1.Branch, volume.LogOptions{})
@@ -1391,16 +1416,10 @@ func TestHostDeltaPersistenceAcrossRestartAndCleanDestroy(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetBranch: %v", err)
 	}
-	if !br.UpperDirty {
-		t.Fatalf("expected branch UpperDirty=true after uncommitted RW destroy")
+	if br.UpperDirty {
+		t.Fatalf("expected branch UpperDirty=false after uncommitted RW destroy")
 	}
-
-	deltaDir := env.branchDeltaDir(sb1.VolumeID, sb1.Branch)
-	for _, name := range []string{"state.json", "active.delta", "active.idx"} {
-		if _, err := os.Stat(filepath.Join(deltaDir, name)); err != nil {
-			t.Fatalf("expected persisted host delta file %s: %v", name, err)
-		}
-	}
+	env.assertNoVolumeDeltaEntries(t, sb1.VolumeID)
 
 	sb2, err := env.mgr.Create(ctx, sandbox.CreateOptions{
 		Existing: &sandbox.ExistingVolumeSpec{
@@ -1419,63 +1438,50 @@ func TestHostDeltaPersistenceAcrossRestartAndCleanDestroy(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadFS sb2: %v", err)
 	}
-	gotA, err := parsed2.ReadFile(parsed2.ByPath["/a.txt"])
-	if err != nil || string(gotA) != "alpha-uncommitted\n" {
-		t.Fatalf("restarted RW VM missing /a.txt: got=%q err=%v", string(gotA), err)
+	if _, exists := parsed2.ByPath["/a.txt"]; exists {
+		t.Fatalf("restarted RW sandbox must not see discarded /a.txt")
 	}
-
-	fileB := filepath.Join(payloadDir, "b.txt")
-	if err := os.WriteFile(fileB, []byte("beta-after-restart\n"), 0o644); err != nil {
-		t.Fatalf("WriteFile b.txt: %v", err)
-	}
-	mutateSandboxFS(t, dev2, []string{
-		fmt.Sprintf("write %s /b.txt", fileB),
-	})
-
-	c1, err := env.mgr.Commit(ctx, sb2.ID, sandbox.CommitOptions{
-		Message: "commit a and b",
-		Author:  "tester",
-	})
-	if err != nil {
-		t.Fatalf("Commit sb2: %v", err)
-	}
-	if _, err := env.volumes.WaitCommitReady(ctx, sb1.VolumeID, c1.ID); err != nil {
-		t.Fatalf("WaitCommitReady c1: %v", err)
-	}
-
-	committedA, err := env.volumes.ReadFile(ctx, sb1.VolumeID, string(c1.ID), "/a.txt")
-	if err != nil || string(committedA) != "alpha-uncommitted\n" {
-		t.Fatalf("committed /a.txt mismatch: got=%q err=%v", string(committedA), err)
-	}
-	committedB, err := env.volumes.ReadFile(ctx, sb1.VolumeID, string(c1.ID), "/b.txt")
-	if err != nil || string(committedB) != "beta-after-restart\n" {
-		t.Fatalf("committed /b.txt mismatch: got=%q err=%v", string(committedB), err)
-	}
-
-	brAfterCommit, err := env.volumes.GetBranch(ctx, sb1.VolumeID, sb1.Branch)
-	if err != nil {
-		t.Fatalf("GetBranch after commit: %v", err)
-	}
-	if brAfterCommit.UpperDirty {
-		t.Fatalf("expected branch UpperDirty=false after commit")
-	}
-
 	if err := env.mgr.Destroy(ctx, sb2.ID); err != nil {
-		t.Fatalf("Destroy sb2 cleanly: %v", err)
+		t.Fatalf("Destroy sb2: %v", err)
 	}
-	if _, err := os.Stat(deltaDir); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("expected clean destroy to remove host delta dir %s, got err=%v", deltaDir, err)
+	env.assertNoVolumeDeltaEntries(t, sb1.VolumeID)
+
+	mergeRes, err := env.volumes.Merge(ctx, sb1.VolumeID, sb1.Branch, "feat", volume.MergeOptions{
+		Message: "merge after clean destroy",
+	})
+	if err != nil {
+		t.Fatalf("volumes.Merge after uncommitted destroy: %v", err)
+	}
+	if _, err := env.volumes.WaitCommitReady(ctx, sb1.VolumeID, mergeRes.Commit.ID); err != nil {
+		t.Fatalf("WaitCommitReady merge: %v", err)
+	}
+	gotFeat, err := env.volumes.ReadFile(ctx, sb1.VolumeID, sb1.Branch, "/feat.txt")
+	if err != nil || string(gotFeat) != "from-feat\n" {
+		t.Fatalf("merged /feat.txt mismatch: got=%q err=%v", string(gotFeat), err)
+	}
+
+	volCommit, err := env.volumes.Commit(ctx, sb1.VolumeID, sb1.Branch, volume.CommitOptions{
+		Message: "clean volume commit",
+	})
+	if err != nil {
+		t.Fatalf("volumes.Commit after uncommitted destroy: %v", err)
+	}
+	if _, err := env.volumes.WaitCommitReady(ctx, sb1.VolumeID, volCommit.ID); err != nil {
+		t.Fatalf("WaitCommitReady volume commit: %v", err)
+	}
+	if _, err := env.volumes.ReadFile(ctx, sb1.VolumeID, string(volCommit.ID), "/a.txt"); !errors.Is(err, volume.ErrNotFound) {
+		t.Fatalf("expected /a.txt absent after volume commit, got err=%v", err)
 	}
 }
 
-func TestCommitThenUncommittedDeltaPreservedAndCommitC2(t *testing.T) {
+func TestCommitThenUncommittedDestroyKeepsCommittedOnly(t *testing.T) {
 	env := setupSandboxEnv(t, true, nil)
 	ctx := context.Background()
 
 	sb1, err := env.mgr.Create(ctx, sandbox.CreateOptions{
 		NewVolume: &sandbox.NewRootfsVolumeSpec{
 			ImageRef:   "bowl/base:v8",
-			VolumeName: "commit-then-dirty-vol",
+			VolumeName: "commit-then-discard-vol",
 		},
 	})
 	if err != nil {
@@ -1522,9 +1528,10 @@ func TestCommitThenUncommittedDeltaPreservedAndCommitC2(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetBranch: %v", err)
 	}
-	if !br.UpperDirty || br.CommitID != c1.ID {
-		t.Fatalf("expected branch at C1 with UpperDirty=true, got commit=%s dirty=%v", br.CommitID, br.UpperDirty)
+	if br.UpperDirty || br.CommitID != c1.ID {
+		t.Fatalf("expected branch at C1 with UpperDirty=false, got commit=%s dirty=%v", br.CommitID, br.UpperDirty)
 	}
+	env.assertNoVolumeDeltaEntries(t, sb1.VolumeID)
 
 	sb2, err := env.mgr.Create(ctx, sandbox.CreateOptions{
 		Existing: &sandbox.ExistingVolumeSpec{
@@ -1550,9 +1557,17 @@ func TestCommitThenUncommittedDeltaPreservedAndCommitC2(t *testing.T) {
 	if got, err := parsed2.ReadFile(parsed2.ByPath["/c1.txt"]); err != nil || string(got) != "from-commit-c1\n" {
 		t.Fatalf("sb2 missing /c1.txt: got=%q err=%v", string(got), err)
 	}
-	if got, err := parsed2.ReadFile(parsed2.ByPath["/c.txt"]); err != nil || string(got) != "uncommitted-c-after-c1\n" {
-		t.Fatalf("sb2 missing /c.txt: got=%q err=%v", string(got), err)
+	if _, exists := parsed2.ByPath["/c.txt"]; exists {
+		t.Fatalf("sb2 must not see discarded uncommitted /c.txt")
 	}
+
+	fileC2 := filepath.Join(payloadDir, "c2.txt")
+	if err := os.WriteFile(fileC2, []byte("from-commit-c2\n"), 0o644); err != nil {
+		t.Fatalf("WriteFile c2.txt: %v", err)
+	}
+	mutateSandboxFS(t, dev2, []string{
+		fmt.Sprintf("write %s /c2.txt", fileC2),
+	})
 
 	c2, err := env.mgr.Commit(ctx, sb2.ID, sandbox.CommitOptions{
 		Message: "commit C2",
@@ -1571,77 +1586,72 @@ func TestCommitThenUncommittedDeltaPreservedAndCommitC2(t *testing.T) {
 	if got, err := env.volumes.ReadFile(ctx, sb1.VolumeID, string(c2.ID), "/c1.txt"); err != nil || string(got) != "from-commit-c1\n" {
 		t.Fatalf("C2 /c1.txt mismatch: got=%q err=%v", string(got), err)
 	}
-	if got, err := env.volumes.ReadFile(ctx, sb1.VolumeID, string(c2.ID), "/c.txt"); err != nil || string(got) != "uncommitted-c-after-c1\n" {
-		t.Fatalf("C2 /c.txt mismatch: got=%q err=%v", string(got), err)
+	if got, err := env.volumes.ReadFile(ctx, sb1.VolumeID, string(c2.ID), "/c2.txt"); err != nil || string(got) != "from-commit-c2\n" {
+		t.Fatalf("C2 /c2.txt mismatch: got=%q err=%v", string(got), err)
+	}
+	if _, err := env.volumes.ReadFile(ctx, sb1.VolumeID, string(c2.ID), "/c.txt"); !errors.Is(err, volume.ErrNotFound) {
+		t.Fatalf("expected discarded /c.txt absent in C2, got err=%v", err)
 	}
 
 	if err := env.mgr.Destroy(ctx, sb2.ID); err != nil {
 		t.Fatalf("Destroy sb2: %v", err)
 	}
-	deltaDir := env.branchDeltaDir(sb1.VolumeID, sb1.Branch)
-	if _, err := os.Stat(deltaDir); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("expected clean destroy after C2 to remove delta dir %s, got err=%v", deltaDir, err)
-	}
+	env.assertNoVolumeDeltaEntries(t, sb1.VolumeID)
 }
 
-func TestROSandboxSeesPersistedDeltaWithoutMutating(t *testing.T) {
+func TestROSandboxReadsCommittedHeadAndCannotMutate(t *testing.T) {
 	env := setupSandboxEnv(t, true, nil)
 	ctx := context.Background()
 
-	sbRW, err := env.mgr.Create(ctx, sandbox.CreateOptions{
-		NewVolume: &sandbox.NewRootfsVolumeSpec{
-			ImageRef:   "bowl/base:v8",
-			VolumeName: "ro-delta-vol",
+	vol, initCommit, err := env.volumes.CreateVolume(ctx, volume.CreateVolumeOptions{
+		Name: "ro-head-vol",
+		Kind: volume.VolumeKindRootfs,
+		Rootfs: &volume.RootfsSource{
+			ImageRef:    "bowl/base:v8",
+			BaseLayerID: env.baseLayer,
+			BaseUsage:   env.baseUsage,
 		},
 	})
 	if err != nil {
-		t.Fatalf("Create sbRW: %v", err)
+		t.Fatalf("CreateVolume: %v", err)
+	}
+	if _, err := env.volumes.WaitCommitReady(ctx, vol.ID, initCommit.ID); err != nil {
+		t.Fatalf("WaitCommitReady init: %v", err)
 	}
 
-	devRW, err := env.mgr.BlockDevice(sbRW.ID)
-	if err != nil {
-		t.Fatalf("BlockDevice sbRW: %v", err)
+	if err := env.volumes.WriteFile(ctx, vol.ID, vol.DefaultBranch, "/head.txt", []byte("committed-head\n"), volume.WritePathOptions{Mode: 0o644}); err != nil {
+		t.Fatalf("WriteFile head.txt: %v", err)
 	}
-	fileA := filepath.Join(t.TempDir(), "a.txt")
-	if err := os.WriteFile(fileA, []byte("ro-visible-delta\n"), 0o644); err != nil {
-		t.Fatalf("WriteFile a.txt: %v", err)
-	}
-	mutateSandboxFS(t, devRW, []string{
-		fmt.Sprintf("write %s /a.txt", fileA),
+	headCommit, err := env.volumes.Commit(ctx, vol.ID, vol.DefaultBranch, volume.CommitOptions{
+		Message: "commit head.txt",
 	})
-	if err := env.mgr.Destroy(ctx, sbRW.ID); err != nil {
-		t.Fatalf("Destroy sbRW: %v", err)
+	if err != nil {
+		t.Fatalf("Commit head: %v", err)
+	}
+	if _, err := env.volumes.WaitCommitReady(ctx, vol.ID, headCommit.ID); err != nil {
+		t.Fatalf("WaitCommitReady head: %v", err)
 	}
 
-	deltaDir := env.branchDeltaDir(sbRW.VolumeID, sbRW.Branch)
-	snapshotDeltaFiles := func() map[string][]byte {
-		t.Helper()
-		entries, err := os.ReadDir(deltaDir)
-		if err != nil {
-			t.Fatalf("ReadDir deltaDir: %v", err)
-		}
-		out := make(map[string][]byte, len(entries))
-		for _, entry := range entries {
-			raw, err := os.ReadFile(filepath.Join(deltaDir, entry.Name()))
-			if err != nil {
-				t.Fatalf("ReadFile %s: %v", entry.Name(), err)
-			}
-			out[entry.Name()] = raw
-		}
-		return out
-	}
-	beforeRO := snapshotDeltaFiles()
+	volDeltaDir := filepath.Join(env.blockDataDir, "branch-deltas", string(vol.ID))
 
 	sbRO, err := env.mgr.Create(ctx, sandbox.CreateOptions{
 		Existing: &sandbox.ExistingVolumeSpec{
-			VolumeID: sbRW.VolumeID,
-			Branch:   sbRW.Branch,
+			VolumeID: vol.ID,
+			Branch:   vol.DefaultBranch,
 			ReadOnly: true,
 		},
 	})
 	if err != nil {
 		t.Fatalf("Create sbRO: %v", err)
 	}
+	if sbRO.BaseCommitID != headCommit.ID {
+		t.Fatalf("expected sbRO BaseCommitID=%s, got %s", headCommit.ID, sbRO.BaseCommitID)
+	}
+
+	if _, err := os.Stat(volDeltaDir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected RO sandbox to create no local delta dir at %s, got err=%v", volDeltaDir, err)
+	}
+
 	devRO, err := env.mgr.BlockDevice(sbRO.ID)
 	if err != nil {
 		t.Fatalf("BlockDevice sbRO: %v", err)
@@ -1650,9 +1660,13 @@ func TestROSandboxSeesPersistedDeltaWithoutMutating(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadFS sbRO: %v", err)
 	}
-	gotA, err := parsedRO.ReadFile(parsedRO.ByPath["/a.txt"])
-	if err != nil || string(gotA) != "ro-visible-delta\n" {
-		t.Fatalf("RO sandbox missing /a.txt: got=%q err=%v", string(gotA), err)
+	gotHead, err := parsedRO.ReadFile(parsedRO.ByPath["/head.txt"])
+	if err != nil || string(gotHead) != "committed-head\n" {
+		t.Fatalf("RO sandbox missing /head.txt: got=%q err=%v", string(gotHead), err)
+	}
+
+	if _, err := env.mgr.Commit(ctx, sbRO.ID, sandbox.CommitOptions{Message: "ro cannot commit"}); !errors.Is(err, sandbox.ErrReadOnly) {
+		t.Fatalf("expected Commit on RO sandbox to return ErrReadOnly, got %v", err)
 	}
 
 	if err := env.mgr.Destroy(ctx, sbRO.ID); err != nil {
@@ -1665,152 +1679,180 @@ func TestROSandboxSeesPersistedDeltaWithoutMutating(t *testing.T) {
 	if vmRO.FreezeCount() != 0 {
 		t.Fatalf("expected RO teardown not to call Freeze, got freezeCount=%d", vmRO.FreezeCount())
 	}
-
-	afterRO := snapshotDeltaFiles()
-	if len(afterRO) != len(beforeRO) {
-		t.Fatalf("RO sandbox altered delta dir file count: before=%d after=%d", len(beforeRO), len(afterRO))
-	}
-	for name, want := range beforeRO {
-		if got, ok := afterRO[name]; !ok || !bytes.Equal(got, want) {
-			t.Fatalf("RO sandbox mutated or deleted delta file %s", name)
-		}
+	if _, err := os.Stat(volDeltaDir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected no delta dir after RO destroy at %s, got err=%v", volDeltaDir, err)
 	}
 
-	br, err := env.volumes.GetBranch(ctx, sbRW.VolumeID, sbRW.Branch)
+	br, err := env.volumes.GetBranch(ctx, vol.ID, vol.DefaultBranch)
 	if err != nil {
 		t.Fatalf("GetBranch: %v", err)
 	}
-	if !br.UpperDirty {
-		t.Fatalf("expected branch UpperDirty=true preserved after RO sandbox destroy")
-	}
-
-	sbRW2, err := env.mgr.Create(ctx, sandbox.CreateOptions{
-		Existing: &sandbox.ExistingVolumeSpec{
-			VolumeID: sbRW.VolumeID,
-			Branch:   sbRW.Branch,
-		},
-	})
-	if err != nil {
-		t.Fatalf("Create sbRW2: %v", err)
-	}
-	devRW2, err := env.mgr.BlockDevice(sbRW2.ID)
-	if err != nil {
-		t.Fatalf("BlockDevice sbRW2: %v", err)
-	}
-	parsedRW2, err := ext4blk.ReadFS(devRW2)
-	if err != nil {
-		t.Fatalf("ReadFS sbRW2: %v", err)
-	}
-	if got, err := parsedRW2.ReadFile(parsedRW2.ByPath["/a.txt"]); err != nil || string(got) != "ro-visible-delta\n" {
-		t.Fatalf("subsequent RW sandbox missing /a.txt: got=%q err=%v", string(got), err)
-	}
-	if err := env.mgr.Destroy(ctx, sbRW2.ID); err != nil {
-		t.Fatalf("Destroy sbRW2: %v", err)
+	if br.UpperDirty {
+		t.Fatalf("expected branch UpperDirty=false after RO sandbox destroy")
 	}
 }
 
-func TestDirtyDeltaBlocksMergeAndDiscardUpperCleansHostDelta(t *testing.T) {
+func TestDirtyBranchUpperBlocksRWSandboxCreate(t *testing.T) {
 	env := setupSandboxEnv(t, true, nil)
 	ctx := context.Background()
 
-	sb1, err := env.mgr.Create(ctx, sandbox.CreateOptions{
-		NewVolume: &sandbox.NewRootfsVolumeSpec{
-			ImageRef:   "bowl/base:v8",
-			VolumeName: "dirty-merge-discard-vol",
+	vol, initCommit, err := env.volumes.CreateVolume(ctx, volume.CreateVolumeOptions{
+		Name: "dirty-upper-blocks-rw-vol",
+		Kind: volume.VolumeKindRootfs,
+		Rootfs: &volume.RootfsSource{
+			ImageRef:    "bowl/base:v8",
+			BaseLayerID: env.baseLayer,
+			BaseUsage:   env.baseUsage,
 		},
 	})
 	if err != nil {
-		t.Fatalf("Create sb1: %v", err)
+		t.Fatalf("CreateVolume: %v", err)
+	}
+	if _, err := env.volumes.WaitCommitReady(ctx, vol.ID, initCommit.ID); err != nil {
+		t.Fatalf("WaitCommitReady init: %v", err)
 	}
 
-	if _, err := env.volumes.CreateBranch(ctx, sb1.VolumeID, "feat", sb1.Branch); err != nil {
-		t.Fatalf("CreateBranch feat: %v", err)
+	if err := env.volumes.WriteFile(ctx, vol.ID, vol.DefaultBranch, "/base.txt", []byte("committed-base\n"), volume.WritePathOptions{Mode: 0o644}); err != nil {
+		t.Fatalf("WriteFile base.txt: %v", err)
 	}
-	if err := env.volumes.WriteFile(ctx, sb1.VolumeID, "feat", "/feat.txt", []byte("from-feat\n"), volume.WritePathOptions{Mode: 0o644}); err != nil {
-		t.Fatalf("WriteFile feat: %v", err)
-	}
-	featCommit, err := env.volumes.Commit(ctx, sb1.VolumeID, "feat", volume.CommitOptions{Message: "feat commit"})
+	baseCommit, err := env.volumes.Commit(ctx, vol.ID, vol.DefaultBranch, volume.CommitOptions{Message: "commit base"})
 	if err != nil {
-		t.Fatalf("Commit feat: %v", err)
+		t.Fatalf("Commit base: %v", err)
 	}
-	if _, err := env.volumes.WaitCommitReady(ctx, sb1.VolumeID, featCommit.ID); err != nil {
-		t.Fatalf("WaitCommitReady feat: %v", err)
-	}
-
-	dev1, err := env.mgr.BlockDevice(sb1.ID)
-	if err != nil {
-		t.Fatalf("BlockDevice sb1: %v", err)
-	}
-	dirtyFile := filepath.Join(t.TempDir(), "dirty.txt")
-	if err := os.WriteFile(dirtyFile, []byte("discard-me\n"), 0o644); err != nil {
-		t.Fatalf("WriteFile dirty.txt: %v", err)
-	}
-	mutateSandboxFS(t, dev1, []string{
-		fmt.Sprintf("write %s /dirty.txt", dirtyFile),
-	})
-	if err := env.mgr.Destroy(ctx, sb1.ID); err != nil {
-		t.Fatalf("Destroy sb1: %v", err)
+	if _, err := env.volumes.WaitCommitReady(ctx, vol.ID, baseCommit.ID); err != nil {
+		t.Fatalf("WaitCommitReady base: %v", err)
 	}
 
-	deltaDir := env.branchDeltaDir(sb1.VolumeID, sb1.Branch)
-	if _, err := os.Stat(filepath.Join(deltaDir, "state.json")); err != nil {
-		t.Fatalf("expected persisted delta state.json: %v", err)
+	if err := env.volumes.WriteFile(ctx, vol.ID, vol.DefaultBranch, "/dirty-discard.txt", []byte("discard-me\n"), volume.WritePathOptions{Mode: 0o644}); err != nil {
+		t.Fatalf("WriteFile dirty-discard.txt: %v", err)
 	}
 
-	if _, err := env.volumes.Merge(ctx, sb1.VolumeID, sb1.Branch, "feat", volume.MergeOptions{
-		Message: "should be blocked by dirty upper",
+	if _, err := env.mgr.Create(ctx, sandbox.CreateOptions{
+		Existing: &sandbox.ExistingVolumeSpec{
+			VolumeID: vol.ID,
+			Branch:   vol.DefaultBranch,
+		},
 	}); !errors.Is(err, volume.ErrUpperDirty) {
-		t.Fatalf("expected volumes.Merge to return ErrUpperDirty, got %v", err)
+		t.Fatalf("expected RW sandbox Create on dirty branch to return ErrUpperDirty, got %v", err)
+	}
+	env.assertNoVolumeDeltaEntries(t, vol.ID)
+
+	sbRO, err := env.mgr.Create(ctx, sandbox.CreateOptions{
+		Existing: &sandbox.ExistingVolumeSpec{
+			VolumeID: vol.ID,
+			Branch:   vol.DefaultBranch,
+			ReadOnly: true,
+		},
+	})
+	if err != nil {
+		t.Fatalf("expected RO sandbox Create on dirty branch to succeed, got %v", err)
+	}
+	devRO, err := env.mgr.BlockDevice(sbRO.ID)
+	if err != nil {
+		t.Fatalf("BlockDevice sbRO: %v", err)
+	}
+	parsedRO, err := ext4blk.ReadFS(devRO)
+	if err != nil {
+		t.Fatalf("ReadFS sbRO: %v", err)
+	}
+	if got, err := parsedRO.ReadFile(parsedRO.ByPath["/base.txt"]); err != nil || string(got) != "committed-base\n" {
+		t.Fatalf("RO sandbox missing committed /base.txt: got=%q err=%v", string(got), err)
+	}
+	if _, exists := parsedRO.ByPath["/dirty-discard.txt"]; exists {
+		t.Fatalf("RO sandbox must read committed Head and not uncommitted /dirty-discard.txt")
+	}
+	if err := env.mgr.Destroy(ctx, sbRO.ID); err != nil {
+		t.Fatalf("Destroy sbRO: %v", err)
 	}
 
-	discarded, err := env.volumes.DiscardUpper(ctx, sb1.VolumeID, sb1.Branch)
+	discarded, err := env.volumes.DiscardUpper(ctx, vol.ID, vol.DefaultBranch)
 	if err != nil {
 		t.Fatalf("DiscardUpper: %v", err)
 	}
 	if discarded.UpperDirty {
 		t.Fatalf("expected UpperDirty=false after DiscardUpper")
 	}
-	if _, err := os.Stat(deltaDir); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("expected DiscardUpper to remove host delta dir %s, got err=%v", deltaDir, err)
-	}
 
-	sbClean, err := env.mgr.Create(ctx, sandbox.CreateOptions{
+	sbAfterDiscard, err := env.mgr.Create(ctx, sandbox.CreateOptions{
 		Existing: &sandbox.ExistingVolumeSpec{
-			VolumeID: sb1.VolumeID,
-			Branch:   sb1.Branch,
+			VolumeID: vol.ID,
+			Branch:   vol.DefaultBranch,
 		},
 	})
 	if err != nil {
-		t.Fatalf("Create sbClean: %v", err)
+		t.Fatalf("Create RW sandbox after DiscardUpper: %v", err)
 	}
-	devClean, err := env.mgr.BlockDevice(sbClean.ID)
+	devAfterDiscard, err := env.mgr.BlockDevice(sbAfterDiscard.ID)
 	if err != nil {
-		t.Fatalf("BlockDevice sbClean: %v", err)
+		t.Fatalf("BlockDevice sbAfterDiscard: %v", err)
 	}
-	parsedClean, err := ext4blk.ReadFS(devClean)
+	parsedAfterDiscard, err := ext4blk.ReadFS(devAfterDiscard)
 	if err != nil {
-		t.Fatalf("ReadFS sbClean: %v", err)
+		t.Fatalf("ReadFS sbAfterDiscard: %v", err)
 	}
-	if _, exists := parsedClean.ByPath["/dirty.txt"]; exists {
-		t.Fatalf("expected clean VM after DiscardUpper not to contain /dirty.txt")
+	if got, err := parsedAfterDiscard.ReadFile(parsedAfterDiscard.ByPath["/base.txt"]); err != nil || string(got) != "committed-base\n" {
+		t.Fatalf("sbAfterDiscard missing /base.txt: got=%q err=%v", string(got), err)
 	}
-	if err := env.mgr.Destroy(ctx, sbClean.ID); err != nil {
-		t.Fatalf("Destroy sbClean: %v", err)
+	if _, exists := parsedAfterDiscard.ByPath["/dirty-discard.txt"]; exists {
+		t.Fatalf("sbAfterDiscard must not contain discarded /dirty-discard.txt")
+	}
+	if err := env.mgr.Destroy(ctx, sbAfterDiscard.ID); err != nil {
+		t.Fatalf("Destroy sbAfterDiscard: %v", err)
+	}
+	env.assertNoVolumeDeltaEntries(t, vol.ID)
+
+	if err := env.volumes.WriteFile(ctx, vol.ID, vol.DefaultBranch, "/dirty-commit.txt", []byte("commit-me\n"), volume.WritePathOptions{Mode: 0o644}); err != nil {
+		t.Fatalf("WriteFile dirty-commit.txt: %v", err)
+	}
+	if _, err := env.mgr.Create(ctx, sandbox.CreateOptions{
+		Existing: &sandbox.ExistingVolumeSpec{
+			VolumeID: vol.ID,
+			Branch:   vol.DefaultBranch,
+		},
+	}); !errors.Is(err, volume.ErrUpperDirty) {
+		t.Fatalf("expected RW sandbox Create on newly dirty branch to return ErrUpperDirty, got %v", err)
 	}
 
-	mergeRes, err := env.volumes.Merge(ctx, sb1.VolumeID, sb1.Branch, "feat", volume.MergeOptions{
-		Message: "merge after discard",
+	c2, err := env.volumes.Commit(ctx, vol.ID, vol.DefaultBranch, volume.CommitOptions{
+		Message: "commit http dirty upper",
 	})
 	if err != nil {
-		t.Fatalf("Merge after DiscardUpper: %v", err)
+		t.Fatalf("volumes.Commit dirty upper: %v", err)
 	}
-	if _, err := env.volumes.WaitCommitReady(ctx, sb1.VolumeID, mergeRes.Commit.ID); err != nil {
-		t.Fatalf("WaitCommitReady merge: %v", err)
+	if _, err := env.volumes.WaitCommitReady(ctx, vol.ID, c2.ID); err != nil {
+		t.Fatalf("WaitCommitReady c2: %v", err)
 	}
-	gotFeat, err := env.volumes.ReadFile(ctx, sb1.VolumeID, sb1.Branch, "/feat.txt")
-	if err != nil || string(gotFeat) != "from-feat\n" {
-		t.Fatalf("merged /feat.txt mismatch: got=%q err=%v", string(gotFeat), err)
+
+	sbAfterCommit, err := env.mgr.Create(ctx, sandbox.CreateOptions{
+		Existing: &sandbox.ExistingVolumeSpec{
+			VolumeID: vol.ID,
+			Branch:   vol.DefaultBranch,
+		},
+	})
+	if err != nil {
+		t.Fatalf("Create RW sandbox after volumes.Commit: %v", err)
 	}
+	if sbAfterCommit.BaseCommitID != c2.ID {
+		t.Fatalf("expected sbAfterCommit BaseCommitID=%s, got %s", c2.ID, sbAfterCommit.BaseCommitID)
+	}
+	devAfterCommit, err := env.mgr.BlockDevice(sbAfterCommit.ID)
+	if err != nil {
+		t.Fatalf("BlockDevice sbAfterCommit: %v", err)
+	}
+	parsedAfterCommit, err := ext4blk.ReadFS(devAfterCommit)
+	if err != nil {
+		t.Fatalf("ReadFS sbAfterCommit: %v", err)
+	}
+	if got, err := parsedAfterCommit.ReadFile(parsedAfterCommit.ByPath["/base.txt"]); err != nil || string(got) != "committed-base\n" {
+		t.Fatalf("sbAfterCommit missing /base.txt: got=%q err=%v", string(got), err)
+	}
+	if got, err := parsedAfterCommit.ReadFile(parsedAfterCommit.ByPath["/dirty-commit.txt"]); err != nil || string(got) != "commit-me\n" {
+		t.Fatalf("sbAfterCommit missing /dirty-commit.txt: got=%q err=%v", string(got), err)
+	}
+	if err := env.mgr.Destroy(ctx, sbAfterCommit.ID); err != nil {
+		t.Fatalf("Destroy sbAfterCommit: %v", err)
+	}
+	env.assertNoVolumeDeltaEntries(t, vol.ID)
 }
 
 func TestSandboxBootstrapEnvHardeningAndDialIngress(t *testing.T) {

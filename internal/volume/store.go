@@ -2,8 +2,6 @@ package volume
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -434,13 +432,11 @@ func (s *pgStore) diskSizeBytes(maxBytes int64) int64 {
 	return s.defaultVolumeMaxBytes
 }
 
-func (s *pgStore) branchDeltaDir(volID VolumeID, branch string) string {
+func (s *pgStore) mountDeltaDir(volID VolumeID, mountID MountID) string {
 	if s.blockDataDir == "" {
 		return ""
 	}
-	sum := sha256.Sum256([]byte(branch))
-	branchHash := hex.EncodeToString(sum[:])[:16]
-	return filepath.Join(s.blockDataDir, "branch-deltas", string(volID), branchHash)
+	return filepath.Join(s.blockDataDir, "branch-deltas", string(volID), string(mountID))
 }
 
 func (s *pgStore) volumeDeltaDir(volID VolumeID) string {
@@ -448,12 +444,6 @@ func (s *pgStore) volumeDeltaDir(volID VolumeID) string {
 		return ""
 	}
 	return filepath.Join(s.blockDataDir, "branch-deltas", string(volID))
-}
-
-func (s *pgStore) removeBranchDeltaDir(volID VolumeID, branch string) {
-	if dir := s.branchDeltaDir(volID, branch); dir != "" {
-		_ = os.RemoveAll(dir)
-	}
 }
 
 func (s *pgStore) removeVolumeDeltaDir(volID VolumeID) {

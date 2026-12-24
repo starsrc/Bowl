@@ -239,12 +239,6 @@ func TestQueriesAndDeleteUnreachableCommits(t *testing.T) {
 	if err != nil || swapped.UpperLayerID != "upper-vol1-main-2" || swapped.UpperDirty {
 		t.Fatalf("SwapBranchUpper = (%+v, %v)", swapped, err)
 	}
-	n, err = q.MarkBranchUpperDirty(ctx, sqlcgen.MarkBranchUpperDirtyParams{
-		VolumeID: "vol-1", Name: "main", UpdatedAtNs: 17,
-	})
-	if err != nil || n != 1 {
-		t.Fatalf("MarkBranchUpperDirty = (%d, %v), want (1, nil)", n, err)
-	}
 	uppers, err := q.ListVolumeBranchUppersForReclaim(ctx, "vol-1")
 	if err != nil || !slices.Equal(uppers, []string{"upper-vol1-feature", "upper-vol1-main-2"}) {
 		t.Fatalf("ListVolumeBranchUppersForReclaim(vol-1) = (%v, %v)", uppers, err)

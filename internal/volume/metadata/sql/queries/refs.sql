@@ -66,12 +66,6 @@ RETURNING
     volume_id, name, commit_id, created_at_ns, updated_at_ns,
     upper_layer_id, upper_bytes, upper_files, upper_dirty;
 
--- name: MarkBranchUpperDirty :execrows
-UPDATE volume.branches
-SET upper_dirty = TRUE,
-    updated_at_ns = $3
-WHERE volume_id = $1 AND name = $2;
-
 -- name: DeleteBranch :execrows
 DELETE FROM volume.branches
 WHERE volume_id = $1 AND name = $2;

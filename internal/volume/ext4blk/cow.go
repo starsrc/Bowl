@@ -1,9 +1,7 @@
 package ext4blk
 
 import (
-	"bytes"
 	"cmp"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -17,21 +15,9 @@ import (
 	"sync/atomic"
 	"time"
 	"unsafe"
-
-	"github.com/starsrc/bowl/internal/volume/ext4meta"
 )
 
 const (
-	committedDeltaFile = "committed.delta"
-	committedIdxFile   = "committed.idx"
-	activeDeltaFile    = "active.delta"
-	activeIdxFile      = "active.idx"
-
-	idxMagic      = "BIDX"
-	idxVersion    = 1
-	idxHeaderSize = 24
-	idxEntrySize  = 16
-
 	cowStripeCount     = 64
 	cowStripeShift     = 6
 	directIOAlign      = 4096
@@ -177,8 +163,6 @@ func writeDeltaRange(f *os.File, src []byte, off int64, directIO bool) error {
 type deltaStore struct {
 	workDir   string
 	prefix    string
-	fixedName string
-	readOnly  bool
 	directIO  bool
 	blockSize int64
 
@@ -198,31 +182,8 @@ func newTempDeltaStore(workDir, prefix string, blockSize int64, directIO bool) *
 	}
 }
 
-func newFixedDeltaStore(workDir, fixedName string, blockSize int64, directIO bool) *deltaStore {
-	return &deltaStore{
-		workDir:   workDir,
-		fixedName: fixedName,
-		directIO:  directIO,
-		blockSize: blockSize,
-		slots:     make(map[uint64]int64),
-	}
-}
-
 func (d *deltaStore) ensureFile() error {
 	if d.file != nil {
-		return nil
-	}
-	if d.readOnly {
-		return ErrReadOnly
-	}
-	if d.fixedName != "" {
-		p := filepath.Join(d.workDir, d.fixedName)
-		f, err := openDeltaFile(p, os.O_CREATE|os.O_RDWR|os.O_TRUNC, 0o644, d.directIO)
-		if err != nil {
-			return err
-		}
-		d.file = f
-		d.path = p
 		return nil
 	}
 	f, err := createTempDeltaFile(d.workDir, d.prefix, d.directIO)
@@ -274,18 +235,6 @@ func (d *deltaStore) hasBlock(lba uint64) bool {
 	return ok
 }
 
-func (d *deltaStore) closeHandleOnly() error {
-	var firstErr error
-	if d.file != nil {
-		if err := d.file.Close(); err != nil && firstErr == nil {
-			firstErr = err
-		}
-		d.file = nil
-	}
-	d.slots = nil
-	return firstErr
-}
-
 func (d *deltaStore) closeAndDelete() error {
 	var firstErr error
 	if d.file != nil {
@@ -302,228 +251,6 @@ func (d *deltaStore) closeAndDelete() error {
 	}
 	d.slots = nil
 	return firstErr
-}
-
-func decodeDeltaIndex(raw []byte, blockSize int64) (map[uint64]int64, int64, error) {
-	if len(raw) < idxHeaderSize {
-		return nil, -1, fmt.Errorf("index too short: %d", len(raw))
-	}
-	if string(raw[0:4]) != idxMagic {
-		return nil, -1, fmt.Errorf("bad index magic %q", string(raw[0:4]))
-	}
-	if ver := binary.LittleEndian.Uint32(raw[4:8]); ver != idxVersion {
-		return nil, -1, fmt.Errorf("unsupported index version %d", ver)
-	}
-	if bs := binary.LittleEndian.Uint32(raw[8:12]); int64(bs) != blockSize {
-		return nil, -1, fmt.Errorf("index block size %d != %d", bs, blockSize)
-	}
-	count := binary.LittleEndian.Uint64(raw[16:24])
-	bodyLen := uint64(len(raw) - idxHeaderSize)
-	if bodyLen%idxEntrySize != 0 || bodyLen/idxEntrySize != count {
-		return nil, -1, fmt.Errorf("index length mismatch: count=%d body=%d", count, bodyLen)
-	}
-
-	slots := make(map[uint64]int64, count)
-	var maxSlot int64 = -1
-	maxValidSlot := (math.MaxInt64 / blockSize) - 1
-	for i := uint64(0); i < count; i++ {
-		off := idxHeaderSize + int(i)*idxEntrySize
-		lba := binary.LittleEndian.Uint64(raw[off : off+8])
-		slot := int64(binary.LittleEndian.Uint64(raw[off+8 : off+16]))
-		if slot < -1 || slot > maxValidSlot {
-			return nil, -1, fmt.Errorf("invalid slot %d for lba %d", slot, lba)
-		}
-		if slot > maxSlot {
-			maxSlot = slot
-		}
-		slots[lba] = slot
-	}
-	return slots, maxSlot, nil
-}
-
-func writeIndexAtomic(idxPath string, blockSize int64, slots map[uint64]int64) error {
-	type pair struct {
-		lba  uint64
-		slot int64
-	}
-	entries := make([]pair, 0, len(slots))
-	for lba, slot := range slots {
-		entries = append(entries, pair{lba: lba, slot: slot})
-	}
-	slices.SortFunc(entries, func(a, b pair) int {
-		return cmp.Compare(a.lba, b.lba)
-	})
-
-	buf := make([]byte, idxHeaderSize+len(entries)*idxEntrySize)
-	copy(buf[0:4], idxMagic)
-	binary.LittleEndian.PutUint32(buf[4:8], idxVersion)
-	binary.LittleEndian.PutUint32(buf[8:12], uint32(blockSize))
-	binary.LittleEndian.PutUint32(buf[12:16], 0)
-	binary.LittleEndian.PutUint64(buf[16:24], uint64(len(entries)))
-	for i, e := range entries {
-		off := idxHeaderSize + i*idxEntrySize
-		binary.LittleEndian.PutUint64(buf[off:off+8], e.lba)
-		binary.LittleEndian.PutUint64(buf[off+8:off+16], uint64(e.slot))
-	}
-
-	tmp, err := os.CreateTemp(filepath.Dir(idxPath), ".idx-*.tmp")
-	if err != nil {
-		return err
-	}
-	tmpPath := tmp.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = tmp.Close()
-			_ = os.Remove(tmpPath)
-		}
-	}()
-
-	if _, err := tmp.Write(buf); err != nil {
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmpPath, idxPath); err != nil {
-		return err
-	}
-	cleanup = false
-	return nil
-}
-
-func loadDeltaStore(workDir, deltaName, idxName string, blockSize int64, readOnly bool, directIO bool) (*deltaStore, error) {
-	idxPath := filepath.Join(workDir, idxName)
-	raw, err := os.ReadFile(idxPath)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil, nil
-		}
-		return nil, err
-	}
-	slots, maxSlot, err := decodeDeltaIndex(raw, blockSize)
-	if err != nil {
-		return nil, fmt.Errorf("%w: %s: %v", ErrInvalidFormat, idxName, err)
-	}
-
-	ds := &deltaStore{
-		workDir:   workDir,
-		fixedName: deltaName,
-		readOnly:  readOnly,
-		directIO:  directIO,
-		blockSize: blockSize,
-		slots:     slots,
-		nextSlot:  maxSlot + 1,
-	}
-	if maxSlot >= 0 {
-		deltaPath := filepath.Join(workDir, deltaName)
-		flag := os.O_RDWR
-		if readOnly {
-			flag = os.O_RDONLY
-		}
-		f, err := openDeltaFile(deltaPath, flag, 0, directIO)
-		if err != nil {
-			return nil, fmt.Errorf("%w: open %s: %v", ErrInvalidFormat, deltaName, err)
-		}
-		info, err := f.Stat()
-		if err != nil {
-			_ = f.Close()
-			return nil, err
-		}
-		needSize := (maxSlot + 1) * blockSize
-		if info.Size() < needSize {
-			_ = f.Close()
-			return nil, fmt.Errorf("%w: %s size %d < required %d", ErrInvalidFormat, deltaName, info.Size(), needSize)
-		}
-		ds.file = f
-		ds.path = deltaPath
-	}
-	return ds, nil
-}
-
-func persistDeltaStore(workDir, deltaName, idxName string, blockSize int64, ds *deltaStore) error {
-	deltaPath := filepath.Join(workDir, deltaName)
-	idxPath := filepath.Join(workDir, idxName)
-
-	if ds == nil || len(ds.slots) == 0 {
-		var firstErr error
-		if ds != nil {
-			if err := ds.closeAndDelete(); err != nil && firstErr == nil {
-				firstErr = err
-			}
-		}
-		if err := removeIfExists(idxPath); err != nil && firstErr == nil {
-			firstErr = err
-		}
-		if err := removeIfExists(deltaPath); err != nil && firstErr == nil {
-			firstErr = err
-		}
-		return firstErr
-	}
-
-	hasDataSlot := false
-	for _, slot := range ds.slots {
-		if slot >= 0 {
-			hasDataSlot = true
-			break
-		}
-	}
-
-	if ds.file != nil {
-		if err := ds.file.Sync(); err != nil {
-			_ = ds.file.Close()
-			ds.file = nil
-			return err
-		}
-		if err := ds.file.Close(); err != nil {
-			ds.file = nil
-			return err
-		}
-		ds.file = nil
-	}
-
-	if hasDataSlot {
-		if ds.path == "" {
-			return fmt.Errorf("%w: delta store missing backing file", ErrInvalidFormat)
-		}
-		if ds.path != deltaPath {
-			if err := os.Rename(ds.path, deltaPath); err != nil {
-				return err
-			}
-			ds.path = deltaPath
-		}
-	} else {
-		if ds.path != "" && ds.path != deltaPath {
-			_ = removeIfExists(ds.path)
-		}
-		if err := removeIfExists(deltaPath); err != nil {
-			return err
-		}
-		ds.path = ""
-	}
-
-	if err := writeIndexAtomic(idxPath, blockSize, ds.slots); err != nil {
-		return err
-	}
-	ds.slots = nil
-	return nil
-}
-
-func adoptDeltaStore(workDir, fixedName string, src *deltaStore) error {
-	src.fixedName = fixedName
-	if src.path != "" {
-		dstPath := filepath.Join(workDir, fixedName)
-		if src.path != dstPath {
-			if err := os.Rename(src.path, dstPath); err != nil {
-				return err
-			}
-			src.path = dstPath
-		}
-	}
-	return nil
 }
 
 func mergeDeltaStore(dst, src *deltaStore, overwrite bool) error {
@@ -656,13 +383,6 @@ func mergeDeltaStore(dst, src *deltaStore, overwrite bool) error {
 
 func mergeDeltaFallback(receiver, src *deltaStore) error {
 	return mergeDeltaStore(receiver, src, false)
-}
-
-func removeIfExists(p string) error {
-	if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	return nil
 }
 
 type CoWDeviceOptions struct {
@@ -817,72 +537,7 @@ func NewCoWDeviceWithOptions(base *SharedImage, workDir, id string, readOnly boo
 		stats:         stats,
 	}
 	if !readOnly {
-		dev.active = dev.newFixedDelta(activeDeltaFile)
-	}
-	return dev, nil
-}
-
-func OpenCoWDevice(base *SharedImage, workDir, id string, readOnly bool) (*CoWDevice, error) {
-	return OpenCoWDeviceWithOptions(base, workDir, id, readOnly, CoWDeviceOptions{})
-}
-
-func OpenCoWDeviceWithOptions(base *SharedImage, workDir, id string, readOnly bool, opts CoWDeviceOptions) (*CoWDevice, error) {
-	if base == nil {
-		return nil, fmt.Errorf("%w: base image must not be nil", ErrInvalidInput)
-	}
-	if !readOnly && strings.TrimSpace(workDir) == "" {
-		return nil, fmt.Errorf("%w: workDir must not be empty", ErrInvalidInput)
-	}
-	if !readOnly {
-		if err := os.MkdirAll(workDir, 0o755); err != nil {
-			return nil, err
-		}
-	}
-	if id == "" {
-		id = "bowl-rootfs"
-	}
-
-	blockSize := int64(base.BlockSize())
-	var committed, active *deltaStore
-	if strings.TrimSpace(workDir) != "" {
-		var err error
-		committed, err = loadDeltaStore(workDir, committedDeltaFile, committedIdxFile, blockSize, readOnly, opts.DirectIO)
-		if err != nil {
-			return nil, err
-		}
-		active, err = loadDeltaStore(workDir, activeDeltaFile, activeIdxFile, blockSize, readOnly, opts.DirectIO)
-		if err != nil {
-			if committed != nil {
-				_ = committed.closeHandleOnly()
-			}
-			return nil, err
-		}
-	}
-
-	logger := opts.Logger
-	if logger == nil {
-		logger = slog.New(slog.DiscardHandler)
-	}
-	stats := opts.Stats
-	if stats == nil && base.cache != nil {
-		stats = &base.cache.ioStats
-	}
-	dev := &CoWDevice{
-		id:            id,
-		workDir:       workDir,
-		readOnly:      readOnly,
-		directIO:      opts.DirectIO,
-		blockSize:     blockSize,
-		diskSize:      base.Size(),
-		base:          base,
-		logger:        logger,
-		slowThreshold: opts.SlowBlockThreshold,
-		stats:         stats,
-		committed:     committed,
-		active:        active,
-	}
-	if !readOnly && dev.active == nil {
-		dev.active = dev.newFixedDelta(activeDeltaFile)
+		dev.active = dev.newTempDelta("active")
 	}
 	return dev, nil
 }
@@ -890,10 +545,6 @@ func OpenCoWDeviceWithOptions(base *SharedImage, workDir, id string, readOnly bo
 func (d *CoWDevice) newTempDelta(kind string) *deltaStore {
 	prefix := fmt.Sprintf("cow-%s-%d", kind, d.seq.Add(1))
 	return newTempDeltaStore(d.workDir, prefix, d.blockSize, d.directIO)
-}
-
-func (d *CoWDevice) newFixedDelta(fixedName string) *deltaStore {
-	return newFixedDeltaStore(d.workDir, fixedName, d.blockSize, d.directIO)
 }
 
 func (d *CoWDevice) Size() int64 {
@@ -910,211 +561,6 @@ func (d *CoWDevice) ReadOnly() bool {
 
 func (d *CoWDevice) ID() string {
 	return d.id
-}
-
-func (d *CoWDevice) HasUncommittedDelta() bool {
-	d.lifecycleMu.RLock()
-	defer d.lifecycleMu.RUnlock()
-	d.mu.RLock()
-	defer d.mu.RUnlock()
-	if d.closed {
-		return false
-	}
-	if d.active != nil && len(d.active.slots) > 0 {
-		return true
-	}
-	for _, f := range d.frozen {
-		if f != nil && len(f.slots) > 0 {
-			return true
-		}
-	}
-	return false
-}
-
-func (d *CoWDevice) HasMeaningfulUncommittedDelta() bool {
-	const maxInspectActiveSlots = 16
-
-	d.lifecycleMu.RLock()
-	defer d.lifecycleMu.RUnlock()
-
-	d.mu.RLock()
-	if d.closed {
-		d.mu.RUnlock()
-		return false
-	}
-	for _, f := range d.frozen {
-		if f != nil && len(f.slots) > 0 {
-			d.mu.RUnlock()
-			return true
-		}
-	}
-	if d.active == nil || len(d.active.slots) == 0 {
-		d.mu.RUnlock()
-		return false
-	}
-	if len(d.active.slots) > maxInspectActiveSlots {
-		d.mu.RUnlock()
-		return true
-	}
-	d.mu.RUnlock()
-
-	allStripes := stripeRange{all: true}
-	allStripes.rlock(d)
-	defer allStripes.runlock(d)
-
-	type slotCheck struct {
-		lba           uint64
-		activeSlot    int64
-		activeFile    *os.File
-		committedOk   bool
-		committedSlot int64
-		committedFile *os.File
-	}
-	var checksBuf [maxInspectActiveSlots]slotCheck
-	checks := checksBuf[:0]
-
-	d.mu.RLock()
-	if d.closed {
-		d.mu.RUnlock()
-		return false
-	}
-	for _, f := range d.frozen {
-		if f != nil && len(f.slots) > 0 {
-			d.mu.RUnlock()
-			return true
-		}
-	}
-	if d.active == nil || len(d.active.slots) == 0 {
-		d.mu.RUnlock()
-		return false
-	}
-	if len(d.active.slots) > maxInspectActiveSlots {
-		d.mu.RUnlock()
-		return true
-	}
-	for lba, slot := range d.active.slots {
-		sc := slotCheck{
-			lba:        lba,
-			activeSlot: slot,
-			activeFile: d.active.file,
-		}
-		if d.committed != nil {
-			if cSlot, ok := d.committed.slots[lba]; ok {
-				sc.committedOk = true
-				sc.committedSlot = cSlot
-				sc.committedFile = d.committed.file
-			}
-		}
-		checks = append(checks, sc)
-	}
-	d.mu.RUnlock()
-
-	prevPtr, prevBlk := acquireRMWBuf(d.blockSize)
-	defer func() {
-		if prevPtr != nil {
-			rmwBufPool.Put(prevPtr)
-		}
-	}()
-	activePtr, activeBlk := acquireRMWBuf(d.blockSize)
-	defer func() {
-		if activePtr != nil {
-			rmwBufPool.Put(activePtr)
-		}
-	}()
-
-	for _, sc := range checks {
-		if sc.committedOk {
-			if sc.committedSlot < 0 {
-				clear(prevBlk)
-			} else {
-				if sc.committedFile == nil {
-					return true
-				}
-				if err := readDeltaRange(sc.committedFile, prevBlk, sc.committedSlot*d.blockSize, d.directIO); err != nil {
-					return true
-				}
-			}
-		} else {
-			n, err := d.base.ReadAt(prevBlk, int64(sc.lba)*d.blockSize)
-			if err != nil && !errors.Is(err, io.EOF) {
-				return true
-			}
-			if n < len(prevBlk) {
-				clear(prevBlk[n:])
-			}
-		}
-
-		if sc.activeSlot < 0 {
-			if isAllZero(prevBlk) {
-				continue
-			}
-			return true
-		}
-
-		if sc.activeFile == nil {
-			return true
-		}
-		if err := readDeltaRange(sc.activeFile, activeBlk, sc.activeSlot*d.blockSize, d.directIO); err != nil {
-			return true
-		}
-		if bytes.Equal(activeBlk, prevBlk) {
-			continue
-		}
-		if sc.lba == 0 &&
-			d.blockSize >= ext4meta.SuperblockOffset+ext4meta.SuperblockSize &&
-			isExt4SuperblockHousekeepingOnly(prevBlk, activeBlk) {
-			continue
-		}
-		return true
-	}
-
-	return false
-}
-
-func isAllZero(b []byte) bool {
-	for _, v := range b {
-		if v != 0 {
-			return false
-		}
-	}
-	return true
-}
-
-func isExt4SuperblockHousekeepingOnly(prevBlk, activeBlk []byte) bool {
-	const sbStart = ext4meta.SuperblockOffset
-	const sbEnd = ext4meta.SuperblockOffset + ext4meta.SuperblockSize
-	if len(prevBlk) != len(activeBlk) || len(prevBlk) < sbEnd {
-		return false
-	}
-	if !bytes.Equal(prevBlk[:sbStart], activeBlk[:sbStart]) {
-		return false
-	}
-	if !bytes.Equal(prevBlk[sbEnd:], activeBlk[sbEnd:]) {
-		return false
-	}
-	if _, err := ext4meta.DecodeSuperblock(prevBlk[sbStart:sbEnd]); err != nil {
-		return false
-	}
-	if _, err := ext4meta.DecodeSuperblock(activeBlk[sbStart:sbEnd]); err != nil {
-		return false
-	}
-	var prevSB, activeSB [ext4meta.SuperblockSize]byte
-	copy(prevSB[:], prevBlk[sbStart:sbEnd])
-	copy(activeSB[:], activeBlk[sbStart:sbEnd])
-	clearExt4SuperblockHousekeeping(&prevSB)
-	clearExt4SuperblockHousekeeping(&activeSB)
-	return prevSB == activeSB
-}
-
-func clearExt4SuperblockHousekeeping(sb *[ext4meta.SuperblockSize]byte) {
-	clear(sb[0x2C:0x36])
-	clear(sb[0x3A:0x3C])
-	clear(sb[0x40:0x44])
-	clear(sb[0x88:0xC8])
-	clear(sb[0x178:0x180])
-	clear(sb[0x274:0x276])
-	sb[0x277] = 0
-	clear(sb[0x3FC:0x400])
 }
 
 func (d *CoWDevice) lookupSlotLocked(lba uint64, includeActive bool, maxFrozenIdx int) (*deltaStore, int64, bool) {
@@ -1702,11 +1148,11 @@ func (d *CoWDevice) Flush() error {
 		return ErrClosed
 	}
 	if !d.readOnly {
-		if d.active != nil && !d.active.readOnly && d.active.file != nil {
+		if d.active != nil && d.active.file != nil {
 			files = append(files, d.active.file)
 		}
 		for _, f := range d.frozen {
-			if f != nil && !f.readOnly && f.file != nil {
+			if f != nil && f.file != nil {
 				files = append(files, f.file)
 			}
 		}
@@ -1798,10 +1244,6 @@ func (d *CoWDevice) CommitSnapshot(snap *FrozenSnapshot) error {
 		if d.committed == nil || len(d.committed.slots) == 0 {
 			if d.committed != nil {
 				_ = d.committed.closeAndDelete()
-				d.committed = nil
-			}
-			if err := adoptDeltaStore(d.workDir, committedDeltaFile, layerDelta); err != nil {
-				return err
 			}
 			d.committed = layerDelta
 			adoptedIdx = i
@@ -1857,51 +1299,6 @@ func (d *CoWDevice) AbortSnapshot(snap *FrozenSnapshot) error {
 	return nil
 }
 
-func (d *CoWDevice) Detach() error {
-	if d.readOnly {
-		return ErrReadOnly
-	}
-	d.lifecycleMu.Lock()
-	defer d.lifecycleMu.Unlock()
-
-	d.mu.Lock()
-	if d.closed {
-		d.mu.Unlock()
-		return ErrClosed
-	}
-	d.closed = true
-	active := d.active
-	committed := d.committed
-	frozen := d.frozen
-	d.active = nil
-	d.committed = nil
-	d.frozen = nil
-	d.mu.Unlock()
-
-	var firstErr error
-	if len(frozen) > 0 {
-		if active == nil {
-			active = d.newTempDelta("active")
-		}
-		for i := len(frozen) - 1; i >= 0; i-- {
-			if err := mergeDeltaFallback(active, frozen[i]); err != nil && firstErr == nil {
-				firstErr = err
-			}
-			if err := frozen[i].closeAndDelete(); err != nil && firstErr == nil {
-				firstErr = err
-			}
-		}
-	}
-
-	if err := persistDeltaStore(d.workDir, committedDeltaFile, committedIdxFile, d.blockSize, committed); err != nil && firstErr == nil {
-		firstErr = err
-	}
-	if err := persistDeltaStore(d.workDir, activeDeltaFile, activeIdxFile, d.blockSize, active); err != nil && firstErr == nil {
-		firstErr = err
-	}
-	return firstErr
-}
-
 func (d *CoWDevice) Close() error {
 	d.lifecycleMu.Lock()
 	defer d.lifecycleMu.Unlock()
@@ -1925,13 +1322,7 @@ func (d *CoWDevice) Close() error {
 		if ds == nil {
 			return
 		}
-		var err error
-		if d.readOnly {
-			err = ds.closeHandleOnly()
-		} else {
-			err = ds.closeAndDelete()
-		}
-		if err != nil && firstErr == nil {
+		if err := ds.closeAndDelete(); err != nil && firstErr == nil {
 			firstErr = err
 		}
 	}
@@ -1941,14 +1332,6 @@ func (d *CoWDevice) Close() error {
 		closeStore(f)
 	}
 	closeStore(committed)
-
-	if !d.readOnly && strings.TrimSpace(d.workDir) != "" {
-		for _, name := range []string{committedIdxFile, committedDeltaFile, activeIdxFile, activeDeltaFile} {
-			if err := removeIfExists(filepath.Join(d.workDir, name)); err != nil && firstErr == nil {
-				firstErr = err
-			}
-		}
-	}
 	return firstErr
 }
 

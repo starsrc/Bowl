@@ -206,9 +206,6 @@ func TestCoWDeviceWriteDiscardSnapshotCommitAbort(t *testing.T) {
 	if _, err := roDev.Snapshot(); !errors.Is(err, ext4blk.ErrReadOnly) {
 		t.Fatalf("expected ErrReadOnly on Snapshot, got %v", err)
 	}
-	if err := roDev.Detach(); !errors.Is(err, ext4blk.ErrReadOnly) {
-		t.Fatalf("expected ErrReadOnly on Detach, got %v", err)
-	}
 	_ = roDev.Close()
 
 	workDir := filepath.Join(t.TempDir(), "cow")
@@ -303,192 +300,6 @@ func TestCoWDeviceWriteDiscardSnapshotCommitAbort(t *testing.T) {
 	remFiles, _ := os.ReadDir(workDir)
 	if len(remFiles) != 0 {
 		t.Fatalf("expected 0 delta files after Close, got %d", len(remFiles))
-	}
-}
-
-func TestCoWDeviceDetachAndOpenPersistence(t *testing.T) {
-	ic, err := ext4blk.NewImageCache(t.TempDir(), 4)
-	if err != nil {
-		t.Fatalf("NewImageCache: %v", err)
-	}
-	defer ic.Close()
-
-	img := makeEmptyBaseImage(t, ic)
-	defer img.Release()
-
-	missingDir := filepath.Join(t.TempDir(), "does-not-exist")
-	roMissing, err := ext4blk.OpenCoWDevice(img, missingDir, "ro-missing", true)
-	if err != nil {
-		t.Fatalf("OpenCoWDevice(RO, missingDir): %v", err)
-	}
-	if roMissing.HasUncommittedDelta() {
-		t.Fatalf("expected HasUncommittedDelta=false on empty RO device")
-	}
-	if err := roMissing.Close(); err != nil {
-		t.Fatalf("Close roMissing: %v", err)
-	}
-	if _, err := os.Stat(missingDir); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("RO OpenCoWDevice should not create missing workDir, stat err=%v", err)
-	}
-
-	workDir := filepath.Join(t.TempDir(), "branch-delta")
-	dev1, err := ext4blk.OpenCoWDevice(img, workDir, "dev-1", false)
-	if err != nil {
-		t.Fatalf("OpenCoWDevice rw 1: %v", err)
-	}
-	if dev1.HasUncommittedDelta() {
-		t.Fatalf("expected HasUncommittedDelta=false initially")
-	}
-	blk20 := bytes.Repeat([]byte{0x21}, 4096)
-	blk21 := bytes.Repeat([]byte{0x22}, 4096)
-	if _, err := dev1.WriteAt(blk20, 20*4096); err != nil {
-		t.Fatalf("WriteAt blk20: %v", err)
-	}
-	if _, err := dev1.WriteAt(blk21, 21*4096); err != nil {
-		t.Fatalf("WriteAt blk21: %v", err)
-	}
-	if !dev1.HasUncommittedDelta() {
-		t.Fatalf("expected HasUncommittedDelta=true after WriteAt")
-	}
-	if err := dev1.Detach(); err != nil {
-		t.Fatalf("Detach 1: %v", err)
-	}
-	if err := dev1.Close(); err != nil {
-		t.Fatalf("Close after Detach 1: %v", err)
-	}
-	for _, name := range []string{"active.delta", "active.idx"} {
-		if _, err := os.Stat(filepath.Join(workDir, name)); err != nil {
-			t.Fatalf("expected %s to exist after Detach: %v", name, err)
-		}
-	}
-
-	roDev, err := ext4blk.OpenCoWDevice(img, workDir, "dev-ro", true)
-	if err != nil {
-		t.Fatalf("OpenCoWDevice ro: %v", err)
-	}
-	got20 := make([]byte, 4096)
-	if _, err := roDev.ReadAt(got20, 20*4096); err != nil {
-		t.Fatalf("ro ReadAt blk20: %v", err)
-	}
-	if !bytes.Equal(got20, blk20) {
-		t.Fatalf("ro ReadAt blk20 mismatch")
-	}
-	if _, err := roDev.WriteAt([]byte("nope"), 0); !errors.Is(err, ext4blk.ErrReadOnly) {
-		t.Fatalf("expected ErrReadOnly on ro WriteAt, got %v", err)
-	}
-	if err := roDev.Close(); err != nil {
-		t.Fatalf("ro Close: %v", err)
-	}
-	for _, name := range []string{"active.delta", "active.idx"} {
-		if _, err := os.Stat(filepath.Join(workDir, name)); err != nil {
-			t.Fatalf("RO Close must not delete %s: %v", name, err)
-		}
-	}
-
-	dev2, err := ext4blk.OpenCoWDevice(img, workDir, "dev-2", false)
-	if err != nil {
-		t.Fatalf("OpenCoWDevice rw 2: %v", err)
-	}
-	if !dev2.HasUncommittedDelta() {
-		t.Fatalf("expected HasUncommittedDelta=true after loading active.idx")
-	}
-	snap, err := dev2.Snapshot()
-	if err != nil {
-		t.Fatalf("Snapshot: %v", err)
-	}
-	if !dev2.HasUncommittedDelta() {
-		t.Fatalf("expected HasUncommittedDelta=true while frozen snapshot has dirty slots")
-	}
-	if err := dev2.CommitSnapshot(snap); err != nil {
-		t.Fatalf("CommitSnapshot: %v", err)
-	}
-	if dev2.HasUncommittedDelta() {
-		t.Fatalf("expected HasUncommittedDelta=false after CommitSnapshot with empty active")
-	}
-
-	blk20New := bytes.Repeat([]byte{0x99}, 4096)
-	if _, err := dev2.WriteAt(blk20New, 20*4096); err != nil {
-		t.Fatalf("WriteAt blk20New: %v", err)
-	}
-	if err := dev2.Discard(21*4096, 4096); err != nil {
-		t.Fatalf("Discard blk21: %v", err)
-	}
-	blk22 := bytes.Repeat([]byte{0x44}, 4096)
-	if _, err := dev2.WriteAt(blk22, 22*4096); err != nil {
-		t.Fatalf("WriteAt blk22: %v", err)
-	}
-	if err := dev2.Detach(); err != nil {
-		t.Fatalf("Detach 2: %v", err)
-	}
-
-	for _, name := range []string{"committed.delta", "committed.idx", "active.delta", "active.idx"} {
-		if _, err := os.Stat(filepath.Join(workDir, name)); err != nil {
-			t.Fatalf("expected %s after Detach 2: %v", name, err)
-		}
-	}
-
-	dev3, err := ext4blk.OpenCoWDevice(img, workDir, "dev-3", false)
-	if err != nil {
-		t.Fatalf("OpenCoWDevice rw 3: %v", err)
-	}
-	got20 = make([]byte, 4096)
-	got21 := make([]byte, 4096)
-	got22 := make([]byte, 4096)
-	_, _ = dev3.ReadAt(got20, 20*4096)
-	_, _ = dev3.ReadAt(got21, 21*4096)
-	_, _ = dev3.ReadAt(got22, 22*4096)
-	if !bytes.Equal(got20, blk20New) {
-		t.Fatalf("reopened blk20 should reflect active override")
-	}
-	if !bytes.Equal(got21, make([]byte, 4096)) {
-		t.Fatalf("reopened blk21 should reflect active discard over committed")
-	}
-	if !bytes.Equal(got22, blk22) {
-		t.Fatalf("reopened blk22 mismatch")
-	}
-
-	if err := dev3.Close(); err != nil {
-		t.Fatalf("Close dev3: %v", err)
-	}
-	rem, err := os.ReadDir(workDir)
-	if err != nil {
-		t.Fatalf("ReadDir workDir: %v", err)
-	}
-	if len(rem) != 0 {
-		t.Fatalf("expected 0 files after RW Close, got %d", len(rem))
-	}
-
-	dev4, err := ext4blk.OpenCoWDevice(img, workDir, "dev-4", false)
-	if err != nil {
-		t.Fatalf("OpenCoWDevice rw 4: %v", err)
-	}
-	if err := dev4.Discard(0, 4096); err != nil {
-		t.Fatalf("Discard blk0: %v", err)
-	}
-	if err := dev4.Detach(); err != nil {
-		t.Fatalf("Detach 4: %v", err)
-	}
-	if _, err := os.Stat(filepath.Join(workDir, "active.delta")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("discard-only active should not leave active.delta, stat err=%v", err)
-	}
-	dev5, err := ext4blk.OpenCoWDevice(img, workDir, "dev-5", true)
-	if err != nil {
-		t.Fatalf("OpenCoWDevice ro discard-only: %v", err)
-	}
-	got0 := make([]byte, 4096)
-	if _, err := dev5.ReadAt(got0, 0); err != nil {
-		t.Fatalf("ReadAt discarded blk0: %v", err)
-	}
-	if !bytes.Equal(got0, make([]byte, 4096)) {
-		t.Fatalf("expected discarded blk0 to read all zeros")
-	}
-	_ = dev5.Close()
-
-	if err := os.WriteFile(filepath.Join(workDir, "active.idx"), []byte("bad"), 0o644); err != nil {
-		t.Fatalf("WriteFile corrupt idx: %v", err)
-	}
-	if _, err := ext4blk.OpenCoWDevice(img, workDir, "dev-bad", true); !errors.Is(err, ext4blk.ErrInvalidFormat) {
-		t.Fatalf("expected ErrInvalidFormat on corrupt idx, got %v", err)
 	}
 }
 
@@ -976,6 +787,7 @@ func TestCoWDeviceDirectIOOptionsAndBounce(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewCoWDeviceWithOptions: %v", err)
 	}
+	defer dev.Close()
 
 	const bigSize = (1 << 20) + 16384
 	rawWrite := make([]byte, bigSize+31)
@@ -1011,22 +823,13 @@ func TestCoWDeviceDirectIOOptionsAndBounce(t *testing.T) {
 	if err := dev.CommitSnapshot(snap); err != nil {
 		t.Fatalf("CommitSnapshot: %v", err)
 	}
-	if err := dev.Detach(); err != nil {
-		t.Fatalf("Detach: %v", err)
-	}
-
-	reopened, err := ext4blk.OpenCoWDeviceWithOptions(img, workDir, "dio-reopen", false, ext4blk.CoWDeviceOptions{DirectIO: true})
-	if err != nil {
-		t.Fatalf("OpenCoWDeviceWithOptions: %v", err)
-	}
-	defer reopened.Close()
 
 	checkBuf := make([]byte, bigSize)
-	if _, err := reopened.ReadAt(checkBuf, 64*4096); err != nil {
-		t.Fatalf("reopened ReadAt: %v", err)
+	if _, err := dev.ReadAt(checkBuf, 64*4096); err != nil {
+		t.Fatalf("post-commit ReadAt: %v", err)
 	}
 	if !bytes.Equal(checkBuf, unalignedWrite) {
-		t.Fatalf("reopened directIO content mismatch")
+		t.Fatalf("post-commit directIO content mismatch")
 	}
 }
 

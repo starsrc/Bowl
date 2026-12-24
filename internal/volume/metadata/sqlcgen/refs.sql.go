@@ -290,27 +290,6 @@ func (q *Queries) ListTags(ctx context.Context, volumeID string) ([]VolumeTag, e
 	return items, nil
 }
 
-const markBranchUpperDirty = `-- name: MarkBranchUpperDirty :execrows
-UPDATE volume.branches
-SET upper_dirty = TRUE,
-    updated_at_ns = $3
-WHERE volume_id = $1 AND name = $2
-`
-
-type MarkBranchUpperDirtyParams struct {
-	VolumeID    string
-	Name        string
-	UpdatedAtNs int64
-}
-
-func (q *Queries) MarkBranchUpperDirty(ctx context.Context, arg MarkBranchUpperDirtyParams) (int64, error) {
-	result, err := q.db.Exec(ctx, markBranchUpperDirty, arg.VolumeID, arg.Name, arg.UpdatedAtNs)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
 const swapBranchUpper = `-- name: SwapBranchUpper :one
 UPDATE volume.branches
 SET upper_layer_id = $3,

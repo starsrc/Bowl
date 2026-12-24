@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -1167,5 +1168,127 @@ func TestDirIndexHTreeReadFSAndReplayDiffToUpper(t *testing.T) {
 	nextByPath := nextManifest.ByPath()
 	if nextByPath["/htree"] == nil || nextByPath["/htree/a.txt"] == nil || nextByPath["/htree/b.txt"] == nil {
 		t.Fatalf("ReplayDiffToUpper missed HTree entries: %v", nextByPath)
+	}
+}
+
+func TestSharedImageLoadBaseManifest(t *testing.T) {
+	ctx := context.Background()
+	now := time.Unix(1700000000, 0).UTC()
+	key1 := objectstore.ObjectKey("01900000-0000-7000-8000-000000000099")
+	payload := bytes.Repeat([]byte("manifest-spill-"), 512)
+
+	inodes := []layer.ExportedInode{
+		{
+			Attr: layer.Attr{
+				Ino: layer.RootIno, Kind: layer.KindDir, Mode: 0o755, Nlink: 2,
+				Ctime: now, Mtime: now, Atime: now,
+			},
+			ParentIno: layer.RootIno,
+			Entries: []layer.DirEntry{
+				{Name: "data.bin", Ino: 2, Kind: layer.KindRegular},
+				{Name: "link.txt", Ino: 3, Kind: layer.KindSymlink},
+			},
+		},
+		{
+			Attr: layer.Attr{
+				Ino: 2, Kind: layer.KindRegular, Mode: 0o644, Nlink: 1, Size: int64(len(payload)),
+				Ctime: now, Mtime: now, Atime: now,
+			},
+			ParentIno: layer.RootIno,
+			Xattrs:    map[string][]byte{"user.role": []byte("test")},
+			Extents: []layer.FileExtent{
+				{FileOffset: 0, Length: int64(len(payload)), Key: key1, ObjectOffset: 0},
+			},
+		},
+		{
+			Attr: layer.Attr{
+				Ino: 3, Kind: layer.KindSymlink, Mode: 0o777, Nlink: 1, Size: int64(len("data.bin")),
+				Ctime: now, Mtime: now, Atime: now,
+			},
+			ParentIno:     layer.RootIno,
+			SymlinkTarget: "data.bin",
+		},
+	}
+
+	bundle, err := ext4meta.SynthesizeBundle(inodes, 128<<20)
+	if err != nil {
+		t.Fatalf("SynthesizeBundle: %v", err)
+	}
+
+	cacheDir := filepath.Join(t.TempDir(), "imgcache")
+	ic, err := ext4blk.NewImageCache(cacheDir, 2)
+	if err != nil {
+		t.Fatalf("NewImageCache: %v", err)
+	}
+	defer ic.Close()
+
+	id, _ := layer.GenerateLayerID()
+	img, err := ic.Acquire(ctx, id, func(context.Context) (*ext4meta.Bundle, error) {
+		return bundle, nil
+	}, mapExtentReader{objs: map[objectstore.ObjectKey][]byte{key1: payload}})
+	if err != nil {
+		t.Fatalf("Acquire: %v", err)
+	}
+
+	entries, err := os.ReadDir(cacheDir)
+	if err != nil {
+		t.Fatalf("ReadDir: %v", err)
+	}
+	if len(entries) != 1 {
+		t.Fatalf("expected 1 .meta file on disk, got %d", len(entries))
+	}
+
+	sbBefore := make([]byte, ext4meta.SuperblockSize)
+	if _, err := img.ReadAt(sbBefore, ext4meta.SuperblockOffset); err != nil {
+		t.Fatalf("ReadAt superblock before: %v", err)
+	}
+
+	var wg sync.WaitGroup
+	errs := make([]error, 4)
+	for i := range 4 {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			m, err := img.LoadBaseManifest()
+			if err != nil {
+				errs[idx] = err
+				return
+			}
+			if !reflect.DeepEqual(m, &bundle.BaseManifest) {
+				errs[idx] = fmt.Errorf("manifest mismatch on load %d", idx)
+			}
+		}(i)
+	}
+	wg.Wait()
+	for i, err := range errs {
+		if err != nil {
+			t.Fatalf("concurrent LoadBaseManifest[%d]: %v", i, err)
+		}
+	}
+
+	sbAfter := make([]byte, ext4meta.SuperblockSize)
+	if _, err := img.ReadAt(sbAfter, ext4meta.SuperblockOffset); err != nil {
+		t.Fatalf("ReadAt superblock after: %v", err)
+	}
+	if !bytes.Equal(sbBefore, sbAfter) {
+		t.Fatalf("LoadBaseManifest interfered with SharedImage.ReadAt")
+	}
+
+	if err := img.Release(); err != nil {
+		t.Fatalf("Release: %v", err)
+	}
+	if _, err := img.LoadBaseManifest(); !errors.Is(err, ext4blk.ErrClosed) {
+		t.Fatalf("LoadBaseManifest after Release = %v, want ErrClosed", err)
+	}
+
+	if err := ic.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	entries, err = os.ReadDir(cacheDir)
+	if err != nil {
+		t.Fatalf("ReadDir after close: %v", err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("expected 0 files after Close, got %d", len(entries))
 	}
 }

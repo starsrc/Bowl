@@ -844,7 +844,13 @@ func TestEndToEndMultiRoundHotCommitReplayAndDiff(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Upper C2: %v", err)
 	}
-	manifestC2, err := ext4blk.ReplayDiffToUpper(ctx, upperC2, sharedImg.BaseManifest(), snapC2)
+	baseManifestC1, err := sharedImg.LoadBaseManifest()
+	if err != nil {
+		_ = upperC2.Close(ctx)
+		_ = dev.AbortSnapshot(snapC2)
+		t.Fatalf("LoadBaseManifest C1: %v", err)
+	}
+	manifestC2, err := ext4blk.ReplayDiffToUpper(ctx, upperC2, baseManifestC1, snapC2)
 	if err != nil {
 		_ = upperC2.Close(ctx)
 		_ = dev.AbortSnapshot(snapC2)
@@ -1530,5 +1536,298 @@ func TestBlockMountIncrementalSubFileCommitStorage(t *testing.T) {
 
 	if err := bm.Close(ctx); err != nil {
 		t.Fatalf("bm.Close: %v", err)
+	}
+}
+
+func TestBlockMountManifestSpillLifecycle(t *testing.T) {
+	const diskSize = int64(128 << 20)
+	env := newBlockTestEnv(t, diskSize)
+	ctx := context.Background()
+
+	vol, c0, err := env.store.CreateVolume(ctx, CreateVolumeOptions{
+		Name: "blk-manifest-spill",
+	})
+	if err != nil {
+		t.Fatalf("CreateVolume: %v", err)
+	}
+	waitCtx, waitCancel := context.WithTimeout(ctx, 15*time.Second)
+	defer waitCancel()
+	if _, err := env.store.WaitCommitReady(waitCtx, vol.ID, c0.ID); err != nil {
+		t.Fatalf("WaitCommitReady(c0): %v", err)
+	}
+
+	bm, err := env.store.OpenBlockMount(ctx, AcquireMountOptions{
+		VolumeID:   vol.ID,
+		Branch:     "main",
+		Mode:       MountModeRW,
+		HolderKind: MountHolderSandbox,
+		HolderID:   "sb-manifest-spill",
+		TTL:        30 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("OpenBlockMount: %v", err)
+	}
+	workDir := env.store.mountDeltaDir(vol.ID, bm.Mount().ID)
+	manifestFile := filepath.Join(workDir, lastManifestFileName)
+
+	assertNoManifestTmps := func(stage string) {
+		t.Helper()
+		entries, err := os.ReadDir(workDir)
+		if err != nil {
+			t.Fatalf("%s: ReadDir(%s): %v", stage, workDir, err)
+		}
+		for _, e := range entries {
+			if strings.HasPrefix(e.Name(), "manifest-") && strings.HasSuffix(e.Name(), ".tmp") {
+				t.Fatalf("%s: leaked temp manifest file %q in %s", stage, e.Name(), workDir)
+			}
+		}
+	}
+
+	if _, err := os.Stat(manifestFile); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected no %s before first commit, stat err = %v", lastManifestFileName, err)
+	}
+	assertNoManifestTmps("before-first-commit")
+
+	writeSyntheticExt4ToBlockMount(t, bm, map[string][]byte{
+		"a.txt": []byte("v1-a"),
+	})
+	snap1, err := bm.Snapshot()
+	if err != nil {
+		t.Fatalf("Snapshot C1: %v", err)
+	}
+	c1, err := bm.Commit(ctx, snap1, CommitOptions{Message: "c1"})
+	if err != nil {
+		t.Fatalf("Commit C1: %v", err)
+	}
+	assertNoManifestTmps("after-c1")
+	m1, err := ext4meta.ReadBaseManifestFile(manifestFile)
+	if err != nil {
+		t.Fatalf("ReadBaseManifestFile after C1: %v", err)
+	}
+	if m1.ByPath()["/a.txt"] == nil {
+		t.Fatalf("C1 spilled manifest missing /a.txt")
+	}
+
+	writeSyntheticExt4ToBlockMount(t, bm, map[string][]byte{
+		"a.txt": []byte("v2-a"),
+		"b.txt": []byte("v2-b"),
+	})
+	snap2, err := bm.Snapshot()
+	if err != nil {
+		t.Fatalf("Snapshot C2: %v", err)
+	}
+	c2, err := bm.Commit(ctx, snap2, CommitOptions{Message: "c2"})
+	if err != nil {
+		t.Fatalf("Commit C2: %v", err)
+	}
+	assertNoManifestTmps("after-c2")
+	c2ManifestBytes, err := os.ReadFile(manifestFile)
+	if err != nil {
+		t.Fatalf("ReadFile(%s) after C2: %v", manifestFile, err)
+	}
+	if got := env.mustReadFile(t, vol.ID, string(c2.ID), "/a.txt"); got != "v2-a" {
+		t.Fatalf("C2 /a.txt = %q, want v2-a", got)
+	}
+	if got := env.mustReadFile(t, vol.ID, string(c2.ID), "/b.txt"); got != "v2-b" {
+		t.Fatalf("C2 /b.txt = %q, want v2-b", got)
+	}
+
+	writeSyntheticExt4ToBlockMount(t, bm, map[string][]byte{
+		"a.txt": []byte("v2-a"),
+		"b.txt": []byte("v2-b"),
+		"c.txt": []byte("v3-c"),
+	})
+	if _, err := env.store.UpdateQuota(ctx, vol.ID, Quota{MaxBytes: diskSize, MaxFiles: 2}); err != nil {
+		t.Fatalf("UpdateQuota(MaxFiles=2): %v", err)
+	}
+	snapQuota, err := bm.Snapshot()
+	if err != nil {
+		t.Fatalf("Snapshot quota fail: %v", err)
+	}
+	if _, err := bm.Commit(ctx, snapQuota, CommitOptions{Message: "quota-fail"}); !errors.Is(err, ErrQuotaExceeded) {
+		t.Fatalf("Commit(quota-fail) = %v, want ErrQuotaExceeded", err)
+	}
+	if err := bm.AbortSnapshot(snapQuota); err != nil {
+		t.Fatalf("AbortSnapshot(quota-fail): %v", err)
+	}
+	assertNoManifestTmps("after-quota-fail")
+	afterQuotaBytes, err := os.ReadFile(manifestFile)
+	if err != nil {
+		t.Fatalf("ReadFile(%s) after quota fail: %v", manifestFile, err)
+	}
+	if !bytes.Equal(afterQuotaBytes, c2ManifestBytes) {
+		t.Fatalf("last.manifest.zst changed after quota-failed commit")
+	}
+	if _, err := env.store.UpdateQuota(ctx, vol.ID, Quota{MaxBytes: diskSize, MaxFiles: 100}); err != nil {
+		t.Fatalf("UpdateQuota(restore): %v", err)
+	}
+
+	writeSyntheticExt4ToBlockMount(t, bm, map[string][]byte{
+		"b.txt": []byte("v2-b"),
+		"c.txt": []byte("v3-c"),
+	})
+	snap3, err := bm.Snapshot()
+	if err != nil {
+		t.Fatalf("Snapshot C3: %v", err)
+	}
+	c3, err := bm.Commit(ctx, snap3, CommitOptions{Message: "c3"})
+	if err != nil {
+		t.Fatalf("Commit C3: %v", err)
+	}
+	assertNoManifestTmps("after-c3")
+	if bm.BaseCommitID() != c3.ID || c1.ID == c2.ID || c2.ID == c3.ID {
+		t.Fatalf("unexpected commit chain: c1=%s c2=%s c3=%s base=%s", c1.ID, c2.ID, c3.ID, bm.BaseCommitID())
+	}
+	if _, err := env.store.ReadFile(ctx, vol.ID, string(c3.ID), "/a.txt"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("C3 /a.txt = %v, want ErrNotFound", err)
+	}
+	if got := env.mustReadFile(t, vol.ID, string(c3.ID), "/b.txt"); got != "v2-b" {
+		t.Fatalf("C3 /b.txt = %q, want v2-b", got)
+	}
+	if got := env.mustReadFile(t, vol.ID, string(c3.ID), "/c.txt"); got != "v3-c" {
+		t.Fatalf("C3 /c.txt = %q, want v3-c", got)
+	}
+	c3ManifestBytes, err := os.ReadFile(manifestFile)
+	if err != nil {
+		t.Fatalf("ReadFile(%s) after C3: %v", manifestFile, err)
+	}
+	m3, err := ext4meta.ReadBaseManifestFile(manifestFile)
+	if err != nil {
+		t.Fatalf("ReadBaseManifestFile after C3: %v", err)
+	}
+	if m3.ByPath()["/a.txt"] != nil || m3.ByPath()["/b.txt"] == nil || m3.ByPath()["/c.txt"] == nil {
+		t.Fatalf("unexpected C3 spilled manifest paths: %v", m3.ByPath())
+	}
+
+	writeSyntheticExt4ToBlockMount(t, bm, map[string][]byte{
+		"b.txt": []byte("v2-b"),
+		"c.txt": []byte("v3-c"),
+		"d.txt": []byte("failed-d"),
+	})
+	snapConflict, err := bm.Snapshot()
+	if err != nil {
+		t.Fatalf("Snapshot conflict: %v", err)
+	}
+	if _, err := bm.Commit(ctx, snapConflict, CommitOptions{
+		ExpectedParent: c1.ID,
+		Message:        "conflict-fail",
+	}); err == nil {
+		t.Fatalf("expected error on ExpectedParent mismatch")
+	}
+	if err := bm.AbortSnapshot(snapConflict); err != nil {
+		t.Fatalf("AbortSnapshot(conflict): %v", err)
+	}
+	assertNoManifestTmps("after-conflict-fail")
+	afterConflictBytes, err := os.ReadFile(manifestFile)
+	if err != nil {
+		t.Fatalf("ReadFile(%s) after conflict fail: %v", manifestFile, err)
+	}
+	if !bytes.Equal(afterConflictBytes, c3ManifestBytes) {
+		t.Fatalf("last.manifest.zst changed after store.Commit failure")
+	}
+	if bm.BaseCommitID() != c3.ID {
+		t.Fatalf("bm.BaseCommitID() = %s after failed commit, want %s", bm.BaseCommitID(), c3.ID)
+	}
+
+	if err := bm.Close(ctx); err != nil {
+		t.Fatalf("bm.Close: %v", err)
+	}
+	if _, err := os.Stat(manifestFile); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected Close to remove %s, stat err = %v", manifestFile, err)
+	}
+	if _, err := os.Stat(workDir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected Close to remove %s, stat err = %v", workDir, err)
+	}
+}
+
+func TestBlockMountLoadLastManifestUnit(t *testing.T) {
+	ctx := context.Background()
+	now := time.Unix(1700000000, 0).UTC()
+
+	bundle, err := ext4meta.SynthesizeBundle([]layer.ExportedInode{
+		{
+			Attr: layer.Attr{
+				Ino: layer.RootIno, Kind: layer.KindDir, Mode: 0o755, Nlink: 2,
+				Atime: now, Mtime: now, Ctime: now,
+			},
+			ParentIno: layer.RootIno,
+			Entries:   []layer.DirEntry{{Name: "from-image.txt", Ino: 2, Kind: layer.KindRegular}},
+		},
+		{
+			Attr: layer.Attr{
+				Ino: 2, Kind: layer.KindRegular, Mode: 0o644, Nlink: 1,
+				Atime: now, Mtime: now, Ctime: now,
+			},
+			ParentIno: layer.RootIno,
+		},
+	}, 128<<20)
+	if err != nil {
+		t.Fatalf("SynthesizeBundle: %v", err)
+	}
+
+	ic, err := ext4blk.NewImageCache(t.TempDir(), 2)
+	if err != nil {
+		t.Fatalf("NewImageCache: %v", err)
+	}
+	defer ic.Close()
+
+	id, _ := layer.GenerateLayerID()
+	img, err := ic.Acquire(ctx, id, func(context.Context) (*ext4meta.Bundle, error) {
+		return bundle, nil
+	}, nil)
+	if err != nil {
+		t.Fatalf("Acquire: %v", err)
+	}
+
+	bm := &BlockMount{sharedImg: img}
+	m0, err := bm.loadLastManifest()
+	if err != nil {
+		t.Fatalf("loadLastManifest(empty manifestPath): %v", err)
+	}
+	if m0.ByPath()["/from-image.txt"] == nil {
+		t.Fatalf("expected /from-image.txt from SharedImage")
+	}
+
+	workDir := t.TempDir()
+	diskManifest := &ext4meta.BaseManifest{
+		Entries: []ext4meta.ManifestEntry{
+			{
+				Ext4Ino:  ext4meta.RootIno,
+				LayerIno: layer.RootIno,
+				Attr:     layer.Attr{Ino: layer.RootIno, Kind: layer.KindDir},
+				Paths:    []string{"/"},
+			},
+			{
+				Ext4Ino:  12,
+				LayerIno: 2,
+				Attr:     layer.Attr{Ino: 2, Kind: layer.KindRegular},
+				Paths:    []string{"/from-disk.txt"},
+			},
+		},
+	}
+	staged, err := ext4meta.StageBaseManifestFile(workDir, diskManifest)
+	if err != nil {
+		t.Fatalf("StageBaseManifestFile: %v", err)
+	}
+	finalPath := filepath.Join(workDir, lastManifestFileName)
+	if err := os.Rename(staged, finalPath); err != nil {
+		t.Fatalf("Rename: %v", err)
+	}
+
+	bm.manifestPath = finalPath
+	m1, err := bm.loadLastManifest()
+	if err != nil {
+		t.Fatalf("loadLastManifest(disk path): %v", err)
+	}
+	if m1.ByPath()["/from-disk.txt"] == nil || m1.ByPath()["/from-image.txt"] != nil {
+		t.Fatalf("unexpected manifest loaded from disk: %v", m1.ByPath())
+	}
+
+	if err := img.Release(); err != nil {
+		t.Fatalf("Release: %v", err)
+	}
+	bm.manifestPath = ""
+	if _, err := bm.loadLastManifest(); !errors.Is(err, ext4blk.ErrClosed) {
+		t.Fatalf("loadLastManifest after Release = %v, want ext4blk.ErrClosed", err)
 	}
 }

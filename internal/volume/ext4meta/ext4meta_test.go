@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -601,5 +602,118 @@ func TestManifestExt4LeavesAndCodecRoundTrip(t *testing.T) {
 	decodedSparse := decoded.BaseManifest.ByPath()["/sparse_multi.bin"]
 	if !reflect.DeepEqual(decodedSparse.Ext4Leaves, sparse.Ext4Leaves) {
 		t.Fatalf("decoded /sparse_multi.bin Ext4Leaves = %+v, want %+v", decodedSparse.Ext4Leaves, sparse.Ext4Leaves)
+	}
+}
+
+func TestBaseManifestCodecAndFileHelpers(t *testing.T) {
+	if _, _, err := ext4meta.EncodeBaseManifest(nil); !errors.Is(err, ext4meta.ErrInvalidFormat) {
+		t.Fatalf("EncodeBaseManifest(nil) = %v, want ErrInvalidFormat", err)
+	}
+	if _, err := ext4meta.DecodeBaseManifest(nil); !errors.Is(err, ext4meta.ErrInvalidFormat) {
+		t.Fatalf("DecodeBaseManifest(nil) = %v, want ErrInvalidFormat", err)
+	}
+
+	emptyCompressed, emptyRaw, err := ext4meta.EncodeBaseManifest(&ext4meta.BaseManifest{})
+	if err != nil {
+		t.Fatalf("EncodeBaseManifest(empty): %v", err)
+	}
+	if emptyRaw <= 0 || len(emptyCompressed) == 0 {
+		t.Fatalf("unexpected empty manifest sizes: raw=%d compressed=%d", emptyRaw, len(emptyCompressed))
+	}
+	decodedEmpty, err := ext4meta.DecodeBaseManifest(bytes.NewReader(emptyCompressed))
+	if err != nil {
+		t.Fatalf("DecodeBaseManifest(empty): %v", err)
+	}
+	if len(decodedEmpty.Entries) != 0 {
+		t.Fatalf("expected 0 entries for empty manifest, got %d", len(decodedEmpty.Entries))
+	}
+
+	inodes, _ := buildRichInodes()
+	bundle, err := ext4meta.SynthesizeBundle(inodes, 128<<20)
+	if err != nil {
+		t.Fatalf("SynthesizeBundle: %v", err)
+	}
+	sparse := bundle.BaseManifest.ByPath()["/sparse_multi.bin"]
+	sparse.Ext4Leaves = append(sparse.Ext4Leaves, ext4meta.ExtentLeaf{
+		LogicalBlock:  42,
+		Length:        7,
+		Unwritten:     true,
+		PhysicalBlock: 1<<33 + 99,
+	})
+
+	manifestCompressed, manifestRaw, err := ext4meta.EncodeBaseManifest(&bundle.BaseManifest)
+	if err != nil {
+		t.Fatalf("EncodeBaseManifest(rich): %v", err)
+	}
+	if manifestRaw <= 0 || len(manifestCompressed) == 0 {
+		t.Fatalf("unexpected rich manifest sizes: raw=%d compressed=%d", manifestRaw, len(manifestCompressed))
+	}
+	decodedRich, err := ext4meta.DecodeBaseManifest(bytes.NewReader(manifestCompressed))
+	if err != nil {
+		t.Fatalf("DecodeBaseManifest(rich): %v", err)
+	}
+	if !reflect.DeepEqual(decodedRich, &bundle.BaseManifest) {
+		t.Fatalf("DecodeBaseManifest(rich) round-trip mismatch")
+	}
+
+	if _, err := ext4meta.DecodeBaseManifest(bytes.NewReader([]byte("corrupt-bytes"))); !errors.Is(err, ext4meta.ErrInvalidFormat) {
+		t.Fatalf("DecodeBaseManifest(corrupt) = %v, want ErrInvalidFormat", err)
+	}
+	if _, err := ext4meta.DecodeBaseManifest(bytes.NewReader(manifestCompressed[:len(manifestCompressed)/2])); !errors.Is(err, ext4meta.ErrInvalidFormat) {
+		t.Fatalf("DecodeBaseManifest(truncated) = %v, want ErrInvalidFormat", err)
+	}
+
+	ext4Compressed, _, err := ext4meta.EncodeExt4Bundle(bundle)
+	if err != nil {
+		t.Fatalf("EncodeExt4Bundle: %v", err)
+	}
+	if _, err := ext4meta.DecodeBaseManifest(bytes.NewReader(ext4Compressed)); !errors.Is(err, ext4meta.ErrInvalidFormat) {
+		t.Fatalf("DecodeBaseManifest(BEX4) = %v, want ErrInvalidFormat", err)
+	}
+	if _, err := ext4meta.DecodeExt4Bundle(bytes.NewReader(manifestCompressed)); !errors.Is(err, ext4meta.ErrInvalidFormat) {
+		t.Fatalf("DecodeExt4Bundle(BMAN) = %v, want ErrInvalidFormat", err)
+	}
+
+	dir := t.TempDir()
+	if _, err := ext4meta.StageBaseManifestFile(dir, nil); !errors.Is(err, ext4meta.ErrInvalidFormat) {
+		t.Fatalf("StageBaseManifestFile(nil) = %v, want ErrInvalidFormat", err)
+	}
+	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
+		t.Fatalf("StageBaseManifestFile(nil) left files in dir: entries=%v err=%v", entries, err)
+	}
+	if _, err := ext4meta.StageBaseManifestFile(filepath.Join(dir, "missing"), &bundle.BaseManifest); err == nil {
+		t.Fatalf("expected error staging into missing dir")
+	}
+
+	stagedPath, err := ext4meta.StageBaseManifestFile(dir, &bundle.BaseManifest)
+	if err != nil {
+		t.Fatalf("StageBaseManifestFile: %v", err)
+	}
+	baseName := filepath.Base(stagedPath)
+	if !strings.HasPrefix(baseName, "manifest-") || !strings.HasSuffix(baseName, ".tmp") {
+		t.Fatalf("unexpected staged filename %q", baseName)
+	}
+	fromStaged, err := ext4meta.ReadBaseManifestFile(stagedPath)
+	if err != nil {
+		t.Fatalf("ReadBaseManifestFile(staged): %v", err)
+	}
+	if !reflect.DeepEqual(fromStaged, &bundle.BaseManifest) {
+		t.Fatalf("ReadBaseManifestFile(staged) mismatch")
+	}
+
+	finalPath := filepath.Join(dir, "last.manifest.zst")
+	if err := os.Rename(stagedPath, finalPath); err != nil {
+		t.Fatalf("Rename staged manifest: %v", err)
+	}
+	fromFinal, err := ext4meta.ReadBaseManifestFile(finalPath)
+	if err != nil {
+		t.Fatalf("ReadBaseManifestFile(final): %v", err)
+	}
+	if !reflect.DeepEqual(fromFinal, &bundle.BaseManifest) {
+		t.Fatalf("ReadBaseManifestFile(final) mismatch")
+	}
+
+	if _, err := ext4meta.ReadBaseManifestFile(filepath.Join(dir, "does-not-exist")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("ReadBaseManifestFile(missing) = %v, want os.ErrNotExist", err)
 	}
 }

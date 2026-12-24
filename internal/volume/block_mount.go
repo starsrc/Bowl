@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"sync"
 	"time"
 
@@ -15,7 +16,10 @@ import (
 
 var _ ext4blk.UpperWriter = (*Upper)(nil)
 
-const blockCleanupTimeout = 10 * time.Second
+const (
+	blockCleanupTimeout  = 10 * time.Second
+	lastManifestFileName = "last.manifest.zst"
+)
 
 type BlockMount struct {
 	store     *pgStore
@@ -28,7 +32,7 @@ type BlockMount struct {
 	mount        Mount
 	baseCommitID CommitID
 	baseLayerID  layer.LayerID
-	lastManifest *ext4meta.BaseManifest
+	manifestPath string
 	closed       bool
 }
 
@@ -109,7 +113,6 @@ func (s *pgStore) OpenBlockMount(ctx context.Context, opts AcquireMountOptions) 
 		mount:        mount,
 		baseCommitID: mount.CommitID,
 		baseLayerID:  mount.LayerID,
-		lastManifest: sharedImg.BaseManifest(),
 	}
 	committed = true
 	return bm, nil
@@ -192,6 +195,17 @@ func (b *BlockMount) AbortSnapshot(snap *ext4blk.FrozenSnapshot) error {
 	return mapExt4BlkErr(b.cow.AbortSnapshot(snap))
 }
 
+func (b *BlockMount) loadLastManifest() (*ext4meta.BaseManifest, error) {
+	if b.manifestPath == "" {
+		m, err := b.sharedImg.LoadBaseManifest()
+		if err != nil {
+			return nil, mapExt4BlkErr(err)
+		}
+		return m, nil
+	}
+	return ext4meta.ReadBaseManifestFile(b.manifestPath)
+}
+
 func (b *BlockMount) Commit(ctx context.Context, snap *ext4blk.FrozenSnapshot, opts CommitOptions) (Commit, error) {
 	if ctx == nil {
 		return Commit{}, ErrNilContext
@@ -220,10 +234,29 @@ func (b *BlockMount) Commit(ctx context.Context, snap *ext4blk.FrozenSnapshot, o
 		_ = upper.Close(context.Background())
 	}()
 
-	nextManifest, err := ext4blk.ReplayDiffToUpper(ctx, upper, b.lastManifest, snap)
+	prevManifest, err := b.loadLastManifest()
+	if err != nil {
+		return Commit{}, err
+	}
+
+	nextManifest, err := ext4blk.ReplayDiffToUpper(ctx, upper, prevManifest, snap)
+	prevManifest = nil
 	if err != nil {
 		return Commit{}, mapExt4BlkErr(err)
 	}
+
+	stagedManifest, err := ext4meta.StageBaseManifestFile(b.workDir, nextManifest)
+	nextManifest = nil
+	if err != nil {
+		return Commit{}, err
+	}
+	manifestCommitted := false
+	defer func() {
+		if !manifestCommitted {
+			_ = os.Remove(stagedManifest)
+		}
+	}()
+
 	if err := upper.Close(ctx); err != nil {
 		return Commit{}, err
 	}
@@ -240,9 +273,15 @@ func (b *BlockMount) Commit(ctx context.Context, snap *ext4blk.FrozenSnapshot, o
 	if err := b.cow.CommitSnapshot(snap); err != nil {
 		return commit, mapExt4BlkErr(err)
 	}
+
+	finalManifest := filepath.Join(b.workDir, lastManifestFileName)
+	if err := os.Rename(stagedManifest, finalManifest); err != nil {
+		return commit, err
+	}
+	manifestCommitted = true
+	b.manifestPath = finalManifest
 	b.baseCommitID = commit.ID
 	b.baseLayerID = commit.LayerID
-	b.lastManifest = nextManifest
 	return commit, nil
 }
 

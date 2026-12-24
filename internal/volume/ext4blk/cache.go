@@ -44,14 +44,15 @@ type metaIndexEntry struct {
 }
 
 type cachedImage struct {
-	layerID      layer.LayerID
-	diskSize     int64
-	blockSize    uint32
-	metaPath     string
-	metaFile     *os.File
-	metaIndex    []metaIndexEntry
-	dataRuns     []ext4meta.DataRun
-	baseManifest *ext4meta.BaseManifest
+	layerID     layer.LayerID
+	diskSize    int64
+	blockSize   uint32
+	metaPath    string
+	metaFile    *os.File
+	metaIndex   []metaIndexEntry
+	dataRuns    []ext4meta.DataRun
+	manifestOff int64
+	manifestLen int64
 
 	refs    int
 	lruElem *list.Element
@@ -264,6 +265,21 @@ func (c *ImageCache) loadEntry(
 		})
 		curOff += int64(blockSize)
 	}
+
+	manifestBytes, _, err := ext4meta.EncodeBaseManifest(&bundle.BaseManifest)
+	if err != nil {
+		return nil, err
+	}
+	manifestOff := curOff
+	n, writeErr := tmpFile.Write(manifestBytes)
+	if writeErr != nil {
+		return nil, writeErr
+	}
+	if n != len(manifestBytes) {
+		return nil, io.ErrShortWrite
+	}
+	manifestLen := int64(len(manifestBytes))
+
 	if err := tmpFile.Close(); err != nil {
 		return nil, err
 	}
@@ -289,16 +305,16 @@ func (c *ImageCache) loadEntry(
 		return cmp.Compare(a.BlockOffset, b.BlockOffset)
 	})
 
-	manifest := bundle.BaseManifest
 	return &cachedImage{
-		layerID:      layerID,
-		diskSize:     bundle.DiskSizeBytes,
-		blockSize:    blockSize,
-		metaPath:     finalPath,
-		metaFile:     metaFile,
-		metaIndex:    metaIndex,
-		dataRuns:     dataRuns,
-		baseManifest: &manifest,
+		layerID:     layerID,
+		diskSize:    bundle.DiskSizeBytes,
+		blockSize:   blockSize,
+		metaPath:    finalPath,
+		metaFile:    metaFile,
+		metaIndex:   metaIndex,
+		dataRuns:    dataRuns,
+		manifestOff: manifestOff,
+		manifestLen: manifestLen,
 	}, nil
 }
 
@@ -398,8 +414,12 @@ func (s *SharedImage) LayerID() layer.LayerID {
 	return s.entry.layerID
 }
 
-func (s *SharedImage) BaseManifest() *ext4meta.BaseManifest {
-	return s.entry.baseManifest
+func (s *SharedImage) LoadBaseManifest() (*ext4meta.BaseManifest, error) {
+	if s.released.Load() {
+		return nil, ErrClosed
+	}
+	sr := io.NewSectionReader(s.entry.metaFile, s.entry.manifestOff, s.entry.manifestLen)
+	return ext4meta.DecodeBaseManifest(sr)
 }
 
 func (s *SharedImage) Size() int64 {

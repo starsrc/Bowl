@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"os"
 	"slices"
 	"sync"
 	"time"
@@ -24,8 +25,9 @@ const (
 )
 
 var (
-	rawTreeMagic    = [4]byte{'B', 'R', 'A', 'W'}
-	ext4BundleMagic = [4]byte{'B', 'E', 'X', '4'}
+	rawTreeMagic      = [4]byte{'B', 'R', 'A', 'W'}
+	ext4BundleMagic   = [4]byte{'B', 'E', 'X', '4'}
+	baseManifestMagic = [4]byte{'B', 'M', 'A', 'N'}
 
 	zstdEncOnce sync.Once
 	zstdEnc     *zstd.Encoder
@@ -116,23 +118,7 @@ func EncodeExt4Bundle(bundle *Bundle) ([]byte, int64, error) {
 		writeUvarint(&buf, uint64(dr.BlockOffset))
 	}
 
-	writeUvarint(&buf, uint64(len(bundle.BaseManifest.Entries)))
-	for i := range bundle.BaseManifest.Entries {
-		e := &bundle.BaseManifest.Entries[i]
-		writeUvarint(&buf, uint64(e.Ext4Ino))
-		writeUvarint(&buf, uint64(e.LayerIno))
-		writeAttr(&buf, e.Attr)
-		writeUvarint(&buf, uint64(e.ParentIno))
-		writeString(&buf, e.SymlinkTarget)
-		writeXattrs(&buf, e.Xattrs)
-		writeFileExtents(&buf, e.Extents)
-		writeExtentLeaves(&buf, e.Ext4Leaves)
-		writeDirEntries(&buf, e.Entries)
-		writeUvarint(&buf, uint64(len(e.Paths)))
-		for _, p := range e.Paths {
-			writeString(&buf, p)
-		}
-	}
+	writeBaseManifest(&buf, &bundle.BaseManifest)
 
 	raw := buf.Bytes()
 	enc, err := getZstdEncoder()
@@ -218,51 +204,166 @@ func DecodeExt4Bundle(r io.Reader) (*Bundle, error) {
 		}
 	}
 
-	manifestCount, err := readCount(br)
+	baseManifest, err := readBaseManifest(br)
 	if err != nil {
 		return nil, err
+	}
+
+	return &Bundle{
+		DiskSizeBytes: diskSize,
+		BlockSize:     uint32(blockSize64),
+		MetaBlocks:    metaBlocks,
+		DataRuns:      dataRuns,
+		BaseManifest:  baseManifest,
+	}, nil
+}
+
+func EncodeBaseManifest(m *BaseManifest) ([]byte, int64, error) {
+	if m == nil {
+		return nil, 0, fmt.Errorf("%w: nil base manifest", ErrInvalidFormat)
+	}
+	var buf bytes.Buffer
+	buf.Write(baseManifestMagic[:])
+	buf.WriteByte(codecVersion)
+	writeBaseManifest(&buf, m)
+
+	raw := buf.Bytes()
+	enc, err := getZstdEncoder()
+	if err != nil {
+		return nil, 0, fmt.Errorf("ext4meta: init zstd encoder: %w", err)
+	}
+	compressed := enc.EncodeAll(raw, make([]byte, 0, len(raw)/4))
+	return compressed, int64(len(raw)), nil
+}
+
+func DecodeBaseManifest(r io.Reader) (*BaseManifest, error) {
+	if r == nil {
+		return nil, fmt.Errorf("%w: nil reader", ErrInvalidFormat)
+	}
+	dec, err := zstd.NewReader(r)
+	if err != nil {
+		return nil, fmt.Errorf("%w: init zstd decoder: %w", ErrInvalidFormat, err)
+	}
+	defer dec.Close()
+
+	br := bufio.NewReader(dec)
+	if err := readMagicAndVersion(br, baseManifestMagic); err != nil {
+		return nil, err
+	}
+	m, err := readBaseManifest(br)
+	if err != nil {
+		return nil, err
+	}
+	return &m, nil
+}
+
+func StageBaseManifestFile(dir string, m *BaseManifest) (string, error) {
+	compressed, _, err := EncodeBaseManifest(m)
+	if err != nil {
+		return "", err
+	}
+	tmpFile, err := os.CreateTemp(dir, "manifest-*.tmp")
+	if err != nil {
+		return "", err
+	}
+	tmpPath := tmpFile.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = tmpFile.Close()
+			_ = os.Remove(tmpPath)
+		}
+	}()
+
+	n, err := tmpFile.Write(compressed)
+	if err != nil {
+		return "", err
+	}
+	if n != len(compressed) {
+		return "", io.ErrShortWrite
+	}
+	if err := tmpFile.Close(); err != nil {
+		return "", err
+	}
+	cleanup = false
+	return tmpPath, nil
+}
+
+func ReadBaseManifestFile(path string) (*BaseManifest, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return DecodeBaseManifest(f)
+}
+
+func writeBaseManifest(buf *bytes.Buffer, m *BaseManifest) {
+	writeUvarint(buf, uint64(len(m.Entries)))
+	for i := range m.Entries {
+		e := &m.Entries[i]
+		writeUvarint(buf, uint64(e.Ext4Ino))
+		writeUvarint(buf, uint64(e.LayerIno))
+		writeAttr(buf, e.Attr)
+		writeUvarint(buf, uint64(e.ParentIno))
+		writeString(buf, e.SymlinkTarget)
+		writeXattrs(buf, e.Xattrs)
+		writeFileExtents(buf, e.Extents)
+		writeExtentLeaves(buf, e.Ext4Leaves)
+		writeDirEntries(buf, e.Entries)
+		writeUvarint(buf, uint64(len(e.Paths)))
+		for _, p := range e.Paths {
+			writeString(buf, p)
+		}
+	}
+}
+
+func readBaseManifest(br *bufio.Reader) (BaseManifest, error) {
+	manifestCount, err := readCount(br)
+	if err != nil {
+		return BaseManifest{}, err
 	}
 	manifestEntries := make([]ManifestEntry, manifestCount)
 	for i := range manifestCount {
 		ext4Ino, err := binary.ReadUvarint(br)
 		if err != nil {
-			return nil, fmt.Errorf("%w: read manifest ext4 ino: %w", ErrInvalidFormat, err)
+			return BaseManifest{}, fmt.Errorf("%w: read manifest ext4 ino: %w", ErrInvalidFormat, err)
 		}
 		layerIno, err := binary.ReadUvarint(br)
 		if err != nil {
-			return nil, fmt.Errorf("%w: read manifest layer ino: %w", ErrInvalidFormat, err)
+			return BaseManifest{}, fmt.Errorf("%w: read manifest layer ino: %w", ErrInvalidFormat, err)
 		}
 		attr, err := readAttr(br)
 		if err != nil {
-			return nil, err
+			return BaseManifest{}, err
 		}
 		parentIno, err := binary.ReadUvarint(br)
 		if err != nil {
-			return nil, fmt.Errorf("%w: read manifest parent ino: %w", ErrInvalidFormat, err)
+			return BaseManifest{}, fmt.Errorf("%w: read manifest parent ino: %w", ErrInvalidFormat, err)
 		}
 		symlinkTarget, err := readString(br)
 		if err != nil {
-			return nil, err
+			return BaseManifest{}, err
 		}
 		xattrs, err := readXattrs(br)
 		if err != nil {
-			return nil, err
+			return BaseManifest{}, err
 		}
 		extents, err := readFileExtents(br, attr.Kind == layer.KindRegular)
 		if err != nil {
-			return nil, err
+			return BaseManifest{}, err
 		}
 		ext4Leaves, err := readExtentLeaves(br)
 		if err != nil {
-			return nil, err
+			return BaseManifest{}, err
 		}
 		entries, err := readDirEntries(br, attr.Kind == layer.KindDir)
 		if err != nil {
-			return nil, err
+			return BaseManifest{}, err
 		}
 		pathCount, err := readCount(br)
 		if err != nil {
-			return nil, err
+			return BaseManifest{}, err
 		}
 		var paths []string
 		if pathCount > 0 {
@@ -270,7 +371,7 @@ func DecodeExt4Bundle(r io.Reader) (*Bundle, error) {
 			for j := range pathCount {
 				p, err := readString(br)
 				if err != nil {
-					return nil, err
+					return BaseManifest{}, err
 				}
 				paths[j] = p
 			}
@@ -288,16 +389,7 @@ func DecodeExt4Bundle(r io.Reader) (*Bundle, error) {
 			Paths:         paths,
 		}
 	}
-
-	return &Bundle{
-		DiskSizeBytes: diskSize,
-		BlockSize:     uint32(blockSize64),
-		MetaBlocks:    metaBlocks,
-		DataRuns:      dataRuns,
-		BaseManifest: BaseManifest{
-			Entries: manifestEntries,
-		},
-	}, nil
+	return BaseManifest{Entries: manifestEntries}, nil
 }
 
 func writeUvarint(buf *bytes.Buffer, v uint64) {

@@ -352,12 +352,17 @@ func newExt4TestDisk(t *testing.T, files map[string][]byte) *ext4TestDisk {
 		t.Fatalf("DecodeGroupDesc: %v", err)
 	}
 
+	manifest, err := img.LoadBaseManifest()
+	if err != nil {
+		t.Fatalf("LoadBaseManifest: %v", err)
+	}
+
 	return &ext4TestDisk{
 		t:        t,
 		ic:       ic,
 		img:      img,
 		dev:      dev,
-		manifest: img.BaseManifest(),
+		manifest: manifest,
 		upper:    newRecordingUpperWriter(initialUpper, initialAttrs),
 		sb:       sb,
 		itableLo: gd.InodeTableLo,

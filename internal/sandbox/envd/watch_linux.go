@@ -30,6 +30,11 @@ func startDirWatcher(ctx context.Context, rootDir string, recursive, includeEntr
 		return nil, nil, err
 	}
 	f := os.NewFile(uintptr(fd), "inotify")
+	rawConn, err := f.SyscallConn()
+	if err != nil {
+		_ = f.Close()
+		return nil, nil, err
+	}
 
 	wdToDir := make(map[int]string)
 	dirToWD := make(map[string]int)
@@ -38,7 +43,16 @@ func startDirWatcher(ctx context.Context, rootDir string, recursive, includeEntr
 		if _, exists := dirToWD[dir]; exists {
 			return nil
 		}
-		wd, addErr := syscall.InotifyAddWatch(fd, dir, inotifyWatchMask)
+		var (
+			wd     int
+			addErr error
+		)
+		ctrlErr := rawConn.Control(func(u uintptr) {
+			wd, addErr = syscall.InotifyAddWatch(int(u), dir, inotifyWatchMask)
+		})
+		if ctrlErr != nil {
+			return ctrlErr
+		}
 		if addErr != nil {
 			return addErr
 		}

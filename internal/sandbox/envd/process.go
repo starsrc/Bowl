@@ -484,6 +484,12 @@ func (s *Server) handleProcessStart(w http.ResponseWriter, r *http.Request) {
 	)
 
 	isPTY := req.PTY != nil
+	configureProcessAttrs(cmd, isPTY)
+	if err := applyUserCredential(cmd, username); err != nil {
+		_ = sw.End(err)
+		return
+	}
+
 	if isPTY {
 		var cols, rows uint32
 		if req.PTY.Size != nil {
@@ -523,18 +529,6 @@ func (s *Server) handleProcessStart(w http.ResponseWriter, r *http.Request) {
 			_ = sw.End(newConnectError(CodeInternal, err.Error()))
 			return
 		}
-	}
-
-	configureProcessAttrs(cmd, isPTY)
-	if err := applyUserCredential(cmd, username); err != nil {
-		if ptySlave != nil {
-			_ = ptySlave.Close()
-		}
-		if ptyMaster != nil {
-			_ = ptyMaster.Close()
-		}
-		_ = sw.End(err)
-		return
 	}
 
 	if err := cmd.Start(); err != nil {

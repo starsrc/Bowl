@@ -569,11 +569,15 @@ func NewApp(ctx context.Context, cfg Config) (*App, error) {
 		ingressSrv   *http.Server
 	)
 	if cfg.Ingress.Addr != "" && (cfg.Ingress.SandboxDomain != "" || cfg.E2B.Enabled) {
+		var envdDialer func(ctx context.Context, sandboxID string) (net.Conn, error)
+		if cfg.E2B.Enabled {
+			envdDialer = sandboxMgr.DialEnvd
+		}
 		ingressProxy, err = ingress.NewProxy(ingress.ServerOptions{
 			SandboxDomain:          cfg.Ingress.SandboxDomain,
 			Store:                  routeStore,
 			Dialer:                 sandboxMgr.IngressDialer(),
-			EnvdDialer:             sandboxMgr.DialEnvd,
+			EnvdDialer:             envdDialer,
 			AllowInsecureHTTP:      cfg.Ingress.AllowInsecure,
 			ResponseHeaderTimeout:  cfg.Ingress.ResponseHeaderTimeout,
 			IdleConnTimeout:        cfg.Ingress.IdleConnTimeout,

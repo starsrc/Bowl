@@ -395,7 +395,12 @@ func (p *Proxy) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if isEnvdIntercept(route, target, p.envdDialer != nil) {
+	if target.FromHeaders && !route.E2B {
+		http.Error(w, "not found", http.StatusNotFound)
+		return
+	}
+
+	if isEnvdIntercept(route, target) {
 		if !authenticateEnvdRequest(r, route, p.nowFn()) {
 			writeE2BError(w, http.StatusUnauthorized, "unauthorized")
 			return
@@ -480,14 +485,11 @@ func isE2BRequest(r *http.Request, target ParsedTarget) bool {
 	return strings.TrimSpace(r.Header.Get(HeaderE2BSandboxID)) != ""
 }
 
-func isEnvdIntercept(route Route, target ParsedTarget, hasEnvdDialer bool) bool {
+func isEnvdIntercept(route Route, target ParsedTarget) bool {
 	if target.Port != EnvdExternalPort {
 		return false
 	}
-	if route.E2B || route.EnvdAccessToken != "" {
-		return true
-	}
-	return route.Public && hasEnvdDialer && isPortAllowed(route, target.Port)
+	return route.E2B || route.EnvdAccessToken != ""
 }
 
 func (p *Proxy) serveEnvd(w http.ResponseWriter, r *http.Request, route Route) {

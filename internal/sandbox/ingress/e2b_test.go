@@ -674,3 +674,89 @@ func TestE2B502ErrorResponsesAndHeaderValidation(t *testing.T) {
 		t.Fatalf("nil EnvdDialer body = %+v", errResp)
 	}
 }
+
+func TestNonE2BPublicRouteDoesNotHijackEnvdOrAcceptHeaders(t *testing.T) {
+	guestApp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("guest-app-49983"))
+	}))
+	defer guestApp.Close()
+
+	var (
+		envdCalls  atomic.Int32
+		guestCalls atomic.Int32
+	)
+	store := NewMemoryRouteStore()
+	if err := store.Register(Route{
+		SandboxID: "sb-bowl-pub",
+		Public:    true,
+		ExposedPorts: map[uint16]struct{}{
+			8080:             {},
+			EnvdExternalPort: {},
+		},
+	}); err != nil {
+		t.Fatalf("Register sb-bowl-pub: %v", err)
+	}
+	if err := store.Register(Route{
+		SandboxID:  "sb-bowl-priv",
+		Public:     false,
+		AuthSecret: testSecret(3),
+		ExposedPorts: map[uint16]struct{}{
+			8080:             {},
+			EnvdExternalPort: {},
+		},
+	}); err != nil {
+		t.Fatalf("Register sb-bowl-priv: %v", err)
+	}
+
+	proxy, err := NewProxy(ServerOptions{
+		SandboxDomain: testSandboxDomain,
+		Store:         store,
+		Dialer: GuestDialerFunc(func(ctx context.Context, sandboxID string, guestPort uint16) (net.Conn, error) {
+			guestCalls.Add(1)
+			var d net.Dialer
+			return d.DialContext(ctx, "tcp", guestApp.Listener.Addr().String())
+		}),
+		EnvdDialer: func(ctx context.Context, sandboxID string) (net.Conn, error) {
+			envdCalls.Add(1)
+			return nil, errors.New("envd must not be dialed for non-E2B route")
+		},
+		AllowInsecureHTTP: true,
+	})
+	if err != nil {
+		t.Fatalf("NewProxy: %v", err)
+	}
+	t.Cleanup(proxy.Close)
+
+	req := httptest.NewRequest(http.MethodGet, "http://49983-sb-bowl-pub."+testSandboxDomain+"/health", nil)
+	rec := httptest.NewRecorder()
+	proxy.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || rec.Body.String() != "guest-app-49983" {
+		t.Fatalf("non-E2B public route port 49983 got %d %q, want 200 guest-app-49983", rec.Code, rec.Body.String())
+	}
+	if envdCalls.Load() != 0 || guestCalls.Load() != 1 {
+		t.Fatalf("expected envdCalls=0 guestCalls=1, got envd=%d guest=%d", envdCalls.Load(), guestCalls.Load())
+	}
+
+	for _, tc := range []struct {
+		id   string
+		port string
+	}{
+		{"sb-bowl-pub", "8080"},
+		{"sb-bowl-pub", "49983"},
+		{"sb-bowl-priv", "8080"},
+		{"sb-bowl-priv", "49983"},
+	} {
+		hdrReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8080/health", nil)
+		hdrReq.Header.Set(HeaderE2BSandboxID, tc.id)
+		hdrReq.Header.Set(HeaderE2BSandboxPort, tc.port)
+		hdrRec := httptest.NewRecorder()
+		proxy.ServeHTTP(hdrRec, hdrReq)
+		if hdrRec.Code != http.StatusNotFound {
+			t.Fatalf("E2B headers for non-E2B route (%s:%s) status = %d, want 404", tc.id, tc.port, hdrRec.Code)
+		}
+	}
+	if envdCalls.Load() != 0 || guestCalls.Load() != 1 {
+		t.Fatalf("header requests must not dial non-E2B route: envd=%d guest=%d", envdCalls.Load(), guestCalls.Load())
+	}
+}

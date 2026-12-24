@@ -1,0 +1,52 @@
+name: Bug Report
+description: Report a bug, crash, or unexpected behavior in Bowl
+type: Bug
+labels:
+  - status/needs-triage
+body:
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: A concise description of the bug and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Reproduction steps
+      description: Minimal commands or steps to reproduce the issue.
+      placeholder: |
+        1. bowl sandbox create --id demo --image alpine:latest
+        2. bowl sandbox exec demo -- ...
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Affected area
+      options:
+        - Sandbox / Firecracker
+        - Volume / Object Store / Mount
+        - OCI Image
+        - Egress / Ingress / Secrets
+        - CLI / Daemon API
+        - Installer / Packaging
+        - Observability / Benchmarks
+        - Other
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Output of `bowl version`, OS, kernel version, and driver (`firecracker` or `mock`).
+      placeholder: |
+        - Bowl version:
+        - OS / Kernel (`uname -a`):
+        - Driver: firecracker / mock
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs / Error output
+      render: shell

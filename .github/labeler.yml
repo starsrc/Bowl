@@ -1,0 +1,50 @@
+area/sandbox:
+  - changed-files:
+      - any-glob-to-any-file:
+          - internal/sandbox/**
+          - cmd/bowl-agent/**
+
+area/volume:
+  - changed-files:
+      - any-glob-to-any-file:
+          - internal/volume/**
+          - internal/layer/**
+          - internal/objectstore/**
+          - internal/mount/**
+
+area/image:
+  - changed-files:
+      - any-glob-to-any-file:
+          - internal/oci/**
+
+area/network:
+  - changed-files:
+      - any-glob-to-any-file:
+          - internal/control/**
+
+area/cli:
+  - changed-files:
+      - any-glob-to-any-file:
+          - cmd/bowl/**
+          - cmd/bowld/**
+          - internal/config/**
+          - internal/version/**
+          - bowl.example.yaml
+          - openapi.yaml
+
+area/obs:
+  - changed-files:
+      - any-glob-to-any-file:
+          - internal/obs/**
+          - tests/benchmark/**
+
+area/install:
+  - changed-files:
+      - any-glob-to-any-file:
+          - install.sh
+          - .github/workflows/release.yml
+
+area/ci:
+  - changed-files:
+      - any-glob-to-any-file:
+          - .github/**

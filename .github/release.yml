@@ -1,0 +1,32 @@
+changelog:
+  exclude:
+    labels:
+      - skip-changelog
+    authors:
+      - dependabot
+  categories:
+    - title: Breaking Changes
+      labels:
+        - breaking-change
+    - title: Security
+      labels:
+        - security
+    - title: New Features
+      labels:
+        - kind/feature
+    - title: Bug Fixes
+      labels:
+        - kind/bug
+    - title: Performance
+      labels:
+        - kind/perf
+    - title: Documentation
+      labels:
+        - kind/docs
+    - title: Maintenance
+      labels:
+        - kind/chore
+        - dependencies
+    - title: Other Changes
+      labels:
+        - "*"

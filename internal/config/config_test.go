@@ -773,3 +773,104 @@ observability:
 		}
 	}
 }
+
+func TestE2BConfigDefaultsPrecedenceAndValidation(t *testing.T) {
+	def := Default()
+	if def.E2B.Enabled ||
+		def.E2B.DefaultTemplate != DefaultE2BDefaultTemplate ||
+		def.E2B.DefaultTimeoutSec != DefaultE2BDefaultTimeoutSec ||
+		def.E2B.MaxTimeoutSec != DefaultE2BMaxTimeoutSec ||
+		def.E2B.EnvdVersion != DefaultE2BEnvdVersion {
+		t.Fatalf("unexpected E2B defaults: %+v", def.E2B)
+	}
+	if err := def.E2B.Validate(); err != nil {
+		t.Fatalf("default disabled E2B config should validate: %v", err)
+	}
+
+	dir := t.TempDir()
+	yamlPath := writeYAML(t, dir, "bowl.yaml", `
+e2b:
+  enabled: true
+  api_keys:
+    - "yaml-key-1"
+    - "yaml-key-2"
+  default_template: "python"
+  templates:
+    base: "ghcr.io/bowl/base:latest"
+    python: "python:3.12-slim"
+  default_timeout_sec: 600
+  max_timeout_sec: 7200
+  envd_version: "0.5.7"
+`)
+
+	resYAML, err := Load(LoadOptions{
+		ConfigPath:    yamlPath,
+		ConfigPathSet: true,
+		LookupEnv:     emptyLookup,
+	})
+	if err != nil {
+		t.Fatalf("Load E2B YAML: %v", err)
+	}
+	if !resYAML.Config.E2B.Enabled ||
+		!reflect.DeepEqual(resYAML.Config.E2B.APIKeys, []string{"yaml-key-1", "yaml-key-2"}) ||
+		resYAML.Config.E2B.DefaultTemplate != "python" ||
+		resYAML.Config.E2B.Templates["base"] != "ghcr.io/bowl/base:latest" ||
+		resYAML.Config.E2B.Templates["python"] != "python:3.12-slim" ||
+		resYAML.Config.E2B.DefaultTimeoutSec != 600 ||
+		resYAML.Config.E2B.MaxTimeoutSec != 7200 ||
+		resYAML.Config.E2B.EnvdVersion != "0.5.7" {
+		t.Fatalf("unexpected YAML E2B config: %+v", resYAML.Config.E2B)
+	}
+
+	resEnv, err := Load(LoadOptions{
+		ConfigPath:    yamlPath,
+		ConfigPathSet: true,
+		LookupEnv: mapLookup(map[string]string{
+			"BOWL_E2B_ENABLED":             "false",
+			"BOWL_E2B_API_KEYS":            "env-key-1, env-key-2",
+			"BOWL_E2B_DEFAULT_TEMPLATE":    "base",
+			"BOWL_E2B_DEFAULT_TIMEOUT_SEC": "120",
+			"BOWL_E2B_MAX_TIMEOUT_SEC":     "3600",
+			"BOWL_E2B_ENVD_VERSION":        "0.6.2",
+		}),
+	})
+	if err != nil {
+		t.Fatalf("Load E2B Env: %v", err)
+	}
+	if resEnv.Config.E2B.Enabled ||
+		!reflect.DeepEqual(resEnv.Config.E2B.APIKeys, []string{"env-key-1", "env-key-2"}) ||
+		resEnv.Config.E2B.DefaultTemplate != "base" ||
+		resEnv.Config.E2B.DefaultTimeoutSec != 120 ||
+		resEnv.Config.E2B.MaxTimeoutSec != 3600 ||
+		resEnv.Config.E2B.EnvdVersion != "0.6.2" {
+		t.Fatalf("unexpected Env E2B config: %+v", resEnv.Config.E2B)
+	}
+
+	invalidConfigs := []E2BConfig{
+		{Enabled: true, DefaultTimeoutSec: 300, MaxTimeoutSec: 600, EnvdVersion: "0.5.7"},
+		{Enabled: true, APIKeys: []string{"  "}, DefaultTimeoutSec: 300, MaxTimeoutSec: 600, EnvdVersion: "0.5.7"},
+		{Enabled: true, APIKeys: []string{"k"}, DefaultTimeoutSec: 0, MaxTimeoutSec: 600, EnvdVersion: "0.5.7"},
+		{Enabled: true, APIKeys: []string{"k"}, DefaultTimeoutSec: 600, MaxTimeoutSec: 300, EnvdVersion: "0.5.7"},
+		{Enabled: true, APIKeys: []string{"k"}, DefaultTimeoutSec: 300, MaxTimeoutSec: 600, EnvdVersion: ""},
+		{Enabled: true, APIKeys: []string{"k"}, DefaultTimeoutSec: 300, MaxTimeoutSec: 600, EnvdVersion: "0.0.9"},
+		{Enabled: true, APIKeys: []string{"k"}, DefaultTimeoutSec: 300, MaxTimeoutSec: 600, EnvdVersion: "invalid"},
+		{Enabled: false, DefaultTimeoutSec: -1, MaxTimeoutSec: 600},
+		{Enabled: false, DefaultTimeoutSec: 300, MaxTimeoutSec: -1},
+	}
+	for i, c := range invalidConfigs {
+		if err := c.Validate(); err == nil {
+			t.Fatalf("invalidConfigs[%d] (%+v) expected validation error", i, c)
+		}
+	}
+
+	validConfigs := []E2BConfig{
+		{Enabled: true, APIKeys: []string{"k"}, DefaultTimeoutSec: 300, MaxTimeoutSec: 300, EnvdVersion: "0.1.0"},
+		{Enabled: true, APIKeys: []string{"k"}, DefaultTimeoutSec: 300, MaxTimeoutSec: 86400, EnvdVersion: "0.5.7"},
+		{Enabled: true, APIKeys: []string{"k"}, DefaultTimeoutSec: 300, MaxTimeoutSec: 86400, EnvdVersion: "1.0.0-rc1"},
+	}
+	for i, c := range validConfigs {
+		if err := c.Validate(); err != nil {
+			t.Fatalf("validConfigs[%d] (%+v) unexpected error: %v", i, c, err)
+		}
+	}
+}

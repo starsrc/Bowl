@@ -54,8 +54,8 @@ func TestMigrateIdempotentAndConcurrent(t *testing.T) {
 	if err := pool.QueryRow(context.Background(), `SELECT COUNT(*) FROM sandbox.schema_migrations`).Scan(&count); err != nil {
 		t.Fatalf("count schema_migrations: %v", err)
 	}
-	if count != 1 {
-		t.Fatalf("schema_migrations count = %d, want 1", count)
+	if count != 2 {
+		t.Fatalf("schema_migrations count = %d, want 2", count)
 	}
 }
 
@@ -145,5 +145,49 @@ func TestSandboxMetadataQueries(t *testing.T) {
 	deleted, err := q.DeleteSandbox(ctx, "sb-1")
 	if err != nil || deleted != 1 {
 		t.Fatalf("DeleteSandbox = (%d, %v), want (1, nil)", deleted, err)
+	}
+
+	e2bRow, err := q.UpsertE2BSandbox(ctx, sqlcgen.UpsertE2BSandboxParams{
+		SandboxID:          "sb-2",
+		TemplateID:         "base",
+		Alias:              "base",
+		Metadata:           []byte(`{"env":"test"}`),
+		EnvdAccessToken:    "tok-envd",
+		TrafficAccessToken: "tok-traffic",
+		AllowPublicTraffic: false,
+		ExpiresAtNs:        500,
+		EphemeralVolumeID:  "vol-2",
+		CreatedAtNs:        200,
+	})
+	if err != nil || e2bRow.SandboxID != "sb-2" || e2bRow.TemplateID != "base" {
+		t.Fatalf("UpsertE2BSandbox = (%+v, %v)", e2bRow, err)
+	}
+
+	gotE2B, err := q.GetE2BSandbox(ctx, "sb-2")
+	if err != nil || gotE2B.SandboxID != "sb-2" || gotE2B.EnvdAccessToken != "tok-envd" || gotE2B.AllowPublicTraffic {
+		t.Fatalf("GetE2BSandbox = (%+v, %v)", gotE2B, err)
+	}
+
+	listedE2B, err := q.ListE2BSandboxes(ctx)
+	if err != nil || len(listedE2B) != 1 || listedE2B[0].SandboxID != "sb-2" {
+		t.Fatalf("ListE2BSandboxes = (%+v, %v)", listedE2B, err)
+	}
+
+	expUpdated, err := q.UpdateE2BSandboxExpiry(ctx, sqlcgen.UpdateE2BSandboxExpiryParams{
+		SandboxID:   "sb-2",
+		ExpiresAtNs: 400,
+	})
+	if err != nil || expUpdated != 1 {
+		t.Fatalf("UpdateE2BSandboxExpiry = (%d, %v), want (1, nil)", expUpdated, err)
+	}
+
+	expired, err := q.ListExpiredE2BSandboxes(ctx, 450)
+	if err != nil || len(expired) != 1 || expired[0].SandboxID != "sb-2" {
+		t.Fatalf("ListExpiredE2BSandboxes = (%+v, %v)", expired, err)
+	}
+
+	delE2B, err := q.DeleteE2BSandbox(ctx, "sb-2")
+	if err != nil || delE2B != 1 {
+		t.Fatalf("DeleteE2BSandbox = (%d, %v), want (1, nil)", delE2B, err)
 	}
 }

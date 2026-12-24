@@ -39,6 +39,7 @@ const (
 	kindInt
 	kindInt64
 	kindDuration
+	kindStringSlice
 )
 
 type envBinding struct {
@@ -146,6 +147,13 @@ var envBindings = []envBinding{
 	{key: "client.socket", envNames: []string{"BOWL_SOCKET", "BOWL_CLIENT_SOCKET"}, kind: kindString},
 	{key: "client.json", envNames: []string{"BOWL_JSON", "BOWL_CLIENT_JSON"}, kind: kindBool},
 	{key: "client.quiet", envNames: []string{"BOWL_QUIET", "BOWL_CLIENT_QUIET"}, kind: kindBool},
+
+	{key: "e2b.enabled", envNames: []string{"BOWL_E2B_ENABLED"}, kind: kindBool},
+	{key: "e2b.api_keys", envNames: []string{"BOWL_E2B_API_KEYS"}, kind: kindStringSlice},
+	{key: "e2b.default_template", envNames: []string{"BOWL_E2B_DEFAULT_TEMPLATE"}, kind: kindString},
+	{key: "e2b.default_timeout_sec", envNames: []string{"BOWL_E2B_DEFAULT_TIMEOUT_SEC"}, kind: kindInt},
+	{key: "e2b.max_timeout_sec", envNames: []string{"BOWL_E2B_MAX_TIMEOUT_SEC"}, kind: kindInt},
+	{key: "e2b.envd_version", envNames: []string{"BOWL_E2B_ENVD_VERSION"}, kind: kindString},
 }
 
 func DefaultSearchPaths(lookupEnv func(string) (string, bool)) []string {
@@ -437,6 +445,14 @@ func setDefaults(v *viper.Viper, d Config) {
 	v.SetDefault("client.socket", d.Client.Socket)
 	v.SetDefault("client.json", d.Client.JSON)
 	v.SetDefault("client.quiet", d.Client.Quiet)
+
+	v.SetDefault("e2b.enabled", d.E2B.Enabled)
+	v.SetDefault("e2b.api_keys", d.E2B.APIKeys)
+	v.SetDefault("e2b.default_template", d.E2B.DefaultTemplate)
+	v.SetDefault("e2b.templates", d.E2B.Templates)
+	v.SetDefault("e2b.default_timeout_sec", d.E2B.DefaultTimeoutSec)
+	v.SetDefault("e2b.max_timeout_sec", d.E2B.MaxTimeoutSec)
+	v.SetDefault("e2b.envd_version", d.E2B.EnvdVersion)
 }
 
 func buildEnvOverlayMap(lookup func(string) (string, bool)) (map[string]any, error) {
@@ -465,6 +481,20 @@ func lookupTypedEnv(lookup func(string) (string, bool), b envBinding) (any, bool
 		}
 		if b.kind == kindString {
 			return raw, true, nil
+		}
+		if b.kind == kindStringSlice {
+			trimmed := strings.TrimSpace(raw)
+			if trimmed == "" {
+				return []string{}, true, nil
+			}
+			parts := strings.Split(trimmed, ",")
+			out := make([]string, 0, len(parts))
+			for _, p := range parts {
+				if tp := strings.TrimSpace(p); tp != "" {
+					out = append(out, tp)
+				}
+			}
+			return out, true, nil
 		}
 		trimmed := strings.TrimSpace(raw)
 		if trimmed == "" {

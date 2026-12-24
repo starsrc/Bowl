@@ -967,3 +967,61 @@ func TestRunMainVersionFlag(t *testing.T) {
 		t.Fatalf("unexpected --version stdout: %q", stdout.String())
 	}
 }
+
+func TestParseConfigE2BFlagsEnvAndValidation(t *testing.T) {
+	emptyEnv := func(string) (string, bool) { return "", false }
+
+	cfg, err := parseConfig([]string{
+		"--e2b-enabled",
+		"--e2b-api-keys", "key-a,key-b",
+		"--e2b-default-template", "py",
+		"--e2b-default-timeout-sec", "180",
+		"--e2b-max-timeout-sec", "1800",
+		"--e2b-envd-version", "0.5.7",
+	}, emptyEnv)
+	if err != nil {
+		t.Fatalf("parseConfig E2B flags: %v", err)
+	}
+	if !cfg.E2B.Enabled ||
+		len(cfg.E2B.APIKeys) != 2 ||
+		cfg.E2B.APIKeys[0] != "key-a" ||
+		cfg.E2B.APIKeys[1] != "key-b" ||
+		cfg.E2B.DefaultTemplate != "py" ||
+		cfg.E2B.DefaultTimeoutSec != 180 ||
+		cfg.E2B.MaxTimeoutSec != 1800 ||
+		cfg.E2B.EnvdVersion != "0.5.7" {
+		t.Fatalf("unexpected E2B config from flags: %+v", cfg.E2B)
+	}
+
+	env := map[string]string{
+		"BOWL_E2B_ENABLED":             "true",
+		"BOWL_E2B_API_KEYS":            "env-k1, env-k2",
+		"BOWL_E2B_DEFAULT_TEMPLATE":    "base",
+		"BOWL_E2B_DEFAULT_TIMEOUT_SEC": "240",
+		"BOWL_E2B_MAX_TIMEOUT_SEC":     "3600",
+		"BOWL_E2B_ENVD_VERSION":        "0.6.0",
+	}
+	cfgEnv, err := parseConfig(nil, func(k string) (string, bool) {
+		v, ok := env[k]
+		return v, ok
+	})
+	if err != nil {
+		t.Fatalf("parseConfig E2B env: %v", err)
+	}
+	if !cfgEnv.E2B.Enabled || len(cfgEnv.E2B.APIKeys) != 2 || cfgEnv.E2B.DefaultTimeoutSec != 240 || cfgEnv.E2B.MaxTimeoutSec != 3600 || cfgEnv.E2B.EnvdVersion != "0.6.0" {
+		t.Fatalf("unexpected E2B config from env: %+v", cfgEnv.E2B)
+	}
+
+	invalidCases := [][]string{
+		{"--e2b-enabled"},
+		{"--e2b-enabled", "--e2b-api-keys", "k", "--e2b-default-timeout-sec", "0"},
+		{"--e2b-enabled", "--e2b-api-keys", "k", "--e2b-default-timeout-sec", "600", "--e2b-max-timeout-sec", "300"},
+		{"--e2b-enabled", "--e2b-api-keys", "k", "--e2b-envd-version", "0.0.1"},
+		{"--e2b-default-timeout-sec", "-1"},
+	}
+	for _, args := range invalidCases {
+		if _, err := parseConfig(args, emptyEnv); err == nil {
+			t.Fatalf("expected validation error for E2B args %v", args)
+		}
+	}
+}

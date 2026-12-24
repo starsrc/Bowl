@@ -97,6 +97,33 @@ func TestEphemeralCACertExpiryAndSNIPinning(t *testing.T) {
 		t.Fatalf("expected expired-headroom cert to be re-minted")
 	}
 
+	clockMu.Lock()
+	now = now.Add(36 * time.Hour)
+	verifyTime := now
+	clockMu.Unlock()
+	longLived, err := ca.CertForHost("api.example.com")
+	if err != nil {
+		t.Fatalf("CertForHost at +47h05m: %v", err)
+	}
+	if longLived == refreshed {
+		t.Fatalf("expected leaf cert to be re-minted after 36h")
+	}
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM(ca.CertPEM()) {
+		t.Fatalf("failed to parse CA PEM")
+	}
+	longLivedLeaf, err := x509.ParseCertificate(longLived.Certificate[0])
+	if err != nil {
+		t.Fatalf("ParseCertificate longLived: %v", err)
+	}
+	if _, err := longLivedLeaf.Verify(x509.VerifyOptions{
+		DNSName:     "api.example.com",
+		Roots:       pool,
+		CurrentTime: verifyTime,
+	}); err != nil {
+		t.Fatalf("leaf verify failed after >24h: %v", err)
+	}
+
 	tlsCfg := ca.TLSConfigForHost("api.example.com")
 	if len(tlsCfg.NextProtos) != 1 || tlsCfg.NextProtos[0] != "http/1.1" {
 		t.Fatalf("NextProtos = %v, want [http/1.1]", tlsCfg.NextProtos)

@@ -20,6 +20,7 @@ import (
 
 const (
 	maxCachedLeafCerts     = 256
+	rootCAValidity         = 365 * 24 * time.Hour
 	leafCertValidity       = 12 * time.Hour
 	leafCertExpiryHeadroom = time.Hour
 )
@@ -62,7 +63,7 @@ func NewEphemeralCA() (*EphemeralCA, error) {
 			Organization: []string{"Bowl"},
 		},
 		NotBefore:             now.Add(-5 * time.Minute),
-		NotAfter:              now.Add(24 * time.Hour),
+		NotAfter:              now.Add(rootCAValidity),
 		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
 		BasicConstraintsValid: true,
 		IsCA:                  true,

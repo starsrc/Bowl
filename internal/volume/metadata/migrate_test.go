@@ -58,8 +58,8 @@ func TestMigrateIdempotentAndConcurrent(t *testing.T) {
 	if err := pool.QueryRow(context.Background(), `SELECT COUNT(*) FROM volume.schema_migrations`).Scan(&count); err != nil {
 		t.Fatalf("count schema_migrations: %v", err)
 	}
-	if count != 5 {
-		t.Fatalf("schema_migrations count = %d, want 5", count)
+	if count != 6 {
+		t.Fatalf("schema_migrations count = %d, want 6", count)
 	}
 }
 
@@ -185,63 +185,22 @@ func TestQueriesAndDeleteUnreachableCommits(t *testing.T) {
 
 	if _, err := q.InsertBranch(ctx, sqlcgen.InsertBranchParams{
 		VolumeID: "vol-1", Name: "main", CommitID: "m1", CreatedAtNs: 10, UpdatedAtNs: 10,
-		UpperLayerID: "upper-vol1-main", UpperBytes: 4, UpperFiles: 1, UpperDirty: false,
 	}); err != nil {
 		t.Fatalf("InsertBranch main: %v", err)
 	}
 	if _, err := q.InsertBranch(ctx, sqlcgen.InsertBranchParams{
 		VolumeID: "vol-1", Name: "feature", CommitID: "f2", CreatedAtNs: 11, UpdatedAtNs: 11,
-		UpperLayerID: "upper-vol1-feature", UpperBytes: 5, UpperFiles: 1, UpperDirty: false,
 	}); err != nil {
 		t.Fatalf("InsertBranch feature: %v", err)
 	}
 	if _, err := q.InsertBranch(ctx, sqlcgen.InsertBranchParams{
 		VolumeID: "vol-2", Name: "main", CommitID: "v2-c0", CreatedAtNs: 12, UpdatedAtNs: 12,
-		UpperLayerID: "upper-vol2-main", UpperBytes: 1, UpperFiles: 1, UpperDirty: false,
 	}); err != nil {
 		t.Fatalf("InsertBranch vol-2 main: %v", err)
 	}
-
-	if _, err := q.InsertBranch(ctx, sqlcgen.InsertBranchParams{
-		VolumeID: "vol-2", Name: "dup-upper", CommitID: "v2-c0", CreatedAtNs: 12, UpdatedAtNs: 12,
-		UpperLayerID: "upper-vol1-main",
-	}); err == nil {
-		t.Fatalf("expected unique violation on duplicate upper_layer_id")
-	} else {
-		var pgErr *pgconn.PgError
-		if !errors.As(err, &pgErr) || pgErr.Code != "23505" {
-			t.Fatalf("duplicate upper_layer_id err = %v, want 23505", err)
-		}
-	}
-
-	n, err = q.UpdateBranchUpperUsage(ctx, sqlcgen.UpdateBranchUpperUsageParams{
-		VolumeID: "vol-1", Name: "main", UpperLayerID: "wrong-upper",
-		UpperBytes: 99, UpperFiles: 9, UpperDirty: true, UpdatedAtNs: 14,
-	})
-	if err != nil || n != 0 {
-		t.Fatalf("UpdateBranchUpperUsage(mismatch) = (%d, %v), want (0, nil)", n, err)
-	}
-	n, err = q.UpdateBranchUpperUsage(ctx, sqlcgen.UpdateBranchUpperUsageParams{
-		VolumeID: "vol-1", Name: "main", UpperLayerID: "upper-vol1-main",
-		UpperBytes: 42, UpperFiles: 3, UpperDirty: true, UpdatedAtNs: 15,
-	})
-	if err != nil || n != 1 {
-		t.Fatalf("UpdateBranchUpperUsage(match) = (%d, %v), want (1, nil)", n, err)
-	}
 	gotMainBranch, err := q.GetBranch(ctx, sqlcgen.GetBranchParams{VolumeID: "vol-1", Name: "main"})
-	if err != nil || gotMainBranch.UpperBytes != 42 || gotMainBranch.UpperFiles != 3 || !gotMainBranch.UpperDirty {
-		t.Fatalf("GetBranch(main) after UpdateBranchUpperUsage = (%+v, %v)", gotMainBranch, err)
-	}
-	swapped, err := q.SwapBranchUpper(ctx, sqlcgen.SwapBranchUpperParams{
-		VolumeID: "vol-1", Name: "main", UpperLayerID: "upper-vol1-main-2",
-		UpperBytes: 4, UpperFiles: 1, UpperDirty: false, UpdatedAtNs: 16,
-	})
-	if err != nil || swapped.UpperLayerID != "upper-vol1-main-2" || swapped.UpperDirty {
-		t.Fatalf("SwapBranchUpper = (%+v, %v)", swapped, err)
-	}
-	uppers, err := q.ListVolumeBranchUppersForReclaim(ctx, "vol-1")
-	if err != nil || !slices.Equal(uppers, []string{"upper-vol1-feature", "upper-vol1-main-2"}) {
-		t.Fatalf("ListVolumeBranchUppersForReclaim(vol-1) = (%v, %v)", uppers, err)
+	if err != nil || gotMainBranch.CommitID != "m1" {
+		t.Fatalf("GetBranch(main) = (%+v, %v)", gotMainBranch, err)
 	}
 	if _, err := q.InsertTag(ctx, sqlcgen.InsertTagParams{
 		VolumeID: "vol-1", Name: "v1", CommitID: "t1", Message: "release 1", CreatedAtNs: 13,
@@ -256,12 +215,11 @@ func TestQueriesAndDeleteUnreachableCommits(t *testing.T) {
 		Mode:          "rw",
 		HolderKind:    "sandbox",
 		HolderID:      "sb-1",
-		Subpath:       "/",
 		CreatedAtNs:   100,
 		HeartbeatAtNs: 100,
 		ExpiresAtNs:   500,
 	})
-	if err != nil || mRW.ID != "mnt-rw-1" || mRW.Subpath != "/" {
+	if err != nil || mRW.ID != "mnt-rw-1" {
 		t.Fatalf("InsertMount rw = (%+v, %v)", mRW, err)
 	}
 	if _, err := q.InsertMount(ctx, sqlcgen.InsertMountParams{
@@ -271,7 +229,6 @@ func TestQueriesAndDeleteUnreachableCommits(t *testing.T) {
 		Mode:          "rw",
 		HolderKind:    "sandbox",
 		HolderID:      "sb-2",
-		Subpath:       "/",
 		CreatedAtNs:   101,
 		HeartbeatAtNs: 101,
 		ExpiresAtNs:   500,
@@ -284,13 +241,30 @@ func TestQueriesAndDeleteUnreachableCommits(t *testing.T) {
 		}
 	}
 	if _, err := q.InsertMount(ctx, sqlcgen.InsertMountParams{
-		ID:            "mnt-ro-1",
+		ID:            "mnt-fuse-rejected",
 		VolumeID:      "vol-1",
 		Branch:        "main",
 		Mode:          "ro",
 		HolderKind:    "fuse",
 		HolderID:      "fuse-1",
-		Subpath:       "/app",
+		CreatedAtNs:   102,
+		HeartbeatAtNs: 102,
+		ExpiresAtNs:   200,
+	}); err == nil {
+		t.Fatalf("expected check constraint violation on fuse holder_kind")
+	} else {
+		var pgErr *pgconn.PgError
+		if !errors.As(err, &pgErr) || pgErr.Code != "23514" {
+			t.Fatalf("fuse holder_kind err = %v, want 23514", err)
+		}
+	}
+	if _, err := q.InsertMount(ctx, sqlcgen.InsertMountParams{
+		ID:            "mnt-ro-1",
+		VolumeID:      "vol-1",
+		Branch:        "main",
+		Mode:          "ro",
+		HolderKind:    "sandbox",
+		HolderID:      "sb-ro-1",
 		CreatedAtNs:   102,
 		HeartbeatAtNs: 102,
 		ExpiresAtNs:   200,
@@ -299,30 +273,12 @@ func TestQueriesAndDeleteUnreachableCommits(t *testing.T) {
 	}
 
 	gotMount, err := q.GetMount(ctx, "mnt-rw-1")
-	if err != nil || gotMount.HolderID != "sb-1" || gotMount.Subpath != "/" {
+	if err != nil || gotMount.HolderID != "sb-1" {
 		t.Fatalf("GetMount = (%+v, %v)", gotMount, err)
 	}
 	gotRO, err := q.GetMount(ctx, "mnt-ro-1")
-	if err != nil || gotRO.Subpath != "/app" {
+	if err != nil || gotRO.HolderID != "sb-ro-1" {
 		t.Fatalf("GetMount ro = (%+v, %v)", gotRO, err)
-	}
-	otherKindCount, err := q.CountActiveBranchMountsOtherKind(ctx, sqlcgen.CountActiveBranchMountsOtherKindParams{
-		VolumeID:    "vol-1",
-		Branch:      "main",
-		HolderKind:  "fuse",
-		ExpiresAtNs: 150,
-	})
-	if err != nil || otherKindCount != 1 {
-		t.Fatalf("CountActiveBranchMountsOtherKind(fuse) = (%d, %v), want (1, nil)", otherKindCount, err)
-	}
-	otherKindCountAfterExp, err := q.CountActiveBranchMountsOtherKind(ctx, sqlcgen.CountActiveBranchMountsOtherKindParams{
-		VolumeID:    "vol-1",
-		Branch:      "main",
-		HolderKind:  "sandbox",
-		ExpiresAtNs: 250,
-	})
-	if err != nil || otherKindCountAfterExp != 0 {
-		t.Fatalf("CountActiveBranchMountsOtherKind(sandbox after ro exp) = (%d, %v), want (0, nil)", otherKindCountAfterExp, err)
 	}
 	hbMount, err := q.HeartbeatMount(ctx, sqlcgen.HeartbeatMountParams{
 		ID:            "mnt-rw-1",
@@ -422,16 +378,12 @@ func TestQueriesAndDeleteUnreachableCommits(t *testing.T) {
 	}
 
 	updatedBranch, err := q.UpdateBranchHead(ctx, sqlcgen.UpdateBranchHeadParams{
-		VolumeID:     "vol-1",
-		Name:         "main",
-		CommitID:     "c0",
-		UpperLayerID: "upper-vol1-main-3",
-		UpperBytes:   1,
-		UpperFiles:   1,
-		UpperDirty:   false,
-		UpdatedAtNs:  20,
+		VolumeID:    "vol-1",
+		Name:        "main",
+		CommitID:    "c0",
+		UpdatedAtNs: 20,
 	})
-	if err != nil || updatedBranch.CommitID != "c0" || updatedBranch.UpperLayerID != "upper-vol1-main-3" {
+	if err != nil || updatedBranch.CommitID != "c0" {
 		t.Fatalf("UpdateBranchHead = (%+v, %v)", updatedBranch, err)
 	}
 	reclaimed, err = q.DeleteUnreachableCommits(ctx, "vol-1")

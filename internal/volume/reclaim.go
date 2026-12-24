@@ -41,17 +41,6 @@ func reclaimTargetsFromDeletedCommits(rows []sqlcgen.DeleteUnreachableCommitsRow
 	return out
 }
 
-func reclaimTargetsFromLayerIDs(layerIDs []string) []ReclaimTarget {
-	out := make([]ReclaimTarget, 0, len(layerIDs))
-	for _, id := range layerIDs {
-		if id == "" {
-			continue
-		}
-		out = append(out, ReclaimTarget{LayerID: layer.LayerID(id)})
-	}
-	return out
-}
-
 func (s *pgStore) enqueueBuildCacheTx(
 	ctx context.Context,
 	tx pgx.Tx,

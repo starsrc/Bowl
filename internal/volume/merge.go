@@ -79,10 +79,6 @@ func (s *pgStore) Merge(ctx context.Context, volID VolumeID, targetBranch, sourc
 	}
 
 	if isAncestorForScope(commits, ours.ID, theirs.ID, "/") && !opts.NoFastForward {
-		newUpper, err := s.layers.Clone(ctx, theirs.LayerID)
-		if err != nil {
-			return MergeResult{}, mapLayerErr(err)
-		}
 		err = s.withWriteTx(ctx, func(tx pgx.Tx, q *sqlcgen.Queries) error {
 			if _, err := q.GetVolumeForUpdate(ctx, string(volID)); err != nil {
 				if errors.Is(err, pgx.ErrNoRows) {
@@ -100,32 +96,18 @@ func (s *pgStore) Merge(ctx context.Context, volID VolumeID, targetBranch, sourc
 				}
 				return err
 			}
-			if branchRow.UpperDirty {
-				return ErrUpperDirty
-			}
 			if branchRow.CommitID != string(ours.ID) {
 				return fmt.Errorf("%w: branch %q head is %s, expected %s", ErrConflict, targetBranch, branchRow.CommitID, ours.ID)
 			}
-			oldCleanUpperID := layer.LayerID(branchRow.UpperLayerID)
-			if _, err = q.UpdateBranchHead(ctx, sqlcgen.UpdateBranchHeadParams{
-				VolumeID:     string(volID),
-				Name:         targetBranch,
-				CommitID:     string(theirs.ID),
-				UpperLayerID: string(newUpper.ID),
-				UpperBytes:   theirs.Usage.Bytes,
-				UpperFiles:   theirs.Usage.Files,
-				UpperDirty:   false,
-				UpdatedAtNs:  s.nowNS(),
-			}); err != nil {
-				return err
-			}
-			if oldCleanUpperID != "" {
-				return s.scheduleReclaimTx(ctx, tx, []ReclaimTarget{{LayerID: oldCleanUpperID}})
-			}
-			return nil
+			_, err = q.UpdateBranchHead(ctx, sqlcgen.UpdateBranchHeadParams{
+				VolumeID:    string(volID),
+				Name:        targetBranch,
+				CommitID:    string(theirs.ID),
+				UpdatedAtNs: s.nowNS(),
+			})
+			return err
 		})
 		if err != nil {
-			s.cleanupLayerNowOrReclaim(newUpper.ID)
 			return MergeResult{}, err
 		}
 		return MergeResult{Commit: theirs, FastForward: true}, nil
@@ -222,9 +204,6 @@ func (s *pgStore) loadMergeState(
 				return ErrNotFound
 			}
 			return err
-		}
-		if branchRow.UpperDirty {
-			return ErrUpperDirty
 		}
 		oursRow, err = q.GetCommit(ctx, sqlcgen.GetCommitParams{
 			VolumeID: string(volID),
@@ -528,7 +507,9 @@ func (s *pgStore) threeWayMerge(
 		return MergeResult{}, err
 	}
 	defer func() {
-		_ = upper.Close(context.Background())
+		if closeErr := upper.Close(context.Background()); closeErr != nil {
+			s.enqueueStandaloneReclaim(upper.LayerID())
+		}
 	}()
 
 	deletes := make([]string, 0, len(deleteSet))
@@ -563,7 +544,7 @@ func (s *pgStore) threeWayMerge(
 		}
 	}
 
-	commit, err := s.commitMergedLayer(ctx, vol.ID, targetBranch, upper, ours.ID, theirs.ID, mergedSubpath, opts.Message, opts.Author)
+	commit, err := s.commitTempLayer(ctx, vol.ID, targetBranch, upper, ours.ID, theirs.ID, mergedSubpath, opts.Message, opts.Author)
 	if err != nil {
 		return MergeResult{}, err
 	}

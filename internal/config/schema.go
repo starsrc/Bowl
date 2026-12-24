@@ -51,7 +51,6 @@ const (
 	DefaultLogLevel  = "info"
 	DefaultLogFormat = "json"
 
-	DefaultSlowFUSEThreshold            = 100 * time.Millisecond
 	DefaultSlowBlockThreshold           = 100 * time.Millisecond
 	DefaultFlightRecorderMinAge         = 10 * time.Second
 	DefaultFlightRecorderMaxBytes int64 = 10 << 20
@@ -203,7 +202,6 @@ type LoggingConfig struct {
 
 type ObservabilityConfig struct {
 	AdminAddr              string        `mapstructure:"admin_addr"`
-	SlowFUSEThreshold      time.Duration `mapstructure:"slow_fuse_threshold"`
 	SlowBlockThreshold     time.Duration `mapstructure:"slow_block_threshold"`
 	FlightRecorderEnabled  bool          `mapstructure:"flight_recorder_enabled"`
 	FlightRecorderMinAge   time.Duration `mapstructure:"flight_recorder_min_age"`
@@ -356,7 +354,6 @@ func Default() Config {
 			Format: DefaultLogFormat,
 		},
 		Observability: ObservabilityConfig{
-			SlowFUSEThreshold:      DefaultSlowFUSEThreshold,
 			SlowBlockThreshold:     DefaultSlowBlockThreshold,
 			FlightRecorderMinAge:   DefaultFlightRecorderMinAge,
 			FlightRecorderMaxBytes: DefaultFlightRecorderMaxBytes,

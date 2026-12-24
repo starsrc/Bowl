@@ -255,23 +255,9 @@ func (s *pgStore) ReadExtentBatch(ctx context.Context, reqs []layer.ExtentReadRe
 	return results, mapLayerErr(err)
 }
 
-func (s *pgStore) Upper(ctx context.Context, volID VolumeID, branch string) (*Upper, error) {
-	if ctx == nil {
-		return nil, ErrNilContext
-	}
-	if err := ValidateVolumeID(volID); err != nil {
-		return nil, err
-	}
-	if err := ValidateRefName(branch); err != nil {
-		return nil, err
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-
+func (s *pgStore) loadBranchHead(ctx context.Context, volID VolumeID, branch string) (Volume, Commit, error) {
 	var (
 		volRow    sqlcgen.VolumeVolume
-		branchRow sqlcgen.VolumeBranch
 		commitRow sqlcgen.VolumeCommit
 	)
 	err := s.withReadTx(ctx, func(q *sqlcgen.Queries) error {
@@ -283,7 +269,7 @@ func (s *pgStore) Upper(ctx context.Context, volID VolumeID, branch string) (*Up
 			}
 			return err
 		}
-		branchRow, err = q.GetBranch(ctx, sqlcgen.GetBranchParams{
+		branchRow, err := q.GetBranch(ctx, sqlcgen.GetBranchParams{
 			VolumeID: string(volID),
 			Name:     branch,
 		})
@@ -306,22 +292,9 @@ func (s *pgStore) Upper(ctx context.Context, volID VolumeID, branch string) (*Up
 		return nil
 	})
 	if err != nil {
-		return nil, err
+		return Volume{}, Commit{}, err
 	}
-
-	return &Upper{
-		store:        s,
-		layers:       s.layers,
-		volID:        volID,
-		branch:       branch,
-		baseCommitID: CommitID(branchRow.CommitID),
-		baseLayerID:  layer.LayerID(commitRow.LayerID),
-		layerID:      layer.LayerID(branchRow.UpperLayerID),
-		quota:        Quota{MaxBytes: volRow.MaxBytes, MaxFiles: volRow.MaxFiles},
-		usedBytes:    branchRow.UpperBytes,
-		usedFiles:    branchRow.UpperFiles,
-		dirty:        branchRow.UpperDirty,
-	}, nil
+	return volumeRowToVolume(volRow), commitRowToCommit(commitRow), nil
 }
 
 func (s *pgStore) openTempUpperFromCommit(ctx context.Context, vol Volume, base Commit) (*Upper, error) {
@@ -336,198 +309,12 @@ func (s *pgStore) openTempUpperFromCommit(ctx context.Context, vol Volume, base 
 		baseLayerID:  base.LayerID,
 		layerID:      cloned.ID,
 		quota:        vol.Quota,
-		ephemeral:    true,
 		usedBytes:    base.Usage.Bytes,
 		usedFiles:    base.Usage.Files,
 	}, nil
 }
 
-func (s *pgStore) Commit(ctx context.Context, volID VolumeID, branch string, opts CommitOptions) (Commit, error) {
-	if ctx == nil {
-		return Commit{}, ErrNilContext
-	}
-	if err := ValidateVolumeID(volID); err != nil {
-		return Commit{}, err
-	}
-	if err := ValidateRefName(branch); err != nil {
-		return Commit{}, err
-	}
-	if opts.ExpectedParent != "" {
-		if err := ValidateCommitID(opts.ExpectedParent); err != nil {
-			return Commit{}, err
-		}
-	}
-	if err := ctx.Err(); err != nil {
-		return Commit{}, err
-	}
-
-	preBranch, err := s.queries.GetBranch(ctx, sqlcgen.GetBranchParams{
-		VolumeID: string(volID),
-		Name:     branch,
-	})
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return Commit{}, ErrNotFound
-		}
-		return Commit{}, err
-	}
-	if opts.ExpectedParent != "" && preBranch.CommitID != string(opts.ExpectedParent) {
-		return Commit{}, fmt.Errorf("%w: branch %q head is %s, expected %s", ErrConflict, branch, preBranch.CommitID, opts.ExpectedParent)
-	}
-	oldUpperID := layer.LayerID(preBranch.UpperLayerID)
-	if oldUpperID == "" {
-		return Commit{}, fmt.Errorf("%w: branch %q has no upper layer", ErrConflict, branch)
-	}
-
-	commitID, err := GenerateCommitID()
-	if err != nil {
-		return Commit{}, err
-	}
-
-	if _, err := s.layers.Seal(ctx, oldUpperID); err != nil {
-		return Commit{}, mapLayerErr(err)
-	}
-
-	newUpper, err := s.layers.Clone(ctx, oldUpperID)
-	if err != nil {
-		return Commit{}, mapLayerErr(err)
-	}
-
-	var commitRow sqlcgen.VolumeCommit
-	now := s.nowNS()
-	err = s.withWriteTx(ctx, func(tx pgx.Tx, q *sqlcgen.Queries) error {
-		volRow, err := q.GetVolumeForUpdate(ctx, string(volID))
-		if err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				return ErrNotFound
-			}
-			return err
-		}
-		branchRow, err := q.GetBranchForUpdate(ctx, sqlcgen.GetBranchForUpdateParams{
-			VolumeID: string(volID),
-			Name:     branch,
-		})
-		if err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				return ErrNotFound
-			}
-			return err
-		}
-		if branchRow.UpperLayerID != string(oldUpperID) {
-			return fmt.Errorf("%w: branch %q upper layer changed concurrently", ErrConflict, branch)
-		}
-		if opts.ExpectedParent != "" && branchRow.CommitID != string(opts.ExpectedParent) {
-			return fmt.Errorf("%w: branch %q head is %s, expected %s", ErrConflict, branch, branchRow.CommitID, opts.ExpectedParent)
-		}
-
-		parentCommit, err := q.GetCommit(ctx, sqlcgen.GetCommitParams{
-			VolumeID: string(volID),
-			ID:       branchRow.CommitID,
-		})
-		if err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				return ErrNotFound
-			}
-			return err
-		}
-
-		var dependsOnTaskID string
-		if parentCommit.Status != string(CommitStatusSuccess) && parentCommit.CacheTaskID != "" {
-			dependsOnTaskID = parentCommit.CacheTaskID
-		}
-
-		cacheTaskID, err := s.enqueueBuildCacheTx(
-			ctx,
-			tx,
-			volID,
-			commitID,
-			oldUpperID,
-			layer.LayerID(parentCommit.LayerID),
-			s.diskSizeBytes(volRow.MaxBytes),
-			dependsOnTaskID,
-		)
-		if err != nil {
-			return err
-		}
-
-		commitRow, err = q.InsertCommit(ctx, sqlcgen.InsertCommitParams{
-			ID:            string(commitID),
-			VolumeID:      string(volID),
-			LayerID:       string(oldUpperID),
-			ParentIds:     []string{branchRow.CommitID},
-			MergedSubpath: "",
-			Message:       opts.Message,
-			Author:        opts.Author,
-			SnapshotBytes: branchRow.UpperBytes,
-			SnapshotFiles: branchRow.UpperFiles,
-			CreatedAtNs:   now,
-			Status:        string(CommitStatusProcessing),
-			CacheTaskID:   cacheTaskID,
-			StatusError:   "",
-		})
-		if err != nil {
-			return err
-		}
-
-		_, err = q.UpdateBranchHead(ctx, sqlcgen.UpdateBranchHeadParams{
-			VolumeID:     string(volID),
-			Name:         branch,
-			CommitID:     string(commitID),
-			UpperLayerID: string(newUpper.ID),
-			UpperBytes:   branchRow.UpperBytes,
-			UpperFiles:   branchRow.UpperFiles,
-			UpperDirty:   false,
-			UpdatedAtNs:  now,
-		})
-		return err
-	})
-	if err != nil {
-		s.recoverSealedBranchUpper(volID, branch, oldUpperID, newUpper.ID)
-		return Commit{}, err
-	}
-
-	return commitRowToCommit(commitRow), nil
-}
-
-func (s *pgStore) recoverSealedBranchUpper(volID VolumeID, branch string, oldUpperID, newUpperID layer.LayerID) {
-	recCtx, cancel := context.WithTimeout(context.Background(), reclaimCleanupTimeout)
-	defer cancel()
-
-	swapped := false
-	_ = s.withWriteTx(recCtx, func(tx pgx.Tx, q *sqlcgen.Queries) error {
-		branchRow, err := q.GetBranchForUpdate(recCtx, sqlcgen.GetBranchForUpdateParams{
-			VolumeID: string(volID),
-			Name:     branch,
-		})
-		if err != nil {
-			return err
-		}
-		if branchRow.UpperLayerID != string(oldUpperID) {
-			return nil
-		}
-		if _, err := q.SwapBranchUpper(recCtx, sqlcgen.SwapBranchUpperParams{
-			VolumeID:     string(volID),
-			Name:         branch,
-			UpperLayerID: string(newUpperID),
-			UpperBytes:   branchRow.UpperBytes,
-			UpperFiles:   branchRow.UpperFiles,
-			UpperDirty:   branchRow.UpperDirty,
-			UpdatedAtNs:  s.nowNS(),
-		}); err != nil {
-			return err
-		}
-		if err := s.scheduleReclaimTx(recCtx, tx, []ReclaimTarget{{LayerID: oldUpperID}}); err != nil {
-			return err
-		}
-		swapped = true
-		return nil
-	})
-	if !swapped {
-		s.cleanupLayerNowOrReclaim(newUpperID)
-	}
-}
-
-func (s *pgStore) commitMergedLayer(
+func (s *pgStore) commitTempLayer(
 	ctx context.Context,
 	volID VolumeID,
 	branch string,
@@ -583,9 +370,6 @@ func (s *pgStore) commitMergedLayer(
 		}
 		return Commit{}, err
 	}
-	if preBranch.UpperDirty {
-		return Commit{}, ErrUpperDirty
-	}
 	if expectedParent != "" && preBranch.CommitID != string(expectedParent) {
 		return Commit{}, fmt.Errorf("%w: branch %q head is %s, expected %s", ErrConflict, branch, preBranch.CommitID, expectedParent)
 	}
@@ -596,11 +380,6 @@ func (s *pgStore) commitMergedLayer(
 	}
 
 	if _, err := s.layers.Seal(ctx, upper.layerID); err != nil {
-		return Commit{}, mapLayerErr(err)
-	}
-
-	newBranchUpper, err := s.layers.Clone(ctx, upper.layerID)
-	if err != nil {
 		upper.closed = true
 		s.cleanupLayerNowOrReclaim(upper.layerID)
 		return Commit{}, mapLayerErr(err)
@@ -625,9 +404,6 @@ func (s *pgStore) commitMergedLayer(
 				return ErrNotFound
 			}
 			return err
-		}
-		if branchRow.UpperDirty {
-			return ErrUpperDirty
 		}
 		if expectedParent != "" && branchRow.CommitID != string(expectedParent) {
 			return fmt.Errorf("%w: branch %q head is %s, expected %s", ErrConflict, branch, branchRow.CommitID, expectedParent)
@@ -687,30 +463,16 @@ func (s *pgStore) commitMergedLayer(
 			return err
 		}
 
-		oldCleanUpperID := layer.LayerID(branchRow.UpperLayerID)
-		if _, err := q.UpdateBranchHead(ctx, sqlcgen.UpdateBranchHeadParams{
-			VolumeID:     string(volID),
-			Name:         branch,
-			CommitID:     string(commitID),
-			UpperLayerID: string(newBranchUpper.ID),
-			UpperBytes:   upper.usedBytes,
-			UpperFiles:   upper.usedFiles,
-			UpperDirty:   false,
-			UpdatedAtNs:  now,
-		}); err != nil {
-			return err
-		}
-
-		if oldCleanUpperID != "" {
-			if err := s.scheduleReclaimTx(ctx, tx, []ReclaimTarget{{LayerID: oldCleanUpperID}}); err != nil {
-				return err
-			}
-		}
-		return nil
+		_, err = q.UpdateBranchHead(ctx, sqlcgen.UpdateBranchHeadParams{
+			VolumeID:    string(volID),
+			Name:        branch,
+			CommitID:    string(commitID),
+			UpdatedAtNs: now,
+		})
+		return err
 	})
 	if err != nil {
 		upper.closed = true
-		s.cleanupLayerNowOrReclaim(newBranchUpper.ID)
 		s.cleanupLayerNowOrReclaim(upper.layerID)
 		return Commit{}, err
 	}

@@ -671,7 +671,6 @@ func TestParseConfigLoggingAndObservabilityValidation(t *testing.T) {
 		"--log-level", "debug",
 		"--log-format", "text",
 		"--observability-admin-addr", "127.0.0.1:9090",
-		"--observability-slow-fuse-threshold", "250ms",
 		"--observability-slow-block-threshold", "50ms",
 		"--observability-flight-recorder-enabled",
 		"--observability-flight-recorder-min-age", "15s",
@@ -683,7 +682,6 @@ func TestParseConfigLoggingAndObservabilityValidation(t *testing.T) {
 	if cfg.Logging.Level != "debug" ||
 		cfg.Logging.Format != "text" ||
 		cfg.Observability.AdminAddr != "127.0.0.1:9090" ||
-		cfg.Observability.SlowFUSEThreshold != 250*time.Millisecond ||
 		cfg.Observability.SlowBlockThreshold != 50*time.Millisecond ||
 		!cfg.Observability.FlightRecorderEnabled ||
 		cfg.Observability.FlightRecorderMinAge != 15*time.Second ||
@@ -694,7 +692,6 @@ func TestParseConfigLoggingAndObservabilityValidation(t *testing.T) {
 	invalidCases := [][]string{
 		{"--log-level", "verbose"},
 		{"--log-format", "xml"},
-		{"--observability-slow-fuse-threshold", "-1ms"},
 		{"--observability-slow-block-threshold", "-1ms"},
 		{"--observability-flight-recorder-min-age", "-1s"},
 		{"--observability-flight-recorder-max-bytes", "-1"},

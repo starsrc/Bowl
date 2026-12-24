@@ -10,7 +10,6 @@ import (
 
 	"github.com/starsrc/bowl/internal/config"
 	"github.com/starsrc/bowl/internal/control/client"
-	"github.com/starsrc/bowl/internal/mount"
 	"github.com/starsrc/bowl/internal/version"
 )
 
@@ -22,7 +21,6 @@ type Deps struct {
 	SearchPaths []string
 	IsTerminal  func(io.Reader) bool
 	NewClient   func(client.Options) (*client.Client, error)
-	MountVolume func(context.Context, *client.Client, mount.Options) error
 }
 
 type app struct {
@@ -63,9 +61,6 @@ func newRoot(deps Deps) (*app, *cobra.Command) {
 	}
 	if deps.NewClient == nil {
 		deps.NewClient = client.New
-	}
-	if deps.MountVolume == nil {
-		deps.MountVolume = mount.Run
 	}
 
 	a := &app{deps: deps}

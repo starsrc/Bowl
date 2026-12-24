@@ -4,7 +4,6 @@ import (
 	"log/slog"
 	"net/http"
 	"sort"
-	"strings"
 	"sync"
 	"time"
 
@@ -49,10 +48,6 @@ func (w *obsResponseWriter) Unwrap() http.ResponseWriter {
 func (w *obsResponseWriter) recordError(err error, code string) {
 	w.err = err
 	w.errCode = code
-}
-
-func isFuseDataRoute(pattern string) bool {
-	return strings.Contains(pattern, "/mounts/{mount_id}/fs/")
 }
 
 func httpStatusClass(status int) string {
@@ -102,16 +97,11 @@ func wrapObservability(svc *Service, next http.Handler) http.Handler {
 		if !ow.wroteHeader {
 			status = http.StatusOK
 		}
-		pattern := r.Pattern
-		route := pattern
+		route := r.Pattern
 		if route == "" {
 			route = "unmatched"
 		}
-		isFuse := isFuseDataRoute(pattern)
-		class := "control"
-		if isFuse {
-			class = "fuse"
-		}
+		const class = "control"
 		statusClass := httpStatusClass(status)
 		errorClass := httpErrorClass(status)
 
@@ -120,30 +110,6 @@ func wrapObservability(svc *Service, next http.Handler) http.Handler {
 		}
 
 		logger := svc.log()
-		if isFuse {
-			slowThreshold := svc.fuseSlowThreshold()
-			if status >= 500 || (slowThreshold > 0 && dur >= slowThreshold) {
-				attrs := []any{
-					slog.String("event", "fuse.http_slow_or_error"),
-					slog.String("method", r.Method),
-					slog.String("route", route),
-					slog.Int("status", status),
-					slog.String("error_class", errorClass),
-					slog.Int64("duration_ms", dur.Milliseconds()),
-					slog.Int64("bytes", ow.bytes),
-					slog.String("trace_id", traceID),
-				}
-				if ow.errCode != "" {
-					attrs = append(attrs, slog.String("error_code", ow.errCode))
-				}
-				if ow.err != nil {
-					attrs = append(attrs, slog.String("error", ow.err.Error()))
-				}
-				logger.WarnContext(ctx, "fuse.http_slow_or_error", attrs...)
-			}
-			return
-		}
-
 		attrs := []any{
 			slog.String("event", "http.request"),
 			slog.String("method", r.Method),

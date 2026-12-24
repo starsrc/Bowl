@@ -109,7 +109,6 @@ logging:
 
 observability:
   admin_addr: ""
-  slow_fuse_threshold: "100ms"
   slow_block_threshold: "100ms"
   flight_recorder_enabled: false
   flight_recorder_min_age: "10s"

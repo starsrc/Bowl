@@ -167,7 +167,6 @@ func writeObjectStoreMetrics(tw *obs.TextWriter, st objectstore.Stats) {
 func writeVolumeMetrics(tw *obs.TextWriter, sp volume.StatsProvider) {
 	ioSt := sp.Ext4BlkStats()
 	cacheTotal, cacheIdle := sp.ImageCacheStats()
-	activeMounts := sp.ActiveFuseMountCount()
 
 	tw.WriteHeader("bowl_ext4blk_reads_total", "counter", "Total ext4blk block reads by source.")
 	tw.WriteCounter("bowl_ext4blk_reads_total", []obs.Label{{Name: "source", Value: "delta_hit"}}, float64(ioSt.ReadDeltaHitOps))
@@ -197,9 +196,6 @@ func writeVolumeMetrics(tw *obs.TextWriter, sp volume.StatsProvider) {
 
 	tw.WriteHeader("bowl_ext4blk_image_cache_idle", "gauge", "Idle cached ext4blk base images.")
 	tw.WriteGauge("bowl_ext4blk_image_cache_idle", nil, float64(cacheIdle))
-
-	tw.WriteHeader("bowl_fuse_active_mounts", "gauge", "Current number of active FUSE volume mounts.")
-	tw.WriteGauge("bowl_fuse_active_mounts", nil, float64(activeMounts))
 }
 
 func writeVhostblkMetrics(tw *obs.TextWriter, st vhostblk.Stats) {

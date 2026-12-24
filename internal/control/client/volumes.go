@@ -2,6 +2,7 @@ package client
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -11,6 +12,19 @@ import (
 
 	"github.com/starsrc/bowl/internal/control/api"
 )
+
+type PathWriteOptions struct {
+	Mode    uint32
+	Message string
+	Author  string
+	Wait    bool
+}
+
+type PathDeleteOptions struct {
+	Message string
+	Author  string
+	Wait    bool
+}
 
 func (c *Client) CreateVolume(ctx context.Context, req api.CreateVolumeRequest, wait bool) (api.CreateVolumeResponse, error) {
 	var q url.Values
@@ -101,28 +115,6 @@ func (c *Client) ResetBranch(ctx context.Context, volID string, req api.ResetBra
 	}
 	var out api.BranchInfo
 	err := c.doJSON(ctx, http.MethodPost, "/v1/volumes/"+url.PathEscape(volID)+"/branch/reset", nil, req, &out)
-	return out, err
-}
-
-func (c *Client) DiscardUpper(ctx context.Context, volID string, req api.DiscardUpperRequest) (api.BranchInfo, error) {
-	if err := requireID("volume id", volID); err != nil {
-		return api.BranchInfo{}, err
-	}
-	var out api.BranchInfo
-	err := c.doJSON(ctx, http.MethodPost, "/v1/volumes/"+url.PathEscape(volID)+"/branch/discard", nil, req, &out)
-	return out, err
-}
-
-func (c *Client) CommitVolume(ctx context.Context, volID string, req api.CommitRequest, wait bool) (api.CommitInfo, error) {
-	if err := requireID("volume id", volID); err != nil {
-		return api.CommitInfo{}, err
-	}
-	var q url.Values
-	if wait {
-		q = url.Values{"wait": {"true"}}
-	}
-	var out api.CommitInfo
-	err := c.doJSON(ctx, http.MethodPost, "/v1/volumes/"+url.PathEscape(volID)+"/commit", q, req, &out)
 	return out, err
 }
 
@@ -330,12 +322,12 @@ func (c *Client) ReadFile(ctx context.Context, volID, ref, path string) (io.Read
 	return resp.Body, nil
 }
 
-func (c *Client) WriteFile(ctx context.Context, volID, branch, path string, mode uint32, body io.Reader) error {
+func (c *Client) WriteFile(ctx context.Context, volID, branch, path string, body io.Reader, opts PathWriteOptions) (api.CommitInfo, error) {
 	if ctx == nil {
-		return errors.New("client: nil context")
+		return api.CommitInfo{}, errors.New("client: nil context")
 	}
 	if err := requireID("volume id", volID); err != nil {
-		return err
+		return api.CommitInfo{}, err
 	}
 	q := url.Values{}
 	if branch != "" {
@@ -344,8 +336,17 @@ func (c *Client) WriteFile(ctx context.Context, volID, branch, path string, mode
 	if path != "" {
 		q.Set("path", path)
 	}
-	if mode != 0 {
-		q.Set("mode", fmt.Sprintf("0%o", mode))
+	if opts.Mode != 0 {
+		q.Set("mode", fmt.Sprintf("0%o", opts.Mode))
+	}
+	if opts.Message != "" {
+		q.Set("message", opts.Message)
+	}
+	if opts.Author != "" {
+		q.Set("author", opts.Author)
+	}
+	if opts.Wait {
+		q.Set("wait", "true")
 	}
 	if body == nil {
 		body = http.NoBody
@@ -353,28 +354,32 @@ func (c *Client) WriteFile(ctx context.Context, volID, branch, path string, mode
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPut, c.buildURL("/v1/volumes/"+url.PathEscape(volID)+"/fs/file", q), body)
 	if err != nil {
-		return fmt.Errorf("client: build request: %w", err)
+		return api.CommitInfo{}, fmt.Errorf("client: build request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/octet-stream")
 	req.Header.Set("Accept", "application/json")
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return err
+		return api.CommitInfo{}, err
 	}
 	defer func() {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 		_ = resp.Body.Close()
 	}()
 	if resp.StatusCode >= 400 {
-		return decodeAPIError(resp)
+		return api.CommitInfo{}, decodeAPIError(resp)
 	}
-	return nil
+	var out api.CommitInfo
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		return api.CommitInfo{}, fmt.Errorf("client: decode response: %w", err)
+	}
+	return out, nil
 }
 
-func (c *Client) DeletePath(ctx context.Context, volID, branch, path string) error {
+func (c *Client) DeletePath(ctx context.Context, volID, branch, path string, opts PathDeleteOptions) (api.CommitInfo, error) {
 	if err := requireID("volume id", volID); err != nil {
-		return err
+		return api.CommitInfo{}, err
 	}
 	q := url.Values{}
 	if branch != "" {
@@ -383,7 +388,18 @@ func (c *Client) DeletePath(ctx context.Context, volID, branch, path string) err
 	if path != "" {
 		q.Set("path", path)
 	}
-	return c.doJSON(ctx, http.MethodDelete, "/v1/volumes/"+url.PathEscape(volID)+"/fs/path", q, nil, nil)
+	if opts.Message != "" {
+		q.Set("message", opts.Message)
+	}
+	if opts.Author != "" {
+		q.Set("author", opts.Author)
+	}
+	if opts.Wait {
+		q.Set("wait", "true")
+	}
+	var out api.CommitInfo
+	err := c.doJSON(ctx, http.MethodDelete, "/v1/volumes/"+url.PathEscape(volID)+"/fs/path", q, nil, &out)
+	return out, err
 }
 
 func (c *Client) ListMounts(ctx context.Context, volID string) ([]api.MountInfo, error) {

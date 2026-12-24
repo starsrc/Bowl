@@ -38,7 +38,7 @@ Understand these four primitives and you understand the whole system:
 | Primitive | What it is | What you do with it |
 | --- | --- | --- |
 | **Image** | A standard OCI container image, stored with layer deduplication as the read-only starting point for a sandbox root filesystem. | `bowl image pull / ls / tag / prune` |
-| **Volume** | A durable disk that outlives any sandbox, with branches, commits, tags, diffs, three-way merges, and quotas—readable from the host or mounted to a local directory. | `bowl volume create / branch / commit / diff / merge / fs / mount` |
+| **Volume** | A durable disk that outlives any sandbox, with branches, commits, tags, diffs, three-way merges, and quotas—readable and writable directly from the host. | `bowl volume create / branch / diff / merge / fs` |
 | **Sandbox** | An isolated runtime booted from a volume. Destroy and recreate it freely without losing files, snapshot changes live, or fork a child sandbox onto a new branch. | `bowl sandbox create / exec / commit / fork / rm` |
 | **Egress & Ingress** | Default-deny outbound policies with proxy-side secret injection (real credentials never enter the sandbox), plus subdomain routing to exposed ports inside the sandbox. | `bowl egress policy / secret / audit`, `bowl sandbox ingress-token` |
 
@@ -58,8 +58,8 @@ curl -fsSL https://raw.githubusercontent.com/starsrc/Bowl/main/install.sh | bash
 
 What [`install.sh`](./install.sh) does:
 
-- **Checks hardware & OS compatibility first** — verifies Linux (`>= 4.14`), CPU architecture (`x86_64` / `aarch64`), KVM (`/dev/kvm`), TUN/TAP (`/dev/net/tun`), FUSE (`/dev/fuse`), and eBPF support, failing fast with actionable diagnostics before making any changes.
-- **Auto-installs missing dependencies** — uses `apt-get`, `dnf`, or `yum` and official releases to install missing packages (`fuse3`, `openssl`, etc.), Firecracker `v1.11.0` + Jailer, a guest `vmlinux` kernel, and local PostgreSQL (skipped if `BOWL_DATABASE_URL` is set).
+- **Checks hardware & OS compatibility first** — verifies Linux (`>= 4.14`), CPU architecture (`x86_64` / `aarch64`), KVM (`/dev/kvm`), TUN/TAP (`/dev/net/tun`), and eBPF support, failing fast with actionable diagnostics before making any changes.
+- **Auto-installs missing dependencies** — uses `apt-get`, `dnf`, or `yum` and official releases to install missing packages (`openssl`, etc.), Firecracker `v1.11.0` + Jailer, a guest `vmlinux` kernel, and local PostgreSQL (skipped if `BOWL_DATABASE_URL` is set).
 - **Installs Bowl and the `bowl` CLI** — downloads SHA256-verified prebuilt `bowld`, `bowl`, and `bowl-agent` release binaries into `/usr/local/bin` (falling back to building from source when `BOWL_FROM_SOURCE=1`, `BOWL_SRC_DIR`, or `BOWL_REF` is set), places the guest kernel at `/var/lib/bowl/vmlinux`, prepares `/var/lib/bowl/data`, and writes `/etc/bowl/bowl.yaml` (preserving any existing config).
 
 Pass `--check-only` (`... | bash -s -- --check-only`) to run compatibility checks without installing, or set `BOWL_DATABASE_URL` to use an existing PostgreSQL instance (see [`install.sh`](./install.sh) for all environment overrides).
@@ -105,7 +105,7 @@ sudo bowl sandbox commit demo -m "initial change" --wait
 sudo bowl sandbox fork demo --branch exp --id demo-exp
 ```
 
-Inspect or edit files on a volume directly from the host without entering a sandbox (on Linux you can also mount a branch locally with `bowl volume mount`):
+Inspect or edit files on a volume directly from the host without entering a sandbox:
 
 ```bash
 sudo bowl volume ls
@@ -124,10 +124,10 @@ sudo bowl sandbox rm demo
 | Program | Where it runs | Directory |
 | --- | --- | --- |
 | `bowld` | Host daemon (control API, background tasks, sandbox runtime, egress/ingress proxies) | `cmd/bowld` |
-| `bowl` | Host CLI (shares `bowl.yaml` with `bowld`, includes Linux host volume mounting) | `cmd/bowl` |
+| `bowl` | Host CLI (shares `bowl.yaml` with `bowld`) | `cmd/bowl` |
 | `bowl-agent` | Inside each sandbox guest (command execution, live snapshot coordination, ingress bridge) | `cmd/bowl-agent` |
 
-Building from source requires Go `1.26.5` (build the guest agent for Linux rootfs images with `CGO_ENABLED=0 GOOS=linux go build -o ./bin/bowl-agent ./cmd/bowl-agent`). `bowld` uses **PostgreSQL** for metadata (migrations run automatically on startup) and a local `--data-dir` directory for object and block data; SQLite and S3 backends are not built in. Real sandboxes, outbound isolation, and `bowl volume mount` require **Linux** with KVM (`/dev/kvm`), Firecracker (optional Jailer), a guest `vmlinux` kernel, and `/dev/fuse` + `fusermount3`. On non-Linux hosts, `--driver auto` falls back to `mock` for development, and `bowl volume fs` provides cross-platform file access. The `/v1/` API defaults to a local Unix socket (`/tmp/bowl/bowld.sock`) with no built-in authentication—keep any TCP listener behind a private network or auth proxy. Ingress routes live in memory (restarting `bowld` stops running sandboxes and clears routes), and OCI pulls currently support anonymous registries only.
+Building from source requires Go `1.26.5` (build the guest agent for Linux rootfs images with `CGO_ENABLED=0 GOOS=linux go build -o ./bin/bowl-agent ./cmd/bowl-agent`). `bowld` uses **PostgreSQL** for metadata (migrations run automatically on startup) and a local `--data-dir` directory for object and block data; SQLite and S3 backends are not built in. Real sandboxes and outbound isolation require **Linux** with KVM (`/dev/kvm`), Firecracker (optional Jailer), and a guest `vmlinux` kernel. On non-Linux hosts, `--driver auto` falls back to `mock` for development, and `bowl volume fs` provides cross-platform file access. The `/v1/` API defaults to a local Unix socket (`/tmp/bowl/bowld.sock`) with no built-in authentication—keep any TCP listener behind a private network or auth proxy. Ingress routes live in memory (restarting `bowld` stops running sandboxes and clears routes), and OCI pulls currently support anonymous registries only.
 
 ## Further reading
 

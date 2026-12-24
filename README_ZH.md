@@ -38,7 +38,7 @@ Bowl 把这些能力收敛为一套自包含的控制面与命令行工具。你
 | 概念 | 是什么 | 你能做什么 |
 | --- | --- | --- |
 | **镜像（Image）** | 标准 OCI 容器镜像，自动按层去重存储，作为沙箱根文件系统的只读起点。 | `bowl image pull / ls / tag / prune` |
-| **卷（Volume）** | 独立于沙箱生命周期存在的持久化磁盘，内置分支、提交、标签、差异对比、三路合并与配额；可在沙箱外直接读写或挂载到宿主机目录。 | `bowl volume create / branch / commit / diff / merge / fs / mount` |
+| **卷（Volume）** | 独立于沙箱生命周期存在的持久化磁盘，内置分支、提交、标签、差异对比、三路合并与配额；可在沙箱外直接读写。 | `bowl volume create / branch / diff / merge / fs` |
 | **沙箱（Sandbox）** | 基于卷启动的隔离运行环境，可反复销毁重建而不丢失磁盘数据；支持运行中热提交快照，以及基于新分支秒级派生子沙箱。 | `bowl sandbox create / exec / commit / fork / rm` |
 | **网络与密钥（Egress & Ingress）** | 默认拒绝的出站策略与代理层密钥注入（真实凭证不进入沙箱），以及通过子域名安全访问沙箱内监听的端口。 | `bowl egress policy / secret / audit`、`bowl sandbox ingress-token` |
 
@@ -58,8 +58,8 @@ curl -fsSL https://raw.githubusercontent.com/starsrc/Bowl/main/install.sh | bash
 
 [`install.sh`](./install.sh) 会按顺序完成以下步骤：
 
-- **硬件与环境预检** — 在修改系统前优先检测 Linux（内核 `>= 4.14`）、CPU 架构（`x86_64` / `aarch64`）、KVM（`/dev/kvm`）、TUN/TAP（`/dev/net/tun`）、FUSE（`/dev/fuse`）及 eBPF 支持；不满足条件时立即失败并给出明确排查指引。
-- **自动补齐缺失依赖** — 自动识别 `apt-get`、`dnf` 或 `yum` 并安装缺失系统包（`fuse3`、`openssl` 等），同时下载安装 Firecracker `v1.11.0` + Jailer、客体内核 `vmlinux` 及本地 PostgreSQL（若已设置 `BOWL_DATABASE_URL` 则跳过本地数据库配置）。
+- **硬件与环境预检** — 在修改系统前优先检测 Linux（内核 `>= 4.14`）、CPU 架构（`x86_64` / `aarch64`）、KVM（`/dev/kvm`）、TUN/TAP（`/dev/net/tun`）及 eBPF 支持；不满足条件时立即失败并给出明确排查指引。
+- **自动补齐缺失依赖** — 自动识别 `apt-get`、`dnf` 或 `yum` 并安装缺失系统包（`openssl` 等），同时下载安装 Firecracker `v1.11.0` + Jailer、客体内核 `vmlinux` 及本地 PostgreSQL（若已设置 `BOWL_DATABASE_URL` 则跳过本地数据库配置）。
 - **安装 Bowl 与 `bowl` CLI** — 优先下载经 SHA256 校验的预编译 Release 二进制（`bowld`、`bowl`、`bowl-agent`）并安装至 `/usr/local/bin`（设置 `BOWL_FROM_SOURCE=1`、`BOWL_SRC_DIR` 或 `BOWL_REF` 时回退为源码编译），放置客体内核至 `/var/lib/bowl/vmlinux`、准备数据目录 `/var/lib/bowl/data`，并生成统一配置文件 `/etc/bowl/bowl.yaml`（如已存在则保留原配置）。
 
 可传入 `--check-only`（`... | bash -s -- --check-only`）仅运行环境兼容性检测，或通过 `BOWL_DATABASE_URL` 连接已有 PostgreSQL（全部可选环境变量见 [`install.sh`](./install.sh)）。
@@ -105,7 +105,7 @@ sudo bowl sandbox commit demo -m "initial change" --wait
 sudo bowl sandbox fork demo --branch exp --id demo-exp
 ```
 
-即使不进入沙箱，也可以直接从宿主机查看或读写卷中的文件（Linux 上还可用 `bowl volume mount` 将分支挂载到本地目录）：
+即使不进入沙箱，也可以直接从宿主机查看或读写卷中的文件：
 
 ```bash
 sudo bowl volume ls
@@ -124,10 +124,10 @@ sudo bowl sandbox rm demo
 | 程序 | 运行位置 | 源码目录 |
 | --- | --- | --- |
 | `bowld` | 宿主机守护进程（控制面 API、后台任务、沙箱管理与出站/入站代理） | `cmd/bowld` |
-| `bowl` | 宿主机命令行客户端（与 `bowld` 共用 `bowl.yaml`，内嵌 Linux 卷挂载） | `cmd/bowl` |
+| `bowl` | 宿主机命令行客户端（与 `bowld` 共用 `bowl.yaml`） | `cmd/bowl` |
 | `bowl-agent` | 沙箱客体机内代理（负责命令执行、快照配合与入站端口桥接） | `cmd/bowl-agent` |
 
-构建全部组件需要 Go `1.26.5`（客体代理通过 `CGO_ENABLED=0 GOOS=linux go build -o ./bin/bowl-agent ./cmd/bowl-agent` 编译并打包进客体根文件系统）。`bowld` 依赖外部 **PostgreSQL** 存储元数据（启动时自动执行迁移）与本地 `--data-dir` 目录存放对象与块数据，当前不内置 SQLite 或 S3 后端。真实沙箱运行时、出站网络隔离与 `bowl volume mount` 仅支持 **Linux**，并依赖 KVM（`/dev/kvm`）、Firecracker（可选 Jailer）、客体内核 `vmlinux` 及 `/dev/fuse` + `fusermount3`；在 macOS 等非 Linux 平台上，`--driver auto` 会自动回退为 `mock` 驱动用于接口开发，文件读写可使用 `bowl volume fs`。控制面 `/v1/` 接口默认通过本地 Unix Socket（`/tmp/bowl/bowld.sock`）提供且不内置鉴权，如需开启 TCP 监听请置于受控内网或鉴权网关之后；入站路由表保存在内存中（重启 `bowld` 会停止运行中沙箱并清空路由），OCI 镜像拉取目前仅支持匿名仓库。
+构建全部组件需要 Go `1.26.5`（客体代理通过 `CGO_ENABLED=0 GOOS=linux go build -o ./bin/bowl-agent ./cmd/bowl-agent` 编译并打包进客体根文件系统）。`bowld` 依赖外部 **PostgreSQL** 存储元数据（启动时自动执行迁移）与本地 `--data-dir` 目录存放对象与块数据，当前不内置 SQLite 或 S3 后端。真实沙箱运行时与出站网络隔离仅支持 **Linux**，并依赖 KVM（`/dev/kvm`）、Firecracker（可选 Jailer）与客体内核 `vmlinux`；在 macOS 等非 Linux 平台上，`--driver auto` 会自动回退为 `mock` 驱动用于接口开发，文件读写可使用 `bowl volume fs`。控制面 `/v1/` 接口默认通过本地 Unix Socket（`/tmp/bowl/bowld.sock`）提供且不内置鉴权，如需开启 TCP 监听请置于受控内网或鉴权网关之后；入站路由表保存在内存中（重启 `bowld` 会停止运行中沙箱并清空路由），OCI 镜像拉取目前仅支持匿名仓库。
 
 ## 更多资料
 

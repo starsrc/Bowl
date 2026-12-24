@@ -22,33 +22,11 @@ func validateMountMode(mode MountMode) error {
 
 func validateMountHolderKind(kind MountHolderKind) error {
 	switch kind {
-	case MountHolderSandbox, MountHolderFUSE:
+	case MountHolderSandbox:
 		return nil
 	default:
 		return fmt.Errorf("%w: invalid mount holder kind %q", ErrInvalidInput, kind)
 	}
-}
-
-func isSubpathGoneErr(err error) bool {
-	return errors.Is(err, ErrNotFound) ||
-		errors.Is(err, layer.ErrNotFound) ||
-		errors.Is(err, layer.ErrNotDir) ||
-		errors.Is(err, layer.ErrLoop)
-}
-
-func (s *pgStore) resolveFuseSubpath(ctx context.Context, upperLayerID, commitLayerID layer.LayerID, cleanSubpath string) (layer.LayerID, layer.Ino, error) {
-	targetLayerID := upperLayerID
-	if targetLayerID == "" {
-		targetLayerID = commitLayerID
-	}
-	attr, err := s.layers.ResolvePath(ctx, targetLayerID, cleanSubpath, true)
-	if err != nil {
-		return "", 0, mapLayerErr(err)
-	}
-	if attr.Kind != layer.KindDir {
-		return "", 0, layer.ErrNotDir
-	}
-	return targetLayerID, attr.Ino, nil
 }
 
 func (s *pgStore) AcquireMount(ctx context.Context, opts AcquireMountOptions) (Mount, error) {
@@ -70,13 +48,6 @@ func (s *pgStore) AcquireMount(ctx context.Context, opts AcquireMountOptions) (M
 	if err := validateNonEmptyText("holder_id", opts.HolderID); err != nil {
 		return Mount{}, err
 	}
-	cleanSubpath, err := NormalizePath(opts.Subpath)
-	if err != nil {
-		return Mount{}, err
-	}
-	if opts.HolderKind == MountHolderSandbox && cleanSubpath != "/" {
-		return Mount{}, fmt.Errorf("%w: sandbox mount does not support subpath", ErrInvalidInput)
-	}
 	if opts.TTL < 0 {
 		return Mount{}, fmt.Errorf("%w: TTL must not be negative", ErrInvalidInput)
 	}
@@ -88,19 +59,14 @@ func (s *pgStore) AcquireMount(ctx context.Context, opts AcquireMountOptions) (M
 		return Mount{}, err
 	}
 
-	s.evictExpiredFuseSessions(ctx)
-
 	mountID, err := GenerateMountID()
 	if err != nil {
 		return Mount{}, err
 	}
 
 	var (
-		mountRow      sqlcgen.VolumeMount
-		branchRow     sqlcgen.VolumeBranch
-		commitRow     sqlcgen.VolumeCommit
-		targetLayerID layer.LayerID
-		rootIno       = layer.RootIno
+		mountRow  sqlcgen.VolumeMount
+		commitRow sqlcgen.VolumeCommit
 	)
 	err = s.withWriteTx(ctx, func(tx pgx.Tx, q *sqlcgen.Queries) error {
 		now := s.nowNS()
@@ -110,8 +76,7 @@ func (s *pgStore) AcquireMount(ctx context.Context, opts AcquireMountOptions) (M
 			}
 			return err
 		}
-		var err error
-		branchRow, err = q.GetBranchForUpdate(ctx, sqlcgen.GetBranchForUpdateParams{
+		branchRow, err := q.GetBranchForUpdate(ctx, sqlcgen.GetBranchForUpdateParams{
 			VolumeID: string(opts.VolumeID),
 			Name:     opts.Branch,
 		})
@@ -148,35 +113,6 @@ func (s *pgStore) AcquireMount(ctx context.Context, opts AcquireMountOptions) (M
 			return fmt.Errorf("%w: unexpected commit status %q", ErrCommitNotReady, commitRow.Status)
 		}
 
-		if opts.HolderKind == MountHolderSandbox && opts.Mode == MountModeRW && branchRow.UpperDirty {
-			return ErrUpperDirty
-		}
-
-		otherCount, err := q.CountActiveBranchMountsOtherKind(ctx, sqlcgen.CountActiveBranchMountsOtherKindParams{
-			VolumeID:    string(opts.VolumeID),
-			Branch:      opts.Branch,
-			HolderKind:  string(opts.HolderKind),
-			ExpiresAtNs: now,
-		})
-		if err != nil {
-			return err
-		}
-		if otherCount > 0 {
-			return ErrMountActive
-		}
-
-		if opts.HolderKind == MountHolderFUSE {
-			targetLayerID, rootIno, err = s.resolveFuseSubpath(
-				ctx,
-				layer.LayerID(branchRow.UpperLayerID),
-				layer.LayerID(commitRow.LayerID),
-				cleanSubpath,
-			)
-			if err != nil {
-				return err
-			}
-		}
-
 		mountRow, err = q.InsertMount(ctx, sqlcgen.InsertMountParams{
 			ID:            string(mountID),
 			VolumeID:      string(opts.VolumeID),
@@ -184,7 +120,6 @@ func (s *pgStore) AcquireMount(ctx context.Context, opts AcquireMountOptions) (M
 			Mode:          string(opts.Mode),
 			HolderKind:    string(opts.HolderKind),
 			HolderID:      opts.HolderID,
-			Subpath:       cleanSubpath,
 			CreatedAtNs:   now,
 			HeartbeatAtNs: now,
 			ExpiresAtNs:   now + ttl.Nanoseconds(),
@@ -201,43 +136,7 @@ func (s *pgStore) AcquireMount(ctx context.Context, opts AcquireMountOptions) (M
 		return Mount{}, err
 	}
 
-	if opts.HolderKind == MountHolderFUSE {
-		s.fuseLifecycleMu.Lock()
-		var upper *Upper
-		if opts.Mode == MountModeRW {
-			upper, err = s.Upper(ctx, opts.VolumeID, opts.Branch)
-			if err != nil {
-				cleanCtx, cancel := context.WithTimeout(context.Background(), blockCleanupTimeout)
-				_, _ = s.queries.DeleteMount(cleanCtx, string(mountID))
-				cancel()
-				s.fuseLifecycleMu.Unlock()
-				return Mount{}, err
-			}
-		}
-		sess := newFuseSession(
-			s,
-			mountID,
-			opts.VolumeID,
-			opts.Branch,
-			opts.Mode,
-			targetLayerID,
-			cleanSubpath,
-			rootIno,
-			time.Unix(0, mountRow.ExpiresAtNs).UTC(),
-			upper,
-		)
-		s.putFuseSession(mountID, sess)
-		s.fuseLifecycleMu.Unlock()
-	}
-
-	return mountRowToMount(
-		mountRow,
-		CommitID(commitRow.ID),
-		layer.LayerID(commitRow.LayerID),
-		layer.LayerID(branchRow.UpperLayerID),
-		branchRow.UpperDirty,
-		rootIno,
-	), nil
+	return mountRowToMount(mountRow, CommitID(commitRow.ID), layer.LayerID(commitRow.LayerID)), nil
 }
 
 func (s *pgStore) HeartbeatMount(ctx context.Context, id MountID, ttl time.Duration) (Mount, error) {
@@ -256,7 +155,6 @@ func (s *pgStore) HeartbeatMount(ctx context.Context, id MountID, ttl time.Durat
 
 	var (
 		mountRow  sqlcgen.VolumeMount
-		branchRow sqlcgen.VolumeBranch
 		commitRow sqlcgen.VolumeCommit
 	)
 	err := s.withWriteTx(ctx, func(tx pgx.Tx, q *sqlcgen.Queries) error {
@@ -273,7 +171,7 @@ func (s *pgStore) HeartbeatMount(ctx context.Context, id MountID, ttl time.Durat
 			}
 			return err
 		}
-		branchRow, err = q.GetBranch(ctx, sqlcgen.GetBranchParams{
+		branchRow, err := q.GetBranch(ctx, sqlcgen.GetBranchParams{
 			VolumeID: mountRow.VolumeID,
 			Name:     mountRow.Branch,
 		})
@@ -296,52 +194,10 @@ func (s *pgStore) HeartbeatMount(ctx context.Context, id MountID, ttl time.Durat
 		return nil
 	})
 	if err != nil {
-		if errors.Is(err, ErrNotFound) {
-			s.fuseLifecycleMu.Lock()
-			if sess := s.detachFuseSession(id); sess != nil {
-				cleanCtx, cancel := context.WithTimeout(context.Background(), blockCleanupTimeout)
-				_ = sess.close(cleanCtx)
-				cancel()
-			}
-			s.fuseLifecycleMu.Unlock()
-		}
 		return Mount{}, err
 	}
 
-	rootIno := layer.RootIno
-	if sess := s.getFuseSession(id); sess != nil {
-		sess.setExpiresAt(time.Unix(0, mountRow.ExpiresAtNs).UTC())
-		if sess.upper != nil {
-			if err := sess.upper.Sync(ctx); err != nil {
-				return Mount{}, err
-			}
-		}
-		rootIno = sess.rootIno
-	} else if MountHolderKind(mountRow.HolderKind) == MountHolderFUSE && mountRow.Subpath != "/" {
-		_, resolved, err := s.resolveFuseSubpath(
-			ctx,
-			layer.LayerID(branchRow.UpperLayerID),
-			layer.LayerID(commitRow.LayerID),
-			mountRow.Subpath,
-		)
-		if err != nil {
-			if !isSubpathGoneErr(err) {
-				return Mount{}, err
-			}
-			rootIno = 0
-		} else {
-			rootIno = resolved
-		}
-	}
-
-	return mountRowToMount(
-		mountRow,
-		CommitID(commitRow.ID),
-		layer.LayerID(commitRow.LayerID),
-		layer.LayerID(branchRow.UpperLayerID),
-		branchRow.UpperDirty,
-		rootIno,
-	), nil
+	return mountRowToMount(mountRow, CommitID(commitRow.ID), layer.LayerID(commitRow.LayerID)), nil
 }
 
 func (s *pgStore) ReleaseMount(ctx context.Context, id MountID) error {
@@ -355,20 +211,8 @@ func (s *pgStore) ReleaseMount(ctx context.Context, id MountID) error {
 		return err
 	}
 
-	s.fuseLifecycleMu.Lock()
-	defer s.fuseLifecycleMu.Unlock()
-
-	if sess := s.getFuseSession(id); sess != nil {
-		if err := sess.close(ctx); err != nil {
-			return err
-		}
-	}
-
-	if _, err := s.queries.DeleteMount(ctx, string(id)); err != nil {
-		return err
-	}
-	s.detachFuseSession(id)
-	return nil
+	_, err := s.queries.DeleteMount(ctx, string(id))
+	return err
 }
 
 func (s *pgStore) ListMounts(ctx context.Context, volID VolumeID) ([]Mount, error) {
@@ -383,23 +227,11 @@ func (s *pgStore) ListMounts(ctx context.Context, volID VolumeID) ([]Mount, erro
 	}
 
 	type branchHead struct {
-		commitID     CommitID
-		layerID      layer.LayerID
-		upperLayerID layer.LayerID
-		upperDirty   bool
+		commitID CommitID
+		layerID  layer.LayerID
 	}
 
-	type coldSubpath struct {
-		idx          int
-		upperLayerID layer.LayerID
-		layerID      layer.LayerID
-		subpath      string
-	}
-
-	var (
-		out          []Mount
-		coldSubpaths []coldSubpath
-	)
+	var out []Mount
 	err := s.withReadTx(ctx, func(q *sqlcgen.Queries) error {
 		if _, err := q.GetVolume(ctx, string(volID)); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
@@ -440,44 +272,17 @@ func (s *pgStore) ListMounts(ctx context.Context, volID VolumeID) ([]Mount, erro
 					return err
 				}
 				h = branchHead{
-					commitID:     CommitID(c.ID),
-					layerID:      layer.LayerID(c.LayerID),
-					upperLayerID: layer.LayerID(b.UpperLayerID),
-					upperDirty:   b.UpperDirty,
+					commitID: CommitID(c.ID),
+					layerID:  layer.LayerID(c.LayerID),
 				}
 				heads[row.Branch] = h
 			}
-			rootIno := layer.RootIno
-			if MountHolderKind(row.HolderKind) == MountHolderFUSE {
-				if sess := s.getFuseSession(MountID(row.ID)); sess != nil {
-					rootIno = sess.rootIno
-				} else if row.Subpath != "/" {
-					coldSubpaths = append(coldSubpaths, coldSubpath{
-						idx:          i,
-						upperLayerID: h.upperLayerID,
-						layerID:      h.layerID,
-						subpath:      row.Subpath,
-					})
-					rootIno = 0
-				}
-			}
-			out[i] = mountRowToMount(row, h.commitID, h.layerID, h.upperLayerID, h.upperDirty, rootIno)
+			out[i] = mountRowToMount(row, h.commitID, h.layerID)
 		}
 		return nil
 	})
 	if err != nil {
 		return nil, err
-	}
-	for _, c := range coldSubpaths {
-		_, resolved, err := s.resolveFuseSubpath(ctx, c.upperLayerID, c.layerID, c.subpath)
-		if err != nil {
-			if !isSubpathGoneErr(err) {
-				return nil, err
-			}
-			out[c.idx].RootIno = 0
-			continue
-		}
-		out[c.idx].RootIno = resolved
 	}
 	return out, nil
 }

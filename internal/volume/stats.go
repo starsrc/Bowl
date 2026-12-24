@@ -5,7 +5,6 @@ import "github.com/starsrc/bowl/internal/volume/ext4blk"
 type StatsProvider interface {
 	ImageCacheStats() (total int, idle int)
 	Ext4BlkStats() ext4blk.IOStatsSnapshot
-	ActiveFuseMountCount() int
 }
 
 func (s *pgStore) ImageCacheStats() (total int, idle int) {
@@ -20,14 +19,4 @@ func (s *pgStore) Ext4BlkStats() ext4blk.IOStatsSnapshot {
 		return ext4blk.IOStatsSnapshot{}
 	}
 	return s.imgCache.IOStats()
-}
-
-func (s *pgStore) ActiveFuseMountCount() int {
-	if s == nil {
-		return 0
-	}
-	s.fuseMu.RLock()
-	n := len(s.fuseMounts)
-	s.fuseMu.RUnlock()
-	return n
 }

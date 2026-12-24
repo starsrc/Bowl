@@ -263,8 +263,8 @@ func TestBlockMountEphemeralCloseROCommitAndQuota(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetBranch(main): %v", err)
 	}
-	if br.CommitID != c0.ID || br.UpperDirty {
-		t.Fatalf("branch after ephemeral BlockMount.Close = %+v, want CommitID=%s UpperDirty=false", br, c0.ID)
+	if br.CommitID != c0.ID {
+		t.Fatalf("branch after ephemeral BlockMount.Close = %+v, want CommitID=%s", br, c0.ID)
 	}
 
 	bmRO, err := env.store.OpenBlockMount(ctx, AcquireMountOptions{
@@ -410,8 +410,8 @@ func TestBlockMountEphemeralCloseROCommitAndQuota(t *testing.T) {
 		t.Fatalf("expected Close to remove %s, stat err = %v", bm2DeltaDir, err)
 	}
 	brClean, err := env.store.GetBranch(ctx, vol.ID, "main")
-	if err != nil || brClean.UpperDirty {
-		t.Fatalf("branch after Close = (%+v, %v), want UpperDirty=false", brClean, err)
+	if err != nil || brClean.CommitID != c2.ID {
+		t.Fatalf("branch after Close = (%+v, %v), want CommitID=%s", brClean, err, c2.ID)
 	}
 	if _, err := env.store.ReadFile(ctx, vol.ID, "main", "/d.txt"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("ReadFile(/d.txt) = %v, want ErrNotFound", err)
@@ -446,12 +446,28 @@ func TestBlockMountEphemeralCloseROCommitAndQuota(t *testing.T) {
 	}
 }
 
-func TestBlockMountRejectsDirtyBranchAndVolumeCommitSafe(t *testing.T) {
+type midReplayFailLayerStore struct {
+	layer.Store
+	failAfter atomic.Int32
+	creates   atomic.Int32
+	err       error
+}
+
+func (m *midReplayFailLayerStore) CreateFile(ctx context.Context, id layer.LayerID, dirIno layer.Ino, name string, meta layer.CreateMeta) (layer.Attr, error) {
+	if limit := m.failAfter.Load(); limit > 0 {
+		if m.creates.Add(1) > limit {
+			return layer.Attr{}, m.err
+		}
+	}
+	return m.Store.CreateFile(ctx, id, dirIno, name, meta)
+}
+
+func TestBlockMountCommitReplayFailureLeavesBranchCleanAndRetryable(t *testing.T) {
 	const diskSize = int64(128 << 20)
 	env := newBlockTestEnv(t, diskSize)
 	ctx := context.Background()
 
-	vol, c0, err := env.store.CreateVolume(ctx, CreateVolumeOptions{Name: "blk-dirty-guard"})
+	vol, c0, err := env.store.CreateVolume(ctx, CreateVolumeOptions{Name: "blk-issue-340"})
 	if err != nil {
 		t.Fatalf("CreateVolume: %v", err)
 	}
@@ -461,174 +477,205 @@ func TestBlockMountRejectsDirtyBranchAndVolumeCommitSafe(t *testing.T) {
 		t.Fatalf("WaitCommitReady(c0): %v", err)
 	}
 
-	if err := env.store.WriteFile(ctx, vol.ID, "main", "/staged.txt", []byte("staged"), WritePathOptions{}); err != nil {
-		t.Fatalf("WriteFile(staged.txt): %v", err)
-	}
-	brDirty, err := env.store.GetBranch(ctx, vol.ID, "main")
-	if err != nil || !brDirty.UpperDirty {
-		t.Fatalf("GetBranch after WriteFile = (%+v, %v), want UpperDirty=true", brDirty, err)
-	}
-
-	if _, err := env.store.OpenBlockMount(ctx, AcquireMountOptions{
-		VolumeID:   vol.ID,
-		Branch:     "main",
-		Mode:       MountModeRW,
-		HolderKind: MountHolderSandbox,
-		HolderID:   "sb-rw-blocked",
-		TTL:        30 * time.Second,
-	}); !errors.Is(err, ErrUpperDirty) {
-		t.Fatalf("OpenBlockMount(rw on dirty branch) = %v, want ErrUpperDirty", err)
-	}
-
-	bmRO, err := env.store.OpenBlockMount(ctx, AcquireMountOptions{
-		VolumeID:   vol.ID,
-		Branch:     "main",
-		Mode:       MountModeRO,
-		HolderKind: MountHolderSandbox,
-		HolderID:   "sb-ro-dirty",
-		TTL:        30 * time.Second,
-	})
+	c1, err := env.store.WriteFile(ctx, vol.ID, "main", "/base.txt", []byte("base-v1"), WritePathOptions{Message: "seed base"})
 	if err != nil {
-		t.Fatalf("OpenBlockMount(ro on dirty branch): %v", err)
-	}
-	parsedRO, err := ext4blk.ReadFS(bmRO)
-	if err != nil {
-		_ = bmRO.Close(ctx)
-		t.Fatalf("ReadFS(bmRO): %v", err)
-	}
-	if _, exists := parsedRO.ByPath["/staged.txt"]; exists {
-		_ = bmRO.Close(ctx)
-		t.Fatalf("RO BlockMount should read committed Head, not dirty upper /staged.txt")
-	}
-	if err := bmRO.Close(ctx); err != nil {
-		t.Fatalf("bmRO.Close: %v", err)
-	}
-
-	c1, err := env.store.Commit(ctx, vol.ID, "main", CommitOptions{Message: "commit staged"})
-	if err != nil {
-		t.Fatalf("Commit(staged): %v", err)
+		t.Fatalf("WriteFile(base.txt): %v", err)
 	}
 	if _, err := env.store.WaitCommitReady(waitCtx, vol.ID, c1.ID); err != nil {
 		t.Fatalf("WaitCommitReady(c1): %v", err)
 	}
 
-	bmAfterCommit, err := env.store.OpenBlockMount(ctx, AcquireMountOptions{
+	bm, err := env.store.OpenBlockMount(ctx, AcquireMountOptions{
 		VolumeID:   vol.ID,
 		Branch:     "main",
 		Mode:       MountModeRW,
 		HolderKind: MountHolderSandbox,
-		HolderID:   "sb-rw-after-commit",
+		HolderID:   "sb-340-1",
 		TTL:        30 * time.Second,
 	})
 	if err != nil {
-		t.Fatalf("OpenBlockMount(rw after Commit): %v", err)
+		t.Fatalf("OpenBlockMount(rw #1): %v", err)
 	}
-	parsedAfterCommit, err := ext4blk.ReadFS(bmAfterCommit)
+	workDir := env.store.mountDeltaDir(vol.ID, bm.Mount().ID)
+	parsedInit, err := ext4blk.ReadFS(bm)
 	if err != nil {
-		_ = bmAfterCommit.Close(ctx)
-		t.Fatalf("ReadFS(bmAfterCommit): %v", err)
+		_ = bm.Close(ctx)
+		t.Fatalf("ReadFS(bm): %v", err)
 	}
-	if _, ok := parsedAfterCommit.ByPath["/staged.txt"]; !ok {
-		_ = bmAfterCommit.Close(ctx)
-		t.Fatalf("RW BlockMount after Commit missing /staged.txt")
-	}
-	if err := bmAfterCommit.Close(ctx); err != nil {
-		t.Fatalf("bmAfterCommit.Close: %v", err)
+	if _, ok := parsedInit.ByPath["/base.txt"]; !ok {
+		_ = bm.Close(ctx)
+		t.Fatalf("RW BlockMount missing committed /base.txt")
 	}
 
-	if err := env.store.WriteFile(ctx, vol.ID, "main", "/discarded.txt", []byte("drop"), WritePathOptions{}); err != nil {
-		t.Fatalf("WriteFile(discarded.txt): %v", err)
-	}
-	if _, err := env.store.OpenBlockMount(ctx, AcquireMountOptions{
-		VolumeID:   vol.ID,
-		Branch:     "main",
-		Mode:       MountModeRW,
-		HolderKind: MountHolderSandbox,
-		HolderID:   "sb-rw-blocked-2",
-		TTL:        30 * time.Second,
-	}); !errors.Is(err, ErrUpperDirty) {
-		t.Fatalf("OpenBlockMount(rw on dirty branch #2) = %v, want ErrUpperDirty", err)
-	}
-	if _, err := env.store.DiscardUpper(ctx, vol.ID, "main"); err != nil {
-		t.Fatalf("DiscardUpper: %v", err)
-	}
-	bmAfterDiscard, err := env.store.OpenBlockMount(ctx, AcquireMountOptions{
-		VolumeID:   vol.ID,
-		Branch:     "main",
-		Mode:       MountModeRW,
-		HolderKind: MountHolderSandbox,
-		HolderID:   "sb-rw-after-discard",
-		TTL:        30 * time.Second,
+	writeSyntheticExt4ToBlockMount(t, bm, map[string][]byte{
+		"base.txt":  []byte("base-v1"),
+		"file1.txt": []byte("one"),
+		"file2.txt": []byte("two"),
+		"file3.txt": []byte("three"),
 	})
+
+	injectedErr := errors.New("injected mid-replay failure")
+	wrapped := &midReplayFailLayerStore{Store: env.store.layers, err: injectedErr}
+	wrapped.failAfter.Store(1)
+	origLayers := env.store.layers
+	env.store.layers = wrapped
+	defer func() { env.store.layers = origLayers }()
+
+	layersBefore := env.countLayers(t)
+	snapFail, err := bm.Snapshot()
 	if err != nil {
-		t.Fatalf("OpenBlockMount(rw after DiscardUpper): %v", err)
+		t.Fatalf("Snapshot(mid-replay fail): %v", err)
 	}
-	writeSyntheticExt4ToBlockMount(t, bmAfterDiscard, map[string][]byte{
-		"staged.txt":      []byte("staged"),
-		"uncommitted.txt": []byte("never-committed"),
+	if _, err := bm.Commit(ctx, snapFail, CommitOptions{Message: "will-fail-mid-replay"}); !errors.Is(err, injectedErr) {
+		_ = bm.AbortSnapshot(snapFail)
+		t.Fatalf("Commit(mid-replay fail) = %v, want %v", err, injectedErr)
+	}
+	if err := bm.AbortSnapshot(snapFail); err != nil {
+		t.Fatalf("AbortSnapshot(mid-replay fail): %v", err)
+	}
+	if wrapped.creates.Load() < 2 {
+		t.Fatalf("expected replay to fail mid-way after >= 1 CreateFile, got creates=%d", wrapped.creates.Load())
+	}
+
+	br, err := env.store.GetBranch(ctx, vol.ID, "main")
+	if err != nil || br.CommitID != c1.ID {
+		t.Fatalf("branch after mid-replay fail = (%+v, %v), want CommitID=%s", br, err, c1.ID)
+	}
+	if bm.BaseCommitID() != c1.ID {
+		t.Fatalf("bm.BaseCommitID() = %s, want %s", bm.BaseCommitID(), c1.ID)
+	}
+	if got := env.countLayers(t); got != layersBefore {
+		t.Fatalf("layer count after mid-replay fail = %d, want %d (leaked temp layer)", got, layersBefore)
+	}
+	env.mustNotExist(t, vol.ID, "main", "/file1.txt")
+	env.mustNotExist(t, vol.ID, "main", "/file2.txt")
+	env.mustNotExist(t, vol.ID, "main", "/file3.txt")
+
+	wrapped.failAfter.Store(0)
+	snapRetry, err := bm.Snapshot()
+	if err != nil {
+		t.Fatalf("Snapshot(retry): %v", err)
+	}
+	c2, err := bm.Commit(ctx, snapRetry, CommitOptions{Message: "retry-succeeds"})
+	if err != nil {
+		_ = bm.AbortSnapshot(snapRetry)
+		t.Fatalf("Commit(retry) failed: %v", err)
+	}
+	if bm.BaseCommitID() != c2.ID {
+		t.Fatalf("bm.BaseCommitID() after retry = %s, want %s", bm.BaseCommitID(), c2.ID)
+	}
+	for name, want := range map[string]string{
+		"/base.txt":  "base-v1",
+		"/file1.txt": "one",
+		"/file2.txt": "two",
+		"/file3.txt": "three",
+	} {
+		if got := env.mustReadFile(t, vol.ID, "main", name); got != want {
+			t.Fatalf("retry commit %s = %q, want %q", name, got, want)
+		}
+	}
+
+	writeSyntheticExt4ToBlockMount(t, bm, map[string][]byte{
+		"base.txt":  []byte("base-v1"),
+		"file1.txt": []byte("one"),
+		"file2.txt": []byte("two"),
+		"file3.txt": []byte("three"),
+		"file4.txt": []byte("four"),
+		"file5.txt": []byte("five"),
 	})
-	discardDeltaDir := env.store.mountDeltaDir(vol.ID, bmAfterDiscard.Mount().ID)
-	if err := bmAfterDiscard.Close(ctx); err != nil {
-		t.Fatalf("bmAfterDiscard.Close: %v", err)
-	}
-	if _, err := os.Stat(discardDeltaDir); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("expected Close to remove %s, stat err = %v", discardDeltaDir, err)
-	}
-
-	brAfterClose, err := env.store.GetBranch(ctx, vol.ID, "main")
-	if err != nil || brAfterClose.UpperDirty {
-		t.Fatalf("GetBranch after uncommitted RW Close = (%+v, %v), want UpperDirty=false", brAfterClose, err)
-	}
-
-	c2, err := env.store.Commit(ctx, vol.ID, "main", CommitOptions{Message: "clean volume commit"})
+	wrapped.creates.Store(0)
+	wrapped.failAfter.Store(1)
+	layersBefore2 := env.countLayers(t)
+	snapFail2, err := bm.Snapshot()
 	if err != nil {
-		t.Fatalf("store.Commit after uncommitted RW Close: %v", err)
+		t.Fatalf("Snapshot(fail #2): %v", err)
 	}
+	if _, err := bm.Commit(ctx, snapFail2, CommitOptions{Message: "fail-before-destroy"}); !errors.Is(err, injectedErr) {
+		_ = bm.AbortSnapshot(snapFail2)
+		t.Fatalf("Commit(fail #2) = %v, want %v", err, injectedErr)
+	}
+	if err := bm.AbortSnapshot(snapFail2); err != nil {
+		t.Fatalf("AbortSnapshot(fail #2): %v", err)
+	}
+	wrapped.failAfter.Store(0)
+	if got := env.countLayers(t); got != layersBefore2 {
+		t.Fatalf("layer count after fail #2 = %d, want %d", got, layersBefore2)
+	}
+	if err := bm.Close(ctx); err != nil {
+		t.Fatalf("bm.Close after fail #2: %v", err)
+	}
+	if _, err := os.Stat(workDir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected Close to remove %s, stat err = %v", workDir, err)
+	}
+
 	if _, err := env.store.WaitCommitReady(waitCtx, vol.ID, c2.ID); err != nil {
 		t.Fatalf("WaitCommitReady(c2): %v", err)
 	}
-	if got := env.mustReadFile(t, vol.ID, "main", "/staged.txt"); got != "staged" {
-		t.Fatalf("/staged.txt = %q, want staged", got)
-	}
-	if _, err := env.store.ReadFile(ctx, vol.ID, "main", "/uncommitted.txt"); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("ReadFile(/uncommitted.txt) = %v, want ErrNotFound", err)
-	}
-
-	volDeltaDir := env.store.volumeDeltaDir(vol.ID)
-	if entries, err := os.ReadDir(volDeltaDir); err == nil && len(entries) != 0 {
-		t.Fatalf("expected no orphaned delta entries under %s, got %d", volDeltaDir, len(entries))
-	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("ReadDir(%s): %v", volDeltaDir, err)
-	}
-
-	bmNext, err := env.store.OpenBlockMount(ctx, AcquireMountOptions{
+	bmRemount, err := env.store.OpenBlockMount(ctx, AcquireMountOptions{
 		VolumeID:   vol.ID,
 		Branch:     "main",
 		Mode:       MountModeRW,
 		HolderKind: MountHolderSandbox,
-		HolderID:   "sb-rw-clean-next",
+		HolderID:   "sb-340-remount",
 		TTL:        30 * time.Second,
 	})
 	if err != nil {
-		t.Fatalf("OpenBlockMount(next rw): %v", err)
+		t.Fatalf("OpenBlockMount(remount RW after failed commit + destroy): %v", err)
 	}
-	parsedNext, err := ext4blk.ReadFS(bmNext)
+	parsedRemount, err := ext4blk.ReadFS(bmRemount)
 	if err != nil {
-		_ = bmNext.Close(ctx)
-		t.Fatalf("ReadFS(bmNext): %v", err)
+		_ = bmRemount.Close(ctx)
+		t.Fatalf("ReadFS(bmRemount): %v", err)
 	}
-	if _, ok := parsedNext.ByPath["/staged.txt"]; !ok {
-		_ = bmNext.Close(ctx)
-		t.Fatalf("next RW BlockMount missing /staged.txt")
+	for _, want := range []string{"/base.txt", "/file1.txt", "/file2.txt", "/file3.txt"} {
+		if _, ok := parsedRemount.ByPath[want]; !ok {
+			_ = bmRemount.Close(ctx)
+			t.Fatalf("remounted RW BlockMount missing %s", want)
+		}
 	}
-	if _, exists := parsedNext.ByPath["/uncommitted.txt"]; exists {
-		_ = bmNext.Close(ctx)
-		t.Fatalf("next RW BlockMount unexpectedly saw /uncommitted.txt")
-	}
-	if err := bmNext.Close(ctx); err != nil {
-		t.Fatalf("bmNext.Close: %v", err)
+	for _, unwanted := range []string{"/file4.txt", "/file5.txt"} {
+		if _, exists := parsedRemount.ByPath[unwanted]; exists {
+			_ = bmRemount.Close(ctx)
+			t.Fatalf("remounted RW BlockMount unexpectedly saw aborted %s", unwanted)
+		}
 	}
 
+	if _, err := env.store.WriteFile(ctx, vol.ID, "main", "/concurrent.txt", []byte("moved"), WritePathOptions{}); err != nil {
+		_ = bmRemount.Close(ctx)
+		t.Fatalf("concurrent WriteFile: %v", err)
+	}
+	writeSyntheticExt4ToBlockMount(t, bmRemount, map[string][]byte{
+		"base.txt":  []byte("base-v1"),
+		"file1.txt": []byte("one"),
+		"file2.txt": []byte("two"),
+		"file3.txt": []byte("three"),
+		"stale.txt": []byte("should-not-replay"),
+	})
+	layersBeforeConflict := env.countLayers(t)
+	snapConflict, err := bmRemount.Snapshot()
+	if err != nil {
+		_ = bmRemount.Close(ctx)
+		t.Fatalf("Snapshot(conflict): %v", err)
+	}
+	if _, err := bmRemount.Commit(ctx, snapConflict, CommitOptions{Message: "stale-head"}); !errors.Is(err, ErrConflict) {
+		_ = bmRemount.AbortSnapshot(snapConflict)
+		_ = bmRemount.Close(ctx)
+		t.Fatalf("Commit(stale branch head) = %v, want ErrConflict", err)
+	}
+	if err := bmRemount.AbortSnapshot(snapConflict); err != nil {
+		_ = bmRemount.Close(ctx)
+		t.Fatalf("AbortSnapshot(conflict): %v", err)
+	}
+	if got := env.countLayers(t); got != layersBeforeConflict {
+		_ = bmRemount.Close(ctx)
+		t.Fatalf("fail-fast ErrConflict leaked layers: got %d, want %d", got, layersBeforeConflict)
+	}
+
+	if err := bmRemount.Close(ctx); err != nil {
+		t.Fatalf("bmRemount.Close: %v", err)
+	}
+
+	volDeltaDir := env.store.volumeDeltaDir(vol.ID)
 	remnantDir := filepath.Join(volDeltaDir, "mnt-crash-remnant")
 	if err := os.MkdirAll(remnantDir, 0o755); err != nil {
 		t.Fatalf("MkdirAll(remnant): %v", err)
@@ -739,10 +786,11 @@ func TestEndToEndMultiRoundHotCommitReplayAndDiff(t *testing.T) {
 		t.Fatalf("WaitCommitReady init: %v", err)
 	}
 
-	upper0, err := env.store.Upper(ctx, vol.ID, vol.DefaultBranch)
+	upper0, err := env.store.openTempUpperFromCommit(ctx, vol, initCommit)
 	if err != nil {
-		t.Fatalf("Upper: %v", err)
+		t.Fatalf("openTempUpperFromCommit: %v", err)
 	}
+	defer func() { _ = upper0.Close(context.Background()) }()
 	etcDir, err := upper0.Mkdir(ctx, layer.RootIno, "etc", layer.CreateMeta{Mode: 0o755})
 	if err != nil {
 		t.Fatalf("Mkdir etc: %v", err)
@@ -772,16 +820,10 @@ func TestEndToEndMultiRoundHotCommitReplayAndDiff(t *testing.T) {
 	if _, err := upper0.WriteAt(ctx, keepFile.Ino, untouchedPayload, 0); err != nil {
 		t.Fatalf("WriteAt untouched.bin: %v", err)
 	}
-	if err := upper0.Close(ctx); err != nil {
-		t.Fatalf("upper0.Close: %v", err)
-	}
 
-	c1, err := env.store.Commit(ctx, vol.ID, vol.DefaultBranch, CommitOptions{
-		ExpectedParent: initCommit.ID,
-		Message:        "c1 base",
-	})
+	c1, err := env.store.commitTempLayer(ctx, vol.ID, vol.DefaultBranch, upper0, initCommit.ID, "", "", "c1 base", "")
 	if err != nil {
-		t.Fatalf("Commit c1: %v", err)
+		t.Fatalf("commitTempLayer c1: %v", err)
 	}
 	c1Ready, err := env.store.WaitCommitReady(ctx, vol.ID, c1.ID)
 	if err != nil {
@@ -840,9 +882,10 @@ func TestEndToEndMultiRoundHotCommitReplayAndDiff(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Snapshot C2: %v", err)
 	}
-	upperC2, err := env.store.Upper(ctx, vol.ID, vol.DefaultBranch)
+	upperC2, err := env.store.openTempUpperFromCommit(ctx, vol, c1Ready)
 	if err != nil {
-		t.Fatalf("Upper C2: %v", err)
+		_ = dev.AbortSnapshot(snapC2)
+		t.Fatalf("openTempUpperFromCommit C2: %v", err)
 	}
 	baseManifestC1, err := sharedImg.LoadBaseManifest()
 	if err != nil {
@@ -856,16 +899,11 @@ func TestEndToEndMultiRoundHotCommitReplayAndDiff(t *testing.T) {
 		_ = dev.AbortSnapshot(snapC2)
 		t.Fatalf("ReplayDiffToUpper C2: %v", err)
 	}
-	if err := upperC2.Close(ctx); err != nil {
-		t.Fatalf("upperC2.Close: %v", err)
-	}
-	c2, err := env.store.Commit(ctx, vol.ID, vol.DefaultBranch, CommitOptions{
-		ExpectedParent: c1Ready.ID,
-		Message:        "c2 hot commit",
-	})
+	c2, err := env.store.commitTempLayer(ctx, vol.ID, vol.DefaultBranch, upperC2, c1Ready.ID, "", "", "c2 hot commit", "")
 	if err != nil {
+		_ = upperC2.Close(ctx)
 		_ = dev.AbortSnapshot(snapC2)
-		t.Fatalf("Commit C2: %v", err)
+		t.Fatalf("commitTempLayer C2: %v", err)
 	}
 	if err := dev.CommitSnapshot(snapC2); err != nil {
 		t.Fatalf("CommitSnapshot C2: %v", err)
@@ -892,9 +930,10 @@ func TestEndToEndMultiRoundHotCommitReplayAndDiff(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Snapshot C3: %v", err)
 	}
-	upperC3, err := env.store.Upper(ctx, vol.ID, vol.DefaultBranch)
+	upperC3, err := env.store.openTempUpperFromCommit(ctx, vol, c2)
 	if err != nil {
-		t.Fatalf("Upper C3: %v", err)
+		_ = dev.AbortSnapshot(snapC3)
+		t.Fatalf("openTempUpperFromCommit C3: %v", err)
 	}
 	_, err = ext4blk.ReplayDiffToUpper(ctx, upperC3, manifestC2, snapC3)
 	if err != nil {
@@ -902,16 +941,11 @@ func TestEndToEndMultiRoundHotCommitReplayAndDiff(t *testing.T) {
 		_ = dev.AbortSnapshot(snapC3)
 		t.Fatalf("ReplayDiffToUpper C3: %v", err)
 	}
-	if err := upperC3.Close(ctx); err != nil {
-		t.Fatalf("upperC3.Close: %v", err)
-	}
-	c3, err := env.store.Commit(ctx, vol.ID, vol.DefaultBranch, CommitOptions{
-		ExpectedParent: c2.ID,
-		Message:        "c3 consecutive hot commit",
-	})
+	c3, err := env.store.commitTempLayer(ctx, vol.ID, vol.DefaultBranch, upperC3, c2.ID, "", "", "c3 consecutive hot commit", "")
 	if err != nil {
+		_ = upperC3.Close(ctx)
 		_ = dev.AbortSnapshot(snapC3)
-		t.Fatalf("Commit C3: %v", err)
+		t.Fatalf("commitTempLayer C3: %v", err)
 	}
 	if err := dev.CommitSnapshot(snapC3); err != nil {
 		t.Fatalf("CommitSnapshot C3: %v", err)
@@ -1056,10 +1090,11 @@ func TestCoWAndSharedImageReadCoalescing(t *testing.T) {
 		t.Fatalf("WaitCommitReady(init): %v", err)
 	}
 
-	upper, err := env.store.Upper(ctx, vol.ID, vol.DefaultBranch)
+	upper, err := env.store.openTempUpperFromCommit(ctx, vol, initCommit)
 	if err != nil {
-		t.Fatalf("Upper: %v", err)
+		t.Fatalf("openTempUpperFromCommit: %v", err)
 	}
+	defer func() { _ = upper.Close(context.Background()) }()
 	bigPayload := bytes.Repeat([]byte("0123456789abcdef"), 4096)
 	bigAttr, err := upper.CreateFile(ctx, layer.RootIno, "big.bin", layer.CreateMeta{Mode: 0o644})
 	if err != nil {
@@ -1079,13 +1114,10 @@ func TestCoWAndSharedImageReadCoalescing(t *testing.T) {
 			t.Fatalf("WriteFile %s: %v", name, err)
 		}
 	}
-	if err := upper.Close(ctx); err != nil {
-		t.Fatalf("upper.Close: %v", err)
-	}
 
-	commit, err := env.store.Commit(ctx, vol.ID, "main", CommitOptions{Message: "seed"})
+	commit, err := env.store.commitTempLayer(ctx, vol.ID, "main", upper, initCommit.ID, "", "", "seed", "")
 	if err != nil {
-		t.Fatalf("Commit: %v", err)
+		t.Fatalf("commitTempLayer: %v", err)
 	}
 	if _, err := env.store.WaitCommitReady(ctx, vol.ID, commit.ID); err != nil {
 		t.Fatalf("WaitCommitReady: %v", err)
@@ -1282,23 +1314,9 @@ func TestBlockMountIncrementalSubFileCommitStorage(t *testing.T) {
 	for i := range origData {
 		origData[i] = byte((i*31 + i/4096) & 0xFF)
 	}
-	upper0, err := env.store.Upper(ctx, vol.ID, "main")
+	c1, err := env.store.WriteFile(ctx, vol.ID, "main", "/big.bin", origData, WritePathOptions{Mode: 0o644, Message: "c1-16MiB"})
 	if err != nil {
-		t.Fatalf("Upper(c1): %v", err)
-	}
-	bigAttr, err := upper0.CreateFile(ctx, layer.RootIno, "big.bin", layer.CreateMeta{Mode: 0o644})
-	if err != nil {
-		t.Fatalf("CreateFile(big.bin): %v", err)
-	}
-	if _, err := upper0.WriteFile(ctx, bigAttr.Ino, bytes.NewReader(origData)); err != nil {
-		t.Fatalf("WriteFile(big.bin): %v", err)
-	}
-	if err := upper0.Close(ctx); err != nil {
-		t.Fatalf("upper0.Close: %v", err)
-	}
-	c1, err := env.store.Commit(ctx, vol.ID, "main", CommitOptions{Message: "c1-16MiB"})
-	if err != nil {
-		t.Fatalf("Commit(c1): %v", err)
+		t.Fatalf("WriteFile(c1): %v", err)
 	}
 	if _, err := env.store.WaitCommitReady(waitCtx, vol.ID, c1.ID); err != nil {
 		t.Fatalf("WaitCommitReady(c1): %v", err)

@@ -610,7 +610,6 @@ func TestLoggingAndObservabilityConfig(t *testing.T) {
 		t.Fatalf("unexpected logging defaults: %+v", def.Logging)
 	}
 	if def.Observability.AdminAddr != "" ||
-		def.Observability.SlowFUSEThreshold != DefaultSlowFUSEThreshold ||
 		def.Observability.SlowBlockThreshold != DefaultSlowBlockThreshold ||
 		def.Observability.FlightRecorderEnabled ||
 		def.Observability.FlightRecorderMinAge != DefaultFlightRecorderMinAge ||
@@ -625,7 +624,6 @@ logging:
   format: "TEXT"
 observability:
   admin_addr: "127.0.0.1:9090"
-  slow_fuse_threshold: "250ms"
   slow_block_threshold: "150ms"
   flight_recorder_enabled: true
   flight_recorder_min_age: "20s"
@@ -644,7 +642,6 @@ observability:
 		t.Fatalf("unexpected YAML logging config: %+v", resYAML.Config.Logging)
 	}
 	if resYAML.Config.Observability.AdminAddr != "127.0.0.1:9090" ||
-		resYAML.Config.Observability.SlowFUSEThreshold != 250*time.Millisecond ||
 		resYAML.Config.Observability.SlowBlockThreshold != 150*time.Millisecond ||
 		!resYAML.Config.Observability.FlightRecorderEnabled ||
 		resYAML.Config.Observability.FlightRecorderMinAge != 20*time.Second ||
@@ -659,7 +656,6 @@ observability:
 			"BOWL_LOGGING_LEVEL":                       "debug",
 			"BOWL_LOGGING_FORMAT":                      "json",
 			"BOWL_OBSERVABILITY_ADMIN_ADDR":            "unix:///tmp/obs-admin.sock",
-			"BOWL_OBSERVABILITY_SLOW_FUSE_THRESHOLD":   "50ms",
 			"BOWL_OBSERVABILITY_SLOW_BLOCK_THRESHOLD":  "75ms",
 			"BOWL_OBSERVABILITY_FLIGHT_RECORDER_ENABLED": "false",
 			"BOWL_OBSERVABILITY_FLIGHT_RECORDER_MIN_AGE": "30s",
@@ -673,7 +669,6 @@ observability:
 		t.Fatalf("unexpected canonical env logging: %+v", resEnvCanonical.Config.Logging)
 	}
 	if resEnvCanonical.Config.Observability.AdminAddr != "unix:///tmp/obs-admin.sock" ||
-		resEnvCanonical.Config.Observability.SlowFUSEThreshold != 50*time.Millisecond ||
 		resEnvCanonical.Config.Observability.SlowBlockThreshold != 75*time.Millisecond ||
 		resEnvCanonical.Config.Observability.FlightRecorderEnabled ||
 		resEnvCanonical.Config.Observability.FlightRecorderMinAge != 30*time.Second ||
@@ -707,7 +702,6 @@ observability:
 		logLevel       string
 		logFormat      string
 		adminAddr      string
-		slowFuse       time.Duration
 		slowBlock      time.Duration
 		frEnabled      bool
 		frMinAge       time.Duration
@@ -716,7 +710,6 @@ observability:
 	fs.StringVar(&logLevel, "log-level", DefaultLogLevel, "")
 	fs.StringVar(&logFormat, "log-format", DefaultLogFormat, "")
 	fs.StringVar(&adminAddr, "observability-admin-addr", "", "")
-	fs.DurationVar(&slowFuse, "observability-slow-fuse-threshold", DefaultSlowFUSEThreshold, "")
 	fs.DurationVar(&slowBlock, "observability-slow-block-threshold", DefaultSlowBlockThreshold, "")
 	fs.BoolVar(&frEnabled, "observability-flight-recorder-enabled", false, "")
 	fs.DurationVar(&frMinAge, "observability-flight-recorder-min-age", DefaultFlightRecorderMinAge, "")
@@ -742,7 +735,6 @@ observability:
 			"log-level":                               "logging.level",
 			"log-format":                              "logging.format",
 			"observability-admin-addr":                "observability.admin_addr",
-			"observability-slow-fuse-threshold":       "observability.slow_fuse_threshold",
 			"observability-slow-block-threshold":      "observability.slow_block_threshold",
 			"observability-flight-recorder-enabled":   "observability.flight_recorder_enabled",
 			"observability-flight-recorder-min-age":   "observability.flight_recorder_min_age",
@@ -755,13 +747,12 @@ observability:
 	if resFlag.Config.Logging.Level != "info" ||
 		resFlag.Config.Logging.Format != "json" ||
 		resFlag.Config.Observability.AdminAddr != "127.0.0.1:9999" ||
-		resFlag.Config.Observability.SlowFUSEThreshold != 250*time.Millisecond ||
+		resFlag.Config.Observability.SlowBlockThreshold != 150*time.Millisecond ||
 		!resFlag.Config.Observability.FlightRecorderEnabled {
 		t.Fatalf("unexpected flag>env>yaml precedence: log=%+v obs=%+v", resFlag.Config.Logging, resFlag.Config.Observability)
 	}
 
 	invalidEnvCases := []map[string]string{
-		{"BOWL_OBSERVABILITY_SLOW_FUSE_THRESHOLD": "notaduration"},
 		{"BOWL_OBSERVABILITY_SLOW_BLOCK_THRESHOLD": "bad"},
 		{"BOWL_OBSERVABILITY_FLIGHT_RECORDER_ENABLED": "notabool"},
 		{"BOWL_OBSERVABILITY_FLIGHT_RECORDER_MIN_AGE": "10zz"},

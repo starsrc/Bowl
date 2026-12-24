@@ -6,7 +6,7 @@ info:
     HTTP/JSON control plane API served by `bowld` (defaulting to local Unix
     domain socket `/tmp/bowl/bowld.sock`, or optional TCP `listen_addr`).
     Covers OCI images, versioned volumes (branches, commits, tags, diff, merge,
-    direct filesystem access, and FUSE mount leases), isolated sandboxes,
+    direct filesystem access, and sandbox mount leases), isolated sandboxes,
     egress policies/secrets/audit, and background tasks.
   license:
     name: MIT
@@ -22,7 +22,7 @@ tags:
   - name: Volumes
     description: Durable versioned disks, branches, commits, tags, diff, merge, and direct filesystem access
   - name: Mounts
-    description: Mount lease management and low-level FUSE filesystem protocol
+    description: Active sandbox mount lease inspection
   - name: Sandboxes
     description: Isolated microVM sandbox lifecycle, command execution, live commits, forking, and ingress tokens
   - name: Egress
@@ -395,53 +395,6 @@ paths:
         default:
           $ref: "#/components/responses/Error"
 
-  /v1/volumes/{id}/branch/discard:
-    parameters:
-      - $ref: "#/components/parameters/VolumeID"
-    post:
-      tags: [Volumes]
-      operationId: discardBranchUpper
-      summary: Discard uncommitted upper-layer changes on a branch
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/DiscardUpperRequest"
-      responses:
-        "200":
-          description: Updated branch metadata
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/BranchInfo"
-        default:
-          $ref: "#/components/responses/Error"
-
-  /v1/volumes/{id}/commit:
-    parameters:
-      - $ref: "#/components/parameters/VolumeID"
-      - $ref: "#/components/parameters/WaitQuery"
-    post:
-      tags: [Volumes]
-      operationId: commitVolume
-      summary: Commit uncommitted changes on a volume branch
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/CommitRequest"
-      responses:
-        "201":
-          description: Created commit
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/CommitInfo"
-        default:
-          $ref: "#/components/responses/Error"
-
   /v1/volumes/{id}/commits/{commit_id}:
     parameters:
       - $ref: "#/components/parameters/VolumeID"
@@ -681,7 +634,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/MergeResponse"
         "409":
-          description: Merge conflict (with conflict list) or dirty branch conflict
+          description: Merge conflict (with conflict list) or active RW mount conflict
           content:
             application/json:
               schema:
@@ -777,7 +730,7 @@ paths:
     put:
       tags: [Volumes]
       operationId: writeVolumeFile
-      summary: Write or replace a file on a volume branch
+      summary: Write or replace a file on a volume branch and atomically commit
       parameters:
         - name: branch
           in: query
@@ -795,6 +748,19 @@ paths:
           description: Optional POSIX permission mode (decimal or octal, e.g. 0644)
           schema:
             type: string
+        - name: message
+          in: query
+          required: false
+          description: Optional commit message
+          schema:
+            type: string
+        - name: author
+          in: query
+          required: false
+          description: Optional commit author
+          schema:
+            type: string
+        - $ref: "#/components/parameters/WaitQuery"
       requestBody:
         required: true
         content:
@@ -803,8 +769,12 @@ paths:
               type: string
               format: binary
       responses:
-        "204":
-          description: File written
+        "200":
+          description: File written and committed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CommitInfo"
         default:
           $ref: "#/components/responses/Error"
 
@@ -821,13 +791,30 @@ paths:
         required: true
         schema:
           type: string
+      - name: message
+        in: query
+        required: false
+        description: Optional commit message
+        schema:
+          type: string
+      - name: author
+        in: query
+        required: false
+        description: Optional commit author
+        schema:
+          type: string
+      - $ref: "#/components/parameters/WaitQuery"
     delete:
       tags: [Volumes]
       operationId: deleteVolumePath
-      summary: Delete a file or directory on a volume branch
+      summary: Delete a file or directory on a volume branch and atomically commit
       responses:
-        "204":
-          description: Path deleted
+        "200":
+          description: Path deleted and committed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CommitInfo"
         default:
           $ref: "#/components/responses/Error"
 
@@ -847,558 +834,6 @@ paths:
                 type: array
                 items:
                   $ref: "#/components/schemas/MountInfo"
-        default:
-          $ref: "#/components/responses/Error"
-    post:
-      tags: [Mounts]
-      operationId: acquireMount
-      summary: Acquire a read-only or read-write mount lease on a volume branch
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/AcquireMountRequest"
-      responses:
-        "201":
-          description: Acquired mount lease
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/MountInfo"
-        default:
-          $ref: "#/components/responses/Error"
-
-  /v1/volumes/{id}/mounts/{mount_id}/heartbeat:
-    parameters:
-      - $ref: "#/components/parameters/VolumeID"
-      - $ref: "#/components/parameters/MountID"
-    post:
-      tags: [Mounts]
-      operationId: heartbeatMount
-      summary: Renew an active mount lease
-      requestBody:
-        required: false
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/HeartbeatMountRequest"
-      responses:
-        "200":
-          description: Renewed mount lease
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/MountInfo"
-        default:
-          $ref: "#/components/responses/Error"
-
-  /v1/volumes/{id}/mounts/{mount_id}:
-    parameters:
-      - $ref: "#/components/parameters/VolumeID"
-      - $ref: "#/components/parameters/MountID"
-    delete:
-      tags: [Mounts]
-      operationId: releaseMount
-      summary: Release a mount lease
-      responses:
-        "204":
-          description: Mount lease released
-        default:
-          $ref: "#/components/responses/Error"
-
-  /v1/volumes/{id}/mounts/{mount_id}/fs/statfs:
-    parameters:
-      - $ref: "#/components/parameters/VolumeID"
-      - $ref: "#/components/parameters/MountID"
-    get:
-      tags: [Mounts]
-      operationId: mountStatFS
-      summary: Get filesystem capacity and usage statistics for a FUSE mount
-      responses:
-        "200":
-          description: Filesystem stats
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/MountStatFSResponse"
-        default:
-          $ref: "#/components/responses/Error"
-
-  /v1/volumes/{id}/mounts/{mount_id}/fs/lookup:
-    parameters:
-      - $ref: "#/components/parameters/VolumeID"
-      - $ref: "#/components/parameters/MountID"
-      - name: dir_ino
-        in: query
-        required: true
-        schema:
-          type: integer
-          format: int64
-      - name: name
-        in: query
-        required: true
-        schema:
-          type: string
-    get:
-      tags: [Mounts]
-      operationId: mountLookup
-      summary: Lookup a directory entry by parent inode and name
-      responses:
-        "200":
-          description: Child inode attributes
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/FileAttrInfo"
-        default:
-          $ref: "#/components/responses/Error"
-
-  /v1/volumes/{id}/mounts/{mount_id}/fs/attr:
-    parameters:
-      - $ref: "#/components/parameters/VolumeID"
-      - $ref: "#/components/parameters/MountID"
-    get:
-      tags: [Mounts]
-      operationId: mountGetAttr
-      summary: Get inode attributes
-      parameters:
-        - name: ino
-          in: query
-          required: true
-          schema:
-            type: integer
-            format: int64
-      responses:
-        "200":
-          description: Inode attributes
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/FileAttrInfo"
-        default:
-          $ref: "#/components/responses/Error"
-    patch:
-      tags: [Mounts]
-      operationId: mountSetAttr
-      summary: Update inode attributes (mode, uid, gid, size, timestamps)
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/MountSetAttrRequest"
-      responses:
-        "200":
-          description: Updated inode attributes
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/FileAttrInfo"
-        default:
-          $ref: "#/components/responses/Error"
-
-  /v1/volumes/{id}/mounts/{mount_id}/fs/readdir:
-    parameters:
-      - $ref: "#/components/parameters/VolumeID"
-      - $ref: "#/components/parameters/MountID"
-      - name: dir_ino
-        in: query
-        required: true
-        schema:
-          type: integer
-          format: int64
-    get:
-      tags: [Mounts]
-      operationId: mountReadDir
-      summary: Read directory entries by directory inode
-      responses:
-        "200":
-          description: Directory entries
-          content:
-            application/json:
-              schema:
-                type: array
-                items:
-                  $ref: "#/components/schemas/DirEntryInfo"
-        default:
-          $ref: "#/components/responses/Error"
-
-  /v1/volumes/{id}/mounts/{mount_id}/fs/readlink:
-    parameters:
-      - $ref: "#/components/parameters/VolumeID"
-      - $ref: "#/components/parameters/MountID"
-      - name: ino
-        in: query
-        required: true
-        schema:
-          type: integer
-          format: int64
-    get:
-      tags: [Mounts]
-      operationId: mountReadLink
-      summary: Read symbolic link target
-      responses:
-        "200":
-          description: Symlink target
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/MountReadLinkResponse"
-        default:
-          $ref: "#/components/responses/Error"
-
-  /v1/volumes/{id}/mounts/{mount_id}/fs/create:
-    parameters:
-      - $ref: "#/components/parameters/VolumeID"
-      - $ref: "#/components/parameters/MountID"
-    post:
-      tags: [Mounts]
-      operationId: mountCreateFile
-      summary: Create a regular file
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/MountCreateRequest"
-      responses:
-        "201":
-          description: Created file attributes
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/FileAttrInfo"
-        default:
-          $ref: "#/components/responses/Error"
-
-  /v1/volumes/{id}/mounts/{mount_id}/fs/mkdir:
-    parameters:
-      - $ref: "#/components/parameters/VolumeID"
-      - $ref: "#/components/parameters/MountID"
-    post:
-      tags: [Mounts]
-      operationId: mountMkdir
-      summary: Create a directory
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/MountCreateRequest"
-      responses:
-        "201":
-          description: Created directory attributes
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/FileAttrInfo"
-        default:
-          $ref: "#/components/responses/Error"
-
-  /v1/volumes/{id}/mounts/{mount_id}/fs/symlink:
-    parameters:
-      - $ref: "#/components/parameters/VolumeID"
-      - $ref: "#/components/parameters/MountID"
-    post:
-      tags: [Mounts]
-      operationId: mountSymlink
-      summary: Create a symbolic link
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/MountCreateRequest"
-      responses:
-        "201":
-          description: Created symlink attributes
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/FileAttrInfo"
-        default:
-          $ref: "#/components/responses/Error"
-
-  /v1/volumes/{id}/mounts/{mount_id}/fs/mknod:
-    parameters:
-      - $ref: "#/components/parameters/VolumeID"
-      - $ref: "#/components/parameters/MountID"
-    post:
-      tags: [Mounts]
-      operationId: mountMknod
-      summary: Create a special file node (fifo, char, block, socket, or regular)
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/MountCreateRequest"
-      responses:
-        "201":
-          description: Created node attributes
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/FileAttrInfo"
-        default:
-          $ref: "#/components/responses/Error"
-
-  /v1/volumes/{id}/mounts/{mount_id}/fs/link:
-    parameters:
-      - $ref: "#/components/parameters/VolumeID"
-      - $ref: "#/components/parameters/MountID"
-    post:
-      tags: [Mounts]
-      operationId: mountLink
-      summary: Create a hard link
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/MountLinkRequest"
-      responses:
-        "201":
-          description: Linked inode attributes
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/FileAttrInfo"
-        default:
-          $ref: "#/components/responses/Error"
-
-  /v1/volumes/{id}/mounts/{mount_id}/fs/unlink:
-    parameters:
-      - $ref: "#/components/parameters/VolumeID"
-      - $ref: "#/components/parameters/MountID"
-    post:
-      tags: [Mounts]
-      operationId: mountUnlink
-      summary: Unlink a directory entry
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/MountEntryRequest"
-      responses:
-        "204":
-          description: Entry unlinked
-        default:
-          $ref: "#/components/responses/Error"
-
-  /v1/volumes/{id}/mounts/{mount_id}/fs/rmdir:
-    parameters:
-      - $ref: "#/components/parameters/VolumeID"
-      - $ref: "#/components/parameters/MountID"
-    post:
-      tags: [Mounts]
-      operationId: mountRmdir
-      summary: Remove an empty directory
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/MountEntryRequest"
-      responses:
-        "204":
-          description: Directory removed
-        default:
-          $ref: "#/components/responses/Error"
-
-  /v1/volumes/{id}/mounts/{mount_id}/fs/rename:
-    parameters:
-      - $ref: "#/components/parameters/VolumeID"
-      - $ref: "#/components/parameters/MountID"
-    post:
-      tags: [Mounts]
-      operationId: mountRename
-      summary: Rename or move a directory entry
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/MountRenameRequest"
-      responses:
-        "204":
-          description: Entry renamed
-        default:
-          $ref: "#/components/responses/Error"
-
-  /v1/volumes/{id}/mounts/{mount_id}/fs/data:
-    parameters:
-      - $ref: "#/components/parameters/VolumeID"
-      - $ref: "#/components/parameters/MountID"
-    get:
-      tags: [Mounts]
-      operationId: mountReadData
-      summary: Read file bytes at an offset
-      parameters:
-        - name: ino
-          in: query
-          required: true
-          schema:
-            type: integer
-            format: int64
-        - name: offset
-          in: query
-          required: false
-          schema:
-            type: integer
-            format: int64
-            default: 0
-        - name: size
-          in: query
-          required: true
-          description: Number of bytes to read (clamped to 32 MiB)
-          schema:
-            type: integer
-            format: int64
-      responses:
-        "200":
-          description: Raw file bytes
-          content:
-            application/octet-stream:
-              schema:
-                type: string
-                format: binary
-        default:
-          $ref: "#/components/responses/Error"
-    put:
-      tags: [Mounts]
-      operationId: mountWriteData
-      summary: Write file bytes at an offset
-      parameters:
-        - name: ino
-          in: query
-          required: true
-          schema:
-            type: integer
-            format: int64
-        - name: offset
-          in: query
-          required: false
-          schema:
-            type: integer
-            format: int64
-            default: 0
-      requestBody:
-        required: true
-        content:
-          application/octet-stream:
-            schema:
-              type: string
-              format: binary
-      responses:
-        "200":
-          description: Bytes written count
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/MountWriteDataResponse"
-        default:
-          $ref: "#/components/responses/Error"
-
-  /v1/volumes/{id}/mounts/{mount_id}/fs/sync:
-    parameters:
-      - $ref: "#/components/parameters/VolumeID"
-      - $ref: "#/components/parameters/MountID"
-    post:
-      tags: [Mounts]
-      operationId: mountSync
-      summary: Flush pending writes for a FUSE mount
-      responses:
-        "204":
-          description: Mount synced
-        default:
-          $ref: "#/components/responses/Error"
-
-  /v1/volumes/{id}/mounts/{mount_id}/fs/xattr:
-    parameters:
-      - $ref: "#/components/parameters/VolumeID"
-      - $ref: "#/components/parameters/MountID"
-      - name: ino
-        in: query
-        required: true
-        schema:
-          type: integer
-          format: int64
-      - name: name
-        in: query
-        required: true
-        schema:
-          type: string
-    get:
-      tags: [Mounts]
-      operationId: mountGetXattr
-      summary: Get an extended attribute value
-      responses:
-        "200":
-          description: Raw extended attribute bytes
-          content:
-            application/octet-stream:
-              schema:
-                type: string
-                format: binary
-        default:
-          $ref: "#/components/responses/Error"
-    put:
-      tags: [Mounts]
-      operationId: mountSetXattr
-      summary: Set an extended attribute value (max 1 MiB)
-      parameters:
-        - name: flags
-          in: query
-          required: false
-          schema:
-            type: integer
-            default: 0
-      requestBody:
-        required: false
-        content:
-          application/octet-stream:
-            schema:
-              type: string
-              format: binary
-      responses:
-        "204":
-          description: Extended attribute set
-        default:
-          $ref: "#/components/responses/Error"
-    delete:
-      tags: [Mounts]
-      operationId: mountRemoveXattr
-      summary: Remove an extended attribute
-      responses:
-        "204":
-          description: Extended attribute removed
-        default:
-          $ref: "#/components/responses/Error"
-
-  /v1/volumes/{id}/mounts/{mount_id}/fs/xattrs:
-    parameters:
-      - $ref: "#/components/parameters/VolumeID"
-      - $ref: "#/components/parameters/MountID"
-      - name: ino
-        in: query
-        required: true
-        schema:
-          type: integer
-          format: int64
-    get:
-      tags: [Mounts]
-      operationId: mountListXattr
-      summary: List extended attribute names on an inode
-      responses:
-        "200":
-          description: Extended attribute names
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/MountListXattrResponse"
         default:
           $ref: "#/components/responses/Error"
 
@@ -1896,13 +1331,6 @@ components:
       description: Commit ID
       schema:
         type: string
-    MountID:
-      name: mount_id
-      in: path
-      required: true
-      description: Mount lease ID
-      schema:
-        type: string
     SandboxID:
       name: id
       in: path
@@ -2057,8 +1485,6 @@ components:
             type: integer
             format: int64
         active_sandboxes:
-          type: integer
-        active_mounts:
           type: integer
         image_cache_total:
           type: integer
@@ -2252,7 +1678,7 @@ components:
 
     MountHolderKind:
       type: string
-      enum: [sandbox, fuse]
+      enum: [sandbox]
 
     CreateVolumeRequest:
       type: object
@@ -2333,7 +1759,7 @@ components:
 
     BranchInfo:
       type: object
-      required: [volume_id, name, commit_id, upper_usage, upper_dirty, created_at, updated_at]
+      required: [volume_id, name, commit_id, created_at, updated_at]
       properties:
         volume_id:
           type: string
@@ -2341,12 +1767,6 @@ components:
           type: string
         commit_id:
           type: string
-        upper_layer_id:
-          type: string
-        upper_usage:
-          $ref: "#/components/schemas/UsageInfo"
-        upper_dirty:
-          type: boolean
         created_at:
           type: string
           format: date-time
@@ -2364,26 +1784,6 @@ components:
           type: string
         prune:
           type: boolean
-
-    DiscardUpperRequest:
-      type: object
-      required: [name]
-      properties:
-        name:
-          type: string
-
-    CommitRequest:
-      type: object
-      required: [branch]
-      properties:
-        branch:
-          type: string
-        expected_parent:
-          type: string
-        message:
-          type: string
-        author:
-          type: string
 
     CommitInfo:
       type: object
@@ -2565,7 +1965,6 @@ components:
         - branch
         - commit_id
         - layer_id
-        - upper_dirty
         - mode
         - holder_kind
         - holder_id
@@ -2579,19 +1978,10 @@ components:
           type: string
         branch:
           type: string
-        subpath:
-          type: string
-        root_ino:
-          type: integer
-          format: int64
         commit_id:
           type: string
         layer_id:
           type: string
-        upper_layer_id:
-          type: string
-        upper_dirty:
-          type: boolean
         mode:
           $ref: "#/components/schemas/MountMode"
         holder_kind:
@@ -2607,165 +1997,6 @@ components:
         expires_at:
           type: string
           format: date-time
-
-    AcquireMountRequest:
-      type: object
-      required: [mode, holder_id]
-      properties:
-        branch:
-          type: string
-        subpath:
-          type: string
-        mode:
-          $ref: "#/components/schemas/MountMode"
-        holder_kind:
-          $ref: "#/components/schemas/MountHolderKind"
-        holder_id:
-          type: string
-        ttl_seconds:
-          type: integer
-          format: int64
-
-    HeartbeatMountRequest:
-      type: object
-      properties:
-        ttl_seconds:
-          type: integer
-          format: int64
-
-    MountStatFSResponse:
-      type: object
-      required: [quota, usage, block_size, max_name_len]
-      properties:
-        quota:
-          $ref: "#/components/schemas/QuotaInfo"
-        usage:
-          $ref: "#/components/schemas/UsageInfo"
-        block_size:
-          type: integer
-          format: int32
-        max_name_len:
-          type: integer
-          format: int32
-
-    MountSetAttrRequest:
-      type: object
-      required: [ino]
-      properties:
-        ino:
-          type: integer
-          format: int64
-        mode:
-          type: integer
-          format: int32
-        uid:
-          type: integer
-          format: int32
-        gid:
-          type: integer
-          format: int32
-        rdev:
-          type: integer
-          format: int64
-        size:
-          type: integer
-          format: int64
-        atime:
-          type: string
-          format: date-time
-        mtime:
-          type: string
-          format: date-time
-        ctime:
-          type: string
-          format: date-time
-
-    MountReadLinkResponse:
-      type: object
-      required: [target]
-      properties:
-        target:
-          type: string
-
-    MountCreateRequest:
-      type: object
-      required: [dir_ino, name, mode]
-      properties:
-        dir_ino:
-          type: integer
-          format: int64
-        name:
-          type: string
-        kind:
-          $ref: "#/components/schemas/FileKind"
-        target:
-          type: string
-        mode:
-          type: integer
-          format: int32
-        uid:
-          type: integer
-          format: int32
-        gid:
-          type: integer
-          format: int32
-        rdev:
-          type: integer
-          format: int64
-
-    MountLinkRequest:
-      type: object
-      required: [dir_ino, name, target_ino]
-      properties:
-        dir_ino:
-          type: integer
-          format: int64
-        name:
-          type: string
-        target_ino:
-          type: integer
-          format: int64
-
-    MountEntryRequest:
-      type: object
-      required: [dir_ino, name]
-      properties:
-        dir_ino:
-          type: integer
-          format: int64
-        name:
-          type: string
-
-    MountRenameRequest:
-      type: object
-      required: [old_dir_ino, old_name, new_dir_ino, new_name]
-      properties:
-        old_dir_ino:
-          type: integer
-          format: int64
-        old_name:
-          type: string
-        new_dir_ino:
-          type: integer
-          format: int64
-        new_name:
-          type: string
-
-    MountWriteDataResponse:
-      type: object
-      required: [written]
-      properties:
-        written:
-          type: integer
-
-    MountListXattrResponse:
-      type: object
-      required: [names]
-      properties:
-        names:
-          type: array
-          items:
-            type: string
 
     ExistingVolumeSpec:
       type: object

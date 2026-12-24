@@ -135,104 +135,118 @@ func (s *pgStore) ReadFile(ctx context.Context, volID VolumeID, ref, p string) (
 	return buf[:off], nil
 }
 
-func (s *pgStore) WriteFile(ctx context.Context, volID VolumeID, branch, p string, data []byte, opts WritePathOptions) error {
+func (s *pgStore) WriteFile(ctx context.Context, volID VolumeID, branch, p string, data []byte, opts WritePathOptions) (Commit, error) {
 	if ctx == nil {
-		return ErrNilContext
+		return Commit{}, ErrNilContext
 	}
 	if err := ValidateVolumeID(volID); err != nil {
-		return err
+		return Commit{}, err
 	}
 	if err := ValidateRefName(branch); err != nil {
-		return err
+		return Commit{}, err
 	}
 	cleanPath, err := NormalizePath(p)
 	if err != nil {
-		return err
+		return Commit{}, err
 	}
 	if cleanPath == "/" {
-		return fmt.Errorf("%w: cannot write file at root path \"/\"", ErrInvalidInput)
+		return Commit{}, fmt.Errorf("%w: cannot write file at root path \"/\"", ErrInvalidInput)
 	}
 	mode := opts.Mode
 	if mode == 0 {
 		mode = defaultFileMode
 	}
 	if mode > 0o7777 {
-		return fmt.Errorf("%w: mode 0%o exceeds 07777", ErrInvalidInput, mode)
+		return Commit{}, fmt.Errorf("%w: mode 0%o exceeds 07777", ErrInvalidInput, mode)
 	}
 	if err := ctx.Err(); err != nil {
-		return err
+		return Commit{}, err
 	}
 
-	upper, err := s.Upper(ctx, volID, branch)
+	vol, headCommit, err := s.loadBranchHead(ctx, volID, branch)
 	if err != nil {
-		return err
+		return Commit{}, err
+	}
+
+	upper, err := s.openTempUpperFromCommit(ctx, vol, headCommit)
+	if err != nil {
+		return Commit{}, err
 	}
 	defer func() {
-		_ = upper.Close(context.Background())
+		if closeErr := upper.Close(context.Background()); closeErr != nil {
+			s.enqueueStandaloneReclaim(upper.LayerID())
+		}
 	}()
 
 	parentIno, fileName, err := ensureParentDirs(ctx, upper, cleanPath)
 	if err != nil {
-		return err
+		return Commit{}, err
 	}
 
 	attr, err := upper.Lookup(ctx, parentIno, fileName)
 	if errors.Is(err, layer.ErrNotFound) {
 		attr, err = upper.CreateFile(ctx, parentIno, fileName, layer.CreateMeta{Mode: mode})
 		if err != nil {
-			return mapLayerErr(err)
+			return Commit{}, mapLayerErr(err)
 		}
 	} else if err != nil {
-		return mapLayerErr(err)
+		return Commit{}, mapLayerErr(err)
 	} else {
 		if attr.Kind == layer.KindDir {
-			return fmt.Errorf("%w: %w", ErrInvalidInput, layer.ErrIsDir)
+			return Commit{}, fmt.Errorf("%w: %w", ErrInvalidInput, layer.ErrIsDir)
 		}
 		if attr.Kind != layer.KindRegular {
-			return fmt.Errorf("%w: %w", ErrInvalidInput, layer.ErrNotRegular)
+			return Commit{}, fmt.Errorf("%w: %w", ErrInvalidInput, layer.ErrNotRegular)
 		}
 		if opts.Mode != 0 && attr.Mode != mode {
 			m := mode
 			if _, err := upper.SetAttr(ctx, attr.Ino, layer.SetAttrInput{Mode: &m}); err != nil {
-				return mapLayerErr(err)
+				return Commit{}, mapLayerErr(err)
 			}
 		}
 	}
 
 	if _, err := upper.WriteFile(ctx, attr.Ino, bytes.NewReader(data)); err != nil {
-		return mapLayerErr(err)
+		return Commit{}, mapLayerErr(err)
 	}
 
-	return upper.Close(ctx)
+	return s.commitTempLayer(ctx, volID, branch, upper, headCommit.ID, "", "", opts.Message, opts.Author)
 }
 
-func (s *pgStore) DeletePath(ctx context.Context, volID VolumeID, branch, p string) error {
+func (s *pgStore) DeletePath(ctx context.Context, volID VolumeID, branch, p string, opts DeletePathOptions) (Commit, error) {
 	if ctx == nil {
-		return ErrNilContext
+		return Commit{}, ErrNilContext
 	}
 	if err := ValidateVolumeID(volID); err != nil {
-		return err
+		return Commit{}, err
 	}
 	if err := ValidateRefName(branch); err != nil {
-		return err
+		return Commit{}, err
 	}
 	cleanPath, err := NormalizePath(p)
 	if err != nil {
-		return err
+		return Commit{}, err
 	}
 	if cleanPath == "/" {
-		return fmt.Errorf("%w: cannot delete root path \"/\"", ErrInvalidInput)
+		return Commit{}, fmt.Errorf("%w: cannot delete root path \"/\"", ErrInvalidInput)
 	}
 	if err := ctx.Err(); err != nil {
-		return err
+		return Commit{}, err
 	}
 
-	upper, err := s.Upper(ctx, volID, branch)
+	vol, headCommit, err := s.loadBranchHead(ctx, volID, branch)
 	if err != nil {
-		return err
+		return Commit{}, err
+	}
+
+	upper, err := s.openTempUpperFromCommit(ctx, vol, headCommit)
+	if err != nil {
+		return Commit{}, err
 	}
 	defer func() {
-		_ = upper.Close(context.Background())
+		if closeErr := upper.Close(context.Background()); closeErr != nil {
+			s.enqueueStandaloneReclaim(upper.LayerID())
+		}
 	}()
 
 	parts := strings.Split(cleanPath[1:], "/")
@@ -240,10 +254,10 @@ func (s *pgStore) DeletePath(ctx context.Context, volID VolumeID, branch, p stri
 	for _, dirName := range parts[:len(parts)-1] {
 		attr, err := upper.Lookup(ctx, parentIno, dirName)
 		if err != nil {
-			return mapLayerErr(err)
+			return Commit{}, mapLayerErr(err)
 		}
 		if attr.Kind != layer.KindDir {
-			return fmt.Errorf("%w: %w", ErrInvalidInput, layer.ErrNotDir)
+			return Commit{}, fmt.Errorf("%w: %w", ErrInvalidInput, layer.ErrNotDir)
 		}
 		parentIno = attr.Ino
 	}
@@ -251,14 +265,14 @@ func (s *pgStore) DeletePath(ctx context.Context, volID VolumeID, branch, p stri
 	targetName := parts[len(parts)-1]
 	targetAttr, err := upper.Lookup(ctx, parentIno, targetName)
 	if err != nil {
-		return mapLayerErr(err)
+		return Commit{}, mapLayerErr(err)
 	}
 
 	if err := removeEntryRecursive(ctx, upper, parentIno, targetName, targetAttr); err != nil {
-		return err
+		return Commit{}, err
 	}
 
-	return upper.Close(ctx)
+	return s.commitTempLayer(ctx, volID, branch, upper, headCommit.ID, "", "", opts.Message, opts.Author)
 }
 
 func ensureParentDirs(ctx context.Context, upper *Upper, cleanPath string) (layer.Ino, string, error) {

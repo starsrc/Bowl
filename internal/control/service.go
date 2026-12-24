@@ -34,28 +34,26 @@ type Options struct {
 	Tasks             task.Store
 	SandboxDomain     string
 	IngressScheme     string
-	DriverName        string
-	Version           string
-	Logger            *slog.Logger
-	SlowFUSEThreshold time.Duration
+	DriverName    string
+	Version       string
+	Logger        *slog.Logger
 }
 
 type Service struct {
-	db                *pgxpool.Pool
-	images            oci.Store
-	volumes           volume.Store
-	sandboxes         *sandbox.Manager
-	egress            egress.Manager
-	scheduler         *Scheduler
-	tasks             task.Store
-	sandboxDomain     string
-	ingressScheme     string
-	driverName        string
-	version           string
-	logger            *slog.Logger
-	slowFUSEThreshold time.Duration
-	httpMetrics       *httpMetrics
-	now               func() time.Time
+	db            *pgxpool.Pool
+	images        oci.Store
+	volumes       volume.Store
+	sandboxes     *sandbox.Manager
+	egress        egress.Manager
+	scheduler     *Scheduler
+	tasks         task.Store
+	sandboxDomain string
+	ingressScheme string
+	driverName    string
+	version       string
+	logger        *slog.Logger
+	httpMetrics   *httpMetrics
+	now           func() time.Time
 }
 
 func New(opts Options) (*Service, error) {
@@ -80,21 +78,20 @@ func New(opts Options) (*Service, error) {
 		ver = version.Get().Version
 	}
 	return &Service{
-		db:                opts.DB,
-		images:            opts.Images,
-		volumes:           opts.Volumes,
-		sandboxes:         opts.Sandboxes,
-		egress:            opts.Egress,
-		scheduler:         opts.Scheduler,
-		tasks:             tasks,
-		sandboxDomain:     domain,
-		ingressScheme:     scheme,
-		driverName:        strings.TrimSpace(opts.DriverName),
-		version:           ver,
-		logger:            logger,
-		slowFUSEThreshold: opts.SlowFUSEThreshold,
-		httpMetrics:       newHTTPMetrics(),
-		now:               time.Now,
+		db:            opts.DB,
+		images:        opts.Images,
+		volumes:       opts.Volumes,
+		sandboxes:     opts.Sandboxes,
+		egress:        opts.Egress,
+		scheduler:     opts.Scheduler,
+		tasks:         tasks,
+		sandboxDomain: domain,
+		ingressScheme: scheme,
+		driverName:    strings.TrimSpace(opts.DriverName),
+		version:       ver,
+		logger:        logger,
+		httpMetrics:   newHTTPMetrics(),
+		now:           time.Now,
 	}, nil
 }
 
@@ -103,13 +100,6 @@ func (s *Service) log() *slog.Logger {
 		return obs.DiscardLogger()
 	}
 	return s.logger
-}
-
-func (s *Service) fuseSlowThreshold() time.Duration {
-	if s == nil {
-		return 0
-	}
-	return s.slowFUSEThreshold
 }
 
 func (s *Service) WriteMetrics(tw *obs.TextWriter) {
@@ -170,7 +160,6 @@ func (s *Service) Health(ctx context.Context) (api.HealthResponse, error) {
 			total, idle := sp.ImageCacheStats()
 			resp.ImageCacheTotal = total
 			resp.ImageCacheIdle = idle
-			resp.ActiveMounts = sp.ActiveFuseMountCount()
 		}
 	}
 	if s.sandboxes != nil {
@@ -209,19 +198,14 @@ func (s *Service) ensureNoActiveRWMount(ctx context.Context, volID volume.Volume
 	now := s.now()
 	for _, m := range mounts {
 		if m.Branch == branch && m.Mode == volume.MountModeRW && m.ExpiresAt.After(now) {
-			hint := "use sandbox commit or destroy holder first"
-			if m.HolderKind == volume.MountHolderFUSE {
-				hint = "unmount fuse holder first"
-			}
 			return fmt.Errorf(
-				"%w: branch %q on volume %s is mounted rw by %s %s (mount %s); %s",
+				"%w: branch %q on volume %s is mounted rw by %s %s (mount %s); use sandbox commit or destroy holder first",
 				volume.ErrMountActive,
 				branch,
 				volID,
 				m.HolderKind,
 				m.HolderID,
 				m.ID,
-				hint,
 			)
 		}
 	}
@@ -303,30 +287,6 @@ func (s *Service) CreateVolume(ctx context.Context, req api.CreateVolumeRequest,
 	}, nil
 }
 
-func (s *Service) CommitVolume(ctx context.Context, volID volume.VolumeID, req api.CommitRequest, wait bool) (api.CommitInfo, error) {
-	if s.volumes == nil {
-		return api.CommitInfo{}, fmt.Errorf("%w: volume store is not configured", errUnsupported)
-	}
-	if err := s.ensureNoActiveRWMount(ctx, volID, req.Branch); err != nil {
-		return api.CommitInfo{}, err
-	}
-	commit, err := s.volumes.Commit(ctx, volID, req.Branch, volume.CommitOptions{
-		ExpectedParent: volume.CommitID(req.ExpectedParent),
-		Message:        req.Message,
-		Author:         req.Author,
-	})
-	if err != nil {
-		return api.CommitInfo{}, err
-	}
-	if wait {
-		commit, err = s.volumes.WaitCommitReady(ctx, volID, commit.ID)
-		if err != nil {
-			return api.CommitInfo{}, err
-		}
-	}
-	return commitToAPI(commit), nil
-}
-
 func (s *Service) RetryCommitCache(
 	ctx context.Context,
 	volID volume.VolumeID,
@@ -402,24 +362,44 @@ func (s *Service) MergeVolume(ctx context.Context, volID volume.VolumeID, req ap
 	}, nil
 }
 
-func (s *Service) WriteFile(ctx context.Context, volID volume.VolumeID, branch, path string, data []byte, mode uint32) error {
+func (s *Service) WriteFile(ctx context.Context, volID volume.VolumeID, branch, path string, data []byte, opts volume.WritePathOptions, wait bool) (api.CommitInfo, error) {
 	if s.volumes == nil {
-		return fmt.Errorf("%w: volume store is not configured", errUnsupported)
+		return api.CommitInfo{}, fmt.Errorf("%w: volume store is not configured", errUnsupported)
 	}
 	if err := s.ensureNoActiveRWMount(ctx, volID, branch); err != nil {
-		return err
+		return api.CommitInfo{}, err
 	}
-	return s.volumes.WriteFile(ctx, volID, branch, path, data, volume.WritePathOptions{Mode: mode})
+	commit, err := s.volumes.WriteFile(ctx, volID, branch, path, data, opts)
+	if err != nil {
+		return api.CommitInfo{}, err
+	}
+	if wait {
+		commit, err = s.volumes.WaitCommitReady(ctx, volID, commit.ID)
+		if err != nil {
+			return api.CommitInfo{}, err
+		}
+	}
+	return commitToAPI(commit), nil
 }
 
-func (s *Service) DeletePath(ctx context.Context, volID volume.VolumeID, branch, path string) error {
+func (s *Service) DeletePath(ctx context.Context, volID volume.VolumeID, branch, path string, opts volume.DeletePathOptions, wait bool) (api.CommitInfo, error) {
 	if s.volumes == nil {
-		return fmt.Errorf("%w: volume store is not configured", errUnsupported)
+		return api.CommitInfo{}, fmt.Errorf("%w: volume store is not configured", errUnsupported)
 	}
 	if err := s.ensureNoActiveRWMount(ctx, volID, branch); err != nil {
-		return err
+		return api.CommitInfo{}, err
 	}
-	return s.volumes.DeletePath(ctx, volID, branch, path)
+	commit, err := s.volumes.DeletePath(ctx, volID, branch, path, opts)
+	if err != nil {
+		return api.CommitInfo{}, err
+	}
+	if wait {
+		commit, err = s.volumes.WaitCommitReady(ctx, volID, commit.ID)
+		if err != nil {
+			return api.CommitInfo{}, err
+		}
+	}
+	return commitToAPI(commit), nil
 }
 
 func (s *Service) CommitSandbox(ctx context.Context, id sandbox.SandboxID, req api.SandboxCommitRequest, wait bool) (api.CommitInfo, error) {
@@ -572,17 +552,11 @@ func volumeToAPI(v volume.Volume) api.VolumeInfo {
 
 func branchToAPI(b volume.Branch) api.BranchInfo {
 	return api.BranchInfo{
-		VolumeID:     string(b.VolumeID),
-		Name:         b.Name,
-		CommitID:     string(b.CommitID),
-		UpperLayerID: string(b.UpperLayerID),
-		UpperUsage: api.UsageInfo{
-			Bytes: b.UpperUsage.Bytes,
-			Files: b.UpperUsage.Files,
-		},
-		UpperDirty: b.UpperDirty,
-		CreatedAt:  b.CreatedAt,
-		UpdatedAt:  b.UpdatedAt,
+		VolumeID:  string(b.VolumeID),
+		Name:      b.Name,
+		CommitID:  string(b.CommitID),
+		CreatedAt: b.CreatedAt,
+		UpdatedAt: b.UpdatedAt,
 	}
 }
 
@@ -622,21 +596,17 @@ func tagToAPI(t volume.Tag) api.TagInfo {
 
 func mountToAPI(m volume.Mount) api.MountInfo {
 	return api.MountInfo{
-		ID:           string(m.ID),
-		VolumeID:     string(m.VolumeID),
-		Branch:       m.Branch,
-		Subpath:      m.Subpath,
-		RootIno:      uint64(m.RootIno),
-		CommitID:     string(m.CommitID),
-		LayerID:      string(m.LayerID),
-		UpperLayerID: string(m.UpperLayerID),
-		UpperDirty:   m.UpperDirty,
-		Mode:         string(m.Mode),
-		HolderKind:   string(m.HolderKind),
-		HolderID:     m.HolderID,
-		CreatedAt:    m.CreatedAt,
-		HeartbeatAt:  m.HeartbeatAt,
-		ExpiresAt:    m.ExpiresAt,
+		ID:          string(m.ID),
+		VolumeID:    string(m.VolumeID),
+		Branch:      m.Branch,
+		CommitID:    string(m.CommitID),
+		LayerID:     string(m.LayerID),
+		Mode:        string(m.Mode),
+		HolderKind:  string(m.HolderKind),
+		HolderID:    m.HolderID,
+		CreatedAt:   m.CreatedAt,
+		HeartbeatAt: m.HeartbeatAt,
+		ExpiresAt:   m.ExpiresAt,
 	}
 }
 

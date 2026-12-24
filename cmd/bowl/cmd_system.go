@@ -93,9 +93,6 @@ func (a *app) newHealthCmd() *cobra.Command {
 			if resp.ActiveSandboxes > 0 {
 				rows = append(rows, [2]string{"ACTIVE_SANDBOXES", strconv.Itoa(resp.ActiveSandboxes)})
 			}
-			if resp.ActiveMounts > 0 {
-				rows = append(rows, [2]string{"ACTIVE_MOUNTS", strconv.Itoa(resp.ActiveMounts)})
-			}
 			if resp.ImageCacheTotal > 0 || resp.ImageCacheIdle > 0 {
 				rows = append(rows, [2]string{
 					"IMAGE_CACHE",

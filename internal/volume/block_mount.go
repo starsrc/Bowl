@@ -9,9 +9,11 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/starsrc/bowl/internal/layer"
 	"github.com/starsrc/bowl/internal/volume/ext4blk"
 	"github.com/starsrc/bowl/internal/volume/ext4meta"
+	"github.com/starsrc/bowl/internal/volume/metadata/sqlcgen"
 )
 
 var _ ext4blk.UpperWriter = (*Upper)(nil)
@@ -226,12 +228,65 @@ func (b *BlockMount) Commit(ctx context.Context, snap *ext4blk.FrozenSnapshot, o
 		return Commit{}, ErrUpperClosed
 	}
 
-	upper, err := b.store.Upper(ctx, b.mount.VolumeID, b.mount.Branch)
+	expectedParent := opts.ExpectedParent
+	if expectedParent == "" {
+		expectedParent = b.baseCommitID
+	}
+	if err := ValidateCommitID(expectedParent); err != nil {
+		return Commit{}, err
+	}
+
+	var (
+		vol        Volume
+		baseCommit Commit
+	)
+	err := b.store.withReadTx(ctx, func(q *sqlcgen.Queries) error {
+		volRow, err := q.GetVolume(ctx, string(b.mount.VolumeID))
+		if err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return ErrNotFound
+			}
+			return err
+		}
+		branchRow, err := q.GetBranch(ctx, sqlcgen.GetBranchParams{
+			VolumeID: string(b.mount.VolumeID),
+			Name:     b.mount.Branch,
+		})
+		if err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return ErrNotFound
+			}
+			return err
+		}
+		if branchRow.CommitID != string(expectedParent) {
+			return fmt.Errorf("%w: branch %q head is %s, expected %s", ErrConflict, b.mount.Branch, branchRow.CommitID, expectedParent)
+		}
+		commitRow, err := q.GetCommit(ctx, sqlcgen.GetCommitParams{
+			VolumeID: string(b.mount.VolumeID),
+			ID:       branchRow.CommitID,
+		})
+		if err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return ErrNotFound
+			}
+			return err
+		}
+		vol = volumeRowToVolume(volRow)
+		baseCommit = commitRowToCommit(commitRow)
+		return nil
+	})
+	if err != nil {
+		return Commit{}, err
+	}
+
+	tempUpper, err := b.store.openTempUpperFromCommit(ctx, vol, baseCommit)
 	if err != nil {
 		return Commit{}, err
 	}
 	defer func() {
-		_ = upper.Close(context.Background())
+		if closeErr := tempUpper.Close(context.Background()); closeErr != nil {
+			b.store.enqueueStandaloneReclaim(tempUpper.LayerID())
+		}
 	}()
 
 	prevManifest, err := b.loadLastManifest()
@@ -239,7 +294,7 @@ func (b *BlockMount) Commit(ctx context.Context, snap *ext4blk.FrozenSnapshot, o
 		return Commit{}, err
 	}
 
-	nextManifest, err := ext4blk.ReplayDiffToUpper(ctx, upper, prevManifest, snap)
+	nextManifest, err := ext4blk.ReplayDiffToUpper(ctx, tempUpper, prevManifest, snap)
 	prevManifest = nil
 	if err != nil {
 		return Commit{}, mapExt4BlkErr(err)
@@ -257,15 +312,17 @@ func (b *BlockMount) Commit(ctx context.Context, snap *ext4blk.FrozenSnapshot, o
 		}
 	}()
 
-	if err := upper.Close(ctx); err != nil {
-		return Commit{}, err
-	}
-
-	commitOpts := opts
-	if commitOpts.ExpectedParent == "" {
-		commitOpts.ExpectedParent = b.baseCommitID
-	}
-	commit, err := b.store.Commit(ctx, b.mount.VolumeID, b.mount.Branch, commitOpts)
+	commit, err := b.store.commitTempLayer(
+		ctx,
+		b.mount.VolumeID,
+		b.mount.Branch,
+		tempUpper,
+		expectedParent,
+		"",
+		"",
+		opts.Message,
+		opts.Author,
+	)
 	if err != nil {
 		return Commit{}, err
 	}

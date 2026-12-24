@@ -100,12 +100,6 @@ func (s *pgStore) CreateVolume(ctx context.Context, opts CreateVolumeOptions) (V
 		return Volume{}, Commit{}, mapLayerErr(err)
 	}
 
-	upperMeta, err := s.layers.Clone(ctx, layerMeta.ID)
-	if err != nil {
-		s.cleanupLayerNowOrReclaim(layerMeta.ID)
-		return Volume{}, Commit{}, mapLayerErr(err)
-	}
-
 	var (
 		volRow    sqlcgen.VolumeVolume
 		commitRow sqlcgen.VolumeCommit
@@ -156,20 +150,15 @@ func (s *pgStore) CreateVolume(ctx context.Context, opts CreateVolumeOptions) (V
 		}
 
 		_, err = q.InsertBranch(ctx, sqlcgen.InsertBranchParams{
-			VolumeID:     string(volID),
-			Name:         defaultBranch,
-			CommitID:     string(commitID),
-			CreatedAtNs:  now,
-			UpdatedAtNs:  now,
-			UpperLayerID: string(upperMeta.ID),
-			UpperBytes:   initialUsage.Bytes,
-			UpperFiles:   initialUsage.Files,
-			UpperDirty:   false,
+			VolumeID:    string(volID),
+			Name:        defaultBranch,
+			CommitID:    string(commitID),
+			CreatedAtNs: now,
+			UpdatedAtNs: now,
 		})
 		return err
 	})
 	if err != nil {
-		s.cleanupLayerNowOrReclaim(upperMeta.ID)
 		s.cleanupLayerNowOrReclaim(layerMeta.ID)
 		return Volume{}, Commit{}, err
 	}
@@ -288,17 +277,10 @@ func (s *pgStore) DeleteVolume(ctx context.Context, id VolumeID) error {
 		if err != nil {
 			return err
 		}
-		upperLayers, err := q.ListVolumeBranchUppersForReclaim(ctx, string(id))
-		if err != nil {
-			return err
-		}
 		if _, err := q.DeleteVolume(ctx, string(id)); err != nil {
 			return err
 		}
-		targets := make([]ReclaimTarget, 0, len(upperLayers)+len(commitLayers))
-		targets = append(targets, reclaimTargetsFromLayerIDs(upperLayers)...)
-		targets = append(targets, reclaimTargetsFromVolumeLayers(commitLayers)...)
-		return s.scheduleReclaimTx(ctx, tx, targets)
+		return s.scheduleReclaimTx(ctx, tx, reclaimTargetsFromVolumeLayers(commitLayers))
 	})
 	if err != nil {
 		return err

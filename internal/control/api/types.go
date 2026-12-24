@@ -24,7 +24,6 @@ type HealthResponse struct {
 	DBPool          *HealthDBPoolInfo `json:"db_pool,omitempty"`
 	TasksByStatus   map[string]int64  `json:"tasks_by_status,omitempty"`
 	ActiveSandboxes int               `json:"active_sandboxes,omitempty"`
-	ActiveMounts    int               `json:"active_mounts,omitempty"`
 	ImageCacheTotal int               `json:"image_cache_total,omitempty"`
 	ImageCacheIdle  int               `json:"image_cache_idle,omitempty"`
 }
@@ -142,31 +141,17 @@ type CreateBranchRequest struct {
 }
 
 type BranchInfo struct {
-	VolumeID     string    `json:"volume_id"`
-	Name         string    `json:"name"`
-	CommitID     string    `json:"commit_id"`
-	UpperLayerID string    `json:"upper_layer_id,omitempty"`
-	UpperUsage   UsageInfo `json:"upper_usage"`
-	UpperDirty   bool      `json:"upper_dirty"`
-	CreatedAt    time.Time `json:"created_at"`
-	UpdatedAt    time.Time `json:"updated_at"`
+	VolumeID  string    `json:"volume_id"`
+	Name      string    `json:"name"`
+	CommitID  string    `json:"commit_id"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
 }
 
 type ResetBranchRequest struct {
 	Name      string `json:"name"`
 	TargetRef string `json:"target_ref"`
 	Prune     bool   `json:"prune,omitempty"`
-}
-
-type DiscardUpperRequest struct {
-	Name string `json:"name"`
-}
-
-type CommitRequest struct {
-	Branch         string `json:"branch"`
-	ExpectedParent string `json:"expected_parent,omitempty"`
-	Message        string `json:"message,omitempty"`
-	Author         string `json:"author,omitempty"`
 }
 
 type CommitInfo struct {
@@ -252,94 +237,17 @@ type DirEntryInfo struct {
 }
 
 type MountInfo struct {
-	ID           string    `json:"id"`
-	VolumeID     string    `json:"volume_id"`
-	Branch       string    `json:"branch"`
-	Subpath      string    `json:"subpath,omitempty"`
-	RootIno      uint64    `json:"root_ino,omitempty"`
-	CommitID     string    `json:"commit_id"`
-	LayerID      string    `json:"layer_id"`
-	UpperLayerID string    `json:"upper_layer_id,omitempty"`
-	UpperDirty   bool      `json:"upper_dirty"`
-	Mode         string    `json:"mode"`
-	HolderKind   string    `json:"holder_kind"`
-	HolderID     string    `json:"holder_id"`
-	CreatedAt    time.Time `json:"created_at"`
-	HeartbeatAt  time.Time `json:"heartbeat_at"`
-	ExpiresAt    time.Time `json:"expires_at"`
-}
-
-type AcquireMountRequest struct {
-	Branch     string `json:"branch"`
-	Subpath    string `json:"subpath,omitempty"`
-	Mode       string `json:"mode"`
-	HolderKind string `json:"holder_kind,omitempty"`
-	HolderID   string `json:"holder_id"`
-	TTLSeconds int64  `json:"ttl_seconds,omitempty"`
-}
-
-type HeartbeatMountRequest struct {
-	TTLSeconds int64 `json:"ttl_seconds,omitempty"`
-}
-
-type MountStatFSResponse struct {
-	Quota      QuotaInfo `json:"quota"`
-	Usage      UsageInfo `json:"usage"`
-	BlockSize  uint32    `json:"block_size"`
-	MaxNameLen uint32    `json:"max_name_len"`
-}
-
-type MountSetAttrRequest struct {
-	Ino   uint64     `json:"ino"`
-	Mode  *uint32    `json:"mode,omitempty"`
-	UID   *uint32    `json:"uid,omitempty"`
-	GID   *uint32    `json:"gid,omitempty"`
-	Rdev  *uint64    `json:"rdev,omitempty"`
-	Size  *int64     `json:"size,omitempty"`
-	Atime *time.Time `json:"atime,omitempty"`
-	Mtime *time.Time `json:"mtime,omitempty"`
-	Ctime *time.Time `json:"ctime,omitempty"`
-}
-
-type MountReadLinkResponse struct {
-	Target string `json:"target"`
-}
-
-type MountCreateRequest struct {
-	DirIno uint64 `json:"dir_ino"`
-	Name   string `json:"name"`
-	Kind   string `json:"kind,omitempty"`
-	Target string `json:"target,omitempty"`
-	Mode   uint32 `json:"mode"`
-	UID    uint32 `json:"uid"`
-	GID    uint32 `json:"gid"`
-	Rdev   uint64 `json:"rdev,omitempty"`
-}
-
-type MountLinkRequest struct {
-	DirIno    uint64 `json:"dir_ino"`
-	Name      string `json:"name"`
-	TargetIno uint64 `json:"target_ino"`
-}
-
-type MountEntryRequest struct {
-	DirIno uint64 `json:"dir_ino"`
-	Name   string `json:"name"`
-}
-
-type MountRenameRequest struct {
-	OldDirIno uint64 `json:"old_dir_ino"`
-	OldName   string `json:"old_name"`
-	NewDirIno uint64 `json:"new_dir_ino"`
-	NewName   string `json:"new_name"`
-}
-
-type MountWriteDataResponse struct {
-	Written int `json:"written"`
-}
-
-type MountListXattrResponse struct {
-	Names []string `json:"names"`
+	ID          string    `json:"id"`
+	VolumeID    string    `json:"volume_id"`
+	Branch      string    `json:"branch"`
+	CommitID    string    `json:"commit_id"`
+	LayerID     string    `json:"layer_id"`
+	Mode        string    `json:"mode"`
+	HolderKind  string    `json:"holder_kind"`
+	HolderID    string    `json:"holder_id"`
+	CreatedAt   time.Time `json:"created_at"`
+	HeartbeatAt time.Time `json:"heartbeat_at"`
+	ExpiresAt   time.Time `json:"expires_at"`
 }
 
 type ExistingVolumeSpec struct {

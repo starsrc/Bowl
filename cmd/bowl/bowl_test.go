@@ -15,8 +15,6 @@ import (
 	"time"
 
 	"github.com/starsrc/bowl/internal/control/api"
-	"github.com/starsrc/bowl/internal/control/client"
-	"github.com/starsrc/bowl/internal/mount"
 )
 
 type recordedReq struct {
@@ -199,13 +197,29 @@ func TestVolumeFSCatAndWritePiping(t *testing.T) {
 	rawPayload := []byte{0x00, 'h', 'e', 'l', 'l', 'o', 0xff, '\n', 'n', 'o', 'e', 'o', 'l'}
 	var receivedBody []byte
 	var receivedQuery string
+	var receivedDeleteQuery string
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == http.MethodPut && r.URL.Path == "/v1/volumes/vol-1/fs/file":
 			receivedQuery = r.URL.RawQuery
 			receivedBody, _ = io.ReadAll(r.Body)
-			w.WriteHeader(http.StatusNoContent)
+			writeJSONResp(w, http.StatusCreated, api.CommitInfo{
+				ID:       "c-write-1",
+				VolumeID: "vol-1",
+				Status:   "ready",
+				Message:  r.URL.Query().Get("message"),
+				Author:   r.URL.Query().Get("author"),
+			})
+		case r.Method == http.MethodDelete && r.URL.Path == "/v1/volumes/vol-1/fs/path":
+			receivedDeleteQuery = r.URL.RawQuery
+			writeJSONResp(w, http.StatusOK, api.CommitInfo{
+				ID:       "c-rm-1",
+				VolumeID: "vol-1",
+				Status:   "ready",
+				Message:  r.URL.Query().Get("message"),
+				Author:   r.URL.Query().Get("author"),
+			})
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/volumes/vol-1/fs/file":
 			if r.URL.Query().Get("ref") != "feat/io" || r.URL.Query().Get("path") != "/bin/data" {
 				writeJSONResp(w, http.StatusBadRequest, api.ErrorResponse{
@@ -223,18 +237,23 @@ func TestVolumeFSCatAndWritePiping(t *testing.T) {
 
 	code, stdout, stderr := runCLI(
 		t,
-		[]string{"--host", srv.URL, "vol", "fs", "write", "vol-1", "/bin/data", "--branch", "feat/io", "--mode", "0755"},
+		[]string{"--host", srv.URL, "vol", "fs", "write", "vol-1", "/bin/data", "--branch", "feat/io", "--mode", "0755", "-m", "add bin", "--author", "alice", "--wait"},
 		bytes.NewReader(rawPayload),
 		nil,
 	)
-	if code != ExitOK || stdout != "" || stderr != "" {
+	if code != ExitOK || stderr != "" {
 		t.Fatalf("vol fs write stdin failed: code=%d stdout=%q stderr=%q", code, stdout, stderr)
 	}
 	if !bytes.Equal(receivedBody, rawPayload) {
 		t.Fatalf("received body mismatch: got %x want %x", receivedBody, rawPayload)
 	}
-	if !strings.Contains(receivedQuery, "branch=feat%2Fio") || !strings.Contains(receivedQuery, "mode=0755") || !strings.Contains(receivedQuery, "path=%2Fbin%2Fdata") {
-		t.Fatalf("unexpected write query: %q", receivedQuery)
+	for _, want := range []string{"branch=feat%2Fio", "mode=0755", "path=%2Fbin%2Fdata", "message=add+bin", "author=alice", "wait=true"} {
+		if !strings.Contains(receivedQuery, want) {
+			t.Fatalf("expected %q in write query: %q", want, receivedQuery)
+		}
+	}
+	if !strings.Contains(stdout, "c-write-1") || !strings.Contains(stdout, "add bin") {
+		t.Fatalf("expected commit output from vol fs write, got %q", stdout)
 	}
 
 	tmpFile := filepath.Join(t.TempDir(), "local.bin")
@@ -245,7 +264,7 @@ func TestVolumeFSCatAndWritePiping(t *testing.T) {
 	receivedBody = nil
 	code, stdout, stderr = runCLI(
 		t,
-		[]string{"--host", srv.URL, "vol", "fs", "write", "vol-1", "/bin/data", "--branch", "main", "-f", tmpFile},
+		[]string{"--host", srv.URL, "-q", "vol", "fs", "write", "vol-1", "/bin/data", "--branch", "main", "-f", tmpFile},
 		nil,
 		nil,
 	)
@@ -254,6 +273,28 @@ func TestVolumeFSCatAndWritePiping(t *testing.T) {
 	}
 	if !bytes.Equal(receivedBody, fileData) {
 		t.Fatalf("file write mismatch: got %q want %q", receivedBody, fileData)
+	}
+	if stdout != "c-write-1\n" {
+		t.Fatalf("expected quiet commit id, got %q", stdout)
+	}
+
+	code, stdout, stderr = runCLI(
+		t,
+		[]string{"--host", srv.URL, "--json", "vol", "fs", "rm", "vol-1", "/bin/data", "--branch", "main", "-m", "rm bin", "--author", "bob", "--wait"},
+		nil,
+		nil,
+	)
+	if code != ExitOK || stderr != "" {
+		t.Fatalf("vol fs rm --json failed: code=%d stderr=%q", code, stderr)
+	}
+	for _, want := range []string{"branch=main", "path=%2Fbin%2Fdata", "message=rm+bin", "author=bob", "wait=true"} {
+		if !strings.Contains(receivedDeleteQuery, want) {
+			t.Fatalf("expected %q in delete query: %q", want, receivedDeleteQuery)
+		}
+	}
+	var rmCommit api.CommitInfo
+	if err := json.Unmarshal([]byte(stdout), &rmCommit); err != nil || rmCommit.ID != "c-rm-1" {
+		t.Fatalf("expected CommitInfo JSON from vol fs rm, err=%v out=%q", err, stdout)
 	}
 
 	code, stdout, stderr = runCLI(
@@ -491,7 +532,7 @@ func TestSemanticExitCodesAndMergeConflicts(t *testing.T) {
 					},
 				},
 			})
-		case "/v1/volumes/vol-1/commit":
+		case "/v1/volumes/vol-1/branch/reset":
 			writeJSONResp(w, http.StatusConflict, api.ErrorResponse{
 				Error: api.ErrorBody{Code: api.CodeMountActive, Message: "branch mounted rw by sb-1"},
 			})
@@ -515,7 +556,7 @@ func TestSemanticExitCodesAndMergeConflicts(t *testing.T) {
 		t.Fatalf("expected exit 3 on 404, got code=%d stdout=%q stderr=%q", code, stdout, stderr)
 	}
 
-	code, stdout, stderr = runCLI(t, []string{"--host", srv.URL, "vol", "commit", "vol-1", "--branch", "main"}, nil, nil)
+	code, stdout, stderr = runCLI(t, []string{"--host", srv.URL, "vol", "br", "reset", "vol-1", "main", "c0"}, nil, nil)
 	if code != ExitConflict || stdout != "" || !strings.Contains(stderr, "mount_active") {
 		t.Fatalf("expected exit 4 on 409 mount_active, got code=%d stdout=%q stderr=%q", code, stdout, stderr)
 	}
@@ -619,12 +660,8 @@ func TestFullCommandTreeRouting(t *testing.T) {
 			writeJSONResp(w, http.StatusOK, api.BranchInfo{VolumeID: "vol-1", Name: "feat/a", CommitID: "c1"})
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/volumes/vol-1/branch/reset":
 			writeJSONResp(w, http.StatusOK, api.BranchInfo{VolumeID: "vol-1", Name: "feat/a", CommitID: "c0"})
-		case r.Method == http.MethodPost && r.URL.Path == "/v1/volumes/vol-1/branch/discard":
-			writeJSONResp(w, http.StatusOK, api.BranchInfo{VolumeID: "vol-1", Name: "feat/a", CommitID: "c0"})
 		case r.Method == http.MethodDelete && r.URL.Path == "/v1/volumes/vol-1/branch":
 			w.WriteHeader(http.StatusNoContent)
-		case r.Method == http.MethodPost && r.URL.Path == "/v1/volumes/vol-1/commit":
-			writeJSONResp(w, http.StatusCreated, api.CommitInfo{ID: "c2", VolumeID: "vol-1", Status: "ready"})
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/volumes/vol-1/log":
 			writeJSONResp(w, http.StatusOK, []api.CommitInfo{{ID: "c2", Status: "ready", Message: "m1"}})
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/volumes/vol-1/resolve":
@@ -650,7 +687,7 @@ func TestFullCommandTreeRouting(t *testing.T) {
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/volumes/vol-1/fs/stat":
 			writeJSONResp(w, http.StatusOK, api.FileAttrInfo{Ino: 2, Kind: "file", Mode: 0o644, Size: 10})
 		case r.Method == http.MethodDelete && r.URL.Path == "/v1/volumes/vol-1/fs/path":
-			w.WriteHeader(http.StatusNoContent)
+			writeJSONResp(w, http.StatusOK, api.CommitInfo{ID: "c-rm", VolumeID: "vol-1", Status: "ready"})
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/volumes/vol-1/mounts":
 			writeJSONResp(w, http.StatusOK, []api.MountInfo{{ID: "m1", Branch: "main", Mode: "rw", HolderKind: "sandbox", HolderID: "sb-1"}})
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/sandboxes":
@@ -723,9 +760,7 @@ func TestFullCommandTreeRouting(t *testing.T) {
 		{"vol", "br", "ls", "vol-1"},
 		{"vol", "br", "inspect", "vol-1", "feat/a"},
 		{"vol", "br", "reset", "vol-1", "feat/a", "c0", "--prune"},
-		{"vol", "br", "discard", "vol-1", "feat/a"},
 		{"vol", "br", "rm", "vol-1", "feat/a"},
-		{"vol", "commit", "vol-1", "--branch", "main", "-m", "msg", "--author", "alice", "--wait"},
 		{"vol", "log", "vol-1", "--ref", "main", "--limit", "5"},
 		{"vol", "resolve", "vol-1", "--ref", "main"},
 		{"vol", "wait", "vol-1", "c2"},
@@ -994,122 +1029,12 @@ func TestConfigYAMLSearchPathsAndPrecedence(t *testing.T) {
 	}
 }
 
-func TestVolumeMountCommandAndValidation(t *testing.T) {
-	mp := t.TempDir()
-	var gotOpts mount.Options
-	called := false
-
-	stubMount := func(_ context.Context, _ *client.Client, opts mount.Options) error {
-		called = true
-		gotOpts = opts
-		if opts.OnMounted != nil {
-			mode := "rw"
-			if opts.ReadOnly {
-				mode = "ro"
-			}
-			opts.OnMounted(api.MountInfo{
-				ID:       "mnt-9",
-				VolumeID: opts.VolumeID,
-				Branch:   opts.Branch,
-				Subpath:  opts.Subpath,
-				Mode:     mode,
-			})
-		}
-		return nil
-	}
-
-	code, stdout, stderr := runCLIWithDeps(
-		t,
-		[]string{"--host", "http://127.0.0.1:8080", "vol", "mount", "vol-1", mp},
-		Deps{MountVolume: stubMount},
-	)
-	if code != ExitOK || stderr != "" || !called {
-		t.Fatalf("vol mount defaults failed: code=%d stderr=%q called=%v", code, stderr, called)
-	}
-	if gotOpts.VolumeID != "vol-1" || gotOpts.Branch != "main" || gotOpts.Subpath != "/" || gotOpts.Mountpoint != mp || gotOpts.ReadOnly || gotOpts.WaitReady {
-		t.Fatalf("unexpected default mount options: %+v", gotOpts)
-	}
-	for _, want := range []string{"MOUNT_ID", "mnt-9", "VOLUME_ID", "vol-1", "BRANCH", "main", "SUBPATH", "/", "MODE", "rw", "MOUNTPOINT", mp} {
-		if !strings.Contains(stdout, want) {
-			t.Fatalf("expected %q in mount KV output, got:\n%s", want, stdout)
-		}
-	}
-
-	called = false
-	code, stdout, stderr = runCLIWithDeps(
-		t,
-		[]string{"--host", "http://127.0.0.1:8080", "-q", "vol", "mount", "vol-2", mp, "--branch", "dev", "--subpath", "/app", "--ro", "--wait"},
-		Deps{MountVolume: stubMount},
-	)
-	if code != ExitOK || stderr != "" || !called {
-		t.Fatalf("vol mount flags -q failed: code=%d stderr=%q", code, stderr)
-	}
-	if gotOpts.Branch != "dev" || gotOpts.Subpath != "/app" || !gotOpts.ReadOnly || !gotOpts.WaitReady {
-		t.Fatalf("unexpected custom mount options: %+v", gotOpts)
-	}
-	if stdout != "mnt-9\n" {
-		t.Fatalf("expected quiet mount id, got %q", stdout)
-	}
-
-	called = false
-	code, stdout, stderr = runCLIWithDeps(
-		t,
-		[]string{"--host", "http://127.0.0.1:8080", "--json", "vol", "mount", "vol-2", mp, "--subpath", "/sub"},
-		Deps{MountVolume: stubMount},
-	)
-	if code != ExitOK || stderr != "" || !called {
-		t.Fatalf("vol mount --json failed: code=%d stderr=%q", code, stderr)
-	}
-	var mi api.MountInfo
-	if err := json.Unmarshal([]byte(stdout), &mi); err != nil {
-		t.Fatalf("invalid json output: %v\n%s", err, stdout)
-	}
-	if mi.ID != "mnt-9" || mi.Subpath != "/sub" {
-		t.Fatalf("unexpected json mount info: %+v", mi)
-	}
-
-	called = false
-	missingMP := filepath.Join(t.TempDir(), "missing")
-	code, _, stderr = runCLIWithDeps(
-		t,
-		[]string{"--host", "http://127.0.0.1:8080", "vol", "mount", "vol-1", missingMP},
-		Deps{MountVolume: stubMount},
-	)
-	if code != ExitUsage || called || stderr == "" {
-		t.Fatalf("expected ExitUsage without calling MountVolume for missing dir: code=%d called=%v stderr=%q", code, called, stderr)
-	}
-
-	fileMP := filepath.Join(t.TempDir(), "file")
-	if err := os.WriteFile(fileMP, []byte("x"), 0o600); err != nil {
-		t.Fatalf("write file: %v", err)
-	}
-	code, _, stderr = runCLIWithDeps(
-		t,
-		[]string{"--host", "http://127.0.0.1:8080", "vol", "mount", "vol-1", fileMP},
-		Deps{MountVolume: stubMount},
-	)
-	if code != ExitUsage || called || stderr == "" {
-		t.Fatalf("expected ExitUsage without calling MountVolume for file mountpoint: code=%d called=%v stderr=%q", code, called, stderr)
-	}
-
-	code, _, stderr = runCLIWithDeps(
-		t,
-		[]string{"--host", "http://127.0.0.1:8080", "vol", "mount", "vol-1", mp},
-		Deps{MountVolume: func(_ context.Context, _ *client.Client, _ mount.Options) error {
-			return &client.APIError{StatusCode: http.StatusConflict, Code: api.CodeMountActive, Message: "branch busy"}
-		}},
-	)
-	if code != ExitConflict || !strings.Contains(stderr, "mount_active") {
-		t.Fatalf("expected ExitConflict for mount_active error: code=%d stderr=%q", code, stderr)
-	}
-}
-
-func TestVolumeMountsTableIncludesSubpath(t *testing.T) {
+func TestVolumeMountsTable(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet && r.URL.Path == "/v1/volumes/vol-1/mounts" {
 			writeJSONResp(w, http.StatusOK, []api.MountInfo{
-				{ID: "m1", Branch: "main", Subpath: "/src", Mode: "rw", HolderKind: "fuse", HolderID: "host:1"},
-				{ID: "m2", Branch: "main", Mode: "ro", HolderKind: "sandbox", HolderID: "sb-1"},
+				{ID: "m1", Branch: "main", Mode: "rw", HolderKind: "sandbox", HolderID: "sb-1"},
+				{ID: "m2", Branch: "dev", Mode: "ro", HolderKind: "sandbox", HolderID: "sb-2"},
 			})
 			return
 		}
@@ -1125,10 +1050,10 @@ func TestVolumeMountsTableIncludesSubpath(t *testing.T) {
 	if len(lines) != 3 {
 		t.Fatalf("expected 3 table lines, got %d:\n%s", len(lines), stdout)
 	}
-	if !strings.Contains(lines[0], "SUBPATH") {
-		t.Fatalf("expected SUBPATH column in header: %q", lines[0])
+	if got := strings.Join(strings.Fields(lines[0]), " "); got != "ID BRANCH MODE HOLDER_KIND HOLDER_ID EXPIRES_AT" {
+		t.Fatalf("unexpected mounts table header: %q", lines[0])
 	}
-	if !strings.Contains(lines[1], "/src") || !strings.Contains(lines[2], "-") {
+	if !strings.Contains(lines[1], "sb-1") || !strings.Contains(lines[2], "sb-2") {
 		t.Fatalf("unexpected rows:\n%s", stdout)
 	}
 }

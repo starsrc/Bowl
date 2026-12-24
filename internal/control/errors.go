@@ -139,7 +139,6 @@ func mapErrorBody(err error) (int, api.ErrorBody) {
 		errors.Is(err, objectstore.ErrNotFound):
 		return http.StatusNotFound, api.ErrorBody{Code: api.CodeNotFound, Message: err.Error()}
 	case errors.Is(err, volume.ErrConflict),
-		errors.Is(err, volume.ErrUpperDirty),
 		errors.Is(err, volume.ErrUpperClosed),
 		errors.Is(err, oci.ErrImageInUse),
 		errors.Is(err, layer.ErrNotEmpty),

@@ -73,10 +73,9 @@ populate_rootfs_volume() {
   local vol_id="$1"
   local sb_id="$2"
 
-  bowl_cmd volume fs write "${vol_id}" /usr/local/bin/bowl-agent --branch main --file "${BOWL_AGENT_BIN}" --mode 0755
-  bowl_cmd volume fs write "${vol_id}" /usr/local/bin/bowl-init --branch main --file "${SCRIPT_DIR}/bowl-init.sh" --mode 0755
-  bowl_cmd volume fs write "${vol_id}" /opt/bench-guest-bundle.tar.gz --branch main --file "${GUEST_BUNDLE_TAR}" --mode 0644
-  bowl_cmd volume commit "${vol_id}" --branch main -m "stage bowl-agent, init, and tool bundle" --wait >/dev/null
+  bowl_cmd volume fs write "${vol_id}" /usr/local/bin/bowl-agent --branch main --file "${BOWL_AGENT_BIN}" --mode 0755 >/dev/null
+  bowl_cmd volume fs write "${vol_id}" /usr/local/bin/bowl-init --branch main --file "${SCRIPT_DIR}/bowl-init.sh" --mode 0755 >/dev/null
+  bowl_cmd volume fs write "${vol_id}" /opt/bench-guest-bundle.tar.gz --branch main --file "${GUEST_BUNDLE_TAR}" --mode 0644 -m "stage bowl-agent, init, and tool bundle" --wait >/dev/null
 
   bowl_cmd sandbox rm "${sb_id}" >/dev/null 2>&1 || true
   bowl_cmd sandbox create \

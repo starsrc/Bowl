@@ -9,31 +9,23 @@ import (
 	"sync"
 
 	"github.com/starsrc/bowl/internal/layer"
-	"github.com/starsrc/bowl/internal/volume/metadata/sqlcgen"
 )
 
 type Upper struct {
-	store        *pgStore
 	layers       layer.Store
 	volID        VolumeID
-	branch       string
 	baseCommitID CommitID
 	baseLayerID  layer.LayerID
 	layerID      layer.LayerID
 	quota        Quota
-	ephemeral    bool
 
 	mu        sync.RWMutex
 	usedBytes int64
 	usedFiles int64
-	dirty     bool
-	mutated   bool
-	needsSync bool
 	closed    bool
 }
 
 func (u *Upper) VolumeID() VolumeID         { return u.volID }
-func (u *Upper) Branch() string             { return u.branch }
 func (u *Upper) BaseCommitID() CommitID     { return u.baseCommitID }
 func (u *Upper) BaseLayerID() layer.LayerID { return u.baseLayerID }
 func (u *Upper) LayerID() layer.LayerID     { return u.layerID }
@@ -55,36 +47,6 @@ func (u *Upper) Usage() Usage {
 	return Usage{Bytes: u.usedBytes, Files: u.usedFiles}
 }
 
-func (u *Upper) Dirty() bool {
-	u.mu.RLock()
-	defer u.mu.RUnlock()
-	return u.dirty
-}
-
-func (u *Upper) Mutated() bool {
-	u.mu.RLock()
-	defer u.mu.RUnlock()
-	return u.mutated
-}
-
-func (u *Upper) Sync(ctx context.Context) error {
-	if ctx == nil {
-		return ErrNilContext
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	u.mu.Lock()
-	defer u.mu.Unlock()
-	if u.closed {
-		return ErrUpperClosed
-	}
-	if !u.needsSync || u.ephemeral || u.store == nil {
-		return nil
-	}
-	return u.persistUsageLocked(ctx)
-}
-
 func (u *Upper) Close(ctx context.Context) error {
 	if ctx == nil {
 		return ErrNilContext
@@ -95,69 +57,11 @@ func (u *Upper) Close(ctx context.Context) error {
 		return nil
 	}
 	u.closed = true
-	ephemeral := u.ephemeral
 	layerID := u.layerID
-	needsSync := u.needsSync
-	usedBytes := u.usedBytes
-	usedFiles := u.usedFiles
-	dirty := u.dirty
-	store := u.store
-	volID := u.volID
-	branch := u.branch
-	u.needsSync = false
 	u.mu.Unlock()
 
-	if ephemeral {
-		if err := u.layers.Delete(ctx, layerID); err != nil && !errors.Is(err, layer.ErrNotFound) {
-			return err
-		}
-		return nil
-	}
-	if needsSync && store != nil {
-		_, err := store.queries.UpdateBranchUpperUsage(ctx, sqlcgen.UpdateBranchUpperUsageParams{
-			VolumeID:     string(volID),
-			Name:         branch,
-			UpperLayerID: string(layerID),
-			UpperBytes:   usedBytes,
-			UpperFiles:   usedFiles,
-			UpperDirty:   dirty,
-			UpdatedAtNs:  store.nowNS(),
-		})
+	if err := u.layers.Delete(ctx, layerID); err != nil && !errors.Is(err, layer.ErrNotFound) {
 		return err
-	}
-	return nil
-}
-
-func (u *Upper) persistUsageLocked(ctx context.Context) error {
-	if u.ephemeral || u.store == nil {
-		u.needsSync = false
-		return nil
-	}
-	_, err := u.store.queries.UpdateBranchUpperUsage(ctx, sqlcgen.UpdateBranchUpperUsageParams{
-		VolumeID:     string(u.volID),
-		Name:         u.branch,
-		UpperLayerID: string(u.layerID),
-		UpperBytes:   u.usedBytes,
-		UpperFiles:   u.usedFiles,
-		UpperDirty:   u.dirty,
-		UpdatedAtNs:  u.store.nowNS(),
-	})
-	if err != nil {
-		return err
-	}
-	u.needsSync = false
-	return nil
-}
-
-func (u *Upper) markMutatedLocked(ctx context.Context) error {
-	wasDirty := u.dirty
-	u.dirty = true
-	u.mutated = true
-	u.needsSync = true
-	if !wasDirty && !u.ephemeral && u.store != nil {
-		if err := u.persistUsageLocked(ctx); err != nil {
-			return err
-		}
 	}
 	return nil
 }
@@ -303,9 +207,6 @@ func (u *Upper) CreateFile(ctx context.Context, dirIno layer.Ino, name string, m
 		return layer.Attr{}, err
 	}
 	u.addFilesLocked(1)
-	if err := u.markMutatedLocked(ctx); err != nil {
-		return attr, err
-	}
 	return attr, nil
 }
 
@@ -326,9 +227,6 @@ func (u *Upper) Mkdir(ctx context.Context, dirIno layer.Ino, name string, meta l
 		return layer.Attr{}, err
 	}
 	u.addFilesLocked(1)
-	if err := u.markMutatedLocked(ctx); err != nil {
-		return attr, err
-	}
 	return attr, nil
 }
 
@@ -349,9 +247,6 @@ func (u *Upper) Symlink(ctx context.Context, dirIno layer.Ino, name, target stri
 		return layer.Attr{}, err
 	}
 	u.addFilesLocked(1)
-	if err := u.markMutatedLocked(ctx); err != nil {
-		return attr, err
-	}
 	return attr, nil
 }
 
@@ -372,9 +267,6 @@ func (u *Upper) Mknod(ctx context.Context, dirIno layer.Ino, name string, kind l
 		return layer.Attr{}, err
 	}
 	u.addFilesLocked(1)
-	if err := u.markMutatedLocked(ctx); err != nil {
-		return attr, err
-	}
 	return attr, nil
 }
 
@@ -390,9 +282,6 @@ func (u *Upper) Link(ctx context.Context, dirIno layer.Ino, name string, targetI
 	attr, err := u.layers.Link(ctx, u.layerID, dirIno, name, targetIno)
 	if err != nil {
 		return layer.Attr{}, err
-	}
-	if err := u.markMutatedLocked(ctx); err != nil {
-		return attr, err
 	}
 	return attr, nil
 }
@@ -419,7 +308,7 @@ func (u *Upper) Unlink(ctx context.Context, dirIno layer.Ino, name string) error
 			u.addBytesLocked(-attr.Size)
 		}
 	}
-	return u.markMutatedLocked(ctx)
+	return nil
 }
 
 func (u *Upper) Rmdir(ctx context.Context, dirIno layer.Ino, name string) error {
@@ -435,7 +324,7 @@ func (u *Upper) Rmdir(ctx context.Context, dirIno layer.Ino, name string) error 
 		return err
 	}
 	u.addFilesLocked(-1)
-	return u.markMutatedLocked(ctx)
+	return nil
 }
 
 func (u *Upper) Rename(ctx context.Context, oldDirIno layer.Ino, oldName string, newDirIno layer.Ino, newName string) error {
@@ -461,7 +350,7 @@ func (u *Upper) Rename(ctx context.Context, oldDirIno layer.Ino, oldName string,
 			}
 		}
 	}
-	return u.markMutatedLocked(ctx)
+	return nil
 }
 
 func (u *Upper) WriteAt(ctx context.Context, ino layer.Ino, src []byte, off int64) (int, error) {
@@ -497,9 +386,6 @@ func (u *Upper) WriteAt(ctx context.Context, ino layer.Ino, src []byte, off int6
 		if actualDelta := off + int64(n) - attr.Size; actualDelta > 0 {
 			u.addBytesLocked(actualDelta)
 		}
-		if markErr := u.markMutatedLocked(ctx); err == nil && markErr != nil {
-			return n, markErr
-		}
 	}
 	return n, err
 }
@@ -533,7 +419,7 @@ func (u *Upper) Truncate(ctx context.Context, ino layer.Ino, size int64) error {
 		return err
 	}
 	u.addBytesLocked(delta)
-	return u.markMutatedLocked(ctx)
+	return nil
 }
 
 func (u *Upper) WriteFile(ctx context.Context, ino layer.Ino, r io.Reader) (int64, error) {
@@ -580,9 +466,6 @@ func (u *Upper) WriteFile(ctx context.Context, ino layer.Ino, r io.Reader) (int6
 		return 0, err
 	}
 	u.usedBytes = baseBytes + written
-	if err := u.markMutatedLocked(ctx); err != nil {
-		return written, err
-	}
 	return written, nil
 }
 
@@ -660,7 +543,7 @@ func (u *Upper) WriteFilesBatch(ctx context.Context, writes []layer.FileDataWrit
 		return err
 	}
 	u.addBytesLocked(netDelta)
-	return u.markMutatedLocked(ctx)
+	return nil
 }
 
 func (u *Upper) SetAttr(ctx context.Context, ino layer.Ino, in layer.SetAttrInput) (layer.Attr, error) {
@@ -675,9 +558,6 @@ func (u *Upper) SetAttr(ctx context.Context, ino layer.Ino, in layer.SetAttrInpu
 	attr, err := u.layers.SetAttr(ctx, u.layerID, ino, in)
 	if err != nil {
 		return layer.Attr{}, err
-	}
-	if err := u.markMutatedLocked(ctx); err != nil {
-		return attr, err
 	}
 	return attr, nil
 }
@@ -695,10 +575,7 @@ func (u *Upper) SetXattrWithFlags(ctx context.Context, ino layer.Ino, name strin
 	if u.closed {
 		return ErrUpperClosed
 	}
-	if err := u.layers.SetXattrWithFlags(ctx, u.layerID, ino, name, value, flags); err != nil {
-		return err
-	}
-	return u.markMutatedLocked(ctx)
+	return u.layers.SetXattrWithFlags(ctx, u.layerID, ino, name, value, flags)
 }
 
 func (u *Upper) RemoveXattr(ctx context.Context, ino layer.Ino, name string) error {
@@ -710,10 +587,7 @@ func (u *Upper) RemoveXattr(ctx context.Context, ino layer.Ino, name string) err
 	if u.closed {
 		return ErrUpperClosed
 	}
-	if err := u.layers.RemoveXattr(ctx, u.layerID, ino, name); err != nil {
-		return err
-	}
-	return u.markMutatedLocked(ctx)
+	return u.layers.RemoveXattr(ctx, u.layerID, ino, name)
 }
 
 type quotaLimitReader struct {

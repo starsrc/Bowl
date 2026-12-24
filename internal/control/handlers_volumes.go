@@ -184,47 +184,6 @@ func (h *httpServer) handleResetBranch(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, branchToAPI(br))
 }
 
-func (h *httpServer) handleDiscardUpper(w http.ResponseWriter, r *http.Request) {
-	if err := h.requireVolumes(); err != nil {
-		writeError(w, err)
-		return
-	}
-	var req api.DiscardUpperRequest
-	if err := decodeJSON(w, r, &req, false); err != nil {
-		writeError(w, err)
-		return
-	}
-	br, err := h.svc.volumes.DiscardUpper(r.Context(), volume.VolumeID(r.PathValue("id")), req.Name)
-	if err != nil {
-		writeError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, branchToAPI(br))
-}
-
-func (h *httpServer) handleCommitVolume(w http.ResponseWriter, r *http.Request) {
-	if err := h.requireVolumes(); err != nil {
-		writeError(w, err)
-		return
-	}
-	wait, err := parseBoolQuery(r, "wait")
-	if err != nil {
-		writeError(w, err)
-		return
-	}
-	var req api.CommitRequest
-	if err := decodeJSON(w, r, &req, false); err != nil {
-		writeError(w, err)
-		return
-	}
-	commit, err := h.svc.CommitVolume(r.Context(), volume.VolumeID(r.PathValue("id")), req, wait)
-	if err != nil {
-		writeError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusCreated, commit)
-}
-
 func (h *httpServer) handleGetCommit(w http.ResponseWriter, r *http.Request) {
 	if err := h.requireVolumes(); err != nil {
 		writeError(w, err)
@@ -467,6 +426,11 @@ func (h *httpServer) handleWriteFile(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
+	wait, err := parseBoolQuery(r, "wait")
+	if err != nil {
+		writeError(w, err)
+		return
+	}
 	q := r.URL.Query()
 	var mode uint32
 	if rawMode := strings.TrimSpace(q.Get("mode")); rawMode != "" {
@@ -482,11 +446,16 @@ func (h *httpServer) handleWriteFile(w http.ResponseWriter, r *http.Request) {
 		writeError(w, fmt.Errorf("%w: read request body: %v", errInvalidInput, err))
 		return
 	}
-	if err := h.svc.WriteFile(r.Context(), volume.VolumeID(r.PathValue("id")), q.Get("branch"), q.Get("path"), data, mode); err != nil {
+	commit, err := h.svc.WriteFile(r.Context(), volume.VolumeID(r.PathValue("id")), q.Get("branch"), q.Get("path"), data, volume.WritePathOptions{
+		Mode:    mode,
+		Message: q.Get("message"),
+		Author:  q.Get("author"),
+	}, wait)
+	if err != nil {
 		writeError(w, err)
 		return
 	}
-	w.WriteHeader(http.StatusNoContent)
+	writeJSON(w, http.StatusOK, commit)
 }
 
 func (h *httpServer) handleDeletePath(w http.ResponseWriter, r *http.Request) {
@@ -494,12 +463,21 @@ func (h *httpServer) handleDeletePath(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	q := r.URL.Query()
-	if err := h.svc.DeletePath(r.Context(), volume.VolumeID(r.PathValue("id")), q.Get("branch"), q.Get("path")); err != nil {
+	wait, err := parseBoolQuery(r, "wait")
+	if err != nil {
 		writeError(w, err)
 		return
 	}
-	w.WriteHeader(http.StatusNoContent)
+	q := r.URL.Query()
+	commit, err := h.svc.DeletePath(r.Context(), volume.VolumeID(r.PathValue("id")), q.Get("branch"), q.Get("path"), volume.DeletePathOptions{
+		Message: q.Get("message"),
+		Author:  q.Get("author"),
+	}, wait)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, commit)
 }
 
 func (h *httpServer) handleListMounts(w http.ResponseWriter, r *http.Request) {

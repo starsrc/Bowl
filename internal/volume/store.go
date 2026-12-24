@@ -53,7 +53,6 @@ type MountHolderKind string
 
 const (
 	MountHolderSandbox MountHolderKind = "sandbox"
-	MountHolderFUSE    MountHolderKind = "fuse"
 )
 
 type CommitCacheSpec struct {
@@ -133,14 +132,11 @@ type Commit struct {
 }
 
 type Branch struct {
-	VolumeID     VolumeID
-	Name         string
-	CommitID     CommitID
-	UpperLayerID layer.LayerID
-	UpperUsage   Usage
-	UpperDirty   bool
-	CreatedAt    time.Time
-	UpdatedAt    time.Time
+	VolumeID  VolumeID
+	Name      string
+	CommitID  CommitID
+	CreatedAt time.Time
+	UpdatedAt time.Time
 }
 
 type Tag struct {
@@ -152,21 +148,17 @@ type Tag struct {
 }
 
 type Mount struct {
-	ID           MountID
-	VolumeID     VolumeID
-	Branch       string
-	CommitID     CommitID
-	LayerID      layer.LayerID
-	UpperLayerID layer.LayerID
-	UpperDirty   bool
-	Mode         MountMode
-	HolderKind   MountHolderKind
-	HolderID     string
-	Subpath      string
-	RootIno      layer.Ino
-	CreatedAt    time.Time
-	HeartbeatAt  time.Time
-	ExpiresAt    time.Time
+	ID          MountID
+	VolumeID    VolumeID
+	Branch      string
+	CommitID    CommitID
+	LayerID     layer.LayerID
+	Mode        MountMode
+	HolderKind  MountHolderKind
+	HolderID    string
+	CreatedAt   time.Time
+	HeartbeatAt time.Time
+	ExpiresAt   time.Time
 }
 
 type AcquireMountOptions struct {
@@ -175,7 +167,6 @@ type AcquireMountOptions struct {
 	Mode       MountMode
 	HolderKind MountHolderKind
 	HolderID   string
-	Subpath    string
 	TTL        time.Duration
 }
 
@@ -219,7 +210,14 @@ type MergeResult struct {
 }
 
 type WritePathOptions struct {
-	Mode uint32
+	Mode    uint32
+	Message string
+	Author  string
+}
+
+type DeletePathOptions struct {
+	Message string
+	Author  string
 }
 
 type Store interface {
@@ -260,11 +258,6 @@ type Store interface {
 	ReleaseMount(ctx context.Context, id MountID) error
 	ListMounts(ctx context.Context, volID VolumeID) ([]Mount, error)
 	OpenBlockMount(ctx context.Context, opts AcquireMountOptions) (*BlockMount, error)
-	FuseMount(ctx context.Context, volID VolumeID, id MountID) (FuseMount, error)
-
-	Upper(ctx context.Context, volID VolumeID, branch string) (*Upper, error)
-	DiscardUpper(ctx context.Context, volID VolumeID, branch string) (Branch, error)
-	Commit(ctx context.Context, volID VolumeID, branch string, opts CommitOptions) (Commit, error)
 
 	Diff(ctx context.Context, volID VolumeID, baseRef, targetRef, subpath string) ([]layer.DiffEntry, error)
 	Merge(ctx context.Context, volID VolumeID, targetBranch, sourceRef string, opts MergeOptions) (MergeResult, error)
@@ -273,8 +266,8 @@ type Store interface {
 	StatPath(ctx context.Context, volID VolumeID, ref, path string) (layer.Attr, error)
 	ReadDir(ctx context.Context, volID VolumeID, ref, path string) ([]layer.DirEntry, error)
 	ReadFile(ctx context.Context, volID VolumeID, ref, path string) ([]byte, error)
-	WriteFile(ctx context.Context, volID VolumeID, branch, path string, data []byte, opts WritePathOptions) error
-	DeletePath(ctx context.Context, volID VolumeID, branch, path string) error
+	WriteFile(ctx context.Context, volID VolumeID, branch, path string, data []byte, opts WritePathOptions) (Commit, error)
+	DeletePath(ctx context.Context, volID VolumeID, branch, path string, opts DeletePathOptions) (Commit, error)
 }
 
 type pgStore struct {
@@ -293,10 +286,6 @@ type pgStore struct {
 
 	buildMu    sync.Mutex
 	buildLocks map[layer.LayerID]*buildLockEntry
-
-	fuseLifecycleMu sync.Mutex
-	fuseMu          sync.RWMutex
-	fuseMounts      map[MountID]*fuseSession
 }
 
 func Migrate(ctx context.Context, db *pgxpool.Pool) error {
@@ -380,38 +369,14 @@ func New(ctx context.Context, opts Options) (Store, error) {
 		slowBlockThreshold:    opts.SlowBlockThreshold,
 		now:                   time.Now,
 		buildLocks:            make(map[layer.LayerID]*buildLockEntry),
-		fuseMounts:            make(map[MountID]*fuseSession),
 	}, nil
 }
 
 func (s *pgStore) Close() error {
-	var firstErr error
-	recordErr := func(err error) {
-		if err != nil && firstErr == nil {
-			firstErr = err
-		}
-	}
-
-	s.fuseLifecycleMu.Lock()
-	s.fuseMu.Lock()
-	sessions := make([]*fuseSession, 0, len(s.fuseMounts))
-	for id, sess := range s.fuseMounts {
-		sessions = append(sessions, sess)
-		delete(s.fuseMounts, id)
-	}
-	s.fuseMu.Unlock()
-
-	closeCtx, cancel := context.WithTimeout(context.Background(), blockCleanupTimeout)
-	defer cancel()
-	for _, sess := range sessions {
-		recordErr(sess.close(closeCtx))
-	}
-	s.fuseLifecycleMu.Unlock()
-
 	if s.imgCache != nil {
-		recordErr(s.imgCache.Close())
+		return s.imgCache.Close()
 	}
-	return firstErr
+	return nil
 }
 
 func (s *pgStore) nowNS() int64 {
@@ -588,17 +553,11 @@ func commitRowToCommit(row sqlcgen.VolumeCommit) Commit {
 
 func branchRowToBranch(row sqlcgen.VolumeBranch) Branch {
 	return Branch{
-		VolumeID:     VolumeID(row.VolumeID),
-		Name:         row.Name,
-		CommitID:     CommitID(row.CommitID),
-		UpperLayerID: layer.LayerID(row.UpperLayerID),
-		UpperUsage: Usage{
-			Bytes: row.UpperBytes,
-			Files: row.UpperFiles,
-		},
-		UpperDirty: row.UpperDirty,
-		CreatedAt:  time.Unix(0, row.CreatedAtNs).UTC(),
-		UpdatedAt:  time.Unix(0, row.UpdatedAtNs).UTC(),
+		VolumeID:  VolumeID(row.VolumeID),
+		Name:      row.Name,
+		CommitID:  CommitID(row.CommitID),
+		CreatedAt: time.Unix(0, row.CreatedAtNs).UTC(),
+		UpdatedAt: time.Unix(0, row.UpdatedAtNs).UTC(),
 	}
 }
 
@@ -612,23 +571,19 @@ func tagRowToTag(row sqlcgen.VolumeTag) Tag {
 	}
 }
 
-func mountRowToMount(row sqlcgen.VolumeMount, commitID CommitID, layerID, upperLayerID layer.LayerID, upperDirty bool, rootIno layer.Ino) Mount {
+func mountRowToMount(row sqlcgen.VolumeMount, commitID CommitID, layerID layer.LayerID) Mount {
 	return Mount{
-		ID:           MountID(row.ID),
-		VolumeID:     VolumeID(row.VolumeID),
-		Branch:       row.Branch,
-		CommitID:     commitID,
-		LayerID:      layerID,
-		UpperLayerID: upperLayerID,
-		UpperDirty:   upperDirty,
-		Mode:         MountMode(row.Mode),
-		HolderKind:   MountHolderKind(row.HolderKind),
-		HolderID:     row.HolderID,
-		Subpath:      row.Subpath,
-		RootIno:      rootIno,
-		CreatedAt:    time.Unix(0, row.CreatedAtNs).UTC(),
-		HeartbeatAt:  time.Unix(0, row.HeartbeatAtNs).UTC(),
-		ExpiresAt:    time.Unix(0, row.ExpiresAtNs).UTC(),
+		ID:          MountID(row.ID),
+		VolumeID:    VolumeID(row.VolumeID),
+		Branch:      row.Branch,
+		CommitID:    commitID,
+		LayerID:     layerID,
+		Mode:        MountMode(row.Mode),
+		HolderKind:  MountHolderKind(row.HolderKind),
+		HolderID:    row.HolderID,
+		CreatedAt:   time.Unix(0, row.CreatedAtNs).UTC(),
+		HeartbeatAt: time.Unix(0, row.HeartbeatAtNs).UTC(),
+		ExpiresAt:   time.Unix(0, row.ExpiresAtNs).UTC(),
 	}
 }
 
@@ -689,59 +644,8 @@ func resolveRefTx(ctx context.Context, q *sqlcgen.Queries, volID VolumeID, ref s
 }
 
 func resolveReadableLayerTx(ctx context.Context, q *sqlcgen.Queries, volID VolumeID, ref string) (layer.LayerID, error) {
-	if err := validateRefInput(ref); err != nil {
-		return "", err
-	}
-
-	if b, err := q.GetBranch(ctx, sqlcgen.GetBranchParams{
-		VolumeID: string(volID),
-		Name:     ref,
-	}); err == nil {
-		if b.UpperLayerID != "" {
-			return layer.LayerID(b.UpperLayerID), nil
-		}
-		c, err := q.GetCommit(ctx, sqlcgen.GetCommitParams{
-			VolumeID: string(volID),
-			ID:       b.CommitID,
-		})
-		if err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				return "", ErrNotFound
-			}
-			return "", err
-		}
-		return layer.LayerID(c.LayerID), nil
-	} else if !errors.Is(err, pgx.ErrNoRows) {
-		return "", err
-	}
-
-	if t, err := q.GetTag(ctx, sqlcgen.GetTagParams{
-		VolumeID: string(volID),
-		Name:     ref,
-	}); err == nil {
-		c, err := q.GetCommit(ctx, sqlcgen.GetCommitParams{
-			VolumeID: string(volID),
-			ID:       t.CommitID,
-		})
-		if err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				return "", ErrNotFound
-			}
-			return "", err
-		}
-		return layer.LayerID(c.LayerID), nil
-	} else if !errors.Is(err, pgx.ErrNoRows) {
-		return "", err
-	}
-
-	c, err := q.GetCommit(ctx, sqlcgen.GetCommitParams{
-		VolumeID: string(volID),
-		ID:       ref,
-	})
+	c, err := resolveRefTx(ctx, q, volID, ref)
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return "", ErrNotFound
-		}
 		return "", err
 	}
 	return layer.LayerID(c.LayerID), nil

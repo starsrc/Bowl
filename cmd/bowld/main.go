@@ -626,10 +626,9 @@ func NewApp(ctx context.Context, cfg Config) (*App, error) {
 		Scheduler:         sched,
 		SandboxDomain:     cfg.Ingress.SandboxDomain,
 		IngressScheme:     ingressScheme(cfg),
-		DriverName:        drivers.Name,
-		Version:           version.Get().Version,
-		Logger:            logger,
-		SlowFUSEThreshold: cfg.Observability.SlowFUSEThreshold,
+		DriverName:    drivers.Name,
+		Version:       version.Get().Version,
+		Logger:        logger,
 	})
 	if err != nil {
 		rollback()

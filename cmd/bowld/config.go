@@ -101,7 +101,6 @@ var bowldFlagKeyMap = map[string]string{
 	"log-level":                                 "logging.level",
 	"log-format":                                "logging.format",
 	"observability-admin-addr":                  "observability.admin_addr",
-	"observability-slow-fuse-threshold":         "observability.slow_fuse_threshold",
 	"observability-slow-block-threshold":        "observability.slow_block_threshold",
 	"observability-flight-recorder-enabled":     "observability.flight_recorder_enabled",
 	"observability-flight-recorder-min-age":     "observability.flight_recorder_min_age",
@@ -210,7 +209,6 @@ func parseConfigWithOptions(args []string, lookupEnv func(string) (string, bool)
 	fs.StringVar(&cfg.Logging.Format, "log-format", defaults.Logging.Format, "Log format: json or text")
 
 	fs.StringVar(&cfg.Observability.AdminAddr, "observability-admin-addr", defaults.Observability.AdminAddr, "Optional admin HTTP listen address (tcp host:port or unix:///path) for /metrics and /debug/pprof")
-	fs.DurationVar(&cfg.Observability.SlowFUSEThreshold, "observability-slow-fuse-threshold", defaults.Observability.SlowFUSEThreshold, "Duration threshold for slow FUSE operation warnings")
 	fs.DurationVar(&cfg.Observability.SlowBlockThreshold, "observability-slow-block-threshold", defaults.Observability.SlowBlockThreshold, "Duration threshold for slow block I/O warnings")
 	fs.BoolVar(&cfg.Observability.FlightRecorderEnabled, "observability-flight-recorder-enabled", defaults.Observability.FlightRecorderEnabled, "Enable Go runtime/trace FlightRecorder")
 	fs.DurationVar(&cfg.Observability.FlightRecorderMinAge, "observability-flight-recorder-min-age", defaults.Observability.FlightRecorderMinAge, "Minimum age of trace events kept by FlightRecorder")
@@ -366,8 +364,8 @@ func validateCommon(c Config) error {
 	if _, err := obs.NormalizeLogFormat(c.Logging.Format); err != nil {
 		return fmt.Errorf("bowld: %w", err)
 	}
-	if c.Observability.SlowFUSEThreshold < 0 || c.Observability.SlowBlockThreshold < 0 {
-		return errors.New("bowld: observability slow thresholds must be >= 0")
+	if c.Observability.SlowBlockThreshold < 0 {
+		return errors.New("bowld: observability.slow_block_threshold must be >= 0")
 	}
 	if c.Observability.FlightRecorderMinAge < 0 || c.Observability.FlightRecorderMaxBytes < 0 {
 		return errors.New("bowld: observability flight recorder settings must be >= 0")

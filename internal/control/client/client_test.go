@@ -264,13 +264,16 @@ func TestStructuredAPIErrors(t *testing.T) {
 func TestBinaryFileStreaming(t *testing.T) {
 	payload := []byte{0x00, 0x01, 0x02, 0x7f, 0x80, 0xfe, 0xff, 'h', 'e', 'l', 'l', 'o', '\n'}
 	var stored []byte
-	var gotMode, gotBranch, gotPath, gotContentType string
+	var gotMode, gotBranch, gotPath, gotMessage, gotAuthor, gotWait, gotContentType string
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("PUT /v1/volumes/{id}/fs/file", func(w http.ResponseWriter, r *http.Request) {
 		gotBranch = r.URL.Query().Get("branch")
 		gotPath = r.URL.Query().Get("path")
 		gotMode = r.URL.Query().Get("mode")
+		gotMessage = r.URL.Query().Get("message")
+		gotAuthor = r.URL.Query().Get("author")
+		gotWait = r.URL.Query().Get("wait")
 		gotContentType = r.Header.Get("Content-Type")
 		data, err := io.ReadAll(r.Body)
 		if err != nil {
@@ -279,7 +282,13 @@ func TestBinaryFileStreaming(t *testing.T) {
 			return
 		}
 		stored = data
-		w.WriteHeader(http.StatusNoContent)
+		writeJSON(t, w, http.StatusOK, api.CommitInfo{
+			ID:       "c-write-1",
+			VolumeID: r.PathValue("id"),
+			Message:  gotMessage,
+			Author:   gotAuthor,
+			Status:   "success",
+		})
 	})
 	mux.HandleFunc("GET /v1/volumes/{id}/fs/file", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Query().Get("path") == "/missing" {
@@ -301,11 +310,20 @@ func TestBinaryFileStreaming(t *testing.T) {
 	}
 	ctx := context.Background()
 
-	if err := c.WriteFile(ctx, "vol-1", "feat/bin", "/bin/tool", 0o755, bytes.NewReader(payload)); err != nil {
+	commit, err := c.WriteFile(ctx, "vol-1", "feat/bin", "/bin/tool", bytes.NewReader(payload), client.PathWriteOptions{
+		Mode:    0o755,
+		Message: "upload tool",
+		Author:  "alice",
+		Wait:    true,
+	})
+	if err != nil {
 		t.Fatalf("WriteFile: %v", err)
 	}
-	if gotBranch != "feat/bin" || gotPath != "/bin/tool" || gotMode != "0755" || gotContentType != "application/octet-stream" {
-		t.Fatalf("WriteFile headers/query mismatch: branch=%q path=%q mode=%q ct=%q", gotBranch, gotPath, gotMode, gotContentType)
+	if commit.ID != "c-write-1" || commit.Status != "success" {
+		t.Fatalf("WriteFile commit mismatch: %+v", commit)
+	}
+	if gotBranch != "feat/bin" || gotPath != "/bin/tool" || gotMode != "0755" || gotMessage != "upload tool" || gotAuthor != "alice" || gotWait != "true" || gotContentType != "application/octet-stream" {
+		t.Fatalf("WriteFile headers/query mismatch: branch=%q path=%q mode=%q msg=%q author=%q wait=%q ct=%q", gotBranch, gotPath, gotMode, gotMessage, gotAuthor, gotWait, gotContentType)
 	}
 	if !bytes.Equal(stored, payload) {
 		t.Fatalf("WriteFile payload mismatch: got %x, want %x", stored, payload)
@@ -392,14 +410,6 @@ func TestAllResourceGroupRoutesAndDTOs(t *testing.T) {
 		decodeJSON(t, r, &req)
 		writeJSON(t, w, http.StatusOK, api.BranchInfo{VolumeID: r.PathValue("id"), Name: req.Name})
 	})
-	mux.HandleFunc("POST /v1/volumes/{id}/branch/discard", func(w http.ResponseWriter, r *http.Request) {
-		var req api.DiscardUpperRequest
-		decodeJSON(t, r, &req)
-		writeJSON(t, w, http.StatusOK, api.BranchInfo{VolumeID: r.PathValue("id"), Name: req.Name})
-	})
-	mux.HandleFunc("POST /v1/volumes/{id}/commit", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(t, w, http.StatusOK, api.CommitInfo{ID: "c-2", Status: "processing"})
-	})
 	mux.HandleFunc("GET /v1/volumes/{id}/commits/{commit_id}", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(t, w, http.StatusOK, api.CommitInfo{ID: r.PathValue("commit_id"), Status: "success"})
 	})
@@ -433,7 +443,10 @@ func TestAllResourceGroupRoutesAndDTOs(t *testing.T) {
 		writeJSON(t, w, http.StatusOK, []api.DirEntryInfo{{Name: "etc", Ino: 2, Kind: "dir"}})
 	})
 	mux.HandleFunc("DELETE /v1/volumes/{id}/fs/path", func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusNoContent)
+		if r.URL.Query().Get("message") != "rm x" || r.URL.Query().Get("author") != "bob" || r.URL.Query().Get("wait") != "true" {
+			t.Errorf("unexpected delete path query: %s", r.URL.RawQuery)
+		}
+		writeJSON(t, w, http.StatusOK, api.CommitInfo{ID: "c-del-1", Status: "success"})
 	})
 	mux.HandleFunc("GET /v1/volumes/{id}/mounts", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(t, w, http.StatusOK, []api.MountInfo{{ID: "m-1", Mode: "rw"}})
@@ -594,12 +607,6 @@ func TestAllResourceGroupRoutesAndDTOs(t *testing.T) {
 	if _, err := c.ResetBranch(ctx, "vol-1", api.ResetBranchRequest{Name: "main", TargetRef: "c-1", Prune: true}); err != nil {
 		t.Fatalf("ResetBranch: %v", err)
 	}
-	if _, err := c.DiscardUpper(ctx, "vol-1", api.DiscardUpperRequest{Name: "main"}); err != nil {
-		t.Fatalf("DiscardUpper: %v", err)
-	}
-	if _, err := c.CommitVolume(ctx, "vol-1", api.CommitRequest{Branch: "main"}, false); err != nil {
-		t.Fatalf("CommitVolume: %v", err)
-	}
 	if _, err := c.GetCommit(ctx, "vol-1", "c-2"); err != nil {
 		t.Fatalf("GetCommit: %v", err)
 	}
@@ -627,8 +634,8 @@ func TestAllResourceGroupRoutesAndDTOs(t *testing.T) {
 	if _, err := c.ReadDir(ctx, "vol-1", "main", "/"); err != nil {
 		t.Fatalf("ReadDir: %v", err)
 	}
-	if err := c.DeletePath(ctx, "vol-1", "main", "/tmp/x"); err != nil {
-		t.Fatalf("DeletePath: %v", err)
+	if delCommit, err := c.DeletePath(ctx, "vol-1", "main", "/tmp/x", client.PathDeleteOptions{Message: "rm x", Author: "bob", Wait: true}); err != nil || delCommit.ID != "c-del-1" {
+		t.Fatalf("DeletePath: %+v, %v", delCommit, err)
 	}
 	if _, err := c.ListMounts(ctx, "vol-1"); err != nil {
 		t.Fatalf("ListMounts: %v", err)
@@ -721,6 +728,33 @@ func TestAllResourceGroupRoutesAndDTOs(t *testing.T) {
 	var nilCtx context.Context
 	if _, err := c.Health(nilCtx); err == nil {
 		t.Fatalf("expected error for nil context")
+	}
+}
+
+func TestAPIErrorErrnoDecoding(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(t, w, http.StatusNotFound, api.ErrorResponse{
+			Error: api.ErrorBody{
+				Code:    api.CodeNotFound,
+				Message: "file not found",
+				Errno:   "ENOENT",
+			},
+		})
+	}))
+	t.Cleanup(ts.Close)
+
+	c, err := client.New(client.Options{BaseURL: ts.URL})
+	if err != nil {
+		t.Fatalf("client.New: %v", err)
+	}
+
+	_, err = c.StatPath(context.Background(), "vol-1", "main", "/missing")
+	var apiErr *client.APIError
+	if !errors.As(err, &apiErr) {
+		t.Fatalf("expected *client.APIError, got %T: %v", err, err)
+	}
+	if apiErr.StatusCode != http.StatusNotFound || apiErr.Code != api.CodeNotFound || apiErr.Errno != "ENOENT" {
+		t.Fatalf("unexpected APIError: %+v", apiErr)
 	}
 }
 

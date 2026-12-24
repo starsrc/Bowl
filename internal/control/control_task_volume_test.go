@@ -193,19 +193,13 @@ func TestVolumeOutboxPayloadsChainAndRetry(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateVolume(status-chain): %v", err)
 	}
-	if err := volStore.WriteFile(ctx, vol.ID, "main", "/f1.txt", []byte("one"), volume.WritePathOptions{}); err != nil {
+	c1, err := volStore.WriteFile(ctx, vol.ID, "main", "/f1.txt", []byte("one"), volume.WritePathOptions{})
+	if err != nil {
 		t.Fatalf("WriteFile f1: %v", err)
 	}
-	c1, err := volStore.Commit(ctx, vol.ID, "main", volume.CommitOptions{})
+	c2, err := volStore.WriteFile(ctx, vol.ID, "main", "/f2.txt", []byte("two"), volume.WritePathOptions{})
 	if err != nil {
-		t.Fatalf("Commit c1: %v", err)
-	}
-	if err := volStore.WriteFile(ctx, vol.ID, "main", "/f2.txt", []byte("two"), volume.WritePathOptions{}); err != nil {
 		t.Fatalf("WriteFile f2: %v", err)
-	}
-	c2, err := volStore.Commit(ctx, vol.ID, "main", volume.CommitOptions{})
-	if err != nil {
-		t.Fatalf("Commit c2: %v", err)
 	}
 
 	t0, err := sched.Store().Get(ctx, task.TaskID(c0.CacheTaskID))
@@ -265,22 +259,16 @@ func TestVolumeOutboxPayloadsChainAndRetry(t *testing.T) {
 		t.Fatalf("RetryCommitCache(success c1) = %v, want volume.ErrConflict", err)
 	}
 
-	if err := volStore.WriteFile(ctx, vol.ID, "main", "/f3.txt", []byte("three"), volume.WritePathOptions{}); err != nil {
-		t.Fatalf("WriteFile f3: %v", err)
-	}
-	c3, err := volStore.Commit(ctx, vol.ID, "main", volume.CommitOptions{})
+	c3, err := volStore.WriteFile(ctx, vol.ID, "main", "/f3.txt", []byte("three"), volume.WritePathOptions{})
 	if err != nil {
-		t.Fatalf("Commit c3: %v", err)
+		t.Fatalf("WriteFile f3: %v", err)
 	}
 	if err := volStore.MarkCommitReady(ctx, vol.ID, c3.ID); err != nil {
 		t.Fatalf("MarkCommitReady(c3): %v", err)
 	}
-	if err := volStore.WriteFile(ctx, vol.ID, "main", "/f4.txt", []byte("four"), volume.WritePathOptions{}); err != nil {
-		t.Fatalf("WriteFile f4: %v", err)
-	}
-	c4, err := volStore.Commit(ctx, vol.ID, "main", volume.CommitOptions{})
+	c4, err := volStore.WriteFile(ctx, vol.ID, "main", "/f4.txt", []byte("four"), volume.WritePathOptions{})
 	if err != nil {
-		t.Fatalf("Commit c4: %v", err)
+		t.Fatalf("WriteFile f4: %v", err)
 	}
 	t4, err := sched.Store().Get(ctx, task.TaskID(c4.CacheTaskID))
 	if err != nil {
@@ -504,12 +492,9 @@ func TestVolumeDurableReclaimPendingFailedProcessingAndRestart(t *testing.T) {
 	if _, err := volStore.CreateBranch(ctx, vol.ID, "b-pending", "main"); err != nil {
 		t.Fatalf("CreateBranch(b-pending): %v", err)
 	}
-	if err := volStore.WriteFile(ctx, vol.ID, "b-pending", "/p.txt", []byte("pending"), volume.WritePathOptions{}); err != nil {
-		t.Fatalf("WriteFile(b-pending): %v", err)
-	}
-	cPending, err := volStore.Commit(ctx, vol.ID, "b-pending", volume.CommitOptions{})
+	cPending, err := volStore.WriteFile(ctx, vol.ID, "b-pending", "/p.txt", []byte("pending"), volume.WritePathOptions{})
 	if err != nil {
-		t.Fatalf("Commit(b-pending): %v", err)
+		t.Fatalf("WriteFile(b-pending): %v", err)
 	}
 	if err := volStore.DeleteBranch(ctx, vol.ID, "b-pending"); err != nil {
 		t.Fatalf("DeleteBranch(b-pending): %v", err)
@@ -526,12 +511,9 @@ func TestVolumeDurableReclaimPendingFailedProcessingAndRestart(t *testing.T) {
 	if _, err := volStore.CreateBranch(ctx, vol.ID, "b-failed", "main"); err != nil {
 		t.Fatalf("CreateBranch(b-failed): %v", err)
 	}
-	if err := volStore.WriteFile(ctx, vol.ID, "b-failed", "/f.txt", []byte("failed"), volume.WritePathOptions{}); err != nil {
-		t.Fatalf("WriteFile(b-failed): %v", err)
-	}
-	cFailed, err := volStore.Commit(ctx, vol.ID, "b-failed", volume.CommitOptions{})
+	cFailed, err := volStore.WriteFile(ctx, vol.ID, "b-failed", "/f.txt", []byte("failed"), volume.WritePathOptions{})
 	if err != nil {
-		t.Fatalf("Commit(b-failed): %v", err)
+		t.Fatalf("WriteFile(b-failed): %v", err)
 	}
 	if _, err := pool.Exec(ctx, `UPDATE task.tasks SET status = 'failed', last_error = 'boom' WHERE id = $1`, cFailed.CacheTaskID); err != nil {
 		t.Fatalf("mark cFailed task failed: %v", err)
@@ -550,12 +532,9 @@ func TestVolumeDurableReclaimPendingFailedProcessingAndRestart(t *testing.T) {
 	if _, err := volStore.CreateBranch(ctx, vol.ID, "b-proc", "main"); err != nil {
 		t.Fatalf("CreateBranch(b-proc): %v", err)
 	}
-	if err := volStore.WriteFile(ctx, vol.ID, "b-proc", "/proc.txt", []byte("proc"), volume.WritePathOptions{}); err != nil {
-		t.Fatalf("WriteFile(b-proc): %v", err)
-	}
-	cProc, err := volStore.Commit(ctx, vol.ID, "b-proc", volume.CommitOptions{})
+	cProc, err := volStore.WriteFile(ctx, vol.ID, "b-proc", "/proc.txt", []byte("proc"), volume.WritePathOptions{})
 	if err != nil {
-		t.Fatalf("Commit(b-proc): %v", err)
+		t.Fatalf("WriteFile(b-proc): %v", err)
 	}
 
 	startedCh := make(chan struct{})
@@ -659,16 +638,9 @@ func TestVolumeDurableReclaimPendingFailedProcessingAndRestart(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateVolume(drain): %v", err)
 	}
-	if err := vol1.WriteFile(ctx, dVol.ID, "main", "/x.txt", []byte("data"), volume.WritePathOptions{}); err != nil {
+	dC1, err := vol1.WriteFile(ctx, dVol.ID, "main", "/x.txt", []byte("data"), volume.WritePathOptions{})
+	if err != nil {
 		t.Fatalf("WriteFile(drain): %v", err)
-	}
-	dC1, err := vol1.Commit(ctx, dVol.ID, "main", volume.CommitOptions{})
-	if err != nil {
-		t.Fatalf("Commit(drain): %v", err)
-	}
-	dMainBr, err := vol1.GetBranch(ctx, dVol.ID, "main")
-	if err != nil {
-		t.Fatalf("GetBranch(main): %v", err)
 	}
 	if err := vol1.DeleteVolume(ctx, dVol.ID); err != nil {
 		t.Fatalf("DeleteVolume(drain): %v", err)
@@ -709,7 +681,7 @@ func TestVolumeDurableReclaimPendingFailedProcessingAndRestart(t *testing.T) {
 	}
 	waitForControlReclaimIdle(t, sched2.Store())
 
-	for _, lid := range []layer.LayerID{dC0.LayerID, dC1.LayerID, dMainBr.UpperLayerID} {
+	for _, lid := range []layer.LayerID{dC0.LayerID, dC1.LayerID} {
 		if _, err := drainLayers.StatLayer(ctx, lid); !errors.Is(err, layer.ErrNotFound) {
 			t.Fatalf("StatLayer(%s) after durable reclaim = %v, want layer.ErrNotFound", lid, err)
 		}

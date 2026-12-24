@@ -64,11 +64,8 @@ func parseJSONLogLines(t *testing.T, raw string) []map[string]any {
 
 type obsVolumeStore struct {
 	*mockVolumeStore
-	cacheTotal   int
-	cacheIdle    int
-	activeMounts int
-	fuseDelay    time.Duration
-	fuseErr      error
+	cacheTotal int
+	cacheIdle  int
 }
 
 func (s *obsVolumeStore) ImageCacheStats() (int, int) {
@@ -77,20 +74,6 @@ func (s *obsVolumeStore) ImageCacheStats() (int, int) {
 
 func (s *obsVolumeStore) Ext4BlkStats() ext4blk.IOStatsSnapshot {
 	return ext4blk.IOStatsSnapshot{}
-}
-
-func (s *obsVolumeStore) ActiveFuseMountCount() int {
-	return s.activeMounts
-}
-
-func (s *obsVolumeStore) FuseMount(ctx context.Context, volID volume.VolumeID, id volume.MountID) (volume.FuseMount, error) {
-	if s.fuseDelay > 0 {
-		time.Sleep(s.fuseDelay)
-	}
-	if s.fuseErr != nil {
-		return nil, s.fuseErr
-	}
-	return s.mockVolumeStore.FuseMount(ctx, volID, id)
 }
 
 func TestHTTPObservabilityControlWideEventsAndErrors(t *testing.T) {
@@ -215,100 +198,6 @@ func TestHTTPObservabilityControlWideEventsAndErrors(t *testing.T) {
 	}
 }
 
-func TestHTTPObservabilityFuseRouteIsolationAndSlowOrErrorWarn(t *testing.T) {
-	var logBuf syncBuffer
-	logger, err := obs.NewLogger(&logBuf, "info", "json")
-	if err != nil {
-		t.Fatalf("obs.NewLogger: %v", err)
-	}
-
-	baseVols := newMockVolumeStore()
-	vol, _, err := baseVols.CreateVolume(context.Background(), volume.CreateVolumeOptions{Name: "fuse-vol"})
-	if err != nil {
-		t.Fatalf("CreateVolume: %v", err)
-	}
-	mnt, err := baseVols.AcquireMount(context.Background(), volume.AcquireMountOptions{
-		VolumeID:   vol.ID,
-		Branch:     "main",
-		Mode:       volume.MountModeRW,
-		HolderKind: volume.MountHolderFUSE,
-		HolderID:   "holder-1",
-	})
-	if err != nil {
-		t.Fatalf("AcquireMount: %v", err)
-	}
-	vols := &obsVolumeStore{mockVolumeStore: baseVols}
-
-	svc, err := New(Options{
-		Volumes:           vols,
-		Logger:            logger,
-		SlowFUSEThreshold: 25 * time.Millisecond,
-	})
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
-	handler := NewHTTPHandler(svc)
-
-	fuseURL := "/v1/volumes/" + string(vol.ID) + "/mounts/" + string(mnt.ID) + "/fs/statfs"
-
-	recFast := httptest.NewRecorder()
-	handler.ServeHTTP(recFast, httptest.NewRequest(http.MethodGet, fuseURL, nil))
-	if recFast.Code != http.StatusOK {
-		t.Fatalf("fast fuse statfs status = %d, want 200", recFast.Code)
-	}
-	if got := strings.TrimSpace(logBuf.String()); got != "" {
-		t.Fatalf("fast fuse path must emit zero logs, got: %s", got)
-	}
-
-	vols.fuseDelay = 35 * time.Millisecond
-	recSlow := httptest.NewRecorder()
-	handler.ServeHTTP(recSlow, httptest.NewRequest(http.MethodGet, fuseURL, nil))
-	vols.fuseDelay = 0
-	if recSlow.Code != http.StatusOK {
-		t.Fatalf("slow fuse statfs status = %d, want 200", recSlow.Code)
-	}
-	entries := parseJSONLogLines(t, logBuf.String())
-	if len(entries) != 1 {
-		t.Fatalf("expected 1 warn log for slow fuse, got %d: %s", len(entries), logBuf.String())
-	}
-	if entries[0]["level"] != "WARN" || entries[0]["event"] != "fuse.http_slow_or_error" {
-		t.Fatalf("unexpected slow fuse log: %+v", entries[0])
-	}
-
-	logBuf.Reset()
-	vols.fuseErr = errors.New("fuse storage panic")
-	recErr := httptest.NewRecorder()
-	handler.ServeHTTP(recErr, httptest.NewRequest(http.MethodGet, fuseURL, nil))
-	vols.fuseErr = nil
-	if recErr.Code != http.StatusInternalServerError {
-		t.Fatalf("error fuse statfs status = %d, want 500", recErr.Code)
-	}
-	entries = parseJSONLogLines(t, logBuf.String())
-	if len(entries) != 1 {
-		t.Fatalf("expected 1 warn log for 500 fuse, got %d: %s", len(entries), logBuf.String())
-	}
-	if entries[0]["level"] != "WARN" || entries[0]["event"] != "fuse.http_slow_or_error" || entries[0]["error_class"] != "server_fault" {
-		t.Fatalf("unexpected error fuse log: %+v", entries[0])
-	}
-	errStr, _ := entries[0]["error"].(string)
-	if !strings.Contains(errStr, "fuse storage panic") {
-		t.Fatalf("fuse error log missing cause: %+v", entries[0])
-	}
-
-	tw := obs.NewTextWriter()
-	svc.WriteMetrics(tw)
-	metricsText := string(tw.Bytes())
-	if !strings.Contains(metricsText, `bowl_http_requests_total{class="fuse",route="GET /v1/volumes/{id}/mounts/{mount_id}/fs/statfs",status_class="2xx"} 2`) {
-		t.Fatalf("missing fuse 2xx counter:\n%s", metricsText)
-	}
-	if !strings.Contains(metricsText, `bowl_http_requests_total{class="fuse",route="GET /v1/volumes/{id}/mounts/{mount_id}/fs/statfs",status_class="5xx"} 1`) {
-		t.Fatalf("missing fuse 5xx counter:\n%s", metricsText)
-	}
-	if !strings.Contains(metricsText, `bowl_http_request_duration_seconds_count{class="fuse",route="GET /v1/volumes/{id}/mounts/{mount_id}/fs/statfs"} 2`) {
-		t.Fatalf("fuse duration histogram should only count 2 successful requests:\n%s", metricsText)
-	}
-}
-
 func TestHealthEnrichedAndBackwardCompatible(t *testing.T) {
 	baseSvc, err := New(Options{DriverName: "mock"})
 	if err != nil {
@@ -326,7 +215,7 @@ func TestHealthEnrichedAndBackwardCompatible(t *testing.T) {
 	if err := json.Unmarshal(raw, &baseMap); err != nil {
 		t.Fatalf("unmarshal base Health: %v", err)
 	}
-	for _, omitted := range []string{"db_pool", "tasks_by_status", "active_sandboxes", "active_mounts", "image_cache_total", "image_cache_idle"} {
+	for _, omitted := range []string{"db_pool", "tasks_by_status", "active_sandboxes", "image_cache_total", "image_cache_idle"} {
 		if _, exists := baseMap[omitted]; exists {
 			t.Fatalf("field %q should be omitted when zero/empty, got %s", omitted, string(raw))
 		}
@@ -341,7 +230,6 @@ func TestHealthEnrichedAndBackwardCompatible(t *testing.T) {
 		mockVolumeStore: newMockVolumeStore(),
 		cacheTotal:      5,
 		cacheIdle:       3,
-		activeMounts:    2,
 	}
 	enrichedSvc, err := New(Options{
 		DriverName: "mock",
@@ -358,8 +246,8 @@ func TestHealthEnrichedAndBackwardCompatible(t *testing.T) {
 	if got.TasksByStatus["pending"] != 2 || got.TasksByStatus["failed"] != 1 {
 		t.Fatalf("TasksByStatus = %+v, want pending=2 failed=1", got.TasksByStatus)
 	}
-	if got.ImageCacheTotal != 5 || got.ImageCacheIdle != 3 || got.ActiveMounts != 2 {
-		t.Fatalf("volume stats = total:%d idle:%d mounts:%d, want 5/3/2", got.ImageCacheTotal, got.ImageCacheIdle, got.ActiveMounts)
+	if got.ImageCacheTotal != 5 || got.ImageCacheIdle != 3 {
+		t.Fatalf("volume stats = total:%d idle:%d, want 5/3", got.ImageCacheTotal, got.ImageCacheIdle)
 	}
 }
 

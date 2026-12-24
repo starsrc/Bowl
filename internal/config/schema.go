@@ -442,7 +442,13 @@ func (c *Config) trimStrings() {
 				cleaned = append(cleaned, trimmed)
 			}
 		}
-		c.E2B.APIKeys = cleaned
+		if len(cleaned) == 0 {
+			c.E2B.APIKeys = nil
+		} else {
+			c.E2B.APIKeys = cleaned
+		}
+	} else {
+		c.E2B.APIKeys = nil
 	}
 	if len(c.E2B.Templates) > 0 {
 		cleaned := make(map[string]string, len(c.E2B.Templates))
@@ -453,6 +459,12 @@ func (c *Config) trimStrings() {
 				cleaned[tk] = tv
 			}
 		}
-		c.E2B.Templates = cleaned
+		if len(cleaned) == 0 {
+			c.E2B.Templates = nil
+		} else {
+			c.E2B.Templates = cleaned
+		}
+	} else {
+		c.E2B.Templates = nil
 	}
 }

@@ -22,6 +22,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/starsrc/bowl/internal/config"
 	"github.com/starsrc/bowl/internal/control"
+	"github.com/starsrc/bowl/internal/e2b"
 	"github.com/starsrc/bowl/internal/layer"
 	"github.com/starsrc/bowl/internal/objectstore"
 	"github.com/starsrc/bowl/internal/obs"
@@ -323,6 +324,7 @@ type App struct {
 	flightRecorder *obs.FlightRecorder
 	servers        *ServerGroup
 	ingressProxy   *ingress.Proxy
+	e2bReaper      *e2b.Reaper
 	driverName     string
 	closeOnce      sync.Once
 }
@@ -566,11 +568,12 @@ func NewApp(ctx context.Context, cfg Config) (*App, error) {
 		ingressProxy *ingress.Proxy
 		ingressSrv   *http.Server
 	)
-	if cfg.Ingress.Addr != "" && cfg.Ingress.SandboxDomain != "" {
+	if cfg.Ingress.Addr != "" && (cfg.Ingress.SandboxDomain != "" || cfg.E2B.Enabled) {
 		ingressProxy, err = ingress.NewProxy(ingress.ServerOptions{
 			SandboxDomain:          cfg.Ingress.SandboxDomain,
 			Store:                  routeStore,
 			Dialer:                 sandboxMgr.IngressDialer(),
+			EnvdDialer:             sandboxMgr.DialEnvd,
 			AllowInsecureHTTP:      cfg.Ingress.AllowInsecure,
 			ResponseHeaderTimeout:  cfg.Ingress.ResponseHeaderTimeout,
 			IdleConnTimeout:        cfg.Ingress.IdleConnTimeout,
@@ -583,6 +586,31 @@ func NewApp(ctx context.Context, cfg Config) (*App, error) {
 		}
 		ingressSrv = ingress.NewHTTPServer(cfg.Ingress.Addr, ingressProxy, tlsCfg)
 		app.ingressProxy = ingressProxy
+	}
+
+	var e2bHandler http.Handler
+	if cfg.E2B.Enabled {
+		e2bStore, err := e2b.NewPGStore(pool)
+		if err != nil {
+			rollback()
+			return nil, fmt.Errorf("bowld: init e2b store: %w", err)
+		}
+		e2bBackend := newE2BSandboxBackend(sandboxMgr, volStore, logger)
+		e2bSvc, err := e2b.NewService(e2b.ServiceOptions{
+			Config:        cfg.E2B,
+			SandboxDomain: cfg.Ingress.SandboxDomain,
+			Backend:       e2bBackend,
+			Store:         e2bStore,
+			Logger:        logger,
+		})
+		if err != nil {
+			rollback()
+			return nil, fmt.Errorf("bowld: init e2b service: %w", err)
+		}
+		e2bReaper := e2b.NewReaper(e2bSvc, e2b.DefaultReapInterval, logger)
+		e2bReaper.Start(ctx)
+		app.e2bReaper = e2bReaper
+		e2bHandler = e2b.NewHTTPHandler(e2bSvc)
 	}
 
 	svc, err := control.New(control.Options{
@@ -611,7 +639,7 @@ func NewApp(ctx context.Context, cfg Config) (*App, error) {
 		adminHandler = newAdminHandler(app.metricsReg, app.flightRecorder)
 	}
 
-	servers, err := startServers(cfg, control.NewHTTPHandler(svc), ingressSrv, ingressProxy, adminHandler, logger)
+	servers, err := startServers(cfg, control.NewHTTPHandlerWithE2B(svc, e2bHandler), ingressSrv, ingressProxy, adminHandler, logger)
 	if err != nil {
 		rollback()
 		return nil, err
@@ -660,6 +688,9 @@ func (a *App) Close(ctx context.Context) error {
 		} else if a.ingressProxy != nil {
 			a.ingressProxy.Close()
 		}
+		if a.e2bReaper != nil {
+			a.e2bReaper.Stop()
+		}
 		if a.sandboxMgr != nil {
 			record(a.sandboxMgr.Close())
 		}
@@ -696,6 +727,7 @@ func Run(ctx context.Context, cfg Config) error {
 		"admin", app.servers.AdminAddr(),
 		"domain", cfg.Ingress.SandboxDomain,
 		"egress", app.egressMgr != nil,
+		"e2b", cfg.E2B.Enabled,
 		"flight_recorder", app.flightRecorder != nil,
 	)
 	return app.Run(ctx)

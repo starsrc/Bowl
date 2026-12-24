@@ -20,6 +20,7 @@ import (
 	"github.com/starsrc/bowl/internal/config"
 	"github.com/starsrc/bowl/internal/control"
 	"github.com/starsrc/bowl/internal/control/client"
+	"github.com/starsrc/bowl/internal/e2b"
 	"github.com/starsrc/bowl/internal/objectstore"
 	"github.com/starsrc/bowl/internal/obs"
 	"github.com/starsrc/bowl/internal/sandbox/egress"
@@ -1024,4 +1025,139 @@ func TestParseConfigE2BFlagsEnvAndValidation(t *testing.T) {
 			t.Fatalf("expected validation error for E2B args %v", args)
 		}
 	}
+
+	cfgHeaderMode, err := parseConfig([]string{
+		"--e2b-enabled",
+		"--e2b-api-keys", "k",
+		"--ingress-addr", "127.0.0.1:0",
+		"--ingress-allow-insecure",
+	}, emptyEnv)
+	if err != nil {
+		t.Fatalf("expected E2B header-only ingress mode without --sandbox-domain to be valid, got: %v", err)
+	}
+	if cfgHeaderMode.Ingress.Addr != "127.0.0.1:0" || cfgHeaderMode.Ingress.SandboxDomain != "" {
+		t.Fatalf("unexpected header-only ingress config: %+v", cfgHeaderMode.Ingress)
+	}
+}
+
+func TestControlHandlerCoexistsWithE2BAndHeaderOnlyIngress(t *testing.T) {
+	logger := obs.DiscardLogger()
+	svc, err := control.New(control.Options{
+		DriverName: "mock",
+		Logger:     logger,
+	})
+	if err != nil {
+		t.Fatalf("control.New: %v", err)
+	}
+
+	e2bSvc, err := e2b.NewService(e2b.ServiceOptions{
+		Config: config.E2BConfig{
+			Enabled:           true,
+			APIKeys:           []string{"test-key"},
+			DefaultTemplate:   "base",
+			Templates:         map[string]string{"base": "alpine:latest"},
+			DefaultTimeoutSec: 300,
+			MaxTimeoutSec:     3600,
+			EnvdVersion:       "0.5.7",
+		},
+		Backend: e2bNoopBackend{},
+		Store:   e2b.NewMemoryStore(),
+		Logger:  logger,
+	})
+	if err != nil {
+		t.Fatalf("e2b.NewService: %v", err)
+	}
+
+	handler := control.NewHTTPHandlerWithE2B(svc, e2b.NewHTTPHandler(e2bSvc))
+
+	recHealth := httptest.NewRecorder()
+	handler.ServeHTTP(recHealth, httptest.NewRequest(http.MethodGet, "/v1/health", nil))
+	if recHealth.Code != http.StatusOK {
+		t.Fatalf("GET /v1/health status = %d, want 200", recHealth.Code)
+	}
+
+	recUnauth := httptest.NewRecorder()
+	handler.ServeHTTP(recUnauth, httptest.NewRequest(http.MethodGet, "/templates", nil))
+	if recUnauth.Code != http.StatusUnauthorized {
+		t.Fatalf("GET /templates without key status = %d, want 401", recUnauth.Code)
+	}
+
+	reqTemplates := httptest.NewRequest(http.MethodGet, "/templates", nil)
+	reqTemplates.Header.Set("X-API-Key", "test-key")
+	recTemplates := httptest.NewRecorder()
+	handler.ServeHTTP(recTemplates, reqTemplates)
+	if recTemplates.Code != http.StatusOK || !strings.Contains(recTemplates.Body.String(), `"base"`) {
+		t.Fatalf("GET /templates status=%d body=%s", recTemplates.Code, recTemplates.Body.String())
+	}
+
+	recUnknown := httptest.NewRecorder()
+	handler.ServeHTTP(recUnknown, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	if recUnknown.Code != http.StatusNotFound {
+		t.Fatalf("GET /metrics on control handler status = %d, want 404", recUnknown.Code)
+	}
+
+	routeStore := ingress.NewMemoryRouteStore()
+	if err := routeStore.Register(ingress.Route{
+		SandboxID:       "sb-hdr",
+		AllowAllPorts:   true,
+		EnvdAccessToken: "tok",
+		E2B:             true,
+	}); err != nil {
+		t.Fatalf("Register route: %v", err)
+	}
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	envdHTTP := &http.Server{
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/health" {
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+			w.WriteHeader(http.StatusNotFound)
+		}),
+	}
+	go func() { _ = envdHTTP.Serve(ln) }()
+	t.Cleanup(func() { _ = envdHTTP.Close() })
+
+	proxy, err := ingress.NewProxy(ingress.ServerOptions{
+		Store:             routeStore,
+		Dialer:            ingress.GuestDialerFunc(func(context.Context, string, uint16) (net.Conn, error) { return nil, errors.New("unused") }),
+		EnvdDialer:        func(ctx context.Context, sandboxID string) (net.Conn, error) { return net.Dial("tcp", ln.Addr().String()) },
+		AllowInsecureHTTP: true,
+		Logger:            logger,
+	})
+	if err != nil {
+		t.Fatalf("header-only ingress.NewProxy: %v", err)
+	}
+	t.Cleanup(proxy.Close)
+
+	reqEnvd := httptest.NewRequest(http.MethodGet, "http://127.0.0.1/health", nil)
+	reqEnvd.Header.Set(ingress.HeaderE2BSandboxID, "sb-hdr")
+	reqEnvd.Header.Set(ingress.HeaderE2BSandboxPort, "49983")
+	recEnvd := httptest.NewRecorder()
+	proxy.ServeHTTP(recEnvd, reqEnvd)
+	if recEnvd.Code != http.StatusNoContent {
+		t.Fatalf("header-only ingress /health status = %d, want 204", recEnvd.Code)
+	}
+}
+
+type e2bNoopBackend struct{}
+
+func (e2bNoopBackend) CreateSandbox(context.Context, e2b.CreateSandboxInput) (e2b.CreateSandboxOutput, error) {
+	return e2b.CreateSandboxOutput{}, errors.New("unused")
+}
+
+func (e2bNoopBackend) DestroySandbox(context.Context, string) error {
+	return nil
+}
+
+func (e2bNoopBackend) DeleteVolume(context.Context, string) error {
+	return nil
+}
+
+func (e2bNoopBackend) IsRunning(context.Context, string) (bool, error) {
+	return false, e2b.ErrNotFound
 }

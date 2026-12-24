@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -350,5 +351,116 @@ func TestIngressBridgeBlocksControlPort5200AndUnexposedPorts(t *testing.T) {
 	cancel()
 	if err := <-errCh; err != nil {
 		t.Fatalf("runWithConfig: %v", err)
+	}
+}
+
+func TestBootstrapAllowAllPortsEnvAndEnvdServer(t *testing.T) {
+	dir := shortTestDir(t)
+	ctrlSock := filepath.Join(dir, "ctrl.sock")
+	ingSock := filepath.Join(dir, "ing.sock")
+	envdSock := filepath.Join(dir, "envd.sock")
+	caPath := filepath.Join(dir, "ca.pem")
+
+	handler := newAgentHandler()
+	handler.caCertPath = caPath
+	handler.controlPort = 5200
+	handler.ingressPort = 5201
+	handler.envdPort = 5202
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- runWithConfig(ctx, runConfig{
+			controlPort:       5200,
+			listenUnix:        ctrlSock,
+			ingressPort:       5201,
+			ingressListenUnix: ingSock,
+			envdPort:          5202,
+			envdListenUnix:    envdSock,
+		}, handler)
+	}()
+
+	cli := agentproto.NewDialClient(func(ctx context.Context) (io.ReadWriteCloser, error) {
+		var d net.Dialer
+		return d.DialContext(ctx, "unix", ctrlSock)
+	})
+	defer cli.Close()
+
+	waitCtx, waitCancel := context.WithTimeout(ctx, 2*time.Second)
+	defer waitCancel()
+	if _, err := cli.WaitReady(waitCtx, 10*time.Millisecond); err != nil {
+		t.Fatalf("WaitReady: %v", err)
+	}
+
+	if _, err := cli.Bootstrap(ctx, agentproto.BootstrapRequest{
+		AllowAllPorts: true,
+		Env:           []string{"BOOT_ONLY=from-boot", "OVERRIDE_ME=from-boot"},
+	}); err != nil {
+		t.Fatalf("Bootstrap: %v", err)
+	}
+
+	for _, blocked := range []uint16{0, 5200, 5201, 5202} {
+		if handler.isPortExposed(blocked) {
+			t.Fatalf("expected reserved port %d to be blocked even with AllowAllPorts", blocked)
+		}
+	}
+	for _, allowed := range []uint16{80, 3000, 8080, 49983} {
+		if !handler.isPortExposed(allowed) {
+			t.Fatalf("expected port %d to be allowed with AllowAllPorts", allowed)
+		}
+	}
+
+	ex, err := cli.Exec(ctx, agentproto.ExecRequest{
+		Command: "/bin/sh",
+		Args:    []string{"-c", "printf '%s|%s' \"$BOOT_ONLY\" \"$OVERRIDE_ME\""},
+		Env:     []string{"OVERRIDE_ME=from-exec"},
+	})
+	if err != nil {
+		t.Fatalf("Exec: %v", err)
+	}
+	if ex.ExitCode != 0 || string(ex.Stdout) != "from-boot|from-exec" {
+		t.Fatalf("unexpected exec env output: exit=%d stdout=%q stderr=%q", ex.ExitCode, ex.Stdout, ex.Stderr)
+	}
+
+	envdClient := &http.Client{
+		Timeout: 2 * time.Second,
+		Transport: &http.Transport{
+			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+				var d net.Dialer
+				return d.DialContext(ctx, "unix", envdSock)
+			},
+		},
+	}
+
+	healthResp, err := envdClient.Get("http://envd/health")
+	if err != nil {
+		t.Fatalf("GET /health: %v", err)
+	}
+	_ = healthResp.Body.Close()
+	if healthResp.StatusCode != http.StatusNoContent {
+		t.Fatalf("GET /health status = %d, want 204", healthResp.StatusCode)
+	}
+
+	envsResp, err := envdClient.Get("http://envd/envs")
+	if err != nil {
+		t.Fatalf("GET /envs: %v", err)
+	}
+	defer envsResp.Body.Close()
+	if envsResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /envs status = %d, want 200", envsResp.StatusCode)
+	}
+	var gotEnvs map[string]string
+	if err := json.NewDecoder(envsResp.Body).Decode(&gotEnvs); err != nil {
+		t.Fatalf("decode /envs: %v", err)
+	}
+	if gotEnvs["BOOT_ONLY"] != "from-boot" || gotEnvs["OVERRIDE_ME"] != "from-boot" {
+		t.Fatalf("unexpected envd /envs: %+v", gotEnvs)
+	}
+
+	cancel()
+	if err := <-errCh; err != nil {
+		t.Fatalf("runWithConfig shutdown: %v", err)
 	}
 }

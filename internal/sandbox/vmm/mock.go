@@ -17,6 +17,7 @@ type MockHooks struct {
 	OnThaw        func(ctx context.Context, vm *MockVM, req agentproto.ThawRequest) (agentproto.ThawResponse, error)
 	OnBlockWrite  func(ctx context.Context, vm *MockVM, offset int64, data []byte) error
 	OnDialIngress func(ctx context.Context, vm *MockVM, port uint32) (net.Conn, error)
+	OnDialEnvd    func(ctx context.Context, vm *MockVM, port uint32) (net.Conn, error)
 }
 
 type MockDriver struct {
@@ -75,8 +76,10 @@ func (d *MockDriver) Start(ctx context.Context, cfg StartConfig) (VM, error) {
 		BootstrapFunc: func(ctx context.Context, req agentproto.BootstrapRequest) (agentproto.BootstrapResponse, error) {
 			vm.bootstrapCount.Add(1)
 			reqCopy := agentproto.BootstrapRequest{
-				CACertPEM:    append([]byte(nil), req.CACertPEM...),
-				ExposedPorts: append([]uint16(nil), req.ExposedPorts...),
+				CACertPEM:     append([]byte(nil), req.CACertPEM...),
+				ExposedPorts:  append([]uint16(nil), req.ExposedPorts...),
+				Env:           append([]string(nil), req.Env...),
+				AllowAllPorts: req.AllowAllPorts,
 			}
 			vm.mu.Lock()
 			vm.lastBootstrap = &reqCopy
@@ -192,7 +195,8 @@ func (vm *MockVM) DialGuest(ctx context.Context, port uint32) (net.Conn, error) 
 	vm.mu.RLock()
 	stopped := vm.stopped
 	onDialIngress := vm.hooks.OnDialIngress
-	if !stopped && port != agentproto.IngressPort {
+	onDialEnvd := vm.hooks.OnDialEnvd
+	if !stopped && port != agentproto.IngressPort && port != agentproto.EnvdPort {
 		vm.wg.Add(1)
 	}
 	vm.mu.RUnlock()
@@ -204,6 +208,12 @@ func (vm *MockVM) DialGuest(ctx context.Context, port uint32) (net.Conn, error) 
 			return nil, agentproto.ErrUnsupported
 		}
 		return onDialIngress(ctx, vm, port)
+	}
+	if port == agentproto.EnvdPort {
+		if onDialEnvd == nil {
+			return nil, agentproto.ErrUnsupported
+		}
+		return onDialEnvd(ctx, vm, port)
 	}
 
 	clientConn, serverConn := net.Pipe()
@@ -282,8 +292,10 @@ func (vm *MockVM) LastBootstrap() (agentproto.BootstrapRequest, bool) {
 		return agentproto.BootstrapRequest{}, false
 	}
 	return agentproto.BootstrapRequest{
-		CACertPEM:    append([]byte(nil), vm.lastBootstrap.CACertPEM...),
-		ExposedPorts: append([]uint16(nil), vm.lastBootstrap.ExposedPorts...),
+		CACertPEM:     append([]byte(nil), vm.lastBootstrap.CACertPEM...),
+		ExposedPorts:  append([]uint16(nil), vm.lastBootstrap.ExposedPorts...),
+		Env:           append([]string(nil), vm.lastBootstrap.Env...),
+		AllowAllPorts: vm.lastBootstrap.AllowAllPorts,
 	}, true
 }
 

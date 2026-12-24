@@ -14,6 +14,7 @@ import (
 const (
 	DefaultPort  uint32 = 5200
 	IngressPort  uint32 = 5201
+	EnvdPort     uint32 = 5202
 	MaxFrameSize        = 32 << 20
 )
 
@@ -90,8 +91,10 @@ type HealthResponse struct {
 }
 
 type BootstrapRequest struct {
-	CACertPEM    []byte   `json:"ca_cert_pem,omitempty"`
-	ExposedPorts []uint16 `json:"exposed_ports,omitempty"`
+	CACertPEM     []byte   `json:"ca_cert_pem,omitempty"`
+	ExposedPorts  []uint16 `json:"exposed_ports,omitempty"`
+	Env           []string `json:"env,omitempty"`
+	AllowAllPorts bool     `json:"allow_all_ports,omitempty"`
 }
 
 type BootstrapResponse struct {

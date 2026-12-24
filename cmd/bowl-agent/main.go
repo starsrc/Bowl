@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -20,6 +21,7 @@ import (
 	"time"
 
 	"github.com/starsrc/bowl/internal/sandbox/agentproto"
+	"github.com/starsrc/bowl/internal/sandbox/envd"
 	"github.com/starsrc/bowl/internal/version"
 )
 
@@ -27,11 +29,13 @@ const (
 	agentVersion            = "bowl-agent/1"
 	defaultCACertPath       = "/run/bowl-egress-ca.pem"
 	IngressPort             = agentproto.IngressPort
+	EnvdPort                = agentproto.EnvdPort
 	vmaddrCIDHost    uint32 = 2
 	maxExecOutput           = ((agentproto.MaxFrameSize - (64 << 10)) * 3 / 4) / 2
 	maxIngressLine          = 64
 	ingressHandshakeTimeout = 5 * time.Second
 	ingressDialTimeout      = 3 * time.Second
+	envdShutdownTimeout     = 5 * time.Second
 )
 
 func isAllowedVsockCID(cid uint32) bool {
@@ -71,10 +75,15 @@ type agentHandler struct {
 	thaw           func(string) error
 	caCertPath     string
 	controlPort    uint32
+	ingressPort    uint32
+	envdPort       uint32
 	maxOutputBytes int
+	envdSrv        *envd.Server
 
-	mu           sync.RWMutex
-	allowedPorts map[uint16]struct{}
+	mu            sync.RWMutex
+	allowedPorts  map[uint16]struct{}
+	allowAllPorts bool
+	baseEnv       []string
 }
 
 func newAgentHandler() *agentHandler {
@@ -83,7 +92,10 @@ func newAgentHandler() *agentHandler {
 		thaw:           thawFS,
 		caCertPath:     defaultCACertPath,
 		controlPort:    agentproto.DefaultPort,
+		ingressPort:    agentproto.IngressPort,
+		envdPort:       agentproto.EnvdPort,
 		maxOutputBytes: maxExecOutput,
+		envdSrv:        envd.NewServer(envd.Options{}),
 	}
 }
 
@@ -92,6 +104,23 @@ func (h *agentHandler) effectiveControlPort() uint32 {
 		return agentproto.DefaultPort
 	}
 	return h.controlPort
+}
+
+func (h *agentHandler) isReservedPort(port uint16) bool {
+	p := uint32(port)
+	if port == 0 || p == agentproto.DefaultPort || p == agentproto.IngressPort || p == agentproto.EnvdPort {
+		return true
+	}
+	if p == h.effectiveControlPort() {
+		return true
+	}
+	if h.ingressPort > 0 && p == h.ingressPort {
+		return true
+	}
+	if h.envdPort > 0 && p == h.envdPort {
+		return true
+	}
+	return false
 }
 
 func (h *agentHandler) effectiveCACertPath() string {
@@ -117,11 +146,10 @@ func (h *agentHandler) Health(ctx context.Context, req agentproto.HealthRequest)
 }
 
 func (h *agentHandler) Bootstrap(ctx context.Context, req agentproto.BootstrapRequest) (agentproto.BootstrapResponse, error) {
-	ctrlPort := h.effectiveControlPort()
 	portSet := make(map[uint16]struct{}, len(req.ExposedPorts))
 	normalized := make([]uint16, 0, len(req.ExposedPorts))
 	for _, p := range req.ExposedPorts {
-		if p == 0 || uint32(p) == agentproto.DefaultPort || uint32(p) == ctrlPort {
+		if h.isReservedPort(p) {
 			return agentproto.BootstrapResponse{}, fmt.Errorf("%w: port %d is not allowed to be exposed", agentproto.ErrInvalidRequest, p)
 		}
 		if _, dup := portSet[p]; !dup {
@@ -140,9 +168,18 @@ func (h *agentHandler) Bootstrap(ctx context.Context, req agentproto.BootstrapRe
 		writtenCAPath = caPath
 	}
 
+	envCopy := slices.Clone(req.Env)
+
 	h.mu.Lock()
 	h.allowedPorts = portSet
+	h.allowAllPorts = req.AllowAllPorts
+	h.baseEnv = envCopy
+	envdSrv := h.envdSrv
 	h.mu.Unlock()
+
+	if envdSrv != nil {
+		envdSrv.SetBaseEnv(envCopy)
+	}
 
 	return agentproto.BootstrapResponse{
 		CACertPath:   writtenCAPath,
@@ -151,13 +188,38 @@ func (h *agentHandler) Bootstrap(ctx context.Context, req agentproto.BootstrapRe
 }
 
 func (h *agentHandler) isPortExposed(port uint16) bool {
-	if port == 0 || uint32(port) == agentproto.DefaultPort || uint32(port) == h.effectiveControlPort() {
+	if h.isReservedPort(port) {
 		return false
 	}
 	h.mu.RLock()
+	allowAll := h.allowAllPorts
 	_, ok := h.allowedPorts[port]
 	h.mu.RUnlock()
+	if allowAll {
+		return true
+	}
 	return ok
+}
+
+func mergeEnv(layers ...[]string) []string {
+	out := make([]string, 0)
+	idxByKey := make(map[string]int)
+	for _, layer := range layers {
+		for _, entry := range layer {
+			k, _, ok := strings.Cut(entry, "=")
+			if !ok {
+				out = append(out, entry)
+				continue
+			}
+			if idx, exists := idxByKey[k]; exists {
+				out[idx] = entry
+			} else {
+				idxByKey[k] = len(out)
+				out = append(out, entry)
+			}
+		}
+	}
+	return out
 }
 
 func writeFileAtomic(path string, data []byte, mode os.FileMode) error {
@@ -211,8 +273,11 @@ func (h *agentHandler) Exec(ctx context.Context, req agentproto.ExecRequest) (ag
 	if req.WorkDir != "" {
 		cmd.Dir = req.WorkDir
 	}
-	if len(req.Env) > 0 {
-		cmd.Env = append(os.Environ(), req.Env...)
+	h.mu.RLock()
+	baseEnv := slices.Clone(h.baseEnv)
+	h.mu.RUnlock()
+	if len(baseEnv) > 0 || len(req.Env) > 0 {
+		cmd.Env = mergeEnv(os.Environ(), baseEnv, req.Env)
 	}
 	if len(req.Stdin) > 0 {
 		cmd.Stdin = bytes.NewReader(req.Stdin)
@@ -435,6 +500,8 @@ type runConfig struct {
 	listenUnix        string
 	ingressPort       uint32
 	ingressListenUnix string
+	envdPort          uint32
+	envdListenUnix    string
 }
 
 func runWithConfig(ctx context.Context, cfg runConfig, handler agentproto.Handler) error {
@@ -467,15 +534,46 @@ func runWithConfig(ctx context.Context, cfg runConfig, handler agentproto.Handle
 		ingressActive = true
 	}
 
+	var (
+		envdLn     net.Listener
+		envdActive bool
+	)
+	if cfg.envdListenUnix != "" {
+		envdLn, err = listenAgent(cfg.envdPort, cfg.envdListenUnix)
+		if err != nil {
+			if ingressLn != nil {
+				_ = ingressLn.Close()
+			}
+			_ = ln.Close()
+			return err
+		}
+		defer os.Remove(cfg.envdListenUnix)
+		envdActive = true
+	} else if cfg.listenUnix == "" && cfg.envdPort > 0 {
+		envdLn, err = listenVsock(cfg.envdPort)
+		if err != nil {
+			if ingressLn != nil {
+				_ = ingressLn.Close()
+			}
+			_ = ln.Close()
+			return err
+		}
+		envdActive = true
+	}
+
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
-	var allowPort func(uint16) bool
+	var (
+		allowPort func(uint16) bool
+		envdSrv   *envd.Server
+	)
 	if ah, ok := handler.(*agentHandler); ok {
 		allowPort = ah.isPortExposed
+		envdSrv = ah.envdSrv
 	}
 
-	errCh := make(chan error, 2)
+	errCh := make(chan error, 3)
 	var wg sync.WaitGroup
 
 	if ingressActive {
@@ -484,6 +582,39 @@ func runWithConfig(ctx context.Context, cfg runConfig, handler agentproto.Handle
 			defer wg.Done()
 			if ierr := serveIngress(runCtx, ingressLn, allowPort, dialLocalhostPort); ierr != nil {
 				errCh <- ierr
+				cancel()
+			}
+		}()
+	}
+
+	if envdActive {
+		if envdSrv == nil {
+			envdSrv = envd.NewServer(envd.Options{})
+		}
+		envdHTTP := &http.Server{
+			Handler:           envdSrv,
+			ReadHeaderTimeout: 10 * time.Second,
+			BaseContext: func(net.Listener) context.Context {
+				return runCtx
+			},
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			stopWatch := make(chan struct{})
+			defer close(stopWatch)
+			go func() {
+				select {
+				case <-runCtx.Done():
+					_ = envdSrv.Close()
+					shutCtx, shutCancel := context.WithTimeout(context.Background(), envdShutdownTimeout)
+					_ = envdHTTP.Shutdown(shutCtx)
+					shutCancel()
+				case <-stopWatch:
+				}
+			}()
+			if eerr := envdHTTP.Serve(envdLn); eerr != nil && !errors.Is(eerr, http.ErrServerClosed) && runCtx.Err() == nil {
+				errCh <- eerr
 				cancel()
 			}
 		}()
@@ -518,6 +649,8 @@ func main() {
 		listenUnix        string
 		ingressPort       uint
 		ingressListenUnix string
+		envdPort          uint
+		envdListenUnix    string
 		caCertPath        string
 		showVersion       bool
 	)
@@ -526,6 +659,8 @@ func main() {
 	flag.StringVar(&listenUnix, "listen-unix", "", "optional unix domain socket path for local testing")
 	flag.UintVar(&ingressPort, "ingress-port", uint(IngressPort), "vsock ingress bridge listen port")
 	flag.StringVar(&ingressListenUnix, "ingress-listen-unix", "", "optional unix domain socket path for ingress bridge testing")
+	flag.UintVar(&envdPort, "envd-port", uint(EnvdPort), "vsock envd listen port")
+	flag.StringVar(&envdListenUnix, "envd-listen-unix", "", "optional unix domain socket path for envd testing")
 	flag.StringVar(&caCertPath, "ca-cert-path", defaultCACertPath, "path where egress CA PEM is written by Bootstrap")
 	flag.Parse()
 
@@ -539,6 +674,8 @@ func main() {
 
 	handler := newAgentHandler()
 	handler.controlPort = uint32(port)
+	handler.ingressPort = uint32(ingressPort)
+	handler.envdPort = uint32(envdPort)
 	handler.caCertPath = caCertPath
 
 	cfg := runConfig{
@@ -546,6 +683,8 @@ func main() {
 		listenUnix:        listenUnix,
 		ingressPort:       uint32(ingressPort),
 		ingressListenUnix: ingressListenUnix,
+		envdPort:          uint32(envdPort),
+		envdListenUnix:    envdListenUnix,
 	}
 	if err := runWithConfig(ctx, cfg, handler); err != nil {
 		fmt.Fprintf(os.Stderr, "bowl-agent: %v\n", err)

@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -900,5 +901,159 @@ func TestCreateBlockServerSurvivesRequestContextCancel(t *testing.T) {
 	}
 	if !blkDrv.closed.Load() {
 		t.Fatalf("expected block server to be closed on Destroy")
+	}
+}
+
+func TestE2BCreateBootstrapRouteExecAndDialEnvd(t *testing.T) {
+	workDir, err := os.MkdirTemp("/tmp", "bowl-e2b-mgr-*")
+	if err != nil {
+		t.Fatalf("MkdirTemp workDir: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(workDir) })
+
+	var (
+		execMu      sync.Mutex
+		lastExecEnv []string
+		dialedEnvd  atomic.Int32
+		dialedIng   atomic.Int32
+	)
+	drv := vmm.NewMockDriver(vmm.MockHooks{
+		OnExec: func(ctx context.Context, vm *vmm.MockVM, req agentproto.ExecRequest) (agentproto.ExecResponse, error) {
+			execMu.Lock()
+			lastExecEnv = slices.Clone(req.Env)
+			execMu.Unlock()
+			return agentproto.ExecResponse{ExitCode: 0}, nil
+		},
+		OnDialEnvd: func(ctx context.Context, vm *vmm.MockVM, port uint32) (net.Conn, error) {
+			if port != agentproto.EnvdPort {
+				return nil, fmt.Errorf("unexpected envd port %d", port)
+			}
+			dialedEnvd.Add(1)
+			c1, c2 := net.Pipe()
+			go func() {
+				defer c2.Close()
+				_, _ = c2.Write([]byte("envd-ok"))
+			}()
+			return c1, nil
+		},
+		OnDialIngress: func(ctx context.Context, vm *vmm.MockVM, port uint32) (net.Conn, error) {
+			dialedIng.Add(1)
+			c1, c2 := net.Pipe()
+			go func() {
+				defer c2.Close()
+				line, err := readLineExactBounded(c2, 64)
+				if err != nil {
+					return
+				}
+				if line != "OPEN 8000\n" {
+					_, _ = io.WriteString(c2, "ERR denied\n")
+					return
+				}
+				_, _ = io.WriteString(c2, "OK\n")
+			}()
+			return c1, nil
+		},
+	})
+
+	routeStore := ingress.NewMemoryRouteStore()
+	mgr, err := NewManager(Options{
+		Volumes:     &stubVolumeStore{},
+		Ingress:     routeStore,
+		VMM:         drv,
+		BlockServer: &ctxCapturingBlockDriver{},
+		WorkDir:     workDir,
+	})
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	defer mgr.Close()
+
+	ctx := context.Background()
+	sb, err := mgr.Create(ctx, CreateOptions{
+		ID:                 "sb-e2b-1",
+		Existing:           &ExistingVolumeSpec{VolumeID: "vol-1", Branch: "main"},
+		Env:                map[string]string{"SANDBOX_ENV": "base", "OVERRIDE": "base"},
+		AllowAllPorts:      true,
+		EnvdAccessToken:    "envd-tok-1",
+		TrafficAccessToken: "traffic-tok-1",
+		AllowPublicTraffic: false,
+		E2B:                true,
+	})
+	if err != nil {
+		t.Fatalf("Create E2B: %v", err)
+	}
+
+	mvm, ok := drv.VM(string(sb.ID))
+	if !ok {
+		t.Fatalf("missing MockVM")
+	}
+	bootReq, ok := mvm.LastBootstrap()
+	if !ok {
+		t.Fatalf("expected Bootstrap to be called")
+	}
+	if !bootReq.AllowAllPorts {
+		t.Fatalf("expected BootstrapRequest.AllowAllPorts=true")
+	}
+	if !slices.Contains(bootReq.Env, "SANDBOX_ENV=base") || !slices.Contains(bootReq.Env, "OVERRIDE=base") {
+		t.Fatalf("unexpected BootstrapRequest.Env: %v", bootReq.Env)
+	}
+
+	route, ok := routeStore.Lookup(string(sb.ID))
+	if !ok {
+		t.Fatalf("expected ingress route registered even with empty ExposedPorts")
+	}
+	if !route.E2B || !route.AllowAllPorts || route.EnvdAccessToken != "envd-tok-1" || route.TrafficAccessToken != "traffic-tok-1" || route.AllowPublicTraffic {
+		t.Fatalf("unexpected ingress route: %+v", route)
+	}
+
+	if _, err := mgr.Exec(ctx, sb.ID, ExecRequest{
+		Command: "echo",
+		Env:     []string{"OVERRIDE=exec", "EXTRA=1"},
+	}); err != nil {
+		t.Fatalf("Exec: %v", err)
+	}
+	execMu.Lock()
+	gotExecEnv := slices.Clone(lastExecEnv)
+	execMu.Unlock()
+	if !slices.Contains(gotExecEnv, "SANDBOX_ENV=base") || !slices.Contains(gotExecEnv, "OVERRIDE=exec") || !slices.Contains(gotExecEnv, "EXTRA=1") || slices.Contains(gotExecEnv, "OVERRIDE=base") {
+		t.Fatalf("unexpected Exec env: %v", gotExecEnv)
+	}
+
+	envdConn, err := mgr.DialEnvd(ctx, string(sb.ID))
+	if err != nil {
+		t.Fatalf("DialEnvd: %v", err)
+	}
+	gotBytes, err := io.ReadAll(envdConn)
+	_ = envdConn.Close()
+	if err != nil || string(gotBytes) != "envd-ok" || dialedEnvd.Load() != 1 {
+		t.Fatalf("unexpected DialEnvd result: data=%q err=%v calls=%d", gotBytes, err, dialedEnvd.Load())
+	}
+
+	if _, err := mgr.DialEnvd(ctx, "sb-missing"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("DialEnvd missing err = %v, want ErrNotFound", err)
+	}
+
+	ingConn, err := mgr.DialIngress(ctx, sb.ID, 8000)
+	if err != nil {
+		t.Fatalf("DialIngress(8000) with AllowAllPorts: %v", err)
+	}
+	_ = ingConn.Close()
+	if dialedIng.Load() != 1 {
+		t.Fatalf("expected 1 DialIngress call, got %d", dialedIng.Load())
+	}
+	for _, reserved := range []uint16{0, 5200, 5201, 5202} {
+		if _, err := mgr.DialIngress(ctx, sb.ID, reserved); !errors.Is(err, ErrPortNotExposed) {
+			t.Fatalf("DialIngress(%d) err = %v, want ErrPortNotExposed", reserved, err)
+		}
+	}
+
+	if err := mgr.Destroy(ctx, sb.ID); err != nil {
+		t.Fatalf("Destroy: %v", err)
+	}
+	if _, ok := routeStore.Lookup(string(sb.ID)); ok {
+		t.Fatalf("expected route unregistered after Destroy")
+	}
+	if _, err := mgr.DialEnvd(ctx, string(sb.ID)); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("DialEnvd after Destroy err = %v, want ErrNotFound", err)
 	}
 }

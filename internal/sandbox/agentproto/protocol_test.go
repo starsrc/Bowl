@@ -358,3 +358,49 @@ func TestTraceIDRoundTripAndExtractor(t *testing.T) {
 		t.Fatalf("ServeConn: %v", err)
 	}
 }
+
+func TestBootstrapRequestEnvAndAllowAllPorts(t *testing.T) {
+	if EnvdPort != 5202 {
+		t.Fatalf("EnvdPort = %d, want 5202", EnvdPort)
+	}
+
+	var got BootstrapRequest
+	srv := NewServer(HandlerFuncs{
+		BootstrapFunc: func(ctx context.Context, req BootstrapRequest) (BootstrapResponse, error) {
+			got = req
+			return BootstrapResponse{ExposedPorts: req.ExposedPorts}, nil
+		},
+	})
+
+	clientConn, serverConn := net.Pipe()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	done := make(chan error, 1)
+	go func() {
+		done <- srv.ServeConn(ctx, serverConn)
+	}()
+
+	cli := NewClient(clientConn)
+	defer cli.Close()
+
+	wantEnv := []string{"FOO=bar", "HELLO=world"}
+	if _, err := cli.Bootstrap(ctx, BootstrapRequest{
+		ExposedPorts:  []uint16{8080},
+		Env:           wantEnv,
+		AllowAllPorts: true,
+	}); err != nil {
+		t.Fatalf("Bootstrap: %v", err)
+	}
+	if !got.AllowAllPorts {
+		t.Fatalf("expected AllowAllPorts=true")
+	}
+	if len(got.Env) != len(wantEnv) || got.Env[0] != wantEnv[0] || got.Env[1] != wantEnv[1] {
+		t.Fatalf("got Env=%v, want %v", got.Env, wantEnv)
+	}
+
+	_ = cli.Close()
+	if err := <-done; err != nil {
+		t.Fatalf("ServeConn: %v", err)
+	}
+}

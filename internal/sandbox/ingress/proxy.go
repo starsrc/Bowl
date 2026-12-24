@@ -82,9 +82,13 @@ func NewProxy(opts ServerOptions) (*Proxy, error) {
 	if opts.Dialer == nil {
 		return nil, fmt.Errorf("%w: dialer is required", ErrInvalidInput)
 	}
-	parser, err := NewSubdomainParser(opts.SandboxDomain)
-	if err != nil {
-		return nil, err
+	var parser *SubdomainParser
+	if strings.TrimSpace(opts.SandboxDomain) != "" || opts.EnvdDialer == nil {
+		var err error
+		parser, err = NewSubdomainParser(opts.SandboxDomain)
+		if err != nil {
+			return nil, err
+		}
 	}
 	store := opts.Store
 	if store == nil {
@@ -356,7 +360,13 @@ func (p *Proxy) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	target, err := p.parser.Parse(r.Host)
+	var (
+		target ParsedTarget
+		err    error = ErrInvalidHost
+	)
+	if p.parser != nil {
+		target, err = p.parser.Parse(r.Host)
+	}
 	if err != nil {
 		if errors.Is(err, ErrForbiddenPort) {
 			http.Error(w, "forbidden port", http.StatusForbidden)

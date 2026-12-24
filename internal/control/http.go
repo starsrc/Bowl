@@ -19,6 +19,10 @@ type httpServer struct {
 }
 
 func NewHTTPHandler(svc *Service) http.Handler {
+	return NewHTTPHandlerWithE2B(svc, nil)
+}
+
+func NewHTTPHandlerWithE2B(svc *Service, e2bHandler http.Handler) http.Handler {
 	h := &httpServer{svc: svc}
 	mux := http.NewServeMux()
 
@@ -121,6 +125,15 @@ func NewHTTPHandler(svc *Service) http.Handler {
 	mux.HandleFunc("GET /v1/tasks/{id}", h.handleGetTask)
 	mux.HandleFunc("GET /v1/tasks/{id}/logs", h.handleListTaskLogs)
 	mux.HandleFunc("POST /v1/tasks/{id}/retry", h.handleRetryTask)
+
+	if e2bHandler != nil {
+		mux.Handle("/v2/sandboxes", e2bHandler)
+		mux.Handle("/v2/sandboxes/", e2bHandler)
+		mux.Handle("/sandboxes", e2bHandler)
+		mux.Handle("/sandboxes/", e2bHandler)
+		mux.Handle("/templates", e2bHandler)
+		mux.Handle("/templates/", e2bHandler)
+	}
 
 	return wrapObservability(svc, mux)
 }

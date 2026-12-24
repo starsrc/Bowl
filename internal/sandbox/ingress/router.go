@@ -18,7 +18,7 @@ import (
 const (
 	ReservedControlPort uint16 = uint16(agentproto.DefaultPort)
 	ReservedIngressPort uint16 = uint16(agentproto.IngressPort)
-	ReservedEnvdPort    uint16 = 5202
+	ReservedEnvdPort    uint16 = uint16(agentproto.EnvdPort)
 	EnvdExternalPort    uint16 = 49983
 
 	HeaderE2BSandboxID          = "E2b-Sandbox-Id"

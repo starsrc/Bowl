@@ -348,7 +348,7 @@ func validateCommon(c Config) error {
 	if (c.Ingress.TLSCert == "") != (c.Ingress.TLSKey == "") {
 		return errors.New("bowld: --ingress-tls-cert and --ingress-tls-key must be set together")
 	}
-	if c.Ingress.Addr != "" && c.Ingress.SandboxDomain == "" {
+	if c.Ingress.Addr != "" && c.Ingress.SandboxDomain == "" && !c.E2B.Enabled {
 		return errors.New("bowld: --sandbox-domain is required when --ingress-addr is set")
 	}
 	if c.Ingress.Addr != "" && !c.Ingress.AllowInsecure && c.Ingress.TLSCert == "" {

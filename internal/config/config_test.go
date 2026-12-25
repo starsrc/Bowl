@@ -1,608 +1,752 @@
-package config_test
+package config
 
 import (
-	"context"
+	"flag"
 	"os"
 	"path/filepath"
-	"strings"
-	"sync"
+	"reflect"
 	"testing"
 	"time"
 
-	"github.com/stretchr/testify/require"
-	"go.opentelemetry.io/otel"
-
-	"github.com/starsrc/pkg/observability/telemetry"
-
-	"github.com/starsrc/bowl/internal/config"
+	"github.com/spf13/pflag"
 )
 
-const configLoadDeadline = 2 * time.Second
-
-var isolatedConfigEnvKeys = []string{
-	"SERVER_HOST",
-	"SERVER_PORT",
-	"INTERNAL_SERVER_HOST",
-	"INTERNAL_SERVER_PORT",
-	"SERVER_READ_HEADER_TIMEOUT",
-	"SERVER_STOP_TIMEOUT",
-	"SERVER_READ_MAX_BYTES",
-	"LOG_LEVEL",
-	"LOG_FORMAT",
-	"OTEL_ENABLED",
-	"OTEL_SERVICE_NAME",
-	"OTEL_SERVICE_VERSION",
-	"DEPLOY_ENV",
-	"OTEL_TRACES_EXPORTER",
-	"OTEL_EXPORTER_OTLP_ENDPOINT",
-	"OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
-	"OTEL_EXPORTER_OTLP_METRICS_ENDPOINT",
-	"OTEL_EXPORTER_OTLP_LOGS_ENDPOINT",
-	"OTEL_EXPORTER_OTLP_INSECURE",
-	"OTEL_EXPORTER_OTLP_TRACES_INSECURE",
-	"OTEL_TRACES_SAMPLER_ARG",
-	"OTEL_TRUST_REMOTE",
-	"METRICS_ENABLED",
-	"PPROF_ENABLED",
-	"OBS_ADMIN_ADDR",
-	"STORAGE_ENTRY_TIMEOUT_SECONDS",
-	"STORAGE_ATTR_TIMEOUT_SECONDS",
-	"STORAGE_DIR_ENTRY_TIMEOUT_SECONDS",
-	"STORAGE_DISK_IDLE_TTL",
-	"STORAGE_GC_IDLE_TTL",
-	"STORAGE_CACHE_SIZE_BYTES",
-	"STORAGE_MEMTABLE_SIZE_BYTES",
-	"STORAGE_FILE_CACHE_SIZE",
-	"STORAGE_MAX_OPEN_IDLE_DISKS",
-	"STORAGE_MAX_OPEN_DISKS",
-	"DATA_DIR",
-	"STORAGE_DATA_DIR",
-	"STORAGE_S3_ENDPOINT",
-	"STORAGE_S3_REGION",
-	"STORAGE_S3_BUCKET",
-	"STORAGE_S3_PREFIX",
-	"STORAGE_S3_ACCESS_KEY_ID",
-	"STORAGE_S3_SECRET_ACCESS_KEY",
-	"STORAGE_S3_PATH_STYLE",
-	"STORAGE_S3_MAX_CONCURRENT_SYNCS",
-	"STORAGE_S3_RESPONSE_HEADER_TIMEOUT",
-	"STORAGE_HOST_SOCKET",
-	"STORAGE_HOST_MOUNT_ROOT",
-	"STORAGE_WSCHAN_ADDR",
-	"STORAGE_WSCHAN_TOKEN_SECRET",
-	"STORAGE_WSCHAN_TLS_CERT",
-	"STORAGE_WSCHAN_TLS_KEY",
-	"STORAGE_WSCHAN_TLS_CLIENT_CA",
-	"STORAGE_WSCHAN_ALLOW_INSECURE_TCP",
-	"STORAGE_WSCHAN_READ_TIMEOUT",
-	"STORAGE_WSCHAN_WRITE_TIMEOUT",
-	"STORAGE_WSCHAN_MAX_TOKEN_TTL",
-	"STORAGE_WSCHAN_PEER_UID",
-	"STORAGE_WSCHAN_PEER_CID",
-	"BOWL_AUTH_TOKEN",
-	"STORAGE_AUTH_TOKEN",
-	"BOWL_TLS_CERT_FILE",
-	"BOWL_TLS_KEY_FILE",
-	"BOWL_TLS_CLIENT_CA_FILE",
-	"BOWL_ALLOW_INSECURE_LOOPBACK_DEV",
-	"ADMIN_METRICS_TOKEN",
-	"STORAGE_ADMIN_METRICS_TOKEN",
-	"ADMIN_ENABLE_PPROF",
-	"STORAGE_ADMIN_ENABLE_PPROF",
-	"BOWL_COMPUTE_ENABLED",
-	"BOWL_COMPUTE_FIRECRACKER_BIN",
-	"BOWL_COMPUTE_JAILER_BIN",
-	"BOWL_COMPUTE_KERNEL_PATH",
-	"BOWL_COMPUTE_BASE_EROFS_PATH",
-	"BOWL_COMPUTE_CHROOT_BASE_DIR",
-	"BOWL_COMPUTE_PARENT_CGROUP",
-	"BOWL_COMPUTE_UID_POOL_START",
-	"BOWL_COMPUTE_UID_POOL_END",
-	"BOWL_COMPUTE_BASE_MOUNT_MODE",
-	"BOWL_COMPUTE_CPU_TEMPLATE",
-	"BOWL_COMPUTE_DEFAULT_VCPUS",
-	"BOWL_COMPUTE_DEFAULT_MEM_MIB",
-	"BOWL_COMPUTE_STATE_DIR",
+func emptyLookup(string) (string, bool) {
+	return "", false
 }
 
-func runSubtests[T any](t *testing.T, cases []T, nameFn func(T) string, runFn func(*testing.T, T)) {
+func mapLookup(m map[string]string) func(string) (string, bool) {
+	return func(k string) (string, bool) {
+		v, ok := m[k]
+		return v, ok
+	}
+}
+
+func writeYAML(t *testing.T, dir, name, body string) string {
 	t.Helper()
-	for _, tc := range cases {
-		t.Run(nameFn(tc), func(t *testing.T) {
-			runFn(t, tc)
-		})
+	p := filepath.Join(dir, name)
+	if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+		t.Fatalf("write %s: %v", p, err)
+	}
+	return p
+}
+
+func TestDefaultAndEffectivePaths(t *testing.T) {
+	cfg := Default()
+	if cfg.DataDir != "./data" || cfg.UnixSocket != DefaultUnixSocket || cfg.Driver != "auto" {
+		t.Fatalf("unexpected core defaults: %+v", cfg)
+	}
+	if cfg.Server.ShutdownTimeout != 15*time.Second || cfg.Server.ReadHeaderTimeout != 10*time.Second || cfg.Server.IdleTimeout != 60*time.Second {
+		t.Fatalf("unexpected server defaults: %+v", cfg.Server)
+	}
+	if cfg.ObjectStore.MaxObjectSize != 64<<20 || cfg.Layer.PackThreshold != 64<<20 {
+		t.Fatalf("unexpected storage defaults: obj=%d layer=%d", cfg.ObjectStore.MaxObjectSize, cfg.Layer.PackThreshold)
+	}
+	if cfg.Volume.BlockDirectIO || cfg.Volume.MaxCachedImages != 16 || cfg.Volume.DefaultMaxBytes != 16<<30 {
+		t.Fatalf("unexpected volume defaults: %+v", cfg.Volume)
+	}
+	if cfg.Sandbox.LeaseTTL != 60*time.Second || cfg.Sandbox.IngressRateBytesPerSec != 50<<20 {
+		t.Fatalf("unexpected sandbox defaults: %+v", cfg.Sandbox)
+	}
+	if cfg.Firecracker.SocketWaitTimeout != 5*time.Second || cfg.Firecracker.ShutdownTimeout != 5*time.Second || cfg.Firecracker.APITimeout != 10*time.Second || cfg.Firecracker.CgroupVersion != "2" {
+		t.Fatalf("unexpected firecracker defaults: %+v", cfg.Firecracker)
+	}
+	if !cfg.Firecracker.DefaultNetRxRate.IsZero() || !cfg.Firecracker.DefaultNetTxRate.IsZero() {
+		t.Fatalf("expected zero net rate limiters by default")
+	}
+	if cfg.Vhostblk.NumQueues != 1 || cfg.Vhostblk.MaxQueueSize != 256 {
+		t.Fatalf("unexpected vhostblk defaults: %+v", cfg.Vhostblk)
+	}
+	if cfg.Egress.DialTimeout != 15*time.Second {
+		t.Fatalf("unexpected egress defaults: %+v", cfg.Egress)
+	}
+	if cfg.Ingress.ResponseHeaderTimeout != 15*time.Second || cfg.Ingress.IdleConnTimeout != 60*time.Second || cfg.Ingress.MaxResponseHeaderBytes != 64<<10 {
+		t.Fatalf("unexpected ingress defaults: %+v", cfg.Ingress)
+	}
+
+	if got := cfg.EffectiveVolumeBlockDataDir(); got != filepath.Join("./data", "blocks") {
+		t.Fatalf("EffectiveVolumeBlockDataDir() = %q", got)
+	}
+	if got := cfg.EffectiveSandboxWorkDir(); got != "./data" {
+		t.Fatalf("EffectiveSandboxWorkDir() = %q", got)
+	}
+
+	cfg.Volume.BlockDataDir = "/mnt/blocks"
+	cfg.Sandbox.WorkDir = "/var/run/sandboxes"
+	if got := cfg.EffectiveVolumeBlockDataDir(); got != "/mnt/blocks" {
+		t.Fatalf("explicit EffectiveVolumeBlockDataDir() = %q", got)
+	}
+	if got := cfg.EffectiveSandboxWorkDir(); got != "/var/run/sandboxes" {
+		t.Fatalf("explicit EffectiveSandboxWorkDir() = %q", got)
+	}
+
+	gotPaths := DefaultSearchPaths(mapLookup(map[string]string{"HOME": "/tmp/test-home"}))
+	wantPaths := []string{".", filepath.Join("/tmp/test-home", ".config", "bowl"), "/etc/bowl"}
+	if !reflect.DeepEqual(gotPaths, wantPaths) {
+		t.Fatalf("DefaultSearchPaths = %v, want %v", gotPaths, wantPaths)
+	}
+	gotNoHome := DefaultSearchPaths(emptyLookup)
+	wantNoHome := []string{".", "/etc/bowl"}
+	if !reflect.DeepEqual(gotNoHome, wantNoHome) {
+		t.Fatalf("DefaultSearchPaths(no home) = %v, want %v", gotNoHome, wantNoHome)
 	}
 }
 
-func isolateConfigEnv(t *testing.T) {
-	t.Helper()
-	t.Chdir(t.TempDir())
-	for _, key := range isolatedConfigEnvKeys {
-		t.Setenv(key, "")
-		require.NoError(t, os.Unsetenv(key), "清理测试环境变量 %s 失败", key)
-	}
-}
-
-func isolateConfigEnvWithAuth(t *testing.T) {
-	t.Helper()
-	isolateConfigEnv(t)
-	t.Setenv("BOWL_AUTH_TOKEN", "test-control-plane-token")
-}
-
-func applyEnvOverrides(t *testing.T, overrides map[string]string) {
-	t.Helper()
-	for k, v := range overrides {
-		t.Setenv(k, v)
-	}
-}
-
-func writeEnvFile(t *testing.T, name, body string) string {
-	t.Helper()
-	path := filepath.Join(t.TempDir(), name)
-	require.NoError(t, os.WriteFile(path, []byte(body), 0o600), "写入测试环境文件 %s 失败", path)
-	return path
-}
-
-func loadConfigWithinDeadline(t *testing.T, filenames ...string) (*config.Config, error) {
-	t.Helper()
-	type loadResult struct {
-		cfg *config.Config
-		err error
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), configLoadDeadline)
-	defer cancel()
-
-	ch := make(chan loadResult, 1)
-	go func() {
-		cfg, err := config.Load(filenames...)
-		ch <- loadResult{cfg: cfg, err: err}
-	}()
-
-	select {
-	case res := <-ch:
-		return res.cfg, res.err
-	case <-ctx.Done():
-		t.Fatalf("config.Load 超出截止时间 %s 未返回: %v", configLoadDeadline, ctx.Err())
-		return nil, ctx.Err()
-	}
-}
-
-func TestConfigLoad_GivenMinimalRequiredEnv_WhenLoaded_ThenAppliesDefaults(t *testing.T) {
-	isolateConfigEnvWithAuth(t)
-
-	cfg, err := loadConfigWithinDeadline(t)
-	require.NoError(t, err, "空环境加载默认配置不应失败")
-	require.Equal(t, 9000, cfg.ServerPort, "未指定 SERVER_PORT 时 want=9000, got=%d", cfg.ServerPort)
-	require.Equal(t, 9090, cfg.InternalPort(), "未指定 INTERNAL_SERVER_PORT 时 want=9090, got=%d", cfg.InternalPort())
-	require.Equal(t, int64(config.DefaultServerReadMaxBytes), cfg.ServerReadMaxBytes, "默认最大读取字节 want=%d, got=%d", config.DefaultServerReadMaxBytes, cfg.ServerReadMaxBytes)
-	require.Equal(t, "bowl-storage", cfg.OtelServiceName, "默认遥测名称 want=bowl-storage, got=%s", cfg.OtelServiceName)
-	require.True(t, cfg.OtelTrustRemote, "默认应信任远端追踪上下文")
-	require.InDelta(t, config.DefaultEntryTimeoutSeconds, cfg.Meta.EntryTimeoutSeconds(), 0, "默认条目缓存时长 mismatch")
-	require.InDelta(t, config.DefaultAttrTimeoutSeconds, cfg.Meta.AttrTimeoutSeconds(), 0, "默认属性缓存时长 mismatch")
-	require.InDelta(t, config.DefaultDirEntryTimeoutSeconds, cfg.Meta.DirEntryTimeoutSeconds(), 0, "默认目录缓存时长 mismatch")
-	require.Equal(t, config.DefaultDiskIdleTTL, cfg.Meta.DiskIdleTTL(), "默认空闲淘汰时长 want=%s, got=%s", config.DefaultDiskIdleTTL, cfg.Meta.DiskIdleTTL())
-	require.Equal(t, config.DefaultGCIdleTTL, cfg.Meta.GCIdleTTL(), "默认空闲 GC 时长 want=%s, got=%s", config.DefaultGCIdleTTL, cfg.Meta.GCIdleTTL())
-	require.Equal(t, config.DefaultCacheSizeBytes, cfg.Meta.CacheSizeBytes())
-	require.Equal(t, config.DefaultMemTableSizeBytes, cfg.Meta.MemTableSizeBytes())
-	require.Equal(t, config.DefaultFileCacheSize, cfg.Meta.FileCacheSize())
-	require.Equal(t, config.DefaultMaxOpenIdleDisks, cfg.Meta.MaxOpenIdleDisks())
-	require.Equal(t, config.DefaultMaxOpenDisks, cfg.Meta.MaxOpenDisks())
-	require.Equal(t, config.DefaultDataDir, cfg.Meta.DataDir(), "默认数据目录 want=%s, got=%s", config.DefaultDataDir, cfg.Meta.DataDir())
-}
-
-func TestConfigLoad_GivenExtremeValidEnv_WhenLoaded_ThenPreservesExplicitValues(t *testing.T) {
-	type extremeCase struct {
-		name               string
-		env                map[string]string
-		wantPort           int
-		wantInternalPort   int
-		wantReadMaxBytes   int64
-		wantEntryTimeout   float64
-		wantAttrTimeout    float64
-		wantDirTimeout     float64
-		wantDiskIdleTTL    time.Duration
-		wantGCIdleTTL      time.Duration
-		wantDataDir        string
-		wantOtelSampleRate float64
-	}
-	cases := []extremeCase{
-		{
-			name: "min_ports_zero_timeouts_and_storage_data_dir_fallback",
-			env: map[string]string{
-				"SERVER_HOST":                       "127.0.0.1",
-				"SERVER_PORT":                       "1",
-				"INTERNAL_SERVER_HOST":              "127.0.0.2",
-				"INTERNAL_SERVER_PORT":              "1",
-				"SERVER_READ_MAX_BYTES":             "4096",
-				"STORAGE_ENTRY_TIMEOUT_SECONDS":     "0",
-				"STORAGE_ATTR_TIMEOUT_SECONDS":      "0",
-				"STORAGE_DIR_ENTRY_TIMEOUT_SECONDS": "0",
-				"STORAGE_DISK_IDLE_TTL":             "0",
-				"STORAGE_GC_IDLE_TTL":               "0",
-				"STORAGE_DATA_DIR":                  "/var/lib/bowl-fallback",
-				"OTEL_TRACES_SAMPLER_ARG":           "0",
-				"OTEL_TRACES_EXPORTER":              "none",
-				"OBS_ADMIN_ADDR":                    "off",
-			},
-			wantPort:           1,
-			wantInternalPort:   1,
-			wantReadMaxBytes:   4096,
-			wantEntryTimeout:   0,
-			wantAttrTimeout:    0,
-			wantDirTimeout:     0,
-			wantDiskIdleTTL:    0,
-			wantGCIdleTTL:      0,
-			wantDataDir:        "/var/lib/bowl-fallback",
-			wantOtelSampleRate: 0,
-		},
-		{
-			name: "max_ports_explicit_8080_8090_and_data_dir_precedence",
-			env: map[string]string{
-				"SERVER_PORT":                       "8080",
-				"INTERNAL_SERVER_PORT":              "8090",
-				"STORAGE_ENTRY_TIMEOUT_SECONDS":     "86400",
-				"STORAGE_ATTR_TIMEOUT_SECONDS":      "3600",
-				"STORAGE_DIR_ENTRY_TIMEOUT_SECONDS": "60",
-				"STORAGE_DISK_IDLE_TTL":             "15m",
-				"STORAGE_GC_IDLE_TTL":               "2m",
-				"DATA_DIR":                          "/var/lib/bowl-primary",
-				"STORAGE_DATA_DIR":                  "/var/lib/bowl-ignored",
-				"OTEL_TRACES_SAMPLER_ARG":           "1.0",
-				"OBS_ADMIN_ADDR":                    "127.0.0.1:0",
-			},
-			wantPort:           8080,
-			wantInternalPort:   8090,
-			wantReadMaxBytes:   config.DefaultServerReadMaxBytes,
-			wantEntryTimeout:   86400,
-			wantAttrTimeout:    3600,
-			wantDirTimeout:     60,
-			wantDiskIdleTTL:    15 * time.Minute,
-			wantGCIdleTTL:      2 * time.Minute,
-			wantDataDir:        "/var/lib/bowl-primary",
-			wantOtelSampleRate: 1.0,
-		},
-		{
-			name: "port_upper_limit_65535",
-			env: map[string]string{
-				"SERVER_PORT":          "65535",
-				"INTERNAL_SERVER_PORT": "65534",
-			},
-			wantPort:           65535,
-			wantInternalPort:   65534,
-			wantReadMaxBytes:   config.DefaultServerReadMaxBytes,
-			wantEntryTimeout:   1.0,
-			wantAttrTimeout:    1.0,
-			wantDirTimeout:     1.0,
-			wantDiskIdleTTL:    5 * time.Minute,
-			wantGCIdleTTL:      config.DefaultGCIdleTTL,
-			wantDataDir:        config.DefaultDataDir,
-			wantOtelSampleRate: 1.0,
-		},
-	}
-
-	runSubtests(t, cases, func(tc extremeCase) string { return tc.name }, func(t *testing.T, tc extremeCase) {
-		isolateConfigEnvWithAuth(t)
-		applyEnvOverrides(t, tc.env)
-
-		cfg, err := loadConfigWithinDeadline(t)
-		require.NoError(t, err, "合法极值配置加载失败: %v", err)
-		require.Equal(t, tc.wantPort, cfg.ServerPort, "ServerPort want=%d, got=%d", tc.wantPort, cfg.ServerPort)
-		require.Equal(t, tc.wantInternalPort, cfg.InternalPort(), "InternalPort want=%d, got=%d", tc.wantInternalPort, cfg.InternalPort())
-		require.Equal(t, tc.wantReadMaxBytes, cfg.ServerReadMaxBytes, "ServerReadMaxBytes want=%d, got=%d", tc.wantReadMaxBytes, cfg.ServerReadMaxBytes)
-		require.InDelta(t, tc.wantEntryTimeout, cfg.Meta.EntryTimeoutSeconds(), 0, "EntryTimeoutSeconds want=%v, got=%v", tc.wantEntryTimeout, cfg.Meta.EntryTimeoutSeconds())
-		require.InDelta(t, tc.wantAttrTimeout, cfg.Meta.AttrTimeoutSeconds(), 0, "AttrTimeoutSeconds want=%v, got=%v", tc.wantAttrTimeout, cfg.Meta.AttrTimeoutSeconds())
-		require.InDelta(t, tc.wantDirTimeout, cfg.Meta.DirEntryTimeoutSeconds(), 0, "DirEntryTimeoutSeconds want=%v, got=%v", tc.wantDirTimeout, cfg.Meta.DirEntryTimeoutSeconds())
-		require.Equal(t, tc.wantDiskIdleTTL, cfg.Meta.DiskIdleTTL(), "DiskIdleTTL want=%s, got=%s", tc.wantDiskIdleTTL, cfg.Meta.DiskIdleTTL())
-		require.Equal(t, tc.wantGCIdleTTL, cfg.Meta.GCIdleTTL(), "GCIdleTTL want=%s, got=%s", tc.wantGCIdleTTL, cfg.Meta.GCIdleTTL())
-		require.Equal(t, tc.wantDataDir, cfg.Meta.DataDir(), "DataDir want=%s, got=%s", tc.wantDataDir, cfg.Meta.DataDir())
-		require.InDelta(t, tc.wantOtelSampleRate, cfg.SampleRatio(), 0, "SampleRatio want=%v, got=%v", tc.wantOtelSampleRate, cfg.SampleRatio())
+func TestExampleYAMLMatchesDefaults(t *testing.T) {
+	examplePath := filepath.Join("..", "..", "bowl.example.yaml")
+	res, err := Load(LoadOptions{
+		ConfigPath:    examplePath,
+		ConfigPathSet: true,
+		LookupEnv:     emptyLookup,
 	})
-}
-
-func TestConfigLoad_GivenEmptyOrMalformedEnvFiles_WhenLoaded_ThenFailsWithinDeadline(t *testing.T) {
-	t.Run("empty_env_file_applies_defaults", func(t *testing.T) {
-		isolateConfigEnvWithAuth(t)
-		emptyFile := writeEnvFile(t, "empty.env", "")
-
-		cfg, err := loadConfigWithinDeadline(t, emptyFile)
-		require.NoError(t, err, "空环境文件应加载默认配置: %v", err)
-		require.Equal(t, 9000, cfg.ServerPort)
-		require.Equal(t, 9090, cfg.InternalPort())
-		require.Equal(t, config.DefaultDataDir, cfg.Meta.DataDir())
-	})
-
-	t.Run("missing_explicit_env_file", func(t *testing.T) {
-		isolateConfigEnvWithAuth(t)
-		missingPath := filepath.Join(t.TempDir(), "does-not-exist.env")
-
-		cfg, err := loadConfigWithinDeadline(t, missingPath)
-		require.Error(t, err, "显式指定的环境文件不存在时必须返回错误: want error, got cfg=%+v", cfg)
-	})
-
-	t.Run("malformed_unterminated_quote_env_file", func(t *testing.T) {
-		isolateConfigEnvWithAuth(t)
-		badFile := writeEnvFile(t, "malformed.env", "DATA_DIR=\"unterminated\n")
-
-		cfg, err := loadConfigWithinDeadline(t, badFile)
-		require.Error(t, err, "语法畸形的环境文件必须返回错误: want error, got cfg=%+v", cfg)
-	})
-
-	t.Run("oversized_env_value_completes_within_deadline", func(t *testing.T) {
-		isolateConfigEnvWithAuth(t)
-		hugeVal := strings.Repeat("x", 64*1024)
-		hugeFile := writeEnvFile(t, "huge.env", "DATA_DIR=/tmp/"+hugeVal+"\n")
-
-		cfg, err := loadConfigWithinDeadline(t, hugeFile)
-		require.NoError(t, err, "超长合法环境值应在截止时间内完成解析: %v", err)
-		require.Equal(t, "/tmp/"+hugeVal, cfg.Meta.DataDir())
-	})
-}
-
-func TestConfigLoad_GivenInvalidEnvValues_WhenLoaded_ThenReturnsError(t *testing.T) {
-	type invalidCase struct {
-		name string
-		env  map[string]string
+	if err != nil {
+		t.Fatalf("Load(bowl.example.yaml): %v", err)
 	}
-	cases := []invalidCase{
-		{
-			name: "server_port_zero",
-			env:  map[string]string{"SERVER_PORT": "0"},
-		},
-		{
-			name: "server_port_over_65535",
-			env:  map[string]string{"SERVER_PORT": "65536"},
-		},
-		{
-			name: "server_port_non_numeric",
-			env:  map[string]string{"SERVER_PORT": "not-a-port"},
-		},
-		{
-			name: "internal_port_zero",
-			env:  map[string]string{"INTERNAL_SERVER_PORT": "0"},
-		},
-		{
-			name: "internal_port_negative",
-			env:  map[string]string{"INTERNAL_SERVER_PORT": "-1"},
-		},
-		{
-			name: "internal_port_over_65535",
-			env:  map[string]string{"INTERNAL_SERVER_PORT": "65536"},
-		},
-		{
-			name: "dual_ports_conflict_on_unspecified_host",
-			env:  map[string]string{"SERVER_PORT": "9000", "INTERNAL_SERVER_PORT": "9000"},
-		},
-		{
-			name: "dual_ports_conflict_unspecified_vs_loopback",
-			env:  map[string]string{"SERVER_HOST": "0.0.0.0", "SERVER_PORT": "9000", "INTERNAL_SERVER_HOST": "127.0.0.1", "INTERNAL_SERVER_PORT": "9000"},
-		},
-		{
-			name: "data_dir_whitespace_only",
-			env:  map[string]string{"DATA_DIR": "   "},
-		},
-		{
-			name: "storage_data_dir_whitespace_only",
-			env:  map[string]string{"STORAGE_DATA_DIR": "\t\n"},
-		},
-		{
-			name: "entry_timeout_negative",
-			env:  map[string]string{"STORAGE_ENTRY_TIMEOUT_SECONDS": "-0.01"},
-		},
-		{
-			name: "entry_timeout_nan",
-			env:  map[string]string{"STORAGE_ENTRY_TIMEOUT_SECONDS": "NaN"},
-		},
-		{
-			name: "entry_timeout_pos_inf",
-			env:  map[string]string{"STORAGE_ENTRY_TIMEOUT_SECONDS": "+Inf"},
-		},
-		{
-			name: "entry_timeout_neg_inf",
-			env:  map[string]string{"STORAGE_ENTRY_TIMEOUT_SECONDS": "-Inf"},
-		},
-		{
-			name: "attr_timeout_negative",
-			env:  map[string]string{"STORAGE_ATTR_TIMEOUT_SECONDS": "-1"},
-		},
-		{
-			name: "attr_timeout_nan",
-			env:  map[string]string{"STORAGE_ATTR_TIMEOUT_SECONDS": "NaN"},
-		},
-		{
-			name: "attr_timeout_pos_inf",
-			env:  map[string]string{"STORAGE_ATTR_TIMEOUT_SECONDS": "+Inf"},
-		},
-		{
-			name: "dir_entry_timeout_negative",
-			env:  map[string]string{"STORAGE_DIR_ENTRY_TIMEOUT_SECONDS": "-1"},
-		},
-		{
-			name: "dir_entry_timeout_nan",
-			env:  map[string]string{"STORAGE_DIR_ENTRY_TIMEOUT_SECONDS": "NaN"},
-		},
-		{
-			name: "dir_entry_timeout_pos_inf",
-			env:  map[string]string{"STORAGE_DIR_ENTRY_TIMEOUT_SECONDS": "+Inf"},
-		},
-		{
-			name: "disk_idle_ttl_negative",
-			env:  map[string]string{"STORAGE_DISK_IDLE_TTL": "-1s"},
-		},
-		{
-			name: "disk_idle_ttl_malformed",
-			env:  map[string]string{"STORAGE_DISK_IDLE_TTL": "not-a-duration"},
-		},
-		{
-			name: "gc_idle_ttl_negative",
-			env:  map[string]string{"STORAGE_GC_IDLE_TTL": "-1s"},
-		},
-		{
-			name: "gc_idle_ttl_malformed",
-			env:  map[string]string{"STORAGE_GC_IDLE_TTL": "not-a-duration"},
-		},
-		{
-			name: "otel_sample_ratio_negative",
-			env:  map[string]string{"OTEL_TRACES_SAMPLER_ARG": "-0.1"},
-		},
-		{
-			name: "otel_sample_ratio_above_one",
-			env:  map[string]string{"OTEL_TRACES_SAMPLER_ARG": "1.1"},
-		},
-		{
-			name: "otel_sample_ratio_nan",
-			env:  map[string]string{"OTEL_TRACES_SAMPLER_ARG": "NaN"},
-		},
-		{
-			name: "otel_traces_exporter_invalid",
-			env:  map[string]string{"OTEL_TRACES_EXPORTER": "jaeger"},
-		},
-		{
-			name: "obs_admin_addr_malformed",
-			env:  map[string]string{"OBS_ADMIN_ADDR": "not-host-port"},
-		},
+	if !reflect.DeepEqual(res.Config, Default()) {
+		t.Fatalf("bowl.example.yaml config differs from Default():\ngot:  %+v\nwant: %+v", res.Config, Default())
+	}
+}
+
+func TestFourTierPrecedenceAndEmptyOverrides(t *testing.T) {
+	dir := t.TempDir()
+	yamlPath := writeYAML(t, dir, "bowl.yaml", `
+data_dir: "/yaml/data"
+unix_socket: "/yaml/bowld.sock"
+listen_addr: "127.0.0.1:7000"
+driver: "mock"
+database:
+  url: "postgres://yaml/db"
+volume:
+  max_cached_images: 8
+server:
+  idle_timeout: "3s"
+egress:
+  disabled: true
+objectstore:
+  max_object_size: 1048576
+`)
+
+	resYAML, err := Load(LoadOptions{
+		ConfigPath:    yamlPath,
+		ConfigPathSet: true,
+		LookupEnv:     emptyLookup,
+	})
+	if err != nil {
+		t.Fatalf("Load YAML: %v", err)
+	}
+	if resYAML.Config.DataDir != "/yaml/data" ||
+		resYAML.Config.UnixSocket != "/yaml/bowld.sock" ||
+		resYAML.Config.Database.URL != "postgres://yaml/db" ||
+		resYAML.Config.Volume.MaxCachedImages != 8 ||
+		resYAML.Config.Server.IdleTimeout != 3*time.Second ||
+		!resYAML.Config.Egress.Disabled ||
+		resYAML.Config.ObjectStore.MaxObjectSize != 1048576 {
+		t.Fatalf("unexpected YAML config: %+v", resYAML.Config)
 	}
 
-	runSubtests(t, cases, func(tc invalidCase) string { return tc.name }, func(t *testing.T, tc invalidCase) {
-		isolateConfigEnvWithAuth(t)
-		applyEnvOverrides(t, tc.env)
-
-		cfg, err := loadConfigWithinDeadline(t)
-		require.Error(t, err, "非法配置 %s 必须返回错误: want error, got cfg=%+v", tc.name, cfg)
+	env := mapLookup(map[string]string{
+		"BOWL_UNIX_SOCKET":                "",
+		"BOWL_DATABASE_URL":               "postgres://env/db",
+		"BOWL_VOLUME_MAX_CACHED_IMAGES":   "12",
+		"BOWL_SERVER_IDLE_TIMEOUT":        "5s",
+		"BOWL_DISABLE_EGRESS":             "false",
+		"BOWL_OBJECTSTORE_MAX_OBJECT_SIZE": "2097152",
 	})
-}
+	resEnv, err := Load(LoadOptions{
+		ConfigPath:    yamlPath,
+		ConfigPathSet: true,
+		LookupEnv:     env,
+	})
+	if err != nil {
+		t.Fatalf("Load Env > YAML: %v", err)
+	}
+	if resEnv.Config.UnixSocket != "" {
+		t.Fatalf("expected BOWL_UNIX_SOCKET=\"\" to clear YAML unix_socket, got %q", resEnv.Config.UnixSocket)
+	}
+	if resEnv.Config.DataDir != "/yaml/data" ||
+		resEnv.Config.Database.URL != "postgres://env/db" ||
+		resEnv.Config.Volume.MaxCachedImages != 12 ||
+		resEnv.Config.Server.IdleTimeout != 5*time.Second ||
+		resEnv.Config.Egress.Disabled ||
+		resEnv.Config.ObjectStore.MaxObjectSize != 2097152 {
+		t.Fatalf("unexpected Env > YAML config: %+v", resEnv.Config)
+	}
 
-func TestConfigLoad_GivenBareOTLPEndpoints_WhenLoaded_ThenNormalizesSchemeForTracerProvider(t *testing.T) {
-	isolateConfigEnvWithAuth(t)
-	require.Empty(t, config.NormalizeOTLPEndpoint("   "))
-	require.Equal(t, "http://jaeger:4317", config.NormalizeOTLPEndpoint("jaeger:4317"))
-	require.Equal(t, "http://172.16.1.205:4317", config.NormalizeOTLPEndpoint(" 172.16.1.205:4317 "))
-	require.Equal(t, "http://alloy:4317", config.NormalizeOTLPEndpoint("http://alloy:4317"))
-	require.Equal(t, "https://collector.example.com:4317", config.NormalizeOTLPEndpoint("https://collector.example.com:4317"))
-
-	envFile := writeEnvFile(t, "storage.env", "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT=alloy:4317\n")
-	t.Setenv("OTEL_ENABLED", "true")
-	t.Setenv("OTEL_TRACES_EXPORTER", "otlp")
-	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "jaeger:4317")
-	t.Setenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "127.0.0.1:4317")
-
-	cfg, err := loadConfigWithinDeadline(t, envFile)
-	require.NoError(t, err)
-	require.Equal(t, "http://jaeger:4317", cfg.OtelEndpoint)
-	require.Equal(t, "http://127.0.0.1:4317", cfg.OtelTracesEndpoint)
-	require.Equal(t, "http://127.0.0.1:4317", cfg.Endpoint())
-	require.Equal(t, "http://jaeger:4317", os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT"))
-	require.Equal(t, "http://127.0.0.1:4317", os.Getenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"))
-	require.Equal(t, "http://alloy:4317", os.Getenv("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT"))
-
+	fs := flag.NewFlagSet("bowld", flag.ContinueOnError)
 	var (
-		errMu    sync.Mutex
-		otelErrs []error
+		dataDir         string
+		unixSocket      string
+		dbURL           string
+		maxCachedImages int
+		idleTimeout     time.Duration
+		disableEgress   bool
+		maxObjSize      int64
 	)
-	prevHandler := otel.GetErrorHandler()
-	otel.SetErrorHandler(otel.ErrorHandlerFunc(func(hErr error) {
-		errMu.Lock()
-		otelErrs = append(otelErrs, hErr)
-		errMu.Unlock()
-	}))
-	defer otel.SetErrorHandler(prevHandler)
+	fs.StringVar(&dataDir, "data-dir", DefaultDataDir, "")
+	fs.StringVar(&unixSocket, "unix-socket", DefaultUnixSocket, "")
+	fs.StringVar(&dbURL, "database-url", "", "")
+	fs.IntVar(&maxCachedImages, "volume-max-cached-images", DefaultVolumeMaxCachedImages, "")
+	fs.DurationVar(&idleTimeout, "server-idle-timeout", DefaultServerIdleTimeout, "")
+	fs.BoolVar(&disableEgress, "disable-egress", false, "")
+	fs.Int64Var(&maxObjSize, "objectstore-max-object-size", DefaultObjectStoreMaxObjectSize, "")
 
-	tp, err := telemetry.NewTracerProvider(context.Background(), cfg)
-	require.NoError(t, err)
-	require.NoError(t, tp.Shutdown(context.Background()))
-
-	errMu.Lock()
-	defer errMu.Unlock()
-	require.Empty(t, otelErrs, "OTel 初始化裸 host:port 环境变量时不得产生 URL 解析错误")
-}
-
-func TestConfig_GivenNilPointers_WhenAccessorsCalled_ThenHandlesSafely(t *testing.T) {
-	var nilCfg *config.Config
-	require.Equal(t, 0, nilCfg.InternalPort(), "nil Config 的 InternalPort want=0, got=%d", nilCfg.InternalPort())
-	nilCfg.ApplyDefaultInternalPort(9090)
-	require.Nil(t, config.NewObservabilityConfig(nil), "nil ObservabilityConfig 应返回 nil")
-
-	obsCfg := config.NewObservabilityConfig(&config.ObservabilityConfig{MetricsEnabled: true})
-	require.False(t, obsCfg.IsMetricsEnabled(), "NewObservabilityConfig 应抑制默认指标提供器")
-	require.False(t, obsCfg.Enabled(), "NewObservabilityConfig 应抑制默认链路提供器")
-}
-
-func TestServerConfig_GivenDualPortsAndTimeouts_WhenValidated_ThenMatchesContract(t *testing.T) {
-	zero := config.ServerConfig{}
-	require.Equal(t, 10*time.Second, zero.ReadHeaderTimeout())
-	require.Equal(t, 10*time.Second, zero.StopTimeout())
-	require.Equal(t, 7*time.Second, zero.ShutdownTimeout())
-	require.Equal(t, int64(128<<10), zero.ReadMaxBytes())
-
-	custom := config.ServerConfig{
-		ServerHost:              "127.0.0.1",
-		ServerPort:              9000,
-		InternalServerHost:      "127.0.0.1",
-		InternalServerPort:      9090,
-		ServerReadHeaderTimeout: 3 * time.Second,
-		ServerStopTimeout:       20 * time.Second,
-		ServerReadMaxBytes:      4096,
-	}
-	require.Equal(t, "127.0.0.1:9000", custom.Addr())
-	require.Equal(t, "127.0.0.1:9090", custom.InternalAddr())
-	require.Equal(t, 3*time.Second, custom.ReadHeaderTimeout())
-	require.Equal(t, 20*time.Second, custom.StopTimeout())
-	require.Equal(t, 14*time.Second, custom.ShutdownTimeout())
-	require.Equal(t, int64(4096), custom.ReadMaxBytes())
-	require.NoError(t, custom.ValidateDualPorts())
-
-	conflictCases := []config.ServerConfig{
-		{ServerHost: "::", ServerPort: 9000, InternalServerHost: "127.0.0.1", InternalServerPort: 9000},
-		{ServerHost: "::ffff:127.0.0.1", ServerPort: 9000, InternalServerHost: "127.0.0.1", InternalServerPort: 9000},
-		{ServerHost: "LOCALHOST", ServerPort: 9000, InternalServerHost: "localhost", InternalServerPort: 9000},
-		{ServerHost: "", ServerPort: 9000, InternalServerHost: "127.0.0.1", InternalServerPort: 9000},
-	}
-	for _, tc := range conflictCases {
-		require.Error(t, tc.ValidateDualPorts())
+	if err := fs.Parse([]string{
+		"--unix-socket", "",
+		"--volume-max-cached-images", "2",
+		"--server-idle-timeout", "250ms",
+		"--disable-egress=false",
+		"--objectstore-max-object-size", "4194304",
+	}); err != nil {
+		t.Fatalf("fs.Parse: %v", err)
 	}
 
-	distinctHost := config.ServerConfig{
-		ServerHost:         "127.0.0.1",
-		ServerPort:         9000,
-		InternalServerHost: "127.0.0.2",
-		InternalServerPort: 9000,
+	keyByFlag := map[string]string{
+		"data-dir":                    "data_dir",
+		"unix-socket":                 "unix_socket",
+		"database-url":                "database.url",
+		"volume-max-cached-images":    "volume.max_cached_images",
+		"server-idle-timeout":         "server.idle_timeout",
+		"disable-egress":              "egress.disabled",
+		"objectstore-max-object-size": "objectstore.max_object_size",
 	}
-	require.NoError(t, distinctHost.ValidateDualPorts())
-}
 
-func TestMetaConfig_DiskBudgets_OverridesAndNegativeValidation(t *testing.T) {
-	isolateConfigEnvWithAuth(t)
-	applyEnvOverrides(t, map[string]string{
-		"STORAGE_CACHE_SIZE_BYTES":    "33554432",
-		"STORAGE_MEMTABLE_SIZE_BYTES": "2097152",
-		"STORAGE_FILE_CACHE_SIZE":     "256",
-		"STORAGE_MAX_OPEN_IDLE_DISKS": "0",
-		"STORAGE_MAX_OPEN_DISKS":      "128",
+	envWithSock := mapLookup(map[string]string{
+		"BOWL_UNIX_SOCKET":    "/env/bowld.sock",
+		"BOWL_DATABASE_URL":   "postgres://env/db",
+		"BOWL_DISABLE_EGRESS": "true",
 	})
-
-	cfg, err := loadConfigWithinDeadline(t)
-	require.NoError(t, err)
-	require.Equal(t, int64(32<<20), cfg.Meta.CacheSizeBytes())
-	require.Equal(t, int64(2<<20), cfg.Meta.MemTableSizeBytes())
-	require.Equal(t, 256, cfg.Meta.FileCacheSize())
-	require.Equal(t, 0, cfg.Meta.MaxOpenIdleDisks())
-	require.Equal(t, 128, cfg.Meta.MaxOpenDisks())
-
-	invalidCases := []struct {
-		key string
-		val string
-	}{
-		{key: "STORAGE_CACHE_SIZE_BYTES", val: "-1"},
-		{key: "STORAGE_MEMTABLE_SIZE_BYTES", val: "-1"},
-		{key: "STORAGE_FILE_CACHE_SIZE", val: "-1"},
-		{key: "STORAGE_MAX_OPEN_IDLE_DISKS", val: "-1"},
-		{key: "STORAGE_MAX_OPEN_DISKS", val: "-1"},
+	resFlag, err := Load(LoadOptions{
+		ConfigPath:    yamlPath,
+		ConfigPathSet: true,
+		LookupEnv:     envWithSock,
+		FlagValues:    NewStdlibFlagValues(fs, keyByFlag),
+	})
+	if err != nil {
+		t.Fatalf("Load Flag > Env > YAML: %v", err)
 	}
-	for _, tc := range invalidCases {
-		t.Run(tc.key, func(t *testing.T) {
-			isolateConfigEnvWithAuth(t)
-			applyEnvOverrides(t, map[string]string{tc.key: tc.val})
-			_, loadErr := loadConfigWithinDeadline(t)
-			require.Error(t, loadErr)
-		})
+	if resFlag.Config.DataDir != "/yaml/data" {
+		t.Fatalf("unset --data-dir clobbered YAML: got %q", resFlag.Config.DataDir)
+	}
+	if resFlag.Config.Database.URL != "postgres://env/db" {
+		t.Fatalf("unset --database-url clobbered env: got %q", resFlag.Config.Database.URL)
+	}
+	if resFlag.Config.UnixSocket != "" {
+		t.Fatalf("explicit --unix-socket \"\" failed to override env/YAML: got %q", resFlag.Config.UnixSocket)
+	}
+	if resFlag.Config.Volume.MaxCachedImages != 2 || resFlag.Config.Server.IdleTimeout != 250*time.Millisecond {
+		t.Fatalf("explicit int/duration flags did not override env/YAML: vol=%+v srv=%+v", resFlag.Config.Volume, resFlag.Config.Server)
+	}
+	if resFlag.Config.Egress.Disabled {
+		t.Fatalf("explicit --disable-egress=false did not override BOWL_DISABLE_EGRESS=true")
+	}
+	if resFlag.Config.ObjectStore.MaxObjectSize != 4194304 {
+		t.Fatalf("explicit int64 flag did not override YAML: got %d", resFlag.Config.ObjectStore.MaxObjectSize)
+	}
+}
+
+func TestSearchPathsAndConfigPathResolution(t *testing.T) {
+	dir1 := t.TempDir()
+	dir2 := t.TempDir()
+	dir3 := t.TempDir()
+	explicitDir := t.TempDir()
+
+	p1 := writeYAML(t, dir1, "bowl.yaml", "data_dir: /from/dir1\n")
+	p2 := writeYAML(t, dir2, "bowl.yaml", "data_dir: /from/dir2\n")
+	p3 := writeYAML(t, dir3, "bowl.yaml", "data_dir: /from/dir3\n")
+	pEnv := writeYAML(t, explicitDir, "env.yaml", "data_dir: /from/env-file\n")
+	pFlag := writeYAML(t, explicitDir, "flag.yaml", "data_dir: /from/flag-file\n")
+
+	searchPaths := []string{dir1, dir2, dir3}
+
+	res, err := Load(LoadOptions{LookupEnv: emptyLookup, SearchPaths: searchPaths})
+	if err != nil || res.Config.DataDir != "/from/dir1" {
+		t.Fatalf("search dir1: cfg=%q err=%v", res.Config.DataDir, err)
+	}
+
+	_ = os.Remove(p1)
+	res, err = Load(LoadOptions{LookupEnv: emptyLookup, SearchPaths: searchPaths})
+	if err != nil || res.Config.DataDir != "/from/dir2" {
+		t.Fatalf("search dir2: cfg=%q err=%v", res.Config.DataDir, err)
+	}
+
+	_ = os.Remove(p2)
+	res, err = Load(LoadOptions{LookupEnv: emptyLookup, SearchPaths: searchPaths})
+	if err != nil || res.Config.DataDir != "/from/dir3" {
+		t.Fatalf("search dir3: cfg=%q err=%v", res.Config.DataDir, err)
+	}
+
+	res, err = Load(LoadOptions{
+		LookupEnv:   mapLookup(map[string]string{"BOWL_CONFIG": pEnv}),
+		SearchPaths: searchPaths,
+	})
+	if err != nil || res.Config.DataDir != "/from/env-file" {
+		t.Fatalf("BOWL_CONFIG override: cfg=%q err=%v", res.Config.DataDir, err)
+	}
+
+	res, err = Load(LoadOptions{
+		ConfigPath:    pFlag,
+		ConfigPathSet: true,
+		LookupEnv:     mapLookup(map[string]string{"BOWL_CONFIG": pEnv}),
+		SearchPaths:   searchPaths,
+	})
+	if err != nil || res.Config.DataDir != "/from/flag-file" {
+		t.Fatalf("--config override: cfg=%q err=%v", res.Config.DataDir, err)
+	}
+
+	res, err = Load(LoadOptions{
+		ConfigPath:    "",
+		ConfigPathSet: true,
+		LookupEnv:     mapLookup(map[string]string{"BOWL_CONFIG": pEnv}),
+		SearchPaths:   searchPaths,
+	})
+	if err != nil || res.Config.DataDir != DefaultDataDir {
+		t.Fatalf("explicit empty --config should disable YAML loading: cfg=%q err=%v", res.Config.DataDir, err)
+	}
+
+	_ = os.Remove(p3)
+	res, err = Load(LoadOptions{LookupEnv: emptyLookup, SearchPaths: searchPaths})
+	if err != nil || res.Config.DataDir != DefaultDataDir {
+		t.Fatalf("missing search path config should silently skip: cfg=%q err=%v", res.Config.DataDir, err)
+	}
+
+	if _, err := Load(LoadOptions{
+		ConfigPath:    filepath.Join(explicitDir, "does-not-exist.yaml"),
+		ConfigPathSet: true,
+		LookupEnv:     emptyLookup,
+	}); err == nil {
+		t.Fatalf("expected error for missing explicit --config")
+	}
+
+	if _, err := Load(LoadOptions{
+		LookupEnv: mapLookup(map[string]string{"BOWL_CONFIG": filepath.Join(explicitDir, "does-not-exist.yaml")}),
+	}); err == nil {
+		t.Fatalf("expected error for missing BOWL_CONFIG")
+	}
+}
+
+func TestYAMLStrictValidationAndEmptySections(t *testing.T) {
+	dir := t.TempDir()
+
+	unknownPath := writeYAML(t, dir, "unknown.yaml", "unknown_field: 123\n")
+	if _, err := Load(LoadOptions{ConfigPath: unknownPath, ConfigPathSet: true, LookupEnv: emptyLookup}); err == nil {
+		t.Fatalf("expected error for unknown YAML key")
+	}
+
+	nestedUnknownPath := writeYAML(t, dir, "nested-unknown.yaml", "volume:\n  bogus_option: 1\n")
+	if _, err := Load(LoadOptions{ConfigPath: nestedUnknownPath, ConfigPathSet: true, LookupEnv: emptyLookup}); err == nil {
+		t.Fatalf("expected error for unknown nested YAML key")
+	}
+
+	emptyFile := writeYAML(t, dir, "empty.yaml", "# only comments\n")
+	resEmpty, err := Load(LoadOptions{ConfigPath: emptyFile, ConfigPathSet: true, LookupEnv: emptyLookup})
+	if err != nil {
+		t.Fatalf("Load empty YAML: %v", err)
+	}
+	if !reflect.DeepEqual(resEmpty.Config, Default()) {
+		t.Fatalf("empty YAML altered defaults: %+v", resEmpty.Config)
+	}
+
+	nilSection := writeYAML(t, dir, "nil-section.yaml", "volume:\nserver:\n")
+	resNil, err := Load(LoadOptions{ConfigPath: nilSection, ConfigPathSet: true, LookupEnv: emptyLookup})
+	if err != nil {
+		t.Fatalf("Load nil-section YAML: %v", err)
+	}
+	if resNil.Config.Volume.MaxCachedImages != DefaultVolumeMaxCachedImages || resNil.Config.Volume.DefaultMaxBytes != DefaultVolumeMaxBytes {
+		t.Fatalf("empty volume: YAML block zeroed defaults: %+v", resNil.Config.Volume)
+	}
+	if resNil.Config.Server.ShutdownTimeout != DefaultServerShutdownTimeout {
+		t.Fatalf("empty server: YAML block zeroed defaults: %+v", resNil.Config.Server)
+	}
+}
+
+func TestAllSubsystemSectionsEnvAliasesAndErrors(t *testing.T) {
+	dir := t.TempDir()
+	fullYAML := writeYAML(t, dir, "full.yaml", `
+data_dir: "/srv/bowl"
+unix_socket: "/run/bowl.sock"
+listen_addr: "127.0.0.1:8080"
+driver: "FIRECRACKER"
+server:
+  shutdown_timeout: "20s"
+  read_header_timeout: "12s"
+  idle_timeout: "90s"
+database:
+  url: "postgres://user:pass@127.0.0.1:5432/bowl"
+objectstore:
+  max_object_size: 8388608
+layer:
+  pack_threshold: 4194304
+oci:
+  default_platform: "linux/arm64"
+  insecure: true
+volume:
+  block_data_dir: "/srv/blocks"
+  max_cached_images: 32
+  default_max_bytes: 34359738368
+sandbox:
+  work_dir: "/srv/sandboxes"
+  lease_ttl: "90s"
+  ingress_rate_bytes_per_sec: 104857600
+firecracker:
+  bin: "/usr/bin/fc"
+  jailer_bin: "/usr/bin/jailer"
+  kernel_image: "/boot/vmlinux"
+  kernel_boot_args: "console=ttyS0"
+  chroot_base_dir: "/srv/chroot"
+  jailer_uid: 1001
+  jailer_gid: 1002
+  socket_wait_timeout: "8s"
+  shutdown_timeout: "7s"
+  api_timeout: "14s"
+  cgroup_version: "2"
+  cgroup_cpu_quota: "50000 100000"
+  cgroup_memory_max: "536870912"
+  cgroup_pids_max: 256
+  require_jailer: true
+  default_net_rx_rate:
+    bandwidth:
+      size: 1000
+      one_time_burst: 200
+      refill_time_ms: 100
+    ops:
+      size: 50
+      one_time_burst: 10
+      refill_time_ms: 1000
+  default_net_tx_rate:
+    bandwidth:
+      size: 2000
+      one_time_burst: 400
+      refill_time_ms: 200
+    ops:
+      size: 60
+      one_time_burst: 15
+      refill_time_ms: 1000
+vhostblk:
+  num_queues: 2
+  max_queue_size: 512
+  iops_per_sec: 5000
+  bytes_per_sec: 209715200
+egress:
+  disabled: true
+  master_key: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+  tap_cidr: "10.220.0.0/16"
+  tap_prefix: "bt"
+  dial_timeout: "9s"
+ingress:
+  addr: ":8443"
+  sandbox_domain: "sb.example.com"
+  tls_cert: "/etc/tls.crt"
+  tls_key: "/etc/tls.key"
+  allow_insecure: true
+  response_header_timeout: "25s"
+  idle_conn_timeout: "75s"
+  max_response_header_bytes: 131072
+client:
+  host: "https://api.example.com"
+  socket: "/run/client.sock"
+  json: true
+  quiet: true
+`)
+
+	res, err := Load(LoadOptions{ConfigPath: fullYAML, ConfigPathSet: true, LookupEnv: emptyLookup})
+	if err != nil {
+		t.Fatalf("Load full YAML: %v", err)
+	}
+	c := res.Config
+	if c.Driver != "firecracker" ||
+		c.Server.ShutdownTimeout != 20*time.Second ||
+		c.ObjectStore.MaxObjectSize != 8388608 ||
+		c.Layer.PackThreshold != 4194304 ||
+		c.OCI.DefaultPlatform != "linux/arm64" || !c.OCI.Insecure ||
+		c.Volume.BlockDataDir != "/srv/blocks" || c.Volume.MaxCachedImages != 32 || c.Volume.DefaultMaxBytes != 34359738368 ||
+		c.Sandbox.WorkDir != "/srv/sandboxes" || c.Sandbox.IngressRateBytesPerSec != 104857600 ||
+		!c.Firecracker.RequireJailer || c.Firecracker.CgroupPidsMax != 256 ||
+		c.Firecracker.DefaultNetRxRate.Bandwidth.Size != 1000 ||
+		c.Firecracker.DefaultNetTxRate.Ops.Size != 60 ||
+		c.Vhostblk.NumQueues != 2 || c.Vhostblk.IOPSPerSec != 5000 ||
+		c.Egress.DialTimeout != 9*time.Second ||
+		c.Ingress.MaxResponseHeaderBytes != 131072 ||
+		c.Client.Host != "https://api.example.com" || !c.Client.JSON || !c.Client.Quiet {
+		t.Fatalf("unexpected full YAML decode: %+v", c)
+	}
+
+	aliasRes, err := Load(LoadOptions{
+		LookupEnv: mapLookup(map[string]string{
+			"BOWL_FIRECRACKER_JAILER_BIN":                      "/canonical/jailer",
+			"BOWL_JAILER_BIN":                                  "/legacy/jailer",
+			"BOWL_FIRECRACKER_CHROOT_BASE_DIR":                 "/canonical/chroot",
+			"BOWL_EGRESS_DISABLED":                             "true",
+			"BOWL_DISABLE_EGRESS":                              " ",
+			"BOWL_INGRESS_SANDBOX_DOMAIN":                      "canonical.example.com",
+			"BOWL_FIRECRACKER_DEFAULT_NET_RX_RATE_BANDWIDTH_SIZE": "9999",
+			"BOWL_CLIENT_HOST":                                 "http://canonical:8080",
+			"BOWL_VOLUME_MAX_CACHED_IMAGES":                    "   ",
+		}),
+	})
+	if err != nil {
+		t.Fatalf("Load aliases: %v", err)
+	}
+	if aliasRes.Config.Firecracker.JailerBin != "/legacy/jailer" {
+		t.Fatalf("expected legacy BOWL_JAILER_BIN to win over canonical alias, got %q", aliasRes.Config.Firecracker.JailerBin)
+	}
+	if aliasRes.Config.Firecracker.ChrootBaseDir != "/canonical/chroot" {
+		t.Fatalf("expected canonical BOWL_FIRECRACKER_CHROOT_BASE_DIR, got %q", aliasRes.Config.Firecracker.ChrootBaseDir)
+	}
+	if !aliasRes.Config.Egress.Disabled {
+		t.Fatalf("expected canonical BOWL_EGRESS_DISABLED when BOWL_DISABLE_EGRESS is whitespace")
+	}
+	if aliasRes.Config.Ingress.SandboxDomain != "canonical.example.com" {
+		t.Fatalf("expected canonical BOWL_INGRESS_SANDBOX_DOMAIN, got %q", aliasRes.Config.Ingress.SandboxDomain)
+	}
+	if aliasRes.Config.Firecracker.DefaultNetRxRate.Bandwidth.Size != 9999 {
+		t.Fatalf("expected leaf rate env var to apply, got %+v", aliasRes.Config.Firecracker.DefaultNetRxRate)
+	}
+	if aliasRes.Config.Client.Host != "http://canonical:8080" {
+		t.Fatalf("expected BOWL_CLIENT_HOST, got %q", aliasRes.Config.Client.Host)
+	}
+	if aliasRes.Config.Volume.MaxCachedImages != DefaultVolumeMaxCachedImages {
+		t.Fatalf("whitespace BOWL_VOLUME_MAX_CACHED_IMAGES should fall back to default, got %d", aliasRes.Config.Volume.MaxCachedImages)
+	}
+
+	invalidEnvCases := []map[string]string{
+		{"BOWL_DISABLE_EGRESS": "notabool"},
+		{"BOWL_VOLUME_MAX_CACHED_IMAGES": "abc"},
+		{"BOWL_OBJECTSTORE_MAX_OBJECT_SIZE": "nope"},
+		{"BOWL_SERVER_SHUTDOWN_TIMEOUT": "15xx"},
+	}
+	for _, envCase := range invalidEnvCases {
+		if _, err := Load(LoadOptions{LookupEnv: mapLookup(envCase)}); err == nil {
+			t.Fatalf("expected error for invalid env %v", envCase)
+		}
+	}
+}
+
+func TestPFlagValuesAdapter(t *testing.T) {
+	fs := pflag.NewFlagSet("bowl", pflag.ContinueOnError)
+	var jsonOut, quiet bool
+	fs.BoolVar(&jsonOut, "json", false, "")
+	fs.BoolVarP(&quiet, "quiet", "q", false, "")
+	if err := fs.Parse([]string{"--json=false"}); err != nil {
+		t.Fatalf("pflag parse: %v", err)
+	}
+
+	res, err := Load(LoadOptions{
+		LookupEnv: mapLookup(map[string]string{
+			"BOWL_JSON":  "true",
+			"BOWL_QUIET": "true",
+		}),
+		FlagValues: NewPFlagValues(fs, map[string]string{
+			"json":  "client.json",
+			"quiet": "client.quiet",
+		}),
+	})
+	if err != nil {
+		t.Fatalf("Load with pflag: %v", err)
+	}
+	if res.Config.Client.JSON {
+		t.Fatalf("explicit --json=false should override BOWL_JSON=true")
+	}
+	if !res.Config.Client.Quiet {
+		t.Fatalf("unset --quiet should preserve BOWL_QUIET=true")
+	}
+}
+
+func TestVolumeBlockDirectIOPrecedence(t *testing.T) {
+	dir := t.TempDir()
+	yamlPath := writeYAML(t, dir, "bowl.yaml", "volume:\n  block_direct_io: true\n")
+
+	resYAML, err := Load(LoadOptions{
+		ConfigPath:    yamlPath,
+		ConfigPathSet: true,
+		LookupEnv:     emptyLookup,
+	})
+	if err != nil || !resYAML.Config.Volume.BlockDirectIO {
+		t.Fatalf("YAML volume.block_direct_io=true failed: cfg=%+v err=%v", resYAML.Config.Volume, err)
+	}
+
+	resEnv, err := Load(LoadOptions{
+		ConfigPath:    yamlPath,
+		ConfigPathSet: true,
+		LookupEnv:     mapLookup(map[string]string{"BOWL_VOLUME_BLOCK_DIRECT_IO": "false"}),
+	})
+	if err != nil || resEnv.Config.Volume.BlockDirectIO {
+		t.Fatalf("BOWL_VOLUME_BLOCK_DIRECT_IO=false should override YAML: cfg=%+v err=%v", resEnv.Config.Volume, err)
+	}
+
+	fs := flag.NewFlagSet("bowld", flag.ContinueOnError)
+	var directIO bool
+	fs.BoolVar(&directIO, "volume-block-direct-io", false, "")
+	if err := fs.Parse([]string{"--volume-block-direct-io"}); err != nil {
+		t.Fatalf("fs.Parse: %v", err)
+	}
+	resFlag, err := Load(LoadOptions{
+		ConfigPath:    yamlPath,
+		ConfigPathSet: true,
+		LookupEnv:     mapLookup(map[string]string{"BOWL_VOLUME_BLOCK_DIRECT_IO": "false"}),
+		FlagValues:    NewStdlibFlagValues(fs, map[string]string{"volume-block-direct-io": "volume.block_direct_io"}),
+	})
+	if err != nil || !resFlag.Config.Volume.BlockDirectIO {
+		t.Fatalf("--volume-block-direct-io should override env=false: cfg=%+v err=%v", resFlag.Config.Volume, err)
+	}
+}
+
+func TestLoggingAndObservabilityConfig(t *testing.T) {
+	def := Default()
+	if def.Logging.Level != DefaultLogLevel || def.Logging.Format != DefaultLogFormat {
+		t.Fatalf("unexpected logging defaults: %+v", def.Logging)
+	}
+	if def.Observability.AdminAddr != "" ||
+		def.Observability.SlowBlockThreshold != DefaultSlowBlockThreshold ||
+		def.Observability.FlightRecorderEnabled ||
+		def.Observability.FlightRecorderMinAge != DefaultFlightRecorderMinAge ||
+		def.Observability.FlightRecorderMaxBytes != DefaultFlightRecorderMaxBytes {
+		t.Fatalf("unexpected observability defaults: %+v", def.Observability)
+	}
+
+	dir := t.TempDir()
+	yamlPath := writeYAML(t, dir, "bowl.yaml", `
+logging:
+  level: "WARN"
+  format: "TEXT"
+observability:
+  admin_addr: "127.0.0.1:9090"
+  slow_block_threshold: "150ms"
+  flight_recorder_enabled: true
+  flight_recorder_min_age: "20s"
+  flight_recorder_max_bytes: 20971520
+`)
+
+	resYAML, err := Load(LoadOptions{
+		ConfigPath:    yamlPath,
+		ConfigPathSet: true,
+		LookupEnv:     emptyLookup,
+	})
+	if err != nil {
+		t.Fatalf("Load YAML: %v", err)
+	}
+	if resYAML.Config.Logging.Level != "warn" || resYAML.Config.Logging.Format != "text" {
+		t.Fatalf("unexpected YAML logging config: %+v", resYAML.Config.Logging)
+	}
+	if resYAML.Config.Observability.AdminAddr != "127.0.0.1:9090" ||
+		resYAML.Config.Observability.SlowBlockThreshold != 150*time.Millisecond ||
+		!resYAML.Config.Observability.FlightRecorderEnabled ||
+		resYAML.Config.Observability.FlightRecorderMinAge != 20*time.Second ||
+		resYAML.Config.Observability.FlightRecorderMaxBytes != 20971520 {
+		t.Fatalf("unexpected YAML observability config: %+v", resYAML.Config.Observability)
+	}
+
+	resEnvCanonical, err := Load(LoadOptions{
+		ConfigPath:    yamlPath,
+		ConfigPathSet: true,
+		LookupEnv: mapLookup(map[string]string{
+			"BOWL_LOGGING_LEVEL":                       "debug",
+			"BOWL_LOGGING_FORMAT":                      "json",
+			"BOWL_OBSERVABILITY_ADMIN_ADDR":            "unix:///tmp/obs-admin.sock",
+			"BOWL_OBSERVABILITY_SLOW_BLOCK_THRESHOLD":  "75ms",
+			"BOWL_OBSERVABILITY_FLIGHT_RECORDER_ENABLED": "false",
+			"BOWL_OBSERVABILITY_FLIGHT_RECORDER_MIN_AGE": "30s",
+			"BOWL_OBSERVABILITY_FLIGHT_RECORDER_MAX_BYTES": "4194304",
+		}),
+	})
+	if err != nil {
+		t.Fatalf("Load canonical env: %v", err)
+	}
+	if resEnvCanonical.Config.Logging.Level != "debug" || resEnvCanonical.Config.Logging.Format != "json" {
+		t.Fatalf("unexpected canonical env logging: %+v", resEnvCanonical.Config.Logging)
+	}
+	if resEnvCanonical.Config.Observability.AdminAddr != "unix:///tmp/obs-admin.sock" ||
+		resEnvCanonical.Config.Observability.SlowBlockThreshold != 75*time.Millisecond ||
+		resEnvCanonical.Config.Observability.FlightRecorderEnabled ||
+		resEnvCanonical.Config.Observability.FlightRecorderMinAge != 30*time.Second ||
+		resEnvCanonical.Config.Observability.FlightRecorderMaxBytes != 4194304 {
+		t.Fatalf("unexpected canonical env observability: %+v", resEnvCanonical.Config.Observability)
+	}
+
+	resEnvShort, err := Load(LoadOptions{
+		ConfigPath:    yamlPath,
+		ConfigPathSet: true,
+		LookupEnv: mapLookup(map[string]string{
+			"BOWL_LOG_LEVEL":               "error",
+			"BOWL_LOGGING_LEVEL":           "debug",
+			"BOWL_LOG_FORMAT":              "json",
+			"BOWL_LOGGING_FORMAT":          "text",
+			"BOWL_ADMIN_ADDR":              "127.0.0.1:9191",
+			"BOWL_OBSERVABILITY_ADMIN_ADDR": "127.0.0.1:9292",
+		}),
+	})
+	if err != nil {
+		t.Fatalf("Load short env aliases: %v", err)
+	}
+	if resEnvShort.Config.Logging.Level != "error" ||
+		resEnvShort.Config.Logging.Format != "json" ||
+		resEnvShort.Config.Observability.AdminAddr != "127.0.0.1:9191" {
+		t.Fatalf("expected short env aliases to take priority: log=%+v obs=%+v", resEnvShort.Config.Logging, resEnvShort.Config.Observability)
+	}
+
+	fs := flag.NewFlagSet("bowld", flag.ContinueOnError)
+	var (
+		logLevel       string
+		logFormat      string
+		adminAddr      string
+		slowBlock      time.Duration
+		frEnabled      bool
+		frMinAge       time.Duration
+		frMaxBytes     int64
+	)
+	fs.StringVar(&logLevel, "log-level", DefaultLogLevel, "")
+	fs.StringVar(&logFormat, "log-format", DefaultLogFormat, "")
+	fs.StringVar(&adminAddr, "observability-admin-addr", "", "")
+	fs.DurationVar(&slowBlock, "observability-slow-block-threshold", DefaultSlowBlockThreshold, "")
+	fs.BoolVar(&frEnabled, "observability-flight-recorder-enabled", false, "")
+	fs.DurationVar(&frMinAge, "observability-flight-recorder-min-age", DefaultFlightRecorderMinAge, "")
+	fs.Int64Var(&frMaxBytes, "observability-flight-recorder-max-bytes", DefaultFlightRecorderMaxBytes, "")
+	if err := fs.Parse([]string{
+		"--log-level", "info",
+		"--observability-admin-addr", "127.0.0.1:9999",
+		"--observability-flight-recorder-enabled=true",
+	}); err != nil {
+		t.Fatalf("fs.Parse: %v", err)
+	}
+
+	resFlag, err := Load(LoadOptions{
+		ConfigPath:    yamlPath,
+		ConfigPathSet: true,
+		LookupEnv: mapLookup(map[string]string{
+			"BOWL_LOG_LEVEL":                             "error",
+			"BOWL_LOG_FORMAT":                            "json",
+			"BOWL_ADMIN_ADDR":                            "127.0.0.1:9191",
+			"BOWL_OBSERVABILITY_FLIGHT_RECORDER_ENABLED": "false",
+		}),
+		FlagValues: NewStdlibFlagValues(fs, map[string]string{
+			"log-level":                               "logging.level",
+			"log-format":                              "logging.format",
+			"observability-admin-addr":                "observability.admin_addr",
+			"observability-slow-block-threshold":      "observability.slow_block_threshold",
+			"observability-flight-recorder-enabled":   "observability.flight_recorder_enabled",
+			"observability-flight-recorder-min-age":   "observability.flight_recorder_min_age",
+			"observability-flight-recorder-max-bytes": "observability.flight_recorder_max_bytes",
+		}),
+	})
+	if err != nil {
+		t.Fatalf("Load flag>env>yaml: %v", err)
+	}
+	if resFlag.Config.Logging.Level != "info" ||
+		resFlag.Config.Logging.Format != "json" ||
+		resFlag.Config.Observability.AdminAddr != "127.0.0.1:9999" ||
+		resFlag.Config.Observability.SlowBlockThreshold != 150*time.Millisecond ||
+		!resFlag.Config.Observability.FlightRecorderEnabled {
+		t.Fatalf("unexpected flag>env>yaml precedence: log=%+v obs=%+v", resFlag.Config.Logging, resFlag.Config.Observability)
+	}
+
+	invalidEnvCases := []map[string]string{
+		{"BOWL_OBSERVABILITY_SLOW_BLOCK_THRESHOLD": "bad"},
+		{"BOWL_OBSERVABILITY_FLIGHT_RECORDER_ENABLED": "notabool"},
+		{"BOWL_OBSERVABILITY_FLIGHT_RECORDER_MIN_AGE": "10zz"},
+		{"BOWL_OBSERVABILITY_FLIGHT_RECORDER_MAX_BYTES": "notanint"},
+	}
+	for _, envCase := range invalidEnvCases {
+		if _, err := Load(LoadOptions{LookupEnv: mapLookup(envCase)}); err == nil {
+			t.Fatalf("expected error for invalid env %v", envCase)
+		}
 	}
 }

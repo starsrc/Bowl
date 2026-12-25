@@ -1,66 +1,75 @@
 package version
 
 import (
+	"fmt"
+	"runtime"
 	"runtime/debug"
-	"strings"
 )
 
 var (
-	Version   = "0.1.0"
-	Commit    = ""
-	BuildDate = ""
+	Version = "dev"
+	Commit  = ""
+	Date    = ""
 )
 
-var readBuildInfo = debug.ReadBuildInfo
+type Info struct {
+	Version   string `json:"version"`
+	Commit    string `json:"commit,omitempty"`
+	Date      string `json:"date,omitempty"`
+	GoVersion string `json:"go_version"`
+	Platform  string `json:"platform"`
+}
 
-func resolveMetadata() (ver, commit, buildDate string) {
-	ver = strings.TrimSpace(Version)
-	if ver == "" {
-		ver = "unknown"
+func Get() Info {
+	v := Version
+	if v == "" {
+		v = "dev"
 	}
-	commit = strings.TrimSpace(Commit)
-	buildDate = strings.TrimSpace(BuildDate)
-
-	if commit == "" || buildDate == "" {
-		if info, ok := readBuildInfo(); ok && info != nil {
-			for _, setting := range info.Settings {
-				switch setting.Key {
+	c := Commit
+	d := Date
+	if info, ok := debug.ReadBuildInfo(); ok {
+		if v == "dev" && info.Main.Version != "" && info.Main.Version != "(devel)" {
+			v = info.Main.Version
+		}
+		if c == "" || d == "" {
+			for _, s := range info.Settings {
+				switch s.Key {
 				case "vcs.revision":
-					if commit == "" {
-						commit = strings.TrimSpace(setting.Value)
+					if c == "" {
+						if len(s.Value) > 12 {
+							c = s.Value[:12]
+						} else {
+							c = s.Value
+						}
 					}
 				case "vcs.time":
-					if buildDate == "" {
-						buildDate = strings.TrimSpace(setting.Value)
+					if d == "" {
+						d = s.Value
 					}
 				}
 			}
 		}
 	}
-
-	return ver, commit, buildDate
+	return Info{
+		Version:   v,
+		Commit:    c,
+		Date:      d,
+		GoVersion: runtime.Version(),
+		Platform:  runtime.GOOS + "/" + runtime.GOARCH,
+	}
 }
 
-func String() string {
-	ver, commit, buildDate := resolveMetadata()
-
-	var details []string
-	if commit != "" {
-		details = append(details, "commit "+commit)
+func String(binary string) string {
+	info := Get()
+	out := fmt.Sprintf("%s %s", binary, info.Version)
+	if info.Commit != "" {
+		out += fmt.Sprintf(" (%s", info.Commit)
+		if info.Date != "" {
+			out += ", " + info.Date
+		}
+		out += ")"
+	} else if info.Date != "" {
+		out += fmt.Sprintf(" (%s)", info.Date)
 	}
-	if buildDate != "" {
-		details = append(details, "built "+buildDate)
-	}
-	if len(details) == 0 {
-		return ver
-	}
-	return ver + " (" + strings.Join(details, ", ") + ")"
-}
-
-func Format(binary string) string {
-	name := strings.TrimSpace(binary)
-	if name == "" {
-		return String()
-	}
-	return name + " version " + String()
+	return out
 }

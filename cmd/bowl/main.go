@@ -1,11 +1,14 @@
 package main
 
 import (
+	"context"
 	"os"
-
-	"github.com/starsrc/bowl/internal/cli"
+	"os/signal"
+	"syscall"
 )
 
 func main() {
-	os.Exit(cli.Execute(os.Args[1:], os.Stdout, os.Stderr))
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	os.Exit(Run(ctx, os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
 }

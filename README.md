@@ -1,229 +1,145 @@
-<div align="center">
-  <br/>
+<p align="center">
   <a href="https://github.com/starsrc/Bowl">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="./.github/media/logo-dark.png">
-      <img src="./.github/media/logo-light.png" alt="Bowl" height="68">
+      <img src="./.github/media/logo-light.png" alt="Bowl.dev" height="68">
     </picture>
   </a>
-  <br/>
-  <br/>
-  <h3>面向云原生沙箱与开发环境的远程 POSIX 虚拟磁盘系统</h3>
-  <p>Linux FUSE 挂载 · WriterEpoch 单写者栅栏 · 盘级零拷贝 Fork / Diff / 三路 Merge</p>
-  <p>
-    <a href="LICENSE"><kbd>MIT License</kbd></a> &nbsp;·&nbsp;
-    <a href="go.mod"><kbd>Go 1.26.5</kbd></a> &nbsp;·&nbsp;
-    <a href="https://github.com/starsrc/Bowl/releases"><kbd>Pre-release（尚未发布可用版本）</kbd></a>
-  </p>
-  <p>
-    <a href="#快速开始">快速开始</a> •
-    <a href="#适用场景">适用场景</a> •
-    <a href="#系统架构">系统架构</a> •
-    <a href="#交流讨论">交流群</a> •
-    <a href="https://github.com/starsrc/Bowl/issues">提交 Issue</a>
-  </p>
-</div>
+</p>
 
----
+<p align="center">
+  <strong>Sandboxes and durable disks for AI.</strong><br/>
+  Run code on demand, keep files between calls, and share data across your stack.
+</p>
 
-> [!WARNING]
-> **项目尚未发布第一个可用版本（Pre-release / Early Development）**
->
-> Bowl 目前处于早期活跃开发阶段，**尚未发布首个可用 Release**。在正式 `v0.1.0` 发布之前，Protobuf 契约、CLI 参数、PostgreSQL 表结构及 `.pack` / Pebble 磁盘存储格式仍可能发生不兼容演进。现阶段仅建议用于本地开发、测试评估与架构研究，**请勿用于生产环境**。
+<p align="center">
+  English · <a href="./README_ZH.md">中文</a> &nbsp;|&nbsp;
+  <a href="#install">Install</a> ·
+  <a href="#the-four-primitives">Primitives</a> ·
+  <a href="#quick-start">Quick start</a> ·
+  <a href="#performance">Performance</a> ·
+  <a href="#the-programs">Programs</a> ·
+  <a href="#further-reading">Further reading</a> ·
+  <a href="#community">Community</a>
+</p>
 
-## 为什么选择 Bowl？
+## Why Bowl
 
-在 AI Agent 沙箱、CI 构建环境与多分支开发场景中，传统网络文件系统通常缺少版本分支能力，而通用对象存储又无法直接满足完整 POSIX 语义。Bowl 将**标准 Linux 文件系统挂载**与**类 Git 的盘级分支管理**结合在同一个系统中：
+AI agents, code runners, and automated workflows need isolated environments they can spin up on demand. Isolation is only half the problem, though: real work needs files that survive across calls, snapshots before trying a risky change, parallel branches for concurrent experiments, and tight control over outbound traffic and exposed services.
 
-- **完整远程 POSIX 语义**：基于 `hanwen/go-fuse/v2` 与 `/dev/fuse` 暴露标准挂载点，支持常规随机读写、硬链接与符号链接、`rename2`（`RENAME_NOREPLACE` / `RENAME_EXCHANGE`）、`fallocate`（预分配与打洞）、`xattr`、`O_TMPFILE` 以及建议锁（`flock` / `fcntl`）。
-- **零拷贝 Fork、结构化 Diff 与三路 Merge**：基于不可变提交切面与全局血缘 DAG，瞬间完成 `bowl disk fork` 写时复制派生；支持文本补丁级 `diff --patch`、冲突预检 `merge --dry-run` 与策略裁决（`fail` / `ours` / `theirs` / `--resolve`）。
-- **单写者 Epoch 栅栏与软租约**：通过 PostgreSQL 18 持久化单调递增的 `writer_epoch` 与 `MountDisk` / `RenewMount` 软租约隔离陈旧写者（防止脑裂），同时支持多节点并发只读（`--mode ro`）挂载。
-- **双层存储架构**：全局元数据与血缘树存于 PostgreSQL 18；单盘文件系统与块数据由服务端 `StoreActor` 独占串行微批处理，底层基于 Pebble KV 与 64 MiB Append-Only `.pack` 数据容器（256 KiB 逻辑分块网格 + 64 MiB 热块缓存）实现高吞吐写入与在线压缩回收。
-- **多路分片传输与全链路可观测**：客户端采用 1 条元信息连接 + 8 条数据分片连接的 ConnectRPC HTTP/2（`h2c` / HTTPS）连接池；服务端内建 Prometheus `/metrics`、OpenTelemetry Tracing（Jaeger）与客户端 `.stats` 实时虚拟文件。
+Today that usually forces an awkward trade-off. Containers share a kernel and give you thin isolation; traditional VMs are heavy and treat disks as opaque blobs you cannot branch or merge; wiring together a VM runner, network storage, egress proxy, and secret vault yourself turns into a brittle system fast.
 
-## 适用场景
+Bowl brings those pieces into one self-contained control plane and CLI. Four primitives cover the entire workflow—from pulling an image and booting a sandbox to snapshotting disks, forking branches, injecting secrets at the proxy, and exposing ports.
 
-- **AI Agent 沙箱工作区**：基于基线磁盘秒级 `fork` 独立工作区挂载进容器或沙箱，Agent 改坏直接丢弃分支盘，验证通过后 `diff --patch` 审查并 `merge` 回主盘。
-- **多分支隔离开发与测试**：在不重复拷贝数 GB 文件的前提下，为多个并行任务或测试流水线派生各自可写的 POSIX 磁盘分支。
-- **单写多读数据分发**：通过单个写入挂载生成基线或合并结果，多节点以 `--mode ro`（`epoch = 0`）只读挂载共享同一数据集。
+## The four primitives
 
-## 系统架构
+Understand these four primitives and you understand the whole system:
 
-```mermaid
-flowchart LR
-    App["用户进程 / 沙箱负载"] -->|"POSIX Syscall"| KernelFUSE["Linux VFS & /dev/fuse"]
-
-    subgraph Client["客户端 (client / bowl)"]
-        direction TB
-        FuseFS["fusefs (队列调度 · 句柄表 · 锁表 · 预读/本地磁盘暂存 · 命名空间缓存)"]
-        RPCClient["rpc.Client (ConnectRPC HTTP/2: 1 元信息连接 + 8 数据分片连接)"]
-        FuseFS --> RPCClient
-    end
-
-    KernelFUSE -->|"/dev/fuse"| FuseFS
-    CLI["bowl disk / stats CLI"] -->|"ConnectRPC :9000"| ServerRPC
-
-    subgraph Storage["存储服务端 (services/storage)"]
-        direction TB
-        ServerRPC["业务 RPC 入口 (:9000)"]
-        ServerAdmin["管理面入口 (:9090 /metrics · /healthz · /readyz · /pprof)"]
-        Control["control 控制面 (生命周期 · Lease/Epoch · Fork/Diff/Merge · GC)"]
-
-        subgraph Engine["StoreEngine (单盘 StoreActor 池)"]
-            Actor["StoreActor (单盘事务微批)"]
-            Pebble["Pebble KV (Inode · Dentry · Xattr · BlockMap)"]
-            Pack["blobStore (64 MiB .pack + 64 MiB 热块缓存)"]
-            Actor --> Pebble
-            Actor --> Pack
-        end
-
-        ServerRPC --> Control
-        Control --> Engine
-    end
-
-    RPCClient -->|"HTTP/2 (h2c / HTTPS)"| ServerRPC
-    Control -->|"pgx / sqlc (血缘 DAG & 租约)"| PG[("PostgreSQL 18")]
-    Storage -.->|"OTLP / Prometheus"| Obs["Jaeger / Prometheus / Grafana"]
-```
-
-| 分层 | 载体 | 职责边界 |
+| Primitive | What it is | What you do with it |
 | --- | --- | --- |
-| **全局控制面** | PostgreSQL 18（`services/storage/db`） | 磁盘配额、`writer_epoch`、挂载租约、`disk_lineages` 与 `disk_snapshots` DAG |
-| **单盘数据面** | `StoreActor`（Pebble KV + `.pack`） | 单盘全部 Inode、目录项、扩展属性、`256 KiB` 块映射与局部变更索引 |
-| **客户端网关** | `bowl` CLI + Linux FUSE 守护进程 | VFS 请求转化、本地句柄/锁表维护、分片 RPC 调度与挂载租约心跳续期 |
+| **Image** | A standard OCI container image, stored with layer deduplication as the read-only starting point for a sandbox root filesystem. | `bowl image pull / ls / tag / prune` |
+| **Volume** | A durable disk that outlives any sandbox, with branches, commits, tags, diffs, three-way merges, and quotas—readable and writable directly from the host. | `bowl volume create / branch / diff / merge / fs` |
+| **Sandbox** | An isolated runtime booted from a volume. Destroy and recreate it freely without losing files, snapshot changes live, or fork a child sandbox onto a new branch. | `bowl sandbox create / exec / commit / fork / rm` |
+| **Egress & Ingress** | Default-deny outbound policies with proxy-side secret injection (real credentials never enter the sandbox), plus subdomain routing to exposed ports inside the sandbox. | `bowl egress policy / secret / audit`, `bowl sandbox ingress-token` |
 
-## 快速开始
+Images set the baseline, volumes hold durable state and history, sandboxes run the work, and egress/ingress control everything crossing the boundary.
 
-### 环境要求
+## Performance
 
-| 工具 / 环境 | 用途与要求 | 备注 |
+On a self-hosted nested-KVM baseline (`vm3`, Xeon Gold 6530, `ext4` over virtio-blk, `8 vCPU / 16 GiB RAM` sandboxes, Bowl `94f41bfa`), Bowl passes `8,799 / 8,799` POSIX assertions in `pjdfstest` with zero failures and zero regressions (`248.63 s` vs. `246.14 s` on raw disk, `1.01×`). Booting `100` concurrent writable sandboxes from a `656.63 MiB` workspace (`66.32 GiB` logical) adds only `6.90 MiB` of disk delta (`72.2 KiB` per sandbox, a `99.93×` zero-copy ratio; `1.8 KiB` / `100.97×` read-only and `0.1 KiB` / `101.00×` for branches at rest), while sub-file extent replay on `50`-way committed mutations achieves `42.72×–45.10×` zero-copy efficiency (`30×–45×` smaller than whole-file CoW) and branch pruning reclaims `87.3%` of `objects/` and `84.3%` of `branch-deltas/` in `0.86 s`. With strict host `O_DIRECT` (`--volume-block-direct-io`) enabled in `fio`, peak 4K random writes reach `93.4k IOPS` (`52.3%` of raw disk) and cold 1M reads directly from committed layers hit `1,975.88 MiB/s`; in `mdtest` (`np=8`), guest ext4 reaches `5.3M–6.0M stat/s` and `9,320.6 ops/s` on durable 4 KiB sync small-file creation (`155.2%` of raw disk). Lifecycle operations scale O(1) across `50` commits of history and `200` branches (`~17–19 ms` branch create, `~22 ms` `exec true`, `211–384 ms` teardown, and `14.0×` parallel fork fan-out to `7.71 sandboxes/s` at `K=16` on nested KVM). See the full benchmark suite and report in [English](./tests/benchmark/README.md) or [中文](./tests/benchmark/README_ZH.md).
+
+## Install
+
+On a 64-bit Linux host (`x86_64` or `aarch64`), install Bowl and the `bowl` CLI with a single command:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/starsrc/Bowl/main/install.sh | bash
+```
+
+What [`install.sh`](./install.sh) does:
+
+- **Checks hardware & OS compatibility first** — verifies Linux (`>= 4.14`), CPU architecture (`x86_64` / `aarch64`), KVM (`/dev/kvm`), TUN/TAP (`/dev/net/tun`), and eBPF support, failing fast with actionable diagnostics before making any changes.
+- **Auto-installs missing dependencies** — uses `apt-get`, `dnf`, or `yum` and official releases to install missing packages (`openssl`, etc.), Firecracker `v1.11.0` + Jailer, a guest `vmlinux` kernel, and local PostgreSQL (skipped if `BOWL_DATABASE_URL` is set).
+- **Installs Bowl and the `bowl` CLI** — downloads SHA256-verified prebuilt `bowld`, `bowl`, and `bowl-agent` release binaries into `/usr/local/bin` (falling back to building from source when `BOWL_FROM_SOURCE=1`, `BOWL_SRC_DIR`, or `BOWL_REF` is set), places the guest kernel at `/var/lib/bowl/vmlinux`, prepares `/var/lib/bowl/data`, and writes `/etc/bowl/bowl.yaml` (preserving any existing config).
+
+Pass `--check-only` (`... | bash -s -- --check-only`) to run compatibility checks without installing, or set `BOWL_DATABASE_URL` to use an existing PostgreSQL instance (see [`install.sh`](./install.sh) for all environment overrides).
+
+### Build from source (or mock mode on macOS)
+
+If you prefer building from a local checkout—or want to develop against `--driver mock` on macOS or hosts without KVM:
+
+```bash
+go build -o ./bin/bowld ./cmd/bowld
+go build -o ./bin/bowl ./cmd/bowl
+export BOWL_DATABASE_URL="postgres://bowl:bowl@127.0.0.1:5432/bowl?sslmode=disable"
+export BOWL_EGRESS_MASTER_KEY="$(openssl rand -hex 32)"
+./bin/bowld --data-dir ./data --driver mock
+```
+
+## Quick start
+
+After running the installer, start the daemon (`bowld` automatically loads `/etc/bowl/bowl.yaml`; see [bowl.example.yaml](./bowl.example.yaml) for the full unified configuration):
+
+```bash
+sudo bowld
+```
+
+In another terminal, verify the daemon is healthy and pull a base image (run `bowl` with `sudo` or as the same user running `bowld`, since `/tmp/bowl/bowld.sock` is `0600`):
+
+```bash
+sudo bowl health
+sudo bowl image pull alpine:latest
+```
+
+Create a durable volume from the image, boot a sandbox, and run a command inside it:
+
+```bash
+sudo bowl sandbox create --id demo --image alpine:latest
+sudo bowl sandbox exec demo -- uname -a
+```
+
+Snapshot the running sandbox into an immutable commit, then fork a parallel sandbox onto a new branch `exp` without interrupting `demo`:
+
+```bash
+sudo bowl sandbox commit demo -m "initial change"
+sudo bowl sandbox fork demo --branch exp --id demo-exp
+```
+
+Inspect or edit files on a volume directly from the host without entering a sandbox:
+
+```bash
+sudo bowl volume ls
+sudo bowl volume fs ls <vol-id> /etc --ref main
+```
+
+Clean up when finished. Removing a sandbox does not auto-commit unsaved writes—run `sandbox commit` first if you want to keep them:
+
+```bash
+sudo bowl sandbox rm demo-exp
+sudo bowl sandbox rm demo
+```
+
+## The programs
+
+| Program | Where it runs | Directory |
 | --- | --- | --- |
-| **Go `1.26.5`** | 编译各模块与运行测试 | 仓库强制 `GOWORK=off`（由 `Taskfile.yml` 注入） |
-| **Task (`go-task`)** | 统一任务编排 | 执行构建、容器栈与测试任务 |
-| **Docker & Docker Compose v2** | 启动服务端与依赖栈 | PostgreSQL 18、Goose 迁移、Storage、Jaeger |
-| **Linux `/dev/fuse` + `fusermount3`** | 运行 `bowl mount` / `umount` | macOS 可编译 CLI 及运行容器化 Linux 测试，挂载需在 Linux 环境执行 |
+| `bowld` | Host daemon (control API, sandbox runtime, egress/ingress proxies) | `cmd/bowld` |
+| `bowl` | Host CLI (shares `bowl.yaml` with `bowld`) | `cmd/bowl` |
+| `bowl-agent` | Inside each sandbox guest (command execution, live snapshot coordination, ingress bridge) | `cmd/bowl-agent` |
 
-### 1. 启动服务端并编译客户端
+Building from source requires Go `1.26.5` (build the guest agent for Linux rootfs images with `CGO_ENABLED=0 GOOS=linux go build -o ./bin/bowl-agent ./cmd/bowl-agent`). `bowld` uses **PostgreSQL** for metadata (migrations run automatically on startup) and a local `--data-dir` directory for object and block data; SQLite and S3 backends are not built in. Real sandboxes and outbound isolation require **Linux** with KVM (`/dev/kvm`), Firecracker (optional Jailer), and a guest `vmlinux` kernel. On non-Linux hosts, `--driver auto` falls back to `mock` for development, and `bowl volume fs` provides cross-platform file access. The `/v1/` API defaults to a local Unix socket (`/tmp/bowl/bowld.sock`) with no built-in authentication—keep any TCP listener behind a private network or auth proxy. Ingress routes live in memory (restarting `bowld` stops running sandboxes and clears routes), and OCI pulls currently support anonymous registries only.
 
-```bash
-# 构建服务端镜像并启动 dev 环境（PostgreSQL 18 + Migration + Storage + Jaeger）
-task build
-task run
+## Further reading
 
-# 检查服务端就绪状态（业务入口 :9000，管理面 :9090，Jaeger UI :9686）
-curl -fsS http://127.0.0.1:9090/readyz
+- [openapi.yaml](./openapi.yaml) — OpenAPI 3.1 specification for the `/v1/` control plane HTTP API
+- [bowl.example.yaml](./bowl.example.yaml) — Full unified configuration template for `bowld` and `bowl`
+- [Architecture/README.md](./Architecture/README.md) — Internal module dependency graph and boundaries
+- [tests/benchmark/README.md](./tests/benchmark/README.md) — Reproducible benchmark suite and full report ([中文版](./tests/benchmark/README_ZH.md))
 
-# 编译 bowl 客户端二进制（Linux FUSE 挂载需使用 Linux 二进制）
-CGO_ENABLED=0 GOOS=linux GOWORK=off go -C client build -o ../bin/bowl ./cmd/bowl
-```
+## Community
 
-### 2. 创建、挂载、Fork、Diff 与 Merge 闭环体验
+Join the [Telegram group](https://t.me/ai_infra_bowl) to discuss design and usage, or open an issue on [GitHub Issues](https://github.com/starsrc/Bowl/issues).
 
-以下步骤在具备 `/dev/fuse` 的 Linux 宿主机或特权容器中执行：
+## License
 
-```bash
-# 1. 创建 1 GiB 基础虚拟磁盘
-MAIN_DISK=$(./bin/bowl disk create --name app-main --size 1G -q)
-
-# 2. 挂载主盘并写入基线文件，随后卸载以落盘提交
-mkdir -p /mnt/bowl-main /mnt/bowl-feat
-./bin/bowl mount "$MAIN_DISK" /mnt/bowl-main
-echo "v1=baseline" > /mnt/bowl-main/config.env
-sync
-./bin/bowl umount /mnt/bowl-main
-
-# 3. 零拷贝 Fork 出独立分支盘并修改
-FEAT_DISK=$(./bin/bowl disk fork "$MAIN_DISK" --name app-feat -q)
-./bin/bowl mount "$FEAT_DISK" /mnt/bowl-feat
-echo "v2=feature-enabled" > /mnt/bowl-feat/config.env
-echo "feature doc" > /mnt/bowl-feat/NOTES.md
-sync
-./bin/bowl umount /mnt/bowl-feat
-
-# 4. 结构化 Diff 对比与三路 Merge 预演/提交
-./bin/bowl disk diff "$FEAT_DISK" --target "$MAIN_DISK" --patch
-./bin/bowl disk merge "$FEAT_DISK" --into "$MAIN_DISK" --dry-run
-./bin/bowl disk merge "$FEAT_DISK" --into "$MAIN_DISK"
-
-# 5. 验证结果并清理
-./bin/bowl mount "$MAIN_DISK" /mnt/bowl-main --mode ro
-cat /mnt/bowl-main/config.env
-./bin/bowl umount /mnt/bowl-main
-./bin/bowl disk delete "$FEAT_DISK" -y
-./bin/bowl disk delete "$MAIN_DISK" -y
-```
-
-停止本地容器栈：
-
-```bash
-task down
-```
-
-## 当前边界与非目标
-
-为了保持系统模型简洁并避免误用，以下边界已在设计与源码层面明确界定：
-
-- **单写者约束**：同一磁盘同一时刻只允许一个读写挂载（后发起的读写挂载会递增 `writer_epoch` 并隔离旧写者）；多节点共享请使用 `--mode ro` 只读挂载或 `fork` 派生分支。
-- **本地进程内句柄与锁**：打开句柄表、`flock` / `fcntl` 建议锁与未具名 `O_TMPFILE` 句柄状态维护在单个客户端实例本地（写暂存分片与匿名临时文件存放在 `--stage-dir` 宿主机磁盘），不跨主机同步。
-- **单节点数据面**：单盘的 `StoreActor`、Pebble 实例与 `.pack` 文件驻留在单个 `storage-service` 节点上，暂不支持跨节点分片与自动副本。
-- **FUSE 依赖 Linux 内核**：`bowl mount` / `umount` 需要 `/dev/fuse` 与 `fusermount3`；不支持 `RENAME_WHITEOUT`。
-- **暂未内置鉴权**：客户端与服务端均未内置鉴权机制，当前需依赖内网隔离或前端反代控制访问。
-
-## 项目结构与开发测试
-
-仓库采用 `GOWORK=off` 多模块结构，通过 `replace` 引用根模块契约：
-
-| 路径 | 说明 |
-| --- | --- |
-| `proto/` · `gen/` | Protobuf / Buf 接口定义（`storage/v1/storage.proto`）与生成代码 |
-| `pkg/` | 跨模块共享的 `rpccodec` 错误映射与 `validator` 校验器 |
-| `services/storage/` | 存储服务端（`control` 控制面、`store` 存储引擎、`db` Goose 迁移与 sqlc 查询） |
-| `client/` | `bowl` CLI 与 Linux FUSE 客户端 |
-| `deploy/` | `dev` / `prod` Docker Compose（`prod` 额外集成 Prometheus / Loki / Alloy / Grafana） |
-| `test/` | 跨服务 E2E 测试（`test/e2e/`、Linux FUSE 黑盒 E2E `test/e2e/fuse/`）与基准套件（`test/benchmark/`） |
-
-常用开发与测试命令（全部由 `Taskfile.yml` 管理）：
-
-```bash
-task hooks:install    # 安装 .githooks/pre-commit（按变更模块自动执行 buf lint/format 与 golangci-lint fmt/run）
-task test             # 运行根模块与 services/storage 单元测试
-task test:client      # 在 Linux Docker 容器内编译并运行 client 单元测试（macOS 可用）
-task test:client:e2e  # 拉起 storage-service 并在带 /dev/fuse 的容器内运行 FUSE 黑盒 E2E 测试
-task test:e2e         # 运行跨服务控制面/RPC E2E 测试
-task fmt              # 就地格式化 Protobuf 与 Go 文件（buf format -w 与 golangci-lint fmt）
-task lint             # 全模块执行 buf lint/format、Go 无注释检查与 golangci-lint fmt/run
-```
-
-## 参与贡献
-
-欢迎通过 Issue 反馈问题与建议，或通过 Pull Request 参与贡献：
-
-1. Fork 本仓库并基于 `main` 创建特性分支。
-2. 请先阅读 [开发与测试规范](AGENTS.md)，修改 `.proto` 或数据库定义后务必执行对应生成命令（禁止手改 `gen/` 与 sqlc 生成文件）。
-3. 提交前确保通过 `task test`、`task test:client` 与 `task lint`。
-4. 向 `main` 发起 Pull Request。
-
-## 交流讨论
-
-欢迎加入社区群聊讨论架构设计、使用问题与需求建议：
-
-<table>
-  <tr>
-    <td align="center" width="50%">
-      <strong>微信交流群（到碗里来）</strong><br/><br/>
-      <img src="./.github/media/wechat-group.jpg" alt="微信交流群：到碗里来" height="280"><br/>
-      <sub>微信扫码入群（群二维码 7 天内有效）</sub>
-    </td>
-    <td align="center" width="50%">
-      <strong>Telegram 群组</strong><br/><br/>
-      <a href="https://t.me/ai_infra_bowl">
-        <img src="./.github/media/telegram-group.png" alt="Telegram: t.me/ai_infra_bowl" height="280">
-      </a><br/>
-      <sub>扫码或点击加入：<a href="https://t.me/ai_infra_bowl">t.me/ai_infra_bowl</a></sub>
-    </td>
-  </tr>
-</table>
-
-## 开源协议
-
-本项目基于 [MIT License](LICENSE) 开源。
+Bowl is open source under the [MIT License](./LICENSE).

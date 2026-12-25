@@ -1,0 +1,91 @@
+package main
+
+import (
+	"fmt"
+	"strconv"
+
+	"github.com/spf13/cobra"
+
+	"github.com/starsrc/bowl/internal/control/client"
+	"github.com/starsrc/bowl/internal/version"
+)
+
+func (a *app) newVersionCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "version",
+		Short: "Show bowl CLI version",
+		Args:  cobra.NoArgs,
+		RunE: func(_ *cobra.Command, _ []string) error {
+			info := version.Get()
+			if a.jsonOut {
+				return writeJSON(a.deps.Stdout, info)
+			}
+			if a.quiet {
+				return writeQuiet(a.deps.Stdout, info.Version)
+			}
+			rows := [][2]string{
+				{"VERSION", dash(info.Version)},
+				{"COMMIT", dash(info.Commit)},
+				{"DATE", dash(info.Date)},
+				{"GO_VERSION", dash(info.GoVersion)},
+				{"PLATFORM", dash(info.Platform)},
+			}
+			return writeKV(a.deps.Stdout, rows)
+		},
+	}
+}
+
+func (a *app) newHealthCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "health",
+		Short: "Check control plane health",
+		Args:  cobra.NoArgs,
+		RunE: a.run(func(cmd *cobra.Command, _ []string, c *client.Client) error {
+			resp, err := c.Health(cmd.Context())
+			if err != nil {
+				return err
+			}
+			if a.jsonOut {
+				return writeJSON(a.deps.Stdout, resp)
+			}
+			if a.quiet {
+				return writeQuiet(a.deps.Stdout, resp.Status)
+			}
+			rows := [][2]string{
+				{"STATUS", dash(resp.Status)},
+			}
+			if resp.Version != "" {
+				rows = append(rows, [2]string{"VERSION", resp.Version})
+			}
+			rows = append(rows,
+				[2]string{"DRIVER", dash(resp.Driver)},
+				[2]string{"DATABASE", dash(resp.Database)},
+				[2]string{"EGRESS", strconv.FormatBool(resp.EgressEnabled)},
+				[2]string{"INGRESS", strconv.FormatBool(resp.IngressEnabled)},
+				[2]string{"SANDBOX_DOMAIN", dash(resp.SandboxDomain)},
+			)
+			if resp.DBPool != nil {
+				rows = append(rows, [2]string{
+					"DB_POOL",
+					fmt.Sprintf("acquired=%d idle=%d total=%d max=%d empty_acquire=%d",
+						resp.DBPool.AcquiredConns,
+						resp.DBPool.IdleConns,
+						resp.DBPool.TotalConns,
+						resp.DBPool.MaxConns,
+						resp.DBPool.EmptyAcquire,
+					),
+				})
+			}
+			if resp.ActiveSandboxes > 0 {
+				rows = append(rows, [2]string{"ACTIVE_SANDBOXES", strconv.Itoa(resp.ActiveSandboxes)})
+			}
+			if resp.ImageCacheTotal > 0 || resp.ImageCacheIdle > 0 {
+				rows = append(rows, [2]string{
+					"IMAGE_CACHE",
+					fmt.Sprintf("total=%d idle=%d", resp.ImageCacheTotal, resp.ImageCacheIdle),
+				})
+			}
+			return writeKV(a.deps.Stdout, rows)
+		}),
+	}
+}

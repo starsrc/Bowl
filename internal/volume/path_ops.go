@@ -1,0 +1,317 @@
+package volume
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"strings"
+
+	"github.com/starsrc/bowl/internal/layer"
+)
+
+const (
+	defaultFileMode uint32 = 0o644
+	defaultDirMode  uint32 = 0o755
+)
+
+func (s *pgStore) StatPath(ctx context.Context, volID VolumeID, ref, p string) (layer.Attr, error) {
+	if ctx == nil {
+		return layer.Attr{}, ErrNilContext
+	}
+	if err := ValidateVolumeID(volID); err != nil {
+		return layer.Attr{}, err
+	}
+	if err := validateRefInput(ref); err != nil {
+		return layer.Attr{}, err
+	}
+	cleanPath, err := NormalizePath(p)
+	if err != nil {
+		return layer.Attr{}, err
+	}
+	if err := ctx.Err(); err != nil {
+		return layer.Attr{}, err
+	}
+
+	layerID, err := s.resolveReadableLayer(ctx, volID, ref)
+	if err != nil {
+		return layer.Attr{}, err
+	}
+	attr, err := s.layers.ResolvePath(ctx, layerID, cleanPath, false)
+	if err != nil {
+		return layer.Attr{}, mapLayerErr(err)
+	}
+	return attr, nil
+}
+
+func (s *pgStore) ReadDir(ctx context.Context, volID VolumeID, ref, p string) ([]layer.DirEntry, error) {
+	if ctx == nil {
+		return nil, ErrNilContext
+	}
+	if err := ValidateVolumeID(volID); err != nil {
+		return nil, err
+	}
+	if err := validateRefInput(ref); err != nil {
+		return nil, err
+	}
+	cleanPath, err := NormalizePath(p)
+	if err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	layerID, err := s.resolveReadableLayer(ctx, volID, ref)
+	if err != nil {
+		return nil, err
+	}
+	attr, err := s.layers.ResolvePath(ctx, layerID, cleanPath, true)
+	if err != nil {
+		return nil, mapLayerErr(err)
+	}
+	if attr.Kind != layer.KindDir {
+		return nil, fmt.Errorf("%w: %w", ErrInvalidInput, layer.ErrNotDir)
+	}
+	entries, err := s.layers.ReadDir(ctx, layerID, attr.Ino)
+	if err != nil {
+		return nil, mapLayerErr(err)
+	}
+	return entries, nil
+}
+
+func (s *pgStore) ReadFile(ctx context.Context, volID VolumeID, ref, p string) ([]byte, error) {
+	if ctx == nil {
+		return nil, ErrNilContext
+	}
+	if err := ValidateVolumeID(volID); err != nil {
+		return nil, err
+	}
+	if err := validateRefInput(ref); err != nil {
+		return nil, err
+	}
+	cleanPath, err := NormalizePath(p)
+	if err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	layerID, err := s.resolveReadableLayer(ctx, volID, ref)
+	if err != nil {
+		return nil, err
+	}
+	attr, err := s.layers.ResolvePath(ctx, layerID, cleanPath, true)
+	if err != nil {
+		return nil, mapLayerErr(err)
+	}
+	if attr.Kind == layer.KindDir {
+		return nil, fmt.Errorf("%w: %w", ErrInvalidInput, layer.ErrIsDir)
+	}
+	if attr.Kind != layer.KindRegular {
+		return nil, fmt.Errorf("%w: %w", ErrInvalidInput, layer.ErrNotRegular)
+	}
+	if attr.Size == 0 {
+		return []byte{}, nil
+	}
+
+	buf := make([]byte, attr.Size)
+	var off int64
+	for off < attr.Size {
+		n, err := s.layers.ReadAt(ctx, layerID, attr.Ino, buf[off:], off)
+		off += int64(n)
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			return nil, mapLayerErr(err)
+		}
+		if n == 0 {
+			break
+		}
+	}
+	return buf[:off], nil
+}
+
+func (s *pgStore) WriteFile(ctx context.Context, volID VolumeID, branch, p string, data []byte, opts WritePathOptions) (Commit, error) {
+	if ctx == nil {
+		return Commit{}, ErrNilContext
+	}
+	if err := ValidateVolumeID(volID); err != nil {
+		return Commit{}, err
+	}
+	if err := ValidateRefName(branch); err != nil {
+		return Commit{}, err
+	}
+	cleanPath, err := NormalizePath(p)
+	if err != nil {
+		return Commit{}, err
+	}
+	if cleanPath == "/" {
+		return Commit{}, fmt.Errorf("%w: cannot write file at root path \"/\"", ErrInvalidInput)
+	}
+	mode := opts.Mode
+	if mode == 0 {
+		mode = defaultFileMode
+	}
+	if mode > 0o7777 {
+		return Commit{}, fmt.Errorf("%w: mode 0%o exceeds 07777", ErrInvalidInput, mode)
+	}
+	if err := ctx.Err(); err != nil {
+		return Commit{}, err
+	}
+
+	vol, headCommit, err := s.loadBranchHead(ctx, volID, branch)
+	if err != nil {
+		return Commit{}, err
+	}
+
+	upper, err := s.openTempUpperFromCommit(ctx, vol, headCommit)
+	if err != nil {
+		return Commit{}, err
+	}
+	defer func() {
+		if closeErr := upper.Close(context.Background()); closeErr != nil {
+			s.reclaimLayerBestEffort(upper.LayerID())
+		}
+	}()
+
+	parentIno, fileName, err := ensureParentDirs(ctx, upper, cleanPath)
+	if err != nil {
+		return Commit{}, err
+	}
+
+	attr, err := upper.Lookup(ctx, parentIno, fileName)
+	if errors.Is(err, layer.ErrNotFound) {
+		attr, err = upper.CreateFile(ctx, parentIno, fileName, layer.CreateMeta{Mode: mode})
+		if err != nil {
+			return Commit{}, mapLayerErr(err)
+		}
+	} else if err != nil {
+		return Commit{}, mapLayerErr(err)
+	} else {
+		if attr.Kind == layer.KindDir {
+			return Commit{}, fmt.Errorf("%w: %w", ErrInvalidInput, layer.ErrIsDir)
+		}
+		if attr.Kind != layer.KindRegular {
+			return Commit{}, fmt.Errorf("%w: %w", ErrInvalidInput, layer.ErrNotRegular)
+		}
+		if opts.Mode != 0 && attr.Mode != mode {
+			m := mode
+			if _, err := upper.SetAttr(ctx, attr.Ino, layer.SetAttrInput{Mode: &m}); err != nil {
+				return Commit{}, mapLayerErr(err)
+			}
+		}
+	}
+
+	if _, err := upper.WriteFile(ctx, attr.Ino, bytes.NewReader(data)); err != nil {
+		return Commit{}, mapLayerErr(err)
+	}
+
+	return s.commitTempLayer(ctx, volID, branch, upper, headCommit.ID, "", "", opts.Message, opts.Author)
+}
+
+func (s *pgStore) DeletePath(ctx context.Context, volID VolumeID, branch, p string, opts DeletePathOptions) (Commit, error) {
+	if ctx == nil {
+		return Commit{}, ErrNilContext
+	}
+	if err := ValidateVolumeID(volID); err != nil {
+		return Commit{}, err
+	}
+	if err := ValidateRefName(branch); err != nil {
+		return Commit{}, err
+	}
+	cleanPath, err := NormalizePath(p)
+	if err != nil {
+		return Commit{}, err
+	}
+	if cleanPath == "/" {
+		return Commit{}, fmt.Errorf("%w: cannot delete root path \"/\"", ErrInvalidInput)
+	}
+	if err := ctx.Err(); err != nil {
+		return Commit{}, err
+	}
+
+	vol, headCommit, err := s.loadBranchHead(ctx, volID, branch)
+	if err != nil {
+		return Commit{}, err
+	}
+
+	upper, err := s.openTempUpperFromCommit(ctx, vol, headCommit)
+	if err != nil {
+		return Commit{}, err
+	}
+	defer func() {
+		if closeErr := upper.Close(context.Background()); closeErr != nil {
+			s.reclaimLayerBestEffort(upper.LayerID())
+		}
+	}()
+
+	parts := strings.Split(cleanPath[1:], "/")
+	parentIno := layer.RootIno
+	for _, dirName := range parts[:len(parts)-1] {
+		attr, err := upper.Lookup(ctx, parentIno, dirName)
+		if err != nil {
+			return Commit{}, mapLayerErr(err)
+		}
+		if attr.Kind != layer.KindDir {
+			return Commit{}, fmt.Errorf("%w: %w", ErrInvalidInput, layer.ErrNotDir)
+		}
+		parentIno = attr.Ino
+	}
+
+	targetName := parts[len(parts)-1]
+	targetAttr, err := upper.Lookup(ctx, parentIno, targetName)
+	if err != nil {
+		return Commit{}, mapLayerErr(err)
+	}
+
+	if err := removeEntryRecursive(ctx, upper, parentIno, targetName, targetAttr); err != nil {
+		return Commit{}, err
+	}
+
+	return s.commitTempLayer(ctx, volID, branch, upper, headCommit.ID, "", "", opts.Message, opts.Author)
+}
+
+func ensureParentDirs(ctx context.Context, u *upper, cleanPath string) (layer.Ino, string, error) {
+	parts := strings.Split(cleanPath[1:], "/")
+	curIno := layer.RootIno
+	for _, dirName := range parts[:len(parts)-1] {
+		attr, err := u.Lookup(ctx, curIno, dirName)
+		if err == nil {
+			if attr.Kind != layer.KindDir {
+				return 0, "", fmt.Errorf("%w: %w", ErrInvalidInput, layer.ErrNotDir)
+			}
+			curIno = attr.Ino
+			continue
+		}
+		if !errors.Is(err, layer.ErrNotFound) {
+			return 0, "", mapLayerErr(err)
+		}
+		attr, err = u.Mkdir(ctx, curIno, dirName, layer.CreateMeta{Mode: defaultDirMode})
+		if err != nil {
+			return 0, "", mapLayerErr(err)
+		}
+		curIno = attr.Ino
+	}
+	return curIno, parts[len(parts)-1], nil
+}
+
+func removeEntryRecursive(ctx context.Context, u *upper, parentIno layer.Ino, name string, attr layer.Attr) error {
+	if attr.Kind != layer.KindDir {
+		return mapLayerErr(u.Unlink(ctx, parentIno, name))
+	}
+	entries, err := u.ReadDir(ctx, attr.Ino)
+	if err != nil {
+		return mapLayerErr(err)
+	}
+	for _, entry := range entries {
+		childAttr := layer.Attr{Ino: entry.Ino, Kind: entry.Kind}
+		if err := removeEntryRecursive(ctx, u, attr.Ino, entry.Name, childAttr); err != nil {
+			return err
+		}
+	}
+	return mapLayerErr(u.Rmdir(ctx, parentIno, name))
+}

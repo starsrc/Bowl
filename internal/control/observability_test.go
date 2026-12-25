@@ -1,0 +1,315 @@
+package control
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/starsrc/bowl/internal/control/api"
+	"github.com/starsrc/bowl/internal/layer"
+	"github.com/starsrc/bowl/internal/objectstore"
+	"github.com/starsrc/bowl/internal/objectstore/pgtest"
+	"github.com/starsrc/bowl/internal/obs"
+	"github.com/starsrc/bowl/internal/volume"
+	"github.com/starsrc/bowl/internal/volume/ext4blk"
+)
+
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+func (b *syncBuffer) Reset() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.buf.Reset()
+}
+
+func parseJSONLogLines(t *testing.T, raw string) []map[string]any {
+	t.Helper()
+	var out []map[string]any
+	for _, line := range strings.Split(strings.TrimSpace(raw), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		var entry map[string]any
+		if err := json.Unmarshal([]byte(line), &entry); err != nil {
+			t.Fatalf("invalid json log line %q: %v", line, err)
+		}
+		out = append(out, entry)
+	}
+	return out
+}
+
+type obsVolumeStore struct {
+	*mockVolumeStore
+	cacheTotal int
+	cacheIdle  int
+}
+
+func (s *obsVolumeStore) ImageCacheStats() (int, int) {
+	return s.cacheTotal, s.cacheIdle
+}
+
+func (s *obsVolumeStore) Ext4BlkStats() ext4blk.IOStatsSnapshot {
+	return ext4blk.IOStatsSnapshot{}
+}
+
+func TestHTTPObservabilityControlWideEventsAndErrors(t *testing.T) {
+	var logBuf syncBuffer
+	logger, err := obs.NewLogger(&logBuf, "info", "json")
+	if err != nil {
+		t.Fatalf("obs.NewLogger: %v", err)
+	}
+	vols := newMockVolumeStore()
+	svc, err := New(Options{
+		Volumes: vols,
+		Logger:  logger,
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	handler := NewHTTPHandler(svc)
+
+	const wantTraceID = "4bf92f3577b34da6a3ce929d0e0e4736"
+	req := httptest.NewRequest(http.MethodGet, "/v1/health", nil)
+	req.Header.Set(obs.HeaderTraceparent, "00-"+wantTraceID+"-00f067aa0ba902b7-01")
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("health status = %d, want 200", rec.Code)
+	}
+	gotTP := rec.Header().Get(obs.HeaderTraceparent)
+	parsedTraceID, ok := obs.ParseTraceparent(gotTP)
+	if !ok || parsedTraceID != wantTraceID {
+		t.Fatalf("response traceparent = %q (parsed=%q, ok=%v), want trace_id %q", gotTP, parsedTraceID, ok, wantTraceID)
+	}
+	if gotReqID := rec.Header().Get(obs.HeaderRequestID); gotReqID != wantTraceID {
+		t.Fatalf("response X-Request-ID = %q, want %q", gotReqID, wantTraceID)
+	}
+
+	entries := parseJSONLogLines(t, logBuf.String())
+	if len(entries) != 1 {
+		t.Fatalf("expected 1 log entry, got %d: %s", len(entries), logBuf.String())
+	}
+	ev := entries[0]
+	if ev["event"] != "http.request" {
+		t.Fatalf("event = %v, want http.request", ev["event"])
+	}
+	if ev["level"] != "INFO" {
+		t.Fatalf("level = %v, want INFO", ev["level"])
+	}
+	if ev["trace_id"] != wantTraceID {
+		t.Fatalf("trace_id = %v, want %s", ev["trace_id"], wantTraceID)
+	}
+	if ev["route"] != "GET /v1/health" {
+		t.Fatalf("route = %v, want GET /v1/health", ev["route"])
+	}
+	if ev["error_class"] != "ok" {
+		t.Fatalf("error_class = %v, want ok", ev["error_class"])
+	}
+
+	logBuf.Reset()
+	req404 := httptest.NewRequest(http.MethodGet, "/v1/volumes/missing-vol", nil)
+	rec404 := httptest.NewRecorder()
+	handler.ServeHTTP(rec404, req404)
+	if rec404.Code != http.StatusNotFound {
+		t.Fatalf("404 status = %d, want 404", rec404.Code)
+	}
+	entries = parseJSONLogLines(t, logBuf.String())
+	if len(entries) != 1 {
+		t.Fatalf("expected 1 log entry for 404, got %d", len(entries))
+	}
+	if entries[0]["level"] != "INFO" || entries[0]["error_class"] != "client_err" || entries[0]["error_code"] != api.CodeNotFound {
+		t.Fatalf("unexpected 404 log entry: %+v", entries[0])
+	}
+	if _, hasErr := entries[0]["error"]; hasErr {
+		t.Fatalf("4xx log should not include internal error field: %+v", entries[0])
+	}
+
+	logBuf.Reset()
+	vols.forceErr = errors.New("boom backend failure")
+	req500 := httptest.NewRequest(http.MethodPost, "/v1/volumes", strings.NewReader(`{"name":"v1"}`))
+	rec500 := httptest.NewRecorder()
+	handler.ServeHTTP(rec500, req500)
+	if rec500.Code != http.StatusInternalServerError {
+		t.Fatalf("500 status = %d, want 500", rec500.Code)
+	}
+	entries = parseJSONLogLines(t, logBuf.String())
+	if len(entries) != 1 {
+		t.Fatalf("expected 1 log entry for 500, got %d", len(entries))
+	}
+	if entries[0]["level"] != "ERROR" {
+		t.Fatalf("500 level = %v, want ERROR", entries[0]["level"])
+	}
+	if entries[0]["error_class"] != "server_fault" {
+		t.Fatalf("500 error_class = %v, want server_fault", entries[0]["error_class"])
+	}
+	if entries[0]["error_code"] != api.CodeInternal {
+		t.Fatalf("500 error_code = %v, want %s", entries[0]["error_code"], api.CodeInternal)
+	}
+	errStr, _ := entries[0]["error"].(string)
+	if !strings.Contains(errStr, "boom backend failure") {
+		t.Fatalf("500 error = %q, want to contain boom backend failure", errStr)
+	}
+
+	tw := obs.NewTextWriter()
+	svc.WriteMetrics(tw)
+	metricsText := string(tw.Bytes())
+	if !strings.Contains(metricsText, `bowl_http_requests_total{route="GET /v1/health",status_class="2xx"} 1`) {
+		t.Fatalf("missing 2xx counter in metrics:\n%s", metricsText)
+	}
+	if !strings.Contains(metricsText, `bowl_http_requests_total{route="GET /v1/volumes/{id}",status_class="4xx"} 1`) {
+		t.Fatalf("missing 4xx counter in metrics:\n%s", metricsText)
+	}
+	if !strings.Contains(metricsText, `bowl_http_requests_total{route="POST /v1/volumes",status_class="5xx"} 1`) {
+		t.Fatalf("missing 5xx counter in metrics:\n%s", metricsText)
+	}
+	if !strings.Contains(metricsText, `bowl_http_request_duration_seconds_count{route="GET /v1/health"} 1`) {
+		t.Fatalf("missing success duration histogram in metrics:\n%s", metricsText)
+	}
+	if strings.Contains(metricsText, `bowl_http_request_duration_seconds_count{route="POST /v1/volumes"}`) {
+		t.Fatalf("5xx error must not pollute duration histogram:\n%s", metricsText)
+	}
+	if strings.Contains(metricsText, `bowl_http_request_duration_seconds_count{route="GET /v1/volumes/{id}"}`) {
+		t.Fatalf("4xx error must not pollute duration histogram:\n%s", metricsText)
+	}
+}
+
+func TestHealthEnrichedAndBackwardCompatible(t *testing.T) {
+	baseSvc, err := New(Options{DriverName: "mock"})
+	if err != nil {
+		t.Fatalf("New base: %v", err)
+	}
+	baseResp, err := baseSvc.Health(context.Background())
+	if err != nil {
+		t.Fatalf("base Health: %v", err)
+	}
+	raw, err := json.Marshal(baseResp)
+	if err != nil {
+		t.Fatalf("marshal base Health: %v", err)
+	}
+	var baseMap map[string]any
+	if err := json.Unmarshal(raw, &baseMap); err != nil {
+		t.Fatalf("unmarshal base Health: %v", err)
+	}
+	for _, omitted := range []string{"db_pool", "active_sandboxes", "image_cache_total", "image_cache_idle"} {
+		if _, exists := baseMap[omitted]; exists {
+			t.Fatalf("field %q should be omitted when zero/empty, got %s", omitted, string(raw))
+		}
+	}
+
+	vols := &obsVolumeStore{
+		mockVolumeStore: newMockVolumeStore(),
+		cacheTotal:      5,
+		cacheIdle:       3,
+	}
+	enrichedSvc, err := New(Options{
+		DriverName: "mock",
+		Volumes:    vols,
+	})
+	if err != nil {
+		t.Fatalf("New enriched: %v", err)
+	}
+	got, err := enrichedSvc.Health(context.Background())
+	if err != nil {
+		t.Fatalf("enriched Health: %v", err)
+	}
+	if got.ImageCacheTotal != 5 || got.ImageCacheIdle != 3 {
+		t.Fatalf("volume stats = total:%d idle:%d, want 5/3", got.ImageCacheTotal, got.ImageCacheIdle)
+	}
+}
+
+func TestHTTPTraceAndHealthDBPoolWithPostgres(t *testing.T) {
+	pool := pgtest.OpenPool(t)
+	ctx := context.Background()
+
+	var logBuf syncBuffer
+	logger, err := obs.NewLogger(&logBuf, "info", "json")
+	if err != nil {
+		t.Fatalf("obs.NewLogger: %v", err)
+	}
+
+	objStore, err := objectstore.New(ctx, objectstore.Options{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatalf("objectstore.New: %v", err)
+	}
+	layerStore, err := layer.New(ctx, layer.Options{DB: pool, Objects: objStore})
+	if err != nil {
+		t.Fatalf("layer.New: %v", err)
+	}
+	volStore, err := volume.New(ctx, volume.Options{
+		DB:      pool,
+		Layers:  layerStore,
+		Objects: objStore,
+	})
+	if err != nil {
+		t.Fatalf("volume.New: %v", err)
+	}
+	t.Cleanup(func() { _ = volStore.Close() })
+
+	svc, err := New(Options{
+		DB:      pool,
+		Volumes: volStore,
+		Logger:  logger,
+	})
+	if err != nil {
+		t.Fatalf("control.New: %v", err)
+	}
+	handler := NewHTTPHandler(svc)
+
+	const wantTraceID = "0123456789abcdef0123456789abcdef"
+	req := httptest.NewRequest(http.MethodPost, "/v1/volumes", strings.NewReader(`{"name":"traced-vol"}`))
+	req.Header.Set(obs.HeaderTraceparent, "00-"+wantTraceID+"-00f067aa0ba902b7-01")
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("POST /v1/volumes status = %d body=%s", rec.Code, rec.Body.String())
+	}
+
+	var created api.CreateVolumeResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
+		t.Fatalf("decode create volume response: %v", err)
+	}
+	if created.Commit.ID == "" {
+		t.Fatalf("expected commit id in response")
+	}
+
+	var sawHTTP bool
+	for _, ev := range parseJSONLogLines(t, logBuf.String()) {
+		if ev["event"] == "http.request" && ev["trace_id"] == wantTraceID {
+			sawHTTP = true
+		}
+	}
+	if !sawHTTP {
+		t.Fatalf("expected http.request log with trace_id=%s; logs:\n%s", wantTraceID, logBuf.String())
+	}
+
+	health, err := svc.Health(ctx)
+	if err != nil {
+		t.Fatalf("Health: %v", err)
+	}
+	if health.DBPool == nil || health.DBPool.MaxConns <= 0 {
+		t.Fatalf("Health.DBPool = %+v, want populated pool stats", health.DBPool)
+	}
+}

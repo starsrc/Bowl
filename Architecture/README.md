@@ -6,51 +6,39 @@ Single-direction module dependency graph (strict DAG, zero cycles). Each module 
 flowchart TD
     subgraph Client
         cli["bowl-cli"]
-        mount["mount"]
     end
 
     subgraph Server
         control["control"]
         sandbox["sandbox"]
         volume["volume"]
-        egress["egress"]
-        git["git"]
         oci["oci"]
         layer["layer"]
         objstore["object-store"]
     end
 
     cli --> control
-    cli --> mount
-    mount --> control
 
     control --> volume
     control --> oci
     control --> sandbox
     control --> layer
-    control --> egress
 
     sandbox --> volume
-    sandbox --> egress
 
-    volume --> git
-    volume --> oci
+    volume --> layer
+    volume --> objstore
 
-    git --> layer
     oci --> layer
-
     layer --> objstore
 ```
 
 | Module | Depends On | Role |
 | --- | --- | --- |
-| `object-store` | *(none)* | Immutable object local staging, range lazy-read, async cloud sync, evict/delete/GC |
-| `egress` | *(none)* | Sandbox network isolation, L7 proxy, secret vault & redacted audit |
-| `layer` | `object-store` | Immutable file layers, stacking, whiteout/opaque, persistent upper & seal |
-| `oci` | `layer` | OCI image pull, digest verification, tag catalog & GC |
-| `git` | `layer` | Commit DAG, branches, diff, merge, subpath merge & GC |
-| `volume` | `git`, `oci` | Logical volumes, quotas, subpath read/write & merge |
-| `sandbox` | `volume`, `egress` | Multi-volume isolated sandbox runtime, hot-mount, exec & hot-commit |
-| `control` | `volume`, `oci`, `sandbox`, `layer`, `egress` | Sessions/leases, sandbox orchestration, coordinated GC & API |
-| `mount` | `control` | Per-mount POSIX sync filesystem process |
-| `bowl-cli` | `control`, `mount` | Host CLI entrypoint |
+| `object-store` | *(none)* | Stateless zero-lock immutable local object store (sharded FS as metadata), atomic chunked Put, key-grouped ReadBatch & idempotent Delete |
+| `layer` | `object-store` | Pure CoW POSIX snapshots, O(1) clone, batch writes, tree/delta export, pack & seal, diff, refcounted reclaim |
+| `oci` | `layer` | Multi-arch OCI image pull, ChainID layer materialization, digest verification, reference catalog, refcounted synchronous Remove & Prune |
+| `volume` | `layer`, `object-store` | Logical volumes (`data`/`rootfs`), commit DAG, branches, tags, mount leases, synchronous incremental zstd raw & pre-synthesized ext4 metadata caching with independent object refcounting, `ext4blk` CoW block mounts, real-time quotas, diff, merge & synchronous layer reclaim |
+| `sandbox` | `volume` | Stateless isolated sandbox runtime (`vmm`, `vhost-user-blk`, `agentproto`), exec, zero-blocking hot-commit & fork, plus integrated `egress` (TAP/eBPF network isolation, L7 proxy, AES-GCM secret vault, on-demand TLS MITM & redacted audit) and `ingress` (subdomain-isolated vsock reverse proxy, HMAC/cookie auth & per-sandbox transport/bandwidth isolation) |
+| `control` | `volume`, `oci`, `sandbox`, `layer` | Sessions/leases, sandbox orchestration, coordinated GC & `/v1/` HTTP API |
+| `bowl-cli` | `control` | Host CLI entrypoint |

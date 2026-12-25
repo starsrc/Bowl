@@ -11,7 +11,6 @@
 
 # Test binary, built with `go test -c`
 *.test
-!Dockerfile.test
 
 # Output of the go coverage tool, specifically when used with LiteIDE
 *.out
@@ -25,22 +24,21 @@ go.work.sum
 
 # env file
 .env
-deploy/prod/prometheus/bowl-metrics.token
 
 .idea/
 .DS_Store
 .tdd_list.md
-test/benchmark/runs/
+tests/benchmark/runs/
+tests/benchmark/infra/.run_state.json
+tests/benchmark/infra/*.pem
 .worktrees/
-.archify/
 
 # Python cache
 __pycache__/
 *.pyc
 
-.r3-export/
-.r3-ui/
-
 artifacts/
 dist/
-.agents/
+.agents/*
+!.agents/environment.json
+!.agents/install.sh

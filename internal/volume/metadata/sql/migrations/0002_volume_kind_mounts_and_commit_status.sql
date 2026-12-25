@@ -1,0 +1,22 @@
+ALTER TABLE volume.volumes
+    ADD COLUMN kind TEXT NOT NULL DEFAULT 'data' CHECK (kind IN ('data', 'rootfs')),
+    ADD COLUMN image_ref TEXT NOT NULL DEFAULT '';
+
+CREATE TABLE volume.mounts (
+    id TEXT PRIMARY KEY,
+    volume_id TEXT NOT NULL REFERENCES volume.volumes(id) ON DELETE RESTRICT,
+    branch TEXT NOT NULL,
+    mode TEXT NOT NULL CHECK (mode IN ('ro', 'rw')),
+    holder_id TEXT NOT NULL,
+    created_at_ns BIGINT NOT NULL,
+    heartbeat_at_ns BIGINT NOT NULL,
+    expires_at_ns BIGINT NOT NULL,
+    FOREIGN KEY (volume_id, branch) REFERENCES volume.branches(volume_id, name) ON DELETE RESTRICT
+);
+
+CREATE UNIQUE INDEX volume_mounts_unique_rw_branch
+    ON volume.mounts (volume_id, branch)
+    WHERE mode = 'rw';
+
+CREATE INDEX volume_mounts_expires_at_idx
+    ON volume.mounts (expires_at_ns);

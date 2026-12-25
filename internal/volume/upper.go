@@ -11,13 +11,11 @@ import (
 	"github.com/starsrc/bowl/internal/layer"
 )
 
-type Upper struct {
-	layers       layer.Store
-	volID        VolumeID
-	baseCommitID CommitID
-	baseLayerID  layer.LayerID
-	layerID      layer.LayerID
-	quota        Quota
+type upper struct {
+	layers  layer.Store
+	volID   VolumeID
+	layerID layer.LayerID
+	quota   Quota
 
 	mu        sync.RWMutex
 	usedBytes int64
@@ -25,29 +23,20 @@ type Upper struct {
 	closed    bool
 }
 
-func (u *Upper) VolumeID() VolumeID         { return u.volID }
-func (u *Upper) BaseCommitID() CommitID     { return u.baseCommitID }
-func (u *Upper) BaseLayerID() layer.LayerID { return u.baseLayerID }
-func (u *Upper) LayerID() layer.LayerID     { return u.layerID }
-func (u *Upper) Quota() Quota               { return u.quota }
+func (u *upper) VolumeID() VolumeID     { return u.volID }
+func (u *upper) LayerID() layer.LayerID { return u.layerID }
 
-func (u *Upper) QuotaLimits() (maxBytes, maxFiles int64) {
+func (u *upper) QuotaLimits() (maxBytes, maxFiles int64) {
 	return u.quota.MaxBytes, u.quota.MaxFiles
 }
 
-func (u *Upper) CurrentUsage() (bytes, files int64) {
+func (u *upper) CurrentUsage() (bytes, files int64) {
 	u.mu.RLock()
 	defer u.mu.RUnlock()
 	return u.usedBytes, u.usedFiles
 }
 
-func (u *Upper) Usage() Usage {
-	u.mu.RLock()
-	defer u.mu.RUnlock()
-	return Usage{Bytes: u.usedBytes, Files: u.usedFiles}
-}
-
-func (u *Upper) Close(ctx context.Context) error {
+func (u *upper) Close(ctx context.Context) error {
 	if ctx == nil {
 		return ErrNilContext
 	}
@@ -66,19 +55,7 @@ func (u *Upper) Close(ctx context.Context) error {
 	return nil
 }
 
-func (u *Upper) ResolvePath(ctx context.Context, p string, followLastSymlink bool) (layer.Attr, error) {
-	if ctx == nil {
-		return layer.Attr{}, ErrNilContext
-	}
-	u.mu.RLock()
-	defer u.mu.RUnlock()
-	if u.closed {
-		return layer.Attr{}, ErrUpperClosed
-	}
-	return u.layers.ResolvePath(ctx, u.layerID, p, followLastSymlink)
-}
-
-func (u *Upper) Lookup(ctx context.Context, dirIno layer.Ino, name string) (layer.Attr, error) {
+func (u *upper) Lookup(ctx context.Context, dirIno layer.Ino, name string) (layer.Attr, error) {
 	if ctx == nil {
 		return layer.Attr{}, ErrNilContext
 	}
@@ -90,19 +67,7 @@ func (u *Upper) Lookup(ctx context.Context, dirIno layer.Ino, name string) (laye
 	return u.layers.Lookup(ctx, u.layerID, dirIno, name)
 }
 
-func (u *Upper) GetAttr(ctx context.Context, ino layer.Ino) (layer.Attr, error) {
-	if ctx == nil {
-		return layer.Attr{}, ErrNilContext
-	}
-	u.mu.RLock()
-	defer u.mu.RUnlock()
-	if u.closed {
-		return layer.Attr{}, ErrUpperClosed
-	}
-	return u.layers.GetAttr(ctx, u.layerID, ino)
-}
-
-func (u *Upper) ReadDir(ctx context.Context, dirIno layer.Ino) ([]layer.DirEntry, error) {
+func (u *upper) ReadDir(ctx context.Context, dirIno layer.Ino) ([]layer.DirEntry, error) {
 	if ctx == nil {
 		return nil, ErrNilContext
 	}
@@ -114,43 +79,7 @@ func (u *Upper) ReadDir(ctx context.Context, dirIno layer.Ino) ([]layer.DirEntry
 	return u.layers.ReadDir(ctx, u.layerID, dirIno)
 }
 
-func (u *Upper) ReadLink(ctx context.Context, ino layer.Ino) (string, error) {
-	if ctx == nil {
-		return "", ErrNilContext
-	}
-	u.mu.RLock()
-	defer u.mu.RUnlock()
-	if u.closed {
-		return "", ErrUpperClosed
-	}
-	return u.layers.ReadLink(ctx, u.layerID, ino)
-}
-
-func (u *Upper) ReadAt(ctx context.Context, ino layer.Ino, dst []byte, off int64) (int, error) {
-	if ctx == nil {
-		return 0, ErrNilContext
-	}
-	u.mu.RLock()
-	defer u.mu.RUnlock()
-	if u.closed {
-		return 0, ErrUpperClosed
-	}
-	return u.layers.ReadAt(ctx, u.layerID, ino, dst, off)
-}
-
-func (u *Upper) GetXattr(ctx context.Context, ino layer.Ino, name string) ([]byte, error) {
-	if ctx == nil {
-		return nil, ErrNilContext
-	}
-	u.mu.RLock()
-	defer u.mu.RUnlock()
-	if u.closed {
-		return nil, ErrUpperClosed
-	}
-	return u.layers.GetXattr(ctx, u.layerID, ino, name)
-}
-
-func (u *Upper) ListXattr(ctx context.Context, ino layer.Ino) ([]string, error) {
+func (u *upper) ListXattr(ctx context.Context, ino layer.Ino) ([]string, error) {
 	if ctx == nil {
 		return nil, ErrNilContext
 	}
@@ -162,35 +91,35 @@ func (u *Upper) ListXattr(ctx context.Context, ino layer.Ino) ([]string, error) 
 	return u.layers.ListXattr(ctx, u.layerID, ino)
 }
 
-func (u *Upper) checkFileQuotaLocked() error {
+func (u *upper) checkFileQuotaLocked() error {
 	if u.quota.MaxFiles > 0 && u.usedFiles+1 > u.quota.MaxFiles {
 		return ErrQuotaExceeded
 	}
 	return nil
 }
 
-func (u *Upper) checkByteDeltaLocked(delta int64) error {
+func (u *upper) checkByteDeltaLocked(delta int64) error {
 	if delta > 0 && u.quota.MaxBytes > 0 && u.usedBytes+delta > u.quota.MaxBytes {
 		return ErrQuotaExceeded
 	}
 	return nil
 }
 
-func (u *Upper) addBytesLocked(delta int64) {
+func (u *upper) addBytesLocked(delta int64) {
 	u.usedBytes += delta
 	if u.usedBytes < 0 {
 		u.usedBytes = 0
 	}
 }
 
-func (u *Upper) addFilesLocked(delta int64) {
+func (u *upper) addFilesLocked(delta int64) {
 	u.usedFiles += delta
 	if u.usedFiles < 0 {
 		u.usedFiles = 0
 	}
 }
 
-func (u *Upper) CreateFile(ctx context.Context, dirIno layer.Ino, name string, meta layer.CreateMeta) (layer.Attr, error) {
+func (u *upper) CreateFile(ctx context.Context, dirIno layer.Ino, name string, meta layer.CreateMeta) (layer.Attr, error) {
 	if ctx == nil {
 		return layer.Attr{}, ErrNilContext
 	}
@@ -210,7 +139,7 @@ func (u *Upper) CreateFile(ctx context.Context, dirIno layer.Ino, name string, m
 	return attr, nil
 }
 
-func (u *Upper) Mkdir(ctx context.Context, dirIno layer.Ino, name string, meta layer.CreateMeta) (layer.Attr, error) {
+func (u *upper) Mkdir(ctx context.Context, dirIno layer.Ino, name string, meta layer.CreateMeta) (layer.Attr, error) {
 	if ctx == nil {
 		return layer.Attr{}, ErrNilContext
 	}
@@ -230,7 +159,7 @@ func (u *Upper) Mkdir(ctx context.Context, dirIno layer.Ino, name string, meta l
 	return attr, nil
 }
 
-func (u *Upper) Symlink(ctx context.Context, dirIno layer.Ino, name, target string, meta layer.CreateMeta) (layer.Attr, error) {
+func (u *upper) Symlink(ctx context.Context, dirIno layer.Ino, name, target string, meta layer.CreateMeta) (layer.Attr, error) {
 	if ctx == nil {
 		return layer.Attr{}, ErrNilContext
 	}
@@ -250,7 +179,7 @@ func (u *Upper) Symlink(ctx context.Context, dirIno layer.Ino, name, target stri
 	return attr, nil
 }
 
-func (u *Upper) Mknod(ctx context.Context, dirIno layer.Ino, name string, kind layer.Kind, meta layer.CreateMeta) (layer.Attr, error) {
+func (u *upper) Mknod(ctx context.Context, dirIno layer.Ino, name string, kind layer.Kind, meta layer.CreateMeta) (layer.Attr, error) {
 	if ctx == nil {
 		return layer.Attr{}, ErrNilContext
 	}
@@ -270,7 +199,7 @@ func (u *Upper) Mknod(ctx context.Context, dirIno layer.Ino, name string, kind l
 	return attr, nil
 }
 
-func (u *Upper) Link(ctx context.Context, dirIno layer.Ino, name string, targetIno layer.Ino) (layer.Attr, error) {
+func (u *upper) Link(ctx context.Context, dirIno layer.Ino, name string, targetIno layer.Ino) (layer.Attr, error) {
 	if ctx == nil {
 		return layer.Attr{}, ErrNilContext
 	}
@@ -286,7 +215,7 @@ func (u *Upper) Link(ctx context.Context, dirIno layer.Ino, name string, targetI
 	return attr, nil
 }
 
-func (u *Upper) Unlink(ctx context.Context, dirIno layer.Ino, name string) error {
+func (u *upper) Unlink(ctx context.Context, dirIno layer.Ino, name string) error {
 	if ctx == nil {
 		return ErrNilContext
 	}
@@ -311,7 +240,7 @@ func (u *Upper) Unlink(ctx context.Context, dirIno layer.Ino, name string) error
 	return nil
 }
 
-func (u *Upper) Rmdir(ctx context.Context, dirIno layer.Ino, name string) error {
+func (u *upper) Rmdir(ctx context.Context, dirIno layer.Ino, name string) error {
 	if ctx == nil {
 		return ErrNilContext
 	}
@@ -327,7 +256,7 @@ func (u *Upper) Rmdir(ctx context.Context, dirIno layer.Ino, name string) error 
 	return nil
 }
 
-func (u *Upper) Rename(ctx context.Context, oldDirIno layer.Ino, oldName string, newDirIno layer.Ino, newName string) error {
+func (u *upper) Rename(ctx context.Context, oldDirIno layer.Ino, oldName string, newDirIno layer.Ino, newName string) error {
 	if ctx == nil {
 		return ErrNilContext
 	}
@@ -353,76 +282,7 @@ func (u *Upper) Rename(ctx context.Context, oldDirIno layer.Ino, oldName string,
 	return nil
 }
 
-func (u *Upper) WriteAt(ctx context.Context, ino layer.Ino, src []byte, off int64) (int, error) {
-	if ctx == nil {
-		return 0, ErrNilContext
-	}
-	u.mu.Lock()
-	defer u.mu.Unlock()
-	if u.closed {
-		return 0, ErrUpperClosed
-	}
-	if off < 0 {
-		return u.layers.WriteAt(ctx, u.layerID, ino, src, off)
-	}
-	attr, err := u.layers.GetAttr(ctx, u.layerID, ino)
-	if err != nil {
-		return 0, err
-	}
-	if attr.Kind != layer.KindRegular {
-		return u.layers.WriteAt(ctx, u.layerID, ino, src, off)
-	}
-	if int64(len(src)) > math.MaxInt64-off {
-		return 0, fmt.Errorf("%w: write offset overflow", ErrInvalidInput)
-	}
-	newSize := off + int64(len(src))
-	if delta := newSize - attr.Size; delta > 0 {
-		if err := u.checkByteDeltaLocked(delta); err != nil {
-			return 0, err
-		}
-	}
-	n, err := u.layers.WriteAt(ctx, u.layerID, ino, src, off)
-	if n > 0 {
-		if actualDelta := off + int64(n) - attr.Size; actualDelta > 0 {
-			u.addBytesLocked(actualDelta)
-		}
-	}
-	return n, err
-}
-
-func (u *Upper) Truncate(ctx context.Context, ino layer.Ino, size int64) error {
-	if ctx == nil {
-		return ErrNilContext
-	}
-	u.mu.Lock()
-	defer u.mu.Unlock()
-	if u.closed {
-		return ErrUpperClosed
-	}
-	if size < 0 {
-		return u.layers.Truncate(ctx, u.layerID, ino, size)
-	}
-	attr, err := u.layers.GetAttr(ctx, u.layerID, ino)
-	if err != nil {
-		return err
-	}
-	if attr.Kind != layer.KindRegular {
-		return u.layers.Truncate(ctx, u.layerID, ino, size)
-	}
-	delta := size - attr.Size
-	if delta > 0 {
-		if err := u.checkByteDeltaLocked(delta); err != nil {
-			return err
-		}
-	}
-	if err := u.layers.Truncate(ctx, u.layerID, ino, size); err != nil {
-		return err
-	}
-	u.addBytesLocked(delta)
-	return nil
-}
-
-func (u *Upper) WriteFile(ctx context.Context, ino layer.Ino, r io.Reader) (int64, error) {
+func (u *upper) WriteFile(ctx context.Context, ino layer.Ino, r io.Reader) (int64, error) {
 	if ctx == nil {
 		return 0, ErrNilContext
 	}
@@ -469,7 +329,7 @@ func (u *Upper) WriteFile(ctx context.Context, ino layer.Ino, r io.Reader) (int6
 	return written, nil
 }
 
-func (u *Upper) WriteFilesBatch(ctx context.Context, writes []layer.FileDataWrite) error {
+func (u *upper) WriteFilesBatch(ctx context.Context, writes []layer.FileDataWrite) error {
 	if ctx == nil {
 		return ErrNilContext
 	}
@@ -546,7 +406,7 @@ func (u *Upper) WriteFilesBatch(ctx context.Context, writes []layer.FileDataWrit
 	return nil
 }
 
-func (u *Upper) SetAttr(ctx context.Context, ino layer.Ino, in layer.SetAttrInput) (layer.Attr, error) {
+func (u *upper) SetAttr(ctx context.Context, ino layer.Ino, in layer.SetAttrInput) (layer.Attr, error) {
 	if ctx == nil {
 		return layer.Attr{}, ErrNilContext
 	}
@@ -562,11 +422,7 @@ func (u *Upper) SetAttr(ctx context.Context, ino layer.Ino, in layer.SetAttrInpu
 	return attr, nil
 }
 
-func (u *Upper) SetXattr(ctx context.Context, ino layer.Ino, name string, value []byte) error {
-	return u.SetXattrWithFlags(ctx, ino, name, value, 0)
-}
-
-func (u *Upper) SetXattrWithFlags(ctx context.Context, ino layer.Ino, name string, value []byte, flags int) error {
+func (u *upper) SetXattr(ctx context.Context, ino layer.Ino, name string, value []byte) error {
 	if ctx == nil {
 		return ErrNilContext
 	}
@@ -575,10 +431,10 @@ func (u *Upper) SetXattrWithFlags(ctx context.Context, ino layer.Ino, name strin
 	if u.closed {
 		return ErrUpperClosed
 	}
-	return u.layers.SetXattrWithFlags(ctx, u.layerID, ino, name, value, flags)
+	return u.layers.SetXattr(ctx, u.layerID, ino, name, value)
 }
 
-func (u *Upper) RemoveXattr(ctx context.Context, ino layer.Ino, name string) error {
+func (u *upper) RemoveXattr(ctx context.Context, ino layer.Ino, name string) error {
 	if ctx == nil {
 		return ErrNilContext
 	}

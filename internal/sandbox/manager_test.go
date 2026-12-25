@@ -87,7 +87,7 @@ func TestCIDPoolReuseAndConcurrency(t *testing.T) {
 
 func TestShortUDSPathRejectsLongPathNoTmpFallback(t *testing.T) {
 	shortDir := "/tmp/bowl-short"
-	got, err := shortUDSPath(shortDir, "sb-1", "blk")
+	got, err := shortUDSPath(shortDir, "blk")
 	if err != nil {
 		t.Fatalf("shortUDSPath short: %v", err)
 	}
@@ -96,7 +96,7 @@ func TestShortUDSPathRejectsLongPathNoTmpFallback(t *testing.T) {
 	}
 
 	longDir := "/" + strings.Repeat("a", 95)
-	if p, err := shortUDSPath(longDir, "sb-1", "blk"); !errors.Is(err, ErrInvalidInput) {
+	if p, err := shortUDSPath(longDir, "blk"); !errors.Is(err, ErrInvalidInput) {
 		t.Fatalf("long path returned (%q, %v), want ErrInvalidInput (no /tmp fallback)", p, err)
 	}
 }
@@ -367,17 +367,13 @@ type failingJailerVMM struct {
 	startErr     error
 }
 
-func (d *failingJailerVMM) Name() string { return "fake-jailer" }
-
 func (d *failingJailerVMM) SandboxRuntimePaths(sandboxID string) vmm.RuntimePaths {
 	chrootRoot := filepath.Join(d.chrootBase, "firecracker", sandboxID, "root")
 	return vmm.RuntimePaths{
 		UseJailer:       true,
-		UID:             1001,
 		GID:             1002,
 		ChrootDir:       chrootRoot,
 		HostRootfsSock:  filepath.Join(chrootRoot, "blk.sock"),
-		GuestRootfsSock: "/blk.sock",
 		HostVsockPath:   filepath.Join(chrootRoot, "vsock.sock"),
 		GuestVsockPath:  "/vsock.sock",
 		HostAPISockPath: filepath.Join(chrootRoot, "run", "firecracker.socket"),
@@ -602,8 +598,8 @@ func TestManagerIngressProxyLifecycleValidationRollbackAndFork(t *testing.T) {
 		t.Fatalf("NewManager noIng: %v", err)
 	}
 	defer noIngMgr.Close()
-	if noIngMgr.Egress() != nil {
-		t.Fatalf("expected nil Egress(), got %v", noIngMgr.Egress())
+	if noIngMgr.egressMgr != nil {
+		t.Fatalf("expected nil egressMgr, got %v", noIngMgr.egressMgr)
 	}
 
 	secret := bytes.Repeat([]byte{0x51}, ingress.MinAuthSecretBytes)

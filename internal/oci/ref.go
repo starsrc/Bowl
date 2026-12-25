@@ -142,14 +142,10 @@ func validatePlatformPart(field, value string, required bool) error {
 }
 
 type ParsedRef struct {
-	Raw        string
-	Canonical  string
-	Registry   string
-	Repository string
-	Tag        string
-	Digest     string
-	IsDigest   bool
-	ref        name.Reference
+	Canonical string
+	Digest    string
+	IsDigest  bool
+	ref       name.Reference
 }
 
 func ParseReference(raw string, insecure bool) (ParsedRef, error) {
@@ -171,11 +167,8 @@ func ParseReference(raw string, insecure bool) (ParsedRef, error) {
 	}
 
 	out := ParsedRef{
-		Raw:        raw,
-		Canonical:  parsed.Name(),
-		Registry:   parsed.Context().RegistryStr(),
-		Repository: parsed.Context().RepositoryStr(),
-		ref:        parsed,
+		Canonical: parsed.Name(),
+		ref:       parsed,
 	}
 
 	if d, ok := parsed.(name.Digest); ok {
@@ -185,8 +178,6 @@ func ParseReference(raw string, insecure bool) (ParsedRef, error) {
 		}
 		out.IsDigest = true
 		out.Digest = digest
-	} else {
-		out.Tag = parsed.Identifier()
 	}
 
 	return out, nil

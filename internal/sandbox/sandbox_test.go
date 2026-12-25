@@ -189,7 +189,7 @@ func setupSandboxEnv(t *testing.T, egressOpts *egress.ManagerOptions) *sandboxTe
 		t.Fatalf("create /etc/os-release: %v", err)
 	}
 	osRelData := []byte("NAME=BowlLinux\nVERSION=8\n")
-	if _, err := layers.WriteAt(ctx, lm.ID, osRel.Ino, osRelData, 0); err != nil {
+	if _, err := layers.WriteFile(ctx, lm.ID, osRel.Ino, bytes.NewReader(osRelData)); err != nil {
 		t.Fatalf("write /etc/os-release: %v", err)
 	}
 	if _, err := layers.Seal(ctx, lm.ID); err != nil {
@@ -525,29 +525,13 @@ func TestHotCommitConsecutiveAndImmediateMount(t *testing.T) {
 		t.Fatalf("Destroy original sandbox: %v", err)
 	}
 
-	roMount, err := env.volumes.AcquireMount(ctx, volume.AcquireMountOptions{
-		VolumeID:   sb.VolumeID,
-		Branch:     sb.Branch,
-		Mode:       volume.MountModeRO,
-		HolderKind: volume.MountHolderSandbox,
-		HolderID:   "sb-reader-1",
-	})
+	headCommit, err := env.volumes.ResolveRef(ctx, sb.VolumeID, sb.Branch)
 	if err != nil {
-		t.Fatalf("AcquireMount(ro) after commit: %v", err)
+		t.Fatalf("ResolveRef after commit: %v", err)
 	}
-	if roMount.CommitID != c3.ID || roMount.LayerID != c3.LayerID {
-		t.Fatalf("RO mount returned stale commit/layer: got (%s, %s), want (%s, %s)",
-			roMount.CommitID, roMount.LayerID, c3.ID, c3.LayerID)
-	}
-	rawTree, err := env.volumes.LoadRawTree(ctx, roMount.LayerID)
-	if err != nil {
-		t.Fatalf("LoadRawTree: %v", err)
-	}
-	if len(rawTree) < 5 {
-		t.Fatalf("expected full raw tree with new files, got %d inodes", len(rawTree))
-	}
-	if err := env.volumes.ReleaseMount(ctx, roMount.ID); err != nil {
-		t.Fatalf("ReleaseMount: %v", err)
+	if headCommit.ID != c3.ID || headCommit.LayerID != c3.LayerID {
+		t.Fatalf("branch head returned stale commit/layer: got (%s, %s), want (%s, %s)",
+			headCommit.ID, headCommit.LayerID, c3.ID, c3.LayerID)
 	}
 
 	sb2, err := env.mgr.Create(ctx, sandbox.CreateOptions{
@@ -917,7 +901,7 @@ func TestLeaseExclusivityAndMountProtection(t *testing.T) {
 		t.Fatalf("expected Commit on ro sandbox to return ErrReadOnly, got %v", err)
 	}
 
-	list, err := env.mgr.List(ctx)
+	list, err := env.mgr.ListSandboxes(ctx, sandbox.ListOptions{})
 	if err != nil || len(list) != 2 {
 		t.Fatalf("expected 2 running sandboxes, got %d (err=%v)", len(list), err)
 	}
@@ -1343,10 +1327,6 @@ func TestSandboxBootstrapEnvHardeningAndDialIngress(t *testing.T) {
 		MasterKey: masterKey,
 		Isolator:  egress.NewLoopbackIsolator(),
 	})
-
-	if env.mgr.Egress() != env.egressMgr {
-		t.Fatalf("Manager.Egress() mismatch")
-	}
 
 	if _, err := env.mgr.Create(ctx, sandbox.CreateOptions{
 		NewVolume: &sandbox.NewRootfsVolumeSpec{

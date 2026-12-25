@@ -209,12 +209,6 @@ func TestNewValidation(t *testing.T) {
 	if _, err := layer.New(context.Background(), layer.Options{}); !errors.Is(err, layer.ErrInvalidInput) {
 		t.Fatalf("New(nil DB) = %v, want ErrInvalidInput", err)
 	}
-	if err := layer.Migrate(nil, nil); !errors.Is(err, layer.ErrNilContext) {
-		t.Fatalf("Migrate(nil ctx) = %v, want ErrNilContext", err)
-	}
-	if err := layer.Migrate(context.Background(), nil); !errors.Is(err, layer.ErrInvalidInput) {
-		t.Fatalf("Migrate(nil pool) = %v, want ErrInvalidInput", err)
-	}
 
 	env := newTestEnv(t, 0, 0)
 	if _, err := layer.New(context.Background(), layer.Options{DB: env.pool}); !errors.Is(err, layer.ErrInvalidInput) {
@@ -242,12 +236,8 @@ func TestLifecycleAndO1Clone(t *testing.T) {
 		t.Fatalf("Create() meta = %+v, want writable & nil SealedAt", metaA)
 	}
 
-	statA, err := s.StatLayer(ctx, metaA.ID)
-	if err != nil {
-		t.Fatalf("StatLayer() error = %v", err)
-	}
-	if statA.ID != metaA.ID || statA.State != layer.StateWritable {
-		t.Fatalf("StatLayer() = %+v, want %+v", statA, metaA)
+	if _, err := s.GetAttr(ctx, metaA.ID, layer.RootIno); err != nil {
+		t.Fatalf("GetAttr(root) error = %v", err)
 	}
 
 	if _, err := s.Clone(ctx, metaA.ID); !errors.Is(err, layer.ErrNotSealed) {
@@ -262,8 +252,8 @@ func TestLifecycleAndO1Clone(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateFile() error = %v", err)
 	}
-	if _, err := s.WriteAt(ctx, metaA.ID, fileAttr.Ino, []byte("hello from A"), 0); err != nil {
-		t.Fatalf("WriteAt() error = %v", err)
+	if _, err := s.WriteFile(ctx, metaA.ID, fileAttr.Ino, bytes.NewReader([]byte("hello from A"))); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
 	}
 	if err := s.SetXattr(ctx, metaA.ID, fileAttr.Ino, "user.origin", []byte("layerA")); err != nil {
 		t.Fatalf("SetXattr() error = %v", err)
@@ -312,8 +302,6 @@ func TestLifecycleAndO1Clone(t *testing.T) {
 		}},
 		{"SetXattr", func() error { return s.SetXattr(ctx, metaA.ID, fileAttr.Ino, "user.k", []byte("v")) }},
 		{"RemoveXattr", func() error { return s.RemoveXattr(ctx, metaA.ID, fileAttr.Ino, "user.origin") }},
-		{"WriteAt", func() error { _, err := s.WriteAt(ctx, metaA.ID, fileAttr.Ino, []byte("x"), 0); return err }},
-		{"Truncate", func() error { return s.Truncate(ctx, metaA.ID, fileAttr.Ino, 0) }},
 		{"WriteFile", func() error {
 			_, err := s.WriteFile(ctx, metaA.ID, fileAttr.Ino, bytes.NewReader([]byte("x")))
 			return err
@@ -420,15 +408,15 @@ func TestInPlaceMutationNoRowGrowth(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateFile() error = %v", err)
 	}
-	if _, err := s.WriteAt(ctx, meta.ID, f.Ino, []byte("initial"), 0); err != nil {
-		t.Fatalf("initial WriteAt() error = %v", err)
+	if _, err := s.WriteFile(ctx, meta.ID, f.Ino, bytes.NewReader([]byte("initial"))); err != nil {
+		t.Fatalf("initial WriteFile() error = %v", err)
 	}
 
 	baseline := env.counts(t)
 	for i := range 50 {
 		payload := fmt.Appendf(nil, "payload-iteration-%03d", i)
-		if _, err := s.WriteAt(ctx, meta.ID, f.Ino, payload, 0); err != nil {
-			t.Fatalf("WriteAt iter %d error = %v", i, err)
+		if _, err := s.WriteFile(ctx, meta.ID, f.Ino, bytes.NewReader(payload)); err != nil {
+			t.Fatalf("WriteFile iter %d error = %v", i, err)
 		}
 		mode := uint32(0o600 + (i % 0o77))
 		if _, err := s.SetAttr(ctx, meta.ID, f.Ino, layer.SetAttrInput{Mode: &mode}); err != nil {
@@ -454,13 +442,13 @@ func TestInPlaceMutationNoRowGrowth(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Clone() error = %v", err)
 	}
-	if _, err := s.WriteAt(ctx, clone.ID, f.Ino, []byte("first-cow"), 0); err != nil {
-		t.Fatalf("first CoW WriteAt() error = %v", err)
+	if _, err := s.WriteFile(ctx, clone.ID, f.Ino, bytes.NewReader([]byte("first-cow"))); err != nil {
+		t.Fatalf("first CoW WriteFile() error = %v", err)
 	}
 	cloneBaseline := env.counts(t)
 	for i := range 50 {
-		if _, err := s.WriteAt(ctx, clone.ID, f.Ino, fmt.Appendf(nil, "clone-iter-%03d", i), 0); err != nil {
-			t.Fatalf("clone WriteAt iter %d error = %v", i, err)
+		if _, err := s.WriteFile(ctx, clone.ID, f.Ino, bytes.NewReader(fmt.Appendf(nil, "clone-iter-%03d", i))); err != nil {
+			t.Fatalf("clone WriteFile iter %d error = %v", i, err)
 		}
 		uid := uint32(1000 + i)
 		if _, err := s.SetAttr(ctx, clone.ID, f.Ino, layer.SetAttrInput{UID: &uid}); err != nil {
@@ -508,8 +496,8 @@ func TestSealObjectPacking(t *testing.T) {
 			}
 			inosA[i] = a.Ino
 			dataA[i] = deterministicBytes(fmt.Sprintf("A-%d", i), fileSizeA)
-			if _, err := s.WriteAt(ctx, metaA.ID, a.Ino, dataA[i], 0); err != nil {
-				t.Fatalf("WriteAt(%d) error = %v", i, err)
+			if _, err := s.WriteFile(ctx, metaA.ID, a.Ino, bytes.NewReader(dataA[i])); err != nil {
+				t.Fatalf("WriteFile(%d) error = %v", i, err)
 			}
 		}
 
@@ -523,7 +511,7 @@ func TestSealObjectPacking(t *testing.T) {
 		}
 
 		for oldKey := range oldObjsA {
-			if _, err := env.objects.Stat(ctx, oldKey); !errors.Is(err, objectstore.ErrNotFound) {
+			if _, err := env.objects.ReadAt(ctx, oldKey, nil, 0); !errors.Is(err, objectstore.ErrNotFound) {
 				t.Fatalf("old object %s still present after Seal(A): err = %v", oldKey, err)
 			}
 		}
@@ -570,8 +558,8 @@ func TestSealObjectPacking(t *testing.T) {
 			}
 			inosB[i] = a.Ino
 			dataB[i] = deterministicBytes(fmt.Sprintf("B-small-%d", i), smallSizeB)
-			if _, err := s.WriteAt(ctx, metaB.ID, a.Ino, dataB[i], 0); err != nil {
-				t.Fatalf("WriteAt(B small %d) error = %v", i, err)
+			if _, err := s.WriteFile(ctx, metaB.ID, a.Ino, bytes.NewReader(dataB[i])); err != nil {
+				t.Fatalf("WriteFile(B small %d) error = %v", i, err)
 			}
 		}
 
@@ -580,8 +568,8 @@ func TestSealObjectPacking(t *testing.T) {
 			t.Fatalf("CreateFile(B full) error = %v", err)
 		}
 		fullDataB := deterministicBytes("B-full-64k", int(chunkSize))
-		if _, err := s.WriteAt(ctx, metaB.ID, fullAttrB.Ino, fullDataB, 0); err != nil {
-			t.Fatalf("WriteAt(B full) error = %v", err)
+		if _, err := s.WriteFile(ctx, metaB.ID, fullAttrB.Ino, bytes.NewReader(fullDataB)); err != nil {
+			t.Fatalf("WriteFile(B full) error = %v", err)
 		}
 
 		var fullObjKeyB string
@@ -670,8 +658,8 @@ func TestSealObjectPacking(t *testing.T) {
 			}
 			inos[i] = a.Ino
 			expected[i] = deterministicBytes(fmt.Sprintf("straddle-%d", i), size)
-			if _, err := s.WriteAt(ctx, meta.ID, a.Ino, expected[i], 0); err != nil {
-				t.Fatalf("WriteAt(%d) error = %v", i, err)
+			if _, err := s.WriteFile(ctx, meta.ID, a.Ino, bytes.NewReader(expected[i])); err != nil {
+				t.Fatalf("WriteFile(%d) error = %v", i, err)
 			}
 		}
 
@@ -711,8 +699,8 @@ func TestSealObjectPacking(t *testing.T) {
 		}
 
 		model := deterministicBytes("frag-base", 16<<10)
-		if _, err := s.WriteAt(ctx, meta.ID, f.Ino, model, 0); err != nil {
-			t.Fatalf("WriteAt base error = %v", err)
+		if _, err := s.WriteFile(ctx, meta.ID, f.Ino, bytes.NewReader(model)); err != nil {
+			t.Fatalf("WriteFile base error = %v", err)
 		}
 
 		patches := []struct {
@@ -728,8 +716,10 @@ func TestSealObjectPacking(t *testing.T) {
 		}
 		for _, p := range patches {
 			buf := deterministicBytes(p.seed, p.len)
-			if _, err := s.WriteAt(ctx, meta.ID, f.Ino, buf, p.off); err != nil {
-				t.Fatalf("WriteAt patch %s error = %v", p.seed, err)
+			if err := s.WriteFilesBatch(ctx, meta.ID, []layer.FileDataWrite{
+				{Ino: f.Ino, Offset: p.off, Size: int64(len(buf)), Reader: bytes.NewReader(buf)},
+			}); err != nil {
+				t.Fatalf("WriteFilesBatch patch %s error = %v", p.seed, err)
 			}
 			copy(model[p.off:], buf)
 		}
@@ -744,7 +734,7 @@ func TestSealObjectPacking(t *testing.T) {
 		}
 
 		for oldKey := range oldObjs {
-			if _, err := env.objects.Stat(ctx, oldKey); !errors.Is(err, objectstore.ErrNotFound) {
+			if _, err := env.objects.ReadAt(ctx, oldKey, nil, 0); !errors.Is(err, objectstore.ErrNotFound) {
 				t.Fatalf("old fragment %s not deleted after Seal: err = %v", oldKey, err)
 			}
 		}
@@ -800,8 +790,8 @@ func TestSealObjectPacking(t *testing.T) {
 			}
 			inos[i] = a.Ino
 			expected[i] = deterministicBytes(fmt.Sprintf("rec-%d", i), 2048)
-			if _, err := s.WriteAt(ctx, meta.ID, a.Ino, expected[i], 0); err != nil {
-				t.Fatalf("WriteAt(%d) error = %v", i, err)
+			if _, err := s.WriteFile(ctx, meta.ID, a.Ino, bytes.NewReader(expected[i])); err != nil {
+				t.Fatalf("WriteFile(%d) error = %v", i, err)
 			}
 		}
 		oldObjs := env.listObjectStoreObjects(t)
@@ -810,8 +800,8 @@ func TestSealObjectPacking(t *testing.T) {
 			t.Fatalf("simulate sealing state: %v", err)
 		}
 
-		if _, err := s.WriteAt(ctx, meta.ID, inos[0], []byte("nope"), 0); !errors.Is(err, layer.ErrReadOnly) {
-			t.Fatalf("WriteAt on sealing layer = %v, want ErrReadOnly", err)
+		if _, err := s.WriteFile(ctx, meta.ID, inos[0], bytes.NewReader([]byte("nope"))); !errors.Is(err, layer.ErrReadOnly) {
+			t.Fatalf("WriteFile on sealing layer = %v, want ErrReadOnly", err)
 		}
 
 		sealed, err := s.Seal(ctx, meta.ID)
@@ -822,7 +812,7 @@ func TestSealObjectPacking(t *testing.T) {
 			t.Fatalf("recovery Seal() meta = %+v, want sealed", sealed)
 		}
 		for k := range oldObjs {
-			if _, err := env.objects.Stat(ctx, k); !errors.Is(err, objectstore.ErrNotFound) {
+			if _, err := env.objects.ReadAt(ctx, k, nil, 0); !errors.Is(err, objectstore.ErrNotFound) {
 				t.Fatalf("old object %s not deleted after recovery Seal: err = %v", k, err)
 			}
 		}
@@ -866,11 +856,11 @@ func TestScopedReclamationAndZeroLeak(t *testing.T) {
 	}
 	dataAOnly := deterministicBytes("a-only", int(chunkSize))
 	dataShared := deterministicBytes("shared", int(chunkSize))
-	if _, err := s.WriteAt(ctx, metaA.ID, fExclusive.Ino, dataAOnly, 0); err != nil {
-		t.Fatalf("WriteAt(a-only) error = %v", err)
+	if _, err := s.WriteFile(ctx, metaA.ID, fExclusive.Ino, bytes.NewReader(dataAOnly)); err != nil {
+		t.Fatalf("WriteFile(a-only) error = %v", err)
 	}
-	if _, err := s.WriteAt(ctx, metaA.ID, fShared.Ino, dataShared, 0); err != nil {
-		t.Fatalf("WriteAt(shared) error = %v", err)
+	if _, err := s.WriteFile(ctx, metaA.ID, fShared.Ino, bytes.NewReader(dataShared)); err != nil {
+		t.Fatalf("WriteFile(shared) error = %v", err)
 	}
 	if _, err := s.Seal(ctx, metaA.ID); err != nil {
 		t.Fatalf("Seal(A) error = %v", err)
@@ -896,8 +886,8 @@ func TestScopedReclamationAndZeroLeak(t *testing.T) {
 		t.Fatalf("CreateFile(b-only) error = %v", err)
 	}
 	dataBOnly := deterministicBytes("b-only", 12<<10)
-	if _, err := s.WriteAt(ctx, metaB.ID, fBOnly.Ino, dataBOnly, 0); err != nil {
-		t.Fatalf("WriteAt(b-only) error = %v", err)
+	if _, err := s.WriteFile(ctx, metaB.ID, fBOnly.Ino, bytes.NewReader(dataBOnly)); err != nil {
+		t.Fatalf("WriteFile(b-only) error = %v", err)
 	}
 	if _, err := s.Seal(ctx, metaB.ID); err != nil {
 		t.Fatalf("Seal(B) error = %v", err)
@@ -918,13 +908,13 @@ func TestScopedReclamationAndZeroLeak(t *testing.T) {
 	if err := s.Delete(ctx, metaA.ID); err != nil {
 		t.Fatalf("Delete(A) error = %v", err)
 	}
-	if _, err := env.objects.Stat(ctx, objectstore.ObjectKey(keyAOnly)); !errors.Is(err, objectstore.ErrNotFound) {
+	if _, err := env.objects.ReadAt(ctx, objectstore.ObjectKey(keyAOnly), nil, 0); !errors.Is(err, objectstore.ErrNotFound) {
 		t.Fatalf("A-exclusive object %s still exists after Delete(A): err = %v", keyAOnly, err)
 	}
-	if _, err := env.objects.Stat(ctx, strayKey); !errors.Is(err, objectstore.ErrNotFound) {
+	if _, err := env.objects.ReadAt(ctx, strayKey, nil, 0); !errors.Is(err, objectstore.ErrNotFound) {
 		t.Fatalf("pending crash-leftover object %s was not swept on Delete(A): err = %v", strayKey, err)
 	}
-	if _, err := env.objects.Stat(ctx, objectstore.ObjectKey(keyShared)); err != nil {
+	if _, err := env.objects.ReadAt(ctx, objectstore.ObjectKey(keyShared), nil, 0); err != nil {
 		t.Fatalf("shared object %s damaged by Delete(A): err = %v", keyShared, err)
 	}
 	if got := readAllFile(t, s, metaB.ID, fShared.Ino); !bytes.Equal(got, dataShared) {
@@ -967,8 +957,8 @@ func TestPOSIXSemantics(t *testing.T) {
 		if err != nil {
 			t.Fatalf("CreateFile() error = %v", err)
 		}
-		if _, err := s.WriteAt(ctx, meta.ID, f.Ino, []byte("v1"), 0); err != nil {
-			t.Fatalf("WriteAt() error = %v", err)
+		if _, err := s.WriteFile(ctx, meta.ID, f.Ino, bytes.NewReader([]byte("v1"))); err != nil {
+			t.Fatalf("WriteFile() error = %v", err)
 		}
 		linked, err := s.Link(ctx, meta.ID, dir.Ino, "b.txt", f.Ino)
 		if err != nil {
@@ -978,8 +968,8 @@ func TestPOSIXSemantics(t *testing.T) {
 			t.Fatalf("Link() attr = %+v, want ino=%d nlink=2", linked, f.Ino)
 		}
 
-		if _, err := s.WriteAt(ctx, meta.ID, linked.Ino, []byte("v2-updated"), 0); err != nil {
-			t.Fatalf("WriteAt() error = %v", err)
+		if _, err := s.WriteFile(ctx, meta.ID, linked.Ino, bytes.NewReader([]byte("v2-updated"))); err != nil {
+			t.Fatalf("WriteFile() error = %v", err)
 		}
 		la, err := s.Lookup(ctx, meta.ID, layer.RootIno, "a.txt")
 		if err != nil || la.Ino != f.Ino || la.Nlink != 2 || la.Size != 10 {
@@ -1067,8 +1057,8 @@ func TestPOSIXSemantics(t *testing.T) {
 		if err != nil {
 			t.Fatalf("CreateFile(d1/sub/f1) error = %v", err)
 		}
-		if _, err := s.WriteAt(ctx, meta.ID, f1.Ino, []byte("sub-file"), 0); err != nil {
-			t.Fatalf("WriteAt(f1) error = %v", err)
+		if _, err := s.WriteFile(ctx, meta.ID, f1.Ino, bytes.NewReader([]byte("sub-file"))); err != nil {
+			t.Fatalf("WriteFile(f1) error = %v", err)
 		}
 
 		if err := s.Rmdir(ctx, meta.ID, d1.Ino, "sub"); !errors.Is(err, layer.ErrNotEmpty) {
@@ -1142,8 +1132,8 @@ func TestPOSIXSemantics(t *testing.T) {
 		if err != nil {
 			t.Fatalf("CreateFile(victim) error = %v", err)
 		}
-		if _, err := s.WriteAt(ctx, meta.ID, victim.Ino, []byte("victim-payload"), 0); err != nil {
-			t.Fatalf("WriteAt(victim) error = %v", err)
+		if _, err := s.WriteFile(ctx, meta.ID, victim.Ino, bytes.NewReader([]byte("victim-payload"))); err != nil {
+			t.Fatalf("WriteFile(victim) error = %v", err)
 		}
 		var victimKey string
 		if err := env.pool.QueryRow(ctx, `SELECT object_keys[1] FROM layer.inodes WHERE ino = $1`, int64(victim.Ino)).Scan(&victimKey); err != nil {
@@ -1152,7 +1142,7 @@ func TestPOSIXSemantics(t *testing.T) {
 		if err := s.Rename(ctx, meta.ID, sub.Ino, "f1", d2.Ino, "victim.txt"); err != nil {
 			t.Fatalf("Rename file over victim error = %v", err)
 		}
-		if _, err := env.objects.Stat(ctx, objectstore.ObjectKey(victimKey)); !errors.Is(err, objectstore.ErrNotFound) {
+		if _, err := env.objects.ReadAt(ctx, objectstore.ObjectKey(victimKey), nil, 0); !errors.Is(err, objectstore.ErrNotFound) {
 			t.Fatalf("overwritten file's object %s was not deleted: err = %v", victimKey, err)
 		}
 		if _, err := s.GetAttr(ctx, meta.ID, victim.Ino); !errors.Is(err, layer.ErrNotFound) {
@@ -1300,8 +1290,8 @@ func TestPOSIXSemantics(t *testing.T) {
 			if _, err := s.ReadAt(ctx, meta.ID, a.Ino, make([]byte, 1), 0); !errors.Is(err, layer.ErrNotRegular) {
 				t.Fatalf("ReadAt(%s) = %v, want ErrNotRegular", tc.name, err)
 			}
-			if _, err := s.WriteAt(ctx, meta.ID, a.Ino, []byte("x"), 0); !errors.Is(err, layer.ErrNotRegular) {
-				t.Fatalf("WriteAt(%s) = %v, want ErrNotRegular", tc.name, err)
+			if _, err := s.WriteFile(ctx, meta.ID, a.Ino, bytes.NewReader([]byte("x"))); !errors.Is(err, layer.ErrNotRegular) {
+				t.Fatalf("WriteFile(%s) = %v, want ErrNotRegular", tc.name, err)
 			}
 		}
 
@@ -1397,7 +1387,7 @@ func TestPOSIXSemantics(t *testing.T) {
 		env.assertAllEmpty(t)
 	})
 
-	t.Run("xattr_with_flags_and_name_too_long", func(t *testing.T) {
+	t.Run("name_too_long", func(t *testing.T) {
 		env := newTestEnv(t, 0, 0)
 		ctx := context.Background()
 		s := env.store
@@ -1406,10 +1396,6 @@ func TestPOSIXSemantics(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Create() error = %v", err)
 		}
-		f, err := s.CreateFile(ctx, meta.ID, layer.RootIno, "flags.txt", layer.CreateMeta{Mode: 0o644})
-		if err != nil {
-			t.Fatalf("CreateFile() error = %v", err)
-		}
 
 		longName := strings.Repeat("n", layer.MaxEntryNameLength+1)
 		if _, err := s.CreateFile(ctx, meta.ID, layer.RootIno, longName, layer.CreateMeta{Mode: 0o644}); !errors.Is(err, layer.ErrNameTooLong) || !errors.Is(err, layer.ErrInvalidInput) {
@@ -1417,36 +1403,6 @@ func TestPOSIXSemantics(t *testing.T) {
 		}
 		if _, err := s.ResolvePath(ctx, meta.ID, "/"+longName, true); !errors.Is(err, layer.ErrNameTooLong) || !errors.Is(err, layer.ErrInvalidInput) {
 			t.Fatalf("ResolvePath(longName) = %v, want ErrNameTooLong and ErrInvalidInput", err)
-		}
-
-		if err := s.SetXattrWithFlags(ctx, meta.ID, f.Ino, "user.k", []byte("v"), 3); !errors.Is(err, layer.ErrInvalidInput) {
-			t.Fatalf("SetXattrWithFlags(flags=3) = %v, want ErrInvalidInput", err)
-		}
-		if err := s.SetXattrWithFlags(ctx, meta.ID, f.Ino, "user.k", []byte("v"), -1); !errors.Is(err, layer.ErrInvalidInput) {
-			t.Fatalf("SetXattrWithFlags(flags=-1) = %v, want ErrInvalidInput", err)
-		}
-		if err := s.SetXattrWithFlags(ctx, meta.ID, f.Ino, "user.k", []byte("v"), layer.XattrReplace); !errors.Is(err, layer.ErrXattrNotFound) {
-			t.Fatalf("SetXattrWithFlags(replace missing) = %v, want ErrXattrNotFound", err)
-		}
-		if err := s.SetXattrWithFlags(ctx, meta.ID, f.Ino, "user.k", []byte("v1"), layer.XattrCreate); err != nil {
-			t.Fatalf("SetXattrWithFlags(create new) error = %v", err)
-		}
-		if err := s.SetXattrWithFlags(ctx, meta.ID, f.Ino, "user.k", []byte("v2"), layer.XattrCreate); !errors.Is(err, layer.ErrAlreadyExists) {
-			t.Fatalf("SetXattrWithFlags(create existing) = %v, want ErrAlreadyExists", err)
-		}
-		if err := s.SetXattrWithFlags(ctx, meta.ID, f.Ino, "user.k", []byte("v2"), layer.XattrReplace); err != nil {
-			t.Fatalf("SetXattrWithFlags(replace existing) error = %v", err)
-		}
-		got, err := s.GetXattr(ctx, meta.ID, f.Ino, "user.k")
-		if err != nil || string(got) != "v2" {
-			t.Fatalf("GetXattr(user.k) = (%q, %v), want v2", string(got), err)
-		}
-		if err := s.SetXattrWithFlags(ctx, meta.ID, f.Ino, "user.k", []byte("v3"), 0); err != nil {
-			t.Fatalf("SetXattrWithFlags(upsert existing) error = %v", err)
-		}
-		got, err = s.GetXattr(ctx, meta.ID, f.Ino, "user.k")
-		if err != nil || string(got) != "v3" {
-			t.Fatalf("GetXattr(user.k after upsert) = (%q, %v), want v3", string(got), err)
 		}
 
 		if err := s.Delete(ctx, meta.ID); err != nil {
@@ -1492,31 +1448,41 @@ func TestRandomIOAndSparseFiles(t *testing.T) {
 	}
 
 	w1 := deterministicBytes("w1", 200)
-	if n, err := s.WriteAt(ctx, meta.ID, f.Ino, w1, 100); err != nil || n != len(w1) {
-		t.Fatalf("WriteAt(100) = (%d, %v)", n, err)
+	if err := s.WriteFilesBatch(ctx, meta.ID, []layer.FileDataWrite{
+		{Ino: f.Ino, Offset: 100, Size: int64(len(w1)), Reader: bytes.NewReader(w1)},
+	}); err != nil {
+		t.Fatalf("WriteFilesBatch(100) = %v", err)
 	}
 	applyModelWrite(100, w1)
 
 	w2 := deterministicBytes("w2", 50)
-	if _, err := s.WriteAt(ctx, meta.ID, f.Ino, w2, 150); err != nil {
-		t.Fatalf("WriteAt(150) error = %v", err)
+	if err := s.WriteFilesBatch(ctx, meta.ID, []layer.FileDataWrite{
+		{Ino: f.Ino, Offset: 150, Size: int64(len(w2)), Reader: bytes.NewReader(w2)},
+	}); err != nil {
+		t.Fatalf("WriteFilesBatch(150) error = %v", err)
 	}
 	applyModelWrite(150, w2)
 
 	w3 := deterministicBytes("w3", 30)
-	if _, err := s.WriteAt(ctx, meta.ID, f.Ino, w3, 0); err != nil {
-		t.Fatalf("WriteAt(0) error = %v", err)
+	if err := s.WriteFilesBatch(ctx, meta.ID, []layer.FileDataWrite{
+		{Ino: f.Ino, Offset: 0, Size: int64(len(w3)), Reader: bytes.NewReader(w3)},
+	}); err != nil {
+		t.Fatalf("WriteFilesBatch(0) error = %v", err)
 	}
 	applyModelWrite(0, w3)
 
 	w4 := deterministicBytes("w4", 120)
-	if _, err := s.WriteAt(ctx, meta.ID, f.Ino, w4, 120); err != nil {
-		t.Fatalf("WriteAt(120) error = %v", err)
+	if err := s.WriteFilesBatch(ctx, meta.ID, []layer.FileDataWrite{
+		{Ino: f.Ino, Offset: 120, Size: int64(len(w4)), Reader: bytes.NewReader(w4)},
+	}); err != nil {
+		t.Fatalf("WriteFilesBatch(120) error = %v", err)
 	}
 	applyModelWrite(120, w4)
 
-	if err := s.Truncate(ctx, meta.ID, f.Ino, 500); err != nil {
-		t.Fatalf("Truncate(500) error = %v", err)
+	if err := s.WriteFilesBatch(ctx, meta.ID, []layer.FileDataWrite{
+		{Ino: f.Ino, Offset: 500, Truncate: true},
+	}); err != nil {
+		t.Fatalf("WriteFilesBatch(Truncate 500) error = %v", err)
 	}
 	applyModelTruncate(500)
 
@@ -1540,8 +1506,10 @@ func TestRandomIOAndSparseFiles(t *testing.T) {
 		t.Fatalf("ReadAt(-1) = %v, want ErrOutOfRange", err)
 	}
 
-	if err := s.Truncate(ctx, meta.ID, f.Ino, 180); err != nil {
-		t.Fatalf("Truncate(180) error = %v", err)
+	if err := s.WriteFilesBatch(ctx, meta.ID, []layer.FileDataWrite{
+		{Ino: f.Ino, Offset: 180, Truncate: true},
+	}); err != nil {
+		t.Fatalf("WriteFilesBatch(Truncate 180) error = %v", err)
 	}
 	applyModelTruncate(180)
 	if got := readAllFile(t, s, meta.ID, f.Ino); !bytes.Equal(got, model) {
@@ -1558,7 +1526,7 @@ func TestRandomIOAndSparseFiles(t *testing.T) {
 		t.Fatalf("WriteFile(150KiB) = (%d, %v), want (%d, nil)", written, err, len(bigPayload))
 	}
 	for oldKey := range oldObjs {
-		if _, err := env.objects.Stat(ctx, oldKey); !errors.Is(err, objectstore.ErrNotFound) {
+		if _, err := env.objects.ReadAt(ctx, oldKey, nil, 0); !errors.Is(err, objectstore.ErrNotFound) {
 			t.Fatalf("old exclusive object %s not deleted after WriteFile: err = %v", oldKey, err)
 		}
 	}
@@ -1712,22 +1680,22 @@ func TestConcurrencyAndDeadlockStress(t *testing.T) {
 		t.Fatalf("CreateFile(shared) error = %v", err)
 	}
 	sharedData := deterministicBytes("base-shared", 8<<10)
-	if _, err := s.WriteAt(ctx, baseMeta.ID, sharedFile.Ino, sharedData, 0); err != nil {
-		t.Fatalf("WriteAt(shared) error = %v", err)
+	if _, err := s.WriteFile(ctx, baseMeta.ID, sharedFile.Ino, bytes.NewReader(sharedData)); err != nil {
+		t.Fatalf("WriteFile(shared) error = %v", err)
 	}
 	f1, err := s.CreateFile(ctx, baseMeta.ID, dir1.Ino, "move-a.bin", layer.CreateMeta{Mode: 0o644})
 	if err != nil {
 		t.Fatalf("CreateFile(move-a) error = %v", err)
 	}
-	if _, err := s.WriteAt(ctx, baseMeta.ID, f1.Ino, []byte("move-a-data"), 0); err != nil {
-		t.Fatalf("WriteAt(move-a) error = %v", err)
+	if _, err := s.WriteFile(ctx, baseMeta.ID, f1.Ino, bytes.NewReader([]byte("move-a-data"))); err != nil {
+		t.Fatalf("WriteFile(move-a) error = %v", err)
 	}
 	f2, err := s.CreateFile(ctx, baseMeta.ID, dir2.Ino, "move-b.bin", layer.CreateMeta{Mode: 0o644})
 	if err != nil {
 		t.Fatalf("CreateFile(move-b) error = %v", err)
 	}
-	if _, err := s.WriteAt(ctx, baseMeta.ID, f2.Ino, []byte("move-b-data"), 0); err != nil {
-		t.Fatalf("WriteAt(move-b) error = %v", err)
+	if _, err := s.WriteFile(ctx, baseMeta.ID, f2.Ino, bytes.NewReader([]byte("move-b-data"))); err != nil {
+		t.Fatalf("WriteFile(move-b) error = %v", err)
 	}
 	if _, err := s.Seal(ctx, baseMeta.ID); err != nil {
 		t.Fatalf("Seal(base) error = %v", err)
@@ -1772,8 +1740,8 @@ func TestConcurrencyAndDeadlockStress(t *testing.T) {
 						return
 					}
 					payload := deterministicBytes(fmt.Sprintf("w%d-r%d-k%d", workerID, round, k), 3000)
-					if _, err := s.WriteAt(ctx, cloneMeta.ID, fa.Ino, payload, 0); err != nil {
-						errCh <- fmt.Errorf("w%d r%d WriteAt(%d): %w", workerID, round, k, err)
+					if _, err := s.WriteFile(ctx, cloneMeta.ID, fa.Ino, bytes.NewReader(payload)); err != nil {
+						errCh <- fmt.Errorf("w%d r%d WriteFile(%d): %w", workerID, round, k, err)
 						return
 					}
 					myInos = append(myInos, fa.Ino)
@@ -2026,8 +1994,8 @@ func TestExportTreeAndReadExtent(t *testing.T) {
 		if err != nil {
 			t.Fatalf("CreateFile(f-%03d) error = %v", i, err)
 		}
-		if _, err := s.WriteAt(ctx, lm.ID, f.Ino, deterministicBytes(fmt.Sprintf("f-%03d", i), 64), 0); err != nil {
-			t.Fatalf("WriteAt(f-%03d) error = %v", i, err)
+		if _, err := s.WriteFile(ctx, lm.ID, f.Ino, bytes.NewReader(deterministicBytes(fmt.Sprintf("f-%03d", i), 64))); err != nil {
+			t.Fatalf("WriteFile(f-%03d) error = %v", i, err)
 		}
 	}
 
@@ -2226,15 +2194,15 @@ func TestExportTreeDelta(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateFile(unchanged) error = %v", err)
 	}
-	if _, err := s.WriteAt(ctx, base.ID, unchangedInMut.Ino, []byte("stay"), 0); err != nil {
-		t.Fatalf("WriteAt(unchanged) error = %v", err)
+	if _, err := s.WriteFile(ctx, base.ID, unchangedInMut.Ino, bytes.NewReader([]byte("stay"))); err != nil {
+		t.Fatalf("WriteFile(unchanged) error = %v", err)
 	}
 	modFile, err := s.CreateFile(ctx, base.ID, dirMut.Ino, "mod.txt", layer.CreateMeta{Mode: 0o644})
 	if err != nil {
 		t.Fatalf("CreateFile(mod) error = %v", err)
 	}
-	if _, err := s.WriteAt(ctx, base.ID, modFile.Ino, []byte("old-content"), 0); err != nil {
-		t.Fatalf("WriteAt(mod) error = %v", err)
+	if _, err := s.WriteFile(ctx, base.ID, modFile.Ino, bytes.NewReader([]byte("old-content"))); err != nil {
+		t.Fatalf("WriteFile(mod) error = %v", err)
 	}
 	if err := s.SetXattr(ctx, base.ID, modFile.Ino, "user.k1", []byte("v1")); err != nil {
 		t.Fatalf("SetXattr(mod) error = %v", err)
@@ -2284,8 +2252,8 @@ func TestExportTreeDelta(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Clone(target) error = %v", err)
 	}
-	if _, err := s.WriteAt(ctx, target.ID, modFile.Ino, []byte("NEW"), 0); err != nil {
-		t.Fatalf("WriteAt(mod) error = %v", err)
+	if _, err := s.WriteFile(ctx, target.ID, modFile.Ino, bytes.NewReader([]byte("NEW"))); err != nil {
+		t.Fatalf("WriteFile(mod) error = %v", err)
 	}
 	if err := s.SetXattr(ctx, target.ID, modFile.Ino, "user.k2", []byte("v2")); err != nil {
 		t.Fatalf("SetXattr(k2) error = %v", err)
@@ -2310,8 +2278,8 @@ func TestExportTreeDelta(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateFile(added) error = %v", err)
 	}
-	if _, err := s.WriteAt(ctx, target.ID, addedFile.Ino, []byte("fresh"), 0); err != nil {
-		t.Fatalf("WriteAt(added) error = %v", err)
+	if _, err := s.WriteFile(ctx, target.ID, addedFile.Ino, bytes.NewReader([]byte("fresh"))); err != nil {
+		t.Fatalf("WriteFile(added) error = %v", err)
 	}
 	addedSym, err := s.Symlink(ctx, target.ID, dirMut.Ino, "added-sym", "/dst", layer.CreateMeta{Mode: 0o777})
 	if err != nil {
@@ -2615,14 +2583,20 @@ func TestWriteFilesBatchPunchHoleAndTruncate(t *testing.T) {
 	segA := deterministicBytes("f1-seg-a", 1000)
 	segB := deterministicBytes("f1-seg-b", 1000)
 	segC := deterministicBytes("f1-seg-c", 1000)
-	if _, err := s.WriteAt(ctx, base.ID, f1.Ino, segA, 0); err != nil {
-		t.Fatalf("WriteAt(segA) error = %v", err)
+	if err := s.WriteFilesBatch(ctx, base.ID, []layer.FileDataWrite{
+		{Ino: f1.Ino, Offset: 0, Size: int64(len(segA)), Reader: bytes.NewReader(segA)},
+	}); err != nil {
+		t.Fatalf("WriteFilesBatch(segA) error = %v", err)
 	}
-	if _, err := s.WriteAt(ctx, base.ID, f1.Ino, segB, 1000); err != nil {
-		t.Fatalf("WriteAt(segB) error = %v", err)
+	if err := s.WriteFilesBatch(ctx, base.ID, []layer.FileDataWrite{
+		{Ino: f1.Ino, Offset: 1000, Size: int64(len(segB)), Reader: bytes.NewReader(segB)},
+	}); err != nil {
+		t.Fatalf("WriteFilesBatch(segB) error = %v", err)
 	}
-	if _, err := s.WriteAt(ctx, base.ID, f1.Ino, segC, 2000); err != nil {
-		t.Fatalf("WriteAt(segC) error = %v", err)
+	if err := s.WriteFilesBatch(ctx, base.ID, []layer.FileDataWrite{
+		{Ino: f1.Ino, Offset: 2000, Size: int64(len(segC)), Reader: bytes.NewReader(segC)},
+	}); err != nil {
+		t.Fatalf("WriteFilesBatch(segC) error = %v", err)
 	}
 	keysBeforePunch := queryInodeObjectKeys(f1.Ino)
 	if len(keysBeforePunch) != 3 {
@@ -2672,7 +2646,7 @@ func TestWriteFilesBatchPunchHoleAndTruncate(t *testing.T) {
 	}
 	for _, k := range keysBeforePunch {
 		if !slices.Contains(keysAfterPunch, k) {
-			if _, err := env.objects.Stat(ctx, objectstore.ObjectKey(k)); !errors.Is(err, objectstore.ErrNotFound) {
+			if _, err := env.objects.ReadAt(ctx, objectstore.ObjectKey(k), nil, 0); !errors.Is(err, objectstore.ErrNotFound) {
 				t.Fatalf("dropped object %s still present after PunchHole: err=%v", k, err)
 			}
 		}
@@ -2683,11 +2657,15 @@ func TestWriteFilesBatchPunchHoleAndTruncate(t *testing.T) {
 
 	f2Head := deterministicBytes("f2-head", 500)
 	f2Tail := deterministicBytes("f2-tail", 500)
-	if _, err := s.WriteAt(ctx, base.ID, f2.Ino, f2Head, 0); err != nil {
-		t.Fatalf("WriteAt(f2Head) error = %v", err)
+	if err := s.WriteFilesBatch(ctx, base.ID, []layer.FileDataWrite{
+		{Ino: f2.Ino, Offset: 0, Size: int64(len(f2Head)), Reader: bytes.NewReader(f2Head)},
+	}); err != nil {
+		t.Fatalf("WriteFilesBatch(f2Head) error = %v", err)
 	}
-	if _, err := s.WriteAt(ctx, base.ID, f2.Ino, f2Tail, 500); err != nil {
-		t.Fatalf("WriteAt(f2Tail) error = %v", err)
+	if err := s.WriteFilesBatch(ctx, base.ID, []layer.FileDataWrite{
+		{Ino: f2.Ino, Offset: 500, Size: int64(len(f2Tail)), Reader: bytes.NewReader(f2Tail)},
+	}); err != nil {
+		t.Fatalf("WriteFilesBatch(f2Tail) error = %v", err)
 	}
 	f2KeysBefore := queryInodeObjectKeys(f2.Ino)
 	if len(f2KeysBefore) != 2 {

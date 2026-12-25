@@ -20,16 +20,7 @@ func validateMountMode(mode MountMode) error {
 	}
 }
 
-func validateMountHolderKind(kind MountHolderKind) error {
-	switch kind {
-	case MountHolderSandbox:
-		return nil
-	default:
-		return fmt.Errorf("%w: invalid mount holder kind %q", ErrInvalidInput, kind)
-	}
-}
-
-func (s *pgStore) AcquireMount(ctx context.Context, opts AcquireMountOptions) (Mount, error) {
+func (s *pgStore) acquireMount(ctx context.Context, opts AcquireMountOptions) (Mount, error) {
 	if ctx == nil {
 		return Mount{}, ErrNilContext
 	}
@@ -40,9 +31,6 @@ func (s *pgStore) AcquireMount(ctx context.Context, opts AcquireMountOptions) (M
 		return Mount{}, err
 	}
 	if err := validateMountMode(opts.Mode); err != nil {
-		return Mount{}, err
-	}
-	if err := validateMountHolderKind(opts.HolderKind); err != nil {
 		return Mount{}, err
 	}
 	if err := validateNonEmptyText("holder_id", opts.HolderID); err != nil {
@@ -105,7 +93,6 @@ func (s *pgStore) AcquireMount(ctx context.Context, opts AcquireMountOptions) (M
 			VolumeID:      string(opts.VolumeID),
 			Branch:        opts.Branch,
 			Mode:          string(opts.Mode),
-			HolderKind:    string(opts.HolderKind),
 			HolderID:      opts.HolderID,
 			CreatedAtNs:   now,
 			HeartbeatAtNs: now,
@@ -126,7 +113,7 @@ func (s *pgStore) AcquireMount(ctx context.Context, opts AcquireMountOptions) (M
 	return mountRowToMount(mountRow, CommitID(commitRow.ID), layer.LayerID(commitRow.LayerID)), nil
 }
 
-func (s *pgStore) HeartbeatMount(ctx context.Context, id MountID, ttl time.Duration) (Mount, error) {
+func (s *pgStore) heartbeatMount(ctx context.Context, id MountID, ttl time.Duration) (Mount, error) {
 	if ctx == nil {
 		return Mount{}, ErrNilContext
 	}
@@ -187,7 +174,7 @@ func (s *pgStore) HeartbeatMount(ctx context.Context, id MountID, ttl time.Durat
 	return mountRowToMount(mountRow, CommitID(commitRow.ID), layer.LayerID(commitRow.LayerID)), nil
 }
 
-func (s *pgStore) ReleaseMount(ctx context.Context, id MountID) error {
+func (s *pgStore) releaseMount(ctx context.Context, id MountID) error {
 	if ctx == nil {
 		return ErrNilContext
 	}

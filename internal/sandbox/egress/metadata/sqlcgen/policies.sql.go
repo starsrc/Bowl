@@ -39,16 +39,6 @@ func (q *Queries) DeletePolicy(ctx context.Context, id string) (int64, error) {
 	return result.RowsAffected(), nil
 }
 
-const deletePolicySecretsByPolicy = `-- name: DeletePolicySecretsByPolicy :exec
-DELETE FROM egress.policy_secrets
-WHERE policy_id = $1
-`
-
-func (q *Queries) DeletePolicySecretsByPolicy(ctx context.Context, policyID string) error {
-	_, err := q.db.Exec(ctx, deletePolicySecretsByPolicy, policyID)
-	return err
-}
-
 const getPolicy = `-- name: GetPolicy :one
 SELECT id, name, default_action, allow_domains, deny_domains,
     allow_cidrs, deny_cidrs, allowed_ports, deny_private_ips,
@@ -59,34 +49,6 @@ WHERE id = $1
 
 func (q *Queries) GetPolicy(ctx context.Context, id string) (EgressPolicy, error) {
 	row := q.db.QueryRow(ctx, getPolicy, id)
-	var i EgressPolicy
-	err := row.Scan(
-		&i.ID,
-		&i.Name,
-		&i.DefaultAction,
-		&i.AllowDomains,
-		&i.DenyDomains,
-		&i.AllowCidrs,
-		&i.DenyCidrs,
-		&i.AllowedPorts,
-		&i.DenyPrivateIps,
-		&i.CreatedAtNs,
-		&i.UpdatedAtNs,
-	)
-	return i, err
-}
-
-const getPolicyForUpdate = `-- name: GetPolicyForUpdate :one
-SELECT id, name, default_action, allow_domains, deny_domains,
-    allow_cidrs, deny_cidrs, allowed_ports, deny_private_ips,
-    created_at_ns, updated_at_ns
-FROM egress.policies
-WHERE id = $1
-FOR UPDATE
-`
-
-func (q *Queries) GetPolicyForUpdate(ctx context.Context, id string) (EgressPolicy, error) {
-	row := q.db.QueryRow(ctx, getPolicyForUpdate, id)
 	var i EgressPolicy
 	err := row.Scan(
 		&i.ID,

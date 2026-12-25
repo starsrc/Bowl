@@ -57,8 +57,6 @@ func TestIngressStatsAndProxyErrorLogging(t *testing.T) {
 	}
 	defer proxy.Close()
 
-	var _ StatsProvider = proxy
-
 	recOK := httptest.NewRecorder()
 	reqOK := httptest.NewRequest(http.MethodGet, "http://8080-sb-obs."+testSandboxDomain+"/hello", nil)
 	proxy.ServeHTTP(recOK, reqOK)

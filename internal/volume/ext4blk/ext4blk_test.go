@@ -21,6 +21,52 @@ import (
 	"github.com/starsrc/bowl/internal/volume/ext4meta"
 )
 
+func newCoWDevice(base *ext4blk.SharedImage, workDir, id string, readOnly bool) (*ext4blk.CoWDevice, error) {
+	return ext4blk.NewCoWDeviceWithOptions(base, workDir, id, readOnly, ext4blk.CoWDeviceOptions{})
+}
+
+func manifestByPath(m *ext4meta.BaseManifest) map[string]*ext4meta.ManifestEntry {
+	out := map[string]*ext4meta.ManifestEntry{}
+	if m == nil || len(m.Entries) == 0 {
+		return out
+	}
+	byLayer := make(map[layer.Ino]*ext4meta.ManifestEntry, len(m.Entries))
+	for i := range m.Entries {
+		byLayer[m.Entries[i].LayerIno] = &m.Entries[i]
+	}
+	root := byLayer[layer.RootIno]
+	if root == nil {
+		return out
+	}
+	out["/"] = root
+	visited := map[layer.Ino]bool{layer.RootIno: true}
+	type item struct {
+		entry *ext4meta.ManifestEntry
+		path  string
+	}
+	queue := []item{{entry: root, path: "/"}}
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		for _, de := range cur.entry.Entries {
+			child := byLayer[de.Ino]
+			if child == nil {
+				continue
+			}
+			childPath := "/" + de.Name
+			if cur.path != "/" {
+				childPath = cur.path + "/" + de.Name
+			}
+			out[childPath] = child
+			if child.Attr.Kind == layer.KindDir && !visited[child.LayerIno] {
+				visited[child.LayerIno] = true
+				queue = append(queue, item{entry: child, path: childPath})
+			}
+		}
+	}
+	return out
+}
+
 func TestImageCacheSingleflightAndLRU(t *testing.T) {
 	ctx := context.Background()
 	cacheDir := filepath.Join(t.TempDir(), "imgcache")
@@ -194,7 +240,7 @@ func TestCoWDeviceWriteDiscardSnapshotCommitAbort(t *testing.T) {
 	img := makeEmptyBaseImage(t, ic)
 	defer img.Release()
 
-	roDev, err := ext4blk.NewCoWDevice(img, "", "ro-dev", true)
+	roDev, err := newCoWDevice(img, "", "ro-dev", true)
 	if err != nil {
 		t.Fatalf("NewCoWDevice ro: %v", err)
 	}
@@ -210,7 +256,7 @@ func TestCoWDeviceWriteDiscardSnapshotCommitAbort(t *testing.T) {
 	_ = roDev.Close()
 
 	workDir := filepath.Join(t.TempDir(), "cow")
-	dev, err := ext4blk.NewCoWDevice(img, workDir, "rw-dev", false)
+	dev, err := newCoWDevice(img, workDir, "rw-dev", false)
 	if err != nil {
 		t.Fatalf("NewCoWDevice rw: %v", err)
 	}
@@ -385,7 +431,7 @@ func TestReadFSValidationAndUnwrittenExtents(t *testing.T) {
 	unwrittenImg := slices.Clone(raw)
 	sb, _ := ext4meta.DecodeSuperblock(unwrittenImg[ext4meta.SuperblockOffset : ext4meta.SuperblockOffset+ext4meta.SuperblockSize])
 	gd, _ := ext4meta.DecodeGroupDesc(unwrittenImg[ext4meta.BlockSize : ext4meta.BlockSize+ext4meta.GroupDescSize])
-	fileExt4Ino := bundle.BaseManifest.ByPath()["/bad"].Ext4Ino
+	fileExt4Ino := manifestByPath(&bundle.BaseManifest)["/bad"].Ext4Ino
 	local := (fileExt4Ino - 1) % sb.InodesPerGroup
 	inoOff := int(gd.InodeTableLo)*ext4meta.BlockSize + int(local)*int(sb.InodeSize)
 	parsedIno, _ := ext4meta.DecodeInode(unwrittenImg[inoOff : inoOff+int(sb.InodeSize)])
@@ -536,7 +582,7 @@ func TestReplayDiffToUpperQuotaPreCheck(t *testing.T) {
 	}
 	defer img.Release()
 
-	dev, err := ext4blk.NewCoWDevice(img, t.TempDir(), "quota-dev", false)
+	dev, err := newCoWDevice(img, t.TempDir(), "quota-dev", false)
 	if err != nil {
 		t.Fatalf("NewCoWDevice: %v", err)
 	}
@@ -597,7 +643,7 @@ func TestCoWDeviceConcurrent64StripesRace(t *testing.T) {
 	img := makeEmptyBaseImage(t, ic)
 	defer img.Release()
 
-	dev, err := ext4blk.NewCoWDevice(img, t.TempDir(), "race-dev", false)
+	dev, err := newCoWDevice(img, t.TempDir(), "race-dev", false)
 	if err != nil {
 		t.Fatalf("NewCoWDevice: %v", err)
 	}
@@ -1018,7 +1064,7 @@ func TestDirIndexHTreeReadFSAndReplayDiffToUpper(t *testing.T) {
 	}
 	defer img.Release()
 
-	dev, err := ext4blk.NewCoWDevice(img, t.TempDir(), "htree-dev", false)
+	dev, err := newCoWDevice(img, t.TempDir(), "htree-dev", false)
 	if err != nil {
 		t.Fatalf("NewCoWDevice: %v", err)
 	}
@@ -1045,7 +1091,7 @@ func TestDirIndexHTreeReadFSAndReplayDiffToUpper(t *testing.T) {
 		t.Fatalf("DecodeGroupDesc: %v", err)
 	}
 
-	byPath := bundle.BaseManifest.ByPath()
+	byPath := manifestByPath(&bundle.BaseManifest)
 	htreeExt4Ino := byPath["/htree"].Ext4Ino
 	aExt4Ino := byPath["/htree/a.txt"].Ext4Ino
 	bExt4Ino := byPath["/htree/b.txt"].Ext4Ino
@@ -1165,7 +1211,7 @@ func TestDirIndexHTreeReadFSAndReplayDiffToUpper(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReplayDiffToUpper on HTree dir failed: %v", err)
 	}
-	nextByPath := nextManifest.ByPath()
+	nextByPath := manifestByPath(nextManifest)
 	if nextByPath["/htree"] == nil || nextByPath["/htree/a.txt"] == nil || nextByPath["/htree/b.txt"] == nil {
 		t.Fatalf("ReplayDiffToUpper missed HTree entries: %v", nextByPath)
 	}

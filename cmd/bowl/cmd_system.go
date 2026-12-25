@@ -89,27 +89,3 @@ func (a *app) newHealthCmd() *cobra.Command {
 		}),
 	}
 }
-
-func (a *app) newGCCmd() *cobra.Command {
-	return &cobra.Command{
-		Use:   "gc",
-		Short: "Run coordinated garbage collection",
-		Args:  cobra.NoArgs,
-		RunE: a.run(func(cmd *cobra.Command, _ []string, c *client.Client) error {
-			resp, err := c.GC(cmd.Context())
-			if err != nil {
-				return err
-			}
-			if a.jsonOut {
-				return writeJSON(a.deps.Stdout, resp)
-			}
-			if a.quiet {
-				return writeQuiet(a.deps.Stdout, resp.DeletedLayerIDs...)
-			}
-			return writeKV(a.deps.Stdout, [][2]string{
-				{"DELETED_IMAGES", strconv.FormatInt(resp.DeletedImages, 10)},
-				{"DELETED_LAYERS", joinOrDash(resp.DeletedLayerIDs)},
-			})
-		}),
-	}
-}

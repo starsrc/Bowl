@@ -103,7 +103,6 @@ const (
 	VringDescFIndirect uint16 = 4
 
 	VringAvailFNoInterrupt uint16 = 1
-	VringUsedFNoNotify     uint16 = 1
 )
 
 type VhostUserHeader struct {
@@ -136,15 +135,6 @@ type VhostUserMemoryRegion struct {
 	MemorySize    uint64
 	UserspaceAddr uint64
 	MmapOffset    uint64
-}
-
-func (r VhostUserMemoryRegion) MarshalBinary() []byte {
-	buf := make([]byte, VhostUserMemoryRegionSize)
-	binary.LittleEndian.PutUint64(buf[0:8], r.GuestPhysAddr)
-	binary.LittleEndian.PutUint64(buf[8:16], r.MemorySize)
-	binary.LittleEndian.PutUint64(buf[16:24], r.UserspaceAddr)
-	binary.LittleEndian.PutUint64(buf[24:32], r.MmapOffset)
-	return buf
 }
 
 func decodeMemoryRegion(b []byte) (VhostUserMemoryRegion, error) {
@@ -188,17 +178,6 @@ type VhostUserVringAddr struct {
 	UsedUserAddr  uint64
 	AvailUserAddr uint64
 	LogGuestAddr  uint64
-}
-
-func (a VhostUserVringAddr) MarshalBinary() []byte {
-	buf := make([]byte, VhostUserVringAddrSize)
-	binary.LittleEndian.PutUint32(buf[0:4], a.Index)
-	binary.LittleEndian.PutUint32(buf[4:8], a.Flags)
-	binary.LittleEndian.PutUint64(buf[8:16], a.DescUserAddr)
-	binary.LittleEndian.PutUint64(buf[16:24], a.UsedUserAddr)
-	binary.LittleEndian.PutUint64(buf[24:32], a.AvailUserAddr)
-	binary.LittleEndian.PutUint64(buf[32:40], a.LogGuestAddr)
-	return buf
 }
 
 func decodeVringAddr(b []byte) (VhostUserVringAddr, error) {
@@ -313,34 +292,6 @@ func (c VirtioBlkConfig) MarshalBinary() []byte {
 	return buf
 }
 
-func DecodeVirtioBlkConfig(b []byte) (VirtioBlkConfig, error) {
-	if len(b) < VirtioBlkConfigSize {
-		return VirtioBlkConfig{}, fmt.Errorf("%w: short virtio_blk_config", ErrProtocol)
-	}
-	return VirtioBlkConfig{
-		Capacity:               binary.LittleEndian.Uint64(b[0:8]),
-		SizeMax:                binary.LittleEndian.Uint32(b[8:12]),
-		SegMax:                 binary.LittleEndian.Uint32(b[12:16]),
-		Cylinders:              binary.LittleEndian.Uint16(b[16:18]),
-		Heads:                  b[18],
-		Sectors:                b[19],
-		BlkSize:                binary.LittleEndian.Uint32(b[20:24]),
-		PhysicalBlockExp:       b[24],
-		AlignmentOffset:        b[25],
-		MinIOSize:              binary.LittleEndian.Uint16(b[26:28]),
-		OptIOSize:              binary.LittleEndian.Uint32(b[28:32]),
-		Writeback:              b[32],
-		Unused0:                b[33],
-		NumQueues:              binary.LittleEndian.Uint16(b[34:36]),
-		MaxDiscardSectors:      binary.LittleEndian.Uint32(b[36:40]),
-		MaxDiscardSeg:          binary.LittleEndian.Uint32(b[40:44]),
-		DiscardSectorAlignment: binary.LittleEndian.Uint32(b[44:48]),
-		MaxWriteZeroesSectors:  binary.LittleEndian.Uint32(b[48:52]),
-		MaxWriteZeroesSeg:      binary.LittleEndian.Uint32(b[52:56]),
-		WriteZeroesMayUnmap:    b[56],
-	}, nil
-}
-
 type virtqDesc struct {
 	addr  uint64
 	len   uint32
@@ -358,16 +309,14 @@ func decodeVirtqDesc(b []byte) virtqDesc {
 }
 
 type virtioBlkReqHeader struct {
-	reqType  uint32
-	reserved uint32
-	sector   uint64
+	reqType uint32
+	sector  uint64
 }
 
 func decodeVirtioBlkReqHeader(b []byte) virtioBlkReqHeader {
 	return virtioBlkReqHeader{
-		reqType:  binary.LittleEndian.Uint32(b[0:4]),
-		reserved: binary.LittleEndian.Uint32(b[4:8]),
-		sector:   binary.LittleEndian.Uint64(b[8:16]),
+		reqType: binary.LittleEndian.Uint32(b[0:4]),
+		sector:  binary.LittleEndian.Uint64(b[8:16]),
 	}
 }
 

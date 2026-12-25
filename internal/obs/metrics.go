@@ -13,23 +13,6 @@ import (
 	"time"
 )
 
-var DefaultDurationBucketBoundsNs = []int64{
-	100_000,
-	500_000,
-	1_000_000,
-	5_000_000,
-	10_000_000,
-	25_000_000,
-	50_000_000,
-	100_000_000,
-	250_000_000,
-	500_000_000,
-	1_000_000_000,
-	2_500_000_000,
-	5_000_000_000,
-	10_000_000_000,
-}
-
 var DefaultDurationBucketBoundsSec = []float64{
 	0.0001,
 	0.0005,
@@ -51,43 +34,12 @@ type Counter struct {
 	v atomic.Int64
 }
 
-func (c *Counter) Add(delta int64) {
-	if delta <= 0 {
-		return
-	}
-	c.v.Add(delta)
-}
-
 func (c *Counter) Inc() {
 	c.v.Add(1)
 }
 
 func (c *Counter) Load() int64 {
 	return c.v.Load()
-}
-
-type Gauge struct {
-	v atomic.Int64
-}
-
-func (g *Gauge) Set(val int64) {
-	g.v.Store(val)
-}
-
-func (g *Gauge) Add(delta int64) {
-	g.v.Add(delta)
-}
-
-func (g *Gauge) Inc() {
-	g.v.Add(1)
-}
-
-func (g *Gauge) Dec() {
-	g.v.Add(-1)
-}
-
-func (g *Gauge) Load() int64 {
-	return g.v.Load()
 }
 
 type HistogramSnapshot struct {
@@ -106,20 +58,14 @@ type Histogram struct {
 }
 
 func NewDurationHistogram() *Histogram {
-	return NewHistogramNs(DefaultDurationBucketBoundsNs)
-}
-
-func NewHistogramNs(boundsNs []int64) *Histogram {
-	copiedNs := make([]int64, len(boundsNs))
-	copiedSec := make([]float64, len(boundsNs))
-	for i, ns := range boundsNs {
-		copiedNs[i] = ns
-		copiedSec[i] = float64(ns) / float64(time.Second)
+	boundsNs := make([]int64, len(DefaultDurationBucketBoundsSec))
+	for i, sec := range DefaultDurationBucketBoundsSec {
+		boundsNs[i] = int64(math.Round(sec * float64(time.Second)))
 	}
 	return &Histogram{
-		boundsNs:  copiedNs,
-		boundsSec: copiedSec,
-		buckets:   make([]atomic.Uint64, len(boundsNs)+1),
+		boundsNs:  boundsNs,
+		boundsSec: DefaultDurationBucketBoundsSec,
+		buckets:   make([]atomic.Uint64, len(DefaultDurationBucketBoundsSec)+1),
 	}
 }
 

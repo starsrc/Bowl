@@ -341,24 +341,22 @@ def labels_dict(label_tuple):
 
 
 def build_http_summary(diff):
-    by_class = {}
-    class_hists = defaultdict(list)
+    total_requests = 0.0
+    by_status_class = defaultdict(float)
+    by_route = {}
+    hists = []
+    found = False
 
     for (name, ltuple), delta in diff["counters"].items():
         if name != "bowl_http_requests_total":
             continue
+        found = True
         ld = labels_dict(ltuple)
-        cls = ld.get("class", "unknown")
         route = ld.get("route", "unknown")
         status_cls = ld.get("status_class", "unknown")
-        entry = by_class.setdefault(cls, {
-            "requests_total": 0.0,
-            "by_status_class": defaultdict(float),
-            "by_route": {},
-        })
-        entry["requests_total"] += delta
-        entry["by_status_class"][status_cls] += delta
-        r_entry = entry["by_route"].setdefault(route, {
+        total_requests += delta
+        by_status_class[status_cls] += delta
+        r_entry = by_route.setdefault(route, {
             "requests_total": 0.0,
             "by_status_class": defaultdict(float),
             "latency": None,
@@ -369,46 +367,35 @@ def build_http_summary(diff):
     for (name, ltuple), hist in diff["histograms"].items():
         if name != "bowl_http_request_duration_seconds":
             continue
+        found = True
         ld = labels_dict(ltuple)
-        cls = ld.get("class", "unknown")
         route = ld.get("route", "unknown")
-        entry = by_class.setdefault(cls, {
-            "requests_total": 0.0,
-            "by_status_class": defaultdict(float),
-            "by_route": {},
-        })
-        class_hists[cls].append(hist)
-        r_entry = entry["by_route"].setdefault(route, {
+        hists.append(hist)
+        r_entry = by_route.setdefault(route, {
             "requests_total": 0.0,
             "by_status_class": defaultdict(float),
             "latency": None,
         })
         r_entry["latency"] = summarize_histogram(hist)
 
-    if not by_class:
+    if not found:
         return None
 
-    out = {}
-    ordered_classes = [c for c in ("control", "fuse") if c in by_class]
-    ordered_classes += sorted(c for c in by_class if c not in ("control", "fuse"))
-    for cls in ordered_classes:
-        entry = by_class[cls]
-        merged = merge_histograms(class_hists[cls]) if class_hists[cls] else {"buckets": {}, "count": 0.0, "sum": 0.0}
-        routes_out = {}
-        for route in sorted(entry["by_route"].keys()):
-            r_entry = entry["by_route"][route]
-            routes_out[route] = {
-                "requests_total": num_val(r_entry["requests_total"]),
-                "by_status_class": {k: num_val(v) for k, v in sorted(r_entry["by_status_class"].items())},
-                "latency": r_entry["latency"],
-            }
-        out[cls] = {
-            "requests_total": num_val(entry["requests_total"]),
-            "by_status_class": {k: num_val(v) for k, v in sorted(entry["by_status_class"].items())},
-            "latency": summarize_histogram(merged),
-            "by_route": routes_out,
+    merged = merge_histograms(hists) if hists else {"buckets": {}, "count": 0.0, "sum": 0.0}
+    routes_out = {}
+    for route in sorted(by_route.keys()):
+        r_entry = by_route[route]
+        routes_out[route] = {
+            "requests_total": num_val(r_entry["requests_total"]),
+            "by_status_class": {k: num_val(v) for k, v in sorted(r_entry["by_status_class"].items())},
+            "latency": r_entry["latency"],
         }
-    return out
+    return {
+        "requests_total": num_val(total_requests),
+        "by_status_class": {k: num_val(v) for k, v in sorted(by_status_class.items())},
+        "latency": summarize_histogram(merged),
+        "by_route": routes_out,
+    }
 
 
 def build_op_layer(diff, ops_metric, bytes_metric, dur_metric):
@@ -591,12 +578,6 @@ def build_go_runtime_summary(diff):
             rt["gc_pause_ms_delta"] = round(delta * 1000.0, 3)
         elif name == "bowl_go_gc_pauses_total":
             rt["gc_pauses_delta"] = num_val(delta)
-    if "gc_pause_seconds_delta" not in rt:
-        for (name, _), hist in diff["histograms"].items():
-            if name == "bowl_go_gc_pause_seconds":
-                rt["gc_pause_seconds_delta"] = round(hist["sum"], 6)
-                rt["gc_pause_ms_delta"] = round(hist["sum"] * 1000.0, 3)
-                rt["gc_pause_latency"] = summarize_histogram(hist)
     return rt or None
 
 
@@ -636,20 +617,17 @@ def render_markdown(report):
     http_data = report.get("http")
     if http_data:
         has_section = True
+        lat = http_data.get("latency") or {}
         lines.extend([
-            "#### HTTP (`control` vs `fuse`)",
+            "#### HTTP",
             "",
-            "| Class | Requests | Status Breakdown | Obs | Mean (ms) | p50 (ms) | p95 (ms) | p99 (ms) |",
-            "| --- | ---: | --- | ---: | ---: | ---: | ---: | ---: |",
+            "| Requests | Status Breakdown | Obs | Mean (ms) | p50 (ms) | p95 (ms) | p99 (ms) |",
+            "| ---: | --- | ---: | ---: | ---: | ---: | ---: |",
+            f"| {http_data['requests_total']} | {fmt_kv(http_data.get('by_status_class'))} "
+            f"| {lat.get('count', 0)} | {fmt_ms(lat.get('mean_ms'))} | {fmt_ms(lat.get('p50_ms'))} "
+            f"| {fmt_ms(lat.get('p95_ms'))} | {fmt_ms(lat.get('p99_ms'))} |",
+            "",
         ])
-        for cls, info in http_data.items():
-            lat = info.get("latency") or {}
-            lines.append(
-                f"| `{cls}` | {info['requests_total']} | {fmt_kv(info.get('by_status_class'))} "
-                f"| {lat.get('count', 0)} | {fmt_ms(lat.get('mean_ms'))} | {fmt_ms(lat.get('p50_ms'))} "
-                f"| {fmt_ms(lat.get('p95_ms'))} | {fmt_ms(lat.get('p99_ms'))} |"
-            )
-        lines.append("")
 
     storage = report.get("storage")
     if storage:

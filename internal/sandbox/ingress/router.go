@@ -27,9 +27,8 @@ const (
 
 var (
 	ErrInvalidInput  = errors.New("ingress: invalid input")
-	ErrForbiddenPort = errors.New("ingress: port 5200 is reserved")
+	ErrForbiddenPort = errors.New("ingress: ports 5200 and 5201 are reserved")
 	ErrInvalidHost   = errors.New("ingress: invalid host")
-	ErrNotFound      = errors.New("ingress: route not found")
 	ErrUnauthorized  = errors.New("ingress: unauthorized")
 )
 
@@ -204,8 +203,7 @@ type ParsedTarget struct {
 }
 
 type SubdomainParser struct {
-	domain string
-	re     *regexp.Regexp
+	re *regexp.Regexp
 }
 
 func NewSubdomainParser(sandboxDomain string) (*SubdomainParser, error) {
@@ -219,8 +217,7 @@ func NewSubdomainParser(sandboxDomain string) (*SubdomainParser, error) {
 		return nil, fmt.Errorf("%w: compile subdomain regex: %v", ErrInvalidInput, err)
 	}
 	return &SubdomainParser{
-		domain: domain,
-		re:     re,
+		re: re,
 	}, nil
 }
 

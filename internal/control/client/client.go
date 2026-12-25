@@ -35,7 +35,6 @@ type APIError struct {
 	StatusCode int
 	Code       string
 	Message    string
-	Errno      string
 	Conflicts  []api.MergeConflict
 }
 
@@ -171,12 +170,11 @@ func decodeAPIError(resp *http.Response) error {
 	data, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBodyBytes))
 	var env api.ErrorResponse
 	if len(data) > 0 && json.Unmarshal(data, &env) == nil {
-		if env.Error.Code != "" || env.Error.Message != "" || env.Error.Errno != "" || len(env.Error.Conflicts) > 0 {
+		if env.Error.Code != "" || env.Error.Message != "" || len(env.Error.Conflicts) > 0 {
 			return &APIError{
 				StatusCode: resp.StatusCode,
 				Code:       env.Error.Code,
 				Message:    env.Error.Message,
-				Errno:      env.Error.Errno,
 				Conflicts:  env.Error.Conflicts,
 			}
 		}

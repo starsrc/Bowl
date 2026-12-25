@@ -15,13 +15,11 @@ import (
 
 type packTargetInode struct {
 	inodeID int64
-	ino     Ino
 	extents []FileExtent
 }
 
 type packInodeUpdate struct {
 	inodeID     int64
-	ino         Ino
 	extentsJSON []byte
 	newKeys     []string
 }
@@ -171,7 +169,6 @@ func (s *pgStore) sealLayer(ctx context.Context, id LayerID) (LayerMeta, error) 
 				segments = append(segments, fileSegs...)
 				targets[Ino(rawIno)] = &packTargetInode{
 					inodeID: inodeID,
-					ino:     Ino(rawIno),
 					extents: extents,
 				}
 			}
@@ -262,7 +259,6 @@ func (s *pgStore) sealLayer(ctx context.Context, id LayerID) (LayerMeta, error) 
 		}
 		updates = append(updates, packInodeUpdate{
 			inodeID:     target.inodeID,
-			ino:         ino,
 			extentsJSON: rawExtents,
 			newKeys:     collectObjectKeys(newExtents),
 		})

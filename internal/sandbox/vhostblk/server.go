@@ -224,7 +224,6 @@ type vhostSession struct {
 	features         uint64
 	protocolFeatures uint64
 	deviceStatus     uint64
-	ownerSet         bool
 }
 
 func newVhostSession(conn *net.UnixConn, backend BlockBackend, cfg driverConfig, ioSem chan struct{}, stats *driverStats) *vhostSession {
@@ -324,7 +323,6 @@ func (s *vhostSession) handleMessage(hdr VhostUserHeader, payload []byte, fds []
 
 	case VhostUserSetOwner:
 		closeFDs(fds)
-		s.ownerSet = true
 		return s.maybeReplyAck(hdr, nil)
 
 	case VhostUserResetOwner:
@@ -334,7 +332,6 @@ func (s *vhostSession) handleMessage(hdr VhostUserHeader, payload []byte, fds []
 			q.reset(defaultEnabled)
 		}
 		s.mem.Clear()
-		s.ownerSet = false
 		s.deviceStatus = 0
 		return s.maybeReplyAck(hdr, nil)
 
@@ -633,15 +630,11 @@ func (d *mockDriver) Serve(ctx context.Context, socketPath string, backend Block
 	}
 	return &mockServer{
 		socketPath: socketPath,
-		backend:    backend,
 	}, nil
 }
 
 type mockServer struct {
 	socketPath string
-	backend    BlockBackend
-	mu         sync.Mutex
-	closed     bool
 }
 
 func (m *mockServer) SocketPath() string {
@@ -649,9 +642,6 @@ func (m *mockServer) SocketPath() string {
 }
 
 func (m *mockServer) Close() error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.closed = true
 	return nil
 }
 

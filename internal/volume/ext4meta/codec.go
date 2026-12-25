@@ -305,16 +305,10 @@ func writeBaseManifest(buf *bytes.Buffer, m *BaseManifest) {
 		writeUvarint(buf, uint64(e.Ext4Ino))
 		writeUvarint(buf, uint64(e.LayerIno))
 		writeAttr(buf, e.Attr)
-		writeUvarint(buf, uint64(e.ParentIno))
 		writeString(buf, e.SymlinkTarget)
 		writeXattrs(buf, e.Xattrs)
-		writeFileExtents(buf, e.Extents)
 		writeExtentLeaves(buf, e.Ext4Leaves)
 		writeDirEntries(buf, e.Entries)
-		writeUvarint(buf, uint64(len(e.Paths)))
-		for _, p := range e.Paths {
-			writeString(buf, p)
-		}
 	}
 }
 
@@ -337,19 +331,11 @@ func readBaseManifest(br *bufio.Reader) (BaseManifest, error) {
 		if err != nil {
 			return BaseManifest{}, err
 		}
-		parentIno, err := binary.ReadUvarint(br)
-		if err != nil {
-			return BaseManifest{}, fmt.Errorf("%w: read manifest parent ino: %w", ErrInvalidFormat, err)
-		}
 		symlinkTarget, err := readString(br)
 		if err != nil {
 			return BaseManifest{}, err
 		}
 		xattrs, err := readXattrs(br)
-		if err != nil {
-			return BaseManifest{}, err
-		}
-		extents, err := readFileExtents(br, attr.Kind == layer.KindRegular)
 		if err != nil {
 			return BaseManifest{}, err
 		}
@@ -361,32 +347,14 @@ func readBaseManifest(br *bufio.Reader) (BaseManifest, error) {
 		if err != nil {
 			return BaseManifest{}, err
 		}
-		pathCount, err := readCount(br)
-		if err != nil {
-			return BaseManifest{}, err
-		}
-		var paths []string
-		if pathCount > 0 {
-			paths = make([]string, pathCount)
-			for j := range pathCount {
-				p, err := readString(br)
-				if err != nil {
-					return BaseManifest{}, err
-				}
-				paths[j] = p
-			}
-		}
 		manifestEntries[i] = ManifestEntry{
 			Ext4Ino:       uint32(ext4Ino),
 			LayerIno:      layer.Ino(layerIno),
 			Attr:          attr,
-			ParentIno:     layer.Ino(parentIno),
 			SymlinkTarget: symlinkTarget,
 			Xattrs:        xattrs,
-			Extents:       extents,
 			Ext4Leaves:    ext4Leaves,
 			Entries:       entries,
-			Paths:         paths,
 		}
 	}
 	return BaseManifest{Entries: manifestEntries}, nil

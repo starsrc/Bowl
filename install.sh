@@ -167,7 +167,7 @@ check_environment() {
   local os_name
   os_name="$(uname -s)"
   if [[ "${os_name}" != "Linux" ]]; then
-    die "Unsupported OS '${os_name}'. Bowl requires Linux with KVM (/dev/kvm), TAP/eBPF (/dev/net/tun), and FUSE (/dev/fuse) to run real sandboxes. On macOS/non-Linux, build from source and run 'bowld --driver mock' for local development."
+    die "Unsupported OS '${os_name}'. Bowl requires Linux with KVM (/dev/kvm) and TAP/eBPF (/dev/net/tun) to run real sandboxes. On macOS/non-Linux, build from source and run 'bowld --driver mock' for local development."
   fi
 
   HOST_ARCH="$(uname -m)"
@@ -220,12 +220,6 @@ check_environment() {
     failures=$((failures + 1))
   fi
 
-  # FUSE device check (required for 'bowl volume mount')
-  if ! has_char_device "/dev/fuse"; then
-    log_err "/dev/fuse is missing. Host volume mounting ('bowl volume mount') requires FUSE. Enable it with 'sudo modprobe fuse' or expose /dev/fuse to this host/container."
-    failures=$((failures + 1))
-  fi
-
   # eBPF kernel config check (best-effort when kernel config file is present)
   local kcfg="${SYS_ROOT}/boot/config-${kernel_rel}"
   if [[ -r "${kcfg}" ]]; then
@@ -239,7 +233,7 @@ check_environment() {
     die "Host compatibility check failed with ${failures} issue(s) above. Aborting before making any changes."
   fi
 
-  log_ok "Host environment compatible: Linux ${kernel_rel} (${FC_ARCH}), /dev/kvm, /dev/net/tun, /dev/fuse present."
+  log_ok "Host environment compatible: Linux ${kernel_rel} (${FC_ARCH}), /dev/kvm, /dev/net/tun present."
 }
 
 # --- Step 2: Privilege & package manager detection ---
@@ -282,9 +276,6 @@ install_system_packages() {
   command -v openssl >/dev/null 2>&1 || missing_pkgs+=("openssl")
   if [[ ! -e "${SYS_ROOT}/etc/ssl/certs/ca-certificates.crt" && ! -e "${SYS_ROOT}/etc/pki/tls/certs/ca-bundle.crt" ]]; then
     missing_pkgs+=("ca-certificates")
-  fi
-  if ! command -v fusermount3 >/dev/null 2>&1 && ! command -v fusermount >/dev/null 2>&1; then
-    missing_pkgs+=("fuse3")
   fi
 
   if (( need_pg == 1 )); then

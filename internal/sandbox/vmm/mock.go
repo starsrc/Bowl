@@ -15,7 +15,6 @@ type MockHooks struct {
 	OnExec        func(ctx context.Context, vm *MockVM, req agentproto.ExecRequest) (agentproto.ExecResponse, error)
 	OnFreeze      func(ctx context.Context, vm *MockVM, req agentproto.FreezeRequest) (agentproto.FreezeResponse, error)
 	OnThaw        func(ctx context.Context, vm *MockVM, req agentproto.ThawRequest) (agentproto.ThawResponse, error)
-	OnBlockWrite  func(ctx context.Context, vm *MockVM, offset int64, data []byte) error
 	OnDialIngress func(ctx context.Context, vm *MockVM, port uint32) (net.Conn, error)
 }
 
@@ -34,10 +33,6 @@ func NewMockDriver(hooks ...MockHooks) *MockDriver {
 		hooks: h,
 		vms:   make(map[string]*MockVM),
 	}
-}
-
-func (d *MockDriver) Name() string {
-	return "mock"
 }
 
 func (d *MockDriver) Start(ctx context.Context, cfg StartConfig) (VM, error) {
@@ -62,7 +57,6 @@ func (d *MockDriver) Start(ctx context.Context, cfg StartConfig) (VM, error) {
 		hooks:  hooks,
 		vmCtx:  vmCtx,
 		cancel: cancel,
-		waitCh: make(chan struct{}),
 	}
 
 	vm.server = agentproto.NewServer(agentproto.HandlerFuncs{
@@ -159,8 +153,6 @@ type MockVM struct {
 	hooks         MockHooks
 	lastBootstrap *agentproto.BootstrapRequest
 	stopped       bool
-	waitErr       error
-	waitCh        chan struct{}
 	wg            sync.WaitGroup
 
 	bootstrapCount atomic.Int64
@@ -169,18 +161,8 @@ type MockVM struct {
 	thawCount      atomic.Int64
 }
 
-func (vm *MockVM) ID() string {
-	return vm.cfg.SandboxID
-}
-
 func (vm *MockVM) Config() StartConfig {
 	return vm.cfg
-}
-
-func (vm *MockVM) SetHooks(hooks MockHooks) {
-	vm.mu.Lock()
-	vm.hooks = hooks
-	vm.mu.Unlock()
 }
 
 func (vm *MockVM) DialGuest(ctx context.Context, port uint32) (net.Conn, error) {
@@ -216,60 +198,18 @@ func (vm *MockVM) DialGuest(ctx context.Context, port uint32) (net.Conn, error) 
 }
 
 func (vm *MockVM) Stop(ctx context.Context) error {
-	vm.finish(nil)
-	return nil
-}
-
-func (vm *MockVM) SimulateExit(err error) {
-	vm.finish(err)
-}
-
-func (vm *MockVM) finish(err error) {
 	vm.mu.Lock()
 	if vm.stopped {
 		vm.mu.Unlock()
-		return
+		return nil
 	}
 	vm.stopped = true
-	vm.waitErr = err
 	vm.mu.Unlock()
 
 	vm.cancel()
 	_ = vm.server.Close()
 	vm.wg.Wait()
-	close(vm.waitCh)
-}
-
-func (vm *MockVM) Wait(ctx context.Context) error {
-	if ctx == nil {
-		return ErrNilContext
-	}
-	select {
-	case <-vm.waitCh:
-		vm.mu.RLock()
-		err := vm.waitErr
-		vm.mu.RUnlock()
-		return err
-	case <-ctx.Done():
-		return ctx.Err()
-	}
-}
-
-func (vm *MockVM) SimulateBlockWrite(ctx context.Context, offset int64, data []byte) error {
-	if ctx == nil {
-		return ErrNilContext
-	}
-	vm.mu.RLock()
-	stopped := vm.stopped
-	fn := vm.hooks.OnBlockWrite
-	vm.mu.RUnlock()
-	if stopped {
-		return ErrVMStopped
-	}
-	if fn == nil {
-		return nil
-	}
-	return fn(ctx, vm, offset, data)
+	return nil
 }
 
 func (vm *MockVM) BootstrapCount() int64 {

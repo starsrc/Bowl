@@ -33,11 +33,6 @@ var (
 	ErrNameTooLong   = errors.New("layer: entry name too long")
 )
 
-const (
-	XattrCreate  = 1
-	XattrReplace = 2
-)
-
 type LayerState string
 
 const (
@@ -47,10 +42,9 @@ const (
 )
 
 type LayerMeta struct {
-	ID        LayerID
-	State     LayerState
-	CreatedAt time.Time
-	SealedAt  *time.Time
+	ID       LayerID
+	State    LayerState
+	SealedAt *time.Time
 }
 
 type Kind uint8
@@ -174,7 +168,6 @@ type Options struct {
 	DB            *pgxpool.Pool
 	Objects       objectstore.Store
 	PackThreshold int64
-	SkipMigrate   bool
 }
 
 func (o Options) Normalize() (Options, error) {
@@ -189,7 +182,6 @@ func (o Options) Normalize() (Options, error) {
 
 type Store interface {
 	Create(ctx context.Context) (LayerMeta, error)
-	StatLayer(ctx context.Context, id LayerID) (LayerMeta, error)
 	Seal(ctx context.Context, id LayerID) (LayerMeta, error)
 	Clone(ctx context.Context, baseID LayerID) (LayerMeta, error)
 	Delete(ctx context.Context, id LayerID) error
@@ -213,13 +205,10 @@ type Store interface {
 
 	GetXattr(ctx context.Context, id LayerID, ino Ino, name string) ([]byte, error)
 	SetXattr(ctx context.Context, id LayerID, ino Ino, name string, value []byte) error
-	SetXattrWithFlags(ctx context.Context, id LayerID, ino Ino, name string, value []byte, flags int) error
 	RemoveXattr(ctx context.Context, id LayerID, ino Ino, name string) error
 	ListXattr(ctx context.Context, id LayerID, ino Ino) ([]string, error)
 
 	ReadAt(ctx context.Context, id LayerID, ino Ino, dst []byte, off int64) (int, error)
-	WriteAt(ctx context.Context, id LayerID, ino Ino, src []byte, off int64) (int, error)
-	Truncate(ctx context.Context, id LayerID, ino Ino, size int64) error
 	WriteFile(ctx context.Context, id LayerID, ino Ino, r io.Reader) (int64, error)
 	WriteFilesBatch(ctx context.Context, id LayerID, writes []FileDataWrite) error
 
@@ -259,7 +248,7 @@ type pgStore struct {
 	sealLocks map[LayerID]*sealLockEntry
 }
 
-func Migrate(ctx context.Context, db *pgxpool.Pool) error {
+func migrate(ctx context.Context, db *pgxpool.Pool) error {
 	if ctx == nil {
 		return ErrNilContext
 	}
@@ -292,10 +281,8 @@ func New(ctx context.Context, opts Options) (Store, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if !norm.SkipMigrate {
-		if err := Migrate(ctx, norm.DB); err != nil {
-			return nil, err
-		}
+	if err := migrate(ctx, norm.DB); err != nil {
+		return nil, err
 	}
 	return &pgStore{
 		db:            norm.DB,
@@ -384,9 +371,8 @@ func timeOrNow(t *time.Time, nowNS int64) int64 {
 
 func layerToMeta(row sqlcgen.LayerLayer) LayerMeta {
 	meta := LayerMeta{
-		ID:        LayerID(row.ID),
-		State:     LayerState(row.State),
-		CreatedAt: time.Unix(0, row.CreatedAtNs).UTC(),
+		ID:    LayerID(row.ID),
+		State: LayerState(row.State),
 	}
 	if row.SealedAtNs.Valid {
 		t := time.Unix(0, row.SealedAtNs.Int64).UTC()

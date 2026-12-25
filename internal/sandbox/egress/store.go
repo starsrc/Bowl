@@ -90,7 +90,6 @@ type InlineSecret struct {
 
 type runtimeSecret struct {
 	ID           SecretID
-	Name         string
 	Placeholder  string
 	Value        string
 	AllowedHosts []string
@@ -172,25 +171,6 @@ type StoreOptions struct {
 	SkipMigrate bool
 }
 
-type Store interface {
-	CreatePolicy(ctx context.Context, opts CreatePolicyOptions) (Policy, error)
-	GetPolicy(ctx context.Context, id PolicyID) (Policy, error)
-	ListPolicies(ctx context.Context) ([]Policy, error)
-	UpdatePolicy(ctx context.Context, id PolicyID, opts UpdatePolicyOptions) (Policy, error)
-	DeletePolicy(ctx context.Context, id PolicyID) error
-	BindSecret(ctx context.Context, policyID PolicyID, secretID SecretID) error
-	UnbindSecret(ctx context.Context, policyID PolicyID, secretID SecretID) error
-
-	CreateSecret(ctx context.Context, opts CreateSecretOptions) (Secret, error)
-	GetSecret(ctx context.Context, id SecretID) (Secret, error)
-	ListSecrets(ctx context.Context) ([]Secret, error)
-	UpdateSecret(ctx context.Context, id SecretID, opts UpdateSecretOptions) (Secret, error)
-	DeleteSecret(ctx context.Context, id SecretID) error
-
-	ListAuditEvents(ctx context.Context, filter AuditFilter) ([]AuditEvent, error)
-	Close() error
-}
-
 type pgStore struct {
 	db      *pgxpool.Pool
 	queries *sqlcgen.Queries
@@ -212,10 +192,6 @@ func Migrate(ctx context.Context, db *pgxpool.Pool) error {
 		return err
 	}
 	return nil
-}
-
-func NewStore(ctx context.Context, opts StoreOptions) (Store, error) {
-	return newPGStore(ctx, opts)
 }
 
 func newPGStore(ctx context.Context, opts StoreOptions) (*pgStore, error) {

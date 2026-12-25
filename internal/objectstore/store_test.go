@@ -118,16 +118,25 @@ type stubReadStore struct {
 	readBatchCalled int
 }
 
-func (s *stubReadStore) Put(ctx context.Context, payload io.Reader) ([]objectstore.Extent, error) {
-	return nil, errors.New("not implemented")
+func statLocalObject(t *testing.T, dataDir string, key objectstore.ObjectKey) (os.FileInfo, error) {
+	t.Helper()
+	rel, err := objectstore.LocalObjectRelPath(key)
+	if err != nil {
+		t.Fatalf("LocalObjectRelPath(%q) error = %v", key, err)
+	}
+	return os.Stat(filepath.Join(dataDir, rel))
 }
 
-func (s *stubReadStore) Stat(ctx context.Context, key objectstore.ObjectKey) (objectstore.ObjectMeta, error) {
-	data, ok := s.objects[key]
-	if !ok {
-		return objectstore.ObjectMeta{}, objectstore.ErrNotFound
+func readAllExtents(ctx context.Context, s objectstore.Store, extents []objectstore.Extent, dst []byte, off int64) (int, error) {
+	r, err := objectstore.NewExtentReader(ctx, s, extents)
+	if err != nil {
+		return 0, err
 	}
-	return objectstore.ObjectMeta{Key: key, Size: int64(len(data))}, nil
+	return r.ReadAt(dst, off)
+}
+
+func (s *stubReadStore) Put(ctx context.Context, payload io.Reader) ([]objectstore.Extent, error) {
+	return nil, errors.New("not implemented")
 }
 
 func (s *stubReadStore) ReadAt(ctx context.Context, key objectstore.ObjectKey, dst []byte, off int64) (int, error) {
@@ -246,9 +255,6 @@ func TestAllEntryPointsNilContext(t *testing.T) {
 		t.Fatalf("New(nil) error = %v, want ErrNilContext", err)
 	}
 	stub := &stubReadStore{}
-	if _, err := objectstore.ReadExtents(nil, stub, nil, nil, 0); !errors.Is(err, objectstore.ErrNilContext) {
-		t.Fatalf("ReadExtents(nil) error = %v, want ErrNilContext", err)
-	}
 	if _, err := objectstore.NewExtentReader(nil, stub, nil); !errors.Is(err, objectstore.ErrNilContext) {
 		t.Fatalf("NewExtentReader(nil) error = %v, want ErrNilContext", err)
 	}
@@ -256,9 +262,6 @@ func TestAllEntryPointsNilContext(t *testing.T) {
 	st := newTestStore(t, objectstore.Options{})
 	if _, err := st.Put(nil, bytes.NewReader([]byte("a"))); !errors.Is(err, objectstore.ErrNilContext) {
 		t.Fatalf("Put(nil) error = %v, want ErrNilContext", err)
-	}
-	if _, err := st.Stat(nil, "any-key"); !errors.Is(err, objectstore.ErrNilContext) {
-		t.Fatalf("Stat(nil) error = %v, want ErrNilContext", err)
 	}
 	if _, err := st.ReadAt(nil, "any-key", make([]byte, 4), 0); !errors.Is(err, objectstore.ErrNilContext) {
 		t.Fatalf("ReadAt(nil) error = %v, want ErrNilContext", err)
@@ -354,24 +357,15 @@ func TestExtentsUnit(t *testing.T) {
 		{name: "empty_dst", off: int64(len(want) + 10), size: 0, wantN: 0},
 	}
 	for _, tc := range cases {
-		var buf1, buf2 []byte
+		var buf []byte
 		if tc.size > 0 {
-			buf1 = make([]byte, tc.size)
-			buf2 = make([]byte, tc.size)
+			buf = make([]byte, tc.size)
 		}
-		n1, err1 := objectstore.ReadExtents(ctx, stub, exts, buf1, tc.off)
-		if n1 != tc.wantN || !errors.Is(err1, tc.wantErr) {
-			t.Fatalf("ReadExtents(%s) = (%d, %v), want (%d, %v)", tc.name, n1, err1, tc.wantN, tc.wantErr)
+		n, err := reader.ReadAt(buf, tc.off)
+		if n != tc.wantN || !errors.Is(err, tc.wantErr) {
+			t.Fatalf("ExtentReader.ReadAt(%s) = (%d, %v), want (%d, %v)", tc.name, n, err, tc.wantN, tc.wantErr)
 		}
-		if tc.wantN > 0 && !bytes.Equal(buf1[:n1], want[tc.off:tc.off+int64(n1)]) {
-			t.Fatalf("ReadExtents(%s) mismatch", tc.name)
-		}
-
-		n2, err2 := reader.ReadAt(buf2, tc.off)
-		if n2 != tc.wantN || !errors.Is(err2, tc.wantErr) {
-			t.Fatalf("ExtentReader.ReadAt(%s) = (%d, %v), want (%d, %v)", tc.name, n2, err2, tc.wantN, tc.wantErr)
-		}
-		if tc.wantN > 0 && !bytes.Equal(buf2[:n2], want[tc.off:tc.off+int64(n2)]) {
+		if tc.wantN > 0 && !bytes.Equal(buf[:n], want[tc.off:tc.off+int64(n)]) {
 			t.Fatalf("ExtentReader.ReadAt(%s) mismatch", tc.name)
 		}
 	}
@@ -387,9 +381,6 @@ func TestExtentsUnit(t *testing.T) {
 
 	if _, err := objectstore.NewExtentReader(nil, stub, nil); !errors.Is(err, objectstore.ErrNilContext) {
 		t.Fatalf("NewExtentReader(nil ctx) error = %v, want ErrNilContext", err)
-	}
-	if _, err := objectstore.ReadExtents(nil, stub, exts, make([]byte, 4), 0); !errors.Is(err, objectstore.ErrNilContext) {
-		t.Fatalf("ReadExtents(nil ctx) error = %v, want ErrNilContext", err)
 	}
 
 	emptyReader, err := objectstore.NewExtentReader(ctx, stub, nil)
@@ -407,12 +398,6 @@ func TestExtentsUnit(t *testing.T) {
 	if _, err := nilReader.ReadAt(make([]byte, 4), 0); !errors.Is(err, objectstore.ErrInvalidInput) {
 		t.Fatalf("nilReader.ReadAt error = %v, want ErrInvalidInput", err)
 	}
-	if _, err := objectstore.ReadExtents(ctx, nil, exts, make([]byte, 4), 0); !errors.Is(err, objectstore.ErrInvalidInput) {
-		t.Fatalf("ReadExtents(nil store) error = %v, want ErrInvalidInput", err)
-	}
-	if _, err := objectstore.ReadExtents(ctx, stub, exts, make([]byte, 4), -1); !errors.Is(err, objectstore.ErrOutOfRange) {
-		t.Fatalf("ReadExtents(off=-1) error = %v, want ErrOutOfRange", err)
-	}
 	if _, err := objectstore.NewExtentReader(ctx, nil, exts); !errors.Is(err, objectstore.ErrInvalidInput) {
 		t.Fatalf("NewExtentReader(nil store) error = %v, want ErrInvalidInput", err)
 	}
@@ -422,9 +407,6 @@ func TestExtentsUnit(t *testing.T) {
 
 	canceledCtx, cancel := context.WithCancel(ctx)
 	cancel()
-	if _, err := objectstore.ReadExtents(canceledCtx, stub, exts, make([]byte, 4), 0); !errors.Is(err, context.Canceled) {
-		t.Fatalf("ReadExtents(canceled) error = %v, want context.Canceled", err)
-	}
 	canceledReader, err := objectstore.NewExtentReader(canceledCtx, stub, exts)
 	if err != nil {
 		t.Fatalf("NewExtentReader(canceled) error = %v", err)
@@ -434,13 +416,13 @@ func TestExtentsUnit(t *testing.T) {
 	}
 
 	truncated := []objectstore.Extent{{Key: "obj-c", Offset: 0, Length: int64(len(pC) + 50)}}
-	if _, err := objectstore.ReadExtents(ctx, stub, truncated, make([]byte, len(pC)+50), 0); !errors.Is(err, objectstore.ErrIntegrityMismatch) {
-		t.Fatalf("ReadExtents(truncated) error = %v, want ErrIntegrityMismatch", err)
+	if _, err := readAllExtents(ctx, stub, truncated, make([]byte, len(pC)+50), 0); !errors.Is(err, objectstore.ErrIntegrityMismatch) {
+		t.Fatalf("ExtentReader.ReadAt(truncated) error = %v, want ErrIntegrityMismatch", err)
 	}
 
 	zeroStub := &stubReadStore{objects: stub.objects, zeroRead: true}
-	if _, err := objectstore.ReadExtents(ctx, zeroStub, exts[:2], make([]byte, 16), 0); !errors.Is(err, objectstore.ErrIntegrityMismatch) {
-		t.Fatalf("ReadExtents(zero read) error = %v, want ErrIntegrityMismatch", err)
+	if _, err := readAllExtents(ctx, zeroStub, exts[:2], make([]byte, 16), 0); !errors.Is(err, objectstore.ErrIntegrityMismatch) {
+		t.Fatalf("ExtentReader.ReadAt(zero read) error = %v, want ErrIntegrityMismatch", err)
 	}
 }
 
@@ -458,8 +440,8 @@ func TestNewSpecialCharsInDataDir(t *testing.T) {
 		t.Fatalf("Put() extents = %+v", exts)
 	}
 	got := make([]byte, len(payload))
-	if n, err := objectstore.ReadExtents(ctx, st, exts, got, 0); err != nil || n != len(payload) || !bytes.Equal(got, payload) {
-		t.Fatalf("ReadExtents() = (%d, %v), match=%v", n, err, bytes.Equal(got, payload))
+	if n, err := readAllExtents(ctx, st, exts, got, 0); err != nil || n != len(payload) || !bytes.Equal(got, payload) {
+		t.Fatalf("readAllExtents() = (%d, %v), match=%v", n, err, bytes.Equal(got, payload))
 	}
 }
 
@@ -500,9 +482,9 @@ func TestPutVariants(t *testing.T) {
 		}
 		seenKeys[key] = struct{}{}
 
-		meta, err := st.Stat(ctx, key)
-		if err != nil || meta.Key != key || meta.Size != int64(sz) {
-			t.Fatalf("Stat(%d) = (%+v, %v), want size=%d", i, meta, err, sz)
+		fi, err := statLocalObject(t, dir, key)
+		if err != nil || fi.Size() != int64(sz) {
+			t.Fatalf("statLocalObject(%d) = (%v, %v), want size=%d", i, fi, err, sz)
 		}
 		assertObjectBytes(t, ctx, st, key, payload)
 	}
@@ -536,17 +518,12 @@ func TestPutVariants(t *testing.T) {
 		if ext.Offset != 0 || ext.Length != wantLens[i] {
 			t.Fatalf("overExts[%d] = %+v, want offset=0 length=%d", i, ext, wantLens[i])
 		}
-		meta, err := st.Stat(ctx, ext.Key)
-		if err != nil || meta.Size != wantLens[i] {
-			t.Fatalf("Stat(overExts[%d]) = (%+v, %v), want size=%d", i, meta, err, wantLens[i])
+		fi, err := statLocalObject(t, dir, ext.Key)
+		if err != nil || fi.Size() != wantLens[i] {
+			t.Fatalf("statLocalObject(overExts[%d]) = (%v, %v), want size=%d", i, fi, err, wantLens[i])
 		}
 		start := int64(i) * maxObjSize
 		assertObjectBytes(t, ctx, st, ext.Key, oversized[start:start+wantLens[i]])
-	}
-
-	gotOver := make([]byte, len(oversized))
-	if n, err := objectstore.ReadExtents(ctx, st, overExts, gotOver, 0); err != nil || n != len(oversized) || !bytes.Equal(gotOver, oversized) {
-		t.Fatalf("ReadExtents(2.5x) = (%d, %v), match=%v", n, err, bytes.Equal(gotOver, oversized))
 	}
 
 	reader, err := objectstore.NewExtentReader(ctx, st, overExts)
@@ -626,8 +603,8 @@ func TestHighConcurrencyPutContinuity(t *testing.T) {
 			rem -= wantLen
 		}
 		got := make([]byte, len(res.payload))
-		if n, err := objectstore.ReadExtents(ctx, st, res.extents, got, 0); err != nil || n != len(res.payload) || !bytes.Equal(got, res.payload) {
-			t.Fatalf("worker %d ReadExtents() = (%d, %v), match=%v", i, n, err, bytes.Equal(got, res.payload))
+		if n, err := readAllExtents(ctx, st, res.extents, got, 0); err != nil || n != len(res.payload) || !bytes.Equal(got, res.payload) {
+			t.Fatalf("worker %d readAllExtents() = (%d, %v), match=%v", i, n, err, bytes.Equal(got, res.payload))
 		}
 	}
 
@@ -716,7 +693,7 @@ func TestPutErrorsAndAtomicRollback(t *testing.T) {
 	})
 }
 
-func TestStatReadAtAndExtentsIntegration(t *testing.T) {
+func TestReadAtAndExtentsIntegration(t *testing.T) {
 	dir := t.TempDir()
 	st := newTestStore(t, objectstore.Options{
 		DataDir:       dir,
@@ -724,12 +701,6 @@ func TestStatReadAtAndExtentsIntegration(t *testing.T) {
 	})
 	ctx := context.Background()
 
-	if _, err := st.Stat(ctx, "invalid/key"); !errors.Is(err, objectstore.ErrInvalidInput) {
-		t.Fatalf("Stat(invalid) error = %v, want ErrInvalidInput", err)
-	}
-	if _, err := st.Stat(ctx, "missing-object"); !errors.Is(err, objectstore.ErrNotFound) {
-		t.Fatalf("Stat(missing) error = %v, want ErrNotFound", err)
-	}
 	if _, err := st.ReadAt(ctx, "bad/key", make([]byte, 4), 0); !errors.Is(err, objectstore.ErrInvalidInput) {
 		t.Fatalf("ReadAt(invalid) error = %v, want ErrInvalidInput", err)
 	}
@@ -779,8 +750,8 @@ func TestStatReadAtAndExtentsIntegration(t *testing.T) {
 	}
 
 	truncated := []objectstore.Extent{{Key: exts[2].Key, Offset: 0, Length: exts[2].Length + 100}}
-	if _, err := objectstore.ReadExtents(ctx, st, truncated, make([]byte, int(exts[2].Length)+100), 0); !errors.Is(err, objectstore.ErrIntegrityMismatch) {
-		t.Fatalf("ReadExtents(truncated) error = %v, want ErrIntegrityMismatch", err)
+	if _, err := readAllExtents(ctx, st, truncated, make([]byte, int(exts[2].Length)+100), 0); !errors.Is(err, objectstore.ErrIntegrityMismatch) {
+		t.Fatalf("ExtentReader.ReadAt(truncated) error = %v, want ErrIntegrityMismatch", err)
 	}
 
 	rel, err := objectstore.LocalObjectRelPath(exts[2].Key)
@@ -792,9 +763,6 @@ func TestStatReadAtAndExtentsIntegration(t *testing.T) {
 	}
 	if _, err := st.ReadAt(ctx, exts[2].Key, make([]byte, 16), 0); !errors.Is(err, objectstore.ErrNotFound) {
 		t.Fatalf("ReadAt(missing local file) error = %v, want ErrNotFound", err)
-	}
-	if _, err := st.Stat(ctx, exts[2].Key); !errors.Is(err, objectstore.ErrNotFound) {
-		t.Fatalf("Stat(missing local file) error = %v, want ErrNotFound", err)
 	}
 }
 
@@ -908,8 +876,8 @@ func TestDeleteIdempotent(t *testing.T) {
 	if err := st.Delete(ctx, key); err != nil {
 		t.Fatalf("Delete(second) error = %v, want nil", err)
 	}
-	if _, err := st.Stat(ctx, key); !errors.Is(err, objectstore.ErrNotFound) {
-		t.Fatalf("Stat(deleted) = %v, want ErrNotFound", err)
+	if _, err := st.ReadAt(ctx, key, nil, 0); !errors.Is(err, objectstore.ErrNotFound) {
+		t.Fatalf("ReadAt(deleted) = %v, want ErrNotFound", err)
 	}
 	rel, err := objectstore.LocalObjectRelPath(key)
 	if err != nil {
@@ -920,7 +888,7 @@ func TestDeleteIdempotent(t *testing.T) {
 	}
 }
 
-func TestConcurrentPutReadAtStatDeleteRace(t *testing.T) {
+func TestConcurrentPutReadAtDeleteRace(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
 	st, err := objectstore.New(ctx, objectstore.Options{
@@ -955,12 +923,12 @@ func TestConcurrentPutReadAtStatDeleteRace(t *testing.T) {
 					return
 				}
 				got := make([]byte, len(data))
-				if n, err := objectstore.ReadExtents(ctx, st, exts, got, 0); err != nil {
+				if n, err := readAllExtents(ctx, st, exts, got, 0); err != nil {
 					if !errors.Is(err, objectstore.ErrNotFound) {
-						t.Errorf("writer %d ReadExtents(%d) error = %v", id, i, err)
+						t.Errorf("writer %d readAllExtents(%d) error = %v", id, i, err)
 					}
 				} else if n != len(data) || !bytes.Equal(got, data) {
-					t.Errorf("writer %d ReadExtents(%d) mismatch", id, i)
+					t.Errorf("writer %d readAllExtents(%d) mismatch", id, i)
 				}
 				itemsMu.Lock()
 				items = append(items, writtenItem{exts: exts, data: data})
@@ -992,15 +960,12 @@ func TestConcurrentPutReadAtStatDeleteRace(t *testing.T) {
 					time.Sleep(time.Millisecond)
 					continue
 				}
-				if _, err := st.Stat(ctx, item.exts[0].Key); err != nil && !errors.Is(err, objectstore.ErrNotFound) {
-					t.Errorf("concurrent Stat error = %v", err)
-				}
 				buf := make([]byte, len(item.data))
-				gotN, err := objectstore.ReadExtents(ctx, st, item.exts, buf, 0)
+				gotN, err := readAllExtents(ctx, st, item.exts, buf, 0)
 				if err == nil && (gotN != len(item.data) || !bytes.Equal(buf, item.data)) {
-					t.Errorf("concurrent ReadExtents corrupted data")
+					t.Errorf("concurrent readAllExtents corrupted data")
 				} else if err != nil && !errors.Is(err, objectstore.ErrNotFound) {
-					t.Errorf("concurrent ReadExtents unexpected error = %v", err)
+					t.Errorf("concurrent readAllExtents unexpected error = %v", err)
 				}
 			}
 		}()
@@ -1046,8 +1011,8 @@ func TestConcurrentPutReadAtStatDeleteRace(t *testing.T) {
 	}
 
 	for key := range keySet {
-		if _, err := reopened.Stat(ctx, key); !errors.Is(err, objectstore.ErrNotFound) {
-			t.Fatalf("Stat(%s) after reopen = %v, want ErrNotFound", key, err)
+		if _, err := reopened.ReadAt(ctx, key, nil, 0); !errors.Is(err, objectstore.ErrNotFound) {
+			t.Fatalf("ReadAt(%s) after reopen = %v, want ErrNotFound", key, err)
 		}
 	}
 	if got := countObjectFiles(t, dir); got != 0 {

@@ -351,9 +351,6 @@ func TestAllResourceGroupRoutesAndDTOs(t *testing.T) {
 	now := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
 
 	mux := http.NewServeMux()
-	mux.HandleFunc("POST /v1/gc", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(t, w, http.StatusOK, api.GCResponse{DeletedImages: 2, DeletedLayerIDs: []string{"l-1"}})
-	})
 	mux.HandleFunc("POST /v1/images/pull", func(w http.ResponseWriter, r *http.Request) {
 		var req api.PullImageRequest
 		decodeJSON(t, r, &req)
@@ -532,10 +529,6 @@ func TestAllResourceGroupRoutesAndDTOs(t *testing.T) {
 	}
 	ctx := context.Background()
 
-	if gc, err := c.GC(ctx); err != nil || gc.DeletedImages != 2 {
-		t.Fatalf("GC: %+v, %v", gc, err)
-	}
-
 	if _, err := c.PullImage(ctx, api.PullImageRequest{Ref: "alpine:latest", Platform: "linux/amd64"}); err != nil {
 		t.Fatalf("PullImage: %v", err)
 	}
@@ -675,33 +668,6 @@ func TestAllResourceGroupRoutesAndDTOs(t *testing.T) {
 	var nilCtx context.Context
 	if _, err := c.Health(nilCtx); err == nil {
 		t.Fatalf("expected error for nil context")
-	}
-}
-
-func TestAPIErrorErrnoDecoding(t *testing.T) {
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(t, w, http.StatusNotFound, api.ErrorResponse{
-			Error: api.ErrorBody{
-				Code:    api.CodeNotFound,
-				Message: "file not found",
-				Errno:   "ENOENT",
-			},
-		})
-	}))
-	t.Cleanup(ts.Close)
-
-	c, err := client.New(client.Options{BaseURL: ts.URL})
-	if err != nil {
-		t.Fatalf("client.New: %v", err)
-	}
-
-	_, err = c.StatPath(context.Background(), "vol-1", "main", "/missing")
-	var apiErr *client.APIError
-	if !errors.As(err, &apiErr) {
-		t.Fatalf("expected *client.APIError, got %T: %v", err, err)
-	}
-	if apiErr.StatusCode != http.StatusNotFound || apiErr.Code != api.CodeNotFound || apiErr.Errno != "ENOENT" {
-		t.Fatalf("unexpected APIError: %+v", apiErr)
 	}
 }
 

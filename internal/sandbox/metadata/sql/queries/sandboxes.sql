@@ -29,7 +29,6 @@ SELECT id, status, volume_id, branch, base_commit_id, base_layer_id,
     exposed_ports, ingress_public, ingress_max_conns, ingress_max_bytes_per_sec,
     work_dir, vhost_socket, created_at_ns, stopped_at_ns
 FROM sandbox.sandboxes
-WHERE (sqlc.arg(include_stopped)::boolean OR status = 'running')
 ORDER BY created_at_ns DESC, id ASC;
 
 -- name: MarkSandboxStopped :execrows

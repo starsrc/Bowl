@@ -14,12 +14,10 @@ const (
 )
 
 type NetworkAllocation struct {
-	SandboxID  string
 	DeviceName string
 	HostIP     string
 	GuestIP    string
 	SubnetCIDR string
-	PrefixLen  int
 	GuestMAC   string
 }
 
@@ -102,11 +100,9 @@ func (a *SubnetAllocator) Allocate(sandboxID string) (int, NetworkAllocation, er
 	mac := fmt.Sprintf("02:42:0a:%02x:%02x:%02x", (slot>>16)&0xff, (slot>>8)&0xff, slot&0xff)
 
 	return slot, NetworkAllocation{
-		SandboxID:  sandboxID,
 		HostIP:     hostIP.String(),
 		GuestIP:    guestIP.String(),
 		SubnetCIDR: fmt.Sprintf("%s/30", networkAddr.String()),
-		PrefixLen:  30,
 		GuestMAC:   mac,
 	}, nil
 }
@@ -152,11 +148,9 @@ func (l *LoopbackIsolator) Setup(ctx context.Context, sandboxID string) (Network
 		return NetworkAllocation{}, fmt.Errorf("%w: %s", ErrAlreadyAttached, sandboxID)
 	}
 	alloc := NetworkAllocation{
-		SandboxID:  sandboxID,
 		HostIP:     "127.0.0.1",
 		GuestIP:    "127.0.0.1",
 		SubnetCIDR: "127.0.0.1/32",
-		PrefixLen:  32,
 	}
 	l.active[sandboxID] = alloc
 	return alloc, nil

@@ -125,104 +125,6 @@ func (r *recordingIsolator) Close() error {
 	return r.inner.Close()
 }
 
-func TestPolicyEvaluation(t *testing.T) {
-	compiled, err := egress.CompilePolicy(egress.Policy{
-		DefaultAction: egress.ActionDeny,
-		AllowDomains:  []string{"api.example.com", "*.github.com"},
-		DenyDomains:   []string{"evil.github.com", "api.example.com"},
-		AllowCIDRs:    []string{"203.0.113.0/24"},
-		DenyCIDRs:     []string{"203.0.113.50/32"},
-		AllowedPorts:  []int{80, 443},
-	})
-	if err != nil {
-		t.Fatalf("CompilePolicy: %v", err)
-	}
-
-	cases := []struct {
-		name   string
-		host   string
-		port   int
-		want   egress.Action
-		reason string
-	}{
-		{name: "deny overrides allow exact", host: "api.example.com", port: 443, want: egress.ActionDeny, reason: "domain_denied"},
-		{name: "wildcard allow", host: "raw.github.com", port: 443, want: egress.ActionAllow, reason: "domain_allowed"},
-		{name: "nested wildcard allow", host: "a.b.github.com.", port: 80, want: egress.ActionAllow, reason: "domain_allowed"},
-		{name: "wildcard does not match apex", host: "github.com", port: 443, want: egress.ActionDeny, reason: "default_deny"},
-		{name: "wildcard does not match suffix", host: "notgithub.com", port: 443, want: egress.ActionDeny, reason: "default_deny"},
-		{name: "deny overrides wildcard allow", host: "EVIL.GITHUB.COM", port: 443, want: egress.ActionDeny, reason: "domain_denied"},
-		{name: "port denied", host: "raw.github.com", port: 8080, want: egress.ActionDeny, reason: "port_denied"},
-		{name: "cidr allow", host: "203.0.113.10", port: 443, want: egress.ActionAllow, reason: "cidr_allowed"},
-		{name: "cidr deny overrides allow", host: "203.0.113.50", port: 443, want: egress.ActionDeny, reason: "cidr_denied"},
-		{name: "ssrf loopback ipv4", host: "127.0.0.1", port: 80, want: egress.ActionDeny, reason: "private_ip_denied"},
-		{name: "ssrf rfc1918", host: "10.0.0.1", port: 443, want: egress.ActionDeny, reason: "private_ip_denied"},
-		{name: "ssrf imds link local", host: "169.254.169.254", port: 80, want: egress.ActionDeny, reason: "private_ip_denied"},
-		{name: "ssrf ipv6 loopback", host: "[::1]", port: 443, want: egress.ActionDeny, reason: "private_ip_denied"},
-		{name: "ssrf ipv4-mapped ipv6", host: "::ffff:169.254.169.254", port: 80, want: egress.ActionDeny, reason: "private_ip_denied"},
-	}
-
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			got, reason := compiled.EvaluateHostPort(tc.host, tc.port)
-			if got != tc.want || reason != tc.reason {
-				t.Fatalf("EvaluateHostPort(%q, %d) = (%s, %s), want (%s, %s)", tc.host, tc.port, got, reason, tc.want, tc.reason)
-			}
-		})
-	}
-}
-
-func TestAllowPrivateIPsFailClosedDefault(t *testing.T) {
-
-	compiled, err := egress.CompilePolicy(egress.Policy{
-		DefaultAction: egress.ActionAllow,
-	})
-	if err != nil {
-		t.Fatalf("CompilePolicy: %v", err)
-	}
-
-	blocked := []string{
-		"127.0.0.1",
-		"10.0.0.1",
-		"169.254.169.254",
-		"192.0.0.1",
-		"198.18.0.1",
-		"::1",
-		"::ffff:169.254.169.254",
-		"::127.0.0.1",
-		"::ffff:0:127.0.0.1",
-		"64:ff9b::169.254.169.254",
-		"64:ff9b:1::127.0.0.1",
-		"2002:7f00:1::",
-		"2001:0:4136:e378::1",
-		"2001:2::1",
-		"fec0::1",
-		"fe80::1%eth0",
-	}
-
-	for _, host := range blocked {
-		act, reason := compiled.EvaluateHostPort(host, 443)
-		if act != egress.ActionDeny || reason != "private_ip_denied" {
-			t.Errorf("EvaluateHostPort(%q, 443) = (%s, %s), want (deny, private_ip_denied)", host, act, reason)
-		}
-		if addr, err := netip.ParseAddr(host); err == nil {
-			if !egress.IsPrivateOrSpecialIP(addr) {
-				t.Errorf("IsPrivateOrSpecialIP(%q) = false, want true", host)
-			}
-		}
-	}
-
-	def, err := egress.CompilePolicy(egress.DefaultPolicy())
-	if err != nil {
-		t.Fatalf("CompilePolicy(DefaultPolicy): %v", err)
-	}
-	if act, reason := def.EvaluateHostPort("127.0.0.1", 443); act != egress.ActionDeny || reason != "private_ip_denied" {
-		t.Fatalf("DefaultPolicy 127.0.0.1 = (%s, %s), want (deny, private_ip_denied)", act, reason)
-	}
-	if act, reason := def.EvaluateHostPort("example.com", 443); act != egress.ActionDeny || reason != "default_deny" {
-		t.Fatalf("DefaultPolicy example.com = (%s, %s), want (deny, default_deny)", act, reason)
-	}
-}
-
 func TestAllowCIDRsNoDNSExfiltration(t *testing.T) {
 	resolver := newStaticResolver(map[string][]string{
 		"exfil.attacker.example": {"203.0.113.10"},
@@ -237,60 +139,16 @@ func TestAllowCIDRsNoDNSExfiltration(t *testing.T) {
 	}
 
 	dialer := egress.NewSafeDialer(compiled, resolver, 0)
-	_, _, reason, err := dialer.DialHostPort(context.Background(), "tcp", "exfil.attacker.example", 443)
+	_, _, reason, err := dialer.DialProtocolHostPort(context.Background(), "", "tcp", "exfil.attacker.example", 443)
 	if !errors.Is(err, egress.ErrPolicyDenied) || reason != "default_deny" {
-		t.Fatalf("DialHostPort = (%s, %v), want (default_deny, ErrPolicyDenied)", reason, err)
+		t.Fatalf("DialProtocolHostPort = (%s, %v), want (default_deny, ErrPolicyDenied)", reason, err)
 	}
 	if calls := resolver.CallCount("exfil.attacker.example"); calls != 0 {
 		t.Fatalf("DNS exfiltration detected: resolver called %d times, want 0", calls)
 	}
 
-	if act, rsn := compiled.EvaluateHostPort("203.0.113.10", 443); act != egress.ActionAllow || rsn != "cidr_allowed" {
-		t.Fatalf("EvaluateHostPort(203.0.113.10, 443) = (%s, %s), want (allow, cidr_allowed)", act, rsn)
-	}
-}
-
-func TestDefaultAllowedPorts(t *testing.T) {
-	compiled, err := egress.CompilePolicy(egress.Policy{
-		DefaultAction: egress.ActionAllow,
-	})
-	if err != nil {
-		t.Fatalf("CompilePolicy: %v", err)
-	}
-
-	cases := []struct {
-		proto  string
-		port   int
-		want   egress.Action
-		reason string
-	}{
-		{proto: "http", port: 80, want: egress.ActionAllow, reason: "default_allow"},
-		{proto: "http", port: 443, want: egress.ActionDeny, reason: "port_denied"},
-		{proto: "http", port: 8080, want: egress.ActionDeny, reason: "port_denied"},
-		{proto: "connect", port: 443, want: egress.ActionAllow, reason: "default_allow"},
-		{proto: "connect", port: 80, want: egress.ActionDeny, reason: "port_denied"},
-		{proto: "connect", port: 22, want: egress.ActionDeny, reason: "port_denied"},
-	}
-	for _, tc := range cases {
-		got, reason := compiled.EvaluateProtocolHostPort(tc.proto, "example.com", tc.port)
-		if got != tc.want || reason != tc.reason {
-			t.Errorf("EvaluateProtocolHostPort(%q, example.com, %d) = (%s, %s), want (%s, %s)",
-				tc.proto, tc.port, got, reason, tc.want, tc.reason)
-		}
-	}
-
-	explicit, err := egress.CompilePolicy(egress.Policy{
-		DefaultAction: egress.ActionAllow,
-		AllowedPorts:  []int{8443},
-	})
-	if err != nil {
-		t.Fatalf("CompilePolicy explicit: %v", err)
-	}
-	if act, _ := explicit.EvaluateProtocolHostPort("connect", "example.com", 8443); act != egress.ActionAllow {
-		t.Fatalf("explicit port 8443 should be allowed")
-	}
-	if act, rsn := explicit.EvaluateProtocolHostPort("connect", "example.com", 443); act != egress.ActionDeny || rsn != "port_denied" {
-		t.Fatalf("explicit port list should deny 443: (%s, %s)", act, rsn)
+	if act, rsn := compiled.EvaluateIP(netip.MustParseAddr("203.0.113.10")); act != egress.ActionAllow || rsn != "cidr_allowed" {
+		t.Fatalf("EvaluateIP(203.0.113.10) = (%s, %s), want (allow, cidr_allowed)", act, rsn)
 	}
 }
 
@@ -327,13 +185,13 @@ func TestSafeDialerSSRFAndDirectIPDial(t *testing.T) {
 	}
 	strictDialer := egress.NewSafeDialer(strictPolicy, resolver, 0)
 
-	_, _, reason, err := strictDialer.DialHostPort(context.Background(), "tcp", "ssrf.example.com", port)
+	_, _, reason, err := strictDialer.DialProtocolHostPort(context.Background(), "", "tcp", "ssrf.example.com", port)
 	if !errors.Is(err, egress.ErrPrivateIPBlocked) || reason != "private_ip_denied" {
-		t.Fatalf("DialHostPort ssrf = (%s, %v), want ErrPrivateIPBlocked", reason, err)
+		t.Fatalf("DialProtocolHostPort ssrf = (%s, %v), want ErrPrivateIPBlocked", reason, err)
 	}
-	_, _, reason, err = strictDialer.DialHostPort(context.Background(), "tcp", "imds.example.com", 80)
+	_, _, reason, err = strictDialer.DialProtocolHostPort(context.Background(), "", "tcp", "imds.example.com", 80)
 	if !errors.Is(err, egress.ErrPrivateIPBlocked) || reason != "private_ip_denied" {
-		t.Fatalf("DialHostPort imds = (%s, %v), want ErrPrivateIPBlocked", reason, err)
+		t.Fatalf("DialProtocolHostPort imds = (%s, %v), want ErrPrivateIPBlocked", reason, err)
 	}
 
 	allowLocalPolicy, err := egress.CompilePolicy(egress.Policy{
@@ -347,9 +205,9 @@ func TestSafeDialerSSRFAndDirectIPDial(t *testing.T) {
 	}
 	localDialer := egress.NewSafeDialer(allowLocalPolicy, resolver, 0)
 
-	conn, ip, reason, err := localDialer.DialHostPort(context.Background(), "tcp", "local.example.com", port)
+	conn, ip, reason, err := localDialer.DialProtocolHostPort(context.Background(), "", "tcp", "local.example.com", port)
 	if err != nil {
-		t.Fatalf("DialHostPort local = (%s, %v)", reason, err)
+		t.Fatalf("DialProtocolHostPort local = (%s, %v)", reason, err)
 	}
 	_ = conn.Close()
 	if ip.String() != "127.0.0.1" {
@@ -405,7 +263,7 @@ func TestSubnetAllocatorAndLoopbackIsolator(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Allocate sb-1: %v", err)
 	}
-	if slot0 != 0 || net0.HostIP != "10.200.0.1" || net0.GuestIP != "10.200.0.2" || net0.SubnetCIDR != "10.200.0.0/30" || net0.PrefixLen != 30 {
+	if slot0 != 0 || net0.HostIP != "10.200.0.1" || net0.GuestIP != "10.200.0.2" || net0.SubnetCIDR != "10.200.0.0/30" {
 		t.Fatalf("unexpected slot0 allocation: %d %+v", slot0, net0)
 	}
 	if net0.GuestMAC != "02:42:0a:00:00:00" {
@@ -495,8 +353,8 @@ func TestManagerRequiresIsolatorAndActivatesProxyPort(t *testing.T) {
 	if _, err := mgr2.Attach(context.Background(), egress.AttachOptions{SandboxID: "sb-act-fail"}); !errors.Is(err, boom) {
 		t.Fatalf("Attach with Activate failure = %v, want %v", err, boom)
 	}
-	if _, ok := mgr2.GetAttachment("sb-act-fail"); ok {
-		t.Fatalf("failed Attach must not leave attachment registered")
+	if err := mgr2.Detach(context.Background(), "sb-act-fail"); !errors.Is(err, egress.ErrNotAttached) {
+		t.Fatalf("failed Attach must not leave attachment registered: Detach err=%v", err)
 	}
 	if !slices.Equal(failRec.calls, []string{"setup:sb-act-fail", "activate:sb-act-fail", "teardown:sb-act-fail"}) {
 		t.Fatalf("rollback call order = %v", failRec.calls)
@@ -757,8 +615,8 @@ func TestProxyHTTPAndHTTPSPassthroughAndMITMSecretInjection(t *testing.T) {
 	if err := mgr.Detach(context.Background(), "sb-proxy-test"); err != nil {
 		t.Fatalf("Detach: %v", err)
 	}
-	if _, ok := mgr.GetAttachment("sb-proxy-test"); ok {
-		t.Fatalf("expected attachment to be removed after Detach")
+	if err := mgr.Detach(context.Background(), "sb-proxy-test"); !errors.Is(err, egress.ErrNotAttached) {
+		t.Fatalf("expected attachment to be removed after Detach: err=%v", err)
 	}
 
 	events, err := mgr.ListAuditEvents(context.Background(), egress.AuditFilter{SandboxID: "sb-proxy-test"})
@@ -1010,7 +868,7 @@ func TestMITMRejectsHostAndSNIMismatchAndCrossHostCanary(t *testing.T) {
 	if err := mgr.Detach(context.Background(), "sb-mitm-sec"); err != nil {
 		t.Fatalf("Detach: %v", err)
 	}
-	events := audit.Events()
+	events := audit.List(egress.AuditFilter{Limit: 100})
 	var sawSNI, sawHost, sawCanary bool
 	for _, ev := range events {
 		switch ev.Reason {
@@ -1118,8 +976,9 @@ func TestConnectPassthroughRejectsNonTLSAndSNIMismatch(t *testing.T) {
 		t.Fatalf("non-TLS / SNI-mismatch CONNECT must never dial upstream, got %d connections", upstreamAccepted.Load())
 	}
 
+	events := audit.List(egress.AuditFilter{Limit: 100})
 	var sawNonTLS, sawSNI bool
-	for _, ev := range audit.Events() {
+	for _, ev := range events {
 		if ev.Reason == "connect_non_tls" && ev.Decision == egress.ActionDeny {
 			sawNonTLS = true
 		}
@@ -1128,7 +987,7 @@ func TestConnectPassthroughRejectsNonTLSAndSNIMismatch(t *testing.T) {
 		}
 	}
 	if !sawNonTLS || !sawSNI {
-		t.Fatalf("missing passthrough peek audit events: nonTLS=%v sni=%v; events=%+v", sawNonTLS, sawSNI, audit.Events())
+		t.Fatalf("missing passthrough peek audit events: nonTLS=%v sni=%v; events=%+v", sawNonTLS, sawSNI, events)
 	}
 }
 
@@ -1141,18 +1000,14 @@ func TestMemoryAuditSinkRingBufferBound(t *testing.T) {
 			Decision:  egress.ActionAllow,
 		})
 	}
-	all := sink.Events()
-	if len(all) != 5 {
-		t.Fatalf("ring buffer len = %d, want 5", len(all))
-	}
-	for idx, wantID := range []int64{8, 9, 10, 11, 12} {
-		if all[idx].ID != wantID {
-			t.Fatalf("Events()[%d].ID = %d, want %d", idx, all[idx].ID, wantID)
-		}
-	}
 	listed := sink.List(egress.AuditFilter{SandboxID: "sb-ring", Limit: 10})
-	if len(listed) != 5 || listed[0].ID != 12 || listed[4].ID != 8 {
-		t.Fatalf("List() newest-first = %+v", listed)
+	if len(listed) != 5 {
+		t.Fatalf("ring buffer len = %d, want 5", len(listed))
+	}
+	for idx, wantID := range []int64{12, 11, 10, 9, 8} {
+		if listed[idx].ID != wantID {
+			t.Fatalf("List()[%d].ID = %d, want %d", idx, listed[idx].ID, wantID)
+		}
 	}
 }
 

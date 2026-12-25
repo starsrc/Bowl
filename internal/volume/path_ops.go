@@ -275,11 +275,11 @@ func (s *pgStore) DeletePath(ctx context.Context, volID VolumeID, branch, p stri
 	return s.commitTempLayer(ctx, volID, branch, upper, headCommit.ID, "", "", opts.Message, opts.Author)
 }
 
-func ensureParentDirs(ctx context.Context, upper *Upper, cleanPath string) (layer.Ino, string, error) {
+func ensureParentDirs(ctx context.Context, u *upper, cleanPath string) (layer.Ino, string, error) {
 	parts := strings.Split(cleanPath[1:], "/")
 	curIno := layer.RootIno
 	for _, dirName := range parts[:len(parts)-1] {
-		attr, err := upper.Lookup(ctx, curIno, dirName)
+		attr, err := u.Lookup(ctx, curIno, dirName)
 		if err == nil {
 			if attr.Kind != layer.KindDir {
 				return 0, "", fmt.Errorf("%w: %w", ErrInvalidInput, layer.ErrNotDir)
@@ -290,7 +290,7 @@ func ensureParentDirs(ctx context.Context, upper *Upper, cleanPath string) (laye
 		if !errors.Is(err, layer.ErrNotFound) {
 			return 0, "", mapLayerErr(err)
 		}
-		attr, err = upper.Mkdir(ctx, curIno, dirName, layer.CreateMeta{Mode: defaultDirMode})
+		attr, err = u.Mkdir(ctx, curIno, dirName, layer.CreateMeta{Mode: defaultDirMode})
 		if err != nil {
 			return 0, "", mapLayerErr(err)
 		}
@@ -299,19 +299,19 @@ func ensureParentDirs(ctx context.Context, upper *Upper, cleanPath string) (laye
 	return curIno, parts[len(parts)-1], nil
 }
 
-func removeEntryRecursive(ctx context.Context, upper *Upper, parentIno layer.Ino, name string, attr layer.Attr) error {
+func removeEntryRecursive(ctx context.Context, u *upper, parentIno layer.Ino, name string, attr layer.Attr) error {
 	if attr.Kind != layer.KindDir {
-		return mapLayerErr(upper.Unlink(ctx, parentIno, name))
+		return mapLayerErr(u.Unlink(ctx, parentIno, name))
 	}
-	entries, err := upper.ReadDir(ctx, attr.Ino)
+	entries, err := u.ReadDir(ctx, attr.Ino)
 	if err != nil {
 		return mapLayerErr(err)
 	}
 	for _, entry := range entries {
 		childAttr := layer.Attr{Ino: entry.Ino, Kind: entry.Kind}
-		if err := removeEntryRecursive(ctx, upper, attr.Ino, entry.Name, childAttr); err != nil {
+		if err := removeEntryRecursive(ctx, u, attr.Ino, entry.Name, childAttr); err != nil {
 			return err
 		}
 	}
-	return mapLayerErr(upper.Rmdir(ctx, parentIno, name))
+	return mapLayerErr(u.Rmdir(ctx, parentIno, name))
 }

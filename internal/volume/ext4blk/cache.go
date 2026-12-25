@@ -410,10 +410,6 @@ type SharedImage struct {
 	released atomic.Bool
 }
 
-func (s *SharedImage) LayerID() layer.LayerID {
-	return s.entry.layerID
-}
-
 func (s *SharedImage) LoadBaseManifest() (*ext4meta.BaseManifest, error) {
 	if s.released.Load() {
 		return nil, ErrClosed
@@ -441,13 +437,6 @@ func (s *SharedImage) Release() error {
 }
 
 func (s *SharedImage) ReadAt(p []byte, off int64) (int, error) {
-	return s.ReadAtContext(context.Background(), p, off)
-}
-
-func (s *SharedImage) ReadAtContext(ctx context.Context, p []byte, off int64) (int, error) {
-	if ctx == nil {
-		return 0, ErrNilContext
-	}
 	if s.released.Load() {
 		return 0, ErrClosed
 	}
@@ -506,7 +495,7 @@ func (s *SharedImage) ReadAtContext(ctx context.Context, p []byte, off int64) (i
 		done = segEnd
 	}
 
-	if err := s.executeExtentBatch(ctx, batch); err != nil {
+	if err := s.executeExtentBatch(context.Background(), batch); err != nil {
 		return 0, err
 	}
 	if len(batch) > 0 && s.cache != nil {

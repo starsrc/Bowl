@@ -133,26 +133,12 @@ func watchConnContext(ctx context.Context, conn any) func() {
 }
 
 type Client struct {
-	dial             DialFunc
-	traceIDExtractor func(context.Context) string
+	dial DialFunc
 
 	mu     sync.Mutex
-	conn   io.ReadWriteCloser
 	closed bool
 
 	nextID atomic.Uint64
-}
-
-func (c *Client) SetTraceIDExtractor(fn func(context.Context) string) {
-	c.mu.Lock()
-	c.traceIDExtractor = fn
-	c.mu.Unlock()
-}
-
-func NewClient(conn io.ReadWriteCloser) *Client {
-	return &Client{
-		conn: conn,
-	}
 }
 
 func NewDialClient(dial DialFunc) *Client {
@@ -161,29 +147,10 @@ func NewDialClient(dial DialFunc) *Client {
 	}
 }
 
-func NewFirecrackerVsockClient(udsPath string, port uint32) *Client {
-	if port == 0 {
-		port = DefaultPort
-	}
-	return NewDialClient(func(ctx context.Context) (io.ReadWriteCloser, error) {
-		return DialFirecrackerVsock(ctx, udsPath, port)
-	})
-}
-
 func (c *Client) Close() error {
 	c.mu.Lock()
-	if c.closed {
-		c.mu.Unlock()
-		return nil
-	}
 	c.closed = true
-	conn := c.conn
-	c.conn = nil
 	c.mu.Unlock()
-
-	if conn != nil {
-		return conn.Close()
-	}
 	return nil
 }
 
@@ -279,51 +246,27 @@ func (c *Client) Call(ctx context.Context, method Method, reqPayload any, respPa
 	}
 
 	reqID := c.nextID.Add(1)
-	traceID := TraceIDFromContext(ctx)
-	if traceID == "" {
-		c.mu.Lock()
-		extract := c.traceIDExtractor
-		c.mu.Unlock()
-		if extract != nil {
-			traceID = extract(ctx)
-		}
-	}
 	rawReq, err := json.Marshal(Request{
-		ID:      reqID,
-		Method:  method,
-		TraceID: traceID,
-		Params:  params,
+		ID:     reqID,
+		Method: method,
+		Params: params,
 	})
 	if err != nil {
 		return err
 	}
 
-	if c.dial != nil {
-		c.mu.Lock()
-		closed := c.closed
-		c.mu.Unlock()
-		if closed {
-			return ErrClosed
-		}
-		conn, err := c.dial(ctx)
-		if err != nil {
-			return err
-		}
-		defer conn.Close()
-		return roundTrip(ctx, conn, reqID, rawReq, respPayload)
-	}
-
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.closed || c.conn == nil {
+	closed := c.closed
+	c.mu.Unlock()
+	if closed || c.dial == nil {
 		return ErrClosed
 	}
-	err = roundTrip(ctx, c.conn, reqID, rawReq, respPayload)
-	if err != nil && (ctx.Err() != nil || errors.Is(err, context.DeadlineExceeded)) {
-		_ = c.conn.Close()
-		c.conn = nil
+	conn, err := c.dial(ctx)
+	if err != nil {
+		return err
 	}
-	return err
+	defer conn.Close()
+	return roundTrip(ctx, conn, reqID, rawReq, respPayload)
 }
 
 func contextDeadlineOrErr(ctx context.Context, err error) error {
@@ -384,9 +327,4 @@ func roundTrip(ctx context.Context, conn io.ReadWriteCloser, reqID uint64, rawRe
 		}
 	}
 	return nil
-}
-
-func IsRPCError(err error) bool {
-	var rpcErr *RPCError
-	return errors.As(err, &rpcErr)
 }

@@ -193,7 +193,6 @@ func TestQueriesAndDeleteUnreachableCommits(t *testing.T) {
 		VolumeID:      "vol-1",
 		Branch:        "main",
 		Mode:          "rw",
-		HolderKind:    "sandbox",
 		HolderID:      "sb-1",
 		CreatedAtNs:   100,
 		HeartbeatAtNs: 100,
@@ -207,7 +206,6 @@ func TestQueriesAndDeleteUnreachableCommits(t *testing.T) {
 		VolumeID:      "vol-1",
 		Branch:        "main",
 		Mode:          "rw",
-		HolderKind:    "sandbox",
 		HolderID:      "sb-2",
 		CreatedAtNs:   101,
 		HeartbeatAtNs: 101,
@@ -221,29 +219,10 @@ func TestQueriesAndDeleteUnreachableCommits(t *testing.T) {
 		}
 	}
 	if _, err := q.InsertMount(ctx, sqlcgen.InsertMountParams{
-		ID:            "mnt-fuse-rejected",
-		VolumeID:      "vol-1",
-		Branch:        "main",
-		Mode:          "ro",
-		HolderKind:    "fuse",
-		HolderID:      "fuse-1",
-		CreatedAtNs:   102,
-		HeartbeatAtNs: 102,
-		ExpiresAtNs:   200,
-	}); err == nil {
-		t.Fatalf("expected check constraint violation on fuse holder_kind")
-	} else {
-		var pgErr *pgconn.PgError
-		if !errors.As(err, &pgErr) || pgErr.Code != "23514" {
-			t.Fatalf("fuse holder_kind err = %v, want 23514", err)
-		}
-	}
-	if _, err := q.InsertMount(ctx, sqlcgen.InsertMountParams{
 		ID:            "mnt-ro-1",
 		VolumeID:      "vol-1",
 		Branch:        "main",
 		Mode:          "ro",
-		HolderKind:    "sandbox",
 		HolderID:      "sb-ro-1",
 		CreatedAtNs:   102,
 		HeartbeatAtNs: 102,
@@ -252,14 +231,6 @@ func TestQueriesAndDeleteUnreachableCommits(t *testing.T) {
 		t.Fatalf("InsertMount ro = %v", err)
 	}
 
-	gotMount, err := q.GetMount(ctx, "mnt-rw-1")
-	if err != nil || gotMount.HolderID != "sb-1" {
-		t.Fatalf("GetMount = (%+v, %v)", gotMount, err)
-	}
-	gotRO, err := q.GetMount(ctx, "mnt-ro-1")
-	if err != nil || gotRO.HolderID != "sb-ro-1" {
-		t.Fatalf("GetMount ro = (%+v, %v)", gotRO, err)
-	}
 	hbMount, err := q.HeartbeatMount(ctx, sqlcgen.HeartbeatMountParams{
 		ID:            "mnt-rw-1",
 		HeartbeatAtNs: 250,
@@ -308,9 +279,6 @@ func TestQueriesAndDeleteUnreachableCommits(t *testing.T) {
 	}
 	if _, err := qtx.GetBranchForUpdate(ctx, sqlcgen.GetBranchForUpdateParams{VolumeID: "vol-1", Name: "main"}); err != nil {
 		t.Fatalf("GetBranchForUpdate: %v", err)
-	}
-	if _, err := qtx.GetCommitForUpdate(ctx, sqlcgen.GetCommitForUpdateParams{VolumeID: "vol-1", ID: "c0"}); err != nil {
-		t.Fatalf("GetCommitForUpdate: %v", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("Commit tx: %v", err)

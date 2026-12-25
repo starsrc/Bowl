@@ -149,7 +149,6 @@ type virtQueue struct {
 	descAddr       uint64
 	availAddr      uint64
 	usedAddr       uint64
-	logAddr        uint64
 	hasNum         bool
 	hasAddr        bool
 	enabled        bool
@@ -220,7 +219,6 @@ func (q *virtQueue) setAddr(addr VhostUserVringAddr) error {
 	q.descAddr = addr.DescUserAddr
 	q.availAddr = addr.AvailUserAddr
 	q.usedAddr = addr.UsedUserAddr
-	q.logAddr = addr.LogGuestAddr
 	q.hasAddr = true
 	if q.hasNum && q.mem.Count() > 0 {
 		q.mem.RLock()
@@ -317,18 +315,11 @@ func (q *virtQueue) reset(defaultEnabled bool) {
 	q.descAddr = 0
 	q.availAddr = 0
 	q.usedAddr = 0
-	q.logAddr = 0
 	q.hasNum = false
 	q.hasAddr = false
 	q.enabled = defaultEnabled
 	q.enableExplicit = false
 	q.lastAvailIdx = 0
-}
-
-func (q *virtQueue) stop() {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	q.stopWorkerLocked()
 }
 
 func (q *virtQueue) isRunnableLocked() bool {

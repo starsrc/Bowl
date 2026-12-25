@@ -326,10 +326,9 @@ func readFileExtents(ctx context.Context, s objectstore.Store, extents []FileExt
 	})
 
 	type readPiece struct {
-		dstOffset int
-		length    int
-		isHole    bool
-		reqIdx    int
+		length int
+		isHole bool
+		reqIdx int
 	}
 
 	var pieces []readPiece
@@ -341,7 +340,7 @@ func readFileExtents(ctx context.Context, s objectstore.Store, extents []FileExt
 
 		if idx >= len(extents) {
 			clear(dst[planned : planned+remaining])
-			pieces = append(pieces, readPiece{dstOffset: int(planned), length: int(remaining), isHole: true})
+			pieces = append(pieces, readPiece{length: int(remaining), isHole: true})
 			planned += remaining
 			break
 		}
@@ -350,7 +349,7 @@ func readFileExtents(ctx context.Context, s objectstore.Store, extents []FileExt
 		if curOff < ext.FileOffset {
 			holeLen := min(ext.FileOffset-curOff, remaining)
 			clear(dst[planned : planned+holeLen])
-			pieces = append(pieces, readPiece{dstOffset: int(planned), length: int(holeLen), isHole: true})
+			pieces = append(pieces, readPiece{length: int(holeLen), isHole: true})
 			planned += holeLen
 			continue
 		}
@@ -363,7 +362,7 @@ func readFileExtents(ctx context.Context, s objectstore.Store, extents []FileExt
 			Offset: ext.ObjectOffset + inExtOff,
 			Dst:    dst[planned : planned+toRead],
 		})
-		pieces = append(pieces, readPiece{dstOffset: int(planned), length: int(toRead), reqIdx: reqIdx})
+		pieces = append(pieces, readPiece{length: int(toRead), reqIdx: reqIdx})
 		planned += toRead
 		if curOff+toRead >= ext.FileOffset+ext.Length {
 			idx++

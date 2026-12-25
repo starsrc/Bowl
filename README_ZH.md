@@ -101,7 +101,7 @@ sudo bowl sandbox exec demo -- uname -a
 沙箱运行期间，随时将文件系统改动热提交为不可变快照，再基于新分支派生出一个平行沙箱继续实验，互不干扰：
 
 ```bash
-sudo bowl sandbox commit demo -m "initial change" --wait
+sudo bowl sandbox commit demo -m "initial change"
 sudo bowl sandbox fork demo --branch exp --id demo-exp
 ```
 
@@ -123,7 +123,7 @@ sudo bowl sandbox rm demo
 
 | 程序 | 运行位置 | 源码目录 |
 | --- | --- | --- |
-| `bowld` | 宿主机守护进程（控制面 API、后台任务、沙箱管理与出站/入站代理） | `cmd/bowld` |
+| `bowld` | 宿主机守护进程（控制面 API、沙箱管理与出站/入站代理） | `cmd/bowld` |
 | `bowl` | 宿主机命令行客户端（与 `bowld` 共用 `bowl.yaml`） | `cmd/bowl` |
 | `bowl-agent` | 沙箱客体机内代理（负责命令执行、快照配合与入站端口桥接） | `cmd/bowl-agent` |
 

@@ -101,12 +101,11 @@ func wrapObservability(svc *Service, next http.Handler) http.Handler {
 		if route == "" {
 			route = "unmatched"
 		}
-		const class = "control"
 		statusClass := httpStatusClass(status)
 		errorClass := httpErrorClass(status)
 
 		if svc != nil && svc.httpMetrics != nil {
-			svc.httpMetrics.observe(class, route, statusClass, status, dur)
+			svc.httpMetrics.observe(route, statusClass, status, dur)
 		}
 
 		logger := svc.log()
@@ -135,13 +134,11 @@ func wrapObservability(svc *Service, next http.Handler) http.Handler {
 }
 
 type httpReqKey struct {
-	class       string
 	route       string
 	statusClass string
 }
 
 type httpDurKey struct {
-	class string
 	route string
 }
 
@@ -192,16 +189,14 @@ func (m *httpMetrics) getHistogram(key httpDurKey) *obs.Histogram {
 	return h
 }
 
-func (m *httpMetrics) observe(class, route, statusClass string, status int, dur time.Duration) {
+func (m *httpMetrics) observe(route, statusClass string, status int, dur time.Duration) {
 	m.getCounter(httpReqKey{
-		class:       class,
 		route:       route,
 		statusClass: statusClass,
 	}).Inc()
 
 	if status >= 200 && status < 400 {
 		m.getHistogram(httpDurKey{
-			class: class,
 			route: route,
 		}).Observe(dur)
 	}
@@ -229,25 +224,18 @@ func (m *httpMetrics) writePrometheus(tw *obs.TextWriter) {
 	m.mu.RUnlock()
 
 	sort.Slice(reqs, func(i, j int) bool {
-		if reqs[i].key.class != reqs[j].key.class {
-			return reqs[i].key.class < reqs[j].key.class
-		}
 		if reqs[i].key.route != reqs[j].key.route {
 			return reqs[i].key.route < reqs[j].key.route
 		}
 		return reqs[i].key.statusClass < reqs[j].key.statusClass
 	})
 	sort.Slice(durs, func(i, j int) bool {
-		if durs[i].key.class != durs[j].key.class {
-			return durs[i].key.class < durs[j].key.class
-		}
 		return durs[i].key.route < durs[j].key.route
 	})
 
 	tw.WriteHeader("bowl_http_requests_total", "counter", "Total HTTP requests handled by the control plane.")
 	for _, e := range reqs {
 		tw.WriteCounter("bowl_http_requests_total", []obs.Label{
-			{Name: "class", Value: e.key.class},
 			{Name: "route", Value: e.key.route},
 			{Name: "status_class", Value: e.key.statusClass},
 		}, float64(e.c.Load()))
@@ -256,7 +244,6 @@ func (m *httpMetrics) writePrometheus(tw *obs.TextWriter) {
 	tw.WriteHeader("bowl_http_request_duration_seconds", "histogram", "Duration in seconds of successful HTTP requests handled by the control plane.")
 	for _, e := range durs {
 		tw.WriteHistogram("bowl_http_request_duration_seconds", []obs.Label{
-			{Name: "class", Value: e.key.class},
 			{Name: "route", Value: e.key.route},
 		}, e.h.Snapshot())
 	}

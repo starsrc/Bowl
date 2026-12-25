@@ -100,17 +100,6 @@ var bowldFlagKeyMap = map[string]string{
 	"observability-flight-recorder-max-bytes":   "observability.flight_recorder_max_bytes",
 }
 
-func parseConfig(args []string, lookupEnv func(string) (string, bool)) (Config, error) {
-	return parseConfigWithOptions(args, lookupEnv, parseOptions{usageOut: io.Discard})
-}
-
-func parseConfigWithSearchPaths(args []string, lookupEnv func(string) (string, bool), searchPaths []string) (Config, error) {
-	return parseConfigWithOptions(args, lookupEnv, parseOptions{
-		searchPaths: searchPaths,
-		usageOut:    io.Discard,
-	})
-}
-
 func parseConfigWithOptions(args []string, lookupEnv func(string) (string, bool), opts parseOptions) (Config, error) {
 	defaults := config.Default()
 	cfg := defaults

@@ -41,12 +41,6 @@ const (
 	MountModeRW MountMode = "rw"
 )
 
-type MountHolderKind string
-
-const (
-	MountHolderSandbox MountHolderKind = "sandbox"
-)
-
 type Options struct {
 	DB                    *pgxpool.Pool
 	Layers                layer.Store
@@ -55,7 +49,6 @@ type Options struct {
 	BlockDirectIO         bool
 	MaxCachedImages       int
 	DefaultVolumeMaxBytes int64
-	SkipMigrate           bool
 	Logger                *slog.Logger
 	SlowBlockThreshold    time.Duration
 }
@@ -122,7 +115,6 @@ type Mount struct {
 	CommitID    CommitID
 	LayerID     layer.LayerID
 	Mode        MountMode
-	HolderKind  MountHolderKind
 	HolderID    string
 	CreatedAt   time.Time
 	HeartbeatAt time.Time
@@ -130,12 +122,11 @@ type Mount struct {
 }
 
 type AcquireMountOptions struct {
-	VolumeID   VolumeID
-	Branch     string
-	Mode       MountMode
-	HolderKind MountHolderKind
-	HolderID   string
-	TTL        time.Duration
+	VolumeID VolumeID
+	Branch   string
+	Mode     MountMode
+	HolderID string
+	TTL      time.Duration
 }
 
 type CreateVolumeOptions struct {
@@ -200,11 +191,6 @@ type Store interface {
 	ResolveRef(ctx context.Context, volID VolumeID, ref string) (Commit, error)
 	GetCommit(ctx context.Context, volID VolumeID, commitID CommitID) (Commit, error)
 	Log(ctx context.Context, volID VolumeID, ref string, opts LogOptions) ([]Commit, error)
-	BuildLayerCache(ctx context.Context, req LayerCacheBuildRequest) (LayerCacheBuildStats, error)
-	ReclaimLayer(ctx context.Context, layerID layer.LayerID) error
-	ReadExtent(ctx context.Context, ext layer.FileExtent, dst []byte, relOff int64) (int, error)
-	ReadExtentBatch(ctx context.Context, reqs []layer.ExtentReadRequest) ([]layer.ExtentReadResult, error)
-	LoadRawTree(ctx context.Context, layerID layer.LayerID) ([]layer.ExportedInode, error)
 
 	CreateBranch(ctx context.Context, volID VolumeID, name, fromRef string) (Branch, error)
 	GetBranch(ctx context.Context, volID VolumeID, name string) (Branch, error)
@@ -217,9 +203,6 @@ type Store interface {
 	ListTags(ctx context.Context, volID VolumeID) ([]Tag, error)
 	DeleteTag(ctx context.Context, volID VolumeID, name string) error
 
-	AcquireMount(ctx context.Context, opts AcquireMountOptions) (Mount, error)
-	HeartbeatMount(ctx context.Context, id MountID, ttl time.Duration) (Mount, error)
-	ReleaseMount(ctx context.Context, id MountID) error
 	ListMounts(ctx context.Context, volID VolumeID) ([]Mount, error)
 	OpenBlockMount(ctx context.Context, opts AcquireMountOptions) (*BlockMount, error)
 
@@ -289,10 +272,8 @@ func New(ctx context.Context, opts Options) (Store, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if !opts.SkipMigrate {
-		if err := Migrate(ctx, opts.DB); err != nil {
-			return nil, err
-		}
+	if err := Migrate(ctx, opts.DB); err != nil {
+		return nil, err
 	}
 	defaultMaxBytes := opts.DefaultVolumeMaxBytes
 	if defaultMaxBytes == 0 {
@@ -377,10 +358,6 @@ func (s *pgStore) removeVolumeDeltaDir(volID VolumeID) {
 	if dir := s.volumeDeltaDir(volID); dir != "" {
 		_ = os.RemoveAll(dir)
 	}
-}
-
-func (s *pgStore) cleanupLayerNowOrReclaim(layerID layer.LayerID) {
-	s.reclaimLayerBestEffort(layerID)
 }
 
 func (s *pgStore) withReadTx(ctx context.Context, fn func(q *sqlcgen.Queries) error) error {
@@ -533,7 +510,6 @@ func mountRowToMount(row sqlcgen.VolumeMount, commitID CommitID, layerID layer.L
 		CommitID:    commitID,
 		LayerID:     layerID,
 		Mode:        MountMode(row.Mode),
-		HolderKind:  MountHolderKind(row.HolderKind),
 		HolderID:    row.HolderID,
 		CreatedAt:   time.Unix(0, row.CreatedAtNs).UTC(),
 		HeartbeatAt: time.Unix(0, row.HeartbeatAtNs).UTC(),

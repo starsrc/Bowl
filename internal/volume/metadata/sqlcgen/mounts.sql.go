@@ -72,37 +72,12 @@ func (q *Queries) DeleteMount(ctx context.Context, id string) (int64, error) {
 	return result.RowsAffected(), nil
 }
 
-const getMount = `-- name: GetMount :one
-SELECT
-    id, volume_id, branch, mode, holder_kind, holder_id,
-    created_at_ns, heartbeat_at_ns, expires_at_ns
-FROM volume.mounts
-WHERE id = $1
-`
-
-func (q *Queries) GetMount(ctx context.Context, id string) (VolumeMount, error) {
-	row := q.db.QueryRow(ctx, getMount, id)
-	var i VolumeMount
-	err := row.Scan(
-		&i.ID,
-		&i.VolumeID,
-		&i.Branch,
-		&i.Mode,
-		&i.HolderKind,
-		&i.HolderID,
-		&i.CreatedAtNs,
-		&i.HeartbeatAtNs,
-		&i.ExpiresAtNs,
-	)
-	return i, err
-}
-
 const heartbeatMount = `-- name: HeartbeatMount :one
 UPDATE volume.mounts
 SET heartbeat_at_ns = $2, expires_at_ns = $3
 WHERE id = $1 AND expires_at_ns > $2
 RETURNING
-    id, volume_id, branch, mode, holder_kind, holder_id,
+    id, volume_id, branch, mode, holder_id,
     created_at_ns, heartbeat_at_ns, expires_at_ns
 `
 
@@ -120,7 +95,6 @@ func (q *Queries) HeartbeatMount(ctx context.Context, arg HeartbeatMountParams) 
 		&i.VolumeID,
 		&i.Branch,
 		&i.Mode,
-		&i.HolderKind,
 		&i.HolderID,
 		&i.CreatedAtNs,
 		&i.HeartbeatAtNs,
@@ -131,14 +105,14 @@ func (q *Queries) HeartbeatMount(ctx context.Context, arg HeartbeatMountParams) 
 
 const insertMount = `-- name: InsertMount :one
 INSERT INTO volume.mounts (
-    id, volume_id, branch, mode, holder_kind, holder_id,
+    id, volume_id, branch, mode, holder_id,
     created_at_ns, heartbeat_at_ns, expires_at_ns
 ) VALUES (
-    $1, $2, $3, $4, $5, $6,
-    $7, $8, $9
+    $1, $2, $3, $4, $5,
+    $6, $7, $8
 )
 RETURNING
-    id, volume_id, branch, mode, holder_kind, holder_id,
+    id, volume_id, branch, mode, holder_id,
     created_at_ns, heartbeat_at_ns, expires_at_ns
 `
 
@@ -147,7 +121,6 @@ type InsertMountParams struct {
 	VolumeID      string
 	Branch        string
 	Mode          string
-	HolderKind    string
 	HolderID      string
 	CreatedAtNs   int64
 	HeartbeatAtNs int64
@@ -160,7 +133,6 @@ func (q *Queries) InsertMount(ctx context.Context, arg InsertMountParams) (Volum
 		arg.VolumeID,
 		arg.Branch,
 		arg.Mode,
-		arg.HolderKind,
 		arg.HolderID,
 		arg.CreatedAtNs,
 		arg.HeartbeatAtNs,
@@ -172,7 +144,6 @@ func (q *Queries) InsertMount(ctx context.Context, arg InsertMountParams) (Volum
 		&i.VolumeID,
 		&i.Branch,
 		&i.Mode,
-		&i.HolderKind,
 		&i.HolderID,
 		&i.CreatedAtNs,
 		&i.HeartbeatAtNs,
@@ -183,7 +154,7 @@ func (q *Queries) InsertMount(ctx context.Context, arg InsertMountParams) (Volum
 
 const listVolumeMounts = `-- name: ListVolumeMounts :many
 SELECT
-    id, volume_id, branch, mode, holder_kind, holder_id,
+    id, volume_id, branch, mode, holder_id,
     created_at_ns, heartbeat_at_ns, expires_at_ns
 FROM volume.mounts
 WHERE volume_id = $1 AND expires_at_ns > $2
@@ -209,7 +180,6 @@ func (q *Queries) ListVolumeMounts(ctx context.Context, arg ListVolumeMountsPara
 			&i.VolumeID,
 			&i.Branch,
 			&i.Mode,
-			&i.HolderKind,
 			&i.HolderID,
 			&i.CreatedAtNs,
 			&i.HeartbeatAtNs,

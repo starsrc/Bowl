@@ -91,38 +91,6 @@ func (q *Queries) GetCommit(ctx context.Context, arg GetCommitParams) (VolumeCom
 	return i, err
 }
 
-const getCommitForUpdate = `-- name: GetCommitForUpdate :one
-SELECT
-    id, volume_id, layer_id, parent_ids, merged_subpath,
-    message, author, snapshot_bytes, snapshot_files, created_at_ns
-FROM volume.commits
-WHERE volume_id = $1 AND id = $2
-FOR UPDATE
-`
-
-type GetCommitForUpdateParams struct {
-	VolumeID string
-	ID       string
-}
-
-func (q *Queries) GetCommitForUpdate(ctx context.Context, arg GetCommitForUpdateParams) (VolumeCommit, error) {
-	row := q.db.QueryRow(ctx, getCommitForUpdate, arg.VolumeID, arg.ID)
-	var i VolumeCommit
-	err := row.Scan(
-		&i.ID,
-		&i.VolumeID,
-		&i.LayerID,
-		&i.ParentIds,
-		&i.MergedSubpath,
-		&i.Message,
-		&i.Author,
-		&i.SnapshotBytes,
-		&i.SnapshotFiles,
-		&i.CreatedAtNs,
-	)
-	return i, err
-}
-
 const insertCommit = `-- name: InsertCommit :one
 INSERT INTO volume.commits (
     id, volume_id, layer_id, parent_ids, merged_subpath,

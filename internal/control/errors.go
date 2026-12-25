@@ -22,52 +22,10 @@ var (
 	errUnsupported  = errors.New("control: unsupported")
 )
 
-func errorErrno(err error) string {
-	switch {
-	case errors.Is(err, layer.ErrXattrNotFound):
-		return "ENODATA"
-	case errors.Is(err, layer.ErrNameTooLong):
-		return "ENAMETOOLONG"
-	case errors.Is(err, layer.ErrNotDir):
-		return "ENOTDIR"
-	case errors.Is(err, layer.ErrIsDir):
-		return "EISDIR"
-	case errors.Is(err, layer.ErrLoop):
-		return "ELOOP"
-	case errors.Is(err, layer.ErrNotEmpty):
-		return "ENOTEMPTY"
-	case errors.Is(err, volume.ErrReadOnly),
-		errors.Is(err, layer.ErrReadOnly):
-		return "EROFS"
-	case errors.Is(err, volume.ErrQuotaExceeded):
-		return "EDQUOT"
-	case errors.Is(err, layer.ErrAlreadyExists),
-		errors.Is(err, volume.ErrAlreadyExists):
-		return "EEXIST"
-	case errors.Is(err, layer.ErrNotFound),
-		errors.Is(err, volume.ErrNotFound):
-		return "ENOENT"
-	case errors.Is(err, layer.ErrInvalidInput),
-		errors.Is(err, layer.ErrNotSymlink),
-		errors.Is(err, layer.ErrNotRegular),
-		errors.Is(err, layer.ErrOutOfRange),
-		errors.Is(err, volume.ErrInvalidInput):
-		return "EINVAL"
-	default:
-		return ""
-	}
-}
-
 func mapError(err error) (int, api.ErrorBody) {
 	if err == nil {
 		return http.StatusOK, api.ErrorBody{}
 	}
-	status, body := mapErrorBody(err)
-	body.Errno = errorErrno(err)
-	return status, body
-}
-
-func mapErrorBody(err error) (int, api.ErrorBody) {
 	var conflictErr *volume.ConflictError
 	if errors.As(err, &conflictErr) {
 		conflicts := make([]api.MergeConflict, len(conflictErr.Conflicts))
@@ -119,17 +77,14 @@ func mapErrorBody(err error) (int, api.ErrorBody) {
 		errors.Is(err, egress.ErrPolicyDenied),
 		errors.Is(err, egress.ErrPrivateIPBlocked),
 		errors.Is(err, layer.ErrReadOnly),
-		errors.Is(err, ingress.ErrUnauthorized),
-		errors.Is(err, vhostblk.ErrReadOnly):
+		errors.Is(err, ingress.ErrUnauthorized):
 		return http.StatusForbidden, api.ErrorBody{Code: api.CodeForbidden, Message: err.Error()}
 	case errors.Is(err, oci.ErrNotFound),
 		errors.Is(err, oci.ErrPlatformNotFound),
 		errors.Is(err, volume.ErrNotFound),
 		errors.Is(err, sandbox.ErrNotFound),
 		errors.Is(err, egress.ErrNotFound),
-		errors.Is(err, ingress.ErrNotFound),
 		errors.Is(err, layer.ErrNotFound),
-		errors.Is(err, layer.ErrXattrNotFound),
 		errors.Is(err, objectstore.ErrNotFound):
 		return http.StatusNotFound, api.ErrorBody{Code: api.CodeNotFound, Message: err.Error()}
 	case errors.Is(err, volume.ErrConflict),
@@ -158,13 +113,11 @@ func mapErrorBody(err error) (int, api.ErrorBody) {
 		errors.Is(err, layer.ErrNotDir),
 		errors.Is(err, layer.ErrIsDir),
 		errors.Is(err, layer.ErrNotRegular),
-		errors.Is(err, layer.ErrNotSymlink),
 		errors.Is(err, layer.ErrLoop),
 		errors.Is(err, objectstore.ErrInvalidInput),
 		errors.Is(err, objectstore.ErrOutOfRange),
 		errors.Is(err, vmm.ErrInvalidConfig),
 		errors.Is(err, vhostblk.ErrInvalidArgument),
-		errors.Is(err, vhostblk.ErrOutOfRange),
 		errors.Is(err, agentproto.ErrInvalidRequest),
 		errors.Is(err, agentproto.ErrFrameTooLarge):
 		return http.StatusBadRequest, api.ErrorBody{Code: api.CodeInvalidInput, Message: err.Error()}

@@ -33,12 +33,6 @@ type app struct {
 	enteredRun bool
 }
 
-func NewRootCmd(deps Deps) *cobra.Command {
-	a, cmd := newRoot(deps)
-	_ = a
-	return cmd
-}
-
 func newRoot(deps Deps) (*app, *cobra.Command) {
 	if deps.Stdin == nil {
 		deps.Stdin = os.Stdin
@@ -91,7 +85,6 @@ func newRoot(deps Deps) (*app, *cobra.Command) {
 	cmd.AddCommand(
 		a.newVersionCmd(),
 		a.newHealthCmd(),
-		a.newGCCmd(),
 		a.newImageCmd(),
 		a.newVolumeCmd(),
 		a.newSandboxCmd(),
@@ -147,10 +140,8 @@ func (a *app) loadConfig(cmd *cobra.Command) (config.LoadResult, error) {
 	}
 
 	flagValues := config.NewPFlagValues(cmd.Flags(), map[string]string{
-		"host":   "client.host",
-		"socket": "client.socket",
-		"json":   "client.json",
-		"quiet":  "client.quiet",
+		"json":  "client.json",
+		"quiet": "client.quiet",
 	})
 
 	res, err := config.Load(config.LoadOptions{

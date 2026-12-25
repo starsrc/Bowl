@@ -40,16 +40,12 @@ type proxyConfig struct {
 	Resolver             HostResolver
 	DialTimeout          time.Duration
 	Dialer               *SafeDialer
-	CA                   *EphemeralCA
 	Audit                AuditSink
 	UpstreamTLSConfig    *tls.Config
 	Logger               *slog.Logger
 	Stats                *managerStats
 	MaxConcurrentTunnels int
-	TLSHandshakeTimeout  time.Duration
 	ConnectPeekTimeout   time.Duration
-	TunnelIdleTimeout    time.Duration
-	MaxTunnelLifetime    time.Duration
 }
 
 type runtimeSnapshot struct {
@@ -186,11 +182,8 @@ type sandboxProxy struct {
 
 	snapshot atomic.Pointer[runtimeSnapshot]
 
-	tunnelSem           chan struct{}
-	tlsHandshakeTimeout time.Duration
-	connectPeekTimeout  time.Duration
-	tunnelIdleTimeout   time.Duration
-	maxTunnelLifetime   time.Duration
+	tunnelSem          chan struct{}
+	connectPeekTimeout time.Duration
 
 	listener    net.Listener
 	server      *http.Server
@@ -213,8 +206,8 @@ func newSandboxProxy(cfg proxyConfig) (*sandboxProxy, error) {
 		listenAddr = "127.0.0.1:0"
 	}
 
-	ca := cfg.CA
-	if ca == nil && len(cfg.Secrets) > 0 {
+	var ca *EphemeralCA
+	if len(cfg.Secrets) > 0 {
 		var err error
 		ca, err = NewEphemeralCA()
 		if err != nil {
@@ -231,21 +224,9 @@ func newSandboxProxy(cfg proxyConfig) (*sandboxProxy, error) {
 	if maxTunnels <= 0 {
 		maxTunnels = defaultMaxConcurrentTunnels
 	}
-	tlsHandshakeTimeout := cfg.TLSHandshakeTimeout
-	if tlsHandshakeTimeout <= 0 {
-		tlsHandshakeTimeout = defaultTLSHandshakeTimeout
-	}
 	peekTimeout := cfg.ConnectPeekTimeout
 	if peekTimeout <= 0 {
 		peekTimeout = defaultConnectPeekTimeout
-	}
-	idleTimeout := cfg.TunnelIdleTimeout
-	if idleTimeout <= 0 {
-		idleTimeout = defaultTunnelIdleTimeout
-	}
-	maxLifetime := cfg.MaxTunnelLifetime
-	if maxLifetime <= 0 {
-		maxLifetime = defaultMaxTunnelLifetime
 	}
 
 	logger := cfg.Logger
@@ -254,22 +235,19 @@ func newSandboxProxy(cfg proxyConfig) (*sandboxProxy, error) {
 	}
 
 	p := &sandboxProxy{
-		sandboxID:           cfg.SandboxID,
-		policyID:            cfg.PolicyID,
-		resolver:            cfg.Resolver,
-		dialTimeout:         cfg.DialTimeout,
-		ca:                  ca,
-		audit:               cfg.Audit,
-		upstreamTLSConfig:   cfg.UpstreamTLSConfig,
-		logger:              logger,
-		stats:               cfg.Stats,
-		tunnelSem:           make(chan struct{}, maxTunnels),
-		tlsHandshakeTimeout: tlsHandshakeTimeout,
-		connectPeekTimeout:  peekTimeout,
-		tunnelIdleTimeout:   idleTimeout,
-		maxTunnelLifetime:   maxLifetime,
-		listener:            ln,
-		activeConns:         make(map[net.Conn]struct{}),
+		sandboxID:          cfg.SandboxID,
+		policyID:           cfg.PolicyID,
+		resolver:           cfg.Resolver,
+		dialTimeout:        cfg.DialTimeout,
+		ca:                 ca,
+		audit:              cfg.Audit,
+		upstreamTLSConfig:  cfg.UpstreamTLSConfig,
+		logger:             logger,
+		stats:              cfg.Stats,
+		tunnelSem:          make(chan struct{}, maxTunnels),
+		connectPeekTimeout: peekTimeout,
+		listener:           ln,
+		activeConns:        make(map[net.Conn]struct{}),
 	}
 	p.snapshot.Store(buildRuntimeSnapshot(cfg.Policy, dialer, cfg.Secrets))
 	p.server = &http.Server{
@@ -345,15 +323,6 @@ func (p *sandboxProxy) trackConn(c net.Conn) bool {
 	}
 	p.activeConns[c] = struct{}{}
 	return true
-}
-
-func (p *sandboxProxy) untrackConn(c net.Conn) {
-	if c == nil {
-		return
-	}
-	p.closeMu.Lock()
-	delete(p.activeConns, c)
-	p.closeMu.Unlock()
 }
 
 func (p *sandboxProxy) endTunnel(conns ...net.Conn) {
@@ -746,8 +715,8 @@ func (p *sandboxProxy) servePassthrough(
 	}
 	defer upstreamConn.Close()
 
-	maxDeadline := time.Now().Add(p.maxTunnelLifetime)
-	lifeTimer := time.AfterFunc(p.maxTunnelLifetime, func() {
+	maxDeadline := time.Now().Add(defaultMaxTunnelLifetime)
+	lifeTimer := time.AfterFunc(defaultMaxTunnelLifetime, func() {
 		_ = clientConn.Close()
 		_ = upstreamConn.Close()
 	})
@@ -761,14 +730,14 @@ func (p *sandboxProxy) servePassthrough(
 
 	go func() {
 		defer wg.Done()
-		n, _ := copyWithIdleTimeout(upstreamConn, replayReader, clientConn, p.tunnelIdleTimeout, maxDeadline)
+		n, _ := copyWithIdleTimeout(upstreamConn, replayReader, clientConn, defaultTunnelIdleTimeout, maxDeadline)
 		atomic.StoreInt64(&sent, n)
 		closeWrite(upstreamConn)
 	}()
 
 	go func() {
 		defer wg.Done()
-		n, _ := copyWithIdleTimeout(clientConn, upstreamConn, upstreamConn, p.tunnelIdleTimeout, maxDeadline)
+		n, _ := copyWithIdleTimeout(clientConn, upstreamConn, upstreamConn, defaultTunnelIdleTimeout, maxDeadline)
 		atomic.StoreInt64(&received, n)
 		closeWrite(clientConn)
 	}()
@@ -808,7 +777,7 @@ func (p *sandboxProxy) serveMITM(
 	}
 
 	tlsClient := tls.Server(wrappedClient, p.ca.TLSConfigForHost(host))
-	clientHSCtx, cancelClientHS := context.WithTimeout(ctx, p.tlsHandshakeTimeout)
+	clientHSCtx, cancelClientHS := context.WithTimeout(ctx, defaultTLSHandshakeTimeout)
 	err := tlsClient.HandshakeContext(clientHSCtx)
 	cancelClientHS()
 	if err != nil {
@@ -870,7 +839,7 @@ func (p *sandboxProxy) serveMITM(
 
 	upstreamTLS := p.upstreamTLSForHost(host)
 	tlsUpstream := tls.Client(upstreamConn, upstreamTLS)
-	upHSCtx, cancelUpHS := context.WithTimeout(ctx, p.tlsHandshakeTimeout)
+	upHSCtx, cancelUpHS := context.WithTimeout(ctx, defaultTLSHandshakeTimeout)
 	err = tlsUpstream.HandshakeContext(upHSCtx)
 	cancelUpHS()
 	if err != nil {
@@ -891,8 +860,8 @@ func (p *sandboxProxy) serveMITM(
 	}
 	defer tlsUpstream.Close()
 
-	maxDeadline := time.Now().Add(p.maxTunnelLifetime)
-	lifeTimer := time.AfterFunc(p.maxTunnelLifetime, func() {
+	maxDeadline := time.Now().Add(defaultMaxTunnelLifetime)
+	lifeTimer := time.AfterFunc(defaultMaxTunnelLifetime, func() {
 		_ = clientConn.Close()
 		_ = upstreamConn.Close()
 	})
@@ -904,7 +873,7 @@ func (p *sandboxProxy) serveMITM(
 
 	for {
 		reqStart := time.Now()
-		_ = tlsClient.SetReadDeadline(minTime(time.Now().Add(p.tunnelIdleTimeout), maxDeadline))
+		_ = tlsClient.SetReadDeadline(minTime(time.Now().Add(defaultTunnelIdleTimeout), maxDeadline))
 		req, err := http.ReadRequest(clientReader)
 		if err != nil {
 			return upstreamConn
@@ -986,7 +955,7 @@ func (p *sandboxProxy) serveMITM(
 			req.Body = &countingReadCloser{rc: req.Body, count: &reqBytes}
 		}
 
-		opDeadline := minTime(time.Now().Add(p.tunnelIdleTimeout), maxDeadline)
+		opDeadline := minTime(time.Now().Add(defaultTunnelIdleTimeout), maxDeadline)
 		_ = tlsUpstream.SetDeadline(opDeadline)
 		if err := req.Write(tlsUpstream); err != nil {
 			p.recordAudit(ctx, snap, AuditEvent{
@@ -1037,7 +1006,7 @@ func (p *sandboxProxy) serveMITM(
 		if resp.Body != nil {
 			resp.Body = &countingReadCloser{rc: resp.Body, count: &respBytes}
 		}
-		_ = tlsClient.SetWriteDeadline(minTime(time.Now().Add(p.tunnelIdleTimeout), maxDeadline))
+		_ = tlsClient.SetWriteDeadline(minTime(time.Now().Add(defaultTunnelIdleTimeout), maxDeadline))
 		writeErr := resp.Write(tlsClient)
 		_ = resp.Body.Close()
 

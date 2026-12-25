@@ -66,19 +66,6 @@ func (m *MemoryAuditSink) Record(_ context.Context, ev AuditEvent) error {
 	return nil
 }
 
-func (m *MemoryAuditSink) Events() []AuditEvent {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.count == 0 {
-		return []AuditEvent{}
-	}
-	out := make([]AuditEvent, m.count)
-	for i := 0; i < m.count; i++ {
-		out[i] = m.events[(m.head+i)%len(m.events)]
-	}
-	return out
-}
-
 func (m *MemoryAuditSink) List(filter AuditFilter) []AuditEvent {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -110,14 +97,6 @@ func (m *MemoryAuditSink) List(filter AuditFilter) []AuditEvent {
 		end = len(filtered)
 	}
 	return filtered[offset:end]
-}
-
-func (m *MemoryAuditSink) Reset() {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.events = nil
-	m.head = 0
-	m.count = 0
 }
 
 func (s *pgStore) Record(ctx context.Context, ev AuditEvent) error {

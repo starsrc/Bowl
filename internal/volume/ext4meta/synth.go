@@ -28,30 +28,14 @@ type ManifestEntry struct {
 	Ext4Ino       uint32
 	LayerIno      layer.Ino
 	Attr          layer.Attr
-	ParentIno     layer.Ino
 	SymlinkTarget string
 	Xattrs        map[string][]byte
-	Extents       []layer.FileExtent
-	Ext4Leaves    []ExtentLeaf `json:"Ext4Leaves,omitempty"`
+	Ext4Leaves    []ExtentLeaf
 	Entries       []layer.DirEntry
-	Paths         []string
 }
 
 type BaseManifest struct {
 	Entries []ManifestEntry
-}
-
-func (m *BaseManifest) ByPath() map[string]*ManifestEntry {
-	if m == nil || len(m.Entries) == 0 {
-		return map[string]*ManifestEntry{}
-	}
-	out := make(map[string]*ManifestEntry, len(m.Entries))
-	for i := range m.Entries {
-		for _, p := range m.Entries[i].Paths {
-			out[p] = &m.Entries[i]
-		}
-	}
-	return out
 }
 
 func (m *BaseManifest) ByExt4Ino() map[uint32]*ManifestEntry {
@@ -61,17 +45,6 @@ func (m *BaseManifest) ByExt4Ino() map[uint32]*ManifestEntry {
 	out := make(map[uint32]*ManifestEntry, len(m.Entries))
 	for i := range m.Entries {
 		out[m.Entries[i].Ext4Ino] = &m.Entries[i]
-	}
-	return out
-}
-
-func (m *BaseManifest) ByLayerIno() map[layer.Ino]*ManifestEntry {
-	if m == nil || len(m.Entries) == 0 {
-		return map[layer.Ino]*ManifestEntry{}
-	}
-	out := make(map[layer.Ino]*ManifestEntry, len(m.Entries))
-	for i := range m.Entries {
-		out[m.Entries[i].LayerIno] = &m.Entries[i]
 	}
 	return out
 }
@@ -119,8 +92,6 @@ type synthContext struct {
 	groups         []groupState
 	allocGroup     int
 	inodesPerGroup uint32
-	gdtBlocks      uint32
-	itableBlocks   uint32
 	metaBlocks     map[uint64][]byte
 	dataRuns       []DataRun
 }
@@ -386,8 +357,6 @@ func SynthesizeBundle(inodes []layer.ExportedInode, requestedDiskSize int64) (*B
 		cleanDirs[ino.Attr.Ino] = entries
 	}
 
-	pathsByIno := collectPaths(sorted, inodeIdxByLayer, cleanDirs)
-
 	var estimatedContentBlocks uint64
 	for _, ino := range sorted {
 		xitems := extractExt4Xattrs(ino.Xattrs)
@@ -458,8 +427,6 @@ func SynthesizeBundle(inodes []layer.ExportedInode, requestedDiskSize int64) (*B
 	sc := &synthContext{
 		groups:         make([]groupState, numGroups),
 		inodesPerGroup: inodesPerGroup,
-		gdtBlocks:      gdtBlocks,
-		itableBlocks:   itableBlocks,
 		metaBlocks:     make(map[uint64][]byte),
 	}
 
@@ -698,22 +665,15 @@ func SynthesizeBundle(inodes []layer.ExportedInode, requestedDiskSize int64) (*B
 		if ino.Attr.Kind == layer.KindDir {
 			entriesCopy = slices.Clone(cleanDirs[ino.Attr.Ino])
 		}
-		var extentsCopy []layer.FileExtent
-		if ino.Attr.Kind == layer.KindRegular {
-			extentsCopy = slices.Clone(ino.Extents)
-		}
 
 		manifestEntries = append(manifestEntries, ManifestEntry{
 			Ext4Ino:       ext4Ino,
 			LayerIno:      ino.Attr.Ino,
 			Attr:          ino.Attr,
-			ParentIno:     ino.ParentIno,
 			SymlinkTarget: ino.SymlinkTarget,
 			Xattrs:        xattrsCopy,
-			Extents:       extentsCopy,
 			Ext4Leaves:    ext4Leaves,
 			Entries:       entriesCopy,
-			Paths:         pathsByIno[ino.Attr.Ino],
 		})
 	}
 
@@ -842,39 +802,6 @@ func SynthesizeBundle(inodes []layer.ExportedInode, requestedDiskSize int64) (*B
 			Entries: manifestEntries,
 		},
 	}, nil
-}
-
-func collectPaths(sorted []layer.ExportedInode, idxByLayer map[layer.Ino]int, cleanDirs map[layer.Ino][]layer.DirEntry) map[layer.Ino][]string {
-	paths := make(map[layer.Ino][]string, len(sorted))
-	paths[layer.RootIno] = []string{"/"}
-	visitedDirs := map[layer.Ino]bool{layer.RootIno: true}
-
-	type queueItem struct {
-		ino  layer.Ino
-		path string
-	}
-	queue := []queueItem{{ino: layer.RootIno, path: "/"}}
-	for len(queue) > 0 {
-		cur := queue[0]
-		queue = queue[1:]
-		for _, e := range cleanDirs[cur.ino] {
-			childPath := "/" + e.Name
-			if cur.path != "/" {
-				childPath = cur.path + "/" + e.Name
-			}
-			paths[e.Ino] = append(paths[e.Ino], childPath)
-			child := sorted[idxByLayer[e.Ino]]
-			if child.Attr.Kind == layer.KindDir && !visitedDirs[e.Ino] {
-				visitedDirs[e.Ino] = true
-				queue = append(queue, queueItem{ino: e.Ino, path: childPath})
-			}
-		}
-	}
-	for ino, list := range paths {
-		slices.Sort(list)
-		paths[ino] = list
-	}
-	return paths
 }
 
 func estimateDirBlocks(entries []layer.DirEntry) uint64 {

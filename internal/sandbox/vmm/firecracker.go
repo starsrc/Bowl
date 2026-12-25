@@ -53,11 +53,9 @@ type FirecrackerOptions struct {
 
 type RuntimePaths struct {
 	UseJailer       bool
-	UID             int
 	GID             int
 	ChrootDir       string
 	HostRootfsSock  string
-	GuestRootfsSock string
 	HostVsockPath   string
 	GuestVsockPath  string
 	HostAPISockPath string
@@ -89,10 +87,6 @@ func NewFirecrackerDriver(opts FirecrackerOptions) *FirecrackerDriver {
 	return &FirecrackerDriver{opts: opts}
 }
 
-func (d *FirecrackerDriver) Name() string {
-	return "firecracker"
-}
-
 func (d *FirecrackerDriver) SandboxRuntimePaths(sandboxID string) RuntimePaths {
 	if d.opts.JailerPath == "" {
 		return RuntimePaths{UseJailer: false}
@@ -101,11 +95,9 @@ func (d *FirecrackerDriver) SandboxRuntimePaths(sandboxID string) RuntimePaths {
 	chrootRoot := filepath.Join(d.opts.ChrootBaseDir, execName, sandboxID, "root")
 	return RuntimePaths{
 		UseJailer:       true,
-		UID:             d.opts.UID,
 		GID:             d.opts.GID,
 		ChrootDir:       chrootRoot,
 		HostRootfsSock:  filepath.Join(chrootRoot, "blk.sock"),
-		GuestRootfsSock: "/blk.sock",
 		HostVsockPath:   filepath.Join(chrootRoot, "vsock.sock"),
 		GuestVsockPath:  "/vsock.sock",
 		HostAPISockPath: filepath.Join(chrootRoot, "run", "firecracker.socket"),
@@ -257,14 +249,12 @@ func (d *FirecrackerDriver) Start(ctx context.Context, cfg StartConfig) (VM, err
 	}
 
 	vm := &firecrackerVM{
-		id:                cfg.SandboxID,
 		apiSockPath:       apiSockPath,
 		vsockPath:         hostVsockPath,
 		chrootInstanceDir: chrootInstanceDir,
 		agentPort:         cfg.AgentPort,
 		shutdownTimeout:   d.opts.ShutdownTimeout,
 		cmd:               cmd,
-		logFile:           logFile,
 		httpClient:        newUnixHTTPClient(apiSockPath, d.opts.APITimeout),
 		waitCh:            make(chan struct{}),
 	}
@@ -310,20 +300,12 @@ func (d *FirecrackerDriver) Start(ctx context.Context, cfg StartConfig) (VM, err
 	}
 
 	if cfg.TapDeviceName != "" {
-		rxRate := cfg.NetRxRateLimiter
-		if rxRate == nil {
-			rxRate = d.opts.DefaultNetRxRate
-		}
-		txRate := cfg.NetTxRateLimiter
-		if txRate == nil {
-			txRate = d.opts.DefaultNetTxRate
-		}
 		if err := vm.putJSON(ctx, "/network-interfaces/eth0", fcNetworkInterface{
 			IfaceID:       "eth0",
 			HostDevName:   cfg.TapDeviceName,
 			GuestMAC:      cfg.GuestMAC,
-			RxRateLimiter: rxRate,
-			TxRateLimiter: txRate,
+			RxRateLimiter: d.opts.DefaultNetRxRate,
+			TxRateLimiter: d.opts.DefaultNetTxRate,
 		}); err != nil {
 			return failCleanup(err)
 		}
@@ -478,14 +460,12 @@ func waitForUnixSocket(ctx context.Context, sockPath string, exited <-chan struc
 }
 
 type firecrackerVM struct {
-	id                string
 	apiSockPath       string
 	vsockPath         string
 	chrootInstanceDir string
 	agentPort         uint32
 	shutdownTimeout   time.Duration
 	cmd               *exec.Cmd
-	logFile           *os.File
 	httpClient        *http.Client
 
 	waitCh  chan struct{}
@@ -493,10 +473,6 @@ type firecrackerVM struct {
 
 	mu      sync.Mutex
 	stopped bool
-}
-
-func (vm *firecrackerVM) ID() string {
-	return vm.id
 }
 
 func (vm *firecrackerVM) DialGuest(ctx context.Context, port uint32) (net.Conn, error) {
@@ -528,7 +504,7 @@ func (vm *firecrackerVM) Stop(ctx context.Context) error {
 	vm.mu.Lock()
 	if vm.stopped {
 		vm.mu.Unlock()
-		return vm.Wait(ctx)
+		return vm.wait(ctx)
 	}
 	vm.stopped = true
 	vm.mu.Unlock()
@@ -551,7 +527,7 @@ func (vm *firecrackerVM) Stop(ctx context.Context) error {
 	return vm.forceKill()
 }
 
-func (vm *firecrackerVM) Wait(ctx context.Context) error {
+func (vm *firecrackerVM) wait(ctx context.Context) error {
 	if ctx == nil {
 		return ErrNilContext
 	}

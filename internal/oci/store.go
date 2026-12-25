@@ -45,7 +45,6 @@ type Image struct {
 	DiffIDs      []string
 	ChainIDs     []string
 	Config       ImageConfig
-	RawConfig    []byte
 	ManifestSize int64
 	Usage        Usage
 	CreatedAt    time.Time
@@ -87,16 +86,13 @@ type Options struct {
 	DefaultPlatform Platform
 	Transport       http.RoundTripper
 	Insecure        bool
-	SkipMigrate     bool
 }
 
 type Store interface {
 	Pull(ctx context.Context, ref string, opts PullOptions) (Image, error)
 	Resolve(ctx context.Context, ref string, platform Platform) (Image, error)
-	GetImage(ctx context.Context, digest string) (Image, error)
 	ListImages(ctx context.Context) ([]Image, error)
 	Tag(ctx context.Context, digest string, ref string, platform Platform) (Tag, error)
-	GetTag(ctx context.Context, ref string, platform Platform) (Tag, error)
 	ListTags(ctx context.Context) ([]Tag, error)
 	Remove(ctx context.Context, refOrDigest string, opts RemoveOptions) (RemoveResult, error)
 	Prune(ctx context.Context) (PruneResult, error)
@@ -122,7 +118,7 @@ type pgStore struct {
 	reclaimPending map[string]struct{}
 }
 
-func Migrate(ctx context.Context, db *pgxpool.Pool) error {
+func migrate(ctx context.Context, db *pgxpool.Pool) error {
 	if ctx == nil {
 		return ErrNilContext
 	}
@@ -155,10 +151,8 @@ func New(ctx context.Context, opts Options) (Store, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if !opts.SkipMigrate {
-		if err := Migrate(ctx, opts.DB); err != nil {
-			return nil, err
-		}
+	if err := migrate(ctx, opts.DB); err != nil {
+		return nil, err
 	}
 
 	s := &pgStore{
@@ -338,7 +332,6 @@ func imageRowToImage(row sqlcgen.GetImageRow) (Image, error) {
 		DiffIDs:      diffIDs,
 		ChainIDs:     chainIDs,
 		Config:       cfg,
-		RawConfig:    slices.Clone(row.ConfigJson),
 		ManifestSize: row.ManifestSize,
 		Usage: Usage{
 			Bytes: row.UsageBytes,

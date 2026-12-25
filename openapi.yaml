@@ -48,21 +48,6 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
 
-  /v1/gc:
-    post:
-      tags: [System]
-      operationId: runGC
-      summary: Run coordinated garbage collection across images and layers
-      responses:
-        "200":
-          description: Garbage collection result
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/GCResponse"
-        default:
-          $ref: "#/components/responses/Error"
-
   /v1/images/pull:
     post:
       tags: [Images]
@@ -1262,9 +1247,6 @@ components:
           $ref: "#/components/schemas/ErrorCode"
         message:
           type: string
-        errno:
-          type: string
-          description: Optional POSIX errno name (e.g. ENOENT, EEXIST, ENOTDIR, EDQUOT, EROFS)
         conflicts:
           type: array
           items:
@@ -1323,18 +1305,6 @@ components:
           type: integer
         image_cache_idle:
           type: integer
-
-    GCResponse:
-      type: object
-      required: [deleted_images]
-      properties:
-        deleted_images:
-          type: integer
-          format: int64
-        deleted_layer_ids:
-          type: array
-          items:
-            type: string
 
     PullImageRequest:
       type: object
@@ -1504,10 +1474,6 @@ components:
     MountMode:
       type: string
       enum: [ro, rw]
-
-    MountHolderKind:
-      type: string
-      enum: [sandbox]
 
     CreateVolumeRequest:
       type: object
@@ -1781,7 +1747,6 @@ components:
         - commit_id
         - layer_id
         - mode
-        - holder_kind
         - holder_id
         - created_at
         - heartbeat_at
@@ -1799,8 +1764,6 @@ components:
           type: string
         mode:
           $ref: "#/components/schemas/MountMode"
-        holder_kind:
-          $ref: "#/components/schemas/MountHolderKind"
         holder_id:
           type: string
         created_at:

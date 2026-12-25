@@ -54,10 +54,6 @@ func NewSafeDialer(policy *CompiledPolicy, resolver HostResolver, timeout time.D
 	}
 }
 
-func (d *SafeDialer) DialHostPort(ctx context.Context, network, host string, port int) (net.Conn, netip.Addr, string, error) {
-	return d.DialProtocolHostPort(ctx, "", network, host, port)
-}
-
 func (d *SafeDialer) DialProtocolHostPort(ctx context.Context, protocol, network, host string, port int) (net.Conn, netip.Addr, string, error) {
 	if ctx == nil {
 		return nil, netip.Addr{}, "nil_context", ErrNilContext

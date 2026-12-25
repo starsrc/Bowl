@@ -102,9 +102,6 @@ func TestExampleYAMLMatchesDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load(bowl.example.yaml): %v", err)
 	}
-	if res.ConfigFileUsed != examplePath {
-		t.Fatalf("ConfigFileUsed = %q, want %q", res.ConfigFileUsed, examplePath)
-	}
 	if !reflect.DeepEqual(res.Config, Default()) {
 		t.Fatalf("bowl.example.yaml config differs from Default():\ngot:  %+v\nwant: %+v", res.Config, Default())
 	}
@@ -262,28 +259,28 @@ func TestSearchPathsAndConfigPathResolution(t *testing.T) {
 	searchPaths := []string{dir1, dir2, dir3}
 
 	res, err := Load(LoadOptions{LookupEnv: emptyLookup, SearchPaths: searchPaths})
-	if err != nil || res.Config.DataDir != "/from/dir1" || res.ConfigFileUsed != p1 {
-		t.Fatalf("search dir1: cfg=%q used=%q err=%v", res.Config.DataDir, res.ConfigFileUsed, err)
+	if err != nil || res.Config.DataDir != "/from/dir1" {
+		t.Fatalf("search dir1: cfg=%q err=%v", res.Config.DataDir, err)
 	}
 
 	_ = os.Remove(p1)
 	res, err = Load(LoadOptions{LookupEnv: emptyLookup, SearchPaths: searchPaths})
-	if err != nil || res.Config.DataDir != "/from/dir2" || res.ConfigFileUsed != p2 {
-		t.Fatalf("search dir2: cfg=%q used=%q err=%v", res.Config.DataDir, res.ConfigFileUsed, err)
+	if err != nil || res.Config.DataDir != "/from/dir2" {
+		t.Fatalf("search dir2: cfg=%q err=%v", res.Config.DataDir, err)
 	}
 
 	_ = os.Remove(p2)
 	res, err = Load(LoadOptions{LookupEnv: emptyLookup, SearchPaths: searchPaths})
-	if err != nil || res.Config.DataDir != "/from/dir3" || res.ConfigFileUsed != p3 {
-		t.Fatalf("search dir3: cfg=%q used=%q err=%v", res.Config.DataDir, res.ConfigFileUsed, err)
+	if err != nil || res.Config.DataDir != "/from/dir3" {
+		t.Fatalf("search dir3: cfg=%q err=%v", res.Config.DataDir, err)
 	}
 
 	res, err = Load(LoadOptions{
 		LookupEnv:   mapLookup(map[string]string{"BOWL_CONFIG": pEnv}),
 		SearchPaths: searchPaths,
 	})
-	if err != nil || res.Config.DataDir != "/from/env-file" || res.ConfigFileUsed != pEnv {
-		t.Fatalf("BOWL_CONFIG override: cfg=%q used=%q err=%v", res.Config.DataDir, res.ConfigFileUsed, err)
+	if err != nil || res.Config.DataDir != "/from/env-file" {
+		t.Fatalf("BOWL_CONFIG override: cfg=%q err=%v", res.Config.DataDir, err)
 	}
 
 	res, err = Load(LoadOptions{
@@ -292,8 +289,8 @@ func TestSearchPathsAndConfigPathResolution(t *testing.T) {
 		LookupEnv:     mapLookup(map[string]string{"BOWL_CONFIG": pEnv}),
 		SearchPaths:   searchPaths,
 	})
-	if err != nil || res.Config.DataDir != "/from/flag-file" || res.ConfigFileUsed != pFlag {
-		t.Fatalf("--config override: cfg=%q used=%q err=%v", res.Config.DataDir, res.ConfigFileUsed, err)
+	if err != nil || res.Config.DataDir != "/from/flag-file" {
+		t.Fatalf("--config override: cfg=%q err=%v", res.Config.DataDir, err)
 	}
 
 	res, err = Load(LoadOptions{
@@ -302,14 +299,14 @@ func TestSearchPathsAndConfigPathResolution(t *testing.T) {
 		LookupEnv:     mapLookup(map[string]string{"BOWL_CONFIG": pEnv}),
 		SearchPaths:   searchPaths,
 	})
-	if err != nil || res.Config.DataDir != DefaultDataDir || res.ConfigFileUsed != "" {
-		t.Fatalf("explicit empty --config should disable YAML loading: cfg=%q used=%q err=%v", res.Config.DataDir, res.ConfigFileUsed, err)
+	if err != nil || res.Config.DataDir != DefaultDataDir {
+		t.Fatalf("explicit empty --config should disable YAML loading: cfg=%q err=%v", res.Config.DataDir, err)
 	}
 
 	_ = os.Remove(p3)
 	res, err = Load(LoadOptions{LookupEnv: emptyLookup, SearchPaths: searchPaths})
-	if err != nil || res.ConfigFileUsed != "" || res.Config.DataDir != DefaultDataDir {
-		t.Fatalf("missing search path config should silently skip: cfg=%q used=%q err=%v", res.Config.DataDir, res.ConfigFileUsed, err)
+	if err != nil || res.Config.DataDir != DefaultDataDir {
+		t.Fatalf("missing search path config should silently skip: cfg=%q err=%v", res.Config.DataDir, err)
 	}
 
 	if _, err := Load(LoadOptions{

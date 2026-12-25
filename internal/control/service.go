@@ -47,7 +47,6 @@ type Service struct {
 	version       string
 	logger        *slog.Logger
 	httpMetrics   *httpMetrics
-	now           func() time.Time
 }
 
 func New(opts Options) (*Service, error) {
@@ -79,7 +78,6 @@ func New(opts Options) (*Service, error) {
 		version:       ver,
 		logger:        logger,
 		httpMetrics:   newHTTPMetrics(),
-		now:           time.Now,
 	}, nil
 }
 
@@ -95,10 +93,6 @@ func (s *Service) WriteMetrics(tw *obs.TextWriter) {
 		return
 	}
 	s.httpMetrics.writePrometheus(tw)
-}
-
-type activeSandboxCounter interface {
-	ActiveCount() int
 }
 
 func (s *Service) Health(ctx context.Context) (api.HealthResponse, error) {
@@ -137,25 +131,9 @@ func (s *Service) Health(ctx context.Context) (api.HealthResponse, error) {
 		}
 	}
 	if s.sandboxes != nil {
-		if ac, ok := any(s.sandboxes).(activeSandboxCounter); ok {
-			resp.ActiveSandboxes = ac.ActiveCount()
-		}
+		resp.ActiveSandboxes = s.sandboxes.ActiveCount()
 	}
 	return resp, nil
-}
-
-func (s *Service) GC(ctx context.Context) (api.GCResponse, error) {
-	if s.images == nil {
-		return api.GCResponse{}, fmt.Errorf("%w: image store is not configured", errUnsupported)
-	}
-	res, err := s.images.Prune(ctx)
-	if err != nil {
-		return api.GCResponse{}, err
-	}
-	return api.GCResponse{
-		DeletedImages:   res.DeletedImages,
-		DeletedLayerIDs: layerIDsToStrings(res.DeletedLayerIDs),
-	}, nil
 }
 
 func (s *Service) ensureNoActiveRWMount(ctx context.Context, volID volume.VolumeID, branch string) error {
@@ -169,15 +147,14 @@ func (s *Service) ensureNoActiveRWMount(ctx context.Context, volID volume.Volume
 	if err != nil {
 		return err
 	}
-	now := s.now()
+	now := time.Now()
 	for _, m := range mounts {
 		if m.Branch == branch && m.Mode == volume.MountModeRW && m.ExpiresAt.After(now) {
 			return fmt.Errorf(
-				"%w: branch %q on volume %s is mounted rw by %s %s (mount %s); use sandbox commit or destroy holder first",
+				"%w: branch %q on volume %s is mounted rw by sandbox %s (mount %s); use sandbox commit or destroy holder first",
 				volume.ErrMountActive,
 				branch,
 				volID,
-				m.HolderKind,
 				m.HolderID,
 				m.ID,
 			)
@@ -503,7 +480,6 @@ func mountToAPI(m volume.Mount) api.MountInfo {
 		CommitID:    string(m.CommitID),
 		LayerID:     string(m.LayerID),
 		Mode:        string(m.Mode),
-		HolderKind:  string(m.HolderKind),
 		HolderID:    m.HolderID,
 		CreatedAt:   m.CreatedAt,
 		HeartbeatAt: m.HeartbeatAt,

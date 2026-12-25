@@ -350,11 +350,7 @@ func TestPostgresMetadataPersistenceReconciliationAndMintIngressToken(t *testing
 		t.Fatalf("Create duplicate stopped ID = %v, want ErrAlreadyExists", err)
 	}
 
-	runningLegacy, err := mgr1.List(ctx)
-	if err != nil || len(runningLegacy) != 1 || runningLegacy[0].ID != sb2.ID {
-		t.Fatalf("List = (%+v, %v), want [sb-pg-2]", runningLegacy, err)
-	}
-	runningOnly, err := mgr1.ListSandboxes(ctx, ListOptions{IncludeStopped: false})
+	runningOnly, err := mgr1.ListSandboxes(ctx, ListOptions{})
 	if err != nil || len(runningOnly) != 1 || runningOnly[0].ID != sb2.ID {
 		t.Fatalf("ListSandboxes(false) = (%+v, %v), want [sb-pg-2]", runningOnly, err)
 	}

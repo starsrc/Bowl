@@ -151,12 +151,11 @@ SELECT id, status, volume_id, branch, base_commit_id, base_layer_id,
     exposed_ports, ingress_public, ingress_max_conns, ingress_max_bytes_per_sec,
     work_dir, vhost_socket, created_at_ns, stopped_at_ns
 FROM sandbox.sandboxes
-WHERE ($1::boolean OR status = 'running')
 ORDER BY created_at_ns DESC, id ASC
 `
 
-func (q *Queries) ListSandboxes(ctx context.Context, includeStopped bool) ([]SandboxSandbox, error) {
-	rows, err := q.db.Query(ctx, listSandboxes, includeStopped)
+func (q *Queries) ListSandboxes(ctx context.Context) ([]SandboxSandbox, error) {
+	rows, err := q.db.Query(ctx, listSandboxes)
 	if err != nil {
 		return nil, err
 	}

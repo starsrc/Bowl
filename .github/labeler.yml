@@ -10,7 +10,6 @@ area/volume:
           - internal/volume/**
           - internal/layer/**
           - internal/objectstore/**
-          - internal/mount/**
 
 area/image:
   - changed-files:

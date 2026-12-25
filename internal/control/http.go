@@ -23,7 +23,6 @@ func NewHTTPHandler(svc *Service) http.Handler {
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("GET /v1/health", h.handleHealth)
-	mux.HandleFunc("POST /v1/gc", h.handleGC)
 
 	mux.HandleFunc("POST /v1/images/pull", h.handlePullImage)
 	mux.HandleFunc("GET /v1/images", h.handleListImages)

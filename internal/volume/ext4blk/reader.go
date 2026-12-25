@@ -40,15 +40,11 @@ type ParsedInode struct {
 	Leaves        []ext4meta.ExtentLeaf
 	Entries       []ParsedDirEntry
 	Paths         []string
-	HasExtents    bool
-	Blocks512     uint64
-	RawBlock      [60]byte
 }
 
 type ParsedFS struct {
 	reader    io.ReaderAt
 	blockSize uint64
-	sb        ext4meta.Superblock
 	ByExt4Ino map[uint32]*ParsedInode
 	ByPath    map[string]*ParsedInode
 	Root      *ParsedInode
@@ -74,7 +70,6 @@ func ReadFS(r io.ReaderAt) (*ParsedFS, error) {
 	parsed := &ParsedFS{
 		reader:    r,
 		blockSize: er.blockSize,
-		sb:        er.sb,
 		ByExt4Ino: make(map[uint32]*ParsedInode),
 		ByPath:    make(map[string]*ParsedInode),
 	}
@@ -317,20 +312,17 @@ func (er *ext4Reader) readInode(ext4Ino uint32) (*ParsedInode, error) {
 	}
 
 	ino := &ParsedInode{
-		Ext4Ino:    ext4Ino,
-		Kind:       kind,
-		Mode:       uint32(raw.Mode & ext4meta.ModePermMask),
-		UID:        raw.UID,
-		GID:        raw.GID,
-		Nlink:      uint32(raw.LinksCount),
-		Size:       int64(raw.Size),
-		Atime:      raw.Atime,
-		Mtime:      raw.Mtime,
-		Ctime:      raw.Ctime,
-		Xattrs:     xattrs,
-		HasExtents: (raw.Flags & ext4meta.InodeFlagExtents) != 0,
-		Blocks512:  raw.Blocks512,
-		RawBlock:   raw.Block,
+		Ext4Ino: ext4Ino,
+		Kind:    kind,
+		Mode:    uint32(raw.Mode & ext4meta.ModePermMask),
+		UID:     raw.UID,
+		GID:     raw.GID,
+		Nlink:   uint32(raw.LinksCount),
+		Size:    int64(raw.Size),
+		Atime:   raw.Atime,
+		Mtime:   raw.Mtime,
+		Ctime:   raw.Ctime,
+		Xattrs:  xattrs,
 	}
 
 	switch kind {

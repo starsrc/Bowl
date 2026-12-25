@@ -20,7 +20,6 @@ type AttachOptions struct {
 }
 
 type Attachment struct {
-	SandboxID     string
 	PolicyID      PolicyID
 	ProxyAddr     string
 	ProxyURL      string
@@ -46,14 +45,28 @@ type ManagerOptions struct {
 }
 
 type Manager interface {
-	Store
+	CreatePolicy(ctx context.Context, opts CreatePolicyOptions) (Policy, error)
+	GetPolicy(ctx context.Context, id PolicyID) (Policy, error)
+	ListPolicies(ctx context.Context) ([]Policy, error)
+	UpdatePolicy(ctx context.Context, id PolicyID, opts UpdatePolicyOptions) (Policy, error)
+	DeletePolicy(ctx context.Context, id PolicyID) error
+	BindSecret(ctx context.Context, policyID PolicyID, secretID SecretID) error
+	UnbindSecret(ctx context.Context, policyID PolicyID, secretID SecretID) error
+
+	CreateSecret(ctx context.Context, opts CreateSecretOptions) (Secret, error)
+	GetSecret(ctx context.Context, id SecretID) (Secret, error)
+	ListSecrets(ctx context.Context) ([]Secret, error)
+	UpdateSecret(ctx context.Context, id SecretID, opts UpdateSecretOptions) (Secret, error)
+	DeleteSecret(ctx context.Context, id SecretID) error
+
+	ListAuditEvents(ctx context.Context, filter AuditFilter) ([]AuditEvent, error)
+	Close() error
+
 	Attach(ctx context.Context, opts AttachOptions) (Attachment, error)
 	Detach(ctx context.Context, sandboxID string) error
-	GetAttachment(sandboxID string) (Attachment, bool)
 }
 
 type attachedSandbox struct {
-	attachment    Attachment
 	proxy         *sandboxProxy
 	policyID      PolicyID
 	inlineSecrets []runtimeSecret
@@ -215,7 +228,6 @@ func (m *manager) Attach(ctx context.Context, opts AttachOptions) (Attachment, e
 
 	proxyURL := proxy.URL()
 	att := Attachment{
-		SandboxID:     opts.SandboxID,
 		PolicyID:      pol.ID,
 		ProxyAddr:     proxy.Addr(),
 		ProxyURL:      proxyURL,
@@ -244,7 +256,6 @@ func (m *manager) Attach(ctx context.Context, opts AttachOptions) (Attachment, e
 		return Attachment{}, ErrClosed
 	}
 	m.attached[opts.SandboxID] = &attachedSandbox{
-		attachment:    att,
 		proxy:         proxy,
 		policyID:      opts.PolicyID,
 		inlineSecrets: inlineSecrets,
@@ -277,16 +288,6 @@ func (m *manager) Detach(ctx context.Context, sandboxID string) error {
 		return proxyErr
 	}
 	return isoErr
-}
-
-func (m *manager) GetAttachment(sandboxID string) (Attachment, bool) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	entry, ok := m.attached[sandboxID]
-	if !ok || entry == nil {
-		return Attachment{}, false
-	}
-	return cloneAttachment(entry.attachment), true
 }
 
 func (m *manager) Close() error {
@@ -360,7 +361,6 @@ func (m *manager) resolveAttachPolicy(ctx context.Context, opts AttachOptions) (
 		}
 		inlineSecrets = append(inlineSecrets, runtimeSecret{
 			ID:           id,
-			Name:         s.Name,
 			Placeholder:  s.Placeholder,
 			Value:        s.Value,
 			AllowedHosts: hosts,

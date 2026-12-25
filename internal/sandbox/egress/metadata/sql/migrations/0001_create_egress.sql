@@ -26,8 +26,6 @@ CREATE TABLE IF NOT EXISTS egress.secrets (
     updated_at_ns     BIGINT NOT NULL
 );
 
-CREATE INDEX IF NOT EXISTS idx_secrets_name ON egress.secrets (name);
-
 CREATE TABLE IF NOT EXISTS egress.policy_secrets (
     policy_id         TEXT NOT NULL REFERENCES egress.policies(id) ON DELETE CASCADE,
     secret_id         TEXT NOT NULL REFERENCES egress.secrets(id) ON DELETE CASCADE,
@@ -59,4 +57,3 @@ CREATE TABLE IF NOT EXISTS egress.audit_events (
 );
 
 CREATE INDEX IF NOT EXISTS idx_audit_events_sandbox_id ON egress.audit_events (sandbox_id, id DESC);
-CREATE INDEX IF NOT EXISTS idx_audit_events_created_at ON egress.audit_events (created_at_ns DESC);

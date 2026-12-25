@@ -16,6 +16,59 @@ import (
 	"unsafe"
 )
 
+var (
+	errTestReadOnly   = errors.New("vhostblk: backend is read-only")
+	errTestOutOfRange = errors.New("vhostblk: offset out of range")
+)
+
+func (r VhostUserMemoryRegion) MarshalBinary() []byte {
+	buf := make([]byte, VhostUserMemoryRegionSize)
+	binary.LittleEndian.PutUint64(buf[0:8], r.GuestPhysAddr)
+	binary.LittleEndian.PutUint64(buf[8:16], r.MemorySize)
+	binary.LittleEndian.PutUint64(buf[16:24], r.UserspaceAddr)
+	binary.LittleEndian.PutUint64(buf[24:32], r.MmapOffset)
+	return buf
+}
+
+func (a VhostUserVringAddr) MarshalBinary() []byte {
+	buf := make([]byte, VhostUserVringAddrSize)
+	binary.LittleEndian.PutUint32(buf[0:4], a.Index)
+	binary.LittleEndian.PutUint32(buf[4:8], a.Flags)
+	binary.LittleEndian.PutUint64(buf[8:16], a.DescUserAddr)
+	binary.LittleEndian.PutUint64(buf[16:24], a.UsedUserAddr)
+	binary.LittleEndian.PutUint64(buf[24:32], a.AvailUserAddr)
+	binary.LittleEndian.PutUint64(buf[32:40], a.LogGuestAddr)
+	return buf
+}
+
+func DecodeVirtioBlkConfig(b []byte) (VirtioBlkConfig, error) {
+	if len(b) < VirtioBlkConfigSize {
+		return VirtioBlkConfig{}, fmt.Errorf("%w: short virtio_blk_config", ErrProtocol)
+	}
+	return VirtioBlkConfig{
+		Capacity:               binary.LittleEndian.Uint64(b[0:8]),
+		SizeMax:                binary.LittleEndian.Uint32(b[8:12]),
+		SegMax:                 binary.LittleEndian.Uint32(b[12:16]),
+		Cylinders:              binary.LittleEndian.Uint16(b[16:18]),
+		Heads:                  b[18],
+		Sectors:                b[19],
+		BlkSize:                binary.LittleEndian.Uint32(b[20:24]),
+		PhysicalBlockExp:       b[24],
+		AlignmentOffset:        b[25],
+		MinIOSize:              binary.LittleEndian.Uint16(b[26:28]),
+		OptIOSize:              binary.LittleEndian.Uint32(b[28:32]),
+		Writeback:              b[32],
+		Unused0:                b[33],
+		NumQueues:              binary.LittleEndian.Uint16(b[34:36]),
+		MaxDiscardSectors:      binary.LittleEndian.Uint32(b[36:40]),
+		MaxDiscardSeg:          binary.LittleEndian.Uint32(b[40:44]),
+		DiscardSectorAlignment: binary.LittleEndian.Uint32(b[44:48]),
+		MaxWriteZeroesSectors:  binary.LittleEndian.Uint32(b[48:52]),
+		MaxWriteZeroesSeg:      binary.LittleEndian.Uint32(b[52:56]),
+		WriteZeroesMayUnmap:    b[56],
+	}, nil
+}
+
 type discardRecord struct {
 	off    int64
 	length int64
@@ -47,7 +100,7 @@ func (b *memBlockBackend) ReadAt(p []byte, off int64) (int, error) {
 	b.mu.RLock()
 	defer b.mu.RUnlock()
 	if off < 0 || off+int64(len(p)) > int64(len(b.data)) {
-		return 0, ErrOutOfRange
+		return 0, errTestOutOfRange
 	}
 	copy(p, b.data[off:off+int64(len(p))])
 	return len(p), nil
@@ -58,10 +111,10 @@ func (b *memBlockBackend) WriteAt(p []byte, off int64) (int, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.readOnly {
-		return 0, ErrReadOnly
+		return 0, errTestReadOnly
 	}
 	if off < 0 || off+int64(len(p)) > int64(len(b.data)) {
-		return 0, ErrOutOfRange
+		return 0, errTestOutOfRange
 	}
 	copy(b.data[off:off+int64(len(p))], p)
 	return len(p), nil
@@ -76,10 +129,10 @@ func (b *memBlockBackend) Discard(off, length int64) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.readOnly {
-		return ErrReadOnly
+		return errTestReadOnly
 	}
 	if off < 0 || length < 0 || off+length > int64(len(b.data)) {
-		return ErrOutOfRange
+		return errTestOutOfRange
 	}
 	clear(b.data[off : off+length])
 	b.discards = append(b.discards, discardRecord{off: off, length: length})

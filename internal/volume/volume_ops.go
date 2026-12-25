@@ -96,16 +96,16 @@ func (s *pgStore) CreateVolume(ctx context.Context, opts CreateVolumeOptions) (V
 		return Volume{}, Commit{}, mapLayerErr(err)
 	}
 	if _, err := s.layers.Seal(ctx, layerMeta.ID); err != nil {
-		s.cleanupLayerNowOrReclaim(layerMeta.ID)
+		s.reclaimLayerBestEffort(layerMeta.ID)
 		return Volume{}, Commit{}, mapLayerErr(err)
 	}
 
-	if _, err := s.BuildLayerCache(ctx, LayerCacheBuildRequest{
+	if _, _, err := s.buildLayerCache(ctx, layerCacheBuildRequest{
 		LayerID:       layerMeta.ID,
 		ParentLayerID: parentLayerID,
 		DiskSizeBytes: quota.MaxBytes,
 	}); err != nil {
-		s.cleanupLayerNowOrReclaim(layerMeta.ID)
+		s.reclaimLayerBestEffort(layerMeta.ID)
 		return Volume{}, Commit{}, mapLayerErr(err)
 	}
 
@@ -160,7 +160,7 @@ func (s *pgStore) CreateVolume(ctx context.Context, opts CreateVolumeOptions) (V
 		return err
 	})
 	if err != nil {
-		s.cleanupLayerNowOrReclaim(layerMeta.ID)
+		s.reclaimLayerBestEffort(layerMeta.ID)
 		return Volume{}, Commit{}, err
 	}
 

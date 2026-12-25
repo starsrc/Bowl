@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"math"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -195,39 +194,8 @@ func (d *deltaStore) ensureFile() error {
 	return nil
 }
 
-func (d *deltaStore) writeBlock(lba uint64, data []byte) error {
-	if err := d.ensureFile(); err != nil {
-		return err
-	}
-	slot, ok := d.slots[lba]
-	if !ok || slot < 0 {
-		slot = d.nextSlot
-		d.nextSlot++
-		d.slots[lba] = slot
-	}
-	return writeDeltaRange(d.file, data, slot*d.blockSize, d.directIO)
-}
-
 func (d *deltaStore) discardBlock(lba uint64) {
 	d.slots[lba] = -1
-}
-
-func (d *deltaStore) readBlock(lba uint64, dst []byte) (found bool, err error) {
-	slot, ok := d.slots[lba]
-	if !ok {
-		return false, nil
-	}
-	if slot < 0 {
-		clear(dst)
-		return true, nil
-	}
-	if d.file == nil {
-		return false, fmt.Errorf("%w: delta store missing backing file", ErrInvalidFormat)
-	}
-	if err := readDeltaRange(d.file, dst, slot*d.blockSize, d.directIO); err != nil {
-		return false, err
-	}
-	return true, nil
 }
 
 func (d *deltaStore) hasBlock(lba uint64) bool {
@@ -381,10 +349,6 @@ func mergeDeltaStore(dst, src *deltaStore, overwrite bool) error {
 	return nil
 }
 
-func mergeDeltaFallback(receiver, src *deltaStore) error {
-	return mergeDeltaStore(receiver, src, false)
-}
-
 type CoWDeviceOptions struct {
 	DirectIO           bool
 	Logger             *slog.Logger
@@ -495,10 +459,6 @@ func (sr stripeRange) unlock(d *CoWDevice) {
 	for i := sr.a1; i >= sr.a0; i-- {
 		d.stripes[i].Unlock()
 	}
-}
-
-func NewCoWDevice(base *SharedImage, workDir, id string, readOnly bool) (*CoWDevice, error) {
-	return NewCoWDeviceWithOptions(base, workDir, id, readOnly, CoWDeviceOptions{})
 }
 
 func NewCoWDeviceWithOptions(base *SharedImage, workDir, id string, readOnly bool, opts CoWDeviceOptions) (*CoWDevice, error) {
@@ -1290,7 +1250,7 @@ func (d *CoWDevice) AbortSnapshot(snap *FrozenSnapshot) error {
 		receiver = d.active
 	}
 
-	if err := mergeDeltaFallback(receiver, snap.target); err != nil {
+	if err := mergeDeltaStore(receiver, snap.target, false); err != nil {
 		return err
 	}
 
@@ -1335,14 +1295,6 @@ func (d *CoWDevice) Close() error {
 	return firstErr
 }
 
-func (s *FrozenSnapshot) Size() int64 {
-	return s.dev.diskSize
-}
-
-func (s *FrozenSnapshot) BlockSize() uint32 {
-	return uint32(s.dev.blockSize)
-}
-
 func (s *FrozenSnapshot) ReadAt(p []byte, off int64) (int, error) {
 	if s == nil || s.dev == nil || s.target == nil {
 		return 0, ErrInvalidInput
@@ -1366,29 +1318,6 @@ func (s *FrozenSnapshot) ReadAt(p []byte, off int64) (int, error) {
 	defer sr.runlock(s.dev)
 
 	return s.dev.readRangeStriped(p, off, false, s.target)
-}
-
-func (s *FrozenSnapshot) IsBlockDirty(lba uint64) bool {
-	if s == nil || s.dev == nil || s.target == nil {
-		return false
-	}
-	s.dev.lifecycleMu.RLock()
-	defer s.dev.lifecycleMu.RUnlock()
-	s.dev.mu.RLock()
-	defer s.dev.mu.RUnlock()
-	if s.dev.closed {
-		return false
-	}
-	idx := s.dev.findFrozenIdxLocked(s.target)
-	if idx < 0 {
-		return false
-	}
-	for i := idx; i >= 0; i-- {
-		if s.dev.frozen[i].hasBlock(lba) {
-			return true
-		}
-	}
-	return false
 }
 
 func (s *FrozenSnapshot) IsRangeDirty(startLBA uint64, count uint64) bool {
@@ -1520,8 +1449,4 @@ func (s *FrozenSnapshot) AppendDirtyRuns(dst []LBARun, startLBA, count uint64) [
 		dst = append(dst, cur)
 	}
 	return dst
-}
-
-func (d *CoWDevice) WorkDir() string {
-	return filepath.Clean(d.workDir)
 }

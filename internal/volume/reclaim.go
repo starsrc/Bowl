@@ -38,7 +38,7 @@ func (s *pgStore) reclaimLayersBestEffort(ctx context.Context, layerIDs []layer.
 		if id == "" {
 			continue
 		}
-		if err := s.ReclaimLayer(opCtx, id); err != nil {
+		if err := s.reclaimLayer(opCtx, id); err != nil {
 			s.logger.Warn("volume.reclaim_layer_failed",
 				"layer_id", string(id),
 				"error", err,
@@ -53,7 +53,7 @@ func (s *pgStore) reclaimLayerBestEffort(layerID layer.LayerID) {
 	}
 	cleanupCtx, cancel := context.WithTimeout(context.Background(), reclaimCleanupTimeout)
 	defer cancel()
-	if err := s.ReclaimLayer(cleanupCtx, layerID); err != nil {
+	if err := s.reclaimLayer(cleanupCtx, layerID); err != nil {
 		s.logger.Warn("volume.reclaim_layer_failed",
 			"layer_id", string(layerID),
 			"error", err,
@@ -61,7 +61,7 @@ func (s *pgStore) reclaimLayerBestEffort(layerID layer.LayerID) {
 	}
 }
 
-func (s *pgStore) ReclaimLayer(ctx context.Context, layerID layer.LayerID) error {
+func (s *pgStore) reclaimLayer(ctx context.Context, layerID layer.LayerID) error {
 	if ctx == nil {
 		return ErrNilContext
 	}

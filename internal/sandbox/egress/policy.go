@@ -25,7 +25,6 @@ var extraBlockedPrefixes = []netip.Prefix{
 }
 
 type CompiledPolicy struct {
-	id             PolicyID
 	defaultAction  Action
 	allowDomains   []string
 	denyDomains    []string
@@ -78,7 +77,6 @@ func CompilePolicy(p Policy) (*CompiledPolicy, error) {
 	}
 
 	return &CompiledPolicy{
-		id:             p.ID,
 		defaultAction:  defaultAction,
 		allowDomains:   allowDomains,
 		denyDomains:    denyDomains,
@@ -102,37 +100,6 @@ func (c *CompiledPolicy) isPortAllowed(protocol string, port int) bool {
 	default:
 		return port == 80 || port == 443
 	}
-}
-
-func (c *CompiledPolicy) EvaluateHostPort(host string, port int) (Action, string) {
-	return c.EvaluateProtocolHostPort("", host, port)
-}
-
-func (c *CompiledPolicy) EvaluateProtocolHostPort(protocol, host string, port int) (Action, string) {
-	if port < 1 || port > 65535 {
-		return ActionDeny, "invalid_port"
-	}
-	if !c.isPortAllowed(protocol, port) {
-		return ActionDeny, "port_denied"
-	}
-
-	norm := NormalizeHost(host)
-	if norm == "" {
-		return ActionDeny, "invalid_host"
-	}
-	if addr, err := netip.ParseAddr(norm); err == nil {
-		return c.EvaluateIP(addr)
-	}
-	if matchAnyPattern(c.denyDomains, norm) {
-		return ActionDeny, "domain_denied"
-	}
-	if matchAnyPattern(c.allowDomains, norm) {
-		return ActionAllow, "domain_allowed"
-	}
-	if c.defaultAction == ActionAllow {
-		return ActionAllow, "default_allow"
-	}
-	return ActionDeny, "default_deny"
 }
 
 func (c *CompiledPolicy) EvaluateIP(addr netip.Addr) (Action, string) {

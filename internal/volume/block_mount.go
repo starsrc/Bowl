@@ -16,7 +16,7 @@ import (
 	"github.com/starsrc/bowl/internal/volume/metadata/sqlcgen"
 )
 
-var _ ext4blk.UpperWriter = (*Upper)(nil)
+var _ ext4blk.UpperWriter = (*upper)(nil)
 
 const (
 	blockCleanupTimeout  = 10 * time.Second
@@ -46,7 +46,7 @@ func (s *pgStore) OpenBlockMount(ctx context.Context, opts AcquireMountOptions) 
 		return nil, fmt.Errorf("%w: BlockDataDir must be configured for OpenBlockMount", ErrInvalidInput)
 	}
 
-	mount, err := s.AcquireMount(ctx, opts)
+	mount, err := s.acquireMount(ctx, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -71,7 +71,7 @@ func (s *pgStore) OpenBlockMount(ctx context.Context, opts AcquireMountOptions) 
 			_ = sharedImg.Release()
 		}
 		cleanCtx, cancel := context.WithTimeout(context.Background(), blockCleanupTimeout)
-		_ = s.ReleaseMount(cleanCtx, mount.ID)
+		_ = s.releaseMount(cleanCtx, mount.ID)
 		cancel()
 	}()
 
@@ -172,7 +172,7 @@ func (b *BlockMount) Heartbeat(ctx context.Context, ttl time.Duration) (Mount, e
 	if closed {
 		return Mount{}, ErrNotFound
 	}
-	m, err := b.store.HeartbeatMount(ctx, mountID, ttl)
+	m, err := b.store.heartbeatMount(ctx, mountID, ttl)
 	if err != nil {
 		return Mount{}, err
 	}
@@ -379,7 +379,7 @@ func (b *BlockMount) Close(ctx context.Context) error {
 	}
 
 	recordErr(b.sharedImg.Release())
-	recordErr(b.store.ReleaseMount(opCtx, mountID))
+	recordErr(b.store.releaseMount(opCtx, mountID))
 	return firstErr
 }
 

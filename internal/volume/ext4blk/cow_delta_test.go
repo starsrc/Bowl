@@ -181,6 +181,10 @@ func TestOpenFileRange(t *testing.T) {
 	})
 }
 
+func NewCoWDevice(base *SharedImage, workDir, id string, readOnly bool) (*CoWDevice, error) {
+	return NewCoWDeviceWithOptions(base, workDir, id, readOnly, CoWDeviceOptions{})
+}
+
 func TestFrozenSnapshotDirty(t *testing.T) {
 	ic, img := makeInternalBaseImage(t)
 	defer ic.Close()
@@ -223,9 +227,6 @@ func TestFrozenSnapshotDirty(t *testing.T) {
 
 	writeBlk(13, 0x99)
 
-	if !snap1.IsBlockDirty(10) || !snap1.IsBlockDirty(20) || snap1.IsBlockDirty(12) || snap1.IsBlockDirty(13) {
-		t.Fatalf("snap1 IsBlockDirty mismatch")
-	}
 	if !snap1.IsRangeDirty(15, 10) || snap1.IsRangeDirty(12, 8) {
 		t.Fatalf("snap1 IsRangeDirty mismatch")
 	}
@@ -238,14 +239,6 @@ func TestFrozenSnapshotDirty(t *testing.T) {
 		t.Fatalf("snap1 AppendDirtyRuns(0, 50) = %+v, want %+v", got1, want1)
 	}
 
-	for _, dirtyLBA := range []uint64{10, 11, 12, 14, 15, 20, 1000, 2500} {
-		if !snap2.IsBlockDirty(dirtyLBA) {
-			t.Fatalf("snap2 expected IsBlockDirty(%d)=true", dirtyLBA)
-		}
-	}
-	if snap2.IsBlockDirty(13) || snap2.IsBlockDirty(999) {
-		t.Fatalf("snap2 reported clean/active LBA as dirty")
-	}
 	if !snap2.IsRangeDirty(10, 1) || !snap2.IsRangeDirty(18, 5) || snap2.IsRangeDirty(13, 1) || snap2.IsRangeDirty(500, 400) {
 		t.Fatalf("snap2 IsRangeDirty mismatch")
 	}
@@ -275,9 +268,6 @@ func TestFrozenSnapshotDirty(t *testing.T) {
 
 	if err := dev.CommitSnapshot(snap2); err != nil {
 		t.Fatalf("CommitSnapshot: %v", err)
-	}
-	if snap1.IsBlockDirty(10) || snap2.IsBlockDirty(10) {
-		t.Fatalf("expected committed snapshots to report IsBlockDirty=false")
 	}
 	if snap2.IsRangeDirty(0, 3000) {
 		t.Fatalf("expected committed snapshot to report IsRangeDirty=false")

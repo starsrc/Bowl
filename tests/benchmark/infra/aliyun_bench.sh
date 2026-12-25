@@ -487,9 +487,6 @@ cmd_sync() {
   rsync -avz --delete \
     -e "ssh $(ssh_opts)" \
     --exclude '.git/' \
-    --exclude 'docs/node_modules/' \
-    --exclude 'docs/build/' \
-    --exclude 'docs/.docusaurus/' \
     --exclude '.idea/' \
     --exclude '.worktrees/' \
     --exclude 'tests/benchmark/runs/' \

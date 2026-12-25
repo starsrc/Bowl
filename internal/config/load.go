@@ -26,9 +26,8 @@ type LoadOptions struct {
 }
 
 type LoadResult struct {
-	Config         Config
-	YAMLConfig     Config
-	ConfigFileUsed string
+	Config     Config
+	YAMLConfig Config
 }
 
 type valueKind uint8
@@ -243,10 +242,7 @@ func Load(opts LoadOptions) (LoadResult, error) {
 	v := viper.New()
 	v.SetConfigType(DefaultConfigType)
 
-	var (
-		yamlCfg        Config
-		configFileUsed string
-	)
+	var yamlCfg Config
 
 	shouldRead, required := configureFileSource(v, opts, lookup)
 	if shouldRead {
@@ -256,9 +252,8 @@ func Load(opts LoadOptions) (LoadResult, error) {
 				return LoadResult{}, fmt.Errorf("config: read config file: %w", err)
 			}
 		} else {
-			configFileUsed = v.ConfigFileUsed()
 			if err := v.UnmarshalExact(&yamlCfg); err != nil {
-				return LoadResult{}, fmt.Errorf("config: decode yaml %s: %w", configFileUsed, err)
+				return LoadResult{}, fmt.Errorf("config: decode yaml %s: %w", v.ConfigFileUsed(), err)
 			}
 			yamlCfg.trimStrings()
 		}
@@ -292,9 +287,8 @@ func Load(opts LoadOptions) (LoadResult, error) {
 	cfg.Normalize()
 
 	return LoadResult{
-		Config:         cfg,
-		YAMLConfig:     yamlCfg,
-		ConfigFileUsed: configFileUsed,
+		Config:     cfg,
+		YAMLConfig: yamlCfg,
 	}, nil
 }
 

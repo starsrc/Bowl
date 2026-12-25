@@ -26,11 +26,6 @@ type Extent struct {
 	Length int64
 }
 
-type ObjectMeta struct {
-	Key  ObjectKey
-	Size int64
-}
-
 type ReadRequest struct {
 	Key    ObjectKey
 	Offset int64
@@ -68,7 +63,6 @@ func (o Options) Normalize() (Options, error) {
 
 type Store interface {
 	Put(ctx context.Context, payload io.Reader) ([]Extent, error)
-	Stat(ctx context.Context, key ObjectKey) (ObjectMeta, error)
 	ReadAt(ctx context.Context, key ObjectKey, dst []byte, off int64) (int, error)
 	ReadBatch(ctx context.Context, reqs []ReadRequest) ([]ReadResult, error)
 	Delete(ctx context.Context, key ObjectKey) error
@@ -118,37 +112,6 @@ func (s *localStore) objectPath(key ObjectKey) (string, error) {
 		return "", err
 	}
 	return filepath.Join(s.opts.DataDir, rel), nil
-}
-
-func (s *localStore) Stat(ctx context.Context, key ObjectKey) (ObjectMeta, error) {
-	if ctx == nil {
-		return ObjectMeta{}, ErrNilContext
-	}
-	if err := ValidateKey(key); err != nil {
-		return ObjectMeta{}, err
-	}
-	if err := ctx.Err(); err != nil {
-		return ObjectMeta{}, err
-	}
-
-	path, err := s.objectPath(key)
-	if err != nil {
-		return ObjectMeta{}, err
-	}
-	fi, err := os.Stat(path)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return ObjectMeta{}, ErrNotFound
-		}
-		return ObjectMeta{}, err
-	}
-	if !fi.Mode().IsRegular() {
-		return ObjectMeta{}, fmt.Errorf("%w: object %s is not a regular file", ErrIntegrityMismatch, key)
-	}
-	return ObjectMeta{
-		Key:  key,
-		Size: fi.Size(),
-	}, nil
 }
 
 func (s *localStore) ReadAt(ctx context.Context, key ObjectKey, dst []byte, off int64) (int, error) {

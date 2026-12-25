@@ -63,6 +63,56 @@ func setupLCTestEnv(t *testing.T) *lcTestEnv {
 	}
 }
 
+func manifestByPath(m *ext4meta.BaseManifest) map[string]*ext4meta.ManifestEntry {
+	out := map[string]*ext4meta.ManifestEntry{}
+	if m == nil || len(m.Entries) == 0 {
+		return out
+	}
+	byLayer := make(map[layer.Ino]*ext4meta.ManifestEntry, len(m.Entries))
+	for i := range m.Entries {
+		byLayer[m.Entries[i].LayerIno] = &m.Entries[i]
+	}
+	root := byLayer[layer.RootIno]
+	if root == nil {
+		return out
+	}
+	out["/"] = root
+	visited := map[layer.Ino]bool{layer.RootIno: true}
+	type item struct {
+		entry *ext4meta.ManifestEntry
+		path  string
+	}
+	queue := []item{{entry: root, path: "/"}}
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		for _, de := range cur.entry.Entries {
+			child := byLayer[de.Ino]
+			if child == nil {
+				continue
+			}
+			childPath := "/" + de.Name
+			if cur.path != "/" {
+				childPath = cur.path + "/" + de.Name
+			}
+			out[childPath] = child
+			if child.Attr.Kind == layer.KindDir && !visited[child.LayerIno] {
+				visited[child.LayerIno] = true
+				queue = append(queue, item{entry: child, path: childPath})
+			}
+		}
+	}
+	return out
+}
+
+func loadRawTreeForTest(ctx context.Context, s *pgStore, layerID layer.LayerID) ([]layer.ExportedInode, error) {
+	entry, err := s.getLayerCache(ctx, layerID)
+	if err != nil {
+		return nil, err
+	}
+	return s.readRawTreeFromExtents(ctx, entry.RawMetaExtents)
+}
+
 func lcCreateBaseLayer(t *testing.T, env *lcTestEnv) layer.LayerID {
 	t.Helper()
 	ctx := context.Background()
@@ -78,8 +128,8 @@ func lcCreateBaseLayer(t *testing.T, env *lcTestEnv) layer.LayerID {
 	if err != nil {
 		t.Fatalf("CreateFile config.txt: %v", err)
 	}
-	if _, err := env.layers.WriteAt(ctx, lm.ID, f1.Ino, []byte("hello-bowl-config"), 0); err != nil {
-		t.Fatalf("WriteAt config.txt: %v", err)
+	if _, err := env.layers.WriteFile(ctx, lm.ID, f1.Ino, bytes.NewReader([]byte("hello-bowl-config"))); err != nil {
+		t.Fatalf("WriteFile config.txt: %v", err)
 	}
 	if err := env.layers.SetXattr(ctx, lm.ID, f1.Ino, "user.role", []byte("cfg")); err != nil {
 		t.Fatalf("SetXattr config.txt: %v", err)
@@ -112,13 +162,13 @@ func TestLayerCacheBuildFullHitAndLoad(t *testing.T) {
 	env := setupLCTestEnv(t)
 	ctx := context.Background()
 
-	if _, _, err := env.store.buildLayerCache(nil, LayerCacheBuildRequest{LayerID: "l1"}); !errors.Is(err, ErrNilContext) {
+	if _, _, err := env.store.buildLayerCache(nil, layerCacheBuildRequest{LayerID: "l1"}); !errors.Is(err, ErrNilContext) {
 		t.Fatalf("buildLayerCache(nil ctx) = %v, want ErrNilContext", err)
 	}
-	if _, _, err := env.store.buildLayerCache(ctx, LayerCacheBuildRequest{LayerID: ""}); !errors.Is(err, ErrInvalidInput) {
+	if _, _, err := env.store.buildLayerCache(ctx, layerCacheBuildRequest{LayerID: ""}); !errors.Is(err, ErrInvalidInput) {
 		t.Fatalf("buildLayerCache(empty layer) = %v, want ErrInvalidInput", err)
 	}
-	if _, _, err := env.store.buildLayerCache(ctx, LayerCacheBuildRequest{LayerID: "missing-layer"}); !errors.Is(err, layer.ErrNotFound) {
+	if _, _, err := env.store.buildLayerCache(ctx, layerCacheBuildRequest{LayerID: "missing-layer"}); !errors.Is(err, layer.ErrNotFound) {
 		t.Fatalf("buildLayerCache(missing) = %v, want layer.ErrNotFound", err)
 	}
 
@@ -126,17 +176,17 @@ func TestLayerCacheBuildFullHitAndLoad(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Create unsealed: %v", err)
 	}
-	if _, _, err := env.store.buildLayerCache(ctx, LayerCacheBuildRequest{LayerID: unsealed.ID}); !errors.Is(err, layer.ErrNotSealed) {
+	if _, _, err := env.store.buildLayerCache(ctx, layerCacheBuildRequest{LayerID: unsealed.ID}); !errors.Is(err, layer.ErrNotSealed) {
 		t.Fatalf("buildLayerCache(unsealed) = %v, want layer.ErrNotSealed", err)
 	}
 
 	baseID := lcCreateBaseLayer(t, env)
-	entry, stats, err := env.store.buildLayerCache(ctx, LayerCacheBuildRequest{LayerID: baseID})
+	entry, mode, err := env.store.buildLayerCache(ctx, layerCacheBuildRequest{LayerID: baseID})
 	if err != nil {
 		t.Fatalf("buildLayerCache(base): %v", err)
 	}
-	if stats.Mode != LayerCacheBuildModeFull {
-		t.Fatalf("stats.Mode = %q, want %q", stats.Mode, LayerCacheBuildModeFull)
+	if mode != layerCacheBuildModeFull {
+		t.Fatalf("mode = %q, want %q", mode, layerCacheBuildModeFull)
 	}
 	if entry.LayerID != baseID || entry.Ext4DiskSizeBytes != 128<<20 || entry.InodeCount == 0 {
 		t.Fatalf("unexpected entry: %+v", entry)
@@ -150,24 +200,24 @@ func TestLayerCacheBuildFullHitAndLoad(t *testing.T) {
 		t.Fatalf("getLayerCache mismatch: got %+v, want %+v", gotEntry, entry)
 	}
 
-	hitEntry, hitStats, err := env.store.buildLayerCache(ctx, LayerCacheBuildRequest{LayerID: baseID})
+	hitEntry, hitMode, err := env.store.buildLayerCache(ctx, layerCacheBuildRequest{LayerID: baseID})
 	if err != nil {
 		t.Fatalf("buildLayerCache(hit): %v", err)
 	}
-	if hitStats.Mode != LayerCacheBuildModeHit || !reflect.DeepEqual(hitEntry.RawMetaExtents, entry.RawMetaExtents) {
-		t.Fatalf("expected hit returning same extents, got mode=%q", hitStats.Mode)
+	if hitMode != layerCacheBuildModeHit || !reflect.DeepEqual(hitEntry.RawMetaExtents, entry.RawMetaExtents) {
+		t.Fatalf("expected hit returning same extents, got mode=%q", hitMode)
 	}
 
 	wantTree, err := env.layers.ExportTree(ctx, baseID)
 	if err != nil {
 		t.Fatalf("ExportTree: %v", err)
 	}
-	gotTree, err := env.store.LoadRawTree(ctx, baseID)
+	gotTree, err := loadRawTreeForTest(ctx, env.store, baseID)
 	if err != nil {
-		t.Fatalf("LoadRawTree: %v", err)
+		t.Fatalf("loadRawTreeForTest: %v", err)
 	}
 	if !reflect.DeepEqual(gotTree, wantTree) {
-		t.Fatalf("LoadRawTree != ExportTree")
+		t.Fatalf("loadRawTreeForTest != ExportTree")
 	}
 
 	bundle, err := env.store.loadExt4Meta(ctx, baseID)
@@ -212,12 +262,12 @@ func TestLayerCacheBuildSameTreeFullSharePartialShareAndDeleteGC(t *testing.T) {
 	ctx := context.Background()
 
 	layerA := lcCreateBaseLayer(t, env)
-	entryA, statsA, err := env.store.buildLayerCache(ctx, LayerCacheBuildRequest{
+	entryA, modeA, err := env.store.buildLayerCache(ctx, layerCacheBuildRequest{
 		LayerID:       layerA,
 		DiskSizeBytes: 128 << 20,
 	})
-	if err != nil || statsA.Mode != LayerCacheBuildModeFull {
-		t.Fatalf("buildLayerCache(A) = (%+v, %v)", statsA, err)
+	if err != nil || modeA != layerCacheBuildModeFull {
+		t.Fatalf("buildLayerCache(A) = (%q, %v)", modeA, err)
 	}
 
 	cloneB, err := env.layers.Clone(ctx, layerA)
@@ -228,7 +278,7 @@ func TestLayerCacheBuildSameTreeFullSharePartialShareAndDeleteGC(t *testing.T) {
 		t.Fatalf("Seal B: %v", err)
 	}
 
-	entryB, statsB, err := env.store.buildLayerCache(ctx, LayerCacheBuildRequest{
+	entryB, modeB, err := env.store.buildLayerCache(ctx, layerCacheBuildRequest{
 		LayerID:       cloneB.ID,
 		ParentLayerID: layerA,
 		DiskSizeBytes: 128 << 20,
@@ -236,8 +286,8 @@ func TestLayerCacheBuildSameTreeFullSharePartialShareAndDeleteGC(t *testing.T) {
 	if err != nil {
 		t.Fatalf("buildLayerCache(B): %v", err)
 	}
-	if statsB.Mode != LayerCacheBuildModeShared {
-		t.Fatalf("buildLayerCache(B) mode = %q, want %q", statsB.Mode, LayerCacheBuildModeShared)
+	if modeB != layerCacheBuildModeShared {
+		t.Fatalf("buildLayerCache(B) mode = %q, want %q", modeB, layerCacheBuildModeShared)
 	}
 	if !reflect.DeepEqual(entryB.RawMetaExtents, entryA.RawMetaExtents) || !reflect.DeepEqual(entryB.Ext4MetaExtents, entryA.Ext4MetaExtents) {
 		t.Fatalf("expected B to share both raw and ext4 extents with A")
@@ -249,8 +299,8 @@ func TestLayerCacheBuildSameTreeFullSharePartialShareAndDeleteGC(t *testing.T) {
 	if _, err := env.store.getLayerCache(ctx, layerA); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("getLayerCache(A) after delete = %v, want ErrNotFound", err)
 	}
-	if _, err := env.store.LoadRawTree(ctx, cloneB.ID); err != nil {
-		t.Fatalf("LoadRawTree(B) after deleteLayerCache(A) failed: %v", err)
+	if _, err := loadRawTreeForTest(ctx, env.store, cloneB.ID); err != nil {
+		t.Fatalf("loadRawTreeForTest(B) after deleteLayerCache(A) failed: %v", err)
 	}
 	if _, err := env.store.loadExt4Meta(ctx, cloneB.ID); err != nil {
 		t.Fatalf("loadExt4Meta(B) after deleteLayerCache(A) failed: %v", err)
@@ -263,7 +313,7 @@ func TestLayerCacheBuildSameTreeFullSharePartialShareAndDeleteGC(t *testing.T) {
 	if _, err := env.layers.Seal(ctx, cloneC.ID); err != nil {
 		t.Fatalf("Seal C: %v", err)
 	}
-	entryC, statsC, err := env.store.buildLayerCache(ctx, LayerCacheBuildRequest{
+	entryC, modeC, err := env.store.buildLayerCache(ctx, layerCacheBuildRequest{
 		LayerID:       cloneC.ID,
 		ParentLayerID: cloneB.ID,
 		DiskSizeBytes: 256 << 20,
@@ -271,8 +321,8 @@ func TestLayerCacheBuildSameTreeFullSharePartialShareAndDeleteGC(t *testing.T) {
 	if err != nil {
 		t.Fatalf("buildLayerCache(C): %v", err)
 	}
-	if statsC.Mode != LayerCacheBuildModeSharedRaw {
-		t.Fatalf("buildLayerCache(C) mode = %q, want %q", statsC.Mode, LayerCacheBuildModeSharedRaw)
+	if modeC != layerCacheBuildModeSharedRaw {
+		t.Fatalf("buildLayerCache(C) mode = %q, want %q", modeC, layerCacheBuildModeSharedRaw)
 	}
 	if !reflect.DeepEqual(entryC.RawMetaExtents, entryB.RawMetaExtents) {
 		t.Fatalf("expected C to share raw extents with B")
@@ -287,11 +337,11 @@ func TestLayerCacheBuildSameTreeFullSharePartialShareAndDeleteGC(t *testing.T) {
 	if err := env.store.deleteLayerCache(ctx, cloneB.ID); err != nil {
 		t.Fatalf("deleteLayerCache(B): %v", err)
 	}
-	if _, err := env.objects.Stat(ctx, entryB.Ext4MetaExtents[0].Key); !errors.Is(err, objectstore.ErrNotFound) {
-		t.Fatalf("expected B's unshared ext4 object to be deleted, stat err = %v", err)
+	if _, err := env.objects.ReadAt(ctx, entryB.Ext4MetaExtents[0].Key, nil, 0); !errors.Is(err, objectstore.ErrNotFound) {
+		t.Fatalf("expected B's unshared ext4 object to be deleted, err = %v", err)
 	}
-	if _, err := env.store.LoadRawTree(ctx, cloneC.ID); err != nil {
-		t.Fatalf("LoadRawTree(C) after deleteLayerCache(B) failed: %v", err)
+	if _, err := loadRawTreeForTest(ctx, env.store, cloneC.ID); err != nil {
+		t.Fatalf("loadRawTreeForTest(C) after deleteLayerCache(B) failed: %v", err)
 	}
 
 	if err := env.store.deleteLayerCache(ctx, cloneC.ID); err != nil {
@@ -300,11 +350,11 @@ func TestLayerCacheBuildSameTreeFullSharePartialShareAndDeleteGC(t *testing.T) {
 	if err := env.store.deleteLayerCache(ctx, cloneC.ID); err != nil {
 		t.Fatalf("idempotent deleteLayerCache(C): %v", err)
 	}
-	if _, err := env.objects.Stat(ctx, entryC.RawMetaExtents[0].Key); !errors.Is(err, objectstore.ErrNotFound) {
-		t.Fatalf("expected shared raw object to be deleted, stat err = %v", err)
+	if _, err := env.objects.ReadAt(ctx, entryC.RawMetaExtents[0].Key, nil, 0); !errors.Is(err, objectstore.ErrNotFound) {
+		t.Fatalf("expected shared raw object to be deleted, err = %v", err)
 	}
-	if _, err := env.objects.Stat(ctx, entryC.Ext4MetaExtents[0].Key); !errors.Is(err, objectstore.ErrNotFound) {
-		t.Fatalf("expected C ext4 object to be deleted, stat err = %v", err)
+	if _, err := env.objects.ReadAt(ctx, entryC.Ext4MetaExtents[0].Key, nil, 0); !errors.Is(err, objectstore.ErrNotFound) {
+		t.Fatalf("expected C ext4 object to be deleted, err = %v", err)
 	}
 	if refs := lcCountTableRows(t, env.pool, "volume.layer_cache_object_refs"); refs != 0 {
 		t.Fatalf("leaked volume.layer_cache_object_refs rows: %d", refs)
@@ -319,7 +369,7 @@ func TestLayerCacheBuildIncrementalDeltaAndParentObjectMissingFallback(t *testin
 	ctx := context.Background()
 
 	layerA := lcCreateBaseLayer(t, env)
-	entryA, _, err := env.store.buildLayerCache(ctx, LayerCacheBuildRequest{LayerID: layerA})
+	entryA, _, err := env.store.buildLayerCache(ctx, layerCacheBuildRequest{LayerID: layerA})
 	if err != nil {
 		t.Fatalf("buildLayerCache(A): %v", err)
 	}
@@ -336,8 +386,8 @@ func TestLayerCacheBuildIncrementalDeltaAndParentObjectMissingFallback(t *testin
 	if err != nil {
 		t.Fatalf("Lookup config.txt: %v", err)
 	}
-	if _, err := env.layers.WriteAt(ctx, cloneB.ID, cfgAttr.Ino, []byte("updated-in-B-content"), 0); err != nil {
-		t.Fatalf("WriteAt B: %v", err)
+	if _, err := env.layers.WriteFile(ctx, cloneB.ID, cfgAttr.Ino, bytes.NewReader([]byte("updated-in-B-content"))); err != nil {
+		t.Fatalf("WriteFile B: %v", err)
 	}
 	if err := env.layers.SetXattr(ctx, cloneB.ID, cfgAttr.Ino, "user.ver", []byte("2")); err != nil {
 		t.Fatalf("SetXattr B: %v", err)
@@ -353,40 +403,41 @@ func TestLayerCacheBuildIncrementalDeltaAndParentObjectMissingFallback(t *testin
 	if err != nil {
 		t.Fatalf("CreateFile app.log: %v", err)
 	}
-	if _, err := env.layers.WriteAt(ctx, cloneB.ID, logFile.Ino, []byte("log-line-1\n"), 0); err != nil {
-		t.Fatalf("WriteAt app.log: %v", err)
+	if _, err := env.layers.WriteFile(ctx, cloneB.ID, logFile.Ino, bytes.NewReader([]byte("log-line-1\n"))); err != nil {
+		t.Fatalf("WriteFile app.log: %v", err)
 	}
 	if _, err := env.layers.Seal(ctx, cloneB.ID); err != nil {
 		t.Fatalf("Seal B: %v", err)
 	}
 
-	_, statsB, err := env.store.buildLayerCache(ctx, LayerCacheBuildRequest{
+	_, modeB, err := env.store.buildLayerCache(ctx, layerCacheBuildRequest{
 		LayerID:       cloneB.ID,
 		ParentLayerID: layerA,
 	})
 	if err != nil {
 		t.Fatalf("buildLayerCache(B incremental): %v", err)
 	}
-	if statsB.Mode != LayerCacheBuildModeIncremental {
-		t.Fatalf("buildLayerCache(B) mode = %q, want %q", statsB.Mode, LayerCacheBuildModeIncremental)
+	if modeB != layerCacheBuildModeIncremental {
+		t.Fatalf("buildLayerCache(B) mode = %q, want %q", modeB, layerCacheBuildModeIncremental)
 	}
 
 	wantB, err := env.layers.ExportTree(ctx, cloneB.ID)
 	if err != nil {
 		t.Fatalf("ExportTree(B): %v", err)
 	}
-	gotB, err := env.store.LoadRawTree(ctx, cloneB.ID)
+	gotB, err := loadRawTreeForTest(ctx, env.store, cloneB.ID)
 	if err != nil {
-		t.Fatalf("LoadRawTree(B): %v", err)
+		t.Fatalf("loadRawTreeForTest(B): %v", err)
 	}
 	if !reflect.DeepEqual(gotB, wantB) {
-		t.Fatalf("incremental LoadRawTree(B) != ExportTree(B)")
+		t.Fatalf("incremental loadRawTreeForTest(B) != ExportTree(B)")
 	}
 	bundleB, err := env.store.loadExt4Meta(ctx, cloneB.ID)
 	if err != nil {
 		t.Fatalf("loadExt4Meta(B): %v", err)
 	}
-	if bundleB.BaseManifest.ByPath()["/var/app.log"] == nil || bundleB.BaseManifest.ByPath()["/fifo0"] != nil {
+	bPaths := manifestByPath(&bundleB.BaseManifest)
+	if bPaths["/var/app.log"] == nil || bPaths["/fifo0"] != nil {
 		t.Fatalf("unexpected BaseManifest paths after incremental build")
 	}
 
@@ -403,15 +454,15 @@ func TestLayerCacheBuildIncrementalDeltaAndParentObjectMissingFallback(t *testin
 	if _, err := env.layers.Seal(ctx, cloneC.ID); err != nil {
 		t.Fatalf("Seal C: %v", err)
 	}
-	_, statsC, err := env.store.buildLayerCache(ctx, LayerCacheBuildRequest{
+	_, modeC, err := env.store.buildLayerCache(ctx, layerCacheBuildRequest{
 		LayerID:       cloneC.ID,
 		ParentLayerID: layerA,
 	})
 	if err != nil {
 		t.Fatalf("buildLayerCache(C fallback): %v", err)
 	}
-	if statsC.Mode != LayerCacheBuildModeFull {
-		t.Fatalf("buildLayerCache(C) mode = %q, want %q", statsC.Mode, LayerCacheBuildModeFull)
+	if modeC != layerCacheBuildModeFull {
+		t.Fatalf("buildLayerCache(C) mode = %q, want %q", modeC, layerCacheBuildModeFull)
 	}
 }
 
@@ -421,7 +472,7 @@ func TestLayerCacheConcurrentDeleteParentAndBuildChildNoUAF(t *testing.T) {
 
 	for iter := range 12 {
 		parentID := lcCreateBaseLayer(t, env)
-		if _, _, err := env.store.buildLayerCache(ctx, LayerCacheBuildRequest{
+		if _, _, err := env.store.buildLayerCache(ctx, layerCacheBuildRequest{
 			LayerID:       parentID,
 			DiskSizeBytes: 128 << 20,
 		}); err != nil {
@@ -453,7 +504,7 @@ func TestLayerCacheConcurrentDeleteParentAndBuildChildNoUAF(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			<-start
-			_, _, buildErr = env.store.buildLayerCache(ctx, LayerCacheBuildRequest{
+			_, _, buildErr = env.store.buildLayerCache(ctx, layerCacheBuildRequest{
 				LayerID:       childMeta.ID,
 				ParentLayerID: parentID,
 				DiskSizeBytes: 128 << 20,
@@ -469,8 +520,8 @@ func TestLayerCacheConcurrentDeleteParentAndBuildChildNoUAF(t *testing.T) {
 			t.Fatalf("iter %d buildLayerCache(child) failed: %v", iter, buildErr)
 		}
 
-		if _, err := env.store.LoadRawTree(ctx, childMeta.ID); err != nil {
-			t.Fatalf("iter %d UAF on child LoadRawTree: %v", iter, err)
+		if _, err := loadRawTreeForTest(ctx, env.store, childMeta.ID); err != nil {
+			t.Fatalf("iter %d UAF on child loadRawTreeForTest: %v", iter, err)
 		}
 		if _, err := env.store.loadExt4Meta(ctx, childMeta.ID); err != nil {
 			t.Fatalf("iter %d UAF on child loadExt4Meta: %v", iter, err)
@@ -503,7 +554,7 @@ func TestLayerCacheConcurrentSingleflightSameLayer(t *testing.T) {
 		go func(idx int) {
 			defer wg.Done()
 			<-start
-			e, _, err := env.store.buildLayerCache(ctx, LayerCacheBuildRequest{LayerID: layerID})
+			e, _, err := env.store.buildLayerCache(ctx, layerCacheBuildRequest{LayerID: layerID})
 			entries[idx] = e
 			errs[idx] = err
 		}(i)

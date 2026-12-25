@@ -59,7 +59,7 @@ Latest full-suite capture on self-hosted host **`vm3` (`vm-worker-11`)** (collec
 
 1. **Same Physical Disk, Disjoint Paths, Sequential Execution**: Raw Disk runs under `/mnt/bench-data/raw-work` and Bowl stores `objects/` + `blocks/` under `/mnt/bench-data/bowl-data`. All arms run strictly sequentially with full cleanup between suites.
 2. **Pre-Baked Base Volumes (`prepare_volumes.sh`)**: `bench-base` (`W-Clean`) pre-installs `bowl-agent` and all 4 tools at exact version parity with the Host; `bench-repo` (`W-Repo`, `656.63 MiB` logical) adds a deterministic `/workspace` (`10,000` `.py` files `~60 MiB` + `64 MiB` `/workspace/big.bin`). Zero download/compile time enters measurements.
-3. **Ordered Dual Page-Cache Dropping & Strict Direct I/O**: Raw Disk drops Host cache (`sync && echo 3 > /proc/sys/vm/drop_caches && sleep 1`). Bowl Sandbox drops **Guest cache FIRST** (`bowl sandbox exec ...`), then **Host cache SECOND**, ensuring Guest `sync` never re-warms Host page cache. The `fio` suite additionally runs `bowld` with `--volume-block-direct-io` (`BOWL_VOLUME_BLOCK_DIRECT_IO=true`) so host `active.delta` I/O bypasses Host page cache for apples-to-apples physical disk parity.
+3. **Ordered Dual Page-Cache Dropping & Strict Direct I/O**: Raw Disk drops Host cache (`sync && echo 3 > /proc/sys/vm/drop_caches && sleep 1`). Bowl Sandbox drops **Guest cache FIRST** (`bowl sandbox exec ...`), then **Host cache SECOND**, ensuring Guest `sync` never re-warms Host page cache. The `fio` suite additionally runs `bowld` with `--volume-block-direct-io` (`BOWL_VOLUME_BLOCK_DIRECT_IO=true`) so host ephemeral `*.delta` I/O bypasses Host page cache for apples-to-apples physical disk parity.
 4. **True Physical Disk Accounting (`storage/run.py`)**: Uses `sync` + PG `CHECKPOINT;` + `du -B1 -s` (`st_blocks * 512`, never apparent `du -sb`) across `objects/`, `blocks/branch-deltas/`, `blocks/image-cache/` (reported separately as bounded LRU cache), and `pg_database_size()`.
 
 ---
@@ -129,7 +129,7 @@ Latest full-suite capture on self-hosted host **`vm3` (`vm-worker-11`)** (collec
 
 ### Suite 2: Filesystem Performance Ceiling (`fio`)
 
-> **Cache & Durability Note**: Raw Disk `O_DIRECT` hits the host block device directly. For fair physical-disk parity, the `fio` suite starts `bowld` with `--volume-block-direct-io` (`BOWL_VOLUME_BLOCK_DIRECT_IO=true`, production default `false`) so `CoWDevice` `active.delta` bypasses Host page cache via `O_DIRECT` and flushes on `VIRTIO_BLK_T_FLUSH` (`end_fsync=1` / `fdatasync=1`). Sequential throughput jobs run single-pass without `--time_based=1` to eliminate wrap-around cache hits and in-RAM overwrite coalescing; QD1 write jobs overwrite pre-written 1 GiB files (`--overwrite=1`) to isolate pure block overwrite + `fdatasync` latency from ext4 unwritten-extent journaling. Committed Layer read jobs run on a freshly booted `--ro` sandbox directly against `SharedImage` (`image-cache/*.meta` + `objectstore/*.data`). All read/mixed jobs drop **both** Guest and Host page caches prior to execution.
+> **Cache & Durability Note**: Raw Disk `O_DIRECT` hits the host block device directly. For fair physical-disk parity, the `fio` suite starts `bowld` with `--volume-block-direct-io` (`BOWL_VOLUME_BLOCK_DIRECT_IO=true`, production default `false`) so `CoWDevice` ephemeral `*.delta` bypasses Host page cache via `O_DIRECT` and flushes on `VIRTIO_BLK_T_FLUSH` (`end_fsync=1` / `fdatasync=1`). Sequential throughput jobs run single-pass without `--time_based=1` to eliminate wrap-around cache hits and in-RAM overwrite coalescing; QD1 write jobs overwrite pre-written 1 GiB files (`--overwrite=1`) to isolate pure block overwrite + `fdatasync` latency from ext4 unwritten-extent journaling. Committed Layer read jobs run on a freshly booted `--ro` sandbox directly against `SharedImage` (`image-cache/*.meta` + `objectstore/*.data`). All read/mixed jobs drop **both** Guest and Host page caches prior to execution.
 
 #### Throughput & Peak IOPS
 
@@ -160,7 +160,7 @@ Latest full-suite capture on self-hosted host **`vm3` (`vm-worker-11`)** (collec
 - **Takeaways**:
   - With `--volume-block-direct-io` enabled on `bowld` and single-pass 32 GiB workloads, all `O_DIRECT` numbers reflect true physical block-device I/O with zero host page-cache inflation.
   - Peak 4K random writes achieve **`93.4k IOPS`** (**`52.3%`** of Raw Disk's `178.5k IOPS`), while 4K random reads (`44.8k–48.5k IOPS`, `19.7–21.6%`) and 70/30 `randrw` (`47.6k IOPS`, `22.7%`) scale cleanly up to the default single `vhost-user-blk` virtqueue (`queues=1`, `qsize=256`).
-  - Direct reads from the immutable **Committed Layer** (`SharedImage`) reach **`1,975.88 MiB/s`** (`31.2%` of Raw Disk) on cold 1M sequential reads—outperforming `active.delta` sequential reads (`1,460.84 MiB/s`)—and **`37.9k IOPS`** on 4K random reads.
+  - Direct reads from the immutable **Committed Layer** (`SharedImage`) reach **`1,975.88 MiB/s`** (`31.2%` of Raw Disk) on cold 1M sequential reads—outperforming ephemeral `*.delta` sequential reads (`1,460.84 MiB/s`)—and **`37.9k IOPS`** on 4K random reads.
   - QD1 4K latencies (`578–595 µs` cold read, `255 µs` durable overwrite) include nested-KVM VM-exit overhead on `vm3` plus strict host `O_DIRECT` dispatch.
 
 ---
@@ -249,7 +249,7 @@ Latest full-suite capture on self-hosted host **`vm3` (`vm-worker-11`)** (collec
 
 ### Suite 4: Synthesized Big/Small File & Stat Suite (`juicefs bench`)
 
-> **Symmetric Warm-VFS Benchmark Note**: Both Raw Disk and Bowl Sandbox run with `SKIP_DROP_CACHES=true` (and Bowl's production default buffered `active.delta`, `BOWL_VOLUME_BLOCK_DIRECT_IO=false`) as a symmetric warm-VFS application-level throughput reference. `juicefs bench` writes without `fsync()` and its built-in `drop_caches` omits a preceding `sync` and cannot drop Host caches from inside a Guest VM, which otherwise causes asymmetric dirty-page retention. For strict cold physical-disk I/O and durable small-file `fsync` (`-y`) comparisons, refer to the `fio` and `mdtest` suites.
+> **Symmetric Warm-VFS Benchmark Note**: Both Raw Disk and Bowl Sandbox run with `SKIP_DROP_CACHES=true` (and Bowl's production default buffered ephemeral `*.delta`, `BOWL_VOLUME_BLOCK_DIRECT_IO=false`) as a symmetric warm-VFS application-level throughput reference. `juicefs bench` writes without `fsync()` and its built-in `drop_caches` omits a preceding `sync` and cannot drop Host caches from inside a Guest VM, which otherwise causes asymmetric dirty-page retention. For strict cold physical-disk I/O and durable small-file `fsync` (`-y`) comparisons, refer to the `fio` and `mdtest` suites.
 
 #### Single-Thread (`-p 1`) vs 8-Thread (`-p 8`) (`--block-size 1M --big-file-size 1G --small-file-size 128K --small-file-count 1000`, `SKIP_DROP_CACHES=true`)
 

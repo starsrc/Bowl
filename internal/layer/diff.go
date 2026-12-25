@@ -60,13 +60,6 @@ func (idx *diffIndex) isModifiedNonDir(ino Ino) bool {
 	return ok
 }
 
-func (idx *diffIndex) hasDirtyChildDir(dirIno Ino) bool {
-	if idx == nil {
-		return false
-	}
-	return len(idx.dirtyChildDirs[dirIno]) > 0
-}
-
 func (idx *diffIndex) hasRemainingBaseLinks() bool {
 	return idx != nil && idx.remainingBaseTotal > 0
 }

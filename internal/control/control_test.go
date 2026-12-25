@@ -117,15 +117,6 @@ func (m *mockOCIStore) Resolve(_ context.Context, ref string, _ oci.Platform) (o
 	return oci.Image{}, oci.ErrNotFound
 }
 
-func (m *mockOCIStore) GetImage(_ context.Context, digest string) (oci.Image, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if img, ok := m.images[digest]; ok {
-		return img, nil
-	}
-	return oci.Image{}, oci.ErrNotFound
-}
-
 func (m *mockOCIStore) ListImages(_ context.Context) ([]oci.Image, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -159,15 +150,6 @@ func (m *mockOCIStore) Tag(_ context.Context, digest, ref string, platform oci.P
 	m.tags[ref] = t
 	m.images[ref] = m.images[digest]
 	return t, nil
-}
-
-func (m *mockOCIStore) GetTag(_ context.Context, ref string, _ oci.Platform) (oci.Tag, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if t, ok := m.tags[ref]; ok {
-		return t, nil
-	}
-	return oci.Tag{}, oci.ErrNotFound
 }
 
 func (m *mockOCIStore) ListTags(_ context.Context) ([]oci.Tag, error) {
@@ -738,83 +720,6 @@ func (m *mockVolumeStore) OpenBlockMount(_ context.Context, _ volume.AcquireMoun
 	return nil, nil
 }
 
-func (m *mockVolumeStore) AcquireMount(_ context.Context, opts volume.AcquireMountOptions) (volume.Mount, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.forceErr != nil {
-		return volume.Mount{}, m.forceErr
-	}
-	if _, ok := m.volumes[opts.VolumeID]; !ok {
-		return volume.Mount{}, volume.ErrNotFound
-	}
-	br, ok := m.branches[opts.VolumeID][opts.Branch]
-	if !ok {
-		return volume.Mount{}, volume.ErrNotFound
-	}
-	if opts.Mode != volume.MountModeRO && opts.Mode != volume.MountModeRW {
-		return volume.Mount{}, fmt.Errorf("%w: invalid mount mode %q", volume.ErrInvalidInput, opts.Mode)
-	}
-	if opts.HolderID == "" {
-		return volume.Mount{}, fmt.Errorf("%w: holder_id required", volume.ErrInvalidInput)
-	}
-	ttl := opts.TTL
-	if ttl == 0 {
-		ttl = volume.DefaultMountTTL
-	}
-	now := time.Now().UTC()
-	id := volume.MountID(m.nextID("mnt"))
-	mnt := volume.Mount{
-		ID:          id,
-		VolumeID:    opts.VolumeID,
-		Branch:      opts.Branch,
-		CommitID:    br.CommitID,
-		LayerID:     "layer-base",
-		Mode:        opts.Mode,
-		HolderKind:  opts.HolderKind,
-		HolderID:    opts.HolderID,
-		CreatedAt:   now,
-		HeartbeatAt: now,
-		ExpiresAt:   now.Add(ttl),
-	}
-	m.mounts[opts.VolumeID] = append(m.mounts[opts.VolumeID], mnt)
-	return mnt, nil
-}
-
-func (m *mockVolumeStore) HeartbeatMount(_ context.Context, id volume.MountID, ttl time.Duration) (volume.Mount, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if ttl <= 0 {
-		return volume.Mount{}, fmt.Errorf("%w: TTL must be positive", volume.ErrInvalidInput)
-	}
-	now := time.Now().UTC()
-	for volID, list := range m.mounts {
-		for i, item := range list {
-			if item.ID == id {
-				item.HeartbeatAt = now
-				item.ExpiresAt = now.Add(ttl)
-				list[i] = item
-				m.mounts[volID] = list
-				return item, nil
-			}
-		}
-	}
-	return volume.Mount{}, volume.ErrNotFound
-}
-
-func (m *mockVolumeStore) ReleaseMount(_ context.Context, id volume.MountID) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	for volID, list := range m.mounts {
-		for i, item := range list {
-			if item.ID == id {
-				m.mounts[volID] = append(list[:i], list[i+1:]...)
-				return nil
-			}
-		}
-	}
-	return nil
-}
-
 type mockEgressManager struct {
 	mu       sync.Mutex
 	seq      int
@@ -837,10 +742,6 @@ func (m *mockEgressManager) Attach(_ context.Context, _ egress.AttachOptions) (e
 }
 
 func (m *mockEgressManager) Detach(_ context.Context, _ string) error { return nil }
-
-func (m *mockEgressManager) GetAttachment(_ string) (egress.Attachment, bool) {
-	return egress.Attachment{}, false
-}
 
 func (m *mockEgressManager) CreatePolicy(_ context.Context, opts egress.CreatePolicyOptions) (egress.Policy, error) {
 	m.mu.Lock()
@@ -1239,11 +1140,6 @@ func TestSystemAndImagesRoundTrip(t *testing.T) {
 	if err != nil || pruned.DeletedImages != 2 || !slices.Equal(pruned.DeletedLayerIDs, []string{"l1", "l2"}) {
 		t.Fatalf("PruneImages: %+v err=%v", pruned, err)
 	}
-
-	gcRes, err := h.udsClient.GC(ctx)
-	if err != nil || gcRes.DeletedImages != 2 || !slices.Equal(gcRes.DeletedLayerIDs, []string{"l1", "l2"}) {
-		t.Fatalf("GC: %+v err=%v", gcRes, err)
-	}
 }
 
 func TestVolumesRoundTripBinaryAndGuards(t *testing.T) {
@@ -1418,31 +1314,28 @@ func TestVolumesRoundTripBinaryAndGuards(t *testing.T) {
 	now := time.Now().UTC()
 	h.volumes.mounts[volume.VolumeID(volID)] = []volume.Mount{
 		{
-			ID:         "mnt-rw-active",
-			VolumeID:   volume.VolumeID(volID),
-			Branch:     "main",
-			Mode:       volume.MountModeRW,
-			HolderKind: volume.MountHolderSandbox,
-			HolderID:   "sb-guard-1",
-			ExpiresAt:  now.Add(time.Minute),
+			ID:        "mnt-rw-active",
+			VolumeID:  volume.VolumeID(volID),
+			Branch:    "main",
+			Mode:      volume.MountModeRW,
+			HolderID:  "sb-guard-1",
+			ExpiresAt: now.Add(time.Minute),
 		},
 		{
-			ID:         "mnt-ro-active",
-			VolumeID:   volume.VolumeID(volID),
-			Branch:     "feat/auth",
-			Mode:       volume.MountModeRO,
-			HolderKind: volume.MountHolderSandbox,
-			HolderID:   "sb-ro-1",
-			ExpiresAt:  now.Add(time.Minute),
+			ID:        "mnt-ro-active",
+			VolumeID:  volume.VolumeID(volID),
+			Branch:    "feat/auth",
+			Mode:      volume.MountModeRO,
+			HolderID:  "sb-ro-1",
+			ExpiresAt: now.Add(time.Minute),
 		},
 		{
-			ID:         "mnt-rw-expired",
-			VolumeID:   volume.VolumeID(volID),
-			Branch:     "feat/auth",
-			Mode:       volume.MountModeRW,
-			HolderKind: volume.MountHolderSandbox,
-			HolderID:   "sb-exp-1",
-			ExpiresAt:  now.Add(-time.Minute),
+			ID:        "mnt-rw-expired",
+			VolumeID:  volume.VolumeID(volID),
+			Branch:    "feat/auth",
+			Mode:      volume.MountModeRW,
+			HolderID:  "sb-exp-1",
+			ExpiresAt: now.Add(-time.Minute),
 		},
 	}
 
@@ -1770,56 +1663,52 @@ func TestErrorMappingCoverage(t *testing.T) {
 		err        error
 		wantStatus int
 		wantCode   string
-		wantErrno  string
 	}{
-		{"invalid_input_oci", oci.ErrInvalidInput, http.StatusBadRequest, api.CodeInvalidInput, ""},
-		{"invalid_ref", oci.ErrInvalidReference, http.StatusBadRequest, api.CodeInvalidInput, ""},
-		{"invalid_image", oci.ErrInvalidImage, http.StatusBadRequest, api.CodeInvalidInput, ""},
-		{"volume_kind_mismatch", sandbox.ErrVolumeKindMismatch, http.StatusBadRequest, api.CodeInvalidInput, ""},
-		{"not_dir", layer.ErrNotDir, http.StatusBadRequest, api.CodeInvalidInput, "ENOTDIR"},
-		{"is_dir", layer.ErrIsDir, http.StatusBadRequest, api.CodeInvalidInput, "EISDIR"},
-		{"not_regular", layer.ErrNotRegular, http.StatusBadRequest, api.CodeInvalidInput, "EINVAL"},
-		{"not_symlink", layer.ErrNotSymlink, http.StatusBadRequest, api.CodeInvalidInput, "EINVAL"},
-		{"out_of_range", layer.ErrOutOfRange, http.StatusBadRequest, api.CodeInvalidInput, "EINVAL"},
-		{"loop", layer.ErrLoop, http.StatusBadRequest, api.CodeInvalidInput, "ELOOP"},
-		{"name_too_long_bare", layer.ErrNameTooLong, http.StatusBadRequest, api.CodeInvalidInput, "ENAMETOOLONG"},
-		{"name_too_long_wrapped", fmt.Errorf("%w: %w", volume.ErrInvalidInput, fmt.Errorf("%w: %w", layer.ErrNameTooLong, layer.ErrInvalidInput)), http.StatusBadRequest, api.CodeInvalidInput, "ENAMETOOLONG"},
-		{"invalid_input_layer", layer.ErrInvalidInput, http.StatusBadRequest, api.CodeInvalidInput, "EINVAL"},
-		{"invalid_input_vol", volume.ErrInvalidInput, http.StatusBadRequest, api.CodeInvalidInput, "EINVAL"},
-		{"forbidden_port", ingress.ErrForbiddenPort, http.StatusBadRequest, api.CodeInvalidInput, ""},
-		{"invalid_host", ingress.ErrInvalidHost, http.StatusBadRequest, api.CodeInvalidInput, ""},
-		{"read_only_vol", volume.ErrReadOnly, http.StatusForbidden, api.CodeForbidden, "EROFS"},
-		{"read_only_layer", layer.ErrReadOnly, http.StatusForbidden, api.CodeForbidden, "EROFS"},
-		{"protected_branch", volume.ErrProtectedBranch, http.StatusForbidden, api.CodeForbidden, ""},
-		{"policy_denied", egress.ErrPolicyDenied, http.StatusForbidden, api.CodeForbidden, ""},
-		{"private_ip_blocked", egress.ErrPrivateIPBlocked, http.StatusForbidden, api.CodeForbidden, ""},
-		{"not_found_vol", volume.ErrNotFound, http.StatusNotFound, api.CodeNotFound, "ENOENT"},
-		{"not_found_layer", layer.ErrNotFound, http.StatusNotFound, api.CodeNotFound, "ENOENT"},
-		{"xattr_not_found", layer.ErrXattrNotFound, http.StatusNotFound, api.CodeNotFound, "ENODATA"},
-		{"xattr_not_found_wrapped", fmt.Errorf("%w: %w", layer.ErrXattrNotFound, layer.ErrNotFound), http.StatusNotFound, api.CodeNotFound, "ENODATA"},
-		{"platform_not_found", oci.ErrPlatformNotFound, http.StatusNotFound, api.CodeNotFound, ""},
-		{"already_exists", volume.ErrAlreadyExists, http.StatusConflict, api.CodeAlreadyExists, "EEXIST"},
-		{"already_exists_layer", layer.ErrAlreadyExists, http.StatusConflict, api.CodeAlreadyExists, "EEXIST"},
-		{"conflict_error", &volume.ConflictError{Conflicts: []volume.Conflict{{Path: "/x", Reason: volume.ConflictBothAdded}}}, http.StatusConflict, api.CodeConflict, ""},
-		{"mount_active", volume.ErrMountActive, http.StatusConflict, api.CodeMountActive, ""},
-		{"image_in_use", oci.ErrImageInUse, http.StatusConflict, api.CodeConflict, ""},
-		{"not_empty", layer.ErrNotEmpty, http.StatusConflict, api.CodeConflict, "ENOTEMPTY"},
-		{"not_running", sandbox.ErrNotRunning, http.StatusConflict, api.CodeNotRunning, ""},
-		{"quota_exceeded", volume.ErrQuotaExceeded, http.StatusRequestEntityTooLarge, api.CodeQuotaExceeded, "EDQUOT"},
-		{"digest_mismatch", oci.ErrDigestMismatch, http.StatusUnprocessableEntity, api.CodeIntegrityMismatch, ""},
-		{"integrity_mismatch", volume.ErrIntegrityMismatch, http.StatusUnprocessableEntity, api.CodeIntegrityMismatch, ""},
-		{"unsupported", egress.ErrUnsupported, http.StatusNotImplemented, api.CodeUnsupported, ""},
-		{"registry_err", oci.ErrRegistry, http.StatusBadGateway, api.CodeUpstreamError, ""},
-		{"vmm_api_failed", vmm.ErrAPIFailed, http.StatusBadGateway, api.CodeUpstreamError, ""},
-		{"ingress_handshake", sandbox.ErrIngressHandshake, http.StatusBadGateway, api.CodeUpstreamError, ""},
-		{"unknown_internal", errors.New("boom"), http.StatusInternalServerError, api.CodeInternal, ""},
+		{"invalid_input_oci", oci.ErrInvalidInput, http.StatusBadRequest, api.CodeInvalidInput},
+		{"invalid_ref", oci.ErrInvalidReference, http.StatusBadRequest, api.CodeInvalidInput},
+		{"invalid_image", oci.ErrInvalidImage, http.StatusBadRequest, api.CodeInvalidInput},
+		{"volume_kind_mismatch", sandbox.ErrVolumeKindMismatch, http.StatusBadRequest, api.CodeInvalidInput},
+		{"not_dir", layer.ErrNotDir, http.StatusBadRequest, api.CodeInvalidInput},
+		{"is_dir", layer.ErrIsDir, http.StatusBadRequest, api.CodeInvalidInput},
+		{"not_regular", layer.ErrNotRegular, http.StatusBadRequest, api.CodeInvalidInput},
+		{"out_of_range", layer.ErrOutOfRange, http.StatusBadRequest, api.CodeInvalidInput},
+		{"loop", layer.ErrLoop, http.StatusBadRequest, api.CodeInvalidInput},
+		{"name_too_long_bare", layer.ErrNameTooLong, http.StatusBadRequest, api.CodeInvalidInput},
+		{"name_too_long_wrapped", fmt.Errorf("%w: %w", volume.ErrInvalidInput, fmt.Errorf("%w: %w", layer.ErrNameTooLong, layer.ErrInvalidInput)), http.StatusBadRequest, api.CodeInvalidInput},
+		{"invalid_input_layer", layer.ErrInvalidInput, http.StatusBadRequest, api.CodeInvalidInput},
+		{"invalid_input_vol", volume.ErrInvalidInput, http.StatusBadRequest, api.CodeInvalidInput},
+		{"forbidden_port", ingress.ErrForbiddenPort, http.StatusBadRequest, api.CodeInvalidInput},
+		{"invalid_host", ingress.ErrInvalidHost, http.StatusBadRequest, api.CodeInvalidInput},
+		{"read_only_vol", volume.ErrReadOnly, http.StatusForbidden, api.CodeForbidden},
+		{"read_only_layer", layer.ErrReadOnly, http.StatusForbidden, api.CodeForbidden},
+		{"protected_branch", volume.ErrProtectedBranch, http.StatusForbidden, api.CodeForbidden},
+		{"policy_denied", egress.ErrPolicyDenied, http.StatusForbidden, api.CodeForbidden},
+		{"private_ip_blocked", egress.ErrPrivateIPBlocked, http.StatusForbidden, api.CodeForbidden},
+		{"not_found_vol", volume.ErrNotFound, http.StatusNotFound, api.CodeNotFound},
+		{"not_found_layer", layer.ErrNotFound, http.StatusNotFound, api.CodeNotFound},
+		{"platform_not_found", oci.ErrPlatformNotFound, http.StatusNotFound, api.CodeNotFound},
+		{"already_exists", volume.ErrAlreadyExists, http.StatusConflict, api.CodeAlreadyExists},
+		{"already_exists_layer", layer.ErrAlreadyExists, http.StatusConflict, api.CodeAlreadyExists},
+		{"conflict_error", &volume.ConflictError{Conflicts: []volume.Conflict{{Path: "/x", Reason: volume.ConflictBothAdded}}}, http.StatusConflict, api.CodeConflict},
+		{"mount_active", volume.ErrMountActive, http.StatusConflict, api.CodeMountActive},
+		{"image_in_use", oci.ErrImageInUse, http.StatusConflict, api.CodeConflict},
+		{"not_empty", layer.ErrNotEmpty, http.StatusConflict, api.CodeConflict},
+		{"not_running", sandbox.ErrNotRunning, http.StatusConflict, api.CodeNotRunning},
+		{"quota_exceeded", volume.ErrQuotaExceeded, http.StatusRequestEntityTooLarge, api.CodeQuotaExceeded},
+		{"digest_mismatch", oci.ErrDigestMismatch, http.StatusUnprocessableEntity, api.CodeIntegrityMismatch},
+		{"integrity_mismatch", volume.ErrIntegrityMismatch, http.StatusUnprocessableEntity, api.CodeIntegrityMismatch},
+		{"unsupported", egress.ErrUnsupported, http.StatusNotImplemented, api.CodeUnsupported},
+		{"registry_err", oci.ErrRegistry, http.StatusBadGateway, api.CodeUpstreamError},
+		{"vmm_api_failed", vmm.ErrAPIFailed, http.StatusBadGateway, api.CodeUpstreamError},
+		{"ingress_handshake", sandbox.ErrIngressHandshake, http.StatusBadGateway, api.CodeUpstreamError},
+		{"unknown_internal", errors.New("boom"), http.StatusInternalServerError, api.CodeInternal},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			status, body := mapError(tc.err)
-			if status != tc.wantStatus || body.Code != tc.wantCode || body.Errno != tc.wantErrno {
-				t.Fatalf("mapError(%v) = (%d, %q, errno=%q), want (%d, %q, errno=%q)", tc.err, status, body.Code, body.Errno, tc.wantStatus, tc.wantCode, tc.wantErrno)
+			if status != tc.wantStatus || body.Code != tc.wantCode {
+				t.Fatalf("mapError(%v) = (%d, %q), want (%d, %q)", tc.err, status, body.Code, tc.wantStatus, tc.wantCode)
 			}
 		})
 	}
@@ -1855,8 +1744,6 @@ func TestNilOptionalModulesReturn501(t *testing.T) {
 	assert501(t, "ListImages", err)
 	_, err = cli.ListVolumes(ctx)
 	assert501(t, "ListVolumes", err)
-	_, err = cli.GC(ctx)
-	assert501(t, "GC", err)
 }
 
 func TestPostgresEndToEndOptional(t *testing.T) {

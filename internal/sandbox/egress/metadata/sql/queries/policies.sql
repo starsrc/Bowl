@@ -17,14 +17,6 @@ SELECT id, name, default_action, allow_domains, deny_domains,
 FROM egress.policies
 WHERE id = $1;
 
--- name: GetPolicyForUpdate :one
-SELECT id, name, default_action, allow_domains, deny_domains,
-    allow_cidrs, deny_cidrs, allowed_ports, deny_private_ips,
-    created_at_ns, updated_at_ns
-FROM egress.policies
-WHERE id = $1
-FOR UPDATE;
-
 -- name: ListPolicies :many
 SELECT id, name, default_action, allow_domains, deny_domains,
     allow_cidrs, deny_cidrs, allowed_ports, deny_private_ips,
@@ -60,10 +52,6 @@ ON CONFLICT (policy_id, secret_id) DO NOTHING;
 -- name: UnbindPolicySecret :execrows
 DELETE FROM egress.policy_secrets
 WHERE policy_id = $1 AND secret_id = $2;
-
--- name: DeletePolicySecretsByPolicy :exec
-DELETE FROM egress.policy_secrets
-WHERE policy_id = $1;
 
 -- name: ListPolicySecretIDs :many
 SELECT secret_id

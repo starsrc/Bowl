@@ -78,9 +78,9 @@ func (e *testEnv) countLayers(t *testing.T) int64 {
 
 func (e *testEnv) assertLayerMissing(t *testing.T, id layer.LayerID) {
 	t.Helper()
-	_, err := e.layers.StatLayer(context.Background(), id)
+	_, err := e.layers.GetAttr(context.Background(), id, layer.RootIno)
 	if !errors.Is(err, layer.ErrNotFound) {
-		t.Fatalf("StatLayer(%s) error = %v, want layer.ErrNotFound", id, err)
+		t.Fatalf("GetAttr(%s, root) error = %v, want layer.ErrNotFound", id, err)
 	}
 }
 
@@ -100,8 +100,8 @@ func (e *testEnv) assertCacheMissing(t *testing.T, id layer.LayerID) {
 
 func (e *testEnv) assertLayerExists(t *testing.T, id layer.LayerID) {
 	t.Helper()
-	if _, err := e.layers.StatLayer(context.Background(), id); err != nil {
-		t.Fatalf("StatLayer(%s) unexpected error = %v", id, err)
+	if _, err := e.layers.GetAttr(context.Background(), id, layer.RootIno); err != nil {
+		t.Fatalf("GetAttr(%s, root) unexpected error = %v", id, err)
 	}
 }
 
@@ -500,7 +500,11 @@ func TestUpperRealTimeQuotaAndLifecycle(t *testing.T) {
 	if _, err := upper.Mknod(ctx, layer.RootIno, "fifo1", layer.KindFIFO, layer.CreateMeta{Mode: 0o644}); err != nil {
 		t.Fatalf("Mknod(fifo1) error = %v", err)
 	}
-	if u := upper.Usage(); u != (Usage{Bytes: 0, Files: 4}) {
+	usageOf := func() Usage {
+		b, f := upper.CurrentUsage()
+		return Usage{Bytes: b, Files: f}
+	}
+	if u := usageOf(); u != (Usage{Bytes: 0, Files: 4}) {
 		t.Fatalf("Usage after 4 creates = %+v, want {Bytes:0 Files:4}", u)
 	}
 
@@ -520,40 +524,52 @@ func TestUpperRealTimeQuotaAndLifecycle(t *testing.T) {
 	if _, err := upper.Link(ctx, layer.RootIno, "f1-hard", f1.Ino); err != nil {
 		t.Fatalf("Link(f1-hard) error = %v", err)
 	}
-	if u := upper.Usage(); u.Files != 4 {
+	if u := usageOf(); u.Files != 4 {
 		t.Fatalf("Usage.Files after Link = %d, want 4", u.Files)
 	}
 
-	if n, err := upper.WriteAt(ctx, f1.Ino, []byte("12345"), 0); err != nil || n != 5 {
-		t.Fatalf("WriteAt(5 bytes) = (%d, %v)", n, err)
+	if err := upper.WriteFilesBatch(ctx, []layer.FileDataWrite{
+		{Ino: f1.Ino, Offset: 0, Size: 5, Reader: bytes.NewReader([]byte("12345"))},
+	}); err != nil {
+		t.Fatalf("WriteFilesBatch(5 bytes) = %v", err)
 	}
-	if u := upper.Usage(); u != (Usage{Bytes: 5, Files: 4}) {
-		t.Fatalf("Usage after WriteAt(5) = %+v", u)
-	}
-
-	if _, err := upper.WriteAt(ctx, f1.Ino, []byte("abc"), 1); err != nil {
-		t.Fatalf("WriteAt(in-place) error = %v", err)
+	if u := usageOf(); u != (Usage{Bytes: 5, Files: 4}) {
+		t.Fatalf("Usage after WriteFilesBatch(5) = %+v", u)
 	}
 
-	if _, err := upper.WriteAt(ctx, f1.Ino, []byte("678901"), 5); !errors.Is(err, ErrQuotaExceeded) {
-		t.Fatalf("WriteAt(11 total bytes) = %v, want ErrQuotaExceeded", err)
+	if err := upper.WriteFilesBatch(ctx, []layer.FileDataWrite{
+		{Ino: f1.Ino, Offset: 1, Size: 3, Reader: bytes.NewReader([]byte("abc"))},
+	}); err != nil {
+		t.Fatalf("WriteFilesBatch(in-place) error = %v", err)
 	}
 
-	if err := upper.Truncate(ctx, f1.Ino, 11); !errors.Is(err, ErrQuotaExceeded) {
+	if err := upper.WriteFilesBatch(ctx, []layer.FileDataWrite{
+		{Ino: f1.Ino, Offset: 5, Size: 6, Reader: bytes.NewReader([]byte("678901"))},
+	}); !errors.Is(err, ErrQuotaExceeded) {
+		t.Fatalf("WriteFilesBatch(11 total bytes) = %v, want ErrQuotaExceeded", err)
+	}
+
+	if err := upper.WriteFilesBatch(ctx, []layer.FileDataWrite{
+		{Ino: f1.Ino, Offset: 11, Truncate: true},
+	}); !errors.Is(err, ErrQuotaExceeded) {
 		t.Fatalf("Truncate(11) = %v, want ErrQuotaExceeded", err)
 	}
 
-	if err := upper.Truncate(ctx, f1.Ino, 10); err != nil {
+	if err := upper.WriteFilesBatch(ctx, []layer.FileDataWrite{
+		{Ino: f1.Ino, Offset: 10, Truncate: true},
+	}); err != nil {
 		t.Fatalf("Truncate(10) error = %v", err)
 	}
-	if u := upper.Usage(); u.Bytes != 10 {
+	if u := usageOf(); u.Bytes != 10 {
 		t.Fatalf("Usage.Bytes after Truncate(10) = %d, want 10", u.Bytes)
 	}
 
-	if err := upper.Truncate(ctx, f1.Ino, 3); err != nil {
+	if err := upper.WriteFilesBatch(ctx, []layer.FileDataWrite{
+		{Ino: f1.Ino, Offset: 3, Truncate: true},
+	}); err != nil {
 		t.Fatalf("Truncate(3) error = %v", err)
 	}
-	if u := upper.Usage(); u.Bytes != 3 {
+	if u := usageOf(); u.Bytes != 3 {
 		t.Fatalf("Usage.Bytes after Truncate(3) = %d, want 3", u.Bytes)
 	}
 
@@ -569,21 +585,21 @@ func TestUpperRealTimeQuotaAndLifecycle(t *testing.T) {
 		t.Fatalf("streaming WriteFile read %d bytes before failing quota, expected immediate abort", readBytes)
 	}
 
-	if u := upper.Usage(); u.Bytes != 3 {
+	if u := usageOf(); u.Bytes != 3 {
 		t.Fatalf("Usage.Bytes after failed WriteFile = %d, want 3", u.Bytes)
 	}
 
 	if written, err := upper.WriteFile(ctx, f1.Ino, bytes.NewReader([]byte("0123456789"))); err != nil || written != 10 {
 		t.Fatalf("WriteFile(exact 10) = (%d, %v)", written, err)
 	}
-	if u := upper.Usage(); u.Bytes != 10 {
+	if u := usageOf(); u.Bytes != 10 {
 		t.Fatalf("Usage.Bytes after WriteFile(10) = %d, want 10", u.Bytes)
 	}
 
 	if err := upper.Unlink(ctx, layer.RootIno, "f1-hard"); err != nil {
 		t.Fatalf("Unlink(f1-hard) error = %v", err)
 	}
-	if u := upper.Usage(); u != (Usage{Bytes: 10, Files: 4}) {
+	if u := usageOf(); u != (Usage{Bytes: 10, Files: 4}) {
 		t.Fatalf("Usage after unlinking first hardlink = %+v, want {Bytes:10 Files:4}", u)
 	}
 
@@ -591,7 +607,7 @@ func TestUpperRealTimeQuotaAndLifecycle(t *testing.T) {
 		t.Fatalf("Rmdir(d1) error = %v", err)
 	}
 	_ = dir1
-	if u := upper.Usage(); u != (Usage{Bytes: 10, Files: 3}) {
+	if u := usageOf(); u != (Usage{Bytes: 10, Files: 3}) {
 		t.Fatalf("Usage after Rmdir = %+v, want {Bytes:10 Files:3}", u)
 	}
 
@@ -599,18 +615,18 @@ func TestUpperRealTimeQuotaAndLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateFile(f2) error = %v", err)
 	}
-	if u := upper.Usage(); u != (Usage{Bytes: 10, Files: 4}) {
+	if u := usageOf(); u != (Usage{Bytes: 10, Files: 4}) {
 		t.Fatalf("Usage after CreateFile(f2) = %+v", u)
 	}
 	if err := upper.Rename(ctx, layer.RootIno, "f2", layer.RootIno, "f1"); err != nil {
 		t.Fatalf("Rename(f2 -> f1) error = %v", err)
 	}
-	if u := upper.Usage(); u != (Usage{Bytes: 0, Files: 3}) {
+	if u := usageOf(); u != (Usage{Bytes: 0, Files: 3}) {
 		t.Fatalf("Usage after Rename overwrite = %+v, want {Bytes:0 Files:3}", u)
 	}
 
-	if _, err := upper.WriteAt(ctx, f2.Ino, []byte("123456"), 0); err != nil {
-		t.Fatalf("WriteAt(f2) error = %v", err)
+	if _, err := upper.WriteFile(ctx, f2.Ino, bytes.NewReader([]byte("123456"))); err != nil {
+		t.Fatalf("WriteFile(f2) error = %v", err)
 	}
 	if _, err := upper.Link(ctx, layer.RootIno, "f1-link", f2.Ino); err != nil {
 		t.Fatalf("Link(f1-link) error = %v", err)
@@ -618,7 +634,7 @@ func TestUpperRealTimeQuotaAndLifecycle(t *testing.T) {
 	if err := upper.Rename(ctx, layer.RootIno, "f1", layer.RootIno, "f1-link"); err != nil {
 		t.Fatalf("Rename(same inode) error = %v", err)
 	}
-	if u := upper.Usage(); u != (Usage{Bytes: 6, Files: 3}) {
+	if u := usageOf(); u != (Usage{Bytes: 6, Files: 3}) {
 		t.Fatalf("Usage after same-inode Rename = %+v, want {Bytes:6 Files:3}", u)
 	}
 
@@ -628,7 +644,7 @@ func TestUpperRealTimeQuotaAndLifecycle(t *testing.T) {
 	if err := upper.Unlink(ctx, layer.RootIno, "fifo1"); err != nil {
 		t.Fatalf("Unlink(fifo1) error = %v", err)
 	}
-	if u := upper.Usage(); u != (Usage{Bytes: 6, Files: 1}) {
+	if u := usageOf(); u != (Usage{Bytes: 6, Files: 1}) {
 		t.Fatalf("Usage after unlinking s1/fifo1 = %+v, want {Bytes:6 Files:1}", u)
 	}
 	if _, err := upper.Mkdir(ctx, layer.RootIno, "dirA", layer.CreateMeta{Mode: 0o755}); err != nil {
@@ -641,35 +657,35 @@ func TestUpperRealTimeQuotaAndLifecycle(t *testing.T) {
 	if err := upper.Rename(ctx, layer.RootIno, "dirA", layer.RootIno, "dirB"); err != nil {
 		t.Fatalf("Rename(dirA -> dirB) error = %v", err)
 	}
-	if u := upper.Usage(); u != (Usage{Bytes: 6, Files: 2}) {
+	if u := usageOf(); u != (Usage{Bytes: 6, Files: 2}) {
 		t.Fatalf("Usage after Rename(dirA -> dirB) = %+v, want {Bytes:6 Files:2}", u)
 	}
 
 	if err := upper.Unlink(ctx, layer.RootIno, "f1-link"); err != nil {
 		t.Fatalf("Unlink(f1-link) error = %v", err)
 	}
-	if u := upper.Usage(); u != (Usage{Bytes: 6, Files: 2}) {
+	if u := usageOf(); u != (Usage{Bytes: 6, Files: 2}) {
 		t.Fatalf("Usage after Unlink(f1-link) = %+v, want {Bytes:6 Files:2}", u)
 	}
 	if err := upper.Unlink(ctx, layer.RootIno, "f1"); err != nil {
 		t.Fatalf("Unlink(f1) error = %v", err)
 	}
-	if u := upper.Usage(); u != (Usage{Bytes: 0, Files: 1}) {
+	if u := usageOf(); u != (Usage{Bytes: 0, Files: 1}) {
 		t.Fatalf("Usage after Unlink(last link f1) = %+v, want {Bytes:0 Files:1}", u)
 	}
 
 	uncommittedLayerID := upper.LayerID()
 	env.assertLayerExists(t, uncommittedLayerID)
 	if err := upper.Close(ctx); err != nil {
-		t.Fatalf("Upper.Close() error = %v", err)
+		t.Fatalf("upper.Close() error = %v", err)
 	}
 	if err := upper.Close(ctx); err != nil {
-		t.Fatalf("second Upper.Close() error = %v", err)
+		t.Fatalf("second upper.Close() error = %v", err)
 	}
 	env.assertLayerMissing(t, uncommittedLayerID)
 
-	if _, err := upper.GetAttr(ctx, layer.RootIno); !errors.Is(err, ErrUpperClosed) {
-		t.Fatalf("GetAttr after Close = %v, want ErrUpperClosed", err)
+	if _, err := upper.Lookup(ctx, layer.RootIno, "f1"); !errors.Is(err, ErrUpperClosed) {
+		t.Fatalf("Lookup after Close = %v, want ErrUpperClosed", err)
 	}
 	if _, err := upper.CreateFile(ctx, layer.RootIno, "x", layer.CreateMeta{Mode: 0o644}); !errors.Is(err, ErrUpperClosed) {
 		t.Fatalf("CreateFile after Close = %v, want ErrUpperClosed", err)
@@ -684,9 +700,9 @@ func TestUpperRealTimeQuotaAndLifecycle(t *testing.T) {
 		_ = u2.Close(ctx)
 		t.Fatalf("CreateFile(ok.txt) error = %v", err)
 	}
-	if _, err := u2.WriteAt(ctx, fOk.Ino, []byte("123456"), 0); err != nil {
+	if _, err := u2.WriteFile(ctx, fOk.Ino, bytes.NewReader([]byte("123456"))); err != nil {
 		_ = u2.Close(ctx)
-		t.Fatalf("WriteAt(ok.txt) error = %v", err)
+		t.Fatalf("WriteFile(ok.txt) error = %v", err)
 	}
 	if usedB, usedF := u2.CurrentUsage(); usedB != 6 || usedF != 1 {
 		_ = u2.Close(ctx)
@@ -769,8 +785,8 @@ func TestUpperCommitLogAndDiff(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateFile(main.go) error = %v", err)
 	}
-	if _, err := upper.WriteAt(ctx, file.Ino, []byte("package main\n"), 0); err != nil {
-		t.Fatalf("WriteAt() error = %v", err)
+	if _, err := upper.WriteFile(ctx, file.Ino, bytes.NewReader([]byte("package main\n"))); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
 	}
 	if err := upper.SetXattr(ctx, file.Ino, "user.lang", []byte("go")); err != nil {
 		t.Fatalf("SetXattr() error = %v", err)
@@ -779,28 +795,8 @@ func TestUpperCommitLogAndDiff(t *testing.T) {
 		t.Fatalf("Symlink() error = %v", err)
 	}
 
-	attr, err := upper.ResolvePath(ctx, "/src/main.go", false)
-	if err != nil || attr.Size != 13 {
-		t.Fatalf("upper.ResolvePath() = (%+v, %v)", attr, err)
-	}
-	buf := make([]byte, 13)
-	if n, err := upper.ReadAt(ctx, file.Ino, buf, 0); err != nil || n != 13 || string(buf) != "package main\n" {
-		t.Fatalf("upper.ReadAt() = (%d, %q, %v)", n, string(buf), err)
-	}
-	if xv, err := upper.GetXattr(ctx, file.Ino, "user.lang"); err != nil || string(xv) != "go" {
-		t.Fatalf("upper.GetXattr() = (%q, %v)", string(xv), err)
-	}
 	if xnames, err := upper.ListXattr(ctx, file.Ino); err != nil || !slices.Equal(xnames, []string{"user.lang"}) {
 		t.Fatalf("upper.ListXattr() = (%v, %v)", xnames, err)
-	}
-	if target, err := upper.ReadLink(ctx, func() layer.Ino {
-		a, err := upper.Lookup(ctx, layer.RootIno, "entry")
-		if err != nil {
-			t.Fatalf("Lookup(entry) error = %v", err)
-		}
-		return a.Ino
-	}()); err != nil || target != "/src/main.go" {
-		t.Fatalf("upper.ReadLink() = (%q, %v)", target, err)
 	}
 	if entries, err := upper.ReadDir(ctx, layer.RootIno); err != nil || len(entries) != 2 {
 		t.Fatalf("upper.ReadDir(/) = (%+v, %v)", entries, err)
@@ -952,9 +948,9 @@ func TestMergeFullScenariosAndConflicts(t *testing.T) {
 		t.Fatalf("openTempUpperFromCommit(clean-feat): %v", err)
 	}
 	defer func() { _ = uFeat.Close(context.Background()) }()
-	sameAttr, err := uFeat.ResolvePath(ctx, "/same-edit.txt", false)
+	sameAttr, err := uFeat.Lookup(ctx, layer.RootIno, "same-edit.txt")
 	if err != nil {
-		t.Fatalf("ResolvePath(/same-edit.txt): %v", err)
+		t.Fatalf("Lookup(same-edit.txt): %v", err)
 	}
 	if _, err := uFeat.WriteFile(ctx, sameAttr.Ino, bytes.NewReader([]byte("v1"))); err != nil {
 		t.Fatalf("WriteFile(/same-edit.txt): %v", err)
@@ -976,8 +972,8 @@ func TestMergeFullScenariosAndConflicts(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateFile(script.sh): %v", err)
 	}
-	if _, err := uFeat.WriteAt(ctx, sc.Ino, []byte("#!/bin/sh\n"), 0); err != nil {
-		t.Fatalf("WriteAt(script.sh): %v", err)
+	if _, err := uFeat.WriteFile(ctx, sc.Ino, bytes.NewReader([]byte("#!/bin/sh\n"))); err != nil {
+		t.Fatalf("WriteFile(script.sh): %v", err)
 	}
 	if err := uFeat.SetXattr(ctx, sc.Ino, "user.exec", []byte("1")); err != nil {
 		t.Fatalf("SetXattr(script.sh): %v", err)

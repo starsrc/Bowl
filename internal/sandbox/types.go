@@ -38,7 +38,6 @@ type Options struct {
 	LeaseTTL               time.Duration
 	IngressRateBytesPerSec int64
 	Logger                 *slog.Logger
-	TraceIDExtractor       func(context.Context) string
 }
 
 type IngressSummary struct {

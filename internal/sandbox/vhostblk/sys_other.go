@@ -43,15 +43,3 @@ func (w *kickWaiter) close() {}
 func (w *kickWaiter) wait() (bool, bool, error) {
 	return false, true, ErrUnsupported
 }
-
-func newEventFD() (int, error) {
-	return -1, ErrUnsupported
-}
-
-func waitEventFD(fd int, timeoutMs int) (uint64, error) {
-	return 0, ErrUnsupported
-}
-
-func newSharedMemFD(size int) (int, []byte, error) {
-	return -1, nil, ErrUnsupported
-}

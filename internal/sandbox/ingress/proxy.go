@@ -61,15 +61,10 @@ type Proxy struct {
 	pools map[string]*sandboxPool
 }
 
-var _ StatsProvider = (*Proxy)(nil)
-
 type sandboxPool struct {
-	sandboxID      string
 	maxConns       int
 	maxBytesPerSec int64
 	sem            chan struct{}
-	readBucket     *tokenBucket
-	writeBucket    *tokenBucket
 	transport      *http.Transport
 }
 
@@ -128,17 +123,8 @@ func NewProxy(opts ServerOptions) (*Proxy, error) {
 	return p, nil
 }
 
-func (p *Proxy) Store() RouteStore {
-	return p.store
-}
-
 func (p *Proxy) Stats() Stats {
 	return p.stats.snapshot()
-}
-
-func (p *Proxy) UnregisterSandbox(sandboxID string) {
-	p.store.Unregister(sandboxID)
-	p.evictPool(sandboxID)
 }
 
 func (p *Proxy) Close() {
@@ -234,12 +220,9 @@ func (p *Proxy) getOrCreatePool(route Route) *sandboxPool {
 	}
 
 	pool := &sandboxPool{
-		sandboxID:      sandboxID,
 		maxConns:       maxConns,
 		maxBytesPerSec: route.MaxBytesPerSec,
 		sem:            make(chan struct{}, maxConns),
-		readBucket:     readBucket,
-		writeBucket:    writeBucket,
 		transport:      tr,
 	}
 	p.pools[sandboxID] = pool

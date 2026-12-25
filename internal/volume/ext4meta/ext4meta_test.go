@@ -3,7 +3,6 @@ package ext4meta_test
 import (
 	"bytes"
 	"encoding/binary"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -18,6 +17,48 @@ import (
 	"github.com/starsrc/bowl/internal/objectstore"
 	"github.com/starsrc/bowl/internal/volume/ext4meta"
 )
+
+func manifestByPath(m *ext4meta.BaseManifest) map[string]*ext4meta.ManifestEntry {
+	out := map[string]*ext4meta.ManifestEntry{}
+	if m == nil || len(m.Entries) == 0 {
+		return out
+	}
+	byLayer := make(map[layer.Ino]*ext4meta.ManifestEntry, len(m.Entries))
+	for i := range m.Entries {
+		byLayer[m.Entries[i].LayerIno] = &m.Entries[i]
+	}
+	root := byLayer[layer.RootIno]
+	if root == nil {
+		return out
+	}
+	out["/"] = root
+	visited := map[layer.Ino]bool{layer.RootIno: true}
+	type item struct {
+		entry *ext4meta.ManifestEntry
+		path  string
+	}
+	queue := []item{{entry: root, path: "/"}}
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		for _, de := range cur.entry.Entries {
+			child := byLayer[de.Ino]
+			if child == nil {
+				continue
+			}
+			childPath := "/" + de.Name
+			if cur.path != "/" {
+				childPath = cur.path + "/" + de.Name
+			}
+			out[childPath] = child
+			if child.Attr.Kind == layer.KindDir && !visited[child.LayerIno] {
+				visited[child.LayerIno] = true
+				queue = append(queue, item{entry: child, path: childPath})
+			}
+		}
+	}
+	return out
+}
 
 func TestFormatHelpersRoundTrip(t *testing.T) {
 	times := []time.Time{
@@ -315,19 +356,13 @@ func TestSynthesizeRichImageAndFsck(t *testing.T) {
 		t.Fatalf("expected non-empty meta blocks (%d) and data runs (%d)", len(bundle.MetaBlocks), len(bundle.DataRuns))
 	}
 
-	byPath := bundle.BaseManifest.ByPath()
+	byPath := manifestByPath(&bundle.BaseManifest)
 	smallEntry := byPath["/small.txt"]
 	if smallEntry == nil || byPath["/hardlink.txt"] != smallEntry {
 		t.Fatalf("expected /small.txt and /hardlink.txt to share manifest entry")
 	}
-	if !reflect.DeepEqual(smallEntry.Paths, []string{"/hardlink.txt", "/small.txt"}) {
-		t.Fatalf("hardlink paths = %v", smallEntry.Paths)
-	}
 	if bundle.BaseManifest.ByExt4Ino()[ext4meta.RootIno].LayerIno != layer.RootIno {
 		t.Fatalf("root ext4 ino mapping mismatch")
-	}
-	if bundle.BaseManifest.ByLayerIno()[4].Ext4Ino == 0 {
-		t.Fatalf("missing manifest lookup by layer ino")
 	}
 
 	imgPath := materializeImage(t, bundle, objData)
@@ -522,7 +557,7 @@ func TestManifestExt4LeavesAndCodecRoundTrip(t *testing.T) {
 		t.Fatalf("SynthesizeBundle: %v", err)
 	}
 
-	byPath := bundle.BaseManifest.ByPath()
+	byPath := manifestByPath(&bundle.BaseManifest)
 
 	small := byPath["/small.txt"]
 	if small == nil || len(small.Ext4Leaves) == 0 {
@@ -567,21 +602,6 @@ func TestManifestExt4LeavesAndCodecRoundTrip(t *testing.T) {
 		}
 	}
 
-	emptyJSON, err := json.Marshal(byPath["/empty.txt"])
-	if err != nil {
-		t.Fatalf("json.Marshal(/empty.txt): %v", err)
-	}
-	if strings.Contains(string(emptyJSON), `"Ext4Leaves"`) {
-		t.Fatalf("expected Ext4Leaves omitted in JSON for empty file, got %s", string(emptyJSON))
-	}
-	smallJSON, err := json.Marshal(small)
-	if err != nil {
-		t.Fatalf("json.Marshal(/small.txt): %v", err)
-	}
-	if !strings.Contains(string(smallJSON), `"Ext4Leaves"`) {
-		t.Fatalf("expected Ext4Leaves present in JSON for /small.txt, got %s", string(smallJSON))
-	}
-
 	sparse.Ext4Leaves = append(sparse.Ext4Leaves, ext4meta.ExtentLeaf{
 		LogicalBlock:  42,
 		Length:        7,
@@ -599,7 +619,7 @@ func TestManifestExt4LeavesAndCodecRoundTrip(t *testing.T) {
 	if !reflect.DeepEqual(decoded, bundle) {
 		t.Fatalf("DecodeExt4Bundle round-trip mismatch")
 	}
-	decodedSparse := decoded.BaseManifest.ByPath()["/sparse_multi.bin"]
+	decodedSparse := manifestByPath(&decoded.BaseManifest)["/sparse_multi.bin"]
 	if !reflect.DeepEqual(decodedSparse.Ext4Leaves, sparse.Ext4Leaves) {
 		t.Fatalf("decoded /sparse_multi.bin Ext4Leaves = %+v, want %+v", decodedSparse.Ext4Leaves, sparse.Ext4Leaves)
 	}
@@ -633,7 +653,7 @@ func TestBaseManifestCodecAndFileHelpers(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SynthesizeBundle: %v", err)
 	}
-	sparse := bundle.BaseManifest.ByPath()["/sparse_multi.bin"]
+	sparse := manifestByPath(&bundle.BaseManifest)["/sparse_multi.bin"]
 	sparse.Ext4Leaves = append(sparse.Ext4Leaves, ext4meta.ExtentLeaf{
 		LogicalBlock:  42,
 		Length:        7,

@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"log/slog"
 	"net"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/starsrc/bowl/internal/sandbox/agentproto"
@@ -16,27 +18,27 @@ func TestManagerActiveCountAndWideEvents(t *testing.T) {
 	var logBuf bytes.Buffer
 	logger := slog.New(slog.NewJSONHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelDebug}))
 
-	type traceKey struct{}
-	var seenTrace string
 	srv := agentproto.NewServer(agentproto.HandlerFuncs{
 		ExecFunc: func(ctx context.Context, req agentproto.ExecRequest) (agentproto.ExecResponse, error) {
-			seenTrace = agentproto.TraceIDFromContext(ctx)
 			return agentproto.ExecResponse{ExitCode: 3, Stdout: []byte("hi")}, nil
 		},
 	})
-	clientConn, serverConn := net.Pipe()
 	srvCtx, srvCancel := context.WithCancel(context.Background())
-	defer srvCancel()
-	go func() {
-		_ = srv.ServeConn(srvCtx, serverConn)
-	}()
-
-	agentCli := agentproto.NewClient(clientConn)
-	defer agentCli.Close()
-	agentCli.SetTraceIDExtractor(func(ctx context.Context) string {
-		v, _ := ctx.Value(traceKey{}).(string)
-		return v
+	var wg sync.WaitGroup
+	agentCli := agentproto.NewDialClient(func(context.Context) (io.ReadWriteCloser, error) {
+		clientConn, serverConn := net.Pipe()
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_ = srv.ServeConn(srvCtx, serverConn)
+		}()
+		return clientConn, nil
 	})
+	defer func() {
+		srvCancel()
+		_ = agentCli.Close()
+		wg.Wait()
+	}()
 
 	mgr := &Manager{
 		logger: logger,
@@ -55,16 +57,13 @@ func TestManagerActiveCountAndWideEvents(t *testing.T) {
 		t.Fatalf("ActiveCount = %d, want 1", got)
 	}
 
-	reqCtx := context.WithValue(context.Background(), traceKey{}, "0123456789abcdef0123456789abcdef")
+	reqCtx := context.Background()
 	resp, err := mgr.Exec(reqCtx, "sb-active", ExecRequest{Command: "echo"})
 	if err != nil {
 		t.Fatalf("Exec: %v", err)
 	}
 	if resp.ExitCode != 3 {
 		t.Fatalf("ExitCode = %d, want 3", resp.ExitCode)
-	}
-	if seenTrace != "0123456789abcdef0123456789abcdef" {
-		t.Fatalf("agent saw trace_id = %q, want %q", seenTrace, "0123456789abcdef0123456789abcdef")
 	}
 
 	if _, err := mgr.Create(reqCtx, CreateOptions{ID: "sb-bad"}); err == nil {

@@ -281,9 +281,6 @@ func TestFirecrackerDriverLifecycle(t *testing.T) {
 		ShutdownTimeout:   2 * time.Second,
 		APITimeout:        3 * time.Second,
 	})
-	if drv.Name() != "firecracker" {
-		t.Fatalf("Name() = %q, want firecracker", drv.Name())
-	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -306,9 +303,6 @@ func TestFirecrackerDriverLifecycle(t *testing.T) {
 	vm, err := drv.Start(ctx, cfg)
 	if err != nil {
 		t.Fatalf("Start: %v", err)
-	}
-	if vm.ID() != "sb-1" {
-		t.Fatalf("ID() = %q, want sb-1", vm.ID())
 	}
 
 	rawTrace, err := os.ReadFile(tracePath)
@@ -403,8 +397,8 @@ func TestFirecrackerDriverLifecycle(t *testing.T) {
 	if err := vm.Stop(ctx); err != nil {
 		t.Fatalf("Stop: %v", err)
 	}
-	if err := vm.Wait(ctx); err != nil {
-		t.Fatalf("Wait: %v", err)
+	if err := vm.(*firecrackerVM).wait(ctx); err != nil {
+		t.Fatalf("wait: %v", err)
 	}
 
 	rawTraceAfterStop, err := os.ReadFile(tracePath)
@@ -535,7 +529,7 @@ func TestFirecrackerJailerArgsAndBootIPWiring(t *testing.T) {
 		t.Fatalf("expected UseJailer=true")
 	}
 	wantChroot := filepath.Join(chrootBase, "firecracker", "sbj", "root")
-	if paths.ChrootDir != wantChroot || paths.HostRootfsSock != filepath.Join(wantChroot, "blk.sock") || paths.GuestRootfsSock != "/blk.sock" {
+	if paths.ChrootDir != wantChroot || paths.HostRootfsSock != filepath.Join(wantChroot, "blk.sock") {
 		t.Fatalf("unexpected runtime paths: %+v", paths)
 	}
 
@@ -686,38 +680,26 @@ func TestFirecrackerJailerArgsAndBootIPWiring(t *testing.T) {
 }
 
 func TestMockDriverLifecycle(t *testing.T) {
-	var wroteOffset int64
-	var wroteData []byte
-
 	drv := NewMockDriver(MockHooks{
 		OnExec: func(ctx context.Context, vm *MockVM, req agentproto.ExecRequest) (agentproto.ExecResponse, error) {
 			return agentproto.ExecResponse{
 				ExitCode: 0,
-				Stdout:   []byte(vm.ID() + ":" + req.Command),
+				Stdout:   []byte(vm.Config().SandboxID + ":" + req.Command),
 			}, nil
 		},
-		OnBlockWrite: func(ctx context.Context, vm *MockVM, offset int64, data []byte) error {
-			wroteOffset = offset
-			wroteData = append([]byte(nil), data...)
-			return nil
-		},
 	})
-	if drv.Name() != "mock" {
-		t.Fatalf("Name() = %q, want mock", drv.Name())
-	}
 
 	ctx := context.Background()
 	vm, err := drv.Start(ctx, StartConfig{
 		SandboxID: "mock-1",
 		WorkDir:   t.TempDir(),
-		Env:       map[string]string{"A": "1"},
 	})
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 
 	mvm, ok := drv.VM("mock-1")
-	if !ok || mvm.ID() != "mock-1" {
+	if !ok || mvm.Config().SandboxID != "mock-1" {
 		t.Fatalf("VM lookup failed")
 	}
 	if mvm.Config().AgentPort != agentproto.DefaultPort || mvm.Config().VCPUCount != 1 {
@@ -743,13 +725,6 @@ func TestMockDriverLifecycle(t *testing.T) {
 		t.Fatalf("Freeze: resp=%+v err=%v count=%d", fr, err, mvm.FreezeCount())
 	}
 
-	if err := mvm.SimulateBlockWrite(ctx, 4096, []byte("block-data")); err != nil {
-		t.Fatalf("SimulateBlockWrite: %v", err)
-	}
-	if wroteOffset != 4096 || string(wroteData) != "block-data" {
-		t.Fatalf("unexpected block write: off=%d data=%q", wroteOffset, wroteData)
-	}
-
 	if th, err := cli.Thaw(ctx, "/"); err != nil || !th.Thawed || mvm.ThawCount() != 1 {
 		t.Fatalf("Thaw: resp=%+v err=%v count=%d", th, err, mvm.ThawCount())
 	}
@@ -757,28 +732,8 @@ func TestMockDriverLifecycle(t *testing.T) {
 	if err := vm.Stop(ctx); err != nil {
 		t.Fatalf("Stop: %v", err)
 	}
-	if err := vm.Wait(ctx); err != nil {
-		t.Fatalf("Wait: %v", err)
-	}
 	if _, err := vm.DialGuest(ctx, agentproto.DefaultPort); !errors.Is(err, ErrVMStopped) {
 		t.Fatalf("DialGuest after Stop: got %v, want ErrVMStopped", err)
-	}
-	if err := mvm.SimulateBlockWrite(ctx, 0, []byte("x")); !errors.Is(err, ErrVMStopped) {
-		t.Fatalf("SimulateBlockWrite after Stop: got %v, want ErrVMStopped", err)
-	}
-
-	vm2, err := drv.Start(ctx, StartConfig{SandboxID: "mock-2"})
-	if err != nil {
-		t.Fatalf("Start vm2: %v", err)
-	}
-	mvm2, _ := drv.VM("mock-2")
-	wantErr := errors.New("guest panicked")
-	go func() {
-		time.Sleep(10 * time.Millisecond)
-		mvm2.SimulateExit(wantErr)
-	}()
-	if err := vm2.Wait(ctx); !errors.Is(err, wantErr) {
-		t.Fatalf("Wait after SimulateExit: got %v, want %v", err, wantErr)
 	}
 }
 
@@ -792,7 +747,7 @@ func TestJailerPermissionsAndKernelStaging(t *testing.T) {
 		GID:           1002,
 	})
 	paths := drv.SandboxRuntimePaths("sb-perm")
-	if !paths.UseJailer || paths.UID != 1001 || paths.GID != 1002 {
+	if !paths.UseJailer || paths.GID != 1002 {
 		t.Fatalf("unexpected RuntimePaths: %+v", paths)
 	}
 

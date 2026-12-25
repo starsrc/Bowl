@@ -9,7 +9,6 @@ import (
 const (
 	DefaultConfigName = "bowl"
 	DefaultConfigType = "yaml"
-	DefaultConfigFile = "bowl.yaml"
 
 	DefaultDataDir    = "./data"
 	DefaultUnixSocket = "/tmp/bowl/bowld.sock"

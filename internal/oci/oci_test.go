@@ -342,12 +342,34 @@ func chainLayerID(t *testing.T, pool *pgxpool.Pool, chainID string) layer.LayerI
 	return layer.LayerID(lid)
 }
 
-func TestConstructorAndValidationErrors(t *testing.T) {
-	if err := Migrate(nil, nil); !errors.Is(err, ErrNilContext) {
-		t.Fatalf("Migrate(nil, nil) = %v, want ErrNilContext", err)
+func findTag(t *testing.T, st Store, ref string, plat Platform) (Tag, bool) {
+	t.Helper()
+	parsed, err := ParseReference(ref, true)
+	if err != nil {
+		t.Fatalf("ParseReference(%q) error = %v", ref, err)
 	}
-	if err := Migrate(context.Background(), nil); !errors.Is(err, ErrInvalidInput) {
-		t.Fatalf("Migrate(bg, nil) = %v, want ErrInvalidInput", err)
+	normPlat, err := NormalizePlatform(plat, DefaultPlatform())
+	if err != nil {
+		t.Fatalf("NormalizePlatform(%+v) error = %v", plat, err)
+	}
+	tags, err := st.ListTags(context.Background())
+	if err != nil {
+		t.Fatalf("ListTags() error = %v", err)
+	}
+	for _, tg := range tags {
+		if tg.Ref == parsed.Canonical && tg.Platform == normPlat {
+			return tg, true
+		}
+	}
+	return Tag{}, false
+}
+
+func TestConstructorAndValidationErrors(t *testing.T) {
+	if err := migrate(nil, nil); !errors.Is(err, ErrNilContext) {
+		t.Fatalf("migrate(nil, nil) = %v, want ErrNilContext", err)
+	}
+	if err := migrate(context.Background(), nil); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("migrate(bg, nil) = %v, want ErrInvalidInput", err)
 	}
 	if _, err := New(nil, Options{}); !errors.Is(err, ErrNilContext) {
 		t.Fatalf("New(nil) = %v, want ErrNilContext", err)
@@ -438,9 +460,8 @@ func TestPullSingleAndMultiLayerWithChainIDSharing(t *testing.T) {
 		t.Fatalf("pulledA.CreatedAt = %v, want %v", pulledA.CreatedAt, createdAt)
 	}
 
-	metaA, err := env.layers.StatLayer(ctx, pulledA.LayerID)
-	if err != nil || metaA.State != layer.StateSealed {
-		t.Fatalf("StatLayer(pulledA) = %+v, %v; want sealed", metaA, err)
+	if _, err := env.layers.GetAttr(ctx, pulledA.LayerID, layer.RootIno); err != nil {
+		t.Fatalf("GetAttr(pulledA) error = %v", err)
 	}
 	if got, _ := readLayerFile(t, env.layers, pulledA.LayerID, "/etc/os-release"); string(got) != "ID=bowl\n" {
 		t.Fatalf("/etc/os-release = %q", got)
@@ -566,9 +587,8 @@ func TestPullCompressionFormats(t *testing.T) {
 		if pulled.Usage != (Usage{Bytes: 0, Files: 0}) {
 			t.Fatalf("scratch usage = %+v, want zero", pulled.Usage)
 		}
-		meta, err := env.layers.StatLayer(ctx, pulled.LayerID)
-		if err != nil || meta.State != layer.StateSealed {
-			t.Fatalf("scratch StatLayer = %+v, %v; want sealed", meta, err)
+		if _, err := env.layers.GetAttr(ctx, pulled.LayerID, layer.RootIno); err != nil {
+			t.Fatalf("scratch GetAttr = %v", err)
 		}
 		entries, err := env.layers.ReadDir(ctx, pulled.LayerID, layer.RootIno)
 		if err != nil || len(entries) != 0 {
@@ -726,26 +746,12 @@ func TestPullMultiArchAndPullPolicy(t *testing.T) {
 	if pulledByDigest.Digest != byDigestHash.String() {
 		t.Fatalf("pulledByDigest.Digest = %q, want %q", pulledByDigest.Digest, byDigestHash.String())
 	}
-	digestTag, err := env.store.GetTag(ctx, digestRef, amd64Plat)
-	if err != nil {
-		t.Fatalf("GetTag(%q) error = %v", digestRef, err)
+	digestTag, ok := findTag(t, env.store, digestRef, amd64Plat)
+	if !ok {
+		t.Fatalf("tag %q not found in ListTags", digestRef)
 	}
 	if digestTag.Ref != digestRef || digestTag.ImageDigest != byDigestHash.String() {
 		t.Fatalf("digestTag = %+v, want ref=%q digest=%q", digestTag, digestRef, byDigestHash.String())
-	}
-	tags, err := env.store.ListTags(ctx)
-	if err != nil {
-		t.Fatalf("ListTags error = %v", err)
-	}
-	foundDigestTag := false
-	for _, tg := range tags {
-		if tg.Ref == digestRef && tg.ImageDigest == byDigestHash.String() {
-			foundDigestTag = true
-			break
-		}
-	}
-	if !foundDigestTag {
-		t.Fatalf("expected digest pull reference %q in ListTags, got %+v", digestRef, tags)
 	}
 
 	reqsBefore = env.reg.totalReqs.Load()
@@ -938,9 +944,9 @@ func TestCatalogTagAndRemoveByTag(t *testing.T) {
 		t.Fatalf("aliasTag.ImageDigest = %q, want %q", aliasTag.ImageDigest, imgA.Digest)
 	}
 
-	gotTag, err := env.store.GetTag(ctx, "local/alias:latest", plat)
-	if err != nil || gotTag.ImageDigest != imgA.Digest {
-		t.Fatalf("GetTag = %+v, %v", gotTag, err)
+	gotTag, ok := findTag(t, env.store, "local/alias:latest", plat)
+	if !ok || gotTag.ImageDigest != imgA.Digest {
+		t.Fatalf("findTag(alias) = %+v, %v", gotTag, ok)
 	}
 
 	for _, ref := range []string{"local/alias:latest", imgA.Digest, env.reg.ref("rm/imga@" + imgA.Digest)} {
@@ -974,14 +980,14 @@ func TestCatalogTagAndRemoveByTag(t *testing.T) {
 	if rmAlias.Digest != imgA.Digest || rmAlias.Deleted || len(rmAlias.DeletedLayerIDs) != 0 || !slices.Equal(rmAlias.Untagged, []string{"index.docker.io/local/alias:latest"}) {
 		t.Fatalf("Remove(alias) = %+v, want digest=%q deleted=false 0 layers untagged=[index.docker.io/local/alias:latest]", rmAlias, imgA.Digest)
 	}
-	if _, err := env.store.GetTag(ctx, "local/alias:latest", plat); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("GetTag(alias) after Remove = %v, want ErrNotFound", err)
+	if _, ok := findTag(t, env.store, "local/alias:latest", plat); ok {
+		t.Fatalf("alias tag still present after Remove")
 	}
-	if _, err := env.store.GetImage(ctx, imgA.Digest); err != nil {
-		t.Fatalf("GetImage(imgA) after removing one of two tags = %v, want nil", err)
+	if _, err := env.store.Resolve(ctx, imgA.Digest, plat); err != nil {
+		t.Fatalf("Resolve(imgA) after removing one of two tags = %v, want nil", err)
 	}
-	if _, err := env.layers.StatLayer(ctx, imgA.LayerID); err != nil {
-		t.Fatalf("StatLayer(imgA) after removing one of two tags = %v, want nil", err)
+	if _, err := env.layers.GetAttr(ctx, imgA.LayerID, layer.RootIno); err != nil {
+		t.Fatalf("GetAttr(imgA) after removing one of two tags = %v, want nil", err)
 	}
 
 	if _, err := env.store.Remove(ctx, "local/alias:latest", RemoveOptions{Platform: plat}); !errors.Is(err, ErrNotFound) {
@@ -998,11 +1004,11 @@ func TestCatalogTagAndRemoveByTag(t *testing.T) {
 	if !slices.Equal(rmA.DeletedLayerIDs, []layer.LayerID{imgA.LayerID}) {
 		t.Fatalf("Remove(imgA).DeletedLayerIDs = %v, want [%q]", rmA.DeletedLayerIDs, imgA.LayerID)
 	}
-	if _, err := env.store.GetImage(ctx, imgA.Digest); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("GetImage(imgA) after Remove = %v, want ErrNotFound", err)
+	if _, err := env.store.Resolve(ctx, imgA.Digest, plat); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("Resolve(imgA) after Remove = %v, want ErrNotFound", err)
 	}
-	if _, err := env.layers.StatLayer(ctx, imgA.LayerID); !errors.Is(err, layer.ErrNotFound) {
-		t.Fatalf("StatLayer(imgA.LayerID) after Remove = %v, want layer.ErrNotFound", err)
+	if _, err := env.layers.GetAttr(ctx, imgA.LayerID, layer.RootIno); !errors.Is(err, layer.ErrNotFound) {
+		t.Fatalf("GetAttr(imgA.LayerID) after Remove = %v, want layer.ErrNotFound", err)
 	}
 	if rc := chainRefCount(t, env.pool, imgB.ChainIDs[0]); rc != 1 {
 		t.Fatalf("shared base ref_count after Remove(imgA) = %d, want 1", rc)
@@ -1036,11 +1042,11 @@ func TestCatalogTagAndRemoveByTag(t *testing.T) {
 		!slices.Contains(rmB.DeletedLayerIDs, baseLayerID) {
 		t.Fatalf("Remove(imgB) = %+v, want deleted=true with layers [%q, %q]", rmB, imgB.LayerID, baseLayerID)
 	}
-	if _, err := env.layers.StatLayer(ctx, imgB.LayerID); !errors.Is(err, layer.ErrNotFound) {
-		t.Fatalf("StatLayer(imgB.LayerID) after Remove(imgB) = %v, want layer.ErrNotFound", err)
+	if _, err := env.layers.GetAttr(ctx, imgB.LayerID, layer.RootIno); !errors.Is(err, layer.ErrNotFound) {
+		t.Fatalf("GetAttr(imgB.LayerID) after Remove(imgB) = %v, want layer.ErrNotFound", err)
 	}
-	if _, err := env.layers.StatLayer(ctx, baseLayerID); !errors.Is(err, layer.ErrNotFound) {
-		t.Fatalf("StatLayer(baseLayerID) after Remove(imgB) = %v, want layer.ErrNotFound", err)
+	if _, err := env.layers.GetAttr(ctx, baseLayerID, layer.RootIno); !errors.Is(err, layer.ErrNotFound) {
+		t.Fatalf("GetAttr(baseLayerID) after Remove(imgB) = %v, want layer.ErrNotFound", err)
 	}
 	if n := countTableRows(t, env.pool, "oci.images"); n != 0 {
 		t.Fatalf("oci.images after Remove(imgB) = %d, want 0", n)
@@ -1092,15 +1098,15 @@ func TestRemoveByDigestRefAndBareDigest(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Pull(%q) error = %v", digestRef, err)
 		}
-		gotTag, err := env.store.GetTag(ctx, digestRef, plat)
-		if err != nil || gotTag.Ref != digestRef || gotTag.ImageDigest != pulled.Digest {
-			t.Fatalf("GetTag(%q) = %+v, %v", digestRef, gotTag, err)
+		gotTag, ok := findTag(t, env.store, digestRef, plat)
+		if !ok || gotTag.Ref != digestRef || gotTag.ImageDigest != pulled.Digest {
+			t.Fatalf("findTag(%q) = %+v, %v", digestRef, gotTag, ok)
 		}
 		pruned, err := env.store.Prune(ctx)
 		if err != nil || pruned.DeletedImages != 0 || len(pruned.DeletedLayerIDs) != 0 {
 			t.Fatalf("Prune() = %+v, %v; want 0 deleted", pruned, err)
 		}
-		if _, err := env.store.GetImage(ctx, pulled.Digest); err != nil {
+		if _, err := env.store.Resolve(ctx, pulled.Digest, plat); err != nil {
 			t.Fatalf("digest-pulled image missing after Prune: %v", err)
 		}
 
@@ -1113,14 +1119,14 @@ func TestRemoveByDigestRefAndBareDigest(t *testing.T) {
 			!slices.Equal(rmRes.DeletedLayerIDs, []layer.LayerID{pulled.LayerID}) {
 			t.Fatalf("Remove(%q) = %+v", digestRef, rmRes)
 		}
-		if _, err := env.store.GetTag(ctx, digestRef, plat); !errors.Is(err, ErrNotFound) {
-			t.Fatalf("GetTag after Remove = %v, want ErrNotFound", err)
+		if _, ok := findTag(t, env.store, digestRef, plat); ok {
+			t.Fatalf("tag still present after Remove")
 		}
-		if _, err := env.store.GetImage(ctx, pulled.Digest); !errors.Is(err, ErrNotFound) {
-			t.Fatalf("GetImage after Remove = %v, want ErrNotFound", err)
+		if _, err := env.store.Resolve(ctx, pulled.Digest, plat); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("Resolve after Remove = %v, want ErrNotFound", err)
 		}
-		if _, err := env.layers.StatLayer(ctx, pulled.LayerID); !errors.Is(err, layer.ErrNotFound) {
-			t.Fatalf("StatLayer after Remove = %v, want layer.ErrNotFound", err)
+		if _, err := env.layers.GetAttr(ctx, pulled.LayerID, layer.RootIno); !errors.Is(err, layer.ErrNotFound) {
+			t.Fatalf("GetAttr after Remove = %v, want layer.ErrNotFound", err)
 		}
 	})
 
@@ -1142,8 +1148,8 @@ func TestRemoveByDigestRefAndBareDigest(t *testing.T) {
 		if err != nil || img2.Digest != img.Digest || env.reg.totalReqs.Load() != reqsBefore {
 			t.Fatalf("local digest pull hit failed: img=%+v err=%v reqs=%d", img2, err, env.reg.totalReqs.Load()-reqsBefore)
 		}
-		if _, err := env.store.GetTag(ctx, digestRef, plat); err != nil {
-			t.Fatalf("GetTag(%q) after local digest pull hit = %v", digestRef, err)
+		if _, ok := findTag(t, env.store, digestRef, plat); !ok {
+			t.Fatalf("tag %q missing after local digest pull hit", digestRef)
 		}
 
 		if _, err := env.store.Remove(ctx, img.Digest, RemoveOptions{Force: false}); !errors.Is(err, ErrImageInUse) {
@@ -1167,8 +1173,8 @@ func TestRemoveByDigestRefAndBareDigest(t *testing.T) {
 			!slices.Equal(rmSingle.DeletedLayerIDs, []layer.LayerID{img.LayerID}) {
 			t.Fatalf("Remove(bare digest with 1 ref) = %+v", rmSingle)
 		}
-		if _, err := env.store.GetImage(ctx, img.Digest); !errors.Is(err, ErrNotFound) {
-			t.Fatalf("GetImage after 1-ref bare digest Remove = %v, want ErrNotFound", err)
+		if _, err := env.store.Resolve(ctx, img.Digest, plat); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("Resolve after 1-ref bare digest Remove = %v, want ErrNotFound", err)
 		}
 
 		imgForce, err := env.store.Pull(ctx, tagRef, PullOptions{})
@@ -1191,11 +1197,11 @@ func TestRemoveByDigestRefAndBareDigest(t *testing.T) {
 			!slices.Equal(rmForce.DeletedLayerIDs, []layer.LayerID{imgForce.LayerID}) {
 			t.Fatalf("Remove(bare digest, Force:true) = %+v", rmForce)
 		}
-		if _, err := env.store.GetImage(ctx, imgForce.Digest); !errors.Is(err, ErrNotFound) {
-			t.Fatalf("GetImage after Force Remove = %v, want ErrNotFound", err)
+		if _, err := env.store.Resolve(ctx, imgForce.Digest, plat); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("Resolve after Force Remove = %v, want ErrNotFound", err)
 		}
-		if _, err := env.layers.StatLayer(ctx, imgForce.LayerID); !errors.Is(err, layer.ErrNotFound) {
-			t.Fatalf("StatLayer after Force Remove = %v, want layer.ErrNotFound", err)
+		if _, err := env.layers.GetAttr(ctx, imgForce.LayerID, layer.RootIno); !errors.Is(err, layer.ErrNotFound) {
+			t.Fatalf("GetAttr after Force Remove = %v, want layer.ErrNotFound", err)
 		}
 	})
 
@@ -1226,8 +1232,8 @@ func TestRemoveByDigestRefAndBareDigest(t *testing.T) {
 			!slices.Equal(rmDangling.DeletedLayerIDs, []layer.LayerID{img1.LayerID}) {
 			t.Fatalf("Remove(dangling) = %+v", rmDangling)
 		}
-		if _, err := env.store.GetImage(ctx, img1.Digest); !errors.Is(err, ErrNotFound) {
-			t.Fatalf("GetImage(img1) = %v, want ErrNotFound", err)
+		if _, err := env.store.Resolve(ctx, img1.Digest, plat); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("Resolve(img1) = %v, want ErrNotFound", err)
 		}
 		if got, _ := readLayerFile(t, env.layers, img2.LayerID, "/ver.txt"); string(got) != "v2" {
 			t.Fatalf("img2 /ver.txt = %q, want v2", got)
@@ -1286,7 +1292,7 @@ func TestPruneDanglingImages(t *testing.T) {
 		t.Fatalf("expected distinct digest after PullAlways overwrite")
 	}
 
-	if _, err := env.store.GetImage(ctx, imgV1.Digest); err != nil {
+	if _, err := env.store.Resolve(ctx, imgV1.Digest, plat); err != nil {
 		t.Fatalf("dangling imgV1 should still exist before Prune: %v", err)
 	}
 
@@ -1297,11 +1303,11 @@ func TestPruneDanglingImages(t *testing.T) {
 	if pruned.DeletedImages != 1 || !slices.Equal(pruned.DeletedLayerIDs, []layer.LayerID{imgV1.LayerID}) {
 		t.Fatalf("Prune() = %+v, want DeletedImages=1 DeletedLayerIDs=[%q]", pruned, imgV1.LayerID)
 	}
-	if _, err := env.store.GetImage(ctx, imgV1.Digest); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("GetImage(imgV1) after Prune = %v, want ErrNotFound", err)
+	if _, err := env.store.Resolve(ctx, imgV1.Digest, plat); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("Resolve(imgV1) after Prune = %v, want ErrNotFound", err)
 	}
-	if _, err := env.layers.StatLayer(ctx, imgV1.LayerID); !errors.Is(err, layer.ErrNotFound) {
-		t.Fatalf("StatLayer(imgV1) after Prune = %v, want layer.ErrNotFound", err)
+	if _, err := env.layers.GetAttr(ctx, imgV1.LayerID, layer.RootIno); !errors.Is(err, layer.ErrNotFound) {
+		t.Fatalf("GetAttr(imgV1) after Prune = %v, want layer.ErrNotFound", err)
 	}
 	if n := countTableRows(t, env.pool, "oci.inflight_layers"); n != 0 {
 		t.Fatalf("inflight_layers after Prune = %d, want 0", n)
@@ -1928,8 +1934,8 @@ func TestConcurrentPullRemoveAndPrune(t *testing.T) {
 					errCh <- fmt.Errorf("img %d round %d pull: %w", idx, round, err)
 					return
 				}
-				if _, err := env.layers.StatLayer(ctx, img.LayerID); err != nil {
-					errCh <- fmt.Errorf("img %d round %d stat: %w", idx, round, err)
+				if _, err := env.layers.GetAttr(ctx, img.LayerID, layer.RootIno); err != nil {
+					errCh <- fmt.Errorf("img %d round %d getattr: %w", idx, round, err)
 					return
 				}
 				if round < 2 {
@@ -2097,8 +2103,8 @@ func TestStartupRecovery(t *testing.T) {
 		"orphanChildLayer":     orphanChildLayer.ID,
 		"orphanLiveChildLayer": orphanLiveChildLayer.ID,
 	} {
-		if _, err := env.layers.StatLayer(ctx, lid); !errors.Is(err, layer.ErrNotFound) {
-			t.Fatalf("StatLayer(%s=%q) after startup recovery = %v, want layer.ErrNotFound", name, lid, err)
+		if _, err := env.layers.GetAttr(ctx, lid, layer.RootIno); !errors.Is(err, layer.ErrNotFound) {
+			t.Fatalf("GetAttr(%s=%q) after startup recovery = %v, want layer.ErrNotFound", name, lid, err)
 		}
 	}
 

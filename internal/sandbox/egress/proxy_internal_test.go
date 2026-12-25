@@ -192,7 +192,6 @@ func TestLivePolicyAndSecretRevocation(t *testing.T) {
 		Secrets: []runtimeSecret{
 			{
 				ID:           "sec-live",
-				Name:         "live",
 				Placeholder:  placeholder,
 				Value:        realSecret,
 				AllowedHosts: []string{"api.example.com"},
@@ -378,7 +377,7 @@ func TestHandleHTTPHostMismatchAndCopyResponseHeaders(t *testing.T) {
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("ServeHTTP host mismatch status = %d, want 400", rec.Code)
 	}
-	events := audit.Events()
+	events := audit.List(AuditFilter{Limit: 100})
 	if len(events) != 1 || events[0].Reason != "host_mismatch" {
 		t.Fatalf("expected host_mismatch audit event, got %+v", events)
 	}
@@ -401,6 +400,155 @@ func TestHandleHTTPHostMismatchAndCopyResponseHeaders(t *testing.T) {
 		if dst.Get(stripped) != "" {
 			t.Fatalf("hop-by-hop header %q was not stripped: %+v", stripped, dst)
 		}
+	}
+}
+
+func TestPolicyEvaluation(t *testing.T) {
+	compiled, err := CompilePolicy(Policy{
+		DefaultAction: ActionDeny,
+		AllowDomains:  []string{"api.example.com", "*.github.com"},
+		DenyDomains:   []string{"evil.github.com", "api.example.com"},
+		AllowCIDRs:    []string{"203.0.113.0/24"},
+		DenyCIDRs:     []string{"203.0.113.50/32"},
+		AllowedPorts:  []int{80, 443},
+	})
+	if err != nil {
+		t.Fatalf("CompilePolicy: %v", err)
+	}
+
+	cases := []struct {
+		name   string
+		host   string
+		port   int
+		want   Action
+		reason string
+	}{
+		{name: "deny overrides allow exact", host: "api.example.com", port: 443, want: ActionDeny, reason: "domain_denied"},
+		{name: "wildcard allow", host: "raw.github.com", port: 443, want: ActionAllow, reason: "domain_allowed"},
+		{name: "nested wildcard allow", host: "a.b.github.com.", port: 80, want: ActionAllow, reason: "domain_allowed"},
+		{name: "wildcard does not match apex", host: "github.com", port: 443, want: ActionDeny, reason: "default_deny"},
+		{name: "wildcard does not match suffix", host: "notgithub.com", port: 443, want: ActionDeny, reason: "default_deny"},
+		{name: "deny overrides wildcard allow", host: "EVIL.GITHUB.COM", port: 443, want: ActionDeny, reason: "domain_denied"},
+		{name: "port denied", host: "raw.github.com", port: 8080, want: ActionDeny, reason: "port_denied"},
+		{name: "cidr allow", host: "203.0.113.10", port: 443, want: ActionAllow, reason: "cidr_allowed"},
+		{name: "cidr deny overrides allow", host: "203.0.113.50", port: 443, want: ActionDeny, reason: "cidr_denied"},
+		{name: "ssrf loopback ipv4", host: "127.0.0.1", port: 80, want: ActionDeny, reason: "private_ip_denied"},
+		{name: "ssrf rfc1918", host: "10.0.0.1", port: 443, want: ActionDeny, reason: "private_ip_denied"},
+		{name: "ssrf imds link local", host: "169.254.169.254", port: 80, want: ActionDeny, reason: "private_ip_denied"},
+		{name: "ssrf ipv6 loopback", host: "[::1]", port: 443, want: ActionDeny, reason: "private_ip_denied"},
+		{name: "ssrf ipv4-mapped ipv6", host: "::ffff:169.254.169.254", port: 80, want: ActionDeny, reason: "private_ip_denied"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			allowed, reason, denied := compiled.checkStage1("", tc.host, tc.port)
+			got := ActionDeny
+			if allowed && !denied {
+				got = ActionAllow
+			}
+			if got != tc.want || reason != tc.reason {
+				t.Fatalf("checkStage1(%q, %d) = (%s, %s), want (%s, %s)", tc.host, tc.port, got, reason, tc.want, tc.reason)
+			}
+		})
+	}
+}
+
+func TestAllowPrivateIPsFailClosedDefault(t *testing.T) {
+	compiled, err := CompilePolicy(Policy{
+		DefaultAction: ActionAllow,
+	})
+	if err != nil {
+		t.Fatalf("CompilePolicy: %v", err)
+	}
+
+	blocked := []string{
+		"127.0.0.1",
+		"10.0.0.1",
+		"169.254.169.254",
+		"192.0.0.1",
+		"198.18.0.1",
+		"::1",
+		"::ffff:169.254.169.254",
+		"::127.0.0.1",
+		"::ffff:0:127.0.0.1",
+		"64:ff9b::169.254.169.254",
+		"64:ff9b:1::127.0.0.1",
+		"2002:7f00:1::",
+		"2001:0:4136:e378::1",
+		"2001:2::1",
+		"fec0::1",
+		"fe80::1%eth0",
+	}
+
+	for _, host := range blocked {
+		_, reason, denied := compiled.checkStage1("", host, 443)
+		if !denied || reason != "private_ip_denied" {
+			t.Errorf("checkStage1(%q, 443) = (denied=%v, %s), want (denied=true, private_ip_denied)", host, denied, reason)
+		}
+		if addr, err := netip.ParseAddr(host); err == nil {
+			if !IsPrivateOrSpecialIP(addr) {
+				t.Errorf("IsPrivateOrSpecialIP(%q) = false, want true", host)
+			}
+		}
+	}
+
+	def, err := CompilePolicy(DefaultPolicy())
+	if err != nil {
+		t.Fatalf("CompilePolicy(DefaultPolicy): %v", err)
+	}
+	if _, reason, denied := def.checkStage1("", "127.0.0.1", 443); !denied || reason != "private_ip_denied" {
+		t.Fatalf("DefaultPolicy 127.0.0.1 = (denied=%v, %s), want (denied=true, private_ip_denied)", denied, reason)
+	}
+	if _, reason, denied := def.checkStage1("", "example.com", 443); !denied || reason != "default_deny" {
+		t.Fatalf("DefaultPolicy example.com = (denied=%v, %s), want (denied=true, default_deny)", denied, reason)
+	}
+}
+
+func TestDefaultAllowedPorts(t *testing.T) {
+	compiled, err := CompilePolicy(Policy{
+		DefaultAction: ActionAllow,
+	})
+	if err != nil {
+		t.Fatalf("CompilePolicy: %v", err)
+	}
+
+	cases := []struct {
+		proto  string
+		port   int
+		want   Action
+		reason string
+	}{
+		{proto: "http", port: 80, want: ActionAllow, reason: "default_allow"},
+		{proto: "http", port: 443, want: ActionDeny, reason: "port_denied"},
+		{proto: "http", port: 8080, want: ActionDeny, reason: "port_denied"},
+		{proto: "connect", port: 443, want: ActionAllow, reason: "default_allow"},
+		{proto: "connect", port: 80, want: ActionDeny, reason: "port_denied"},
+		{proto: "connect", port: 22, want: ActionDeny, reason: "port_denied"},
+	}
+	for _, tc := range cases {
+		allowed, reason, denied := compiled.checkStage1(tc.proto, "example.com", tc.port)
+		got := ActionDeny
+		if allowed && !denied {
+			got = ActionAllow
+		}
+		if got != tc.want || reason != tc.reason {
+			t.Errorf("checkStage1(%q, example.com, %d) = (%s, %s), want (%s, %s)",
+				tc.proto, tc.port, got, reason, tc.want, tc.reason)
+		}
+	}
+
+	explicit, err := CompilePolicy(Policy{
+		DefaultAction: ActionAllow,
+		AllowedPorts:  []int{8443},
+	})
+	if err != nil {
+		t.Fatalf("CompilePolicy explicit: %v", err)
+	}
+	if allowed, _, denied := explicit.checkStage1("connect", "example.com", 8443); !allowed || denied {
+		t.Fatalf("explicit port 8443 should be allowed")
+	}
+	if _, rsn, denied := explicit.checkStage1("connect", "example.com", 443); !denied || rsn != "port_denied" {
+		t.Fatalf("explicit port list should deny 443: (denied=%v, %s)", denied, rsn)
 	}
 }
 

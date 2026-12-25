@@ -101,7 +101,7 @@ sudo bowl sandbox exec demo -- uname -a
 Snapshot the running sandbox into an immutable commit, then fork a parallel sandbox onto a new branch `exp` without interrupting `demo`:
 
 ```bash
-sudo bowl sandbox commit demo -m "initial change" --wait
+sudo bowl sandbox commit demo -m "initial change"
 sudo bowl sandbox fork demo --branch exp --id demo-exp
 ```
 
@@ -123,7 +123,7 @@ sudo bowl sandbox rm demo
 
 | Program | Where it runs | Directory |
 | --- | --- | --- |
-| `bowld` | Host daemon (control API, background tasks, sandbox runtime, egress/ingress proxies) | `cmd/bowld` |
+| `bowld` | Host daemon (control API, sandbox runtime, egress/ingress proxies) | `cmd/bowld` |
 | `bowl` | Host CLI (shares `bowl.yaml` with `bowld`) | `cmd/bowl` |
 | `bowl-agent` | Inside each sandbox guest (command execution, live snapshot coordination, ingress bridge) | `cmd/bowl-agent` |
 

@@ -26,11 +26,6 @@ type HealthResponse struct {
 	ImageCacheIdle  int               `json:"image_cache_idle,omitempty"`
 }
 
-type GCResponse struct {
-	DeletedImages   int64    `json:"deleted_images"`
-	DeletedLayerIDs []string `json:"deleted_layer_ids,omitempty"`
-}
-
 type PullImageRequest struct {
 	Ref      string `json:"ref"`
 	Platform string `json:"platform,omitempty"`
@@ -233,7 +228,6 @@ type MountInfo struct {
 	CommitID    string    `json:"commit_id"`
 	LayerID     string    `json:"layer_id"`
 	Mode        string    `json:"mode"`
-	HolderKind  string    `json:"holder_kind"`
 	HolderID    string    `json:"holder_id"`
 	CreatedAt   time.Time `json:"created_at"`
 	HeartbeatAt time.Time `json:"heartbeat_at"`

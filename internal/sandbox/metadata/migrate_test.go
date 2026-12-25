@@ -122,14 +122,9 @@ func TestSandboxMetadataQueries(t *testing.T) {
 		t.Fatalf("MarkSandboxStopped = (%d, %v), want (1, nil)", updated, err)
 	}
 
-	runningOnly, err := q.ListSandboxes(ctx, false)
-	if err != nil || len(runningOnly) != 1 || runningOnly[0].ID != "sb-2" {
-		t.Fatalf("ListSandboxes(false) = (%+v, %v)", runningOnly, err)
-	}
-
-	all, err := q.ListSandboxes(ctx, true)
+	all, err := q.ListSandboxes(ctx)
 	if err != nil || len(all) != 2 || all[0].ID != "sb-2" || all[1].ID != "sb-1" {
-		t.Fatalf("ListSandboxes(true) = (%+v, %v)", all, err)
+		t.Fatalf("ListSandboxes() = (%+v, %v)", all, err)
 	}
 
 	reconciled, err := q.ReconcileRunningSandboxes(ctx, 300)

@@ -28,9 +28,6 @@ cmd_sync() {
   rsync -avz --delete \
     --exclude '.git/' \
     --exclude 'bin/' \
-    --exclude 'docs/node_modules/' \
-    --exclude 'docs/build/' \
-    --exclude 'docs/.docusaurus/' \
     --exclude '.idea/' \
     --exclude '.worktrees/' \
     --exclude '__pycache__/' \

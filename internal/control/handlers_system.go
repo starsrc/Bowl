@@ -22,12 +22,3 @@ func (h *httpServer) handleHealth(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, resp)
 }
-
-func (h *httpServer) handleGC(w http.ResponseWriter, r *http.Request) {
-	resp, err := h.svc.GC(r.Context())
-	if err != nil {
-		writeError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, resp)
-}

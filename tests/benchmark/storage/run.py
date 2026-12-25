@@ -8,7 +8,7 @@ PostgreSQL `pg_database_size`) vs logical aggregate workspace size across:
   S2: 1-to-N fan-out with partial mutations (append, partial overwrite, new small
       files, delete+recreate) measured both live uncommitted & committed at rest
   S3: Deep agent checkpoint chain (G=50 generations of commit->fork->mutate)
-  S4: Branch pruning (delete 45/50 checkpoints) & background reclaim verification
+  S4: Branch pruning (delete 45/50 checkpoints) & synchronous reclaim verification
 """
 
 from __future__ import annotations

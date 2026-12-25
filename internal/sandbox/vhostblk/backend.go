@@ -18,10 +18,7 @@ const (
 
 var (
 	ErrInvalidArgument = errors.New("vhostblk: invalid argument")
-	ErrClosed          = errors.New("vhostblk: server closed")
 	ErrUnsupported     = errors.New("vhostblk: unsupported operation")
-	ErrReadOnly        = errors.New("vhostblk: backend is read-only")
-	ErrOutOfRange      = errors.New("vhostblk: offset out of range")
 	ErrProtocol        = errors.New("vhostblk: protocol error")
 	ErrInvalidMemory   = errors.New("vhostblk: invalid guest memory address")
 )

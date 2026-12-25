@@ -77,19 +77,6 @@ func (s *pgStore) lookupTagImage(ctx context.Context, canonicalRef string, platf
 	return Image{}, false, err
 }
 
-func (s *pgStore) GetImage(ctx context.Context, digest string) (Image, error) {
-	if ctx == nil {
-		return Image{}, ErrNilContext
-	}
-	if err := ctx.Err(); err != nil {
-		return Image{}, err
-	}
-	if err := ValidateDigest(digest); err != nil {
-		return Image{}, err
-	}
-	return s.getImageLocal(ctx, digest)
-}
-
 func (s *pgStore) getImageLocal(ctx context.Context, digest string) (Image, error) {
 	row, err := s.queries.GetImage(ctx, digest)
 	if err != nil {
@@ -167,36 +154,6 @@ func (s *pgStore) Tag(ctx context.Context, digest string, ref string, platform P
 	})
 	s.refMu.Unlock()
 	if err != nil {
-		return Tag{}, err
-	}
-	return tagRowToTag(row), nil
-}
-
-func (s *pgStore) GetTag(ctx context.Context, ref string, platform Platform) (Tag, error) {
-	if ctx == nil {
-		return Tag{}, ErrNilContext
-	}
-	if err := ctx.Err(); err != nil {
-		return Tag{}, err
-	}
-	parsed, err := ParseReference(ref, s.insecure)
-	if err != nil {
-		return Tag{}, err
-	}
-	normPlatform, err := NormalizePlatform(platform, s.defaultPlatform)
-	if err != nil {
-		return Tag{}, err
-	}
-	row, err := s.queries.GetTag(ctx, sqlcgen.GetTagParams{
-		Ref:     parsed.Canonical,
-		Os:      normPlatform.OS,
-		Arch:    normPlatform.Architecture,
-		Variant: normPlatform.Variant,
-	})
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return Tag{}, ErrNotFound
-		}
 		return Tag{}, err
 	}
 	return tagRowToTag(row), nil

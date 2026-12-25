@@ -9,7 +9,6 @@ type memoryRegion struct {
 	guestPhysAddr uint64
 	memorySize    uint64
 	userspaceAddr uint64
-	mmapOffset    uint64
 	raw           []byte
 	data          []byte
 }
@@ -88,7 +87,6 @@ func (m *MemoryTable) SetRegions(specs []VhostUserMemoryRegion, fds []int) error
 			guestPhysAddr: spec.GuestPhysAddr,
 			memorySize:    spec.MemorySize,
 			userspaceAddr: spec.UserspaceAddr,
-			mmapOffset:    spec.MmapOffset,
 			raw:           raw,
 			data:          data,
 		})
@@ -127,7 +125,6 @@ func (m *MemoryTable) AddRegion(spec VhostUserMemoryRegion, fd int) error {
 		guestPhysAddr: spec.GuestPhysAddr,
 		memorySize:    spec.MemorySize,
 		userspaceAddr: spec.UserspaceAddr,
-		mmapOffset:    spec.MmapOffset,
 		raw:           raw,
 		data:          data,
 	})
@@ -248,18 +245,6 @@ func (m *MemoryTable) ReadGPA(gpa uint64, dst []byte) error {
 	off := 0
 	for _, c := range chunks {
 		off += copy(dst[off:], c)
-	}
-	return nil
-}
-
-func (m *MemoryTable) WriteGPA(gpa uint64, src []byte) error {
-	chunks, err := m.MapGPA(gpa, uint64(len(src)))
-	if err != nil {
-		return err
-	}
-	off := 0
-	for _, c := range chunks {
-		off += copy(c, src[off:])
 	}
 	return nil
 }

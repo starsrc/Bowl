@@ -627,8 +627,6 @@ func TestFullCommandTreeRouting(t *testing.T) {
 		})
 
 		switch {
-		case r.Method == http.MethodPost && r.URL.Path == "/v1/gc":
-			writeJSONResp(w, http.StatusOK, api.GCResponse{DeletedImages: 2, DeletedLayerIDs: []string{"l1"}})
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/images/pull":
 			writeJSONResp(w, http.StatusOK, api.ImageInfo{Digest: "sha256:abc", Platform: "linux/amd64", LayerID: "l1", PulledAt: now})
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/images/inspect":
@@ -683,7 +681,7 @@ func TestFullCommandTreeRouting(t *testing.T) {
 		case r.Method == http.MethodDelete && r.URL.Path == "/v1/volumes/vol-1/fs/path":
 			writeJSONResp(w, http.StatusOK, api.CommitInfo{ID: "c-rm", VolumeID: "vol-1"})
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/volumes/vol-1/mounts":
-			writeJSONResp(w, http.StatusOK, []api.MountInfo{{ID: "m1", Branch: "main", Mode: "rw", HolderKind: "sandbox", HolderID: "sb-1"}})
+			writeJSONResp(w, http.StatusOK, []api.MountInfo{{ID: "m1", Branch: "main", Mode: "rw", HolderID: "sb-1"}})
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/sandboxes":
 			writeJSONResp(w, http.StatusCreated, api.SandboxInfo{ID: "sb-1", Status: "running", VolumeID: "vol-1", Branch: "main", VCPUCount: 2, MemSizeMiB: 512})
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/sandboxes":
@@ -733,7 +731,6 @@ func TestFullCommandTreeRouting(t *testing.T) {
 	defer srv.Close()
 
 	commands := [][]string{
-		{"gc"},
 		{"img", "pull", "alpine:latest", "--platform", "linux/amd64", "--policy", "always"},
 		{"img", "inspect", "alpine:latest"},
 		{"img", "tag", "sha256:abc", "my:tag"},
@@ -1013,8 +1010,8 @@ func TestVolumeMountsTable(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet && r.URL.Path == "/v1/volumes/vol-1/mounts" {
 			writeJSONResp(w, http.StatusOK, []api.MountInfo{
-				{ID: "m1", Branch: "main", Mode: "rw", HolderKind: "sandbox", HolderID: "sb-1"},
-				{ID: "m2", Branch: "dev", Mode: "ro", HolderKind: "sandbox", HolderID: "sb-2"},
+				{ID: "m1", Branch: "main", Mode: "rw", HolderID: "sb-1"},
+				{ID: "m2", Branch: "dev", Mode: "ro", HolderID: "sb-2"},
 			})
 			return
 		}
@@ -1030,7 +1027,7 @@ func TestVolumeMountsTable(t *testing.T) {
 	if len(lines) != 3 {
 		t.Fatalf("expected 3 table lines, got %d:\n%s", len(lines), stdout)
 	}
-	if got := strings.Join(strings.Fields(lines[0]), " "); got != "ID BRANCH MODE HOLDER_KIND HOLDER_ID EXPIRES_AT" {
+	if got := strings.Join(strings.Fields(lines[0]), " "); got != "ID BRANCH MODE HOLDER_ID EXPIRES_AT" {
 		t.Fatalf("unexpected mounts table header: %q", lines[0])
 	}
 	if !strings.Contains(lines[1], "sb-1") || !strings.Contains(lines[2], "sb-2") {

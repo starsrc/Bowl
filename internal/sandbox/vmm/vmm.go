@@ -18,15 +18,12 @@ var (
 )
 
 type Driver interface {
-	Name() string
 	Start(ctx context.Context, cfg StartConfig) (VM, error)
 }
 
 type VM interface {
-	ID() string
 	DialGuest(ctx context.Context, port uint32) (net.Conn, error)
 	Stop(ctx context.Context) error
-	Wait(ctx context.Context) error
 }
 
 type TokenBucket struct {
@@ -53,12 +50,9 @@ type StartConfig struct {
 	GuestMAC          string
 	GuestIP           string
 	HostIP            string
-	NetRxRateLimiter  *RateLimiterConfig
-	NetTxRateLimiter  *RateLimiterConfig
 	VsockCID          uint32
 	VsockUDSPath      string
 	AgentPort         uint32
-	Env               map[string]string
 }
 
 func hasBootArgKey(bootArgs, key string) bool {
@@ -101,13 +95,6 @@ func normalizeConfig(cfg StartConfig, defaultKernel, defaultBootArgs string) Sta
 	}
 	if cfg.AgentPort == 0 {
 		cfg.AgentPort = agentproto.DefaultPort
-	}
-	if len(cfg.Env) > 0 {
-		envCopy := make(map[string]string, len(cfg.Env))
-		for k, v := range cfg.Env {
-			envCopy[k] = v
-		}
-		cfg.Env = envCopy
 	}
 	return cfg
 }

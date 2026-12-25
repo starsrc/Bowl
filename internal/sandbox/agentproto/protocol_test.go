@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -46,7 +47,24 @@ func TestFrameTooLarge(t *testing.T) {
 	}
 }
 
-func TestServerAndPersistentClient(t *testing.T) {
+func newPipeDialClient(ctx context.Context, srv *Server) (*Client, func()) {
+	var wg sync.WaitGroup
+	cli := NewDialClient(func(context.Context) (io.ReadWriteCloser, error) {
+		clientConn, serverConn := net.Pipe()
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_ = srv.ServeConn(ctx, serverConn)
+		}()
+		return clientConn, nil
+	})
+	return cli, func() {
+		_ = cli.Close()
+		wg.Wait()
+	}
+}
+
+func TestServerAndDialClient(t *testing.T) {
 	var freezeCalls atomic.Int32
 	var thawCalls atomic.Int32
 
@@ -80,17 +98,11 @@ func TestServerAndPersistentClient(t *testing.T) {
 		},
 	})
 
-	clientConn, serverConn := net.Pipe()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	done := make(chan error, 1)
-	go func() {
-		done <- srv.ServeConn(ctx, serverConn)
-	}()
-
-	cli := NewClient(clientConn)
-	defer cli.Close()
+	cli, cleanup := newPipeDialClient(ctx, srv)
+	defer cleanup()
 
 	h, err := cli.Health(ctx)
 	if err != nil {
@@ -123,7 +135,8 @@ func TestServerAndPersistentClient(t *testing.T) {
 		t.Fatalf("unexpected exec response: %+v", ex)
 	}
 
-	if _, err := cli.Exec(ctx, ExecRequest{Command: "fail"}); err == nil || !IsRPCError(err) {
+	var rpcErr *RPCError
+	if _, err := cli.Exec(ctx, ExecRequest{Command: "fail"}); err == nil || !errors.As(err, &rpcErr) {
 		t.Fatalf("expected RPCError, got %v", err)
 	}
 
@@ -146,8 +159,8 @@ func TestServerAndPersistentClient(t *testing.T) {
 	if err := cli.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
-	if err := <-done; err != nil {
-		t.Fatalf("ServeConn: %v", err)
+	if _, err := cli.Health(ctx); !errors.Is(err, ErrClosed) {
+		t.Fatalf("Health after Close: got %v, want ErrClosed", err)
 	}
 }
 
@@ -210,7 +223,9 @@ func TestDialClientAndFirecrackerVsockHandshake(t *testing.T) {
 		}
 	}()
 
-	cli := NewFirecrackerVsockClient(sockPath, DefaultPort)
+	cli := NewDialClient(func(ctx context.Context) (io.ReadWriteCloser, error) {
+		return DialFirecrackerVsock(ctx, sockPath, DefaultPort)
+	})
 	defer cli.Close()
 
 	h, err := cli.WaitReady(ctx, 5*time.Millisecond)
@@ -239,7 +254,9 @@ func TestDialClientAndFirecrackerVsockHandshake(t *testing.T) {
 	}
 	callsWG.Wait()
 
-	badCli := NewFirecrackerVsockClient(sockPath, DefaultPort+1)
+	badCli := NewDialClient(func(ctx context.Context) (io.ReadWriteCloser, error) {
+		return DialFirecrackerVsock(ctx, sockPath, DefaultPort+1)
+	})
 	if _, err := badCli.Health(ctx); !errors.Is(err, ErrHandshakeFailed) {
 		t.Fatalf("bad port got %v, want ErrHandshakeFailed", err)
 	}
@@ -264,15 +281,14 @@ func TestClientContextCancel(t *testing.T) {
 		},
 	})
 
-	clientConn, serverConn := net.Pipe()
 	srvCtx, srvCancel := context.WithCancel(context.Background())
 	defer srvCancel()
-	go func() {
-		_ = srv.ServeConn(srvCtx, serverConn)
-	}()
 
-	cli := NewClient(clientConn)
-	defer cli.Close()
+	cli, cleanup := newPipeDialClient(srvCtx, srv)
+	defer func() {
+		srvCancel()
+		cleanup()
+	}()
 
 	callCtx, callCancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
 	defer callCancel()
@@ -280,82 +296,6 @@ func TestClientContextCancel(t *testing.T) {
 	_, err := cli.Exec(callCtx, ExecRequest{Command: "sleep"})
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("got %v, want DeadlineExceeded", err)
-	}
-}
-
-func TestTraceIDRoundTripAndExtractor(t *testing.T) {
-	type customTraceKey struct{}
-
-	var (
-		mu       sync.Mutex
-		observed []string
-	)
-	srv := NewServer(HandlerFuncs{
-		HealthFunc: func(ctx context.Context, req HealthRequest) (HealthResponse, error) {
-			mu.Lock()
-			observed = append(observed, TraceIDFromContext(ctx))
-			mu.Unlock()
-			return HealthResponse{Ready: true}, nil
-		},
-		ExecFunc: func(ctx context.Context, req ExecRequest) (ExecResponse, error) {
-			return ExecResponse{Stdout: []byte(TraceIDFromContext(ctx))}, nil
-		},
-	})
-
-	clientConn, serverConn := net.Pipe()
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	done := make(chan error, 1)
-	go func() {
-		done <- srv.ServeConn(ctx, serverConn)
-	}()
-
-	cli := NewClient(clientConn)
-	defer cli.Close()
-
-	if _, err := cli.Health(ctx); err != nil {
-		t.Fatalf("Health without trace: %v", err)
-	}
-
-	ctxDirect := WithTraceID(ctx, "4bf92f3577b34da6a3ce929d0e0e4736")
-	resp, err := cli.Exec(ctxDirect, ExecRequest{Command: "echo"})
-	if err != nil {
-		t.Fatalf("Exec with direct trace: %v", err)
-	}
-	if string(resp.Stdout) != "4bf92f3577b34da6a3ce929d0e0e4736" {
-		t.Fatalf("direct trace_id = %q, want %q", resp.Stdout, "4bf92f3577b34da6a3ce929d0e0e4736")
-	}
-
-	cli.SetTraceIDExtractor(func(c context.Context) string {
-		v, _ := c.Value(customTraceKey{}).(string)
-		return v
-	})
-
-	ctxExtracted := context.WithValue(ctx, customTraceKey{}, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
-	if _, err := cli.Health(ctxExtracted); err != nil {
-		t.Fatalf("Health with extractor: %v", err)
-	}
-
-	ctxBoth := WithTraceID(ctxExtracted, "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
-	respBoth, err := cli.Exec(ctxBoth, ExecRequest{Command: "echo"})
-	if err != nil {
-		t.Fatalf("Exec with both traces: %v", err)
-	}
-	if string(respBoth.Stdout) != "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" {
-		t.Fatalf("precedence trace_id = %q, want direct value", respBoth.Stdout)
-	}
-
-	mu.Lock()
-	gotObs := append([]string(nil), observed...)
-	mu.Unlock()
-	if len(gotObs) != 2 || gotObs[0] != "" || gotObs[1] != "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" {
-		t.Fatalf("observed health trace IDs = %#v, want [\"\", \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"]", gotObs)
-	}
-
-	_ = cli.Close()
-	if err := <-done; err != nil {
-		t.Fatalf("ServeConn: %v", err)
 	}
 }
 
@@ -368,17 +308,11 @@ func TestBootstrapRequestEnv(t *testing.T) {
 		},
 	})
 
-	clientConn, serverConn := net.Pipe()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	done := make(chan error, 1)
-	go func() {
-		done <- srv.ServeConn(ctx, serverConn)
-	}()
-
-	cli := NewClient(clientConn)
-	defer cli.Close()
+	cli, cleanup := newPipeDialClient(ctx, srv)
+	defer cleanup()
 
 	wantEnv := []string{"FOO=bar", "HELLO=world"}
 	if _, err := cli.Bootstrap(ctx, BootstrapRequest{
@@ -389,10 +323,5 @@ func TestBootstrapRequestEnv(t *testing.T) {
 	}
 	if len(got.Env) != len(wantEnv) || got.Env[0] != wantEnv[0] || got.Env[1] != wantEnv[1] {
 		t.Fatalf("got Env=%v, want %v", got.Env, wantEnv)
-	}
-
-	_ = cli.Close()
-	if err := <-done; err != nil {
-		t.Fatalf("ServeConn: %v", err)
 	}
 }

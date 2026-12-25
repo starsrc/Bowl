@@ -8,13 +8,6 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func openDeltaFile(path string, flag int, perm os.FileMode, directIO bool) (*os.File, error) {
-	if directIO {
-		flag |= unix.O_DIRECT
-	}
-	return os.OpenFile(path, flag, perm)
-}
-
 func createTempDeltaFile(dir, prefix string, directIO bool) (*os.File, error) {
 	f, err := os.CreateTemp(dir, prefix+"-*.delta")
 	if err != nil {

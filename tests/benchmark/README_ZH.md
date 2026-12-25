@@ -59,7 +59,7 @@ tests/benchmark/
 
 1. **同一块磁盘、隔离目录、严格串行执行**：裸盘测试运行在 `/mnt/bench-data/raw-work`，Bowl 的 `objects/` 与 `blocks/` 存储在 `/mnt/bench-data/bowl-data`。所有对照组严格串行运行，每项测试结束后彻底清理临时文件、沙箱与分支。
 2. **预构建基础卷（`prepare_volumes.sh`）**：`bench-base`（`W-Clean`）预先内置 `bowl-agent` 以及与宿主机版本完全一致的 4 套测试工具；`bench-repo`（`W-Repo`，逻辑大小 `656.63 MiB`）在此基础上生成确定性 `/workspace`（`10,000` 个 `.py` 源码文件约 `60 MiB` + `64 MiB` `/workspace/big.bin`）。计时阶段完全不包含下载、编译或镜像解压开销。
-3. **严格有序的双层页缓存清理与宿主机 Direct I/O**：裸盘直接清理宿主机缓存（`sync && echo 3 > /proc/sys/vm/drop_caches && sleep 1`）。Bowl 沙箱遵循**先客体机、后宿主机**顺序（先经 `bowl sandbox exec` 在客体机内 `sync` 并丢弃 Guest 页缓存，再在宿主机 `sync` 并丢弃 Host 页缓存），防止客体机 `sync` 反向重新预热宿主机页缓存。`fio` 套件额外以 `--volume-block-direct-io`（`BOWL_VOLUME_BLOCK_DIRECT_IO=true`）启动 `bowld`，使宿主机侧 `active.delta` 同样绕过宿主机页缓存，确保与裸盘 `O_DIRECT` 公平对齐。
+3. **严格有序的双层页缓存清理与宿主机 Direct I/O**：裸盘直接清理宿主机缓存（`sync && echo 3 > /proc/sys/vm/drop_caches && sleep 1`）。Bowl 沙箱遵循**先客体机、后宿主机**顺序（先经 `bowl sandbox exec` 在客体机内 `sync` 并丢弃 Guest 页缓存，再在宿主机 `sync` 并丢弃 Host 页缓存），防止客体机 `sync` 反向重新预热宿主机页缓存。`fio` 套件额外以 `--volume-block-direct-io`（`BOWL_VOLUME_BLOCK_DIRECT_IO=true`）启动 `bowld`，使宿主机侧临时 `*.delta` 同样绕过宿主机页缓存，确保与裸盘 `O_DIRECT` 公平对齐。
 4. **真实物理磁盘空间计量（`storage/run.py`）**：每次采样前执行 `sync` 与 PostgreSQL `CHECKPOINT;`，使用 `du -B1 -s`（基于 `st_blocks * 512` 真实已分配磁盘块，而非表观大小 `du -sb`）分别计量 `objects/`、`blocks/branch-deltas/`、`blocks/image-cache/`（作为有界 LRU 缓存单列），并结合 `pg_database_size()` 计量数据库物理增量。
 
 ---
@@ -129,7 +129,7 @@ tests/benchmark/
 
 ### 套件 2：文件系统极限性能测试（`fio`）
 
-> **缓存与落盘机制说明**：裸盘 `O_DIRECT` 直接穿透宿主机页缓存直达底层块设备。为确保物理盘公平对比，`fio` 套件以 `--volume-block-direct-io`（`BOWL_VOLUME_BLOCK_DIRECT_IO=true`，生产默认 `false`）启动 `bowld`，使 `CoWDevice` 的 `active.delta` 同样经 `O_DIRECT` 绕过宿主机页缓存，并在收到 `VIRTIO_BLK_T_FLUSH`（`end_fsync=1` / `fdatasync=1`）时刷盘。顺序吞吐任务采用单遍写入/读取（不启用 `--time_based=1`）以消除回绕缓存命中与内存覆写合并；QD1 写任务对预写入的 1 GiB 文件执行覆盖写（`--overwrite=1`），剥离 ext4 未写区段日志开销；已提交层（Committed Layer）读测试在全新启动的 `--ro` 沙箱中直接读取 `SharedImage`（`image-cache/*.meta` + `objectstore/*.data`）。所有读与混合任务运行前均同时清空**客体机与宿主机双层页缓存**。
+> **缓存与落盘机制说明**：裸盘 `O_DIRECT` 直接穿透宿主机页缓存直达底层块设备。为确保物理盘公平对比，`fio` 套件以 `--volume-block-direct-io`（`BOWL_VOLUME_BLOCK_DIRECT_IO=true`，生产默认 `false`）启动 `bowld`，使 `CoWDevice` 的临时 `*.delta` 同样经 `O_DIRECT` 绕过宿主机页缓存，并在收到 `VIRTIO_BLK_T_FLUSH`（`end_fsync=1` / `fdatasync=1`）时刷盘。顺序吞吐任务采用单遍写入/读取（不启用 `--time_based=1`）以消除回绕缓存命中与内存覆写合并；QD1 写任务对预写入的 1 GiB 文件执行覆盖写（`--overwrite=1`），剥离 ext4 未写区段日志开销；已提交层（Committed Layer）读测试在全新启动的 `--ro` 沙箱中直接读取 `SharedImage`（`image-cache/*.meta` + `objectstore/*.data`）。所有读与混合任务运行前均同时清空**客体机与宿主机双层页缓存**。
 
 #### 吞吐量与峰值 IOPS 对比
 
@@ -160,7 +160,7 @@ tests/benchmark/
 - **核心结论**：
   - 在 `bowld` 开启 `--volume-block-direct-io` 并采用 32 GiB 单遍顺序测试后，全部 `O_DIRECT` 数据均反映真实底层块设备吞吐，彻底消除了宿主机页缓存虚高干扰。
   - 随机 4K 峰值写达到 **`93.4k IOPS`**（裸盘 `178.5k IOPS` 的 **`52.3%`**）；随机 4K 冷读（`44.8k–48.5k IOPS`，`19.7–21.6%`）与 70/30 混合读写（`47.6k IOPS`，`22.7%`）主要受限于默认单队列 `vhost-user-blk`（`queues=1`，`qsize=256`）。
-  - 直接读取不可变**已提交层**（`SharedImage`）的冷顺序读达到 **`1,975.88 MiB/s`**（裸盘的 `31.2%`），高于 `active.delta` 顺序读（`1,460.84 MiB/s`）；已提交层 4K 随机读达 **`37.9k IOPS`**。
+  - 直接读取不可变**已提交层**（`SharedImage`）的冷顺序读达到 **`1,975.88 MiB/s`**（裸盘的 `31.2%`），高于临时 `*.delta` 顺序读（`1,460.84 MiB/s`）；已提交层 4K 随机读达 **`37.9k IOPS`**。
   - QD1 4K 延迟（冷读 `578–595 µs`、持久化覆写 `255 µs`）包含 `vm3` 嵌套 KVM 的 VM-exit 开销及严格宿主机 `O_DIRECT` 派发路径开销。
 
 ---
@@ -249,7 +249,7 @@ tests/benchmark/
 
 ### 套件 4：大/小文件读写与 Stat 综合测试（`juicefs bench`）
 
-> **对称热 VFS 基准说明**：裸盘与 Bowl 沙箱均在 `SKIP_DROP_CACHES=true`（且 Bowl 使用生产默认缓冲 `active.delta`，`BOWL_VOLUME_BLOCK_DIRECT_IO=false`）条件下运行，作为应用层对称热 VFS 吞吐参考。`juicefs bench` 写入不调用 `fsync()`，且其内置 `drop_caches` 缺少前置 `sync` 且无法从客体机内清理宿主机缓存，否则会造成不对称脏页滞留。严格冷盘物理 I/O 与持久化小文件 `fsync`（`-y`）对比请参见 `fio` 与 `mdtest` 套件。
+> **对称热 VFS 基准说明**：裸盘与 Bowl 沙箱均在 `SKIP_DROP_CACHES=true`（且 Bowl 使用生产默认缓冲临时 `*.delta`，`BOWL_VOLUME_BLOCK_DIRECT_IO=false`）条件下运行，作为应用层对称热 VFS 吞吐参考。`juicefs bench` 写入不调用 `fsync()`，且其内置 `drop_caches` 缺少前置 `sync` 且无法从客体机内清理宿主机缓存，否则会造成不对称脏页滞留。严格冷盘物理 I/O 与持久化小文件 `fsync`（`-y`）对比请参见 `fio` 与 `mdtest` 套件。
 
 #### 单线程（`-p 1`）与 8 线程（`-p 8`）对比（`--block-size 1M --big-file-size 1G --small-file-size 128K --small-file-count 1000`，`SKIP_DROP_CACHES=true`）
 

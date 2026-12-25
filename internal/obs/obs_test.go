@@ -87,7 +87,9 @@ func TestRegistryPrometheusOutput(t *testing.T) {
 	reg := NewRegistry()
 	reg.RegisterGoRuntimeMetrics()
 	var c Counter
-	c.Add(7)
+	for range 7 {
+		c.Inc()
+	}
 	h := NewDurationHistogram()
 
 	var wg sync.WaitGroup

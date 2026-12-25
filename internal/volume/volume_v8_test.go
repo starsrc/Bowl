@@ -62,8 +62,8 @@ func TestCreateVolumeRootfsAndSyncLayerCache(t *testing.T) {
 	if err != nil {
 		t.Fatalf("layers.CreateFile(): %v", err)
 	}
-	if _, err := env.layers.WriteAt(ctx, baseLayer.ID, fAttr.Ino, []byte("ID=alpine\n"), 0); err != nil {
-		t.Fatalf("layers.WriteAt(): %v", err)
+	if _, err := env.layers.WriteFile(ctx, baseLayer.ID, fAttr.Ino, bytes.NewReader([]byte("ID=alpine\n"))); err != nil {
+		t.Fatalf("layers.WriteFile(): %v", err)
 	}
 	if _, err := env.layers.Seal(ctx, baseLayer.ID); err != nil {
 		t.Fatalf("layers.Seal(): %v", err)
@@ -234,8 +234,9 @@ func TestSyncLayerCacheChainAndIncrementalBuild(t *testing.T) {
 	if err != nil {
 		t.Fatalf("loadExt4Meta(c2): %v", err)
 	}
-	if bundle.BaseManifest.ByPath()["/f1.txt"] == nil || bundle.BaseManifest.ByPath()["/f2.txt"] == nil {
-		t.Fatalf("c2 BaseManifest missing expected files: %v", bundle.BaseManifest.ByPath())
+	c2Paths := manifestByPath(&bundle.BaseManifest)
+	if c2Paths["/f1.txt"] == nil || c2Paths["/f2.txt"] == nil {
+		t.Fatalf("c2 BaseManifest missing expected files: %v", c2Paths)
 	}
 }
 
@@ -257,9 +258,9 @@ func TestCommitExpectedParentAndMergeCAS(t *testing.T) {
 		_ = u1.Close(ctx)
 		t.Fatalf("u1.CreateFile: %v", err)
 	}
-	if _, err := u1.WriteAt(ctx, f1.Ino, []byte("a"), 0); err != nil {
+	if _, err := u1.WriteFile(ctx, f1.Ino, bytes.NewReader([]byte("a"))); err != nil {
 		_ = u1.Close(ctx)
-		t.Fatalf("u1.WriteAt: %v", err)
+		t.Fatalf("u1.WriteFile: %v", err)
 	}
 
 	c1, err := env.store.commitTempLayer(ctx, vol.ID, "main", u1, c0.ID, "", "", "c1", "")
@@ -299,9 +300,9 @@ func TestCommitExpectedParentAndMergeCAS(t *testing.T) {
 		_ = uRace.Close(ctx)
 		t.Fatalf("uRace.CreateFile: %v", err)
 	}
-	if _, err := uRace.WriteAt(ctx, fRace.Ino, []byte("discard-me"), 0); err != nil {
+	if _, err := uRace.WriteFile(ctx, fRace.Ino, bytes.NewReader([]byte("discard-me"))); err != nil {
 		_ = uRace.Close(ctx)
-		t.Fatalf("uRace.WriteAt: %v", err)
+		t.Fatalf("uRace.WriteFile: %v", err)
 	}
 	raceLayerID := uRace.LayerID()
 
@@ -324,8 +325,8 @@ func TestCommitExpectedParentAndMergeCAS(t *testing.T) {
 
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
-		meta, statErr := env.layers.StatLayer(ctx, raceLayerID)
-		if statErr == nil && meta.State == layer.StateSealed {
+		var state string
+		if scanErr := env.pool.QueryRow(ctx, `SELECT state FROM layer.layers WHERE id = $1`, string(raceLayerID)).Scan(&state); scanErr == nil && state == string(layer.StateSealed) {
 			break
 		}
 		time.Sleep(10 * time.Millisecond)
@@ -415,63 +416,48 @@ func TestMountGatingLeasesAndActiveMountProtection(t *testing.T) {
 		t.Fatalf("CreateVolume(): %v", err)
 	}
 
-	if _, err := env.store.AcquireMount(ctx, AcquireMountOptions{
-		VolumeID:   vol.ID,
-		Branch:     "main",
-		Mode:       MountModeRO,
-		HolderKind: MountHolderKind("fuse"),
-		HolderID:   "fuse-1",
-		TTL:        30 * time.Second,
-	}); !errors.Is(err, ErrInvalidInput) {
-		t.Fatalf("AcquireMount(holder_kind=fuse) = %v, want ErrInvalidInput", err)
-	}
-
-	mRW, err := env.store.AcquireMount(ctx, AcquireMountOptions{
-		VolumeID:   vol.ID,
-		Branch:     "main",
-		Mode:       MountModeRW,
-		HolderKind: MountHolderSandbox,
-		HolderID:   "sb-rw-1",
-		TTL:        30 * time.Second,
+	mRW, err := env.store.acquireMount(ctx, AcquireMountOptions{
+		VolumeID: vol.ID,
+		Branch:   "main",
+		Mode:     MountModeRW,
+		HolderID: "sb-rw-1",
+		TTL:      30 * time.Second,
 	})
 	if err != nil {
-		t.Fatalf("AcquireMount(rw): %v", err)
+		t.Fatalf("acquireMount(rw): %v", err)
 	}
-	if mRW.CommitID != c0.ID || mRW.LayerID != c0.LayerID || mRW.Mode != MountModeRW || mRW.HolderKind != MountHolderSandbox || mRW.HolderID != "sb-rw-1" {
+	if mRW.CommitID != c0.ID || mRW.LayerID != c0.LayerID || mRW.Mode != MountModeRW || mRW.HolderID != "sb-rw-1" {
 		t.Fatalf("unexpected mRW: %+v", mRW)
 	}
 
-	if _, err := env.store.AcquireMount(ctx, AcquireMountOptions{
-		VolumeID:   vol.ID,
-		Branch:     "main",
-		Mode:       MountModeRW,
-		HolderKind: MountHolderSandbox,
-		HolderID:   "sb-rw-2",
-		TTL:        30 * time.Second,
+	if _, err := env.store.acquireMount(ctx, AcquireMountOptions{
+		VolumeID: vol.ID,
+		Branch:   "main",
+		Mode:     MountModeRW,
+		HolderID: "sb-rw-2",
+		TTL:      30 * time.Second,
 	}); !errors.Is(err, ErrMountActive) {
-		t.Fatalf("second rw AcquireMount = %v, want ErrMountActive", err)
+		t.Fatalf("second rw acquireMount = %v, want ErrMountActive", err)
 	}
 
-	mRO1, err := env.store.AcquireMount(ctx, AcquireMountOptions{
-		VolumeID:   vol.ID,
-		Branch:     "main",
-		Mode:       MountModeRO,
-		HolderKind: MountHolderSandbox,
-		HolderID:   "sb-ro-1",
-		TTL:        30 * time.Second,
+	mRO1, err := env.store.acquireMount(ctx, AcquireMountOptions{
+		VolumeID: vol.ID,
+		Branch:   "main",
+		Mode:     MountModeRO,
+		HolderID: "sb-ro-1",
+		TTL:      30 * time.Second,
 	})
 	if err != nil {
-		t.Fatalf("AcquireMount(ro-1): %v", err)
+		t.Fatalf("acquireMount(ro-1): %v", err)
 	}
-	mRO2, err := env.store.AcquireMount(ctx, AcquireMountOptions{
-		VolumeID:   vol.ID,
-		Branch:     "main",
-		Mode:       MountModeRO,
-		HolderKind: MountHolderSandbox,
-		HolderID:   "sb-ro-2",
+	mRO2, err := env.store.acquireMount(ctx, AcquireMountOptions{
+		VolumeID: vol.ID,
+		Branch:   "main",
+		Mode:     MountModeRO,
+		HolderID: "sb-ro-2",
 	})
 	if err != nil {
-		t.Fatalf("AcquireMount(ro-2 default TTL): %v", err)
+		t.Fatalf("acquireMount(ro-2 default TTL): %v", err)
 	}
 	if mRO2.ExpiresAt.Sub(mRO2.CreatedAt) != DefaultMountTTL {
 		t.Fatalf("default TTL = %v, want %v", mRO2.ExpiresAt.Sub(mRO2.CreatedAt), DefaultMountTTL)
@@ -482,13 +468,13 @@ func TestMountGatingLeasesAndActiveMountProtection(t *testing.T) {
 		t.Fatalf("ListMounts = (%d, %v), want 3", len(mounts), err)
 	}
 
-	if _, err := env.store.HeartbeatMount(ctx, mRW.ID, 0); !errors.Is(err, ErrInvalidInput) {
-		t.Fatalf("HeartbeatMount(ttl=0) = %v, want ErrInvalidInput", err)
+	if _, err := env.store.heartbeatMount(ctx, mRW.ID, 0); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("heartbeatMount(ttl=0) = %v, want ErrInvalidInput", err)
 	}
 	advance(10 * time.Second)
-	hbRW, err := env.store.HeartbeatMount(ctx, mRW.ID, 40*time.Second)
+	hbRW, err := env.store.heartbeatMount(ctx, mRW.ID, 40*time.Second)
 	if err != nil {
-		t.Fatalf("HeartbeatMount(): %v", err)
+		t.Fatalf("heartbeatMount(): %v", err)
 	}
 	if !hbRW.ExpiresAt.After(mRW.ExpiresAt) || hbRW.CommitID != c0.ID || hbRW.LayerID != c0.LayerID {
 		t.Fatalf("unexpected hbRW: %+v", hbRW)
@@ -504,16 +490,15 @@ func TestMountGatingLeasesAndActiveMountProtection(t *testing.T) {
 	if _, err := env.store.CreateBranch(ctx, vol.ID, "feat", "main"); err != nil {
 		t.Fatalf("CreateBranch(feat): %v", err)
 	}
-	mFeat, err := env.store.AcquireMount(ctx, AcquireMountOptions{
-		VolumeID:   vol.ID,
-		Branch:     "feat",
-		Mode:       MountModeRW,
-		HolderKind: MountHolderSandbox,
-		HolderID:   "sb-feat",
-		TTL:        20 * time.Second,
+	mFeat, err := env.store.acquireMount(ctx, AcquireMountOptions{
+		VolumeID: vol.ID,
+		Branch:   "feat",
+		Mode:     MountModeRW,
+		HolderID: "sb-feat",
+		TTL:      20 * time.Second,
 	})
 	if err != nil {
-		t.Fatalf("AcquireMount(feat): %v", err)
+		t.Fatalf("acquireMount(feat): %v", err)
 	}
 	if err := env.store.DeleteBranch(ctx, vol.ID, "feat"); !errors.Is(err, ErrMountActive) {
 		t.Fatalf("DeleteBranch(feat) with active mount = %v, want ErrMountActive", err)
@@ -522,37 +507,36 @@ func TestMountGatingLeasesAndActiveMountProtection(t *testing.T) {
 		t.Fatalf("ResetBranch(feat) with active mount = %v, want ErrMountActive", err)
 	}
 
-	if err := env.store.ReleaseMount(ctx, mRO1.ID); err != nil {
-		t.Fatalf("ReleaseMount(mRO1): %v", err)
+	if err := env.store.releaseMount(ctx, mRO1.ID); err != nil {
+		t.Fatalf("releaseMount(mRO1): %v", err)
 	}
-	if err := env.store.ReleaseMount(ctx, mRO1.ID); err != nil {
-		t.Fatalf("second ReleaseMount(mRO1): %v", err)
+	if err := env.store.releaseMount(ctx, mRO1.ID); err != nil {
+		t.Fatalf("second releaseMount(mRO1): %v", err)
 	}
-	if err := env.store.ReleaseMount(ctx, mRO2.ID); err != nil {
-		t.Fatalf("ReleaseMount(mRO2): %v", err)
+	if err := env.store.releaseMount(ctx, mRO2.ID); err != nil {
+		t.Fatalf("releaseMount(mRO2): %v", err)
 	}
 
 	advance(60 * time.Second)
-	if _, err := env.store.HeartbeatMount(ctx, mRW.ID, 30*time.Second); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("HeartbeatMount(expired) = %v, want ErrNotFound", err)
+	if _, err := env.store.heartbeatMount(ctx, mRW.ID, 30*time.Second); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("heartbeatMount(expired) = %v, want ErrNotFound", err)
 	}
 	if active, err := env.store.ListMounts(ctx, vol.ID); err != nil || len(active) != 0 {
 		t.Fatalf("ListMounts after expiry = (%d, %v), want 0", len(active), err)
 	}
 
-	mRWNew, err := env.store.AcquireMount(ctx, AcquireMountOptions{
-		VolumeID:   vol.ID,
-		Branch:     "main",
-		Mode:       MountModeRW,
-		HolderKind: MountHolderSandbox,
-		HolderID:   "sb-3",
-		TTL:        30 * time.Second,
+	mRWNew, err := env.store.acquireMount(ctx, AcquireMountOptions{
+		VolumeID: vol.ID,
+		Branch:   "main",
+		Mode:     MountModeRW,
+		HolderID: "sb-3",
+		TTL:      30 * time.Second,
 	})
 	if err != nil {
-		t.Fatalf("AcquireMount(rw after previous expired): %v", err)
+		t.Fatalf("acquireMount(rw after previous expired): %v", err)
 	}
-	if err := env.store.ReleaseMount(ctx, mRWNew.ID); err != nil {
-		t.Fatalf("ReleaseMount(mRWNew): %v", err)
+	if err := env.store.releaseMount(ctx, mRWNew.ID); err != nil {
+		t.Fatalf("releaseMount(mRWNew): %v", err)
 	}
 
 	if _, err := env.store.ResetBranch(ctx, vol.ID, "feat", string(c0.ID), ResetBranchOptions{}); err != nil {
@@ -595,11 +579,11 @@ func TestUpperWriteFilesBatchNetQuota(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateFile(f2): %v", err)
 	}
-	if _, err := upper.WriteAt(ctx, f1.Ino, []byte("12345678"), 0); err != nil {
-		t.Fatalf("WriteAt(f1): %v", err)
+	if _, err := upper.WriteFile(ctx, f1.Ino, bytes.NewReader([]byte("12345678"))); err != nil {
+		t.Fatalf("WriteFile(f1): %v", err)
 	}
-	if u := upper.Usage(); u.Bytes != 8 {
-		t.Fatalf("initial usage bytes = %d, want 8", u.Bytes)
+	if b, _ := upper.CurrentUsage(); b != 8 {
+		t.Fatalf("initial usage bytes = %d, want 8", b)
 	}
 
 	err = upper.WriteFilesBatch(ctx, []layer.FileDataWrite{
@@ -609,8 +593,8 @@ func TestUpperWriteFilesBatchNetQuota(t *testing.T) {
 	if err != nil {
 		t.Fatalf("WriteFilesBatch(net delta +2 within quota 10) error = %v", err)
 	}
-	if u := upper.Usage(); u.Bytes != 10 {
-		t.Fatalf("usage after net-delta batch = %d, want 10", u.Bytes)
+	if b, _ := upper.CurrentUsage(); b != 10 {
+		t.Fatalf("usage after net-delta batch = %d, want 10", b)
 	}
 
 	err = upper.WriteFilesBatch(ctx, []layer.FileDataWrite{
@@ -619,8 +603,8 @@ func TestUpperWriteFilesBatchNetQuota(t *testing.T) {
 	if !errors.Is(err, ErrQuotaExceeded) {
 		t.Fatalf("WriteFilesBatch(over quota) = %v, want ErrQuotaExceeded", err)
 	}
-	if u := upper.Usage(); u.Bytes != 10 {
-		t.Fatalf("usage after rejected batch = %d, want 10", u.Bytes)
+	if b, _ := upper.CurrentUsage(); b != 10 {
+		t.Fatalf("usage after rejected batch = %d, want 10", b)
 	}
 
 	err = upper.WriteFilesBatch(ctx, []layer.FileDataWrite{
@@ -630,8 +614,8 @@ func TestUpperWriteFilesBatchNetQuota(t *testing.T) {
 	if err != nil {
 		t.Fatalf("WriteFilesBatch(truncate f2 + append f1) error = %v", err)
 	}
-	if u := upper.Usage(); u.Bytes != 5 {
-		t.Fatalf("usage after truncate+append batch = %d, want 5", u.Bytes)
+	if b, _ := upper.CurrentUsage(); b != 5 {
+		t.Fatalf("usage after truncate+append batch = %d, want 5", b)
 	}
 
 	c, err := env.store.commitTempLayer(ctx, vol.ID, "main", upper, c0.ID, "", "", "batch", "")
@@ -683,8 +667,8 @@ func TestUpperWriteFilesBatchPunchHoleAndTruncateQuota(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("initial WriteFilesBatch: %v", err)
 	}
-	if u := upper.Usage(); u.Bytes != 10 {
-		t.Fatalf("initial usage = %d, want 10", u.Bytes)
+	if b, _ := upper.CurrentUsage(); b != 10 {
+		t.Fatalf("initial usage = %d, want 10", b)
 	}
 
 	if err := upper.WriteFilesBatch(ctx, []layer.FileDataWrite{
@@ -692,8 +676,8 @@ func TestUpperWriteFilesBatchPunchHoleAndTruncateQuota(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("WriteFilesBatch(PunchHole at quota) error = %v", err)
 	}
-	if u := upper.Usage(); u.Bytes != 10 {
-		t.Fatalf("usage after PunchHole = %d, want 10", u.Bytes)
+	if b, _ := upper.CurrentUsage(); b != 10 {
+		t.Fatalf("usage after PunchHole = %d, want 10", b)
 	}
 
 	if err := upper.WriteFilesBatch(ctx, []layer.FileDataWrite{
@@ -701,8 +685,8 @@ func TestUpperWriteFilesBatchPunchHoleAndTruncateQuota(t *testing.T) {
 	}); !errors.Is(err, ErrQuotaExceeded) {
 		t.Fatalf("WriteFilesBatch(Truncate sparse grow over quota) = %v, want ErrQuotaExceeded", err)
 	}
-	if u := upper.Usage(); u.Bytes != 10 {
-		t.Fatalf("usage after rejected Truncate grow = %d, want 10", u.Bytes)
+	if b, _ := upper.CurrentUsage(); b != 10 {
+		t.Fatalf("usage after rejected Truncate grow = %d, want 10", b)
 	}
 
 	if err := upper.WriteFilesBatch(ctx, []layer.FileDataWrite{
@@ -711,8 +695,8 @@ func TestUpperWriteFilesBatchPunchHoleAndTruncateQuota(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("WriteFilesBatch(shrink+grow net 0) error = %v", err)
 	}
-	if u := upper.Usage(); u.Bytes != 10 {
-		t.Fatalf("usage after shrink+grow net 0 = %d, want 10", u.Bytes)
+	if b, _ := upper.CurrentUsage(); b != 10 {
+		t.Fatalf("usage after shrink+grow net 0 = %d, want 10", b)
 	}
 
 	if err := upper.WriteFilesBatch(ctx, []layer.FileDataWrite{
@@ -720,8 +704,8 @@ func TestUpperWriteFilesBatchPunchHoleAndTruncateQuota(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("WriteFilesBatch(Truncate shrink f2) error = %v", err)
 	}
-	if u := upper.Usage(); u.Bytes != 5 {
-		t.Fatalf("usage after shrink f2 = %d, want 5", u.Bytes)
+	if b, _ := upper.CurrentUsage(); b != 5 {
+		t.Fatalf("usage after shrink f2 = %d, want 5", b)
 	}
 
 	if err := upper.WriteFilesBatch(ctx, []layer.FileDataWrite{
@@ -729,8 +713,8 @@ func TestUpperWriteFilesBatchPunchHoleAndTruncateQuota(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("WriteFilesBatch(Truncate grow f1 within freed quota) error = %v", err)
 	}
-	if u := upper.Usage(); u.Bytes != 10 {
-		t.Fatalf("usage after grow f1 = %d, want 10", u.Bytes)
+	if b, _ := upper.CurrentUsage(); b != 10 {
+		t.Fatalf("usage after grow f1 = %d, want 10", b)
 	}
 
 	c, err := env.store.commitTempLayer(ctx, vol.ID, "main", upper, c0.ID, "", "", "punch-trunc-quota", "")

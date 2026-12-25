@@ -755,7 +755,7 @@ func TestIngressPerSandboxTransportIsolation(t *testing.T) {
 		t.Fatalf("expected brand new Transport instance after Unregister+Register")
 	}
 
-	proxy.UnregisterSandbox("sb2")
+	store.Unregister("sb2")
 	if _, ok := store.Lookup("sb2"); ok {
 		t.Fatalf("expected sb2 removed from store")
 	}
@@ -763,7 +763,7 @@ func TestIngressPerSandboxTransportIsolation(t *testing.T) {
 	_, exists2 := proxy.pools["sb2"]
 	proxy.mu.Unlock()
 	if exists2 {
-		t.Fatalf("expected sb2 pool removed by UnregisterSandbox")
+		t.Fatalf("expected sb2 pool removed by store.Unregister")
 	}
 }
 

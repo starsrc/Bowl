@@ -50,7 +50,6 @@ type VolumeMount struct {
 	VolumeID      string
 	Branch        string
 	Mode          string
-	HolderKind    string
 	HolderID      string
 	CreatedAtNs   int64
 	HeartbeatAtNs int64

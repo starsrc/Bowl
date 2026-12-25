@@ -87,27 +87,6 @@ func (s *pgStore) Create(ctx context.Context) (LayerMeta, error) {
 	return layerToMeta(layerRow), nil
 }
 
-func (s *pgStore) StatLayer(ctx context.Context, id LayerID) (LayerMeta, error) {
-	if ctx == nil {
-		return LayerMeta{}, ErrNilContext
-	}
-	if err := ValidateLayerID(id); err != nil {
-		return LayerMeta{}, err
-	}
-	if err := ctx.Err(); err != nil {
-		return LayerMeta{}, err
-	}
-
-	row, err := s.queries.GetLayer(ctx, string(id))
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return LayerMeta{}, ErrNotFound
-		}
-		return LayerMeta{}, err
-	}
-	return layerToMeta(row), nil
-}
-
 func (s *pgStore) Seal(ctx context.Context, id LayerID) (LayerMeta, error) {
 	return s.sealLayer(ctx, id)
 }

@@ -13,61 +13,42 @@ func TestParseReference(t *testing.T) {
 	digest := "sha256:" + strings.Repeat("a", 64)
 
 	cases := []struct {
-		raw        string
-		insecure   bool
-		canonical  string
-		registry   string
-		repository string
-		tag        string
-		digest     string
-		isDigest   bool
+		raw       string
+		insecure  bool
+		canonical string
+		digest    string
+		isDigest  bool
 	}{
 		{
-			raw:        "alpine",
-			canonical:  "index.docker.io/library/alpine:latest",
-			registry:   "index.docker.io",
-			repository: "library/alpine",
-			tag:        "latest",
+			raw:       "alpine",
+			canonical: "index.docker.io/library/alpine:latest",
 		},
 		{
-			raw:        "library/alpine:3.20",
-			canonical:  "index.docker.io/library/alpine:3.20",
-			registry:   "index.docker.io",
-			repository: "library/alpine",
-			tag:        "3.20",
+			raw:       "library/alpine:3.20",
+			canonical: "index.docker.io/library/alpine:3.20",
 		},
 		{
-			raw:        "ghcr.io/org/app:v1.2.3",
-			canonical:  "ghcr.io/org/app:v1.2.3",
-			registry:   "ghcr.io",
-			repository: "org/app",
-			tag:        "v1.2.3",
+			raw:       "ghcr.io/org/app:v1.2.3",
+			canonical: "ghcr.io/org/app:v1.2.3",
 		},
 		{
-			raw:        "localhost:5000/repo/img:tag1",
-			insecure:   true,
-			canonical:  "localhost:5000/repo/img:tag1",
-			registry:   "localhost:5000",
-			repository: "repo/img",
-			tag:        "tag1",
+			raw:       "localhost:5000/repo/img:tag1",
+			insecure:  true,
+			canonical: "localhost:5000/repo/img:tag1",
 		},
 		{
-			raw:        "localhost:5000/img@" + digest,
-			insecure:   true,
-			canonical:  "localhost:5000/img@" + digest,
-			registry:   "localhost:5000",
-			repository: "img",
-			digest:     digest,
-			isDigest:   true,
+			raw:       "localhost:5000/img@" + digest,
+			insecure:  true,
+			canonical: "localhost:5000/img@" + digest,
+			digest:    digest,
+			isDigest:  true,
 		},
 		{
-			raw:        "registry.example.com/app:v1@" + digest,
-			insecure:   true,
-			canonical:  "registry.example.com/app@" + digest,
-			registry:   "registry.example.com",
-			repository: "app",
-			digest:     digest,
-			isDigest:   true,
+			raw:       "registry.example.com/app:v1@" + digest,
+			insecure:  true,
+			canonical: "registry.example.com/app@" + digest,
+			digest:    digest,
+			isDigest:  true,
 		},
 	}
 
@@ -76,15 +57,11 @@ func TestParseReference(t *testing.T) {
 		if err != nil {
 			t.Fatalf("ParseReference(%q, %v) unexpected error = %v", tc.raw, tc.insecure, err)
 		}
-		if got.Raw != tc.raw ||
-			got.Canonical != tc.canonical ||
-			got.Registry != tc.registry ||
-			got.Repository != tc.repository ||
-			got.Tag != tc.tag ||
+		if got.Canonical != tc.canonical ||
 			got.Digest != tc.digest ||
 			got.IsDigest != tc.isDigest {
-			t.Fatalf("ParseReference(%q) = %+v, want canonical=%q registry=%q repo=%q tag=%q digest=%q isDigest=%v",
-				tc.raw, got, tc.canonical, tc.registry, tc.repository, tc.tag, tc.digest, tc.isDigest)
+			t.Fatalf("ParseReference(%q) = %+v, want canonical=%q digest=%q isDigest=%v",
+				tc.raw, got, tc.canonical, tc.digest, tc.isDigest)
 		}
 		if tc.insecure && got.ref.Context().Registry.Scheme() != "http" {
 			t.Fatalf("ParseReference(%q, true) scheme = %q, want http", tc.raw, got.ref.Context().Registry.Scheme())

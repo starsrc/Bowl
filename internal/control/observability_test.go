@@ -176,22 +176,22 @@ func TestHTTPObservabilityControlWideEventsAndErrors(t *testing.T) {
 	tw := obs.NewTextWriter()
 	svc.WriteMetrics(tw)
 	metricsText := string(tw.Bytes())
-	if !strings.Contains(metricsText, `bowl_http_requests_total{class="control",route="GET /v1/health",status_class="2xx"} 1`) {
+	if !strings.Contains(metricsText, `bowl_http_requests_total{route="GET /v1/health",status_class="2xx"} 1`) {
 		t.Fatalf("missing 2xx counter in metrics:\n%s", metricsText)
 	}
-	if !strings.Contains(metricsText, `bowl_http_requests_total{class="control",route="GET /v1/volumes/{id}",status_class="4xx"} 1`) {
+	if !strings.Contains(metricsText, `bowl_http_requests_total{route="GET /v1/volumes/{id}",status_class="4xx"} 1`) {
 		t.Fatalf("missing 4xx counter in metrics:\n%s", metricsText)
 	}
-	if !strings.Contains(metricsText, `bowl_http_requests_total{class="control",route="POST /v1/volumes",status_class="5xx"} 1`) {
+	if !strings.Contains(metricsText, `bowl_http_requests_total{route="POST /v1/volumes",status_class="5xx"} 1`) {
 		t.Fatalf("missing 5xx counter in metrics:\n%s", metricsText)
 	}
-	if !strings.Contains(metricsText, `bowl_http_request_duration_seconds_count{class="control",route="GET /v1/health"} 1`) {
+	if !strings.Contains(metricsText, `bowl_http_request_duration_seconds_count{route="GET /v1/health"} 1`) {
 		t.Fatalf("missing success duration histogram in metrics:\n%s", metricsText)
 	}
-	if strings.Contains(metricsText, `bowl_http_request_duration_seconds_count{class="control",route="POST /v1/volumes"}`) {
+	if strings.Contains(metricsText, `bowl_http_request_duration_seconds_count{route="POST /v1/volumes"}`) {
 		t.Fatalf("5xx error must not pollute duration histogram:\n%s", metricsText)
 	}
-	if strings.Contains(metricsText, `bowl_http_request_duration_seconds_count{class="control",route="GET /v1/volumes/{id}"}`) {
+	if strings.Contains(metricsText, `bowl_http_request_duration_seconds_count{route="GET /v1/volumes/{id}"}`) {
 		t.Fatalf("4xx error must not pollute duration histogram:\n%s", metricsText)
 	}
 }

@@ -7,7 +7,6 @@ CREATE TABLE volume.mounts (
     volume_id TEXT NOT NULL REFERENCES volume.volumes(id) ON DELETE RESTRICT,
     branch TEXT NOT NULL,
     mode TEXT NOT NULL CHECK (mode IN ('ro', 'rw')),
-    holder_kind TEXT NOT NULL CHECK (holder_kind IN ('sandbox', 'fuse')),
     holder_id TEXT NOT NULL,
     created_at_ns BIGINT NOT NULL,
     heartbeat_at_ns BIGINT NOT NULL,

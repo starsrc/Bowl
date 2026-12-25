@@ -106,20 +106,18 @@ func (s *pgStore) loadBranchHead(ctx context.Context, volID VolumeID, branch str
 	return volumeRowToVolume(volRow), commitRowToCommit(commitRow), nil
 }
 
-func (s *pgStore) openTempUpperFromCommit(ctx context.Context, vol Volume, base Commit) (*Upper, error) {
+func (s *pgStore) openTempUpperFromCommit(ctx context.Context, vol Volume, base Commit) (*upper, error) {
 	cloned, err := s.layers.Clone(ctx, base.LayerID)
 	if err != nil {
 		return nil, mapLayerErr(err)
 	}
-	return &Upper{
-		layers:       s.layers,
-		volID:        vol.ID,
-		baseCommitID: base.ID,
-		baseLayerID:  base.LayerID,
-		layerID:      cloned.ID,
-		quota:        vol.Quota,
-		usedBytes:    base.Usage.Bytes,
-		usedFiles:    base.Usage.Files,
+	return &upper{
+		layers:    s.layers,
+		volID:     vol.ID,
+		layerID:   cloned.ID,
+		quota:     vol.Quota,
+		usedBytes: base.Usage.Bytes,
+		usedFiles: base.Usage.Files,
 	}, nil
 }
 
@@ -127,7 +125,7 @@ func (s *pgStore) commitTempLayer(
 	ctx context.Context,
 	volID VolumeID,
 	branch string,
-	upper *Upper,
+	u *upper,
 	expectedParent CommitID,
 	secondParent CommitID,
 	mergedSubpath string,
@@ -143,11 +141,11 @@ func (s *pgStore) commitTempLayer(
 	if err := ValidateRefName(branch); err != nil {
 		return Commit{}, err
 	}
-	if upper == nil {
+	if u == nil {
 		return Commit{}, fmt.Errorf("%w: upper must not be nil", ErrInvalidInput)
 	}
-	if upper.VolumeID() != volID {
-		return Commit{}, fmt.Errorf("%w: upper belongs to volume %q, not %q", ErrInvalidInput, upper.VolumeID(), volID)
+	if u.VolumeID() != volID {
+		return Commit{}, fmt.Errorf("%w: upper belongs to volume %q, not %q", ErrInvalidInput, u.VolumeID(), volID)
 	}
 	if expectedParent != "" {
 		if err := ValidateCommitID(expectedParent); err != nil {
@@ -163,9 +161,9 @@ func (s *pgStore) commitTempLayer(
 		return Commit{}, err
 	}
 
-	upper.mu.Lock()
-	defer upper.mu.Unlock()
-	if upper.closed {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if u.closed {
 		return Commit{}, ErrUpperClosed
 	}
 
@@ -217,19 +215,19 @@ func (s *pgStore) commitTempLayer(
 		return Commit{}, err
 	}
 
-	if _, err := s.layers.Seal(ctx, upper.layerID); err != nil {
-		upper.closed = true
-		s.cleanupLayerNowOrReclaim(upper.layerID)
+	if _, err := s.layers.Seal(ctx, u.layerID); err != nil {
+		u.closed = true
+		s.reclaimLayerBestEffort(u.layerID)
 		return Commit{}, mapLayerErr(err)
 	}
 
-	if _, err := s.BuildLayerCache(ctx, LayerCacheBuildRequest{
-		LayerID:       upper.layerID,
+	if _, _, err := s.buildLayerCache(ctx, layerCacheBuildRequest{
+		LayerID:       u.layerID,
 		ParentLayerID: layer.LayerID(preParent.LayerID),
 		DiskSizeBytes: s.diskSizeBytes(preVol.MaxBytes),
 	}); err != nil {
-		upper.closed = true
-		s.cleanupLayerNowOrReclaim(upper.layerID)
+		u.closed = true
+		s.reclaimLayerBestEffort(u.layerID)
 		return Commit{}, mapLayerErr(err)
 	}
 
@@ -264,13 +262,13 @@ func (s *pgStore) commitTempLayer(
 		commitRow, err = q.InsertCommit(ctx, sqlcgen.InsertCommitParams{
 			ID:            string(commitID),
 			VolumeID:      string(volID),
-			LayerID:       string(upper.layerID),
+			LayerID:       string(u.layerID),
 			ParentIds:     parentIDs,
 			MergedSubpath: mergedSubpath,
 			Message:       message,
 			Author:        author,
-			SnapshotBytes: upper.usedBytes,
-			SnapshotFiles: upper.usedFiles,
+			SnapshotBytes: u.usedBytes,
+			SnapshotFiles: u.usedFiles,
 			CreatedAtNs:   now,
 		})
 		if err != nil {
@@ -286,11 +284,11 @@ func (s *pgStore) commitTempLayer(
 		return err
 	})
 	if err != nil {
-		upper.closed = true
-		s.cleanupLayerNowOrReclaim(upper.layerID)
+		u.closed = true
+		s.reclaimLayerBestEffort(u.layerID)
 		return Commit{}, err
 	}
 
-	upper.closed = true
+	u.closed = true
 	return commitRowToCommit(commitRow), nil
 }

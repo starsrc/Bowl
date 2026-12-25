@@ -302,7 +302,6 @@ func (s *pgStore) resolvePolicyAndSecrets(ctx context.Context, id PolicyID) (Pol
 			}
 			secrets[i] = runtimeSecret{
 				ID:           SecretID(sr.ID),
-				Name:         sr.Name,
 				Placeholder:  sr.Placeholder,
 				Value:        plaintext,
 				AllowedHosts: cloneStrings(sr.AllowedHosts),

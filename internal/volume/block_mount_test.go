@@ -187,7 +187,6 @@ func TestOpenBlockMountRequiresConfiguration(t *testing.T) {
 		VolumeID:   vol.ID,
 		Branch:     "main",
 		Mode:       MountModeRW,
-		HolderKind: MountHolderSandbox,
 		HolderID:   "sb-1",
 	}); !errors.Is(err, ErrInvalidInput) {
 		t.Fatalf("OpenBlockMount without BlockDataDir = %v, want ErrInvalidInput", err)
@@ -213,7 +212,6 @@ func TestBlockMountEphemeralCloseROCommitAndQuota(t *testing.T) {
 		VolumeID:   vol.ID,
 		Branch:     "main",
 		Mode:       MountModeRW,
-		HolderKind: MountHolderSandbox,
 		HolderID:   "sb-1",
 		TTL:        30 * time.Second,
 	})
@@ -258,7 +256,6 @@ func TestBlockMountEphemeralCloseROCommitAndQuota(t *testing.T) {
 		VolumeID:   vol.ID,
 		Branch:     "main",
 		Mode:       MountModeRO,
-		HolderKind: MountHolderSandbox,
 		HolderID:   "sb-ro",
 		TTL:        30 * time.Second,
 	})
@@ -303,7 +300,6 @@ func TestBlockMountEphemeralCloseROCommitAndQuota(t *testing.T) {
 		VolumeID:   vol.ID,
 		Branch:     "main",
 		Mode:       MountModeRW,
-		HolderKind: MountHolderSandbox,
 		HolderID:   "sb-2",
 		TTL:        30 * time.Second,
 	})
@@ -408,7 +404,6 @@ func TestBlockMountEphemeralCloseROCommitAndQuota(t *testing.T) {
 		VolumeID:   vol.ID,
 		Branch:     "main",
 		Mode:       MountModeRO,
-		HolderKind: MountHolderSandbox,
 		HolderID:   "sb-ro-2",
 		TTL:        30 * time.Second,
 	})
@@ -465,7 +460,6 @@ func TestBlockMountCommitReplayFailureLeavesBranchCleanAndRetryable(t *testing.T
 		VolumeID:   vol.ID,
 		Branch:     "main",
 		Mode:       MountModeRW,
-		HolderKind: MountHolderSandbox,
 		HolderID:   "sb-340-1",
 		TTL:        30 * time.Second,
 	})
@@ -588,7 +582,6 @@ func TestBlockMountCommitReplayFailureLeavesBranchCleanAndRetryable(t *testing.T
 		VolumeID:   vol.ID,
 		Branch:     "main",
 		Mode:       MountModeRW,
-		HolderKind: MountHolderSandbox,
 		HolderID:   "sb-340-remount",
 		TTL:        30 * time.Second,
 	})
@@ -769,8 +762,8 @@ func TestEndToEndMultiRoundHotCommitReplayAndDiff(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateFile app.conf: %v", err)
 	}
-	if _, err := upper0.WriteAt(ctx, appFile.Ino, []byte("version=1\n"), 0); err != nil {
-		t.Fatalf("WriteAt app.conf: %v", err)
+	if _, err := upper0.WriteFile(ctx, appFile.Ino, bytes.NewReader([]byte("version=1\n"))); err != nil {
+		t.Fatalf("WriteFile app.conf: %v", err)
 	}
 	if err := upper0.SetXattr(ctx, appFile.Ino, "user.env", []byte("dev")); err != nil {
 		t.Fatalf("SetXattr app.conf: %v", err)
@@ -779,16 +772,16 @@ func TestEndToEndMultiRoundHotCommitReplayAndDiff(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateFile obsolete.txt: %v", err)
 	}
-	if _, err := upper0.WriteAt(ctx, oldFile.Ino, []byte("delete-me"), 0); err != nil {
-		t.Fatalf("WriteAt obsolete.txt: %v", err)
+	if _, err := upper0.WriteFile(ctx, oldFile.Ino, bytes.NewReader([]byte("delete-me"))); err != nil {
+		t.Fatalf("WriteFile obsolete.txt: %v", err)
 	}
 	keepFile, err := upper0.CreateFile(ctx, layer.RootIno, "untouched.bin", layer.CreateMeta{Mode: 0o644})
 	if err != nil {
 		t.Fatalf("CreateFile untouched.bin: %v", err)
 	}
 	untouchedPayload := bytes.Repeat([]byte("UNT-"), 2048)
-	if _, err := upper0.WriteAt(ctx, keepFile.Ino, untouchedPayload, 0); err != nil {
-		t.Fatalf("WriteAt untouched.bin: %v", err)
+	if _, err := upper0.WriteFile(ctx, keepFile.Ino, bytes.NewReader(untouchedPayload)); err != nil {
+		t.Fatalf("WriteFile untouched.bin: %v", err)
 	}
 
 	c1, err := env.store.commitTempLayer(ctx, vol.ID, vol.DefaultBranch, upper0, initCommit.ID, "", "", "c1 base", "")
@@ -810,7 +803,7 @@ func TestEndToEndMultiRoundHotCommitReplayAndDiff(t *testing.T) {
 	}
 	defer sharedImg.Release()
 
-	dev, err := ext4blk.NewCoWDevice(sharedImg, filepath.Join(t.TempDir(), "cow"), "test-e2e", false)
+	dev, err := ext4blk.NewCoWDeviceWithOptions(sharedImg, filepath.Join(t.TempDir(), "cow"), "test-e2e", false, ext4blk.CoWDeviceOptions{})
 	if err != nil {
 		t.Fatalf("NewCoWDevice: %v", err)
 	}
@@ -1012,7 +1005,7 @@ func TestEndToEndMultiRoundHotCommitReplayAndDiff(t *testing.T) {
 }
 
 type countingExtentReader struct {
-	inner      Store
+	inner      *pgStore
 	singleCnt  atomic.Int64
 	batchCnt   atomic.Int64
 	batchItems atomic.Int64
@@ -1094,7 +1087,7 @@ func TestCoWAndSharedImageReadCoalescing(t *testing.T) {
 	}
 	defer img.Release()
 
-	dev, err := ext4blk.NewCoWDevice(img, t.TempDir(), "coalesce-cow", false)
+	dev, err := ext4blk.NewCoWDeviceWithOptions(img, t.TempDir(), "coalesce-cow", false, ext4blk.CoWDeviceOptions{})
 	if err != nil {
 		t.Fatalf("NewCoWDevice: %v", err)
 	}
@@ -1226,11 +1219,15 @@ func TestBlockMountIncrementalSubFileCommitStorage(t *testing.T) {
 				if _, seen := objs[ext.Key]; seen {
 					continue
 				}
-				meta, err := env.objects.Stat(ctx, ext.Key)
+				rel, err := objectstore.LocalObjectRelPath(ext.Key)
 				if err != nil {
-					t.Fatalf("objects.Stat(%s): %v", ext.Key, err)
+					t.Fatalf("LocalObjectRelPath(%s): %v", ext.Key, err)
 				}
-				objs[ext.Key] = meta.Size
+				fi, err := os.Stat(filepath.Join(env.objectsDir, rel))
+				if err != nil {
+					t.Fatalf("os.Stat(%s): %v", ext.Key, err)
+				}
+				objs[ext.Key] = fi.Size()
 			}
 		}
 		return objs
@@ -1266,7 +1263,6 @@ func TestBlockMountIncrementalSubFileCommitStorage(t *testing.T) {
 		VolumeID:   vol.ID,
 		Branch:     "main",
 		Mode:       MountModeRW,
-		HolderKind: MountHolderSandbox,
 		HolderID:   "sb-inc",
 		TTL:        60 * time.Second,
 	})
@@ -1510,7 +1506,6 @@ func TestBlockMountManifestSpillLifecycle(t *testing.T) {
 		VolumeID:   vol.ID,
 		Branch:     "main",
 		Mode:       MountModeRW,
-		HolderKind: MountHolderSandbox,
 		HolderID:   "sb-manifest-spill",
 		TTL:        30 * time.Second,
 	})
@@ -1554,7 +1549,7 @@ func TestBlockMountManifestSpillLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadBaseManifestFile after C1: %v", err)
 	}
-	if m1.ByPath()["/a.txt"] == nil {
+	if manifestByPath(m1)["/a.txt"] == nil {
 		t.Fatalf("C1 spilled manifest missing /a.txt")
 	}
 
@@ -1645,8 +1640,9 @@ func TestBlockMountManifestSpillLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadBaseManifestFile after C3: %v", err)
 	}
-	if m3.ByPath()["/a.txt"] != nil || m3.ByPath()["/b.txt"] == nil || m3.ByPath()["/c.txt"] == nil {
-		t.Fatalf("unexpected C3 spilled manifest paths: %v", m3.ByPath())
+	m3Paths := manifestByPath(m3)
+	if m3Paths["/a.txt"] != nil || m3Paths["/b.txt"] == nil || m3Paths["/c.txt"] == nil {
+		t.Fatalf("unexpected C3 spilled manifest paths: %v", m3Paths)
 	}
 
 	writeSyntheticExt4ToBlockMount(t, bm, map[string][]byte{
@@ -1734,7 +1730,7 @@ func TestBlockMountLoadLastManifestUnit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("loadLastManifest(empty manifestPath): %v", err)
 	}
-	if m0.ByPath()["/from-image.txt"] == nil {
+	if manifestByPath(m0)["/from-image.txt"] == nil {
 		t.Fatalf("expected /from-image.txt from SharedImage")
 	}
 
@@ -1745,13 +1741,12 @@ func TestBlockMountLoadLastManifestUnit(t *testing.T) {
 				Ext4Ino:  ext4meta.RootIno,
 				LayerIno: layer.RootIno,
 				Attr:     layer.Attr{Ino: layer.RootIno, Kind: layer.KindDir},
-				Paths:    []string{"/"},
+				Entries:  []layer.DirEntry{{Name: "from-disk.txt", Ino: 2, Kind: layer.KindRegular}},
 			},
 			{
 				Ext4Ino:  12,
 				LayerIno: 2,
 				Attr:     layer.Attr{Ino: 2, Kind: layer.KindRegular},
-				Paths:    []string{"/from-disk.txt"},
 			},
 		},
 	}
@@ -1769,8 +1764,9 @@ func TestBlockMountLoadLastManifestUnit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("loadLastManifest(disk path): %v", err)
 	}
-	if m1.ByPath()["/from-disk.txt"] == nil || m1.ByPath()["/from-image.txt"] != nil {
-		t.Fatalf("unexpected manifest loaded from disk: %v", m1.ByPath())
+	m1Paths := manifestByPath(m1)
+	if m1Paths["/from-disk.txt"] == nil || m1Paths["/from-image.txt"] != nil {
+		t.Fatalf("unexpected manifest loaded from disk: %v", m1Paths)
 	}
 
 	if err := img.Release(); err != nil {

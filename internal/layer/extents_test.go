@@ -80,22 +80,6 @@ func (m *memObjectStore) Put(ctx context.Context, payload io.Reader) ([]objectst
 	return exts, nil
 }
 
-func (m *memObjectStore) Stat(ctx context.Context, key objectstore.ObjectKey) (objectstore.ObjectMeta, error) {
-	if ctx == nil {
-		return objectstore.ObjectMeta{}, objectstore.ErrNilContext
-	}
-	if err := ctx.Err(); err != nil {
-		return objectstore.ObjectMeta{}, err
-	}
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	data, ok := m.objects[key]
-	if !ok {
-		return objectstore.ObjectMeta{}, objectstore.ErrNotFound
-	}
-	return objectstore.ObjectMeta{Key: key, Size: int64(len(data))}, nil
-}
-
 func (m *memObjectStore) ReadAt(ctx context.Context, key objectstore.ObjectKey, dst []byte, off int64) (int, error) {
 	if ctx == nil {
 		return 0, objectstore.ErrNilContext

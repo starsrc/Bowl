@@ -49,7 +49,10 @@ func TestBowlAgentUnixSocket(t *testing.T) {
 
 	errCh := make(chan error, 1)
 	go func() {
-		errCh <- run(ctx, agentproto.DefaultPort, sockPath, handler)
+		errCh <- runWithConfig(ctx, runConfig{
+			controlPort: agentproto.DefaultPort,
+			listenUnix:  sockPath,
+		}, handler)
 	}()
 
 	cli := agentproto.NewDialClient(func(ctx context.Context) (io.ReadWriteCloser, error) {
@@ -255,7 +258,7 @@ func TestIngressBridgeBlocksControlPort5200AndUnexposedPorts(t *testing.T) {
 		errCh <- runWithConfig(ctx, runConfig{
 			controlPort:       agentproto.DefaultPort,
 			listenUnix:        ctrlSock,
-			ingressPort:       IngressPort,
+			ingressPort:       agentproto.IngressPort,
 			ingressListenUnix: ingSock,
 		}, handler)
 	}()

@@ -236,7 +236,6 @@ func (s *pgStore) loadMergeState(
 
 type scopeDiffPair struct {
 	scope  string
-	baseID CommitID
 	ours   map[string]layer.DiffEntry
 	theirs map[string]layer.DiffEntry
 }
@@ -291,7 +290,6 @@ func (s *pgStore) threeWayMerge(
 		}
 		pair := &scopeDiffPair{
 			scope:  sc,
-			baseID: baseID,
 			ours:   indexDiffEntries(oursEntries),
 			theirs: indexDiffEntries(theirsEntries),
 		}
@@ -649,14 +647,14 @@ func (s *pgStore) xattrsEqual(ctx context.Context, layerA layer.LayerID, inoA la
 	return true, nil
 }
 
-func deletePathInUpper(ctx context.Context, upper *Upper, cleanPath string) error {
+func deletePathInUpper(ctx context.Context, u *upper, cleanPath string) error {
 	if cleanPath == "/" {
 		return nil
 	}
 	parts := strings.Split(cleanPath[1:], "/")
 	parentIno := layer.RootIno
 	for _, dirName := range parts[:len(parts)-1] {
-		attr, err := upper.Lookup(ctx, parentIno, dirName)
+		attr, err := u.Lookup(ctx, parentIno, dirName)
 		if err != nil {
 			if errors.Is(err, layer.ErrNotFound) || errors.Is(err, layer.ErrNotDir) {
 				return nil
@@ -669,7 +667,7 @@ func deletePathInUpper(ctx context.Context, upper *Upper, cleanPath string) erro
 		parentIno = attr.Ino
 	}
 	name := parts[len(parts)-1]
-	attr, err := upper.Lookup(ctx, parentIno, name)
+	attr, err := u.Lookup(ctx, parentIno, name)
 	if err != nil {
 		if errors.Is(err, layer.ErrNotFound) {
 			return nil
@@ -677,7 +675,7 @@ func deletePathInUpper(ctx context.Context, upper *Upper, cleanPath string) erro
 		return mapLayerErr(err)
 	}
 	if attr.Kind == layer.KindDir {
-		if err := upper.Rmdir(ctx, parentIno, name); err != nil {
+		if err := u.Rmdir(ctx, parentIno, name); err != nil {
 			if errors.Is(err, layer.ErrNotEmpty) || errors.Is(err, layer.ErrNotFound) {
 				return nil
 			}
@@ -685,13 +683,13 @@ func deletePathInUpper(ctx context.Context, upper *Upper, cleanPath string) erro
 		}
 		return nil
 	}
-	if err := upper.Unlink(ctx, parentIno, name); err != nil && !errors.Is(err, layer.ErrNotFound) {
+	if err := u.Unlink(ctx, parentIno, name); err != nil && !errors.Is(err, layer.ErrNotFound) {
 		return mapLayerErr(err)
 	}
 	return nil
 }
 
-func (s *pgStore) copyEntryFromLayerToUpper(ctx context.Context, srcLayer layer.LayerID, upper *Upper, cleanPath string) error {
+func (s *pgStore) copyEntryFromLayerToUpper(ctx context.Context, srcLayer layer.LayerID, u *upper, cleanPath string) error {
 	if cleanPath == "/" {
 		return nil
 	}
@@ -704,12 +702,12 @@ func (s *pgStore) copyEntryFromLayerToUpper(ctx context.Context, srcLayer layer.
 		return err
 	}
 
-	parentIno, name, err := ensureParentDirs(ctx, upper, cleanPath)
+	parentIno, name, err := ensureParentDirs(ctx, u, cleanPath)
 	if err != nil {
 		return err
 	}
 
-	dstAttr, err := upper.Lookup(ctx, parentIno, name)
+	dstAttr, err := u.Lookup(ctx, parentIno, name)
 	dstExists := true
 	if errors.Is(err, layer.ErrNotFound) {
 		dstExists = false
@@ -718,7 +716,7 @@ func (s *pgStore) copyEntryFromLayerToUpper(ctx context.Context, srcLayer layer.
 	}
 
 	if dstExists && dstAttr.Kind != srcAttr.Kind {
-		if err := removeEntryRecursive(ctx, upper, parentIno, name, dstAttr); err != nil {
+		if err := removeEntryRecursive(ctx, u, parentIno, name, dstAttr); err != nil {
 			return err
 		}
 		dstExists = false
@@ -730,12 +728,12 @@ func (s *pgStore) copyEntryFromLayerToUpper(ctx context.Context, srcLayer layer.
 	switch srcAttr.Kind {
 	case layer.KindDir:
 		if !dstExists {
-			dstAttr, err = upper.Mkdir(ctx, parentIno, name, createMeta)
+			dstAttr, err = u.Mkdir(ctx, parentIno, name, createMeta)
 			if err != nil {
 				return mapLayerErr(err)
 			}
 		} else {
-			dstAttr, err = upper.SetAttr(ctx, dstAttr.Ino, setAttr)
+			dstAttr, err = u.SetAttr(ctx, dstAttr.Ino, setAttr)
 			if err != nil {
 				return mapLayerErr(err)
 			}
@@ -743,7 +741,7 @@ func (s *pgStore) copyEntryFromLayerToUpper(ctx context.Context, srcLayer layer.
 
 	case layer.KindRegular:
 		if !dstExists {
-			dstAttr, err = upper.CreateFile(ctx, parentIno, name, createMeta)
+			dstAttr, err = u.CreateFile(ctx, parentIno, name, createMeta)
 			if err != nil {
 				return mapLayerErr(err)
 			}
@@ -755,10 +753,10 @@ func (s *pgStore) copyEntryFromLayerToUpper(ctx context.Context, srcLayer layer.
 			ino:     srcAttr.Ino,
 			size:    srcAttr.Size,
 		}
-		if _, err := upper.WriteFile(ctx, dstAttr.Ino, reader); err != nil {
+		if _, err := u.WriteFile(ctx, dstAttr.Ino, reader); err != nil {
 			return mapLayerErr(err)
 		}
-		if dstAttr, err = upper.SetAttr(ctx, dstAttr.Ino, setAttr); err != nil {
+		if dstAttr, err = u.SetAttr(ctx, dstAttr.Ino, setAttr); err != nil {
 			return mapLayerErr(err)
 		}
 
@@ -768,28 +766,28 @@ func (s *pgStore) copyEntryFromLayerToUpper(ctx context.Context, srcLayer layer.
 			return mapLayerErr(err)
 		}
 		if dstExists {
-			if err := upper.Unlink(ctx, parentIno, name); err != nil {
+			if err := u.Unlink(ctx, parentIno, name); err != nil {
 				return mapLayerErr(err)
 			}
 		}
-		dstAttr, err = upper.Symlink(ctx, parentIno, name, target, createMeta)
+		dstAttr, err = u.Symlink(ctx, parentIno, name, target, createMeta)
 		if err != nil {
 			return mapLayerErr(err)
 		}
 
 	default:
 		if dstExists {
-			if err := upper.Unlink(ctx, parentIno, name); err != nil {
+			if err := u.Unlink(ctx, parentIno, name); err != nil {
 				return mapLayerErr(err)
 			}
 		}
-		dstAttr, err = upper.Mknod(ctx, parentIno, name, srcAttr.Kind, createMeta)
+		dstAttr, err = u.Mknod(ctx, parentIno, name, srcAttr.Kind, createMeta)
 		if err != nil {
 			return mapLayerErr(err)
 		}
 	}
 
-	return syncUpperXattrs(ctx, upper, dstAttr.Ino, srcXattrs)
+	return syncUpperXattrs(ctx, u, dstAttr.Ino, srcXattrs)
 }
 
 func (s *pgStore) readAllXattrs(ctx context.Context, layerID layer.LayerID, ino layer.Ino) (map[string][]byte, error) {
@@ -811,20 +809,20 @@ func (s *pgStore) readAllXattrs(ctx context.Context, layerID layer.LayerID, ino 
 	return out, nil
 }
 
-func syncUpperXattrs(ctx context.Context, upper *Upper, ino layer.Ino, want map[string][]byte) error {
-	existing, err := upper.ListXattr(ctx, ino)
+func syncUpperXattrs(ctx context.Context, u *upper, ino layer.Ino, want map[string][]byte) error {
+	existing, err := u.ListXattr(ctx, ino)
 	if err != nil {
 		return mapLayerErr(err)
 	}
 	for _, name := range existing {
 		if _, ok := want[name]; !ok {
-			if err := upper.RemoveXattr(ctx, ino, name); err != nil {
+			if err := u.RemoveXattr(ctx, ino, name); err != nil {
 				return mapLayerErr(err)
 			}
 		}
 	}
 	for name, val := range want {
-		if err := upper.SetXattr(ctx, ino, name, val); err != nil {
+		if err := u.SetXattr(ctx, ino, name, val); err != nil {
 			return mapLayerErr(err)
 		}
 	}

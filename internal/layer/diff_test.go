@@ -88,8 +88,8 @@ func TestDiffIdenticalAndUntouchedClone(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateFile() error = %v", err)
 	}
-	if _, err := env.store.WriteAt(ctx, base.ID, fileF.Ino, []byte("hello"), 0); err != nil {
-		t.Fatalf("WriteAt() error = %v", err)
+	if _, err := env.store.WriteFile(ctx, base.ID, fileF.Ino, bytes.NewReader([]byte("hello"))); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
 	}
 	if _, err := env.store.Seal(ctx, base.ID); err != nil {
 		t.Fatalf("Seal() error = %v", err)
@@ -157,15 +157,15 @@ func TestDiffAddModifyDeleteNoNoisyAncestorDirs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateFile(mod.txt) error = %v", err)
 	}
-	if _, err := env.store.WriteAt(ctx, base.ID, modFile.Ino, []byte("v1"), 0); err != nil {
-		t.Fatalf("WriteAt(mod.txt) error = %v", err)
+	if _, err := env.store.WriteFile(ctx, base.ID, modFile.Ino, bytes.NewReader([]byte("v1"))); err != nil {
+		t.Fatalf("WriteFile(mod.txt) error = %v", err)
 	}
 	keepFile, err := env.store.CreateFile(ctx, base.ID, dirC.Ino, "keep.txt", layer.CreateMeta{Mode: 0o644})
 	if err != nil {
 		t.Fatalf("CreateFile(keep.txt) error = %v", err)
 	}
-	if _, err := env.store.WriteAt(ctx, base.ID, keepFile.Ino, []byte("same"), 0); err != nil {
-		t.Fatalf("WriteAt(keep.txt) error = %v", err)
+	if _, err := env.store.WriteFile(ctx, base.ID, keepFile.Ino, bytes.NewReader([]byte("same"))); err != nil {
+		t.Fatalf("WriteFile(keep.txt) error = %v", err)
 	}
 	if _, err := env.store.CreateFile(ctx, base.ID, dirA.Ino, "del.txt", layer.CreateMeta{Mode: 0o644}); err != nil {
 		t.Fatalf("CreateFile(del.txt) error = %v", err)
@@ -190,16 +190,16 @@ func TestDiffAddModifyDeleteNoNoisyAncestorDirs(t *testing.T) {
 		t.Fatalf("Clone() error = %v", err)
 	}
 
-	if _, err := env.store.WriteAt(ctx, target.ID, modFile.Ino, []byte("v2"), 0); err != nil {
-		t.Fatalf("WriteAt(mod.txt v2) error = %v", err)
+	if _, err := env.store.WriteFile(ctx, target.ID, modFile.Ino, bytes.NewReader([]byte("v2"))); err != nil {
+		t.Fatalf("WriteFile(mod.txt v2) error = %v", err)
 	}
 
 	newFile, err := env.store.CreateFile(ctx, target.ID, dirB.Ino, "new.txt", layer.CreateMeta{Mode: 0o644})
 	if err != nil {
 		t.Fatalf("CreateFile(new.txt) error = %v", err)
 	}
-	if _, err := env.store.WriteAt(ctx, target.ID, newFile.Ino, []byte("hello"), 0); err != nil {
-		t.Fatalf("WriteAt(new.txt) error = %v", err)
+	if _, err := env.store.WriteFile(ctx, target.ID, newFile.Ino, bytes.NewReader([]byte("hello"))); err != nil {
+		t.Fatalf("WriteFile(new.txt) error = %v", err)
 	}
 
 	if err := env.store.Unlink(ctx, target.ID, dirA.Ino, "del.txt"); err != nil {
@@ -266,8 +266,8 @@ func TestDiffLargeDirectorySplit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateFile(nested.txt) error = %v", err)
 	}
-	if _, err := env.store.WriteAt(ctx, smallBase.ID, subFile.Ino, []byte("init"), 0); err != nil {
-		t.Fatalf("WriteAt(nested.txt) error = %v", err)
+	if _, err := env.store.WriteFile(ctx, smallBase.ID, subFile.Ino, bytes.NewReader([]byte("init"))); err != nil {
+		t.Fatalf("WriteFile(nested.txt) error = %v", err)
 	}
 
 	fileInos := make(map[string]layer.Ino)
@@ -326,11 +326,11 @@ func TestDiffLargeDirectorySplit(t *testing.T) {
 	if err := env.store.Unlink(ctx, target.ID, bigDir.Ino, "file-017.txt"); err != nil {
 		t.Fatalf("Unlink(file-017.txt) error = %v", err)
 	}
-	if _, err := env.store.WriteAt(ctx, target.ID, fileInos["file-042.txt"], []byte("changed"), 0); err != nil {
-		t.Fatalf("WriteAt(file-042.txt) error = %v", err)
+	if _, err := env.store.WriteFile(ctx, target.ID, fileInos["file-042.txt"], bytes.NewReader([]byte("changed"))); err != nil {
+		t.Fatalf("WriteFile(file-042.txt) error = %v", err)
 	}
-	if _, err := env.store.WriteAt(ctx, target.ID, subFile.Ino, []byte("updated-nested"), 0); err != nil {
-		t.Fatalf("WriteAt(nested.txt) error = %v", err)
+	if _, err := env.store.WriteFile(ctx, target.ID, subFile.Ino, bytes.NewReader([]byte("updated-nested"))); err != nil {
+		t.Fatalf("WriteFile(nested.txt) error = %v", err)
 	}
 	if _, err := env.store.CreateFile(ctx, target.ID, subDir.Ino, "extra.txt", layer.CreateMeta{Mode: 0o644}); err != nil {
 		t.Fatalf("CreateFile(extra.txt) error = %v", err)
@@ -471,8 +471,8 @@ func TestDiffSymlinkModeXattrAndHardlinks(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateFile(hl_a) error = %v", err)
 	}
-	if _, err := env.store.WriteAt(ctx, base.ID, hlFile.Ino, []byte("shared"), 0); err != nil {
-		t.Fatalf("WriteAt(hl_a) error = %v", err)
+	if _, err := env.store.WriteFile(ctx, base.ID, hlFile.Ino, bytes.NewReader([]byte("shared"))); err != nil {
+		t.Fatalf("WriteFile(hl_a) error = %v", err)
 	}
 	if _, err := env.store.Link(ctx, base.ID, layer.RootIno, "hl_b", hlFile.Ino); err != nil {
 		t.Fatalf("Link(hl_b) error = %v", err)
@@ -516,8 +516,8 @@ func TestDiffSymlinkModeXattrAndHardlinks(t *testing.T) {
 		t.Fatalf("Symlink(new) error = %v", err)
 	}
 
-	if _, err := env.store.WriteAt(ctx, target.ID, hlFile.Ino, []byte("updated"), 0); err != nil {
-		t.Fatalf("WriteAt(hl_a) error = %v", err)
+	if _, err := env.store.WriteFile(ctx, target.ID, hlFile.Ino, bytes.NewReader([]byte("updated"))); err != nil {
+		t.Fatalf("WriteFile(hl_a) error = %v", err)
 	}
 
 	if _, err := env.store.Link(ctx, target.ID, layer.RootIno, "hl_keep_2", hlOnlyLink.Ino); err != nil {
@@ -569,8 +569,10 @@ func TestDiffIdenticalContentDifferentExtents(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateFile(sparse.bin) error = %v", err)
 	}
-	if err := env.store.Truncate(ctx, base.ID, sparseF.Ino, 70<<10); err != nil {
-		t.Fatalf("Truncate(sparse.bin) error = %v", err)
+	if err := env.store.WriteFilesBatch(ctx, base.ID, []layer.FileDataWrite{
+		{Ino: sparseF.Ino, Offset: 70 << 10, Truncate: true},
+	}); err != nil {
+		t.Fatalf("WriteFilesBatch(Truncate sparse.bin) error = %v", err)
 	}
 	if _, err := env.store.Seal(ctx, base.ID); err != nil {
 		t.Fatalf("Seal(base) error = %v", err)
@@ -634,8 +636,8 @@ func TestDiffSubpathFiltering(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateFile(sub/a.txt) error = %v", err)
 	}
-	if _, err := env.store.WriteAt(ctx, base.ID, subFile.Ino, []byte("v1"), 0); err != nil {
-		t.Fatalf("WriteAt(sub/a.txt) error = %v", err)
+	if _, err := env.store.WriteFile(ctx, base.ID, subFile.Ino, bytes.NewReader([]byte("v1"))); err != nil {
+		t.Fatalf("WriteFile(sub/a.txt) error = %v", err)
 	}
 	otherDir, err := env.store.Mkdir(ctx, base.ID, layer.RootIno, "other", layer.CreateMeta{Mode: 0o755})
 	if err != nil {
@@ -659,8 +661,8 @@ func TestDiffSubpathFiltering(t *testing.T) {
 		t.Fatalf("Clone() error = %v", err)
 	}
 
-	if _, err := env.store.WriteAt(ctx, target.ID, subFile.Ino, []byte("v2"), 0); err != nil {
-		t.Fatalf("WriteAt(sub/a.txt v2) error = %v", err)
+	if _, err := env.store.WriteFile(ctx, target.ID, subFile.Ino, bytes.NewReader([]byte("v2"))); err != nil {
+		t.Fatalf("WriteFile(sub/a.txt v2) error = %v", err)
 	}
 	if _, err := env.store.CreateFile(ctx, target.ID, subDir.Ino, "b.txt", layer.CreateMeta{Mode: 0o644}); err != nil {
 		t.Fatalf("CreateFile(sub/b.txt) error = %v", err)
@@ -797,8 +799,8 @@ func TestDiffRenameAndUnrelatedLayers(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateFile(indA) error = %v", err)
 	}
-	if _, err := env.store.WriteAt(ctx, indA.ID, fA.Ino, []byte("abc"), 0); err != nil {
-		t.Fatalf("WriteAt(indA) error = %v", err)
+	if _, err := env.store.WriteFile(ctx, indA.ID, fA.Ino, bytes.NewReader([]byte("abc"))); err != nil {
+		t.Fatalf("WriteFile(indA) error = %v", err)
 	}
 
 	indB, err := env.store.Create(ctx)
@@ -809,8 +811,8 @@ func TestDiffRenameAndUnrelatedLayers(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateFile(indB) error = %v", err)
 	}
-	if _, err := env.store.WriteAt(ctx, indB.ID, fB.Ino, []byte("abc"), 0); err != nil {
-		t.Fatalf("WriteAt(indB) error = %v", err)
+	if _, err := env.store.WriteFile(ctx, indB.ID, fB.Ino, bytes.NewReader([]byte("abc"))); err != nil {
+		t.Fatalf("WriteFile(indB) error = %v", err)
 	}
 
 	got, err = env.store.Diff(ctx, indA.ID, indB.ID, "")

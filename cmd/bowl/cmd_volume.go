@@ -792,12 +792,11 @@ func (a *app) newVolumeMountsCmd() *cobra.Command {
 					m.ID,
 					dash(m.Branch),
 					dash(m.Mode),
-					dash(m.HolderKind),
 					dash(m.HolderID),
 					formatTime(m.ExpiresAt),
 				}
 			}
-			return writeTable(a.deps.Stdout, []string{"ID", "BRANCH", "MODE", "HOLDER_KIND", "HOLDER_ID", "EXPIRES_AT"}, rows)
+			return writeTable(a.deps.Stdout, []string{"ID", "BRANCH", "MODE", "HOLDER_ID", "EXPIRES_AT"}, rows)
 		}),
 	}
 }

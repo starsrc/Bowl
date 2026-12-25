@@ -26,7 +26,6 @@ import (
 const (
 	agentVersion                   = "bowl-agent/1"
 	defaultCACertPath              = "/run/bowl-egress-ca.pem"
-	IngressPort                    = agentproto.IngressPort
 	vmaddrCIDHost           uint32 = 2
 	maxExecOutput                  = ((agentproto.MaxFrameSize - (64 << 10)) * 3 / 4) / 2
 	maxIngressLine                 = 64
@@ -39,9 +38,8 @@ func isAllowedVsockCID(cid uint32) bool {
 }
 
 type limitedBuffer struct {
-	buf       bytes.Buffer
-	limit     int
-	truncated bool
+	buf   bytes.Buffer
+	limit int
 }
 
 func (b *limitedBuffer) Write(p []byte) (int, error) {
@@ -51,12 +49,10 @@ func (b *limitedBuffer) Write(p []byte) (int, error) {
 	}
 	rem := b.limit - b.buf.Len()
 	if rem <= 0 {
-		b.truncated = true
 		return origLen, nil
 	}
 	if len(p) > rem {
 		p = p[:rem]
-		b.truncated = true
 	}
 	_, _ = b.buf.Write(p)
 	return origLen, nil
@@ -548,13 +544,6 @@ func runWithConfig(ctx context.Context, cfg runConfig, handler agentproto.Handle
 	}
 }
 
-func run(ctx context.Context, port uint32, listenUnix string, handler agentproto.Handler) error {
-	return runWithConfig(ctx, runConfig{
-		controlPort: port,
-		listenUnix:  listenUnix,
-	}, handler)
-}
-
 func main() {
 	var (
 		port              uint
@@ -567,7 +556,7 @@ func main() {
 	flag.BoolVar(&showVersion, "version", false, "print version and exit")
 	flag.UintVar(&port, "port", uint(agentproto.DefaultPort), "vsock listen port")
 	flag.StringVar(&listenUnix, "listen-unix", "", "optional unix domain socket path for local testing")
-	flag.UintVar(&ingressPort, "ingress-port", uint(IngressPort), "vsock ingress bridge listen port")
+	flag.UintVar(&ingressPort, "ingress-port", uint(agentproto.IngressPort), "vsock ingress bridge listen port")
 	flag.StringVar(&ingressListenUnix, "ingress-listen-unix", "", "optional unix domain socket path for ingress bridge testing")
 	flag.StringVar(&caCertPath, "ca-cert-path", defaultCACertPath, "path where egress CA PEM is written by Bootstrap")
 	flag.Parse()

@@ -17,14 +17,6 @@ SELECT
 FROM volume.commits
 WHERE volume_id = $1 AND id = $2;
 
--- name: GetCommitForUpdate :one
-SELECT
-    id, volume_id, layer_id, parent_ids, merged_subpath,
-    message, author, snapshot_bytes, snapshot_files, created_at_ns
-FROM volume.commits
-WHERE volume_id = $1 AND id = $2
-FOR UPDATE;
-
 -- name: ListVolumeCommits :many
 SELECT
     id, volume_id, layer_id, parent_ids, merged_subpath,

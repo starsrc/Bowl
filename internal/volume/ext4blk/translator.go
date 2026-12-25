@@ -5,7 +5,6 @@ import (
 	"cmp"
 	"context"
 	"fmt"
-	"path"
 	"slices"
 	"strings"
 
@@ -33,7 +32,6 @@ type UpperWriter interface {
 type upperLink struct {
 	parent layer.Ino
 	name   string
-	child  layer.Ino
 }
 
 type upperTracker struct {
@@ -97,7 +95,6 @@ func (t *upperTracker) addLinkLocal(parent layer.Ino, name string, child layer.I
 	t.inoLinks[child] = append(t.inoLinks[child], upperLink{
 		parent: parent,
 		name:   name,
-		child:  child,
 	})
 }
 
@@ -560,13 +557,6 @@ func ReplayDiffToUpper(
 	newEntries := make([]ext4meta.ManifestEntry, 0, len(allInodes))
 	for _, curIno := range allInodes {
 		lIno := placedExt4ToLayer[curIno.Ext4Ino]
-		parentIno := layer.RootIno
-		if curIno.Ext4Ino != ext4meta.RootIno && len(curIno.Paths) > 0 {
-			parentPath := path.Dir(curIno.Paths[0])
-			if pParsed, ok := curFS.ByPath[parentPath]; ok {
-				parentIno = placedExt4ToLayer[pParsed.Ext4Ino]
-			}
-		}
 
 		var dirEntries []layer.DirEntry
 		if curIno.Kind == layer.KindDir {
@@ -611,12 +601,10 @@ func ReplayDiffToUpper(
 				Mtime: curIno.Mtime,
 				Ctime: curIno.Ctime,
 			},
-			ParentIno:     parentIno,
 			SymlinkTarget: curIno.SymlinkTarget,
 			Xattrs:        xattrsCopy,
 			Ext4Leaves:    ext4Leaves,
 			Entries:       dirEntries,
-			Paths:         slices.Clone(curIno.Paths),
 		})
 	}
 

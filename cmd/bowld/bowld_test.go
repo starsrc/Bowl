@@ -27,6 +27,25 @@ import (
 	"github.com/starsrc/bowl/internal/sandbox/vhostblk"
 )
 
+func StartServers(cfg Config, handler http.Handler, ingressSrv *http.Server, ingressProxy *ingress.Proxy) (*ServerGroup, error) {
+	return startServers(cfg, handler, ingressSrv, ingressProxy, nil, nil)
+}
+
+func runMain(args []string, lookupEnv func(string) (string, bool), stdout, stderr io.Writer, runFn func(context.Context, Config) error) int {
+	return runMainWithSearchPaths(args, lookupEnv, nil, stdout, stderr, runFn)
+}
+
+func parseConfig(args []string, lookupEnv func(string) (string, bool)) (Config, error) {
+	return parseConfigWithOptions(args, lookupEnv, parseOptions{usageOut: io.Discard})
+}
+
+func parseConfigWithSearchPaths(args []string, lookupEnv func(string) (string, bool), searchPaths []string) (Config, error) {
+	return parseConfigWithOptions(args, lookupEnv, parseOptions{
+		searchPaths: searchPaths,
+		usageOut:    io.Discard,
+	})
+}
+
 func TestParseConfigEnvAndFlagPrecedence(t *testing.T) {
 	env := map[string]string{
 		"BOWL_DATABASE_URL":           "postgres://env/db",

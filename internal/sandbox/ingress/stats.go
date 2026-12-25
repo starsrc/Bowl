@@ -11,10 +11,6 @@ type Stats struct {
 	UpstreamErrors int64
 }
 
-type StatsProvider interface {
-	Stats() Stats
-}
-
 type proxyStats struct {
 	requests2xx    atomic.Int64
 	requests3xx    atomic.Int64

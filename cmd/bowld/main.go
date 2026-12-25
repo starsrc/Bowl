@@ -44,7 +44,6 @@ type ServerGroup struct {
 	ingressListener net.Listener
 	ingressServer   *http.Server
 	ingressProxy    *ingress.Proxy
-	ingressTLS      bool
 
 	adminUnixPath string
 	adminListener net.Listener
@@ -54,10 +53,6 @@ type ServerGroup struct {
 	wg    sync.WaitGroup
 
 	closeOnce sync.Once
-}
-
-func StartServers(cfg Config, handler http.Handler, ingressSrv *http.Server, ingressProxy *ingress.Proxy) (*ServerGroup, error) {
-	return startServers(cfg, handler, ingressSrv, ingressProxy, nil, nil)
 }
 
 func startServers(cfg Config, handler http.Handler, ingressSrv *http.Server, ingressProxy *ingress.Proxy, adminHandler http.Handler, logger *slog.Logger) (*ServerGroup, error) {
@@ -146,7 +141,6 @@ func startServers(cfg Config, handler http.Handler, ingressSrv *http.Server, ing
 		}
 		if ingressSrv.TLSConfig != nil {
 			ln = tls.NewListener(ln, ingressSrv.TLSConfig)
-			sg.ingressTLS = true
 		}
 		sg.ingressListener = ln
 	}
@@ -525,7 +519,6 @@ func NewApp(ctx context.Context, cfg Config) (*App, error) {
 		LeaseTTL:               cfg.Sandbox.LeaseTTL,
 		IngressRateBytesPerSec: cfg.Sandbox.IngressRateBytesPerSec,
 		Logger:                 logger,
-		TraceIDExtractor:       obs.TraceIDFromContext,
 	})
 	if err != nil {
 		rollback()
@@ -588,10 +581,6 @@ func NewApp(ctx context.Context, cfg Config) (*App, error) {
 	app.servers = servers
 
 	return app, nil
-}
-
-func (a *App) Servers() *ServerGroup {
-	return a.servers
 }
 
 func (a *App) Run(ctx context.Context) error {
@@ -665,10 +654,6 @@ func Run(ctx context.Context, cfg Config) error {
 		"flight_recorder", app.flightRecorder != nil,
 	)
 	return app.Run(ctx)
-}
-
-func runMain(args []string, lookupEnv func(string) (string, bool), stdout, stderr io.Writer, runFn func(context.Context, Config) error) int {
-	return runMainWithSearchPaths(args, lookupEnv, nil, stdout, stderr, runFn)
 }
 
 func runMainWithSearchPaths(args []string, lookupEnv func(string) (string, bool), searchPaths []string, stdout, stderr io.Writer, runFn func(context.Context, Config) error) int {

@@ -1,7 +1,6 @@
 package sandbox
 
 import (
-	"cmp"
 	"context"
 	"crypto/rand"
 	"errors"
@@ -18,7 +17,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/starsrc/bowl/internal/sandbox/agentproto"
 	"github.com/starsrc/bowl/internal/sandbox/egress"
 	"github.com/starsrc/bowl/internal/sandbox/ingress"
@@ -299,7 +297,6 @@ func (inst *instance) info() Sandbox {
 }
 
 type Manager struct {
-	db                 *pgxpool.Pool
 	queries            *sqlcgen.Queries
 	volumes            volume.Store
 	egressMgr          egress.Manager
@@ -311,7 +308,6 @@ type Manager struct {
 	leaseTTL           time.Duration
 	ingressRateBytesPS int64
 	logger             *slog.Logger
-	traceIDExtractor   func(context.Context) string
 	cids               *cidPool
 
 	mu        sync.RWMutex
@@ -373,7 +369,6 @@ func NewManager(opts Options) (*Manager, error) {
 	}
 
 	return &Manager{
-		db:                 opts.DB,
 		queries:            queries,
 		volumes:            opts.Volumes,
 		egressMgr:          opts.Egress,
@@ -385,7 +380,6 @@ func NewManager(opts Options) (*Manager, error) {
 		leaseTTL:           leaseTTL,
 		ingressRateBytesPS: ingressRate,
 		logger:             logger,
-		traceIDExtractor:   opts.TraceIDExtractor,
 		cids:               newCIDPool(),
 		sandboxes:          make(map[SandboxID]*instance),
 	}, nil
@@ -422,10 +416,6 @@ func nonNilContext(ctx context.Context) context.Context {
 		return context.Background()
 	}
 	return ctx
-}
-
-func (m *Manager) Egress() egress.Manager {
-	return m.egressMgr
 }
 
 func (m *Manager) IngressDialer() ingress.GuestDialer {
@@ -747,12 +737,11 @@ func (m *Manager) Create(ctx context.Context, opts CreateOptions) (res Sandbox, 
 		mountMode = volume.MountModeRO
 	}
 	blk, err = m.volumes.OpenBlockMount(ctx, volume.AcquireMountOptions{
-		VolumeID:   volID,
-		Branch:     branch,
-		Mode:       mountMode,
-		HolderKind: volume.MountHolderSandbox,
-		HolderID:   string(id),
-		TTL:        m.leaseTTL,
+		VolumeID: volID,
+		Branch:   branch,
+		Mode:     mountMode,
+		HolderID: string(id),
+		TTL:      m.leaseTTL,
 	})
 	if err != nil {
 		return Sandbox{}, err
@@ -781,11 +770,11 @@ func (m *Manager) Create(ctx context.Context, opts CreateOptions) (res Sandbox, 
 		vhostSock = runtimePaths.HostRootfsSock
 		vsockPath = runtimePaths.HostVsockPath
 	} else {
-		vhostSock, err = shortUDSPath(sbWorkDir, id, "blk")
+		vhostSock, err = shortUDSPath(sbWorkDir, "blk")
 		if err != nil {
 			return Sandbox{}, err
 		}
-		vsockPath, err = shortUDSPath(sbWorkDir, id, "vsock")
+		vsockPath, err = shortUDSPath(sbWorkDir, "vsock")
 		if err != nil {
 			return Sandbox{}, err
 		}
@@ -841,7 +830,6 @@ func (m *Manager) Create(ctx context.Context, opts CreateOptions) (res Sandbox, 
 		VsockCID:          vsockCID,
 		VsockUDSPath:      vsockPath,
 		AgentPort:         agentPort,
-		Env:               mergedEnv,
 	}
 	if egressAtt != nil {
 		startCfg.TapDeviceName = egressAtt.TapDeviceName
@@ -863,9 +851,6 @@ func (m *Manager) Create(ctx context.Context, opts CreateOptions) (res Sandbox, 
 	agentCli = agentproto.NewDialClient(func(dialCtx context.Context) (io.ReadWriteCloser, error) {
 		return vmInst.DialGuest(dialCtx, agentPort)
 	})
-	if m.traceIDExtractor != nil {
-		agentCli.SetTraceIDExtractor(m.traceIDExtractor)
-	}
 	agentStart := time.Now()
 	_, err = agentCli.WaitReady(ctx, agentPollInterval)
 	agentReadyDur = time.Since(agentStart)
@@ -1197,36 +1182,6 @@ func (m *Manager) Get(ctx context.Context, id SandboxID) (Sandbox, error) {
 	return sandboxFromRow(row), nil
 }
 
-func (m *Manager) List(ctx context.Context) ([]Sandbox, error) {
-	if ctx == nil {
-		return nil, ErrNilContext
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	m.mu.RLock()
-	if m.closed {
-		m.mu.RUnlock()
-		return nil, ErrClosed
-	}
-	insts := make([]*instance, 0, len(m.sandboxes))
-	for _, inst := range m.sandboxes {
-		if inst != nil {
-			insts = append(insts, inst)
-		}
-	}
-	m.mu.RUnlock()
-
-	out := make([]Sandbox, 0, len(insts))
-	for _, inst := range insts {
-		out = append(out, inst.info())
-	}
-	slices.SortFunc(out, func(a, b Sandbox) int {
-		return cmp.Compare(a.ID, b.ID)
-	})
-	return out, nil
-}
-
 func (m *Manager) ListSandboxes(ctx context.Context, opts ListOptions) ([]Sandbox, error) {
 	if ctx == nil {
 		return nil, ErrNilContext
@@ -1263,7 +1218,7 @@ func (m *Manager) ListSandboxes(ctx context.Context, opts ListOptions) ([]Sandbo
 		return nil, ErrClosed
 	}
 
-	rows, err := m.queries.ListSandboxes(ctx, true)
+	rows, err := m.queries.ListSandboxes(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -1346,14 +1301,6 @@ func (m *Manager) MintIngressToken(ctx context.Context, id SandboxID, ttl time.D
 		SandboxID:    inst.id,
 		ExposedPorts: slices.Clone(inst.exposedPorts),
 	}, nil
-}
-
-func (m *Manager) BlockDevice(id SandboxID) (*volume.BlockMount, error) {
-	inst, err := m.getInstance(nil, id)
-	if err != nil {
-		return nil, err
-	}
-	return inst.blk, nil
 }
 
 func (m *Manager) Exec(ctx context.Context, id SandboxID, req ExecRequest) (res ExecResponse, retErr error) {
@@ -1770,7 +1717,7 @@ func (m *Manager) teardownInstance(ctx context.Context, inst *instance) error {
 	return firstErr
 }
 
-func shortUDSPath(workDir string, id SandboxID, suffix string) (string, error) {
+func shortUDSPath(workDir string, suffix string) (string, error) {
 	cand := filepath.Join(workDir, suffix+".sock")
 	if len(cand) >= maxUDSPathLen {
 		return "", fmt.Errorf("%w: unix socket path %q length %d >= %d", ErrInvalidInput, cand, len(cand), maxUDSPathLen)

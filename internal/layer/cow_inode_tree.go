@@ -26,7 +26,6 @@ func inodeTreeSlot(ino Ino, level int16) int {
 }
 
 type inodeTreePrepared struct {
-	rootID           int64
 	rootChanged      bool
 	leaves           map[Ino]*sqlcgen.LayerInodeTreeNode
 	pendingInodeIncs map[int64]int64
@@ -64,7 +63,6 @@ func ensureInodeTreePaths(
 ) (*inodeTreePrepared, error) {
 	if len(inos) == 0 {
 		return &inodeTreePrepared{
-			rootID:           layerRow.InodeTreeRoot,
 			leaves:           map[Ino]*sqlcgen.LayerInodeTreeNode{},
 			pendingInodeIncs: map[int64]int64{},
 		}, nil
@@ -240,7 +238,6 @@ func ensureInodeTreePaths(
 
 	layerRow.InodeTreeRoot = curRootID
 	return &inodeTreePrepared{
-		rootID:           curRootID,
 		rootChanged:      rootChanged,
 		leaves:           leaves,
 		pendingInodeIncs: pendingInodeIncs,

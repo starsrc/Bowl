@@ -5,7 +5,6 @@ import (
 	"net/http"
 
 	"github.com/starsrc/bowl/internal/control/api"
-	"github.com/starsrc/bowl/internal/control/task"
 	"github.com/starsrc/bowl/internal/layer"
 	"github.com/starsrc/bowl/internal/objectstore"
 	"github.com/starsrc/bowl/internal/oci"
@@ -88,10 +87,6 @@ func mapErrorBody(err error) (int, api.ErrorBody) {
 	switch {
 	case errors.Is(err, volume.ErrMountActive):
 		return http.StatusConflict, api.ErrorBody{Code: api.CodeMountActive, Message: err.Error()}
-	case errors.Is(err, volume.ErrCommitNotReady):
-		return http.StatusConflict, api.ErrorBody{Code: api.CodeCommitNotReady, Message: err.Error()}
-	case errors.Is(err, volume.ErrCommitFailed):
-		return http.StatusUnprocessableEntity, api.ErrorBody{Code: api.CodeCommitFailed, Message: err.Error()}
 	case errors.Is(err, volume.ErrQuotaExceeded):
 		return http.StatusRequestEntityTooLarge, api.ErrorBody{Code: api.CodeQuotaExceeded, Message: err.Error()}
 	case errors.Is(err, sandbox.ErrNotRunning),
@@ -135,7 +130,6 @@ func mapErrorBody(err error) (int, api.ErrorBody) {
 		errors.Is(err, ingress.ErrNotFound),
 		errors.Is(err, layer.ErrNotFound),
 		errors.Is(err, layer.ErrXattrNotFound),
-		errors.Is(err, task.ErrNotFound),
 		errors.Is(err, objectstore.ErrNotFound):
 		return http.StatusNotFound, api.ErrorBody{Code: api.CodeNotFound, Message: err.Error()}
 	case errors.Is(err, volume.ErrConflict),
@@ -143,8 +137,6 @@ func mapErrorBody(err error) (int, api.ErrorBody) {
 		errors.Is(err, oci.ErrImageInUse),
 		errors.Is(err, layer.ErrNotEmpty),
 		errors.Is(err, layer.ErrNotSealed),
-		errors.Is(err, task.ErrConflict),
-		errors.Is(err, task.ErrLeaseLost),
 		errors.Is(err, egress.ErrNotAttached):
 		return http.StatusConflict, api.ErrorBody{Code: api.CodeConflict, Message: err.Error()}
 	case errors.Is(err, errInvalidInput),
@@ -168,7 +160,6 @@ func mapErrorBody(err error) (int, api.ErrorBody) {
 		errors.Is(err, layer.ErrNotRegular),
 		errors.Is(err, layer.ErrNotSymlink),
 		errors.Is(err, layer.ErrLoop),
-		errors.Is(err, task.ErrInvalidInput),
 		errors.Is(err, objectstore.ErrInvalidInput),
 		errors.Is(err, objectstore.ErrOutOfRange),
 		errors.Is(err, vmm.ErrInvalidConfig),

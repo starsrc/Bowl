@@ -100,6 +100,15 @@ func (s *pgStore) CreateVolume(ctx context.Context, opts CreateVolumeOptions) (V
 		return Volume{}, Commit{}, mapLayerErr(err)
 	}
 
+	if _, err := s.BuildLayerCache(ctx, LayerCacheBuildRequest{
+		LayerID:       layerMeta.ID,
+		ParentLayerID: parentLayerID,
+		DiskSizeBytes: quota.MaxBytes,
+	}); err != nil {
+		s.cleanupLayerNowOrReclaim(layerMeta.ID)
+		return Volume{}, Commit{}, mapLayerErr(err)
+	}
+
 	var (
 		volRow    sqlcgen.VolumeVolume
 		commitRow sqlcgen.VolumeCommit
@@ -125,11 +134,6 @@ func (s *pgStore) CreateVolume(ctx context.Context, opts CreateVolumeOptions) (V
 			return err
 		}
 
-		cacheTaskID, err := s.enqueueBuildCacheTx(ctx, tx, volID, commitID, layerMeta.ID, parentLayerID, quota.MaxBytes, "")
-		if err != nil {
-			return err
-		}
-
 		commitRow, err = q.InsertCommit(ctx, sqlcgen.InsertCommitParams{
 			ID:            string(commitID),
 			VolumeID:      string(volID),
@@ -141,9 +145,6 @@ func (s *pgStore) CreateVolume(ctx context.Context, opts CreateVolumeOptions) (V
 			SnapshotBytes: initialUsage.Bytes,
 			SnapshotFiles: initialUsage.Files,
 			CreatedAtNs:   now,
-			Status:        string(CommitStatusProcessing),
-			CacheTaskID:   cacheTaskID,
-			StatusError:   "",
 		})
 		if err != nil {
 			return err
@@ -252,6 +253,7 @@ func (s *pgStore) DeleteVolume(ctx context.Context, id VolumeID) error {
 		return err
 	}
 
+	var commitLayers []string
 	err := s.withWriteTx(ctx, func(tx pgx.Tx, q *sqlcgen.Queries) error {
 		if _, err := q.GetVolumeForUpdate(ctx, string(id)); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
@@ -273,18 +275,17 @@ func (s *pgStore) DeleteVolume(ctx context.Context, id VolumeID) error {
 		if activeMounts > 0 {
 			return ErrMountActive
 		}
-		commitLayers, err := q.ListVolumeLayersForReclaim(ctx, string(id))
+		commitLayers, err = q.ListVolumeLayersForReclaim(ctx, string(id))
 		if err != nil {
 			return err
 		}
-		if _, err := q.DeleteVolume(ctx, string(id)); err != nil {
-			return err
-		}
-		return s.scheduleReclaimTx(ctx, tx, reclaimTargetsFromVolumeLayers(commitLayers))
+		_, err = q.DeleteVolume(ctx, string(id))
+		return err
 	})
 	if err != nil {
 		return err
 	}
+	s.reclaimLayersBestEffort(ctx, layerIDsFromStrings(commitLayers))
 	s.removeVolumeDeltaDir(id)
 	return nil
 }

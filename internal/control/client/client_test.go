@@ -226,7 +226,7 @@ func TestStructuredAPIErrors(t *testing.T) {
 	}
 	ctx := context.Background()
 
-	_, err = c.MergeVolume(ctx, "vol-1", api.MergeRequest{TargetBranch: "main", SourceRef: "feat/a"}, false)
+	_, err = c.MergeVolume(ctx, "vol-1", api.MergeRequest{TargetBranch: "main", SourceRef: "feat/a"})
 	var apiErr *client.APIError
 	if !errors.As(err, &apiErr) {
 		t.Fatalf("expected *client.APIError, got %T: %v", err, err)
@@ -264,7 +264,7 @@ func TestStructuredAPIErrors(t *testing.T) {
 func TestBinaryFileStreaming(t *testing.T) {
 	payload := []byte{0x00, 0x01, 0x02, 0x7f, 0x80, 0xfe, 0xff, 'h', 'e', 'l', 'l', 'o', '\n'}
 	var stored []byte
-	var gotMode, gotBranch, gotPath, gotMessage, gotAuthor, gotWait, gotContentType string
+	var gotMode, gotBranch, gotPath, gotMessage, gotAuthor, gotContentType string
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("PUT /v1/volumes/{id}/fs/file", func(w http.ResponseWriter, r *http.Request) {
@@ -273,7 +273,6 @@ func TestBinaryFileStreaming(t *testing.T) {
 		gotMode = r.URL.Query().Get("mode")
 		gotMessage = r.URL.Query().Get("message")
 		gotAuthor = r.URL.Query().Get("author")
-		gotWait = r.URL.Query().Get("wait")
 		gotContentType = r.Header.Get("Content-Type")
 		data, err := io.ReadAll(r.Body)
 		if err != nil {
@@ -287,7 +286,6 @@ func TestBinaryFileStreaming(t *testing.T) {
 			VolumeID: r.PathValue("id"),
 			Message:  gotMessage,
 			Author:   gotAuthor,
-			Status:   "success",
 		})
 	})
 	mux.HandleFunc("GET /v1/volumes/{id}/fs/file", func(w http.ResponseWriter, r *http.Request) {
@@ -314,16 +312,15 @@ func TestBinaryFileStreaming(t *testing.T) {
 		Mode:    0o755,
 		Message: "upload tool",
 		Author:  "alice",
-		Wait:    true,
 	})
 	if err != nil {
 		t.Fatalf("WriteFile: %v", err)
 	}
-	if commit.ID != "c-write-1" || commit.Status != "success" {
+	if commit.ID != "c-write-1" {
 		t.Fatalf("WriteFile commit mismatch: %+v", commit)
 	}
-	if gotBranch != "feat/bin" || gotPath != "/bin/tool" || gotMode != "0755" || gotMessage != "upload tool" || gotAuthor != "alice" || gotWait != "true" || gotContentType != "application/octet-stream" {
-		t.Fatalf("WriteFile headers/query mismatch: branch=%q path=%q mode=%q msg=%q author=%q wait=%q ct=%q", gotBranch, gotPath, gotMode, gotMessage, gotAuthor, gotWait, gotContentType)
+	if gotBranch != "feat/bin" || gotPath != "/bin/tool" || gotMode != "0755" || gotMessage != "upload tool" || gotAuthor != "alice" || gotContentType != "application/octet-stream" {
+		t.Fatalf("WriteFile headers/query mismatch: branch=%q path=%q mode=%q msg=%q author=%q ct=%q", gotBranch, gotPath, gotMode, gotMessage, gotAuthor, gotContentType)
 	}
 	if !bytes.Equal(stored, payload) {
 		t.Fatalf("WriteFile payload mismatch: got %x, want %x", stored, payload)
@@ -378,12 +375,9 @@ func TestAllResourceGroupRoutesAndDTOs(t *testing.T) {
 	})
 
 	mux.HandleFunc("POST /v1/volumes", func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Query().Get("wait") != "true" {
-			t.Errorf("CreateVolume expected wait=true")
-		}
 		writeJSON(t, w, http.StatusCreated, api.CreateVolumeResponse{
 			Volume: api.VolumeInfo{ID: "vol-1", Kind: "rootfs", CreatedAt: now, UpdatedAt: now},
-			Commit: api.CommitInfo{ID: "c-1", Status: "success", CreatedAt: now},
+			Commit: api.CommitInfo{ID: "c-1", CreatedAt: now},
 		})
 	})
 	mux.HandleFunc("GET /v1/volumes", func(w http.ResponseWriter, r *http.Request) {
@@ -411,13 +405,7 @@ func TestAllResourceGroupRoutesAndDTOs(t *testing.T) {
 		writeJSON(t, w, http.StatusOK, api.BranchInfo{VolumeID: r.PathValue("id"), Name: req.Name})
 	})
 	mux.HandleFunc("GET /v1/volumes/{id}/commits/{commit_id}", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(t, w, http.StatusOK, api.CommitInfo{ID: r.PathValue("commit_id"), Status: "success"})
-	})
-	mux.HandleFunc("POST /v1/volumes/{id}/commits/{commit_id}/wait", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(t, w, http.StatusOK, api.CommitInfo{ID: r.PathValue("commit_id"), Status: "success"})
-	})
-	mux.HandleFunc("POST /v1/volumes/{id}/commits/{commit_id}/retry-cache", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(t, w, http.StatusOK, api.CommitInfo{ID: r.PathValue("commit_id"), Status: "processing"})
+		writeJSON(t, w, http.StatusOK, api.CommitInfo{ID: r.PathValue("commit_id")})
 	})
 	mux.HandleFunc("GET /v1/volumes/{id}/log", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Query().Get("limit") != "10" || r.URL.Query().Get("offset") != "2" {
@@ -443,10 +431,10 @@ func TestAllResourceGroupRoutesAndDTOs(t *testing.T) {
 		writeJSON(t, w, http.StatusOK, []api.DirEntryInfo{{Name: "etc", Ino: 2, Kind: "dir"}})
 	})
 	mux.HandleFunc("DELETE /v1/volumes/{id}/fs/path", func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Query().Get("message") != "rm x" || r.URL.Query().Get("author") != "bob" || r.URL.Query().Get("wait") != "true" {
+		if r.URL.Query().Get("message") != "rm x" || r.URL.Query().Get("author") != "bob" {
 			t.Errorf("unexpected delete path query: %s", r.URL.RawQuery)
 		}
-		writeJSON(t, w, http.StatusOK, api.CommitInfo{ID: "c-del-1", Status: "success"})
+		writeJSON(t, w, http.StatusOK, api.CommitInfo{ID: "c-del-1"})
 	})
 	mux.HandleFunc("GET /v1/volumes/{id}/mounts", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(t, w, http.StatusOK, []api.MountInfo{{ID: "m-1", Mode: "rw"}})
@@ -477,10 +465,7 @@ func TestAllResourceGroupRoutesAndDTOs(t *testing.T) {
 		})
 	})
 	mux.HandleFunc("POST /v1/sandboxes/{id}/commit", func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Query().Get("wait") != "true" {
-			t.Errorf("expected wait=true")
-		}
-		writeJSON(t, w, http.StatusOK, api.CommitInfo{ID: "c-3", Status: "success"})
+		writeJSON(t, w, http.StatusOK, api.CommitInfo{ID: "c-3"})
 	})
 	mux.HandleFunc("POST /v1/sandboxes/{id}/fork", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(t, w, http.StatusCreated, api.SandboxInfo{ID: "sb-2", Branch: "fork-1"})
@@ -538,25 +523,6 @@ func TestAllResourceGroupRoutesAndDTOs(t *testing.T) {
 		writeJSON(t, w, http.StatusOK, []api.EgressAuditEventInfo{{ID: 1, SandboxID: "sb-1", Decision: "deny"}})
 	})
 
-	mux.HandleFunc("GET /v1/tasks", func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Query().Get("module") != "volume" || r.URL.Query().Get("kind") != "build_layer_cache" || r.URL.Query().Get("status") != "failed" {
-			t.Errorf("unexpected tasks query: %s", r.URL.RawQuery)
-		}
-		writeJSON(t, w, http.StatusOK, []api.TaskInfo{{ID: "t-1", Status: "failed"}})
-	})
-	mux.HandleFunc("GET /v1/tasks/{id}", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(t, w, http.StatusOK, api.TaskInfo{ID: r.PathValue("id"), Status: "failed"})
-	})
-	mux.HandleFunc("GET /v1/tasks/{id}/logs", func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Query().Get("limit") != "20" {
-			t.Errorf("unexpected task logs query: %s", r.URL.RawQuery)
-		}
-		writeJSON(t, w, http.StatusOK, []api.TaskLogInfo{{ID: 1, TaskID: r.PathValue("id")}})
-	})
-	mux.HandleFunc("POST /v1/tasks/{id}/retry", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(t, w, http.StatusOK, api.TaskInfo{ID: r.PathValue("id"), Status: "pending"})
-	})
-
 	ts := httptest.NewServer(mux)
 	t.Cleanup(ts.Close)
 
@@ -586,7 +552,7 @@ func TestAllResourceGroupRoutesAndDTOs(t *testing.T) {
 		t.Fatalf("PruneImages: %v", err)
 	}
 
-	if _, err := c.CreateVolume(ctx, api.CreateVolumeRequest{Kind: "rootfs", ImageRef: "alpine:latest"}, true); err != nil {
+	if _, err := c.CreateVolume(ctx, api.CreateVolumeRequest{Kind: "rootfs", ImageRef: "alpine:latest"}); err != nil {
 		t.Fatalf("CreateVolume: %v", err)
 	}
 	if vols, err := c.ListVolumes(ctx); err != nil || len(vols) != 1 {
@@ -610,12 +576,6 @@ func TestAllResourceGroupRoutesAndDTOs(t *testing.T) {
 	if _, err := c.GetCommit(ctx, "vol-1", "c-2"); err != nil {
 		t.Fatalf("GetCommit: %v", err)
 	}
-	if _, err := c.WaitCommitReady(ctx, "vol-1", "c-2"); err != nil {
-		t.Fatalf("WaitCommitReady: %v", err)
-	}
-	if _, err := c.RetryCommitCache(ctx, "vol-1", "c-2", api.RetryCommitCacheRequest{ResetAttempts: true}); err != nil {
-		t.Fatalf("RetryCommitCache: %v", err)
-	}
 	if _, err := c.LogCommits(ctx, "vol-1", "main", 10, 2); err != nil {
 		t.Fatalf("LogCommits: %v", err)
 	}
@@ -634,7 +594,7 @@ func TestAllResourceGroupRoutesAndDTOs(t *testing.T) {
 	if _, err := c.ReadDir(ctx, "vol-1", "main", "/"); err != nil {
 		t.Fatalf("ReadDir: %v", err)
 	}
-	if delCommit, err := c.DeletePath(ctx, "vol-1", "main", "/tmp/x", client.PathDeleteOptions{Message: "rm x", Author: "bob", Wait: true}); err != nil || delCommit.ID != "c-del-1" {
+	if delCommit, err := c.DeletePath(ctx, "vol-1", "main", "/tmp/x", client.PathDeleteOptions{Message: "rm x", Author: "bob"}); err != nil || delCommit.ID != "c-del-1" {
 		t.Fatalf("DeletePath: %+v, %v", delCommit, err)
 	}
 	if _, err := c.ListMounts(ctx, "vol-1"); err != nil {
@@ -654,7 +614,7 @@ func TestAllResourceGroupRoutesAndDTOs(t *testing.T) {
 	if err != nil || execRes.ExitCode != 7 || !bytes.Equal(execRes.Stdout, []byte{0x00, 'o', 'k'}) {
 		t.Fatalf("ExecSandbox: %+v, %v", execRes, err)
 	}
-	if _, err := c.CommitSandbox(ctx, "sb-1", api.SandboxCommitRequest{Message: "snap"}, true); err != nil {
+	if _, err := c.CommitSandbox(ctx, "sb-1", api.SandboxCommitRequest{Message: "snap"}); err != nil {
 		t.Fatalf("CommitSandbox: %v", err)
 	}
 	if _, err := c.ForkSandbox(ctx, "sb-1", api.ForkSandboxRequest{NewBranch: "fork-1"}); err != nil {
@@ -707,19 +667,6 @@ func TestAllResourceGroupRoutesAndDTOs(t *testing.T) {
 	}
 	if evs, err := c.ListEgressAudit(ctx, client.EgressAuditFilter{SandboxID: "sb-1", Decision: "deny", Limit: 5, Offset: 1}); err != nil || len(evs) != 1 {
 		t.Fatalf("ListEgressAudit: %+v, %v", evs, err)
-	}
-
-	if tasks, err := c.ListTasks(ctx, client.TaskListFilter{Module: "volume", Kind: "build_layer_cache", Status: "failed"}); err != nil || len(tasks) != 1 {
-		t.Fatalf("ListTasks: %+v, %v", tasks, err)
-	}
-	if _, err := c.GetTask(ctx, "t-1"); err != nil {
-		t.Fatalf("GetTask: %v", err)
-	}
-	if logs, err := c.ListTaskLogs(ctx, "t-1", 20); err != nil || len(logs) != 1 {
-		t.Fatalf("ListTaskLogs: %+v, %v", logs, err)
-	}
-	if _, err := c.RetryTask(ctx, "t-1", api.RetryTaskRequest{ResetAttempts: true}); err != nil {
-		t.Fatalf("RetryTask: %v", err)
 	}
 
 	if _, err := c.GetVolume(ctx, ""); err == nil {

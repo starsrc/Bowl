@@ -174,7 +174,7 @@ func (s *pgStore) WriteFile(ctx context.Context, volID VolumeID, branch, p strin
 	}
 	defer func() {
 		if closeErr := upper.Close(context.Background()); closeErr != nil {
-			s.enqueueStandaloneReclaim(upper.LayerID())
+			s.reclaimLayerBestEffort(upper.LayerID())
 		}
 	}()
 
@@ -245,7 +245,7 @@ func (s *pgStore) DeletePath(ctx context.Context, volID VolumeID, branch, p stri
 	}
 	defer func() {
 		if closeErr := upper.Close(context.Background()); closeErr != nil {
-			s.enqueueStandaloneReclaim(upper.LayerID())
+			s.reclaimLayerBestEffort(upper.LayerID())
 		}
 	}()
 

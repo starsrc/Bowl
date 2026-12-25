@@ -96,7 +96,7 @@ func apiErrorExitCode(err *client.APIError) int {
 		return ExitUsage
 	case api.CodeNotFound:
 		return ExitNotFound
-	case api.CodeConflict, api.CodeAlreadyExists, api.CodeMountActive, api.CodeCommitNotReady, api.CodeNotRunning:
+	case api.CodeConflict, api.CodeAlreadyExists, api.CodeMountActive, api.CodeNotRunning:
 		return ExitConflict
 	}
 	return ExitGeneral

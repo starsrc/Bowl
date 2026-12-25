@@ -50,8 +50,6 @@ func NewHTTPHandlerWithE2B(svc *Service, e2bHandler http.Handler) http.Handler {
 	mux.HandleFunc("POST /v1/volumes/{id}/branch/reset", h.handleResetBranch)
 
 	mux.HandleFunc("GET /v1/volumes/{id}/commits/{commit_id}", h.handleGetCommit)
-	mux.HandleFunc("POST /v1/volumes/{id}/commits/{commit_id}/wait", h.handleWaitCommitReady)
-	mux.HandleFunc("POST /v1/volumes/{id}/commits/{commit_id}/retry-cache", h.handleRetryCommitCache)
 	mux.HandleFunc("GET /v1/volumes/{id}/log", h.handleLogCommits)
 	mux.HandleFunc("GET /v1/volumes/{id}/resolve", h.handleResolveRef)
 
@@ -93,11 +91,6 @@ func NewHTTPHandlerWithE2B(svc *Service, e2bHandler http.Handler) http.Handler {
 	mux.HandleFunc("PUT /v1/egress/secrets/{id}", h.handleUpdateEgressSecret)
 	mux.HandleFunc("DELETE /v1/egress/secrets/{id}", h.handleDeleteEgressSecret)
 	mux.HandleFunc("GET /v1/egress/audit", h.handleListEgressAudit)
-
-	mux.HandleFunc("GET /v1/tasks", h.handleListTasks)
-	mux.HandleFunc("GET /v1/tasks/{id}", h.handleGetTask)
-	mux.HandleFunc("GET /v1/tasks/{id}/logs", h.handleListTaskLogs)
-	mux.HandleFunc("POST /v1/tasks/{id}/retry", h.handleRetryTask)
 
 	if e2bHandler != nil {
 		mux.Handle("/v2/sandboxes", e2bHandler)

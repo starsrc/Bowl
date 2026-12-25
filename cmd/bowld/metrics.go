@@ -1,12 +1,8 @@
 package main
 
 import (
-	"context"
-	"log/slog"
 	"net/http"
 	"net/http/pprof"
-	"sort"
-	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/starsrc/bowl/internal/control"
@@ -19,16 +15,12 @@ import (
 	"github.com/starsrc/bowl/internal/volume"
 )
 
-const metricsTaskCountTimeout = 500 * time.Millisecond
-
 type metricsSources struct {
-	logger       *slog.Logger
 	service      *control.Service
 	objStore     objectstore.Store
 	volStore     volume.Store
 	blockServer  vhostblk.Driver
 	pool         *pgxpool.Pool
-	scheduler    *control.Scheduler
 	egressMgr    egress.Manager
 	ingressProxy *ingress.Proxy
 	sandboxMgr   *sandbox.Manager
@@ -39,13 +31,11 @@ func newMetricsRegistry(app *App) *obs.Registry {
 		return buildObsRegistry(metricsSources{})
 	}
 	return buildObsRegistry(metricsSources{
-		logger:       app.logger,
 		service:      app.service,
 		objStore:     app.objStore,
 		volStore:     app.volStore,
 		blockServer:  app.blockServer,
 		pool:         app.pool,
-		scheduler:    app.scheduler,
 		egressMgr:    app.egressMgr,
 		ingressProxy: app.ingressProxy,
 		sandboxMgr:   app.sandboxMgr,
@@ -55,11 +45,6 @@ func newMetricsRegistry(app *App) *obs.Registry {
 func buildObsRegistry(src metricsSources) *obs.Registry {
 	reg := obs.NewRegistry()
 	reg.RegisterGoRuntimeMetrics()
-
-	logger := src.logger
-	if logger == nil {
-		logger = obs.DiscardLogger()
-	}
 
 	if src.service != nil {
 		svc := src.service
@@ -90,13 +75,6 @@ func buildObsRegistry(src metricsSources) *obs.Registry {
 		pool := src.pool
 		reg.RegisterCollector(func(tw *obs.TextWriter) {
 			writePGPoolMetrics(tw, pool.Stat())
-		})
-	}
-
-	if src.scheduler != nil {
-		sched := src.scheduler
-		reg.RegisterCollector(func(tw *obs.TextWriter) {
-			writeTaskMetrics(tw, sched, logger)
 		})
 	}
 
@@ -243,46 +221,6 @@ func writePGPoolMetrics(tw *obs.TextWriter, stat *pgxpool.Stat) {
 
 	tw.WriteHeader("bowl_pgx_pool_empty_acquire_wait_seconds_total", "counter", "Cumulative wait time in seconds for pool acquires that waited for a connection.")
 	tw.WriteCounter("bowl_pgx_pool_empty_acquire_wait_seconds_total", nil, stat.EmptyAcquireWaitTime().Seconds())
-}
-
-func writeTaskMetrics(tw *obs.TextWriter, sched *control.Scheduler, logger *slog.Logger) {
-	runnerSnap := sched.RunnerStats()
-
-	tw.WriteHeader("bowl_task_runs_total", "counter", "Total background task executions by kind and status.")
-	for _, ks := range runnerSnap.ByKind {
-		tw.WriteCounter("bowl_task_runs_total", []obs.Label{{Name: "kind", Value: ks.Kind}, {Name: "status", Value: "success"}}, float64(ks.Success))
-		tw.WriteCounter("bowl_task_runs_total", []obs.Label{{Name: "kind", Value: ks.Kind}, {Name: "status", Value: "retry"}}, float64(ks.Retry))
-		tw.WriteCounter("bowl_task_runs_total", []obs.Label{{Name: "kind", Value: ks.Kind}, {Name: "status", Value: "failed"}}, float64(ks.Failed))
-	}
-
-	tw.WriteHeader("bowl_task_duration_seconds", "histogram", "Background task execution duration in seconds by kind.")
-	for _, ks := range runnerSnap.ByKind {
-		tw.WriteHistogram("bowl_task_duration_seconds", []obs.Label{{Name: "kind", Value: ks.Kind}}, toObsHistogram(ks.Duration.Buckets, ks.Duration.Count, ks.Duration.SumSeconds))
-	}
-
-	if store := sched.Store(); store != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), metricsTaskCountTimeout)
-		counts, err := store.CountByStatus(ctx)
-		cancel()
-		if err != nil {
-			logger.Warn("metrics.task_queue_depth_failed", "error", err)
-			return
-		}
-		statuses := make([]string, 0, len(counts))
-		for st := range counts {
-			statuses = append(statuses, string(st))
-		}
-		sort.Strings(statuses)
-		tw.WriteHeader("bowl_task_queue_depth", "gauge", "Current number of tasks in the queue by status.")
-		for _, st := range statuses {
-			for k, v := range counts {
-				if string(k) == st {
-					tw.WriteGauge("bowl_task_queue_depth", []obs.Label{{Name: "status", Value: st}}, float64(v))
-					break
-				}
-			}
-		}
-	}
 }
 
 func writeEgressMetrics(tw *obs.TextWriter, st egress.Stats) {

@@ -45,9 +45,6 @@ func TestDefaultAndEffectivePaths(t *testing.T) {
 	if cfg.Volume.BlockDirectIO || cfg.Volume.MaxCachedImages != 16 || cfg.Volume.DefaultMaxBytes != 16<<30 {
 		t.Fatalf("unexpected volume defaults: %+v", cfg.Volume)
 	}
-	if cfg.Task.Concurrency != 4 || cfg.Task.PollInterval != time.Second || cfg.Task.LeaseTTL != 30*time.Second || cfg.Task.BaseBackoff != time.Second || cfg.Task.MaxBackoff != 60*time.Second {
-		t.Fatalf("unexpected task defaults: %+v", cfg.Task)
-	}
 	if cfg.Sandbox.LeaseTTL != 60*time.Second || cfg.Sandbox.IngressRateBytesPerSec != 50<<20 {
 		t.Fatalf("unexpected sandbox defaults: %+v", cfg.Sandbox)
 	}
@@ -122,9 +119,10 @@ listen_addr: "127.0.0.1:7000"
 driver: "mock"
 database:
   url: "postgres://yaml/db"
-task:
-  concurrency: 8
-  poll_interval: "3s"
+volume:
+  max_cached_images: 8
+server:
+  idle_timeout: "3s"
 egress:
   disabled: true
 objectstore:
@@ -142,8 +140,8 @@ objectstore:
 	if resYAML.Config.DataDir != "/yaml/data" ||
 		resYAML.Config.UnixSocket != "/yaml/bowld.sock" ||
 		resYAML.Config.Database.URL != "postgres://yaml/db" ||
-		resYAML.Config.Task.Concurrency != 8 ||
-		resYAML.Config.Task.PollInterval != 3*time.Second ||
+		resYAML.Config.Volume.MaxCachedImages != 8 ||
+		resYAML.Config.Server.IdleTimeout != 3*time.Second ||
 		!resYAML.Config.Egress.Disabled ||
 		resYAML.Config.ObjectStore.MaxObjectSize != 1048576 {
 		t.Fatalf("unexpected YAML config: %+v", resYAML.Config)
@@ -152,8 +150,8 @@ objectstore:
 	env := mapLookup(map[string]string{
 		"BOWL_UNIX_SOCKET":                "",
 		"BOWL_DATABASE_URL":               "postgres://env/db",
-		"BOWL_TASK_CONCURRENCY":           "12",
-		"BOWL_TASK_POLL_INTERVAL":         "5s",
+		"BOWL_VOLUME_MAX_CACHED_IMAGES":   "12",
+		"BOWL_SERVER_IDLE_TIMEOUT":        "5s",
 		"BOWL_DISABLE_EGRESS":             "false",
 		"BOWL_OBJECTSTORE_MAX_OBJECT_SIZE": "2097152",
 	})
@@ -170,8 +168,8 @@ objectstore:
 	}
 	if resEnv.Config.DataDir != "/yaml/data" ||
 		resEnv.Config.Database.URL != "postgres://env/db" ||
-		resEnv.Config.Task.Concurrency != 12 ||
-		resEnv.Config.Task.PollInterval != 5*time.Second ||
+		resEnv.Config.Volume.MaxCachedImages != 12 ||
+		resEnv.Config.Server.IdleTimeout != 5*time.Second ||
 		resEnv.Config.Egress.Disabled ||
 		resEnv.Config.ObjectStore.MaxObjectSize != 2097152 {
 		t.Fatalf("unexpected Env > YAML config: %+v", resEnv.Config)
@@ -179,26 +177,26 @@ objectstore:
 
 	fs := flag.NewFlagSet("bowld", flag.ContinueOnError)
 	var (
-		dataDir       string
-		unixSocket    string
-		dbURL         string
-		concurrency   int
-		pollInterval  time.Duration
-		disableEgress bool
-		maxObjSize    int64
+		dataDir         string
+		unixSocket      string
+		dbURL           string
+		maxCachedImages int
+		idleTimeout     time.Duration
+		disableEgress   bool
+		maxObjSize      int64
 	)
 	fs.StringVar(&dataDir, "data-dir", DefaultDataDir, "")
 	fs.StringVar(&unixSocket, "unix-socket", DefaultUnixSocket, "")
 	fs.StringVar(&dbURL, "database-url", "", "")
-	fs.IntVar(&concurrency, "task-concurrency", DefaultTaskConcurrency, "")
-	fs.DurationVar(&pollInterval, "task-poll-interval", DefaultTaskPollInterval, "")
+	fs.IntVar(&maxCachedImages, "volume-max-cached-images", DefaultVolumeMaxCachedImages, "")
+	fs.DurationVar(&idleTimeout, "server-idle-timeout", DefaultServerIdleTimeout, "")
 	fs.BoolVar(&disableEgress, "disable-egress", false, "")
 	fs.Int64Var(&maxObjSize, "objectstore-max-object-size", DefaultObjectStoreMaxObjectSize, "")
 
 	if err := fs.Parse([]string{
 		"--unix-socket", "",
-		"--task-concurrency", "2",
-		"--task-poll-interval", "250ms",
+		"--volume-max-cached-images", "2",
+		"--server-idle-timeout", "250ms",
 		"--disable-egress=false",
 		"--objectstore-max-object-size", "4194304",
 	}); err != nil {
@@ -209,8 +207,8 @@ objectstore:
 		"data-dir":                    "data_dir",
 		"unix-socket":                 "unix_socket",
 		"database-url":                "database.url",
-		"task-concurrency":            "task.concurrency",
-		"task-poll-interval":          "task.poll_interval",
+		"volume-max-cached-images":    "volume.max_cached_images",
+		"server-idle-timeout":         "server.idle_timeout",
 		"disable-egress":              "egress.disabled",
 		"objectstore-max-object-size": "objectstore.max_object_size",
 	}
@@ -238,8 +236,8 @@ objectstore:
 	if resFlag.Config.UnixSocket != "" {
 		t.Fatalf("explicit --unix-socket \"\" failed to override env/YAML: got %q", resFlag.Config.UnixSocket)
 	}
-	if resFlag.Config.Task.Concurrency != 2 || resFlag.Config.Task.PollInterval != 250*time.Millisecond {
-		t.Fatalf("explicit task flags did not override env/YAML: %+v", resFlag.Config.Task)
+	if resFlag.Config.Volume.MaxCachedImages != 2 || resFlag.Config.Server.IdleTimeout != 250*time.Millisecond {
+		t.Fatalf("explicit int/duration flags did not override env/YAML: vol=%+v srv=%+v", resFlag.Config.Volume, resFlag.Config.Server)
 	}
 	if resFlag.Config.Egress.Disabled {
 		t.Fatalf("explicit --disable-egress=false did not override BOWL_DISABLE_EGRESS=true")
@@ -337,7 +335,7 @@ func TestYAMLStrictValidationAndEmptySections(t *testing.T) {
 		t.Fatalf("expected error for unknown YAML key")
 	}
 
-	nestedUnknownPath := writeYAML(t, dir, "nested-unknown.yaml", "task:\n  bogus_option: 1\n")
+	nestedUnknownPath := writeYAML(t, dir, "nested-unknown.yaml", "volume:\n  bogus_option: 1\n")
 	if _, err := Load(LoadOptions{ConfigPath: nestedUnknownPath, ConfigPathSet: true, LookupEnv: emptyLookup}); err == nil {
 		t.Fatalf("expected error for unknown nested YAML key")
 	}
@@ -351,13 +349,13 @@ func TestYAMLStrictValidationAndEmptySections(t *testing.T) {
 		t.Fatalf("empty YAML altered defaults: %+v", resEmpty.Config)
 	}
 
-	nilSection := writeYAML(t, dir, "nil-section.yaml", "task:\nserver:\n")
+	nilSection := writeYAML(t, dir, "nil-section.yaml", "volume:\nserver:\n")
 	resNil, err := Load(LoadOptions{ConfigPath: nilSection, ConfigPathSet: true, LookupEnv: emptyLookup})
 	if err != nil {
 		t.Fatalf("Load nil-section YAML: %v", err)
 	}
-	if resNil.Config.Task.Concurrency != DefaultTaskConcurrency || resNil.Config.Task.PollInterval != DefaultTaskPollInterval {
-		t.Fatalf("empty task: YAML block zeroed defaults: %+v", resNil.Config.Task)
+	if resNil.Config.Volume.MaxCachedImages != DefaultVolumeMaxCachedImages || resNil.Config.Volume.DefaultMaxBytes != DefaultVolumeMaxBytes {
+		t.Fatalf("empty volume: YAML block zeroed defaults: %+v", resNil.Config.Volume)
 	}
 	if resNil.Config.Server.ShutdownTimeout != DefaultServerShutdownTimeout {
 		t.Fatalf("empty server: YAML block zeroed defaults: %+v", resNil.Config.Server)
@@ -388,14 +386,6 @@ volume:
   block_data_dir: "/srv/blocks"
   max_cached_images: 32
   default_max_bytes: 34359738368
-task:
-  concurrency: 6
-  worker_id: "node-a"
-  poll_interval: "2s"
-  lease_ttl: "45s"
-  reclaim_interval: "15s"
-  base_backoff: "2s"
-  max_backoff: "120s"
 sandbox:
   work_dir: "/srv/sandboxes"
   lease_ttl: "90s"
@@ -472,7 +462,6 @@ client:
 		c.Layer.PackThreshold != 4194304 ||
 		c.OCI.DefaultPlatform != "linux/arm64" || !c.OCI.Insecure ||
 		c.Volume.BlockDataDir != "/srv/blocks" || c.Volume.MaxCachedImages != 32 || c.Volume.DefaultMaxBytes != 34359738368 ||
-		c.Task.WorkerID != "node-a" || c.Task.ReclaimInterval != 15*time.Second ||
 		c.Sandbox.WorkDir != "/srv/sandboxes" || c.Sandbox.IngressRateBytesPerSec != 104857600 ||
 		!c.Firecracker.RequireJailer || c.Firecracker.CgroupPidsMax != 256 ||
 		c.Firecracker.DefaultNetRxRate.Bandwidth.Size != 1000 ||
@@ -494,7 +483,7 @@ client:
 			"BOWL_INGRESS_SANDBOX_DOMAIN":                      "canonical.example.com",
 			"BOWL_FIRECRACKER_DEFAULT_NET_RX_RATE_BANDWIDTH_SIZE": "9999",
 			"BOWL_CLIENT_HOST":                                 "http://canonical:8080",
-			"BOWL_TASK_CONCURRENCY":                            "   ",
+			"BOWL_VOLUME_MAX_CACHED_IMAGES":                    "   ",
 		}),
 	})
 	if err != nil {
@@ -518,13 +507,13 @@ client:
 	if aliasRes.Config.Client.Host != "http://canonical:8080" {
 		t.Fatalf("expected BOWL_CLIENT_HOST, got %q", aliasRes.Config.Client.Host)
 	}
-	if aliasRes.Config.Task.Concurrency != DefaultTaskConcurrency {
-		t.Fatalf("whitespace BOWL_TASK_CONCURRENCY should fall back to default, got %d", aliasRes.Config.Task.Concurrency)
+	if aliasRes.Config.Volume.MaxCachedImages != DefaultVolumeMaxCachedImages {
+		t.Fatalf("whitespace BOWL_VOLUME_MAX_CACHED_IMAGES should fall back to default, got %d", aliasRes.Config.Volume.MaxCachedImages)
 	}
 
 	invalidEnvCases := []map[string]string{
 		{"BOWL_DISABLE_EGRESS": "notabool"},
-		{"BOWL_TASK_CONCURRENCY": "abc"},
+		{"BOWL_VOLUME_MAX_CACHED_IMAGES": "abc"},
 		{"BOWL_OBJECTSTORE_MAX_OBJECT_SIZE": "nope"},
 		{"BOWL_SERVER_SHUTDOWN_TIMEOUT": "15xx"},
 	}

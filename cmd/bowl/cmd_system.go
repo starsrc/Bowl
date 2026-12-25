@@ -2,9 +2,7 @@ package main
 
 import (
 	"fmt"
-	"sort"
 	"strconv"
-	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -77,18 +75,6 @@ func (a *app) newHealthCmd() *cobra.Command {
 						resp.DBPool.EmptyAcquire,
 					),
 				})
-			}
-			if len(resp.TasksByStatus) > 0 {
-				keys := make([]string, 0, len(resp.TasksByStatus))
-				for k := range resp.TasksByStatus {
-					keys = append(keys, k)
-				}
-				sort.Strings(keys)
-				parts := make([]string, len(keys))
-				for i, k := range keys {
-					parts[i] = fmt.Sprintf("%s=%d", k, resp.TasksByStatus[k])
-				}
-				rows = append(rows, [2]string{"TASKS", strings.Join(parts, " ")})
 			}
 			if resp.ActiveSandboxes > 0 {
 				rows = append(rows, [2]string{"ACTIVE_SANDBOXES", strconv.Itoa(resp.ActiveSandboxes)})

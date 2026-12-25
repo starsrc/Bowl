@@ -207,7 +207,6 @@ func TestVolumeFSCatAndWritePiping(t *testing.T) {
 			writeJSONResp(w, http.StatusCreated, api.CommitInfo{
 				ID:       "c-write-1",
 				VolumeID: "vol-1",
-				Status:   "ready",
 				Message:  r.URL.Query().Get("message"),
 				Author:   r.URL.Query().Get("author"),
 			})
@@ -216,7 +215,6 @@ func TestVolumeFSCatAndWritePiping(t *testing.T) {
 			writeJSONResp(w, http.StatusOK, api.CommitInfo{
 				ID:       "c-rm-1",
 				VolumeID: "vol-1",
-				Status:   "ready",
 				Message:  r.URL.Query().Get("message"),
 				Author:   r.URL.Query().Get("author"),
 			})
@@ -237,7 +235,7 @@ func TestVolumeFSCatAndWritePiping(t *testing.T) {
 
 	code, stdout, stderr := runCLI(
 		t,
-		[]string{"--host", srv.URL, "vol", "fs", "write", "vol-1", "/bin/data", "--branch", "feat/io", "--mode", "0755", "-m", "add bin", "--author", "alice", "--wait"},
+		[]string{"--host", srv.URL, "vol", "fs", "write", "vol-1", "/bin/data", "--branch", "feat/io", "--mode", "0755", "-m", "add bin", "--author", "alice"},
 		bytes.NewReader(rawPayload),
 		nil,
 	)
@@ -247,7 +245,7 @@ func TestVolumeFSCatAndWritePiping(t *testing.T) {
 	if !bytes.Equal(receivedBody, rawPayload) {
 		t.Fatalf("received body mismatch: got %x want %x", receivedBody, rawPayload)
 	}
-	for _, want := range []string{"branch=feat%2Fio", "mode=0755", "path=%2Fbin%2Fdata", "message=add+bin", "author=alice", "wait=true"} {
+	for _, want := range []string{"branch=feat%2Fio", "mode=0755", "path=%2Fbin%2Fdata", "message=add+bin", "author=alice"} {
 		if !strings.Contains(receivedQuery, want) {
 			t.Fatalf("expected %q in write query: %q", want, receivedQuery)
 		}
@@ -280,14 +278,14 @@ func TestVolumeFSCatAndWritePiping(t *testing.T) {
 
 	code, stdout, stderr = runCLI(
 		t,
-		[]string{"--host", srv.URL, "--json", "vol", "fs", "rm", "vol-1", "/bin/data", "--branch", "main", "-m", "rm bin", "--author", "bob", "--wait"},
+		[]string{"--host", srv.URL, "--json", "vol", "fs", "rm", "vol-1", "/bin/data", "--branch", "main", "-m", "rm bin", "--author", "bob"},
 		nil,
 		nil,
 	)
 	if code != ExitOK || stderr != "" {
 		t.Fatalf("vol fs rm --json failed: code=%d stderr=%q", code, stderr)
 	}
-	for _, want := range []string{"branch=main", "path=%2Fbin%2Fdata", "message=rm+bin", "author=bob", "wait=true"} {
+	for _, want := range []string{"branch=main", "path=%2Fbin%2Fdata", "message=rm+bin", "author=bob"} {
 		if !strings.Contains(receivedDeleteQuery, want) {
 			t.Fatalf("expected %q in delete query: %q", want, receivedDeleteQuery)
 		}
@@ -646,7 +644,7 @@ func TestFullCommandTreeRouting(t *testing.T) {
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/volumes":
 			writeJSONResp(w, http.StatusCreated, api.CreateVolumeResponse{
 				Volume: api.VolumeInfo{ID: "vol-1", Name: "data", Kind: "data", DefaultBranch: "main", CreatedAt: now},
-				Commit: api.CommitInfo{ID: "c1", Status: "ready", CreatedAt: now},
+				Commit: api.CommitInfo{ID: "c1", CreatedAt: now},
 			})
 		case r.Method == http.MethodPatch && r.URL.Path == "/v1/volumes/vol-1/quota":
 			writeJSONResp(w, http.StatusOK, api.VolumeInfo{ID: "vol-1", Quota: api.QuotaInfo{MaxBytes: 1024, MaxFiles: 10}})
@@ -663,13 +661,9 @@ func TestFullCommandTreeRouting(t *testing.T) {
 		case r.Method == http.MethodDelete && r.URL.Path == "/v1/volumes/vol-1/branch":
 			w.WriteHeader(http.StatusNoContent)
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/volumes/vol-1/log":
-			writeJSONResp(w, http.StatusOK, []api.CommitInfo{{ID: "c2", Status: "ready", Message: "m1"}})
+			writeJSONResp(w, http.StatusOK, []api.CommitInfo{{ID: "c2", Message: "m1"}})
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/volumes/vol-1/resolve":
-			writeJSONResp(w, http.StatusOK, api.CommitInfo{ID: "c2", Status: "ready"})
-		case r.Method == http.MethodPost && r.URL.Path == "/v1/volumes/vol-1/commits/c2/wait":
-			writeJSONResp(w, http.StatusOK, api.CommitInfo{ID: "c2", Status: "ready"})
-		case r.Method == http.MethodPost && r.URL.Path == "/v1/volumes/vol-1/commits/c2/retry-cache":
-			writeJSONResp(w, http.StatusOK, api.CommitInfo{ID: "c2", Status: "processing"})
+			writeJSONResp(w, http.StatusOK, api.CommitInfo{ID: "c2"})
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/volumes/vol-1/tags":
 			writeJSONResp(w, http.StatusCreated, api.TagInfo{VolumeID: "vol-1", Name: "v1", CommitID: "c2"})
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/volumes/vol-1/tags":
@@ -681,13 +675,13 @@ func TestFullCommandTreeRouting(t *testing.T) {
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/volumes/vol-1/diff":
 			writeJSONResp(w, http.StatusOK, []api.DiffEntryInfo{{Path: "/a", Kind: "added"}})
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/volumes/vol-1/merge":
-			writeJSONResp(w, http.StatusOK, api.MergeResponse{Commit: api.CommitInfo{ID: "c3", Status: "ready"}, FastForward: true})
+			writeJSONResp(w, http.StatusOK, api.MergeResponse{Commit: api.CommitInfo{ID: "c3"}, FastForward: true})
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/volumes/vol-1/fs/ls":
 			writeJSONResp(w, http.StatusOK, []api.DirEntryInfo{{Name: "etc", Ino: 2, Kind: "dir"}})
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/volumes/vol-1/fs/stat":
 			writeJSONResp(w, http.StatusOK, api.FileAttrInfo{Ino: 2, Kind: "file", Mode: 0o644, Size: 10})
 		case r.Method == http.MethodDelete && r.URL.Path == "/v1/volumes/vol-1/fs/path":
-			writeJSONResp(w, http.StatusOK, api.CommitInfo{ID: "c-rm", VolumeID: "vol-1", Status: "ready"})
+			writeJSONResp(w, http.StatusOK, api.CommitInfo{ID: "c-rm", VolumeID: "vol-1"})
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/volumes/vol-1/mounts":
 			writeJSONResp(w, http.StatusOK, []api.MountInfo{{ID: "m1", Branch: "main", Mode: "rw", HolderKind: "sandbox", HolderID: "sb-1"}})
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/sandboxes":
@@ -697,7 +691,7 @@ func TestFullCommandTreeRouting(t *testing.T) {
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/sandboxes/sb-1":
 			writeJSONResp(w, http.StatusOK, api.SandboxInfo{ID: "sb-1", Status: "running", VolumeID: "vol-1", Branch: "main"})
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/sandboxes/sb-1/commit":
-			writeJSONResp(w, http.StatusCreated, api.CommitInfo{ID: "c4", Status: "ready"})
+			writeJSONResp(w, http.StatusCreated, api.CommitInfo{ID: "c4"})
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/sandboxes/sb-1/fork":
 			writeJSONResp(w, http.StatusCreated, api.SandboxInfo{ID: "sb-2", Status: "running", VolumeID: "vol-1", Branch: "fork-1"})
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/sandboxes/sb-1/ingress-token":
@@ -732,14 +726,6 @@ func TestFullCommandTreeRouting(t *testing.T) {
 			w.WriteHeader(http.StatusNoContent)
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/egress/audit":
 			writeJSONResp(w, http.StatusOK, []api.EgressAuditEventInfo{{ID: 10, SandboxID: "sb-1", Decision: "allow", Protocol: "https", Host: "example.com", Port: 443}})
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/tasks":
-			writeJSONResp(w, http.StatusOK, []api.TaskInfo{{ID: "t1", Module: "volume", Kind: "cache", Status: "done", Attempt: 1, MaxAttempts: 3}})
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/tasks/t1":
-			writeJSONResp(w, http.StatusOK, api.TaskInfo{ID: "t1", Module: "volume", Kind: "cache", Status: "done", Attempt: 1, MaxAttempts: 3})
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/tasks/t1/logs":
-			writeJSONResp(w, http.StatusOK, []api.TaskLogInfo{{ID: 1, TaskID: "t1", Attempt: 1, Status: "done", Message: "ok"}})
-		case r.Method == http.MethodPost && r.URL.Path == "/v1/tasks/t1/retry":
-			writeJSONResp(w, http.StatusOK, api.TaskInfo{ID: "t1", Status: "pending"})
 		default:
 			http.NotFound(w, r)
 		}
@@ -754,7 +740,7 @@ func TestFullCommandTreeRouting(t *testing.T) {
 		{"img", "tags"},
 		{"img", "rm", "my:tag", "--force"},
 		{"img", "prune"},
-		{"vol", "create", "--name", "data", "--kind", "data", "--max-bytes", "1024", "--wait"},
+		{"vol", "create", "--name", "data", "--kind", "data", "--max-bytes", "1024"},
 		{"vol", "quota", "vol-1", "--max-bytes", "1024", "--max-files", "10"},
 		{"vol", "br", "create", "vol-1", "feat/a", "main"},
 		{"vol", "br", "ls", "vol-1"},
@@ -763,14 +749,12 @@ func TestFullCommandTreeRouting(t *testing.T) {
 		{"vol", "br", "rm", "vol-1", "feat/a"},
 		{"vol", "log", "vol-1", "--ref", "main", "--limit", "5"},
 		{"vol", "resolve", "vol-1", "--ref", "main"},
-		{"vol", "wait", "vol-1", "c2"},
-		{"vol", "retry-cache", "vol-1", "c2", "--bypass-dependency", "--reset-attempts"},
 		{"vol", "tag", "create", "vol-1", "v1", "c2", "-m", "rel"},
 		{"vol", "tag", "ls", "vol-1"},
 		{"vol", "tag", "inspect", "vol-1", "v1"},
 		{"vol", "tag", "rm", "vol-1", "v1"},
 		{"vol", "diff", "vol-1", "c1", "c2", "--subpath", "/a"},
-		{"vol", "merge", "vol-1", "--target", "main", "--source", "feat/a", "--strategy", "ours", "--no-ff", "--wait"},
+		{"vol", "merge", "vol-1", "--target", "main", "--source", "feat/a", "--strategy", "ours", "--no-ff"},
 		{"vol", "fs", "ls", "vol-1", "/"},
 		{"vol", "fs", "stat", "vol-1", "/a", "--ref", "main"},
 		{"vol", "fs", "rm", "vol-1", "/a", "--branch", "main"},
@@ -780,7 +764,7 @@ func TestFullCommandTreeRouting(t *testing.T) {
 		{"sb", "create", "--image", "alpine:latest", "--volume-name", "root-v", "--max-bytes", "2048", "--max-files", "100"},
 		{"sb", "ls", "-a"},
 		{"sb", "inspect", "sb-1"},
-		{"sb", "commit", "sb-1", "-m", "snap", "--wait"},
+		{"sb", "commit", "sb-1", "-m", "snap"},
 		{"sb", "fork", "sb-1", "--branch", "fork-1", "--commit", "-m", "pre-fork", "--ro", "--expose", "8080", "-e", "K=V"},
 		{"sb", "ingress-token", "sb-1", "--ttl", "10m"},
 		{"sb", "rm", "sb-1"},
@@ -795,10 +779,6 @@ func TestFullCommandTreeRouting(t *testing.T) {
 		{"egress", "sec", "inspect", "sec-1"},
 		{"egress", "sec", "rm", "sec-1"},
 		{"egress", "audit", "--sandbox", "sb-1", "--decision", "allow", "--limit", "10"},
-		{"task", "ls", "--module", "volume", "--status", "done", "--limit", "5"},
-		{"task", "inspect", "t1"},
-		{"task", "logs", "t1", "--limit", "5"},
-		{"task", "retry", "t1", "--bypass-dependency", "--reset-attempts"},
 	}
 
 	env := map[string]string{"BOWL_HOST": srv.URL}

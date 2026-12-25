@@ -6,82 +6,59 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/starsrc/bowl/internal/layer"
-	"github.com/starsrc/bowl/internal/volume/metadata/sqlcgen"
 )
 
 const reclaimCleanupTimeout = 30 * time.Second
 
-func reclaimTargetsFromVolumeLayers(rows []sqlcgen.ListVolumeLayersForReclaimRow) []ReclaimTarget {
-	out := make([]ReclaimTarget, 0, len(rows))
-	for _, r := range rows {
-		if r.LayerID == "" {
-			continue
-		}
-		out = append(out, ReclaimTarget{
-			LayerID:     layer.LayerID(r.LayerID),
-			CacheTaskID: r.CacheTaskID,
-		})
-	}
-	return out
-}
-
-func reclaimTargetsFromDeletedCommits(rows []sqlcgen.DeleteUnreachableCommitsRow) []ReclaimTarget {
-	out := make([]ReclaimTarget, 0, len(rows))
-	for _, r := range rows {
-		if r.LayerID == "" {
-			continue
-		}
-		out = append(out, ReclaimTarget{
-			LayerID:     layer.LayerID(r.LayerID),
-			CacheTaskID: r.CacheTaskID,
-		})
-	}
-	return out
-}
-
-func (s *pgStore) enqueueBuildCacheTx(
-	ctx context.Context,
-	tx pgx.Tx,
-	volID VolumeID,
-	commitID CommitID,
-	layerID layer.LayerID,
-	parentLayerID layer.LayerID,
-	diskSizeBytes int64,
-	dependsOnTaskID string,
-) (string, error) {
-	if s.outbox == nil {
-		return "", nil
-	}
-	return s.outbox.OnCommitCreatedTx(ctx, tx, CommitCacheSpec{
-		VolumeID:          volID,
-		CommitID:          commitID,
-		LayerID:           layerID,
-		ParentLayerID:     parentLayerID,
-		DiskSizeBytes:     diskSizeBytes,
-		ParentCacheTaskID: dependsOnTaskID,
-	})
-}
-
-func (s *pgStore) scheduleReclaimTx(ctx context.Context, tx pgx.Tx, targets []ReclaimTarget) error {
-	if len(targets) == 0 || s.outbox == nil {
+func layerIDsFromStrings(raw []string) []layer.LayerID {
+	if len(raw) == 0 {
 		return nil
 	}
-	return s.outbox.OnLayersUnreferencedTx(ctx, tx, targets)
+	out := make([]layer.LayerID, 0, len(raw))
+	for _, id := range raw {
+		if id != "" {
+			out = append(out, layer.LayerID(id))
+		}
+	}
+	return out
 }
 
-func (s *pgStore) enqueueStandaloneReclaim(layerID layer.LayerID) {
+func (s *pgStore) reclaimLayersBestEffort(ctx context.Context, layerIDs []layer.LayerID) {
+	if len(layerIDs) == 0 {
+		return
+	}
+	opCtx := ctx
+	var cancel context.CancelFunc
+	if opCtx == nil || opCtx.Err() != nil {
+		opCtx, cancel = context.WithTimeout(context.Background(), reclaimCleanupTimeout)
+		defer cancel()
+	}
+	for _, id := range layerIDs {
+		if id == "" {
+			continue
+		}
+		if err := s.ReclaimLayer(opCtx, id); err != nil {
+			s.logger.Warn("volume.reclaim_layer_failed",
+				"layer_id", string(id),
+				"error", err,
+			)
+		}
+	}
+}
+
+func (s *pgStore) reclaimLayerBestEffort(layerID layer.LayerID) {
 	if layerID == "" {
 		return
 	}
 	cleanupCtx, cancel := context.WithTimeout(context.Background(), reclaimCleanupTimeout)
 	defer cancel()
-	if s.outbox != nil {
-		s.outbox.OnLayerOrphaned(cleanupCtx, layerID)
-		return
+	if err := s.ReclaimLayer(cleanupCtx, layerID); err != nil {
+		s.logger.Warn("volume.reclaim_layer_failed",
+			"layer_id", string(layerID),
+			"error", err,
+		)
 	}
-	_ = s.layers.Delete(cleanupCtx, layerID)
 }
 
 func (s *pgStore) ReclaimLayer(ctx context.Context, layerID layer.LayerID) error {

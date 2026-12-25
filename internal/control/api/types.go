@@ -1,7 +1,6 @@
 package api
 
 import (
-	"encoding/json"
 	"time"
 )
 
@@ -22,7 +21,6 @@ type HealthResponse struct {
 	IngressEnabled  bool              `json:"ingress_enabled"`
 	SandboxDomain   string            `json:"sandbox_domain,omitempty"`
 	DBPool          *HealthDBPoolInfo `json:"db_pool,omitempty"`
-	TasksByStatus   map[string]int64  `json:"tasks_by_status,omitempty"`
 	ActiveSandboxes int               `json:"active_sandboxes,omitempty"`
 	ImageCacheTotal int               `json:"image_cache_total,omitempty"`
 	ImageCacheIdle  int               `json:"image_cache_idle,omitempty"`
@@ -163,15 +161,7 @@ type CommitInfo struct {
 	Message       string    `json:"message,omitempty"`
 	Author        string    `json:"author,omitempty"`
 	Usage         UsageInfo `json:"usage"`
-	Status        string    `json:"status"`
-	CacheTaskID   string    `json:"cache_task_id,omitempty"`
-	StatusError   string    `json:"status_error,omitempty"`
 	CreatedAt     time.Time `json:"created_at"`
-}
-
-type RetryCommitCacheRequest struct {
-	BypassDependency bool `json:"bypass_dependency,omitempty"`
-	ResetAttempts    bool `json:"reset_attempts,omitempty"`
 }
 
 type CreateTagRequest struct {
@@ -484,43 +474,4 @@ type EgressAuditEventInfo struct {
 	BytesReceived  int64     `json:"bytes_received"`
 	DurationMs     int64     `json:"duration_ms"`
 	CreatedAt      time.Time `json:"created_at"`
-}
-
-type TaskInfo struct {
-	ID              string          `json:"id"`
-	Module          string          `json:"module"`
-	Kind            string          `json:"kind"`
-	DedupeKey       string          `json:"dedupe_key,omitempty"`
-	DependsOnTaskID string          `json:"depends_on_task_id,omitempty"`
-	DependsOnMode   string          `json:"depends_on_mode,omitempty"`
-	Status          string          `json:"status"`
-	Payload         json.RawMessage `json:"payload,omitempty"`
-	Result          json.RawMessage `json:"result,omitempty"`
-	LastError       string          `json:"last_error,omitempty"`
-	Attempt         int             `json:"attempt"`
-	MaxAttempts     int             `json:"max_attempts"`
-	WorkerID        string          `json:"worker_id,omitempty"`
-	LeaseExpiresAt  time.Time       `json:"lease_expires_at,omitzero"`
-	NextRunAt       time.Time       `json:"next_run_at,omitzero"`
-	CreatedAt       time.Time       `json:"created_at"`
-	UpdatedAt       time.Time       `json:"updated_at"`
-	StartedAt       time.Time       `json:"started_at,omitzero"`
-	FinishedAt      time.Time       `json:"finished_at,omitzero"`
-}
-
-type TaskLogInfo struct {
-	ID         int64           `json:"id"`
-	TaskID     string          `json:"task_id"`
-	Attempt    int             `json:"attempt"`
-	Status     string          `json:"status"`
-	WorkerID   string          `json:"worker_id,omitempty"`
-	Message    string          `json:"message,omitempty"`
-	Detail     json.RawMessage `json:"detail,omitempty"`
-	DurationMs int64           `json:"duration_ms"`
-	CreatedAt  time.Time       `json:"created_at"`
-}
-
-type RetryTaskRequest struct {
-	BypassDependency bool `json:"bypass_dependency,omitempty"`
-	ResetAttempts    bool `json:"reset_attempts,omitempty"`
 }

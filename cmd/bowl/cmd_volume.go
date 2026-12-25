@@ -28,8 +28,6 @@ func (a *app) newVolumeCmd() *cobra.Command {
 		a.newVolumeBranchCmd(),
 		a.newVolumeLogCmd(),
 		a.newVolumeResolveCmd(),
-		a.newVolumeWaitCmd(),
-		a.newVolumeRetryCacheCmd(),
 		a.newVolumeTagCmd(),
 		a.newVolumeDiffCmd(),
 		a.newVolumeMergeCmd(),
@@ -42,14 +40,13 @@ func (a *app) newVolumeCmd() *cobra.Command {
 
 func (a *app) newVolumeCreateCmd() *cobra.Command {
 	var req api.CreateVolumeRequest
-	var wait bool
 
 	cmd := &cobra.Command{
 		Use:   "create",
 		Short: "Create a volume",
 		Args:  cobra.NoArgs,
 		RunE: a.run(func(cmd *cobra.Command, _ []string, c *client.Client) error {
-			resp, err := c.CreateVolume(cmd.Context(), req, wait)
+			resp, err := c.CreateVolume(cmd.Context(), req)
 			if err != nil {
 				return err
 			}
@@ -65,8 +62,6 @@ func (a *app) newVolumeCreateCmd() *cobra.Command {
 				{"KIND", dash(resp.Volume.Kind)},
 				{"DEFAULT_BRANCH", dash(resp.Volume.DefaultBranch)},
 				{"COMMIT_ID", dash(resp.Commit.ID)},
-				{"COMMIT_STATUS", dash(resp.Commit.Status)},
-				{"CACHE_TASK_ID", dash(resp.Commit.CacheTaskID)},
 			})
 		}),
 	}
@@ -81,7 +76,6 @@ func (a *app) newVolumeCreateCmd() *cobra.Command {
 	cmd.Flags().Int64Var(&req.Quota.MaxFiles, "max-files", 0, "Quota max files")
 	cmd.Flags().StringVarP(&req.Message, "message", "m", "", "Initial commit message")
 	cmd.Flags().StringVar(&req.Author, "author", "", "Initial commit author")
-	cmd.Flags().BoolVar(&wait, "wait", false, "Wait until initial commit cache is ready")
 	return cmd
 }
 
@@ -354,13 +348,12 @@ func (a *app) newVolumeLogCmd() *cobra.Command {
 			for i, ci := range commits {
 				rows[i] = []string{
 					ci.ID,
-					dash(ci.Status),
 					dash(ci.Author),
 					dash(ci.Message),
 					formatTime(ci.CreatedAt),
 				}
 			}
-			return writeTable(a.deps.Stdout, []string{"ID", "STATUS", "AUTHOR", "MESSAGE", "CREATED_AT"}, rows)
+			return writeTable(a.deps.Stdout, []string{"ID", "AUTHOR", "MESSAGE", "CREATED_AT"}, rows)
 		}),
 	}
 	cmd.Flags().StringVar(&ref, "ref", "", "Starting branch, tag, or commit ref")
@@ -389,41 +382,6 @@ func (a *app) newVolumeResolveCmd() *cobra.Command {
 		}),
 	}
 	cmd.Flags().StringVar(&ref, "ref", "", "Branch, tag, or commit ref")
-	return cmd
-}
-
-func (a *app) newVolumeWaitCmd() *cobra.Command {
-	return &cobra.Command{
-		Use:   "wait <vol-id> <commit-id>",
-		Short: "Wait for a commit cache to become ready",
-		Args:  cobra.ExactArgs(2),
-		RunE: a.run(func(cmd *cobra.Command, args []string, c *client.Client) error {
-			ci, err := c.WaitCommitReady(cmd.Context(), args[0], args[1])
-			if err != nil {
-				return err
-			}
-			return a.printCommit(ci)
-		}),
-	}
-}
-
-func (a *app) newVolumeRetryCacheCmd() *cobra.Command {
-	var req api.RetryCommitCacheRequest
-
-	cmd := &cobra.Command{
-		Use:   "retry-cache <vol-id> <commit-id>",
-		Short: "Retry a failed commit cache task",
-		Args:  cobra.ExactArgs(2),
-		RunE: a.run(func(cmd *cobra.Command, args []string, c *client.Client) error {
-			ci, err := c.RetryCommitCache(cmd.Context(), args[0], args[1], req)
-			if err != nil {
-				return err
-			}
-			return a.printCommit(ci)
-		}),
-	}
-	cmd.Flags().BoolVar(&req.BypassDependency, "bypass-dependency", false, "Bypass dependency check")
-	cmd.Flags().BoolVar(&req.ResetAttempts, "reset-attempts", false, "Reset attempt counter")
 	return cmd
 }
 
@@ -584,14 +542,13 @@ func (a *app) newVolumeDiffCmd() *cobra.Command {
 
 func (a *app) newVolumeMergeCmd() *cobra.Command {
 	var req api.MergeRequest
-	var wait bool
 
 	cmd := &cobra.Command{
 		Use:   "merge <vol-id>",
 		Short: "Merge a source ref into a target branch",
 		Args:  cobra.ExactArgs(1),
 		RunE: a.run(func(cmd *cobra.Command, args []string, c *client.Client) error {
-			resp, err := c.MergeVolume(cmd.Context(), args[0], req, wait)
+			resp, err := c.MergeVolume(cmd.Context(), args[0], req)
 			if err != nil {
 				return err
 			}
@@ -603,10 +560,8 @@ func (a *app) newVolumeMergeCmd() *cobra.Command {
 			}
 			return writeKV(a.deps.Stdout, [][2]string{
 				{"COMMIT_ID", dash(resp.Commit.ID)},
-				{"STATUS", dash(resp.Commit.Status)},
 				{"FAST_FORWARD", strconv.FormatBool(resp.FastForward)},
 				{"ALREADY_UP_TO_DATE", strconv.FormatBool(resp.AlreadyUpToDate)},
-				{"CACHE_TASK_ID", dash(resp.Commit.CacheTaskID)},
 			})
 		}),
 	}
@@ -617,7 +572,6 @@ func (a *app) newVolumeMergeCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&req.NoFastForward, "no-ff", false, "Disable fast-forward merge")
 	cmd.Flags().StringVarP(&req.Message, "message", "m", "", "Merge commit message")
 	cmd.Flags().StringVar(&req.Author, "author", "", "Merge commit author")
-	cmd.Flags().BoolVar(&wait, "wait", false, "Wait until merge commit cache is ready")
 	return cmd
 }
 
@@ -744,7 +698,6 @@ func (a *app) newVolumeFSWriteCmd() *cobra.Command {
 	var filePath string
 	var message string
 	var author string
-	var wait bool
 
 	cmd := &cobra.Command{
 		Use:   "write <vol-id> <path>",
@@ -768,7 +721,6 @@ func (a *app) newVolumeFSWriteCmd() *cobra.Command {
 				Mode:    uint32(modeVal),
 				Message: message,
 				Author:  author,
-				Wait:    wait,
 			})
 			if err != nil {
 				return err
@@ -781,7 +733,6 @@ func (a *app) newVolumeFSWriteCmd() *cobra.Command {
 	cmd.Flags().StringVarP(&filePath, "file", "f", "", "Read content from local file instead of stdin")
 	cmd.Flags().StringVarP(&message, "message", "m", "", "Commit message")
 	cmd.Flags().StringVar(&author, "author", "", "Commit author")
-	cmd.Flags().BoolVar(&wait, "wait", false, "Wait until commit cache is ready")
 	return cmd
 }
 
@@ -789,7 +740,6 @@ func (a *app) newVolumeFSRmCmd() *cobra.Command {
 	var branch string
 	var message string
 	var author string
-	var wait bool
 
 	cmd := &cobra.Command{
 		Use:     "rm <vol-id> <path>",
@@ -800,7 +750,6 @@ func (a *app) newVolumeFSRmCmd() *cobra.Command {
 			ci, err := c.DeletePath(cmd.Context(), args[0], branch, args[1], client.PathDeleteOptions{
 				Message: message,
 				Author:  author,
-				Wait:    wait,
 			})
 			if err != nil {
 				return err
@@ -811,7 +760,6 @@ func (a *app) newVolumeFSRmCmd() *cobra.Command {
 	cmd.Flags().StringVar(&branch, "branch", "", "Target branch")
 	cmd.Flags().StringVarP(&message, "message", "m", "", "Commit message")
 	cmd.Flags().StringVar(&author, "author", "", "Commit author")
-	cmd.Flags().BoolVar(&wait, "wait", false, "Wait until commit cache is ready")
 	return cmd
 }
 
@@ -902,9 +850,6 @@ func (a *app) printCommit(ci api.CommitInfo) error {
 		{"VOLUME_ID", dash(ci.VolumeID)},
 		{"LAYER_ID", dash(ci.LayerID)},
 		{"PARENTS", joinOrDash(ci.ParentIDs)},
-		{"STATUS", dash(ci.Status)},
-		{"CACHE_TASK_ID", dash(ci.CacheTaskID)},
-		{"STATUS_ERROR", dash(ci.StatusError)},
 		{"MESSAGE", dash(ci.Message)},
 		{"AUTHOR", dash(ci.Author)},
 		{"BYTES", strconv.FormatInt(ci.Usage.Bytes, 10)},

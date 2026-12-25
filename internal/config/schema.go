@@ -25,12 +25,6 @@ const (
 	DefaultVolumeMaxCachedImages       = 16
 	DefaultVolumeMaxBytes        int64 = 16 << 30
 
-	DefaultTaskConcurrency  = 4
-	DefaultTaskPollInterval = time.Second
-	DefaultTaskLeaseTTL     = 30 * time.Second
-	DefaultTaskBaseBackoff  = time.Second
-	DefaultTaskMaxBackoff   = 60 * time.Second
-
 	DefaultSandboxLeaseTTL                     = 60 * time.Second
 	DefaultSandboxIngressRateBytesPerSec int64 = 50 << 20
 
@@ -72,7 +66,6 @@ type Config struct {
 	Layer       LayerConfig       `mapstructure:"layer"`
 	OCI         OCIConfig         `mapstructure:"oci"`
 	Volume      VolumeConfig      `mapstructure:"volume"`
-	Task        TaskConfig        `mapstructure:"task"`
 	Sandbox     SandboxConfig     `mapstructure:"sandbox"`
 	Firecracker FirecrackerConfig `mapstructure:"firecracker"`
 	Vhostblk    VhostblkConfig    `mapstructure:"vhostblk"`
@@ -112,16 +105,6 @@ type VolumeConfig struct {
 	BlockDirectIO   bool   `mapstructure:"block_direct_io"`
 	MaxCachedImages int    `mapstructure:"max_cached_images"`
 	DefaultMaxBytes int64  `mapstructure:"default_max_bytes"`
-}
-
-type TaskConfig struct {
-	Concurrency     int           `mapstructure:"concurrency"`
-	WorkerID        string        `mapstructure:"worker_id"`
-	PollInterval    time.Duration `mapstructure:"poll_interval"`
-	LeaseTTL        time.Duration `mapstructure:"lease_ttl"`
-	ReclaimInterval time.Duration `mapstructure:"reclaim_interval"`
-	BaseBackoff     time.Duration `mapstructure:"base_backoff"`
-	MaxBackoff      time.Duration `mapstructure:"max_backoff"`
 }
 
 type SandboxConfig struct {
@@ -320,13 +303,6 @@ func Default() Config {
 			MaxCachedImages: DefaultVolumeMaxCachedImages,
 			DefaultMaxBytes: DefaultVolumeMaxBytes,
 		},
-		Task: TaskConfig{
-			Concurrency:  DefaultTaskConcurrency,
-			PollInterval: DefaultTaskPollInterval,
-			LeaseTTL:     DefaultTaskLeaseTTL,
-			BaseBackoff:  DefaultTaskBaseBackoff,
-			MaxBackoff:   DefaultTaskMaxBackoff,
-		},
 		Sandbox: SandboxConfig{
 			LeaseTTL:               DefaultSandboxLeaseTTL,
 			IngressRateBytesPerSec: DefaultSandboxIngressRateBytesPerSec,
@@ -408,7 +384,6 @@ func (c *Config) trimStrings() {
 	c.Database.URL = strings.TrimSpace(c.Database.URL)
 	c.OCI.DefaultPlatform = strings.TrimSpace(c.OCI.DefaultPlatform)
 	c.Volume.BlockDataDir = strings.TrimSpace(c.Volume.BlockDataDir)
-	c.Task.WorkerID = strings.TrimSpace(c.Task.WorkerID)
 	c.Sandbox.WorkDir = strings.TrimSpace(c.Sandbox.WorkDir)
 	c.Firecracker.Bin = strings.TrimSpace(c.Firecracker.Bin)
 	c.Firecracker.JailerBin = strings.TrimSpace(c.Firecracker.JailerBin)

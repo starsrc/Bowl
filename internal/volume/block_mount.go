@@ -285,7 +285,7 @@ func (b *BlockMount) Commit(ctx context.Context, snap *ext4blk.FrozenSnapshot, o
 	}
 	defer func() {
 		if closeErr := tempUpper.Close(context.Background()); closeErr != nil {
-			b.store.enqueueStandaloneReclaim(tempUpper.LayerID())
+			b.store.reclaimLayerBestEffort(tempUpper.LayerID())
 		}
 	}()
 

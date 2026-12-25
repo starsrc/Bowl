@@ -317,11 +317,7 @@ func (s *stubVolumeStore) GetVolume(_ context.Context, id volume.VolumeID) (volu
 
 func (s *stubVolumeStore) CreateVolume(_ context.Context, _ volume.CreateVolumeOptions) (volume.Volume, volume.Commit, error) {
 	s.createCalls.Add(1)
-	return volume.Volume{ID: "vol-created", Kind: volume.VolumeKindRootfs, DefaultBranch: "main"}, volume.Commit{ID: "c1", Status: volume.CommitStatusSuccess}, nil
-}
-
-func (s *stubVolumeStore) WaitCommitReady(_ context.Context, _ volume.VolumeID, commitID volume.CommitID) (volume.Commit, error) {
-	return volume.Commit{ID: commitID, Status: volume.CommitStatusSuccess}, nil
+	return volume.Volume{ID: "vol-created", Kind: volume.VolumeKindRootfs, DefaultBranch: "main"}, volume.Commit{ID: "c1"}, nil
 }
 
 func (s *stubVolumeStore) DeleteVolume(_ context.Context, _ volume.VolumeID) error {
@@ -333,7 +329,7 @@ func (s *stubVolumeStore) OpenBlockMount(_ context.Context, _ volume.AcquireMoun
 }
 
 func (s *stubVolumeStore) ResolveRef(_ context.Context, _ volume.VolumeID, _ string) (volume.Commit, error) {
-	return volume.Commit{ID: "c1", Status: volume.CommitStatusSuccess}, nil
+	return volume.Commit{ID: "c1"}, nil
 }
 
 func (s *stubVolumeStore) CreateBranch(_ context.Context, _ volume.VolumeID, name string, _ string) (volume.Branch, error) {

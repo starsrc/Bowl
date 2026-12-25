@@ -9,10 +9,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/starsrc/bowl/internal/control/api"
-	"github.com/starsrc/bowl/internal/control/task"
 	"github.com/starsrc/bowl/internal/layer"
 	"github.com/starsrc/bowl/internal/obs"
 	"github.com/starsrc/bowl/internal/oci"
@@ -25,15 +23,13 @@ import (
 const healthPingTimeout = 3 * time.Second
 
 type Options struct {
-	DB                *pgxpool.Pool
-	Images            oci.Store
-	Volumes           volume.Store
-	Sandboxes         *sandbox.Manager
-	Egress            egress.Manager
-	Scheduler         *Scheduler
-	Tasks             task.Store
-	SandboxDomain     string
-	IngressScheme     string
+	DB            *pgxpool.Pool
+	Images        oci.Store
+	Volumes       volume.Store
+	Sandboxes     *sandbox.Manager
+	Egress        egress.Manager
+	SandboxDomain string
+	IngressScheme string
 	DriverName    string
 	Version       string
 	Logger        *slog.Logger
@@ -45,8 +41,6 @@ type Service struct {
 	volumes       volume.Store
 	sandboxes     *sandbox.Manager
 	egress        egress.Manager
-	scheduler     *Scheduler
-	tasks         task.Store
 	sandboxDomain string
 	ingressScheme string
 	driverName    string
@@ -65,10 +59,6 @@ func New(opts Options) (*Service, error) {
 		return nil, fmt.Errorf("%w: invalid ingress scheme %q", errInvalidInput, opts.IngressScheme)
 	}
 	domain := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(opts.SandboxDomain)), ".")
-	tasks := opts.Tasks
-	if tasks == nil && opts.Scheduler != nil {
-		tasks = opts.Scheduler.Store()
-	}
 	logger := opts.Logger
 	if logger == nil {
 		logger = obs.DiscardLogger()
@@ -83,8 +73,6 @@ func New(opts Options) (*Service, error) {
 		volumes:       opts.Volumes,
 		sandboxes:     opts.Sandboxes,
 		egress:        opts.Egress,
-		scheduler:     opts.Scheduler,
-		tasks:         tasks,
 		sandboxDomain: domain,
 		ingressScheme: scheme,
 		driverName:    strings.TrimSpace(opts.DriverName),
@@ -139,20 +127,6 @@ func (s *Service) Health(ctx context.Context) (api.HealthResponse, error) {
 				MaxConns:      stat.MaxConns(),
 				EmptyAcquire:  stat.EmptyAcquireCount(),
 			}
-		}
-	}
-	if s.tasks != nil {
-		taskCtx, taskCancel := context.WithTimeout(ctx, healthPingTimeout)
-		counts, err := s.tasks.CountByStatus(taskCtx)
-		taskCancel()
-		if err != nil {
-			s.log().WarnContext(ctx, "health.tasks_count_failed", "error", err)
-		} else if len(counts) > 0 {
-			byStatus := make(map[string]int64, len(counts))
-			for st, n := range counts {
-				byStatus[string(st)] = n
-			}
-			resp.TasksByStatus = byStatus
 		}
 	}
 	if s.volumes != nil {
@@ -212,7 +186,7 @@ func (s *Service) ensureNoActiveRWMount(ctx context.Context, volID volume.Volume
 	return nil
 }
 
-func (s *Service) CreateVolume(ctx context.Context, req api.CreateVolumeRequest, wait bool) (api.CreateVolumeResponse, error) {
+func (s *Service) CreateVolume(ctx context.Context, req api.CreateVolumeRequest) (api.CreateVolumeResponse, error) {
 	if s.volumes == nil {
 		return api.CreateVolumeResponse{}, fmt.Errorf("%w: volume store is not configured", errUnsupported)
 	}
@@ -275,56 +249,13 @@ func (s *Service) CreateVolume(ctx context.Context, req api.CreateVolumeRequest,
 	if err != nil {
 		return api.CreateVolumeResponse{}, err
 	}
-	if wait {
-		commit, err = s.volumes.WaitCommitReady(ctx, vol.ID, commit.ID)
-		if err != nil {
-			return api.CreateVolumeResponse{}, err
-		}
-	}
 	return api.CreateVolumeResponse{
 		Volume: volumeToAPI(vol),
 		Commit: commitToAPI(commit),
 	}, nil
 }
 
-func (s *Service) RetryCommitCache(
-	ctx context.Context,
-	volID volume.VolumeID,
-	commitID volume.CommitID,
-	req api.RetryCommitCacheRequest,
-) (api.CommitInfo, error) {
-	if s.volumes == nil {
-		return api.CommitInfo{}, fmt.Errorf("%w: volume store is not configured", errUnsupported)
-	}
-	if s.tasks == nil {
-		return api.CommitInfo{}, fmt.Errorf("%w: task store is not configured", errUnsupported)
-	}
-	retryOpts := task.RetryOptions{
-		BypassDependency: req.BypassDependency,
-		ResetAttempts:    req.ResetAttempts,
-	}
-	c, err := s.volumes.ResetCommitForRetry(ctx, volID, commitID, req.BypassDependency, func(txCtx context.Context, tx pgx.Tx, commit volume.Commit) error {
-		if commit.CacheTaskID == "" {
-			return fmt.Errorf("%w: commit %s has no cache task", volume.ErrConflict, commit.ID)
-		}
-		if tx != nil {
-			if _, err := s.tasks.RetryTx(txCtx, tx, task.TaskID(commit.CacheTaskID), retryOpts); err != nil {
-				return mapTaskErrForVolume(err)
-			}
-			return nil
-		}
-		if _, err := s.tasks.Retry(txCtx, task.TaskID(commit.CacheTaskID), retryOpts); err != nil {
-			return mapTaskErrForVolume(err)
-		}
-		return nil
-	})
-	if err != nil {
-		return api.CommitInfo{}, err
-	}
-	return commitToAPI(c), nil
-}
-
-func (s *Service) MergeVolume(ctx context.Context, volID volume.VolumeID, req api.MergeRequest, wait bool) (api.MergeResponse, error) {
+func (s *Service) MergeVolume(ctx context.Context, volID volume.VolumeID, req api.MergeRequest) (api.MergeResponse, error) {
 	if s.volumes == nil {
 		return api.MergeResponse{}, fmt.Errorf("%w: volume store is not configured", errUnsupported)
 	}
@@ -349,12 +280,6 @@ func (s *Service) MergeVolume(ctx context.Context, volID volume.VolumeID, req ap
 	if err != nil {
 		return api.MergeResponse{}, err
 	}
-	if wait && res.Commit.ID != "" {
-		res.Commit, err = s.volumes.WaitCommitReady(ctx, volID, res.Commit.ID)
-		if err != nil {
-			return api.MergeResponse{}, err
-		}
-	}
 	return api.MergeResponse{
 		Commit:          commitToAPI(res.Commit),
 		FastForward:     res.FastForward,
@@ -362,7 +287,7 @@ func (s *Service) MergeVolume(ctx context.Context, volID volume.VolumeID, req ap
 	}, nil
 }
 
-func (s *Service) WriteFile(ctx context.Context, volID volume.VolumeID, branch, path string, data []byte, opts volume.WritePathOptions, wait bool) (api.CommitInfo, error) {
+func (s *Service) WriteFile(ctx context.Context, volID volume.VolumeID, branch, path string, data []byte, opts volume.WritePathOptions) (api.CommitInfo, error) {
 	if s.volumes == nil {
 		return api.CommitInfo{}, fmt.Errorf("%w: volume store is not configured", errUnsupported)
 	}
@@ -373,16 +298,10 @@ func (s *Service) WriteFile(ctx context.Context, volID volume.VolumeID, branch, 
 	if err != nil {
 		return api.CommitInfo{}, err
 	}
-	if wait {
-		commit, err = s.volumes.WaitCommitReady(ctx, volID, commit.ID)
-		if err != nil {
-			return api.CommitInfo{}, err
-		}
-	}
 	return commitToAPI(commit), nil
 }
 
-func (s *Service) DeletePath(ctx context.Context, volID volume.VolumeID, branch, path string, opts volume.DeletePathOptions, wait bool) (api.CommitInfo, error) {
+func (s *Service) DeletePath(ctx context.Context, volID volume.VolumeID, branch, path string, opts volume.DeletePathOptions) (api.CommitInfo, error) {
 	if s.volumes == nil {
 		return api.CommitInfo{}, fmt.Errorf("%w: volume store is not configured", errUnsupported)
 	}
@@ -393,16 +312,10 @@ func (s *Service) DeletePath(ctx context.Context, volID volume.VolumeID, branch,
 	if err != nil {
 		return api.CommitInfo{}, err
 	}
-	if wait {
-		commit, err = s.volumes.WaitCommitReady(ctx, volID, commit.ID)
-		if err != nil {
-			return api.CommitInfo{}, err
-		}
-	}
 	return commitToAPI(commit), nil
 }
 
-func (s *Service) CommitSandbox(ctx context.Context, id sandbox.SandboxID, req api.SandboxCommitRequest, wait bool) (api.CommitInfo, error) {
+func (s *Service) CommitSandbox(ctx context.Context, id sandbox.SandboxID, req api.SandboxCommitRequest) (api.CommitInfo, error) {
 	if s.sandboxes == nil {
 		return api.CommitInfo{}, fmt.Errorf("%w: sandbox manager is not configured", errUnsupported)
 	}
@@ -412,15 +325,6 @@ func (s *Service) CommitSandbox(ctx context.Context, id sandbox.SandboxID, req a
 	})
 	if err != nil {
 		return api.CommitInfo{}, err
-	}
-	if wait {
-		if s.volumes == nil {
-			return api.CommitInfo{}, fmt.Errorf("%w: volume store is not configured", errUnsupported)
-		}
-		commit, err = s.volumes.WaitCommitReady(ctx, commit.VolumeID, commit.ID)
-		if err != nil {
-			return api.CommitInfo{}, err
-		}
 	}
 	return commitToAPI(commit), nil
 }
@@ -577,10 +481,7 @@ func commitToAPI(c volume.Commit) api.CommitInfo {
 			Bytes: c.Usage.Bytes,
 			Files: c.Usage.Files,
 		},
-		Status:      string(c.Status),
-		CacheTaskID: string(c.CacheTaskID),
-		StatusError: c.StatusError,
-		CreatedAt:   c.CreatedAt,
+		CreatedAt: c.CreatedAt,
 	}
 }
 
@@ -754,43 +655,5 @@ func egressAuditToAPI(ev egress.AuditEvent) api.EgressAuditEventInfo {
 		BytesReceived:  ev.BytesReceived,
 		DurationMs:     ev.DurationMs,
 		CreatedAt:      ev.CreatedAt,
-	}
-}
-
-func taskToAPI(t task.Task) api.TaskInfo {
-	return api.TaskInfo{
-		ID:              string(t.ID),
-		Module:          t.Module,
-		Kind:            t.Kind,
-		DedupeKey:       t.DedupeKey,
-		DependsOnTaskID: string(t.DependsOnTaskID),
-		DependsOnMode:   string(t.DependsOnMode),
-		Status:          string(t.Status),
-		Payload:         slices.Clone(t.Payload),
-		Result:          slices.Clone(t.Result),
-		LastError:       t.LastError,
-		Attempt:         t.Attempt,
-		MaxAttempts:     t.MaxAttempts,
-		WorkerID:        t.WorkerID,
-		LeaseExpiresAt:  t.LeaseExpiresAt,
-		NextRunAt:       t.NextRunAt,
-		CreatedAt:       t.CreatedAt,
-		UpdatedAt:       t.UpdatedAt,
-		StartedAt:       t.StartedAt,
-		FinishedAt:      t.FinishedAt,
-	}
-}
-
-func taskLogToAPI(l task.TaskLog) api.TaskLogInfo {
-	return api.TaskLogInfo{
-		ID:         l.ID,
-		TaskID:     string(l.TaskID),
-		Attempt:    l.Attempt,
-		Status:     string(l.Status),
-		WorkerID:   l.WorkerID,
-		Message:    l.Message,
-		Detail:     slices.Clone(l.Detail),
-		DurationMs: l.DurationMS,
-		CreatedAt:  l.CreatedAt,
 	}
 }

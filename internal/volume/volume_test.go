@@ -11,209 +11,17 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/starsrc/bowl/internal/layer"
 	"github.com/starsrc/bowl/internal/objectstore"
 	"github.com/starsrc/bowl/internal/objectstore/pgtest"
 )
 
-type testOutbox struct {
-	runCache   bool
-	runReclaim bool
-
-	seq atomic.Int64
-
-	mu       sync.Mutex
-	store    Store
-	specs    map[string]CommitCacheSpec
-	cacheQ   []CommitCacheSpec
-	reclaimQ []layer.LayerID
-	active   int
-	closed   bool
-	wakeCh   chan struct{}
-	doneCh   chan struct{}
-}
-
-func newTestOutbox(runCache, runReclaim bool) *testOutbox {
-	o := &testOutbox{
-		runCache:   runCache,
-		runReclaim: runReclaim,
-		specs:      make(map[string]CommitCacheSpec),
-		wakeCh:     make(chan struct{}, 1),
-		doneCh:     make(chan struct{}),
-	}
-	go o.loop()
-	return o
-}
-
-func (o *testOutbox) attach(store Store) {
-	o.mu.Lock()
-	o.store = store
-	o.mu.Unlock()
-	o.wake()
-}
-
-func (o *testOutbox) wake() {
-	select {
-	case o.wakeCh <- struct{}{}:
-	default:
-	}
-}
-
-func (o *testOutbox) close() {
-	o.mu.Lock()
-	if o.closed {
-		o.mu.Unlock()
-		return
-	}
-	o.closed = true
-	o.mu.Unlock()
-	o.wake()
-	<-o.doneCh
-}
-
-func (o *testOutbox) getSpec(id string) (CommitCacheSpec, bool) {
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	spec, ok := o.specs[id]
-	return spec, ok
-}
-
-func (o *testOutbox) OnCommitCreatedTx(_ context.Context, _ pgx.Tx, spec CommitCacheSpec) (string, error) {
-	id := fmt.Sprintf("test-job-%d", o.seq.Add(1))
-	o.mu.Lock()
-	o.specs[id] = spec
-	if o.runCache {
-		o.cacheQ = append(o.cacheQ, spec)
-	}
-	o.mu.Unlock()
-	if o.runCache {
-		o.wake()
-	}
-	return id, nil
-}
-
-func (o *testOutbox) OnLayersUnreferencedTx(_ context.Context, _ pgx.Tx, targets []ReclaimTarget) error {
-	if !o.runReclaim {
-		return nil
-	}
-	o.mu.Lock()
-	for _, target := range targets {
-		if target.LayerID != "" {
-			o.reclaimQ = append(o.reclaimQ, target.LayerID)
-		}
-	}
-	o.mu.Unlock()
-	o.wake()
-	return nil
-}
-
-func (o *testOutbox) OnLayerOrphaned(_ context.Context, layerID layer.LayerID) {
-	if !o.runReclaim || layerID == "" {
-		return
-	}
-	o.mu.Lock()
-	o.reclaimQ = append(o.reclaimQ, layerID)
-	o.mu.Unlock()
-	o.wake()
-}
-
-func (o *testOutbox) waitReclaim() {
-	deadline := time.Now().Add(10 * time.Second)
-	for time.Now().Before(deadline) {
-		o.mu.Lock()
-		idle := len(o.reclaimQ) == 0 && o.active == 0
-		o.mu.Unlock()
-		if idle {
-			return
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-}
-
-func (o *testOutbox) loop() {
-	defer close(o.doneCh)
-	for {
-		o.mu.Lock()
-		store := o.store
-		if store == nil {
-			closed := o.closed
-			o.mu.Unlock()
-			if closed {
-				return
-			}
-			<-o.wakeCh
-			continue
-		}
-		if len(o.cacheQ) > 0 {
-			spec := o.cacheQ[0]
-			o.cacheQ = o.cacheQ[1:]
-			o.active++
-			o.mu.Unlock()
-			o.runCacheSpec(store, spec)
-			o.mu.Lock()
-			o.active--
-			o.mu.Unlock()
-			continue
-		}
-		if len(o.reclaimQ) > 0 {
-			layerID := o.reclaimQ[0]
-			o.reclaimQ = o.reclaimQ[1:]
-			o.active++
-			o.mu.Unlock()
-			_ = store.ReclaimLayer(context.Background(), layerID)
-			o.mu.Lock()
-			o.active--
-			o.mu.Unlock()
-			continue
-		}
-		if o.closed {
-			o.mu.Unlock()
-			return
-		}
-		o.mu.Unlock()
-		<-o.wakeCh
-	}
-}
-
-func (o *testOutbox) runCacheSpec(store Store, spec CommitCacheSpec) {
-	ctx := context.Background()
-	_, err := store.BuildLayerCache(ctx, LayerCacheBuildRequest{
-		LayerID:       spec.LayerID,
-		ParentLayerID: spec.ParentLayerID,
-		DiskSizeBytes: spec.DiskSizeBytes,
-	})
-	if err != nil {
-		if errors.Is(err, layer.ErrNotFound) {
-			_ = store.ReclaimLayer(ctx, spec.LayerID)
-			return
-		}
-		for range 20 {
-			merr := store.MarkCommitFailed(ctx, spec.VolumeID, spec.CommitID, err.Error())
-			if merr == nil || !errors.Is(merr, ErrNotFound) {
-				return
-			}
-			time.Sleep(5 * time.Millisecond)
-		}
-		return
-	}
-	for range 20 {
-		merr := store.MarkCommitReady(ctx, spec.VolumeID, spec.CommitID)
-		if merr == nil || !errors.Is(merr, ErrNotFound) {
-			return
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-}
-
 type testEnv struct {
 	pool    *pgxpool.Pool
 	objects objectstore.Store
 	layers  layer.Store
-	outbox  *testOutbox
 	store   *pgStore
 }
 
@@ -238,21 +46,16 @@ func newTestEnv(t *testing.T) *testEnv {
 		t.Fatalf("layer.New() error = %v", err)
 	}
 
-	outbox := newTestOutbox(false, true)
 	volStore, err := New(ctx, Options{
 		DB:      pool,
 		Layers:  layerStore,
 		Objects: objStore,
-		Outbox:  outbox,
 	})
 	if err != nil {
-		outbox.close()
 		t.Fatalf("volume.New() error = %v", err)
 	}
-	outbox.attach(volStore)
 
 	t.Cleanup(func() {
-		outbox.close()
 		_ = volStore.Close()
 	})
 
@@ -260,7 +63,6 @@ func newTestEnv(t *testing.T) *testEnv {
 		pool:    pool,
 		objects: objStore,
 		layers:  layerStore,
-		outbox:  outbox,
 		store:   volStore.(*pgStore),
 	}
 }
@@ -274,15 +76,18 @@ func (e *testEnv) countLayers(t *testing.T) int64 {
 	return n
 }
 
-func (e *testEnv) waitReclaim() {
-	e.outbox.waitReclaim()
-}
-
 func (e *testEnv) assertLayerMissing(t *testing.T, id layer.LayerID) {
 	t.Helper()
 	_, err := e.layers.StatLayer(context.Background(), id)
 	if !errors.Is(err, layer.ErrNotFound) {
 		t.Fatalf("StatLayer(%s) error = %v, want layer.ErrNotFound", id, err)
+	}
+}
+
+func (e *testEnv) assertCacheExists(t *testing.T, id layer.LayerID) {
+	t.Helper()
+	if _, err := e.store.getLayerCache(context.Background(), id); err != nil {
+		t.Fatalf("getLayerCache(%s) unexpected error = %v", id, err)
 	}
 }
 
@@ -461,6 +266,7 @@ func TestVolumeCRUDQuotaAndDeleteReclaim(t *testing.T) {
 		t.Fatalf("unexpected root commit: %+v", root1)
 	}
 	env.assertLayerExists(t, root1.LayerID)
+	env.assertCacheExists(t, root1.LayerID)
 
 	beforeLayers := env.countLayers(t)
 	if _, _, err := env.store.CreateVolume(ctx, CreateVolumeOptions{ID: vol1.ID}); !errors.Is(err, ErrAlreadyExists) {
@@ -525,7 +331,6 @@ func TestVolumeCRUDQuotaAndDeleteReclaim(t *testing.T) {
 	if err := env.store.DeleteVolume(ctx, vol1.ID); err != nil {
 		t.Fatalf("DeleteVolume(vol1) error = %v", err)
 	}
-	env.waitReclaim()
 
 	if _, err := env.store.GetVolume(ctx, vol1.ID); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("GetVolume(deleted) = %v, want ErrNotFound", err)
@@ -534,12 +339,16 @@ func TestVolumeCRUDQuotaAndDeleteReclaim(t *testing.T) {
 		t.Fatalf("DeleteVolume(again) = %v, want ErrNotFound", err)
 	}
 	env.assertLayerMissing(t, root1.LayerID)
+	env.assertCacheMissing(t, root1.LayerID)
 	env.assertLayerMissing(t, c1.LayerID)
+	env.assertCacheMissing(t, c1.LayerID)
 	env.assertLayerMissing(t, c2.LayerID)
+	env.assertCacheMissing(t, c2.LayerID)
 	env.assertLayerExists(t, root2.LayerID)
+	env.assertCacheExists(t, root2.LayerID)
 }
 
-func TestBranchesTagsResolveRefAndAsyncReclaim(t *testing.T) {
+func TestBranchesTagsResolveRefAndSyncReclaim(t *testing.T) {
 	env := newTestEnv(t)
 	ctx := context.Background()
 
@@ -578,11 +387,11 @@ func TestBranchesTagsResolveRefAndAsyncReclaim(t *testing.T) {
 	if err != nil || resetB.CommitID != f1.ID {
 		t.Fatalf("ResetBranch(Prune:false) = (%+v, %v)", resetB, err)
 	}
-	env.waitReclaim()
 	if got, err := env.store.GetCommit(ctx, vol.ID, f2.ID); err != nil || got.ID != f2.ID {
 		t.Fatalf("GetCommit(f2) after non-pruning reset = (%+v, %v)", got, err)
 	}
 	env.assertLayerExists(t, f2.LayerID)
+	env.assertCacheExists(t, f2.LayerID)
 
 	tagF1, err := env.store.CreateTag(ctx, vol.ID, "keep-f1", string(f1.ID), "pin f1")
 	if err != nil || tagF1.CommitID != f1.ID || tagF1.Message != "pin f1" {
@@ -596,12 +405,13 @@ func TestBranchesTagsResolveRefAndAsyncReclaim(t *testing.T) {
 	if err != nil || resetB.CommitID != c1.ID {
 		t.Fatalf("ResetBranch(Prune:true) = (%+v, %v)", resetB, err)
 	}
-	env.waitReclaim()
 	if _, err := env.store.GetCommit(ctx, vol.ID, f2.ID); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("GetCommit(f2) after prune = %v, want ErrNotFound", err)
 	}
 	env.assertLayerMissing(t, f2.LayerID)
+	env.assertCacheMissing(t, f2.LayerID)
 	env.assertLayerExists(t, f1.LayerID)
+	env.assertCacheExists(t, f1.LayerID)
 	env.assertLayerExists(t, c1.LayerID)
 	env.assertLayerExists(t, c0.LayerID)
 
@@ -614,19 +424,19 @@ func TestBranchesTagsResolveRefAndAsyncReclaim(t *testing.T) {
 	if err := env.store.DeleteTag(ctx, vol.ID, "keep-f1"); err != nil {
 		t.Fatalf("DeleteTag(keep-f1) error = %v", err)
 	}
-	env.waitReclaim()
 	if _, err := env.store.GetCommit(ctx, vol.ID, f1.ID); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("GetCommit(f1) after DeleteTag = %v, want ErrNotFound", err)
 	}
 	env.assertLayerMissing(t, f1.LayerID)
+	env.assertCacheMissing(t, f1.LayerID)
 	env.assertLayerExists(t, c1.LayerID)
 
 	f3 := env.mustWriteAndCommit(t, vol.ID, "feature", "/only-feat.txt", []byte("bye"), WritePathOptions{}, CommitOptions{})
 	if err := env.store.DeleteBranch(ctx, vol.ID, "feature"); err != nil {
 		t.Fatalf("DeleteBranch(feature) error = %v", err)
 	}
-	env.waitReclaim()
 	env.assertLayerMissing(t, f3.LayerID)
+	env.assertCacheMissing(t, f3.LayerID)
 	env.assertLayerExists(t, c1.LayerID)
 	env.assertLayerExists(t, c0.LayerID)
 
@@ -1681,8 +1491,6 @@ func TestWriteFileConcurrentCASAndQuotaSafety(t *testing.T) {
 		t.Fatalf("unexpected outcomes: succeeded=%d conflicts=%d total=%d", len(succeeded), conflicts, workers)
 	}
 
-	env.waitReclaim()
-
 	commits, err := env.store.Log(ctx, vol.ID, "main", LogOptions{})
 	if err != nil {
 		t.Fatalf("Log(main): %v", err)
@@ -1747,7 +1555,6 @@ func TestCommitTempLayerSealFailureCleansUpEphemeralLayer(t *testing.T) {
 	if _, err := env.store.WriteFile(ctx, vol.ID, "main", "/boom.txt", []byte("data"), WritePathOptions{}); !errors.Is(err, injectedErr) {
 		t.Fatalf("WriteFile with failing Seal = %v, want %v", err, injectedErr)
 	}
-	env.waitReclaim()
 
 	if got := env.countLayers(t); got != layersBefore {
 		t.Fatalf("layer count after Seal failure = %d, want %d (leaked sealed temp layer)", got, layersBefore)

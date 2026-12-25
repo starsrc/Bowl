@@ -17,22 +17,16 @@ type PathWriteOptions struct {
 	Mode    uint32
 	Message string
 	Author  string
-	Wait    bool
 }
 
 type PathDeleteOptions struct {
 	Message string
 	Author  string
-	Wait    bool
 }
 
-func (c *Client) CreateVolume(ctx context.Context, req api.CreateVolumeRequest, wait bool) (api.CreateVolumeResponse, error) {
-	var q url.Values
-	if wait {
-		q = url.Values{"wait": {"true"}}
-	}
+func (c *Client) CreateVolume(ctx context.Context, req api.CreateVolumeRequest) (api.CreateVolumeResponse, error) {
 	var out api.CreateVolumeResponse
-	err := c.doJSON(ctx, http.MethodPost, "/v1/volumes", q, req, &out)
+	err := c.doJSON(ctx, http.MethodPost, "/v1/volumes", nil, req, &out)
 	return out, err
 }
 
@@ -130,30 +124,6 @@ func (c *Client) GetCommit(ctx context.Context, volID, commitID string) (api.Com
 	return out, err
 }
 
-func (c *Client) WaitCommitReady(ctx context.Context, volID, commitID string) (api.CommitInfo, error) {
-	if err := requireID("volume id", volID); err != nil {
-		return api.CommitInfo{}, err
-	}
-	if err := requireID("commit id", commitID); err != nil {
-		return api.CommitInfo{}, err
-	}
-	var out api.CommitInfo
-	err := c.doJSON(ctx, http.MethodPost, "/v1/volumes/"+url.PathEscape(volID)+"/commits/"+url.PathEscape(commitID)+"/wait", nil, nil, &out)
-	return out, err
-}
-
-func (c *Client) RetryCommitCache(ctx context.Context, volID, commitID string, req api.RetryCommitCacheRequest) (api.CommitInfo, error) {
-	if err := requireID("volume id", volID); err != nil {
-		return api.CommitInfo{}, err
-	}
-	if err := requireID("commit id", commitID); err != nil {
-		return api.CommitInfo{}, err
-	}
-	var out api.CommitInfo
-	err := c.doJSON(ctx, http.MethodPost, "/v1/volumes/"+url.PathEscape(volID)+"/commits/"+url.PathEscape(commitID)+"/retry-cache", nil, req, &out)
-	return out, err
-}
-
 func (c *Client) LogCommits(ctx context.Context, volID, ref string, limit, offset int) ([]api.CommitInfo, error) {
 	if err := requireID("volume id", volID); err != nil {
 		return nil, err
@@ -247,16 +217,12 @@ func (c *Client) DiffVolume(ctx context.Context, volID, baseRef, targetRef, subp
 	return out, err
 }
 
-func (c *Client) MergeVolume(ctx context.Context, volID string, req api.MergeRequest, wait bool) (api.MergeResponse, error) {
+func (c *Client) MergeVolume(ctx context.Context, volID string, req api.MergeRequest) (api.MergeResponse, error) {
 	if err := requireID("volume id", volID); err != nil {
 		return api.MergeResponse{}, err
 	}
-	var q url.Values
-	if wait {
-		q = url.Values{"wait": {"true"}}
-	}
 	var out api.MergeResponse
-	err := c.doJSON(ctx, http.MethodPost, "/v1/volumes/"+url.PathEscape(volID)+"/merge", q, req, &out)
+	err := c.doJSON(ctx, http.MethodPost, "/v1/volumes/"+url.PathEscape(volID)+"/merge", nil, req, &out)
 	return out, err
 }
 
@@ -345,9 +311,6 @@ func (c *Client) WriteFile(ctx context.Context, volID, branch, path string, body
 	if opts.Author != "" {
 		q.Set("author", opts.Author)
 	}
-	if opts.Wait {
-		q.Set("wait", "true")
-	}
 	if body == nil {
 		body = http.NoBody
 	}
@@ -393,9 +356,6 @@ func (c *Client) DeletePath(ctx context.Context, volID, branch, path string, opt
 	}
 	if opts.Author != "" {
 		q.Set("author", opts.Author)
-	}
-	if opts.Wait {
-		q.Set("wait", "true")
 	}
 	var out api.CommitInfo
 	err := c.doJSON(ctx, http.MethodDelete, "/v1/volumes/"+url.PathEscape(volID)+"/fs/path", q, nil, &out)

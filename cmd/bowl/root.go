@@ -96,7 +96,6 @@ func newRoot(deps Deps) (*app, *cobra.Command) {
 		a.newVolumeCmd(),
 		a.newSandboxCmd(),
 		a.newEgressCmd(),
-		a.newTaskCmd(),
 	)
 
 	return a, cmd

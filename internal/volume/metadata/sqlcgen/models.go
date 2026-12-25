@@ -23,9 +23,6 @@ type VolumeCommit struct {
 	SnapshotBytes int64
 	SnapshotFiles int64
 	CreatedAtNs   int64
-	Status        string
-	CacheTaskID   string
-	StatusError   string
 }
 
 type VolumeLayerCacheEntry struct {

@@ -316,7 +316,6 @@ type App struct {
 	objStore       objectstore.Store
 	volStore       volume.Store
 	egressMgr      egress.Manager
-	scheduler      *control.Scheduler
 	sandboxMgr     *sandbox.Manager
 	blockServer    vhostblk.Driver
 	service        *control.Service
@@ -445,26 +444,6 @@ func NewApp(ctx context.Context, cfg Config) (*App, error) {
 		return nil, fmt.Errorf("bowld: init layer store: %w", err)
 	}
 
-	sched, err := control.NewScheduler(ctx, control.SchedulerOptions{
-		DB:              pool,
-		WorkerID:        cfg.Task.WorkerID,
-		Concurrency:     cfg.Task.Concurrency,
-		PollInterval:    cfg.Task.PollInterval,
-		LeaseTTL:        cfg.Task.LeaseTTL,
-		ReclaimInterval: cfg.Task.ReclaimInterval,
-		BaseBackoff:     cfg.Task.BaseBackoff,
-		MaxBackoff:      cfg.Task.MaxBackoff,
-		Logger:          logger,
-	})
-	if err != nil {
-		rollback()
-		if drivers.Isolator != nil {
-			_ = drivers.Isolator.Close()
-		}
-		return nil, fmt.Errorf("bowld: init task scheduler: %w", err)
-	}
-	app.scheduler = sched
-
 	ociStore, err := oci.New(ctx, oci.Options{
 		DB:              pool,
 		Layers:          layerStore,
@@ -483,7 +462,6 @@ func NewApp(ctx context.Context, cfg Config) (*App, error) {
 		DB:                    pool,
 		Layers:                layerStore,
 		Objects:               objStore,
-		Outbox:                sched.VolumeOutbox(),
 		BlockDataDir:          cfg.EffectiveVolumeBlockDataDir(),
 		BlockDirectIO:         cfg.Volume.BlockDirectIO,
 		MaxCachedImages:       cfg.Volume.MaxCachedImages,
@@ -557,13 +535,6 @@ func NewApp(ctx context.Context, cfg Config) (*App, error) {
 	}
 	app.sandboxMgr = sandboxMgr
 
-	if err := sched.Start(ctx, control.SchedulerTargets{
-		Volumes: volStore,
-	}); err != nil {
-		rollback()
-		return nil, fmt.Errorf("bowld: start task scheduler: %w", err)
-	}
-
 	var (
 		ingressProxy *ingress.Proxy
 		ingressSrv   *http.Server
@@ -618,14 +589,13 @@ func NewApp(ctx context.Context, cfg Config) (*App, error) {
 	}
 
 	svc, err := control.New(control.Options{
-		DB:                pool,
-		Images:            ociStore,
-		Volumes:           volStore,
-		Sandboxes:         sandboxMgr,
-		Egress:            app.egressMgr,
-		Scheduler:         sched,
-		SandboxDomain:     cfg.Ingress.SandboxDomain,
-		IngressScheme:     ingressScheme(cfg),
+		DB:            pool,
+		Images:        ociStore,
+		Volumes:       volStore,
+		Sandboxes:     sandboxMgr,
+		Egress:        app.egressMgr,
+		SandboxDomain: cfg.Ingress.SandboxDomain,
+		IngressScheme: ingressScheme(cfg),
 		DriverName:    drivers.Name,
 		Version:       version.Get().Version,
 		Logger:        logger,
@@ -696,9 +666,6 @@ func (a *App) Close(ctx context.Context) error {
 		}
 		if a.sandboxMgr != nil {
 			record(a.sandboxMgr.Close())
-		}
-		if a.scheduler != nil {
-			record(a.scheduler.Close(ctx))
 		}
 		if a.egressMgr != nil {
 			record(a.egressMgr.Close())

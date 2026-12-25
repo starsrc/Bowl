@@ -23,17 +23,12 @@ func (h *httpServer) handleCreateVolume(w http.ResponseWriter, r *http.Request) 
 		writeError(w, err)
 		return
 	}
-	wait, err := parseBoolQuery(r, "wait")
-	if err != nil {
-		writeError(w, err)
-		return
-	}
 	var req api.CreateVolumeRequest
 	if err := decodeJSON(w, r, &req, true); err != nil {
 		writeError(w, err)
 		return
 	}
-	resp, err := h.svc.CreateVolume(r.Context(), req, wait)
+	resp, err := h.svc.CreateVolume(r.Context(), req)
 	if err != nil {
 		writeError(w, err)
 		return
@@ -197,37 +192,6 @@ func (h *httpServer) handleGetCommit(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, commitToAPI(c))
 }
 
-func (h *httpServer) handleWaitCommitReady(w http.ResponseWriter, r *http.Request) {
-	if err := h.requireVolumes(); err != nil {
-		writeError(w, err)
-		return
-	}
-	c, err := h.svc.volumes.WaitCommitReady(r.Context(), volume.VolumeID(r.PathValue("id")), volume.CommitID(r.PathValue("commit_id")))
-	if err != nil {
-		writeError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, commitToAPI(c))
-}
-
-func (h *httpServer) handleRetryCommitCache(w http.ResponseWriter, r *http.Request) {
-	if err := h.requireVolumes(); err != nil {
-		writeError(w, err)
-		return
-	}
-	var req api.RetryCommitCacheRequest
-	if err := decodeJSON(w, r, &req, true); err != nil {
-		writeError(w, err)
-		return
-	}
-	c, err := h.svc.RetryCommitCache(r.Context(), volume.VolumeID(r.PathValue("id")), volume.CommitID(r.PathValue("commit_id")), req)
-	if err != nil {
-		writeError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, c)
-}
-
 func (h *httpServer) handleLogCommits(w http.ResponseWriter, r *http.Request) {
 	if err := h.requireVolumes(); err != nil {
 		writeError(w, err)
@@ -354,17 +318,12 @@ func (h *httpServer) handleMergeVolume(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	wait, err := parseBoolQuery(r, "wait")
-	if err != nil {
-		writeError(w, err)
-		return
-	}
 	var req api.MergeRequest
 	if err := decodeJSON(w, r, &req, false); err != nil {
 		writeError(w, err)
 		return
 	}
-	resp, err := h.svc.MergeVolume(r.Context(), volume.VolumeID(r.PathValue("id")), req, wait)
+	resp, err := h.svc.MergeVolume(r.Context(), volume.VolumeID(r.PathValue("id")), req)
 	if err != nil {
 		writeError(w, err)
 		return
@@ -426,11 +385,6 @@ func (h *httpServer) handleWriteFile(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	wait, err := parseBoolQuery(r, "wait")
-	if err != nil {
-		writeError(w, err)
-		return
-	}
 	q := r.URL.Query()
 	var mode uint32
 	if rawMode := strings.TrimSpace(q.Get("mode")); rawMode != "" {
@@ -450,7 +404,7 @@ func (h *httpServer) handleWriteFile(w http.ResponseWriter, r *http.Request) {
 		Mode:    mode,
 		Message: q.Get("message"),
 		Author:  q.Get("author"),
-	}, wait)
+	})
 	if err != nil {
 		writeError(w, err)
 		return
@@ -463,16 +417,11 @@ func (h *httpServer) handleDeletePath(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	wait, err := parseBoolQuery(r, "wait")
-	if err != nil {
-		writeError(w, err)
-		return
-	}
 	q := r.URL.Query()
 	commit, err := h.svc.DeletePath(r.Context(), volume.VolumeID(r.PathValue("id")), q.Get("branch"), q.Get("path"), volume.DeletePathOptions{
 		Message: q.Get("message"),
 		Author:  q.Get("author"),
-	}, wait)
+	})
 	if err != nil {
 		writeError(w, err)
 		return

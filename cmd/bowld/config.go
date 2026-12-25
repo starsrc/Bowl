@@ -56,13 +56,6 @@ var bowldFlagKeyMap = map[string]string{
 	"volume-block-direct-io":             "volume.block_direct_io",
 	"volume-max-cached-images":           "volume.max_cached_images",
 	"volume-default-max-bytes":           "volume.default_max_bytes",
-	"task-concurrency":                   "task.concurrency",
-	"task-worker-id":                     "task.worker_id",
-	"task-poll-interval":                 "task.poll_interval",
-	"task-lease-ttl":                     "task.lease_ttl",
-	"task-reclaim-interval":              "task.reclaim_interval",
-	"task-base-backoff":                  "task.base_backoff",
-	"task-max-backoff":                   "task.max_backoff",
 	"sandbox-work-dir":                   "sandbox.work_dir",
 	"sandbox-lease-ttl":                  "sandbox.lease_ttl",
 	"sandbox-ingress-rate-bytes-per-sec": "sandbox.ingress_rate_bytes_per_sec",
@@ -156,14 +149,6 @@ func parseConfigWithOptions(args []string, lookupEnv func(string) (string, bool)
 	fs.BoolVar(&cfg.Volume.BlockDirectIO, "volume-block-direct-io", defaults.Volume.BlockDirectIO, "Open sandbox CoW delta files with O_DIRECT on Linux")
 	fs.IntVar(&cfg.Volume.MaxCachedImages, "volume-max-cached-images", defaults.Volume.MaxCachedImages, "Maximum idle cached ext4 block images")
 	fs.Int64Var(&cfg.Volume.DefaultMaxBytes, "volume-default-max-bytes", defaults.Volume.DefaultMaxBytes, "Default maximum volume size in bytes")
-
-	fs.IntVar(&cfg.Task.Concurrency, "task-concurrency", defaults.Task.Concurrency, "Background task runner concurrency")
-	fs.StringVar(&cfg.Task.WorkerID, "task-worker-id", defaults.Task.WorkerID, "Background task runner worker ID")
-	fs.DurationVar(&cfg.Task.PollInterval, "task-poll-interval", defaults.Task.PollInterval, "Background task runner poll interval")
-	fs.DurationVar(&cfg.Task.LeaseTTL, "task-lease-ttl", defaults.Task.LeaseTTL, "Background task runner lease TTL")
-	fs.DurationVar(&cfg.Task.ReclaimInterval, "task-reclaim-interval", defaults.Task.ReclaimInterval, "Background task runner expired-lease reclaim interval")
-	fs.DurationVar(&cfg.Task.BaseBackoff, "task-base-backoff", defaults.Task.BaseBackoff, "Background task runner base retry backoff")
-	fs.DurationVar(&cfg.Task.MaxBackoff, "task-max-backoff", defaults.Task.MaxBackoff, "Background task runner max retry backoff")
 
 	fs.StringVar(&cfg.Sandbox.WorkDir, "sandbox-work-dir", defaults.Sandbox.WorkDir, "Sandbox runtime working directory (default: <data-dir>)")
 	fs.DurationVar(&cfg.Sandbox.LeaseTTL, "sandbox-lease-ttl", defaults.Sandbox.LeaseTTL, "Sandbox volume mount lease TTL")
@@ -294,15 +279,6 @@ func validateCommon(c Config) error {
 	}
 	if c.Volume.DefaultMaxBytes < 0 {
 		return fmt.Errorf("bowld: volume.default_max_bytes must be >= 0, got %d", c.Volume.DefaultMaxBytes)
-	}
-	if c.Task.Concurrency < 1 {
-		return fmt.Errorf("bowld: --task-concurrency must be >= 1, got %d", c.Task.Concurrency)
-	}
-	if c.Task.PollInterval < 0 || c.Task.LeaseTTL < 0 || c.Task.ReclaimInterval < 0 || c.Task.BaseBackoff < 0 || c.Task.MaxBackoff < 0 {
-		return errors.New("bowld: task durations must be >= 0")
-	}
-	if c.Task.BaseBackoff > 0 && c.Task.MaxBackoff > 0 && c.Task.MaxBackoff < c.Task.BaseBackoff {
-		return fmt.Errorf("bowld: task.max_backoff (%s) must be >= task.base_backoff (%s)", c.Task.MaxBackoff, c.Task.BaseBackoff)
 	}
 	if c.Sandbox.LeaseTTL < 0 {
 		return fmt.Errorf("bowld: sandbox.lease_ttl must be >= 0, got %s", c.Sandbox.LeaseTTL)

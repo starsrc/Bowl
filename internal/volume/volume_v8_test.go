@@ -4,16 +4,15 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"strings"
 	"sync"
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/starsrc/bowl/internal/layer"
+	"github.com/starsrc/bowl/internal/volume/ext4meta"
 )
 
-func TestCreateVolumeRootfsAndOutboxPayloads(t *testing.T) {
+func TestCreateVolumeRootfsAndSyncLayerCache(t *testing.T) {
 	env := newTestEnv(t)
 	ctx := context.Background()
 
@@ -91,19 +90,12 @@ func TestCreateVolumeRootfsAndOutboxPayloads(t *testing.T) {
 	if dataVol.Kind != VolumeKindData || dataVol.ImageRef != "" || dataVol.Quota.MaxBytes != DefaultVolumeMaxBytes {
 		t.Fatalf("unexpected dataVol: %+v (want MaxBytes=%d)", dataVol, DefaultVolumeMaxBytes)
 	}
-	if dataCommit.Status != CommitStatusProcessing || dataCommit.CacheTaskID == "" || dataCommit.StatusError != "" {
-		t.Fatalf("unexpected dataCommit: %+v", dataCommit)
+	dataCache, err := env.store.getLayerCache(ctx, dataCommit.LayerID)
+	if err != nil {
+		t.Fatalf("getLayerCache(dataCommit): %v", err)
 	}
-	dataSpec, ok := env.outbox.getSpec(dataCommit.CacheTaskID)
-	if !ok {
-		t.Fatalf("outbox missing spec for %s", dataCommit.CacheTaskID)
-	}
-	if dataSpec.VolumeID != dataVol.ID ||
-		dataSpec.CommitID != dataCommit.ID ||
-		dataSpec.LayerID != dataCommit.LayerID ||
-		dataSpec.ParentLayerID != "" ||
-		dataSpec.DiskSizeBytes != DefaultVolumeMaxBytes {
-		t.Fatalf("unexpected dataSpec: %+v", dataSpec)
+	if dataCache.ParentLayerID != "" || dataCache.Ext4DiskSizeBytes != ext4meta.AlignDiskSize(DefaultVolumeMaxBytes) {
+		t.Fatalf("unexpected dataCache: %+v", dataCache)
 	}
 
 	rootfsVol, rootfsCommit, err := env.store.CreateVolume(ctx, CreateVolumeOptions{
@@ -122,20 +114,23 @@ func TestCreateVolumeRootfsAndOutboxPayloads(t *testing.T) {
 	if rootfsVol.Kind != VolumeKindRootfs || rootfsVol.ImageRef != "alpine:3.20" {
 		t.Fatalf("unexpected rootfsVol: %+v", rootfsVol)
 	}
-	if rootfsCommit.Usage != (Usage{Bytes: 10, Files: 1}) || rootfsCommit.Status != CommitStatusProcessing || rootfsCommit.CacheTaskID == "" {
+	if rootfsCommit.Usage != (Usage{Bytes: 10, Files: 1}) {
 		t.Fatalf("unexpected rootfsCommit: %+v", rootfsCommit)
 	}
 	if got := env.mustReadFile(t, rootfsVol.ID, "main", "/os-release"); got != "ID=alpine\n" {
 		t.Fatalf("rootfs /os-release = %q, want ID=alpine\\n", got)
 	}
 
-	rootfsSpec, ok := env.outbox.getSpec(rootfsCommit.CacheTaskID)
-	if !ok {
-		t.Fatalf("outbox missing spec for %s", rootfsCommit.CacheTaskID)
+	rootfsCache, err := env.store.getLayerCache(ctx, rootfsCommit.LayerID)
+	if err != nil {
+		t.Fatalf("getLayerCache(rootfsCommit): %v", err)
 	}
-	wantDiskSize := int64(200 << 20)
-	if rootfsSpec.ParentLayerID != baseLayer.ID || rootfsSpec.DiskSizeBytes != wantDiskSize {
-		t.Fatalf("unexpected rootfsSpec: %+v (want parent=%s disk=%d)", rootfsSpec, baseLayer.ID, wantDiskSize)
+	wantDiskSize := ext4meta.AlignDiskSize(200 << 20)
+	if rootfsCache.ParentLayerID != baseLayer.ID || rootfsCache.Ext4DiskSizeBytes != wantDiskSize {
+		t.Fatalf("unexpected rootfsCache: %+v (want parent=%s disk=%d)", rootfsCache, baseLayer.ID, wantDiskSize)
+	}
+	if _, err := env.store.loadExt4Meta(ctx, rootfsCommit.LayerID); err != nil {
+		t.Fatalf("loadExt4Meta(rootfsCommit): %v", err)
 	}
 }
 
@@ -200,11 +195,11 @@ func TestReadExtentPassthrough(t *testing.T) {
 	}
 }
 
-func TestCommitStatusStateMachineChainAndRetry(t *testing.T) {
+func TestSyncLayerCacheChainAndIncrementalBuild(t *testing.T) {
 	env := newTestEnv(t)
 	ctx := context.Background()
 
-	vol, c0, err := env.store.CreateVolume(ctx, CreateVolumeOptions{Name: "status-chain"})
+	vol, c0, err := env.store.CreateVolume(ctx, CreateVolumeOptions{Name: "sync-cache-chain"})
 	if err != nil {
 		t.Fatalf("CreateVolume(): %v", err)
 	}
@@ -212,120 +207,35 @@ func TestCommitStatusStateMachineChainAndRetry(t *testing.T) {
 	c1 := env.mustWriteAndCommit(t, vol.ID, "main", "/f1.txt", []byte("one"), WritePathOptions{}, CommitOptions{})
 	c2 := env.mustWriteAndCommit(t, vol.ID, "main", "/f2.txt", []byte("two"), WritePathOptions{}, CommitOptions{})
 
-	s0, ok := env.outbox.getSpec(c0.CacheTaskID)
-	if !ok {
-		t.Fatalf("outbox missing spec for c0")
+	lc0, err := env.store.getLayerCache(ctx, c0.LayerID)
+	if err != nil {
+		t.Fatalf("getLayerCache(c0): %v", err)
 	}
-	s1, ok := env.outbox.getSpec(c1.CacheTaskID)
-	if !ok {
-		t.Fatalf("outbox missing spec for c1")
+	lc1, err := env.store.getLayerCache(ctx, c1.LayerID)
+	if err != nil {
+		t.Fatalf("getLayerCache(c1): %v", err)
 	}
-	s2, ok := env.outbox.getSpec(c2.CacheTaskID)
-	if !ok {
-		t.Fatalf("outbox missing spec for c2")
-	}
-
-	if s0.ParentCacheTaskID != "" {
-		t.Fatalf("s0.ParentCacheTaskID = %q, want empty", s0.ParentCacheTaskID)
-	}
-	if s1.ParentCacheTaskID != c0.CacheTaskID {
-		t.Fatalf("s1.ParentCacheTaskID = %q, want %q", s1.ParentCacheTaskID, c0.CacheTaskID)
-	}
-	if s2.ParentCacheTaskID != c1.CacheTaskID {
-		t.Fatalf("s2.ParentCacheTaskID = %q, want %q", s2.ParentCacheTaskID, c1.CacheTaskID)
+	lc2, err := env.store.getLayerCache(ctx, c2.LayerID)
+	if err != nil {
+		t.Fatalf("getLayerCache(c2): %v", err)
 	}
 
-	if err := env.store.MarkCommitReady(ctx, vol.ID, "nonexistent-commit"); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("store.MarkCommitReady(missing) = %v, want ErrNotFound", err)
+	if lc0.ParentLayerID != "" {
+		t.Fatalf("lc0.ParentLayerID = %q, want empty", lc0.ParentLayerID)
 	}
-	if err := env.store.MarkCommitFailed(ctx, vol.ID, "nonexistent-commit", "err"); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("store.MarkCommitFailed(missing) = %v, want ErrNotFound", err)
+	if lc1.ParentLayerID != c0.LayerID {
+		t.Fatalf("lc1.ParentLayerID = %q, want %q", lc1.ParentLayerID, c0.LayerID)
 	}
-
-	if err := env.store.MarkCommitReady(ctx, vol.ID, c0.ID); err != nil {
-		t.Fatalf("MarkCommitReady(c0): %v", err)
-	}
-	if err := env.store.MarkCommitReady(ctx, vol.ID, c0.ID); err != nil {
-		t.Fatalf("idempotent MarkCommitReady(c0): %v", err)
-	}
-	if err := env.store.MarkCommitFailed(ctx, vol.ID, c0.ID, "late failure"); err != nil {
-		t.Fatalf("MarkCommitFailed(already success) error = %v", err)
-	}
-	gotC0, err := env.store.GetCommit(ctx, vol.ID, c0.ID)
-	if err != nil || gotC0.Status != CommitStatusSuccess || gotC0.StatusError != "" {
-		t.Fatalf("c0 after MarkCommitFailed on success = (%+v, %v), must NOT regress", gotC0, err)
+	if lc2.ParentLayerID != c1.LayerID {
+		t.Fatalf("lc2.ParentLayerID = %q, want %q", lc2.ParentLayerID, c1.LayerID)
 	}
 
-	if err := env.store.MarkCommitFailed(ctx, vol.ID, c1.ID, "disk full"); err != nil {
-		t.Fatalf("MarkCommitFailed(c1): %v", err)
+	bundle, err := env.store.loadExt4Meta(ctx, c2.LayerID)
+	if err != nil {
+		t.Fatalf("loadExt4Meta(c2): %v", err)
 	}
-
-	waitCtx, waitCancel := context.WithTimeout(ctx, 5*time.Second)
-	defer waitCancel()
-	start := time.Now()
-	_, err = env.store.WaitCommitReady(waitCtx, vol.ID, c1.ID)
-	elapsed := time.Since(start)
-	if !errors.Is(err, ErrCommitFailed) || !strings.Contains(err.Error(), "disk full") {
-		t.Fatalf("WaitCommitReady(failed c1) = %v, want ErrCommitFailed with 'disk full'", err)
-	}
-	if elapsed > time.Second {
-		t.Fatalf("WaitCommitReady(failed c1) took %v, expected immediate failure return", elapsed)
-	}
-
-	if _, err := env.store.ResetCommitForRetry(ctx, vol.ID, c2.ID, false, nil); !errors.Is(err, ErrConflict) {
-		t.Fatalf("ResetCommitForRetry(processing c2 without allowProcessing) = %v, want ErrConflict", err)
-	}
-	var seenC2TaskID string
-	bypassedC2, err := env.store.ResetCommitForRetry(ctx, vol.ID, c2.ID, true, func(_ context.Context, tx pgx.Tx, c Commit) error {
-		if tx == nil {
-			t.Fatalf("expected non-nil tx in beforeCommit")
-		}
-		seenC2TaskID = c.CacheTaskID
-		return nil
-	})
-	if err != nil || bypassedC2.Status != CommitStatusProcessing || seenC2TaskID != c2.CacheTaskID {
-		t.Fatalf("ResetCommitForRetry(c2, allowProcessing:true) = (%+v, %v, task=%q)", bypassedC2, err, seenC2TaskID)
-	}
-
-	if _, err := env.store.ResetCommitForRetry(ctx, vol.ID, c1.ID, false, func(_ context.Context, _ pgx.Tx, _ Commit) error {
-		return errors.New("abort retry")
-	}); err == nil {
-		t.Fatalf("expected ResetCommitForRetry to abort when beforeCommit fails")
-	}
-	stillFailedC1, err := env.store.GetCommit(ctx, vol.ID, c1.ID)
-	if err != nil || stillFailedC1.Status != CommitStatusFailed {
-		t.Fatalf("c1 after aborted ResetCommitForRetry = (%+v, %v), want failed", stillFailedC1, err)
-	}
-
-	retriedC1, err := env.store.ResetCommitForRetry(ctx, vol.ID, c1.ID, false, nil)
-	if err != nil || retriedC1.Status != CommitStatusProcessing || retriedC1.StatusError != "" {
-		t.Fatalf("ResetCommitForRetry(failed c1) = (%+v, %v)", retriedC1, err)
-	}
-
-	go func() {
-		time.Sleep(40 * time.Millisecond)
-		_ = env.store.MarkCommitReady(context.Background(), vol.ID, c1.ID)
-	}()
-	readyC1, err := env.store.WaitCommitReady(waitCtx, vol.ID, c1.ID)
-	if err != nil || readyC1.Status != CommitStatusSuccess {
-		t.Fatalf("WaitCommitReady(c1) = (%+v, %v), want success", readyC1, err)
-	}
-
-	if _, err := env.store.ResetCommitForRetry(ctx, vol.ID, c1.ID, false, nil); !errors.Is(err, ErrConflict) {
-		t.Fatalf("ResetCommitForRetry(success c1) = %v, want ErrConflict", err)
-	}
-
-	c3 := env.mustWriteAndCommit(t, vol.ID, "main", "/f3.txt", []byte("three"), WritePathOptions{}, CommitOptions{})
-	if err := env.store.MarkCommitReady(ctx, vol.ID, c3.ID); err != nil {
-		t.Fatalf("MarkCommitReady(c3): %v", err)
-	}
-	c4 := env.mustWriteAndCommit(t, vol.ID, "main", "/f4.txt", []byte("four"), WritePathOptions{}, CommitOptions{})
-	s4, ok := env.outbox.getSpec(c4.CacheTaskID)
-	if !ok {
-		t.Fatalf("outbox missing spec for c4")
-	}
-	if s4.ParentCacheTaskID != "" {
-		t.Fatalf("s4.ParentCacheTaskID when parent c3 is already success = %q, want empty", s4.ParentCacheTaskID)
+	if bundle.BaseManifest.ByPath()["/f1.txt"] == nil || bundle.BaseManifest.ByPath()["/f2.txt"] == nil {
+		t.Fatalf("c2 BaseManifest missing expected files: %v", bundle.BaseManifest.ByPath())
 	}
 }
 
@@ -435,8 +345,8 @@ func TestCommitExpectedParentAndMergeCAS(t *testing.T) {
 	if err := uRace.Close(ctx); err != nil {
 		t.Fatalf("uRace.Close after conflict: %v", err)
 	}
-	env.waitReclaim()
 	env.assertLayerMissing(t, raceLayerID)
+	env.assertCacheMissing(t, raceLayerID)
 	if got := env.countLayers(t); got != layersBeforeRace {
 		t.Fatalf("layer count after post-seal CAS conflict = %d, want %d (leaked layer)", got, layersBeforeRace)
 	}
@@ -514,35 +424,6 @@ func TestMountGatingLeasesAndActiveMountProtection(t *testing.T) {
 		TTL:        30 * time.Second,
 	}); !errors.Is(err, ErrInvalidInput) {
 		t.Fatalf("AcquireMount(holder_kind=fuse) = %v, want ErrInvalidInput", err)
-	}
-
-	if _, err := env.store.AcquireMount(ctx, AcquireMountOptions{
-		VolumeID:   vol.ID,
-		Branch:     "main",
-		Mode:       MountModeRW,
-		HolderKind: MountHolderSandbox,
-		HolderID:   "sb-1",
-		TTL:        30 * time.Second,
-	}); !errors.Is(err, ErrCommitNotReady) {
-		t.Fatalf("AcquireMount(processing HEAD) = %v, want ErrCommitNotReady", err)
-	}
-
-	if err := env.store.MarkCommitFailed(ctx, vol.ID, c0.ID, "corrupt tree"); err != nil {
-		t.Fatalf("MarkCommitFailed(c0): %v", err)
-	}
-	if _, err := env.store.AcquireMount(ctx, AcquireMountOptions{
-		VolumeID:   vol.ID,
-		Branch:     "main",
-		Mode:       MountModeRO,
-		HolderKind: MountHolderSandbox,
-		HolderID:   "sb-ro-failed",
-		TTL:        30 * time.Second,
-	}); !errors.Is(err, ErrCommitFailed) || !strings.Contains(err.Error(), "corrupt tree") {
-		t.Fatalf("AcquireMount(failed HEAD) = %v, want ErrCommitFailed with reason", err)
-	}
-
-	if err := env.store.MarkCommitReady(ctx, vol.ID, c0.ID); err != nil {
-		t.Fatalf("MarkCommitReady(c0): %v", err)
 	}
 
 	mRW, err := env.store.AcquireMount(ctx, AcquireMountOptions{

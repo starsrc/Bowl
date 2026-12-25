@@ -24,7 +24,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/starsrc/bowl/internal/layer"
 	"github.com/starsrc/bowl/internal/objectstore"
@@ -44,6 +43,7 @@ type faultableObjectStore struct {
 	mu      sync.Mutex
 	failAll bool
 	failErr error
+	puts    atomic.Int64
 }
 
 func (f *faultableObjectStore) SetFailAll(err error) {
@@ -53,7 +53,12 @@ func (f *faultableObjectStore) SetFailAll(err error) {
 	f.mu.Unlock()
 }
 
+func (f *faultableObjectStore) PutCount() int64 {
+	return f.puts.Load()
+}
+
 func (f *faultableObjectStore) Put(ctx context.Context, payload io.Reader) ([]objectstore.Extent, error) {
+	f.puts.Add(1)
 	f.mu.Lock()
 	if f.failAll && f.failErr != nil {
 		err := f.failErr
@@ -87,189 +92,10 @@ func (r *staticResolver) LookupNetIP(_ context.Context, _, host string) ([]netip
 	return nil, fmt.Errorf("unknown host %s", host)
 }
 
-type sandboxTestOutbox struct {
-	seq atomic.Int64
-
-	mu       sync.Mutex
-	volumes  volume.Store
-	specs    map[string]volume.CommitCacheSpec
-	cacheQ   []volume.CommitCacheSpec
-	reclaimQ []layer.LayerID
-	running  bool
-	closed   bool
-	wakeCh   chan struct{}
-	doneCh   chan struct{}
-}
-
-func newSandboxTestOutbox() *sandboxTestOutbox {
-	o := &sandboxTestOutbox{
-		specs:  make(map[string]volume.CommitCacheSpec),
-		wakeCh: make(chan struct{}, 1),
-		doneCh: make(chan struct{}),
-	}
-	go o.loop()
-	return o
-}
-
-func (o *sandboxTestOutbox) attach(volumes volume.Store) {
-	o.mu.Lock()
-	o.volumes = volumes
-	o.mu.Unlock()
-	o.wake()
-}
-
-func (o *sandboxTestOutbox) wake() {
-	select {
-	case o.wakeCh <- struct{}{}:
-	default:
-	}
-}
-
-func (o *sandboxTestOutbox) start() {
-	o.mu.Lock()
-	o.running = true
-	o.mu.Unlock()
-	o.wake()
-}
-
-func (o *sandboxTestOutbox) stop() {
-	o.mu.Lock()
-	o.running = false
-	o.mu.Unlock()
-}
-
-func (o *sandboxTestOutbox) close() {
-	o.mu.Lock()
-	if o.closed {
-		o.mu.Unlock()
-		return
-	}
-	o.closed = true
-	o.running = false
-	o.mu.Unlock()
-	o.wake()
-	<-o.doneCh
-}
-
-func (o *sandboxTestOutbox) buildCount() int {
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	return len(o.specs)
-}
-
-func (o *sandboxTestOutbox) requeue(jobID string) error {
-	o.mu.Lock()
-	spec, ok := o.specs[jobID]
-	if !ok {
-		o.mu.Unlock()
-		return volume.ErrNotFound
-	}
-	o.cacheQ = append(o.cacheQ, spec)
-	o.mu.Unlock()
-	o.wake()
-	return nil
-}
-
-func (o *sandboxTestOutbox) OnCommitCreatedTx(_ context.Context, _ pgx.Tx, spec volume.CommitCacheSpec) (string, error) {
-	id := fmt.Sprintf("sb-job-%d", o.seq.Add(1))
-	o.mu.Lock()
-	o.specs[id] = spec
-	o.cacheQ = append(o.cacheQ, spec)
-	o.mu.Unlock()
-	o.wake()
-	return id, nil
-}
-
-func (o *sandboxTestOutbox) OnLayersUnreferencedTx(_ context.Context, _ pgx.Tx, targets []volume.ReclaimTarget) error {
-	o.mu.Lock()
-	for _, target := range targets {
-		if target.LayerID != "" {
-			o.reclaimQ = append(o.reclaimQ, target.LayerID)
-		}
-	}
-	o.mu.Unlock()
-	o.wake()
-	return nil
-}
-
-func (o *sandboxTestOutbox) OnLayerOrphaned(_ context.Context, layerID layer.LayerID) {
-	if layerID == "" {
-		return
-	}
-	o.mu.Lock()
-	o.reclaimQ = append(o.reclaimQ, layerID)
-	o.mu.Unlock()
-	o.wake()
-}
-
-func (o *sandboxTestOutbox) loop() {
-	defer close(o.doneCh)
-	for {
-		o.mu.Lock()
-		if o.closed {
-			o.mu.Unlock()
-			return
-		}
-		if !o.running || o.volumes == nil {
-			o.mu.Unlock()
-			<-o.wakeCh
-			continue
-		}
-		volumes := o.volumes
-		if len(o.cacheQ) > 0 {
-			spec := o.cacheQ[0]
-			o.cacheQ = o.cacheQ[1:]
-			o.mu.Unlock()
-			o.runCacheSpec(volumes, spec)
-			continue
-		}
-		if len(o.reclaimQ) > 0 {
-			layerID := o.reclaimQ[0]
-			o.reclaimQ = o.reclaimQ[1:]
-			o.mu.Unlock()
-			_ = volumes.ReclaimLayer(context.Background(), layerID)
-			continue
-		}
-		o.mu.Unlock()
-		<-o.wakeCh
-	}
-}
-
-func (o *sandboxTestOutbox) runCacheSpec(volumes volume.Store, spec volume.CommitCacheSpec) {
-	ctx := context.Background()
-	_, err := volumes.BuildLayerCache(ctx, volume.LayerCacheBuildRequest{
-		LayerID:       spec.LayerID,
-		ParentLayerID: spec.ParentLayerID,
-		DiskSizeBytes: spec.DiskSizeBytes,
-	})
-	if err != nil {
-		if errors.Is(err, layer.ErrNotFound) {
-			_ = volumes.ReclaimLayer(ctx, spec.LayerID)
-			return
-		}
-		for range 20 {
-			merr := volumes.MarkCommitFailed(ctx, spec.VolumeID, spec.CommitID, err.Error())
-			if merr == nil || !errors.Is(merr, volume.ErrNotFound) {
-				return
-			}
-			time.Sleep(5 * time.Millisecond)
-		}
-		return
-	}
-	for range 20 {
-		merr := volumes.MarkCommitReady(ctx, spec.VolumeID, spec.CommitID)
-		if merr == nil || !errors.Is(merr, volume.ErrNotFound) {
-			return
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-}
-
 type sandboxTestEnv struct {
 	pool         *pgxpool.Pool
 	objects      objectstore.Store
 	layers       layer.Store
-	outbox       *sandboxTestOutbox
 	cache        *faultableObjectStore
 	volumes      volume.Store
 	blockDataDir string
@@ -280,17 +106,6 @@ type sandboxTestEnv struct {
 	mgr          *sandbox.Manager
 	baseLayer    layer.LayerID
 	baseUsage    volume.Usage
-}
-
-func (e *sandboxTestEnv) countBuildCacheTasks(t *testing.T) int {
-	t.Helper()
-	return e.outbox.buildCount()
-}
-
-func (e *sandboxTestEnv) retryCommitCache(ctx context.Context, volID volume.VolumeID, commitID volume.CommitID) (volume.Commit, error) {
-	return e.volumes.ResetCommitForRetry(ctx, volID, commitID, false, func(_ context.Context, _ pgx.Tx, c volume.Commit) error {
-		return e.outbox.requeue(c.CacheTaskID)
-	})
 }
 
 func (e *sandboxTestEnv) assertNoVolumeDeltaEntries(t *testing.T, volID volume.VolumeID) {
@@ -312,7 +127,7 @@ func (e *sandboxTestEnv) assertNoVolumeDeltaEntries(t *testing.T, volID volume.V
 	}
 }
 
-func setupSandboxEnv(t *testing.T, startRunner bool, egressOpts *egress.ManagerOptions) *sandboxTestEnv {
+func setupSandboxEnv(t *testing.T, egressOpts *egress.ManagerOptions) *sandboxTestEnv {
 	t.Helper()
 	ctx := context.Background()
 	pool := pgtest.OpenPool(t)
@@ -332,8 +147,6 @@ func setupSandboxEnv(t *testing.T, startRunner bool, egressOpts *egress.ManagerO
 		t.Fatalf("layer.New: %v", err)
 	}
 
-	outbox := newSandboxTestOutbox()
-
 	cache := &faultableObjectStore{Store: objects}
 
 	blockDataDir := filepath.Join(t.TempDir(), "volume-block")
@@ -341,18 +154,14 @@ func setupSandboxEnv(t *testing.T, startRunner bool, egressOpts *egress.ManagerO
 		DB:                    pool,
 		Layers:                layers,
 		Objects:               cache,
-		Outbox:                outbox,
 		BlockDataDir:          blockDataDir,
 		MaxCachedImages:       8,
 		DefaultVolumeMaxBytes: 128 << 20,
 	})
 	if err != nil {
-		outbox.close()
 		t.Fatalf("volume.New: %v", err)
 	}
-	outbox.attach(volumes)
 	t.Cleanup(func() {
-		outbox.close()
 		_ = volumes.Close()
 	})
 
@@ -436,7 +245,6 @@ func setupSandboxEnv(t *testing.T, startRunner bool, egressOpts *egress.ManagerO
 		pool:         pool,
 		objects:      objects,
 		layers:       layers,
-		outbox:       outbox,
 		cache:        cache,
 		volumes:      volumes,
 		blockDataDir: blockDataDir,
@@ -449,20 +257,7 @@ func setupSandboxEnv(t *testing.T, startRunner bool, egressOpts *egress.ManagerO
 		baseUsage:    volume.Usage{Bytes: int64(len(osRelData)), Files: 2},
 	}
 
-	if startRunner {
-		env.startRunner(t)
-	}
-
 	return env
-}
-
-func (e *sandboxTestEnv) startRunner(t *testing.T) {
-	t.Helper()
-	e.outbox.start()
-}
-
-func (e *sandboxTestEnv) stopRunner() {
-	e.outbox.stop()
 }
 
 func mutateSandboxFS(t *testing.T, dev *volume.BlockMount, cmds []string) {
@@ -541,7 +336,7 @@ func mutateSandboxFS(t *testing.T, dev *volume.BlockMount, cmds []string) {
 }
 
 func TestValidationAndRollbackBehavior(t *testing.T) {
-	env := setupSandboxEnv(t, true, nil)
+	env := setupSandboxEnv(t, nil)
 	ctx := context.Background()
 
 	if _, err := env.mgr.Create(ctx, sandbox.CreateOptions{}); !errors.Is(err, sandbox.ErrInvalidInput) {
@@ -559,15 +354,12 @@ func TestValidationAndRollbackBehavior(t *testing.T) {
 		t.Fatalf("expected ErrInvalidInput for empty ImageRef, got %v", err)
 	}
 
-	dataVol, dataInit, err := env.volumes.CreateVolume(ctx, volume.CreateVolumeOptions{
+	dataVol, _, err := env.volumes.CreateVolume(ctx, volume.CreateVolumeOptions{
 		Name: "data-only",
 		Kind: volume.VolumeKindData,
 	})
 	if err != nil {
 		t.Fatalf("CreateVolume data: %v", err)
-	}
-	if _, err := env.volumes.WaitCommitReady(ctx, dataVol.ID, dataInit.ID); err != nil {
-		t.Fatalf("WaitCommitReady data: %v", err)
 	}
 
 	if _, err := env.mgr.Create(ctx, sandbox.CreateOptions{
@@ -611,22 +403,22 @@ func TestValidationAndRollbackBehavior(t *testing.T) {
 	if _, err := env.mgr.Create(ctx, sandbox.CreateOptions{
 		NewVolume: &sandbox.NewRootfsVolumeSpec{
 			ImageRef:   "alpine:3.20",
-			VolumeName: "should-rollback-outbox-fail",
+			VolumeName: "should-rollback-cache-fail",
 		},
-	}); !errors.Is(err, volume.ErrCommitFailed) {
-		t.Fatalf("expected Create(NewVolume) to fail fast with ErrCommitFailed, got %v", err)
+	}); err == nil {
+		t.Fatalf("expected Create(NewVolume) to fail when cache build fails")
 	}
 	env.cache.SetFailAll(nil)
 
-	volsAfterOutboxFail, err := env.volumes.ListVolumes(ctx)
+	volsAfterCacheFail, err := env.volumes.ListVolumes(ctx)
 	if err != nil {
-		t.Fatalf("ListVolumes after outbox fail: %v", err)
+		t.Fatalf("ListVolumes after cache fail: %v", err)
 	}
-	if len(volsAfterOutboxFail) != len(volsBefore) {
-		t.Fatalf("expected new volume rollback on outbox failure: before=%d after=%d", len(volsBefore), len(volsAfterOutboxFail))
+	if len(volsAfterCacheFail) != len(volsBefore) {
+		t.Fatalf("expected no leaked volume on cache build failure: before=%d after=%d", len(volsBefore), len(volsAfterCacheFail))
 	}
 
-	existingVol, existingInit, err := env.volumes.CreateVolume(ctx, volume.CreateVolumeOptions{
+	existingVol, _, err := env.volumes.CreateVolume(ctx, volume.CreateVolumeOptions{
 		Name: "preserve-me",
 		Kind: volume.VolumeKindRootfs,
 		Rootfs: &volume.RootfsSource{
@@ -637,9 +429,6 @@ func TestValidationAndRollbackBehavior(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatalf("CreateVolume existing rootfs: %v", err)
-	}
-	if _, err := env.volumes.WaitCommitReady(ctx, existingVol.ID, existingInit.ID); err != nil {
-		t.Fatalf("WaitCommitReady existing rootfs: %v", err)
 	}
 
 	env.vmmDriver.failNext.Store(true)
@@ -663,8 +452,8 @@ func TestValidationAndRollbackBehavior(t *testing.T) {
 	}
 }
 
-func TestHotCommitUnblockedConsecutiveAndMountGating(t *testing.T) {
-	env := setupSandboxEnv(t, true, nil)
+func TestHotCommitConsecutiveAndImmediateMount(t *testing.T) {
+	env := setupSandboxEnv(t, nil)
 	ctx := context.Background()
 
 	sb, err := env.mgr.Create(ctx, sandbox.CreateOptions{
@@ -684,8 +473,6 @@ func TestHotCommitUnblockedConsecutiveAndMountGating(t *testing.T) {
 	if err != nil || execResp.ExitCode != 0 || string(execResp.Stdout) != "uname:-a" {
 		t.Fatalf("Exec unexpected result: resp=%+v err=%v", execResp, err)
 	}
-
-	env.stopRunner()
 
 	dev, err := env.mgr.BlockDevice(sb.ID)
 	if err != nil {
@@ -709,13 +496,10 @@ func TestHotCommitUnblockedConsecutiveAndMountGating(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Hot Commit C2: %v", err)
 	}
-	if c2.Status != volume.CommitStatusProcessing {
-		t.Fatalf("expected C2 to return immediately in processing status, got %s", c2.Status)
-	}
 
 	execResp2, err := env.mgr.Exec(ctx, sb.ID, sandbox.ExecRequest{Command: "echo", Args: []string{"still-alive"}})
 	if err != nil || execResp2.ExitCode != 0 {
-		t.Fatalf("running sandbox must remain unblocked during processing: resp=%+v err=%v", execResp2, err)
+		t.Fatalf("running sandbox must remain usable after hot commit: resp=%+v err=%v", execResp2, err)
 	}
 
 	f2 := filepath.Join(payloadDir, "step2.txt")
@@ -733,45 +517,8 @@ func TestHotCommitUnblockedConsecutiveAndMountGating(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Consecutive Hot Commit C3: %v", err)
 	}
-	if c3.Status != volume.CommitStatusProcessing {
-		t.Fatalf("expected C3 to return immediately in processing status, got %s", c3.Status)
-	}
 	if len(c3.ParentIDs) != 1 || c3.ParentIDs[0] != c2.ID {
 		t.Fatalf("expected C3 parent=%s, got %v", c2.ID, c3.ParentIDs)
-	}
-
-	if _, err := env.volumes.AcquireMount(ctx, volume.AcquireMountOptions{
-		VolumeID:   sb.VolumeID,
-		Branch:     sb.Branch,
-		Mode:       volume.MountModeRO,
-		HolderKind: volume.MountHolderSandbox,
-		HolderID:   "sb-reader-1",
-	}); !errors.Is(err, volume.ErrCommitNotReady) {
-		t.Fatalf("expected AcquireMount(ro) to be rejected with ErrCommitNotReady, got %v", err)
-	}
-
-	if _, err := env.mgr.Create(ctx, sandbox.CreateOptions{
-		Existing: &sandbox.ExistingVolumeSpec{
-			VolumeID: sb.VolumeID,
-			Branch:   sb.Branch,
-			ReadOnly: true,
-		},
-	}); !errors.Is(err, volume.ErrCommitNotReady) {
-		t.Fatalf("expected new sandbox Create(Existing) to be rejected with ErrCommitNotReady, got %v", err)
-	}
-
-	env.startRunner(t)
-
-	c2Ready, err := env.volumes.WaitCommitReady(ctx, sb.VolumeID, c2.ID)
-	if err != nil {
-		t.Fatalf("WaitCommitReady C2: %v", err)
-	}
-	c3Ready, err := env.volumes.WaitCommitReady(ctx, sb.VolumeID, c3.ID)
-	if err != nil {
-		t.Fatalf("WaitCommitReady C3: %v", err)
-	}
-	if c2Ready.Status != volume.CommitStatusSuccess || c3Ready.Status != volume.CommitStatusSuccess {
-		t.Fatalf("expected C2 and C3 success, got %s and %s", c2Ready.Status, c3Ready.Status)
 	}
 
 	if err := env.mgr.Destroy(ctx, sb.ID); err != nil {
@@ -786,11 +533,11 @@ func TestHotCommitUnblockedConsecutiveAndMountGating(t *testing.T) {
 		HolderID:   "sb-reader-1",
 	})
 	if err != nil {
-		t.Fatalf("AcquireMount(ro) after ready: %v", err)
+		t.Fatalf("AcquireMount(ro) after commit: %v", err)
 	}
-	if roMount.CommitID != c3Ready.ID || roMount.LayerID != c3Ready.LayerID {
+	if roMount.CommitID != c3.ID || roMount.LayerID != c3.LayerID {
 		t.Fatalf("RO mount returned stale commit/layer: got (%s, %s), want (%s, %s)",
-			roMount.CommitID, roMount.LayerID, c3Ready.ID, c3Ready.LayerID)
+			roMount.CommitID, roMount.LayerID, c3.ID, c3.LayerID)
 	}
 	rawTree, err := env.volumes.LoadRawTree(ctx, roMount.LayerID)
 	if err != nil {
@@ -810,10 +557,10 @@ func TestHotCommitUnblockedConsecutiveAndMountGating(t *testing.T) {
 		},
 	})
 	if err != nil {
-		t.Fatalf("Create(Existing) after ready: %v", err)
+		t.Fatalf("Create(Existing) after commit: %v", err)
 	}
-	if sb2.BaseCommitID != c3Ready.ID {
-		t.Fatalf("expected sb2 BaseCommitID=%s, got %s", c3Ready.ID, sb2.BaseCommitID)
+	if sb2.BaseCommitID != c3.ID {
+		t.Fatalf("expected sb2 BaseCommitID=%s, got %s", c3.ID, sb2.BaseCommitID)
 	}
 
 	dev2, err := env.mgr.BlockDevice(sb2.ID)
@@ -838,102 +585,8 @@ func TestHotCommitUnblockedConsecutiveAndMountGating(t *testing.T) {
 	}
 }
 
-func TestOutboxFailureAndRetryCommitCacheRecovery(t *testing.T) {
-	env := setupSandboxEnv(t, true, nil)
-	ctx := context.Background()
-
-	sb, err := env.mgr.Create(ctx, sandbox.CreateOptions{
-		NewVolume: &sandbox.NewRootfsVolumeSpec{
-			ImageRef:   "bowl/base:v8",
-			VolumeName: "retry-recovery-vol",
-		},
-	})
-	if err != nil {
-		t.Fatalf("Create(NewVolume): %v", err)
-	}
-
-	dev, err := env.mgr.BlockDevice(sb.ID)
-	if err != nil {
-		t.Fatalf("BlockDevice: %v", err)
-	}
-	fPath := filepath.Join(t.TempDir(), "retry.txt")
-	if err := os.WriteFile(fPath, []byte("recovered-after-retry"), 0o644); err != nil {
-		t.Fatalf("WriteFile: %v", err)
-	}
-	mutateSandboxFS(t, dev, []string{
-		fmt.Sprintf("write %s /retry.txt", fPath),
-	})
-
-	env.cache.SetFailAll(errors.New("simulated cache backend outage"))
-	c2, err := env.mgr.Commit(ctx, sb.ID, sandbox.CommitOptions{Message: "will fail cache"})
-	if err != nil {
-		t.Fatalf("Hot Commit: %v", err)
-	}
-
-	if _, err := env.volumes.WaitCommitReady(ctx, sb.VolumeID, c2.ID); !errors.Is(err, volume.ErrCommitFailed) {
-		t.Fatalf("expected ErrCommitFailed from WaitCommitReady, got %v", err)
-	}
-
-	if _, err := env.volumes.AcquireMount(ctx, volume.AcquireMountOptions{
-		VolumeID:   sb.VolumeID,
-		Branch:     sb.Branch,
-		Mode:       volume.MountModeRO,
-		HolderKind: volume.MountHolderSandbox,
-		HolderID:   "sb-blocked",
-	}); !errors.Is(err, volume.ErrCommitFailed) {
-		t.Fatalf("expected AcquireMount to reject failed commit with ErrCommitFailed, got %v", err)
-	}
-
-	if _, err := env.mgr.Create(ctx, sandbox.CreateOptions{
-		Existing: &sandbox.ExistingVolumeSpec{
-			VolumeID: sb.VolumeID,
-			Branch:   sb.Branch,
-			ReadOnly: true,
-		},
-	}); !errors.Is(err, volume.ErrCommitFailed) {
-		t.Fatalf("expected sandbox Create(Existing) to reject failed commit with ErrCommitFailed, got %v", err)
-	}
-
-	env.cache.SetFailAll(nil)
-	retried, err := env.retryCommitCache(ctx, sb.VolumeID, c2.ID)
-	if err != nil {
-		t.Fatalf("RetryCommitCache: %v", err)
-	}
-	if retried.Status != volume.CommitStatusProcessing {
-		t.Fatalf("expected processing after RetryCommitCache, got %s", retried.Status)
-	}
-
-	c2Ready, err := env.volumes.WaitCommitReady(ctx, sb.VolumeID, c2.ID)
-	if err != nil {
-		t.Fatalf("WaitCommitReady after retry: %v", err)
-	}
-	if c2Ready.Status != volume.CommitStatusSuccess {
-		t.Fatalf("expected success after retry, got %s", c2Ready.Status)
-	}
-
-	if err := env.mgr.Destroy(ctx, sb.ID); err != nil {
-		t.Fatalf("Destroy sb: %v", err)
-	}
-
-	sbRecovered, err := env.mgr.Create(ctx, sandbox.CreateOptions{
-		Existing: &sandbox.ExistingVolumeSpec{
-			VolumeID: sb.VolumeID,
-			Branch:   sb.Branch,
-		},
-	})
-	if err != nil {
-		t.Fatalf("Create(Existing) after retry recovery: %v", err)
-	}
-	defer env.mgr.Destroy(ctx, sbRecovered.ID)
-
-	got, err := env.volumes.ReadFile(ctx, sb.VolumeID, string(c2Ready.ID), "/retry.txt")
-	if err != nil || string(got) != "recovered-after-retry" {
-		t.Fatalf("unexpected /retry.txt: got=%q err=%v", string(got), err)
-	}
-}
-
 func TestForkDiffMergeAndFailFast(t *testing.T) {
-	env := setupSandboxEnv(t, true, nil)
+	env := setupSandboxEnv(t, nil)
 	ctx := context.Background()
 
 	parent, err := env.mgr.Create(ctx, sandbox.CreateOptions{
@@ -958,29 +611,19 @@ func TestForkDiffMergeAndFailFast(t *testing.T) {
 		fmt.Sprintf("write %s /parent.txt", pFile),
 	})
 
-	env.cache.SetFailAll(errors.New("outbox boom during fork"))
+	env.cache.SetFailAll(errors.New("cache boom during fork"))
 	if _, err := env.mgr.Fork(ctx, parent.ID, sandbox.ForkOptions{
 		NewBranch:        "failed-fork",
 		CommitBeforeFork: true,
 		CommitOptions:    sandbox.CommitOptions{Message: "commit before failed fork"},
-	}); !errors.Is(err, volume.ErrCommitFailed) {
-		t.Fatalf("expected Fork(CommitBeforeFork=true) to fail fast with ErrCommitFailed, got %v", err)
+	}); err == nil {
+		t.Fatalf("expected Fork(CommitBeforeFork=true) to fail when cache build fails")
 	}
 	if _, err := env.volumes.GetBranch(ctx, parent.VolumeID, "failed-fork"); !errors.Is(err, volume.ErrNotFound) {
-		t.Fatalf("expected no branch created when CommitBeforeFork outbox fails, got err=%v", err)
+		t.Fatalf("expected no branch created when CommitBeforeFork cache build fails, got err=%v", err)
 	}
 
 	env.cache.SetFailAll(nil)
-	parentInfo, err := env.mgr.Get(ctx, parent.ID)
-	if err != nil {
-		t.Fatalf("Get parent: %v", err)
-	}
-	if _, err := env.retryCommitCache(ctx, parent.VolumeID, parentInfo.BaseCommitID); err != nil {
-		t.Fatalf("RetryCommitCache parent: %v", err)
-	}
-	if _, err := env.volumes.WaitCommitReady(ctx, parent.VolumeID, parentInfo.BaseCommitID); err != nil {
-		t.Fatalf("WaitCommitReady parent: %v", err)
-	}
 
 	childNoCommit, err := env.mgr.Fork(ctx, parent.ID, sandbox.ForkOptions{
 		NewBranch:        "feat-no-commit",
@@ -1000,12 +643,8 @@ func TestForkDiffMergeAndFailFast(t *testing.T) {
 	mutateSandboxFS(t, childNoCommitDev, []string{
 		fmt.Sprintf("write %s /child.txt", cFile),
 	})
-	childCommit, err := env.mgr.Commit(ctx, childNoCommit.ID, sandbox.CommitOptions{Message: "child feature"})
-	if err != nil {
+	if _, err := env.mgr.Commit(ctx, childNoCommit.ID, sandbox.CommitOptions{Message: "child feature"}); err != nil {
 		t.Fatalf("Commit child: %v", err)
-	}
-	if _, err := env.volumes.WaitCommitReady(ctx, parent.VolumeID, childCommit.ID); err != nil {
-		t.Fatalf("WaitCommitReady child: %v", err)
 	}
 
 	p2File := filepath.Join(t.TempDir(), "parent2.txt")
@@ -1054,14 +693,10 @@ func TestForkDiffMergeAndFailFast(t *testing.T) {
 		t.Fatalf("expected /child.txt added in Diff, got %+v", diffs)
 	}
 
-	mergeRes, err := env.volumes.Merge(ctx, parent.VolumeID, "main", "feat-no-commit", volume.MergeOptions{
+	if _, err := env.volumes.Merge(ctx, parent.VolumeID, "main", "feat-no-commit", volume.MergeOptions{
 		Message: "merge feat-no-commit into main",
-	})
-	if err != nil {
+	}); err != nil {
 		t.Fatalf("volume.Merge: %v", err)
-	}
-	if _, err := env.volumes.WaitCommitReady(ctx, parent.VolumeID, mergeRes.Commit.ID); err != nil {
-		t.Fatalf("WaitCommitReady merge: %v", err)
 	}
 	mergedChild, err := env.volumes.ReadFile(ctx, parent.VolumeID, "main", "/child.txt")
 	if err != nil || string(mergedChild) != "child-feature-work\n" {
@@ -1109,7 +744,7 @@ func TestEgressPolicyMITMSecretInjectionAndRedactedAudit(t *testing.T) {
 		},
 	}
 
-	env := setupSandboxEnv(t, true, &egress.ManagerOptions{
+	env := setupSandboxEnv(t, &egress.ManagerOptions{
 		MasterKey: masterKey,
 		Isolator:  egress.NewLoopbackIsolator(),
 		Resolver:  resolver,
@@ -1239,7 +874,7 @@ func TestEgressPolicyMITMSecretInjectionAndRedactedAudit(t *testing.T) {
 }
 
 func TestLeaseExclusivityAndMountProtection(t *testing.T) {
-	env := setupSandboxEnv(t, true, nil)
+	env := setupSandboxEnv(t, nil)
 	ctx := context.Background()
 
 	sb1, err := env.mgr.Create(ctx, sandbox.CreateOptions{
@@ -1329,7 +964,7 @@ func TestLeaseExclusivityAndMountProtection(t *testing.T) {
 }
 
 func TestUncommittedDestroyDiscardsDeltaAndLeavesBranchClean(t *testing.T) {
-	env := setupSandboxEnv(t, true, nil)
+	env := setupSandboxEnv(t, nil)
 	ctx := context.Background()
 
 	sb1, err := env.mgr.Create(ctx, sandbox.CreateOptions{
@@ -1345,12 +980,8 @@ func TestUncommittedDestroyDiscardsDeltaAndLeavesBranchClean(t *testing.T) {
 	if _, err := env.volumes.CreateBranch(ctx, sb1.VolumeID, "feat", sb1.Branch); err != nil {
 		t.Fatalf("CreateBranch feat: %v", err)
 	}
-	featCommit, err := env.volumes.WriteFile(ctx, sb1.VolumeID, "feat", "/feat.txt", []byte("from-feat\n"), volume.WritePathOptions{Mode: 0o644, Message: "feat commit"})
-	if err != nil {
+	if _, err := env.volumes.WriteFile(ctx, sb1.VolumeID, "feat", "/feat.txt", []byte("from-feat\n"), volume.WritePathOptions{Mode: 0o644, Message: "feat commit"}); err != nil {
 		t.Fatalf("WriteFile feat: %v", err)
-	}
-	if _, err := env.volumes.WaitCommitReady(ctx, sb1.VolumeID, featCommit.ID); err != nil {
-		t.Fatalf("WaitCommitReady feat: %v", err)
 	}
 
 	dev1, err := env.mgr.BlockDevice(sb1.ID)
@@ -1365,7 +996,7 @@ func TestUncommittedDestroyDiscardsDeltaAndLeavesBranchClean(t *testing.T) {
 		fmt.Sprintf("write %s /a.txt", fileA),
 	})
 
-	buildsBefore := env.countBuildCacheTasks(t)
+	cachePutsBefore := env.cache.PutCount()
 	if err := env.mgr.Destroy(ctx, sb1.ID); err != nil {
 		t.Fatalf("Destroy sb1: %v", err)
 	}
@@ -1385,8 +1016,8 @@ func TestUncommittedDestroyDiscardsDeltaAndLeavesBranchClean(t *testing.T) {
 	if len(commitsAfterDestroy) != 1 {
 		t.Fatalf("expected no new commit on uncommitted destroy, got %d commits", len(commitsAfterDestroy))
 	}
-	if gotBuilds := env.countBuildCacheTasks(t); gotBuilds != buildsBefore {
-		t.Fatalf("expected zero translation/cache builds on uncommitted destroy: before=%d after=%d", buildsBefore, gotBuilds)
+	if gotPuts := env.cache.PutCount(); gotPuts != cachePutsBefore {
+		t.Fatalf("expected zero cache builds on uncommitted destroy: before=%d after=%d", cachePutsBefore, gotPuts)
 	}
 
 	br, err := env.volumes.GetBranch(ctx, sb1.VolumeID, sb1.Branch)
@@ -1423,14 +1054,10 @@ func TestUncommittedDestroyDiscardsDeltaAndLeavesBranchClean(t *testing.T) {
 	}
 	env.assertNoVolumeDeltaEntries(t, sb1.VolumeID)
 
-	mergeRes, err := env.volumes.Merge(ctx, sb1.VolumeID, sb1.Branch, "feat", volume.MergeOptions{
+	if _, err := env.volumes.Merge(ctx, sb1.VolumeID, sb1.Branch, "feat", volume.MergeOptions{
 		Message: "merge after clean destroy",
-	})
-	if err != nil {
+	}); err != nil {
 		t.Fatalf("volumes.Merge after uncommitted destroy: %v", err)
-	}
-	if _, err := env.volumes.WaitCommitReady(ctx, sb1.VolumeID, mergeRes.Commit.ID); err != nil {
-		t.Fatalf("WaitCommitReady merge: %v", err)
 	}
 	gotFeat, err := env.volumes.ReadFile(ctx, sb1.VolumeID, sb1.Branch, "/feat.txt")
 	if err != nil || string(gotFeat) != "from-feat\n" {
@@ -1442,7 +1069,7 @@ func TestUncommittedDestroyDiscardsDeltaAndLeavesBranchClean(t *testing.T) {
 }
 
 func TestCommitThenUncommittedDestroyKeepsCommittedOnly(t *testing.T) {
-	env := setupSandboxEnv(t, true, nil)
+	env := setupSandboxEnv(t, nil)
 	ctx := context.Background()
 
 	sb1, err := env.mgr.Create(ctx, sandbox.CreateOptions{
@@ -1474,9 +1101,6 @@ func TestCommitThenUncommittedDestroyKeepsCommittedOnly(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatalf("Commit C1: %v", err)
-	}
-	if _, err := env.volumes.WaitCommitReady(ctx, sb1.VolumeID, c1.ID); err != nil {
-		t.Fatalf("WaitCommitReady C1: %v", err)
 	}
 
 	fileC := filepath.Join(payloadDir, "c.txt")
@@ -1546,9 +1170,6 @@ func TestCommitThenUncommittedDestroyKeepsCommittedOnly(t *testing.T) {
 	if len(c2.ParentIDs) != 1 || c2.ParentIDs[0] != c1.ID {
 		t.Fatalf("expected C2 parent=%s, got %v", c1.ID, c2.ParentIDs)
 	}
-	if _, err := env.volumes.WaitCommitReady(ctx, sb1.VolumeID, c2.ID); err != nil {
-		t.Fatalf("WaitCommitReady C2: %v", err)
-	}
 
 	if got, err := env.volumes.ReadFile(ctx, sb1.VolumeID, string(c2.ID), "/c1.txt"); err != nil || string(got) != "from-commit-c1\n" {
 		t.Fatalf("C2 /c1.txt mismatch: got=%q err=%v", string(got), err)
@@ -1567,10 +1188,10 @@ func TestCommitThenUncommittedDestroyKeepsCommittedOnly(t *testing.T) {
 }
 
 func TestROSandboxReadsCommittedHeadAndCannotMutate(t *testing.T) {
-	env := setupSandboxEnv(t, true, nil)
+	env := setupSandboxEnv(t, nil)
 	ctx := context.Background()
 
-	vol, initCommit, err := env.volumes.CreateVolume(ctx, volume.CreateVolumeOptions{
+	vol, _, err := env.volumes.CreateVolume(ctx, volume.CreateVolumeOptions{
 		Name: "ro-head-vol",
 		Kind: volume.VolumeKindRootfs,
 		Rootfs: &volume.RootfsSource{
@@ -1582,9 +1203,6 @@ func TestROSandboxReadsCommittedHeadAndCannotMutate(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateVolume: %v", err)
 	}
-	if _, err := env.volumes.WaitCommitReady(ctx, vol.ID, initCommit.ID); err != nil {
-		t.Fatalf("WaitCommitReady init: %v", err)
-	}
 
 	headCommit, err := env.volumes.WriteFile(ctx, vol.ID, vol.DefaultBranch, "/head.txt", []byte("committed-head\n"), volume.WritePathOptions{
 		Mode:    0o644,
@@ -1592,9 +1210,6 @@ func TestROSandboxReadsCommittedHeadAndCannotMutate(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatalf("WriteFile head.txt: %v", err)
-	}
-	if _, err := env.volumes.WaitCommitReady(ctx, vol.ID, headCommit.ID); err != nil {
-		t.Fatalf("WaitCommitReady head: %v", err)
 	}
 
 	volDeltaDir := filepath.Join(env.blockDataDir, "branch-deltas", string(vol.ID))
@@ -1658,10 +1273,10 @@ func TestROSandboxReadsCommittedHeadAndCannotMutate(t *testing.T) {
 }
 
 func TestWriteFileAutoCommitVisibleToNextRWSandbox(t *testing.T) {
-	env := setupSandboxEnv(t, true, nil)
+	env := setupSandboxEnv(t, nil)
 	ctx := context.Background()
 
-	vol, initCommit, err := env.volumes.CreateVolume(ctx, volume.CreateVolumeOptions{
+	vol, _, err := env.volumes.CreateVolume(ctx, volume.CreateVolumeOptions{
 		Name: "writefile-autocommit-rw-vol",
 		Kind: volume.VolumeKindRootfs,
 		Rootfs: &volume.RootfsSource{
@@ -1673,19 +1288,12 @@ func TestWriteFileAutoCommitVisibleToNextRWSandbox(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateVolume: %v", err)
 	}
-	if _, err := env.volumes.WaitCommitReady(ctx, vol.ID, initCommit.ID); err != nil {
-		t.Fatalf("WaitCommitReady init: %v", err)
-	}
 
-	baseCommit, err := env.volumes.WriteFile(ctx, vol.ID, vol.DefaultBranch, "/base.txt", []byte("committed-base\n"), volume.WritePathOptions{
+	if _, err := env.volumes.WriteFile(ctx, vol.ID, vol.DefaultBranch, "/base.txt", []byte("committed-base\n"), volume.WritePathOptions{
 		Mode:    0o644,
 		Message: "commit base",
-	})
-	if err != nil {
+	}); err != nil {
 		t.Fatalf("WriteFile base.txt: %v", err)
-	}
-	if _, err := env.volumes.WaitCommitReady(ctx, vol.ID, baseCommit.ID); err != nil {
-		t.Fatalf("WaitCommitReady base: %v", err)
 	}
 
 	c2, err := env.volumes.WriteFile(ctx, vol.ID, vol.DefaultBranch, "/written.txt", []byte("commit-me\n"), volume.WritePathOptions{
@@ -1694,9 +1302,6 @@ func TestWriteFileAutoCommitVisibleToNextRWSandbox(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatalf("WriteFile written.txt: %v", err)
-	}
-	if _, err := env.volumes.WaitCommitReady(ctx, vol.ID, c2.ID); err != nil {
-		t.Fatalf("WaitCommitReady c2: %v", err)
 	}
 
 	sbAfterCommit, err := env.mgr.Create(ctx, sandbox.CreateOptions{
@@ -1734,7 +1339,7 @@ func TestWriteFileAutoCommitVisibleToNextRWSandbox(t *testing.T) {
 func TestSandboxBootstrapEnvHardeningAndDialIngress(t *testing.T) {
 	ctx := context.Background()
 	masterKey := bytes.Repeat([]byte{0x33}, 32)
-	env := setupSandboxEnv(t, true, &egress.ManagerOptions{
+	env := setupSandboxEnv(t, &egress.ManagerOptions{
 		MasterKey: masterKey,
 		Isolator:  egress.NewLoopbackIsolator(),
 	})
@@ -1880,7 +1485,7 @@ func TestSandboxBootstrapEnvHardeningAndDialIngress(t *testing.T) {
 
 func TestIngressManagerProxyLifecycleAndFork(t *testing.T) {
 	ctx := context.Background()
-	env := setupSandboxEnv(t, true, nil)
+	env := setupSandboxEnv(t, nil)
 
 	guestSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Has-Token", strconv.FormatBool(r.Header.Get(ingress.HeaderIngressToken) != ""))

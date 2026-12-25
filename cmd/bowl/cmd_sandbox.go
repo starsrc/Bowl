@@ -291,7 +291,6 @@ func (a *app) newSandboxExecCmd() *cobra.Command {
 func (a *app) newSandboxCommitCmd() *cobra.Command {
 	var message string
 	var author string
-	var wait bool
 
 	cmd := &cobra.Command{
 		Use:   "commit <id>",
@@ -301,7 +300,7 @@ func (a *app) newSandboxCommitCmd() *cobra.Command {
 			ci, err := c.CommitSandbox(cmd.Context(), args[0], api.SandboxCommitRequest{
 				Message: message,
 				Author:  author,
-			}, wait)
+			})
 			if err != nil {
 				return err
 			}
@@ -310,7 +309,6 @@ func (a *app) newSandboxCommitCmd() *cobra.Command {
 	}
 	cmd.Flags().StringVarP(&message, "message", "m", "", "Commit message")
 	cmd.Flags().StringVar(&author, "author", "", "Commit author")
-	cmd.Flags().BoolVar(&wait, "wait", false, "Wait until commit cache is ready")
 	return cmd
 }
 

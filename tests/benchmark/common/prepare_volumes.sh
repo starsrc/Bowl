@@ -75,7 +75,7 @@ populate_rootfs_volume() {
 
   bowl_cmd volume fs write "${vol_id}" /usr/local/bin/bowl-agent --branch main --file "${BOWL_AGENT_BIN}" --mode 0755 >/dev/null
   bowl_cmd volume fs write "${vol_id}" /usr/local/bin/bowl-init --branch main --file "${SCRIPT_DIR}/bowl-init.sh" --mode 0755 >/dev/null
-  bowl_cmd volume fs write "${vol_id}" /opt/bench-guest-bundle.tar.gz --branch main --file "${GUEST_BUNDLE_TAR}" --mode 0644 -m "stage bowl-agent, init, and tool bundle" --wait >/dev/null
+  bowl_cmd volume fs write "${vol_id}" /opt/bench-guest-bundle.tar.gz --branch main --file "${GUEST_BUNDLE_TAR}" --mode 0644 -m "stage bowl-agent, init, and tool bundle" >/dev/null
 
   bowl_cmd sandbox rm "${sb_id}" >/dev/null 2>&1 || true
   bowl_cmd sandbox create \
@@ -119,7 +119,7 @@ populate_rootfs_volume() {
     python3 -c "import hashlib, pathlib, random"
   '
 
-  bowl_cmd sandbox commit "${sb_id}" -m "install benchmark tools in rootfs" --wait >/dev/null
+  bowl_cmd sandbox commit "${sb_id}" -m "install benchmark tools in rootfs" >/dev/null
   bowl_cmd sandbox rm "${sb_id}" >/dev/null
 }
 
@@ -187,7 +187,7 @@ PY
     sync
   '
 
-  bowl_cmd sandbox commit "${sb_id}" -m "seed deterministic workspace (10k py + 64MiB big.bin)" --wait >/dev/null
+  bowl_cmd sandbox commit "${sb_id}" -m "seed deterministic workspace (10k py + 64MiB big.bin)" >/dev/null
   bowl_cmd sandbox rm "${sb_id}" >/dev/null
 }
 
@@ -253,8 +253,7 @@ main() {
     --image "${BASE_IMAGE}" \
     --platform "${oci_platform}" \
     --pull-policy never \
-    --max-bytes "${BOWL_VOLUME_MAX_BYTES}" \
-    --wait)"
+    --max-bytes "${BOWL_VOLUME_MAX_BYTES}")"
   export BENCH_BASE_VOL_ID
   log_info "BENCH_BASE_VOL_ID=${BENCH_BASE_VOL_ID}"
 
@@ -268,8 +267,7 @@ main() {
     --image "${BASE_IMAGE}" \
     --platform "${oci_platform}" \
     --pull-policy never \
-    --max-bytes "${BOWL_VOLUME_MAX_BYTES}" \
-    --wait)"
+    --max-bytes "${BOWL_VOLUME_MAX_BYTES}")"
   export BENCH_REPO_VOL_ID
   log_info "BENCH_REPO_VOL_ID=${BENCH_REPO_VOL_ID}"
 

@@ -40,7 +40,6 @@ func TestParseConfigEnvAndFlagPrecedence(t *testing.T) {
 		"BOWL_INGRESS_ADDR":           "127.0.0.1:8443",
 		"BOWL_SANDBOX_DOMAIN":         "sandbox.example.com",
 		"BOWL_INGRESS_ALLOW_INSECURE": "true",
-		"BOWL_TASK_CONCURRENCY":       "8",
 		"BOWL_FIRECRACKER_BIN":        "/usr/bin/firecracker",
 		"BOWL_JAILER_BIN":             "/usr/bin/jailer",
 		"BOWL_KERNEL_IMAGE":           "/boot/vmlinux",
@@ -69,7 +68,6 @@ func TestParseConfigEnvAndFlagPrecedence(t *testing.T) {
 		cfg.Ingress.Addr != "127.0.0.1:8443" ||
 		cfg.Ingress.SandboxDomain != "sandbox.example.com" ||
 		!cfg.Ingress.AllowInsecure ||
-		cfg.Task.Concurrency != 8 ||
 		cfg.Firecracker.Bin != "/usr/bin/firecracker" ||
 		cfg.Firecracker.JailerBin != "/usr/bin/jailer" ||
 		cfg.Firecracker.KernelImage != "/boot/vmlinux" ||
@@ -86,12 +84,11 @@ func TestParseConfigEnvAndFlagPrecedence(t *testing.T) {
 	cfgOverride, err := parseConfig([]string{
 		"--database-url", "postgres://flag/db",
 		"--unix-socket", "",
-		"--task-concurrency", "2",
 	}, lookup)
 	if err != nil {
 		t.Fatalf("parseConfig override: %v", err)
 	}
-	if cfgOverride.Database.URL != "postgres://flag/db" || cfgOverride.UnixSocket != "" || cfgOverride.Task.Concurrency != 2 {
+	if cfgOverride.Database.URL != "postgres://flag/db" || cfgOverride.UnixSocket != "" {
 		t.Fatalf("unexpected override config: %+v", cfgOverride)
 	}
 	if err := validateConfig(cfgOverride); err != nil {
@@ -106,7 +103,7 @@ func TestParseConfigDefaultsAndValidationErrors(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parseConfig defaults: %v", err)
 	}
-	if cfg.DataDir != "./data" || cfg.UnixSocket != client.DefaultSocketPath || cfg.Driver != "auto" || cfg.Task.Concurrency != 4 {
+	if cfg.DataDir != "./data" || cfg.UnixSocket != client.DefaultSocketPath || cfg.Driver != "auto" {
 		t.Fatalf("unexpected defaults: %+v", cfg)
 	}
 	if err := validateConfig(cfg); err == nil {
@@ -122,8 +119,6 @@ func TestParseConfigDefaultsAndValidationErrors(t *testing.T) {
 		{"--objectstore-max-object-size", "1024"},
 		{"--layer-pack-threshold", "-1"},
 		{"--server-shutdown-timeout", "-1s"},
-		{"--task-concurrency", "0"},
-		{"--task-base-backoff", "10s", "--task-max-backoff", "5s"},
 		{"--firecracker-cgroup-version", "3"},
 		{"--vhostblk-max-queue-size", "300"},
 		{"--vhostblk-iops-per-sec", "-1"},
@@ -182,14 +177,6 @@ volume:
   block_data_dir: "/dir1/blocks"
   max_cached_images: 32
   default_max_bytes: 1073741824
-task:
-  concurrency: 6
-  worker_id: "yaml-worker"
-  poll_interval: "2s"
-  lease_ttl: "40s"
-  reclaim_interval: "15s"
-  base_backoff: "2s"
-  max_backoff: "30s"
 sandbox:
   work_dir: "/dir1/sandboxes"
   lease_ttl: "90s"
@@ -249,13 +236,6 @@ ingress:
 		cfg1.EffectiveVolumeBlockDataDir() != "/dir1/blocks" ||
 		cfg1.Volume.MaxCachedImages != 32 ||
 		cfg1.Volume.DefaultMaxBytes != 1073741824 ||
-		cfg1.Task.Concurrency != 6 ||
-		cfg1.Task.WorkerID != "yaml-worker" ||
-		cfg1.Task.PollInterval != 2*time.Second ||
-		cfg1.Task.LeaseTTL != 40*time.Second ||
-		cfg1.Task.ReclaimInterval != 15*time.Second ||
-		cfg1.Task.BaseBackoff != 2*time.Second ||
-		cfg1.Task.MaxBackoff != 30*time.Second ||
 		cfg1.EffectiveSandboxWorkDir() != "/dir1/sandboxes" ||
 		cfg1.Sandbox.LeaseTTL != 90*time.Second ||
 		cfg1.Sandbox.IngressRateBytesPerSec != 10485760 ||
@@ -291,13 +271,12 @@ ingress:
 	}
 
 	env := map[string]string{
-		"BOWL_UNIX_SOCKET":           "",
-		"BOWL_TASK_CONCURRENCY":      "9",
-		"BOWL_SERVER_IDLE_TIMEOUT":   "75s",
-		"BOWL_OCI_INSECURE":          "false",
-		"BOWL_VHOSTBLK_NUM_QUEUES":   "2",
-		"BOWL_EGRESS_DIAL_TIMEOUT":   "11s",
-		"BOWL_SANDBOX_LEASE_TTL":     "50s",
+		"BOWL_UNIX_SOCKET":         "",
+		"BOWL_SERVER_IDLE_TIMEOUT": "75s",
+		"BOWL_OCI_INSECURE":        "false",
+		"BOWL_VHOSTBLK_NUM_QUEUES": "2",
+		"BOWL_EGRESS_DIAL_TIMEOUT": "11s",
+		"BOWL_SANDBOX_LEASE_TTL":   "50s",
 	}
 	lookup := func(k string) (string, bool) {
 		v, ok := env[k]
@@ -311,8 +290,7 @@ ingress:
 	if cfgEnv.UnixSocket != "" {
 		t.Fatalf("expected BOWL_UNIX_SOCKET=\"\" to clear YAML unix_socket, got %q", cfgEnv.UnixSocket)
 	}
-	if cfgEnv.Task.Concurrency != 9 ||
-		cfgEnv.Server.IdleTimeout != 75*time.Second ||
+	if cfgEnv.Server.IdleTimeout != 75*time.Second ||
 		cfgEnv.OCI.Insecure ||
 		cfgEnv.Vhostblk.NumQueues != 2 ||
 		cfgEnv.Egress.DialTimeout != 11*time.Second ||
@@ -323,7 +301,6 @@ ingress:
 
 	cfgFlag, err := parseConfigWithSearchPaths([]string{
 		"--unix-socket", "",
-		"--task-concurrency", "3",
 		"--server-idle-timeout", "33s",
 		"--oci-insecure=true",
 		"--vhostblk-num-queues", "8",
@@ -339,7 +316,6 @@ ingress:
 		t.Fatalf("parseConfigWithSearchPaths flag>env>yaml: %v", err)
 	}
 	if cfgFlag.UnixSocket != "" ||
-		cfgFlag.Task.Concurrency != 3 ||
 		cfgFlag.Server.IdleTimeout != 33*time.Second ||
 		!cfgFlag.OCI.Insecure ||
 		cfgFlag.Vhostblk.NumQueues != 8 ||
@@ -747,7 +723,6 @@ func TestAdminServerTCPEndpointsAndIsolation(t *testing.T) {
 	t.Cleanup(fr.Stop)
 
 	reg := buildObsRegistry(metricsSources{
-		logger:       logger,
 		service:      svc,
 		objStore:     objStore,
 		blockServer:  vhostblk.NewDriver(vhostblk.WithLogger(logger)),

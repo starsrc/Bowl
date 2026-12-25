@@ -655,7 +655,7 @@ func (m *Manager) Create(ctx context.Context, opts CreateOptions) (res Sandbox, 
 		if err != nil {
 			return Sandbox{}, err
 		}
-		vol, initCommit, err := m.volumes.CreateVolume(ctx, volume.CreateVolumeOptions{
+		vol, _, err := m.volumes.CreateVolume(ctx, volume.CreateVolumeOptions{
 			Name:          opts.NewVolume.VolumeName,
 			Kind:          volume.VolumeKindRootfs,
 			Rootfs:        &src,
@@ -670,11 +670,6 @@ func (m *Manager) Create(ctx context.Context, opts CreateOptions) (res Sandbox, 
 		createdVolID = vol.ID
 		volID = vol.ID
 		branch = vol.DefaultBranch
-
-		if _, err := m.volumes.WaitCommitReady(ctx, vol.ID, initCommit.ID); err != nil {
-			m.rollbackNewVolume(createdVolID)
-			return Sandbox{}, err
-		}
 	}
 
 	m.mu.Lock()
@@ -1664,29 +1659,13 @@ func (m *Manager) Fork(ctx context.Context, id SandboxID, opts ForkOptions) (res
 		if err != nil {
 			return Sandbox{}, err
 		}
-		readyCommit, err := m.volumes.WaitCommitReady(ctx, inst.volumeID, commit.ID)
-		if err != nil {
-			return Sandbox{}, err
-		}
-		fromRef = string(readyCommit.ID)
+		fromRef = string(commit.ID)
 	} else {
 		headCommit, err := m.volumes.ResolveRef(ctx, inst.volumeID, inst.branch)
 		if err != nil {
 			return Sandbox{}, err
 		}
-		switch headCommit.Status {
-		case volume.CommitStatusProcessing:
-			return Sandbox{}, fmt.Errorf("%w: commit %s is processing", volume.ErrCommitNotReady, headCommit.ID)
-		case volume.CommitStatusFailed:
-			if headCommit.StatusError != "" {
-				return Sandbox{}, fmt.Errorf("%w: %s", volume.ErrCommitFailed, headCommit.StatusError)
-			}
-			return Sandbox{}, volume.ErrCommitFailed
-		case volume.CommitStatusSuccess:
-			fromRef = string(headCommit.ID)
-		default:
-			return Sandbox{}, fmt.Errorf("%w: unexpected commit status %q", volume.ErrCommitNotReady, headCommit.Status)
-		}
+		fromRef = string(headCommit.ID)
 	}
 
 	if _, err := m.volumes.CreateBranch(ctx, inst.volumeID, opts.NewBranch, fromRef); err != nil {

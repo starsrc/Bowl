@@ -154,8 +154,6 @@ class BowlClient:
         name: str,
         image_ref: str,
         max_bytes: int,
-        *,
-        wait: bool = True,
     ) -> tuple[dict[str, Any], float]:
         args = [
             "volume",
@@ -171,8 +169,6 @@ class BowlClient:
         ]
         if max_bytes > 0:
             args += ["--max-bytes", str(max_bytes)]
-        if wait:
-            args.append("--wait")
         data, ms, _, _ = self.call(args)
         return data, ms
 
@@ -189,10 +185,6 @@ class BowlClient:
     def branch_rm(self, vol_id: str, branch: str, *, check: bool = False) -> float:
         _, ms, _, _ = self.call(["volume", "branch", "rm", vol_id, branch], check=check)
         return ms
-
-    def wait_commit(self, vol_id: str, commit_id: str) -> tuple[dict[str, Any], float]:
-        data, ms, _, _ = self.call(["volume", "wait", vol_id, commit_id])
-        return data, ms
 
     def sandbox_create(
         self,
@@ -240,12 +232,8 @@ class BowlClient:
         self,
         sb_id: str,
         message: str,
-        *,
-        wait: bool = True,
     ) -> tuple[dict[str, Any], float]:
         args = ["sandbox", "commit", sb_id, "-m", message]
-        if wait:
-            args.append("--wait")
         data, ms, _, _ = self.call(args)
         return data, ms
 
@@ -283,15 +271,6 @@ class BowlClient:
     def sandbox_rm(self, sb_id: str, *, check: bool = False) -> float:
         _, ms, _, _ = self.call(["sandbox", "rm", sb_id], check=check)
         return ms
-
-    def wait_reclaim_idle(self, timeout_s: float = 60.0) -> None:
-        deadline = time.monotonic() + timeout_s
-        while time.monotonic() < deadline:
-            pending, _, _, _ = self.call(["task", "ls", "--status", "pending", "--limit", "100"])
-            processing, _, _, _ = self.call(["task", "ls", "--status", "processing", "--limit", "100"])
-            if not pending and not processing:
-                return
-            time.sleep(0.2)
 
 
 class ResourceGuard:
@@ -422,7 +401,7 @@ def run_l1(client: BowlClient, cfg: Config) -> dict[str, Any]:
             vc_samples = max(3, min(5, cfg.samples))
             for i in range(vc_samples):
                 resp, ms = client.volume_create_rootfs(
-                    f"{cfg.run_tag}-vc-{i}", image_ref, max_bytes, wait=True
+                    f"{cfg.run_tag}-vc-{i}", image_ref, max_bytes
                 )
                 vid = resp["volume"]["id"]
                 guard.add_volume(vid)
@@ -455,7 +434,7 @@ def run_l1(client: BowlClient, cfg: Config) -> dict[str, Any]:
             )
             guard.add_sandbox(sb_prep["id"])
             client.sandbox_exec(sb_prep["id"], f"echo {shlex.quote(cold_br)} > /tmp_marker_cold")
-            client.sandbox_commit(sb_prep["id"], "cold marker", wait=True)
+            client.sandbox_commit(sb_prep["id"], "cold marker")
             client.sandbox_rm(sb_prep["id"], check=True)
             guard.remove_sandbox(sb_prep["id"])
 
@@ -521,18 +500,13 @@ def run_l2(client: BowlClient, cfg: Config) -> dict[str, Any]:
             guard.add_sandbox(sb["id"])
 
             exec_ms_list: list[float] = []
-            sync_ms_list: list[float] = []
-            wait_ms_list: list[float] = []
-            total_ready_ms_list: list[float] = []
+            commit_ms_list: list[float] = []
 
             for i in range(count):
                 _, ex_ms = client.sandbox_exec(sb["id"], cmd_fn(f"{diff_kind}-{i}"))
                 exec_ms_list.append(ex_ms)
-                ci, c_sync_ms = client.sandbox_commit(sb["id"], f"l2 {diff_kind} {i}", wait=False)
-                _, c_wait_ms = client.wait_commit(cfg.repo_vol_id, ci["id"])
-                sync_ms_list.append(c_sync_ms)
-                wait_ms_list.append(c_wait_ms)
-                total_ready_ms_list.append(c_sync_ms + c_wait_ms)
+                _, c_ms = client.sandbox_commit(sb["id"], f"l2 {diff_kind} {i}")
+                commit_ms_list.append(c_ms)
 
             client.sandbox_rm(sb["id"], check=True)
             guard.remove_sandbox(sb["id"])
@@ -541,9 +515,7 @@ def run_l2(client: BowlClient, cfg: Config) -> dict[str, Any]:
 
             out[diff_kind] = {
                 "exec": summarize(exec_ms_list),
-                "commit_sync_api": summarize(sync_ms_list),
-                "commit_cache_wait": summarize(wait_ms_list),
-                "commit_end_to_end": summarize(total_ready_ms_list),
+                "commit": summarize(commit_ms_list),
             }
     finally:
         guard.cleanup_all()
@@ -568,7 +540,7 @@ def run_l3(client: BowlClient, cfg: Config) -> dict[str, Any]:
         l3a_commit: list[float] = []
         for i in range(1, cfg.cycles + 1):
             _, ex_ms = client.sandbox_exec(sb["id"], small_diff_cmd(f"l3a-{i}"))
-            _, cm_ms = client.sandbox_commit(sb["id"], f"l3a cycle {i}", wait=True)
+            _, cm_ms = client.sandbox_commit(sb["id"], f"l3a cycle {i}")
             l3a_exec.append(ex_ms)
             l3a_commit.append(cm_ms)
 
@@ -663,7 +635,7 @@ def run_l4(client: BowlClient, cfg: Config) -> dict[str, Any]:
             while cur_depth < target_d:
                 cur_depth += 1
                 client.sandbox_exec(sb["id"], small_diff_cmd(f"d-{cur_depth}"))
-                client.sandbox_commit(sb["id"], f"depth {cur_depth}", wait=True)
+                client.sandbox_commit(sb["id"], f"depth {cur_depth}")
             client.sandbox_rm(sb["id"], check=True)
             guard.remove_sandbox(sb["id"])
 
@@ -679,7 +651,7 @@ def run_l4(client: BowlClient, cfg: Config) -> dict[str, Any]:
                 guard.add_sandbox(psb["id"])
                 boot_list.append(b_ms)
                 client.sandbox_exec(psb["id"], small_diff_cmd(f"d{target_d}-probe-{j}"))
-                _, c_ms = client.sandbox_commit(psb["id"], f"probe d={target_d}", wait=True)
+                _, c_ms = client.sandbox_commit(psb["id"], f"probe d={target_d}")
                 commit_list.append(c_ms)
                 client.sandbox_rm(psb["id"], check=True)
                 guard.remove_sandbox(psb["id"])
@@ -724,7 +696,7 @@ def run_l4(client: BowlClient, cfg: Config) -> dict[str, Any]:
                 guard.add_sandbox(psb["id"])
                 boot_list.append(b_ms)
                 client.sandbox_exec(psb["id"], small_diff_cmd(f"b{target_b}-probe-{j}"))
-                _, c_ms = client.sandbox_commit(psb["id"], f"probe b={target_b}", wait=True)
+                _, c_ms = client.sandbox_commit(psb["id"], f"probe b={target_b}")
                 commit_list.append(c_ms)
                 client.sandbox_rm(psb["id"], check=True)
                 guard.remove_sandbox(psb["id"])
@@ -849,7 +821,7 @@ def run_l6(client: BowlClient, cfg: Config) -> dict[str, Any]:
             def worker(idx: int) -> None:
                 barrier.wait()
                 try:
-                    _, ms = client.sandbox_commit(sbs[idx], f"l6 k={k} idx={idx}", wait=True)
+                    _, ms = client.sandbox_commit(sbs[idx], f"l6 k={k} idx={idx}")
                     latencies[idx] = ms
                 except Exception as exc:
                     errors.append(str(exc))
@@ -918,7 +890,7 @@ def render_markdown(data: dict[str, Any]) -> str:
     vc = l1.get("volume_create_rootfs")
     if vc:
         lines.append(
-            f"- `volume create --kind rootfs --pull-policy never --wait` (`{vc['image_ref']}`): "
+            f"- `volume create --kind rootfs --pull-policy never` (`{vc['image_ref']}`): "
             f"P50 `{fmt(vc['p50_ms'])}` ms, P95 `{fmt(vc['p95_ms'])}` ms, Mean `{fmt(vc['mean_ms'])}` ms"
         )
         lines.append("")
@@ -939,14 +911,14 @@ def render_markdown(data: dict[str, Any]) -> str:
     lines += [
         "### L2. Hot Commit Latency by Dirty Diff Size (ms)",
         "",
-        "| Workload | Exec P50 / P95 | Commit API Sync P50 / P95 | Cache Ready Wait P50 / P95 | End-to-End (`--wait`) P50 / P95 / Mean |",
-        "| :--- | ---: | ---: | ---: | ---: |",
+        "| Workload | Exec P50 / P95 | Commit P50 / P95 / Mean |",
+        "| :--- | ---: | ---: |",
     ]
     for wk, st in l2.items():
-        ex, cs, cw, ce = st["exec"], st["commit_sync_api"], st["commit_cache_wait"], st["commit_end_to_end"]
+        ex, cm = st["exec"], st["commit"]
         lines.append(
-            f"| `{wk}` | {fmt(ex['p50_ms'])} / {fmt(ex['p95_ms'])} | {fmt(cs['p50_ms'])} / {fmt(cs['p95_ms'])} | "
-            f"{fmt(cw['p50_ms'])} / {fmt(cw['p95_ms'])} | {fmt(ce['p50_ms'])} / {fmt(ce['p95_ms'])} / {fmt(ce['mean_ms'])} |"
+            f"| `{wk}` | {fmt(ex['p50_ms'])} / {fmt(ex['p95_ms'])} | "
+            f"{fmt(cm['p50_ms'])} / {fmt(cm['p95_ms'])} / {fmt(cm['mean_ms'])} |"
         )
     lines.append("")
 
@@ -958,7 +930,7 @@ def render_markdown(data: dict[str, Any]) -> str:
         "",
         "| Mode | Primary Op | P50 | P95 | Mean | Cycle 2 | Final Cycle |",
         "| :--- | :--- | ---: | ---: | ---: | ---: | ---: |",
-        f"| `L3a` Kept-Open | `sandbox commit --wait` | {fmt(l3a['commit_ready']['p50_ms'])} | {fmt(l3a['commit_ready']['p95_ms'])} | {fmt(l3a['commit_ready']['mean_ms'])} | {fmt(l3a['cycle_2_commit_ms'])} | {fmt(l3a['cycle_last_commit_ms'])} |",
+        f"| `L3a` Kept-Open | `sandbox commit` | {fmt(l3a['commit_ready']['p50_ms'])} | {fmt(l3a['commit_ready']['p95_ms'])} | {fmt(l3a['commit_ready']['mean_ms'])} | {fmt(l3a['cycle_2_commit_ms'])} | {fmt(l3a['cycle_last_commit_ms'])} |",
         f"| `L3b` Serial Fork Chain | `sandbox fork --commit` | {fmt(l3b['fork_with_commit']['p50_ms'])} | {fmt(l3b['fork_with_commit']['p95_ms'])} | {fmt(l3b['fork_with_commit']['mean_ms'])} | {fmt(l3b['cycle_2_fork_ms'])} | {fmt(l3b['cycle_last_fork_ms'])} |",
         "",
     ]
@@ -967,7 +939,7 @@ def render_markdown(data: dict[str, Any]) -> str:
     lines += [
         "### L4. Scaling with History Depth & Branch Count (ms)",
         "",
-        "| Axis | Scale | Branch Create P50 | Sandbox Boot P50 / P95 | Hot Commit (`--wait`) P50 / P95 |",
+        "| Axis | Scale | Branch Create P50 | Sandbox Boot P50 / P95 | Hot Commit P50 / P95 |",
         "| :--- | :--- | ---: | ---: | ---: |",
     ]
     for k, st in l4["history_depth"].items():
@@ -1097,7 +1069,6 @@ def main(argv: list[str] | None = None) -> int:
         "L5": run_l5(client, cfg),
         "L6": run_l6(client, cfg),
     }
-    client.wait_reclaim_idle(timeout_s=60.0)
     results["wall_time_s"] = round(time.perf_counter() - t_start, 2)
 
     cfg.results_dir.mkdir(parents=True, exist_ok=True)

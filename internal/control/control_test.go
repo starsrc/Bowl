@@ -3,7 +3,6 @@ package control
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -19,10 +18,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/starsrc/bowl/internal/control/api"
 	"github.com/starsrc/bowl/internal/control/client"
-	"github.com/starsrc/bowl/internal/control/task"
 	"github.com/starsrc/bowl/internal/layer"
 	"github.com/starsrc/bowl/internal/objectstore"
 	"github.com/starsrc/bowl/internal/objectstore/pgtest"
@@ -226,7 +223,6 @@ type mockVolumeStore struct {
 	mounts    map[volume.VolumeID][]volume.Mount
 	files     map[string][]byte
 	fileModes map[string]uint32
-	waitCalls int
 	lastWrite struct {
 		branch  string
 		path    string
@@ -305,16 +301,14 @@ func (m *mockVolumeStore) CreateVolume(_ context.Context, opts volume.CreateVolu
 	}
 	cid := volume.CommitID(m.nextID("commit"))
 	commit := volume.Commit{
-		ID:          cid,
-		VolumeID:    id,
-		LayerID:     baseLayer,
-		ParentIDs:   []volume.CommitID{},
-		Message:     opts.Message,
-		Author:      opts.Author,
-		Usage:       usage,
-		Status:      volume.CommitStatusProcessing,
-		CacheTaskID: m.nextID("task"),
-		CreatedAt:   now,
+		ID:        cid,
+		VolumeID:  id,
+		LayerID:   baseLayer,
+		ParentIDs: []volume.CommitID{},
+		Message:   opts.Message,
+		Author:    opts.Author,
+		Usage:     usage,
+		CreatedAt: now,
 	}
 	m.volumes[id] = vol
 	m.commits[id] = map[volume.CommitID]volume.Commit{cid: commit}
@@ -471,46 +465,6 @@ func (m *mockVolumeStore) GetCommit(_ context.Context, volID volume.VolumeID, co
 	return c, nil
 }
 
-func (m *mockVolumeStore) WaitCommitReady(_ context.Context, volID volume.VolumeID, commitID volume.CommitID) (volume.Commit, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.waitCalls++
-	c, ok := m.commits[volID][commitID]
-	if !ok {
-		return volume.Commit{}, volume.ErrNotFound
-	}
-	c.Status = volume.CommitStatusSuccess
-	m.commits[volID][commitID] = c
-	return c, nil
-}
-
-func (m *mockVolumeStore) ResetCommitForRetry(
-	ctx context.Context,
-	volID volume.VolumeID,
-	commitID volume.CommitID,
-	_ bool,
-	beforeCommit func(ctx context.Context, tx pgx.Tx, c volume.Commit) error,
-) (volume.Commit, error) {
-	m.mu.Lock()
-	c, ok := m.commits[volID][commitID]
-	if !ok {
-		m.mu.Unlock()
-		return volume.Commit{}, volume.ErrNotFound
-	}
-	c.Status = volume.CommitStatusProcessing
-	c.StatusError = ""
-	m.mu.Unlock()
-	if beforeCommit != nil {
-		if err := beforeCommit(ctx, nil, c); err != nil {
-			return volume.Commit{}, err
-		}
-	}
-	m.mu.Lock()
-	m.commits[volID][commitID] = c
-	m.mu.Unlock()
-	return c, nil
-}
-
 func (m *mockVolumeStore) Log(_ context.Context, volID volume.VolumeID, _ string, opts volume.LogOptions) ([]volume.Commit, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -643,8 +597,6 @@ func (m *mockVolumeStore) doMerge(volID volume.VolumeID, targetBranch, subpath s
 		MergedSubpath: subpath,
 		Message:       opts.Message,
 		Author:        opts.Author,
-		Status:        volume.CommitStatusProcessing,
-		CacheTaskID:   m.nextID("task"),
 		CreatedAt:     now,
 	}
 	m.commits[volID][cid] = c
@@ -726,15 +678,13 @@ func (m *mockVolumeStore) WriteFile(_ context.Context, volID volume.VolumeID, br
 	now := time.Now().UTC()
 	cid := volume.CommitID(m.nextID("commit"))
 	c := volume.Commit{
-		ID:          cid,
-		VolumeID:    volID,
-		LayerID:     layer.LayerID(m.nextID("layer")),
-		ParentIDs:   []volume.CommitID{br.CommitID},
-		Message:     opts.Message,
-		Author:      opts.Author,
-		Status:      volume.CommitStatusProcessing,
-		CacheTaskID: m.nextID("task"),
-		CreatedAt:   now,
+		ID:        cid,
+		VolumeID:  volID,
+		LayerID:   layer.LayerID(m.nextID("layer")),
+		ParentIDs: []volume.CommitID{br.CommitID},
+		Message:   opts.Message,
+		Author:    opts.Author,
+		CreatedAt: now,
 	}
 	m.commits[volID][cid] = c
 	br.CommitID = cid
@@ -760,15 +710,13 @@ func (m *mockVolumeStore) DeletePath(_ context.Context, volID volume.VolumeID, b
 	now := time.Now().UTC()
 	cid := volume.CommitID(m.nextID("commit"))
 	c := volume.Commit{
-		ID:          cid,
-		VolumeID:    volID,
-		LayerID:     layer.LayerID(m.nextID("layer")),
-		ParentIDs:   []volume.CommitID{br.CommitID},
-		Message:     opts.Message,
-		Author:      opts.Author,
-		Status:      volume.CommitStatusProcessing,
-		CacheTaskID: m.nextID("task"),
-		CreatedAt:   now,
+		ID:        cid,
+		VolumeID:  volID,
+		LayerID:   layer.LayerID(m.nextID("layer")),
+		ParentIDs: []volume.CommitID{br.CommitID},
+		Message:   opts.Message,
+		Author:    opts.Author,
+		CreatedAt: now,
 	}
 	m.commits[volID][cid] = c
 	br.CommitID = cid
@@ -1100,111 +1048,6 @@ func (m *mockEgressManager) ListAuditEvents(_ context.Context, filter egress.Aud
 	return out, nil
 }
 
-type mockTaskStore struct {
-	mu    sync.Mutex
-	tasks map[task.TaskID]task.Task
-	logs  map[task.TaskID][]task.TaskLog
-}
-
-func newMockTaskStore() *mockTaskStore {
-	return &mockTaskStore{
-		tasks: make(map[task.TaskID]task.Task),
-		logs:  make(map[task.TaskID][]task.TaskLog),
-	}
-}
-
-func (m *mockTaskStore) Enqueue(_ context.Context, _ task.EnqueueRequest) (task.Task, error) {
-	return task.Task{}, nil
-}
-
-func (m *mockTaskStore) EnqueueTx(_ context.Context, _ pgx.Tx, _ task.EnqueueRequest) (task.Task, error) {
-	return task.Task{}, nil
-}
-
-func (m *mockTaskStore) CancelPendingTx(_ context.Context, _ pgx.Tx, _ []task.TaskID, _ string) (map[task.TaskID]task.Status, error) {
-	return nil, nil
-}
-
-func (m *mockTaskStore) Get(_ context.Context, id task.TaskID) (task.Task, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	t, ok := m.tasks[id]
-	if !ok {
-		return task.Task{}, task.ErrNotFound
-	}
-	return t, nil
-}
-
-func (m *mockTaskStore) List(_ context.Context, filter task.ListFilter) ([]task.Task, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	out := make([]task.Task, 0, len(m.tasks))
-	for _, t := range m.tasks {
-		if filter.Module != "" && t.Module != filter.Module {
-			continue
-		}
-		if filter.Kind != "" && t.Kind != filter.Kind {
-			continue
-		}
-		if filter.Status != "" && t.Status != filter.Status {
-			continue
-		}
-		out = append(out, t)
-	}
-	if filter.Offset > 0 && filter.Offset < len(out) {
-		out = out[filter.Offset:]
-	}
-	if filter.Limit > 0 && filter.Limit < len(out) {
-		out = out[:filter.Limit]
-	}
-	return out, nil
-}
-
-func (m *mockTaskStore) ListLogs(_ context.Context, id task.TaskID, limit int) ([]task.TaskLog, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if _, ok := m.tasks[id]; !ok {
-		return nil, task.ErrNotFound
-	}
-	logs := slices.Clone(m.logs[id])
-	if limit > 0 && limit < len(logs) {
-		logs = logs[:limit]
-	}
-	return logs, nil
-}
-
-func (m *mockTaskStore) Retry(_ context.Context, id task.TaskID, opts task.RetryOptions) (task.Task, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	t, ok := m.tasks[id]
-	if !ok {
-		return task.Task{}, task.ErrNotFound
-	}
-	if t.Status != task.StatusFailed && !opts.BypassDependency {
-		return task.Task{}, task.ErrConflict
-	}
-	t.Status = task.StatusPending
-	if opts.ResetAttempts {
-		t.Attempt = 0
-	}
-	m.tasks[id] = t
-	return t, nil
-}
-
-func (m *mockTaskStore) RetryTx(_ context.Context, _ pgx.Tx, _ task.TaskID, _ task.RetryOptions) (task.Task, error) {
-	return task.Task{}, nil
-}
-
-func (m *mockTaskStore) CountByStatus(_ context.Context) (map[task.Status]int64, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	out := make(map[task.Status]int64)
-	for _, t := range m.tasks {
-		out[t.Status]++
-	}
-	return out, nil
-}
-
 type fakeSockBlockServer struct {
 	sockPath string
 }
@@ -1229,7 +1072,6 @@ type testHarness struct {
 	images     *mockOCIStore
 	volumes    *mockVolumeStore
 	egress     *mockEgressManager
-	tasks      *mockTaskStore
 	routeStore *ingress.MemoryRouteStore
 	sandboxes  *sandbox.Manager
 	tcpClient  *client.Client
@@ -1241,7 +1083,6 @@ func newTestHarness(t *testing.T) *testHarness {
 	images := newMockOCIStore()
 	volumes := newMockVolumeStore()
 	egressMgr := newMockEgressManager()
-	tasks := newMockTaskStore()
 	routeStore := ingress.NewMemoryRouteStore()
 
 	workDir, err := os.MkdirTemp("/tmp", "bowl-ctrl-*")
@@ -1287,7 +1128,6 @@ func newTestHarness(t *testing.T) *testHarness {
 		Volumes:       volumes,
 		Sandboxes:     sbMgr,
 		Egress:        egressMgr,
-		Tasks:         tasks,
 		SandboxDomain: "sandbox.local",
 		IngressScheme: "https",
 		DriverName:    "mock",
@@ -1327,7 +1167,6 @@ func newTestHarness(t *testing.T) *testHarness {
 		images:     images,
 		volumes:    volumes,
 		egress:     egressMgr,
-		tasks:      tasks,
 		routeStore: routeStore,
 		sandboxes:  sbMgr,
 		tcpClient:  tcpCli,
@@ -1407,44 +1246,38 @@ func TestSystemAndImagesRoundTrip(t *testing.T) {
 	}
 }
 
-func TestVolumesRoundTripWaitBinaryAndGuards(t *testing.T) {
+func TestVolumesRoundTripBinaryAndGuards(t *testing.T) {
 	h := newTestHarness(t)
 	ctx := context.Background()
 
-	asyncResp, err := h.tcpClient.CreateVolume(ctx, api.CreateVolumeRequest{
+	firstResp, err := h.tcpClient.CreateVolume(ctx, api.CreateVolumeRequest{
 		Name:       "rootfs-vol",
 		Kind:       "rootfs",
 		ImageRef:   "alpine:3.20",
 		Platform:   "linux/amd64",
 		PullPolicy: "if_not_present",
-	}, false)
+	})
 	if err != nil {
-		t.Fatalf("CreateVolume async: %v", err)
+		t.Fatalf("CreateVolume: %v", err)
 	}
-	if asyncResp.Volume.Kind != "rootfs" || asyncResp.Volume.ImageRef != "alpine:3.20" {
-		t.Fatalf("unexpected volume: %+v", asyncResp.Volume)
-	}
-	if asyncResp.Commit.Status != string(volume.CommitStatusProcessing) {
-		t.Fatalf("expected async processing commit, got %q", asyncResp.Commit.Status)
+	if firstResp.Volume.Kind != "rootfs" || firstResp.Volume.ImageRef != "alpine:3.20" {
+		t.Fatalf("unexpected volume: %+v", firstResp.Volume)
 	}
 
-	waitResp, err := h.udsClient.CreateVolume(ctx, api.CreateVolumeRequest{
-		Name:       "rootfs-wait",
+	secondResp, err := h.udsClient.CreateVolume(ctx, api.CreateVolumeRequest{
+		Name:       "rootfs-resolve",
 		Kind:       "rootfs",
 		ImageRef:   "alpine:3.20",
 		PullPolicy: "never",
-	}, true)
+	})
 	if err != nil {
-		t.Fatalf("CreateVolume wait: %v", err)
-	}
-	if waitResp.Commit.Status != string(volume.CommitStatusSuccess) {
-		t.Fatalf("expected settled commit with wait=true, got %q", waitResp.Commit.Status)
+		t.Fatalf("CreateVolume pull_policy=never: %v", err)
 	}
 	if h.images.lastResolveRef != "alpine:3.20" {
 		t.Fatalf("expected pull_policy=never to call Resolve, got %q", h.images.lastResolveRef)
 	}
 
-	volID := waitResp.Volume.ID
+	volID := secondResp.Volume.ID
 
 	vols, err := h.tcpClient.ListVolumes(ctx)
 	if err != nil || len(vols) != 2 {
@@ -1460,7 +1293,7 @@ func TestVolumesRoundTripWaitBinaryAndGuards(t *testing.T) {
 	}
 
 	payload := []byte{0x00, 0x01, 0x02, 0xff, 'h', 'i', '\n', 0x00}
-	cAsync, err := h.tcpClient.WriteFile(ctx, volID, "main", "/dir/bin.dat", bytes.NewReader(payload), client.PathWriteOptions{
+	cFirst, err := h.tcpClient.WriteFile(ctx, volID, "main", "/dir/bin.dat", bytes.NewReader(payload), client.PathWriteOptions{
 		Mode:    0o755,
 		Message: "m1",
 		Author:  "alice",
@@ -1468,8 +1301,8 @@ func TestVolumesRoundTripWaitBinaryAndGuards(t *testing.T) {
 	if err != nil {
 		t.Fatalf("WriteFile: %v", err)
 	}
-	if cAsync.Status != string(volume.CommitStatusProcessing) || cAsync.Message != "m1" || cAsync.Author != "alice" {
-		t.Fatalf("WriteFile async commit: %+v", cAsync)
+	if cFirst.Message != "m1" || cFirst.Author != "alice" {
+		t.Fatalf("WriteFile commit: %+v", cFirst)
 	}
 	if h.volumes.lastWrite.mode != 0o755 || h.volumes.lastWrite.message != "m1" || h.volumes.lastWrite.author != "alice" || !bytes.Equal(h.volumes.lastWrite.data, payload) {
 		t.Fatalf("WriteFile recorded mode=%o msg=%q author=%q data=%v", h.volumes.lastWrite.mode, h.volumes.lastWrite.message, h.volumes.lastWrite.author, h.volumes.lastWrite.data)
@@ -1494,32 +1327,16 @@ func TestVolumesRoundTripWaitBinaryAndGuards(t *testing.T) {
 		t.Fatalf("ReadDir: %+v err=%v", entries, err)
 	}
 
-	cGot, err := h.tcpClient.GetCommit(ctx, volID, cAsync.ID)
-	if err != nil || cGot.ID != cAsync.ID {
+	cGot, err := h.tcpClient.GetCommit(ctx, volID, cFirst.ID)
+	if err != nil || cGot.ID != cFirst.ID {
 		t.Fatalf("GetCommit: %+v err=%v", cGot, err)
 	}
-	cReady, err := h.tcpClient.WaitCommitReady(ctx, volID, cAsync.ID)
-	if err != nil || cReady.Status != string(volume.CommitStatusSuccess) {
-		t.Fatalf("WaitCommitReady: %+v err=%v", cReady, err)
-	}
-	h.tasks.tasks[task.TaskID(cAsync.CacheTaskID)] = task.Task{
-		ID:          task.TaskID(cAsync.CacheTaskID),
-		Module:      VolumeTaskModule,
-		Kind:        VolumeTaskKindBuildLayerCache,
-		Status:      task.StatusFailed,
-		MaxAttempts: 3,
-	}
-	cRetried, err := h.tcpClient.RetryCommitCache(ctx, volID, cAsync.ID, api.RetryCommitCacheRequest{ResetAttempts: true})
-	if err != nil || cRetried.Status != string(volume.CommitStatusProcessing) {
-		t.Fatalf("RetryCommitCache: %+v err=%v", cRetried, err)
-	}
 
-	cWait, err := h.tcpClient.WriteFile(ctx, volID, "main", "/dir/bin2.dat", bytes.NewReader([]byte("v2")), client.PathWriteOptions{
+	cSecond, err := h.tcpClient.WriteFile(ctx, volID, "main", "/dir/bin2.dat", bytes.NewReader([]byte("v2")), client.PathWriteOptions{
 		Message: "m2",
-		Wait:    true,
 	})
-	if err != nil || cWait.Status != string(volume.CommitStatusSuccess) {
-		t.Fatalf("WriteFile wait: %+v err=%v", cWait, err)
+	if err != nil || cSecond.Message != "m2" {
+		t.Fatalf("WriteFile second: %+v err=%v", cSecond, err)
 	}
 
 	br, err := h.tcpClient.CreateBranch(ctx, volID, api.CreateBranchRequest{Name: "feat/auth", FromRef: "main"})
@@ -1534,7 +1351,7 @@ func TestVolumesRoundTripWaitBinaryAndGuards(t *testing.T) {
 	if err != nil || gotBr.Name != "feat/auth" {
 		t.Fatalf("GetBranch: %+v err=%v", gotBr, err)
 	}
-	if _, err := h.tcpClient.ResetBranch(ctx, volID, api.ResetBranchRequest{Name: "feat/auth", TargetRef: cAsync.ID, Prune: true}); err != nil {
+	if _, err := h.tcpClient.ResetBranch(ctx, volID, api.ResetBranchRequest{Name: "feat/auth", TargetRef: cFirst.ID, Prune: true}); err != nil {
 		t.Fatalf("ResetBranch: %v", err)
 	}
 
@@ -1552,7 +1369,7 @@ func TestVolumesRoundTripWaitBinaryAndGuards(t *testing.T) {
 	}
 
 	resolved, err := h.tcpClient.ResolveRef(ctx, volID, "releases/v1")
-	if err != nil || resolved.ID != cWait.ID {
+	if err != nil || resolved.ID != cSecond.ID {
 		t.Fatalf("ResolveRef: %+v err=%v", resolved, err)
 	}
 	commits, err := h.tcpClient.LogCommits(ctx, volID, "main", 2, 0)
@@ -1573,9 +1390,9 @@ func TestVolumesRoundTripWaitBinaryAndGuards(t *testing.T) {
 		TargetBranch: "main",
 		SourceRef:    "feat/auth",
 		Subpath:      "/dir",
-	}, true)
-	if err != nil || mergeResp.Commit.Status != string(volume.CommitStatusSuccess) || mergeResp.Commit.MergedSubpath != "/dir" {
-		t.Fatalf("MergeVolume wait subpath: %+v err=%v", mergeResp, err)
+	})
+	if err != nil || mergeResp.Commit.MergedSubpath != "/dir" {
+		t.Fatalf("MergeVolume subpath: %+v err=%v", mergeResp, err)
 	}
 
 	h.volumes.mergeErr = &volume.ConflictError{
@@ -1584,7 +1401,7 @@ func TestVolumesRoundTripWaitBinaryAndGuards(t *testing.T) {
 			{Path: "/b.txt", Reason: volume.ConflictTypeMismatch},
 		},
 	}
-	_, err = h.tcpClient.MergeVolume(ctx, volID, api.MergeRequest{TargetBranch: "main", SourceRef: "feat/auth"}, false)
+	_, err = h.tcpClient.MergeVolume(ctx, volID, api.MergeRequest{TargetBranch: "main", SourceRef: "feat/auth"})
 	var apiErr *client.APIError
 	if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusConflict || apiErr.Code != api.CodeConflict {
 		t.Fatalf("expected 409 conflict, got %v", err)
@@ -1649,9 +1466,9 @@ func TestVolumesRoundTripWaitBinaryAndGuards(t *testing.T) {
 	assertMountActive(t, "WriteFile", err)
 	_, err = h.tcpClient.DeletePath(ctx, volID, "main", "/dir/bin.dat", client.PathDeleteOptions{})
 	assertMountActive(t, "DeletePath", err)
-	_, err = h.tcpClient.MergeVolume(ctx, volID, api.MergeRequest{TargetBranch: "main", SourceRef: "feat/auth"}, false)
+	_, err = h.tcpClient.MergeVolume(ctx, volID, api.MergeRequest{TargetBranch: "main", SourceRef: "feat/auth"})
 	assertMountActive(t, "MergeVolume", err)
-	_, err = h.tcpClient.MergeVolume(ctx, volID, api.MergeRequest{TargetBranch: "main", SourceRef: "feat/auth", Subpath: "/dir"}, false)
+	_, err = h.tcpClient.MergeVolume(ctx, volID, api.MergeRequest{TargetBranch: "main", SourceRef: "feat/auth", Subpath: "/dir"})
 	assertMountActive(t, "MergeVolume subpath", err)
 
 	if _, err := h.tcpClient.WriteFile(ctx, volID, "feat/auth", "/allowed", strings.NewReader("ok"), client.PathWriteOptions{Mode: 0o644}); err != nil {
@@ -1659,8 +1476,8 @@ func TestVolumesRoundTripWaitBinaryAndGuards(t *testing.T) {
 	}
 
 	h.volumes.mounts[volume.VolumeID(volID)] = nil
-	delCommit, err := h.tcpClient.DeletePath(ctx, volID, "main", "/dir/bin.dat", client.PathDeleteOptions{Message: "del bin", Author: "alice", Wait: true})
-	if err != nil || delCommit.Status != string(volume.CommitStatusSuccess) || delCommit.Message != "del bin" {
+	delCommit, err := h.tcpClient.DeletePath(ctx, volID, "main", "/dir/bin.dat", client.PathDeleteOptions{Message: "del bin", Author: "alice"})
+	if err != nil || delCommit.Message != "del bin" {
 		t.Fatalf("DeletePath after mount cleared: %+v err=%v", delCommit, err)
 	}
 	if err := h.tcpClient.DeleteTag(ctx, volID, "releases/v1"); err != nil {
@@ -1669,12 +1486,12 @@ func TestVolumesRoundTripWaitBinaryAndGuards(t *testing.T) {
 	if err := h.tcpClient.DeleteBranch(ctx, volID, "feat/auth"); err != nil {
 		t.Fatalf("DeleteBranch: %v", err)
 	}
-	if err := h.tcpClient.DeleteVolume(ctx, asyncResp.Volume.ID); err != nil {
+	if err := h.tcpClient.DeleteVolume(ctx, firstResp.Volume.ID); err != nil {
 		t.Fatalf("DeleteVolume: %v", err)
 	}
 }
 
-func TestSandboxesEgressAndTasksRoundTrip(t *testing.T) {
+func TestSandboxesAndEgressRoundTrip(t *testing.T) {
 	h := newTestHarness(t)
 	ctx := context.Background()
 
@@ -1682,7 +1499,7 @@ func TestSandboxesEgressAndTasksRoundTrip(t *testing.T) {
 		Name:     "sb-rootfs",
 		Kind:     "rootfs",
 		ImageRef: "alpine:3.20",
-	}, true)
+	})
 	if err != nil {
 		t.Fatalf("CreateVolume: %v", err)
 	}
@@ -1753,7 +1570,7 @@ func TestSandboxesEgressAndTasksRoundTrip(t *testing.T) {
 		t.Fatalf("ForkSandbox: %+v err=%v", forked, err)
 	}
 
-	_, err = h.tcpClient.CommitSandbox(ctx, forked.ID, api.SandboxCommitRequest{Message: "ro"}, false)
+	_, err = h.tcpClient.CommitSandbox(ctx, forked.ID, api.SandboxCommitRequest{Message: "ro"})
 	var apiErr *client.APIError
 	if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusForbidden || apiErr.Code != api.CodeForbidden {
 		t.Fatalf("expected 403 forbidden committing read-only sandbox, got %v", err)
@@ -1848,48 +1665,6 @@ func TestSandboxesEgressAndTasksRoundTrip(t *testing.T) {
 	if err := h.tcpClient.DeleteEgressSecret(ctx, sec.ID); err != nil {
 		t.Fatalf("DeleteEgressSecret: %v", err)
 	}
-
-	now := time.Now().UTC()
-	h.tasks.tasks["task-1"] = task.Task{
-		ID:          "task-1",
-		Module:      "volume",
-		Kind:        "build_layer_cache",
-		Status:      task.StatusFailed,
-		Payload:     json.RawMessage(`{"layer_id":"l1"}`),
-		LastError:   "disk full",
-		Attempt:     3,
-		MaxAttempts: 3,
-		CreatedAt:   now,
-		UpdatedAt:   now,
-	}
-	h.tasks.logs["task-1"] = []task.TaskLog{
-		{
-			ID:         1,
-			TaskID:     "task-1",
-			Attempt:    1,
-			Status:     task.StatusFailed,
-			Message:    "boom",
-			DurationMS: 42,
-			CreatedAt:  now,
-		},
-	}
-
-	taskList, err := h.tcpClient.ListTasks(ctx, client.TaskListFilter{Module: "volume", Kind: "build_layer_cache", Status: "failed", Limit: 5})
-	if err != nil || len(taskList) != 1 || taskList[0].ID != "task-1" {
-		t.Fatalf("ListTasks: %+v err=%v", taskList, err)
-	}
-	gotTask, err := h.tcpClient.GetTask(ctx, "task-1")
-	if err != nil || gotTask.LastError != "disk full" {
-		t.Fatalf("GetTask: %+v err=%v", gotTask, err)
-	}
-	taskLogs, err := h.tcpClient.ListTaskLogs(ctx, "task-1", 10)
-	if err != nil || len(taskLogs) != 1 || taskLogs[0].DurationMs != 42 {
-		t.Fatalf("ListTaskLogs: %+v err=%v", taskLogs, err)
-	}
-	retried, err := h.tcpClient.RetryTask(ctx, "task-1", api.RetryTaskRequest{ResetAttempts: true})
-	if err != nil || retried.Status != "pending" || retried.Attempt != 0 {
-		t.Fatalf("RetryTask: %+v err=%v", retried, err)
-	}
 }
 
 func TestExposeDefaultsPrivateIngress(t *testing.T) {
@@ -1900,7 +1675,7 @@ func TestExposeDefaultsPrivateIngress(t *testing.T) {
 		Name:     "expose-rootfs",
 		Kind:     "rootfs",
 		ImageRef: "alpine:3.20",
-	}, true)
+	})
 	if err != nil {
 		t.Fatalf("CreateVolume: %v", err)
 	}
@@ -1981,7 +1756,7 @@ func TestPullPolicyAliases(t *testing.T) {
 		Kind:       "rootfs",
 		ImageRef:   "docker.io/library/alpine:3.20",
 		PullPolicy: "if-not-present",
-	}, false); err != nil {
+	}); err != nil {
 		t.Fatalf("CreateVolume(if-not-present): %v", err)
 	}
 	if h.images.lastPullPolicy != oci.PullIfNotPresent {
@@ -2023,7 +1798,6 @@ func TestErrorMappingCoverage(t *testing.T) {
 		{"xattr_not_found", layer.ErrXattrNotFound, http.StatusNotFound, api.CodeNotFound, "ENODATA"},
 		{"xattr_not_found_wrapped", fmt.Errorf("%w: %w", layer.ErrXattrNotFound, layer.ErrNotFound), http.StatusNotFound, api.CodeNotFound, "ENODATA"},
 		{"platform_not_found", oci.ErrPlatformNotFound, http.StatusNotFound, api.CodeNotFound, ""},
-		{"not_found_task", task.ErrNotFound, http.StatusNotFound, api.CodeNotFound, ""},
 		{"already_exists", volume.ErrAlreadyExists, http.StatusConflict, api.CodeAlreadyExists, "EEXIST"},
 		{"already_exists_layer", layer.ErrAlreadyExists, http.StatusConflict, api.CodeAlreadyExists, "EEXIST"},
 		{"conflict_error", &volume.ConflictError{Conflicts: []volume.Conflict{{Path: "/x", Reason: volume.ConflictBothAdded}}}, http.StatusConflict, api.CodeConflict, ""},
@@ -2031,9 +1805,7 @@ func TestErrorMappingCoverage(t *testing.T) {
 		{"image_in_use", oci.ErrImageInUse, http.StatusConflict, api.CodeConflict, ""},
 		{"not_empty", layer.ErrNotEmpty, http.StatusConflict, api.CodeConflict, "ENOTEMPTY"},
 		{"not_running", sandbox.ErrNotRunning, http.StatusConflict, api.CodeNotRunning, ""},
-		{"commit_not_ready", volume.ErrCommitNotReady, http.StatusConflict, api.CodeCommitNotReady, ""},
 		{"quota_exceeded", volume.ErrQuotaExceeded, http.StatusRequestEntityTooLarge, api.CodeQuotaExceeded, "EDQUOT"},
-		{"commit_failed", volume.ErrCommitFailed, http.StatusUnprocessableEntity, api.CodeCommitFailed, ""},
 		{"digest_mismatch", oci.ErrDigestMismatch, http.StatusUnprocessableEntity, api.CodeIntegrityMismatch, ""},
 		{"integrity_mismatch", volume.ErrIntegrityMismatch, http.StatusUnprocessableEntity, api.CodeIntegrityMismatch, ""},
 		{"unsupported", egress.ErrUnsupported, http.StatusNotImplemented, api.CodeUnsupported, ""},
@@ -2083,8 +1855,6 @@ func TestNilOptionalModulesReturn501(t *testing.T) {
 	assert501(t, "ListImages", err)
 	_, err = cli.ListVolumes(ctx)
 	assert501(t, "ListVolumes", err)
-	_, err = cli.ListTasks(ctx, client.TaskListFilter{})
-	assert501(t, "ListTasks", err)
 	_, err = cli.GC(ctx)
 	assert501(t, "GC", err)
 }
@@ -2102,12 +1872,6 @@ func TestPostgresEndToEndOptional(t *testing.T) {
 	if err != nil {
 		t.Fatalf("layer.New: %v", err)
 	}
-	sched, err := NewScheduler(ctx, SchedulerOptions{DB: pool, Concurrency: 2})
-	if err != nil {
-		t.Fatalf("NewScheduler: %v", err)
-	}
-	t.Cleanup(func() { _ = sched.Close(context.Background()) })
-
 	ociStore, err := oci.New(ctx, oci.Options{DB: pool, Layers: layerStore})
 	if err != nil {
 		t.Fatalf("oci.New: %v", err)
@@ -2116,7 +1880,6 @@ func TestPostgresEndToEndOptional(t *testing.T) {
 		DB:           pool,
 		Layers:       layerStore,
 		Objects:      objStore,
-		Outbox:       sched.VolumeOutbox(),
 		BlockDataDir: filepath.Join(tmpDir, "blocks"),
 	})
 	if err != nil {
@@ -2124,15 +1887,10 @@ func TestPostgresEndToEndOptional(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = volStore.Close() })
 
-	if err := sched.Start(ctx, SchedulerTargets{Volumes: volStore}); err != nil {
-		t.Fatalf("sched.Start: %v", err)
-	}
-
 	svc, err := New(Options{
 		DB:         pool,
 		Images:     ociStore,
 		Volumes:    volStore,
-		Scheduler:  sched,
 		DriverName: "mock",
 	})
 	if err != nil {
@@ -2151,16 +1909,15 @@ func TestPostgresEndToEndOptional(t *testing.T) {
 		t.Fatalf("Health with PG: %+v err=%v", health, err)
 	}
 
-	created, err := cli.CreateVolume(ctx, api.CreateVolumeRequest{Name: "pg-vol"}, true)
-	if err != nil || created.Commit.Status != string(volume.CommitStatusSuccess) {
+	created, err := cli.CreateVolume(ctx, api.CreateVolumeRequest{Name: "pg-vol"})
+	if err != nil || created.Commit.ID == "" {
 		t.Fatalf("CreateVolume PG: %+v err=%v", created, err)
 	}
 	c, err := cli.WriteFile(ctx, created.Volume.ID, "main", "/hello.txt", strings.NewReader("world"), client.PathWriteOptions{
 		Mode:    0o644,
 		Message: "init",
-		Wait:    true,
 	})
-	if err != nil || c.Status != string(volume.CommitStatusSuccess) {
+	if err != nil || c.ID == "" {
 		t.Fatalf("WriteFile PG: %+v err=%v", c, err)
 	}
 	rc, err := cli.ReadFile(ctx, created.Volume.ID, c.ID, "/hello.txt")
@@ -2174,9 +1931,8 @@ func TestPostgresEndToEndOptional(t *testing.T) {
 	}
 	delC, err := cli.DeletePath(ctx, created.Volume.ID, "main", "/hello.txt", client.PathDeleteOptions{
 		Message: "cleanup",
-		Wait:    true,
 	})
-	if err != nil || delC.Status != string(volume.CommitStatusSuccess) {
+	if err != nil || delC.ID == "" {
 		t.Fatalf("DeletePath PG: %+v err=%v", delC, err)
 	}
 }

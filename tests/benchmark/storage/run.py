@@ -197,10 +197,8 @@ class BowlClient:
         )
         return out
 
-    def sandbox_commit(self, sb_id: str, message: str, *, wait: bool = True) -> dict[str, Any]:
+    def sandbox_commit(self, sb_id: str, message: str) -> dict[str, Any]:
         args = ["sandbox", "commit", sb_id, "-m", message]
-        if wait:
-            args.append("--wait")
         data, _ = self.call(args)
         return data
 
@@ -237,17 +235,6 @@ class BowlClient:
 
     def sandbox_rm(self, sb_id: str, *, check: bool = False) -> None:
         self.call(["sandbox", "rm", sb_id], check=check)
-
-    def wait_tasks_idle(self, timeout_s: float = 120.0) -> tuple[bool, float]:
-        t0 = time.perf_counter()
-        deadline = time.monotonic() + timeout_s
-        while time.monotonic() < deadline:
-            pending, _ = self.call(["task", "ls", "--status", "pending", "--limit", "100"])
-            processing, _ = self.call(["task", "ls", "--status", "processing", "--limit", "100"])
-            if not pending and not processing:
-                return True, round(time.perf_counter() - t0, 2)
-            time.sleep(0.25)
-        return False, round(time.perf_counter() - t0, 2)
 
 
 class ResourceGuard:
@@ -456,7 +443,6 @@ def run_s1_zero_copy_fanout(
     # S1a: Control-plane volume branch forks at rest
     guard = ResourceGuard(client, cfg.max_workers)
     try:
-        client.wait_tasks_idle()
         base_p = probe_storage(cfg)
         s1_branch: dict[str, Any] = {}
         created = 0
@@ -480,7 +466,6 @@ def run_s1_zero_copy_fanout(
         out["branch_only"] = s1_branch
     finally:
         guard.cleanup_all()
-        client.wait_tasks_idle()
 
     # S1b & S1c: Live booted sandboxes (--ro and rw), 0% user mutation
     avail_mib = host_mem_available_mib()
@@ -494,7 +479,6 @@ def run_s1_zero_copy_fanout(
     for mode_label, ro in (("sandbox_ro", True), ("sandbox_rw", False)):
         guard = ResourceGuard(client, cfg.max_workers)
         try:
-            client.wait_tasks_idle()
             base_p = probe_storage(cfg)
             mode_res: dict[str, Any] = {}
             live_count = 0
@@ -531,7 +515,6 @@ def run_s1_zero_copy_fanout(
             out[mode_label] = mode_res
         finally:
             guard.cleanup_all()
-            client.wait_tasks_idle()
     return out
 
 
@@ -627,7 +610,6 @@ def run_s2_partial_mutations(
             print(f"[storage] S2 {pat} N={n}...", flush=True)
             guard = ResourceGuard(client, cfg.max_workers)
             try:
-                client.wait_tasks_idle()
                 base_p = probe_storage(cfg)
 
                 brs = [f"{cfg.run_tag}-s2-{pat}-n{n}-{i}" for i in range(1, n + 1)]
@@ -658,14 +640,13 @@ def run_s2_partial_mutations(
 
                 def commit_and_rm(idx: int) -> None:
                     sid = sb_ids[idx]
-                    client.sandbox_commit(sid, f"s2 {pat} {idx}", wait=True)
+                    client.sandbox_commit(sid, f"s2 {pat} {idx}")
                     client.sandbox_rm(sid, check=True)
                     guard.remove_sandbox(sid)
 
                 with ThreadPoolExecutor(max_workers=cfg.max_workers) as pool:
                     list(pool.map(commit_and_rm, range(n)))
 
-                client.wait_tasks_idle()
                 committed_p = probe_storage(cfg)
                 committed_delta = delta_probe(committed_p, base_p)
 
@@ -701,7 +682,6 @@ def run_s2_partial_mutations(
                 }
             finally:
                 guard.cleanup_all()
-                client.wait_tasks_idle()
     return out
 
 
@@ -738,7 +718,6 @@ def run_s3_and_s4_chain_and_reclaim(
     checkpoints: list[dict[str, Any]] = []
     s4_res: dict[str, Any] = {}
     try:
-        client.wait_tasks_idle()
         base_p = probe_storage(cfg)
 
         br0 = f"{cfg.run_tag}-s3-ckpt-0"
@@ -793,7 +772,6 @@ def run_s3_and_s4_chain_and_reclaim(
         # Stop tip sandbox for clean at-rest measurement before S4
         client.sandbox_rm(cur_sb["id"], check=True)
         guard.remove_sandbox(cur_sb["id"])
-        client.wait_tasks_idle()
         before_prune = probe_storage(cfg)
         before_delta = delta_probe(before_prune, base_p)
 
@@ -801,11 +779,11 @@ def run_s3_and_s4_chain_and_reclaim(
         # so descendant commits become unreachable in the commit DAG and physically reclaim in objects/.
         prune_count = max(1, int(len(chain_branches) * 0.90))
         to_prune = list(reversed(chain_branches[len(chain_branches) - prune_count :]))
+        t_prune = time.perf_counter()
         for br in to_prune:
             client.branch_rm(cfg.repo_vol_id, br, check=True)
             guard.remove_branch(cfg.repo_vol_id, br)
-
-        drained, drain_s = client.wait_tasks_idle(timeout_s=180.0)
+        prune_s = round(time.perf_counter() - t_prune, 2)
         after_prune = probe_storage(cfg)
         after_delta = delta_probe(after_prune, base_p)
 
@@ -823,8 +801,8 @@ def run_s3_and_s4_chain_and_reclaim(
             "total_branches_before": len(chain_branches),
             "pruned_branches": prune_count,
             "surviving_branches": len(chain_branches) - prune_count,
-            "reclaim_drained": drained,
-            "reclaim_drain_s": drain_s,
+            "reclaim_drained": True,
+            "reclaim_drain_s": prune_s,
             "before_delta": before_delta,
             "after_delta": after_delta,
             "objects_reclaimed_bytes": obj_reclaimed,
@@ -833,7 +811,6 @@ def run_s3_and_s4_chain_and_reclaim(
         }
     finally:
         guard.cleanup_all()
-        client.wait_tasks_idle()
     return s3_res, s4_res
 
 

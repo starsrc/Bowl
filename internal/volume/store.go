@@ -34,14 +34,6 @@ const (
 	VolumeKindRootfs VolumeKind = "rootfs"
 )
 
-type CommitStatus string
-
-const (
-	CommitStatusProcessing CommitStatus = "processing"
-	CommitStatusSuccess    CommitStatus = "success"
-	CommitStatusFailed     CommitStatus = "failed"
-)
-
 type MountMode string
 
 const (
@@ -55,31 +47,10 @@ const (
 	MountHolderSandbox MountHolderKind = "sandbox"
 )
 
-type CommitCacheSpec struct {
-	VolumeID          VolumeID
-	CommitID          CommitID
-	LayerID           layer.LayerID
-	ParentLayerID     layer.LayerID
-	DiskSizeBytes     int64
-	ParentCacheTaskID string
-}
-
-type ReclaimTarget struct {
-	LayerID     layer.LayerID
-	CacheTaskID string
-}
-
-type Outbox interface {
-	OnCommitCreatedTx(ctx context.Context, tx pgx.Tx, spec CommitCacheSpec) (string, error)
-	OnLayersUnreferencedTx(ctx context.Context, tx pgx.Tx, targets []ReclaimTarget) error
-	OnLayerOrphaned(ctx context.Context, layerID layer.LayerID)
-}
-
 type Options struct {
 	DB                    *pgxpool.Pool
 	Layers                layer.Store
 	Objects               objectstore.Store
-	Outbox                Outbox
 	BlockDataDir          string
 	BlockDirectIO         bool
 	MaxCachedImages       int
@@ -125,9 +96,6 @@ type Commit struct {
 	Message       string
 	Author        string
 	Usage         Usage
-	Status        CommitStatus
-	CacheTaskID   string
-	StatusError   string
 	CreatedAt     time.Time
 }
 
@@ -232,10 +200,6 @@ type Store interface {
 	ResolveRef(ctx context.Context, volID VolumeID, ref string) (Commit, error)
 	GetCommit(ctx context.Context, volID VolumeID, commitID CommitID) (Commit, error)
 	Log(ctx context.Context, volID VolumeID, ref string, opts LogOptions) ([]Commit, error)
-	MarkCommitReady(ctx context.Context, volID VolumeID, commitID CommitID) error
-	MarkCommitFailed(ctx context.Context, volID VolumeID, commitID CommitID, reason string) error
-	ResetCommitForRetry(ctx context.Context, volID VolumeID, commitID CommitID, allowProcessing bool, beforeCommit func(ctx context.Context, tx pgx.Tx, c Commit) error) (Commit, error)
-	WaitCommitReady(ctx context.Context, volID VolumeID, commitID CommitID) (Commit, error)
 	BuildLayerCache(ctx context.Context, req LayerCacheBuildRequest) (LayerCacheBuildStats, error)
 	ReclaimLayer(ctx context.Context, layerID layer.LayerID) error
 	ReadExtent(ctx context.Context, ext layer.FileExtent, dst []byte, relOff int64) (int, error)
@@ -274,7 +238,6 @@ type pgStore struct {
 	db                    *pgxpool.Pool
 	layers                layer.Store
 	objects               objectstore.Store
-	outbox                Outbox
 	blockDataDir          string
 	blockDirectIO         bool
 	imgCache              *ext4blk.ImageCache
@@ -359,7 +322,6 @@ func New(ctx context.Context, opts Options) (Store, error) {
 		db:                    opts.DB,
 		layers:                opts.Layers,
 		objects:               opts.Objects,
-		outbox:                opts.Outbox,
 		blockDataDir:          blockDataDir,
 		blockDirectIO:         opts.BlockDirectIO,
 		imgCache:              imgCache,
@@ -418,12 +380,7 @@ func (s *pgStore) removeVolumeDeltaDir(volID VolumeID) {
 }
 
 func (s *pgStore) cleanupLayerNowOrReclaim(layerID layer.LayerID) {
-	if layerID == "" {
-		return
-	}
-	if err := s.layers.Delete(context.Background(), layerID); err != nil && !errors.Is(err, layer.ErrNotFound) {
-		s.enqueueStandaloneReclaim(layerID)
-	}
+	s.reclaimLayerBestEffort(layerID)
 }
 
 func (s *pgStore) withReadTx(ctx context.Context, fn func(q *sqlcgen.Queries) error) error {
@@ -544,10 +501,7 @@ func commitRowToCommit(row sqlcgen.VolumeCommit) Commit {
 			Bytes: row.SnapshotBytes,
 			Files: row.SnapshotFiles,
 		},
-		Status:      CommitStatus(row.Status),
-		CacheTaskID: row.CacheTaskID,
-		StatusError: row.StatusError,
-		CreatedAt:   time.Unix(0, row.CreatedAtNs).UTC(),
+		CreatedAt: time.Unix(0, row.CreatedAtNs).UTC(),
 	}
 }
 

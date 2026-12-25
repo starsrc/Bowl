@@ -49,16 +49,12 @@ func (c *Client) ExecSandbox(ctx context.Context, id string, req api.ExecRequest
 	return out, err
 }
 
-func (c *Client) CommitSandbox(ctx context.Context, id string, req api.SandboxCommitRequest, wait bool) (api.CommitInfo, error) {
+func (c *Client) CommitSandbox(ctx context.Context, id string, req api.SandboxCommitRequest) (api.CommitInfo, error) {
 	if err := requireID("sandbox id", id); err != nil {
 		return api.CommitInfo{}, err
 	}
-	var q url.Values
-	if wait {
-		q = url.Values{"wait": {"true"}}
-	}
 	var out api.CommitInfo
-	err := c.doJSON(ctx, http.MethodPost, "/v1/sandboxes/"+url.PathEscape(id)+"/commit", q, req, &out)
+	err := c.doJSON(ctx, http.MethodPost, "/v1/sandboxes/"+url.PathEscape(id)+"/commit", nil, req, &out)
 	return out, err
 }
 

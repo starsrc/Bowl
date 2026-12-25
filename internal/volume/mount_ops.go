@@ -100,19 +100,6 @@ func (s *pgStore) AcquireMount(ctx context.Context, opts AcquireMountOptions) (M
 			return err
 		}
 
-		switch CommitStatus(commitRow.Status) {
-		case CommitStatusProcessing:
-			return fmt.Errorf("%w: commit %s is processing", ErrCommitNotReady, commitRow.ID)
-		case CommitStatusFailed:
-			if commitRow.StatusError != "" {
-				return fmt.Errorf("%w: %s", ErrCommitFailed, commitRow.StatusError)
-			}
-			return ErrCommitFailed
-		case CommitStatusSuccess:
-		default:
-			return fmt.Errorf("%w: unexpected commit status %q", ErrCommitNotReady, commitRow.Status)
-		}
-
 		mountRow, err = q.InsertMount(ctx, sqlcgen.InsertMountParams{
 			ID:            string(mountID),
 			VolumeID:      string(opts.VolumeID),

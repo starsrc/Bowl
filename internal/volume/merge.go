@@ -508,7 +508,7 @@ func (s *pgStore) threeWayMerge(
 	}
 	defer func() {
 		if closeErr := upper.Close(context.Background()); closeErr != nil {
-			s.enqueueStandaloneReclaim(upper.LayerID())
+			s.reclaimLayerBestEffort(upper.LayerID())
 		}
 	}()
 

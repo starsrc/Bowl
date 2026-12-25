@@ -31,15 +31,6 @@ volume:
   max_cached_images: 16
   default_max_bytes: 17179869184
 
-task:
-  concurrency: 4
-  worker_id: ""
-  poll_interval: "1s"
-  lease_ttl: "30s"
-  reclaim_interval: "0s"
-  base_backoff: "1s"
-  max_backoff: "60s"
-
 sandbox:
   work_dir: ""
   lease_ttl: "60s"

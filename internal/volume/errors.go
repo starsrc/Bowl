@@ -17,8 +17,6 @@ var (
 	ErrUpperClosed       = errors.New("volume: upper layer closed")
 	ErrReadOnly          = errors.New("volume: mount is read-only")
 	ErrMountActive       = errors.New("volume: mount active")
-	ErrCommitNotReady    = errors.New("volume: commit not ready")
-	ErrCommitFailed      = errors.New("volume: commit failed")
 	ErrIntegrityMismatch = errors.New("volume: integrity mismatch")
 )
 

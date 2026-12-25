@@ -28,8 +28,6 @@ export BOWLD_PID_FILE="${BOWLD_PID_FILE:-/tmp/bowl/bowld.pid}"
 export BOWLD_MODE_FILE="${BOWLD_MODE_FILE:-/tmp/bowl/bowld.mode}"
 export BOWL_VHOSTBLK_NUM_QUEUES="${BOWL_VHOSTBLK_NUM_QUEUES:-1}"
 export BOWL_VHOSTBLK_MAX_QUEUE_SIZE="${BOWL_VHOSTBLK_MAX_QUEUE_SIZE:-256}"
-export BOWL_TASK_CONCURRENCY="${BOWL_TASK_CONCURRENCY:-8}"
-export BOWL_TASK_POLL_INTERVAL="${BOWL_TASK_POLL_INTERVAL:-10ms}"
 export BOWL_VOLUME_MAX_BYTES="${BOWL_VOLUME_MAX_BYTES:-68719476736}"
 export BOWL_VOLUME_BLOCK_DIRECT_IO="${BOWL_VOLUME_BLOCK_DIRECT_IO:-false}"
 export BENCH_BOWLD_NUMA_NODE="${BENCH_BOWLD_NUMA_NODE:-0}"
@@ -141,8 +139,6 @@ ensure_bowld_running() {
     --volume-default-max-bytes "${BOWL_VOLUME_MAX_BYTES}"
     --vhostblk-num-queues "${BOWL_VHOSTBLK_NUM_QUEUES}"
     --vhostblk-max-queue-size "${BOWL_VHOSTBLK_MAX_QUEUE_SIZE}"
-    --task-concurrency "${BOWL_TASK_CONCURRENCY}"
-    --task-poll-interval "${BOWL_TASK_POLL_INTERVAL}"
     --log-level "${BOWL_LOG_LEVEL}"
     --log-format "${BOWL_LOG_FORMAT}"
   )
@@ -459,7 +455,6 @@ spec = {
         "raw_pinned_cpus": e.get("BENCH_RAW_CPUS", "0-7"),
         "vhostblk_num_queues": to_int("BOWL_VHOSTBLK_NUM_QUEUES", 1),
         "vhostblk_max_queue_size": to_int("BOWL_VHOSTBLK_MAX_QUEUE_SIZE", 256),
-        "task_poll_interval": e.get("BOWL_TASK_POLL_INTERVAL", "10ms"),
         "volume_default_max_bytes": to_int("BOWL_VOLUME_MAX_BYTES", 68719476736),
     },
     "tools": {

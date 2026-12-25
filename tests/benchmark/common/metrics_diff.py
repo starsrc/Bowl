@@ -17,7 +17,6 @@ KNOWN_GAUGE_NAMES = {
     "bowl_pgx_pool_idle_conns",
     "bowl_pgx_pool_total_conns",
     "bowl_pgx_pool_max_conns",
-    "bowl_task_queue_depth",
     "bowl_go_goroutines",
     "bowl_go_heap_alloc_bytes",
     "bowl_go_heap_objects",
@@ -554,7 +553,7 @@ def build_storage_summary(diff):
     return storage or None
 
 
-def build_pg_and_tasks_summary(diff):
+def build_pg_summary(diff):
     pg = {}
     for (name, _), g in diff["gauges"].items():
         if name.startswith("bowl_pgx_pool_"):
@@ -565,51 +564,9 @@ def build_pg_and_tasks_summary(diff):
             short = name.removeprefix("bowl_pgx_pool_")
             pg[short] = num_val(delta)
 
-    tasks_by_kind = {}
-    queue_depth = {}
-    for (name, ltuple), delta in diff["counters"].items():
-        if name == "bowl_task_runs_total":
-            ld = labels_dict(ltuple)
-            kind = ld.get("kind", "unknown")
-            status = ld.get("status", "unknown")
-            entry = tasks_by_kind.setdefault(kind, {
-                "runs_total": 0.0,
-                "by_status": defaultdict(float),
-                "latency": None,
-            })
-            entry["runs_total"] += delta
-            entry["by_status"][status] += delta
-    for (name, ltuple), hist in diff["histograms"].items():
-        if name == "bowl_task_duration_seconds":
-            ld = labels_dict(ltuple)
-            kind = ld.get("kind", "unknown")
-            entry = tasks_by_kind.setdefault(kind, {
-                "runs_total": 0.0,
-                "by_status": defaultdict(float),
-                "latency": None,
-            })
-            entry["latency"] = summarize_histogram(hist)
-    for (name, ltuple), g in diff["gauges"].items():
-        if name == "bowl_task_queue_depth":
-            ld = labels_dict(ltuple)
-            queue_depth[ld.get("status", "unknown")] = num_val(g["after"])
-
-    out = {}
-    if pg:
-        out["pgx_pool"] = pg
-    if tasks_by_kind or queue_depth:
-        out["tasks"] = {
-            "by_kind": {
-                kind: {
-                    "runs_total": num_val(v["runs_total"]),
-                    "by_status": {sk: num_val(sv) for sk, sv in sorted(v["by_status"].items())},
-                    "latency": v["latency"],
-                }
-                for kind, v in sorted(tasks_by_kind.items())
-            },
-            "queue_depth": {k: queue_depth[k] for k in sorted(queue_depth.keys())},
-        }
-    return out or None
+    if not pg:
+        return None
+    return {"pgx_pool": pg}
 
 
 def build_go_runtime_summary(diff):
@@ -772,11 +729,11 @@ def render_markdown(report):
                 )
             lines.append("")
 
-    pg_tasks = report.get("pg_and_tasks")
-    if pg_tasks:
+    pg_section = report.get("pg")
+    if pg_section:
         has_section = True
-        lines.extend(["#### PostgreSQL Pool & Outbox Tasks", ""])
-        pg = pg_tasks.get("pgx_pool")
+        lines.extend(["#### PostgreSQL Pool", ""])
+        pg = pg_section.get("pgx_pool")
         if pg:
             lines.extend([
                 "| Acquired | Idle | Total | Max | Empty Acquires (delta) |",
@@ -786,24 +743,6 @@ def render_markdown(report):
                 f"| {pg.get('empty_acquire_total', '-')} |",
                 "",
             ])
-        tasks = pg_tasks.get("tasks")
-        if tasks:
-            if tasks.get("by_kind"):
-                lines.extend([
-                    "| Task Kind | Runs | Status Breakdown | Mean (ms) | p50 (ms) | p95 (ms) | p99 (ms) |",
-                    "| --- | ---: | --- | ---: | ---: | ---: | ---: |",
-                ])
-                for kind, info in tasks["by_kind"].items():
-                    lat = info.get("latency") or {}
-                    lines.append(
-                        f"| `{kind}` | {info['runs_total']} | {fmt_kv(info.get('by_status'))} "
-                        f"| {fmt_ms(lat.get('mean_ms'))} | {fmt_ms(lat.get('p50_ms'))} "
-                        f"| {fmt_ms(lat.get('p95_ms'))} | {fmt_ms(lat.get('p99_ms'))} |"
-                    )
-                lines.append("")
-            if tasks.get("queue_depth"):
-                lines.append(f"- **Task Queue Depth (after)**: `{fmt_kv(tasks['queue_depth'])}`")
-                lines.append("")
 
     go_rt = report.get("go_runtime")
     if go_rt:
@@ -879,7 +818,7 @@ def main(argv=None):
         "suite": args.suite or None,
         "http": build_http_summary(diff),
         "storage": build_storage_summary(diff),
-        "pg_and_tasks": build_pg_and_tasks_summary(diff),
+        "pg": build_pg_summary(diff),
         "go_runtime": build_go_runtime_summary(diff),
         "metrics": build_raw_metrics_payload(diff),
     }

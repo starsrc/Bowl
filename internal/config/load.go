@@ -72,14 +72,6 @@ var envBindings = []envBinding{
 	{key: "volume.max_cached_images", envNames: []string{"BOWL_VOLUME_MAX_CACHED_IMAGES"}, kind: kindInt},
 	{key: "volume.default_max_bytes", envNames: []string{"BOWL_VOLUME_DEFAULT_MAX_BYTES"}, kind: kindInt64},
 
-	{key: "task.concurrency", envNames: []string{"BOWL_TASK_CONCURRENCY"}, kind: kindInt},
-	{key: "task.worker_id", envNames: []string{"BOWL_TASK_WORKER_ID"}, kind: kindString},
-	{key: "task.poll_interval", envNames: []string{"BOWL_TASK_POLL_INTERVAL"}, kind: kindDuration},
-	{key: "task.lease_ttl", envNames: []string{"BOWL_TASK_LEASE_TTL"}, kind: kindDuration},
-	{key: "task.reclaim_interval", envNames: []string{"BOWL_TASK_RECLAIM_INTERVAL"}, kind: kindDuration},
-	{key: "task.base_backoff", envNames: []string{"BOWL_TASK_BASE_BACKOFF"}, kind: kindDuration},
-	{key: "task.max_backoff", envNames: []string{"BOWL_TASK_MAX_BACKOFF"}, kind: kindDuration},
-
 	{key: "sandbox.work_dir", envNames: []string{"BOWL_SANDBOX_WORK_DIR"}, kind: kindString},
 	{key: "sandbox.lease_ttl", envNames: []string{"BOWL_SANDBOX_LEASE_TTL"}, kind: kindDuration},
 	{key: "sandbox.ingress_rate_bytes_per_sec", envNames: []string{"BOWL_SANDBOX_INGRESS_RATE_BYTES_PER_SEC"}, kind: kindInt64},
@@ -368,14 +360,6 @@ func setDefaults(v *viper.Viper, d Config) {
 	v.SetDefault("volume.block_direct_io", d.Volume.BlockDirectIO)
 	v.SetDefault("volume.max_cached_images", d.Volume.MaxCachedImages)
 	v.SetDefault("volume.default_max_bytes", d.Volume.DefaultMaxBytes)
-
-	v.SetDefault("task.concurrency", d.Task.Concurrency)
-	v.SetDefault("task.worker_id", d.Task.WorkerID)
-	v.SetDefault("task.poll_interval", d.Task.PollInterval)
-	v.SetDefault("task.lease_ttl", d.Task.LeaseTTL)
-	v.SetDefault("task.reclaim_interval", d.Task.ReclaimInterval)
-	v.SetDefault("task.base_backoff", d.Task.BaseBackoff)
-	v.SetDefault("task.max_backoff", d.Task.MaxBackoff)
 
 	v.SetDefault("sandbox.work_dir", d.Sandbox.WorkDir)
 	v.SetDefault("sandbox.lease_ttl", d.Sandbox.LeaseTTL)

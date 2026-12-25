@@ -163,7 +163,10 @@ func (s *pgStore) ResetBranch(ctx context.Context, volID VolumeID, name, targetR
 		return Branch{}, err
 	}
 
-	var row sqlcgen.VolumeBranch
+	var (
+		row       sqlcgen.VolumeBranch
+		reclaimed []string
+	)
 	err := s.withWriteTx(ctx, func(tx pgx.Tx, q *sqlcgen.Queries) error {
 		if _, err := q.GetVolumeForUpdate(ctx, string(volID)); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
@@ -211,17 +214,15 @@ func (s *pgStore) ResetBranch(ctx context.Context, volID VolumeID, name, targetR
 		}
 
 		if opts.Prune {
-			reclaimed, err := q.DeleteUnreachableCommits(ctx, string(volID))
-			if err != nil {
-				return err
-			}
-			return s.scheduleReclaimTx(ctx, tx, reclaimTargetsFromDeletedCommits(reclaimed))
+			reclaimed, err = q.DeleteUnreachableCommits(ctx, string(volID))
+			return err
 		}
 		return nil
 	})
 	if err != nil {
 		return Branch{}, err
 	}
+	s.reclaimLayersBestEffort(ctx, layerIDsFromStrings(reclaimed))
 	return branchRowToBranch(row), nil
 }
 
@@ -239,7 +240,8 @@ func (s *pgStore) DeleteBranch(ctx context.Context, volID VolumeID, name string)
 		return err
 	}
 
-	return s.withWriteTx(ctx, func(tx pgx.Tx, q *sqlcgen.Queries) error {
+	var reclaimed []string
+	err := s.withWriteTx(ctx, func(tx pgx.Tx, q *sqlcgen.Queries) error {
 		vol, err := q.GetVolumeForUpdate(ctx, string(volID))
 		if err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
@@ -284,12 +286,14 @@ func (s *pgStore) DeleteBranch(ctx context.Context, volID VolumeID, name string)
 		if n == 0 {
 			return ErrNotFound
 		}
-		reclaimed, err := q.DeleteUnreachableCommits(ctx, string(volID))
-		if err != nil {
-			return err
-		}
-		return s.scheduleReclaimTx(ctx, tx, reclaimTargetsFromDeletedCommits(reclaimed))
+		reclaimed, err = q.DeleteUnreachableCommits(ctx, string(volID))
+		return err
 	})
+	if err != nil {
+		return err
+	}
+	s.reclaimLayersBestEffort(ctx, layerIDsFromStrings(reclaimed))
+	return nil
 }
 
 func (s *pgStore) CreateTag(ctx context.Context, volID VolumeID, name, targetRef, message string) (Tag, error) {
@@ -417,7 +421,8 @@ func (s *pgStore) DeleteTag(ctx context.Context, volID VolumeID, name string) er
 		return err
 	}
 
-	return s.withWriteTx(ctx, func(tx pgx.Tx, q *sqlcgen.Queries) error {
+	var reclaimed []string
+	err := s.withWriteTx(ctx, func(tx pgx.Tx, q *sqlcgen.Queries) error {
 		if _, err := q.GetVolumeForUpdate(ctx, string(volID)); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
 				return ErrNotFound
@@ -434,10 +439,12 @@ func (s *pgStore) DeleteTag(ctx context.Context, volID VolumeID, name string) er
 		if n == 0 {
 			return ErrNotFound
 		}
-		reclaimed, err := q.DeleteUnreachableCommits(ctx, string(volID))
-		if err != nil {
-			return err
-		}
-		return s.scheduleReclaimTx(ctx, tx, reclaimTargetsFromDeletedCommits(reclaimed))
+		reclaimed, err = q.DeleteUnreachableCommits(ctx, string(volID))
+		return err
 	})
+	if err != nil {
+		return err
+	}
+	s.reclaimLayersBestEffort(ctx, layerIDsFromStrings(reclaimed))
+	return nil
 }

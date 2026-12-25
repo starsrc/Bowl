@@ -213,17 +213,12 @@ func (h *httpServer) handleCommitSandbox(w http.ResponseWriter, r *http.Request)
 		writeError(w, err)
 		return
 	}
-	wait, err := parseBoolQuery(r, "wait")
-	if err != nil {
-		writeError(w, err)
-		return
-	}
 	var req api.SandboxCommitRequest
 	if err := decodeJSON(w, r, &req, true); err != nil {
 		writeError(w, err)
 		return
 	}
-	commit, err := h.svc.CommitSandbox(r.Context(), sandbox.SandboxID(r.PathValue("id")), req, wait)
+	commit, err := h.svc.CommitSandbox(r.Context(), sandbox.SandboxID(r.PathValue("id")), req)
 	if err != nil {
 		writeError(w, err)
 		return

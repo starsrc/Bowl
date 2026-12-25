@@ -10,10 +10,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/starsrc/bowl/internal/control/api"
-	"github.com/starsrc/bowl/internal/control/task"
 	"github.com/starsrc/bowl/internal/layer"
 	"github.com/starsrc/bowl/internal/objectstore"
 	"github.com/starsrc/bowl/internal/objectstore/pgtest"
@@ -215,16 +213,11 @@ func TestHealthEnrichedAndBackwardCompatible(t *testing.T) {
 	if err := json.Unmarshal(raw, &baseMap); err != nil {
 		t.Fatalf("unmarshal base Health: %v", err)
 	}
-	for _, omitted := range []string{"db_pool", "tasks_by_status", "active_sandboxes", "image_cache_total", "image_cache_idle"} {
+	for _, omitted := range []string{"db_pool", "active_sandboxes", "image_cache_total", "image_cache_idle"} {
 		if _, exists := baseMap[omitted]; exists {
 			t.Fatalf("field %q should be omitted when zero/empty, got %s", omitted, string(raw))
 		}
 	}
-
-	tasks := newMockTaskStore()
-	tasks.tasks["t-1"] = task.Task{ID: "t-1", Status: task.StatusPending}
-	tasks.tasks["t-2"] = task.Task{ID: "t-2", Status: task.StatusPending}
-	tasks.tasks["t-3"] = task.Task{ID: "t-3", Status: task.StatusFailed}
 
 	vols := &obsVolumeStore{
 		mockVolumeStore: newMockVolumeStore(),
@@ -234,7 +227,6 @@ func TestHealthEnrichedAndBackwardCompatible(t *testing.T) {
 	enrichedSvc, err := New(Options{
 		DriverName: "mock",
 		Volumes:    vols,
-		Tasks:      tasks,
 	})
 	if err != nil {
 		t.Fatalf("New enriched: %v", err)
@@ -243,15 +235,12 @@ func TestHealthEnrichedAndBackwardCompatible(t *testing.T) {
 	if err != nil {
 		t.Fatalf("enriched Health: %v", err)
 	}
-	if got.TasksByStatus["pending"] != 2 || got.TasksByStatus["failed"] != 1 {
-		t.Fatalf("TasksByStatus = %+v, want pending=2 failed=1", got.TasksByStatus)
-	}
 	if got.ImageCacheTotal != 5 || got.ImageCacheIdle != 3 {
 		t.Fatalf("volume stats = total:%d idle:%d, want 5/3", got.ImageCacheTotal, got.ImageCacheIdle)
 	}
 }
 
-func TestTracePropagationThroughOutboxAndTaskRunner(t *testing.T) {
+func TestHTTPTraceAndHealthDBPoolWithPostgres(t *testing.T) {
 	pool := pgtest.OpenPool(t)
 	ctx := context.Background()
 
@@ -269,39 +258,20 @@ func TestTracePropagationThroughOutboxAndTaskRunner(t *testing.T) {
 	if err != nil {
 		t.Fatalf("layer.New: %v", err)
 	}
-	sched, err := NewScheduler(ctx, SchedulerOptions{
-		DB:           pool,
-		WorkerID:     "trace-worker",
-		Concurrency:  1,
-		PollInterval: 20 * time.Millisecond,
-		LeaseTTL:     5 * time.Second,
-		Logger:       logger,
-	})
-	if err != nil {
-		t.Fatalf("NewScheduler: %v", err)
-	}
-	t.Cleanup(func() { _ = sched.Close(context.Background()) })
-
 	volStore, err := volume.New(ctx, volume.Options{
 		DB:      pool,
 		Layers:  layerStore,
 		Objects: objStore,
-		Outbox:  sched.VolumeOutbox(),
 	})
 	if err != nil {
 		t.Fatalf("volume.New: %v", err)
 	}
 	t.Cleanup(func() { _ = volStore.Close() })
 
-	if err := sched.Start(ctx, SchedulerTargets{Volumes: volStore}); err != nil {
-		t.Fatalf("sched.Start: %v", err)
-	}
-
 	svc, err := New(Options{
-		DB:        pool,
-		Volumes:   volStore,
-		Scheduler: sched,
-		Logger:    logger,
+		DB:      pool,
+		Volumes: volStore,
+		Logger:  logger,
 	})
 	if err != nil {
 		t.Fatalf("control.New: %v", err)
@@ -321,56 +291,18 @@ func TestTracePropagationThroughOutboxAndTaskRunner(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
 		t.Fatalf("decode create volume response: %v", err)
 	}
-	if created.Commit.CacheTaskID == "" {
-		t.Fatalf("expected cache_task_id in commit response")
+	if created.Commit.ID == "" {
+		t.Fatalf("expected commit id in response")
 	}
 
-	doneTask := waitForControlTaskTerminal(t, sched.Store(), task.TaskID(created.Commit.CacheTaskID))
-	if doneTask.Status != task.StatusSuccess {
-		t.Fatalf("cache task status = %s, want success (err=%s)", doneTask.Status, doneTask.LastError)
-	}
-
-	var payload buildLayerCachePayload
-	if err := json.Unmarshal(doneTask.Payload, &payload); err != nil {
-		t.Fatalf("unmarshal payload: %v", err)
-	}
-	if payload.TraceID != wantTraceID {
-		t.Fatalf("outbox task payload trace_id = %q, want %q", payload.TraceID, wantTraceID)
-	}
-
-	deadline := time.Now().Add(2 * time.Second)
-	var sawHTTP, sawTask bool
-	for time.Now().Before(deadline) {
-		entries := parseJSONLogLines(t, logBuf.String())
-		for _, ev := range entries {
-			if ev["event"] == "http.request" && ev["trace_id"] == wantTraceID {
-				sawHTTP = true
-			}
-			if ev["event"] == "task.run" && ev["trace_id"] == wantTraceID && ev["kind"] == VolumeTaskKindBuildLayerCache && ev["status"] == "success" {
-				sawTask = true
-			}
-		}
-		if sawHTTP && sawTask {
-			break
-		}
-		time.Sleep(15 * time.Millisecond)
-	}
-	if !sawHTTP || !sawTask {
-		t.Fatalf("expected correlated http.request (%v) and task.run (%v) with trace_id=%s; logs:\n%s", sawHTTP, sawTask, wantTraceID, logBuf.String())
-	}
-
-	stats := sched.RunnerStats()
-	if stats.RunsSuccess < 1 {
-		t.Fatalf("RunnerStats().RunsSuccess = %d, want >= 1", stats.RunsSuccess)
-	}
-	foundKind := false
-	for _, ks := range stats.ByKind {
-		if ks.Kind == VolumeTaskKindBuildLayerCache && ks.Success >= 1 && ks.Duration.Count >= 1 {
-			foundKind = true
+	var sawHTTP bool
+	for _, ev := range parseJSONLogLines(t, logBuf.String()) {
+		if ev["event"] == "http.request" && ev["trace_id"] == wantTraceID {
+			sawHTTP = true
 		}
 	}
-	if !foundKind {
-		t.Fatalf("RunnerStats().ByKind missing %s: %+v", VolumeTaskKindBuildLayerCache, stats.ByKind)
+	if !sawHTTP {
+		t.Fatalf("expected http.request log with trace_id=%s; logs:\n%s", wantTraceID, logBuf.String())
 	}
 
 	health, err := svc.Health(ctx)
@@ -379,8 +311,5 @@ func TestTracePropagationThroughOutboxAndTaskRunner(t *testing.T) {
 	}
 	if health.DBPool == nil || health.DBPool.MaxConns <= 0 {
 		t.Fatalf("Health.DBPool = %+v, want populated pool stats", health.DBPool)
-	}
-	if health.TasksByStatus["success"] < 1 {
-		t.Fatalf("Health.TasksByStatus = %+v, want success >= 1", health.TasksByStatus)
 	}
 }

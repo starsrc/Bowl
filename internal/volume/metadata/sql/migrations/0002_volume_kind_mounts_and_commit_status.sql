@@ -2,14 +2,6 @@ ALTER TABLE volume.volumes
     ADD COLUMN kind TEXT NOT NULL DEFAULT 'data' CHECK (kind IN ('data', 'rootfs')),
     ADD COLUMN image_ref TEXT NOT NULL DEFAULT '';
 
-ALTER TABLE volume.commits
-    ADD COLUMN status TEXT NOT NULL DEFAULT 'success'
-        CHECK (status IN ('processing', 'success', 'failed')),
-    ADD COLUMN cache_task_id TEXT NOT NULL DEFAULT '',
-    ADD COLUMN status_error TEXT NOT NULL DEFAULT '';
-
-CREATE INDEX idx_commits_status ON volume.commits (volume_id, status);
-
 CREATE TABLE volume.mounts (
     id TEXT PRIMARY KEY,
     volume_id TEXT NOT NULL REFERENCES volume.volumes(id) ON DELETE RESTRICT,

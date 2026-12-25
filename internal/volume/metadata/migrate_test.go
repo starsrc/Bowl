@@ -141,9 +141,6 @@ func TestQueriesAndDeleteUnreachableCommits(t *testing.T) {
 			SnapshotBytes: ts,
 			SnapshotFiles: 1,
 			CreatedAtNs:   ts,
-			Status:        "processing",
-			CacheTaskID:   "task-" + id,
-			StatusError:   "",
 		})
 		if err != nil {
 			t.Fatalf("InsertCommit %s: %v", id, err)
@@ -162,25 +159,8 @@ func TestQueriesAndDeleteUnreachableCommits(t *testing.T) {
 	insertCommit("vol-2", "v2-c0", "layer-v2-c0", []string{}, "", 1)
 
 	gotM1, err := q.GetCommit(ctx, sqlcgen.GetCommitParams{VolumeID: "vol-1", ID: "m1"})
-	if err != nil || gotM1.MergedSubpath != "/sub" || !slices.Equal(gotM1.ParentIds, []string{"c1", "f1"}) || gotM1.Status != "processing" || gotM1.CacheTaskID != "task-m1" {
+	if err != nil || gotM1.MergedSubpath != "/sub" || !slices.Equal(gotM1.ParentIds, []string{"c1", "f1"}) {
 		t.Fatalf("GetCommit m1 = (%+v, %v)", gotM1, err)
-	}
-
-	n, err := q.MarkCommitFailed(ctx, sqlcgen.MarkCommitFailedParams{VolumeID: "vol-1", ID: "c0", StatusError: "boom"})
-	if err != nil || n != 1 {
-		t.Fatalf("MarkCommitFailed(c0) = (%d, %v), want (1, nil)", n, err)
-	}
-	resetC0, err := q.ResetCommitProcessing(ctx, sqlcgen.ResetCommitProcessingParams{VolumeID: "vol-1", ID: "c0"})
-	if err != nil || resetC0.Status != "processing" || resetC0.StatusError != "" {
-		t.Fatalf("ResetCommitProcessing(c0) = (%+v, %v)", resetC0, err)
-	}
-	n, err = q.MarkCommitReady(ctx, sqlcgen.MarkCommitReadyParams{VolumeID: "vol-1", ID: "c0"})
-	if err != nil || n != 1 {
-		t.Fatalf("MarkCommitReady(c0) = (%d, %v), want (1, nil)", n, err)
-	}
-	n, err = q.MarkCommitFailed(ctx, sqlcgen.MarkCommitFailedParams{VolumeID: "vol-1", ID: "c0", StatusError: "stale"})
-	if err != nil || n != 0 {
-		t.Fatalf("MarkCommitFailed on success commit = (%d, %v), want (0, nil)", n, err)
 	}
 
 	if _, err := q.InsertBranch(ctx, sqlcgen.InsertBranchParams{
@@ -336,11 +316,8 @@ func TestQueriesAndDeleteUnreachableCommits(t *testing.T) {
 		t.Fatalf("Commit tx: %v", err)
 	}
 
-	collectLayerIDs := func(rows []sqlcgen.DeleteUnreachableCommitsRow) []string {
-		out := make([]string, len(rows))
-		for i, r := range rows {
-			out[i] = r.LayerID
-		}
+	collectLayerIDs := func(rows []string) []string {
+		out := slices.Clone(rows)
 		slices.Sort(out)
 		return out
 	}
@@ -353,7 +330,7 @@ func TestQueriesAndDeleteUnreachableCommits(t *testing.T) {
 		t.Fatalf("DeleteUnreachableCommits = %v, want [layer-o1 layer-o2]", got)
 	}
 
-	n, err = q.DeleteBranch(ctx, sqlcgen.DeleteBranchParams{VolumeID: "vol-1", Name: "feature"})
+	n, err := q.DeleteBranch(ctx, sqlcgen.DeleteBranchParams{VolumeID: "vol-1", Name: "feature"})
 	if err != nil || n != 1 {
 		t.Fatalf("DeleteBranch feature = (%d, %v), want (1, nil)", n, err)
 	}
@@ -395,7 +372,7 @@ func TestQueriesAndDeleteUnreachableCommits(t *testing.T) {
 	}
 
 	remainingLayers, err := q.ListVolumeLayersForReclaim(ctx, "vol-1")
-	if err != nil || len(remainingLayers) != 1 || remainingLayers[0].LayerID != "layer-c0" || remainingLayers[0].CacheTaskID != "task-c0" {
+	if err != nil || len(remainingLayers) != 1 || remainingLayers[0] != "layer-c0" {
 		t.Fatalf("ListVolumeLayersForReclaim vol-1 = (%+v, %v)", remainingLayers, err)
 	}
 	remainingCommits, err := q.ListVolumeCommits(ctx, "vol-1")
@@ -404,7 +381,7 @@ func TestQueriesAndDeleteUnreachableCommits(t *testing.T) {
 	}
 
 	v2Layers, err := q.ListVolumeLayersForReclaim(ctx, "vol-2")
-	if err != nil || len(v2Layers) != 1 || v2Layers[0].LayerID != "layer-v2-c0" {
+	if err != nil || len(v2Layers) != 1 || v2Layers[0] != "layer-v2-c0" {
 		t.Fatalf("ListVolumeLayersForReclaim vol-2 = (%+v, %v)", v2Layers, err)
 	}
 

@@ -50,26 +50,20 @@ func newBlockTestEnv(t *testing.T, defaultMaxBytes int64) *blockTestEnv {
 		t.Fatalf("layer.New() error = %v", err)
 	}
 
-	outbox := newTestOutbox(true, true)
-
 	blockDir := filepath.Join(t.TempDir(), "block-data")
 	volStore, err := New(ctx, Options{
 		DB:                    pool,
 		Layers:                layerStore,
 		Objects:               objStore,
-		Outbox:                outbox,
 		BlockDataDir:          blockDir,
 		MaxCachedImages:       4,
 		DefaultVolumeMaxBytes: defaultMaxBytes,
 	})
 	if err != nil {
-		outbox.close()
 		t.Fatalf("volume.New() error = %v", err)
 	}
-	outbox.attach(volStore)
 
 	t.Cleanup(func() {
-		outbox.close()
 		_ = volStore.Close()
 	})
 
@@ -78,7 +72,6 @@ func newBlockTestEnv(t *testing.T, defaultMaxBytes int64) *blockTestEnv {
 			pool:    pool,
 			objects: objStore,
 			layers:  layerStore,
-			outbox:  outbox,
 			store:   volStore.(*pgStore),
 		},
 		blockDataDir: blockDir,
@@ -214,12 +207,6 @@ func TestBlockMountEphemeralCloseROCommitAndQuota(t *testing.T) {
 	}
 	if vol.Quota.MaxBytes != diskSize {
 		t.Fatalf("vol.Quota.MaxBytes = %d, want %d", vol.Quota.MaxBytes, diskSize)
-	}
-
-	waitCtx, waitCancel := context.WithTimeout(ctx, 15*time.Second)
-	defer waitCancel()
-	if _, err := env.store.WaitCommitReady(waitCtx, vol.ID, c0.ID); err != nil {
-		t.Fatalf("WaitCommitReady(c0): %v", err)
 	}
 
 	bm1, err := env.store.OpenBlockMount(ctx, AcquireMountOptions{
@@ -417,9 +404,6 @@ func TestBlockMountEphemeralCloseROCommitAndQuota(t *testing.T) {
 		t.Fatalf("ReadFile(/d.txt) = %v, want ErrNotFound", err)
 	}
 
-	if _, err := env.store.WaitCommitReady(waitCtx, vol.ID, c2.ID); err != nil {
-		t.Fatalf("WaitCommitReady(c2): %v", err)
-	}
 	bmRO2, err := env.store.OpenBlockMount(ctx, AcquireMountOptions{
 		VolumeID:   vol.ID,
 		Branch:     "main",
@@ -467,22 +451,14 @@ func TestBlockMountCommitReplayFailureLeavesBranchCleanAndRetryable(t *testing.T
 	env := newBlockTestEnv(t, diskSize)
 	ctx := context.Background()
 
-	vol, c0, err := env.store.CreateVolume(ctx, CreateVolumeOptions{Name: "blk-issue-340"})
+	vol, _, err := env.store.CreateVolume(ctx, CreateVolumeOptions{Name: "blk-issue-340"})
 	if err != nil {
 		t.Fatalf("CreateVolume: %v", err)
-	}
-	waitCtx, waitCancel := context.WithTimeout(ctx, 15*time.Second)
-	defer waitCancel()
-	if _, err := env.store.WaitCommitReady(waitCtx, vol.ID, c0.ID); err != nil {
-		t.Fatalf("WaitCommitReady(c0): %v", err)
 	}
 
 	c1, err := env.store.WriteFile(ctx, vol.ID, "main", "/base.txt", []byte("base-v1"), WritePathOptions{Message: "seed base"})
 	if err != nil {
 		t.Fatalf("WriteFile(base.txt): %v", err)
-	}
-	if _, err := env.store.WaitCommitReady(waitCtx, vol.ID, c1.ID); err != nil {
-		t.Fatalf("WaitCommitReady(c1): %v", err)
 	}
 
 	bm, err := env.store.OpenBlockMount(ctx, AcquireMountOptions{
@@ -608,9 +584,6 @@ func TestBlockMountCommitReplayFailureLeavesBranchCleanAndRetryable(t *testing.T
 		t.Fatalf("expected Close to remove %s, stat err = %v", workDir, err)
 	}
 
-	if _, err := env.store.WaitCommitReady(waitCtx, vol.ID, c2.ID); err != nil {
-		t.Fatalf("WaitCommitReady(c2): %v", err)
-	}
 	bmRemount, err := env.store.OpenBlockMount(ctx, AcquireMountOptions{
 		VolumeID:   vol.ID,
 		Branch:     "main",
@@ -782,9 +755,6 @@ func TestEndToEndMultiRoundHotCommitReplayAndDiff(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateVolume: %v", err)
 	}
-	if _, err := env.store.WaitCommitReady(ctx, vol.ID, initCommit.ID); err != nil {
-		t.Fatalf("WaitCommitReady init: %v", err)
-	}
 
 	upper0, err := env.store.openTempUpperFromCommit(ctx, vol, initCommit)
 	if err != nil {
@@ -825,10 +795,6 @@ func TestEndToEndMultiRoundHotCommitReplayAndDiff(t *testing.T) {
 	if err != nil {
 		t.Fatalf("commitTempLayer c1: %v", err)
 	}
-	c1Ready, err := env.store.WaitCommitReady(ctx, vol.ID, c1.ID)
-	if err != nil {
-		t.Fatalf("WaitCommitReady c1: %v", err)
-	}
 
 	ic, err := ext4blk.NewImageCache(filepath.Join(t.TempDir(), "imgcache"), 4)
 	if err != nil {
@@ -836,8 +802,8 @@ func TestEndToEndMultiRoundHotCommitReplayAndDiff(t *testing.T) {
 	}
 	defer ic.Close()
 
-	sharedImg, err := ic.Acquire(ctx, c1Ready.LayerID, func(ctx context.Context) (*ext4meta.Bundle, error) {
-		return env.store.loadExt4Meta(ctx, c1Ready.LayerID)
+	sharedImg, err := ic.Acquire(ctx, c1.LayerID, func(ctx context.Context) (*ext4meta.Bundle, error) {
+		return env.store.loadExt4Meta(ctx, c1.LayerID)
 	}, env.store)
 	if err != nil {
 		t.Fatalf("ImageCache.Acquire c1: %v", err)
@@ -882,7 +848,7 @@ func TestEndToEndMultiRoundHotCommitReplayAndDiff(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Snapshot C2: %v", err)
 	}
-	upperC2, err := env.store.openTempUpperFromCommit(ctx, vol, c1Ready)
+	upperC2, err := env.store.openTempUpperFromCommit(ctx, vol, c1)
 	if err != nil {
 		_ = dev.AbortSnapshot(snapC2)
 		t.Fatalf("openTempUpperFromCommit C2: %v", err)
@@ -899,7 +865,7 @@ func TestEndToEndMultiRoundHotCommitReplayAndDiff(t *testing.T) {
 		_ = dev.AbortSnapshot(snapC2)
 		t.Fatalf("ReplayDiffToUpper C2: %v", err)
 	}
-	c2, err := env.store.commitTempLayer(ctx, vol.ID, vol.DefaultBranch, upperC2, c1Ready.ID, "", "", "c2 hot commit", "")
+	c2, err := env.store.commitTempLayer(ctx, vol.ID, vol.DefaultBranch, upperC2, c1.ID, "", "", "c2 hot commit", "")
 	if err != nil {
 		_ = upperC2.Close(ctx)
 		_ = dev.AbortSnapshot(snapC2)
@@ -907,9 +873,6 @@ func TestEndToEndMultiRoundHotCommitReplayAndDiff(t *testing.T) {
 	}
 	if err := dev.CommitSnapshot(snapC2); err != nil {
 		t.Fatalf("CommitSnapshot C2: %v", err)
-	}
-	if c2.Status != CommitStatusProcessing {
-		t.Fatalf("expected C2 to start as processing, got %s", c2.Status)
 	}
 
 	v3Path := filepath.Join(payloadDir, "app_v3.conf")
@@ -951,41 +914,32 @@ func TestEndToEndMultiRoundHotCommitReplayAndDiff(t *testing.T) {
 		t.Fatalf("CommitSnapshot C3: %v", err)
 	}
 
-	c2Ready, err := env.store.WaitCommitReady(ctx, vol.ID, c2.ID)
-	if err != nil {
-		t.Fatalf("WaitCommitReady C2: %v", err)
-	}
-	c3Ready, err := env.store.WaitCommitReady(ctx, vol.ID, c3.ID)
-	if err != nil {
-		t.Fatalf("WaitCommitReady C3: %v", err)
-	}
-
-	gotV2, err := env.store.ReadFile(ctx, vol.ID, string(c2Ready.ID), "/etc/app.conf")
+	gotV2, err := env.store.ReadFile(ctx, vol.ID, string(c2.ID), "/etc/app.conf")
 	if err != nil || !bytes.Equal(gotV2, v2Content) {
 		t.Fatalf("C2 /etc/app.conf mismatch: got=%q err=%v", string(gotV2), err)
 	}
-	gotV3, err := env.store.ReadFile(ctx, vol.ID, string(c3Ready.ID), "/etc/app.conf")
+	gotV3, err := env.store.ReadFile(ctx, vol.ID, string(c3.ID), "/etc/app.conf")
 	if err != nil || !bytes.Equal(gotV3, v3Content) {
 		t.Fatalf("C3 /etc/app.conf mismatch: got=%q err=%v", string(gotV3), err)
 	}
-	gotUntouched, err := env.store.ReadFile(ctx, vol.ID, string(c3Ready.ID), "/untouched.bin")
+	gotUntouched, err := env.store.ReadFile(ctx, vol.ID, string(c3.ID), "/untouched.bin")
 	if err != nil || !bytes.Equal(gotUntouched, untouchedPayload) {
 		t.Fatalf("C3 /untouched.bin mismatch: len=%d err=%v", len(gotUntouched), err)
 	}
-	gotBigHardlink, err := env.store.ReadFile(ctx, vol.ID, string(c3Ready.ID), "/data/big_hardlink.bin")
+	gotBigHardlink, err := env.store.ReadFile(ctx, vol.ID, string(c3.ID), "/data/big_hardlink.bin")
 	if err != nil || !bytes.Equal(gotBigHardlink, bigContent) {
 		t.Fatalf("C3 /data/big_hardlink.bin mismatch: len=%d err=%v", len(gotBigHardlink), err)
 	}
-	gotMovedBig, err := env.store.ReadFile(ctx, vol.ID, string(c3Ready.ID), "/moved_big.bin")
+	gotMovedBig, err := env.store.ReadFile(ctx, vol.ID, string(c3.ID), "/moved_big.bin")
 	if err != nil || !bytes.Equal(gotMovedBig, bigContent) {
 		t.Fatalf("C3 /moved_big.bin mismatch: len=%d err=%v", len(gotMovedBig), err)
 	}
 
-	h1Attr, err := env.store.StatPath(ctx, vol.ID, string(c3Ready.ID), "/data/big_hardlink.bin")
+	h1Attr, err := env.store.StatPath(ctx, vol.ID, string(c3.ID), "/data/big_hardlink.bin")
 	if err != nil {
 		t.Fatalf("StatPath hardlink 1: %v", err)
 	}
-	h2Attr, err := env.store.StatPath(ctx, vol.ID, string(c3Ready.ID), "/moved_big.bin")
+	h2Attr, err := env.store.StatPath(ctx, vol.ID, string(c3.ID), "/moved_big.bin")
 	if err != nil {
 		t.Fatalf("StatPath hardlink 2: %v", err)
 	}
@@ -993,29 +947,29 @@ func TestEndToEndMultiRoundHotCommitReplayAndDiff(t *testing.T) {
 		t.Fatalf("expected hardlinks to share inode with nlink=2, got ino1=%d ino2=%d nlink=%d", h1Attr.Ino, h2Attr.Ino, h1Attr.Nlink)
 	}
 
-	longLinkAttr, err := env.layers.ResolvePath(ctx, c3Ready.LayerID, "/data/long.link", false)
+	longLinkAttr, err := env.layers.ResolvePath(ctx, c3.LayerID, "/data/long.link", false)
 	if err != nil {
 		t.Fatalf("ResolvePath long.link: %v", err)
 	}
-	gotLongTarget, err := env.layers.ReadLink(ctx, c3Ready.LayerID, longLinkAttr.Ino)
+	gotLongTarget, err := env.layers.ReadLink(ctx, c3.LayerID, longLinkAttr.Ino)
 	if err != nil || gotLongTarget != longSymTarget {
 		t.Fatalf("long symlink mismatch: got=%q want=%q err=%v", gotLongTarget, longSymTarget, err)
 	}
 
-	appC2Attr, err := env.layers.ResolvePath(ctx, c2Ready.LayerID, "/etc/app.conf", true)
+	appC2Attr, err := env.layers.ResolvePath(ctx, c2.LayerID, "/etc/app.conf", true)
 	if err != nil {
 		t.Fatalf("ResolvePath C2 app.conf: %v", err)
 	}
-	envXattr, err := env.layers.GetXattr(ctx, c2Ready.LayerID, appC2Attr.Ino, "user.env")
+	envXattr, err := env.layers.GetXattr(ctx, c2.LayerID, appC2Attr.Ino, "user.env")
 	if err != nil || string(envXattr) != "prod" {
 		t.Fatalf("C2 xattr user.env mismatch: got=%q err=%v", string(envXattr), err)
 	}
-	ownerXattr, err := env.layers.GetXattr(ctx, c2Ready.LayerID, appC2Attr.Ino, "user.owner")
+	ownerXattr, err := env.layers.GetXattr(ctx, c2.LayerID, appC2Attr.Ino, "user.owner")
 	if err != nil || string(ownerXattr) != "sandbox" {
 		t.Fatalf("C2 xattr user.owner mismatch: got=%q err=%v", string(ownerXattr), err)
 	}
 
-	diffs, err := env.store.Diff(ctx, vol.ID, string(c1Ready.ID), string(c3Ready.ID), "/")
+	diffs, err := env.store.Diff(ctx, vol.ID, string(c1.ID), string(c3.ID), "/")
 	if err != nil {
 		t.Fatalf("volume.Diff C1->C3: %v", err)
 	}
@@ -1039,8 +993,8 @@ func TestEndToEndMultiRoundHotCommitReplayAndDiff(t *testing.T) {
 		t.Fatalf("expected /untouched.bin NOT in diff, got %v", diffMap["/untouched.bin"])
 	}
 
-	sharedImgC3, err := ic.Acquire(ctx, c3Ready.LayerID, func(ctx context.Context) (*ext4meta.Bundle, error) {
-		return env.store.loadExt4Meta(ctx, c3Ready.LayerID)
+	sharedImgC3, err := ic.Acquire(ctx, c3.LayerID, func(ctx context.Context) (*ext4meta.Bundle, error) {
+		return env.store.loadExt4Meta(ctx, c3.LayerID)
 	}, env.store)
 	if err != nil {
 		t.Fatalf("ImageCache.Acquire C3: %v", err)
@@ -1086,9 +1040,6 @@ func TestCoWAndSharedImageReadCoalescing(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateVolume: %v", err)
 	}
-	if _, err := env.store.WaitCommitReady(ctx, vol.ID, initCommit.ID); err != nil {
-		t.Fatalf("WaitCommitReady(init): %v", err)
-	}
 
 	upper, err := env.store.openTempUpperFromCommit(ctx, vol, initCommit)
 	if err != nil {
@@ -1118,9 +1069,6 @@ func TestCoWAndSharedImageReadCoalescing(t *testing.T) {
 	commit, err := env.store.commitTempLayer(ctx, vol.ID, "main", upper, initCommit.ID, "", "", "seed", "")
 	if err != nil {
 		t.Fatalf("commitTempLayer: %v", err)
-	}
-	if _, err := env.store.WaitCommitReady(ctx, vol.ID, commit.ID); err != nil {
-		t.Fatalf("WaitCommitReady: %v", err)
 	}
 
 	bundle, err := env.store.loadExt4Meta(ctx, commit.LayerID)
@@ -1298,16 +1246,11 @@ func TestBlockMountIncrementalSubFileCommitStorage(t *testing.T) {
 		return delta
 	}
 
-	vol, c0, err := env.store.CreateVolume(ctx, CreateVolumeOptions{
+	vol, _, err := env.store.CreateVolume(ctx, CreateVolumeOptions{
 		Name: "blk-inc-storage",
 	})
 	if err != nil {
 		t.Fatalf("CreateVolume: %v", err)
-	}
-	waitCtx, waitCancel := context.WithTimeout(ctx, 30*time.Second)
-	defer waitCancel()
-	if _, err := env.store.WaitCommitReady(waitCtx, vol.ID, c0.ID); err != nil {
-		t.Fatalf("WaitCommitReady(c0): %v", err)
 	}
 
 	origData := make([]byte, initSize)
@@ -1317,9 +1260,6 @@ func TestBlockMountIncrementalSubFileCommitStorage(t *testing.T) {
 	c1, err := env.store.WriteFile(ctx, vol.ID, "main", "/big.bin", origData, WritePathOptions{Mode: 0o644, Message: "c1-16MiB"})
 	if err != nil {
 		t.Fatalf("WriteFile(c1): %v", err)
-	}
-	if _, err := env.store.WaitCommitReady(waitCtx, vol.ID, c1.ID); err != nil {
-		t.Fatalf("WaitCommitReady(c1): %v", err)
 	}
 
 	bm, err := env.store.OpenBlockMount(ctx, AcquireMountOptions{
@@ -1419,9 +1359,6 @@ func TestBlockMountIncrementalSubFileCommitStorage(t *testing.T) {
 		if err != nil {
 			_ = bm.AbortSnapshot(snap)
 			t.Fatalf("Commit(%s): %v", msg, err)
-		}
-		if _, err := env.store.WaitCommitReady(waitCtx, vol.ID, c.ID); err != nil {
-			t.Fatalf("WaitCommitReady(%s): %v", msg, err)
 		}
 		return c
 	}
@@ -1562,16 +1499,11 @@ func TestBlockMountManifestSpillLifecycle(t *testing.T) {
 	env := newBlockTestEnv(t, diskSize)
 	ctx := context.Background()
 
-	vol, c0, err := env.store.CreateVolume(ctx, CreateVolumeOptions{
+	vol, _, err := env.store.CreateVolume(ctx, CreateVolumeOptions{
 		Name: "blk-manifest-spill",
 	})
 	if err != nil {
 		t.Fatalf("CreateVolume: %v", err)
-	}
-	waitCtx, waitCancel := context.WithTimeout(ctx, 15*time.Second)
-	defer waitCancel()
-	if _, err := env.store.WaitCommitReady(waitCtx, vol.ID, c0.ID); err != nil {
-		t.Fatalf("WaitCommitReady(c0): %v", err)
 	}
 
 	bm, err := env.store.OpenBlockMount(ctx, AcquireMountOptions{

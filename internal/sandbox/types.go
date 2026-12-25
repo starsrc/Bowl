@@ -91,15 +91,10 @@ type CreateOptions struct {
 	MemSizeMiB     int
 	KernelImage    string
 	KernelBootArgs string
-	AgentPort          uint32
-	ExposedPorts       []uint16
-	Ingress            *IngressOptions
-	Env                map[string]string
-	AllowAllPorts      bool
-	EnvdAccessToken    string
-	TrafficAccessToken string
-	AllowPublicTraffic bool
-	E2B                bool
+	AgentPort      uint32
+	ExposedPorts   []uint16
+	Ingress        *IngressOptions
+	Env            map[string]string
 }
 
 type CommitOptions struct {

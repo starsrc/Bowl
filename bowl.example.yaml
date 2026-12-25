@@ -110,12 +110,3 @@ client:
   socket: ""
   json: false
   quiet: false
-
-e2b:
-  enabled: false
-  api_keys: []
-  default_template: "base"
-  templates: {}
-  default_timeout_sec: 300
-  max_timeout_sec: 86400
-  envd_version: "0.5.7"

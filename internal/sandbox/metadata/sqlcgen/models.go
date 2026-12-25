@@ -4,19 +4,6 @@
 
 package sqlcgen
 
-type SandboxE2bSandbox struct {
-	SandboxID          string
-	TemplateID         string
-	Alias              string
-	Metadata           []byte
-	EnvdAccessToken    string
-	TrafficAccessToken string
-	AllowPublicTraffic bool
-	ExpiresAtNs        int64
-	EphemeralVolumeID  string
-	CreatedAtNs        int64
-}
-
 type SandboxSandbox struct {
 	ID                    string
 	Status                string

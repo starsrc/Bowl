@@ -98,12 +98,6 @@ var bowldFlagKeyMap = map[string]string{
 	"observability-flight-recorder-enabled":     "observability.flight_recorder_enabled",
 	"observability-flight-recorder-min-age":     "observability.flight_recorder_min_age",
 	"observability-flight-recorder-max-bytes":   "observability.flight_recorder_max_bytes",
-	"e2b-enabled":                               "e2b.enabled",
-	"e2b-api-keys":                              "e2b.api_keys",
-	"e2b-default-template":                      "e2b.default_template",
-	"e2b-default-timeout-sec":                   "e2b.default_timeout_sec",
-	"e2b-max-timeout-sec":                       "e2b.max_timeout_sec",
-	"e2b-envd-version":                          "e2b.envd_version",
 }
 
 func parseConfig(args []string, lookupEnv func(string) (string, bool)) (Config, error) {
@@ -198,14 +192,6 @@ func parseConfigWithOptions(args []string, lookupEnv func(string) (string, bool)
 	fs.BoolVar(&cfg.Observability.FlightRecorderEnabled, "observability-flight-recorder-enabled", defaults.Observability.FlightRecorderEnabled, "Enable Go runtime/trace FlightRecorder")
 	fs.DurationVar(&cfg.Observability.FlightRecorderMinAge, "observability-flight-recorder-min-age", defaults.Observability.FlightRecorderMinAge, "Minimum age of trace events kept by FlightRecorder")
 	fs.Int64Var(&cfg.Observability.FlightRecorderMaxBytes, "observability-flight-recorder-max-bytes", defaults.Observability.FlightRecorderMaxBytes, "Approximate maximum memory in bytes for FlightRecorder")
-
-	var e2bAPIKeys string
-	fs.BoolVar(&cfg.E2B.Enabled, "e2b-enabled", defaults.E2B.Enabled, "Enable E2B compatible control plane API")
-	fs.StringVar(&e2bAPIKeys, "e2b-api-keys", "", "Comma-separated E2B API keys")
-	fs.StringVar(&cfg.E2B.DefaultTemplate, "e2b-default-template", defaults.E2B.DefaultTemplate, "Default E2B template ID")
-	fs.IntVar(&cfg.E2B.DefaultTimeoutSec, "e2b-default-timeout-sec", defaults.E2B.DefaultTimeoutSec, "Default E2B sandbox timeout in seconds")
-	fs.IntVar(&cfg.E2B.MaxTimeoutSec, "e2b-max-timeout-sec", defaults.E2B.MaxTimeoutSec, "Maximum E2B sandbox timeout in seconds")
-	fs.StringVar(&cfg.E2B.EnvdVersion, "e2b-envd-version", defaults.E2B.EnvdVersion, "Reported E2B envd version")
 
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) && opts.usageOut != nil {
@@ -322,7 +308,7 @@ func validateCommon(c Config) error {
 	if (c.Ingress.TLSCert == "") != (c.Ingress.TLSKey == "") {
 		return errors.New("bowld: --ingress-tls-cert and --ingress-tls-key must be set together")
 	}
-	if c.Ingress.Addr != "" && c.Ingress.SandboxDomain == "" && !c.E2B.Enabled {
+	if c.Ingress.Addr != "" && c.Ingress.SandboxDomain == "" {
 		return errors.New("bowld: --sandbox-domain is required when --ingress-addr is set")
 	}
 	if c.Ingress.Addr != "" && !c.Ingress.AllowInsecure && c.Ingress.TLSCert == "" {
@@ -345,9 +331,6 @@ func validateCommon(c Config) error {
 	}
 	if c.Observability.FlightRecorderMinAge < 0 || c.Observability.FlightRecorderMaxBytes < 0 {
 		return errors.New("bowld: observability flight recorder settings must be >= 0")
-	}
-	if err := c.E2B.Validate(); err != nil {
-		return fmt.Errorf("bowld: %w", err)
 	}
 	return nil
 }

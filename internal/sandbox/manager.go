@@ -222,7 +222,6 @@ type instance struct {
 	caCertPath        string
 	exposedPorts      []uint16
 	exposedPortSet    map[uint16]struct{}
-	allowAllPorts     bool
 	baseEnv           []string
 	ingressLimiter    *bwTokenBucket
 	ingressRegistered bool
@@ -445,7 +444,7 @@ func validateExposedPorts(ports []uint16, agentPort uint32) ([]uint16, map[uint1
 	set := make(map[uint16]struct{}, len(ports))
 	out := make([]uint16, 0, len(ports))
 	for _, p := range ports {
-		if p == 0 || uint32(p) == agentproto.DefaultPort || uint32(p) == agentproto.IngressPort || uint32(p) == agentproto.EnvdPort || uint32(p) == agentPort {
+		if p == 0 || uint32(p) == agentproto.DefaultPort || uint32(p) == agentproto.IngressPort || uint32(p) == agentPort {
 			return nil, nil, fmt.Errorf("%w: port %d cannot be exposed", ErrInvalidInput, p)
 		}
 		if _, dup := set[p]; !dup {
@@ -546,10 +545,10 @@ func (m *Manager) Create(ctx context.Context, opts CreateOptions) (res Sandbox, 
 	if opts.Ingress != nil && m.ingressStore == nil {
 		return Sandbox{}, fmt.Errorf("%w: ingress options specified but Manager.Ingress is nil", ErrInvalidInput)
 	}
-	if opts.Ingress != nil && len(exposedPorts) == 0 && !opts.E2B && !opts.AllowAllPorts {
+	if opts.Ingress != nil && len(exposedPorts) == 0 {
 		return Sandbox{}, fmt.Errorf("%w: ingress options require at least one exposed port", ErrInvalidInput)
 	}
-	if m.ingressStore != nil && len(exposedPorts) > 0 && opts.Ingress == nil && !opts.E2B {
+	if m.ingressStore != nil && len(exposedPorts) > 0 && opts.Ingress == nil {
 		return Sandbox{}, fmt.Errorf("%w: exposed ports require Ingress options when Manager.Ingress is configured", ErrInvalidInput)
 	}
 
@@ -559,37 +558,21 @@ func (m *Manager) Create(ctx context.Context, opts CreateOptions) (res Sandbox, 
 		ingressSummary    *IngressSummary
 		ingressAuthSecret []byte
 	)
-	if opts.Ingress != nil || (opts.E2B && m.ingressStore != nil) {
-		var (
-			public         bool
-			authSecret     []byte
-			maxConns       int
-			maxBytesPerSec int64
-		)
-		if opts.Ingress != nil {
-			public = opts.Ingress.Public
-			authSecret = slices.Clone(opts.Ingress.AuthSecret)
-			maxConns = opts.Ingress.MaxConns
-			maxBytesPerSec = opts.Ingress.MaxBytesPerSec
-		}
-		if !opts.E2B && !public && len(authSecret) == 0 {
+	if opts.Ingress != nil {
+		authSecret := slices.Clone(opts.Ingress.AuthSecret)
+		if !opts.Ingress.Public && len(authSecret) == 0 {
 			authSecret = make([]byte, ingress.MinAuthSecretBytes)
 			if _, err := rand.Read(authSecret); err != nil {
 				return Sandbox{}, fmt.Errorf("sandbox: generate ingress auth secret: %w", err)
 			}
 		}
 		ingressRoute = ingress.Route{
-			SandboxID:          string(id),
-			ExposedPorts:       exposedPortSet,
-			Public:             public,
-			AuthSecret:         authSecret,
-			MaxConns:           maxConns,
-			MaxBytesPerSec:     maxBytesPerSec,
-			AllowAllPorts:      opts.AllowAllPorts,
-			EnvdAccessToken:    opts.EnvdAccessToken,
-			TrafficAccessToken: opts.TrafficAccessToken,
-			AllowPublicTraffic: opts.AllowPublicTraffic,
-			E2B:                opts.E2B,
+			SandboxID:      string(id),
+			ExposedPorts:   exposedPortSet,
+			Public:         opts.Ingress.Public,
+			AuthSecret:     authSecret,
+			MaxConns:       opts.Ingress.MaxConns,
+			MaxBytesPerSec: opts.Ingress.MaxBytesPerSec,
 		}
 		if err := ingress.ValidateRoute(ingressRoute); err != nil {
 			return Sandbox{}, fmt.Errorf("%w: %w", ErrInvalidInput, err)
@@ -598,16 +581,12 @@ func (m *Manager) Create(ctx context.Context, opts CreateOptions) (res Sandbox, 
 		if effectiveMaxConns == 0 {
 			effectiveMaxConns = ingress.DefaultMaxConns
 		}
-		summaryPublic := ingressRoute.Public
-		if opts.E2B {
-			summaryPublic = opts.AllowPublicTraffic
-		}
 		ingressSummary = &IngressSummary{
-			Public:         summaryPublic,
+			Public:         ingressRoute.Public,
 			MaxConns:       effectiveMaxConns,
 			MaxBytesPerSec: ingressRoute.MaxBytesPerSec,
 		}
-		if !opts.E2B && !ingressRoute.Public {
+		if !ingressRoute.Public {
 			ingressAuthSecret = slices.Clone(authSecret)
 		}
 		hasIngressRoute = true
@@ -895,9 +874,8 @@ func (m *Manager) Create(ctx context.Context, opts CreateOptions) (res Sandbox, 
 	}
 
 	bootReq := agentproto.BootstrapRequest{
-		ExposedPorts:  exposedPorts,
-		Env:           formatEnvMap(mergedEnv),
-		AllowAllPorts: opts.AllowAllPorts,
+		ExposedPorts: exposedPorts,
+		Env:          formatEnvMap(mergedEnv),
 	}
 	if egressAtt != nil && len(egressAtt.CACertPEM) > 0 {
 		bootReq.CACertPEM = egressAtt.CACertPEM
@@ -941,7 +919,6 @@ func (m *Manager) Create(ctx context.Context, opts CreateOptions) (res Sandbox, 
 		caCertPath:        caCertPath,
 		exposedPorts:      exposedPorts,
 		exposedPortSet:    exposedPortSet,
-		allowAllPorts:     opts.AllowAllPorts,
 		baseEnv:           formatEnvMap(opts.Env),
 		ingressLimiter:    newBWTokenBucket(m.ingressRateBytesPS),
 		ingressRegistered: ingressRegistered,
@@ -1416,26 +1393,6 @@ func (m *Manager) Exec(ctx context.Context, id SandboxID, req ExecRequest) (res 
 	return inst.agent.Exec(ctx, req)
 }
 
-func (m *Manager) DialEnvd(ctx context.Context, sandboxID string) (net.Conn, error) {
-	if ctx == nil {
-		return nil, ErrNilContext
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	inst, err := m.getInstance(ctx, SandboxID(sandboxID))
-	if err != nil {
-		return nil, err
-	}
-	inst.commitMu.Lock()
-	destroyed := inst.destroyed
-	inst.commitMu.Unlock()
-	if destroyed {
-		return nil, ErrNotRunning
-	}
-	return inst.vm.DialGuest(ctx, agentproto.EnvdPort)
-}
-
 func (m *Manager) DialIngress(ctx context.Context, id SandboxID, guestPort uint16) (net.Conn, error) {
 	if ctx == nil {
 		return nil, ErrNilContext
@@ -1454,13 +1411,11 @@ func (m *Manager) DialIngress(ctx context.Context, id SandboxID, guestPort uint1
 		return nil, ErrNotRunning
 	}
 
-	if guestPort == 0 || uint32(guestPort) == agentproto.DefaultPort || uint32(guestPort) == agentproto.IngressPort || uint32(guestPort) == agentproto.EnvdPort || uint32(guestPort) == inst.agentPort {
+	if guestPort == 0 || uint32(guestPort) == agentproto.DefaultPort || uint32(guestPort) == agentproto.IngressPort || uint32(guestPort) == inst.agentPort {
 		return nil, fmt.Errorf("%w: port %d", ErrPortNotExposed, guestPort)
 	}
-	if !inst.allowAllPorts {
-		if _, ok := inst.exposedPortSet[guestPort]; !ok {
-			return nil, fmt.Errorf("%w: port %d", ErrPortNotExposed, guestPort)
-		}
+	if _, ok := inst.exposedPortSet[guestPort]; !ok {
+		return nil, fmt.Errorf("%w: port %d", ErrPortNotExposed, guestPort)
 	}
 
 	conn, err := inst.vm.DialGuest(ctx, agentproto.IngressPort)

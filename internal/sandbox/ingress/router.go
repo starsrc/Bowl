@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"maps"
 	"net"
-	"net/http"
 	"regexp"
 	"strconv"
 	"strings"
@@ -18,13 +17,6 @@ import (
 const (
 	ReservedControlPort uint16 = uint16(agentproto.DefaultPort)
 	ReservedIngressPort uint16 = uint16(agentproto.IngressPort)
-	ReservedEnvdPort    uint16 = uint16(agentproto.EnvdPort)
-	EnvdExternalPort    uint16 = 49983
-
-	HeaderE2BSandboxID          = "E2b-Sandbox-Id"
-	HeaderE2BSandboxPort        = "E2b-Sandbox-Port"
-	HeaderE2BAccessToken        = "X-Access-Token"
-	HeaderE2BTrafficAccessToken = "E2B-Traffic-Access-Token"
 
 	DefaultMaxConns = 64
 
@@ -57,17 +49,12 @@ func (f GuestDialerFunc) DialIngress(ctx context.Context, sandboxID string, gues
 }
 
 type Route struct {
-	SandboxID          string
-	ExposedPorts       map[uint16]struct{}
-	Public             bool
-	AuthSecret         []byte
-	MaxConns           int
-	MaxBytesPerSec     int64
-	AllowAllPorts      bool
-	EnvdAccessToken    string
-	TrafficAccessToken string
-	AllowPublicTraffic bool
-	E2B                bool
+	SandboxID      string
+	ExposedPorts   map[uint16]struct{}
+	Public         bool
+	AuthSecret     []byte
+	MaxConns       int
+	MaxBytesPerSec int64
 }
 
 type RouteStore interface {
@@ -163,7 +150,7 @@ func validateAndCloneRoute(r Route) (Route, error) {
 			return Route{}, ErrForbiddenPort
 		}
 	}
-	if !r.E2B && !r.Public && len(r.AuthSecret) < MinAuthSecretBytes {
+	if !r.Public && len(r.AuthSecret) < MinAuthSecretBytes {
 		return Route{}, fmt.Errorf("%w: private route requires auth secret >= %d bytes", ErrInvalidInput, MinAuthSecretBytes)
 	}
 	if r.MaxConns < 0 {
@@ -192,15 +179,12 @@ func cloneRoute(r Route) Route {
 }
 
 func isReservedPort(port uint16) bool {
-	return port == ReservedControlPort || port == ReservedIngressPort || port == ReservedEnvdPort
+	return port == ReservedControlPort || port == ReservedIngressPort
 }
 
 func isPortAllowed(route Route, port uint16) bool {
 	if port == 0 || isReservedPort(port) {
 		return false
-	}
-	if route.AllowAllPorts {
-		return true
 	}
 	_, ok := route.ExposedPorts[port]
 	return ok
@@ -217,7 +201,6 @@ type ParsedTarget struct {
 	Port           uint16
 	SandboxID      string
 	NormalizedHost string
-	FromHeaders    bool
 }
 
 type SubdomainParser struct {
@@ -266,33 +249,6 @@ func (p *SubdomainParser) Parse(rawHost string) (ParsedTarget, error) {
 		Port:           port,
 		SandboxID:      m[2],
 		NormalizedHost: norm,
-	}, nil
-}
-
-func ParseHeaderTarget(h http.Header, normalizedHost string) (ParsedTarget, error) {
-	idVals := h.Values(HeaderE2BSandboxID)
-	portVals := h.Values(HeaderE2BSandboxPort)
-	if len(idVals) != 1 || len(portVals) != 1 {
-		return ParsedTarget{}, ErrInvalidHost
-	}
-	sandboxID := strings.ToLower(strings.TrimSpace(idVals[0]))
-	if !isValidSandboxID(sandboxID) {
-		return ParsedTarget{}, ErrInvalidHost
-	}
-	portStr := strings.TrimSpace(portVals[0])
-	portNum, err := strconv.ParseUint(portStr, 10, 16)
-	if err != nil || portNum == 0 || strconv.FormatUint(portNum, 10) != portStr {
-		return ParsedTarget{}, ErrInvalidHost
-	}
-	port := uint16(portNum)
-	if isReservedPort(port) {
-		return ParsedTarget{}, ErrForbiddenPort
-	}
-	return ParsedTarget{
-		Port:           port,
-		SandboxID:      sandboxID,
-		NormalizedHost: normalizedHost,
-		FromHeaders:    true,
 	}, nil
 }
 

@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -354,18 +353,16 @@ func TestIngressBridgeBlocksControlPort5200AndUnexposedPorts(t *testing.T) {
 	}
 }
 
-func TestBootstrapAllowAllPortsEnvAndEnvdServer(t *testing.T) {
+func TestBootstrapEnvMergeAndReservedPort(t *testing.T) {
 	dir := shortTestDir(t)
 	ctrlSock := filepath.Join(dir, "ctrl.sock")
 	ingSock := filepath.Join(dir, "ing.sock")
-	envdSock := filepath.Join(dir, "envd.sock")
 	caPath := filepath.Join(dir, "ca.pem")
 
 	handler := newAgentHandler()
 	handler.caCertPath = caPath
 	handler.controlPort = 5200
 	handler.ingressPort = 5201
-	handler.envdPort = 5202
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -377,8 +374,6 @@ func TestBootstrapAllowAllPortsEnvAndEnvdServer(t *testing.T) {
 			listenUnix:        ctrlSock,
 			ingressPort:       5201,
 			ingressListenUnix: ingSock,
-			envdPort:          5202,
-			envdListenUnix:    envdSock,
 		}, handler)
 	}()
 
@@ -394,22 +389,28 @@ func TestBootstrapAllowAllPortsEnvAndEnvdServer(t *testing.T) {
 		t.Fatalf("WaitReady: %v", err)
 	}
 
+	for _, reserved := range []uint16{0, 5200, 5201} {
+		if _, err := cli.Bootstrap(ctx, agentproto.BootstrapRequest{
+			ExposedPorts: []uint16{reserved},
+		}); err == nil {
+			t.Fatalf("expected Bootstrap to reject reserved port %d", reserved)
+		}
+	}
+
 	if _, err := cli.Bootstrap(ctx, agentproto.BootstrapRequest{
-		AllowAllPorts: true,
-		Env:           []string{"BOOT_ONLY=from-boot", "OVERRIDE_ME=from-boot"},
+		ExposedPorts: []uint16{8080},
+		Env:          []string{"BOOT_ONLY=from-boot", "OVERRIDE_ME=from-boot"},
 	}); err != nil {
 		t.Fatalf("Bootstrap: %v", err)
 	}
 
-	for _, blocked := range []uint16{0, 5200, 5201, 5202} {
+	for _, blocked := range []uint16{0, 5200, 5201, 3000} {
 		if handler.isPortExposed(blocked) {
-			t.Fatalf("expected reserved port %d to be blocked even with AllowAllPorts", blocked)
+			t.Fatalf("expected port %d to be blocked", blocked)
 		}
 	}
-	for _, allowed := range []uint16{80, 3000, 8080, 49983} {
-		if !handler.isPortExposed(allowed) {
-			t.Fatalf("expected port %d to be allowed with AllowAllPorts", allowed)
-		}
+	if !handler.isPortExposed(8080) {
+		t.Fatalf("expected exposed port 8080 to be allowed")
 	}
 
 	ex, err := cli.Exec(ctx, agentproto.ExecRequest{
@@ -422,41 +423,6 @@ func TestBootstrapAllowAllPortsEnvAndEnvdServer(t *testing.T) {
 	}
 	if ex.ExitCode != 0 || string(ex.Stdout) != "from-boot|from-exec" {
 		t.Fatalf("unexpected exec env output: exit=%d stdout=%q stderr=%q", ex.ExitCode, ex.Stdout, ex.Stderr)
-	}
-
-	envdClient := &http.Client{
-		Timeout: 2 * time.Second,
-		Transport: &http.Transport{
-			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-				var d net.Dialer
-				return d.DialContext(ctx, "unix", envdSock)
-			},
-		},
-	}
-
-	healthResp, err := envdClient.Get("http://envd/health")
-	if err != nil {
-		t.Fatalf("GET /health: %v", err)
-	}
-	_ = healthResp.Body.Close()
-	if healthResp.StatusCode != http.StatusNoContent {
-		t.Fatalf("GET /health status = %d, want 204", healthResp.StatusCode)
-	}
-
-	envsResp, err := envdClient.Get("http://envd/envs")
-	if err != nil {
-		t.Fatalf("GET /envs: %v", err)
-	}
-	defer envsResp.Body.Close()
-	if envsResp.StatusCode != http.StatusOK {
-		t.Fatalf("GET /envs status = %d, want 200", envsResp.StatusCode)
-	}
-	var gotEnvs map[string]string
-	if err := json.NewDecoder(envsResp.Body).Decode(&gotEnvs); err != nil {
-		t.Fatalf("decode /envs: %v", err)
-	}
-	if gotEnvs["BOOT_ONLY"] != "from-boot" || gotEnvs["OVERRIDE_ME"] != "from-boot" {
-		t.Fatalf("unexpected envd /envs: %+v", gotEnvs)
 	}
 
 	cancel()

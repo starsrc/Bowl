@@ -48,11 +48,6 @@ const (
 	DefaultSlowBlockThreshold           = 100 * time.Millisecond
 	DefaultFlightRecorderMinAge         = 10 * time.Second
 	DefaultFlightRecorderMaxBytes int64 = 10 << 20
-
-	DefaultE2BDefaultTemplate   = "base"
-	DefaultE2BDefaultTimeoutSec = 300
-	DefaultE2BMaxTimeoutSec     = 86400
-	DefaultE2BEnvdVersion       = "0.5.7"
 )
 
 type Config struct {
@@ -74,7 +69,6 @@ type Config struct {
 	Logging       LoggingConfig       `mapstructure:"logging"`
 	Observability ObservabilityConfig `mapstructure:"observability"`
 	Client        ClientConfig        `mapstructure:"client"`
-	E2B           E2BConfig           `mapstructure:"e2b"`
 }
 
 type ServerConfig struct {
@@ -198,91 +192,6 @@ type ClientConfig struct {
 	Quiet  bool   `mapstructure:"quiet"`
 }
 
-type E2BConfig struct {
-	Enabled           bool              `mapstructure:"enabled"`
-	APIKeys           []string          `mapstructure:"api_keys"`
-	DefaultTemplate   string            `mapstructure:"default_template"`
-	Templates         map[string]string `mapstructure:"templates"`
-	DefaultTimeoutSec int               `mapstructure:"default_timeout_sec"`
-	MaxTimeoutSec     int               `mapstructure:"max_timeout_sec"`
-	EnvdVersion       string            `mapstructure:"envd_version"`
-}
-
-func (c E2BConfig) Validate() error {
-	if c.DefaultTimeoutSec < 0 {
-		return &ValidationError{Field: "e2b.default_timeout_sec", Message: "must be >= 0"}
-	}
-	if c.MaxTimeoutSec < 0 {
-		return &ValidationError{Field: "e2b.max_timeout_sec", Message: "must be >= 0"}
-	}
-	if !c.Enabled {
-		return nil
-	}
-	hasKey := false
-	for _, k := range c.APIKeys {
-		if strings.TrimSpace(k) != "" {
-			hasKey = true
-			break
-		}
-	}
-	if !hasKey {
-		return &ValidationError{Field: "e2b.api_keys", Message: "at least one non-empty API key is required when e2b.enabled is true"}
-	}
-	if c.DefaultTimeoutSec <= 0 {
-		return &ValidationError{Field: "e2b.default_timeout_sec", Message: "must be > 0 when e2b.enabled is true"}
-	}
-	if c.MaxTimeoutSec < c.DefaultTimeoutSec {
-		return &ValidationError{Field: "e2b.max_timeout_sec", Message: "must be >= e2b.default_timeout_sec"}
-	}
-	if !IsValidEnvdVersion(c.EnvdVersion) {
-		return &ValidationError{Field: "e2b.envd_version", Message: "must be a valid semver >= 0.1.0"}
-	}
-	return nil
-}
-
-type ValidationError struct {
-	Field   string
-	Message string
-}
-
-func (e *ValidationError) Error() string {
-	return e.Field + ": " + e.Message
-}
-
-func IsValidEnvdVersion(v string) bool {
-	trimmed := strings.TrimSpace(v)
-	if trimmed == "" {
-		return false
-	}
-	core := trimmed
-	if idx := strings.IndexByte(core, '-'); idx >= 0 {
-		if idx == len(core)-1 {
-			return false
-		}
-		core = core[:idx]
-	}
-	parts := strings.Split(core, ".")
-	if len(parts) != 3 {
-		return false
-	}
-	nums := [3]int{}
-	for i, p := range parts {
-		if p == "" {
-			return false
-		}
-		n := 0
-		for j := 0; j < len(p); j++ {
-			ch := p[j]
-			if ch < '0' || ch > '9' {
-				return false
-			}
-			n = n*10 + int(ch-'0')
-		}
-		nums[i] = n
-	}
-	return nums[0] > 0 || nums[1] >= 1
-}
-
 func Default() Config {
 	return Config{
 		DataDir:    DefaultDataDir,
@@ -333,12 +242,6 @@ func Default() Config {
 			SlowBlockThreshold:     DefaultSlowBlockThreshold,
 			FlightRecorderMinAge:   DefaultFlightRecorderMinAge,
 			FlightRecorderMaxBytes: DefaultFlightRecorderMaxBytes,
-		},
-		E2B: E2BConfig{
-			DefaultTemplate:   DefaultE2BDefaultTemplate,
-			DefaultTimeoutSec: DefaultE2BDefaultTimeoutSec,
-			MaxTimeoutSec:     DefaultE2BMaxTimeoutSec,
-			EnvdVersion:       DefaultE2BEnvdVersion,
 		},
 	}
 }
@@ -405,38 +308,4 @@ func (c *Config) trimStrings() {
 	c.Observability.AdminAddr = strings.TrimSpace(c.Observability.AdminAddr)
 	c.Client.Host = strings.TrimSpace(c.Client.Host)
 	c.Client.Socket = strings.TrimSpace(c.Client.Socket)
-	c.E2B.DefaultTemplate = strings.TrimSpace(c.E2B.DefaultTemplate)
-	c.E2B.EnvdVersion = strings.TrimSpace(c.E2B.EnvdVersion)
-	if len(c.E2B.APIKeys) > 0 {
-		cleaned := make([]string, 0, len(c.E2B.APIKeys))
-		for _, k := range c.E2B.APIKeys {
-			if trimmed := strings.TrimSpace(k); trimmed != "" {
-				cleaned = append(cleaned, trimmed)
-			}
-		}
-		if len(cleaned) == 0 {
-			c.E2B.APIKeys = nil
-		} else {
-			c.E2B.APIKeys = cleaned
-		}
-	} else {
-		c.E2B.APIKeys = nil
-	}
-	if len(c.E2B.Templates) > 0 {
-		cleaned := make(map[string]string, len(c.E2B.Templates))
-		for k, v := range c.E2B.Templates {
-			tk := strings.TrimSpace(k)
-			tv := strings.TrimSpace(v)
-			if tk != "" && tv != "" {
-				cleaned[tk] = tv
-			}
-		}
-		if len(cleaned) == 0 {
-			c.E2B.Templates = nil
-		} else {
-			c.E2B.Templates = cleaned
-		}
-	} else {
-		c.E2B.Templates = nil
-	}
 }

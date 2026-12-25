@@ -847,7 +847,12 @@ func TestReadBatch(t *testing.T) {
 		{Key: "missing-key", Offset: 0, Dst: nil},
 	}
 
+	stats := st.(objectstore.StatsProvider)
+	before := stats.Stats().ReadBatchErrs
 	results, err := st.ReadBatch(ctx, reqs)
+	if got := stats.Stats().ReadBatchErrs - before; got != 4 {
+		t.Errorf("ReadBatchErrs delta = %d, want 4 (invalid key, negative offset, two missing objects)", got)
+	}
 	if err != nil {
 		t.Fatalf("ReadBatch() error = %v", err)
 	}

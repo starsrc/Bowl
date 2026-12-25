@@ -220,13 +220,16 @@ func (s *localStore) ReadBatch(ctx context.Context, reqs []ReadRequest) ([]ReadR
 	results := make([]ReadResult, len(reqs))
 	groups := make(map[ObjectKey][]int, len(reqs))
 	keyOrder := make([]ObjectKey, 0, len(reqs))
+	var itemErrs int64
 
 	for i, req := range reqs {
 		if err := ValidateKey(req.Key); err != nil {
+			itemErrs++
 			results[i].Err = err
 			continue
 		}
 		if req.Offset < 0 {
+			itemErrs++
 			results[i].Err = fmt.Errorf("%w: negative offset %d", ErrOutOfRange, req.Offset)
 			continue
 		}
@@ -237,7 +240,6 @@ func (s *localStore) ReadBatch(ctx context.Context, reqs []ReadRequest) ([]ReadR
 	}
 
 	var totalBytes int64
-	var itemErrs int64
 	for _, key := range keyOrder {
 		if err := ctx.Err(); err != nil {
 			s.stats.readBatchErrs.Add(1)

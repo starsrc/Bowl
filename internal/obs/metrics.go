@@ -13,21 +13,79 @@ import (
 	"time"
 )
 
-var DefaultDurationBucketBoundsSec = []float64{
-	0.0001,
-	0.0005,
-	0.001,
-	0.005,
-	0.01,
-	0.025,
-	0.05,
-	0.1,
-	0.25,
-	0.5,
-	1,
-	2.5,
-	5,
-	10,
+var defaultDurationBucketBoundsNs = [...]int64{
+	100_000,
+	500_000,
+	1_000_000,
+	5_000_000,
+	10_000_000,
+	25_000_000,
+	50_000_000,
+	100_000_000,
+	250_000_000,
+	500_000_000,
+	1_000_000_000,
+	2_500_000_000,
+	5_000_000_000,
+	10_000_000_000,
+}
+
+var DefaultDurationBucketBoundsSec = func() []float64 {
+	bounds := make([]float64, len(defaultDurationBucketBoundsNs))
+	for i, ns := range defaultDurationBucketBoundsNs {
+		bounds[i] = float64(ns) / float64(time.Second)
+	}
+	return bounds
+}()
+
+type DurationSnapshot struct {
+	Buckets    [len(defaultDurationBucketBoundsNs) + 1]uint64
+	Count      uint64
+	SumSeconds float64
+}
+
+func (s DurationSnapshot) HistogramSnapshot() HistogramSnapshot {
+	b := make([]uint64, len(s.Buckets))
+	copy(b, s.Buckets[:])
+	return HistogramSnapshot{
+		BoundsSec:  DefaultDurationBucketBoundsSec,
+		Buckets:    b,
+		Count:      s.Count,
+		SumSeconds: s.SumSeconds,
+	}
+}
+
+type DurationHistogram struct {
+	buckets [len(defaultDurationBucketBoundsNs) + 1]atomic.Uint64
+	count   atomic.Uint64
+	sumNs   atomic.Uint64
+}
+
+func (h *DurationHistogram) Observe(d time.Duration) {
+	ns := d.Nanoseconds()
+	if ns < 0 {
+		ns = 0
+	}
+	idx := len(defaultDurationBucketBoundsNs)
+	for i, b := range defaultDurationBucketBoundsNs {
+		if ns <= b {
+			idx = i
+			break
+		}
+	}
+	h.buckets[idx].Add(1)
+	h.count.Add(1)
+	h.sumNs.Add(uint64(ns))
+}
+
+func (h *DurationHistogram) Snapshot() DurationSnapshot {
+	var out DurationSnapshot
+	for i := range h.buckets {
+		out.Buckets[i] = h.buckets[i].Load()
+	}
+	out.Count = h.count.Load()
+	out.SumSeconds = float64(h.sumNs.Load()) / float64(time.Second)
+	return out
 }
 
 type Counter struct {

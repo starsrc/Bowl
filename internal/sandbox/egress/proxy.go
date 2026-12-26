@@ -1078,7 +1078,7 @@ func (p *sandboxProxy) recordAudit(ctx context.Context, snap *runtimeSnapshot, e
 	err := p.audit.Record(auditCtx, redacted)
 	elapsed := time.Since(start)
 	if p.stats != nil {
-		p.stats.auditDur.observe(elapsed)
+		p.stats.auditDur.Observe(elapsed)
 	}
 	if err != nil {
 		if p.stats != nil {

@@ -819,7 +819,7 @@ func (q *virtQueue) executeRequest(req *parsedBlkReq) completedReq {
 			} else if ioBytes > 0 {
 				stats.readBytes.Add(ioBytes)
 			}
-			stats.readDur.observe(elapsed)
+			stats.readDur.Observe(elapsed)
 		case VirtioBlkTOut:
 			stats.writeOps.Add(1)
 			if isErr {
@@ -827,13 +827,13 @@ func (q *virtQueue) executeRequest(req *parsedBlkReq) completedReq {
 			} else if ioBytes > 0 {
 				stats.writeBytes.Add(ioBytes)
 			}
-			stats.writeDur.observe(elapsed)
+			stats.writeDur.Observe(elapsed)
 		case VirtioBlkTFlush:
 			stats.flushOps.Add(1)
 			if isErr {
 				stats.flushErrors.Add(1)
 			}
-			stats.flushDur.observe(elapsed)
+			stats.flushDur.Observe(elapsed)
 		case VirtioBlkTDiscard:
 			stats.discardOps.Add(1)
 			if isErr {

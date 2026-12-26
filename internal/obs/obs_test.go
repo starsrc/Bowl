@@ -169,6 +169,110 @@ func TestFlightRecorderLifecycleAndCooldown(t *testing.T) {
 	}
 }
 
+func TestDurationHistogramObserveAndSnapshot(t *testing.T) {
+	wantBounds := []float64{0.0001, 0.0005, 0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10}
+	if len(DefaultDurationBucketBoundsSec) != len(wantBounds) {
+		t.Fatalf("bounds len = %d, want %d", len(DefaultDurationBucketBoundsSec), len(wantBounds))
+	}
+	for i, want := range wantBounds {
+		if DefaultDurationBucketBoundsSec[i] != want {
+			t.Fatalf("DefaultDurationBucketBoundsSec[%d] = %v, want %v", i, DefaultDurationBucketBoundsSec[i], want)
+		}
+	}
+
+	var h DurationHistogram
+	h.Observe(-5 * time.Millisecond)
+	h.Observe(0)
+	h.Observe(100 * time.Microsecond)
+	h.Observe(100*time.Microsecond + time.Nanosecond)
+	h.Observe(5 * time.Millisecond)
+	h.Observe(10 * time.Second)
+	h.Observe(15 * time.Second)
+
+	snap := h.Snapshot()
+	if snap.Count != 7 {
+		t.Fatalf("count = %d, want 7", snap.Count)
+	}
+	wantBuckets := [15]uint64{
+		0:  3,
+		1:  1,
+		3:  1,
+		13: 1,
+		14: 1,
+	}
+	if snap.Buckets != wantBuckets {
+		t.Fatalf("buckets = %v, want %v", snap.Buckets, wantBuckets)
+	}
+	wantSum := float64(100*time.Microsecond+100*time.Microsecond+time.Nanosecond+5*time.Millisecond+10*time.Second+15*time.Second) / float64(time.Second)
+	if snap.SumSeconds != wantSum {
+		t.Fatalf("sum = %v, want %v", snap.SumSeconds, wantSum)
+	}
+
+	hs := snap.HistogramSnapshot()
+	if len(hs.BoundsSec) != len(DefaultDurationBucketBoundsSec) {
+		t.Fatalf("HistogramSnapshot bounds len = %d, want %d", len(hs.BoundsSec), len(DefaultDurationBucketBoundsSec))
+	}
+	if len(hs.Buckets) != len(snap.Buckets) {
+		t.Fatalf("HistogramSnapshot buckets len = %d, want %d", len(hs.Buckets), len(snap.Buckets))
+	}
+	for i, v := range snap.Buckets {
+		if hs.Buckets[i] != v {
+			t.Fatalf("HistogramSnapshot buckets[%d] = %d, want %d", i, hs.Buckets[i], v)
+		}
+	}
+	if hs.Count != snap.Count || hs.SumSeconds != snap.SumSeconds {
+		t.Fatalf("HistogramSnapshot count/sum = (%d, %v), want (%d, %v)", hs.Count, hs.SumSeconds, snap.Count, snap.SumSeconds)
+	}
+
+	tw := NewTextWriter()
+	tw.WriteHeader("bowl_zero_value_duration_seconds", "histogram", "Zero-value duration histogram.")
+	tw.WriteHistogram("bowl_zero_value_duration_seconds", []Label{{Name: "op", Value: "put"}}, hs)
+	body := string(tw.Bytes())
+	for _, want := range []string{
+		`bowl_zero_value_duration_seconds_bucket{op="put",le="0.0001"} 3`,
+		`bowl_zero_value_duration_seconds_bucket{op="put",le="0.0005"} 4`,
+		`bowl_zero_value_duration_seconds_bucket{op="put",le="0.005"} 5`,
+		`bowl_zero_value_duration_seconds_bucket{op="put",le="10"} 6`,
+		`bowl_zero_value_duration_seconds_bucket{op="put",le="+Inf"} 7`,
+		`bowl_zero_value_duration_seconds_count{op="put"} 7`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("histogram output missing %q:\n%s", want, body)
+		}
+	}
+}
+
+func TestDurationHistogramConcurrentObserve(t *testing.T) {
+	var h DurationHistogram
+	const goroutines = 8
+	const perGoroutine = 250
+
+	var wg sync.WaitGroup
+	for i := 0; i < goroutines; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < perGoroutine; j++ {
+				h.Observe(5 * time.Millisecond)
+			}
+		}()
+	}
+	wg.Wait()
+
+	snap := h.Snapshot()
+	wantCount := uint64(goroutines * perGoroutine)
+	if snap.Count != wantCount {
+		t.Fatalf("count = %d, want %d", snap.Count, wantCount)
+	}
+	if snap.Buckets[3] != wantCount {
+		t.Fatalf("buckets[3] = %d, want %d", snap.Buckets[3], wantCount)
+	}
+	wantSum := float64(wantCount) * (5 * time.Millisecond).Seconds()
+	if snap.SumSeconds != wantSum {
+		t.Fatalf("sum = %v, want %v", snap.SumSeconds, wantSum)
+	}
+}
+
 func BenchmarkCounterAdd(b *testing.B) {
 	var c Counter
 	b.ReportAllocs()

@@ -64,7 +64,7 @@ func (s *localStore) Put(ctx context.Context, payload io.Reader) ([]Extent, erro
 			if totalBytes > 0 {
 				s.stats.putBytes.Add(totalBytes)
 			}
-			s.stats.putDur.observe(time.Since(start))
+			s.stats.putDur.Observe(time.Since(start))
 			return extents, nil
 		}
 		if err != nil {

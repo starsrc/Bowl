@@ -2,64 +2,11 @@ package vhostblk
 
 import (
 	"sync/atomic"
-	"time"
+
+	"github.com/starsrc/bowl/internal/obs"
 )
 
-var durationBucketBoundsNs = [14]int64{
-	100_000,
-	500_000,
-	1_000_000,
-	5_000_000,
-	10_000_000,
-	25_000_000,
-	50_000_000,
-	100_000_000,
-	250_000_000,
-	500_000_000,
-	1_000_000_000,
-	2_500_000_000,
-	5_000_000_000,
-	10_000_000_000,
-}
-
-type DurationSnapshot struct {
-	Buckets    [15]uint64
-	Count      uint64
-	SumSeconds float64
-}
-
-type durationHist struct {
-	buckets [15]atomic.Uint64
-	count   atomic.Uint64
-	sumNs   atomic.Uint64
-}
-
-func (h *durationHist) observe(d time.Duration) {
-	ns := d.Nanoseconds()
-	if ns < 0 {
-		ns = 0
-	}
-	idx := len(durationBucketBoundsNs)
-	for i, b := range durationBucketBoundsNs {
-		if ns <= b {
-			idx = i
-			break
-		}
-	}
-	h.buckets[idx].Add(1)
-	h.count.Add(1)
-	h.sumNs.Add(uint64(ns))
-}
-
-func (h *durationHist) snapshot() DurationSnapshot {
-	var out DurationSnapshot
-	for i := range h.buckets {
-		out.Buckets[i] = h.buckets[i].Load()
-	}
-	out.Count = h.count.Load()
-	out.SumSeconds = float64(h.sumNs.Load()) / float64(time.Second)
-	return out
-}
+type DurationSnapshot = obs.DurationSnapshot
 
 type Stats struct {
 	ReadOps       int64
@@ -86,14 +33,14 @@ type driverStats struct {
 	readOps       atomic.Int64
 	readErrors    atomic.Int64
 	readBytes     atomic.Int64
-	readDur       durationHist
+	readDur       obs.DurationHistogram
 	writeOps      atomic.Int64
 	writeErrors   atomic.Int64
 	writeBytes    atomic.Int64
-	writeDur      durationHist
+	writeDur      obs.DurationHistogram
 	flushOps      atomic.Int64
 	flushErrors   atomic.Int64
-	flushDur      durationHist
+	flushDur      obs.DurationHistogram
 	discardOps    atomic.Int64
 	discardErrors atomic.Int64
 	inflight      atomic.Int64
@@ -107,14 +54,14 @@ func (s *driverStats) snapshot() Stats {
 		ReadOps:       s.readOps.Load(),
 		ReadErrors:    s.readErrors.Load(),
 		ReadBytes:     s.readBytes.Load(),
-		ReadDur:       s.readDur.snapshot(),
+		ReadDur:       s.readDur.Snapshot(),
 		WriteOps:      s.writeOps.Load(),
 		WriteErrors:   s.writeErrors.Load(),
 		WriteBytes:    s.writeBytes.Load(),
-		WriteDur:      s.writeDur.snapshot(),
+		WriteDur:      s.writeDur.Snapshot(),
 		FlushOps:      s.flushOps.Load(),
 		FlushErrors:   s.flushErrors.Load(),
-		FlushDur:      s.flushDur.snapshot(),
+		FlushDur:      s.flushDur.Snapshot(),
 		DiscardOps:    s.discardOps.Load(),
 		DiscardErrors: s.discardErrors.Load(),
 		Inflight:      s.inflight.Load(),

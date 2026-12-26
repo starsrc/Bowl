@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"os"
@@ -90,31 +91,21 @@ func (a *app) newVolumeLsCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if vols == nil {
-				vols = []api.VolumeInfo{}
-			}
-			if a.jsonOut {
-				return writeJSON(a.deps.Stdout, vols)
-			}
-			if a.quiet {
-				ids := make([]string, len(vols))
-				for i, v := range vols {
-					ids[i] = v.ID
-				}
-				return writeQuiet(a.deps.Stdout, ids...)
-			}
-			rows := make([][]string, len(vols))
-			for i, v := range vols {
-				rows[i] = []string{
-					v.ID,
-					dash(v.Name),
-					dash(v.Kind),
-					dash(v.DefaultBranch),
-					dash(v.ImageRef),
-					formatTime(v.CreatedAt),
-				}
-			}
-			return writeTable(a.deps.Stdout, []string{"ID", "NAME", "KIND", "DEFAULT_BRANCH", "IMAGE", "CREATED_AT"}, rows)
+			return writeListOutput(
+				a.deps.Stdout, a.jsonOut, a.quiet, vols,
+				func(v api.VolumeInfo) string { return v.ID },
+				[]string{"ID", "NAME", "KIND", "DEFAULT_BRANCH", "IMAGE", "CREATED_AT"},
+				func(v api.VolumeInfo) []string {
+					return []string{
+						v.ID,
+						dash(v.Name),
+						dash(v.Kind),
+						dash(v.DefaultBranch),
+						dash(v.ImageRef),
+						formatTime(v.CreatedAt),
+					}
+				},
+			)
 		}),
 	}
 }
@@ -159,19 +150,27 @@ func (a *app) newVolumeQuotaCmd() *cobra.Command {
 }
 
 func (a *app) newVolumeRmCmd() *cobra.Command {
+	return a.newSingleIDRmCmd("rm <vol-id>", "Remove a volume", (*client.Client).DeleteVolume)
+}
+
+func (a *app) newVolumeRefRmCmd(short, key string, del func(*client.Client, context.Context, string, string) error) *cobra.Command {
 	return &cobra.Command{
-		Use:     "rm <vol-id>",
+		Use:     "rm <vol-id> <name>",
 		Aliases: []string{"remove", "delete"},
-		Short:   "Remove a volume",
-		Args:    cobra.ExactArgs(1),
+		Short:   short,
+		Args:    cobra.ExactArgs(2),
 		RunE: a.run(func(cmd *cobra.Command, args []string, c *client.Client) error {
-			if err := c.DeleteVolume(cmd.Context(), args[0]); err != nil {
+			if err := del(c, cmd.Context(), args[0], args[1]); err != nil {
 				return err
 			}
 			if a.jsonOut {
-				return writeJSON(a.deps.Stdout, map[string]any{"deleted": true, "id": args[0]})
+				return writeJSON(a.deps.Stdout, map[string]any{
+					"deleted":   true,
+					"volume_id": args[0],
+					key:         args[1],
+				})
 			}
-			return writeQuiet(a.deps.Stdout, args[0])
+			return writeQuiet(a.deps.Stdout, args[1])
 		}),
 	}
 }
@@ -231,28 +230,18 @@ func (a *app) newVolumeBranchLsCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if brs == nil {
-				brs = []api.BranchInfo{}
-			}
-			if a.jsonOut {
-				return writeJSON(a.deps.Stdout, brs)
-			}
-			if a.quiet {
-				names := make([]string, len(brs))
-				for i, b := range brs {
-					names[i] = b.Name
-				}
-				return writeQuiet(a.deps.Stdout, names...)
-			}
-			rows := make([][]string, len(brs))
-			for i, b := range brs {
-				rows[i] = []string{
-					b.Name,
-					dash(b.CommitID),
-					formatTime(b.UpdatedAt),
-				}
-			}
-			return writeTable(a.deps.Stdout, []string{"NAME", "COMMIT_ID", "UPDATED_AT"}, rows)
+			return writeListOutput(
+				a.deps.Stdout, a.jsonOut, a.quiet, brs,
+				func(b api.BranchInfo) string { return b.Name },
+				[]string{"NAME", "COMMIT_ID", "UPDATED_AT"},
+				func(b api.BranchInfo) []string {
+					return []string{
+						b.Name,
+						dash(b.CommitID),
+						formatTime(b.UpdatedAt),
+					}
+				},
+			)
 		}),
 	}
 }
@@ -296,25 +285,7 @@ func (a *app) newVolumeBranchResetCmd() *cobra.Command {
 }
 
 func (a *app) newVolumeBranchRmCmd() *cobra.Command {
-	return &cobra.Command{
-		Use:     "rm <vol-id> <name>",
-		Aliases: []string{"remove", "delete"},
-		Short:   "Delete a branch",
-		Args:    cobra.ExactArgs(2),
-		RunE: a.run(func(cmd *cobra.Command, args []string, c *client.Client) error {
-			if err := c.DeleteBranch(cmd.Context(), args[0], args[1]); err != nil {
-				return err
-			}
-			if a.jsonOut {
-				return writeJSON(a.deps.Stdout, map[string]any{
-					"deleted":   true,
-					"volume_id": args[0],
-					"branch":    args[1],
-				})
-			}
-			return writeQuiet(a.deps.Stdout, args[1])
-		}),
-	}
+	return a.newVolumeRefRmCmd("Delete a branch", "branch", (*client.Client).DeleteBranch)
 }
 
 func (a *app) newVolumeLogCmd() *cobra.Command {
@@ -331,29 +302,19 @@ func (a *app) newVolumeLogCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if commits == nil {
-				commits = []api.CommitInfo{}
-			}
-			if a.jsonOut {
-				return writeJSON(a.deps.Stdout, commits)
-			}
-			if a.quiet {
-				ids := make([]string, len(commits))
-				for i, ci := range commits {
-					ids[i] = ci.ID
-				}
-				return writeQuiet(a.deps.Stdout, ids...)
-			}
-			rows := make([][]string, len(commits))
-			for i, ci := range commits {
-				rows[i] = []string{
-					ci.ID,
-					dash(ci.Author),
-					dash(ci.Message),
-					formatTime(ci.CreatedAt),
-				}
-			}
-			return writeTable(a.deps.Stdout, []string{"ID", "AUTHOR", "MESSAGE", "CREATED_AT"}, rows)
+			return writeListOutput(
+				a.deps.Stdout, a.jsonOut, a.quiet, commits,
+				func(ci api.CommitInfo) string { return ci.ID },
+				[]string{"ID", "AUTHOR", "MESSAGE", "CREATED_AT"},
+				func(ci api.CommitInfo) []string {
+					return []string{
+						ci.ID,
+						dash(ci.Author),
+						dash(ci.Message),
+						formatTime(ci.CreatedAt),
+					}
+				},
+			)
 		}),
 	}
 	cmd.Flags().StringVar(&ref, "ref", "", "Starting branch, tag, or commit ref")
@@ -435,29 +396,19 @@ func (a *app) newVolumeTagLsCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if tags == nil {
-				tags = []api.TagInfo{}
-			}
-			if a.jsonOut {
-				return writeJSON(a.deps.Stdout, tags)
-			}
-			if a.quiet {
-				names := make([]string, len(tags))
-				for i, t := range tags {
-					names[i] = t.Name
-				}
-				return writeQuiet(a.deps.Stdout, names...)
-			}
-			rows := make([][]string, len(tags))
-			for i, t := range tags {
-				rows[i] = []string{
-					t.Name,
-					dash(t.CommitID),
-					dash(t.Message),
-					formatTime(t.CreatedAt),
-				}
-			}
-			return writeTable(a.deps.Stdout, []string{"NAME", "COMMIT_ID", "MESSAGE", "CREATED_AT"}, rows)
+			return writeListOutput(
+				a.deps.Stdout, a.jsonOut, a.quiet, tags,
+				func(t api.TagInfo) string { return t.Name },
+				[]string{"NAME", "COMMIT_ID", "MESSAGE", "CREATED_AT"},
+				func(t api.TagInfo) []string {
+					return []string{
+						t.Name,
+						dash(t.CommitID),
+						dash(t.Message),
+						formatTime(t.CreatedAt),
+					}
+				},
+			)
 		}),
 	}
 }
@@ -478,25 +429,7 @@ func (a *app) newVolumeTagInspectCmd() *cobra.Command {
 }
 
 func (a *app) newVolumeTagRmCmd() *cobra.Command {
-	return &cobra.Command{
-		Use:     "rm <vol-id> <name>",
-		Aliases: []string{"remove", "delete"},
-		Short:   "Delete a tag",
-		Args:    cobra.ExactArgs(2),
-		RunE: a.run(func(cmd *cobra.Command, args []string, c *client.Client) error {
-			if err := c.DeleteTag(cmd.Context(), args[0], args[1]); err != nil {
-				return err
-			}
-			if a.jsonOut {
-				return writeJSON(a.deps.Stdout, map[string]any{
-					"deleted":   true,
-					"volume_id": args[0],
-					"tag":       args[1],
-				})
-			}
-			return writeQuiet(a.deps.Stdout, args[1])
-		}),
-	}
+	return a.newVolumeRefRmCmd("Delete a tag", "tag", (*client.Client).DeleteTag)
 }
 
 func (a *app) newVolumeDiffCmd() *cobra.Command {
@@ -511,29 +444,19 @@ func (a *app) newVolumeDiffCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if entries == nil {
-				entries = []api.DiffEntryInfo{}
-			}
-			if a.jsonOut {
-				return writeJSON(a.deps.Stdout, entries)
-			}
-			if a.quiet {
-				paths := make([]string, len(entries))
-				for i, e := range entries {
-					paths[i] = e.Path
-				}
-				return writeQuiet(a.deps.Stdout, paths...)
-			}
-			rows := make([][]string, len(entries))
-			for i, e := range entries {
-				rows[i] = []string{
-					dash(e.Kind),
-					e.Path,
-					dash(e.OldKind),
-					dash(e.NewKind),
-				}
-			}
-			return writeTable(a.deps.Stdout, []string{"KIND", "PATH", "OLD_KIND", "NEW_KIND"}, rows)
+			return writeListOutput(
+				a.deps.Stdout, a.jsonOut, a.quiet, entries,
+				func(e api.DiffEntryInfo) string { return e.Path },
+				[]string{"KIND", "PATH", "OLD_KIND", "NEW_KIND"},
+				func(e api.DiffEntryInfo) []string {
+					return []string{
+						dash(e.Kind),
+						e.Path,
+						dash(e.OldKind),
+						dash(e.NewKind),
+					}
+				},
+			)
 		}),
 	}
 	cmd.Flags().StringVar(&subpath, "subpath", "", "Limit diff to subpath")
@@ -609,28 +532,18 @@ func (a *app) newVolumeFSLsCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if entries == nil {
-				entries = []api.DirEntryInfo{}
-			}
-			if a.jsonOut {
-				return writeJSON(a.deps.Stdout, entries)
-			}
-			if a.quiet {
-				names := make([]string, len(entries))
-				for i, e := range entries {
-					names[i] = e.Name
-				}
-				return writeQuiet(a.deps.Stdout, names...)
-			}
-			rows := make([][]string, len(entries))
-			for i, e := range entries {
-				rows[i] = []string{
-					e.Name,
-					dash(e.Kind),
-					strconv.FormatUint(e.Ino, 10),
-				}
-			}
-			return writeTable(a.deps.Stdout, []string{"NAME", "KIND", "INO"}, rows)
+			return writeListOutput(
+				a.deps.Stdout, a.jsonOut, a.quiet, entries,
+				func(e api.DirEntryInfo) string { return e.Name },
+				[]string{"NAME", "KIND", "INO"},
+				func(e api.DirEntryInfo) []string {
+					return []string{
+						e.Name,
+						dash(e.Kind),
+						strconv.FormatUint(e.Ino, 10),
+					}
+				},
+			)
 		}),
 	}
 	cmd.Flags().StringVar(&ref, "ref", "", "Branch, tag, or commit ref")
@@ -773,30 +686,20 @@ func (a *app) newVolumeMountsCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if mounts == nil {
-				mounts = []api.MountInfo{}
-			}
-			if a.jsonOut {
-				return writeJSON(a.deps.Stdout, mounts)
-			}
-			if a.quiet {
-				ids := make([]string, len(mounts))
-				for i, m := range mounts {
-					ids[i] = m.ID
-				}
-				return writeQuiet(a.deps.Stdout, ids...)
-			}
-			rows := make([][]string, len(mounts))
-			for i, m := range mounts {
-				rows[i] = []string{
-					m.ID,
-					dash(m.Branch),
-					dash(m.Mode),
-					dash(m.HolderID),
-					formatTime(m.ExpiresAt),
-				}
-			}
-			return writeTable(a.deps.Stdout, []string{"ID", "BRANCH", "MODE", "HOLDER_ID", "EXPIRES_AT"}, rows)
+			return writeListOutput(
+				a.deps.Stdout, a.jsonOut, a.quiet, mounts,
+				func(m api.MountInfo) string { return m.ID },
+				[]string{"ID", "BRANCH", "MODE", "HOLDER_ID", "EXPIRES_AT"},
+				func(m api.MountInfo) []string {
+					return []string{
+						m.ID,
+						dash(m.Branch),
+						dash(m.Mode),
+						dash(m.HolderID),
+						formatTime(m.ExpiresAt),
+					}
+				},
+			)
 		}),
 	}
 }

@@ -51,6 +51,27 @@ func writeKV(w io.Writer, pairs [][2]string) error {
 	return tw.Flush()
 }
 
+func writeListOutput[T any](w io.Writer, jsonOut, quiet bool, items []T, quietID func(T) string, headers []string, row func(T) []string) error {
+	if items == nil {
+		items = []T{}
+	}
+	if jsonOut {
+		return writeJSON(w, items)
+	}
+	if quiet {
+		ids := make([]string, len(items))
+		for i, item := range items {
+			ids[i] = quietID(item)
+		}
+		return writeQuiet(w, ids...)
+	}
+	rows := make([][]string, len(items))
+	for i, item := range items {
+		rows[i] = row(item)
+	}
+	return writeTable(w, headers, rows)
+}
+
 func formatTime(t time.Time) string {
 	if t.IsZero() {
 		return "-"

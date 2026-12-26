@@ -378,7 +378,7 @@ func cleanTarPath(raw string) ([]string, bool, error) {
 	}
 
 	var parts []string
-	for _, seg := range strings.Split(raw, "/") {
+	for seg := range strings.SplitSeq(raw, "/") {
 		switch seg {
 		case "", ".":
 			continue

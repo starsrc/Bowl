@@ -736,9 +736,7 @@ func TestCoWDeviceConcurrent64StripesRace(t *testing.T) {
 	}
 
 	var bgWG sync.WaitGroup
-	bgWG.Add(1)
-	go func() {
-		defer bgWG.Done()
+	bgWG.Go(func() {
 		for {
 			select {
 			case <-stopCh:
@@ -751,11 +749,9 @@ func TestCoWDeviceConcurrent64StripesRace(t *testing.T) {
 				time.Sleep(time.Millisecond)
 			}
 		}
-	}()
+	})
 
-	bgWG.Add(1)
-	go func() {
-		defer bgWG.Done()
+	bgWG.Go(func() {
 		snapBuf := make([]byte, 8192)
 		for i := 0; ; i++ {
 			select {
@@ -793,7 +789,7 @@ func TestCoWDeviceConcurrent64StripesRace(t *testing.T) {
 				time.Sleep(2 * time.Millisecond)
 			}
 		}
-	}()
+	})
 
 	wg.Wait()
 	close(stopCh)

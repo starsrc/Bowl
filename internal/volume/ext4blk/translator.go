@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -385,9 +386,7 @@ func ReplayDiffToUpper(
 	}
 
 	placedExt4ToLayer := make(map[uint32]layer.Ino, len(curFS.ByExt4Ino))
-	for ext4Ino, lIno := range reusedExt4ToLayer {
-		placedExt4ToLayer[ext4Ino] = lIno
-	}
+	maps.Copy(placedExt4ToLayer, reusedExt4ToLayer)
 	createdLayerInos := make(map[layer.Ino]bool)
 
 	visitedDirs := map[uint32]bool{ext4meta.RootIno: true}

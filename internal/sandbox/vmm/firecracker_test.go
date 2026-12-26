@@ -72,7 +72,7 @@ func TestFakeFirecrackerProcess(t *testing.T) {
 		chrootDir = filepath.Join(chrootBase, filepath.Base(execFile), id, "root")
 		apiSock = filepath.Join(chrootDir, "run", "firecracker.socket")
 	} else {
-		for i := 0; i < len(args); i++ {
+		for i := range args {
 			if args[i] == "--api-sock" && i+1 < len(args) {
 				apiSock = args[i+1]
 			}

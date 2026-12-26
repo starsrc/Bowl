@@ -897,8 +897,7 @@ func mapRemoteError(err error) error {
 		return fmt.Errorf("%w: %w", ErrInvalidImage, err)
 	}
 
-	var tErr *transport.Error
-	if errors.As(err, &tErr) {
+	if tErr, ok := errors.AsType[*transport.Error](err); ok {
 		if tErr.StatusCode == http.StatusNotFound {
 			return fmt.Errorf("%w: %w", ErrNotFound, err)
 		}

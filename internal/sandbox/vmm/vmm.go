@@ -57,7 +57,7 @@ type StartConfig struct {
 
 func hasBootArgKey(bootArgs, key string) bool {
 	prefix := key + "="
-	for _, tok := range strings.Fields(bootArgs) {
+	for tok := range strings.FieldsSeq(bootArgs) {
 		if strings.HasPrefix(tok, prefix) {
 			return true
 		}

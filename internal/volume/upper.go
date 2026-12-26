@@ -302,10 +302,7 @@ func (u *upper) WriteFile(ctx context.Context, ino layer.Ino, r io.Reader) (int6
 		return u.layers.WriteFile(ctx, u.layerID, ino, r)
 	}
 
-	baseBytes := u.usedBytes - attr.Size
-	if baseBytes < 0 {
-		baseBytes = 0
-	}
+	baseBytes := max(u.usedBytes-attr.Size, 0)
 
 	src := r
 	var qlr *quotaLimitReader

@@ -308,7 +308,7 @@ func TestCommitSnapshotAdoptAndBatchMerge(t *testing.T) {
 	}
 
 	const baseLBA uint64 = 6000
-	for i := uint64(0); i < 300; i++ {
+	for i := range uint64(300) {
 		if _, err := dev.WriteAt(makeBlock(0x11, i), int64((baseLBA+i)*bs)); err != nil {
 			t.Fatalf("WriteAt round1 %d: %v", i, err)
 		}
@@ -361,7 +361,7 @@ func TestCommitSnapshotAdoptAndBatchMerge(t *testing.T) {
 	verifyAll := func(d *CoWDevice) {
 		t.Helper()
 		zeros := make([]byte, bs)
-		for i := uint64(0); i < 620; i++ {
+		for i := range uint64(620) {
 			switch {
 			case i == 12:
 				assertBlock(d, baseLBA+i, makeBlock(0x34, 12))

@@ -70,7 +70,7 @@ func (m *MemoryTable) SetRegions(specs []VhostUserMemoryRegion, fds []int) error
 		if err := validateRegionSpec(spec); err != nil {
 			return err
 		}
-		for j := 0; j < i; j++ {
+		for j := range i {
 			if regionsOverlapGPA(spec.GuestPhysAddr, spec.MemorySize, specs[j].GuestPhysAddr, specs[j].MemorySize) {
 				return fmt.Errorf("%w: overlapping guest physical memory regions", ErrInvalidMemory)
 			}
@@ -218,10 +218,7 @@ func (m *MemoryTable) MapGPA(gpa, size uint64) ([][]byte, error) {
 			rEnd := r.guestPhysAddr + r.memorySize
 			if cur >= r.guestPhysAddr && cur < rEnd {
 				avail := rEnd - cur
-				take := rem
-				if avail < take {
-					take = avail
-				}
+				take := min(avail, rem)
 				off := cur - r.guestPhysAddr
 				chunks = append(chunks, r.data[off:off+take])
 				cur += take

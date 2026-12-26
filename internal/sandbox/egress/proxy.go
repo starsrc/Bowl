@@ -257,11 +257,9 @@ func newSandboxProxy(cfg proxyConfig) (*sandboxProxy, error) {
 		IdleTimeout:       defaultServerIdleTimeout,
 	}
 
-	p.wg.Add(1)
-	go func() {
-		defer p.wg.Done()
+	p.wg.Go(func() {
 		_ = p.server.Serve(ln)
-	}()
+	})
 
 	return p, nil
 }
@@ -1273,7 +1271,7 @@ var hopByHopHeaders = []string{
 
 func stripHopByHopHeaders(h http.Header) {
 	if connHdr := h.Get("Connection"); connHdr != "" {
-		for _, field := range strings.Split(connHdr, ",") {
+		for field := range strings.SplitSeq(connHdr, ",") {
 			if f := strings.TrimSpace(field); f != "" {
 				h.Del(f)
 			}
@@ -1290,7 +1288,7 @@ func copyResponseHeaders(dst, src http.Header) {
 		skip[textproto.CanonicalMIMEHeaderKey(k)] = struct{}{}
 	}
 	for _, connVal := range src.Values("Connection") {
-		for _, field := range strings.Split(connVal, ",") {
+		for field := range strings.SplitSeq(connVal, ",") {
 			if f := strings.TrimSpace(field); f != "" {
 				skip[textproto.CanonicalMIMEHeaderKey(f)] = struct{}{}
 			}

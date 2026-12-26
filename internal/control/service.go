@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/url"
 	"slices"
 	"strings"
@@ -373,9 +374,7 @@ func imageToAPI(img oci.Image) api.ImageInfo {
 	var labels map[string]string
 	if len(img.Config.Labels) > 0 {
 		labels = make(map[string]string, len(img.Config.Labels))
-		for k, v := range img.Config.Labels {
-			labels[k] = v
-		}
+		maps.Copy(labels, img.Config.Labels)
 	}
 	return api.ImageInfo{
 		Digest:       img.Digest,

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"math"
 	"net"
 	"os"
@@ -71,10 +72,7 @@ func (p *cidPool) acquire() (uint32, error) {
 		return cid, nil
 	}
 
-	start := p.next
-	if start < 3 {
-		start = 3
-	}
+	start := max(p.next, 3)
 	cand := start
 	for {
 		if _, inUse := p.used[cand]; !inUse {
@@ -259,9 +257,7 @@ func (inst *instance) info() Sandbox {
 		}
 		if len(inst.egressAtt.Env) > 0 {
 			cp.Env = make(map[string]string, len(inst.egressAtt.Env))
-			for k, v := range inst.egressAtt.Env {
-				cp.Env[k] = v
-			}
+			maps.Copy(cp.Env, inst.egressAtt.Env)
 		}
 		egressCopy = &cp
 	}
@@ -974,9 +970,7 @@ func mergeStartEnv(userEnv map[string]string, egressAtt *egress.Attachment) map[
 		merged[k] = v
 	}
 	if egressAtt != nil {
-		for k, v := range egressAtt.Env {
-			merged[k] = v
-		}
+		maps.Copy(merged, egressAtt.Env)
 		if len(egressAtt.CACertPEM) > 0 {
 			merged["SSL_CERT_FILE"] = defaultGuestCACertPath
 			merged["NODE_EXTRA_CA_CERTS"] = defaultGuestCACertPath
@@ -1040,8 +1034,8 @@ func mergeExecEnv(reqEnv []string, egressAtt *egress.Attachment, caCertPath stri
 	out := make([]string, 0, len(reqEnv)+len(egressAtt.Env)+3)
 	for _, kv := range reqEnv {
 		key := kv
-		if idx := strings.IndexByte(kv, '='); idx >= 0 {
-			key = kv[:idx]
+		if before, _, ok := strings.Cut(kv, "="); ok {
+			key = before
 		}
 		if isProtectedProxyEnvKey(key) {
 			continue
@@ -1080,10 +1074,7 @@ func (m *Manager) heartbeatLoop(ctx context.Context, done chan struct{}, id Sand
 	if blk == nil {
 		return
 	}
-	interval := m.leaseTTL / 3
-	if interval < minHeartbeatInterval {
-		interval = minHeartbeatInterval
-	}
+	interval := max(m.leaseTTL/3, minHeartbeatInterval)
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for {
@@ -1393,15 +1384,13 @@ func handshakeIngressBridge(ctx context.Context, conn net.Conn, guestPort uint16
 
 	stopWatch := make(chan struct{})
 	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
+	wg.Go(func() {
 		select {
 		case <-ctx.Done():
 			_ = conn.SetDeadline(time.Now())
 		case <-stopWatch:
 		}
-	}()
+	})
 	defer func() {
 		close(stopWatch)
 		wg.Wait()

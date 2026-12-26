@@ -117,15 +117,13 @@ func watchConnContext(ctx context.Context, conn any) func() {
 	}
 	done := make(chan struct{})
 	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
+	wg.Go(func() {
 		select {
 		case <-ctx.Done():
 			_ = ds.SetDeadline(time.Now())
 		case <-done:
 		}
-	}()
+	})
 	return func() {
 		close(done)
 		wg.Wait()

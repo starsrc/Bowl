@@ -93,14 +93,12 @@ func TestRegistryPrometheusOutput(t *testing.T) {
 	h := NewDurationHistogram()
 
 	var wg sync.WaitGroup
-	for i := 0; i < 4; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for j := 0; j < 25; j++ {
+	for range 4 {
+		wg.Go(func() {
+			for range 25 {
 				h.Observe(5 * time.Millisecond)
 			}
-		}()
+		})
 	}
 	wg.Wait()
 

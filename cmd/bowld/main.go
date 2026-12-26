@@ -146,8 +146,8 @@ func startServers(cfg Config, handler http.Handler, ingressSrv *http.Server, ing
 	}
 
 	if adminAddr := strings.TrimSpace(cfg.Observability.AdminAddr); adminAddr != "" && adminHandler != nil {
-		if strings.HasPrefix(adminAddr, "unix://") {
-			sockPath := strings.TrimPrefix(adminAddr, "unix://")
+		if after, ok := strings.CutPrefix(adminAddr, "unix://"); ok {
+			sockPath := after
 			if sockPath == "" {
 				cleanup()
 				return nil, errors.New("bowld: admin unix socket path must not be empty")
@@ -176,13 +176,11 @@ func startServers(cfg Config, handler http.Handler, ingressSrv *http.Server, ing
 	}
 
 	serve := func(srv *http.Server, ln net.Listener, label string) {
-		sg.wg.Add(1)
-		go func() {
-			defer sg.wg.Done()
+		sg.wg.Go(func() {
 			if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 				sg.errCh <- fmt.Errorf("bowld: %s server error: %w", label, err)
 			}
-		}()
+		})
 	}
 
 	if sg.unixListener != nil {

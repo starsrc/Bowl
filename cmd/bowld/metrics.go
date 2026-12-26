@@ -102,17 +102,6 @@ func buildObsRegistry(src metricsSources) *obs.Registry {
 	return reg
 }
 
-func toObsHistogram(buckets [15]uint64, count uint64, sumSeconds float64) obs.HistogramSnapshot {
-	b := make([]uint64, len(buckets))
-	copy(b, buckets[:])
-	return obs.HistogramSnapshot{
-		BoundsSec:  obs.DefaultDurationBucketBoundsSec,
-		Buckets:    b,
-		Count:      count,
-		SumSeconds: sumSeconds,
-	}
-}
-
 func nonNegativeDiff(total, sub int64) int64 {
 	if total <= sub {
 		return 0
@@ -137,9 +126,9 @@ func writeObjectStoreMetrics(tw *obs.TextWriter, st objectstore.Stats) {
 	tw.WriteCounter("bowl_objectstore_bytes_total", []obs.Label{{Name: "op", Value: "read_batch"}}, float64(st.ReadBatchByte))
 
 	tw.WriteHeader("bowl_objectstore_op_duration_seconds", "histogram", "Objectstore operation duration in seconds.")
-	tw.WriteHistogram("bowl_objectstore_op_duration_seconds", []obs.Label{{Name: "op", Value: "put"}}, toObsHistogram(st.PutDuration.Buckets, st.PutDuration.Count, st.PutDuration.SumSeconds))
-	tw.WriteHistogram("bowl_objectstore_op_duration_seconds", []obs.Label{{Name: "op", Value: "read_at"}}, toObsHistogram(st.ReadAtDur.Buckets, st.ReadAtDur.Count, st.ReadAtDur.SumSeconds))
-	tw.WriteHistogram("bowl_objectstore_op_duration_seconds", []obs.Label{{Name: "op", Value: "read_batch"}}, toObsHistogram(st.ReadBatchDur.Buckets, st.ReadBatchDur.Count, st.ReadBatchDur.SumSeconds))
+	tw.WriteHistogram("bowl_objectstore_op_duration_seconds", []obs.Label{{Name: "op", Value: "put"}}, st.PutDuration.HistogramSnapshot())
+	tw.WriteHistogram("bowl_objectstore_op_duration_seconds", []obs.Label{{Name: "op", Value: "read_at"}}, st.ReadAtDur.HistogramSnapshot())
+	tw.WriteHistogram("bowl_objectstore_op_duration_seconds", []obs.Label{{Name: "op", Value: "read_batch"}}, st.ReadBatchDur.HistogramSnapshot())
 }
 
 func writeVolumeMetrics(tw *obs.TextWriter, sp volume.StatsProvider) {
@@ -166,8 +155,8 @@ func writeVolumeMetrics(tw *obs.TextWriter, sp volume.StatsProvider) {
 	tw.WriteCounter("bowl_ext4blk_errors_total", []obs.Label{{Name: "op", Value: "write"}}, float64(ioSt.WriteErrors))
 
 	tw.WriteHeader("bowl_ext4blk_op_duration_seconds", "histogram", "ext4blk block I/O duration in seconds.")
-	tw.WriteHistogram("bowl_ext4blk_op_duration_seconds", []obs.Label{{Name: "op", Value: "read"}}, toObsHistogram(ioSt.ReadDuration.Buckets, ioSt.ReadDuration.Count, ioSt.ReadDuration.SumSeconds))
-	tw.WriteHistogram("bowl_ext4blk_op_duration_seconds", []obs.Label{{Name: "op", Value: "write"}}, toObsHistogram(ioSt.WriteDuration.Buckets, ioSt.WriteDuration.Count, ioSt.WriteDuration.SumSeconds))
+	tw.WriteHistogram("bowl_ext4blk_op_duration_seconds", []obs.Label{{Name: "op", Value: "read"}}, ioSt.ReadDuration.HistogramSnapshot())
+	tw.WriteHistogram("bowl_ext4blk_op_duration_seconds", []obs.Label{{Name: "op", Value: "write"}}, ioSt.WriteDuration.HistogramSnapshot())
 
 	tw.WriteHeader("bowl_ext4blk_image_cache_total", "gauge", "Total cached ext4blk base images.")
 	tw.WriteGauge("bowl_ext4blk_image_cache_total", nil, float64(cacheTotal))
@@ -195,9 +184,9 @@ func writeVhostblkMetrics(tw *obs.TextWriter, st vhostblk.Stats) {
 	tw.WriteGauge("bowl_vhostblk_inflight", nil, float64(st.Inflight))
 
 	tw.WriteHeader("bowl_vhostblk_op_duration_seconds", "histogram", "vhost-user-blk operation duration in seconds.")
-	tw.WriteHistogram("bowl_vhostblk_op_duration_seconds", []obs.Label{{Name: "op", Value: "read"}}, toObsHistogram(st.ReadDur.Buckets, st.ReadDur.Count, st.ReadDur.SumSeconds))
-	tw.WriteHistogram("bowl_vhostblk_op_duration_seconds", []obs.Label{{Name: "op", Value: "write"}}, toObsHistogram(st.WriteDur.Buckets, st.WriteDur.Count, st.WriteDur.SumSeconds))
-	tw.WriteHistogram("bowl_vhostblk_op_duration_seconds", []obs.Label{{Name: "op", Value: "flush"}}, toObsHistogram(st.FlushDur.Buckets, st.FlushDur.Count, st.FlushDur.SumSeconds))
+	tw.WriteHistogram("bowl_vhostblk_op_duration_seconds", []obs.Label{{Name: "op", Value: "read"}}, st.ReadDur.HistogramSnapshot())
+	tw.WriteHistogram("bowl_vhostblk_op_duration_seconds", []obs.Label{{Name: "op", Value: "write"}}, st.WriteDur.HistogramSnapshot())
+	tw.WriteHistogram("bowl_vhostblk_op_duration_seconds", []obs.Label{{Name: "op", Value: "flush"}}, st.FlushDur.HistogramSnapshot())
 }
 
 func writePGPoolMetrics(tw *obs.TextWriter, stat *pgxpool.Stat) {
@@ -236,7 +225,7 @@ func writeEgressMetrics(tw *obs.TextWriter, st egress.Stats) {
 	tw.WriteCounter("bowl_egress_audit_errors_total", nil, float64(st.AuditErrors))
 
 	tw.WriteHeader("bowl_egress_audit_duration_seconds", "histogram", "Egress audit persistence duration in seconds.")
-	tw.WriteHistogram("bowl_egress_audit_duration_seconds", nil, toObsHistogram(st.AuditDuration.Buckets, st.AuditDuration.Count, st.AuditDuration.SumSeconds))
+	tw.WriteHistogram("bowl_egress_audit_duration_seconds", nil, st.AuditDuration.HistogramSnapshot())
 }
 
 func writeIngressMetrics(tw *obs.TextWriter, st ingress.Stats) {

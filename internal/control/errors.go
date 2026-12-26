@@ -68,16 +68,12 @@ func mapError(err error) (int, api.ErrorBody) {
 		return http.StatusUnprocessableEntity, api.ErrorBody{Code: api.CodeIntegrityMismatch, Message: err.Error()}
 	case errors.Is(err, oci.ErrRegistry),
 		errors.Is(err, vmm.ErrAPIFailed),
-		errors.Is(err, sandbox.ErrIngressHandshake),
 		errors.Is(err, agentproto.ErrHandshakeFailed):
 		return http.StatusBadGateway, api.ErrorBody{Code: api.CodeUpstreamError, Message: err.Error()}
 	case errors.Is(err, volume.ErrReadOnly),
 		errors.Is(err, volume.ErrProtectedBranch),
 		errors.Is(err, sandbox.ErrReadOnly),
-		errors.Is(err, egress.ErrPolicyDenied),
-		errors.Is(err, egress.ErrPrivateIPBlocked),
-		errors.Is(err, layer.ErrReadOnly),
-		errors.Is(err, ingress.ErrUnauthorized):
+		errors.Is(err, layer.ErrReadOnly):
 		return http.StatusForbidden, api.ErrorBody{Code: api.CodeForbidden, Message: err.Error()}
 	case errors.Is(err, oci.ErrNotFound),
 		errors.Is(err, oci.ErrPlatformNotFound),
@@ -101,12 +97,9 @@ func mapError(err error) (int, api.ErrorBody) {
 		errors.Is(err, volume.ErrInvalidInput),
 		errors.Is(err, sandbox.ErrInvalidInput),
 		errors.Is(err, sandbox.ErrVolumeKindMismatch),
-		errors.Is(err, sandbox.ErrPortNotExposed),
 		errors.Is(err, egress.ErrInvalidInput),
-		errors.Is(err, egress.ErrInvalidMasterKey),
 		errors.Is(err, ingress.ErrInvalidInput),
 		errors.Is(err, ingress.ErrForbiddenPort),
-		errors.Is(err, ingress.ErrInvalidHost),
 		errors.Is(err, layer.ErrInvalidInput),
 		errors.Is(err, layer.ErrNameTooLong),
 		errors.Is(err, layer.ErrOutOfRange),
@@ -115,7 +108,6 @@ func mapError(err error) (int, api.ErrorBody) {
 		errors.Is(err, layer.ErrNotRegular),
 		errors.Is(err, layer.ErrLoop),
 		errors.Is(err, objectstore.ErrInvalidInput),
-		errors.Is(err, objectstore.ErrOutOfRange),
 		errors.Is(err, vmm.ErrInvalidConfig),
 		errors.Is(err, vhostblk.ErrInvalidArgument),
 		errors.Is(err, agentproto.ErrInvalidRequest),

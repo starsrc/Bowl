@@ -91,12 +91,10 @@ func TestMigrateIdempotentAndConcurrent(t *testing.T) {
 	errs := make(chan error, workers)
 	var wg sync.WaitGroup
 	for range workers {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			<-start
 			errs <- Migrate(context.Background(), pool, "pgmigrate_test", migrationsFS, "sql/migrations")
-		}()
+		})
 	}
 	close(start)
 	wg.Wait()

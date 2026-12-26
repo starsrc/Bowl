@@ -517,7 +517,7 @@ func (s *vhostSession) handleSetMemTable(payload []byte, fds []int) error {
 		return fmt.Errorf("%w: invalid set_mem_table size %d for %d regions", ErrProtocol, len(payload), nregions)
 	}
 	specs := make([]VhostUserMemoryRegion, nregions)
-	for i := uint32(0); i < nregions; i++ {
+	for i := range nregions {
 		off := 8 + int(i)*VhostUserMemoryRegionSize
 		reg, err := decodeMemoryRegion(payload[off : off+VhostUserMemoryRegionSize])
 		if err != nil {

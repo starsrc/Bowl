@@ -32,12 +32,10 @@ func TestMigrateIdempotentAndConcurrent(t *testing.T) {
 	errs := make(chan error, workers)
 	var wg sync.WaitGroup
 	for range workers {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			<-start
 			errs <- metadata.Migrate(context.Background(), pool)
-		}()
+		})
 	}
 	close(start)
 	wg.Wait()

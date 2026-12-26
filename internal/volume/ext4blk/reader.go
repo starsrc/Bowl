@@ -244,10 +244,7 @@ func openExt4Reader(r io.ReaderAt) (*ext4Reader, error) {
 		return nil, fmt.Errorf("%w: invalid inode size %d", ErrInvalidFormat, inodeSize)
 	}
 
-	descSize := int(sb.DescSize)
-	if descSize < ext4meta.GroupDescSize {
-		descSize = ext4meta.GroupDescSize
-	}
+	descSize := max(int(sb.DescSize), ext4meta.GroupDescSize)
 
 	numGroups := (uint64(sb.BlocksCount) + uint64(sb.BlocksPerGroup) - 1) / uint64(sb.BlocksPerGroup)
 	gdtBlock := uint64(sb.FirstDataBlock) + 1

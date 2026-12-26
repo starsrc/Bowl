@@ -271,7 +271,7 @@ func TestDiffLargeDirectorySplit(t *testing.T) {
 	}
 
 	fileInos := make(map[string]layer.Ino)
-	for i := 0; i < 50; i++ {
+	for i := range 50 {
 		name := fmt.Sprintf("file-%03d.txt", i)
 		attr, err := env.store.CreateFile(ctx, smallBase.ID, bigDir.Ino, name, layer.CreateMeta{Mode: 0o644})
 		if err != nil {

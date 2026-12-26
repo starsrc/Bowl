@@ -43,15 +43,15 @@ type testLayer struct {
 	diffID       v1.Hash
 }
 
-func (l *testLayer) Digest() (v1.Hash, error)       { return l.digest, nil }
-func (l *testLayer) DiffID() (v1.Hash, error)       { return l.diffID, nil }
+func (l *testLayer) Digest() (v1.Hash, error) { return l.digest, nil }
+func (l *testLayer) DiffID() (v1.Hash, error) { return l.diffID, nil }
 func (l *testLayer) Compressed() (io.ReadCloser, error) {
 	return io.NopCloser(bytes.NewReader(l.compressed)), nil
 }
 func (l *testLayer) Uncompressed() (io.ReadCloser, error) {
 	return io.NopCloser(bytes.NewReader(l.uncompressed)), nil
 }
-func (l *testLayer) Size() (int64, error)             { return int64(len(l.compressed)), nil }
+func (l *testLayer) Size() (int64, error)                { return int64(len(l.compressed)), nil }
 func (l *testLayer) MediaType() (types.MediaType, error) { return l.mediaType, nil }
 
 func makeHash(data []byte) v1.Hash {
@@ -1535,7 +1535,7 @@ func TestConcurrentPullSingleflight(t *testing.T) {
 	errs := make([]error, workers*2)
 	results := make([]Image, workers*2)
 
-	for i := 0; i < workers; i++ {
+	for i := range workers {
 		wg.Add(2)
 		go func(idx int) {
 			defer wg.Done()
@@ -1556,7 +1556,7 @@ func TestConcurrentPullSingleflight(t *testing.T) {
 
 	firstA := results[0]
 	firstB := results[workers]
-	for i := 0; i < workers; i++ {
+	for i := range workers {
 		if results[i].Digest != firstA.Digest || results[i].LayerID != firstA.LayerID {
 			t.Fatalf("results[%d] mismatch with firstA", i)
 		}
@@ -1882,7 +1882,7 @@ func TestConcurrentPullRemoveAndPrune(t *testing.T) {
 
 	const numImages = 6
 	refs := make([]string, numImages)
-	for i := 0; i < numImages; i++ {
+	for i := range numImages {
 		upper := makeTestLayer(t, buildTar(t, []tarEntrySpec{
 			{hdr: tar.Header{Name: fmt.Sprintf("img-%d.txt", i), Mode: 0o644}, body: []byte(fmt.Sprintf("payload-%d", i))},
 		}), compressionGzip, types.OCILayer)
@@ -1892,7 +1892,7 @@ func TestConcurrentPullRemoveAndPrune(t *testing.T) {
 	}
 
 	churnImgs := make([]v1.Image, 2)
-	for i := 0; i < 2; i++ {
+	for i := range 2 {
 		upper := makeTestLayer(t, buildTar(t, []tarEntrySpec{
 			{hdr: tar.Header{Name: "churn.txt", Mode: 0o644}, body: []byte(fmt.Sprintf("churn-%d", i))},
 		}), compressionGzip, types.OCILayer)
@@ -1924,11 +1924,11 @@ func TestConcurrentPullRemoveAndPrune(t *testing.T) {
 
 	var wg sync.WaitGroup
 	errCh := make(chan error, numImages*4+8)
-	for i := 0; i < numImages; i++ {
+	for i := range numImages {
 		wg.Add(1)
 		go func(idx int) {
 			defer wg.Done()
-			for round := 0; round < 3; round++ {
+			for round := range 3 {
 				img, err := env.store.Pull(ctx, refs[idx], PullOptions{Policy: PullAlways})
 				if err != nil {
 					errCh <- fmt.Errorf("img %d round %d pull: %w", idx, round, err)
@@ -1948,10 +1948,8 @@ func TestConcurrentPullRemoveAndPrune(t *testing.T) {
 		}(i)
 	}
 
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		for round := 0; round < 4; round++ {
+	wg.Go(func() {
+		for round := range 4 {
 			if err := remote.Write(churnParsedRef, churnImgs[round%2], remote.WithTransport(env.reg.server.Client().Transport)); err != nil {
 				errCh <- fmt.Errorf("churn round %d write: %w", round, err)
 				return
@@ -1961,7 +1959,7 @@ func TestConcurrentPullRemoveAndPrune(t *testing.T) {
 				return
 			}
 		}
-	}()
+	})
 
 	wg.Wait()
 	close(stopPrune)
@@ -1977,7 +1975,7 @@ func TestConcurrentPullRemoveAndPrune(t *testing.T) {
 		t.Fatalf("final Prune error = %v", err)
 	}
 
-	for i := 0; i < numImages; i++ {
+	for i := range numImages {
 		img, err := env.store.Resolve(ctx, refs[i], plat)
 		if err != nil {
 			t.Fatalf("Resolve(%q) after stress error = %v", refs[i], err)

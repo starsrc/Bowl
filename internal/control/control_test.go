@@ -616,8 +616,8 @@ func (m *mockVolumeStore) ReadDir(_ context.Context, volID volume.VolumeID, ref,
 	prefix := string(volID) + ":" + ref + ":"
 	var entries []layer.DirEntry
 	for k := range m.files {
-		if strings.HasPrefix(k, prefix) {
-			p := strings.TrimPrefix(k, prefix)
+		if after, ok := strings.CutPrefix(k, prefix); ok {
+			p := after
 			if path == "/" || strings.HasPrefix(p, strings.TrimRight(path, "/")+"/") {
 				entries = append(entries, layer.DirEntry{
 					Name: filepath.Base(p),

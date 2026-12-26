@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"net/netip"
 	"os"
@@ -258,9 +259,7 @@ func (t *LinuxTAPIsolator) Close() error {
 	}
 	t.closed = true
 	snapshot := make(map[string]tapEntry, len(t.entries))
-	for k, v := range t.entries {
-		snapshot[k] = v
-	}
+	maps.Copy(snapshot, t.entries)
 	clear(t.entries)
 	t.mu.Unlock()
 

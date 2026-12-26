@@ -940,9 +940,7 @@ func TestConcurrentPutReadAtDeleteRace(t *testing.T) {
 	stopReaders := make(chan struct{})
 	var readerWG sync.WaitGroup
 	for range 4 {
-		readerWG.Add(1)
-		go func() {
-			defer readerWG.Done()
+		readerWG.Go(func() {
 			for {
 				select {
 				case <-stopReaders:
@@ -968,7 +966,7 @@ func TestConcurrentPutReadAtDeleteRace(t *testing.T) {
 					t.Errorf("concurrent readAllExtents unexpected error = %v", err)
 				}
 			}
-		}()
+		})
 	}
 
 	wg.Wait()

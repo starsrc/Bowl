@@ -51,16 +51,14 @@ func handleError(stderr io.Writer, err error, enteredRun bool) int {
 		return ExitOK
 	}
 
-	var ee *exitError
-	if errors.As(err, &ee) {
+	if ee, ok := errors.AsType[*exitError](err); ok {
 		if !ee.silent && ee.err != nil {
 			fmt.Fprintf(stderr, "bowl: %s\n", ee.err.Error())
 		}
 		return ee.code
 	}
 
-	var apiErr *client.APIError
-	if errors.As(err, &apiErr) {
+	if apiErr, ok := errors.AsType[*client.APIError](err); ok {
 		fmt.Fprintf(stderr, "bowl: %s\n", apiErr.Error())
 		for _, c := range apiErr.Conflicts {
 			if c.Reason != "" {

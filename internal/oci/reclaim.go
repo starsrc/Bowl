@@ -3,6 +3,7 @@ package oci
 import (
 	"context"
 	"errors"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/starsrc/bowl/internal/layer"
@@ -297,8 +298,8 @@ func (s *pgStore) releaseUnpinnedChains(pinned []string, pullSucceeded bool) {
 	}
 	var toReap []string
 	s.refMu.Lock()
-	for i := len(pinned) - 1; i >= 0; i-- {
-		cid := pinned[i]
+	for _, cid := range slices.Backward(pinned) {
+
 		if cid == "" {
 			continue
 		}

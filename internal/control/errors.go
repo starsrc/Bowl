@@ -26,8 +26,7 @@ func mapError(err error) (int, api.ErrorBody) {
 	if err == nil {
 		return http.StatusOK, api.ErrorBody{}
 	}
-	var conflictErr *volume.ConflictError
-	if errors.As(err, &conflictErr) {
+	if conflictErr, ok := errors.AsType[*volume.ConflictError](err); ok {
 		conflicts := make([]api.MergeConflict, len(conflictErr.Conflicts))
 		for i, c := range conflictErr.Conflicts {
 			conflicts[i] = api.MergeConflict{

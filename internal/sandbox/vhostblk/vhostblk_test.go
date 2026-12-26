@@ -1082,7 +1082,7 @@ func TestConcurrentRequestsAndMultiQueue(t *testing.T) {
 		defer q.mu.Unlock()
 
 		statusOffs := make([]uint64, numReqsPerQueue+1)
-		for i := 0; i < numReqsPerQueue; i++ {
+		for i := range numReqsPerQueue {
 			slotBase := memBase + uint64(i)*4096
 			hdrOff := slotBase
 			dataOff := slotBase + 64
@@ -1090,7 +1090,7 @@ func TestConcurrentRequestsAndMultiQueue(t *testing.T) {
 			statusOffs[i] = statusOff
 			sector := sectorBase + uint64(i)*2
 			putBlkHeader(reg.raw[hdrOff:], VirtioBlkTOut, sector)
-			for j := 0; j < 512; j++ {
+			for j := range 512 {
 				reg.raw[dataOff+uint64(j)] = byte((queueNum*97 + i*13 + j) & 0xff)
 			}
 			reg.raw[statusOff] = 0xff
@@ -1126,7 +1126,7 @@ func TestConcurrentRequestsAndMultiQueue(t *testing.T) {
 			}
 		}
 
-		for i := 0; i < numReqsPerQueue; i++ {
+		for i := range numReqsPerQueue {
 			slotBase := memBase + uint64(i)*4096
 			hdrOff := slotBase
 			dataOff := slotBase + 1024
@@ -1150,7 +1150,7 @@ func TestConcurrentRequestsAndMultiQueue(t *testing.T) {
 			errCh <- fmt.Errorf("q%d wait in: %w", queueNum, err)
 			return
 		}
-		for i := 0; i < numReqsPerQueue; i++ {
+		for i := range numReqsPerQueue {
 			slotBase := memBase + uint64(i)*4096
 			dataOff := slotBase + 1024
 			statusOff := slotBase + 1024 + 512
@@ -1158,7 +1158,7 @@ func TestConcurrentRequestsAndMultiQueue(t *testing.T) {
 				errCh <- fmt.Errorf("q%d in[%d] status=%d", queueNum, i, reg.raw[statusOff])
 				return
 			}
-			for j := 0; j < 512; j++ {
+			for j := range 512 {
 				want := byte((queueNum*97 + i*13 + j) & 0xff)
 				if reg.raw[dataOff+uint64(j)] != want {
 					errCh <- fmt.Errorf("q%d in[%d] byte %d: got 0x%x want 0x%x", queueNum, i, j, reg.raw[dataOff+uint64(j)], want)
@@ -1333,7 +1333,7 @@ func TestHandleDiscardRejectsOversizedSingleAndMultiChunk(t *testing.T) {
 
 	t.Run("valid_max_segments_multi_chunk_zero_heap_alloc", func(t *testing.T) {
 		var raw [maxDiscardPayloadBytes]byte
-		for i := 0; i < 128; i++ {
+		for i := range 128 {
 			off := i * VirtioBlkDiscardSegSize
 			binary.LittleEndian.PutUint64(raw[off:off+8], uint64(i))
 			binary.LittleEndian.PutUint32(raw[off+8:off+12], 1)
@@ -1379,7 +1379,7 @@ func TestRateLimiterAndDriverOptions(t *testing.T) {
 
 	lim := newIORateLimiter(20, 0)
 	stopCh := make(chan struct{})
-	for i := 0; i < 20; i++ {
+	for i := range 20 {
 		if !lim.wait(1, 0, stopCh) {
 			t.Fatalf("unexpected stop on op %d", i)
 		}
@@ -1648,7 +1648,7 @@ func TestExecuteBatchConcurrencyGlobalCapAndFlushBarrier(t *testing.T) {
 
 		reqs := make([]parsedBlkReq, numReqs)
 		results := make([]completedReq, numReqs)
-		for i := 0; i < numReqs; i++ {
+		for i := range numReqs {
 			reqs[i] = parsedBlkReq{
 				head:        uint16(i),
 				header:      virtioBlkReqHeader{reqType: VirtioBlkTIn, sector: uint64(i * 8)},
@@ -1710,7 +1710,7 @@ func TestExecuteBatchConcurrencyGlobalCapAndFlushBarrier(t *testing.T) {
 			t.Fatalf("ioSem leaked %d tokens", len(q.ioSem))
 		}
 
-		for i := 0; i < semCap; i++ {
+		for range semCap {
 			q.ioSem <- struct{}{}
 		}
 		peak.Store(0)
@@ -1752,7 +1752,7 @@ func TestExecuteBatchConcurrencyGlobalCapAndFlushBarrier(t *testing.T) {
 		const preCount = 8
 		const postCount = 8
 		reqs := make([]parsedBlkReq, 0, preCount+1+postCount)
-		for i := 0; i < preCount; i++ {
+		for i := range preCount {
 			reqs = append(reqs, parsedBlkReq{
 				head:       uint16(i),
 				header:     virtioBlkReqHeader{reqType: VirtioBlkTOut, sector: uint64(i * 8)},
@@ -1765,7 +1765,7 @@ func TestExecuteBatchConcurrencyGlobalCapAndFlushBarrier(t *testing.T) {
 			header:     virtioBlkReqHeader{reqType: VirtioBlkTFlush},
 			statusByte: []byte{0xff},
 		})
-		for i := 0; i < postCount; i++ {
+		for i := range postCount {
 			reqs = append(reqs, parsedBlkReq{
 				head:        uint16(preCount + 1 + i),
 				header:      virtioBlkReqHeader{reqType: VirtioBlkTIn, sector: uint64(i * 8)},
@@ -1795,7 +1795,7 @@ func TestKickWaiterWakeStopAndFDReuse(t *testing.T) {
 	}
 	defer closeFD(efd)
 
-	for round := 0; round < 2; round++ {
+	for round := range 2 {
 		w, err := newKickWaiter(efd)
 		if err != nil {
 			t.Fatalf("round %d newKickWaiter: %v", round, err)

@@ -276,15 +276,13 @@ func (h *agentHandler) Exec(ctx context.Context, req agentproto.ExecRequest) (ag
 	if timedOut {
 		resp.TimedOut = true
 		resp.ExitCode = -1
-		var exitErr *exec.ExitError
-		if errors.As(err, &exitErr) {
+		if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
 			resp.ExitCode = exitErr.ExitCode()
 		}
 		return resp, nil
 	}
 
-	var exitErr *exec.ExitError
-	if errors.As(err, &exitErr) {
+	if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
 		resp.ExitCode = exitErr.ExitCode()
 		return resp, nil
 	}
@@ -518,14 +516,12 @@ func runWithConfig(ctx context.Context, cfg runConfig, handler agentproto.Handle
 	var wg sync.WaitGroup
 
 	if ingressActive {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			if ierr := serveIngress(runCtx, ingressLn, allowPort, dialLocalhostPort); ierr != nil {
 				errCh <- ierr
 				cancel()
 			}
-		}()
+		})
 	}
 
 	srv := agentproto.NewServer(handler)

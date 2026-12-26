@@ -352,10 +352,8 @@ func NewManager(opts Options) (*Manager, error) {
 	if opts.DB != nil {
 		dbCtx, cancel := context.WithTimeout(context.Background(), startupDBTimeout)
 		defer cancel()
-		if !opts.SkipMigrate {
-			if err := Migrate(dbCtx, opts.DB); err != nil {
-				return nil, err
-			}
+		if err := Migrate(dbCtx, opts.DB); err != nil {
+			return nil, err
 		}
 		queries = sqlcgen.New(opts.DB)
 		if _, err := queries.ReconcileRunningSandboxes(dbCtx, time.Now().UTC().UnixNano()); err != nil {

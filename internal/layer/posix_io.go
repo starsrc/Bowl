@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/starsrc/bowl/internal/layer/metadata/sqlcgen"
+	"github.com/starsrc/bowl/internal/objectstore"
 )
 
 func (s *pgStore) ReadAt(ctx context.Context, id LayerID, ino Ino, dst []byte, off int64) (int, error) {
@@ -108,13 +109,13 @@ func (s *pgStore) WriteFile(ctx context.Context, id LayerID, ino Ino, r io.Reade
 
 	newExtents, totalSize, err := applyWriteExtents(nil, 0, putExtents)
 	if err != nil {
-		cleanupPutObjects(s.objects, putExtents)
+		objectstore.CleanupPutObjects(s.objects, putExtents)
 		return 0, err
 	}
 	newKeys := collectObjectKeys(newExtents)
 	rawExtents, err := marshalExtents(newExtents)
 	if err != nil {
-		cleanupPutObjects(s.objects, putExtents)
+		objectstore.CleanupPutObjects(s.objects, putExtents)
 		return 0, err
 	}
 
@@ -238,7 +239,7 @@ func (s *pgStore) WriteFile(ctx context.Context, id LayerID, ino Ino, r io.Reade
 		}
 		return nil
 	}); err != nil {
-		cleanupPutObjects(s.objects, putExtents)
+		objectstore.CleanupPutObjects(s.objects, putExtents)
 		return 0, err
 	}
 

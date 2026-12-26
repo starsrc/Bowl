@@ -220,12 +220,12 @@ func (s *pgStore) WriteFilesBatch(ctx context.Context, id LayerID, writes []File
 		var err error
 		putExtents, err = s.objects.Put(ctx, io.MultiReader(readers...))
 		if err != nil {
-			cleanupPutObjects(s.objects, putExtents)
+			objectstore.CleanupPutObjects(s.objects, putExtents)
 			return err
 		}
 		mapped, err = mapPackedSegments(segments, putExtents)
 		if err != nil {
-			cleanupPutObjects(s.objects, putExtents)
+			objectstore.CleanupPutObjects(s.objects, putExtents)
 			return err
 		}
 	}
@@ -469,7 +469,7 @@ func (s *pgStore) WriteFilesBatch(ctx context.Context, id LayerID, writes []File
 		}
 		return nil
 	}); err != nil {
-		cleanupPutObjects(s.objects, putExtents)
+		objectstore.CleanupPutObjects(s.objects, putExtents)
 		return err
 	}
 

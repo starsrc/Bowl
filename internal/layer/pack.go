@@ -229,7 +229,7 @@ func (s *pgStore) sealLayer(ctx context.Context, id LayerID) (LayerMeta, error) 
 	}
 	packedExtents, err := s.objects.Put(ctx, reader)
 	if err != nil {
-		cleanupPutObjects(s.objects, packedExtents)
+		objectstore.CleanupPutObjects(s.objects, packedExtents)
 
 		if errors.Is(err, objectstore.ErrNotFound) {
 			if row, getErr := s.queries.GetLayer(ctx, string(id)); getErr == nil && row.State == string(StateSealed) {
@@ -241,7 +241,7 @@ func (s *pgStore) sealLayer(ctx context.Context, id LayerID) (LayerMeta, error) 
 
 	mapped, err := mapPackedSegments(segments, packedExtents)
 	if err != nil {
-		cleanupPutObjects(s.objects, packedExtents)
+		objectstore.CleanupPutObjects(s.objects, packedExtents)
 		return LayerMeta{}, err
 	}
 
@@ -249,12 +249,12 @@ func (s *pgStore) sealLayer(ctx context.Context, id LayerID) (LayerMeta, error) 
 	for ino, target := range targets {
 		newExtents, err := replacePackedExtents(target.extents, sourceKeys, mapped[ino])
 		if err != nil {
-			cleanupPutObjects(s.objects, packedExtents)
+			objectstore.CleanupPutObjects(s.objects, packedExtents)
 			return LayerMeta{}, err
 		}
 		rawExtents, err := marshalExtents(newExtents)
 		if err != nil {
-			cleanupPutObjects(s.objects, packedExtents)
+			objectstore.CleanupPutObjects(s.objects, packedExtents)
 			return LayerMeta{}, err
 		}
 		updates = append(updates, packInodeUpdate{
@@ -336,12 +336,12 @@ func (s *pgStore) sealLayer(ctx context.Context, id LayerID) (LayerMeta, error) 
 		sealedMeta = layerToMeta(row)
 		return nil
 	}); err != nil {
-		cleanupPutObjects(s.objects, packedExtents)
+		objectstore.CleanupPutObjects(s.objects, packedExtents)
 		return LayerMeta{}, err
 	}
 
 	if racedToSealed {
-		cleanupPutObjects(s.objects, packedExtents)
+		objectstore.CleanupPutObjects(s.objects, packedExtents)
 		return sealedMeta, nil
 	}
 

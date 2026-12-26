@@ -900,10 +900,10 @@ func strictAncestors(p string) []string {
 		return nil
 	}
 	out := make([]string, 0, len(parts)-1)
-	cur := ""
+	var cur strings.Builder
 	for _, part := range parts[:len(parts)-1] {
-		cur += "/" + part
-		out = append(out, cur)
+		cur.WriteString("/" + part)
+		out = append(out, cur.String())
 	}
 	return out
 }

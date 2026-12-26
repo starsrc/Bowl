@@ -81,10 +81,7 @@ func (m *MemoryAuditSink) List(filter AuditFilter) []AuditEvent {
 		}
 		filtered = append(filtered, ev)
 	}
-	offset := filter.Offset
-	if offset < 0 {
-		offset = 0
-	}
+	offset := max(filter.Offset, 0)
 	if offset >= len(filtered) {
 		return []AuditEvent{}
 	}
@@ -92,10 +89,7 @@ func (m *MemoryAuditSink) List(filter AuditFilter) []AuditEvent {
 	if limit <= 0 {
 		limit = defaultAuditLimit
 	}
-	end := offset + limit
-	if end > len(filtered) {
-		end = len(filtered)
-	}
+	end := min(offset+limit, len(filtered))
 	return filtered[offset:end]
 }
 

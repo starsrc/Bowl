@@ -70,10 +70,7 @@ func NewDurationHistogram() *Histogram {
 }
 
 func (h *Histogram) Observe(d time.Duration) {
-	ns := d.Nanoseconds()
-	if ns < 0 {
-		ns = 0
-	}
+	ns := max(d.Nanoseconds(), 0)
 	idx := len(h.boundsNs)
 	for i, bound := range h.boundsNs {
 		if ns <= bound {

@@ -27,11 +27,9 @@ func TestManagerActiveCountAndWideEvents(t *testing.T) {
 	var wg sync.WaitGroup
 	agentCli := agentproto.NewDialClient(func(context.Context) (io.ReadWriteCloser, error) {
 		clientConn, serverConn := net.Pipe()
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			_ = srv.ServeConn(srvCtx, serverConn)
-		}()
+		})
 		return clientConn, nil
 	})
 	defer func() {

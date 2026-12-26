@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net"
 	"sync"
 	"time"
@@ -298,9 +299,7 @@ func (m *manager) Close() error {
 	}
 	m.closed = true
 	entries := make(map[string]*attachedSandbox, len(m.attached))
-	for k, v := range m.attached {
-		entries[k] = v
-	}
+	maps.Copy(entries, m.attached)
 	clear(m.attached)
 	m.mu.Unlock()
 
@@ -639,9 +638,7 @@ func cloneAttachment(a Attachment) Attachment {
 	}
 	if len(a.Env) > 0 {
 		envCopy := make(map[string]string, len(a.Env))
-		for k, v := range a.Env {
-			envCopy[k] = v
-		}
+		maps.Copy(envCopy, a.Env)
 		a.Env = envCopy
 	}
 	return a

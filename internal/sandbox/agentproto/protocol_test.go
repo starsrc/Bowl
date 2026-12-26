@@ -51,11 +51,9 @@ func newPipeDialClient(ctx context.Context, srv *Server) (*Client, func()) {
 	var wg sync.WaitGroup
 	cli := NewDialClient(func(context.Context) (io.ReadWriteCloser, error) {
 		clientConn, serverConn := net.Pipe()
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			_ = srv.ServeConn(ctx, serverConn)
-		}()
+		})
 		return clientConn, nil
 	})
 	return cli, func() {
@@ -98,8 +96,7 @@ func TestServerAndDialClient(t *testing.T) {
 		},
 	})
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 
 	cli, cleanup := newPipeDialClient(ctx, srv)
 	defer cleanup()
@@ -196,9 +193,7 @@ func TestDialClientAndFirecrackerVsockHandshake(t *testing.T) {
 	defer cancel()
 
 	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
+	wg.Go(func() {
 		for {
 			conn, err := ln.Accept()
 			if err != nil {
@@ -221,7 +216,7 @@ func TestDialClientAndFirecrackerVsockHandshake(t *testing.T) {
 				_ = srv.ServeConn(ctx, c)
 			}(conn)
 		}
-	}()
+	})
 
 	cli := NewDialClient(func(ctx context.Context) (io.ReadWriteCloser, error) {
 		return DialFirecrackerVsock(ctx, sockPath, DefaultPort)
@@ -237,7 +232,7 @@ func TestDialClientAndFirecrackerVsockHandshake(t *testing.T) {
 	}
 
 	var callsWG sync.WaitGroup
-	for i := 0; i < 8; i++ {
+	for i := range 8 {
 		callsWG.Add(1)
 		go func(i int) {
 			defer callsWG.Done()
@@ -308,8 +303,7 @@ func TestBootstrapRequestEnv(t *testing.T) {
 		},
 	})
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 
 	cli, cleanup := newPipeDialClient(ctx, srv)
 	defer cleanup()

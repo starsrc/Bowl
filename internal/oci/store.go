@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"sync"
@@ -295,9 +296,7 @@ func parseImageConfigJSON(raw []byte) (ImageConfig, error) {
 	}
 	if len(env.Config.Labels) > 0 {
 		cfg.Labels = make(map[string]string, len(env.Config.Labels))
-		for k, v := range env.Config.Labels {
-			cfg.Labels[k] = v
-		}
+		maps.Copy(cfg.Labels, env.Config.Labels)
 	}
 	return cfg, nil
 }

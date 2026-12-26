@@ -291,8 +291,8 @@ func normalizeSandboxDomain(raw string) (string, error) {
 	if d == "" || strings.HasPrefix(d, ".") || strings.Contains(d, "..") {
 		return "", fmt.Errorf("%w: invalid sandbox domain %q", ErrInvalidInput, raw)
 	}
-	labels := strings.Split(d, ".")
-	for _, lbl := range labels {
+	labels := strings.SplitSeq(d, ".")
+	for lbl := range labels {
 		if len(lbl) == 0 || len(lbl) > maxDNSLabelLen || !validDNSLabelRe.MatchString(lbl) {
 			return "", fmt.Errorf("%w: invalid sandbox domain label %q", ErrInvalidInput, lbl)
 		}

@@ -89,10 +89,7 @@ func wrapObservability(svc *Service, next http.Handler) http.Handler {
 		ow := &obsResponseWriter{ResponseWriter: w}
 		next.ServeHTTP(ow, r)
 
-		dur := time.Since(start)
-		if dur < 0 {
-			dur = 0
-		}
+		dur := max(time.Since(start), 0)
 		status := ow.status
 		if !ow.wroteHeader {
 			status = http.StatusOK

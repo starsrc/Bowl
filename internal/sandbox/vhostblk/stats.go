@@ -35,10 +35,7 @@ type durationHist struct {
 }
 
 func (h *durationHist) observe(d time.Duration) {
-	ns := d.Nanoseconds()
-	if ns < 0 {
-		ns = 0
-	}
+	ns := max(d.Nanoseconds(), 0)
 	idx := len(durationBucketBoundsNs)
 	for i, b := range durationBucketBoundsNs {
 		if ns <= b {

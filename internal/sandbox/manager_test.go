@@ -52,11 +52,9 @@ func TestCIDPoolReuseAndConcurrency(t *testing.T) {
 		mu       sync.Mutex
 		inFlight = make(map[uint32]bool)
 	)
-	for g := 0; g < 16; g++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for i := 0; i < 50; i++ {
+	for range 16 {
+		wg.Go(func() {
+			for range 50 {
 				cid, err := pool.acquire()
 				if err != nil {
 					t.Errorf("acquire: %v", err)
@@ -80,7 +78,7 @@ func TestCIDPoolReuseAndConcurrency(t *testing.T) {
 				mu.Unlock()
 				pool.release(cid)
 			}
-		}()
+		})
 	}
 	wg.Wait()
 }

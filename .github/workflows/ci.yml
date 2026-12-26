@@ -47,6 +47,9 @@ jobs:
       - name: Vet
         run: go vet ./...
 
+      - name: Modernize
+        run: go run golang.org/x/tools/go/analysis/passes/modernize/cmd/modernize@v0.54.0 $(go list ./... | grep -v '/sqlcgen$')
+
       - name: Test
         env:
           BOWL_TEST_DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres?sslmode=disable

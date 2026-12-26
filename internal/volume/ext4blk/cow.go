@@ -333,7 +333,7 @@ func mergeDeltaStore(dst, src *deltaStore, overwrite bool) error {
 					wEnd++
 				}
 				wLen := wEnd - j
-				for k := 0; k < wLen; k++ {
+				for k := range wLen {
 					srcOff := existing[j+k].srcIdx * int(bs)
 					dstOff := k * int(bs)
 					copy(stageBuf[dstOff:dstOff+int(bs)], readBuf[srcOff:srcOff+int(bs)])
@@ -1343,7 +1343,7 @@ func (s *FrozenSnapshot) IsRangeDirty(startLBA uint64, count uint64) bool {
 		return false
 	}
 	if count <= totalSlots {
-		for i := uint64(0); i < count; i++ {
+		for i := range count {
 			lba := startLBA + i
 			for layerIdx := idx; layerIdx >= 0; layerIdx-- {
 				if s.dev.frozen[layerIdx].hasBlock(lba) {
@@ -1421,7 +1421,7 @@ func (s *FrozenSnapshot) AppendDirtyRuns(dst []LBARun, startLBA, count uint64) [
 
 	var cur LBARun
 	inRun := false
-	for i := uint64(0); i < count; i++ {
+	for i := range count {
 		lba := startLBA + i
 		dirty := false
 		for layerIdx := idx; layerIdx >= 0; layerIdx-- {

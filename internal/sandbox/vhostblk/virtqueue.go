@@ -116,10 +116,7 @@ func (l *ioRateLimiter) wait(ops, bytes int64, stopCh <-chan struct{}) bool {
 	}
 	w1 := l.iops.reserve(ops)
 	w2 := l.bytes.reserve(bytes)
-	wait := w1
-	if w2 > wait {
-		wait = w2
-	}
+	wait := max(w2, w1)
 	if wait <= 0 {
 		return true
 	}
@@ -565,10 +562,7 @@ func (q *virtQueue) executeBatch(reqs []parsedBlkReq, results []completedReq) {
 		if count == 1 {
 			results[start] = q.executeRequest(&reqs[start])
 		} else {
-			maxHelpers := count - 1
-			if maxHelpers > maxBatchConcurrency-1 {
-				maxHelpers = maxBatchConcurrency - 1
-			}
+			maxHelpers := min(count-1, maxBatchConcurrency-1)
 			helpers := q.acquireIOWorkers(maxHelpers)
 			if helpers == 0 {
 				for i := start; i < end; i++ {
@@ -588,7 +582,7 @@ func (q *virtQueue) executeBatch(reqs []parsedBlkReq, results []completedReq) {
 					}
 				}
 				wg.Add(helpers)
-				for w := 0; w < helpers; w++ {
+				for range helpers {
 					go func() {
 						defer wg.Done()
 						defer q.releaseIOWorker()
@@ -650,7 +644,7 @@ func (q *virtQueue) parseChain(descSlice []byte, qSize uint16, head uint16) pars
 			}
 			indirectCount := int(d.len) / VirtqDescSize
 			subIdx := uint16(0)
-			for subSteps := 0; subSteps < indirectCount; subSteps++ {
+			for subSteps := range indirectCount {
 				if int(subIdx) >= indirectCount {
 					req.malformed = true
 					break
@@ -737,10 +731,7 @@ func consumePrefixBytes(chunks [][]byte, dst []byte) ([][]byte, bool) {
 		if len(c) == 0 {
 			continue
 		}
-		take := need - got
-		if take > len(c) {
-			take = len(c)
-		}
+		take := min(need-got, len(c))
 		copy(dst[got:got+take], c[:take])
 		got += take
 		if got == need {

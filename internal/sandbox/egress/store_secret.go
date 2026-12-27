@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/rand"
 	"fmt"
-	"io"
 	"net/textproto"
 	"strings"
 	"time"
@@ -12,7 +11,9 @@ import (
 	"github.com/starsrc/bowl/internal/sandbox/egress/metadata/sqlcgen"
 )
 
-func (s *pgStore) CreateSecret(ctx context.Context, opts CreateSecretOptions) (Secret, error) {
+const minSecretPlaceholderLen = 8
+
+func (s *pgStore) createSecret(ctx context.Context, opts CreateSecretOptions) (Secret, error) {
 	if ctx == nil {
 		return Secret{}, ErrNilContext
 	}
@@ -40,80 +41,57 @@ func (s *pgStore) CreateSecret(ctx context.Context, opts CreateSecretOptions) (S
 		return Secret{}, err
 	}
 
-	now := s.nowNS()
-	var created Secret
-	err = s.withWriteTx(ctx, func(q *sqlcgen.Queries) error {
-		row, err := q.InsertSecret(ctx, sqlcgen.InsertSecretParams{
-			ID:           string(id),
-			Name:         opts.Name,
-			Placeholder:  opts.Placeholder,
-			Ciphertext:   ciphertext,
-			Nonce:        nonce,
-			AllowedHosts: allowedHosts,
-			HeaderNames:  headerNames,
-			CreatedAtNs:  now,
-			UpdatedAtNs:  now,
-		})
-		if err != nil {
-			if isUniqueViolation(err) {
-				return fmt.Errorf("%w: secret %s", ErrAlreadyExists, id)
-			}
-			return err
-		}
-		created = secretRowToSecret(row)
-		return nil
+	now := time.Now().UTC().UnixNano()
+	row, err := s.queries.InsertSecret(ctx, sqlcgen.InsertSecretParams{
+		ID:           string(id),
+		Name:         opts.Name,
+		Placeholder:  opts.Placeholder,
+		Ciphertext:   ciphertext,
+		Nonce:        nonce,
+		AllowedHosts: allowedHosts,
+		HeaderNames:  headerNames,
+		CreatedAtNs:  now,
+		UpdatedAtNs:  now,
 	})
 	if err != nil {
-		return Secret{}, err
+		if isUniqueViolation(err) {
+			return Secret{}, fmt.Errorf("%w: secret %s", ErrAlreadyExists, id)
+		}
+		return Secret{}, fmt.Errorf("egress: insert secret %s: %w", id, err)
 	}
-	return created, nil
+	return secretRowToSecret(row), nil
 }
 
-func (s *pgStore) GetSecret(ctx context.Context, id SecretID) (Secret, error) {
+func (s *pgStore) getSecret(ctx context.Context, id SecretID) (Secret, error) {
 	if ctx == nil {
 		return Secret{}, ErrNilContext
 	}
 	if err := ValidateSecretID(id); err != nil {
 		return Secret{}, err
 	}
-	var out Secret
-	err := s.withReadTx(ctx, func(q *sqlcgen.Queries) error {
-		row, err := q.GetSecret(ctx, string(id))
-		if err != nil {
-			return mapPGNotFound(err)
-		}
-		out = secretRowToSecret(row)
-		return nil
-	})
+	row, err := s.queries.GetSecret(ctx, string(id))
 	if err != nil {
-		return Secret{}, err
+		return Secret{}, mapPGNotFound("get secret", err)
 	}
-	return out, nil
+	return secretRowToSecret(row), nil
 }
 
-func (s *pgStore) ListSecrets(ctx context.Context) ([]Secret, error) {
+func (s *pgStore) listSecrets(ctx context.Context) ([]Secret, error) {
 	if ctx == nil {
 		return nil, ErrNilContext
 	}
-	var out []Secret
-	err := s.withReadTx(ctx, func(q *sqlcgen.Queries) error {
-		rows, err := q.ListSecrets(ctx)
-		if err != nil {
-			return err
-		}
-		out = make([]Secret, len(rows))
-		for i, row := range rows {
-			out[i] = secretRowToSecret(row)
-		}
-		return nil
-	})
+	rows, err := s.queries.ListSecrets(ctx)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("egress: list secrets: %w", err)
+	}
+	out := make([]Secret, len(rows))
+	for i, row := range rows {
+		out[i] = secretRowToSecret(row)
 	}
 	return out, nil
 }
 
-func (s *pgStore) UpdateSecret(ctx context.Context, id SecretID, opts UpdateSecretOptions) (Secret, error) {
+func (s *pgStore) updateSecret(ctx context.Context, id SecretID, opts UpdateSecretOptions) (Secret, error) {
 	if ctx == nil {
 		return Secret{}, ErrNilContext
 	}
@@ -128,10 +106,7 @@ func (s *pgStore) UpdateSecret(ctx context.Context, id SecretID, opts UpdateSecr
 		return Secret{}, fmt.Errorf("%w: secret value must not be empty", ErrInvalidInput)
 	}
 
-	var (
-		nonce      []byte
-		ciphertext []byte
-	)
+	var nonce, ciphertext []byte
 	if opts.Value != nil {
 		nonce, ciphertext, err = s.encryptSecret(id, *opts.Value)
 		if err != nil {
@@ -139,56 +114,45 @@ func (s *pgStore) UpdateSecret(ctx context.Context, id SecretID, opts UpdateSecr
 		}
 	}
 
-	now := s.nowNS()
-	var updated Secret
-	err = s.withWriteTx(ctx, func(q *sqlcgen.Queries) error {
-		row, err := q.UpdateSecret(ctx, sqlcgen.UpdateSecretParams{
-			ID:           string(id),
-			Name:         opts.Name,
-			Placeholder:  opts.Placeholder,
-			Ciphertext:   ciphertext,
-			Nonce:        nonce,
-			AllowedHosts: allowedHosts,
-			HeaderNames:  headerNames,
-			UpdatedAtNs:  now,
-		})
-		if err != nil {
-			return mapPGNotFound(err)
-		}
-		updated = secretRowToSecret(row)
-		return nil
+	row, err := s.queries.UpdateSecret(ctx, sqlcgen.UpdateSecretParams{
+		ID:           string(id),
+		Name:         opts.Name,
+		Placeholder:  opts.Placeholder,
+		Ciphertext:   ciphertext,
+		Nonce:        nonce,
+		AllowedHosts: allowedHosts,
+		HeaderNames:  headerNames,
+		UpdatedAtNs:  time.Now().UTC().UnixNano(),
 	})
 	if err != nil {
-		return Secret{}, err
+		return Secret{}, mapPGNotFound("update secret", err)
 	}
-	return updated, nil
+	return secretRowToSecret(row), nil
 }
 
-func (s *pgStore) DeleteSecret(ctx context.Context, id SecretID) error {
+func (s *pgStore) deleteSecret(ctx context.Context, id SecretID) error {
 	if ctx == nil {
 		return ErrNilContext
 	}
 	if err := ValidateSecretID(id); err != nil {
 		return err
 	}
-	return s.withWriteTx(ctx, func(q *sqlcgen.Queries) error {
-		n, err := q.DeleteSecret(ctx, string(id))
-		if err != nil {
-			return err
-		}
-		if n == 0 {
-			return ErrNotFound
-		}
-		return nil
-	})
+	n, err := s.queries.DeleteSecret(ctx, string(id))
+	if err != nil {
+		return fmt.Errorf("egress: delete secret %s: %w", id, err)
+	}
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
 }
 
-func (s *pgStore) encryptSecret(id SecretID, plaintext string) ([]byte, []byte, error) {
-	nonce := make([]byte, s.gcm.NonceSize())
-	if _, err := io.ReadFull(rand.Reader, nonce); err != nil {
+func (s *pgStore) encryptSecret(id SecretID, plaintext string) (nonce, ciphertext []byte, err error) {
+	nonce = make([]byte, s.gcm.NonceSize())
+	if _, err = rand.Read(nonce); err != nil {
 		return nil, nil, fmt.Errorf("egress: generate nonce: %w", err)
 	}
-	ciphertext := s.gcm.Seal(nil, nonce, []byte(plaintext), []byte(id))
+	ciphertext = s.gcm.Seal(nil, nonce, []byte(plaintext), []byte(id))
 	return nonce, ciphertext, nil
 }
 
@@ -203,29 +167,25 @@ func (s *pgStore) decryptSecret(id SecretID, nonce, ciphertext []byte) (string, 
 	return string(plaintext), nil
 }
 
-func validateSecretFields(placeholder string, allowedHosts, headerNames []string) ([]string, []string, error) {
+func validateSecretFields(placeholder string, allowedHosts, headerNames []string) (hosts, headers []string, err error) {
 	trimmedPlaceholder := strings.TrimSpace(placeholder)
 	if trimmedPlaceholder == "" {
 		return nil, nil, fmt.Errorf("%w: placeholder must not be empty", ErrInvalidInput)
 	}
-	if len(trimmedPlaceholder) < 8 {
-		return nil, nil, fmt.Errorf("%w: placeholder must be at least 8 characters", ErrInvalidInput)
+	if len(trimmedPlaceholder) < minSecretPlaceholderLen {
+		return nil, nil, fmt.Errorf("%w: placeholder must be at least %d characters", ErrInvalidInput, minSecretPlaceholderLen)
 	}
 	if len(allowedHosts) == 0 {
 		return nil, nil, fmt.Errorf("%w: allowed_hosts must not be empty", ErrInvalidInput)
 	}
-	hosts := make([]string, 0, len(allowedHosts))
-	for _, raw := range allowedHosts {
-		pattern := normalizePattern(raw)
-		if err := validateDomainPattern(pattern); err != nil {
-			return nil, nil, err
-		}
-		hosts = append(hosts, pattern)
+	hosts, err = normalizeDomainPatterns(allowedHosts)
+	if err != nil {
+		return nil, nil, err
 	}
 	if len(headerNames) == 0 {
 		return nil, nil, fmt.Errorf("%w: header_names must not be empty", ErrInvalidInput)
 	}
-	headers := make([]string, 0, len(headerNames))
+	headers = make([]string, 0, len(headerNames))
 	for _, raw := range headerNames {
 		trimmed := strings.TrimSpace(raw)
 		if trimmed == "" {

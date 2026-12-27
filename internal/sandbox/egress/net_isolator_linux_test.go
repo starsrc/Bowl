@@ -5,117 +5,160 @@ package egress
 import (
 	"encoding/binary"
 	"errors"
+	"slices"
 	"testing"
 
 	"golang.org/x/sys/unix"
 )
 
 func TestApplyTAPOwnership(t *testing.T) {
-	type call struct {
+	t.Parallel()
+
+	type ioctlCall struct {
 		fd  int
 		req uint
 		val int
 	}
-	var calls []call
-	rec := func(fd int, req uint, val int) error {
-		calls = append(calls, call{fd: fd, req: req, val: val})
-		return nil
-	}
-
-	if err := applyTAPOwnership(7, "btap0", 0, 0, rec); err != nil {
-		t.Fatalf("applyTAPOwnership(0,0): %v", err)
-	}
-	if len(calls) != 0 {
-		t.Fatalf("expected no ioctls for zero uid/gid, got %+v", calls)
-	}
-
-	if err := applyTAPOwnership(7, "btap0", 1001, 1002, rec); err != nil {
-		t.Fatalf("applyTAPOwnership(1001,1002): %v", err)
-	}
-	want := []call{
-		{fd: 7, req: unix.TUNSETOWNER, val: 1001},
-		{fd: 7, req: unix.TUNSETGROUP, val: 1002},
-	}
-	if len(calls) != len(want) {
-		t.Fatalf("ioctls = %+v, want %+v", calls, want)
-	}
-	for i := range want {
-		if calls[i] != want[i] {
-			t.Fatalf("ioctl[%d] = %+v, want %+v", i, calls[i], want[i])
-		}
-	}
 
 	wantErr := errors.New("eperm")
-	failOwner := func(fd int, req uint, val int) error {
-		if req == unix.TUNSETOWNER {
-			return wantErr
-		}
-		return nil
+	cases := []struct {
+		name     string
+		ownerUID int
+		ownerGID int
+		failReq  uint
+		wantErr  error
+		want     []ioctlCall
+	}{
+		{
+			name:     "zero_ids_noop",
+			ownerUID: 0,
+			ownerGID: 0,
+		},
+		{
+			name:     "set_uid_and_gid",
+			ownerUID: 1001,
+			ownerGID: 1002,
+			want: []ioctlCall{
+				{fd: 7, req: unix.TUNSETOWNER, val: 1001},
+				{fd: 7, req: unix.TUNSETGROUP, val: 1002},
+			},
+		},
+		{
+			name:     "owner_error_propagates",
+			ownerUID: 1001,
+			ownerGID: 1002,
+			failReq:  unix.TUNSETOWNER,
+			wantErr:  wantErr,
+			want: []ioctlCall{
+				{fd: 7, req: unix.TUNSETOWNER, val: 1001},
+			},
+		},
 	}
-	if err := applyTAPOwnership(7, "btap0", 1001, 1002, failOwner); !errors.Is(err, wantErr) {
-		t.Fatalf("TUNSETOWNER error = %v, want %v", err, wantErr)
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls []ioctlCall
+			ioctlFn := func(fd int, req uint, val int) error {
+				calls = append(calls, ioctlCall{fd: fd, req: req, val: val})
+				if tc.failReq != 0 && req == tc.failReq {
+					return tc.wantErr
+				}
+				return nil
+			}
+			err := applyTAPOwnership(7, "btap0", tc.ownerUID, tc.ownerGID, ioctlFn)
+			if tc.wantErr != nil {
+				if !errors.Is(err, tc.wantErr) {
+					t.Errorf("applyTAPOwnership() err = %v, want %v", err, tc.wantErr)
+				}
+			} else if err != nil {
+				t.Errorf("applyTAPOwnership() err = %v, want nil", err)
+			}
+			if !slices.Equal(calls, tc.want) {
+				t.Errorf("ioctls = %+v, want %+v", calls, tc.want)
+			}
+		})
 	}
 }
 
 func TestNewTAPIsolatorRejectsNegativeOwner(t *testing.T) {
-	if _, err := NewTAPIsolator(TAPIsolatorOptions{OwnerUID: -1}); !errors.Is(err, ErrInvalidInput) {
-		t.Fatalf("negative OwnerUID err = %v, want ErrInvalidInput", err)
+	t.Parallel()
+
+	cases := []struct {
+		name string
+		opts TAPIsolatorOptions
+	}{
+		{name: "negative_uid", opts: TAPIsolatorOptions{OwnerUID: -1}},
+		{name: "negative_gid", opts: TAPIsolatorOptions{OwnerGID: -1}},
 	}
-	if _, err := NewTAPIsolator(TAPIsolatorOptions{OwnerGID: -1}); !errors.Is(err, ErrInvalidInput) {
-		t.Fatalf("negative OwnerGID err = %v, want ErrInvalidInput", err)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			iso, err := NewTAPIsolator(tc.opts)
+			if iso != nil {
+				_ = iso.Close()
+			}
+			if !errors.Is(err, ErrInvalidInput) {
+				t.Errorf("NewTAPIsolator(%+v) err = %v, want ErrInvalidInput", tc.opts, err)
+			}
+		})
 	}
 }
 
-func TestSendNetlinkAndWaitAckRetriesEINTR(t *testing.T) {
+func TestSendNetlinkAndWaitAckOps(t *testing.T) {
+	t.Parallel()
+
 	buildAck := func(errCode int32) []byte {
-		var resp [20]byte
+		var resp [unix.SizeofNlMsgerr]byte
 		bo := binary.NativeEndian
-		bo.PutUint32(resp[0:4], 20)
+		bo.PutUint32(resp[0:4], unix.SizeofNlMsgerr)
 		bo.PutUint16(resp[4:6], unix.NLMSG_ERROR)
-		bo.PutUint32(resp[16:20], uint32(errCode))
+		bo.PutUint32(resp[unix.SizeofNlMsghdr:unix.SizeofNlMsgerr], uint32(errCode))
 		return resp[:]
 	}
 
-	sendCalls := 0
-	recvCalls := 0
-	err := sendNetlinkAndWaitAckOps(
-		9,
-		[]byte("msg"),
-		func(fd int, p []byte) error {
-			sendCalls++
-			if sendCalls <= 2 {
-				return unix.EINTR
-			}
-			return nil
-		},
-		func(fd int, p []byte) (int, error) {
-			recvCalls++
-			if recvCalls <= 2 {
-				return 0, unix.EINTR
-			}
-			ack := buildAck(0)
-			copy(p, ack)
-			return len(ack), nil
-		},
-	)
-	if err != nil {
-		t.Fatalf("sendNetlinkAndWaitAckOps ACK err = %v, want nil", err)
-	}
-	if sendCalls != 3 || recvCalls != 3 {
-		t.Fatalf("retry counts send=%d recv=%d, want 3/3", sendCalls, recvCalls)
-	}
+	t.Run("retries_eintr", func(t *testing.T) {
+		sendCalls := 0
+		recvCalls := 0
+		err := sendNetlinkAndWaitAckOps(
+			9,
+			[]byte("msg"),
+			func(fd int, p []byte) error {
+				sendCalls++
+				if sendCalls <= 2 {
+					return unix.EINTR
+				}
+				return nil
+			},
+			func(fd int, p []byte) (int, error) {
+				recvCalls++
+				if recvCalls <= 2 {
+					return 0, unix.EINTR
+				}
+				ack := buildAck(0)
+				copy(p, ack)
+				return len(ack), nil
+			},
+		)
+		if err != nil {
+			t.Fatalf("sendNetlinkAndWaitAckOps ACK err = %v, want nil", err)
+		}
+		if sendCalls != 3 || recvCalls != 3 {
+			t.Errorf("retry counts send=%d recv=%d, want 3/3", sendCalls, recvCalls)
+		}
+	})
 
-	err = sendNetlinkAndWaitAckOps(
-		9,
-		[]byte("msg"),
-		func(fd int, p []byte) error { return nil },
-		func(fd int, p []byte) (int, error) {
-			ack := buildAck(-int32(unix.EEXIST))
-			copy(p, ack)
-			return len(ack), nil
-		},
-	)
-	if !errors.Is(err, unix.EEXIST) {
-		t.Fatalf("NLMSG_ERROR(-EEXIST) = %v, want EEXIST", err)
-	}
+	t.Run("returns_errno", func(t *testing.T) {
+		err := sendNetlinkAndWaitAckOps(
+			9,
+			[]byte("msg"),
+			func(fd int, p []byte) error { return nil },
+			func(fd int, p []byte) (int, error) {
+				ack := buildAck(-int32(unix.EEXIST))
+				copy(p, ack)
+				return len(ack), nil
+			},
+		)
+		if !errors.Is(err, unix.EEXIST) {
+			t.Errorf("NLMSG_ERROR(-EEXIST) = %v, want EEXIST", err)
+		}
+	})
 }

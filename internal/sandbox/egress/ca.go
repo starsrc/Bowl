@@ -1,6 +1,7 @@
 package egress
 
 import (
+	"bytes"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -23,6 +24,7 @@ const (
 	rootCAValidity         = 365 * 24 * time.Hour
 	leafCertValidity       = 12 * time.Hour
 	leafCertExpiryHeadroom = time.Hour
+	certNotBeforeSkew      = 5 * time.Minute
 )
 
 type cachedLeafCert struct {
@@ -30,19 +32,19 @@ type cachedLeafCert struct {
 	notAfter time.Time
 }
 
-type EphemeralCA struct {
+type ephemeralCA struct {
 	rootCert *x509.Certificate
 	rootKey  *ecdsa.PrivateKey
 	leafKey  *ecdsa.PrivateKey
-	certPEM  []byte
-	now      func() time.Time
+	pemBytes []byte
+	clock    func() time.Time
 
-	sf    singleflight.Group
-	mu    sync.RWMutex
-	cache map[string]cachedLeafCert
+	mintGroup singleflight.Group
+	mu        sync.RWMutex
+	cache     map[string]cachedLeafCert
 }
 
-func NewEphemeralCA() (*EphemeralCA, error) {
+func newEphemeralCA() (*ephemeralCA, error) {
 	rootKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		return nil, fmt.Errorf("egress: generate CA key: %w", err)
@@ -62,7 +64,7 @@ func NewEphemeralCA() (*EphemeralCA, error) {
 			CommonName:   "Bowl Ephemeral Egress CA",
 			Organization: []string{"Bowl"},
 		},
-		NotBefore:             now.Add(-5 * time.Minute),
+		NotBefore:             now.Add(-certNotBeforeSkew),
 		NotAfter:              now.Add(rootCAValidity),
 		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
 		BasicConstraintsValid: true,
@@ -79,30 +81,28 @@ func NewEphemeralCA() (*EphemeralCA, error) {
 		return nil, fmt.Errorf("egress: parse CA cert: %w", err)
 	}
 	pemBytes := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
-	return &EphemeralCA{
+	return &ephemeralCA{
 		rootCert: parsed,
 		rootKey:  rootKey,
 		leafKey:  leafKey,
-		certPEM:  pemBytes,
-		now:      time.Now,
+		pemBytes: pemBytes,
+		clock:    time.Now,
 		cache:    make(map[string]cachedLeafCert),
 	}, nil
 }
 
-func (ca *EphemeralCA) CertPEM() []byte {
-	out := make([]byte, len(ca.certPEM))
-	copy(out, ca.certPEM)
-	return out
+func (ca *ephemeralCA) certPEM() []byte {
+	return bytes.Clone(ca.pemBytes)
 }
 
-func (ca *EphemeralCA) currentTime() time.Time {
-	if ca.now != nil {
-		return ca.now().UTC()
+func (ca *ephemeralCA) currentTime() time.Time {
+	if ca.clock != nil {
+		return ca.clock().UTC()
 	}
 	return time.Now().UTC()
 }
 
-func (ca *EphemeralCA) lookupCachedCert(norm string, now time.Time) (*tls.Certificate, bool) {
+func (ca *ephemeralCA) lookupCachedCert(norm string, now time.Time) (*tls.Certificate, bool) {
 	ca.mu.RLock()
 	cached, ok := ca.cache[norm]
 	ca.mu.RUnlock()
@@ -112,56 +112,29 @@ func (ca *EphemeralCA) lookupCachedCert(norm string, now time.Time) (*tls.Certif
 	return nil, false
 }
 
-func (ca *EphemeralCA) CertForHost(host string) (*tls.Certificate, error) {
+func (ca *ephemeralCA) certForHost(host string) (*tls.Certificate, error) {
 	norm := NormalizeHost(host)
 	if norm == "" {
 		return nil, fmt.Errorf("%w: empty host for TLS cert", ErrInvalidInput)
 	}
 
-	now := ca.currentTime()
-	if cached, ok := ca.lookupCachedCert(norm, now); ok {
+	if cached, ok := ca.lookupCachedCert(norm, ca.currentTime()); ok {
 		return cached, nil
 	}
 
-	v, err, _ := ca.sf.Do(norm, func() (any, error) {
+	v, err, _ := ca.mintGroup.Do(norm, func() (any, error) {
 		now := ca.currentTime()
 		if cached, ok := ca.lookupCachedCert(norm, now); ok {
 			return cached, nil
 		}
 
-		serial, err := randomSerialNumber()
+		leaf, notAfter, err := ca.mintLeafCert(norm, now)
 		if err != nil {
 			return nil, err
 		}
-		notAfter := now.Add(leafCertValidity)
-		tmpl := &x509.Certificate{
-			SerialNumber: serial,
-			Subject: pkix.Name{
-				CommonName: norm,
-			},
-			NotBefore:             now.Add(-5 * time.Minute),
-			NotAfter:              notAfter,
-			KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
-			ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
-			BasicConstraintsValid: true,
-		}
-		if addr, err := netip.ParseAddr(norm); err == nil {
-			tmpl.IPAddresses = []net.IP{net.IP(addr.Unmap().AsSlice())}
-		} else {
-			tmpl.DNSNames = []string{norm}
-		}
-
-		der, err := x509.CreateCertificate(rand.Reader, tmpl, ca.rootCert, &ca.leafKey.PublicKey, ca.rootKey)
-		if err != nil {
-			return nil, fmt.Errorf("egress: sign leaf cert for %s: %w", norm, err)
-		}
-		leaf := &tls.Certificate{
-			Certificate: [][]byte{der, ca.rootCert.Raw},
-			PrivateKey:  ca.leafKey,
-		}
 
 		ca.mu.Lock()
-		if len(ca.cache) >= maxCachedLeafCerts {
+		if _, exists := ca.cache[norm]; !exists && len(ca.cache) >= maxCachedLeafCerts {
 			clear(ca.cache)
 		}
 		ca.cache[norm] = cachedLeafCert{
@@ -177,7 +150,41 @@ func (ca *EphemeralCA) CertForHost(host string) (*tls.Certificate, error) {
 	return v.(*tls.Certificate), nil
 }
 
-func (ca *EphemeralCA) TLSConfigForHost(connectHost string) *tls.Config {
+func (ca *ephemeralCA) mintLeafCert(norm string, now time.Time) (*tls.Certificate, time.Time, error) {
+	serial, err := randomSerialNumber()
+	if err != nil {
+		return nil, time.Time{}, err
+	}
+	notAfter := now.Add(leafCertValidity)
+	tmpl := &x509.Certificate{
+		SerialNumber: serial,
+		Subject: pkix.Name{
+			CommonName: norm,
+		},
+		NotBefore:             now.Add(-certNotBeforeSkew),
+		NotAfter:              notAfter,
+		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		BasicConstraintsValid: true,
+	}
+	if addr, err := netip.ParseAddr(norm); err == nil {
+		tmpl.IPAddresses = []net.IP{net.IP(addr.Unmap().AsSlice())}
+	} else {
+		tmpl.DNSNames = []string{norm}
+	}
+
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, ca.rootCert, &ca.leafKey.PublicKey, ca.rootKey)
+	if err != nil {
+		return nil, time.Time{}, fmt.Errorf("egress: sign leaf cert for %s: %w", norm, err)
+	}
+	leaf := &tls.Certificate{
+		Certificate: [][]byte{der, ca.rootCert.Raw},
+		PrivateKey:  ca.leafKey,
+	}
+	return leaf, notAfter, nil
+}
+
+func (ca *ephemeralCA) tlsConfigForHost(connectHost string) *tls.Config {
 	pinned := NormalizeHost(connectHost)
 	return &tls.Config{
 		MinVersion: tls.VersionTLS12,
@@ -189,7 +196,7 @@ func (ca *EphemeralCA) TLSConfigForHost(connectHost string) *tls.Config {
 			if hello != nil && hello.ServerName != "" && NormalizeHost(hello.ServerName) != pinned {
 				return nil, fmt.Errorf("%w: TLS SNI %q does not match CONNECT host %q", ErrPolicyDenied, hello.ServerName, pinned)
 			}
-			return ca.CertForHost(pinned)
+			return ca.certForHost(pinned)
 		},
 	}
 }

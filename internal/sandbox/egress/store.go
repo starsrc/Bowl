@@ -6,167 +6,23 @@ import (
 	"crypto/cipher"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/starsrc/bowl/internal/idval"
 	"github.com/starsrc/bowl/internal/sandbox/egress/metadata"
 	"github.com/starsrc/bowl/internal/sandbox/egress/metadata/sqlcgen"
 )
 
-var (
-	ErrNilContext       = errors.New("egress: nil context")
-	ErrInvalidInput     = errors.New("egress: invalid input")
-	ErrNotFound         = errors.New("egress: not found")
-	ErrAlreadyExists    = errors.New("egress: already exists")
-	ErrPolicyDenied     = errors.New("egress: policy denied")
-	ErrPrivateIPBlocked = errors.New("egress: private IP blocked")
-	ErrInvalidMasterKey = errors.New("egress: invalid master key")
-	ErrDecryptFailed    = errors.New("egress: decrypt secret failed")
-	ErrAlreadyAttached  = errors.New("egress: sandbox already attached")
-	ErrNotAttached      = errors.New("egress: sandbox not attached")
-	ErrUnsupported      = errors.New("egress: unsupported on this platform")
-	ErrClosed           = errors.New("egress: manager closed")
-)
-
 const (
-	MasterKeySize     = 32
-	MaxIDLength       = idval.DefaultMaxLength
-	defaultAuditLimit = 100
+	pgCodeUniqueViolation     = "23505"
+	pgCodeForeignKeyViolation = "23503"
+	rollbackTimeout           = 5 * time.Second
 )
 
-type PolicyID string
-
-type SecretID string
-
-type Action string
-
-const (
-	ActionAllow Action = "allow"
-	ActionDeny  Action = "deny"
-)
-
-type Policy struct {
-	ID             PolicyID
-	Name           string
-	DefaultAction  Action
-	AllowDomains   []string
-	DenyDomains    []string
-	AllowCIDRs     []string
-	DenyCIDRs      []string
-	AllowedPorts    []int
-	AllowPrivateIPs bool
-	SecretIDs       []SecretID
-	CreatedAt       time.Time
-	UpdatedAt       time.Time
-}
-
-func DefaultPolicy() Policy {
-	return Policy{
-		DefaultAction: ActionDeny,
-	}
-}
-
-type Secret struct {
-	ID           SecretID
-	Name         string
-	Placeholder  string
-	AllowedHosts []string
-	HeaderNames  []string
-	CreatedAt    time.Time
-	UpdatedAt    time.Time
-}
-
-type InlineSecret struct {
-	ID           SecretID
-	Name         string
-	Placeholder  string
-	Value        string
-	AllowedHosts []string
-	HeaderNames  []string
-}
-
-type runtimeSecret struct {
-	ID           SecretID
-	Placeholder  string
-	Value        string
-	AllowedHosts []string
-	HeaderNames  []string
-}
-
-type CreatePolicyOptions struct {
-	ID             PolicyID
-	Name           string
-	DefaultAction  Action
-	AllowDomains   []string
-	DenyDomains    []string
-	AllowCIDRs     []string
-	DenyCIDRs      []string
-	AllowedPorts    []int
-	AllowPrivateIPs bool
-	SecretIDs       []SecretID
-}
-
-type UpdatePolicyOptions struct {
-	Name            string
-	DefaultAction   Action
-	AllowDomains    []string
-	DenyDomains     []string
-	AllowCIDRs      []string
-	DenyCIDRs       []string
-	AllowedPorts    []int
-	AllowPrivateIPs bool
-}
-
-type CreateSecretOptions struct {
-	ID           SecretID
-	Name         string
-	Placeholder  string
-	Value        string
-	AllowedHosts []string
-	HeaderNames  []string
-}
-
-type UpdateSecretOptions struct {
-	Name         string
-	Placeholder  string
-	Value        *string
-	AllowedHosts []string
-	HeaderNames  []string
-}
-
-type AuditEvent struct {
-	ID             int64
-	SandboxID      string
-	PolicyID       PolicyID
-	Protocol       string
-	Method         string
-	Host           string
-	Port           int
-	ResolvedIP     string
-	Path           string
-	Decision       Action
-	Reason         string
-	StatusCode     int
-	SecretInjected bool
-	SecretIDs      []SecretID
-	BytesSent      int64
-	BytesReceived  int64
-	DurationMs     int64
-	CreatedAt      time.Time
-}
-
-type AuditFilter struct {
-	SandboxID string
-	Decision  Action
-	Limit     int
-	Offset    int
-}
-
-type StoreOptions struct {
+type storeOptions struct {
 	DB        *pgxpool.Pool
 	MasterKey []byte
 }
@@ -175,7 +31,6 @@ type pgStore struct {
 	db      *pgxpool.Pool
 	queries *sqlcgen.Queries
 	gcm     cipher.AEAD
-	now     func() time.Time
 }
 
 func Migrate(ctx context.Context, db *pgxpool.Pool) error {
@@ -183,9 +38,6 @@ func Migrate(ctx context.Context, db *pgxpool.Pool) error {
 		return ErrNilContext
 	}
 	if err := metadata.Migrate(ctx, db); err != nil {
-		if errors.Is(err, metadata.ErrNilContext) {
-			return fmt.Errorf("%w: %w", ErrNilContext, err)
-		}
 		if errors.Is(err, metadata.ErrInvalidInput) {
 			return fmt.Errorf("%w: %w", ErrInvalidInput, err)
 		}
@@ -194,7 +46,7 @@ func Migrate(ctx context.Context, db *pgxpool.Pool) error {
 	return nil
 }
 
-func newPGStore(ctx context.Context, opts StoreOptions) (*pgStore, error) {
+func newPGStore(ctx context.Context, opts storeOptions) (*pgStore, error) {
 	if ctx == nil {
 		return nil, ErrNilContext
 	}
@@ -207,9 +59,7 @@ func newPGStore(ctx context.Context, opts StoreOptions) (*pgStore, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	keyCopy := make([]byte, MasterKeySize)
-	copy(keyCopy, opts.MasterKey)
-	block, err := aes.NewCipher(keyCopy)
+	block, err := aes.NewCipher(opts.MasterKey)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrInvalidMasterKey, err)
 	}
@@ -224,16 +74,7 @@ func newPGStore(ctx context.Context, opts StoreOptions) (*pgStore, error) {
 		db:      opts.DB,
 		queries: sqlcgen.New(opts.DB),
 		gcm:     gcm,
-		now:     time.Now,
 	}, nil
-}
-
-func (s *pgStore) Close() error {
-	return nil
-}
-
-func (s *pgStore) nowNS() int64 {
-	return s.now().UTC().UnixNano()
 }
 
 func (s *pgStore) withReadTx(ctx context.Context, fn func(q *sqlcgen.Queries) error) error {
@@ -242,65 +83,187 @@ func (s *pgStore) withReadTx(ctx context.Context, fn func(q *sqlcgen.Queries) er
 		AccessMode: pgx.ReadOnly,
 	})
 	if err != nil {
-		return err
+		return fmt.Errorf("egress: begin read tx: %w", err)
 	}
-	defer func() {
-		_ = tx.Rollback(context.Background())
-	}()
+	defer rollbackTx(ctx, tx)
 	return fn(sqlcgen.New(tx))
 }
 
 func (s *pgStore) withWriteTx(ctx context.Context, fn func(q *sqlcgen.Queries) error) error {
 	tx, err := s.db.Begin(ctx)
 	if err != nil {
-		return err
+		return fmt.Errorf("egress: begin write tx: %w", err)
 	}
-	defer func() {
-		_ = tx.Rollback(context.Background())
-	}()
+	defer rollbackTx(ctx, tx)
 	if err := fn(sqlcgen.New(tx)); err != nil {
 		return err
 	}
-	return tx.Commit(ctx)
-}
-
-func GeneratePolicyID() (PolicyID, error) {
-	id, err := uuid.NewV7()
-	if err != nil {
-		return "", fmt.Errorf("egress: generate policy id: %w", err)
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("egress: commit write tx: %w", err)
 	}
-	return PolicyID(id.String()), nil
+	return nil
 }
 
-func GenerateSecretID() (SecretID, error) {
-	id, err := uuid.NewV7()
-	if err != nil {
-		return "", fmt.Errorf("egress: generate secret id: %w", err)
+func rollbackTx(ctx context.Context, tx pgx.Tx) {
+	rbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), rollbackTimeout)
+	defer cancel()
+	_ = tx.Rollback(rbCtx)
+}
+
+func (s *pgStore) Record(ctx context.Context, ev AuditEvent) error {
+	if ctx == nil {
+		ctx = context.Background()
 	}
-	return SecretID(id.String()), nil
+	if ev.CreatedAt.IsZero() {
+		ev.CreatedAt = time.Now().UTC()
+	}
+	decision := ev.Decision
+	if decision != ActionAllow && decision != ActionDeny {
+		decision = ActionDeny
+	}
+	_, err := s.queries.InsertAuditEvent(ctx, sqlcgen.InsertAuditEventParams{
+		SandboxID:      ev.SandboxID,
+		PolicyID:       string(ev.PolicyID),
+		Protocol:       ev.Protocol,
+		Method:         ev.Method,
+		Host:           ev.Host,
+		Port:           int32(ev.Port),
+		ResolvedIP:     ev.ResolvedIP,
+		Path:           ev.Path,
+		Decision:       string(decision),
+		Reason:         ev.Reason,
+		StatusCode:     int32(ev.StatusCode),
+		SecretInjected: ev.SecretInjected,
+		SecretIDs:      secretIDsToStrings(ev.SecretIDs),
+		BytesSent:      max(ev.BytesSent, 0),
+		BytesReceived:  max(ev.BytesReceived, 0),
+		DurationMs:     max(ev.DurationMs, 0),
+		CreatedAtNs:    ev.CreatedAt.UTC().UnixNano(),
+	})
+	if err != nil {
+		return fmt.Errorf("egress: insert audit event: %w", err)
+	}
+	return nil
 }
 
-func ValidatePolicyID(id PolicyID) error {
-	return idval.Validate(string(id), "policy id", MaxIDLength, ErrInvalidInput)
+func (s *pgStore) listAuditEvents(ctx context.Context, filter AuditFilter) ([]AuditEvent, error) {
+	if ctx == nil {
+		return nil, ErrNilContext
+	}
+	if filter.Decision != "" && filter.Decision != ActionAllow && filter.Decision != ActionDeny {
+		return nil, fmt.Errorf("%w: invalid decision filter %q", ErrInvalidInput, filter.Decision)
+	}
+	if filter.Limit < 0 || filter.Offset < 0 {
+		return nil, fmt.Errorf("%w: limit and offset must not be negative", ErrInvalidInput)
+	}
+	limit := filter.Limit
+	if limit == 0 {
+		limit = defaultAuditLimit
+	}
+	rows, err := s.queries.ListAuditEvents(ctx, sqlcgen.ListAuditEventsParams{
+		SandboxID: filter.SandboxID,
+		Decision:  string(filter.Decision),
+		RowLimit:  int32(limit),
+		RowOffset: int32(filter.Offset),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("egress: list audit events: %w", err)
+	}
+	out := make([]AuditEvent, len(rows))
+	for i, row := range rows {
+		out[i] = auditRowToEvent(row)
+	}
+	return out, nil
 }
 
-func ValidateSecretID(id SecretID) error {
-	return idval.Validate(string(id), "secret id", MaxIDLength, ErrInvalidInput)
+func auditRowToEvent(row sqlcgen.EgressAuditEvent) AuditEvent {
+	return AuditEvent{
+		ID:             row.ID,
+		SandboxID:      row.SandboxID,
+		PolicyID:       PolicyID(row.PolicyID),
+		Protocol:       row.Protocol,
+		Method:         row.Method,
+		Host:           row.Host,
+		Port:           int(row.Port),
+		ResolvedIP:     row.ResolvedIP,
+		Path:           row.Path,
+		Decision:       Action(row.Decision),
+		Reason:         row.Reason,
+		StatusCode:     int(row.StatusCode),
+		SecretInjected: row.SecretInjected,
+		SecretIDs:      stringsToSecretIDs(row.SecretIDs),
+		BytesSent:      row.BytesSent,
+		BytesReceived:  row.BytesReceived,
+		DurationMs:     row.DurationMs,
+		CreatedAt:      time.Unix(0, row.CreatedAtNs).UTC(),
+	}
 }
 
 func isUniqueViolation(err error) bool {
 	var pgErr *pgconn.PgError
-	return errors.As(err, &pgErr) && pgErr.Code == "23505"
+	return errors.As(err, &pgErr) && pgErr.Code == pgCodeUniqueViolation
 }
 
 func isForeignKeyViolation(err error) bool {
 	var pgErr *pgconn.PgError
-	return errors.As(err, &pgErr) && pgErr.Code == "23503"
+	return errors.As(err, &pgErr) && pgErr.Code == pgCodeForeignKeyViolation
 }
 
-func mapPGNotFound(err error) error {
+func mapPGNotFound(op string, err error) error {
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrNotFound
 	}
-	return err
+	return fmt.Errorf("egress: %s: %w", op, err)
+}
+
+func nonNilStrings(in []string) []string {
+	if len(in) == 0 {
+		return []string{}
+	}
+	return slices.Clone(in)
+}
+
+func cloneStrings(in []string) []string {
+	if len(in) == 0 {
+		return nil
+	}
+	return slices.Clone(in)
+}
+
+func intsToInt32s(in []int) []int32 {
+	if len(in) == 0 {
+		return []int32{}
+	}
+	out := make([]int32, len(in))
+	for i, v := range in {
+		out[i] = int32(v)
+	}
+	return out
+}
+
+func int32sToInts(in []int32) []int {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]int, len(in))
+	for i, v := range in {
+		out[i] = int(v)
+	}
+	return out
+}
+
+func stringsToSecretIDs(in []string) []SecretID {
+	out := make([]SecretID, len(in))
+	for i, id := range in {
+		out[i] = SecretID(id)
+	}
+	return out
+}
+
+func secretIDsToStrings(in []SecretID) []string {
+	out := make([]string, len(in))
+	for i, id := range in {
+		out[i] = string(id)
+	}
+	return out
 }

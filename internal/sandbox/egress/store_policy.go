@@ -8,7 +8,7 @@ import (
 	"github.com/starsrc/bowl/internal/sandbox/egress/metadata/sqlcgen"
 )
 
-func (s *pgStore) CreatePolicy(ctx context.Context, opts CreatePolicyOptions) (Policy, error) {
+func (s *pgStore) createPolicy(ctx context.Context, opts CreatePolicyOptions) (Policy, error) {
 	if ctx == nil {
 		return Policy{}, ErrNilContext
 	}
@@ -23,23 +23,16 @@ func (s *pgStore) CreatePolicy(ctx context.Context, opts CreatePolicyOptions) (P
 		return Policy{}, err
 	}
 
-	defaultAction := opts.DefaultAction
-	if defaultAction == "" {
-		defaultAction = ActionDeny
-	}
-
-	candidate := Policy{
-		ID:             id,
-		Name:           opts.Name,
-		DefaultAction:  defaultAction,
-		AllowDomains:   opts.AllowDomains,
-		DenyDomains:    opts.DenyDomains,
-		AllowCIDRs:     opts.AllowCIDRs,
-		DenyCIDRs:      opts.DenyCIDRs,
-		AllowedPorts:    opts.AllowedPorts,
-		AllowPrivateIPs: opts.AllowPrivateIPs,
-	}
-	if err := ValidatePolicy(candidate); err != nil {
+	defaultAction, err := validatePolicyFields(
+		opts.DefaultAction,
+		opts.AllowDomains,
+		opts.DenyDomains,
+		opts.AllowCIDRs,
+		opts.DenyCIDRs,
+		opts.AllowedPorts,
+		opts.AllowPrivateIPs,
+	)
+	if err != nil {
 		return Policy{}, err
 	}
 	for _, sid := range opts.SecretIDs {
@@ -48,9 +41,9 @@ func (s *pgStore) CreatePolicy(ctx context.Context, opts CreatePolicyOptions) (P
 		}
 	}
 
-	now := s.nowNS()
+	now := time.Now().UTC().UnixNano()
 	var created Policy
-	err := s.withWriteTx(ctx, func(q *sqlcgen.Queries) error {
+	err = s.withWriteTx(ctx, func(q *sqlcgen.Queries) error {
 		row, err := q.InsertPolicy(ctx, sqlcgen.InsertPolicyParams{
 			ID:             string(id),
 			Name:           opts.Name,
@@ -68,7 +61,7 @@ func (s *pgStore) CreatePolicy(ctx context.Context, opts CreatePolicyOptions) (P
 			if isUniqueViolation(err) {
 				return fmt.Errorf("%w: policy %s", ErrAlreadyExists, id)
 			}
-			return err
+			return fmt.Errorf("egress: insert policy %s: %w", id, err)
 		}
 		for _, sid := range opts.SecretIDs {
 			if err := q.BindPolicySecret(ctx, sqlcgen.BindPolicySecretParams{
@@ -79,12 +72,12 @@ func (s *pgStore) CreatePolicy(ctx context.Context, opts CreatePolicyOptions) (P
 				if isForeignKeyViolation(err) {
 					return fmt.Errorf("%w: secret %s", ErrNotFound, sid)
 				}
-				return err
+				return fmt.Errorf("egress: bind secret %s to policy %s: %w", sid, id, err)
 			}
 		}
 		secretIDs, err := q.ListPolicySecretIDs(ctx, string(id))
 		if err != nil {
-			return err
+			return fmt.Errorf("egress: list policy %s secrets: %w", id, err)
 		}
 		created = policyRowToPolicy(row, secretIDs)
 		return nil
@@ -95,7 +88,7 @@ func (s *pgStore) CreatePolicy(ctx context.Context, opts CreatePolicyOptions) (P
 	return created, nil
 }
 
-func (s *pgStore) GetPolicy(ctx context.Context, id PolicyID) (Policy, error) {
+func (s *pgStore) getPolicy(ctx context.Context, id PolicyID) (Policy, error) {
 	if ctx == nil {
 		return Policy{}, ErrNilContext
 	}
@@ -106,11 +99,11 @@ func (s *pgStore) GetPolicy(ctx context.Context, id PolicyID) (Policy, error) {
 	err := s.withReadTx(ctx, func(q *sqlcgen.Queries) error {
 		row, err := q.GetPolicy(ctx, string(id))
 		if err != nil {
-			return mapPGNotFound(err)
+			return mapPGNotFound("get policy", err)
 		}
 		secretIDs, err := q.ListPolicySecretIDs(ctx, string(id))
 		if err != nil {
-			return err
+			return fmt.Errorf("egress: list policy %s secrets: %w", id, err)
 		}
 		result = policyRowToPolicy(row, secretIDs)
 		return nil
@@ -121,7 +114,7 @@ func (s *pgStore) GetPolicy(ctx context.Context, id PolicyID) (Policy, error) {
 	return result, nil
 }
 
-func (s *pgStore) ListPolicies(ctx context.Context) ([]Policy, error) {
+func (s *pgStore) listPolicies(ctx context.Context) ([]Policy, error) {
 	if ctx == nil {
 		return nil, ErrNilContext
 	}
@@ -129,15 +122,19 @@ func (s *pgStore) ListPolicies(ctx context.Context) ([]Policy, error) {
 	err := s.withReadTx(ctx, func(q *sqlcgen.Queries) error {
 		rows, err := q.ListPolicies(ctx)
 		if err != nil {
-			return err
+			return fmt.Errorf("egress: list policies: %w", err)
 		}
-		out = make([]Policy, 0, len(rows))
-		for _, row := range rows {
-			secretIDs, err := q.ListPolicySecretIDs(ctx, row.ID)
-			if err != nil {
-				return err
-			}
-			out = append(out, policyRowToPolicy(row, secretIDs))
+		bindings, err := q.ListAllPolicySecretIDs(ctx)
+		if err != nil {
+			return fmt.Errorf("egress: list policy secret bindings: %w", err)
+		}
+		secretsByPolicy := make(map[string][]string, len(rows))
+		for _, b := range bindings {
+			secretsByPolicy[b.PolicyID] = append(secretsByPolicy[b.PolicyID], b.SecretID)
+		}
+		out = make([]Policy, len(rows))
+		for i, row := range rows {
+			out[i] = policyRowToPolicy(row, secretsByPolicy[row.ID])
 		}
 		return nil
 	})
@@ -147,35 +144,29 @@ func (s *pgStore) ListPolicies(ctx context.Context) ([]Policy, error) {
 	return out, nil
 }
 
-func (s *pgStore) UpdatePolicy(ctx context.Context, id PolicyID, opts UpdatePolicyOptions) (Policy, error) {
+func (s *pgStore) updatePolicy(ctx context.Context, id PolicyID, opts UpdatePolicyOptions) (Policy, error) {
 	if ctx == nil {
 		return Policy{}, ErrNilContext
 	}
 	if err := ValidatePolicyID(id); err != nil {
 		return Policy{}, err
 	}
-	defaultAction := opts.DefaultAction
-	if defaultAction == "" {
-		defaultAction = ActionDeny
-	}
-	candidate := Policy{
-		ID:             id,
-		Name:           opts.Name,
-		DefaultAction:  defaultAction,
-		AllowDomains:   opts.AllowDomains,
-		DenyDomains:    opts.DenyDomains,
-		AllowCIDRs:     opts.AllowCIDRs,
-		DenyCIDRs:      opts.DenyCIDRs,
-		AllowedPorts:    opts.AllowedPorts,
-		AllowPrivateIPs: opts.AllowPrivateIPs,
-	}
-	if err := ValidatePolicy(candidate); err != nil {
+	defaultAction, err := validatePolicyFields(
+		opts.DefaultAction,
+		opts.AllowDomains,
+		opts.DenyDomains,
+		opts.AllowCIDRs,
+		opts.DenyCIDRs,
+		opts.AllowedPorts,
+		opts.AllowPrivateIPs,
+	)
+	if err != nil {
 		return Policy{}, err
 	}
 
-	now := s.nowNS()
+	now := time.Now().UTC().UnixNano()
 	var updated Policy
-	err := s.withWriteTx(ctx, func(q *sqlcgen.Queries) error {
+	err = s.withWriteTx(ctx, func(q *sqlcgen.Queries) error {
 		row, err := q.UpdatePolicy(ctx, sqlcgen.UpdatePolicyParams{
 			ID:             string(id),
 			Name:           opts.Name,
@@ -189,11 +180,11 @@ func (s *pgStore) UpdatePolicy(ctx context.Context, id PolicyID, opts UpdatePoli
 			UpdatedAtNs:    now,
 		})
 		if err != nil {
-			return mapPGNotFound(err)
+			return mapPGNotFound("update policy", err)
 		}
 		secretIDs, err := q.ListPolicySecretIDs(ctx, string(id))
 		if err != nil {
-			return err
+			return fmt.Errorf("egress: list policy %s secrets: %w", id, err)
 		}
 		updated = policyRowToPolicy(row, secretIDs)
 		return nil
@@ -204,26 +195,24 @@ func (s *pgStore) UpdatePolicy(ctx context.Context, id PolicyID, opts UpdatePoli
 	return updated, nil
 }
 
-func (s *pgStore) DeletePolicy(ctx context.Context, id PolicyID) error {
+func (s *pgStore) deletePolicy(ctx context.Context, id PolicyID) error {
 	if ctx == nil {
 		return ErrNilContext
 	}
 	if err := ValidatePolicyID(id); err != nil {
 		return err
 	}
-	return s.withWriteTx(ctx, func(q *sqlcgen.Queries) error {
-		n, err := q.DeletePolicy(ctx, string(id))
-		if err != nil {
-			return err
-		}
-		if n == 0 {
-			return ErrNotFound
-		}
-		return nil
-	})
+	n, err := s.queries.DeletePolicy(ctx, string(id))
+	if err != nil {
+		return fmt.Errorf("egress: delete policy %s: %w", id, err)
+	}
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
 }
 
-func (s *pgStore) BindSecret(ctx context.Context, policyID PolicyID, secretID SecretID) error {
+func (s *pgStore) bindSecret(ctx context.Context, policyID PolicyID, secretID SecretID) error {
 	if ctx == nil {
 		return ErrNilContext
 	}
@@ -233,23 +222,21 @@ func (s *pgStore) BindSecret(ctx context.Context, policyID PolicyID, secretID Se
 	if err := ValidateSecretID(secretID); err != nil {
 		return err
 	}
-	now := s.nowNS()
-	return s.withWriteTx(ctx, func(q *sqlcgen.Queries) error {
-		if err := q.BindPolicySecret(ctx, sqlcgen.BindPolicySecretParams{
-			PolicyID:    string(policyID),
-			SecretID:    string(secretID),
-			CreatedAtNs: now,
-		}); err != nil {
-			if isForeignKeyViolation(err) {
-				return ErrNotFound
-			}
-			return err
-		}
-		return nil
+	err := s.queries.BindPolicySecret(ctx, sqlcgen.BindPolicySecretParams{
+		PolicyID:    string(policyID),
+		SecretID:    string(secretID),
+		CreatedAtNs: time.Now().UTC().UnixNano(),
 	})
+	if err != nil {
+		if isForeignKeyViolation(err) {
+			return ErrNotFound
+		}
+		return fmt.Errorf("egress: bind secret %s to policy %s: %w", secretID, policyID, err)
+	}
+	return nil
 }
 
-func (s *pgStore) UnbindSecret(ctx context.Context, policyID PolicyID, secretID SecretID) error {
+func (s *pgStore) unbindSecret(ctx context.Context, policyID PolicyID, secretID SecretID) error {
 	if ctx == nil {
 		return ErrNilContext
 	}
@@ -259,19 +246,17 @@ func (s *pgStore) UnbindSecret(ctx context.Context, policyID PolicyID, secretID 
 	if err := ValidateSecretID(secretID); err != nil {
 		return err
 	}
-	return s.withWriteTx(ctx, func(q *sqlcgen.Queries) error {
-		n, err := q.UnbindPolicySecret(ctx, sqlcgen.UnbindPolicySecretParams{
-			PolicyID: string(policyID),
-			SecretID: string(secretID),
-		})
-		if err != nil {
-			return err
-		}
-		if n == 0 {
-			return ErrNotFound
-		}
-		return nil
+	n, err := s.queries.UnbindPolicySecret(ctx, sqlcgen.UnbindPolicySecretParams{
+		PolicyID: string(policyID),
+		SecretID: string(secretID),
 	})
+	if err != nil {
+		return fmt.Errorf("egress: unbind secret %s from policy %s: %w", secretID, policyID, err)
+	}
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
 }
 
 func (s *pgStore) resolvePolicyAndSecrets(ctx context.Context, id PolicyID) (Policy, []runtimeSecret, error) {
@@ -286,11 +271,11 @@ func (s *pgStore) resolvePolicyAndSecrets(ctx context.Context, id PolicyID) (Pol
 	err := s.withReadTx(ctx, func(q *sqlcgen.Queries) error {
 		row, err := q.GetPolicy(ctx, string(id))
 		if err != nil {
-			return mapPGNotFound(err)
+			return mapPGNotFound("get policy", err)
 		}
 		secretRows, err := q.ListPolicySecrets(ctx, string(id))
 		if err != nil {
-			return err
+			return fmt.Errorf("egress: list policy %s secrets: %w", id, err)
 		}
 		secretIDs := make([]string, len(secretRows))
 		secrets = make([]runtimeSecret, len(secretRows))
@@ -317,63 +302,43 @@ func (s *pgStore) resolvePolicyAndSecrets(ctx context.Context, id PolicyID) (Pol
 	return pol, secrets, nil
 }
 
-func policyRowToPolicy(row sqlcgen.EgressPolicy, secretIDs []string) Policy {
-	sids := make([]SecretID, len(secretIDs))
-	for i, sid := range secretIDs {
-		sids[i] = SecretID(sid)
+func validatePolicyFields(
+	defaultAction Action,
+	allowDomains, denyDomains, allowCIDRs, denyCIDRs []string,
+	allowedPorts []int,
+	allowPrivateIPs bool,
+) (Action, error) {
+	if defaultAction == "" {
+		defaultAction = ActionDeny
 	}
+	err := ValidatePolicy(Policy{
+		DefaultAction:   defaultAction,
+		AllowDomains:    allowDomains,
+		DenyDomains:     denyDomains,
+		AllowCIDRs:      allowCIDRs,
+		DenyCIDRs:       denyCIDRs,
+		AllowedPorts:    allowedPorts,
+		AllowPrivateIPs: allowPrivateIPs,
+	})
+	if err != nil {
+		return "", err
+	}
+	return defaultAction, nil
+}
+
+func policyRowToPolicy(row sqlcgen.EgressPolicy, secretIDs []string) Policy {
 	return Policy{
-		ID:             PolicyID(row.ID),
-		Name:           row.Name,
-		DefaultAction:  Action(row.DefaultAction),
-		AllowDomains:   cloneStrings(row.AllowDomains),
-		DenyDomains:    cloneStrings(row.DenyDomains),
+		ID:              PolicyID(row.ID),
+		Name:            row.Name,
+		DefaultAction:   Action(row.DefaultAction),
+		AllowDomains:    cloneStrings(row.AllowDomains),
+		DenyDomains:     cloneStrings(row.DenyDomains),
 		AllowCIDRs:      cloneStrings(row.AllowCIDRs),
 		DenyCIDRs:       cloneStrings(row.DenyCIDRs),
 		AllowedPorts:    int32sToInts(row.AllowedPorts),
 		AllowPrivateIPs: !row.DenyPrivateIPs,
-		SecretIDs:       sids,
-		CreatedAt:      time.Unix(0, row.CreatedAtNs).UTC(),
-		UpdatedAt:      time.Unix(0, row.UpdatedAtNs).UTC(),
+		SecretIDs:       stringsToSecretIDs(secretIDs),
+		CreatedAt:       time.Unix(0, row.CreatedAtNs).UTC(),
+		UpdatedAt:       time.Unix(0, row.UpdatedAtNs).UTC(),
 	}
-}
-
-func nonNilStrings(in []string) []string {
-	if len(in) == 0 {
-		return []string{}
-	}
-	out := make([]string, len(in))
-	copy(out, in)
-	return out
-}
-
-func cloneStrings(in []string) []string {
-	if len(in) == 0 {
-		return nil
-	}
-	out := make([]string, len(in))
-	copy(out, in)
-	return out
-}
-
-func intsToInt32s(in []int) []int32 {
-	if len(in) == 0 {
-		return []int32{}
-	}
-	out := make([]int32, len(in))
-	for i, v := range in {
-		out[i] = int32(v)
-	}
-	return out
-}
-
-func int32sToInts(in []int32) []int {
-	if len(in) == 0 {
-		return nil
-	}
-	out := make([]int, len(in))
-	for i, v := range in {
-		out[i] = int(v)
-	}
-	return out
 }

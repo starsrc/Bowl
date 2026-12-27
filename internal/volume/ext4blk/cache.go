@@ -227,13 +227,36 @@ func cmpMetaBlock(a, b ext4meta.MetaBlock) int {
 	return cmp.Compare(a.LBA, b.LBA)
 }
 
+func OpenTransientImage(metaPath string, bundle *ext4meta.Bundle, extReader ExtentReader) (*SharedImage, error) {
+	if strings.TrimSpace(metaPath) == "" {
+		return nil, fmt.Errorf("%w: metaPath must not be empty", ErrInvalidInput)
+	}
+	if err := os.MkdirAll(filepath.Dir(metaPath), 0o755); err != nil {
+		return nil, fmt.Errorf("create transient meta dir: %w", err)
+	}
+	entry, err := materializeBundle(metaPath, "", bundle)
+	if err != nil {
+		return nil, err
+	}
+	return &SharedImage{
+		entry:  entry,
+		reader: extReader,
+	}, nil
+}
+
 func (c *ImageCache) loadEntry(ctx context.Context, layerID layer.LayerID, loader bundleLoader) (*cachedImage, error) {
 	bundle, err := loader(ctx)
 	if err != nil {
 		return nil, err
 	}
+	finalName := fmt.Sprintf("%s-%d.meta", sanitizeFilename(string(layerID)), c.seq.Add(1))
+	finalPath := filepath.Join(c.dir, finalName)
+	return materializeBundle(finalPath, layerID, bundle)
+}
+
+func materializeBundle(finalPath string, layerID layer.LayerID, bundle *ext4meta.Bundle) (*cachedImage, error) {
 	if bundle == nil {
-		return nil, fmt.Errorf("%w: loader returned nil bundle", ErrInvalidFormat)
+		return nil, fmt.Errorf("%w: bundle must not be nil", ErrInvalidFormat)
 	}
 	if bundle.DiskSizeBytes <= 0 {
 		return nil, fmt.Errorf("%w: invalid disk size %d", ErrInvalidFormat, bundle.DiskSizeBytes)
@@ -252,10 +275,8 @@ func (c *ImageCache) loadEntry(ctx context.Context, layerID layer.LayerID, loade
 		slices.SortFunc(metaBlocks, cmpMetaBlock)
 	}
 
-	metaPath, metaFile, metaIndex, manifestOff, manifestLen, err := writeMetaFile(
-		c.dir,
-		layerID,
-		c.seq.Add(1),
+	metaPath, metaFile, metaIndex, manifestOff, manifestLen, err := writeMetaFileAt(
+		finalPath,
 		blockSize,
 		metaBlocks,
 		&bundle.BaseManifest,
@@ -285,15 +306,13 @@ func (c *ImageCache) loadEntry(ctx context.Context, layerID layer.LayerID, loade
 	}, nil
 }
 
-func writeMetaFile(
-	cacheDir string,
-	layerID layer.LayerID,
-	seq uint64,
+func writeMetaFileAt(
+	finalPath string,
 	blockSize uint32,
 	metaBlocks []ext4meta.MetaBlock,
 	manifest *ext4meta.BaseManifest,
 ) (string, *os.File, []metaIndexEntry, int64, int64, error) {
-	tmpFile, err := os.CreateTemp(cacheDir, "meta-*.tmp")
+	tmpFile, err := os.CreateTemp(filepath.Dir(finalPath), "meta-*.tmp")
 	if err != nil {
 		return "", nil, nil, 0, 0, fmt.Errorf("create temp meta file: %w", err)
 	}
@@ -336,8 +355,6 @@ func writeMetaFile(
 		return "", nil, nil, 0, 0, fmt.Errorf("close temp meta file: %w", err)
 	}
 
-	finalName := fmt.Sprintf("%s-%d.meta", sanitizeFilename(string(layerID)), seq)
-	finalPath := filepath.Join(cacheDir, finalName)
 	if err := os.Rename(tmpPath, finalPath); err != nil {
 		return "", nil, nil, 0, 0, fmt.Errorf("rename meta file: %w", err)
 	}

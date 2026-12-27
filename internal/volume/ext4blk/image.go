@@ -64,7 +64,7 @@ func (s *SharedImage) BlockSize() uint32 {
 }
 
 func (s *SharedImage) Release() error {
-	if s == nil || s.cache == nil || s.entry == nil {
+	if s == nil || s.entry == nil {
 		return nil
 	}
 	s.mu.Lock()
@@ -74,6 +74,9 @@ func (s *SharedImage) Release() error {
 	}
 	s.released = true
 	s.mu.Unlock()
+	if s.cache == nil {
+		return s.entry.destroy()
+	}
 	return s.cache.releaseEntry(s.entry)
 }
 

@@ -105,6 +105,17 @@ func (s *Store) CreateBranch(ctx context.Context, volID VolumeID, name, fromRef 
 		if _, err := q.GetVolumeForUpdate(ctx, string(volID)); err != nil {
 			return mapNotFoundErr(err)
 		}
+		if srcBranch, err := q.GetBranch(ctx, sqlcgen.GetBranchParams{
+			VolumeID: string(volID),
+			Name:     fromRef,
+		}); err == nil {
+			if srcBranch.UpperLayerID != "" {
+				return fmt.Errorf("%w: branch %q has uncommitted upper changes", ErrUpperDirty, fromRef)
+			}
+		} else if !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+
 		target, err := resolveRefTx(ctx, q, volID, fromRef)
 		if err != nil {
 			return err
@@ -207,9 +218,11 @@ func (s *Store) ResetBranch(ctx context.Context, volID VolumeID, name, targetRef
 			return mapNotFoundErr(err)
 		}
 		now := s.nowUnixNano()
-		if err := lockUnmountedBranchTx(ctx, q, volID, name, now); err != nil {
+		prevBranch, expiredReclaim, err := lockUnmountedBranchTx(ctx, q, volID, name, now)
+		if err != nil {
 			return err
 		}
+		reclaimed = append(reclaimed, expiredReclaim...)
 		target, err := resolveRefTx(ctx, q, volID, targetRef)
 		if err != nil {
 			return err
@@ -220,11 +233,25 @@ func (s *Store) ResetBranch(ctx context.Context, volID VolumeID, name, targetRef
 			CommitID:    target.ID,
 			UpdatedAtNs: now,
 		})
-		if err != nil || !opts.Prune {
+		if err != nil {
 			return err
 		}
-		reclaimed, err = q.DeleteUnreachableCommits(ctx, string(volID))
-		return err
+		if prevBranch.UpperLayerID != "" {
+			upperReclaim, err := collectUnreferencedLayersTx(ctx, q, []string{prevBranch.UpperLayerID}, now)
+			if err != nil {
+				return err
+			}
+			reclaimed = append(reclaimed, upperReclaim...)
+		}
+		if !opts.Prune {
+			return nil
+		}
+		pruned, err := q.DeleteUnreachableCommits(ctx, string(volID))
+		if err != nil {
+			return err
+		}
+		reclaimed = append(reclaimed, pruned...)
+		return nil
 	})
 	if err != nil {
 		return Branch{}, err
@@ -256,9 +283,12 @@ func (s *Store) DeleteBranch(ctx context.Context, volID VolumeID, name string) e
 		if name == vol.DefaultBranch {
 			return ErrProtectedBranch
 		}
-		if err := lockUnmountedBranchTx(ctx, q, volID, name, s.nowUnixNano()); err != nil {
+		now := s.nowUnixNano()
+		prevBranch, expiredReclaim, err := lockUnmountedBranchTx(ctx, q, volID, name, now)
+		if err != nil {
 			return err
 		}
+		reclaimed = append(reclaimed, expiredReclaim...)
 		n, err := q.DeleteBranch(ctx, sqlcgen.DeleteBranchParams{
 			VolumeID: string(volID),
 			Name:     name,
@@ -269,8 +299,19 @@ func (s *Store) DeleteBranch(ctx context.Context, volID VolumeID, name string) e
 		if n == 0 {
 			return ErrNotFound
 		}
-		reclaimed, err = q.DeleteUnreachableCommits(ctx, string(volID))
-		return err
+		if prevBranch.UpperLayerID != "" {
+			upperReclaim, err := collectUnreferencedLayersTx(ctx, q, []string{prevBranch.UpperLayerID}, now)
+			if err != nil {
+				return err
+			}
+			reclaimed = append(reclaimed, upperReclaim...)
+		}
+		pruned, err := q.DeleteUnreachableCommits(ctx, string(volID))
+		if err != nil {
+			return err
+		}
+		reclaimed = append(reclaimed, pruned...)
+		return nil
 	})
 	if err != nil {
 		return err
@@ -279,28 +320,30 @@ func (s *Store) DeleteBranch(ctx context.Context, volID VolumeID, name string) e
 	return nil
 }
 
-func lockUnmountedBranchTx(ctx context.Context, q *sqlcgen.Queries, volID VolumeID, name string, now int64) error {
-	if _, err := q.GetBranchForUpdate(ctx, sqlcgen.GetBranchForUpdateParams{
+func lockUnmountedBranchTx(ctx context.Context, q *sqlcgen.Queries, volID VolumeID, name string, now int64) (sqlcgen.VolumeBranch, []string, error) {
+	branchRow, err := q.GetBranchForUpdate(ctx, sqlcgen.GetBranchForUpdateParams{
 		VolumeID: string(volID),
 		Name:     name,
-	}); err != nil {
-		return mapNotFoundErr(err)
+	})
+	if err != nil {
+		return sqlcgen.VolumeBranch{}, nil, mapNotFoundErr(err)
 	}
-	if _, err := q.DeleteExpiredMounts(ctx, now); err != nil {
-		return err
+	expiredReclaim, err := expireMountsAndCollectUnreferencedTx(ctx, q, now)
+	if err != nil {
+		return sqlcgen.VolumeBranch{}, nil, err
 	}
 	activeMounts, err := q.CountActiveBranchMounts(ctx, sqlcgen.CountActiveBranchMountsParams{
 		VolumeID: string(volID),
-		Branch:   name,
+		Branch:   pgText(name),
 		NowNs:    now,
 	})
 	if err != nil {
-		return err
+		return sqlcgen.VolumeBranch{}, nil, err
 	}
 	if activeMounts > 0 {
-		return ErrMountActive
+		return sqlcgen.VolumeBranch{}, nil, ErrMountActive
 	}
-	return nil
+	return branchRow, expiredReclaim, nil
 }
 
 func resolveRefTx(ctx context.Context, q *sqlcgen.Queries, volID VolumeID, ref string) (sqlcgen.VolumeCommit, error) {
@@ -329,9 +372,35 @@ func resolveRefTx(ctx context.Context, q *sqlcgen.Queries, volID VolumeID, ref s
 }
 
 func resolveReadableLayerTx(ctx context.Context, q *sqlcgen.Queries, volID VolumeID, ref string) (layer.LayerID, error) {
-	c, err := resolveRefTx(ctx, q, volID, ref)
-	if err != nil {
+	if err := validateRefInput(ref); err != nil {
 		return "", err
+	}
+	b, err := q.GetBranch(ctx, sqlcgen.GetBranchParams{
+		VolumeID: string(volID),
+		Name:     ref,
+	})
+	switch {
+	case err == nil:
+		if b.UpperLayerID != "" {
+			return layer.LayerID(b.UpperLayerID), nil
+		}
+		c, err := q.GetCommit(ctx, sqlcgen.GetCommitParams{
+			VolumeID: string(volID),
+			ID:       b.CommitID,
+		})
+		if err != nil {
+			return "", mapNotFoundErr(err)
+		}
+		return layer.LayerID(c.LayerID), nil
+	case !errors.Is(err, pgx.ErrNoRows):
+		return "", err
+	}
+	c, err := q.GetCommit(ctx, sqlcgen.GetCommitParams{
+		VolumeID: string(volID),
+		ID:       ref,
+	})
+	if err != nil {
+		return "", mapNotFoundErr(err)
 	}
 	return layer.LayerID(c.LayerID), nil
 }
@@ -348,10 +417,14 @@ func (s *Store) resolveReadableLayer(ctx context.Context, volID VolumeID, ref st
 
 func branchFromRow(row sqlcgen.VolumeBranch) Branch {
 	return Branch{
-		VolumeID:  VolumeID(row.VolumeID),
-		Name:      row.Name,
-		CommitID:  CommitID(row.CommitID),
-		CreatedAt: unixNanoTime(row.CreatedAtNs),
-		UpdatedAt: unixNanoTime(row.UpdatedAtNs),
+		VolumeID:            VolumeID(row.VolumeID),
+		Name:                row.Name,
+		CommitID:            CommitID(row.CommitID),
+		UpperLayerID:        layer.LayerID(row.UpperLayerID),
+		UpperBytes:          row.UpperBytes,
+		UpperFiles:          row.UpperFiles,
+		HasUncommittedUpper: row.UpperLayerID != "",
+		CreatedAt:           unixNanoTime(row.CreatedAtNs),
+		UpdatedAt:           unixNanoTime(row.UpdatedAtNs),
 	}
 }

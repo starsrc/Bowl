@@ -190,18 +190,24 @@ func (e *testEnv) assertNotExist(t *testing.T, volID VolumeID, ref, path string)
 
 func (e *testEnv) mustWriteFile(t *testing.T, volID VolumeID, branch, path string, data []byte, opts WritePathOptions) Commit {
 	t.Helper()
-	c, err := e.store.WriteFile(t.Context(), volID, branch, path, data, opts)
-	if err != nil {
+	if _, err := e.store.WriteFile(t.Context(), volID, branch, path, data, opts); err != nil {
 		t.Fatalf("WriteFile(%s, %s) error = %v", branch, path, err)
+	}
+	c, err := e.store.CommitBranch(t.Context(), volID, branch, CommitOptions{})
+	if err != nil {
+		t.Fatalf("CommitBranch(%s) after WriteFile(%s) error = %v", branch, path, err)
 	}
 	return c
 }
 
-func (e *testEnv) mustDeletePath(t *testing.T, volID VolumeID, branch, path string, opts DeletePathOptions) Commit {
+func (e *testEnv) mustDeletePath(t *testing.T, volID VolumeID, branch, path string) Commit {
 	t.Helper()
-	c, err := e.store.DeletePath(t.Context(), volID, branch, path, opts)
-	if err != nil {
+	if _, err := e.store.DeletePath(t.Context(), volID, branch, path); err != nil {
 		t.Fatalf("DeletePath(%s, %s) error = %v", branch, path, err)
+	}
+	c, err := e.store.CommitBranch(t.Context(), volID, branch, CommitOptions{})
+	if err != nil {
+		t.Fatalf("CommitBranch(%s) after DeletePath(%s) error = %v", branch, path, err)
 	}
 	return c
 }

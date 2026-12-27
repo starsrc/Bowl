@@ -14,6 +14,11 @@ WITH RECURSIVE roots AS (
     SELECT b.commit_id
     FROM volume.branches b
     WHERE b.volume_id = $1
+    UNION
+    SELECT m.commit_id
+    FROM volume.mounts m
+    WHERE m.volume_id = $1
+      AND m.commit_id IS NOT NULL
 ),
 walk AS (
     SELECT c.id, c.parent_ids
@@ -42,9 +47,10 @@ ORDER BY layer_id ASC
 `
 
 // DeleteUnreachableCommits removes commits not reachable from any branch head
-// in the volume and returns their layer IDs in deterministic order. Callers
-// must hold GetVolumeForUpdate in the enclosing transaction. UNION (rather than
-// UNION ALL) deduplicates diamonds and guards against cyclic parent links.
+// or mounted commit in the volume and returns their layer IDs in deterministic
+// order. Callers must hold GetVolumeForUpdate in the enclosing transaction.
+// UNION (rather than UNION ALL) deduplicates diamonds and guards against cyclic
+// parent links.
 func (q *Queries) DeleteUnreachableCommits(ctx context.Context, volumeID string) ([]string, error) {
 	rows, err := q.db.Query(ctx, deleteUnreachableCommits, volumeID)
 	if err != nil {
@@ -192,10 +198,24 @@ func (q *Queries) ListVolumeCommits(ctx context.Context, volumeID string) ([]Vol
 }
 
 const listVolumeLayersForReclaim = `-- name: ListVolumeLayersForReclaim :many
-SELECT layer_id
-FROM volume.commits
-WHERE volume_id = $1
-ORDER BY created_at_ns ASC, id ASC
+SELECT layers.layer_id FROM (
+    SELECT c.layer_id AS layer_id
+    FROM volume.commits c
+    WHERE c.volume_id = $1
+    UNION
+    SELECT b.upper_layer_id AS layer_id
+    FROM volume.branches b
+    WHERE b.volume_id = $1 AND b.upper_layer_id <> ''
+    UNION
+    SELECT m.staging_layer_id AS layer_id
+    FROM volume.mounts m
+    WHERE m.volume_id = $1 AND m.staging_layer_id <> ''
+    UNION
+    SELECT m.pinned_layer_id AS layer_id
+    FROM volume.mounts m
+    WHERE m.volume_id = $1 AND m.pinned_layer_id <> ''
+) AS layers
+ORDER BY layers.layer_id ASC
 `
 
 func (q *Queries) ListVolumeLayersForReclaim(ctx context.Context, volumeID string) ([]string, error) {

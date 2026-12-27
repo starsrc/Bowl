@@ -91,9 +91,6 @@ func TestBlockMountManifestSpillLifecycle(t *testing.T) {
 	if _, err := bm.Commit(ctx, snapQuota, CommitOptions{Message: "quota-fail"}); !errors.Is(err, ErrQuotaExceeded) {
 		t.Errorf("Commit(quota-fail) error = %v, want ErrQuotaExceeded", err)
 	}
-	if err := bm.AbortSnapshot(snapQuota); err != nil {
-		t.Fatalf("AbortSnapshot(quota-fail) error = %v", err)
-	}
 	assertNoManifestTmps(t, "after-quota-fail")
 	if got := readManifestBytes(t, "after-quota-fail"); !bytes.Equal(got, c2ManifestBytes) {
 		t.Errorf("%s changed after quota-failed commit", lastManifestFileName)
@@ -140,9 +137,6 @@ func TestBlockMountManifestSpillLifecycle(t *testing.T) {
 	snapConflict := mustBlockSnapshot(t, bm)
 	if _, err := bm.Commit(ctx, snapConflict, CommitOptions{ExpectedParent: c1.ID, Message: "conflict-fail"}); !errors.Is(err, ErrConflict) {
 		t.Errorf("Commit(ExpectedParent=c1) error = %v, want ErrConflict", err)
-	}
-	if err := bm.AbortSnapshot(snapConflict); err != nil {
-		t.Fatalf("AbortSnapshot(conflict) error = %v", err)
 	}
 	assertNoManifestTmps(t, "after-conflict-fail")
 	if got := readManifestBytes(t, "after-conflict-fail"); !bytes.Equal(got, c3ManifestBytes) {
@@ -242,6 +236,7 @@ func TestBlockMountLoadLastManifestUnit(t *testing.T) {
 func TestStageAndReadBaseManifestFile(t *testing.T) {
 	now := time.Date(2026, 12, 18, 10, 0, 0, 555666777, time.UTC)
 	want := &ext4meta.BaseManifest{
+		FormatVersion: ext4meta.ManifestFormatV2,
 		Entries: []ext4meta.ManifestEntry{
 			{
 				Ext4Ino:  ext4meta.RootIno,

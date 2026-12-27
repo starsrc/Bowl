@@ -12,7 +12,7 @@ func TestBranchesResolveRefAndSyncReclaim(t *testing.T) {
 	ctx := t.Context()
 
 	vol, c0 := env.createVolume(t, CreateOptions{Name: "refs"})
-	c1 := env.mustWriteFile(t, vol.ID, "main", "/a.txt", []byte("v1"), WritePathOptions{Message: "c1"})
+	c1 := env.mustWriteFile(t, vol.ID, "main", "/a.txt", []byte("v1"), WritePathOptions{})
 
 	if err := env.store.DeleteBranch(ctx, vol.ID, "main"); !errors.Is(err, ErrProtectedBranch) {
 		t.Errorf("DeleteBranch(main) error = %v, want ErrProtectedBranch", err)
@@ -29,8 +29,8 @@ func TestBranchesResolveRefAndSyncReclaim(t *testing.T) {
 		t.Errorf("CreateBranch(feature) again error = %v, want ErrAlreadyExists", err)
 	}
 
-	f1 := env.mustWriteFile(t, vol.ID, "feature", "/f.txt", []byte("feat1"), WritePathOptions{Message: "f1"})
-	f2 := env.mustWriteFile(t, vol.ID, "feature", "/f.txt", []byte("feat2"), WritePathOptions{Message: "f2"})
+	f1 := env.mustWriteFile(t, vol.ID, "feature", "/f.txt", []byte("feat1"), WritePathOptions{})
+	f2 := env.mustWriteFile(t, vol.ID, "feature", "/f.txt", []byte("feat2"), WritePathOptions{})
 
 	gotBranch, err := env.store.GetBranch(ctx, vol.ID, "feature")
 	if err != nil || gotBranch.CommitID != f2.ID {

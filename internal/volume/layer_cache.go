@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"path/filepath"
 	"slices"
 	"sync"
 
@@ -15,11 +16,15 @@ import (
 
 	"github.com/starsrc/bowl/internal/layer"
 	"github.com/starsrc/bowl/internal/objectstore"
+	"github.com/starsrc/bowl/internal/volume/ext4blk"
 	"github.com/starsrc/bowl/internal/volume/ext4meta"
 	"github.com/starsrc/bowl/internal/volume/metadata/sqlcgen"
 )
 
-const layerCacheFormatVersion int32 = 1
+const (
+	layerCacheFormatVersion int32 = 1
+	transientMetaFileName         = "transient.meta"
+)
 
 type layerCacheBuildMode string
 
@@ -118,6 +123,65 @@ func (s *Store) loadExt4Meta(ctx context.Context, layerID layer.LayerID) (*ext4m
 		return nil, err
 	}
 	return decodeFromExtents(ctx, s.objects, entry.Ext4MetaExtents, ext4meta.DecodeBundle)
+}
+
+func (s *Store) synthesizeTransientExt4Image(
+	ctx context.Context,
+	lowerLayerID layer.LayerID,
+	upperLayerID layer.LayerID,
+	diskSize int64,
+	destDir string,
+) (*ext4blk.SharedImage, error) {
+	if ctx == nil {
+		return nil, ErrNilContext
+	}
+	if err := layer.ValidateLayerID(lowerLayerID); err != nil {
+		return nil, fmt.Errorf("%w: lower layer id: %w", ErrInvalidInput, err)
+	}
+	if err := layer.ValidateLayerID(upperLayerID); err != nil {
+		return nil, fmt.Errorf("%w: upper layer id: %w", ErrInvalidInput, err)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	alignedDiskSize := ext4meta.AlignDiskSize(s.diskSizeBytes(diskSize))
+	inodes, err := s.exportMergedInodes(ctx, lowerLayerID, upperLayerID)
+	if err != nil {
+		return nil, mapLayerErr(err)
+	}
+	bundle, err := ext4meta.SynthesizeBundle(inodes, alignedDiskSize)
+	if err != nil {
+		return nil, err
+	}
+	img, err := ext4blk.OpenTransientImage(filepath.Join(destDir, transientMetaFileName), bundle, s)
+	if err != nil {
+		return nil, mapExt4BlkErr(err)
+	}
+	return img, nil
+}
+
+func (s *Store) exportMergedInodes(ctx context.Context, lowerLayerID, upperLayerID layer.LayerID) ([]layer.ExportedInode, error) {
+	if lowerEntry, err := s.loadLayerCache(ctx, lowerLayerID); err == nil {
+		delta, deltaErr := s.layers.ExportTreeDelta(ctx, lowerLayerID, upperLayerID)
+		if deltaErr == nil {
+			lowerInodes, rawErr := s.readRawTree(ctx, lowerEntry.RawMetaExtents)
+			if rawErr == nil {
+				if delta.SameTree {
+					return lowerInodes, nil
+				}
+				return applyTreeDelta(lowerInodes, delta)
+			}
+			if !errors.Is(rawErr, objectstore.ErrNotFound) {
+				return nil, rawErr
+			}
+		} else if !errors.Is(deltaErr, layer.ErrNotFound) && !errors.Is(deltaErr, layer.ErrNotSealed) {
+			return nil, deltaErr
+		}
+	} else if !errors.Is(err, ErrNotFound) {
+		return nil, err
+	}
+	return s.layers.ExportTree(ctx, upperLayerID)
 }
 
 func (s *Store) readRawTree(ctx context.Context, extents []objectstore.Extent) ([]layer.ExportedInode, error) {

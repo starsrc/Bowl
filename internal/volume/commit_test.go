@@ -70,8 +70,8 @@ func TestUpperCommitLogAndDiff(t *testing.T) {
 	if _, err := env.store.CreateBranch(ctx, vol.ID, "feat", "main"); err != nil {
 		t.Fatalf("CreateBranch(feat) error = %v", err)
 	}
-	env.mustWriteFile(t, vol.ID, "main", "/README.md", []byte("# hi\n"), WritePathOptions{Message: "readme"})
-	env.mustWriteFile(t, vol.ID, "feat", "/src/util.go", []byte("package main\n"), WritePathOptions{Message: "util"})
+	env.mustWriteFile(t, vol.ID, "main", "/README.md", []byte("# hi\n"), WritePathOptions{})
+	env.mustWriteFile(t, vol.ID, "feat", "/src/util.go", []byte("package main\n"), WritePathOptions{})
 	mRes, err := env.store.Merge(ctx, vol.ID, "main", "feat", MergeOptions{Message: "merge feat"})
 	if err != nil {
 		t.Fatalf("Merge(main, feat) error = %v", err)

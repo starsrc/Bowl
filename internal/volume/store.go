@@ -88,6 +88,7 @@ type layerStore interface {
 	ReadAt(ctx context.Context, id layer.LayerID, ino layer.Ino, dst []byte, off int64) (int, error)
 	WriteFile(ctx context.Context, id layer.LayerID, ino layer.Ino, r io.Reader) (int64, error)
 	WriteFilesBatch(ctx context.Context, id layer.LayerID, writes []layer.FileDataWrite) error
+	ApplyTreeOpsBatch(ctx context.Context, id layer.LayerID, ops []layer.TreeOp, opts layer.TreeBatchOptions) (layer.TreeBatchResult, error)
 
 	Diff(ctx context.Context, baseID, targetID layer.LayerID, subpath string) ([]layer.DiffEntry, error)
 	ExportTree(ctx context.Context, id layer.LayerID) ([]layer.ExportedInode, error)

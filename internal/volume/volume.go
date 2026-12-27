@@ -291,15 +291,17 @@ func (s *Store) DeleteVolume(ctx context.Context, id VolumeID) error {
 		return err
 	}
 
-	var commitLayers []string
+	var reclaimed []string
 	err := s.withWriteTx(ctx, func(q *sqlcgen.Queries) error {
 		if _, err := q.GetVolumeForUpdate(ctx, string(id)); err != nil {
 			return mapNotFoundErr(err)
 		}
 		now := s.nowUnixNano()
-		if _, err := q.DeleteExpiredMounts(ctx, now); err != nil {
+		expiredReclaim, err := expireMountsAndCollectUnreferencedTx(ctx, q, now)
+		if err != nil {
 			return err
 		}
+		reclaimed = append(reclaimed, expiredReclaim...)
 		activeMounts, err := q.CountActiveVolumeMounts(ctx, sqlcgen.CountActiveVolumeMountsParams{
 			VolumeID: string(id),
 			NowNs:    now,
@@ -310,17 +312,18 @@ func (s *Store) DeleteVolume(ctx context.Context, id VolumeID) error {
 		if activeMounts > 0 {
 			return ErrMountActive
 		}
-		commitLayers, err = q.ListVolumeLayersForReclaim(ctx, string(id))
+		volLayers, err := q.ListVolumeLayersForReclaim(ctx, string(id))
 		if err != nil {
 			return err
 		}
+		reclaimed = append(reclaimed, volLayers...)
 		_, err = q.DeleteVolume(ctx, string(id))
 		return err
 	})
 	if err != nil {
 		return err
 	}
-	s.reclaimLayersBestEffort(ctx, commitLayers)
+	s.reclaimLayersBestEffort(ctx, reclaimed)
 	s.removeVolumeDeltaDir(id)
 	return nil
 }

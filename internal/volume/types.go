@@ -60,22 +60,27 @@ type Commit struct {
 }
 
 type Branch struct {
-	VolumeID  VolumeID
-	Name      string
-	CommitID  CommitID
-	CreatedAt time.Time
-	UpdatedAt time.Time
+	VolumeID            VolumeID
+	Name                string
+	CommitID            CommitID
+	UpperLayerID        layer.LayerID
+	UpperBytes          int64
+	UpperFiles          int64
+	HasUncommittedUpper bool
+	CreatedAt           time.Time
+	UpdatedAt           time.Time
 }
 
 type Mount struct {
-	ID          MountID
-	VolumeID    VolumeID
-	Branch      string
-	CommitID    CommitID
-	LayerID     layer.LayerID
-	Mode        MountMode
-	HolderID    string
-	CreatedAt   time.Time
-	HeartbeatAt time.Time
-	ExpiresAt   time.Time
+	ID            MountID
+	VolumeID      VolumeID
+	Branch        string
+	CommitID      CommitID
+	LayerID       layer.LayerID
+	PinnedLayerID layer.LayerID
+	Mode          MountMode
+	HolderID      string
+	CreatedAt     time.Time
+	HeartbeatAt   time.Time
+	ExpiresAt     time.Time
 }

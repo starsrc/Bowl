@@ -88,11 +88,11 @@ func TestVolumeCRUDQuotaAndDeleteReclaim(t *testing.T) {
 		t.Errorf("UpdateQuota(missing-vol) error = %v, want ErrNotFound", err)
 	}
 
-	c1 := env.mustWriteFile(t, vol1.ID, "main", "/hello.txt", []byte("hello"), WritePathOptions{Message: "c1"})
+	c1 := env.mustWriteFile(t, vol1.ID, "main", "/hello.txt", []byte("hello"), WritePathOptions{})
 	if _, err := env.store.CreateBranch(ctx, vol1.ID, "dev", "main"); err != nil {
 		t.Fatalf("CreateBranch(dev) error = %v", err)
 	}
-	c2 := env.mustWriteFile(t, vol1.ID, "dev", "/dev.txt", []byte("dev"), WritePathOptions{Message: "c2"})
+	c2 := env.mustWriteFile(t, vol1.ID, "dev", "/dev.txt", []byte("dev"), WritePathOptions{})
 
 	if err := env.store.DeleteVolume(ctx, vol1.ID); err != nil {
 		t.Fatalf("DeleteVolume(%s) error = %v", vol1.ID, err)

@@ -12,7 +12,10 @@ import (
 	"github.com/starsrc/bowl/internal/volume/ext4blk"
 )
 
-var _ ext4blk.UpperWriter = (*tempUpper)(nil)
+var (
+	_ ext4blk.UpperWriter          = (*tempUpper)(nil)
+	_ ext4blk.TreeBatchUpperWriter = (*tempUpper)(nil)
+)
 
 type tempUpper struct {
 	layers  layerStore
@@ -376,6 +379,30 @@ func nextFileSize(w layer.FileDataWrite, cur int64) (int64, bool) {
 	default:
 		return cur, true
 	}
+}
+
+func (u *tempUpper) ApplyTreeOpsBatch(ctx context.Context, ops []layer.TreeOp) (res layer.TreeBatchResult, err error) {
+	err = u.withWriteLock(ctx, func() error {
+		var batchErr error
+		res, batchErr = u.layers.ApplyTreeOpsBatch(ctx, u.layerID, ops, layer.TreeBatchOptions{
+			CheckQuota: func(filesDelta, bytesDelta int64) error {
+				if filesDelta > 0 && u.quota.MaxFiles > 0 && (u.usage.Files >= u.quota.MaxFiles || filesDelta > u.quota.MaxFiles-u.usage.Files) {
+					return ErrQuotaExceeded
+				}
+				return u.checkByteDeltaLocked(bytesDelta)
+			},
+		})
+		if batchErr != nil {
+			return batchErr
+		}
+		u.addFilesLocked(res.FilesDelta)
+		u.addBytesLocked(res.BytesDelta)
+		return nil
+	})
+	if err != nil {
+		return layer.TreeBatchResult{}, err
+	}
+	return res, nil
 }
 
 func (u *tempUpper) SetAttr(ctx context.Context, ino layer.Ino, in layer.SetAttrInput) (attr layer.Attr, err error) {

@@ -110,13 +110,139 @@ func (s *Store) Log(ctx context.Context, volID VolumeID, ref string, opts LogOpt
 	return out, nil
 }
 
-func (s *Store) loadBranchHead(ctx context.Context, volID VolumeID, branch string) (Volume, Commit, error) {
-	return s.loadBranchHeadExpecting(ctx, volID, branch, "")
+func (s *Store) CommitBranch(ctx context.Context, volID VolumeID, branch string, opts CommitOptions) (Commit, error) {
+	if ctx == nil {
+		return Commit{}, ErrNilContext
+	}
+	if err := ValidateVolumeID(volID); err != nil {
+		return Commit{}, err
+	}
+	if branch != "" {
+		if err := ValidateRefName(branch); err != nil {
+			return Commit{}, err
+		}
+	}
+	if opts.ExpectedParent != "" {
+		if err := validateCommitID(opts.ExpectedParent); err != nil {
+			return Commit{}, err
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return Commit{}, err
+	}
+
+	vol, branchRow, commitRow, err := s.loadBranchState(ctx, volID, branch, true)
+	if err != nil {
+		return Commit{}, err
+	}
+	resolvedBranch := branchRow.Name
+	if err := checkBranchHead(resolvedBranch, branchRow.CommitID, opts.ExpectedParent); err != nil {
+		return Commit{}, err
+	}
+
+	commitID, err := generateCommitID()
+	if err != nil {
+		return Commit{}, err
+	}
+
+	var (
+		targetLayerID layer.LayerID
+		usage         Usage
+		ownedLayer    bool
+	)
+	if branchRow.UpperLayerID != "" {
+		targetLayerID = layer.LayerID(branchRow.UpperLayerID)
+		usage = Usage{Bytes: branchRow.UpperBytes, Files: branchRow.UpperFiles}
+	} else {
+		cloned, err := s.layers.Clone(ctx, layer.LayerID(commitRow.LayerID))
+		if err != nil {
+			return Commit{}, mapLayerErr(err)
+		}
+		targetLayerID = cloned.ID
+		usage = Usage{Bytes: commitRow.SnapshotBytes, Files: commitRow.SnapshotFiles}
+		ownedLayer = true
+		if _, err := s.layers.Seal(ctx, targetLayerID); err != nil {
+			s.reclaimLayerBestEffort(ctx, targetLayerID)
+			return Commit{}, mapLayerErr(err)
+		}
+	}
+
+	committed := false
+	defer func() {
+		if ownedLayer && !committed {
+			s.reclaimLayerBestEffort(ctx, targetLayerID)
+		}
+	}()
+
+	if _, _, err := s.buildLayerCache(ctx, layerCacheBuildRequest{
+		LayerID:       targetLayerID,
+		ParentLayerID: layer.LayerID(commitRow.LayerID),
+		DiskSizeBytes: s.diskSizeBytes(vol.Quota.MaxBytes),
+	}); err != nil {
+		return Commit{}, mapLayerErr(err)
+	}
+
+	var (
+		newCommitRow   sqlcgen.VolumeCommit
+		expiredReclaim []string
+	)
+	err = s.withWriteTx(ctx, func(q *sqlcgen.Queries) error {
+		if _, err := q.GetVolumeForUpdate(ctx, string(volID)); err != nil {
+			return mapNotFoundErr(err)
+		}
+		now := s.nowUnixNano()
+		var err error
+		expiredReclaim, err = expireMountsAndCollectUnreferencedTx(ctx, q, now)
+		if err != nil {
+			return err
+		}
+		curBranch, err := q.GetBranchForUpdate(ctx, sqlcgen.GetBranchForUpdateParams{
+			VolumeID: string(volID),
+			Name:     resolvedBranch,
+		})
+		if err != nil {
+			return mapNotFoundErr(err)
+		}
+		if err := ensureNoActiveBranchRWMountTx(ctx, q, volID, resolvedBranch, now); err != nil {
+			return err
+		}
+		if curBranch.CommitID != branchRow.CommitID || curBranch.UpperLayerID != branchRow.UpperLayerID {
+			return fmt.Errorf("%w: branch %q modified concurrently", ErrConflict, resolvedBranch)
+		}
+		newCommitRow, err = q.InsertCommit(ctx, sqlcgen.InsertCommitParams{
+			ID:            string(commitID),
+			VolumeID:      string(volID),
+			LayerID:       string(targetLayerID),
+			ParentIDs:     []string{curBranch.CommitID},
+			Message:       opts.Message,
+			Author:        opts.Author,
+			SnapshotBytes: usage.Bytes,
+			SnapshotFiles: usage.Files,
+			CreatedAtNs:   now,
+		})
+		if err != nil {
+			return err
+		}
+		_, err = q.UpdateBranchHead(ctx, sqlcgen.UpdateBranchHeadParams{
+			VolumeID:    string(volID),
+			Name:        resolvedBranch,
+			CommitID:    string(commitID),
+			UpdatedAtNs: now,
+		})
+		return err
+	})
+	if err != nil {
+		return Commit{}, err
+	}
+	committed = true
+	s.reclaimLayersBestEffort(ctx, expiredReclaim)
+	return commitFromRow(newCommitRow), nil
 }
 
-func (s *Store) loadBranchHeadExpecting(ctx context.Context, volID VolumeID, branch string, expected CommitID) (Volume, Commit, error) {
+func (s *Store) loadBranchState(ctx context.Context, volID VolumeID, branch string, requireNoRWMount bool) (Volume, sqlcgen.VolumeBranch, sqlcgen.VolumeCommit, error) {
 	var (
 		volRow    sqlcgen.VolumeVolume
+		branchRow sqlcgen.VolumeBranch
 		commitRow sqlcgen.VolumeCommit
 	)
 	err := s.withReadTx(ctx, func(q *sqlcgen.Queries) error {
@@ -125,15 +251,21 @@ func (s *Store) loadBranchHeadExpecting(ctx context.Context, volID VolumeID, bra
 		if err != nil {
 			return mapNotFoundErr(err)
 		}
-		branchRow, err := q.GetBranch(ctx, sqlcgen.GetBranchParams{
+		branchName := branch
+		if branchName == "" {
+			branchName = volRow.DefaultBranch
+		}
+		branchRow, err = q.GetBranch(ctx, sqlcgen.GetBranchParams{
 			VolumeID: string(volID),
-			Name:     branch,
+			Name:     branchName,
 		})
 		if err != nil {
 			return mapNotFoundErr(err)
 		}
-		if err := checkBranchHead(branch, branchRow.CommitID, expected); err != nil {
-			return err
+		if requireNoRWMount {
+			if err := ensureNoActiveBranchRWMountTx(ctx, q, volID, branchName, s.nowUnixNano()); err != nil {
+				return err
+			}
 		}
 		commitRow, err = q.GetCommit(ctx, sqlcgen.GetCommitParams{
 			VolumeID: string(volID),
@@ -142,9 +274,31 @@ func (s *Store) loadBranchHeadExpecting(ctx context.Context, volID VolumeID, bra
 		return mapNotFoundErr(err)
 	})
 	if err != nil {
+		return Volume{}, sqlcgen.VolumeBranch{}, sqlcgen.VolumeCommit{}, err
+	}
+	return volumeFromRow(volRow), branchRow, commitRow, nil
+}
+
+func effectiveBranchLayerAndUsage(b sqlcgen.VolumeBranch, c sqlcgen.VolumeCommit) (layer.LayerID, Usage) {
+	if b.UpperLayerID != "" {
+		return layer.LayerID(b.UpperLayerID), Usage{Bytes: b.UpperBytes, Files: b.UpperFiles}
+	}
+	return layer.LayerID(c.LayerID), Usage{Bytes: c.SnapshotBytes, Files: c.SnapshotFiles}
+}
+
+func (s *Store) loadBranchHead(ctx context.Context, volID VolumeID, branch string) (Volume, Commit, error) {
+	return s.loadBranchHeadExpecting(ctx, volID, branch, "")
+}
+
+func (s *Store) loadBranchHeadExpecting(ctx context.Context, volID VolumeID, branch string, expected CommitID) (Volume, Commit, error) {
+	vol, branchRow, commitRow, err := s.loadBranchState(ctx, volID, branch, false)
+	if err != nil {
 		return Volume{}, Commit{}, err
 	}
-	return volumeFromRow(volRow), commitFromRow(commitRow), nil
+	if err := checkBranchHead(branchRow.Name, branchRow.CommitID, expected); err != nil {
+		return Volume{}, Commit{}, err
+	}
+	return vol, commitFromRow(commitRow), nil
 }
 
 func checkBranchHead(branch, head string, expected CommitID) error {
@@ -154,12 +308,16 @@ func checkBranchHead(branch, head string, expected CommitID) error {
 	return nil
 }
 
-func (s *Store) openTempUpperFromCommit(ctx context.Context, vol Volume, base Commit) (*tempUpper, error) {
-	cloned, err := s.layers.Clone(ctx, base.LayerID)
+func (s *Store) openTempUpper(ctx context.Context, vol Volume, baseLayerID layer.LayerID, baseUsage Usage) (*tempUpper, error) {
+	cloned, err := s.layers.Clone(ctx, baseLayerID)
 	if err != nil {
 		return nil, mapLayerErr(err)
 	}
-	return newTempUpper(s.layers, vol.ID, cloned.ID, vol.Quota, base.Usage), nil
+	return newTempUpper(s.layers, vol.ID, cloned.ID, vol.Quota, baseUsage), nil
+}
+
+func (s *Store) openTempUpperFromCommit(ctx context.Context, vol Volume, base Commit) (*tempUpper, error) {
+	return s.openTempUpper(ctx, vol, base.LayerID, base.Usage)
 }
 
 func (s *Store) closeTempUpper(ctx context.Context, u *tempUpper) {
@@ -238,11 +396,19 @@ func validateCommitLayerParams(p commitLayerParams) error {
 }
 
 func (s *Store) insertCommit(ctx context.Context, p commitLayerParams, commitID CommitID, layerID layer.LayerID, usage Usage) (Commit, error) {
-	var commitRow sqlcgen.VolumeCommit
-	now := s.nowUnixNano()
+	var (
+		commitRow      sqlcgen.VolumeCommit
+		expiredReclaim []string
+	)
 	err := s.withWriteTx(ctx, func(q *sqlcgen.Queries) error {
 		if _, err := q.GetVolumeForUpdate(ctx, string(p.volumeID)); err != nil {
 			return mapNotFoundErr(err)
+		}
+		now := s.nowUnixNano()
+		var err error
+		expiredReclaim, err = expireMountsAndCollectUnreferencedTx(ctx, q, now)
+		if err != nil {
+			return err
 		}
 		branchRow, err := q.GetBranchForUpdate(ctx, sqlcgen.GetBranchForUpdateParams{
 			VolumeID: string(p.volumeID),
@@ -250,6 +416,12 @@ func (s *Store) insertCommit(ctx context.Context, p commitLayerParams, commitID 
 		})
 		if err != nil {
 			return mapNotFoundErr(err)
+		}
+		if err := ensureNoActiveBranchRWMountTx(ctx, q, p.volumeID, p.branch, now); err != nil {
+			return err
+		}
+		if branchRow.UpperLayerID != "" {
+			return fmt.Errorf("%w: branch %q has uncommitted upper changes", ErrUpperDirty, p.branch)
 		}
 		if err := checkBranchHead(p.branch, branchRow.CommitID, p.expectedParent); err != nil {
 			return err
@@ -284,6 +456,7 @@ func (s *Store) insertCommit(ctx context.Context, p commitLayerParams, commitID 
 	if err != nil {
 		return Commit{}, err
 	}
+	s.reclaimLayersBestEffort(ctx, expiredReclaim)
 	return commitFromRow(commitRow), nil
 }
 

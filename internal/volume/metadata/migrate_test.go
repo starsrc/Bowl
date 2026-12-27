@@ -23,7 +23,7 @@ func TestMigrateInvalidInputs(t *testing.T) {
 }
 
 func TestMigrateIdempotentAndConcurrent(t *testing.T) {
-	migratetest.AssertIdempotentAndConcurrent(t, metadata.Migrate, metadata.ErrNilContext, "volume", 1)
+	migratetest.AssertIdempotentAndConcurrent(t, metadata.Migrate, metadata.ErrNilContext, "volume", 2)
 }
 
 func TestMigrateExcludesVolumeTagsTable(t *testing.T) {

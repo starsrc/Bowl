@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/starsrc/bowl/internal/layer"
 	"github.com/starsrc/bowl/internal/volume/metadata/sqlcgen"
 )
@@ -212,8 +214,34 @@ func (s *Store) loadMergeState(ctx context.Context, volID VolumeID, targetBranch
 		if err != nil {
 			return mapNotFoundErr(err)
 		}
-		oursRow, err = loadBranchCommitTx(ctx, q, string(volID), targetBranch)
+		targetBranchRow, err := q.GetBranch(ctx, sqlcgen.GetBranchParams{
+			VolumeID: string(volID),
+			Name:     targetBranch,
+		})
 		if err != nil {
+			return mapNotFoundErr(err)
+		}
+		if targetBranchRow.UpperLayerID != "" {
+			return fmt.Errorf("%w: target branch %q has uncommitted upper changes", ErrUpperDirty, targetBranch)
+		}
+		if err := ensureNoActiveBranchRWMountTx(ctx, q, volID, targetBranch, s.nowUnixNano()); err != nil {
+			return err
+		}
+		oursRow, err = q.GetCommit(ctx, sqlcgen.GetCommitParams{
+			VolumeID: string(volID),
+			ID:       targetBranchRow.CommitID,
+		})
+		if err != nil {
+			return mapNotFoundErr(err)
+		}
+		if srcBranchRow, err := q.GetBranch(ctx, sqlcgen.GetBranchParams{
+			VolumeID: string(volID),
+			Name:     sourceRef,
+		}); err == nil {
+			if srcBranchRow.UpperLayerID != "" {
+				return fmt.Errorf("%w: source branch %q has uncommitted upper changes", ErrUpperDirty, sourceRef)
+			}
+		} else if !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
 		theirsRow, err = resolveRefTx(ctx, q, volID, sourceRef)
@@ -236,9 +264,16 @@ func (s *Store) loadMergeState(ctx context.Context, volID VolumeID, targetBranch
 }
 
 func (s *Store) fastForward(ctx context.Context, st mergeState) error {
-	return s.withWriteTx(ctx, func(q *sqlcgen.Queries) error {
+	var expiredReclaim []string
+	err := s.withWriteTx(ctx, func(q *sqlcgen.Queries) error {
 		if _, err := q.GetVolumeForUpdate(ctx, string(st.vol.ID)); err != nil {
 			return mapNotFoundErr(err)
+		}
+		now := s.nowUnixNano()
+		var err error
+		expiredReclaim, err = expireMountsAndCollectUnreferencedTx(ctx, q, now)
+		if err != nil {
+			return err
 		}
 		branchRow, err := q.GetBranchForUpdate(ctx, sqlcgen.GetBranchForUpdateParams{
 			VolumeID: string(st.vol.ID),
@@ -247,6 +282,12 @@ func (s *Store) fastForward(ctx context.Context, st mergeState) error {
 		if err != nil {
 			return mapNotFoundErr(err)
 		}
+		if err := ensureNoActiveBranchRWMountTx(ctx, q, st.vol.ID, st.targetBranch, now); err != nil {
+			return err
+		}
+		if branchRow.UpperLayerID != "" {
+			return fmt.Errorf("%w: target branch %q has uncommitted upper changes", ErrUpperDirty, st.targetBranch)
+		}
 		if err := checkBranchHead(st.targetBranch, branchRow.CommitID, st.ours.ID); err != nil {
 			return err
 		}
@@ -254,10 +295,15 @@ func (s *Store) fastForward(ctx context.Context, st mergeState) error {
 			VolumeID:    string(st.vol.ID),
 			Name:        st.targetBranch,
 			CommitID:    string(st.theirs.ID),
-			UpdatedAtNs: s.nowUnixNano(),
+			UpdatedAtNs: now,
 		})
 		return err
 	})
+	if err != nil {
+		return err
+	}
+	s.reclaimLayersBestEffort(ctx, expiredReclaim)
+	return nil
 }
 
 func (s *Store) threeWayMerge(ctx context.Context, st mergeState, scope, mergedSubpath string, opts MergeOptions) (MergeResult, error) {

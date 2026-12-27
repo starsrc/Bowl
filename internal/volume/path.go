@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/starsrc/bowl/internal/layer"
+	"github.com/starsrc/bowl/internal/volume/metadata/sqlcgen"
 )
 
 const (
@@ -20,14 +21,7 @@ const (
 )
 
 type WritePathOptions struct {
-	Mode    uint32
-	Message string
-	Author  string
-}
-
-type DeletePathOptions struct {
-	Message string
-	Author  string
+	Mode uint32
 }
 
 func normalizePath(p string) (string, error) {
@@ -112,12 +106,12 @@ func (s *Store) ReadFile(ctx context.Context, volID VolumeID, ref, path string) 
 	return buf[:off], nil
 }
 
-func (s *Store) WriteFile(ctx context.Context, volID VolumeID, branch, path string, data []byte, opts WritePathOptions) (Commit, error) {
+func (s *Store) WriteFile(ctx context.Context, volID VolumeID, branch, path string, data []byte, opts WritePathOptions) (Branch, error) {
 	mode := opts.Mode
 	if mode == 0 {
 		mode = defaultFileMode
 	}
-	return s.mutateBranchPath(ctx, volID, branch, path, opts.Message, opts.Author, func(cleanPath string) error {
+	return s.mutateBranchPath(ctx, volID, branch, path, func(cleanPath string) error {
 		if cleanPath == "/" {
 			return fmt.Errorf("%w: cannot write file at root path \"/\"", ErrInvalidInput)
 		}
@@ -139,8 +133,8 @@ func (s *Store) WriteFile(ctx context.Context, volID VolumeID, branch, path stri
 	})
 }
 
-func (s *Store) DeletePath(ctx context.Context, volID VolumeID, branch, path string, opts DeletePathOptions) (Commit, error) {
-	return s.mutateBranchPath(ctx, volID, branch, path, opts.Message, opts.Author, func(cleanPath string) error {
+func (s *Store) DeletePath(ctx context.Context, volID VolumeID, branch, path string) (Branch, error) {
+	return s.mutateBranchPath(ctx, volID, branch, path, func(cleanPath string) error {
 		if cleanPath == "/" {
 			return fmt.Errorf("%w: cannot delete root path \"/\"", ErrInvalidInput)
 		}
@@ -185,51 +179,108 @@ func (s *Store) resolveReadablePath(ctx context.Context, volID VolumeID, ref, pa
 func (s *Store) mutateBranchPath(
 	ctx context.Context,
 	volID VolumeID,
-	branch, path, message, author string,
+	branch, path string,
 	validate func(cleanPath string) error,
 	mutate func(u *tempUpper, cleanPath string) error,
-) (Commit, error) {
+) (Branch, error) {
 	if ctx == nil {
-		return Commit{}, ErrNilContext
+		return Branch{}, ErrNilContext
 	}
 	if err := ValidateVolumeID(volID); err != nil {
-		return Commit{}, err
+		return Branch{}, err
 	}
 	if err := ValidateRefName(branch); err != nil {
-		return Commit{}, err
+		return Branch{}, err
 	}
 	cleanPath, err := normalizePath(path)
 	if err != nil {
-		return Commit{}, err
+		return Branch{}, err
 	}
 	if err := validate(cleanPath); err != nil {
-		return Commit{}, err
+		return Branch{}, err
 	}
 	if err := ctx.Err(); err != nil {
-		return Commit{}, err
+		return Branch{}, err
 	}
 
-	vol, head, err := s.loadBranchHead(ctx, volID, branch)
+	vol, branchRow, commitRow, err := s.loadBranchState(ctx, volID, branch, true)
 	if err != nil {
-		return Commit{}, err
+		return Branch{}, err
 	}
-	u, err := s.openTempUpperFromCommit(ctx, vol, head)
+	baseLayerID, baseUsage := effectiveBranchLayerAndUsage(branchRow, commitRow)
+
+	u, err := s.openTempUpper(ctx, vol, baseLayerID, baseUsage)
 	if err != nil {
-		return Commit{}, err
+		return Branch{}, err
 	}
 	defer s.closeTempUpper(ctx, u)
 
 	if err := mutate(u, cleanPath); err != nil {
-		return Commit{}, err
+		return Branch{}, err
 	}
-	return s.commitTempLayer(ctx, commitLayerParams{
-		volumeID:       volID,
-		branch:         branch,
-		upper:          u,
-		expectedParent: head.ID,
-		message:        message,
-		author:         author,
+
+	var (
+		updatedRow sqlcgen.VolumeBranch
+		reclaim    []string
+	)
+	consumed, err := u.commitLocked(func(stagingID layer.LayerID, usage Usage) (bool, error) {
+		if _, err := s.layers.Seal(ctx, stagingID); err != nil {
+			return true, mapLayerErr(err)
+		}
+		err := s.withWriteTx(ctx, func(q *sqlcgen.Queries) error {
+			if _, err := q.GetVolumeForUpdate(ctx, string(volID)); err != nil {
+				return mapNotFoundErr(err)
+			}
+			now := s.nowUnixNano()
+			expiredReclaim, err := expireMountsAndCollectUnreferencedTx(ctx, q, now)
+			if err != nil {
+				return err
+			}
+			reclaim = append(reclaim, expiredReclaim...)
+			curBranch, err := q.GetBranchForUpdate(ctx, sqlcgen.GetBranchForUpdateParams{
+				VolumeID: string(volID),
+				Name:     branch,
+			})
+			if err != nil {
+				return mapNotFoundErr(err)
+			}
+			if err := ensureNoActiveBranchRWMountTx(ctx, q, volID, branch, now); err != nil {
+				return err
+			}
+			if curBranch.CommitID != branchRow.CommitID || curBranch.UpperLayerID != branchRow.UpperLayerID {
+				return fmt.Errorf("%w: branch %q modified concurrently", ErrConflict, branch)
+			}
+			oldUpper := curBranch.UpperLayerID
+			updatedRow, err = q.SwapBranchUpper(ctx, sqlcgen.SwapBranchUpperParams{
+				VolumeID:     string(volID),
+				Name:         branch,
+				UpperLayerID: string(stagingID),
+				UpperBytes:   usage.Bytes,
+				UpperFiles:   usage.Files,
+				UpdatedAtNs:  now,
+			})
+			if err != nil {
+				return err
+			}
+			if oldUpper != "" {
+				oldReclaim, err := collectUnreferencedLayersTx(ctx, q, []string{oldUpper}, now)
+				if err != nil {
+					return err
+				}
+				reclaim = append(reclaim, oldReclaim...)
+			}
+			return nil
+		})
+		return true, err
 	})
+	if err != nil {
+		if consumed {
+			s.reclaimLayerBestEffort(ctx, u.layerID)
+		}
+		return Branch{}, err
+	}
+	s.reclaimLayersBestEffort(ctx, reclaim)
+	return branchFromRow(updatedRow), nil
 }
 
 func requireRegular(attr layer.Attr) error {

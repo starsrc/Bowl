@@ -180,9 +180,6 @@ func TestBlockMountEphemeralCloseROCommitAndQuota(t *testing.T) {
 	if _, err := bm2.Commit(ctx, snapQuota, CommitOptions{Message: "over quota"}); !errors.Is(err, ErrQuotaExceeded) {
 		t.Errorf("bm2.Commit(over quota) error = %v, want ErrQuotaExceeded", err)
 	}
-	if err := bm2.AbortSnapshot(snapQuota); err != nil {
-		t.Fatalf("bm2.AbortSnapshot(quota) error = %v", err)
-	}
 
 	if _, err := env.store.UpdateQuota(ctx, vol.ID, Quota{MaxBytes: diskSize, MaxFiles: 100}); err != nil {
 		t.Fatalf("UpdateQuota(restore) error = %v", err)
@@ -216,18 +213,18 @@ func TestBlockMountEphemeralCloseROCommitAndQuota(t *testing.T) {
 
 type midReplayFailLayerStore struct {
 	*layer.Store
-	failAfter atomic.Int32
-	creates   atomic.Int32
-	err       error
+	failAfter  atomic.Int32
+	batchCalls atomic.Int32
+	err        error
 }
 
-func (m *midReplayFailLayerStore) CreateFile(ctx context.Context, id layer.LayerID, dirIno layer.Ino, name string, meta layer.CreateMeta) (layer.Attr, error) {
+func (m *midReplayFailLayerStore) ApplyTreeOpsBatch(ctx context.Context, id layer.LayerID, ops []layer.TreeOp, opts layer.TreeBatchOptions) (layer.TreeBatchResult, error) {
 	if limit := m.failAfter.Load(); limit > 0 {
-		if m.creates.Add(1) > limit {
-			return layer.Attr{}, m.err
+		if m.batchCalls.Add(1) >= limit {
+			return layer.TreeBatchResult{}, m.err
 		}
 	}
-	return m.Store.CreateFile(ctx, id, dirIno, name, meta)
+	return m.Store.ApplyTreeOpsBatch(ctx, id, ops, opts)
 }
 
 func TestBlockMountCommitReplayFailureLeavesBranchCleanAndRetryable(t *testing.T) {
@@ -235,7 +232,7 @@ func TestBlockMountCommitReplayFailureLeavesBranchCleanAndRetryable(t *testing.T
 	ctx := t.Context()
 
 	vol, _ := env.createVolume(t, CreateOptions{Name: "blk-issue-340"})
-	c1 := env.mustWriteFile(t, vol.ID, "main", "/base.txt", []byte("base-v1"), WritePathOptions{Message: "seed base"})
+	c1 := env.mustWriteFile(t, vol.ID, "main", "/base.txt", []byte("base-v1"), WritePathOptions{})
 
 	bm := env.openBlockMount(t, AcquireMountOptions{VolumeID: vol.ID, Branch: "main", Mode: MountModeRW, HolderID: "sb-340-1", TTL: 30 * time.Second})
 	workDir := env.store.mountDeltaDir(vol.ID, bm.Mount().ID)
@@ -260,11 +257,8 @@ func TestBlockMountCommitReplayFailureLeavesBranchCleanAndRetryable(t *testing.T
 		if _, err := bm.Commit(ctx, snap, CommitOptions{Message: "will-fail-mid-replay"}); !errors.Is(err, injectedErr) {
 			t.Errorf("Commit(mid-replay fail) error = %v, want %v", err, injectedErr)
 		}
-		if err := bm.AbortSnapshot(snap); err != nil {
-			t.Fatalf("AbortSnapshot(mid-replay fail) error = %v", err)
-		}
-		if got := wrapped.creates.Load(); got < 2 {
-			t.Errorf("CreateFile calls = %d, want >= 2 (replay must fail mid-way)", got)
+		if got := wrapped.batchCalls.Load(); got < 1 {
+			t.Errorf("ApplyTreeOpsBatch calls = %d, want >= 1", got)
 		}
 		assertBlockBranchHead(t, env, vol.ID, c1.ID)
 		if got := bm.BaseCommitID(); got != c1.ID {
@@ -282,7 +276,6 @@ func TestBlockMountCommitReplayFailureLeavesBranchCleanAndRetryable(t *testing.T
 		snap := mustBlockSnapshot(t, bm)
 		c2, err := bm.Commit(ctx, snap, CommitOptions{Message: "retry-succeeds"})
 		if err != nil {
-			_ = bm.AbortSnapshot(snap)
 			t.Fatalf("Commit(retry) error = %v", err)
 		}
 		if got := bm.BaseCommitID(); got != c2.ID {
@@ -306,15 +299,12 @@ func TestBlockMountCommitReplayFailureLeavesBranchCleanAndRetryable(t *testing.T
 			"file4.txt": []byte("four"),
 			"file5.txt": []byte("five"),
 		})
-		wrapped.creates.Store(0)
+		wrapped.batchCalls.Store(0)
 		wrapped.failAfter.Store(1)
 		layersBefore := env.countLayers(t)
 		snap := mustBlockSnapshot(t, bm)
 		if _, err := bm.Commit(ctx, snap, CommitOptions{Message: "fail-before-destroy"}); !errors.Is(err, injectedErr) {
 			t.Errorf("Commit(fail #2) error = %v, want %v", err, injectedErr)
-		}
-		if err := bm.AbortSnapshot(snap); err != nil {
-			t.Fatalf("AbortSnapshot(fail #2) error = %v", err)
 		}
 		wrapped.failAfter.Store(0)
 		if got := env.countLayers(t); got != layersBefore {
@@ -330,7 +320,9 @@ func TestBlockMountCommitReplayFailureLeavesBranchCleanAndRetryable(t *testing.T
 			[]string{"/base.txt", "/file1.txt", "/file2.txt", "/file3.txt"},
 			[]string{"/file4.txt", "/file5.txt"})
 
-		env.mustWriteFile(t, vol.ID, "main", "/concurrent.txt", []byte("moved"), WritePathOptions{})
+		if _, err := env.store.WriteFile(ctx, vol.ID, "main", "/concurrent.txt", []byte("blocked"), WritePathOptions{}); !errors.Is(err, ErrMountActive) {
+			t.Errorf("WriteFile() while RW mounted error = %v, want ErrMountActive", err)
+		}
 		writeSyntheticExt4ToBlockMount(t, bmRemount, map[string][]byte{
 			"base.txt":  []byte("base-v1"),
 			"file1.txt": []byte("one"),
@@ -340,11 +332,8 @@ func TestBlockMountCommitReplayFailureLeavesBranchCleanAndRetryable(t *testing.T
 		})
 		layersBeforeConflict := env.countLayers(t)
 		snapConflict := mustBlockSnapshot(t, bmRemount)
-		if _, err := bmRemount.Commit(ctx, snapConflict, CommitOptions{Message: "stale-head"}); !errors.Is(err, ErrConflict) {
+		if _, err := bmRemount.Commit(ctx, snapConflict, CommitOptions{ExpectedParent: c1.ID, Message: "stale-head"}); !errors.Is(err, ErrConflict) {
 			t.Errorf("Commit(stale branch head) error = %v, want ErrConflict", err)
-		}
-		if err := bmRemount.AbortSnapshot(snapConflict); err != nil {
-			t.Fatalf("AbortSnapshot(conflict) error = %v", err)
 		}
 		if got := env.countLayers(t); got != layersBeforeConflict {
 			t.Errorf("countLayers() after fail-fast ErrConflict = %d, want %d", got, layersBeforeConflict)

@@ -4,12 +4,19 @@
 
 package sqlcgen
 
+import (
+	"github.com/jackc/pgx/v5/pgtype"
+)
+
 type VolumeBranch struct {
-	VolumeID    string
-	Name        string
-	CommitID    string
-	CreatedAtNs int64
-	UpdatedAtNs int64
+	VolumeID     string
+	Name         string
+	CommitID     string
+	CreatedAtNs  int64
+	UpdatedAtNs  int64
+	UpperLayerID string
+	UpperBytes   int64
+	UpperFiles   int64
 }
 
 type VolumeCommit struct {
@@ -41,14 +48,17 @@ type VolumeLayerCacheEntry struct {
 }
 
 type VolumeMount struct {
-	ID            string
-	VolumeID      string
-	Branch        string
-	Mode          string
-	HolderID      string
-	CreatedAtNs   int64
-	HeartbeatAtNs int64
-	ExpiresAtNs   int64
+	ID             string
+	VolumeID       string
+	Branch         pgtype.Text
+	Mode           string
+	HolderID       string
+	CreatedAtNs    int64
+	HeartbeatAtNs  int64
+	ExpiresAtNs    int64
+	CommitID       pgtype.Text
+	PinnedLayerID  string
+	StagingLayerID string
 }
 
 type VolumeVolume struct {

@@ -7,7 +7,25 @@ package sqlcgen
 
 import (
 	"context"
+
+	"github.com/jackc/pgx/v5/pgtype"
 )
+
+const clearMountStagingLayer = `-- name: ClearMountStagingLayer :exec
+UPDATE volume.mounts
+SET staging_layer_id = ''
+WHERE id = $1 AND staging_layer_id = $2
+`
+
+type ClearMountStagingLayerParams struct {
+	ID             string
+	StagingLayerID string
+}
+
+func (q *Queries) ClearMountStagingLayer(ctx context.Context, arg ClearMountStagingLayerParams) error {
+	_, err := q.db.Exec(ctx, clearMountStagingLayer, arg.ID, arg.StagingLayerID)
+	return err
+}
 
 const countActiveBranchMounts = `-- name: CountActiveBranchMounts :one
 SELECT COUNT(*)
@@ -17,12 +35,30 @@ WHERE volume_id = $1 AND branch = $2 AND expires_at_ns > $3
 
 type CountActiveBranchMountsParams struct {
 	VolumeID string
-	Branch   string
+	Branch   pgtype.Text
 	NowNs    int64
 }
 
 func (q *Queries) CountActiveBranchMounts(ctx context.Context, arg CountActiveBranchMountsParams) (int64, error) {
 	row := q.db.QueryRow(ctx, countActiveBranchMounts, arg.VolumeID, arg.Branch, arg.NowNs)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const countActiveMountsByPinnedLayer = `-- name: CountActiveMountsByPinnedLayer :one
+SELECT COUNT(*)
+FROM volume.mounts
+WHERE pinned_layer_id = $1 AND expires_at_ns > $2
+`
+
+type CountActiveMountsByPinnedLayerParams struct {
+	PinnedLayerID string
+	NowNs         int64
+}
+
+func (q *Queries) CountActiveMountsByPinnedLayer(ctx context.Context, arg CountActiveMountsByPinnedLayerParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countActiveMountsByPinnedLayer, arg.PinnedLayerID, arg.NowNs)
 	var count int64
 	err := row.Scan(&count)
 	return count, err
@@ -46,30 +82,149 @@ func (q *Queries) CountActiveVolumeMounts(ctx context.Context, arg CountActiveVo
 	return count, err
 }
 
-const deleteExpiredMounts = `-- name: DeleteExpiredMounts :execrows
+const deleteExpiredMounts = `-- name: DeleteExpiredMounts :many
 DELETE FROM volume.mounts
 WHERE expires_at_ns <= $1
+RETURNING staging_layer_id, pinned_layer_id
 `
 
-func (q *Queries) DeleteExpiredMounts(ctx context.Context, nowNs int64) (int64, error) {
-	result, err := q.db.Exec(ctx, deleteExpiredMounts, nowNs)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
+type DeleteExpiredMountsRow struct {
+	StagingLayerID string
+	PinnedLayerID  string
 }
 
-const deleteMount = `-- name: DeleteMount :execrows
+func (q *Queries) DeleteExpiredMounts(ctx context.Context, nowNs int64) ([]DeleteExpiredMountsRow, error) {
+	rows, err := q.db.Query(ctx, deleteExpiredMounts, nowNs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []DeleteExpiredMountsRow{}
+	for rows.Next() {
+		var i DeleteExpiredMountsRow
+		if err := rows.Scan(&i.StagingLayerID, &i.PinnedLayerID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const deleteMount = `-- name: DeleteMount :one
 DELETE FROM volume.mounts
+WHERE id = $1
+RETURNING staging_layer_id, pinned_layer_id
+`
+
+type DeleteMountRow struct {
+	StagingLayerID string
+	PinnedLayerID  string
+}
+
+func (q *Queries) DeleteMount(ctx context.Context, id string) (DeleteMountRow, error) {
+	row := q.db.QueryRow(ctx, deleteMount, id)
+	var i DeleteMountRow
+	err := row.Scan(&i.StagingLayerID, &i.PinnedLayerID)
+	return i, err
+}
+
+const getActiveBranchRWMount = `-- name: GetActiveBranchRWMount :one
+SELECT
+    id, volume_id, branch, mode, holder_id,
+    created_at_ns, heartbeat_at_ns, expires_at_ns,
+    commit_id, pinned_layer_id, staging_layer_id
+FROM volume.mounts
+WHERE volume_id = $1 AND branch = $2 AND mode = 'rw' AND expires_at_ns > $3
+`
+
+type GetActiveBranchRWMountParams struct {
+	VolumeID string
+	Branch   pgtype.Text
+	NowNs    int64
+}
+
+func (q *Queries) GetActiveBranchRWMount(ctx context.Context, arg GetActiveBranchRWMountParams) (VolumeMount, error) {
+	row := q.db.QueryRow(ctx, getActiveBranchRWMount, arg.VolumeID, arg.Branch, arg.NowNs)
+	var i VolumeMount
+	err := row.Scan(
+		&i.ID,
+		&i.VolumeID,
+		&i.Branch,
+		&i.Mode,
+		&i.HolderID,
+		&i.CreatedAtNs,
+		&i.HeartbeatAtNs,
+		&i.ExpiresAtNs,
+		&i.CommitID,
+		&i.PinnedLayerID,
+		&i.StagingLayerID,
+	)
+	return i, err
+}
+
+const getActiveMountForUpdate = `-- name: GetActiveMountForUpdate :one
+SELECT
+    id, volume_id, branch, mode, holder_id,
+    created_at_ns, heartbeat_at_ns, expires_at_ns,
+    commit_id, pinned_layer_id, staging_layer_id
+FROM volume.mounts
+WHERE id = $1 AND expires_at_ns > $2
+FOR UPDATE
+`
+
+type GetActiveMountForUpdateParams struct {
+	ID    string
+	NowNs int64
+}
+
+func (q *Queries) GetActiveMountForUpdate(ctx context.Context, arg GetActiveMountForUpdateParams) (VolumeMount, error) {
+	row := q.db.QueryRow(ctx, getActiveMountForUpdate, arg.ID, arg.NowNs)
+	var i VolumeMount
+	err := row.Scan(
+		&i.ID,
+		&i.VolumeID,
+		&i.Branch,
+		&i.Mode,
+		&i.HolderID,
+		&i.CreatedAtNs,
+		&i.HeartbeatAtNs,
+		&i.ExpiresAtNs,
+		&i.CommitID,
+		&i.PinnedLayerID,
+		&i.StagingLayerID,
+	)
+	return i, err
+}
+
+const getMount = `-- name: GetMount :one
+SELECT
+    id, volume_id, branch, mode, holder_id,
+    created_at_ns, heartbeat_at_ns, expires_at_ns,
+    commit_id, pinned_layer_id, staging_layer_id
+FROM volume.mounts
 WHERE id = $1
 `
 
-func (q *Queries) DeleteMount(ctx context.Context, id string) (int64, error) {
-	result, err := q.db.Exec(ctx, deleteMount, id)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
+func (q *Queries) GetMount(ctx context.Context, id string) (VolumeMount, error) {
+	row := q.db.QueryRow(ctx, getMount, id)
+	var i VolumeMount
+	err := row.Scan(
+		&i.ID,
+		&i.VolumeID,
+		&i.Branch,
+		&i.Mode,
+		&i.HolderID,
+		&i.CreatedAtNs,
+		&i.HeartbeatAtNs,
+		&i.ExpiresAtNs,
+		&i.CommitID,
+		&i.PinnedLayerID,
+		&i.StagingLayerID,
+	)
+	return i, err
 }
 
 const heartbeatMount = `-- name: HeartbeatMount :one
@@ -79,7 +234,8 @@ SET heartbeat_at_ns = $1,
 WHERE id = $3 AND expires_at_ns > $1
 RETURNING
     id, volume_id, branch, mode, holder_id,
-    created_at_ns, heartbeat_at_ns, expires_at_ns
+    created_at_ns, heartbeat_at_ns, expires_at_ns,
+    commit_id, pinned_layer_id, staging_layer_id
 `
 
 type HeartbeatMountParams struct {
@@ -100,6 +256,9 @@ func (q *Queries) HeartbeatMount(ctx context.Context, arg HeartbeatMountParams) 
 		&i.CreatedAtNs,
 		&i.HeartbeatAtNs,
 		&i.ExpiresAtNs,
+		&i.CommitID,
+		&i.PinnedLayerID,
+		&i.StagingLayerID,
 	)
 	return i, err
 }
@@ -107,25 +266,31 @@ func (q *Queries) HeartbeatMount(ctx context.Context, arg HeartbeatMountParams) 
 const insertMount = `-- name: InsertMount :one
 INSERT INTO volume.mounts (
     id, volume_id, branch, mode, holder_id,
-    created_at_ns, heartbeat_at_ns, expires_at_ns
+    created_at_ns, heartbeat_at_ns, expires_at_ns,
+    commit_id, pinned_layer_id, staging_layer_id
 ) VALUES (
     $1, $2, $3, $4, $5,
-    $6, $7, $8
+    $6, $7, $8,
+    $9, $10, $11
 )
 RETURNING
     id, volume_id, branch, mode, holder_id,
-    created_at_ns, heartbeat_at_ns, expires_at_ns
+    created_at_ns, heartbeat_at_ns, expires_at_ns,
+    commit_id, pinned_layer_id, staging_layer_id
 `
 
 type InsertMountParams struct {
-	ID            string
-	VolumeID      string
-	Branch        string
-	Mode          string
-	HolderID      string
-	CreatedAtNs   int64
-	HeartbeatAtNs int64
-	ExpiresAtNs   int64
+	ID             string
+	VolumeID       string
+	Branch         pgtype.Text
+	Mode           string
+	HolderID       string
+	CreatedAtNs    int64
+	HeartbeatAtNs  int64
+	ExpiresAtNs    int64
+	CommitID       pgtype.Text
+	PinnedLayerID  string
+	StagingLayerID string
 }
 
 func (q *Queries) InsertMount(ctx context.Context, arg InsertMountParams) (VolumeMount, error) {
@@ -138,6 +303,9 @@ func (q *Queries) InsertMount(ctx context.Context, arg InsertMountParams) (Volum
 		arg.CreatedAtNs,
 		arg.HeartbeatAtNs,
 		arg.ExpiresAtNs,
+		arg.CommitID,
+		arg.PinnedLayerID,
+		arg.StagingLayerID,
 	)
 	var i VolumeMount
 	err := row.Scan(
@@ -149,14 +317,43 @@ func (q *Queries) InsertMount(ctx context.Context, arg InsertMountParams) (Volum
 		&i.CreatedAtNs,
 		&i.HeartbeatAtNs,
 		&i.ExpiresAtNs,
+		&i.CommitID,
+		&i.PinnedLayerID,
+		&i.StagingLayerID,
 	)
 	return i, err
+}
+
+const isLayerReferenced = `-- name: IsLayerReferenced :one
+SELECT (
+    EXISTS (SELECT 1 FROM volume.commits WHERE layer_id = $1)
+    OR EXISTS (SELECT 1 FROM volume.branches WHERE upper_layer_id = $1)
+    OR EXISTS (
+        SELECT 1
+        FROM volume.mounts
+        WHERE (pinned_layer_id = $1 OR staging_layer_id = $1)
+          AND expires_at_ns > $2
+    )
+)::boolean AS referenced
+`
+
+type IsLayerReferencedParams struct {
+	LayerID string
+	NowNs   int64
+}
+
+func (q *Queries) IsLayerReferenced(ctx context.Context, arg IsLayerReferencedParams) (bool, error) {
+	row := q.db.QueryRow(ctx, isLayerReferenced, arg.LayerID, arg.NowNs)
+	var referenced bool
+	err := row.Scan(&referenced)
+	return referenced, err
 }
 
 const listActiveVolumeMounts = `-- name: ListActiveVolumeMounts :many
 SELECT
     id, volume_id, branch, mode, holder_id,
-    created_at_ns, heartbeat_at_ns, expires_at_ns
+    created_at_ns, heartbeat_at_ns, expires_at_ns,
+    commit_id, pinned_layer_id, staging_layer_id
 FROM volume.mounts
 WHERE volume_id = $1 AND expires_at_ns > $2
 ORDER BY created_at_ns ASC, id ASC
@@ -185,6 +382,9 @@ func (q *Queries) ListActiveVolumeMounts(ctx context.Context, arg ListActiveVolu
 			&i.CreatedAtNs,
 			&i.HeartbeatAtNs,
 			&i.ExpiresAtNs,
+			&i.CommitID,
+			&i.PinnedLayerID,
+			&i.StagingLayerID,
 		); err != nil {
 			return nil, err
 		}
@@ -194,4 +394,24 @@ func (q *Queries) ListActiveVolumeMounts(ctx context.Context, arg ListActiveVolu
 		return nil, err
 	}
 	return items, nil
+}
+
+const setMountStagingLayer = `-- name: SetMountStagingLayer :execrows
+UPDATE volume.mounts
+SET staging_layer_id = $1
+WHERE id = $2 AND expires_at_ns > $3
+`
+
+type SetMountStagingLayerParams struct {
+	StagingLayerID string
+	ID             string
+	NowNs          int64
+}
+
+func (q *Queries) SetMountStagingLayer(ctx context.Context, arg SetMountStagingLayerParams) (int64, error) {
+	result, err := q.db.Exec(ctx, setMountStagingLayer, arg.StagingLayerID, arg.ID, arg.NowNs)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }

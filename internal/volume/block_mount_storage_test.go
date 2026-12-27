@@ -97,7 +97,7 @@ func TestBlockMountIncrementalSubFileCommitStorage(t *testing.T) {
 	for i := range origData {
 		origData[i] = byte((i*31 + i/4096) & 0xFF)
 	}
-	c1 := env.mustWriteFile(t, vol.ID, "main", "/big.bin", origData, WritePathOptions{Mode: 0o644, Message: "c1-16MiB"})
+	c1 := env.mustWriteFile(t, vol.ID, "main", "/big.bin", origData, WritePathOptions{Mode: 0o644})
 
 	bm := env.openBlockMount(t, AcquireMountOptions{
 		VolumeID: vol.ID,

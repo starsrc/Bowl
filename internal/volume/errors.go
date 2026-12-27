@@ -19,6 +19,7 @@ var (
 	ErrQuotaExceeded     = errors.New("volume: quota exceeded")
 	ErrProtectedBranch   = errors.New("volume: protected branch")
 	ErrUpperClosed       = errors.New("volume: upper layer closed")
+	ErrUpperDirty        = errors.New("volume: branch has uncommitted upper changes")
 	ErrReadOnly          = errors.New("volume: mount is read-only")
 	ErrMountActive       = errors.New("volume: mount active")
 	ErrIntegrityMismatch = errors.New("volume: integrity mismatch")

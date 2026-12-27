@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/starsrc/bowl/internal/volume/metadata/sqlcgen"
 )
 
@@ -297,31 +298,34 @@ func TestMountQueries(t *testing.T) {
 	}
 
 	mRW, err := q.InsertMount(ctx, sqlcgen.InsertMountParams{
-		ID:            "mnt-rw-1",
-		VolumeID:      "vol-1",
-		Branch:        "main",
-		Mode:          "rw",
-		HolderID:      "sb-1",
-		CreatedAtNs:   100,
-		HeartbeatAtNs: 100,
-		ExpiresAtNs:   500,
+		ID:             "mnt-rw-1",
+		VolumeID:       "vol-1",
+		Branch:         pgtype.Text{String: "main", Valid: true},
+		Mode:           "rw",
+		HolderID:       "sb-1",
+		CreatedAtNs:    100,
+		HeartbeatAtNs:  100,
+		ExpiresAtNs:    500,
+		PinnedLayerID:  "layer-c0",
+		StagingLayerID: "",
 	})
 	if err != nil {
 		t.Fatalf("InsertMount(mnt-rw-1) error = %v", err)
 	}
-	if mRW.ID != "mnt-rw-1" {
-		t.Errorf("InsertMount(mnt-rw-1).ID = %q, want %q", mRW.ID, "mnt-rw-1")
+	if mRW.ID != "mnt-rw-1" || mRW.PinnedLayerID != "layer-c0" {
+		t.Errorf("InsertMount(mnt-rw-1) = %+v, want id=mnt-rw-1 pinned=layer-c0", mRW)
 	}
 
 	_, err = q.InsertMount(ctx, sqlcgen.InsertMountParams{
 		ID:            "mnt-rw-2",
 		VolumeID:      "vol-1",
-		Branch:        "main",
+		Branch:        pgtype.Text{String: "main", Valid: true},
 		Mode:          "rw",
 		HolderID:      "sb-2",
 		CreatedAtNs:   101,
 		HeartbeatAtNs: 101,
 		ExpiresAtNs:   500,
+		PinnedLayerID: "layer-c0",
 	})
 	if err == nil {
 		t.Fatalf("InsertMount(second rw) error = nil, want unique violation 23505")
@@ -332,16 +336,36 @@ func TestMountQueries(t *testing.T) {
 	}
 
 	if _, err := q.InsertMount(ctx, sqlcgen.InsertMountParams{
-		ID:            "mnt-ro-1",
-		VolumeID:      "vol-1",
-		Branch:        "main",
-		Mode:          "ro",
-		HolderID:      "sb-ro-1",
-		CreatedAtNs:   102,
-		HeartbeatAtNs: 102,
-		ExpiresAtNs:   200,
+		ID:             "mnt-ro-1",
+		VolumeID:       "vol-1",
+		Branch:         pgtype.Text{String: "main", Valid: true},
+		Mode:           "ro",
+		HolderID:       "sb-ro-1",
+		CreatedAtNs:    102,
+		HeartbeatAtNs:  102,
+		ExpiresAtNs:    200,
+		PinnedLayerID:  "layer-upper-old",
+		StagingLayerID: "layer-staging-orphan",
 	}); err != nil {
 		t.Fatalf("InsertMount(mnt-ro-1) error = %v", err)
+	}
+
+	mCommitRO, err := q.InsertMount(ctx, sqlcgen.InsertMountParams{
+		ID:            "mnt-commit-ro-1",
+		VolumeID:      "vol-1",
+		CommitID:      pgtype.Text{String: "c0", Valid: true},
+		Mode:          "ro",
+		HolderID:      "sb-commit-ro",
+		CreatedAtNs:   103,
+		HeartbeatAtNs: 103,
+		ExpiresAtNs:   900,
+		PinnedLayerID: "layer-c0",
+	})
+	if err != nil {
+		t.Fatalf("InsertMount(mnt-commit-ro-1) error = %v", err)
+	}
+	if mCommitRO.Branch.Valid || !mCommitRO.CommitID.Valid || mCommitRO.CommitID.String != "c0" {
+		t.Errorf("InsertMount(commit ro) = %+v, want nil branch and commit_id=c0", mCommitRO)
 	}
 
 	hbMount, err := q.HeartbeatMount(ctx, sqlcgen.HeartbeatMountParams{
@@ -356,6 +380,65 @@ func TestMountQueries(t *testing.T) {
 		t.Errorf("HeartbeatMount(mnt-rw-1) = (heartbeat=%d, expires=%d), want (250, 800)", hbMount.HeartbeatAtNs, hbMount.ExpiresAtNs)
 	}
 
+	stagedRows, err := q.SetMountStagingLayer(ctx, sqlcgen.SetMountStagingLayerParams{
+		ID:             "mnt-rw-1",
+		StagingLayerID: "layer-staging-1",
+		NowNs:          250,
+	})
+	if err != nil || stagedRows != 1 {
+		t.Fatalf("SetMountStagingLayer() = (%d, %v), want (1, nil)", stagedRows, err)
+	}
+
+	swappedBranch, err := q.SwapBranchUpper(ctx, sqlcgen.SwapBranchUpperParams{
+		VolumeID:     "vol-1",
+		Name:         "main",
+		UpperLayerID: "layer-upper-1",
+		UpperBytes:   123,
+		UpperFiles:   4,
+		UpdatedAtNs:  260,
+	})
+	if err != nil {
+		t.Fatalf("SwapBranchUpper() error = %v", err)
+	}
+	if swappedBranch.UpperLayerID != "layer-upper-1" || swappedBranch.UpperBytes != 123 || swappedBranch.UpperFiles != 4 {
+		t.Errorf("SwapBranchUpper() = %+v, want upper=layer-upper-1 bytes=123 files=4", swappedBranch)
+	}
+
+	reclaimAll, err := q.ListVolumeLayersForReclaim(ctx, "vol-1")
+	if err != nil {
+		t.Fatalf("ListVolumeLayersForReclaim() error = %v", err)
+	}
+	wantAll := []string{"layer-c0", "layer-staging-1", "layer-staging-orphan", "layer-upper-1", "layer-upper-old"}
+	if !slices.Equal(reclaimAll, wantAll) {
+		t.Errorf("ListVolumeLayersForReclaim() = %v, want %v", reclaimAll, wantAll)
+	}
+
+	clearedBranch, err := q.ClearBranchUpper(ctx, sqlcgen.ClearBranchUpperParams{
+		VolumeID:    "vol-1",
+		Name:        "main",
+		UpdatedAtNs: 270,
+	})
+	if err != nil || clearedBranch.UpperLayerID != "" || clearedBranch.UpperBytes != 0 || clearedBranch.UpperFiles != 0 {
+		t.Errorf("ClearBranchUpper() = (%+v, %v), want empty upper", clearedBranch, err)
+	}
+
+	rwMount, err := q.GetActiveBranchRWMount(ctx, sqlcgen.GetActiveBranchRWMountParams{
+		VolumeID: "vol-1",
+		Branch:   pgtype.Text{String: "main", Valid: true},
+		NowNs:    250,
+	})
+	if err != nil || rwMount.ID != "mnt-rw-1" {
+		t.Errorf("GetActiveBranchRWMount() = (%+v, %v), want mnt-rw-1", rwMount, err)
+	}
+
+	pinnedCount, err := q.CountActiveMountsByPinnedLayer(ctx, sqlcgen.CountActiveMountsByPinnedLayerParams{
+		PinnedLayerID: "layer-c0",
+		NowNs:         250,
+	})
+	if err != nil || pinnedCount != 2 {
+		t.Errorf("CountActiveMountsByPinnedLayer(layer-c0) = (%d, %v), want (2, nil)", pinnedCount, err)
+	}
+
 	volMountCount, err := q.CountActiveVolumeMounts(ctx, sqlcgen.CountActiveVolumeMountsParams{
 		VolumeID: "vol-1",
 		NowNs:    250,
@@ -363,13 +446,13 @@ func TestMountQueries(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CountActiveVolumeMounts(vol-1) error = %v", err)
 	}
-	if volMountCount != 1 {
-		t.Errorf("CountActiveVolumeMounts(vol-1) = %d, want 1", volMountCount)
+	if volMountCount != 2 {
+		t.Errorf("CountActiveVolumeMounts(vol-1) = %d, want 2", volMountCount)
 	}
 
 	branchMountCount, err := q.CountActiveBranchMounts(ctx, sqlcgen.CountActiveBranchMountsParams{
 		VolumeID: "vol-1",
-		Branch:   "main",
+		Branch:   pgtype.Text{String: "main", Valid: true},
 		NowNs:    250,
 	})
 	if err != nil {
@@ -386,24 +469,27 @@ func TestMountQueries(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListActiveVolumeMounts(vol-1) error = %v", err)
 	}
-	if len(activeMounts) != 1 || activeMounts[0].ID != "mnt-rw-1" {
-		t.Errorf("ListActiveVolumeMounts(vol-1) = %+v, want [mnt-rw-1]", activeMounts)
+	if len(activeMounts) != 2 || activeMounts[0].ID != "mnt-rw-1" || activeMounts[1].ID != "mnt-commit-ro-1" {
+		t.Errorf("ListActiveVolumeMounts(vol-1) = %+v, want [mnt-rw-1 mnt-commit-ro-1]", activeMounts)
 	}
 
 	deletedExpired, err := q.DeleteExpiredMounts(ctx, 250)
 	if err != nil {
 		t.Fatalf("DeleteExpiredMounts(250) error = %v", err)
 	}
-	if deletedExpired != 1 {
-		t.Errorf("DeleteExpiredMounts(250) = %d, want 1", deletedExpired)
+	if len(deletedExpired) != 1 || deletedExpired[0].StagingLayerID != "layer-staging-orphan" || deletedExpired[0].PinnedLayerID != "layer-upper-old" {
+		t.Errorf("DeleteExpiredMounts(250) = %+v, want 1 expired row with staging/pinned", deletedExpired)
 	}
 
-	deletedMount, err := q.DeleteMount(ctx, "mnt-rw-1")
+	delRow, err := q.DeleteMount(ctx, "mnt-rw-1")
 	if err != nil {
 		t.Fatalf("DeleteMount(mnt-rw-1) error = %v", err)
 	}
-	if deletedMount != 1 {
-		t.Errorf("DeleteMount(mnt-rw-1) = %d, want 1", deletedMount)
+	if delRow.StagingLayerID != "layer-staging-1" || delRow.PinnedLayerID != "layer-c0" {
+		t.Errorf("DeleteMount(mnt-rw-1) = %+v, want staging=layer-staging-1 pinned=layer-c0", delRow)
+	}
+	if _, err := q.DeleteMount(ctx, "mnt-commit-ro-1"); err != nil {
+		t.Fatalf("DeleteMount(mnt-commit-ro-1) error = %v", err)
 	}
 }
 

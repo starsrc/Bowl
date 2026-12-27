@@ -90,7 +90,7 @@ func TestMergeFullScenariosAndConflicts(t *testing.T) {
 		}
 		env.mustWriteFile(t, vol.ID, "main", "/ours.txt", []byte("ours-only"), WritePathOptions{})
 		env.mustWriteFile(t, vol.ID, "main", "/same-edit.txt", []byte("v1"), WritePathOptions{})
-		env.mustDeletePath(t, vol.ID, "main", "/ff.txt", DeletePathOptions{})
+		env.mustDeletePath(t, vol.ID, "main", "/ff.txt")
 
 		featVol, featHead, err := env.store.loadBranchHead(ctx, vol.ID, "clean-feat")
 		if err != nil {
@@ -195,12 +195,12 @@ func TestMergeFullScenariosAndConflicts(t *testing.T) {
 		env.mustWriteFile(t, vol.ID, "conflict-ours", "/shared.txt", []byte("ours-mod"), WritePathOptions{})
 		env.mustWriteFile(t, vol.ID, "conflict-ours", "/both-added.txt", []byte("ours-add"), WritePathOptions{})
 		env.mustWriteFile(t, vol.ID, "conflict-ours", "/dir/base.txt", []byte("ours-keep"), WritePathOptions{})
-		env.mustDeletePath(t, vol.ID, "conflict-ours", "/ours.txt", DeletePathOptions{})
+		env.mustDeletePath(t, vol.ID, "conflict-ours", "/ours.txt")
 		env.mustWriteFile(t, vol.ID, "conflict-ours", "/type-node", []byte("ours-file"), WritePathOptions{})
 
 		env.mustWriteFile(t, vol.ID, "conflict-theirs", "/shared.txt", []byte("theirs-mod"), WritePathOptions{})
 		env.mustWriteFile(t, vol.ID, "conflict-theirs", "/both-added.txt", []byte("theirs-add"), WritePathOptions{})
-		env.mustDeletePath(t, vol.ID, "conflict-theirs", "/dir/base.txt", DeletePathOptions{})
+		env.mustDeletePath(t, vol.ID, "conflict-theirs", "/dir/base.txt")
 		env.mustWriteFile(t, vol.ID, "conflict-theirs", "/ours.txt", []byte("theirs-mod"), WritePathOptions{})
 		env.mustWriteFile(t, vol.ID, "conflict-theirs", "/type-node/child.txt", []byte("theirs-child"), WritePathOptions{})
 
@@ -263,7 +263,7 @@ func TestMergeFullScenariosAndConflicts(t *testing.T) {
 			}
 		}
 		env.mustWriteFile(t, vol.ID, "anc-ours", "/anc/new.txt", []byte("n"), WritePathOptions{})
-		env.mustDeletePath(t, vol.ID, "anc-theirs", "/anc", DeletePathOptions{})
+		env.mustDeletePath(t, vol.ID, "anc-theirs", "/anc")
 		env.mustWriteFile(t, vol.ID, "anc-theirs", "/anc", []byte("file-now"), WritePathOptions{})
 
 		_, err := env.store.Merge(ctx, vol.ID, "anc-ours", "anc-theirs", MergeOptions{Strategy: ConflictFail})
@@ -326,7 +326,7 @@ func TestMergeSubpathAndPathAwareLCA(t *testing.T) {
 			t.Errorf("repeat MergeSubpath(/sub) = %+v, want AlreadyUpToDate at %s", again, m1.ID)
 		}
 
-		f2 := env.mustWriteFile(t, vol.ID, "feature", "/sub/a.txt", []byte("v2"), WritePathOptions{Message: "f2"})
+		f2 := env.mustWriteFile(t, vol.ID, "feature", "/sub/a.txt", []byte("v2"), WritePathOptions{})
 
 		m2Res, err := env.store.Merge(ctx, vol.ID, "main", "feature", MergeOptions{Message: "full merge"})
 		if err != nil {
@@ -358,7 +358,7 @@ func TestMergeSubpathAndPathAwareLCA(t *testing.T) {
 		}
 		env.assertFileContent(t, vol.ID, "main", "/sub/x.txt", "temp")
 
-		env.mustDeletePath(t, vol.ID, "feature", "/sub/x.txt", DeletePathOptions{})
+		env.mustDeletePath(t, vol.ID, "feature", "/sub/x.txt")
 		if _, err := env.store.Merge(ctx, vol.ID, "main", "feature", MergeOptions{}); err != nil {
 			t.Fatalf("Merge(main, feature) after subpath delete error = %v", err)
 		}
@@ -452,7 +452,7 @@ func TestMergeFastForwardCAS(t *testing.T) {
 	env := newTestEnv(t)
 	ctx := t.Context()
 	vol, c0 := env.createVolume(t, CreateOptions{Name: "merge-ff-cas"})
-	c1 := env.mustWriteFile(t, vol.ID, "main", "/a.txt", []byte("a"), WritePathOptions{Message: "c1"})
+	c1 := env.mustWriteFile(t, vol.ID, "main", "/a.txt", []byte("a"), WritePathOptions{})
 
 	if _, err := env.store.CreateBranch(ctx, vol.ID, "ff-target", string(c0.ID)); err != nil {
 		t.Fatalf("CreateBranch(ff-target) error = %v", err)

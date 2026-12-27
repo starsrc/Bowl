@@ -145,11 +145,11 @@ objectstore:
 	}
 
 	env := mapLookup(map[string]string{
-		"BOWL_UNIX_SOCKET":                "",
-		"BOWL_DATABASE_URL":               "postgres://env/db",
-		"BOWL_VOLUME_MAX_CACHED_IMAGES":   "12",
-		"BOWL_SERVER_IDLE_TIMEOUT":        "5s",
-		"BOWL_DISABLE_EGRESS":             "false",
+		"BOWL_UNIX_SOCKET":                 "",
+		"BOWL_DATABASE_URL":                "postgres://env/db",
+		"BOWL_VOLUME_MAX_CACHED_IMAGES":    "12",
+		"BOWL_SERVER_IDLE_TIMEOUT":         "5s",
+		"BOWL_EGRESS_DISABLED":             "false",
 		"BOWL_OBJECTSTORE_MAX_OBJECT_SIZE": "2097152",
 	})
 	resEnv, err := Load(LoadOptions{
@@ -211,9 +211,9 @@ objectstore:
 	}
 
 	envWithSock := mapLookup(map[string]string{
-		"BOWL_UNIX_SOCKET":    "/env/bowld.sock",
-		"BOWL_DATABASE_URL":   "postgres://env/db",
-		"BOWL_DISABLE_EGRESS": "true",
+		"BOWL_UNIX_SOCKET":     "/env/bowld.sock",
+		"BOWL_DATABASE_URL":    "postgres://env/db",
+		"BOWL_EGRESS_DISABLED": "true",
 	})
 	resFlag, err := Load(LoadOptions{
 		ConfigPath:    yamlPath,
@@ -237,7 +237,7 @@ objectstore:
 		t.Fatalf("explicit int/duration flags did not override env/YAML: vol=%+v srv=%+v", resFlag.Config.Volume, resFlag.Config.Server)
 	}
 	if resFlag.Config.Egress.Disabled {
-		t.Fatalf("explicit --disable-egress=false did not override BOWL_DISABLE_EGRESS=true")
+		t.Fatalf("explicit --disable-egress=false did not override BOWL_EGRESS_DISABLED=true")
 	}
 	if resFlag.Config.ObjectStore.MaxObjectSize != 4194304 {
 		t.Fatalf("explicit int64 flag did not override YAML: got %d", resFlag.Config.ObjectStore.MaxObjectSize)
@@ -472,28 +472,35 @@ client:
 
 	aliasRes, err := Load(LoadOptions{
 		LookupEnv: mapLookup(map[string]string{
-			"BOWL_FIRECRACKER_JAILER_BIN":                      "/canonical/jailer",
-			"BOWL_JAILER_BIN":                                  "/legacy/jailer",
-			"BOWL_FIRECRACKER_CHROOT_BASE_DIR":                 "/canonical/chroot",
-			"BOWL_EGRESS_DISABLED":                             "true",
-			"BOWL_DISABLE_EGRESS":                              " ",
-			"BOWL_INGRESS_SANDBOX_DOMAIN":                      "canonical.example.com",
+			"BOWL_FIRECRACKER_JAILER_BIN":                         "/canonical/jailer",
+			"BOWL_JAILER_BIN":                                     "/legacy/jailer",
+			"BOWL_FIRECRACKER_KERNEL_IMAGE":                       "/canonical/vmlinux",
+			"BOWL_KERNEL_IMAGE":                                   "/short/vmlinux",
+			"BOWL_FIRECRACKER_CHROOT_BASE_DIR":                    "/canonical/chroot",
+			"BOWL_EGRESS_DISABLED":                                "true",
+			"BOWL_DISABLE_EGRESS":                                 "false",
+			"BOWL_INGRESS_SANDBOX_DOMAIN":                         "canonical.example.com",
 			"BOWL_FIRECRACKER_DEFAULT_NET_RX_RATE_BANDWIDTH_SIZE": "9999",
-			"BOWL_CLIENT_HOST":                                 "http://canonical:8080",
-			"BOWL_VOLUME_MAX_CACHED_IMAGES":                    "   ",
+			"BOWL_CLIENT_HOST":                                    "http://canonical:8080",
+			"BOWL_CLIENT_JSON":                                    "true",
+			"BOWL_JSON":                                           " ",
+			"BOWL_VOLUME_MAX_CACHED_IMAGES":                       "   ",
 		}),
 	})
 	if err != nil {
 		t.Fatalf("Load aliases: %v", err)
 	}
-	if aliasRes.Config.Firecracker.JailerBin != "/legacy/jailer" {
-		t.Fatalf("expected legacy BOWL_JAILER_BIN to win over canonical alias, got %q", aliasRes.Config.Firecracker.JailerBin)
+	if aliasRes.Config.Firecracker.JailerBin != "/canonical/jailer" {
+		t.Fatalf("expected canonical BOWL_FIRECRACKER_JAILER_BIN to win over removed BOWL_JAILER_BIN, got %q", aliasRes.Config.Firecracker.JailerBin)
+	}
+	if aliasRes.Config.Firecracker.KernelImage != "/short/vmlinux" {
+		t.Fatalf("expected active short alias BOWL_KERNEL_IMAGE to win over canonical alias, got %q", aliasRes.Config.Firecracker.KernelImage)
 	}
 	if aliasRes.Config.Firecracker.ChrootBaseDir != "/canonical/chroot" {
 		t.Fatalf("expected canonical BOWL_FIRECRACKER_CHROOT_BASE_DIR, got %q", aliasRes.Config.Firecracker.ChrootBaseDir)
 	}
 	if !aliasRes.Config.Egress.Disabled {
-		t.Fatalf("expected canonical BOWL_EGRESS_DISABLED when BOWL_DISABLE_EGRESS is whitespace")
+		t.Fatalf("expected canonical BOWL_EGRESS_DISABLED to ignore removed BOWL_DISABLE_EGRESS")
 	}
 	if aliasRes.Config.Ingress.SandboxDomain != "canonical.example.com" {
 		t.Fatalf("expected canonical BOWL_INGRESS_SANDBOX_DOMAIN, got %q", aliasRes.Config.Ingress.SandboxDomain)
@@ -504,12 +511,15 @@ client:
 	if aliasRes.Config.Client.Host != "http://canonical:8080" {
 		t.Fatalf("expected BOWL_CLIENT_HOST, got %q", aliasRes.Config.Client.Host)
 	}
+	if !aliasRes.Config.Client.JSON {
+		t.Fatalf("expected canonical BOWL_CLIENT_JSON when BOWL_JSON is whitespace")
+	}
 	if aliasRes.Config.Volume.MaxCachedImages != DefaultVolumeMaxCachedImages {
 		t.Fatalf("whitespace BOWL_VOLUME_MAX_CACHED_IMAGES should fall back to default, got %d", aliasRes.Config.Volume.MaxCachedImages)
 	}
 
 	invalidEnvCases := []map[string]string{
-		{"BOWL_DISABLE_EGRESS": "notabool"},
+		{"BOWL_EGRESS_DISABLED": "notabool"},
 		{"BOWL_VOLUME_MAX_CACHED_IMAGES": "abc"},
 		{"BOWL_OBJECTSTORE_MAX_OBJECT_SIZE": "nope"},
 		{"BOWL_SERVER_SHUTDOWN_TIMEOUT": "15xx"},

@@ -425,7 +425,7 @@ func TestDriverResolutionAndDevMasterKey(t *testing.T) {
 	if err != nil {
 		t.Fatalf("resolveDrivers(auto): %v", err)
 	}
-	if bundle.Name != "mock" || bundle.VMM == nil || bundle.BlockServer == nil || bundle.Isolator == nil {
+	if bundle.Name != "mock" || bundle.VMM == nil || bundle.BlockDriver == nil || bundle.Isolator == nil {
 		t.Fatalf("unexpected auto bundle: %+v", bundle)
 	}
 

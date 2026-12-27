@@ -29,7 +29,7 @@ type Config = config.Config
 type DriverBundle struct {
 	Name        string
 	VMM         vmm.Driver
-	BlockServer sandbox.BlockServer
+	BlockDriver sandbox.BlockDriver
 	BlockStats  *vhostblk.Driver
 	Isolator    egress.NetIsolator
 }

@@ -487,7 +487,7 @@ func NewApp(ctx context.Context, cfg Config) (*App, error) {
 
 	routeStore := ingress.NewMemoryRouteStore()
 
-	imageResolver := sandbox.ImageResolverFunc(func(ctx context.Context, imageRef string) (volume.RootfsSource, error) {
+	imageResolver := func(ctx context.Context, imageRef string) (volume.RootfsSource, error) {
 		img, err := ociStore.Pull(ctx, imageRef, oci.PullOptions{
 			Policy: oci.PullIfNotPresent,
 		})
@@ -502,19 +502,19 @@ func NewApp(ctx context.Context, cfg Config) (*App, error) {
 				Files: img.Usage.Files,
 			},
 		}, nil
-	})
+	}
 
 	var sandboxEgress sandbox.EgressManager
 	if app.egressMgr != nil {
 		sandboxEgress = app.egressMgr
 	}
-	sandboxMgr, err := sandbox.NewManager(sandbox.Options{
+	sandboxMgr, err := sandbox.NewManager(sandbox.ManagerOptions{
 		DB:                     pool,
 		Volumes:                volStore,
 		Egress:                 sandboxEgress,
 		Ingress:                routeStore,
 		VMM:                    drivers.VMM,
-		BlockServer:            drivers.BlockServer,
+		BlockDriver:            drivers.BlockDriver,
 		Images:                 imageResolver,
 		WorkDir:                cfg.EffectiveSandboxWorkDir(),
 		LeaseTTL:               cfg.Sandbox.LeaseTTL,

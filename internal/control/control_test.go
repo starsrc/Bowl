@@ -934,12 +934,12 @@ func newTestHarness(t *testing.T) *testHarness {
 			}, nil
 		},
 	})
-	sbMgr, err := sandbox.NewManager(sandbox.Options{
+	sbMgr, err := sandbox.NewManager(sandbox.ManagerOptions{
 		Volumes:     volumes,
 		Ingress:     routeStore,
 		VMM:         vmmDriver,
-		BlockServer: fakeSockBlockDriver{},
-		Images: sandbox.ImageResolverFunc(func(ctx context.Context, imageRef string) (volume.RootfsSource, error) {
+		BlockDriver: fakeSockBlockDriver{},
+		Images: func(ctx context.Context, imageRef string) (volume.RootfsSource, error) {
 			img, err := images.Pull(ctx, imageRef, oci.PullOptions{Policy: oci.PullIfNotPresent})
 			if err != nil {
 				return volume.RootfsSource{}, err
@@ -949,7 +949,7 @@ func newTestHarness(t *testing.T) *testHarness {
 				BaseLayerID: img.LayerID,
 				BaseUsage:   volume.Usage{Bytes: img.Usage.Bytes, Files: img.Usage.Files},
 			}, nil
-		}),
+		},
 		WorkDir: workDir,
 	})
 	if err != nil {
@@ -1598,7 +1598,8 @@ func TestErrorMappingCoverage(t *testing.T) {
 		{"name_too_long_wrapped", fmt.Errorf("%w: %w", volume.ErrInvalidInput, fmt.Errorf("%w: %w", layer.ErrNameTooLong, layer.ErrInvalidInput)), http.StatusBadRequest, api.CodeInvalidInput},
 		{"invalid_input_layer", layer.ErrInvalidInput, http.StatusBadRequest, api.CodeInvalidInput},
 		{"invalid_input_vol", volume.ErrInvalidInput, http.StatusBadRequest, api.CodeInvalidInput},
-		{"forbidden_port", ingress.ErrForbiddenPort, http.StatusBadRequest, api.CodeInvalidInput},
+		{"invalid_input_sandbox", sandbox.ErrInvalidInput, http.StatusBadRequest, api.CodeInvalidInput},
+		{"forbidden_port_wrapped", fmt.Errorf("%w: create: %w", sandbox.ErrInvalidInput, ingress.ErrForbiddenPort), http.StatusBadRequest, api.CodeInvalidInput},
 		{"read_only_vol", volume.ErrReadOnly, http.StatusForbidden, api.CodeForbidden},
 		{"read_only_layer", layer.ErrReadOnly, http.StatusForbidden, api.CodeForbidden},
 		{"protected_branch", volume.ErrProtectedBranch, http.StatusForbidden, api.CodeForbidden},
@@ -1612,12 +1613,16 @@ func TestErrorMappingCoverage(t *testing.T) {
 		{"image_in_use", oci.ErrImageInUse, http.StatusConflict, api.CodeConflict},
 		{"not_empty", layer.ErrNotEmpty, http.StatusConflict, api.CodeConflict},
 		{"not_running", sandbox.ErrNotRunning, http.StatusConflict, api.CodeNotRunning},
+		{"not_running_wrapped_vm_stopped", fmt.Errorf("%w: dial ingress: %w", sandbox.ErrNotRunning, vmm.ErrVMStopped), http.StatusConflict, api.CodeNotRunning},
 		{"quota_exceeded", volume.ErrQuotaExceeded, http.StatusRequestEntityTooLarge, api.CodeQuotaExceeded},
 		{"digest_mismatch", oci.ErrDigestMismatch, http.StatusUnprocessableEntity, api.CodeIntegrityMismatch},
 		{"integrity_mismatch", volume.ErrIntegrityMismatch, http.StatusUnprocessableEntity, api.CodeIntegrityMismatch},
-		{"unsupported", egress.ErrUnsupported, http.StatusNotImplemented, api.CodeUnsupported},
+		{"unsupported_egress", egress.ErrUnsupported, http.StatusNotImplemented, api.CodeUnsupported},
+		{"unsupported_sandbox", sandbox.ErrUnsupported, http.StatusNotImplemented, api.CodeUnsupported},
+		{"unsupported_wrapped_vhostblk", fmt.Errorf("%w: create: %w", sandbox.ErrUnsupported, vhostblk.ErrUnsupported), http.StatusNotImplemented, api.CodeUnsupported},
 		{"registry_err", oci.ErrRegistry, http.StatusBadGateway, api.CodeUpstreamError},
-		{"vmm_api_failed", vmm.ErrAPIFailed, http.StatusBadGateway, api.CodeUpstreamError},
+		{"upstream_sandbox", sandbox.ErrUpstream, http.StatusBadGateway, api.CodeUpstreamError},
+		{"vmm_api_failed_wrapped", fmt.Errorf("%w: create: %w", sandbox.ErrUpstream, vmm.ErrAPIFailed), http.StatusBadGateway, api.CodeUpstreamError},
 		{"unknown_internal", errors.New("boom"), http.StatusInternalServerError, api.CodeInternal},
 	}
 
@@ -1626,6 +1631,28 @@ func TestErrorMappingCoverage(t *testing.T) {
 			status, body := mapError(tc.err)
 			if status != tc.wantStatus || body.Code != tc.wantCode {
 				t.Fatalf("mapError(%v) = (%d, %q), want (%d, %q)", tc.err, status, body.Code, tc.wantStatus, tc.wantCode)
+			}
+		})
+	}
+
+	wrappedCases := []struct {
+		name  string
+		err   error
+		outer error
+		inner error
+	}{
+		{"forbidden_port", fmt.Errorf("%w: create: %w", sandbox.ErrInvalidInput, ingress.ErrForbiddenPort), sandbox.ErrInvalidInput, ingress.ErrForbiddenPort},
+		{"vm_stopped", fmt.Errorf("%w: dial ingress: %w", sandbox.ErrNotRunning, vmm.ErrVMStopped), sandbox.ErrNotRunning, vmm.ErrVMStopped},
+		{"vhostblk_unsupported", fmt.Errorf("%w: create: %w", sandbox.ErrUnsupported, vhostblk.ErrUnsupported), sandbox.ErrUnsupported, vhostblk.ErrUnsupported},
+		{"vmm_api_failed", fmt.Errorf("%w: create: %w", sandbox.ErrUpstream, vmm.ErrAPIFailed), sandbox.ErrUpstream, vmm.ErrAPIFailed},
+	}
+	for _, tc := range wrappedCases {
+		t.Run("chain/"+tc.name, func(t *testing.T) {
+			if !errors.Is(tc.err, tc.outer) {
+				t.Errorf("errors.Is(%v, %v) = false, want true", tc.err, tc.outer)
+			}
+			if !errors.Is(tc.err, tc.inner) {
+				t.Errorf("errors.Is(%v, %v) = false, want true", tc.err, tc.inner)
 			}
 		})
 	}

@@ -35,7 +35,7 @@ func resolveDrivers(cfg Config, _ *slog.Logger) (DriverBundle, error) {
 	return DriverBundle{
 		Name:        mode,
 		VMM:         vmm.NewInMemoryDriver(),
-		BlockServer: vhostblk.NewMockDriver(),
+		BlockDriver: vhostblk.NewMockDriver(),
 		Isolator:    isolator,
 	}, nil
 }

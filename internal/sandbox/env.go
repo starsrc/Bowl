@@ -5,10 +5,15 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/starsrc/bowl/internal/sandbox/agentproto"
 	"github.com/starsrc/bowl/internal/sandbox/egress"
 )
 
-const defaultGuestCACertPath = "/run/bowl-egress-ca.pem"
+var protectedCAEnvKeys = [...]string{
+	"SSL_CERT_FILE",
+	"NODE_EXTRA_CA_CERTS",
+	"REQUESTS_CA_BUNDLE",
+}
 
 func isProtectedProxyEnvKey(key string) bool {
 	switch strings.ToUpper(key) {
@@ -20,12 +25,21 @@ func isProtectedProxyEnvKey(key string) bool {
 }
 
 func isProtectedCAEnvKey(key string) bool {
-	switch key {
-	case "SSL_CERT_FILE", "NODE_EXTRA_CA_CERTS", "REQUESTS_CA_BUNDLE":
-		return true
-	default:
-		return false
+	return slices.Contains(protectedCAEnvKeys[:], key)
+}
+
+func appendFormattedEnv(dst []string, env map[string]string) []string {
+	for _, k := range slices.Sorted(maps.Keys(env)) {
+		dst = append(dst, k+"="+env[k])
 	}
+	return dst
+}
+
+func formatEnvMap(env map[string]string) []string {
+	if len(env) == 0 {
+		return nil
+	}
+	return appendFormattedEnv(make([]string, 0, len(env)), env)
 }
 
 func mergeStartEnv(userEnv map[string]string, egressAtt *egress.Attachment) map[string]string {
@@ -36,38 +50,23 @@ func mergeStartEnv(userEnv map[string]string, egressAtt *egress.Attachment) map[
 		}
 		merged[k] = v
 	}
-	if egressAtt != nil {
-		maps.Copy(merged, egressAtt.Env)
-		if len(egressAtt.CACertPEM) > 0 {
-			merged["SSL_CERT_FILE"] = defaultGuestCACertPath
-			merged["NODE_EXTRA_CA_CERTS"] = defaultGuestCACertPath
-			merged["REQUESTS_CA_BUNDLE"] = defaultGuestCACertPath
+	if egressAtt == nil {
+		return merged
+	}
+	maps.Copy(merged, egressAtt.Env)
+	if len(egressAtt.CACertPEM) > 0 {
+		for _, k := range protectedCAEnvKeys {
+			merged[k] = agentproto.DefaultCACertPath
 		}
 	}
 	return merged
 }
 
-func formatEnvMap(env map[string]string) []string {
-	if len(env) == 0 {
-		return nil
-	}
-	keys := make([]string, 0, len(env))
-	for k := range env {
-		keys = append(keys, k)
-	}
-	slices.Sort(keys)
-	out := make([]string, 0, len(keys))
-	for _, k := range keys {
-		out = append(out, k+"="+env[k])
-	}
-	return out
-}
-
-func mergeSandboxExecEnv(baseEnv, reqEnv []string, egressAtt *egress.Attachment, caCertPath string) []string {
+func mergeExecEnv(baseEnv, reqEnv []string, egressAtt *egress.Attachment, caCertPath string) []string {
 	combined := make([]string, 0, len(baseEnv)+len(reqEnv))
 	idxByKey := make(map[string]int, len(baseEnv)+len(reqEnv))
-	appendLayer := func(layer []string) {
-		for _, kv := range layer {
+	appendLayer := func(entries []string) {
+		for _, kv := range entries {
 			k, _, ok := strings.Cut(kv, "=")
 			if !ok {
 				combined = append(combined, kv)
@@ -75,35 +74,32 @@ func mergeSandboxExecEnv(baseEnv, reqEnv []string, egressAtt *egress.Attachment,
 			}
 			if idx, exists := idxByKey[k]; exists {
 				combined[idx] = kv
-			} else {
-				idxByKey[k] = len(combined)
-				combined = append(combined, kv)
+				continue
 			}
+			idxByKey[k] = len(combined)
+			combined = append(combined, kv)
 		}
 	}
 	appendLayer(baseEnv)
 	appendLayer(reqEnv)
 	if egressAtt != nil {
-		return mergeExecEnv(combined, egressAtt, caCertPath)
+		return applyEgressEnv(combined, egressAtt, caCertPath)
 	}
 	return combined
 }
 
-func mergeExecEnv(reqEnv []string, egressAtt *egress.Attachment, caCertPath string) []string {
+func applyEgressEnv(reqEnv []string, egressAtt *egress.Attachment, caCertPath string) []string {
 	if egressAtt == nil {
 		return reqEnv
 	}
 	hasCA := len(egressAtt.CACertPEM) > 0
 	if hasCA && caCertPath == "" {
-		caCertPath = defaultGuestCACertPath
+		caCertPath = agentproto.DefaultCACertPath
 	}
 
-	out := make([]string, 0, len(reqEnv)+len(egressAtt.Env)+3)
+	out := make([]string, 0, len(reqEnv)+len(egressAtt.Env)+len(protectedCAEnvKeys))
 	for _, kv := range reqEnv {
-		key := kv
-		if before, _, ok := strings.Cut(kv, "="); ok {
-			key = before
-		}
+		key, _, _ := strings.Cut(kv, "=")
 		if isProtectedProxyEnvKey(key) {
 			continue
 		}
@@ -116,22 +112,11 @@ func mergeExecEnv(reqEnv []string, egressAtt *egress.Attachment, caCertPath stri
 		out = append(out, kv)
 	}
 
-	if len(egressAtt.Env) > 0 {
-		keys := make([]string, 0, len(egressAtt.Env))
-		for k := range egressAtt.Env {
-			keys = append(keys, k)
-		}
-		slices.Sort(keys)
-		for _, k := range keys {
-			out = append(out, k+"="+egressAtt.Env[k])
-		}
-	}
+	out = appendFormattedEnv(out, egressAtt.Env)
 	if hasCA {
-		out = append(out,
-			"SSL_CERT_FILE="+caCertPath,
-			"NODE_EXTRA_CA_CERTS="+caCertPath,
-			"REQUESTS_CA_BUNDLE="+caCertPath,
-		)
+		for _, k := range protectedCAEnvKeys {
+			out = append(out, k+"="+caCertPath)
+		}
 	}
 	return out
 }

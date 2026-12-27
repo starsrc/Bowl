@@ -351,7 +351,7 @@ func (s *Service) DeletePath(ctx context.Context, volID volume.VolumeID, branch,
 	return commitToAPI(commit), nil
 }
 
-func (s *Service) CommitSandbox(ctx context.Context, id sandbox.SandboxID, req api.SandboxCommitRequest) (api.CommitInfo, error) {
+func (s *Service) CommitSandbox(ctx context.Context, id sandbox.ID, req api.SandboxCommitRequest) (api.CommitInfo, error) {
 	if s.sandboxes == nil {
 		return api.CommitInfo{}, fmt.Errorf("%w: sandbox manager is not configured", errUnsupported)
 	}
@@ -365,12 +365,12 @@ func (s *Service) CommitSandbox(ctx context.Context, id sandbox.SandboxID, req a
 	return commitToAPI(commit), nil
 }
 
-func (s *Service) MintIngressToken(ctx context.Context, id sandbox.SandboxID, req api.IngressTokenRequest) (api.IngressTokenResponse, error) {
+func (s *Service) MintIngressToken(ctx context.Context, id sandbox.ID, req api.IngressTokenRequest) (api.IngressTokenResponse, error) {
 	if s.sandboxes == nil {
 		return api.IngressTokenResponse{}, fmt.Errorf("%w: sandbox manager is not configured", errUnsupported)
 	}
 	if req.TTLSeconds < 0 {
-		return api.IngressTokenResponse{}, fmt.Errorf("%w: ttl_seconds must not be negative", sandbox.ErrInvalidInput)
+		return api.IngressTokenResponse{}, fmt.Errorf("%w: ttl_seconds must not be negative", errInvalidInput)
 	}
 	tok, err := s.sandboxes.MintIngressToken(ctx, id, time.Duration(req.TTLSeconds)*time.Second)
 	if err != nil {

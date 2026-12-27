@@ -30,10 +30,6 @@ func NewClient(dial DialFunc) *Client {
 	return &Client{dial: dial}
 }
 
-func NewDialClient(dial DialFunc) *Client {
-	return NewClient(dial)
-}
-
 func (c *Client) Close() error {
 	c.closed.Store(true)
 	return nil

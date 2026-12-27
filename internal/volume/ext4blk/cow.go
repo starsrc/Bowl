@@ -830,7 +830,7 @@ func (d *CoWDevice) ReadAt(p []byte, off int64) (int, error) {
 		if err != nil && !errors.Is(err, io.EOF) {
 			d.stats.readErrors.Add(1)
 		} else {
-			d.stats.readDur.observe(elapsed)
+			d.stats.readDur.Observe(elapsed)
 		}
 	}
 	if d.slowThreshold > 0 && elapsed >= d.slowThreshold {
@@ -851,7 +851,7 @@ func (d *CoWDevice) WriteAt(p []byte, off int64) (int, error) {
 			d.stats.writeErrors.Add(1)
 		} else {
 			d.stats.writeOps.Add(1)
-			d.stats.writeDur.observe(elapsed)
+			d.stats.writeDur.Observe(elapsed)
 		}
 	}
 	if d.slowThreshold > 0 && elapsed >= d.slowThreshold {

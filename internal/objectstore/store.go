@@ -150,7 +150,7 @@ func (s *localStore) ReadAt(ctx context.Context, key ObjectKey, dst []byte, off 
 
 	if len(dst) == 0 {
 		s.stats.readAtOps.Add(1)
-		s.stats.readAtDur.observe(time.Since(start))
+		s.stats.readAtDur.Observe(time.Since(start))
 		return 0, nil
 	}
 	n, err := f.ReadAt(dst, off)
@@ -161,7 +161,7 @@ func (s *localStore) ReadAt(ctx context.Context, key ObjectKey, dst []byte, off 
 		s.stats.readAtErrors.Add(1)
 	} else {
 		s.stats.readAtOps.Add(1)
-		s.stats.readAtDur.observe(time.Since(start))
+		s.stats.readAtDur.Observe(time.Since(start))
 	}
 	return n, err
 }
@@ -267,7 +267,7 @@ func (s *localStore) ReadBatch(ctx context.Context, reqs []ReadRequest) ([]ReadR
 		s.stats.readBatchErrs.Add(itemErrs)
 	}
 	s.stats.readBatchOps.Add(1)
-	s.stats.readBatchDur.observe(time.Since(start))
+	s.stats.readBatchDur.Observe(time.Since(start))
 	return results, nil
 }
 

@@ -27,7 +27,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/starsrc/bowl/internal/layer"
 	"github.com/starsrc/bowl/internal/objectstore"
-	"github.com/starsrc/bowl/internal/objectstore/pgtest"
+	"github.com/starsrc/bowl/internal/pgtest"
 	"github.com/starsrc/bowl/internal/sandbox"
 	"github.com/starsrc/bowl/internal/sandbox/agentproto"
 	"github.com/starsrc/bowl/internal/sandbox/egress"

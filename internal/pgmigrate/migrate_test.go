@@ -9,7 +9,7 @@ import (
 	"testing"
 	"testing/fstest"
 
-	"github.com/starsrc/bowl/internal/objectstore/pgtest"
+	"github.com/starsrc/bowl/internal/pgtest"
 )
 
 func TestMigrateInvalidInputs(t *testing.T) {

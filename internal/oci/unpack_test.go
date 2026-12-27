@@ -12,7 +12,7 @@ import (
 
 	"github.com/starsrc/bowl/internal/layer"
 	"github.com/starsrc/bowl/internal/objectstore"
-	"github.com/starsrc/bowl/internal/objectstore/pgtest"
+	"github.com/starsrc/bowl/internal/pgtest"
 )
 
 type tarEntrySpec struct {
@@ -214,8 +214,8 @@ func TestExtractTarXattrs(t *testing.T) {
 	capBytes := []byte{0x01, 0x00, 0x00, 0x02, 0x00, 0x20, 0x00, 0x00, 0xff, 0xfe}
 	hdr := &tar.Header{
 		PAXRecords: map[string]string{
-			"mtime":                           "1700000000",
-			"SCHILY.xattr.user.z":             "last",
+			"mtime":                            "1700000000",
+			"SCHILY.xattr.user.z":              "last",
 			"SCHILY.xattr.security.capability": string(capBytes),
 		},
 	}

@@ -372,70 +372,20 @@ func readFileExtents(ctx context.Context, s objectstore.Store, extents []FileExt
 	readTotal := 0
 	if len(objReqs) == 0 {
 		readTotal = int(planned)
-	} else if len(objReqs) == 1 {
-		for _, p := range pieces {
-			if p.isHole {
-				readTotal += p.length
-				continue
-			}
-			o := objReqs[p.reqIdx]
-			n, err := readObjectExact(ctx, s, o.Key, o.Dst, o.Offset)
-			readTotal += n
-			if err != nil {
-				return readTotal, err
-			}
-		}
 	} else {
-		objRes, err := s.ReadBatch(ctx, objReqs)
+		objRes, err := objectstore.ReadBatchExact(ctx, s, objReqs)
 		if err != nil {
-			return 0, err
-		}
-		if len(objRes) != len(objReqs) {
-			return 0, fmt.Errorf(
-				"%w: ReadBatch returned %d results for %d requests",
-				ErrIntegrityMismatch,
-				len(objRes),
-				len(objReqs),
-			)
+			return 0, wrapObjectIntegrityErr(err)
 		}
 		for _, p := range pieces {
 			if p.isHole {
 				readTotal += p.length
 				continue
 			}
-			o := objReqs[p.reqIdx]
 			res := objRes[p.reqIdx]
-			if res.N == len(o.Dst) && (res.Err == nil || errors.Is(res.Err, io.EOF)) {
-				readTotal += res.N
-				continue
-			}
-			if res.Err != nil {
-				readTotal += res.N
-				if errors.Is(res.Err, io.EOF) {
-					return readTotal, fmt.Errorf(
-						"%w: object %s truncated at offset %d (expected %d bytes, read %d)",
-						ErrIntegrityMismatch,
-						o.Key,
-						o.Offset,
-						len(o.Dst),
-						res.N,
-					)
-				}
-				return readTotal, res.Err
-			}
-			if res.N == 0 {
-				return readTotal, fmt.Errorf(
-					"%w: object %s returned zero bytes at offset %d",
-					ErrIntegrityMismatch,
-					o.Key,
-					o.Offset,
-				)
-			}
 			readTotal += res.N
-			remN, remErr := readObjectExact(ctx, s, o.Key, o.Dst[res.N:], o.Offset+int64(res.N))
-			readTotal += remN
-			if remErr != nil {
-				return readTotal, remErr
+			if res.Err != nil {
+				return readTotal, wrapObjectIntegrityErr(res.Err)
 			}
 		}
 	}
@@ -446,40 +396,16 @@ func readFileExtents(ctx context.Context, s objectstore.Store, extents []FileExt
 	return readTotal, nil
 }
 
-func readObjectExact(ctx context.Context, s objectstore.Store, key objectstore.ObjectKey, dst []byte, off int64) (int, error) {
-	read := 0
-	for read < len(dst) {
-		if err := ctx.Err(); err != nil {
-			return read, err
-		}
-		n, err := s.ReadAt(ctx, key, dst[read:], off+int64(read))
-		read += n
-		if read == len(dst) && (err == nil || errors.Is(err, io.EOF)) {
-			return read, nil
-		}
-		if err != nil {
-			if errors.Is(err, io.EOF) {
-				return read, fmt.Errorf(
-					"%w: object %s truncated at offset %d (expected %d bytes, read %d)",
-					ErrIntegrityMismatch,
-					key,
-					off,
-					len(dst),
-					read,
-				)
-			}
-			return read, err
-		}
-		if n == 0 {
-			return read, fmt.Errorf(
-				"%w: object %s returned zero bytes at offset %d",
-				ErrIntegrityMismatch,
-				key,
-				off+int64(read),
-			)
-		}
+func wrapObjectIntegrityErr(err error) error {
+	if errors.Is(err, objectstore.ErrIntegrityMismatch) {
+		return fmt.Errorf("%w: %w", ErrIntegrityMismatch, err)
 	}
-	return read, nil
+	return err
+}
+
+func readObjectExact(ctx context.Context, s objectstore.Store, key objectstore.ObjectKey, dst []byte, off int64) (int, error) {
+	n, err := objectstore.ReadExact(ctx, s, key, dst, off)
+	return n, wrapObjectIntegrityErr(err)
 }
 
 func collectObjectKeys(extents []FileExtent) []string {

@@ -2118,9 +2118,13 @@ func TestExportTreeAndReadExtent(t *testing.T) {
 		})
 	}
 	overBatch := make([]byte, 300)
+	truncExt := firstExt
+	truncExt.Length += 50
+	truncBatch := make([]byte, 300)
 	batchReqs = append(batchReqs,
 		layer.ExtentReadRequest{Extent: firstExt, RelOff: tailOff, Dst: overBatch},
 		layer.ExtentReadRequest{Extent: firstExt, RelOff: -1, Dst: make([]byte, 4)},
+		layer.ExtentReadRequest{Extent: truncExt, RelOff: tailOff, Dst: truncBatch},
 	)
 	batchRes, err := s.ReadExtentBatch(ctx, batchReqs)
 	if err != nil {
@@ -2143,6 +2147,9 @@ func TestExportTreeAndReadExtent(t *testing.T) {
 	}
 	if !errors.Is(batchRes[eofIdx+1].Err, layer.ErrOutOfRange) {
 		t.Fatalf("batchRes[negOff].Err = %v, want ErrOutOfRange", batchRes[eofIdx+1].Err)
+	}
+	if batchRes[eofIdx+2].N != 100 || !errors.Is(batchRes[eofIdx+2].Err, layer.ErrIntegrityMismatch) {
+		t.Fatalf("batchRes[trunc] = %+v, want (100, ErrIntegrityMismatch)", batchRes[eofIdx+2])
 	}
 
 	if err := s.Delete(ctx, lm.ID); err != nil {

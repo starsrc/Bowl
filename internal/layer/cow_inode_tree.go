@@ -244,54 +244,69 @@ func ensureInodeTreePaths(
 	}, nil
 }
 
-func lockInodeTreeNodesOrdered(
-	ctx context.Context,
-	q *sqlcgen.Queries,
+func lockRowsOrdered[T any](
 	pendingInc map[int64]int64,
-	sortedPathIDs []int64,
-) (map[int64]sqlcgen.LayerInodeTreeNode, error) {
+	sortedTargetIDs []int64,
+	incRefs func(ids, deltas []int64) error,
+	lockRow func(id int64) (T, error),
+) (map[int64]T, error) {
 	incIDs, incDeltas := sortedInt64MapEntries(pendingInc)
-	locked := make(map[int64]sqlcgen.LayerInodeTreeNode, len(sortedPathIDs))
+	locked := make(map[int64]T, len(sortedTargetIDs))
 
 	i, j := 0, 0
-	for i < len(incIDs) || j < len(sortedPathIDs) {
+	for i < len(incIDs) || j < len(sortedTargetIDs) {
 		batchStart := i
-		if j < len(sortedPathIDs) {
-			for i < len(incIDs) && incIDs[i] < sortedPathIDs[j] {
+		if j < len(sortedTargetIDs) {
+			for i < len(incIDs) && incIDs[i] < sortedTargetIDs[j] {
 				i++
 			}
 		} else {
 			i = len(incIDs)
 		}
 		if i > batchStart {
-			if err := q.IncInodeTreeNodeRefs(ctx, sqlcgen.IncInodeTreeNodeRefsParams{
-				Ids:    incIDs[batchStart:i],
-				Deltas: incDeltas[batchStart:i],
-			}); err != nil {
+			if err := incRefs(incIDs[batchStart:i], incDeltas[batchStart:i]); err != nil {
 				return nil, err
 			}
 		}
 
-		if j < len(sortedPathIDs) {
-			pid := sortedPathIDs[j]
-			if i < len(incIDs) && incIDs[i] == pid {
-				if err := q.IncInodeTreeNodeRefs(ctx, sqlcgen.IncInodeTreeNodeRefsParams{
-					Ids:    []int64{pid},
-					Deltas: []int64{incDeltas[i]},
-				}); err != nil {
+		if j < len(sortedTargetIDs) {
+			tid := sortedTargetIDs[j]
+			if i < len(incIDs) && incIDs[i] == tid {
+				if err := incRefs([]int64{tid}, []int64{incDeltas[i]}); err != nil {
 					return nil, err
 				}
 				i++
 			}
-			node, err := q.GetInodeTreeNodeForUpdate(ctx, pid)
+			row, err := lockRow(tid)
 			if err != nil {
 				return nil, err
 			}
-			locked[pid] = node
+			locked[tid] = row
 			j++
 		}
 	}
 	return locked, nil
+}
+
+func lockInodeTreeNodesOrdered(
+	ctx context.Context,
+	q *sqlcgen.Queries,
+	pendingInc map[int64]int64,
+	sortedPathIDs []int64,
+) (map[int64]sqlcgen.LayerInodeTreeNode, error) {
+	return lockRowsOrdered(
+		pendingInc,
+		sortedPathIDs,
+		func(ids, deltas []int64) error {
+			return q.IncInodeTreeNodeRefs(ctx, sqlcgen.IncInodeTreeNodeRefsParams{
+				Ids:    ids,
+				Deltas: deltas,
+			})
+		},
+		func(id int64) (sqlcgen.LayerInodeTreeNode, error) {
+			return q.GetInodeTreeNodeForUpdate(ctx, id)
+		},
+	)
 }
 
 func lockInodesOrdered(
@@ -309,48 +324,19 @@ func lockInodesOrdered(
 	slices.Sort(sortedTargets)
 	sortedTargets = slices.Compact(sortedTargets)
 
-	incIDs, incDeltas := sortedInt64MapEntries(pendingInodeIncs)
-	locked := make(map[int64]sqlcgen.LayerInode, len(sortedTargets))
-
-	i, j := 0, 0
-	for i < len(incIDs) || j < len(sortedTargets) {
-		batchStart := i
-		if j < len(sortedTargets) {
-			for i < len(incIDs) && incIDs[i] < sortedTargets[j] {
-				i++
-			}
-		} else {
-			i = len(incIDs)
-		}
-		if i > batchStart {
-			if err := q.IncInodeRefs(ctx, sqlcgen.IncInodeRefsParams{
-				Ids:    incIDs[batchStart:i],
-				Deltas: incDeltas[batchStart:i],
-			}); err != nil {
-				return nil, err
-			}
-		}
-
-		if j < len(sortedTargets) {
-			tid := sortedTargets[j]
-			if i < len(incIDs) && incIDs[i] == tid {
-				if err := q.IncInodeRefs(ctx, sqlcgen.IncInodeRefsParams{
-					Ids:    []int64{tid},
-					Deltas: []int64{incDeltas[i]},
-				}); err != nil {
-					return nil, err
-				}
-				i++
-			}
-			row, err := q.GetInodeForUpdate(ctx, tid)
-			if err != nil {
-				return nil, err
-			}
-			locked[tid] = row
-			j++
-		}
-	}
-	return locked, nil
+	return lockRowsOrdered(
+		pendingInodeIncs,
+		sortedTargets,
+		func(ids, deltas []int64) error {
+			return q.IncInodeRefs(ctx, sqlcgen.IncInodeRefsParams{
+				Ids:    ids,
+				Deltas: deltas,
+			})
+		},
+		func(id int64) (sqlcgen.LayerInode, error) {
+			return q.GetInodeForUpdate(ctx, id)
+		},
+	)
 }
 
 func cowInodeForMutation(

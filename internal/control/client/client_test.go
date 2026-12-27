@@ -90,7 +90,6 @@ func TestQueryEncodingWithSlashes(t *testing.T) {
 		gotPlatform string
 		gotForce    string
 		gotBranch   string
-		gotTag      string
 		gotBase     string
 		gotTarget   string
 		gotSubpath  string
@@ -114,10 +113,6 @@ func TestQueryEncodingWithSlashes(t *testing.T) {
 		gotBranch = r.URL.Query().Get("name")
 		writeJSON(t, w, http.StatusOK, api.BranchInfo{VolumeID: r.PathValue("id"), Name: gotBranch})
 	})
-	mux.HandleFunc("GET /v1/volumes/{id}/tag", func(w http.ResponseWriter, r *http.Request) {
-		gotTag = r.URL.Query().Get("name")
-		writeJSON(t, w, http.StatusOK, api.TagInfo{VolumeID: r.PathValue("id"), Name: gotTag})
-	})
 	mux.HandleFunc("GET /v1/volumes/{id}/diff", func(w http.ResponseWriter, r *http.Request) {
 		gotBase = r.URL.Query().Get("base")
 		gotTarget = r.URL.Query().Get("target")
@@ -140,11 +135,11 @@ func TestQueryEncodingWithSlashes(t *testing.T) {
 	ctx := context.Background()
 
 	const (
-		ociRef     = "docker.io/library/alpine:3.20"
-		platform   = "linux/arm64/v8"
-		branchName = "feat/auth/v2"
-		tagName    = "releases/v1.0.0"
-		filePath   = "/etc/my app/config.toml"
+		ociRef      = "docker.io/library/alpine:3.20"
+		platform    = "linux/arm64/v8"
+		branchName  = "feat/auth/v2"
+		otherBranch = "releases/v1.0.0"
+		filePath    = "/etc/my app/config.toml"
 	)
 
 	if _, err := c.InspectImage(ctx, ociRef, platform); err != nil {
@@ -168,17 +163,10 @@ func TestQueryEncodingWithSlashes(t *testing.T) {
 		t.Fatalf("GetBranch name=%q, want %q", gotBranch, branchName)
 	}
 
-	if _, err := c.GetTag(ctx, "vol-1", tagName); err != nil {
-		t.Fatalf("GetTag: %v", err)
-	}
-	if gotTag != tagName {
-		t.Fatalf("GetTag name=%q, want %q", gotTag, tagName)
-	}
-
-	if _, err := c.DiffVolume(ctx, "vol-1", branchName, tagName, "/src/pkg"); err != nil {
+	if _, err := c.DiffVolume(ctx, "vol-1", branchName, otherBranch, "/src/pkg"); err != nil {
 		t.Fatalf("DiffVolume: %v", err)
 	}
-	if gotBase != branchName || gotTarget != tagName || gotSubpath != "/src/pkg" {
+	if gotBase != branchName || gotTarget != otherBranch || gotSubpath != "/src/pkg" {
 		t.Fatalf("DiffVolume mismatch: base=%q target=%q subpath=%q", gotBase, gotTarget, gotSubpath)
 	}
 
@@ -413,17 +401,6 @@ func TestAllResourceGroupRoutesAndDTOs(t *testing.T) {
 	mux.HandleFunc("GET /v1/volumes/{id}/resolve", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(t, w, http.StatusOK, api.CommitInfo{ID: "c-2"})
 	})
-	mux.HandleFunc("POST /v1/volumes/{id}/tags", func(w http.ResponseWriter, r *http.Request) {
-		var req api.CreateTagRequest
-		decodeJSON(t, r, &req)
-		writeJSON(t, w, http.StatusCreated, api.TagInfo{Name: req.Name})
-	})
-	mux.HandleFunc("GET /v1/volumes/{id}/tags", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(t, w, http.StatusOK, []api.TagInfo{{Name: "v1"}})
-	})
-	mux.HandleFunc("DELETE /v1/volumes/{id}/tag", func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusNoContent)
-	})
 	mux.HandleFunc("GET /v1/volumes/{id}/fs/ls", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(t, w, http.StatusOK, []api.DirEntryInfo{{Name: "etc", Ino: 2, Kind: "dir"}})
 	})
@@ -574,15 +551,6 @@ func TestAllResourceGroupRoutesAndDTOs(t *testing.T) {
 	}
 	if _, err := c.ResolveRef(ctx, "vol-1", "main"); err != nil {
 		t.Fatalf("ResolveRef: %v", err)
-	}
-	if _, err := c.CreateTag(ctx, "vol-1", api.CreateTagRequest{Name: "v1", TargetRef: "main"}); err != nil {
-		t.Fatalf("CreateTag: %v", err)
-	}
-	if _, err := c.ListTags(ctx, "vol-1"); err != nil {
-		t.Fatalf("ListTags: %v", err)
-	}
-	if err := c.DeleteTag(ctx, "vol-1", "v1"); err != nil {
-		t.Fatalf("DeleteTag: %v", err)
 	}
 	if _, err := c.ReadDir(ctx, "vol-1", "main", "/"); err != nil {
 		t.Fatalf("ReadDir: %v", err)

@@ -48,11 +48,6 @@ func NewHTTPHandler(svc *Service) http.Handler {
 	mux.HandleFunc("GET /v1/volumes/{id}/log", h.handleLogCommits)
 	mux.HandleFunc("GET /v1/volumes/{id}/resolve", h.handleResolveRef)
 
-	mux.HandleFunc("POST /v1/volumes/{id}/tags", h.handleCreateTag)
-	mux.HandleFunc("GET /v1/volumes/{id}/tags", h.handleListTags)
-	mux.HandleFunc("GET /v1/volumes/{id}/tag", h.handleGetTag)
-	mux.HandleFunc("DELETE /v1/volumes/{id}/tag", h.handleDeleteTag)
-
 	mux.HandleFunc("GET /v1/volumes/{id}/diff", h.handleDiffVolume)
 	mux.HandleFunc("POST /v1/volumes/{id}/merge", h.handleMergeVolume)
 

@@ -33,26 +33,3 @@ RETURNING volume_id, name, commit_id, created_at_ns, updated_at_ns;
 -- name: DeleteBranch :execrows
 DELETE FROM volume.branches
 WHERE volume_id = $1 AND name = $2;
-
--- name: InsertTag :one
-INSERT INTO volume.tags (
-    volume_id, name, commit_id, message, created_at_ns
-) VALUES (
-    $1, $2, $3, $4, $5
-)
-RETURNING volume_id, name, commit_id, message, created_at_ns;
-
--- name: GetTag :one
-SELECT volume_id, name, commit_id, message, created_at_ns
-FROM volume.tags
-WHERE volume_id = $1 AND name = $2;
-
--- name: ListTags :many
-SELECT volume_id, name, commit_id, message, created_at_ns
-FROM volume.tags
-WHERE volume_id = $1
-ORDER BY name ASC;
-
--- name: DeleteTag :execrows
-DELETE FROM volume.tags
-WHERE volume_id = $1 AND name = $2;

@@ -18,7 +18,7 @@ func TestMigrateInvalidInputs(t *testing.T) {
 }
 
 func TestMigrateIdempotentAndConcurrent(t *testing.T) {
-	migratetest.AssertIdempotentAndConcurrent(t, metadata.Migrate, metadata.ErrNilContext, "volume", 6)
+	migratetest.AssertIdempotentAndConcurrent(t, metadata.Migrate, metadata.ErrNilContext, "volume", 1)
 }
 
 func TestQueriesAndDeleteUnreachableCommits(t *testing.T) {
@@ -26,6 +26,14 @@ func TestQueriesAndDeleteUnreachableCommits(t *testing.T) {
 	ctx := context.Background()
 	if err := metadata.Migrate(ctx, pool); err != nil {
 		t.Fatalf("Migrate failed: %v", err)
+	}
+
+	var tagsTable *string
+	if err := pool.QueryRow(ctx, `SELECT to_regclass('volume.tags')::text`).Scan(&tagsTable); err != nil {
+		t.Fatalf("check volume.tags absence: %v", err)
+	}
+	if tagsTable != nil {
+		t.Fatalf("to_regclass('volume.tags') = %q, want NULL", *tagsTable)
 	}
 
 	q := sqlcgen.New(pool)
@@ -110,7 +118,6 @@ func TestQueriesAndDeleteUnreachableCommits(t *testing.T) {
 	insertCommit("vol-1", "f1", "layer-f1", []string{"c0"}, "", 3)
 	insertCommit("vol-1", "m1", "layer-m1", []string{"c1", "f1"}, "/sub", 4)
 	insertCommit("vol-1", "f2", "layer-f2", []string{"f1"}, "", 5)
-	insertCommit("vol-1", "t1", "layer-t1", []string{"c0"}, "", 6)
 	insertCommit("vol-1", "o1", "layer-o1", []string{"c0"}, "", 7)
 	insertCommit("vol-1", "o2", "layer-o2", []string{"o1"}, "", 8)
 
@@ -139,11 +146,6 @@ func TestQueriesAndDeleteUnreachableCommits(t *testing.T) {
 	gotMainBranch, err := q.GetBranch(ctx, sqlcgen.GetBranchParams{VolumeID: "vol-1", Name: "main"})
 	if err != nil || gotMainBranch.CommitID != "m1" {
 		t.Fatalf("GetBranch(main) = (%+v, %v)", gotMainBranch, err)
-	}
-	if _, err := q.InsertTag(ctx, sqlcgen.InsertTagParams{
-		VolumeID: "vol-1", Name: "v1", CommitID: "t1", Message: "release 1", CreatedAtNs: 13,
-	}); err != nil {
-		t.Fatalf("InsertTag v1: %v", err)
 	}
 
 	mRW, err := q.InsertMount(ctx, sqlcgen.InsertMountParams{
@@ -222,10 +224,6 @@ func TestQueriesAndDeleteUnreachableCommits(t *testing.T) {
 	if err != nil || len(branches) != 2 || branches[0].Name != "feature" || branches[1].Name != "main" {
 		t.Fatalf("ListBranches = (%+v, %v)", branches, err)
 	}
-	tags, err := q.ListTags(ctx, "vol-1")
-	if err != nil || len(tags) != 1 || tags[0].Name != "v1" {
-		t.Fatalf("ListTags = (%+v, %v)", tags, err)
-	}
 
 	tx, err := pool.Begin(ctx)
 	if err != nil {
@@ -268,18 +266,6 @@ func TestQueriesAndDeleteUnreachableCommits(t *testing.T) {
 		t.Fatalf("reclaimed after feature delete = %v, want [layer-f2]", got)
 	}
 
-	n, err = q.DeleteTag(ctx, sqlcgen.DeleteTagParams{VolumeID: "vol-1", Name: "v1"})
-	if err != nil || n != 1 {
-		t.Fatalf("DeleteTag v1 = (%d, %v), want (1, nil)", n, err)
-	}
-	reclaimed, err = q.DeleteUnreachableCommits(ctx, "vol-1")
-	if err != nil {
-		t.Fatalf("DeleteUnreachableCommits after deleting tag: %v", err)
-	}
-	if got := collectLayerIDs(reclaimed); !slices.Equal(got, []string{"layer-t1"}) {
-		t.Fatalf("reclaimed after tag delete = %v, want [layer-t1]", got)
-	}
-
 	updatedBranch, err := q.UpdateBranchHead(ctx, sqlcgen.UpdateBranchHeadParams{
 		VolumeID:    "vol-1",
 		Name:        "main",
@@ -311,11 +297,6 @@ func TestQueriesAndDeleteUnreachableCommits(t *testing.T) {
 		t.Fatalf("ListVolumeLayersForReclaim vol-2 = (%+v, %v)", v2Layers, err)
 	}
 
-	if _, err := q.InsertTag(ctx, sqlcgen.InsertTagParams{
-		VolumeID: "vol-1", Name: "v0", CommitID: "c0", Message: "root", CreatedAtNs: 25,
-	}); err != nil {
-		t.Fatalf("InsertTag v0: %v", err)
-	}
 	deletedVols, err := q.DeleteVolume(ctx, "vol-1")
 	if err != nil || deletedVols != 1 {
 		t.Fatalf("DeleteVolume vol-1 = (%d, %v), want (1, nil)", deletedVols, err)

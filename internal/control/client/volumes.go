@@ -156,48 +156,6 @@ func (c *Client) ResolveRef(ctx context.Context, volID, ref string) (api.CommitI
 	return out, err
 }
 
-func (c *Client) CreateTag(ctx context.Context, volID string, req api.CreateTagRequest) (api.TagInfo, error) {
-	if err := requireID("volume id", volID); err != nil {
-		return api.TagInfo{}, err
-	}
-	var out api.TagInfo
-	err := c.doJSON(ctx, http.MethodPost, "/v1/volumes/"+url.PathEscape(volID)+"/tags", nil, req, &out)
-	return out, err
-}
-
-func (c *Client) ListTags(ctx context.Context, volID string) ([]api.TagInfo, error) {
-	if err := requireID("volume id", volID); err != nil {
-		return nil, err
-	}
-	var out []api.TagInfo
-	err := c.doJSON(ctx, http.MethodGet, "/v1/volumes/"+url.PathEscape(volID)+"/tags", nil, nil, &out)
-	return out, err
-}
-
-func (c *Client) GetTag(ctx context.Context, volID, name string) (api.TagInfo, error) {
-	if err := requireID("volume id", volID); err != nil {
-		return api.TagInfo{}, err
-	}
-	q := url.Values{}
-	if name != "" {
-		q.Set("name", name)
-	}
-	var out api.TagInfo
-	err := c.doJSON(ctx, http.MethodGet, "/v1/volumes/"+url.PathEscape(volID)+"/tag", q, nil, &out)
-	return out, err
-}
-
-func (c *Client) DeleteTag(ctx context.Context, volID, name string) error {
-	if err := requireID("volume id", volID); err != nil {
-		return err
-	}
-	q := url.Values{}
-	if name != "" {
-		q.Set("name", name)
-	}
-	return c.doJSON(ctx, http.MethodDelete, "/v1/volumes/"+url.PathEscape(volID)+"/tag", q, nil, nil)
-}
-
 func (c *Client) DiffVolume(ctx context.Context, volID, baseRef, targetRef, subpath string) ([]api.DiffEntryInfo, error) {
 	if err := requireID("volume id", volID); err != nil {
 		return nil, err

@@ -38,7 +38,7 @@ Understand these four primitives and you understand the whole system:
 | Primitive | What it is | What you do with it |
 | --- | --- | --- |
 | **Image** | A standard OCI container image, stored with layer deduplication as the read-only starting point for a sandbox root filesystem. | `bowl image pull / ls / tag / prune` |
-| **Volume** | A durable disk that outlives any sandbox, with branches, commits, tags, diffs, three-way merges, and quotas—readable and writable directly from the host. | `bowl volume create / branch / diff / merge / fs` |
+| **Volume** | A durable disk that outlives any sandbox, with branches, commits, diffs, three-way merges, and quotas—readable and writable directly from the host. | `bowl volume create / branch / diff / merge / fs` |
 | **Sandbox** | An isolated runtime booted from a volume. Destroy and recreate it freely without losing files, snapshot changes live, or fork a child sandbox onto a new branch. | `bowl sandbox create / exec / commit / fork / rm` |
 | **Egress & Ingress** | Default-deny outbound policies with proxy-side secret injection (real credentials never enter the sandbox), plus subdomain routing to exposed ports inside the sandbox. | `bowl egress policy / secret / audit`, `bowl sandbox ingress-token` |
 

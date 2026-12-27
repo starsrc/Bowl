@@ -461,16 +461,6 @@ func commitToAPI(c volume.Commit) api.CommitInfo {
 	}
 }
 
-func tagToAPI(t volume.Tag) api.TagInfo {
-	return api.TagInfo{
-		VolumeID:  string(t.VolumeID),
-		Name:      t.Name,
-		CommitID:  string(t.CommitID),
-		Message:   t.Message,
-		CreatedAt: t.CreatedAt,
-	}
-}
-
 func mountToAPI(m volume.Mount) api.MountInfo {
 	return api.MountInfo{
 		ID:          string(m.ID),

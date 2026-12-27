@@ -7,7 +7,9 @@ CREATE TABLE IF NOT EXISTS volume.volumes (
     max_bytes       BIGINT NOT NULL DEFAULT 0 CHECK (max_bytes >= 0),
     max_files       BIGINT NOT NULL DEFAULT 0 CHECK (max_files >= 0),
     created_at_ns   BIGINT NOT NULL,
-    updated_at_ns   BIGINT NOT NULL
+    updated_at_ns   BIGINT NOT NULL,
+    kind            TEXT NOT NULL DEFAULT 'data' CHECK (kind IN ('data', 'rootfs')),
+    image_ref       TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS volume.commits (
@@ -34,12 +36,44 @@ CREATE TABLE IF NOT EXISTS volume.branches (
 );
 CREATE INDEX IF NOT EXISTS idx_branches_commit_id ON volume.branches (commit_id);
 
-CREATE TABLE IF NOT EXISTS volume.tags (
-    volume_id       TEXT NOT NULL REFERENCES volume.volumes(id) ON DELETE CASCADE,
-    name            TEXT NOT NULL,
-    commit_id       TEXT NOT NULL REFERENCES volume.commits(id),
-    message         TEXT NOT NULL DEFAULT '',
+CREATE TABLE IF NOT EXISTS volume.mounts (
+    id              TEXT PRIMARY KEY,
+    volume_id       TEXT NOT NULL REFERENCES volume.volumes(id) ON DELETE RESTRICT,
+    branch          TEXT NOT NULL,
+    mode            TEXT NOT NULL CHECK (mode IN ('ro', 'rw')),
+    holder_id       TEXT NOT NULL,
     created_at_ns   BIGINT NOT NULL,
-    PRIMARY KEY (volume_id, name)
+    heartbeat_at_ns BIGINT NOT NULL,
+    expires_at_ns   BIGINT NOT NULL,
+    FOREIGN KEY (volume_id, branch) REFERENCES volume.branches(volume_id, name) ON DELETE RESTRICT
 );
-CREATE INDEX IF NOT EXISTS idx_tags_commit_id ON volume.tags (commit_id);
+CREATE UNIQUE INDEX IF NOT EXISTS volume_mounts_unique_rw_branch
+    ON volume.mounts (volume_id, branch)
+    WHERE mode = 'rw';
+CREATE INDEX IF NOT EXISTS volume_mounts_expires_at_idx
+    ON volume.mounts (expires_at_ns);
+
+CREATE TABLE IF NOT EXISTS volume.layer_cache_entries (
+    layer_id                    TEXT PRIMARY KEY,
+    parent_layer_id             TEXT NOT NULL DEFAULT '',
+    format_version              INT NOT NULL DEFAULT 1,
+    ext4_disk_size_bytes        BIGINT NOT NULL CHECK (ext4_disk_size_bytes > 0),
+    raw_meta_extents            JSONB NOT NULL,
+    raw_meta_bytes              BIGINT NOT NULL CHECK (raw_meta_bytes >= 0),
+    raw_meta_compressed_bytes   BIGINT NOT NULL CHECK (raw_meta_compressed_bytes >= 0),
+    ext4_meta_extents           JSONB NOT NULL,
+    ext4_meta_bytes             BIGINT NOT NULL CHECK (ext4_meta_bytes >= 0),
+    ext4_meta_compressed_bytes  BIGINT NOT NULL CHECK (ext4_meta_compressed_bytes >= 0),
+    inode_count                 BIGINT NOT NULL DEFAULT 0 CHECK (inode_count >= 0),
+    created_at_ns               BIGINT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS volume.layer_cache_object_refs (
+    object_key  TEXT PRIMARY KEY,
+    ref_count   BIGINT NOT NULL CHECK (ref_count > 0)
+);
+
+CREATE TABLE IF NOT EXISTS volume.layer_cache_pending_object_deletes (
+    object_key      TEXT PRIMARY KEY,
+    created_at_ns   BIGINT NOT NULL
+);

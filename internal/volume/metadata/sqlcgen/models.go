@@ -56,14 +56,6 @@ type VolumeMount struct {
 	ExpiresAtNs   int64
 }
 
-type VolumeTag struct {
-	VolumeID    string
-	Name        string
-	CommitID    string
-	Message     string
-	CreatedAtNs int64
-}
-
 type VolumeVolume struct {
 	ID            string
 	Name          string

@@ -235,66 +235,6 @@ func (h *httpServer) handleResolveRef(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, commitToAPI(c))
 }
 
-func (h *httpServer) handleCreateTag(w http.ResponseWriter, r *http.Request) {
-	if err := h.requireVolumes(); err != nil {
-		writeError(w, err)
-		return
-	}
-	var req api.CreateTagRequest
-	if err := decodeJSON(w, r, &req, false); err != nil {
-		writeError(w, err)
-		return
-	}
-	t, err := h.svc.volumes.CreateTag(r.Context(), volume.VolumeID(r.PathValue("id")), req.Name, req.TargetRef, req.Message)
-	if err != nil {
-		writeError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusCreated, tagToAPI(t))
-}
-
-func (h *httpServer) handleListTags(w http.ResponseWriter, r *http.Request) {
-	if err := h.requireVolumes(); err != nil {
-		writeError(w, err)
-		return
-	}
-	tags, err := h.svc.volumes.ListTags(r.Context(), volume.VolumeID(r.PathValue("id")))
-	if err != nil {
-		writeError(w, err)
-		return
-	}
-	out := make([]api.TagInfo, len(tags))
-	for i, t := range tags {
-		out[i] = tagToAPI(t)
-	}
-	writeJSON(w, http.StatusOK, out)
-}
-
-func (h *httpServer) handleGetTag(w http.ResponseWriter, r *http.Request) {
-	if err := h.requireVolumes(); err != nil {
-		writeError(w, err)
-		return
-	}
-	t, err := h.svc.volumes.GetTag(r.Context(), volume.VolumeID(r.PathValue("id")), r.URL.Query().Get("name"))
-	if err != nil {
-		writeError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, tagToAPI(t))
-}
-
-func (h *httpServer) handleDeleteTag(w http.ResponseWriter, r *http.Request) {
-	if err := h.requireVolumes(); err != nil {
-		writeError(w, err)
-		return
-	}
-	if err := h.svc.volumes.DeleteTag(r.Context(), volume.VolumeID(r.PathValue("id")), r.URL.Query().Get("name")); err != nil {
-		writeError(w, err)
-		return
-	}
-	w.WriteHeader(http.StatusNoContent)
-}
-
 func (h *httpServer) handleDiffVolume(w http.ResponseWriter, r *http.Request) {
 	if err := h.requireVolumes(); err != nil {
 		writeError(w, err)

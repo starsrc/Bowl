@@ -201,7 +201,6 @@ type mockVolumeStore struct {
 	volumes   map[volume.VolumeID]volume.Volume
 	branches  map[volume.VolumeID]map[string]volume.Branch
 	commits   map[volume.VolumeID]map[volume.CommitID]volume.Commit
-	tags      map[volume.VolumeID]map[string]volume.Tag
 	mounts    map[volume.VolumeID][]volume.Mount
 	files     map[string][]byte
 	fileModes map[string]uint32
@@ -224,7 +223,6 @@ func newMockVolumeStore() *mockVolumeStore {
 		volumes:   make(map[volume.VolumeID]volume.Volume),
 		branches:  make(map[volume.VolumeID]map[string]volume.Branch),
 		commits:   make(map[volume.VolumeID]map[volume.CommitID]volume.Commit),
-		tags:      make(map[volume.VolumeID]map[string]volume.Tag),
 		mounts:    make(map[volume.VolumeID][]volume.Mount),
 		files:     make(map[string][]byte),
 		fileModes: make(map[string]uint32),
@@ -303,7 +301,6 @@ func (m *mockVolumeStore) CreateVolume(_ context.Context, opts volume.CreateVolu
 			UpdatedAt: now,
 		},
 	}
-	m.tags[id] = make(map[string]volume.Tag)
 	return vol, commit, nil
 }
 
@@ -352,7 +349,6 @@ func (m *mockVolumeStore) DeleteVolume(_ context.Context, id volume.VolumeID) er
 	delete(m.volumes, id)
 	delete(m.branches, id)
 	delete(m.commits, id)
-	delete(m.tags, id)
 	delete(m.mounts, id)
 	return nil
 }
@@ -473,72 +469,10 @@ func (m *mockVolumeStore) ResolveRef(_ context.Context, volID volume.VolumeID, r
 	if br, ok := m.branches[volID][ref]; ok {
 		return m.commits[volID][br.CommitID], nil
 	}
-	if tg, ok := m.tags[volID][ref]; ok {
-		return m.commits[volID][tg.CommitID], nil
-	}
 	if c, ok := m.commits[volID][volume.CommitID(ref)]; ok {
 		return c, nil
 	}
 	return volume.Commit{}, volume.ErrNotFound
-}
-
-func (m *mockVolumeStore) CreateTag(_ context.Context, volID volume.VolumeID, name, targetRef, message string) (volume.Tag, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	tags, ok := m.tags[volID]
-	if !ok {
-		return volume.Tag{}, volume.ErrNotFound
-	}
-	if _, exists := tags[name]; exists {
-		return volume.Tag{}, volume.ErrAlreadyExists
-	}
-	cid := volume.CommitID(targetRef)
-	if br, ok := m.branches[volID][targetRef]; ok {
-		cid = br.CommitID
-	}
-	t := volume.Tag{
-		VolumeID:  volID,
-		Name:      name,
-		CommitID:  cid,
-		Message:   message,
-		CreatedAt: time.Now().UTC(),
-	}
-	tags[name] = t
-	return t, nil
-}
-
-func (m *mockVolumeStore) GetTag(_ context.Context, volID volume.VolumeID, name string) (volume.Tag, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	t, ok := m.tags[volID][name]
-	if !ok {
-		return volume.Tag{}, volume.ErrNotFound
-	}
-	return t, nil
-}
-
-func (m *mockVolumeStore) ListTags(_ context.Context, volID volume.VolumeID) ([]volume.Tag, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	tags, ok := m.tags[volID]
-	if !ok {
-		return nil, volume.ErrNotFound
-	}
-	out := make([]volume.Tag, 0, len(tags))
-	for _, t := range tags {
-		out = append(out, t)
-	}
-	return out, nil
-}
-
-func (m *mockVolumeStore) DeleteTag(_ context.Context, volID volume.VolumeID, name string) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if _, ok := m.tags[volID][name]; !ok {
-		return volume.ErrNotFound
-	}
-	delete(m.tags[volID], name)
-	return nil
 }
 
 func (m *mockVolumeStore) Diff(_ context.Context, volID volume.VolumeID, _, _, _ string) ([]layer.DiffEntry, error) {
@@ -1251,22 +1185,13 @@ func TestVolumesRoundTripBinaryAndGuards(t *testing.T) {
 		t.Fatalf("ResetBranch: %v", err)
 	}
 
-	tag, err := h.tcpClient.CreateTag(ctx, volID, api.CreateTagRequest{Name: "releases/v1", TargetRef: "main", Message: "v1"})
-	if err != nil || tag.Name != "releases/v1" {
-		t.Fatalf("CreateTag: %+v err=%v", tag, err)
+	resolved, err := h.tcpClient.ResolveRef(ctx, volID, "feat/auth")
+	if err != nil || resolved.ID != cFirst.ID {
+		t.Fatalf("ResolveRef(feat/auth): %+v err=%v", resolved, err)
 	}
-	tags, err := h.tcpClient.ListTags(ctx, volID)
-	if err != nil || len(tags) != 1 {
-		t.Fatalf("ListTags: len=%d err=%v", len(tags), err)
-	}
-	gotTag, err := h.tcpClient.GetTag(ctx, volID, "releases/v1")
-	if err != nil || gotTag.Name != "releases/v1" {
-		t.Fatalf("GetTag: %+v err=%v", gotTag, err)
-	}
-
-	resolved, err := h.tcpClient.ResolveRef(ctx, volID, "releases/v1")
-	if err != nil || resolved.ID != cSecond.ID {
-		t.Fatalf("ResolveRef: %+v err=%v", resolved, err)
+	resolvedMain, err := h.tcpClient.ResolveRef(ctx, volID, "main")
+	if err != nil || resolvedMain.ID != cSecond.ID {
+		t.Fatalf("ResolveRef(main): %+v err=%v", resolvedMain, err)
 	}
 	commits, err := h.tcpClient.LogCommits(ctx, volID, "main", 2, 0)
 	if err != nil || len(commits) != 2 {
@@ -1372,9 +1297,6 @@ func TestVolumesRoundTripBinaryAndGuards(t *testing.T) {
 	delCommit, err := h.tcpClient.DeletePath(ctx, volID, "main", "/dir/bin.dat", client.PathDeleteOptions{Message: "del bin", Author: "alice"})
 	if err != nil || delCommit.Message != "del bin" {
 		t.Fatalf("DeletePath after mount cleared: %+v err=%v", delCommit, err)
-	}
-	if err := h.tcpClient.DeleteTag(ctx, volID, "releases/v1"); err != nil {
-		t.Fatalf("DeleteTag: %v", err)
 	}
 	if err := h.tcpClient.DeleteBranch(ctx, volID, "feat/auth"); err != nil {
 		t.Fatalf("DeleteBranch: %v", err)

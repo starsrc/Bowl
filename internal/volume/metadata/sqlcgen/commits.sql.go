@@ -14,10 +14,6 @@ WITH RECURSIVE roots AS (
     SELECT commit_id
     FROM volume.branches
     WHERE volume_id = $1
-    UNION
-    SELECT commit_id
-    FROM volume.tags
-    WHERE volume_id = $1
 ),
 walk AS (
     SELECT c.id, c.parent_ids

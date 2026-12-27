@@ -36,10 +36,6 @@ WITH RECURSIVE roots AS (
     SELECT commit_id
     FROM volume.branches
     WHERE volume_id = sqlc.arg(volume_id)
-    UNION
-    SELECT commit_id
-    FROM volume.tags
-    WHERE volume_id = sqlc.arg(volume_id)
 ),
 walk AS (
     SELECT c.id, c.parent_ids

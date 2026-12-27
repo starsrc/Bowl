@@ -27,24 +27,6 @@ func (q *Queries) DeleteBranch(ctx context.Context, arg DeleteBranchParams) (int
 	return result.RowsAffected(), nil
 }
 
-const deleteTag = `-- name: DeleteTag :execrows
-DELETE FROM volume.tags
-WHERE volume_id = $1 AND name = $2
-`
-
-type DeleteTagParams struct {
-	VolumeID string
-	Name     string
-}
-
-func (q *Queries) DeleteTag(ctx context.Context, arg DeleteTagParams) (int64, error) {
-	result, err := q.db.Exec(ctx, deleteTag, arg.VolumeID, arg.Name)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
 const getBranch = `-- name: GetBranch :one
 SELECT volume_id, name, commit_id, created_at_ns, updated_at_ns
 FROM volume.branches
@@ -94,30 +76,6 @@ func (q *Queries) GetBranchForUpdate(ctx context.Context, arg GetBranchForUpdate
 	return i, err
 }
 
-const getTag = `-- name: GetTag :one
-SELECT volume_id, name, commit_id, message, created_at_ns
-FROM volume.tags
-WHERE volume_id = $1 AND name = $2
-`
-
-type GetTagParams struct {
-	VolumeID string
-	Name     string
-}
-
-func (q *Queries) GetTag(ctx context.Context, arg GetTagParams) (VolumeTag, error) {
-	row := q.db.QueryRow(ctx, getTag, arg.VolumeID, arg.Name)
-	var i VolumeTag
-	err := row.Scan(
-		&i.VolumeID,
-		&i.Name,
-		&i.CommitID,
-		&i.Message,
-		&i.CreatedAtNs,
-	)
-	return i, err
-}
-
 const insertBranch = `-- name: InsertBranch :one
 INSERT INTO volume.branches (
     volume_id, name, commit_id, created_at_ns, updated_at_ns
@@ -154,42 +112,6 @@ func (q *Queries) InsertBranch(ctx context.Context, arg InsertBranchParams) (Vol
 	return i, err
 }
 
-const insertTag = `-- name: InsertTag :one
-INSERT INTO volume.tags (
-    volume_id, name, commit_id, message, created_at_ns
-) VALUES (
-    $1, $2, $3, $4, $5
-)
-RETURNING volume_id, name, commit_id, message, created_at_ns
-`
-
-type InsertTagParams struct {
-	VolumeID    string
-	Name        string
-	CommitID    string
-	Message     string
-	CreatedAtNs int64
-}
-
-func (q *Queries) InsertTag(ctx context.Context, arg InsertTagParams) (VolumeTag, error) {
-	row := q.db.QueryRow(ctx, insertTag,
-		arg.VolumeID,
-		arg.Name,
-		arg.CommitID,
-		arg.Message,
-		arg.CreatedAtNs,
-	)
-	var i VolumeTag
-	err := row.Scan(
-		&i.VolumeID,
-		&i.Name,
-		&i.CommitID,
-		&i.Message,
-		&i.CreatedAtNs,
-	)
-	return i, err
-}
-
 const listBranches = `-- name: ListBranches :many
 SELECT volume_id, name, commit_id, created_at_ns, updated_at_ns
 FROM volume.branches
@@ -212,39 +134,6 @@ func (q *Queries) ListBranches(ctx context.Context, volumeID string) ([]VolumeBr
 			&i.CommitID,
 			&i.CreatedAtNs,
 			&i.UpdatedAtNs,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listTags = `-- name: ListTags :many
-SELECT volume_id, name, commit_id, message, created_at_ns
-FROM volume.tags
-WHERE volume_id = $1
-ORDER BY name ASC
-`
-
-func (q *Queries) ListTags(ctx context.Context, volumeID string) ([]VolumeTag, error) {
-	rows, err := q.db.Query(ctx, listTags, volumeID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []VolumeTag{}
-	for rows.Next() {
-		var i VolumeTag
-		if err := rows.Scan(
-			&i.VolumeID,
-			&i.Name,
-			&i.CommitID,
-			&i.Message,
-			&i.CreatedAtNs,
 		); err != nil {
 			return nil, err
 		}

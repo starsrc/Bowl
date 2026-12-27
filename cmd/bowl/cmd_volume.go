@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"fmt"
 	"io"
 	"os"
@@ -29,7 +28,6 @@ func (a *app) newVolumeCmd() *cobra.Command {
 		a.newVolumeBranchCmd(),
 		a.newVolumeLogCmd(),
 		a.newVolumeResolveCmd(),
-		a.newVolumeTagCmd(),
 		a.newVolumeDiffCmd(),
 		a.newVolumeMergeCmd(),
 		a.newVolumeFSCmd(),
@@ -153,28 +151,6 @@ func (a *app) newVolumeRmCmd() *cobra.Command {
 	return a.newSingleIDRmCmd("rm <vol-id>", "Remove a volume", (*client.Client).DeleteVolume)
 }
 
-func (a *app) newVolumeRefRmCmd(short, key string, del func(*client.Client, context.Context, string, string) error) *cobra.Command {
-	return &cobra.Command{
-		Use:     "rm <vol-id> <name>",
-		Aliases: []string{"remove", "delete"},
-		Short:   short,
-		Args:    cobra.ExactArgs(2),
-		RunE: a.run(func(cmd *cobra.Command, args []string, c *client.Client) error {
-			if err := del(c, cmd.Context(), args[0], args[1]); err != nil {
-				return err
-			}
-			if a.jsonOut {
-				return writeJSON(a.deps.Stdout, map[string]any{
-					"deleted":   true,
-					"volume_id": args[0],
-					key:         args[1],
-				})
-			}
-			return writeQuiet(a.deps.Stdout, args[1])
-		}),
-	}
-}
-
 func (a *app) newVolumeBranchCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:     "branch",
@@ -215,7 +191,7 @@ func (a *app) newVolumeBranchCreateCmd() *cobra.Command {
 			return a.printBranch(br)
 		}),
 	}
-	cmd.Flags().StringVar(&fromRef, "from", "", "Source branch, tag, or commit ref")
+	cmd.Flags().StringVar(&fromRef, "from", "", "Source branch or commit ref")
 	return cmd
 }
 
@@ -285,7 +261,25 @@ func (a *app) newVolumeBranchResetCmd() *cobra.Command {
 }
 
 func (a *app) newVolumeBranchRmCmd() *cobra.Command {
-	return a.newVolumeRefRmCmd("Delete a branch", "branch", (*client.Client).DeleteBranch)
+	return &cobra.Command{
+		Use:     "rm <vol-id> <name>",
+		Aliases: []string{"remove", "delete"},
+		Short:   "Delete a branch",
+		Args:    cobra.ExactArgs(2),
+		RunE: a.run(func(cmd *cobra.Command, args []string, c *client.Client) error {
+			if err := c.DeleteBranch(cmd.Context(), args[0], args[1]); err != nil {
+				return err
+			}
+			if a.jsonOut {
+				return writeJSON(a.deps.Stdout, map[string]any{
+					"deleted":   true,
+					"volume_id": args[0],
+					"branch":    args[1],
+				})
+			}
+			return writeQuiet(a.deps.Stdout, args[1])
+		}),
+	}
 }
 
 func (a *app) newVolumeLogCmd() *cobra.Command {
@@ -317,7 +311,7 @@ func (a *app) newVolumeLogCmd() *cobra.Command {
 			)
 		}),
 	}
-	cmd.Flags().StringVar(&ref, "ref", "", "Starting branch, tag, or commit ref")
+	cmd.Flags().StringVar(&ref, "ref", "", "Starting branch or commit ref")
 	cmd.Flags().IntVar(&limit, "limit", 0, "Maximum number of commits")
 	cmd.Flags().IntVar(&offset, "offset", 0, "Result offset")
 	return cmd
@@ -342,94 +336,8 @@ func (a *app) newVolumeResolveCmd() *cobra.Command {
 			return a.printCommit(ci)
 		}),
 	}
-	cmd.Flags().StringVar(&ref, "ref", "", "Branch, tag, or commit ref")
+	cmd.Flags().StringVar(&ref, "ref", "", "Branch or commit ref")
 	return cmd
-}
-
-func (a *app) newVolumeTagCmd() *cobra.Command {
-	cmd := &cobra.Command{
-		Use:   "tag",
-		Short: "Manage volume tags",
-	}
-
-	cmd.AddCommand(
-		a.newVolumeTagCreateCmd(),
-		a.newVolumeTagLsCmd(),
-		a.newVolumeTagInspectCmd(),
-		a.newVolumeTagRmCmd(),
-	)
-
-	return cmd
-}
-
-func (a *app) newVolumeTagCreateCmd() *cobra.Command {
-	var message string
-
-	cmd := &cobra.Command{
-		Use:   "create <vol-id> <name> <target-ref>",
-		Short: "Create a tag",
-		Args:  cobra.ExactArgs(3),
-		RunE: a.run(func(cmd *cobra.Command, args []string, c *client.Client) error {
-			t, err := c.CreateTag(cmd.Context(), args[0], api.CreateTagRequest{
-				Name:      args[1],
-				TargetRef: args[2],
-				Message:   message,
-			})
-			if err != nil {
-				return err
-			}
-			return a.printTag(t)
-		}),
-	}
-	cmd.Flags().StringVarP(&message, "message", "m", "", "Tag message")
-	return cmd
-}
-
-func (a *app) newVolumeTagLsCmd() *cobra.Command {
-	return &cobra.Command{
-		Use:     "ls <vol-id>",
-		Aliases: []string{"list"},
-		Short:   "List volume tags",
-		Args:    cobra.ExactArgs(1),
-		RunE: a.run(func(cmd *cobra.Command, args []string, c *client.Client) error {
-			tags, err := c.ListTags(cmd.Context(), args[0])
-			if err != nil {
-				return err
-			}
-			return writeListOutput(
-				a.deps.Stdout, a.jsonOut, a.quiet, tags,
-				func(t api.TagInfo) string { return t.Name },
-				[]string{"NAME", "COMMIT_ID", "MESSAGE", "CREATED_AT"},
-				func(t api.TagInfo) []string {
-					return []string{
-						t.Name,
-						dash(t.CommitID),
-						dash(t.Message),
-						formatTime(t.CreatedAt),
-					}
-				},
-			)
-		}),
-	}
-}
-
-func (a *app) newVolumeTagInspectCmd() *cobra.Command {
-	return &cobra.Command{
-		Use:   "inspect <vol-id> <name>",
-		Short: "Inspect a tag",
-		Args:  cobra.ExactArgs(2),
-		RunE: a.run(func(cmd *cobra.Command, args []string, c *client.Client) error {
-			t, err := c.GetTag(cmd.Context(), args[0], args[1])
-			if err != nil {
-				return err
-			}
-			return a.printTag(t)
-		}),
-	}
-}
-
-func (a *app) newVolumeTagRmCmd() *cobra.Command {
-	return a.newVolumeRefRmCmd("Delete a tag", "tag", (*client.Client).DeleteTag)
 }
 
 func (a *app) newVolumeDiffCmd() *cobra.Command {
@@ -489,7 +397,7 @@ func (a *app) newVolumeMergeCmd() *cobra.Command {
 		}),
 	}
 	cmd.Flags().StringVar(&req.TargetBranch, "target", "", "Target branch")
-	cmd.Flags().StringVar(&req.SourceRef, "source", "", "Source branch, tag, or commit ref")
+	cmd.Flags().StringVar(&req.SourceRef, "source", "", "Source branch or commit ref")
 	cmd.Flags().StringVar(&req.Subpath, "subpath", "", "Optional subpath to merge")
 	cmd.Flags().StringVar(&req.Strategy, "strategy", "", "Conflict strategy (fail|ours|theirs)")
 	cmd.Flags().BoolVar(&req.NoFastForward, "no-ff", false, "Disable fast-forward merge")
@@ -546,7 +454,7 @@ func (a *app) newVolumeFSLsCmd() *cobra.Command {
 			)
 		}),
 	}
-	cmd.Flags().StringVar(&ref, "ref", "", "Branch, tag, or commit ref")
+	cmd.Flags().StringVar(&ref, "ref", "", "Branch or commit ref")
 	return cmd
 }
 
@@ -580,7 +488,7 @@ func (a *app) newVolumeFSStatCmd() *cobra.Command {
 			})
 		}),
 	}
-	cmd.Flags().StringVar(&ref, "ref", "", "Branch, tag, or commit ref")
+	cmd.Flags().StringVar(&ref, "ref", "", "Branch or commit ref")
 	return cmd
 }
 
@@ -601,7 +509,7 @@ func (a *app) newVolumeFSCatCmd() *cobra.Command {
 			return err
 		}),
 	}
-	cmd.Flags().StringVar(&ref, "ref", "", "Branch, tag, or commit ref")
+	cmd.Flags().StringVar(&ref, "ref", "", "Branch or commit ref")
 	return cmd
 }
 
@@ -757,21 +665,5 @@ func (a *app) printCommit(ci api.CommitInfo) error {
 		{"BYTES", strconv.FormatInt(ci.Usage.Bytes, 10)},
 		{"FILES", strconv.FormatInt(ci.Usage.Files, 10)},
 		{"CREATED_AT", formatTime(ci.CreatedAt)},
-	})
-}
-
-func (a *app) printTag(t api.TagInfo) error {
-	if a.jsonOut {
-		return writeJSON(a.deps.Stdout, t)
-	}
-	if a.quiet {
-		return writeQuiet(a.deps.Stdout, t.Name)
-	}
-	return writeKV(a.deps.Stdout, [][2]string{
-		{"VOLUME_ID", t.VolumeID},
-		{"NAME", t.Name},
-		{"COMMIT_ID", dash(t.CommitID)},
-		{"MESSAGE", dash(t.Message)},
-		{"CREATED_AT", formatTime(t.CreatedAt)},
 	})
 }

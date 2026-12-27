@@ -159,20 +159,6 @@ type CommitInfo struct {
 	CreatedAt     time.Time `json:"created_at"`
 }
 
-type CreateTagRequest struct {
-	Name      string `json:"name"`
-	TargetRef string `json:"target_ref"`
-	Message   string `json:"message,omitempty"`
-}
-
-type TagInfo struct {
-	VolumeID  string    `json:"volume_id"`
-	Name      string    `json:"name"`
-	CommitID  string    `json:"commit_id"`
-	Message   string    `json:"message,omitempty"`
-	CreatedAt time.Time `json:"created_at"`
-}
-
 type DiffEntryInfo struct {
 	Path    string `json:"path"`
 	Kind    string `json:"kind"`

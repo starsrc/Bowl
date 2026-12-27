@@ -5,7 +5,7 @@ info:
   description: >-
     HTTP/JSON control plane API served by `bowld` (defaulting to local Unix
     domain socket `/tmp/bowl/bowld.sock`, or optional TCP `listen_addr`).
-    Covers OCI images, versioned volumes (branches, commits, tags, diff, merge,
+    Covers OCI images, versioned volumes (branches, commits, diff, merge,
     direct filesystem access, and sandbox mount leases), isolated sandboxes,
     and egress policies/secrets/audit.
   license:
@@ -20,7 +20,7 @@ tags:
   - name: Images
     description: OCI container image pull, inspection, tagging, and pruning
   - name: Volumes
-    description: Durable versioned disks, branches, commits, tags, diff, merge, and direct filesystem access
+    description: Durable versioned disks, branches, commits, diff, merge, and direct filesystem access
   - name: Mounts
     description: Active sandbox mount lease inspection
   - name: Sandboxes
@@ -400,7 +400,7 @@ paths:
       - name: ref
         in: query
         required: false
-        description: Branch, tag, or commit ID (defaults to volume default branch)
+        description: Branch or commit ID (defaults to volume default branch)
         schema:
           type: string
       - $ref: "#/components/parameters/LimitQuery"
@@ -427,7 +427,7 @@ paths:
       - name: ref
         in: query
         required: false
-        description: Branch name, tag name, or commit ID
+        description: Branch name or commit ID
         schema:
           type: string
     get:
@@ -444,89 +444,19 @@ paths:
         default:
           $ref: "#/components/responses/Error"
 
-  /v1/volumes/{id}/tags:
-    parameters:
-      - $ref: "#/components/parameters/VolumeID"
-    post:
-      tags: [Volumes]
-      operationId: createTag
-      summary: Create a tag pointing to a commit or ref
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/CreateTagRequest"
-      responses:
-        "201":
-          description: Created tag
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/TagInfo"
-        default:
-          $ref: "#/components/responses/Error"
-    get:
-      tags: [Volumes]
-      operationId: listTags
-      summary: List tags on a volume
-      responses:
-        "200":
-          description: List of tags
-          content:
-            application/json:
-              schema:
-                type: array
-                items:
-                  $ref: "#/components/schemas/TagInfo"
-        default:
-          $ref: "#/components/responses/Error"
-
-  /v1/volumes/{id}/tag:
-    parameters:
-      - $ref: "#/components/parameters/VolumeID"
-      - name: name
-        in: query
-        required: true
-        description: Tag name
-        schema:
-          type: string
-    get:
-      tags: [Volumes]
-      operationId: getTag
-      summary: Get tag metadata
-      responses:
-        "200":
-          description: Tag metadata
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/TagInfo"
-        default:
-          $ref: "#/components/responses/Error"
-    delete:
-      tags: [Volumes]
-      operationId: deleteTag
-      summary: Delete a tag
-      responses:
-        "204":
-          description: Tag deleted
-        default:
-          $ref: "#/components/responses/Error"
-
   /v1/volumes/{id}/diff:
     parameters:
       - $ref: "#/components/parameters/VolumeID"
       - name: base
         in: query
         required: true
-        description: Base ref (branch, tag, or commit ID)
+        description: Base ref (branch or commit ID)
         schema:
           type: string
       - name: target
         in: query
         required: true
-        description: Target ref (branch, tag, or commit ID)
+        description: Target ref (branch or commit ID)
         schema:
           type: string
       - name: subpath
@@ -1602,33 +1532,6 @@ components:
           type: string
         usage:
           $ref: "#/components/schemas/UsageInfo"
-        created_at:
-          type: string
-          format: date-time
-
-    CreateTagRequest:
-      type: object
-      required: [name, target_ref]
-      properties:
-        name:
-          type: string
-        target_ref:
-          type: string
-        message:
-          type: string
-
-    TagInfo:
-      type: object
-      required: [volume_id, name, commit_id, created_at]
-      properties:
-        volume_id:
-          type: string
-        name:
-          type: string
-        commit_id:
-          type: string
-        message:
-          type: string
         created_at:
           type: string
           format: date-time

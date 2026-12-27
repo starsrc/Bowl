@@ -324,9 +324,6 @@ func TestVolumeCRUDQuotaAndDeleteReclaim(t *testing.T) {
 		t.Fatalf("CreateBranch(dev) error = %v", err)
 	}
 	c2 := env.mustWriteAndCommit(t, vol1.ID, "dev", "/dev.txt", []byte("dev"), WritePathOptions{}, CommitOptions{Message: "c2"})
-	if _, err := env.store.CreateTag(ctx, vol1.ID, "v1", string(c1.ID), "release 1"); err != nil {
-		t.Fatalf("CreateTag(v1) error = %v", err)
-	}
 
 	if err := env.store.DeleteVolume(ctx, vol1.ID); err != nil {
 		t.Fatalf("DeleteVolume(vol1) error = %v", err)
@@ -348,7 +345,7 @@ func TestVolumeCRUDQuotaAndDeleteReclaim(t *testing.T) {
 	env.assertCacheExists(t, root2.LayerID)
 }
 
-func TestBranchesTagsResolveRefAndSyncReclaim(t *testing.T) {
+func TestBranchesResolveRefAndSyncReclaim(t *testing.T) {
 	env := newTestEnv(t)
 	ctx := context.Background()
 
@@ -393,14 +390,6 @@ func TestBranchesTagsResolveRefAndSyncReclaim(t *testing.T) {
 	env.assertLayerExists(t, f2.LayerID)
 	env.assertCacheExists(t, f2.LayerID)
 
-	tagF1, err := env.store.CreateTag(ctx, vol.ID, "keep-f1", string(f1.ID), "pin f1")
-	if err != nil || tagF1.CommitID != f1.ID || tagF1.Message != "pin f1" {
-		t.Fatalf("CreateTag(keep-f1) = (%+v, %v)", tagF1, err)
-	}
-	if _, err := env.store.CreateTag(ctx, vol.ID, "keep-f1", string(c1.ID), "dup"); !errors.Is(err, ErrAlreadyExists) {
-		t.Fatalf("CreateTag(duplicate) = %v, want ErrAlreadyExists", err)
-	}
-
 	resetB, err = env.store.ResetBranch(ctx, vol.ID, "feature", "main", ResetBranchOptions{Prune: true})
 	if err != nil || resetB.CommitID != c1.ID {
 		t.Fatalf("ResetBranch(Prune:true) = (%+v, %v)", resetB, err)
@@ -408,28 +397,15 @@ func TestBranchesTagsResolveRefAndSyncReclaim(t *testing.T) {
 	if _, err := env.store.GetCommit(ctx, vol.ID, f2.ID); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("GetCommit(f2) after prune = %v, want ErrNotFound", err)
 	}
+	if _, err := env.store.GetCommit(ctx, vol.ID, f1.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("GetCommit(f1) after prune = %v, want ErrNotFound", err)
+	}
 	env.assertLayerMissing(t, f2.LayerID)
 	env.assertCacheMissing(t, f2.LayerID)
-	env.assertLayerExists(t, f1.LayerID)
-	env.assertCacheExists(t, f1.LayerID)
-	env.assertLayerExists(t, c1.LayerID)
-	env.assertLayerExists(t, c0.LayerID)
-
-	if gotTag, err := env.store.GetTag(ctx, vol.ID, "keep-f1"); err != nil || gotTag.CommitID != f1.ID {
-		t.Fatalf("GetTag(keep-f1) = (%+v, %v)", gotTag, err)
-	}
-	if tags, err := env.store.ListTags(ctx, vol.ID); err != nil || len(tags) != 1 {
-		t.Fatalf("ListTags() = (%+v, %v)", tags, err)
-	}
-	if err := env.store.DeleteTag(ctx, vol.ID, "keep-f1"); err != nil {
-		t.Fatalf("DeleteTag(keep-f1) error = %v", err)
-	}
-	if _, err := env.store.GetCommit(ctx, vol.ID, f1.ID); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("GetCommit(f1) after DeleteTag = %v, want ErrNotFound", err)
-	}
 	env.assertLayerMissing(t, f1.LayerID)
 	env.assertCacheMissing(t, f1.LayerID)
 	env.assertLayerExists(t, c1.LayerID)
+	env.assertLayerExists(t, c0.LayerID)
 
 	f3 := env.mustWriteAndCommit(t, vol.ID, "feature", "/only-feat.txt", []byte("bye"), WritePathOptions{}, CommitOptions{})
 	if err := env.store.DeleteBranch(ctx, vol.ID, "feature"); err != nil {
@@ -440,22 +416,18 @@ func TestBranchesTagsResolveRefAndSyncReclaim(t *testing.T) {
 	env.assertLayerExists(t, c1.LayerID)
 	env.assertLayerExists(t, c0.LayerID)
 
-	if _, err := env.store.CreateBranch(ctx, vol.ID, "shared-name", string(c1.ID)); err != nil {
-		t.Fatalf("CreateBranch(shared-name) error = %v", err)
+	if _, err := env.store.CreateBranch(ctx, vol.ID, "resolve-branch", string(c1.ID)); err != nil {
+		t.Fatalf("CreateBranch(resolve-branch) error = %v", err)
 	}
-	if _, err := env.store.CreateTag(ctx, vol.ID, "shared-name", string(c0.ID), "tag at c0"); err != nil {
-		t.Fatalf("CreateTag(shared-name) error = %v", err)
-	}
-	resolved, err := env.store.ResolveRef(ctx, vol.ID, "shared-name")
+	resolved, err := env.store.ResolveRef(ctx, vol.ID, "resolve-branch")
 	if err != nil || resolved.ID != c1.ID {
-		t.Fatalf("ResolveRef(shared-name) with branch+tag = (%s, %v), want branch target %s", resolved.ID, err, c1.ID)
+		t.Fatalf("ResolveRef(resolve-branch) = (%s, %v), want %s", resolved.ID, err, c1.ID)
 	}
-	if err := env.store.DeleteBranch(ctx, vol.ID, "shared-name"); err != nil {
-		t.Fatalf("DeleteBranch(shared-name) error = %v", err)
+	if err := env.store.DeleteBranch(ctx, vol.ID, "resolve-branch"); err != nil {
+		t.Fatalf("DeleteBranch(resolve-branch) error = %v", err)
 	}
-	resolved, err = env.store.ResolveRef(ctx, vol.ID, "shared-name")
-	if err != nil || resolved.ID != c0.ID {
-		t.Fatalf("ResolveRef(shared-name) after deleting branch = (%s, %v), want tag target %s", resolved.ID, err, c0.ID)
+	if _, err := env.store.ResolveRef(ctx, vol.ID, "resolve-branch"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("ResolveRef(resolve-branch) after deleting branch = %v, want ErrNotFound", err)
 	}
 	resolved, err = env.store.ResolveRef(ctx, vol.ID, string(c1.ID))
 	if err != nil || resolved.ID != c1.ID {

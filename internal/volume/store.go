@@ -100,14 +100,6 @@ type Branch struct {
 	UpdatedAt time.Time
 }
 
-type Tag struct {
-	VolumeID  VolumeID
-	Name      string
-	CommitID  CommitID
-	Message   string
-	CreatedAt time.Time
-}
-
 type Mount struct {
 	ID          MountID
 	VolumeID    VolumeID
@@ -197,11 +189,6 @@ type Store interface {
 	ListBranches(ctx context.Context, volID VolumeID) ([]Branch, error)
 	ResetBranch(ctx context.Context, volID VolumeID, name, targetRef string, opts ResetBranchOptions) (Branch, error)
 	DeleteBranch(ctx context.Context, volID VolumeID, name string) error
-
-	CreateTag(ctx context.Context, volID VolumeID, name, targetRef, message string) (Tag, error)
-	GetTag(ctx context.Context, volID VolumeID, name string) (Tag, error)
-	ListTags(ctx context.Context, volID VolumeID) ([]Tag, error)
-	DeleteTag(ctx context.Context, volID VolumeID, name string) error
 
 	ListMounts(ctx context.Context, volID VolumeID) ([]Mount, error)
 	OpenBlockMount(ctx context.Context, opts AcquireMountOptions) (*BlockMount, error)
@@ -492,16 +479,6 @@ func branchRowToBranch(row sqlcgen.VolumeBranch) Branch {
 	}
 }
 
-func tagRowToTag(row sqlcgen.VolumeTag) Tag {
-	return Tag{
-		VolumeID:  VolumeID(row.VolumeID),
-		Name:      row.Name,
-		CommitID:  CommitID(row.CommitID),
-		Message:   row.Message,
-		CreatedAt: time.Unix(0, row.CreatedAtNs).UTC(),
-	}
-}
-
 func mountRowToMount(row sqlcgen.VolumeMount, commitID CommitID, layerID layer.LayerID) Mount {
 	return Mount{
 		ID:          MountID(row.ID),
@@ -529,25 +506,6 @@ func resolveRefTx(ctx context.Context, q *sqlcgen.Queries, volID VolumeID, ref s
 		c, err := q.GetCommit(ctx, sqlcgen.GetCommitParams{
 			VolumeID: string(volID),
 			ID:       b.CommitID,
-		})
-		if err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				return sqlcgen.VolumeCommit{}, ErrNotFound
-			}
-			return sqlcgen.VolumeCommit{}, err
-		}
-		return c, nil
-	} else if !errors.Is(err, pgx.ErrNoRows) {
-		return sqlcgen.VolumeCommit{}, err
-	}
-
-	if t, err := q.GetTag(ctx, sqlcgen.GetTagParams{
-		VolumeID: string(volID),
-		Name:     ref,
-	}); err == nil {
-		c, err := q.GetCommit(ctx, sqlcgen.GetCommitParams{
-			VolumeID: string(volID),
-			ID:       t.CommitID,
 		})
 		if err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {

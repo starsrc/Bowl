@@ -662,14 +662,6 @@ func TestFullCommandTreeRouting(t *testing.T) {
 			writeJSONResp(w, http.StatusOK, []api.CommitInfo{{ID: "c2", Message: "m1"}})
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/volumes/vol-1/resolve":
 			writeJSONResp(w, http.StatusOK, api.CommitInfo{ID: "c2"})
-		case r.Method == http.MethodPost && r.URL.Path == "/v1/volumes/vol-1/tags":
-			writeJSONResp(w, http.StatusCreated, api.TagInfo{VolumeID: "vol-1", Name: "v1", CommitID: "c2"})
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/volumes/vol-1/tags":
-			writeJSONResp(w, http.StatusOK, []api.TagInfo{{VolumeID: "vol-1", Name: "v1", CommitID: "c2"}})
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/volumes/vol-1/tag":
-			writeJSONResp(w, http.StatusOK, api.TagInfo{VolumeID: "vol-1", Name: "v1", CommitID: "c2"})
-		case r.Method == http.MethodDelete && r.URL.Path == "/v1/volumes/vol-1/tag":
-			w.WriteHeader(http.StatusNoContent)
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/volumes/vol-1/diff":
 			writeJSONResp(w, http.StatusOK, []api.DiffEntryInfo{{Path: "/a", Kind: "added"}})
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/volumes/vol-1/merge":
@@ -746,10 +738,6 @@ func TestFullCommandTreeRouting(t *testing.T) {
 		{"vol", "br", "rm", "vol-1", "feat/a"},
 		{"vol", "log", "vol-1", "--ref", "main", "--limit", "5"},
 		{"vol", "resolve", "vol-1", "--ref", "main"},
-		{"vol", "tag", "create", "vol-1", "v1", "c2", "-m", "rel"},
-		{"vol", "tag", "ls", "vol-1"},
-		{"vol", "tag", "inspect", "vol-1", "v1"},
-		{"vol", "tag", "rm", "vol-1", "v1"},
 		{"vol", "diff", "vol-1", "c1", "c2", "--subpath", "/a"},
 		{"vol", "merge", "vol-1", "--target", "main", "--source", "feat/a", "--strategy", "ours", "--no-ff"},
 		{"vol", "fs", "ls", "vol-1", "/"},
@@ -1130,12 +1118,10 @@ func TestSingleIDDeleteOutputModes(t *testing.T) {
 	}
 }
 
-func TestVolumeBranchAndTagDeleteOutputModes(t *testing.T) {
+func TestVolumeBranchDeleteOutputModes(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == http.MethodDelete && r.URL.Path == "/v1/volumes/vol-1/branch" && r.URL.Query().Get("name") == "feat/a":
-			w.WriteHeader(http.StatusNoContent)
-		case r.Method == http.MethodDelete && r.URL.Path == "/v1/volumes/vol-1/tag" && r.URL.Query().Get("name") == "v1":
 			w.WriteHeader(http.StatusNoContent)
 		default:
 			http.NotFound(w, r)
@@ -1147,13 +1133,10 @@ func TestVolumeBranchAndTagDeleteOutputModes(t *testing.T) {
 	cases := []struct {
 		name    string
 		args    []string
-		jsonKey string
 		refName string
 	}{
-		{name: "branch rm", args: []string{"vol", "br", "rm", "vol-1", "feat/a"}, jsonKey: "branch", refName: "feat/a"},
-		{name: "branch delete alias", args: []string{"vol", "br", "delete", "vol-1", "feat/a"}, jsonKey: "branch", refName: "feat/a"},
-		{name: "tag rm", args: []string{"vol", "tag", "rm", "vol-1", "v1"}, jsonKey: "tag", refName: "v1"},
-		{name: "tag remove alias", args: []string{"vol", "tag", "remove", "vol-1", "v1"}, jsonKey: "tag", refName: "v1"},
+		{name: "branch rm", args: []string{"vol", "br", "rm", "vol-1", "feat/a"}, refName: "feat/a"},
+		{name: "branch delete alias", args: []string{"vol", "br", "delete", "vol-1", "feat/a"}, refName: "feat/a"},
 	}
 
 	for _, tc := range cases {
@@ -1178,7 +1161,7 @@ func TestVolumeBranchAndTagDeleteOutputModes(t *testing.T) {
 			if err := json.Unmarshal([]byte(stdout), &payload); err != nil {
 				t.Fatalf("invalid json: %v (%q)", err, stdout)
 			}
-			if payload["deleted"] != true || payload["volume_id"] != "vol-1" || payload[tc.jsonKey] != tc.refName || len(payload) != 3 {
+			if payload["deleted"] != true || payload["volume_id"] != "vol-1" || payload["branch"] != tc.refName || len(payload) != 3 {
 				t.Fatalf("unexpected json payload: %+v", payload)
 			}
 		})
@@ -1257,7 +1240,6 @@ func TestListCommandsNullSliceJSONEmptyArray(t *testing.T) {
 		{"vol", "ls"},
 		{"vol", "br", "ls", "vol-1"},
 		{"vol", "log", "vol-1"},
-		{"vol", "tag", "ls", "vol-1"},
 		{"vol", "diff", "vol-1", "c1", "c2"},
 		{"vol", "fs", "ls", "vol-1"},
 		{"vol", "mounts", "vol-1"},

@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -24,8 +25,10 @@ import (
 var _ vhostblk.BlockBackend = (*volume.BlockMount)(nil)
 
 const (
-	cleanupTimeout   = 10 * time.Second
-	startupDBTimeout = 30 * time.Second
+	cleanupTimeout               = 10 * time.Second
+	startupDBTimeout             = 30 * time.Second
+	defaultBlockFlushMinInterval = 10 * time.Second
+	defaultShutdownFlushTimeout  = 60 * time.Second
 )
 
 var discardLogger = slog.New(slog.DiscardHandler)
@@ -37,7 +40,6 @@ type VolumeStore interface {
 	CreateVolume(ctx context.Context, opts volume.CreateOptions) (volume.Volume, volume.Commit, error)
 	DeleteVolume(ctx context.Context, id volume.VolumeID) error
 	OpenBlockMount(ctx context.Context, opts volume.AcquireMountOptions) (*volume.BlockMount, error)
-	ResolveRef(ctx context.Context, volID volume.VolumeID, ref string) (volume.Commit, error)
 	CreateBranch(ctx context.Context, volID volume.VolumeID, name, fromRef string) (volume.Branch, error)
 	DeleteBranch(ctx context.Context, volID volume.VolumeID, name string) error
 }
@@ -52,17 +54,40 @@ type BlockDriver interface {
 }
 
 type ManagerOptions struct {
-	DB                     *pgxpool.Pool
-	Volumes                VolumeStore
-	Egress                 EgressManager
-	Ingress                ingress.RouteStore
-	VMM                    vmm.Driver
-	BlockDriver            BlockDriver
-	Images                 ImageResolver
-	WorkDir                string
-	LeaseTTL               time.Duration
-	IngressRateBytesPerSec int64
-	Logger                 *slog.Logger
+	DB                       *pgxpool.Pool
+	Volumes                  VolumeStore
+	Egress                   EgressManager
+	Ingress                  ingress.RouteStore
+	VMM                      vmm.Driver
+	BlockDriver              BlockDriver
+	Images                   ImageResolver
+	WorkDir                  string
+	LeaseTTL                 time.Duration
+	IngressRateBytesPerSec   int64
+	BlockFlushThresholdBytes int64
+	BlockFlushMinInterval    time.Duration
+	ShutdownFlushTimeout     time.Duration
+	Logger                   *slog.Logger
+}
+
+type FlushStats struct {
+	AutoFlushCount               int64
+	AutoFlushErrors              int64
+	AutoFlushTotalDurationNs     int64
+	ShutdownFlushCount           int64
+	ShutdownFlushErrors          int64
+	ShutdownFlushSkipped         int64
+	ShutdownFlushTotalDurationNs int64
+}
+
+type flushMetrics struct {
+	autoFlushCount               atomic.Int64
+	autoFlushErrors              atomic.Int64
+	autoFlushTotalDurationNs     atomic.Int64
+	shutdownFlushCount           atomic.Int64
+	shutdownFlushErrors          atomic.Int64
+	shutdownFlushSkipped         atomic.Int64
+	shutdownFlushTotalDurationNs atomic.Int64
 }
 
 type ListOptions struct {
@@ -73,18 +98,22 @@ type ExecRequest = agentproto.ExecRequest
 type ExecResponse = agentproto.ExecResponse
 
 type Manager struct {
-	meta                   *metadataStore
-	volumes                VolumeStore
-	egressMgr              EgressManager
-	ingressStore           ingress.RouteStore
-	vmmDriver              vmm.Driver
-	blockDriver            BlockDriver
-	images                 ImageResolver
-	workDir                string
-	leaseTTL               time.Duration
-	ingressRateBytesPerSec int64
-	logger                 *slog.Logger
-	cids                   cidPool
+	meta                     *metadataStore
+	volumes                  VolumeStore
+	egressMgr                EgressManager
+	ingressStore             ingress.RouteStore
+	vmmDriver                vmm.Driver
+	blockDriver              BlockDriver
+	images                   ImageResolver
+	workDir                  string
+	leaseTTL                 time.Duration
+	ingressRateBytesPerSec   int64
+	blockFlushThresholdBytes int64
+	blockFlushMinInterval    time.Duration
+	shutdownFlushTimeout     time.Duration
+	logger                   *slog.Logger
+	cids                     cidPool
+	flushStats               flushMetrics
 
 	mu        sync.RWMutex
 	closed    bool
@@ -111,6 +140,15 @@ func NewManager(opts ManagerOptions) (*Manager, error) {
 	if opts.IngressRateBytesPerSec < 0 {
 		return nil, fmt.Errorf("%w: IngressRateBytesPerSec must not be negative", ErrInvalidInput)
 	}
+	if opts.BlockFlushThresholdBytes < 0 {
+		return nil, fmt.Errorf("%w: BlockFlushThresholdBytes must not be negative", ErrInvalidInput)
+	}
+	if opts.BlockFlushMinInterval < 0 {
+		return nil, fmt.Errorf("%w: BlockFlushMinInterval must not be negative", ErrInvalidInput)
+	}
+	if opts.ShutdownFlushTimeout < 0 {
+		return nil, fmt.Errorf("%w: ShutdownFlushTimeout must not be negative", ErrInvalidInput)
+	}
 
 	leaseTTL := opts.LeaseTTL
 	if leaseTTL == 0 {
@@ -119,6 +157,14 @@ func NewManager(opts ManagerOptions) (*Manager, error) {
 	ingressRate := opts.IngressRateBytesPerSec
 	if ingressRate == 0 {
 		ingressRate = defaultIngressRateBytesPerSec
+	}
+	blockFlushMinInterval := opts.BlockFlushMinInterval
+	if blockFlushMinInterval == 0 {
+		blockFlushMinInterval = defaultBlockFlushMinInterval
+	}
+	shutdownFlushTimeout := opts.ShutdownFlushTimeout
+	if shutdownFlushTimeout == 0 {
+		shutdownFlushTimeout = defaultShutdownFlushTimeout
 	}
 
 	if err := os.MkdirAll(filepath.Join(opts.WorkDir, "sandboxes"), 0o700); err != nil {
@@ -136,20 +182,49 @@ func NewManager(opts ManagerOptions) (*Manager, error) {
 	}
 
 	return &Manager{
-		meta:                   meta,
-		volumes:                opts.Volumes,
-		egressMgr:              opts.Egress,
-		ingressStore:           opts.Ingress,
-		vmmDriver:              opts.VMM,
-		blockDriver:            opts.BlockDriver,
-		images:                 opts.Images,
-		workDir:                opts.WorkDir,
-		leaseTTL:               leaseTTL,
-		ingressRateBytesPerSec: ingressRate,
-		logger:                 logger,
-		sandboxes:              make(map[ID]*instance),
-		creating:               make(map[ID]struct{}),
+		meta:                     meta,
+		volumes:                  opts.Volumes,
+		egressMgr:                opts.Egress,
+		ingressStore:             opts.Ingress,
+		vmmDriver:                opts.VMM,
+		blockDriver:              opts.BlockDriver,
+		images:                   opts.Images,
+		workDir:                  opts.WorkDir,
+		leaseTTL:                 leaseTTL,
+		ingressRateBytesPerSec:   ingressRate,
+		blockFlushThresholdBytes: opts.BlockFlushThresholdBytes,
+		blockFlushMinInterval:    blockFlushMinInterval,
+		shutdownFlushTimeout:     shutdownFlushTimeout,
+		logger:                   logger,
+		sandboxes:                make(map[ID]*instance),
+		creating:                 make(map[ID]struct{}),
 	}, nil
+}
+
+func (m *Manager) FlushStats() FlushStats {
+	return FlushStats{
+		AutoFlushCount:               m.flushStats.autoFlushCount.Load(),
+		AutoFlushErrors:              m.flushStats.autoFlushErrors.Load(),
+		AutoFlushTotalDurationNs:     m.flushStats.autoFlushTotalDurationNs.Load(),
+		ShutdownFlushCount:           m.flushStats.shutdownFlushCount.Load(),
+		ShutdownFlushErrors:          m.flushStats.shutdownFlushErrors.Load(),
+		ShutdownFlushSkipped:         m.flushStats.shutdownFlushSkipped.Load(),
+		ShutdownFlushTotalDurationNs: m.flushStats.shutdownFlushTotalDurationNs.Load(),
+	}
+}
+
+func (m *Manager) effectiveBlockFlushMinInterval() time.Duration {
+	if m.blockFlushMinInterval > 0 {
+		return m.blockFlushMinInterval
+	}
+	return defaultBlockFlushMinInterval
+}
+
+func (m *Manager) effectiveShutdownFlushTimeout() time.Duration {
+	if m.shutdownFlushTimeout > 0 {
+		return m.shutdownFlushTimeout
+	}
+	return defaultShutdownFlushTimeout
 }
 
 func (m *Manager) ActiveCount() int {

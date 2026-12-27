@@ -201,11 +201,16 @@ func sandboxFromRow(row sqlcgen.SandboxSandbox) Sandbox {
 			MaxBytesPerSec: row.IngressMaxBytesPerSec,
 		}
 	}
+	var pinnedCommitID volume.CommitID
+	if row.Branch == "" && row.BaseCommitID != "" {
+		pinnedCommitID = volume.CommitID(row.BaseCommitID)
+	}
 	return Sandbox{
 		ID:             ID(row.ID),
 		Status:         Status(row.Status),
 		VolumeID:       volume.VolumeID(row.VolumeID),
 		Branch:         row.Branch,
+		CommitID:       pinnedCommitID,
 		BaseCommitID:   volume.CommitID(row.BaseCommitID),
 		BaseLayerID:    layer.LayerID(row.BaseLayerID),
 		MountID:        volume.MountID(row.MountID),

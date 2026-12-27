@@ -25,6 +25,7 @@ const (
 type ExistingVolumeSpec struct {
 	VolumeID volume.VolumeID
 	Branch   string
+	CommitID volume.CommitID
 	ReadOnly bool
 }
 
@@ -68,6 +69,7 @@ type validatedCreateInput struct {
 type preparedVolume struct {
 	volID        volume.VolumeID
 	branch       string
+	commitID     volume.CommitID
 	readOnly     bool
 	createdVolID volume.VolumeID
 }
@@ -164,6 +166,7 @@ func (m *Manager) create(ctx context.Context, opts CreateOptions, tele *createTe
 	st.blk, err = m.volumes.OpenBlockMount(ctx, volume.AcquireMountOptions{
 		VolumeID: volPrep.volID,
 		Branch:   volPrep.branch,
+		CommitID: volPrep.commitID,
 		Mode:     mountMode,
 		HolderID: string(input.id),
 		TTL:      m.leaseTTL,
@@ -240,6 +243,7 @@ func (m *Manager) create(ctx context.Context, opts CreateOptions, tele *createTe
 		id:                input.id,
 		volumeID:          volPrep.volID,
 		branch:            volPrep.branch,
+		commitID:          volPrep.commitID,
 		readOnly:          volPrep.readOnly,
 		vcpuCount:         opts.VCPUCount,
 		memSizeMiB:        opts.MemSizeMiB,
@@ -274,19 +278,54 @@ func (m *Manager) create(ctx context.Context, opts CreateOptions, tele *createTe
 	hbCtx, hbCancel := context.WithCancel(context.Background())
 	hbDone := make(chan struct{})
 
+	var (
+		flushCtx    context.Context
+		flushCancel context.CancelFunc
+		flushDone   chan struct{}
+		flushNotify chan struct{}
+		notifyFn    func()
+	)
+	if !volPrep.readOnly && m.blockFlushThresholdBytes > 0 && st.blk != nil {
+		flushCtx, flushCancel = context.WithCancel(context.Background())
+		flushDone = make(chan struct{})
+		flushNotify = make(chan struct{}, 1)
+		notifyFn = func() {
+			select {
+			case flushNotify <- struct{}{}:
+			default:
+			}
+		}
+		st.blk.SetDirtyThresholdCallback(m.blockFlushThresholdBytes, notifyFn)
+	}
+
 	m.mu.Lock()
 	if m.closed {
 		m.mu.Unlock()
 		hbCancel()
+		if flushCancel != nil {
+			flushCancel()
+		}
+		if st.blk != nil {
+			st.blk.SetDirtyThresholdCallback(0, nil)
+		}
 		return Sandbox{}, ErrClosed
 	}
 	inst.hbCancel = hbCancel
 	inst.hbDone = hbDone
+	inst.flushCancel = flushCancel
+	inst.flushDone = flushDone
+	inst.flushNotify = flushNotify
 	delete(m.creating, input.id)
 	m.sandboxes[input.id] = inst
 	m.mu.Unlock()
 
 	go m.heartbeatLoop(hbCtx, hbDone, input.id, st.blk)
+	if flushDone != nil {
+		if st.blk.ActiveDirtyBytes() >= m.blockFlushThresholdBytes {
+			notifyFn()
+		}
+		go m.autoFlushLoop(flushCtx, flushDone, inst)
+	}
 	st.committed = true
 	return inst.info(), nil
 }
@@ -368,8 +407,14 @@ func (m *Manager) prepareCreateVolume(ctx context.Context, opts CreateOptions) (
 		if err := volume.ValidateVolumeID(opts.Existing.VolumeID); err != nil {
 			return preparedVolume{}, fmt.Errorf("%w: %w", ErrInvalidInput, err)
 		}
-		if err := volume.ValidateRefName(opts.Existing.Branch); err != nil {
-			return preparedVolume{}, fmt.Errorf("%w: %w", ErrInvalidInput, err)
+		if opts.Existing.CommitID != "" {
+			if opts.Existing.Branch != "" {
+				return preparedVolume{}, fmt.Errorf("%w: cannot specify both Branch and CommitID", ErrInvalidInput)
+			}
+		} else if opts.Existing.Branch != "" {
+			if err := volume.ValidateRefName(opts.Existing.Branch); err != nil {
+				return preparedVolume{}, fmt.Errorf("%w: %w", ErrInvalidInput, err)
+			}
 		}
 		vol, err := m.volumes.GetVolume(ctx, opts.Existing.VolumeID)
 		if err != nil {
@@ -378,9 +423,14 @@ func (m *Manager) prepareCreateVolume(ctx context.Context, opts CreateOptions) (
 		if vol.Kind != volume.KindRootfs {
 			return preparedVolume{}, fmt.Errorf("%w: volume %s has kind %q", ErrVolumeKindMismatch, vol.ID, vol.Kind)
 		}
+		branch := opts.Existing.Branch
+		if opts.Existing.CommitID == "" && branch == "" {
+			branch = vol.DefaultBranch
+		}
 		return preparedVolume{
 			volID:    vol.ID,
-			branch:   opts.Existing.Branch,
+			branch:   branch,
+			commitID: opts.Existing.CommitID,
 			readOnly: opts.Existing.ReadOnly,
 		}, nil
 	}

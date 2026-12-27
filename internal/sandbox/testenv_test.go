@@ -9,7 +9,9 @@ import (
 	"net/netip"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -27,6 +29,8 @@ import (
 	"github.com/starsrc/bowl/internal/sandbox/vmm"
 	"github.com/starsrc/bowl/internal/sandbox/vmm/vmmtest"
 	"github.com/starsrc/bowl/internal/volume"
+	"github.com/starsrc/bowl/internal/volume/ext4blk"
+	"github.com/starsrc/bowl/internal/volume/ext4meta"
 )
 
 type faultableObjectStore struct {
@@ -165,6 +169,16 @@ func shortIntegrationTempDir(t *testing.T, prefix string) string {
 
 func setupSandboxEnv(t *testing.T, egressOpts *egress.ManagerOptions) *sandboxTestEnv {
 	t.Helper()
+	return setupSandboxEnvWithOptions(t, egressOpts, nil, vmmtest.Hooks{})
+}
+
+func setupSandboxEnvWithOptions(
+	t *testing.T,
+	egressOpts *egress.ManagerOptions,
+	mutateMgrOpts func(*sandbox.ManagerOptions),
+	extraHooks vmmtest.Hooks,
+) *sandboxTestEnv {
+	t.Helper()
 	ctx := t.Context()
 	pool := pgtest.OpenPool(t)
 
@@ -232,16 +246,18 @@ func setupSandboxEnv(t *testing.T, egressOpts *egress.ManagerOptions) *sandboxTe
 		t.Fatalf("seal base image layer: %v", err)
 	}
 
-	mockVMM := vmmtest.NewFakeDriver(vmmtest.Hooks{
-		OnExec: func(_ context.Context, _ *vmmtest.FakeVM, req agentproto.ExecRequest) (agentproto.ExecResponse, error) {
+	hooks := extraHooks
+	if hooks.OnExec == nil {
+		hooks.OnExec = func(_ context.Context, _ *vmmtest.FakeVM, req agentproto.ExecRequest) (agentproto.ExecResponse, error) {
 			return agentproto.ExecResponse{
 				ExitCode: 0,
 				Stdout:   []byte(req.Command + ":" + strings.Join(req.Args, ",")),
 			}, nil
-		},
-	})
+		}
+	}
+	mockVMM := vmmtest.NewFakeDriver(hooks)
 	failDriver := &failingVMMDriver{Driver: mockVMM}
-	blkSpy := &recordingBlockServer{driver: vhostblk.NewDriver()}
+	blkSpy := &recordingBlockServer{driver: newTestBlockDriver()}
 
 	resolver := func(_ context.Context, imageRef string) (volume.RootfsSource, error) {
 		if imageRef == "bad/image:missing" {
@@ -259,7 +275,7 @@ func setupSandboxEnv(t *testing.T, egressOpts *egress.ManagerOptions) *sandboxTe
 
 	workDir := shortIntegrationTempDir(t, "bowl-sb-*")
 
-	mgr, err := sandbox.NewManager(sandbox.ManagerOptions{
+	mgrOpts := sandbox.ManagerOptions{
 		Volumes:     volumes,
 		Egress:      sandboxEgress,
 		VMM:         failDriver,
@@ -267,7 +283,11 @@ func setupSandboxEnv(t *testing.T, egressOpts *egress.ManagerOptions) *sandboxTe
 		Images:      resolver,
 		WorkDir:     workDir,
 		LeaseTTL:    3 * time.Second,
-	})
+	}
+	if mutateMgrOpts != nil {
+		mutateMgrOpts(&mgrOpts)
+	}
+	mgr, err := sandbox.NewManager(mgrOpts)
 	if err != nil {
 		t.Fatalf("sandbox.NewManager: %v", err)
 	}
@@ -287,10 +307,18 @@ func setupSandboxEnv(t *testing.T, egressOpts *egress.ManagerOptions) *sandboxTe
 	}
 }
 
+func newTestBlockDriver() sandbox.BlockDriver {
+	if runtime.GOOS == "linux" {
+		return vhostblk.NewDriver()
+	}
+	return vhostblk.NewMockDriver()
+}
+
 func mutateSandboxFS(t *testing.T, dev *volume.BlockMount, cmds []string) {
 	t.Helper()
 	if _, err := exec.LookPath("debugfs"); err != nil {
-		t.Skip("debugfs not installed")
+		mutateSandboxFSSynthetic(t, dev, cmds)
+		return
 	}
 
 	tmpDir := t.TempDir()
@@ -359,5 +387,177 @@ func mutateSandboxFS(t *testing.T, dev *volume.BlockMount, cmds []string) {
 		if _, err := dev.WriteAt(buf, off); err != nil {
 			t.Fatalf("dev.WriteAt dirty blk %d: %v", blk, err)
 		}
+	}
+}
+
+func mutateSandboxFSSynthetic(t *testing.T, dev *volume.BlockMount, cmds []string) {
+	t.Helper()
+	parsed, err := ext4blk.ReadFS(dev)
+	if err != nil {
+		t.Fatalf("ReadFS before synthetic mutation: %v", err)
+	}
+
+	dirs := map[string]bool{"/": true}
+	files := make(map[string][]byte)
+	for p, node := range parsed.ByPath {
+		switch node.Kind {
+		case layer.KindDir:
+			dirs[p] = true
+		case layer.KindRegular:
+			data, err := parsed.ReadFile(node)
+			if err != nil {
+				t.Fatalf("ReadFile(%s): %v", p, err)
+			}
+			files[p] = data
+		}
+	}
+
+	for _, rawCmd := range cmds {
+		fields := strings.Fields(rawCmd)
+		if len(fields) == 0 {
+			continue
+		}
+		switch fields[0] {
+		case "mkdir":
+			if len(fields) != 2 {
+				t.Fatalf("unsupported mkdir cmd: %q", rawCmd)
+			}
+			dirs[path.Clean(fields[1])] = true
+		case "write":
+			if len(fields) != 3 {
+				t.Fatalf("unsupported write cmd: %q", rawCmd)
+			}
+			data, err := os.ReadFile(fields[1])
+			if err != nil {
+				t.Fatalf("os.ReadFile(%s): %v", fields[1], err)
+			}
+			dst := path.Clean(fields[2])
+			dirs[path.Dir(dst)] = true
+			files[dst] = data
+		default:
+			t.Fatalf("unsupported synthetic debugfs cmd: %q", rawCmd)
+		}
+	}
+
+	dirPaths := make([]string, 0, len(dirs))
+	for p := range dirs {
+		dirPaths = append(dirPaths, p)
+	}
+	slices.Sort(dirPaths)
+
+	filePaths := make([]string, 0, len(files))
+	for p := range files {
+		filePaths = append(filePaths, p)
+	}
+	slices.Sort(filePaths)
+
+	inoByPath := map[string]layer.Ino{"/": layer.RootIno}
+	nextIno := layer.RootIno + 1
+	for _, p := range dirPaths {
+		if p == "/" {
+			continue
+		}
+		inoByPath[p] = nextIno
+		nextIno++
+	}
+	for _, p := range filePaths {
+		inoByPath[p] = nextIno
+		nextIno++
+	}
+
+	children := make(map[string][]layer.DirEntry)
+	for _, p := range dirPaths {
+		if p == "/" {
+			continue
+		}
+		parent := path.Dir(p)
+		children[parent] = append(children[parent], layer.DirEntry{
+			Name: path.Base(p),
+			Ino:  inoByPath[p],
+			Kind: layer.KindDir,
+		})
+	}
+	for _, p := range filePaths {
+		parent := path.Dir(p)
+		children[parent] = append(children[parent], layer.DirEntry{
+			Name: path.Base(p),
+			Ino:  inoByPath[p],
+			Kind: layer.KindRegular,
+		})
+	}
+
+	now := time.Now().UTC().Truncate(time.Second)
+	inodes := make([]layer.ExportedInode, 0, len(dirPaths)+len(filePaths))
+	for _, p := range dirPaths {
+		entries := children[p]
+		slices.SortFunc(entries, func(a, b layer.DirEntry) int {
+			return strings.Compare(a.Name, b.Name)
+		})
+		parentIno := layer.RootIno
+		if p != "/" {
+			parentIno = inoByPath[path.Dir(p)]
+		}
+		nlink := uint32(2)
+		for _, e := range entries {
+			if e.Kind == layer.KindDir {
+				nlink++
+			}
+		}
+		inodes = append(inodes, layer.ExportedInode{
+			Attr:      layer.Attr{Ino: inoByPath[p], Kind: layer.KindDir, Mode: 0o755, Nlink: nlink, Atime: now, Mtime: now, Ctime: now},
+			ParentIno: parentIno,
+			Entries:   entries,
+		})
+	}
+	for _, p := range filePaths {
+		data := files[p]
+		var extents []layer.FileExtent
+		if len(data) > 0 {
+			extents = []layer.FileExtent{{FileOffset: 0, Length: int64(len(data)), Key: objectstore.ObjectKey("syn:" + p)}}
+		}
+		inodes = append(inodes, layer.ExportedInode{
+			Attr:      layer.Attr{Ino: inoByPath[p], Kind: layer.KindRegular, Mode: 0o644, Nlink: 1, Size: int64(len(data)), Atime: now, Mtime: now, Ctime: now},
+			ParentIno: inoByPath[path.Dir(p)],
+			Extents:   extents,
+		})
+	}
+
+	bundle, err := ext4meta.SynthesizeBundle(inodes, dev.Size())
+	if err != nil {
+		t.Fatalf("SynthesizeBundle: %v", err)
+	}
+
+	bs := int64(bundle.BlockSize)
+	existing := make([]byte, bs)
+	writeIfChanged := func(lba uint64, block []byte) {
+		off := int64(lba) * bs
+		if _, err := dev.ReadAt(existing, off); err != nil {
+			t.Fatalf("dev.ReadAt(%d): %v", lba, err)
+		}
+		if bytes.Equal(existing, block) {
+			return
+		}
+		if _, err := dev.WriteAt(block, off); err != nil {
+			t.Fatalf("dev.WriteAt(%d): %v", lba, err)
+		}
+	}
+
+	for _, dr := range bundle.DataRuns {
+		p := strings.TrimPrefix(string(dr.Extent.Key), "syn:")
+		data := files[p]
+		for i := range dr.BlockCount {
+			blk := make([]byte, bs)
+			start := int64(i) * bs
+			if start < int64(len(data)) {
+				copy(blk, data[start:])
+			}
+			writeIfChanged(dr.StartLBA+i, blk)
+		}
+	}
+	for _, mb := range bundle.MetaBlocks {
+		writeIfChanged(mb.LBA, mb.Data)
+	}
+	if err := dev.Flush(); err != nil {
+		t.Fatalf("dev.Flush: %v", err)
 	}
 }

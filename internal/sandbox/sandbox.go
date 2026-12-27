@@ -39,6 +39,7 @@ type Sandbox struct {
 	Status         Status
 	VolumeID       volume.VolumeID
 	Branch         string
+	CommitID       volume.CommitID
 	BaseCommitID   volume.CommitID
 	BaseLayerID    layer.LayerID
 	MountID        volume.MountID

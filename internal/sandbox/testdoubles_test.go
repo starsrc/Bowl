@@ -39,10 +39,6 @@ func (s *stubVolumeStore) OpenBlockMount(_ context.Context, _ volume.AcquireMoun
 	return nil, nil
 }
 
-func (s *stubVolumeStore) ResolveRef(_ context.Context, _ volume.VolumeID, _ string) (volume.Commit, error) {
-	return volume.Commit{ID: "c1"}, nil
-}
-
 func (s *stubVolumeStore) CreateBranch(_ context.Context, _ volume.VolumeID, name, _ string) (volume.Branch, error) {
 	s.branches.Store(name, true)
 	return volume.Branch{Name: name}, nil

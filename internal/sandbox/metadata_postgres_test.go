@@ -82,8 +82,8 @@ func TestPostgresMetadataPersistenceReconciliationAndMintIngressToken(t *testing
 		if _, err := mgr1.Exec(ctx, sb1.ID, ExecRequest{Command: "echo"}); !errors.Is(err, ErrNotRunning) {
 			t.Errorf("Exec(stopped) = %v, want ErrNotRunning", err)
 		}
-		if _, err := mgr1.Commit(ctx, sb1.ID, CommitOptions{}); !errors.Is(err, ErrNotRunning) {
-			t.Errorf("Commit(stopped) = %v, want ErrNotRunning", err)
+		if _, err := mgr1.CommitActiveMount(ctx, sb1.ID, CommitOptions{}); !errors.Is(err, ErrNotRunning) {
+			t.Errorf("CommitActiveMount(stopped) = %v, want ErrNotRunning", err)
 		}
 		if _, err := mgr1.Fork(ctx, sb1.ID, ForkOptions{NewBranch: "fork-stopped"}); !errors.Is(err, ErrNotRunning) {
 			t.Errorf("Fork(stopped) = %v, want ErrNotRunning", err)
@@ -142,8 +142,8 @@ func TestPostgresMetadataPersistenceReconciliationAndMintIngressToken(t *testing
 		if _, err := mgr2.Exec(ctx, sb2.ID, ExecRequest{Command: "echo"}); !errors.Is(err, ErrNotRunning) {
 			t.Errorf("Exec(reconciled) = %v, want ErrNotRunning", err)
 		}
-		if _, err := mgr2.Commit(ctx, sb2.ID, CommitOptions{}); !errors.Is(err, ErrNotRunning) {
-			t.Errorf("Commit(reconciled) = %v, want ErrNotRunning", err)
+		if _, err := mgr2.CommitActiveMount(ctx, sb2.ID, CommitOptions{}); !errors.Is(err, ErrNotRunning) {
+			t.Errorf("CommitActiveMount(reconciled) = %v, want ErrNotRunning", err)
 		}
 		if _, err := mgr2.Fork(ctx, sb2.ID, ForkOptions{NewBranch: "fork-reconciled"}); !errors.Is(err, ErrNotRunning) {
 			t.Errorf("Fork(reconciled) = %v, want ErrNotRunning", err)

@@ -190,7 +190,7 @@ func TestStoppedPersistedSandboxReturnsErrNotRunning(t *testing.T) {
 		call func(id ID) error
 	}{
 		{name: "Exec", call: func(id ID) error { _, err := mgr.Exec(ctx, id, ExecRequest{Command: "echo"}); return err }},
-		{name: "Commit", call: func(id ID) error { _, err := mgr.Commit(ctx, id, CommitOptions{}); return err }},
+		{name: "CommitActiveMount", call: func(id ID) error { _, err := mgr.CommitActiveMount(ctx, id, CommitOptions{}); return err }},
 		{name: "Fork", call: func(id ID) error { _, err := mgr.Fork(ctx, id, ForkOptions{NewBranch: "fork-1"}); return err }},
 		{name: "Destroy", call: func(id ID) error { return mgr.Destroy(ctx, id) }},
 		{name: "DialIngress", call: func(id ID) error { _, err := mgr.DialIngress(ctx, id, 8080); return err }},

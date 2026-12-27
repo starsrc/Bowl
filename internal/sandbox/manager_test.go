@@ -323,8 +323,8 @@ func TestCommitFreezeFailureTriggersFallbackThaw(t *testing.T) {
 			t.Fatalf("Create: %v", err)
 		}
 
-		if _, err := mgr.Commit(t.Context(), sb.ID, CommitOptions{}); err == nil {
-			t.Fatal("Commit() err = nil, want freeze error")
+		if _, err := mgr.CommitActiveMount(t.Context(), sb.ID, CommitOptions{}); err == nil {
+			t.Fatal("CommitActiveMount() err = nil, want freeze error")
 		}
 		if got := thawCalled.Load(); got != 1 {
 			t.Errorf("fallback Thaw calls = %d, want 1", got)
@@ -367,9 +367,9 @@ func TestCommitFreezeFailureTriggersFallbackThaw(t *testing.T) {
 		commitCtx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
 		defer cancel()
 
-		_, err = mgr.Commit(commitCtx, sb.ID, CommitOptions{})
+		_, err = mgr.CommitActiveMount(commitCtx, sb.ID, CommitOptions{})
 		if !errors.Is(err, context.DeadlineExceeded) {
-			t.Fatalf("Commit() err = %v, want %v", err, context.DeadlineExceeded)
+			t.Fatalf("CommitActiveMount() err = %v, want %v", err, context.DeadlineExceeded)
 		}
 		select {
 		case <-freezeStarted:
@@ -404,9 +404,9 @@ func TestCommitFreezeFailureTriggersFallbackThaw(t *testing.T) {
 		mgr.mu.RUnlock()
 		_ = inst.agent.Close()
 
-		_, err = mgr.Commit(t.Context(), sb.ID, CommitOptions{})
+		_, err = mgr.CommitActiveMount(t.Context(), sb.ID, CommitOptions{})
 		if !errors.Is(err, agentproto.ErrClosed) {
-			t.Fatalf("Commit() err = %v, want %v", err, agentproto.ErrClosed)
+			t.Fatalf("CommitActiveMount() err = %v, want %v", err, agentproto.ErrClosed)
 		}
 		if got := thawCalled.Load(); got != 0 {
 			t.Errorf("fallback Thaw calls after ErrClosed = %d, want 0", got)
@@ -557,4 +557,40 @@ func TestQuiesceAndSnapshotTornSnapshotGuard(t *testing.T) {
 			t.Errorf("abortCalls = %d, want 0", fakeBlk.abortCalls.Load())
 		}
 	})
+}
+
+func TestNewManagerFlushOptionsValidation(t *testing.T) {
+	base := ManagerOptions{
+		Volumes:     &stubVolumeStore{},
+		VMM:         vmmtest.NewFakeDriver(vmmtest.Hooks{}),
+		BlockDriver: &fakeBlockDriver{},
+		WorkDir:     shortTempDir(t, "bowl-sb-opt-*"),
+	}
+
+	cases := []struct {
+		name   string
+		mutate func(*ManagerOptions)
+	}{
+		{
+			name:   "negative_threshold",
+			mutate: func(o *ManagerOptions) { o.BlockFlushThresholdBytes = -1 },
+		},
+		{
+			name:   "negative_min_interval",
+			mutate: func(o *ManagerOptions) { o.BlockFlushMinInterval = -time.Second },
+		},
+		{
+			name:   "negative_shutdown_timeout",
+			mutate: func(o *ManagerOptions) { o.ShutdownFlushTimeout = -time.Second },
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			opts := base
+			tc.mutate(&opts)
+			if _, err := NewManager(opts); !errors.Is(err, ErrInvalidInput) {
+				t.Errorf("NewManager err = %v, want ErrInvalidInput", err)
+			}
+		})
+	}
 }

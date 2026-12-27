@@ -51,9 +51,16 @@ func TestValidationAndRollbackBehavior(t *testing.T) {
 			wantErr: sandbox.ErrInvalidInput,
 		},
 		{
-			name: "missing_branch",
+			name: "invalid_branch_name",
 			opts: sandbox.CreateOptions{
-				Existing: &sandbox.ExistingVolumeSpec{VolumeID: dataVol.ID, Branch: ""},
+				Existing: &sandbox.ExistingVolumeSpec{VolumeID: dataVol.ID, Branch: "../bad"},
+			},
+			wantErr: sandbox.ErrInvalidInput,
+		},
+		{
+			name: "both_branch_and_commit_id",
+			opts: sandbox.CreateOptions{
+				Existing: &sandbox.ExistingVolumeSpec{VolumeID: dataVol.ID, Branch: "main", CommitID: "commit-1"},
 			},
 			wantErr: sandbox.ErrInvalidInput,
 		},
@@ -189,12 +196,12 @@ func TestHotCommitConsecutiveAndImmediateMount(t *testing.T) {
 		fmt.Sprintf("write %s /workspace/step1.txt", f1),
 	})
 
-	c2, err := env.mgr.Commit(ctx, sb.ID, sandbox.CommitOptions{
+	c2, err := env.mgr.CommitActiveMount(ctx, sb.ID, volume.CommitOptions{
 		Message: "hot commit C2",
 		Author:  "tester",
 	})
 	if err != nil {
-		t.Fatalf("Commit C2: %v", err)
+		t.Fatalf("CommitActiveMount C2: %v", err)
 	}
 
 	execResp2, err := env.mgr.Exec(ctx, sb.ID, sandbox.ExecRequest{Command: "echo", Args: []string{"still-alive"}})
@@ -210,12 +217,12 @@ func TestHotCommitConsecutiveAndImmediateMount(t *testing.T) {
 		fmt.Sprintf("write %s /workspace/step2.txt", f2),
 	})
 
-	c3, err := env.mgr.Commit(ctx, sb.ID, sandbox.CommitOptions{
+	c3, err := env.mgr.CommitActiveMount(ctx, sb.ID, volume.CommitOptions{
 		Message: "hot commit C3",
 		Author:  "tester",
 	})
 	if err != nil {
-		t.Fatalf("Commit C3: %v", err)
+		t.Fatalf("CommitActiveMount C3: %v", err)
 	}
 	if len(c3.ParentIDs) != 1 || c3.ParentIDs[0] != c2.ID {
 		t.Errorf("C3 ParentIDs = %v, want [%s]", c3.ParentIDs, c2.ID)
@@ -288,36 +295,22 @@ func TestForkDiffMergeAndFailFast(t *testing.T) {
 		fmt.Sprintf("write %s /parent.txt", pFile),
 	})
 
-	env.cache.SetFailAll(errors.New("cache boom during fork"))
-	if _, err := env.mgr.Fork(ctx, parent.ID, sandbox.ForkOptions{
-		NewBranch:        "failed-fork",
-		CommitBeforeFork: true,
-		CommitOptions:    sandbox.CommitOptions{Message: "commit before failed fork"},
-	}); err == nil {
-		t.Fatalf("Fork(CommitBeforeFork=true) on cache failure = nil, want error")
-	}
-	if _, err := env.volumes.GetBranch(ctx, parent.VolumeID, "failed-fork"); !errors.Is(err, volume.ErrNotFound) {
-		t.Errorf("GetBranch(failed-fork) = %v, want ErrNotFound", err)
-	}
-	env.cache.SetFailAll(nil)
-
-	childNoCommit, err := env.mgr.Fork(ctx, parent.ID, sandbox.ForkOptions{
-		NewBranch:        "feat-no-commit",
-		CommitBeforeFork: false,
+	childClean, err := env.mgr.Fork(ctx, parent.ID, sandbox.ForkOptions{
+		NewBranch: "feat-clean",
 	})
 	if err != nil {
-		t.Fatalf("Fork(CommitBeforeFork=false): %v", err)
+		t.Fatalf("Fork(clean parent): %v", err)
 	}
-	childNoCommitDev := env.blockDevice(t, childNoCommit.ID)
+	childCleanDev := env.blockDevice(t, childClean.ID)
 	cFile := filepath.Join(t.TempDir(), "child.txt")
 	if err := os.WriteFile(cFile, []byte("child-feature-work\n"), 0o644); err != nil {
 		t.Fatalf("WriteFile child: %v", err)
 	}
-	mutateSandboxFS(t, childNoCommitDev, []string{
+	mutateSandboxFS(t, childCleanDev, []string{
 		fmt.Sprintf("write %s /child.txt", cFile),
 	})
-	if _, err := env.mgr.Commit(ctx, childNoCommit.ID, sandbox.CommitOptions{Message: "child feature"}); err != nil {
-		t.Fatalf("Commit child: %v", err)
+	if _, err := env.mgr.CommitActiveMount(ctx, childClean.ID, volume.CommitOptions{Message: "child feature"}); err != nil {
+		t.Fatalf("CommitActiveMount child: %v", err)
 	}
 
 	p2File := filepath.Join(t.TempDir(), "parent2.txt")
@@ -328,23 +321,24 @@ func TestForkDiffMergeAndFailFast(t *testing.T) {
 		fmt.Sprintf("write %s /parent2.txt", p2File),
 	})
 
-	childWithCommit, err := env.mgr.Fork(ctx, parent.ID, sandbox.ForkOptions{
-		NewBranch:        "feat-with-commit",
-		CommitBeforeFork: true,
-		CommitOptions:    sandbox.CommitOptions{Message: "commit before fork"},
+	if _, err := env.mgr.CommitActiveMount(ctx, parent.ID, volume.CommitOptions{Message: "commit before fork"}); err != nil {
+		t.Fatalf("CommitActiveMount parent: %v", err)
+	}
+
+	childAfterCommit, err := env.mgr.Fork(ctx, parent.ID, sandbox.ForkOptions{
+		NewBranch: "feat-after-commit",
 	})
 	if err != nil {
-		t.Fatalf("Fork(CommitBeforeFork=true): %v", err)
+		t.Fatalf("Fork(after explicit commit): %v", err)
 	}
-	gotP2, err := env.volumes.ReadFile(ctx, parent.VolumeID, "feat-with-commit", "/parent2.txt")
+	gotP2, err := env.volumes.ReadFile(ctx, parent.VolumeID, "feat-after-commit", "/parent2.txt")
 	if err != nil || string(gotP2) != "parent-v2\n" {
-		t.Errorf("ReadFile(feat-with-commit, /parent2.txt) = (%q, %v), want %q", string(gotP2), err, "parent-v2\n")
+		t.Errorf("ReadFile(feat-after-commit, /parent2.txt) = (%q, %v), want %q", string(gotP2), err, "parent-v2\n")
 	}
 
 	env.vmmDriver.failNext.Store(true)
 	if _, err := env.mgr.Fork(ctx, parent.ID, sandbox.ForkOptions{
-		NewBranch:        "rollback-branch",
-		CommitBeforeFork: false,
+		NewBranch: "rollback-branch",
 	}); err == nil {
 		t.Fatalf("Fork on VMM failure = nil, want error")
 	}
@@ -352,7 +346,7 @@ func TestForkDiffMergeAndFailFast(t *testing.T) {
 		t.Errorf("GetBranch(rollback-branch) = %v, want ErrNotFound", err)
 	}
 
-	diffs, err := env.volumes.Diff(ctx, parent.VolumeID, "main", "feat-no-commit", "/")
+	diffs, err := env.volumes.Diff(ctx, parent.VolumeID, "main", "feat-clean", "/")
 	if err != nil {
 		t.Fatalf("volume.Diff: %v", err)
 	}
@@ -366,8 +360,24 @@ func TestForkDiffMergeAndFailFast(t *testing.T) {
 		t.Errorf("Diff = %+v, want /child.txt added", diffs)
 	}
 
-	if _, err := env.volumes.Merge(ctx, parent.VolumeID, "main", "feat-no-commit", volume.MergeOptions{
-		Message: "merge feat-no-commit into main",
+	if _, err := env.volumes.Merge(ctx, parent.VolumeID, "main", "feat-clean", volume.MergeOptions{
+		Message: "merge blocked by active rw mount",
+	}); !errors.Is(err, volume.ErrMountActive) {
+		t.Errorf("volume.Merge while RW mounted = %v, want volume.ErrMountActive", err)
+	}
+
+	if err := env.mgr.Destroy(ctx, childAfterCommit.ID); err != nil {
+		t.Errorf("Destroy childAfterCommit: %v", err)
+	}
+	if err := env.mgr.Destroy(ctx, childClean.ID); err != nil {
+		t.Errorf("Destroy childClean: %v", err)
+	}
+	if err := env.mgr.Destroy(ctx, parent.ID); err != nil {
+		t.Errorf("Destroy parent: %v", err)
+	}
+
+	if _, err := env.volumes.Merge(ctx, parent.VolumeID, "main", "feat-clean", volume.MergeOptions{
+		Message: "merge feat-clean into main",
 	}); err != nil {
 		t.Fatalf("volume.Merge: %v", err)
 	}
@@ -378,16 +388,6 @@ func TestForkDiffMergeAndFailFast(t *testing.T) {
 	mergedParent2, err := env.volumes.ReadFile(ctx, parent.VolumeID, "main", "/parent2.txt")
 	if err != nil || string(mergedParent2) != "parent-v2\n" {
 		t.Errorf("merged /parent2.txt = (%q, %v), want %q", string(mergedParent2), err, "parent-v2\n")
-	}
-
-	if err := env.mgr.Destroy(ctx, childWithCommit.ID); err != nil {
-		t.Errorf("Destroy childWithCommit: %v", err)
-	}
-	if err := env.mgr.Destroy(ctx, childNoCommit.ID); err != nil {
-		t.Errorf("Destroy childNoCommit: %v", err)
-	}
-	if err := env.mgr.Destroy(ctx, parent.ID); err != nil {
-		t.Errorf("Destroy parent: %v", err)
 	}
 }
 
@@ -430,8 +430,8 @@ func TestLeaseExclusivityAndMountProtection(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Create(RO alongside RW): %v", err)
 	}
-	if _, err := env.mgr.Commit(ctx, sbRO.ID, sandbox.CommitOptions{Message: "ro commit"}); !errors.Is(err, sandbox.ErrReadOnly) {
-		t.Errorf("Commit(RO) = %v, want ErrReadOnly", err)
+	if _, err := env.mgr.CommitActiveMount(ctx, sbRO.ID, volume.CommitOptions{Message: "ro commit"}); !errors.Is(err, sandbox.ErrReadOnly) {
+		t.Errorf("CommitActiveMount(RO) = %v, want ErrReadOnly", err)
 	}
 
 	list, err := env.mgr.List(ctx, sandbox.ListOptions{})

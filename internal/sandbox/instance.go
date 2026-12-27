@@ -19,6 +19,7 @@ type instance struct {
 	id                ID
 	volumeID          volume.VolumeID
 	branch            string
+	commitID          volume.CommitID
 	readOnly          bool
 	vcpuCount         int
 	memSizeMiB        int
@@ -45,8 +46,11 @@ type instance struct {
 	vm        vmm.VM
 	agent     *agentproto.Client
 
-	hbCancel context.CancelFunc
-	hbDone   chan struct{}
+	hbCancel    context.CancelFunc
+	hbDone      chan struct{}
+	flushCancel context.CancelFunc
+	flushDone   chan struct{}
+	flushNotify chan struct{}
 
 	commitMu sync.Mutex
 
@@ -103,6 +107,7 @@ func (i *instance) info() Sandbox {
 		Status:         status,
 		VolumeID:       i.volumeID,
 		Branch:         i.branch,
+		CommitID:       i.commitID,
 		ReadOnly:       i.readOnly,
 		VCPUCount:      i.vcpuCount,
 		MemSizeMiB:     i.memSizeMiB,

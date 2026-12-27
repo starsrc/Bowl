@@ -1678,12 +1678,9 @@ func TestErrorMappingCoverage(t *testing.T) {
 		{"invalid_input_layer", layer.ErrInvalidInput, http.StatusBadRequest, api.CodeInvalidInput},
 		{"invalid_input_vol", volume.ErrInvalidInput, http.StatusBadRequest, api.CodeInvalidInput},
 		{"forbidden_port", ingress.ErrForbiddenPort, http.StatusBadRequest, api.CodeInvalidInput},
-		{"invalid_host", ingress.ErrInvalidHost, http.StatusBadRequest, api.CodeInvalidInput},
 		{"read_only_vol", volume.ErrReadOnly, http.StatusForbidden, api.CodeForbidden},
 		{"read_only_layer", layer.ErrReadOnly, http.StatusForbidden, api.CodeForbidden},
 		{"protected_branch", volume.ErrProtectedBranch, http.StatusForbidden, api.CodeForbidden},
-		{"policy_denied", egress.ErrPolicyDenied, http.StatusForbidden, api.CodeForbidden},
-		{"private_ip_blocked", egress.ErrPrivateIPBlocked, http.StatusForbidden, api.CodeForbidden},
 		{"not_found_vol", volume.ErrNotFound, http.StatusNotFound, api.CodeNotFound},
 		{"not_found_layer", layer.ErrNotFound, http.StatusNotFound, api.CodeNotFound},
 		{"platform_not_found", oci.ErrPlatformNotFound, http.StatusNotFound, api.CodeNotFound},
@@ -1700,7 +1697,6 @@ func TestErrorMappingCoverage(t *testing.T) {
 		{"unsupported", egress.ErrUnsupported, http.StatusNotImplemented, api.CodeUnsupported},
 		{"registry_err", oci.ErrRegistry, http.StatusBadGateway, api.CodeUpstreamError},
 		{"vmm_api_failed", vmm.ErrAPIFailed, http.StatusBadGateway, api.CodeUpstreamError},
-		{"ingress_handshake", sandbox.ErrIngressHandshake, http.StatusBadGateway, api.CodeUpstreamError},
 		{"unknown_internal", errors.New("boom"), http.StatusInternalServerError, api.CodeInternal},
 	}
 

@@ -19,7 +19,7 @@ type metricsSources struct {
 	service      *control.Service
 	objStore     *objectstore.Store
 	volStore     *volume.Store
-	blockServer  *vhostblk.UDSDriver
+	blockServer  *vhostblk.Driver
 	pool         *pgxpool.Pool
 	egressMgr    *egress.Manager
 	ingressProxy *ingress.Proxy
@@ -188,9 +188,9 @@ func writeVhostblkMetrics(tw *obs.TextWriter, st vhostblk.Stats) {
 	tw.WriteGauge("bowl_vhostblk_inflight", nil, float64(st.Inflight))
 
 	tw.WriteHeader("bowl_vhostblk_op_duration_seconds", "histogram", "vhost-user-blk operation duration in seconds.")
-	tw.WriteHistogram("bowl_vhostblk_op_duration_seconds", []obs.Label{{Name: "op", Value: "read"}}, st.ReadDur.HistogramSnapshot())
-	tw.WriteHistogram("bowl_vhostblk_op_duration_seconds", []obs.Label{{Name: "op", Value: "write"}}, st.WriteDur.HistogramSnapshot())
-	tw.WriteHistogram("bowl_vhostblk_op_duration_seconds", []obs.Label{{Name: "op", Value: "flush"}}, st.FlushDur.HistogramSnapshot())
+	tw.WriteHistogram("bowl_vhostblk_op_duration_seconds", []obs.Label{{Name: "op", Value: "read"}}, st.ReadDuration.HistogramSnapshot())
+	tw.WriteHistogram("bowl_vhostblk_op_duration_seconds", []obs.Label{{Name: "op", Value: "write"}}, st.WriteDuration.HistogramSnapshot())
+	tw.WriteHistogram("bowl_vhostblk_op_duration_seconds", []obs.Label{{Name: "op", Value: "flush"}}, st.FlushDuration.HistogramSnapshot())
 }
 
 func writePGPoolMetrics(tw *obs.TextWriter, stat *pgxpool.Stat) {

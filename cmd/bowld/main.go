@@ -308,7 +308,7 @@ type App struct {
 	volStore       *volume.Store
 	egressMgr      *egress.Manager
 	sandboxMgr     *sandbox.Manager
-	blockServer    *vhostblk.UDSDriver
+	blockServer    *vhostblk.Driver
 	service        *control.Service
 	metricsReg     *obs.Registry
 	flightRecorder *obs.FlightRecorder

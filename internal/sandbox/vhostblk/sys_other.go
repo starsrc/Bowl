@@ -6,7 +6,7 @@ import "net"
 
 const platformSupported = false
 
-func mmapRegion(fd int, offset, length uint64) ([]byte, []byte, error) {
+func mmapRegion(fd int, offset, length uint64) (raw, data []byte, err error) {
 	return nil, nil, ErrUnsupported
 }
 
@@ -15,8 +15,6 @@ func munmapRegion(raw []byte) error {
 }
 
 func closeFD(fd int) {}
-
-func closeFDs(fds []int) {}
 
 func recvUnixMsg(conn *net.UnixConn, buf []byte) (int, []int, error) {
 	return 0, nil, ErrUnsupported
@@ -36,10 +34,10 @@ func newKickWaiter(kickFD int) (*kickWaiter, error) {
 	return nil, ErrUnsupported
 }
 
-func (w *kickWaiter) stop() {}
+func (*kickWaiter) stop() {}
 
-func (w *kickWaiter) close() {}
+func (*kickWaiter) close() {}
 
-func (w *kickWaiter) wait() (bool, bool, error) {
+func (*kickWaiter) wait() (kicked, stopped bool, err error) {
 	return false, true, ErrUnsupported
 }

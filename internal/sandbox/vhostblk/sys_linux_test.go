@@ -3,71 +3,55 @@
 package vhostblk
 
 import (
-	"encoding/binary"
-	"errors"
-	"io"
-	"os"
-
-	"golang.org/x/sys/unix"
+	"fmt"
+	"testing"
+	"time"
 )
 
-func newEventFD() (int, error) {
-	return unix.Eventfd(0, unix.EFD_NONBLOCK|unix.EFD_CLOEXEC)
-}
+func TestKickWaiterWakeStopAndFDReuse(t *testing.T) {
+	t.Parallel()
+	efd := newEventFD(t)
 
-func waitEventFD(fd int, timeoutMs int) (uint64, error) {
-	fds := []unix.PollFd{
-		{Fd: int32(fd), Events: unix.POLLIN},
-	}
-	for {
-		n, err := unix.Poll(fds, timeoutMs)
-		if errors.Is(err, unix.EINTR) {
-			continue
-		}
-		if err != nil {
-			return 0, err
-		}
-		if n == 0 {
-			return 0, errors.New("vhostblk: eventfd wait timeout")
-		}
-		var buf [8]byte
-		rn, rerr := unix.Read(fd, buf[:])
-		if errors.Is(rerr, unix.EINTR) {
-			continue
-		}
-		if rerr != nil {
-			return 0, rerr
-		}
-		if rn != 8 {
-			return 0, io.ErrUnexpectedEOF
-		}
-		return binary.LittleEndian.Uint64(buf[:]), nil
-	}
-}
+	for round := range 2 {
+		t.Run(fmt.Sprintf("round_%d", round), func(t *testing.T) {
+			w, err := newKickWaiter(efd)
+			if err != nil {
+				t.Fatalf("newKickWaiter: %v", err)
+			}
+			defer w.close()
 
-func newSharedMemFD(size int) (int, []byte, error) {
-	fd, err := unix.MemfdCreate("vhostblk-test", unix.MFD_CLOEXEC)
-	if err != nil {
-		f, ferr := os.CreateTemp("", "vhostblk-mem-*")
-		if ferr != nil {
-			return -1, nil, ferr
-		}
-		_ = os.Remove(f.Name())
-		dupFD, derr := unix.FcntlInt(f.Fd(), unix.F_DUPFD_CLOEXEC, 0)
-		_ = f.Close()
-		if derr != nil {
-			return -1, nil, derr
-		}
-		fd = dupFD
+			if err := signalEventFD(efd); err != nil {
+				t.Fatalf("signalEventFD: %v", err)
+			}
+			kicked, stopped, err := w.wait()
+			if err != nil || stopped || !kicked {
+				t.Fatalf("wait after kick = (kicked=%v, stopped=%v, err=%v), want (true, false, nil)", kicked, stopped, err)
+			}
+
+			started := make(chan struct{})
+			done := make(chan struct{})
+			var stopKicked, stopStopped bool
+			var stopErr error
+			go func() {
+				defer close(done)
+				close(started)
+				stopKicked, stopStopped, stopErr = w.wait()
+			}()
+			<-started
+			time.Sleep(15 * time.Millisecond)
+			w.stop()
+
+			timer := time.NewTimer(2 * time.Second)
+			defer timer.Stop()
+			select {
+			case <-done:
+			case <-timer.C:
+				w.stop()
+				t.Fatalf("wait did not return within 2s after stop()")
+			}
+			if stopErr != nil || stopKicked || !stopStopped {
+				t.Errorf("wait after stop = (kicked=%v, stopped=%v, err=%v), want (false, true, nil)", stopKicked, stopStopped, stopErr)
+			}
+		})
 	}
-	if err := unix.Ftruncate(fd, int64(size)); err != nil {
-		closeFD(fd)
-		return -1, nil, err
-	}
-	raw, _, err := mmapRegion(fd, 0, uint64(size))
-	if err != nil {
-		closeFD(fd)
-		return -1, nil, err
-	}
-	return fd, raw, nil
 }

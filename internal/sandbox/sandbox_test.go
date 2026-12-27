@@ -103,7 +103,7 @@ type sandboxTestEnv struct {
 	egressMgr    *egress.Manager
 	mockVMM      *vmmtest.FakeDriver
 	vmmDriver    *failingVMMDriver
-	blkDriver    *vhostblk.UDSDriver
+	blkDriver    *vhostblk.Driver
 	mgr          *sandbox.Manager
 	baseLayer    layer.LayerID
 	baseUsage    volume.Usage

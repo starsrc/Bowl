@@ -3,145 +3,161 @@ package vhostblk
 import (
 	"encoding/binary"
 	"fmt"
-	"math"
 )
 
 const (
-	VhostUserVersion     uint32 = 0x1
-	VhostUserVersionMask uint32 = 0x3
-	VhostUserReplyFlag   uint32 = 0x4
-	VhostUserNeedReply   uint32 = 0x8
-
-	VhostUserHeaderSize        = 12
-	VhostUserMemoryRegionSize  = 32
-	VhostUserVringStateSize    = 8
-	VhostUserVringAddrSize     = 40
-	VhostUserConfigHeaderSize  = 12
-	VhostUserConfigMaxSize     = 256
-	VhostUserSingleMemRegSize  = 40
-	VhostUserVringIdxMask      = 0xff
-	VhostUserVringNoFDMask     = 1 << 8
-	VhostUserMaxPayloadSize    = 64 * 1024
-	VirtioBlkSectorSize        = 512
-	VirtioBlkConfigSize        = 60
-	VirtioBlkReqHeaderSize     = 16
-	VirtioBlkDiscardSegSize    = 16
-	VirtqDescSize              = 16
-	VirtioBlkMaxSegmentSize    = 1 << 20
-	VirtioBlkMaxDiscardSectors = 0x400000
+	DefaultBlockSize uint32 = 512
+	MaxMemSlots      uint64 = 32
+	MaxBlockIDBytes         = 20
 )
 
 const (
-	VhostUserGetFeatures         uint32 = 1
-	VhostUserSetFeatures         uint32 = 2
-	VhostUserSetOwner            uint32 = 3
-	VhostUserResetOwner          uint32 = 4
-	VhostUserSetMemTable         uint32 = 5
-	VhostUserSetLogBase          uint32 = 6
-	VhostUserSetLogFD            uint32 = 7
-	VhostUserSetVringNum         uint32 = 8
-	VhostUserSetVringAddr        uint32 = 9
-	VhostUserSetVringBase        uint32 = 10
-	VhostUserGetVringBase        uint32 = 11
-	VhostUserSetVringKick        uint32 = 12
-	VhostUserSetVringCall        uint32 = 13
-	VhostUserSetVringErr         uint32 = 14
-	VhostUserGetProtocolFeatures uint32 = 15
-	VhostUserSetProtocolFeatures uint32 = 16
-	VhostUserGetQueueNum         uint32 = 17
-	VhostUserSetVringEnable      uint32 = 18
-	VhostUserGetConfig           uint32 = 24
-	VhostUserSetConfig           uint32 = 25
-	VhostUserResetDevice         uint32 = 34
-	VhostUserGetMaxMemSlots      uint32 = 36
-	VhostUserAddMemRegion        uint32 = 37
-	VhostUserRemMemRegion        uint32 = 38
-	VhostUserSetStatus           uint32 = 39
-	VhostUserGetStatus           uint32 = 40
+	vhostUserVersion     uint32 = 0x1
+	vhostUserVersionMask uint32 = 0x3
+	vhostUserReplyFlag   uint32 = 0x4
+	vhostUserNeedReply   uint32 = 0x8
 )
 
 const (
-	VirtioBlkFSizeMax    uint64 = 1 << 1
-	VirtioBlkFSegMax     uint64 = 1 << 2
-	VirtioBlkFRO         uint64 = 1 << 5
-	VirtioBlkFBlkSize    uint64 = 1 << 6
-	VirtioBlkFFlush      uint64 = 1 << 9
-	VirtioBlkFMQ         uint64 = 1 << 12
-	VirtioBlkFDiscard    uint64 = 1 << 13
-	VirtioFRingIndirect  uint64 = 1 << 28
-	VirtioFRingEventIdx  uint64 = 1 << 29
-	VhostUserFProtoFeats uint64 = 1 << 30
-	VirtioFVersion1      uint64 = 1 << 32
+	vhostUserHeaderSize       = 12
+	vhostUserMemoryRegionSize = 32
+	vhostUserVringStateSize   = 8
+	vhostUserVringAddrSize    = 40
+	vhostUserConfigHeaderSize = 12
+	vhostUserConfigMaxSize    = 256
+	vhostUserSingleMemRegSize = 40
+	vhostUserMaxPayloadSize   = 64 * 1024
+
+	vhostUserVringIdxMask  uint64 = 0xff
+	vhostUserVringNoFDMask uint64 = 1 << 8
 )
 
 const (
-	VhostUserProtocolFMQ                uint64 = 1 << 0
-	VhostUserProtocolFReplyAck          uint64 = 1 << 3
-	VhostUserProtocolFConfig            uint64 = 1 << 9
-	VhostUserProtocolFResetDevice       uint64 = 1 << 13
-	VhostUserProtocolFConfigureMemSlots uint64 = 1 << 15
-	VhostUserProtocolFStatus            uint64 = 1 << 16
+	vhostUserGetFeatures         uint32 = 1
+	vhostUserSetFeatures         uint32 = 2
+	vhostUserSetOwner            uint32 = 3
+	vhostUserResetOwner          uint32 = 4
+	vhostUserSetMemTable         uint32 = 5
+	vhostUserSetLogBase          uint32 = 6
+	vhostUserSetLogFD            uint32 = 7
+	vhostUserSetVringNum         uint32 = 8
+	vhostUserSetVringAddr        uint32 = 9
+	vhostUserSetVringBase        uint32 = 10
+	vhostUserGetVringBase        uint32 = 11
+	vhostUserSetVringKick        uint32 = 12
+	vhostUserSetVringCall        uint32 = 13
+	vhostUserSetVringErr         uint32 = 14
+	vhostUserGetProtocolFeatures uint32 = 15
+	vhostUserSetProtocolFeatures uint32 = 16
+	vhostUserGetQueueNum         uint32 = 17
+	vhostUserSetVringEnable      uint32 = 18
+	vhostUserGetConfig           uint32 = 24
+	vhostUserSetConfig           uint32 = 25
+	vhostUserResetDevice         uint32 = 34
+	vhostUserGetMaxMemSlots      uint32 = 36
+	vhostUserAddMemRegion        uint32 = 37
+	vhostUserRemMemRegion        uint32 = 38
+	vhostUserSetStatus           uint32 = 39
+	vhostUserGetStatus           uint32 = 40
 )
 
 const (
-	VirtioBlkTIn      uint32 = 0
-	VirtioBlkTOut     uint32 = 1
-	VirtioBlkTFlush   uint32 = 4
-	VirtioBlkTGetID   uint32 = 8
-	VirtioBlkTDiscard uint32 = 11
+	vhostUserProtocolFMQ                uint64 = 1 << 0
+	vhostUserProtocolFReplyAck          uint64 = 1 << 3
+	vhostUserProtocolFConfig            uint64 = 1 << 9
+	vhostUserProtocolFResetDevice       uint64 = 1 << 13
+	vhostUserProtocolFConfigureMemSlots uint64 = 1 << 15
+	vhostUserProtocolFStatus            uint64 = 1 << 16
 )
 
 const (
-	VirtioBlkSOK     uint8 = 0
-	VirtioBlkSIOErr  uint8 = 1
-	VirtioBlkSUnsupp uint8 = 2
+	virtioBlkSectorSize        = 512
+	virtioBlkConfigSize        = 60
+	virtioBlkReqHeaderSize     = 16
+	virtioBlkDiscardSegSize    = 16
+	virtqDescSize              = 16
+	virtioBlkMaxSegmentSize    = 1 << 20
+	virtioBlkMaxDiscardSectors = 1 << 22
+	virtioBlkMaxDiscardSeg     = 128
 )
 
 const (
-	VringDescFNext     uint16 = 1
-	VringDescFWrite    uint16 = 2
-	VringDescFIndirect uint16 = 4
-
-	VringAvailFNoInterrupt uint16 = 1
+	virtioBlkFSizeMax          uint64 = 1 << 1
+	virtioBlkFSegMax           uint64 = 1 << 2
+	virtioBlkFRO               uint64 = 1 << 5
+	virtioBlkFBlkSize          uint64 = 1 << 6
+	virtioBlkFFlush            uint64 = 1 << 9
+	virtioBlkFMQ               uint64 = 1 << 12
+	virtioBlkFDiscard          uint64 = 1 << 13
+	virtioFRingIndirect        uint64 = 1 << 28
+	virtioFRingEventIdx        uint64 = 1 << 29
+	vhostUserFProtocolFeatures uint64 = 1 << 30
+	virtioFVersion1            uint64 = 1 << 32
 )
 
-type VhostUserHeader struct {
+const (
+	virtioBlkTIn      uint32 = 0
+	virtioBlkTOut     uint32 = 1
+	virtioBlkTFlush   uint32 = 4
+	virtioBlkTGetID   uint32 = 8
+	virtioBlkTDiscard uint32 = 11
+)
+
+const (
+	virtioBlkSOK     uint8 = 0
+	virtioBlkSIOErr  uint8 = 1
+	virtioBlkSUnsupp uint8 = 2
+)
+
+const (
+	vringDescFNext     uint16 = 1
+	vringDescFWrite    uint16 = 2
+	vringDescFIndirect uint16 = 4
+
+	vringAvailFNoInterrupt uint16 = 1
+)
+
+type vhostUserHeader struct {
 	Request uint32
 	Flags   uint32
 	Size    uint32
 }
 
-func (h VhostUserHeader) MarshalBinary() []byte {
-	buf := make([]byte, VhostUserHeaderSize)
-	binary.LittleEndian.PutUint32(buf[0:4], h.Request)
-	binary.LittleEndian.PutUint32(buf[4:8], h.Flags)
-	binary.LittleEndian.PutUint32(buf[8:12], h.Size)
+func (h vhostUserHeader) encodeInto(dst []byte) {
+	binary.LittleEndian.PutUint32(dst[0:4], h.Request)
+	binary.LittleEndian.PutUint32(dst[4:8], h.Flags)
+	binary.LittleEndian.PutUint32(dst[8:12], h.Size)
+}
+
+func (h vhostUserHeader) encode() []byte {
+	buf := make([]byte, vhostUserHeaderSize)
+	h.encodeInto(buf)
 	return buf
 }
 
-func decodeVhostUserHeader(b []byte) (VhostUserHeader, error) {
-	if len(b) < VhostUserHeaderSize {
-		return VhostUserHeader{}, fmt.Errorf("%w: short header", ErrProtocol)
+func decodeVhostUserHeader(b []byte) (vhostUserHeader, error) {
+	if len(b) < vhostUserHeaderSize {
+		return vhostUserHeader{}, fmt.Errorf("%w: short header: got %d, want >= %d", ErrProtocol, len(b), vhostUserHeaderSize)
 	}
-	return VhostUserHeader{
+	return vhostUserHeader{
 		Request: binary.LittleEndian.Uint32(b[0:4]),
 		Flags:   binary.LittleEndian.Uint32(b[4:8]),
 		Size:    binary.LittleEndian.Uint32(b[8:12]),
 	}, nil
 }
 
-type VhostUserMemoryRegion struct {
+type vhostUserMemoryRegion struct {
 	GuestPhysAddr uint64
 	MemorySize    uint64
 	UserspaceAddr uint64
 	MmapOffset    uint64
 }
 
-func decodeMemoryRegion(b []byte) (VhostUserMemoryRegion, error) {
-	if len(b) < VhostUserMemoryRegionSize {
-		return VhostUserMemoryRegion{}, fmt.Errorf("%w: short memory region", ErrProtocol)
+func decodeVhostUserMemoryRegion(b []byte) (vhostUserMemoryRegion, error) {
+	if len(b) < vhostUserMemoryRegionSize {
+		return vhostUserMemoryRegion{}, fmt.Errorf("%w: short memory region: got %d, want >= %d", ErrProtocol, len(b), vhostUserMemoryRegionSize)
 	}
-	return VhostUserMemoryRegion{
+	return vhostUserMemoryRegion{
 		GuestPhysAddr: binary.LittleEndian.Uint64(b[0:8]),
 		MemorySize:    binary.LittleEndian.Uint64(b[8:16]),
 		UserspaceAddr: binary.LittleEndian.Uint64(b[16:24]),
@@ -149,29 +165,29 @@ func decodeMemoryRegion(b []byte) (VhostUserMemoryRegion, error) {
 	}, nil
 }
 
-type VhostUserVringState struct {
+type vhostUserVringState struct {
 	Index uint32
 	Num   uint32
 }
 
-func (s VhostUserVringState) MarshalBinary() []byte {
-	buf := make([]byte, VhostUserVringStateSize)
+func (s vhostUserVringState) encode() []byte {
+	buf := make([]byte, vhostUserVringStateSize)
 	binary.LittleEndian.PutUint32(buf[0:4], s.Index)
 	binary.LittleEndian.PutUint32(buf[4:8], s.Num)
 	return buf
 }
 
-func decodeVringState(b []byte) (VhostUserVringState, error) {
-	if len(b) != VhostUserVringStateSize {
-		return VhostUserVringState{}, fmt.Errorf("%w: invalid vring state size %d", ErrProtocol, len(b))
+func decodeVhostUserVringState(b []byte) (vhostUserVringState, error) {
+	if len(b) != vhostUserVringStateSize {
+		return vhostUserVringState{}, fmt.Errorf("%w: invalid vring state size: got %d, want %d", ErrProtocol, len(b), vhostUserVringStateSize)
 	}
-	return VhostUserVringState{
+	return vhostUserVringState{
 		Index: binary.LittleEndian.Uint32(b[0:4]),
 		Num:   binary.LittleEndian.Uint32(b[4:8]),
 	}, nil
 }
 
-type VhostUserVringAddr struct {
+type vhostUserVringAddr struct {
 	Index         uint32
 	Flags         uint32
 	DescUserAddr  uint64
@@ -180,11 +196,11 @@ type VhostUserVringAddr struct {
 	LogGuestAddr  uint64
 }
 
-func decodeVringAddr(b []byte) (VhostUserVringAddr, error) {
-	if len(b) != VhostUserVringAddrSize {
-		return VhostUserVringAddr{}, fmt.Errorf("%w: invalid vring addr size %d", ErrProtocol, len(b))
+func decodeVhostUserVringAddr(b []byte) (vhostUserVringAddr, error) {
+	if len(b) != vhostUserVringAddrSize {
+		return vhostUserVringAddr{}, fmt.Errorf("%w: invalid vring addr size: got %d, want %d", ErrProtocol, len(b), vhostUserVringAddrSize)
 	}
-	return VhostUserVringAddr{
+	return vhostUserVringAddr{
 		Index:         binary.LittleEndian.Uint32(b[0:4]),
 		Flags:         binary.LittleEndian.Uint32(b[4:8]),
 		DescUserAddr:  binary.LittleEndian.Uint64(b[8:16]),
@@ -194,7 +210,7 @@ func decodeVringAddr(b []byte) (VhostUserVringAddr, error) {
 	}, nil
 }
 
-type VirtioBlkConfig struct {
+type virtioBlkConfig struct {
 	Capacity               uint64
 	SizeMax                uint32
 	SegMax                 uint32
@@ -217,9 +233,9 @@ type VirtioBlkConfig struct {
 	WriteZeroesMayUnmap    uint8
 }
 
-func BuildBlkConfig(backend BlockBackend, numQueues uint16, maxQueueSize uint16) VirtioBlkConfig {
+func buildBlkConfig(backend BlockBackend, numQueues, maxQueueSize uint16) virtioBlkConfig {
 	size := max(backend.Size(), 0)
-	capacity := uint64(size) / VirtioBlkSectorSize
+	capacity := uint64(size) / virtioBlkSectorSize
 	blkSize := backend.BlockSize()
 	if blkSize == 0 {
 		blkSize = DefaultBlockSize
@@ -233,27 +249,20 @@ func BuildBlkConfig(backend BlockBackend, numQueues uint16, maxQueueSize uint16)
 	} else {
 		segMax = 1
 	}
-	discardAlign := blkSize / VirtioBlkSectorSize
+	discardAlign := blkSize / virtioBlkSectorSize
 	if discardAlign == 0 {
 		discardAlign = 1
 	}
-	maxDiscard := uint32(VirtioBlkMaxDiscardSectors)
-	if capacity < uint64(maxDiscard) {
-		if capacity > math.MaxUint32 {
-			maxDiscard = math.MaxUint32
-		} else {
-			maxDiscard = uint32(capacity)
-		}
-	}
-	maxDiscardSeg := uint32(128)
+	maxDiscard := uint32(min(capacity, virtioBlkMaxDiscardSectors))
+	maxDiscardSeg := uint32(virtioBlkMaxDiscardSeg)
 	if backend.ReadOnly() {
 		maxDiscard = 0
 		maxDiscardSeg = 0
 		discardAlign = 0
 	}
-	return VirtioBlkConfig{
+	return virtioBlkConfig{
 		Capacity:               capacity,
-		SizeMax:                VirtioBlkMaxSegmentSize,
+		SizeMax:                virtioBlkMaxSegmentSize,
 		SegMax:                 segMax,
 		BlkSize:                blkSize,
 		Writeback:              1,
@@ -264,8 +273,8 @@ func BuildBlkConfig(backend BlockBackend, numQueues uint16, maxQueueSize uint16)
 	}
 }
 
-func (c VirtioBlkConfig) MarshalBinary() []byte {
-	buf := make([]byte, VirtioBlkConfigSize)
+func (c virtioBlkConfig) encode() []byte {
+	buf := make([]byte, virtioBlkConfigSize)
 	binary.LittleEndian.PutUint64(buf[0:8], c.Capacity)
 	binary.LittleEndian.PutUint32(buf[8:12], c.SizeMax)
 	binary.LittleEndian.PutUint32(buf[12:16], c.SegMax)
@@ -296,7 +305,7 @@ type virtqDesc struct {
 	next  uint16
 }
 
-func decodeVirtqDesc(b []byte) virtqDesc {
+func decodeVirtqDesc(b [virtqDescSize]byte) virtqDesc {
 	return virtqDesc{
 		addr:  binary.LittleEndian.Uint64(b[0:8]),
 		len:   binary.LittleEndian.Uint32(b[8:12]),
@@ -310,38 +319,52 @@ type virtioBlkReqHeader struct {
 	sector  uint64
 }
 
-func decodeVirtioBlkReqHeader(b []byte) virtioBlkReqHeader {
+func decodeVirtioBlkReqHeader(b [virtioBlkReqHeaderSize]byte) virtioBlkReqHeader {
 	return virtioBlkReqHeader{
 		reqType: binary.LittleEndian.Uint32(b[0:4]),
 		sector:  binary.LittleEndian.Uint64(b[8:16]),
 	}
 }
 
-func supportedDeviceFeatures(backend BlockBackend, numQueues uint32) uint64 {
-	feats := VirtioBlkFSizeMax |
-		VirtioBlkFSegMax |
-		VirtioBlkFBlkSize |
-		VirtioBlkFFlush |
-		VirtioFRingIndirect |
-		VirtioFRingEventIdx |
-		VhostUserFProtoFeats |
-		VirtioFVersion1
+type virtioBlkDiscardSeg struct {
+	sector     uint64
+	numSectors uint32
+	flags      uint32
+}
+
+func decodeVirtioBlkDiscardSeg(b [virtioBlkDiscardSegSize]byte) virtioBlkDiscardSeg {
+	return virtioBlkDiscardSeg{
+		sector:     binary.LittleEndian.Uint64(b[0:8]),
+		numSectors: binary.LittleEndian.Uint32(b[8:12]),
+		flags:      binary.LittleEndian.Uint32(b[12:16]),
+	}
+}
+
+func supportedDeviceFeatures(backend BlockBackend, numQueues uint16) uint64 {
+	feats := virtioBlkFSizeMax |
+		virtioBlkFSegMax |
+		virtioBlkFBlkSize |
+		virtioBlkFFlush |
+		virtioFRingIndirect |
+		virtioFRingEventIdx |
+		vhostUserFProtocolFeatures |
+		virtioFVersion1
 	if numQueues > 1 {
-		feats |= VirtioBlkFMQ
+		feats |= virtioBlkFMQ
 	}
 	if backend.ReadOnly() {
-		feats |= VirtioBlkFRO
+		feats |= virtioBlkFRO
 	} else {
-		feats |= VirtioBlkFDiscard
+		feats |= virtioBlkFDiscard
 	}
 	return feats
 }
 
 func supportedProtocolFeatures() uint64 {
-	return VhostUserProtocolFMQ |
-		VhostUserProtocolFReplyAck |
-		VhostUserProtocolFConfig |
-		VhostUserProtocolFResetDevice |
-		VhostUserProtocolFConfigureMemSlots |
-		VhostUserProtocolFStatus
+	return vhostUserProtocolFMQ |
+		vhostUserProtocolFReplyAck |
+		vhostUserProtocolFConfig |
+		vhostUserProtocolFResetDevice |
+		vhostUserProtocolFConfigureMemSlots |
+		vhostUserProtocolFStatus
 }

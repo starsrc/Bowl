@@ -2,18 +2,11 @@ package layer
 
 import (
 	"context"
-	"errors"
 	"slices"
-	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/starsrc/bowl/internal/layer/metadata/sqlcgen"
 	"github.com/starsrc/bowl/internal/objectstore"
-)
-
-const (
-	pendingSweepBatchSize = 256
-	objectCleanupTimeout  = 10 * time.Second
 )
 
 func sortedInt64MapEntries(m map[int64]int64) ([]int64, []int64) {
@@ -263,81 +256,25 @@ func applyObjectRefDeltas(ctx context.Context, q *sqlcgen.Queries, netDeltas map
 }
 
 func sweepPendingObjects(ctx context.Context, db *pgxpool.Pool, objects objectstore.Store, keys []string, includeAllPending bool) {
-	if db == nil || objects == nil {
-		return
-	}
-	if ctx == nil || ctx.Err() != nil {
+	if db == nil {
 		return
 	}
 	q := sqlcgen.New(db)
-	attempted := make(map[string]struct{}, len(keys))
-
-	sweepKey := func(k string) {
-		if k == "" {
-			return
-		}
-		if _, seen := attempted[k]; seen {
-			return
-		}
-		attempted[k] = struct{}{}
-		err := objects.Delete(ctx, objectstore.ObjectKey(k))
-		if err != nil && !errors.Is(err, objectstore.ErrNotFound) {
-			return
-		}
-		_ = q.DeletePendingObjectDelete(ctx, k)
+	opts := objectstore.PendingSweepOptions{
+		DeletePendingKey: q.DeletePendingObjectDelete,
 	}
-
-	for _, k := range keys {
-		if ctx.Err() != nil {
-			return
-		}
-		sweepKey(k)
-	}
-
-	if !includeAllPending {
-		return
-	}
-
-	for {
-		if ctx.Err() != nil {
-			return
-		}
-		rows, err := q.ListPendingObjectDeletes(ctx, pendingSweepBatchSize)
-		if err != nil || len(rows) == 0 {
-			return
-		}
-		progressed := false
-		for _, row := range rows {
-			if ctx.Err() != nil {
-				return
+	if includeAllPending {
+		opts.ListPending = func(ctx context.Context, limit int) ([]string, error) {
+			rows, err := q.ListPendingObjectDeletes(ctx, int32(limit))
+			if err != nil {
+				return nil, err
 			}
-			if _, seen := attempted[row.ObjectKey]; seen {
-				continue
+			pending := make([]string, len(rows))
+			for i, row := range rows {
+				pending[i] = row.ObjectKey
 			}
-			progressed = true
-			sweepKey(row.ObjectKey)
-		}
-		if !progressed || len(rows) < pendingSweepBatchSize {
-			return
+			return pending, nil
 		}
 	}
-}
-
-func cleanupPutObjects(objects objectstore.Store, extents []objectstore.Extent) {
-	if objects == nil || len(extents) == 0 {
-		return
-	}
-	cleanupCtx, cancel := context.WithTimeout(context.Background(), objectCleanupTimeout)
-	defer cancel()
-	seen := make(map[objectstore.ObjectKey]struct{}, len(extents))
-	for _, ext := range extents {
-		if ext.Key == "" {
-			continue
-		}
-		if _, ok := seen[ext.Key]; ok {
-			continue
-		}
-		seen[ext.Key] = struct{}{}
-		_ = objects.Delete(cleanupCtx, ext.Key)
-	}
+	objectstore.SweepPendingDeletes(ctx, objects, keys, opts)
 }

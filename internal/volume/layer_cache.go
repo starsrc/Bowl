@@ -10,7 +10,6 @@ import (
 	"io"
 	"slices"
 	"sync"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -22,8 +21,6 @@ import (
 
 const (
 	layerCacheFormatVersion int32 = 1
-	pendingSweepBatchSize         = 256
-	objectCleanupTimeout          = 10 * time.Second
 )
 
 type layerCacheBuildMode string
@@ -364,7 +361,7 @@ func (s *pgStore) tryBuildSharedRaw(ctx context.Context, req layerCacheBuildRequ
 	}
 	ext4ExtentsJSON, err := marshalObjectExtents(ext4Extents)
 	if err != nil {
-		cleanupPutObjects(s.objects, ext4Extents)
+		objectstore.CleanupPutObjects(s.objects, ext4Extents)
 		return layerCacheEntry{}, "", false, err
 	}
 
@@ -439,15 +436,15 @@ func (s *pgStore) tryBuildSharedRaw(ctx context.Context, req layerCacheBuildRequ
 		return nil
 	})
 	if err != nil {
-		cleanupPutObjects(s.objects, ext4Extents)
+		objectstore.CleanupPutObjects(s.objects, ext4Extents)
 		return layerCacheEntry{}, "", false, err
 	}
 	if parentVanished {
-		cleanupPutObjects(s.objects, ext4Extents)
+		objectstore.CleanupPutObjects(s.objects, ext4Extents)
 		return layerCacheEntry{}, "", false, nil
 	}
 	if raced {
-		cleanupPutObjects(s.objects, ext4Extents)
+		objectstore.CleanupPutObjects(s.objects, ext4Extents)
 	}
 	return result, mode, true, nil
 }
@@ -478,18 +475,18 @@ func (s *pgStore) buildAndPersistFromInodes(
 	}
 	ext4Extents, err := s.objects.Put(ctx, bytes.NewReader(ext4Compressed))
 	if err != nil {
-		cleanupPutObjects(s.objects, rawExtents)
+		objectstore.CleanupPutObjects(s.objects, rawExtents)
 		return layerCacheEntry{}, "", err
 	}
 
 	rawExtentsJSON, err := marshalObjectExtents(rawExtents)
 	if err != nil {
-		cleanupPutObjects(s.objects, rawExtents, ext4Extents)
+		objectstore.CleanupPutObjects(s.objects, rawExtents, ext4Extents)
 		return layerCacheEntry{}, "", err
 	}
 	ext4ExtentsJSON, err := marshalObjectExtents(ext4Extents)
 	if err != nil {
-		cleanupPutObjects(s.objects, rawExtents, ext4Extents)
+		objectstore.CleanupPutObjects(s.objects, rawExtents, ext4Extents)
 		return layerCacheEntry{}, "", err
 	}
 
@@ -549,11 +546,11 @@ func (s *pgStore) buildAndPersistFromInodes(
 		return nil
 	})
 	if err != nil {
-		cleanupPutObjects(s.objects, rawExtents, ext4Extents)
+		objectstore.CleanupPutObjects(s.objects, rawExtents, ext4Extents)
 		return layerCacheEntry{}, "", err
 	}
 	if raced {
-		cleanupPutObjects(s.objects, rawExtents, ext4Extents)
+		objectstore.CleanupPutObjects(s.objects, rawExtents, ext4Extents)
 	}
 	return result, mode, nil
 }
@@ -740,79 +737,22 @@ func incObjectRefsForKeys(ctx context.Context, q *sqlcgen.Queries, keys []string
 }
 
 func sweepPendingObjects(ctx context.Context, db *pgxpool.Pool, objects objectstore.Store, keys []string) {
-	if db == nil || objects == nil {
-		return
-	}
-	if ctx == nil || ctx.Err() != nil {
+	if db == nil {
 		return
 	}
 	q := sqlcgen.New(db)
-	attempted := make(map[string]struct{}, len(keys))
-
-	sweepBatch := func(batch []string) {
-		var done []string
-		for _, k := range batch {
-			if ctx.Err() != nil {
-				break
+	objectstore.SweepPendingDeletes(ctx, objects, keys, objectstore.PendingSweepOptions{
+		ListPending: func(ctx context.Context, limit int) ([]string, error) {
+			rows, err := q.ListLayerCachePendingObjectDeletes(ctx, int32(limit))
+			if err != nil {
+				return nil, err
 			}
-			if k == "" {
-				continue
+			pending := make([]string, len(rows))
+			for i, row := range rows {
+				pending[i] = row.ObjectKey
 			}
-			if _, seen := attempted[k]; seen {
-				continue
-			}
-			attempted[k] = struct{}{}
-			err := objects.Delete(ctx, objectstore.ObjectKey(k))
-			if err != nil && !errors.Is(err, objectstore.ErrNotFound) {
-				continue
-			}
-			done = append(done, k)
-		}
-		if len(done) > 0 {
-			_ = q.DeleteLayerCachePendingObjectDeletes(ctx, done)
-		}
-	}
-
-	if len(keys) > 0 {
-		sweepBatch(keys)
-	}
-
-	for {
-		if ctx.Err() != nil {
-			return
-		}
-		rows, err := q.ListLayerCachePendingObjectDeletes(ctx, pendingSweepBatchSize)
-		if err != nil || len(rows) == 0 {
-			return
-		}
-		var next []string
-		for _, row := range rows {
-			if _, seen := attempted[row.ObjectKey]; seen {
-				continue
-			}
-			next = append(next, row.ObjectKey)
-		}
-		if len(next) == 0 {
-			return
-		}
-		sweepBatch(next)
-		if len(rows) < pendingSweepBatchSize {
-			return
-		}
-	}
-}
-
-func cleanupPutObjects(objects objectstore.Store, extentGroups ...[]objectstore.Extent) {
-	if objects == nil {
-		return
-	}
-	keys := entryObjectKeys(extentGroups...)
-	if len(keys) == 0 {
-		return
-	}
-	cleanupCtx, cancel := context.WithTimeout(context.Background(), objectCleanupTimeout)
-	defer cancel()
-	for _, k := range keys {
-		_ = objects.Delete(cleanupCtx, objectstore.ObjectKey(k))
-	}
+			return pending, nil
+		},
+		DeletePending: q.DeleteLayerCachePendingObjectDeletes,
+	})
 }

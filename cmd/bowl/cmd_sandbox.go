@@ -19,6 +19,10 @@ func (a *app) newSandboxCmd() *cobra.Command {
 		Use:     "sandbox",
 		Aliases: []string{"sb"},
 		Short:   "Manage sandboxes",
+		Args:    cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return cmd.Help()
+		},
 	}
 
 	cmd.AddCommand(
@@ -27,7 +31,6 @@ func (a *app) newSandboxCmd() *cobra.Command {
 		a.newSandboxInspectCmd(),
 		a.newSandboxRmCmd(),
 		a.newSandboxExecCmd(),
-		a.newSandboxCommitCmd(),
 		a.newSandboxForkCmd(),
 		a.newSandboxIngressTokenCmd(),
 	)
@@ -39,6 +42,7 @@ func (a *app) newSandboxCreateCmd() *cobra.Command {
 	var id string
 	var volumeID string
 	var branch string
+	var commitID string
 	var readOnly bool
 	var imageRef string
 	var volumeName string
@@ -64,6 +68,12 @@ func (a *app) newSandboxCreateCmd() *cobra.Command {
 			if volumeID == "" && imageRef == "" {
 				return usageError("either --volume or --image is required")
 			}
+			if commitID != "" && imageRef != "" {
+				return usageError("cannot specify --commit with --image")
+			}
+			if commitID != "" && branch != "" {
+				return usageError("cannot specify both --branch and --commit")
+			}
 
 			ports, err := parsePorts(exposeStrs)
 			if err != nil {
@@ -84,10 +94,15 @@ func (a *app) newSandboxCreateCmd() *cobra.Command {
 			}
 
 			if volumeID != "" {
+				ro := readOnly
+				if commitID != "" && !cmd.Flags().Changed("ro") {
+					ro = true
+				}
 				req.Existing = &api.ExistingVolumeSpec{
 					VolumeID: volumeID,
 					Branch:   branch,
-					ReadOnly: readOnly,
+					CommitID: commitID,
+					ReadOnly: ro,
 				}
 			} else {
 				req.NewVolume = &api.NewRootfsVolumeSpec{
@@ -120,6 +135,7 @@ func (a *app) newSandboxCreateCmd() *cobra.Command {
 	cmd.Flags().StringVar(&id, "id", "", "Optional sandbox ID")
 	cmd.Flags().StringVar(&volumeID, "volume", "", "Existing volume ID")
 	cmd.Flags().StringVar(&branch, "branch", "", "Volume branch")
+	cmd.Flags().StringVar(&commitID, "commit", "", "Pinned immutable commit ID (read-only mount)")
 	cmd.Flags().BoolVar(&readOnly, "ro", false, "Mount existing volume read-only")
 	cmd.Flags().StringVar(&imageRef, "image", "", "OCI image reference for a new rootfs volume")
 	cmd.Flags().StringVar(&volumeName, "volume-name", "", "Name for new rootfs volume")
@@ -264,35 +280,8 @@ func (a *app) newSandboxExecCmd() *cobra.Command {
 	return cmd
 }
 
-func (a *app) newSandboxCommitCmd() *cobra.Command {
-	var message string
-	var author string
-
-	cmd := &cobra.Command{
-		Use:   "commit <id>",
-		Short: "Commit a running sandbox's filesystem changes",
-		Args:  cobra.ExactArgs(1),
-		RunE: a.run(func(cmd *cobra.Command, args []string, c *client.Client) error {
-			ci, err := c.CommitSandbox(cmd.Context(), args[0], api.SandboxCommitRequest{
-				Message: message,
-				Author:  author,
-			})
-			if err != nil {
-				return err
-			}
-			return a.printCommit(ci)
-		}),
-	}
-	cmd.Flags().StringVarP(&message, "message", "m", "", "Commit message")
-	cmd.Flags().StringVar(&author, "author", "", "Commit author")
-	return cmd
-}
-
 func (a *app) newSandboxForkCmd() *cobra.Command {
 	var newBranch string
-	var commitBeforeFork bool
-	var message string
-	var author string
 	var readOnly bool
 	var vcpu int
 	var mem int
@@ -322,17 +311,14 @@ func (a *app) newSandboxForkCmd() *cobra.Command {
 			}
 
 			req := api.ForkSandboxRequest{
-				NewBranch:        newBranch,
-				SandboxID:        sandboxID,
-				CommitBeforeFork: commitBeforeFork,
-				CommitMessage:    message,
-				CommitAuthor:     author,
-				ReadOnly:         readOnly,
-				EgressPolicyID:   egressPolicy,
-				VCPUCount:        vcpu,
-				MemSizeMiB:       mem,
-				ExposedPorts:     ports,
-				Env:              envMap,
+				NewBranch:      newBranch,
+				SandboxID:      sandboxID,
+				ReadOnly:       readOnly,
+				EgressPolicyID: egressPolicy,
+				VCPUCount:      vcpu,
+				MemSizeMiB:     mem,
+				ExposedPorts:   ports,
+				Env:            envMap,
 			}
 
 			if len(ports) > 0 || cmd.Flags().Changed("ingress-public") || cmd.Flags().Changed("ingress-max-conns") || cmd.Flags().Changed("ingress-max-bytes-per-sec") {
@@ -351,9 +337,6 @@ func (a *app) newSandboxForkCmd() *cobra.Command {
 		}),
 	}
 	cmd.Flags().StringVar(&newBranch, "branch", "", "New branch name (required)")
-	cmd.Flags().BoolVar(&commitBeforeFork, "commit", false, "Commit source sandbox before forking")
-	cmd.Flags().StringVarP(&message, "message", "m", "", "Commit message when --commit is set")
-	cmd.Flags().StringVar(&author, "author", "", "Commit author when --commit is set")
 	cmd.Flags().BoolVar(&readOnly, "ro", false, "Mount forked volume read-only")
 	cmd.Flags().IntVar(&vcpu, "vcpu", 0, "Number of vCPUs")
 	cmd.Flags().IntVar(&mem, "mem", 0, "Memory size in MiB")

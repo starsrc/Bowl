@@ -22,9 +22,12 @@ import (
 	"github.com/starsrc/bowl/internal/control/client"
 	"github.com/starsrc/bowl/internal/objectstore"
 	"github.com/starsrc/bowl/internal/obs"
+	"github.com/starsrc/bowl/internal/sandbox"
 	"github.com/starsrc/bowl/internal/sandbox/egress"
 	"github.com/starsrc/bowl/internal/sandbox/ingress"
 	"github.com/starsrc/bowl/internal/sandbox/vhostblk"
+	"github.com/starsrc/bowl/internal/sandbox/vmm/vmmtest"
+	"github.com/starsrc/bowl/internal/volume"
 )
 
 func StartServers(cfg Config, handler http.Handler, ingressSrv *http.Server, ingressProxy *ingress.Proxy) (*ServerGroup, error) {
@@ -140,6 +143,9 @@ func TestParseConfigDefaultsAndValidationErrors(t *testing.T) {
 		{"--vhostblk-max-queue-size", "300"},
 		{"--vhostblk-iops-per-sec", "-1"},
 		{"--sandbox-lease-ttl", "-5s"},
+		{"--volume-block-flush-threshold-bytes", "-1"},
+		{"--volume-block-flush-min-interval", "-1s"},
+		{"--volume-pending-delete-grace", "-1s"},
 		{"--egress-dial-timeout", "-1s"},
 		{"--ingress-max-response-header-bytes", "-1"},
 	}
@@ -651,6 +657,108 @@ func TestParseConfigVolumeBlockDirectIO(t *testing.T) {
 	}
 	if !cfgFlagTrue.Volume.BlockDirectIO {
 		t.Fatalf("expected --volume-block-direct-io to enable BlockDirectIO")
+	}
+}
+
+func TestParseConfigVolumeFlushAndPendingDeleteGrace(t *testing.T) {
+	emptyEnv := func(string) (string, bool) { return "", false }
+
+	cfgDefault, err := parseConfig(nil, emptyEnv)
+	if err != nil {
+		t.Fatalf("parseConfig default: %v", err)
+	}
+	if cfgDefault.Volume.BlockFlushThresholdBytes != config.DefaultVolumeBlockFlushThresholdBytes ||
+		cfgDefault.Volume.BlockFlushMinInterval != config.DefaultVolumeBlockFlushMinInterval ||
+		cfgDefault.Volume.PendingDeleteGrace != config.DefaultVolumePendingDeleteGrace {
+		t.Fatalf("unexpected volume flush defaults: %+v", cfgDefault.Volume)
+	}
+
+	env := map[string]string{
+		"BOWL_VOLUME_BLOCK_FLUSH_THRESHOLD_BYTES": "16777216",
+		"BOWL_VOLUME_BLOCK_FLUSH_MIN_INTERVAL":    "5s",
+		"BOWL_VOLUME_PENDING_DELETE_GRACE":        "45s",
+	}
+	lookup := func(k string) (string, bool) {
+		v, ok := env[k]
+		return v, ok
+	}
+	cfgEnv, err := parseConfig(nil, lookup)
+	if err != nil {
+		t.Fatalf("parseConfig env: %v", err)
+	}
+	if cfgEnv.Volume.BlockFlushThresholdBytes != 16777216 ||
+		cfgEnv.Volume.BlockFlushMinInterval != 5*time.Second ||
+		cfgEnv.Volume.PendingDeleteGrace != 45*time.Second {
+		t.Fatalf("unexpected volume flush env config: %+v", cfgEnv.Volume)
+	}
+
+	cfgFlag, err := parseConfig([]string{
+		"--volume-block-flush-threshold-bytes", "0",
+		"--volume-block-flush-min-interval", "2s",
+		"--volume-pending-delete-grace", "0s",
+	}, lookup)
+	if err != nil {
+		t.Fatalf("parseConfig flags: %v", err)
+	}
+	if cfgFlag.Volume.BlockFlushThresholdBytes != 0 ||
+		cfgFlag.Volume.BlockFlushMinInterval != 2*time.Second ||
+		cfgFlag.Volume.PendingDeleteGrace != 0 {
+		t.Fatalf("unexpected volume flush flag config: %+v", cfgFlag.Volume)
+	}
+}
+
+type noopSandboxVolumeStore struct{}
+
+func (noopSandboxVolumeStore) GetVolume(context.Context, volume.VolumeID) (volume.Volume, error) {
+	return volume.Volume{}, volume.ErrNotFound
+}
+func (noopSandboxVolumeStore) CreateVolume(context.Context, volume.CreateOptions) (volume.Volume, volume.Commit, error) {
+	return volume.Volume{}, volume.Commit{}, volume.ErrInvalidInput
+}
+func (noopSandboxVolumeStore) DeleteVolume(context.Context, volume.VolumeID) error { return nil }
+func (noopSandboxVolumeStore) OpenBlockMount(context.Context, volume.AcquireMountOptions) (*volume.BlockMount, error) {
+	return nil, volume.ErrInvalidInput
+}
+func (noopSandboxVolumeStore) CreateBranch(context.Context, volume.VolumeID, string, string) (volume.Branch, error) {
+	return volume.Branch{}, volume.ErrInvalidInput
+}
+func (noopSandboxVolumeStore) DeleteBranch(context.Context, volume.VolumeID, string) error { return nil }
+
+func TestSandboxFlushMetricsExported(t *testing.T) {
+	sbMgr, err := sandbox.NewManager(sandbox.ManagerOptions{
+		Volumes:                  noopSandboxVolumeStore{},
+		VMM:                      vmmtest.NewFakeDriver(vmmtest.Hooks{}),
+		BlockDriver:              vhostblk.NewDriver(vhostblk.WithLogger(obs.DiscardLogger())),
+		WorkDir:                  t.TempDir(),
+		BlockFlushThresholdBytes: 64 << 20,
+		BlockFlushMinInterval:    10 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("sandbox.NewManager: %v", err)
+	}
+	t.Cleanup(func() { _ = sbMgr.Close() })
+
+	reg := buildObsRegistry(metricsSources{sandboxMgr: sbMgr})
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/metrics", nil)
+	newAdminHandler(reg, nil).ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /metrics status = %d, want 200", rec.Code)
+	}
+	body := rec.Body.String()
+	for _, want := range []string{
+		"bowl_sandboxes_active",
+		`bowl_sandbox_flushes_total{kind="auto",result="ok"} 0`,
+		`bowl_sandbox_flushes_total{kind="auto",result="error"} 0`,
+		`bowl_sandbox_flushes_total{kind="shutdown",result="ok"} 0`,
+		`bowl_sandbox_flushes_total{kind="shutdown",result="error"} 0`,
+		`bowl_sandbox_flushes_total{kind="shutdown",result="skipped"} 0`,
+		`bowl_sandbox_flush_duration_seconds_total{kind="auto"} 0`,
+		`bowl_sandbox_flush_duration_seconds_total{kind="shutdown"} 0`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("expected %q in /metrics output:\n%s", want, body)
+		}
 	}
 }
 

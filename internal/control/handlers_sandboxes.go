@@ -105,6 +105,7 @@ func (h *httpServer) handleCreateSandbox(w http.ResponseWriter, r *http.Request)
 		opts.Existing = &sandbox.ExistingVolumeSpec{
 			VolumeID: volume.VolumeID(req.Existing.VolumeID),
 			Branch:   req.Existing.Branch,
+			CommitID: volume.CommitID(req.Existing.CommitID),
 			ReadOnly: req.Existing.ReadOnly,
 		}
 	}
@@ -208,24 +209,6 @@ func (h *httpServer) handleExecSandbox(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (h *httpServer) handleCommitSandbox(w http.ResponseWriter, r *http.Request) {
-	if err := h.requireSandboxes(); err != nil {
-		writeError(w, err)
-		return
-	}
-	var req api.SandboxCommitRequest
-	if err := decodeJSON(w, r, &req, true); err != nil {
-		writeError(w, err)
-		return
-	}
-	commit, err := h.svc.CommitSandbox(r.Context(), sandbox.ID(r.PathValue("id")), req)
-	if err != nil {
-		writeError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusCreated, commit)
-}
-
 func (h *httpServer) handleForkSandbox(w http.ResponseWriter, r *http.Request) {
 	if err := h.requireSandboxes(); err != nil {
 		writeError(w, err)
@@ -237,13 +220,8 @@ func (h *httpServer) handleForkSandbox(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sb, err := h.svc.sandboxes.Fork(r.Context(), sandbox.ID(r.PathValue("id")), sandbox.ForkOptions{
-		NewBranch:        req.NewBranch,
-		ID:               sandbox.ID(req.SandboxID),
-		CommitBeforeFork: req.CommitBeforeFork,
-		CommitOptions: sandbox.CommitOptions{
-			Message: req.CommitMessage,
-			Author:  req.CommitAuthor,
-		},
+		NewBranch:      req.NewBranch,
+		ID:             sandbox.ID(req.SandboxID),
 		ReadOnly:       req.ReadOnly,
 		EgressPolicyID: egress.PolicyID(req.EgressPolicyID),
 		InlineEgress:   inlineEgressFromAPI(req.InlineEgress),

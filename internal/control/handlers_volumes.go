@@ -179,6 +179,24 @@ func (h *httpServer) handleResetBranch(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, branchToAPI(br))
 }
 
+func (h *httpServer) handleCommitVolume(w http.ResponseWriter, r *http.Request) {
+	if err := h.requireVolumes(); err != nil {
+		writeError(w, err)
+		return
+	}
+	var req api.VolumeCommitRequest
+	if err := decodeJSON(w, r, &req, true); err != nil {
+		writeError(w, err)
+		return
+	}
+	commit, err := h.svc.CommitVolume(r.Context(), volume.VolumeID(r.PathValue("id")), req)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, commit)
+}
+
 func (h *httpServer) handleGetCommit(w http.ResponseWriter, r *http.Request) {
 	if err := h.requireVolumes(); err != nil {
 		writeError(w, err)
@@ -340,16 +358,14 @@ func (h *httpServer) handleWriteFile(w http.ResponseWriter, r *http.Request) {
 		writeError(w, fmt.Errorf("%w: read request body: %v", errInvalidInput, err))
 		return
 	}
-	commit, err := h.svc.WriteFile(r.Context(), volume.VolumeID(r.PathValue("id")), q.Get("branch"), q.Get("path"), data, volume.WritePathOptions{
-		Mode:    mode,
-		Message: q.Get("message"),
-		Author:  q.Get("author"),
+	br, err := h.svc.WriteFile(r.Context(), volume.VolumeID(r.PathValue("id")), q.Get("branch"), q.Get("path"), data, volume.WritePathOptions{
+		Mode: mode,
 	})
 	if err != nil {
 		writeError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, commit)
+	writeJSON(w, http.StatusOK, br)
 }
 
 func (h *httpServer) handleDeletePath(w http.ResponseWriter, r *http.Request) {
@@ -358,15 +374,12 @@ func (h *httpServer) handleDeletePath(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := r.URL.Query()
-	commit, err := h.svc.DeletePath(r.Context(), volume.VolumeID(r.PathValue("id")), q.Get("branch"), q.Get("path"), volume.DeletePathOptions{
-		Message: q.Get("message"),
-		Author:  q.Get("author"),
-	})
+	br, err := h.svc.DeletePath(r.Context(), volume.VolumeID(r.PathValue("id")), q.Get("branch"), q.Get("path"))
 	if err != nil {
 		writeError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, commit)
+	writeJSON(w, http.StatusOK, br)
 }
 
 func (h *httpServer) handleListMounts(w http.ResponseWriter, r *http.Request) {

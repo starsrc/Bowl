@@ -134,11 +134,20 @@ type CreateBranchRequest struct {
 }
 
 type BranchInfo struct {
-	VolumeID  string    `json:"volume_id"`
-	Name      string    `json:"name"`
-	CommitID  string    `json:"commit_id"`
-	CreatedAt time.Time `json:"created_at"`
-	UpdatedAt time.Time `json:"updated_at"`
+	VolumeID            string    `json:"volume_id"`
+	Name                string    `json:"name"`
+	CommitID            string    `json:"commit_id"`
+	HasUncommittedUpper bool      `json:"has_uncommitted_upper,omitempty"`
+	UpperBytes          int64     `json:"upper_bytes,omitempty"`
+	UpperFiles          int64     `json:"upper_files,omitempty"`
+	CreatedAt           time.Time `json:"created_at"`
+	UpdatedAt           time.Time `json:"updated_at"`
+}
+
+type VolumeCommitRequest struct {
+	Branch  string `json:"branch,omitempty"`
+	Message string `json:"message,omitempty"`
+	Author  string `json:"author,omitempty"`
 }
 
 type ResetBranchRequest struct {
@@ -223,6 +232,7 @@ type MountInfo struct {
 type ExistingVolumeSpec struct {
 	VolumeID string `json:"volume_id"`
 	Branch   string `json:"branch,omitempty"`
+	CommitID string `json:"commit_id,omitempty"`
 	ReadOnly bool   `json:"read_only,omitempty"`
 }
 
@@ -332,29 +342,21 @@ type ExecResponse struct {
 	TimedOut bool   `json:"timed_out,omitempty"`
 }
 
-type SandboxCommitRequest struct {
-	Message string `json:"message,omitempty"`
-	Author  string `json:"author,omitempty"`
-}
-
 type ForkSandboxRequest struct {
-	NewBranch        string              `json:"new_branch"`
-	SandboxID        string              `json:"sandbox_id,omitempty"`
-	CommitBeforeFork bool                `json:"commit_before_fork,omitempty"`
-	CommitMessage    string              `json:"commit_message,omitempty"`
-	CommitAuthor     string              `json:"commit_author,omitempty"`
-	ReadOnly         bool                `json:"read_only,omitempty"`
-	EgressPolicyID   string              `json:"egress_policy_id,omitempty"`
-	InlineEgress     *InlineEgressPolicy `json:"inline_egress,omitempty"`
-	InlineSecrets    []InlineSecretInput `json:"inline_secrets,omitempty"`
-	VCPUCount        int                 `json:"vcpu_count,omitempty"`
-	MemSizeMiB       int                 `json:"mem_size_mib,omitempty"`
-	KernelImage      string              `json:"kernel_image,omitempty"`
-	KernelBootArgs   string              `json:"kernel_boot_args,omitempty"`
-	AgentPort        uint32              `json:"agent_port,omitempty"`
-	ExposedPorts     []uint16            `json:"exposed_ports,omitempty"`
-	Ingress          *IngressConfig      `json:"ingress,omitempty"`
-	Env              map[string]string   `json:"env,omitempty"`
+	NewBranch      string              `json:"new_branch"`
+	SandboxID      string              `json:"sandbox_id,omitempty"`
+	ReadOnly       bool                `json:"read_only,omitempty"`
+	EgressPolicyID string              `json:"egress_policy_id,omitempty"`
+	InlineEgress   *InlineEgressPolicy `json:"inline_egress,omitempty"`
+	InlineSecrets  []InlineSecretInput `json:"inline_secrets,omitempty"`
+	VCPUCount      int                 `json:"vcpu_count,omitempty"`
+	MemSizeMiB     int                 `json:"mem_size_mib,omitempty"`
+	KernelImage    string              `json:"kernel_image,omitempty"`
+	KernelBootArgs string              `json:"kernel_boot_args,omitempty"`
+	AgentPort      uint32              `json:"agent_port,omitempty"`
+	ExposedPorts   []uint16            `json:"exposed_ports,omitempty"`
+	Ingress        *IngressConfig      `json:"ingress,omitempty"`
+	Env            map[string]string   `json:"env,omitempty"`
 }
 
 type IngressTokenRequest struct {

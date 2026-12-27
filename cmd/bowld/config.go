@@ -57,6 +57,9 @@ var bowldFlagKeyMap = map[string]string{
 	"volume-block-direct-io":                  "volume.block_direct_io",
 	"volume-max-cached-images":                "volume.max_cached_images",
 	"volume-default-max-bytes":                "volume.default_max_bytes",
+	"volume-block-flush-threshold-bytes":      "volume.block_flush_threshold_bytes",
+	"volume-block-flush-min-interval":         "volume.block_flush_min_interval",
+	"volume-pending-delete-grace":             "volume.pending_delete_grace",
 	"sandbox-work-dir":                        "sandbox.work_dir",
 	"sandbox-lease-ttl":                       "sandbox.lease_ttl",
 	"sandbox-ingress-rate-bytes-per-sec":      "sandbox.ingress_rate_bytes_per_sec",
@@ -132,6 +135,9 @@ func parseConfigWithOptions(args []string, lookupEnv func(string) (string, bool)
 	fs.BoolVar(&cfg.Volume.BlockDirectIO, "volume-block-direct-io", defaults.Volume.BlockDirectIO, "Open sandbox CoW delta files with O_DIRECT on Linux")
 	fs.IntVar(&cfg.Volume.MaxCachedImages, "volume-max-cached-images", defaults.Volume.MaxCachedImages, "Maximum idle cached ext4 block images")
 	fs.Int64Var(&cfg.Volume.DefaultMaxBytes, "volume-default-max-bytes", defaults.Volume.DefaultMaxBytes, "Default maximum volume size in bytes")
+	fs.Int64Var(&cfg.Volume.BlockFlushThresholdBytes, "volume-block-flush-threshold-bytes", defaults.Volume.BlockFlushThresholdBytes, "Auto-flush dirty block threshold in bytes (0 disables)")
+	fs.DurationVar(&cfg.Volume.BlockFlushMinInterval, "volume-block-flush-min-interval", defaults.Volume.BlockFlushMinInterval, "Minimum interval between automatic block flushes")
+	fs.DurationVar(&cfg.Volume.PendingDeleteGrace, "volume-pending-delete-grace", defaults.Volume.PendingDeleteGrace, "Grace period before deleting unreferenced layer objects (0 disables)")
 
 	fs.StringVar(&cfg.Sandbox.WorkDir, "sandbox-work-dir", defaults.Sandbox.WorkDir, "Sandbox runtime working directory (default: <data-dir>)")
 	fs.DurationVar(&cfg.Sandbox.LeaseTTL, "sandbox-lease-ttl", defaults.Sandbox.LeaseTTL, "Sandbox volume mount lease TTL")
@@ -251,6 +257,15 @@ func validateCommon(c Config) error {
 	}
 	if c.Volume.DefaultMaxBytes < 0 {
 		return fmt.Errorf("bowld: volume.default_max_bytes must be >= 0, got %d", c.Volume.DefaultMaxBytes)
+	}
+	if c.Volume.BlockFlushThresholdBytes < 0 {
+		return fmt.Errorf("bowld: volume.block_flush_threshold_bytes must be >= 0, got %d", c.Volume.BlockFlushThresholdBytes)
+	}
+	if c.Volume.BlockFlushMinInterval < 0 {
+		return fmt.Errorf("bowld: volume.block_flush_min_interval must be >= 0, got %s", c.Volume.BlockFlushMinInterval)
+	}
+	if c.Volume.PendingDeleteGrace < 0 {
+		return fmt.Errorf("bowld: volume.pending_delete_grace must be >= 0, got %s", c.Volume.PendingDeleteGrace)
 	}
 	if c.Sandbox.LeaseTTL < 0 {
 		return fmt.Errorf("bowld: sandbox.lease_ttl must be >= 0, got %s", c.Sandbox.LeaseTTL)

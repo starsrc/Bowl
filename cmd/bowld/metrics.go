@@ -3,6 +3,7 @@ package main
 import (
 	"net/http"
 	"net/http/pprof"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/starsrc/bowl/internal/control"
@@ -98,8 +99,7 @@ func buildObsRegistry(src metricsSources) *obs.Registry {
 	if src.sandboxMgr != nil {
 		mgr := src.sandboxMgr
 		reg.RegisterCollector(func(tw *obs.TextWriter) {
-			tw.WriteHeader("bowl_sandboxes_active", "gauge", "Current number of active sandboxes.")
-			tw.WriteGauge("bowl_sandboxes_active", nil, float64(mgr.ActiveCount()))
+			writeSandboxMetrics(tw, mgr)
 		})
 	}
 
@@ -245,6 +245,23 @@ func writeIngressMetrics(tw *obs.TextWriter, st ingress.Stats) {
 
 	tw.WriteHeader("bowl_ingress_upstream_errors_total", "counter", "Total ingress proxy upstream dial or transport errors.")
 	tw.WriteCounter("bowl_ingress_upstream_errors_total", nil, float64(st.UpstreamErrors))
+}
+
+func writeSandboxMetrics(tw *obs.TextWriter, mgr *sandbox.Manager) {
+	tw.WriteHeader("bowl_sandboxes_active", "gauge", "Current number of active sandboxes.")
+	tw.WriteGauge("bowl_sandboxes_active", nil, float64(mgr.ActiveCount()))
+
+	st := mgr.FlushStats()
+	tw.WriteHeader("bowl_sandbox_flushes_total", "counter", "Total sandbox block flushes by kind and result.")
+	tw.WriteCounter("bowl_sandbox_flushes_total", []obs.Label{{Name: "kind", Value: "auto"}, {Name: "result", Value: "ok"}}, float64(st.AutoFlushCount))
+	tw.WriteCounter("bowl_sandbox_flushes_total", []obs.Label{{Name: "kind", Value: "auto"}, {Name: "result", Value: "error"}}, float64(st.AutoFlushErrors))
+	tw.WriteCounter("bowl_sandbox_flushes_total", []obs.Label{{Name: "kind", Value: "shutdown"}, {Name: "result", Value: "ok"}}, float64(st.ShutdownFlushCount))
+	tw.WriteCounter("bowl_sandbox_flushes_total", []obs.Label{{Name: "kind", Value: "shutdown"}, {Name: "result", Value: "error"}}, float64(st.ShutdownFlushErrors))
+	tw.WriteCounter("bowl_sandbox_flushes_total", []obs.Label{{Name: "kind", Value: "shutdown"}, {Name: "result", Value: "skipped"}}, float64(st.ShutdownFlushSkipped))
+
+	tw.WriteHeader("bowl_sandbox_flush_duration_seconds_total", "counter", "Cumulative sandbox block flush duration in seconds by kind.")
+	tw.WriteCounter("bowl_sandbox_flush_duration_seconds_total", []obs.Label{{Name: "kind", Value: "auto"}}, time.Duration(st.AutoFlushTotalDurationNs).Seconds())
+	tw.WriteCounter("bowl_sandbox_flush_duration_seconds_total", []obs.Label{{Name: "kind", Value: "shutdown"}}, time.Duration(st.ShutdownFlushTotalDurationNs).Seconds())
 }
 
 func newAdminHandler(reg *obs.Registry, fr *obs.FlightRecorder) http.Handler {

@@ -204,19 +204,23 @@ func TestVolumeFSCatAndWritePiping(t *testing.T) {
 		case r.Method == http.MethodPut && r.URL.Path == "/v1/volumes/vol-1/fs/file":
 			receivedQuery = r.URL.RawQuery
 			receivedBody, _ = io.ReadAll(r.Body)
-			writeJSONResp(w, http.StatusCreated, api.CommitInfo{
-				ID:       "c-write-1",
-				VolumeID: "vol-1",
-				Message:  r.URL.Query().Get("message"),
-				Author:   r.URL.Query().Get("author"),
+			writeJSONResp(w, http.StatusOK, api.BranchInfo{
+				VolumeID:            "vol-1",
+				Name:                r.URL.Query().Get("branch"),
+				CommitID:            "c-base",
+				HasUncommittedUpper: true,
+				UpperBytes:          int64(len(receivedBody)),
+				UpperFiles:          1,
 			})
 		case r.Method == http.MethodDelete && r.URL.Path == "/v1/volumes/vol-1/fs/path":
 			receivedDeleteQuery = r.URL.RawQuery
-			writeJSONResp(w, http.StatusOK, api.CommitInfo{
-				ID:       "c-rm-1",
-				VolumeID: "vol-1",
-				Message:  r.URL.Query().Get("message"),
-				Author:   r.URL.Query().Get("author"),
+			writeJSONResp(w, http.StatusOK, api.BranchInfo{
+				VolumeID:            "vol-1",
+				Name:                r.URL.Query().Get("branch"),
+				CommitID:            "c-base",
+				HasUncommittedUpper: true,
+				UpperBytes:          0,
+				UpperFiles:          0,
 			})
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/volumes/vol-1/fs/file":
 			if r.URL.Query().Get("ref") != "feat/io" || r.URL.Query().Get("path") != "/bin/data" {
@@ -235,7 +239,7 @@ func TestVolumeFSCatAndWritePiping(t *testing.T) {
 
 	code, stdout, stderr := runCLI(
 		t,
-		[]string{"--host", srv.URL, "vol", "fs", "write", "vol-1", "/bin/data", "--branch", "feat/io", "--mode", "0755", "-m", "add bin", "--author", "alice"},
+		[]string{"--host", srv.URL, "vol", "fs", "write", "vol-1", "/bin/data", "--branch", "feat/io", "--mode", "0755"},
 		bytes.NewReader(rawPayload),
 		nil,
 	)
@@ -245,13 +249,13 @@ func TestVolumeFSCatAndWritePiping(t *testing.T) {
 	if !bytes.Equal(receivedBody, rawPayload) {
 		t.Fatalf("received body mismatch: got %x want %x", receivedBody, rawPayload)
 	}
-	for _, want := range []string{"branch=feat%2Fio", "mode=0755", "path=%2Fbin%2Fdata", "message=add+bin", "author=alice"} {
+	for _, want := range []string{"branch=feat%2Fio", "mode=0755", "path=%2Fbin%2Fdata"} {
 		if !strings.Contains(receivedQuery, want) {
 			t.Fatalf("expected %q in write query: %q", want, receivedQuery)
 		}
 	}
-	if !strings.Contains(stdout, "c-write-1") || !strings.Contains(stdout, "add bin") {
-		t.Fatalf("expected commit output from vol fs write, got %q", stdout)
+	if !strings.Contains(stdout, "feat/io") || !strings.Contains(stdout, "HAS_UNCOMMITTED_UPPER") || !strings.Contains(stdout, "true") {
+		t.Fatalf("expected branch output from vol fs write, got %q", stdout)
 	}
 
 	tmpFile := filepath.Join(t.TempDir(), "local.bin")
@@ -272,27 +276,27 @@ func TestVolumeFSCatAndWritePiping(t *testing.T) {
 	if !bytes.Equal(receivedBody, fileData) {
 		t.Fatalf("file write mismatch: got %q want %q", receivedBody, fileData)
 	}
-	if stdout != "c-write-1\n" {
-		t.Fatalf("expected quiet commit id, got %q", stdout)
+	if stdout != "main\n" {
+		t.Fatalf("expected quiet branch name, got %q", stdout)
 	}
 
 	code, stdout, stderr = runCLI(
 		t,
-		[]string{"--host", srv.URL, "--json", "vol", "fs", "rm", "vol-1", "/bin/data", "--branch", "main", "-m", "rm bin", "--author", "bob"},
+		[]string{"--host", srv.URL, "--json", "vol", "fs", "rm", "vol-1", "/bin/data", "--branch", "main"},
 		nil,
 		nil,
 	)
 	if code != ExitOK || stderr != "" {
 		t.Fatalf("vol fs rm --json failed: code=%d stderr=%q", code, stderr)
 	}
-	for _, want := range []string{"branch=main", "path=%2Fbin%2Fdata", "message=rm+bin", "author=bob"} {
+	for _, want := range []string{"branch=main", "path=%2Fbin%2Fdata"} {
 		if !strings.Contains(receivedDeleteQuery, want) {
 			t.Fatalf("expected %q in delete query: %q", want, receivedDeleteQuery)
 		}
 	}
-	var rmCommit api.CommitInfo
-	if err := json.Unmarshal([]byte(stdout), &rmCommit); err != nil || rmCommit.ID != "c-rm-1" {
-		t.Fatalf("expected CommitInfo JSON from vol fs rm, err=%v out=%q", err, stdout)
+	var rmBranch api.BranchInfo
+	if err := json.Unmarshal([]byte(stdout), &rmBranch); err != nil || rmBranch.Name != "main" || !rmBranch.HasUncommittedUpper {
+		t.Fatalf("expected BranchInfo JSON from vol fs rm, err=%v out=%q", err, stdout)
 	}
 
 	code, stdout, stderr = runCLI(
@@ -656,6 +660,8 @@ func TestFullCommandTreeRouting(t *testing.T) {
 			writeJSONResp(w, http.StatusOK, api.BranchInfo{VolumeID: "vol-1", Name: "feat/a", CommitID: "c1"})
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/volumes/vol-1/branch/reset":
 			writeJSONResp(w, http.StatusOK, api.BranchInfo{VolumeID: "vol-1", Name: "feat/a", CommitID: "c0"})
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/volumes/vol-1/commit":
+			writeJSONResp(w, http.StatusCreated, api.CommitInfo{ID: "c4", VolumeID: "vol-1"})
 		case r.Method == http.MethodDelete && r.URL.Path == "/v1/volumes/vol-1/branch":
 			w.WriteHeader(http.StatusNoContent)
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/volumes/vol-1/log":
@@ -671,7 +677,7 @@ func TestFullCommandTreeRouting(t *testing.T) {
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/volumes/vol-1/fs/stat":
 			writeJSONResp(w, http.StatusOK, api.FileAttrInfo{Ino: 2, Kind: "file", Mode: 0o644, Size: 10})
 		case r.Method == http.MethodDelete && r.URL.Path == "/v1/volumes/vol-1/fs/path":
-			writeJSONResp(w, http.StatusOK, api.CommitInfo{ID: "c-rm", VolumeID: "vol-1"})
+			writeJSONResp(w, http.StatusOK, api.BranchInfo{VolumeID: "vol-1", Name: "main", HasUncommittedUpper: true})
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/volumes/vol-1/mounts":
 			writeJSONResp(w, http.StatusOK, []api.MountInfo{{ID: "m1", Branch: "main", Mode: "rw", HolderID: "sb-1"}})
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/sandboxes":
@@ -680,8 +686,6 @@ func TestFullCommandTreeRouting(t *testing.T) {
 			writeJSONResp(w, http.StatusOK, []api.SandboxInfo{{ID: "sb-1", Status: "running", VolumeID: "vol-1", Branch: "main"}})
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/sandboxes/sb-1":
 			writeJSONResp(w, http.StatusOK, api.SandboxInfo{ID: "sb-1", Status: "running", VolumeID: "vol-1", Branch: "main"})
-		case r.Method == http.MethodPost && r.URL.Path == "/v1/sandboxes/sb-1/commit":
-			writeJSONResp(w, http.StatusCreated, api.CommitInfo{ID: "c4"})
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/sandboxes/sb-1/fork":
 			writeJSONResp(w, http.StatusCreated, api.SandboxInfo{ID: "sb-2", Status: "running", VolumeID: "vol-1", Branch: "fork-1"})
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/sandboxes/sb-1/ingress-token":
@@ -735,6 +739,7 @@ func TestFullCommandTreeRouting(t *testing.T) {
 		{"vol", "br", "ls", "vol-1"},
 		{"vol", "br", "inspect", "vol-1", "feat/a"},
 		{"vol", "br", "reset", "vol-1", "feat/a", "c0", "--prune"},
+		{"vol", "commit", "vol-1", "--branch", "main", "-m", "snap", "--author", "alice"},
 		{"vol", "br", "rm", "vol-1", "feat/a"},
 		{"vol", "log", "vol-1", "--ref", "main", "--limit", "5"},
 		{"vol", "resolve", "vol-1", "--ref", "main"},
@@ -749,8 +754,7 @@ func TestFullCommandTreeRouting(t *testing.T) {
 		{"sb", "create", "--image", "alpine:latest", "--volume-name", "root-v", "--max-bytes", "2048", "--max-files", "100"},
 		{"sb", "ls", "-a"},
 		{"sb", "inspect", "sb-1"},
-		{"sb", "commit", "sb-1", "-m", "snap"},
-		{"sb", "fork", "sb-1", "--branch", "fork-1", "--commit", "-m", "pre-fork", "--ro", "--expose", "8080", "-e", "K=V"},
+		{"sb", "fork", "sb-1", "--branch", "fork-1", "--ro", "--expose", "8080", "-e", "K=V"},
 		{"sb", "ingress-token", "sb-1", "--ttl", "10m"},
 		{"sb", "rm", "sb-1"},
 		{"egress", "pol", "create", "--name", "strict", "--default-action", "deny", "--allow-domain", "example.com", "--allowed-port", "443"},
@@ -1262,5 +1266,101 @@ func TestListCommandsNullSliceJSONEmptyArray(t *testing.T) {
 		if code != ExitOK || stderr != "" || stdout != "" {
 			t.Fatalf("command %v quiet failed: code=%d stdout=%q stderr=%q", quietArgs, code, stdout, stderr)
 		}
+	}
+}
+
+func TestVolumeCommitAndSandboxCommitPinCLI(t *testing.T) {
+	var commitReqs []api.VolumeCommitRequest
+	var createReqs []api.CreateSandboxRequest
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/volumes/vol-1/commit":
+			var req api.VolumeCommitRequest
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			commitReqs = append(commitReqs, req)
+			writeJSONResp(w, http.StatusCreated, api.CommitInfo{
+				ID:       "c-new-1",
+				VolumeID: "vol-1",
+				Message:  req.Message,
+				Author:   req.Author,
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/sandboxes":
+			var req api.CreateSandboxRequest
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			createReqs = append(createReqs, req)
+			writeJSONResp(w, http.StatusCreated, api.SandboxInfo{
+				ID:           "sb-pinned",
+				Status:       "running",
+				VolumeID:     req.Existing.VolumeID,
+				Branch:       req.Existing.Branch,
+				BaseCommitID: req.Existing.CommitID,
+				ReadOnly:     req.Existing.ReadOnly,
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	env := map[string]string{"BOWL_HOST": srv.URL}
+
+	code, stdout, stderr := runCLI(t, []string{"vol", "commit", "vol-1", "--branch", "dev", "-m", "checkpoint", "--author", "bob"}, nil, env)
+	if code != ExitOK || stderr != "" {
+		t.Fatalf("vol commit failed: code=%d stderr=%q", code, stderr)
+	}
+	if !strings.Contains(stdout, "c-new-1") || !strings.Contains(stdout, "checkpoint") {
+		t.Fatalf("unexpected vol commit output: %q", stdout)
+	}
+
+	code, stdout, stderr = runCLI(t, []string{"-q", "volume", "commit", "vol-1"}, nil, env)
+	if code != ExitOK || stderr != "" || stdout != "c-new-1\n" {
+		t.Fatalf("volume commit -q failed: code=%d stdout=%q stderr=%q", code, stdout, stderr)
+	}
+
+	if len(commitReqs) != 2 || commitReqs[0].Branch != "dev" || commitReqs[0].Message != "checkpoint" || commitReqs[0].Author != "bob" || commitReqs[1].Branch != "" {
+		t.Fatalf("unexpected commit requests: %+v", commitReqs)
+	}
+
+	code, _, stderr = runCLI(t, []string{"sb", "commit", "sb-1"}, nil, env)
+	if code != ExitUsage || !strings.Contains(stderr, "bowl:") {
+		t.Fatalf("expected ExitUsage for removed sb commit command, got code=%d stderr=%q", code, stderr)
+	}
+
+	code, _, stderr = runCLI(t, []string{"sb", "create", "--volume", "vol-1", "--commit", "c-1"}, nil, env)
+	if code != ExitOK || stderr != "" {
+		t.Fatalf("sb create --commit failed: code=%d stderr=%q", code, stderr)
+	}
+
+	code, _, stderr = runCLI(t, []string{"sb", "create", "--volume", "vol-1", "--commit", "c-1", "--ro=false"}, nil, env)
+	if code != ExitOK || stderr != "" {
+		t.Fatalf("sb create --commit --ro=false failed: code=%d stderr=%q", code, stderr)
+	}
+
+	code, _, stderr = runCLI(t, []string{"sb", "create", "--volume", "vol-1"}, nil, env)
+	if code != ExitOK || stderr != "" {
+		t.Fatalf("sb create --volume (default branch) failed: code=%d stderr=%q", code, stderr)
+	}
+
+	if len(createReqs) != 3 {
+		t.Fatalf("expected 3 sandbox create requests, got %d", len(createReqs))
+	}
+	if createReqs[0].Existing == nil || createReqs[0].Existing.CommitID != "c-1" || createReqs[0].Existing.Branch != "" || !createReqs[0].Existing.ReadOnly {
+		t.Fatalf("expected --commit to default ReadOnly=true with empty branch: %+v", createReqs[0].Existing)
+	}
+	if createReqs[1].Existing == nil || createReqs[1].Existing.CommitID != "c-1" || createReqs[1].Existing.ReadOnly {
+		t.Fatalf("expected explicit --ro=false to pass ReadOnly=false: %+v", createReqs[1].Existing)
+	}
+	if createReqs[2].Existing == nil || createReqs[2].Existing.Branch != "" || createReqs[2].Existing.CommitID != "" || createReqs[2].Existing.ReadOnly {
+		t.Fatalf("expected omitted --branch/--commit to stay empty and RW: %+v", createReqs[2].Existing)
+	}
+
+	code, _, stderr = runCLI(t, []string{"sb", "create", "--volume", "vol-1", "--branch", "main", "--commit", "c-1"}, nil, env)
+	if code != ExitUsage || !strings.Contains(stderr, "bowl:") {
+		t.Fatalf("expected ExitUsage for both --branch and --commit, got code=%d stderr=%q", code, stderr)
+	}
+	code, _, stderr = runCLI(t, []string{"sb", "create", "--image", "alpine", "--commit", "c-1"}, nil, env)
+	if code != ExitUsage || !strings.Contains(stderr, "bowl:") {
+		t.Fatalf("expected ExitUsage for --image and --commit, got code=%d stderr=%q", code, stderr)
 	}
 }

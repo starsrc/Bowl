@@ -422,8 +422,9 @@ func NewApp(ctx context.Context, cfg Config) (*App, error) {
 	app.objStore = objStore
 
 	layerStore, err := layer.New(ctx, layer.Options{
-		DB:      pool,
-		Objects: objStore,
+		DB:                 pool,
+		Objects:            objStore,
+		PendingDeleteGrace: cfg.Volume.PendingDeleteGrace,
 	})
 	if err != nil {
 		rollback()
@@ -509,17 +510,19 @@ func NewApp(ctx context.Context, cfg Config) (*App, error) {
 		sandboxEgress = app.egressMgr
 	}
 	sandboxMgr, err := sandbox.NewManager(sandbox.ManagerOptions{
-		DB:                     pool,
-		Volumes:                volStore,
-		Egress:                 sandboxEgress,
-		Ingress:                routeStore,
-		VMM:                    drivers.VMM,
-		BlockDriver:            drivers.BlockDriver,
-		Images:                 imageResolver,
-		WorkDir:                cfg.EffectiveSandboxWorkDir(),
-		LeaseTTL:               cfg.Sandbox.LeaseTTL,
-		IngressRateBytesPerSec: cfg.Sandbox.IngressRateBytesPerSec,
-		Logger:                 logger,
+		DB:                       pool,
+		Volumes:                  volStore,
+		Egress:                   sandboxEgress,
+		Ingress:                  routeStore,
+		VMM:                      drivers.VMM,
+		BlockDriver:              drivers.BlockDriver,
+		Images:                   imageResolver,
+		WorkDir:                  cfg.EffectiveSandboxWorkDir(),
+		LeaseTTL:                 cfg.Sandbox.LeaseTTL,
+		IngressRateBytesPerSec:   cfg.Sandbox.IngressRateBytesPerSec,
+		BlockFlushThresholdBytes: cfg.Volume.BlockFlushThresholdBytes,
+		BlockFlushMinInterval:    cfg.Volume.BlockFlushMinInterval,
+		Logger:                   logger,
 	})
 	if err != nil {
 		rollback()

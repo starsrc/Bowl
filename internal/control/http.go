@@ -43,6 +43,7 @@ func NewHTTPHandler(svc *Service) http.Handler {
 	mux.HandleFunc("GET /v1/volumes/{id}/branch", h.handleGetBranch)
 	mux.HandleFunc("DELETE /v1/volumes/{id}/branch", h.handleDeleteBranch)
 	mux.HandleFunc("POST /v1/volumes/{id}/branch/reset", h.handleResetBranch)
+	mux.HandleFunc("POST /v1/volumes/{id}/commit", h.handleCommitVolume)
 
 	mux.HandleFunc("GET /v1/volumes/{id}/commits/{commit_id}", h.handleGetCommit)
 	mux.HandleFunc("GET /v1/volumes/{id}/log", h.handleLogCommits)
@@ -64,7 +65,6 @@ func NewHTTPHandler(svc *Service) http.Handler {
 	mux.HandleFunc("GET /v1/sandboxes/{id}", h.handleGetSandbox)
 	mux.HandleFunc("DELETE /v1/sandboxes/{id}", h.handleDestroySandbox)
 	mux.HandleFunc("POST /v1/sandboxes/{id}/exec", h.handleExecSandbox)
-	mux.HandleFunc("POST /v1/sandboxes/{id}/commit", h.handleCommitSandbox)
 	mux.HandleFunc("POST /v1/sandboxes/{id}/fork", h.handleForkSandbox)
 	mux.HandleFunc("POST /v1/sandboxes/{id}/ingress-token", h.handleMintIngressToken)
 

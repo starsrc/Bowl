@@ -26,6 +26,7 @@ func (a *app) newVolumeCmd() *cobra.Command {
 		a.newVolumeQuotaCmd(),
 		a.newVolumeRmCmd(),
 		a.newVolumeBranchCmd(),
+		a.newVolumeCommitCmd(),
 		a.newVolumeLogCmd(),
 		a.newVolumeResolveCmd(),
 		a.newVolumeDiffCmd(),
@@ -166,6 +167,27 @@ func (a *app) newVolumeBranchCmd() *cobra.Command {
 		a.newVolumeBranchRmCmd(),
 	)
 
+	return cmd
+}
+
+func (a *app) newVolumeCommitCmd() *cobra.Command {
+	var req api.VolumeCommitRequest
+
+	cmd := &cobra.Command{
+		Use:   "commit <vol-id>",
+		Short: "Commit a volume branch's uncommitted changes",
+		Args:  cobra.ExactArgs(1),
+		RunE: a.run(func(cmd *cobra.Command, args []string, c *client.Client) error {
+			ci, err := c.CommitVolume(cmd.Context(), args[0], req)
+			if err != nil {
+				return err
+			}
+			return a.printCommit(ci)
+		}),
+	}
+	cmd.Flags().StringVar(&req.Branch, "branch", "", "Branch to commit (defaults to volume default branch)")
+	cmd.Flags().StringVarP(&req.Message, "message", "m", "", "Commit message")
+	cmd.Flags().StringVar(&req.Author, "author", "", "Commit author")
 	return cmd
 }
 
@@ -517,12 +539,10 @@ func (a *app) newVolumeFSWriteCmd() *cobra.Command {
 	var branch string
 	var modeStr string
 	var filePath string
-	var message string
-	var author string
 
 	cmd := &cobra.Command{
 		Use:   "write <vol-id> <path>",
-		Short: "Write file bytes from stdin or local file and commit",
+		Short: "Write file bytes from stdin or local file into branch upper layer",
 		Args:  cobra.ExactArgs(2),
 		RunE: a.run(func(cmd *cobra.Command, args []string, c *client.Client) error {
 			modeVal, err := strconv.ParseUint(modeStr, 8, 32)
@@ -538,49 +558,38 @@ func (a *app) newVolumeFSWriteCmd() *cobra.Command {
 				defer f.Close()
 				body = f
 			}
-			ci, err := c.WriteFile(cmd.Context(), args[0], branch, args[1], body, client.PathWriteOptions{
-				Mode:    uint32(modeVal),
-				Message: message,
-				Author:  author,
+			br, err := c.WriteFile(cmd.Context(), args[0], branch, args[1], body, client.PathWriteOptions{
+				Mode: uint32(modeVal),
 			})
 			if err != nil {
 				return err
 			}
-			return a.printCommit(ci)
+			return a.printBranch(br)
 		}),
 	}
 	cmd.Flags().StringVar(&branch, "branch", "", "Target branch")
 	cmd.Flags().StringVar(&modeStr, "mode", "0644", "Octal file mode")
 	cmd.Flags().StringVarP(&filePath, "file", "f", "", "Read content from local file instead of stdin")
-	cmd.Flags().StringVarP(&message, "message", "m", "", "Commit message")
-	cmd.Flags().StringVar(&author, "author", "", "Commit author")
 	return cmd
 }
 
 func (a *app) newVolumeFSRmCmd() *cobra.Command {
 	var branch string
-	var message string
-	var author string
 
 	cmd := &cobra.Command{
 		Use:     "rm <vol-id> <path>",
 		Aliases: []string{"remove", "delete"},
-		Short:   "Remove a file or directory in a volume and commit",
+		Short:   "Remove a file or directory in a volume branch upper layer",
 		Args:    cobra.ExactArgs(2),
 		RunE: a.run(func(cmd *cobra.Command, args []string, c *client.Client) error {
-			ci, err := c.DeletePath(cmd.Context(), args[0], branch, args[1], client.PathDeleteOptions{
-				Message: message,
-				Author:  author,
-			})
+			br, err := c.DeletePath(cmd.Context(), args[0], branch, args[1])
 			if err != nil {
 				return err
 			}
-			return a.printCommit(ci)
+			return a.printBranch(br)
 		}),
 	}
 	cmd.Flags().StringVar(&branch, "branch", "", "Target branch")
-	cmd.Flags().StringVarP(&message, "message", "m", "", "Commit message")
-	cmd.Flags().StringVar(&author, "author", "", "Commit author")
 	return cmd
 }
 
@@ -643,6 +652,9 @@ func (a *app) printBranch(br api.BranchInfo) error {
 		{"VOLUME_ID", br.VolumeID},
 		{"NAME", br.Name},
 		{"COMMIT_ID", dash(br.CommitID)},
+		{"HAS_UNCOMMITTED_UPPER", strconv.FormatBool(br.HasUncommittedUpper)},
+		{"UPPER_BYTES", strconv.FormatInt(br.UpperBytes, 10)},
+		{"UPPER_FILES", strconv.FormatInt(br.UpperFiles, 10)},
 		{"CREATED_AT", formatTime(br.CreatedAt)},
 		{"UPDATED_AT", formatTime(br.UpdatedAt)},
 	})

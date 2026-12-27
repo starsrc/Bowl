@@ -2,6 +2,7 @@ package control
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -49,8 +50,10 @@ type VolumeStore interface {
 	ListBranches(ctx context.Context, volID volume.VolumeID) ([]volume.Branch, error)
 	ResetBranch(ctx context.Context, volID volume.VolumeID, name, targetRef string, opts volume.ResetBranchOptions) (volume.Branch, error)
 	DeleteBranch(ctx context.Context, volID volume.VolumeID, name string) error
+	CommitBranch(ctx context.Context, volID volume.VolumeID, branch string, opts volume.CommitOptions) (volume.Commit, error)
 
 	ListMounts(ctx context.Context, volID volume.VolumeID) ([]volume.Mount, error)
+	GetActiveBranchRWMount(ctx context.Context, volID volume.VolumeID, branch string) (volume.Mount, bool, error)
 
 	Diff(ctx context.Context, volID volume.VolumeID, baseRef, targetRef, subpath string) ([]layer.DiffEntry, error)
 	Merge(ctx context.Context, volID volume.VolumeID, targetBranch, sourceRef string, opts volume.MergeOptions) (volume.MergeResult, error)
@@ -59,8 +62,8 @@ type VolumeStore interface {
 	StatPath(ctx context.Context, volID volume.VolumeID, ref, path string) (layer.Attr, error)
 	ReadDir(ctx context.Context, volID volume.VolumeID, ref, path string) ([]layer.DirEntry, error)
 	ReadFile(ctx context.Context, volID volume.VolumeID, ref, path string) ([]byte, error)
-	WriteFile(ctx context.Context, volID volume.VolumeID, branch, path string, data []byte, opts volume.WritePathOptions) (volume.Commit, error)
-	DeletePath(ctx context.Context, volID volume.VolumeID, branch, path string, opts volume.DeletePathOptions) (volume.Commit, error)
+	WriteFile(ctx context.Context, volID volume.VolumeID, branch, path string, data []byte, opts volume.WritePathOptions) (volume.Branch, error)
+	DeletePath(ctx context.Context, volID volume.VolumeID, branch, path string) (volume.Branch, error)
 
 	Stats() volume.Stats
 }
@@ -210,7 +213,7 @@ func (s *Service) ensureNoActiveRWMount(ctx context.Context, volID volume.Volume
 	for _, m := range mounts {
 		if m.Branch == branch && m.Mode == volume.MountModeRW && m.ExpiresAt.After(now) {
 			return fmt.Errorf(
-				"%w: branch %q on volume %s is mounted rw by sandbox %s (mount %s); use sandbox commit or destroy holder first",
+				"%w: branch %q on volume %s is mounted rw by sandbox %s (mount %s); use volume commit or destroy holder first",
 				volume.ErrMountActive,
 				branch,
 				volID,
@@ -323,46 +326,78 @@ func (s *Service) MergeVolume(ctx context.Context, volID volume.VolumeID, req ap
 	}, nil
 }
 
-func (s *Service) WriteFile(ctx context.Context, volID volume.VolumeID, branch, path string, data []byte, opts volume.WritePathOptions) (api.CommitInfo, error) {
+func (s *Service) CommitVolume(ctx context.Context, volID volume.VolumeID, req api.VolumeCommitRequest) (api.CommitInfo, error) {
 	if s.volumes == nil {
 		return api.CommitInfo{}, fmt.Errorf("%w: volume store is not configured", errUnsupported)
 	}
-	if err := s.ensureNoActiveRWMount(ctx, volID, branch); err != nil {
-		return api.CommitInfo{}, err
+	branch := req.Branch
+	if branch == "" {
+		vol, err := s.volumes.GetVolume(ctx, volID)
+		if err != nil {
+			return api.CommitInfo{}, err
+		}
+		branch = vol.DefaultBranch
 	}
-	commit, err := s.volumes.WriteFile(ctx, volID, branch, path, data, opts)
-	if err != nil {
-		return api.CommitInfo{}, err
-	}
-	return commitToAPI(commit), nil
-}
-
-func (s *Service) DeletePath(ctx context.Context, volID volume.VolumeID, branch, path string, opts volume.DeletePathOptions) (api.CommitInfo, error) {
-	if s.volumes == nil {
-		return api.CommitInfo{}, fmt.Errorf("%w: volume store is not configured", errUnsupported)
-	}
-	if err := s.ensureNoActiveRWMount(ctx, volID, branch); err != nil {
-		return api.CommitInfo{}, err
-	}
-	commit, err := s.volumes.DeletePath(ctx, volID, branch, path, opts)
-	if err != nil {
-		return api.CommitInfo{}, err
-	}
-	return commitToAPI(commit), nil
-}
-
-func (s *Service) CommitSandbox(ctx context.Context, id sandbox.ID, req api.SandboxCommitRequest) (api.CommitInfo, error) {
-	if s.sandboxes == nil {
-		return api.CommitInfo{}, fmt.Errorf("%w: sandbox manager is not configured", errUnsupported)
-	}
-	commit, err := s.sandboxes.Commit(ctx, id, sandbox.CommitOptions{
+	opts := volume.CommitOptions{
 		Message: req.Message,
 		Author:  req.Author,
-	})
+	}
+	mnt, found, err := s.volumes.GetActiveBranchRWMount(ctx, volID, branch)
+	if err != nil {
+		return api.CommitInfo{}, err
+	}
+	if found {
+		if s.sandboxes == nil {
+			return api.CommitInfo{}, fmt.Errorf(
+				"%w: branch %q on volume %s is mounted rw by sandbox %s (mount %s); sandbox manager is not configured",
+				volume.ErrMountActive,
+				branch,
+				volID,
+				mnt.HolderID,
+				mnt.ID,
+			)
+		}
+		commit, err := s.sandboxes.CommitActiveMount(ctx, sandbox.ID(mnt.HolderID), opts)
+		if err == nil {
+			return commitToAPI(commit), nil
+		}
+		if !errors.Is(err, sandbox.ErrNotFound) && !errors.Is(err, sandbox.ErrNotRunning) {
+			return api.CommitInfo{}, err
+		}
+	}
+	commit, err := s.volumes.CommitBranch(ctx, volID, branch, opts)
 	if err != nil {
 		return api.CommitInfo{}, err
 	}
 	return commitToAPI(commit), nil
+}
+
+func (s *Service) WriteFile(ctx context.Context, volID volume.VolumeID, branch, path string, data []byte, opts volume.WritePathOptions) (api.BranchInfo, error) {
+	if s.volumes == nil {
+		return api.BranchInfo{}, fmt.Errorf("%w: volume store is not configured", errUnsupported)
+	}
+	if err := s.ensureNoActiveRWMount(ctx, volID, branch); err != nil {
+		return api.BranchInfo{}, err
+	}
+	br, err := s.volumes.WriteFile(ctx, volID, branch, path, data, opts)
+	if err != nil {
+		return api.BranchInfo{}, err
+	}
+	return branchToAPI(br), nil
+}
+
+func (s *Service) DeletePath(ctx context.Context, volID volume.VolumeID, branch, path string) (api.BranchInfo, error) {
+	if s.volumes == nil {
+		return api.BranchInfo{}, fmt.Errorf("%w: volume store is not configured", errUnsupported)
+	}
+	if err := s.ensureNoActiveRWMount(ctx, volID, branch); err != nil {
+		return api.BranchInfo{}, err
+	}
+	br, err := s.volumes.DeletePath(ctx, volID, branch, path)
+	if err != nil {
+		return api.BranchInfo{}, err
+	}
+	return branchToAPI(br), nil
 }
 
 func (s *Service) MintIngressToken(ctx context.Context, id sandbox.ID, req api.IngressTokenRequest) (api.IngressTokenResponse, error) {
@@ -490,11 +525,14 @@ func volumeToAPI(v volume.Volume) api.VolumeInfo {
 
 func branchToAPI(b volume.Branch) api.BranchInfo {
 	return api.BranchInfo{
-		VolumeID:  string(b.VolumeID),
-		Name:      b.Name,
-		CommitID:  string(b.CommitID),
-		CreatedAt: b.CreatedAt,
-		UpdatedAt: b.UpdatedAt,
+		VolumeID:            string(b.VolumeID),
+		Name:                b.Name,
+		CommitID:            string(b.CommitID),
+		HasUncommittedUpper: b.HasUncommittedUpper,
+		UpperBytes:          b.UpperBytes,
+		UpperFiles:          b.UpperFiles,
+		CreatedAt:           b.CreatedAt,
+		UpdatedAt:           b.UpdatedAt,
 	}
 }
 

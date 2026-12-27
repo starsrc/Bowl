@@ -1,4 +1,4 @@
-package layer
+package core
 
 import (
 	"bytes"
@@ -230,8 +230,8 @@ func TestValidateFileExtents(t *testing.T) {
 
 	for _, tc := range validCases {
 		t.Run("valid/"+tc.name, func(t *testing.T) {
-			if err := validateFileExtents(tc.extents, tc.fileSize); err != nil {
-				t.Fatalf("validateFileExtents() = %v, want nil", err)
+			if err := ValidateFileExtents(tc.extents, tc.fileSize); err != nil {
+				t.Fatalf("ValidateFileExtents() = %v, want nil", err)
 			}
 		})
 	}
@@ -309,9 +309,9 @@ func TestValidateFileExtents(t *testing.T) {
 
 	for _, tc := range invalidCases {
 		t.Run("invalid/"+tc.name, func(t *testing.T) {
-			err := validateFileExtents(tc.extents, tc.fileSize)
+			err := ValidateFileExtents(tc.extents, tc.fileSize)
 			if !errors.Is(err, ErrInvalidInput) {
-				t.Fatalf("validateFileExtents() error = %v, want ErrInvalidInput", err)
+				t.Fatalf("ValidateFileExtents() error = %v, want ErrInvalidInput", err)
 			}
 		})
 	}
@@ -345,11 +345,11 @@ func TestMergeAdjacentExtents(t *testing.T) {
 
 func TestApplyWriteExtents(t *testing.T) {
 	t.Run("write_empty_file_at_start", func(t *testing.T) {
-		got, end, err := applyWriteExtents(nil, 0, []objectstore.Extent{
+		got, end, err := ApplyWriteExtents(nil, 0, []objectstore.Extent{
 			{Key: "k1", Offset: 0, Length: 100},
 		})
 		if err != nil {
-			t.Fatalf("applyWriteExtents() error = %v", err)
+			t.Fatalf("ApplyWriteExtents() error = %v", err)
 		}
 		if end != 100 {
 			t.Fatalf("writeEnd = %d, want 100", end)
@@ -362,9 +362,9 @@ func TestApplyWriteExtents(t *testing.T) {
 
 	t.Run("write_empty_new_extents", func(t *testing.T) {
 		existing := []FileExtent{{FileOffset: 0, Length: 10, Key: "k1", ObjectOffset: 0}}
-		got, end, err := applyWriteExtents(existing, 25, nil)
+		got, end, err := ApplyWriteExtents(existing, 25, nil)
 		if err != nil {
-			t.Fatalf("applyWriteExtents() error = %v", err)
+			t.Fatalf("ApplyWriteExtents() error = %v", err)
 		}
 		if end != 25 {
 			t.Fatalf("writeEnd = %d, want 25", end)
@@ -373,9 +373,9 @@ func TestApplyWriteExtents(t *testing.T) {
 			t.Fatalf("got = %+v, want %+v", got, existing)
 		}
 
-		got2, end2, err := applyWriteExtents(existing, 5, []objectstore.Extent{{Key: "k2", Offset: 0, Length: 0}})
+		got2, end2, err := ApplyWriteExtents(existing, 5, []objectstore.Extent{{Key: "k2", Offset: 0, Length: 0}})
 		if err != nil {
-			t.Fatalf("applyWriteExtents(zero-len) error = %v", err)
+			t.Fatalf("ApplyWriteExtents(zero-len) error = %v", err)
 		}
 		if end2 != 5 || !reflect.DeepEqual(got2, existing) {
 			t.Fatalf("got = %+v, end = %d; want %+v, 5", got2, end2, existing)
@@ -384,11 +384,11 @@ func TestApplyWriteExtents(t *testing.T) {
 
 	t.Run("write_middle_splits_one_extent_into_three", func(t *testing.T) {
 		existing := []FileExtent{{FileOffset: 10, Length: 100, Key: "k1", ObjectOffset: 50}}
-		got, end, err := applyWriteExtents(existing, 40, []objectstore.Extent{
+		got, end, err := ApplyWriteExtents(existing, 40, []objectstore.Extent{
 			{Key: "k2", Offset: 0, Length: 20},
 		})
 		if err != nil {
-			t.Fatalf("applyWriteExtents() error = %v", err)
+			t.Fatalf("ApplyWriteExtents() error = %v", err)
 		}
 		if end != 60 {
 			t.Fatalf("writeEnd = %d, want 60", end)
@@ -405,11 +405,11 @@ func TestApplyWriteExtents(t *testing.T) {
 
 	t.Run("write_start_trims_prefix", func(t *testing.T) {
 		existing := []FileExtent{{FileOffset: 0, Length: 50, Key: "k1", ObjectOffset: 10}}
-		got, end, err := applyWriteExtents(existing, 0, []objectstore.Extent{
+		got, end, err := ApplyWriteExtents(existing, 0, []objectstore.Extent{
 			{Key: "k2", Offset: 0, Length: 20},
 		})
 		if err != nil {
-			t.Fatalf("applyWriteExtents() error = %v", err)
+			t.Fatalf("ApplyWriteExtents() error = %v", err)
 		}
 		if end != 20 {
 			t.Fatalf("writeEnd = %d, want 20", end)
@@ -425,12 +425,12 @@ func TestApplyWriteExtents(t *testing.T) {
 
 	t.Run("write_end_and_adjacent_merge", func(t *testing.T) {
 		existing := []FileExtent{{FileOffset: 0, Length: 20, Key: "k1", ObjectOffset: 0}}
-		got, end, err := applyWriteExtents(existing, 20, []objectstore.Extent{
+		got, end, err := ApplyWriteExtents(existing, 20, []objectstore.Extent{
 			{Key: "k1", Offset: 20, Length: 15},
 			{Key: "k2", Offset: 0, Length: 10},
 		})
 		if err != nil {
-			t.Fatalf("applyWriteExtents() error = %v", err)
+			t.Fatalf("ApplyWriteExtents() error = %v", err)
 		}
 		if end != 45 {
 			t.Fatalf("writeEnd = %d, want 45", end)
@@ -446,11 +446,11 @@ func TestApplyWriteExtents(t *testing.T) {
 
 	t.Run("write_beyond_eof_creates_hole", func(t *testing.T) {
 		existing := []FileExtent{{FileOffset: 0, Length: 10, Key: "k1", ObjectOffset: 0}}
-		got, end, err := applyWriteExtents(existing, 100, []objectstore.Extent{
+		got, end, err := ApplyWriteExtents(existing, 100, []objectstore.Extent{
 			{Key: "k2", Offset: 5, Length: 25},
 		})
 		if err != nil {
-			t.Fatalf("applyWriteExtents() error = %v", err)
+			t.Fatalf("ApplyWriteExtents() error = %v", err)
 		}
 		if end != 125 {
 			t.Fatalf("writeEnd = %d, want 125", end)
@@ -472,12 +472,12 @@ func TestApplyWriteExtents(t *testing.T) {
 			{FileOffset: 60, Length: 30, Key: "k4", ObjectOffset: 10},
 			{FileOffset: 100, Length: 10, Key: "k5", ObjectOffset: 0},
 		}
-		got, end, err := applyWriteExtents(existing, 15, []objectstore.Extent{
+		got, end, err := ApplyWriteExtents(existing, 15, []objectstore.Extent{
 			{Key: "kw1", Offset: 0, Length: 25},
 			{Key: "kw2", Offset: 3, Length: 35},
 		})
 		if err != nil {
-			t.Fatalf("applyWriteExtents() error = %v", err)
+			t.Fatalf("ApplyWriteExtents() error = %v", err)
 		}
 		if end != 75 {
 			t.Fatalf("writeEnd = %d, want 75", end)
@@ -496,19 +496,19 @@ func TestApplyWriteExtents(t *testing.T) {
 	})
 
 	t.Run("invalid_inputs", func(t *testing.T) {
-		if _, _, err := applyWriteExtents(nil, -1, nil); !errors.Is(err, ErrOutOfRange) {
+		if _, _, err := ApplyWriteExtents(nil, -1, nil); !errors.Is(err, ErrOutOfRange) {
 			t.Fatalf("negative writeOff error = %v, want ErrOutOfRange", err)
 		}
-		if _, _, err := applyWriteExtents(nil, 0, []objectstore.Extent{{Key: "", Offset: 0, Length: 1}}); !errors.Is(err, ErrInvalidInput) {
+		if _, _, err := ApplyWriteExtents(nil, 0, []objectstore.Extent{{Key: "", Offset: 0, Length: 1}}); !errors.Is(err, ErrInvalidInput) {
 			t.Fatalf("empty key error = %v, want ErrInvalidInput", err)
 		}
-		if _, _, err := applyWriteExtents(nil, 0, []objectstore.Extent{{Key: "k1", Offset: -1, Length: 1}}); !errors.Is(err, ErrInvalidInput) {
+		if _, _, err := ApplyWriteExtents(nil, 0, []objectstore.Extent{{Key: "k1", Offset: -1, Length: 1}}); !errors.Is(err, ErrInvalidInput) {
 			t.Fatalf("negative offset error = %v, want ErrInvalidInput", err)
 		}
-		if _, _, err := applyWriteExtents(nil, 0, []objectstore.Extent{{Key: "k1", Offset: 0, Length: -1}}); !errors.Is(err, ErrInvalidInput) {
+		if _, _, err := ApplyWriteExtents(nil, 0, []objectstore.Extent{{Key: "k1", Offset: 0, Length: -1}}); !errors.Is(err, ErrInvalidInput) {
 			t.Fatalf("negative length error = %v, want ErrInvalidInput", err)
 		}
-		if _, _, err := applyWriteExtents(nil, math.MaxInt64-5, []objectstore.Extent{{Key: "k1", Offset: 0, Length: 10}}); !errors.Is(err, ErrInvalidInput) {
+		if _, _, err := ApplyWriteExtents(nil, math.MaxInt64-5, []objectstore.Extent{{Key: "k1", Offset: 0, Length: 10}}); !errors.Is(err, ErrInvalidInput) {
 			t.Fatalf("overflow writeEnd error = %v, want ErrInvalidInput", err)
 		}
 	})
@@ -522,9 +522,9 @@ func TestApplyTruncateExtents(t *testing.T) {
 	}
 
 	t.Run("truncate_to_zero", func(t *testing.T) {
-		got, err := applyTruncateExtents(existing, 0)
+		got, err := ApplyTruncateExtents(existing, 0)
 		if err != nil {
-			t.Fatalf("applyTruncateExtents(0) error = %v", err)
+			t.Fatalf("ApplyTruncateExtents(0) error = %v", err)
 		}
 		if got == nil || len(got) != 0 {
 			t.Fatalf("got = %#v, want empty non-nil slice", got)
@@ -532,9 +532,9 @@ func TestApplyTruncateExtents(t *testing.T) {
 	})
 
 	t.Run("shrink_exact_boundary", func(t *testing.T) {
-		got, err := applyTruncateExtents(existing, 50)
+		got, err := ApplyTruncateExtents(existing, 50)
 		if err != nil {
-			t.Fatalf("applyTruncateExtents(50) error = %v", err)
+			t.Fatalf("ApplyTruncateExtents(50) error = %v", err)
 		}
 		want := existing[:2]
 		if !reflect.DeepEqual(got, want) {
@@ -543,9 +543,9 @@ func TestApplyTruncateExtents(t *testing.T) {
 	})
 
 	t.Run("shrink_mid_extent", func(t *testing.T) {
-		got, err := applyTruncateExtents(existing, 42)
+		got, err := ApplyTruncateExtents(existing, 42)
 		if err != nil {
-			t.Fatalf("applyTruncateExtents(42) error = %v", err)
+			t.Fatalf("ApplyTruncateExtents(42) error = %v", err)
 		}
 		want := []FileExtent{
 			{FileOffset: 0, Length: 20, Key: "k1", ObjectOffset: 0},
@@ -557,9 +557,9 @@ func TestApplyTruncateExtents(t *testing.T) {
 	})
 
 	t.Run("shrink_into_hole", func(t *testing.T) {
-		got, err := applyTruncateExtents(existing, 25)
+		got, err := ApplyTruncateExtents(existing, 25)
 		if err != nil {
-			t.Fatalf("applyTruncateExtents(25) error = %v", err)
+			t.Fatalf("ApplyTruncateExtents(25) error = %v", err)
 		}
 		want := []FileExtent{
 			{FileOffset: 0, Length: 20, Key: "k1", ObjectOffset: 0},
@@ -570,9 +570,9 @@ func TestApplyTruncateExtents(t *testing.T) {
 	})
 
 	t.Run("expand_keeps_extents_sparse", func(t *testing.T) {
-		got, err := applyTruncateExtents(existing, 200)
+		got, err := ApplyTruncateExtents(existing, 200)
 		if err != nil {
-			t.Fatalf("applyTruncateExtents(200) error = %v", err)
+			t.Fatalf("ApplyTruncateExtents(200) error = %v", err)
 		}
 		if !reflect.DeepEqual(got, existing) {
 			t.Fatalf("got = %+v, want %+v", got, existing)
@@ -580,8 +580,8 @@ func TestApplyTruncateExtents(t *testing.T) {
 	})
 
 	t.Run("negative_size", func(t *testing.T) {
-		if _, err := applyTruncateExtents(existing, -1); !errors.Is(err, ErrInvalidInput) {
-			t.Fatalf("applyTruncateExtents(-1) error = %v, want ErrInvalidInput", err)
+		if _, err := ApplyTruncateExtents(existing, -1); !errors.Is(err, ErrInvalidInput) {
+			t.Fatalf("ApplyTruncateExtents(-1) error = %v, want ErrInvalidInput", err)
 		}
 	})
 }
@@ -589,9 +589,9 @@ func TestApplyTruncateExtents(t *testing.T) {
 func TestExtentPunchHole(t *testing.T) {
 	t.Run("middle_split", func(t *testing.T) {
 		existing := []FileExtent{{FileOffset: 10, Length: 100, Key: "k1", ObjectOffset: 50}}
-		got, err := applyPunchHoleExtents(existing, 40, 20)
+		got, err := ApplyPunchHoleExtents(existing, 40, 20)
 		if err != nil {
-			t.Fatalf("applyPunchHoleExtents() error = %v", err)
+			t.Fatalf("ApplyPunchHoleExtents() error = %v", err)
 		}
 		want := []FileExtent{
 			{FileOffset: 10, Length: 30, Key: "k1", ObjectOffset: 50},
@@ -607,9 +607,9 @@ func TestExtentPunchHole(t *testing.T) {
 			{FileOffset: 0, Length: 20, Key: "k1", ObjectOffset: 0},
 			{FileOffset: 30, Length: 20, Key: "k2", ObjectOffset: 10},
 		}
-		got, err := applyPunchHoleExtents(existing, 0, 50)
+		got, err := ApplyPunchHoleExtents(existing, 0, 50)
 		if err != nil {
-			t.Fatalf("applyPunchHoleExtents() error = %v", err)
+			t.Fatalf("ApplyPunchHoleExtents() error = %v", err)
 		}
 		if got == nil || len(got) != 0 {
 			t.Fatalf("got = %#v, want empty non-nil slice", got)
@@ -624,9 +624,9 @@ func TestExtentPunchHole(t *testing.T) {
 			{FileOffset: 60, Length: 30, Key: "k4", ObjectOffset: 10},
 			{FileOffset: 100, Length: 10, Key: "k5", ObjectOffset: 0},
 		}
-		got, err := applyPunchHoleExtents(existing, 15, 60)
+		got, err := ApplyPunchHoleExtents(existing, 15, 60)
 		if err != nil {
-			t.Fatalf("applyPunchHoleExtents() error = %v", err)
+			t.Fatalf("ApplyPunchHoleExtents() error = %v", err)
 		}
 		want := []FileExtent{
 			{FileOffset: 0, Length: 10, Key: "k1", ObjectOffset: 0},
@@ -641,11 +641,11 @@ func TestExtentPunchHole(t *testing.T) {
 
 	t.Run("adjacent_holes", func(t *testing.T) {
 		existing := []FileExtent{{FileOffset: 0, Length: 100, Key: "k1", ObjectOffset: 0}}
-		afterFirst, err := applyPunchHoleExtents(existing, 20, 20)
+		afterFirst, err := ApplyPunchHoleExtents(existing, 20, 20)
 		if err != nil {
 			t.Fatalf("first punch error = %v", err)
 		}
-		afterSecond, err := applyPunchHoleExtents(afterFirst, 40, 20)
+		afterSecond, err := ApplyPunchHoleExtents(afterFirst, 40, 20)
 		if err != nil {
 			t.Fatalf("second punch error = %v", err)
 		}
@@ -660,14 +660,14 @@ func TestExtentPunchHole(t *testing.T) {
 
 	t.Run("zero_length_and_no_overlap", func(t *testing.T) {
 		existing := []FileExtent{{FileOffset: 10, Length: 20, Key: "k1", ObjectOffset: 0}}
-		gotZero, err := applyPunchHoleExtents(existing, 15, 0)
+		gotZero, err := ApplyPunchHoleExtents(existing, 15, 0)
 		if err != nil {
 			t.Fatalf("zero-len punch error = %v", err)
 		}
 		if !reflect.DeepEqual(gotZero, existing) {
 			t.Fatalf("gotZero = %+v, want %+v", gotZero, existing)
 		}
-		gotOutside, err := applyPunchHoleExtents(existing, 30, 50)
+		gotOutside, err := ApplyPunchHoleExtents(existing, 30, 50)
 		if err != nil {
 			t.Fatalf("outside punch error = %v", err)
 		}
@@ -677,23 +677,23 @@ func TestExtentPunchHole(t *testing.T) {
 	})
 
 	t.Run("invalid_inputs", func(t *testing.T) {
-		if _, err := applyPunchHoleExtents(nil, -1, 10); !errors.Is(err, ErrOutOfRange) {
+		if _, err := ApplyPunchHoleExtents(nil, -1, 10); !errors.Is(err, ErrOutOfRange) {
 			t.Fatalf("negative holeOff error = %v, want ErrOutOfRange", err)
 		}
-		if _, err := applyPunchHoleExtents(nil, 0, -1); !errors.Is(err, ErrInvalidInput) {
+		if _, err := ApplyPunchHoleExtents(nil, 0, -1); !errors.Is(err, ErrInvalidInput) {
 			t.Fatalf("negative holeLen error = %v, want ErrInvalidInput", err)
 		}
-		if _, err := applyPunchHoleExtents(nil, math.MaxInt64-5, 10); !errors.Is(err, ErrOutOfRange) {
+		if _, err := ApplyPunchHoleExtents(nil, math.MaxInt64-5, 10); !errors.Is(err, ErrOutOfRange) {
 			t.Fatalf("overflow holeEnd error = %v, want ErrOutOfRange", err)
 		}
 		badExisting := []FileExtent{{FileOffset: 0, Length: 0, Key: "k1", ObjectOffset: 0}}
-		if _, err := applyPunchHoleExtents(badExisting, 0, 5); !errors.Is(err, ErrInvalidInput) {
+		if _, err := ApplyPunchHoleExtents(badExisting, 0, 5); !errors.Is(err, ErrInvalidInput) {
 			t.Fatalf("invalid existing error = %v, want ErrInvalidInput", err)
 		}
 	})
 }
 
-func TestReadFileExtents(t *testing.T) {
+func TestReadAtExtents(t *testing.T) {
 	ctx := context.Background()
 	store := newMemObjectStore()
 	store.putDirect("obj1", []byte("0123456789abcdefghij"))
@@ -710,9 +710,9 @@ func TestReadFileExtents(t *testing.T) {
 
 	t.Run("full_read_exact_eof_zero_fills_dirty_buffer", func(t *testing.T) {
 		dst := bytes.Repeat([]byte{0xFF}, int(fileSize))
-		n, err := readFileExtents(ctx, store, extents, fileSize, dst, 0)
+		n, err := ReadAtExtents(ctx, store, extents, fileSize, dst, 0)
 		if err != nil {
-			t.Fatalf("readFileExtents() error = %v, want nil", err)
+			t.Fatalf("ReadAtExtents() error = %v, want nil", err)
 		}
 		if n != int(fileSize) {
 			t.Fatalf("n = %d, want %d", n, fileSize)
@@ -724,7 +724,7 @@ func TestReadFileExtents(t *testing.T) {
 
 	t.Run("partial_eof_read", func(t *testing.T) {
 		dst := bytes.Repeat([]byte{0xAA}, 25)
-		n, err := readFileExtents(ctx, store, extents, fileSize, dst, 12)
+		n, err := ReadAtExtents(ctx, store, extents, fileSize, dst, 12)
 		if !errors.Is(err, io.EOF) {
 			t.Fatalf("err = %v, want io.EOF", err)
 		}
@@ -746,7 +746,7 @@ func TestReadFileExtents(t *testing.T) {
 		for off := int64(0); off <= fileSize+2; off++ {
 			for length := 0; length <= int(fileSize)+5; length++ {
 				dst := bytes.Repeat([]byte{0xEE}, length)
-				n, err := readFileExtents(ctx, chunked, extents, fileSize, dst, off)
+				n, err := ReadAtExtents(ctx, chunked, extents, fileSize, dst, off)
 				if length == 0 {
 					if n != 0 || err != nil {
 						t.Fatalf("off=%d len=0: got (%d, %v), want (0, nil)", off, n, err)
@@ -780,7 +780,7 @@ func TestReadFileExtents(t *testing.T) {
 
 	t.Run("pure_sparse_file", func(t *testing.T) {
 		dst := bytes.Repeat([]byte{0xFF}, 10)
-		n, err := readFileExtents(ctx, store, nil, 100, dst, 50)
+		n, err := ReadAtExtents(ctx, store, nil, 100, dst, 50)
 		if err != nil || n != 10 {
 			t.Fatalf("got (%d, %v), want (10, nil)", n, err)
 		}
@@ -791,25 +791,25 @@ func TestReadFileExtents(t *testing.T) {
 
 	t.Run("error_cases", func(t *testing.T) {
 		dst := make([]byte, 4)
-		if _, err := readFileExtents(nil, store, extents, fileSize, dst, 0); !errors.Is(err, ErrNilContext) {
+		if _, err := ReadAtExtents(nil, store, extents, fileSize, dst, 0); !errors.Is(err, ErrNilContext) {
 			t.Fatalf("nil ctx error = %v, want ErrNilContext", err)
 		}
-		if _, err := readFileExtents(ctx, nil, extents, fileSize, dst, 0); !errors.Is(err, ErrInvalidInput) {
+		if _, err := ReadAtExtents(ctx, nil, extents, fileSize, dst, 0); !errors.Is(err, ErrInvalidInput) {
 			t.Fatalf("nil store error = %v, want ErrInvalidInput", err)
 		}
-		if _, err := readFileExtents(ctx, store, extents, fileSize, dst, -1); !errors.Is(err, ErrOutOfRange) {
+		if _, err := ReadAtExtents(ctx, store, extents, fileSize, dst, -1); !errors.Is(err, ErrOutOfRange) {
 			t.Fatalf("negative off error = %v, want ErrOutOfRange", err)
 		}
 		cctx, cancel := context.WithCancel(ctx)
 		cancel()
-		if _, err := readFileExtents(cctx, store, nil, 100, dst, 0); !errors.Is(err, context.Canceled) {
+		if _, err := ReadAtExtents(cctx, store, nil, 100, dst, 0); !errors.Is(err, context.Canceled) {
 			t.Fatalf("canceled ctx error = %v, want context.Canceled", err)
 		}
 
 		shortStore := newMemObjectStore()
 		shortStore.putDirect("short", []byte("ab"))
 		shortExts := []FileExtent{{FileOffset: 0, Length: 5, Key: "short", ObjectOffset: 0}}
-		n, err := readFileExtents(ctx, shortStore, shortExts, 5, make([]byte, 5), 0)
+		n, err := ReadAtExtents(ctx, shortStore, shortExts, 5, make([]byte, 5), 0)
 		if n != 2 || !errors.Is(err, ErrIntegrityMismatch) {
 			t.Fatalf("truncated object got (%d, %v), want (2, ErrIntegrityMismatch)", n, err)
 		}
@@ -817,11 +817,11 @@ func TestReadFileExtents(t *testing.T) {
 		zeroStore := newMemObjectStore()
 		zeroStore.putDirect("z", []byte("abcde"))
 		zeroStore.forceZeroRead = true
-		if _, err := readFileExtents(ctx, zeroStore, []FileExtent{{FileOffset: 0, Length: 5, Key: "z", ObjectOffset: 0}}, 5, make([]byte, 5), 0); !errors.Is(err, ErrIntegrityMismatch) {
+		if _, err := ReadAtExtents(ctx, zeroStore, []FileExtent{{FileOffset: 0, Length: 5, Key: "z", ObjectOffset: 0}}, 5, make([]byte, 5), 0); !errors.Is(err, ErrIntegrityMismatch) {
 			t.Fatalf("zero read error = %v, want ErrIntegrityMismatch", err)
 		}
 
-		if _, err := readFileExtents(ctx, store, []FileExtent{{FileOffset: 0, Length: 5, Key: "missing", ObjectOffset: 0}}, 5, make([]byte, 5), 0); !errors.Is(err, objectstore.ErrNotFound) {
+		if _, err := ReadAtExtents(ctx, store, []FileExtent{{FileOffset: 0, Length: 5, Key: "missing", ObjectOffset: 0}}, 5, make([]byte, 5), 0); !errors.Is(err, objectstore.ErrNotFound) {
 			t.Fatalf("missing object error = %v, want objectstore.ErrNotFound", err)
 		}
 
@@ -833,7 +833,7 @@ func TestReadFileExtents(t *testing.T) {
 			{FileOffset: 15, Length: 8, Key: "short2", ObjectOffset: 0},
 		}
 		dstInterleaved := bytes.Repeat([]byte{0xFF}, 30)
-		n, err = readFileExtents(ctx, interleavedStore, interleavedExts, 30, dstInterleaved, 0)
+		n, err = ReadAtExtents(ctx, interleavedStore, interleavedExts, 30, dstInterleaved, 0)
 		if n != 18 || !errors.Is(err, ErrIntegrityMismatch) || !errors.Is(err, objectstore.ErrIntegrityMismatch) {
 			t.Fatalf("interleaved truncated got (%d, %v), want (18, ErrIntegrityMismatch)", n, err)
 		}
@@ -846,7 +846,7 @@ func TestReadFileExtents(t *testing.T) {
 		mismatchStore.putDirect("obj1", []byte("0123456789"))
 		mismatchStore.putDirect("obj2", []byte("abcdefghij"))
 		mismatchStore.truncateBatchResult = true
-		n, err = readFileExtents(ctx, mismatchStore, extents, fileSize, make([]byte, fileSize), 0)
+		n, err = ReadAtExtents(ctx, mismatchStore, extents, fileSize, make([]byte, fileSize), 0)
 		if n != 0 || !errors.Is(err, ErrIntegrityMismatch) {
 			t.Fatalf("batch count mismatch got (%d, %v), want (0, ErrIntegrityMismatch)", n, err)
 		}
@@ -856,7 +856,7 @@ func TestReadFileExtents(t *testing.T) {
 		errBatchStore.putDirect("obj1", []byte("0123456789"))
 		errBatchStore.putDirect("obj2", []byte("abcdefghij"))
 		errBatchStore.batchErr = errBoom
-		n, err = readFileExtents(ctx, errBatchStore, extents, fileSize, make([]byte, fileSize), 0)
+		n, err = ReadAtExtents(ctx, errBatchStore, extents, fileSize, make([]byte, fileSize), 0)
 		if n != 0 || !errors.Is(err, errBoom) {
 			t.Fatalf("batch top-level error got (%d, %v), want (0, %v)", n, err, errBoom)
 		}
@@ -871,10 +871,9 @@ func TestReadExtentBatchUnit(t *testing.T) {
 		objStore.putDirect("k1", []byte("0123456789"))
 		objStore.maxReadChunk = 3
 		objStore.returnEOFAtExactEnd = true
-		s := &pgStore{objects: objStore}
 
 		dst := make([]byte, 10)
-		res, err := s.ReadExtentBatch(ctx, []ExtentReadRequest{
+		res, err := ReadExtentBatch(ctx, objStore, []ExtentReadRequest{
 			{
 				Extent: FileExtent{FileOffset: 0, Length: 6, Key: "k1", ObjectOffset: 2},
 				RelOff: 1,
@@ -897,7 +896,6 @@ func TestReadExtentBatchUnit(t *testing.T) {
 		objStore.maxReadChunk = 2
 		objStore.returnEOFAtExactEnd = true
 		objStore.zeroReadKeys = map[objectstore.ObjectKey]bool{"zero": true}
-		s := &pgStore{objects: objStore}
 
 		bOK := make([]byte, 10)
 		bShortEOF := make([]byte, 10)
@@ -911,7 +909,7 @@ func TestReadExtentBatchUnit(t *testing.T) {
 			{Extent: FileExtent{FileOffset: 0, Length: 4, Key: "ok", ObjectOffset: 0}, RelOff: -1, Dst: make([]byte, 4)},
 		}
 
-		res, err := s.ReadExtentBatch(ctx, reqs)
+		res, err := ReadExtentBatch(ctx, objStore, reqs)
 		if err != nil {
 			t.Fatalf("ReadExtentBatch() top-level error = %v", err)
 		}
@@ -939,14 +937,13 @@ func TestReadExtentBatchUnit(t *testing.T) {
 		objStore := newMemObjectStore()
 		objStore.putDirect("ok", []byte("0123456789"))
 		objStore.truncateBatchResult = true
-		s := &pgStore{objects: objStore}
 
 		reqs := []ExtentReadRequest{
 			{Extent: FileExtent{FileOffset: 0, Length: 4, Key: "ok", ObjectOffset: 0}, RelOff: -1, Dst: make([]byte, 4)},
 			{Extent: FileExtent{FileOffset: 0, Length: 4, Key: "ok", ObjectOffset: 0}, RelOff: 0, Dst: make([]byte, 4)},
 			{Extent: FileExtent{FileOffset: 0, Length: 4, Key: "ok", ObjectOffset: 4}, RelOff: 0, Dst: make([]byte, 4)},
 		}
-		res, err := s.ReadExtentBatch(ctx, reqs)
+		res, err := ReadExtentBatch(ctx, objStore, reqs)
 		if !errors.Is(err, ErrIntegrityMismatch) {
 			t.Fatalf("ReadExtentBatch(count mismatch) error = %v, want ErrIntegrityMismatch", err)
 		}
@@ -971,9 +968,9 @@ func TestWriteTruncateReadModel(t *testing.T) {
 			t.Fatalf("Put() error = %v", err)
 		}
 		var writeEnd int64
-		extents, writeEnd, err = applyWriteExtents(extents, off, newExts)
+		extents, writeEnd, err = ApplyWriteExtents(extents, off, newExts)
 		if err != nil {
-			t.Fatalf("applyWriteExtents() error = %v", err)
+			t.Fatalf("ApplyWriteExtents() error = %v", err)
 		}
 		if writeEnd > int64(len(model)) {
 			grown := make([]byte, writeEnd)
@@ -986,9 +983,9 @@ func TestWriteTruncateReadModel(t *testing.T) {
 	truncate := func(size int64) {
 		t.Helper()
 		var err error
-		extents, err = applyTruncateExtents(extents, size)
+		extents, err = ApplyTruncateExtents(extents, size)
 		if err != nil {
-			t.Fatalf("applyTruncateExtents(%d) error = %v", size, err)
+			t.Fatalf("ApplyTruncateExtents(%d) error = %v", size, err)
 		}
 		if size < int64(len(model)) {
 			model = model[:size]
@@ -1001,13 +998,13 @@ func TestWriteTruncateReadModel(t *testing.T) {
 
 	verify := func(step string) {
 		t.Helper()
-		if err := validateFileExtents(extents, int64(len(model))); err != nil {
-			t.Fatalf("%s: validateFileExtents() = %v", step, err)
+		if err := ValidateFileExtents(extents, int64(len(model))); err != nil {
+			t.Fatalf("%s: ValidateFileExtents() = %v", step, err)
 		}
 		got := bytes.Repeat([]byte{0xFF}, len(model))
-		n, err := readFileExtents(ctx, store, extents, int64(len(model)), got, 0)
+		n, err := ReadAtExtents(ctx, store, extents, int64(len(model)), got, 0)
 		if err != nil {
-			t.Fatalf("%s: readFileExtents() error = %v", step, err)
+			t.Fatalf("%s: ReadAtExtents() error = %v", step, err)
 		}
 		if n != len(model) || !bytes.Equal(got, model) {
 			t.Fatalf("%s: mismatch got=%q want=%q", step, got, model)
@@ -1031,8 +1028,8 @@ func TestWriteTruncateReadModel(t *testing.T) {
 }
 
 func TestCollectObjectKeys(t *testing.T) {
-	if got := collectObjectKeys(nil); got == nil || len(got) != 0 {
-		t.Fatalf("collectObjectKeys(nil) = %#v, want empty non-nil slice", got)
+	if got := CollectObjectKeys(nil); got == nil || len(got) != 0 {
+		t.Fatalf("CollectObjectKeys(nil) = %#v, want empty non-nil slice", got)
 	}
 	extents := []FileExtent{
 		{FileOffset: 0, Length: 5, Key: "k3", ObjectOffset: 0},
@@ -1041,10 +1038,10 @@ func TestCollectObjectKeys(t *testing.T) {
 		{FileOffset: 15, Length: 5, Key: "k2", ObjectOffset: 0},
 		{FileOffset: 20, Length: 5, Key: "k1", ObjectOffset: 5},
 	}
-	got := collectObjectKeys(extents)
+	got := CollectObjectKeys(extents)
 	want := []string{"k1", "k2", "k3"}
 	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("collectObjectKeys() = %v, want %v", got, want)
+		t.Fatalf("CollectObjectKeys() = %v, want %v", got, want)
 	}
 }
 
@@ -1054,7 +1051,7 @@ func TestDiffObjectKeys(t *testing.T) {
 	oldCopy := append([]string(nil), oldKeys...)
 	newCopy := append([]string(nil), newKeys...)
 
-	added, removed := diffObjectKeys(oldKeys, newKeys)
+	added, removed := DiffObjectKeys(oldKeys, newKeys)
 	if !reflect.DeepEqual(added, []string{"k4", "k5"}) {
 		t.Fatalf("added = %v, want [k4 k5]", added)
 	}
@@ -1062,20 +1059,20 @@ func TestDiffObjectKeys(t *testing.T) {
 		t.Fatalf("removed = %v, want [k1 k3]", removed)
 	}
 	if !reflect.DeepEqual(oldKeys, oldCopy) || !reflect.DeepEqual(newKeys, newCopy) {
-		t.Fatalf("diffObjectKeys mutated input slices")
+		t.Fatalf("DiffObjectKeys mutated input slices")
 	}
 
-	a2, r2 := diffObjectKeys([]string{"a", "b"}, []string{"a", "b"})
+	a2, r2 := DiffObjectKeys([]string{"a", "b"}, []string{"a", "b"})
 	if a2 == nil || len(a2) != 0 || r2 == nil || len(r2) != 0 {
 		t.Fatalf("identical diff = (%#v, %#v), want empty non-nil slices", a2, r2)
 	}
 
-	a3, r3 := diffObjectKeys(nil, []string{"x", "a"})
+	a3, r3 := DiffObjectKeys(nil, []string{"x", "a"})
 	if !reflect.DeepEqual(a3, []string{"a", "x"}) || len(r3) != 0 {
 		t.Fatalf("empty old diff = (%v, %v), want ([a x], [])", a3, r3)
 	}
 
-	a4, r4 := diffObjectKeys([]string{"x", "a"}, nil)
+	a4, r4 := DiffObjectKeys([]string{"x", "a"}, nil)
 	if len(a4) != 0 || !reflect.DeepEqual(r4, []string{"a", "x"}) {
 		t.Fatalf("empty new diff = (%v, %v), want ([], [a x])", a4, r4)
 	}
@@ -1083,9 +1080,9 @@ func TestDiffObjectKeys(t *testing.T) {
 
 func TestMapPackedSegments(t *testing.T) {
 	t.Run("empty", func(t *testing.T) {
-		got, err := mapPackedSegments(nil, nil)
+		got, err := MapPackedSegments(nil, nil)
 		if err != nil {
-			t.Fatalf("mapPackedSegments(nil, nil) error = %v", err)
+			t.Fatalf("MapPackedSegments(nil, nil) error = %v", err)
 		}
 		if len(got) != 0 {
 			t.Fatalf("got = %+v, want empty map", got)
@@ -1093,8 +1090,7 @@ func TestMapPackedSegments(t *testing.T) {
 	})
 
 	t.Run("straddle_multiple_packed_objects_and_merge_fragments", func(t *testing.T) {
-
-		segments := []packSegment{
+		segments := []PackSegment{
 			{Ino: 2, FileOffset: 0, Length: 10, Key: "s1", ObjectOffset: 0},
 			{Ino: 2, FileOffset: 10, Length: 15, Key: "s2", ObjectOffset: 0},
 			{Ino: 2, FileOffset: 25, Length: 15, Key: "s3", ObjectOffset: 0},
@@ -1107,9 +1103,9 @@ func TestMapPackedSegments(t *testing.T) {
 			{Key: "p3", Offset: 2, Length: 25},
 		}
 
-		got, err := mapPackedSegments(segments, packed)
+		got, err := MapPackedSegments(segments, packed)
 		if err != nil {
-			t.Fatalf("mapPackedSegments() error = %v", err)
+			t.Fatalf("MapPackedSegments() error = %v", err)
 		}
 
 		wantIno2 := []FileExtent{
@@ -1140,7 +1136,7 @@ func TestMapPackedSegments(t *testing.T) {
 			12: []byte("twelve-with-a-very-long-payload-spanning-multiple-chunks!"),
 		}
 
-		var segments []packSegment
+		var segments []PackSegment
 		var stream bytes.Buffer
 		for _, ino := range []Ino{10, 11, 12} {
 			data := fileData[ino]
@@ -1149,7 +1145,7 @@ func TestMapPackedSegments(t *testing.T) {
 				chunk := data[off:end]
 				key := objectstore.ObjectKey(fmt.Sprintf("frag-%d-%d", ino, off))
 				store.putDirect(key, chunk)
-				segments = append(segments, packSegment{
+				segments = append(segments, PackSegment{
 					Ino:          ino,
 					FileOffset:   int64(off),
 					Length:       int64(len(chunk)),
@@ -1164,14 +1160,14 @@ func TestMapPackedSegments(t *testing.T) {
 		if err != nil {
 			t.Fatalf("store.Put() error = %v", err)
 		}
-		mapped, err := mapPackedSegments(segments, packed)
+		mapped, err := MapPackedSegments(segments, packed)
 		if err != nil {
-			t.Fatalf("mapPackedSegments() error = %v", err)
+			t.Fatalf("MapPackedSegments() error = %v", err)
 		}
 
 		for ino, want := range fileData {
 			got := make([]byte, len(want))
-			n, err := readFileExtents(ctx, store, mapped[ino], int64(len(want)), got, 0)
+			n, err := ReadAtExtents(ctx, store, mapped[ino], int64(len(want)), got, 0)
 			if err != nil || n != len(want) || !bytes.Equal(got, want) {
 				t.Fatalf("ino %d read back = (%d, %v, %q), want (%d, nil, %q)", ino, n, err, got, len(want), want)
 			}
@@ -1179,25 +1175,25 @@ func TestMapPackedSegments(t *testing.T) {
 	})
 
 	t.Run("error_cases", func(t *testing.T) {
-		segs := []packSegment{{Ino: 2, FileOffset: 0, Length: 10, Key: "s1", ObjectOffset: 0}}
-		if _, err := mapPackedSegments(segs, []objectstore.Extent{{Key: "p1", Offset: 0, Length: 9}}); !errors.Is(err, ErrIntegrityMismatch) {
+		segs := []PackSegment{{Ino: 2, FileOffset: 0, Length: 10, Key: "s1", ObjectOffset: 0}}
+		if _, err := MapPackedSegments(segs, []objectstore.Extent{{Key: "p1", Offset: 0, Length: 9}}); !errors.Is(err, ErrIntegrityMismatch) {
 			t.Fatalf("length mismatch error = %v, want ErrIntegrityMismatch", err)
 		}
-		if _, err := mapPackedSegments([]packSegment{{Ino: 0, FileOffset: 0, Length: 5}}, []objectstore.Extent{{Key: "p1", Offset: 0, Length: 5}}); !errors.Is(err, ErrInvalidInput) {
+		if _, err := MapPackedSegments([]PackSegment{{Ino: 0, FileOffset: 0, Length: 5}}, []objectstore.Extent{{Key: "p1", Offset: 0, Length: 5}}); !errors.Is(err, ErrInvalidInput) {
 			t.Fatalf("zero ino error = %v, want ErrInvalidInput", err)
 		}
-		if _, err := mapPackedSegments([]packSegment{{Ino: 2, FileOffset: 0, Length: 0}}, nil); !errors.Is(err, ErrInvalidInput) {
+		if _, err := MapPackedSegments([]PackSegment{{Ino: 2, FileOffset: 0, Length: 0}}, nil); !errors.Is(err, ErrInvalidInput) {
 			t.Fatalf("zero length segment error = %v, want ErrInvalidInput", err)
 		}
-		if _, err := mapPackedSegments(segs, []objectstore.Extent{{Key: "", Offset: 0, Length: 10}}); !errors.Is(err, ErrInvalidInput) {
+		if _, err := MapPackedSegments(segs, []objectstore.Extent{{Key: "", Offset: 0, Length: 10}}); !errors.Is(err, ErrInvalidInput) {
 			t.Fatalf("invalid packed key error = %v, want ErrInvalidInput", err)
 		}
 
-		overlapping := []packSegment{
+		overlapping := []PackSegment{
 			{Ino: 2, FileOffset: 0, Length: 10},
 			{Ino: 2, FileOffset: 5, Length: 10},
 		}
-		if _, err := mapPackedSegments(overlapping, []objectstore.Extent{{Key: "p1", Offset: 0, Length: 20}}); !errors.Is(err, ErrInvalidInput) {
+		if _, err := MapPackedSegments(overlapping, []objectstore.Extent{{Key: "p1", Offset: 0, Length: 20}}); !errors.Is(err, ErrInvalidInput) {
 			t.Fatalf("overlapping segments error = %v, want ErrInvalidInput", err)
 		}
 	})

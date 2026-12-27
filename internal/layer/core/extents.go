@@ -1,4 +1,4 @@
-package layer
+package core
 
 import (
 	"cmp"
@@ -13,14 +13,7 @@ import (
 	"github.com/starsrc/bowl/internal/objectstore"
 )
 
-type FileExtent struct {
-	FileOffset   int64                 `json:"o"`
-	Length       int64                 `json:"l"`
-	Key          objectstore.ObjectKey `json:"k"`
-	ObjectOffset int64                 `json:"oo"`
-}
-
-type packSegment struct {
+type PackSegment struct {
 	Ino          Ino
 	FileOffset   int64
 	Length       int64
@@ -28,7 +21,7 @@ type packSegment struct {
 	ObjectOffset int64
 }
 
-func validateFileExtentItem(ext FileExtent, idx int) error {
+func ValidateFileExtentItem(ext FileExtent, idx int) error {
 	if err := objectstore.ValidateKey(ext.Key); err != nil {
 		return fmt.Errorf("%w: extent %d invalid key: %w", ErrInvalidInput, idx, err)
 	}
@@ -53,7 +46,7 @@ func validateFileExtentItem(ext FileExtent, idx int) error {
 func validateExtentList(extents []FileExtent) error {
 	var prevEnd int64
 	for i, ext := range extents {
-		if err := validateFileExtentItem(ext, i); err != nil {
+		if err := ValidateFileExtentItem(ext, i); err != nil {
 			return err
 		}
 		if i > 0 && ext.FileOffset < prevEnd {
@@ -70,7 +63,7 @@ func validateExtentList(extents []FileExtent) error {
 	return nil
 }
 
-func validateFileExtents(extents []FileExtent, fileSize int64) error {
+func ValidateFileExtents(extents []FileExtent, fileSize int64) error {
 	if fileSize < 0 {
 		return fmt.Errorf("%w: negative file size %d", ErrInvalidInput, fileSize)
 	}
@@ -112,7 +105,7 @@ func mergeAdjacentExtents(extents []FileExtent) []FileExtent {
 	return merged
 }
 
-func applyWriteExtents(existing []FileExtent, writeOff int64, newExtents []objectstore.Extent) ([]FileExtent, int64, error) {
+func ApplyWriteExtents(existing []FileExtent, writeOff int64, newExtents []objectstore.Extent) ([]FileExtent, int64, error) {
 	if writeOff < 0 {
 		return nil, 0, fmt.Errorf("%w: negative write offset %d", ErrOutOfRange, writeOff)
 	}
@@ -202,7 +195,7 @@ func applyWriteExtents(existing []FileExtent, writeOff int64, newExtents []objec
 	return mergeAdjacentExtents(combined), writeEnd, nil
 }
 
-func applyPunchHoleExtents(existing []FileExtent, holeOff, holeLen int64) ([]FileExtent, error) {
+func ApplyPunchHoleExtents(existing []FileExtent, holeOff, holeLen int64) ([]FileExtent, error) {
 	if holeOff < 0 {
 		return nil, fmt.Errorf("%w: negative hole offset %d", ErrOutOfRange, holeOff)
 	}
@@ -258,7 +251,7 @@ func applyPunchHoleExtents(existing []FileExtent, holeOff, holeLen int64) ([]Fil
 	return mergeAdjacentExtents(combined), nil
 }
 
-func applyTruncateExtents(existing []FileExtent, newSize int64) ([]FileExtent, error) {
+func ApplyTruncateExtents(existing []FileExtent, newSize int64) ([]FileExtent, error) {
 	if newSize < 0 {
 		return nil, fmt.Errorf("%w: negative size %d", ErrInvalidInput, newSize)
 	}
@@ -290,7 +283,7 @@ func applyTruncateExtents(existing []FileExtent, newSize int64) ([]FileExtent, e
 	return out, nil
 }
 
-func readFileExtents(ctx context.Context, s objectstore.Store, extents []FileExtent, fileSize int64, dst []byte, off int64) (int, error) {
+func ReadAtExtents(ctx context.Context, s objectstore.Store, extents []FileExtent, fileSize int64, dst []byte, off int64) (int, error) {
 	if ctx == nil {
 		return 0, ErrNilContext
 	}
@@ -300,7 +293,7 @@ func readFileExtents(ctx context.Context, s objectstore.Store, extents []FileExt
 	if off < 0 {
 		return 0, fmt.Errorf("%w: negative offset %d", ErrOutOfRange, off)
 	}
-	if err := validateFileExtents(extents, fileSize); err != nil {
+	if err := ValidateFileExtents(extents, fileSize); err != nil {
 		return 0, err
 	}
 	if err := ctx.Err(); err != nil {
@@ -375,7 +368,7 @@ func readFileExtents(ctx context.Context, s objectstore.Store, extents []FileExt
 	} else {
 		objRes, err := objectstore.ReadBatchExact(ctx, s, objReqs)
 		if err != nil {
-			return 0, wrapObjectIntegrityErr(err)
+			return 0, WrapObjectIntegrityErr(err)
 		}
 		for _, p := range pieces {
 			if p.isHole {
@@ -385,7 +378,7 @@ func readFileExtents(ctx context.Context, s objectstore.Store, extents []FileExt
 			res := objRes[p.reqIdx]
 			readTotal += res.N
 			if res.Err != nil {
-				return readTotal, wrapObjectIntegrityErr(res.Err)
+				return readTotal, WrapObjectIntegrityErr(res.Err)
 			}
 		}
 	}
@@ -396,19 +389,140 @@ func readFileExtents(ctx context.Context, s objectstore.Store, extents []FileExt
 	return readTotal, nil
 }
 
-func wrapObjectIntegrityErr(err error) error {
+func ReadExtent(ctx context.Context, s objectstore.Store, ext FileExtent, dst []byte, relOff int64) (int, error) {
+	if ctx == nil {
+		return 0, ErrNilContext
+	}
+	if s == nil {
+		return 0, fmt.Errorf("%w: store must not be nil", ErrInvalidInput)
+	}
+	if err := ValidateFileExtentItem(ext, 0); err != nil {
+		return 0, err
+	}
+	if relOff < 0 {
+		return 0, fmt.Errorf("%w: negative relative offset %d", ErrOutOfRange, relOff)
+	}
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	if len(dst) == 0 {
+		return 0, nil
+	}
+	if relOff >= ext.Length {
+		return 0, io.EOF
+	}
+
+	avail := ext.Length - relOff
+	want := int64(len(dst))
+	hitEOF := false
+	if want > avail {
+		want = avail
+		hitEOF = true
+	}
+
+	n, err := ReadObjectExact(ctx, s, ext.Key, dst[:want], ext.ObjectOffset+relOff)
+	if err != nil {
+		return n, err
+	}
+	if hitEOF {
+		return n, io.EOF
+	}
+	return n, nil
+}
+
+func ReadExtentBatch(ctx context.Context, s objectstore.Store, reqs []ExtentReadRequest) ([]ExtentReadResult, error) {
+	if ctx == nil {
+		return nil, ErrNilContext
+	}
+	if s == nil {
+		return nil, fmt.Errorf("%w: store must not be nil", ErrInvalidInput)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if len(reqs) == 0 {
+		return nil, nil
+	}
+
+	type plannedReq struct {
+		reqIdx int
+		hitEOF bool
+	}
+
+	results := make([]ExtentReadResult, len(reqs))
+	objReqs := make([]objectstore.ReadRequest, 0, len(reqs))
+	planned := make([]plannedReq, 0, len(reqs))
+
+	for i, req := range reqs {
+		if err := ValidateFileExtentItem(req.Extent, 0); err != nil {
+			results[i].Err = err
+			continue
+		}
+		if req.RelOff < 0 {
+			results[i].Err = fmt.Errorf("%w: negative relative offset %d", ErrOutOfRange, req.RelOff)
+			continue
+		}
+		if len(req.Dst) == 0 {
+			continue
+		}
+		if req.RelOff >= req.Extent.Length {
+			results[i].Err = io.EOF
+			continue
+		}
+
+		avail := req.Extent.Length - req.RelOff
+		want := int64(len(req.Dst))
+		hitEOF := false
+		if want > avail {
+			want = avail
+			hitEOF = true
+		}
+
+		objReqs = append(objReqs, objectstore.ReadRequest{
+			Key:    req.Extent.Key,
+			Offset: req.Extent.ObjectOffset + req.RelOff,
+			Dst:    req.Dst[:want],
+		})
+		planned = append(planned, plannedReq{
+			reqIdx: i,
+			hitEOF: hitEOF,
+		})
+	}
+
+	if len(objReqs) == 0 {
+		return results, nil
+	}
+
+	objRes, err := objectstore.ReadBatchExact(ctx, s, objReqs)
+	if err != nil {
+		return results, WrapObjectIntegrityErr(err)
+	}
+
+	for j, p := range planned {
+		res := objRes[j]
+		outErr := WrapObjectIntegrityErr(res.Err)
+		if outErr == nil && p.hitEOF {
+			outErr = io.EOF
+		}
+		results[p.reqIdx] = ExtentReadResult{N: res.N, Err: outErr}
+	}
+
+	return results, nil
+}
+
+func WrapObjectIntegrityErr(err error) error {
 	if errors.Is(err, objectstore.ErrIntegrityMismatch) {
 		return fmt.Errorf("%w: %w", ErrIntegrityMismatch, err)
 	}
 	return err
 }
 
-func readObjectExact(ctx context.Context, s objectstore.Store, key objectstore.ObjectKey, dst []byte, off int64) (int, error) {
+func ReadObjectExact(ctx context.Context, s objectstore.Store, key objectstore.ObjectKey, dst []byte, off int64) (int, error) {
 	n, err := objectstore.ReadExact(ctx, s, key, dst, off)
-	return n, wrapObjectIntegrityErr(err)
+	return n, WrapObjectIntegrityErr(err)
 }
 
-func collectObjectKeys(extents []FileExtent) []string {
+func CollectObjectKeys(extents []FileExtent) []string {
 	if len(extents) == 0 {
 		return []string{}
 	}
@@ -423,7 +537,7 @@ func collectObjectKeys(extents []FileExtent) []string {
 	return slices.Compact(keys)
 }
 
-func normalizeKeySet(keys []string) []string {
+func NormalizeKeySet(keys []string) []string {
 	if len(keys) == 0 {
 		return nil
 	}
@@ -433,9 +547,9 @@ func normalizeKeySet(keys []string) []string {
 	return slices.Compact(cp)
 }
 
-func diffObjectKeys(oldKeys, newKeys []string) (added []string, removed []string) {
-	oldNorm := normalizeKeySet(oldKeys)
-	newNorm := normalizeKeySet(newKeys)
+func DiffObjectKeys(oldKeys, newKeys []string) (added []string, removed []string) {
+	oldNorm := NormalizeKeySet(oldKeys)
+	newNorm := NormalizeKeySet(newKeys)
 
 	added = []string{}
 	removed = []string{}
@@ -459,7 +573,7 @@ func diffObjectKeys(oldKeys, newKeys []string) (added []string, removed []string
 	return added, removed
 }
 
-func mapPackedSegments(segments []packSegment, packed []objectstore.Extent) (map[Ino][]FileExtent, error) {
+func MapPackedSegments(segments []PackSegment, packed []objectstore.Extent) (map[Ino][]FileExtent, error) {
 	var segTotal int64
 	for i, seg := range segments {
 		if seg.Ino == 0 {

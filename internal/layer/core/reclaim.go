@@ -1,4 +1,4 @@
-package layer
+package core
 
 import (
 	"context"
@@ -51,7 +51,7 @@ func sortedStringMapEntries(m map[string]int64) ([]string, []int64) {
 	return keys, deltas
 }
 
-func releaseInodeTreeSubtree(ctx context.Context, q *sqlcgen.Queries, rootID int64, nowNS int64) ([]string, error) {
+func ReleaseInodeTreeSubtree(ctx context.Context, q *sqlcgen.Queries, rootID int64, nowNS int64) ([]string, error) {
 	if rootID <= 0 {
 		return nil, nil
 	}
@@ -119,7 +119,7 @@ func releaseInodes(ctx context.Context, q *sqlcgen.Queries, inodeCounts map[int6
 		if row.DirRootID.Valid && row.DirRootID.Int64 > 0 {
 			dirRootCounts[row.DirRootID.Int64]++
 		}
-		for _, k := range normalizeKeySet(row.ObjectKeys) {
+		for _, k := range NormalizeKeySet(row.ObjectKeys) {
 			if k != "" {
 				objKeyCounts[k]++
 			}
@@ -190,7 +190,7 @@ func releaseObjectRefs(ctx context.Context, q *sqlcgen.Queries, keyCounts map[st
 	return zeroed, nil
 }
 
-func applyObjectRefDeltas(ctx context.Context, q *sqlcgen.Queries, netDeltas map[string]int64, nowNS int64) ([]string, error) {
+func ApplyObjectRefDeltas(ctx context.Context, q *sqlcgen.Queries, netDeltas map[string]int64, nowNS int64) ([]string, error) {
 	if len(netDeltas) == 0 {
 		return nil, nil
 	}
@@ -255,7 +255,7 @@ func applyObjectRefDeltas(ctx context.Context, q *sqlcgen.Queries, netDeltas map
 	return zeroedAll, nil
 }
 
-func sweepPendingObjects(ctx context.Context, db *pgxpool.Pool, objects objectstore.Store, keys []string, includeAllPending bool) {
+func SweepPendingObjects(ctx context.Context, db *pgxpool.Pool, objects objectstore.Store, keys []string, includeAllPending bool) {
 	if db == nil {
 		return
 	}

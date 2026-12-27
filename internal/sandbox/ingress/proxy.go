@@ -422,10 +422,7 @@ func (p *Proxy) handleAuthExchange(w http.ResponseWriter, r *http.Request, route
 		return
 	}
 
-	maxAge := int(exp.Sub(now).Seconds())
-	if maxAge < 1 {
-		maxAge = 1
-	}
+	maxAge := max(int(exp.Sub(now).Seconds()), 1)
 
 	http.SetCookie(w, &http.Cookie{
 		Name:     CookieIngressAuth,

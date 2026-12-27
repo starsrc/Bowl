@@ -48,8 +48,7 @@ func TestEphemeralCACertExpiryAndSNIPinning(t *testing.T) {
 	certs := make([]*tls.Certificate, workers)
 	var wg sync.WaitGroup
 	wg.Add(workers)
-	for i := 0; i < workers; i++ {
-		i := i
+	for i := range workers {
 		go func() {
 			defer wg.Done()
 			c, err := ca.CertForHost("api.example.com")
@@ -335,7 +334,7 @@ func TestSubnetAllocator24BitMAC(t *testing.T) {
 	}
 
 	const targetSlot = 0x010203
-	for i := 0; i < targetSlot; i++ {
+	for i := range targetSlot {
 		alloc.used[i] = "reserved"
 	}
 	slot, netAlloc, err := alloc.Allocate("sb-high-slot")

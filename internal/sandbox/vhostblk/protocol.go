@@ -218,10 +218,7 @@ type VirtioBlkConfig struct {
 }
 
 func BuildBlkConfig(backend BlockBackend, numQueues uint16, maxQueueSize uint16) VirtioBlkConfig {
-	size := backend.Size()
-	if size < 0 {
-		size = 0
-	}
+	size := max(backend.Size(), 0)
 	capacity := uint64(size) / VirtioBlkSectorSize
 	blkSize := backend.BlockSize()
 	if blkSize == 0 {

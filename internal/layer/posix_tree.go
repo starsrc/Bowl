@@ -19,7 +19,7 @@ const maxSymlinkHops = 40
 
 func splitPathComponents(p string) []string {
 	var comps []string
-	for _, part := range strings.Split(p, "/") {
+	for part := range strings.SplitSeq(p, "/") {
 		if part != "" {
 			comps = append(comps, part)
 		}

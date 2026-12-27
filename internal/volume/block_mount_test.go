@@ -184,10 +184,10 @@ func TestOpenBlockMountRequiresConfiguration(t *testing.T) {
 		t.Fatalf("CreateVolume: %v", err)
 	}
 	if _, err := env.store.OpenBlockMount(ctx, AcquireMountOptions{
-		VolumeID:   vol.ID,
-		Branch:     "main",
-		Mode:       MountModeRW,
-		HolderID:   "sb-1",
+		VolumeID: vol.ID,
+		Branch:   "main",
+		Mode:     MountModeRW,
+		HolderID: "sb-1",
 	}); !errors.Is(err, ErrInvalidInput) {
 		t.Fatalf("OpenBlockMount without BlockDataDir = %v, want ErrInvalidInput", err)
 	}
@@ -209,11 +209,11 @@ func TestBlockMountEphemeralCloseROCommitAndQuota(t *testing.T) {
 	}
 
 	bm1, err := env.store.OpenBlockMount(ctx, AcquireMountOptions{
-		VolumeID:   vol.ID,
-		Branch:     "main",
-		Mode:       MountModeRW,
-		HolderID:   "sb-1",
-		TTL:        30 * time.Second,
+		VolumeID: vol.ID,
+		Branch:   "main",
+		Mode:     MountModeRW,
+		HolderID: "sb-1",
+		TTL:      30 * time.Second,
 	})
 	if err != nil {
 		t.Fatalf("OpenBlockMount(rw #1): %v", err)
@@ -253,11 +253,11 @@ func TestBlockMountEphemeralCloseROCommitAndQuota(t *testing.T) {
 	}
 
 	bmRO, err := env.store.OpenBlockMount(ctx, AcquireMountOptions{
-		VolumeID:   vol.ID,
-		Branch:     "main",
-		Mode:       MountModeRO,
-		HolderID:   "sb-ro",
-		TTL:        30 * time.Second,
+		VolumeID: vol.ID,
+		Branch:   "main",
+		Mode:     MountModeRO,
+		HolderID: "sb-ro",
+		TTL:      30 * time.Second,
 	})
 	if err != nil {
 		t.Fatalf("OpenBlockMount(ro): %v", err)
@@ -297,11 +297,11 @@ func TestBlockMountEphemeralCloseROCommitAndQuota(t *testing.T) {
 	}
 
 	bm2, err := env.store.OpenBlockMount(ctx, AcquireMountOptions{
-		VolumeID:   vol.ID,
-		Branch:     "main",
-		Mode:       MountModeRW,
-		HolderID:   "sb-2",
-		TTL:        30 * time.Second,
+		VolumeID: vol.ID,
+		Branch:   "main",
+		Mode:     MountModeRW,
+		HolderID: "sb-2",
+		TTL:      30 * time.Second,
 	})
 	if err != nil {
 		t.Fatalf("OpenBlockMount(rw #2): %v", err)
@@ -401,11 +401,11 @@ func TestBlockMountEphemeralCloseROCommitAndQuota(t *testing.T) {
 	}
 
 	bmRO2, err := env.store.OpenBlockMount(ctx, AcquireMountOptions{
-		VolumeID:   vol.ID,
-		Branch:     "main",
-		Mode:       MountModeRO,
-		HolderID:   "sb-ro-2",
-		TTL:        30 * time.Second,
+		VolumeID: vol.ID,
+		Branch:   "main",
+		Mode:     MountModeRO,
+		HolderID: "sb-ro-2",
+		TTL:      30 * time.Second,
 	})
 	if err != nil {
 		t.Fatalf("OpenBlockMount(ro #2): %v", err)
@@ -457,11 +457,11 @@ func TestBlockMountCommitReplayFailureLeavesBranchCleanAndRetryable(t *testing.T
 	}
 
 	bm, err := env.store.OpenBlockMount(ctx, AcquireMountOptions{
-		VolumeID:   vol.ID,
-		Branch:     "main",
-		Mode:       MountModeRW,
-		HolderID:   "sb-340-1",
-		TTL:        30 * time.Second,
+		VolumeID: vol.ID,
+		Branch:   "main",
+		Mode:     MountModeRW,
+		HolderID: "sb-340-1",
+		TTL:      30 * time.Second,
 	})
 	if err != nil {
 		t.Fatalf("OpenBlockMount(rw #1): %v", err)
@@ -579,11 +579,11 @@ func TestBlockMountCommitReplayFailureLeavesBranchCleanAndRetryable(t *testing.T
 	}
 
 	bmRemount, err := env.store.OpenBlockMount(ctx, AcquireMountOptions{
-		VolumeID:   vol.ID,
-		Branch:     "main",
-		Mode:       MountModeRW,
-		HolderID:   "sb-340-remount",
-		TTL:        30 * time.Second,
+		VolumeID: vol.ID,
+		Branch:   "main",
+		Mode:     MountModeRW,
+		HolderID: "sb-340-remount",
+		TTL:      30 * time.Second,
 	})
 	if err != nil {
 		t.Fatalf("OpenBlockMount(remount RW after failed commit + destroy): %v", err)
@@ -1260,11 +1260,11 @@ func TestBlockMountIncrementalSubFileCommitStorage(t *testing.T) {
 	}
 
 	bm, err := env.store.OpenBlockMount(ctx, AcquireMountOptions{
-		VolumeID:   vol.ID,
-		Branch:     "main",
-		Mode:       MountModeRW,
-		HolderID:   "sb-inc",
-		TTL:        60 * time.Second,
+		VolumeID: vol.ID,
+		Branch:   "main",
+		Mode:     MountModeRW,
+		HolderID: "sb-inc",
+		TTL:      60 * time.Second,
 	})
 	if err != nil {
 		t.Fatalf("OpenBlockMount: %v", err)
@@ -1307,10 +1307,7 @@ func TestBlockMountIncrementalSubFileCommitStorage(t *testing.T) {
 	}
 	group := (bigParsed.Ext4Ino - 1) / sb.InodesPerGroup
 	local := (bigParsed.Ext4Ino - 1) % sb.InodesPerGroup
-	descSize := int(sb.DescSize)
-	if descSize < ext4meta.GroupDescSize {
-		descSize = ext4meta.GroupDescSize
-	}
+	descSize := max(int(sb.DescSize), ext4meta.GroupDescSize)
 	gdBuf := make([]byte, ext4meta.GroupDescSize)
 	gdOff := int64(uint64(sb.FirstDataBlock+1)*uint64(bs)) + int64(group)*int64(descSize)
 	if _, err := bm.ReadAt(gdBuf, gdOff); err != nil {
@@ -1503,11 +1500,11 @@ func TestBlockMountManifestSpillLifecycle(t *testing.T) {
 	}
 
 	bm, err := env.store.OpenBlockMount(ctx, AcquireMountOptions{
-		VolumeID:   vol.ID,
-		Branch:     "main",
-		Mode:       MountModeRW,
-		HolderID:   "sb-manifest-spill",
-		TTL:        30 * time.Second,
+		VolumeID: vol.ID,
+		Branch:   "main",
+		Mode:     MountModeRW,
+		HolderID: "sb-manifest-spill",
+		TTL:      30 * time.Second,
 	})
 	if err != nil {
 		t.Fatalf("OpenBlockMount: %v", err)

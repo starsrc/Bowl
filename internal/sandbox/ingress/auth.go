@@ -154,7 +154,7 @@ func stripIngressCredentials(h http.Header) {
 
 	kept := make([]string, 0, len(cookieHeaders))
 	for _, line := range cookieHeaders {
-		for _, part := range strings.Split(line, ";") {
+		for part := range strings.SplitSeq(line, ";") {
 			trimmed := strings.TrimSpace(part)
 			if trimmed == "" {
 				continue
@@ -185,7 +185,7 @@ func isWebSocketOrUpgrade(r *http.Request) bool {
 
 func hasHeaderToken(h http.Header, key, token string) bool {
 	for _, val := range h.Values(key) {
-		for _, part := range strings.Split(val, ",") {
+		for part := range strings.SplitSeq(val, ",") {
 			if strings.EqualFold(strings.TrimSpace(part), token) {
 				return true
 			}

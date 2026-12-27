@@ -274,7 +274,7 @@ func cleanDiffSubpath(subpath string) (string, error) {
 	if cleaned == "/" {
 		return "/", nil
 	}
-	for _, comp := range strings.Split(cleaned[1:], "/") {
+	for comp := range strings.SplitSeq(cleaned[1:], "/") {
 		if len(comp) > MaxEntryNameLength {
 			return "", fmt.Errorf("%w: path component length %d exceeds max %d", ErrInvalidInput, len(comp), MaxEntryNameLength)
 		}
@@ -311,7 +311,7 @@ func lookupPathForDiff(ctx context.Context, q *sqlcgen.Queries, treeRoot int64, 
 	if cleanPath == "/" {
 		return cur, true, nil
 	}
-	for _, comp := range strings.Split(cleanPath[1:], "/") {
+	for comp := range strings.SplitSeq(cleanPath[1:], "/") {
 		if Kind(cur.Kind) != KindDir {
 			return sqlcgen.LayerInode{}, false, nil
 		}
@@ -511,7 +511,7 @@ func diffInodeTreeNodes(
 	}
 
 	if nodeA.Level == 0 {
-		for slot := 0; slot < inodeTreeFanout; slot++ {
+		for slot := range inodeTreeFanout {
 			idA := nodeA.Children[slot]
 			idB := nodeB.Children[slot]
 			if idA == idB {
@@ -523,7 +523,7 @@ func diffInodeTreeNodes(
 	}
 
 	shift := uint(nodeA.Level) * 6
-	for slot := 0; slot < inodeTreeFanout; slot++ {
+	for slot := range inodeTreeFanout {
 		cA := nodeA.Children[slot]
 		cB := nodeB.Children[slot]
 		if cA == cB {
@@ -761,7 +761,7 @@ func (d *diffRunner) diffDirNodes(
 		}
 
 		var unchanged []int64
-		for slot := 0; slot < dirTreeFanout; slot++ {
+		for slot := range dirTreeFanout {
 			cA := nodeA.Children[slot]
 			cB := nodeB.Children[slot]
 			if cA == cB {
@@ -987,9 +987,7 @@ func collectDirNodeEntries(ctx context.Context, q *sqlcgen.Queries, nodeID int64
 		if err != nil {
 			return nil, err
 		}
-		for name, ino := range m {
-			merged[name] = ino
-		}
+		maps.Copy(merged, m)
 	}
 	return merged, nil
 }

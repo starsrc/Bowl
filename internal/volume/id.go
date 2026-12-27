@@ -110,7 +110,7 @@ func ValidateRefName(name string) error {
 			return fmt.Errorf("%w: ref name must not contain control or whitespace characters", ErrInvalidInput)
 		}
 	}
-	for _, seg := range strings.Split(name, "/") {
+	for seg := range strings.SplitSeq(name, "/") {
 		if seg == "." {
 			return fmt.Errorf("%w: ref name must not contain '.' path segment", ErrInvalidInput)
 		}

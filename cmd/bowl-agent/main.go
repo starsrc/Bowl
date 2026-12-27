@@ -20,13 +20,17 @@ import (
 
 	"github.com/starsrc/bowl/internal/sandbox/agentproto"
 	"github.com/starsrc/bowl/internal/version"
+	"golang.org/x/sys/unix"
 )
 
 const (
-	agentVersion              = "bowl-agent/1"
-	vmaddrCIDHost      uint32 = 2
-	maxExecOutput             = ((agentproto.MaxFrameSize - (64 << 10)) * 3 / 4) / 2
-	ingressDialTimeout        = 3 * time.Second
+	agentVersion                = "bowl-agent/1"
+	vmaddrCIDHost        uint32 = 2
+	maxExecOutput               = ((agentproto.MaxFrameSize - (64 << 10)) * 3 / 4) / 2
+	ingressDialTimeout          = 3 * time.Second
+	defaultFreezeTimeout        = 2 * time.Second
+	minFreezeTimeout            = 100 * time.Millisecond
+	maxFreezeTimeout            = 10 * time.Second
 )
 
 func isAllowedVsockCID(cid uint32) bool {
@@ -58,6 +62,12 @@ func (b *limitedBuffer) Bytes() []byte {
 	return b.buf.Bytes()
 }
 
+type freezeWatchdog struct {
+	gen           uint64
+	timer         *time.Timer
+	watchdogFired bool
+}
+
 type agentHandler struct {
 	freeze         func(string) error
 	thaw           func(string) error
@@ -65,6 +75,9 @@ type agentHandler struct {
 	controlPort    uint32
 	ingressPort    uint32
 	maxOutputBytes int
+
+	freezeMu sync.Mutex
+	frozen   map[string]*freezeWatchdog
 
 	mu           sync.RWMutex
 	allowedPorts map[uint16]struct{}
@@ -79,6 +92,7 @@ func newAgentHandler() *agentHandler {
 		controlPort:    agentproto.DefaultPort,
 		ingressPort:    agentproto.IngressPort,
 		maxOutputBytes: maxExecOutput,
+		frozen:         make(map[string]*freezeWatchdog),
 	}
 }
 
@@ -285,18 +299,72 @@ func (h *agentHandler) Exec(ctx context.Context, req agentproto.ExecRequest) (ag
 	return agentproto.ExecResponse{}, err
 }
 
+func effectiveFreezeTimeout(timeoutMs int64) time.Duration {
+	if timeoutMs <= 0 {
+		return defaultFreezeTimeout
+	}
+	if timeoutMs >= maxFreezeTimeout.Milliseconds() {
+		return maxFreezeTimeout
+	}
+	d := time.Duration(timeoutMs) * time.Millisecond
+	if d < minFreezeTimeout {
+		return minFreezeTimeout
+	}
+	return d
+}
+
 func (h *agentHandler) Freeze(ctx context.Context, req agentproto.FreezeRequest) (agentproto.FreezeResponse, error) {
 	mountPath := req.MountPath
 	if mountPath == "" {
 		mountPath = "/"
 	}
+	timeout := effectiveFreezeTimeout(req.TimeoutMs)
+
+	h.freezeMu.Lock()
+	defer h.freezeMu.Unlock()
+
 	if err := h.freeze(mountPath); err != nil {
 		return agentproto.FreezeResponse{}, err
 	}
+
+	if h.frozen == nil {
+		h.frozen = make(map[string]*freezeWatchdog)
+	}
+	entry := h.frozen[mountPath]
+	if entry == nil {
+		entry = &freezeWatchdog{}
+		h.frozen[mountPath] = entry
+	}
+	if entry.timer != nil {
+		entry.timer.Stop()
+	}
+	entry.gen++
+	entry.watchdogFired = false
+	gen := entry.gen
+	entry.timer = time.AfterFunc(timeout, func() {
+		h.watchdogThaw(mountPath, gen)
+	})
+
 	return agentproto.FreezeResponse{
 		Frozen:    true,
 		MountPath: mountPath,
 	}, nil
+}
+
+func (h *agentHandler) watchdogThaw(mountPath string, gen uint64) {
+	h.freezeMu.Lock()
+	defer h.freezeMu.Unlock()
+
+	entry := h.frozen[mountPath]
+	if entry == nil || entry.gen != gen {
+		return
+	}
+	entry.timer = nil
+	if err := h.thaw(mountPath); err != nil && !errors.Is(err, unix.EINVAL) {
+		fmt.Fprintf(os.Stderr, "bowl-agent: watchdog thaw %q failed: %v\n", mountPath, err)
+		return
+	}
+	entry.watchdogFired = true
 }
 
 func (h *agentHandler) Thaw(ctx context.Context, req agentproto.ThawRequest) (agentproto.ThawResponse, error) {
@@ -304,13 +372,36 @@ func (h *agentHandler) Thaw(ctx context.Context, req agentproto.ThawRequest) (ag
 	if mountPath == "" {
 		mountPath = "/"
 	}
-	if err := h.thaw(mountPath); err != nil {
-		return agentproto.ThawResponse{}, err
+
+	h.freezeMu.Lock()
+	defer h.freezeMu.Unlock()
+
+	var wasWatchdog bool
+	if entry := h.frozen[mountPath]; entry != nil {
+		if entry.timer != nil {
+			entry.timer.Stop()
+			entry.timer = nil
+		}
+		entry.gen++
+		wasWatchdog = entry.watchdogFired
+		entry.watchdogFired = false
 	}
-	return agentproto.ThawResponse{
-		Thawed:    true,
-		MountPath: mountPath,
-	}, nil
+
+	err := h.thaw(mountPath)
+	if err == nil {
+		return agentproto.ThawResponse{
+			Thawed:    true,
+			MountPath: mountPath,
+		}, nil
+	}
+	if errors.Is(err, unix.EINVAL) {
+		return agentproto.ThawResponse{
+			Thawed:        !wasWatchdog,
+			AlreadyThawed: true,
+			MountPath:     mountPath,
+		}, nil
+	}
+	return agentproto.ThawResponse{}, err
 }
 
 type closeWriter interface {

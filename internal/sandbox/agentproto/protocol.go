@@ -104,6 +104,7 @@ type ExecResponse struct {
 
 type FreezeRequest struct {
 	MountPath string `json:"mount_path"`
+	TimeoutMs int64  `json:"timeout_ms,omitempty"`
 }
 
 type FreezeResponse struct {
@@ -116,8 +117,9 @@ type ThawRequest struct {
 }
 
 type ThawResponse struct {
-	Thawed    bool   `json:"thawed"`
-	MountPath string `json:"mount_path"`
+	Thawed        bool   `json:"thawed"`
+	AlreadyThawed bool   `json:"already_thawed,omitempty"`
+	MountPath     string `json:"mount_path"`
 }
 
 func WriteFrame(w io.Writer, payload []byte) error {

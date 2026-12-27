@@ -517,3 +517,249 @@ func TestHandshakeIngress(t *testing.T) {
 		wg.Wait()
 	})
 }
+
+func TestFreezeWithTimeoutAndAlreadyThawed(t *testing.T) {
+	var (
+		mu             sync.Mutex
+		gotFreezeReqs  []agentproto.FreezeRequest
+		thawAlready    bool
+		thawedRespFlag bool
+	)
+
+	srv := agentproto.NewServer(agentproto.HandlerFuncs{
+		FreezeFunc: func(_ context.Context, req agentproto.FreezeRequest) (agentproto.FreezeResponse, error) {
+			mu.Lock()
+			gotFreezeReqs = append(gotFreezeReqs, req)
+			mu.Unlock()
+			return agentproto.FreezeResponse{Frozen: true, MountPath: req.MountPath}, nil
+		},
+		ThawFunc: func(_ context.Context, req agentproto.ThawRequest) (agentproto.ThawResponse, error) {
+			mu.Lock()
+			already := thawAlready
+			thawed := thawedRespFlag
+			mu.Unlock()
+			return agentproto.ThawResponse{
+				Thawed:        thawed,
+				AlreadyThawed: already,
+				MountPath:     req.MountPath,
+			}, nil
+		},
+	})
+
+	cli := newPipeClient(t, srv)
+	ctx := t.Context()
+
+	if _, err := cli.Freeze(ctx, "/"); err != nil {
+		t.Fatalf("Freeze() err = %v", err)
+	}
+	if _, err := cli.FreezeWithTimeout(ctx, "/mnt/data", 1500*time.Millisecond); err != nil {
+		t.Fatalf("FreezeWithTimeout() err = %v", err)
+	}
+	if _, err := cli.FreezeWithTimeout(ctx, "", 500*time.Microsecond); err != nil {
+		t.Fatalf("FreezeWithTimeout(sub-ms) err = %v", err)
+	}
+
+	mu.Lock()
+	reqs := slices.Clone(gotFreezeReqs)
+	thawAlready = true
+	thawedRespFlag = false
+	mu.Unlock()
+
+	if len(reqs) != 3 {
+		t.Fatalf("got %d freeze requests, want 3", len(reqs))
+	}
+	if reqs[0] != (agentproto.FreezeRequest{MountPath: "/", TimeoutMs: 0}) {
+		t.Errorf("reqs[0] = %+v, want {MountPath:/ TimeoutMs:0}", reqs[0])
+	}
+	if reqs[1] != (agentproto.FreezeRequest{MountPath: "/mnt/data", TimeoutMs: 1500}) {
+		t.Errorf("reqs[1] = %+v, want {MountPath:/mnt/data TimeoutMs:1500}", reqs[1])
+	}
+	if reqs[2] != (agentproto.FreezeRequest{MountPath: "/", TimeoutMs: 1}) {
+		t.Errorf("reqs[2] = %+v, want {MountPath:/ TimeoutMs:1}", reqs[2])
+	}
+
+	thawResp, err := cli.Thaw(ctx, "/mnt/data")
+	if err != nil {
+		t.Fatalf("Thaw() err = %v", err)
+	}
+	if !thawResp.AlreadyThawed || thawResp.Thawed || thawResp.MountPath != "/mnt/data" {
+		t.Errorf("Thaw() = %+v, want AlreadyThawed=true Thawed=false MountPath=/mnt/data", thawResp)
+	}
+}
+
+func TestServerFreezeNormalEOFDoesNotAutoThaw(t *testing.T) {
+	var thawCalls atomic.Int32
+	srv := agentproto.NewServer(agentproto.HandlerFuncs{
+		FreezeFunc: func(_ context.Context, req agentproto.FreezeRequest) (agentproto.FreezeResponse, error) {
+			return agentproto.FreezeResponse{Frozen: true, MountPath: req.MountPath}, nil
+		},
+		ThawFunc: func(_ context.Context, req agentproto.ThawRequest) (agentproto.ThawResponse, error) {
+			thawCalls.Add(1)
+			return agentproto.ThawResponse{Thawed: true, MountPath: req.MountPath}, nil
+		},
+	})
+	t.Cleanup(func() { _ = srv.Close() })
+
+	serveDone := make(chan error, 1)
+	cli := agentproto.NewClient(func(context.Context) (io.ReadWriteCloser, error) {
+		clientConn, serverConn := net.Pipe()
+		go func() {
+			serveDone <- srv.ServeConn(t.Context(), serverConn)
+		}()
+		return clientConn, nil
+	})
+	t.Cleanup(func() { _ = cli.Close() })
+
+	if _, err := cli.FreezeWithTimeout(t.Context(), "/", 2*time.Second); err != nil {
+		t.Fatalf("FreezeWithTimeout() err = %v", err)
+	}
+	select {
+	case err := <-serveDone:
+		if err != nil {
+			t.Fatalf("ServeConn() err = %v, want nil on post-response EOF", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("ServeConn did not exit after client closed conn")
+	}
+	if calls := thawCalls.Load(); calls != 0 {
+		t.Errorf("thawCalls = %d after normal Freeze EOF, want 0", calls)
+	}
+}
+
+func TestServerFreezeWriteFailureAutoThaws(t *testing.T) {
+	freezeStarted := make(chan struct{})
+	releaseFreeze := make(chan struct{})
+	thawedPath := make(chan string, 1)
+
+	srv := agentproto.NewServer(agentproto.HandlerFuncs{
+		FreezeFunc: func(_ context.Context, req agentproto.FreezeRequest) (agentproto.FreezeResponse, error) {
+			close(freezeStarted)
+			<-releaseFreeze
+			return agentproto.FreezeResponse{Frozen: true, MountPath: req.MountPath}, nil
+		},
+		ThawFunc: func(_ context.Context, req agentproto.ThawRequest) (agentproto.ThawResponse, error) {
+			thawedPath <- req.MountPath
+			return agentproto.ThawResponse{Thawed: true, MountPath: req.MountPath}, nil
+		},
+	})
+	t.Cleanup(func() { _ = srv.Close() })
+
+	clientConn, serverConn := net.Pipe()
+	serveDone := make(chan error, 1)
+	go func() {
+		serveDone <- srv.ServeConn(t.Context(), serverConn)
+	}()
+
+	reqBytes := []byte(`{"id":1,"method":"freeze","params":{"mount_path":"/mnt/test","timeout_ms":2000}}`)
+	if err := agentproto.WriteFrame(clientConn, reqBytes); err != nil {
+		t.Fatalf("WriteFrame() err = %v", err)
+	}
+
+	<-freezeStarted
+	_ = clientConn.Close()
+	close(releaseFreeze)
+
+	select {
+	case got := <-thawedPath:
+		if got != "/mnt/test" {
+			t.Errorf("auto-thaw mountPath = %q, want %q", got, "/mnt/test")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("expected ServeConn to auto-thaw on WriteFrame failure")
+	}
+
+	select {
+	case <-serveDone:
+	case <-time.After(time.Second):
+		t.Fatal("ServeConn did not return after WriteFrame failure")
+	}
+}
+
+func TestServerFreezeContextCancelAutoThaws(t *testing.T) {
+	srvCtx, srvCancel := context.WithCancel(t.Context())
+	defer srvCancel()
+
+	thawedPath := make(chan string, 1)
+	srv := agentproto.NewServer(agentproto.HandlerFuncs{
+		FreezeFunc: func(_ context.Context, req agentproto.FreezeRequest) (agentproto.FreezeResponse, error) {
+			srvCancel()
+			return agentproto.FreezeResponse{Frozen: true, MountPath: req.MountPath}, nil
+		},
+		ThawFunc: func(ctx context.Context, req agentproto.ThawRequest) (agentproto.ThawResponse, error) {
+			if ctx.Err() != nil {
+				t.Errorf("auto-thaw received canceled ctx: %v", ctx.Err())
+			}
+			thawedPath <- req.MountPath
+			return agentproto.ThawResponse{Thawed: true, MountPath: req.MountPath}, nil
+		},
+	})
+	t.Cleanup(func() { _ = srv.Close() })
+
+	clientConn, serverConn := net.Pipe()
+	defer clientConn.Close()
+	serveDone := make(chan error, 1)
+	go func() {
+		serveDone <- srv.ServeConn(srvCtx, serverConn)
+	}()
+
+	reqBytes := []byte(`{"id":1,"method":"freeze","params":{"mount_path":"/"}}`)
+	if err := agentproto.WriteFrame(clientConn, reqBytes); err != nil {
+		t.Fatalf("WriteFrame() err = %v", err)
+	}
+
+	select {
+	case got := <-thawedPath:
+		if got != "/" {
+			t.Errorf("auto-thaw mountPath = %q, want %q", got, "/")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("expected ServeConn to auto-thaw when ctx is canceled")
+	}
+
+	select {
+	case <-serveDone:
+	case <-time.After(time.Second):
+		t.Fatal("ServeConn did not return after ctx cancel")
+	}
+}
+
+func TestServerFreezeErrorDoesNotAutoThaw(t *testing.T) {
+	freezeStarted := make(chan struct{})
+	releaseFreeze := make(chan struct{})
+	var thawCalls atomic.Int32
+
+	srv := agentproto.NewServer(agentproto.HandlerFuncs{
+		FreezeFunc: func(_ context.Context, _ agentproto.FreezeRequest) (agentproto.FreezeResponse, error) {
+			close(freezeStarted)
+			<-releaseFreeze
+			return agentproto.FreezeResponse{}, errors.New("ebusy")
+		},
+		ThawFunc: func(_ context.Context, req agentproto.ThawRequest) (agentproto.ThawResponse, error) {
+			thawCalls.Add(1)
+			return agentproto.ThawResponse{Thawed: true, MountPath: req.MountPath}, nil
+		},
+	})
+	t.Cleanup(func() { _ = srv.Close() })
+
+	clientConn, serverConn := net.Pipe()
+	serveDone := make(chan error, 1)
+	go func() {
+		serveDone <- srv.ServeConn(t.Context(), serverConn)
+	}()
+
+	if err := agentproto.WriteFrame(clientConn, []byte(`{"id":1,"method":"freeze","params":{"mount_path":"/"}}`)); err != nil {
+		t.Fatalf("WriteFrame() err = %v", err)
+	}
+	<-freezeStarted
+	_ = clientConn.Close()
+	close(releaseFreeze)
+
+	select {
+	case <-serveDone:
+	case <-time.After(time.Second):
+		t.Fatal("ServeConn did not return")
+	}
+	if calls := thawCalls.Load(); calls != 0 {
+		t.Errorf("thawCalls = %d after failed Freeze + WriteFrame error, want 0", calls)
+	}
+}

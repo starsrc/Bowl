@@ -15,9 +15,15 @@ import (
 )
 
 const (
+	liveFreezeTimeout    = 2 * time.Second
 	thawTimeout          = 5 * time.Second
 	minHeartbeatInterval = 20 * time.Millisecond
 )
+
+type blockSnapshotter interface {
+	Snapshot() (*volume.BlockSnapshot, error)
+	AbortSnapshot(*volume.BlockSnapshot) error
+}
 
 type CommitOptions struct {
 	Message string
@@ -90,24 +96,9 @@ func (m *Manager) Commit(ctx context.Context, id ID, opts CommitOptions) (res vo
 		return volume.Commit{}, ErrNotRunning
 	}
 
-	if _, err := inst.agent.Freeze(ctx, "/"); err != nil {
+	snap, err := m.quiesceAndSnapshot(ctx, inst, liveFreezeTimeout)
+	if err != nil {
 		return volume.Commit{}, wrapSubpackageErr("commit", err)
-	}
-	snap, snapErr := inst.blk.Snapshot()
-
-	thawCtx, thawCancel := context.WithTimeout(context.Background(), thawTimeout)
-	_, thawErr := inst.agent.Thaw(thawCtx, "/")
-	thawCancel()
-
-	if snapErr != nil {
-		if thawErr != nil {
-			m.log().Warn("sandbox.commit_thaw_failed", "sandbox_id", string(id), "error", thawErr)
-		}
-		return volume.Commit{}, snapErr
-	}
-	if thawErr != nil {
-		_ = inst.blk.AbortSnapshot(snap)
-		return volume.Commit{}, wrapSubpackageErr("commit", thawErr)
 	}
 
 	commit, err := inst.blk.Commit(ctx, snap, volume.CommitOptions{
@@ -120,6 +111,56 @@ func (m *Manager) Commit(ctx context.Context, id ID, opts CommitOptions) (res vo
 		return commit, err
 	}
 	return commit, nil
+}
+
+func (m *Manager) quiesceAndSnapshot(ctx context.Context, inst *instance, freezeTimeout time.Duration) (*volume.BlockSnapshot, error) {
+	return m.quiesceAndSnapshotWith(ctx, inst.id, inst.agent, inst.blk, freezeTimeout)
+}
+
+func (m *Manager) quiesceAndSnapshotWith(
+	ctx context.Context,
+	id ID,
+	agent *agentproto.Client,
+	blk blockSnapshotter,
+	freezeTimeout time.Duration,
+) (*volume.BlockSnapshot, error) {
+	if _, err := agent.FreezeWithTimeout(ctx, "/", freezeTimeout); err != nil {
+		if !errors.Is(err, agentproto.ErrClosed) {
+			thawCtx, thawCancel := context.WithTimeout(context.Background(), thawTimeout)
+			_, thawErr := agent.Thaw(thawCtx, "/")
+			thawCancel()
+			if thawErr != nil {
+				m.log().Warn("sandbox.freeze_fallback_thaw_failed",
+					"sandbox_id", string(id),
+					"freeze_error", err,
+					"thaw_error", thawErr,
+				)
+			}
+		}
+		return nil, err
+	}
+
+	snap, snapErr := blk.Snapshot()
+
+	thawCtx, thawCancel := context.WithTimeout(context.Background(), thawTimeout)
+	thawResp, thawErr := agent.Thaw(thawCtx, "/")
+	thawCancel()
+
+	if snapErr != nil {
+		if thawErr != nil {
+			m.log().Warn("sandbox.quiesce_thaw_failed", "sandbox_id", string(id), "error", thawErr)
+		}
+		return nil, snapErr
+	}
+	if thawErr != nil {
+		_ = blk.AbortSnapshot(snap)
+		return nil, thawErr
+	}
+	if thawResp.AlreadyThawed {
+		_ = blk.AbortSnapshot(snap)
+		return nil, fmt.Errorf("%w: guest filesystem thawed before snapshot completed", ErrUpstream)
+	}
+	return snap, nil
 }
 
 func (m *Manager) Fork(ctx context.Context, id ID, opts ForkOptions) (res Sandbox, retErr error) {

@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 	"github.com/starsrc/bowl/internal/sandbox/vhostblk"
 	"github.com/starsrc/bowl/internal/sandbox/vmm"
 	"github.com/starsrc/bowl/internal/sandbox/vmm/vmmtest"
+	"github.com/starsrc/bowl/internal/volume"
 )
 
 func TestShortUDSPathRejectsLongPathNoTmpFallback(t *testing.T) {
@@ -274,4 +276,285 @@ func TestReadPathsDoNotBlockOnCommitMu(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatalf("read path deadlocked on commitMu")
 	}
+}
+
+type fakeBlockSnapshotter struct {
+	snap          *volume.BlockSnapshot
+	snapshotErr   error
+	snapshotCalls atomic.Int32
+	abortCalls    atomic.Int32
+}
+
+func (f *fakeBlockSnapshotter) Snapshot() (*volume.BlockSnapshot, error) {
+	f.snapshotCalls.Add(1)
+	if f.snapshotErr != nil {
+		return nil, f.snapshotErr
+	}
+	if f.snap != nil {
+		return f.snap, nil
+	}
+	return &volume.BlockSnapshot{}, nil
+}
+
+func (f *fakeBlockSnapshotter) AbortSnapshot(*volume.BlockSnapshot) error {
+	f.abortCalls.Add(1)
+	return nil
+}
+
+func TestCommitFreezeFailureTriggersFallbackThaw(t *testing.T) {
+	t.Run("FreezeRPCError", func(t *testing.T) {
+		var thawCalled atomic.Int32
+		drv := vmmtest.NewFakeDriver(vmmtest.Hooks{
+			OnFreeze: func(_ context.Context, _ *vmmtest.FakeVM, _ agentproto.FreezeRequest) (agentproto.FreezeResponse, error) {
+				return agentproto.FreezeResponse{}, errors.New("simulated freeze failure")
+			},
+			OnThaw: func(_ context.Context, _ *vmmtest.FakeVM, req agentproto.ThawRequest) (agentproto.ThawResponse, error) {
+				thawCalled.Add(1)
+				return agentproto.ThawResponse{Thawed: true, AlreadyThawed: true, MountPath: req.MountPath}, nil
+			},
+		})
+		mgr := newTestManager(t, ManagerOptions{VMM: drv})
+
+		sb, err := mgr.Create(t.Context(), CreateOptions{
+			ID:       "sb-freeze-err",
+			Existing: &ExistingVolumeSpec{VolumeID: "vol-1", Branch: "main"},
+		})
+		if err != nil {
+			t.Fatalf("Create: %v", err)
+		}
+
+		if _, err := mgr.Commit(t.Context(), sb.ID, CommitOptions{}); err == nil {
+			t.Fatal("Commit() err = nil, want freeze error")
+		}
+		if got := thawCalled.Load(); got != 1 {
+			t.Errorf("fallback Thaw calls = %d, want 1", got)
+		}
+	})
+
+	t.Run("FreezeContextTimeout", func(t *testing.T) {
+		freezeStarted := make(chan struct{})
+		releaseFreeze := make(chan struct{})
+		t.Cleanup(func() { close(releaseFreeze) })
+
+		var thawCalled atomic.Int32
+		drv := vmmtest.NewFakeDriver(vmmtest.Hooks{
+			OnFreeze: func(ctx context.Context, _ *vmmtest.FakeVM, _ agentproto.FreezeRequest) (agentproto.FreezeResponse, error) {
+				close(freezeStarted)
+				select {
+				case <-releaseFreeze:
+				case <-ctx.Done():
+				}
+				return agentproto.FreezeResponse{}, errors.New("freeze aborted")
+			},
+			OnThaw: func(ctx context.Context, _ *vmmtest.FakeVM, req agentproto.ThawRequest) (agentproto.ThawResponse, error) {
+				if ctx.Err() != nil {
+					t.Errorf("fallback Thaw received canceled ctx: %v", ctx.Err())
+				}
+				thawCalled.Add(1)
+				return agentproto.ThawResponse{Thawed: true, AlreadyThawed: true, MountPath: req.MountPath}, nil
+			},
+		})
+		mgr := newTestManager(t, ManagerOptions{VMM: drv})
+
+		sb, err := mgr.Create(t.Context(), CreateOptions{
+			ID:       "sb-freeze-timeout",
+			Existing: &ExistingVolumeSpec{VolumeID: "vol-1", Branch: "main"},
+		})
+		if err != nil {
+			t.Fatalf("Create: %v", err)
+		}
+
+		commitCtx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+		defer cancel()
+
+		_, err = mgr.Commit(commitCtx, sb.ID, CommitOptions{})
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("Commit() err = %v, want %v", err, context.DeadlineExceeded)
+		}
+		select {
+		case <-freezeStarted:
+		case <-time.After(time.Second):
+			t.Fatal("OnFreeze was not invoked")
+		}
+		if got := thawCalled.Load(); got != 1 {
+			t.Errorf("fallback Thaw calls = %d, want 1", got)
+		}
+	})
+
+	t.Run("ClosedAgentSkipsFallbackThaw", func(t *testing.T) {
+		var thawCalled atomic.Int32
+		drv := vmmtest.NewFakeDriver(vmmtest.Hooks{
+			OnThaw: func(_ context.Context, _ *vmmtest.FakeVM, req agentproto.ThawRequest) (agentproto.ThawResponse, error) {
+				thawCalled.Add(1)
+				return agentproto.ThawResponse{Thawed: true, MountPath: req.MountPath}, nil
+			},
+		})
+		mgr := newTestManager(t, ManagerOptions{VMM: drv})
+
+		sb, err := mgr.Create(t.Context(), CreateOptions{
+			ID:       "sb-freeze-closed",
+			Existing: &ExistingVolumeSpec{VolumeID: "vol-1", Branch: "main"},
+		})
+		if err != nil {
+			t.Fatalf("Create: %v", err)
+		}
+
+		mgr.mu.RLock()
+		inst := mgr.sandboxes[sb.ID]
+		mgr.mu.RUnlock()
+		_ = inst.agent.Close()
+
+		_, err = mgr.Commit(t.Context(), sb.ID, CommitOptions{})
+		if !errors.Is(err, agentproto.ErrClosed) {
+			t.Fatalf("Commit() err = %v, want %v", err, agentproto.ErrClosed)
+		}
+		if got := thawCalled.Load(); got != 0 {
+			t.Errorf("fallback Thaw calls after ErrClosed = %d, want 0", got)
+		}
+	})
+}
+
+func TestQuiesceAndSnapshotTornSnapshotGuard(t *testing.T) {
+	t.Run("AlreadyThawedAbortsSnapshot", func(t *testing.T) {
+		var gotTimeoutMs atomic.Int64
+		drv := vmmtest.NewFakeDriver(vmmtest.Hooks{
+			OnFreeze: func(_ context.Context, _ *vmmtest.FakeVM, req agentproto.FreezeRequest) (agentproto.FreezeResponse, error) {
+				gotTimeoutMs.Store(req.TimeoutMs)
+				return agentproto.FreezeResponse{Frozen: true, MountPath: req.MountPath}, nil
+			},
+			OnThaw: func(_ context.Context, _ *vmmtest.FakeVM, req agentproto.ThawRequest) (agentproto.ThawResponse, error) {
+				return agentproto.ThawResponse{
+					Thawed:        false,
+					AlreadyThawed: true,
+					MountPath:     req.MountPath,
+				}, nil
+			},
+		})
+		mgr := newTestManager(t, ManagerOptions{VMM: drv})
+		sb, err := mgr.Create(t.Context(), CreateOptions{
+			ID:       "sb-torn-snap",
+			Existing: &ExistingVolumeSpec{VolumeID: "vol-1", Branch: "main"},
+		})
+		if err != nil {
+			t.Fatalf("Create: %v", err)
+		}
+
+		mgr.mu.RLock()
+		inst := mgr.sandboxes[sb.ID]
+		mgr.mu.RUnlock()
+
+		fakeBlk := &fakeBlockSnapshotter{}
+		snap, err := mgr.quiesceAndSnapshotWith(t.Context(), inst.id, inst.agent, fakeBlk, liveFreezeTimeout)
+		if !errors.Is(err, ErrUpstream) {
+			t.Fatalf("quiesceAndSnapshotWith() err = %v, want %v", err, ErrUpstream)
+		}
+		if snap != nil {
+			t.Errorf("snap = %v, want nil when AlreadyThawed", snap)
+		}
+		if got := gotTimeoutMs.Load(); got != liveFreezeTimeout.Milliseconds() {
+			t.Errorf("Freeze TimeoutMs = %d, want %d", got, liveFreezeTimeout.Milliseconds())
+		}
+		if fakeBlk.snapshotCalls.Load() != 1 || fakeBlk.abortCalls.Load() != 1 {
+			t.Errorf("snapshotCalls=%d abortCalls=%d, want 1 and 1", fakeBlk.snapshotCalls.Load(), fakeBlk.abortCalls.Load())
+		}
+	})
+
+	t.Run("ThawErrorAbortsSnapshot", func(t *testing.T) {
+		drv := vmmtest.NewFakeDriver(vmmtest.Hooks{
+			OnThaw: func(_ context.Context, _ *vmmtest.FakeVM, _ agentproto.ThawRequest) (agentproto.ThawResponse, error) {
+				return agentproto.ThawResponse{}, errors.New("thaw failed")
+			},
+		})
+		mgr := newTestManager(t, ManagerOptions{VMM: drv})
+		sb, err := mgr.Create(t.Context(), CreateOptions{
+			ID:       "sb-thaw-err",
+			Existing: &ExistingVolumeSpec{VolumeID: "vol-1", Branch: "main"},
+		})
+		if err != nil {
+			t.Fatalf("Create: %v", err)
+		}
+
+		mgr.mu.RLock()
+		inst := mgr.sandboxes[sb.ID]
+		mgr.mu.RUnlock()
+
+		fakeBlk := &fakeBlockSnapshotter{}
+		snap, err := mgr.quiesceAndSnapshotWith(t.Context(), inst.id, inst.agent, fakeBlk, liveFreezeTimeout)
+		if err == nil {
+			t.Fatal("quiesceAndSnapshotWith() err = nil, want thaw error")
+		}
+		if snap != nil {
+			t.Errorf("snap = %v, want nil on thaw error", snap)
+		}
+		if fakeBlk.abortCalls.Load() != 1 {
+			t.Errorf("abortCalls = %d, want 1", fakeBlk.abortCalls.Load())
+		}
+	})
+
+	t.Run("SnapshotErrorStillThaws", func(t *testing.T) {
+		var thawCalls atomic.Int32
+		drv := vmmtest.NewFakeDriver(vmmtest.Hooks{
+			OnThaw: func(_ context.Context, _ *vmmtest.FakeVM, req agentproto.ThawRequest) (agentproto.ThawResponse, error) {
+				thawCalls.Add(1)
+				return agentproto.ThawResponse{Thawed: true, MountPath: req.MountPath}, nil
+			},
+		})
+		mgr := newTestManager(t, ManagerOptions{VMM: drv})
+		sb, err := mgr.Create(t.Context(), CreateOptions{
+			ID:       "sb-snap-err",
+			Existing: &ExistingVolumeSpec{VolumeID: "vol-1", Branch: "main"},
+		})
+		if err != nil {
+			t.Fatalf("Create: %v", err)
+		}
+
+		mgr.mu.RLock()
+		inst := mgr.sandboxes[sb.ID]
+		mgr.mu.RUnlock()
+
+		wantErr := errors.New("snapshot failed")
+		fakeBlk := &fakeBlockSnapshotter{snapshotErr: wantErr}
+		snap, err := mgr.quiesceAndSnapshotWith(t.Context(), inst.id, inst.agent, fakeBlk, liveFreezeTimeout)
+		if !errors.Is(err, wantErr) {
+			t.Fatalf("quiesceAndSnapshotWith() err = %v, want %v", err, wantErr)
+		}
+		if snap != nil {
+			t.Errorf("snap = %v, want nil", snap)
+		}
+		if fakeBlk.abortCalls.Load() != 0 {
+			t.Errorf("abortCalls = %d, want 0 when Snapshot failed", fakeBlk.abortCalls.Load())
+		}
+		if thawCalls.Load() != 1 {
+			t.Errorf("thawCalls = %d, want 1", thawCalls.Load())
+		}
+	})
+
+	t.Run("Success", func(t *testing.T) {
+		drv := vmmtest.NewFakeDriver(vmmtest.Hooks{})
+		mgr := newTestManager(t, ManagerOptions{VMM: drv})
+		sb, err := mgr.Create(t.Context(), CreateOptions{
+			ID:       "sb-quiesce-ok",
+			Existing: &ExistingVolumeSpec{VolumeID: "vol-1", Branch: "main"},
+		})
+		if err != nil {
+			t.Fatalf("Create: %v", err)
+		}
+
+		mgr.mu.RLock()
+		inst := mgr.sandboxes[sb.ID]
+		mgr.mu.RUnlock()
+
+		wantSnap := &volume.BlockSnapshot{}
+		fakeBlk := &fakeBlockSnapshotter{snap: wantSnap}
+		snap, err := mgr.quiesceAndSnapshotWith(t.Context(), inst.id, inst.agent, fakeBlk, liveFreezeTimeout)
+		if err != nil {
+			t.Fatalf("quiesceAndSnapshotWith() err = %v", err)
+		}
+		if snap != wantSnap {
+			t.Errorf("snap = %p, want %p", snap, wantSnap)
+		}
+		if fakeBlk.abortCalls.Load() != 0 {
+			t.Errorf("abortCalls = %d, want 0", fakeBlk.abortCalls.Load())
+		}
+	})
 }

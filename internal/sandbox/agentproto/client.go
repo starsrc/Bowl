@@ -93,11 +93,25 @@ func (c *Client) Exec(ctx context.Context, req ExecRequest) (ExecResponse, error
 }
 
 func (c *Client) Freeze(ctx context.Context, mountPath string) (FreezeResponse, error) {
+	return c.FreezeWithTimeout(ctx, mountPath, 0)
+}
+
+func (c *Client) FreezeWithTimeout(ctx context.Context, mountPath string, timeout time.Duration) (FreezeResponse, error) {
 	if mountPath == "" {
 		mountPath = defaultMountPath
 	}
+	var timeoutMs int64
+	if timeout > 0 {
+		timeoutMs = timeout.Milliseconds()
+		if timeoutMs == 0 {
+			timeoutMs = 1
+		}
+	}
 	var resp FreezeResponse
-	err := c.call(ctx, MethodFreeze, FreezeRequest{MountPath: mountPath}, &resp)
+	err := c.call(ctx, MethodFreeze, FreezeRequest{
+		MountPath: mountPath,
+		TimeoutMs: timeoutMs,
+	}, &resp)
 	return resp, err
 }
 

@@ -202,16 +202,23 @@ func (s *Server) ServeConn(ctx context.Context, conn io.ReadWriteCloser) error {
 			}
 			return err
 		}
-		resp := s.dispatch(ctx, frame)
+		resp, frozenMount := s.dispatch(ctx, frame)
 		raw, err := json.Marshal(resp)
 		if err != nil {
-			return err
-		}
-		if err := WriteFrame(conn, raw); err != nil {
-			if errors.Is(err, net.ErrClosed) || ctx.Err() != nil {
-				return nil
+			if frozenMount != "" {
+				_, _ = s.handler.Thaw(context.Background(), ThawRequest{MountPath: frozenMount})
 			}
 			return err
+		}
+		writeErr := WriteFrame(conn, raw)
+		if frozenMount != "" && (writeErr != nil || ctx.Err() != nil) {
+			_, _ = s.handler.Thaw(context.Background(), ThawRequest{MountPath: frozenMount})
+		}
+		if writeErr != nil {
+			if errors.Is(writeErr, net.ErrClosed) || ctx.Err() != nil {
+				return nil
+			}
+			return writeErr
 		}
 	}
 }
@@ -243,16 +250,17 @@ func (s *Server) Close() error {
 	return nil
 }
 
-func (s *Server) dispatch(ctx context.Context, frame []byte) Response {
+func (s *Server) dispatch(ctx context.Context, frame []byte) (Response, string) {
 	var req Request
 	if err := json.Unmarshal(frame, &req); err != nil {
-		return errorResponse(0, errCodeInvalidRequest, err.Error())
+		return errorResponse(0, errCodeInvalidRequest, err.Error()), ""
 	}
 
 	var (
-		res     any
-		err     error
-		errResp *Response
+		res         any
+		err         error
+		errResp     *Response
+		frozenMount string
 	)
 	switch req.Method {
 	case MethodHealth:
@@ -262,14 +270,30 @@ func (s *Server) dispatch(ctx context.Context, frame []byte) Response {
 	case MethodExec:
 		res, err, errResp = decodeAndCall(ctx, req.ID, req.Params, s.handler.Exec)
 	case MethodFreeze:
-		res, err, errResp = decodeAndCall(ctx, req.ID, req.Params, s.handler.Freeze)
+		var freezeReq FreezeRequest
+		if len(req.Params) > 0 {
+			if uerr := json.Unmarshal(req.Params, &freezeReq); uerr != nil {
+				return errorResponse(req.ID, errCodeInvalidRequest, uerr.Error()), ""
+			}
+		}
+		freezeRes, ferr := s.handler.Freeze(ctx, freezeReq)
+		res, err = freezeRes, ferr
+		if ferr == nil {
+			frozenMount = freezeRes.MountPath
+			if frozenMount == "" {
+				frozenMount = freezeReq.MountPath
+			}
+			if frozenMount == "" {
+				frozenMount = defaultMountPath
+			}
+		}
 	case MethodThaw:
 		res, err, errResp = decodeAndCall(ctx, req.ID, req.Params, s.handler.Thaw)
 	default:
-		return errorResponse(req.ID, errCodeUnknownMethod, fmt.Sprintf("unknown method %q", req.Method))
+		return errorResponse(req.ID, errCodeUnknownMethod, fmt.Sprintf("unknown method %q", req.Method)), ""
 	}
 	if errResp != nil {
-		return *errResp
+		return *errResp, ""
 	}
 
 	if err != nil {
@@ -280,17 +304,17 @@ func (s *Server) dispatch(ctx context.Context, frame []byte) Response {
 		case errors.Is(err, ErrInvalidRequest):
 			code = errCodeInvalidRequest
 		}
-		return errorResponse(req.ID, code, err.Error())
+		return errorResponse(req.ID, code, err.Error()), ""
 	}
 
 	raw, err := json.Marshal(res)
 	if err != nil {
-		return errorResponse(req.ID, errCodeInternal, err.Error())
+		return errorResponse(req.ID, errCodeInternal, err.Error()), frozenMount
 	}
 	return Response{
 		ID:     req.ID,
 		Result: raw,
-	}
+	}, frozenMount
 }
 
 func decodeAndCall[Req, Resp any](

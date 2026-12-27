@@ -8,14 +8,18 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/starsrc/bowl/internal/sandbox/agentproto"
+	"golang.org/x/sys/unix"
 )
 
 func shortTestDir(t *testing.T) string {
@@ -431,5 +435,156 @@ func TestBootstrapEnvMergeAndReservedPort(t *testing.T) {
 	cancel()
 	if err := <-errCh; err != nil {
 		t.Fatalf("runWithConfig shutdown: %v", err)
+	}
+}
+
+func TestEffectiveFreezeTimeoutClamping(t *testing.T) {
+	cases := []struct {
+		timeoutMs int64
+		want      time.Duration
+	}{
+		{timeoutMs: -500, want: defaultFreezeTimeout},
+		{timeoutMs: 0, want: defaultFreezeTimeout},
+		{timeoutMs: 1, want: minFreezeTimeout},
+		{timeoutMs: 50, want: minFreezeTimeout},
+		{timeoutMs: 100, want: 100 * time.Millisecond},
+		{timeoutMs: 750, want: 750 * time.Millisecond},
+		{timeoutMs: 10000, want: maxFreezeTimeout},
+		{timeoutMs: 60000, want: maxFreezeTimeout},
+		{timeoutMs: math.MaxInt64, want: maxFreezeTimeout},
+	}
+	for _, tc := range cases {
+		if got := effectiveFreezeTimeout(tc.timeoutMs); got != tc.want {
+			t.Errorf("effectiveFreezeTimeout(%d) = %v, want %v", tc.timeoutMs, got, tc.want)
+		}
+	}
+}
+
+func TestFreezeWatchdogAutoThaw(t *testing.T) {
+	var (
+		mu        sync.Mutex
+		isFrozen  bool
+		thawCount atomic.Int32
+	)
+	watchdogThawed := make(chan string, 1)
+
+	h := newAgentHandler()
+	h.freeze = func(string) error {
+		mu.Lock()
+		defer mu.Unlock()
+		if isFrozen {
+			return fmt.Errorf("fifreeze: %w", unix.EBUSY)
+		}
+		isFrozen = true
+		return nil
+	}
+	h.thaw = func(p string) error {
+		thawCount.Add(1)
+		mu.Lock()
+		defer mu.Unlock()
+		if !isFrozen {
+			return fmt.Errorf("fithaw %q: %w", p, unix.EINVAL)
+		}
+		isFrozen = false
+		select {
+		case watchdogThawed <- p:
+		default:
+		}
+		return nil
+	}
+
+	ctx := t.Context()
+	fr, err := h.Freeze(ctx, agentproto.FreezeRequest{
+		MountPath: "/",
+		TimeoutMs: 100,
+	})
+	if err != nil || !fr.Frozen || fr.MountPath != "/" {
+		t.Fatalf("Freeze() = (%+v, %v), want Frozen=true MountPath=/", fr, err)
+	}
+
+	select {
+	case got := <-watchdogThawed:
+		if got != "/" {
+			t.Fatalf("watchdog thawed %q, want /", got)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("watchdog did not auto-thaw after timeout")
+	}
+
+	th, err := h.Thaw(ctx, agentproto.ThawRequest{MountPath: "/"})
+	if err != nil {
+		t.Fatalf("Thaw() after watchdog err = %v", err)
+	}
+	if !th.AlreadyThawed || th.Thawed || th.MountPath != "/" {
+		t.Errorf("Thaw() after watchdog = %+v, want AlreadyThawed=true Thawed=false MountPath=/", th)
+	}
+
+	if _, err := h.Freeze(ctx, agentproto.FreezeRequest{MountPath: "/", TimeoutMs: 1000}); err != nil {
+		t.Fatalf("second Freeze() err = %v", err)
+	}
+	th2, err := h.Thaw(ctx, agentproto.ThawRequest{MountPath: "/"})
+	if err != nil {
+		t.Fatalf("second Thaw() err = %v", err)
+	}
+	if !th2.Thawed || th2.AlreadyThawed {
+		t.Errorf("second Thaw() = %+v, want Thawed=true AlreadyThawed=false", th2)
+	}
+}
+
+func TestFreezeNormalThawCancelsWatchdog(t *testing.T) {
+	var (
+		mu        sync.Mutex
+		isFrozen  bool
+		thawCount atomic.Int32
+	)
+
+	h := newAgentHandler()
+	h.freeze = func(string) error {
+		mu.Lock()
+		defer mu.Unlock()
+		isFrozen = true
+		return nil
+	}
+	h.thaw = func(p string) error {
+		thawCount.Add(1)
+		mu.Lock()
+		defer mu.Unlock()
+		if !isFrozen {
+			return fmt.Errorf("fithaw %q: %w", p, unix.EINVAL)
+		}
+		isFrozen = false
+		return nil
+	}
+
+	ctx := t.Context()
+	if _, err := h.Freeze(ctx, agentproto.FreezeRequest{MountPath: "/", TimeoutMs: 100}); err != nil {
+		t.Fatalf("Freeze() err = %v", err)
+	}
+	th, err := h.Thaw(ctx, agentproto.ThawRequest{MountPath: "/"})
+	if err != nil {
+		t.Fatalf("Thaw() err = %v", err)
+	}
+	if !th.Thawed || th.AlreadyThawed {
+		t.Errorf("Thaw() = %+v, want Thawed=true AlreadyThawed=false", th)
+	}
+
+	time.Sleep(180 * time.Millisecond)
+	if calls := thawCount.Load(); calls != 1 {
+		t.Errorf("thawCount = %d after waiting past watchdog timeout, want 1", calls)
+	}
+}
+
+func TestThawUnfrozenIsIdempotent(t *testing.T) {
+	h := newAgentHandler()
+	h.thaw = func(p string) error {
+		return fmt.Errorf("fithaw %q: %w", p, unix.EINVAL)
+	}
+
+	th, err := h.Thaw(t.Context(), agentproto.ThawRequest{MountPath: "/"})
+	if err != nil {
+		t.Fatalf("Thaw(unfrozen) err = %v", err)
+	}
+	if !th.AlreadyThawed || !th.Thawed || th.MountPath != "/" {
+		t.Errorf("Thaw(unfrozen) = %+v, want AlreadyThawed=true Thawed=true MountPath=/", th)
 	}
 }

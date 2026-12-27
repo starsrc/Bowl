@@ -10,6 +10,7 @@ import (
 
 	"github.com/starsrc/bowl/internal/layer"
 	"github.com/starsrc/bowl/internal/volume/ext4meta"
+	"github.com/starsrc/bowl/internal/volume/ext4meta/ext4metatest"
 )
 
 func TestCreateVolumeRootfsAndSyncLayerCache(t *testing.T) {
@@ -234,7 +235,7 @@ func TestSyncLayerCacheChainAndIncrementalBuild(t *testing.T) {
 	if err != nil {
 		t.Fatalf("loadExt4Meta(c2): %v", err)
 	}
-	c2Paths := manifestByPath(&bundle.BaseManifest)
+	c2Paths := ext4metatest.ManifestByPath(&bundle.BaseManifest)
 	if c2Paths["/f1.txt"] == nil || c2Paths["/f2.txt"] == nil {
 		t.Fatalf("c2 BaseManifest missing expected files: %v", c2Paths)
 	}

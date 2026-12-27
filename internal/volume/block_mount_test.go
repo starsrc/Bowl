@@ -20,6 +20,7 @@ import (
 	"github.com/starsrc/bowl/internal/objectstore/pgtest"
 	"github.com/starsrc/bowl/internal/volume/ext4blk"
 	"github.com/starsrc/bowl/internal/volume/ext4meta"
+	"github.com/starsrc/bowl/internal/volume/ext4meta/ext4metatest"
 )
 
 type blockTestEnv struct {
@@ -1546,7 +1547,7 @@ func TestBlockMountManifestSpillLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadBaseManifestFile after C1: %v", err)
 	}
-	if manifestByPath(m1)["/a.txt"] == nil {
+	if ext4metatest.ManifestByPath(m1)["/a.txt"] == nil {
 		t.Fatalf("C1 spilled manifest missing /a.txt")
 	}
 
@@ -1637,7 +1638,7 @@ func TestBlockMountManifestSpillLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadBaseManifestFile after C3: %v", err)
 	}
-	m3Paths := manifestByPath(m3)
+	m3Paths := ext4metatest.ManifestByPath(m3)
 	if m3Paths["/a.txt"] != nil || m3Paths["/b.txt"] == nil || m3Paths["/c.txt"] == nil {
 		t.Fatalf("unexpected C3 spilled manifest paths: %v", m3Paths)
 	}
@@ -1727,7 +1728,7 @@ func TestBlockMountLoadLastManifestUnit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("loadLastManifest(empty manifestPath): %v", err)
 	}
-	if manifestByPath(m0)["/from-image.txt"] == nil {
+	if ext4metatest.ManifestByPath(m0)["/from-image.txt"] == nil {
 		t.Fatalf("expected /from-image.txt from SharedImage")
 	}
 
@@ -1761,7 +1762,7 @@ func TestBlockMountLoadLastManifestUnit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("loadLastManifest(disk path): %v", err)
 	}
-	m1Paths := manifestByPath(m1)
+	m1Paths := ext4metatest.ManifestByPath(m1)
 	if m1Paths["/from-disk.txt"] == nil || m1Paths["/from-image.txt"] != nil {
 		t.Fatalf("unexpected manifest loaded from disk: %v", m1Paths)
 	}

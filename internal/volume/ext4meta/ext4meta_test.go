@@ -16,49 +16,8 @@ import (
 	"github.com/starsrc/bowl/internal/layer"
 	"github.com/starsrc/bowl/internal/objectstore"
 	"github.com/starsrc/bowl/internal/volume/ext4meta"
+	"github.com/starsrc/bowl/internal/volume/ext4meta/ext4metatest"
 )
-
-func manifestByPath(m *ext4meta.BaseManifest) map[string]*ext4meta.ManifestEntry {
-	out := map[string]*ext4meta.ManifestEntry{}
-	if m == nil || len(m.Entries) == 0 {
-		return out
-	}
-	byLayer := make(map[layer.Ino]*ext4meta.ManifestEntry, len(m.Entries))
-	for i := range m.Entries {
-		byLayer[m.Entries[i].LayerIno] = &m.Entries[i]
-	}
-	root := byLayer[layer.RootIno]
-	if root == nil {
-		return out
-	}
-	out["/"] = root
-	visited := map[layer.Ino]bool{layer.RootIno: true}
-	type item struct {
-		entry *ext4meta.ManifestEntry
-		path  string
-	}
-	queue := []item{{entry: root, path: "/"}}
-	for len(queue) > 0 {
-		cur := queue[0]
-		queue = queue[1:]
-		for _, de := range cur.entry.Entries {
-			child := byLayer[de.Ino]
-			if child == nil {
-				continue
-			}
-			childPath := "/" + de.Name
-			if cur.path != "/" {
-				childPath = cur.path + "/" + de.Name
-			}
-			out[childPath] = child
-			if child.Attr.Kind == layer.KindDir && !visited[child.LayerIno] {
-				visited[child.LayerIno] = true
-				queue = append(queue, item{entry: child, path: childPath})
-			}
-		}
-	}
-	return out
-}
 
 func TestFormatHelpersRoundTrip(t *testing.T) {
 	times := []time.Time{
@@ -356,7 +315,7 @@ func TestSynthesizeRichImageAndFsck(t *testing.T) {
 		t.Fatalf("expected non-empty meta blocks (%d) and data runs (%d)", len(bundle.MetaBlocks), len(bundle.DataRuns))
 	}
 
-	byPath := manifestByPath(&bundle.BaseManifest)
+	byPath := ext4metatest.ManifestByPath(&bundle.BaseManifest)
 	smallEntry := byPath["/small.txt"]
 	if smallEntry == nil || byPath["/hardlink.txt"] != smallEntry {
 		t.Fatalf("expected /small.txt and /hardlink.txt to share manifest entry")
@@ -557,7 +516,7 @@ func TestManifestExt4LeavesAndCodecRoundTrip(t *testing.T) {
 		t.Fatalf("SynthesizeBundle: %v", err)
 	}
 
-	byPath := manifestByPath(&bundle.BaseManifest)
+	byPath := ext4metatest.ManifestByPath(&bundle.BaseManifest)
 
 	small := byPath["/small.txt"]
 	if small == nil || len(small.Ext4Leaves) == 0 {
@@ -619,7 +578,7 @@ func TestManifestExt4LeavesAndCodecRoundTrip(t *testing.T) {
 	if !reflect.DeepEqual(decoded, bundle) {
 		t.Fatalf("DecodeExt4Bundle round-trip mismatch")
 	}
-	decodedSparse := manifestByPath(&decoded.BaseManifest)["/sparse_multi.bin"]
+	decodedSparse := ext4metatest.ManifestByPath(&decoded.BaseManifest)["/sparse_multi.bin"]
 	if !reflect.DeepEqual(decodedSparse.Ext4Leaves, sparse.Ext4Leaves) {
 		t.Fatalf("decoded /sparse_multi.bin Ext4Leaves = %+v, want %+v", decodedSparse.Ext4Leaves, sparse.Ext4Leaves)
 	}
@@ -653,7 +612,7 @@ func TestBaseManifestCodecAndFileHelpers(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SynthesizeBundle: %v", err)
 	}
-	sparse := manifestByPath(&bundle.BaseManifest)["/sparse_multi.bin"]
+	sparse := ext4metatest.ManifestByPath(&bundle.BaseManifest)["/sparse_multi.bin"]
 	sparse.Ext4Leaves = append(sparse.Ext4Leaves, ext4meta.ExtentLeaf{
 		LogicalBlock:  42,
 		Length:        7,

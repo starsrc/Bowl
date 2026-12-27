@@ -10,7 +10,7 @@ import (
 	"github.com/starsrc/bowl/internal/oci/metadata/sqlcgen"
 )
 
-func (s *pgStore) Remove(ctx context.Context, refOrDigest string, opts RemoveOptions) (RemoveResult, error) {
+func (s *Store) Remove(ctx context.Context, refOrDigest string, opts RemoveOptions) (RemoveResult, error) {
 	if ctx == nil {
 		return RemoveResult{}, ErrNilContext
 	}
@@ -23,7 +23,7 @@ func (s *pgStore) Remove(ctx context.Context, refOrDigest string, opts RemoveOpt
 	return s.removeByReference(ctx, refOrDigest, opts.Platform)
 }
 
-func (s *pgStore) removeByDigest(ctx context.Context, digest string, force bool) (RemoveResult, error) {
+func (s *Store) removeByDigest(ctx context.Context, digest string, force bool) (RemoveResult, error) {
 	var untagged []string
 	var detached []layer.LayerID
 
@@ -72,7 +72,7 @@ func (s *pgStore) removeByDigest(ctx context.Context, digest string, force bool)
 	}, delErr
 }
 
-func (s *pgStore) removeByReference(ctx context.Context, ref string, platform Platform) (RemoveResult, error) {
+func (s *Store) removeByReference(ctx context.Context, ref string, platform Platform) (RemoveResult, error) {
 	parsed, err := ParseReference(ref, s.insecure)
 	if err != nil {
 		return RemoveResult{}, err
@@ -141,7 +141,7 @@ func (s *pgStore) removeByReference(ctx context.Context, ref string, platform Pl
 	}, delErr
 }
 
-func (s *pgStore) Prune(ctx context.Context) (PruneResult, error) {
+func (s *Store) Prune(ctx context.Context) (PruneResult, error) {
 	if ctx == nil {
 		return PruneResult{}, ErrNilContext
 	}
@@ -186,7 +186,7 @@ func (s *pgStore) Prune(ctx context.Context) (PruneResult, error) {
 	}, delErr
 }
 
-func (s *pgStore) deleteImageAndCascadeTx(
+func (s *Store) deleteImageAndCascadeTx(
 	ctx context.Context,
 	q *sqlcgen.Queries,
 	digest string,
@@ -201,7 +201,7 @@ func (s *pgStore) deleteImageAndCascadeTx(
 	return s.decrementAndReapChainTx(ctx, q, topChainID)
 }
 
-func (s *pgStore) decrementAndReapChainTx(
+func (s *Store) decrementAndReapChainTx(
 	ctx context.Context,
 	q *sqlcgen.Queries,
 	chainID string,
@@ -249,7 +249,7 @@ func (s *pgStore) decrementAndReapChainTx(
 	return detached, nil
 }
 
-func (s *pgStore) reapZeroRefChainsTx(
+func (s *Store) reapZeroRefChainsTx(
 	ctx context.Context,
 	q *sqlcgen.Queries,
 	chainIDs []string,
@@ -292,7 +292,7 @@ func (s *pgStore) reapZeroRefChainsTx(
 	return detached, nil
 }
 
-func (s *pgStore) releaseUnpinnedChains(pinned []string, pullSucceeded bool) {
+func (s *Store) releaseUnpinnedChains(pinned []string, pullSucceeded bool) {
 	if len(pinned) == 0 {
 		return
 	}
@@ -337,7 +337,7 @@ func (s *pgStore) releaseUnpinnedChains(pinned []string, pullSucceeded bool) {
 	_, _ = s.deleteDetachedLayers(bgCtx, detached)
 }
 
-func (s *pgStore) recoverOnStartup(ctx context.Context) error {
+func (s *Store) recoverOnStartup(ctx context.Context) error {
 	var detached []layer.LayerID
 	s.refMu.Lock()
 	err := s.withWriteTx(ctx, func(q *sqlcgen.Queries) error {
@@ -370,7 +370,7 @@ func (s *pgStore) recoverOnStartup(ctx context.Context) error {
 	return err
 }
 
-func (s *pgStore) deleteDetachedLayers(ctx context.Context, layerIDs []layer.LayerID) ([]layer.LayerID, error) {
+func (s *Store) deleteDetachedLayers(ctx context.Context, layerIDs []layer.LayerID) ([]layer.LayerID, error) {
 	if len(layerIDs) == 0 {
 		return []layer.LayerID{}, nil
 	}

@@ -10,7 +10,7 @@ import (
 	"github.com/starsrc/bowl/internal/volume/metadata/sqlcgen"
 )
 
-func (s *pgStore) CreateVolume(ctx context.Context, opts CreateVolumeOptions) (Volume, Commit, error) {
+func (s *Store) CreateVolume(ctx context.Context, opts CreateVolumeOptions) (Volume, Commit, error) {
 	if ctx == nil {
 		return Volume{}, Commit{}, ErrNilContext
 	}
@@ -167,7 +167,7 @@ func (s *pgStore) CreateVolume(ctx context.Context, opts CreateVolumeOptions) (V
 	return volumeRowToVolume(volRow), commitRowToCommit(commitRow), nil
 }
 
-func (s *pgStore) GetVolume(ctx context.Context, id VolumeID) (Volume, error) {
+func (s *Store) GetVolume(ctx context.Context, id VolumeID) (Volume, error) {
 	if ctx == nil {
 		return Volume{}, ErrNilContext
 	}
@@ -188,7 +188,7 @@ func (s *pgStore) GetVolume(ctx context.Context, id VolumeID) (Volume, error) {
 	return volumeRowToVolume(row), nil
 }
 
-func (s *pgStore) ListVolumes(ctx context.Context) ([]Volume, error) {
+func (s *Store) ListVolumes(ctx context.Context) ([]Volume, error) {
 	if ctx == nil {
 		return nil, ErrNilContext
 	}
@@ -207,7 +207,7 @@ func (s *pgStore) ListVolumes(ctx context.Context) ([]Volume, error) {
 	return out, nil
 }
 
-func (s *pgStore) UpdateQuota(ctx context.Context, id VolumeID, quota Quota) (Volume, error) {
+func (s *Store) UpdateQuota(ctx context.Context, id VolumeID, quota Quota) (Volume, error) {
 	if ctx == nil {
 		return Volume{}, ErrNilContext
 	}
@@ -242,7 +242,7 @@ func (s *pgStore) UpdateQuota(ctx context.Context, id VolumeID, quota Quota) (Vo
 	return volumeRowToVolume(row), nil
 }
 
-func (s *pgStore) DeleteVolume(ctx context.Context, id VolumeID) error {
+func (s *Store) DeleteVolume(ctx context.Context, id VolumeID) error {
 	if ctx == nil {
 		return ErrNilContext
 	}

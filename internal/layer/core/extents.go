@@ -258,7 +258,7 @@ func ApplyTruncateExtents(existing []FileExtent, newSize int64) ([]FileExtent, e
 	return out, nil
 }
 
-func ReadAtExtents(ctx context.Context, s objectstore.Store, extents []FileExtent, fileSize int64, dst []byte, off int64) (int, error) {
+func ReadAtExtents(ctx context.Context, s objectstore.Reader, extents []FileExtent, fileSize int64, dst []byte, off int64) (int, error) {
 	if ctx == nil {
 		return 0, ErrNilContext
 	}
@@ -364,7 +364,7 @@ func ReadAtExtents(ctx context.Context, s objectstore.Store, extents []FileExten
 	return readTotal, nil
 }
 
-func ReadExtent(ctx context.Context, s objectstore.Store, ext FileExtent, dst []byte, relOff int64) (int, error) {
+func ReadExtent(ctx context.Context, s objectstore.Reader, ext FileExtent, dst []byte, relOff int64) (int, error) {
 	if ctx == nil {
 		return 0, ErrNilContext
 	}
@@ -405,7 +405,7 @@ func ReadExtent(ctx context.Context, s objectstore.Store, ext FileExtent, dst []
 	return n, nil
 }
 
-func ReadExtentBatch(ctx context.Context, s objectstore.Store, reqs []ExtentReadRequest) ([]ExtentReadResult, error) {
+func ReadExtentBatch(ctx context.Context, s objectstore.Reader, reqs []ExtentReadRequest) ([]ExtentReadResult, error) {
 	if ctx == nil {
 		return nil, ErrNilContext
 	}
@@ -492,7 +492,7 @@ func WrapObjectIntegrityErr(err error) error {
 	return err
 }
 
-func ReadObjectExact(ctx context.Context, s objectstore.Store, key objectstore.ObjectKey, dst []byte, off int64) (int, error) {
+func ReadObjectExact(ctx context.Context, s objectstore.Reader, key objectstore.ObjectKey, dst []byte, off int64) (int, error) {
 	n, err := objectstore.ReadExact(ctx, s, key, dst, off)
 	return n, WrapObjectIntegrityErr(err)
 }

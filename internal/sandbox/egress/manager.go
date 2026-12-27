@@ -44,35 +44,13 @@ type ManagerOptions struct {
 	Logger            *slog.Logger
 }
 
-type Manager interface {
-	CreatePolicy(ctx context.Context, opts CreatePolicyOptions) (Policy, error)
-	GetPolicy(ctx context.Context, id PolicyID) (Policy, error)
-	ListPolicies(ctx context.Context) ([]Policy, error)
-	UpdatePolicy(ctx context.Context, id PolicyID, opts UpdatePolicyOptions) (Policy, error)
-	DeletePolicy(ctx context.Context, id PolicyID) error
-	BindSecret(ctx context.Context, policyID PolicyID, secretID SecretID) error
-	UnbindSecret(ctx context.Context, policyID PolicyID, secretID SecretID) error
-
-	CreateSecret(ctx context.Context, opts CreateSecretOptions) (Secret, error)
-	GetSecret(ctx context.Context, id SecretID) (Secret, error)
-	ListSecrets(ctx context.Context) ([]Secret, error)
-	UpdateSecret(ctx context.Context, id SecretID, opts UpdateSecretOptions) (Secret, error)
-	DeleteSecret(ctx context.Context, id SecretID) error
-
-	ListAuditEvents(ctx context.Context, filter AuditFilter) ([]AuditEvent, error)
-	Close() error
-
-	Attach(ctx context.Context, opts AttachOptions) (Attachment, error)
-	Detach(ctx context.Context, sandboxID string) error
-}
-
 type attachedSandbox struct {
 	proxy         *sandboxProxy
 	policyID      PolicyID
 	inlineSecrets []runtimeSecret
 }
 
-type manager struct {
+type Manager struct {
 	store             *pgStore
 	isolator          NetIsolator
 	resolver          HostResolver
@@ -88,13 +66,11 @@ type manager struct {
 	attached map[string]*attachedSandbox
 }
 
-var _ StatsProvider = (*manager)(nil)
-
-func (m *manager) Stats() Stats {
+func (m *Manager) Stats() Stats {
 	return m.stats.snapshot()
 }
 
-func NewManager(ctx context.Context, opts ManagerOptions) (Manager, error) {
+func NewManager(ctx context.Context, opts ManagerOptions) (*Manager, error) {
 	if ctx == nil {
 		return nil, ErrNilContext
 	}
@@ -131,7 +107,7 @@ func NewManager(ctx context.Context, opts ManagerOptions) (Manager, error) {
 		logger = slog.New(slog.DiscardHandler)
 	}
 
-	return &manager{
+	return &Manager{
 		store:             store,
 		isolator:          opts.Isolator,
 		resolver:          opts.Resolver,
@@ -144,7 +120,7 @@ func NewManager(ctx context.Context, opts ManagerOptions) (Manager, error) {
 	}, nil
 }
 
-func (m *manager) Attach(ctx context.Context, opts AttachOptions) (Attachment, error) {
+func (m *Manager) Attach(ctx context.Context, opts AttachOptions) (Attachment, error) {
 	if ctx == nil {
 		return Attachment{}, ErrNilContext
 	}
@@ -265,7 +241,7 @@ func (m *manager) Attach(ctx context.Context, opts AttachOptions) (Attachment, e
 	return cloneAttachment(att), nil
 }
 
-func (m *manager) Detach(ctx context.Context, sandboxID string) error {
+func (m *Manager) Detach(ctx context.Context, sandboxID string) error {
 	if ctx == nil {
 		return ErrNilContext
 	}
@@ -289,7 +265,7 @@ func (m *manager) Detach(ctx context.Context, sandboxID string) error {
 	return isoErr
 }
 
-func (m *manager) Close() error {
+func (m *Manager) Close() error {
 	m.mu.Lock()
 	if m.closed {
 		m.mu.Unlock()
@@ -323,7 +299,7 @@ func (m *manager) Close() error {
 	return firstErr
 }
 
-func (m *manager) resolveAttachPolicy(ctx context.Context, opts AttachOptions) (Policy, []runtimeSecret, []runtimeSecret, error) {
+func (m *Manager) resolveAttachPolicy(ctx context.Context, opts AttachOptions) (Policy, []runtimeSecret, []runtimeSecret, error) {
 	var pol Policy
 	var dbSecrets []runtimeSecret
 
@@ -377,7 +353,7 @@ func combineSecrets(dbSecrets, inlineSecrets []runtimeSecret) []runtimeSecret {
 	return out
 }
 
-func (m *manager) attachedForPolicy(policyID PolicyID) []*attachedSandbox {
+func (m *Manager) attachedForPolicy(policyID PolicyID) []*attachedSandbox {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	var list []*attachedSandbox
@@ -389,7 +365,7 @@ func (m *manager) attachedForPolicy(policyID PolicyID) []*attachedSandbox {
 	return list
 }
 
-func (m *manager) allPolicyBackedAttached() []*attachedSandbox {
+func (m *Manager) allPolicyBackedAttached() []*attachedSandbox {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	var list []*attachedSandbox
@@ -401,7 +377,7 @@ func (m *manager) allPolicyBackedAttached() []*attachedSandbox {
 	return list
 }
 
-func (m *manager) refreshPolicySandboxes(ctx context.Context, policyID PolicyID, closeTunnels bool) {
+func (m *Manager) refreshPolicySandboxes(ctx context.Context, policyID PolicyID, closeTunnels bool) {
 	if m.store == nil {
 		return
 	}
@@ -424,7 +400,7 @@ func (m *manager) refreshPolicySandboxes(ctx context.Context, policyID PolicyID,
 	}
 }
 
-func (m *manager) failClosedSandboxes(targets []*attachedSandbox) {
+func (m *Manager) failClosedSandboxes(targets []*attachedSandbox) {
 	if len(targets) == 0 {
 		return
 	}
@@ -434,7 +410,7 @@ func (m *manager) failClosedSandboxes(targets []*attachedSandbox) {
 	}
 }
 
-func (m *manager) refreshSandboxesForSecret(ctx context.Context, secretID SecretID, affected []*attachedSandbox) {
+func (m *Manager) refreshSandboxesForSecret(ctx context.Context, secretID SecretID, affected []*attachedSandbox) {
 	if m.store == nil {
 		return
 	}
@@ -478,14 +454,14 @@ func (m *manager) refreshSandboxesForSecret(ctx context.Context, secretID Secret
 	}
 }
 
-func (m *manager) requireStore() (*pgStore, error) {
+func (m *Manager) requireStore() (*pgStore, error) {
 	if m.store == nil {
 		return nil, fmt.Errorf("%w: persistent store not configured", ErrInvalidInput)
 	}
 	return m.store, nil
 }
 
-func (m *manager) CreatePolicy(ctx context.Context, opts CreatePolicyOptions) (Policy, error) {
+func (m *Manager) CreatePolicy(ctx context.Context, opts CreatePolicyOptions) (Policy, error) {
 	s, err := m.requireStore()
 	if err != nil {
 		return Policy{}, err
@@ -493,7 +469,7 @@ func (m *manager) CreatePolicy(ctx context.Context, opts CreatePolicyOptions) (P
 	return s.CreatePolicy(ctx, opts)
 }
 
-func (m *manager) GetPolicy(ctx context.Context, id PolicyID) (Policy, error) {
+func (m *Manager) GetPolicy(ctx context.Context, id PolicyID) (Policy, error) {
 	s, err := m.requireStore()
 	if err != nil {
 		return Policy{}, err
@@ -501,7 +477,7 @@ func (m *manager) GetPolicy(ctx context.Context, id PolicyID) (Policy, error) {
 	return s.GetPolicy(ctx, id)
 }
 
-func (m *manager) ListPolicies(ctx context.Context) ([]Policy, error) {
+func (m *Manager) ListPolicies(ctx context.Context) ([]Policy, error) {
 	s, err := m.requireStore()
 	if err != nil {
 		return nil, err
@@ -509,7 +485,7 @@ func (m *manager) ListPolicies(ctx context.Context) ([]Policy, error) {
 	return s.ListPolicies(ctx)
 }
 
-func (m *manager) UpdatePolicy(ctx context.Context, id PolicyID, opts UpdatePolicyOptions) (Policy, error) {
+func (m *Manager) UpdatePolicy(ctx context.Context, id PolicyID, opts UpdatePolicyOptions) (Policy, error) {
 	s, err := m.requireStore()
 	if err != nil {
 		return Policy{}, err
@@ -522,7 +498,7 @@ func (m *manager) UpdatePolicy(ctx context.Context, id PolicyID, opts UpdatePoli
 	return pol, nil
 }
 
-func (m *manager) DeletePolicy(ctx context.Context, id PolicyID) error {
+func (m *Manager) DeletePolicy(ctx context.Context, id PolicyID) error {
 	s, err := m.requireStore()
 	if err != nil {
 		return err
@@ -534,7 +510,7 @@ func (m *manager) DeletePolicy(ctx context.Context, id PolicyID) error {
 	return nil
 }
 
-func (m *manager) BindSecret(ctx context.Context, policyID PolicyID, secretID SecretID) error {
+func (m *Manager) BindSecret(ctx context.Context, policyID PolicyID, secretID SecretID) error {
 	s, err := m.requireStore()
 	if err != nil {
 		return err
@@ -546,7 +522,7 @@ func (m *manager) BindSecret(ctx context.Context, policyID PolicyID, secretID Se
 	return nil
 }
 
-func (m *manager) UnbindSecret(ctx context.Context, policyID PolicyID, secretID SecretID) error {
+func (m *Manager) UnbindSecret(ctx context.Context, policyID PolicyID, secretID SecretID) error {
 	s, err := m.requireStore()
 	if err != nil {
 		return err
@@ -558,7 +534,7 @@ func (m *manager) UnbindSecret(ctx context.Context, policyID PolicyID, secretID 
 	return nil
 }
 
-func (m *manager) CreateSecret(ctx context.Context, opts CreateSecretOptions) (Secret, error) {
+func (m *Manager) CreateSecret(ctx context.Context, opts CreateSecretOptions) (Secret, error) {
 	s, err := m.requireStore()
 	if err != nil {
 		return Secret{}, err
@@ -566,7 +542,7 @@ func (m *manager) CreateSecret(ctx context.Context, opts CreateSecretOptions) (S
 	return s.CreateSecret(ctx, opts)
 }
 
-func (m *manager) GetSecret(ctx context.Context, id SecretID) (Secret, error) {
+func (m *Manager) GetSecret(ctx context.Context, id SecretID) (Secret, error) {
 	s, err := m.requireStore()
 	if err != nil {
 		return Secret{}, err
@@ -574,7 +550,7 @@ func (m *manager) GetSecret(ctx context.Context, id SecretID) (Secret, error) {
 	return s.GetSecret(ctx, id)
 }
 
-func (m *manager) ListSecrets(ctx context.Context) ([]Secret, error) {
+func (m *Manager) ListSecrets(ctx context.Context) ([]Secret, error) {
 	s, err := m.requireStore()
 	if err != nil {
 		return nil, err
@@ -582,7 +558,7 @@ func (m *manager) ListSecrets(ctx context.Context) ([]Secret, error) {
 	return s.ListSecrets(ctx)
 }
 
-func (m *manager) UpdateSecret(ctx context.Context, id SecretID, opts UpdateSecretOptions) (Secret, error) {
+func (m *Manager) UpdateSecret(ctx context.Context, id SecretID, opts UpdateSecretOptions) (Secret, error) {
 	s, err := m.requireStore()
 	if err != nil {
 		return Secret{}, err
@@ -595,7 +571,7 @@ func (m *manager) UpdateSecret(ctx context.Context, id SecretID, opts UpdateSecr
 	return sec, nil
 }
 
-func (m *manager) DeleteSecret(ctx context.Context, id SecretID) error {
+func (m *Manager) DeleteSecret(ctx context.Context, id SecretID) error {
 	s, err := m.requireStore()
 	if err != nil {
 		return err
@@ -615,7 +591,7 @@ func (m *manager) DeleteSecret(ctx context.Context, id SecretID) error {
 	return nil
 }
 
-func (m *manager) ListAuditEvents(ctx context.Context, filter AuditFilter) ([]AuditEvent, error) {
+func (m *Manager) ListAuditEvents(ctx context.Context, filter AuditFilter) ([]AuditEvent, error) {
 	if ctx == nil {
 		return nil, ErrNilContext
 	}

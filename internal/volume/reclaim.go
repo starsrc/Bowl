@@ -24,7 +24,7 @@ func layerIDsFromStrings(raw []string) []layer.LayerID {
 	return out
 }
 
-func (s *pgStore) reclaimLayersBestEffort(ctx context.Context, layerIDs []layer.LayerID) {
+func (s *Store) reclaimLayersBestEffort(ctx context.Context, layerIDs []layer.LayerID) {
 	if len(layerIDs) == 0 {
 		return
 	}
@@ -47,7 +47,7 @@ func (s *pgStore) reclaimLayersBestEffort(ctx context.Context, layerIDs []layer.
 	}
 }
 
-func (s *pgStore) reclaimLayerBestEffort(layerID layer.LayerID) {
+func (s *Store) reclaimLayerBestEffort(layerID layer.LayerID) {
 	if layerID == "" {
 		return
 	}
@@ -61,7 +61,7 @@ func (s *pgStore) reclaimLayerBestEffort(layerID layer.LayerID) {
 	}
 }
 
-func (s *pgStore) reclaimLayer(ctx context.Context, layerID layer.LayerID) error {
+func (s *Store) reclaimLayer(ctx context.Context, layerID layer.LayerID) error {
 	if ctx == nil {
 		return ErrNilContext
 	}

@@ -304,11 +304,11 @@ type App struct {
 	cfg            Config
 	logger         *slog.Logger
 	pool           *pgxpool.Pool
-	objStore       objectstore.Store
-	volStore       volume.Store
-	egressMgr      egress.Manager
+	objStore       *objectstore.Store
+	volStore       *volume.Store
+	egressMgr      *egress.Manager
 	sandboxMgr     *sandbox.Manager
-	blockServer    vhostblk.Driver
+	blockServer    *vhostblk.UDSDriver
 	service        *control.Service
 	metricsReg     *obs.Registry
 	flightRecorder *obs.FlightRecorder
@@ -383,7 +383,7 @@ func NewApp(ctx context.Context, cfg Config) (*App, error) {
 		cfg:         cfg,
 		logger:      logger,
 		pool:        pool,
-		blockServer: drivers.BlockServer,
+		blockServer: drivers.BlockStats,
 		driverName:  drivers.Name,
 	}
 
@@ -504,10 +504,14 @@ func NewApp(ctx context.Context, cfg Config) (*App, error) {
 		}, nil
 	})
 
+	var sandboxEgress sandbox.EgressManager
+	if app.egressMgr != nil {
+		sandboxEgress = app.egressMgr
+	}
 	sandboxMgr, err := sandbox.NewManager(sandbox.Options{
 		DB:                     pool,
 		Volumes:                volStore,
-		Egress:                 app.egressMgr,
+		Egress:                 sandboxEgress,
 		Ingress:                routeStore,
 		VMM:                    drivers.VMM,
 		BlockServer:            drivers.BlockServer,
@@ -546,12 +550,16 @@ func NewApp(ctx context.Context, cfg Config) (*App, error) {
 		app.ingressProxy = ingressProxy
 	}
 
+	var controlEgress control.EgressManager
+	if app.egressMgr != nil {
+		controlEgress = app.egressMgr
+	}
 	svc, err := control.New(control.Options{
 		DB:            pool,
 		Images:        ociStore,
 		Volumes:       volStore,
 		Sandboxes:     sandboxMgr,
-		Egress:        app.egressMgr,
+		Egress:        controlEgress,
 		SandboxDomain: cfg.Ingress.SandboxDomain,
 		IngressScheme: ingressScheme(cfg),
 		DriverName:    drivers.Name,

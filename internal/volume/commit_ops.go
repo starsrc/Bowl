@@ -10,7 +10,7 @@ import (
 	"github.com/starsrc/bowl/internal/volume/metadata/sqlcgen"
 )
 
-func (s *pgStore) GetCommit(ctx context.Context, volID VolumeID, commitID CommitID) (Commit, error) {
+func (s *Store) GetCommit(ctx context.Context, volID VolumeID, commitID CommitID) (Commit, error) {
 	if ctx == nil {
 		return Commit{}, ErrNilContext
 	}
@@ -37,7 +37,7 @@ func (s *pgStore) GetCommit(ctx context.Context, volID VolumeID, commitID Commit
 	return commitRowToCommit(row), nil
 }
 
-func (s *pgStore) ReadExtent(ctx context.Context, ext layer.FileExtent, dst []byte, relOff int64) (int, error) {
+func (s *Store) ReadExtent(ctx context.Context, ext layer.FileExtent, dst []byte, relOff int64) (int, error) {
 	if ctx == nil {
 		return 0, ErrNilContext
 	}
@@ -48,7 +48,7 @@ func (s *pgStore) ReadExtent(ctx context.Context, ext layer.FileExtent, dst []by
 	return n, mapLayerErr(err)
 }
 
-func (s *pgStore) ReadExtentBatch(ctx context.Context, reqs []layer.ExtentReadRequest) ([]layer.ExtentReadResult, error) {
+func (s *Store) ReadExtentBatch(ctx context.Context, reqs []layer.ExtentReadRequest) ([]layer.ExtentReadResult, error) {
 	if ctx == nil {
 		return nil, ErrNilContext
 	}
@@ -64,7 +64,7 @@ func (s *pgStore) ReadExtentBatch(ctx context.Context, reqs []layer.ExtentReadRe
 	return results, mapLayerErr(err)
 }
 
-func (s *pgStore) loadBranchHead(ctx context.Context, volID VolumeID, branch string) (Volume, Commit, error) {
+func (s *Store) loadBranchHead(ctx context.Context, volID VolumeID, branch string) (Volume, Commit, error) {
 	var (
 		volRow    sqlcgen.VolumeVolume
 		commitRow sqlcgen.VolumeCommit
@@ -106,7 +106,7 @@ func (s *pgStore) loadBranchHead(ctx context.Context, volID VolumeID, branch str
 	return volumeRowToVolume(volRow), commitRowToCommit(commitRow), nil
 }
 
-func (s *pgStore) openTempUpperFromCommit(ctx context.Context, vol Volume, base Commit) (*upper, error) {
+func (s *Store) openTempUpperFromCommit(ctx context.Context, vol Volume, base Commit) (*upper, error) {
 	cloned, err := s.layers.Clone(ctx, base.LayerID)
 	if err != nil {
 		return nil, mapLayerErr(err)
@@ -121,7 +121,7 @@ func (s *pgStore) openTempUpperFromCommit(ctx context.Context, vol Volume, base 
 	}, nil
 }
 
-func (s *pgStore) commitTempLayer(
+func (s *Store) commitTempLayer(
 	ctx context.Context,
 	volID VolumeID,
 	branch string,

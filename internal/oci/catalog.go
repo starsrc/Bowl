@@ -9,7 +9,7 @@ import (
 	"github.com/starsrc/bowl/internal/oci/metadata/sqlcgen"
 )
 
-func (s *pgStore) Resolve(ctx context.Context, ref string, platform Platform) (Image, error) {
+func (s *Store) Resolve(ctx context.Context, ref string, platform Platform) (Image, error) {
 	if ctx == nil {
 		return Image{}, ErrNilContext
 	}
@@ -43,7 +43,7 @@ func (s *pgStore) Resolve(ctx context.Context, ref string, platform Platform) (I
 	return Image{}, ErrNotFound
 }
 
-func (s *pgStore) lookupTagImage(ctx context.Context, canonicalRef string, platform Platform) (Image, bool, error) {
+func (s *Store) lookupTagImage(ctx context.Context, canonicalRef string, platform Platform) (Image, bool, error) {
 	var img Image
 	err := s.withReadTx(ctx, func(q *sqlcgen.Queries) error {
 		tagRow, err := q.GetTag(ctx, sqlcgen.GetTagParams{
@@ -77,7 +77,7 @@ func (s *pgStore) lookupTagImage(ctx context.Context, canonicalRef string, platf
 	return Image{}, false, err
 }
 
-func (s *pgStore) getImageLocal(ctx context.Context, digest string) (Image, error) {
+func (s *Store) getImageLocal(ctx context.Context, digest string) (Image, error) {
 	row, err := s.queries.GetImage(ctx, digest)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -88,7 +88,7 @@ func (s *pgStore) getImageLocal(ctx context.Context, digest string) (Image, erro
 	return imageRowToImage(row)
 }
 
-func (s *pgStore) ListImages(ctx context.Context) ([]Image, error) {
+func (s *Store) ListImages(ctx context.Context) ([]Image, error) {
 	if ctx == nil {
 		return nil, ErrNilContext
 	}
@@ -110,7 +110,7 @@ func (s *pgStore) ListImages(ctx context.Context) ([]Image, error) {
 	return out, nil
 }
 
-func (s *pgStore) Tag(ctx context.Context, digest string, ref string, platform Platform) (Tag, error) {
+func (s *Store) Tag(ctx context.Context, digest string, ref string, platform Platform) (Tag, error) {
 	if ctx == nil {
 		return Tag{}, ErrNilContext
 	}
@@ -159,7 +159,7 @@ func (s *pgStore) Tag(ctx context.Context, digest string, ref string, platform P
 	return tagRowToTag(row), nil
 }
 
-func (s *pgStore) ListTags(ctx context.Context) ([]Tag, error) {
+func (s *Store) ListTags(ctx context.Context) ([]Tag, error) {
 	if ctx == nil {
 		return nil, ErrNilContext
 	}

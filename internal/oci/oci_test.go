@@ -269,7 +269,7 @@ func buildImage(t *testing.T, platform Platform, cfg v1.Config, created time.Tim
 type testOCIEnv struct {
 	pool   *pgxpool.Pool
 	layers layer.Store
-	store  Store
+	store  *Store
 	reg    *testRegistry
 }
 
@@ -342,7 +342,7 @@ func chainLayerID(t *testing.T, pool *pgxpool.Pool, chainID string) layer.LayerI
 	return layer.LayerID(lid)
 }
 
-func findTag(t *testing.T, st Store, ref string, plat Platform) (Tag, bool) {
+func findTag(t *testing.T, st *Store, ref string, plat Platform) (Tag, bool) {
 	t.Helper()
 	parsed, err := ParseReference(ref, true)
 	if err != nil {
@@ -1622,7 +1622,7 @@ func TestSingleflightContextCancellation(t *testing.T) {
 			waiterCh <- pullRes{img: img, err: err}
 		}()
 
-		pgs := env.store.(*pgStore)
+		pgs := env.store
 		sfKey := env.reg.ref("cancel/leader:v1") + "|linux/amd64|" + string(PullIfNotPresent)
 		deadline := time.Now().Add(5 * time.Second)
 		for {
@@ -1715,7 +1715,7 @@ func TestSingleflightContextCancellation(t *testing.T) {
 			waiterCh <- pullRes{img: img, err: err}
 		}()
 
-		pgs := env.store.(*pgStore)
+		pgs := env.store
 		sfKey := env.reg.ref("cancel/waiter:v1") + "|linux/amd64|" + string(PullIfNotPresent)
 		deadline := time.Now().Add(5 * time.Second)
 		for {
@@ -1814,7 +1814,7 @@ func TestSingleflightContextCancellation(t *testing.T) {
 			waiterCh <- pullRes{img: img, err: err}
 		}()
 
-		pgs := env.store.(*pgStore)
+		pgs := env.store
 		chainKey := sharedL0.diffID.String()
 		deadline := time.Now().Add(5 * time.Second)
 		for {

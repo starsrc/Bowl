@@ -18,7 +18,11 @@ type PendingSweepOptions struct {
 	DeletePending    func(ctx context.Context, keys []string) error
 }
 
-func CleanupPutObjects(objects Store, extentGroups ...[]Extent) {
+type Deleter interface {
+	Delete(ctx context.Context, key ObjectKey) error
+}
+
+func CleanupPutObjects(objects Deleter, extentGroups ...[]Extent) {
 	if objects == nil {
 		return
 	}
@@ -49,7 +53,7 @@ func CleanupPutObjects(objects Store, extentGroups ...[]Extent) {
 	}
 }
 
-func SweepPendingDeletes(ctx context.Context, objects Store, keys []string, opts PendingSweepOptions) {
+func SweepPendingDeletes(ctx context.Context, objects Deleter, keys []string, opts PendingSweepOptions) {
 	if objects == nil || ctx == nil || ctx.Err() != nil {
 		return
 	}

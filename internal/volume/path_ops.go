@@ -16,7 +16,7 @@ const (
 	defaultDirMode  uint32 = 0o755
 )
 
-func (s *pgStore) StatPath(ctx context.Context, volID VolumeID, ref, p string) (layer.Attr, error) {
+func (s *Store) StatPath(ctx context.Context, volID VolumeID, ref, p string) (layer.Attr, error) {
 	if ctx == nil {
 		return layer.Attr{}, ErrNilContext
 	}
@@ -45,7 +45,7 @@ func (s *pgStore) StatPath(ctx context.Context, volID VolumeID, ref, p string) (
 	return attr, nil
 }
 
-func (s *pgStore) ReadDir(ctx context.Context, volID VolumeID, ref, p string) ([]layer.DirEntry, error) {
+func (s *Store) ReadDir(ctx context.Context, volID VolumeID, ref, p string) ([]layer.DirEntry, error) {
 	if ctx == nil {
 		return nil, ErrNilContext
 	}
@@ -81,7 +81,7 @@ func (s *pgStore) ReadDir(ctx context.Context, volID VolumeID, ref, p string) ([
 	return entries, nil
 }
 
-func (s *pgStore) ReadFile(ctx context.Context, volID VolumeID, ref, p string) ([]byte, error) {
+func (s *Store) ReadFile(ctx context.Context, volID VolumeID, ref, p string) ([]byte, error) {
 	if ctx == nil {
 		return nil, ErrNilContext
 	}
@@ -135,7 +135,7 @@ func (s *pgStore) ReadFile(ctx context.Context, volID VolumeID, ref, p string) (
 	return buf[:off], nil
 }
 
-func (s *pgStore) WriteFile(ctx context.Context, volID VolumeID, branch, p string, data []byte, opts WritePathOptions) (Commit, error) {
+func (s *Store) WriteFile(ctx context.Context, volID VolumeID, branch, p string, data []byte, opts WritePathOptions) (Commit, error) {
 	if ctx == nil {
 		return Commit{}, ErrNilContext
 	}
@@ -213,7 +213,7 @@ func (s *pgStore) WriteFile(ctx context.Context, volID VolumeID, branch, p strin
 	return s.commitTempLayer(ctx, volID, branch, upper, headCommit.ID, "", "", opts.Message, opts.Author)
 }
 
-func (s *pgStore) DeletePath(ctx context.Context, volID VolumeID, branch, p string, opts DeletePathOptions) (Commit, error) {
+func (s *Store) DeletePath(ctx context.Context, volID VolumeID, branch, p string, opts DeletePathOptions) (Commit, error) {
 	if ctx == nil {
 		return Commit{}, ErrNilContext
 	}

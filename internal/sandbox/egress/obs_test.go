@@ -68,11 +68,6 @@ func TestEgressManagerStatsAndAuditErrorLogging(t *testing.T) {
 	}
 	defer mgr.Close()
 
-	sp, ok := mgr.(StatsProvider)
-	if !ok {
-		t.Fatalf("egress Manager does not implement StatsProvider")
-	}
-
 	att, err := mgr.Attach(ctx, AttachOptions{
 		SandboxID: "sb-obs-1",
 		InlinePolicy: &Policy{
@@ -117,7 +112,7 @@ func TestEgressManagerStatsAndAuditErrorLogging(t *testing.T) {
 		t.Fatalf("denied status = %d, want 403", respDeny.StatusCode)
 	}
 
-	st := sp.Stats()
+	st := mgr.Stats()
 	if st.RequestsAllow != 1 || st.RequestsDeny != 1 {
 		t.Fatalf("requests allow=%d deny=%d, want 1, 1", st.RequestsAllow, st.RequestsDeny)
 	}

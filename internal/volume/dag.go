@@ -10,7 +10,7 @@ import (
 	"github.com/starsrc/bowl/internal/volume/metadata/sqlcgen"
 )
 
-func (s *pgStore) Log(ctx context.Context, volID VolumeID, ref string, opts LogOptions) ([]Commit, error) {
+func (s *Store) Log(ctx context.Context, volID VolumeID, ref string, opts LogOptions) ([]Commit, error) {
 	if ctx == nil {
 		return nil, ErrNilContext
 	}

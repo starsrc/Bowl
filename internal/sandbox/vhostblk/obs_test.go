@@ -10,16 +10,12 @@ import (
 	"time"
 )
 
-func TestDriverStatsProviderAndVirtQueueMetrics(t *testing.T) {
+func TestDriverStatsAndVirtQueueMetrics(t *testing.T) {
 	var logBuf bytes.Buffer
 	logger := slog.New(slog.NewJSONHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelDebug}))
 
 	drv := NewDriver(WithLogger(logger), WithSlowBlockThreshold(time.Nanosecond))
-	sp, ok := drv.(StatsProvider)
-	if !ok {
-		t.Fatalf("NewDriver does not implement StatsProvider")
-	}
-	initial := sp.Stats()
+	initial := drv.Stats()
 	if initial.ReadOps != 0 || initial.WriteOps != 0 || initial.Inflight != 0 {
 		t.Fatalf("unexpected initial stats: %+v", initial)
 	}

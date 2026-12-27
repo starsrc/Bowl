@@ -73,7 +73,7 @@ func newBlockTestEnv(t *testing.T, defaultMaxBytes int64) *blockTestEnv {
 			pool:    pool,
 			objects: objStore,
 			layers:  layerStore,
-			store:   volStore.(*pgStore),
+			store:   volStore,
 		},
 		blockDataDir: blockDir,
 		objectsDir:   objectsDir,
@@ -1006,7 +1006,7 @@ func TestEndToEndMultiRoundHotCommitReplayAndDiff(t *testing.T) {
 }
 
 type countingExtentReader struct {
-	inner      *pgStore
+	inner      *Store
 	singleCnt  atomic.Int64
 	batchCnt   atomic.Int64
 	batchItems atomic.Int64

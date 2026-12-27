@@ -25,7 +25,7 @@ func makePattern(size int, seed byte) []byte {
 	return data
 }
 
-func assertObjectBytes(t *testing.T, ctx context.Context, st objectstore.Store, key objectstore.ObjectKey, want []byte) {
+func assertObjectBytes(t *testing.T, ctx context.Context, st *objectstore.Store, key objectstore.ObjectKey, want []byte) {
 	t.Helper()
 	got := make([]byte, len(want))
 	n, err := st.ReadAt(ctx, key, got, 0)
@@ -34,7 +34,7 @@ func assertObjectBytes(t *testing.T, ctx context.Context, st objectstore.Store, 
 	}
 }
 
-func newTestStore(t *testing.T, opts objectstore.Options) objectstore.Store {
+func newTestStore(t *testing.T, opts objectstore.Options) *objectstore.Store {
 	t.Helper()
 	if opts.DataDir == "" {
 		opts.DataDir = t.TempDir()
@@ -127,16 +127,12 @@ func statLocalObject(t *testing.T, dataDir string, key objectstore.ObjectKey) (o
 	return os.Stat(filepath.Join(dataDir, rel))
 }
 
-func readAllExtents(ctx context.Context, s objectstore.Store, extents []objectstore.Extent, dst []byte, off int64) (int, error) {
+func readAllExtents(ctx context.Context, s objectstore.Reader, extents []objectstore.Extent, dst []byte, off int64) (int, error) {
 	r, err := objectstore.NewExtentReader(ctx, s, extents)
 	if err != nil {
 		return 0, err
 	}
 	return r.ReadAt(dst, off)
-}
-
-func (s *stubReadStore) Put(ctx context.Context, payload io.Reader) ([]objectstore.Extent, error) {
-	return nil, errors.New("not implemented")
 }
 
 func (s *stubReadStore) ReadAt(ctx context.Context, key objectstore.ObjectKey, dst []byte, off int64) (int, error) {
@@ -177,11 +173,6 @@ func (s *stubReadStore) ReadBatch(ctx context.Context, reqs []objectstore.ReadRe
 		results[i] = objectstore.ReadResult{N: n, Err: err}
 	}
 	return results, nil
-}
-
-func (s *stubReadStore) Delete(ctx context.Context, key objectstore.ObjectKey) error {
-	delete(s.objects, key)
-	return nil
 }
 
 func TestOptionsNormalize(t *testing.T) {

@@ -243,7 +243,7 @@ func ApplyObjectRefDeltas(ctx context.Context, q *sqlcgen.Queries, netDeltas map
 	return zeroedAll, nil
 }
 
-func SweepPendingObjects(ctx context.Context, db *pgxpool.Pool, objects objectstore.Store, keys []string, includeAllPending bool) {
+func SweepPendingObjects(ctx context.Context, db *pgxpool.Pool, objects objectstore.Deleter, keys []string, includeAllPending bool) {
 	if db == nil {
 		return
 	}

@@ -24,7 +24,7 @@ const (
 )
 
 type BlockMount struct {
-	store     *pgStore
+	store     *Store
 	readOnly  bool
 	workDir   string
 	sharedImg *ext4blk.SharedImage
@@ -38,7 +38,7 @@ type BlockMount struct {
 	closed       bool
 }
 
-func (s *pgStore) OpenBlockMount(ctx context.Context, opts AcquireMountOptions) (*BlockMount, error) {
+func (s *Store) OpenBlockMount(ctx context.Context, opts AcquireMountOptions) (*BlockMount, error) {
 	if ctx == nil {
 		return nil, ErrNilContext
 	}

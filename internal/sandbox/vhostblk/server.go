@@ -12,17 +12,17 @@ import (
 	"sync"
 )
 
-type udsDriver struct {
+type UDSDriver struct {
 	cfg   driverConfig
 	ioSem chan struct{}
 	stats driverStats
 }
 
-func (d *udsDriver) Stats() Stats {
+func (d *UDSDriver) Stats() Stats {
 	return d.stats.snapshot()
 }
 
-func (d *udsDriver) Serve(ctx context.Context, socketPath string, backend BlockBackend) (Server, error) {
+func (d *UDSDriver) Serve(ctx context.Context, socketPath string, backend BlockBackend) (Server, error) {
 	if !platformSupported {
 		return nil, ErrUnsupported
 	}
@@ -619,9 +619,9 @@ func (s *vhostSession) handleGetConfig(req uint32, payload []byte) error {
 	return s.writeReply(req, resp)
 }
 
-type mockDriver struct{}
+type MockDriver struct{}
 
-func (d *mockDriver) Serve(ctx context.Context, socketPath string, backend BlockBackend) (Server, error) {
+func (d *MockDriver) Serve(ctx context.Context, socketPath string, backend BlockBackend) (Server, error) {
 	if socketPath == "" || backend == nil || backend.Size() < 0 {
 		return nil, ErrInvalidArgument
 	}
@@ -647,4 +647,3 @@ func (m *mockServer) Close() error {
 
 var _ io.ReaderAt = BlockBackend(nil)
 var _ io.WriterAt = BlockBackend(nil)
-var _ StatsProvider = (*udsDriver)(nil)

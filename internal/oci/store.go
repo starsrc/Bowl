@@ -89,19 +89,7 @@ type Options struct {
 	Insecure        bool
 }
 
-type Store interface {
-	Pull(ctx context.Context, ref string, opts PullOptions) (Image, error)
-	Resolve(ctx context.Context, ref string, platform Platform) (Image, error)
-	ListImages(ctx context.Context) ([]Image, error)
-	Tag(ctx context.Context, digest string, ref string, platform Platform) (Tag, error)
-	ListTags(ctx context.Context) ([]Tag, error)
-	Remove(ctx context.Context, refOrDigest string, opts RemoveOptions) (RemoveResult, error)
-	Prune(ctx context.Context) (PruneResult, error)
-}
-
-var _ Store = (*pgStore)(nil)
-
-type pgStore struct {
+type Store struct {
 	db              *pgxpool.Pool
 	layers          layer.Store
 	queries         *sqlcgen.Queries
@@ -135,7 +123,7 @@ func migrate(ctx context.Context, db *pgxpool.Pool) error {
 	return nil
 }
 
-func New(ctx context.Context, opts Options) (Store, error) {
+func New(ctx context.Context, opts Options) (*Store, error) {
 	if ctx == nil {
 		return nil, ErrNilContext
 	}
@@ -156,7 +144,7 @@ func New(ctx context.Context, opts Options) (Store, error) {
 		return nil, err
 	}
 
-	s := &pgStore{
+	s := &Store{
 		db:              opts.DB,
 		layers:          opts.Layers,
 		queries:         sqlcgen.New(opts.DB),
@@ -174,11 +162,11 @@ func New(ctx context.Context, opts Options) (Store, error) {
 	return s, nil
 }
 
-func (s *pgStore) nowNS() int64 {
+func (s *Store) nowNS() int64 {
 	return s.now().UTC().UnixNano()
 }
 
-func (s *pgStore) withReadTx(ctx context.Context, fn func(q *sqlcgen.Queries) error) error {
+func (s *Store) withReadTx(ctx context.Context, fn func(q *sqlcgen.Queries) error) error {
 	tx, err := s.db.BeginTx(ctx, pgx.TxOptions{
 		IsoLevel:   pgx.RepeatableRead,
 		AccessMode: pgx.ReadOnly,
@@ -192,7 +180,7 @@ func (s *pgStore) withReadTx(ctx context.Context, fn func(q *sqlcgen.Queries) er
 	return fn(sqlcgen.New(tx))
 }
 
-func (s *pgStore) withWriteTx(ctx context.Context, fn func(q *sqlcgen.Queries) error) error {
+func (s *Store) withWriteTx(ctx context.Context, fn func(q *sqlcgen.Queries) error) error {
 	tx, err := s.db.Begin(ctx)
 	if err != nil {
 		return err
@@ -206,7 +194,7 @@ func (s *pgStore) withWriteTx(ctx context.Context, fn func(q *sqlcgen.Queries) e
 	return tx.Commit(ctx)
 }
 
-func (s *pgStore) pinImage(digest string) func() {
+func (s *Store) pinImage(digest string) func() {
 	if digest == "" {
 		return func() {}
 	}
@@ -228,7 +216,7 @@ func (s *pgStore) pinImage(digest string) func() {
 	}
 }
 
-func (s *pgStore) pinChains(chainIDs []string) func(bool) {
+func (s *Store) pinChains(chainIDs []string) func(bool) {
 	if len(chainIDs) == 0 {
 		return func(bool) {}
 	}

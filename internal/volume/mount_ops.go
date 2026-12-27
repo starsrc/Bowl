@@ -20,7 +20,7 @@ func validateMountMode(mode MountMode) error {
 	}
 }
 
-func (s *pgStore) acquireMount(ctx context.Context, opts AcquireMountOptions) (Mount, error) {
+func (s *Store) acquireMount(ctx context.Context, opts AcquireMountOptions) (Mount, error) {
 	if ctx == nil {
 		return Mount{}, ErrNilContext
 	}
@@ -113,7 +113,7 @@ func (s *pgStore) acquireMount(ctx context.Context, opts AcquireMountOptions) (M
 	return mountRowToMount(mountRow, CommitID(commitRow.ID), layer.LayerID(commitRow.LayerID)), nil
 }
 
-func (s *pgStore) heartbeatMount(ctx context.Context, id MountID, ttl time.Duration) (Mount, error) {
+func (s *Store) heartbeatMount(ctx context.Context, id MountID, ttl time.Duration) (Mount, error) {
 	if ctx == nil {
 		return Mount{}, ErrNilContext
 	}
@@ -174,7 +174,7 @@ func (s *pgStore) heartbeatMount(ctx context.Context, id MountID, ttl time.Durat
 	return mountRowToMount(mountRow, CommitID(commitRow.ID), layer.LayerID(commitRow.LayerID)), nil
 }
 
-func (s *pgStore) releaseMount(ctx context.Context, id MountID) error {
+func (s *Store) releaseMount(ctx context.Context, id MountID) error {
 	if ctx == nil {
 		return ErrNilContext
 	}
@@ -189,7 +189,7 @@ func (s *pgStore) releaseMount(ctx context.Context, id MountID) error {
 	return err
 }
 
-func (s *pgStore) ListMounts(ctx context.Context, volID VolumeID) ([]Mount, error) {
+func (s *Store) ListMounts(ctx context.Context, volID VolumeID) ([]Mount, error) {
 	if ctx == nil {
 		return nil, ErrNilContext
 	}

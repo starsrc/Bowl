@@ -20,9 +20,9 @@ import (
 
 type testEnv struct {
 	pool    *pgxpool.Pool
-	objects objectstore.Store
+	objects *objectstore.Store
 	layers  layer.Store
-	store   *pgStore
+	store   *Store
 }
 
 func newTestEnv(t *testing.T) *testEnv {
@@ -63,7 +63,7 @@ func newTestEnv(t *testing.T) *testEnv {
 		pool:    pool,
 		objects: objStore,
 		layers:  layerStore,
-		store:   volStore.(*pgStore),
+		store:   volStore,
 	}
 }
 

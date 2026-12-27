@@ -25,10 +25,6 @@ type Stats struct {
 	Inflight      int64
 }
 
-type StatsProvider interface {
-	Stats() Stats
-}
-
 type driverStats struct {
 	readOps       atomic.Int64
 	readErrors    atomic.Int64

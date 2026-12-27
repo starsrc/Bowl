@@ -61,13 +61,6 @@ func (o Options) Normalize() (Options, error) {
 	return o, nil
 }
 
-type Store interface {
-	Put(ctx context.Context, payload io.Reader) ([]Extent, error)
-	ReadAt(ctx context.Context, key ObjectKey, dst []byte, off int64) (int, error)
-	ReadBatch(ctx context.Context, reqs []ReadRequest) ([]ReadResult, error)
-	Delete(ctx context.Context, key ObjectKey) error
-}
-
 var (
 	ErrNilContext        = errors.New("objectstore: nil context")
 	ErrNotFound          = errors.New("objectstore: object not found")
@@ -76,18 +69,16 @@ var (
 	ErrIntegrityMismatch = errors.New("objectstore: integrity mismatch")
 )
 
-var _ Store = (*localStore)(nil)
-
-type localStore struct {
+type Store struct {
 	opts  Options
 	stats storeStats
 }
 
-func (s *localStore) Stats() Stats {
+func (s *Store) Stats() Stats {
 	return s.stats.snapshot()
 }
 
-func New(ctx context.Context, opts Options) (Store, error) {
+func New(ctx context.Context, opts Options) (*Store, error) {
 	if ctx == nil {
 		return nil, ErrNilContext
 	}
@@ -103,10 +94,10 @@ func New(ctx context.Context, opts Options) (Store, error) {
 		return nil, fmt.Errorf("objectstore: create objects dir: %w", err)
 	}
 
-	return &localStore{opts: norm}, nil
+	return &Store{opts: norm}, nil
 }
 
-func (s *localStore) objectPath(key ObjectKey) (string, error) {
+func (s *Store) objectPath(key ObjectKey) (string, error) {
 	rel, err := LocalObjectRelPath(key)
 	if err != nil {
 		return "", err
@@ -114,7 +105,7 @@ func (s *localStore) objectPath(key ObjectKey) (string, error) {
 	return filepath.Join(s.opts.DataDir, rel), nil
 }
 
-func (s *localStore) ReadAt(ctx context.Context, key ObjectKey, dst []byte, off int64) (int, error) {
+func (s *Store) ReadAt(ctx context.Context, key ObjectKey, dst []byte, off int64) (int, error) {
 	start := time.Now()
 	if ctx == nil {
 		s.stats.readAtErrors.Add(1)
@@ -166,7 +157,7 @@ func (s *localStore) ReadAt(ctx context.Context, key ObjectKey, dst []byte, off 
 	return n, err
 }
 
-func (s *localStore) ReadBatch(ctx context.Context, reqs []ReadRequest) ([]ReadResult, error) {
+func (s *Store) ReadBatch(ctx context.Context, reqs []ReadRequest) ([]ReadResult, error) {
 	start := time.Now()
 	if ctx == nil {
 		s.stats.readBatchErrs.Add(1)
@@ -271,7 +262,7 @@ func (s *localStore) ReadBatch(ctx context.Context, reqs []ReadRequest) ([]ReadR
 	return results, nil
 }
 
-func (s *localStore) Delete(ctx context.Context, key ObjectKey) error {
+func (s *Store) Delete(ctx context.Context, key ObjectKey) error {
 	if ctx == nil {
 		s.stats.deleteErrors.Add(1)
 		return ErrNilContext

@@ -67,7 +67,7 @@ func (e *errCaptureReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
-func (s *pgStore) acquireBuildLock(id layer.LayerID) func() {
+func (s *Store) acquireBuildLock(id layer.LayerID) func() {
 	s.buildMu.Lock()
 	entry, ok := s.buildLocks[id]
 	if !ok {
@@ -89,7 +89,7 @@ func (s *pgStore) acquireBuildLock(id layer.LayerID) func() {
 	}
 }
 
-func (s *pgStore) getLayerCache(ctx context.Context, layerID layer.LayerID) (layerCacheEntry, error) {
+func (s *Store) getLayerCache(ctx context.Context, layerID layer.LayerID) (layerCacheEntry, error) {
 	if ctx == nil {
 		return layerCacheEntry{}, ErrNilContext
 	}
@@ -109,7 +109,7 @@ func (s *pgStore) getLayerCache(ctx context.Context, layerID layer.LayerID) (lay
 	return layerCacheEntryFromRow(row)
 }
 
-func (s *pgStore) loadExt4Meta(ctx context.Context, layerID layer.LayerID) (*ext4meta.Bundle, error) {
+func (s *Store) loadExt4Meta(ctx context.Context, layerID layer.LayerID) (*ext4meta.Bundle, error) {
 	entry, err := s.getLayerCache(ctx, layerID)
 	if err != nil {
 		return nil, err
@@ -117,7 +117,7 @@ func (s *pgStore) loadExt4Meta(ctx context.Context, layerID layer.LayerID) (*ext
 	return s.readExt4BundleFromExtents(ctx, entry.Ext4MetaExtents)
 }
 
-func (s *pgStore) readRawTreeFromExtents(ctx context.Context, extents []objectstore.Extent) ([]layer.ExportedInode, error) {
+func (s *Store) readRawTreeFromExtents(ctx context.Context, extents []objectstore.Extent) ([]layer.ExportedInode, error) {
 	er, err := objectstore.NewExtentReader(ctx, s.objects, extents)
 	if err != nil {
 		return nil, err
@@ -136,7 +136,7 @@ func (s *pgStore) readRawTreeFromExtents(ctx context.Context, extents []objectst
 	return inodes, nil
 }
 
-func (s *pgStore) readExt4BundleFromExtents(ctx context.Context, extents []objectstore.Extent) (*ext4meta.Bundle, error) {
+func (s *Store) readExt4BundleFromExtents(ctx context.Context, extents []objectstore.Extent) (*ext4meta.Bundle, error) {
 	er, err := objectstore.NewExtentReader(ctx, s.objects, extents)
 	if err != nil {
 		return nil, err
@@ -155,7 +155,7 @@ func (s *pgStore) readExt4BundleFromExtents(ctx context.Context, extents []objec
 	return bundle, nil
 }
 
-func (s *pgStore) buildLayerCache(ctx context.Context, req layerCacheBuildRequest) (layerCacheEntry, layerCacheBuildMode, error) {
+func (s *Store) buildLayerCache(ctx context.Context, req layerCacheBuildRequest) (layerCacheEntry, layerCacheBuildMode, error) {
 	if ctx == nil {
 		return layerCacheEntry{}, "", ErrNilContext
 	}
@@ -255,7 +255,7 @@ func (s *pgStore) buildLayerCache(ctx context.Context, req layerCacheBuildReques
 	return s.buildAndPersistFromInodes(ctx, req, alignedDiskSize, inodes, layerCacheBuildModeFull)
 }
 
-func (s *pgStore) tryBuildFullShare(ctx context.Context, req layerCacheBuildRequest, alignedDiskSize int64) (layerCacheEntry, layerCacheBuildMode, bool, error) {
+func (s *Store) tryBuildFullShare(ctx context.Context, req layerCacheBuildRequest, alignedDiskSize int64) (layerCacheEntry, layerCacheBuildMode, bool, error) {
 	nowNS := s.nowNS()
 	var (
 		result         layerCacheEntry
@@ -338,7 +338,7 @@ func (s *pgStore) tryBuildFullShare(ctx context.Context, req layerCacheBuildRequ
 	return result, mode, true, nil
 }
 
-func (s *pgStore) tryBuildSharedRaw(ctx context.Context, req layerCacheBuildRequest, parentEntry layerCacheEntry, alignedDiskSize int64) (layerCacheEntry, layerCacheBuildMode, bool, error) {
+func (s *Store) tryBuildSharedRaw(ctx context.Context, req layerCacheBuildRequest, parentEntry layerCacheEntry, alignedDiskSize int64) (layerCacheEntry, layerCacheBuildMode, bool, error) {
 	parentInodes, err := s.readRawTreeFromExtents(ctx, parentEntry.RawMetaExtents)
 	if err != nil {
 		if errors.Is(err, objectstore.ErrNotFound) {
@@ -449,7 +449,7 @@ func (s *pgStore) tryBuildSharedRaw(ctx context.Context, req layerCacheBuildRequ
 	return result, mode, true, nil
 }
 
-func (s *pgStore) buildAndPersistFromInodes(
+func (s *Store) buildAndPersistFromInodes(
 	ctx context.Context,
 	req layerCacheBuildRequest,
 	alignedDiskSize int64,
@@ -555,7 +555,7 @@ func (s *pgStore) buildAndPersistFromInodes(
 	return result, mode, nil
 }
 
-func (s *pgStore) deleteLayerCache(ctx context.Context, layerID layer.LayerID) error {
+func (s *Store) deleteLayerCache(ctx context.Context, layerID layer.LayerID) error {
 	if ctx == nil {
 		return ErrNilContext
 	}
@@ -736,7 +736,7 @@ func incObjectRefsForKeys(ctx context.Context, q *sqlcgen.Queries, keys []string
 	})
 }
 
-func sweepPendingObjects(ctx context.Context, db *pgxpool.Pool, objects objectstore.Store, keys []string) {
+func sweepPendingObjects(ctx context.Context, db *pgxpool.Pool, objects objectstore.Deleter, keys []string) {
 	if db == nil {
 		return
 	}

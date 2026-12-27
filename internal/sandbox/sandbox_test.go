@@ -39,7 +39,7 @@ import (
 )
 
 type faultableObjectStore struct {
-	objectstore.Store
+	*objectstore.Store
 	mu      sync.Mutex
 	failAll bool
 	failErr error
@@ -94,15 +94,15 @@ func (r *staticResolver) LookupNetIP(_ context.Context, _, host string) ([]netip
 
 type sandboxTestEnv struct {
 	pool         *pgxpool.Pool
-	objects      objectstore.Store
+	objects      *objectstore.Store
 	layers       layer.Store
 	cache        *faultableObjectStore
-	volumes      volume.Store
+	volumes      *volume.Store
 	blockDataDir string
-	egressMgr    egress.Manager
+	egressMgr    *egress.Manager
 	mockVMM      *vmm.MockDriver
 	vmmDriver    *failingVMMDriver
-	blkDriver    vhostblk.Driver
+	blkDriver    *vhostblk.UDSDriver
 	mgr          *sandbox.Manager
 	baseLayer    layer.LayerID
 	baseUsage    volume.Usage
@@ -165,7 +165,8 @@ func setupSandboxEnv(t *testing.T, egressOpts *egress.ManagerOptions) *sandboxTe
 		_ = volumes.Close()
 	})
 
-	var egMgr egress.Manager
+	var egMgr *egress.Manager
+	var sandboxEgress sandbox.EgressManager
 	if egressOpts != nil {
 		opts := *egressOpts
 		opts.DB = pool
@@ -173,6 +174,7 @@ func setupSandboxEnv(t *testing.T, egressOpts *egress.ManagerOptions) *sandboxTe
 		if err != nil {
 			t.Fatalf("egress.NewManager: %v", err)
 		}
+		sandboxEgress = egMgr
 		t.Cleanup(func() { _ = egMgr.Close() })
 	}
 
@@ -229,7 +231,7 @@ func setupSandboxEnv(t *testing.T, egressOpts *egress.ManagerOptions) *sandboxTe
 
 	mgr, err := sandbox.NewManager(sandbox.Options{
 		Volumes:     volumes,
-		Egress:      egMgr,
+		Egress:      sandboxEgress,
 		VMM:         failDriver,
 		BlockServer: blkDriver,
 		Images:      resolver,

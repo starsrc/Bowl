@@ -17,11 +17,11 @@ import (
 
 type metricsSources struct {
 	service      *control.Service
-	objStore     objectstore.Store
-	volStore     volume.Store
-	blockServer  vhostblk.Driver
+	objStore     *objectstore.Store
+	volStore     *volume.Store
+	blockServer  *vhostblk.UDSDriver
 	pool         *pgxpool.Pool
-	egressMgr    egress.Manager
+	egressMgr    *egress.Manager
 	ingressProxy *ingress.Proxy
 	sandboxMgr   *sandbox.Manager
 }
@@ -53,21 +53,24 @@ func buildObsRegistry(src metricsSources) *obs.Registry {
 		})
 	}
 
-	if sp, ok := src.objStore.(objectstore.StatsProvider); ok {
+	if src.objStore != nil {
+		store := src.objStore
 		reg.RegisterCollector(func(tw *obs.TextWriter) {
-			writeObjectStoreMetrics(tw, sp.Stats())
+			writeObjectStoreMetrics(tw, store.Stats())
 		})
 	}
 
-	if sp, ok := src.volStore.(volume.StatsProvider); ok {
+	if src.volStore != nil {
+		store := src.volStore
 		reg.RegisterCollector(func(tw *obs.TextWriter) {
-			writeVolumeMetrics(tw, sp)
+			writeVolumeMetrics(tw, store)
 		})
 	}
 
-	if sp, ok := src.blockServer.(vhostblk.StatsProvider); ok {
+	if src.blockServer != nil {
+		drv := src.blockServer
 		reg.RegisterCollector(func(tw *obs.TextWriter) {
-			writeVhostblkMetrics(tw, sp.Stats())
+			writeVhostblkMetrics(tw, drv.Stats())
 		})
 	}
 
@@ -78,9 +81,10 @@ func buildObsRegistry(src metricsSources) *obs.Registry {
 		})
 	}
 
-	if sp, ok := src.egressMgr.(egress.StatsProvider); ok {
+	if src.egressMgr != nil {
+		mgr := src.egressMgr
 		reg.RegisterCollector(func(tw *obs.TextWriter) {
-			writeEgressMetrics(tw, sp.Stats())
+			writeEgressMetrics(tw, mgr.Stats())
 		})
 	}
 
@@ -131,9 +135,9 @@ func writeObjectStoreMetrics(tw *obs.TextWriter, st objectstore.Stats) {
 	tw.WriteHistogram("bowl_objectstore_op_duration_seconds", []obs.Label{{Name: "op", Value: "read_batch"}}, st.ReadBatchDur.HistogramSnapshot())
 }
 
-func writeVolumeMetrics(tw *obs.TextWriter, sp volume.StatsProvider) {
-	ioSt := sp.Ext4BlkStats()
-	cacheTotal, cacheIdle := sp.ImageCacheStats()
+func writeVolumeMetrics(tw *obs.TextWriter, store *volume.Store) {
+	ioSt := store.Ext4BlkStats()
+	cacheTotal, cacheIdle := store.ImageCacheStats()
 
 	tw.WriteHeader("bowl_ext4blk_reads_total", "counter", "Total ext4blk block reads by source.")
 	tw.WriteCounter("bowl_ext4blk_reads_total", []obs.Label{{Name: "source", Value: "delta_hit"}}, float64(ioSt.ReadDeltaHitOps))

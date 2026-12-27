@@ -22,9 +22,9 @@ import (
 
 type lcTestEnv struct {
 	pool    *pgxpool.Pool
-	objects objectstore.Store
+	objects *objectstore.Store
 	layers  layer.Store
-	store   *pgStore
+	store   *Store
 }
 
 func setupLCTestEnv(t *testing.T) *lcTestEnv {
@@ -60,11 +60,11 @@ func setupLCTestEnv(t *testing.T) *lcTestEnv {
 		pool:    pool,
 		objects: objects,
 		layers:  layers,
-		store:   rawStore.(*pgStore),
+		store:   rawStore,
 	}
 }
 
-func loadRawTreeForTest(ctx context.Context, s *pgStore, layerID layer.LayerID) ([]layer.ExportedInode, error) {
+func loadRawTreeForTest(ctx context.Context, s *Store, layerID layer.LayerID) ([]layer.ExportedInode, error) {
 	entry, err := s.getLayerCache(ctx, layerID)
 	if err != nil {
 		return nil, err

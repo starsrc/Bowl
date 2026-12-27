@@ -17,10 +17,6 @@ type Stats struct {
 	AuditDuration DurationSnapshot
 }
 
-type StatsProvider interface {
-	Stats() Stats
-}
-
 type managerStats struct {
 	requestsAllow atomic.Int64
 	requestsDeny  atomic.Int64

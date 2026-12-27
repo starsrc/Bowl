@@ -1198,3 +1198,73 @@ func TestMapPackedSegments(t *testing.T) {
 		}
 	})
 }
+
+func TestSplitExtentsAroundRange(t *testing.T) {
+	t.Run("partial_and_full_overlaps", func(t *testing.T) {
+		existing := []FileExtent{
+			{FileOffset: 0, Length: 10, Key: "k0", ObjectOffset: 100},
+			{FileOffset: 10, Length: 10, Key: "k1", ObjectOffset: 200},
+			{FileOffset: 20, Length: 10, Key: "k2", ObjectOffset: 300},
+			{FileOffset: 30, Length: 10, Key: "k3", ObjectOffset: 400},
+			{FileOffset: 40, Length: 10, Key: "k4", ObjectOffset: 500},
+		}
+
+		before, after := splitExtentsAroundRange(existing, 15, 35)
+		wantBefore := []FileExtent{
+			{FileOffset: 0, Length: 10, Key: "k0", ObjectOffset: 100},
+			{FileOffset: 10, Length: 5, Key: "k1", ObjectOffset: 200},
+		}
+		wantAfter := []FileExtent{
+			{FileOffset: 35, Length: 5, Key: "k3", ObjectOffset: 405},
+			{FileOffset: 40, Length: 10, Key: "k4", ObjectOffset: 500},
+		}
+		if !reflect.DeepEqual(before, wantBefore) {
+			t.Fatalf("before = %+v, want %+v", before, wantBefore)
+		}
+		if !reflect.DeepEqual(after, wantAfter) {
+			t.Fatalf("after = %+v, want %+v", after, wantAfter)
+		}
+	})
+
+	t.Run("split_single_extent_in_middle", func(t *testing.T) {
+		existing := []FileExtent{
+			{FileOffset: 10, Length: 30, Key: "k1", ObjectOffset: 50},
+		}
+
+		before, after := splitExtentsAroundRange(existing, 18, 28)
+		wantBefore := []FileExtent{
+			{FileOffset: 10, Length: 8, Key: "k1", ObjectOffset: 50},
+		}
+		wantAfter := []FileExtent{
+			{FileOffset: 28, Length: 12, Key: "k1", ObjectOffset: 68},
+		}
+		if !reflect.DeepEqual(before, wantBefore) {
+			t.Fatalf("before = %+v, want %+v", before, wantBefore)
+		}
+		if !reflect.DeepEqual(after, wantAfter) {
+			t.Fatalf("after = %+v, want %+v", after, wantAfter)
+		}
+	})
+
+	t.Run("exact_boundaries", func(t *testing.T) {
+		existing := []FileExtent{
+			{FileOffset: 0, Length: 10, Key: "k0", ObjectOffset: 0},
+			{FileOffset: 10, Length: 10, Key: "k1", ObjectOffset: 10},
+			{FileOffset: 20, Length: 10, Key: "k2", ObjectOffset: 20},
+		}
+
+		before, after := splitExtentsAroundRange(existing, 10, 20)
+		wantBefore := []FileExtent{
+			{FileOffset: 0, Length: 10, Key: "k0", ObjectOffset: 0},
+		}
+		wantAfter := []FileExtent{
+			{FileOffset: 20, Length: 10, Key: "k2", ObjectOffset: 20},
+		}
+		if !reflect.DeepEqual(before, wantBefore) {
+			t.Fatalf("before = %+v, want %+v", before, wantBefore)
+		}
+		if !reflect.DeepEqual(after, wantAfter) {
+			t.Fatalf("after = %+v, want %+v", after, wantAfter)
+		}
+	})
+}

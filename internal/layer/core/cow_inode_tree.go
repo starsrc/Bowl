@@ -257,54 +257,69 @@ func EnsureInodeTreePaths(
 	}, nil
 }
 
-func lockInodeTreeNodesOrdered(
-	ctx context.Context,
-	q *sqlcgen.Queries,
+func lockRowsOrdered[T any](
 	pendingInc map[int64]int64,
-	sortedPathIDs []int64,
-) (map[int64]sqlcgen.LayerInodeTreeNode, error) {
+	sortedTargetIDs []int64,
+	incRefs func(ids, deltas []int64) error,
+	lockRow func(id int64) (T, error),
+) (map[int64]T, error) {
 	incIDs, incDeltas := sortedInt64MapEntries(pendingInc)
-	locked := make(map[int64]sqlcgen.LayerInodeTreeNode, len(sortedPathIDs))
+	locked := make(map[int64]T, len(sortedTargetIDs))
 
 	i, j := 0, 0
-	for i < len(incIDs) || j < len(sortedPathIDs) {
+	for i < len(incIDs) || j < len(sortedTargetIDs) {
 		batchStart := i
-		if j < len(sortedPathIDs) {
-			for i < len(incIDs) && incIDs[i] < sortedPathIDs[j] {
+		if j < len(sortedTargetIDs) {
+			for i < len(incIDs) && incIDs[i] < sortedTargetIDs[j] {
 				i++
 			}
 		} else {
 			i = len(incIDs)
 		}
 		if i > batchStart {
-			if err := q.IncInodeTreeNodeRefs(ctx, sqlcgen.IncInodeTreeNodeRefsParams{
-				Ids:    incIDs[batchStart:i],
-				Deltas: incDeltas[batchStart:i],
-			}); err != nil {
+			if err := incRefs(incIDs[batchStart:i], incDeltas[batchStart:i]); err != nil {
 				return nil, err
 			}
 		}
 
-		if j < len(sortedPathIDs) {
-			pid := sortedPathIDs[j]
-			if i < len(incIDs) && incIDs[i] == pid {
-				if err := q.IncInodeTreeNodeRefs(ctx, sqlcgen.IncInodeTreeNodeRefsParams{
-					Ids:    []int64{pid},
-					Deltas: []int64{incDeltas[i]},
-				}); err != nil {
+		if j < len(sortedTargetIDs) {
+			tid := sortedTargetIDs[j]
+			if i < len(incIDs) && incIDs[i] == tid {
+				if err := incRefs([]int64{tid}, []int64{incDeltas[i]}); err != nil {
 					return nil, err
 				}
 				i++
 			}
-			node, err := q.GetInodeTreeNodeForUpdate(ctx, pid)
+			row, err := lockRow(tid)
 			if err != nil {
 				return nil, err
 			}
-			locked[pid] = node
+			locked[tid] = row
 			j++
 		}
 	}
 	return locked, nil
+}
+
+func lockInodeTreeNodesOrdered(
+	ctx context.Context,
+	q *sqlcgen.Queries,
+	pendingInc map[int64]int64,
+	sortedPathIDs []int64,
+) (map[int64]sqlcgen.LayerInodeTreeNode, error) {
+	return lockRowsOrdered(
+		pendingInc,
+		sortedPathIDs,
+		func(ids, deltas []int64) error {
+			return q.IncInodeTreeNodeRefs(ctx, sqlcgen.IncInodeTreeNodeRefsParams{
+				Ids:    ids,
+				Deltas: deltas,
+			})
+		},
+		func(id int64) (sqlcgen.LayerInodeTreeNode, error) {
+			return q.GetInodeTreeNodeForUpdate(ctx, id)
+		},
+	)
 }
 
 func LockInodesOrdered(
@@ -326,48 +341,20 @@ func LockInodesOrdered(
 	if prepared != nil {
 		pendingInodeIncs = prepared.pendingInodeIncs
 	}
-	incIDs, incDeltas := sortedInt64MapEntries(pendingInodeIncs)
-	locked := make(map[int64]sqlcgen.LayerInode, len(sortedTargets))
 
-	i, j := 0, 0
-	for i < len(incIDs) || j < len(sortedTargets) {
-		batchStart := i
-		if j < len(sortedTargets) {
-			for i < len(incIDs) && incIDs[i] < sortedTargets[j] {
-				i++
-			}
-		} else {
-			i = len(incIDs)
-		}
-		if i > batchStart {
-			if err := q.IncInodeRefs(ctx, sqlcgen.IncInodeRefsParams{
-				Ids:    incIDs[batchStart:i],
-				Deltas: incDeltas[batchStart:i],
-			}); err != nil {
-				return nil, err
-			}
-		}
-
-		if j < len(sortedTargets) {
-			tid := sortedTargets[j]
-			if i < len(incIDs) && incIDs[i] == tid {
-				if err := q.IncInodeRefs(ctx, sqlcgen.IncInodeRefsParams{
-					Ids:    []int64{tid},
-					Deltas: []int64{incDeltas[i]},
-				}); err != nil {
-					return nil, err
-				}
-				i++
-			}
-			row, err := q.GetInodeForUpdate(ctx, tid)
-			if err != nil {
-				return nil, err
-			}
-			locked[tid] = row
-			j++
-		}
-	}
-	return locked, nil
+	return lockRowsOrdered(
+		pendingInodeIncs,
+		sortedTargets,
+		func(ids, deltas []int64) error {
+			return q.IncInodeRefs(ctx, sqlcgen.IncInodeRefsParams{
+				Ids:    ids,
+				Deltas: deltas,
+			})
+		},
+		func(id int64) (sqlcgen.LayerInode, error) {
+			return q.GetInodeForUpdate(ctx, id)
+		},
+	)
 }
 
 func CowInodeForMutation(
@@ -501,47 +488,11 @@ func diffInodeTreeNodes(
 	}
 
 	if nodeA.Level > nodeB.Level {
-		shift := uint(nodeA.Level) * 6
-		for slot := 1; slot < InodeTreeFanout; slot++ {
-			if childA := nodeA.Children[slot]; childA > 0 {
-				if err := collectInodeSubtree(ctx, q, childA, prefix|(Ino(slot)<<shift), true, out); err != nil {
-					return err
-				}
-			}
-		}
-		if nodeA.Children[0] == 0 {
-			return collectInodeSubtreeLoaded(ctx, q, nodeB, prefix, false, out)
-		}
-		if nodeA.Children[0] == nodeB.ID {
-			return nil
-		}
-		child0, err := q.GetInodeTreeNode(ctx, nodeA.Children[0])
-		if err != nil {
-			return err
-		}
-		return diffInodeTreeNodes(ctx, q, child0, nodeB, prefix, out)
+		return descendHigherInodeTreeNode(ctx, q, nodeA, nodeB, prefix, true, out)
 	}
 
 	if nodeB.Level > nodeA.Level {
-		shift := uint(nodeB.Level) * 6
-		for slot := 1; slot < InodeTreeFanout; slot++ {
-			if childB := nodeB.Children[slot]; childB > 0 {
-				if err := collectInodeSubtree(ctx, q, childB, prefix|(Ino(slot)<<shift), false, out); err != nil {
-					return err
-				}
-			}
-		}
-		if nodeB.Children[0] == 0 {
-			return collectInodeSubtreeLoaded(ctx, q, nodeA, prefix, true, out)
-		}
-		if nodeB.Children[0] == nodeA.ID {
-			return nil
-		}
-		child0, err := q.GetInodeTreeNode(ctx, nodeB.Children[0])
-		if err != nil {
-			return err
-		}
-		return diffInodeTreeNodes(ctx, q, nodeA, child0, prefix, out)
+		return descendHigherInodeTreeNode(ctx, q, nodeB, nodeA, prefix, false, out)
 	}
 
 	if nodeA.Level == 0 {
@@ -588,6 +539,39 @@ func diffInodeTreeNodes(
 		}
 	}
 	return nil
+}
+
+func descendHigherInodeTreeNode(
+	ctx context.Context,
+	q *sqlcgen.Queries,
+	higher sqlcgen.LayerInodeTreeNode,
+	lower sqlcgen.LayerInodeTreeNode,
+	prefix Ino,
+	higherIsOld bool,
+	out map[Ino]InodeChange,
+) error {
+	shift := uint(higher.Level) * 6
+	for slot := 1; slot < InodeTreeFanout; slot++ {
+		if child := higher.Children[slot]; child > 0 {
+			if err := collectInodeSubtree(ctx, q, child, prefix|(Ino(slot)<<shift), higherIsOld, out); err != nil {
+				return err
+			}
+		}
+	}
+	if higher.Children[0] == 0 {
+		return collectInodeSubtreeLoaded(ctx, q, lower, prefix, !higherIsOld, out)
+	}
+	if higher.Children[0] == lower.ID {
+		return nil
+	}
+	child0, err := q.GetInodeTreeNode(ctx, higher.Children[0])
+	if err != nil {
+		return err
+	}
+	if higherIsOld {
+		return diffInodeTreeNodes(ctx, q, child0, lower, prefix, out)
+	}
+	return diffInodeTreeNodes(ctx, q, lower, child0, prefix, out)
 }
 
 func collectInodeSubtree(

@@ -1,6 +1,7 @@
 package core
 
 import (
+	"cmp"
 	"context"
 	"slices"
 
@@ -9,34 +10,13 @@ import (
 	"github.com/starsrc/bowl/internal/objectstore"
 )
 
-func sortedInt64MapEntries(m map[int64]int64) ([]int64, []int64) {
+func sortedPositiveMapEntries[K cmp.Ordered](m map[K]int64, validKey func(K) bool) ([]K, []int64) {
 	if len(m) == 0 {
 		return nil, nil
 	}
-	ids := make([]int64, 0, len(m))
-	for id, delta := range m {
-		if id > 0 && delta > 0 {
-			ids = append(ids, id)
-		}
-	}
-	if len(ids) == 0 {
-		return nil, nil
-	}
-	slices.Sort(ids)
-	deltas := make([]int64, len(ids))
-	for i, id := range ids {
-		deltas[i] = m[id]
-	}
-	return ids, deltas
-}
-
-func sortedStringMapEntries(m map[string]int64) ([]string, []int64) {
-	if len(m) == 0 {
-		return nil, nil
-	}
-	keys := make([]string, 0, len(m))
+	keys := make([]K, 0, len(m))
 	for k, delta := range m {
-		if k != "" && delta > 0 {
+		if validKey(k) && delta > 0 {
 			keys = append(keys, k)
 		}
 	}
@@ -49,6 +29,14 @@ func sortedStringMapEntries(m map[string]int64) ([]string, []int64) {
 		deltas[i] = m[k]
 	}
 	return keys, deltas
+}
+
+func sortedInt64MapEntries(m map[int64]int64) ([]int64, []int64) {
+	return sortedPositiveMapEntries(m, func(id int64) bool { return id > 0 })
+}
+
+func sortedStringMapEntries(m map[string]int64) ([]string, []int64) {
+	return sortedPositiveMapEntries(m, func(k string) bool { return k != "" })
 }
 
 func ReleaseInodeTreeSubtree(ctx context.Context, q *sqlcgen.Queries, rootID int64, nowNS int64) ([]string, error) {

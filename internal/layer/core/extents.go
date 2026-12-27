@@ -156,43 +156,48 @@ func ApplyWriteExtents(existing []FileExtent, writeOff int64, newExtents []objec
 		cursor += ext.Length
 	}
 
-	before := make([]FileExtent, 0, len(existing)+1)
-	after := make([]FileExtent, 0, len(existing)+1)
-	for _, ext := range existing {
-		extStart := ext.FileOffset
-		extEnd := ext.FileOffset + ext.Length
-		if extEnd <= writeOff {
-			before = append(before, ext)
-			continue
-		}
-		if extStart >= writeEnd {
-			after = append(after, ext)
-			continue
-		}
-		if extStart < writeOff {
-			before = append(before, FileExtent{
-				FileOffset:   extStart,
-				Length:       writeOff - extStart,
-				Key:          ext.Key,
-				ObjectOffset: ext.ObjectOffset,
-			})
-		}
-		if extEnd > writeEnd {
-			shift := writeEnd - extStart
-			after = append(after, FileExtent{
-				FileOffset:   writeEnd,
-				Length:       extEnd - writeEnd,
-				Key:          ext.Key,
-				ObjectOffset: ext.ObjectOffset + shift,
-			})
-		}
-	}
+	before, after := splitExtentsAroundRange(existing, writeOff, writeEnd)
 
 	combined := make([]FileExtent, 0, len(before)+len(inserted)+len(after))
 	combined = append(combined, before...)
 	combined = append(combined, inserted...)
 	combined = append(combined, after...)
 	return mergeAdjacentExtents(combined), writeEnd, nil
+}
+
+func splitExtentsAroundRange(existing []FileExtent, rangeStart, rangeEnd int64) (before, after []FileExtent) {
+	before = make([]FileExtent, 0, len(existing)+1)
+	after = make([]FileExtent, 0, len(existing)+1)
+	for _, ext := range existing {
+		extStart := ext.FileOffset
+		extEnd := ext.FileOffset + ext.Length
+		if extEnd <= rangeStart {
+			before = append(before, ext)
+			continue
+		}
+		if extStart >= rangeEnd {
+			after = append(after, ext)
+			continue
+		}
+		if extStart < rangeStart {
+			before = append(before, FileExtent{
+				FileOffset:   extStart,
+				Length:       rangeStart - extStart,
+				Key:          ext.Key,
+				ObjectOffset: ext.ObjectOffset,
+			})
+		}
+		if extEnd > rangeEnd {
+			shift := rangeEnd - extStart
+			after = append(after, FileExtent{
+				FileOffset:   rangeEnd,
+				Length:       extEnd - rangeEnd,
+				Key:          ext.Key,
+				ObjectOffset: ext.ObjectOffset + shift,
+			})
+		}
+	}
+	return before, after
 }
 
 func ApplyPunchHoleExtents(existing []FileExtent, holeOff, holeLen int64) ([]FileExtent, error) {
@@ -213,37 +218,7 @@ func ApplyPunchHoleExtents(existing []FileExtent, holeOff, holeLen int64) ([]Fil
 	}
 
 	holeEnd := holeOff + holeLen
-	before := make([]FileExtent, 0, len(existing)+1)
-	after := make([]FileExtent, 0, len(existing)+1)
-	for _, ext := range existing {
-		extStart := ext.FileOffset
-		extEnd := ext.FileOffset + ext.Length
-		if extEnd <= holeOff {
-			before = append(before, ext)
-			continue
-		}
-		if extStart >= holeEnd {
-			after = append(after, ext)
-			continue
-		}
-		if extStart < holeOff {
-			before = append(before, FileExtent{
-				FileOffset:   extStart,
-				Length:       holeOff - extStart,
-				Key:          ext.Key,
-				ObjectOffset: ext.ObjectOffset,
-			})
-		}
-		if extEnd > holeEnd {
-			shift := holeEnd - extStart
-			after = append(after, FileExtent{
-				FileOffset:   holeEnd,
-				Length:       extEnd - holeEnd,
-				Key:          ext.Key,
-				ObjectOffset: ext.ObjectOffset + shift,
-			})
-		}
-	}
+	before, after := splitExtentsAroundRange(existing, holeOff, holeEnd)
 
 	combined := make([]FileExtent, 0, len(before)+len(after))
 	combined = append(combined, before...)

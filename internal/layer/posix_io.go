@@ -1,4 +1,4 @@
-package fileio
+package layer
 
 import (
 	"context"
@@ -8,56 +8,47 @@ import (
 	"slices"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/starsrc/bowl/internal/layer/core"
 	"github.com/starsrc/bowl/internal/layer/metadata/sqlcgen"
 	"github.com/starsrc/bowl/internal/objectstore"
 )
 
-type Store struct {
-	base *core.Base
-}
-
-func New(base *core.Base) *Store {
-	return &Store{base: base}
-}
-
-func (s *Store) ReadAt(ctx context.Context, id core.LayerID, ino core.Ino, dst []byte, off int64) (int, error) {
+func (s *Store) ReadAt(ctx context.Context, id LayerID, ino Ino, dst []byte, off int64) (int, error) {
 	if ctx == nil {
-		return 0, core.ErrNilContext
+		return 0, ErrNilContext
 	}
-	if err := core.ValidateLayerID(id); err != nil {
+	if err := ValidateLayerID(id); err != nil {
 		return 0, err
 	}
-	if err := core.ValidateIno(ino); err != nil {
+	if err := validateIno(ino); err != nil {
 		return 0, err
 	}
 	if off < 0 {
-		return 0, fmt.Errorf("%w: negative offset %d", core.ErrOutOfRange, off)
+		return 0, fmt.Errorf("%w: negative offset %d", ErrOutOfRange, off)
 	}
 	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
 
 	var (
-		extents  []core.FileExtent
+		extents  []FileExtent
 		fileSize int64
 	)
-	if err := s.base.WithReadTx(ctx, func(q *sqlcgen.Queries) error {
+	if err := s.withReadTx(ctx, func(q *sqlcgen.Queries) error {
 		layerRow, err := q.GetLayer(ctx, string(id))
 		if err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
-				return core.ErrNotFound
+				return ErrNotFound
 			}
 			return err
 		}
-		inodeRow, err := core.LookupInodeRead(ctx, q, layerRow.InodeTreeRoot, ino)
+		inodeRow, err := lookupInodeRead(ctx, q, layerRow.InodeTreeRoot, ino)
 		if err != nil {
 			return err
 		}
-		if err := core.CheckRegular(core.Kind(inodeRow.Kind)); err != nil {
+		if err := checkRegular(Kind(inodeRow.Kind)); err != nil {
 			return err
 		}
-		extents, err = core.UnmarshalExtents(inodeRow.Extents)
+		extents, err = unmarshalExtents(inodeRow.Extents)
 		if err != nil {
 			return err
 		}
@@ -67,41 +58,41 @@ func (s *Store) ReadAt(ctx context.Context, id core.LayerID, ino core.Ino, dst [
 		return 0, err
 	}
 
-	return core.ReadAtExtents(ctx, s.base.Objects, extents, fileSize, dst, off)
+	return readAtExtents(ctx, s.objects, extents, fileSize, dst, off)
 }
 
-func (s *Store) precheckWritableRegular(ctx context.Context, id core.LayerID, ino core.Ino) error {
-	return s.base.WithReadTx(ctx, func(q *sqlcgen.Queries) error {
+func (s *Store) precheckWritableRegular(ctx context.Context, id LayerID, ino Ino) error {
+	return s.withReadTx(ctx, func(q *sqlcgen.Queries) error {
 		layerRow, err := q.GetLayer(ctx, string(id))
 		if err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
-				return core.ErrNotFound
+				return ErrNotFound
 			}
 			return err
 		}
-		if layerRow.State != string(core.StateWritable) {
-			return core.ErrReadOnly
+		if layerRow.State != string(StateWritable) {
+			return ErrReadOnly
 		}
-		inodeRow, err := core.LookupInodeRead(ctx, q, layerRow.InodeTreeRoot, ino)
+		inodeRow, err := lookupInodeRead(ctx, q, layerRow.InodeTreeRoot, ino)
 		if err != nil {
 			return err
 		}
-		return core.CheckRegular(core.Kind(inodeRow.Kind))
+		return checkRegular(Kind(inodeRow.Kind))
 	})
 }
 
-func (s *Store) WriteFile(ctx context.Context, id core.LayerID, ino core.Ino, r io.Reader) (int64, error) {
+func (s *Store) WriteFile(ctx context.Context, id LayerID, ino Ino, r io.Reader) (int64, error) {
 	if ctx == nil {
-		return 0, core.ErrNilContext
+		return 0, ErrNilContext
 	}
-	if err := core.ValidateLayerID(id); err != nil {
+	if err := ValidateLayerID(id); err != nil {
 		return 0, err
 	}
-	if err := core.ValidateIno(ino); err != nil {
+	if err := validateIno(ino); err != nil {
 		return 0, err
 	}
 	if r == nil {
-		return 0, fmt.Errorf("%w: reader must not be nil", core.ErrInvalidInput)
+		return 0, fmt.Errorf("%w: reader must not be nil", ErrInvalidInput)
 	}
 	if err := ctx.Err(); err != nil {
 		return 0, err
@@ -111,45 +102,45 @@ func (s *Store) WriteFile(ctx context.Context, id core.LayerID, ino core.Ino, r 
 		return 0, err
 	}
 
-	putExtents, err := s.base.Objects.Put(ctx, r)
+	putExtents, err := s.objects.Put(ctx, r)
 	if err != nil {
 		return 0, err
 	}
 
-	newExtents, totalSize, err := core.ApplyWriteExtents(nil, 0, putExtents)
+	newExtents, totalSize, err := applyWriteExtents(nil, 0, putExtents)
 	if err != nil {
-		objectstore.CleanupPutObjects(s.base.Objects, putExtents)
+		objectstore.CleanupPutObjects(s.objects, putExtents)
 		return 0, err
 	}
-	newKeys := core.CollectObjectKeys(newExtents)
-	rawExtents, err := core.MarshalExtents(newExtents)
+	newKeys := collectObjectKeys(newExtents)
+	rawExtents, err := marshalExtents(newExtents)
 	if err != nil {
-		objectstore.CleanupPutObjects(s.base.Objects, putExtents)
+		objectstore.CleanupPutObjects(s.objects, putExtents)
 		return 0, err
 	}
 
-	nowNS := s.base.NowNS()
+	nowNS := s.nowNS()
 	var zeroedKeys []string
-	if err := s.base.WithWriteTx(ctx, func(q *sqlcgen.Queries) error {
-		layerRow, err := core.LoadLayerWritableForUpdate(ctx, q, id)
+	if err := s.withWriteTx(ctx, func(q *sqlcgen.Queries) error {
+		layerRow, err := loadLayerWritableForUpdate(ctx, q, id)
 		if err != nil {
 			return err
 		}
-		readInode, err := core.LookupInodeRead(ctx, q, layerRow.InodeTreeRoot, ino)
+		readInode, err := lookupInodeRead(ctx, q, layerRow.InodeTreeRoot, ino)
 		if err != nil {
 			return err
 		}
-		if err := core.CheckRegular(core.Kind(readInode.Kind)); err != nil {
+		if err := checkRegular(Kind(readInode.Kind)); err != nil {
 			return err
 		}
 
-		prepared, err := core.EnsureInodeTreePaths(ctx, q, &layerRow, []core.Ino{ino})
+		prepared, err := ensureInodeTreePaths(ctx, q, &layerRow, []Ino{ino})
 		if err != nil {
 			return err
 		}
 		targetID := prepared.InodeID(ino)
 
-		lockedInodes, err := core.LockInodesOrdered(ctx, q, prepared, []int64{targetID})
+		lockedInodes, err := lockInodesOrdered(ctx, q, prepared, []int64{targetID})
 		if err != nil {
 			return err
 		}
@@ -192,13 +183,13 @@ func (s *Store) WriteFile(ctx context.Context, id core.LayerID, ino core.Ino, r 
 				return err
 			}
 			if len(deleted) > 0 {
-				return fmt.Errorf("%w: unexpected deletion of shared inode %d during WriteFile", core.ErrIntegrityMismatch, cur.ID)
+				return fmt.Errorf("%w: unexpected deletion of shared inode %d during WriteFile", ErrIntegrityMismatch, cur.ID)
 			}
 			for _, k := range newKeys {
 				objDeltas[k]++
 			}
 		} else {
-			added, removed := core.DiffObjectKeys(cur.ObjectKeys, newKeys)
+			added, removed := diffObjectKeys(cur.ObjectKeys, newKeys)
 			for _, k := range added {
 				objDeltas[k]++
 			}
@@ -210,12 +201,12 @@ func (s *Store) WriteFile(ctx context.Context, id core.LayerID, ino core.Ino, r 
 			cur.CtimeNs = nowNS
 			cur.Extents = rawExtents
 			cur.ObjectKeys = newKeys
-			if err := core.UpdateInodeRow(ctx, q, cur); err != nil {
+			if err := updateInodeRow(ctx, q, cur); err != nil {
 				return err
 			}
 		}
 
-		zeroedKeys, err = core.ApplyObjectRefDeltas(ctx, q, objDeltas, nowNS)
+		zeroedKeys, err = applyObjectRefDeltas(ctx, q, objDeltas, nowNS)
 		if err != nil {
 			return err
 		}
@@ -231,12 +222,12 @@ func (s *Store) WriteFile(ctx context.Context, id core.LayerID, ino core.Ino, r 
 		}
 		return nil
 	}); err != nil {
-		objectstore.CleanupPutObjects(s.base.Objects, putExtents)
+		objectstore.CleanupPutObjects(s.objects, putExtents)
 		return 0, err
 	}
 
 	if len(zeroedKeys) > 0 {
-		core.SweepPendingObjects(ctx, s.base.DB, s.base.Objects, zeroedKeys, false)
+		sweepPendingObjects(ctx, s.db, s.objects, zeroedKeys, false)
 	}
 	return totalSize, nil
 }

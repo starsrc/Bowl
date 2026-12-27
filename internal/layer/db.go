@@ -1,4 +1,4 @@
-package core
+package layer
 
 import (
 	"context"
@@ -10,7 +10,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
-	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/starsrc/bowl/internal/layer/metadata/sqlcgen"
 	"github.com/starsrc/bowl/internal/objectstore"
 )
@@ -22,22 +21,15 @@ type ObjectStore interface {
 	Delete(ctx context.Context, key objectstore.ObjectKey) error
 }
 
-type Base struct {
-	DB      *pgxpool.Pool
-	Objects ObjectStore
-	Queries *sqlcgen.Queries
-	Now     func() time.Time
-}
-
-func (b *Base) NowNS() int64 {
-	if b.Now == nil {
+func (s *Store) nowNS() int64 {
+	if s.now == nil {
 		return time.Now().UTC().UnixNano()
 	}
-	return b.Now().UTC().UnixNano()
+	return s.now().UTC().UnixNano()
 }
 
-func (b *Base) WithReadTx(ctx context.Context, fn func(q *sqlcgen.Queries) error) error {
-	tx, err := b.DB.BeginTx(ctx, pgx.TxOptions{
+func (s *Store) withReadTx(ctx context.Context, fn func(q *sqlcgen.Queries) error) error {
+	tx, err := s.db.BeginTx(ctx, pgx.TxOptions{
 		IsoLevel:   pgx.RepeatableRead,
 		AccessMode: pgx.ReadOnly,
 	})
@@ -50,8 +42,8 @@ func (b *Base) WithReadTx(ctx context.Context, fn func(q *sqlcgen.Queries) error
 	return fn(sqlcgen.New(tx))
 }
 
-func (b *Base) WithWriteTx(ctx context.Context, fn func(q *sqlcgen.Queries) error) error {
-	tx, err := b.DB.Begin(ctx)
+func (s *Store) withWriteTx(ctx context.Context, fn func(q *sqlcgen.Queries) error) error {
+	tx, err := s.db.Begin(ctx)
 	if err != nil {
 		return err
 	}
@@ -64,14 +56,14 @@ func (b *Base) WithWriteTx(ctx context.Context, fn func(q *sqlcgen.Queries) erro
 	return tx.Commit(ctx)
 }
 
-func TimeOrNow(t *time.Time, nowNS int64) int64 {
+func timeOrNow(t *time.Time, nowNS int64) int64 {
 	if t != nil {
 		return t.UTC().UnixNano()
 	}
 	return nowNS
 }
 
-func LayerToMeta(row sqlcgen.LayerLayer) LayerMeta {
+func layerToMeta(row sqlcgen.LayerLayer) LayerMeta {
 	meta := LayerMeta{
 		ID:    LayerID(row.ID),
 		State: LayerState(row.State),
@@ -83,7 +75,7 @@ func LayerToMeta(row sqlcgen.LayerLayer) LayerMeta {
 	return meta
 }
 
-func InodeToAttr(row sqlcgen.LayerInode) Attr {
+func inodeToAttr(row sqlcgen.LayerInode) Attr {
 	return Attr{
 		Ino:   Ino(row.Ino),
 		Kind:  Kind(row.Kind),
@@ -99,7 +91,7 @@ func InodeToAttr(row sqlcgen.LayerInode) Attr {
 	}
 }
 
-func MarshalExtents(extents []FileExtent) ([]byte, error) {
+func marshalExtents(extents []FileExtent) ([]byte, error) {
 	if len(extents) == 0 {
 		return []byte("[]"), nil
 	}
@@ -110,7 +102,7 @@ func MarshalExtents(extents []FileExtent) ([]byte, error) {
 	return raw, nil
 }
 
-func UnmarshalExtents(raw []byte) ([]FileExtent, error) {
+func unmarshalExtents(raw []byte) ([]FileExtent, error) {
 	if len(raw) == 0 {
 		return []FileExtent{}, nil
 	}
@@ -124,7 +116,7 @@ func UnmarshalExtents(raw []byte) ([]FileExtent, error) {
 	return extents, nil
 }
 
-func UnmarshalXattrs(raw []byte) (map[string]string, error) {
+func unmarshalXattrs(raw []byte) (map[string]string, error) {
 	if len(raw) == 0 {
 		return map[string]string{}, nil
 	}
@@ -138,7 +130,7 @@ func UnmarshalXattrs(raw []byte) (map[string]string, error) {
 	return m, nil
 }
 
-func MarshalXattrs(m map[string]string) ([]byte, error) {
+func marshalXattrs(m map[string]string) ([]byte, error) {
 	if len(m) == 0 {
 		return []byte("{}"), nil
 	}
@@ -149,7 +141,7 @@ func MarshalXattrs(m map[string]string) ([]byte, error) {
 	return raw, nil
 }
 
-func LoadLayerWritableForUpdate(ctx context.Context, q *sqlcgen.Queries, id LayerID) (sqlcgen.LayerLayer, error) {
+func loadLayerWritableForUpdate(ctx context.Context, q *sqlcgen.Queries, id LayerID) (sqlcgen.LayerLayer, error) {
 	row, err := q.GetLayerForUpdate(ctx, string(id))
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -163,7 +155,7 @@ func LoadLayerWritableForUpdate(ctx context.Context, q *sqlcgen.Queries, id Laye
 	return row, nil
 }
 
-func LookupInodeRead(ctx context.Context, q *sqlcgen.Queries, rootID int64, ino Ino) (sqlcgen.LayerInode, error) {
+func lookupInodeRead(ctx context.Context, q *sqlcgen.Queries, rootID int64, ino Ino) (sqlcgen.LayerInode, error) {
 	inodeID, err := q.LookupInodeID(ctx, sqlcgen.LookupInodeIDParams{
 		Ino:    int64(ino),
 		RootID: rootID,
@@ -184,7 +176,7 @@ func LookupInodeRead(ctx context.Context, q *sqlcgen.Queries, rootID int64, ino 
 	return row, nil
 }
 
-func LookupInodeIDRead(ctx context.Context, q *sqlcgen.Queries, rootID int64, ino Ino) (int64, error) {
+func lookupInodeIDRead(ctx context.Context, q *sqlcgen.Queries, rootID int64, ino Ino) (int64, error) {
 	inodeID, err := q.LookupInodeID(ctx, sqlcgen.LookupInodeIDParams{
 		Ino:    int64(ino),
 		RootID: rootID,
@@ -198,14 +190,14 @@ func LookupInodeIDRead(ctx context.Context, q *sqlcgen.Queries, rootID int64, in
 	return inodeID, nil
 }
 
-func NullableInt64(v pgtype.Int8) int64 {
+func nullableInt64(v pgtype.Int8) int64 {
 	if !v.Valid {
 		return 0
 	}
 	return v.Int64
 }
 
-func ToNullableInt64(v int64) pgtype.Int8 {
+func toNullableInt64(v int64) pgtype.Int8 {
 	if v <= 0 {
 		return pgtype.Int8{Valid: false}
 	}

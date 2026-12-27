@@ -73,7 +73,7 @@ func TestImageCacheSingleflightAndLRU(t *testing.T) {
 
 	var loadCalls atomic.Int32
 	gate := make(chan struct{})
-	id1, _ := layer.GenerateLayerID()
+	id1 := layer.LayerID("ext4blk-test-layer-1")
 	loader := func(ctx context.Context) (*ext4meta.Bundle, error) {
 		loadCalls.Add(1)
 		<-gate
@@ -121,8 +121,8 @@ func TestImageCacheSingleflightAndLRU(t *testing.T) {
 		}
 	}
 
-	id2, _ := layer.GenerateLayerID()
-	id3, _ := layer.GenerateLayerID()
+	id2 := layer.LayerID("ext4blk-test-layer-2")
+	id3 := layer.LayerID("ext4blk-test-layer-3")
 	img2, err := ic.Acquire(ctx, id2, func(context.Context) (*ext4meta.Bundle, error) { return makeBundle(2), nil }, nil)
 	if err != nil {
 		t.Fatalf("Acquire id2: %v", err)
@@ -179,7 +179,7 @@ func makeEmptyBaseImage(t *testing.T, ic *ext4blk.ImageCache) *ext4blk.SharedIma
 	if err != nil {
 		t.Fatalf("SynthesizeBundle: %v", err)
 	}
-	id, _ := layer.GenerateLayerID()
+	id := layer.LayerID("ext4blk-test-layer-4")
 	img, err := ic.Acquire(context.Background(), id, func(context.Context) (*ext4meta.Bundle, error) {
 		return baseBundle, nil
 	}, nil)
@@ -534,7 +534,7 @@ func TestReplayDiffToUpperQuotaPreCheck(t *testing.T) {
 	}
 	defer ic.Close()
 
-	id, _ := layer.GenerateLayerID()
+	id := layer.LayerID("ext4blk-test-layer-5")
 	img, err := ic.Acquire(ctx, id, func(context.Context) (*ext4meta.Bundle, error) { return bundle, nil }, nil)
 	if err != nil {
 		t.Fatalf("Acquire: %v", err)
@@ -905,7 +905,7 @@ func TestSharedImageOnDemandHoleZeroing(t *testing.T) {
 	}
 	defer ic.Close()
 
-	id, _ := layer.GenerateLayerID()
+	id := layer.LayerID("ext4blk-test-layer-6")
 	img, err := ic.Acquire(context.Background(), id, func(context.Context) (*ext4meta.Bundle, error) {
 		return bundle, nil
 	}, mapExtentReader{objs: objs})
@@ -1012,7 +1012,7 @@ func TestDirIndexHTreeReadFSAndReplayDiffToUpper(t *testing.T) {
 	}
 	defer ic.Close()
 
-	id, _ := layer.GenerateLayerID()
+	id := layer.LayerID("ext4blk-test-layer-7")
 	img, err := ic.Acquire(ctx, id, func(context.Context) (*ext4meta.Bundle, error) { return bundle, nil }, nil)
 	if err != nil {
 		t.Fatalf("Acquire: %v", err)
@@ -1223,7 +1223,7 @@ func TestSharedImageLoadBaseManifest(t *testing.T) {
 	}
 	defer ic.Close()
 
-	id, _ := layer.GenerateLayerID()
+	id := layer.LayerID("ext4blk-test-layer-8")
 	img, err := ic.Acquire(ctx, id, func(context.Context) (*ext4meta.Bundle, error) {
 		return bundle, nil
 	}, mapExtentReader{objs: map[objectstore.ObjectKey][]byte{key1: payload}})

@@ -855,7 +855,7 @@ func setAttrFromAttr(a layer.Attr) layer.SetAttrInput {
 
 type layerFileReader struct {
 	ctx     context.Context
-	layers  layer.Store
+	layers  layerStore
 	layerID layer.LayerID
 	ino     layer.Ino
 	size    int64

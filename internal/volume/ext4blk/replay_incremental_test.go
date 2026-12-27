@@ -321,7 +321,7 @@ func newExt4TestDisk(t *testing.T, files map[string][]byte) *ext4TestDisk {
 	}
 	t.Cleanup(func() { _ = ic.Close() })
 
-	id, _ := layer.GenerateLayerID()
+	id := layer.LayerID("replay-incremental-test-layer")
 	img, err := ic.Acquire(ctx, id, func(context.Context) (*ext4meta.Bundle, error) {
 		return bundle, nil
 	}, mapExtentReader{objs: objs})

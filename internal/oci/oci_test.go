@@ -268,7 +268,7 @@ func buildImage(t *testing.T, platform Platform, cfg v1.Config, created time.Tim
 
 type testOCIEnv struct {
 	pool   *pgxpool.Pool
-	layers layer.Store
+	layers *layer.Store
 	store  *Store
 	reg    *testRegistry
 }
@@ -382,15 +382,11 @@ func TestConstructorAndValidationErrors(t *testing.T) {
 	}
 	if _, err := New(context.Background(), Options{
 		DB:              &pgxpool.Pool{},
-		Layers:          dummyLayerStore{},
+		Layers:          &layer.Store{},
 		DefaultPlatform: Platform{OS: "bad/os", Architecture: "amd64"},
 	}); !errors.Is(err, ErrInvalidInput) {
 		t.Fatalf("New(bad DefaultPlatform) = %v, want ErrInvalidInput", err)
 	}
-}
-
-type dummyLayerStore struct {
-	layer.Store
 }
 
 func TestPullSingleAndMultiLayerWithChainIDSharing(t *testing.T) {

@@ -427,7 +427,7 @@ func TestBlockMountEphemeralCloseROCommitAndQuota(t *testing.T) {
 }
 
 type midReplayFailLayerStore struct {
-	layer.Store
+	*layer.Store
 	failAfter atomic.Int32
 	creates   atomic.Int32
 	err       error
@@ -486,7 +486,7 @@ func TestBlockMountCommitReplayFailureLeavesBranchCleanAndRetryable(t *testing.T
 	})
 
 	injectedErr := errors.New("injected mid-replay failure")
-	wrapped := &midReplayFailLayerStore{Store: env.store.layers, err: injectedErr}
+	wrapped := &midReplayFailLayerStore{Store: env.layers, err: injectedErr}
 	wrapped.failAfter.Store(1)
 	origLayers := env.store.layers
 	env.store.layers = wrapped
@@ -1715,7 +1715,7 @@ func TestBlockMountLoadLastManifestUnit(t *testing.T) {
 	}
 	defer ic.Close()
 
-	id, _ := layer.GenerateLayerID()
+	id := layer.LayerID("block-mount-manifest-test")
 	img, err := ic.Acquire(ctx, id, func(context.Context) (*ext4meta.Bundle, error) {
 		return bundle, nil
 	}, nil)

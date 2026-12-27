@@ -89,7 +89,7 @@ func buildRawHeaderTar(t *testing.T, name string, typeflag byte, linkname string
 	return out.Bytes()
 }
 
-func newTestLayerStore(t *testing.T) layer.Store {
+func newTestLayerStore(t *testing.T) *layer.Store {
 	t.Helper()
 	pool := pgtest.OpenPool(t)
 	ctx := context.Background()
@@ -110,7 +110,7 @@ func newTestLayerStore(t *testing.T) layer.Store {
 	return layers
 }
 
-func readLayerFile(t *testing.T, layers layer.Store, layerID layer.LayerID, path string) ([]byte, layer.Attr) {
+func readLayerFile(t *testing.T, layers *layer.Store, layerID layer.LayerID, path string) ([]byte, layer.Attr) {
 	t.Helper()
 	ctx := context.Background()
 	attr, err := layers.ResolvePath(ctx, layerID, path, true)

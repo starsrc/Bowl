@@ -146,6 +146,51 @@ func TestBaseManifestCodec(t *testing.T) {
 	if !reflect.DeepEqual(decodedRich, &bundle.BaseManifest) {
 		t.Errorf("DecodeBaseManifest(rich) entries = %d, want %d identical entries", len(decodedRich.Entries), len(bundle.BaseManifest.Entries))
 	}
+	if decodedRich.FormatVersion != ext4meta.ManifestFormatV2 {
+		t.Errorf("decodedRich.FormatVersion = %d, want %d", decodedRich.FormatVersion, ext4meta.ManifestFormatV2)
+	}
+
+	t.Run("v1_compat", func(t *testing.T) {
+		v1Manifest := ext4meta.BaseManifest{
+			FormatVersion: ext4meta.ManifestFormatV1,
+			Entries:       make([]ext4meta.ManifestEntry, len(bundle.BaseManifest.Entries)),
+		}
+		for i, e := range bundle.BaseManifest.Entries {
+			e.MetaLBAs = nil
+			v1Manifest.Entries[i] = e
+		}
+		v1Bytes, _, err := ext4meta.EncodeBaseManifest(&v1Manifest)
+		if err != nil {
+			t.Fatalf("EncodeBaseManifest(v1): %v", err)
+		}
+		gotV1, err := ext4meta.DecodeBaseManifest(bytes.NewReader(v1Bytes))
+		if err != nil {
+			t.Fatalf("DecodeBaseManifest(v1): %v", err)
+		}
+		if gotV1.FormatVersion != ext4meta.ManifestFormatV1 {
+			t.Errorf("gotV1.FormatVersion = %d, want %d", gotV1.FormatVersion, ext4meta.ManifestFormatV1)
+		}
+		if !reflect.DeepEqual(gotV1, &v1Manifest) {
+			t.Errorf("v1 manifest round-trip diverged")
+		}
+
+		v1Bundle := *bundle
+		v1Bundle.BaseManifest = v1Manifest
+		v1BundleBytes, _, err := ext4meta.EncodeBundle(&v1Bundle)
+		if err != nil {
+			t.Fatalf("EncodeBundle(v1): %v", err)
+		}
+		gotV1Bundle, err := ext4meta.DecodeBundle(bytes.NewReader(v1BundleBytes))
+		if err != nil {
+			t.Fatalf("DecodeBundle(v1): %v", err)
+		}
+		if gotV1Bundle.BaseManifest.FormatVersion != ext4meta.ManifestFormatV1 {
+			t.Errorf("gotV1Bundle.BaseManifest.FormatVersion = %d, want %d", gotV1Bundle.BaseManifest.FormatVersion, ext4meta.ManifestFormatV1)
+		}
+		if !reflect.DeepEqual(gotV1Bundle, &v1Bundle) {
+			t.Errorf("v1 bundle round-trip diverged")
+		}
+	})
 
 	ext4Compressed, _, err := ext4meta.EncodeBundle(bundle)
 	if err != nil {

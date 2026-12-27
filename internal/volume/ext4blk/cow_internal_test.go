@@ -268,8 +268,8 @@ func TestCommitSnapshotAdoptAndBatchMerge(t *testing.T) {
 	if err := dev.CommitSnapshot(snap1); err != nil {
 		t.Fatalf("CommitSnapshot 1: %v", err)
 	}
-	if dev.committed != origTarget {
-		t.Errorf("dev.committed = %p, want adopted %p", dev.committed, origTarget)
+	if len(dev.committed) != 1 || dev.committed[0] != origTarget {
+		t.Errorf("dev.committed = %v, want single adopted %p", dev.committed, origTarget)
 	}
 
 	for i := uint64(50); i < 120; i++ {
@@ -320,6 +320,23 @@ func TestCommitSnapshotAdoptAndBatchMerge(t *testing.T) {
 			assertBlock(baseLBA+i, makeBlock(0x11, i))
 		default:
 			assertBlock(baseLBA+i, makeBlock(0x23, i))
+		}
+	}
+
+	for round := range maxCommittedSegments + 4 {
+		lba := baseLBA + uint64(round%20)
+		if _, err := dev.WriteAt(makeBlock(byte(0x40+round), uint64(round)), int64(lba*bs)); err != nil {
+			t.Fatalf("WriteAt compact round %d: %v", round, err)
+		}
+		snap, err := dev.Snapshot()
+		if err != nil {
+			t.Fatalf("Snapshot compact round %d: %v", round, err)
+		}
+		if err := dev.CommitSnapshot(snap); err != nil {
+			t.Fatalf("CommitSnapshot compact round %d: %v", round, err)
+		}
+		if len(dev.committed) > maxCommittedSegments {
+			t.Errorf("round %d: len(dev.committed) = %d, exceeds cap %d", round, len(dev.committed), maxCommittedSegments)
 		}
 	}
 }

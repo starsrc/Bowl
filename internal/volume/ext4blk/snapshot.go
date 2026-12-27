@@ -38,6 +38,7 @@ func (d *CoWDevice) Snapshot() (*FrozenSnapshot, error) {
 	snapTarget := d.ensureActiveLocked()
 	d.frozen = append(d.frozen, snapTarget)
 	d.active = d.newTempDelta("active")
+	d.activeDirtyBytes.Store(0)
 	return &FrozenSnapshot{
 		dev:    d,
 		target: snapTarget,
@@ -57,55 +58,126 @@ func (d *CoWDevice) CommitSnapshot(snap *FrozenSnapshot) error {
 	if snap == nil || snap.dev != d || snap.target == nil {
 		return fmt.Errorf("%w: invalid snapshot", ErrInvalidInput)
 	}
-	d.lifecycleMu.Lock()
-	defer d.lifecycleMu.Unlock()
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if d.closed {
-		return ErrClosed
-	}
-	idx := d.findFrozenIdxLocked(snap.target)
-	if idx < 0 {
-		return fmt.Errorf("%w: snapshot not active", ErrInvalidInput)
-	}
 
-	target := d.committed
-	adoptedIdx := -1
-	var oldEmptyCommitted *deltaStore
-	for i := 0; i <= idx; i++ {
-		layerDelta := d.frozen[i]
-		if len(layerDelta.slots) == 0 {
-			continue
-		}
-		if target == nil || len(target.slots) == 0 {
-			if target != nil {
-				oldEmptyCommitted = target
-			}
-			target = layerDelta
-			adoptedIdx = i
-			continue
-		}
-		if err := mergeDeltaStore(target, layerDelta, mergeOverwrite); err != nil {
+	needCompact, emptyWithFile, err := d.commitSnapshotMove(snap)
+	if err != nil {
+		return err
+	}
+	if len(emptyWithFile) > 0 {
+		d.closeDetachedWithBarrier(emptyWithFile)
+	}
+	if needCompact {
+		if err := d.compactCommitted(); err != nil {
 			return err
 		}
 	}
+	return nil
+}
 
-	d.committed = target
-	if oldEmptyCommitted != nil {
-		if err := oldEmptyCommitted.closeAndDelete(); err != nil {
-			d.logger.Warn("ext4blk.cleanup_delta", "device_id", d.id, "error", err)
-		}
+func (d *CoWDevice) commitSnapshotMove(snap *FrozenSnapshot) (bool, []*deltaStore, error) {
+	d.lifecycleMu.RLock()
+	defer d.lifecycleMu.RUnlock()
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	if d.closed {
+		return false, nil, ErrClosed
 	}
+	idx := d.findFrozenIdxLocked(snap.target)
+	if idx < 0 {
+		return false, nil, fmt.Errorf("%w: snapshot not active", ErrInvalidInput)
+	}
+
+	var emptyWithFile []*deltaStore
 	for i := 0; i <= idx; i++ {
-		if i == adoptedIdx {
+		ds := d.frozen[i]
+		if len(ds.slots) > 0 {
+			d.committed = append(d.committed, ds)
 			continue
 		}
-		if err := d.frozen[i].closeAndDelete(); err != nil {
-			d.logger.Warn("ext4blk.cleanup_delta", "device_id", d.id, "error", err)
+		if ds.file != nil {
+			emptyWithFile = append(emptyWithFile, ds)
+		} else {
+			ds.slots = nil
 		}
 	}
 	d.frozen = slices.Delete(d.frozen, 0, idx+1)
+	return len(d.committed) > maxCommittedSegments, emptyWithFile, nil
+}
+
+func (d *CoWDevice) closeDetachedWithBarrier(stores []*deltaStore) {
+	d.lifecycleMu.Lock()
+	d.lifecycleMu.Unlock()
+	for _, ds := range stores {
+		if err := ds.closeAndDelete(); err != nil {
+			d.logger.Warn("ext4blk.cleanup_delta", "device_id", d.id, "error", err)
+		}
+	}
+}
+
+func (d *CoWDevice) compactCommitted() error {
+	d.compactMu.Lock()
+	defer d.compactMu.Unlock()
+
+	oldSegs, merged, err := d.buildCompactedCommitted()
+	if err != nil || len(oldSegs) == 0 {
+		return err
+	}
+
+	d.lifecycleMu.Lock()
+	d.mu.Lock()
+	if d.closed {
+		d.mu.Unlock()
+		d.lifecycleMu.Unlock()
+		_ = merged.closeAndDelete()
+		return nil
+	}
+	next := make([]*deltaStore, 0, len(d.committed)-len(oldSegs)+1)
+	var discardMerged *deltaStore
+	if len(merged.slots) > 0 {
+		next = append(next, merged)
+	} else {
+		discardMerged = merged
+	}
+	next = append(next, d.committed[len(oldSegs):]...)
+	d.committed = next
+	d.mu.Unlock()
+	d.lifecycleMu.Unlock()
+
+	if discardMerged != nil {
+		if err := discardMerged.closeAndDelete(); err != nil {
+			d.logger.Warn("ext4blk.cleanup_delta", "device_id", d.id, "error", err)
+		}
+	}
+	for _, seg := range oldSegs {
+		if err := seg.closeAndDelete(); err != nil {
+			d.logger.Warn("ext4blk.cleanup_delta", "device_id", d.id, "error", err)
+		}
+	}
 	return nil
+}
+
+func (d *CoWDevice) buildCompactedCommitted() ([]*deltaStore, *deltaStore, error) {
+	d.lifecycleMu.RLock()
+	defer d.lifecycleMu.RUnlock()
+
+	d.mu.RLock()
+	if d.closed || len(d.committed) <= maxCommittedSegments {
+		d.mu.RUnlock()
+		return nil, nil, nil
+	}
+	compactCount := len(d.committed) - maxCommittedSegments/2
+	oldSegs := slices.Clone(d.committed[:compactCount])
+	d.mu.RUnlock()
+
+	merged := d.newTempDelta("committed")
+	for _, seg := range slices.Backward(oldSegs) {
+		if err := mergeDeltaStore(merged, seg, mergeKeepExisting); err != nil {
+			_ = merged.closeAndDelete()
+			return nil, nil, err
+		}
+	}
+	return oldSegs, merged, nil
 }
 
 func (d *CoWDevice) AbortSnapshot(snap *FrozenSnapshot) error {
@@ -133,6 +205,9 @@ func (d *CoWDevice) AbortSnapshot(snap *FrozenSnapshot) error {
 
 	if err := mergeDeltaStore(receiver, snap.target, mergeKeepExisting); err != nil {
 		return err
+	}
+	if receiver == d.active {
+		d.activeDirtyBytes.Store(d.active.nextSlot * d.blockSize)
 	}
 
 	if err := snap.target.closeAndDelete(); err != nil {
@@ -164,6 +239,60 @@ func (s *FrozenSnapshot) dirtyLayerRangeLocked() (idx int, totalSlots uint64, ok
 		return idx, 0, false
 	}
 	return idx, totalSlots, true
+}
+
+func (s *FrozenSnapshot) DirtyLBACount() int {
+	if s == nil || s.dev == nil || s.target == nil {
+		return 0
+	}
+	s.dev.lifecycleMu.RLock()
+	defer s.dev.lifecycleMu.RUnlock()
+	s.dev.mu.RLock()
+	defer s.dev.mu.RUnlock()
+
+	idx, totalSlots, ok := s.dirtyLayerRangeLocked()
+	if !ok {
+		return 0
+	}
+	if idx == 0 {
+		return len(s.dev.frozen[0].slots)
+	}
+	seen := make(map[uint64]struct{}, totalSlots)
+	for i := 0; i <= idx; i++ {
+		for lba := range s.dev.frozen[i].slots {
+			seen[lba] = struct{}{}
+		}
+	}
+	return len(seen)
+}
+
+func (s *FrozenSnapshot) AppendDirtyLBAs(dst []uint64) []uint64 {
+	if s == nil || s.dev == nil || s.target == nil {
+		return dst
+	}
+	s.dev.lifecycleMu.RLock()
+	defer s.dev.lifecycleMu.RUnlock()
+	s.dev.mu.RLock()
+	defer s.dev.mu.RUnlock()
+
+	idx, totalSlots, ok := s.dirtyLayerRangeLocked()
+	if !ok {
+		return dst
+	}
+	base := len(dst)
+	dst = slices.Grow(dst, int(totalSlots))
+	for i := 0; i <= idx; i++ {
+		for lba := range s.dev.frozen[i].slots {
+			dst = append(dst, lba)
+		}
+	}
+	added := dst[base:]
+	slices.Sort(added)
+	if idx > 0 {
+		added = slices.Compact(added)
+		dst = dst[:base+len(added)]
+	}
+	return dst
 }
 
 func (s *FrozenSnapshot) IsRangeDirty(startLBA, count uint64) bool {

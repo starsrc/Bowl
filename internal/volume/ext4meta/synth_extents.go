@@ -19,40 +19,40 @@ type blockMapping struct {
 	count         uint32
 }
 
-func (s *synthesizer) buildExtentTree(leaves []ExtentLeaf) ([inodeBlockBytes]byte, uint64, error) {
+func (s *synthesizer) buildExtentTree(leaves []ExtentLeaf) ([inodeBlockBytes]byte, []uint64, error) {
 	var root [inodeBlockBytes]byte
 	split := splitExtentLeaves(leaves)
 
 	if len(split) <= int(ExtentMaxEntriesInode) {
 		if err := encodeExtentLeafBlock(root[:], split, ExtentMaxEntriesInode); err != nil {
-			return root, 0, err
+			return root, nil, err
 		}
-		return root, 0, nil
+		return root, nil, nil
 	}
 
-	indices, extraBlocks, err := s.writeExtentLeafBlocks(split)
+	indices, treeLBAs, err := s.writeExtentLeafBlocks(split)
 	if err != nil {
-		return root, 0, err
+		return root, nil, err
 	}
 
 	depth := uint16(1)
 	for len(indices) > int(ExtentMaxEntriesInode) {
 		if depth >= ExtentMaxDepth {
-			return root, 0, fmt.Errorf("%w: extent tree exceeds max depth %d", ErrInvalidFormat, ExtentMaxDepth)
+			return root, nil, fmt.Errorf("%w: extent tree exceeds max depth %d", ErrInvalidFormat, ExtentMaxDepth)
 		}
-		next, levelBlocks, err := s.packExtentIndexLevel(indices, depth)
+		next, levelLBAs, err := s.packExtentIndexLevel(indices, depth)
 		if err != nil {
-			return root, 0, err
+			return root, nil, err
 		}
 		indices = next
-		extraBlocks += levelBlocks
+		treeLBAs = append(treeLBAs, levelLBAs...)
 		depth++
 	}
 
 	if err := encodeExtentIndexBlock(root[:], indices, ExtentMaxEntriesInode, depth); err != nil {
-		return root, 0, err
+		return root, nil, err
 	}
-	return root, extraBlocks, nil
+	return root, treeLBAs, nil
 }
 
 func splitExtentLeaves(leaves []ExtentLeaf) []ExtentLeaf {
@@ -77,48 +77,48 @@ func splitExtentLeaves(leaves []ExtentLeaf) []ExtentLeaf {
 	return split
 }
 
-func (s *synthesizer) writeExtentLeafBlocks(leaves []ExtentLeaf) ([]ExtentIndex, uint64, error) {
+func (s *synthesizer) writeExtentLeafBlocks(leaves []ExtentLeaf) ([]ExtentIndex, []uint64, error) {
 	var indices []ExtentIndex
-	var blocks uint64
+	var lbas []uint64
 	for start := 0; start < len(leaves); start += int(extentMaxEntriesBlock) {
 		end := min(start+int(extentMaxEntriesBlock), len(leaves))
 		chunk := leaves[start:end]
 		lba, blk, err := s.allocSingleMetaBlock()
 		if err != nil {
-			return nil, 0, err
+			return nil, nil, err
 		}
 		if err := encodeExtentLeafBlock(blk, chunk, extentMaxEntriesBlock); err != nil {
-			return nil, 0, err
+			return nil, nil, err
 		}
-		blocks++
+		lbas = append(lbas, lba)
 		indices = append(indices, ExtentIndex{
 			LogicalBlock: chunk[0].LogicalBlock,
 			LeafBlock:    lba,
 		})
 	}
-	return indices, blocks, nil
+	return indices, lbas, nil
 }
 
-func (s *synthesizer) packExtentIndexLevel(indices []ExtentIndex, depth uint16) ([]ExtentIndex, uint64, error) {
+func (s *synthesizer) packExtentIndexLevel(indices []ExtentIndex, depth uint16) ([]ExtentIndex, []uint64, error) {
 	var next []ExtentIndex
-	var blocks uint64
+	var lbas []uint64
 	for start := 0; start < len(indices); start += int(extentMaxEntriesBlock) {
 		end := min(start+int(extentMaxEntriesBlock), len(indices))
 		chunk := indices[start:end]
 		lba, blk, err := s.allocSingleMetaBlock()
 		if err != nil {
-			return nil, 0, err
+			return nil, nil, err
 		}
 		if err := encodeExtentIndexBlock(blk, chunk, extentMaxEntriesBlock, depth); err != nil {
-			return nil, 0, err
+			return nil, nil, err
 		}
-		blocks++
+		lbas = append(lbas, lba)
 		next = append(next, ExtentIndex{
 			LogicalBlock: chunk[0].LogicalBlock,
 			LeafBlock:    lba,
 		})
 	}
-	return next, blocks, nil
+	return next, lbas, nil
 }
 
 func encodeExtentLeafBlock(dst []byte, leaves []ExtentLeaf, maxEntries uint16) error {

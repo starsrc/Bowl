@@ -232,6 +232,10 @@ func TestSynthesizeManifestExt4Leaves(t *testing.T) {
 		}
 	}
 
+	if bundle.BaseManifest.FormatVersion != ext4meta.ManifestFormatV2 {
+		t.Errorf("BaseManifest.FormatVersion = %d, want %d", bundle.BaseManifest.FormatVersion, ext4meta.ManifestFormatV2)
+	}
+
 	if sparse := byPath["/sparse_multi.bin"]; sparse == nil || len(sparse.Ext4Leaves) != 10 {
 		t.Errorf("/sparse_multi.bin entry = %+v, want 10 Ext4Leaves", sparse)
 	} else {
@@ -239,6 +243,9 @@ func TestSynthesizeManifestExt4Leaves(t *testing.T) {
 			if lf.LogicalBlock != uint32(i*2) || lf.Length != 1 || lf.PhysicalBlock == 0 || lf.Unwritten {
 				t.Errorf("/sparse_multi.bin leaf[%d] = %+v, want logical=%d len=1 phys>0 unwritten=false", i, lf, i*2)
 			}
+		}
+		if len(sparse.MetaLBAs) != 2 {
+			t.Errorf("/sparse_multi.bin MetaLBAs = %+v, want 2 (external xattr + depth=1 extent leaf block)", sparse.MetaLBAs)
 		}
 	}
 
@@ -248,7 +255,23 @@ func TestSynthesizeManifestExt4Leaves(t *testing.T) {
 		t.Errorf("/subblock.bin leaf[0] = %+v, want logical=0 len=1 phys>0", lf)
 	}
 
-	for _, p := range []string{"/", "/bigdir", "/empty.txt", "/fast.lnk", "/slow.lnk", "/null.chr", "/disk.blk", "/pipe.fifo", "/ipc.sock"} {
+	for _, p := range []string{"/", "/bigdir", "/slow.lnk"} {
+		e := byPath[p]
+		if e == nil {
+			t.Errorf("missing manifest entry for %s", p)
+			continue
+		}
+		if len(e.Ext4Leaves) == 0 {
+			t.Errorf("%s Ext4Leaves = empty, want non-empty", p)
+		}
+		for _, lf := range e.Ext4Leaves {
+			if lf.PhysicalBlock == 0 || lf.Length == 0 || lf.Unwritten {
+				t.Errorf("%s leaf = %+v, want initialized non-empty leaf with phys>0", p, lf)
+			}
+		}
+	}
+
+	for _, p := range []string{"/empty.txt", "/fast.lnk", "/null.chr", "/disk.blk", "/pipe.fifo", "/ipc.sock"} {
 		e := byPath[p]
 		if e == nil {
 			t.Errorf("missing manifest entry for %s", p)
@@ -256,6 +279,9 @@ func TestSynthesizeManifestExt4Leaves(t *testing.T) {
 		}
 		if len(e.Ext4Leaves) != 0 {
 			t.Errorf("%s Ext4Leaves = %+v, want empty", p, e.Ext4Leaves)
+		}
+		if len(e.MetaLBAs) != 0 {
+			t.Errorf("%s MetaLBAs = %+v, want empty", p, e.MetaLBAs)
 		}
 	}
 }

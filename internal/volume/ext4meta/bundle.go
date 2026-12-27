@@ -15,6 +15,11 @@ type DataRun struct {
 	BlockOffset uint32
 }
 
+const (
+	ManifestFormatV1 uint8 = 1
+	ManifestFormatV2 uint8 = 2
+)
+
 type ManifestEntry struct {
 	Ext4Ino       uint32
 	LayerIno      layer.Ino
@@ -22,11 +27,13 @@ type ManifestEntry struct {
 	SymlinkTarget string
 	Xattrs        map[string][]byte
 	Ext4Leaves    []ExtentLeaf
+	MetaLBAs      []uint64
 	Entries       []layer.DirEntry
 }
 
 type BaseManifest struct {
-	Entries []ManifestEntry
+	FormatVersion uint8
+	Entries       []ManifestEntry
 }
 
 func (m *BaseManifest) ByExt4Ino() map[uint32]*ManifestEntry {

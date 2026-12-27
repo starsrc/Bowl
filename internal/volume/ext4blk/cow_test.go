@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -536,5 +537,282 @@ func TestFrozenSnapshotDirty(t *testing.T) {
 	}
 	if runs := snap2.AppendDirtyRuns(nil, 0, 3000); len(runs) != 0 {
 		t.Errorf("snap2.AppendDirtyRuns after commit = %+v, want empty", runs)
+	}
+	if snap2.DirtyLBACount() != 0 {
+		t.Errorf("snap2.DirtyLBACount() after commit = %d, want 0", snap2.DirtyLBACount())
+	}
+	if lbas := snap2.AppendDirtyLBAs(nil); len(lbas) != 0 {
+		t.Errorf("snap2.AppendDirtyLBAs after commit = %v, want empty", lbas)
+	}
+}
+
+func TestFrozenSnapshotDirtyLBAs(t *testing.T) {
+	ic, err := ext4blk.NewImageCache(t.TempDir(), 2)
+	if err != nil {
+		t.Fatalf("NewImageCache: %v", err)
+	}
+	t.Cleanup(func() { _ = ic.Close() })
+
+	img := makeEmptyBaseImage(t, ic)
+	dev := newTestCoWDevice(t, img, t.TempDir(), "snap-lbas", false)
+
+	const bs = 4096
+	writeBlk := func(lba uint64, val byte) {
+		t.Helper()
+		if _, err := dev.WriteAt(bytes.Repeat([]byte{val}, bs), int64(lba*bs)); err != nil {
+			t.Fatalf("WriteAt lba %d: %v", lba, err)
+		}
+	}
+
+	emptySnap, err := dev.Snapshot()
+	if err != nil {
+		t.Fatalf("empty Snapshot: %v", err)
+	}
+	if got := emptySnap.DirtyLBACount(); got != 0 {
+		t.Errorf("emptySnap.DirtyLBACount() = %d, want 0", got)
+	}
+	if got := emptySnap.AppendDirtyLBAs([]uint64{99}); !slices.Equal(got, []uint64{99}) {
+		t.Errorf("emptySnap.AppendDirtyLBAs = %v, want [99]", got)
+	}
+	if err := dev.CommitSnapshot(emptySnap); err != nil {
+		t.Fatalf("CommitSnapshot(empty): %v", err)
+	}
+
+	writeBlk(30, 0x01)
+	writeBlk(10, 0x02)
+	writeBlk(20, 0x03)
+	snap1, err := dev.Snapshot()
+	if err != nil {
+		t.Fatalf("Snapshot 1: %v", err)
+	}
+	if got := snap1.DirtyLBACount(); got != 3 {
+		t.Errorf("snap1.DirtyLBACount() = %d, want 3", got)
+	}
+	if got := snap1.AppendDirtyLBAs(nil); !slices.Equal(got, []uint64{10, 20, 30}) {
+		t.Errorf("snap1.AppendDirtyLBAs = %v, want [10 20 30]", got)
+	}
+
+	writeBlk(20, 0x11)
+	writeBlk(5, 0x12)
+	if err := dev.Discard(40*bs, bs); err != nil {
+		t.Fatalf("Discard 40: %v", err)
+	}
+	snap2, err := dev.Snapshot()
+	if err != nil {
+		t.Fatalf("Snapshot 2: %v", err)
+	}
+	if got := snap2.DirtyLBACount(); got != 5 {
+		t.Errorf("snap2.DirtyLBACount() = %d, want 5", got)
+	}
+	wantPrefix := []uint64{999, 5, 10, 20, 30, 40}
+	if got := snap2.AppendDirtyLBAs([]uint64{999}); !slices.Equal(got, wantPrefix) {
+		t.Errorf("snap2.AppendDirtyLBAs(prefix) = %v, want %v", got, wantPrefix)
+	}
+	if err := dev.CommitSnapshot(snap2); err != nil {
+		t.Fatalf("CommitSnapshot(snap2): %v", err)
+	}
+}
+
+func TestCoWDeviceActiveDirtyBytesAndThresholdCallback(t *testing.T) {
+	ic, err := ext4blk.NewImageCache(t.TempDir(), 2)
+	if err != nil {
+		t.Fatalf("NewImageCache: %v", err)
+	}
+	t.Cleanup(func() { _ = ic.Close() })
+
+	img := makeEmptyBaseImage(t, ic)
+	dev := newTestCoWDevice(t, img, t.TempDir(), "dirty-bytes-dev", false)
+
+	const bs = 4096
+	var triggers atomic.Int32
+	dev.SetDirtyThresholdCallback(3*bs, func() {
+		triggers.Add(1)
+	})
+
+	if got := dev.ActiveDirtyBytes(); got != 0 {
+		t.Fatalf("initial ActiveDirtyBytes() = %d, want 0", got)
+	}
+
+	if _, err := dev.WriteAt([]byte("abc"), 10*bs+7); err != nil {
+		t.Fatalf("WriteAt partial LBA 10: %v", err)
+	}
+	if got := dev.ActiveDirtyBytes(); got != bs {
+		t.Errorf("ActiveDirtyBytes after partial LBA 10 = %d, want %d", got, bs)
+	}
+	if _, err := dev.WriteAt(bytes.Repeat([]byte{0x11}, bs), 10*bs); err != nil {
+		t.Fatalf("WriteAt overwrite LBA 10: %v", err)
+	}
+	if got := dev.ActiveDirtyBytes(); got != bs {
+		t.Errorf("ActiveDirtyBytes after overwrite LBA 10 = %d, want %d", got, bs)
+	}
+	if triggers.Load() != 0 {
+		t.Errorf("triggers before crossing threshold = %d, want 0", triggers.Load())
+	}
+
+	if _, err := dev.WriteAt(bytes.Repeat([]byte{0x22}, 3*bs), 11*bs); err != nil {
+		t.Fatalf("WriteAt LBA 11..13: %v", err)
+	}
+	if got := dev.ActiveDirtyBytes(); got != 4*bs {
+		t.Errorf("ActiveDirtyBytes after LBA 11..13 = %d, want %d", got, 4*bs)
+	}
+	if triggers.Load() != 1 {
+		t.Errorf("triggers after crossing threshold = %d, want 1", triggers.Load())
+	}
+
+	if _, err := dev.WriteAt(bytes.Repeat([]byte{0x33}, bs), 14*bs); err != nil {
+		t.Fatalf("WriteAt LBA 14: %v", err)
+	}
+	if triggers.Load() != 1 {
+		t.Errorf("triggers after additional write above threshold = %d, want 1", triggers.Load())
+	}
+
+	snap1, err := dev.Snapshot()
+	if err != nil {
+		t.Fatalf("Snapshot 1: %v", err)
+	}
+	if got := dev.ActiveDirtyBytes(); got != 0 {
+		t.Errorf("ActiveDirtyBytes after Snapshot = %d, want 0", got)
+	}
+	if err := dev.CommitSnapshot(snap1); err != nil {
+		t.Fatalf("CommitSnapshot 1: %v", err)
+	}
+
+	if _, err := dev.WriteAt(bytes.Repeat([]byte{0x44}, 3*bs), 20*bs); err != nil {
+		t.Fatalf("WriteAt next cycle: %v", err)
+	}
+	if triggers.Load() != 2 {
+		t.Errorf("triggers after second cycle crossing = %d, want 2", triggers.Load())
+	}
+
+	snap2, err := dev.Snapshot()
+	if err != nil {
+		t.Fatalf("Snapshot 2: %v", err)
+	}
+	if err := dev.AbortSnapshot(snap2); err != nil {
+		t.Fatalf("AbortSnapshot 2: %v", err)
+	}
+	if got := dev.ActiveDirtyBytes(); got != 3*bs {
+		t.Errorf("ActiveDirtyBytes after AbortSnapshot = %d, want %d", got, 3*bs)
+	}
+
+	dev.SetDirtyThresholdCallback(0, nil)
+	snap3, err := dev.Snapshot()
+	if err != nil {
+		t.Fatalf("Snapshot 3: %v", err)
+	}
+	if err := dev.CommitSnapshot(snap3); err != nil {
+		t.Fatalf("CommitSnapshot 3: %v", err)
+	}
+	if _, err := dev.WriteAt(bytes.Repeat([]byte{0x55}, 4*bs), 30*bs); err != nil {
+		t.Fatalf("WriteAt after clearing callback: %v", err)
+	}
+	if triggers.Load() != 2 {
+		t.Errorf("triggers after clearing callback = %d, want 2", triggers.Load())
+	}
+}
+
+func TestCoWDeviceMultiSnapshotCompactionRace(t *testing.T) {
+	ic, err := ext4blk.NewImageCache(t.TempDir(), 2)
+	if err != nil {
+		t.Fatalf("NewImageCache: %v", err)
+	}
+	t.Cleanup(func() { _ = ic.Close() })
+
+	img := makeEmptyBaseImage(t, ic)
+	workDir := filepath.Join(t.TempDir(), "cow-compact")
+	dev := newTestCoWDevice(t, img, workDir, "compact-race-dev", false)
+
+	const (
+		bs        = 4096
+		baseLBA   = 500
+		numBlocks = 32
+		rounds    = 25
+	)
+
+	var (
+		mu       sync.RWMutex
+		expected = make([][]byte, numBlocks)
+		stopCh   = make(chan struct{})
+		readErr  atomic.Value
+		wg       sync.WaitGroup
+	)
+	for i := range expected {
+		expected[i] = make([]byte, bs)
+	}
+
+	wg.Go(func() {
+		buf := make([]byte, bs)
+		for {
+			select {
+			case <-stopCh:
+				return
+			default:
+				for i := range numBlocks {
+					if _, err := dev.ReadAt(buf, int64((baseLBA+i)*bs)); err != nil {
+						readErr.CompareAndSwap(nil, err)
+						return
+					}
+				}
+			}
+		}
+	})
+
+	for r := range rounds {
+		tag := byte(r + 1)
+		for j := range 6 {
+			idx := (r*3 + j) % numBlocks
+			blk := bytes.Repeat([]byte{tag}, bs)
+			blk[0] = byte(idx)
+			blk[1] = tag
+			if _, err := dev.WriteAt(blk, int64((baseLBA+idx)*bs)); err != nil {
+				t.Fatalf("round %d WriteAt idx %d: %v", r, idx, err)
+			}
+			mu.Lock()
+			expected[idx] = blk
+			mu.Unlock()
+		}
+		if r%4 == 2 {
+			discIdx := (r * 5) % numBlocks
+			if err := dev.Discard(int64((baseLBA+discIdx)*bs), bs); err != nil {
+				t.Fatalf("round %d Discard idx %d: %v", r, discIdx, err)
+			}
+			mu.Lock()
+			expected[discIdx] = make([]byte, bs)
+			mu.Unlock()
+		}
+
+		snap, err := dev.Snapshot()
+		if err != nil {
+			t.Fatalf("round %d Snapshot: %v", r, err)
+		}
+		if err := dev.CommitSnapshot(snap); err != nil {
+			t.Fatalf("round %d CommitSnapshot: %v", r, err)
+		}
+	}
+
+	close(stopCh)
+	wg.Wait()
+
+	if v := readErr.Load(); v != nil {
+		t.Fatalf("concurrent reader error: %v", v)
+	}
+
+	got := make([]byte, bs)
+	for i := range numBlocks {
+		if _, err := dev.ReadAt(got, int64((baseLBA+i)*bs)); err != nil {
+			t.Fatalf("final ReadAt idx %d: %v", i, err)
+		}
+		assertBytesEqual(t, fmt.Sprintf("block %d after %d commits", i, rounds), got, expected[i])
+	}
+
+	if err := dev.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	entries, err := os.ReadDir(workDir)
+	if err != nil {
+		t.Fatalf("ReadDir workDir: %v", err)
+	}
+	if len(entries) != 0 {
+		t.Errorf("workDir entries remaining after Close = %d, want 0", len(entries))
 	}
 }

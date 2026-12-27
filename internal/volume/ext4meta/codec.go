@@ -8,7 +8,7 @@ import (
 )
 
 func EncodeRawTree(inodes []layer.ExportedInode) ([]byte, int64, error) {
-	return encodeFrame(rawTreeMagic, 2, func(w *codecWriter) error {
+	return encodeFrame(rawTreeMagic, codecVersionV1, 2, func(w *codecWriter) error {
 		w.uvarint(uint64(len(inodes)))
 		for i := range inodes {
 			writeExportedInode(w, &inodes[i])
@@ -19,7 +19,7 @@ func EncodeRawTree(inodes []layer.ExportedInode) ([]byte, int64, error) {
 
 func DecodeRawTree(r io.Reader) ([]layer.ExportedInode, error) {
 	var out []layer.ExportedInode
-	err := decodeFrame(r, rawTreeMagic, func(cr *codecReader) error {
+	err := decodeFrame(r, rawTreeMagic, codecVersionV1, codecVersionV1, func(cr *codecReader, _ uint8) error {
 		count := cr.count("inode count")
 		if cr.err != nil {
 			return cr.err
@@ -39,11 +39,19 @@ func DecodeRawTree(r io.Reader) ([]layer.ExportedInode, error) {
 	return out, nil
 }
 
+func manifestEncodeVersion(m *BaseManifest) uint8 {
+	if m != nil && m.FormatVersion == ManifestFormatV1 {
+		return codecVersionV1
+	}
+	return codecVersionV2
+}
+
 func EncodeBundle(bundle *Bundle) ([]byte, int64, error) {
 	if bundle == nil {
 		return nil, 0, fmt.Errorf("%w: nil bundle", ErrInvalidFormat)
 	}
-	return encodeFrame(bundleMagic, 4, func(w *codecWriter) error {
+	version := manifestEncodeVersion(&bundle.BaseManifest)
+	return encodeFrame(bundleMagic, version, 4, func(w *codecWriter) error {
 		w.varint(bundle.DiskSizeBytes)
 		w.uvarint(uint64(bundle.BlockSize))
 
@@ -65,14 +73,14 @@ func EncodeBundle(bundle *Bundle) ([]byte, int64, error) {
 			w.uvarint(uint64(dr.BlockOffset))
 		}
 
-		writeBaseManifest(w, &bundle.BaseManifest)
+		writeBaseManifest(w, &bundle.BaseManifest, version)
 		return nil
 	})
 }
 
 func DecodeBundle(r io.Reader) (*Bundle, error) {
 	var bundle *Bundle
-	err := decodeFrame(r, bundleMagic, func(cr *codecReader) error {
+	err := decodeFrame(r, bundleMagic, codecVersionV1, codecVersionV2, func(cr *codecReader, version uint8) error {
 		diskSize := cr.varint("disk size")
 		if cr.err != nil {
 			return cr.err
@@ -99,7 +107,7 @@ func DecodeBundle(r io.Reader) (*Bundle, error) {
 			return cr.err
 		}
 
-		baseManifest := readBaseManifest(cr)
+		baseManifest := readBaseManifest(cr, version)
 		if cr.err != nil {
 			return cr.err
 		}
@@ -123,16 +131,17 @@ func EncodeBaseManifest(m *BaseManifest) ([]byte, int64, error) {
 	if m == nil {
 		return nil, 0, fmt.Errorf("%w: nil base manifest", ErrInvalidFormat)
 	}
-	return encodeFrame(baseManifestMagic, 4, func(w *codecWriter) error {
-		writeBaseManifest(w, m)
+	version := manifestEncodeVersion(m)
+	return encodeFrame(baseManifestMagic, version, 4, func(w *codecWriter) error {
+		writeBaseManifest(w, m, version)
 		return nil
 	})
 }
 
 func DecodeBaseManifest(r io.Reader) (*BaseManifest, error) {
 	var m BaseManifest
-	err := decodeFrame(r, baseManifestMagic, func(cr *codecReader) error {
-		m = readBaseManifest(cr)
+	err := decodeFrame(r, baseManifestMagic, codecVersionV1, codecVersionV2, func(cr *codecReader, version uint8) error {
+		m = readBaseManifest(cr, version)
 		return cr.err
 	})
 	if err != nil {
@@ -192,7 +201,7 @@ func readDataRuns(cr *codecReader) []DataRun {
 	return out
 }
 
-func writeBaseManifest(w *codecWriter, m *BaseManifest) {
+func writeBaseManifest(w *codecWriter, m *BaseManifest, version uint8) {
 	w.uvarint(uint64(len(m.Entries)))
 	for i := range m.Entries {
 		e := &m.Entries[i]
@@ -202,11 +211,14 @@ func writeBaseManifest(w *codecWriter, m *BaseManifest) {
 		w.string(e.SymlinkTarget)
 		w.xattrs(e.Xattrs)
 		w.extentLeaves(e.Ext4Leaves)
+		if version >= codecVersionV2 {
+			w.metaLBAs(e.MetaLBAs)
+		}
 		w.dirEntries(e.Entries)
 	}
 }
 
-func readBaseManifest(cr *codecReader) BaseManifest {
+func readBaseManifest(cr *codecReader, version uint8) BaseManifest {
 	count := cr.count("manifest entry count")
 	if cr.err != nil {
 		return BaseManifest{}
@@ -219,6 +231,10 @@ func readBaseManifest(cr *codecReader) BaseManifest {
 		symlinkTarget := cr.string("manifest symlink target")
 		xattrs := cr.xattrs()
 		ext4Leaves := cr.extentLeaves()
+		var metaLBAs []uint64
+		if version >= codecVersionV2 {
+			metaLBAs = cr.metaLBAs()
+		}
 		dirEntries := cr.dirEntries(attr.Kind == layer.KindDir)
 		if cr.err != nil {
 			return BaseManifest{}
@@ -230,10 +246,14 @@ func readBaseManifest(cr *codecReader) BaseManifest {
 			SymlinkTarget: symlinkTarget,
 			Xattrs:        xattrs,
 			Ext4Leaves:    ext4Leaves,
+			MetaLBAs:      metaLBAs,
 			Entries:       dirEntries,
 		}
 	}
-	return BaseManifest{Entries: entries}
+	return BaseManifest{
+		FormatVersion: version,
+		Entries:       entries,
+	}
 }
 
 func writeExportedInode(w *codecWriter, ino *layer.ExportedInode) {

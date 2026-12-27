@@ -431,25 +431,37 @@ func (s *synthesizer) synthesizeInode(
 		ExtraISize: extraISize,
 	}
 
-	xattrBlocks, usedXattr, err := s.writeInodeXattrs(&raw, ino.Xattrs)
+	xattrBlocks, xattrLBA, usedXattr, err := s.writeInodeXattrs(&raw, ino.Xattrs)
 	if err != nil {
 		return ManifestEntry{}, false, fmt.Errorf("inode %d: %w", ino.Attr.Ino, err)
 	}
 
 	var dataBlocks uint64
 	var ext4Leaves []ExtentLeaf
+	var treeLBAs []uint64
 	switch ino.Attr.Kind {
 	case layer.KindDir:
-		dataBlocks, err = s.synthesizeDir(&raw, ext4Ino, ino, cleanDirs[ino.Attr.Ino], layerToExt4)
+		ext4Leaves, treeLBAs, dataBlocks, err = s.synthesizeDir(&raw, ext4Ino, ino, cleanDirs[ino.Attr.Ino], layerToExt4)
 	case layer.KindRegular:
-		ext4Leaves, dataBlocks, err = s.synthesizeRegular(&raw, ino)
+		ext4Leaves, treeLBAs, dataBlocks, err = s.synthesizeRegular(&raw, ino)
 	case layer.KindSymlink:
-		dataBlocks, err = s.synthesizeSymlink(&raw, ino.SymlinkTarget)
+		ext4Leaves, treeLBAs, dataBlocks, err = s.synthesizeSymlink(&raw, ino.SymlinkTarget)
 	case layer.KindChar, layer.KindBlock:
 		encodeRdev(&raw.Block, ino.Attr.Rdev)
 	}
 	if err != nil {
 		return ManifestEntry{}, false, err
+	}
+
+	var metaLBAs []uint64
+	if xattrLBA != 0 || len(treeLBAs) > 0 {
+		metaLBAs = make([]uint64, 0, len(treeLBAs)+1)
+		if xattrLBA != 0 {
+			metaLBAs = append(metaLBAs, xattrLBA)
+		}
+		metaLBAs = append(metaLBAs, treeLBAs...)
+		slices.Sort(metaLBAs)
+		metaLBAs = slices.Compact(metaLBAs)
 	}
 
 	raw.Blocks512 = (xattrBlocks + dataBlocks) * (BlockSize / sectorSize)
@@ -475,6 +487,7 @@ func (s *synthesizer) synthesizeInode(
 		SymlinkTarget: ino.SymlinkTarget,
 		Xattrs:        cloneXattrs(ino.Xattrs),
 		Ext4Leaves:    ext4Leaves,
+		MetaLBAs:      metaLBAs,
 		Entries:       entriesCopy,
 	}, usedXattr, nil
 }
@@ -494,26 +507,26 @@ func resolveLinkCount(ino layer.ExportedInode, linkCounts map[layer.Ino]uint32) 
 	return uint16(links)
 }
 
-func (s *synthesizer) writeInodeXattrs(raw *RawInode, xattrs map[string][]byte) (uint64, bool, error) {
+func (s *synthesizer) writeInodeXattrs(raw *RawInode, xattrs map[string][]byte) (uint64, uint64, bool, error) {
 	items := extractXattrs(xattrs)
 	if len(items) == 0 {
-		return 0, false, nil
+		return 0, 0, false, nil
 	}
 	if inlineBuf, ok := encodeInlineXattrs(items); ok {
 		raw.InlineBody = inlineBuf
-		return 0, true, nil
+		return 0, 0, true, nil
 	}
 	extBuf, err := encodeExternalXattrBlock(items)
 	if err != nil {
-		return 0, false, err
+		return 0, 0, false, err
 	}
 	xLBA, xBlk, err := s.allocSingleMetaBlock()
 	if err != nil {
-		return 0, false, err
+		return 0, 0, false, err
 	}
 	copy(xBlk, extBuf)
 	raw.FileACLLo = uint32(xLBA)
-	return 1, true, nil
+	return 1, xLBA, true, nil
 }
 
 func (s *synthesizer) synthesizeDir(
@@ -522,7 +535,7 @@ func (s *synthesizer) synthesizeDir(
 	ino layer.ExportedInode,
 	entries []layer.DirEntry,
 	layerToExt4 map[layer.Ino]uint32,
-) (uint64, error) {
+) ([]ExtentLeaf, []uint64, uint64, error) {
 	parentExt4 := RootIno
 	if ino.Attr.Ino != layer.RootIno {
 		if p, ok := layerToExt4[ino.ParentIno]; ok {
@@ -532,19 +545,19 @@ func (s *synthesizer) synthesizeDir(
 	dirBlocks := buildDirBlocks(ext4Ino, parentExt4, entries, layerToExt4)
 	leaves, allocated, err := s.allocAndWriteBlocks(dirBlocks)
 	if err != nil {
-		return 0, err
+		return nil, nil, 0, err
 	}
-	rootBlock, treeBlocks, err := s.buildExtentTree(leaves)
+	rootBlock, treeLBAs, err := s.buildExtentTree(leaves)
 	if err != nil {
-		return 0, err
+		return nil, nil, 0, err
 	}
 	raw.Flags = InodeFlagExtents
 	raw.Block = rootBlock
 	raw.Size = uint64(len(dirBlocks)) * BlockSize
-	return allocated + treeBlocks, nil
+	return slices.Clone(leaves), treeLBAs, allocated + uint64(len(treeLBAs)), nil
 }
 
-func (s *synthesizer) synthesizeRegular(raw *RawInode, ino layer.ExportedInode) ([]ExtentLeaf, uint64, error) {
+func (s *synthesizer) synthesizeRegular(raw *RawInode, ino layer.ExportedInode) ([]ExtentLeaf, []uint64, uint64, error) {
 	raw.Flags = InodeFlagExtents
 	raw.Size = uint64(max(ino.Attr.Size, 0))
 	logicalRuns := mergeLogicalBlockRuns(ino.Extents)
@@ -555,7 +568,7 @@ func (s *synthesizer) synthesizeRegular(raw *RawInode, ino layer.ExportedInode) 
 	for _, lr := range logicalRuns {
 		mappings, err := s.allocBlockRuns(lr.endBlk - lr.startBlk)
 		if err != nil {
-			return nil, 0, err
+			return nil, nil, 0, err
 		}
 		for _, m := range mappings {
 			absMapping := blockMapping{
@@ -576,20 +589,20 @@ func (s *synthesizer) synthesizeRegular(raw *RawInode, ino layer.ExportedInode) 
 	if len(ino.Extents) > 0 {
 		s.dataRuns = append(s.dataRuns, mapExtentsToDataRuns(ino.Extents, allMappings)...)
 	}
-	rootBlock, treeBlocks, err := s.buildExtentTree(leaves)
+	rootBlock, treeLBAs, err := s.buildExtentTree(leaves)
 	if err != nil {
-		return nil, 0, err
+		return nil, nil, 0, err
 	}
 	raw.Block = rootBlock
-	return slices.Clone(leaves), allocated + treeBlocks, nil
+	return slices.Clone(leaves), treeLBAs, allocated + uint64(len(treeLBAs)), nil
 }
 
-func (s *synthesizer) synthesizeSymlink(raw *RawInode, targetStr string) (uint64, error) {
+func (s *synthesizer) synthesizeSymlink(raw *RawInode, targetStr string) ([]ExtentLeaf, []uint64, uint64, error) {
 	target := []byte(targetStr)
 	raw.Size = uint64(len(target))
 	if len(target) <= FastSymlinkMaxLen {
 		copy(raw.Block[:], target)
-		return 0, nil
+		return nil, nil, 0, nil
 	}
 
 	numBlks := (len(target) + BlockSize - 1) / BlockSize
@@ -603,15 +616,15 @@ func (s *synthesizer) synthesizeSymlink(raw *RawInode, targetStr string) (uint64
 	}
 	leaves, allocated, err := s.allocAndWriteBlocks(symBlocks)
 	if err != nil {
-		return 0, err
+		return nil, nil, 0, err
 	}
-	rootBlock, treeBlocks, err := s.buildExtentTree(leaves)
+	rootBlock, treeLBAs, err := s.buildExtentTree(leaves)
 	if err != nil {
-		return 0, err
+		return nil, nil, 0, err
 	}
 	raw.Flags = InodeFlagExtents
 	raw.Block = rootBlock
-	return allocated + treeBlocks, nil
+	return slices.Clone(leaves), treeLBAs, allocated + uint64(len(treeLBAs)), nil
 }
 
 func (s *synthesizer) finalize(
@@ -742,7 +755,8 @@ func (s *synthesizer) finalize(
 		MetaBlocks:    metaBlocks,
 		DataRuns:      s.dataRuns,
 		BaseManifest: BaseManifest{
-			Entries: manifestEntries,
+			FormatVersion: ManifestFormatV2,
+			Entries:       manifestEntries,
 		},
 	}, nil
 }

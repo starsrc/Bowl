@@ -17,7 +17,8 @@ import (
 )
 
 const (
-	codecVersion uint8 = 1
+	codecVersionV1 uint8 = 1
+	codecVersionV2 uint8 = 2
 
 	rawTreeMagic      = "BRAW"
 	bundleMagic       = "BEX4"
@@ -31,12 +32,12 @@ var zstdEncoder = sync.OnceValues(func() (*zstd.Encoder, error) {
 	return zstd.NewWriter(nil, zstd.WithEncoderLevel(zstd.SpeedDefault))
 })
 
-func encodeFrame(magic string, capDiv int, writeBody func(*codecWriter) error) ([]byte, int64, error) {
+func encodeFrame(magic string, version uint8, capDiv int, writeBody func(*codecWriter) error) ([]byte, int64, error) {
 	w := &codecWriter{
 		buf: make([]byte, 0, 256),
 	}
 	w.buf = append(w.buf, magic...)
-	w.buf = append(w.buf, codecVersion)
+	w.buf = append(w.buf, version)
 	if err := writeBody(w); err != nil {
 		return nil, 0, err
 	}
@@ -49,7 +50,7 @@ func encodeFrame(magic string, capDiv int, writeBody func(*codecWriter) error) (
 	return compressed, int64(len(w.buf)), nil
 }
 
-func decodeFrame(r io.Reader, magic string, readBody func(*codecReader) error) error {
+func decodeFrame(r io.Reader, magic string, minVersion, maxVersion uint8, readBody func(*codecReader, uint8) error) error {
 	if r == nil {
 		return fmt.Errorf("%w: nil reader", ErrInvalidFormat)
 	}
@@ -68,10 +69,11 @@ func decodeFrame(r io.Reader, magic string, readBody func(*codecReader) error) e
 	if string(hdr[:4]) != magic {
 		return fmt.Errorf("%w: magic mismatch", ErrInvalidFormat)
 	}
-	if hdr[4] != codecVersion {
-		return fmt.Errorf("%w: unsupported codec version %d", ErrInvalidFormat, hdr[4])
+	version := hdr[4]
+	if version < minVersion || version > maxVersion {
+		return fmt.Errorf("%w: unsupported codec version %d", ErrInvalidFormat, version)
 	}
-	if err := readBody(cr); err != nil {
+	if err := readBody(cr, version); err != nil {
 		return err
 	}
 	return cr.err
@@ -157,6 +159,13 @@ func (w *codecWriter) extentLeaves(leaves []ExtentLeaf) {
 			w.byte(0)
 		}
 		w.uvarint(lf.PhysicalBlock)
+	}
+}
+
+func (w *codecWriter) metaLBAs(lbas []uint64) {
+	w.uvarint(uint64(len(lbas)))
+	for _, lba := range lbas {
+		w.uvarint(lba)
 	}
 }
 
@@ -400,6 +409,21 @@ func (r *codecReader) extentLeaves() []ExtentLeaf {
 			Length:        uint16(length),
 			Unwritten:     unwrittenByte == 1,
 			PhysicalBlock: physBlk,
+		}
+	}
+	return out
+}
+
+func (r *codecReader) metaLBAs() []uint64 {
+	n := r.count("meta lba count")
+	if r.err != nil || n == 0 {
+		return nil
+	}
+	out := make([]uint64, n)
+	for i := range n {
+		out[i] = r.uvarint("meta lba")
+		if r.err != nil {
+			return nil
 		}
 	}
 	return out

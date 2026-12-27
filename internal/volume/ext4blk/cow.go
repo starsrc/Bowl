@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -13,9 +14,15 @@ import (
 )
 
 const (
-	cowStripeCount = 64
-	cowStripeShift = 6
+	cowStripeCount       = 64
+	cowStripeShift       = 6
+	maxCommittedSegments = 16
 )
+
+type dirtyThresholdConfig struct {
+	threshold int64
+	fn        func()
+}
 
 var (
 	_ io.ReaderAt = (*CoWDevice)(nil)
@@ -30,23 +37,26 @@ type CoWDeviceOptions struct {
 }
 
 type CoWDevice struct {
-	id            string
-	workDir       string
-	readOnly      bool
-	directIO      bool
-	blockSize     int64
-	diskSize      int64
-	base          *SharedImage
-	logger        *slog.Logger
-	slowThreshold time.Duration
-	stats         *ioStats
-	seq           atomic.Uint64
+	id               string
+	workDir          string
+	readOnly         bool
+	directIO         bool
+	blockSize        int64
+	diskSize         int64
+	base             *SharedImage
+	logger           *slog.Logger
+	slowThreshold    time.Duration
+	stats            *ioStats
+	seq              atomic.Uint64
+	activeDirtyBytes atomic.Int64
+	dirtyCb          atomic.Pointer[dirtyThresholdConfig]
 
+	compactMu   sync.Mutex
 	lifecycleMu sync.RWMutex
 	stripes     [cowStripeCount]sync.RWMutex
 
 	mu        sync.RWMutex
-	committed *deltaStore
+	committed []*deltaStore
 	frozen    []*deltaStore
 	active    *deltaStore
 	closed    bool
@@ -199,6 +209,32 @@ func (d *CoWDevice) ID() string {
 	return d.id
 }
 
+func (d *CoWDevice) ActiveDirtyBytes() int64 {
+	return d.activeDirtyBytes.Load()
+}
+
+func (d *CoWDevice) SetDirtyThresholdCallback(threshold int64, fn func()) {
+	if threshold <= 0 || fn == nil {
+		d.dirtyCb.Store(nil)
+		return
+	}
+	d.dirtyCb.Store(&dirtyThresholdConfig{
+		threshold: threshold,
+		fn:        fn,
+	})
+}
+
+func (d *CoWDevice) addActiveDirtyBytes(delta int64) {
+	if delta <= 0 {
+		return
+	}
+	cur := d.activeDirtyBytes.Add(delta)
+	prev := cur - delta
+	if cfg := d.dirtyCb.Load(); cfg != nil && cfg.threshold > 0 && prev < cfg.threshold && cur >= cfg.threshold {
+		cfg.fn()
+	}
+}
+
 func (d *CoWDevice) lookupSlotLocked(lba uint64, includeActive bool, maxFrozenIdx int) (*deltaStore, int64, bool) {
 	if includeActive && d.active != nil {
 		if slot, ok := d.active.slots[lba]; ok {
@@ -210,9 +246,9 @@ func (d *CoWDevice) lookupSlotLocked(lba uint64, includeActive bool, maxFrozenId
 			return d.frozen[i], slot, true
 		}
 	}
-	if d.committed != nil {
-		if slot, ok := d.committed.slots[lba]; ok {
-			return d.committed, slot, true
+	for _, ds := range slices.Backward(d.committed) {
+		if slot, ok := ds.slots[lba]; ok {
+			return ds, slot, true
 		}
 	}
 	return nil, 0, false
@@ -444,24 +480,32 @@ func (d *CoWDevice) readSingleBlock(lba uint64, dst []byte) error {
 
 func (d *CoWDevice) allocSingleBlockSlot(lba uint64) (*deltaStore, *os.File, int64, int64, bool, error) {
 	d.mu.Lock()
-	defer d.mu.Unlock()
-
 	if d.closed {
+		d.mu.Unlock()
 		return nil, nil, 0, 0, false, ErrClosed
 	}
 	active := d.ensureActiveLocked()
 	if err := active.ensureFile(); err != nil {
+		d.mu.Unlock()
 		return nil, nil, 0, 0, false, err
 	}
 	prevSlot, hadPrev := active.slots[lba]
 	slot := prevSlot
+	var addedBytes int64
 	if !hadPrev || slot < 0 {
 		slot = active.nextSlot
 		active.nextSlot++
 		active.slots[lba] = slot
 		d.stats.addCoWFault()
+		addedBytes = d.blockSize
 	}
-	return active, active.file, slot, prevSlot, hadPrev, nil
+	file := active.file
+	d.mu.Unlock()
+
+	if addedBytes > 0 {
+		d.addActiveDirtyBytes(addedBytes)
+	}
+	return active, file, slot, prevSlot, hadPrev, nil
 }
 
 func (d *CoWDevice) rollbackSingleBlockSlot(active *deltaStore, lba uint64, prevSlot int64, hadPrev bool) {
@@ -469,9 +513,15 @@ func (d *CoWDevice) rollbackSingleBlockSlot(active *deltaStore, lba uint64, prev
 	defer d.mu.Unlock()
 	if !hadPrev {
 		delete(active.slots, lba)
+		if active == d.active {
+			d.activeDirtyBytes.Add(-d.blockSize)
+		}
 		return
 	}
 	active.slots[lba] = prevSlot
+	if prevSlot < 0 && active == d.active {
+		d.activeDirtyBytes.Add(-d.blockSize)
+	}
 }
 
 func (d *CoWDevice) writeSingleBlock(lba uint64, data []byte) error {
@@ -538,16 +588,17 @@ func (d *CoWDevice) allocFullBlockRuns(
 	prevSlots []int64,
 ) (*deltaStore, *os.File, []writePlanRun, error) {
 	d.mu.Lock()
-	defer d.mu.Unlock()
-
 	if d.closed {
+		d.mu.Unlock()
 		return nil, nil, nil, ErrClosed
 	}
 	active := d.ensureActiveLocked()
 	if err := active.ensureFile(); err != nil {
+		d.mu.Unlock()
 		return nil, nil, nil, err
 	}
 	blockLen := int(d.blockSize)
+	var addedBytes int64
 	for i := range fullCount {
 		lba := startLBA + uint64(i)
 		slot, ok := active.slots[lba]
@@ -561,6 +612,7 @@ func (d *CoWDevice) allocFullBlockRuns(
 			active.nextSlot++
 			active.slots[lba] = slot
 			d.stats.addCoWFault()
+			addedBytes += d.blockSize
 		}
 		srcStart := baseOff + i*blockLen
 		srcEnd := srcStart + blockLen
@@ -579,21 +631,33 @@ func (d *CoWDevice) allocFullBlockRuns(
 			})
 		}
 	}
-	return active, active.file, runs, nil
+	file := active.file
+	d.mu.Unlock()
+
+	if addedBytes > 0 {
+		d.addActiveDirtyBytes(addedBytes)
+	}
+	return active, file, runs, nil
 }
 
 func (d *CoWDevice) rollbackFullBlockRuns(active *deltaStore, startLBA uint64, runs []writePlanRun, prevSlots []int64) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	var rolledBack int64
 	for _, r := range runs {
 		for bi := r.blockStart; bi < r.blockEnd; bi++ {
 			lba := startLBA + uint64(bi)
 			if prevSlots[bi] == slotNotPresent {
 				delete(active.slots, lba)
+				rolledBack += d.blockSize
 			} else if prevSlots[bi] < 0 {
 				active.slots[lba] = prevSlots[bi]
+				rolledBack += d.blockSize
 			}
 		}
+	}
+	if rolledBack > 0 && active == d.active {
+		d.activeDirtyBytes.Add(-rolledBack)
 	}
 }
 
@@ -777,7 +841,7 @@ func (d *CoWDevice) Flush() error {
 	return nil
 }
 
-func (d *CoWDevice) detachStoresOnClose() (active, committed *deltaStore, frozen []*deltaStore, alreadyClosed bool) {
+func (d *CoWDevice) detachStoresOnClose() (active *deltaStore, committed, frozen []*deltaStore, alreadyClosed bool) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
@@ -816,6 +880,8 @@ func (d *CoWDevice) Close() error {
 	for _, ds := range frozen {
 		closeStore(ds)
 	}
-	closeStore(committed)
+	for _, ds := range committed {
+		closeStore(ds)
+	}
 	return errors.Join(errs...)
 }

@@ -25,10 +25,6 @@ type Stats struct {
 	DeleteErrors  int64
 }
 
-type StatsProvider interface {
-	Stats() Stats
-}
-
 type storeStats struct {
 	putOps        atomic.Int64
 	putErrors     atomic.Int64

@@ -15,9 +15,7 @@ import (
 	"github.com/starsrc/bowl/internal/volume/metadata/sqlcgen"
 )
 
-var _ Store = (*pgStore)(nil)
-
-func (s *pgStore) Diff(ctx context.Context, volID VolumeID, baseRef, targetRef, subpath string) ([]layer.DiffEntry, error) {
+func (s *Store) Diff(ctx context.Context, volID VolumeID, baseRef, targetRef, subpath string) ([]layer.DiffEntry, error) {
 	if ctx == nil {
 		return nil, ErrNilContext
 	}
@@ -62,7 +60,7 @@ func (s *pgStore) Diff(ctx context.Context, volID VolumeID, baseRef, targetRef, 
 	return entries, nil
 }
 
-func (s *pgStore) Merge(ctx context.Context, volID VolumeID, targetBranch, sourceRef string, opts MergeOptions) (MergeResult, error) {
+func (s *Store) Merge(ctx context.Context, volID VolumeID, targetBranch, sourceRef string, opts MergeOptions) (MergeResult, error) {
 	strategy, err := normalizeConflictStrategy(opts.Strategy)
 	if err != nil {
 		return MergeResult{}, err
@@ -116,7 +114,7 @@ func (s *pgStore) Merge(ctx context.Context, volID VolumeID, targetBranch, sourc
 	return s.threeWayMerge(ctx, vol, targetBranch, ours, theirs, commits, "/", "", opts)
 }
 
-func (s *pgStore) MergeSubpath(ctx context.Context, volID VolumeID, targetBranch, sourceRef, subpath string, opts MergeOptions) (MergeResult, error) {
+func (s *Store) MergeSubpath(ctx context.Context, volID VolumeID, targetBranch, sourceRef, subpath string, opts MergeOptions) (MergeResult, error) {
 	if ctx == nil {
 		return MergeResult{}, ErrNilContext
 	}
@@ -158,7 +156,7 @@ func normalizeConflictStrategy(s ConflictStrategy) (ConflictStrategy, error) {
 	}
 }
 
-func (s *pgStore) loadMergeState(
+func (s *Store) loadMergeState(
 	ctx context.Context,
 	volID VolumeID,
 	targetBranch string,
@@ -247,7 +245,7 @@ type pathChange struct {
 	theirs    layer.DiffEntry
 }
 
-func (s *pgStore) threeWayMerge(
+func (s *Store) threeWayMerge(
 	ctx context.Context,
 	vol Volume,
 	targetBranch string,
@@ -549,7 +547,7 @@ func (s *pgStore) threeWayMerge(
 	return MergeResult{Commit: commit}, nil
 }
 
-func (s *pgStore) classifyDualChange(
+func (s *Store) classifyDualChange(
 	ctx context.Context,
 	oursLayer layer.LayerID,
 	theirsLayer layer.LayerID,
@@ -580,7 +578,7 @@ func (s *pgStore) classifyDualChange(
 	return ConflictBothModified, true, nil
 }
 
-func (s *pgStore) entriesIdenticalAtPath(
+func (s *Store) entriesIdenticalAtPath(
 	ctx context.Context,
 	oursLayer layer.LayerID,
 	theirsLayer layer.LayerID,
@@ -614,7 +612,7 @@ func (s *pgStore) entriesIdenticalAtPath(
 	return true, nil
 }
 
-func (s *pgStore) xattrsEqual(ctx context.Context, layerA layer.LayerID, inoA layer.Ino, layerB layer.LayerID, inoB layer.Ino) (bool, error) {
+func (s *Store) xattrsEqual(ctx context.Context, layerA layer.LayerID, inoA layer.Ino, layerB layer.LayerID, inoB layer.Ino) (bool, error) {
 	namesA, err := s.layers.ListXattr(ctx, layerA, inoA)
 	if err != nil {
 		return false, mapLayerErr(err)
@@ -689,7 +687,7 @@ func deletePathInUpper(ctx context.Context, u *upper, cleanPath string) error {
 	return nil
 }
 
-func (s *pgStore) copyEntryFromLayerToUpper(ctx context.Context, srcLayer layer.LayerID, u *upper, cleanPath string) error {
+func (s *Store) copyEntryFromLayerToUpper(ctx context.Context, srcLayer layer.LayerID, u *upper, cleanPath string) error {
 	if cleanPath == "/" {
 		return nil
 	}
@@ -790,7 +788,7 @@ func (s *pgStore) copyEntryFromLayerToUpper(ctx context.Context, srcLayer layer.
 	return syncUpperXattrs(ctx, u, dstAttr.Ino, srcXattrs)
 }
 
-func (s *pgStore) readAllXattrs(ctx context.Context, layerID layer.LayerID, ino layer.Ino) (map[string][]byte, error) {
+func (s *Store) readAllXattrs(ctx context.Context, layerID layer.LayerID, ino layer.Ino) (map[string][]byte, error) {
 	names, err := s.layers.ListXattr(ctx, layerID, ino)
 	if err != nil {
 		return nil, mapLayerErr(err)

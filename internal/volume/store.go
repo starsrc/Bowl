@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -41,10 +42,17 @@ const (
 	MountModeRW MountMode = "rw"
 )
 
+type ObjectStore interface {
+	Put(ctx context.Context, payload io.Reader) ([]objectstore.Extent, error)
+	ReadAt(ctx context.Context, key objectstore.ObjectKey, dst []byte, off int64) (int, error)
+	ReadBatch(ctx context.Context, reqs []objectstore.ReadRequest) ([]objectstore.ReadResult, error)
+	Delete(ctx context.Context, key objectstore.ObjectKey) error
+}
+
 type Options struct {
 	DB                    *pgxpool.Pool
 	Layers                layer.Store
-	Objects               objectstore.Store
+	Objects               ObjectStore
 	BlockDataDir          string
 	BlockDirectIO         bool
 	MaxCachedImages       int
@@ -171,43 +179,10 @@ type DeletePathOptions struct {
 	Author  string
 }
 
-type Store interface {
-	Close() error
-
-	CreateVolume(ctx context.Context, opts CreateVolumeOptions) (Volume, Commit, error)
-	GetVolume(ctx context.Context, id VolumeID) (Volume, error)
-	ListVolumes(ctx context.Context) ([]Volume, error)
-	UpdateQuota(ctx context.Context, id VolumeID, quota Quota) (Volume, error)
-	DeleteVolume(ctx context.Context, id VolumeID) error
-
-	ResolveRef(ctx context.Context, volID VolumeID, ref string) (Commit, error)
-	GetCommit(ctx context.Context, volID VolumeID, commitID CommitID) (Commit, error)
-	Log(ctx context.Context, volID VolumeID, ref string, opts LogOptions) ([]Commit, error)
-
-	CreateBranch(ctx context.Context, volID VolumeID, name, fromRef string) (Branch, error)
-	GetBranch(ctx context.Context, volID VolumeID, name string) (Branch, error)
-	ListBranches(ctx context.Context, volID VolumeID) ([]Branch, error)
-	ResetBranch(ctx context.Context, volID VolumeID, name, targetRef string, opts ResetBranchOptions) (Branch, error)
-	DeleteBranch(ctx context.Context, volID VolumeID, name string) error
-
-	ListMounts(ctx context.Context, volID VolumeID) ([]Mount, error)
-	OpenBlockMount(ctx context.Context, opts AcquireMountOptions) (*BlockMount, error)
-
-	Diff(ctx context.Context, volID VolumeID, baseRef, targetRef, subpath string) ([]layer.DiffEntry, error)
-	Merge(ctx context.Context, volID VolumeID, targetBranch, sourceRef string, opts MergeOptions) (MergeResult, error)
-	MergeSubpath(ctx context.Context, volID VolumeID, targetBranch, sourceRef, subpath string, opts MergeOptions) (MergeResult, error)
-
-	StatPath(ctx context.Context, volID VolumeID, ref, path string) (layer.Attr, error)
-	ReadDir(ctx context.Context, volID VolumeID, ref, path string) ([]layer.DirEntry, error)
-	ReadFile(ctx context.Context, volID VolumeID, ref, path string) ([]byte, error)
-	WriteFile(ctx context.Context, volID VolumeID, branch, path string, data []byte, opts WritePathOptions) (Commit, error)
-	DeletePath(ctx context.Context, volID VolumeID, branch, path string, opts DeletePathOptions) (Commit, error)
-}
-
-type pgStore struct {
+type Store struct {
 	db                    *pgxpool.Pool
 	layers                layer.Store
-	objects               objectstore.Store
+	objects               ObjectStore
 	blockDataDir          string
 	blockDirectIO         bool
 	imgCache              *ext4blk.ImageCache
@@ -237,7 +212,7 @@ func Migrate(ctx context.Context, db *pgxpool.Pool) error {
 	return nil
 }
 
-func New(ctx context.Context, opts Options) (Store, error) {
+func New(ctx context.Context, opts Options) (*Store, error) {
 	if ctx == nil {
 		return nil, ErrNilContext
 	}
@@ -286,7 +261,7 @@ func New(ctx context.Context, opts Options) (Store, error) {
 	if logger == nil {
 		logger = slog.New(slog.DiscardHandler)
 	}
-	return &pgStore{
+	return &Store{
 		db:                    opts.DB,
 		layers:                opts.Layers,
 		objects:               opts.Objects,
@@ -302,52 +277,52 @@ func New(ctx context.Context, opts Options) (Store, error) {
 	}, nil
 }
 
-func (s *pgStore) Close() error {
+func (s *Store) Close() error {
 	if s.imgCache != nil {
 		return s.imgCache.Close()
 	}
 	return nil
 }
 
-func (s *pgStore) nowNS() int64 {
+func (s *Store) nowNS() int64 {
 	return s.now().UTC().UnixNano()
 }
 
-func (s *pgStore) normalizeQuota(q Quota) Quota {
+func (s *Store) normalizeQuota(q Quota) Quota {
 	if q.MaxBytes == 0 {
 		q.MaxBytes = s.defaultVolumeMaxBytes
 	}
 	return q
 }
 
-func (s *pgStore) diskSizeBytes(maxBytes int64) int64 {
+func (s *Store) diskSizeBytes(maxBytes int64) int64 {
 	if maxBytes > 0 {
 		return maxBytes
 	}
 	return s.defaultVolumeMaxBytes
 }
 
-func (s *pgStore) mountDeltaDir(volID VolumeID, mountID MountID) string {
+func (s *Store) mountDeltaDir(volID VolumeID, mountID MountID) string {
 	if s.blockDataDir == "" {
 		return ""
 	}
 	return filepath.Join(s.blockDataDir, "branch-deltas", string(volID), string(mountID))
 }
 
-func (s *pgStore) volumeDeltaDir(volID VolumeID) string {
+func (s *Store) volumeDeltaDir(volID VolumeID) string {
 	if s.blockDataDir == "" {
 		return ""
 	}
 	return filepath.Join(s.blockDataDir, "branch-deltas", string(volID))
 }
 
-func (s *pgStore) removeVolumeDeltaDir(volID VolumeID) {
+func (s *Store) removeVolumeDeltaDir(volID VolumeID) {
 	if dir := s.volumeDeltaDir(volID); dir != "" {
 		_ = os.RemoveAll(dir)
 	}
 }
 
-func (s *pgStore) withReadTx(ctx context.Context, fn func(q *sqlcgen.Queries) error) error {
+func (s *Store) withReadTx(ctx context.Context, fn func(q *sqlcgen.Queries) error) error {
 	tx, err := s.db.BeginTx(ctx, pgx.TxOptions{
 		IsoLevel:   pgx.RepeatableRead,
 		AccessMode: pgx.ReadOnly,
@@ -361,7 +336,7 @@ func (s *pgStore) withReadTx(ctx context.Context, fn func(q *sqlcgen.Queries) er
 	return fn(sqlcgen.New(tx))
 }
 
-func (s *pgStore) withWriteTx(ctx context.Context, fn func(tx pgx.Tx, q *sqlcgen.Queries) error) error {
+func (s *Store) withWriteTx(ctx context.Context, fn func(tx pgx.Tx, q *sqlcgen.Queries) error) error {
 	tx, err := s.db.Begin(ctx)
 	if err != nil {
 		return err
@@ -539,7 +514,7 @@ func resolveReadableLayerTx(ctx context.Context, q *sqlcgen.Queries, volID Volum
 	return layer.LayerID(c.LayerID), nil
 }
 
-func (s *pgStore) resolveReadableLayer(ctx context.Context, volID VolumeID, ref string) (layer.LayerID, error) {
+func (s *Store) resolveReadableLayer(ctx context.Context, volID VolumeID, ref string) (layer.LayerID, error) {
 	var layerID layer.LayerID
 	err := s.withReadTx(ctx, func(q *sqlcgen.Queries) error {
 		var err error

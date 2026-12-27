@@ -1,7 +1,6 @@
 package vhostblk
 
 import (
-	"context"
 	"errors"
 	"log/slog"
 	"os"
@@ -32,10 +31,6 @@ type BlockBackend interface {
 	BlockSize() uint32
 	ReadOnly() bool
 	ID() string
-}
-
-type Driver interface {
-	Serve(ctx context.Context, socketPath string, backend BlockBackend) (Server, error)
 }
 
 type Server interface {
@@ -115,7 +110,7 @@ func WithSlowBlockThreshold(d time.Duration) Option {
 	}
 }
 
-func NewDriver(opts ...Option) Driver {
+func NewDriver(opts ...Option) *UDSDriver {
 	cfg := driverConfig{
 		numQueues:    DefaultNumQueues,
 		maxQueueSize: DefaultMaxQueueSize,
@@ -130,12 +125,12 @@ func NewDriver(opts ...Option) Driver {
 	if cfg.logger == nil {
 		cfg.logger = slog.New(slog.DiscardHandler)
 	}
-	return &udsDriver{
+	return &UDSDriver{
 		cfg:   cfg,
 		ioSem: make(chan struct{}, maxGlobalIOWorkers),
 	}
 }
 
-func NewMockDriver() Driver {
-	return &mockDriver{}
+func NewMockDriver() *MockDriver {
+	return &MockDriver{}
 }

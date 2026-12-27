@@ -34,15 +34,20 @@ func ExtentsSize(extents []Extent) (int64, error) {
 	return total, nil
 }
 
+type Reader interface {
+	ReadAt(ctx context.Context, key ObjectKey, dst []byte, off int64) (int, error)
+	ReadBatch(ctx context.Context, reqs []ReadRequest) ([]ReadResult, error)
+}
+
 type ExtentReader struct {
 	ctx     context.Context
-	store   Store
+	store   Reader
 	extents []Extent
 	ends    []int64
 	size    int64
 }
 
-func NewExtentReader(ctx context.Context, s Store, extents []Extent) (*ExtentReader, error) {
+func NewExtentReader(ctx context.Context, s Reader, extents []Extent) (*ExtentReader, error) {
 	if ctx == nil {
 		return nil, ErrNilContext
 	}
@@ -140,7 +145,7 @@ func (r *ExtentReader) ReadAt(dst []byte, off int64) (int, error) {
 	return readTotal, nil
 }
 
-func readRequestsExact(ctx context.Context, s Store, reqs []ReadRequest) (int, error) {
+func readRequestsExact(ctx context.Context, s Reader, reqs []ReadRequest) (int, error) {
 	results, err := ReadBatchExact(ctx, s, reqs)
 	if err != nil {
 		return 0, err
@@ -155,7 +160,7 @@ func readRequestsExact(ctx context.Context, s Store, reqs []ReadRequest) (int, e
 	return readTotal, nil
 }
 
-func ReadBatchExact(ctx context.Context, s Store, reqs []ReadRequest) ([]ReadResult, error) {
+func ReadBatchExact(ctx context.Context, s Reader, reqs []ReadRequest) ([]ReadResult, error) {
 	if ctx == nil {
 		return nil, ErrNilContext
 	}
@@ -223,7 +228,7 @@ func ReadBatchExact(ctx context.Context, s Store, reqs []ReadRequest) ([]ReadRes
 	return out, nil
 }
 
-func ReadExact(ctx context.Context, s Store, key ObjectKey, dst []byte, off int64) (int, error) {
+func ReadExact(ctx context.Context, s Reader, key ObjectKey, dst []byte, off int64) (int, error) {
 	if ctx == nil {
 		return 0, ErrNilContext
 	}

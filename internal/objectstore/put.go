@@ -31,7 +31,7 @@ func (cr ctxReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
-func (s *localStore) Put(ctx context.Context, payload io.Reader) ([]Extent, error) {
+func (s *Store) Put(ctx context.Context, payload io.Reader) ([]Extent, error) {
 	start := time.Now()
 	if ctx == nil {
 		s.stats.putErrors.Add(1)
@@ -84,7 +84,7 @@ func (s *localStore) Put(ctx context.Context, payload io.Reader) ([]Extent, erro
 	}
 }
 
-func (s *localStore) writeSingleObject(ctx context.Context, br *bufio.Reader, copyBuf []byte) (Extent, error) {
+func (s *Store) writeSingleObject(ctx context.Context, br *bufio.Reader, copyBuf []byte) (Extent, error) {
 	if err := ctx.Err(); err != nil {
 		return Extent{}, err
 	}
@@ -147,7 +147,7 @@ func (s *localStore) writeSingleObject(ctx context.Context, br *bufio.Reader, co
 	}, nil
 }
 
-func (s *localStore) rollbackExtents(extents []Extent) {
+func (s *Store) rollbackExtents(extents []Extent) {
 	for _, ext := range extents {
 		if path, err := s.objectPath(ext.Key); err == nil {
 			_ = os.Remove(path)

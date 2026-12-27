@@ -194,8 +194,6 @@ func (m *mockOCIStore) Prune(_ context.Context) (oci.PruneResult, error) {
 }
 
 type mockVolumeStore struct {
-	volume.Store
-
 	mu        sync.Mutex
 	seq       int
 	volumes   map[volume.VolumeID]volume.Volume
@@ -234,7 +232,7 @@ func (m *mockVolumeStore) nextID(prefix string) string {
 	return fmt.Sprintf("%s-%d", prefix, m.seq)
 }
 
-func (m *mockVolumeStore) Close() error { return nil }
+func (m *mockVolumeStore) ImageCacheStats() (int, int) { return 0, 0 }
 
 func (m *mockVolumeStore) CreateVolume(_ context.Context, opts volume.CreateVolumeOptions) (volume.Volume, volume.Commit, error) {
 	m.mu.Lock()

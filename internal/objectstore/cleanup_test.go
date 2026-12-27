@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"slices"
 	"testing"
 	"time"
@@ -16,18 +15,6 @@ type stubDeleteStore struct {
 	deleteFn func(ctx context.Context, key objectstore.ObjectKey) error
 	deleted  []objectstore.ObjectKey
 	ctxs     []context.Context
-}
-
-func (s *stubDeleteStore) Put(ctx context.Context, payload io.Reader) ([]objectstore.Extent, error) {
-	return nil, errors.New("not implemented")
-}
-
-func (s *stubDeleteStore) ReadAt(ctx context.Context, key objectstore.ObjectKey, dst []byte, off int64) (int, error) {
-	return 0, errors.New("not implemented")
-}
-
-func (s *stubDeleteStore) ReadBatch(ctx context.Context, reqs []objectstore.ReadRequest) ([]objectstore.ReadResult, error) {
-	return nil, errors.New("not implemented")
 }
 
 func (s *stubDeleteStore) Delete(ctx context.Context, key objectstore.ObjectKey) error {

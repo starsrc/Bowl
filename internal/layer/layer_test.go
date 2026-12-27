@@ -26,7 +26,7 @@ import (
 type testEnv struct {
 	pool    *pgxpool.Pool
 	dataDir string
-	objects objectstore.Store
+	objects *objectstore.Store
 	store   layer.Store
 }
 

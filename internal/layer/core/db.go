@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -14,9 +15,16 @@ import (
 	"github.com/starsrc/bowl/internal/objectstore"
 )
 
+type ObjectStore interface {
+	Put(ctx context.Context, payload io.Reader) ([]objectstore.Extent, error)
+	ReadAt(ctx context.Context, key objectstore.ObjectKey, dst []byte, off int64) (int, error)
+	ReadBatch(ctx context.Context, reqs []objectstore.ReadRequest) ([]objectstore.ReadResult, error)
+	Delete(ctx context.Context, key objectstore.ObjectKey) error
+}
+
 type Base struct {
 	DB      *pgxpool.Pool
-	Objects objectstore.Store
+	Objects ObjectStore
 	Queries *sqlcgen.Queries
 	Now     func() time.Time
 }

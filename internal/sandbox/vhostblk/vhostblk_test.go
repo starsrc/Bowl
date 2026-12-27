@@ -1364,7 +1364,7 @@ func TestRateLimiterAndDriverOptions(t *testing.T) {
 		WithRateLimit(50, 4096),
 		WithSocketMode(0o660),
 		WithSocketGID(1000),
-	).(*udsDriver)
+	)
 	if drv.cfg.iopsPerSec != 50 || drv.cfg.bytesPerSec != 4096 {
 		t.Fatalf("unexpected rate limit cfg: %+v", drv.cfg)
 	}
@@ -1372,7 +1372,7 @@ func TestRateLimiterAndDriverOptions(t *testing.T) {
 		t.Fatalf("unexpected socket cfg: %+v", drv.cfg)
 	}
 
-	defaultDrv := NewDriver().(*udsDriver)
+	defaultDrv := NewDriver()
 	if defaultDrv.cfg.socketMode != 0o600 || defaultDrv.cfg.socketGID != -1 {
 		t.Fatalf("unexpected default socket cfg: %+v", defaultDrv.cfg)
 	}

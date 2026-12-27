@@ -18,6 +18,7 @@ import (
 	"github.com/starsrc/bowl/internal/objectstore"
 	"github.com/starsrc/bowl/internal/obs"
 	"github.com/starsrc/bowl/internal/oci"
+	"github.com/starsrc/bowl/internal/sandbox"
 	"github.com/starsrc/bowl/internal/sandbox/egress"
 	"github.com/starsrc/bowl/internal/sandbox/vhostblk"
 	"github.com/starsrc/bowl/internal/sandbox/vmm"
@@ -28,7 +29,8 @@ type Config = config.Config
 type DriverBundle struct {
 	Name        string
 	VMM         vmm.Driver
-	BlockServer vhostblk.Driver
+	BlockServer sandbox.BlockServer
+	BlockStats  *vhostblk.UDSDriver
 	Isolator    egress.NetIsolator
 }
 

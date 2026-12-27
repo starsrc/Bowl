@@ -8,7 +8,7 @@ import (
 	"github.com/starsrc/bowl/internal/volume/metadata/sqlcgen"
 )
 
-func (s *pgStore) ResolveRef(ctx context.Context, volID VolumeID, ref string) (Commit, error) {
+func (s *Store) ResolveRef(ctx context.Context, volID VolumeID, ref string) (Commit, error) {
 	if ctx == nil {
 		return Commit{}, ErrNilContext
 	}
@@ -34,7 +34,7 @@ func (s *pgStore) ResolveRef(ctx context.Context, volID VolumeID, ref string) (C
 	return commitRowToCommit(row), nil
 }
 
-func (s *pgStore) CreateBranch(ctx context.Context, volID VolumeID, name, fromRef string) (Branch, error) {
+func (s *Store) CreateBranch(ctx context.Context, volID VolumeID, name, fromRef string) (Branch, error) {
 	if ctx == nil {
 		return Branch{}, ErrNilContext
 	}
@@ -85,7 +85,7 @@ func (s *pgStore) CreateBranch(ctx context.Context, volID VolumeID, name, fromRe
 	return branchRowToBranch(row), nil
 }
 
-func (s *pgStore) GetBranch(ctx context.Context, volID VolumeID, name string) (Branch, error) {
+func (s *Store) GetBranch(ctx context.Context, volID VolumeID, name string) (Branch, error) {
 	if ctx == nil {
 		return Branch{}, ErrNilContext
 	}
@@ -112,7 +112,7 @@ func (s *pgStore) GetBranch(ctx context.Context, volID VolumeID, name string) (B
 	return branchRowToBranch(row), nil
 }
 
-func (s *pgStore) ListBranches(ctx context.Context, volID VolumeID) ([]Branch, error) {
+func (s *Store) ListBranches(ctx context.Context, volID VolumeID) ([]Branch, error) {
 	if ctx == nil {
 		return nil, ErrNilContext
 	}
@@ -146,7 +146,7 @@ func (s *pgStore) ListBranches(ctx context.Context, volID VolumeID) ([]Branch, e
 	return out, nil
 }
 
-func (s *pgStore) ResetBranch(ctx context.Context, volID VolumeID, name, targetRef string, opts ResetBranchOptions) (Branch, error) {
+func (s *Store) ResetBranch(ctx context.Context, volID VolumeID, name, targetRef string, opts ResetBranchOptions) (Branch, error) {
 	if ctx == nil {
 		return Branch{}, ErrNilContext
 	}
@@ -226,7 +226,7 @@ func (s *pgStore) ResetBranch(ctx context.Context, volID VolumeID, name, targetR
 	return branchRowToBranch(row), nil
 }
 
-func (s *pgStore) DeleteBranch(ctx context.Context, volID VolumeID, name string) error {
+func (s *Store) DeleteBranch(ctx context.Context, volID VolumeID, name string) error {
 	if ctx == nil {
 		return ErrNilContext
 	}

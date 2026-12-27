@@ -107,7 +107,7 @@ func (g *flightGroup[T]) Do(ctx context.Context, key string, fn func(workCtx con
 	}
 }
 
-func (s *pgStore) Pull(ctx context.Context, ref string, opts PullOptions) (Image, error) {
+func (s *Store) Pull(ctx context.Context, ref string, opts PullOptions) (Image, error) {
 	if ctx == nil {
 		return Image{}, ErrNilContext
 	}
@@ -153,7 +153,7 @@ func (s *pgStore) Pull(ctx context.Context, ref string, opts PullOptions) (Image
 	})
 }
 
-func (s *pgStore) tryLocalPullHit(ctx context.Context, parsed ParsedRef, platform Platform) (Image, bool, error) {
+func (s *Store) tryLocalPullHit(ctx context.Context, parsed ParsedRef, platform Platform) (Image, bool, error) {
 	if img, ok, err := s.lookupTagImage(ctx, parsed.Canonical, platform); err != nil {
 		return Image{}, false, err
 	} else if ok {
@@ -195,7 +195,7 @@ func (s *pgStore) tryLocalPullHit(ctx context.Context, parsed ParsedRef, platfor
 	return img, found, nil
 }
 
-func (s *pgStore) remoteBlobOptions(ctx context.Context) []remote.Option {
+func (s *Store) remoteBlobOptions(ctx context.Context) []remote.Option {
 	opts := []remote.Option{
 		remote.WithAuth(authn.Anonymous),
 		remote.WithContext(ctx),
@@ -206,7 +206,7 @@ func (s *pgStore) remoteBlobOptions(ctx context.Context) []remote.Option {
 	return opts
 }
 
-func (s *pgStore) pullRemote(ctx context.Context, parsed ParsedRef, platform Platform) (Image, error) {
+func (s *Store) pullRemote(ctx context.Context, parsed ParsedRef, platform Platform) (Image, error) {
 	remoteOpts := append(s.remoteBlobOptions(ctx), remote.WithPlatform(v1.Platform{
 		OS:           platform.OS,
 		Architecture: platform.Architecture,
@@ -411,7 +411,7 @@ func (s *pgStore) pullRemote(ctx context.Context, parsed ParsedRef, platform Pla
 	return result, nil
 }
 
-func (s *pgStore) tryCommitExistingImagePull(
+func (s *Store) tryCommitExistingImagePull(
 	ctx context.Context,
 	manifestDigest string,
 	parsed ParsedRef,
@@ -456,7 +456,7 @@ func (s *pgStore) tryCommitExistingImagePull(
 	return result, found, nil
 }
 
-func (s *pgStore) lookupChainLayer(ctx context.Context, chainID string) (sqlcgen.OciChainLayer, bool, error) {
+func (s *Store) lookupChainLayer(ctx context.Context, chainID string) (sqlcgen.OciChainLayer, bool, error) {
 	row, err := s.queries.GetChainLayer(ctx, chainID)
 	if err == nil {
 		return row, true, nil
@@ -467,14 +467,14 @@ func (s *pgStore) lookupChainLayer(ctx context.Context, chainID string) (sqlcgen
 	return sqlcgen.OciChainLayer{}, false, err
 }
 
-func (s *pgStore) insertInflightLayer(ctx context.Context, layerID layer.LayerID) error {
+func (s *Store) insertInflightLayer(ctx context.Context, layerID layer.LayerID) error {
 	return s.queries.InsertInflightLayer(ctx, sqlcgen.InsertInflightLayerParams{
 		LayerID:     string(layerID),
 		CreatedAtNs: s.nowNS(),
 	})
 }
 
-func (s *pgStore) ensureEmptyChainLayer(ctx context.Context) (sqlcgen.OciChainLayer, error) {
+func (s *Store) ensureEmptyChainLayer(ctx context.Context) (sqlcgen.OciChainLayer, error) {
 	if row, ok, err := s.lookupChainLayer(ctx, EmptyChainID); err != nil {
 		return sqlcgen.OciChainLayer{}, err
 	} else if ok {
@@ -530,7 +530,7 @@ func (s *pgStore) ensureEmptyChainLayer(ctx context.Context) (sqlcgen.OciChainLa
 	})
 }
 
-func (s *pgStore) ensureChainLayer(
+func (s *Store) ensureChainLayer(
 	ctx context.Context,
 	repo name.Repository,
 	chainID string,
@@ -622,7 +622,7 @@ func (s *pgStore) ensureChainLayer(
 	})
 }
 
-func (s *pgStore) commitChainLayer(
+func (s *Store) commitChainLayer(
 	ctx context.Context,
 	chainID string,
 	parentChainID pgtype.Text,
@@ -667,7 +667,7 @@ func (s *pgStore) commitChainLayer(
 	return row, duplicate, err
 }
 
-func (s *pgStore) streamAndUnpackLayer(
+func (s *Store) streamAndUnpackLayer(
 	ctx context.Context,
 	layerID layer.LayerID,
 	v1Layer v1.Layer,

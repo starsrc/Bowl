@@ -17,12 +17,11 @@ import (
 	"github.com/starsrc/bowl/internal/layer/metadata/sqlcgen"
 	"github.com/starsrc/bowl/internal/layer/namespace"
 	"github.com/starsrc/bowl/internal/layer/xattr"
-	"github.com/starsrc/bowl/internal/objectstore"
 )
 
 type Options struct {
 	DB      *pgxpool.Pool
-	Objects objectstore.Store
+	Objects core.ObjectStore
 }
 
 type Lifecycle interface {

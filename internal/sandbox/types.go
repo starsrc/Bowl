@@ -25,13 +25,32 @@ func (f ImageResolverFunc) Resolve(ctx context.Context, imageRef string) (volume
 	return f(ctx, imageRef)
 }
 
+type VolumeStore interface {
+	GetVolume(ctx context.Context, id volume.VolumeID) (volume.Volume, error)
+	CreateVolume(ctx context.Context, opts volume.CreateVolumeOptions) (volume.Volume, volume.Commit, error)
+	DeleteVolume(ctx context.Context, id volume.VolumeID) error
+	OpenBlockMount(ctx context.Context, opts volume.AcquireMountOptions) (*volume.BlockMount, error)
+	ResolveRef(ctx context.Context, volID volume.VolumeID, ref string) (volume.Commit, error)
+	CreateBranch(ctx context.Context, volID volume.VolumeID, name, fromRef string) (volume.Branch, error)
+	DeleteBranch(ctx context.Context, volID volume.VolumeID, name string) error
+}
+
+type EgressManager interface {
+	Attach(ctx context.Context, opts egress.AttachOptions) (egress.Attachment, error)
+	Detach(ctx context.Context, sandboxID string) error
+}
+
+type BlockServer interface {
+	Serve(ctx context.Context, socketPath string, backend vhostblk.BlockBackend) (vhostblk.Server, error)
+}
+
 type Options struct {
 	DB                     *pgxpool.Pool
-	Volumes                volume.Store
-	Egress                 egress.Manager
+	Volumes                VolumeStore
+	Egress                 EgressManager
 	Ingress                ingress.RouteStore
 	VMM                    vmm.Driver
-	BlockServer            vhostblk.Driver
+	BlockServer            BlockServer
 	Images                 ImageResolver
 	WorkDir                string
 	LeaseTTL               time.Duration

@@ -111,6 +111,7 @@ func resolveDrivers(cfg Config, logger *slog.Logger) (DriverBundle, error) {
 		Name:        "firecracker",
 		VMM:         fcDriver,
 		BlockServer: blkDriver,
+		BlockStats:  blkDriver,
 		Isolator:    isolator,
 	}, nil
 }

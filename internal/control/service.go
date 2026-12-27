@@ -23,12 +23,72 @@ import (
 
 const healthPingTimeout = 3 * time.Second
 
+type ImageStore interface {
+	Pull(ctx context.Context, ref string, opts oci.PullOptions) (oci.Image, error)
+	Resolve(ctx context.Context, ref string, platform oci.Platform) (oci.Image, error)
+	ListImages(ctx context.Context) ([]oci.Image, error)
+	Tag(ctx context.Context, digest string, ref string, platform oci.Platform) (oci.Tag, error)
+	ListTags(ctx context.Context) ([]oci.Tag, error)
+	Remove(ctx context.Context, refOrDigest string, opts oci.RemoveOptions) (oci.RemoveResult, error)
+	Prune(ctx context.Context) (oci.PruneResult, error)
+}
+
+type VolumeStore interface {
+	CreateVolume(ctx context.Context, opts volume.CreateVolumeOptions) (volume.Volume, volume.Commit, error)
+	GetVolume(ctx context.Context, id volume.VolumeID) (volume.Volume, error)
+	ListVolumes(ctx context.Context) ([]volume.Volume, error)
+	UpdateQuota(ctx context.Context, id volume.VolumeID, quota volume.Quota) (volume.Volume, error)
+	DeleteVolume(ctx context.Context, id volume.VolumeID) error
+
+	ResolveRef(ctx context.Context, volID volume.VolumeID, ref string) (volume.Commit, error)
+	GetCommit(ctx context.Context, volID volume.VolumeID, commitID volume.CommitID) (volume.Commit, error)
+	Log(ctx context.Context, volID volume.VolumeID, ref string, opts volume.LogOptions) ([]volume.Commit, error)
+
+	CreateBranch(ctx context.Context, volID volume.VolumeID, name, fromRef string) (volume.Branch, error)
+	GetBranch(ctx context.Context, volID volume.VolumeID, name string) (volume.Branch, error)
+	ListBranches(ctx context.Context, volID volume.VolumeID) ([]volume.Branch, error)
+	ResetBranch(ctx context.Context, volID volume.VolumeID, name, targetRef string, opts volume.ResetBranchOptions) (volume.Branch, error)
+	DeleteBranch(ctx context.Context, volID volume.VolumeID, name string) error
+
+	ListMounts(ctx context.Context, volID volume.VolumeID) ([]volume.Mount, error)
+
+	Diff(ctx context.Context, volID volume.VolumeID, baseRef, targetRef, subpath string) ([]layer.DiffEntry, error)
+	Merge(ctx context.Context, volID volume.VolumeID, targetBranch, sourceRef string, opts volume.MergeOptions) (volume.MergeResult, error)
+	MergeSubpath(ctx context.Context, volID volume.VolumeID, targetBranch, sourceRef, subpath string, opts volume.MergeOptions) (volume.MergeResult, error)
+
+	StatPath(ctx context.Context, volID volume.VolumeID, ref, path string) (layer.Attr, error)
+	ReadDir(ctx context.Context, volID volume.VolumeID, ref, path string) ([]layer.DirEntry, error)
+	ReadFile(ctx context.Context, volID volume.VolumeID, ref, path string) ([]byte, error)
+	WriteFile(ctx context.Context, volID volume.VolumeID, branch, path string, data []byte, opts volume.WritePathOptions) (volume.Commit, error)
+	DeletePath(ctx context.Context, volID volume.VolumeID, branch, path string, opts volume.DeletePathOptions) (volume.Commit, error)
+
+	ImageCacheStats() (total int, idle int)
+}
+
+type EgressManager interface {
+	CreatePolicy(ctx context.Context, opts egress.CreatePolicyOptions) (egress.Policy, error)
+	GetPolicy(ctx context.Context, id egress.PolicyID) (egress.Policy, error)
+	ListPolicies(ctx context.Context) ([]egress.Policy, error)
+	UpdatePolicy(ctx context.Context, id egress.PolicyID, opts egress.UpdatePolicyOptions) (egress.Policy, error)
+	DeletePolicy(ctx context.Context, id egress.PolicyID) error
+	BindSecret(ctx context.Context, policyID egress.PolicyID, secretID egress.SecretID) error
+	UnbindSecret(ctx context.Context, policyID egress.PolicyID, secretID egress.SecretID) error
+
+	CreateSecret(ctx context.Context, opts egress.CreateSecretOptions) (egress.Secret, error)
+	GetSecret(ctx context.Context, id egress.SecretID) (egress.Secret, error)
+	ListSecrets(ctx context.Context) ([]egress.Secret, error)
+	UpdateSecret(ctx context.Context, id egress.SecretID, opts egress.UpdateSecretOptions) (egress.Secret, error)
+	DeleteSecret(ctx context.Context, id egress.SecretID) error
+
+	ListAuditEvents(ctx context.Context, filter egress.AuditFilter) ([]egress.AuditEvent, error)
+}
+
 type Options struct {
 	DB            *pgxpool.Pool
-	Images        oci.Store
-	Volumes       volume.Store
+	Images        ImageStore
+	Volumes       VolumeStore
 	Sandboxes     *sandbox.Manager
-	Egress        egress.Manager
+	Egress        EgressManager
 	SandboxDomain string
 	IngressScheme string
 	DriverName    string
@@ -38,10 +98,10 @@ type Options struct {
 
 type Service struct {
 	db            *pgxpool.Pool
-	images        oci.Store
-	volumes       volume.Store
+	images        ImageStore
+	volumes       VolumeStore
 	sandboxes     *sandbox.Manager
-	egress        egress.Manager
+	egress        EgressManager
 	sandboxDomain string
 	ingressScheme string
 	driverName    string
@@ -125,11 +185,9 @@ func (s *Service) Health(ctx context.Context) (api.HealthResponse, error) {
 		}
 	}
 	if s.volumes != nil {
-		if sp, ok := s.volumes.(volume.StatsProvider); ok {
-			total, idle := sp.ImageCacheStats()
-			resp.ImageCacheTotal = total
-			resp.ImageCacheIdle = idle
-		}
+		total, idle := s.volumes.ImageCacheStats()
+		resp.ImageCacheTotal = total
+		resp.ImageCacheIdle = idle
 	}
 	if s.sandboxes != nil {
 		resp.ActiveSandboxes = s.sandboxes.ActiveCount()

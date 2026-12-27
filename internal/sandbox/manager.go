@@ -123,11 +123,11 @@ func (inst *instance) info() Sandbox {
 
 type Manager struct {
 	queries            *sqlcgen.Queries
-	volumes            volume.Store
-	egressMgr          egress.Manager
+	volumes            VolumeStore
+	egressMgr          EgressManager
 	ingressStore       ingress.RouteStore
 	vmmDriver          vmm.Driver
-	blockServer        vhostblk.Driver
+	blockServer        BlockServer
 	images             ImageResolver
 	workDir            string
 	leaseTTL           time.Duration

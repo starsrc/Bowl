@@ -303,7 +303,6 @@ func TestDialIngressEndToEndAndRateLimit(t *testing.T) {
 }
 
 type stubVolumeStore struct {
-	volume.Store
 	getCalls    atomic.Int64
 	createCalls atomic.Int64
 	branches    sync.Map

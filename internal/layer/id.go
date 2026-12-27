@@ -7,6 +7,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/google/uuid"
+
+	"github.com/starsrc/bowl/internal/idval"
 )
 
 type LayerID string
@@ -15,7 +17,7 @@ type Ino uint64
 
 const (
 	RootIno            Ino = 1
-	MaxLayerIDLength       = 128
+	MaxLayerIDLength       = idval.DefaultMaxLength
 	MaxEntryNameLength     = 255
 )
 
@@ -35,28 +37,7 @@ func GenerateLayerID() (LayerID, error) {
 }
 
 func ValidateLayerID(id LayerID) error {
-	if len(id) == 0 {
-		return fmt.Errorf("%w: layer id must not be empty", ErrInvalidInput)
-	}
-	if len(id) > MaxLayerIDLength {
-		return fmt.Errorf("%w: layer id length %d exceeds max %d", ErrInvalidInput, len(id), MaxLayerIDLength)
-	}
-	if id == "." || id == ".." {
-		return fmt.Errorf("%w: layer id must not be %q", ErrInvalidInput, id)
-	}
-	for i := 0; i < len(id); i++ {
-		if !isValidLayerIDByte(id[i]) {
-			return fmt.Errorf("%w: layer id contains invalid byte 0x%02x at index %d", ErrInvalidInput, id[i], i)
-		}
-	}
-	return nil
-}
-
-func isValidLayerIDByte(c byte) bool {
-	return (c >= 'A' && c <= 'Z') ||
-		(c >= 'a' && c <= 'z') ||
-		(c >= '0' && c <= '9') ||
-		c == '.' || c == '_' || c == '-'
+	return idval.Validate(string(id), "layer id", MaxLayerIDLength, ErrInvalidInput)
 }
 
 func ValidateEntryName(name string) error {

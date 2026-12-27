@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/starsrc/bowl/internal/idval"
 	"github.com/starsrc/bowl/internal/sandbox/egress/metadata"
 	"github.com/starsrc/bowl/internal/sandbox/egress/metadata/sqlcgen"
 )
@@ -33,7 +34,7 @@ var (
 
 const (
 	MasterKeySize     = 32
-	MaxIDLength       = 128
+	MaxIDLength       = idval.DefaultMaxLength
 	defaultAuditLimit = 100
 )
 
@@ -280,36 +281,11 @@ func GenerateSecretID() (SecretID, error) {
 }
 
 func ValidatePolicyID(id PolicyID) error {
-	return validateID("policy id", string(id))
+	return idval.Validate(string(id), "policy id", MaxIDLength, ErrInvalidInput)
 }
 
 func ValidateSecretID(id SecretID) error {
-	return validateID("secret id", string(id))
-}
-
-func validateID(label, raw string) error {
-	if len(raw) == 0 {
-		return fmt.Errorf("%w: %s must not be empty", ErrInvalidInput, label)
-	}
-	if len(raw) > MaxIDLength {
-		return fmt.Errorf("%w: %s length %d exceeds max %d", ErrInvalidInput, label, len(raw), MaxIDLength)
-	}
-	if raw == "." || raw == ".." {
-		return fmt.Errorf("%w: %s must not be %q", ErrInvalidInput, label, raw)
-	}
-	for i := 0; i < len(raw); i++ {
-		if !isValidIDByte(raw[i]) {
-			return fmt.Errorf("%w: %s contains invalid byte 0x%02x at index %d", ErrInvalidInput, label, raw[i], i)
-		}
-	}
-	return nil
-}
-
-func isValidIDByte(c byte) bool {
-	return (c >= 'A' && c <= 'Z') ||
-		(c >= 'a' && c <= 'z') ||
-		(c >= '0' && c <= '9') ||
-		c == '.' || c == '_' || c == '-'
+	return idval.Validate(string(id), "secret id", MaxIDLength, ErrInvalidInput)
 }
 
 func isUniqueViolation(err error) bool {

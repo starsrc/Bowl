@@ -6,10 +6,12 @@ import (
 	"path/filepath"
 
 	"github.com/google/uuid"
+
+	"github.com/starsrc/bowl/internal/idval"
 )
 
 const (
-	MaxKeyLength = 128
+	MaxKeyLength = idval.DefaultMaxLength
 	hexDigits    = "0123456789abcdef"
 )
 
@@ -22,28 +24,7 @@ func GenerateObjectKey() (ObjectKey, error) {
 }
 
 func ValidateKey(key ObjectKey) error {
-	if len(key) == 0 {
-		return fmt.Errorf("%w: key must not be empty", ErrInvalidInput)
-	}
-	if len(key) > MaxKeyLength {
-		return fmt.Errorf("%w: key length %d exceeds max %d", ErrInvalidInput, len(key), MaxKeyLength)
-	}
-	if key == "." || key == ".." {
-		return fmt.Errorf("%w: key must not be %q", ErrInvalidInput, key)
-	}
-	for i := 0; i < len(key); i++ {
-		if !isValidKeyByte(key[i]) {
-			return fmt.Errorf("%w: key contains invalid byte 0x%02x at index %d", ErrInvalidInput, key[i], i)
-		}
-	}
-	return nil
-}
-
-func isValidKeyByte(c byte) bool {
-	return (c >= 'A' && c <= 'Z') ||
-		(c >= 'a' && c <= 'z') ||
-		(c >= '0' && c <= '9') ||
-		c == '.' || c == '_' || c == '-'
+	return idval.Validate(string(key), "key", MaxKeyLength, ErrInvalidInput)
 }
 
 func ShardPrefix(key ObjectKey) (string, string) {

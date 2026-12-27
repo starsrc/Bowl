@@ -15,7 +15,7 @@ import (
 	"github.com/starsrc/bowl/internal/sandbox/egress"
 	"github.com/starsrc/bowl/internal/sandbox/ingress"
 	"github.com/starsrc/bowl/internal/sandbox/metadata/sqlcgen"
-	"github.com/starsrc/bowl/internal/sandbox/vmm"
+	"github.com/starsrc/bowl/internal/sandbox/vmm/vmmtest"
 	"github.com/starsrc/bowl/internal/volume"
 )
 
@@ -117,7 +117,7 @@ func TestCreateAutoGeneratesAuthSecretAndMintIngressTokenInMemory(t *testing.T) 
 	mgr, err := NewManager(Options{
 		Volumes:     &stubVolumeStore{},
 		Ingress:     routeStore,
-		VMM:         vmm.NewMockDriver(),
+		VMM:         vmmtest.NewFakeDriver(vmmtest.Hooks{}),
 		BlockServer: fakeSockBlockDriver{},
 		WorkDir:     workDir,
 	})
@@ -263,7 +263,7 @@ func TestPostgresMetadataPersistenceReconciliationAndMintIngressToken(t *testing
 		DB:          pool,
 		Volumes:     &stubVolumeStore{},
 		Ingress:     routeStore,
-		VMM:         vmm.NewMockDriver(),
+		VMM:         vmmtest.NewFakeDriver(vmmtest.Hooks{}),
 		BlockServer: fakeSockBlockDriver{},
 		WorkDir:     workDir,
 	})
@@ -369,7 +369,7 @@ func TestPostgresMetadataPersistenceReconciliationAndMintIngressToken(t *testing
 		DB:          pool,
 		Volumes:     &stubVolumeStore{},
 		Ingress:     ingress.NewMemoryRouteStore(),
-		VMM:         vmm.NewMockDriver(),
+		VMM:         vmmtest.NewFakeDriver(vmmtest.Hooks{}),
 		BlockServer: fakeSockBlockDriver{},
 		WorkDir:     workDir2,
 	})
@@ -522,7 +522,7 @@ func TestStoppedPersistedSandboxReturnsErrNotRunning(t *testing.T) {
 
 	mgr, err := NewManager(Options{
 		Volumes:     &stubVolumeStore{},
-		VMM:         vmm.NewMockDriver(),
+		VMM:         vmmtest.NewFakeDriver(vmmtest.Hooks{}),
 		BlockServer: fakeSockBlockDriver{},
 		WorkDir:     workDir,
 	})

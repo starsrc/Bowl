@@ -34,6 +34,7 @@ import (
 	"github.com/starsrc/bowl/internal/sandbox/ingress"
 	"github.com/starsrc/bowl/internal/sandbox/vhostblk"
 	"github.com/starsrc/bowl/internal/sandbox/vmm"
+	"github.com/starsrc/bowl/internal/sandbox/vmm/vmmtest"
 	"github.com/starsrc/bowl/internal/volume"
 	"github.com/starsrc/bowl/internal/volume/ext4blk"
 )
@@ -100,7 +101,7 @@ type sandboxTestEnv struct {
 	volumes      *volume.Store
 	blockDataDir string
 	egressMgr    *egress.Manager
-	mockVMM      *vmm.MockDriver
+	mockVMM      *vmmtest.FakeDriver
 	vmmDriver    *failingVMMDriver
 	blkDriver    *vhostblk.UDSDriver
 	mgr          *sandbox.Manager
@@ -198,8 +199,8 @@ func setupSandboxEnv(t *testing.T, egressOpts *egress.ManagerOptions) *sandboxTe
 		t.Fatalf("seal base image layer: %v", err)
 	}
 
-	mockVMM := vmm.NewMockDriver(vmm.MockHooks{
-		OnExec: func(ctx context.Context, vm *vmm.MockVM, req agentproto.ExecRequest) (agentproto.ExecResponse, error) {
+	mockVMM := vmmtest.NewFakeDriver(vmmtest.Hooks{
+		OnExec: func(ctx context.Context, vm *vmmtest.FakeVM, req agentproto.ExecRequest) (agentproto.ExecResponse, error) {
 			return agentproto.ExecResponse{
 				ExitCode: 0,
 				Stdout:   []byte(req.Command + ":" + strings.Join(req.Args, ",")),
@@ -1341,12 +1342,12 @@ func TestSandboxBootstrapEnvHardeningAndDialIngress(t *testing.T) {
 	}
 
 	var capturedExecEnv []string
-	env.mockVMM = vmm.NewMockDriver(vmm.MockHooks{
-		OnExec: func(ctx context.Context, vm *vmm.MockVM, req agentproto.ExecRequest) (agentproto.ExecResponse, error) {
+	env.mockVMM = vmmtest.NewFakeDriver(vmmtest.Hooks{
+		OnExec: func(ctx context.Context, vm *vmmtest.FakeVM, req agentproto.ExecRequest) (agentproto.ExecResponse, error) {
 			capturedExecEnv = append([]string(nil), req.Env...)
 			return agentproto.ExecResponse{ExitCode: 0}, nil
 		},
-		OnDialIngress: func(ctx context.Context, vm *vmm.MockVM, port uint32) (net.Conn, error) {
+		OnDialIngress: func(ctx context.Context, vm *vmmtest.FakeVM, port uint32) (net.Conn, error) {
 			if port != agentproto.IngressPort {
 				return nil, fmt.Errorf("unexpected ingress port %d", port)
 			}
@@ -1476,14 +1477,14 @@ func TestIngressManagerProxyLifecycleAndFork(t *testing.T) {
 	defer guestSrv.Close()
 
 	var failNextBootstrap atomic.Bool
-	mockVMM := vmm.NewMockDriver(vmm.MockHooks{
-		OnBootstrap: func(ctx context.Context, vm *vmm.MockVM, req agentproto.BootstrapRequest) (agentproto.BootstrapResponse, error) {
+	mockVMM := vmmtest.NewFakeDriver(vmmtest.Hooks{
+		OnBootstrap: func(ctx context.Context, vm *vmmtest.FakeVM, req agentproto.BootstrapRequest) (agentproto.BootstrapResponse, error) {
 			if failNextBootstrap.Swap(false) {
 				return agentproto.BootstrapResponse{}, errors.New("simulated bootstrap failure")
 			}
 			return agentproto.BootstrapResponse{ExposedPorts: req.ExposedPorts}, nil
 		},
-		OnDialIngress: func(ctx context.Context, vm *vmm.MockVM, port uint32) (net.Conn, error) {
+		OnDialIngress: func(ctx context.Context, vm *vmmtest.FakeVM, port uint32) (net.Conn, error) {
 			if port != agentproto.IngressPort {
 				return nil, fmt.Errorf("unexpected ingress port %d", port)
 			}

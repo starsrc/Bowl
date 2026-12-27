@@ -10,6 +10,16 @@ import (
 	"github.com/starsrc/bowl/internal/sandbox/agentproto"
 )
 
+const (
+	defaultVCPUCount          = 1
+	defaultMemSizeMiB         = 256
+	minGuestVsockCID          = 3
+	defaultVsockFilename      = "vsock.sock"
+	defaultKernelBootArgsBase = "console=ttyS0 reboot=k panic=-1 pci=off root=/dev/vda"
+	defaultTapNetmask         = "255.255.255.252"
+	defaultGuestNetIface      = "eth0"
+)
+
 var (
 	ErrNilContext      = errors.New("vmm: nil context")
 	ErrInvalidConfig   = errors.New("vmm: invalid config")
@@ -27,15 +37,14 @@ type VM interface {
 	Stop(ctx context.Context) error
 }
 
-type TokenBucket struct {
-	Size         int64 `json:"size"`
-	OneTimeBurst int64 `json:"one_time_burst,omitempty"`
-	RefillTimeMs int64 `json:"refill_time"`
-}
-
-type RateLimiterConfig struct {
-	Bandwidth *TokenBucket `json:"bandwidth,omitempty"`
-	Ops       *TokenBucket `json:"ops,omitempty"`
+type RuntimePaths struct {
+	UseJailer       bool
+	GID             int
+	ChrootDir       string
+	HostRootfsSock  string
+	HostVsockPath   string
+	GuestVsockPath  string
+	HostAPISockPath string
 }
 
 type StartConfig struct {
@@ -56,6 +65,47 @@ type StartConfig struct {
 	AgentPort         uint32
 }
 
+func (c StartConfig) Normalize(defaultKernel, defaultBootArgs string) StartConfig {
+	if c.VCPUCount <= 0 {
+		c.VCPUCount = defaultVCPUCount
+	}
+	if c.MemSizeMiB <= 0 {
+		c.MemSizeMiB = defaultMemSizeMiB
+	}
+	if c.KernelImagePath == "" {
+		c.KernelImagePath = defaultKernel
+	}
+	if c.KernelBootArgs == "" {
+		switch {
+		case defaultBootArgs != "":
+			c.KernelBootArgs = defaultBootArgs
+		case c.RootfsReadOnly:
+			c.KernelBootArgs = defaultKernelBootArgsBase + " ro"
+		default:
+			c.KernelBootArgs = defaultKernelBootArgsBase + " rw"
+		}
+	}
+	if c.TapDeviceName != "" && c.GuestIP != "" && c.HostIP != "" && !hasBootArgKey(c.KernelBootArgs, "ip") {
+		ipArg := "ip=" + c.GuestIP + "::" + c.HostIP + ":" + defaultTapNetmask + "::" + defaultGuestNetIface + ":off"
+		base := strings.TrimSpace(c.KernelBootArgs)
+		if base == "" {
+			c.KernelBootArgs = ipArg
+		} else {
+			c.KernelBootArgs = base + " " + ipArg
+		}
+	}
+	if c.VsockCID < minGuestVsockCID {
+		c.VsockCID = minGuestVsockCID
+	}
+	if c.VsockUDSPath == "" && c.WorkDir != "" {
+		c.VsockUDSPath = filepath.Join(c.WorkDir, defaultVsockFilename)
+	}
+	if c.AgentPort == 0 {
+		c.AgentPort = agentproto.DefaultPort
+	}
+	return c
+}
+
 func hasBootArgKey(bootArgs, key string) bool {
 	prefix := key + "="
 	for tok := range strings.FieldsSeq(bootArgs) {
@@ -64,38 +114,4 @@ func hasBootArgKey(bootArgs, key string) bool {
 		}
 	}
 	return false
-}
-
-func normalizeConfig(cfg StartConfig, defaultKernel, defaultBootArgs string) StartConfig {
-	if cfg.VCPUCount <= 0 {
-		cfg.VCPUCount = 1
-	}
-	if cfg.MemSizeMiB <= 0 {
-		cfg.MemSizeMiB = 256
-	}
-	if cfg.KernelImagePath == "" {
-		cfg.KernelImagePath = defaultKernel
-	}
-	if cfg.KernelBootArgs == "" {
-		if defaultBootArgs != "" {
-			cfg.KernelBootArgs = defaultBootArgs
-		} else if cfg.RootfsReadOnly {
-			cfg.KernelBootArgs = "console=ttyS0 reboot=k panic=-1 pci=off root=/dev/vda ro"
-		} else {
-			cfg.KernelBootArgs = "console=ttyS0 reboot=k panic=-1 pci=off root=/dev/vda rw"
-		}
-	}
-	if cfg.TapDeviceName != "" && cfg.GuestIP != "" && cfg.HostIP != "" && !hasBootArgKey(cfg.KernelBootArgs, "ip") {
-		cfg.KernelBootArgs = strings.TrimSpace(cfg.KernelBootArgs) + " ip=" + cfg.GuestIP + "::" + cfg.HostIP + ":255.255.255.252::eth0:off"
-	}
-	if cfg.VsockCID < 3 {
-		cfg.VsockCID = 3
-	}
-	if cfg.VsockUDSPath == "" && cfg.WorkDir != "" {
-		cfg.VsockUDSPath = filepath.Join(cfg.WorkDir, "vsock.sock")
-	}
-	if cfg.AgentPort == 0 {
-		cfg.AgentPort = agentproto.DefaultPort
-	}
-	return cfg
 }

@@ -30,6 +30,7 @@ import (
 	"github.com/starsrc/bowl/internal/sandbox/ingress"
 	"github.com/starsrc/bowl/internal/sandbox/vhostblk"
 	"github.com/starsrc/bowl/internal/sandbox/vmm"
+	"github.com/starsrc/bowl/internal/sandbox/vmm/vmmtest"
 	"github.com/starsrc/bowl/internal/volume"
 )
 
@@ -924,8 +925,8 @@ func newTestHarness(t *testing.T) *testHarness {
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(workDir) })
 
-	vmmDriver := vmm.NewMockDriver(vmm.MockHooks{
-		OnExec: func(_ context.Context, _ *vmm.MockVM, req agentproto.ExecRequest) (agentproto.ExecResponse, error) {
+	vmmDriver := vmmtest.NewFakeDriver(vmmtest.Hooks{
+		OnExec: func(_ context.Context, _ *vmmtest.FakeVM, req agentproto.ExecRequest) (agentproto.ExecResponse, error) {
 			return agentproto.ExecResponse{
 				ExitCode: 0,
 				Stdout:   append([]byte("ran:"+req.Command+":"), req.Stdin...),

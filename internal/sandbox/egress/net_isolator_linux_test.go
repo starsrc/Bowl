@@ -3,10 +3,10 @@
 package egress
 
 import (
+	"encoding/binary"
 	"errors"
 	"testing"
 
-	"github.com/starsrc/bowl/internal/sandbox/egress/bpf"
 	"golang.org/x/sys/unix"
 )
 
@@ -69,7 +69,7 @@ func TestNewTAPIsolatorRejectsNegativeOwner(t *testing.T) {
 func TestSendNetlinkAndWaitAckRetriesEINTR(t *testing.T) {
 	buildAck := func(errCode int32) []byte {
 		var resp [20]byte
-		bo := bpf.HostByteOrder()
+		bo := binary.NativeEndian
 		bo.PutUint32(resp[0:4], 20)
 		bo.PutUint16(resp[4:6], unix.NLMSG_ERROR)
 		bo.PutUint32(resp[16:20], uint32(errCode))

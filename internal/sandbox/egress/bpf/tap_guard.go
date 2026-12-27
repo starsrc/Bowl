@@ -8,85 +8,97 @@ import (
 	"github.com/cilium/ebpf/asm"
 )
 
+const ProgramName = "bowl_tap_guard"
+
 const (
-	ProgramName = "bowl_tap_guard"
+	rulesMapName       = "sandbox_rules"
+	rulesMapMaxEntries = 4096
 
-	RulesMapName = "sandbox_rules"
+	skbOffsetIfIndex int16 = 40
+	skbOffsetData    int16 = 76
+	skbOffsetDataEnd int16 = 80
 
-	RulesMapMaxEntries = 4096
+	tcActOK   = 0
+	tcActShot = 2
 
-	SkbOffsetIfindex = 40
-	SkbOffsetData    = 76
-	SkbOffsetDataEnd = 80
+	ethHeaderLen = 14
+	arpFrameLen  = 42
+	ipv4MinEnd   = 34
+	tcpMinLen    = 20
 
-	TCActOK   = 0
-	TCActShot = 2
+	etherTypeARP        uint16 = 0x0806
+	etherTypeIPv4       uint16 = 0x0800
+	arpHardwareEthernet uint16 = 1
+	arpOpRequest        uint16 = 1
+	arpOpReply          uint16 = 2
+	ipProtoTCP                 = 6
+	ipv4FragMask        uint16 = 0x3FFF
 
-	EthHeaderLen = 14
-	ARPFrameLen  = 42
-	IPv4MinEnd   = 34
-	TCPMinLen    = 20
+	ipv4Version    = 4
+	ipv4MinIHL     = 5
+	ipv4IHLMask    = 0x0f
+	arpEthAddrLen  = 6
+	arpIPv4AddrLen = 4
 
-	EthPArp      uint16 = 0x0806
-	EthPIp       uint16 = 0x0800
-	ARPHrdEth    uint16 = 1
-	ARPOpReq     uint16 = 1
-	ARPOpReply   uint16 = 2
-	IPProtoTCP          = 6
-	IPv4FragMask uint16 = 0x3FFF
+	stackOffIfIndexKey int16 = -4
+
+	ethOffSrcMAC     int16 = 6
+	ethOffSrcMACHigh int16 = 10
+	ethOffEtherType  int16 = 12
+
+	ipv4OffVerIHL  int16 = 14
+	ipv4OffFragOff int16 = 20
+	ipv4OffProto   int16 = 23
+	ipv4OffSrcIP   int16 = 26
+	ipv4OffDstIP   int16 = 30
+
+	tcpOffDstPort int16 = 2
+
+	arpOffHType   int16 = 14
+	arpOffPType   int16 = 16
+	arpOffHLen    int16 = 18
+	arpOffPLen    int16 = 19
+	arpOffOp      int16 = 20
+	arpOffSHA     int16 = 22
+	arpOffSHAHigh int16 = 26
+	arpOffSPA     int16 = 28
+	arpOffTPA     int16 = 38
 )
 
-type TapRule struct {
-	GuestMAC    [6]byte
-	ProxyPortBE uint16
-	GuestIPBE   uint32
-	HostIPBE    uint32
+type TAPRule struct {
+	GuestMAC  [6]byte
+	ProxyPort [2]byte
+	GuestIP   [4]byte
+	HostIP    [4]byte
 }
 
 const (
-	TapRuleSize         = int(unsafe.Sizeof(TapRule{}))
-	TapRuleOffGuestMAC  = int(unsafe.Offsetof(TapRule{}.GuestMAC))
-	TapRuleOffProxyPort = int(unsafe.Offsetof(TapRule{}.ProxyPortBE))
-	TapRuleOffGuestIP   = int(unsafe.Offsetof(TapRule{}.GuestIPBE))
-	TapRuleOffHostIP    = int(unsafe.Offsetof(TapRule{}.HostIPBE))
+	tapRuleSize         = int(unsafe.Sizeof(TAPRule{}))
+	tapRuleOffGuestMAC  = int16(unsafe.Offsetof(TAPRule{}.GuestMAC))
+	tapRuleOffProxyPort = int16(unsafe.Offsetof(TAPRule{}.ProxyPort))
+	tapRuleOffGuestIP   = int16(unsafe.Offsetof(TAPRule{}.GuestIP))
+	tapRuleOffHostIP    = int16(unsafe.Offsetof(TAPRule{}.HostIP))
 )
 
 var (
-	_ [16 - TapRuleSize]byte
-	_ [TapRuleSize - 16]byte
+	_ [16 - tapRuleSize]byte
+	_ [tapRuleSize - 16]byte
 )
 
-func HostByteOrder() binary.ByteOrder {
-	var b [2]byte
-	binary.NativeEndian.PutUint16(b[:], 0x0102)
-	if b[0] == 0x02 {
-		return binary.LittleEndian
-	}
-	return binary.BigEndian
+func NewTAPRule(guestMAC [6]byte, proxyPort uint16, guestIP, hostIP [4]byte) TAPRule {
+	var r TAPRule
+	r.GuestMAC = guestMAC
+	binary.BigEndian.PutUint16(r.ProxyPort[:], proxyPort)
+	r.GuestIP = guestIP
+	r.HostIP = hostIP
+	return r
 }
 
-func NewTapRule(guestMAC [6]byte, proxyPort uint16, guestIP, hostIP [4]byte) TapRule {
-	return NewTapRuleForByteOrder(guestMAC, proxyPort, guestIP, hostIP, HostByteOrder())
+func (r *TAPRule) SetProxyPort(port uint16) {
+	binary.BigEndian.PutUint16(r.ProxyPort[:], port)
 }
 
-func NewTapRuleForByteOrder(guestMAC [6]byte, proxyPort uint16, guestIP, hostIP [4]byte, bo binary.ByteOrder) TapRule {
-	return TapRule{
-		GuestMAC:    guestMAC,
-		ProxyPortBE: HtonsForByteOrder(proxyPort, bo),
-		GuestIPBE:   bo.Uint32(guestIP[:]),
-		HostIPBE:    bo.Uint32(hostIP[:]),
-	}
-}
-
-func (r *TapRule) SetProxyPort(port uint16) {
-	r.ProxyPortBE = Htons(port)
-}
-
-func Htons(v uint16) uint16 {
-	return HtonsForByteOrder(v, HostByteOrder())
-}
-
-func HtonsForByteOrder(v uint16, bo binary.ByteOrder) uint16 {
+func htonsForByteOrder(v uint16, bo binary.ByteOrder) uint16 {
 	var b [2]byte
 	binary.BigEndian.PutUint16(b[:], v)
 	return bo.Uint16(b[:])
@@ -94,26 +106,26 @@ func HtonsForByteOrder(v uint16, bo binary.ByteOrder) uint16 {
 
 func RulesMapSpec() *ebpf.MapSpec {
 	return &ebpf.MapSpec{
-		Name:       RulesMapName,
+		Name:       rulesMapName,
 		Type:       ebpf.Hash,
 		KeySize:    4,
-		ValueSize:  uint32(TapRuleSize),
-		MaxEntries: RulesMapMaxEntries,
+		ValueSize:  uint32(tapRuleSize),
+		MaxEntries: rulesMapMaxEntries,
 	}
 }
 
-func NewTapGuardProgramSpec(rulesMapFD int) *ebpf.ProgramSpec {
+func NewTAPGuardProgramSpec(rulesMapFD int) *ebpf.ProgramSpec {
 	return &ebpf.ProgramSpec{
 		Name:         ProgramName,
 		Type:         ebpf.SchedCLS,
 		License:      "Dual MIT/GPL",
-		Instructions: BuildTapGuardInstructions(rulesMapFD, HostByteOrder()),
+		Instructions: buildTAPGuardInstructions(rulesMapFD, binary.NativeEndian),
 	}
 }
 
-func BuildTapGuardInstructions(rulesMapFD int, bo binary.ByteOrder) asm.Instructions {
+func buildTAPGuardInstructions(rulesMapFD int, bo binary.ByteOrder) asm.Instructions {
 	if bo == nil {
-		bo = HostByteOrder()
+		bo = binary.NativeEndian
 	}
 
 	const (
@@ -122,123 +134,122 @@ func BuildTapGuardInstructions(rulesMapFD int, bo binary.ByteOrder) asm.Instruct
 		labelDrop     = "drop"
 	)
 
-	ethPArp := int32(HtonsForByteOrder(EthPArp, bo))
-	ethPIp := int32(HtonsForByteOrder(EthPIp, bo))
-	arpHrdEth := int32(HtonsForByteOrder(ARPHrdEth, bo))
-	arpOpReq := int32(HtonsForByteOrder(ARPOpReq, bo))
-	arpOpReply := int32(HtonsForByteOrder(ARPOpReply, bo))
-	fragMask := int32(HtonsForByteOrder(IPv4FragMask, bo))
+	ethARP := int32(htonsForByteOrder(etherTypeARP, bo))
+	ethIPv4 := int32(htonsForByteOrder(etherTypeIPv4, bo))
+	arpHrdEth := int32(htonsForByteOrder(arpHardwareEthernet, bo))
+	arpOpReq := int32(htonsForByteOrder(arpOpRequest, bo))
+	arpOpRep := int32(htonsForByteOrder(arpOpReply, bo))
+	fragMask := int32(htonsForByteOrder(ipv4FragMask, bo))
 
 	return asm.Instructions{
-
 		asm.Mov.Reg(asm.R6, asm.R1),
 
-		asm.LoadMem(asm.R2, asm.R6, SkbOffsetIfindex, asm.Word),
-		asm.StoreMem(asm.RFP, -4, asm.R2, asm.Word),
+		asm.LoadMem(asm.R2, asm.R6, skbOffsetIfIndex, asm.Word),
+		asm.StoreMem(asm.RFP, stackOffIfIndexKey, asm.R2, asm.Word),
 
 		asm.LoadMapPtr(asm.R1, rulesMapFD),
 		asm.Mov.Reg(asm.R2, asm.RFP),
-		asm.Add.Imm(asm.R2, -4),
+		asm.Add.Imm(asm.R2, int32(stackOffIfIndexKey)),
 		asm.FnMapLookupElem.Call(),
 		asm.JEq.Imm(asm.R0, 0, labelDrop),
 
 		asm.Mov.Reg(asm.R7, asm.R0),
 
-		asm.LoadMem(asm.R1, asm.R6, SkbOffsetData, asm.Word),
-		asm.LoadMem(asm.R2, asm.R6, SkbOffsetDataEnd, asm.Word),
+		asm.LoadMem(asm.R1, asm.R6, skbOffsetData, asm.Word),
+		asm.LoadMem(asm.R2, asm.R6, skbOffsetDataEnd, asm.Word),
 
 		asm.Mov.Reg(asm.R3, asm.R1),
-		asm.Add.Imm(asm.R3, EthHeaderLen),
+		asm.Add.Imm(asm.R3, ethHeaderLen),
 		asm.JGT.Reg(asm.R3, asm.R2, labelDrop),
 
-		asm.LoadMem(asm.R3, asm.R1, 6, asm.Word),
-		asm.LoadMem(asm.R4, asm.R7, int16(TapRuleOffGuestMAC), asm.Word),
+		asm.LoadMem(asm.R3, asm.R1, ethOffSrcMAC, asm.Word),
+		asm.LoadMem(asm.R4, asm.R7, tapRuleOffGuestMAC, asm.Word),
 		asm.JNE.Reg(asm.R3, asm.R4, labelDrop),
-		asm.LoadMem(asm.R3, asm.R1, 10, asm.Half),
-		asm.LoadMem(asm.R4, asm.R7, int16(TapRuleOffGuestMAC+4), asm.Half),
+		asm.LoadMem(asm.R3, asm.R1, ethOffSrcMACHigh, asm.Half),
+		asm.LoadMem(asm.R4, asm.R7, tapRuleOffGuestMAC+4, asm.Half),
 		asm.JNE.Reg(asm.R3, asm.R4, labelDrop),
 
-		asm.LoadMem(asm.R3, asm.R1, 12, asm.Half),
-		asm.JEq.Imm(asm.R3, ethPArp, labelCheckARP),
-		asm.JNE.Imm(asm.R3, ethPIp, labelDrop),
+		asm.LoadMem(asm.R3, asm.R1, ethOffEtherType, asm.Half),
+		asm.JEq.Imm(asm.R3, ethARP, labelCheckARP),
+		asm.JNE.Imm(asm.R3, ethIPv4, labelDrop),
 
-		asm.LoadMem(asm.R8, asm.R7, int16(TapRuleOffProxyPort), asm.Half),
+		asm.LoadMem(asm.R8, asm.R7, tapRuleOffProxyPort, asm.Half),
 		asm.JEq.Imm(asm.R8, 0, labelDrop),
 
 		asm.Mov.Reg(asm.R3, asm.R1),
-		asm.Add.Imm(asm.R3, IPv4MinEnd),
+		asm.Add.Imm(asm.R3, ipv4MinEnd),
 		asm.JGT.Reg(asm.R3, asm.R2, labelDrop),
 
-		asm.LoadMem(asm.R4, asm.R1, 14, asm.Byte),
+		asm.LoadMem(asm.R4, asm.R1, ipv4OffVerIHL, asm.Byte),
 		asm.Mov.Reg(asm.R3, asm.R4),
 		asm.RSh.Imm(asm.R3, 4),
-		asm.JNE.Imm(asm.R3, 4, labelDrop),
-		asm.And.Imm(asm.R4, 0x0f),
-		asm.JLT.Imm(asm.R4, 5, labelDrop),
+		asm.JNE.Imm(asm.R3, ipv4Version, labelDrop),
+		asm.And.Imm(asm.R4, ipv4IHLMask),
+		asm.JLT.Imm(asm.R4, ipv4MinIHL, labelDrop),
 
-		asm.LoadMem(asm.R3, asm.R1, 20, asm.Half),
+		asm.LoadMem(asm.R3, asm.R1, ipv4OffFragOff, asm.Half),
 		asm.And.Imm(asm.R3, fragMask),
 		asm.JNE.Imm(asm.R3, 0, labelDrop),
 
-		asm.LoadMem(asm.R3, asm.R1, 23, asm.Byte),
-		asm.JNE.Imm(asm.R3, IPProtoTCP, labelDrop),
+		asm.LoadMem(asm.R3, asm.R1, ipv4OffProto, asm.Byte),
+		asm.JNE.Imm(asm.R3, ipProtoTCP, labelDrop),
 
-		asm.LoadMem(asm.R3, asm.R1, 26, asm.Word),
-		asm.LoadMem(asm.R5, asm.R7, int16(TapRuleOffGuestIP), asm.Word),
+		asm.LoadMem(asm.R3, asm.R1, ipv4OffSrcIP, asm.Word),
+		asm.LoadMem(asm.R5, asm.R7, tapRuleOffGuestIP, asm.Word),
 		asm.JNE.Reg(asm.R3, asm.R5, labelDrop),
-		asm.LoadMem(asm.R3, asm.R1, 30, asm.Word),
-		asm.LoadMem(asm.R5, asm.R7, int16(TapRuleOffHostIP), asm.Word),
+		asm.LoadMem(asm.R3, asm.R1, ipv4OffDstIP, asm.Word),
+		asm.LoadMem(asm.R5, asm.R7, tapRuleOffHostIP, asm.Word),
 		asm.JNE.Reg(asm.R3, asm.R5, labelDrop),
 
 		asm.LSh.Imm(asm.R4, 2),
 		asm.Mov.Reg(asm.R3, asm.R1),
-		asm.Add.Imm(asm.R3, EthHeaderLen),
+		asm.Add.Imm(asm.R3, ethHeaderLen),
 		asm.Add.Reg(asm.R3, asm.R4),
 
 		asm.Mov.Reg(asm.R5, asm.R3),
-		asm.Add.Imm(asm.R5, TCPMinLen),
+		asm.Add.Imm(asm.R5, tcpMinLen),
 		asm.JGT.Reg(asm.R5, asm.R2, labelDrop),
 
-		asm.LoadMem(asm.R3, asm.R3, 2, asm.Half),
+		asm.LoadMem(asm.R3, asm.R3, tcpOffDstPort, asm.Half),
 		asm.JNE.Reg(asm.R3, asm.R8, labelDrop),
 
-		asm.Mov.Imm(asm.R0, TCActOK),
+		asm.Mov.Imm(asm.R0, tcActOK),
 		asm.Return(),
 
 		asm.Mov.Reg(asm.R3, asm.R1).WithSymbol(labelCheckARP),
-		asm.Add.Imm(asm.R3, ARPFrameLen),
+		asm.Add.Imm(asm.R3, arpFrameLen),
 		asm.JGT.Reg(asm.R3, asm.R2, labelDrop),
 
-		asm.LoadMem(asm.R3, asm.R1, 14, asm.Half),
+		asm.LoadMem(asm.R3, asm.R1, arpOffHType, asm.Half),
 		asm.JNE.Imm(asm.R3, arpHrdEth, labelDrop),
-		asm.LoadMem(asm.R3, asm.R1, 16, asm.Half),
-		asm.JNE.Imm(asm.R3, ethPIp, labelDrop),
-		asm.LoadMem(asm.R3, asm.R1, 18, asm.Byte),
-		asm.JNE.Imm(asm.R3, 6, labelDrop),
-		asm.LoadMem(asm.R3, asm.R1, 19, asm.Byte),
-		asm.JNE.Imm(asm.R3, 4, labelDrop),
+		asm.LoadMem(asm.R3, asm.R1, arpOffPType, asm.Half),
+		asm.JNE.Imm(asm.R3, ethIPv4, labelDrop),
+		asm.LoadMem(asm.R3, asm.R1, arpOffHLen, asm.Byte),
+		asm.JNE.Imm(asm.R3, arpEthAddrLen, labelDrop),
+		asm.LoadMem(asm.R3, asm.R1, arpOffPLen, asm.Byte),
+		asm.JNE.Imm(asm.R3, arpIPv4AddrLen, labelDrop),
 
-		asm.LoadMem(asm.R3, asm.R1, 20, asm.Half),
+		asm.LoadMem(asm.R3, asm.R1, arpOffOp, asm.Half),
 		asm.JEq.Imm(asm.R3, arpOpReq, labelARPOpOK),
-		asm.JNE.Imm(asm.R3, arpOpReply, labelDrop),
+		asm.JNE.Imm(asm.R3, arpOpRep, labelDrop),
 
-		asm.LoadMem(asm.R3, asm.R1, 22, asm.Word).WithSymbol(labelARPOpOK),
-		asm.LoadMem(asm.R4, asm.R7, int16(TapRuleOffGuestMAC), asm.Word),
+		asm.LoadMem(asm.R3, asm.R1, arpOffSHA, asm.Word).WithSymbol(labelARPOpOK),
+		asm.LoadMem(asm.R4, asm.R7, tapRuleOffGuestMAC, asm.Word),
 		asm.JNE.Reg(asm.R3, asm.R4, labelDrop),
-		asm.LoadMem(asm.R3, asm.R1, 26, asm.Half),
-		asm.LoadMem(asm.R4, asm.R7, int16(TapRuleOffGuestMAC+4), asm.Half),
+		asm.LoadMem(asm.R3, asm.R1, arpOffSHAHigh, asm.Half),
+		asm.LoadMem(asm.R4, asm.R7, tapRuleOffGuestMAC+4, asm.Half),
 		asm.JNE.Reg(asm.R3, asm.R4, labelDrop),
-		asm.LoadMem(asm.R3, asm.R1, 28, asm.Word),
-		asm.LoadMem(asm.R4, asm.R7, int16(TapRuleOffGuestIP), asm.Word),
+		asm.LoadMem(asm.R3, asm.R1, arpOffSPA, asm.Word),
+		asm.LoadMem(asm.R4, asm.R7, tapRuleOffGuestIP, asm.Word),
 		asm.JNE.Reg(asm.R3, asm.R4, labelDrop),
-		asm.LoadMem(asm.R3, asm.R1, 38, asm.Word),
-		asm.LoadMem(asm.R4, asm.R7, int16(TapRuleOffHostIP), asm.Word),
+		asm.LoadMem(asm.R3, asm.R1, arpOffTPA, asm.Word),
+		asm.LoadMem(asm.R4, asm.R7, tapRuleOffHostIP, asm.Word),
 		asm.JNE.Reg(asm.R3, asm.R4, labelDrop),
 
-		asm.Mov.Imm(asm.R0, TCActOK),
+		asm.Mov.Imm(asm.R0, tcActOK),
 		asm.Return(),
 
-		asm.Mov.Imm(asm.R0, TCActShot).WithSymbol(labelDrop),
+		asm.Mov.Imm(asm.R0, tcActShot).WithSymbol(labelDrop),
 		asm.Return(),
 	}
 }

@@ -4,6 +4,7 @@ package egress
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"maps"
@@ -36,7 +37,7 @@ type ifreqAddr struct {
 type tapEntry struct {
 	alloc       NetworkAllocation
 	ifindex     int
-	rule        bpf.TapRule
+	rule        bpf.TAPRule
 	tcxLink     link.Link
 	usingClsact bool
 }
@@ -76,7 +77,7 @@ func NewTAPIsolator(opts TAPIsolatorOptions) (NetIsolator, error) {
 	if err != nil {
 		return nil, fmt.Errorf("egress: create eBPF rules map: %w", err)
 	}
-	prog, err := ebpf.NewProgram(bpf.NewTapGuardProgramSpec(rulesMap.FD()))
+	prog, err := ebpf.NewProgram(bpf.NewTAPGuardProgramSpec(rulesMap.FD()))
 	if err != nil {
 		_ = rulesMap.Close()
 		return nil, fmt.Errorf("egress: load eBPF tap guard program: %w", err)
@@ -305,22 +306,22 @@ func (t *LinuxTAPIsolator) teardownEntry(entry tapEntry) error {
 	return firstErr
 }
 
-func tapRuleFromAllocation(alloc NetworkAllocation, proxyPort uint16) (bpf.TapRule, error) {
+func tapRuleFromAllocation(alloc NetworkAllocation, proxyPort uint16) (bpf.TAPRule, error) {
 	hw, err := net.ParseMAC(alloc.GuestMAC)
 	if err != nil || len(hw) != 6 {
-		return bpf.TapRule{}, fmt.Errorf("%w: invalid guest MAC %q", ErrInvalidInput, alloc.GuestMAC)
+		return bpf.TAPRule{}, fmt.Errorf("%w: invalid guest MAC %q", ErrInvalidInput, alloc.GuestMAC)
 	}
 	guestIP, err := netip.ParseAddr(alloc.GuestIP)
 	if err != nil || !guestIP.Is4() {
-		return bpf.TapRule{}, fmt.Errorf("%w: invalid guest IPv4 %q", ErrInvalidInput, alloc.GuestIP)
+		return bpf.TAPRule{}, fmt.Errorf("%w: invalid guest IPv4 %q", ErrInvalidInput, alloc.GuestIP)
 	}
 	hostIP, err := netip.ParseAddr(alloc.HostIP)
 	if err != nil || !hostIP.Is4() {
-		return bpf.TapRule{}, fmt.Errorf("%w: invalid host IPv4 %q", ErrInvalidInput, alloc.HostIP)
+		return bpf.TAPRule{}, fmt.Errorf("%w: invalid host IPv4 %q", ErrInvalidInput, alloc.HostIP)
 	}
 	var mac [6]byte
 	copy(mac[:], hw)
-	return bpf.NewTapRule(mac, proxyPort, guestIP.As4(), hostIP.As4()), nil
+	return bpf.NewTAPRule(mac, proxyPort, guestIP.As4(), hostIP.As4()), nil
 }
 
 func shouldFallbackToClsact(err error) bool {
@@ -532,7 +533,7 @@ func attachClsactBPF(ifindex, progFD int) error {
 	attrs = append(attrs, encodeNLAttrString(tcaKind, "bpf")...)
 	attrs = append(attrs, encodeNLAttr(tcaOptions|unix.NLA_F_NESTED, opts)...)
 
-	info := (clsactBPFPrio << 16) | uint32(bpf.Htons(ethPAll))
+	info := (clsactBPFPrio << 16) | uint32(htons(ethPAll))
 	filterMsg := buildTCNetlinkMsg(
 		unix.RTM_NEWTFILTER,
 		unix.NLM_F_REQUEST|unix.NLM_F_ACK|unix.NLM_F_CREATE|unix.NLM_F_REPLACE,
@@ -594,7 +595,7 @@ func buildTCNetlinkMsg(msgType, flags uint16, seq uint32, ifindex int, handle, p
 	)
 	totalLen := nlHdrLen + tcMsgLen + len(attrs)
 	buf := make([]byte, totalLen)
-	bo := bpf.HostByteOrder()
+	bo := binary.NativeEndian
 
 	bo.PutUint32(buf[0:4], uint32(totalLen))
 	bo.PutUint16(buf[4:6], msgType)
@@ -616,7 +617,7 @@ func encodeNLAttr(attrType uint16, payload []byte) []byte {
 	rawLen := 4 + len(payload)
 	paddedLen := (rawLen + 3) &^ 3
 	buf := make([]byte, paddedLen)
-	bo := bpf.HostByteOrder()
+	bo := binary.NativeEndian
 	bo.PutUint16(buf[0:2], uint16(rawLen))
 	bo.PutUint16(buf[2:4], attrType)
 	copy(buf[4:], payload)
@@ -630,8 +631,14 @@ func encodeNLAttrString(attrType uint16, s string) []byte {
 
 func encodeNLAttrU32(attrType uint16, v uint32) []byte {
 	var b [4]byte
-	bpf.HostByteOrder().PutUint32(b[:], v)
+	binary.NativeEndian.PutUint32(b[:], v)
 	return encodeNLAttr(attrType, b[:])
+}
+
+func htons(v uint16) uint16 {
+	var b [2]byte
+	binary.BigEndian.PutUint16(b[:], v)
+	return binary.NativeEndian.Uint16(b[:])
 }
 
 func sendNetlinkAndWaitAck(fd int, msg []byte) error {
@@ -680,7 +687,7 @@ func sendNetlinkAndWaitAckOps(
 	if n < 20 {
 		return fmt.Errorf("short netlink response (%d bytes)", n)
 	}
-	bo := bpf.HostByteOrder()
+	bo := binary.NativeEndian
 	msgType := bo.Uint16(resp[4:6])
 	if msgType != unix.NLMSG_ERROR {
 		return fmt.Errorf("unexpected netlink response type %d", msgType)

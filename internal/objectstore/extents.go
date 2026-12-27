@@ -141,20 +141,42 @@ func (r *ExtentReader) ReadAt(dst []byte, off int64) (int, error) {
 }
 
 func readRequestsExact(ctx context.Context, s Store, reqs []ReadRequest) (int, error) {
+	results, err := ReadBatchExact(ctx, s, reqs)
+	if err != nil {
+		return 0, err
+	}
+	readTotal := 0
+	for _, res := range results {
+		readTotal += res.N
+		if res.Err != nil {
+			return readTotal, res.Err
+		}
+	}
+	return readTotal, nil
+}
+
+func ReadBatchExact(ctx context.Context, s Store, reqs []ReadRequest) ([]ReadResult, error) {
+	if ctx == nil {
+		return nil, ErrNilContext
+	}
+	if s == nil {
+		return nil, fmt.Errorf("%w: store must not be nil", ErrInvalidInput)
+	}
 	if len(reqs) == 0 {
-		return 0, nil
+		return nil, nil
 	}
 	if len(reqs) == 1 {
 		req := reqs[0]
-		return readExtentExact(ctx, s, req.Key, req.Dst, req.Offset)
+		n, err := ReadExact(ctx, s, req.Key, req.Dst, req.Offset)
+		return []ReadResult{{N: n, Err: err}}, nil
 	}
 
 	results, err := s.ReadBatch(ctx, reqs)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
 	if len(results) != len(reqs) {
-		return 0, fmt.Errorf(
+		return nil, fmt.Errorf(
 			"%w: ReadBatch returned %d results for %d requests",
 			ErrIntegrityMismatch,
 			len(results),
@@ -162,17 +184,17 @@ func readRequestsExact(ctx context.Context, s Store, reqs []ReadRequest) (int, e
 		)
 	}
 
-	readTotal := 0
+	out := make([]ReadResult, len(reqs))
 	for i, req := range reqs {
 		res := results[i]
 		if res.N == len(req.Dst) && (res.Err == nil || errors.Is(res.Err, io.EOF)) {
-			readTotal += res.N
+			out[i] = ReadResult{N: res.N}
 			continue
 		}
 		if res.Err != nil {
-			readTotal += res.N
+			itemErr := res.Err
 			if errors.Is(res.Err, io.EOF) {
-				return readTotal, fmt.Errorf(
+				itemErr = fmt.Errorf(
 					"%w: extent %s truncated at offset %d (expected %d bytes, read %d)",
 					ErrIntegrityMismatch,
 					req.Key,
@@ -181,27 +203,33 @@ func readRequestsExact(ctx context.Context, s Store, reqs []ReadRequest) (int, e
 					res.N,
 				)
 			}
-			return readTotal, res.Err
+			out[i] = ReadResult{N: res.N, Err: itemErr}
+			continue
 		}
 		if res.N == 0 {
-			return readTotal, fmt.Errorf(
-				"%w: extent %s returned zero bytes at offset %d",
-				ErrIntegrityMismatch,
-				req.Key,
-				req.Offset,
-			)
+			out[i] = ReadResult{
+				Err: fmt.Errorf(
+					"%w: extent %s returned zero bytes at offset %d",
+					ErrIntegrityMismatch,
+					req.Key,
+					req.Offset,
+				),
+			}
+			continue
 		}
-		readTotal += res.N
-		remN, remErr := readExtentExact(ctx, s, req.Key, req.Dst[res.N:], req.Offset+int64(res.N))
-		readTotal += remN
-		if remErr != nil {
-			return readTotal, remErr
-		}
+		remN, remErr := ReadExact(ctx, s, req.Key, req.Dst[res.N:], req.Offset+int64(res.N))
+		out[i] = ReadResult{N: res.N + remN, Err: remErr}
 	}
-	return readTotal, nil
+	return out, nil
 }
 
-func readExtentExact(ctx context.Context, s Store, key ObjectKey, dst []byte, off int64) (int, error) {
+func ReadExact(ctx context.Context, s Store, key ObjectKey, dst []byte, off int64) (int, error) {
+	if ctx == nil {
+		return 0, ErrNilContext
+	}
+	if s == nil {
+		return 0, fmt.Errorf("%w: store must not be nil", ErrInvalidInput)
+	}
 	read := 0
 	for read < len(dst) {
 		if err := ctx.Err(); err != nil {

@@ -314,7 +314,6 @@ func (s *pgStore) ReadExtentBatch(ctx context.Context, reqs []ExtentReadRequest)
 
 	type plannedReq struct {
 		reqIdx int
-		want   int
 		hitEOF bool
 	}
 
@@ -354,7 +353,6 @@ func (s *pgStore) ReadExtentBatch(ctx context.Context, reqs []ExtentReadRequest)
 		})
 		planned = append(planned, plannedReq{
 			reqIdx: i,
-			want:   int(want),
 			hitEOF: hitEOF,
 		})
 	}
@@ -362,73 +360,19 @@ func (s *pgStore) ReadExtentBatch(ctx context.Context, reqs []ExtentReadRequest)
 	if len(objReqs) == 0 {
 		return results, nil
 	}
-	if len(objReqs) == 1 {
-		p := planned[0]
-		o := objReqs[0]
-		n, err := readObjectExact(ctx, s.objects, o.Key, o.Dst, o.Offset)
-		if err == nil && p.hitEOF {
-			err = io.EOF
-		}
-		results[p.reqIdx] = ExtentReadResult{N: n, Err: err}
-		return results, nil
-	}
 
-	objRes, err := s.objects.ReadBatch(ctx, objReqs)
+	objRes, err := objectstore.ReadBatchExact(ctx, s.objects, objReqs)
 	if err != nil {
-		return results, err
-	}
-	if len(objRes) != len(objReqs) {
-		return results, fmt.Errorf(
-			"%w: ReadBatch returned %d results for %d requests",
-			ErrIntegrityMismatch,
-			len(objRes),
-			len(objReqs),
-		)
+		return results, wrapObjectIntegrityErr(err)
 	}
 
 	for j, p := range planned {
-		o := objReqs[j]
 		res := objRes[j]
-		if res.N == p.want && (res.Err == nil || errors.Is(res.Err, io.EOF)) {
-			var outErr error
-			if p.hitEOF {
-				outErr = io.EOF
-			}
-			results[p.reqIdx] = ExtentReadResult{N: res.N, Err: outErr}
-			continue
+		outErr := wrapObjectIntegrityErr(res.Err)
+		if outErr == nil && p.hitEOF {
+			outErr = io.EOF
 		}
-		if res.Err != nil {
-			mappedErr := res.Err
-			if errors.Is(res.Err, io.EOF) {
-				mappedErr = fmt.Errorf(
-					"%w: object %s truncated at offset %d (expected %d bytes, read %d)",
-					ErrIntegrityMismatch,
-					o.Key,
-					o.Offset,
-					p.want,
-					res.N,
-				)
-			}
-			results[p.reqIdx] = ExtentReadResult{N: res.N, Err: mappedErr}
-			continue
-		}
-		if res.N == 0 {
-			results[p.reqIdx] = ExtentReadResult{
-				N: 0,
-				Err: fmt.Errorf(
-					"%w: object %s returned zero bytes at offset %d",
-					ErrIntegrityMismatch,
-					o.Key,
-					o.Offset,
-				),
-			}
-			continue
-		}
-		remN, remErr := readObjectExact(ctx, s.objects, o.Key, o.Dst[res.N:], o.Offset+int64(res.N))
-		if remErr == nil && p.hitEOF {
-			remErr = io.EOF
-		}
-		results[p.reqIdx] = ExtentReadResult{N: res.N + remN, Err: remErr}
+		results[p.reqIdx] = ExtentReadResult{N: res.N, Err: outErr}
 	}
 
 	return results, nil

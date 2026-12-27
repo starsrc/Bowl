@@ -1019,3 +1019,272 @@ func TestConcurrentPutReadAtDeleteRace(t *testing.T) {
 		t.Fatalf("leftover files after deleting all keys = %d, want 0", got)
 	}
 }
+
+type configurableReadStore struct {
+	objects              map[objectstore.ObjectKey][]byte
+	maxReadChunk         int
+	returnEOFAtExactEnd  bool
+	zeroReadKeys         map[objectstore.ObjectKey]bool
+	batchErr             error
+	truncateBatchResults bool
+	readBatchCalls       int
+	readAtCalls          int
+	onReadAt             func(call int, key objectstore.ObjectKey, off int64)
+}
+
+func (s *configurableReadStore) Put(ctx context.Context, payload io.Reader) ([]objectstore.Extent, error) {
+	return nil, errors.New("not implemented")
+}
+
+func (s *configurableReadStore) ReadAt(ctx context.Context, key objectstore.ObjectKey, dst []byte, off int64) (int, error) {
+	if ctx == nil {
+		return 0, objectstore.ErrNilContext
+	}
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	s.readAtCalls++
+	if s.onReadAt != nil {
+		s.onReadAt(s.readAtCalls, key, off)
+	}
+	if s.zeroReadKeys[key] {
+		return 0, nil
+	}
+	data, ok := s.objects[key]
+	if !ok {
+		return 0, objectstore.ErrNotFound
+	}
+	if off < 0 {
+		return 0, objectstore.ErrOutOfRange
+	}
+	if len(dst) == 0 {
+		return 0, nil
+	}
+	if off >= int64(len(data)) {
+		return 0, io.EOF
+	}
+	avail := len(data) - int(off)
+	want := len(dst)
+	hitEOF := false
+	if want > avail {
+		want = avail
+		hitEOF = true
+	}
+	if s.maxReadChunk > 0 && want > s.maxReadChunk {
+		want = s.maxReadChunk
+		hitEOF = false
+	}
+	n := copy(dst[:want], data[off:off+int64(want)])
+	if hitEOF || (s.returnEOFAtExactEnd && int(off)+n == len(data)) {
+		return n, io.EOF
+	}
+	return n, nil
+}
+
+func (s *configurableReadStore) ReadBatch(ctx context.Context, reqs []objectstore.ReadRequest) ([]objectstore.ReadResult, error) {
+	if ctx == nil {
+		return nil, objectstore.ErrNilContext
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	s.readBatchCalls++
+	if s.batchErr != nil {
+		return nil, s.batchErr
+	}
+	results := make([]objectstore.ReadResult, len(reqs))
+	for i, req := range reqs {
+		n, err := s.ReadAt(ctx, req.Key, req.Dst, req.Offset)
+		results[i] = objectstore.ReadResult{N: n, Err: err}
+	}
+	if s.truncateBatchResults && len(results) > 0 {
+		return results[:len(results)-1], nil
+	}
+	return results, nil
+}
+
+func (s *configurableReadStore) Delete(ctx context.Context, key objectstore.ObjectKey) error {
+	return nil
+}
+
+func TestReadExactAndReadBatchExact(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("nil_ctx_and_store", func(t *testing.T) {
+		st := &configurableReadStore{objects: map[objectstore.ObjectKey][]byte{"k1": []byte("abcdef")}}
+		if _, err := objectstore.ReadExact(nil, st, "k1", make([]byte, 4), 0); !errors.Is(err, objectstore.ErrNilContext) {
+			t.Fatalf("ReadExact(nil ctx) error = %v, want ErrNilContext", err)
+		}
+		if _, err := objectstore.ReadExact(ctx, nil, "k1", make([]byte, 4), 0); !errors.Is(err, objectstore.ErrInvalidInput) {
+			t.Fatalf("ReadExact(nil store) error = %v, want ErrInvalidInput", err)
+		}
+		if _, err := objectstore.ReadBatchExact(nil, st, nil); !errors.Is(err, objectstore.ErrNilContext) {
+			t.Fatalf("ReadBatchExact(nil ctx) error = %v, want ErrNilContext", err)
+		}
+		if _, err := objectstore.ReadBatchExact(ctx, nil, nil); !errors.Is(err, objectstore.ErrInvalidInput) {
+			t.Fatalf("ReadBatchExact(nil store) error = %v, want ErrInvalidInput", err)
+		}
+	})
+
+	t.Run("read_exact_retries_eof_and_errors", func(t *testing.T) {
+		st := &configurableReadStore{
+			objects: map[objectstore.ObjectKey][]byte{
+				"k1":    []byte("0123456789"),
+				"short": []byte("abc"),
+				"zero":  []byte("abcdef"),
+			},
+			maxReadChunk:        3,
+			returnEOFAtExactEnd: true,
+			zeroReadKeys:        map[objectstore.ObjectKey]bool{"zero": true},
+		}
+
+		dst := make([]byte, 10)
+		n, err := objectstore.ReadExact(ctx, st, "k1", dst, 0)
+		if err != nil || n != 10 || string(dst) != "0123456789" {
+			t.Fatalf("ReadExact(full chunked+exactEOF) = (%d, %v, %q)", n, err, dst)
+		}
+
+		if n, err := objectstore.ReadExact(ctx, st, "k1", nil, 0); err != nil || n != 0 {
+			t.Fatalf("ReadExact(empty dst) = (%d, %v), want (0, nil)", n, err)
+		}
+
+		shortDst := make([]byte, 5)
+		n, err = objectstore.ReadExact(ctx, st, "short", shortDst, 0)
+		if n != 3 || !errors.Is(err, objectstore.ErrIntegrityMismatch) || string(shortDst[:n]) != "abc" {
+			t.Fatalf("ReadExact(premature EOF) = (%d, %v, %q), want (3, ErrIntegrityMismatch, abc)", n, err, shortDst[:n])
+		}
+
+		n, err = objectstore.ReadExact(ctx, st, "zero", make([]byte, 4), 0)
+		if n != 0 || !errors.Is(err, objectstore.ErrIntegrityMismatch) {
+			t.Fatalf("ReadExact(zero read) = (%d, %v), want (0, ErrIntegrityMismatch)", n, err)
+		}
+
+		n, err = objectstore.ReadExact(ctx, st, "missing", make([]byte, 4), 0)
+		if n != 0 || !errors.Is(err, objectstore.ErrNotFound) {
+			t.Fatalf("ReadExact(missing) = (%d, %v), want (0, ErrNotFound)", n, err)
+		}
+
+		canceledCtx, cancel := context.WithCancel(ctx)
+		cancel()
+		n, err = objectstore.ReadExact(canceledCtx, st, "k1", make([]byte, 4), 0)
+		if n != 0 || !errors.Is(err, context.Canceled) {
+			t.Fatalf("ReadExact(canceled) = (%d, %v), want (0, context.Canceled)", n, err)
+		}
+
+		midCtx, midCancel := context.WithCancel(ctx)
+		midStore := &configurableReadStore{
+			objects:      map[objectstore.ObjectKey][]byte{"k1": []byte("0123456789")},
+			maxReadChunk: 3,
+			onReadAt: func(call int, _ objectstore.ObjectKey, _ int64) {
+				if call == 1 {
+					midCancel()
+				}
+			},
+		}
+		midDst := make([]byte, 8)
+		n, err = objectstore.ReadExact(midCtx, midStore, "k1", midDst, 0)
+		if n != 3 || !errors.Is(err, context.Canceled) {
+			t.Fatalf("ReadExact(mid-retry cancel) = (%d, %v), want (3, context.Canceled)", n, err)
+		}
+	})
+
+	t.Run("read_batch_exact_empty_and_single", func(t *testing.T) {
+		st := &configurableReadStore{
+			objects:      map[objectstore.ObjectKey][]byte{"k1": []byte("abcdefgh")},
+			maxReadChunk: 3,
+		}
+		if res, err := objectstore.ReadBatchExact(ctx, st, nil); err != nil || res != nil {
+			t.Fatalf("ReadBatchExact(nil) = (%+v, %v), want (nil, nil)", res, err)
+		}
+		if res, err := objectstore.ReadBatchExact(ctx, st, []objectstore.ReadRequest{}); err != nil || res != nil {
+			t.Fatalf("ReadBatchExact(empty) = (%+v, %v), want (nil, nil)", res, err)
+		}
+
+		buf := make([]byte, 8)
+		res, err := objectstore.ReadBatchExact(ctx, st, []objectstore.ReadRequest{{Key: "k1", Offset: 0, Dst: buf}})
+		if err != nil || len(res) != 1 || res[0].Err != nil || res[0].N != 8 || string(buf) != "abcdefgh" {
+			t.Fatalf("ReadBatchExact(single) = (%+v, %v, %q)", res, err, buf)
+		}
+		if st.readBatchCalls != 0 {
+			t.Fatalf("ReadBatchExact(single) called ReadBatch %d times, want 0", st.readBatchCalls)
+		}
+	})
+
+	t.Run("read_batch_exact_multi_retries_and_item_errors", func(t *testing.T) {
+		st := &configurableReadStore{
+			objects: map[objectstore.ObjectKey][]byte{
+				"k1":    []byte("0123456789"),
+				"exact": []byte("XYZ"),
+				"short": []byte("ab"),
+				"zero":  []byte("zzzz"),
+			},
+			maxReadChunk:        3,
+			returnEOFAtExactEnd: true,
+			zeroReadKeys:        map[objectstore.ObjectKey]bool{"zero": true},
+		}
+		b0 := make([]byte, 8)
+		b1 := make([]byte, 3)
+		b2 := make([]byte, 5)
+		b3 := make([]byte, 4)
+		b4 := make([]byte, 4)
+		reqs := []objectstore.ReadRequest{
+			{Key: "k1", Offset: 1, Dst: b0},
+			{Key: "exact", Offset: 0, Dst: b1},
+			{Key: "short", Offset: 0, Dst: b2},
+			{Key: "zero", Offset: 0, Dst: b3},
+			{Key: "missing", Offset: 0, Dst: b4},
+		}
+		res, err := objectstore.ReadBatchExact(ctx, st, reqs)
+		if err != nil {
+			t.Fatalf("ReadBatchExact() top-level error = %v", err)
+		}
+		if len(res) != len(reqs) {
+			t.Fatalf("len(res) = %d, want %d", len(res), len(reqs))
+		}
+		if res[0].Err != nil || res[0].N != 8 || string(b0) != "12345678" {
+			t.Fatalf("res[0] = (%+v, %q), want (8, nil, 12345678)", res[0], b0)
+		}
+		if res[1].Err != nil || res[1].N != 3 || string(b1) != "XYZ" {
+			t.Fatalf("res[1] = (%+v, %q), want (3, nil, XYZ)", res[1], b1)
+		}
+		if res[2].N != 2 || !errors.Is(res[2].Err, objectstore.ErrIntegrityMismatch) || string(b2[:2]) != "ab" {
+			t.Fatalf("res[2] = (%+v, %q), want (2, ErrIntegrityMismatch, ab)", res[2], b2[:2])
+		}
+		if res[3].N != 0 || !errors.Is(res[3].Err, objectstore.ErrIntegrityMismatch) {
+			t.Fatalf("res[3] = %+v, want (0, ErrIntegrityMismatch)", res[3])
+		}
+		if res[4].N != 0 || !errors.Is(res[4].Err, objectstore.ErrNotFound) {
+			t.Fatalf("res[4] = %+v, want (0, ErrNotFound)", res[4])
+		}
+	})
+
+	t.Run("read_batch_exact_count_mismatch_and_top_level_errors", func(t *testing.T) {
+		reqs := []objectstore.ReadRequest{
+			{Key: "k1", Offset: 0, Dst: make([]byte, 4)},
+			{Key: "k1", Offset: 4, Dst: make([]byte, 4)},
+		}
+
+		mismatchStore := &configurableReadStore{
+			objects:              map[objectstore.ObjectKey][]byte{"k1": []byte("01234567")},
+			truncateBatchResults: true,
+		}
+		if _, err := objectstore.ReadBatchExact(ctx, mismatchStore, reqs); !errors.Is(err, objectstore.ErrIntegrityMismatch) {
+			t.Fatalf("ReadBatchExact(count mismatch) error = %v, want ErrIntegrityMismatch", err)
+		}
+
+		errBoom := errors.New("batch boom")
+		errStore := &configurableReadStore{
+			objects:  map[objectstore.ObjectKey][]byte{"k1": []byte("01234567")},
+			batchErr: errBoom,
+		}
+		if _, err := objectstore.ReadBatchExact(ctx, errStore, reqs); !errors.Is(err, errBoom) {
+			t.Fatalf("ReadBatchExact(top-level err) error = %v, want %v", err, errBoom)
+		}
+
+		canceledCtx, cancel := context.WithCancel(ctx)
+		cancel()
+		if _, err := objectstore.ReadBatchExact(canceledCtx, mismatchStore, reqs); !errors.Is(err, context.Canceled) {
+			t.Fatalf("ReadBatchExact(canceled) error = %v, want context.Canceled", err)
+		}
+	})
+}

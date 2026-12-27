@@ -129,7 +129,7 @@ func (s *Store) Seal(ctx context.Context, id LayerID) (LayerMeta, error) {
 	}
 
 	if !alreadySealed {
-		sweepPendingObjects(ctx, s.db, s.objects, nil, true)
+		s.sweepPendingObjects(ctx, nil, true)
 	}
 	return sealedMeta, nil
 }
@@ -228,6 +228,6 @@ func (s *Store) Delete(ctx context.Context, id LayerID) error {
 		return err
 	}
 
-	sweepPendingObjects(ctx, s.db, s.objects, zeroedKeys, true)
+	s.sweepPendingObjects(ctx, zeroedKeys, true)
 	return nil
 }

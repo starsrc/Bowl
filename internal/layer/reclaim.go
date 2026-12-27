@@ -5,7 +5,6 @@ import (
 	"context"
 	"slices"
 
-	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/starsrc/bowl/internal/layer/metadata/sqlcgen"
 	"github.com/starsrc/bowl/internal/objectstore"
 )
@@ -243,17 +242,22 @@ func applyObjectRefDeltas(ctx context.Context, q *sqlcgen.Queries, netDeltas map
 	return zeroedAll, nil
 }
 
-func sweepPendingObjects(ctx context.Context, db *pgxpool.Pool, objects objectstore.Deleter, keys []string, includeAllPending bool) {
-	if db == nil {
+func (s *Store) sweepPendingObjects(ctx context.Context, keys []string, includeAllPending bool) {
+	if s.db == nil {
 		return
 	}
-	q := sqlcgen.New(db)
+	q := sqlcgen.New(s.db)
 	opts := objectstore.PendingSweepOptions{
 		DeletePendingKey: q.DeletePendingObjectDelete,
 	}
-	if includeAllPending {
+	var immediateKeys []string
+	if s.pendingDeleteGrace > 0 {
+		cutoffNS := s.nowNS() - s.pendingDeleteGrace.Nanoseconds()
 		opts.ListPending = func(ctx context.Context, limit int) ([]string, error) {
-			rows, err := q.ListPendingObjectDeletes(ctx, int32(limit))
+			rows, err := q.ListPendingObjectDeletesBefore(ctx, sqlcgen.ListPendingObjectDeletesBeforeParams{
+				CreatedAtNs: cutoffNS,
+				Limit:       int32(limit),
+			})
 			if err != nil {
 				return nil, err
 			}
@@ -263,6 +267,21 @@ func sweepPendingObjects(ctx context.Context, db *pgxpool.Pool, objects objectst
 			}
 			return pending, nil
 		}
+	} else {
+		immediateKeys = keys
+		if includeAllPending {
+			opts.ListPending = func(ctx context.Context, limit int) ([]string, error) {
+				rows, err := q.ListPendingObjectDeletes(ctx, int32(limit))
+				if err != nil {
+					return nil, err
+				}
+				pending := make([]string, len(rows))
+				for i, row := range rows {
+					pending[i] = row.ObjectKey
+				}
+				return pending, nil
+			}
+		}
 	}
-	objectstore.SweepPendingDeletes(ctx, objects, keys, opts)
+	objectstore.SweepPendingDeletes(ctx, s.objects, immediateKeys, opts)
 }

@@ -227,7 +227,7 @@ func (s *Store) WriteFile(ctx context.Context, id LayerID, ino Ino, r io.Reader)
 	}
 
 	if len(zeroedKeys) > 0 {
-		sweepPendingObjects(ctx, s.db, s.objects, zeroedKeys, false)
+		s.sweepPendingObjects(ctx, zeroedKeys, false)
 	}
 	return totalSize, nil
 }

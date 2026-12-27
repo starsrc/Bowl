@@ -68,6 +68,44 @@ func (p *preparedInodePaths) SetInodeID(ctx context.Context, q *sqlcgen.Queries,
 	})
 }
 
+func (p *preparedInodePaths) stageInodeID(ino Ino, inodeID int64, dirty map[int64]*sqlcgen.LayerInodeTreeNode) error {
+	if p == nil {
+		return fmt.Errorf("%w: missing prepared leaf for ino %d", ErrIntegrityMismatch, ino)
+	}
+	leaf := p.leaves[ino]
+	if leaf == nil {
+		return fmt.Errorf("%w: missing prepared leaf for ino %d", ErrIntegrityMismatch, ino)
+	}
+	slot := inodeTreeSlot(ino, 0)
+	if leaf.Children[slot] == inodeID {
+		return nil
+	}
+	leaf.Children[slot] = inodeID
+	dirty[leaf.ID] = leaf
+	return nil
+}
+
+func flushDirtyInodeTreeLeaves(ctx context.Context, q *sqlcgen.Queries, dirty map[int64]*sqlcgen.LayerInodeTreeNode) error {
+	if len(dirty) == 0 {
+		return nil
+	}
+	ids := make([]int64, 0, len(dirty))
+	for id := range dirty {
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+	for _, id := range ids {
+		leaf := dirty[id]
+		if err := q.UpdateInodeTreeNodeChildren(ctx, sqlcgen.UpdateInodeTreeNodeChildrenParams{
+			ID:       leaf.ID,
+			Children: leaf.Children,
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func ensureInodeTreePaths(
 	ctx context.Context,
 	q *sqlcgen.Queries,

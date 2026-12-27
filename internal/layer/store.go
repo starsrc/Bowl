@@ -11,14 +11,16 @@ import (
 )
 
 type Options struct {
-	DB      *pgxpool.Pool
-	Objects ObjectStore
+	DB                 *pgxpool.Pool
+	Objects            ObjectStore
+	PendingDeleteGrace time.Duration
 }
 
 type Store struct {
-	db      *pgxpool.Pool
-	objects ObjectStore
-	now     func() time.Time
+	db                 *pgxpool.Pool
+	objects            ObjectStore
+	now                func() time.Time
+	pendingDeleteGrace time.Duration
 }
 
 func migrate(ctx context.Context, db *pgxpool.Pool) error {
@@ -47,6 +49,9 @@ func New(ctx context.Context, opts Options) (*Store, error) {
 	if opts.Objects == nil {
 		return nil, fmt.Errorf("%w: Objects must not be nil", ErrInvalidInput)
 	}
+	if opts.PendingDeleteGrace < 0 {
+		return nil, fmt.Errorf("%w: PendingDeleteGrace must not be negative", ErrInvalidInput)
+	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -54,8 +59,9 @@ func New(ctx context.Context, opts Options) (*Store, error) {
 		return nil, err
 	}
 	return &Store{
-		db:      opts.DB,
-		objects: opts.Objects,
-		now:     time.Now,
+		db:                 opts.DB,
+		objects:            opts.Objects,
+		now:                time.Now,
+		pendingDeleteGrace: opts.PendingDeleteGrace,
 	}, nil
 }

@@ -589,7 +589,7 @@ func (s *Store) Unlink(ctx context.Context, id LayerID, dirIno Ino, name string)
 	}
 
 	if len(zeroedKeys) > 0 {
-		sweepPendingObjects(ctx, s.db, s.objects, zeroedKeys, false)
+		s.sweepPendingObjects(ctx, zeroedKeys, false)
 	}
 	return nil
 }
@@ -1066,7 +1066,7 @@ func (s *Store) Rename(ctx context.Context, id LayerID, oldDirIno Ino, oldName s
 	}
 
 	if len(zeroedKeys) > 0 {
-		sweepPendingObjects(ctx, s.db, s.objects, zeroedKeys, false)
+		s.sweepPendingObjects(ctx, zeroedKeys, false)
 	}
 	return nil
 }

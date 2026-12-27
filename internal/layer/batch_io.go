@@ -453,7 +453,7 @@ func (s *Store) WriteFilesBatch(ctx context.Context, id LayerID, writes []FileDa
 	}
 
 	if len(zeroedKeys) > 0 {
-		sweepPendingObjects(ctx, s.db, s.objects, zeroedKeys, false)
+		s.sweepPendingObjects(ctx, zeroedKeys, false)
 	}
 	return nil
 }

@@ -60,6 +60,13 @@ FROM layer.pending_object_deletes
 ORDER BY created_at_ns ASC, object_key ASC
 LIMIT $1;
 
+-- name: ListPendingObjectDeletesBefore :many
+SELECT object_key, created_at_ns
+FROM layer.pending_object_deletes
+WHERE created_at_ns <= $1
+ORDER BY created_at_ns ASC, object_key ASC
+LIMIT $2;
+
 -- name: DeletePendingObjectDelete :exec
 DELETE FROM layer.pending_object_deletes
 WHERE object_key = $1;

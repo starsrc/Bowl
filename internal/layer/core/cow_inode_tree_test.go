@@ -1,4 +1,4 @@
-package layer
+package core
 
 import (
 	"errors"

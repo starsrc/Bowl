@@ -1,4 +1,4 @@
-package layer
+package core
 
 import (
 	"context"
@@ -11,7 +11,7 @@ import (
 )
 
 const (
-	dirTreeFanout         = 64
+	DirTreeFanout         = 64
 	dirTreeMaxDepth       = 10
 	dirLeafSplitThreshold = 64
 )
@@ -34,7 +34,7 @@ func dirDepthFromLevel(level int16) int {
 	return dirTreeMaxDepth - int(level)
 }
 
-func unmarshalDirEntries(raw []byte) (map[string]uint64, error) {
+func UnmarshalDirEntries(raw []byte) (map[string]uint64, error) {
 	if len(raw) == 0 {
 		return map[string]uint64{}, nil
 	}
@@ -59,7 +59,7 @@ func marshalDirEntries(entries map[string]uint64) ([]byte, error) {
 	return raw, nil
 }
 
-func dirLookup(ctx context.Context, q *sqlcgen.Queries, rootID int64, name string) (Ino, bool, error) {
+func DirLookup(ctx context.Context, q *sqlcgen.Queries, rootID int64, name string) (Ino, bool, error) {
 	if rootID <= 0 {
 		return 0, false, nil
 	}
@@ -71,7 +71,7 @@ func dirLookup(ctx context.Context, q *sqlcgen.Queries, rootID int64, name strin
 			return 0, false, err
 		}
 		if node.Level == 0 {
-			entries, err := unmarshalDirEntries(node.Entries)
+			entries, err := UnmarshalDirEntries(node.Entries)
 			if err != nil {
 				return 0, false, err
 			}
@@ -91,9 +91,9 @@ func dirLookup(ctx context.Context, q *sqlcgen.Queries, rootID int64, name strin
 	}
 }
 
-type dirTarget struct {
-	rootID int64
-	name   string
+type DirTreePathTarget struct {
+	RootID int64
+	Name   string
 }
 
 type dirPathCursor struct {
@@ -105,22 +105,22 @@ type dirPathCursor struct {
 	done       bool
 }
 
-func dirTreeEnsureExclusive(
+func DirTreeEnsureExclusive(
 	ctx context.Context,
 	q *sqlcgen.Queries,
 	incRoots map[int64]int64,
 	decRoots map[int64]int64,
-	targets []dirTarget,
+	targets []DirTreePathTarget,
 ) ([]int64, error) {
 	outRoots := make([]int64, len(targets))
 	cursors := make([]dirPathCursor, len(targets))
 	for idx, t := range targets {
-		outRoots[idx] = t.rootID
+		outRoots[idx] = t.RootID
 		cursors[idx] = dirPathCursor{
 			rootIdx:   idx,
-			hash:      hashDirName(t.name),
-			curNodeID: t.rootID,
-			done:      t.rootID <= 0,
+			hash:      hashDirName(t.Name),
+			curNodeID: t.RootID,
+			done:      t.RootID <= 0,
 		}
 	}
 
@@ -268,7 +268,6 @@ func dirTreeEnsureExclusive(
 			slot := dirHashSlot(cursors[i].hash, depth)
 			childID := exNode.Children[slot]
 			if childID == 0 {
-
 				cursors[i].done = true
 				continue
 			}
@@ -291,7 +290,6 @@ func stepDirNodesOrdered(
 	decMap map[int64]int64,
 	sortedPathIDs []int64,
 ) (map[int64]sqlcgen.LayerDirNode, []sqlcgen.DecDirNodeRefsRow, error) {
-
 	idSet := make(map[int64]struct{}, len(incMap)+len(decMap)+len(sortedPathIDs))
 	pathSet := make(map[int64]struct{}, len(sortedPathIDs))
 	for id, d := range incMap {
@@ -411,7 +409,7 @@ func stepDirNodesOrdered(
 	return locked, deletedAll, nil
 }
 
-func dirSetExclusive(ctx context.Context, q *sqlcgen.Queries, rootID int64, name string, childIno Ino) (int64, error) {
+func DirSetExclusive(ctx context.Context, q *sqlcgen.Queries, rootID int64, name string, childIno Ino) (int64, error) {
 	if rootID <= 0 {
 		raw, err := marshalDirEntries(map[string]uint64{name: uint64(childIno)})
 		if err != nil {
@@ -440,7 +438,7 @@ func dirSetExclusive(ctx context.Context, q *sqlcgen.Queries, rootID int64, name
 			return 0, fmt.Errorf("%w: dir_node %d expected exclusive ref_count=1, got %d", ErrIntegrityMismatch, node.ID, node.RefCount)
 		}
 		if node.Level == 0 {
-			entries, err := unmarshalDirEntries(node.Entries)
+			entries, err := UnmarshalDirEntries(node.Entries)
 			if err != nil {
 				return 0, err
 			}
@@ -503,7 +501,7 @@ func splitExclusiveDirLeaf(
 	depth int,
 	entries map[string]uint64,
 ) error {
-	buckets := make([]map[string]uint64, dirTreeFanout)
+	buckets := make([]map[string]uint64, DirTreeFanout)
 	for name, ino := range entries {
 		slot := dirHashSlot(hashDirName(name), depth)
 		if buckets[slot] == nil {
@@ -512,7 +510,7 @@ func splitExclusiveDirLeaf(
 		buckets[slot][name] = ino
 	}
 
-	children := make([]int64, dirTreeFanout)
+	children := make([]int64, DirTreeFanout)
 	for slot, bucket := range buckets {
 		if len(bucket) == 0 {
 			continue
@@ -554,7 +552,7 @@ func insertDirSubtreeFromEntries(
 		return leaf.ID, nil
 	}
 
-	buckets := make([]map[string]uint64, dirTreeFanout)
+	buckets := make([]map[string]uint64, DirTreeFanout)
 	for name, ino := range entries {
 		slot := dirHashSlot(hashDirName(name), depth)
 		if buckets[slot] == nil {
@@ -562,7 +560,7 @@ func insertDirSubtreeFromEntries(
 		}
 		buckets[slot][name] = ino
 	}
-	children := make([]int64, dirTreeFanout)
+	children := make([]int64, DirTreeFanout)
 	for slot, bucket := range buckets {
 		if len(bucket) == 0 {
 			continue
@@ -585,7 +583,7 @@ func insertDirSubtreeFromEntries(
 	return internal.ID, nil
 }
 
-func dirDeleteExclusive(ctx context.Context, q *sqlcgen.Queries, rootID int64, name string) (newRootID int64, obsoleteRootID int64, err error) {
+func DirDeleteExclusive(ctx context.Context, q *sqlcgen.Queries, rootID int64, name string) (newRootID int64, obsoleteRootID int64, err error) {
 	if rootID <= 0 {
 		return 0, 0, ErrNotFound
 	}
@@ -607,7 +605,7 @@ func dirDeleteExclusive(ctx context.Context, q *sqlcgen.Queries, rootID int64, n
 			return 0, 0, fmt.Errorf("%w: dir_node %d expected exclusive ref_count=1, got %d", ErrIntegrityMismatch, node.ID, node.RefCount)
 		}
 		if node.Level == 0 {
-			entries, err := unmarshalDirEntries(node.Entries)
+			entries, err := UnmarshalDirEntries(node.Entries)
 			if err != nil {
 				return 0, 0, err
 			}
@@ -628,7 +626,6 @@ func dirDeleteExclusive(ctx context.Context, q *sqlcgen.Queries, rootID int64, n
 			}
 
 			if len(ancestors) == 0 {
-
 				return 0, node.ID, nil
 			}
 
@@ -660,7 +657,6 @@ func dirDeleteExclusive(ctx context.Context, q *sqlcgen.Queries, rootID int64, n
 					return rootID, 0, nil
 				}
 				if i == 0 {
-
 					return 0, anc.node.ID, nil
 				}
 				if _, err := q.DecDirNodeRefs(ctx, sqlcgen.DecDirNodeRefsParams{

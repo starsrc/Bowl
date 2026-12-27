@@ -2495,3 +2495,23 @@ func TestWriteFilesBatchPunchHoleAndTruncate(t *testing.T) {
 	}
 	env.assertAllEmpty(t)
 }
+
+func TestStoreSubInterfaces(t *testing.T) {
+	env := newTestEnv(t, 1<<20)
+	s := env.store
+
+	var (
+		lc   layer.Lifecycle       = s
+		nsr  layer.NamespaceReader = s
+		nsw  layer.NamespaceWriter = s
+		ns   layer.Namespace       = s
+		xa   layer.Xattr           = s
+		fio  layer.FileIO          = s
+		dif  layer.Differ          = s
+		exp  layer.Exporter        = s
+		extr layer.ExtentReader    = s
+	)
+	if lc == nil || nsr == nil || nsw == nil || ns == nil || xa == nil || fio == nil || dif == nil || exp == nil || extr == nil {
+		t.Fatalf("expected non-nil sub-interface values from layer.Store")
+	}
+}

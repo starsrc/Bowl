@@ -1,4 +1,4 @@
-package layer
+package fileio
 
 import (
 	"context"
@@ -9,13 +9,14 @@ import (
 	"slices"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/starsrc/bowl/internal/layer/core"
 	"github.com/starsrc/bowl/internal/layer/metadata/sqlcgen"
 	"github.com/starsrc/bowl/internal/objectstore"
 )
 
 type exactSizeReader struct {
 	idx      int
-	ino      Ino
+	ino      core.Ino
 	r        io.Reader
 	expected int64
 	read     int64
@@ -41,7 +42,7 @@ func (r *exactSizeReader) Read(p []byte) (int, error) {
 			if r.read < r.expected {
 				return n, fmt.Errorf(
 					"%w: write %d for ino %d: %w (expected %d bytes, got %d)",
-					ErrInvalidInput,
+					core.ErrInvalidInput,
 					r.idx,
 					r.ino,
 					io.ErrUnexpectedEOF,
@@ -62,7 +63,7 @@ func (r *exactSizeReader) Read(p []byte) (int, error) {
 			if m > 0 {
 				return n, fmt.Errorf(
 					"%w: write %d for ino %d exceeds declared size %d",
-					ErrInvalidInput,
+					core.ErrInvalidInput,
 					r.idx,
 					r.ino,
 					r.expected,
@@ -85,11 +86,11 @@ func (r *exactSizeReader) Read(p []byte) (int, error) {
 type batchInodeState struct {
 	origRow    sqlcgen.LayerInode
 	curSize    int64
-	curExtents []FileExtent
+	curExtents []core.FileExtent
 	modified   bool
 }
 
-func fileExtentsToObjectExtents(exts []FileExtent) []objectstore.Extent {
+func fileExtentsToObjectExtents(exts []core.FileExtent) []objectstore.Extent {
 	if len(exts) == 0 {
 		return nil
 	}
@@ -104,24 +105,24 @@ func fileExtentsToObjectExtents(exts []FileExtent) []objectstore.Extent {
 	return out
 }
 
-func (s *pgStore) precheckWritableRegularBatch(ctx context.Context, id LayerID, uniqInos []Ino) error {
-	return s.withReadTx(ctx, func(q *sqlcgen.Queries) error {
+func (s *Store) precheckWritableRegularBatch(ctx context.Context, id core.LayerID, uniqInos []core.Ino) error {
+	return s.base.WithReadTx(ctx, func(q *sqlcgen.Queries) error {
 		layerRow, err := q.GetLayer(ctx, string(id))
 		if err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
-				return ErrNotFound
+				return core.ErrNotFound
 			}
 			return err
 		}
-		if layerRow.State != string(StateWritable) {
-			return ErrReadOnly
+		if layerRow.State != string(core.StateWritable) {
+			return core.ErrReadOnly
 		}
 		for _, ino := range uniqInos {
-			inodeRow, err := lookupInodeRead(ctx, q, layerRow.InodeTreeRoot, ino)
+			inodeRow, err := core.LookupInodeRead(ctx, q, layerRow.InodeTreeRoot, ino)
 			if err != nil {
 				return err
 			}
-			if err := checkRegular(Kind(inodeRow.Kind)); err != nil {
+			if err := core.CheckRegular(core.Kind(inodeRow.Kind)); err != nil {
 				return err
 			}
 		}
@@ -129,66 +130,66 @@ func (s *pgStore) precheckWritableRegularBatch(ctx context.Context, id LayerID, 
 	})
 }
 
-func (s *pgStore) WriteFilesBatch(ctx context.Context, id LayerID, writes []FileDataWrite) error {
+func (s *Store) WriteFilesBatch(ctx context.Context, id core.LayerID, writes []core.FileDataWrite) error {
 	if ctx == nil {
-		return ErrNilContext
+		return core.ErrNilContext
 	}
-	if err := ValidateLayerID(id); err != nil {
+	if err := core.ValidateLayerID(id); err != nil {
 		return err
 	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 
-	uniqInos := make([]Ino, 0, len(writes))
+	uniqInos := make([]core.Ino, 0, len(writes))
 	var (
-		segments []packSegment
+		segments []core.PackSegment
 		readers  []io.Reader
 		totalPut int64
 	)
 	for i, w := range writes {
-		if err := validateIno(w.Ino); err != nil {
+		if err := core.ValidateIno(w.Ino); err != nil {
 			return err
 		}
 		if w.Offset < 0 {
-			return fmt.Errorf("%w: write %d negative offset %d", ErrOutOfRange, i, w.Offset)
+			return fmt.Errorf("%w: write %d negative offset %d", core.ErrOutOfRange, i, w.Offset)
 		}
 		if w.Size < 0 {
-			return fmt.Errorf("%w: write %d negative size %d", ErrInvalidInput, i, w.Size)
+			return fmt.Errorf("%w: write %d negative size %d", core.ErrInvalidInput, i, w.Size)
 		}
 		if w.Offset > math.MaxInt64-w.Size {
-			return fmt.Errorf("%w: write %d range overflows int64", ErrOutOfRange, i)
+			return fmt.Errorf("%w: write %d range overflows int64", core.ErrOutOfRange, i)
 		}
 		if w.PunchHole {
 			if w.Replace || w.Truncate {
-				return fmt.Errorf("%w: write %d PunchHole cannot be combined with Replace or Truncate", ErrInvalidInput, i)
+				return fmt.Errorf("%w: write %d PunchHole cannot be combined with Replace or Truncate", core.ErrInvalidInput, i)
 			}
 			if w.Size <= 0 {
-				return fmt.Errorf("%w: write %d PunchHole requires positive size %d", ErrInvalidInput, i, w.Size)
+				return fmt.Errorf("%w: write %d PunchHole requires positive size %d", core.ErrInvalidInput, i, w.Size)
 			}
 			if w.Reader != nil {
-				return fmt.Errorf("%w: write %d PunchHole requires nil reader", ErrInvalidInput, i)
+				return fmt.Errorf("%w: write %d PunchHole requires nil reader", core.ErrInvalidInput, i)
 			}
 		} else if w.Truncate {
 			if w.Replace {
-				return fmt.Errorf("%w: write %d Truncate cannot be combined with Replace", ErrInvalidInput, i)
+				return fmt.Errorf("%w: write %d Truncate cannot be combined with Replace", core.ErrInvalidInput, i)
 			}
 			if w.Size != 0 {
-				return fmt.Errorf("%w: write %d Truncate requires zero size %d", ErrInvalidInput, i, w.Size)
+				return fmt.Errorf("%w: write %d Truncate requires zero size %d", core.ErrInvalidInput, i, w.Size)
 			}
 			if w.Reader != nil {
-				return fmt.Errorf("%w: write %d Truncate requires nil reader", ErrInvalidInput, i)
+				return fmt.Errorf("%w: write %d Truncate requires nil reader", core.ErrInvalidInput, i)
 			}
 		} else if w.Size > 0 {
 			if w.Reader == nil {
-				return fmt.Errorf("%w: write %d reader must not be nil", ErrInvalidInput, i)
+				return fmt.Errorf("%w: write %d reader must not be nil", core.ErrInvalidInput, i)
 			}
 			if totalPut > math.MaxInt64-w.Size {
-				return fmt.Errorf("%w: total batch write size overflows int64", ErrInvalidInput)
+				return fmt.Errorf("%w: total batch write size overflows int64", core.ErrInvalidInput)
 			}
 			totalPut += w.Size
-			segments = append(segments, packSegment{
-				Ino:        Ino(i + 1),
+			segments = append(segments, core.PackSegment{
+				Ino:        core.Ino(i + 1),
 				FileOffset: 0,
 				Length:     w.Size,
 			})
@@ -213,57 +214,57 @@ func (s *pgStore) WriteFilesBatch(ctx context.Context, id LayerID, writes []File
 
 	var (
 		putExtents []objectstore.Extent
-		mapped     map[Ino][]FileExtent
+		mapped     map[core.Ino][]core.FileExtent
 	)
 	if len(readers) > 0 {
 		var err error
-		putExtents, err = s.objects.Put(ctx, io.MultiReader(readers...))
+		putExtents, err = s.base.Objects.Put(ctx, io.MultiReader(readers...))
 		if err != nil {
-			objectstore.CleanupPutObjects(s.objects, putExtents)
+			objectstore.CleanupPutObjects(s.base.Objects, putExtents)
 			return err
 		}
-		mapped, err = mapPackedSegments(segments, putExtents)
+		mapped, err = core.MapPackedSegments(segments, putExtents)
 		if err != nil {
-			objectstore.CleanupPutObjects(s.objects, putExtents)
+			objectstore.CleanupPutObjects(s.base.Objects, putExtents)
 			return err
 		}
 	}
 
-	nowNS := s.nowNS()
+	nowNS := s.base.NowNS()
 	var zeroedKeys []string
-	if err := s.withWriteTx(ctx, func(q *sqlcgen.Queries) error {
-		layerRow, err := loadLayerWritableForUpdate(ctx, q, id)
+	if err := s.base.WithWriteTx(ctx, func(q *sqlcgen.Queries) error {
+		layerRow, err := core.LoadLayerWritableForUpdate(ctx, q, id)
 		if err != nil {
 			return err
 		}
 		for _, ino := range uniqInos {
-			readInode, err := lookupInodeRead(ctx, q, layerRow.InodeTreeRoot, ino)
+			readInode, err := core.LookupInodeRead(ctx, q, layerRow.InodeTreeRoot, ino)
 			if err != nil {
 				return err
 			}
-			if err := checkRegular(Kind(readInode.Kind)); err != nil {
+			if err := core.CheckRegular(core.Kind(readInode.Kind)); err != nil {
 				return err
 			}
 		}
 
-		prepared, err := ensureInodeTreePaths(ctx, q, &layerRow, uniqInos)
+		prepared, err := core.EnsureInodeTreePaths(ctx, q, &layerRow, uniqInos)
 		if err != nil {
 			return err
 		}
 		targetIDs := make([]int64, len(uniqInos))
 		for i, ino := range uniqInos {
-			targetIDs[i] = prepared.inodeID(ino)
+			targetIDs[i] = prepared.InodeID(ino)
 		}
 
-		lockedInodes, err := lockInodesOrdered(ctx, q, prepared.pendingInodeIncs, targetIDs)
+		lockedInodes, err := core.LockInodesOrdered(ctx, q, prepared, targetIDs)
 		if err != nil {
 			return err
 		}
 
-		states := make(map[Ino]*batchInodeState, len(uniqInos))
+		states := make(map[core.Ino]*batchInodeState, len(uniqInos))
 		for _, ino := range uniqInos {
-			row := lockedInodes[prepared.inodeID(ino)]
-			exts, err := unmarshalExtents(row.Extents)
+			row := lockedInodes[prepared.InodeID(ino)]
+			exts, err := core.UnmarshalExtents(row.Extents)
 			if err != nil {
 				return err
 			}
@@ -277,7 +278,7 @@ func (s *pgStore) WriteFilesBatch(ctx context.Context, id LayerID, writes []File
 		for i, w := range writes {
 			st := states[w.Ino]
 			if w.PunchHole {
-				newExts, err := applyPunchHoleExtents(st.curExtents, w.Offset, w.Size)
+				newExts, err := core.ApplyPunchHoleExtents(st.curExtents, w.Offset, w.Size)
 				if err != nil {
 					return err
 				}
@@ -286,7 +287,7 @@ func (s *pgStore) WriteFilesBatch(ctx context.Context, id LayerID, writes []File
 				continue
 			}
 			if w.Truncate {
-				newExts, err := applyTruncateExtents(st.curExtents, w.Offset)
+				newExts, err := core.ApplyTruncateExtents(st.curExtents, w.Offset)
 				if err != nil {
 					return err
 				}
@@ -298,11 +299,11 @@ func (s *pgStore) WriteFilesBatch(ctx context.Context, id LayerID, writes []File
 			if w.Replace {
 				st.modified = true
 				if w.Size == 0 {
-					st.curExtents = []FileExtent{}
+					st.curExtents = []core.FileExtent{}
 					st.curSize = w.Offset
 				} else {
-					writeObjExts := fileExtentsToObjectExtents(mapped[Ino(i+1)])
-					newExts, writeEnd, err := applyWriteExtents(nil, w.Offset, writeObjExts)
+					writeObjExts := fileExtentsToObjectExtents(mapped[core.Ino(i+1)])
+					newExts, writeEnd, err := core.ApplyWriteExtents(nil, w.Offset, writeObjExts)
 					if err != nil {
 						return err
 					}
@@ -315,8 +316,8 @@ func (s *pgStore) WriteFilesBatch(ctx context.Context, id LayerID, writes []File
 			if w.Size == 0 {
 				continue
 			}
-			writeObjExts := fileExtentsToObjectExtents(mapped[Ino(i+1)])
-			newExts, writeEnd, err := applyWriteExtents(st.curExtents, w.Offset, writeObjExts)
+			writeObjExts := fileExtentsToObjectExtents(mapped[core.Ino(i+1)])
+			newExts, writeEnd, err := core.ApplyWriteExtents(st.curExtents, w.Offset, writeObjExts)
 			if err != nil {
 				return err
 			}
@@ -338,11 +339,11 @@ func (s *pgStore) WriteFilesBatch(ctx context.Context, id LayerID, writes []File
 				continue
 			}
 
-			newKeys := collectObjectKeys(st.curExtents)
+			newKeys := core.CollectObjectKeys(st.curExtents)
 			for _, k := range newKeys {
 				referencedKeys[k] = struct{}{}
 			}
-			rawExtents, err := marshalExtents(st.curExtents)
+			rawExtents, err := core.MarshalExtents(st.curExtents)
 			if err != nil {
 				return err
 			}
@@ -373,7 +374,7 @@ func (s *pgStore) WriteFilesBatch(ctx context.Context, id LayerID, writes []File
 				if err != nil {
 					return err
 				}
-				if err := prepared.setInodeID(ctx, q, ino, clone.ID); err != nil {
+				if err := prepared.SetInodeID(ctx, q, ino, clone.ID); err != nil {
 					return err
 				}
 				decInodeIDs = append(decInodeIDs, cur.ID)
@@ -382,7 +383,7 @@ func (s *pgStore) WriteFilesBatch(ctx context.Context, id LayerID, writes []File
 					objDeltas[k]++
 				}
 			} else {
-				added, removed := diffObjectKeys(cur.ObjectKeys, newKeys)
+				added, removed := core.DiffObjectKeys(cur.ObjectKeys, newKeys)
 				for _, k := range added {
 					objDeltas[k]++
 				}
@@ -394,7 +395,7 @@ func (s *pgStore) WriteFilesBatch(ctx context.Context, id LayerID, writes []File
 				cur.CtimeNs = nowNS
 				cur.Extents = rawExtents
 				cur.ObjectKeys = newKeys
-				if err := updateInodeRow(ctx, q, cur); err != nil {
+				if err := core.UpdateInodeRow(ctx, q, cur); err != nil {
 					return err
 				}
 			}
@@ -409,11 +410,11 @@ func (s *pgStore) WriteFilesBatch(ctx context.Context, id LayerID, writes []File
 				return err
 			}
 			if len(deleted) > 0 {
-				return fmt.Errorf("%w: unexpected deletion of shared inode during WriteFilesBatch", ErrIntegrityMismatch)
+				return fmt.Errorf("%w: unexpected deletion of shared inode during WriteFilesBatch", core.ErrIntegrityMismatch)
 			}
 		}
 
-		zeroedKeys, err = applyObjectRefDeltas(ctx, q, objDeltas, nowNS)
+		zeroedKeys, err = core.ApplyObjectRefDeltas(ctx, q, objDeltas, nowNS)
 		if err != nil {
 			return err
 		}
@@ -437,7 +438,7 @@ func (s *pgStore) WriteFilesBatch(ctx context.Context, id LayerID, writes []File
 			zeroedKeys = append(zeroedKeys, unreferencedPutKeys...)
 		}
 
-		if prepared.rootChanged {
+		if prepared.RootChanged() {
 			if err := q.UpdateLayerTree(ctx, sqlcgen.UpdateLayerTreeParams{
 				ID:            layerRow.ID,
 				InodeTreeRoot: layerRow.InodeTreeRoot,
@@ -448,12 +449,12 @@ func (s *pgStore) WriteFilesBatch(ctx context.Context, id LayerID, writes []File
 		}
 		return nil
 	}); err != nil {
-		objectstore.CleanupPutObjects(s.objects, putExtents)
+		objectstore.CleanupPutObjects(s.base.Objects, putExtents)
 		return err
 	}
 
 	if len(zeroedKeys) > 0 {
-		sweepPendingObjects(ctx, s.db, s.objects, zeroedKeys, false)
+		core.SweepPendingObjects(ctx, s.base.DB, s.base.Objects, zeroedKeys, false)
 	}
 	return nil
 }

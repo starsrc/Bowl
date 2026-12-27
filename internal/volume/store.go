@@ -18,6 +18,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/starsrc/bowl/internal/layer"
 	"github.com/starsrc/bowl/internal/objectstore"
+	"github.com/starsrc/bowl/internal/pgmigrate"
+	"github.com/starsrc/bowl/internal/pgtx"
 	"github.com/starsrc/bowl/internal/volume/ext4blk"
 	"github.com/starsrc/bowl/internal/volume/metadata"
 	"github.com/starsrc/bowl/internal/volume/metadata/sqlcgen"
@@ -235,19 +237,7 @@ type Store struct {
 }
 
 func Migrate(ctx context.Context, db *pgxpool.Pool) error {
-	if ctx == nil {
-		return ErrNilContext
-	}
-	if err := metadata.Migrate(ctx, db); err != nil {
-		if errors.Is(err, metadata.ErrNilContext) {
-			return fmt.Errorf("%w: %w", ErrNilContext, err)
-		}
-		if errors.Is(err, metadata.ErrInvalidInput) {
-			return fmt.Errorf("%w: %w", ErrInvalidInput, err)
-		}
-		return err
-	}
-	return nil
+	return pgmigrate.Run(ctx, db, metadata.Migrate, ErrNilContext, ErrInvalidInput)
 }
 
 func New(ctx context.Context, opts Options) (*Store, error) {
@@ -361,31 +351,15 @@ func (s *Store) removeVolumeDeltaDir(volID VolumeID) {
 }
 
 func (s *Store) withReadTx(ctx context.Context, fn func(q *sqlcgen.Queries) error) error {
-	tx, err := s.db.BeginTx(ctx, pgx.TxOptions{
-		IsoLevel:   pgx.RepeatableRead,
-		AccessMode: pgx.ReadOnly,
+	return pgtx.Read(ctx, s.db, func(tx pgx.Tx) error {
+		return fn(sqlcgen.New(tx))
 	})
-	if err != nil {
-		return err
-	}
-	defer func() {
-		_ = tx.Rollback(context.Background())
-	}()
-	return fn(sqlcgen.New(tx))
 }
 
 func (s *Store) withWriteTx(ctx context.Context, fn func(tx pgx.Tx, q *sqlcgen.Queries) error) error {
-	tx, err := s.db.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer func() {
-		_ = tx.Rollback(context.Background())
-	}()
-	if err := fn(tx, sqlcgen.New(tx)); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
+	return pgtx.Write(ctx, s.db, func(tx pgx.Tx) error {
+		return fn(tx, sqlcgen.New(tx))
+	})
 }
 
 func validateQuota(q Quota) error {

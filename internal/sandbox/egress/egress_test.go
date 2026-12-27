@@ -1166,10 +1166,9 @@ func TestPGStoreAndManagerEndToEnd(t *testing.T) {
 
 	wrongKey := randomMasterKey(t)
 	wrongMgr, err := egress.NewManager(ctx, egress.ManagerOptions{
-		DB:          pool,
-		MasterKey:   wrongKey,
-		SkipMigrate: true,
-		Isolator:    egress.NewLoopbackIsolator(),
+		DB:        pool,
+		MasterKey: wrongKey,
+		Isolator:  egress.NewLoopbackIsolator(),
 	})
 	if err != nil {
 		t.Fatalf("NewManager wrongKey: %v", err)

@@ -367,7 +367,6 @@ func TestPostgresMetadataPersistenceReconciliationAndMintIngressToken(t *testing
 
 	mgr2, err := NewManager(Options{
 		DB:          pool,
-		SkipMigrate: true,
 		Volumes:     &stubVolumeStore{},
 		Ingress:     ingress.NewMemoryRouteStore(),
 		VMM:         vmm.NewMockDriver(),
@@ -438,7 +437,6 @@ func TestPostgresMetadataPersistenceReconciliationAndMintIngressToken(t *testing
 	t.Cleanup(func() { _ = os.RemoveAll(workDir3) })
 	mgr3, err := NewManager(Options{
 		DB:          pool,
-		SkipMigrate: true,
 		Volumes:     &stubVolumeStore{},
 		VMM:         &failingJailerVMM{chrootBase: workDir3, startErr: errors.New("boot failed")},
 		BlockServer: fakeSockBlockDriver{},

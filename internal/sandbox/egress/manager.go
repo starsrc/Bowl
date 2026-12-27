@@ -35,7 +35,6 @@ type Attachment struct {
 type ManagerOptions struct {
 	DB                *pgxpool.Pool
 	MasterKey         []byte
-	SkipMigrate       bool
 	Isolator          NetIsolator
 	Resolver          HostResolver
 	AuditSink         AuditSink
@@ -105,9 +104,8 @@ func NewManager(ctx context.Context, opts ManagerOptions) (Manager, error) {
 	if opts.DB != nil {
 		var err error
 		store, err = newPGStore(ctx, StoreOptions{
-			DB:          opts.DB,
-			MasterKey:   opts.MasterKey,
-			SkipMigrate: opts.SkipMigrate,
+			DB:        opts.DB,
+			MasterKey: opts.MasterKey,
 		})
 		if err != nil {
 			return nil, err

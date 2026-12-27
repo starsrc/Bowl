@@ -166,9 +166,8 @@ type AuditFilter struct {
 }
 
 type StoreOptions struct {
-	DB          *pgxpool.Pool
-	MasterKey   []byte
-	SkipMigrate bool
+	DB        *pgxpool.Pool
+	MasterKey []byte
 }
 
 type pgStore struct {
@@ -217,10 +216,8 @@ func newPGStore(ctx context.Context, opts StoreOptions) (*pgStore, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrInvalidMasterKey, err)
 	}
-	if !opts.SkipMigrate {
-		if err := Migrate(ctx, opts.DB); err != nil {
-			return nil, err
-		}
+	if err := Migrate(ctx, opts.DB); err != nil {
+		return nil, err
 	}
 	return &pgStore{
 		db:      opts.DB,

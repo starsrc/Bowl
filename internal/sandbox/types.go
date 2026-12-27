@@ -27,7 +27,6 @@ func (f ImageResolverFunc) Resolve(ctx context.Context, imageRef string) (volume
 
 type Options struct {
 	DB                     *pgxpool.Pool
-	SkipMigrate            bool
 	Volumes                volume.Store
 	Egress                 egress.Manager
 	Ingress                ingress.RouteStore

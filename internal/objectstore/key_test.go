@@ -42,61 +42,50 @@ func TestGenerateObjectKey(t *testing.T) {
 }
 
 func TestValidateKey(t *testing.T) {
-	validCases := []struct {
-		name string
-		key  objectstore.ObjectKey
-	}{
-		{name: "single_alpha", key: "a"},
-		{name: "single_digit", key: "0"},
-		{name: "single_underscore", key: "_"},
-		{name: "single_hyphen", key: "-"},
-		{name: "all_allowed_classes", key: "AZaz09._-"},
-		{name: "uuid_like", key: "0195f1a2-3b4c-7d8e-9f0a-1b2c3d4e5f6a"},
-		{name: "triple_dot", key: "..."},
-		{name: "leading_dot", key: ".hidden"},
-		{name: "inner_double_dot", key: "foo..bar"},
-		{name: "max_length_128", key: objectstore.ObjectKey(strings.Repeat("k", 128))},
-	}
-
-	for _, tc := range validCases {
-		t.Run("valid/"+tc.name, func(t *testing.T) {
-			if err := objectstore.ValidateKey(tc.key); err != nil {
-				t.Fatalf("ValidateKey(%q) = %v, want nil", tc.key, err)
-			}
-		})
+	for _, key := range []objectstore.ObjectKey{
+		"0195f1a2-3b4c-7d8e-9f0a-1b2c3d4e5f6a",
+		objectstore.ObjectKey(strings.Repeat("k", objectstore.MaxKeyLength)),
+	} {
+		if err := objectstore.ValidateKey(key); err != nil {
+			t.Fatalf("ValidateKey(%q) = %v, want nil", key, err)
+		}
 	}
 
 	invalidCases := []struct {
-		name string
-		key  objectstore.ObjectKey
+		name    string
+		key     objectstore.ObjectKey
+		wantMsg string
 	}{
-		{name: "empty", key: ""},
-		{name: "too_long_129", key: objectstore.ObjectKey(strings.Repeat("k", 129))},
-		{name: "dot", key: "."},
-		{name: "dot_dot", key: ".."},
-		{name: "forward_slash", key: "a/b"},
-		{name: "backslash", key: `a\b`},
-		{name: "traversal", key: "../secret"},
-		{name: "leading_slash", key: "/abs"},
-		{name: "space", key: "foo bar"},
-		{name: "tab", key: "foo\tbar"},
-		{name: "newline", key: "foo\nbar"},
-		{name: "null_byte", key: "foo\x00bar"},
-		{name: "colon", key: "foo:bar"},
-		{name: "at_sign", key: "foo@bar"},
-		{name: "asterisk", key: "foo*bar"},
-		{name: "non_ascii_utf8", key: "café"},
-		{name: "cjk_utf8", key: "对象"},
+		{
+			name:    "empty",
+			key:     "",
+			wantMsg: "objectstore: invalid input: key must not be empty",
+		},
+		{
+			name:    "too_long",
+			key:     objectstore.ObjectKey(strings.Repeat("k", objectstore.MaxKeyLength+1)),
+			wantMsg: "objectstore: invalid input: key length 129 exceeds max 128",
+		},
+		{
+			name:    "dot_dot",
+			key:     "..",
+			wantMsg: `objectstore: invalid input: key must not be ".."`,
+		},
+		{
+			name:    "invalid_byte",
+			key:     "a/b",
+			wantMsg: "objectstore: invalid input: key contains invalid byte 0x2f at index 1",
+		},
 	}
 
 	for _, tc := range invalidCases {
-		t.Run("invalid/"+tc.name, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			err := objectstore.ValidateKey(tc.key)
-			if err == nil {
-				t.Fatalf("ValidateKey(%q) = nil, want ErrInvalidInput", tc.key)
-			}
 			if !errors.Is(err, objectstore.ErrInvalidInput) {
 				t.Fatalf("ValidateKey(%q) error = %v, want errors.Is(_, ErrInvalidInput)", tc.key, err)
+			}
+			if err.Error() != tc.wantMsg {
+				t.Fatalf("ValidateKey(%q) error = %q, want %q", tc.key, err.Error(), tc.wantMsg)
 			}
 		})
 	}

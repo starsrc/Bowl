@@ -8,6 +8,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/google/uuid"
+
+	"github.com/starsrc/bowl/internal/idval"
 )
 
 type VolumeID string
@@ -18,7 +20,7 @@ type MountID string
 
 const (
 	DefaultBranchName = "main"
-	MaxIDLength       = 128
+	MaxIDLength       = idval.DefaultMaxLength
 	MaxRefNameLength  = 128
 )
 
@@ -47,40 +49,15 @@ func GenerateMountID() (MountID, error) {
 }
 
 func ValidateVolumeID(id VolumeID) error {
-	return validateID("volume id", string(id))
+	return idval.Validate(string(id), "volume id", MaxIDLength, ErrInvalidInput)
 }
 
 func ValidateCommitID(id CommitID) error {
-	return validateID("commit id", string(id))
+	return idval.Validate(string(id), "commit id", MaxIDLength, ErrInvalidInput)
 }
 
 func ValidateMountID(id MountID) error {
-	return validateID("mount id", string(id))
-}
-
-func validateID(label, raw string) error {
-	if len(raw) == 0 {
-		return fmt.Errorf("%w: %s must not be empty", ErrInvalidInput, label)
-	}
-	if len(raw) > MaxIDLength {
-		return fmt.Errorf("%w: %s length %d exceeds max %d", ErrInvalidInput, label, len(raw), MaxIDLength)
-	}
-	if raw == "." || raw == ".." {
-		return fmt.Errorf("%w: %s must not be %q", ErrInvalidInput, label, raw)
-	}
-	for i := 0; i < len(raw); i++ {
-		if !isValidIDByte(raw[i]) {
-			return fmt.Errorf("%w: %s contains invalid byte 0x%02x at index %d", ErrInvalidInput, label, raw[i], i)
-		}
-	}
-	return nil
-}
-
-func isValidIDByte(c byte) bool {
-	return (c >= 'A' && c <= 'Z') ||
-		(c >= 'a' && c <= 'z') ||
-		(c >= '0' && c <= '9') ||
-		c == '.' || c == '_' || c == '-'
+	return idval.Validate(string(id), "mount id", MaxIDLength, ErrInvalidInput)
 }
 
 func ValidateRefName(name string) error {

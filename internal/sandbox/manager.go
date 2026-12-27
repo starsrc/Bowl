@@ -22,6 +22,7 @@ import (
 	"github.com/starsrc/bowl/internal/sandbox/egress"
 	"github.com/starsrc/bowl/internal/sandbox/ingress"
 	"github.com/starsrc/bowl/internal/sandbox/metadata/sqlcgen"
+	"github.com/starsrc/bowl/internal/sandbox/ratelimit"
 	"github.com/starsrc/bowl/internal/sandbox/vhostblk"
 	"github.com/starsrc/bowl/internal/sandbox/vmm"
 	"github.com/starsrc/bowl/internal/volume"
@@ -108,98 +109,13 @@ func (p *cidPool) release(cid uint32) {
 	p.free = append(p.free, cid)
 }
 
-type bwTokenBucket struct {
-	mu     sync.Mutex
-	rate   float64
-	burst  float64
-	tokens float64
-	last   time.Time
-}
-
-func newBWTokenBucket(bytesPerSec int64) *bwTokenBucket {
+func newIngressBucket(bytesPerSec int64) *ratelimit.TokenBucket {
 	if bytesPerSec <= 0 {
 		return nil
 	}
-	burst := float64(bytesPerSec) / 10
-	if burst < 64<<10 {
-		burst = 64 << 10
-	}
-	if float64(bytesPerSec) < burst {
-		burst = float64(bytesPerSec)
-	}
-	return &bwTokenBucket{
-		rate:   float64(bytesPerSec),
-		burst:  burst,
-		tokens: burst,
-		last:   time.Now(),
-	}
-}
-
-func (b *bwTokenBucket) wait(n int) {
-	if b == nil || n <= 0 {
-		return
-	}
-	b.mu.Lock()
-	now := time.Now()
-	if elapsed := now.Sub(b.last).Seconds(); elapsed > 0 {
-		b.tokens += elapsed * b.rate
-		if b.tokens > b.burst {
-			b.tokens = b.burst
-		}
-		b.last = now
-	}
-	b.tokens -= float64(n)
-	var delay time.Duration
-	if b.tokens < 0 {
-		delay = time.Duration((-b.tokens / b.rate) * float64(time.Second))
-	}
-	b.mu.Unlock()
-	if delay > 0 {
-		time.Sleep(delay)
-	}
-}
-
-type rateLimitedConn struct {
-	net.Conn
-	limiter *bwTokenBucket
-}
-
-func (c *rateLimitedConn) Read(p []byte) (int, error) {
-	n, err := c.Conn.Read(p)
-	if n > 0 {
-		c.limiter.wait(n)
-	}
-	return n, err
-}
-
-func (c *rateLimitedConn) Write(p []byte) (int, error) {
-	const maxChunk = 64 << 10
-	written := 0
-	for len(p) > 0 {
-		chunk := p
-		if len(chunk) > maxChunk {
-			chunk = p[:maxChunk]
-		}
-		c.limiter.wait(len(chunk))
-		n, err := c.Conn.Write(chunk)
-		written += n
-		if err != nil {
-			return written, err
-		}
-		p = p[n:]
-	}
-	return written, nil
-}
-
-type closeWriter interface {
-	CloseWrite() error
-}
-
-func (c *rateLimitedConn) CloseWrite() error {
-	if cw, ok := c.Conn.(closeWriter); ok {
-		return cw.CloseWrite()
-	}
-	return nil
+	burst := max(float64(bytesPerSec)/10, float64(64<<10))
+	burst = min(burst, float64(bytesPerSec))
+	return ratelimit.NewBucket(float64(bytesPerSec), burst)
 }
 
 type instance struct {
@@ -219,7 +135,7 @@ type instance struct {
 	exposedPorts      []uint16
 	exposedPortSet    map[uint16]struct{}
 	baseEnv           []string
-	ingressLimiter    *bwTokenBucket
+	ingressLimiter    *ratelimit.TokenBucket
 	ingressRegistered bool
 	ingressSummary    *IngressSummary
 	ingressAuthSecret []byte
@@ -899,7 +815,7 @@ func (m *Manager) Create(ctx context.Context, opts CreateOptions) (res Sandbox, 
 		exposedPorts:      exposedPorts,
 		exposedPortSet:    exposedPortSet,
 		baseEnv:           formatEnvMap(opts.Env),
-		ingressLimiter:    newBWTokenBucket(m.ingressRateBytesPS),
+		ingressLimiter:    newIngressBucket(m.ingressRateBytesPS),
 		ingressRegistered: ingressRegistered,
 		ingressSummary:    ingressSummary,
 		ingressAuthSecret: ingressAuthSecret,
@@ -1365,10 +1281,7 @@ func (m *Manager) DialIngress(ctx context.Context, id SandboxID, guestPort uint1
 	}
 
 	if inst.ingressLimiter != nil {
-		return &rateLimitedConn{
-			Conn:    conn,
-			limiter: inst.ingressLimiter,
-		}, nil
+		return ratelimit.NewConn(conn, inst.ingressLimiter, inst.ingressLimiter), nil
 	}
 	return conn, nil
 }

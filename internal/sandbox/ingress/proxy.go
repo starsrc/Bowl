@@ -14,6 +14,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/starsrc/bowl/internal/sandbox/ratelimit"
 )
 
 const (
@@ -185,10 +187,12 @@ func (p *Proxy) getOrCreatePool(route Route) *sandboxPool {
 		return nil
 	}
 
-	var readBucket, writeBucket *tokenBucket
+	var readBucket, writeBucket *ratelimit.TokenBucket
 	if route.MaxBytesPerSec > 0 {
-		readBucket = newTokenBucket(route.MaxBytesPerSec)
-		writeBucket = newTokenBucket(route.MaxBytesPerSec)
+		rate := float64(route.MaxBytesPerSec)
+		burst := max(min(rate, float64(64<<10)), 1)
+		readBucket = ratelimit.NewBucket(rate, burst)
+		writeBucket = ratelimit.NewBucket(rate, burst)
 	}
 
 	sandboxID := route.SandboxID
@@ -213,7 +217,7 @@ func (p *Proxy) getOrCreatePool(route Route) *sandboxPool {
 				return nil, err
 			}
 			if readBucket != nil && writeBucket != nil {
-				return newRateLimitedConn(conn, readBucket, writeBucket), nil
+				return ratelimit.NewConn(conn, readBucket, writeBucket), nil
 			}
 			return conn, nil
 		},
@@ -481,133 +485,4 @@ func NewHTTPServer(addr string, handler http.Handler, tlsCfg *tls.Config) *http.
 		IdleTimeout:       DefaultServerIdleTimeout,
 		MaxHeaderBytes:    DefaultServerMaxHeaderBytes,
 	}
-}
-
-type tokenBucket struct {
-	mu     sync.Mutex
-	rate   float64
-	burst  float64
-	tokens float64
-	last   time.Time
-}
-
-func newTokenBucket(bytesPerSec int64) *tokenBucket {
-	rate := float64(bytesPerSec)
-	burst := rate
-	if burst > 64<<10 {
-		burst = 64 << 10
-	}
-	if burst < 1 {
-		burst = 1
-	}
-	return &tokenBucket{
-		rate:   rate,
-		burst:  burst,
-		tokens: burst,
-		last:   time.Now(),
-	}
-}
-
-func (tb *tokenBucket) maxChunk() int {
-	n := int(tb.burst)
-	if n < 1 {
-		return 1
-	}
-	return n
-}
-
-func (tb *tokenBucket) take(n int) time.Duration {
-	if n <= 0 {
-		return 0
-	}
-	tb.mu.Lock()
-	defer tb.mu.Unlock()
-
-	now := time.Now()
-	if elapsed := now.Sub(tb.last).Seconds(); elapsed > 0 {
-		tb.tokens += elapsed * tb.rate
-		if tb.tokens > tb.burst {
-			tb.tokens = tb.burst
-		}
-		tb.last = now
-	}
-	tb.tokens -= float64(n)
-	if tb.tokens >= 0 {
-		return 0
-	}
-	waitSec := (-tb.tokens) / tb.rate
-	return time.Duration(waitSec * float64(time.Second))
-}
-
-type rateLimitedConn struct {
-	net.Conn
-	readBucket  *tokenBucket
-	writeBucket *tokenBucket
-	closeOnce   sync.Once
-	closed      chan struct{}
-}
-
-func newRateLimitedConn(conn net.Conn, readBucket, writeBucket *tokenBucket) *rateLimitedConn {
-	return &rateLimitedConn{
-		Conn:        conn,
-		readBucket:  readBucket,
-		writeBucket: writeBucket,
-		closed:      make(chan struct{}),
-	}
-}
-
-func (c *rateLimitedConn) wait(d time.Duration) error {
-	if d <= 0 {
-		return nil
-	}
-	timer := time.NewTimer(d)
-	defer timer.Stop()
-	select {
-	case <-timer.C:
-		return nil
-	case <-c.closed:
-		return net.ErrClosed
-	}
-}
-
-func (c *rateLimitedConn) Read(p []byte) (int, error) {
-	limit := c.readBucket.maxChunk()
-	if len(p) > limit {
-		p = p[:limit]
-	}
-	n, err := c.Conn.Read(p)
-	if n > 0 {
-		if werr := c.wait(c.readBucket.take(n)); werr != nil {
-			return n, werr
-		}
-	}
-	return n, err
-}
-
-func (c *rateLimitedConn) Write(p []byte) (int, error) {
-	maxChunk := c.writeBucket.maxChunk()
-	total := 0
-	for len(p) > 0 {
-		chunk := p
-		if len(chunk) > maxChunk {
-			chunk = p[:maxChunk]
-		}
-		if err := c.wait(c.writeBucket.take(len(chunk))); err != nil {
-			return total, err
-		}
-		n, err := c.Conn.Write(chunk)
-		total += n
-		if err != nil {
-			return total, err
-		}
-		p = p[n:]
-	}
-	return total, nil
-}
-
-func (c *rateLimitedConn) Close() error {
-	c.closeOnce.Do(func() {
-		close(c.closed)
-	})
-	return c.Conn.Close()
 }

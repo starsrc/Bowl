@@ -5,8 +5,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/google/uuid"
-
 	"github.com/starsrc/bowl/internal/layer"
 )
 
@@ -19,33 +17,6 @@ func TestConstants(t *testing.T) {
 	}
 	if layer.MaxEntryNameLength != 255 {
 		t.Fatalf("MaxEntryNameLength = %d, want 255", layer.MaxEntryNameLength)
-	}
-}
-
-func TestGenerateLayerID(t *testing.T) {
-	const count = 256
-	seen := make(map[layer.LayerID]struct{}, count)
-
-	for i := range count {
-		id, err := layer.GenerateLayerID()
-		if err != nil {
-			t.Fatalf("GenerateLayerID() iteration %d error = %v", i, err)
-		}
-		if err := layer.ValidateLayerID(id); err != nil {
-			t.Fatalf("generated id %q failed ValidateLayerID: %v", id, err)
-		}
-
-		parsed, err := uuid.Parse(string(id))
-		if err != nil {
-			t.Fatalf("generated id %q is not a valid UUID: %v", id, err)
-		}
-		if parsed.Version() != 7 {
-			t.Fatalf("generated id %q UUID version = %d, want 7", id, parsed.Version())
-		}
-		if _, dup := seen[id]; dup {
-			t.Fatalf("duplicate generated id %q", id)
-		}
-		seen[id] = struct{}{}
 	}
 }
 

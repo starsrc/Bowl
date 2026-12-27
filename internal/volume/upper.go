@@ -12,7 +12,7 @@ import (
 )
 
 type upper struct {
-	layers  layer.Store
+	layers  layerStore
 	volID   VolumeID
 	layerID layer.LayerID
 	quota   Quota

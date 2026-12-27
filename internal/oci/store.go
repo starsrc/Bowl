@@ -83,7 +83,7 @@ type PruneResult struct {
 
 type Options struct {
 	DB              *pgxpool.Pool
-	Layers          layer.Store
+	Layers          *layer.Store
 	DefaultPlatform Platform
 	Transport       http.RoundTripper
 	Insecure        bool
@@ -91,7 +91,7 @@ type Options struct {
 
 type Store struct {
 	db              *pgxpool.Pool
-	layers          layer.Store
+	layers          *layer.Store
 	queries         *sqlcgen.Queries
 	defaultPlatform Platform
 	transport       http.RoundTripper

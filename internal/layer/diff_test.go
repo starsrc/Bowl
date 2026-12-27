@@ -31,10 +31,7 @@ func TestDiffValidationAndNotFound(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Create() error = %v", err)
 	}
-	missingID, err := layer.GenerateLayerID()
-	if err != nil {
-		t.Fatalf("GenerateLayerID() error = %v", err)
-	}
+	missingID := layer.LayerID("missing-layer-id")
 
 	if _, err := env.store.Diff(nil, l1.ID, l1.ID, ""); !errors.Is(err, layer.ErrNilContext) {
 		t.Fatalf("Diff(nil ctx) err = %v, want ErrNilContext", err)

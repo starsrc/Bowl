@@ -95,7 +95,7 @@ func (r *staticResolver) LookupNetIP(_ context.Context, _, host string) ([]netip
 type sandboxTestEnv struct {
 	pool         *pgxpool.Pool
 	objects      *objectstore.Store
-	layers       layer.Store
+	layers       *layer.Store
 	cache        *faultableObjectStore
 	volumes      *volume.Store
 	blockDataDir string

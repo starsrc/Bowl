@@ -51,7 +51,7 @@ type ObjectStore interface {
 
 type Options struct {
 	DB                    *pgxpool.Pool
-	Layers                layer.Store
+	Layers                *layer.Store
 	Objects               ObjectStore
 	BlockDataDir          string
 	BlockDirectIO         bool
@@ -179,9 +179,47 @@ type DeletePathOptions struct {
 	Author  string
 }
 
+type layerStore interface {
+	Create(ctx context.Context) (layer.LayerMeta, error)
+	Seal(ctx context.Context, id layer.LayerID) (layer.LayerMeta, error)
+	Clone(ctx context.Context, baseID layer.LayerID) (layer.LayerMeta, error)
+	Delete(ctx context.Context, id layer.LayerID) error
+
+	ResolvePath(ctx context.Context, id layer.LayerID, path string, followLastSymlink bool) (layer.Attr, error)
+	Lookup(ctx context.Context, id layer.LayerID, dirIno layer.Ino, name string) (layer.Attr, error)
+	GetAttr(ctx context.Context, id layer.LayerID, ino layer.Ino) (layer.Attr, error)
+	ReadDir(ctx context.Context, id layer.LayerID, dirIno layer.Ino) ([]layer.DirEntry, error)
+	ReadLink(ctx context.Context, id layer.LayerID, ino layer.Ino) (string, error)
+
+	SetAttr(ctx context.Context, id layer.LayerID, ino layer.Ino, in layer.SetAttrInput) (layer.Attr, error)
+	CreateFile(ctx context.Context, id layer.LayerID, dirIno layer.Ino, name string, meta layer.CreateMeta) (layer.Attr, error)
+	Mkdir(ctx context.Context, id layer.LayerID, dirIno layer.Ino, name string, meta layer.CreateMeta) (layer.Attr, error)
+	Symlink(ctx context.Context, id layer.LayerID, dirIno layer.Ino, name, target string, meta layer.CreateMeta) (layer.Attr, error)
+	Mknod(ctx context.Context, id layer.LayerID, dirIno layer.Ino, name string, kind layer.Kind, meta layer.CreateMeta) (layer.Attr, error)
+	Link(ctx context.Context, id layer.LayerID, dirIno layer.Ino, name string, targetIno layer.Ino) (layer.Attr, error)
+	Unlink(ctx context.Context, id layer.LayerID, dirIno layer.Ino, name string) error
+	Rmdir(ctx context.Context, id layer.LayerID, dirIno layer.Ino, name string) error
+	Rename(ctx context.Context, id layer.LayerID, oldDirIno layer.Ino, oldName string, newDirIno layer.Ino, newName string) error
+
+	GetXattr(ctx context.Context, id layer.LayerID, ino layer.Ino, name string) ([]byte, error)
+	SetXattr(ctx context.Context, id layer.LayerID, ino layer.Ino, name string, value []byte) error
+	RemoveXattr(ctx context.Context, id layer.LayerID, ino layer.Ino, name string) error
+	ListXattr(ctx context.Context, id layer.LayerID, ino layer.Ino) ([]string, error)
+
+	ReadAt(ctx context.Context, id layer.LayerID, ino layer.Ino, dst []byte, off int64) (int, error)
+	WriteFile(ctx context.Context, id layer.LayerID, ino layer.Ino, r io.Reader) (int64, error)
+	WriteFilesBatch(ctx context.Context, id layer.LayerID, writes []layer.FileDataWrite) error
+
+	Diff(ctx context.Context, baseID, targetID layer.LayerID, subpath string) ([]layer.DiffEntry, error)
+	ExportTree(ctx context.Context, id layer.LayerID) ([]layer.ExportedInode, error)
+	ExportTreeDelta(ctx context.Context, baseID, targetID layer.LayerID) (layer.TreeDelta, error)
+	ReadExtent(ctx context.Context, ext layer.FileExtent, dst []byte, relOff int64) (int, error)
+	ReadExtentBatch(ctx context.Context, reqs []layer.ExtentReadRequest) ([]layer.ExtentReadResult, error)
+}
+
 type Store struct {
 	db                    *pgxpool.Pool
-	layers                layer.Store
+	layers                layerStore
 	objects               ObjectStore
 	blockDataDir          string
 	blockDirectIO         bool

@@ -1,4 +1,4 @@
-package lifecycle
+package layer
 
 import (
 	"context"
@@ -6,38 +6,29 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
-	"github.com/starsrc/bowl/internal/layer/core"
 	"github.com/starsrc/bowl/internal/layer/metadata/sqlcgen"
 )
 
-type Store struct {
-	base *core.Base
-}
-
-func New(base *core.Base) *Store {
-	return &Store{base: base}
-}
-
-func (s *Store) Create(ctx context.Context) (core.LayerMeta, error) {
+func (s *Store) Create(ctx context.Context) (LayerMeta, error) {
 	if ctx == nil {
-		return core.LayerMeta{}, core.ErrNilContext
+		return LayerMeta{}, ErrNilContext
 	}
 	if err := ctx.Err(); err != nil {
-		return core.LayerMeta{}, err
+		return LayerMeta{}, err
 	}
 
-	id, err := core.GenerateLayerID()
+	id, err := generateLayerID()
 	if err != nil {
-		return core.LayerMeta{}, err
+		return LayerMeta{}, err
 	}
-	nowNS := s.base.NowNS()
+	nowNS := s.nowNS()
 
 	var layerRow sqlcgen.LayerLayer
-	if err := s.base.WithWriteTx(ctx, func(q *sqlcgen.Queries) error {
+	if err := s.withWriteTx(ctx, func(q *sqlcgen.Queries) error {
 		rootInode, err := q.InsertInode(ctx, sqlcgen.InsertInodeParams{
 			RefCount:      1,
-			Ino:           int64(core.RootIno),
-			Kind:          int16(core.KindDir),
+			Ino:           int64(RootIno),
+			Kind:          int16(KindDir),
 			Mode:          0o755,
 			Uid:           0,
 			Gid:           0,
@@ -47,7 +38,7 @@ func (s *Store) Create(ctx context.Context) (core.LayerMeta, error) {
 			AtimeNs:       nowNS,
 			MtimeNs:       nowNS,
 			CtimeNs:       nowNS,
-			ParentIno:     int64(core.RootIno),
+			ParentIno:     int64(RootIno),
 			EntryCount:    0,
 			DirRootID:     pgtype.Int8{Valid: false},
 			SymlinkTarget: "",
@@ -59,8 +50,8 @@ func (s *Store) Create(ctx context.Context) (core.LayerMeta, error) {
 			return err
 		}
 
-		children := make([]int64, core.InodeTreeFanout)
-		children[core.InodeTreeSlot(core.RootIno, 0)] = rootInode.ID
+		children := make([]int64, inodeTreeFanout)
+		children[inodeTreeSlot(RootIno, 0)] = rootInode.ID
 		treeRoot, err := q.InsertInodeTreeNode(ctx, sqlcgen.InsertInodeTreeNodeParams{
 			RefCount: 1,
 			Level:    0,
@@ -72,9 +63,9 @@ func (s *Store) Create(ctx context.Context) (core.LayerMeta, error) {
 
 		if err := q.InsertLayer(ctx, sqlcgen.InsertLayerParams{
 			ID:            string(id),
-			State:         string(core.StateWritable),
+			State:         string(StateWritable),
 			InodeTreeRoot: treeRoot.ID,
-			NextIno:       int64(core.RootIno) + 1,
+			NextIno:       int64(RootIno) + 1,
 			CreatedAtNs:   nowNS,
 			SealedAtNs:    pgtype.Int8{Valid: false},
 		}); err != nil {
@@ -83,94 +74,94 @@ func (s *Store) Create(ctx context.Context) (core.LayerMeta, error) {
 
 		layerRow = sqlcgen.LayerLayer{
 			ID:            string(id),
-			State:         string(core.StateWritable),
+			State:         string(StateWritable),
 			InodeTreeRoot: treeRoot.ID,
-			NextIno:       int64(core.RootIno) + 1,
+			NextIno:       int64(RootIno) + 1,
 			CreatedAtNs:   nowNS,
 		}
 		return nil
 	}); err != nil {
-		return core.LayerMeta{}, err
+		return LayerMeta{}, err
 	}
 
-	return core.LayerToMeta(layerRow), nil
+	return layerToMeta(layerRow), nil
 }
 
-func (s *Store) Seal(ctx context.Context, id core.LayerID) (core.LayerMeta, error) {
+func (s *Store) Seal(ctx context.Context, id LayerID) (LayerMeta, error) {
 	if ctx == nil {
-		return core.LayerMeta{}, core.ErrNilContext
+		return LayerMeta{}, ErrNilContext
 	}
-	if err := core.ValidateLayerID(id); err != nil {
-		return core.LayerMeta{}, err
+	if err := ValidateLayerID(id); err != nil {
+		return LayerMeta{}, err
 	}
 	if err := ctx.Err(); err != nil {
-		return core.LayerMeta{}, err
+		return LayerMeta{}, err
 	}
 
 	var (
 		alreadySealed bool
-		sealedMeta    core.LayerMeta
+		sealedMeta    LayerMeta
 	)
-	if err := s.base.WithWriteTx(ctx, func(q *sqlcgen.Queries) error {
+	if err := s.withWriteTx(ctx, func(q *sqlcgen.Queries) error {
 		row, err := q.GetLayerForUpdate(ctx, string(id))
 		if err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
-				return core.ErrNotFound
+				return ErrNotFound
 			}
 			return err
 		}
-		if row.State == string(core.StateSealed) {
+		if row.State == string(StateSealed) {
 			alreadySealed = true
-			sealedMeta = core.LayerToMeta(row)
+			sealedMeta = layerToMeta(row)
 			return nil
 		}
 		sealedRow, err := q.SealLayer(ctx, sqlcgen.SealLayerParams{
-			SealedAtNs: s.base.NowNS(),
+			SealedAtNs: s.nowNS(),
 			ID:         string(id),
 		})
 		if err != nil {
 			return err
 		}
-		sealedMeta = core.LayerToMeta(sealedRow)
+		sealedMeta = layerToMeta(sealedRow)
 		return nil
 	}); err != nil {
-		return core.LayerMeta{}, err
+		return LayerMeta{}, err
 	}
 
 	if !alreadySealed {
-		core.SweepPendingObjects(ctx, s.base.DB, s.base.Objects, nil, true)
+		sweepPendingObjects(ctx, s.db, s.objects, nil, true)
 	}
 	return sealedMeta, nil
 }
 
-func (s *Store) Clone(ctx context.Context, baseID core.LayerID) (core.LayerMeta, error) {
+func (s *Store) Clone(ctx context.Context, baseID LayerID) (LayerMeta, error) {
 	if ctx == nil {
-		return core.LayerMeta{}, core.ErrNilContext
+		return LayerMeta{}, ErrNilContext
 	}
-	if err := core.ValidateLayerID(baseID); err != nil {
-		return core.LayerMeta{}, err
+	if err := ValidateLayerID(baseID); err != nil {
+		return LayerMeta{}, err
 	}
 	if err := ctx.Err(); err != nil {
-		return core.LayerMeta{}, err
+		return LayerMeta{}, err
 	}
 
-	newID, err := core.GenerateLayerID()
+	newID, err := generateLayerID()
 	if err != nil {
-		return core.LayerMeta{}, err
+		return LayerMeta{}, err
 	}
-	nowNS := s.base.NowNS()
+	nowNS := s.nowNS()
 
 	var createdRow sqlcgen.LayerLayer
-	if err := s.base.WithWriteTx(ctx, func(q *sqlcgen.Queries) error {
+	if err := s.withWriteTx(ctx, func(q *sqlcgen.Queries) error {
 		base, err := q.GetLayerForShare(ctx, string(baseID))
 		if err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
-				return core.ErrNotFound
+				return ErrNotFound
 			}
 			return err
 		}
-		if base.State != string(core.StateSealed) {
-			return core.ErrNotSealed
+		if base.State != string(StateSealed) {
+			return ErrNotSealed
 		}
 
 		if err := q.IncInodeTreeNodeRefs(ctx, sqlcgen.IncInodeTreeNodeRefsParams{
@@ -182,7 +173,7 @@ func (s *Store) Clone(ctx context.Context, baseID core.LayerID) (core.LayerMeta,
 
 		if err := q.InsertLayer(ctx, sqlcgen.InsertLayerParams{
 			ID:            string(newID),
-			State:         string(core.StateWritable),
+			State:         string(StateWritable),
 			InodeTreeRoot: base.InodeTreeRoot,
 			NextIno:       base.NextIno,
 			CreatedAtNs:   nowNS,
@@ -193,37 +184,37 @@ func (s *Store) Clone(ctx context.Context, baseID core.LayerID) (core.LayerMeta,
 
 		createdRow = sqlcgen.LayerLayer{
 			ID:            string(newID),
-			State:         string(core.StateWritable),
+			State:         string(StateWritable),
 			InodeTreeRoot: base.InodeTreeRoot,
 			NextIno:       base.NextIno,
 			CreatedAtNs:   nowNS,
 		}
 		return nil
 	}); err != nil {
-		return core.LayerMeta{}, err
+		return LayerMeta{}, err
 	}
 
-	return core.LayerToMeta(createdRow), nil
+	return layerToMeta(createdRow), nil
 }
 
-func (s *Store) Delete(ctx context.Context, id core.LayerID) error {
+func (s *Store) Delete(ctx context.Context, id LayerID) error {
 	if ctx == nil {
-		return core.ErrNilContext
+		return ErrNilContext
 	}
-	if err := core.ValidateLayerID(id); err != nil {
+	if err := ValidateLayerID(id); err != nil {
 		return err
 	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 
-	nowNS := s.base.NowNS()
+	nowNS := s.nowNS()
 	var zeroedKeys []string
-	if err := s.base.WithWriteTx(ctx, func(q *sqlcgen.Queries) error {
+	if err := s.withWriteTx(ctx, func(q *sqlcgen.Queries) error {
 		row, err := q.GetLayerForUpdate(ctx, string(id))
 		if err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
-				return core.ErrNotFound
+				return ErrNotFound
 			}
 			return err
 		}
@@ -231,12 +222,12 @@ func (s *Store) Delete(ctx context.Context, id core.LayerID) error {
 		if err := q.DeleteLayer(ctx, string(id)); err != nil {
 			return err
 		}
-		zeroedKeys, err = core.ReleaseInodeTreeSubtree(ctx, q, row.InodeTreeRoot, nowNS)
+		zeroedKeys, err = releaseInodeTreeSubtree(ctx, q, row.InodeTreeRoot, nowNS)
 		return err
 	}); err != nil {
 		return err
 	}
 
-	core.SweepPendingObjects(ctx, s.base.DB, s.base.Objects, zeroedKeys, true)
+	sweepPendingObjects(ctx, s.db, s.objects, zeroedKeys, true)
 	return nil
 }

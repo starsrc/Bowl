@@ -23,7 +23,7 @@ import (
 type lcTestEnv struct {
 	pool    *pgxpool.Pool
 	objects *objectstore.Store
-	layers  layer.Store
+	layers  *layer.Store
 	store   *Store
 }
 

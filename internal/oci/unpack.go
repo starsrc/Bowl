@@ -36,7 +36,7 @@ type deferredDirAttr struct {
 
 func unpackTarLayer(
 	ctx context.Context,
-	layers layer.Store,
+	layers *layer.Store,
 	layerID layer.LayerID,
 	r io.Reader,
 	baseUsage Usage,
@@ -436,7 +436,7 @@ func extractTarXattrs(hdr *tar.Header) ([]tarXattr, error) {
 
 func applyTarXattrs(
 	ctx context.Context,
-	layers layer.Store,
+	layers *layer.Store,
 	layerID layer.LayerID,
 	ino layer.Ino,
 	xattrs []tarXattr,
@@ -451,7 +451,7 @@ func applyTarXattrs(
 
 func applyTarDir(
 	ctx context.Context,
-	layers layer.Store,
+	layers *layer.Store,
 	layerID layer.LayerID,
 	parentIno layer.Ino,
 	parts []string,
@@ -508,7 +508,7 @@ func applyTarDir(
 
 func handleTarWhiteout(
 	ctx context.Context,
-	layers layer.Store,
+	layers *layer.Store,
 	layerID layer.LayerID,
 	parentParts []string,
 	name string,
@@ -555,7 +555,7 @@ func handleTarWhiteout(
 
 func pruneUntouchedEntries(
 	ctx context.Context,
-	layers layer.Store,
+	layers *layer.Store,
 	layerID layer.LayerID,
 	dirIno layer.Ino,
 	touchedInDir map[layer.Ino]map[string]struct{},
@@ -585,7 +585,7 @@ func pruneUntouchedEntries(
 
 func resolveExistingDir(
 	ctx context.Context,
-	layers layer.Store,
+	layers *layer.Store,
 	layerID layer.LayerID,
 	dirParts []string,
 ) (layer.Ino, bool, error) {
@@ -625,7 +625,7 @@ func resolveExistingDir(
 
 func ensureParentDirs(
 	ctx context.Context,
-	layers layer.Store,
+	layers *layer.Store,
 	layerID layer.LayerID,
 	dirParts []string,
 	touchedInDir map[layer.Ino]map[string]struct{},
@@ -675,7 +675,7 @@ func ensureParentDirs(
 
 func removeEntryRecursive(
 	ctx context.Context,
-	layers layer.Store,
+	layers *layer.Store,
 	layerID layer.LayerID,
 	parentIno layer.Ino,
 	name string,
@@ -714,7 +714,7 @@ func removeEntryRecursive(
 
 func unlinkEntryWithUsage(
 	ctx context.Context,
-	layers layer.Store,
+	layers *layer.Store,
 	layerID layer.LayerID,
 	parentIno layer.Ino,
 	name string,

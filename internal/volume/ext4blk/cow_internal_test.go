@@ -161,7 +161,7 @@ func makeInternalBaseImage(t *testing.T) (*ImageCache, *SharedImage) {
 		_ = ic.Close()
 		t.Fatalf("SynthesizeBundle: %v", err)
 	}
-	id, _ := layer.GenerateLayerID()
+	id := layer.LayerID("cow-internal-test-layer")
 	img, err := ic.Acquire(context.Background(), id, func(context.Context) (*ext4meta.Bundle, error) {
 		return bundle, nil
 	}, nil)

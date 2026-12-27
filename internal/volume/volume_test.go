@@ -21,7 +21,7 @@ import (
 type testEnv struct {
 	pool    *pgxpool.Pool
 	objects *objectstore.Store
-	layers  layer.Store
+	layers  *layer.Store
 	store   *Store
 }
 
@@ -1533,7 +1533,7 @@ func TestWriteFileConcurrentCASAndQuotaSafety(t *testing.T) {
 }
 
 type failingSealLayerStore struct {
-	layer.Store
+	*layer.Store
 	failSeal atomic.Bool
 	sealErr  error
 }
@@ -1556,7 +1556,7 @@ func TestCommitTempLayerSealFailureCleansUpEphemeralLayer(t *testing.T) {
 	}
 
 	injectedErr := errors.New("injected seal failure")
-	wrapped := &failingSealLayerStore{Store: env.store.layers, sealErr: injectedErr}
+	wrapped := &failingSealLayerStore{Store: env.layers, sealErr: injectedErr}
 	wrapped.failSeal.Store(true)
 	origLayers := env.store.layers
 	env.store.layers = wrapped
@@ -1587,7 +1587,7 @@ func TestCommitTempLayerSealFailureCleansUpEphemeralLayer(t *testing.T) {
 }
 
 type stubCreateEntryLayerStore struct {
-	layer.Store
+	*layer.Store
 	calls int
 	err   error
 	next  layer.Ino

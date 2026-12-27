@@ -1,4 +1,4 @@
-package core
+package layer
 
 import (
 	"context"
@@ -10,7 +10,7 @@ import (
 )
 
 const (
-	InodeTreeFanout   = 64
+	inodeTreeFanout   = 64
 	inodeTreeMaxLevel = 10
 )
 
@@ -21,24 +21,24 @@ func inodeTreeFits(ino Ino, level int16) bool {
 	return (uint64(ino) >> (uint(level+1) * 6)) == 0
 }
 
-func InodeTreeSlot(ino Ino, level int16) int {
+func inodeTreeSlot(ino Ino, level int16) int {
 	return int((uint64(ino) >> (uint(level) * 6)) & 63)
 }
 
-type PreparedInodePaths struct {
+type preparedInodePaths struct {
 	rootChanged      bool
 	leaves           map[Ino]*sqlcgen.LayerInodeTreeNode
 	pendingInodeIncs map[int64]int64
 }
 
-func (p *PreparedInodePaths) RootChanged() bool {
+func (p *preparedInodePaths) RootChanged() bool {
 	if p == nil {
 		return false
 	}
 	return p.rootChanged
 }
 
-func (p *PreparedInodePaths) InodeID(ino Ino) int64 {
+func (p *preparedInodePaths) InodeID(ino Ino) int64 {
 	if p == nil {
 		return 0
 	}
@@ -46,10 +46,10 @@ func (p *PreparedInodePaths) InodeID(ino Ino) int64 {
 	if leaf == nil {
 		return 0
 	}
-	return leaf.Children[InodeTreeSlot(ino, 0)]
+	return leaf.Children[inodeTreeSlot(ino, 0)]
 }
 
-func (p *PreparedInodePaths) SetInodeID(ctx context.Context, q *sqlcgen.Queries, ino Ino, inodeID int64) error {
+func (p *preparedInodePaths) SetInodeID(ctx context.Context, q *sqlcgen.Queries, ino Ino, inodeID int64) error {
 	if p == nil {
 		return fmt.Errorf("%w: missing prepared leaf for ino %d", ErrIntegrityMismatch, ino)
 	}
@@ -57,7 +57,7 @@ func (p *PreparedInodePaths) SetInodeID(ctx context.Context, q *sqlcgen.Queries,
 	if leaf == nil {
 		return fmt.Errorf("%w: missing prepared leaf for ino %d", ErrIntegrityMismatch, ino)
 	}
-	slot := InodeTreeSlot(ino, 0)
+	slot := inodeTreeSlot(ino, 0)
 	if leaf.Children[slot] == inodeID {
 		return nil
 	}
@@ -68,14 +68,14 @@ func (p *PreparedInodePaths) SetInodeID(ctx context.Context, q *sqlcgen.Queries,
 	})
 }
 
-func EnsureInodeTreePaths(
+func ensureInodeTreePaths(
 	ctx context.Context,
 	q *sqlcgen.Queries,
 	layerRow *sqlcgen.LayerLayer,
 	inos []Ino,
-) (*PreparedInodePaths, error) {
+) (*preparedInodePaths, error) {
 	if len(inos) == 0 {
-		return &PreparedInodePaths{
+		return &preparedInodePaths{
 			leaves:           map[Ino]*sqlcgen.LayerInodeTreeNode{},
 			pendingInodeIncs: map[int64]int64{},
 		}, nil
@@ -99,7 +99,7 @@ func EnsureInodeTreePaths(
 		if curLevel >= inodeTreeMaxLevel {
 			return nil, fmt.Errorf("%w: inode number %d exceeds tree capacity", ErrInvalidInput, maxIno)
 		}
-		children := make([]int64, InodeTreeFanout)
+		children := make([]int64, inodeTreeFanout)
 		children[0] = curRootID
 		newRoot, err := q.InsertInodeTreeNode(ctx, sqlcgen.InsertInodeTreeNodeParams{
 			RefCount: 1,
@@ -213,13 +213,13 @@ func EnsureInodeTreePaths(
 			dirtyCur := make(map[int64]*sqlcgen.LayerInodeTreeNode)
 			for _, ino := range uniqInos {
 				exNode := exclusiveNodes[curNodeID[ino]]
-				slot := InodeTreeSlot(ino, level)
+				slot := inodeTreeSlot(ino, level)
 				childID := exNode.Children[slot]
 				if childID == 0 {
 					newChild, err := q.InsertInodeTreeNode(ctx, sqlcgen.InsertInodeTreeNodeParams{
 						RefCount: 1,
 						Level:    level - 1,
-						Children: make([]int64, InodeTreeFanout),
+						Children: make([]int64, inodeTreeFanout),
 					})
 					if err != nil {
 						return nil, err
@@ -250,7 +250,7 @@ func EnsureInodeTreePaths(
 	}
 
 	layerRow.InodeTreeRoot = curRootID
-	return &PreparedInodePaths{
+	return &preparedInodePaths{
 		rootChanged:      rootChanged,
 		leaves:           leaves,
 		pendingInodeIncs: pendingInodeIncs,
@@ -322,10 +322,10 @@ func lockInodeTreeNodesOrdered(
 	)
 }
 
-func LockInodesOrdered(
+func lockInodesOrdered(
 	ctx context.Context,
 	q *sqlcgen.Queries,
-	prepared *PreparedInodePaths,
+	prepared *preparedInodePaths,
 	targetInodeIDs []int64,
 ) (map[int64]sqlcgen.LayerInode, error) {
 	sortedTargets := make([]int64, 0, len(targetInodeIDs))
@@ -357,10 +357,10 @@ func LockInodesOrdered(
 	)
 }
 
-func CowInodeForMutation(
+func cowInodeForMutation(
 	ctx context.Context,
 	q *sqlcgen.Queries,
-	prepared *PreparedInodePaths,
+	prepared *preparedInodePaths,
 	row sqlcgen.LayerInode,
 ) (sqlcgen.LayerInode, bool, error) {
 	if row.RefCount == 1 {
@@ -408,7 +408,7 @@ func CowInodeForMutation(
 	return clone, true, nil
 }
 
-func UpdateInodeRow(ctx context.Context, q *sqlcgen.Queries, row sqlcgen.LayerInode) error {
+func updateInodeRow(ctx context.Context, q *sqlcgen.Queries, row sqlcgen.LayerInode) error {
 	objKeys := row.ObjectKeys
 	if objKeys == nil {
 		objKeys = []string{}
@@ -442,13 +442,13 @@ func UpdateInodeRow(ctx context.Context, q *sqlcgen.Queries, row sqlcgen.LayerIn
 	})
 }
 
-type InodeChange struct {
+type inodeChange struct {
 	OldID int64
 	NewID int64
 }
 
-func CollectInodeChanges(ctx context.Context, q *sqlcgen.Queries, rootIDA, rootIDB int64) (map[Ino]InodeChange, error) {
-	out := make(map[Ino]InodeChange)
+func collectInodeChanges(ctx context.Context, q *sqlcgen.Queries, rootIDA, rootIDB int64) (map[Ino]inodeChange, error) {
+	out := make(map[Ino]inodeChange)
 	if rootIDA == rootIDB {
 		return out, nil
 	}
@@ -472,7 +472,7 @@ func diffInodeTreeNodes(
 	nodeA sqlcgen.LayerInodeTreeNode,
 	nodeB sqlcgen.LayerInodeTreeNode,
 	prefix Ino,
-	out map[Ino]InodeChange,
+	out map[Ino]inodeChange,
 ) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -480,10 +480,10 @@ func diffInodeTreeNodes(
 	if nodeA.ID == nodeB.ID {
 		return nil
 	}
-	if len(nodeA.Children) != InodeTreeFanout {
+	if len(nodeA.Children) != inodeTreeFanout {
 		return fmt.Errorf("%w: inode_tree_node %d has %d children", ErrIntegrityMismatch, nodeA.ID, len(nodeA.Children))
 	}
-	if len(nodeB.Children) != InodeTreeFanout {
+	if len(nodeB.Children) != inodeTreeFanout {
 		return fmt.Errorf("%w: inode_tree_node %d has %d children", ErrIntegrityMismatch, nodeB.ID, len(nodeB.Children))
 	}
 
@@ -496,19 +496,19 @@ func diffInodeTreeNodes(
 	}
 
 	if nodeA.Level == 0 {
-		for slot := range InodeTreeFanout {
+		for slot := range inodeTreeFanout {
 			idA := nodeA.Children[slot]
 			idB := nodeB.Children[slot]
 			if idA == idB {
 				continue
 			}
-			out[prefix|Ino(slot)] = InodeChange{OldID: idA, NewID: idB}
+			out[prefix|Ino(slot)] = inodeChange{OldID: idA, NewID: idB}
 		}
 		return nil
 	}
 
 	shift := uint(nodeA.Level) * 6
-	for slot := range InodeTreeFanout {
+	for slot := range inodeTreeFanout {
 		cA := nodeA.Children[slot]
 		cB := nodeB.Children[slot]
 		if cA == cB {
@@ -548,10 +548,10 @@ func descendHigherInodeTreeNode(
 	lower sqlcgen.LayerInodeTreeNode,
 	prefix Ino,
 	higherIsOld bool,
-	out map[Ino]InodeChange,
+	out map[Ino]inodeChange,
 ) error {
 	shift := uint(higher.Level) * 6
-	for slot := 1; slot < InodeTreeFanout; slot++ {
+	for slot := 1; slot < inodeTreeFanout; slot++ {
 		if child := higher.Children[slot]; child > 0 {
 			if err := collectInodeSubtree(ctx, q, child, prefix|(Ino(slot)<<shift), higherIsOld, out); err != nil {
 				return err
@@ -580,7 +580,7 @@ func collectInodeSubtree(
 	nodeID int64,
 	prefix Ino,
 	isOld bool,
-	out map[Ino]InodeChange,
+	out map[Ino]inodeChange,
 ) error {
 	if nodeID <= 0 {
 		return nil
@@ -598,12 +598,12 @@ func collectInodeSubtreeLoaded(
 	node sqlcgen.LayerInodeTreeNode,
 	prefix Ino,
 	isOld bool,
-	out map[Ino]InodeChange,
+	out map[Ino]inodeChange,
 ) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if len(node.Children) != InodeTreeFanout {
+	if len(node.Children) != inodeTreeFanout {
 		return fmt.Errorf("%w: inode_tree_node %d has %d children", ErrIntegrityMismatch, node.ID, len(node.Children))
 	}
 	if node.Level == 0 {
@@ -613,9 +613,9 @@ func collectInodeSubtreeLoaded(
 			}
 			ino := prefix | Ino(slot)
 			if isOld {
-				out[ino] = InodeChange{OldID: inodeID}
+				out[ino] = inodeChange{OldID: inodeID}
 			} else {
-				out[ino] = InodeChange{NewID: inodeID}
+				out[ino] = inodeChange{NewID: inodeID}
 			}
 		}
 		return nil

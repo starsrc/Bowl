@@ -27,7 +27,7 @@ type testEnv struct {
 	pool    *pgxpool.Pool
 	dataDir string
 	objects *objectstore.Store
-	store   layer.Store
+	store   *layer.Store
 }
 
 func newTestEnv(t *testing.T, maxObjSize int64) *testEnv {
@@ -157,7 +157,7 @@ func (e *testEnv) listObjectStoreObjects(t *testing.T) map[objectstore.ObjectKey
 	return res
 }
 
-func readAllFile(t *testing.T, s layer.Store, id layer.LayerID, ino layer.Ino) []byte {
+func readAllFile(t *testing.T, s *layer.Store, id layer.LayerID, ino layer.Ino) []byte {
 	t.Helper()
 	ctx := context.Background()
 	attr, err := s.GetAttr(ctx, id, ino)
@@ -2494,24 +2494,4 @@ func TestWriteFilesBatchPunchHoleAndTruncate(t *testing.T) {
 		t.Fatalf("Delete(cloned) error = %v", err)
 	}
 	env.assertAllEmpty(t)
-}
-
-func TestStoreSubInterfaces(t *testing.T) {
-	env := newTestEnv(t, 1<<20)
-	s := env.store
-
-	var (
-		lc   layer.Lifecycle       = s
-		nsr  layer.NamespaceReader = s
-		nsw  layer.NamespaceWriter = s
-		ns   layer.Namespace       = s
-		xa   layer.Xattr           = s
-		fio  layer.FileIO          = s
-		dif  layer.Differ          = s
-		exp  layer.Exporter        = s
-		extr layer.ExtentReader    = s
-	)
-	if lc == nil || nsr == nil || nsw == nil || ns == nil || xa == nil || fio == nil || dif == nil || exp == nil || extr == nil {
-		t.Fatalf("expected non-nil sub-interface values from layer.Store")
-	}
 }

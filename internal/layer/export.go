@@ -1,4 +1,4 @@
-package export
+package layer
 
 import (
 	"cmp"
@@ -9,22 +9,13 @@ import (
 	"slices"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/starsrc/bowl/internal/layer/core"
 	"github.com/starsrc/bowl/internal/layer/metadata/sqlcgen"
 )
 
 const exportBatchSize = 4096
 
-type Store struct {
-	base *core.Base
-}
-
-func New(base *core.Base) *Store {
-	return &Store{base: base}
-}
-
 func decodeXattrs(raw []byte) (map[string][]byte, error) {
-	encoded, err := core.UnmarshalXattrs(raw)
+	encoded, err := unmarshalXattrs(raw)
 	if err != nil {
 		return nil, err
 	}
@@ -35,7 +26,7 @@ func decodeXattrs(raw []byte) (map[string][]byte, error) {
 	for name, val := range encoded {
 		decoded, err := base64.StdEncoding.DecodeString(val)
 		if err != nil {
-			return nil, fmt.Errorf("%w: decode xattr %q: %w", core.ErrIntegrityMismatch, name, err)
+			return nil, fmt.Errorf("%w: decode xattr %q: %w", ErrIntegrityMismatch, name, err)
 		}
 		if decoded == nil {
 			decoded = []byte{}
@@ -45,9 +36,9 @@ func decodeXattrs(raw []byte) (map[string][]byte, error) {
 	return out, nil
 }
 
-func loadExportedInodes(ctx context.Context, q *sqlcgen.Queries, inodeIDs []int64, resolveAllKinds bool) ([]core.ExportedInode, error) {
+func loadExportedInodes(ctx context.Context, q *sqlcgen.Queries, inodeIDs []int64, resolveAllKinds bool) ([]ExportedInode, error) {
 	if len(inodeIDs) == 0 {
-		return []core.ExportedInode{}, nil
+		return []ExportedInode{}, nil
 	}
 
 	uniqIDs := slices.Clone(inodeIDs)
@@ -64,24 +55,24 @@ func loadExportedInodes(ctx context.Context, q *sqlcgen.Queries, inodeIDs []int6
 		rows = append(rows, batch...)
 	}
 	if len(rows) != len(uniqIDs) {
-		return nil, fmt.Errorf("%w: loaded %d inodes, expected %d", core.ErrIntegrityMismatch, len(rows), len(uniqIDs))
+		return nil, fmt.Errorf("%w: loaded %d inodes, expected %d", ErrIntegrityMismatch, len(rows), len(uniqIDs))
 	}
 
 	slices.SortFunc(rows, func(a, b sqlcgen.LayerInode) int {
 		return cmp.Compare(a.Ino, b.Ino)
 	})
 
-	kindByIno := make(map[core.Ino]core.Kind, len(rows))
+	kindByIno := make(map[Ino]Kind, len(rows))
 	var dirRootIDs []int64
 	for _, row := range rows {
-		kind := core.Kind(row.Kind)
-		kindByIno[core.Ino(row.Ino)] = kind
-		if kind == core.KindDir && row.DirRootID.Valid && row.DirRootID.Int64 > 0 {
+		kind := Kind(row.Kind)
+		kindByIno[Ino(row.Ino)] = kind
+		if kind == KindDir && row.DirRootID.Valid && row.DirRootID.Int64 > 0 {
 			dirRootIDs = append(dirRootIDs, row.DirRootID.Int64)
 		}
 	}
 
-	dirEntriesByRoot := make(map[int64][]core.DirEntry, len(dirRootIDs))
+	dirEntriesByRoot := make(map[int64][]DirEntry, len(dirRootIDs))
 	if len(dirRootIDs) > 0 {
 		slices.Sort(dirRootIDs)
 		dirRootIDs = slices.Compact(dirRootIDs)
@@ -92,15 +83,15 @@ func loadExportedInodes(ctx context.Context, q *sqlcgen.Queries, inodeIDs []int6
 				return nil, err
 			}
 			for _, leaf := range leaves {
-				m, err := core.UnmarshalDirEntries(leaf.Entries)
+				m, err := unmarshalDirEntries(leaf.Entries)
 				if err != nil {
 					return nil, err
 				}
 				list := dirEntriesByRoot[leaf.OriginRootID]
 				for name, childIno := range m {
-					list = append(list, core.DirEntry{
+					list = append(list, DirEntry{
 						Name: name,
-						Ino:  core.Ino(childIno),
+						Ino:  Ino(childIno),
 					})
 				}
 				dirEntriesByRoot[leaf.OriginRootID] = list
@@ -108,40 +99,40 @@ func loadExportedInodes(ctx context.Context, q *sqlcgen.Queries, inodeIDs []int6
 		}
 	}
 
-	out := make([]core.ExportedInode, len(rows))
+	out := make([]ExportedInode, len(rows))
 	for i, row := range rows {
 		xattrs, err := decodeXattrs(row.Xattrs)
 		if err != nil {
 			return nil, err
 		}
-		exp := core.ExportedInode{
-			Attr:          core.InodeToAttr(row),
-			ParentIno:     core.Ino(row.ParentIno),
+		exp := ExportedInode{
+			Attr:          inodeToAttr(row),
+			ParentIno:     Ino(row.ParentIno),
 			SymlinkTarget: row.SymlinkTarget,
 			Xattrs:        xattrs,
 		}
 		switch exp.Attr.Kind {
-		case core.KindRegular:
-			extents, err := core.UnmarshalExtents(row.Extents)
+		case KindRegular:
+			extents, err := unmarshalExtents(row.Extents)
 			if err != nil {
 				return nil, err
 			}
 			exp.Extents = extents
-		case core.KindDir:
-			entries := dirEntriesByRoot[core.NullableInt64(row.DirRootID)]
+		case KindDir:
+			entries := dirEntriesByRoot[nullableInt64(row.DirRootID)]
 			if entries == nil {
-				entries = []core.DirEntry{}
+				entries = []DirEntry{}
 			} else {
 				entries = slices.Clone(entries)
 			}
-			slices.SortFunc(entries, func(a, b core.DirEntry) int {
+			slices.SortFunc(entries, func(a, b DirEntry) int {
 				return cmp.Compare(a.Name, b.Name)
 			})
 			for j := range entries {
 				if k, ok := kindByIno[entries[j].Ino]; ok {
 					entries[j].Kind = k
 				} else if resolveAllKinds {
-					return nil, fmt.Errorf("%w: dir ino %d references missing child ino %d", core.ErrIntegrityMismatch, exp.Attr.Ino, entries[j].Ino)
+					return nil, fmt.Errorf("%w: dir ino %d references missing child ino %d", ErrIntegrityMismatch, exp.Attr.Ino, entries[j].Ino)
 				}
 			}
 			exp.Entries = entries
@@ -152,28 +143,28 @@ func loadExportedInodes(ctx context.Context, q *sqlcgen.Queries, inodeIDs []int6
 	return out, nil
 }
 
-func (s *Store) ExportTree(ctx context.Context, id core.LayerID) ([]core.ExportedInode, error) {
+func (s *Store) ExportTree(ctx context.Context, id LayerID) ([]ExportedInode, error) {
 	if ctx == nil {
-		return nil, core.ErrNilContext
+		return nil, ErrNilContext
 	}
-	if err := core.ValidateLayerID(id); err != nil {
+	if err := ValidateLayerID(id); err != nil {
 		return nil, err
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 
-	var result []core.ExportedInode
-	if err := s.base.WithReadTx(ctx, func(q *sqlcgen.Queries) error {
+	var result []ExportedInode
+	if err := s.withReadTx(ctx, func(q *sqlcgen.Queries) error {
 		layerRow, err := q.GetLayer(ctx, string(id))
 		if err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
-				return core.ErrNotFound
+				return ErrNotFound
 			}
 			return err
 		}
-		if layerRow.State != string(core.StateSealed) {
-			return core.ErrNotSealed
+		if layerRow.State != string(StateSealed) {
+			return ErrNotSealed
 		}
 
 		inodeIDs, err := q.ListInodeTreeInodeIDs(ctx, layerRow.InodeTreeRoot)
@@ -188,62 +179,62 @@ func (s *Store) ExportTree(ctx context.Context, id core.LayerID) ([]core.Exporte
 	return result, nil
 }
 
-func (s *Store) ExportTreeDelta(ctx context.Context, baseID, targetID core.LayerID) (core.TreeDelta, error) {
+func (s *Store) ExportTreeDelta(ctx context.Context, baseID, targetID LayerID) (TreeDelta, error) {
 	if ctx == nil {
-		return core.TreeDelta{}, core.ErrNilContext
+		return TreeDelta{}, ErrNilContext
 	}
-	if err := core.ValidateLayerID(baseID); err != nil {
-		return core.TreeDelta{}, err
+	if err := ValidateLayerID(baseID); err != nil {
+		return TreeDelta{}, err
 	}
-	if err := core.ValidateLayerID(targetID); err != nil {
-		return core.TreeDelta{}, err
+	if err := ValidateLayerID(targetID); err != nil {
+		return TreeDelta{}, err
 	}
 	if err := ctx.Err(); err != nil {
-		return core.TreeDelta{}, err
+		return TreeDelta{}, err
 	}
 
-	var delta core.TreeDelta
-	if err := s.base.WithReadTx(ctx, func(q *sqlcgen.Queries) error {
+	var delta TreeDelta
+	if err := s.withReadTx(ctx, func(q *sqlcgen.Queries) error {
 		baseLayer, err := q.GetLayer(ctx, string(baseID))
 		if err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
-				return core.ErrNotFound
+				return ErrNotFound
 			}
 			return err
 		}
-		if baseLayer.State != string(core.StateSealed) {
-			return core.ErrNotSealed
+		if baseLayer.State != string(StateSealed) {
+			return ErrNotSealed
 		}
 		if baseID == targetID {
-			delta = core.TreeDelta{SameTree: true}
+			delta = TreeDelta{SameTree: true}
 			return nil
 		}
 
 		targetLayer, err := q.GetLayer(ctx, string(targetID))
 		if err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
-				return core.ErrNotFound
+				return ErrNotFound
 			}
 			return err
 		}
-		if targetLayer.State != string(core.StateSealed) {
-			return core.ErrNotSealed
+		if targetLayer.State != string(StateSealed) {
+			return ErrNotSealed
 		}
 		if baseLayer.InodeTreeRoot == targetLayer.InodeTreeRoot {
-			delta = core.TreeDelta{SameTree: true}
+			delta = TreeDelta{SameTree: true}
 			return nil
 		}
 
-		changes, err := core.CollectInodeChanges(ctx, q, baseLayer.InodeTreeRoot, targetLayer.InodeTreeRoot)
+		changes, err := collectInodeChanges(ctx, q, baseLayer.InodeTreeRoot, targetLayer.InodeTreeRoot)
 		if err != nil {
 			return err
 		}
 		if len(changes) == 0 {
-			delta = core.TreeDelta{SameTree: true}
+			delta = TreeDelta{SameTree: true}
 			return nil
 		}
 
-		var deletedInos []core.Ino
+		var deletedInos []Ino
 		var upsertedIDs []int64
 		for ino, ch := range changes {
 			if ch.NewID == 0 {
@@ -258,14 +249,14 @@ func (s *Store) ExportTreeDelta(ctx context.Context, baseID, targetID core.Layer
 		if err != nil {
 			return err
 		}
-		delta = core.TreeDelta{
+		delta = TreeDelta{
 			SameTree:    false,
 			DeletedInos: deletedInos,
 			Upserted:    upserted,
 		}
 		return nil
 	}); err != nil {
-		return core.TreeDelta{}, err
+		return TreeDelta{}, err
 	}
 	return delta, nil
 }

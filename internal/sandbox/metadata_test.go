@@ -65,8 +65,8 @@ func TestSandboxRowConversionRoundTrip(t *testing.T) {
 		BaseLayerID:           params.BaseLayerID,
 		MountID:               params.MountID,
 		ReadOnly:              params.ReadOnly,
-		VcpuCount:             params.VcpuCount,
-		MemSizeMib:            params.MemSizeMib,
+		VCPUCount:             params.VCPUCount,
+		MemSizeMiB:            params.MemSizeMiB,
 		EgressPolicyID:        params.EgressPolicyID,
 		ExposedPorts:          params.ExposedPorts,
 		IngressPublic:         params.IngressPublic,
@@ -474,8 +474,8 @@ func (r fakeSandboxRow) Scan(dest ...any) error {
 	*(dest[5].(*string)) = r.row.BaseLayerID
 	*(dest[6].(*string)) = r.row.MountID
 	*(dest[7].(*bool)) = r.row.ReadOnly
-	*(dest[8].(*int32)) = r.row.VcpuCount
-	*(dest[9].(*int32)) = r.row.MemSizeMib
+	*(dest[8].(*int32)) = r.row.VCPUCount
+	*(dest[9].(*int32)) = r.row.MemSizeMiB
 	*(dest[10].(*string)) = r.row.EgressPolicyID
 	*(dest[11].(*[]int32)) = r.row.ExposedPorts
 	*(dest[12].(*bool)) = r.row.IngressPublic

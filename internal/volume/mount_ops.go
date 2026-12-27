@@ -135,9 +135,9 @@ func (s *Store) heartbeatMount(ctx context.Context, id MountID, ttl time.Duratio
 		now := s.nowNS()
 		var err error
 		mountRow, err = q.HeartbeatMount(ctx, sqlcgen.HeartbeatMountParams{
-			ID:            string(id),
-			HeartbeatAtNs: now,
-			ExpiresAtNs:   now + ttl.Nanoseconds(),
+			ID:          string(id),
+			NowNs:       now,
+			ExpiresAtNs: now + ttl.Nanoseconds(),
 		})
 		if err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
@@ -213,9 +213,9 @@ func (s *Store) ListMounts(ctx context.Context, volID VolumeID) ([]Mount, error)
 			}
 			return err
 		}
-		rows, err := q.ListVolumeMounts(ctx, sqlcgen.ListVolumeMountsParams{
-			VolumeID:    string(volID),
-			ExpiresAtNs: s.nowNS(),
+		rows, err := q.ListActiveVolumeMounts(ctx, sqlcgen.ListActiveVolumeMountsParams{
+			VolumeID: string(volID),
+			NowNs:    s.nowNS(),
 		})
 		if err != nil {
 			return err

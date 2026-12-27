@@ -188,9 +188,9 @@ func (s *Store) ResetBranch(ctx context.Context, volID VolumeID, name, targetRef
 			return err
 		}
 		activeMounts, err := q.CountActiveBranchMounts(ctx, sqlcgen.CountActiveBranchMountsParams{
-			VolumeID:    string(volID),
-			Branch:      name,
-			ExpiresAtNs: now,
+			VolumeID: string(volID),
+			Branch:   name,
+			NowNs:    now,
 		})
 		if err != nil {
 			return err
@@ -266,9 +266,9 @@ func (s *Store) DeleteBranch(ctx context.Context, volID VolumeID, name string) e
 			return err
 		}
 		activeMounts, err := q.CountActiveBranchMounts(ctx, sqlcgen.CountActiveBranchMountsParams{
-			VolumeID:    string(volID),
-			Branch:      name,
-			ExpiresAtNs: now,
+			VolumeID: string(volID),
+			Branch:   name,
+			NowNs:    now,
 		})
 		if err != nil {
 			return err

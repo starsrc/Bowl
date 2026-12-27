@@ -13,8 +13,8 @@ type SandboxSandbox struct {
 	BaseLayerID           string
 	MountID               string
 	ReadOnly              bool
-	VcpuCount             int32
-	MemSizeMib            int32
+	VCPUCount             int32
+	MemSizeMiB            int32
 	EgressPolicyID        string
 	ExposedPorts          []int32
 	IngressPublic         bool

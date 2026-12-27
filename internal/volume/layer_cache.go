@@ -743,15 +743,7 @@ func sweepPendingObjects(ctx context.Context, db *pgxpool.Pool, objects objectst
 	q := sqlcgen.New(db)
 	objectstore.SweepPendingDeletes(ctx, objects, keys, objectstore.PendingSweepOptions{
 		ListPending: func(ctx context.Context, limit int) ([]string, error) {
-			rows, err := q.ListLayerCachePendingObjectDeletes(ctx, int32(limit))
-			if err != nil {
-				return nil, err
-			}
-			pending := make([]string, len(rows))
-			for i, row := range rows {
-				pending[i] = row.ObjectKey
-			}
-			return pending, nil
+			return q.ListLayerCachePendingObjectDeletes(ctx, int32(limit))
 		},
 		DeletePending: q.DeleteLayerCachePendingObjectDeletes,
 	})

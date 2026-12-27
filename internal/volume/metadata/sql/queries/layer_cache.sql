@@ -13,7 +13,18 @@ INSERT INTO volume.layer_cache_entries (
     inode_count,
     created_at_ns
 ) VALUES (
-    $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12
+    sqlc.arg(layer_id),
+    sqlc.arg(parent_layer_id),
+    sqlc.arg(format_version),
+    sqlc.arg(ext4_disk_size_bytes),
+    sqlc.arg(raw_meta_extents),
+    sqlc.arg(raw_meta_bytes),
+    sqlc.arg(raw_meta_compressed_bytes),
+    sqlc.arg(ext4_meta_extents),
+    sqlc.arg(ext4_meta_bytes),
+    sqlc.arg(ext4_meta_compressed_bytes),
+    sqlc.arg(inode_count),
+    sqlc.arg(created_at_ns)
 )
 ON CONFLICT (layer_id) DO NOTHING;
 
@@ -34,6 +45,9 @@ SELECT
 FROM volume.layer_cache_entries
 WHERE layer_id = $1;
 
+-- GetLayerCacheEntryForShare locks a parent cache row in shared mode while a
+-- child entry increments shared object refcounts, preventing concurrent parent
+-- deletion (which acquires FOR UPDATE) from freeing referenced objects.
 -- name: GetLayerCacheEntryForShare :one
 SELECT
     layer_id,
@@ -52,6 +66,9 @@ FROM volume.layer_cache_entries
 WHERE layer_id = $1
 FOR SHARE;
 
+-- GetLayerCacheEntryForUpdate acquires an exclusive lock on a cache row before
+-- deleting it and decrementing its object refcounts, serializing against
+-- GetLayerCacheEntryForShare in concurrent child builds.
 -- name: GetLayerCacheEntryForUpdate :one
 SELECT
     layer_id,
@@ -90,6 +107,9 @@ ORDER BY object_key ASC
 ON CONFLICT (object_key) DO UPDATE
 SET ref_count = volume.layer_cache_object_refs.ref_count + EXCLUDED.ref_count;
 
+-- DecLayerCacheObjectRefs locks target ref rows in ascending object_key order
+-- inside a MATERIALIZED CTE to prevent deadlocks, decrements surviving rows,
+-- and deletes/returns keys whose ref_count reaches zero.
 -- name: DecLayerCacheObjectRefs :many
 WITH input AS (
     SELECT k.object_key, SUM(d.delta)::BIGINT AS delta
@@ -111,7 +131,6 @@ updated AS (
     SET ref_count = l.ref_count - l.delta
     FROM locked l
     WHERE o.object_key = l.object_key AND l.ref_count > l.delta
-    RETURNING o.object_key
 ),
 deleted AS (
     DELETE FROM volume.layer_cache_object_refs o
@@ -131,7 +150,7 @@ ORDER BY key ASC
 ON CONFLICT (object_key) DO NOTHING;
 
 -- name: ListLayerCachePendingObjectDeletes :many
-SELECT object_key, created_at_ns
+SELECT object_key
 FROM volume.layer_cache_pending_object_deletes
 ORDER BY created_at_ns ASC, object_key ASC
 LIMIT $1;

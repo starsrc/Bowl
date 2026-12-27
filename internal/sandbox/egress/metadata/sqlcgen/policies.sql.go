@@ -56,10 +56,10 @@ func (q *Queries) GetPolicy(ctx context.Context, id string) (EgressPolicy, error
 		&i.DefaultAction,
 		&i.AllowDomains,
 		&i.DenyDomains,
-		&i.AllowCidrs,
-		&i.DenyCidrs,
+		&i.AllowCIDRs,
+		&i.DenyCIDRs,
 		&i.AllowedPorts,
-		&i.DenyPrivateIps,
+		&i.DenyPrivateIPs,
 		&i.CreatedAtNs,
 		&i.UpdatedAtNs,
 	)
@@ -85,10 +85,10 @@ type InsertPolicyParams struct {
 	DefaultAction  string
 	AllowDomains   []string
 	DenyDomains    []string
-	AllowCidrs     []string
-	DenyCidrs      []string
+	AllowCIDRs     []string
+	DenyCIDRs      []string
 	AllowedPorts   []int32
-	DenyPrivateIps bool
+	DenyPrivateIPs bool
 	CreatedAtNs    int64
 	UpdatedAtNs    int64
 }
@@ -100,10 +100,10 @@ func (q *Queries) InsertPolicy(ctx context.Context, arg InsertPolicyParams) (Egr
 		arg.DefaultAction,
 		arg.AllowDomains,
 		arg.DenyDomains,
-		arg.AllowCidrs,
-		arg.DenyCidrs,
+		arg.AllowCIDRs,
+		arg.DenyCIDRs,
 		arg.AllowedPorts,
-		arg.DenyPrivateIps,
+		arg.DenyPrivateIPs,
 		arg.CreatedAtNs,
 		arg.UpdatedAtNs,
 	)
@@ -114,14 +114,47 @@ func (q *Queries) InsertPolicy(ctx context.Context, arg InsertPolicyParams) (Egr
 		&i.DefaultAction,
 		&i.AllowDomains,
 		&i.DenyDomains,
-		&i.AllowCidrs,
-		&i.DenyCidrs,
+		&i.AllowCIDRs,
+		&i.DenyCIDRs,
 		&i.AllowedPorts,
-		&i.DenyPrivateIps,
+		&i.DenyPrivateIPs,
 		&i.CreatedAtNs,
 		&i.UpdatedAtNs,
 	)
 	return i, err
+}
+
+const listAllPolicySecretIDs = `-- name: ListAllPolicySecretIDs :many
+SELECT policy_id, secret_id
+FROM egress.policy_secrets
+ORDER BY policy_id ASC, secret_id ASC
+`
+
+type ListAllPolicySecretIDsRow struct {
+	PolicyID string
+	SecretID string
+}
+
+// ListAllPolicySecretIDs returns all policy-to-secret bindings grouped by
+// policy_id ASC, secret_id ASC to avoid N+1 queries in ListPolicies.
+func (q *Queries) ListAllPolicySecretIDs(ctx context.Context) ([]ListAllPolicySecretIDsRow, error) {
+	rows, err := q.db.Query(ctx, listAllPolicySecretIDs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListAllPolicySecretIDsRow{}
+	for rows.Next() {
+		var i ListAllPolicySecretIDsRow
+		if err := rows.Scan(&i.PolicyID, &i.SecretID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listPolicies = `-- name: ListPolicies :many
@@ -147,10 +180,10 @@ func (q *Queries) ListPolicies(ctx context.Context) ([]EgressPolicy, error) {
 			&i.DefaultAction,
 			&i.AllowDomains,
 			&i.DenyDomains,
-			&i.AllowCidrs,
-			&i.DenyCidrs,
+			&i.AllowCIDRs,
+			&i.DenyCIDRs,
 			&i.AllowedPorts,
-			&i.DenyPrivateIps,
+			&i.DenyPrivateIPs,
 			&i.CreatedAtNs,
 			&i.UpdatedAtNs,
 		); err != nil {
@@ -171,6 +204,9 @@ WHERE policy_id = $1
 ORDER BY secret_id ASC
 `
 
+// ListPolicySecretIDs orders by secret_id ASC for deterministic policy display.
+// Unlike ListPolicySecrets, which orders by secret creation time for runtime
+// injection evaluation, this query returns only bound IDs.
 func (q *Queries) ListPolicySecretIDs(ctx context.Context, policyID string) ([]string, error) {
 	rows, err := q.db.Query(ctx, listPolicySecretIDs, policyID)
 	if err != nil {
@@ -200,6 +236,8 @@ WHERE ps.policy_id = $1
 ORDER BY s.created_at_ns ASC, s.id ASC
 `
 
+// ListPolicySecrets orders bound secrets by secret created_at_ns ASC, id ASC
+// for deterministic runtime secret injection order.
 func (q *Queries) ListPolicySecrets(ctx context.Context, policyID string) ([]EgressSecret, error) {
 	rows, err := q.db.Query(ctx, listPolicySecrets, policyID)
 	if err != nil {
@@ -250,46 +288,46 @@ func (q *Queries) UnbindPolicySecret(ctx context.Context, arg UnbindPolicySecret
 
 const updatePolicy = `-- name: UpdatePolicy :one
 UPDATE egress.policies
-SET name = $2,
-    default_action = $3,
-    allow_domains = $4,
-    deny_domains = $5,
-    allow_cidrs = $6,
-    deny_cidrs = $7,
-    allowed_ports = $8,
-    deny_private_ips = $9,
-    updated_at_ns = $10
-WHERE id = $1
+SET name = $1,
+    default_action = $2,
+    allow_domains = $3,
+    deny_domains = $4,
+    allow_cidrs = $5,
+    deny_cidrs = $6,
+    allowed_ports = $7,
+    deny_private_ips = $8,
+    updated_at_ns = $9
+WHERE id = $10
 RETURNING id, name, default_action, allow_domains, deny_domains,
     allow_cidrs, deny_cidrs, allowed_ports, deny_private_ips,
     created_at_ns, updated_at_ns
 `
 
 type UpdatePolicyParams struct {
-	ID             string
 	Name           string
 	DefaultAction  string
 	AllowDomains   []string
 	DenyDomains    []string
-	AllowCidrs     []string
-	DenyCidrs      []string
+	AllowCIDRs     []string
+	DenyCIDRs      []string
 	AllowedPorts   []int32
-	DenyPrivateIps bool
+	DenyPrivateIPs bool
 	UpdatedAtNs    int64
+	ID             string
 }
 
 func (q *Queries) UpdatePolicy(ctx context.Context, arg UpdatePolicyParams) (EgressPolicy, error) {
 	row := q.db.QueryRow(ctx, updatePolicy,
-		arg.ID,
 		arg.Name,
 		arg.DefaultAction,
 		arg.AllowDomains,
 		arg.DenyDomains,
-		arg.AllowCidrs,
-		arg.DenyCidrs,
+		arg.AllowCIDRs,
+		arg.DenyCIDRs,
 		arg.AllowedPorts,
-		arg.DenyPrivateIps,
+		arg.DenyPrivateIPs,
 		arg.UpdatedAtNs,
+		arg.ID,
 	)
 	var i EgressPolicy
 	err := row.Scan(
@@ -298,10 +336,10 @@ func (q *Queries) UpdatePolicy(ctx context.Context, arg UpdatePolicyParams) (Egr
 		&i.DefaultAction,
 		&i.AllowDomains,
 		&i.DenyDomains,
-		&i.AllowCidrs,
-		&i.DenyCidrs,
+		&i.AllowCIDRs,
+		&i.DenyCIDRs,
 		&i.AllowedPorts,
-		&i.DenyPrivateIps,
+		&i.DenyPrivateIPs,
 		&i.CreatedAtNs,
 		&i.UpdatedAtNs,
 	)

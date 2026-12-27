@@ -1,32 +1,46 @@
 -- name: InsertVolume :one
 INSERT INTO volume.volumes (
-    id, name, default_branch, max_bytes, max_files, created_at_ns, updated_at_ns, kind, image_ref
+    id, name, default_branch, max_bytes, max_files,
+    created_at_ns, updated_at_ns, kind, image_ref
 ) VALUES (
-    $1, $2, $3, $4, $5, $6, $7, $8, $9
+    $1, $2, $3, $4, $5,
+    $6, $7, $8, $9
 )
-RETURNING id, name, default_branch, max_bytes, max_files, created_at_ns, updated_at_ns, kind, image_ref;
+RETURNING
+    id, name, default_branch, max_bytes, max_files,
+    created_at_ns, updated_at_ns, kind, image_ref;
 
 -- name: GetVolume :one
-SELECT id, name, default_branch, max_bytes, max_files, created_at_ns, updated_at_ns, kind, image_ref
+SELECT
+    id, name, default_branch, max_bytes, max_files,
+    created_at_ns, updated_at_ns, kind, image_ref
 FROM volume.volumes
 WHERE id = $1;
 
 -- name: GetVolumeForUpdate :one
-SELECT id, name, default_branch, max_bytes, max_files, created_at_ns, updated_at_ns, kind, image_ref
+SELECT
+    id, name, default_branch, max_bytes, max_files,
+    created_at_ns, updated_at_ns, kind, image_ref
 FROM volume.volumes
 WHERE id = $1
 FOR UPDATE;
 
 -- name: ListVolumes :many
-SELECT id, name, default_branch, max_bytes, max_files, created_at_ns, updated_at_ns, kind, image_ref
+SELECT
+    id, name, default_branch, max_bytes, max_files,
+    created_at_ns, updated_at_ns, kind, image_ref
 FROM volume.volumes
 ORDER BY created_at_ns ASC, id ASC;
 
 -- name: UpdateVolumeQuota :one
 UPDATE volume.volumes
-SET max_bytes = $2, max_files = $3, updated_at_ns = $4
-WHERE id = $1
-RETURNING id, name, default_branch, max_bytes, max_files, created_at_ns, updated_at_ns, kind, image_ref;
+SET max_bytes = sqlc.arg(max_bytes),
+    max_files = sqlc.arg(max_files),
+    updated_at_ns = sqlc.arg(updated_at_ns)
+WHERE id = sqlc.arg(id)
+RETURNING
+    id, name, default_branch, max_bytes, max_files,
+    created_at_ns, updated_at_ns, kind, image_ref;
 
 -- name: DeleteVolume :execrows
 DELETE FROM volume.volumes

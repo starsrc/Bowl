@@ -462,8 +462,8 @@ func volumeRowToVolume(row sqlcgen.VolumeVolume) Volume {
 }
 
 func commitRowToCommit(row sqlcgen.VolumeCommit) Commit {
-	parents := make([]CommitID, len(row.ParentIds))
-	for i, p := range row.ParentIds {
+	parents := make([]CommitID, len(row.ParentIDs))
+	for i, p := range row.ParentIDs {
 		parents[i] = CommitID(p)
 	}
 	return Commit{

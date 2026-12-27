@@ -284,7 +284,7 @@ func (m *Manager) Create(ctx context.Context, opts CreateOptions) (res Sandbox, 
 	}
 
 	if m.queries != nil {
-		if _, err := m.queries.InsertSandbox(ctx, insertSandboxParams(inst.info())); err != nil {
+		if err := m.queries.InsertSandbox(ctx, insertSandboxParams(inst.info())); err != nil {
 			if isUniqueViolation(err) {
 				return Sandbox{}, fmt.Errorf("%w: %s", ErrAlreadyExists, id)
 			}

@@ -31,11 +31,15 @@ FROM volume.commits
 WHERE volume_id = $1
 ORDER BY created_at_ns ASC, id ASC;
 
+-- DeleteUnreachableCommits removes commits not reachable from any branch head
+-- in the volume and returns their layer IDs in deterministic order. Callers
+-- must hold GetVolumeForUpdate in the enclosing transaction. UNION (rather than
+-- UNION ALL) deduplicates diamonds and guards against cyclic parent links.
 -- name: DeleteUnreachableCommits :many
 WITH RECURSIVE roots AS (
-    SELECT commit_id
-    FROM volume.branches
-    WHERE volume_id = sqlc.arg(volume_id)
+    SELECT b.commit_id
+    FROM volume.branches b
+    WHERE b.volume_id = sqlc.arg(volume_id)
 ),
 walk AS (
     SELECT c.id, c.parent_ids
@@ -47,12 +51,17 @@ walk AS (
     FROM volume.commits p
     JOIN walk w ON p.id = ANY(w.parent_ids)
     WHERE p.volume_id = sqlc.arg(volume_id)
+),
+deleted AS (
+    DELETE FROM volume.commits c
+    WHERE c.volume_id = sqlc.arg(volume_id)
+      AND NOT EXISTS (
+          SELECT 1
+          FROM walk w
+          WHERE w.id = c.id
+      )
+    RETURNING c.layer_id
 )
-DELETE FROM volume.commits c
-WHERE c.volume_id = sqlc.arg(volume_id)
-  AND NOT EXISTS (
-      SELECT 1
-      FROM walk w
-      WHERE w.id = c.id
-  )
-RETURNING c.layer_id;
+SELECT layer_id
+FROM deleted
+ORDER BY layer_id ASC;

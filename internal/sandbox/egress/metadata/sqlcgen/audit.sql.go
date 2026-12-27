@@ -34,13 +34,13 @@ type InsertAuditEventParams struct {
 	Method         string
 	Host           string
 	Port           int32
-	ResolvedIp     string
+	ResolvedIP     string
 	Path           string
 	Decision       string
 	Reason         string
 	StatusCode     int32
 	SecretInjected bool
-	SecretIds      []string
+	SecretIDs      []string
 	BytesSent      int64
 	BytesReceived  int64
 	DurationMs     int64
@@ -55,13 +55,13 @@ func (q *Queries) InsertAuditEvent(ctx context.Context, arg InsertAuditEventPara
 		arg.Method,
 		arg.Host,
 		arg.Port,
-		arg.ResolvedIp,
+		arg.ResolvedIP,
 		arg.Path,
 		arg.Decision,
 		arg.Reason,
 		arg.StatusCode,
 		arg.SecretInjected,
-		arg.SecretIds,
+		arg.SecretIDs,
 		arg.BytesSent,
 		arg.BytesReceived,
 		arg.DurationMs,
@@ -76,13 +76,13 @@ func (q *Queries) InsertAuditEvent(ctx context.Context, arg InsertAuditEventPara
 		&i.Method,
 		&i.Host,
 		&i.Port,
-		&i.ResolvedIp,
+		&i.ResolvedIP,
 		&i.Path,
 		&i.Decision,
 		&i.Reason,
 		&i.StatusCode,
 		&i.SecretInjected,
-		&i.SecretIds,
+		&i.SecretIDs,
 		&i.BytesSent,
 		&i.BytesReceived,
 		&i.DurationMs,
@@ -97,10 +97,10 @@ SELECT id, sandbox_id, policy_id, protocol, method, host, port,
     secret_injected, secret_ids, bytes_sent, bytes_received,
     duration_ms, created_at_ns
 FROM egress.audit_events
-WHERE ($1::text = '' OR sandbox_id = $1::text)
-  AND ($2::text = '' OR decision = $2::text)
+WHERE ($1::TEXT = '' OR sandbox_id = $1::TEXT)
+  AND ($2::TEXT = '' OR decision = $2::TEXT)
 ORDER BY id DESC
-LIMIT $4::int OFFSET $3::int
+LIMIT $4::INT OFFSET $3::INT
 `
 
 type ListAuditEventsParams struct {
@@ -132,13 +132,13 @@ func (q *Queries) ListAuditEvents(ctx context.Context, arg ListAuditEventsParams
 			&i.Method,
 			&i.Host,
 			&i.Port,
-			&i.ResolvedIp,
+			&i.ResolvedIP,
 			&i.Path,
 			&i.Decision,
 			&i.Reason,
 			&i.StatusCode,
 			&i.SecretInjected,
-			&i.SecretIds,
+			&i.SecretIDs,
 			&i.BytesSent,
 			&i.BytesReceived,
 			&i.DurationMs,

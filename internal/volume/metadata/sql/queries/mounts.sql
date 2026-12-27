@@ -1,6 +1,6 @@
 -- name: DeleteExpiredMounts :execrows
 DELETE FROM volume.mounts
-WHERE expires_at_ns <= $1;
+WHERE expires_at_ns <= sqlc.arg(now_ns);
 
 -- name: InsertMount :one
 INSERT INTO volume.mounts (
@@ -16,8 +16,9 @@ RETURNING
 
 -- name: HeartbeatMount :one
 UPDATE volume.mounts
-SET heartbeat_at_ns = $2, expires_at_ns = $3
-WHERE id = $1 AND expires_at_ns > $2
+SET heartbeat_at_ns = sqlc.arg(now_ns),
+    expires_at_ns = sqlc.arg(expires_at_ns)
+WHERE id = sqlc.arg(id) AND expires_at_ns > sqlc.arg(now_ns)
 RETURNING
     id, volume_id, branch, mode, holder_id,
     created_at_ns, heartbeat_at_ns, expires_at_ns;
@@ -26,20 +27,20 @@ RETURNING
 DELETE FROM volume.mounts
 WHERE id = $1;
 
--- name: ListVolumeMounts :many
+-- name: ListActiveVolumeMounts :many
 SELECT
     id, volume_id, branch, mode, holder_id,
     created_at_ns, heartbeat_at_ns, expires_at_ns
 FROM volume.mounts
-WHERE volume_id = $1 AND expires_at_ns > $2
+WHERE volume_id = $1 AND expires_at_ns > sqlc.arg(now_ns)
 ORDER BY created_at_ns ASC, id ASC;
 
 -- name: CountActiveVolumeMounts :one
 SELECT COUNT(*)
 FROM volume.mounts
-WHERE volume_id = $1 AND expires_at_ns > $2;
+WHERE volume_id = $1 AND expires_at_ns > sqlc.arg(now_ns);
 
 -- name: CountActiveBranchMounts :one
 SELECT COUNT(*)
 FROM volume.mounts
-WHERE volume_id = $1 AND branch = $2 AND expires_at_ns > $3;
+WHERE volume_id = $1 AND branch = $2 AND expires_at_ns > sqlc.arg(now_ns);

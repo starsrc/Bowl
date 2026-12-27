@@ -263,7 +263,7 @@ func (s *Store) commitTempLayer(
 			ID:            string(commitID),
 			VolumeID:      string(volID),
 			LayerID:       string(u.layerID),
-			ParentIds:     parentIDs,
+			ParentIDs:     parentIDs,
 			MergedSubpath: mergedSubpath,
 			Message:       message,
 			Author:        author,

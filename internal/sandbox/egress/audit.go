@@ -115,13 +115,13 @@ func (s *pgStore) Record(ctx context.Context, ev AuditEvent) error {
 		Method:         ev.Method,
 		Host:           ev.Host,
 		Port:           int32(ev.Port),
-		ResolvedIp:     ev.ResolvedIP,
+		ResolvedIP:     ev.ResolvedIP,
 		Path:           ev.Path,
 		Decision:       string(decision),
 		Reason:         ev.Reason,
 		StatusCode:     int32(ev.StatusCode),
 		SecretInjected: ev.SecretInjected,
-		SecretIds:      secretIDs,
+		SecretIDs:      secretIDs,
 		BytesSent:      max(ev.BytesSent, 0),
 		BytesReceived:  max(ev.BytesReceived, 0),
 		DurationMs:     max(ev.DurationMs, 0),
@@ -169,8 +169,8 @@ func (s *pgStore) ListAuditEvents(ctx context.Context, filter AuditFilter) ([]Au
 }
 
 func auditRowToEvent(row sqlcgen.EgressAuditEvent) AuditEvent {
-	sids := make([]SecretID, len(row.SecretIds))
-	for i, sid := range row.SecretIds {
+	sids := make([]SecretID, len(row.SecretIDs))
+	for i, sid := range row.SecretIDs {
 		sids[i] = SecretID(sid)
 	}
 	return AuditEvent{
@@ -181,7 +181,7 @@ func auditRowToEvent(row sqlcgen.EgressAuditEvent) AuditEvent {
 		Method:         row.Method,
 		Host:           row.Host,
 		Port:           int(row.Port),
-		ResolvedIP:     row.ResolvedIp,
+		ResolvedIP:     row.ResolvedIP,
 		Path:           row.Path,
 		Decision:       Action(row.Decision),
 		Reason:         row.Reason,

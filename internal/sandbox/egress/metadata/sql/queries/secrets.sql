@@ -14,29 +14,24 @@ SELECT id, name, placeholder, ciphertext, nonce,
 FROM egress.secrets
 WHERE id = $1;
 
--- name: GetSecretForUpdate :one
-SELECT id, name, placeholder, ciphertext, nonce,
-    allowed_hosts, header_names, created_at_ns, updated_at_ns
-FROM egress.secrets
-WHERE id = $1
-FOR UPDATE;
-
 -- name: ListSecrets :many
 SELECT id, name, placeholder, ciphertext, nonce,
     allowed_hosts, header_names, created_at_ns, updated_at_ns
 FROM egress.secrets
 ORDER BY created_at_ns ASC, id ASC;
 
+-- UpdateSecret atomically updates secret metadata and optionally rotates
+-- ciphertext/nonce when non-NULL values are supplied.
 -- name: UpdateSecret :one
 UPDATE egress.secrets
-SET name = $2,
-    placeholder = $3,
-    ciphertext = $4,
-    nonce = $5,
-    allowed_hosts = $6,
-    header_names = $7,
-    updated_at_ns = $8
-WHERE id = $1
+SET name = sqlc.arg(name),
+    placeholder = sqlc.arg(placeholder),
+    ciphertext = COALESCE(sqlc.narg(ciphertext), ciphertext),
+    nonce = COALESCE(sqlc.narg(nonce), nonce),
+    allowed_hosts = sqlc.arg(allowed_hosts),
+    header_names = sqlc.arg(header_names),
+    updated_at_ns = sqlc.arg(updated_at_ns)
+WHERE id = sqlc.arg(id)
 RETURNING id, name, placeholder, ciphertext, nonce,
     allowed_hosts, header_names, created_at_ns, updated_at_ns;
 

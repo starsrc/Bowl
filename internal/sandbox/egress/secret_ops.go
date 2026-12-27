@@ -128,21 +128,20 @@ func (s *pgStore) UpdateSecret(ctx context.Context, id SecretID, opts UpdateSecr
 		return Secret{}, fmt.Errorf("%w: secret value must not be empty", ErrInvalidInput)
 	}
 
+	var (
+		nonce      []byte
+		ciphertext []byte
+	)
+	if opts.Value != nil {
+		nonce, ciphertext, err = s.encryptSecret(id, *opts.Value)
+		if err != nil {
+			return Secret{}, err
+		}
+	}
+
 	now := s.nowNS()
 	var updated Secret
 	err = s.withWriteTx(ctx, func(q *sqlcgen.Queries) error {
-		existing, err := q.GetSecretForUpdate(ctx, string(id))
-		if err != nil {
-			return mapPGNotFound(err)
-		}
-		nonce := existing.Nonce
-		ciphertext := existing.Ciphertext
-		if opts.Value != nil {
-			nonce, ciphertext, err = s.encryptSecret(id, *opts.Value)
-			if err != nil {
-				return err
-			}
-		}
 		row, err := q.UpdateSecret(ctx, sqlcgen.UpdateSecretParams{
 			ID:           string(id),
 			Name:         opts.Name,

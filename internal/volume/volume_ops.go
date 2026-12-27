@@ -138,7 +138,7 @@ func (s *Store) CreateVolume(ctx context.Context, opts CreateVolumeOptions) (Vol
 			ID:            string(commitID),
 			VolumeID:      string(volID),
 			LayerID:       string(layerMeta.ID),
-			ParentIds:     []string{},
+			ParentIDs:     []string{},
 			MergedSubpath: "",
 			Message:       opts.Message,
 			Author:        opts.Author,
@@ -266,8 +266,8 @@ func (s *Store) DeleteVolume(ctx context.Context, id VolumeID) error {
 			return err
 		}
 		activeMounts, err := q.CountActiveVolumeMounts(ctx, sqlcgen.CountActiveVolumeMountsParams{
-			VolumeID:    string(id),
-			ExpiresAtNs: now,
+			VolumeID: string(id),
+			NowNs:    now,
 		})
 		if err != nil {
 			return err

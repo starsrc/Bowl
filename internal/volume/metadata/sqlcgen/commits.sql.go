@@ -11,9 +11,9 @@ import (
 
 const deleteUnreachableCommits = `-- name: DeleteUnreachableCommits :many
 WITH RECURSIVE roots AS (
-    SELECT commit_id
-    FROM volume.branches
-    WHERE volume_id = $1
+    SELECT b.commit_id
+    FROM volume.branches b
+    WHERE b.volume_id = $1
 ),
 walk AS (
     SELECT c.id, c.parent_ids
@@ -25,17 +25,26 @@ walk AS (
     FROM volume.commits p
     JOIN walk w ON p.id = ANY(w.parent_ids)
     WHERE p.volume_id = $1
+),
+deleted AS (
+    DELETE FROM volume.commits c
+    WHERE c.volume_id = $1
+      AND NOT EXISTS (
+          SELECT 1
+          FROM walk w
+          WHERE w.id = c.id
+      )
+    RETURNING c.layer_id
 )
-DELETE FROM volume.commits c
-WHERE c.volume_id = $1
-  AND NOT EXISTS (
-      SELECT 1
-      FROM walk w
-      WHERE w.id = c.id
-  )
-RETURNING c.layer_id
+SELECT layer_id
+FROM deleted
+ORDER BY layer_id ASC
 `
 
+// DeleteUnreachableCommits removes commits not reachable from any branch head
+// in the volume and returns their layer IDs in deterministic order. Callers
+// must hold GetVolumeForUpdate in the enclosing transaction. UNION (rather than
+// UNION ALL) deduplicates diamonds and guards against cyclic parent links.
 func (q *Queries) DeleteUnreachableCommits(ctx context.Context, volumeID string) ([]string, error) {
 	rows, err := q.db.Query(ctx, deleteUnreachableCommits, volumeID)
 	if err != nil {
@@ -76,7 +85,7 @@ func (q *Queries) GetCommit(ctx context.Context, arg GetCommitParams) (VolumeCom
 		&i.ID,
 		&i.VolumeID,
 		&i.LayerID,
-		&i.ParentIds,
+		&i.ParentIDs,
 		&i.MergedSubpath,
 		&i.Message,
 		&i.Author,
@@ -104,7 +113,7 @@ type InsertCommitParams struct {
 	ID            string
 	VolumeID      string
 	LayerID       string
-	ParentIds     []string
+	ParentIDs     []string
 	MergedSubpath string
 	Message       string
 	Author        string
@@ -118,7 +127,7 @@ func (q *Queries) InsertCommit(ctx context.Context, arg InsertCommitParams) (Vol
 		arg.ID,
 		arg.VolumeID,
 		arg.LayerID,
-		arg.ParentIds,
+		arg.ParentIDs,
 		arg.MergedSubpath,
 		arg.Message,
 		arg.Author,
@@ -131,7 +140,7 @@ func (q *Queries) InsertCommit(ctx context.Context, arg InsertCommitParams) (Vol
 		&i.ID,
 		&i.VolumeID,
 		&i.LayerID,
-		&i.ParentIds,
+		&i.ParentIDs,
 		&i.MergedSubpath,
 		&i.Message,
 		&i.Author,
@@ -164,7 +173,7 @@ func (q *Queries) ListVolumeCommits(ctx context.Context, volumeID string) ([]Vol
 			&i.ID,
 			&i.VolumeID,
 			&i.LayerID,
-			&i.ParentIds,
+			&i.ParentIDs,
 			&i.MergedSubpath,
 			&i.Message,
 			&i.Author,

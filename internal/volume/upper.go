@@ -119,7 +119,7 @@ func (u *upper) addFilesLocked(delta int64) {
 	}
 }
 
-func (u *upper) CreateFile(ctx context.Context, dirIno layer.Ino, name string, meta layer.CreateMeta) (layer.Attr, error) {
+func (u *upper) createEntry(ctx context.Context, fn func() (layer.Attr, error)) (layer.Attr, error) {
 	if ctx == nil {
 		return layer.Attr{}, ErrNilContext
 	}
@@ -131,72 +131,36 @@ func (u *upper) CreateFile(ctx context.Context, dirIno layer.Ino, name string, m
 	if err := u.checkFileQuotaLocked(); err != nil {
 		return layer.Attr{}, err
 	}
-	attr, err := u.layers.CreateFile(ctx, u.layerID, dirIno, name, meta)
+	attr, err := fn()
 	if err != nil {
 		return layer.Attr{}, err
 	}
 	u.addFilesLocked(1)
 	return attr, nil
+}
+
+func (u *upper) CreateFile(ctx context.Context, dirIno layer.Ino, name string, meta layer.CreateMeta) (layer.Attr, error) {
+	return u.createEntry(ctx, func() (layer.Attr, error) {
+		return u.layers.CreateFile(ctx, u.layerID, dirIno, name, meta)
+	})
 }
 
 func (u *upper) Mkdir(ctx context.Context, dirIno layer.Ino, name string, meta layer.CreateMeta) (layer.Attr, error) {
-	if ctx == nil {
-		return layer.Attr{}, ErrNilContext
-	}
-	u.mu.Lock()
-	defer u.mu.Unlock()
-	if u.closed {
-		return layer.Attr{}, ErrUpperClosed
-	}
-	if err := u.checkFileQuotaLocked(); err != nil {
-		return layer.Attr{}, err
-	}
-	attr, err := u.layers.Mkdir(ctx, u.layerID, dirIno, name, meta)
-	if err != nil {
-		return layer.Attr{}, err
-	}
-	u.addFilesLocked(1)
-	return attr, nil
+	return u.createEntry(ctx, func() (layer.Attr, error) {
+		return u.layers.Mkdir(ctx, u.layerID, dirIno, name, meta)
+	})
 }
 
 func (u *upper) Symlink(ctx context.Context, dirIno layer.Ino, name, target string, meta layer.CreateMeta) (layer.Attr, error) {
-	if ctx == nil {
-		return layer.Attr{}, ErrNilContext
-	}
-	u.mu.Lock()
-	defer u.mu.Unlock()
-	if u.closed {
-		return layer.Attr{}, ErrUpperClosed
-	}
-	if err := u.checkFileQuotaLocked(); err != nil {
-		return layer.Attr{}, err
-	}
-	attr, err := u.layers.Symlink(ctx, u.layerID, dirIno, name, target, meta)
-	if err != nil {
-		return layer.Attr{}, err
-	}
-	u.addFilesLocked(1)
-	return attr, nil
+	return u.createEntry(ctx, func() (layer.Attr, error) {
+		return u.layers.Symlink(ctx, u.layerID, dirIno, name, target, meta)
+	})
 }
 
 func (u *upper) Mknod(ctx context.Context, dirIno layer.Ino, name string, kind layer.Kind, meta layer.CreateMeta) (layer.Attr, error) {
-	if ctx == nil {
-		return layer.Attr{}, ErrNilContext
-	}
-	u.mu.Lock()
-	defer u.mu.Unlock()
-	if u.closed {
-		return layer.Attr{}, ErrUpperClosed
-	}
-	if err := u.checkFileQuotaLocked(); err != nil {
-		return layer.Attr{}, err
-	}
-	attr, err := u.layers.Mknod(ctx, u.layerID, dirIno, name, kind, meta)
-	if err != nil {
-		return layer.Attr{}, err
-	}
-	u.addFilesLocked(1)
-	return attr, nil
+	return u.createEntry(ctx, func() (layer.Attr, error) {
+		return u.layers.Mknod(ctx, u.layerID, dirIno, name, kind, meta)
+	})
 }
 
 func (u *upper) Link(ctx context.Context, dirIno layer.Ino, name string, targetIno layer.Ino) (layer.Attr, error) {

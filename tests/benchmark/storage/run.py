@@ -25,10 +25,15 @@ import shlex
 import shutil
 import subprocess
 import sys
-import threading
 import time
 from typing import Any
 
+
+BENCH_DIR = str(Path(__file__).resolve().parents[1])
+if BENCH_DIR not in sys.path:
+    sys.path.insert(0, BENCH_DIR)
+
+from common.bowl_client import BowlClient, ResourceGuard, load_env_file
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 MIB = 1024 * 1024
@@ -50,26 +55,6 @@ class Config:
     generations: int
     max_workers: int
     run_tag: str
-
-
-def load_env_file(path: Path) -> dict[str, str]:
-    values: dict[str, str] = {}
-    if not path.is_file():
-        return values
-    for raw in path.read_text(encoding="utf-8").splitlines():
-        line = raw.strip()
-        if not line or line.startswith("#"):
-            continue
-        if line.startswith("export "):
-            line = line[len("export ") :].strip()
-        if "=" not in line:
-            continue
-        k, v = line.split("=", 1)
-        k = k.strip()
-        v = v.strip().strip('"').strip("'")
-        if k:
-            values[k] = v
-    return values
 
 
 def resolve_config(args: argparse.Namespace) -> Config:
@@ -108,173 +93,6 @@ def resolve_config(args: argparse.Namespace) -> Config:
         max_workers=int(get_var("BENCH_STORAGE_WORKERS", "8")),
         run_tag=f"st-{int(time.time())}-{os.getpid()}",
     )
-
-
-class BowlClient:
-    def __init__(self, bowl_bin: str, socket_path: str) -> None:
-        self.bowl_bin = bowl_bin
-        self.socket_path = socket_path
-
-    def _base_cmd(self, json_out: bool = True) -> list[str]:
-        cmd = [self.bowl_bin, "--config", "", "--socket", self.socket_path]
-        if json_out:
-            cmd.append("--json")
-        return cmd
-
-    def call(
-        self,
-        args: list[str],
-        *,
-        json_out: bool = True,
-        timeout_s: float = 600.0,
-        check: bool = True,
-    ) -> tuple[Any, float]:
-        cmd = self._base_cmd(json_out=json_out) + args
-        t0 = time.perf_counter()
-        proc = subprocess.run(
-            cmd,
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            timeout=timeout_s,
-        )
-        ms = (time.perf_counter() - t0) * 1000.0
-        if check and proc.returncode != 0:
-            raise RuntimeError(
-                f"command failed (rc={proc.returncode}): {' '.join(cmd)}\n"
-                f"stdout: {proc.stdout.strip()}\nstderr: {proc.stderr.strip()}"
-            )
-        parsed: Any = proc.stdout
-        if json_out and proc.returncode == 0 and proc.stdout.strip():
-            parsed = json.loads(proc.stdout)
-        return parsed, ms
-
-    def health(self) -> dict[str, Any]:
-        data, _ = self.call(["health"])
-        return data
-
-    def resolve_ref(self, vol_id: str, ref: str) -> dict[str, Any]:
-        data, _ = self.call(["volume", "resolve", vol_id, ref])
-        return data
-
-    def branch_create(self, vol_id: str, branch: str, from_ref: str = "main") -> dict[str, Any]:
-        data, _ = self.call(["volume", "branch", "create", vol_id, branch, from_ref])
-        return data
-
-    def branch_rm(self, vol_id: str, branch: str, *, check: bool = False) -> None:
-        self.call(["volume", "branch", "rm", vol_id, branch], check=check)
-
-    def sandbox_create(
-        self,
-        vol_id: str,
-        branch: str,
-        *,
-        vcpu: int,
-        mem_mib: int,
-        read_only: bool = False,
-    ) -> dict[str, Any]:
-        args = [
-            "sandbox",
-            "create",
-            "--volume",
-            vol_id,
-            "--branch",
-            branch,
-            "--vcpu",
-            str(vcpu),
-            "--mem",
-            str(mem_mib),
-        ]
-        if read_only:
-            args.append("--ro")
-        data, _ = self.call(args)
-        return data
-
-    def sandbox_exec(self, sb_id: str, shell_script: str) -> str:
-        out, _ = self.call(
-            ["sandbox", "exec", sb_id, "--timeout", "0", "--", "sh", "-c", shell_script],
-            json_out=False,
-        )
-        return out
-
-    def sandbox_commit(self, sb_id: str, message: str) -> dict[str, Any]:
-        args = ["sandbox", "commit", sb_id, "-m", message]
-        data, _ = self.call(args)
-        return data
-
-    def sandbox_fork(
-        self,
-        sb_id: str,
-        new_branch: str,
-        *,
-        vcpu: int,
-        mem_mib: int,
-        commit: bool = False,
-        message: str = "",
-        read_only: bool = False,
-    ) -> dict[str, Any]:
-        args = [
-            "sandbox",
-            "fork",
-            sb_id,
-            "--branch",
-            new_branch,
-            "--vcpu",
-            str(vcpu),
-            "--mem",
-            str(mem_mib),
-        ]
-        if commit:
-            args.append("--commit")
-            if message:
-                args += ["-m", message]
-        if read_only:
-            args.append("--ro")
-        data, _ = self.call(args)
-        return data
-
-    def sandbox_rm(self, sb_id: str, *, check: bool = False) -> None:
-        self.call(["sandbox", "rm", sb_id], check=check)
-
-
-class ResourceGuard:
-    def __init__(self, client: BowlClient, max_workers: int = 8) -> None:
-        self.client = client
-        self.max_workers = max_workers
-        self._lock = threading.Lock()
-        self.sandboxes: list[str] = []
-        self.branches: list[tuple[str, str]] = []
-
-    def add_sandbox(self, sb_id: str) -> None:
-        with self._lock:
-            self.sandboxes.append(sb_id)
-
-    def remove_sandbox(self, sb_id: str) -> None:
-        with self._lock:
-            if sb_id in self.sandboxes:
-                self.sandboxes.remove(sb_id)
-
-    def add_branch(self, vol_id: str, branch: str) -> None:
-        with self._lock:
-            self.branches.append((vol_id, branch))
-
-    def remove_branch(self, vol_id: str, branch: str) -> None:
-        with self._lock:
-            if (vol_id, branch) in self.branches:
-                self.branches.remove((vol_id, branch))
-
-    def cleanup_all(self) -> None:
-        with self._lock:
-            sbs = list(reversed(self.sandboxes))
-            brs = list(reversed(self.branches))
-            self.sandboxes.clear()
-            self.branches.clear()
-
-        if sbs:
-            with ThreadPoolExecutor(max_workers=min(self.max_workers, len(sbs))) as pool:
-                list(pool.map(lambda s: self.client.sandbox_rm(s, check=False), sbs))
-        for vol_id, br in brs:
-            self.client.branch_rm(vol_id, br, check=False)
 
 
 def du_allocated_bytes(path: Path) -> int:
@@ -487,7 +305,7 @@ def run_s1_zero_copy_fanout(
                 br = f"{cfg.run_tag}-s1-{mode_label}-{idx}"
                 client.branch_create(cfg.repo_vol_id, br, "main")
                 guard.add_branch(cfg.repo_vol_id, br)
-                sb = client.sandbox_create(
+                sb, _ = client.sandbox_create(
                     cfg.repo_vol_id,
                     br,
                     vcpu=cfg.sb_vcpu,
@@ -620,7 +438,7 @@ def run_s2_partial_mutations(
                     br = brs[idx]
                     client.branch_create(cfg.repo_vol_id, br, "main")
                     guard.add_branch(cfg.repo_vol_id, br)
-                    sb = client.sandbox_create(
+                    sb, _ = client.sandbox_create(
                         cfg.repo_vol_id,
                         br,
                         vcpu=cfg.sb_vcpu,
@@ -723,7 +541,7 @@ def run_s3_and_s4_chain_and_reclaim(
         br0 = f"{cfg.run_tag}-s3-ckpt-0"
         client.branch_create(cfg.repo_vol_id, br0, "main")
         guard.add_branch(cfg.repo_vol_id, br0)
-        cur_sb = client.sandbox_create(
+        cur_sb, _ = client.sandbox_create(
             cfg.repo_vol_id, br0, vcpu=cfg.sb_vcpu, mem_mib=cfg.sb_mem_mib, read_only=False
         )
         guard.add_sandbox(cur_sb["id"])
@@ -737,7 +555,7 @@ def run_s3_and_s4_chain_and_reclaim(
             client.sandbox_exec(cur_sb["id"], cmd)
 
             next_br = f"{cfg.run_tag}-s3-ckpt-{g}"
-            child_sb = client.sandbox_fork(
+            child_sb, _ = client.sandbox_fork(
                 cur_sb["id"],
                 next_br,
                 vcpu=cfg.sb_vcpu,

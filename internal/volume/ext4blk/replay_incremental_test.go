@@ -14,6 +14,7 @@ import (
 	"github.com/starsrc/bowl/internal/objectstore"
 	"github.com/starsrc/bowl/internal/volume/ext4blk"
 	"github.com/starsrc/bowl/internal/volume/ext4meta"
+	"github.com/starsrc/bowl/internal/volume/ext4meta/ext4metatest"
 )
 
 type recordedWriteOp struct {
@@ -455,7 +456,7 @@ func TestReplayIncrementalPartialOverwriteMultiMiB(t *testing.T) {
 	orig := makePattern(fileSize, 1)
 
 	d := newExt4TestDisk(t, map[string][]byte{"big.bin": orig})
-	entry := manifestByPath(d.manifest)["/big.bin"]
+	entry := ext4metatest.ManifestByPath(d.manifest)["/big.bin"]
 	if entry == nil || len(entry.Ext4Leaves) == 0 {
 		t.Fatalf("expected /big.bin with populated Ext4Leaves")
 	}
@@ -512,7 +513,7 @@ func TestReplayIncrementalAppendAlignedAndUnaligned(t *testing.T) {
 		"unaligned.bin": unalignedInit,
 	})
 
-	alignedEntry := manifestByPath(d.manifest)["/aligned.bin"]
+	alignedEntry := ext4metatest.ManifestByPath(d.manifest)["/aligned.bin"]
 	alignedAppendLBA := d.allocLBAs(2)
 	alignedTail := makePattern(2*bs, 9)
 	if _, err := d.dev.WriteAt(alignedTail, int64(alignedAppendLBA)*bs); err != nil {
@@ -528,7 +529,7 @@ func TestReplayIncrementalAppendAlignedAndUnaligned(t *testing.T) {
 	inA.Size = uint64(len(alignedInit) + len(alignedTail))
 	d.writeInode(alignedEntry.Ext4Ino, inA)
 
-	unalignedEntry := manifestByPath(d.manifest)["/unaligned.bin"]
+	unalignedEntry := ext4metatest.ManifestByPath(d.manifest)["/unaligned.bin"]
 	extra := makePattern(5000, 11)
 	unalignedTailBlk3 := make([]byte, bs)
 
@@ -590,7 +591,7 @@ func TestReplayIncrementalAppendAlignedAndUnaligned(t *testing.T) {
 func TestReplayIncrementalMetadataOnlyZeroBatchWrites(t *testing.T) {
 	orig := makePattern(64*1024, 5)
 	d := newExt4TestDisk(t, map[string][]byte{"meta.bin": orig})
-	entry := manifestByPath(d.manifest)["/meta.bin"]
+	entry := ext4metatest.ManifestByPath(d.manifest)["/meta.bin"]
 
 	in := d.readInode(entry.Ext4Ino)
 	newMtime := in.Mtime.Add(2 * time.Hour)
@@ -627,7 +628,7 @@ func TestReplayIncrementalTruncateSparseHolePunchAndNewSparse(t *testing.T) {
 		"hole.bin":   holeOrig,
 	})
 
-	shrinkEntry := manifestByPath(d.manifest)["/shrink.bin"]
+	shrinkEntry := ext4metatest.ManifestByPath(d.manifest)["/shrink.bin"]
 	inS := d.readInode(shrinkEntry.Ext4Ino)
 	inS.Size = 3*bs + 123
 	setInlineExtents(&inS, []ext4meta.ExtentLeaf{{
@@ -637,12 +638,12 @@ func TestReplayIncrementalTruncateSparseHolePunchAndNewSparse(t *testing.T) {
 	}})
 	d.writeInode(shrinkEntry.Ext4Ino, inS)
 
-	growEntry := manifestByPath(d.manifest)["/grow.bin"]
+	growEntry := ext4metatest.ManifestByPath(d.manifest)["/grow.bin"]
 	inG := d.readInode(growEntry.Ext4Ino)
 	inG.Size = 10 * bs
 	d.writeInode(growEntry.Ext4Ino, inG)
 
-	holeEntry := manifestByPath(d.manifest)["/hole.bin"]
+	holeEntry := ext4metatest.ManifestByPath(d.manifest)["/hole.bin"]
 	holeBasePhys := holeEntry.Ext4Leaves[0].PhysicalBlock
 	inH := d.readInode(holeEntry.Ext4Ino)
 	setInlineExtents(&inH, []ext4meta.ExtentLeaf{
@@ -747,7 +748,7 @@ func TestReplayIncrementalTruncateSparseHolePunchAndNewSparse(t *testing.T) {
 		t.Fatalf("hole.bin content mismatch")
 	}
 
-	newEntry := manifestByPath(d.manifest)["/newsparse.bin"]
+	newEntry := ext4metatest.ManifestByPath(d.manifest)["/newsparse.bin"]
 	if newEntry == nil {
 		t.Fatalf("missing /newsparse.bin in next manifest")
 	}
@@ -770,7 +771,7 @@ func TestReplayIncrementalConsecutiveHotCommitsAndRemappedBlock(t *testing.T) {
 	const bs = ext4meta.BlockSize
 	c0Data := makePattern(4*bs, 1)
 	d := newExt4TestDisk(t, map[string][]byte{"chain.bin": c0Data})
-	entry := manifestByPath(d.manifest)["/chain.bin"]
+	entry := ext4metatest.ManifestByPath(d.manifest)["/chain.bin"]
 	c0Phys := entry.Ext4Leaves[0].PhysicalBlock
 
 	c1AppendLBA := d.allocLBAs(4)
@@ -829,7 +830,7 @@ func TestReplayIncrementalBoundaryCases(t *testing.T) {
 	const bs = ext4meta.BlockSize
 	orig := makePattern(2*bs+500, 7)
 	d := newExt4TestDisk(t, map[string][]byte{"edge.bin": orig})
-	entry := manifestByPath(d.manifest)["/edge.bin"]
+	entry := ext4metatest.ManifestByPath(d.manifest)["/edge.bin"]
 	basePhys := entry.Ext4Leaves[0].PhysicalBlock
 
 	in := d.readInode(entry.Ext4Ino)

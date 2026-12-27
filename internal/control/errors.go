@@ -9,11 +9,7 @@ import (
 	"github.com/starsrc/bowl/internal/objectstore"
 	"github.com/starsrc/bowl/internal/oci"
 	"github.com/starsrc/bowl/internal/sandbox"
-	"github.com/starsrc/bowl/internal/sandbox/agentproto"
 	"github.com/starsrc/bowl/internal/sandbox/egress"
-	"github.com/starsrc/bowl/internal/sandbox/ingress"
-	"github.com/starsrc/bowl/internal/sandbox/vhostblk"
-	"github.com/starsrc/bowl/internal/sandbox/vmm"
 	"github.com/starsrc/bowl/internal/volume"
 )
 
@@ -46,8 +42,7 @@ func mapError(err error) (int, api.ErrorBody) {
 		return http.StatusConflict, api.ErrorBody{Code: api.CodeMountActive, Message: err.Error()}
 	case errors.Is(err, volume.ErrQuotaExceeded):
 		return http.StatusRequestEntityTooLarge, api.ErrorBody{Code: api.CodeQuotaExceeded, Message: err.Error()}
-	case errors.Is(err, sandbox.ErrNotRunning),
-		errors.Is(err, vmm.ErrVMStopped):
+	case errors.Is(err, sandbox.ErrNotRunning):
 		return http.StatusConflict, api.ErrorBody{Code: api.CodeNotRunning, Message: err.Error()}
 	case errors.Is(err, volume.ErrAlreadyExists),
 		errors.Is(err, sandbox.ErrAlreadyExists),
@@ -56,9 +51,8 @@ func mapError(err error) (int, api.ErrorBody) {
 		errors.Is(err, layer.ErrAlreadyExists):
 		return http.StatusConflict, api.ErrorBody{Code: api.CodeAlreadyExists, Message: err.Error()}
 	case errors.Is(err, errUnsupported),
-		errors.Is(err, egress.ErrUnsupported),
-		errors.Is(err, vhostblk.ErrUnsupported),
-		errors.Is(err, agentproto.ErrUnsupported):
+		errors.Is(err, sandbox.ErrUnsupported),
+		errors.Is(err, egress.ErrUnsupported):
 		return http.StatusNotImplemented, api.ErrorBody{Code: api.CodeUnsupported, Message: err.Error()}
 	case errors.Is(err, volume.ErrIntegrityMismatch),
 		errors.Is(err, oci.ErrDigestMismatch),
@@ -66,8 +60,7 @@ func mapError(err error) (int, api.ErrorBody) {
 		errors.Is(err, objectstore.ErrIntegrityMismatch):
 		return http.StatusUnprocessableEntity, api.ErrorBody{Code: api.CodeIntegrityMismatch, Message: err.Error()}
 	case errors.Is(err, oci.ErrRegistry),
-		errors.Is(err, vmm.ErrAPIFailed),
-		errors.Is(err, agentproto.ErrHandshakeFailed):
+		errors.Is(err, sandbox.ErrUpstream):
 		return http.StatusBadGateway, api.ErrorBody{Code: api.CodeUpstreamError, Message: err.Error()}
 	case errors.Is(err, volume.ErrReadOnly),
 		errors.Is(err, volume.ErrProtectedBranch),
@@ -97,8 +90,6 @@ func mapError(err error) (int, api.ErrorBody) {
 		errors.Is(err, sandbox.ErrInvalidInput),
 		errors.Is(err, sandbox.ErrVolumeKindMismatch),
 		errors.Is(err, egress.ErrInvalidInput),
-		errors.Is(err, ingress.ErrInvalidInput),
-		errors.Is(err, ingress.ErrForbiddenPort),
 		errors.Is(err, layer.ErrInvalidInput),
 		errors.Is(err, layer.ErrNameTooLong),
 		errors.Is(err, layer.ErrOutOfRange),
@@ -106,11 +97,7 @@ func mapError(err error) (int, api.ErrorBody) {
 		errors.Is(err, layer.ErrIsDir),
 		errors.Is(err, layer.ErrNotRegular),
 		errors.Is(err, layer.ErrLoop),
-		errors.Is(err, objectstore.ErrInvalidInput),
-		errors.Is(err, vmm.ErrInvalidConfig),
-		errors.Is(err, vhostblk.ErrInvalidArgument),
-		errors.Is(err, agentproto.ErrInvalidRequest),
-		errors.Is(err, agentproto.ErrFrameTooLarge):
+		errors.Is(err, objectstore.ErrInvalidInput):
 		return http.StatusBadRequest, api.ErrorBody{Code: api.CodeInvalidInput, Message: err.Error()}
 	default:
 		return http.StatusInternalServerError, api.ErrorBody{Code: api.CodeInternal, Message: err.Error()}

@@ -16,13 +16,13 @@ WHERE volume_id = $1 AND branch = $2 AND expires_at_ns > $3
 `
 
 type CountActiveBranchMountsParams struct {
-	VolumeID    string
-	Branch      string
-	ExpiresAtNs int64
+	VolumeID string
+	Branch   string
+	NowNs    int64
 }
 
 func (q *Queries) CountActiveBranchMounts(ctx context.Context, arg CountActiveBranchMountsParams) (int64, error) {
-	row := q.db.QueryRow(ctx, countActiveBranchMounts, arg.VolumeID, arg.Branch, arg.ExpiresAtNs)
+	row := q.db.QueryRow(ctx, countActiveBranchMounts, arg.VolumeID, arg.Branch, arg.NowNs)
 	var count int64
 	err := row.Scan(&count)
 	return count, err
@@ -35,12 +35,12 @@ WHERE volume_id = $1 AND expires_at_ns > $2
 `
 
 type CountActiveVolumeMountsParams struct {
-	VolumeID    string
-	ExpiresAtNs int64
+	VolumeID string
+	NowNs    int64
 }
 
 func (q *Queries) CountActiveVolumeMounts(ctx context.Context, arg CountActiveVolumeMountsParams) (int64, error) {
-	row := q.db.QueryRow(ctx, countActiveVolumeMounts, arg.VolumeID, arg.ExpiresAtNs)
+	row := q.db.QueryRow(ctx, countActiveVolumeMounts, arg.VolumeID, arg.NowNs)
 	var count int64
 	err := row.Scan(&count)
 	return count, err
@@ -51,8 +51,8 @@ DELETE FROM volume.mounts
 WHERE expires_at_ns <= $1
 `
 
-func (q *Queries) DeleteExpiredMounts(ctx context.Context, expiresAtNs int64) (int64, error) {
-	result, err := q.db.Exec(ctx, deleteExpiredMounts, expiresAtNs)
+func (q *Queries) DeleteExpiredMounts(ctx context.Context, nowNs int64) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteExpiredMounts, nowNs)
 	if err != nil {
 		return 0, err
 	}
@@ -74,21 +74,22 @@ func (q *Queries) DeleteMount(ctx context.Context, id string) (int64, error) {
 
 const heartbeatMount = `-- name: HeartbeatMount :one
 UPDATE volume.mounts
-SET heartbeat_at_ns = $2, expires_at_ns = $3
-WHERE id = $1 AND expires_at_ns > $2
+SET heartbeat_at_ns = $1,
+    expires_at_ns = $2
+WHERE id = $3 AND expires_at_ns > $1
 RETURNING
     id, volume_id, branch, mode, holder_id,
     created_at_ns, heartbeat_at_ns, expires_at_ns
 `
 
 type HeartbeatMountParams struct {
-	ID            string
-	HeartbeatAtNs int64
-	ExpiresAtNs   int64
+	NowNs       int64
+	ExpiresAtNs int64
+	ID          string
 }
 
 func (q *Queries) HeartbeatMount(ctx context.Context, arg HeartbeatMountParams) (VolumeMount, error) {
-	row := q.db.QueryRow(ctx, heartbeatMount, arg.ID, arg.HeartbeatAtNs, arg.ExpiresAtNs)
+	row := q.db.QueryRow(ctx, heartbeatMount, arg.NowNs, arg.ExpiresAtNs, arg.ID)
 	var i VolumeMount
 	err := row.Scan(
 		&i.ID,
@@ -152,7 +153,7 @@ func (q *Queries) InsertMount(ctx context.Context, arg InsertMountParams) (Volum
 	return i, err
 }
 
-const listVolumeMounts = `-- name: ListVolumeMounts :many
+const listActiveVolumeMounts = `-- name: ListActiveVolumeMounts :many
 SELECT
     id, volume_id, branch, mode, holder_id,
     created_at_ns, heartbeat_at_ns, expires_at_ns
@@ -161,13 +162,13 @@ WHERE volume_id = $1 AND expires_at_ns > $2
 ORDER BY created_at_ns ASC, id ASC
 `
 
-type ListVolumeMountsParams struct {
-	VolumeID    string
-	ExpiresAtNs int64
+type ListActiveVolumeMountsParams struct {
+	VolumeID string
+	NowNs    int64
 }
 
-func (q *Queries) ListVolumeMounts(ctx context.Context, arg ListVolumeMountsParams) ([]VolumeMount, error) {
-	rows, err := q.db.Query(ctx, listVolumeMounts, arg.VolumeID, arg.ExpiresAtNs)
+func (q *Queries) ListActiveVolumeMounts(ctx context.Context, arg ListActiveVolumeMountsParams) ([]VolumeMount, error) {
+	rows, err := q.db.Query(ctx, listActiveVolumeMounts, arg.VolumeID, arg.NowNs)
 	if err != nil {
 		return nil, err
 	}

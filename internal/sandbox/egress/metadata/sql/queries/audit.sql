@@ -21,7 +21,7 @@ SELECT id, sandbox_id, policy_id, protocol, method, host, port,
     secret_injected, secret_ids, bytes_sent, bytes_received,
     duration_ms, created_at_ns
 FROM egress.audit_events
-WHERE (sqlc.arg(sandbox_id)::text = '' OR sandbox_id = sqlc.arg(sandbox_id)::text)
-  AND (sqlc.arg(decision)::text = '' OR decision = sqlc.arg(decision)::text)
+WHERE (sqlc.arg(sandbox_id)::TEXT = '' OR sandbox_id = sqlc.arg(sandbox_id)::TEXT)
+  AND (sqlc.arg(decision)::TEXT = '' OR decision = sqlc.arg(decision)::TEXT)
 ORDER BY id DESC
-LIMIT sqlc.arg(row_limit)::int OFFSET sqlc.arg(row_offset)::int;
+LIMIT sqlc.arg(row_limit)::INT OFFSET sqlc.arg(row_offset)::INT;

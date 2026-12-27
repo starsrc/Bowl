@@ -1,4 +1,4 @@
-package egress
+package egress_test
 
 import (
 	"bytes"
@@ -7,71 +7,61 @@ import (
 	"errors"
 	"io"
 	"log/slog"
-	"net"
 	"net/http"
 	"net/http/httptest"
-	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/starsrc/bowl/internal/sandbox/egress"
 )
 
 type failingAuditSink struct {
 	err error
 }
 
-func (f failingAuditSink) Record(_ context.Context, _ AuditEvent) error {
+func (f failingAuditSink) Record(_ context.Context, _ egress.AuditEvent) error {
 	return f.err
 }
 
+type auditLogRecord struct {
+	Msg       string `json:"msg"`
+	SandboxID string `json:"sandbox_id"`
+}
+
 func TestEgressManagerStatsAndAuditErrorLogging(t *testing.T) {
+	t.Parallel()
+
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.ReadAll(r.Body)
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("hello-egress"))
 	}))
-	defer upstream.Close()
+	t.Cleanup(upstream.Close)
 
-	u, err := url.Parse(upstream.URL)
-	if err != nil {
-		t.Fatalf("parse upstream url: %v", err)
-	}
-	_, portStr, err := net.SplitHostPort(u.Host)
-	if err != nil {
-		t.Fatalf("split host port: %v", err)
-	}
-	port, err := strconv.Atoi(portStr)
-	if err != nil {
-		t.Fatalf("atoi port: %v", err)
-	}
+	port := serverPort(t, upstream.URL)
+	portStr := strconv.Itoa(port)
 
-	var logBuf bytes.Buffer
+	var logBuf syncBuffer
 	logger := slog.New(slog.NewJSONHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelDebug}))
 
-	resolver := &internalStaticResolver{
-		records: map[string][]netip.Addr{
-			"allowed.example.com": {netip.MustParseAddr("127.0.0.1")},
-			"denied.example.com":  {netip.MustParseAddr("127.0.0.1")},
-		},
-	}
+	resolver := newFakeResolver(map[string][]string{
+		"allowed.example.com": {"127.0.0.1"},
+		"denied.example.com":  {"127.0.0.1"},
+	})
 
-	ctx := context.Background()
-	mgr, err := NewManager(ctx, ManagerOptions{
-		Isolator:  NewLoopbackIsolator(),
+	mgr := newTestManager(t, egress.ManagerOptions{
+		Isolator:  egress.NewLoopbackIsolator(),
 		Resolver:  resolver,
 		AuditSink: failingAuditSink{err: errors.New("audit db unavailable")},
 		Logger:    logger,
 	})
-	if err != nil {
-		t.Fatalf("NewManager: %v", err)
-	}
-	defer mgr.Close()
 
-	att, err := mgr.Attach(ctx, AttachOptions{
+	att, err := mgr.Attach(t.Context(), egress.AttachOptions{
 		SandboxID: "sb-obs-1",
-		InlinePolicy: &Policy{
-			DefaultAction:   ActionDeny,
+		InlinePolicy: &egress.Policy{
+			DefaultAction:   egress.ActionDeny,
 			AllowDomains:    []string{"allowed.example.com"},
 			AllowedPorts:    []int{port},
 			AllowPrivateIPs: true,
@@ -90,48 +80,66 @@ func TestEgressManagerStatsAndAuditErrorLogging(t *testing.T) {
 			Proxy: http.ProxyURL(proxyURL),
 		},
 	}
-	defer client.CloseIdleConnections()
+	t.Cleanup(client.CloseIdleConnections)
 
-	resp, err := client.Post("http://allowed.example.com:"+portStr+"/ok", "text/plain", strings.NewReader("payload"))
+	reqAllow := newRequest(t, http.MethodPost, "http://allowed.example.com:"+portStr+"/ok", strings.NewReader("payload"))
+	reqAllow.Header.Set("Content-Type", "text/plain")
+	resp, err := client.Do(reqAllow)
 	if err != nil {
 		t.Fatalf("allowed request: %v", err)
 	}
-	_, _ = io.ReadAll(resp.Body)
+	allowBody, err := io.ReadAll(resp.Body)
 	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("allowed status = %d, want 200", resp.StatusCode)
+	if err != nil {
+		t.Fatalf("read allowed body: %v", err)
+	}
+	if resp.StatusCode != http.StatusOK || string(allowBody) != "hello-egress" {
+		t.Errorf("allowed response = (%d, %q), want (200, hello-egress)", resp.StatusCode, string(allowBody))
 	}
 
-	respDeny, err := client.Get("http://denied.example.com:" + portStr + "/blocked")
+	reqDeny := newRequest(t, http.MethodGet, "http://denied.example.com:"+portStr+"/blocked", nil)
+	respDeny, err := client.Do(reqDeny)
 	if err != nil {
 		t.Fatalf("denied request: %v", err)
 	}
-	_, _ = io.ReadAll(respDeny.Body)
+	if _, err := io.ReadAll(respDeny.Body); err != nil {
+		t.Fatalf("read denied body: %v", err)
+	}
 	_ = respDeny.Body.Close()
 	if respDeny.StatusCode != http.StatusForbidden {
-		t.Fatalf("denied status = %d, want 403", respDeny.StatusCode)
+		t.Errorf("denied status = %d, want 403", respDeny.StatusCode)
 	}
 
 	st := mgr.Stats()
 	if st.RequestsAllow != 1 || st.RequestsDeny != 1 {
-		t.Fatalf("requests allow=%d deny=%d, want 1, 1", st.RequestsAllow, st.RequestsDeny)
+		t.Errorf("requests allow=%d deny=%d, want 1, 1", st.RequestsAllow, st.RequestsDeny)
 	}
 	if st.BytesSent != int64(len("payload")) || st.BytesReceived != int64(len("hello-egress")) {
-		t.Fatalf("bytes sent=%d received=%d, want %d, %d", st.BytesSent, st.BytesReceived, len("payload"), len("hello-egress"))
+		t.Errorf("bytes sent=%d received=%d, want %d, %d", st.BytesSent, st.BytesReceived, len("payload"), len("hello-egress"))
 	}
 	if st.AuditErrors != 2 || st.AuditDuration.Count != 2 {
-		t.Fatalf("audit errors=%d dur.count=%d, want 2, 2", st.AuditErrors, st.AuditDuration.Count)
+		t.Errorf("audit errors=%d dur.count=%d, want 2, 2", st.AuditErrors, st.AuditDuration.Count)
 	}
 
-	lines := strings.Split(strings.TrimSpace(logBuf.String()), "\n")
-	if len(lines) < 2 {
-		t.Fatalf("expected >=2 audit warning logs, got %q", logBuf.String())
+	dec := json.NewDecoder(bytes.NewReader(logBuf.Bytes()))
+	var recs []auditLogRecord
+	for {
+		var rec auditLogRecord
+		err := dec.Decode(&rec)
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			t.Fatalf("decode log line: %v", err)
+		}
+		recs = append(recs, rec)
 	}
-	var rec map[string]any
-	if err := json.Unmarshal([]byte(lines[0]), &rec); err != nil {
-		t.Fatalf("unmarshal log: %v", err)
+	if len(recs) < 2 {
+		t.Fatalf("decoded %d log records, want >= 2 (raw=%q)", len(recs), logBuf.String())
 	}
-	if rec["msg"] != "egress.audit_record_failed" || rec["sandbox_id"] != "sb-obs-1" {
-		t.Fatalf("unexpected audit error log: %v", rec)
+	for i := range 2 {
+		if recs[i].Msg != "egress.audit_record_failed" || recs[i].SandboxID != "sb-obs-1" {
+			t.Errorf("log[%d] = %+v, want {Msg:egress.audit_record_failed SandboxID:sb-obs-1}", i, recs[i])
+		}
 	}
 }

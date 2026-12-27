@@ -3,7 +3,11 @@ package volume
 import (
 	"errors"
 	"fmt"
-	"strings"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/starsrc/bowl/internal/layer"
 )
 
 var (
@@ -20,47 +24,31 @@ var (
 	ErrIntegrityMismatch = errors.New("volume: integrity mismatch")
 )
 
-type ConflictStrategy string
+const pgErrCodeUniqueViolation = "23505"
 
-const (
-	ConflictFail   ConflictStrategy = "fail"
-	ConflictOurs   ConflictStrategy = "ours"
-	ConflictTheirs ConflictStrategy = "theirs"
-)
-
-type ConflictReason string
-
-const (
-	ConflictBothModified ConflictReason = "both_modified"
-	ConflictBothAdded    ConflictReason = "both_added"
-	ConflictModifyDelete ConflictReason = "modify_delete"
-	ConflictTypeMismatch ConflictReason = "type_mismatch"
-)
-
-type Conflict struct {
-	Path   string
-	Reason ConflictReason
+func isUniqueViolation(err error) bool {
+	pgErr, ok := errors.AsType[*pgconn.PgError](err)
+	return ok && pgErr.Code == pgErrCodeUniqueViolation
 }
 
-type ConflictError struct {
-	Conflicts []Conflict
+func mapNotFoundErr(err error) error {
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrNotFound
+	}
+	return err
 }
 
-func (e *ConflictError) Error() string {
-	if e == nil || len(e.Conflicts) == 0 {
-		return ErrConflict.Error()
+func mapLayerErr(err error) error {
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, layer.ErrNotFound):
+		return fmt.Errorf("%w: %w", ErrNotFound, err)
+	case errors.Is(err, layer.ErrAlreadyExists):
+		return fmt.Errorf("%w: %w", ErrAlreadyExists, err)
+	case errors.Is(err, layer.ErrInvalidInput):
+		return fmt.Errorf("%w: %w", ErrInvalidInput, err)
+	default:
+		return err
 	}
-	if len(e.Conflicts) == 1 {
-		c := e.Conflicts[0]
-		return fmt.Sprintf("%s: %s (%s)", ErrConflict.Error(), c.Path, c.Reason)
-	}
-	parts := make([]string, len(e.Conflicts))
-	for i, c := range e.Conflicts {
-		parts[i] = fmt.Sprintf("%s (%s)", c.Path, c.Reason)
-	}
-	return fmt.Sprintf("%s: %d conflicts: %s", ErrConflict.Error(), len(e.Conflicts), strings.Join(parts, ", "))
-}
-
-func (e *ConflictError) Unwrap() error {
-	return ErrConflict
 }

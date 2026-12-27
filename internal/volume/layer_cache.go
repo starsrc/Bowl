@@ -12,16 +12,14 @@ import (
 	"sync"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/starsrc/bowl/internal/layer"
 	"github.com/starsrc/bowl/internal/objectstore"
 	"github.com/starsrc/bowl/internal/volume/ext4meta"
 	"github.com/starsrc/bowl/internal/volume/metadata/sqlcgen"
 )
 
-const (
-	layerCacheFormatVersion int32 = 1
-)
+const layerCacheFormatVersion int32 = 1
 
 type layerCacheBuildMode string
 
@@ -49,9 +47,39 @@ type layerCacheBuildRequest struct {
 	DiskSizeBytes int64
 }
 
-type buildLockEntry struct {
+type keyedLocker[K comparable] struct {
+	mu    sync.Mutex
+	locks map[K]*keyedLock
+}
+
+type keyedLock struct {
 	mu   sync.Mutex
 	refs int
+}
+
+func (l *keyedLocker[K]) lock(key K) (unlock func()) {
+	l.mu.Lock()
+	if l.locks == nil {
+		l.locks = make(map[K]*keyedLock)
+	}
+	entry, ok := l.locks[key]
+	if !ok {
+		entry = &keyedLock{}
+		l.locks[key] = entry
+	}
+	entry.refs++
+	l.mu.Unlock()
+
+	entry.mu.Lock()
+	return func() {
+		entry.mu.Unlock()
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		entry.refs--
+		if entry.refs == 0 {
+			delete(l.locks, key)
+		}
+	}
 }
 
 type errCaptureReader struct {
@@ -67,29 +95,7 @@ func (e *errCaptureReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
-func (s *Store) acquireBuildLock(id layer.LayerID) func() {
-	s.buildMu.Lock()
-	entry, ok := s.buildLocks[id]
-	if !ok {
-		entry = &buildLockEntry{}
-		s.buildLocks[id] = entry
-	}
-	entry.refs++
-	s.buildMu.Unlock()
-
-	entry.mu.Lock()
-	return func() {
-		entry.mu.Unlock()
-		s.buildMu.Lock()
-		entry.refs--
-		if entry.refs == 0 {
-			delete(s.buildLocks, id)
-		}
-		s.buildMu.Unlock()
-	}
-}
-
-func (s *Store) getLayerCache(ctx context.Context, layerID layer.LayerID) (layerCacheEntry, error) {
+func (s *Store) loadLayerCache(ctx context.Context, layerID layer.LayerID) (layerCacheEntry, error) {
 	if ctx == nil {
 		return layerCacheEntry{}, ErrNilContext
 	}
@@ -101,150 +107,81 @@ func (s *Store) getLayerCache(ctx context.Context, layerID layer.LayerID) (layer
 	}
 	row, err := s.queries.GetLayerCacheEntry(ctx, string(layerID))
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return layerCacheEntry{}, ErrNotFound
-		}
-		return layerCacheEntry{}, err
+		return layerCacheEntry{}, mapNotFoundErr(err)
 	}
 	return layerCacheEntryFromRow(row)
 }
 
 func (s *Store) loadExt4Meta(ctx context.Context, layerID layer.LayerID) (*ext4meta.Bundle, error) {
-	entry, err := s.getLayerCache(ctx, layerID)
+	entry, err := s.loadLayerCache(ctx, layerID)
 	if err != nil {
 		return nil, err
 	}
-	return s.readExt4BundleFromExtents(ctx, entry.Ext4MetaExtents)
+	return decodeFromExtents(ctx, s.objects, entry.Ext4MetaExtents, ext4meta.DecodeBundle)
 }
 
-func (s *Store) readRawTreeFromExtents(ctx context.Context, extents []objectstore.Extent) ([]layer.ExportedInode, error) {
-	er, err := objectstore.NewExtentReader(ctx, s.objects, extents)
-	if err != nil {
-		return nil, err
-	}
-	cr := &errCaptureReader{r: io.NewSectionReader(er, 0, er.Size())}
-	inodes, err := ext4meta.DecodeRawTree(cr)
-	if err != nil {
-		if errors.Is(cr.err, objectstore.ErrNotFound) || errors.Is(err, objectstore.ErrNotFound) {
-			return nil, objectstore.ErrNotFound
-		}
-		if errors.Is(err, ext4meta.ErrInvalidFormat) {
-			return nil, fmt.Errorf("%w: %w", ErrIntegrityMismatch, err)
-		}
-		return nil, err
-	}
-	return inodes, nil
+func (s *Store) readRawTree(ctx context.Context, extents []objectstore.Extent) ([]layer.ExportedInode, error) {
+	return decodeFromExtents(ctx, s.objects, extents, ext4meta.DecodeRawTree)
 }
 
-func (s *Store) readExt4BundleFromExtents(ctx context.Context, extents []objectstore.Extent) (*ext4meta.Bundle, error) {
-	er, err := objectstore.NewExtentReader(ctx, s.objects, extents)
+func decodeFromExtents[T any](ctx context.Context, objects objectstore.Reader, extents []objectstore.Extent, decode func(io.Reader) (T, error)) (T, error) {
+	var zero T
+	er, err := objectstore.NewExtentReader(ctx, objects, extents)
 	if err != nil {
-		return nil, err
+		return zero, err
 	}
 	cr := &errCaptureReader{r: io.NewSectionReader(er, 0, er.Size())}
-	bundle, err := ext4meta.DecodeExt4Bundle(cr)
-	if err != nil {
-		if errors.Is(cr.err, objectstore.ErrNotFound) || errors.Is(err, objectstore.ErrNotFound) {
-			return nil, objectstore.ErrNotFound
-		}
-		if errors.Is(err, ext4meta.ErrInvalidFormat) {
-			return nil, fmt.Errorf("%w: %w", ErrIntegrityMismatch, err)
-		}
-		return nil, err
+	out, err := decode(cr)
+	switch {
+	case err == nil:
+		return out, nil
+	case errors.Is(cr.err, objectstore.ErrNotFound) || errors.Is(err, objectstore.ErrNotFound):
+		return zero, objectstore.ErrNotFound
+	case errors.Is(err, ext4meta.ErrInvalidFormat):
+		return zero, fmt.Errorf("%w: %w", ErrIntegrityMismatch, err)
+	default:
+		return zero, err
 	}
-	return bundle, nil
 }
 
 func (s *Store) buildLayerCache(ctx context.Context, req layerCacheBuildRequest) (layerCacheEntry, layerCacheBuildMode, error) {
 	if ctx == nil {
 		return layerCacheEntry{}, "", ErrNilContext
 	}
-	if err := layer.ValidateLayerID(req.LayerID); err != nil {
-		return layerCacheEntry{}, "", fmt.Errorf("%w: %w", ErrInvalidInput, err)
-	}
-	if req.ParentLayerID != "" {
-		if err := layer.ValidateLayerID(req.ParentLayerID); err != nil {
-			return layerCacheEntry{}, "", fmt.Errorf("%w: parent layer id: %w", ErrInvalidInput, err)
-		}
-	}
-	if req.DiskSizeBytes < 0 {
-		return layerCacheEntry{}, "", fmt.Errorf("%w: negative disk size %d", ErrInvalidInput, req.DiskSizeBytes)
+	if err := validateLayerCacheBuildRequest(req); err != nil {
+		return layerCacheEntry{}, "", err
 	}
 	if err := ctx.Err(); err != nil {
 		return layerCacheEntry{}, "", err
 	}
-
-	requestedDiskSize := req.DiskSizeBytes
-	if requestedDiskSize == 0 {
-		requestedDiskSize = s.defaultVolumeMaxBytes
+	diskSize := req.DiskSizeBytes
+	if diskSize == 0 {
+		diskSize = s.defaultMaxBytes
 	}
-	alignedDiskSize := ext4meta.AlignDiskSize(requestedDiskSize)
+	alignedDiskSize := ext4meta.AlignDiskSize(diskSize)
 
-	unlock := s.acquireBuildLock(req.LayerID)
+	unlock := s.buildLocks.lock(req.LayerID)
 	defer unlock()
-
 	if err := ctx.Err(); err != nil {
 		return layerCacheEntry{}, "", err
 	}
 
-	if existingRow, err := s.queries.GetLayerCacheEntry(ctx, string(req.LayerID)); err == nil {
-		entry, convErr := layerCacheEntryFromRow(existingRow)
-		if convErr != nil {
-			return layerCacheEntry{}, "", convErr
+	existing, err := s.queries.GetLayerCacheEntry(ctx, string(req.LayerID))
+	if err == nil {
+		entry, err := layerCacheEntryFromRow(existing)
+		if err != nil {
+			return layerCacheEntry{}, "", err
 		}
 		return entry, layerCacheBuildModeHit, nil
-	} else if !errors.Is(err, pgx.ErrNoRows) {
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
 		return layerCacheEntry{}, "", err
 	}
 
 	if req.ParentLayerID != "" && req.ParentLayerID != req.LayerID {
-		parentRow, err := s.queries.GetLayerCacheEntry(ctx, string(req.ParentLayerID))
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			return layerCacheEntry{}, "", err
-		}
-		if err == nil {
-			parentEntry, convErr := layerCacheEntryFromRow(parentRow)
-			if convErr != nil {
-				return layerCacheEntry{}, "", convErr
-			}
-
-			delta, deltaErr := s.layers.ExportTreeDelta(ctx, req.ParentLayerID, req.LayerID)
-			if deltaErr != nil {
-				if !errors.Is(deltaErr, layer.ErrNotFound) && !errors.Is(deltaErr, layer.ErrNotSealed) {
-					return layerCacheEntry{}, "", deltaErr
-				}
-			} else if delta.SameTree {
-				if parentEntry.Ext4DiskSizeBytes == alignedDiskSize {
-					entry, mode, ok, err := s.tryBuildFullShare(ctx, req, alignedDiskSize)
-					if err != nil {
-						return layerCacheEntry{}, "", err
-					}
-					if ok {
-						return entry, mode, nil
-					}
-				} else {
-					entry, mode, ok, err := s.tryBuildSharedRaw(ctx, req, parentEntry, alignedDiskSize)
-					if err != nil {
-						return layerCacheEntry{}, "", err
-					}
-					if ok {
-						return entry, mode, nil
-					}
-				}
-			} else {
-				parentInodes, readErr := s.readRawTreeFromExtents(ctx, parentEntry.RawMetaExtents)
-				if readErr != nil {
-					if !errors.Is(readErr, objectstore.ErrNotFound) {
-						return layerCacheEntry{}, "", readErr
-					}
-				} else {
-					merged, mergeErr := applyTreeDelta(parentInodes, delta)
-					if mergeErr != nil {
-						return layerCacheEntry{}, "", mergeErr
-					}
-					return s.buildAndPersistFromInodes(ctx, req, alignedDiskSize, merged, layerCacheBuildModeIncremental)
-				}
-			}
+		entry, mode, ok, err := s.tryBuildFromParent(ctx, req, alignedDiskSize)
+		if err != nil || ok {
+			return entry, mode, err
 		}
 	}
 
@@ -255,34 +192,89 @@ func (s *Store) buildLayerCache(ctx context.Context, req layerCacheBuildRequest)
 	return s.buildAndPersistFromInodes(ctx, req, alignedDiskSize, inodes, layerCacheBuildModeFull)
 }
 
+func validateLayerCacheBuildRequest(req layerCacheBuildRequest) error {
+	if err := layer.ValidateLayerID(req.LayerID); err != nil {
+		return fmt.Errorf("%w: %w", ErrInvalidInput, err)
+	}
+	if req.ParentLayerID != "" {
+		if err := layer.ValidateLayerID(req.ParentLayerID); err != nil {
+			return fmt.Errorf("%w: parent layer id: %w", ErrInvalidInput, err)
+		}
+	}
+	if req.DiskSizeBytes < 0 {
+		return fmt.Errorf("%w: negative disk size %d", ErrInvalidInput, req.DiskSizeBytes)
+	}
+	return nil
+}
+
+func (s *Store) tryBuildFromParent(ctx context.Context, req layerCacheBuildRequest, alignedDiskSize int64) (layerCacheEntry, layerCacheBuildMode, bool, error) {
+	parentRow, err := s.queries.GetLayerCacheEntry(ctx, string(req.ParentLayerID))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return layerCacheEntry{}, "", false, nil
+	}
+	if err != nil {
+		return layerCacheEntry{}, "", false, err
+	}
+	parentEntry, err := layerCacheEntryFromRow(parentRow)
+	if err != nil {
+		return layerCacheEntry{}, "", false, err
+	}
+
+	delta, err := s.layers.ExportTreeDelta(ctx, req.ParentLayerID, req.LayerID)
+	if errors.Is(err, layer.ErrNotFound) || errors.Is(err, layer.ErrNotSealed) {
+		return layerCacheEntry{}, "", false, nil
+	}
+	if err != nil {
+		return layerCacheEntry{}, "", false, err
+	}
+
+	switch {
+	case delta.SameTree && parentEntry.Ext4DiskSizeBytes == alignedDiskSize:
+		return s.tryBuildFullShare(ctx, req, alignedDiskSize)
+	case delta.SameTree:
+		return s.tryBuildSharedRaw(ctx, req, parentEntry, alignedDiskSize)
+	}
+
+	parentInodes, err := s.readRawTree(ctx, parentEntry.RawMetaExtents)
+	if errors.Is(err, objectstore.ErrNotFound) {
+		return layerCacheEntry{}, "", false, nil
+	}
+	if err != nil {
+		return layerCacheEntry{}, "", false, err
+	}
+	merged, err := applyTreeDelta(parentInodes, delta)
+	if err != nil {
+		return layerCacheEntry{}, "", false, err
+	}
+	entry, mode, err := s.buildAndPersistFromInodes(ctx, req, alignedDiskSize, merged, layerCacheBuildModeIncremental)
+	return entry, mode, true, err
+}
+
 func (s *Store) tryBuildFullShare(ctx context.Context, req layerCacheBuildRequest, alignedDiskSize int64) (layerCacheEntry, layerCacheBuildMode, bool, error) {
-	nowNS := s.nowNS()
 	var (
 		result         layerCacheEntry
-		mode           layerCacheBuildMode
+		mode           = layerCacheBuildModeShared
 		parentVanished bool
 	)
-
-	err := s.withWriteTx(ctx, func(_ pgx.Tx, q *sqlcgen.Queries) error {
+	now := s.nowUnixNano()
+	err := s.withWriteTx(ctx, func(q *sqlcgen.Queries) error {
 		parentRow, err := q.GetLayerCacheEntryForShare(ctx, string(req.ParentLayerID))
+		if errors.Is(err, pgx.ErrNoRows) {
+			parentVanished = true
+			return nil
+		}
 		if err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				parentVanished = true
-				return nil
-			}
 			return err
 		}
 		if parentRow.Ext4DiskSizeBytes != alignedDiskSize {
 			parentVanished = true
 			return nil
 		}
-
 		parentEntry, err := layerCacheEntryFromRow(parentRow)
 		if err != nil {
 			return err
 		}
-
-		inserted, err := q.InsertLayerCacheEntry(ctx, sqlcgen.InsertLayerCacheEntryParams{
+		params := sqlcgen.InsertLayerCacheEntryParams{
 			LayerID:                 string(req.LayerID),
 			ParentLayerID:           string(req.ParentLayerID),
 			FormatVersion:           parentRow.FormatVersion,
@@ -294,30 +286,9 @@ func (s *Store) tryBuildFullShare(ctx context.Context, req layerCacheBuildReques
 			Ext4MetaBytes:           parentRow.Ext4MetaBytes,
 			Ext4MetaCompressedBytes: parentRow.Ext4MetaCompressedBytes,
 			InodeCount:              parentRow.InodeCount,
-			CreatedAtNs:             nowNS,
-		})
-		if err != nil {
-			return err
+			CreatedAtNs:             now,
 		}
-		if inserted == 0 {
-			existing, err := q.GetLayerCacheEntry(ctx, string(req.LayerID))
-			if err != nil {
-				return err
-			}
-			result, err = layerCacheEntryFromRow(existing)
-			if err != nil {
-				return err
-			}
-			mode = layerCacheBuildModeHit
-			return nil
-		}
-
-		keys := entryObjectKeys(parentEntry.RawMetaExtents, parentEntry.Ext4MetaExtents)
-		if err := incObjectRefsForKeys(ctx, q, keys); err != nil {
-			return err
-		}
-
-		result = layerCacheEntry{
+		built := layerCacheEntry{
 			LayerID:           req.LayerID,
 			ParentLayerID:     req.ParentLayerID,
 			Ext4DiskSizeBytes: parentRow.Ext4DiskSizeBytes,
@@ -326,8 +297,12 @@ func (s *Store) tryBuildFullShare(ctx context.Context, req layerCacheBuildReques
 			Ext4MetaExtents:   parentEntry.Ext4MetaExtents,
 			InodeCount:        parentRow.InodeCount,
 		}
-		mode = layerCacheBuildModeShared
-		return nil
+		var raced bool
+		result, raced, err = insertLayerCacheEntryTx(ctx, q, params, built)
+		if raced {
+			mode = layerCacheBuildModeHit
+		}
+		return err
 	})
 	if err != nil {
 		return layerCacheEntry{}, "", false, err
@@ -339,19 +314,18 @@ func (s *Store) tryBuildFullShare(ctx context.Context, req layerCacheBuildReques
 }
 
 func (s *Store) tryBuildSharedRaw(ctx context.Context, req layerCacheBuildRequest, parentEntry layerCacheEntry, alignedDiskSize int64) (layerCacheEntry, layerCacheBuildMode, bool, error) {
-	parentInodes, err := s.readRawTreeFromExtents(ctx, parentEntry.RawMetaExtents)
+	parentInodes, err := s.readRawTree(ctx, parentEntry.RawMetaExtents)
+	if errors.Is(err, objectstore.ErrNotFound) {
+		return layerCacheEntry{}, "", false, nil
+	}
 	if err != nil {
-		if errors.Is(err, objectstore.ErrNotFound) {
-			return layerCacheEntry{}, "", false, nil
-		}
 		return layerCacheEntry{}, "", false, err
 	}
-
 	bundle, err := ext4meta.SynthesizeBundle(parentInodes, alignedDiskSize)
 	if err != nil {
 		return layerCacheEntry{}, "", false, err
 	}
-	ext4Compressed, ext4Bytes, err := ext4meta.EncodeExt4Bundle(bundle)
+	ext4Compressed, ext4Bytes, err := ext4meta.EncodeBundle(bundle)
 	if err != nil {
 		return layerCacheEntry{}, "", false, err
 	}
@@ -359,35 +333,38 @@ func (s *Store) tryBuildSharedRaw(ctx context.Context, req layerCacheBuildReques
 	if err != nil {
 		return layerCacheEntry{}, "", false, err
 	}
+	keepObjects := false
+	defer func() {
+		if !keepObjects {
+			objectstore.CleanupPutObjects(s.objects, ext4Extents)
+		}
+	}()
 	ext4ExtentsJSON, err := marshalObjectExtents(ext4Extents)
 	if err != nil {
-		objectstore.CleanupPutObjects(s.objects, ext4Extents)
 		return layerCacheEntry{}, "", false, err
 	}
 
-	nowNS := s.nowNS()
 	var (
 		result         layerCacheEntry
-		mode           layerCacheBuildMode
+		mode           = layerCacheBuildModeSharedRaw
 		parentVanished bool
 		raced          bool
 	)
-
-	err = s.withWriteTx(ctx, func(_ pgx.Tx, q *sqlcgen.Queries) error {
+	now := s.nowUnixNano()
+	err = s.withWriteTx(ctx, func(q *sqlcgen.Queries) error {
 		parentRow, err := q.GetLayerCacheEntryForShare(ctx, string(req.ParentLayerID))
+		if errors.Is(err, pgx.ErrNoRows) {
+			parentVanished = true
+			return nil
+		}
 		if err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				parentVanished = true
-				return nil
-			}
 			return err
 		}
 		sharedRawExtents, err := unmarshalObjectExtents(parentRow.RawMetaExtents)
 		if err != nil {
 			return err
 		}
-
-		inserted, err := q.InsertLayerCacheEntry(ctx, sqlcgen.InsertLayerCacheEntryParams{
+		params := sqlcgen.InsertLayerCacheEntryParams{
 			LayerID:                 string(req.LayerID),
 			ParentLayerID:           string(req.ParentLayerID),
 			FormatVersion:           layerCacheFormatVersion,
@@ -399,31 +376,9 @@ func (s *Store) tryBuildSharedRaw(ctx context.Context, req layerCacheBuildReques
 			Ext4MetaBytes:           ext4Bytes,
 			Ext4MetaCompressedBytes: int64(len(ext4Compressed)),
 			InodeCount:              parentRow.InodeCount,
-			CreatedAtNs:             nowNS,
-		})
-		if err != nil {
-			return err
+			CreatedAtNs:             now,
 		}
-		if inserted == 0 {
-			existing, err := q.GetLayerCacheEntry(ctx, string(req.LayerID))
-			if err != nil {
-				return err
-			}
-			result, err = layerCacheEntryFromRow(existing)
-			if err != nil {
-				return err
-			}
-			mode = layerCacheBuildModeHit
-			raced = true
-			return nil
-		}
-
-		keys := entryObjectKeys(sharedRawExtents, ext4Extents)
-		if err := incObjectRefsForKeys(ctx, q, keys); err != nil {
-			return err
-		}
-
-		result = layerCacheEntry{
+		built := layerCacheEntry{
 			LayerID:           req.LayerID,
 			ParentLayerID:     req.ParentLayerID,
 			Ext4DiskSizeBytes: bundle.DiskSizeBytes,
@@ -432,20 +387,19 @@ func (s *Store) tryBuildSharedRaw(ctx context.Context, req layerCacheBuildReques
 			Ext4MetaExtents:   ext4Extents,
 			InodeCount:        parentRow.InodeCount,
 		}
-		mode = layerCacheBuildModeSharedRaw
-		return nil
+		result, raced, err = insertLayerCacheEntryTx(ctx, q, params, built)
+		if raced {
+			mode = layerCacheBuildModeHit
+		}
+		return err
 	})
 	if err != nil {
-		objectstore.CleanupPutObjects(s.objects, ext4Extents)
 		return layerCacheEntry{}, "", false, err
 	}
 	if parentVanished {
-		objectstore.CleanupPutObjects(s.objects, ext4Extents)
 		return layerCacheEntry{}, "", false, nil
 	}
-	if raced {
-		objectstore.CleanupPutObjects(s.objects, ext4Extents)
-	}
+	keepObjects = !raced
 	return result, mode, true, nil
 }
 
@@ -454,7 +408,7 @@ func (s *Store) buildAndPersistFromInodes(
 	req layerCacheBuildRequest,
 	alignedDiskSize int64,
 	inodes []layer.ExportedInode,
-	buildMode layerCacheBuildMode,
+	mode layerCacheBuildMode,
 ) (layerCacheEntry, layerCacheBuildMode, error) {
 	rawCompressed, rawBytes, err := ext4meta.EncodeRawTree(inodes)
 	if err != nil {
@@ -464,95 +418,93 @@ func (s *Store) buildAndPersistFromInodes(
 	if err != nil {
 		return layerCacheEntry{}, "", err
 	}
-	ext4Compressed, ext4Bytes, err := ext4meta.EncodeExt4Bundle(bundle)
+	ext4Compressed, ext4Bytes, err := ext4meta.EncodeBundle(bundle)
 	if err != nil {
 		return layerCacheEntry{}, "", err
 	}
 
-	rawExtents, err := s.objects.Put(ctx, bytes.NewReader(rawCompressed))
-	if err != nil {
+	var rawExtents, ext4Extents []objectstore.Extent
+	keepObjects := false
+	defer func() {
+		if !keepObjects {
+			objectstore.CleanupPutObjects(s.objects, rawExtents, ext4Extents)
+		}
+	}()
+	if rawExtents, err = s.objects.Put(ctx, bytes.NewReader(rawCompressed)); err != nil {
 		return layerCacheEntry{}, "", err
 	}
-	ext4Extents, err := s.objects.Put(ctx, bytes.NewReader(ext4Compressed))
-	if err != nil {
-		objectstore.CleanupPutObjects(s.objects, rawExtents)
+	if ext4Extents, err = s.objects.Put(ctx, bytes.NewReader(ext4Compressed)); err != nil {
 		return layerCacheEntry{}, "", err
 	}
-
 	rawExtentsJSON, err := marshalObjectExtents(rawExtents)
 	if err != nil {
-		objectstore.CleanupPutObjects(s.objects, rawExtents, ext4Extents)
 		return layerCacheEntry{}, "", err
 	}
 	ext4ExtentsJSON, err := marshalObjectExtents(ext4Extents)
 	if err != nil {
-		objectstore.CleanupPutObjects(s.objects, rawExtents, ext4Extents)
 		return layerCacheEntry{}, "", err
 	}
 
-	nowNS := s.nowNS()
+	params := sqlcgen.InsertLayerCacheEntryParams{
+		LayerID:                 string(req.LayerID),
+		ParentLayerID:           string(req.ParentLayerID),
+		FormatVersion:           layerCacheFormatVersion,
+		Ext4DiskSizeBytes:       bundle.DiskSizeBytes,
+		RawMetaExtents:          rawExtentsJSON,
+		RawMetaBytes:            rawBytes,
+		RawMetaCompressedBytes:  int64(len(rawCompressed)),
+		Ext4MetaExtents:         ext4ExtentsJSON,
+		Ext4MetaBytes:           ext4Bytes,
+		Ext4MetaCompressedBytes: int64(len(ext4Compressed)),
+		InodeCount:              int64(len(inodes)),
+		CreatedAtNs:             s.nowUnixNano(),
+	}
+	built := layerCacheEntry{
+		LayerID:           req.LayerID,
+		ParentLayerID:     req.ParentLayerID,
+		Ext4DiskSizeBytes: bundle.DiskSizeBytes,
+		RawMetaExtents:    rawExtents,
+		RawMetaBytes:      rawBytes,
+		Ext4MetaExtents:   ext4Extents,
+		InodeCount:        int64(len(inodes)),
+	}
 	var (
 		result layerCacheEntry
-		mode   = buildMode
 		raced  bool
 	)
-
-	err = s.withWriteTx(ctx, func(_ pgx.Tx, q *sqlcgen.Queries) error {
-		inserted, err := q.InsertLayerCacheEntry(ctx, sqlcgen.InsertLayerCacheEntryParams{
-			LayerID:                 string(req.LayerID),
-			ParentLayerID:           string(req.ParentLayerID),
-			FormatVersion:           layerCacheFormatVersion,
-			Ext4DiskSizeBytes:       bundle.DiskSizeBytes,
-			RawMetaExtents:          rawExtentsJSON,
-			RawMetaBytes:            rawBytes,
-			RawMetaCompressedBytes:  int64(len(rawCompressed)),
-			Ext4MetaExtents:         ext4ExtentsJSON,
-			Ext4MetaBytes:           ext4Bytes,
-			Ext4MetaCompressedBytes: int64(len(ext4Compressed)),
-			InodeCount:              int64(len(inodes)),
-			CreatedAtNs:             nowNS,
-		})
-		if err != nil {
-			return err
-		}
-		if inserted == 0 {
-			existing, err := q.GetLayerCacheEntry(ctx, string(req.LayerID))
-			if err != nil {
-				return err
-			}
-			result, err = layerCacheEntryFromRow(existing)
-			if err != nil {
-				return err
-			}
-			mode = layerCacheBuildModeHit
-			raced = true
-			return nil
-		}
-
-		keys := entryObjectKeys(rawExtents, ext4Extents)
-		if err := incObjectRefsForKeys(ctx, q, keys); err != nil {
-			return err
-		}
-
-		result = layerCacheEntry{
-			LayerID:           req.LayerID,
-			ParentLayerID:     req.ParentLayerID,
-			Ext4DiskSizeBytes: bundle.DiskSizeBytes,
-			RawMetaExtents:    rawExtents,
-			RawMetaBytes:      rawBytes,
-			Ext4MetaExtents:   ext4Extents,
-			InodeCount:        int64(len(inodes)),
-		}
-		return nil
+	err = s.withWriteTx(ctx, func(q *sqlcgen.Queries) error {
+		var err error
+		result, raced, err = insertLayerCacheEntryTx(ctx, q, params, built)
+		return err
 	})
 	if err != nil {
-		objectstore.CleanupPutObjects(s.objects, rawExtents, ext4Extents)
 		return layerCacheEntry{}, "", err
 	}
 	if raced {
-		objectstore.CleanupPutObjects(s.objects, rawExtents, ext4Extents)
+		return result, layerCacheBuildModeHit, nil
 	}
+	keepObjects = true
 	return result, mode, nil
+}
+
+func insertLayerCacheEntryTx(ctx context.Context, q *sqlcgen.Queries, params sqlcgen.InsertLayerCacheEntryParams, built layerCacheEntry) (entry layerCacheEntry, raced bool, err error) {
+	inserted, err := q.InsertLayerCacheEntry(ctx, params)
+	if err != nil {
+		return layerCacheEntry{}, false, err
+	}
+	if inserted == 0 {
+		existing, err := q.GetLayerCacheEntry(ctx, params.LayerID)
+		if err != nil {
+			return layerCacheEntry{}, false, err
+		}
+		entry, err := layerCacheEntryFromRow(existing)
+		return entry, true, err
+	}
+	keys := entryObjectKeys(built.RawMetaExtents, built.Ext4MetaExtents)
+	if err := incObjectRefsTx(ctx, q, keys); err != nil {
+		return layerCacheEntry{}, false, err
+	}
+	return built, false, nil
 }
 
 func (s *Store) deleteLayerCache(ctx context.Context, layerID layer.LayerID) error {
@@ -566,61 +518,84 @@ func (s *Store) deleteLayerCache(ctx context.Context, layerID layer.LayerID) err
 		return err
 	}
 
-	nowNS := s.nowNS()
-	var zeroedKeys []string
-	var deleted bool
-
-	if err := s.withWriteTx(ctx, func(_ pgx.Tx, q *sqlcgen.Queries) error {
+	var (
+		zeroedKeys []string
+		deleted    bool
+	)
+	now := s.nowUnixNano()
+	err := s.withWriteTx(ctx, func(q *sqlcgen.Queries) error {
 		row, err := q.GetLayerCacheEntryForUpdate(ctx, string(layerID))
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
 		if err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				return nil
-			}
 			return err
 		}
 		entry, err := layerCacheEntryFromRow(row)
 		if err != nil {
 			return err
 		}
-
 		if _, err := q.DeleteLayerCacheEntry(ctx, string(layerID)); err != nil {
 			return err
 		}
 		deleted = true
-
-		keys := entryObjectKeys(entry.RawMetaExtents, entry.Ext4MetaExtents)
-		if len(keys) == 0 {
-			return nil
-		}
-		deltas := make([]int64, len(keys))
-		for i := range deltas {
-			deltas[i] = 1
-		}
-		zeroed, err := q.DecLayerCacheObjectRefs(ctx, sqlcgen.DecLayerCacheObjectRefsParams{
-			ObjectKeys: keys,
-			Deltas:     deltas,
-		})
-		if err != nil {
-			return err
-		}
-		if len(zeroed) > 0 {
-			if err := q.InsertLayerCachePendingObjectDeletes(ctx, sqlcgen.InsertLayerCachePendingObjectDeletesParams{
-				CreatedAtNs: nowNS,
-				ObjectKeys:  zeroed,
-			}); err != nil {
-				return err
-			}
-			zeroedKeys = zeroed
-		}
-		return nil
-	}); err != nil {
+		zeroedKeys, err = releaseObjectRefsTx(ctx, q, entryObjectKeys(entry.RawMetaExtents, entry.Ext4MetaExtents), now)
+		return err
+	})
+	if err != nil {
 		return err
 	}
-
 	if deleted {
-		sweepPendingObjects(ctx, s.db, s.objects, zeroedKeys)
+		sweepPendingObjects(ctx, s.queries, s.objects, zeroedKeys)
 	}
 	return nil
+}
+
+func releaseObjectRefsTx(ctx context.Context, q *sqlcgen.Queries, keys []string, now int64) ([]string, error) {
+	if len(keys) == 0 {
+		return nil, nil
+	}
+	zeroed, err := q.DecLayerCacheObjectRefs(ctx, sqlcgen.DecLayerCacheObjectRefsParams{
+		ObjectKeys: keys,
+		Deltas:     unitDeltas(len(keys)),
+	})
+	if err != nil || len(zeroed) == 0 {
+		return nil, err
+	}
+	if err := q.InsertLayerCachePendingObjectDeletes(ctx, sqlcgen.InsertLayerCachePendingObjectDeletesParams{
+		CreatedAtNs: now,
+		ObjectKeys:  zeroed,
+	}); err != nil {
+		return nil, err
+	}
+	return zeroed, nil
+}
+
+func incObjectRefsTx(ctx context.Context, q *sqlcgen.Queries, keys []string) error {
+	if len(keys) == 0 {
+		return nil
+	}
+	return q.IncLayerCacheObjectRefs(ctx, sqlcgen.IncLayerCacheObjectRefsParams{
+		ObjectKeys: keys,
+		Deltas:     unitDeltas(len(keys)),
+	})
+}
+
+func unitDeltas(n int) []int64 {
+	deltas := make([]int64, n)
+	for i := range deltas {
+		deltas[i] = 1
+	}
+	return deltas
+}
+
+func sweepPendingObjects(ctx context.Context, q *sqlcgen.Queries, objects objectstore.Deleter, keys []string) {
+	objectstore.SweepPendingDeletes(ctx, objects, keys, objectstore.PendingSweepOptions{
+		ListPending: func(ctx context.Context, limit int) ([]string, error) {
+			return q.ListLayerCachePendingObjectDeletes(ctx, int32(limit))
+		},
+		DeletePending: q.DeleteLayerCachePendingObjectDeletes,
+	})
 }
 
 func applyTreeDelta(parentInodes []layer.ExportedInode, delta layer.TreeDelta) ([]layer.ExportedInode, error) {
@@ -634,7 +609,6 @@ func applyTreeDelta(parentInodes []layer.ExportedInode, delta layer.TreeDelta) (
 	for _, up := range delta.Upserted {
 		byIno[up.Attr.Ino] = up
 	}
-
 	for _, up := range delta.Upserted {
 		if up.Attr.Kind != layer.KindDir || len(up.Entries) == 0 {
 			continue
@@ -720,39 +694,4 @@ func entryObjectKeys(extentGroups ...[]objectstore.Extent) []string {
 	}
 	slices.Sort(keys)
 	return slices.Compact(keys)
-}
-
-func incObjectRefsForKeys(ctx context.Context, q *sqlcgen.Queries, keys []string) error {
-	if len(keys) == 0 {
-		return nil
-	}
-	deltas := make([]int64, len(keys))
-	for i := range deltas {
-		deltas[i] = 1
-	}
-	return q.IncLayerCacheObjectRefs(ctx, sqlcgen.IncLayerCacheObjectRefsParams{
-		ObjectKeys: keys,
-		Deltas:     deltas,
-	})
-}
-
-func sweepPendingObjects(ctx context.Context, db *pgxpool.Pool, objects objectstore.Deleter, keys []string) {
-	if db == nil {
-		return
-	}
-	q := sqlcgen.New(db)
-	objectstore.SweepPendingDeletes(ctx, objects, keys, objectstore.PendingSweepOptions{
-		ListPending: func(ctx context.Context, limit int) ([]string, error) {
-			rows, err := q.ListLayerCachePendingObjectDeletes(ctx, int32(limit))
-			if err != nil {
-				return nil, err
-			}
-			pending := make([]string, len(rows))
-			for i, row := range rows {
-				pending[i] = row.ObjectKey
-			}
-			return pending, nil
-		},
-		DeletePending: q.DeleteLayerCachePendingObjectDeletes,
-	})
 }

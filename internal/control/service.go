@@ -34,7 +34,7 @@ type ImageStore interface {
 }
 
 type VolumeStore interface {
-	CreateVolume(ctx context.Context, opts volume.CreateVolumeOptions) (volume.Volume, volume.Commit, error)
+	CreateVolume(ctx context.Context, opts volume.CreateOptions) (volume.Volume, volume.Commit, error)
 	GetVolume(ctx context.Context, id volume.VolumeID) (volume.Volume, error)
 	ListVolumes(ctx context.Context) ([]volume.Volume, error)
 	UpdateQuota(ctx context.Context, id volume.VolumeID, quota volume.Quota) (volume.Volume, error)
@@ -62,7 +62,7 @@ type VolumeStore interface {
 	WriteFile(ctx context.Context, volID volume.VolumeID, branch, path string, data []byte, opts volume.WritePathOptions) (volume.Commit, error)
 	DeletePath(ctx context.Context, volID volume.VolumeID, branch, path string, opts volume.DeletePathOptions) (volume.Commit, error)
 
-	ImageCacheStats() (total int, idle int)
+	Stats() volume.Stats
 }
 
 type EgressManager interface {
@@ -185,9 +185,9 @@ func (s *Service) Health(ctx context.Context) (api.HealthResponse, error) {
 		}
 	}
 	if s.volumes != nil {
-		total, idle := s.volumes.ImageCacheStats()
-		resp.ImageCacheTotal = total
-		resp.ImageCacheIdle = idle
+		st := s.volumes.Stats()
+		resp.ImageCacheTotal = st.ImageCache.Total
+		resp.ImageCacheIdle = st.ImageCache.Idle
 	}
 	if s.sandboxes != nil {
 		resp.ActiveSandboxes = s.sandboxes.ActiveCount()
@@ -227,10 +227,10 @@ func (s *Service) CreateVolume(ctx context.Context, req api.CreateVolumeRequest)
 		return api.CreateVolumeResponse{}, fmt.Errorf("%w: volume store is not configured", errUnsupported)
 	}
 
-	opts := volume.CreateVolumeOptions{
+	opts := volume.CreateOptions{
 		ID:            volume.VolumeID(req.ID),
 		Name:          req.Name,
-		Kind:          volume.VolumeKind(req.Kind),
+		Kind:          volume.Kind(req.Kind),
 		DefaultBranch: req.DefaultBranch,
 		Quota: volume.Quota{
 			MaxBytes: req.Quota.MaxBytes,
@@ -241,7 +241,7 @@ func (s *Service) CreateVolume(ctx context.Context, req api.CreateVolumeRequest)
 	}
 
 	if req.ImageRef != "" {
-		if opts.Kind != volume.VolumeKindRootfs {
+		if opts.Kind != volume.KindRootfs {
 			return api.CreateVolumeResponse{}, fmt.Errorf("%w: image_ref requires kind=rootfs", volume.ErrInvalidInput)
 		}
 		if s.images == nil {
@@ -351,7 +351,7 @@ func (s *Service) DeletePath(ctx context.Context, volID volume.VolumeID, branch,
 	return commitToAPI(commit), nil
 }
 
-func (s *Service) CommitSandbox(ctx context.Context, id sandbox.SandboxID, req api.SandboxCommitRequest) (api.CommitInfo, error) {
+func (s *Service) CommitSandbox(ctx context.Context, id sandbox.ID, req api.SandboxCommitRequest) (api.CommitInfo, error) {
 	if s.sandboxes == nil {
 		return api.CommitInfo{}, fmt.Errorf("%w: sandbox manager is not configured", errUnsupported)
 	}
@@ -365,12 +365,12 @@ func (s *Service) CommitSandbox(ctx context.Context, id sandbox.SandboxID, req a
 	return commitToAPI(commit), nil
 }
 
-func (s *Service) MintIngressToken(ctx context.Context, id sandbox.SandboxID, req api.IngressTokenRequest) (api.IngressTokenResponse, error) {
+func (s *Service) MintIngressToken(ctx context.Context, id sandbox.ID, req api.IngressTokenRequest) (api.IngressTokenResponse, error) {
 	if s.sandboxes == nil {
 		return api.IngressTokenResponse{}, fmt.Errorf("%w: sandbox manager is not configured", errUnsupported)
 	}
 	if req.TTLSeconds < 0 {
-		return api.IngressTokenResponse{}, fmt.Errorf("%w: ttl_seconds must not be negative", sandbox.ErrInvalidInput)
+		return api.IngressTokenResponse{}, fmt.Errorf("%w: ttl_seconds must not be negative", errInvalidInput)
 	}
 	tok, err := s.sandboxes.MintIngressToken(ctx, id, time.Duration(req.TTLSeconds)*time.Second)
 	if err != nil {

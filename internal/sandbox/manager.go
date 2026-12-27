@@ -1,11 +1,10 @@
 package sandbox
 
 import (
+	"cmp"
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
-	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -13,12 +12,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/starsrc/bowl/internal/sandbox/agentproto"
 	"github.com/starsrc/bowl/internal/sandbox/egress"
 	"github.com/starsrc/bowl/internal/sandbox/ingress"
-	"github.com/starsrc/bowl/internal/sandbox/metadata/sqlcgen"
-	"github.com/starsrc/bowl/internal/sandbox/ratelimit"
 	"github.com/starsrc/bowl/internal/sandbox/vhostblk"
 	"github.com/starsrc/bowl/internal/sandbox/vmm"
 	"github.com/starsrc/bowl/internal/volume"
@@ -31,124 +28,79 @@ const (
 	startupDBTimeout = 30 * time.Second
 )
 
-type instance struct {
-	id                SandboxID
-	volumeID          volume.VolumeID
-	branch            string
-	readOnly          bool
-	vcpuCount         int
-	memSizeMiB        int
-	egressPolicyID    egress.PolicyID
-	workDir           string
-	vhostSocket       string
-	vsockSocket       string
-	vsockCID          uint32
-	agentPort         uint32
-	caCertPath        string
-	exposedPorts      []uint16
-	exposedPortSet    map[uint16]struct{}
-	baseEnv           []string
-	ingressLimiter    *ratelimit.TokenBucket
-	ingressRegistered bool
-	ingressSummary    *IngressSummary
-	ingressAuthSecret []byte
-	egressAtt         *egress.Attachment
-	createdAt         time.Time
+var discardLogger = slog.New(slog.DiscardHandler)
 
-	blk       *volume.BlockMount
-	blkServer vhostblk.Server
-	vm        vmm.VM
-	agent     *agentproto.Client
+type ImageResolver func(ctx context.Context, imageRef string) (volume.RootfsSource, error)
 
-	hbCancel context.CancelFunc
-	hbDone   chan struct{}
-
-	commitMu  sync.Mutex
-	destroyed bool
-	stoppedAt time.Time
+type VolumeStore interface {
+	GetVolume(ctx context.Context, id volume.VolumeID) (volume.Volume, error)
+	CreateVolume(ctx context.Context, opts volume.CreateOptions) (volume.Volume, volume.Commit, error)
+	DeleteVolume(ctx context.Context, id volume.VolumeID) error
+	OpenBlockMount(ctx context.Context, opts volume.AcquireMountOptions) (*volume.BlockMount, error)
+	ResolveRef(ctx context.Context, volID volume.VolumeID, ref string) (volume.Commit, error)
+	CreateBranch(ctx context.Context, volID volume.VolumeID, name, fromRef string) (volume.Branch, error)
+	DeleteBranch(ctx context.Context, volID volume.VolumeID, name string) error
 }
 
-func (inst *instance) info() Sandbox {
-	inst.commitMu.Lock()
-	destroyed := inst.destroyed
-	stoppedAt := inst.stoppedAt
-	inst.commitMu.Unlock()
-
-	status := StatusRunning
-	if destroyed {
-		status = StatusStopped
-	}
-	var egressCopy *egress.Attachment
-	if inst.egressAtt != nil {
-		cp := *inst.egressAtt
-		if len(inst.egressAtt.CACertPEM) > 0 {
-			cp.CACertPEM = slices.Clone(inst.egressAtt.CACertPEM)
-		}
-		if len(inst.egressAtt.Env) > 0 {
-			cp.Env = make(map[string]string, len(inst.egressAtt.Env))
-			maps.Copy(cp.Env, inst.egressAtt.Env)
-		}
-		egressCopy = &cp
-	}
-	var ingressCopy *IngressSummary
-	if inst.ingressSummary != nil {
-		cp := *inst.ingressSummary
-		ingressCopy = &cp
-	}
-
-	sb := Sandbox{
-		ID:             inst.id,
-		Status:         status,
-		VolumeID:       inst.volumeID,
-		Branch:         inst.branch,
-		ReadOnly:       inst.readOnly,
-		VCPUCount:      inst.vcpuCount,
-		MemSizeMiB:     inst.memSizeMiB,
-		EgressPolicyID: inst.egressPolicyID,
-		WorkDir:        inst.workDir,
-		VhostSocket:    inst.vhostSocket,
-		ExposedPorts:   slices.Clone(inst.exposedPorts),
-		Ingress:        ingressCopy,
-		Egress:         egressCopy,
-		CreatedAt:      inst.createdAt,
-		StoppedAt:      stoppedAt,
-	}
-	if inst.blk != nil {
-		sb.BaseCommitID = inst.blk.BaseCommitID()
-		sb.BaseLayerID = inst.blk.BaseLayerID()
-		sb.MountID = inst.blk.Mount().ID
-	}
-	return sb
+type EgressManager interface {
+	Attach(ctx context.Context, opts egress.AttachOptions) (egress.Attachment, error)
+	Detach(ctx context.Context, sandboxID string) error
 }
+
+type BlockDriver interface {
+	Serve(ctx context.Context, socketPath string, backend vhostblk.BlockBackend) (vhostblk.Server, error)
+}
+
+type ManagerOptions struct {
+	DB                     *pgxpool.Pool
+	Volumes                VolumeStore
+	Egress                 EgressManager
+	Ingress                ingress.RouteStore
+	VMM                    vmm.Driver
+	BlockDriver            BlockDriver
+	Images                 ImageResolver
+	WorkDir                string
+	LeaseTTL               time.Duration
+	IngressRateBytesPerSec int64
+	Logger                 *slog.Logger
+}
+
+type ListOptions struct {
+	IncludeStopped bool
+}
+
+type ExecRequest = agentproto.ExecRequest
+type ExecResponse = agentproto.ExecResponse
 
 type Manager struct {
-	queries            *sqlcgen.Queries
-	volumes            VolumeStore
-	egressMgr          EgressManager
-	ingressStore       ingress.RouteStore
-	vmmDriver          vmm.Driver
-	blockServer        BlockServer
-	images             ImageResolver
-	workDir            string
-	leaseTTL           time.Duration
-	ingressRateBytesPS int64
-	logger             *slog.Logger
-	cids               *cidPool
+	meta                   *metadataStore
+	volumes                VolumeStore
+	egressMgr              EgressManager
+	ingressStore           ingress.RouteStore
+	vmmDriver              vmm.Driver
+	blockDriver            BlockDriver
+	images                 ImageResolver
+	workDir                string
+	leaseTTL               time.Duration
+	ingressRateBytesPerSec int64
+	logger                 *slog.Logger
+	cids                   cidPool
 
 	mu        sync.RWMutex
 	closed    bool
-	sandboxes map[SandboxID]*instance
+	sandboxes map[ID]*instance
+	creating  map[ID]struct{}
 }
 
-func NewManager(opts Options) (*Manager, error) {
+func NewManager(opts ManagerOptions) (*Manager, error) {
 	if opts.Volumes == nil {
 		return nil, fmt.Errorf("%w: Volumes must not be nil", ErrInvalidInput)
 	}
 	if opts.VMM == nil {
 		return nil, fmt.Errorf("%w: VMM must not be nil", ErrInvalidInput)
 	}
-	if opts.BlockServer == nil {
-		return nil, fmt.Errorf("%w: BlockServer must not be nil", ErrInvalidInput)
+	if opts.BlockDriver == nil {
+		return nil, fmt.Errorf("%w: BlockDriver must not be nil", ErrInvalidInput)
 	}
 	if strings.TrimSpace(opts.WorkDir) == "" {
 		return nil, fmt.Errorf("%w: WorkDir must not be empty", ErrInvalidInput)
@@ -173,58 +125,54 @@ func NewManager(opts Options) (*Manager, error) {
 		return nil, err
 	}
 
-	var queries *sqlcgen.Queries
-	if opts.DB != nil {
-		dbCtx, cancel := context.WithTimeout(context.Background(), startupDBTimeout)
-		defer cancel()
-		if err := Migrate(dbCtx, opts.DB); err != nil {
-			return nil, err
-		}
-		queries = sqlcgen.New(opts.DB)
-		if _, err := queries.ReconcileRunningSandboxes(dbCtx, time.Now().UTC().UnixNano()); err != nil {
-			return nil, fmt.Errorf("sandbox: reconcile running sandboxes: %w", err)
-		}
+	meta, err := openMetadataStore(opts.DB)
+	if err != nil {
+		return nil, err
 	}
 
 	logger := opts.Logger
 	if logger == nil {
-		logger = slog.New(slog.DiscardHandler)
+		logger = discardLogger
 	}
 
 	return &Manager{
-		queries:            queries,
-		volumes:            opts.Volumes,
-		egressMgr:          opts.Egress,
-		ingressStore:       opts.Ingress,
-		vmmDriver:          opts.VMM,
-		blockServer:        opts.BlockServer,
-		images:             opts.Images,
-		workDir:            opts.WorkDir,
-		leaseTTL:           leaseTTL,
-		ingressRateBytesPS: ingressRate,
-		logger:             logger,
-		cids:               newCIDPool(),
-		sandboxes:          make(map[SandboxID]*instance),
+		meta:                   meta,
+		volumes:                opts.Volumes,
+		egressMgr:              opts.Egress,
+		ingressStore:           opts.Ingress,
+		vmmDriver:              opts.VMM,
+		blockDriver:            opts.BlockDriver,
+		images:                 opts.Images,
+		workDir:                opts.WorkDir,
+		leaseTTL:               leaseTTL,
+		ingressRateBytesPerSec: ingressRate,
+		logger:                 logger,
+		sandboxes:              make(map[ID]*instance),
+		creating:               make(map[ID]struct{}),
 	}, nil
 }
 
 func (m *Manager) ActiveCount() int {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	count := 0
-	for _, inst := range m.sandboxes {
-		if inst != nil {
-			count++
-		}
-	}
-	return count
+	return len(m.sandboxes)
 }
 
 func (m *Manager) log() *slog.Logger {
 	if m.logger == nil {
-		return slog.New(slog.DiscardHandler)
+		return discardLogger
 	}
 	return m.logger
+}
+
+func (m *Manager) logOp(ctx context.Context, event string, err error, attrs ...any) {
+	logCtx := nonNilContext(ctx)
+	attrs = append(attrs, "error", errString(err))
+	if err != nil {
+		m.log().ErrorContext(logCtx, event, attrs...)
+		return
+	}
+	m.log().InfoContext(logCtx, event, attrs...)
 }
 
 func errString(err error) string {
@@ -241,22 +189,27 @@ func nonNilContext(ctx context.Context) context.Context {
 	return ctx
 }
 
-func (m *Manager) lookupPersistedNotRunning(ctx context.Context, id SandboxID) error {
-	if m.queries == nil || ctx == nil {
-		return ErrNotFound
-	}
-	row, err := m.queries.GetSandbox(ctx, string(id))
-	if err == nil {
-		return fmt.Errorf("%w: sandbox %s is %s", ErrNotRunning, id, row.Status)
-	}
-	if errors.Is(err, pgx.ErrNoRows) {
-		return ErrNotFound
-	}
-	return err
+func (m *Manager) isClosed() bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.closed
 }
 
-func (m *Manager) getInstance(ctx context.Context, id SandboxID) (*instance, error) {
-	if err := ValidateSandboxID(id); err != nil {
+func (m *Manager) snapshotLiveInstances() ([]*instance, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if m.closed {
+		return nil, ErrClosed
+	}
+	insts := make([]*instance, 0, len(m.sandboxes))
+	for _, inst := range m.sandboxes {
+		insts = append(insts, inst)
+	}
+	return insts, nil
+}
+
+func (m *Manager) getInstance(ctx context.Context, id ID) (*instance, error) {
+	if err := id.Validate(); err != nil {
 		return nil, err
 	}
 	m.mu.RLock()
@@ -265,24 +218,25 @@ func (m *Manager) getInstance(ctx context.Context, id SandboxID) (*instance, err
 		return nil, ErrClosed
 	}
 	inst, ok := m.sandboxes[id]
+	_, creating := m.creating[id]
 	m.mu.RUnlock()
-	if !ok {
-		return nil, m.lookupPersistedNotRunning(ctx, id)
+	if ok {
+		return inst, nil
 	}
-	if inst == nil {
+	if creating {
 		return nil, ErrNotFound
 	}
-	return inst, nil
+	return nil, m.lookupPersistedNotRunning(ctx, id)
 }
 
-func (m *Manager) Get(ctx context.Context, id SandboxID) (Sandbox, error) {
+func (m *Manager) Get(ctx context.Context, id ID) (Sandbox, error) {
 	if ctx == nil {
 		return Sandbox{}, ErrNilContext
 	}
 	if err := ctx.Err(); err != nil {
 		return Sandbox{}, err
 	}
-	if err := ValidateSandboxID(id); err != nil {
+	if err := id.Validate(); err != nil {
 		return Sandbox{}, err
 	}
 
@@ -291,48 +245,30 @@ func (m *Manager) Get(ctx context.Context, id SandboxID) (Sandbox, error) {
 		m.mu.RUnlock()
 		return Sandbox{}, ErrClosed
 	}
-	inst, exists := m.sandboxes[id]
+	inst, ok := m.sandboxes[id]
+	_, creating := m.creating[id]
 	m.mu.RUnlock()
-	if exists {
-		if inst == nil {
-			return Sandbox{}, ErrNotFound
-		}
+	if ok {
 		return inst.info(), nil
 	}
-	if m.queries == nil {
+	if creating {
 		return Sandbox{}, ErrNotFound
 	}
-	row, err := m.queries.GetSandbox(ctx, string(id))
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return Sandbox{}, ErrNotFound
-		}
-		return Sandbox{}, err
-	}
-	return sandboxFromRow(row), nil
+	return m.getPersistedSandbox(ctx, id)
 }
 
-func (m *Manager) ListSandboxes(ctx context.Context, opts ListOptions) ([]Sandbox, error) {
+func (m *Manager) List(ctx context.Context, opts ListOptions) ([]Sandbox, error) {
 	if ctx == nil {
 		return nil, ErrNilContext
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if !opts.IncludeStopped || m.queries == nil {
-		m.mu.RLock()
-		if m.closed {
-			m.mu.RUnlock()
-			return nil, ErrClosed
+	if !opts.IncludeStopped || !m.hasMetadataStore() {
+		insts, err := m.snapshotLiveInstances()
+		if err != nil {
+			return nil, err
 		}
-		insts := make([]*instance, 0, len(m.sandboxes))
-		for _, inst := range m.sandboxes {
-			if inst != nil {
-				insts = append(insts, inst)
-			}
-		}
-		m.mu.RUnlock()
-
 		out := make([]Sandbox, 0, len(insts))
 		for _, inst := range insts {
 			out = append(out, inst.info())
@@ -341,40 +277,32 @@ func (m *Manager) ListSandboxes(ctx context.Context, opts ListOptions) ([]Sandbo
 		return out, nil
 	}
 
-	m.mu.RLock()
-	closed := m.closed
-	m.mu.RUnlock()
-	if closed {
+	if m.isClosed() {
 		return nil, ErrClosed
 	}
 
-	rows, err := m.queries.ListSandboxes(ctx)
+	persisted, err := m.listPersistedSandboxes(ctx)
 	if err != nil {
 		return nil, err
 	}
 
-	m.mu.RLock()
-	if m.closed {
-		m.mu.RUnlock()
-		return nil, ErrClosed
+	insts, err := m.snapshotLiveInstances()
+	if err != nil {
+		return nil, err
 	}
-	liveByID := make(map[SandboxID]Sandbox, len(m.sandboxes))
-	for id, inst := range m.sandboxes {
-		if inst != nil {
-			liveByID[id] = inst.info()
-		}
+	liveByID := make(map[ID]Sandbox, len(insts))
+	for _, inst := range insts {
+		liveByID[inst.id] = inst.info()
 	}
-	m.mu.RUnlock()
 
-	out := make([]Sandbox, 0, len(rows)+len(liveByID))
-	for _, row := range rows {
-		id := SandboxID(row.ID)
-		if liveSB, ok := liveByID[id]; ok {
+	out := make([]Sandbox, 0, len(persisted)+len(liveByID))
+	for _, sb := range persisted {
+		if liveSB, ok := liveByID[sb.ID]; ok {
 			out = append(out, liveSB)
-			delete(liveByID, id)
+			delete(liveByID, sb.ID)
 			continue
 		}
-		out = append(out, sandboxFromRow(row))
+		out = append(out, sb)
 	}
 	for _, liveSB := range liveByID {
 		out = append(out, liveSB)
@@ -383,24 +311,13 @@ func (m *Manager) ListSandboxes(ctx context.Context, opts ListOptions) ([]Sandbo
 	return out, nil
 }
 
-func (m *Manager) Exec(ctx context.Context, id SandboxID, req ExecRequest) (res ExecResponse, retErr error) {
+func (m *Manager) Exec(ctx context.Context, id ID, req ExecRequest) (res ExecResponse, retErr error) {
 	start := time.Now()
 	defer func() {
-		logCtx := nonNilContext(ctx)
-		if retErr != nil {
-			m.log().ErrorContext(logCtx, "sandbox.exec",
-				"sandbox_id", string(id),
-				"exit_code", res.ExitCode,
-				"duration_ms", time.Since(start).Milliseconds(),
-				"error", errString(retErr),
-			)
-			return
-		}
-		m.log().InfoContext(logCtx, "sandbox.exec",
+		m.logOp(ctx, "sandbox.exec", retErr,
 			"sandbox_id", string(id),
 			"exit_code", res.ExitCode,
 			"duration_ms", time.Since(start).Milliseconds(),
-			"error", "",
 		)
 	}()
 
@@ -415,7 +332,20 @@ func (m *Manager) Exec(ctx context.Context, id SandboxID, req ExecRequest) (res 
 		return ExecResponse{}, err
 	}
 	if len(inst.baseEnv) > 0 || inst.egressAtt != nil {
-		req.Env = mergeSandboxExecEnv(inst.baseEnv, req.Env, inst.egressAtt, inst.caCertPath)
+		req.Env = mergeExecEnv(inst.baseEnv, req.Env, inst.egressAtt, inst.caCertPath)
 	}
-	return inst.agent.Exec(ctx, req)
+	res, err = inst.agent.Exec(ctx, req)
+	if err != nil {
+		return res, wrapSubpackageErr("exec", err)
+	}
+	return res, nil
+}
+
+func sortSandboxesByCreatedDesc(items []Sandbox) {
+	slices.SortFunc(items, func(a, b Sandbox) int {
+		return cmp.Or(
+			b.CreatedAt.Compare(a.CreatedAt),
+			cmp.Compare(a.ID, b.ID),
+		)
+	})
 }

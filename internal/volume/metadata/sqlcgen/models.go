@@ -16,7 +16,7 @@ type VolumeCommit struct {
 	ID            string
 	VolumeID      string
 	LayerID       string
-	ParentIds     []string
+	ParentIDs     []string
 	MergedSubpath string
 	Message       string
 	Author        string
@@ -38,11 +38,6 @@ type VolumeLayerCacheEntry struct {
 	Ext4MetaCompressedBytes int64
 	InodeCount              int64
 	CreatedAtNs             int64
-}
-
-type VolumeLayerCachePendingObjectDelete struct {
-	ObjectKey   string
-	CreatedAtNs int64
 }
 
 type VolumeMount struct {

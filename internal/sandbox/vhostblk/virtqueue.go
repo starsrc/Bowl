@@ -4,92 +4,28 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
-	"math"
 	"sync"
 	"sync/atomic"
 	"time"
-	"unsafe"
-
-	"github.com/starsrc/bowl/internal/sandbox/ratelimit"
 )
 
-const (
-	maxIndirectDescs       = 1024
-	maxBatchConcurrency    = 64
-	maxGlobalIOWorkers     = 1024
-	maxDiscardPayloadBytes = 128 * VirtioBlkDiscardSegSize
-	coalesceBufSize        = 1 << 20
-	coalesceBufAlign       = 4096
-)
+const maxBatchConcurrency = 64
 
-type alignedIOBuf struct {
-	raw []byte
-	buf []byte
-}
-
-var coalesceBufPool = sync.Pool{
-	New: func() any {
-		raw := make([]byte, coalesceBufSize+coalesceBufAlign)
-		addr := uintptr(unsafe.Pointer(&raw[0]))
-		pad := int((coalesceBufAlign - (addr % coalesceBufAlign)) % coalesceBufAlign)
-		return &alignedIOBuf{
-			raw: raw,
-			buf: raw[pad : pad+coalesceBufSize],
-		}
-	},
-}
-
-func getCoalesceBuf() *alignedIOBuf {
-	return coalesceBufPool.Get().(*alignedIOBuf)
-}
-
-func putCoalesceBuf(b *alignedIOBuf) {
-	if b != nil {
-		coalesceBufPool.Put(b)
-	}
-}
-
-type ioRateLimiter struct {
-	iops  *ratelimit.TokenBucket
-	bytes *ratelimit.TokenBucket
-}
-
-func newIORateLimiter(iopsPerSec, bytesPerSec int64) *ioRateLimiter {
-	if iopsPerSec <= 0 && bytesPerSec <= 0 {
-		return nil
-	}
-	return &ioRateLimiter{
-		iops:  ratelimit.NewBucket(float64(iopsPerSec), max(float64(iopsPerSec), 1)),
-		bytes: ratelimit.NewBucket(float64(bytesPerSec), max(float64(bytesPerSec), VirtioBlkSectorSize)),
-	}
-}
-
-func (l *ioRateLimiter) wait(ops, bytes int64, stopCh <-chan struct{}) bool {
-	if l == nil {
-		return true
-	}
-	w1 := l.iops.Reserve(ops)
-	w2 := l.bytes.Reserve(bytes)
-	wait := max(w2, w1)
-	if wait <= 0 {
-		return true
-	}
-	timer := time.NewTimer(wait)
-	defer timer.Stop()
-	select {
-	case <-timer.C:
-		return true
-	case <-stopCh:
-		return false
-	}
+type vringRunConfig struct {
+	callFD    int
+	qSize     uint16
+	descAddr  uint64
+	availAddr uint64
+	usedAddr  uint64
+	eventIdx  bool
+	stopCh    <-chan struct{}
 }
 
 type virtQueue struct {
 	index         uint32
 	backend       BlockBackend
-	mem           *MemoryTable
+	mem           *memoryTable
 	maxQueueSize  uint16
 	limiter       *ioRateLimiter
 	ioSem         chan struct{}
@@ -121,7 +57,7 @@ type virtQueue struct {
 	resBuf []completedReq
 }
 
-func newVirtQueue(index uint32, backend BlockBackend, mem *MemoryTable, maxQueueSize uint16) *virtQueue {
+func newVirtQueue(index uint32, backend BlockBackend, mem *memoryTable, maxQueueSize uint16) *virtQueue {
 	return &virtQueue{
 		index:        index,
 		backend:      backend,
@@ -165,7 +101,7 @@ func (q *virtQueue) setNum(num uint32) error {
 	return nil
 }
 
-func (q *virtQueue) setAddr(addr VhostUserVringAddr) error {
+func (q *virtQueue) setAddr(addr vhostUserVringAddr) error {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	q.stopWorkerLocked()
@@ -173,15 +109,15 @@ func (q *virtQueue) setAddr(addr VhostUserVringAddr) error {
 	q.availAddr = addr.AvailUserAddr
 	q.usedAddr = addr.UsedUserAddr
 	q.hasAddr = true
-	if q.hasNum && q.mem.Count() > 0 {
-		q.mem.RLock()
-		_, derr := q.mem.SliceHVA(q.descAddr, uint64(q.size)*VirtqDescSize)
-		_, aerr := q.mem.SliceHVA(q.availAddr, 6+2*uint64(q.size))
-		_, uerr := q.mem.SliceHVA(q.usedAddr, 6+8*uint64(q.size))
-		q.mem.RUnlock()
-		if derr != nil || aerr != nil || uerr != nil {
+	if q.hasNum && q.mem.count() > 0 {
+		q.mem.rlock()
+		_, derr := q.mem.sliceHVALocked(q.descAddr, descTableSize(q.size))
+		_, aerr := q.mem.sliceHVALocked(q.availAddr, availRingSize(q.size))
+		_, uerr := q.mem.sliceHVALocked(q.usedAddr, usedRingSize(q.size))
+		q.mem.runlock()
+		if joinErr := errors.Join(derr, aerr, uerr); joinErr != nil {
 			q.hasAddr = false
-			return fmt.Errorf("%w: invalid vring addresses", ErrInvalidMemory)
+			return fmt.Errorf("%w: invalid vring addresses: %v", ErrInvalidMemory, joinErr)
 		}
 	}
 	q.syncWorkerLocked()
@@ -276,7 +212,7 @@ func (q *virtQueue) reset(defaultEnabled bool) {
 }
 
 func (q *virtQueue) isRunnableLocked() bool {
-	return q.enabled && q.hasNum && q.hasAddr && q.kickFD >= 0 && q.mem.Count() > 0
+	return q.enabled && q.hasNum && q.hasAddr && q.kickFD >= 0 && q.mem.count() > 0
 }
 
 func (q *virtQueue) syncWorkerLocked() {
@@ -289,6 +225,9 @@ func (q *virtQueue) syncWorkerLocked() {
 	}
 	waiter, err := newKickWaiter(q.kickFD)
 	if err != nil {
+		if q.logger != nil {
+			q.logger.Error("vhostblk.kick_waiter_init_failed", "queue", q.index, "error", err)
+		}
 		return
 	}
 	done := make(chan struct{})
@@ -297,13 +236,16 @@ func (q *virtQueue) syncWorkerLocked() {
 	q.stopCh = stopCh
 	q.workerDone = done
 	q.running = true
-	callFD := q.callFD
-	qSize := q.size
-	descAddr := q.descAddr
-	availAddr := q.availAddr
-	usedAddr := q.usedAddr
-	features := q.features
-	go q.runWorker(callFD, qSize, descAddr, availAddr, usedAddr, features, waiter, done)
+	cfg := vringRunConfig{
+		callFD:    q.callFD,
+		qSize:     q.size,
+		descAddr:  q.descAddr,
+		availAddr: q.availAddr,
+		usedAddr:  q.usedAddr,
+		eventIdx:  (q.features & virtioFRingEventIdx) != 0,
+		stopCh:    stopCh,
+	}
+	go q.runWorker(cfg, waiter, done)
 }
 
 func (q *virtQueue) stopWorkerLocked() {
@@ -327,29 +269,16 @@ func (q *virtQueue) stopWorkerLocked() {
 	q.mu.Lock()
 }
 
-func (q *virtQueue) waitRateLimit(ops, bytes int64) bool {
+func (q *virtQueue) waitRateLimit(ops, bytes int64, stopCh <-chan struct{}) bool {
 	if q.limiter == nil {
 		return true
 	}
-	q.mu.Lock()
-	stopCh := q.stopCh
-	q.mu.Unlock()
 	return q.limiter.wait(ops, bytes, stopCh)
 }
 
-func (q *virtQueue) runWorker(
-	callFD int,
-	qSize uint16,
-	descAddr uint64,
-	availAddr uint64,
-	usedAddr uint64,
-	features uint64,
-	waiter *kickWaiter,
-	done chan struct{},
-) {
+func (q *virtQueue) runWorker(cfg vringRunConfig, waiter *kickWaiter, done chan struct{}) {
 	defer close(done)
-	eventIdx := (features & VirtioFRingEventIdx) != 0
-	q.drainLoop(callFD, qSize, descAddr, availAddr, usedAddr, eventIdx)
+	q.drainLoop(cfg)
 	for {
 		kicked, stopped, err := waiter.wait()
 		if err != nil && !stopped && q.logger != nil {
@@ -359,62 +288,29 @@ func (q *virtQueue) runWorker(
 			return
 		}
 		if kicked {
-			q.drainLoop(callFD, qSize, descAddr, availAddr, usedAddr, eventIdx)
+			q.drainLoop(cfg)
 		}
 	}
 }
 
-func (q *virtQueue) drainLoop(
-	callFD int,
-	qSize uint16,
-	descAddr uint64,
-	availAddr uint64,
-	usedAddr uint64,
-	eventIdx bool,
-) {
-	for {
-		processed := q.drainOnce(callFD, qSize, descAddr, availAddr, usedAddr, eventIdx)
-		if !processed {
-			return
-		}
+func (q *virtQueue) drainLoop(cfg vringRunConfig) {
+	for q.drainOnce(cfg) {
 	}
 }
 
-type parsedBlkReq struct {
-	head         uint16
-	header       virtioBlkReqHeader
-	readChunks   [][]byte
-	writeChunks  [][]byte
-	statusByte   []byte
-	malformed    bool
-	noStatusByte bool
-}
+func (q *virtQueue) drainOnce(cfg vringRunConfig) bool {
+	q.mem.rlock()
+	defer q.mem.runlock()
 
-type completedReq struct {
-	head    uint16
-	usedLen uint32
-}
-
-func (q *virtQueue) drainOnce(
-	callFD int,
-	qSize uint16,
-	descAddr uint64,
-	availAddr uint64,
-	usedAddr uint64,
-	eventIdx bool,
-) bool {
-	q.mem.RLock()
-	defer q.mem.RUnlock()
-
-	descSlice, err := q.mem.SliceHVA(descAddr, uint64(qSize)*VirtqDescSize)
+	descSlice, err := q.mem.sliceHVALocked(cfg.descAddr, descTableSize(cfg.qSize))
 	if err != nil {
 		return false
 	}
-	availSlice, err := q.mem.SliceHVA(availAddr, 6+2*uint64(qSize))
+	availSlice, err := q.mem.sliceHVALocked(cfg.availAddr, availRingSize(cfg.qSize))
 	if err != nil {
 		return false
 	}
-	usedSlice, err := q.mem.SliceHVA(usedAddr, 6+8*uint64(qSize))
+	usedSlice, err := q.mem.sliceHVALocked(cfg.usedAddr, usedRingSize(cfg.qSize))
 	if err != nil {
 		return false
 	}
@@ -422,16 +318,16 @@ func (q *virtQueue) drainOnce(
 	availIdx := readRingIdx(availSlice)
 	availCount := uint16(availIdx - q.lastAvailIdx)
 	if availCount == 0 {
-		if eventIdx {
-			writeEventIdx(usedSlice, 4+8*int(qSize), q.lastAvailIdx)
+		if cfg.eventIdx {
+			writeEventIdx(usedSlice, availEventOffset(cfg.qSize), q.lastAvailIdx)
 			if readRingIdx(availSlice) != q.lastAvailIdx {
 				return true
 			}
 		}
 		return false
 	}
-	if availCount > qSize {
-		availCount = qSize
+	if availCount > cfg.qSize {
+		availCount = cfg.qSize
 	}
 
 	if cap(q.reqBuf) < int(availCount) {
@@ -439,10 +335,10 @@ func (q *virtQueue) drainOnce(
 	} else {
 		q.reqBuf = q.reqBuf[:0]
 	}
-	for i := uint16(0); i < availCount; i++ {
-		ringSlot := int((q.lastAvailIdx + i) % qSize)
+	for i := range availCount {
+		ringSlot := int((q.lastAvailIdx + i) % cfg.qSize)
 		head := binary.LittleEndian.Uint16(availSlice[4+ringSlot*2 : 6+ringSlot*2])
-		q.reqBuf = append(q.reqBuf, q.parseChain(descSlice, qSize, head))
+		q.reqBuf = append(q.reqBuf, q.parseChain(descSlice, cfg.qSize, head))
 	}
 	q.lastAvailIdx += availCount
 
@@ -451,14 +347,14 @@ func (q *virtQueue) drainOnce(
 	} else {
 		q.resBuf = q.resBuf[:len(q.reqBuf)]
 	}
-	q.executeBatch(q.reqBuf, q.resBuf)
+	q.executeBatch(q.reqBuf, q.resBuf, cfg.stopCh)
 	clear(q.reqBuf)
 	q.reqBuf = q.reqBuf[:0]
 
 	oldUsedIdx := readRingIdx(usedSlice)
 	newUsedIdx := oldUsedIdx
 	for _, res := range q.resBuf {
-		slot := int(newUsedIdx % qSize)
+		slot := int(newUsedIdx % cfg.qSize)
 		elemOff := 4 + slot*8
 		storeUint32Aligned(usedSlice[elemOff:elemOff+4], uint32(res.head))
 		storeUint32Aligned(usedSlice[elemOff+4:elemOff+8], res.usedLen)
@@ -467,12 +363,12 @@ func (q *virtQueue) drainOnce(
 	q.resBuf = q.resBuf[:0]
 	writeRingIdx(usedSlice, newUsedIdx)
 
-	if eventIdx {
-		writeEventIdx(usedSlice, 4+8*int(qSize), q.lastAvailIdx)
+	if cfg.eventIdx {
+		writeEventIdx(usedSlice, availEventOffset(cfg.qSize), q.lastAvailIdx)
 	}
 
-	if shouldNotifyGuest(availSlice, qSize, oldUsedIdx, newUsedIdx, eventIdx) && callFD >= 0 {
-		_ = signalEventFD(callFD)
+	if shouldNotifyGuest(availSlice, cfg.qSize, oldUsedIdx, newUsedIdx, cfg.eventIdx) && cfg.callFD >= 0 {
+		_ = signalEventFD(cfg.callFD)
 	}
 	return readRingIdx(availSlice) != q.lastAvailIdx
 }
@@ -502,606 +398,57 @@ func (q *virtQueue) releaseIOWorker() {
 	}
 }
 
-func (q *virtQueue) executeBatch(reqs []parsedBlkReq, results []completedReq) {
+func (q *virtQueue) executeBatch(reqs []parsedBlkReq, results []completedReq, stopCh <-chan struct{}) {
 	start := 0
 	for start < len(reqs) {
-		if !reqs[start].malformed && reqs[start].header.reqType == VirtioBlkTFlush {
-			results[start] = q.executeRequest(&reqs[start])
+		if !reqs[start].malformed && reqs[start].header.reqType == virtioBlkTFlush {
+			results[start] = q.executeRequest(&reqs[start], stopCh)
 			start++
 			continue
 		}
 		end := start + 1
-		for end < len(reqs) && (reqs[end].malformed || reqs[end].header.reqType != VirtioBlkTFlush) {
+		for end < len(reqs) && (reqs[end].malformed || reqs[end].header.reqType != virtioBlkTFlush) {
 			end++
 		}
-		count := end - start
-		if count == 1 {
-			results[start] = q.executeRequest(&reqs[start])
-		} else {
-			maxHelpers := min(count-1, maxBatchConcurrency-1)
-			helpers := q.acquireIOWorkers(maxHelpers)
-			if helpers == 0 {
-				for i := start; i < end; i++ {
-					results[i] = q.executeRequest(&reqs[i])
-				}
-			} else {
-				var next atomic.Int64
-				var wg sync.WaitGroup
-				run := func() {
-					for {
-						idx := int(next.Add(1) - 1)
-						if idx >= count {
-							return
-						}
-						pos := start + idx
-						results[pos] = q.executeRequest(&reqs[pos])
-					}
-				}
-				wg.Add(helpers)
-				for range helpers {
-					go func() {
-						defer wg.Done()
-						defer q.releaseIOWorker()
-						run()
-					}()
-				}
-				run()
-				wg.Wait()
-			}
-		}
+		q.executeConcurrentRange(reqs[start:end], results[start:end], stopCh)
 		start = end
 	}
 }
 
-func (q *virtQueue) parseChain(descSlice []byte, qSize uint16, head uint16) parsedBlkReq {
-	req := parsedBlkReq{head: head}
-	if head >= qSize {
-		req.malformed = true
-		req.noStatusByte = true
-		return req
-	}
-
-	var readChunks [][]byte
-	var writeChunks [][]byte
-
-	appendDesc := func(d virtqDesc) bool {
-		if d.len == 0 {
-			return true
-		}
-		chunks, err := q.mem.MapGPA(d.addr, uint64(d.len))
-		if err != nil {
-			return false
-		}
-		if d.flags&VringDescFWrite != 0 {
-			writeChunks = append(writeChunks, chunks...)
-		} else {
-			readChunks = append(readChunks, chunks...)
-		}
-		return true
-	}
-
-	idx := head
-	for steps := 0; steps < int(qSize); steps++ {
-		if idx >= qSize {
-			req.malformed = true
-			break
-		}
-		off := int(idx) * VirtqDescSize
-		d := decodeVirtqDesc(descSlice[off : off+VirtqDescSize])
-		if d.flags&VringDescFIndirect != 0 {
-			if d.len == 0 || d.len%VirtqDescSize != 0 || d.len/VirtqDescSize > maxIndirectDescs {
-				req.malformed = true
-				break
-			}
-			indirectBuf := make([]byte, d.len)
-			if err := q.mem.ReadGPA(d.addr, indirectBuf); err != nil {
-				req.malformed = true
-				break
-			}
-			indirectCount := int(d.len) / VirtqDescSize
-			subIdx := uint16(0)
-			for subSteps := range indirectCount {
-				if int(subIdx) >= indirectCount {
-					req.malformed = true
-					break
-				}
-				subOff := int(subIdx) * VirtqDescSize
-				sd := decodeVirtqDesc(indirectBuf[subOff : subOff+VirtqDescSize])
-				if sd.flags&VringDescFIndirect != 0 {
-					req.malformed = true
-					break
-				}
-				if !appendDesc(sd) {
-					req.malformed = true
-					break
-				}
-				if sd.flags&VringDescFNext == 0 {
-					break
-				}
-				subIdx = sd.next
-				if subSteps+1 == indirectCount {
-					req.malformed = true
-				}
-			}
-			break
-		}
-		if !appendDesc(d) {
-			req.malformed = true
-			break
-		}
-		if d.flags&VringDescFNext == 0 {
-			break
-		}
-		idx = d.next
-		if steps+1 == int(qSize) {
-			req.malformed = true
-		}
-	}
-
-	statusByte, dataWrites, ok := splitTrailingStatusByte(writeChunks)
-	if !ok {
-		req.malformed = true
-		req.noStatusByte = true
-		return req
-	}
-	req.statusByte = statusByte
-	req.writeChunks = dataWrites
-
-	if req.malformed {
-		return req
-	}
-
-	var hdrBuf [VirtioBlkReqHeaderSize]byte
-	remReads, ok := consumePrefixBytes(readChunks, hdrBuf[:])
-	if !ok {
-		req.malformed = true
-		return req
-	}
-	req.header = decodeVirtioBlkReqHeader(hdrBuf[:])
-	req.readChunks = remReads
-	return req
-}
-
-func splitTrailingStatusByte(chunks [][]byte) ([]byte, [][]byte, bool) {
-	for i := len(chunks) - 1; i >= 0; i-- {
-		if len(chunks[i]) == 0 {
-			continue
-		}
-		c := chunks[i]
-		status := c[len(c)-1:]
-		if len(c) == 1 {
-			return status, chunks[:i], true
-		}
-		out := make([][]byte, i+1)
-		copy(out, chunks[:i])
-		out[i] = c[:len(c)-1]
-		return status, out, true
-	}
-	return nil, nil, false
-}
-
-func consumePrefixBytes(chunks [][]byte, dst []byte) ([][]byte, bool) {
-	need := len(dst)
-	got := 0
-	for i, c := range chunks {
-		if len(c) == 0 {
-			continue
-		}
-		take := min(need-got, len(c))
-		copy(dst[got:got+take], c[:take])
-		got += take
-		if got == need {
-			if take == len(c) {
-				return chunks[i+1:], true
-			}
-			rem := make([][]byte, 0, len(chunks)-i)
-			rem = append(rem, c[take:])
-			rem = append(rem, chunks[i+1:]...)
-			return rem, true
-		}
-	}
-	return nil, false
-}
-
-func (q *virtQueue) executeRequest(req *parsedBlkReq) completedReq {
-	if req.noStatusByte {
-		return completedReq{head: req.head, usedLen: 0}
-	}
-	if req.malformed {
-		req.statusByte[0] = VirtioBlkSIOErr
-		return completedReq{head: req.head, usedLen: 1}
-	}
-
-	stats := q.stats
-	if stats != nil {
-		stats.inflight.Add(1)
-	}
-	var start time.Time
-	if stats != nil || q.slowThreshold > 0 {
-		start = time.Now()
-	}
-
-	var res completedReq
-	var ioBytes int64
-	var opName string
-	switch req.header.reqType {
-	case VirtioBlkTIn:
-		opName = "read"
-		res = q.handleRead(req)
-		if res.usedLen > 1 {
-			ioBytes = int64(res.usedLen - 1)
-		}
-	case VirtioBlkTOut:
-		opName = "write"
-		ioBytes = totalChunkBytes(req.readChunks)
-		res = q.handleWrite(req)
-	case VirtioBlkTFlush:
-		opName = "flush"
-		res = q.handleFlush(req)
-	case VirtioBlkTGetID:
-		opName = "get_id"
-		res = q.handleGetID(req)
-	case VirtioBlkTDiscard:
-		opName = "discard"
-		res = q.handleDiscard(req)
-	default:
-		opName = "unknown"
-		req.statusByte[0] = VirtioBlkSUnsupp
-		res = completedReq{head: req.head, usedLen: 1}
-	}
-
-	var elapsed time.Duration
-	if stats != nil || q.slowThreshold > 0 {
-		elapsed = time.Since(start)
-	}
-	statusByte := req.statusByte[0]
-	if stats != nil {
-		stats.inflight.Add(-1)
-		isErr := statusByte != VirtioBlkSOK
-		switch req.header.reqType {
-		case VirtioBlkTIn:
-			stats.readOps.Add(1)
-			if isErr {
-				stats.readErrors.Add(1)
-			} else if ioBytes > 0 {
-				stats.readBytes.Add(ioBytes)
-			}
-			stats.readDur.Observe(elapsed)
-		case VirtioBlkTOut:
-			stats.writeOps.Add(1)
-			if isErr {
-				stats.writeErrors.Add(1)
-			} else if ioBytes > 0 {
-				stats.writeBytes.Add(ioBytes)
-			}
-			stats.writeDur.Observe(elapsed)
-		case VirtioBlkTFlush:
-			stats.flushOps.Add(1)
-			if isErr {
-				stats.flushErrors.Add(1)
-			}
-			stats.flushDur.Observe(elapsed)
-		case VirtioBlkTDiscard:
-			stats.discardOps.Add(1)
-			if isErr {
-				stats.discardErrors.Add(1)
-			}
-		}
-	}
-	if q.slowThreshold > 0 && elapsed >= q.slowThreshold && q.logger != nil {
-		q.logger.Warn("vhostblk.slow_io",
-			"queue", q.index,
-			"op", opName,
-			"bytes", ioBytes,
-			"duration_ms", elapsed.Milliseconds(),
-			"status", statusByte,
-		)
-	}
-	return res
-}
-
-func totalChunkBytes(chunks [][]byte) int64 {
-	var total int64
-	for _, c := range chunks {
-		total += int64(len(c))
-	}
-	return total
-}
-
-func (q *virtQueue) handleRead(req *parsedBlkReq) completedReq {
-	if req.header.sector > math.MaxInt64/VirtioBlkSectorSize {
-		req.statusByte[0] = VirtioBlkSIOErr
-		return completedReq{head: req.head, usedLen: 1}
-	}
-	off := int64(req.header.sector) * VirtioBlkSectorSize
-	total := totalChunkBytes(req.writeChunks)
-	devSize := q.backend.Size()
-	if off < 0 || total < 0 || off > devSize || total > devSize-off {
-		req.statusByte[0] = VirtioBlkSIOErr
-		return completedReq{head: req.head, usedLen: 1}
-	}
-
-	nonEmpty := 0
-	var singleChunk []byte
-	for _, chunk := range req.writeChunks {
-		if len(chunk) > 0 {
-			nonEmpty++
-			singleChunk = chunk
-		}
-	}
-	if nonEmpty == 0 {
-		req.statusByte[0] = VirtioBlkSOK
-		return completedReq{head: req.head, usedLen: 1}
-	}
-	if !q.waitRateLimit(1, total) {
-		req.statusByte[0] = VirtioBlkSIOErr
-		return completedReq{head: req.head, usedLen: 1}
-	}
-	if nonEmpty == 1 {
-		n, err := q.backend.ReadAt(singleChunk, off)
-		if (err != nil && !(errors.Is(err, io.EOF) && n == len(singleChunk))) || n != len(singleChunk) {
-			req.statusByte[0] = VirtioBlkSIOErr
-			return completedReq{head: req.head, usedLen: 1}
-		}
-		req.statusByte[0] = VirtioBlkSOK
-		return completedReq{head: req.head, usedLen: uint32(n) + 1}
-	}
-
-	ioBuf := getCoalesceBuf()
-	defer putCoalesceBuf(ioBuf)
-	buf := ioBuf.buf
-
-	var written uint32
-	ci := 0
-	chunkOff := 0
-	remaining := total
-	for remaining > 0 {
-		winLen := len(buf)
-		if remaining < int64(winLen) {
-			winLen = int(remaining)
-		}
-		n, err := q.backend.ReadAt(buf[:winLen], off)
-		if (err != nil && !(errors.Is(err, io.EOF) && n == winLen)) || n != winLen {
-			req.statusByte[0] = VirtioBlkSIOErr
-			return completedReq{head: req.head, usedLen: 1}
-		}
-		pos := 0
-		for pos < winLen {
-			for len(req.writeChunks[ci]) == 0 || chunkOff == len(req.writeChunks[ci]) {
-				ci++
-				chunkOff = 0
-			}
-			copied := copy(req.writeChunks[ci][chunkOff:], buf[pos:winLen])
-			chunkOff += copied
-			pos += copied
-		}
-		off += int64(winLen)
-		remaining -= int64(winLen)
-		written += uint32(winLen)
-	}
-	req.statusByte[0] = VirtioBlkSOK
-	return completedReq{head: req.head, usedLen: written + 1}
-}
-
-func (q *virtQueue) handleWrite(req *parsedBlkReq) completedReq {
-	if q.backend.ReadOnly() {
-		req.statusByte[0] = VirtioBlkSIOErr
-		return completedReq{head: req.head, usedLen: 1}
-	}
-	if req.header.sector > math.MaxInt64/VirtioBlkSectorSize {
-		req.statusByte[0] = VirtioBlkSIOErr
-		return completedReq{head: req.head, usedLen: 1}
-	}
-	off := int64(req.header.sector) * VirtioBlkSectorSize
-	total := totalChunkBytes(req.readChunks)
-	devSize := q.backend.Size()
-	if off < 0 || total < 0 || off > devSize || total > devSize-off {
-		req.statusByte[0] = VirtioBlkSIOErr
-		return completedReq{head: req.head, usedLen: 1}
-	}
-
-	nonEmpty := 0
-	var singleChunk []byte
-	for _, chunk := range req.readChunks {
-		if len(chunk) > 0 {
-			nonEmpty++
-			singleChunk = chunk
-		}
-	}
-	if nonEmpty == 0 {
-		req.statusByte[0] = VirtioBlkSOK
-		return completedReq{head: req.head, usedLen: 1}
-	}
-	if !q.waitRateLimit(1, total) {
-		req.statusByte[0] = VirtioBlkSIOErr
-		return completedReq{head: req.head, usedLen: 1}
-	}
-	if nonEmpty == 1 {
-		n, err := q.backend.WriteAt(singleChunk, off)
-		if err != nil || n != len(singleChunk) {
-			req.statusByte[0] = VirtioBlkSIOErr
-			return completedReq{head: req.head, usedLen: 1}
-		}
-		req.statusByte[0] = VirtioBlkSOK
-		return completedReq{head: req.head, usedLen: 1}
-	}
-
-	ioBuf := getCoalesceBuf()
-	defer putCoalesceBuf(ioBuf)
-	buf := ioBuf.buf
-
-	ci := 0
-	chunkOff := 0
-	remaining := total
-	for remaining > 0 {
-		winLen := len(buf)
-		if remaining < int64(winLen) {
-			winLen = int(remaining)
-		}
-		pos := 0
-		for pos < winLen {
-			for len(req.readChunks[ci]) == 0 || chunkOff == len(req.readChunks[ci]) {
-				ci++
-				chunkOff = 0
-			}
-			copied := copy(buf[pos:winLen], req.readChunks[ci][chunkOff:])
-			chunkOff += copied
-			pos += copied
-		}
-		n, err := q.backend.WriteAt(buf[:winLen], off)
-		if err != nil || n != winLen {
-			req.statusByte[0] = VirtioBlkSIOErr
-			return completedReq{head: req.head, usedLen: 1}
-		}
-		off += int64(winLen)
-		remaining -= int64(winLen)
-	}
-	req.statusByte[0] = VirtioBlkSOK
-	return completedReq{head: req.head, usedLen: 1}
-}
-
-func (q *virtQueue) handleFlush(req *parsedBlkReq) completedReq {
-	if !q.waitRateLimit(1, 0) {
-		req.statusByte[0] = VirtioBlkSIOErr
-		return completedReq{head: req.head, usedLen: 1}
-	}
-	if err := q.backend.Flush(); err != nil {
-		if errors.Is(err, ErrUnsupported) {
-			req.statusByte[0] = VirtioBlkSUnsupp
-		} else {
-			req.statusByte[0] = VirtioBlkSIOErr
-		}
-		return completedReq{head: req.head, usedLen: 1}
-	}
-	req.statusByte[0] = VirtioBlkSOK
-	return completedReq{head: req.head, usedLen: 1}
-}
-
-func (q *virtQueue) handleGetID(req *parsedBlkReq) completedReq {
-	if !q.waitRateLimit(1, 0) {
-		req.statusByte[0] = VirtioBlkSIOErr
-		return completedReq{head: req.head, usedLen: 1}
-	}
-	var idBuf [MaxBlockIDBytes]byte
-	copy(idBuf[:], q.backend.ID())
-	rem := idBuf[:]
-	var copied uint32
-	for _, chunk := range req.writeChunks {
-		if len(rem) == 0 {
-			break
-		}
-		n := copy(chunk, rem)
-		rem = rem[n:]
-		copied += uint32(n)
-	}
-	req.statusByte[0] = VirtioBlkSOK
-	return completedReq{head: req.head, usedLen: copied + 1}
-}
-
-func (q *virtQueue) handleDiscard(req *parsedBlkReq) completedReq {
-	if q.backend.ReadOnly() {
-		req.statusByte[0] = VirtioBlkSIOErr
-		return completedReq{head: req.head, usedLen: 1}
-	}
-	total := totalChunkBytes(req.readChunks)
-	if total <= 0 || total > maxDiscardPayloadBytes || total%VirtioBlkDiscardSegSize != 0 {
-		req.statusByte[0] = VirtioBlkSIOErr
-		return completedReq{head: req.head, usedLen: 1}
-	}
-	var payloadBuf [maxDiscardPayloadBytes]byte
-	pos := 0
-	for _, c := range req.readChunks {
-		pos += copy(payloadBuf[pos:], c)
-	}
-	payload := payloadBuf[:pos]
-	if !q.waitRateLimit(1, int64(len(payload))) {
-		req.statusByte[0] = VirtioBlkSIOErr
-		return completedReq{head: req.head, usedLen: 1}
-	}
-	devSize := q.backend.Size()
-	for pos := 0; pos < len(payload); pos += VirtioBlkDiscardSegSize {
-		segSector := binary.LittleEndian.Uint64(payload[pos : pos+8])
-		numSectors := binary.LittleEndian.Uint32(payload[pos+8 : pos+12])
-		flags := binary.LittleEndian.Uint32(payload[pos+12 : pos+16])
-		if flags != 0 {
-			req.statusByte[0] = VirtioBlkSUnsupp
-			return completedReq{head: req.head, usedLen: 1}
-		}
-		if segSector > math.MaxInt64/VirtioBlkSectorSize {
-			req.statusByte[0] = VirtioBlkSIOErr
-			return completedReq{head: req.head, usedLen: 1}
-		}
-		off := int64(segSector) * VirtioBlkSectorSize
-		length := int64(numSectors) * VirtioBlkSectorSize
-		if off < 0 || length < 0 || off > devSize || length > devSize-off {
-			req.statusByte[0] = VirtioBlkSIOErr
-			return completedReq{head: req.head, usedLen: 1}
-		}
-		if err := q.backend.Discard(off, length); err != nil {
-			if errors.Is(err, ErrUnsupported) {
-				req.statusByte[0] = VirtioBlkSUnsupp
-			} else {
-				req.statusByte[0] = VirtioBlkSIOErr
-			}
-			return completedReq{head: req.head, usedLen: 1}
-		}
-	}
-	req.statusByte[0] = VirtioBlkSOK
-	return completedReq{head: req.head, usedLen: 1}
-}
-
-var atomicFence uint32
-
-func loadUint32Aligned(b []byte) uint32 {
-	ptr := unsafe.Pointer(&b[0])
-	if uintptr(ptr)%4 == 0 {
-		return atomic.LoadUint32((*uint32)(ptr))
-	}
-	_ = atomic.LoadUint32(&atomicFence)
-	return binary.LittleEndian.Uint32(b[:4])
-}
-
-func storeUint32Aligned(b []byte, v uint32) {
-	ptr := unsafe.Pointer(&b[0])
-	if uintptr(ptr)%4 == 0 {
-		atomic.StoreUint32((*uint32)(ptr), v)
+func (q *virtQueue) executeConcurrentRange(reqs []parsedBlkReq, results []completedReq, stopCh <-chan struct{}) {
+	count := len(reqs)
+	if count == 1 {
+		results[0] = q.executeRequest(&reqs[0], stopCh)
 		return
 	}
-	binary.LittleEndian.PutUint32(b[:4], v)
-	atomic.AddUint32(&atomicFence, 1)
-}
-
-func readRingHeader(ring []byte) (uint16, uint16) {
-	word := loadUint32Aligned(ring[0:4])
-	return uint16(word & 0xffff), uint16(word >> 16)
-}
-
-func readRingIdx(ring []byte) uint16 {
-	_, idx := readRingHeader(ring)
-	return idx
-}
-
-func writeRingIdx(ring []byte, idx uint16) {
-	flags, _ := readRingHeader(ring)
-	word := uint32(flags) | (uint32(idx) << 16)
-	storeUint32Aligned(ring[0:4], word)
-}
-
-func writeEventIdx(ring []byte, offset int, val uint16) {
-	binary.LittleEndian.PutUint16(ring[offset:offset+2], val)
-	atomic.AddUint32(&atomicFence, 1)
-}
-
-func vringNeedEvent(eventIdx, newIdx, oldIdx uint16) bool {
-	return uint16(newIdx-eventIdx-1) < uint16(newIdx-oldIdx)
-}
-
-func shouldNotifyGuest(availSlice []byte, qSize uint16, oldUsedIdx, newUsedIdx uint16, eventIdx bool) bool {
-	if eventIdx {
-		_ = atomic.LoadUint32(&atomicFence)
-		usedEvent := binary.LittleEndian.Uint16(availSlice[4+2*int(qSize) : 6+2*int(qSize)])
-		return vringNeedEvent(usedEvent, newUsedIdx, oldUsedIdx)
+	maxHelpers := min(count-1, maxBatchConcurrency-1)
+	helpers := q.acquireIOWorkers(maxHelpers)
+	if helpers == 0 {
+		for i := range reqs {
+			results[i] = q.executeRequest(&reqs[i], stopCh)
+		}
+		return
 	}
-	flags, _ := readRingHeader(availSlice)
-	return (flags & VringAvailFNoInterrupt) == 0
+
+	var next atomic.Int64
+	var wg sync.WaitGroup
+	run := func() {
+		for {
+			idx := int(next.Add(1) - 1)
+			if idx >= count {
+				return
+			}
+			results[idx] = q.executeRequest(&reqs[idx], stopCh)
+		}
+	}
+	wg.Add(helpers)
+	for range helpers {
+		go func() {
+			defer wg.Done()
+			defer q.releaseIOWorker()
+			run()
+		}()
+	}
+	run()
+	wg.Wait()
 }

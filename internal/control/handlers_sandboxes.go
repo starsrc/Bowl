@@ -88,7 +88,7 @@ func (h *httpServer) handleCreateSandbox(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	opts := sandbox.CreateOptions{
-		ID:             sandbox.SandboxID(req.ID),
+		ID:             sandbox.ID(req.ID),
 		EgressPolicyID: egress.PolicyID(req.EgressPolicyID),
 		InlineEgress:   inlineEgressFromAPI(req.InlineEgress),
 		InlineSecrets:  inlineSecretsFromAPI(req.InlineSecrets),
@@ -139,7 +139,7 @@ func (h *httpServer) handleListSandboxes(w http.ResponseWriter, r *http.Request)
 		writeError(w, err)
 		return
 	}
-	sbs, err := h.svc.sandboxes.ListSandboxes(r.Context(), sandbox.ListOptions{
+	sbs, err := h.svc.sandboxes.List(r.Context(), sandbox.ListOptions{
 		IncludeStopped: includeAll,
 	})
 	if err != nil {
@@ -158,7 +158,7 @@ func (h *httpServer) handleGetSandbox(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	sb, err := h.svc.sandboxes.Get(r.Context(), sandbox.SandboxID(r.PathValue("id")))
+	sb, err := h.svc.sandboxes.Get(r.Context(), sandbox.ID(r.PathValue("id")))
 	if err != nil {
 		writeError(w, err)
 		return
@@ -171,7 +171,7 @@ func (h *httpServer) handleDestroySandbox(w http.ResponseWriter, r *http.Request
 		writeError(w, err)
 		return
 	}
-	if err := h.svc.sandboxes.Destroy(r.Context(), sandbox.SandboxID(r.PathValue("id"))); err != nil {
+	if err := h.svc.sandboxes.Destroy(r.Context(), sandbox.ID(r.PathValue("id"))); err != nil {
 		writeError(w, err)
 		return
 	}
@@ -188,7 +188,7 @@ func (h *httpServer) handleExecSandbox(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	res, err := h.svc.sandboxes.Exec(r.Context(), sandbox.SandboxID(r.PathValue("id")), sandbox.ExecRequest{
+	res, err := h.svc.sandboxes.Exec(r.Context(), sandbox.ID(r.PathValue("id")), sandbox.ExecRequest{
 		Command:   req.Command,
 		Args:      req.Args,
 		Env:       req.Env,
@@ -218,7 +218,7 @@ func (h *httpServer) handleCommitSandbox(w http.ResponseWriter, r *http.Request)
 		writeError(w, err)
 		return
 	}
-	commit, err := h.svc.CommitSandbox(r.Context(), sandbox.SandboxID(r.PathValue("id")), req)
+	commit, err := h.svc.CommitSandbox(r.Context(), sandbox.ID(r.PathValue("id")), req)
 	if err != nil {
 		writeError(w, err)
 		return
@@ -236,9 +236,9 @@ func (h *httpServer) handleForkSandbox(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	sb, err := h.svc.sandboxes.Fork(r.Context(), sandbox.SandboxID(r.PathValue("id")), sandbox.ForkOptions{
+	sb, err := h.svc.sandboxes.Fork(r.Context(), sandbox.ID(r.PathValue("id")), sandbox.ForkOptions{
 		NewBranch:        req.NewBranch,
-		SandboxID:        sandbox.SandboxID(req.SandboxID),
+		ID:               sandbox.ID(req.SandboxID),
 		CommitBeforeFork: req.CommitBeforeFork,
 		CommitOptions: sandbox.CommitOptions{
 			Message: req.CommitMessage,
@@ -274,7 +274,7 @@ func (h *httpServer) handleMintIngressToken(w http.ResponseWriter, r *http.Reque
 		writeError(w, err)
 		return
 	}
-	resp, err := h.svc.MintIngressToken(r.Context(), sandbox.SandboxID(r.PathValue("id")), req)
+	resp, err := h.svc.MintIngressToken(r.Context(), sandbox.ID(r.PathValue("id")), req)
 	if err != nil {
 		writeError(w, err)
 		return

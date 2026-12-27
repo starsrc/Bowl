@@ -2,6 +2,7 @@ package vhostblk
 
 import (
 	"fmt"
+	"slices"
 	"sync"
 )
 
@@ -13,30 +14,26 @@ type memoryRegion struct {
 	data          []byte
 }
 
-type MemoryTable struct {
+type memoryTable struct {
 	mu      sync.RWMutex
 	regions []memoryRegion
 }
 
-func NewMemoryTable() *MemoryTable {
-	return &MemoryTable{}
-}
-
-func (m *MemoryTable) RLock() {
+func (m *memoryTable) rlock() {
 	m.mu.RLock()
 }
 
-func (m *MemoryTable) RUnlock() {
+func (m *memoryTable) runlock() {
 	m.mu.RUnlock()
 }
 
-func (m *MemoryTable) Count() int {
+func (m *memoryTable) count() int {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	return len(m.regions)
 }
 
-func validateRegionSpec(spec VhostUserMemoryRegion) error {
+func validateRegionSpec(spec vhostUserMemoryRegion) error {
 	if spec.MemorySize == 0 {
 		return fmt.Errorf("%w: region size is zero", ErrInvalidMemory)
 	}
@@ -58,7 +55,7 @@ func regionsOverlapGPA(aStart, aSize, bStart, bSize uint64) bool {
 	return aStart < bEnd && bStart < aEnd
 }
 
-func (m *MemoryTable) SetRegions(specs []VhostUserMemoryRegion, fds []int) error {
+func (m *memoryTable) setRegions(specs []vhostUserMemoryRegion, fds []int) error {
 	defer closeFDs(fds)
 	if len(specs) != len(fds) {
 		return fmt.Errorf("%w: region count %d does not match fd count %d", ErrProtocol, len(specs), len(fds))
@@ -76,6 +73,7 @@ func (m *MemoryTable) SetRegions(specs []VhostUserMemoryRegion, fds []int) error
 			}
 		}
 	}
+
 	mapped := make([]memoryRegion, 0, len(specs))
 	for i, spec := range specs {
 		raw, data, err := mmapRegion(fds[i], spec.MmapOffset, spec.MemorySize)
@@ -91,15 +89,21 @@ func (m *MemoryTable) SetRegions(specs []VhostUserMemoryRegion, fds []int) error
 			data:          data,
 		})
 	}
-	m.mu.Lock()
-	old := m.regions
-	m.regions = mapped
-	m.mu.Unlock()
+
+	old := m.swapRegions(mapped)
 	unmapAll(old)
 	return nil
 }
 
-func (m *MemoryTable) AddRegion(spec VhostUserMemoryRegion, fd int) error {
+func (m *memoryTable) swapRegions(next []memoryRegion) []memoryRegion {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	old := m.regions
+	m.regions = next
+	return old
+}
+
+func (m *memoryTable) addRegion(spec vhostUserMemoryRegion, fd int) error {
 	defer closeFD(fd)
 	if err := validateRegionSpec(spec); err != nil {
 		return err
@@ -108,59 +112,69 @@ func (m *MemoryTable) AddRegion(spec VhostUserMemoryRegion, fd int) error {
 	if err != nil {
 		return err
 	}
-	m.mu.Lock()
-	if uint64(len(m.regions)) >= MaxMemSlots {
-		m.mu.Unlock()
-		_ = munmapRegion(raw)
-		return fmt.Errorf("%w: max memory slots reached", ErrInvalidMemory)
-	}
-	for _, existing := range m.regions {
-		if regionsOverlapGPA(spec.GuestPhysAddr, spec.MemorySize, existing.guestPhysAddr, existing.memorySize) {
-			m.mu.Unlock()
+	mapped := false
+	defer func() {
+		if !mapped {
 			_ = munmapRegion(raw)
-			return fmt.Errorf("%w: overlapping guest physical memory region", ErrInvalidMemory)
 		}
-	}
-	m.regions = append(m.regions, memoryRegion{
+	}()
+
+	err = m.appendRegion(memoryRegion{
 		guestPhysAddr: spec.GuestPhysAddr,
 		memorySize:    spec.MemorySize,
 		userspaceAddr: spec.UserspaceAddr,
 		raw:           raw,
 		data:          data,
 	})
-	m.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	mapped = true
 	return nil
 }
 
-func (m *MemoryTable) RemoveRegion(spec VhostUserMemoryRegion) error {
+func (m *memoryTable) appendRegion(reg memoryRegion) error {
 	m.mu.Lock()
-	idx := -1
-	for i, r := range m.regions {
-		if r.guestPhysAddr == spec.GuestPhysAddr && r.memorySize == spec.MemorySize &&
-			(spec.UserspaceAddr == 0 || r.userspaceAddr == spec.UserspaceAddr) {
-			idx = i
-			break
+	defer m.mu.Unlock()
+	if uint64(len(m.regions)) >= MaxMemSlots {
+		return fmt.Errorf("%w: max memory slots reached", ErrInvalidMemory)
+	}
+	for _, existing := range m.regions {
+		if regionsOverlapGPA(reg.guestPhysAddr, reg.memorySize, existing.guestPhysAddr, existing.memorySize) {
+			return fmt.Errorf("%w: overlapping guest physical memory region", ErrInvalidMemory)
 		}
 	}
-	if idx < 0 {
-		m.mu.Unlock()
+	m.regions = append(m.regions, reg)
+	return nil
+}
+
+func (m *memoryTable) removeRegion(spec vhostUserMemoryRegion) error {
+	removed, ok := m.detachRegion(spec)
+	if !ok {
 		return fmt.Errorf("%w: region not found", ErrInvalidMemory)
 	}
-	removed := m.regions[idx]
-	m.regions = append(m.regions[:idx], m.regions[idx+1:]...)
-	m.mu.Unlock()
 	return munmapRegion(removed.raw)
 }
 
-func (m *MemoryTable) Clear() {
+func (m *memoryTable) detachRegion(spec vhostUserMemoryRegion) (memoryRegion, bool) {
 	m.mu.Lock()
-	old := m.regions
-	m.regions = nil
-	m.mu.Unlock()
+	defer m.mu.Unlock()
+	for i, r := range m.regions {
+		if r.guestPhysAddr == spec.GuestPhysAddr && r.memorySize == spec.MemorySize &&
+			(spec.UserspaceAddr == 0 || r.userspaceAddr == spec.UserspaceAddr) {
+			m.regions = slices.Delete(m.regions, i, i+1)
+			return r, true
+		}
+	}
+	return memoryRegion{}, false
+}
+
+func (m *memoryTable) clear() {
+	old := m.swapRegions(nil)
 	unmapAll(old)
 }
 
-func (m *MemoryTable) SliceHVA(hva, size uint64) ([]byte, error) {
+func (m *memoryTable) sliceHVALocked(hva, size uint64) ([]byte, error) {
 	if size == 0 {
 		return nil, nil
 	}
@@ -179,7 +193,18 @@ func (m *MemoryTable) SliceHVA(hva, size uint64) ([]byte, error) {
 	return nil, fmt.Errorf("%w: HVA 0x%x len %d unmapped", ErrInvalidMemory, hva, size)
 }
 
-func (m *MemoryTable) SliceGPA(gpa, size uint64) ([]byte, error) {
+func (m *memoryTable) findSingleGPALocked(gpa, end uint64) ([]byte, bool) {
+	for i := range m.regions {
+		r := &m.regions[i]
+		if gpa >= r.guestPhysAddr && end <= r.guestPhysAddr+r.memorySize {
+			off := gpa - r.guestPhysAddr
+			return r.data[off : off+(end-gpa)], true
+		}
+	}
+	return nil, false
+}
+
+func (m *memoryTable) mapGPALocked(gpa, size uint64) ([][]byte, error) {
 	if size == 0 {
 		return nil, nil
 	}
@@ -187,25 +212,7 @@ func (m *MemoryTable) SliceGPA(gpa, size uint64) ([]byte, error) {
 	if end < gpa {
 		return nil, fmt.Errorf("%w: GPA overflow", ErrInvalidMemory)
 	}
-	for i := range m.regions {
-		r := &m.regions[i]
-		rEnd := r.guestPhysAddr + r.memorySize
-		if gpa >= r.guestPhysAddr && end <= rEnd {
-			off := gpa - r.guestPhysAddr
-			return r.data[off : off+size], nil
-		}
-	}
-	return nil, fmt.Errorf("%w: GPA 0x%x len %d unmapped", ErrInvalidMemory, gpa, size)
-}
-
-func (m *MemoryTable) MapGPA(gpa, size uint64) ([][]byte, error) {
-	if size == 0 {
-		return nil, nil
-	}
-	if gpa+size < gpa {
-		return nil, fmt.Errorf("%w: GPA overflow", ErrInvalidMemory)
-	}
-	if single, err := m.SliceGPA(gpa, size); err == nil {
+	if single, ok := m.findSingleGPALocked(gpa, end); ok {
 		return [][]byte{single}, nil
 	}
 	var chunks [][]byte
@@ -234,8 +241,8 @@ func (m *MemoryTable) MapGPA(gpa, size uint64) ([][]byte, error) {
 	return chunks, nil
 }
 
-func (m *MemoryTable) ReadGPA(gpa uint64, dst []byte) error {
-	chunks, err := m.MapGPA(gpa, uint64(len(dst)))
+func (m *memoryTable) readGPALocked(gpa uint64, dst []byte) error {
+	chunks, err := m.mapGPALocked(gpa, uint64(len(dst)))
 	if err != nil {
 		return err
 	}

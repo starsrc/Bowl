@@ -2,46 +2,67 @@ package sandbox
 
 import (
 	"context"
-	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"time"
 
 	"github.com/starsrc/bowl/internal/sandbox/agentproto"
 	"github.com/starsrc/bowl/internal/sandbox/egress"
-	"github.com/starsrc/bowl/internal/sandbox/ingress"
 	"github.com/starsrc/bowl/internal/sandbox/vhostblk"
 	"github.com/starsrc/bowl/internal/sandbox/vmm"
 	"github.com/starsrc/bowl/internal/volume"
 )
 
 const (
-	agentPollInterval    = 20 * time.Millisecond
-	minHeartbeatInterval = 20 * time.Millisecond
-	maxUDSPathLen        = 100
+	agentPollInterval = 20 * time.Millisecond
+	maxUDSPathLen     = 100
 )
+
+type ExistingVolumeSpec struct {
+	VolumeID volume.VolumeID
+	Branch   string
+	ReadOnly bool
+}
+
+type NewRootfsVolumeSpec struct {
+	ImageRef      string
+	VolumeName    string
+	Quota         volume.Quota
+	DefaultBranch string
+	Message       string
+	Author        string
+}
+
+type CreateOptions struct {
+	ID             ID
+	Existing       *ExistingVolumeSpec
+	NewVolume      *NewRootfsVolumeSpec
+	EgressPolicyID egress.PolicyID
+	InlineEgress   *egress.Policy
+	InlineSecrets  []egress.InlineSecret
+	VCPUCount      int
+	MemSizeMiB     int
+	KernelImage    string
+	KernelBootArgs string
+	AgentPort      uint32
+	ExposedPorts   []uint16
+	Ingress        *IngressOptions
+	Env            map[string]string
+}
 
 type runtimePathsProvider interface {
 	SandboxRuntimePaths(sandboxID string) vmm.RuntimePaths
 }
 
 type validatedCreateInput struct {
-	id             SandboxID
+	id             ID
 	agentPort      uint32
 	exposedPorts   []uint16
 	exposedPortSet map[uint16]struct{}
-}
-
-type preparedIngressRoute struct {
-	hasRoute   bool
-	route      ingress.Route
-	summary    *IngressSummary
-	authSecret []byte
 }
 
 type preparedVolume struct {
@@ -52,7 +73,8 @@ type preparedVolume struct {
 }
 
 type createState struct {
-	id                SandboxID
+	id                ID
+	reserved          bool
 	createdVolID      volume.VolumeID
 	blk               *volume.BlockMount
 	blkSrv            vhostblk.Server
@@ -69,121 +91,81 @@ type createState struct {
 	committed         bool
 }
 
-type vmBootTimings struct {
-	vmmBoot    time.Duration
-	agentReady time.Duration
-	bootstrap  time.Duration
-}
-
-func validateExposedPorts(ports []uint16, agentPort uint32) ([]uint16, map[uint16]struct{}, error) {
-	if agentPort == 0 {
-		agentPort = agentproto.DefaultPort
-	}
-	if len(ports) == 0 {
-		return nil, nil, nil
-	}
-	set := make(map[uint16]struct{}, len(ports))
-	out := make([]uint16, 0, len(ports))
-	for _, p := range ports {
-		if p == 0 || uint32(p) == agentproto.DefaultPort || uint32(p) == agentproto.IngressPort || uint32(p) == agentPort {
-			return nil, nil, fmt.Errorf("%w: port %d cannot be exposed", ErrInvalidInput, p)
-		}
-		if _, dup := set[p]; !dup {
-			set[p] = struct{}{}
-			out = append(out, p)
-		}
-	}
-	slices.Sort(out)
-	return out, set, nil
+type createTelemetry struct {
+	id                ID
+	volID             volume.VolumeID
+	storageStart      time.Time
+	storageDone       bool
+	storagePrepareDur time.Duration
+	vmmBoot           time.Duration
+	agentReady        time.Duration
+	bootstrap         time.Duration
 }
 
 func (m *Manager) Create(ctx context.Context, opts CreateOptions) (res Sandbox, retErr error) {
 	totalStart := time.Now()
-	var (
-		id                SandboxID
-		volID             volume.VolumeID
-		storageStart      time.Time
-		storageDone       bool
-		storagePrepareDur time.Duration
-		timings           vmBootTimings
-	)
+	var tele createTelemetry
 	defer func() {
-		if !storageDone && !storageStart.IsZero() {
-			storagePrepareDur = time.Since(storageStart)
+		if !tele.storageDone && !tele.storageStart.IsZero() {
+			tele.storagePrepareDur = time.Since(tele.storageStart)
 		}
-		logCtx := nonNilContext(ctx)
-		if retErr != nil {
-			m.log().ErrorContext(logCtx, "sandbox.create",
-				"sandbox_id", string(id),
-				"volume_id", string(volID),
-				"storage_prepare_ms", storagePrepareDur.Milliseconds(),
-				"vmm_boot_ms", timings.vmmBoot.Milliseconds(),
-				"agent_ready_ms", timings.agentReady.Milliseconds(),
-				"bootstrap_ms", timings.bootstrap.Milliseconds(),
-				"total_ms", time.Since(totalStart).Milliseconds(),
-				"error", errString(retErr),
-			)
-			return
-		}
-		m.log().InfoContext(logCtx, "sandbox.create",
-			"sandbox_id", string(id),
-			"volume_id", string(volID),
-			"storage_prepare_ms", storagePrepareDur.Milliseconds(),
-			"vmm_boot_ms", timings.vmmBoot.Milliseconds(),
-			"agent_ready_ms", timings.agentReady.Milliseconds(),
-			"bootstrap_ms", timings.bootstrap.Milliseconds(),
+		m.logOp(ctx, "sandbox.create", retErr,
+			"sandbox_id", string(tele.id),
+			"volume_id", string(tele.volID),
+			"storage_prepare_ms", tele.storagePrepareDur.Milliseconds(),
+			"vmm_boot_ms", tele.vmmBoot.Milliseconds(),
+			"agent_ready_ms", tele.agentReady.Milliseconds(),
+			"bootstrap_ms", tele.bootstrap.Milliseconds(),
 			"total_ms", time.Since(totalStart).Milliseconds(),
-			"error", "",
 		)
 	}()
 
+	res, err := m.create(ctx, opts, &tele)
+	if err != nil {
+		return Sandbox{}, wrapSubpackageErr("create", err)
+	}
+	return res, nil
+}
+
+func (m *Manager) create(ctx context.Context, opts CreateOptions, tele *createTelemetry) (Sandbox, error) {
 	input, err := m.validateCreateInput(ctx, opts)
 	if err != nil {
 		return Sandbox{}, err
 	}
-	id = input.id
+	tele.id = input.id
 
-	ingressPrep, err := m.prepareIngressRoute(id, opts.Ingress, input.exposedPorts, input.exposedPortSet)
+	ingressPrep, err := m.prepareIngressRoute(input.id, opts.Ingress, input.exposedPorts, input.exposedPortSet)
 	if err != nil {
 		return Sandbox{}, err
 	}
 
-	storageStart = time.Now()
+	tele.storageStart = time.Now()
 	volPrep, err := m.prepareCreateVolume(ctx, opts)
 	if err != nil {
 		return Sandbox{}, err
 	}
-	volID = volPrep.volID
-
-	m.mu.Lock()
-	if m.closed {
-		m.mu.Unlock()
-		m.rollbackNewVolume(volPrep.createdVolID)
-		return Sandbox{}, ErrClosed
-	}
-	if _, exists := m.sandboxes[id]; exists {
-		m.mu.Unlock()
-		m.rollbackNewVolume(volPrep.createdVolID)
-		return Sandbox{}, fmt.Errorf("%w: %s", ErrAlreadyExists, id)
-	}
-	m.sandboxes[id] = nil
-	m.mu.Unlock()
+	tele.volID = volPrep.volID
 
 	st := &createState{
-		id:           id,
+		id:           input.id,
 		createdVolID: volPrep.createdVolID,
 	}
 	defer m.rollbackCreate(st)
+
+	if err := m.reserveSandboxID(input.id); err != nil {
+		return Sandbox{}, err
+	}
+	st.reserved = true
 
 	mountMode := volume.MountModeRW
 	if volPrep.readOnly {
 		mountMode = volume.MountModeRO
 	}
 	st.blk, err = m.volumes.OpenBlockMount(ctx, volume.AcquireMountOptions{
-		VolumeID: volID,
+		VolumeID: volPrep.volID,
 		Branch:   volPrep.branch,
 		Mode:     mountMode,
-		HolderID: string(id),
+		HolderID: string(input.id),
 		TTL:      m.leaseTTL,
 	})
 	if err != nil {
@@ -196,7 +178,7 @@ func (m *Manager) Create(ctx context.Context, opts CreateOptions) (res Sandbox, 
 
 	if m.egressMgr != nil {
 		att, err := m.egressMgr.Attach(ctx, egress.AttachOptions{
-			SandboxID:     string(id),
+			SandboxID:     string(input.id),
 			PolicyID:      opts.EgressPolicyID,
 			InlinePolicy:  opts.InlineEgress,
 			InlineSecrets: opts.InlineSecrets,
@@ -215,7 +197,7 @@ func (m *Manager) Create(ctx context.Context, opts CreateOptions) (res Sandbox, 
 	mergedEnv := mergeStartEnv(opts.Env, st.egressAtt)
 
 	startCfg := vmm.StartConfig{
-		SandboxID:         string(id),
+		SandboxID:         string(input.id),
 		WorkDir:           st.sbWorkDir,
 		VCPUCount:         opts.VCPUCount,
 		MemSizeMiB:        opts.MemSizeMiB,
@@ -234,10 +216,10 @@ func (m *Manager) Create(ctx context.Context, opts CreateOptions) (res Sandbox, 
 		startCfg.HostIP = st.egressAtt.HostIP
 	}
 
-	storagePrepareDur = time.Since(storageStart)
-	storageDone = true
+	tele.storagePrepareDur = time.Since(tele.storageStart)
+	tele.storageDone = true
 
-	caCertPath, err := m.bootAndBootstrapVM(ctx, st, startCfg, input.exposedPorts, mergedEnv, &timings)
+	caCertPath, err := m.bootAndBootstrapVM(ctx, st, startCfg, input.exposedPorts, mergedEnv, tele)
 	if err != nil {
 		return Sandbox{}, err
 	}
@@ -255,14 +237,15 @@ func (m *Manager) Create(ctx context.Context, opts CreateOptions) (res Sandbox, 
 	}
 
 	inst := &instance{
-		id:                id,
-		volumeID:          volID,
+		id:                input.id,
+		volumeID:          volPrep.volID,
 		branch:            volPrep.branch,
 		readOnly:          volPrep.readOnly,
 		vcpuCount:         opts.VCPUCount,
 		memSizeMiB:        opts.MemSizeMiB,
 		egressPolicyID:    egressPolicyID,
 		workDir:           st.sbWorkDir,
+		chrootInstanceDir: st.chrootInstanceDir,
 		vhostSocket:       st.blkSrv.SocketPath(),
 		vsockSocket:       st.vsockPath,
 		vsockCID:          st.vsockCID,
@@ -271,7 +254,7 @@ func (m *Manager) Create(ctx context.Context, opts CreateOptions) (res Sandbox, 
 		exposedPorts:      input.exposedPorts,
 		exposedPortSet:    input.exposedPortSet,
 		baseEnv:           formatEnvMap(opts.Env),
-		ingressLimiter:    newIngressBucket(m.ingressRateBytesPS),
+		ingressLimiter:    newIngressBucket(m.ingressRateBytesPerSec),
 		ingressRegistered: st.ingressRegistered,
 		ingressSummary:    ingressPrep.summary,
 		ingressAuthSecret: ingressPrep.authSecret,
@@ -283,34 +266,48 @@ func (m *Manager) Create(ctx context.Context, opts CreateOptions) (res Sandbox, 
 		agent:             st.agentCli,
 	}
 
-	if m.queries != nil {
-		if _, err := m.queries.InsertSandbox(ctx, insertSandboxParams(inst.info())); err != nil {
-			if isUniqueViolation(err) {
-				return Sandbox{}, fmt.Errorf("%w: %s", ErrAlreadyExists, id)
-			}
-			return Sandbox{}, fmt.Errorf("sandbox: persist metadata: %w", err)
-		}
-		st.dbInserted = true
+	if err := m.persistSandbox(ctx, inst.info()); err != nil {
+		return Sandbox{}, err
 	}
+	st.dbInserted = m.hasMetadataStore()
 
 	hbCtx, hbCancel := context.WithCancel(context.Background())
 	hbDone := make(chan struct{})
-	go m.heartbeatLoop(hbCtx, hbDone, id, st.blk)
-	inst.hbCancel = hbCancel
-	inst.hbDone = hbDone
 
 	m.mu.Lock()
 	if m.closed {
 		m.mu.Unlock()
 		hbCancel()
-		<-hbDone
 		return Sandbox{}, ErrClosed
 	}
-	m.sandboxes[id] = inst
+	inst.hbCancel = hbCancel
+	inst.hbDone = hbDone
+	delete(m.creating, input.id)
+	m.sandboxes[input.id] = inst
 	m.mu.Unlock()
 
+	go m.heartbeatLoop(hbCtx, hbDone, input.id, st.blk)
 	st.committed = true
 	return inst.info(), nil
+}
+
+func (m *Manager) reserveSandboxID(id ID) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed {
+		return ErrClosed
+	}
+	if _, exists := m.sandboxes[id]; exists {
+		return fmt.Errorf("%w: %s", ErrAlreadyExists, id)
+	}
+	if _, creating := m.creating[id]; creating {
+		return fmt.Errorf("%w: %s", ErrAlreadyExists, id)
+	}
+	if m.creating == nil {
+		m.creating = make(map[ID]struct{})
+	}
+	m.creating[id] = struct{}{}
+	return nil
 }
 
 func (m *Manager) validateCreateInput(ctx context.Context, opts CreateOptions) (validatedCreateInput, error) {
@@ -345,14 +342,14 @@ func (m *Manager) validateCreateInput(ctx context.Context, opts CreateOptions) (
 		return validatedCreateInput{}, err
 	}
 
-	var id SandboxID
+	var id ID
 	if opts.ID != "" {
-		if err := ValidateSandboxID(opts.ID); err != nil {
+		if err := opts.ID.Validate(); err != nil {
 			return validatedCreateInput{}, err
 		}
 		id = opts.ID
 	} else {
-		id, err = GenerateSandboxID()
+		id, err = generateID()
 		if err != nil {
 			return validatedCreateInput{}, err
 		}
@@ -366,72 +363,19 @@ func (m *Manager) validateCreateInput(ctx context.Context, opts CreateOptions) (
 	}, nil
 }
 
-func (m *Manager) prepareIngressRoute(id SandboxID, opts *IngressOptions, exposedPorts []uint16, exposedPortSet map[uint16]struct{}) (preparedIngressRoute, error) {
-	if opts != nil && m.ingressStore == nil {
-		return preparedIngressRoute{}, fmt.Errorf("%w: ingress options specified but Manager.Ingress is nil", ErrInvalidInput)
-	}
-	if opts != nil && len(exposedPorts) == 0 {
-		return preparedIngressRoute{}, fmt.Errorf("%w: ingress options require at least one exposed port", ErrInvalidInput)
-	}
-	if m.ingressStore != nil && len(exposedPorts) > 0 && opts == nil {
-		return preparedIngressRoute{}, fmt.Errorf("%w: exposed ports require Ingress options when Manager.Ingress is configured", ErrInvalidInput)
-	}
-	if opts == nil {
-		return preparedIngressRoute{}, nil
-	}
-
-	authSecret := slices.Clone(opts.AuthSecret)
-	if !opts.Public && len(authSecret) == 0 {
-		authSecret = make([]byte, ingress.MinAuthSecretBytes)
-		if _, err := rand.Read(authSecret); err != nil {
-			return preparedIngressRoute{}, fmt.Errorf("sandbox: generate ingress auth secret: %w", err)
-		}
-	}
-	route := ingress.Route{
-		SandboxID:      string(id),
-		ExposedPorts:   exposedPortSet,
-		Public:         opts.Public,
-		AuthSecret:     authSecret,
-		MaxConns:       opts.MaxConns,
-		MaxBytesPerSec: opts.MaxBytesPerSec,
-	}
-	if err := ingress.ValidateRoute(route); err != nil {
-		return preparedIngressRoute{}, fmt.Errorf("%w: %w", ErrInvalidInput, err)
-	}
-	effectiveMaxConns := route.MaxConns
-	if effectiveMaxConns == 0 {
-		effectiveMaxConns = ingress.DefaultMaxConns
-	}
-	summary := &IngressSummary{
-		Public:         route.Public,
-		MaxConns:       effectiveMaxConns,
-		MaxBytesPerSec: route.MaxBytesPerSec,
-	}
-	var savedSecret []byte
-	if !route.Public {
-		savedSecret = slices.Clone(authSecret)
-	}
-	return preparedIngressRoute{
-		hasRoute:   true,
-		route:      route,
-		summary:    summary,
-		authSecret: savedSecret,
-	}, nil
-}
-
 func (m *Manager) prepareCreateVolume(ctx context.Context, opts CreateOptions) (preparedVolume, error) {
 	if opts.Existing != nil {
 		if err := volume.ValidateVolumeID(opts.Existing.VolumeID); err != nil {
-			return preparedVolume{}, fmt.Errorf("%w: %v", ErrInvalidInput, err)
+			return preparedVolume{}, fmt.Errorf("%w: %w", ErrInvalidInput, err)
 		}
 		if err := volume.ValidateRefName(opts.Existing.Branch); err != nil {
-			return preparedVolume{}, fmt.Errorf("%w: %v", ErrInvalidInput, err)
+			return preparedVolume{}, fmt.Errorf("%w: %w", ErrInvalidInput, err)
 		}
 		vol, err := m.volumes.GetVolume(ctx, opts.Existing.VolumeID)
 		if err != nil {
 			return preparedVolume{}, err
 		}
-		if vol.Kind != volume.VolumeKindRootfs {
+		if vol.Kind != volume.KindRootfs {
 			return preparedVolume{}, fmt.Errorf("%w: volume %s has kind %q", ErrVolumeKindMismatch, vol.ID, vol.Kind)
 		}
 		return preparedVolume{
@@ -447,20 +391,17 @@ func (m *Manager) prepareCreateVolume(ctx context.Context, opts CreateOptions) (
 	if m.images == nil {
 		return preparedVolume{}, fmt.Errorf("%w: ImageResolver is required for NewVolume", ErrInvalidInput)
 	}
-	m.mu.RLock()
-	closed := m.closed
-	m.mu.RUnlock()
-	if closed {
+	if m.isClosed() {
 		return preparedVolume{}, ErrClosed
 	}
 
-	src, err := m.images.Resolve(ctx, opts.NewVolume.ImageRef)
+	src, err := m.images(ctx, opts.NewVolume.ImageRef)
 	if err != nil {
 		return preparedVolume{}, err
 	}
-	vol, _, err := m.volumes.CreateVolume(ctx, volume.CreateVolumeOptions{
+	vol, _, err := m.volumes.CreateVolume(ctx, volume.CreateOptions{
 		Name:          opts.NewVolume.VolumeName,
-		Kind:          volume.VolumeKindRootfs,
+		Kind:          volume.KindRootfs,
 		Rootfs:        &src,
 		DefaultBranch: opts.NewVolume.DefaultBranch,
 		Quota:         opts.NewVolume.Quota,
@@ -492,11 +433,11 @@ func (m *Manager) setupRuntimeSockets(ctx context.Context, st *createState) erro
 		if err := os.MkdirAll(runtimePaths.ChrootDir, 0o750); err != nil {
 			return err
 		}
-		if len(runtimePaths.HostRootfsSock) >= maxUDSPathLen {
-			return fmt.Errorf("%w: unix socket path %q length %d >= %d", ErrInvalidInput, runtimePaths.HostRootfsSock, len(runtimePaths.HostRootfsSock), maxUDSPathLen)
+		if err := validateUDSPath(runtimePaths.HostRootfsSock); err != nil {
+			return err
 		}
-		if len(runtimePaths.HostVsockPath) >= maxUDSPathLen {
-			return fmt.Errorf("%w: unix socket path %q length %d >= %d", ErrInvalidInput, runtimePaths.HostVsockPath, len(runtimePaths.HostVsockPath), maxUDSPathLen)
+		if err := validateUDSPath(runtimePaths.HostVsockPath); err != nil {
+			return err
 		}
 		st.vhostSock = runtimePaths.HostRootfsSock
 		st.vsockPath = runtimePaths.HostVsockPath
@@ -516,7 +457,7 @@ func (m *Manager) setupRuntimeSockets(ctx context.Context, st *createState) erro
 		return err
 	}
 	var err error
-	st.blkSrv, err = m.blockServer.Serve(context.Background(), st.vhostSock, st.blk)
+	st.blkSrv, err = m.blockDriver.Serve(context.Background(), st.vhostSock, st.blk)
 	if err != nil {
 		return err
 	}
@@ -539,22 +480,22 @@ func (m *Manager) bootAndBootstrapVM(
 	startCfg vmm.StartConfig,
 	exposedPorts []uint16,
 	mergedEnv map[string]string,
-	timings *vmBootTimings,
+	tele *createTelemetry,
 ) (string, error) {
 	vmmStart := time.Now()
 	var err error
 	st.vmInst, err = m.vmmDriver.Start(ctx, startCfg)
-	timings.vmmBoot = time.Since(vmmStart)
+	tele.vmmBoot = time.Since(vmmStart)
 	if err != nil {
 		return "", err
 	}
 
-	st.agentCli = agentproto.NewDialClient(func(dialCtx context.Context) (io.ReadWriteCloser, error) {
+	st.agentCli = agentproto.NewClient(func(dialCtx context.Context) (io.ReadWriteCloser, error) {
 		return st.vmInst.DialGuest(dialCtx, startCfg.AgentPort)
 	})
 	agentStart := time.Now()
 	_, err = st.agentCli.WaitReady(ctx, agentPollInterval)
-	timings.agentReady = time.Since(agentStart)
+	tele.agentReady = time.Since(agentStart)
 	if err != nil {
 		return "", err
 	}
@@ -568,13 +509,13 @@ func (m *Manager) bootAndBootstrapVM(
 	}
 	bootStart := time.Now()
 	bootResp, err := st.agentCli.Bootstrap(ctx, bootReq)
-	timings.bootstrap = time.Since(bootStart)
+	tele.bootstrap = time.Since(bootStart)
 	if err != nil {
 		return "", err
 	}
 	caCertPath := bootResp.CACertPath
 	if len(bootReq.CACertPEM) > 0 && caCertPath == "" {
-		caCertPath = defaultGuestCACertPath
+		caCertPath = agentproto.DefaultCACertPath
 	}
 	return caCertPath, nil
 }
@@ -583,101 +524,66 @@ func (m *Manager) rollbackCreate(st *createState) {
 	if st.committed {
 		return
 	}
-	if st.ingressRegistered && m.ingressStore != nil {
-		m.ingressStore.Unregister(string(st.id))
-	}
 	cleanCtx, cancel := context.WithTimeout(context.Background(), cleanupTimeout)
 	defer cancel()
-	if st.dbInserted && m.queries != nil {
-		if _, err := m.queries.DeleteSandbox(cleanCtx, string(st.id)); err != nil {
-			m.log().Warn("sandbox.create_rollback_failed", "sandbox_id", string(st.id), "step", "delete_db", "error", err)
+
+	warnStep := func(step string, err error) {
+		m.log().Warn("sandbox.create_rollback_failed",
+			"sandbox_id", string(st.id),
+			"step", step,
+			"error", err,
+		)
+	}
+
+	if st.dbInserted {
+		if err := m.deletePersistedSandbox(cleanCtx, st.id); err != nil {
+			warnStep("delete_db", err)
 		}
 	}
-	if st.agentCli != nil {
-		if err := st.agentCli.Close(); err != nil {
-			m.log().Warn("sandbox.create_rollback_failed", "sandbox_id", string(st.id), "step", "close_agent", "error", err)
-		}
+
+	m.cleanupRuntimeResources(cleanCtx, cleanCtx, runtimeResources{
+		id:                st.id,
+		ingressRegistered: st.ingressRegistered,
+		agent:             st.agentCli,
+		vm:                st.vmInst,
+		blkServer:         st.blkSrv,
+		egressAttached:    st.egressAtt != nil,
+		blk:               st.blk,
+		workDir:           st.sbWorkDir,
+		chrootInstanceDir: st.chrootInstanceDir,
+		vhostSocket:       st.vhostSock,
+		vsockSocket:       st.vsockPath,
+		vsockCID:          st.vsockCID,
+	}, warnStep)
+
+	if st.reserved {
+		m.mu.Lock()
+		delete(m.creating, st.id)
+		m.mu.Unlock()
 	}
-	if st.vmInst != nil {
-		if err := st.vmInst.Stop(cleanCtx); err != nil {
-			m.log().Warn("sandbox.create_rollback_failed", "sandbox_id", string(st.id), "step", "stop_vm", "error", err)
-		}
-	}
-	if st.blkSrv != nil {
-		if err := st.blkSrv.Close(); err != nil {
-			m.log().Warn("sandbox.create_rollback_failed", "sandbox_id", string(st.id), "step", "close_block_server", "error", err)
-		}
-	}
-	if st.egressAtt != nil && m.egressMgr != nil {
-		if err := m.egressMgr.Detach(cleanCtx, string(st.id)); err != nil {
-			m.log().Warn("sandbox.create_rollback_failed", "sandbox_id", string(st.id), "step", "detach_egress", "error", err)
-		}
-	}
-	if st.blk != nil {
-		if err := st.blk.Close(cleanCtx); err != nil {
-			m.log().Warn("sandbox.create_rollback_failed", "sandbox_id", string(st.id), "step", "close_block_mount", "error", err)
-		}
-	}
-	if st.vhostSock != "" {
-		_ = os.Remove(st.vhostSock)
-	}
-	if st.vsockPath != "" {
-		_ = os.Remove(st.vsockPath)
-	}
-	if st.sbWorkDir != "" {
-		_ = os.RemoveAll(st.sbWorkDir)
-	}
-	if st.chrootInstanceDir != "" {
-		_ = os.RemoveAll(st.chrootInstanceDir)
-	}
-	if st.vsockCID >= 3 {
-		m.cids.release(st.vsockCID)
-	}
-	m.mu.Lock()
-	if m.sandboxes[st.id] == nil {
-		delete(m.sandboxes, st.id)
-	}
-	m.mu.Unlock()
-	m.rollbackNewVolume(st.createdVolID)
+	m.rollbackNewVolume(cleanCtx, st.createdVolID)
 }
 
-func (m *Manager) heartbeatLoop(ctx context.Context, done chan struct{}, id SandboxID, blk *volume.BlockMount) {
-	defer close(done)
-	if blk == nil {
-		return
-	}
-	interval := max(m.leaseTTL/3, minHeartbeatInterval)
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			hbCtx, cancel := context.WithTimeout(ctx, interval)
-			if _, err := blk.Heartbeat(hbCtx, m.leaseTTL); err != nil && ctx.Err() == nil {
-				m.log().Warn("sandbox.heartbeat_failed", "sandbox_id", string(id), "error", err)
-			}
-			cancel()
-		}
-	}
-}
-
-func (m *Manager) rollbackNewVolume(volID volume.VolumeID) {
+func (m *Manager) rollbackNewVolume(cleanCtx context.Context, volID volume.VolumeID) {
 	if volID == "" {
 		return
 	}
-	cleanCtx, cancel := context.WithTimeout(context.Background(), cleanupTimeout)
-	defer cancel()
 	if err := m.volumes.DeleteVolume(cleanCtx, volID); err != nil {
 		m.log().Warn("sandbox.rollback_volume_failed", "volume_id", string(volID), "error", err)
 	}
 }
 
-func shortUDSPath(workDir string, suffix string) (string, error) {
+func validateUDSPath(path string) error {
+	if len(path) >= maxUDSPathLen {
+		return fmt.Errorf("%w: unix socket path %q length %d >= %d", ErrInvalidInput, path, len(path), maxUDSPathLen)
+	}
+	return nil
+}
+
+func shortUDSPath(workDir, suffix string) (string, error) {
 	cand := filepath.Join(workDir, suffix+".sock")
-	if len(cand) >= maxUDSPathLen {
-		return "", fmt.Errorf("%w: unix socket path %q length %d >= %d", ErrInvalidInput, cand, len(cand), maxUDSPathLen)
+	if err := validateUDSPath(cand); err != nil {
+		return "", err
 	}
 	return cand, nil
 }

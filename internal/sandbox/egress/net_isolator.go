@@ -11,6 +11,11 @@ import (
 const (
 	DefaultTAPBaseCIDR   = "10.200.0.0/16"
 	DefaultTAPNamePrefix = "btap"
+
+	minTAPBasePrefixBits = 8
+	maxTAPBasePrefixBits = 30
+	sandboxSubnetBits    = 30
+	sandboxSubnetSize    = 4
 )
 
 type NetworkAllocation struct {
@@ -36,11 +41,12 @@ type TAPIsolatorOptions struct {
 }
 
 type SubnetAllocator struct {
-	mu       sync.Mutex
 	baseIP   uint32
 	maxSlots int
-	used     map[int]string
-	byID     map[string]int
+
+	mu   sync.Mutex
+	used map[int]struct{}
+	byID map[string]int
 }
 
 func NewSubnetAllocator(baseCIDR string) (*SubnetAllocator, error) {
@@ -51,21 +57,21 @@ func NewSubnetAllocator(baseCIDR string) (*SubnetAllocator, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%w: invalid base CIDR %q: %w", ErrInvalidInput, baseCIDR, err)
 	}
-	addr := pfx.Masked().Addr().Unmap()
-	if !addr.Is4() {
+	if !pfx.Addr().Is4() {
 		return nil, fmt.Errorf("%w: TAP base CIDR must be IPv4: %q", ErrInvalidInput, baseCIDR)
 	}
+	addr := pfx.Masked().Addr()
 	bits := pfx.Bits()
-	if bits > 30 || bits < 8 {
-		return nil, fmt.Errorf("%w: TAP base CIDR prefix length must be between /8 and /30: %q", ErrInvalidInput, baseCIDR)
+	if bits > maxTAPBasePrefixBits || bits < minTAPBasePrefixBits {
+		return nil, fmt.Errorf("%w: TAP base CIDR prefix length must be between /%d and /%d: %q", ErrInvalidInput, minTAPBasePrefixBits, maxTAPBasePrefixBits, baseCIDR)
 	}
 	b := addr.As4()
 	base := binary.BigEndian.Uint32(b[:])
-	maxSlots := 1 << (30 - bits)
+	maxSlots := 1 << (sandboxSubnetBits - bits)
 	return &SubnetAllocator{
 		baseIP:   base,
 		maxSlots: maxSlots,
-		used:     make(map[int]string),
+		used:     make(map[int]struct{}),
 		byID:     make(map[string]int),
 	}, nil
 }
@@ -81,7 +87,7 @@ func (a *SubnetAllocator) Allocate(sandboxID string) (int, NetworkAllocation, er
 		return 0, NetworkAllocation{}, fmt.Errorf("%w: %s", ErrAlreadyAttached, sandboxID)
 	}
 	slot := -1
-	for i := 0; i < a.maxSlots; i++ {
+	for i := range a.maxSlots {
 		if _, taken := a.used[i]; !taken {
 			slot = i
 			break
@@ -90,10 +96,10 @@ func (a *SubnetAllocator) Allocate(sandboxID string) (int, NetworkAllocation, er
 	if slot < 0 {
 		return 0, NetworkAllocation{}, fmt.Errorf("%w: no free /30 subnets available", ErrInvalidInput)
 	}
-	a.used[slot] = sandboxID
+	a.used[slot] = struct{}{}
 	a.byID[sandboxID] = slot
 
-	netIP := a.baseIP + uint32(slot*4)
+	netIP := a.baseIP + uint32(slot*sandboxSubnetSize)
 	hostIP := uint32ToIPv4(netIP + 1)
 	guestIP := uint32ToIPv4(netIP + 2)
 	networkAddr := uint32ToIPv4(netIP)
@@ -102,7 +108,7 @@ func (a *SubnetAllocator) Allocate(sandboxID string) (int, NetworkAllocation, er
 	return slot, NetworkAllocation{
 		HostIP:     hostIP.String(),
 		GuestIP:    guestIP.String(),
-		SubnetCIDR: fmt.Sprintf("%s/30", networkAddr.String()),
+		SubnetCIDR: netip.PrefixFrom(networkAddr, sandboxSubnetBits).String(),
 		GuestMAC:   mac,
 	}, nil
 }
@@ -135,16 +141,16 @@ func NewLoopbackIsolator() *LoopbackIsolator {
 	}
 }
 
-func (l *LoopbackIsolator) Setup(ctx context.Context, sandboxID string) (NetworkAllocation, error) {
+func (li *LoopbackIsolator) Setup(ctx context.Context, sandboxID string) (NetworkAllocation, error) {
 	if ctx == nil {
 		return NetworkAllocation{}, ErrNilContext
 	}
 	if sandboxID == "" {
 		return NetworkAllocation{}, fmt.Errorf("%w: sandbox id must not be empty", ErrInvalidInput)
 	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if _, exists := l.active[sandboxID]; exists {
+	li.mu.Lock()
+	defer li.mu.Unlock()
+	if _, exists := li.active[sandboxID]; exists {
 		return NetworkAllocation{}, fmt.Errorf("%w: %s", ErrAlreadyAttached, sandboxID)
 	}
 	alloc := NetworkAllocation{
@@ -152,11 +158,11 @@ func (l *LoopbackIsolator) Setup(ctx context.Context, sandboxID string) (Network
 		GuestIP:    "127.0.0.1",
 		SubnetCIDR: "127.0.0.1/32",
 	}
-	l.active[sandboxID] = alloc
+	li.active[sandboxID] = alloc
 	return alloc, nil
 }
 
-func (l *LoopbackIsolator) Activate(ctx context.Context, sandboxID string, proxyPort uint16) error {
+func (li *LoopbackIsolator) Activate(ctx context.Context, sandboxID string, proxyPort uint16) error {
 	if ctx == nil {
 		return ErrNilContext
 	}
@@ -166,27 +172,27 @@ func (l *LoopbackIsolator) Activate(ctx context.Context, sandboxID string, proxy
 	if proxyPort == 0 {
 		return fmt.Errorf("%w: proxy port must not be zero", ErrInvalidInput)
 	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if _, exists := l.active[sandboxID]; !exists {
+	li.mu.Lock()
+	defer li.mu.Unlock()
+	if _, exists := li.active[sandboxID]; !exists {
 		return fmt.Errorf("%w: %s", ErrNotAttached, sandboxID)
 	}
 	return nil
 }
 
-func (l *LoopbackIsolator) Teardown(ctx context.Context, sandboxID string) error {
+func (li *LoopbackIsolator) Teardown(ctx context.Context, sandboxID string) error {
 	if ctx == nil {
 		return ErrNilContext
 	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	delete(l.active, sandboxID)
+	li.mu.Lock()
+	defer li.mu.Unlock()
+	delete(li.active, sandboxID)
 	return nil
 }
 
-func (l *LoopbackIsolator) Close() error {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	clear(l.active)
+func (li *LoopbackIsolator) Close() error {
+	li.mu.Lock()
+	defer li.mu.Unlock()
+	clear(li.active)
 	return nil
 }

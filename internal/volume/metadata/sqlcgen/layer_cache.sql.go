@@ -30,7 +30,6 @@ updated AS (
     SET ref_count = l.ref_count - l.delta
     FROM locked l
     WHERE o.object_key = l.object_key AND l.ref_count > l.delta
-    RETURNING o.object_key
 ),
 deleted AS (
     DELETE FROM volume.layer_cache_object_refs o
@@ -48,6 +47,9 @@ type DecLayerCacheObjectRefsParams struct {
 	Deltas     []int64
 }
 
+// DecLayerCacheObjectRefs locks target ref rows in ascending object_key order
+// inside a MATERIALIZED CTE to prevent deadlocks, decrements surviving rows,
+// and deletes/returns keys whose ref_count reaches zero.
 func (q *Queries) DecLayerCacheObjectRefs(ctx context.Context, arg DecLayerCacheObjectRefsParams) ([]string, error) {
 	rows, err := q.db.Query(ctx, decLayerCacheObjectRefs, arg.ObjectKeys, arg.Deltas)
 	if err != nil {
@@ -148,6 +150,9 @@ WHERE layer_id = $1
 FOR SHARE
 `
 
+// GetLayerCacheEntryForShare locks a parent cache row in shared mode while a
+// child entry increments shared object refcounts, preventing concurrent parent
+// deletion (which acquires FOR UPDATE) from freeing referenced objects.
 func (q *Queries) GetLayerCacheEntryForShare(ctx context.Context, layerID string) (VolumeLayerCacheEntry, error) {
 	row := q.db.QueryRow(ctx, getLayerCacheEntryForShare, layerID)
 	var i VolumeLayerCacheEntry
@@ -187,6 +192,9 @@ WHERE layer_id = $1
 FOR UPDATE
 `
 
+// GetLayerCacheEntryForUpdate acquires an exclusive lock on a cache row before
+// deleting it and decrementing its object refcounts, serializing against
+// GetLayerCacheEntryForShare in concurrent child builds.
 func (q *Queries) GetLayerCacheEntryForUpdate(ctx context.Context, layerID string) (VolumeLayerCacheEntry, error) {
 	row := q.db.QueryRow(ctx, getLayerCacheEntryForUpdate, layerID)
 	var i VolumeLayerCacheEntry
@@ -249,7 +257,18 @@ INSERT INTO volume.layer_cache_entries (
     inode_count,
     created_at_ns
 ) VALUES (
-    $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12
+    $1,
+    $2,
+    $3,
+    $4,
+    $5,
+    $6,
+    $7,
+    $8,
+    $9,
+    $10,
+    $11,
+    $12
 )
 ON CONFLICT (layer_id) DO NOTHING
 `
@@ -309,25 +328,25 @@ func (q *Queries) InsertLayerCachePendingObjectDeletes(ctx context.Context, arg 
 }
 
 const listLayerCachePendingObjectDeletes = `-- name: ListLayerCachePendingObjectDeletes :many
-SELECT object_key, created_at_ns
+SELECT object_key
 FROM volume.layer_cache_pending_object_deletes
 ORDER BY created_at_ns ASC, object_key ASC
 LIMIT $1
 `
 
-func (q *Queries) ListLayerCachePendingObjectDeletes(ctx context.Context, limit int32) ([]VolumeLayerCachePendingObjectDelete, error) {
+func (q *Queries) ListLayerCachePendingObjectDeletes(ctx context.Context, limit int32) ([]string, error) {
 	rows, err := q.db.Query(ctx, listLayerCachePendingObjectDeletes, limit)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []VolumeLayerCachePendingObjectDelete{}
+	items := []string{}
 	for rows.Next() {
-		var i VolumeLayerCachePendingObjectDelete
-		if err := rows.Scan(&i.ObjectKey, &i.CreatedAtNs); err != nil {
+		var object_key string
+		if err := rows.Scan(&object_key); err != nil {
 			return nil, err
 		}
-		items = append(items, i)
+		items = append(items, object_key)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

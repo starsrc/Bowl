@@ -3,15 +3,26 @@ package egress
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"log/slog"
-	"maps"
 	"net"
+	"slices"
 	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 )
+
+var defaultDenyPolicy = mustCompileDefaultPolicy()
+
+func mustCompileDefaultPolicy() *CompiledPolicy {
+	compiled, err := CompilePolicy(DefaultPolicy())
+	if err != nil {
+		panic(fmt.Sprintf("egress: compile default policy: %v", err))
+	}
+	return compiled
+}
 
 type AttachOptions struct {
 	SandboxID     string
@@ -61,13 +72,11 @@ type Manager struct {
 	logger            *slog.Logger
 	stats             managerStats
 
-	mu       sync.Mutex
-	closed   bool
-	attached map[string]*attachedSandbox
-}
-
-func (m *Manager) Stats() Stats {
-	return m.stats.snapshot()
+	mu        sync.Mutex
+	closed    bool
+	attached  map[string]*attachedSandbox
+	attaching map[string]struct{}
+	inflight  sync.WaitGroup
 }
 
 func NewManager(ctx context.Context, opts ManagerOptions) (*Manager, error) {
@@ -80,7 +89,7 @@ func NewManager(ctx context.Context, opts ManagerOptions) (*Manager, error) {
 	var store *pgStore
 	if opts.DB != nil {
 		var err error
-		store, err = newPGStore(ctx, StoreOptions{
+		store, err = newPGStore(ctx, storeOptions{
 			DB:        opts.DB,
 			MasterKey: opts.MasterKey,
 		})
@@ -107,6 +116,11 @@ func NewManager(ctx context.Context, opts ManagerOptions) (*Manager, error) {
 		logger = slog.New(slog.DiscardHandler)
 	}
 
+	var upstreamTLS *tls.Config
+	if opts.UpstreamTLSConfig != nil {
+		upstreamTLS = opts.UpstreamTLSConfig.Clone()
+	}
+
 	return &Manager{
 		store:             store,
 		isolator:          opts.Isolator,
@@ -114,10 +128,15 @@ func NewManager(ctx context.Context, opts ManagerOptions) (*Manager, error) {
 		auditSink:         auditSink,
 		memAudit:          memAudit,
 		dialTimeout:       opts.DialTimeout,
-		upstreamTLSConfig: opts.UpstreamTLSConfig,
+		upstreamTLSConfig: upstreamTLS,
 		logger:            logger,
 		attached:          make(map[string]*attachedSandbox),
+		attaching:         make(map[string]struct{}),
 	}, nil
+}
+
+func (m *Manager) Stats() Stats {
+	return m.stats.snapshot()
 }
 
 func (m *Manager) Attach(ctx context.Context, opts AttachOptions) (Attachment, error) {
@@ -135,7 +154,7 @@ func (m *Manager) Attach(ctx context.Context, opts AttachOptions) (Attachment, e
 	if err != nil {
 		return Attachment{}, err
 	}
-	secrets := combineSecrets(dbSecrets, inlineSecrets)
+	secrets := slices.Concat(dbSecrets, inlineSecrets)
 	compiled, err := CompilePolicy(pol)
 	if err != nil {
 		return Attachment{}, err
@@ -150,27 +169,41 @@ func (m *Manager) Attach(ctx context.Context, opts AttachOptions) (Attachment, e
 		m.mu.Unlock()
 		return Attachment{}, fmt.Errorf("%w: %s", ErrAlreadyAttached, opts.SandboxID)
 	}
-	m.attached[opts.SandboxID] = nil
+	if _, pending := m.attaching[opts.SandboxID]; pending {
+		m.mu.Unlock()
+		return Attachment{}, fmt.Errorf("%w: %s", ErrAlreadyAttached, opts.SandboxID)
+	}
+	m.attaching[opts.SandboxID] = struct{}{}
+	m.inflight.Add(1)
 	m.mu.Unlock()
 
-	cleanupReservation := true
+	var (
+		setupDone bool
+		proxy     *sandboxProxy
+		committed bool
+	)
 	defer func() {
-		if cleanupReservation {
-			m.mu.Lock()
-			if m.attached[opts.SandboxID] == nil {
-				delete(m.attached, opts.SandboxID)
+		if !committed {
+			if proxy != nil {
+				_ = proxy.Close()
 			}
+			if setupDone {
+				_ = m.isolator.Teardown(context.Background(), opts.SandboxID)
+			}
+			m.mu.Lock()
+			delete(m.attaching, opts.SandboxID)
 			m.mu.Unlock()
 		}
+		m.inflight.Done()
 	}()
 
 	alloc, err := m.isolator.Setup(ctx, opts.SandboxID)
 	if err != nil {
 		return Attachment{}, err
 	}
+	setupDone = true
 
-	dialer := NewSafeDialer(compiled, m.resolver, m.dialTimeout)
-	proxy, err := newSandboxProxy(proxyConfig{
+	proxy, err = newSandboxProxy(proxyConfig{
 		SandboxID:         opts.SandboxID,
 		PolicyID:          pol.ID,
 		Policy:            compiled,
@@ -178,40 +211,34 @@ func (m *Manager) Attach(ctx context.Context, opts AttachOptions) (Attachment, e
 		ListenAddr:        net.JoinHostPort(alloc.HostIP, "0"),
 		Resolver:          m.resolver,
 		DialTimeout:       m.dialTimeout,
-		Dialer:            dialer,
 		Audit:             m.auditSink,
 		UpstreamTLSConfig: m.upstreamTLSConfig,
 		Logger:            m.logger,
 		Stats:             &m.stats,
 	})
 	if err != nil {
-		_ = m.isolator.Teardown(context.Background(), opts.SandboxID)
 		return Attachment{}, err
 	}
 
-	proxyPort, err := proxy.Port()
+	proxyPort, err := proxy.port()
 	if err != nil {
-		_ = proxy.Close()
-		_ = m.isolator.Teardown(context.Background(), opts.SandboxID)
 		return Attachment{}, err
 	}
 	if err := m.isolator.Activate(ctx, opts.SandboxID, proxyPort); err != nil {
-		_ = proxy.Close()
-		_ = m.isolator.Teardown(context.Background(), opts.SandboxID)
 		return Attachment{}, err
 	}
 
-	proxyURL := proxy.URL()
+	proxyURL := proxy.url()
 	att := Attachment{
 		PolicyID:      pol.ID,
-		ProxyAddr:     proxy.Addr(),
+		ProxyAddr:     proxy.addr(),
 		ProxyURL:      proxyURL,
 		TapDeviceName: alloc.DeviceName,
 		HostIP:        alloc.HostIP,
 		GuestIP:       alloc.GuestIP,
 		SubnetCIDR:    alloc.SubnetCIDR,
 		GuestMAC:      alloc.GuestMAC,
-		CACertPEM:     proxy.CACertPEM(),
+		CACertPEM:     proxy.caCertPEM(),
 		Env: map[string]string{
 			"HTTP_PROXY":  proxyURL,
 			"HTTPS_PROXY": proxyURL,
@@ -224,21 +251,19 @@ func (m *Manager) Attach(ctx context.Context, opts AttachOptions) (Attachment, e
 
 	m.mu.Lock()
 	if m.closed {
-		delete(m.attached, opts.SandboxID)
 		m.mu.Unlock()
-		_ = proxy.Close()
-		_ = m.isolator.Teardown(context.Background(), opts.SandboxID)
 		return Attachment{}, ErrClosed
 	}
+	delete(m.attaching, opts.SandboxID)
 	m.attached[opts.SandboxID] = &attachedSandbox{
 		proxy:         proxy,
 		policyID:      opts.PolicyID,
 		inlineSecrets: inlineSecrets,
 	}
-	cleanupReservation = false
+	committed = true
 	m.mu.Unlock()
 
-	return cloneAttachment(att), nil
+	return att, nil
 }
 
 func (m *Manager) Detach(ctx context.Context, sandboxID string) error {
@@ -250,19 +275,16 @@ func (m *Manager) Detach(ctx context.Context, sandboxID string) error {
 	}
 	m.mu.Lock()
 	entry, ok := m.attached[sandboxID]
-	if !ok || entry == nil {
+	if !ok {
 		m.mu.Unlock()
 		return fmt.Errorf("%w: %s", ErrNotAttached, sandboxID)
 	}
 	delete(m.attached, sandboxID)
+	m.inflight.Add(1)
 	m.mu.Unlock()
+	defer m.inflight.Done()
 
-	proxyErr := entry.proxy.Close()
-	isoErr := m.isolator.Teardown(ctx, sandboxID)
-	if proxyErr != nil {
-		return proxyErr
-	}
-	return isoErr
+	return errors.Join(entry.proxy.Close(), m.isolator.Teardown(ctx, sandboxID))
 }
 
 func (m *Manager) Close() error {
@@ -272,31 +294,17 @@ func (m *Manager) Close() error {
 		return nil
 	}
 	m.closed = true
-	entries := make(map[string]*attachedSandbox, len(m.attached))
-	maps.Copy(entries, m.attached)
-	clear(m.attached)
+	entries := m.attached
+	m.attached = nil
 	m.mu.Unlock()
 
-	var firstErr error
+	var errs []error
 	for id, entry := range entries {
-		if entry != nil && entry.proxy != nil {
-			if err := entry.proxy.Close(); err != nil && firstErr == nil {
-				firstErr = err
-			}
-		}
-		if err := m.isolator.Teardown(context.Background(), id); err != nil && firstErr == nil {
-			firstErr = err
-		}
+		errs = append(errs, entry.proxy.Close(), m.isolator.Teardown(context.Background(), id))
 	}
-	if err := m.isolator.Close(); err != nil && firstErr == nil {
-		firstErr = err
-	}
-	if m.store != nil {
-		if err := m.store.Close(); err != nil && firstErr == nil {
-			firstErr = err
-		}
-	}
-	return firstErr
+	m.inflight.Wait()
+	errs = append(errs, m.isolator.Close())
+	return errors.Join(errs...)
 }
 
 func (m *Manager) resolveAttachPolicy(ctx context.Context, opts AttachOptions) (Policy, []runtimeSecret, []runtimeSecret, error) {
@@ -343,34 +351,12 @@ func (m *Manager) resolveAttachPolicy(ctx context.Context, opts AttachOptions) (
 	return pol, dbSecrets, inlineSecrets, nil
 }
 
-func combineSecrets(dbSecrets, inlineSecrets []runtimeSecret) []runtimeSecret {
-	if len(dbSecrets) == 0 && len(inlineSecrets) == 0 {
-		return nil
-	}
-	out := make([]runtimeSecret, 0, len(dbSecrets)+len(inlineSecrets))
-	out = append(out, dbSecrets...)
-	out = append(out, inlineSecrets...)
-	return out
-}
-
-func (m *Manager) attachedForPolicy(policyID PolicyID) []*attachedSandbox {
+func (m *Manager) attachedMatching(pred func(*attachedSandbox) bool) []*attachedSandbox {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	var list []*attachedSandbox
 	for _, entry := range m.attached {
-		if entry != nil && entry.proxy != nil && entry.policyID == policyID {
-			list = append(list, entry)
-		}
-	}
-	return list
-}
-
-func (m *Manager) allPolicyBackedAttached() []*attachedSandbox {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	var list []*attachedSandbox
-	for _, entry := range m.attached {
-		if entry != nil && entry.proxy != nil && entry.policyID != "" {
+		if pred(entry) {
 			list = append(list, entry)
 		}
 	}
@@ -381,32 +367,32 @@ func (m *Manager) refreshPolicySandboxes(ctx context.Context, policyID PolicyID,
 	if m.store == nil {
 		return
 	}
-	targets := m.attachedForPolicy(policyID)
+	targets := m.attachedMatching(func(e *attachedSandbox) bool {
+		return e.policyID == policyID
+	})
 	if len(targets) == 0 {
 		return
 	}
 	pol, dbSecrets, err := m.store.resolvePolicyAndSecrets(ctx, policyID)
 	if err != nil {
+		m.logger.Warn("egress.policy_refresh_failed", "policy_id", string(policyID), "error", err)
 		m.failClosedSandboxes(targets)
 		return
 	}
 	compiled, err := CompilePolicy(pol)
 	if err != nil {
+		m.logger.Warn("egress.policy_compile_failed", "policy_id", string(policyID), "error", err)
 		m.failClosedSandboxes(targets)
 		return
 	}
 	for _, entry := range targets {
-		entry.proxy.updateSnapshot(compiled, combineSecrets(dbSecrets, entry.inlineSecrets), closeTunnels)
+		entry.proxy.updateSnapshot(compiled, slices.Concat(dbSecrets, entry.inlineSecrets), closeTunnels)
 	}
 }
 
 func (m *Manager) failClosedSandboxes(targets []*attachedSandbox) {
-	if len(targets) == 0 {
-		return
-	}
-	denyAll, _ := CompilePolicy(DefaultPolicy())
 	for _, entry := range targets {
-		entry.proxy.updateSnapshot(denyAll, nil, true)
+		entry.proxy.updateSnapshot(defaultDenyPolicy, nil, true)
 	}
 }
 
@@ -416,7 +402,9 @@ func (m *Manager) refreshSandboxesForSecret(ctx context.Context, secretID Secret
 	}
 	candidates := affected
 	if candidates == nil {
-		candidates = m.allPolicyBackedAttached()
+		candidates = m.attachedMatching(func(e *attachedSandbox) bool {
+			return e.policyID != ""
+		})
 	}
 	if len(candidates) == 0 {
 		return
@@ -430,190 +418,24 @@ func (m *Manager) refreshSandboxesForSecret(ctx context.Context, secretID Secret
 	for policyID, entries := range byPolicy {
 		pol, dbSecrets, err := m.store.resolvePolicyAndSecrets(ctx, policyID)
 		if err != nil {
+			m.logger.Warn("egress.secret_refresh_failed", "policy_id", string(policyID), "secret_id", string(secretID), "error", err)
 			m.failClosedSandboxes(entries)
 			continue
 		}
 		compiled, err := CompilePolicy(pol)
 		if err != nil {
+			m.logger.Warn("egress.secret_policy_compile_failed", "policy_id", string(policyID), "secret_id", string(secretID), "error", err)
 			m.failClosedSandboxes(entries)
 			continue
 		}
-		hasInPolicy := false
-		for _, s := range dbSecrets {
-			if s.ID == secretID {
-				hasInPolicy = true
-				break
-			}
-		}
+		hasInPolicy := slices.ContainsFunc(dbSecrets, func(s runtimeSecret) bool {
+			return s.ID == secretID
+		})
 		for _, entry := range entries {
-			if affected == nil && !hasInPolicy && !entry.proxy.currentSnapshot().hasSecretID(secretID) {
+			if affected == nil && !hasInPolicy && !entry.proxy.hasSecretID(secretID) {
 				continue
 			}
-			entry.proxy.updateSnapshot(compiled, combineSecrets(dbSecrets, entry.inlineSecrets), true)
+			entry.proxy.updateSnapshot(compiled, slices.Concat(dbSecrets, entry.inlineSecrets), true)
 		}
 	}
-}
-
-func (m *Manager) requireStore() (*pgStore, error) {
-	if m.store == nil {
-		return nil, fmt.Errorf("%w: persistent store not configured", ErrInvalidInput)
-	}
-	return m.store, nil
-}
-
-func (m *Manager) CreatePolicy(ctx context.Context, opts CreatePolicyOptions) (Policy, error) {
-	s, err := m.requireStore()
-	if err != nil {
-		return Policy{}, err
-	}
-	return s.CreatePolicy(ctx, opts)
-}
-
-func (m *Manager) GetPolicy(ctx context.Context, id PolicyID) (Policy, error) {
-	s, err := m.requireStore()
-	if err != nil {
-		return Policy{}, err
-	}
-	return s.GetPolicy(ctx, id)
-}
-
-func (m *Manager) ListPolicies(ctx context.Context) ([]Policy, error) {
-	s, err := m.requireStore()
-	if err != nil {
-		return nil, err
-	}
-	return s.ListPolicies(ctx)
-}
-
-func (m *Manager) UpdatePolicy(ctx context.Context, id PolicyID, opts UpdatePolicyOptions) (Policy, error) {
-	s, err := m.requireStore()
-	if err != nil {
-		return Policy{}, err
-	}
-	pol, err := s.UpdatePolicy(ctx, id, opts)
-	if err != nil {
-		return Policy{}, err
-	}
-	m.refreshPolicySandboxes(ctx, id, true)
-	return pol, nil
-}
-
-func (m *Manager) DeletePolicy(ctx context.Context, id PolicyID) error {
-	s, err := m.requireStore()
-	if err != nil {
-		return err
-	}
-	if err := s.DeletePolicy(ctx, id); err != nil {
-		return err
-	}
-	m.failClosedSandboxes(m.attachedForPolicy(id))
-	return nil
-}
-
-func (m *Manager) BindSecret(ctx context.Context, policyID PolicyID, secretID SecretID) error {
-	s, err := m.requireStore()
-	if err != nil {
-		return err
-	}
-	if err := s.BindSecret(ctx, policyID, secretID); err != nil {
-		return err
-	}
-	m.refreshPolicySandboxes(ctx, policyID, false)
-	return nil
-}
-
-func (m *Manager) UnbindSecret(ctx context.Context, policyID PolicyID, secretID SecretID) error {
-	s, err := m.requireStore()
-	if err != nil {
-		return err
-	}
-	if err := s.UnbindSecret(ctx, policyID, secretID); err != nil {
-		return err
-	}
-	m.refreshPolicySandboxes(ctx, policyID, true)
-	return nil
-}
-
-func (m *Manager) CreateSecret(ctx context.Context, opts CreateSecretOptions) (Secret, error) {
-	s, err := m.requireStore()
-	if err != nil {
-		return Secret{}, err
-	}
-	return s.CreateSecret(ctx, opts)
-}
-
-func (m *Manager) GetSecret(ctx context.Context, id SecretID) (Secret, error) {
-	s, err := m.requireStore()
-	if err != nil {
-		return Secret{}, err
-	}
-	return s.GetSecret(ctx, id)
-}
-
-func (m *Manager) ListSecrets(ctx context.Context) ([]Secret, error) {
-	s, err := m.requireStore()
-	if err != nil {
-		return nil, err
-	}
-	return s.ListSecrets(ctx)
-}
-
-func (m *Manager) UpdateSecret(ctx context.Context, id SecretID, opts UpdateSecretOptions) (Secret, error) {
-	s, err := m.requireStore()
-	if err != nil {
-		return Secret{}, err
-	}
-	sec, err := s.UpdateSecret(ctx, id, opts)
-	if err != nil {
-		return Secret{}, err
-	}
-	m.refreshSandboxesForSecret(ctx, id, nil)
-	return sec, nil
-}
-
-func (m *Manager) DeleteSecret(ctx context.Context, id SecretID) error {
-	s, err := m.requireStore()
-	if err != nil {
-		return err
-	}
-	var affected []*attachedSandbox
-	for _, entry := range m.allPolicyBackedAttached() {
-		if entry.proxy.currentSnapshot().hasSecretID(id) {
-			affected = append(affected, entry)
-		}
-	}
-	if err := s.DeleteSecret(ctx, id); err != nil {
-		return err
-	}
-	if len(affected) > 0 {
-		m.refreshSandboxesForSecret(ctx, id, affected)
-	}
-	return nil
-}
-
-func (m *Manager) ListAuditEvents(ctx context.Context, filter AuditFilter) ([]AuditEvent, error) {
-	if ctx == nil {
-		return nil, ErrNilContext
-	}
-	if m.store != nil {
-		return m.store.ListAuditEvents(ctx, filter)
-	}
-	if m.memAudit != nil {
-		return m.memAudit.List(filter), nil
-	}
-	return []AuditEvent{}, nil
-}
-
-func cloneAttachment(a Attachment) Attachment {
-	if len(a.CACertPEM) > 0 {
-		pemCopy := make([]byte, len(a.CACertPEM))
-		copy(pemCopy, a.CACertPEM)
-		a.CACertPEM = pemCopy
-	}
-	if len(a.Env) > 0 {
-		envCopy := make(map[string]string, len(a.Env))
-		maps.Copy(envCopy, a.Env)
-		a.Env = envCopy
-	}
-	return a
 }

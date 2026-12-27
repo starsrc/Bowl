@@ -4,6 +4,6 @@ package ext4blk
 
 import "os"
 
-func createTempDeltaFile(dir, prefix string, _ bool) (*os.File, error) {
-	return os.CreateTemp(dir, prefix+"-*.delta")
+func enableDirectIO(_ *os.File) error {
+	return nil
 }

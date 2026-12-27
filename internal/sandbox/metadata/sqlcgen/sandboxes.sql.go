@@ -43,8 +43,8 @@ func (q *Queries) GetSandbox(ctx context.Context, id string) (SandboxSandbox, er
 		&i.BaseLayerID,
 		&i.MountID,
 		&i.ReadOnly,
-		&i.VcpuCount,
-		&i.MemSizeMib,
+		&i.VCPUCount,
+		&i.MemSizeMiB,
 		&i.EgressPolicyID,
 		&i.ExposedPorts,
 		&i.IngressPublic,
@@ -58,7 +58,7 @@ func (q *Queries) GetSandbox(ctx context.Context, id string) (SandboxSandbox, er
 	return i, err
 }
 
-const insertSandbox = `-- name: InsertSandbox :one
+const insertSandbox = `-- name: InsertSandbox :exec
 INSERT INTO sandbox.sandboxes (
     id, status, volume_id, branch, base_commit_id, base_layer_id,
     mount_id, read_only, vcpu_count, mem_size_mib, egress_policy_id,
@@ -70,10 +70,6 @@ INSERT INTO sandbox.sandboxes (
     $12, $13, $14, $15,
     $16, $17, $18, $19
 )
-RETURNING id, status, volume_id, branch, base_commit_id, base_layer_id,
-    mount_id, read_only, vcpu_count, mem_size_mib, egress_policy_id,
-    exposed_ports, ingress_public, ingress_max_conns, ingress_max_bytes_per_sec,
-    work_dir, vhost_socket, created_at_ns, stopped_at_ns
 `
 
 type InsertSandboxParams struct {
@@ -85,8 +81,8 @@ type InsertSandboxParams struct {
 	BaseLayerID           string
 	MountID               string
 	ReadOnly              bool
-	VcpuCount             int32
-	MemSizeMib            int32
+	VCPUCount             int32
+	MemSizeMiB            int32
 	EgressPolicyID        string
 	ExposedPorts          []int32
 	IngressPublic         bool
@@ -98,8 +94,8 @@ type InsertSandboxParams struct {
 	StoppedAtNs           int64
 }
 
-func (q *Queries) InsertSandbox(ctx context.Context, arg InsertSandboxParams) (SandboxSandbox, error) {
-	row := q.db.QueryRow(ctx, insertSandbox,
+func (q *Queries) InsertSandbox(ctx context.Context, arg InsertSandboxParams) error {
+	_, err := q.db.Exec(ctx, insertSandbox,
 		arg.ID,
 		arg.Status,
 		arg.VolumeID,
@@ -108,8 +104,8 @@ func (q *Queries) InsertSandbox(ctx context.Context, arg InsertSandboxParams) (S
 		arg.BaseLayerID,
 		arg.MountID,
 		arg.ReadOnly,
-		arg.VcpuCount,
-		arg.MemSizeMib,
+		arg.VCPUCount,
+		arg.MemSizeMiB,
 		arg.EgressPolicyID,
 		arg.ExposedPorts,
 		arg.IngressPublic,
@@ -120,29 +116,7 @@ func (q *Queries) InsertSandbox(ctx context.Context, arg InsertSandboxParams) (S
 		arg.CreatedAtNs,
 		arg.StoppedAtNs,
 	)
-	var i SandboxSandbox
-	err := row.Scan(
-		&i.ID,
-		&i.Status,
-		&i.VolumeID,
-		&i.Branch,
-		&i.BaseCommitID,
-		&i.BaseLayerID,
-		&i.MountID,
-		&i.ReadOnly,
-		&i.VcpuCount,
-		&i.MemSizeMib,
-		&i.EgressPolicyID,
-		&i.ExposedPorts,
-		&i.IngressPublic,
-		&i.IngressMaxConns,
-		&i.IngressMaxBytesPerSec,
-		&i.WorkDir,
-		&i.VhostSocket,
-		&i.CreatedAtNs,
-		&i.StoppedAtNs,
-	)
-	return i, err
+	return err
 }
 
 const listSandboxes = `-- name: ListSandboxes :many
@@ -172,8 +146,8 @@ func (q *Queries) ListSandboxes(ctx context.Context) ([]SandboxSandbox, error) {
 			&i.BaseLayerID,
 			&i.MountID,
 			&i.ReadOnly,
-			&i.VcpuCount,
-			&i.MemSizeMib,
+			&i.VCPUCount,
+			&i.MemSizeMiB,
 			&i.EgressPolicyID,
 			&i.ExposedPorts,
 			&i.IngressPublic,
@@ -197,17 +171,17 @@ func (q *Queries) ListSandboxes(ctx context.Context) ([]SandboxSandbox, error) {
 const markSandboxStopped = `-- name: MarkSandboxStopped :execrows
 UPDATE sandbox.sandboxes
 SET status = 'stopped',
-    stopped_at_ns = $2
-WHERE id = $1 AND status = 'running'
+    stopped_at_ns = $1
+WHERE id = $2 AND status = 'running'
 `
 
 type MarkSandboxStoppedParams struct {
-	ID          string
 	StoppedAtNs int64
+	ID          string
 }
 
 func (q *Queries) MarkSandboxStopped(ctx context.Context, arg MarkSandboxStoppedParams) (int64, error) {
-	result, err := q.db.Exec(ctx, markSandboxStopped, arg.ID, arg.StoppedAtNs)
+	result, err := q.db.Exec(ctx, markSandboxStopped, arg.StoppedAtNs, arg.ID)
 	if err != nil {
 		return 0, err
 	}

@@ -24,6 +24,8 @@ sql:
         emit_json_tags: false
         emit_empty_slices: true
         omit_unused_structs: true
+        rename:
+          parent_ids: "ParentIDs"
   - engine: "postgresql"
     schema: "internal/oci/metadata/sql/migrations"
     queries: "internal/oci/metadata/sql/queries"
@@ -48,6 +50,12 @@ sql:
         emit_json_tags: false
         emit_empty_slices: true
         omit_unused_structs: true
+        rename:
+          allow_cidrs: "AllowCIDRs"
+          deny_cidrs: "DenyCIDRs"
+          deny_private_ips: "DenyPrivateIPs"
+          resolved_ip: "ResolvedIP"
+          secret_ids: "SecretIDs"
   - engine: "postgresql"
     schema: "internal/sandbox/metadata/sql/migrations"
     queries: "internal/sandbox/metadata/sql/queries"
@@ -60,4 +68,7 @@ sql:
         emit_json_tags: false
         emit_empty_slices: true
         omit_unused_structs: true
+        rename:
+          vcpu_count: "VCPUCount"
+          mem_size_mib: "MemSizeMiB"
 

@@ -308,7 +308,7 @@ type App struct {
 	volStore       *volume.Store
 	egressMgr      *egress.Manager
 	sandboxMgr     *sandbox.Manager
-	blockServer    *vhostblk.UDSDriver
+	blockServer    *vhostblk.Driver
 	service        *control.Service
 	metricsReg     *obs.Registry
 	flightRecorder *obs.FlightRecorder
@@ -448,15 +448,15 @@ func NewApp(ctx context.Context, cfg Config) (*App, error) {
 	}
 
 	volStore, err := volume.New(ctx, volume.Options{
-		DB:                    pool,
-		Layers:                layerStore,
-		Objects:               objStore,
-		BlockDataDir:          cfg.EffectiveVolumeBlockDataDir(),
-		BlockDirectIO:         cfg.Volume.BlockDirectIO,
-		MaxCachedImages:       cfg.Volume.MaxCachedImages,
-		DefaultVolumeMaxBytes: cfg.Volume.DefaultMaxBytes,
-		Logger:                logger,
-		SlowBlockThreshold:    cfg.Observability.SlowBlockThreshold,
+		DB:                 pool,
+		Layers:             layerStore,
+		Objects:            objStore,
+		BlockDataDir:       cfg.EffectiveVolumeBlockDataDir(),
+		BlockDirectIO:      cfg.Volume.BlockDirectIO,
+		MaxCachedImages:    cfg.Volume.MaxCachedImages,
+		DefaultMaxBytes:    cfg.Volume.DefaultMaxBytes,
+		Logger:             logger,
+		SlowBlockThreshold: cfg.Observability.SlowBlockThreshold,
 	})
 	if err != nil {
 		rollback()
@@ -487,7 +487,7 @@ func NewApp(ctx context.Context, cfg Config) (*App, error) {
 
 	routeStore := ingress.NewMemoryRouteStore()
 
-	imageResolver := sandbox.ImageResolverFunc(func(ctx context.Context, imageRef string) (volume.RootfsSource, error) {
+	imageResolver := func(ctx context.Context, imageRef string) (volume.RootfsSource, error) {
 		img, err := ociStore.Pull(ctx, imageRef, oci.PullOptions{
 			Policy: oci.PullIfNotPresent,
 		})
@@ -502,19 +502,19 @@ func NewApp(ctx context.Context, cfg Config) (*App, error) {
 				Files: img.Usage.Files,
 			},
 		}, nil
-	})
+	}
 
 	var sandboxEgress sandbox.EgressManager
 	if app.egressMgr != nil {
 		sandboxEgress = app.egressMgr
 	}
-	sandboxMgr, err := sandbox.NewManager(sandbox.Options{
+	sandboxMgr, err := sandbox.NewManager(sandbox.ManagerOptions{
 		DB:                     pool,
 		Volumes:                volStore,
 		Egress:                 sandboxEgress,
 		Ingress:                routeStore,
 		VMM:                    drivers.VMM,
-		BlockServer:            drivers.BlockServer,
+		BlockDriver:            drivers.BlockDriver,
 		Images:                 imageResolver,
 		WorkDir:                cfg.EffectiveSandboxWorkDir(),
 		LeaseTTL:               cfg.Sandbox.LeaseTTL,
@@ -532,7 +532,7 @@ func NewApp(ctx context.Context, cfg Config) (*App, error) {
 		ingressSrv   *http.Server
 	)
 	if cfg.Ingress.Addr != "" && cfg.Ingress.SandboxDomain != "" {
-		ingressProxy, err = ingress.NewProxy(ingress.ServerOptions{
+		ingressProxy, err = ingress.NewProxy(ingress.ProxyOptions{
 			SandboxDomain:          cfg.Ingress.SandboxDomain,
 			Store:                  routeStore,
 			Dialer:                 sandboxMgr.IngressDialer(),

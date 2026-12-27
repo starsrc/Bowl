@@ -2,6 +2,7 @@
 
 package egress
 
-func NewTAPIsolator(_ TAPIsolatorOptions) (NetIsolator, error) {
+func NewTAPIsolator(opts TAPIsolatorOptions) (NetIsolator, error) {
+	_ = opts
 	return nil, ErrUnsupported
 }

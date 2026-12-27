@@ -46,31 +46,6 @@ func (q *Queries) GetSecret(ctx context.Context, id string) (EgressSecret, error
 	return i, err
 }
 
-const getSecretForUpdate = `-- name: GetSecretForUpdate :one
-SELECT id, name, placeholder, ciphertext, nonce,
-    allowed_hosts, header_names, created_at_ns, updated_at_ns
-FROM egress.secrets
-WHERE id = $1
-FOR UPDATE
-`
-
-func (q *Queries) GetSecretForUpdate(ctx context.Context, id string) (EgressSecret, error) {
-	row := q.db.QueryRow(ctx, getSecretForUpdate, id)
-	var i EgressSecret
-	err := row.Scan(
-		&i.ID,
-		&i.Name,
-		&i.Placeholder,
-		&i.Ciphertext,
-		&i.Nonce,
-		&i.AllowedHosts,
-		&i.HeaderNames,
-		&i.CreatedAtNs,
-		&i.UpdatedAtNs,
-	)
-	return i, err
-}
-
 const insertSecret = `-- name: InsertSecret :one
 INSERT INTO egress.secrets (
     id, name, placeholder, ciphertext, nonce,
@@ -160,20 +135,19 @@ func (q *Queries) ListSecrets(ctx context.Context) ([]EgressSecret, error) {
 
 const updateSecret = `-- name: UpdateSecret :one
 UPDATE egress.secrets
-SET name = $2,
-    placeholder = $3,
-    ciphertext = $4,
-    nonce = $5,
-    allowed_hosts = $6,
-    header_names = $7,
-    updated_at_ns = $8
-WHERE id = $1
+SET name = $1,
+    placeholder = $2,
+    ciphertext = COALESCE($3, ciphertext),
+    nonce = COALESCE($4, nonce),
+    allowed_hosts = $5,
+    header_names = $6,
+    updated_at_ns = $7
+WHERE id = $8
 RETURNING id, name, placeholder, ciphertext, nonce,
     allowed_hosts, header_names, created_at_ns, updated_at_ns
 `
 
 type UpdateSecretParams struct {
-	ID           string
 	Name         string
 	Placeholder  string
 	Ciphertext   []byte
@@ -181,11 +155,13 @@ type UpdateSecretParams struct {
 	AllowedHosts []string
 	HeaderNames  []string
 	UpdatedAtNs  int64
+	ID           string
 }
 
+// UpdateSecret atomically updates secret metadata and optionally rotates
+// ciphertext/nonce when non-NULL values are supplied.
 func (q *Queries) UpdateSecret(ctx context.Context, arg UpdateSecretParams) (EgressSecret, error) {
 	row := q.db.QueryRow(ctx, updateSecret,
-		arg.ID,
 		arg.Name,
 		arg.Placeholder,
 		arg.Ciphertext,
@@ -193,6 +169,7 @@ func (q *Queries) UpdateSecret(ctx context.Context, arg UpdateSecretParams) (Egr
 		arg.AllowedHosts,
 		arg.HeaderNames,
 		arg.UpdatedAtNs,
+		arg.ID,
 	)
 	var i EgressSecret
 	err := row.Scan(

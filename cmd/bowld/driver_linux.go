@@ -49,8 +49,8 @@ func resolveDrivers(cfg Config, logger *slog.Logger) (DriverBundle, error) {
 		}
 		return DriverBundle{
 			Name:        "mock",
-			VMM:         vmm.NewMockDriver(),
-			BlockServer: vhostblk.NewMockDriver(),
+			VMM:         vmm.NewInMemoryDriver(),
+			BlockDriver: vhostblk.NewMockDriver(),
 			Isolator:    isolator,
 		}, nil
 	}
@@ -110,7 +110,7 @@ func resolveDrivers(cfg Config, logger *slog.Logger) (DriverBundle, error) {
 	return DriverBundle{
 		Name:        "firecracker",
 		VMM:         fcDriver,
-		BlockServer: blkDriver,
+		BlockDriver: blkDriver,
 		BlockStats:  blkDriver,
 		Isolator:    isolator,
 	}, nil

@@ -12,13 +12,13 @@ type EgressAuditEvent struct {
 	Method         string
 	Host           string
 	Port           int32
-	ResolvedIp     string
+	ResolvedIP     string
 	Path           string
 	Decision       string
 	Reason         string
 	StatusCode     int32
 	SecretInjected bool
-	SecretIds      []string
+	SecretIDs      []string
 	BytesSent      int64
 	BytesReceived  int64
 	DurationMs     int64
@@ -31,10 +31,10 @@ type EgressPolicy struct {
 	DefaultAction  string
 	AllowDomains   []string
 	DenyDomains    []string
-	AllowCidrs     []string
-	DenyCidrs      []string
+	AllowCIDRs     []string
+	DenyCIDRs      []string
 	AllowedPorts   []int32
-	DenyPrivateIps bool
+	DenyPrivateIPs bool
 	CreatedAtNs    int64
 	UpdatedAtNs    int64
 }

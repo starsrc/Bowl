@@ -13,7 +13,6 @@ import (
 	"os/signal"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -24,13 +23,10 @@ import (
 )
 
 const (
-	agentVersion                   = "bowl-agent/1"
-	defaultCACertPath              = "/run/bowl-egress-ca.pem"
-	vmaddrCIDHost           uint32 = 2
-	maxExecOutput                  = ((agentproto.MaxFrameSize - (64 << 10)) * 3 / 4) / 2
-	maxIngressLine                 = 64
-	ingressHandshakeTimeout        = 5 * time.Second
-	ingressDialTimeout             = 3 * time.Second
+	agentVersion              = "bowl-agent/1"
+	vmaddrCIDHost      uint32 = 2
+	maxExecOutput             = ((agentproto.MaxFrameSize - (64 << 10)) * 3 / 4) / 2
+	ingressDialTimeout        = 3 * time.Second
 )
 
 func isAllowedVsockCID(cid uint32) bool {
@@ -79,7 +75,7 @@ func newAgentHandler() *agentHandler {
 	return &agentHandler{
 		freeze:         freezeFS,
 		thaw:           thawFS,
-		caCertPath:     defaultCACertPath,
+		caCertPath:     agentproto.DefaultCACertPath,
 		controlPort:    agentproto.DefaultPort,
 		ingressPort:    agentproto.IngressPort,
 		maxOutputBytes: maxExecOutput,
@@ -109,7 +105,7 @@ func (h *agentHandler) isReservedPort(port uint16) bool {
 
 func (h *agentHandler) effectiveCACertPath() string {
 	if h.caCertPath == "" {
-		return defaultCACertPath
+		return agentproto.DefaultCACertPath
 	}
 	return h.caCertPath
 }
@@ -321,45 +317,6 @@ type closeWriter interface {
 	CloseWrite() error
 }
 
-func readLineBounded(r io.Reader, limit int) (string, error) {
-	var (
-		b   [1]byte
-		out []byte
-	)
-	for len(out) < limit {
-		n, err := r.Read(b[:])
-		if n > 0 {
-			out = append(out, b[0])
-			if b[0] == '\n' {
-				return string(out), nil
-			}
-		}
-		if err != nil {
-			return string(out), err
-		}
-	}
-	return string(out), errors.New("line too long")
-}
-
-func parseIngressOpenLine(line string) (uint16, bool) {
-	if !strings.HasSuffix(line, "\n") {
-		return 0, false
-	}
-	trimmed := strings.TrimRight(line, "\r\n")
-	if !strings.HasPrefix(trimmed, "OPEN ") {
-		return 0, false
-	}
-	portStr := strings.TrimPrefix(trimmed, "OPEN ")
-	if portStr == "" || strings.ContainsAny(portStr, " \t") {
-		return 0, false
-	}
-	n, err := strconv.ParseUint(portStr, 10, 16)
-	if err != nil || n == 0 {
-		return 0, false
-	}
-	return uint16(n), true
-}
-
 func dialLocalhostPort(ctx context.Context, port uint16) (net.Conn, error) {
 	d := net.Dialer{Timeout: ingressDialTimeout}
 	return d.DialContext(ctx, "tcp4", fmt.Sprintf("127.0.0.1:%d", port))
@@ -368,14 +325,14 @@ func dialLocalhostPort(ctx context.Context, port uint16) (net.Conn, error) {
 func handleIngressConn(ctx context.Context, conn net.Conn, allowPort func(uint16) bool, dialTarget func(context.Context, uint16) (net.Conn, error)) {
 	defer conn.Close()
 
-	_ = conn.SetDeadline(time.Now().Add(ingressHandshakeTimeout))
-	line, err := readLineBounded(conn, maxIngressLine)
+	_ = conn.SetDeadline(time.Now().Add(agentproto.IngressHandshakeTimeout))
+	line, err := agentproto.ReadLineExact(conn, agentproto.IngressHandshakeMaxLineBytes)
 	if err != nil {
 		_, _ = conn.Write([]byte("ERR denied\n"))
 		return
 	}
-	port, ok := parseIngressOpenLine(line)
-	if !ok || allowPort == nil || !allowPort(port) {
+	port, err := agentproto.ParseIngressOpen(line)
+	if err != nil || allowPort == nil || !allowPort(port) {
 		_, _ = conn.Write([]byte("ERR denied\n"))
 		return
 	}
@@ -550,7 +507,7 @@ func main() {
 	flag.BoolVar(&showVersion, "version", false, "print version and exit")
 	flag.UintVar(&port, "port", uint(agentproto.DefaultPort), "vsock listen port")
 	flag.UintVar(&ingressPort, "ingress-port", uint(agentproto.IngressPort), "vsock ingress bridge listen port")
-	flag.StringVar(&caCertPath, "ca-cert-path", defaultCACertPath, "path where egress CA PEM is written by Bootstrap")
+	flag.StringVar(&caCertPath, "ca-cert-path", agentproto.DefaultCACertPath, "path where egress CA PEM is written by Bootstrap")
 	flag.Parse()
 
 	if showVersion {

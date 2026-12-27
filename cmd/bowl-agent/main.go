@@ -546,18 +546,14 @@ func runWithConfig(ctx context.Context, cfg runConfig, handler agentproto.Handle
 
 func main() {
 	var (
-		port              uint
-		listenUnix        string
-		ingressPort       uint
-		ingressListenUnix string
-		caCertPath        string
-		showVersion       bool
+		port        uint
+		ingressPort uint
+		caCertPath  string
+		showVersion bool
 	)
 	flag.BoolVar(&showVersion, "version", false, "print version and exit")
 	flag.UintVar(&port, "port", uint(agentproto.DefaultPort), "vsock listen port")
-	flag.StringVar(&listenUnix, "listen-unix", "", "optional unix domain socket path for local testing")
 	flag.UintVar(&ingressPort, "ingress-port", uint(agentproto.IngressPort), "vsock ingress bridge listen port")
-	flag.StringVar(&ingressListenUnix, "ingress-listen-unix", "", "optional unix domain socket path for ingress bridge testing")
 	flag.StringVar(&caCertPath, "ca-cert-path", defaultCACertPath, "path where egress CA PEM is written by Bootstrap")
 	flag.Parse()
 
@@ -575,10 +571,8 @@ func main() {
 	handler.caCertPath = caCertPath
 
 	cfg := runConfig{
-		controlPort:       uint32(port),
-		listenUnix:        listenUnix,
-		ingressPort:       uint32(ingressPort),
-		ingressListenUnix: ingressListenUnix,
+		controlPort: uint32(port),
+		ingressPort: uint32(ingressPort),
 	}
 	if err := runWithConfig(ctx, cfg, handler); err != nil {
 		fmt.Fprintf(os.Stderr, "bowl-agent: %v\n", err)

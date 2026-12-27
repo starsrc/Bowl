@@ -1565,7 +1565,7 @@ func TestIngressManagerProxyLifecycleAndFork(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = ingMgr.Close() })
 
-	proxy, err := ingress.NewProxy(ingress.ServerOptions{
+	proxy, err := ingress.NewProxy(ingress.ProxyOptions{
 		SandboxDomain:     "sb.example.test",
 		Store:             routeStore,
 		Dialer:            ingMgr.IngressDialer(),

@@ -633,7 +633,7 @@ func TestManagerIngressProxyLifecycleValidationRollbackAndFork(t *testing.T) {
 	}
 	defer mgr.Close()
 
-	proxy, err := ingress.NewProxy(ingress.ServerOptions{
+	proxy, err := ingress.NewProxy(ingress.ProxyOptions{
 		SandboxDomain:     "sb.example.test",
 		Store:             routeStore,
 		Dialer:            mgr.IngressDialer(),

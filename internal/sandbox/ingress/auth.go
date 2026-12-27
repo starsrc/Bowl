@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -17,21 +18,16 @@ import (
 
 const (
 	HeaderIngressToken = "X-Bowl-Ingress-Token"
-
-	CookieIngressAuth = "__Host-bowl_ingress"
-
-	AuthExchangePath = "/_bowl/auth"
-
-	maxAuthFormBytes      = 8 << 10
-	maxReplayCacheEntries = 10000
+	CookieIngressAuth  = "__Host-bowl_ingress"
+	AuthExchangePath   = "/_bowl/auth"
+	MinAuthSecretBytes = 32
 )
 
-type authMethod int
+var ErrUnauthorized = errors.New("ingress: unauthorized")
 
 const (
-	authNone authMethod = iota
-	authHeader
-	authCookie
+	maxAuthFormBytes      = 8 << 10
+	maxReplayCacheEntries = 10000
 )
 
 func SignToken(secret []byte, sandboxID string, expiry time.Time) (string, error) {
@@ -59,11 +55,14 @@ func VerifyToken(secret []byte, expectedSandboxID, token string, now time.Time) 
 		now = time.Now()
 	}
 
-	parts := strings.Split(token, ".")
-	if len(parts) != 3 {
+	expStr, rest, ok := strings.Cut(token, ".")
+	if !ok {
 		return time.Time{}, ErrUnauthorized
 	}
-	expStr, sid, sigHex := parts[0], parts[1], parts[2]
+	sid, sigHex, ok := strings.Cut(rest, ".")
+	if !ok {
+		return time.Time{}, ErrUnauthorized
+	}
 	if expStr == "" || sid == "" || len(sigHex) != sha256.Size*2 || !isLowerHex(sigHex) {
 		return time.Time{}, ErrUnauthorized
 	}
@@ -109,6 +108,14 @@ func computeTokenMAC(secret []byte, payload string) []byte {
 	_, _ = mac.Write([]byte(payload))
 	return mac.Sum(nil)
 }
+
+type authMethod int
+
+const (
+	authNone authMethod = iota
+	authHeader
+	authCookie
+)
 
 func authenticateRequest(r *http.Request, route Route, now time.Time) (authMethod, error) {
 	if route.Public {
@@ -173,6 +180,13 @@ func stripIngressCredentials(h http.Header) {
 	}
 }
 
+func isAllowedUpgradeOrigin(r *http.Request, method authMethod, normalizedHost string) bool {
+	if method != authCookie || !isWebSocketOrUpgrade(r) {
+		return true
+	}
+	return r.Header.Get("Origin") == expectedHTTPSOrigin(r.Host, normalizedHost)
+}
+
 func isWebSocketOrUpgrade(r *http.Request) bool {
 	if hasHeaderToken(r.Header, "Upgrade", "websocket") {
 		return true
@@ -199,6 +213,63 @@ func expectedHTTPSOrigin(rawHost, normalizedHost string) string {
 		return "https://" + normalizedHost + ":" + port
 	}
 	return "https://" + normalizedHost
+}
+
+func (p *Proxy) handleAuthExchange(w http.ResponseWriter, r *http.Request, route Route) {
+	var token, next string
+	switch r.Method {
+	case http.MethodGet:
+		q := r.URL.Query()
+		token = strings.TrimSpace(q.Get("token"))
+		next = q.Get("next")
+	case http.MethodPost:
+		r.Body = http.MaxBytesReader(w, r.Body, maxAuthFormBytes)
+		if err := r.ParseForm(); err != nil {
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		token = strings.TrimSpace(r.PostFormValue("token"))
+		if token == "" {
+			token = strings.TrimSpace(r.URL.Query().Get("token"))
+		}
+		if token == "" {
+			token = strings.TrimSpace(r.Header.Get(HeaderIngressToken))
+		}
+		next = r.PostFormValue("next")
+		if next == "" {
+			next = r.URL.Query().Get("next")
+		}
+	default:
+		w.Header().Set("Allow", "GET, POST")
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	now := p.now()
+	exp, err := VerifyToken(route.AuthSecret, route.SandboxID, token, now)
+	if err != nil {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	if !p.replays.consume(token, exp, now) {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+
+	maxAge := max(int(exp.Sub(now).Seconds()), 1)
+
+	http.SetCookie(w, &http.Cookie{
+		Name:     CookieIngressAuth,
+		Value:    token,
+		Path:     "/",
+		MaxAge:   maxAge,
+		HttpOnly: true,
+		Secure:   true,
+		SameSite: http.SameSiteLaxMode,
+	})
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	http.Redirect(w, r, sanitizeNextPath(next), http.StatusSeeOther)
 }
 
 func sanitizeNextPath(raw string) string {
@@ -229,12 +300,6 @@ type replayCache struct {
 	entries map[[sha256.Size]byte]int64
 }
 
-func newReplayCache() *replayCache {
-	return &replayCache{
-		entries: make(map[[sha256.Size]byte]int64),
-	}
-}
-
 func (c *replayCache) consume(token string, expiry, now time.Time) bool {
 	digest := sha256.Sum256([]byte(token))
 	nowUnix := now.Unix()
@@ -243,6 +308,9 @@ func (c *replayCache) consume(token string, expiry, now time.Time) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
+	if c.entries == nil {
+		c.entries = make(map[[sha256.Size]byte]int64)
+	}
 	if prevExp, exists := c.entries[digest]; exists && prevExp > nowUnix {
 		return false
 	}

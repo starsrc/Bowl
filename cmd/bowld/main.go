@@ -532,7 +532,7 @@ func NewApp(ctx context.Context, cfg Config) (*App, error) {
 		ingressSrv   *http.Server
 	)
 	if cfg.Ingress.Addr != "" && cfg.Ingress.SandboxDomain != "" {
-		ingressProxy, err = ingress.NewProxy(ingress.ServerOptions{
+		ingressProxy, err = ingress.NewProxy(ingress.ProxyOptions{
 			SandboxDomain:          cfg.Ingress.SandboxDomain,
 			Store:                  routeStore,
 			Dialer:                 sandboxMgr.IngressDialer(),

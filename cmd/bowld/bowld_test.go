@@ -714,7 +714,7 @@ func TestAdminServerTCPEndpointsAndIsolation(t *testing.T) {
 		t.Fatalf("control.New: %v", err)
 	}
 
-	ingressProxy, err := ingress.NewProxy(ingress.ServerOptions{
+	ingressProxy, err := ingress.NewProxy(ingress.ProxyOptions{
 		SandboxDomain:     "sandbox.local",
 		Store:             ingress.NewMemoryRouteStore(),
 		Dialer:            ingress.GuestDialerFunc(func(context.Context, string, uint16) (net.Conn, error) { return nil, errors.New("unused") }),

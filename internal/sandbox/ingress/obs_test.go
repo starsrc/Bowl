@@ -1,31 +1,37 @@
-package ingress
+package ingress_test
 
 import (
 	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/starsrc/bowl/internal/sandbox/ingress"
 )
 
-func TestIngressStatsAndProxyErrorLogging(t *testing.T) {
-	guestAddr, _ := startMockGuestHTTP(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+func TestProxy_StatsAndErrorLogging(t *testing.T) {
+	t.Parallel()
+
+	guestAddr := startGuestHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("ok-body"))
 	}))
 
-	dialer := GuestDialerFunc(func(ctx context.Context, sandboxID string, guestPort uint16) (net.Conn, error) {
+	errDialRefused := errors.New("dial refused")
+	dialer := ingress.GuestDialerFunc(func(ctx context.Context, sandboxID string, guestPort uint16) (net.Conn, error) {
 		switch guestPort {
 		case 8080:
 			var d net.Dialer
 			return d.DialContext(ctx, "tcp", guestAddr)
 		case 8081:
-			return nil, errors.New("dial refused")
+			return nil, errDialRefused
 		case 8082:
 			return nil, context.DeadlineExceeded
 		default:
@@ -36,81 +42,100 @@ func TestIngressStatsAndProxyErrorLogging(t *testing.T) {
 	var logBuf bytes.Buffer
 	logger := slog.New(slog.NewJSONHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelDebug}))
 
-	store := NewMemoryRouteStore()
-	if err := store.Register(Route{
+	store := ingress.NewMemoryRouteStore()
+	mustRegister(t, store, ingress.Route{
 		SandboxID:    "sb-obs",
 		ExposedPorts: map[uint16]struct{}{8080: {}, 8081: {}, 8082: {}},
 		Public:       true,
-	}); err != nil {
-		t.Fatalf("Register: %v", err)
-	}
+	})
 
-	proxy, err := NewProxy(ServerOptions{
-		SandboxDomain:     testSandboxDomain,
+	proxy := newTestProxy(t, ingress.ProxyOptions{
 		Store:             store,
 		Dialer:            dialer,
 		AllowInsecureHTTP: true,
 		Logger:            logger,
 	})
-	if err != nil {
-		t.Fatalf("NewProxy: %v", err)
-	}
-	defer proxy.Close()
 
-	recOK := httptest.NewRecorder()
-	reqOK := httptest.NewRequest(http.MethodGet, "http://8080-sb-obs."+testSandboxDomain+"/hello", nil)
-	proxy.ServeHTTP(recOK, reqOK)
-	if recOK.Code != http.StatusOK {
-		t.Fatalf("200 request got %d", recOK.Code)
+	requests := []struct {
+		name     string
+		url      string
+		wantCode int
+	}{
+		{"ok", "http://8080-sb-obs." + testSandboxDomain + "/hello", http.StatusOK},
+		{"unexposed_port", "http://9999-sb-obs." + testSandboxDomain + "/missing", http.StatusNotFound},
+		{"dial_refused", "http://8081-sb-obs." + testSandboxDomain + "/bad", http.StatusBadGateway},
+		{"dial_timeout", "http://8082-sb-obs." + testSandboxDomain + "/slow", http.StatusGatewayTimeout},
 	}
-
-	rec404 := httptest.NewRecorder()
-	req404 := httptest.NewRequest(http.MethodGet, "http://9999-sb-obs."+testSandboxDomain+"/missing", nil)
-	proxy.ServeHTTP(rec404, req404)
-	if rec404.Code != http.StatusNotFound {
-		t.Fatalf("404 request got %d", rec404.Code)
-	}
-
-	rec502 := httptest.NewRecorder()
-	req502 := httptest.NewRequest(http.MethodGet, "http://8081-sb-obs."+testSandboxDomain+"/bad", nil)
-	proxy.ServeHTTP(rec502, req502)
-	if rec502.Code != http.StatusBadGateway {
-		t.Fatalf("502 request got %d", rec502.Code)
-	}
-
-	rec504 := httptest.NewRecorder()
-	req504 := httptest.NewRequest(http.MethodGet, "http://8082-sb-obs."+testSandboxDomain+"/slow", nil)
-	proxy.ServeHTTP(rec504, req504)
-	if rec504.Code != http.StatusGatewayTimeout {
-		t.Fatalf("504 request got %d", rec504.Code)
+	for _, tc := range requests {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, tc.url, nil)
+		proxy.ServeHTTP(rec, req)
+		if rec.Code != tc.wantCode {
+			t.Errorf("%s: GET %s status = %d, want %d", tc.name, tc.url, rec.Code, tc.wantCode)
+		}
 	}
 
 	st := proxy.Stats()
-	if st.Requests2xx != 1 || st.Requests4xx != 1 || st.Requests5xx != 2 || st.UpstreamErrors != 2 {
-		t.Fatalf("unexpected ingress stats: %+v", st)
-	}
 	if st.BytesOut < int64(len("ok-body")) {
-		t.Fatalf("BytesOut = %d, want >= %d", st.BytesOut, len("ok-body"))
+		t.Errorf("Stats.BytesOut = %d, want >= %d", st.BytesOut, len("ok-body"))
+	}
+	gotCounts := st
+	gotCounts.BytesOut = 0
+	wantCounts := ingress.Stats{
+		Requests2xx:    1,
+		Requests4xx:    1,
+		Requests5xx:    2,
+		UpstreamErrors: 2,
+	}
+	if gotCounts != wantCounts {
+		t.Errorf("proxy.Stats() counts = %+v, want %+v", gotCounts, wantCounts)
 	}
 
-	lines := strings.Split(strings.TrimSpace(logBuf.String()), "\n")
-	if len(lines) != 2 {
-		t.Fatalf("expected 2 proxy error logs, got %d: %q", len(lines), logBuf.String())
+	type proxyErrorLog struct {
+		Msg    string `json:"msg"`
+		Status int    `json:"status"`
+		Path   string `json:"path"`
+		Error  string `json:"error"`
 	}
-	var first, second map[string]any
-	if err := json.Unmarshal([]byte(lines[0]), &first); err != nil {
-		t.Fatalf("unmarshal first log: %v", err)
+
+	var gotLogs []proxyErrorLog
+	dec := json.NewDecoder(&logBuf)
+	for {
+		var entry proxyErrorLog
+		err := dec.Decode(&entry)
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			t.Fatalf("decode proxy error log: %v", err)
+		}
+		gotLogs = append(gotLogs, entry)
 	}
-	if err := json.Unmarshal([]byte(lines[1]), &second); err != nil {
-		t.Fatalf("unmarshal second log: %v", err)
+
+	wantLogs := []struct {
+		status        int
+		path          string
+		wantErrSubstr string
+	}{
+		{http.StatusBadGateway, "/bad", errDialRefused.Error()},
+		{http.StatusGatewayTimeout, "/slow", ""},
 	}
-	if first["msg"] != "ingress.proxy_error" || first["status"] != float64(http.StatusBadGateway) || first["path"] != "/bad" {
-		t.Fatalf("unexpected 502 log: %v", first)
+	if len(gotLogs) != len(wantLogs) {
+		t.Fatalf("proxy error logs count = %d, want %d; raw:\n%s", len(gotLogs), len(wantLogs), logBuf.String())
 	}
-	if !strings.Contains(first["error"].(string), "dial refused") {
-		t.Fatalf("502 log missing error detail: %v", first)
-	}
-	if second["msg"] != "ingress.proxy_error" || second["status"] != float64(http.StatusGatewayTimeout) || second["path"] != "/slow" {
-		t.Fatalf("unexpected 504 log: %v", second)
+	for i, want := range wantLogs {
+		got := gotLogs[i]
+		if got.Msg != "ingress.proxy_error" {
+			t.Errorf("log[%d].Msg = %q, want %q", i, got.Msg, "ingress.proxy_error")
+		}
+		if got.Status != want.status {
+			t.Errorf("log[%d].Status = %d, want %d", i, got.Status, want.status)
+		}
+		if got.Path != want.path {
+			t.Errorf("log[%d].Path = %q, want %q", i, got.Path, want.path)
+		}
+		if want.wantErrSubstr != "" && !strings.Contains(got.Error, want.wantErrSubstr) {
+			t.Errorf("log[%d].Error = %q, want substring %q", i, got.Error, want.wantErrSubstr)
+		}
 	}
 }

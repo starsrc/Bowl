@@ -39,8 +39,8 @@ func TestDefaultAndEffectivePaths(t *testing.T) {
 	if cfg.Server.ShutdownTimeout != 15*time.Second || cfg.Server.ReadHeaderTimeout != 10*time.Second || cfg.Server.IdleTimeout != 60*time.Second {
 		t.Fatalf("unexpected server defaults: %+v", cfg.Server)
 	}
-	if cfg.ObjectStore.MaxObjectSize != 64<<20 || cfg.Layer.PackThreshold != 64<<20 {
-		t.Fatalf("unexpected storage defaults: obj=%d layer=%d", cfg.ObjectStore.MaxObjectSize, cfg.Layer.PackThreshold)
+	if cfg.ObjectStore.MaxObjectSize != 64<<20 {
+		t.Fatalf("unexpected objectstore defaults: max_object_size=%d", cfg.ObjectStore.MaxObjectSize)
 	}
 	if cfg.Volume.BlockDirectIO || cfg.Volume.MaxCachedImages != 16 || cfg.Volume.DefaultMaxBytes != 16<<30 {
 		t.Fatalf("unexpected volume defaults: %+v", cfg.Volume)
@@ -374,8 +374,6 @@ database:
   url: "postgres://user:pass@127.0.0.1:5432/bowl"
 objectstore:
   max_object_size: 8388608
-layer:
-  pack_threshold: 4194304
 oci:
   default_platform: "linux/arm64"
   insecure: true
@@ -456,7 +454,6 @@ client:
 	if c.Driver != "firecracker" ||
 		c.Server.ShutdownTimeout != 20*time.Second ||
 		c.ObjectStore.MaxObjectSize != 8388608 ||
-		c.Layer.PackThreshold != 4194304 ||
 		c.OCI.DefaultPlatform != "linux/arm64" || !c.OCI.Insecure ||
 		c.Volume.BlockDataDir != "/srv/blocks" || c.Volume.MaxCachedImages != 32 || c.Volume.DefaultMaxBytes != 34359738368 ||
 		c.Sandbox.WorkDir != "/srv/sandboxes" || c.Sandbox.IngressRateBytesPerSec != 104857600 ||

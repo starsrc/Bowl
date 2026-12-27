@@ -384,20 +384,3 @@ func (q *Queries) UpdateInode(ctx context.Context, arg UpdateInodeParams) error 
 	)
 	return err
 }
-
-const updateInodeExtents = `-- name: UpdateInodeExtents :exec
-UPDATE layer.inodes
-SET extents = $2, object_keys = $3
-WHERE id = $1
-`
-
-type UpdateInodeExtentsParams struct {
-	ID         int64
-	Extents    []byte
-	ObjectKeys []string
-}
-
-func (q *Queries) UpdateInodeExtents(ctx context.Context, arg UpdateInodeExtentsParams) error {
-	_, err := q.db.Exec(ctx, updateInodeExtents, arg.ID, arg.Extents, arg.ObjectKeys)
-	return err
-}

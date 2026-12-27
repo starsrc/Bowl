@@ -60,8 +60,6 @@ var envBindings = []envBinding{
 
 	{key: "objectstore.max_object_size", envNames: []string{"BOWL_OBJECTSTORE_MAX_OBJECT_SIZE"}, kind: kindInt64},
 
-	{key: "layer.pack_threshold", envNames: []string{"BOWL_LAYER_PACK_THRESHOLD"}, kind: kindInt64},
-
 	{key: "oci.default_platform", envNames: []string{"BOWL_OCI_DEFAULT_PLATFORM"}, kind: kindString},
 	{key: "oci.insecure", envNames: []string{"BOWL_OCI_INSECURE"}, kind: kindBool},
 
@@ -336,8 +334,6 @@ func setDefaults(v *viper.Viper, d Config) {
 	v.SetDefault("database.url", d.Database.URL)
 
 	v.SetDefault("objectstore.max_object_size", d.ObjectStore.MaxObjectSize)
-
-	v.SetDefault("layer.pack_threshold", d.Layer.PackThreshold)
 
 	v.SetDefault("oci.default_platform", d.OCI.DefaultPlatform)
 	v.SetDefault("oci.insecure", d.OCI.Insecure)

@@ -561,32 +561,6 @@ func mapPackedSegments(segments []packSegment, packed []objectstore.Extent) (map
 	return result, nil
 }
 
-func replacePackedExtents(existing []FileExtent, packedKeys map[objectstore.ObjectKey]struct{}, replacements []FileExtent) ([]FileExtent, error) {
-	if err := validateExtentList(existing); err != nil {
-		return nil, err
-	}
-	for i, ext := range replacements {
-		if err := validateFileExtentItem(ext, i); err != nil {
-			return nil, err
-		}
-	}
-
-	combined := make([]FileExtent, 0, len(existing)+len(replacements))
-	for _, ext := range existing {
-		if _, replaced := packedKeys[ext.Key]; replaced {
-			continue
-		}
-		combined = append(combined, ext)
-	}
-	combined = append(combined, replacements...)
-
-	slices.SortFunc(combined, compareFileExtents)
-	if err := validateExtentList(combined); err != nil {
-		return nil, err
-	}
-	return mergeAdjacentExtents(combined), nil
-}
-
 func compareFileExtents(a, b FileExtent) int {
 	if c := cmp.Compare(a.FileOffset, b.FileOffset); c != 0 {
 		return c

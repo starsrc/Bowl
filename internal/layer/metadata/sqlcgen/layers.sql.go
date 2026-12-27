@@ -112,17 +112,6 @@ func (q *Queries) InsertLayer(ctx context.Context, arg InsertLayerParams) error 
 	return err
 }
 
-const markLayerSealing = `-- name: MarkLayerSealing :exec
-UPDATE layer.layers
-SET state = 'sealing'
-WHERE id = $1
-`
-
-func (q *Queries) MarkLayerSealing(ctx context.Context, id string) error {
-	_, err := q.db.Exec(ctx, markLayerSealing, id)
-	return err
-}
-
 const sealLayer = `-- name: SealLayer :one
 UPDATE layer.layers
 SET state = 'sealed', sealed_at_ns = $1::BIGINT

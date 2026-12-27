@@ -48,7 +48,7 @@ CREATE TABLE IF NOT EXISTS layer.inodes (
 -- 4. Layer metadata table (completely independent, no parent_id)
 CREATE TABLE IF NOT EXISTS layer.layers (
     id              TEXT PRIMARY KEY,
-    state           TEXT NOT NULL CHECK (state IN ('writable', 'sealing', 'sealed')),
+    state           TEXT NOT NULL CHECK (state IN ('writable', 'sealed')),
     inode_tree_root BIGINT NOT NULL REFERENCES layer.inode_tree_nodes(id),
     next_ino        BIGINT NOT NULL CHECK (next_ino > 1),
     created_at_ns   BIGINT NOT NULL,
@@ -65,19 +65,4 @@ CREATE TABLE IF NOT EXISTS layer.object_refs (
 CREATE TABLE IF NOT EXISTS layer.pending_object_deletes (
     object_key      TEXT PRIMARY KEY,
     created_at_ns   BIGINT NOT NULL
-);
-
--- 7. Writable layer dirty files (cleared on Seal, CASCADE deleted on Delete)
-CREATE TABLE IF NOT EXISTS layer.dirty_files (
-    layer_id        TEXT NOT NULL REFERENCES layer.layers(id) ON DELETE CASCADE,
-    ino             BIGINT NOT NULL CHECK (ino > 0),
-    PRIMARY KEY (layer_id, ino)
-);
-
--- 8. Writable layer newly created objects (cleared on Seal, CASCADE deleted on Delete)
-CREATE TABLE IF NOT EXISTS layer.created_objects (
-    layer_id        TEXT NOT NULL REFERENCES layer.layers(id) ON DELETE CASCADE,
-    object_key      TEXT NOT NULL,
-    size            BIGINT NOT NULL CHECK (size >= 0),
-    PRIMARY KEY (layer_id, object_key)
 );

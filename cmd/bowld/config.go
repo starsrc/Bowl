@@ -49,7 +49,6 @@ var bowldFlagKeyMap = map[string]string{
 	"server-idle-timeout":                "server.idle_timeout",
 	"database-url":                       "database.url",
 	"objectstore-max-object-size":        "objectstore.max_object_size",
-	"layer-pack-threshold":               "layer.pack_threshold",
 	"oci-default-platform":               "oci.default_platform",
 	"oci-insecure":                       "oci.insecure",
 	"volume-block-data-dir":              "volume.block_data_dir",
@@ -123,7 +122,6 @@ func parseConfigWithOptions(args []string, lookupEnv func(string) (string, bool)
 	fs.DurationVar(&cfg.Server.IdleTimeout, "server-idle-timeout", defaults.Server.IdleTimeout, "Control HTTP server idle timeout")
 
 	fs.Int64Var(&cfg.ObjectStore.MaxObjectSize, "objectstore-max-object-size", defaults.ObjectStore.MaxObjectSize, "Maximum objectstore object size in bytes")
-	fs.Int64Var(&cfg.Layer.PackThreshold, "layer-pack-threshold", defaults.Layer.PackThreshold, "Layer pack threshold in bytes")
 
 	fs.StringVar(&cfg.OCI.DefaultPlatform, "oci-default-platform", defaults.OCI.DefaultPlatform, "Default OCI image platform (e.g. linux/amd64)")
 	fs.BoolVar(&cfg.OCI.Insecure, "oci-insecure", defaults.OCI.Insecure, "Allow insecure HTTP OCI registries")
@@ -240,9 +238,6 @@ func validateCommon(c Config) error {
 	}
 	if c.ObjectStore.MaxObjectSize != 0 && c.ObjectStore.MaxObjectSize < objectstore.MinObjectSize {
 		return fmt.Errorf("bowld: objectstore.max_object_size must be 0 or >= %d, got %d", objectstore.MinObjectSize, c.ObjectStore.MaxObjectSize)
-	}
-	if c.Layer.PackThreshold < 0 {
-		return fmt.Errorf("bowld: layer.pack_threshold must be >= 0, got %d", c.Layer.PackThreshold)
 	}
 	if c.OCI.DefaultPlatform != "" {
 		if _, err := parseOCIPlatform(c.OCI.DefaultPlatform); err != nil {

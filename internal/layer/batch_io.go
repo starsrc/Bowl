@@ -87,7 +87,6 @@ type batchInodeState struct {
 	curSize    int64
 	curExtents []FileExtent
 	modified   bool
-	dirty      bool
 }
 
 func fileExtentsToObjectExtents(exts []FileExtent) []objectstore.Extent {
@@ -301,7 +300,6 @@ func (s *pgStore) WriteFilesBatch(ctx context.Context, id LayerID, writes []File
 				if w.Size == 0 {
 					st.curExtents = []FileExtent{}
 					st.curSize = w.Offset
-					st.dirty = false
 				} else {
 					writeObjExts := fileExtentsToObjectExtents(mapped[Ino(i+1)])
 					newExts, writeEnd, err := applyWriteExtents(nil, w.Offset, writeObjExts)
@@ -310,7 +308,6 @@ func (s *pgStore) WriteFilesBatch(ctx context.Context, id LayerID, writes []File
 					}
 					st.curExtents = newExts
 					st.curSize = writeEnd
-					st.dirty = true
 				}
 				continue
 			}
@@ -326,7 +323,6 @@ func (s *pgStore) WriteFilesBatch(ctx context.Context, id LayerID, writes []File
 			st.curExtents = newExts
 			st.curSize = max(st.curSize, writeEnd)
 			st.modified = true
-			st.dirty = true
 		}
 
 		objDeltas := make(map[string]int64)
@@ -402,15 +398,6 @@ func (s *pgStore) WriteFilesBatch(ctx context.Context, id LayerID, writes []File
 					return err
 				}
 			}
-
-			if st.dirty && len(st.curExtents) > 0 {
-				if err := q.UpsertDirtyFile(ctx, sqlcgen.UpsertDirtyFileParams{
-					LayerID: string(id),
-					Ino:     int64(ino),
-				}); err != nil {
-					return err
-				}
-			}
 		}
 
 		if len(decInodeIDs) > 0 {
@@ -434,15 +421,7 @@ func (s *pgStore) WriteFilesBatch(ctx context.Context, id LayerID, writes []File
 		var unreferencedPutKeys []string
 		for _, ext := range putExtents {
 			k := string(ext.Key)
-			if _, ok := referencedKeys[k]; ok {
-				if err := q.UpsertCreatedObject(ctx, sqlcgen.UpsertCreatedObjectParams{
-					LayerID:   string(id),
-					ObjectKey: k,
-					Size:      ext.Length,
-				}); err != nil {
-					return err
-				}
-			} else {
+			if _, ok := referencedKeys[k]; !ok {
 				unreferencedPutKeys = append(unreferencedPutKeys, k)
 			}
 		}

@@ -88,7 +88,50 @@ func (s *pgStore) Create(ctx context.Context) (LayerMeta, error) {
 }
 
 func (s *pgStore) Seal(ctx context.Context, id LayerID) (LayerMeta, error) {
-	return s.sealLayer(ctx, id)
+	if ctx == nil {
+		return LayerMeta{}, ErrNilContext
+	}
+	if err := ValidateLayerID(id); err != nil {
+		return LayerMeta{}, err
+	}
+	if err := ctx.Err(); err != nil {
+		return LayerMeta{}, err
+	}
+
+	var (
+		alreadySealed bool
+		sealedMeta    LayerMeta
+	)
+	if err := s.withWriteTx(ctx, func(q *sqlcgen.Queries) error {
+		row, err := q.GetLayerForUpdate(ctx, string(id))
+		if err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return ErrNotFound
+			}
+			return err
+		}
+		if row.State == string(StateSealed) {
+			alreadySealed = true
+			sealedMeta = layerToMeta(row)
+			return nil
+		}
+		sealedRow, err := q.SealLayer(ctx, sqlcgen.SealLayerParams{
+			SealedAtNs: s.nowNS(),
+			ID:         string(id),
+		})
+		if err != nil {
+			return err
+		}
+		sealedMeta = layerToMeta(sealedRow)
+		return nil
+	}); err != nil {
+		return LayerMeta{}, err
+	}
+
+	if !alreadySealed {
+		sweepPendingObjects(ctx, s.db, s.objects, nil, true)
+	}
+	return sealedMeta, nil
 }
 
 func (s *pgStore) Clone(ctx context.Context, baseID LayerID) (LayerMeta, error) {

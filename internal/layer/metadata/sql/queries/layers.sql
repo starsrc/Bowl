@@ -27,11 +27,6 @@ UPDATE layer.layers
 SET inode_tree_root = $2, next_ino = $3
 WHERE id = $1;
 
--- name: MarkLayerSealing :exec
-UPDATE layer.layers
-SET state = 'sealing'
-WHERE id = $1;
-
 -- name: SealLayer :one
 UPDATE layer.layers
 SET state = 'sealed', sealed_at_ns = sqlc.arg(sealed_at_ns)::BIGINT

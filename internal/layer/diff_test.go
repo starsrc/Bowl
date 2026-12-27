@@ -24,7 +24,7 @@ func assertDiffEntries(t *testing.T, got, want []layer.DiffEntry) {
 }
 
 func TestDiffValidationAndNotFound(t *testing.T) {
-	env := newTestEnv(t, 1<<20, 64<<10)
+	env := newTestEnv(t, 1<<20)
 	ctx := context.Background()
 
 	l1, err := env.store.Create(ctx)
@@ -73,7 +73,7 @@ func TestDiffValidationAndNotFound(t *testing.T) {
 }
 
 func TestDiffIdenticalAndUntouchedClone(t *testing.T) {
-	env := newTestEnv(t, 1<<20, 64<<10)
+	env := newTestEnv(t, 1<<20)
 	ctx := context.Background()
 
 	base, err := env.store.Create(ctx)
@@ -134,7 +134,7 @@ func TestDiffIdenticalAndUntouchedClone(t *testing.T) {
 }
 
 func TestDiffAddModifyDeleteNoNoisyAncestorDirs(t *testing.T) {
-	env := newTestEnv(t, 1<<20, 64<<10)
+	env := newTestEnv(t, 1<<20)
 	ctx := context.Background()
 
 	base, err := env.store.Create(ctx)
@@ -247,7 +247,7 @@ func TestDiffAddModifyDeleteNoNoisyAncestorDirs(t *testing.T) {
 }
 
 func TestDiffLargeDirectorySplit(t *testing.T) {
-	env := newTestEnv(t, 1<<20, 64<<10)
+	env := newTestEnv(t, 1<<20)
 	ctx := context.Background()
 
 	smallBase, err := env.store.Create(ctx)
@@ -351,7 +351,7 @@ func TestDiffLargeDirectorySplit(t *testing.T) {
 }
 
 func TestDiffTypeChanges(t *testing.T) {
-	env := newTestEnv(t, 1<<20, 64<<10)
+	env := newTestEnv(t, 1<<20)
 	ctx := context.Background()
 
 	base, err := env.store.Create(ctx)
@@ -438,7 +438,7 @@ func TestDiffTypeChanges(t *testing.T) {
 }
 
 func TestDiffSymlinkModeXattrAndHardlinks(t *testing.T) {
-	env := newTestEnv(t, 1<<20, 64<<10)
+	env := newTestEnv(t, 1<<20)
 	ctx := context.Background()
 
 	base, err := env.store.Create(ctx)
@@ -542,7 +542,7 @@ func TestDiffSymlinkModeXattrAndHardlinks(t *testing.T) {
 }
 
 func TestDiffIdenticalContentDifferentExtents(t *testing.T) {
-	env := newTestEnv(t, 1<<20, 64<<10)
+	env := newTestEnv(t, 1<<20)
 	ctx := context.Background()
 
 	largePayload := bytes.Repeat([]byte("0123456789abcdef"), 13*1024)
@@ -621,7 +621,7 @@ func TestDiffIdenticalContentDifferentExtents(t *testing.T) {
 }
 
 func TestDiffSubpathFiltering(t *testing.T) {
-	env := newTestEnv(t, 1<<20, 64<<10)
+	env := newTestEnv(t, 1<<20)
 	ctx := context.Background()
 
 	base, err := env.store.Create(ctx)
@@ -754,7 +754,7 @@ func TestDiffSubpathFiltering(t *testing.T) {
 }
 
 func TestDiffRenameAndUnrelatedLayers(t *testing.T) {
-	env := newTestEnv(t, 1<<20, 64<<10)
+	env := newTestEnv(t, 1<<20)
 	ctx := context.Background()
 
 	base, err := env.store.Create(ctx)

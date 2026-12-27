@@ -51,11 +51,6 @@ SET
     object_keys = $17
 WHERE id = $1;
 
--- name: UpdateInodeExtents :exec
-UPDATE layer.inodes
-SET extents = $2, object_keys = $3
-WHERE id = $1;
-
 -- name: IncInodeRefs :exec
 WITH input AS (
     SELECT k.id, SUM(d.delta)::BIGINT AS delta

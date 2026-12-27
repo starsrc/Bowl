@@ -18,9 +18,6 @@ database:
 objectstore:
   max_object_size: 67108864
 
-layer:
-  pack_threshold: 67108864
-
 oci:
   default_platform: ""
   insecure: false

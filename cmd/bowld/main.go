@@ -422,9 +422,8 @@ func NewApp(ctx context.Context, cfg Config) (*App, error) {
 	app.objStore = objStore
 
 	layerStore, err := layer.New(ctx, layer.Options{
-		DB:            pool,
-		Objects:       objStore,
-		PackThreshold: cfg.Layer.PackThreshold,
+		DB:      pool,
+		Objects: objStore,
 	})
 	if err != nil {
 		rollback()

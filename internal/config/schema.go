@@ -19,7 +19,6 @@ const (
 	DefaultServerIdleTimeout       = 60 * time.Second
 
 	DefaultObjectStoreMaxObjectSize int64 = 64 << 20
-	DefaultLayerPackThreshold       int64 = 64 << 20
 
 	DefaultVolumeMaxCachedImages       = 16
 	DefaultVolumeMaxBytes        int64 = 16 << 30
@@ -57,7 +56,6 @@ type Config struct {
 	Server      ServerConfig      `mapstructure:"server"`
 	Database    DatabaseConfig    `mapstructure:"database"`
 	ObjectStore ObjectStoreConfig `mapstructure:"objectstore"`
-	Layer       LayerConfig       `mapstructure:"layer"`
 	OCI         OCIConfig         `mapstructure:"oci"`
 	Volume      VolumeConfig      `mapstructure:"volume"`
 	Sandbox     SandboxConfig     `mapstructure:"sandbox"`
@@ -82,10 +80,6 @@ type DatabaseConfig struct {
 
 type ObjectStoreConfig struct {
 	MaxObjectSize int64 `mapstructure:"max_object_size"`
-}
-
-type LayerConfig struct {
-	PackThreshold int64 `mapstructure:"pack_threshold"`
 }
 
 type OCIConfig struct {
@@ -203,9 +197,6 @@ func Default() Config {
 		},
 		ObjectStore: ObjectStoreConfig{
 			MaxObjectSize: DefaultObjectStoreMaxObjectSize,
-		},
-		Layer: LayerConfig{
-			PackThreshold: DefaultLayerPackThreshold,
 		},
 		Volume: VolumeConfig{
 			MaxCachedImages: DefaultVolumeMaxCachedImages,

@@ -135,7 +135,6 @@ func TestParseConfigDefaultsAndValidationErrors(t *testing.T) {
 		{"--ingress-tls-cert", "/tmp/c.pem"},
 		{"--oci-default-platform", "invalid-platform"},
 		{"--objectstore-max-object-size", "1024"},
-		{"--layer-pack-threshold", "-1"},
 		{"--server-shutdown-timeout", "-1s"},
 		{"--firecracker-cgroup-version", "3"},
 		{"--vhostblk-max-queue-size", "300"},
@@ -186,8 +185,6 @@ server:
   idle_timeout: "45s"
 objectstore:
   max_object_size: 8388608
-layer:
-  pack_threshold: 4194304
 oci:
   default_platform: "linux/arm64"
   insecure: true
@@ -248,7 +245,6 @@ ingress:
 		cfg1.Server.ReadHeaderTimeout != 7*time.Second ||
 		cfg1.Server.IdleTimeout != 45*time.Second ||
 		cfg1.ObjectStore.MaxObjectSize != 8388608 ||
-		cfg1.Layer.PackThreshold != 4194304 ||
 		cfg1.OCI.DefaultPlatform != "linux/arm64" ||
 		!cfg1.OCI.Insecure ||
 		cfg1.EffectiveVolumeBlockDataDir() != "/dir1/blocks" ||

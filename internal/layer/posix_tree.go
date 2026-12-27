@@ -861,12 +861,6 @@ func (s *pgStore) Unlink(ctx context.Context, id LayerID, dirIno Ino, name strin
 					objDeltas[k]--
 				}
 			}
-			if err := q.DeleteDirtyFile(ctx, sqlcgen.DeleteDirtyFileParams{
-				LayerID: string(id),
-				Ino:     int64(targetIno),
-			}); err != nil {
-				return err
-			}
 		} else {
 			targetRow, targetCloned, err := cowInodeForMutation(ctx, q, prepared, targetLocked)
 			if err != nil {
@@ -1284,14 +1278,6 @@ func (s *pgStore) Rename(ctx context.Context, id LayerID, oldDirIno Ino, oldName
 					}
 					for _, k := range normalizeKeySet(del.ObjectKeys) {
 						objDeltas[k]--
-					}
-				}
-				if Kind(dstLocked.Kind) == KindRegular {
-					if err := q.DeleteDirtyFile(ctx, sqlcgen.DeleteDirtyFileParams{
-						LayerID: string(id),
-						Ino:     int64(dstIno),
-					}); err != nil {
-						return err
 					}
 				}
 			} else {

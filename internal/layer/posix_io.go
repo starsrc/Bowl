@@ -210,23 +210,6 @@ func (s *pgStore) WriteFile(ctx context.Context, id LayerID, ino Ino, r io.Reade
 		if err != nil {
 			return err
 		}
-		if len(putExtents) > 0 {
-			if err := q.UpsertDirtyFile(ctx, sqlcgen.UpsertDirtyFileParams{
-				LayerID: string(id),
-				Ino:     int64(ino),
-			}); err != nil {
-				return err
-			}
-			for _, ext := range putExtents {
-				if err := q.UpsertCreatedObject(ctx, sqlcgen.UpsertCreatedObjectParams{
-					LayerID:   string(id),
-					ObjectKey: string(ext.Key),
-					Size:      ext.Length,
-				}); err != nil {
-					return err
-				}
-			}
-		}
 
 		if prepared.rootChanged {
 			if err := q.UpdateLayerTree(ctx, sqlcgen.UpdateLayerTreeParams{

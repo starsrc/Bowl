@@ -30,7 +30,7 @@ type testEnv struct {
 	store   layer.Store
 }
 
-func newTestEnv(t *testing.T, maxObjSize, packThreshold int64) *testEnv {
+func newTestEnv(t *testing.T, maxObjSize int64) *testEnv {
 	t.Helper()
 
 	pool := pgtest.OpenPool(t)
@@ -46,9 +46,8 @@ func newTestEnv(t *testing.T, maxObjSize, packThreshold int64) *testEnv {
 	}
 
 	layerStore, err := layer.New(ctx, layer.Options{
-		DB:            pool,
-		Objects:       objStore,
-		PackThreshold: packThreshold,
+		DB:      pool,
+		Objects: objStore,
 	})
 	if err != nil {
 		t.Fatalf("layer.New() error = %v", err)
@@ -69,8 +68,6 @@ type tableCounts struct {
 	dirNodes             int64
 	objectRefs           int64
 	pendingObjectDeletes int64
-	dirtyFiles           int64
-	createdObjects       int64
 	storeObjects         int64
 }
 
@@ -88,8 +85,6 @@ func (e *testEnv) counts(t *testing.T) tableCounts {
 		{"SELECT COUNT(*) FROM layer.dir_nodes", &c.dirNodes},
 		{"SELECT COUNT(*) FROM layer.object_refs", &c.objectRefs},
 		{"SELECT COUNT(*) FROM layer.pending_object_deletes", &c.pendingObjectDeletes},
-		{"SELECT COUNT(*) FROM layer.dirty_files", &c.dirtyFiles},
-		{"SELECT COUNT(*) FROM layer.created_objects", &c.createdObjects},
 	}
 	for _, q := range queries {
 		if err := e.pool.QueryRow(ctx, q.sql).Scan(q.dst); err != nil {
@@ -210,21 +205,14 @@ func TestNewValidation(t *testing.T) {
 		t.Fatalf("New(nil DB) = %v, want ErrInvalidInput", err)
 	}
 
-	env := newTestEnv(t, 0, 0)
+	env := newTestEnv(t, 0)
 	if _, err := layer.New(context.Background(), layer.Options{DB: env.pool}); !errors.Is(err, layer.ErrInvalidInput) {
 		t.Fatalf("New(nil Objects) = %v, want ErrInvalidInput", err)
-	}
-	if _, err := layer.New(context.Background(), layer.Options{
-		DB:            env.pool,
-		Objects:       env.objects,
-		PackThreshold: -1,
-	}); !errors.Is(err, layer.ErrInvalidInput) {
-		t.Fatalf("New(negative PackThreshold) = %v, want ErrInvalidInput", err)
 	}
 }
 
 func TestLifecycleAndO1Clone(t *testing.T) {
-	env := newTestEnv(t, 0, 0)
+	env := newTestEnv(t, 0)
 	ctx := context.Background()
 	s := env.store
 
@@ -396,7 +384,7 @@ func TestLifecycleAndO1Clone(t *testing.T) {
 }
 
 func TestInPlaceMutationNoRowGrowth(t *testing.T) {
-	env := newTestEnv(t, 0, 0)
+	env := newTestEnv(t, 0)
 	ctx := context.Background()
 	s := env.store
 
@@ -472,373 +460,102 @@ func TestInPlaceMutationNoRowGrowth(t *testing.T) {
 	env.assertAllEmpty(t)
 }
 
-func TestSealObjectPacking(t *testing.T) {
+func TestSealPreservesObjectsAndSweepsPending(t *testing.T) {
 	const chunkSize int64 = 64 << 10
+	env := newTestEnv(t, chunkSize)
+	ctx := context.Background()
+	s := env.store
 
-	t.Run("pack_50_small_files_and_clone_incremental_pack", func(t *testing.T) {
-		env := newTestEnv(t, chunkSize, chunkSize)
-		ctx := context.Background()
-		s := env.store
+	meta, err := s.Create(ctx)
+	if err != nil {
+		t.Fatalf("Create() error = %v", err)
+	}
 
-		metaA, err := s.Create(ctx)
+	const numFiles = 5
+	const fileSize = 2 << 10
+	inos := make([]layer.Ino, numFiles)
+	expected := make([][]byte, numFiles)
+	for i := range numFiles {
+		a, err := s.CreateFile(ctx, meta.ID, layer.RootIno, fmt.Sprintf("small-%02d.bin", i), layer.CreateMeta{Mode: 0o644})
 		if err != nil {
-			t.Fatalf("Create(A) error = %v", err)
+			t.Fatalf("CreateFile(%d) error = %v", i, err)
 		}
+		inos[i] = a.Ino
+		expected[i] = deterministicBytes(fmt.Sprintf("small-%d", i), fileSize)
+		if _, err := s.WriteFile(ctx, meta.ID, a.Ino, bytes.NewReader(expected[i])); err != nil {
+			t.Fatalf("WriteFile(%d) error = %v", i, err)
+		}
+	}
 
-		const numFilesA = 50
-		const fileSizeA = 4 << 10
-		inosA := make([]layer.Ino, numFilesA)
-		dataA := make([][]byte, numFilesA)
-		for i := range numFilesA {
-			a, err := s.CreateFile(ctx, metaA.ID, layer.RootIno, fmt.Sprintf("f-%03d.bin", i), layer.CreateMeta{Mode: 0o644})
-			if err != nil {
-				t.Fatalf("CreateFile(%d) error = %v", i, err)
-			}
-			inosA[i] = a.Ino
-			dataA[i] = deterministicBytes(fmt.Sprintf("A-%d", i), fileSizeA)
-			if _, err := s.WriteFile(ctx, metaA.ID, a.Ino, bytes.NewReader(dataA[i])); err != nil {
-				t.Fatalf("WriteFile(%d) error = %v", i, err)
-			}
-		}
+	objsBefore := env.listObjectStoreObjects(t)
+	if len(objsBefore) != numFiles {
+		t.Fatalf("before Seal object count = %d, want %d", len(objsBefore), numFiles)
+	}
 
-		oldObjsA := env.listObjectStoreObjects(t)
-		if len(oldObjsA) != numFilesA {
-			t.Fatalf("before Seal(A) object count = %d, want %d", len(oldObjsA), numFilesA)
-		}
+	strayExts, err := env.objects.Put(ctx, bytes.NewReader([]byte("pending-seal-backlog")))
+	if err != nil || len(strayExts) != 1 {
+		t.Fatalf("Put stray object = (%+v, %v)", strayExts, err)
+	}
+	strayKey := strayExts[0].Key
+	if _, err := env.pool.Exec(ctx,
+		`INSERT INTO layer.pending_object_deletes (object_key, created_at_ns) VALUES ($1, $2)`,
+		string(strayKey), time.Now().UnixNano(),
+	); err != nil {
+		t.Fatalf("insert pending_object_deletes: %v", err)
+	}
 
-		if _, err := s.Seal(ctx, metaA.ID); err != nil {
-			t.Fatalf("Seal(A) error = %v", err)
-		}
+	sealed1, err := s.Seal(ctx, meta.ID)
+	if err != nil {
+		t.Fatalf("Seal() error = %v", err)
+	}
+	if sealed1.State != layer.StateSealed || sealed1.SealedAt == nil {
+		t.Fatalf("Seal() meta = %+v, want sealed with SealedAt", sealed1)
+	}
 
-		for oldKey := range oldObjsA {
-			if _, err := env.objects.ReadAt(ctx, oldKey, nil, 0); !errors.Is(err, objectstore.ErrNotFound) {
-				t.Fatalf("old object %s still present after Seal(A): err = %v", oldKey, err)
-			}
-		}
+	if _, err := env.objects.ReadAt(ctx, strayKey, nil, 0); !errors.Is(err, objectstore.ErrNotFound) {
+		t.Fatalf("pending object %s was not swept on Seal: err = %v", strayKey, err)
+	}
+	if c := env.counts(t); c.pendingObjectDeletes != 0 {
+		t.Fatalf("pending_object_deletes after Seal = %d, want 0", c.pendingObjectDeletes)
+	}
 
-		packedObjsA := env.listObjectStoreObjects(t)
-		if len(packedObjsA) != 4 {
-			t.Fatalf("after Seal(A) packed object count = %d, want 4 (%+v)", len(packedObjsA), packedObjsA)
+	objsAfter := env.listObjectStoreObjects(t)
+	if len(objsAfter) != len(objsBefore) {
+		t.Fatalf("after Seal object count = %d, want %d (Seal must not pack/rewrite objects)", len(objsAfter), len(objsBefore))
+	}
+	for k, wantSize := range objsBefore {
+		if gotSize, ok := objsAfter[k]; !ok || gotSize != wantSize {
+			t.Fatalf("object %s altered by Seal: got (%d, %v), want (%d, true)", k, gotSize, ok, wantSize)
 		}
-		var sizesA []int64
-		for _, sz := range packedObjsA {
-			sizesA = append(sizesA, sz)
-		}
-		slices.Sort(sizesA)
-		wantSizesA := []int64{8 << 10, 64 << 10, 64 << 10, 64 << 10}
-		if !slices.Equal(sizesA, wantSizesA) {
-			t.Fatalf("packed object sizes = %v, want %v", sizesA, wantSizesA)
-		}
+	}
 
-		cA := env.counts(t)
-		if cA.dirtyFiles != 0 || cA.createdObjects != 0 {
-			t.Fatalf("after Seal(A) dirty_files=%d created_objects=%d, want 0, 0", cA.dirtyFiles, cA.createdObjects)
+	for i := range numFiles {
+		if got := readAllFile(t, s, meta.ID, inos[i]); !bytes.Equal(got, expected[i]) {
+			t.Fatalf("file %d content mismatch after Seal", i)
 		}
+	}
 
-		for i := range numFilesA {
-			got := readAllFile(t, s, metaA.ID, inosA[i])
-			if !bytes.Equal(got, dataA[i]) {
-				t.Fatalf("file %d content mismatch after Seal(A)", i)
-			}
-		}
+	sealed2, err := s.Seal(ctx, meta.ID)
+	if err != nil {
+		t.Fatalf("second Seal() error = %v", err)
+	}
+	if sealed2.State != layer.StateSealed || sealed2.SealedAt == nil || !sealed2.SealedAt.Equal(*sealed1.SealedAt) {
+		t.Fatalf("second Seal() = %+v, want identical SealedAt %v", sealed2, sealed1.SealedAt)
+	}
 
-		metaB, err := s.Clone(ctx, metaA.ID)
-		if err != nil {
-			t.Fatalf("Clone(A)->B error = %v", err)
-		}
+	if _, err := s.WriteFile(ctx, meta.ID, inos[0], bytes.NewReader([]byte("nope"))); !errors.Is(err, layer.ErrReadOnly) {
+		t.Fatalf("WriteFile on sealed layer = %v, want ErrReadOnly", err)
+	}
 
-		const numSmallB = 10
-		const smallSizeB = 2 << 10
-		inosB := make([]layer.Ino, numSmallB)
-		dataB := make([][]byte, numSmallB)
-		for i := range numSmallB {
-			a, err := s.CreateFile(ctx, metaB.ID, layer.RootIno, fmt.Sprintf("b-small-%02d.bin", i), layer.CreateMeta{Mode: 0o644})
-			if err != nil {
-				t.Fatalf("CreateFile(B small %d) error = %v", i, err)
-			}
-			inosB[i] = a.Ino
-			dataB[i] = deterministicBytes(fmt.Sprintf("B-small-%d", i), smallSizeB)
-			if _, err := s.WriteFile(ctx, metaB.ID, a.Ino, bytes.NewReader(dataB[i])); err != nil {
-				t.Fatalf("WriteFile(B small %d) error = %v", i, err)
-			}
-		}
-
-		fullAttrB, err := s.CreateFile(ctx, metaB.ID, layer.RootIno, "b-full-64k.bin", layer.CreateMeta{Mode: 0o644})
-		if err != nil {
-			t.Fatalf("CreateFile(B full) error = %v", err)
-		}
-		fullDataB := deterministicBytes("B-full-64k", int(chunkSize))
-		if _, err := s.WriteFile(ctx, metaB.ID, fullAttrB.Ino, bytes.NewReader(fullDataB)); err != nil {
-			t.Fatalf("WriteFile(B full) error = %v", err)
-		}
-
-		var fullObjKeyB string
-		if err := env.pool.QueryRow(ctx,
-			`SELECT object_keys[1] FROM layer.inodes WHERE ino = $1 ORDER BY id DESC LIMIT 1`,
-			int64(fullAttrB.Ino),
-		).Scan(&fullObjKeyB); err != nil {
-			t.Fatalf("query full object key: %v", err)
-		}
-		if fullObjKeyB == "" {
-			t.Fatalf("expected non-empty full object key before Seal(B)")
-		}
-
-		if _, err := s.Seal(ctx, metaB.ID); err != nil {
-			t.Fatalf("Seal(B) error = %v", err)
-		}
-
-		objsAfterB := env.listObjectStoreObjects(t)
-		for k, sz := range packedObjsA {
-			if gotSz, ok := objsAfterB[k]; !ok || gotSz != sz {
-				t.Fatalf("A packed object %s altered after Seal(B): got (%d, %v), want (%d, true)", k, gotSz, ok, sz)
-			}
-		}
-
-		var fullObjKeyAfter string
-		if err := env.pool.QueryRow(ctx,
-			`SELECT object_keys[1] FROM layer.inodes WHERE ino = $1 ORDER BY id DESC LIMIT 1`,
-			int64(fullAttrB.Ino),
-		).Scan(&fullObjKeyAfter); err != nil {
-			t.Fatalf("query full object key after Seal(B): %v", err)
-		}
-		if fullObjKeyAfter != fullObjKeyB {
-			t.Fatalf("full 64KiB object was rewritten: before=%s after=%s", fullObjKeyB, fullObjKeyAfter)
-		}
-
-		if len(objsAfterB) != 6 {
-			t.Fatalf("after Seal(B) total objects = %d, want 6 (%+v)", len(objsAfterB), objsAfterB)
-		}
-
-		cB := env.counts(t)
-		if cB.dirtyFiles != 0 || cB.createdObjects != 0 {
-			t.Fatalf("after Seal(B) dirty_files=%d created_objects=%d, want 0, 0", cB.dirtyFiles, cB.createdObjects)
-		}
-
-		for i := range numFilesA {
-			if got := readAllFile(t, s, metaB.ID, inosA[i]); !bytes.Equal(got, dataA[i]) {
-				t.Fatalf("B inherited file %d mismatch", i)
-			}
-		}
-		for i := range numSmallB {
-			if got := readAllFile(t, s, metaB.ID, inosB[i]); !bytes.Equal(got, dataB[i]) {
-				t.Fatalf("B small file %d mismatch", i)
-			}
-		}
-		if got := readAllFile(t, s, metaB.ID, fullAttrB.Ino); !bytes.Equal(got, fullDataB) {
-			t.Fatalf("B full 64KiB file mismatch")
-		}
-
-		if err := s.Delete(ctx, metaA.ID); err != nil {
-			t.Fatalf("Delete(A) error = %v", err)
-		}
-		if err := s.Delete(ctx, metaB.ID); err != nil {
-			t.Fatalf("Delete(B) error = %v", err)
-		}
-		env.assertAllEmpty(t)
-	})
-
-	t.Run("pack_files_straddling_64KiB_boundaries", func(t *testing.T) {
-		env := newTestEnv(t, chunkSize, chunkSize)
-		ctx := context.Background()
-		s := env.store
-
-		meta, err := s.Create(ctx)
-		if err != nil {
-			t.Fatalf("Create() error = %v", err)
-		}
-
-		const nFiles = 30
-		const size = 5 << 10
-		inos := make([]layer.Ino, nFiles)
-		expected := make([][]byte, nFiles)
-		for i := range nFiles {
-			a, err := s.CreateFile(ctx, meta.ID, layer.RootIno, fmt.Sprintf("straddle-%02d.bin", i), layer.CreateMeta{Mode: 0o644})
-			if err != nil {
-				t.Fatalf("CreateFile(%d) error = %v", i, err)
-			}
-			inos[i] = a.Ino
-			expected[i] = deterministicBytes(fmt.Sprintf("straddle-%d", i), size)
-			if _, err := s.WriteFile(ctx, meta.ID, a.Ino, bytes.NewReader(expected[i])); err != nil {
-				t.Fatalf("WriteFile(%d) error = %v", i, err)
-			}
-		}
-
-		if _, err := s.Seal(ctx, meta.ID); err != nil {
-			t.Fatalf("Seal() error = %v", err)
-		}
-
-		objs := env.listObjectStoreObjects(t)
-		if len(objs) != 3 {
-			t.Fatalf("straddle packed objects = %d, want 3 (%+v)", len(objs), objs)
-		}
-		for i := range nFiles {
-			got := readAllFile(t, s, meta.ID, inos[i])
-			if !bytes.Equal(got, expected[i]) {
-				t.Fatalf("straddle file %d content mismatch", i)
-			}
-		}
-
-		if err := s.Delete(ctx, meta.ID); err != nil {
-			t.Fatalf("Delete() error = %v", err)
-		}
-		env.assertAllEmpty(t)
-	})
-
-	t.Run("fragmented_single_file_compacts_to_one_extent", func(t *testing.T) {
-		env := newTestEnv(t, chunkSize, chunkSize)
-		ctx := context.Background()
-		s := env.store
-
-		meta, err := s.Create(ctx)
-		if err != nil {
-			t.Fatalf("Create() error = %v", err)
-		}
-		f, err := s.CreateFile(ctx, meta.ID, layer.RootIno, "frag.bin", layer.CreateMeta{Mode: 0o644})
-		if err != nil {
-			t.Fatalf("CreateFile() error = %v", err)
-		}
-
-		model := deterministicBytes("frag-base", 16<<10)
-		if _, err := s.WriteFile(ctx, meta.ID, f.Ino, bytes.NewReader(model)); err != nil {
-			t.Fatalf("WriteFile base error = %v", err)
-		}
-
-		patches := []struct {
-			off  int64
-			seed string
-			len  int
-		}{
-			{1024, "p1", 2048},
-			{2048, "p2", 4096},
-			{8192, "p3", 3000},
-			{0, "p4", 512},
-			{12000, "p5", 4384},
-		}
-		for _, p := range patches {
-			buf := deterministicBytes(p.seed, p.len)
-			if err := s.WriteFilesBatch(ctx, meta.ID, []layer.FileDataWrite{
-				{Ino: f.Ino, Offset: p.off, Size: int64(len(buf)), Reader: bytes.NewReader(buf)},
-			}); err != nil {
-				t.Fatalf("WriteFilesBatch patch %s error = %v", p.seed, err)
-			}
-			copy(model[p.off:], buf)
-		}
-
-		oldObjs := env.listObjectStoreObjects(t)
-		if len(oldObjs) < 2 {
-			t.Fatalf("expected fragmented objects before Seal, got %d", len(oldObjs))
-		}
-
-		if _, err := s.Seal(ctx, meta.ID); err != nil {
-			t.Fatalf("Seal() error = %v", err)
-		}
-
-		for oldKey := range oldObjs {
-			if _, err := env.objects.ReadAt(ctx, oldKey, nil, 0); !errors.Is(err, objectstore.ErrNotFound) {
-				t.Fatalf("old fragment %s not deleted after Seal: err = %v", oldKey, err)
-			}
-		}
-
-		objs := env.listObjectStoreObjects(t)
-		if len(objs) != 1 {
-			t.Fatalf("after Seal fragmented file object count = %d, want 1", len(objs))
-		}
-		for _, sz := range objs {
-			if sz != int64(len(model)) {
-				t.Fatalf("compacted object size = %d, want %d (dead bytes not reclaimed)", sz, len(model))
-			}
-		}
-
-		var extentCount int
-		if err := env.pool.QueryRow(ctx,
-			`SELECT jsonb_array_length(extents) FROM layer.inodes WHERE ino = $1`,
-			int64(f.Ino),
-		).Scan(&extentCount); err != nil {
-			t.Fatalf("query extent count: %v", err)
-		}
-		if extentCount != 1 {
-			t.Fatalf("after Seal extent count = %d, want 1 contiguous FileExtent", extentCount)
-		}
-
-		if got := readAllFile(t, s, meta.ID, f.Ino); !bytes.Equal(got, model) {
-			t.Fatalf("compacted file content mismatch")
-		}
-
-		if err := s.Delete(ctx, meta.ID); err != nil {
-			t.Fatalf("Delete() error = %v", err)
-		}
-		env.assertAllEmpty(t)
-	})
-
-	t.Run("sealing_crash_recovery", func(t *testing.T) {
-		env := newTestEnv(t, chunkSize, chunkSize)
-		ctx := context.Background()
-		s := env.store
-
-		meta, err := s.Create(ctx)
-		if err != nil {
-			t.Fatalf("Create() error = %v", err)
-		}
-
-		const nFiles = 6
-		inos := make([]layer.Ino, nFiles)
-		expected := make([][]byte, nFiles)
-		for i := range nFiles {
-			a, err := s.CreateFile(ctx, meta.ID, layer.RootIno, fmt.Sprintf("rec-%d.bin", i), layer.CreateMeta{Mode: 0o644})
-			if err != nil {
-				t.Fatalf("CreateFile(%d) error = %v", i, err)
-			}
-			inos[i] = a.Ino
-			expected[i] = deterministicBytes(fmt.Sprintf("rec-%d", i), 2048)
-			if _, err := s.WriteFile(ctx, meta.ID, a.Ino, bytes.NewReader(expected[i])); err != nil {
-				t.Fatalf("WriteFile(%d) error = %v", i, err)
-			}
-		}
-		oldObjs := env.listObjectStoreObjects(t)
-
-		if _, err := env.pool.Exec(ctx, `UPDATE layer.layers SET state = 'sealing' WHERE id = $1`, string(meta.ID)); err != nil {
-			t.Fatalf("simulate sealing state: %v", err)
-		}
-
-		if _, err := s.WriteFile(ctx, meta.ID, inos[0], bytes.NewReader([]byte("nope"))); !errors.Is(err, layer.ErrReadOnly) {
-			t.Fatalf("WriteFile on sealing layer = %v, want ErrReadOnly", err)
-		}
-
-		sealed, err := s.Seal(ctx, meta.ID)
-		if err != nil {
-			t.Fatalf("recovery Seal() error = %v", err)
-		}
-		if sealed.State != layer.StateSealed || sealed.SealedAt == nil {
-			t.Fatalf("recovery Seal() meta = %+v, want sealed", sealed)
-		}
-		for k := range oldObjs {
-			if _, err := env.objects.ReadAt(ctx, k, nil, 0); !errors.Is(err, objectstore.ErrNotFound) {
-				t.Fatalf("old object %s not deleted after recovery Seal: err = %v", k, err)
-			}
-		}
-		if objs := env.listObjectStoreObjects(t); len(objs) != 1 {
-			t.Fatalf("expected 1 packed object after recovery Seal, got %d", len(objs))
-		}
-		c := env.counts(t)
-		if c.dirtyFiles != 0 || c.createdObjects != 0 {
-			t.Fatalf("tracking tables not cleared after recovery Seal: dirty=%d created=%d", c.dirtyFiles, c.createdObjects)
-		}
-		for i := range nFiles {
-			if got := readAllFile(t, s, meta.ID, inos[i]); !bytes.Equal(got, expected[i]) {
-				t.Fatalf("file %d mismatch after recovery Seal", i)
-			}
-		}
-
-		if err := s.Delete(ctx, meta.ID); err != nil {
-			t.Fatalf("Delete() error = %v", err)
-		}
-		env.assertAllEmpty(t)
-	})
+	if err := s.Delete(ctx, meta.ID); err != nil {
+		t.Fatalf("Delete() error = %v", err)
+	}
+	env.assertAllEmpty(t)
 }
 
 func TestScopedReclamationAndZeroLeak(t *testing.T) {
 	const chunkSize int64 = 64 << 10
-	env := newTestEnv(t, chunkSize, chunkSize)
+	env := newTestEnv(t, chunkSize)
 	ctx := context.Background()
 	s := env.store
 
@@ -932,7 +649,7 @@ func TestScopedReclamationAndZeroLeak(t *testing.T) {
 
 func TestPOSIXSemantics(t *testing.T) {
 	t.Run("hardlinks_and_unlink_reclamation", func(t *testing.T) {
-		env := newTestEnv(t, 0, 0)
+		env := newTestEnv(t, 0)
 		ctx := context.Background()
 		s := env.store
 
@@ -1023,7 +740,7 @@ func TestPOSIXSemantics(t *testing.T) {
 	})
 
 	t.Run("mkdir_rmdir_and_rename_matrix", func(t *testing.T) {
-		env := newTestEnv(t, 0, 0)
+		env := newTestEnv(t, 0)
 		ctx := context.Background()
 		s := env.store
 
@@ -1184,7 +901,7 @@ func TestPOSIXSemantics(t *testing.T) {
 	})
 
 	t.Run("symlinks_and_resolve_path", func(t *testing.T) {
-		env := newTestEnv(t, 0, 0)
+		env := newTestEnv(t, 0)
 		ctx := context.Background()
 		s := env.store
 
@@ -1255,7 +972,7 @@ func TestPOSIXSemantics(t *testing.T) {
 	})
 
 	t.Run("mknod_special_files", func(t *testing.T) {
-		env := newTestEnv(t, 0, 0)
+		env := newTestEnv(t, 0)
 		ctx := context.Background()
 		s := env.store
 
@@ -1306,7 +1023,7 @@ func TestPOSIXSemantics(t *testing.T) {
 	})
 
 	t.Run("xattr_binary_empty_sorted_and_cow", func(t *testing.T) {
-		env := newTestEnv(t, 0, 0)
+		env := newTestEnv(t, 0)
 		ctx := context.Background()
 		s := env.store
 
@@ -1388,7 +1105,7 @@ func TestPOSIXSemantics(t *testing.T) {
 	})
 
 	t.Run("name_too_long", func(t *testing.T) {
-		env := newTestEnv(t, 0, 0)
+		env := newTestEnv(t, 0)
 		ctx := context.Background()
 		s := env.store
 
@@ -1414,7 +1131,7 @@ func TestPOSIXSemantics(t *testing.T) {
 
 func TestRandomIOAndSparseFiles(t *testing.T) {
 	const chunkSize int64 = 64 << 10
-	env := newTestEnv(t, chunkSize, chunkSize)
+	env := newTestEnv(t, chunkSize)
 	ctx := context.Background()
 	s := env.store
 
@@ -1552,7 +1269,7 @@ func TestRandomIOAndSparseFiles(t *testing.T) {
 }
 
 func TestLargeTreeScaling(t *testing.T) {
-	env := newTestEnv(t, 0, 0)
+	env := newTestEnv(t, 0)
 	ctx := context.Background()
 	s := env.store
 
@@ -1659,7 +1376,7 @@ func TestLargeTreeScaling(t *testing.T) {
 
 func TestConcurrencyAndDeadlockStress(t *testing.T) {
 	const chunkSize int64 = 64 << 10
-	env := newTestEnv(t, chunkSize, chunkSize)
+	env := newTestEnv(t, chunkSize)
 	ctx := context.Background()
 	s := env.store
 
@@ -1923,7 +1640,7 @@ func applyTreeDeltaInMemory(base []layer.ExportedInode, delta layer.TreeDelta) [
 
 func TestExportTreeAndReadExtent(t *testing.T) {
 	ctx := context.Background()
-	env := newTestEnv(t, objectstore.MinObjectSize, objectstore.MinObjectSize)
+	env := newTestEnv(t, objectstore.MinObjectSize)
 	s := env.store
 
 	if _, err := s.ExportTree(nil, "layer-1"); !errors.Is(err, layer.ErrNilContext) {
@@ -2160,7 +1877,7 @@ func TestExportTreeAndReadExtent(t *testing.T) {
 
 func TestExportTreeDelta(t *testing.T) {
 	ctx := context.Background()
-	env := newTestEnv(t, objectstore.MinObjectSize, objectstore.MinObjectSize)
+	env := newTestEnv(t, objectstore.MinObjectSize)
 	s := env.store
 
 	if _, err := s.ExportTreeDelta(nil, "a", "b"); !errors.Is(err, layer.ErrNilContext) {
@@ -2355,7 +2072,7 @@ func TestExportTreeDelta(t *testing.T) {
 
 func TestWriteFilesBatch(t *testing.T) {
 	ctx := context.Background()
-	env := newTestEnv(t, objectstore.MinObjectSize, objectstore.MinObjectSize)
+	env := newTestEnv(t, objectstore.MinObjectSize)
 	s := env.store
 
 	if err := s.WriteFilesBatch(nil, "layer-1", nil); !errors.Is(err, layer.ErrNilContext) {
@@ -2528,7 +2245,7 @@ func TestWriteFilesBatch(t *testing.T) {
 
 func TestWriteFilesBatchPunchHoleAndTruncate(t *testing.T) {
 	ctx := context.Background()
-	env := newTestEnv(t, objectstore.MinObjectSize, objectstore.MinObjectSize)
+	env := newTestEnv(t, objectstore.MinObjectSize)
 	s := env.store
 
 	queryInodeObjectKeys := func(ino layer.Ino) []string {

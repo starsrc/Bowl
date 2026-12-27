@@ -204,14 +204,8 @@ func TestQueriesRefCountAndRecursiveLookups(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("InsertLayer: %v", err)
 	}
-	if err := q.UpsertDirtyFile(ctx, sqlcgen.UpsertDirtyFileParams{LayerID: "layer-1", Ino: 65}); err != nil {
-		t.Fatalf("UpsertDirtyFile: %v", err)
-	}
-	if err := q.UpsertCreatedObject(ctx, sqlcgen.UpsertCreatedObjectParams{LayerID: "layer-1", ObjectKey: "obj-a", Size: 4096}); err != nil {
-		t.Fatalf("UpsertCreatedObject: %v", err)
-	}
-	if err := q.MarkLayerSealing(ctx, "layer-1"); err != nil {
-		t.Fatalf("MarkLayerSealing: %v", err)
+	if _, err := pool.Exec(ctx, `UPDATE layer.layers SET state = 'sealing' WHERE id = $1`, "layer-1"); err == nil {
+		t.Fatalf("UPDATE layer.layers state='sealing' succeeded, want CHECK constraint error")
 	}
 	sealed, err := q.SealLayer(ctx, sqlcgen.SealLayerParams{ID: "layer-1", SealedAtNs: 2000})
 	if err != nil {
@@ -222,14 +216,6 @@ func TestQueriesRefCountAndRecursiveLookups(t *testing.T) {
 	}
 	if err := q.DeleteLayer(ctx, "layer-1"); err != nil {
 		t.Fatalf("DeleteLayer: %v", err)
-	}
-	dirtyAfterDel, err := q.ListDirtyFiles(ctx, "layer-1")
-	if err != nil || len(dirtyAfterDel) != 0 {
-		t.Fatalf("ListDirtyFiles after DeleteLayer = (%v, %v), want empty", dirtyAfterDel, err)
-	}
-	createdAfterDel, err := q.ListCreatedObjects(ctx, "layer-1")
-	if err != nil || len(createdAfterDel) != 0 {
-		t.Fatalf("ListCreatedObjects after DeleteLayer = (%v, %v), want empty", createdAfterDel, err)
 	}
 
 	deletedTrees, err := q.DecInodeTreeNodeRefs(ctx, sqlcgen.DecInodeTreeNodeRefsParams{

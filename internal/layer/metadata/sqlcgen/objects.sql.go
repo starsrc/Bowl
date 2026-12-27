@@ -9,26 +9,6 @@ import (
 	"context"
 )
 
-const clearCreatedObjects = `-- name: ClearCreatedObjects :exec
-DELETE FROM layer.created_objects
-WHERE layer_id = $1
-`
-
-func (q *Queries) ClearCreatedObjects(ctx context.Context, layerID string) error {
-	_, err := q.db.Exec(ctx, clearCreatedObjects, layerID)
-	return err
-}
-
-const clearDirtyFiles = `-- name: ClearDirtyFiles :exec
-DELETE FROM layer.dirty_files
-WHERE layer_id = $1
-`
-
-func (q *Queries) ClearDirtyFiles(ctx context.Context, layerID string) error {
-	_, err := q.db.Exec(ctx, clearDirtyFiles, layerID)
-	return err
-}
-
 const decObjectRefs = `-- name: DecObjectRefs :many
 WITH input AS (
     SELECT k.object_key, SUM(d.delta)::BIGINT AS delta
@@ -88,21 +68,6 @@ func (q *Queries) DecObjectRefs(ctx context.Context, arg DecObjectRefsParams) ([
 	return items, nil
 }
 
-const deleteDirtyFile = `-- name: DeleteDirtyFile :exec
-DELETE FROM layer.dirty_files
-WHERE layer_id = $1 AND ino = $2
-`
-
-type DeleteDirtyFileParams struct {
-	LayerID string
-	Ino     int64
-}
-
-func (q *Queries) DeleteDirtyFile(ctx context.Context, arg DeleteDirtyFileParams) error {
-	_, err := q.db.Exec(ctx, deleteDirtyFile, arg.LayerID, arg.Ino)
-	return err
-}
-
 const deletePendingObjectDelete = `-- name: DeletePendingObjectDelete :exec
 DELETE FROM layer.pending_object_deletes
 WHERE object_key = $1
@@ -158,65 +123,6 @@ func (q *Queries) InsertPendingObjectDeletes(ctx context.Context, arg InsertPend
 	return err
 }
 
-const listCreatedObjects = `-- name: ListCreatedObjects :many
-SELECT object_key, size
-FROM layer.created_objects
-WHERE layer_id = $1
-ORDER BY object_key ASC
-`
-
-type ListCreatedObjectsRow struct {
-	ObjectKey string
-	Size      int64
-}
-
-func (q *Queries) ListCreatedObjects(ctx context.Context, layerID string) ([]ListCreatedObjectsRow, error) {
-	rows, err := q.db.Query(ctx, listCreatedObjects, layerID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []ListCreatedObjectsRow{}
-	for rows.Next() {
-		var i ListCreatedObjectsRow
-		if err := rows.Scan(&i.ObjectKey, &i.Size); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listDirtyFiles = `-- name: ListDirtyFiles :many
-SELECT ino
-FROM layer.dirty_files
-WHERE layer_id = $1
-ORDER BY ino ASC
-`
-
-func (q *Queries) ListDirtyFiles(ctx context.Context, layerID string) ([]int64, error) {
-	rows, err := q.db.Query(ctx, listDirtyFiles, layerID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []int64{}
-	for rows.Next() {
-		var ino int64
-		if err := rows.Scan(&ino); err != nil {
-			return nil, err
-		}
-		items = append(items, ino)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const listPendingObjectDeletes = `-- name: ListPendingObjectDeletes :many
 SELECT object_key, created_at_ns
 FROM layer.pending_object_deletes
@@ -242,38 +148,4 @@ func (q *Queries) ListPendingObjectDeletes(ctx context.Context, limit int32) ([]
 		return nil, err
 	}
 	return items, nil
-}
-
-const upsertCreatedObject = `-- name: UpsertCreatedObject :exec
-INSERT INTO layer.created_objects (layer_id, object_key, size)
-VALUES ($1, $2, $3)
-ON CONFLICT (layer_id, object_key) DO UPDATE
-SET size = EXCLUDED.size
-`
-
-type UpsertCreatedObjectParams struct {
-	LayerID   string
-	ObjectKey string
-	Size      int64
-}
-
-func (q *Queries) UpsertCreatedObject(ctx context.Context, arg UpsertCreatedObjectParams) error {
-	_, err := q.db.Exec(ctx, upsertCreatedObject, arg.LayerID, arg.ObjectKey, arg.Size)
-	return err
-}
-
-const upsertDirtyFile = `-- name: UpsertDirtyFile :exec
-INSERT INTO layer.dirty_files (layer_id, ino)
-VALUES ($1, $2)
-ON CONFLICT (layer_id, ino) DO NOTHING
-`
-
-type UpsertDirtyFileParams struct {
-	LayerID string
-	Ino     int64
-}
-
-func (q *Queries) UpsertDirtyFile(ctx context.Context, arg UpsertDirtyFileParams) error {
-	_, err := q.db.Exec(ctx, upsertDirtyFile, arg.LayerID, arg.Ino)
-	return err
 }

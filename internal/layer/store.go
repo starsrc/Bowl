@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"math"
-	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -37,7 +36,6 @@ type LayerState string
 
 const (
 	StateWritable LayerState = "writable"
-	StateSealing  LayerState = "sealing"
 	StateSealed   LayerState = "sealed"
 )
 
@@ -165,19 +163,8 @@ type FileDataWrite struct {
 }
 
 type Options struct {
-	DB            *pgxpool.Pool
-	Objects       objectstore.Store
-	PackThreshold int64
-}
-
-func (o Options) Normalize() (Options, error) {
-	if o.PackThreshold < 0 {
-		return Options{}, fmt.Errorf("%w: PackThreshold must not be negative", ErrInvalidInput)
-	}
-	if o.PackThreshold == 0 {
-		o.PackThreshold = objectstore.DefaultMaxObjectSize
-	}
-	return o, nil
+	DB      *pgxpool.Pool
+	Objects objectstore.Store
 }
 
 type Store interface {
@@ -232,20 +219,11 @@ type ExtentReadResult struct {
 
 var _ Store = (*pgStore)(nil)
 
-type sealLockEntry struct {
-	mu   sync.Mutex
-	refs int
-}
-
 type pgStore struct {
-	db            *pgxpool.Pool
-	objects       objectstore.Store
-	queries       *sqlcgen.Queries
-	packThreshold int64
-	now           func() time.Time
-
-	sealMu    sync.Mutex
-	sealLocks map[LayerID]*sealLockEntry
+	db      *pgxpool.Pool
+	objects objectstore.Store
+	queries *sqlcgen.Queries
+	now     func() time.Time
 }
 
 func migrate(ctx context.Context, db *pgxpool.Pool) error {
@@ -274,46 +252,18 @@ func New(ctx context.Context, opts Options) (Store, error) {
 	if opts.Objects == nil {
 		return nil, fmt.Errorf("%w: Objects must not be nil", ErrInvalidInput)
 	}
-	norm, err := opts.Normalize()
-	if err != nil {
-		return nil, err
-	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if err := migrate(ctx, norm.DB); err != nil {
+	if err := migrate(ctx, opts.DB); err != nil {
 		return nil, err
 	}
 	return &pgStore{
-		db:            norm.DB,
-		objects:       norm.Objects,
-		queries:       sqlcgen.New(norm.DB),
-		packThreshold: norm.PackThreshold,
-		now:           time.Now,
-		sealLocks:     make(map[LayerID]*sealLockEntry),
+		db:      opts.DB,
+		objects: opts.Objects,
+		queries: sqlcgen.New(opts.DB),
+		now:     time.Now,
 	}, nil
-}
-
-func (s *pgStore) acquireSealLock(id LayerID) func() {
-	s.sealMu.Lock()
-	entry, ok := s.sealLocks[id]
-	if !ok {
-		entry = &sealLockEntry{}
-		s.sealLocks[id] = entry
-	}
-	entry.refs++
-	s.sealMu.Unlock()
-
-	entry.mu.Lock()
-	return func() {
-		entry.mu.Unlock()
-		s.sealMu.Lock()
-		entry.refs--
-		if entry.refs == 0 {
-			delete(s.sealLocks, id)
-		}
-		s.sealMu.Unlock()
-	}
 }
 
 func (s *pgStore) nowNS() int64 {

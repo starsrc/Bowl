@@ -205,7 +205,7 @@ func (b *BlockMount) loadLastManifest() (*ext4meta.BaseManifest, error) {
 		}
 		return m, nil
 	}
-	return ext4meta.ReadBaseManifestFile(b.manifestPath)
+	return readBaseManifestFile(b.manifestPath)
 }
 
 func (b *BlockMount) Commit(ctx context.Context, snap *ext4blk.FrozenSnapshot, opts CommitOptions) (Commit, error) {
@@ -300,7 +300,7 @@ func (b *BlockMount) Commit(ctx context.Context, snap *ext4blk.FrozenSnapshot, o
 		return Commit{}, mapExt4BlkErr(err)
 	}
 
-	stagedManifest, err := ext4meta.StageBaseManifestFile(b.workDir, nextManifest)
+	stagedManifest, err := stageBaseManifestFile(b.workDir, nextManifest)
 	nextManifest = nil
 	if err != nil {
 		return Commit{}, err
@@ -399,4 +399,45 @@ func mapExt4BlkErr(err error) error {
 	default:
 		return err
 	}
+}
+
+func stageBaseManifestFile(dir string, m *ext4meta.BaseManifest) (string, error) {
+	compressed, _, err := ext4meta.EncodeBaseManifest(m)
+	if err != nil {
+		return "", err
+	}
+	tmpFile, err := os.CreateTemp(dir, "manifest-*.tmp")
+	if err != nil {
+		return "", fmt.Errorf("create temp manifest file: %w", err)
+	}
+	tmpPath := tmpFile.Name()
+	closed := false
+	cleanup := true
+	defer func() {
+		if !closed {
+			_ = tmpFile.Close()
+		}
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+
+	if _, err := tmpFile.Write(compressed); err != nil {
+		return "", fmt.Errorf("write temp manifest file: %w", err)
+	}
+	closed = true
+	if err := tmpFile.Close(); err != nil {
+		return "", fmt.Errorf("close temp manifest file: %w", err)
+	}
+	cleanup = false
+	return tmpPath, nil
+}
+
+func readBaseManifestFile(path string) (*ext4meta.BaseManifest, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, fmt.Errorf("open manifest file: %w", err)
+	}
+	defer f.Close()
+	return ext4meta.DecodeBaseManifest(f)
 }

@@ -17,7 +17,6 @@ import (
 	"github.com/starsrc/bowl/internal/objectstore"
 	"github.com/starsrc/bowl/internal/pgtest"
 	"github.com/starsrc/bowl/internal/volume/ext4meta"
-	"github.com/starsrc/bowl/internal/volume/ext4meta/ext4metatest"
 )
 
 type lcTestEnv struct {
@@ -395,7 +394,7 @@ func TestLayerCacheBuildIncrementalDeltaAndParentObjectMissingFallback(t *testin
 	if err != nil {
 		t.Fatalf("loadExt4Meta(B): %v", err)
 	}
-	bPaths := ext4metatest.ManifestByPath(&bundleB.BaseManifest)
+	bPaths := bundleB.BaseManifest.ByPath()
 	if bPaths["/var/app.log"] == nil || bPaths["/fifo0"] != nil {
 		t.Fatalf("unexpected BaseManifest paths after incremental build")
 	}

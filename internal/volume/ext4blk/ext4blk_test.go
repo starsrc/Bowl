@@ -19,7 +19,6 @@ import (
 	"github.com/starsrc/bowl/internal/objectstore"
 	"github.com/starsrc/bowl/internal/volume/ext4blk"
 	"github.com/starsrc/bowl/internal/volume/ext4meta"
-	"github.com/starsrc/bowl/internal/volume/ext4meta/ext4metatest"
 )
 
 func newCoWDevice(base *ext4blk.SharedImage, workDir, id string, readOnly bool) (*ext4blk.CoWDevice, error) {
@@ -390,24 +389,28 @@ func TestReadFSValidationAndUnwrittenExtents(t *testing.T) {
 	unwrittenImg := slices.Clone(raw)
 	sb, _ := ext4meta.DecodeSuperblock(unwrittenImg[ext4meta.SuperblockOffset : ext4meta.SuperblockOffset+ext4meta.SuperblockSize])
 	gd, _ := ext4meta.DecodeGroupDesc(unwrittenImg[ext4meta.BlockSize : ext4meta.BlockSize+ext4meta.GroupDescSize])
-	fileExt4Ino := ext4metatest.ManifestByPath(&bundle.BaseManifest)["/bad"].Ext4Ino
+	fileExt4Ino := bundle.BaseManifest.ByPath()["/bad"].Ext4Ino
 	local := (fileExt4Ino - 1) % sb.InodesPerGroup
 	inoOff := int(gd.InodeTableLo)*ext4meta.BlockSize + int(local)*int(sb.InodeSize)
 	parsedIno, _ := ext4meta.DecodeInode(unwrittenImg[inoOff : inoOff+int(sb.InodeSize)])
 	const dataLBA = 1500
 	copy(unwrittenImg[dataLBA*ext4meta.BlockSize:(dataLBA+1)*ext4meta.BlockSize], bytes.Repeat([]byte{0xAB}, ext4meta.BlockSize))
-	ext4meta.EncodeExtentHeader(parsedIno.Block[0:12], ext4meta.ExtentHeader{
+	if err := ext4meta.EncodeExtentHeader(parsedIno.Block[0:12], ext4meta.ExtentHeader{
 		Magic:   ext4meta.ExtentMagic,
 		Entries: 1,
 		Max:     ext4meta.ExtentMaxEntriesInode,
 		Depth:   0,
-	})
-	ext4meta.EncodeExtentLeaf(parsedIno.Block[12:24], ext4meta.ExtentLeaf{
+	}); err != nil {
+		t.Fatalf("EncodeExtentHeader: %v", err)
+	}
+	if err := ext4meta.EncodeExtentLeaf(parsedIno.Block[12:24], ext4meta.ExtentLeaf{
 		LogicalBlock:  0,
 		Length:        1,
 		Unwritten:     true,
 		PhysicalBlock: dataLBA,
-	})
+	}); err != nil {
+		t.Fatalf("EncodeExtentLeaf: %v", err)
+	}
 	if err := ext4meta.EncodeInode(unwrittenImg[inoOff:inoOff+int(sb.InodeSize)], parsedIno); err != nil {
 		t.Fatalf("EncodeInode: %v", err)
 	}
@@ -1046,7 +1049,7 @@ func TestDirIndexHTreeReadFSAndReplayDiffToUpper(t *testing.T) {
 		t.Fatalf("DecodeGroupDesc: %v", err)
 	}
 
-	byPath := ext4metatest.ManifestByPath(&bundle.BaseManifest)
+	byPath := bundle.BaseManifest.ByPath()
 	htreeExt4Ino := byPath["/htree"].Ext4Ino
 	aExt4Ino := byPath["/htree/a.txt"].Ext4Ino
 	bExt4Ino := byPath["/htree/b.txt"].Ext4Ino
@@ -1120,17 +1123,21 @@ func TestDirIndexHTreeReadFSAndReplayDiffToUpper(t *testing.T) {
 	parsedIno.Size = 3 * ext4meta.BlockSize
 	parsedIno.Blocks512 = 3 * (ext4meta.BlockSize / 512)
 	clear(parsedIno.Block[:])
-	ext4meta.EncodeExtentHeader(parsedIno.Block[0:12], ext4meta.ExtentHeader{
+	if err := ext4meta.EncodeExtentHeader(parsedIno.Block[0:12], ext4meta.ExtentHeader{
 		Magic:   ext4meta.ExtentMagic,
 		Entries: 1,
 		Max:     ext4meta.ExtentMaxEntriesInode,
 		Depth:   0,
-	})
-	ext4meta.EncodeExtentLeaf(parsedIno.Block[12:24], ext4meta.ExtentLeaf{
+	}); err != nil {
+		t.Fatalf("EncodeExtentHeader: %v", err)
+	}
+	if err := ext4meta.EncodeExtentLeaf(parsedIno.Block[12:24], ext4meta.ExtentLeaf{
 		LogicalBlock:  0,
 		Length:        3,
 		PhysicalBlock: dxRootLBA,
-	})
+	}); err != nil {
+		t.Fatalf("EncodeExtentLeaf: %v", err)
+	}
 	if err := ext4meta.EncodeInode(inoRaw, parsedIno); err != nil {
 		t.Fatalf("EncodeInode: %v", err)
 	}
@@ -1166,7 +1173,7 @@ func TestDirIndexHTreeReadFSAndReplayDiffToUpper(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReplayDiffToUpper on HTree dir failed: %v", err)
 	}
-	nextByPath := ext4metatest.ManifestByPath(nextManifest)
+	nextByPath := nextManifest.ByPath()
 	if nextByPath["/htree"] == nil || nextByPath["/htree/a.txt"] == nil || nextByPath["/htree/b.txt"] == nil {
 		t.Fatalf("ReplayDiffToUpper missed HTree entries: %v", nextByPath)
 	}

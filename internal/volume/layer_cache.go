@@ -142,7 +142,7 @@ func (s *Store) readExt4BundleFromExtents(ctx context.Context, extents []objects
 		return nil, err
 	}
 	cr := &errCaptureReader{r: io.NewSectionReader(er, 0, er.Size())}
-	bundle, err := ext4meta.DecodeExt4Bundle(cr)
+	bundle, err := ext4meta.DecodeBundle(cr)
 	if err != nil {
 		if errors.Is(cr.err, objectstore.ErrNotFound) || errors.Is(err, objectstore.ErrNotFound) {
 			return nil, objectstore.ErrNotFound
@@ -351,7 +351,7 @@ func (s *Store) tryBuildSharedRaw(ctx context.Context, req layerCacheBuildReques
 	if err != nil {
 		return layerCacheEntry{}, "", false, err
 	}
-	ext4Compressed, ext4Bytes, err := ext4meta.EncodeExt4Bundle(bundle)
+	ext4Compressed, ext4Bytes, err := ext4meta.EncodeBundle(bundle)
 	if err != nil {
 		return layerCacheEntry{}, "", false, err
 	}
@@ -464,7 +464,7 @@ func (s *Store) buildAndPersistFromInodes(
 	if err != nil {
 		return layerCacheEntry{}, "", err
 	}
-	ext4Compressed, ext4Bytes, err := ext4meta.EncodeExt4Bundle(bundle)
+	ext4Compressed, ext4Bytes, err := ext4meta.EncodeBundle(bundle)
 	if err != nil {
 		return layerCacheEntry{}, "", err
 	}

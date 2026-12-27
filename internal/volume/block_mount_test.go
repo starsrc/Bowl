@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -20,7 +21,6 @@ import (
 	"github.com/starsrc/bowl/internal/pgtest"
 	"github.com/starsrc/bowl/internal/volume/ext4blk"
 	"github.com/starsrc/bowl/internal/volume/ext4meta"
-	"github.com/starsrc/bowl/internal/volume/ext4meta/ext4metatest"
 )
 
 type blockTestEnv struct {
@@ -1403,18 +1403,24 @@ func TestBlockMountIncrementalSubFileCommitStorage(t *testing.T) {
 		raw.Mtime = raw.Mtime.Add(10 * time.Second)
 		raw.Ctime = raw.Mtime
 		clear(raw.Block[:])
-		ext4meta.EncodeExtentHeader(raw.Block[0:ext4meta.ExtentHeaderSize], ext4meta.ExtentHeader{
+		if err := ext4meta.EncodeExtentHeader(raw.Block[0:ext4meta.ExtentHeaderSize], ext4meta.ExtentHeader{
 			Magic:   ext4meta.ExtentMagic,
 			Entries: 2,
 			Max:     ext4meta.ExtentMaxEntriesInode,
 			Depth:   0,
-		})
-		ext4meta.EncodeExtentLeaf(raw.Block[12:24], baseLeaf)
-		ext4meta.EncodeExtentLeaf(raw.Block[24:36], ext4meta.ExtentLeaf{
+		}); err != nil {
+			t.Fatalf("EncodeExtentHeader: %v", err)
+		}
+		if err := ext4meta.EncodeExtentLeaf(raw.Block[12:24], baseLeaf); err != nil {
+			t.Fatalf("EncodeExtentLeaf(base): %v", err)
+		}
+		if err := ext4meta.EncodeExtentLeaf(raw.Block[24:36], ext4meta.ExtentLeaf{
 			LogicalBlock:  uint32(initSize / bs),
 			Length:        uint16(appendBlocks),
 			PhysicalBlock: appendLBA,
-		})
+		}); err != nil {
+			t.Fatalf("EncodeExtentLeaf(append): %v", err)
+		}
 	})
 	c3 := commitAndWait("c3-1MiB-append")
 	model = append(model, appendData...)
@@ -1453,17 +1459,21 @@ func TestBlockMountIncrementalSubFileCommitStorage(t *testing.T) {
 		raw.Mtime = raw.Mtime.Add(10 * time.Second)
 		raw.Ctime = raw.Mtime
 		clear(raw.Block[:])
-		ext4meta.EncodeExtentHeader(raw.Block[0:ext4meta.ExtentHeaderSize], ext4meta.ExtentHeader{
+		if err := ext4meta.EncodeExtentHeader(raw.Block[0:ext4meta.ExtentHeaderSize], ext4meta.ExtentHeader{
 			Magic:   ext4meta.ExtentMagic,
 			Entries: 1,
 			Max:     ext4meta.ExtentMaxEntriesInode,
 			Depth:   0,
-		})
-		ext4meta.EncodeExtentLeaf(raw.Block[12:24], ext4meta.ExtentLeaf{
+		}); err != nil {
+			t.Fatalf("EncodeExtentHeader: %v", err)
+		}
+		if err := ext4meta.EncodeExtentLeaf(raw.Block[12:24], ext4meta.ExtentLeaf{
 			LogicalBlock:  0,
 			Length:        uint16(shrinkSize / bs),
 			PhysicalBlock: baseLeaf.PhysicalBlock,
-		})
+		}); err != nil {
+			t.Fatalf("EncodeExtentLeaf: %v", err)
+		}
 	})
 	c5 := commitAndWait("c5-truncate-shrink")
 	modelC5 := model[:shrinkSize]
@@ -1543,11 +1553,11 @@ func TestBlockMountManifestSpillLifecycle(t *testing.T) {
 		t.Fatalf("Commit C1: %v", err)
 	}
 	assertNoManifestTmps("after-c1")
-	m1, err := ext4meta.ReadBaseManifestFile(manifestFile)
+	m1, err := readBaseManifestFile(manifestFile)
 	if err != nil {
-		t.Fatalf("ReadBaseManifestFile after C1: %v", err)
+		t.Fatalf("readBaseManifestFile after C1: %v", err)
 	}
-	if ext4metatest.ManifestByPath(m1)["/a.txt"] == nil {
+	if m1.ByPath()["/a.txt"] == nil {
 		t.Fatalf("C1 spilled manifest missing /a.txt")
 	}
 
@@ -1634,11 +1644,11 @@ func TestBlockMountManifestSpillLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadFile(%s) after C3: %v", manifestFile, err)
 	}
-	m3, err := ext4meta.ReadBaseManifestFile(manifestFile)
+	m3, err := readBaseManifestFile(manifestFile)
 	if err != nil {
-		t.Fatalf("ReadBaseManifestFile after C3: %v", err)
+		t.Fatalf("readBaseManifestFile after C3: %v", err)
 	}
-	m3Paths := ext4metatest.ManifestByPath(m3)
+	m3Paths := m3.ByPath()
 	if m3Paths["/a.txt"] != nil || m3Paths["/b.txt"] == nil || m3Paths["/c.txt"] == nil {
 		t.Fatalf("unexpected C3 spilled manifest paths: %v", m3Paths)
 	}
@@ -1728,7 +1738,7 @@ func TestBlockMountLoadLastManifestUnit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("loadLastManifest(empty manifestPath): %v", err)
 	}
-	if ext4metatest.ManifestByPath(m0)["/from-image.txt"] == nil {
+	if m0.ByPath()["/from-image.txt"] == nil {
 		t.Fatalf("expected /from-image.txt from SharedImage")
 	}
 
@@ -1748,9 +1758,9 @@ func TestBlockMountLoadLastManifestUnit(t *testing.T) {
 			},
 		},
 	}
-	staged, err := ext4meta.StageBaseManifestFile(workDir, diskManifest)
+	staged, err := stageBaseManifestFile(workDir, diskManifest)
 	if err != nil {
-		t.Fatalf("StageBaseManifestFile: %v", err)
+		t.Fatalf("stageBaseManifestFile: %v", err)
 	}
 	finalPath := filepath.Join(workDir, lastManifestFileName)
 	if err := os.Rename(staged, finalPath); err != nil {
@@ -1762,7 +1772,7 @@ func TestBlockMountLoadLastManifestUnit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("loadLastManifest(disk path): %v", err)
 	}
-	m1Paths := ext4metatest.ManifestByPath(m1)
+	m1Paths := m1.ByPath()
 	if m1Paths["/from-disk.txt"] == nil || m1Paths["/from-image.txt"] != nil {
 		t.Fatalf("unexpected manifest loaded from disk: %v", m1Paths)
 	}
@@ -1773,5 +1783,78 @@ func TestBlockMountLoadLastManifestUnit(t *testing.T) {
 	bm.manifestPath = ""
 	if _, err := bm.loadLastManifest(); !errors.Is(err, ext4blk.ErrClosed) {
 		t.Fatalf("loadLastManifest after Release = %v, want ext4blk.ErrClosed", err)
+	}
+}
+
+func TestStageAndReadBaseManifestFile(t *testing.T) {
+	now := time.Date(2026, 12, 18, 10, 0, 0, 555666777, time.UTC)
+	want := &ext4meta.BaseManifest{
+		Entries: []ext4meta.ManifestEntry{
+			{
+				Ext4Ino:  ext4meta.RootIno,
+				LayerIno: layer.RootIno,
+				Attr: layer.Attr{
+					Ino: layer.RootIno, Kind: layer.KindDir, Mode: 0o755, Nlink: 2,
+					Atime: now, Mtime: now, Ctime: now,
+				},
+				Entries: []layer.DirEntry{{Name: "a.txt", Ino: 2, Kind: layer.KindRegular}},
+			},
+			{
+				Ext4Ino:  12,
+				LayerIno: 2,
+				Attr: layer.Attr{
+					Ino: 2, Kind: layer.KindRegular, Mode: 0o644, Nlink: 1, Size: 4096,
+					Atime: now, Mtime: now, Ctime: now,
+				},
+				Xattrs: map[string][]byte{"user.tag": []byte("v1")},
+				Ext4Leaves: []ext4meta.ExtentLeaf{
+					{LogicalBlock: 0, Length: 1, PhysicalBlock: 100},
+					{LogicalBlock: 42, Length: 7, Unwritten: true, PhysicalBlock: 1<<33 + 99},
+				},
+			},
+		},
+	}
+
+	dir := t.TempDir()
+	if _, err := stageBaseManifestFile(dir, nil); !errors.Is(err, ext4meta.ErrInvalidFormat) {
+		t.Errorf("stageBaseManifestFile(nil) error = %v, want ErrInvalidFormat", err)
+	}
+	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
+		t.Errorf("stageBaseManifestFile(nil) left files in dir: entries=%v err=%v", entries, err)
+	}
+	if _, err := stageBaseManifestFile(filepath.Join(dir, "missing"), want); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("stageBaseManifestFile(missing) error = %v, want os.ErrNotExist", err)
+	}
+
+	stagedPath, err := stageBaseManifestFile(dir, want)
+	if err != nil {
+		t.Fatalf("stageBaseManifestFile: %v", err)
+	}
+	baseName := filepath.Base(stagedPath)
+	if !strings.HasPrefix(baseName, "manifest-") || !strings.HasSuffix(baseName, ".tmp") {
+		t.Errorf("staged filename = %q, want prefix manifest- and suffix .tmp", baseName)
+	}
+	fromStaged, err := readBaseManifestFile(stagedPath)
+	if err != nil {
+		t.Fatalf("readBaseManifestFile(staged): %v", err)
+	}
+	if !reflect.DeepEqual(fromStaged, want) {
+		t.Errorf("readBaseManifestFile(staged) = %+v, want %+v", fromStaged, want)
+	}
+
+	finalPath := filepath.Join(dir, lastManifestFileName)
+	if err := os.Rename(stagedPath, finalPath); err != nil {
+		t.Fatalf("Rename staged manifest: %v", err)
+	}
+	fromFinal, err := readBaseManifestFile(finalPath)
+	if err != nil {
+		t.Fatalf("readBaseManifestFile(final): %v", err)
+	}
+	if !reflect.DeepEqual(fromFinal, want) {
+		t.Errorf("readBaseManifestFile(final) = %+v, want %+v", fromFinal, want)
+	}
+
+	if _, err := readBaseManifestFile(filepath.Join(dir, "does-not-exist")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("readBaseManifestFile(missing) error = %v, want os.ErrNotExist", err)
 	}
 }

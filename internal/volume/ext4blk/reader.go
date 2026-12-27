@@ -15,8 +15,6 @@ import (
 	"github.com/starsrc/bowl/internal/volume/ext4meta"
 )
 
-const featureIncompat64Bit uint32 = 0x0080
-
 type ParsedDirEntry struct {
 	Name    string
 	Ext4Ino uint32
@@ -254,19 +252,18 @@ func openExt4Reader(r io.ReaderAt) (*ext4Reader, error) {
 	}
 
 	inodeTables := make([]uint64, numGroups)
-	is64Bit := (sb.FeatureIncompat&featureIncompat64Bit) != 0 && descSize >= 64
+	is64Bit := (sb.FeatureIncompat&ext4meta.FeatureIncompat64Bit) != 0 && descSize >= ext4meta.GroupDesc64Size
 	for g := range numGroups {
 		off := int(g) * descSize
-		gd, err := ext4meta.DecodeGroupDesc(gdtBuf[off : off+ext4meta.GroupDescSize])
+		gdLen := ext4meta.GroupDescSize
+		if is64Bit {
+			gdLen = ext4meta.GroupDesc64Size
+		}
+		gd, err := ext4meta.DecodeGroupDesc(gdtBuf[off : off+gdLen])
 		if err != nil {
 			return nil, fmt.Errorf("%w: group %d: %v", ErrInvalidFormat, g, err)
 		}
-		itable := uint64(gd.InodeTableLo)
-		if is64Bit {
-			itableHi := uint64(binary.LittleEndian.Uint32(gdtBuf[off+0x28 : off+0x2C]))
-			itable |= itableHi << 32
-		}
-		inodeTables[g] = itable
+		inodeTables[g] = gd.InodeTable()
 	}
 
 	return &ext4Reader{
@@ -339,7 +336,7 @@ func (er *ext4Reader) readInode(ext4Ino uint32) (*ParsedInode, error) {
 		}
 		ino.SymlinkTarget = target
 	case layer.KindChar, layer.KindBlock:
-		ino.Rdev = ext4meta.DecodeExt4Rdev(raw.Block)
+		ino.Rdev = ext4meta.DecodeRdev(raw.Block)
 	}
 
 	return ino, nil

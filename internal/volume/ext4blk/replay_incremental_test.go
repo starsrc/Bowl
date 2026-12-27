@@ -14,7 +14,6 @@ import (
 	"github.com/starsrc/bowl/internal/objectstore"
 	"github.com/starsrc/bowl/internal/volume/ext4blk"
 	"github.com/starsrc/bowl/internal/volume/ext4meta"
-	"github.com/starsrc/bowl/internal/volume/ext4meta/ext4metatest"
 )
 
 type recordedWriteOp struct {
@@ -412,15 +411,19 @@ func setInlineExtents(in *ext4meta.RawInode, leaves []ext4meta.ExtentLeaf) {
 	}
 	in.Flags |= ext4meta.InodeFlagExtents
 	clear(in.Block[:])
-	ext4meta.EncodeExtentHeader(in.Block[0:12], ext4meta.ExtentHeader{
+	if err := ext4meta.EncodeExtentHeader(in.Block[0:12], ext4meta.ExtentHeader{
 		Magic:   ext4meta.ExtentMagic,
 		Entries: uint16(len(leaves)),
 		Max:     ext4meta.ExtentMaxEntriesInode,
 		Depth:   0,
-	})
+	}); err != nil {
+		panic(err)
+	}
 	for i, lf := range leaves {
 		off := 12 + i*12
-		ext4meta.EncodeExtentLeaf(in.Block[off:off+12], lf)
+		if err := ext4meta.EncodeExtentLeaf(in.Block[off:off+12], lf); err != nil {
+			panic(err)
+		}
 	}
 }
 
@@ -456,7 +459,7 @@ func TestReplayIncrementalPartialOverwriteMultiMiB(t *testing.T) {
 	orig := makePattern(fileSize, 1)
 
 	d := newExt4TestDisk(t, map[string][]byte{"big.bin": orig})
-	entry := ext4metatest.ManifestByPath(d.manifest)["/big.bin"]
+	entry := d.manifest.ByPath()["/big.bin"]
 	if entry == nil || len(entry.Ext4Leaves) == 0 {
 		t.Fatalf("expected /big.bin with populated Ext4Leaves")
 	}
@@ -513,7 +516,7 @@ func TestReplayIncrementalAppendAlignedAndUnaligned(t *testing.T) {
 		"unaligned.bin": unalignedInit,
 	})
 
-	alignedEntry := ext4metatest.ManifestByPath(d.manifest)["/aligned.bin"]
+	alignedEntry := d.manifest.ByPath()["/aligned.bin"]
 	alignedAppendLBA := d.allocLBAs(2)
 	alignedTail := makePattern(2*bs, 9)
 	if _, err := d.dev.WriteAt(alignedTail, int64(alignedAppendLBA)*bs); err != nil {
@@ -529,7 +532,7 @@ func TestReplayIncrementalAppendAlignedAndUnaligned(t *testing.T) {
 	inA.Size = uint64(len(alignedInit) + len(alignedTail))
 	d.writeInode(alignedEntry.Ext4Ino, inA)
 
-	unalignedEntry := ext4metatest.ManifestByPath(d.manifest)["/unaligned.bin"]
+	unalignedEntry := d.manifest.ByPath()["/unaligned.bin"]
 	extra := makePattern(5000, 11)
 	unalignedTailBlk3 := make([]byte, bs)
 
@@ -591,7 +594,7 @@ func TestReplayIncrementalAppendAlignedAndUnaligned(t *testing.T) {
 func TestReplayIncrementalMetadataOnlyZeroBatchWrites(t *testing.T) {
 	orig := makePattern(64*1024, 5)
 	d := newExt4TestDisk(t, map[string][]byte{"meta.bin": orig})
-	entry := ext4metatest.ManifestByPath(d.manifest)["/meta.bin"]
+	entry := d.manifest.ByPath()["/meta.bin"]
 
 	in := d.readInode(entry.Ext4Ino)
 	newMtime := in.Mtime.Add(2 * time.Hour)
@@ -628,7 +631,7 @@ func TestReplayIncrementalTruncateSparseHolePunchAndNewSparse(t *testing.T) {
 		"hole.bin":   holeOrig,
 	})
 
-	shrinkEntry := ext4metatest.ManifestByPath(d.manifest)["/shrink.bin"]
+	shrinkEntry := d.manifest.ByPath()["/shrink.bin"]
 	inS := d.readInode(shrinkEntry.Ext4Ino)
 	inS.Size = 3*bs + 123
 	setInlineExtents(&inS, []ext4meta.ExtentLeaf{{
@@ -638,12 +641,12 @@ func TestReplayIncrementalTruncateSparseHolePunchAndNewSparse(t *testing.T) {
 	}})
 	d.writeInode(shrinkEntry.Ext4Ino, inS)
 
-	growEntry := ext4metatest.ManifestByPath(d.manifest)["/grow.bin"]
+	growEntry := d.manifest.ByPath()["/grow.bin"]
 	inG := d.readInode(growEntry.Ext4Ino)
 	inG.Size = 10 * bs
 	d.writeInode(growEntry.Ext4Ino, inG)
 
-	holeEntry := ext4metatest.ManifestByPath(d.manifest)["/hole.bin"]
+	holeEntry := d.manifest.ByPath()["/hole.bin"]
 	holeBasePhys := holeEntry.Ext4Leaves[0].PhysicalBlock
 	inH := d.readInode(holeEntry.Ext4Ino)
 	setInlineExtents(&inH, []ext4meta.ExtentLeaf{
@@ -670,7 +673,7 @@ func TestReplayIncrementalTruncateSparseHolePunchAndNewSparse(t *testing.T) {
 	}
 	now := time.Unix(1700001234, 0).UTC()
 	newIno := ext4meta.RawInode{
-		Mode:       ext4meta.S_IFREG | 0o644,
+		Mode:       ext4meta.ModeRegular | 0o644,
 		Size:       8 * bs,
 		LinksCount: 1,
 		Atime:      now,
@@ -748,7 +751,7 @@ func TestReplayIncrementalTruncateSparseHolePunchAndNewSparse(t *testing.T) {
 		t.Fatalf("hole.bin content mismatch")
 	}
 
-	newEntry := ext4metatest.ManifestByPath(d.manifest)["/newsparse.bin"]
+	newEntry := d.manifest.ByPath()["/newsparse.bin"]
 	if newEntry == nil {
 		t.Fatalf("missing /newsparse.bin in next manifest")
 	}
@@ -771,7 +774,7 @@ func TestReplayIncrementalConsecutiveHotCommitsAndRemappedBlock(t *testing.T) {
 	const bs = ext4meta.BlockSize
 	c0Data := makePattern(4*bs, 1)
 	d := newExt4TestDisk(t, map[string][]byte{"chain.bin": c0Data})
-	entry := ext4metatest.ManifestByPath(d.manifest)["/chain.bin"]
+	entry := d.manifest.ByPath()["/chain.bin"]
 	c0Phys := entry.Ext4Leaves[0].PhysicalBlock
 
 	c1AppendLBA := d.allocLBAs(4)
@@ -830,7 +833,7 @@ func TestReplayIncrementalBoundaryCases(t *testing.T) {
 	const bs = ext4meta.BlockSize
 	orig := makePattern(2*bs+500, 7)
 	d := newExt4TestDisk(t, map[string][]byte{"edge.bin": orig})
-	entry := ext4metatest.ManifestByPath(d.manifest)["/edge.bin"]
+	entry := d.manifest.ByPath()["/edge.bin"]
 	basePhys := entry.Ext4Leaves[0].PhysicalBlock
 
 	in := d.readInode(entry.Ext4Ino)

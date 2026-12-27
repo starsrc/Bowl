@@ -19,7 +19,7 @@ const (
 	defaultIngressTokenTTL        = 15 * time.Minute
 )
 
-func newIngressBucket(bytesPerSec int64) *ratelimit.TokenBucket {
+func newIngressBucket(bytesPerSec int64) *ratelimit.Bucket {
 	if bytesPerSec <= 0 {
 		return nil
 	}

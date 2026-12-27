@@ -52,8 +52,8 @@ func putCoalesceBuf(b *alignedIOBuf) {
 }
 
 type ioRateLimiter struct {
-	iops  *ratelimit.TokenBucket
-	bytes *ratelimit.TokenBucket
+	iops  *ratelimit.Bucket
+	bytes *ratelimit.Bucket
 }
 
 func newIORateLimiter(iopsPerSec, bytesPerSec int64) *ioRateLimiter {

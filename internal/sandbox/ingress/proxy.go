@@ -187,7 +187,7 @@ func (p *Proxy) getOrCreatePool(route Route) *sandboxPool {
 		return nil
 	}
 
-	var readBucket, writeBucket *ratelimit.TokenBucket
+	var readBucket, writeBucket *ratelimit.Bucket
 	if route.MaxBytesPerSec > 0 {
 		rate := float64(route.MaxBytesPerSec)
 		burst := max(min(rate, float64(64<<10)), 1)

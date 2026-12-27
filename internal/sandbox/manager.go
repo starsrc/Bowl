@@ -48,7 +48,7 @@ type instance struct {
 	exposedPorts      []uint16
 	exposedPortSet    map[uint16]struct{}
 	baseEnv           []string
-	ingressLimiter    *ratelimit.TokenBucket
+	ingressLimiter    *ratelimit.Bucket
 	ingressRegistered bool
 	ingressSummary    *IngressSummary
 	ingressAuthSecret []byte

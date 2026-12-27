@@ -9,7 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/starsrc/bowl/internal/objectstore/pgtest"
+	"github.com/starsrc/bowl/internal/pgtest"
 )
 
 type MigrateFunc func(context.Context, *pgxpool.Pool) error

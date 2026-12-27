@@ -32,7 +32,7 @@ import (
 	"github.com/klauspost/compress/zstd"
 	"github.com/starsrc/bowl/internal/layer"
 	"github.com/starsrc/bowl/internal/objectstore"
-	"github.com/starsrc/bowl/internal/objectstore/pgtest"
+	"github.com/starsrc/bowl/internal/pgtest"
 )
 
 type testLayer struct {

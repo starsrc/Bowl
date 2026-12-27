@@ -8,8 +8,8 @@ import (
 
 	"github.com/starsrc/bowl/internal/layer/metadata"
 	"github.com/starsrc/bowl/internal/layer/metadata/sqlcgen"
-	"github.com/starsrc/bowl/internal/objectstore/pgtest"
 	"github.com/starsrc/bowl/internal/pgmigrate/migratetest"
+	"github.com/starsrc/bowl/internal/pgtest"
 )
 
 func TestMigrateInvalidInputs(t *testing.T) {

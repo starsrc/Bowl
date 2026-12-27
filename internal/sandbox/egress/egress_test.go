@@ -22,7 +22,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/starsrc/bowl/internal/objectstore/pgtest"
+	"github.com/starsrc/bowl/internal/pgtest"
 	"github.com/starsrc/bowl/internal/sandbox/egress"
 )
 

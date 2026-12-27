@@ -11,6 +11,8 @@ import (
 	"sync/atomic"
 	"time"
 	"unsafe"
+
+	"github.com/starsrc/bowl/internal/sandbox/ratelimit"
 )
 
 const (
@@ -49,55 +51,9 @@ func putCoalesceBuf(b *alignedIOBuf) {
 	}
 }
 
-type tokenBucket struct {
-	mu     sync.Mutex
-	rate   float64
-	burst  float64
-	tokens float64
-	last   time.Time
-}
-
-func newTokenBucket(ratePerSec int64, minBurst int64) *tokenBucket {
-	if ratePerSec <= 0 {
-		return nil
-	}
-	burst := float64(ratePerSec)
-	if float64(minBurst) > burst {
-		burst = float64(minBurst)
-	}
-	return &tokenBucket{
-		rate:   float64(ratePerSec),
-		burst:  burst,
-		tokens: burst,
-		last:   time.Now(),
-	}
-}
-
-func (b *tokenBucket) reserve(n int64) time.Duration {
-	if b == nil || n <= 0 {
-		return 0
-	}
-	b.mu.Lock()
-	now := time.Now()
-	if elapsed := now.Sub(b.last).Seconds(); elapsed > 0 {
-		b.tokens += elapsed * b.rate
-		if b.tokens > b.burst {
-			b.tokens = b.burst
-		}
-		b.last = now
-	}
-	b.tokens -= float64(n)
-	var wait time.Duration
-	if b.tokens < 0 {
-		wait = time.Duration((-b.tokens / b.rate) * float64(time.Second))
-	}
-	b.mu.Unlock()
-	return wait
-}
-
 type ioRateLimiter struct {
-	iops  *tokenBucket
-	bytes *tokenBucket
+	iops  *ratelimit.TokenBucket
+	bytes *ratelimit.TokenBucket
 }
 
 func newIORateLimiter(iopsPerSec, bytesPerSec int64) *ioRateLimiter {
@@ -105,8 +61,8 @@ func newIORateLimiter(iopsPerSec, bytesPerSec int64) *ioRateLimiter {
 		return nil
 	}
 	return &ioRateLimiter{
-		iops:  newTokenBucket(iopsPerSec, 1),
-		bytes: newTokenBucket(bytesPerSec, VirtioBlkSectorSize),
+		iops:  ratelimit.NewBucket(float64(iopsPerSec), max(float64(iopsPerSec), 1)),
+		bytes: ratelimit.NewBucket(float64(bytesPerSec), max(float64(bytesPerSec), VirtioBlkSectorSize)),
 	}
 }
 
@@ -114,8 +70,8 @@ func (l *ioRateLimiter) wait(ops, bytes int64, stopCh <-chan struct{}) bool {
 	if l == nil {
 		return true
 	}
-	w1 := l.iops.reserve(ops)
-	w2 := l.bytes.reserve(bytes)
+	w1 := l.iops.Reserve(ops)
+	w2 := l.bytes.Reserve(bytes)
 	wait := max(w2, w1)
 	if wait <= 0 {
 		return true

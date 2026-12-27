@@ -22,6 +22,7 @@ import (
 	"github.com/starsrc/bowl/internal/sandbox/agentproto"
 	"github.com/starsrc/bowl/internal/sandbox/egress"
 	"github.com/starsrc/bowl/internal/sandbox/ingress"
+	"github.com/starsrc/bowl/internal/sandbox/ratelimit"
 	"github.com/starsrc/bowl/internal/sandbox/vhostblk"
 	"github.com/starsrc/bowl/internal/sandbox/vmm"
 	"github.com/starsrc/bowl/internal/volume"
@@ -239,7 +240,7 @@ func TestDialIngressEndToEndAndRateLimit(t *testing.T) {
 		agentPort:      agentproto.DefaultPort,
 		exposedPorts:   ports,
 		exposedPortSet: portSet,
-		ingressLimiter: newBWTokenBucket(100 * 1024),
+		ingressLimiter: newIngressBucket(100 * 1024),
 		vm:             vm,
 	}
 	mgr.sandboxes["sb-ing-1"] = inst
@@ -257,8 +258,8 @@ func TestDialIngressEndToEndAndRateLimit(t *testing.T) {
 	if gotPort != agentproto.IngressPort {
 		t.Fatalf("dialed guest port = %d, want %d", gotPort, agentproto.IngressPort)
 	}
-	if _, ok := conn.(*rateLimitedConn); !ok {
-		t.Fatalf("expected *rateLimitedConn wrapper, got %T", conn)
+	if _, ok := conn.(*ratelimit.Conn); !ok {
+		t.Fatalf("expected *ratelimit.Conn wrapper, got %T", conn)
 	}
 
 	payload := make([]byte, 80*1024)

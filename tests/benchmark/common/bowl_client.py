@@ -161,12 +161,21 @@ class BowlClient:
         )
         return out, ms
 
-    def sandbox_commit(
+    def volume_commit(
         self,
-        sb_id: str,
-        message: str,
+        vol_id: str,
+        message: str = "",
+        *,
+        branch: str | None = None,
+        author: str | None = None,
     ) -> tuple[dict[str, Any], float]:
-        args = ["sandbox", "commit", sb_id, "-m", message]
+        args = ["volume", "commit", vol_id]
+        if branch:
+            args += ["--branch", branch]
+        if message:
+            args += ["-m", message]
+        if author:
+            args += ["--author", author]
         data, ms, _, _ = self.call(args)
         return data, ms
 
@@ -177,8 +186,6 @@ class BowlClient:
         *,
         vcpu: int,
         mem_mib: int,
-        commit: bool = False,
-        message: str = "",
         read_only: bool = False,
     ) -> tuple[dict[str, Any], float]:
         args = [
@@ -192,10 +199,6 @@ class BowlClient:
             "--mem",
             str(mem_mib),
         ]
-        if commit:
-            args.append("--commit")
-            if message:
-                args += ["-m", message]
         if read_only:
             args.append("--ro")
         data, ms, _, _ = self.call(args)

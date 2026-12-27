@@ -27,6 +27,9 @@ volume:
   block_direct_io: false
   max_cached_images: 16
   default_max_bytes: 17179869184
+  block_flush_threshold_bytes: 67108864
+  block_flush_min_interval: "10s"
+  pending_delete_grace: "30s"
 
 sandbox:
   work_dir: ""

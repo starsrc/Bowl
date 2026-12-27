@@ -38,8 +38,8 @@ Bowl 把这些能力收敛为一套自包含的控制面与命令行工具。你
 | 概念 | 是什么 | 你能做什么 |
 | --- | --- | --- |
 | **镜像（Image）** | 标准 OCI 容器镜像，自动按层去重存储，作为沙箱根文件系统的只读起点。 | `bowl image pull / ls / tag / prune` |
-| **卷（Volume）** | 独立于沙箱生命周期存在的持久化磁盘，内置分支、提交、标签、差异对比、三路合并与配额；可在沙箱外直接读写。 | `bowl volume create / branch / diff / merge / fs` |
-| **沙箱（Sandbox）** | 基于卷启动的隔离运行环境，可反复销毁重建而不丢失磁盘数据；支持运行中热提交快照，以及基于新分支秒级派生子沙箱。 | `bowl sandbox create / exec / commit / fork / rm` |
+| **卷（Volume）** | 独立于沙箱生命周期存在的持久化磁盘，内置分支、提交、差异对比、三路合并与配额；可在沙箱外直接读写。 | `bowl volume create / branch / commit / diff / merge / fs` |
+| **沙箱（Sandbox）** | 基于卷的最新状态（`Latest`）或指定只读提交（`--commit`）启动的隔离运行环境，可反复销毁重建而不丢失磁盘数据，并支持基于新分支秒级派生子沙箱。 | `bowl sandbox create / exec / fork / rm` |
 | **网络与密钥（Egress & Ingress）** | 默认拒绝的出站策略与代理层密钥注入（真实凭证不进入沙箱），以及通过子域名安全访问沙箱内监听的端口。 | `bowl egress policy / secret / audit`、`bowl sandbox ingress-token` |
 
 镜像提供起点，卷承载持久与分支，沙箱负责隔离执行，网络与密钥守住进出边界。
@@ -98,21 +98,22 @@ sudo bowl sandbox create --id demo --image alpine:latest
 sudo bowl sandbox exec demo -- uname -a
 ```
 
-沙箱运行期间，随时将文件系统改动热提交为不可变快照，再基于新分支派生出一个平行沙箱继续实验，互不干扰：
-
-```bash
-sudo bowl sandbox commit demo -m "initial change"
-sudo bowl sandbox fork demo --branch exp --id demo-exp
-```
-
-即使不进入沙箱，也可以直接从宿主机查看或读写卷中的文件：
+查看卷 ID，将分支封存为不可变提交（即使 `demo` 正在运行中也会透明热提交），再基于新分支派生出一个平行沙箱继续实验，互不干扰：
 
 ```bash
 sudo bowl volume ls
-sudo bowl volume fs ls <vol-id> /etc --ref main
+sudo bowl volume commit <vol-id> -m "initial change"
+sudo bowl sandbox fork demo --branch exp --id demo-exp
 ```
 
-演示结束后销毁沙箱。销毁不会自动提交尚未保存的文件改动，如需保留请先执行 `sandbox commit`：
+即使不进入沙箱，也可以直接从宿主机查看或读写卷中的文件（写/删直接落入分支未提交工作层 Upper，不自动提交）；也可以通过 `--commit` 以只读模式挂载指定历史提交（省略 `--commit` 时默认挂载分支 `Latest` = `Lower + Upper`）：
+
+```bash
+sudo bowl volume fs ls <vol-id> /etc --ref main
+sudo bowl sandbox create --volume <vol-id> --commit <commit-id>
+```
+
+演示结束后销毁沙箱。销毁时会将剩余磁盘改动同步刷入卷分支的未提交工作层（Upper），无需 Commit 即可在 `bowl volume fs` 与下次 `Latest` 挂载中立即看到；如需封存不可变版本或进行分支/分叉，先执行 `bowl volume commit <vol-id>` 即可：
 
 ```bash
 sudo bowl sandbox rm demo-exp

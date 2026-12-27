@@ -38,8 +38,8 @@ Understand these four primitives and you understand the whole system:
 | Primitive | What it is | What you do with it |
 | --- | --- | --- |
 | **Image** | A standard OCI container image, stored with layer deduplication as the read-only starting point for a sandbox root filesystem. | `bowl image pull / ls / tag / prune` |
-| **Volume** | A durable disk that outlives any sandbox, with branches, commits, diffs, three-way merges, and quotas—readable and writable directly from the host. | `bowl volume create / branch / diff / merge / fs` |
-| **Sandbox** | An isolated runtime booted from a volume. Destroy and recreate it freely without losing files, snapshot changes live, or fork a child sandbox onto a new branch. | `bowl sandbox create / exec / commit / fork / rm` |
+| **Volume** | A durable disk that outlives any sandbox, with branches, commits, diffs, three-way merges, and quotas—readable and writable directly from the host. | `bowl volume create / branch / commit / diff / merge / fs` |
+| **Sandbox** | An isolated runtime booted from a volume's `Latest` state (or pinned read-only to a `--commit`). Destroy and recreate it freely without losing files, or fork a child sandbox onto a new branch. | `bowl sandbox create / exec / fork / rm` |
 | **Egress & Ingress** | Default-deny outbound policies with proxy-side secret injection (real credentials never enter the sandbox), plus subdomain routing to exposed ports inside the sandbox. | `bowl egress policy / secret / audit`, `bowl sandbox ingress-token` |
 
 Images set the baseline, volumes hold durable state and history, sandboxes run the work, and egress/ingress control everything crossing the boundary.
@@ -98,21 +98,22 @@ sudo bowl sandbox create --id demo --image alpine:latest
 sudo bowl sandbox exec demo -- uname -a
 ```
 
-Snapshot the running sandbox into an immutable commit, then fork a parallel sandbox onto a new branch `exp` without interrupting `demo`:
-
-```bash
-sudo bowl sandbox commit demo -m "initial change"
-sudo bowl sandbox fork demo --branch exp --id demo-exp
-```
-
-Inspect or edit files on a volume directly from the host without entering a sandbox:
+Find the volume ID, seal the branch into an immutable commit (works live even while `demo` is running), then fork a parallel sandbox onto a new branch `exp` without interrupting `demo`:
 
 ```bash
 sudo bowl volume ls
-sudo bowl volume fs ls <vol-id> /etc --ref main
+sudo bowl volume commit <vol-id> -m "initial change"
+sudo bowl sandbox fork demo --branch exp --id demo-exp
 ```
 
-Clean up when finished. Removing a sandbox does not auto-commit unsaved writes—run `sandbox commit` first if you want to keep them:
+Inspect or edit files on a volume directly from the host without entering a sandbox (writes land in the branch's uncommitted upper layer until you run `bowl volume commit`), or boot a read-only sandbox pinned to a specific immutable commit (omitting `--commit` mounts the branch's `Latest` state = `Lower + Upper`):
+
+```bash
+sudo bowl volume fs ls <vol-id> /etc --ref main
+sudo bowl sandbox create --volume <vol-id> --commit <commit-id>
+```
+
+Clean up when finished. Removing a sandbox synchronously flushes remaining disk writes into the volume branch's uncommitted upper layer so they remain visible on the next `Latest` mount and via `bowl volume fs`; run `bowl volume commit <vol-id>` when you want to seal an immutable commit or before branching/forking:
 
 ```bash
 sudo bowl sandbox rm demo-exp

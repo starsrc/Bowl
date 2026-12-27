@@ -296,8 +296,8 @@ Single-sandbox latency spec: `8 vCPU / 16 GiB RAM` (`samples=10`, `cycles=20`). 
 
 | Mode | Primary Op | P50 | P95 | Mean | Cycle 2 | Final Cycle (20) |
 | :--- | :--- | ---: | ---: | ---: | ---: | ---: |
-| `L3a` Kept-Open | `sandbox commit --wait` | **707.13** | 943.10 | 757.58 | 719.27 | 924.10 |
-| `L3b` Serial Fork Chain | `sandbox fork --commit` | **4,457.68** | 4,708.45 | 4,482.27 | 4,367.51 | 4,473.54 |
+| `L3a` Kept-Open | `volume commit` | **707.13** | 943.10 | 757.58 | 719.27 | 924.10 |
+| `L3b` Serial Fork Chain | `volume commit` + `sandbox fork` | **4,457.68** | 4,708.45 | 4,482.27 | 4,367.51 | 4,473.54 |
 
 #### L4. Scaling with History Depth (`D`) & Branch Count (`B`) (ms)
 

@@ -193,14 +193,13 @@ class BowlClientTests(unittest.TestCase):
             self.assertEqual(sb, {"id": "sb-1"})
             out, _ = self.client.sandbox_exec("sb-custom", "echo hi", timeout_arg="30s")
             self.assertEqual(out, "exec-output\n")
-            self.client.sandbox_commit("sb-custom", "checkpoint 1")
+            self.client.volume_commit("vol-1", "checkpoint 1", branch="feat")
+            self.client.volume_commit("vol-1", "default branch", author="bench")
             self.client.sandbox_fork(
                 "sb-custom",
                 "child-br",
                 vcpu=2,
                 mem_mib=512,
-                commit=True,
-                message="fork msg",
                 read_only=True,
             )
             self.client.sandbox_rm("sb-custom")
@@ -245,9 +244,16 @@ class BowlClientTests(unittest.TestCase):
             seen_cmds[3],
             base_raw + ["sandbox", "exec", "sb-custom", "--timeout", "30s", "--", "sh", "-c", "echo hi"],
         )
-        self.assertEqual(seen_cmds[4], base_json + ["sandbox", "commit", "sb-custom", "-m", "checkpoint 1"])
+        self.assertEqual(
+            seen_cmds[4],
+            base_json + ["volume", "commit", "vol-1", "--branch", "feat", "-m", "checkpoint 1"],
+        )
         self.assertEqual(
             seen_cmds[5],
+            base_json + ["volume", "commit", "vol-1", "-m", "default branch", "--author", "bench"],
+        )
+        self.assertEqual(
+            seen_cmds[6],
             base_json
             + [
                 "sandbox",
@@ -259,13 +265,10 @@ class BowlClientTests(unittest.TestCase):
                 "2",
                 "--mem",
                 "512",
-                "--commit",
-                "-m",
-                "fork msg",
                 "--ro",
             ],
         )
-        self.assertEqual(seen_cmds[6], base_json + ["sandbox", "rm", "sb-custom"])
+        self.assertEqual(seen_cmds[7], base_json + ["sandbox", "rm", "sb-custom"])
 
 
 class ResourceGuardTests(unittest.TestCase):

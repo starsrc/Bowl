@@ -67,6 +67,9 @@ var envBindings = []envBinding{
 	{key: "volume.block_direct_io", envNames: []string{"BOWL_VOLUME_BLOCK_DIRECT_IO"}, kind: kindBool},
 	{key: "volume.max_cached_images", envNames: []string{"BOWL_VOLUME_MAX_CACHED_IMAGES"}, kind: kindInt},
 	{key: "volume.default_max_bytes", envNames: []string{"BOWL_VOLUME_DEFAULT_MAX_BYTES"}, kind: kindInt64},
+	{key: "volume.block_flush_threshold_bytes", envNames: []string{"BOWL_VOLUME_BLOCK_FLUSH_THRESHOLD_BYTES"}, kind: kindInt64},
+	{key: "volume.block_flush_min_interval", envNames: []string{"BOWL_VOLUME_BLOCK_FLUSH_MIN_INTERVAL"}, kind: kindDuration},
+	{key: "volume.pending_delete_grace", envNames: []string{"BOWL_VOLUME_PENDING_DELETE_GRACE"}, kind: kindDuration},
 
 	{key: "sandbox.work_dir", envNames: []string{"BOWL_SANDBOX_WORK_DIR"}, kind: kindString},
 	{key: "sandbox.lease_ttl", envNames: []string{"BOWL_SANDBOX_LEASE_TTL"}, kind: kindDuration},
@@ -342,6 +345,9 @@ func setDefaults(v *viper.Viper, d Config) {
 	v.SetDefault("volume.block_direct_io", d.Volume.BlockDirectIO)
 	v.SetDefault("volume.max_cached_images", d.Volume.MaxCachedImages)
 	v.SetDefault("volume.default_max_bytes", d.Volume.DefaultMaxBytes)
+	v.SetDefault("volume.block_flush_threshold_bytes", d.Volume.BlockFlushThresholdBytes)
+	v.SetDefault("volume.block_flush_min_interval", d.Volume.BlockFlushMinInterval)
+	v.SetDefault("volume.pending_delete_grace", d.Volume.PendingDeleteGrace)
 
 	v.SetDefault("sandbox.work_dir", d.Sandbox.WorkDir)
 	v.SetDefault("sandbox.lease_ttl", d.Sandbox.LeaseTTL)

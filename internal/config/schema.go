@@ -20,8 +20,11 @@ const (
 
 	DefaultObjectStoreMaxObjectSize int64 = 64 << 20
 
-	DefaultVolumeMaxCachedImages       = 16
-	DefaultVolumeMaxBytes        int64 = 16 << 30
+	DefaultVolumeMaxCachedImages                 = 16
+	DefaultVolumeMaxBytes                  int64 = 16 << 30
+	DefaultVolumeBlockFlushThresholdBytes  int64 = 64 << 20
+	DefaultVolumeBlockFlushMinInterval           = 10 * time.Second
+	DefaultVolumePendingDeleteGrace              = 30 * time.Second
 
 	DefaultSandboxLeaseTTL                     = 60 * time.Second
 	DefaultSandboxIngressRateBytesPerSec int64 = 50 << 20
@@ -88,10 +91,13 @@ type OCIConfig struct {
 }
 
 type VolumeConfig struct {
-	BlockDataDir    string `mapstructure:"block_data_dir"`
-	BlockDirectIO   bool   `mapstructure:"block_direct_io"`
-	MaxCachedImages int    `mapstructure:"max_cached_images"`
-	DefaultMaxBytes int64  `mapstructure:"default_max_bytes"`
+	BlockDataDir             string        `mapstructure:"block_data_dir"`
+	BlockDirectIO            bool          `mapstructure:"block_direct_io"`
+	MaxCachedImages          int           `mapstructure:"max_cached_images"`
+	DefaultMaxBytes          int64         `mapstructure:"default_max_bytes"`
+	BlockFlushThresholdBytes int64         `mapstructure:"block_flush_threshold_bytes"`
+	BlockFlushMinInterval    time.Duration `mapstructure:"block_flush_min_interval"`
+	PendingDeleteGrace       time.Duration `mapstructure:"pending_delete_grace"`
 }
 
 type SandboxConfig struct {
@@ -199,8 +205,11 @@ func Default() Config {
 			MaxObjectSize: DefaultObjectStoreMaxObjectSize,
 		},
 		Volume: VolumeConfig{
-			MaxCachedImages: DefaultVolumeMaxCachedImages,
-			DefaultMaxBytes: DefaultVolumeMaxBytes,
+			MaxCachedImages:          DefaultVolumeMaxCachedImages,
+			DefaultMaxBytes:          DefaultVolumeMaxBytes,
+			BlockFlushThresholdBytes: DefaultVolumeBlockFlushThresholdBytes,
+			BlockFlushMinInterval:    DefaultVolumeBlockFlushMinInterval,
+			PendingDeleteGrace:       DefaultVolumePendingDeleteGrace,
 		},
 		Sandbox: SandboxConfig{
 			LeaseTTL:               DefaultSandboxLeaseTTL,

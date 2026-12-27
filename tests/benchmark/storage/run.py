@@ -458,7 +458,7 @@ def run_s2_partial_mutations(
 
                 def commit_and_rm(idx: int) -> None:
                     sid = sb_ids[idx]
-                    client.sandbox_commit(sid, f"s2 {pat} {idx}")
+                    client.volume_commit(cfg.repo_vol_id, f"s2 {pat} {idx}", branch=brs[idx])
                     client.sandbox_rm(sid, check=True)
                     guard.remove_sandbox(sid)
 
@@ -547,6 +547,7 @@ def run_s3_and_s4_chain_and_reclaim(
         guard.add_sandbox(cur_sb["id"])
 
         chain_branches = [br0]
+        cur_br = br0
         cum_mutated = 0
 
         for g in range(1, cfg.generations + 1):
@@ -554,14 +555,13 @@ def run_s3_and_s4_chain_and_reclaim(
             cum_mutated += step_mut
             client.sandbox_exec(cur_sb["id"], cmd)
 
+            client.volume_commit(cfg.repo_vol_id, f"s3 checkpoint {g}", branch=cur_br)
             next_br = f"{cfg.run_tag}-s3-ckpt-{g}"
             child_sb, _ = client.sandbox_fork(
                 cur_sb["id"],
                 next_br,
                 vcpu=cfg.sb_vcpu,
                 mem_mib=cfg.sb_mem_mib,
-                commit=True,
-                message=f"s3 checkpoint {g}",
             )
             guard.add_branch(cfg.repo_vol_id, next_br)
             guard.add_sandbox(child_sb["id"])
@@ -570,6 +570,7 @@ def run_s3_and_s4_chain_and_reclaim(
             client.sandbox_rm(cur_sb["id"], check=True)
             guard.remove_sandbox(cur_sb["id"])
             cur_sb = child_sb
+            cur_br = next_br
 
             if g % 5 == 0 or g == cfg.generations:
                 p = probe_storage(cfg)

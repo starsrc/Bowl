@@ -42,7 +42,12 @@ func TestDefaultAndEffectivePaths(t *testing.T) {
 	if cfg.ObjectStore.MaxObjectSize != 64<<20 {
 		t.Fatalf("unexpected objectstore defaults: max_object_size=%d", cfg.ObjectStore.MaxObjectSize)
 	}
-	if cfg.Volume.BlockDirectIO || cfg.Volume.MaxCachedImages != 16 || cfg.Volume.DefaultMaxBytes != 16<<30 {
+	if cfg.Volume.BlockDirectIO ||
+		cfg.Volume.MaxCachedImages != 16 ||
+		cfg.Volume.DefaultMaxBytes != 16<<30 ||
+		cfg.Volume.BlockFlushThresholdBytes != 64<<20 ||
+		cfg.Volume.BlockFlushMinInterval != 10*time.Second ||
+		cfg.Volume.PendingDeleteGrace != 30*time.Second {
 		t.Fatalf("unexpected volume defaults: %+v", cfg.Volume)
 	}
 	if cfg.Sandbox.LeaseTTL != 60*time.Second || cfg.Sandbox.IngressRateBytesPerSec != 50<<20 {
@@ -750,6 +755,99 @@ observability:
 		{"BOWL_OBSERVABILITY_FLIGHT_RECORDER_ENABLED": "notabool"},
 		{"BOWL_OBSERVABILITY_FLIGHT_RECORDER_MIN_AGE": "10zz"},
 		{"BOWL_OBSERVABILITY_FLIGHT_RECORDER_MAX_BYTES": "notanint"},
+	}
+	for _, envCase := range invalidEnvCases {
+		if _, err := Load(LoadOptions{LookupEnv: mapLookup(envCase)}); err == nil {
+			t.Fatalf("expected error for invalid env %v", envCase)
+		}
+	}
+}
+
+func TestVolumeFlushAndGraceConfig(t *testing.T) {
+	dir := t.TempDir()
+	yamlPath := writeYAML(t, dir, "bowl.yaml", `
+volume:
+  block_flush_threshold_bytes: 33554432
+  block_flush_min_interval: "5s"
+  pending_delete_grace: "45s"
+`)
+
+	resYAML, err := Load(LoadOptions{
+		ConfigPath:    yamlPath,
+		ConfigPathSet: true,
+		LookupEnv:     emptyLookup,
+	})
+	if err != nil {
+		t.Fatalf("Load YAML: %v", err)
+	}
+	if resYAML.Config.Volume.BlockFlushThresholdBytes != 32<<20 ||
+		resYAML.Config.Volume.BlockFlushMinInterval != 5*time.Second ||
+		resYAML.Config.Volume.PendingDeleteGrace != 45*time.Second {
+		t.Fatalf("unexpected YAML volume flush/grace config: %+v", resYAML.Config.Volume)
+	}
+
+	resEnvDisable, err := Load(LoadOptions{
+		ConfigPath:    yamlPath,
+		ConfigPathSet: true,
+		LookupEnv: mapLookup(map[string]string{
+			"BOWL_VOLUME_BLOCK_FLUSH_THRESHOLD_BYTES": "0",
+			"BOWL_VOLUME_BLOCK_FLUSH_MIN_INTERVAL":    "2s",
+			"BOWL_VOLUME_PENDING_DELETE_GRACE":        "0s",
+		}),
+	})
+	if err != nil {
+		t.Fatalf("Load env override: %v", err)
+	}
+	if resEnvDisable.Config.Volume.BlockFlushThresholdBytes != 0 ||
+		resEnvDisable.Config.Volume.BlockFlushMinInterval != 2*time.Second ||
+		resEnvDisable.Config.Volume.PendingDeleteGrace != 0 {
+		t.Fatalf("unexpected env volume flush/grace config: %+v", resEnvDisable.Config.Volume)
+	}
+
+	fs := flag.NewFlagSet("bowld", flag.ContinueOnError)
+	var (
+		flushBytes int64
+		flushIntv  time.Duration
+		grace      time.Duration
+	)
+	fs.Int64Var(&flushBytes, "volume-block-flush-threshold-bytes", DefaultVolumeBlockFlushThresholdBytes, "")
+	fs.DurationVar(&flushIntv, "volume-block-flush-min-interval", DefaultVolumeBlockFlushMinInterval, "")
+	fs.DurationVar(&grace, "volume-pending-delete-grace", DefaultVolumePendingDeleteGrace, "")
+	if err := fs.Parse([]string{
+		"--volume-block-flush-threshold-bytes", "16777216",
+		"--volume-block-flush-min-interval", "15s",
+		"--volume-pending-delete-grace", "1m",
+	}); err != nil {
+		t.Fatalf("fs.Parse: %v", err)
+	}
+
+	resFlag, err := Load(LoadOptions{
+		ConfigPath:    yamlPath,
+		ConfigPathSet: true,
+		LookupEnv: mapLookup(map[string]string{
+			"BOWL_VOLUME_BLOCK_FLUSH_THRESHOLD_BYTES": "0",
+			"BOWL_VOLUME_BLOCK_FLUSH_MIN_INTERVAL":    "2s",
+			"BOWL_VOLUME_PENDING_DELETE_GRACE":        "0s",
+		}),
+		FlagValues: NewStdlibFlagValues(fs, map[string]string{
+			"volume-block-flush-threshold-bytes": "volume.block_flush_threshold_bytes",
+			"volume-block-flush-min-interval":    "volume.block_flush_min_interval",
+			"volume-pending-delete-grace":        "volume.pending_delete_grace",
+		}),
+	})
+	if err != nil {
+		t.Fatalf("Load flag override: %v", err)
+	}
+	if resFlag.Config.Volume.BlockFlushThresholdBytes != 16<<20 ||
+		resFlag.Config.Volume.BlockFlushMinInterval != 15*time.Second ||
+		resFlag.Config.Volume.PendingDeleteGrace != time.Minute {
+		t.Fatalf("unexpected flag volume flush/grace config: %+v", resFlag.Config.Volume)
+	}
+
+	invalidEnvCases := []map[string]string{
+		{"BOWL_VOLUME_BLOCK_FLUSH_THRESHOLD_BYTES": "notanint"},
+		{"BOWL_VOLUME_BLOCK_FLUSH_MIN_INTERVAL": "10zz"},
+		{"BOWL_VOLUME_PENDING_DELETE_GRACE": "bad"},
 	}
 	for _, envCase := range invalidEnvCases {
 		if _, err := Load(LoadOptions{LookupEnv: mapLookup(envCase)}); err == nil {

@@ -193,7 +193,7 @@ def run_l1(client: BowlClient, cfg: Config) -> dict[str, Any]:
             )
             guard.add_sandbox(sb_prep["id"])
             client.sandbox_exec(sb_prep["id"], f"echo {shlex.quote(cold_br)} > /tmp_marker_cold")
-            client.sandbox_commit(sb_prep["id"], "cold marker")
+            client.volume_commit(vol_id, "cold marker", branch=cold_br)
             client.sandbox_rm(sb_prep["id"], check=True)
             guard.remove_sandbox(sb_prep["id"])
 
@@ -264,7 +264,7 @@ def run_l2(client: BowlClient, cfg: Config) -> dict[str, Any]:
             for i in range(count):
                 _, ex_ms = client.sandbox_exec(sb["id"], cmd_fn(f"{diff_kind}-{i}"))
                 exec_ms_list.append(ex_ms)
-                _, c_ms = client.sandbox_commit(sb["id"], f"l2 {diff_kind} {i}")
+                _, c_ms = client.volume_commit(cfg.repo_vol_id, f"l2 {diff_kind} {i}", branch=br)
                 commit_ms_list.append(c_ms)
 
             client.sandbox_rm(sb["id"], check=True)
@@ -299,7 +299,7 @@ def run_l3(client: BowlClient, cfg: Config) -> dict[str, Any]:
         l3a_commit: list[float] = []
         for i in range(1, cfg.cycles + 1):
             _, ex_ms = client.sandbox_exec(sb["id"], small_diff_cmd(f"l3a-{i}"))
-            _, cm_ms = client.sandbox_commit(sb["id"], f"l3a cycle {i}")
+            _, cm_ms = client.volume_commit(cfg.repo_vol_id, f"l3a cycle {i}", branch=br_open)
             l3a_exec.append(ex_ms)
             l3a_commit.append(cm_ms)
 
@@ -318,7 +318,7 @@ def run_l3(client: BowlClient, cfg: Config) -> dict[str, Any]:
             "cycle_last_commit_ms": round(l3a_commit[-1], 2) if l3a_commit else None,
         }
 
-        # L3b: Serial fork chain (mutate -> fork --commit -> rm parent)
+        # L3b: Serial fork chain (mutate -> volume commit -> sandbox fork -> rm parent)
         cur_br = f"{cfg.run_tag}-l3b-0"
         client.branch_create(cfg.repo_vol_id, cur_br, "main")
         guard.add_branch(cfg.repo_vol_id, cur_br)
@@ -334,14 +334,13 @@ def run_l3(client: BowlClient, cfg: Config) -> dict[str, Any]:
 
         for i in range(1, cfg.cycles + 1):
             _, ex_ms = client.sandbox_exec(cur_sb["id"], small_diff_cmd(f"l3b-{i}"))
+            _, cm_ms = client.volume_commit(cfg.repo_vol_id, f"l3b gen {i}", branch=cur_br)
             next_br = f"{cfg.run_tag}-l3b-{i}"
             child_sb, fk_ms = client.sandbox_fork(
                 cur_sb["id"],
                 next_br,
                 vcpu=cfg.sb_vcpu,
                 mem_mib=cfg.sb_mem_mib,
-                commit=True,
-                message=f"l3b gen {i}",
             )
             guard.add_branch(cfg.repo_vol_id, next_br)
             guard.add_sandbox(child_sb["id"])
@@ -351,9 +350,10 @@ def run_l3(client: BowlClient, cfg: Config) -> dict[str, Any]:
             guard.remove_sandbox(cur_sb["id"])
 
             l3b_exec.append(ex_ms)
-            l3b_fork_commit.append(fk_ms)
+            l3b_fork_commit.append(cm_ms + fk_ms)
             l3b_rm.append(del_ms)
             cur_sb = child_sb
+            cur_br = next_br
 
         client.sandbox_rm(cur_sb["id"], check=True)
         guard.remove_sandbox(cur_sb["id"])
@@ -394,7 +394,7 @@ def run_l4(client: BowlClient, cfg: Config) -> dict[str, Any]:
             while cur_depth < target_d:
                 cur_depth += 1
                 client.sandbox_exec(sb["id"], small_diff_cmd(f"d-{cur_depth}"))
-                client.sandbox_commit(sb["id"], f"depth {cur_depth}")
+                client.volume_commit(cfg.repo_vol_id, f"depth {cur_depth}", branch=depth_br)
             client.sandbox_rm(sb["id"], check=True)
             guard.remove_sandbox(sb["id"])
 
@@ -410,7 +410,7 @@ def run_l4(client: BowlClient, cfg: Config) -> dict[str, Any]:
                 guard.add_sandbox(psb["id"])
                 boot_list.append(b_ms)
                 client.sandbox_exec(psb["id"], small_diff_cmd(f"d{target_d}-probe-{j}"))
-                _, c_ms = client.sandbox_commit(psb["id"], f"probe d={target_d}")
+                _, c_ms = client.volume_commit(cfg.repo_vol_id, f"probe d={target_d}", branch=pbr)
                 commit_list.append(c_ms)
                 client.sandbox_rm(psb["id"], check=True)
                 guard.remove_sandbox(psb["id"])
@@ -455,7 +455,7 @@ def run_l4(client: BowlClient, cfg: Config) -> dict[str, Any]:
                 guard.add_sandbox(psb["id"])
                 boot_list.append(b_ms)
                 client.sandbox_exec(psb["id"], small_diff_cmd(f"b{target_b}-probe-{j}"))
-                _, c_ms = client.sandbox_commit(psb["id"], f"probe b={target_b}")
+                _, c_ms = client.volume_commit(cfg.repo_vol_id, f"probe b={target_b}", branch=pbr)
                 commit_list.append(c_ms)
                 client.sandbox_rm(psb["id"], check=True)
                 guard.remove_sandbox(psb["id"])
@@ -506,7 +506,6 @@ def run_l5(client: BowlClient, cfg: Config) -> dict[str, Any]:
                             child_brs[idx],
                             vcpu=cfg.conc_vcpu,
                             mem_mib=cfg.conc_mem_mib,
-                            commit=False,
                             read_only=ro,
                         )
                         latencies[idx] = ms
@@ -580,7 +579,7 @@ def run_l6(client: BowlClient, cfg: Config) -> dict[str, Any]:
             def worker(idx: int) -> None:
                 barrier.wait()
                 try:
-                    _, ms = client.sandbox_commit(sbs[idx], f"l6 k={k} idx={idx}")
+                    _, ms = client.volume_commit(cfg.repo_vol_id, f"l6 k={k} idx={idx}", branch=brs[idx])
                     latencies[idx] = ms
                 except Exception as exc:
                     errors.append(str(exc))
@@ -689,8 +688,8 @@ def render_markdown(data: dict[str, Any]) -> str:
         "",
         "| Mode | Primary Op | P50 | P95 | Mean | Cycle 2 | Final Cycle |",
         "| :--- | :--- | ---: | ---: | ---: | ---: | ---: |",
-        f"| `L3a` Kept-Open | `sandbox commit` | {fmt(l3a['commit_ready']['p50_ms'])} | {fmt(l3a['commit_ready']['p95_ms'])} | {fmt(l3a['commit_ready']['mean_ms'])} | {fmt(l3a['cycle_2_commit_ms'])} | {fmt(l3a['cycle_last_commit_ms'])} |",
-        f"| `L3b` Serial Fork Chain | `sandbox fork --commit` | {fmt(l3b['fork_with_commit']['p50_ms'])} | {fmt(l3b['fork_with_commit']['p95_ms'])} | {fmt(l3b['fork_with_commit']['mean_ms'])} | {fmt(l3b['cycle_2_fork_ms'])} | {fmt(l3b['cycle_last_fork_ms'])} |",
+        f"| `L3a` Kept-Open | `volume commit` | {fmt(l3a['commit_ready']['p50_ms'])} | {fmt(l3a['commit_ready']['p95_ms'])} | {fmt(l3a['commit_ready']['mean_ms'])} | {fmt(l3a['cycle_2_commit_ms'])} | {fmt(l3a['cycle_last_commit_ms'])} |",
+        f"| `L3b` Serial Fork Chain | `volume commit` + `sandbox fork` | {fmt(l3b['fork_with_commit']['p50_ms'])} | {fmt(l3b['fork_with_commit']['p95_ms'])} | {fmt(l3b['fork_with_commit']['mean_ms'])} | {fmt(l3b['cycle_2_fork_ms'])} | {fmt(l3b['cycle_last_fork_ms'])} |",
         "",
     ]
 

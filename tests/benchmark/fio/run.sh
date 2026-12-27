@@ -312,8 +312,8 @@ run_suite_on_target() {
 
     clean_fn
   else
-    echo "[fio][sandbox] Committing ${SB_ID}..."
-    bowl_cmd sandbox commit "${SB_ID}" -m "bench committed layer cold read" >/dev/null
+    echo "[fio][sandbox] Committing ${BENCH_BASE_VOL_ID} (${SB_BRANCH})..."
+    bowl_cmd volume commit "${BENCH_BASE_VOL_ID}" --branch "${SB_BRANCH}" -m "bench committed layer cold read" >/dev/null
     bowl_cmd sandbox rm "${SB_ID}" >/dev/null
 
     bowl_cmd volume branch create "${BENCH_BASE_VOL_ID}" "${SB_COMMITTED_BRANCH}" "${SB_BRANCH}" >/dev/null

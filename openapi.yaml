@@ -24,7 +24,7 @@ tags:
   - name: Mounts
     description: Active sandbox mount lease inspection
   - name: Sandboxes
-    description: Isolated microVM sandbox lifecycle, command execution, live commits, forking, and ingress tokens
+    description: Isolated microVM sandbox lifecycle, command execution, forking, and ingress tokens
   - name: Egress
     description: Outbound network policies, proxy-injected secrets, and audit logs
 
@@ -359,7 +359,7 @@ paths:
     post:
       tags: [Volumes]
       operationId: resetBranch
-      summary: Reset a branch head to a target ref
+      summary: Reset a branch head to a target ref and discard any uncommitted upper layer
       requestBody:
         required: true
         content:
@@ -373,6 +373,34 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/BranchInfo"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /v1/volumes/{id}/commit:
+    parameters:
+      - $ref: "#/components/parameters/VolumeID"
+    post:
+      tags: [Volumes]
+      operationId: commitVolume
+      summary: Commit a volume branch's uncommitted upper layer into an immutable commit
+      description: >-
+        Seals the target branch's uncommitted upper layer into a new immutable
+        commit. Works transparently both when the branch is unmounted with a
+        dirty upper layer and when an RW sandbox is actively mounted
+        (coordinating live guest freeze, snapshot, and tail flush before sealing).
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/VolumeCommitRequest"
+      responses:
+        "201":
+          description: Created commit
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CommitInfo"
         default:
           $ref: "#/components/responses/Error"
 
@@ -598,7 +626,11 @@ paths:
     put:
       tags: [Volumes]
       operationId: writeVolumeFile
-      summary: Write or replace a file on a volume branch and atomically commit
+      summary: Write or replace a file directly in a volume branch upper layer
+      description: >-
+        Writes or replaces a file directly in the target branch's uncommitted
+        upper layer without auto-committing. Returns 409 Conflict if the branch
+        currently has an active RW sandbox mount.
       parameters:
         - name: branch
           in: query
@@ -616,18 +648,6 @@ paths:
           description: Optional POSIX permission mode (decimal or octal, e.g. 0644)
           schema:
             type: string
-        - name: message
-          in: query
-          required: false
-          description: Optional commit message
-          schema:
-            type: string
-        - name: author
-          in: query
-          required: false
-          description: Optional commit author
-          schema:
-            type: string
       requestBody:
         required: true
         content:
@@ -637,11 +657,11 @@ paths:
               format: binary
       responses:
         "200":
-          description: File written and committed
+          description: File written to branch upper layer
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/CommitInfo"
+                $ref: "#/components/schemas/BranchInfo"
         default:
           $ref: "#/components/responses/Error"
 
@@ -658,29 +678,21 @@ paths:
         required: true
         schema:
           type: string
-      - name: message
-        in: query
-        required: false
-        description: Optional commit message
-        schema:
-          type: string
-      - name: author
-        in: query
-        required: false
-        description: Optional commit author
-        schema:
-          type: string
     delete:
       tags: [Volumes]
       operationId: deleteVolumePath
-      summary: Delete a file or directory on a volume branch and atomically commit
+      summary: Delete a file or directory directly in a volume branch upper layer
+      description: >-
+        Deletes a file or directory directly in the target branch's uncommitted
+        upper layer without auto-committing. Returns 409 Conflict if the branch
+        currently has an active RW sandbox mount.
       responses:
         "200":
-          description: Path deleted and committed
+          description: Path deleted in branch upper layer
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/CommitInfo"
+                $ref: "#/components/schemas/BranchInfo"
         default:
           $ref: "#/components/responses/Error"
 
@@ -766,7 +778,12 @@ paths:
     delete:
       tags: [Sandboxes]
       operationId: destroySandbox
-      summary: Stop and destroy a sandbox (does not auto-commit unsaved writes)
+      summary: Stop and destroy a sandbox, synchronously flushing remaining writes into the volume upper layer
+      description: >-
+        Stops the sandbox and synchronously flushes any remaining dirty block
+        delta into the volume branch's uncommitted upper layer before releasing
+        the mount lease. Flushed writes become immediately visible via volume
+        metadata APIs and subsequent Latest mounts without requiring a commit.
       responses:
         "204":
           description: Sandbox destroyed
@@ -796,29 +813,6 @@ paths:
         default:
           $ref: "#/components/responses/Error"
 
-  /v1/sandboxes/{id}/commit:
-    parameters:
-      - $ref: "#/components/parameters/SandboxID"
-    post:
-      tags: [Sandboxes]
-      operationId: commitSandbox
-      summary: Live-snapshot a running sandbox into an immutable volume commit
-      requestBody:
-        required: false
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/SandboxCommitRequest"
-      responses:
-        "201":
-          description: Created commit
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/CommitInfo"
-        default:
-          $ref: "#/components/responses/Error"
-
   /v1/sandboxes/{id}/fork:
     parameters:
       - $ref: "#/components/parameters/SandboxID"
@@ -826,6 +820,11 @@ paths:
       tags: [Sandboxes]
       operationId: forkSandbox
       summary: Fork a sandbox onto a new volume branch
+      description: >-
+        Creates a new volume branch from the source sandbox's branch head and
+        starts a child sandbox on it. Returns 409 Conflict if the source branch
+        has uncommitted upper layer changes; call `POST /v1/volumes/{id}/commit`
+        first to seal them.
       requestBody:
         required: true
         content:
@@ -839,6 +838,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/SandboxInfo"
+        "409":
+          description: Source branch has uncommitted upper changes or target branch already exists
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
         default:
           $ref: "#/components/responses/Error"
 
@@ -1492,12 +1497,31 @@ components:
           type: string
         commit_id:
           type: string
+        has_uncommitted_upper:
+          type: boolean
+        upper_bytes:
+          type: integer
+          format: int64
+        upper_files:
+          type: integer
+          format: int64
         created_at:
           type: string
           format: date-time
         updated_at:
           type: string
           format: date-time
+
+    VolumeCommitRequest:
+      type: object
+      properties:
+        branch:
+          type: string
+          description: Branch to commit (defaults to the volume's default_branch)
+        message:
+          type: string
+        author:
+          type: string
 
     ResetBranchRequest:
       type: object
@@ -1687,6 +1711,10 @@ components:
           type: string
         branch:
           type: string
+          description: Target branch to mount at Latest (Lower + Upper); defaults to the volume's default_branch when omitted
+        commit_id:
+          type: string
+          description: Optional immutable commit ID for a read-only pinned commit mount; when omitted, mounts Latest (Lower + Upper) on branch or default_branch
         read_only:
           type: boolean
 
@@ -1942,14 +1970,6 @@ components:
         timed_out:
           type: boolean
 
-    SandboxCommitRequest:
-      type: object
-      properties:
-        message:
-          type: string
-        author:
-          type: string
-
     ForkSandboxRequest:
       type: object
       required: [new_branch]
@@ -1957,12 +1977,6 @@ components:
         new_branch:
           type: string
         sandbox_id:
-          type: string
-        commit_before_fork:
-          type: boolean
-        commit_message:
-          type: string
-        commit_author:
           type: string
         read_only:
           type: boolean

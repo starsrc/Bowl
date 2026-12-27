@@ -67,7 +67,7 @@ func mapError(err error) (int, api.ErrorBody) {
 		return http.StatusUnprocessableEntity, api.ErrorBody{Code: api.CodeIntegrityMismatch, Message: err.Error()}
 	case errors.Is(err, oci.ErrRegistry),
 		errors.Is(err, vmm.ErrAPIFailed),
-		errors.Is(err, agentproto.ErrHandshakeFailed):
+		errors.Is(err, vmm.ErrHandshakeFailed):
 		return http.StatusBadGateway, api.ErrorBody{Code: api.CodeUpstreamError, Message: err.Error()}
 	case errors.Is(err, volume.ErrReadOnly),
 		errors.Is(err, volume.ErrProtectedBranch),

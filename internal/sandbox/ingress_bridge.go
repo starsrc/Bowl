@@ -7,8 +7,6 @@ import (
 	"io"
 	"net"
 	"slices"
-	"strings"
-	"sync"
 	"time"
 
 	"github.com/starsrc/bowl/internal/sandbox/agentproto"
@@ -19,8 +17,6 @@ import (
 const (
 	defaultIngressRateBytesPerSec = 50 << 20
 	defaultIngressTokenTTL        = 15 * time.Minute
-	ingressHandshakeMaxLineBytes  = 64
-	ingressHandshakeTimeout       = 5 * time.Second
 )
 
 func newIngressBucket(bytesPerSec int64) *ratelimit.TokenBucket {
@@ -118,9 +114,12 @@ func (m *Manager) DialIngress(ctx context.Context, id SandboxID, guestPort uint1
 		return nil, err
 	}
 
-	if err := handshakeIngressBridge(ctx, conn, guestPort); err != nil {
+	if err := agentproto.HandshakeIngress(ctx, conn, guestPort); err != nil {
 		_ = conn.Close()
-		return nil, err
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return nil, err
+		}
+		return nil, fmt.Errorf("%w: %w", ErrIngressHandshake, err)
 	}
 
 	if inst.ingressLimiter != nil {
@@ -129,66 +128,6 @@ func (m *Manager) DialIngress(ctx context.Context, id SandboxID, guestPort uint1
 	return conn, nil
 }
 
-func handshakeIngressBridge(ctx context.Context, conn net.Conn, guestPort uint16) error {
-	deadline := time.Now().Add(ingressHandshakeTimeout)
-	if dl, ok := ctx.Deadline(); ok && dl.Before(deadline) {
-		deadline = dl
-	}
-	_ = conn.SetDeadline(deadline)
-
-	stopWatch := make(chan struct{})
-	var wg sync.WaitGroup
-	wg.Go(func() {
-		select {
-		case <-ctx.Done():
-			_ = conn.SetDeadline(time.Now())
-		case <-stopWatch:
-		}
-	})
-	defer func() {
-		close(stopWatch)
-		wg.Wait()
-		_ = conn.SetDeadline(time.Time{})
-	}()
-
-	cmd := fmt.Sprintf("OPEN %d\n", guestPort)
-	if _, err := io.WriteString(conn, cmd); err != nil {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		return fmt.Errorf("%w: write open: %v", ErrIngressHandshake, err)
-	}
-
-	line, err := readLineExactBounded(conn, ingressHandshakeMaxLineBytes)
-	if err != nil {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		return fmt.Errorf("%w: read response: %v", ErrIngressHandshake, err)
-	}
-	trimmed := strings.TrimRight(line, "\r\n")
-	if trimmed != "OK" {
-		return fmt.Errorf("%w: %q", ErrIngressHandshake, trimmed)
-	}
-	return nil
-}
-
 func readLineExactBounded(r io.Reader, limit int) (string, error) {
-	var (
-		b   [1]byte
-		out []byte
-	)
-	for len(out) < limit {
-		n, err := r.Read(b[:])
-		if n > 0 {
-			out = append(out, b[0])
-			if b[0] == '\n' {
-				return string(out), nil
-			}
-		}
-		if err != nil {
-			return string(out), err
-		}
-	}
-	return string(out), errors.New("handshake line too long")
+	return agentproto.ReadLineExact(r, limit)
 }

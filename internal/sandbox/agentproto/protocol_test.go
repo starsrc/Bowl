@@ -1,321 +1,519 @@
-package agentproto
+package agentproto_test
 
 import (
 	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
-	"fmt"
 	"io"
 	"net"
-	"os"
-	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/starsrc/bowl/internal/sandbox/agentproto"
 )
 
-func TestFrameRoundTrip(t *testing.T) {
-	var buf bytes.Buffer
-	payload := []byte(`{"method":"health"}`)
-	if err := WriteFrame(&buf, payload); err != nil {
-		t.Fatalf("WriteFrame: %v", err)
-	}
-	got, err := ReadFrame(&buf)
-	if err != nil {
-		t.Fatalf("ReadFrame: %v", err)
-	}
-	if !bytes.Equal(got, payload) {
-		t.Fatalf("got %q, want %q", got, payload)
-	}
-}
-
-func TestFrameTooLarge(t *testing.T) {
-	var buf bytes.Buffer
-	var hdr [4]byte
-	binary.BigEndian.PutUint32(hdr[:], uint32(MaxFrameSize+1))
-	buf.Write(hdr[:])
-	if _, err := ReadFrame(&buf); !errors.Is(err, ErrFrameTooLarge) {
-		t.Fatalf("got %v, want ErrFrameTooLarge", err)
-	}
-
-	oversized := make([]byte, MaxFrameSize+1)
-	if err := WriteFrame(&buf, oversized); !errors.Is(err, ErrFrameTooLarge) {
-		t.Fatalf("WriteFrame oversized: got %v, want ErrFrameTooLarge", err)
-	}
-}
-
-func newPipeDialClient(ctx context.Context, srv *Server) (*Client, func()) {
+func newPipeClient(t *testing.T, srv *agentproto.Server) *agentproto.Client {
+	t.Helper()
+	srvCtx, srvCancel := context.WithCancel(t.Context())
 	var wg sync.WaitGroup
-	cli := NewDialClient(func(context.Context) (io.ReadWriteCloser, error) {
+	cli := agentproto.NewClient(func(context.Context) (io.ReadWriteCloser, error) {
 		clientConn, serverConn := net.Pipe()
 		wg.Go(func() {
-			_ = srv.ServeConn(ctx, serverConn)
+			_ = srv.ServeConn(srvCtx, serverConn)
 		})
 		return clientConn, nil
 	})
-	return cli, func() {
+	t.Cleanup(func() {
 		_ = cli.Close()
+		srvCancel()
+		_ = srv.Close()
 		wg.Wait()
-	}
+	})
+	return cli
 }
 
-func TestServerAndDialClient(t *testing.T) {
-	var freezeCalls atomic.Int32
-	var thawCalls atomic.Int32
+func TestFrameRoundTrip(t *testing.T) {
+	t.Run("Payload", func(t *testing.T) {
+		var buf bytes.Buffer
+		payload := []byte(`{"method":"health"}`)
+		if err := agentproto.WriteFrame(&buf, payload); err != nil {
+			t.Fatalf("WriteFrame() err = %v", err)
+		}
+		got, err := agentproto.ReadFrame(&buf)
+		if err != nil {
+			t.Fatalf("ReadFrame() err = %v", err)
+		}
+		if !bytes.Equal(got, payload) {
+			t.Errorf("ReadFrame() = %q, want %q", got, payload)
+		}
+	})
 
-	srv := NewServer(HandlerFuncs{
-		HealthFunc: func(ctx context.Context, req HealthRequest) (HealthResponse, error) {
-			return HealthResponse{Ready: true, Version: "test-1", PID: 42}, nil
+	t.Run("EmptyFrame", func(t *testing.T) {
+		var buf bytes.Buffer
+		if err := agentproto.WriteFrame(&buf, nil); err != nil {
+			t.Fatalf("WriteFrame(nil) err = %v", err)
+		}
+		got, err := agentproto.ReadFrame(&buf)
+		if err != nil {
+			t.Fatalf("ReadFrame() err = %v", err)
+		}
+		if got == nil || len(got) != 0 {
+			t.Errorf("ReadFrame(empty) = %#v, want empty non-nil slice", got)
+		}
+	})
+}
+
+func TestFrameTooLarge(t *testing.T) {
+	t.Run("ReadFrame", func(t *testing.T) {
+		var buf bytes.Buffer
+		var hdr [4]byte
+		binary.BigEndian.PutUint32(hdr[:], uint32(agentproto.MaxFrameSize+1))
+		buf.Write(hdr[:])
+		if _, err := agentproto.ReadFrame(&buf); !errors.Is(err, agentproto.ErrFrameTooLarge) {
+			t.Errorf("ReadFrame(oversized) err = %v, want %v", err, agentproto.ErrFrameTooLarge)
+		}
+	})
+
+	t.Run("ReadFrameHighBit", func(t *testing.T) {
+		var buf bytes.Buffer
+		var hdr [4]byte
+		binary.BigEndian.PutUint32(hdr[:], 0x80000001)
+		buf.Write(hdr[:])
+		if _, err := agentproto.ReadFrame(&buf); !errors.Is(err, agentproto.ErrFrameTooLarge) {
+			t.Errorf("ReadFrame(0x80000001) err = %v, want %v", err, agentproto.ErrFrameTooLarge)
+		}
+	})
+
+	t.Run("WriteFrame", func(t *testing.T) {
+		var buf bytes.Buffer
+		oversized := make([]byte, agentproto.MaxFrameSize+1)
+		if err := agentproto.WriteFrame(&buf, oversized); !errors.Is(err, agentproto.ErrFrameTooLarge) {
+			t.Errorf("WriteFrame(oversized) err = %v, want %v", err, agentproto.ErrFrameTooLarge)
+		}
+	})
+}
+
+func TestServerAndClient(t *testing.T) {
+	var (
+		freezeCalls atomic.Int32
+		thawCalls   atomic.Int32
+		gotBootMu   sync.Mutex
+		gotBoot     agentproto.BootstrapRequest
+	)
+
+	srv := agentproto.NewServer(agentproto.HandlerFuncs{
+		HealthFunc: func(ctx context.Context, req agentproto.HealthRequest) (agentproto.HealthResponse, error) {
+			return agentproto.HealthResponse{Ready: true, Version: "test-1", PID: 42}, nil
 		},
-		BootstrapFunc: func(ctx context.Context, req BootstrapRequest) (BootstrapResponse, error) {
-			return BootstrapResponse{
-				CACertPath:   "/run/bowl-egress-ca.pem",
+		BootstrapFunc: func(ctx context.Context, req agentproto.BootstrapRequest) (agentproto.BootstrapResponse, error) {
+			gotBootMu.Lock()
+			gotBoot = req
+			gotBootMu.Unlock()
+			return agentproto.BootstrapResponse{
+				CACertPath:   agentproto.DefaultCACertPath,
 				ExposedPorts: req.ExposedPorts,
 			}, nil
 		},
-		ExecFunc: func(ctx context.Context, req ExecRequest) (ExecResponse, error) {
+		ExecFunc: func(ctx context.Context, req agentproto.ExecRequest) (agentproto.ExecResponse, error) {
 			if req.Command == "fail" {
-				return ExecResponse{}, errors.New("boom")
+				return agentproto.ExecResponse{}, errors.New("boom")
 			}
-			return ExecResponse{
+			return agentproto.ExecResponse{
 				ExitCode: 7,
 				Stdout:   append([]byte("out:"), req.Stdin...),
 				Stderr:   []byte(strings.Join(req.Args, ",")),
 			}, nil
 		},
-		FreezeFunc: func(ctx context.Context, req FreezeRequest) (FreezeResponse, error) {
+		FreezeFunc: func(ctx context.Context, req agentproto.FreezeRequest) (agentproto.FreezeResponse, error) {
 			freezeCalls.Add(1)
-			return FreezeResponse{Frozen: true, MountPath: req.MountPath}, nil
+			return agentproto.FreezeResponse{Frozen: true, MountPath: req.MountPath}, nil
 		},
-		ThawFunc: func(ctx context.Context, req ThawRequest) (ThawResponse, error) {
+		ThawFunc: func(ctx context.Context, req agentproto.ThawRequest) (agentproto.ThawResponse, error) {
 			thawCalls.Add(1)
-			return ThawResponse{Thawed: true, MountPath: req.MountPath}, nil
+			return agentproto.ThawResponse{Thawed: true, MountPath: req.MountPath}, nil
 		},
 	})
 
+	cli := newPipeClient(t, srv)
 	ctx := t.Context()
 
-	cli, cleanup := newPipeDialClient(ctx, srv)
-	defer cleanup()
-
-	h, err := cli.Health(ctx)
-	if err != nil {
-		t.Fatalf("Health: %v", err)
-	}
-	if !h.Ready || h.Version != "test-1" || h.PID != 42 {
-		t.Fatalf("unexpected health: %+v", h)
-	}
-
-	boot, err := cli.Bootstrap(ctx, BootstrapRequest{
-		CACertPEM:    []byte("-----BEGIN CERTIFICATE-----\ntest\n-----END CERTIFICATE-----\n"),
-		ExposedPorts: []uint16{8080, 3000},
-	})
-	if err != nil {
-		t.Fatalf("Bootstrap: %v", err)
-	}
-	if boot.CACertPath != "/run/bowl-egress-ca.pem" || len(boot.ExposedPorts) != 2 || boot.ExposedPorts[0] != 8080 || boot.ExposedPorts[1] != 3000 {
-		t.Fatalf("unexpected bootstrap response: %+v", boot)
-	}
-
-	ex, err := cli.Exec(ctx, ExecRequest{
-		Command: "echo",
-		Args:    []string{"a", "b"},
-		Stdin:   []byte("hello"),
-	})
-	if err != nil {
-		t.Fatalf("Exec: %v", err)
-	}
-	if ex.ExitCode != 7 || string(ex.Stdout) != "out:hello" || string(ex.Stderr) != "a,b" {
-		t.Fatalf("unexpected exec response: %+v", ex)
-	}
-
-	var rpcErr *RPCError
-	if _, err := cli.Exec(ctx, ExecRequest{Command: "fail"}); err == nil || !errors.As(err, &rpcErr) {
-		t.Fatalf("expected RPCError, got %v", err)
-	}
-
-	fr, err := cli.Freeze(ctx, "")
-	if err != nil {
-		t.Fatalf("Freeze: %v", err)
-	}
-	if !fr.Frozen || fr.MountPath != "/" || freezeCalls.Load() != 1 {
-		t.Fatalf("unexpected freeze response: %+v", fr)
-	}
-
-	th, err := cli.Thaw(ctx, "/mnt/data")
-	if err != nil {
-		t.Fatalf("Thaw: %v", err)
-	}
-	if !th.Thawed || th.MountPath != "/mnt/data" || thawCalls.Load() != 1 {
-		t.Fatalf("unexpected thaw response: %+v", th)
-	}
-
-	if err := cli.Close(); err != nil {
-		t.Fatalf("Close: %v", err)
-	}
-	if _, err := cli.Health(ctx); !errors.Is(err, ErrClosed) {
-		t.Fatalf("Health after Close: got %v, want ErrClosed", err)
-	}
-}
-
-func shortSocketDir(t *testing.T) string {
-	t.Helper()
-	dir, err := os.MkdirTemp("/tmp", "bowl-ap-*")
-	if err != nil {
-		t.Fatalf("MkdirTemp: %v", err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	return dir
-}
-
-func TestDialClientAndFirecrackerVsockHandshake(t *testing.T) {
-	dir := shortSocketDir(t)
-	sockPath := filepath.Join(dir, "vsock.sock")
-
-	ln, err := net.Listen("unix", sockPath)
-	if err != nil {
-		t.Fatalf("listen unix: %v", err)
-	}
-
-	srv := NewServer(HandlerFuncs{
-		HealthFunc: func(ctx context.Context, req HealthRequest) (HealthResponse, error) {
-			return HealthResponse{Ready: true, Version: "vsock-ok"}, nil
-		},
-		ExecFunc: func(ctx context.Context, req ExecRequest) (ExecResponse, error) {
-			return ExecResponse{ExitCode: 0, Stdout: []byte(req.Command)}, nil
-		},
-	})
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	var wg sync.WaitGroup
-	wg.Go(func() {
-		for {
-			conn, err := ln.Accept()
-			if err != nil {
-				return
-			}
-			wg.Add(1)
-			go func(c net.Conn) {
-				defer wg.Done()
-				line, err := readLineExact(c, 128)
-				if err != nil {
-					_ = c.Close()
-					return
-				}
-				if line != fmt.Sprintf("CONNECT %d\n", DefaultPort) {
-					_, _ = c.Write([]byte("ERR bad port\n"))
-					_ = c.Close()
-					return
-				}
-				_, _ = c.Write([]byte("OK 1073741824\n"))
-				_ = srv.ServeConn(ctx, c)
-			}(conn)
+	t.Run("Health", func(t *testing.T) {
+		got, err := cli.Health(ctx)
+		if err != nil {
+			t.Fatalf("Health() err = %v", err)
+		}
+		want := agentproto.HealthResponse{Ready: true, Version: "test-1", PID: 42}
+		if got != want {
+			t.Errorf("Health() = %+v, want %+v", got, want)
 		}
 	})
 
-	cli := NewDialClient(func(ctx context.Context) (io.ReadWriteCloser, error) {
-		return DialFirecrackerVsock(ctx, sockPath, DefaultPort)
+	t.Run("Bootstrap", func(t *testing.T) {
+		wantPorts := []uint16{8080, 3000}
+		wantEnv := []string{"FOO=bar", "HELLO=world"}
+		got, err := cli.Bootstrap(ctx, agentproto.BootstrapRequest{
+			CACertPEM:    []byte("-----BEGIN CERTIFICATE-----\ntest\n-----END CERTIFICATE-----\n"),
+			ExposedPorts: wantPorts,
+			Env:          wantEnv,
+		})
+		if err != nil {
+			t.Fatalf("Bootstrap() err = %v", err)
+		}
+		if got.CACertPath != agentproto.DefaultCACertPath {
+			t.Errorf("Bootstrap().CACertPath = %q, want %q", got.CACertPath, agentproto.DefaultCACertPath)
+		}
+		if !slices.Equal(got.ExposedPorts, wantPorts) {
+			t.Errorf("Bootstrap().ExposedPorts = %v, want %v", got.ExposedPorts, wantPorts)
+		}
+		gotBootMu.Lock()
+		gotEnv := slices.Clone(gotBoot.Env)
+		gotBootMu.Unlock()
+		if !slices.Equal(gotEnv, wantEnv) {
+			t.Errorf("Bootstrap handler req.Env = %v, want %v", gotEnv, wantEnv)
+		}
 	})
-	defer cli.Close()
 
-	h, err := cli.WaitReady(ctx, 5*time.Millisecond)
-	if err != nil {
-		t.Fatalf("WaitReady: %v", err)
-	}
-	if !h.Ready || h.Version != "vsock-ok" {
-		t.Fatalf("unexpected health: %+v", h)
-	}
-
-	var callsWG sync.WaitGroup
-	for i := range 8 {
-		callsWG.Add(1)
-		go func(i int) {
-			defer callsWG.Done()
-			want := fmt.Sprintf("cmd-%d", i)
-			resp, err := cli.Exec(ctx, ExecRequest{Command: want})
-			if err != nil {
-				t.Errorf("concurrent Exec %d: %v", i, err)
-				return
-			}
-			if string(resp.Stdout) != want {
-				t.Errorf("got %q, want %q", resp.Stdout, want)
-			}
-		}(i)
-	}
-	callsWG.Wait()
-
-	badCli := NewDialClient(func(ctx context.Context) (io.ReadWriteCloser, error) {
-		return DialFirecrackerVsock(ctx, sockPath, DefaultPort+1)
+	t.Run("Exec", func(t *testing.T) {
+		got, err := cli.Exec(ctx, agentproto.ExecRequest{
+			Command: "echo",
+			Args:    []string{"a", "b"},
+			Stdin:   []byte("hello"),
+		})
+		if err != nil {
+			t.Fatalf("Exec(echo) err = %v", err)
+		}
+		if got.ExitCode != 7 {
+			t.Errorf("Exec(echo).ExitCode = %d, want 7", got.ExitCode)
+		}
+		if string(got.Stdout) != "out:hello" {
+			t.Errorf("Exec(echo).Stdout = %q, want %q", got.Stdout, "out:hello")
+		}
+		if string(got.Stderr) != "a,b" {
+			t.Errorf("Exec(echo).Stderr = %q, want %q", got.Stderr, "a,b")
+		}
 	})
-	if _, err := badCli.Health(ctx); !errors.Is(err, ErrHandshakeFailed) {
-		t.Fatalf("bad port got %v, want ErrHandshakeFailed", err)
-	}
 
-	cancel()
-	_ = ln.Close()
-	_ = srv.Close()
-	wg.Wait()
+	t.Run("ExecError", func(t *testing.T) {
+		var rpcErr *agentproto.RPCError
+		if _, err := cli.Exec(ctx, agentproto.ExecRequest{Command: "fail"}); !errors.As(err, &rpcErr) {
+			t.Errorf("Exec(fail) err = %v, want *agentproto.RPCError", err)
+		}
+	})
+
+	t.Run("FreezeDefaultMountPath", func(t *testing.T) {
+		got, err := cli.Freeze(ctx, "")
+		if err != nil {
+			t.Fatalf("Freeze(\"\") err = %v", err)
+		}
+		want := agentproto.FreezeResponse{Frozen: true, MountPath: "/"}
+		if got != want {
+			t.Errorf("Freeze(\"\") = %+v, want %+v", got, want)
+		}
+		if calls := freezeCalls.Load(); calls != 1 {
+			t.Errorf("freezeCalls = %d, want 1", calls)
+		}
+	})
+
+	t.Run("Thaw", func(t *testing.T) {
+		got, err := cli.Thaw(ctx, "/mnt/data")
+		if err != nil {
+			t.Fatalf("Thaw(\"/mnt/data\") err = %v", err)
+		}
+		want := agentproto.ThawResponse{Thawed: true, MountPath: "/mnt/data"}
+		if got != want {
+			t.Errorf("Thaw(\"/mnt/data\") = %+v, want %+v", got, want)
+		}
+		if calls := thawCalls.Load(); calls != 1 {
+			t.Errorf("thawCalls = %d, want 1", calls)
+		}
+	})
+
+	t.Run("CloseAfterUse", func(t *testing.T) {
+		if err := cli.Close(); err != nil {
+			t.Fatalf("Close() err = %v", err)
+		}
+		if _, err := cli.Health(ctx); !errors.Is(err, agentproto.ErrClosed) {
+			t.Errorf("Health() after Close err = %v, want %v", err, agentproto.ErrClosed)
+		}
+	})
 }
 
 func TestClientContextCancel(t *testing.T) {
+	started := make(chan struct{})
 	block := make(chan struct{})
-	defer close(block)
+	t.Cleanup(func() { close(block) })
 
-	srv := NewServer(HandlerFuncs{
-		ExecFunc: func(ctx context.Context, req ExecRequest) (ExecResponse, error) {
+	srv := agentproto.NewServer(agentproto.HandlerFuncs{
+		ExecFunc: func(ctx context.Context, req agentproto.ExecRequest) (agentproto.ExecResponse, error) {
+			close(started)
 			select {
 			case <-block:
 			case <-ctx.Done():
 			}
-			return ExecResponse{}, ctx.Err()
+			return agentproto.ExecResponse{}, ctx.Err()
 		},
 	})
 
-	srvCtx, srvCancel := context.WithCancel(context.Background())
-	defer srvCancel()
+	cli := newPipeClient(t, srv)
 
-	cli, cleanup := newPipeDialClient(srvCtx, srv)
-	defer func() {
-		srvCancel()
-		cleanup()
-	}()
-
-	callCtx, callCancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+	callCtx, callCancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
 	defer callCancel()
 
-	_, err := cli.Exec(callCtx, ExecRequest{Command: "sleep"})
+	_, err := cli.Exec(callCtx, agentproto.ExecRequest{Command: "sleep"})
 	if !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("got %v, want DeadlineExceeded", err)
+		t.Errorf("Exec(sleep) err = %v, want %v", err, context.DeadlineExceeded)
+	}
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Errorf("ExecFunc did not start before test completed")
 	}
 }
 
-func TestBootstrapRequestEnv(t *testing.T) {
-	var got BootstrapRequest
-	srv := NewServer(HandlerFuncs{
-		BootstrapFunc: func(ctx context.Context, req BootstrapRequest) (BootstrapResponse, error) {
-			got = req
-			return BootstrapResponse{ExposedPorts: req.ExposedPorts}, nil
+func TestServerServeAndCloseConcurrent(t *testing.T) {
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("net.Listen() err = %v", err)
+	}
+	addr := ln.Addr().String()
+
+	srv := agentproto.NewServer(agentproto.HandlerFuncs{
+		HealthFunc: func(ctx context.Context, req agentproto.HealthRequest) (agentproto.HealthResponse, error) {
+			return agentproto.HealthResponse{Ready: true, Version: "tcp-1"}, nil
 		},
 	})
 
-	ctx := t.Context()
+	serveDone := make(chan error, 1)
+	go func() {
+		serveDone <- srv.Serve(t.Context(), ln)
+	}()
 
-	cli, cleanup := newPipeDialClient(ctx, srv)
-	defer cleanup()
+	cli := agentproto.NewClient(func(ctx context.Context) (io.ReadWriteCloser, error) {
+		var d net.Dialer
+		return d.DialContext(ctx, "tcp4", addr)
+	})
+	t.Cleanup(func() { _ = cli.Close() })
 
-	wantEnv := []string{"FOO=bar", "HELLO=world"}
-	if _, err := cli.Bootstrap(ctx, BootstrapRequest{
-		ExposedPorts: []uint16{8080},
-		Env:          wantEnv,
-	}); err != nil {
-		t.Fatalf("Bootstrap: %v", err)
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			if _, err := cli.Health(t.Context()); err != nil {
+				t.Errorf("concurrent Health() err = %v", err)
+			}
+		})
 	}
-	if len(got.Env) != len(wantEnv) || got.Env[0] != wantEnv[0] || got.Env[1] != wantEnv[1] {
-		t.Fatalf("got Env=%v, want %v", got.Env, wantEnv)
+	wg.Wait()
+
+	if err := srv.Close(); err != nil {
+		t.Fatalf("srv.Close() err = %v", err)
 	}
+	if err := <-serveDone; err != nil {
+		t.Errorf("srv.Serve() err = %v, want nil on Close", err)
+	}
+}
+
+func TestReadLineExact(t *testing.T) {
+	t.Run("LeavesTrailingBytesUnread", func(t *testing.T) {
+		r := bytes.NewBufferString("OK\npayload-after-line")
+		got, err := agentproto.ReadLineExact(r, 64)
+		if err != nil {
+			t.Fatalf("ReadLineExact() err = %v", err)
+		}
+		if got != "OK\n" {
+			t.Errorf("ReadLineExact() = %q, want %q", got, "OK\n")
+		}
+		rest, err := io.ReadAll(r)
+		if err != nil {
+			t.Fatalf("ReadAll(rest) err = %v", err)
+		}
+		if string(rest) != "payload-after-line" {
+			t.Errorf("remaining stream = %q, want %q", rest, "payload-after-line")
+		}
+	})
+
+	t.Run("ExactLimitWithNewline", func(t *testing.T) {
+		r := strings.NewReader("OK\n")
+		got, err := agentproto.ReadLineExact(r, 3)
+		if err != nil {
+			t.Fatalf("ReadLineExact() err = %v", err)
+		}
+		if got != "OK\n" {
+			t.Errorf("ReadLineExact() = %q, want %q", got, "OK\n")
+		}
+	})
+
+	t.Run("ExceedsLimit", func(t *testing.T) {
+		r := strings.NewReader("OPEN 8080\n")
+		if _, err := agentproto.ReadLineExact(r, 4); err == nil {
+			t.Errorf("ReadLineExact(limit=4) err = nil, want error")
+		}
+	})
+
+	t.Run("ZeroLimit", func(t *testing.T) {
+		r := strings.NewReader("OK\n")
+		if _, err := agentproto.ReadLineExact(r, 0); err == nil {
+			t.Errorf("ReadLineExact(limit=0) err = nil, want error")
+		}
+	})
+
+	t.Run("EOFWithoutNewline", func(t *testing.T) {
+		r := strings.NewReader("OK")
+		if _, err := agentproto.ReadLineExact(r, 64); !errors.Is(err, io.EOF) {
+			t.Errorf("ReadLineExact(no newline) err = %v, want %v", err, io.EOF)
+		}
+	})
+}
+
+func TestParseIngressOpen(t *testing.T) {
+	tests := []struct {
+		name     string
+		line     string
+		wantPort uint16
+		wantErr  bool
+	}{
+		{name: "ValidLF", line: "OPEN 8080\n", wantPort: 8080},
+		{name: "ValidCRLF", line: "OPEN 443\r\n", wantPort: 443},
+		{name: "MaxPort", line: "OPEN 65535\n", wantPort: 65535},
+		{name: "MinPort", line: "OPEN 1\n", wantPort: 1},
+		{name: "MissingNewline", line: "OPEN 8080", wantErr: true},
+		{name: "ZeroPort", line: "OPEN 0\n", wantErr: true},
+		{name: "OverflowPort", line: "OPEN 65536\n", wantErr: true},
+		{name: "NegativePort", line: "OPEN -1\n", wantErr: true},
+		{name: "EmptyPort", line: "OPEN \n", wantErr: true},
+		{name: "LeadingSpace", line: "OPEN  8080\n", wantErr: true},
+		{name: "TrailingSpace", line: "OPEN 8080 \n", wantErr: true},
+		{name: "TabInPort", line: "OPEN \t8080\n", wantErr: true},
+		{name: "WrongVerb", line: "CONNECT 8080\n", wantErr: true},
+		{name: "NonNumeric", line: "OPEN abc\n", wantErr: true},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := agentproto.ParseIngressOpen(tc.line)
+			if tc.wantErr {
+				if !errors.Is(err, agentproto.ErrInvalidRequest) {
+					t.Errorf("ParseIngressOpen(%q) err = %v, want %v", tc.line, err, agentproto.ErrInvalidRequest)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("ParseIngressOpen(%q) err = %v", tc.line, err)
+			}
+			if got != tc.wantPort {
+				t.Errorf("ParseIngressOpen(%q) = %d, want %d", tc.line, got, tc.wantPort)
+			}
+		})
+	}
+}
+
+func TestHandshakeIngress(t *testing.T) {
+	t.Run("SuccessPreservesStreamPayload", func(t *testing.T) {
+		clientConn, serverConn := net.Pipe()
+		t.Cleanup(func() {
+			_ = clientConn.Close()
+			_ = serverConn.Close()
+		})
+
+		var wg sync.WaitGroup
+		wg.Go(func() {
+			line, err := agentproto.ReadLineExact(serverConn, agentproto.IngressHandshakeMaxLineBytes)
+			if err != nil {
+				t.Errorf("server ReadLineExact() err = %v", err)
+				return
+			}
+			port, err := agentproto.ParseIngressOpen(line)
+			if err != nil {
+				t.Errorf("server ParseIngressOpen(%q) err = %v", line, err)
+				return
+			}
+			if port != 8080 {
+				t.Errorf("server parsed port = %d, want 8080", port)
+			}
+			if _, err := io.WriteString(serverConn, "OK\nhello-stream"); err != nil {
+				t.Errorf("server write err = %v", err)
+			}
+			_ = serverConn.Close()
+		})
+
+		if err := agentproto.HandshakeIngress(t.Context(), clientConn, 8080); err != nil {
+			t.Fatalf("HandshakeIngress(8080) err = %v", err)
+		}
+		got, err := io.ReadAll(clientConn)
+		if err != nil {
+			t.Fatalf("ReadAll(clientConn) err = %v", err)
+		}
+		if string(got) != "hello-stream" {
+			t.Errorf("stream after handshake = %q, want %q", got, "hello-stream")
+		}
+		wg.Wait()
+	})
+
+	t.Run("Denied", func(t *testing.T) {
+		clientConn, serverConn := net.Pipe()
+		t.Cleanup(func() {
+			_ = clientConn.Close()
+			_ = serverConn.Close()
+		})
+
+		var wg sync.WaitGroup
+		wg.Go(func() {
+			_, _ = agentproto.ReadLineExact(serverConn, agentproto.IngressHandshakeMaxLineBytes)
+			_, _ = io.WriteString(serverConn, "ERR denied\n")
+		})
+
+		if err := agentproto.HandshakeIngress(t.Context(), clientConn, 8080); err == nil {
+			t.Errorf("HandshakeIngress(denied) err = nil, want error")
+		}
+		wg.Wait()
+	})
+
+	t.Run("ValidationErrors", func(t *testing.T) {
+		clientConn, serverConn := net.Pipe()
+		t.Cleanup(func() {
+			_ = clientConn.Close()
+			_ = serverConn.Close()
+		})
+
+		if err := agentproto.HandshakeIngress(nil, clientConn, 8080); !errors.Is(err, agentproto.ErrNilContext) {
+			t.Errorf("HandshakeIngress(nil ctx) err = %v, want %v", err, agentproto.ErrNilContext)
+		}
+		if err := agentproto.HandshakeIngress(t.Context(), nil, 8080); !errors.Is(err, agentproto.ErrInvalidRequest) {
+			t.Errorf("HandshakeIngress(nil conn) err = %v, want %v", err, agentproto.ErrInvalidRequest)
+		}
+		if err := agentproto.HandshakeIngress(t.Context(), clientConn, 0); !errors.Is(err, agentproto.ErrInvalidRequest) {
+			t.Errorf("HandshakeIngress(port=0) err = %v, want %v", err, agentproto.ErrInvalidRequest)
+		}
+	})
+
+	t.Run("ContextCanceled", func(t *testing.T) {
+		clientConn, serverConn := net.Pipe()
+		t.Cleanup(func() {
+			_ = clientConn.Close()
+			_ = serverConn.Close()
+		})
+
+		done := make(chan struct{})
+		var wg sync.WaitGroup
+		wg.Go(func() {
+			_, _ = agentproto.ReadLineExact(serverConn, agentproto.IngressHandshakeMaxLineBytes)
+			<-done
+		})
+
+		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Millisecond)
+		defer cancel()
+
+		err := agentproto.HandshakeIngress(ctx, clientConn, 8080)
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("HandshakeIngress(timeout) err = %v, want %v", err, context.DeadlineExceeded)
+		}
+		close(done)
+		_ = clientConn.Close()
+		_ = serverConn.Close()
+		wg.Wait()
+	})
 }

@@ -11,10 +11,11 @@ import (
 )
 
 var (
-	ErrNilContext    = errors.New("vmm: nil context")
-	ErrInvalidConfig = errors.New("vmm: invalid config")
-	ErrVMStopped     = errors.New("vmm: vm stopped")
-	ErrAPIFailed     = errors.New("vmm: api request failed")
+	ErrNilContext      = errors.New("vmm: nil context")
+	ErrInvalidConfig   = errors.New("vmm: invalid config")
+	ErrVMStopped       = errors.New("vmm: vm stopped")
+	ErrAPIFailed       = errors.New("vmm: api request failed")
+	ErrHandshakeFailed = errors.New("vmm: vsock handshake failed")
 )
 
 type Driver interface {

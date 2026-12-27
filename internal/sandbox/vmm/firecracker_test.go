@@ -366,7 +366,7 @@ func TestFirecrackerDriverLifecycle(t *testing.T) {
 		t.Fatalf("unexpected action: %+v", act)
 	}
 
-	cli := agentproto.NewDialClient(func(ctx context.Context) (io.ReadWriteCloser, error) {
+	cli := agentproto.NewClient(func(ctx context.Context) (io.ReadWriteCloser, error) {
 		return vm.DialGuest(ctx, agentproto.DefaultPort)
 	})
 	defer cli.Close()
@@ -663,7 +663,7 @@ func TestFirecrackerJailerArgsAndBootIPWiring(t *testing.T) {
 		t.Fatalf("jailed vsock uds_path = %q, want /vsock.sock", vs.UDSPath)
 	}
 
-	cli := agentproto.NewDialClient(func(ctx context.Context) (io.ReadWriteCloser, error) {
+	cli := agentproto.NewClient(func(ctx context.Context) (io.ReadWriteCloser, error) {
 		return vm.DialGuest(ctx, agentproto.DefaultPort)
 	})
 	defer cli.Close()
@@ -706,7 +706,7 @@ func TestMockDriverLifecycle(t *testing.T) {
 		t.Fatalf("unexpected normalized config: %+v", mvm.Config())
 	}
 
-	cli := agentproto.NewDialClient(func(ctx context.Context) (io.ReadWriteCloser, error) {
+	cli := agentproto.NewClient(func(ctx context.Context) (io.ReadWriteCloser, error) {
 		return vm.DialGuest(ctx, agentproto.DefaultPort)
 	})
 	defer cli.Close()

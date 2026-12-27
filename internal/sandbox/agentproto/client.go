@@ -6,161 +6,48 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"os"
-	"strings"
-	"sync"
 	"sync/atomic"
 	"time"
 )
 
+const (
+	defaultPollInterval = 25 * time.Millisecond
+	defaultMountPath    = "/"
+)
+
+var aLongTimeAgo = time.Unix(1, 0)
+
 type DialFunc func(ctx context.Context) (io.ReadWriteCloser, error)
 
-const maxHandshakeLineBytes = 256
-
-func HandshakeFirecrackerVsock(ctx context.Context, conn net.Conn, port uint32) error {
-	if ctx == nil {
-		return ErrNilContext
-	}
-	if conn == nil {
-		return ErrInvalidRequest
-	}
-	if port == 0 {
-		port = DefaultPort
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-
-	stopWatch := watchConnContext(ctx, conn)
-	defer func() {
-		stopWatch()
-		_ = conn.SetDeadline(time.Time{})
-	}()
-
-	cmd := fmt.Sprintf("CONNECT %d\n", port)
-	if err := writeFull(conn, []byte(cmd)); err != nil {
-		if ctxErr := contextDeadlineOrErr(ctx, err); ctxErr != nil {
-			return ctxErr
-		}
-		return fmt.Errorf("%w: write connect: %v", ErrHandshakeFailed, err)
-	}
-
-	line, err := readLineExact(conn, maxHandshakeLineBytes)
-	if err != nil {
-		if ctxErr := contextDeadlineOrErr(ctx, err); ctxErr != nil {
-			return ctxErr
-		}
-		return fmt.Errorf("%w: read response: %v", ErrHandshakeFailed, err)
-	}
-
-	trimmed := strings.TrimRight(line, "\r\n")
-	if !strings.HasPrefix(trimmed, "OK ") || len(trimmed) <= 3 {
-		return fmt.Errorf("%w: unexpected response %q", ErrHandshakeFailed, trimmed)
-	}
-	return nil
-}
-
-func DialFirecrackerVsock(ctx context.Context, udsPath string, port uint32) (net.Conn, error) {
-	if ctx == nil {
-		return nil, ErrNilContext
-	}
-	if udsPath == "" {
-		return nil, fmt.Errorf("%w: empty vsock uds path", ErrInvalidRequest)
-	}
-	if port == 0 {
-		port = DefaultPort
-	}
-	var d net.Dialer
-	conn, err := d.DialContext(ctx, "unix", udsPath)
-	if err != nil {
-		return nil, err
-	}
-	if err := HandshakeFirecrackerVsock(ctx, conn, port); err != nil {
-		_ = conn.Close()
-		return nil, err
-	}
-	return conn, nil
-}
-
-func readLineExact(r io.Reader, limit int) (string, error) {
-	var (
-		buf [1]byte
-		out []byte
-	)
-	for len(out) < limit {
-		n, err := r.Read(buf[:])
-		if n > 0 {
-			out = append(out, buf[0])
-			if buf[0] == '\n' {
-				return string(out), nil
-			}
-		}
-		if err != nil {
-			return string(out), err
-		}
-	}
-	return string(out), fmt.Errorf("handshake line exceeds %d bytes", limit)
-}
-
-type deadlineSetter interface {
-	SetDeadline(time.Time) error
-}
-
-func watchConnContext(ctx context.Context, conn any) func() {
-	ds, ok := conn.(deadlineSetter)
-	if !ok {
-		return func() {}
-	}
-	if dl, has := ctx.Deadline(); has {
-		_ = ds.SetDeadline(dl)
-	}
-	done := make(chan struct{})
-	var wg sync.WaitGroup
-	wg.Go(func() {
-		select {
-		case <-ctx.Done():
-			_ = ds.SetDeadline(time.Now())
-		case <-done:
-		}
-	})
-	return func() {
-		close(done)
-		wg.Wait()
-	}
-}
-
 type Client struct {
-	dial DialFunc
-
-	mu     sync.Mutex
-	closed bool
-
+	dial   DialFunc
+	closed atomic.Bool
 	nextID atomic.Uint64
 }
 
+func NewClient(dial DialFunc) *Client {
+	return &Client{dial: dial}
+}
+
 func NewDialClient(dial DialFunc) *Client {
-	return &Client{
-		dial: dial,
-	}
+	return NewClient(dial)
 }
 
 func (c *Client) Close() error {
-	c.mu.Lock()
-	c.closed = true
-	c.mu.Unlock()
+	c.closed.Store(true)
 	return nil
 }
 
 func (c *Client) Health(ctx context.Context) (HealthResponse, error) {
 	var resp HealthResponse
-	err := c.Call(ctx, MethodHealth, HealthRequest{}, &resp)
+	err := c.call(ctx, MethodHealth, HealthRequest{}, &resp)
 	return resp, err
 }
 
 func (c *Client) Bootstrap(ctx context.Context, req BootstrapRequest) (BootstrapResponse, error) {
 	var resp BootstrapResponse
-	err := c.Call(ctx, MethodBootstrap, req, &resp)
+	err := c.call(ctx, MethodBootstrap, req, &resp)
 	return resp, err
 }
 
@@ -169,7 +56,7 @@ func (c *Client) WaitReady(ctx context.Context, pollInterval time.Duration) (Hea
 		return HealthResponse{}, ErrNilContext
 	}
 	if pollInterval <= 0 {
-		pollInterval = 25 * time.Millisecond
+		pollInterval = defaultPollInterval
 	}
 	var lastErr error
 	for {
@@ -181,22 +68,23 @@ func (c *Client) WaitReady(ctx context.Context, pollInterval time.Duration) (Hea
 			lastErr = err
 		}
 		if ctx.Err() != nil {
-			if lastErr != nil {
-				return HealthResponse{}, fmt.Errorf("%w: last error: %v", ctx.Err(), lastErr)
-			}
-			return HealthResponse{}, ctx.Err()
+			return HealthResponse{}, waitReadyErr(ctx.Err(), lastErr)
 		}
 		timer := time.NewTimer(pollInterval)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
-			if lastErr != nil {
-				return HealthResponse{}, fmt.Errorf("%w: last error: %v", ctx.Err(), lastErr)
-			}
-			return HealthResponse{}, ctx.Err()
+			return HealthResponse{}, waitReadyErr(ctx.Err(), lastErr)
 		case <-timer.C:
 		}
 	}
+}
+
+func waitReadyErr(ctxErr, lastErr error) error {
+	if lastErr != nil {
+		return fmt.Errorf("%w: last error: %v", ctxErr, lastErr)
+	}
+	return ctxErr
 }
 
 func (c *Client) Exec(ctx context.Context, req ExecRequest) (ExecResponse, error) {
@@ -204,34 +92,37 @@ func (c *Client) Exec(ctx context.Context, req ExecRequest) (ExecResponse, error
 		return ExecResponse{}, fmt.Errorf("%w: empty command", ErrInvalidRequest)
 	}
 	var resp ExecResponse
-	err := c.Call(ctx, MethodExec, req, &resp)
+	err := c.call(ctx, MethodExec, req, &resp)
 	return resp, err
 }
 
 func (c *Client) Freeze(ctx context.Context, mountPath string) (FreezeResponse, error) {
 	if mountPath == "" {
-		mountPath = "/"
+		mountPath = defaultMountPath
 	}
 	var resp FreezeResponse
-	err := c.Call(ctx, MethodFreeze, FreezeRequest{MountPath: mountPath}, &resp)
+	err := c.call(ctx, MethodFreeze, FreezeRequest{MountPath: mountPath}, &resp)
 	return resp, err
 }
 
 func (c *Client) Thaw(ctx context.Context, mountPath string) (ThawResponse, error) {
 	if mountPath == "" {
-		mountPath = "/"
+		mountPath = defaultMountPath
 	}
 	var resp ThawResponse
-	err := c.Call(ctx, MethodThaw, ThawRequest{MountPath: mountPath}, &resp)
+	err := c.call(ctx, MethodThaw, ThawRequest{MountPath: mountPath}, &resp)
 	return resp, err
 }
 
-func (c *Client) Call(ctx context.Context, method Method, reqPayload any, respPayload any) error {
+func (c *Client) call(ctx context.Context, method Method, reqPayload, respPayload any) error {
 	if ctx == nil {
 		return ErrNilContext
 	}
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+	if c.closed.Load() || c.dial == nil {
+		return ErrClosed
 	}
 
 	var params json.RawMessage
@@ -253,18 +144,39 @@ func (c *Client) Call(ctx context.Context, method Method, reqPayload any, respPa
 		return err
 	}
 
-	c.mu.Lock()
-	closed := c.closed
-	c.mu.Unlock()
-	if closed || c.dial == nil {
-		return ErrClosed
-	}
 	conn, err := c.dial(ctx)
 	if err != nil {
 		return err
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 	return roundTrip(ctx, conn, reqID, rawReq, respPayload)
+}
+
+type deadlineSetter interface {
+	SetDeadline(time.Time) error
+}
+
+func watchConnContext(ctx context.Context, conn io.ReadWriteCloser) func() {
+	ds, ok := conn.(deadlineSetter)
+	if !ok {
+		return func() {}
+	}
+	if dl, has := ctx.Deadline(); has {
+		_ = ds.SetDeadline(dl)
+	}
+	if ctx.Done() == nil {
+		return func() {}
+	}
+	fired := make(chan struct{})
+	stop := context.AfterFunc(ctx, func() {
+		defer close(fired)
+		_ = ds.SetDeadline(aLongTimeAgo)
+	})
+	return func() {
+		if !stop() {
+			<-fired
+		}
+	}
 }
 
 func contextDeadlineOrErr(ctx context.Context, err error) error {
@@ -281,12 +193,7 @@ func contextDeadlineOrErr(ctx context.Context, err error) error {
 
 func roundTrip(ctx context.Context, conn io.ReadWriteCloser, reqID uint64, rawReq []byte, respPayload any) error {
 	stopWatch := watchConnContext(ctx, conn)
-	defer func() {
-		stopWatch()
-		if ds, ok := conn.(deadlineSetter); ok {
-			_ = ds.SetDeadline(time.Time{})
-		}
-	}()
+	defer stopWatch()
 
 	if err := WriteFrame(conn, rawReq); err != nil {
 		if ctxErr := contextDeadlineOrErr(ctx, err); ctxErr != nil {
@@ -311,13 +218,14 @@ func roundTrip(ctx context.Context, conn io.ReadWriteCloser, reqID uint64, rawRe
 		return fmt.Errorf("%w: response id %d != request id %d", ErrInvalidRequest, resp.ID, reqID)
 	}
 	if resp.Error != nil {
-		if resp.Error.Code == "unsupported" {
+		switch resp.Error.Code {
+		case errCodeUnsupported:
 			return fmt.Errorf("%w: %s", ErrUnsupported, resp.Error.Message)
-		}
-		if resp.Error.Code == "invalid_request" {
+		case errCodeInvalidRequest:
 			return fmt.Errorf("%w: %s", ErrInvalidRequest, resp.Error.Message)
+		default:
+			return resp.Error
 		}
-		return resp.Error
 	}
 	if respPayload != nil && len(resp.Result) > 0 {
 		if err := json.Unmarshal(resp.Result, respPayload); err != nil {

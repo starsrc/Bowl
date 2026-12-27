@@ -55,7 +55,7 @@ func TestBowlAgentUnixSocket(t *testing.T) {
 		}, handler)
 	}()
 
-	cli := agentproto.NewDialClient(func(ctx context.Context) (io.ReadWriteCloser, error) {
+	cli := agentproto.NewClient(func(ctx context.Context) (io.ReadWriteCloser, error) {
 		var d net.Dialer
 		return d.DialContext(ctx, "unix", sockPath)
 	})
@@ -263,7 +263,7 @@ func TestIngressBridgeBlocksControlPort5200AndUnexposedPorts(t *testing.T) {
 		}, handler)
 	}()
 
-	cli := agentproto.NewDialClient(func(ctx context.Context) (io.ReadWriteCloser, error) {
+	cli := agentproto.NewClient(func(ctx context.Context) (io.ReadWriteCloser, error) {
 		var d net.Dialer
 		return d.DialContext(ctx, "unix", ctrlSock)
 	})
@@ -285,7 +285,7 @@ func TestIngressBridgeBlocksControlPort5200AndUnexposedPorts(t *testing.T) {
 			_ = conn.Close()
 			t.Fatalf("write cmd %q: %v", cmd, err)
 		}
-		line, err := readLineBounded(conn, 128)
+		line, err := agentproto.ReadLineExact(conn, 128)
 		if err != nil {
 			_ = conn.Close()
 			t.Fatalf("read response for %q: %v", cmd, err)
@@ -380,7 +380,7 @@ func TestBootstrapEnvMergeAndReservedPort(t *testing.T) {
 		}, handler)
 	}()
 
-	cli := agentproto.NewDialClient(func(ctx context.Context) (io.ReadWriteCloser, error) {
+	cli := agentproto.NewClient(func(ctx context.Context) (io.ReadWriteCloser, error) {
 		var d net.Dialer
 		return d.DialContext(ctx, "unix", ctrlSock)
 	})

@@ -17,8 +17,6 @@ import (
 	"sync"
 	"syscall"
 	"time"
-
-	"github.com/starsrc/bowl/internal/sandbox/agentproto"
 )
 
 const (
@@ -493,7 +491,7 @@ func (vm *firecrackerVM) DialGuest(ctx context.Context, port uint32) (net.Conn, 
 	if port == 0 {
 		port = vm.agentPort
 	}
-	return agentproto.DialFirecrackerVsock(ctx, vm.vsockPath, port)
+	return DialFirecrackerVsock(ctx, vm.vsockPath, port)
 }
 
 func (vm *firecrackerVM) Stop(ctx context.Context) error {

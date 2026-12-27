@@ -1069,3 +1069,216 @@ func TestVersionFlagAndCommand(t *testing.T) {
 		t.Fatalf("version -q failed: code=%d stdout=%q stderr=%q", code, stdout, stderr)
 	}
 }
+
+func TestSingleIDDeleteOutputModes(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodDelete && r.URL.Path == "/v1/volumes/vol-1":
+			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodDelete && r.URL.Path == "/v1/sandboxes/sb-1":
+			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodDelete && r.URL.Path == "/v1/egress/policies/pol-1":
+			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodDelete && r.URL.Path == "/v1/egress/secrets/sec-1":
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	env := map[string]string{"BOWL_HOST": srv.URL}
+	cases := []struct {
+		name string
+		args []string
+		id   string
+	}{
+		{name: "volume rm", args: []string{"vol", "rm", "vol-1"}, id: "vol-1"},
+		{name: "volume remove alias", args: []string{"vol", "remove", "vol-1"}, id: "vol-1"},
+		{name: "sandbox rm", args: []string{"sb", "rm", "sb-1"}, id: "sb-1"},
+		{name: "sandbox delete alias", args: []string{"sb", "delete", "sb-1"}, id: "sb-1"},
+		{name: "egress policy rm", args: []string{"egress", "pol", "rm", "pol-1"}, id: "pol-1"},
+		{name: "egress secret rm", args: []string{"egress", "sec", "rm", "sec-1"}, id: "sec-1"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			code, stdout, stderr := runCLI(t, tc.args, nil, env)
+			if code != ExitOK || stderr != "" || stdout != tc.id+"\n" {
+				t.Fatalf("default mode failed: code=%d stdout=%q stderr=%q", code, stdout, stderr)
+			}
+
+			quietArgs := append([]string{"-q"}, tc.args...)
+			code, stdout, stderr = runCLI(t, quietArgs, nil, env)
+			if code != ExitOK || stderr != "" || stdout != tc.id+"\n" {
+				t.Fatalf("quiet mode failed: code=%d stdout=%q stderr=%q", code, stdout, stderr)
+			}
+
+			jsonArgs := append([]string{"--json"}, tc.args...)
+			code, stdout, stderr = runCLI(t, jsonArgs, nil, env)
+			if code != ExitOK || stderr != "" {
+				t.Fatalf("json mode failed: code=%d stderr=%q", code, stderr)
+			}
+			var payload map[string]any
+			if err := json.Unmarshal([]byte(stdout), &payload); err != nil {
+				t.Fatalf("invalid json: %v (%q)", err, stdout)
+			}
+			if payload["deleted"] != true || payload["id"] != tc.id || len(payload) != 2 {
+				t.Fatalf("unexpected json payload: %+v", payload)
+			}
+		})
+	}
+}
+
+func TestVolumeBranchAndTagDeleteOutputModes(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodDelete && r.URL.Path == "/v1/volumes/vol-1/branch" && r.URL.Query().Get("name") == "feat/a":
+			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodDelete && r.URL.Path == "/v1/volumes/vol-1/tag" && r.URL.Query().Get("name") == "v1":
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	env := map[string]string{"BOWL_HOST": srv.URL}
+	cases := []struct {
+		name    string
+		args    []string
+		jsonKey string
+		refName string
+	}{
+		{name: "branch rm", args: []string{"vol", "br", "rm", "vol-1", "feat/a"}, jsonKey: "branch", refName: "feat/a"},
+		{name: "branch delete alias", args: []string{"vol", "br", "delete", "vol-1", "feat/a"}, jsonKey: "branch", refName: "feat/a"},
+		{name: "tag rm", args: []string{"vol", "tag", "rm", "vol-1", "v1"}, jsonKey: "tag", refName: "v1"},
+		{name: "tag remove alias", args: []string{"vol", "tag", "remove", "vol-1", "v1"}, jsonKey: "tag", refName: "v1"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			code, stdout, stderr := runCLI(t, tc.args, nil, env)
+			if code != ExitOK || stderr != "" || stdout != tc.refName+"\n" {
+				t.Fatalf("default mode failed: code=%d stdout=%q stderr=%q", code, stdout, stderr)
+			}
+
+			quietArgs := append([]string{"-q"}, tc.args...)
+			code, stdout, stderr = runCLI(t, quietArgs, nil, env)
+			if code != ExitOK || stderr != "" || stdout != tc.refName+"\n" {
+				t.Fatalf("quiet mode failed: code=%d stdout=%q stderr=%q", code, stdout, stderr)
+			}
+
+			jsonArgs := append([]string{"--json"}, tc.args...)
+			code, stdout, stderr = runCLI(t, jsonArgs, nil, env)
+			if code != ExitOK || stderr != "" {
+				t.Fatalf("json mode failed: code=%d stderr=%q", code, stderr)
+			}
+			var payload map[string]any
+			if err := json.Unmarshal([]byte(stdout), &payload); err != nil {
+				t.Fatalf("invalid json: %v (%q)", err, stdout)
+			}
+			if payload["deleted"] != true || payload["volume_id"] != "vol-1" || payload[tc.jsonKey] != tc.refName || len(payload) != 3 {
+				t.Fatalf("unexpected json payload: %+v", payload)
+			}
+		})
+	}
+}
+
+func TestEgressPolicyBindUnbindOutputModes(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/egress/policies/pol-1/secrets/sec-1":
+			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodDelete && r.URL.Path == "/v1/egress/policies/pol-1/secrets/sec-1":
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	env := map[string]string{"BOWL_HOST": srv.URL}
+	cases := []struct {
+		name   string
+		args   []string
+		status string
+	}{
+		{name: "bind", args: []string{"egress", "pol", "bind", "pol-1", "sec-1"}, status: "bound"},
+		{name: "unbind", args: []string{"egress", "pol", "unbind", "pol-1", "sec-1"}, status: "unbound"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			code, stdout, stderr := runCLI(t, tc.args, nil, env)
+			if code != ExitOK || stderr != "" {
+				t.Fatalf("default mode failed: code=%d stderr=%q", code, stderr)
+			}
+			if !strings.Contains(stdout, "POLICY_ID") || !strings.Contains(stdout, "pol-1") || !strings.Contains(stdout, "SECRET_ID") || !strings.Contains(stdout, "sec-1") || !strings.Contains(stdout, "STATUS") || !strings.Contains(stdout, tc.status) {
+				t.Fatalf("unexpected kv output: %q", stdout)
+			}
+
+			quietArgs := append([]string{"-q"}, tc.args...)
+			code, stdout, stderr = runCLI(t, quietArgs, nil, env)
+			if code != ExitOK || stderr != "" || stdout != "sec-1\n" {
+				t.Fatalf("quiet mode failed: code=%d stdout=%q stderr=%q", code, stdout, stderr)
+			}
+
+			jsonArgs := append([]string{"--json"}, tc.args...)
+			code, stdout, stderr = runCLI(t, jsonArgs, nil, env)
+			if code != ExitOK || stderr != "" {
+				t.Fatalf("json mode failed: code=%d stderr=%q", code, stderr)
+			}
+			var payload map[string]any
+			if err := json.Unmarshal([]byte(stdout), &payload); err != nil {
+				t.Fatalf("invalid json: %v (%q)", err, stdout)
+			}
+			if payload[tc.status] != true || payload["policy_id"] != "pol-1" || payload["secret_id"] != "sec-1" || len(payload) != 3 {
+				t.Fatalf("unexpected json payload: %+v", payload)
+			}
+		})
+	}
+}
+
+func TestListCommandsNullSliceJSONEmptyArray(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("null\n"))
+	}))
+	defer srv.Close()
+
+	env := map[string]string{"BOWL_HOST": srv.URL}
+	commands := [][]string{
+		{"egress", "pol", "ls"},
+		{"egress", "sec", "ls"},
+		{"egress", "audit"},
+		{"sb", "ls"},
+		{"vol", "ls"},
+		{"vol", "br", "ls", "vol-1"},
+		{"vol", "log", "vol-1"},
+		{"vol", "tag", "ls", "vol-1"},
+		{"vol", "diff", "vol-1", "c1", "c2"},
+		{"vol", "fs", "ls", "vol-1"},
+		{"vol", "mounts", "vol-1"},
+		{"img", "ls"},
+		{"img", "tags"},
+	}
+
+	for _, args := range commands {
+		jsonArgs := append([]string{"--json"}, args...)
+		code, stdout, stderr := runCLI(t, jsonArgs, nil, env)
+		if code != ExitOK || stderr != "" {
+			t.Fatalf("command %v failed: code=%d stderr=%q", jsonArgs, code, stderr)
+		}
+		if strings.TrimSpace(stdout) != "[]" {
+			t.Fatalf("command %v expected [], got %q", jsonArgs, stdout)
+		}
+
+		quietArgs := append([]string{"-q"}, args...)
+		code, stdout, stderr = runCLI(t, quietArgs, nil, env)
+		if code != ExitOK || stderr != "" || stdout != "" {
+			t.Fatalf("command %v quiet failed: code=%d stdout=%q stderr=%q", quietArgs, code, stdout, stderr)
+		}
+	}
+}

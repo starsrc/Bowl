@@ -130,6 +130,24 @@ func (a *app) run(fn func(cmd *cobra.Command, args []string, c *client.Client) e
 	}
 }
 
+func (a *app) newSingleIDRmCmd(use, short string, del func(*client.Client, context.Context, string) error) *cobra.Command {
+	return &cobra.Command{
+		Use:     use,
+		Aliases: []string{"remove", "delete"},
+		Short:   short,
+		Args:    cobra.ExactArgs(1),
+		RunE: a.run(func(cmd *cobra.Command, args []string, c *client.Client) error {
+			if err := del(c, cmd.Context(), args[0]); err != nil {
+				return err
+			}
+			if a.jsonOut {
+				return writeJSON(a.deps.Stdout, map[string]any{"deleted": true, "id": args[0]})
+			}
+			return writeQuiet(a.deps.Stdout, args[0])
+		}),
+	}
+}
+
 func (a *app) loadConfig(cmd *cobra.Command) (config.LoadResult, error) {
 	lookup := func(key string) (string, bool) {
 		val := a.deps.Getenv(key)

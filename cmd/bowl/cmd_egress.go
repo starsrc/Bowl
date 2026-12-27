@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"io"
 	"strconv"
 
@@ -84,30 +85,20 @@ func (a *app) newEgressPolicyLsCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if pols == nil {
-				pols = []api.EgressPolicyInfo{}
-			}
-			if a.jsonOut {
-				return writeJSON(a.deps.Stdout, pols)
-			}
-			if a.quiet {
-				ids := make([]string, len(pols))
-				for i, p := range pols {
-					ids[i] = p.ID
-				}
-				return writeQuiet(a.deps.Stdout, ids...)
-			}
-			rows := make([][]string, len(pols))
-			for i, p := range pols {
-				rows[i] = []string{
-					p.ID,
-					dash(p.Name),
-					dash(p.DefaultAction),
-					joinOrDash(p.SecretIDs),
-					formatTime(p.UpdatedAt),
-				}
-			}
-			return writeTable(a.deps.Stdout, []string{"ID", "NAME", "DEFAULT_ACTION", "SECRETS", "UPDATED_AT"}, rows)
+			return writeListOutput(
+				a.deps.Stdout, a.jsonOut, a.quiet, pols,
+				func(p api.EgressPolicyInfo) string { return p.ID },
+				[]string{"ID", "NAME", "DEFAULT_ACTION", "SECRETS", "UPDATED_AT"},
+				func(p api.EgressPolicyInfo) []string {
+					return []string{
+						p.ID,
+						dash(p.Name),
+						dash(p.DefaultAction),
+						joinOrDash(p.SecretIDs),
+						formatTime(p.UpdatedAt),
+					}
+				},
+			)
 		}),
 	}
 }
@@ -154,77 +145,43 @@ func (a *app) newEgressPolicyUpdateCmd() *cobra.Command {
 }
 
 func (a *app) newEgressPolicyRmCmd() *cobra.Command {
+	return a.newSingleIDRmCmd("rm <id>", "Remove an egress policy", (*client.Client).DeleteEgressPolicy)
+}
+
+func (a *app) newEgressPolicyBindingCmd(use, short, status string, action func(*client.Client, context.Context, string, string) error) *cobra.Command {
 	return &cobra.Command{
-		Use:     "rm <id>",
-		Aliases: []string{"remove", "delete"},
-		Short:   "Remove an egress policy",
-		Args:    cobra.ExactArgs(1),
+		Use:   use,
+		Short: short,
+		Args:  cobra.ExactArgs(2),
 		RunE: a.run(func(cmd *cobra.Command, args []string, c *client.Client) error {
-			if err := c.DeleteEgressPolicy(cmd.Context(), args[0]); err != nil {
+			if err := action(c, cmd.Context(), args[0], args[1]); err != nil {
 				return err
 			}
 			if a.jsonOut {
-				return writeJSON(a.deps.Stdout, map[string]any{"deleted": true, "id": args[0]})
+				return writeJSON(a.deps.Stdout, map[string]any{
+					status:      true,
+					"policy_id": args[0],
+					"secret_id": args[1],
+				})
 			}
-			return writeQuiet(a.deps.Stdout, args[0])
+			if a.quiet {
+				return writeQuiet(a.deps.Stdout, args[1])
+			}
+			return writeKV(a.deps.Stdout, [][2]string{
+				{"POLICY_ID", args[0]},
+				{"SECRET_ID", args[1]},
+				{"STATUS", status},
+			})
 		}),
 	}
 }
 
 func (a *app) newEgressPolicyBindCmd() *cobra.Command {
-	return &cobra.Command{
-		Use:   "bind <policy-id> <secret-id>",
-		Short: "Bind a secret to an egress policy",
-		Args:  cobra.ExactArgs(2),
-		RunE: a.run(func(cmd *cobra.Command, args []string, c *client.Client) error {
-			if err := c.BindEgressSecret(cmd.Context(), args[0], args[1]); err != nil {
-				return err
-			}
-			if a.jsonOut {
-				return writeJSON(a.deps.Stdout, map[string]any{
-					"bound":     true,
-					"policy_id": args[0],
-					"secret_id": args[1],
-				})
-			}
-			if a.quiet {
-				return writeQuiet(a.deps.Stdout, args[1])
-			}
-			return writeKV(a.deps.Stdout, [][2]string{
-				{"POLICY_ID", args[0]},
-				{"SECRET_ID", args[1]},
-				{"STATUS", "bound"},
-			})
-		}),
-	}
+	return a.newEgressPolicyBindingCmd("bind <policy-id> <secret-id>", "Bind a secret to an egress policy", "bound", (*client.Client).BindEgressSecret)
 }
 
 func (a *app) newEgressPolicyUnbindCmd() *cobra.Command {
-	return &cobra.Command{
-		Use:   "unbind <policy-id> <secret-id>",
-		Short: "Unbind a secret from an egress policy",
-		Args:  cobra.ExactArgs(2),
-		RunE: a.run(func(cmd *cobra.Command, args []string, c *client.Client) error {
-			if err := c.UnbindEgressSecret(cmd.Context(), args[0], args[1]); err != nil {
-				return err
-			}
-			if a.jsonOut {
-				return writeJSON(a.deps.Stdout, map[string]any{
-					"unbound":   true,
-					"policy_id": args[0],
-					"secret_id": args[1],
-				})
-			}
-			if a.quiet {
-				return writeQuiet(a.deps.Stdout, args[1])
-			}
-			return writeKV(a.deps.Stdout, [][2]string{
-				{"POLICY_ID", args[0]},
-				{"SECRET_ID", args[1]},
-				{"STATUS", "unbound"},
-			})
-		}),
-	}
+	return a.newEgressPolicyBindingCmd("unbind <policy-id> <secret-id>", "Unbind a secret from an egress policy", "unbound", (*client.Client).UnbindEgressSecret)
 }
 
 func (a *app) newEgressSecretCmd() *cobra.Command {
@@ -296,30 +253,20 @@ func (a *app) newEgressSecretLsCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if secs == nil {
-				secs = []api.EgressSecretInfo{}
-			}
-			if a.jsonOut {
-				return writeJSON(a.deps.Stdout, secs)
-			}
-			if a.quiet {
-				ids := make([]string, len(secs))
-				for i, s := range secs {
-					ids[i] = s.ID
-				}
-				return writeQuiet(a.deps.Stdout, ids...)
-			}
-			rows := make([][]string, len(secs))
-			for i, s := range secs {
-				rows[i] = []string{
-					s.ID,
-					dash(s.Name),
-					dash(s.Placeholder),
-					joinOrDash(s.AllowedHosts),
-					formatTime(s.UpdatedAt),
-				}
-			}
-			return writeTable(a.deps.Stdout, []string{"ID", "NAME", "PLACEHOLDER", "ALLOWED_HOSTS", "UPDATED_AT"}, rows)
+			return writeListOutput(
+				a.deps.Stdout, a.jsonOut, a.quiet, secs,
+				func(s api.EgressSecretInfo) string { return s.ID },
+				[]string{"ID", "NAME", "PLACEHOLDER", "ALLOWED_HOSTS", "UPDATED_AT"},
+				func(s api.EgressSecretInfo) []string {
+					return []string{
+						s.ID,
+						dash(s.Name),
+						dash(s.Placeholder),
+						joinOrDash(s.AllowedHosts),
+						formatTime(s.UpdatedAt),
+					}
+				},
+			)
 		}),
 	}
 }
@@ -381,21 +328,7 @@ func (a *app) newEgressSecretUpdateCmd() *cobra.Command {
 }
 
 func (a *app) newEgressSecretRmCmd() *cobra.Command {
-	return &cobra.Command{
-		Use:     "rm <id>",
-		Aliases: []string{"remove", "delete"},
-		Short:   "Remove an egress secret",
-		Args:    cobra.ExactArgs(1),
-		RunE: a.run(func(cmd *cobra.Command, args []string, c *client.Client) error {
-			if err := c.DeleteEgressSecret(cmd.Context(), args[0]); err != nil {
-				return err
-			}
-			if a.jsonOut {
-				return writeJSON(a.deps.Stdout, map[string]any{"deleted": true, "id": args[0]})
-			}
-			return writeQuiet(a.deps.Stdout, args[0])
-		}),
-	}
+	return a.newSingleIDRmCmd("rm <id>", "Remove an egress secret", (*client.Client).DeleteEgressSecret)
 }
 
 func (a *app) newEgressAuditCmd() *cobra.Command {
@@ -410,34 +343,24 @@ func (a *app) newEgressAuditCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if events == nil {
-				events = []api.EgressAuditEventInfo{}
-			}
-			if a.jsonOut {
-				return writeJSON(a.deps.Stdout, events)
-			}
-			if a.quiet {
-				ids := make([]string, len(events))
-				for i, e := range events {
-					ids[i] = strconv.FormatInt(e.ID, 10)
-				}
-				return writeQuiet(a.deps.Stdout, ids...)
-			}
-			rows := make([][]string, len(events))
-			for i, e := range events {
-				rows[i] = []string{
-					strconv.FormatInt(e.ID, 10),
-					dash(e.SandboxID),
-					dash(e.Decision),
-					dash(e.Protocol),
-					dash(e.Host),
-					strconv.Itoa(e.Port),
-					strconv.Itoa(e.StatusCode),
-					strconv.FormatInt(e.DurationMs, 10),
-					formatTime(e.CreatedAt),
-				}
-			}
-			return writeTable(a.deps.Stdout, []string{"ID", "SANDBOX_ID", "DECISION", "PROTOCOL", "HOST", "PORT", "STATUS", "DURATION_MS", "CREATED_AT"}, rows)
+			return writeListOutput(
+				a.deps.Stdout, a.jsonOut, a.quiet, events,
+				func(e api.EgressAuditEventInfo) string { return strconv.FormatInt(e.ID, 10) },
+				[]string{"ID", "SANDBOX_ID", "DECISION", "PROTOCOL", "HOST", "PORT", "STATUS", "DURATION_MS", "CREATED_AT"},
+				func(e api.EgressAuditEventInfo) []string {
+					return []string{
+						strconv.FormatInt(e.ID, 10),
+						dash(e.SandboxID),
+						dash(e.Decision),
+						dash(e.Protocol),
+						dash(e.Host),
+						strconv.Itoa(e.Port),
+						strconv.Itoa(e.StatusCode),
+						strconv.FormatInt(e.DurationMs, 10),
+						formatTime(e.CreatedAt),
+					}
+				},
+			)
 		}),
 	}
 	cmd.Flags().StringVar(&filter.SandboxID, "sandbox", "", "Filter by sandbox ID")

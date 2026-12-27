@@ -149,32 +149,22 @@ func (a *app) newSandboxLsCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if sbs == nil {
-				sbs = []api.SandboxInfo{}
-			}
-			if a.jsonOut {
-				return writeJSON(a.deps.Stdout, sbs)
-			}
-			if a.quiet {
-				ids := make([]string, len(sbs))
-				for i, s := range sbs {
-					ids[i] = s.ID
-				}
-				return writeQuiet(a.deps.Stdout, ids...)
-			}
-			rows := make([][]string, len(sbs))
-			for i, s := range sbs {
-				rows[i] = []string{
-					s.ID,
-					dash(s.Status),
-					dash(s.VolumeID),
-					dash(s.Branch),
-					strconv.Itoa(s.VCPUCount),
-					strconv.Itoa(s.MemSizeMiB),
-					formatTime(s.CreatedAt),
-				}
-			}
-			return writeTable(a.deps.Stdout, []string{"ID", "STATUS", "VOLUME_ID", "BRANCH", "VCPU", "MEM_MIB", "CREATED_AT"}, rows)
+			return writeListOutput(
+				a.deps.Stdout, a.jsonOut, a.quiet, sbs,
+				func(s api.SandboxInfo) string { return s.ID },
+				[]string{"ID", "STATUS", "VOLUME_ID", "BRANCH", "VCPU", "MEM_MIB", "CREATED_AT"},
+				func(s api.SandboxInfo) []string {
+					return []string{
+						s.ID,
+						dash(s.Status),
+						dash(s.VolumeID),
+						dash(s.Branch),
+						strconv.Itoa(s.VCPUCount),
+						strconv.Itoa(s.MemSizeMiB),
+						formatTime(s.CreatedAt),
+					}
+				},
+			)
 		}),
 	}
 	cmd.Flags().BoolVarP(&all, "all", "a", false, "Include stopped sandboxes")
@@ -197,21 +187,7 @@ func (a *app) newSandboxInspectCmd() *cobra.Command {
 }
 
 func (a *app) newSandboxRmCmd() *cobra.Command {
-	return &cobra.Command{
-		Use:     "rm <id>",
-		Aliases: []string{"remove", "delete"},
-		Short:   "Destroy a sandbox",
-		Args:    cobra.ExactArgs(1),
-		RunE: a.run(func(cmd *cobra.Command, args []string, c *client.Client) error {
-			if err := c.DestroySandbox(cmd.Context(), args[0]); err != nil {
-				return err
-			}
-			if a.jsonOut {
-				return writeJSON(a.deps.Stdout, map[string]any{"deleted": true, "id": args[0]})
-			}
-			return writeQuiet(a.deps.Stdout, args[0])
-		}),
-	}
+	return a.newSingleIDRmCmd("rm <id>", "Destroy a sandbox", (*client.Client).DestroySandbox)
 }
 
 func (a *app) newSandboxExecCmd() *cobra.Command {

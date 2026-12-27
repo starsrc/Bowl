@@ -65,31 +65,21 @@ func (a *app) newImageLsCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if imgs == nil {
-				imgs = []api.ImageInfo{}
-			}
-			if a.jsonOut {
-				return writeJSON(a.deps.Stdout, imgs)
-			}
-			if a.quiet {
-				ids := make([]string, len(imgs))
-				for i, img := range imgs {
-					ids[i] = img.Digest
-				}
-				return writeQuiet(a.deps.Stdout, ids...)
-			}
-			rows := make([][]string, len(imgs))
-			for i, img := range imgs {
-				rows[i] = []string{
-					img.Digest,
-					dash(img.Platform),
-					dash(img.LayerID),
-					strconv.FormatInt(img.Usage.Bytes, 10),
-					strconv.FormatInt(img.Usage.Files, 10),
-					formatTime(img.PulledAt),
-				}
-			}
-			return writeTable(a.deps.Stdout, []string{"DIGEST", "PLATFORM", "LAYER_ID", "BYTES", "FILES", "PULLED_AT"}, rows)
+			return writeListOutput(
+				a.deps.Stdout, a.jsonOut, a.quiet, imgs,
+				func(img api.ImageInfo) string { return img.Digest },
+				[]string{"DIGEST", "PLATFORM", "LAYER_ID", "BYTES", "FILES", "PULLED_AT"},
+				func(img api.ImageInfo) []string {
+					return []string{
+						img.Digest,
+						dash(img.Platform),
+						dash(img.LayerID),
+						strconv.FormatInt(img.Usage.Bytes, 10),
+						strconv.FormatInt(img.Usage.Files, 10),
+						formatTime(img.PulledAt),
+					}
+				},
+			)
 		}),
 	}
 }
@@ -178,29 +168,19 @@ func (a *app) newImageTagsCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if tags == nil {
-				tags = []api.ImageTagInfo{}
-			}
-			if a.jsonOut {
-				return writeJSON(a.deps.Stdout, tags)
-			}
-			if a.quiet {
-				refs := make([]string, len(tags))
-				for i, t := range tags {
-					refs[i] = t.Ref
-				}
-				return writeQuiet(a.deps.Stdout, refs...)
-			}
-			rows := make([][]string, len(tags))
-			for i, t := range tags {
-				rows[i] = []string{
-					t.Ref,
-					dash(t.Platform),
-					t.ImageDigest,
-					formatTime(t.UpdatedAt),
-				}
-			}
-			return writeTable(a.deps.Stdout, []string{"REF", "PLATFORM", "IMAGE_DIGEST", "UPDATED_AT"}, rows)
+			return writeListOutput(
+				a.deps.Stdout, a.jsonOut, a.quiet, tags,
+				func(t api.ImageTagInfo) string { return t.Ref },
+				[]string{"REF", "PLATFORM", "IMAGE_DIGEST", "UPDATED_AT"},
+				func(t api.ImageTagInfo) []string {
+					return []string{
+						t.Ref,
+						dash(t.Platform),
+						t.ImageDigest,
+						formatTime(t.UpdatedAt),
+					}
+				},
+			)
 		}),
 	}
 }

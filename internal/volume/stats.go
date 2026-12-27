@@ -9,9 +9,9 @@ func (s *Store) ImageCacheStats() (total int, idle int) {
 	return s.imgCache.Stats()
 }
 
-func (s *Store) Ext4BlkStats() ext4blk.IOStatsSnapshot {
+func (s *Store) Ext4BlkStats() ext4blk.IOStats {
 	if s == nil || s.imgCache == nil {
-		return ext4blk.IOStatsSnapshot{}
+		return ext4blk.IOStats{}
 	}
 	return s.imgCache.IOStats()
 }

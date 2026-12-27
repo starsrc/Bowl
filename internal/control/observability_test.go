@@ -70,8 +70,8 @@ func (s *obsVolumeStore) ImageCacheStats() (int, int) {
 	return s.cacheTotal, s.cacheIdle
 }
 
-func (s *obsVolumeStore) Ext4BlkStats() ext4blk.IOStatsSnapshot {
-	return ext4blk.IOStatsSnapshot{}
+func (s *obsVolumeStore) Ext4BlkStats() ext4blk.IOStats {
+	return ext4blk.IOStats{}
 }
 
 func TestHTTPObservabilityControlWideEventsAndErrors(t *testing.T) {

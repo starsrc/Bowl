@@ -15,6 +15,16 @@ import (
 	"github.com/starsrc/bowl/internal/volume/ext4meta"
 )
 
+const (
+	maxLogBlockSize   = 6
+	minBlockSize      = 1024
+	blockPtrSize      = 4
+	directBlockCount  = 12
+	singleIndirectOff = 48
+	doubleIndirectOff = 52
+	tripleIndirectOff = 56
+)
+
 type ParsedDirEntry struct {
 	Name    string
 	Ext4Ino uint32
@@ -48,19 +58,26 @@ type ParsedFS struct {
 	Root      *ParsedInode
 }
 
-type ext4Reader struct {
-	r           io.ReaderAt
-	sb          ext4meta.Superblock
-	blockSize   uint64
-	inodeSize   int
-	inodeTables []uint64
+type fsReader struct {
+	r              io.ReaderAt
+	inodesCount    uint32
+	inodesPerGroup uint32
+	blockSize      uint64
+	inodeSize      int
+	inodeTables    []uint64
+	inodeBuf       []byte
+}
+
+type dirQueueItem struct {
+	ino  *ParsedInode
+	path string
 }
 
 func ReadFS(r io.ReaderAt) (*ParsedFS, error) {
 	if r == nil {
 		return nil, fmt.Errorf("%w: reader must not be nil", ErrInvalidInput)
 	}
-	er, err := openExt4Reader(r)
+	er, err := openFSReader(r)
 	if err != nil {
 		return nil, err
 	}
@@ -86,67 +103,17 @@ func ReadFS(r io.ReaderAt) (*ParsedFS, error) {
 	rootIno.Paths = []string{"/"}
 
 	visitedDirs := map[uint32]bool{ext4meta.RootIno: true}
-	type dirItem struct {
-		ino  *ParsedInode
-		path string
-	}
-	queue := []dirItem{{ino: rootIno, path: "/"}}
+	queue := []dirQueueItem{{ino: rootIno, path: "/"}}
 
 	for len(queue) > 0 {
 		cur := queue[0]
 		queue = queue[1:]
 
-		rawEntries, err := er.readDirEntries(cur.ino)
+		nextDirs, err := er.populateDir(parsed, cur.ino, cur.path, visitedDirs)
 		if err != nil {
 			return nil, err
 		}
-
-		entries := make([]ParsedDirEntry, 0, len(rawEntries))
-		seenNames := make(map[string]struct{}, len(rawEntries))
-
-		for _, re := range rawEntries {
-			if re.Name == "." || re.Name == ".." {
-				continue
-			}
-			if err := validateExt4Name(re.Name); err != nil {
-				return nil, err
-			}
-			if _, dup := seenNames[re.Name]; dup {
-				continue
-			}
-			seenNames[re.Name] = struct{}{}
-
-			child, ok := parsed.ByExt4Ino[re.Inode]
-			if !ok {
-				child, err = er.readInode(re.Inode)
-				if err != nil {
-					return nil, err
-				}
-				parsed.ByExt4Ino[re.Inode] = child
-			}
-
-			childPath := "/" + re.Name
-			if cur.path != "/" {
-				childPath = cur.path + "/" + re.Name
-			}
-			child.Paths = append(child.Paths, childPath)
-			parsed.ByPath[childPath] = child
-			entries = append(entries, ParsedDirEntry{
-				Name:    re.Name,
-				Ext4Ino: child.Ext4Ino,
-				Kind:    child.Kind,
-			})
-
-			if child.Kind == layer.KindDir && !visitedDirs[child.Ext4Ino] {
-				visitedDirs[child.Ext4Ino] = true
-				queue = append(queue, dirItem{ino: child, path: childPath})
-			}
-		}
-
-		slices.SortFunc(entries, func(a, b ParsedDirEntry) int {
-			return cmp.Compare(a.Name, b.Name)
-		})
-		cur.ino.Entries = entries
+		queue = append(queue, nextDirs...)
 	}
 
 	for _, ino := range parsed.ByExt4Ino {
@@ -155,18 +122,76 @@ func ReadFS(r io.ReaderAt) (*ParsedFS, error) {
 	return parsed, nil
 }
 
+func (er *fsReader) populateDir(
+	parsed *ParsedFS,
+	dir *ParsedInode,
+	dirPath string,
+	visitedDirs map[uint32]bool,
+) ([]dirQueueItem, error) {
+	rawEntries, err := er.readDirEntries(dir)
+	if err != nil {
+		return nil, err
+	}
+
+	entries := make([]ParsedDirEntry, 0, len(rawEntries))
+	seenNames := make(map[string]bool, len(rawEntries))
+	var nextDirs []dirQueueItem
+
+	for _, rawEntry := range rawEntries {
+		if rawEntry.Name == "." || rawEntry.Name == ".." {
+			continue
+		}
+		if err := validateEntryName(rawEntry.Name); err != nil {
+			return nil, err
+		}
+		if seenNames[rawEntry.Name] {
+			continue
+		}
+		seenNames[rawEntry.Name] = true
+
+		child, ok := parsed.ByExt4Ino[rawEntry.Inode]
+		if !ok {
+			child, err = er.readInode(rawEntry.Inode)
+			if err != nil {
+				return nil, err
+			}
+			parsed.ByExt4Ino[rawEntry.Inode] = child
+		}
+
+		childPath := "/" + rawEntry.Name
+		if dirPath != "/" {
+			childPath = dirPath + "/" + rawEntry.Name
+		}
+		child.Paths = append(child.Paths, childPath)
+		parsed.ByPath[childPath] = child
+		entries = append(entries, ParsedDirEntry{
+			Name:    rawEntry.Name,
+			Ext4Ino: child.Ext4Ino,
+			Kind:    child.Kind,
+		})
+
+		if child.Kind == layer.KindDir && !visitedDirs[child.Ext4Ino] {
+			visitedDirs[child.Ext4Ino] = true
+			nextDirs = append(nextDirs, dirQueueItem{ino: child, path: childPath})
+		}
+	}
+
+	slices.SortFunc(entries, func(a, b ParsedDirEntry) int {
+		return cmp.Compare(a.Name, b.Name)
+	})
+	dir.Entries = entries
+	return nextDirs, nil
+}
+
+func (fs *ParsedFS) BlockSize() uint64 {
+	return fs.blockSize
+}
+
 func (fs *ParsedFS) OpenFile(ino *ParsedInode) io.Reader {
-	var end int64
-	if ino != nil && ino.Size > 0 {
-		end = ino.Size
+	if ino == nil {
+		return fs.OpenFileRange(nil, 0, 0)
 	}
-	return &inodeReader{
-		r:         fs.reader,
-		blockSize: fs.blockSize,
-		ino:       ino,
-		off:       0,
-		end:       end,
-	}
+	return fs.OpenFileRange(ino, 0, ino.Size)
 }
 
 func (fs *ParsedFS) OpenFileRange(ino *ParsedInode, off, size int64) io.Reader {
@@ -174,7 +199,6 @@ func (fs *ParsedFS) OpenFileRange(ino *ParsedInode, off, size int64) io.Reader {
 		return &inodeReader{
 			r:         fs.reader,
 			blockSize: fs.blockSize,
-			ino:       ino,
 		}
 	}
 	if off < 0 {
@@ -184,7 +208,7 @@ func (fs *ParsedFS) OpenFileRange(ino *ParsedInode, off, size int64) io.Reader {
 		return &inodeReader{
 			r:         fs.reader,
 			blockSize: fs.blockSize,
-			ino:       ino,
+			leaves:    ino.Leaves,
 			off:       ino.Size,
 			end:       ino.Size,
 		}
@@ -196,7 +220,7 @@ func (fs *ParsedFS) OpenFileRange(ino *ParsedInode, off, size int64) io.Reader {
 	return &inodeReader{
 		r:         fs.reader,
 		blockSize: fs.blockSize,
-		ino:       ino,
+		leaves:    ino.Leaves,
 		off:       off,
 		end:       end,
 	}
@@ -210,26 +234,25 @@ func (fs *ParsedFS) ReadFile(ino *ParsedInode) ([]byte, error) {
 		return nil, nil
 	}
 	out := make([]byte, ino.Size)
-	_, err := io.ReadFull(fs.OpenFile(ino), out)
-	if err != nil {
+	if _, err := io.ReadFull(fs.OpenFile(ino), out); err != nil {
 		return nil, err
 	}
 	return out, nil
 }
 
-func openExt4Reader(r io.ReaderAt) (*ext4Reader, error) {
+func openFSReader(r io.ReaderAt) (*fsReader, error) {
 	sbBuf := make([]byte, ext4meta.SuperblockSize)
 	if err := readExactAt(r, sbBuf, ext4meta.SuperblockOffset); err != nil {
-		return nil, fmt.Errorf("%w: read superblock: %v", ErrInvalidFormat, err)
+		return nil, fmt.Errorf("%w: read superblock: %w", ErrInvalidFormat, err)
 	}
 	sb, err := ext4meta.DecodeSuperblock(sbBuf)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrInvalidFormat, err)
+		return nil, fmt.Errorf("%w: decode superblock: %w", ErrInvalidFormat, err)
 	}
-	if sb.LogBlockSize > 6 {
+	if sb.LogBlockSize > maxLogBlockSize {
 		return nil, fmt.Errorf("%w: unsupported log block size %d", ErrInvalidFormat, sb.LogBlockSize)
 	}
-	blockSize := uint64(1024) << sb.LogBlockSize
+	blockSize := uint64(minBlockSize) << sb.LogBlockSize
 	if sb.BlocksPerGroup == 0 || sb.InodesPerGroup == 0 || sb.BlocksCount == 0 || sb.InodesCount == 0 {
 		return nil, fmt.Errorf("%w: invalid superblock geometry", ErrInvalidFormat)
 	}
@@ -243,56 +266,55 @@ func openExt4Reader(r io.ReaderAt) (*ext4Reader, error) {
 	}
 
 	descSize := max(int(sb.DescSize), ext4meta.GroupDescSize)
-
-	numGroups := (uint64(sb.BlocksCount) + uint64(sb.BlocksPerGroup) - 1) / uint64(sb.BlocksPerGroup)
+	numGroups := divCeil(uint64(sb.BlocksCount), uint64(sb.BlocksPerGroup))
 	gdtBlock := uint64(sb.FirstDataBlock) + 1
 	gdtBuf := make([]byte, numGroups*uint64(descSize))
 	if err := readExactAt(r, gdtBuf, int64(gdtBlock*blockSize)); err != nil {
-		return nil, fmt.Errorf("%w: read gdt: %v", ErrInvalidFormat, err)
+		return nil, fmt.Errorf("%w: read group descriptor table: %w", ErrInvalidFormat, err)
 	}
 
 	inodeTables := make([]uint64, numGroups)
-	is64Bit := (sb.FeatureIncompat&ext4meta.FeatureIncompat64Bit) != 0 && descSize >= ext4meta.GroupDesc64Size
+	gdLen := ext4meta.GroupDescSize
+	if (sb.FeatureIncompat&ext4meta.FeatureIncompat64Bit) != 0 && descSize >= ext4meta.GroupDesc64Size {
+		gdLen = ext4meta.GroupDesc64Size
+	}
 	for g := range numGroups {
 		off := int(g) * descSize
-		gdLen := ext4meta.GroupDescSize
-		if is64Bit {
-			gdLen = ext4meta.GroupDesc64Size
-		}
 		gd, err := ext4meta.DecodeGroupDesc(gdtBuf[off : off+gdLen])
 		if err != nil {
-			return nil, fmt.Errorf("%w: group %d: %v", ErrInvalidFormat, g, err)
+			return nil, fmt.Errorf("%w: decode group descriptor %d: %w", ErrInvalidFormat, g, err)
 		}
 		inodeTables[g] = gd.InodeTable()
 	}
 
-	return &ext4Reader{
-		r:           r,
-		sb:          sb,
-		blockSize:   blockSize,
-		inodeSize:   inodeSize,
-		inodeTables: inodeTables,
+	return &fsReader{
+		r:              r,
+		inodesCount:    sb.InodesCount,
+		inodesPerGroup: sb.InodesPerGroup,
+		blockSize:      blockSize,
+		inodeSize:      inodeSize,
+		inodeTables:    inodeTables,
+		inodeBuf:       make([]byte, inodeSize),
 	}, nil
 }
 
-func (er *ext4Reader) readInode(ext4Ino uint32) (*ParsedInode, error) {
-	if ext4Ino == 0 || ext4Ino > er.sb.InodesCount {
+func (er *fsReader) readInode(ext4Ino uint32) (*ParsedInode, error) {
+	if ext4Ino == 0 || ext4Ino > er.inodesCount {
 		return nil, fmt.Errorf("%w: inode %d out of range", ErrInvalidFormat, ext4Ino)
 	}
-	group := (ext4Ino - 1) / er.sb.InodesPerGroup
-	local := (ext4Ino - 1) % er.sb.InodesPerGroup
+	group := (ext4Ino - 1) / er.inodesPerGroup
+	local := (ext4Ino - 1) % er.inodesPerGroup
 	if int(group) >= len(er.inodeTables) {
 		return nil, fmt.Errorf("%w: inode %d group %d out of range", ErrInvalidFormat, ext4Ino, group)
 	}
 
 	inodeOff := int64(er.inodeTables[group]*er.blockSize) + int64(local)*int64(er.inodeSize)
-	buf := make([]byte, er.inodeSize)
-	if err := readExactAt(er.r, buf, inodeOff); err != nil {
-		return nil, fmt.Errorf("%w: read inode %d: %v", ErrInvalidFormat, ext4Ino, err)
+	if err := readExactAt(er.r, er.inodeBuf, inodeOff); err != nil {
+		return nil, fmt.Errorf("%w: read inode %d: %w", ErrInvalidFormat, ext4Ino, err)
 	}
-	raw, err := ext4meta.DecodeInode(buf)
+	raw, err := ext4meta.DecodeInode(er.inodeBuf)
 	if err != nil {
-		return nil, fmt.Errorf("%w: decode inode %d: %v", ErrInvalidFormat, ext4Ino, err)
+		return nil, fmt.Errorf("%w: decode inode %d: %w", ErrInvalidFormat, ext4Ino, err)
 	}
 
 	kind := ext4meta.ModeToLayerKind(raw.Mode)
@@ -342,72 +364,72 @@ func (er *ext4Reader) readInode(ext4Ino uint32) (*ParsedInode, error) {
 	return ino, nil
 }
 
-func (er *ext4Reader) readXattrs(raw ext4meta.RawInode) (map[string][]byte, error) {
+func (er *fsReader) readXattrs(raw ext4meta.RawInode) (map[string][]byte, error) {
 	inlineMap, err := ext4meta.ParseInlineXattrs(raw.InlineBody)
 	if err != nil {
-		return nil, fmt.Errorf("%w: inline xattr: %v", ErrInvalidFormat, err)
+		return nil, fmt.Errorf("%w: parse inline xattr: %w", ErrInvalidFormat, err)
 	}
 	var extMap map[string][]byte
 	if raw.FileACLLo != 0 {
 		blk := make([]byte, er.blockSize)
 		if err := readExactAt(er.r, blk, int64(uint64(raw.FileACLLo)*er.blockSize)); err != nil {
-			return nil, fmt.Errorf("%w: read external xattr block %d: %v", ErrInvalidFormat, raw.FileACLLo, err)
+			return nil, fmt.Errorf("%w: read external xattr block %d: %w", ErrInvalidFormat, raw.FileACLLo, err)
 		}
 		extMap, err = ext4meta.ParseExternalXattrBlock(blk)
 		if err != nil {
-			return nil, fmt.Errorf("%w: external xattr: %v", ErrInvalidFormat, err)
+			return nil, fmt.Errorf("%w: parse external xattr: %w", ErrInvalidFormat, err)
 		}
 	}
 	if len(inlineMap) == 0 && len(extMap) == 0 {
 		return nil, nil
 	}
 	merged := make(map[string][]byte, len(inlineMap)+len(extMap))
-	for k, v := range extMap {
-		if err := layer.ValidateXattrName(k); err != nil {
-			return nil, fmt.Errorf("%w: %v", ErrInvalidInput, err)
+	for _, src := range [2]map[string][]byte{extMap, inlineMap} {
+		for k, v := range src {
+			if err := layer.ValidateXattrName(k); err != nil {
+				return nil, fmt.Errorf("%w: xattr %q: %w", ErrInvalidInput, k, err)
+			}
+			merged[k] = v
 		}
-		merged[k] = v
-	}
-	for k, v := range inlineMap {
-		if err := layer.ValidateXattrName(k); err != nil {
-			return nil, fmt.Errorf("%w: %v", ErrInvalidInput, err)
-		}
-		merged[k] = v
 	}
 	return merged, nil
 }
 
-func (er *ext4Reader) readDataMapping(raw ext4meta.RawInode) ([]ext4meta.ExtentLeaf, error) {
+func (er *fsReader) readDataMapping(raw ext4meta.RawInode) ([]ext4meta.ExtentLeaf, error) {
 	if (raw.Flags & ext4meta.InodeFlagExtents) != 0 {
-		var leaves []ext4meta.ExtentLeaf
-		if err := er.walkExtentNode(raw.Block[:], -1, &leaves); err != nil {
-			return nil, err
-		}
-		slices.SortFunc(leaves, func(a, b ext4meta.ExtentLeaf) int {
-			return cmp.Compare(a.LogicalBlock, b.LogicalBlock)
-		})
-		return leaves, nil
+		return er.readExtentTree(raw.Block[:])
 	}
 	return er.readIndirectBlocks(raw)
 }
 
-func (er *ext4Reader) walkExtentNode(buf []byte, expectedDepth int, out *[]ext4meta.ExtentLeaf) error {
+func (er *fsReader) readExtentTree(rootBuf []byte) ([]ext4meta.ExtentLeaf, error) {
+	leaves, err := er.walkExtentNode(rootBuf, 0, false, nil)
+	if err != nil {
+		return nil, err
+	}
+	slices.SortFunc(leaves, func(a, b ext4meta.ExtentLeaf) int {
+		return cmp.Compare(a.LogicalBlock, b.LogicalBlock)
+	})
+	return leaves, nil
+}
+
+func (er *fsReader) walkExtentNode(buf []byte, expectedDepth int, checkDepth bool, leaves []ext4meta.ExtentLeaf) ([]ext4meta.ExtentLeaf, error) {
 	hdr, err := ext4meta.DecodeExtentHeader(buf)
 	if err != nil {
-		return fmt.Errorf("%w: %v", ErrInvalidFormat, err)
+		return nil, fmt.Errorf("%w: decode extent header: %w", ErrInvalidFormat, err)
 	}
 	if hdr.Depth > ext4meta.ExtentMaxDepth {
-		return fmt.Errorf("%w: extent depth %d exceeds max %d", ErrInvalidFormat, hdr.Depth, ext4meta.ExtentMaxDepth)
+		return nil, fmt.Errorf("%w: extent depth %d exceeds max %d", ErrInvalidFormat, hdr.Depth, ext4meta.ExtentMaxDepth)
 	}
-	if expectedDepth >= 0 && int(hdr.Depth) != expectedDepth {
-		return fmt.Errorf("%w: extent depth %d != expected %d", ErrInvalidFormat, hdr.Depth, expectedDepth)
+	if checkDepth && int(hdr.Depth) != expectedDepth {
+		return nil, fmt.Errorf("%w: extent depth %d != expected %d", ErrInvalidFormat, hdr.Depth, expectedDepth)
 	}
 	if hdr.Entries > hdr.Max {
-		return fmt.Errorf("%w: extent entries %d > max %d", ErrInvalidFormat, hdr.Entries, hdr.Max)
+		return nil, fmt.Errorf("%w: extent entries %d > max %d", ErrInvalidFormat, hdr.Entries, hdr.Max)
 	}
 	needed := ext4meta.ExtentHeaderSize + int(hdr.Entries)*ext4meta.ExtentEntrySize
 	if needed > len(buf) {
-		return fmt.Errorf("%w: extent entries overflow buffer", ErrInvalidFormat)
+		return nil, fmt.Errorf("%w: extent entries overflow buffer", ErrInvalidFormat)
 	}
 
 	if hdr.Depth == 0 {
@@ -415,13 +437,13 @@ func (er *ext4Reader) walkExtentNode(buf []byte, expectedDepth int, out *[]ext4m
 			off := ext4meta.ExtentHeaderSize + i*ext4meta.ExtentEntrySize
 			leaf, err := ext4meta.DecodeExtentLeaf(buf[off : off+ext4meta.ExtentEntrySize])
 			if err != nil {
-				return fmt.Errorf("%w: %v", ErrInvalidFormat, err)
+				return nil, fmt.Errorf("%w: decode extent leaf %d: %w", ErrInvalidFormat, i, err)
 			}
 			if leaf.Length > 0 {
-				*out = append(*out, leaf)
+				leaves = append(leaves, leaf)
 			}
 		}
-		return nil
+		return leaves, nil
 	}
 
 	childBuf := make([]byte, er.blockSize)
@@ -429,110 +451,123 @@ func (er *ext4Reader) walkExtentNode(buf []byte, expectedDepth int, out *[]ext4m
 		off := ext4meta.ExtentHeaderSize + i*ext4meta.ExtentEntrySize
 		idx, err := ext4meta.DecodeExtentIndex(buf[off : off+ext4meta.ExtentEntrySize])
 		if err != nil {
-			return fmt.Errorf("%w: %v", ErrInvalidFormat, err)
+			return nil, fmt.Errorf("%w: decode extent index %d: %w", ErrInvalidFormat, i, err)
 		}
 		if err := readExactAt(er.r, childBuf, int64(idx.LeafBlock*er.blockSize)); err != nil {
-			return fmt.Errorf("%w: read extent block %d: %v", ErrInvalidFormat, idx.LeafBlock, err)
+			return nil, fmt.Errorf("%w: read extent block %d: %w", ErrInvalidFormat, idx.LeafBlock, err)
 		}
-		if err := er.walkExtentNode(childBuf, int(hdr.Depth)-1, out); err != nil {
+		leaves, err = er.walkExtentNode(childBuf, int(hdr.Depth)-1, true, leaves)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return leaves, nil
+}
+
+type indirectBlockCollector struct {
+	er           *fsReader
+	totalBlocks  uint64
+	ptrsPerBlock uint64
+	curLogical   uint64
+	leaves       []ext4meta.ExtentLeaf
+	levelBufs    [3][]byte
+}
+
+func (c *indirectBlockCollector) appendBlock(logicalBlock uint32, physBlock uint64) {
+	if physBlock == 0 {
+		return
+	}
+	if n := len(c.leaves); n > 0 {
+		prev := &c.leaves[n-1]
+		if !prev.Unwritten &&
+			uint64(prev.LogicalBlock)+uint64(prev.Length) == uint64(logicalBlock) &&
+			prev.PhysicalBlock+uint64(prev.Length) == physBlock &&
+			uint32(prev.Length) < ext4meta.ExtentMaxInitLen {
+			prev.Length++
+			return
+		}
+	}
+	c.leaves = append(c.leaves, ext4meta.ExtentLeaf{
+		LogicalBlock:  logicalBlock,
+		Length:        1,
+		PhysicalBlock: physBlock,
+	})
+}
+
+func (c *indirectBlockCollector) walk(blockNum uint64, depth int) error {
+	if c.curLogical >= c.totalBlocks {
+		return nil
+	}
+	if blockNum == 0 {
+		skip := uint64(1)
+		for range depth {
+			skip *= c.ptrsPerBlock
+		}
+		c.curLogical += skip
+		return nil
+	}
+	buf := c.levelBufs[depth-1]
+	if buf == nil {
+		buf = make([]byte, c.er.blockSize)
+		c.levelBufs[depth-1] = buf
+	}
+	if err := readExactAt(c.er.r, buf, int64(blockNum*c.er.blockSize)); err != nil {
+		return fmt.Errorf("%w: read indirect block %d: %w", ErrInvalidFormat, blockNum, err)
+	}
+	for i := range c.ptrsPerBlock {
+		if c.curLogical >= c.totalBlocks {
+			return nil
+		}
+		entry := uint64(binary.LittleEndian.Uint32(buf[i*blockPtrSize : (i+1)*blockPtrSize]))
+		if depth == 1 {
+			c.appendBlock(uint32(c.curLogical), entry)
+			c.curLogical++
+			continue
+		}
+		if err := c.walk(entry, depth-1); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (er *ext4Reader) readIndirectBlocks(raw ext4meta.RawInode) ([]ext4meta.ExtentLeaf, error) {
+func (er *fsReader) readIndirectBlocks(raw ext4meta.RawInode) ([]ext4meta.ExtentLeaf, error) {
 	if raw.Size == 0 {
 		return nil, nil
 	}
-	totalBlocks := (raw.Size + er.blockSize - 1) / er.blockSize
-	ptrsPerBlock := er.blockSize / 4
-
-	var leaves []ext4meta.ExtentLeaf
-	appendBlock := func(lBlk uint32, pBlk uint64) {
-		if pBlk == 0 {
-			return
-		}
-		if n := len(leaves); n > 0 {
-			prev := &leaves[n-1]
-			if !prev.Unwritten &&
-				uint64(prev.LogicalBlock)+uint64(prev.Length) == uint64(lBlk) &&
-				prev.PhysicalBlock+uint64(prev.Length) == pBlk &&
-				uint32(prev.Length) < ext4meta.ExtentMaxInitLen {
-				prev.Length++
-				return
-			}
-		}
-		leaves = append(leaves, ext4meta.ExtentLeaf{
-			LogicalBlock:  lBlk,
-			Length:        1,
-			PhysicalBlock: pBlk,
-		})
+	c := &indirectBlockCollector{
+		er:           er,
+		totalBlocks:  divCeil(raw.Size, er.blockSize),
+		ptrsPerBlock: er.blockSize / blockPtrSize,
 	}
 
-	var curLogical uint64
-	for i := range 12 {
-		if curLogical >= totalBlocks {
-			return leaves, nil
+	for i := range directBlockCount {
+		if c.curLogical >= c.totalBlocks {
+			return c.leaves, nil
 		}
-		pBlk := uint64(binary.LittleEndian.Uint32(raw.Block[i*4 : (i+1)*4]))
-		appendBlock(uint32(curLogical), pBlk)
-		curLogical++
+		physBlock := uint64(binary.LittleEndian.Uint32(raw.Block[i*blockPtrSize : (i+1)*blockPtrSize]))
+		c.appendBlock(uint32(c.curLogical), physBlock)
+		c.curLogical++
 	}
 
-	readIndLevel := func(blockNum uint64, level int) error {
-		var walk func(blk uint64, depth int) error
-		walk = func(blk uint64, depth int) error {
-			if curLogical >= totalBlocks {
-				return nil
-			}
-			if blk == 0 {
-				skip := uint64(1)
-				for range depth {
-					skip *= ptrsPerBlock
-				}
-				curLogical += skip
-				return nil
-			}
-			buf := make([]byte, er.blockSize)
-			if err := readExactAt(er.r, buf, int64(blk*er.blockSize)); err != nil {
-				return fmt.Errorf("%w: read indirect block %d: %v", ErrInvalidFormat, blk, err)
-			}
-			for i := range ptrsPerBlock {
-				if curLogical >= totalBlocks {
-					return nil
-				}
-				entry := uint64(binary.LittleEndian.Uint32(buf[i*4 : (i+1)*4]))
-				if depth == 1 {
-					appendBlock(uint32(curLogical), entry)
-					curLogical++
-				} else {
-					if err := walk(entry, depth-1); err != nil {
-						return err
-					}
-				}
-			}
-			return nil
+	indirects := [3]struct {
+		off   int
+		depth int
+	}{
+		{off: singleIndirectOff, depth: 1},
+		{off: doubleIndirectOff, depth: 2},
+		{off: tripleIndirectOff, depth: 3},
+	}
+	for _, ind := range indirects {
+		blockNum := uint64(binary.LittleEndian.Uint32(raw.Block[ind.off : ind.off+blockPtrSize]))
+		if err := c.walk(blockNum, ind.depth); err != nil {
+			return nil, err
 		}
-		return walk(blockNum, level)
 	}
-
-	singleInd := uint64(binary.LittleEndian.Uint32(raw.Block[48:52]))
-	if err := readIndLevel(singleInd, 1); err != nil {
-		return nil, err
-	}
-	doubleInd := uint64(binary.LittleEndian.Uint32(raw.Block[52:56]))
-	if err := readIndLevel(doubleInd, 2); err != nil {
-		return nil, err
-	}
-	tripleInd := uint64(binary.LittleEndian.Uint32(raw.Block[56:60]))
-	if err := readIndLevel(tripleInd, 3); err != nil {
-		return nil, err
-	}
-	return leaves, nil
+	return c.leaves, nil
 }
 
-func (er *ext4Reader) readSymlinkTarget(raw ext4meta.RawInode) (string, error) {
+func (er *fsReader) readSymlinkTarget(raw ext4meta.RawInode) (string, error) {
 	if raw.Size == 0 {
 		return "", nil
 	}
@@ -543,45 +578,38 @@ func (er *ext4Reader) readSymlinkTarget(raw ext4meta.RawInode) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	ino := &ParsedInode{
-		Size:   int64(raw.Size),
-		Leaves: leaves,
-	}
 	buf := make([]byte, raw.Size)
 	ir := &inodeReader{
 		r:         er.r,
 		blockSize: er.blockSize,
-		ino:       ino,
-		end:       ino.Size,
+		leaves:    leaves,
+		end:       int64(raw.Size),
 	}
 	if _, err := io.ReadFull(ir, buf); err != nil {
-		return "", fmt.Errorf("%w: read symlink target: %v", ErrInvalidFormat, err)
+		return "", fmt.Errorf("%w: read symlink target: %w", ErrInvalidFormat, err)
 	}
 	return string(buf), nil
 }
 
-func (er *ext4Reader) readDirEntries(dir *ParsedInode) ([]ext4meta.RawDirEntry, error) {
+func (er *fsReader) readDirEntries(dir *ParsedInode) ([]ext4meta.RawDirEntry, error) {
 	if dir.Size <= 0 {
 		return nil, nil
 	}
-	numBlocks := uint64(dir.Size) / er.blockSize
-	if uint64(dir.Size)%er.blockSize != 0 {
-		numBlocks++
-	}
+	numBlocks := divCeil(uint64(dir.Size), er.blockSize)
 	var all []ext4meta.RawDirEntry
 	blkBuf := make([]byte, er.blockSize)
-	for lBlk := range numBlocks {
-		leaf, found := findExtentLeaf(dir.Leaves, uint32(lBlk))
+	for logicalBlock := range numBlocks {
+		leaf, found := findExtentLeaf(dir.Leaves, uint32(logicalBlock))
 		if !found || leaf.Unwritten {
 			continue
 		}
-		physLBA := leaf.PhysicalBlock + uint64(uint32(lBlk)-leaf.LogicalBlock)
+		physLBA := leaf.PhysicalBlock + uint64(uint32(logicalBlock)-leaf.LogicalBlock)
 		if err := readExactAt(er.r, blkBuf, int64(physLBA*er.blockSize)); err != nil {
-			return nil, fmt.Errorf("%w: read dir block %d: %v", ErrInvalidFormat, physLBA, err)
+			return nil, fmt.Errorf("%w: read dir block %d: %w", ErrInvalidFormat, physLBA, err)
 		}
 		entries, err := ext4meta.ParseDirBlock(blkBuf)
 		if err != nil {
-			return nil, fmt.Errorf("%w: dir inode %d block %d: %v", ErrInvalidFormat, dir.Ext4Ino, lBlk, err)
+			return nil, fmt.Errorf("%w: parse dir inode %d block %d: %w", ErrInvalidFormat, dir.Ext4Ino, logicalBlock, err)
 		}
 		all = append(all, entries...)
 	}
@@ -591,7 +619,7 @@ func (er *ext4Reader) readDirEntries(dir *ParsedInode) ([]ext4meta.RawDirEntry, 
 type inodeReader struct {
 	r         io.ReaderAt
 	blockSize uint64
-	ino       *ParsedInode
+	leaves    []ext4meta.ExtentLeaf
 	off       int64
 	end       int64
 }
@@ -608,22 +636,22 @@ func (ir *inodeReader) Read(p []byte) (int, error) {
 		p = p[:rem]
 	}
 
-	bs := int64(ir.blockSize)
+	blockSize := int64(ir.blockSize)
 	done := 0
 	for done < len(p) {
 		curOff := ir.off + int64(done)
-		lBlk := uint32(curOff / bs)
-		inBlkOff := curOff % bs
-		take := min(int64(len(p)-done), bs-inBlkOff)
+		logicalBlock := uint32(curOff / blockSize)
+		inBlkOff := curOff % blockSize
+		take := min(int64(len(p)-done), blockSize-inBlkOff)
 		dst := p[done : done+int(take)]
 
-		leaf, found := findExtentLeaf(ir.ino.Leaves, lBlk)
+		leaf, found := findExtentLeaf(ir.leaves, logicalBlock)
 		if !found || leaf.Unwritten {
 			clear(dst)
 			done += int(take)
 			continue
 		}
-		physLBA := leaf.PhysicalBlock + uint64(lBlk-leaf.LogicalBlock)
+		physLBA := leaf.PhysicalBlock + uint64(logicalBlock-leaf.LogicalBlock)
 		if err := readExactAt(ir.r, dst, int64(physLBA*ir.blockSize)+inBlkOff); err != nil {
 			ir.off += int64(done)
 			return done, err
@@ -637,20 +665,31 @@ func (ir *inodeReader) Read(p []byte) (int, error) {
 	return done, nil
 }
 
-func findExtentLeaf(leaves []ext4meta.ExtentLeaf, lBlk uint32) (ext4meta.ExtentLeaf, bool) {
-	lo, hi := 0, len(leaves)
-	for lo < hi {
-		mid := lo + (hi-lo)/2
-		if leaves[mid].LogicalBlock+uint32(leaves[mid].Length) <= lBlk {
-			lo = mid + 1
-		} else {
-			hi = mid
+func findExtentLeaf(leaves []ext4meta.ExtentLeaf, logicalBlock uint32) (ext4meta.ExtentLeaf, bool) {
+	target := uint64(logicalBlock)
+	i, ok := slices.BinarySearchFunc(leaves, target, func(leaf ext4meta.ExtentLeaf, blk uint64) int {
+		start := uint64(leaf.LogicalBlock)
+		end := start + uint64(leaf.Length)
+		if blk < start {
+			return 1
 		}
+		if blk >= end {
+			return -1
+		}
+		return 0
+	})
+	if !ok {
+		return ext4meta.ExtentLeaf{}, false
 	}
-	if lo < len(leaves) && lBlk >= leaves[lo].LogicalBlock && lBlk < leaves[lo].LogicalBlock+uint32(leaves[lo].Length) {
-		return leaves[lo], true
+	return leaves[i], true
+}
+
+func divCeil(n, d uint64) uint64 {
+	q := n / d
+	if n%d != 0 {
+		q++
 	}
-	return ext4meta.ExtentLeaf{}, false
+	return q
 }
 
 func readExactAt(r io.ReaderAt, dst []byte, off int64) error {
@@ -664,9 +703,9 @@ func readExactAt(r io.ReaderAt, dst []byte, off int64) error {
 	return nil
 }
 
-func validateExt4Name(name string) error {
+func validateEntryName(name string) error {
 	if err := layer.ValidateEntryName(name); err != nil {
-		return fmt.Errorf("%w: %v", ErrInvalidInput, err)
+		return fmt.Errorf("%w: entry name %q: %w", ErrInvalidInput, name, err)
 	}
 	return nil
 }

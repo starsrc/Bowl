@@ -3,45 +3,30 @@
 package ext4blk
 
 import (
+	"fmt"
 	"os"
 
 	"golang.org/x/sys/unix"
 )
 
-func createTempDeltaFile(dir, prefix string, directIO bool) (*os.File, error) {
-	f, err := os.CreateTemp(dir, prefix+"-*.delta")
-	if err != nil {
-		return nil, err
-	}
-	if !directIO {
-		return f, nil
-	}
-	if err := setDirectIOFlag(f); err != nil {
-		name := f.Name()
-		_ = f.Close()
-		_ = os.Remove(name)
-		return nil, err
-	}
-	return f, nil
-}
-
-func setDirectIOFlag(f *os.File) error {
+func enableDirectIO(f *os.File) error {
 	rc, err := f.SyscallConn()
 	if err != nil {
-		return err
+		return fmt.Errorf("syscall conn for O_DIRECT: %w", err)
 	}
 	var setErr error
-	if ctrlErr := rc.Control(func(fd uintptr) {
+	err = rc.Control(func(fd uintptr) {
 		flags, err := unix.FcntlInt(fd, unix.F_GETFL, 0)
 		if err != nil {
-			setErr = err
+			setErr = fmt.Errorf("fcntl(F_GETFL): %w", err)
 			return
 		}
 		if _, err := unix.FcntlInt(fd, unix.F_SETFL, flags|unix.O_DIRECT); err != nil {
-			setErr = err
+			setErr = fmt.Errorf("fcntl(F_SETFL, O_DIRECT): %w", err)
 		}
-	}); ctrlErr != nil {
-		return ctrlErr
+	})
+	if err != nil {
+		return fmt.Errorf("control fd for O_DIRECT: %w", err)
 	}
 	return setErr
 }

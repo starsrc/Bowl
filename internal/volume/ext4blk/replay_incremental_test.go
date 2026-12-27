@@ -2,456 +2,14 @@ package ext4blk_test
 
 import (
 	"bytes"
-	"context"
 	"encoding/binary"
-	"fmt"
-	"io"
 	"slices"
 	"testing"
 	"time"
 
 	"github.com/starsrc/bowl/internal/layer"
-	"github.com/starsrc/bowl/internal/objectstore"
-	"github.com/starsrc/bowl/internal/volume/ext4blk"
 	"github.com/starsrc/bowl/internal/volume/ext4meta"
 )
-
-type recordedWriteOp struct {
-	Ino       layer.Ino
-	Offset    int64
-	Size      int64
-	Replace   bool
-	PunchHole bool
-	Truncate  bool
-	BytesRead int64
-}
-
-type recordingUpperWriter struct {
-	nextIno      layer.Ino
-	files        map[layer.Ino][]byte
-	attrs        map[layer.Ino]layer.Attr
-	batchCalls   int
-	recordedOps  []recordedWriteOp
-	setAttrCalls int
-}
-
-func newRecordingUpperWriter(initial map[layer.Ino][]byte, attrs map[layer.Ino]layer.Attr) *recordingUpperWriter {
-	u := &recordingUpperWriter{
-		nextIno: 100,
-		files:   make(map[layer.Ino][]byte, len(initial)),
-		attrs:   make(map[layer.Ino]layer.Attr, len(attrs)),
-	}
-	for ino, data := range initial {
-		u.files[ino] = slices.Clone(data)
-		if ino >= u.nextIno {
-			u.nextIno = ino + 1
-		}
-	}
-	for ino, a := range attrs {
-		u.attrs[ino] = a
-		if ino >= u.nextIno {
-			u.nextIno = ino + 1
-		}
-	}
-	return u
-}
-
-func (u *recordingUpperWriter) resetStats() {
-	u.batchCalls = 0
-	u.recordedOps = nil
-	u.setAttrCalls = 0
-}
-
-func (u *recordingUpperWriter) allocIno(kind layer.Kind, meta layer.CreateMeta) layer.Attr {
-	ino := u.nextIno
-	u.nextIno++
-	a := layer.Attr{
-		Ino:  ino,
-		Kind: kind,
-		Mode: meta.Mode,
-		UID:  meta.UID,
-		GID:  meta.GID,
-		Rdev: meta.Rdev,
-	}
-	if meta.Atime != nil {
-		a.Atime = *meta.Atime
-	}
-	if meta.Mtime != nil {
-		a.Mtime = *meta.Mtime
-	}
-	if meta.Ctime != nil {
-		a.Ctime = *meta.Ctime
-	}
-	u.attrs[ino] = a
-	if kind == layer.KindRegular {
-		u.files[ino] = nil
-	}
-	return a
-}
-
-func (u *recordingUpperWriter) CreateFile(_ context.Context, _ layer.Ino, _ string, meta layer.CreateMeta) (layer.Attr, error) {
-	return u.allocIno(layer.KindRegular, meta), nil
-}
-
-func (u *recordingUpperWriter) Mkdir(_ context.Context, _ layer.Ino, _ string, meta layer.CreateMeta) (layer.Attr, error) {
-	return u.allocIno(layer.KindDir, meta), nil
-}
-
-func (u *recordingUpperWriter) Symlink(_ context.Context, _ layer.Ino, _, _ string, meta layer.CreateMeta) (layer.Attr, error) {
-	return u.allocIno(layer.KindSymlink, meta), nil
-}
-
-func (u *recordingUpperWriter) Mknod(_ context.Context, _ layer.Ino, _ string, kind layer.Kind, meta layer.CreateMeta) (layer.Attr, error) {
-	return u.allocIno(kind, meta), nil
-}
-
-func (u *recordingUpperWriter) Link(_ context.Context, _ layer.Ino, _ string, targetIno layer.Ino) (layer.Attr, error) {
-	return u.attrs[targetIno], nil
-}
-
-func (u *recordingUpperWriter) Unlink(_ context.Context, _ layer.Ino, _ string) error { return nil }
-func (u *recordingUpperWriter) Rmdir(_ context.Context, _ layer.Ino, _ string) error  { return nil }
-func (u *recordingUpperWriter) Rename(_ context.Context, _ layer.Ino, _ string, _ layer.Ino, _ string) error {
-	return nil
-}
-
-func (u *recordingUpperWriter) WriteFilesBatch(_ context.Context, writes []layer.FileDataWrite) error {
-	u.batchCalls++
-	for i, w := range writes {
-		op := recordedWriteOp{
-			Ino:       w.Ino,
-			Offset:    w.Offset,
-			Size:      w.Size,
-			Replace:   w.Replace,
-			PunchHole: w.PunchHole,
-			Truncate:  w.Truncate,
-		}
-		switch {
-		case w.PunchHole:
-			if w.Replace || w.Truncate || w.Size <= 0 || w.Reader != nil {
-				return fmt.Errorf("invalid PunchHole op %d: %+v", i, w)
-			}
-			cur := u.files[w.Ino]
-			end := min(w.Offset+w.Size, int64(len(cur)))
-			if w.Offset < end {
-				clear(cur[w.Offset:end])
-			}
-		case w.Truncate:
-			if w.Replace || w.PunchHole || w.Size != 0 || w.Reader != nil {
-				return fmt.Errorf("invalid Truncate op %d: %+v", i, w)
-			}
-			cur := u.files[w.Ino]
-			if w.Offset <= int64(len(cur)) {
-				u.files[w.Ino] = cur[:w.Offset]
-			} else {
-				next := make([]byte, w.Offset)
-				copy(next, cur)
-				u.files[w.Ino] = next
-			}
-		case w.Replace:
-			if w.Offset != 0 {
-				return fmt.Errorf("invalid Replace op %d with offset %d", i, w.Offset)
-			}
-			if w.Size == 0 {
-				u.files[w.Ino] = nil
-			} else {
-				if w.Reader == nil {
-					return fmt.Errorf("Replace op %d nil reader", i)
-				}
-				data, err := io.ReadAll(w.Reader)
-				if err != nil {
-					return err
-				}
-				if int64(len(data)) != w.Size {
-					return fmt.Errorf("Replace op %d read %d != declared %d", i, len(data), w.Size)
-				}
-				op.BytesRead = int64(len(data))
-				u.files[w.Ino] = data
-			}
-		default:
-			if w.Size < 0 || (w.Size > 0 && w.Reader == nil) {
-				return fmt.Errorf("invalid partial write op %d: %+v", i, w)
-			}
-			var data []byte
-			if w.Size > 0 {
-				var err error
-				data, err = io.ReadAll(w.Reader)
-				if err != nil {
-					return err
-				}
-				if int64(len(data)) != w.Size {
-					return fmt.Errorf("partial write op %d read %d != declared %d", i, len(data), w.Size)
-				}
-				op.BytesRead = int64(len(data))
-			}
-			cur := u.files[w.Ino]
-			end := w.Offset + w.Size
-			if end > int64(len(cur)) {
-				next := make([]byte, end)
-				copy(next, cur)
-				cur = next
-			}
-			copy(cur[w.Offset:end], data)
-			u.files[w.Ino] = cur
-		}
-		u.recordedOps = append(u.recordedOps, op)
-	}
-	return nil
-}
-
-func (u *recordingUpperWriter) SetAttr(_ context.Context, ino layer.Ino, in layer.SetAttrInput) (layer.Attr, error) {
-	u.setAttrCalls++
-	a := u.attrs[ino]
-	a.Ino = ino
-	if in.Mode != nil {
-		a.Mode = *in.Mode
-	}
-	if in.UID != nil {
-		a.UID = *in.UID
-	}
-	if in.GID != nil {
-		a.GID = *in.GID
-	}
-	if in.Rdev != nil {
-		a.Rdev = *in.Rdev
-	}
-	if in.Atime != nil {
-		a.Atime = *in.Atime
-	}
-	if in.Mtime != nil {
-		a.Mtime = *in.Mtime
-	}
-	if in.Ctime != nil {
-		a.Ctime = *in.Ctime
-	}
-	u.attrs[ino] = a
-	return a, nil
-}
-
-func (u *recordingUpperWriter) SetXattr(_ context.Context, _ layer.Ino, _ string, _ []byte) error {
-	return nil
-}
-func (u *recordingUpperWriter) RemoveXattr(_ context.Context, _ layer.Ino, _ string) error {
-	return nil
-}
-func (u *recordingUpperWriter) QuotaLimits() (int64, int64)  { return 0, 0 }
-func (u *recordingUpperWriter) CurrentUsage() (int64, int64) { return 0, 0 }
-
-type ext4TestDisk struct {
-	t        *testing.T
-	ic       *ext4blk.ImageCache
-	img      *ext4blk.SharedImage
-	dev      *ext4blk.CoWDevice
-	manifest *ext4meta.BaseManifest
-	upper    *recordingUpperWriter
-	sb       ext4meta.Superblock
-	itableLo uint32
-	nextLBA  uint64
-}
-
-func newExt4TestDisk(t *testing.T, files map[string][]byte) *ext4TestDisk {
-	t.Helper()
-	ctx := context.Background()
-	now := time.Unix(1700000000, 0).UTC()
-
-	names := make([]string, 0, len(files))
-	for name := range files {
-		names = append(names, name)
-	}
-	slices.Sort(names)
-
-	objs := make(map[objectstore.ObjectKey][]byte, len(names))
-	initialUpper := make(map[layer.Ino][]byte, len(names))
-	initialAttrs := make(map[layer.Ino]layer.Attr, len(names)+1)
-
-	rootEntries := make([]layer.DirEntry, 0, len(names))
-	inodes := make([]layer.ExportedInode, 0, len(names)+1)
-	rootAttr := layer.Attr{
-		Ino: layer.RootIno, Kind: layer.KindDir, Mode: 0o755, Nlink: 2,
-		Ctime: now, Mtime: now, Atime: now,
-	}
-	initialAttrs[layer.RootIno] = rootAttr
-
-	for i, name := range names {
-		ino := layer.Ino(i + 2)
-		data := files[name]
-		rootEntries = append(rootEntries, layer.DirEntry{
-			Name: name,
-			Ino:  ino,
-			Kind: layer.KindRegular,
-		})
-		attr := layer.Attr{
-			Ino: ino, Kind: layer.KindRegular, Mode: 0o644, Nlink: 1, Size: int64(len(data)),
-			Ctime: now, Mtime: now, Atime: now,
-		}
-		initialAttrs[ino] = attr
-		initialUpper[ino] = data
-
-		var exts []layer.FileExtent
-		if len(data) > 0 {
-			key := objectstore.ObjectKey(fmt.Sprintf("01900000-0000-7000-8000-%012d", i+1))
-			objs[key] = slices.Clone(data)
-			exts = []layer.FileExtent{{
-				FileOffset:   0,
-				Length:       int64(len(data)),
-				Key:          key,
-				ObjectOffset: 0,
-			}}
-		}
-		inodes = append(inodes, layer.ExportedInode{
-			Attr:      attr,
-			ParentIno: layer.RootIno,
-			Extents:   exts,
-		})
-	}
-	allInodes := append([]layer.ExportedInode{{
-		Attr:      rootAttr,
-		ParentIno: layer.RootIno,
-		Entries:   rootEntries,
-	}}, inodes...)
-
-	bundle, err := ext4meta.SynthesizeBundle(allInodes, 128<<20)
-	if err != nil {
-		t.Fatalf("SynthesizeBundle: %v", err)
-	}
-	ic, err := ext4blk.NewImageCache(t.TempDir(), 2)
-	if err != nil {
-		t.Fatalf("NewImageCache: %v", err)
-	}
-	t.Cleanup(func() { _ = ic.Close() })
-
-	id := layer.LayerID("replay-incremental-test-layer")
-	img, err := ic.Acquire(ctx, id, func(context.Context) (*ext4meta.Bundle, error) {
-		return bundle, nil
-	}, mapExtentReader{objs: objs})
-	if err != nil {
-		t.Fatalf("Acquire: %v", err)
-	}
-	t.Cleanup(func() { _ = img.Release() })
-
-	dev, err := newCoWDevice(img, t.TempDir(), "inc-dev", false)
-	if err != nil {
-		t.Fatalf("NewCoWDevice: %v", err)
-	}
-	t.Cleanup(func() { _ = dev.Close() })
-
-	sbBuf := make([]byte, ext4meta.SuperblockSize)
-	if _, err := dev.ReadAt(sbBuf, ext4meta.SuperblockOffset); err != nil {
-		t.Fatalf("ReadAt sb: %v", err)
-	}
-	sb, err := ext4meta.DecodeSuperblock(sbBuf)
-	if err != nil {
-		t.Fatalf("DecodeSuperblock: %v", err)
-	}
-	gdBuf := make([]byte, ext4meta.GroupDescSize)
-	if _, err := dev.ReadAt(gdBuf, ext4meta.BlockSize); err != nil {
-		t.Fatalf("ReadAt gd: %v", err)
-	}
-	gd, err := ext4meta.DecodeGroupDesc(gdBuf)
-	if err != nil {
-		t.Fatalf("DecodeGroupDesc: %v", err)
-	}
-
-	manifest, err := img.LoadBaseManifest()
-	if err != nil {
-		t.Fatalf("LoadBaseManifest: %v", err)
-	}
-
-	return &ext4TestDisk{
-		t:        t,
-		ic:       ic,
-		img:      img,
-		dev:      dev,
-		manifest: manifest,
-		upper:    newRecordingUpperWriter(initialUpper, initialAttrs),
-		sb:       sb,
-		itableLo: gd.InodeTableLo,
-		nextLBA:  20000,
-	}
-}
-
-func (d *ext4TestDisk) allocLBAs(count uint64) uint64 {
-	start := d.nextLBA
-	d.nextLBA += count
-	return start
-}
-
-func (d *ext4TestDisk) inodeOffset(ext4Ino uint32) int64 {
-	local := (ext4Ino - 1) % d.sb.InodesPerGroup
-	return int64(d.itableLo)*ext4meta.BlockSize + int64(local)*int64(d.sb.InodeSize)
-}
-
-func (d *ext4TestDisk) readInode(ext4Ino uint32) ext4meta.RawInode {
-	d.t.Helper()
-	raw := make([]byte, d.sb.InodeSize)
-	if _, err := d.dev.ReadAt(raw, d.inodeOffset(ext4Ino)); err != nil {
-		d.t.Fatalf("ReadAt inode %d: %v", ext4Ino, err)
-	}
-	in, err := ext4meta.DecodeInode(raw)
-	if err != nil {
-		d.t.Fatalf("DecodeInode %d: %v", ext4Ino, err)
-	}
-	return in
-}
-
-func (d *ext4TestDisk) writeInode(ext4Ino uint32, in ext4meta.RawInode) {
-	d.t.Helper()
-	raw := make([]byte, d.sb.InodeSize)
-	if err := ext4meta.EncodeInode(raw, in); err != nil {
-		d.t.Fatalf("EncodeInode %d: %v", ext4Ino, err)
-	}
-	if _, err := d.dev.WriteAt(raw, d.inodeOffset(ext4Ino)); err != nil {
-		d.t.Fatalf("WriteAt inode %d: %v", ext4Ino, err)
-	}
-}
-
-func setInlineExtents(in *ext4meta.RawInode, leaves []ext4meta.ExtentLeaf) {
-	if len(leaves) > int(ext4meta.ExtentMaxEntriesInode) {
-		panic("too many inline extents for test helper")
-	}
-	in.Flags |= ext4meta.InodeFlagExtents
-	clear(in.Block[:])
-	if err := ext4meta.EncodeExtentHeader(in.Block[0:12], ext4meta.ExtentHeader{
-		Magic:   ext4meta.ExtentMagic,
-		Entries: uint16(len(leaves)),
-		Max:     ext4meta.ExtentMaxEntriesInode,
-		Depth:   0,
-	}); err != nil {
-		panic(err)
-	}
-	for i, lf := range leaves {
-		off := 12 + i*12
-		if err := ext4meta.EncodeExtentLeaf(in.Block[off:off+12], lf); err != nil {
-			panic(err)
-		}
-	}
-}
-
-func (d *ext4TestDisk) commit() {
-	d.t.Helper()
-	d.upper.resetStats()
-	snap, err := d.dev.Snapshot()
-	if err != nil {
-		d.t.Fatalf("Snapshot: %v", err)
-	}
-	next, err := ext4blk.ReplayDiffToUpper(context.Background(), d.upper, d.manifest, snap)
-	if err != nil {
-		_ = d.dev.AbortSnapshot(snap)
-		d.t.Fatalf("ReplayDiffToUpper: %v", err)
-	}
-	if err := d.dev.CommitSnapshot(snap); err != nil {
-		d.t.Fatalf("CommitSnapshot: %v", err)
-	}
-	d.manifest = next
-}
-
-func makePattern(n int, seed byte) []byte {
-	out := make([]byte, n)
-	for i := range out {
-		out[i] = byte((i*31 + int(seed)*17 + 3) & 0xFF)
-	}
-	return out
-}
 
 func TestReplayIncrementalPartialOverwriteMultiMiB(t *testing.T) {
 	const fileSize = 4 << 20
@@ -461,7 +19,7 @@ func TestReplayIncrementalPartialOverwriteMultiMiB(t *testing.T) {
 	d := newExt4TestDisk(t, map[string][]byte{"big.bin": orig})
 	entry := d.manifest.ByPath()["/big.bin"]
 	if entry == nil || len(entry.Ext4Leaves) == 0 {
-		t.Fatalf("expected /big.bin with populated Ext4Leaves")
+		t.Fatalf("missing /big.bin with populated Ext4Leaves")
 	}
 
 	const targetLBlk = 512
@@ -475,35 +33,32 @@ func TestReplayIncrementalPartialOverwriteMultiMiB(t *testing.T) {
 		}
 	}
 	if !found {
-		t.Fatalf("could not locate physical LBA for logical block %d", targetLBlk)
+		t.Fatalf("physical LBA for logical block %d not found", targetLBlk)
 	}
 
 	patch := bytes.Repeat([]byte{0xAB}, bs)
 	if _, err := d.dev.WriteAt(patch, int64(physLBA)*bs); err != nil {
 		t.Fatalf("WriteAt patch: %v", err)
 	}
-	in := d.readInode(entry.Ext4Ino)
+	in := d.readInode(t, entry.Ext4Ino)
 	in.Mtime = in.Mtime.Add(time.Minute)
-	d.writeInode(entry.Ext4Ino, in)
+	d.writeInode(t, entry.Ext4Ino, in)
 
-	d.commit()
+	d.commit(t)
 
 	if d.upper.batchCalls != 1 {
-		t.Fatalf("expected 1 WriteFilesBatch call, got %d", d.upper.batchCalls)
+		t.Errorf("batchCalls = %d, want 1", d.upper.batchCalls)
 	}
-	if len(d.upper.recordedOps) != 1 {
-		t.Fatalf("expected 1 FileDataWrite op, got %+v", d.upper.recordedOps)
-	}
-	op := d.upper.recordedOps[0]
-	if op.Replace || op.PunchHole || op.Truncate || op.Offset != targetLBlk*bs || op.Size != bs || op.BytesRead != bs {
-		t.Fatalf("unexpected FileDataWrite op: %+v", op)
-	}
+	assertRecordedOps(t, "big.bin", d.upper.recordedOps, []recordedWriteOp{{
+		Ino:       entry.LayerIno,
+		Offset:    targetLBlk * bs,
+		Size:      bs,
+		BytesRead: bs,
+	}})
 
 	want := slices.Clone(orig)
 	copy(want[targetLBlk*bs:(targetLBlk+1)*bs], patch)
-	if !bytes.Equal(d.upper.files[entry.LayerIno], want) {
-		t.Fatalf("replayed content mismatch after 4 KiB partial overwrite")
-	}
+	assertBytesEqual(t, "big.bin after 4KiB partial overwrite", d.upper.files[entry.LayerIno], want)
 }
 
 func TestReplayIncrementalAppendAlignedAndUnaligned(t *testing.T) {
@@ -522,15 +77,15 @@ func TestReplayIncrementalAppendAlignedAndUnaligned(t *testing.T) {
 	if _, err := d.dev.WriteAt(alignedTail, int64(alignedAppendLBA)*bs); err != nil {
 		t.Fatalf("WriteAt aligned tail: %v", err)
 	}
-	inA := d.readInode(alignedEntry.Ext4Ino)
+	inA := d.readInode(t, alignedEntry.Ext4Ino)
 	leavesA := append(slices.Clone(alignedEntry.Ext4Leaves), ext4meta.ExtentLeaf{
 		LogicalBlock:  8,
 		Length:        2,
 		PhysicalBlock: alignedAppendLBA,
 	})
-	setInlineExtents(&inA, leavesA)
+	setInlineExtents(t, &inA, leavesA)
 	inA.Size = uint64(len(alignedInit) + len(alignedTail))
-	d.writeInode(alignedEntry.Ext4Ino, inA)
+	d.writeInode(t, alignedEntry.Ext4Ino, inA)
 
 	unalignedEntry := d.manifest.ByPath()["/unaligned.bin"]
 	extra := makePattern(5000, 11)
@@ -555,40 +110,44 @@ func TestReplayIncrementalAppendAlignedAndUnaligned(t *testing.T) {
 	if _, err := d.dev.WriteAt(blk4Data, int64(blk4Phys)*bs); err != nil {
 		t.Fatalf("WriteAt blk4: %v", err)
 	}
-	inU := d.readInode(unalignedEntry.Ext4Ino)
+	inU := d.readInode(t, unalignedEntry.Ext4Ino)
 	leavesU := append(slices.Clone(unalignedEntry.Ext4Leaves), ext4meta.ExtentLeaf{
 		LogicalBlock:  4,
 		Length:        1,
 		PhysicalBlock: blk4Phys,
 	})
-	setInlineExtents(&inU, leavesU)
+	setInlineExtents(t, &inU, leavesU)
 	inU.Size = uint64(len(unalignedInit) + len(extra))
-	d.writeInode(unalignedEntry.Ext4Ino, inU)
+	d.writeInode(t, unalignedEntry.Ext4Ino, inU)
 
-	d.commit()
+	d.commit(t)
 
 	opsByIno := make(map[layer.Ino][]recordedWriteOp)
 	for _, op := range d.upper.recordedOps {
 		opsByIno[op.Ino] = append(opsByIno[op.Ino], op)
 	}
 
-	aOps := opsByIno[alignedEntry.LayerIno]
-	if len(aOps) != 1 || aOps[0].Replace || aOps[0].Offset != 8*bs || aOps[0].Size != 2*bs {
-		t.Fatalf("unexpected ops for aligned.bin: %+v", aOps)
-	}
-	if !bytes.Equal(d.upper.files[alignedEntry.LayerIno], append(slices.Clone(alignedInit), alignedTail...)) {
-		t.Fatalf("aligned.bin content mismatch")
-	}
+	t.Run("aligned-append", func(t *testing.T) {
+		assertRecordedOps(t, "aligned.bin", opsByIno[alignedEntry.LayerIno], []recordedWriteOp{{
+			Ino:       alignedEntry.LayerIno,
+			Offset:    8 * bs,
+			Size:      2 * bs,
+			BytesRead: 2 * bs,
+		}})
+		assertBytesEqual(t, "aligned.bin", d.upper.files[alignedEntry.LayerIno], append(slices.Clone(alignedInit), alignedTail...))
+	})
 
-	uOps := opsByIno[unalignedEntry.LayerIno]
-	wantUOff := int64(3 * bs)
-	wantUSize := int64(len(unalignedInit)+len(extra)) - wantUOff
-	if len(uOps) != 1 || uOps[0].Replace || uOps[0].Offset != wantUOff || uOps[0].Size != wantUSize {
-		t.Fatalf("unexpected ops for unaligned.bin: %+v (want off=%d size=%d)", uOps, wantUOff, wantUSize)
-	}
-	if !bytes.Equal(d.upper.files[unalignedEntry.LayerIno], append(slices.Clone(unalignedInit), extra...)) {
-		t.Fatalf("unaligned.bin content mismatch")
-	}
+	t.Run("unaligned-append", func(t *testing.T) {
+		wantUOff := int64(3 * bs)
+		wantUSize := int64(len(unalignedInit)+len(extra)) - wantUOff
+		assertRecordedOps(t, "unaligned.bin", opsByIno[unalignedEntry.LayerIno], []recordedWriteOp{{
+			Ino:       unalignedEntry.LayerIno,
+			Offset:    wantUOff,
+			Size:      wantUSize,
+			BytesRead: wantUSize,
+		}})
+		assertBytesEqual(t, "unaligned.bin", d.upper.files[unalignedEntry.LayerIno], append(slices.Clone(unalignedInit), extra...))
+	})
 }
 
 func TestReplayIncrementalMetadataOnlyZeroBatchWrites(t *testing.T) {
@@ -596,27 +155,25 @@ func TestReplayIncrementalMetadataOnlyZeroBatchWrites(t *testing.T) {
 	d := newExt4TestDisk(t, map[string][]byte{"meta.bin": orig})
 	entry := d.manifest.ByPath()["/meta.bin"]
 
-	in := d.readInode(entry.Ext4Ino)
+	in := d.readInode(t, entry.Ext4Ino)
 	newMtime := in.Mtime.Add(2 * time.Hour)
 	in.Mtime = newMtime
 	in.Mode = (in.Mode & ext4meta.ModeTypeMask) | 0o600
-	d.writeInode(entry.Ext4Ino, in)
+	d.writeInode(t, entry.Ext4Ino, in)
 
-	d.commit()
+	d.commit(t)
 
 	if d.upper.batchCalls != 0 || len(d.upper.recordedOps) != 0 {
-		t.Fatalf("expected 0 WriteFilesBatch calls for mtime/mode-only change, got calls=%d ops=%+v", d.upper.batchCalls, d.upper.recordedOps)
+		t.Errorf("WriteFilesBatch calls = %d ops = %+v, want 0", d.upper.batchCalls, d.upper.recordedOps)
 	}
 	if d.upper.setAttrCalls == 0 {
-		t.Fatalf("expected SetAttr to be called for metadata-only change")
+		t.Errorf("setAttrCalls = 0, want > 0")
 	}
 	gotAttr := d.upper.attrs[entry.LayerIno]
 	if gotAttr.Mode != 0o600 || !gotAttr.Mtime.Equal(newMtime) {
-		t.Fatalf("updated attr mismatch: mode=%o mtime=%v", gotAttr.Mode, gotAttr.Mtime)
+		t.Errorf("updated attr = (mode=%o mtime=%v), want (600, %v)", gotAttr.Mode, gotAttr.Mtime, newMtime)
 	}
-	if !bytes.Equal(d.upper.files[entry.LayerIno], orig) {
-		t.Fatalf("file data unexpectedly altered")
-	}
+	assertBytesEqual(t, "meta.bin", d.upper.files[entry.LayerIno], orig)
 }
 
 func TestReplayIncrementalTruncateSparseHolePunchAndNewSparse(t *testing.T) {
@@ -632,29 +189,29 @@ func TestReplayIncrementalTruncateSparseHolePunchAndNewSparse(t *testing.T) {
 	})
 
 	shrinkEntry := d.manifest.ByPath()["/shrink.bin"]
-	inS := d.readInode(shrinkEntry.Ext4Ino)
+	inS := d.readInode(t, shrinkEntry.Ext4Ino)
 	inS.Size = 3*bs + 123
-	setInlineExtents(&inS, []ext4meta.ExtentLeaf{{
+	setInlineExtents(t, &inS, []ext4meta.ExtentLeaf{{
 		LogicalBlock:  0,
 		Length:        4,
 		PhysicalBlock: shrinkEntry.Ext4Leaves[0].PhysicalBlock,
 	}})
-	d.writeInode(shrinkEntry.Ext4Ino, inS)
+	d.writeInode(t, shrinkEntry.Ext4Ino, inS)
 
 	growEntry := d.manifest.ByPath()["/grow.bin"]
-	inG := d.readInode(growEntry.Ext4Ino)
+	inG := d.readInode(t, growEntry.Ext4Ino)
 	inG.Size = 10 * bs
-	d.writeInode(growEntry.Ext4Ino, inG)
+	d.writeInode(t, growEntry.Ext4Ino, inG)
 
 	holeEntry := d.manifest.ByPath()["/hole.bin"]
 	holeBasePhys := holeEntry.Ext4Leaves[0].PhysicalBlock
-	inH := d.readInode(holeEntry.Ext4Ino)
-	setInlineExtents(&inH, []ext4meta.ExtentLeaf{
+	inH := d.readInode(t, holeEntry.Ext4Ino)
+	setInlineExtents(t, &inH, []ext4meta.ExtentLeaf{
 		{LogicalBlock: 0, Length: 2, PhysicalBlock: holeBasePhys},
 		{LogicalBlock: 3, Length: 1, PhysicalBlock: holeBasePhys + 3, Unwritten: true},
 		{LogicalBlock: 4, Length: 2, PhysicalBlock: holeBasePhys + 4},
 	})
-	d.writeInode(holeEntry.Ext4Ino, inH)
+	d.writeInode(t, holeEntry.Ext4Ino, inH)
 
 	const newExt4Ino uint32 = 20
 	newBlk2 := d.allocLBAs(1)
@@ -680,14 +237,14 @@ func TestReplayIncrementalTruncateSparseHolePunchAndNewSparse(t *testing.T) {
 		Mtime:      now,
 		Ctime:      now,
 	}
-	setInlineExtents(&newIno, []ext4meta.ExtentLeaf{
+	setInlineExtents(t, &newIno, []ext4meta.ExtentLeaf{
 		{LogicalBlock: 2, Length: 1, PhysicalBlock: newBlk2},
 		{LogicalBlock: 5, Length: 1, PhysicalBlock: newBlk5},
 		{LogicalBlock: 6, Length: 1, PhysicalBlock: newBlk6, Unwritten: true},
 	})
-	d.writeInode(newExt4Ino, newIno)
+	d.writeInode(t, newExt4Ino, newIno)
 
-	rootIno := d.readInode(ext4meta.RootIno)
+	rootIno := d.readInode(t, ext4meta.RootIno)
 	rootLeaf, err := ext4meta.DecodeExtentLeaf(rootIno.Block[12:24])
 	if err != nil {
 		t.Fatalf("DecodeExtentLeaf root: %v", err)
@@ -716,58 +273,60 @@ func TestReplayIncrementalTruncateSparseHolePunchAndNewSparse(t *testing.T) {
 		t.Fatalf("WriteAt root dirBlk: %v", err)
 	}
 
-	d.commit()
+	d.commit(t)
 
 	opsByIno := make(map[layer.Ino][]recordedWriteOp)
 	for _, op := range d.upper.recordedOps {
 		opsByIno[op.Ino] = append(opsByIno[op.Ino], op)
 	}
 
-	sOps := opsByIno[shrinkEntry.LayerIno]
-	if len(sOps) != 1 || !sOps[0].Truncate || sOps[0].Offset != 3*bs+123 {
-		t.Fatalf("unexpected shrink.bin ops: %+v", sOps)
-	}
-	if !bytes.Equal(d.upper.files[shrinkEntry.LayerIno], shrinkOrig[:3*bs+123]) {
-		t.Fatalf("shrink.bin content mismatch")
-	}
+	t.Run("shrink", func(t *testing.T) {
+		assertRecordedOps(t, "shrink.bin", opsByIno[shrinkEntry.LayerIno], []recordedWriteOp{{
+			Ino:      shrinkEntry.LayerIno,
+			Offset:   3*bs + 123,
+			Truncate: true,
+		}})
+		assertBytesEqual(t, "shrink.bin", d.upper.files[shrinkEntry.LayerIno], shrinkOrig[:3*bs+123])
+	})
 
-	gOps := opsByIno[growEntry.LayerIno]
-	if len(gOps) != 1 || !gOps[0].Truncate || gOps[0].Offset != 10*bs {
-		t.Fatalf("unexpected grow.bin ops: %+v", gOps)
-	}
-	wantGrow := make([]byte, 10*bs)
-	copy(wantGrow, growOrig)
-	if !bytes.Equal(d.upper.files[growEntry.LayerIno], wantGrow) {
-		t.Fatalf("grow.bin content mismatch")
-	}
+	t.Run("grow", func(t *testing.T) {
+		assertRecordedOps(t, "grow.bin", opsByIno[growEntry.LayerIno], []recordedWriteOp{{
+			Ino:      growEntry.LayerIno,
+			Offset:   10 * bs,
+			Truncate: true,
+		}})
+		wantGrow := make([]byte, 10*bs)
+		copy(wantGrow, growOrig)
+		assertBytesEqual(t, "grow.bin", d.upper.files[growEntry.LayerIno], wantGrow)
+	})
 
-	hOps := opsByIno[holeEntry.LayerIno]
-	if len(hOps) != 1 || !hOps[0].PunchHole || hOps[0].Offset != 2*bs || hOps[0].Size != 2*bs {
-		t.Fatalf("unexpected hole.bin ops: %+v", hOps)
-	}
-	wantHole := slices.Clone(holeOrig)
-	clear(wantHole[2*bs : 4*bs])
-	if !bytes.Equal(d.upper.files[holeEntry.LayerIno], wantHole) {
-		t.Fatalf("hole.bin content mismatch")
-	}
+	t.Run("hole-punch", func(t *testing.T) {
+		assertRecordedOps(t, "hole.bin", opsByIno[holeEntry.LayerIno], []recordedWriteOp{{
+			Ino:       holeEntry.LayerIno,
+			Offset:    2 * bs,
+			Size:      2 * bs,
+			PunchHole: true,
+		}})
+		wantHole := slices.Clone(holeOrig)
+		clear(wantHole[2*bs : 4*bs])
+		assertBytesEqual(t, "hole.bin", d.upper.files[holeEntry.LayerIno], wantHole)
+	})
 
-	newEntry := d.manifest.ByPath()["/newsparse.bin"]
-	if newEntry == nil {
-		t.Fatalf("missing /newsparse.bin in next manifest")
-	}
-	nOps := opsByIno[newEntry.LayerIno]
-	if len(nOps) != 3 ||
-		nOps[0].Replace || nOps[0].Offset != 2*bs || nOps[0].Size != bs ||
-		nOps[1].Replace || nOps[1].Offset != 5*bs || nOps[1].Size != bs ||
-		!nOps[2].Truncate || nOps[2].Offset != 8*bs {
-		t.Fatalf("unexpected newsparse.bin ops: %+v", nOps)
-	}
-	wantNew := make([]byte, 8*bs)
-	copy(wantNew[2*bs:3*bs], p2)
-	copy(wantNew[5*bs:6*bs], p5)
-	if !bytes.Equal(d.upper.files[newEntry.LayerIno], wantNew) {
-		t.Fatalf("newsparse.bin content mismatch")
-	}
+	t.Run("new-sparse", func(t *testing.T) {
+		newEntry := d.manifest.ByPath()["/newsparse.bin"]
+		if newEntry == nil {
+			t.Fatalf("missing /newsparse.bin in next manifest")
+		}
+		assertRecordedOps(t, "newsparse.bin", opsByIno[newEntry.LayerIno], []recordedWriteOp{
+			{Ino: newEntry.LayerIno, Offset: 2 * bs, Size: bs, BytesRead: bs},
+			{Ino: newEntry.LayerIno, Offset: 5 * bs, Size: bs, BytesRead: bs},
+			{Ino: newEntry.LayerIno, Offset: 8 * bs, Truncate: true},
+		})
+		wantNew := make([]byte, 8*bs)
+		copy(wantNew[2*bs:3*bs], p2)
+		copy(wantNew[5*bs:6*bs], p5)
+		assertBytesEqual(t, "newsparse.bin", d.upper.files[newEntry.LayerIno], wantNew)
+	})
 }
 
 func TestReplayIncrementalConsecutiveHotCommitsAndRemappedBlock(t *testing.T) {
@@ -782,51 +341,56 @@ func TestReplayIncrementalConsecutiveHotCommitsAndRemappedBlock(t *testing.T) {
 	if _, err := d.dev.WriteAt(c1Append, int64(c1AppendLBA)*bs); err != nil {
 		t.Fatalf("WriteAt C1 append: %v", err)
 	}
-	in := d.readInode(entry.Ext4Ino)
+	in := d.readInode(t, entry.Ext4Ino)
 	in.Size = 8 * bs
-	setInlineExtents(&in, []ext4meta.ExtentLeaf{
+	setInlineExtents(t, &in, []ext4meta.ExtentLeaf{
 		{LogicalBlock: 0, Length: 4, PhysicalBlock: c0Phys},
 		{LogicalBlock: 4, Length: 4, PhysicalBlock: c1AppendLBA},
 	})
-	d.writeInode(entry.Ext4Ino, in)
+	d.writeInode(t, entry.Ext4Ino, in)
 
-	d.commit()
-	if len(d.upper.recordedOps) != 1 || d.upper.recordedOps[0].Offset != 4*bs || d.upper.recordedOps[0].Size != 4*bs {
-		t.Fatalf("C1 expected single append write [4*bs, 8*bs), got %+v", d.upper.recordedOps)
-	}
+	d.commit(t)
+	assertRecordedOps(t, "C1 append", d.upper.recordedOps, []recordedWriteOp{{
+		Ino:       entry.LayerIno,
+		Offset:    4 * bs,
+		Size:      4 * bs,
+		BytesRead: 4 * bs,
+	}})
 
 	c2Patch := bytes.Repeat([]byte{0x7E}, bs)
 	if _, err := d.dev.WriteAt(c2Patch, int64(c0Phys+1)*bs); err != nil {
 		t.Fatalf("WriteAt C2 patch: %v", err)
 	}
-	d.commit()
-	if len(d.upper.recordedOps) != 1 || d.upper.recordedOps[0].Replace || d.upper.recordedOps[0].Offset != bs || d.upper.recordedOps[0].Size != bs {
-		t.Fatalf("C2 expected only single 4 KiB overwrite at offset %d, got %+v", bs, d.upper.recordedOps)
-	}
+	d.commit(t)
+	assertRecordedOps(t, "C2 overwrite", d.upper.recordedOps, []recordedWriteOp{{
+		Ino:       entry.LayerIno,
+		Offset:    bs,
+		Size:      bs,
+		BytesRead: bs,
+	}})
 	wantC2 := append(slices.Clone(c0Data), c1Append...)
 	copy(wantC2[bs:2*bs], c2Patch)
-	if !bytes.Equal(d.upper.files[entry.LayerIno], wantC2) {
-		t.Fatalf("C2 content mismatch")
-	}
+	assertBytesEqual(t, "C2 content", d.upper.files[entry.LayerIno], wantC2)
 
-	in = d.readInode(entry.Ext4Ino)
-	setInlineExtents(&in, []ext4meta.ExtentLeaf{
+	in = d.readInode(t, entry.Ext4Ino)
+	setInlineExtents(t, &in, []ext4meta.ExtentLeaf{
 		{LogicalBlock: 0, Length: 2, PhysicalBlock: c0Phys},
 		{LogicalBlock: 2, Length: 1, PhysicalBlock: c1AppendLBA},
 		{LogicalBlock: 3, Length: 1, PhysicalBlock: c0Phys + 3},
 		{LogicalBlock: 4, Length: 4, PhysicalBlock: c1AppendLBA},
 	})
-	d.writeInode(entry.Ext4Ino, in)
+	d.writeInode(t, entry.Ext4Ino, in)
 
-	d.commit()
-	if len(d.upper.recordedOps) != 1 || d.upper.recordedOps[0].Replace || d.upper.recordedOps[0].Offset != 2*bs || d.upper.recordedOps[0].Size != bs {
-		t.Fatalf("C3 expected single 4 KiB write for remapped block 2, got %+v", d.upper.recordedOps)
-	}
+	d.commit(t)
+	assertRecordedOps(t, "C3 remap", d.upper.recordedOps, []recordedWriteOp{{
+		Ino:       entry.LayerIno,
+		Offset:    2 * bs,
+		Size:      bs,
+		BytesRead: bs,
+	}})
 	wantC3 := slices.Clone(wantC2)
 	copy(wantC3[2*bs:3*bs], c1Append[0:bs])
-	if !bytes.Equal(d.upper.files[entry.LayerIno], wantC3) {
-		t.Fatalf("C3 remapped block content mismatch")
-	}
+	assertBytesEqual(t, "C3 content", d.upper.files[entry.LayerIno], wantC3)
 }
 
 func TestReplayIncrementalBoundaryCases(t *testing.T) {
@@ -836,61 +400,77 @@ func TestReplayIncrementalBoundaryCases(t *testing.T) {
 	entry := d.manifest.ByPath()["/edge.bin"]
 	basePhys := entry.Ext4Leaves[0].PhysicalBlock
 
-	in := d.readInode(entry.Ext4Ino)
-	in.Size = 2*bs + 200
-	d.writeInode(entry.Ext4Ino, in)
-	d.commit()
-	if len(d.upper.recordedOps) != 1 || !d.upper.recordedOps[0].Truncate || d.upper.recordedOps[0].Offset != 2*bs+200 {
-		t.Fatalf("tail shrink expected single Truncate, got %+v", d.upper.recordedOps)
-	}
-	if !bytes.Equal(d.upper.files[entry.LayerIno], orig[:2*bs+200]) {
-		t.Fatalf("tail shrink content mismatch")
-	}
+	t.Run("tail-shrink", func(t *testing.T) {
+		in := d.readInode(t, entry.Ext4Ino)
+		in.Size = 2*bs + 200
+		d.writeInode(t, entry.Ext4Ino, in)
+		d.commit(t)
+		assertRecordedOps(t, "tail-shrink", d.upper.recordedOps, []recordedWriteOp{{
+			Ino:      entry.LayerIno,
+			Offset:   2*bs + 200,
+			Truncate: true,
+		}})
+		assertBytesEqual(t, "tail-shrink", d.upper.files[entry.LayerIno], orig[:2*bs+200])
+	})
 
-	in = d.readInode(entry.Ext4Ino)
-	in.Size = 2*bs + 400
-	d.writeInode(entry.Ext4Ino, in)
-	d.commit()
-	if len(d.upper.recordedOps) != 1 || d.upper.recordedOps[0].Replace || d.upper.recordedOps[0].Offset != 2*bs || d.upper.recordedOps[0].Size != 400 {
-		t.Fatalf("tail grow expected single write of [2*bs, 2*bs+400), got %+v", d.upper.recordedOps)
-	}
-	if !bytes.Equal(d.upper.files[entry.LayerIno], orig[:2*bs+400]) {
-		t.Fatalf("tail grow content mismatch")
-	}
+	t.Run("tail-grow", func(t *testing.T) {
+		in := d.readInode(t, entry.Ext4Ino)
+		in.Size = 2*bs + 400
+		d.writeInode(t, entry.Ext4Ino, in)
+		d.commit(t)
+		assertRecordedOps(t, "tail-grow", d.upper.recordedOps, []recordedWriteOp{{
+			Ino:       entry.LayerIno,
+			Offset:    2 * bs,
+			Size:      400,
+			BytesRead: 400,
+		}})
+		assertBytesEqual(t, "tail-grow", d.upper.files[entry.LayerIno], orig[:2*bs+400])
+	})
 
-	fullNew := makePattern(2*bs, 13)
-	if _, err := d.dev.WriteAt(fullNew, int64(basePhys)*bs); err != nil {
-		t.Fatalf("WriteAt fullNew: %v", err)
-	}
-	in = d.readInode(entry.Ext4Ino)
-	in.Size = 2 * bs
-	setInlineExtents(&in, []ext4meta.ExtentLeaf{{LogicalBlock: 0, Length: 2, PhysicalBlock: basePhys}})
-	d.writeInode(entry.Ext4Ino, in)
-	d.commit()
-	if len(d.upper.recordedOps) != 1 || !d.upper.recordedOps[0].Replace || d.upper.recordedOps[0].Offset != 0 || d.upper.recordedOps[0].Size != 2*bs {
-		t.Fatalf("full overwrite expected single Replace op, got %+v", d.upper.recordedOps)
-	}
-	if !bytes.Equal(d.upper.files[entry.LayerIno], fullNew) {
-		t.Fatalf("full overwrite content mismatch")
-	}
+	t.Run("full-overwrite-replace", func(t *testing.T) {
+		fullNew := makePattern(2*bs, 13)
+		if _, err := d.dev.WriteAt(fullNew, int64(basePhys)*bs); err != nil {
+			t.Fatalf("WriteAt fullNew: %v", err)
+		}
+		in := d.readInode(t, entry.Ext4Ino)
+		in.Size = 2 * bs
+		setInlineExtents(t, &in, []ext4meta.ExtentLeaf{{LogicalBlock: 0, Length: 2, PhysicalBlock: basePhys}})
+		d.writeInode(t, entry.Ext4Ino, in)
+		d.commit(t)
+		assertRecordedOps(t, "full-overwrite", d.upper.recordedOps, []recordedWriteOp{{
+			Ino:       entry.LayerIno,
+			Offset:    0,
+			Size:      2 * bs,
+			Replace:   true,
+			BytesRead: 2 * bs,
+		}})
+		assertBytesEqual(t, "full-overwrite", d.upper.files[entry.LayerIno], fullNew)
+	})
 
-	in = d.readInode(entry.Ext4Ino)
-	in.Size = 0
-	setInlineExtents(&in, nil)
-	d.writeInode(entry.Ext4Ino, in)
-	d.commit()
-	if len(d.upper.recordedOps) != 1 || !d.upper.recordedOps[0].Replace || d.upper.recordedOps[0].Size != 0 {
-		t.Fatalf("truncate-to-0 expected single Replace(0), got %+v", d.upper.recordedOps)
-	}
-	if len(d.upper.files[entry.LayerIno]) != 0 {
-		t.Fatalf("expected empty file after truncate-to-0")
-	}
+	t.Run("truncate-to-zero", func(t *testing.T) {
+		in := d.readInode(t, entry.Ext4Ino)
+		in.Size = 0
+		setInlineExtents(t, &in, nil)
+		d.writeInode(t, entry.Ext4Ino, in)
+		d.commit(t)
+		assertRecordedOps(t, "truncate-to-zero", d.upper.recordedOps, []recordedWriteOp{{
+			Ino:     entry.LayerIno,
+			Offset:  0,
+			Size:    0,
+			Replace: true,
+		}})
+		if got := len(d.upper.files[entry.LayerIno]); got != 0 {
+			t.Errorf("len(file) after truncate-to-0 = %d, want 0", got)
+		}
+	})
 
-	in = d.readInode(entry.Ext4Ino)
-	in.Mtime = in.Mtime.Add(time.Minute)
-	d.writeInode(entry.Ext4Ino, in)
-	d.commit()
-	if d.upper.batchCalls != 0 || len(d.upper.recordedOps) != 0 {
-		t.Fatalf("expected 0 writes on unchanged empty file, got %+v", d.upper.recordedOps)
-	}
+	t.Run("unchanged-empty-file", func(t *testing.T) {
+		in := d.readInode(t, entry.Ext4Ino)
+		in.Mtime = in.Mtime.Add(time.Minute)
+		d.writeInode(t, entry.Ext4Ino, in)
+		d.commit(t)
+		if d.upper.batchCalls != 0 || len(d.upper.recordedOps) != 0 {
+			t.Errorf("WriteFilesBatch on unchanged empty file = (calls=%d ops=%+v), want 0", d.upper.batchCalls, d.upper.recordedOps)
+		}
+	})
 }

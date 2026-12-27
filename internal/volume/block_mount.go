@@ -99,7 +99,6 @@ func (s *Store) OpenBlockMount(ctx context.Context, opts AcquireMountOptions) (*
 		DirectIO:           s.blockDirectIO,
 		Logger:             s.logger,
 		SlowBlockThreshold: s.slowBlockThreshold,
-		Stats:              s.imgCache.IOStatsPtr(),
 	}
 	cow, err = ext4blk.NewCoWDeviceWithOptions(sharedImg, workDir, devID, readOnly, cowOpts)
 	if err != nil {

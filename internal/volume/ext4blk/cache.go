@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -20,23 +19,7 @@ import (
 
 const DefaultMaxIdleImages = 16
 
-var (
-	ErrNilContext    = errors.New("ext4blk: nil context")
-	ErrInvalidInput  = errors.New("ext4blk: invalid input")
-	ErrClosed        = errors.New("ext4blk: closed")
-	ErrReadOnly      = errors.New("ext4blk: device is read-only")
-	ErrOutOfRange    = errors.New("ext4blk: offset out of range")
-	ErrInvalidFormat = errors.New("ext4blk: invalid ext4 format")
-	ErrQuotaExceeded = errors.New("ext4blk: quota exceeded")
-)
-
-type ExtentReader interface {
-	ReadExtent(ctx context.Context, ext layer.FileExtent, dst []byte, relOff int64) (int, error)
-}
-
-type BatchExtentReader interface {
-	ReadExtentBatch(ctx context.Context, reqs []layer.ExtentReadRequest) ([]layer.ExtentReadResult, error)
-}
+type bundleLoader = func(ctx context.Context) (*ext4meta.Bundle, error)
 
 type metaIndexEntry struct {
 	lba     uint64
@@ -59,20 +42,20 @@ type cachedImage struct {
 }
 
 func (ci *cachedImage) destroy() error {
-	var firstErr error
+	var errs []error
 	if ci.metaFile != nil {
-		if err := ci.metaFile.Close(); err != nil && firstErr == nil {
-			firstErr = err
+		if err := ci.metaFile.Close(); err != nil {
+			errs = append(errs, fmt.Errorf("close meta file %s: %w", ci.metaPath, err))
 		}
 		ci.metaFile = nil
 	}
 	if ci.metaPath != "" {
-		if err := os.Remove(ci.metaPath); err != nil && !errors.Is(err, os.ErrNotExist) && firstErr == nil {
-			firstErr = err
+		if err := os.Remove(ci.metaPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+			errs = append(errs, fmt.Errorf("remove meta file %s: %w", ci.metaPath, err))
 		}
 		ci.metaPath = ""
 	}
-	return firstErr
+	return errors.Join(errs...)
 }
 
 type inflightLoad struct {
@@ -81,10 +64,10 @@ type inflightLoad struct {
 }
 
 type ImageCache struct {
-	cacheDir string
-	maxIdle  int
-	seq      atomic.Uint64
-	ioStats  IOStats
+	dir     string
+	maxIdle int
+	seq     atomic.Uint64
+	ioStats ioStats
 
 	mu       sync.Mutex
 	closed   bool
@@ -101,10 +84,10 @@ func NewImageCache(cacheDir string, maxIdle int) (*ImageCache, error) {
 		return nil, fmt.Errorf("%w: maxIdle must not be negative", ErrInvalidInput)
 	}
 	if err := os.MkdirAll(cacheDir, 0o755); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("create image cache dir %s: %w", cacheDir, err)
 	}
 	return &ImageCache{
-		cacheDir: cacheDir,
+		dir:      cacheDir,
 		maxIdle:  maxIdle,
 		entries:  make(map[layer.LayerID]*cachedImage),
 		inflight: make(map[layer.LayerID]*inflightLoad),
@@ -112,17 +95,12 @@ func NewImageCache(cacheDir string, maxIdle int) (*ImageCache, error) {
 	}, nil
 }
 
-func (c *ImageCache) Acquire(
-	ctx context.Context,
-	layerID layer.LayerID,
-	loader func(ctx context.Context) (*ext4meta.Bundle, error),
-	reader ExtentReader,
-) (*SharedImage, error) {
+func (c *ImageCache) Acquire(ctx context.Context, layerID layer.LayerID, loader bundleLoader, reader ExtentReader) (*SharedImage, error) {
 	if ctx == nil {
 		return nil, ErrNilContext
 	}
 	if err := layer.ValidateLayerID(layerID); err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrInvalidInput, err)
+		return nil, fmt.Errorf("%w: %w", ErrInvalidInput, err)
 	}
 	if loader == nil {
 		return nil, fmt.Errorf("%w: loader must not be nil", ErrInvalidInput)
@@ -132,33 +110,25 @@ func (c *ImageCache) Acquire(
 	}
 
 	for {
-		c.mu.Lock()
-		if c.closed {
-			c.mu.Unlock()
-			return nil, ErrClosed
+		entry, call, isLeader, err := c.acquireExistingOrJoin(layerID)
+		if err != nil {
+			return nil, err
 		}
-		if entry, ok := c.entries[layerID]; ok {
-			if entry.lruElem != nil {
-				c.lru.Remove(entry.lruElem)
-				entry.lruElem = nil
-			}
-			entry.refs++
-			c.mu.Unlock()
+		if entry != nil {
 			return &SharedImage{
 				cache:  c,
 				entry:  entry,
 				reader: reader,
 			}, nil
 		}
-		if call, ok := c.inflight[layerID]; ok {
-			c.mu.Unlock()
+		if !isLeader {
 			select {
 			case <-call.done:
 			case <-ctx.Done():
 				return nil, ctx.Err()
 			}
 			if call.err != nil {
-				if errors.Is(call.err, context.Canceled) && ctx.Err() == nil {
+				if (errors.Is(call.err, context.Canceled) || errors.Is(call.err, context.DeadlineExceeded)) && ctx.Err() == nil {
 					continue
 				}
 				return nil, call.err
@@ -166,32 +136,10 @@ func (c *ImageCache) Acquire(
 			continue
 		}
 
-		call := &inflightLoad{done: make(chan struct{})}
-		c.inflight[layerID] = call
-		c.mu.Unlock()
-
-		entry, loadErr := c.loadEntry(ctx, layerID, loader)
-
-		c.mu.Lock()
-		delete(c.inflight, layerID)
-		if loadErr != nil {
-			call.err = loadErr
-			close(call.done)
-			c.mu.Unlock()
-			return nil, loadErr
+		entry, err = c.runLeaderLoad(ctx, layerID, call, loader)
+		if err != nil {
+			return nil, err
 		}
-		if c.closed {
-			call.err = ErrClosed
-			close(call.done)
-			c.mu.Unlock()
-			_ = entry.destroy()
-			return nil, ErrClosed
-		}
-		entry.refs = 1
-		c.entries[layerID] = entry
-		close(call.done)
-		c.mu.Unlock()
-
 		return &SharedImage{
 			cache:  c,
 			entry:  entry,
@@ -200,11 +148,86 @@ func (c *ImageCache) Acquire(
 	}
 }
 
-func (c *ImageCache) loadEntry(
-	ctx context.Context,
-	layerID layer.LayerID,
-	loader func(ctx context.Context) (*ext4meta.Bundle, error),
-) (*cachedImage, error) {
+func (c *ImageCache) acquireExistingOrJoin(layerID layer.LayerID) (*cachedImage, *inflightLoad, bool, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if c.closed {
+		return nil, nil, false, ErrClosed
+	}
+	if entry, ok := c.entries[layerID]; ok {
+		if entry.lruElem != nil {
+			c.lru.Remove(entry.lruElem)
+			entry.lruElem = nil
+		}
+		entry.refs++
+		return entry, nil, false, nil
+	}
+	if call, ok := c.inflight[layerID]; ok {
+		return nil, call, false, nil
+	}
+	call := &inflightLoad{done: make(chan struct{})}
+	c.inflight[layerID] = call
+	return nil, call, true, nil
+}
+
+func (c *ImageCache) runLeaderLoad(ctx context.Context, layerID layer.LayerID, call *inflightLoad, loader bundleLoader) (*cachedImage, error) {
+	completed := false
+	defer func() {
+		if !completed {
+			c.abortInflightLoad(layerID, call, fmt.Errorf("%w: loader panicked", ErrInvalidFormat))
+		}
+	}()
+
+	entry, loadErr := c.loadEntry(ctx, layerID, loader)
+	completed = true
+
+	destroyEntry, err := c.finishLoad(layerID, call, entry, loadErr)
+	if destroyEntry != nil {
+		_ = destroyEntry.destroy()
+	}
+	if err != nil {
+		return nil, err
+	}
+	return entry, nil
+}
+
+func (c *ImageCache) abortInflightLoad(layerID layer.LayerID, call *inflightLoad, err error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.inflight[layerID] == call {
+		delete(c.inflight, layerID)
+		call.err = err
+		close(call.done)
+	}
+}
+
+func (c *ImageCache) finishLoad(layerID layer.LayerID, call *inflightLoad, entry *cachedImage, loadErr error) (*cachedImage, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	delete(c.inflight, layerID)
+	if loadErr != nil {
+		call.err = loadErr
+		close(call.done)
+		return nil, loadErr
+	}
+	if c.closed {
+		call.err = ErrClosed
+		close(call.done)
+		return entry, ErrClosed
+	}
+	entry.refs = 1
+	c.entries[layerID] = entry
+	close(call.done)
+	return nil, nil
+}
+
+func cmpMetaBlock(a, b ext4meta.MetaBlock) int {
+	return cmp.Compare(a.LBA, b.LBA)
+}
+
+func (c *ImageCache) loadEntry(ctx context.Context, layerID layer.LayerID, loader bundleLoader) (*cachedImage, error) {
 	bundle, err := loader(ctx)
 	if err != nil {
 		return nil, err
@@ -224,76 +247,20 @@ func (c *ImageCache) loadEntry(
 	}
 
 	metaBlocks := bundle.MetaBlocks
-	if !slices.IsSortedFunc(metaBlocks, func(a, b ext4meta.MetaBlock) int {
-		return cmp.Compare(a.LBA, b.LBA)
-	}) {
+	if !slices.IsSortedFunc(metaBlocks, cmpMetaBlock) {
 		metaBlocks = slices.Clone(metaBlocks)
-		slices.SortFunc(metaBlocks, func(a, b ext4meta.MetaBlock) int {
-			return cmp.Compare(a.LBA, b.LBA)
-		})
+		slices.SortFunc(metaBlocks, cmpMetaBlock)
 	}
 
-	tmpFile, err := os.CreateTemp(c.cacheDir, "meta-*.tmp")
+	metaPath, metaFile, metaIndex, manifestOff, manifestLen, err := writeMetaFile(
+		c.dir,
+		layerID,
+		c.seq.Add(1),
+		blockSize,
+		metaBlocks,
+		&bundle.BaseManifest,
+	)
 	if err != nil {
-		return nil, err
-	}
-	tmpPath := tmpFile.Name()
-	cleanupTmp := true
-	defer func() {
-		if cleanupTmp {
-			_ = tmpFile.Close()
-			_ = os.Remove(tmpPath)
-		}
-	}()
-
-	metaIndex := make([]metaIndexEntry, 0, len(metaBlocks))
-	var curOff int64
-	for _, mb := range metaBlocks {
-		if len(mb.Data) != int(blockSize) {
-			return nil, fmt.Errorf("%w: meta block %d length %d != %d", ErrInvalidFormat, mb.LBA, len(mb.Data), blockSize)
-		}
-		n, writeErr := tmpFile.Write(mb.Data)
-		if writeErr != nil {
-			return nil, writeErr
-		}
-		if n != len(mb.Data) {
-			return nil, io.ErrShortWrite
-		}
-		metaIndex = append(metaIndex, metaIndexEntry{
-			lba:     mb.LBA,
-			fileOff: curOff,
-		})
-		curOff += int64(blockSize)
-	}
-
-	manifestBytes, _, err := ext4meta.EncodeBaseManifest(&bundle.BaseManifest)
-	if err != nil {
-		return nil, err
-	}
-	manifestOff := curOff
-	n, writeErr := tmpFile.Write(manifestBytes)
-	if writeErr != nil {
-		return nil, writeErr
-	}
-	if n != len(manifestBytes) {
-		return nil, io.ErrShortWrite
-	}
-	manifestLen := int64(len(manifestBytes))
-
-	if err := tmpFile.Close(); err != nil {
-		return nil, err
-	}
-
-	finalName := fmt.Sprintf("%s-%d.meta", sanitizeFilename(string(layerID)), c.seq.Add(1))
-	finalPath := filepath.Join(c.cacheDir, finalName)
-	if err := os.Rename(tmpPath, finalPath); err != nil {
-		return nil, err
-	}
-	cleanupTmp = false
-
-	metaFile, err := os.Open(finalPath)
-	if err != nil {
-		_ = os.Remove(finalPath)
 		return nil, err
 	}
 
@@ -309,7 +276,7 @@ func (c *ImageCache) loadEntry(
 		layerID:     layerID,
 		diskSize:    bundle.DiskSizeBytes,
 		blockSize:   blockSize,
-		metaPath:    finalPath,
+		metaPath:    metaPath,
 		metaFile:    metaFile,
 		metaIndex:   metaIndex,
 		dataRuns:    dataRuns,
@@ -318,50 +285,117 @@ func (c *ImageCache) loadEntry(
 	}, nil
 }
 
+func writeMetaFile(
+	cacheDir string,
+	layerID layer.LayerID,
+	seq uint64,
+	blockSize uint32,
+	metaBlocks []ext4meta.MetaBlock,
+	manifest *ext4meta.BaseManifest,
+) (string, *os.File, []metaIndexEntry, int64, int64, error) {
+	tmpFile, err := os.CreateTemp(cacheDir, "meta-*.tmp")
+	if err != nil {
+		return "", nil, nil, 0, 0, fmt.Errorf("create temp meta file: %w", err)
+	}
+	tmpPath := tmpFile.Name()
+	cleanupTmp := true
+	defer func() {
+		if cleanupTmp {
+			_ = tmpFile.Close()
+			_ = os.Remove(tmpPath)
+		}
+	}()
+
+	metaIndex := make([]metaIndexEntry, 0, len(metaBlocks))
+	var curOff int64
+	for _, mb := range metaBlocks {
+		if len(mb.Data) != int(blockSize) {
+			return "", nil, nil, 0, 0, fmt.Errorf("%w: meta block %d length %d != %d", ErrInvalidFormat, mb.LBA, len(mb.Data), blockSize)
+		}
+		if _, err := tmpFile.Write(mb.Data); err != nil {
+			return "", nil, nil, 0, 0, fmt.Errorf("write meta block %d: %w", mb.LBA, err)
+		}
+		metaIndex = append(metaIndex, metaIndexEntry{
+			lba:     mb.LBA,
+			fileOff: curOff,
+		})
+		curOff += int64(blockSize)
+	}
+
+	manifestBytes, _, err := ext4meta.EncodeBaseManifest(manifest)
+	if err != nil {
+		return "", nil, nil, 0, 0, fmt.Errorf("%w: encode base manifest: %w", ErrInvalidFormat, err)
+	}
+	manifestOff := curOff
+	if _, err := tmpFile.Write(manifestBytes); err != nil {
+		return "", nil, nil, 0, 0, fmt.Errorf("write base manifest: %w", err)
+	}
+	manifestLen := int64(len(manifestBytes))
+
+	if err := tmpFile.Close(); err != nil {
+		return "", nil, nil, 0, 0, fmt.Errorf("close temp meta file: %w", err)
+	}
+
+	finalName := fmt.Sprintf("%s-%d.meta", sanitizeFilename(string(layerID)), seq)
+	finalPath := filepath.Join(cacheDir, finalName)
+	if err := os.Rename(tmpPath, finalPath); err != nil {
+		return "", nil, nil, 0, 0, fmt.Errorf("rename meta file: %w", err)
+	}
+	cleanupTmp = false
+
+	metaFile, err := os.Open(finalPath)
+	if err != nil {
+		_ = os.Remove(finalPath)
+		return "", nil, nil, 0, 0, fmt.Errorf("open meta file: %w", err)
+	}
+	return finalPath, metaFile, metaIndex, manifestOff, manifestLen, nil
+}
+
 func (c *ImageCache) releaseEntry(entry *cachedImage) error {
-	var toDestroy []*cachedImage
+	toDestroy := c.collectEvictions(entry)
+	return destroyEntries(toDestroy)
+}
 
+func (c *ImageCache) collectEvictions(entry *cachedImage) []*cachedImage {
 	c.mu.Lock()
-	entry.refs--
-	if entry.refs == 0 {
-		if c.closed || c.maxIdle == 0 {
-			delete(c.entries, entry.layerID)
-			toDestroy = append(toDestroy, entry)
-		} else {
-			entry.lruElem = c.lru.PushFront(entry)
-			for c.lru.Len() > c.maxIdle {
-				back := c.lru.Back()
-				if back == nil {
-					break
-				}
-				c.lru.Remove(back)
-				victim := back.Value.(*cachedImage)
-				victim.lruElem = nil
-				delete(c.entries, victim.layerID)
-				toDestroy = append(toDestroy, victim)
-			}
-		}
-	}
-	c.mu.Unlock()
+	defer c.mu.Unlock()
 
-	var firstErr error
-	for _, item := range toDestroy {
-		if err := item.destroy(); err != nil && firstErr == nil {
-			firstErr = err
-		}
+	entry.refs--
+	if entry.refs > 0 {
+		return nil
 	}
-	return firstErr
+	if c.closed || c.maxIdle == 0 {
+		delete(c.entries, entry.layerID)
+		return []*cachedImage{entry}
+	}
+
+	var toDestroy []*cachedImage
+	entry.lruElem = c.lru.PushFront(entry)
+	for c.lru.Len() > c.maxIdle {
+		back := c.lru.Back()
+		c.lru.Remove(back)
+		victim := back.Value.(*cachedImage)
+		victim.lruElem = nil
+		delete(c.entries, victim.layerID)
+		toDestroy = append(toDestroy, victim)
+	}
+	return toDestroy
 }
 
 func (c *ImageCache) Close() error {
-	var toDestroy []*cachedImage
+	toDestroy := c.drainIdleEntries()
+	return destroyEntries(toDestroy)
+}
 
+func (c *ImageCache) drainIdleEntries() []*cachedImage {
 	c.mu.Lock()
+	defer c.mu.Unlock()
+
 	if c.closed {
-		c.mu.Unlock()
 		return nil
 	}
 	c.closed = true
+	var toDestroy []*cachedImage
 	for id, entry := range c.entries {
 		if entry.refs == 0 {
 			if entry.lruElem != nil {
@@ -372,274 +406,36 @@ func (c *ImageCache) Close() error {
 			toDestroy = append(toDestroy, entry)
 		}
 	}
-	c.mu.Unlock()
-
-	var firstErr error
-	for _, item := range toDestroy {
-		if err := item.destroy(); err != nil && firstErr == nil {
-			firstErr = err
-		}
-	}
-	return firstErr
+	return toDestroy
 }
 
-func (c *ImageCache) Stats() (total int, idle int) {
+func destroyEntries(entries []*cachedImage) error {
+	var errs []error
+	for _, item := range entries {
+		if err := item.destroy(); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func (c *ImageCache) Stats() (total, idle int) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return len(c.entries), c.lru.Len()
 }
 
-func (c *ImageCache) IOStats() IOStatsSnapshot {
+func (c *ImageCache) IOStats() IOStats {
 	if c == nil {
-		return IOStatsSnapshot{}
+		return IOStats{}
 	}
-	return c.ioStats.Snapshot()
-}
-
-func (c *ImageCache) IOStatsPtr() *IOStats {
-	if c == nil {
-		return nil
-	}
-	return &c.ioStats
-}
-
-type SharedImage struct {
-	cache    *ImageCache
-	entry    *cachedImage
-	reader   ExtentReader
-	released atomic.Bool
-}
-
-func (s *SharedImage) LoadBaseManifest() (*ext4meta.BaseManifest, error) {
-	if s.released.Load() {
-		return nil, ErrClosed
-	}
-	sr := io.NewSectionReader(s.entry.metaFile, s.entry.manifestOff, s.entry.manifestLen)
-	return ext4meta.DecodeBaseManifest(sr)
-}
-
-func (s *SharedImage) Size() int64 {
-	return s.entry.diskSize
-}
-
-func (s *SharedImage) BlockSize() uint32 {
-	return s.entry.blockSize
-}
-
-func (s *SharedImage) Release() error {
-	if s == nil || s.cache == nil || s.entry == nil {
-		return nil
-	}
-	if !s.released.CompareAndSwap(false, true) {
-		return nil
-	}
-	return s.cache.releaseEntry(s.entry)
-}
-
-func (s *SharedImage) ReadAt(p []byte, off int64) (int, error) {
-	if s.released.Load() {
-		return 0, ErrClosed
-	}
-	if off < 0 {
-		return 0, ErrOutOfRange
-	}
-	if len(p) == 0 {
-		return 0, nil
-	}
-	if off >= s.entry.diskSize {
-		return 0, io.EOF
-	}
-
-	var eofErr error
-	req := p
-	if int64(len(req)) > s.entry.diskSize-off {
-		req = p[:s.entry.diskSize-off]
-		eofErr = io.EOF
-	}
-
-	bs := int64(s.entry.blockSize)
-	var batch []layer.ExtentReadRequest
-	done := 0
-	for done < len(req) {
-		curOff := off + int64(done)
-		lba := uint64(curOff / bs)
-		inBlkOff := curOff % bs
-		take := min(int64(len(req)-done), bs-inBlkOff)
-
-		if fileOff, ok := findMetaBlock(s.entry.metaIndex, lba); ok {
-			dst := req[done : done+int(take)]
-			n, err := s.entry.metaFile.ReadAt(dst, fileOff+inBlkOff)
-			if err != nil {
-				return done + n, err
-			}
-			if s.cache != nil {
-				s.cache.ioStats.readMetaCacheHitOps.Add(1)
-			}
-			done += int(take)
-			continue
-		}
-
-		segStart := done
-		segEnd := done + int(take)
-		for segEnd < len(req) {
-			nextOff := off + int64(segEnd)
-			nextLBA := uint64(nextOff / bs)
-			if _, ok := findMetaBlock(s.entry.metaIndex, nextLBA); ok {
-				break
-			}
-			nextTake := min(int64(len(req)-segEnd), bs-(nextOff%bs))
-			segEnd += int(nextTake)
-		}
-
-		s.collectDataRunRequests(uint64(curOff), uint64(off+int64(segEnd)), req[segStart:segEnd], &batch)
-		done = segEnd
-	}
-
-	if err := s.executeExtentBatch(context.Background(), batch); err != nil {
-		return 0, err
-	}
-	if len(batch) > 0 && s.cache != nil {
-		s.cache.ioStats.readObjectStoreMissOps.Add(int64(len(batch)))
-	}
-	return len(req), eofErr
-}
-
-func (s *SharedImage) collectDataRunRequests(segStart, segEnd uint64, segDst []byte, batch *[]layer.ExtentReadRequest) {
-	if segStart >= segEnd {
-		return
-	}
-	runs := s.entry.dataRuns
-	if len(runs) == 0 {
-		clear(segDst)
-		return
-	}
-	bs := uint64(s.entry.blockSize)
-	startLBA := segStart / bs
-	endLBA := (segEnd - 1) / bs
-	idx := findFirstDataRun(runs, startLBA)
-
-	var covered uint64
-	for i := idx; i < len(runs); i++ {
-		r := runs[i]
-		if r.StartLBA > endLBA {
-			break
-		}
-		if r.ValidBytes == 0 {
-			continue
-		}
-
-		diskValidStart := r.StartLBA*bs + uint64(r.BlockOffset)
-		diskValidEnd := diskValidStart + r.ValidBytes
-		ovStart := max(segStart, diskValidStart)
-		ovEnd := min(segEnd, diskValidEnd)
-		if ovStart >= ovEnd {
-			continue
-		}
-
-		dstStart := ovStart - segStart
-		dstEnd := ovEnd - segStart
-		if dstStart > covered {
-			clear(segDst[covered:dstStart])
-		}
-		if dstEnd > covered {
-			covered = dstEnd
-		}
-		relOff := int64(ovStart - diskValidStart)
-
-		*batch = append(*batch, layer.ExtentReadRequest{
-			Extent: r.Extent,
-			RelOff: relOff,
-			Dst:    segDst[dstStart:dstEnd],
-		})
-	}
-	if covered < uint64(len(segDst)) {
-		clear(segDst[covered:])
-	}
-}
-
-func (s *SharedImage) executeExtentBatch(ctx context.Context, batch []layer.ExtentReadRequest) error {
-	if len(batch) == 0 {
-		return nil
-	}
-	if s.reader == nil {
-		return fmt.Errorf("%w: extent reader is nil", ErrInvalidInput)
-	}
-	if len(batch) == 1 {
-		req := batch[0]
-		n, err := s.reader.ReadExtent(ctx, req.Extent, req.Dst, req.RelOff)
-		if err != nil && !errors.Is(err, io.EOF) {
-			return err
-		}
-		if n < len(req.Dst) {
-			return io.ErrUnexpectedEOF
-		}
-		return nil
-	}
-
-	if br, ok := s.reader.(BatchExtentReader); ok {
-		results, err := br.ReadExtentBatch(ctx, batch)
-		if err != nil {
-			return err
-		}
-		if len(results) != len(batch) {
-			return io.ErrUnexpectedEOF
-		}
-		for i, res := range results {
-			if res.Err != nil && !errors.Is(res.Err, io.EOF) {
-				return res.Err
-			}
-			if res.N < len(batch[i].Dst) {
-				return io.ErrUnexpectedEOF
-			}
-		}
-		return nil
-	}
-
-	for _, req := range batch {
-		n, err := s.reader.ReadExtent(ctx, req.Extent, req.Dst, req.RelOff)
-		if err != nil && !errors.Is(err, io.EOF) {
-			return err
-		}
-		if n < len(req.Dst) {
-			return io.ErrUnexpectedEOF
-		}
-	}
-	return nil
-}
-
-func findMetaBlock(index []metaIndexEntry, lba uint64) (int64, bool) {
-	lo, hi := 0, len(index)
-	for lo < hi {
-		mid := lo + (hi-lo)/2
-		if index[mid].lba < lba {
-			lo = mid + 1
-		} else {
-			hi = mid
-		}
-	}
-	if lo < len(index) && index[lo].lba == lba {
-		return index[lo].fileOff, true
-	}
-	return 0, false
-}
-
-func findFirstDataRun(runs []ext4meta.DataRun, lba uint64) int {
-	lo, hi := 0, len(runs)
-	for lo < hi {
-		mid := lo + (hi-lo)/2
-		if runs[mid].StartLBA+runs[mid].BlockCount <= lba {
-			lo = mid + 1
-		} else {
-			hi = mid
-		}
-	}
-	return lo
+	return c.ioStats.snapshot()
 }
 
 func sanitizeFilename(raw string) string {
 	var b strings.Builder
 	b.Grow(len(raw))
-	for i := 0; i < len(raw); i++ {
+	for i := range len(raw) {
 		ch := raw[i]
 		if (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '-' || ch == '_' {
 			b.WriteByte(ch)

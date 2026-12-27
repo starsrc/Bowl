@@ -486,10 +486,48 @@ func TestUpperRealTimeQuotaAndLifecycle(t *testing.T) {
 		t.Fatalf("QuotaLimits() = (%d, %d), want (10, 4)", maxB, maxF)
 	}
 
+	var nilCtx context.Context
+	if _, err := upper.CreateFile(nilCtx, layer.RootIno, "nil-f", layer.CreateMeta{Mode: 0o644}); !errors.Is(err, ErrNilContext) {
+		t.Fatalf("CreateFile(nil ctx) = %v, want ErrNilContext", err)
+	}
+	if _, err := upper.Mkdir(nilCtx, layer.RootIno, "nil-d", layer.CreateMeta{Mode: 0o755}); !errors.Is(err, ErrNilContext) {
+		t.Fatalf("Mkdir(nil ctx) = %v, want ErrNilContext", err)
+	}
+	if _, err := upper.Symlink(nilCtx, layer.RootIno, "nil-s", "/x", layer.CreateMeta{Mode: 0o777}); !errors.Is(err, ErrNilContext) {
+		t.Fatalf("Symlink(nil ctx) = %v, want ErrNilContext", err)
+	}
+	if _, err := upper.Mknod(nilCtx, layer.RootIno, "nil-m", layer.KindFIFO, layer.CreateMeta{Mode: 0o644}); !errors.Is(err, ErrNilContext) {
+		t.Fatalf("Mknod(nil ctx) = %v, want ErrNilContext", err)
+	}
+
+	usageOf := func() Usage {
+		b, f := upper.CurrentUsage()
+		return Usage{Bytes: b, Files: f}
+	}
+	if u := usageOf(); u != (Usage{Bytes: 0, Files: 0}) {
+		t.Fatalf("Usage after nil-ctx creates = %+v, want {Bytes:0 Files:0}", u)
+	}
+
 	f1, err := upper.CreateFile(ctx, layer.RootIno, "f1", layer.CreateMeta{Mode: 0o644})
 	if err != nil {
 		t.Fatalf("CreateFile(f1) error = %v", err)
 	}
+	if _, err := upper.CreateFile(ctx, layer.RootIno, "f1", layer.CreateMeta{Mode: 0o644}); !errors.Is(err, layer.ErrAlreadyExists) {
+		t.Fatalf("CreateFile(duplicate f1) = %v, want layer.ErrAlreadyExists", err)
+	}
+	if _, err := upper.Mkdir(ctx, layer.RootIno, "f1", layer.CreateMeta{Mode: 0o755}); !errors.Is(err, layer.ErrAlreadyExists) {
+		t.Fatalf("Mkdir(duplicate f1) = %v, want layer.ErrAlreadyExists", err)
+	}
+	if _, err := upper.Symlink(ctx, layer.RootIno, "f1", "/f1", layer.CreateMeta{Mode: 0o777}); !errors.Is(err, layer.ErrAlreadyExists) {
+		t.Fatalf("Symlink(duplicate f1) = %v, want layer.ErrAlreadyExists", err)
+	}
+	if _, err := upper.Mknod(ctx, layer.RootIno, "f1", layer.KindFIFO, layer.CreateMeta{Mode: 0o644}); !errors.Is(err, layer.ErrAlreadyExists) {
+		t.Fatalf("Mknod(duplicate f1) = %v, want layer.ErrAlreadyExists", err)
+	}
+	if u := usageOf(); u != (Usage{Bytes: 0, Files: 1}) {
+		t.Fatalf("Usage after failed duplicate creates = %+v, want {Bytes:0 Files:1}", u)
+	}
+
 	dir1, err := upper.Mkdir(ctx, layer.RootIno, "d1", layer.CreateMeta{Mode: 0o755})
 	if err != nil {
 		t.Fatalf("Mkdir(d1) error = %v", err)
@@ -499,10 +537,6 @@ func TestUpperRealTimeQuotaAndLifecycle(t *testing.T) {
 	}
 	if _, err := upper.Mknod(ctx, layer.RootIno, "fifo1", layer.KindFIFO, layer.CreateMeta{Mode: 0o644}); err != nil {
 		t.Fatalf("Mknod(fifo1) error = %v", err)
-	}
-	usageOf := func() Usage {
-		b, f := upper.CurrentUsage()
-		return Usage{Bytes: b, Files: f}
 	}
 	if u := usageOf(); u != (Usage{Bytes: 0, Files: 4}) {
 		t.Fatalf("Usage after 4 creates = %+v, want {Bytes:0 Files:4}", u)
@@ -689,6 +723,15 @@ func TestUpperRealTimeQuotaAndLifecycle(t *testing.T) {
 	}
 	if _, err := upper.CreateFile(ctx, layer.RootIno, "x", layer.CreateMeta{Mode: 0o644}); !errors.Is(err, ErrUpperClosed) {
 		t.Fatalf("CreateFile after Close = %v, want ErrUpperClosed", err)
+	}
+	if _, err := upper.Mkdir(ctx, layer.RootIno, "x", layer.CreateMeta{Mode: 0o755}); !errors.Is(err, ErrUpperClosed) {
+		t.Fatalf("Mkdir after Close = %v, want ErrUpperClosed", err)
+	}
+	if _, err := upper.Symlink(ctx, layer.RootIno, "x", "/y", layer.CreateMeta{Mode: 0o777}); !errors.Is(err, ErrUpperClosed) {
+		t.Fatalf("Symlink after Close = %v, want ErrUpperClosed", err)
+	}
+	if _, err := upper.Mknod(ctx, layer.RootIno, "x", layer.KindFIFO, layer.CreateMeta{Mode: 0o644}); !errors.Is(err, ErrUpperClosed) {
+		t.Fatalf("Mknod after Close = %v, want ErrUpperClosed", err)
 	}
 
 	u2, err := env.store.openTempUpperFromCommit(ctx, vol, c0)
@@ -1568,5 +1611,141 @@ func TestCommitTempLayerSealFailureCleansUpEphemeralLayer(t *testing.T) {
 	}
 	if got := env.mustReadFile(t, vol.ID, string(c1.ID), "/ok.txt"); got != "recovered" {
 		t.Fatalf("/ok.txt = %q, want recovered", got)
+	}
+}
+
+type stubCreateEntryLayerStore struct {
+	layer.Store
+	calls int
+	err   error
+	next  layer.Ino
+}
+
+func (s *stubCreateEntryLayerStore) nextAttr(kind layer.Kind) (layer.Attr, error) {
+	s.calls++
+	if s.err != nil {
+		return layer.Attr{}, s.err
+	}
+	s.next++
+	return layer.Attr{Ino: s.next, Kind: kind, Nlink: 1}, nil
+}
+
+func (s *stubCreateEntryLayerStore) CreateFile(context.Context, layer.LayerID, layer.Ino, string, layer.CreateMeta) (layer.Attr, error) {
+	return s.nextAttr(layer.KindRegular)
+}
+
+func (s *stubCreateEntryLayerStore) Mkdir(context.Context, layer.LayerID, layer.Ino, string, layer.CreateMeta) (layer.Attr, error) {
+	return s.nextAttr(layer.KindDir)
+}
+
+func (s *stubCreateEntryLayerStore) Symlink(context.Context, layer.LayerID, layer.Ino, string, string, layer.CreateMeta) (layer.Attr, error) {
+	return s.nextAttr(layer.KindSymlink)
+}
+
+func (s *stubCreateEntryLayerStore) Mknod(_ context.Context, _ layer.LayerID, _ layer.Ino, _ string, kind layer.Kind, _ layer.CreateMeta) (layer.Attr, error) {
+	return s.nextAttr(kind)
+}
+
+func TestUpperCreateEntryGuards(t *testing.T) {
+	ctx := context.Background()
+	var nilCtx context.Context
+	stub := &stubCreateEntryLayerStore{next: 100}
+	u := &upper{
+		layers: stub,
+		quota:  Quota{MaxFiles: 4},
+	}
+
+	ops := []struct {
+		name string
+		kind layer.Kind
+		call func(context.Context) (layer.Attr, error)
+	}{
+		{
+			name: "CreateFile",
+			kind: layer.KindRegular,
+			call: func(c context.Context) (layer.Attr, error) {
+				return u.CreateFile(c, layer.RootIno, "f", layer.CreateMeta{Mode: 0o644})
+			},
+		},
+		{
+			name: "Mkdir",
+			kind: layer.KindDir,
+			call: func(c context.Context) (layer.Attr, error) {
+				return u.Mkdir(c, layer.RootIno, "d", layer.CreateMeta{Mode: 0o755})
+			},
+		},
+		{
+			name: "Symlink",
+			kind: layer.KindSymlink,
+			call: func(c context.Context) (layer.Attr, error) {
+				return u.Symlink(c, layer.RootIno, "s", "/target", layer.CreateMeta{Mode: 0o777})
+			},
+		},
+		{
+			name: "Mknod",
+			kind: layer.KindFIFO,
+			call: func(c context.Context) (layer.Attr, error) {
+				return u.Mknod(c, layer.RootIno, "m", layer.KindFIFO, layer.CreateMeta{Mode: 0o644})
+			},
+		},
+	}
+
+	u.mu.Lock()
+	for _, op := range ops {
+		if _, err := op.call(nilCtx); !errors.Is(err, ErrNilContext) {
+			u.mu.Unlock()
+			t.Fatalf("%s(nil ctx) = %v, want ErrNilContext", op.name, err)
+		}
+	}
+	u.mu.Unlock()
+	if stub.calls != 0 {
+		t.Fatalf("layer store calls after nil ctx = %d, want 0", stub.calls)
+	}
+
+	layerErr := errors.New("layer create failed")
+	stub.err = layerErr
+	for _, op := range ops {
+		if _, err := op.call(ctx); !errors.Is(err, layerErr) {
+			t.Fatalf("%s(failing layer) = %v, want %v", op.name, err, layerErr)
+		}
+		if _, files := u.CurrentUsage(); files != 0 {
+			t.Fatalf("usedFiles after failed %s = %d, want 0", op.name, files)
+		}
+	}
+
+	stub.err = nil
+	for i, op := range ops {
+		attr, err := op.call(ctx)
+		if err != nil {
+			t.Fatalf("%s(success) error = %v", op.name, err)
+		}
+		if attr.Kind != op.kind {
+			t.Fatalf("%s(success) kind = %v, want %v", op.name, attr.Kind, op.kind)
+		}
+		if _, files := u.CurrentUsage(); files != int64(i+1) {
+			t.Fatalf("usedFiles after %s = %d, want %d", op.name, files, i+1)
+		}
+	}
+
+	callsBeforeQuota := stub.calls
+	for _, op := range ops {
+		if _, err := op.call(ctx); !errors.Is(err, ErrQuotaExceeded) {
+			t.Fatalf("%s(over quota) = %v, want ErrQuotaExceeded", op.name, err)
+		}
+	}
+	if stub.calls != callsBeforeQuota {
+		t.Fatalf("layer store calls when over quota = %d, want %d", stub.calls, callsBeforeQuota)
+	}
+
+	u.mu.Lock()
+	u.closed = true
+	u.mu.Unlock()
+	for _, op := range ops {
+		if _, err := op.call(ctx); !errors.Is(err, ErrUpperClosed) {
+			t.Fatalf("%s(closed at quota) = %v, want ErrUpperClosed", op.name, err)
+		}
+	}
+	if stub.calls != callsBeforeQuota {
+		t.Fatalf("layer store calls when closed = %d, want %d", stub.calls, callsBeforeQuota)
 	}
 }

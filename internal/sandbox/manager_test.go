@@ -311,12 +311,12 @@ type stubVolumeStore struct {
 
 func (s *stubVolumeStore) GetVolume(_ context.Context, id volume.VolumeID) (volume.Volume, error) {
 	s.getCalls.Add(1)
-	return volume.Volume{ID: id, Kind: volume.VolumeKindRootfs, DefaultBranch: "main"}, nil
+	return volume.Volume{ID: id, Kind: volume.KindRootfs, DefaultBranch: "main"}, nil
 }
 
-func (s *stubVolumeStore) CreateVolume(_ context.Context, _ volume.CreateVolumeOptions) (volume.Volume, volume.Commit, error) {
+func (s *stubVolumeStore) CreateVolume(_ context.Context, _ volume.CreateOptions) (volume.Volume, volume.Commit, error) {
 	s.createCalls.Add(1)
-	return volume.Volume{ID: "vol-created", Kind: volume.VolumeKindRootfs, DefaultBranch: "main"}, volume.Commit{ID: "c1"}, nil
+	return volume.Volume{ID: "vol-created", Kind: volume.KindRootfs, DefaultBranch: "main"}, volume.Commit{ID: "c1"}, nil
 }
 
 func (s *stubVolumeStore) DeleteVolume(_ context.Context, _ volume.VolumeID) error {

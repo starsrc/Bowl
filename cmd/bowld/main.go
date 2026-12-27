@@ -448,15 +448,15 @@ func NewApp(ctx context.Context, cfg Config) (*App, error) {
 	}
 
 	volStore, err := volume.New(ctx, volume.Options{
-		DB:                    pool,
-		Layers:                layerStore,
-		Objects:               objStore,
-		BlockDataDir:          cfg.EffectiveVolumeBlockDataDir(),
-		BlockDirectIO:         cfg.Volume.BlockDirectIO,
-		MaxCachedImages:       cfg.Volume.MaxCachedImages,
-		DefaultVolumeMaxBytes: cfg.Volume.DefaultMaxBytes,
-		Logger:                logger,
-		SlowBlockThreshold:    cfg.Observability.SlowBlockThreshold,
+		DB:                 pool,
+		Layers:             layerStore,
+		Objects:            objStore,
+		BlockDataDir:       cfg.EffectiveVolumeBlockDataDir(),
+		BlockDirectIO:      cfg.Volume.BlockDirectIO,
+		MaxCachedImages:    cfg.Volume.MaxCachedImages,
+		DefaultMaxBytes:    cfg.Volume.DefaultMaxBytes,
+		Logger:             logger,
+		SlowBlockThreshold: cfg.Observability.SlowBlockThreshold,
 	})
 	if err != nil {
 		rollback()

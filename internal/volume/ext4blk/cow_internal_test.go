@@ -72,9 +72,9 @@ func makeInternalBaseImage(t *testing.T) (*ImageCache, *SharedImage) {
 
 func newInternalCoWDevice(t *testing.T, base *SharedImage, workDir, id string, readOnly bool) *CoWDevice {
 	t.Helper()
-	dev, err := NewCoWDeviceWithOptions(base, workDir, id, readOnly, CoWDeviceOptions{})
+	dev, err := NewCoWDevice(base, workDir, id, readOnly, CoWDeviceOptions{})
 	if err != nil {
-		t.Fatalf("NewCoWDeviceWithOptions(%q): %v", id, err)
+		t.Fatalf("NewCoWDevice(%q): %v", id, err)
 	}
 	t.Cleanup(func() { _ = dev.Close() })
 	return dev

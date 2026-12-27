@@ -49,9 +49,9 @@ func nextTestLayerID(prefix string) layer.LayerID {
 
 func newTestCoWDevice(t *testing.T, base *ext4blk.SharedImage, workDir, id string, readOnly bool) *ext4blk.CoWDevice {
 	t.Helper()
-	dev, err := ext4blk.NewCoWDeviceWithOptions(base, workDir, id, readOnly, ext4blk.CoWDeviceOptions{})
+	dev, err := ext4blk.NewCoWDevice(base, workDir, id, readOnly, ext4blk.CoWDeviceOptions{})
 	if err != nil {
-		t.Fatalf("NewCoWDeviceWithOptions(%q, readOnly=%v): %v", id, readOnly, err)
+		t.Fatalf("NewCoWDevice(%q, readOnly=%v): %v", id, readOnly, err)
 	}
 	t.Cleanup(func() { _ = dev.Close() })
 	return dev

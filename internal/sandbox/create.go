@@ -431,7 +431,7 @@ func (m *Manager) prepareCreateVolume(ctx context.Context, opts CreateOptions) (
 		if err != nil {
 			return preparedVolume{}, err
 		}
-		if vol.Kind != volume.VolumeKindRootfs {
+		if vol.Kind != volume.KindRootfs {
 			return preparedVolume{}, fmt.Errorf("%w: volume %s has kind %q", ErrVolumeKindMismatch, vol.ID, vol.Kind)
 		}
 		return preparedVolume{
@@ -458,9 +458,9 @@ func (m *Manager) prepareCreateVolume(ctx context.Context, opts CreateOptions) (
 	if err != nil {
 		return preparedVolume{}, err
 	}
-	vol, _, err := m.volumes.CreateVolume(ctx, volume.CreateVolumeOptions{
+	vol, _, err := m.volumes.CreateVolume(ctx, volume.CreateOptions{
 		Name:          opts.NewVolume.VolumeName,
-		Kind:          volume.VolumeKindRootfs,
+		Kind:          volume.KindRootfs,
 		Rootfs:        &src,
 		DefaultBranch: opts.NewVolume.DefaultBranch,
 		Quota:         opts.NewVolume.Quota,

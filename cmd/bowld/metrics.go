@@ -136,8 +136,9 @@ func writeObjectStoreMetrics(tw *obs.TextWriter, st objectstore.Stats) {
 }
 
 func writeVolumeMetrics(tw *obs.TextWriter, store *volume.Store) {
-	ioSt := store.Ext4BlkStats()
-	cacheTotal, cacheIdle := store.ImageCacheStats()
+	st := store.Stats()
+	ioSt := st.BlockIO
+	cacheTotal, cacheIdle := st.ImageCache.Total, st.ImageCache.Idle
 
 	tw.WriteHeader("bowl_ext4blk_reads_total", "counter", "Total ext4blk block reads by source.")
 	tw.WriteCounter("bowl_ext4blk_reads_total", []obs.Label{{Name: "source", Value: "delta_hit"}}, float64(ioSt.ReadDeltaHitOps))

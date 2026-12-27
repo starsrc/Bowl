@@ -17,7 +17,6 @@ import (
 	"github.com/starsrc/bowl/internal/obs"
 	"github.com/starsrc/bowl/internal/pgtest"
 	"github.com/starsrc/bowl/internal/volume"
-	"github.com/starsrc/bowl/internal/volume/ext4blk"
 )
 
 type syncBuffer struct {
@@ -66,12 +65,8 @@ type obsVolumeStore struct {
 	cacheIdle  int
 }
 
-func (s *obsVolumeStore) ImageCacheStats() (int, int) {
-	return s.cacheTotal, s.cacheIdle
-}
-
-func (s *obsVolumeStore) Ext4BlkStats() ext4blk.IOStats {
-	return ext4blk.IOStats{}
+func (s *obsVolumeStore) Stats() volume.Stats {
+	return volume.Stats{ImageCache: volume.ImageCacheStats{Total: s.cacheTotal, Idle: s.cacheIdle}}
 }
 
 func TestHTTPObservabilityControlWideEventsAndErrors(t *testing.T) {

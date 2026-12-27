@@ -152,12 +152,12 @@ func setupSandboxEnv(t *testing.T, egressOpts *egress.ManagerOptions) *sandboxTe
 
 	blockDataDir := filepath.Join(t.TempDir(), "volume-block")
 	volumes, err := volume.New(ctx, volume.Options{
-		DB:                    pool,
-		Layers:                layers,
-		Objects:               cache,
-		BlockDataDir:          blockDataDir,
-		MaxCachedImages:       8,
-		DefaultVolumeMaxBytes: 128 << 20,
+		DB:              pool,
+		Layers:          layers,
+		Objects:         cache,
+		BlockDataDir:    blockDataDir,
+		MaxCachedImages: 8,
+		DefaultMaxBytes: 128 << 20,
 	})
 	if err != nil {
 		t.Fatalf("volume.New: %v", err)
@@ -357,9 +357,9 @@ func TestValidationAndRollbackBehavior(t *testing.T) {
 		t.Fatalf("expected ErrInvalidInput for empty ImageRef, got %v", err)
 	}
 
-	dataVol, _, err := env.volumes.CreateVolume(ctx, volume.CreateVolumeOptions{
+	dataVol, _, err := env.volumes.CreateVolume(ctx, volume.CreateOptions{
 		Name: "data-only",
-		Kind: volume.VolumeKindData,
+		Kind: volume.KindData,
 	})
 	if err != nil {
 		t.Fatalf("CreateVolume data: %v", err)
@@ -421,9 +421,9 @@ func TestValidationAndRollbackBehavior(t *testing.T) {
 		t.Fatalf("expected no leaked volume on cache build failure: before=%d after=%d", len(volsBefore), len(volsAfterCacheFail))
 	}
 
-	existingVol, _, err := env.volumes.CreateVolume(ctx, volume.CreateVolumeOptions{
+	existingVol, _, err := env.volumes.CreateVolume(ctx, volume.CreateOptions{
 		Name: "preserve-me",
-		Kind: volume.VolumeKindRootfs,
+		Kind: volume.KindRootfs,
 		Rootfs: &volume.RootfsSource{
 			ImageRef:    "alpine:3.20",
 			BaseLayerID: env.baseLayer,
@@ -1178,9 +1178,9 @@ func TestROSandboxReadsCommittedHeadAndCannotMutate(t *testing.T) {
 	env := setupSandboxEnv(t, nil)
 	ctx := context.Background()
 
-	vol, _, err := env.volumes.CreateVolume(ctx, volume.CreateVolumeOptions{
+	vol, _, err := env.volumes.CreateVolume(ctx, volume.CreateOptions{
 		Name: "ro-head-vol",
-		Kind: volume.VolumeKindRootfs,
+		Kind: volume.KindRootfs,
 		Rootfs: &volume.RootfsSource{
 			ImageRef:    "bowl/base:v8",
 			BaseLayerID: env.baseLayer,
@@ -1263,9 +1263,9 @@ func TestWriteFileAutoCommitVisibleToNextRWSandbox(t *testing.T) {
 	env := setupSandboxEnv(t, nil)
 	ctx := context.Background()
 
-	vol, _, err := env.volumes.CreateVolume(ctx, volume.CreateVolumeOptions{
+	vol, _, err := env.volumes.CreateVolume(ctx, volume.CreateOptions{
 		Name: "writefile-autocommit-rw-vol",
-		Kind: volume.VolumeKindRootfs,
+		Kind: volume.KindRootfs,
 		Rootfs: &volume.RootfsSource{
 			ImageRef:    "bowl/base:v8",
 			BaseLayerID: env.baseLayer,

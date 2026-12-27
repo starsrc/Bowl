@@ -344,9 +344,9 @@ func TestCoWDeviceDirectIOOptionsAndBounce(t *testing.T) {
 
 	img := makeEmptyBaseImage(t, ic)
 	workDir := filepath.Join(t.TempDir(), "cow-dio")
-	dev, err := ext4blk.NewCoWDeviceWithOptions(img, workDir, "dio-dev", false, ext4blk.CoWDeviceOptions{DirectIO: true})
+	dev, err := ext4blk.NewCoWDevice(img, workDir, "dio-dev", false, ext4blk.CoWDeviceOptions{DirectIO: true})
 	if err != nil {
-		t.Fatalf("NewCoWDeviceWithOptions: %v", err)
+		t.Fatalf("NewCoWDevice: %v", err)
 	}
 	t.Cleanup(func() { _ = dev.Close() })
 

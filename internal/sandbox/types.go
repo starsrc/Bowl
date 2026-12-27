@@ -27,7 +27,7 @@ func (f ImageResolverFunc) Resolve(ctx context.Context, imageRef string) (volume
 
 type VolumeStore interface {
 	GetVolume(ctx context.Context, id volume.VolumeID) (volume.Volume, error)
-	CreateVolume(ctx context.Context, opts volume.CreateVolumeOptions) (volume.Volume, volume.Commit, error)
+	CreateVolume(ctx context.Context, opts volume.CreateOptions) (volume.Volume, volume.Commit, error)
 	DeleteVolume(ctx context.Context, id volume.VolumeID) error
 	OpenBlockMount(ctx context.Context, opts volume.AcquireMountOptions) (*volume.BlockMount, error)
 	ResolveRef(ctx context.Context, volID volume.VolumeID, ref string) (volume.Commit, error)

@@ -233,9 +233,9 @@ func (m *mockVolumeStore) nextID(prefix string) string {
 	return fmt.Sprintf("%s-%d", prefix, m.seq)
 }
 
-func (m *mockVolumeStore) ImageCacheStats() (int, int) { return 0, 0 }
+func (m *mockVolumeStore) Stats() volume.Stats { return volume.Stats{} }
 
-func (m *mockVolumeStore) CreateVolume(_ context.Context, opts volume.CreateVolumeOptions) (volume.Volume, volume.Commit, error) {
+func (m *mockVolumeStore) CreateVolume(_ context.Context, opts volume.CreateOptions) (volume.Volume, volume.Commit, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.forceErr != nil {
@@ -243,9 +243,9 @@ func (m *mockVolumeStore) CreateVolume(_ context.Context, opts volume.CreateVolu
 	}
 	kind := opts.Kind
 	if kind == "" {
-		kind = volume.VolumeKindData
+		kind = volume.KindData
 	}
-	if kind == volume.VolumeKindRootfs && opts.Rootfs == nil {
+	if kind == volume.KindRootfs && opts.Rootfs == nil {
 		return volume.Volume{}, volume.Commit{}, fmt.Errorf("%w: rootfs source required", volume.ErrInvalidInput)
 	}
 	id := opts.ID

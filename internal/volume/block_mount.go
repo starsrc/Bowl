@@ -9,26 +9,24 @@ import (
 	"sync"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/starsrc/bowl/internal/layer"
 	"github.com/starsrc/bowl/internal/volume/ext4blk"
 	"github.com/starsrc/bowl/internal/volume/ext4meta"
-	"github.com/starsrc/bowl/internal/volume/metadata/sqlcgen"
 )
-
-var _ ext4blk.UpperWriter = (*upper)(nil)
 
 const (
 	blockCleanupTimeout  = 10 * time.Second
 	lastManifestFileName = "last.manifest.zst"
+	branchDeltasDirName  = "branch-deltas"
 )
 
 type BlockMount struct {
 	store     *Store
-	readOnly  bool
 	workDir   string
 	sharedImg *ext4blk.SharedImage
 	cow       *ext4blk.CoWDevice
+
+	commitMu sync.Mutex
 
 	mu           sync.Mutex
 	mount        Mount
@@ -45,78 +43,72 @@ func (s *Store) OpenBlockMount(ctx context.Context, opts AcquireMountOptions) (*
 	if s.imgCache == nil || s.blockDataDir == "" {
 		return nil, fmt.Errorf("%w: BlockDataDir must be configured for OpenBlockMount", ErrInvalidInput)
 	}
-
 	mount, err := s.acquireMount(ctx, opts)
 	if err != nil {
 		return nil, err
 	}
 
-	var (
-		sharedImg *ext4blk.SharedImage
-		cow       *ext4blk.CoWDevice
-		workDir   string
-		committed bool
-	)
+	bm := &BlockMount{
+		store:        s,
+		mount:        mount,
+		baseCommitID: mount.CommitID,
+		baseLayerID:  mount.LayerID,
+	}
+	committed := false
 	defer func() {
-		if committed {
-			return
+		if !committed {
+			bm.rollbackOpen(ctx)
 		}
-		if cow != nil {
-			_ = cow.Close()
-		}
-		if workDir != "" {
-			_ = os.RemoveAll(workDir)
-		}
-		if sharedImg != nil {
-			_ = sharedImg.Release()
-		}
-		cleanCtx, cancel := context.WithTimeout(context.Background(), blockCleanupTimeout)
-		_ = s.releaseMount(cleanCtx, mount.ID)
-		cancel()
 	}()
 
-	readOnly := opts.Mode == MountModeRO
-	devID := opts.HolderID
-	if devID == "" {
-		devID = string(mount.ID)
-	}
-
-	sharedImg, err = s.imgCache.Acquire(ctx, mount.LayerID, func(loadCtx context.Context) (*ext4meta.Bundle, error) {
+	bm.sharedImg, err = s.imgCache.Acquire(ctx, mount.LayerID, func(loadCtx context.Context) (*ext4meta.Bundle, error) {
 		return s.loadExt4Meta(loadCtx, mount.LayerID)
 	}, s)
 	if err != nil {
 		return nil, err
 	}
 
+	readOnly := opts.Mode == MountModeRO
 	if !readOnly {
-		workDir = s.mountDeltaDir(mount.VolumeID, mount.ID)
-		if err := os.MkdirAll(workDir, 0o755); err != nil {
+		bm.workDir = s.mountDeltaDir(mount.VolumeID, mount.ID)
+		if err := os.MkdirAll(bm.workDir, 0o755); err != nil {
 			return nil, err
 		}
 	}
 
-	cowOpts := ext4blk.CoWDeviceOptions{
+	devID := opts.HolderID
+	if devID == "" {
+		devID = string(mount.ID)
+	}
+	bm.cow, err = ext4blk.NewCoWDevice(bm.sharedImg, bm.workDir, devID, readOnly, ext4blk.CoWDeviceOptions{
 		DirectIO:           s.blockDirectIO,
 		Logger:             s.logger,
 		SlowBlockThreshold: s.slowBlockThreshold,
-	}
-	cow, err = ext4blk.NewCoWDeviceWithOptions(sharedImg, workDir, devID, readOnly, cowOpts)
+	})
 	if err != nil {
 		return nil, mapExt4BlkErr(err)
 	}
-
-	bm := &BlockMount{
-		store:        s,
-		readOnly:     readOnly,
-		workDir:      workDir,
-		sharedImg:    sharedImg,
-		cow:          cow,
-		mount:        mount,
-		baseCommitID: mount.CommitID,
-		baseLayerID:  mount.LayerID,
-	}
 	committed = true
 	return bm, nil
+}
+
+func (b *BlockMount) rollbackOpen(ctx context.Context) {
+	var errs []error
+	if b.cow != nil {
+		errs = append(errs, b.cow.Close())
+	}
+	if b.workDir != "" {
+		errs = append(errs, os.RemoveAll(b.workDir))
+	}
+	if b.sharedImg != nil {
+		errs = append(errs, b.sharedImg.Release())
+	}
+	cleanupCtx, cancel := detachedCleanupContext(ctx, blockCleanupTimeout)
+	defer cancel()
+	errs = append(errs, b.store.releaseMount(cleanupCtx, b.mount.ID))
+	if err := errors.Join(errs...); err != nil {
+		b.store.logger.Warn("volume.open_block_mount_rollback_failed", "mount_id", string(b.mount.ID), "error", err)
+	}
 }
 
 func (b *BlockMount) ReadAt(p []byte, off int64) (int, error) {
@@ -165,8 +157,7 @@ func (b *BlockMount) Heartbeat(ctx context.Context, ttl time.Duration) (Mount, e
 		return Mount{}, ErrNilContext
 	}
 	b.mu.Lock()
-	closed := b.closed
-	mountID := b.mount.ID
+	closed, mountID := b.closed, b.mount.ID
 	b.mu.Unlock()
 	if closed {
 		return Mount{}, ErrNotFound
@@ -176,13 +167,16 @@ func (b *BlockMount) Heartbeat(ctx context.Context, ttl time.Duration) (Mount, e
 		return Mount{}, err
 	}
 	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.closed {
+		return Mount{}, ErrNotFound
+	}
 	b.mount = m
-	b.mu.Unlock()
 	return m, nil
 }
 
-func (b *BlockMount) Snapshot() (*ext4blk.FrozenSnapshot, error) {
-	if b.readOnly {
+func (b *BlockMount) Snapshot() (*BlockSnapshot, error) {
+	if b.ReadOnly() {
 		return nil, ErrReadOnly
 	}
 	snap, err := b.cow.Snapshot()
@@ -192,115 +186,68 @@ func (b *BlockMount) Snapshot() (*ext4blk.FrozenSnapshot, error) {
 	return snap, nil
 }
 
-func (b *BlockMount) AbortSnapshot(snap *ext4blk.FrozenSnapshot) error {
+func (b *BlockMount) AbortSnapshot(snap *BlockSnapshot) error {
 	return mapExt4BlkErr(b.cow.AbortSnapshot(snap))
 }
 
-func (b *BlockMount) loadLastManifest() (*ext4meta.BaseManifest, error) {
-	if b.manifestPath == "" {
-		m, err := b.sharedImg.LoadBaseManifest()
-		if err != nil {
-			return nil, mapExt4BlkErr(err)
-		}
-		return m, nil
-	}
-	return readBaseManifestFile(b.manifestPath)
+type blockCommitState struct {
+	mount          Mount
+	expectedParent CommitID
+	manifestPath   string
 }
 
-func (b *BlockMount) Commit(ctx context.Context, snap *ext4blk.FrozenSnapshot, opts CommitOptions) (Commit, error) {
+func (b *BlockMount) beginCommit(opts CommitOptions) (blockCommitState, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.closed {
+		return blockCommitState{}, ErrUpperClosed
+	}
+	expectedParent := opts.ExpectedParent
+	if expectedParent == "" {
+		expectedParent = b.baseCommitID
+	}
+	if err := validateCommitID(expectedParent); err != nil {
+		return blockCommitState{}, err
+	}
+	return blockCommitState{
+		mount:          b.mount,
+		expectedParent: expectedParent,
+		manifestPath:   b.manifestPath,
+	}, nil
+}
+
+func (b *BlockMount) Commit(ctx context.Context, snap *BlockSnapshot, opts CommitOptions) (Commit, error) {
 	if ctx == nil {
 		return Commit{}, ErrNilContext
 	}
 	if err := ctx.Err(); err != nil {
 		return Commit{}, err
 	}
-	if b.readOnly {
+	if b.ReadOnly() {
 		return Commit{}, ErrReadOnly
 	}
 	if snap == nil {
 		return Commit{}, fmt.Errorf("%w: snapshot must not be nil", ErrInvalidInput)
 	}
 
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if b.closed {
-		return Commit{}, ErrUpperClosed
-	}
+	b.commitMu.Lock()
+	defer b.commitMu.Unlock()
 
-	expectedParent := opts.ExpectedParent
-	if expectedParent == "" {
-		expectedParent = b.baseCommitID
-	}
-	if err := ValidateCommitID(expectedParent); err != nil {
-		return Commit{}, err
-	}
-
-	var (
-		vol        Volume
-		baseCommit Commit
-	)
-	err := b.store.withReadTx(ctx, func(q *sqlcgen.Queries) error {
-		volRow, err := q.GetVolume(ctx, string(b.mount.VolumeID))
-		if err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				return ErrNotFound
-			}
-			return err
-		}
-		branchRow, err := q.GetBranch(ctx, sqlcgen.GetBranchParams{
-			VolumeID: string(b.mount.VolumeID),
-			Name:     b.mount.Branch,
-		})
-		if err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				return ErrNotFound
-			}
-			return err
-		}
-		if branchRow.CommitID != string(expectedParent) {
-			return fmt.Errorf("%w: branch %q head is %s, expected %s", ErrConflict, b.mount.Branch, branchRow.CommitID, expectedParent)
-		}
-		commitRow, err := q.GetCommit(ctx, sqlcgen.GetCommitParams{
-			VolumeID: string(b.mount.VolumeID),
-			ID:       branchRow.CommitID,
-		})
-		if err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				return ErrNotFound
-			}
-			return err
-		}
-		vol = volumeRowToVolume(volRow)
-		baseCommit = commitRowToCommit(commitRow)
-		return nil
-	})
+	st, err := b.beginCommit(opts)
 	if err != nil {
 		return Commit{}, err
 	}
-
-	tempUpper, err := b.store.openTempUpperFromCommit(ctx, vol, baseCommit)
+	vol, base, err := b.store.loadBranchHeadExpecting(ctx, st.mount.VolumeID, st.mount.Branch, st.expectedParent)
 	if err != nil {
 		return Commit{}, err
 	}
-	defer func() {
-		if closeErr := tempUpper.Close(context.Background()); closeErr != nil {
-			b.store.reclaimLayerBestEffort(tempUpper.LayerID())
-		}
-	}()
-
-	prevManifest, err := b.loadLastManifest()
+	u, err := b.store.openTempUpperFromCommit(ctx, vol, base)
 	if err != nil {
 		return Commit{}, err
 	}
+	defer b.store.closeTempUpper(ctx, u)
 
-	nextManifest, err := ext4blk.ReplayDiffToUpper(ctx, tempUpper, prevManifest, snap)
-	prevManifest = nil
-	if err != nil {
-		return Commit{}, mapExt4BlkErr(err)
-	}
-
-	stagedManifest, err := stageBaseManifestFile(b.workDir, nextManifest)
-	nextManifest = nil
+	stagedManifest, err := b.replayAndStageManifest(ctx, u, snap, st.manifestPath)
 	if err != nil {
 		return Commit{}, err
 	}
@@ -311,41 +258,61 @@ func (b *BlockMount) Commit(ctx context.Context, snap *ext4blk.FrozenSnapshot, o
 		}
 	}()
 
-	commit, err := b.store.commitTempLayer(
-		ctx,
-		b.mount.VolumeID,
-		b.mount.Branch,
-		tempUpper,
-		expectedParent,
-		"",
-		"",
-		opts.Message,
-		opts.Author,
-	)
+	commit, err := b.store.commitTempLayer(ctx, commitLayerParams{
+		volumeID:       st.mount.VolumeID,
+		branch:         st.mount.Branch,
+		upper:          u,
+		expectedParent: st.expectedParent,
+		message:        opts.Message,
+		author:         opts.Author,
+	})
 	if err != nil {
 		return Commit{}, err
 	}
-
 	if err := b.cow.CommitSnapshot(snap); err != nil {
 		return commit, mapExt4BlkErr(err)
 	}
-
 	finalManifest := filepath.Join(b.workDir, lastManifestFileName)
 	if err := os.Rename(stagedManifest, finalManifest); err != nil {
 		return commit, err
 	}
 	manifestCommitted = true
+
+	b.mu.Lock()
 	b.manifestPath = finalManifest
 	b.baseCommitID = commit.ID
 	b.baseLayerID = commit.LayerID
+	b.mu.Unlock()
 	return commit, nil
+}
+
+func (b *BlockMount) replayAndStageManifest(ctx context.Context, u *tempUpper, snap *BlockSnapshot, manifestPath string) (string, error) {
+	prevManifest, err := b.loadLastManifest(manifestPath)
+	if err != nil {
+		return "", err
+	}
+	nextManifest, err := ext4blk.ReplayDiffToUpper(ctx, u, prevManifest, snap)
+	if err != nil {
+		return "", mapExt4BlkErr(err)
+	}
+	return stageBaseManifestFile(b.workDir, nextManifest)
+}
+
+func (b *BlockMount) loadLastManifest(manifestPath string) (*ext4meta.BaseManifest, error) {
+	if manifestPath != "" {
+		return readBaseManifestFile(manifestPath)
+	}
+	m, err := b.sharedImg.LoadBaseManifest()
+	if err != nil {
+		return nil, mapExt4BlkErr(err)
+	}
+	return m, nil
 }
 
 func (b *BlockMount) Close(ctx context.Context) error {
 	if ctx == nil {
 		return ErrNilContext
 	}
-
 	b.mu.Lock()
 	if b.closed {
 		b.mu.Unlock()
@@ -353,40 +320,79 @@ func (b *BlockMount) Close(ctx context.Context) error {
 	}
 	b.closed = true
 	mountID := b.mount.ID
-	workDir := b.workDir
 	b.mu.Unlock()
 
-	var firstErr error
-	recordErr := func(err error) {
-		if err != nil && firstErr == nil {
-			firstErr = err
+	b.commitMu.Lock()
+	b.commitMu.Unlock()
+
+	cleanupCtx, cancel := detachedCleanupContext(ctx, blockCleanupTimeout)
+	defer cancel()
+
+	cowErr := mapExt4BlkErr(b.cow.Close())
+	var removeErr error
+	if b.workDir != "" {
+		if err := os.RemoveAll(b.workDir); err != nil && !errors.Is(err, os.ErrNotExist) {
+			removeErr = err
 		}
 	}
+	releaseErr := b.sharedImg.Release()
+	mountErr := b.store.releaseMount(cleanupCtx, mountID)
+	return errors.Join(cowErr, removeErr, releaseErr, mountErr)
+}
 
-	opCtx := ctx
-	var cancel context.CancelFunc
-	if opCtx.Err() != nil {
-		opCtx, cancel = context.WithTimeout(context.Background(), blockCleanupTimeout)
-		defer cancel()
+func (s *Store) ReadExtent(ctx context.Context, ext layer.FileExtent, dst []byte, relOff int64) (int, error) {
+	if ctx == nil {
+		return 0, ErrNilContext
 	}
-
-	recordErr(mapExt4BlkErr(b.cow.Close()))
-	if workDir != "" {
-		if err := os.RemoveAll(workDir); err != nil && !errors.Is(err, os.ErrNotExist) {
-			recordErr(err)
-		}
+	if err := ctx.Err(); err != nil {
+		return 0, err
 	}
+	n, err := s.layers.ReadExtent(ctx, ext, dst, relOff)
+	return n, mapLayerErr(err)
+}
 
-	recordErr(b.sharedImg.Release())
-	recordErr(b.store.releaseMount(opCtx, mountID))
-	return firstErr
+func (s *Store) ReadExtentBatch(ctx context.Context, reqs []layer.ExtentReadRequest) ([]layer.ExtentReadResult, error) {
+	if ctx == nil {
+		return nil, ErrNilContext
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	results, err := s.layers.ReadExtentBatch(ctx, reqs)
+	for i := range results {
+		results[i].Err = mapLayerErr(results[i].Err)
+	}
+	return results, mapLayerErr(err)
+}
+
+func (s *Store) mountDeltaDir(volID VolumeID, mountID MountID) string {
+	if s.blockDataDir == "" {
+		return ""
+	}
+	return filepath.Join(s.blockDataDir, branchDeltasDirName, string(volID), string(mountID))
+}
+
+func (s *Store) volumeDeltaDir(volID VolumeID) string {
+	if s.blockDataDir == "" {
+		return ""
+	}
+	return filepath.Join(s.blockDataDir, branchDeltasDirName, string(volID))
+}
+
+func (s *Store) removeVolumeDeltaDir(volID VolumeID) {
+	dir := s.volumeDeltaDir(volID)
+	if dir == "" {
+		return
+	}
+	if err := os.RemoveAll(dir); err != nil {
+		s.logger.Warn("volume.remove_delta_dir_failed", "volume_id", string(volID), "error", err)
+	}
 }
 
 func mapExt4BlkErr(err error) error {
-	if err == nil {
-		return nil
-	}
 	switch {
+	case err == nil:
+		return nil
 	case errors.Is(err, ext4blk.ErrQuotaExceeded):
 		return fmt.Errorf("%w: %w", ErrQuotaExceeded, err)
 	case errors.Is(err, ext4blk.ErrReadOnly):
@@ -400,36 +406,28 @@ func mapExt4BlkErr(err error) error {
 	}
 }
 
-func stageBaseManifestFile(dir string, m *ext4meta.BaseManifest) (string, error) {
+func stageBaseManifestFile(dir string, m *ext4meta.BaseManifest) (path string, err error) {
 	compressed, _, err := ext4meta.EncodeBaseManifest(m)
 	if err != nil {
 		return "", err
 	}
-	tmpFile, err := os.CreateTemp(dir, "manifest-*.tmp")
+	f, err := os.CreateTemp(dir, "manifest-*.tmp")
 	if err != nil {
 		return "", fmt.Errorf("create temp manifest file: %w", err)
 	}
-	tmpPath := tmpFile.Name()
-	closed := false
-	cleanup := true
 	defer func() {
-		if !closed {
-			_ = tmpFile.Close()
-		}
-		if cleanup {
-			_ = os.Remove(tmpPath)
+		if err != nil {
+			_ = f.Close()
+			_ = os.Remove(f.Name())
 		}
 	}()
-
-	if _, err := tmpFile.Write(compressed); err != nil {
+	if _, err := f.Write(compressed); err != nil {
 		return "", fmt.Errorf("write temp manifest file: %w", err)
 	}
-	closed = true
-	if err := tmpFile.Close(); err != nil {
+	if err := f.Close(); err != nil {
 		return "", fmt.Errorf("close temp manifest file: %w", err)
 	}
-	cleanup = false
-	return tmpPath, nil
+	return f.Name(), nil
 }
 
 func readBaseManifestFile(path string) (*ext4meta.BaseManifest, error) {

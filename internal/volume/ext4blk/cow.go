@@ -134,7 +134,7 @@ func (sr stripeRange) unlock(d *CoWDevice) {
 	}
 }
 
-func NewCoWDeviceWithOptions(base *SharedImage, workDir, id string, readOnly bool, opts CoWDeviceOptions) (*CoWDevice, error) {
+func NewCoWDevice(base *SharedImage, workDir, id string, readOnly bool, opts CoWDeviceOptions) (*CoWDevice, error) {
 	if base == nil {
 		return nil, fmt.Errorf("%w: base image must not be nil", ErrInvalidInput)
 	}

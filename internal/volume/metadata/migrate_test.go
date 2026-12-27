@@ -4,61 +4,21 @@ import (
 	"context"
 	"errors"
 	"slices"
-	"sync"
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/starsrc/bowl/internal/objectstore/pgtest"
+	"github.com/starsrc/bowl/internal/pgmigrate/migratetest"
 	"github.com/starsrc/bowl/internal/volume/metadata"
 	"github.com/starsrc/bowl/internal/volume/metadata/sqlcgen"
 )
 
 func TestMigrateInvalidInputs(t *testing.T) {
-	if err := metadata.Migrate(nil, nil); !errors.Is(err, metadata.ErrNilContext) {
-		t.Fatalf("Migrate(nil ctx, nil pool) = %v, want ErrNilContext", err)
-	}
-	if err := metadata.Migrate(context.Background(), nil); !errors.Is(err, metadata.ErrInvalidInput) {
-		t.Fatalf("Migrate(nil pool) = %v, want ErrInvalidInput", err)
-	}
+	migratetest.AssertInvalidInputs(t, metadata.Migrate, metadata.ErrNilContext, metadata.ErrInvalidInput)
 }
 
 func TestMigrateIdempotentAndConcurrent(t *testing.T) {
-	pool := pgtest.OpenPool(t)
-
-	const workers = 8
-	start := make(chan struct{})
-	errs := make(chan error, workers)
-	var wg sync.WaitGroup
-	for range workers {
-		wg.Go(func() {
-			<-start
-			errs <- metadata.Migrate(context.Background(), pool)
-		})
-	}
-	close(start)
-	wg.Wait()
-	close(errs)
-
-	for err := range errs {
-		if err != nil {
-			t.Fatalf("concurrent Migrate failed: %v", err)
-		}
-	}
-
-	if err := metadata.Migrate(nil, pool); !errors.Is(err, metadata.ErrNilContext) {
-		t.Fatalf("Migrate(nil ctx) = %v, want ErrNilContext", err)
-	}
-	if err := metadata.Migrate(context.Background(), pool); err != nil {
-		t.Fatalf("second Migrate failed: %v", err)
-	}
-
-	var count int
-	if err := pool.QueryRow(context.Background(), `SELECT COUNT(*) FROM volume.schema_migrations`).Scan(&count); err != nil {
-		t.Fatalf("count schema_migrations: %v", err)
-	}
-	if count != 6 {
-		t.Fatalf("schema_migrations count = %d, want 6", count)
-	}
+	migratetest.AssertIdempotentAndConcurrent(t, metadata.Migrate, metadata.ErrNilContext, "volume", 6)
 }
 
 func TestQueriesAndDeleteUnreachableCommits(t *testing.T) {

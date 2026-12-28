@@ -413,15 +413,6 @@ func TestMountQueries(t *testing.T) {
 		t.Errorf("ListVolumeLayersForReclaim() = %v, want %v", reclaimAll, wantAll)
 	}
 
-	clearedBranch, err := q.ClearBranchUpper(ctx, sqlcgen.ClearBranchUpperParams{
-		VolumeID:    "vol-1",
-		Name:        "main",
-		UpdatedAtNs: 270,
-	})
-	if err != nil || clearedBranch.UpperLayerID != "" || clearedBranch.UpperBytes != 0 || clearedBranch.UpperFiles != 0 {
-		t.Errorf("ClearBranchUpper() = (%+v, %v), want empty upper", clearedBranch, err)
-	}
-
 	rwMount, err := q.GetActiveBranchRWMount(ctx, sqlcgen.GetActiveBranchRWMountParams{
 		VolumeID: "vol-1",
 		Branch:   pgtype.Text{String: "main", Valid: true},

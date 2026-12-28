@@ -133,14 +133,6 @@ func (s *Store) GetActiveBranchRWMount(ctx context.Context, volID VolumeID, bran
 	return mount, found, nil
 }
 
-func (s *Store) acquireMount(ctx context.Context, opts AcquireMountOptions) (Mount, error) {
-	info, err := s.acquireMountInfo(ctx, opts)
-	if err != nil {
-		return Mount{}, err
-	}
-	return info.mount, nil
-}
-
 func (s *Store) acquireMountInfo(ctx context.Context, opts AcquireMountOptions) (acquiredMountInfo, error) {
 	if ctx == nil {
 		return acquiredMountInfo{}, ErrNilContext

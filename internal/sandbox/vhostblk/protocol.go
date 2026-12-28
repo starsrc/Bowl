@@ -129,12 +129,6 @@ func (h vhostUserHeader) encodeInto(dst []byte) {
 	binary.LittleEndian.PutUint32(dst[8:12], h.Size)
 }
 
-func (h vhostUserHeader) encode() []byte {
-	buf := make([]byte, vhostUserHeaderSize)
-	h.encodeInto(buf)
-	return buf
-}
-
 func decodeVhostUserHeader(b []byte) (vhostUserHeader, error) {
 	if len(b) < vhostUserHeaderSize {
 		return vhostUserHeader{}, fmt.Errorf("%w: short header: got %d, want >= %d", ErrProtocol, len(b), vhostUserHeaderSize)

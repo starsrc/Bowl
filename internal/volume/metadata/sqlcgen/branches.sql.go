@@ -9,38 +9,6 @@ import (
 	"context"
 )
 
-const clearBranchUpper = `-- name: ClearBranchUpper :one
-UPDATE volume.branches
-SET upper_layer_id = '',
-    upper_bytes = 0,
-    upper_files = 0,
-    updated_at_ns = $3
-WHERE volume_id = $1 AND name = $2
-RETURNING volume_id, name, commit_id, created_at_ns, updated_at_ns, upper_layer_id, upper_bytes, upper_files
-`
-
-type ClearBranchUpperParams struct {
-	VolumeID    string
-	Name        string
-	UpdatedAtNs int64
-}
-
-func (q *Queries) ClearBranchUpper(ctx context.Context, arg ClearBranchUpperParams) (VolumeBranch, error) {
-	row := q.db.QueryRow(ctx, clearBranchUpper, arg.VolumeID, arg.Name, arg.UpdatedAtNs)
-	var i VolumeBranch
-	err := row.Scan(
-		&i.VolumeID,
-		&i.Name,
-		&i.CommitID,
-		&i.CreatedAtNs,
-		&i.UpdatedAtNs,
-		&i.UpperLayerID,
-		&i.UpperBytes,
-		&i.UpperFiles,
-	)
-	return i, err
-}
-
 const deleteBranch = `-- name: DeleteBranch :execrows
 DELETE FROM volume.branches
 WHERE volume_id = $1 AND name = $2

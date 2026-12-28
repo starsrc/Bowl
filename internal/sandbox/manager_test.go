@@ -450,9 +450,9 @@ func TestQuiesceAndSnapshotTornSnapshotGuard(t *testing.T) {
 		mgr.mu.RUnlock()
 
 		fakeBlk := &fakeBlockSnapshotter{}
-		snap, err := mgr.quiesceAndSnapshotWith(t.Context(), inst.id, inst.agent, fakeBlk, liveFreezeTimeout)
+		snap, _, err := mgr.quiesceAndSnapshotWithTimeout(t.Context(), inst.id, inst.agent, fakeBlk, liveFreezeTimeout, mgr.effectiveLiveFreezeRPCTimeout())
 		if !errors.Is(err, ErrUpstream) {
-			t.Fatalf("quiesceAndSnapshotWith() err = %v, want %v", err, ErrUpstream)
+			t.Fatalf("quiesceAndSnapshotWithTimeout() err = %v, want %v", err, ErrUpstream)
 		}
 		if snap != nil {
 			t.Errorf("snap = %v, want nil when AlreadyThawed", snap)
@@ -485,9 +485,9 @@ func TestQuiesceAndSnapshotTornSnapshotGuard(t *testing.T) {
 		mgr.mu.RUnlock()
 
 		fakeBlk := &fakeBlockSnapshotter{}
-		snap, err := mgr.quiesceAndSnapshotWith(t.Context(), inst.id, inst.agent, fakeBlk, liveFreezeTimeout)
+		snap, _, err := mgr.quiesceAndSnapshotWithTimeout(t.Context(), inst.id, inst.agent, fakeBlk, liveFreezeTimeout, mgr.effectiveLiveFreezeRPCTimeout())
 		if err == nil {
-			t.Fatal("quiesceAndSnapshotWith() err = nil, want thaw error")
+			t.Fatal("quiesceAndSnapshotWithTimeout() err = nil, want thaw error")
 		}
 		if snap != nil {
 			t.Errorf("snap = %v, want nil on thaw error", snap)
@@ -520,9 +520,9 @@ func TestQuiesceAndSnapshotTornSnapshotGuard(t *testing.T) {
 
 		wantErr := errors.New("snapshot failed")
 		fakeBlk := &fakeBlockSnapshotter{snapshotErr: wantErr}
-		snap, err := mgr.quiesceAndSnapshotWith(t.Context(), inst.id, inst.agent, fakeBlk, liveFreezeTimeout)
+		snap, _, err := mgr.quiesceAndSnapshotWithTimeout(t.Context(), inst.id, inst.agent, fakeBlk, liveFreezeTimeout, mgr.effectiveLiveFreezeRPCTimeout())
 		if !errors.Is(err, wantErr) {
-			t.Fatalf("quiesceAndSnapshotWith() err = %v, want %v", err, wantErr)
+			t.Fatalf("quiesceAndSnapshotWithTimeout() err = %v, want %v", err, wantErr)
 		}
 		if snap != nil {
 			t.Errorf("snap = %v, want nil", snap)
@@ -552,9 +552,9 @@ func TestQuiesceAndSnapshotTornSnapshotGuard(t *testing.T) {
 
 		wantSnap := &volume.BlockSnapshot{}
 		fakeBlk := &fakeBlockSnapshotter{snap: wantSnap}
-		snap, err := mgr.quiesceAndSnapshotWith(t.Context(), inst.id, inst.agent, fakeBlk, liveFreezeTimeout)
+		snap, _, err := mgr.quiesceAndSnapshotWithTimeout(t.Context(), inst.id, inst.agent, fakeBlk, liveFreezeTimeout, mgr.effectiveLiveFreezeRPCTimeout())
 		if err != nil {
-			t.Fatalf("quiesceAndSnapshotWith() err = %v", err)
+			t.Fatalf("quiesceAndSnapshotWithTimeout() err = %v", err)
 		}
 		if snap != wantSnap {
 			t.Errorf("snap = %p, want %p", snap, wantSnap)

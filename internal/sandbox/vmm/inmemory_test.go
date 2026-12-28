@@ -68,12 +68,12 @@ func TestInMemoryDriverLifecycle(t *testing.T) {
 		t.Errorf("Exec().ExitCode = %d, want 0", ex.ExitCode)
 	}
 
-	fr, err := cli.Freeze(ctx, "")
+	fr, err := cli.FreezeWithTimeout(ctx, "", 0)
 	if err != nil {
-		t.Fatalf("Freeze() err = %v", err)
+		t.Fatalf("FreezeWithTimeout() err = %v", err)
 	}
 	if !fr.Frozen || fr.MountPath != "/" {
-		t.Errorf("Freeze(\"\") = %+v, want Frozen=true MountPath=%q", fr, "/")
+		t.Errorf("FreezeWithTimeout(\"\", 0) = %+v, want Frozen=true MountPath=%q", fr, "/")
 	}
 
 	th, err := cli.Thaw(ctx, "/data")

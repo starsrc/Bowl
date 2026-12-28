@@ -109,12 +109,12 @@ func TestFakeDriverLifecycle(t *testing.T) {
 		t.Errorf("ExecCount() = %d, want 1", got)
 	}
 
-	fr, err := cli.Freeze(ctx, "/")
+	fr, err := cli.FreezeWithTimeout(ctx, "/", 0)
 	if err != nil {
-		t.Fatalf("Freeze() err = %v", err)
+		t.Fatalf("FreezeWithTimeout() err = %v", err)
 	}
 	if !fr.Frozen || fvm.FreezeCount() != 1 {
-		t.Errorf("Freeze() = %+v count=%d, want Frozen=true count=1", fr, fvm.FreezeCount())
+		t.Errorf("FreezeWithTimeout() = %+v count=%d, want Frozen=true count=1", fr, fvm.FreezeCount())
 	}
 
 	th, err := cli.Thaw(ctx, "/")

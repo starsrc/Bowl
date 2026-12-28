@@ -31,16 +31,6 @@ type IncrementalFS struct {
 	refCount        map[uint32]int
 }
 
-func (inc *IncrementalFS) BlockSize() uint64 {
-	if inc == nil {
-		return ext4meta.BlockSize
-	}
-	if inc.FullFS != nil {
-		return inc.FullFS.blockSize
-	}
-	return inc.blockSize
-}
-
 func (inc *IncrementalFS) asFileReaderFS() *ParsedFS {
 	if inc.FullFS != nil {
 		return inc.FullFS

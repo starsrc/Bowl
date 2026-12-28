@@ -18,6 +18,11 @@ const (
 	batchTempInoMask     layer.Ino = 1 << 63
 )
 
+type ReplayResult struct {
+	Changed       bool
+	TouchedInodes int
+}
+
 type TreeBatchUpperWriter interface {
 	ApplyTreeOpsBatch(ctx context.Context, ops []layer.TreeOp) (layer.TreeBatchResult, error)
 }
@@ -410,6 +415,7 @@ type diffReplayer struct {
 	createdInos          map[layer.Ino]bool
 	mutatedDirs          map[layer.Ino]bool
 	contentWritten       map[layer.Ino]bool
+	mutated              bool
 }
 
 func ReplayDiffToUpper(
@@ -417,34 +423,48 @@ func ReplayDiffToUpper(
 	upper UpperWriter,
 	prevManifest *ext4meta.BaseManifest,
 	snap *FrozenSnapshot,
-) (*ext4meta.BaseManifest, error) {
+) (*ext4meta.BaseManifest, ReplayResult, error) {
 	if ctx == nil {
-		return nil, ErrNilContext
+		return nil, ReplayResult{}, ErrNilContext
 	}
 	if upper == nil {
-		return nil, fmt.Errorf("%w: upper must not be nil", ErrInvalidInput)
+		return nil, ReplayResult{}, fmt.Errorf("%w: upper must not be nil", ErrInvalidInput)
 	}
 	if snap == nil {
-		return nil, fmt.Errorf("%w: snapshot must not be nil", ErrInvalidInput)
+		return nil, ReplayResult{}, fmt.Errorf("%w: snapshot must not be nil", ErrInvalidInput)
 	}
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return nil, ReplayResult{}, err
 	}
 
 	inc, err := ReadFSIncremental(snap, prevManifest)
 	if err != nil {
-		return nil, err
+		return nil, ReplayResult{}, err
 	}
 	if inc.NoChanges {
 		return &ext4meta.BaseManifest{
 			FormatVersion: prevManifest.FormatVersion,
 			Entries:       slices.Clone(prevManifest.Entries),
-		}, nil
+		}, ReplayResult{}, nil
 	}
 	if inc.FullFallback {
-		return replayFull(ctx, upper, prevManifest, snap, inc.FullFS)
+		manifest, changed, err := replayFull(ctx, upper, prevManifest, snap, inc.FullFS)
+		if err != nil {
+			return nil, ReplayResult{}, err
+		}
+		return manifest, ReplayResult{
+			Changed:       changed,
+			TouchedInodes: len(inc.FullFS.ByExt4Ino),
+		}, nil
 	}
-	return replayIncremental(ctx, upper, prevManifest, snap, inc)
+	manifest, changed, err := replayIncremental(ctx, upper, prevManifest, snap, inc)
+	if err != nil {
+		return nil, ReplayResult{}, err
+	}
+	return manifest, ReplayResult{
+		Changed:       changed,
+		TouchedInodes: len(inc.Updated) + len(inc.Removed),
+	}, nil
 }
 
 func replayFull(
@@ -453,9 +473,9 @@ func replayFull(
 	prevManifest *ext4meta.BaseManifest,
 	snap *FrozenSnapshot,
 	curFS *ParsedFS,
-) (*ext4meta.BaseManifest, error) {
+) (*ext4meta.BaseManifest, bool, error) {
 	if err := checkReplayQuota(upper, prevManifest, curFS); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 
 	r := &diffReplayer{
@@ -479,26 +499,26 @@ func replayFull(
 	r.matchReusedInodes()
 	r.buildDesiredSlots()
 	if err := r.stashUnplacedReused(ctx); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if err := r.removeStaleEntries(ctx); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if err := r.reconcileTree(ctx); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if err := r.flushNamespaceBatch(ctx); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 
 	allInodes := r.sortedInodes()
 	if err := r.syncRegularFiles(ctx, allInodes); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if err := r.syncMetadata(ctx, allInodes); err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	return r.buildManifest(allInodes), nil
+	return r.buildManifest(allInodes), r.mutated, nil
 }
 
 func replayIncremental(
@@ -507,9 +527,9 @@ func replayIncremental(
 	prevManifest *ext4meta.BaseManifest,
 	snap *FrozenSnapshot,
 	inc *IncrementalFS,
-) (*ext4meta.BaseManifest, error) {
+) (*ext4meta.BaseManifest, bool, error) {
 	if err := checkReplayQuotaIncremental(upper, inc); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 
 	r := &diffReplayer{
@@ -543,27 +563,27 @@ func replayIncremental(
 		r.matchReusedInodesIncremental(affectedPrevDirs)
 		r.buildDesiredSlotsIncremental()
 		if err := r.stashUnplacedReusedIncremental(ctx); err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		if err := r.removeStaleEntries(ctx); err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		if err := r.reconcileTreeIncremental(ctx); err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		if err := r.flushNamespaceBatch(ctx); err != nil {
-			return nil, err
+			return nil, false, err
 		}
 	}
 
 	touchedInodes := sortedInodeMap(inc.Updated)
 	if err := r.syncRegularFiles(ctx, touchedInodes); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if err := r.syncMetadataIncremental(ctx, touchedInodes); err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	return r.buildManifestIncremental(), nil
+	return r.buildManifestIncremental(), r.mutated, nil
 }
 
 func (r *diffReplayer) collectAffectedPrevDirs() map[uint32]struct{} {
@@ -916,6 +936,7 @@ func (r *diffReplayer) removeStaleEntries(ctx context.Context) error {
 			if err := r.rmdirOp(ctx, se.parent, se.name); err != nil {
 				return fmt.Errorf("rmdir stale %q in dir %d: %w", se.name, se.parent, err)
 			}
+			delete(r.mutatedDirs, se.child)
 		} else {
 			if err := r.unlinkOp(ctx, se.parent, se.name); err != nil {
 				return fmt.Errorf("unlink stale %q in dir %d: %w", se.name, se.parent, err)
@@ -991,7 +1012,11 @@ func (r *diffReplayer) renameOp(ctx context.Context, oldDir layer.Ino, oldName s
 		})
 		return nil
 	}
-	return r.upper.Rename(ctx, oldDir, oldName, newDir, newName)
+	if err := r.upper.Rename(ctx, oldDir, oldName, newDir, newName); err != nil {
+		return err
+	}
+	r.mutated = true
+	return nil
 }
 
 func (r *diffReplayer) unlinkOp(ctx context.Context, dir layer.Ino, name string) error {
@@ -1003,7 +1028,11 @@ func (r *diffReplayer) unlinkOp(ctx context.Context, dir layer.Ino, name string)
 		})
 		return nil
 	}
-	return r.upper.Unlink(ctx, dir, name)
+	if err := r.upper.Unlink(ctx, dir, name); err != nil {
+		return err
+	}
+	r.mutated = true
+	return nil
 }
 
 func (r *diffReplayer) rmdirOp(ctx context.Context, dir layer.Ino, name string) error {
@@ -1015,7 +1044,11 @@ func (r *diffReplayer) rmdirOp(ctx context.Context, dir layer.Ino, name string) 
 		})
 		return nil
 	}
-	return r.upper.Rmdir(ctx, dir, name)
+	if err := r.upper.Rmdir(ctx, dir, name); err != nil {
+		return err
+	}
+	r.mutated = true
+	return nil
 }
 
 func (r *diffReplayer) linkOp(ctx context.Context, dir layer.Ino, name string, target layer.Ino) error {
@@ -1028,8 +1061,11 @@ func (r *diffReplayer) linkOp(ctx context.Context, dir layer.Ino, name string, t
 		})
 		return nil
 	}
-	_, err := r.upper.Link(ctx, dir, name, target)
-	return err
+	if _, err := r.upper.Link(ctx, dir, name, target); err != nil {
+		return err
+	}
+	r.mutated = true
+	return nil
 }
 
 func (r *diffReplayer) createEntry(ctx context.Context, parentLayer layer.Ino, name string, child *ParsedInode) error {
@@ -1085,6 +1121,7 @@ func (r *diffReplayer) createEntry(ctx context.Context, parentLayer layer.Ino, n
 	if err != nil {
 		return fmt.Errorf("create %q in dir %d: %w", name, parentLayer, err)
 	}
+	r.mutated = true
 	r.ext4ToLayer[child.Ext4Ino] = attr.Ino
 	r.createdInos[attr.Ino] = true
 	r.tracker.addLink(parentLayer, name, attr.Ino, child.Kind)
@@ -1102,6 +1139,7 @@ func (r *diffReplayer) flushNamespaceBatch(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("apply tree ops batch: %w", err)
 	}
+	r.mutated = true
 	if len(res.TempToIno) > 0 {
 		r.remapBatchTempInos(res.TempToIno)
 	}
@@ -1195,6 +1233,7 @@ func (r *diffReplayer) syncRegularFiles(ctx context.Context, allInodes []*Parsed
 	if err := r.upper.WriteFilesBatch(ctx, batchWrites); err != nil {
 		return fmt.Errorf("write files batch: %w", err)
 	}
+	r.mutated = true
 	return nil
 }
 
@@ -1223,6 +1262,9 @@ func (r *diffReplayer) syncMetadataIncremental(ctx context.Context, touchedInode
 	}
 
 	for dirLayer := range r.mutatedDirs {
+		if r.tracker != nil && dirLayer != layer.RootIno && len(r.tracker.inoLinks[dirLayer]) == 0 {
+			continue
+		}
 		ext4Ino, ok := r.reusedLayer[dirLayer]
 		if !ok {
 			if e, ok := r.inc.prevLayerToExt4[dirLayer]; ok {
@@ -1230,6 +1272,9 @@ func (r *diffReplayer) syncMetadataIncremental(ctx context.Context, touchedInode
 			} else {
 				continue
 			}
+		}
+		if _, removed := r.inc.Removed[ext4Ino]; removed {
+			continue
 		}
 		if seen[ext4Ino] {
 			continue
@@ -1283,6 +1328,7 @@ func (r *diffReplayer) flushMetadataBatch(ctx context.Context) error {
 	if _, err := r.batchWriter.ApplyTreeOpsBatch(ctx, ops); err != nil {
 		return fmt.Errorf("apply metadata ops batch: %w", err)
 	}
+	r.mutated = true
 	return nil
 }
 
@@ -1316,6 +1362,7 @@ func (r *diffReplayer) syncSingleInodeMetadata(ctx context.Context, curIno *Pars
 	if _, err := r.upper.SetAttr(ctx, layerIno, in); err != nil {
 		return fmt.Errorf("set attr inode %d: %w", layerIno, err)
 	}
+	r.mutated = true
 	return nil
 }
 
@@ -1482,6 +1529,8 @@ func (r *diffReplayer) syncXattrs(
 				})
 			} else if err := r.upper.RemoveXattr(ctx, ino, k); err != nil {
 				return false, fmt.Errorf("remove xattr %q on inode %d: %w", k, ino, err)
+			} else {
+				r.mutated = true
 			}
 			changed = true
 		}
@@ -1504,6 +1553,8 @@ func (r *diffReplayer) syncXattrs(
 				})
 			} else if err := r.upper.SetXattr(ctx, ino, k, cur[k]); err != nil {
 				return false, fmt.Errorf("set xattr %q on inode %d: %w", k, ino, err)
+			} else {
+				r.mutated = true
 			}
 			changed = true
 		}

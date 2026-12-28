@@ -1,6 +1,7 @@
 package volume
 
 import (
+	"encoding/binary"
 	"errors"
 	"os"
 	"path/filepath"
@@ -9,6 +10,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/starsrc/bowl/internal/volume/ext4meta"
 )
 
 func TestBlockMountFlushSnapshotVisibleAndDynamicSynthesis(t *testing.T) {
@@ -583,4 +586,67 @@ func TestBlockMountActiveDirtyBytesAndThresholdCallback(t *testing.T) {
 	if got := bm.ActiveDirtyBytes(); got != 8192 {
 		t.Errorf("ActiveDirtyBytes() after AbortSnapshot = %d, want 8192", got)
 	}
+}
+
+func TestBlockMountNoOpFlushAfterCommitDoesNotCreatePhantomUpper(t *testing.T) {
+	env := newBlockTestEnv(t, 128<<20)
+	ctx := t.Context()
+
+	vol, _ := env.createVolume(t, CreateOptions{Name: "blk-noop-flush-after-commit"})
+	bm := env.openBlockMount(t, AcquireMountOptions{
+		VolumeID: vol.ID,
+		Branch:   "main",
+		Mode:     MountModeRW,
+		HolderID: "sb-noop-flush",
+		TTL:      30 * time.Second,
+	})
+
+	writeSyntheticExt4ToBlockMount(t, bm, map[string][]byte{
+		"hello.txt": []byte("world"),
+	})
+	c1, err := bm.Commit(ctx, mustBlockSnapshot(t, bm), CommitOptions{Message: "c1", Author: "tester"})
+	if err != nil {
+		t.Fatalf("bm.Commit() error = %v", err)
+	}
+
+	sbBuf := make([]byte, ext4meta.SuperblockSize)
+	if _, err := bm.ReadAt(sbBuf, ext4meta.SuperblockOffset); err != nil {
+		t.Fatalf("bm.ReadAt(superblock) error = %v", err)
+	}
+	binary.LittleEndian.PutUint32(sbBuf[48:52], binary.LittleEndian.Uint32(sbBuf[48:52])+1)
+	if _, err := bm.WriteAt(sbBuf, ext4meta.SuperblockOffset); err != nil {
+		t.Fatalf("bm.WriteAt(superblock) error = %v", err)
+	}
+
+	snap := mustBlockSnapshot(t, bm)
+	if snap.DirtyLBACount() == 0 {
+		t.Fatalf("expected DirtyLBACount() > 0 after superblock write")
+	}
+	if err := bm.FlushSnapshot(ctx, snap); err != nil {
+		t.Fatalf("bm.FlushSnapshot(noop superblock) error = %v", err)
+	}
+
+	br, err := env.store.GetBranch(ctx, vol.ID, "main")
+	if err != nil {
+		t.Fatalf("GetBranch(main) error = %v", err)
+	}
+	if br.HasUncommittedUpper || br.UpperLayerID != "" || br.CommitID != c1.ID {
+		t.Fatalf("branch after no-op FlushSnapshot = %+v, want clean upper on commit %s", br, c1.ID)
+	}
+	if got := env.countLayers(t); got != 2 {
+		t.Errorf("countLayers() = %d, want 2 (c0 + c1; unused staging layer must be reclaimed)", got)
+	}
+
+	if err := bm.Close(ctx); err != nil {
+		t.Fatalf("bm.Close() error = %v", err)
+	}
+
+	childBr, err := env.store.CreateBranch(ctx, vol.ID, "child-after-commit", "main")
+	if err != nil {
+		t.Fatalf("CreateBranch(main -> child-after-commit) error = %v, want nil (no ErrUpperDirty)", err)
+	}
+	if childBr.CommitID != c1.ID || childBr.HasUncommittedUpper {
+		t.Errorf("child branch = %+v, want clean commit %s", childBr, c1.ID)
+	}
+	env.assertFileContent(t, vol.ID, "child-after-commit", "/hello.txt", "world")
 }

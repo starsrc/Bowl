@@ -311,7 +311,10 @@ func (u *fullMemUpper) WriteFilesBatch(_ context.Context, writes []layer.FileDat
 
 func (u *fullMemUpper) SetAttr(_ context.Context, ino layer.Ino, in layer.SetAttrInput) (layer.Attr, error) {
 	u.mutations++
-	a := u.attrs[ino]
+	a, ok := u.attrs[ino]
+	if !ok {
+		return layer.Attr{}, layer.ErrNotFound
+	}
 	a.Ino = ino
 	if in.Mode != nil {
 		a.Mode = *in.Mode
@@ -340,6 +343,9 @@ func (u *fullMemUpper) SetAttr(_ context.Context, ino layer.Ino, in layer.SetAtt
 
 func (u *fullMemUpper) SetXattr(_ context.Context, ino layer.Ino, name string, value []byte) error {
 	u.mutations++
+	if _, ok := u.attrs[ino]; !ok {
+		return layer.ErrNotFound
+	}
 	if u.xattrs[ino] == nil {
 		u.xattrs[ino] = make(map[string][]byte)
 	}
@@ -349,6 +355,9 @@ func (u *fullMemUpper) SetXattr(_ context.Context, ino layer.Ino, name string, v
 
 func (u *fullMemUpper) RemoveXattr(_ context.Context, ino layer.Ino, name string) error {
 	u.mutations++
+	if _, ok := u.attrs[ino]; !ok {
+		return layer.ErrNotFound
+	}
 	if xm := u.xattrs[ino]; xm != nil {
 		delete(xm, name)
 		if len(xm) == 0 {
@@ -621,10 +630,14 @@ func (d *richTestDisk) diffCommit(t *testing.T, expectFallback bool) *ext4blk.In
 	}
 
 	upperInc := d.upper.clone()
-	nextInc, err := ext4blk.ReplayDiffToUpper(t.Context(), upperInc, d.manifest, snap)
+	nextInc, incRes, err := ext4blk.ReplayDiffToUpper(t.Context(), upperInc, d.manifest, snap)
 	if err != nil {
 		_ = d.dev.AbortSnapshot(snap)
 		t.Fatalf("ReplayDiffToUpper(incremental): %v", err)
+	}
+	if incRes.Changed != (upperInc.mutations > 0) {
+		_ = d.dev.AbortSnapshot(snap)
+		t.Fatalf("incremental ReplayResult.Changed = %v, upperInc.mutations = %d", incRes.Changed, upperInc.mutations)
 	}
 
 	v1Prev := &ext4meta.BaseManifest{
@@ -632,7 +645,7 @@ func (d *richTestDisk) diffCommit(t *testing.T, expectFallback bool) *ext4blk.In
 		Entries:       slices.Clone(d.manifest.Entries),
 	}
 	upperFull := d.upper.clone()
-	nextFull, err := ext4blk.ReplayDiffToUpper(t.Context(), upperFull, v1Prev, snap)
+	nextFull, _, err := ext4blk.ReplayDiffToUpper(t.Context(), upperFull, v1Prev, snap)
 	if err != nil {
 		_ = d.dev.AbortSnapshot(snap)
 		t.Fatalf("ReplayDiffToUpper(full): %v", err)
@@ -961,9 +974,12 @@ func TestReadFSIncrementalDifferentialScenarios(t *testing.T) {
 			t.Fatalf("noop inc = (NoChanges=%v FullFallback=%v), want (true, false)", inc.NoChanges, inc.FullFallback)
 		}
 		upperCopy := d.upper.clone()
-		next, err := ext4blk.ReplayDiffToUpper(t.Context(), upperCopy, d.manifest, snap)
+		next, res, err := ext4blk.ReplayDiffToUpper(t.Context(), upperCopy, d.manifest, snap)
 		if err != nil {
 			t.Fatalf("ReplayDiffToUpper(noop): %v", err)
+		}
+		if res.Changed || res.TouchedInodes != 0 {
+			t.Errorf("noop ReplayResult = %+v, want {Changed:false TouchedInodes:0}", res)
 		}
 		if upperCopy.mutations != 0 {
 			t.Errorf("noop ReplayDiffToUpper mutations = %d, want 0", upperCopy.mutations)
@@ -985,10 +1001,35 @@ func TestReadFSIncrementalDifferentialScenarios(t *testing.T) {
 		if _, err := d.dev.WriteAt(sbBuf, ext4meta.SuperblockOffset); err != nil {
 			t.Fatalf("WriteAt sb: %v", err)
 		}
-		inc := d.diffCommit(t, false)
-		if len(inc.Updated) != 0 || len(inc.DirtyDirs) != 0 {
-			t.Errorf("superblock-only edit updated=%d dirtyDirs=%d, want 0, 0", len(inc.Updated), len(inc.DirtyDirs))
+		snap, err := d.dev.Snapshot()
+		if err != nil {
+			t.Fatalf("Snapshot: %v", err)
 		}
+		inc, err := ext4blk.ReadFSIncremental(snap, d.manifest)
+		if err != nil {
+			_ = d.dev.AbortSnapshot(snap)
+			t.Fatalf("ReadFSIncremental: %v", err)
+		}
+		if inc.FullFallback || len(inc.Updated) != 0 || len(inc.DirtyDirs) != 0 {
+			_ = d.dev.AbortSnapshot(snap)
+			t.Fatalf("superblock-only edit inc = (fallback=%v updated=%d dirtyDirs=%d), want (false, 0, 0)",
+				inc.FullFallback, len(inc.Updated), len(inc.DirtyDirs))
+		}
+		upperCopy := d.upper.clone()
+		next, res, err := ext4blk.ReplayDiffToUpper(t.Context(), upperCopy, d.manifest, snap)
+		if err != nil {
+			_ = d.dev.AbortSnapshot(snap)
+			t.Fatalf("ReplayDiffToUpper(superblock-only): %v", err)
+		}
+		if res.Changed || res.TouchedInodes != 0 || upperCopy.mutations != 0 {
+			_ = d.dev.AbortSnapshot(snap)
+			t.Fatalf("superblock-only ReplayResult = %+v, mutations = %d, want Changed=false TouchedInodes=0 mutations=0",
+				res, upperCopy.mutations)
+		}
+		if err := d.dev.CommitSnapshot(snap); err != nil {
+			t.Fatalf("CommitSnapshot: %v", err)
+		}
+		d.manifest = next
 	})
 
 	t.Run("data-only-overwrite-C2", func(t *testing.T) {
@@ -997,13 +1038,36 @@ func TestReadFSIncrementalDifferentialScenarios(t *testing.T) {
 		if _, err := d.dev.WriteAt(bytes.Repeat([]byte{0xC2}, bs), int64(phys)*bs); err != nil {
 			t.Fatalf("WriteAt C2: %v", err)
 		}
-		inc := d.diffCommit(t, false)
-		if len(inc.DirtyDirs) != 0 {
-			t.Errorf("C2 len(DirtyDirs) = %d, want 0", len(inc.DirtyDirs))
+		snap, err := d.dev.Snapshot()
+		if err != nil {
+			t.Fatalf("Snapshot: %v", err)
+		}
+		inc, err := ext4blk.ReadFSIncremental(snap, d.manifest)
+		if err != nil {
+			_ = d.dev.AbortSnapshot(snap)
+			t.Fatalf("ReadFSIncremental: %v", err)
+		}
+		if inc.FullFallback || len(inc.DirtyDirs) != 0 {
+			_ = d.dev.AbortSnapshot(snap)
+			t.Fatalf("C2 inc = (fallback=%v dirtyDirs=%d), want (false, 0)", inc.FullFallback, len(inc.DirtyDirs))
 		}
 		if _, ok := inc.DirtyDataInos[e.Ext4Ino]; !ok {
-			t.Errorf("C2 DirtyDataInos missing /data.bin (%d)", e.Ext4Ino)
+			_ = d.dev.AbortSnapshot(snap)
+			t.Fatalf("C2 DirtyDataInos missing /data.bin (%d)", e.Ext4Ino)
 		}
+		next, res, err := ext4blk.ReplayDiffToUpper(t.Context(), d.upper, d.manifest, snap)
+		if err != nil {
+			_ = d.dev.AbortSnapshot(snap)
+			t.Fatalf("ReplayDiffToUpper(C2): %v", err)
+		}
+		if !res.Changed {
+			_ = d.dev.AbortSnapshot(snap)
+			t.Fatalf("C2 in-place regular file overwrite ReplayResult.Changed = false, want true")
+		}
+		if err := d.dev.CommitSnapshot(snap); err != nil {
+			t.Fatalf("CommitSnapshot: %v", err)
+		}
+		d.manifest = next
 	})
 
 	t.Run("dir-block-only-edit", func(t *testing.T) {
@@ -1376,7 +1440,7 @@ func TestReadFSIncrementalDirtyRatioFallbackAndQuota(t *testing.T) {
 	}
 	tightUpper := d.upper.clone()
 	tightUpper.maxBytes = 2048
-	if _, err := ext4blk.ReplayDiffToUpper(t.Context(), tightUpper, d.manifest, snapQuota); !errors.Is(err, ext4blk.ErrQuotaExceeded) {
+	if _, _, err := ext4blk.ReplayDiffToUpper(t.Context(), tightUpper, d.manifest, snapQuota); !errors.Is(err, ext4blk.ErrQuotaExceeded) {
 		t.Errorf("incremental quota error = %v, want ErrQuotaExceeded", err)
 	}
 	if tightUpper.mutations != 0 {
@@ -1397,4 +1461,233 @@ func TestReadFSIncrementalDirtyRatioFallbackAndQuota(t *testing.T) {
 		d.writeInode(t, e.Ext4Ino, in)
 	}
 	d.diffCommit(t, true)
+}
+
+type batchFullMemUpper struct {
+	*fullMemUpper
+	batchCalls int
+}
+
+func (b *batchFullMemUpper) ApplyTreeOpsBatch(ctx context.Context, ops []layer.TreeOp) (layer.TreeBatchResult, error) {
+	b.batchCalls++
+	tempToIno := make(map[uint32]layer.Ino)
+	resolve := func(ref layer.BatchIno) (layer.Ino, error) {
+		if ref.TempID > 0 {
+			ino, ok := tempToIno[ref.TempID]
+			if !ok {
+				return 0, fmt.Errorf("unknown temp id %d", ref.TempID)
+			}
+			return ino, nil
+		}
+		return ref.Ino, nil
+	}
+	for _, op := range ops {
+		switch op.Kind {
+		case layer.TreeOpCreateFile:
+			dir, err := resolve(op.Dir)
+			if err != nil {
+				return layer.TreeBatchResult{}, err
+			}
+			a, err := b.CreateFile(ctx, dir, op.Name, op.CreateMeta)
+			if err != nil {
+				return layer.TreeBatchResult{}, err
+			}
+			if op.AssignTempID > 0 {
+				tempToIno[op.AssignTempID] = a.Ino
+			}
+		case layer.TreeOpMkdir:
+			dir, err := resolve(op.Dir)
+			if err != nil {
+				return layer.TreeBatchResult{}, err
+			}
+			a, err := b.Mkdir(ctx, dir, op.Name, op.CreateMeta)
+			if err != nil {
+				return layer.TreeBatchResult{}, err
+			}
+			if op.AssignTempID > 0 {
+				tempToIno[op.AssignTempID] = a.Ino
+			}
+		case layer.TreeOpSymlink:
+			dir, err := resolve(op.Dir)
+			if err != nil {
+				return layer.TreeBatchResult{}, err
+			}
+			a, err := b.Symlink(ctx, dir, op.Name, op.SymlinkTarget, op.CreateMeta)
+			if err != nil {
+				return layer.TreeBatchResult{}, err
+			}
+			if op.AssignTempID > 0 {
+				tempToIno[op.AssignTempID] = a.Ino
+			}
+		case layer.TreeOpMknod:
+			dir, err := resolve(op.Dir)
+			if err != nil {
+				return layer.TreeBatchResult{}, err
+			}
+			a, err := b.Mknod(ctx, dir, op.Name, op.EntryKind, op.CreateMeta)
+			if err != nil {
+				return layer.TreeBatchResult{}, err
+			}
+			if op.AssignTempID > 0 {
+				tempToIno[op.AssignTempID] = a.Ino
+			}
+		case layer.TreeOpLink:
+			dir, err := resolve(op.Dir)
+			if err != nil {
+				return layer.TreeBatchResult{}, err
+			}
+			target, err := resolve(op.Target)
+			if err != nil {
+				return layer.TreeBatchResult{}, err
+			}
+			if _, err := b.Link(ctx, dir, op.Name, target); err != nil {
+				return layer.TreeBatchResult{}, err
+			}
+		case layer.TreeOpUnlink:
+			dir, err := resolve(op.Dir)
+			if err != nil {
+				return layer.TreeBatchResult{}, err
+			}
+			if err := b.Unlink(ctx, dir, op.Name); err != nil {
+				return layer.TreeBatchResult{}, err
+			}
+		case layer.TreeOpRmdir:
+			dir, err := resolve(op.Dir)
+			if err != nil {
+				return layer.TreeBatchResult{}, err
+			}
+			if err := b.Rmdir(ctx, dir, op.Name); err != nil {
+				return layer.TreeBatchResult{}, err
+			}
+		case layer.TreeOpRename:
+			oldDir, err := resolve(op.Dir)
+			if err != nil {
+				return layer.TreeBatchResult{}, err
+			}
+			newDir, err := resolve(op.NewDir)
+			if err != nil {
+				return layer.TreeBatchResult{}, err
+			}
+			if err := b.Rename(ctx, oldDir, op.Name, newDir, op.NewName); err != nil {
+				return layer.TreeBatchResult{}, err
+			}
+		case layer.TreeOpSetAttr:
+			target, err := resolve(op.Target)
+			if err != nil {
+				return layer.TreeBatchResult{}, err
+			}
+			if _, err := b.SetAttr(ctx, target, op.SetAttr); err != nil {
+				return layer.TreeBatchResult{}, err
+			}
+		case layer.TreeOpSetXattr:
+			target, err := resolve(op.Target)
+			if err != nil {
+				return layer.TreeBatchResult{}, err
+			}
+			if err := b.SetXattr(ctx, target, op.XattrName, op.XattrValue); err != nil {
+				return layer.TreeBatchResult{}, err
+			}
+		case layer.TreeOpRemoveXattr:
+			target, err := resolve(op.Target)
+			if err != nil {
+				return layer.TreeBatchResult{}, err
+			}
+			if err := b.RemoveXattr(ctx, target, op.XattrName); err != nil {
+				return layer.TreeBatchResult{}, err
+			}
+		default:
+			return layer.TreeBatchResult{}, fmt.Errorf("unexpected op kind %v", op.Kind)
+		}
+	}
+	return layer.TreeBatchResult{TempToIno: tempToIno}, nil
+}
+
+func TestReplayDiffToUpperIncrementalDeleteNonEmptyDirWithBatchWriter(t *testing.T) {
+	now := time.Unix(1700000000, 0).UTC()
+	inodes := []layer.ExportedInode{
+		{
+			Attr:      layer.Attr{Ino: layer.RootIno, Kind: layer.KindDir, Mode: 0o755, Nlink: 3, Atime: now, Mtime: now, Ctime: now},
+			ParentIno: layer.RootIno,
+			Entries: []layer.DirEntry{
+				{Name: "keep.txt", Ino: 2, Kind: layer.KindRegular},
+				{Name: "tmp.ci", Ino: 3, Kind: layer.KindDir},
+			},
+		},
+		{
+			Attr:      layer.Attr{Ino: 2, Kind: layer.KindRegular, Mode: 0o644, Nlink: 1, Size: 0, Atime: now, Mtime: now, Ctime: now},
+			ParentIno: layer.RootIno,
+		},
+		{
+			Attr:      layer.Attr{Ino: 3, Kind: layer.KindDir, Mode: 0o755, Nlink: 2, Atime: now, Mtime: now, Ctime: now},
+			ParentIno: layer.RootIno,
+			Entries: []layer.DirEntry{
+				{Name: "control", Ino: 4, Kind: layer.KindRegular},
+			},
+		},
+		{
+			Attr:      layer.Attr{Ino: 4, Kind: layer.KindRegular, Mode: 0o644, Nlink: 1, Size: 0, Atime: now, Mtime: now, Ctime: now},
+			ParentIno: 3,
+		},
+	}
+
+	d := newRichTestDisk(t, inodes, nil)
+	byPath := d.manifest.ByPath()
+	rootEntry := byPath["/"]
+	keepEntry := byPath["/keep.txt"]
+	tmpDir := byPath["/tmp.ci"]
+	ctrlFile := byPath["/tmp.ci/control"]
+
+	d.writeDirBlock(t, rootEntry.Ext4Leaves[0].PhysicalBlock, ext4meta.RootIno, ext4meta.RootIno, []dirEntrySpec{
+		{ino: keepEntry.Ext4Ino, ft: ext4meta.FTRegFile, name: "keep.txt"},
+	})
+	rootIno := d.readInode(t, ext4meta.RootIno)
+	rootIno.LinksCount = 2
+	rootIno.Mtime = now.Add(time.Minute)
+	rootIno.Ctime = now.Add(time.Minute)
+	d.writeInode(t, ext4meta.RootIno, rootIno)
+
+	d.writeDirBlock(t, tmpDir.Ext4Leaves[0].PhysicalBlock, tmpDir.Ext4Ino, ext4meta.RootIno, nil)
+	tmpIno := d.readInode(t, tmpDir.Ext4Ino)
+	tmpIno.LinksCount = 0
+	d.writeInode(t, tmpDir.Ext4Ino, tmpIno)
+
+	ctrlIno := d.readInode(t, ctrlFile.Ext4Ino)
+	ctrlIno.LinksCount = 0
+	d.writeInode(t, ctrlFile.Ext4Ino, ctrlIno)
+
+	snap, err := d.dev.Snapshot()
+	if err != nil {
+		t.Fatalf("Snapshot: %v", err)
+	}
+	inc, err := ext4blk.ReadFSIncremental(snap, d.manifest)
+	if err != nil {
+		_ = d.dev.AbortSnapshot(snap)
+		t.Fatalf("ReadFSIncremental: %v", err)
+	}
+	if inc.FullFallback {
+		_ = d.dev.AbortSnapshot(snap)
+		t.Fatalf("expected incremental replay, got FullFallback=true")
+	}
+
+	bw := &batchFullMemUpper{fullMemUpper: d.upper.clone()}
+	nextManifest, res, err := ext4blk.ReplayDiffToUpper(t.Context(), bw, d.manifest, snap)
+	if err != nil {
+		_ = d.dev.AbortSnapshot(snap)
+		t.Fatalf("ReplayDiffToUpper(incremental delete non-empty dir): %v", err)
+	}
+	if !res.Changed {
+		t.Errorf("ReplayResult.Changed = false, want true")
+	}
+	if bw.batchCalls < 2 {
+		t.Errorf("ApplyTreeOpsBatch calls = %d, want >= 2 (namespace + metadata)", bw.batchCalls)
+	}
+	if nextManifest.ByPath()["/tmp.ci"] != nil || nextManifest.ByPath()["/tmp.ci/control"] != nil {
+		t.Errorf("deleted /tmp.ci still present in manifest: %v", sortedMapKeys(nextManifest.ByPath()))
+	}
+	if _, exists := bw.attrs[tmpDir.LayerIno]; exists {
+		t.Errorf("deleted directory layer inode %d still present in upper", tmpDir.LayerIno)
+	}
+	if err := d.dev.CommitSnapshot(snap); err != nil {
+		t.Fatalf("CommitSnapshot: %v", err)
+	}
 }

@@ -330,9 +330,27 @@ func (b *BlockMount) flushSnapshotLocked(ctx context.Context, snap *BlockSnapsho
 	}
 	stagingRegistered = true
 
-	stagedManifest, err = b.replayAndStageManifest(ctx, u, snap, st.manifestPath)
+	var replayRes ext4blk.ReplayResult
+	stagedManifest, replayRes, err = b.replayAndStageManifest(ctx, u, snap, st.manifestPath)
 	if err != nil {
 		return err
+	}
+	if !replayRes.Changed {
+		if err := b.cow.CommitSnapshot(snap); err != nil {
+			return mapExt4BlkErr(err)
+		}
+		snapCommitted = true
+		if stagedManifest != "" {
+			finalManifest := filepath.Join(b.workDir, lastManifestFileName)
+			if err := os.Rename(stagedManifest, finalManifest); err != nil {
+				return err
+			}
+			manifestCommitted = true
+			b.mu.Lock()
+			b.manifestPath = finalManifest
+			b.mu.Unlock()
+		}
+		return nil
 	}
 
 	var reclaimOldUpper string
@@ -590,16 +608,23 @@ func (b *BlockMount) Commit(ctx context.Context, snap *BlockSnapshot, opts Commi
 	return commit, nil
 }
 
-func (b *BlockMount) replayAndStageManifest(ctx context.Context, u *tempUpper, snap *BlockSnapshot, manifestPath string) (string, error) {
+func (b *BlockMount) replayAndStageManifest(ctx context.Context, u *tempUpper, snap *BlockSnapshot, manifestPath string) (string, ext4blk.ReplayResult, error) {
 	prevManifest, err := b.loadLastManifest(manifestPath)
 	if err != nil {
-		return "", err
+		return "", ext4blk.ReplayResult{}, err
 	}
-	nextManifest, err := ext4blk.ReplayDiffToUpper(ctx, u, prevManifest, snap)
+	nextManifest, res, err := ext4blk.ReplayDiffToUpper(ctx, u, prevManifest, snap)
 	if err != nil {
-		return "", mapExt4BlkErr(err)
+		return "", ext4blk.ReplayResult{}, mapExt4BlkErr(err)
 	}
-	return stageBaseManifestFile(b.workDir, nextManifest)
+	if !res.Changed && res.TouchedInodes == 0 {
+		return "", res, nil
+	}
+	stagedPath, err := stageBaseManifestFile(b.workDir, nextManifest)
+	if err != nil {
+		return "", ext4blk.ReplayResult{}, err
+	}
+	return stagedPath, res, nil
 }
 
 func (b *BlockMount) loadLastManifest(manifestPath string) (*ext4meta.BaseManifest, error) {

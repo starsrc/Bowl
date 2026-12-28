@@ -545,7 +545,7 @@ func (d *ext4TestDisk) commit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Snapshot: %v", err)
 	}
-	next, err := ext4blk.ReplayDiffToUpper(t.Context(), d.upper, d.manifest, snap)
+	next, _, err := ext4blk.ReplayDiffToUpper(t.Context(), d.upper, d.manifest, snap)
 	if err != nil {
 		_ = d.dev.AbortSnapshot(snap)
 		t.Fatalf("ReplayDiffToUpper: %v", err)

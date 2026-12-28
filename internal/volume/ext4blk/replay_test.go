@@ -161,7 +161,7 @@ func TestReplayDiffToUpperQuotaPreCheck(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			manifest, err := ext4blk.ReplayDiffToUpper(ctx, tc.upper, emptyRootManifest(), snap)
+			manifest, _, err := ext4blk.ReplayDiffToUpper(ctx, tc.upper, emptyRootManifest(), snap)
 			if tc.wantErr != nil {
 				if !errors.Is(err, tc.wantErr) {
 					t.Errorf("ReplayDiffToUpper err = %v, want %v", err, tc.wantErr)
@@ -187,7 +187,7 @@ func TestReplayDiffToUpperQuotaPreCheck(t *testing.T) {
 func TestReplayDiffToUpperHTreeDir(t *testing.T) {
 	_, snap, _ := setupHTreeSnapshot(t)
 	u := &countingUpperWriter{maxBytes: 1 << 20, maxFiles: 100}
-	nextManifest, err := ext4blk.ReplayDiffToUpper(t.Context(), u, emptyRootManifest(), snap)
+	nextManifest, _, err := ext4blk.ReplayDiffToUpper(t.Context(), u, emptyRootManifest(), snap)
 	if err != nil {
 		t.Fatalf("ReplayDiffToUpper on HTree dir: %v", err)
 	}

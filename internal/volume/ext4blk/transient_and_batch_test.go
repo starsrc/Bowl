@@ -255,9 +255,12 @@ func TestReplayDiffToUpperUsesTreeBatchWriter(t *testing.T) {
 	}
 
 	bw := &batchRecordingUpperWriter{}
-	nextManifest, err := ext4blk.ReplayDiffToUpper(ctx, bw, nil, snap)
+	nextManifest, res, err := ext4blk.ReplayDiffToUpper(ctx, bw, nil, snap)
 	if err != nil {
 		t.Fatalf("ReplayDiffToUpper: %v", err)
+	}
+	if !res.Changed {
+		t.Errorf("ReplayResult.Changed = false, want true")
 	}
 	if bw.singleOpCalls != 0 {
 		t.Errorf("singleOpCalls = %d, want 0 when TreeBatchUpperWriter is implemented", bw.singleOpCalls)

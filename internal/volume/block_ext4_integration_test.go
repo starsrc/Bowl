@@ -209,7 +209,7 @@ func TestEndToEndMultiRoundHotCommitReplayAndDiff(t *testing.T) {
 		_ = dev.AbortSnapshot(snapC2)
 		t.Fatalf("LoadBaseManifest(c1) error = %v", err)
 	}
-	manifestC2, err := ext4blk.ReplayDiffToUpper(ctx, upperC2, baseManifestC1, snapC2)
+	manifestC2, _, err := ext4blk.ReplayDiffToUpper(ctx, upperC2, baseManifestC1, snapC2)
 	if err != nil {
 		_ = dev.AbortSnapshot(snapC2)
 		t.Fatalf("ReplayDiffToUpper(c2) error = %v", err)
@@ -248,7 +248,7 @@ func TestEndToEndMultiRoundHotCommitReplayAndDiff(t *testing.T) {
 		t.Fatalf("Snapshot(c3) error = %v", err)
 	}
 	upperC3 := env.openTempUpper(t, vol, c2)
-	if _, err := ext4blk.ReplayDiffToUpper(ctx, upperC3, manifestC2, snapC3); err != nil {
+	if _, _, err := ext4blk.ReplayDiffToUpper(ctx, upperC3, manifestC2, snapC3); err != nil {
 		_ = dev.AbortSnapshot(snapC3)
 		t.Fatalf("ReplayDiffToUpper(c3) error = %v", err)
 	}

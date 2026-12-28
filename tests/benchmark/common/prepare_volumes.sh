@@ -23,6 +23,7 @@ detect_base_image() {
 
 BASE_IMAGE="${BASE_IMAGE:-$(detect_base_image)}"
 PJDFSTEST_DIR="${PJDFSTEST_DIR:-/opt/bench/pjdfstest}"
+PRISM_VENV_DIR="${PRISM_VENV_DIR:-/opt/bench/prism-venv}"
 GUEST_BUNDLE_TAR="/tmp/bowl-bench-guest-bundle.tar.gz"
 
 build_bowl_binaries() {
@@ -53,7 +54,7 @@ build_guest_tool_bundle() {
     -o Dir::Cache::archives="${staging}/opt/guest-debs" \
     -o APT::Get::Download-Only=true \
     install -y --no-install-recommends \
-      perl libtest-harness-perl openmpi-bin acl attr iproute2 \
+      perl libtest-harness-perl openmpi-bin acl attr iproute2 git \
       libaio1t64 liburing2 libnuma1 zlib1g procps python3 ca-certificates
 
   rm -rf "${staging}/opt/guest-debs/partial" "${staging}/opt/guest-debs/lock" "${dpkg_status}"
@@ -63,6 +64,13 @@ build_guest_tool_bundle() {
   cp -a /usr/local/bin/juicefs "${staging}/usr/local/bin/juicefs"
   cp -a "${PJDFSTEST_DIR}" "${staging}/opt/bench/pjdfstest"
   rm -rf "${staging}/opt/bench/pjdfstest/.git"
+  if [[ -x "${PRISM_VENV_DIR}/bin/prism" ]]; then
+    log_info "bundling PRISM venv (${PRISM_VENV_DIR}) into guest tool bundle"
+    cp -a "${PRISM_VENV_DIR}" "${staging}/opt/bench/prism-venv"
+    ln -sf /opt/bench/prism-venv/bin/prism "${staging}/usr/local/bin/prism"
+  else
+    log_info "PRISM venv not found at ${PRISM_VENV_DIR}; skipping guest PRISM bundle"
+  fi
 
   tar -czf "${GUEST_BUNDLE_TAR}" -C "${staging}" opt usr
   rm -rf "${staging}"
@@ -88,6 +96,14 @@ populate_rootfs_volume() {
   local mpi_flags
   mpi_flags="$(detect_mpi_flags)"
 
+  local host_has_prism=0 host_has_torch=0
+  if [[ -x "${PRISM_VENV_DIR}/bin/prism" ]]; then
+    host_has_prism=1
+    if "${PRISM_VENV_DIR}/bin/python" -c "import torch, numpy" >/dev/null 2>&1; then
+      host_has_torch=1
+    fi
+  fi
+
   sb_exec "${sb_id}" '
     set -eu
     tar -xzf /opt/bench-guest-bundle.tar.gz -C /
@@ -105,6 +121,9 @@ populate_rootfs_volume() {
     chmod 0755 /bench /bench/work
     chmod 0755 /usr/local/bin/fio /usr/local/bin/mdtest /usr/local/bin/juicefs
     chmod -R a+rX /opt/bench/pjdfstest
+    if [ -d /opt/bench/prism-venv ]; then
+      chmod -R a+rX /opt/bench/prism-venv
+    fi
     ip addr add 127.0.0.1/8 dev lo 2>/dev/null || true
     ip link set lo up 2>/dev/null || true
     hostname bowl-sandbox 2>/dev/null || true
@@ -114,9 +133,16 @@ populate_rootfs_volume() {
     rm -rf /tmp/mdtest-smoke
     juicefs --version
     prove --version
+    git --version
     test -x /opt/bench/pjdfstest/pjdfstest
     python3 --version
-    python3 -c "import hashlib, pathlib, random"
+    python3 -c "import hashlib, pathlib, random, sqlite3"
+    if [ "'"${host_has_prism}"'" = "1" ]; then
+      /opt/bench/prism-venv/bin/prism --version
+    fi
+    if [ "'"${host_has_torch}"'" = "1" ]; then
+      /opt/bench/prism-venv/bin/python -c "import torch, numpy; print(\"guest torch\", torch.__version__, \"numpy\", numpy.__version__)"
+    fi
   '
 
   bowl_cmd volume commit "${vol_id}" --branch main -m "install benchmark tools in rootfs" >/dev/null
@@ -198,9 +224,12 @@ run_smoke_test() {
   sb_create_from_base "${sb_id}" "${br}" 2 2048
   trap 'sb_cleanup "${sb_id:-}" "${BENCH_BASE_VOL_ID:-}" "${br:-}"; trap - RETURN' RETURN
 
-  local host_fio guest_fio host_jfs guest_jfs
+  local host_fio guest_fio host_jfs guest_jfs host_prism="" guest_prism=""
   host_fio="$(fio --version | head -n1)"
   host_jfs="$(juicefs --version | head -n1)"
+  if [[ -x "${PRISM_VENV_DIR}/bin/prism" ]]; then
+    host_prism="$("${PRISM_VENV_DIR}/bin/prism" --version | head -n1)"
+  fi
 
   local mpi_flags
   mpi_flags="$(detect_mpi_flags)"
@@ -213,6 +242,8 @@ run_smoke_test() {
     mountpoint -q /tmp
     test "$(stat -c %d /bench/work)" = "$(stat -c %d /)"
     test "$(stat -c %a /bench/work)" = "755"
+    git --version >/dev/null
+    python3 -c "import sqlite3"
     mpirun '"${mpi_flags}"' -np 2 mdtest -n 10 -d /bench/work/smoke-md >/dev/null
     rm -rf /bench/work/smoke-md
   '
@@ -227,8 +258,18 @@ run_smoke_test() {
     log_err "juicefs version mismatch: host='${host_jfs}' guest='${guest_jfs}'"
     return 1
   fi
+  if [[ -n "${host_prism}" ]]; then
+    guest_prism="$(sb_exec "${sb_id}" '/opt/bench/prism-venv/bin/prism --version | head -n1')"
+    if [[ "${host_prism}" != "${guest_prism}" ]]; then
+      log_err "prism version mismatch: host='${host_prism}' guest='${guest_prism}'"
+      return 1
+    fi
+    if "${PRISM_VENV_DIR}/bin/python" -c "import torch, numpy" >/dev/null 2>&1; then
+      sb_exec "${sb_id}" '/opt/bench/prism-venv/bin/python -c "import torch, numpy"'
+    fi
+  fi
 
-  log_info "smoke test passed (fio='${guest_fio}', juicefs='${guest_jfs}')"
+  log_info "smoke test passed (fio='${guest_fio}', juicefs='${guest_jfs}', prism='${guest_prism:-none}')"
 }
 
 main() {

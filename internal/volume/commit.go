@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/starsrc/bowl/internal/layer"
 	"github.com/starsrc/bowl/internal/volume/metadata/sqlcgen"
@@ -111,6 +112,7 @@ func (s *Store) Log(ctx context.Context, volID VolumeID, ref string, opts LogOpt
 }
 
 func (s *Store) CommitBranch(ctx context.Context, volID VolumeID, branch string, opts CommitOptions) (Commit, error) {
+	start := time.Now()
 	if ctx == nil {
 		return Commit{}, ErrNilContext
 	}
@@ -174,11 +176,12 @@ func (s *Store) CommitBranch(ctx context.Context, volID VolumeID, branch string,
 		}
 	}()
 
-	if _, _, err := s.buildLayerCache(ctx, layerCacheBuildRequest{
+	_, cacheMode, err := s.buildLayerCache(ctx, layerCacheBuildRequest{
 		LayerID:       targetLayerID,
 		ParentLayerID: layer.LayerID(commitRow.LayerID),
 		DiskSizeBytes: s.diskSizeBytes(vol.Quota.MaxBytes),
-	}); err != nil {
+	})
+	if err != nil {
 		return Commit{}, mapLayerErr(err)
 	}
 
@@ -236,7 +239,16 @@ func (s *Store) CommitBranch(ctx context.Context, volID VolumeID, branch string,
 	}
 	committed = true
 	s.reclaimLayersBestEffort(ctx, expiredReclaim)
-	return commitFromRow(newCommitRow), nil
+	commit := commitFromRow(newCommitRow)
+	s.logger.InfoContext(ctx, "volume.commit",
+		"volume_id", string(volID),
+		"branch", resolvedBranch,
+		"commit_id", string(commit.ID),
+		"path", "branch",
+		"cache_mode", string(cacheMode),
+		"duration_ms", time.Since(start).Milliseconds(),
+	)
+	return commit, nil
 }
 
 func (s *Store) loadBranchState(ctx context.Context, volID VolumeID, branch string, requireNoRWMount bool) (Volume, sqlcgen.VolumeBranch, sqlcgen.VolumeCommit, error) {

@@ -40,6 +40,7 @@ type BlockMount struct {
 }
 
 func (s *Store) OpenBlockMount(ctx context.Context, opts AcquireMountOptions) (*BlockMount, error) {
+	start := time.Now()
 	if ctx == nil {
 		return nil, ErrNilContext
 	}
@@ -75,11 +76,13 @@ func (s *Store) OpenBlockMount(ctx context.Context, opts AcquireMountOptions) (*
 		}
 	}
 
+	source := "cached"
 	if opts.CommitID != "" || info.upperLayerID == "" {
 		bm.sharedImg, err = s.imgCache.Acquire(ctx, info.mount.LayerID, func(loadCtx context.Context) (*ext4meta.Bundle, error) {
 			return s.loadExt4Meta(loadCtx, info.mount.LayerID)
 		}, s)
 	} else {
+		source = "transient_upper"
 		bm.sharedImg, err = s.synthesizeTransientExt4Image(ctx, info.mount.LayerID, info.upperLayerID, info.vol.Quota.MaxBytes, bm.workDir)
 	}
 	if err != nil {
@@ -103,6 +106,14 @@ func (s *Store) OpenBlockMount(ctx context.Context, opts AcquireMountOptions) (*
 		return nil, mapExt4BlkErr(err)
 	}
 	committed = true
+	s.logger.InfoContext(ctx, "volume.open_block_mount",
+		"volume_id", string(info.mount.VolumeID),
+		"mount_id", string(info.mount.ID),
+		"branch", info.mount.Branch,
+		"mode", string(opts.Mode),
+		"source", source,
+		"duration_ms", time.Since(start).Milliseconds(),
+	)
 	return bm, nil
 }
 
@@ -255,6 +266,7 @@ func (b *BlockMount) FlushSnapshot(ctx context.Context, snap *BlockSnapshot) err
 }
 
 func (b *BlockMount) flushSnapshotLocked(ctx context.Context, snap *BlockSnapshot) error {
+	start := time.Now()
 	st, err := b.snapshotFlushState()
 	if err != nil {
 		return err
@@ -299,6 +311,20 @@ func (b *BlockMount) flushSnapshotLocked(ctx context.Context, snap *BlockSnapsho
 			return mapExt4BlkErr(err)
 		}
 		snapCommitted = true
+		b.store.recordReplay(ext4blk.ReplayModeNoChanges)
+		b.store.logger.InfoContext(ctx, "volume.flush_snapshot",
+			"volume_id", string(st.mount.VolumeID),
+			"mount_id", string(st.mount.ID),
+			"branch", st.mount.Branch,
+			"mode", ext4blk.ReplayModeNoChanges,
+			"fallback_reason", "",
+			"changed", false,
+			"dirty_lbas", 0,
+			"touched_inodes", 0,
+			"tree_ops", 0,
+			"data_writes", 0,
+			"duration_ms", time.Since(start).Milliseconds(),
+		)
 		return nil
 	}
 
@@ -350,6 +376,20 @@ func (b *BlockMount) flushSnapshotLocked(ctx context.Context, snap *BlockSnapsho
 			b.manifestPath = finalManifest
 			b.mu.Unlock()
 		}
+		b.store.recordReplay(ext4blk.ReplayModeNoChanges)
+		b.store.logger.InfoContext(ctx, "volume.flush_snapshot",
+			"volume_id", string(st.mount.VolumeID),
+			"mount_id", string(st.mount.ID),
+			"branch", st.mount.Branch,
+			"mode", replayRes.Mode,
+			"fallback_reason", replayRes.FallbackReason,
+			"changed", false,
+			"dirty_lbas", replayRes.DirtyLBAs,
+			"touched_inodes", replayRes.TouchedInodes,
+			"tree_ops", replayRes.TreeOps,
+			"data_writes", replayRes.DataWrites,
+			"duration_ms", time.Since(start).Milliseconds(),
+		)
 		return nil
 	}
 
@@ -441,10 +481,25 @@ func (b *BlockMount) flushSnapshotLocked(ctx context.Context, snap *BlockSnapsho
 	if reclaimOldUpper != "" {
 		b.store.reclaimLayerBestEffort(ctx, layer.LayerID(reclaimOldUpper))
 	}
+	b.store.recordReplay(replayRes.Mode)
+	b.store.logger.InfoContext(ctx, "volume.flush_snapshot",
+		"volume_id", string(st.mount.VolumeID),
+		"mount_id", string(st.mount.ID),
+		"branch", st.mount.Branch,
+		"mode", replayRes.Mode,
+		"fallback_reason", replayRes.FallbackReason,
+		"changed", true,
+		"dirty_lbas", replayRes.DirtyLBAs,
+		"touched_inodes", replayRes.TouchedInodes,
+		"tree_ops", replayRes.TreeOps,
+		"data_writes", replayRes.DataWrites,
+		"duration_ms", time.Since(start).Milliseconds(),
+	)
 	return nil
 }
 
 func (b *BlockMount) Commit(ctx context.Context, snap *BlockSnapshot, opts CommitOptions) (Commit, error) {
+	start := time.Now()
 	if ctx == nil {
 		return Commit{}, ErrNilContext
 	}
@@ -541,11 +596,12 @@ func (b *BlockMount) Commit(ctx context.Context, snap *BlockSnapshot, opts Commi
 		}
 	}()
 
-	if _, _, err := b.store.buildLayerCache(ctx, layerCacheBuildRequest{
+	_, cacheMode, err := b.store.buildLayerCache(ctx, layerCacheBuildRequest{
 		LayerID:       targetLayerID,
 		ParentLayerID: layer.LayerID(commitRow.LayerID),
 		DiskSizeBytes: b.store.diskSizeBytes(vol.Quota.MaxBytes),
-	}); err != nil {
+	})
+	if err != nil {
 		return Commit{}, mapLayerErr(err)
 	}
 
@@ -605,6 +661,14 @@ func (b *BlockMount) Commit(ctx context.Context, snap *BlockSnapshot, opts Commi
 	b.upperLayerID = ""
 	b.effectiveLayerID = commit.LayerID
 	b.mu.Unlock()
+	b.store.logger.InfoContext(ctx, "volume.commit",
+		"volume_id", string(st.mount.VolumeID),
+		"branch", st.mount.Branch,
+		"commit_id", string(commit.ID),
+		"path", "active_mount",
+		"cache_mode", string(cacheMode),
+		"duration_ms", time.Since(start).Milliseconds(),
+	)
 	return commit, nil
 }
 

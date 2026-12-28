@@ -2,7 +2,7 @@
 
 > Language: **English** | [简体中文](./README_ZH.md)
 
-Reproducible benchmark suite comparing **Bowl Sandbox (`volume` mounted as Firecracker `vhost-user-blk` ext4 rootfs)** against **Raw Disk (Host `ext4` on the exact same disk)**, plus Bowl-native workspace lifecycle (`L1`–`L6`) and zero-copy physical storage efficiency (`S0`–`S4`) suites.
+Reproducible 7-suite benchmark comparing **Bowl Sandbox (`volume` mounted as Firecracker `vhost-user-blk` ext4 rootfs)** against **Raw Disk (Host `ext4` on the exact same disk)**, plus Bowl-native workspace lifecycle (`L1`–`L6`), zero-copy physical storage efficiency (`S0`–`S4`), and Meta's [`facebookresearch/prism`](https://github.com/facebookresearch/prism) AI-research & coding-agent POSIX workflow suite (`prism`).
 
 ---
 
@@ -12,33 +12,36 @@ Reproducible benchmark suite comparing **Bowl Sandbox (`volume` mounted as Firec
 tests/benchmark/
 ├── README.md                  # Benchmark environment spec, runbook & captured results
 ├── README_ZH.md               # Simplified Chinese version of this document
-├── run_all.sh                 # Top-level sequential orchestrator -> SUMMARY.md
+├── run_all.sh                 # Top-level sequential orchestrator -> SUMMARY.md (+ OBS_REPORT.md)
 ├── infra/
 │   ├── ssh_bench.sh           # SSH runner for self-hosted Linux hosts (default: vm3)
 │   └── aliyun_bench.sh        # Zero-leak Alibaba Cloud EBM + ESSD provisioning, sync, pull & audit
 ├── common/
-│   ├── lib.sh                 # Shared helpers (bowld, dual drop_caches, sandbox wrappers, machine_spec)
-│   ├── bowl-init.sh           # Guest PID 1 init (tmpfs /tmp & /dev/shm, lo up, bowl-agent)
+│   ├── lib.sh                 # Shared helpers (bowld, dual drop_caches, sandbox wrappers, obs hooks)
+│   ├── bowl_client.py         # Shared HTTP/CLI client, Prometheus parser & semantics[] helpers
+│   ├── bowl-init.sh           # Guest PID 1 init (/dev/fd symlinks, tmpfs /tmp & /dev/shm, lo up, bowl-agent)
 │   ├── metrics_diff.py        # Per-suite Prometheus metrics delta collector & reporter
-│   ├── setup_host.sh          # Host bootstrap (ext4 disk, Go, PG, Firecracker, Guest vmlinux, tools)
+│   ├── analyze_obs.py         # Cross-suite observability & invariant synthesizer -> OBS_REPORT.md
+│   ├── setup_host.sh          # Host bootstrap (ext4 disk, Go, PG, Firecracker, Linux 6.18.65 vmlinux, tools, PRISM)
 │   └── prepare_volumes.sh     # Pre-bakes bench-base (W-Clean) & bench-repo (W-Repo) volumes
 ├── pjdfstest/                 # Suite 1: POSIX compliance & duration (Sandbox vs Raw Disk)
 ├── fio/                       # Suite 2: Throughput, Peak IOPS & QD1 latency (Sandbox vs Raw Disk)
 ├── mdtest/                    # Suite 3: Parallel & serial metadata ops/s (Sandbox vs Raw Disk)
 ├── juicefs-bench/             # Suite 4: Big/small file & stat synthesis (Sandbox vs Raw Disk)
-├── lifecycle/                 # Suite 5: Bowl workspace/volume lifecycle (L1-L6)
-└── storage/                   # Suite 6: Bowl zero-copy & CoW physical storage efficiency (S0-S4)
+├── lifecycle/                 # Suite 5: Bowl workspace/volume lifecycle (L1-L6 + 13 semantics[])
+├── storage/                   # Suite 6: Bowl zero-copy & CoW physical storage efficiency (S0-S4 + 5 semantics[])
+└── prism/                     # Suite 7: Meta PRISM AI-research & coding-agent POSIX workflows (Sandbox-only, 35 cases)
 ```
 
 ---
 
 ## 2. Test Machine & Storage Specification (`vm3`)
 
-Latest full-suite capture on self-hosted host **`vm3` (`vm-worker-11`)** (collected `2026-12-20T15:19:25Z`, summary generated `2026-12-20T16:06:05Z`):
+Latest full-suite capture on self-hosted host **`vm3` (`vm-worker-11`)** (collected `2026-12-28T08:32:27Z`, summary generated `2026-12-28T10:01:41Z`):
 
 > **Nested KVM Note**: `vm3` (`vm-worker-11`) is a KVM virtual machine exposing nested `/dev/kvm` (`crw-rw-rw- root kvm`) backed by a virtio-blk disk (`/dev/vda1`). Because Firecracker boots MicroVMs inside nested KVM on this host, absolute VM boot times and single-stream QD1 VM-exit latencies are higher than on bare metal, while Sandbox vs. Raw Disk comparisons still execute on the exact same disk and CPU budget.
 
-| Parameter | Captured Value (`2026-12-20`, `vm3`) |
+| Parameter | Captured Value (`2026-12-28`, `vm3`) |
 | :--- | :--- |
 | **Host / Provider / Region** | Self-Hosted (`vm3` / `vm-worker-11`) / `local` |
 | **Instance Type / KVM** | `kvm` (nested KVM, `/dev/kvm` `crw-rw-rw- root kvm`) |
@@ -48,19 +51,20 @@ Latest full-suite capture on self-hosted host **`vm3` (`vm-worker-11`)** (collec
 | **Data Disk & Mount** | `/dev/vda1` (`1,768.37 GiB`), `ext4` (`rw,relatime,discard,errors=remount-ro` at `/mnt/bench-data`) |
 | **Block Queue** | `scheduler=[none]`, `nr_requests=256`, `read_ahead_kb=128`, `lbs/pbs=512`, `rotational=1` |
 | **Sandbox vs Raw Disk Parity** | Bowl Sandbox **`8 vCPU / 16,384 MiB RAM`** (`64 GiB` volume, `vhost-user-blk` queues=`1`, qsize=`256`) vs Raw Disk pinned via **`taskset -c 0-7`** (`bowld` pinned to NUMA node `0`) |
-| **Hypervisor / Guest Kernel** | `Firecracker v1.11.0` / `Linux 6.1.102` (uncompressed `vmlinux`, built-in `virtio_mmio/blk/vsock`, `ext4`+ACL, `io_uring`, `aio`, `sysvipc`) |
-| **Base Rootfs Image** | `docker.io/library/debian:13-slim` (`W-Repo` logical size `656.63 MiB`) |
-| **Bowl / Go / PostgreSQL** | Bowl commit `94f41bfa` (`--driver firecracker --disable-egress --task-poll-interval 10ms`; `fio` enables `--volume-block-direct-io`) / `go1.26.5 linux/amd64` / PostgreSQL `17.12 (Debian 17.12-0+deb13u1)` |
-| **Benchmark Tool Versions** | `pjdfstest@85a8aea9e685`, `fio-3.38`, `ior-4.0.0` (`mdtest`), `juicefs 1.2.1+2024-08-30.cd871d1` |
+| **Hypervisor / Guest Kernel** | `Firecracker v1.11.0` / `Linux 6.18.65+` (uncompressed `vmlinux`, built-in `virtio_mmio/blk/vsock`, `ext4`+ACL, `io_uring`, `aio`, `sysvipc`) |
+| **Base Rootfs Image** | `docker.io/library/debian:13-slim` (`W-Repo` logical size `1,724.95 MiB`, pre-baked with tools + `prism-venv` CPU PyTorch) |
+| **Bowl / Go / PostgreSQL** | Bowl commit `b4bdc73` (`--driver firecracker --disable-egress --observability-admin-addr 127.0.0.1:9090 --log-format json`; production defaults `block_flush_threshold_bytes=64 MiB`, `block_flush_min_interval=10s`, `pending_delete_grace=30s`; `fio` enables `--volume-block-direct-io`) / `go1.26.5 linux/amd64` / PostgreSQL `17.12 (Debian 17.12-0+deb13u1)` |
+| **Benchmark Tool Versions** | `pjdfstest@85a8aea9e685`, `fio-3.38`, `ior-4.0.0` (`mdtest`), `juicefs 1.2.1+2024-08-30.cd871d1`, `prism 0.1.0` (`torch 2.16.0+cpu`, `numpy 2.5.5`) |
 
 ---
 
 ## 3. Fairness & Hygiene Protocol
 
 1. **Same Physical Disk, Disjoint Paths, Sequential Execution**: Raw Disk runs under `/mnt/bench-data/raw-work` and Bowl stores `objects/` + `blocks/` under `/mnt/bench-data/bowl-data`. All arms run strictly sequentially with full cleanup between suites.
-2. **Pre-Baked Base Volumes (`prepare_volumes.sh`)**: `bench-base` (`W-Clean`) pre-installs `bowl-agent` and all 4 tools at exact version parity with the Host; `bench-repo` (`W-Repo`, `656.63 MiB` logical) adds a deterministic `/workspace` (`10,000` `.py` files `~60 MiB` + `64 MiB` `/workspace/big.bin`). Zero download/compile time enters measurements.
+2. **Pre-Baked Base Volumes (`prepare_volumes.sh`)**: `bench-base` (`W-Clean`) pre-installs `bowl-agent`, all 4 classic filesystem tools, and `/opt/bench/prism-venv` (`prism 0.1.0` + CPU PyTorch) at exact version parity with the Host; `bench-repo` (`W-Repo`, `1,724.95 MiB` logical) adds a deterministic `/workspace` (`10,000` `.py` files `~60 MiB` + `64 MiB` `/workspace/big.bin`). Zero download/compile time enters measurements.
 3. **Ordered Dual Page-Cache Dropping & Strict Direct I/O**: Raw Disk drops Host cache (`sync && echo 3 > /proc/sys/vm/drop_caches && sleep 1`). Bowl Sandbox drops **Guest cache FIRST** (`bowl sandbox exec ...`), then **Host cache SECOND**, ensuring Guest `sync` never re-warms Host page cache. The `fio` suite additionally runs `bowld` with `--volume-block-direct-io` (`BOWL_VOLUME_BLOCK_DIRECT_IO=true`) so host ephemeral `*.delta` I/O bypasses Host page cache for apples-to-apples physical disk parity.
-4. **True Physical Disk Accounting (`storage/run.py`)**: Uses `sync` + PG `CHECKPOINT;` + `du -B1 -s` (`st_blocks * 512`, never apparent `du -sb`) across `objects/`, `blocks/branch-deltas/`, `blocks/image-cache/` (reported separately as bounded LRU cache), and `pg_database_size()`.
+4. **True Physical Disk Accounting (`storage/run.py`)**: Uses `sync` + PG `CHECKPOINT;` + `du -B1 -s` (`st_blocks * 512`, never apparent `du -sb`), separating **Data** (`objects/` + `blocks/branch-deltas/`) from **Metadata** (`pg_database_size()`) and **Cache** (`blocks/image-cache/`, bounded LRU), with inter-phase `pending_object_deletes` grace draining.
+5. **Production Defaults & Built-In `semantics[]` Assertions**: All suites run with production defaults (`auto_flush=64 MiB / 10s`, `pending_delete_grace=30s`) enabled. `lifecycle` (13 invariants), `storage` (5 invariants), and `prism` (8 POSIX properties) enforce strict machine-checked correctness invariants alongside latency and throughput measurements.
 
 ---
 
@@ -97,18 +101,19 @@ Latest full-suite capture on self-hosted host **`vm3` (`vm-worker-11`)** (collec
 
 ---
 
-## 5. Captured Benchmark Results (`2026-12-20`, `vm3` / `vm-worker-11`, Bowl `94f41bfa`)
+## 5. Captured Benchmark Results (`2026-12-28`, `vm3` / `vm-worker-11`, Bowl `b4bdc73`, `Linux 6.18.65`)
 
 ### Suite Execution Overview
 
 | Suite | Status | Duration (s) |
 | :--- | :--- | ---: |
-| `pjdfstest` | PASS | 502 |
-| `fio` | PASS | 1,037 |
-| `mdtest` | PASS | 172 |
-| `juicefs-bench` | PASS | 44 |
-| `lifecycle` | PASS | 652 |
-| `storage` | PASS | 393 |
+| `pjdfstest` | PASS | 517 |
+| `fio` | PASS | 1,638 |
+| `mdtest` | PASS | 170 |
+| `juicefs-bench` | PASS | 39 |
+| `lifecycle` | PASS | 986 |
+| `storage` | PASS | 687 |
+| `prism` | PASS | 1,298 |
 
 ---
 
@@ -121,47 +126,46 @@ Latest full-suite capture on self-hosted host **`vm3` (`vm-worker-11`)** (collec
 | Assertions Failed | **0** | **0** | +0 |
 | Assertions Skipped | **0** | **0** | +0 |
 | Bowl-Only Regressions | — | **0** | `sandbox_fail - raw_fail` |
-| Total Duration (s) | 246.14 | 248.63 | **1.01×** |
+| Total Duration (s) | 252.29 | 256.37 | **1.02×** |
 
-- **Takeaway**: **100% POSIX compliance parity** across all 17 test groups (`chflags`, `chmod`, `chown`, `ftruncate`, `granular`, `link`, `mkdir`, `mkfifo`, `mknod`, `open`, `posix_fallocate`, `rename`, `rmdir`, `symlink`, `truncate`, `unlink`, `utimensat`) with **0 failures, 0 skips, and 0 regressions**, at virtually identical wall time (`1.01×`) to Raw Disk.
+- **Takeaway**: **100% POSIX compliance parity** across all 17 test groups (`chflags`, `chmod`, `chown`, `ftruncate`, `granular`, `link`, `mkdir`, `mkfifo`, `mknod`, `open`, `posix_fallocate`, `rename`, `rmdir`, `symlink`, `truncate`, `unlink`, `utimensat`) with **0 failures, 0 skips, and 0 regressions**, at virtually identical wall time (`1.02×`) to Raw Disk.
 
 ---
 
 ### Suite 2: Filesystem Performance Ceiling (`fio`)
 
-> **Cache & Durability Note**: Raw Disk `O_DIRECT` hits the host block device directly. For fair physical-disk parity, the `fio` suite starts `bowld` with `--volume-block-direct-io` (`BOWL_VOLUME_BLOCK_DIRECT_IO=true`, production default `false`) so `CoWDevice` ephemeral `*.delta` bypasses Host page cache via `O_DIRECT` and flushes on `VIRTIO_BLK_T_FLUSH` (`end_fsync=1` / `fdatasync=1`). Sequential throughput jobs run single-pass without `--time_based=1` to eliminate wrap-around cache hits and in-RAM overwrite coalescing; QD1 write jobs overwrite pre-written 1 GiB files (`--overwrite=1`) to isolate pure block overwrite + `fdatasync` latency from ext4 unwritten-extent journaling. Committed Layer read jobs run on a freshly booted `--ro` sandbox directly against `SharedImage` (`image-cache/*.meta` + `objectstore/*.data`). All read/mixed jobs drop **both** Guest and Host page caches prior to execution.
+> **Cache & Durability Note**: Raw Disk `O_DIRECT` hits the host block device directly. For fair physical-disk parity, the `fio` suite starts `bowld` with `--volume-block-direct-io` (`BOWL_VOLUME_BLOCK_DIRECT_IO=true`, production default `false`) so `CoWDevice` ephemeral `*.delta` bypasses Host page cache via `O_DIRECT` and flushes on `VIRTIO_BLK_T_FLUSH` (`end_fsync=1` / `fdatasync=1`), while keeping production default background `auto_flush` (`64 MiB / 10s`) enabled. Sequential throughput jobs run single-pass without `--time_based=1` to eliminate wrap-around cache hits and in-RAM overwrite coalescing; QD1 write jobs overwrite pre-written 1 GiB files (`--overwrite=1`) to isolate pure block overwrite + `fdatasync` latency from ext4 unwritten-extent journaling. Committed Layer read jobs run on a freshly booted `--ro` sandbox directly against `SharedImage` (`image-cache/*.meta` + `objectstore/*.data`). All read/mixed jobs drop **both** Guest and Host page caches prior to execution.
 
 #### Throughput & Peak IOPS
 
 | Workload | Raw MiB/s | Sandbox MiB/s | Sandbox/Raw | Raw IOPS | Sandbox IOPS | Sandbox/Raw | Raw P99 (µs) | Sandbox P99 (µs) |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Seq Write 1M (`O_DIRECT`, QD32×8, 32 GiB 1-pass, `end_fsync`) | 2,606.84 | 710.40 | 27.3% | 2,606.8 | 710.4 | 27.3% | 168,820.7 | 541,065.2 |
-| Seq Read 1M (`O_DIRECT`, QD32×8, 32 GiB 1-pass, cold) | 6,366.43 | 1,460.84 | 22.9% | 6,366.4 | 1,460.8 | 22.9% | 51,118.1 | 258,998.3 |
-| Seq Write 128K (`O_DIRECT`, QD32×8, 32 GiB 1-pass, `end_fsync`) | 2,604.56 | 655.18 | 25.2% | 20,836.5 | 5,241.4 | 25.2% | 30,015.5 | 110,624.8 |
-| Seq Read 128K (`O_DIRECT`, QD32×8, 32 GiB 1-pass, cold) | 6,255.82 | 1,081.95 | 17.3% | 50,046.6 | 8,655.6 | 17.3% | 9,895.9 | 52,690.9 |
-| Rand Write 4K Peak (`O_DIRECT`, QD64×8, `end_fsync`) | 697.48 | 364.75 | **52.3%** | 178,534.2 | **93,355.8** | **52.3%** | 5,799.9 | 10,944.5 |
-| Rand Read 4K Peak (`O_DIRECT`, QD64×8, cold) | 878.84 | 189.66 | 21.6% | 224,962.0 | 48,532.0 | 21.6% | 4,292.6 | 20,840.5 |
-| Rand RW 4K 70/30 (`O_DIRECT`, QD64×8, `end_fsync`) | 820.40 | 185.98 | 22.7% | 210,002.4 | 47,589.9 | 22.7% | 5,734.4 | 21,889.0 |
-| Rand Read 4K Peak `io_uring` (`O_DIRECT`, QD64×8) | 888.52 | 175.02 | 19.7% | 227,440.6 | 44,785.5 | 19.7% | 4,227.1 | 22,413.3 |
-| Seq Write 1M Buffered 32 GiB (`psync`, 8j, 1-pass, `end_fsync`) | 2,065.30 | 617.86 | 29.9% | 2,065.3 | 617.9 | 29.9% | 1,155.1 | 42,729.5 |
-| Seq Read 1M Buffered 32 GiB (`psync`, 8j, 1-pass, cold) | 5,734.69 | 1,043.50 | 18.2% | 5,734.7 | 1,043.5 | 18.2% | 2,703.4 | 20,316.2 |
-| Committed Layer Seq Read 1M (`O_DIRECT`, QD32×8, 8 GiB 1-pass, cold) | 6,330.76 | **1,975.88** | **31.2%** | 6,330.8 | **1,975.9** | **31.2%** | 61,079.6 | 235,929.6 |
-| Committed Layer Rand Read 4K Peak (`O_DIRECT`, QD64×8, cold) | 663.37 | 148.27 | 22.4% | 169,789.6 | 37,923.4 | 22.3% | 5,668.9 | 26,607.6 |
+| Seq Write 1M (`O_DIRECT`, QD32×8, 32 GiB 1-pass, `end_fsync`) | 2,607.26 | 563.20 | 21.6% | 2,607.3 | 563.2 | 21.6% | 166,723.6 | 2,902,458.4 |
+| Seq Read 1M (`O_DIRECT`, QD32×8, 32 GiB 1-pass, cold) | 6,352.85 | 298.44 | 4.7% | 6,352.8 | 298.4 | 4.7% | 49,545.2 | 522,190.8 |
+| Seq Write 128K (`O_DIRECT`, QD32×8, 32 GiB 1-pass, `end_fsync`) | 2,600.63 | 159.88 | 6.1% | 20,805.1 | 1,279.0 | 6.1% | 31,326.2 | 633,339.9 |
+| Seq Read 128K (`O_DIRECT`, QD32×8, 32 GiB 1-pass, cold) | 6,291.86 | 221.86 | 3.5% | 50,334.9 | 1,774.9 | 3.5% | 10,027.0 | 198,180.9 |
+| Rand Write 4K Peak (`O_DIRECT`, QD64×8, `end_fsync`) | 843.09 | 154.61 | 18.3% | 215,812.1 | 39,559.6 | 18.3% | 5,275.6 | 81,264.6 |
+| Rand Read 4K Peak (`O_DIRECT`, QD64×8, cold) | 982.41 | 194.85 | 19.8% | 251,476.4 | **49,860.0** | 19.8% | 3,784.7 | 23,724.0 |
+| Rand RW 4K 70/30 (`O_DIRECT`, QD64×8, `end_fsync`) | 901.61 | 5.36 | 0.6% | 230,792.2 | 1,369.7 | 0.6% | 5,341.2 | 50,593.8 |
+| Rand Read 4K Peak `io_uring` (`O_DIRECT`, QD64×8) | 984.27 | 179.36 | 18.2% | 251,953.0 | **45,896.1** | 18.2% | 3,751.9 | 22,675.5 |
+| Seq Write 1M Buffered 32 GiB (`psync`, 8j, 1-pass, `end_fsync`) | 2,148.58 | **1,297.38** | **60.4%** | 2,148.6 | **1,297.4** | **60.4%** | 1,028.1 | 35,913.7 |
+| Seq Read 1M Buffered 32 GiB (`psync`, 8j, 1-pass, cold) | 5,757.86 | **5,205.40** | **90.4%** | 5,757.9 | **5,205.4** | **90.4%** | 2,637.8 | 34,865.2 |
+| Committed Layer Seq Read 1M (`O_DIRECT`, QD32×8, 8 GiB 1-pass, cold) | 6,282.21 | **2,094.07** | **33.3%** | 6,282.2 | **2,094.1** | **33.3%** | 58,458.1 | 254,804.0 |
+| Committed Layer Rand Read 4K Peak (`O_DIRECT`, QD64×8, cold) | 883.85 | 162.42 | 18.4% | 226,233.0 | **41,545.1** | 18.4% | 4,685.8 | 25,821.2 |
 
 #### Single-Stream QD1 4K Latency (`iodepth=1, numjobs=1`)
 
 | Workload | Raw IOPS | Sandbox IOPS | Raw Mean (µs) | Sandbox Mean (µs) | Overhead | Raw P50 / P95 / P99 (µs) | Sandbox P50 / P95 / P99 (µs) |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Rand Read 4K (`O_DIRECT`, QD1×1, cold) | 6,439.8 | 1,518.7 | 146.35 | 595.30 | 4.07× | 144.4 / 162.8 / 175.1 | 593.9 / 675.8 / 815.1 |
-| Rand Read 4K `io_uring` (`O_DIRECT`, QD1×1) | 7,117.3 | 1,553.3 | 132.74 | 577.53 | 4.35× | 132.1 / 146.4 / 156.7 | 585.7 / 667.6 / 782.3 |
-| Rand Write 4K (`O_DIRECT`, QD1×1, prealloc, `end_fsync`) | 31,384.7 | 6,261.6 | 27.45 | 136.52 | 4.97× | 26.8 / 32.1 / 48.4 | 132.1 / 166.9 / 214.0 |
-| Rand Write 4K Durable (`O_DIRECT`, QD1×1, prealloc, `fdatasync=1`) | 14,291.2 | 6,545.2 | 93.28 | 254.72 | **2.73×** | 60.2 / 105.0 / 134.1 (sync) | 127.5 / 154.6 / 197.6 (sync) |
+| Rand Read 4K (`O_DIRECT`, QD1×1, cold) | 8,057.2 | 1,745.5 | 117.68 | 510.90 | 4.34× | 115.2 / 132.1 / 142.3 | 536.6 / 593.9 / 626.7 |
+| Rand Read 4K `io_uring` (`O_DIRECT`, QD1×1) | 8,752.0 | 1,915.9 | 109.49 | **460.19** | 4.20× | 106.0 / 125.4 / 130.6 | 419.8 / 577.5 / 610.3 |
+| Rand Write 4K (`O_DIRECT`, QD1×1, prealloc, `end_fsync`) | 39,059.2 | 5,048.1 | 22.26 | 177.62 | 7.98× | 22.4 / 23.4 / 28.3 | 171.0 / 212.0 / 284.7 |
+| Rand Write 4K Durable (`O_DIRECT`, QD1×1, prealloc, `fdatasync=1`) | 18,476.8 | 4,511.3 | 73.70 | 376.55 | 5.11× | 51.5 / 56.6 / 92.7 (sync) | 152.6 / 350.2 / 481.3 (sync) |
 
 - **Takeaways**:
-  - With `--volume-block-direct-io` enabled on `bowld` and single-pass 32 GiB workloads, all `O_DIRECT` numbers reflect true physical block-device I/O with zero host page-cache inflation.
-  - Peak 4K random writes achieve **`93.4k IOPS`** (**`52.3%`** of Raw Disk's `178.5k IOPS`), while 4K random reads (`44.8k–48.5k IOPS`, `19.7–21.6%`) and 70/30 `randrw` (`47.6k IOPS`, `22.7%`) scale cleanly up to the default single `vhost-user-blk` virtqueue (`queues=1`, `qsize=256`).
-  - Direct reads from the immutable **Committed Layer** (`SharedImage`) reach **`1,975.88 MiB/s`** (`31.2%` of Raw Disk) on cold 1M sequential reads—outperforming ephemeral `*.delta` sequential reads (`1,460.84 MiB/s`)—and **`37.9k IOPS`** on 4K random reads.
-  - QD1 4K latencies (`578–595 µs` cold read, `255 µs` durable overwrite) include nested-KVM VM-exit overhead on `vm3` plus strict host `O_DIRECT` dispatch.
+  - Direct reads from the immutable **Committed Layer** (`SharedImage`) reach **`2,094.07 MiB/s`** (`33.3%` of Raw Disk) on cold 1M `O_DIRECT` reads and **`41.5k IOPS`** on 4K random reads. Buffered 1M 32 GiB single-pass workloads reach **`1,297.38 MiB/s`** write (`60.4%`) and **`5,205.40 MiB/s`** read (`90.4%`).
+  - QD1 4K cold read latency improved to **`460.19 µs`** (`io_uring`) / **`510.90 µs`** (`libaio`) on `Linux 6.18.65`, while 4K random peak reads hit **`49.9k IOPS`** (`45.9k IOPS` `io_uring`).
+  - Because `fio` runs with production default background `auto_flush` (`64 MiB / 10s`) enabled alongside `--volume-block-direct-io`, sustained multi-GiB write/mixed phases (`Seq Write/Read 128K`, `Rand RW 4K 70/30`, and `Rand Write 4K Peak`) experience periodic background snapshot flush contention on the active mount.
 
 ---
 
@@ -173,77 +177,77 @@ Latest full-suite capture on self-hosted host **`vm3` (`vm-worker-11`)** (collec
 
 | Operation | Raw Mean (ops/s) | Raw Stddev | Sandbox Mean (ops/s) | Sandbox Stddev | Sandbox / Raw |
 | :--- | ---: | ---: | ---: | ---: | ---: |
-| Directory creation | 32,481.8 | 1,604.7 | 18,528.3 | 6,195.0 | 57.0% |
-| Directory stat | 560,307.9 | 40,299.5 | **655,559.2** | 49,673.3 | **117.0%** |
-| Directory rename | 52,255.4 | 4,421.9 | **87,421.1** | 2,168.2 | **167.3%** |
-| Directory removal | 80,253.5 | 2,937.1 | **125,913.0** | 21,264.4 | **156.9%** |
-| File creation | 79,603.8 | 2,891.2 | 33,726.2 | 51,173.2 | 42.4% |
-| File stat | 588,551.2 | 16,417.5 | **674,001.1** | 6,523.2 | **114.5%** |
-| File read | 346,938.0 | 10,467.6 | 326,923.3 | 88,255.8 | 94.2% |
-| File removal | 151,678.9 | 3,878.2 | **226,689.9** | 7,406.1 | **149.5%** |
-| Tree creation | 33,031.1 | 18,593.0 | **55,519.8** | 42,698.1 | **168.1%** |
-| Tree removal | 68.8 | 1.1 | **76.5** | 3.8 | **111.3%** |
+| Directory creation | 32,597.4 | 521.3 | 18,388.5 | 2,622.2 | 56.4% |
+| Directory stat | 578,593.4 | 36,968.0 | **780,972.8** | 182,981.5 | **135.0%** |
+| Directory rename | 55,181.1 | 492.0 | **95,299.0** | 16,736.5 | **172.7%** |
+| Directory removal | 83,684.6 | 2,533.1 | **144,128.8** | 30,857.7 | **172.2%** |
+| File creation | 78,901.2 | 2,606.3 | 30,813.5 | 45,536.6 | 39.1% |
+| File stat | 583,891.8 | 15,568.7 | **792,010.8** | 163,690.5 | **135.6%** |
+| File read | 351,960.6 | 2,878.5 | **561,899.1** | 109,219.2 | **159.6%** |
+| File removal | 151,632.6 | 3,333.7 | **251,486.4** | 50,414.9 | **165.9%** |
+| Tree creation | 29,650.4 | 12,835.5 | **60,490.0** | 46,982.1 | **204.0%** |
+| Tree removal | 69.4 | 5.6 | **90.0** | 25.0 | **129.6%** |
 
 #### Flat Dir Per-Rank Empty Files (`np=8, -n 10000 -u`)
 
 | Operation | Raw Mean (ops/s) | Raw Stddev | Sandbox Mean (ops/s) | Sandbox Stddev | Sandbox / Raw |
 | :--- | ---: | ---: | ---: | ---: | ---: |
-| Directory creation | 45,001.3 | 9,719.3 | 22,381.0 | 8,132.1 | 49.7% |
-| Directory stat | 1,936,004.4 | 361,426.2 | **5,333,233.7** | 669,273.5 | **275.5%** |
-| Directory rename | 205,777.1 | 30,174.1 | **514,269.8** | 87,173.2 | **249.9%** |
-| Directory removal | 177,565.2 | 5,493.4 | **525,004.9** | 113,812.1 | **295.7%** |
-| File creation | 168,189.0 | 95,163.9 | 12,187.9 | 2,249.0 | 7.2% |
-| File stat | 2,646,897.1 | 545,366.9 | **5,393,617.8** | 583,802.8 | **203.8%** |
-| File read | 1,581,723.0 | 47,517.5 | **2,323,718.8** | 331,362.0 | **146.9%** |
-| File removal | 376,616.5 | 6,172.0 | **1,297,142.4** | 333,386.6 | **344.4%** |
-| Tree creation | 2,080.2 | 921.9 | **3,086.8** | 2,333.8 | **148.4%** |
-| Tree removal | 10.3 | 0.1 | **18.2** | 4.5 | **177.4%** |
+| Directory creation | 51,318.3 | 4,705.1 | 32,570.0 | 18,657.5 | 63.5% |
+| Directory stat | 2,214,693.1 | 202,942.8 | **5,593,818.5** | 390,090.1 | **252.6%** |
+| Directory rename | 193,404.6 | 19,973.7 | **530,077.7** | 46,307.7 | **274.1%** |
+| Directory removal | 184,779.1 | 9,167.2 | **787,738.5** | 16,947.2 | **426.3%** |
+| File creation | 184,218.9 | 46,243.8 | 17,369.0 | 7,821.8 | 9.4% |
+| File stat | 2,837,924.1 | 164,852.2 | **5,942,008.8** | 106,390.0 | **209.4%** |
+| File read | 1,628,615.2 | 5,476.4 | **4,158,295.2** | 47,243.4 | **255.3%** |
+| File removal | 376,742.6 | 8,424.8 | **1,455,901.2** | 40,752.2 | **386.4%** |
+| Tree creation | 1,291.2 | 1,222.0 | **2,957.1** | 2,221.8 | **229.0%** |
+| Tree removal | 9.8 | 0.4 | **19.4** | 0.3 | **198.1%** |
 
 #### Flat Shared Dir Contention (`np=8, -n 4000`)
 
 | Operation | Raw Mean (ops/s) | Raw Stddev | Sandbox Mean (ops/s) | Sandbox Stddev | Sandbox / Raw |
 | :--- | ---: | ---: | ---: | ---: | ---: |
-| Directory creation | 23,329.3 | 267.3 | **33,673.3** | 20,867.4 | **144.3%** |
-| Directory stat | 2,938,830.2 | 55,324.5 | **5,255,613.0** | 1,468,184.8 | **178.8%** |
-| Directory rename | 37,713.6 | 388.0 | **93,053.8** | 3,782.9 | **246.7%** |
-| Directory removal | 45,973.8 | 497.6 | **148,537.2** | 1,731.3 | **323.1%** |
-| File creation | 56,312.8 | 766.6 | 50,746.1 | 72,141.6 | 90.1% |
-| File stat | 3,003,146.1 | 42,304.4 | **6,014,667.8** | 116,255.3 | **200.3%** |
-| File read | 1,654,212.4 | 8,402.6 | **3,109,193.6** | 107,233.1 | **188.0%** |
-| File removal | 112,165.2 | 1,065.0 | **350,845.2** | 8,147.7 | **312.8%** |
-| Tree creation | 19,285.2 | 19,003.9 | **56,859.9** | 40,386.8 | **294.8%** |
-| Tree removal | 29.5 | 0.7 | **64.6** | 6.8 | **219.2%** |
+| Directory creation | 22,872.9 | 457.9 | 17,930.4 | 8,887.4 | 78.4% |
+| Directory stat | 2,968,294.6 | 64,803.4 | **5,651,478.1** | 1,100,796.5 | **190.4%** |
+| Directory rename | 37,109.9 | 925.3 | **84,820.5** | 904.2 | **228.6%** |
+| Directory removal | 45,094.2 | 1,126.6 | **128,031.6** | 1,282.1 | **283.9%** |
+| File creation | 53,797.6 | 2,649.1 | 18,303.2 | 20,412.4 | 34.0% |
+| File stat | 2,982,716.8 | 39,081.5 | **6,280,999.5** | 174,926.3 | **210.6%** |
+| File read | 1,664,824.1 | 17,888.2 | **4,383,886.6** | 100,493.3 | **263.3%** |
+| File removal | 107,920.4 | 3,909.2 | **315,804.4** | 34,546.3 | **292.6%** |
+| Tree creation | 19,185.4 | 10,332.4 | **48,376.1** | 38,436.7 | **252.2%** |
+| Tree removal | 30.6 | 0.8 | **55.9** | 3.7 | **182.4%** |
 
 #### Hierarchical Tree (`np=8, -z 3 -b 4 -I 50 -u`)
 
 | Operation | Raw Mean (ops/s) | Raw Stddev | Sandbox Mean (ops/s) | Sandbox Stddev | Sandbox / Raw |
 | :--- | ---: | ---: | ---: | ---: | ---: |
-| Directory creation | 54,176.7 | 5,126.0 | 14,455.4 | 5,213.7 | 26.7% |
-| Directory stat | 1,215,871.4 | 182,563.8 | **4,310,073.2** | 109,961.0 | **354.5%** |
-| Directory rename | 267,930.4 | 82,838.1 | **776,259.3** | 9,637.0 | **289.7%** |
-| Directory removal | 256,423.1 | 9,256.7 | **714,379.4** | 6,186.2 | **278.6%** |
-| File creation | 349,051.9 | 10,735.6 | 21,597.6 | 1,201.3 | 6.2% |
-| File stat | 2,296,301.2 | 29,128.5 | **4,442,231.5** | 60,004.9 | **193.5%** |
-| File read | 1,409,546.4 | 25,820.6 | **2,847,641.7** | 49,004.3 | **202.0%** |
-| File removal | 530,798.7 | 7,409.1 | **1,665,362.7** | 63,207.4 | **313.7%** |
-| Tree creation | 13,181.0 | 7,973.5 | **28,278.8** | 23,542.3 | **214.5%** |
-| Tree removal | 2,038.0 | 15.4 | **2,859.8** | 17.7 | **140.3%** |
+| Directory creation | 60,102.1 | 4,535.4 | 18,692.1 | 6,586.4 | 31.1% |
+| Directory stat | 1,407,943.7 | 269,621.1 | **4,461,993.4** | 116,587.6 | **316.9%** |
+| Directory rename | 183,372.9 | 5,439.8 | **821,942.3** | 3,531.8 | **448.2%** |
+| Directory removal | 256,325.2 | 8,855.5 | **853,398.8** | 11,766.2 | **332.9%** |
+| File creation | 192,327.5 | 8,598.1 | 25,920.2 | 8,627.9 | 13.5% |
+| File stat | 1,721,164.1 | 121,367.4 | **4,571,400.4** | 36,721.4 | **265.6%** |
+| File read | 1,096,096.4 | 92,631.6 | **3,463,975.8** | 23,519.5 | **316.0%** |
+| File removal | 464,212.5 | 8,733.4 | **1,608,172.5** | 15,273.9 | **346.4%** |
+| Tree creation | 18,050.7 | 6,742.0 | **28,087.4** | 23,147.9 | **155.6%** |
+| Tree removal | 1,967.6 | 9.5 | **2,680.4** | 31.2 | **136.2%** |
 
 #### Small 4 KiB Sync Files (`np=8, -F -n 4000 -w 4096 -e 4096 -y -u`)
 
 | Operation | Raw Mean (ops/s) | Raw Stddev | Sandbox Mean (ops/s) | Sandbox Stddev | Sandbox / Raw |
 | :--- | ---: | ---: | ---: | ---: | ---: |
-| File creation | 6,005.8 | 293.1 | **9,320.6** | 626.2 | **155.2%** |
-| File stat | 2,469,578.8 | 832,067.8 | **3,506,736.3** | 1,341,374.5 | **142.0%** |
-| File read | 688,407.6 | 35,383.6 | **1,263,259.4** | 309,984.3 | **183.5%** |
-| File removal | 249,096.5 | 1,326.9 | **595,655.3** | 166,028.2 | **239.1%** |
-| Tree creation | 1,856.6 | 770.4 | **4,066.2** | 2,549.3 | **219.0%** |
-| Tree removal | 54.2 | 1.3 | **105.2** | 2.2 | **194.1%** |
+| File creation | 7,015.1 | 1,022.3 | **9,228.4** | 1,221.5 | **131.5%** |
+| File stat | 2,429,677.4 | 818,209.9 | **5,518,870.2** | 105,322.6 | **227.1%** |
+| File read | 674,073.7 | 29,613.3 | **1,815,116.5** | 44,426.5 | **269.3%** |
+| File removal | 253,302.8 | 691.6 | **783,784.0** | 21,129.2 | **309.4%** |
+| Tree creation | 1,880.9 | 711.8 | **1,952.6** | 2,535.8 | **103.8%** |
+| Tree removal | 53.6 | 1.6 | **84.8** | 19.2 | **158.3%** |
 
 - **Takeaways**:
-  - Guest ext4 (with `FeatureCompatDirIndex` HTree enabled in synthesized superblocks) excels at metadata stat, read, rename, and unlink—reaching **`5.3M–6.0M stat/s`** and **`1.3M–1.67M unlink/s`** at `np=8` (`1.15×–3.55×` Raw Disk).
-  - Durable 4 KiB sync small-file creation (`-y`, `np=8`) achieves **`9,320.6 ops/s`** (**`155.2%`** of Raw Disk).
-  - High-concurrency empty-file creation bursts (`File creation` in per-rank flat `np=8` at `7.2%` and hierarchical tree `np=8` at `6.2%`, `Directory creation` at `26.7–57.0%`) show the cost of heavy inode/block allocation traffic hitting single-queue `vhost-user-blk`.
+  - Guest ext4 (with `FeatureCompatDirIndex` HTree enabled in synthesized superblocks on `Linux 6.18.65`) reaches **`5.5M–6.28M stat/s`**, **`3.46M–4.38M file read/s`**, and **`1.46M–1.61M unlink/s`** at `np=8` (`1.90×–4.48×` Raw Disk).
+  - Durable 4 KiB sync small-file creation (`-y`, `np=8`) achieves **`9,228.4 ops/s`** (**`131.5%`** of Raw Disk).
+  - High-concurrency empty-file creation bursts (`File creation` in per-rank flat `np=8` at `9.4%` and hierarchical tree `np=8` at `13.5%`, `Directory creation` at `31.1–78.4%`) remain bounded by heavy inode/block allocation traffic over single-queue `vhost-user-blk`.
 
 ---
 
@@ -255,132 +259,226 @@ Latest full-suite capture on self-hosted host **`vm3` (`vm-worker-11`)** (collec
 
 | Concurrency | Item | Raw Value | Raw Cost | Sandbox Value | Sandbox Cost | Sandbox / Raw |
 | :--- | :--- | ---: | ---: | ---: | ---: | ---: |
-| `-p 1` | Write big file | 1,922.88 MiB/s | 0.53 s/file | 185.64 MiB/s | 5.52 s/file | 9.7% |
-| `-p 1` | Read big file | 5,041.74 MiB/s | 0.20 s/file | 3,347.02 MiB/s | 0.31 s/file | **66.4%** |
-| `-p 1` | Write small file | 1,755.90 files/s | 0.57 ms/file | 779.30 files/s | 1.28 ms/file | 44.4% |
-| `-p 1` | Read small file | 10,308.90 files/s | 0.10 ms/file | 7,579.90 files/s | 0.13 ms/file | **73.5%** |
-| `-p 1` | Stat file | 77,330.70 files/s | 0.01 ms/file | 67,506.20 files/s | 0.01 ms/file | **87.3%** |
-| `-p 8` | Write big file | 9,503.02 MiB/s | 0.86 s/file | 872.18 MiB/s | 9.39 s/file | 9.2% |
-| `-p 8` | Read big file | 30,488.60 MiB/s | 0.27 s/file | 17,509.99 MiB/s | 0.47 s/file | **57.4%** |
-| `-p 8` | Write small file | 9,155.90 files/s | 0.87 ms/file | 4,141.70 files/s | 1.93 ms/file | 45.2% |
-| `-p 8` | Read small file | 52,498.50 files/s | 0.15 ms/file | 26,367.20 files/s | 0.30 ms/file | **50.2%** |
-| `-p 8` | Stat file | 435,367.10 files/s | 0.02 ms/file | 207,623.50 files/s | 0.04 ms/file | **47.7%** |
+| `-p 1` | Write big file | 1,748.42 MiB/s | 0.59 s/file | 197.78 MiB/s | 5.18 s/file | 11.3% |
+| `-p 1` | Read big file | 7,049.12 MiB/s | 0.15 s/file | 4,342.92 MiB/s | 0.24 s/file | **61.6%** |
+| `-p 1` | Write small file | 1,654.30 files/s | 0.60 ms/file | 738.20 files/s | 1.35 ms/file | 44.6% |
+| `-p 1` | Read small file | 10,436.60 files/s | 0.10 ms/file | 6,401.50 files/s | 0.16 ms/file | **61.3%** |
+| `-p 1` | Stat file | 91,398.10 files/s | 0.01 ms/file | 54,466.20 files/s | 0.02 ms/file | **59.6%** |
+| `-p 8` | Write big file | 9,194.41 MiB/s | 0.89 s/file | 1,030.62 MiB/s | 7.95 s/file | 11.2% |
+| `-p 8` | Read big file | 31,432.26 MiB/s | 0.26 s/file | **31,545.66 MiB/s** | 0.26 s/file | **100.4%** |
+| `-p 8` | Write small file | 9,253.30 files/s | 0.86 ms/file | 5,435.00 files/s | 1.47 ms/file | **58.7%** |
+| `-p 8` | Read small file | 53,073.70 files/s | 0.15 ms/file | **50,918.40 files/s** | 0.16 ms/file | **95.9%** |
+| `-p 8` | Stat file | 479,385.50 files/s | 0.02 ms/file | **453,141.70 files/s** | 0.02 ms/file | **94.5%** |
 
-- **Takeaways**: Under symmetric warm-VFS execution, Sandbox reads and `stat` deliver **`66.4–87.3%`** of Raw Disk at `-p 1` and **`47.7–57.4%`** at `-p 8` (`17.5 GiB/s` big-file read, `207.6k files/s` stat). Small-file writes hold at `44.4–45.2%`, whereas big-file buffered writes (`9.2–9.7%`, `185.6` / `872.2 MiB/s`) reflect guest writeback over single-queue `vhost-user-blk` compared to the host's `905 GiB` RAM page cache.
+- **Takeaways**: Under symmetric warm-VFS execution on `Linux 6.18.65`, Sandbox `-p 8` reads and `stat` reach near-100% parity with Raw Disk (**`31,545.66 MiB/s`** / `100.4%` big-file read, **`50,918.4 files/s`** / `95.9%` small-file read, **`453,141.7 files/s`** / `94.5%` stat), small-file writes reach `58.7%`, and big-file buffered writes reach `1,030.62 MiB/s` (`11.2%`) over single-queue `vhost-user-blk`.
 
 ---
 
 ### Suite 5: Bowl Workspace / Volume Lifecycle (`lifecycle/run.py`)
 
-Single-sandbox latency spec: `8 vCPU / 16 GiB RAM` (`samples=10`, `cycles=20`). Concurrent fan-out spec (`L5`/`L6`): `2 vCPU / 512 MiB RAM`.
+Single-sandbox latency spec: `8 vCPU / 16,384 MiB RAM` (`warmup=1` discarded, `samples=7`, `cold_samples=5`, `l2_samples=5`, `cycles=15`, `fork_cycles=10`). Concurrent fan-out spec (`L5`/`L6`): `2 vCPU / 512 MiB RAM` (`conc_repeats=3`, `L6 K=1` `5` repeats; P95/P99 suppressed when `n < 5`). Runtime modes: `block_direct_io=false`, `auto_flush=64 MiB / 10s`, `pending_delete_grace=30s`.
 
-#### L1. Volume Create & Sandbox Boot / Exec / Teardown (ms)
+#### L1. Volume Create & `#362` Mount Paths (ms)
 
-- `volume create --kind rootfs --pull-policy never --wait` (`docker.io/library/debian:13-slim`): **P50 `346.09 ms`**, P95 `348.39 ms`, Mean `315.88 ms`.
+- `volume create --kind rootfs --pull-policy never` (`docker.io/library/debian:13-slim`, `n=5`): **P50 `178.94 ms`**, P95 `185.89 ms`, P99 `186.23 ms`, Mean `176.28 ms`.
 
-| Profile | Cold Boot (ms) | Branch Create P50 / P95 | Warm Boot P50 / P95 / Mean | Exec `true` P50 / P95 | Teardown (`rm`) P50 / P95 |
-| :--- | ---: | ---: | ---: | ---: | ---: |
-| `W-Clean-rw` | 3,628.19 | 19.60 / 21.98 | 3,651.65 / 3,735.23 / 3,630.52 | 21.79 / 26.69 | 337.86 / 371.23 |
-| `W-Clean-ro` | 3,660.94 | 19.32 / 21.21 | 3,630.99 / 3,754.09 / 3,636.69 | 22.44 / 24.50 | 211.60 / 235.16 |
-| `W-Repo-rw` | 3,715.56 | 18.89 / 20.66 | 3,702.29 / 3,801.75 / 3,680.33 | 22.04 / 26.33 | 383.63 / 455.25 |
-| `W-Repo-ro` | 3,972.77 | 18.68 / 20.43 | 3,664.05 / 3,752.40 / 3,665.00 | 21.92 / 24.48 | 211.09 / 236.19 |
-
-#### L2. Hot Commit Latency by Dirty Diff Size (ms)
-
-| Workload | Exec P50 / P95 | Commit API Sync P50 / P95 | Cache Ready Wait P50 / P95 | End-to-End (`--wait`) P50 / P95 / Mean |
+| Mount Path | Branch Create P50 / P95 | Boot P50 / P95 / P99 (Mean) | Exec `true` P50 / P95 | Clean `rm` P50 / P95 |
 | :--- | ---: | ---: | ---: | ---: |
-| `small_diff_32k` (5 files) | 173.54 / 305.80 | 411.57 / 619.78 | 328.74 / 438.95 | **739.85** / 1,058.30 / 788.08 |
-| `medium_diff_500files_16m` | 279.79 / 397.83 | 3,897.88 / 4,146.34 | 329.74 / 331.53 | **4,225.87** / 4,476.00 / 4,234.91 |
+| `cached_lower_rw` | 14.32 / 15.33 | 4,320.97 / 4,367.65 / 4,381.88 (4,302.94) | 21.54 / 32.74 | 450.26 / 826.86 |
+| `pinned_commit_ro` | — | 4,320.14 / 4,352.98 / 4,356.56 (4,305.27) | 21.80 / 22.17 | **203.31** / 216.83 |
+| `transient_upper_rw` | — | 4,643.16 / 4,701.90 / 4,707.98 (4,522.10) | 21.10 / 23.73 | 468.05 / 513.81 |
+| `cold_image_cache_ro` | — | 4,484.17 / 4,546.14 / 4,550.81 (4,479.06) | 22.49 / 23.53 | **205.84** / 207.04 |
 
-#### L3. Repeat Checkpoint & Serial Fork Cycles (20 iterations, ms)
+#### L2. Persistence & Commit Paths by Workload (ms)
 
-| Mode | Primary Op | P50 | P95 | Mean | Cycle 2 | Final Cycle (20) |
-| :--- | :--- | ---: | ---: | ---: | ---: | ---: |
-| `L3a` Kept-Open | `volume commit` | **707.13** | 943.10 | 757.58 | 719.27 | 924.10 |
-| `L3b` Serial Fork Chain | `volume commit` + `sandbox fork` | **4,457.68** | 4,708.45 | 4,482.27 | 4,367.51 | 4,473.54 |
+| Workload | Exec P50 / P95 | Hot Commit P50 / P95 / Mean | Dirty `rm` Flush P50 / P95 / Mean | Cold Branch Commit P50 / P95 / Mean |
+| :--- | ---: | ---: | ---: | ---: |
+| `agent_small` | 173.19 / 237.00 | **874.31** / 962.20 / 869.19 | 640.30 / 709.88 / 637.38 | 679.23 / 717.10 / 688.41 |
+| `subfile_patch` | 255.50 / 271.48 | **906.31** / 948.58 / 905.19 | 498.74 / 555.35 / 497.08 | 666.05 / 698.61 / 630.31 |
+| `agent_medium` | 268.21 / 272.60 | **1,622.37** / 1,743.70 / 1,650.22 | 1,246.71 / 1,293.06 / 1,259.88 | **557.18** / 599.00 / 561.27 |
 
-#### L4. Scaling with History Depth (`D`) & Branch Count (`B`) (ms)
+#### L3. Sustained Loop, Pure Fork Decomposition & Auto-Flush (ms)
 
-| Axis | Scale | Branch Create P50 | Sandbox Boot P50 / P95 | Hot Commit (`--wait`) P50 / P95 |
+| Sub-Suite | Operation | P50 | P95 | P99 | Mean | Notes |
+| :--- | :--- | ---: | ---: | ---: | ---: | :--- |
+| `L3a` Kept-Open (15 cyc) | `volume commit` | **896.49** | 1,004.51 | 1,051.16 | 899.36 | cyc2=`899.48`, last=`953.36` (`1.06×`) |
+| `L3b` Serial Fork (10 cyc) | `volume commit` | 932.42 | 1,055.54 | 1,080.68 | 946.28 | active mount commit |
+| `L3b` Serial Fork (10 cyc) | pure `sandbox fork` | 4,437.77 | 4,641.01 | 4,656.90 | 4,476.06 | zero-flush `#362` fork |
+| `L3b` Serial Fork (10 cyc) | `parent rm` | 361.10 | 377.93 | 382.02 | 354.60 | teardown after fork |
+| `L3c` Auto-Flush (80 MiB) | trigger -> host visible | **531.30** | — | — | — | visible=`True`, ok=`1`, err=`0` |
+
+#### L4. O(1) Scaling with History Depth (`D`) & Branch Count (`B`) (ms)
+
+| Axis | Scale | Branch Create P50 / P95 | Sandbox Boot P50 / P95 | Hot Commit P50 / P95 |
 | :--- | :--- | ---: | ---: | ---: |
-| History Depth | `D=1` | — | 3,707.13 / 3,782.94 | 695.93 / 747.92 |
-| History Depth | `D=25` | — | 3,643.08 / 3,754.16 | 699.06 / 718.36 |
-| History Depth | `D=50` | — | 3,677.74 / 3,858.97 | 704.81 / 733.40 |
-| Branch Count | `B=1` | 19.02 | 3,572.87 / 3,684.68 | 1,208.16 / 1,257.92 |
-| Branch Count | `B=50` | 17.07 | 3,658.53 / 3,723.75 | 1,184.03 / 1,215.15 |
-| Branch Count | `B=200` | 17.69 | 3,662.09 / 3,765.08 | 1,194.93 / 1,243.78 |
+| History Depth | `D=1` | 14.28 / 14.90 | 4,237.36 / 4,276.41 | 953.41 / 972.40 |
+| History Depth | `D=25` | 14.69 / 16.08 | 4,233.86 / 4,321.74 | 934.27 / 963.42 |
+| History Depth | `D=50` | 15.01 / 15.03 | 4,255.33 / 4,385.37 | 942.57 / 1,007.72 |
+| Branch Count | `B=1` | 14.85 / 15.31 | 4,287.16 / 4,403.32 | 1,087.65 / 1,186.23 |
+| Branch Count | `B=50` | 14.36 / 15.66 | 4,282.54 / 4,355.13 | 1,103.82 / 1,150.17 |
+| Branch Count | `B=200` | 15.07 / 16.29 | 4,308.99 / 4,353.83 | 1,128.74 / 1,220.01 |
 
-#### L5 & L6. Parallel Fan-Out Fork Throughput & Concurrent Hot Commits
+#### L5 & L6. Parallel Pure Fork Throughput & Concurrent Active-Mount Commits
 
-| Suite | Mode / Concurrency | Wall Time (ms) | Throughput | Worker P50 (ms) | Worker P95 (ms) | Slowest / Extra Wait |
+| Suite | Mode / Concurrency | Repeats | Median Wall (ms) | Median Throughput | Worker P50 / P95 / P99 (ms) | Max / Extra Wait |
 | :--- | :--- | ---: | ---: | ---: | ---: | ---: |
-| `L5` Fork Fan-Out | `rw`, `K=1` | 1,811.84 | 0.55 sandboxes/s | 1,811.05 | 1,811.05 | 1,811.05 ms |
-| `L5` Fork Fan-Out | `rw`, `K=4` | 1,943.26 | 2.06 sandboxes/s | 1,880.56 | 1,935.20 | 1,940.80 ms |
-| `L5` Fork Fan-Out | `rw`, `K=8` | 2,038.15 | 3.93 sandboxes/s | 1,978.95 | 2,026.13 | 2,035.18 ms |
-| `L5` Fork Fan-Out | `rw`, `K=16` | 2,075.12 | **7.71 sandboxes/s** | 1,957.35 | 2,043.00 | 2,061.78 ms |
-| `L5` Fork Fan-Out | `ro`, `K=1` | 1,639.30 | 0.61 sandboxes/s | 1,638.74 | 1,638.74 | 1,638.74 ms |
-| `L5` Fork Fan-Out | `ro`, `K=4` | 1,904.53 | 2.10 sandboxes/s | 1,826.29 | 1,902.17 | 1,903.07 ms |
-| `L5` Fork Fan-Out | `ro`, `K=8` | 2,007.70 | 3.98 sandboxes/s | 1,943.18 | 1,998.06 | 2,003.78 ms |
-| `L5` Fork Fan-Out | `ro`, `K=16` | 2,102.70 | **7.61 sandboxes/s** | 1,943.08 | 2,082.36 | 2,095.25 ms |
-| `L6` Concurrent Commits | `K=1` | 1,094.12 | 0.91 commits/s | 1,093.51 | 1,093.51 | 0.00× extra |
-| `L6` Concurrent Commits | `K=2` | 1,320.94 | 1.51 commits/s | 1,301.80 | 1,317.93 | 0.21× extra |
-| `L6` Concurrent Commits | `K=4` | 1,407.06 | 2.84 commits/s | 1,374.23 | 1,402.15 | 0.29× extra |
-| `L6` Concurrent Commits | `K=8` | 1,813.60 | **4.41 commits/s** | 1,728.82 | 1,801.20 | 0.65× extra |
+| `L5` Fork Fan-Out | `rw`, `K=1` | 3 | 2,688.32 | 0.37 sandboxes/s | 2,687.73 / — / — | 2,724.73 ms |
+| `L5` Fork Fan-Out | `rw`, `K=4` | 3 | 2,626.17 | 1.52 sandboxes/s | 2,565.87 / 2,625.42 / 2,626.18 | 2,626.36 ms |
+| `L5` Fork Fan-Out | `rw`, `K=8` | 3 | 2,698.13 | 2.97 sandboxes/s | 2,620.90 / 2,701.27 / 2,725.62 | 2,732.52 ms |
+| `L5` Fork Fan-Out | `rw`, `K=16` | 3 | 2,816.44 | **5.68 sandboxes/s** | 2,679.96 / 2,804.41 / 2,834.40 | 2,856.46 ms |
+| `L5` Fork Fan-Out | `ro`, `K=1` | 3 | 2,591.21 | 0.39 sandboxes/s | 2,590.69 / — / — | 2,650.31 ms |
+| `L5` Fork Fan-Out | `ro`, `K=4` | 3 | 2,568.60 | 1.56 sandboxes/s | 2,494.77 / 2,588.90 / 2,610.69 | 2,616.14 ms |
+| `L5` Fork Fan-Out | `ro`, `K=8` | 3 | 2,665.75 | 3.00 sandboxes/s | 2,595.14 / 2,660.44 / 2,673.47 | 2,676.80 ms |
+| `L5` Fork Fan-Out | `ro`, `K=16` | 3 | 2,811.23 | **5.69 sandboxes/s** | 2,681.55 / 2,790.60 / 2,806.28 | 2,808.84 ms |
+| `L6` Concurrent Commits | `K=1` | 5 | 1,067.98 | 0.94 commits/s | 1,067.34 / 1,127.78 / 1,138.14 | 0.07× extra |
+| `L6` Concurrent Commits | `K=2` | 3 | 1,259.25 | 1.59 commits/s | 1,206.15 / 1,354.89 / 1,380.63 | 0.30× extra |
+| `L6` Concurrent Commits | `K=4` | 3 | 1,656.40 | 2.41 commits/s | 1,400.12 / 1,658.64 / 1,662.83 | 0.56× extra |
+| `L6` Concurrent Commits | `K=8` | 3 | 2,164.55 | **3.70 commits/s** | 1,830.76 / 2,158.86 / 2,180.25 | 1.05× extra |
 
+- **Built-In `semantics[]` Verification (`13 / 13` PASS)**: `ro_zero_shutdown_flush` (`delta=0`), `host_fs_sees_upper` (SHA-256 match), `pinned_commit_immutable` (`fs_rc=3`, guest `ABSENT`), `transient_upper_visible` (survives `rm -> reboot`), `commit_sha256_verified` (`subfile_patch` SHA-256 match), `cold_commit_clears_upper` (`18/18`), `incremental_ext4_replay_active` (`incremental=36, full_fallback=0`), `l3a_no_drift` (`1.06×`), `pure_fork_no_flush` (`flush_delta=0`), `l3c_auto_flush_visible` (`531.3 ms`, `ok=1, err=0`), `l6_concurrent_commits_unique`, `zero_leak_hygiene` (`active_sb=0, inflight=0`), `pg_pool_no_starvation` (`wait_s=0.169s`).
 - **Takeaways**:
-  - **Strict O(1) scaling**: Branch creation (`~17–19 ms`), warm boot (`~3.63–3.70 s` on nested KVM), `exec true` (`~22 ms`), and hot commit (`~696–705 ms` at `D=1..50`, `~1,184–1,208 ms` at `B=1..200`) show **zero degradation** across `D=1..50` history depth, `B=1..200` branches, and 20 sequential checkpoint/fork cycles.
-  - **Fast teardown**: Skipping `SendCtrlAltDel` on stop keeps `sandbox rm` P50 down to **`211 ms` (`ro`) / `338–384 ms` (`rw`)**.
-  - **Near-linear parallel fan-out**: Parallel `sandbox fork` scales **`14.0×`** from `K=1` to `K=16` (`0.55` → **`7.71 sandboxes/s`**, only `+146 ms` P50 increase), and concurrent hot commits scale **`4.8×`** from `K=1` to `K=8` (**`4.41 commits/s`**, `0.65×` extra wait).
+  - **2.0× faster volume creation & 2.6× faster medium commits**: `volume create` drops to **`178.94 ms`** P50 and `agent_medium` hot commit drops to **`1,622.37 ms`** P50 with `#360` incremental ext4 replay (`36/36` incremental, `0` full fallbacks).
+  - **Strict O(1) scaling**: Branch creation (`~14.3–15.1 ms`), warm boot (`~4.23–4.31 s` on nested KVM + `Linux 6.18.65`), `exec true` (`~21.1–22.5 ms`), and hot commits (`934–953 ms` across `D=1..50`, `1,088–1,129 ms` across `B=1..200`) show zero scaling drift.
+  - **Near-linear fan-out & fast auto-flush**: Parallel pure `sandbox fork` scales **`15.4×`** from `K=1` to `K=16` (`0.37` → **`5.68 sandboxes/s`**), concurrent commits scale **`3.9×`** to **`3.70 commits/s`** at `K=8`, and background `auto_flush` makes an `80 MiB` live write host-visible in **`531.30 ms`**.
 
 ---
 
 ### Suite 6: Bowl Storage & Zero-Copy Efficiency (`storage/run.py`)
 
-Base `W-Repo` volume logical size: **`656.63 MiB`** (`688,521,838 B`). Empirical ext4 `cp -a` anchor (`S0`) for the `137.65 MiB` workspace subdir: `661.9 ms` for `N=1` and `603.2 ms`/copy (`1,376.53 MiB` allocated, `6,031.9 ms` wall time) for `N=10`.
+Base `W-Repo` volume logical size: **`1,724.95 MiB`** (`1,808,740,527 B`). Physical accounting separates **Data** (`objects/` + `blocks/branch-deltas/`) from **Metadata** (`pg_database_size`) and **Cache** (`blocks/image-cache/`, bounded LRU). Empirical ext4 `cp -a` anchor (`S0`) for the `137.65 MiB` `/workspace` subdir: `682.1 ms` for `N=1` and `587.8 ms`/copy (`1,376.53 MiB` allocated, `5,877.7 ms` wall time) for `N=10`.
 
 #### S1. 1-to-N Pure Zero-Copy Fan-Out (0% User Mutation)
 
-| Arm | Forks (N) | Logical Aggregate (MiB) | Δ `objects/` (MiB) | Δ `branch-deltas/` (MiB) | Δ PG (MiB) | Marginal / Fork (KiB) | Zero-Copy Ratio |
-| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `branch_only` | 10 | 7,222.88 | 0.00 | 0.00 | 0.00 | 0.0 | **11.00×** |
-| `branch_only` | 50 | 33,487.91 | 0.00 | 0.00 | 0.00 | 0.0 | **51.00×** |
-| `branch_only` | 100 | 66,319.18 | 0.00 | 0.00 | 0.01 | **0.1** | **101.00×** |
-| `sandbox_ro` | 10 | 7,222.88 | 0.00 | 0.00 | 0.00 | 0.0 | **11.00×** |
-| `sandbox_ro` | 50 | 33,487.91 | 0.00 | 0.00 | 0.07 | 1.4 | **50.99×** |
-| `sandbox_ro` | 100 | 66,319.18 | 0.00 | 0.00 | 0.18 | **1.8** | **100.97×** |
-| `sandbox_rw` | 10 | 7,222.88 | 0.00 | 0.55 | 0.01 | 56.8 | **10.99×** |
-| `sandbox_rw` | 50 | 33,487.91 | 0.00 | 3.09 | 0.12 | 65.8 | **50.75×** |
-| `sandbox_rw` | 100 | 66,319.18 | 0.00 | **6.90** | 0.15 | **72.2** | **99.93×** |
+| Arm | Forks (N) | Logical Aggregate (MiB) | Δ `objects/` (MiB) | Δ `branch-deltas/` (MiB) | Δ Data (MiB) | Δ PG (MiB) | Δ Cache (MiB) | Marginal Data / Fork (KiB) | Zero-Copy Ratio |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `branch_only` | 10 | 18,974.44 | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | 0.0 | **11.00×** |
+| `branch_only` | 50 | 87,972.42 | 0.00 | 0.00 | 0.00 | 0.01 | 0.00 | 0.0 | **51.00×** |
+| `branch_only` | 100 | 174,219.89 | 0.00 | 0.00 | 0.00 | 0.02 | 0.00 | **0.0** | **101.00×** |
+| `sandbox_pinned_commit_ro` | 10 | 18,974.44 | 0.00 | 0.00 | 0.00 | 0.02 | 0.00 | 0.0 | **11.00×** |
+| `sandbox_pinned_commit_ro` | 50 | 87,972.42 | 0.00 | 0.00 | 0.00 | 0.06 | 0.00 | 0.0 | **51.00×** |
+| `sandbox_pinned_commit_ro` | 100 | 174,219.89 | 0.00 | 0.00 | 0.00 | 0.06 | 0.00 | **0.0** | **101.00×** |
+| `sandbox_rw_live` | 10 | 18,974.44 | 0.00 | 0.55 | 0.55 | 0.00 | 0.00 | 56.0 | **11.00×** |
+| `sandbox_rw_live` | 50 | 87,972.42 | 0.00 | 2.73 | 2.73 | 0.05 | 0.00 | 56.0 | **50.92×** |
+| `sandbox_rw_live` | 100 | 174,219.89 | 0.00 | **5.48** | **5.48** | 0.14 | 0.00 | **56.1** | **100.68×** |
+| `sandbox_rw_after_rm` | 100 | 174,219.89 | 0.00 | **0.01** | **0.01** | 0.17 | 0.00 | **0.1** | **101.00×** |
 
-#### S2. 1-to-N Fan-Out with Partial Mutations (Live Uncommitted vs Committed at Rest)
+#### S2. 1-to-N Partial Mutations — 3-State Lifecycle (Live -> Flushed Upper -> Committed)
 
-| Pattern | N | User Mutated (MiB) | Whole-File CoW Baseline (MiB) | Live Uncommitted Δ Phys (MiB) | Live WAR | Committed Δ `objects/` (MiB) | Committed Δ Phys (MiB) | Committed Zero-Copy Ratio |
-| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `append` (`1 MiB` to `64 MiB`) | 10 | 10.00 | 1,306.63 | 10.76 | **1.08×** | 25.65 | 35.66 | **10.45×** |
-| `append` (`1 MiB` to `64 MiB`) | 50 | 50.00 | 3,906.63 | 53.77 | **1.08×** | 128.27 | **128.52** | **42.72×** |
-| `partial_overwrite` (`4 KiB` + 20 files) | 10 | 0.06 | 1,297.87 | 2.86 | 49.12× | 17.10 | 72.11 | **9.91×** |
-| `partial_overwrite` (`4 KiB` + 20 files) | 50 | 0.29 | 3,862.82 | 14.23 | 48.96× | 85.50 | **85.93** | **45.10×** |
-| `new_small_files` (`100 × 4 KiB`) | 10 | 3.91 | 660.53 | 5.06 | **1.30×** | 19.64 | 49.13 | **10.24×** |
-| `new_small_files` (`100 × 4 KiB`) | 50 | 19.53 | 676.16 | 25.27 | **1.29×** | 98.18 | **102.90** | **44.12×** |
-| `delete_recreate` (50 files) | 10 | 2.93 | 659.56 | 5.21 | **1.78×** | 18.66 | 47.05 | **10.26×** |
-| `delete_recreate` (50 files) | 50 | 14.65 | 671.27 | 26.08 | **1.78×** | 93.32 | **95.30** | **44.54×** |
+| Pattern | N | Mutated (MiB) | Whole-File CoW (MiB) | Live Δ Data (MiB) | Flushed Upper Δ `objects/` / Δ `deltas/` (MiB) | Committed Δ `objects/` (MiB) | Committed Δ PG (MiB) | Committed Zero-Copy Ratio | Savings vs Whole-File CoW |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `append` (`1 MiB` to `64 MiB`) | 10 | 10.00 | 2,374.95 | 10.78 | 10.04 / 0.00 | 47.41 | 0.02 | **10.71×** | **1.34×** |
+| `append` (`1 MiB` to `64 MiB`) | 50 | 50.00 | 4,974.95 | 53.95 | 50.19 / 0.00 | **237.08** | 0.11 | **44.86×** | **2.54×** |
+| `partial_overwrite` (`4 KiB` + 20 files) | 10 | 0.06 | 2,366.19 | 2.86 | 1.44 / 0.00 | 38.82 | 0.01 | **10.76×** | **1.34×** |
+| `partial_overwrite` (`4 KiB` + 20 files) | 50 | 0.29 | 4,931.15 | 14.32 | 7.23 / 0.00 | **194.12** | 0.21 | **45.84×** | **2.57×** |
+| `new_small_files` (`100 × 4 KiB`) | 10 | 3.91 | 1,728.86 | 5.08 | 3.95 / 0.00 | 41.36 | 0.02 | **10.74×** | 0.98× |
+| `new_small_files` (`100 × 4 KiB`) | 50 | 19.53 | 1,744.48 | 25.46 | 19.71 / 0.00 | **206.81** | 0.18 | **45.55×** | 0.90× |
+| `delete_recreate` (50 files) | 10 | 2.93 | 1,727.88 | 5.23 | 2.97 / 0.00 | 40.34 | 0.02 | **10.75×** | 0.98× |
+| `delete_recreate` (50 files) | 50 | 14.65 | 1,739.60 | 26.21 | 14.82 / 0.00 | **201.72** | 0.18 | **45.66×** | 0.90× |
 
-#### S3 & S4. Deep Agent Checkpoint Chain (`G = 50`) & Branch Pruning Reclamation
+#### S3 & S4. Deep Agent Checkpoint Chain (`G = 50`, Single Sandbox) & Two-Stage `PendingDeleteGrace` Reclamation
 
-| Generation | Cumulative Mutated (MiB) | Logical Aggregate (MiB) | Δ `objects/` (MiB) | Δ `branch-deltas/` (MiB) | Δ PG (MiB) | Avg Phys / Checkpoint (MiB) | Zero-Copy Ratio |
+| Generation | Cumulative Mutated (MiB) | Logical Aggregate (MiB) | Δ `objects/` (MiB) | Δ PG (MiB) | Δ Cache (MiB) | Avg Data / Checkpoint (MiB) | Zero-Copy Ratio |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 10 | 0.70 | 7,223.59 | 16.58 | 45.53 | 0.05 | 6.22 | **10.05×** |
-| 20 | 1.41 | 13,790.55 | 33.23 | 91.03 | -0.23 | 6.20 | **17.67×** |
-| 30 | 2.11 | 20,357.51 | 49.88 | 127.46 | -0.05 | 5.91 | **24.41×** |
-| 40 | 2.82 | 26,924.47 | 66.57 | 136.58 | -0.35 | 5.07 | **31.33×** |
-| **50** | **3.52** | **33,491.43** | **83.32** | **163.93** | **-0.23** | **4.94** | **37.06×** |
+| 10 | 0.70 | 18,975.15 | 38.25 | -0.08 | 0.00 | 4.06 | **10.75×** |
+| 20 | 1.41 | 36,225.35 | 76.50 | -0.07 | 0.00 | 4.00 | **20.07×** |
+| 30 | 2.11 | 53,475.54 | 114.77 | -0.03 | 0.00 | 3.97 | **29.00×** |
+| 40 | 2.82 | 70,725.74 | 153.08 | 0.02 | 0.00 | 3.96 | **37.55×** |
+| **50** | **3.52** | **87,975.94** | **191.42** | **0.08** | **0.00** | **3.95** | **45.76×** |
 
-| S4 Reclaim Metric | Before Prune (51 branches) | After Prune (6 surviving) | Reclaimed | Drain Time |
-| :--- | ---: | ---: | ---: | ---: |
-| Δ `objects/` (MiB) | 83.32 | 10.59 | **72.73 MiB (87.3%)** | **0.86 s** |
-| Δ `branch-deltas/` (MiB) | 173.97 | 27.29 | **146.69 MiB (84.3%)** | **0.86 s** |
+| Pruned / Total | Prune Wall (s) | Grace Wait (s) | Stage 1 (`t=0`) Pending Rows / Reclaimed | Stage 2 (Post-Grace) Pending Rows / Reclaimed | Δ `objects/` Before -> After (MiB) | Drained |
+| :--- | ---: | ---: | :--- | :--- | ---: | :--- |
+| 45 / 51 (6 kept) | **2.14** | 32.00 | `45` rows / 168.09 MiB (87.8%) | `0` rows / **171.82 MiB (89.8%)** | 191.42 -> **19.60** | **`True`** |
 
+- **Built-In `semantics[]` Verification (`5 / 5` PASS)**: `s2_sha256_integrity` (`append` & `partial_overwrite` match guest hash, `main` untouched), `s2_zero_residual_deltas` (`0 B` across all patterns), `s4_grace_held_then_reclaimed` (`t=0` 45 pending -> post-grace `0` pending, `89.8%` reclaimed), `s4_surviving_checkpoint_intact` (gen 5 SHA-256 verified), `storage_zero_leak_hygiene` (`active_sandboxes=0`, `0` remaining delta files).
 - **Takeaways**:
-  - **True zero-copy fan-out (`S1`)**: 100 live writable Firecracker sandboxes (`66.32 GiB` logical) consume only **`6.90 MiB`** in `branch-deltas/` + `0.15 MiB` PG (**`72.2 KiB/fork`**, **`99.93×`** space ratio); `--ro` sandboxes take `1.8 KiB/fork` (`100.97×`) and branches at rest take `0.1 KiB/fork` (`101.00×`).
-  - **Sub-file extent replay & clean delta removal (`S2`)**: With commit `94f41bfa` replaying only dirty sub-file extents on commit and cleaning superblock-only deltas on stop, `N=50` committed workloads reach **`42.72×–45.10×`** zero-copy efficiency with **`0.00 MiB`** residual `branch-deltas/`—beating the Whole-File CoW baseline by **`30×`** on `append` (`128.52 MiB` vs `3,906.63 MiB`) and **`45×`** on `partial_overwrite` (`85.93 MiB` vs `3,862.82 MiB`).
-  - **Compact checkpoint chains & fast reclamation (`S3`/`S4`)**: 50 chained checkpoints (`33.49 GiB` logical) average only **`4.94 MiB`/checkpoint** (`1.67 MiB` in `objects/`, **`37.06×`** overall ratio). Pruning 45/50 descendant checkpoints immediately reclaims **`87.3%` of `objects/` (`72.73 MiB`)** and **`84.3%` of `branch-deltas/` (`146.69 MiB`)** in **`0.86 s`**.
+  - **True zero-copy fan-out (`S1`)**: 100 live writable Firecracker sandboxes (`174.22 GiB` logical) consume only **`5.48 MiB`** in `branch-deltas/` (`56.1 KiB/fork`, **`100.68×`**), dropping to **`0.01 MiB`** (`0.1 KiB/fork`, **`101.00×`**) after `sandbox rm`; `branch_only` and `sandbox_pinned_commit_ro` consume **`0.00 MiB`** data (`101.00×`).
+  - **3-state mutation efficiency (`S2`)**: Flushing on `sandbox rm` transfers only touched sub-file extents into `objects/` (`50.19 MiB` for `50 × 1 MiB` append, `7.23 MiB` for `50 × partial_overwrite`) with **`0.00 MiB`** residual deltas; committed `N=50` fan-outs achieve **`44.86×–45.84×`** overall zero-copy ratio.
+  - **Compact checkpoints & grace-safe reclamation (`S3`/`S4`)**: 50 chained checkpoints (`87.98 GiB` logical) average **`3.95 MiB`/checkpoint** (`45.76×`). Pruning 45/51 branches finishes in **`2.14 s`**, respects the `30 s` `PendingDeleteGrace` window, and drains to **`0` pending rows** with **`89.8%`** (`171.82 MiB`) reclaimed.
+
+---
+
+### Suite 7: AI Research & Coding-Agent POSIX Workflows (`prism`)
+
+> **Methodology & Hygiene Note**: Runs Meta's [`facebookresearch/prism`](https://github.com/facebookresearch/prism) (`prism 0.1.0`, `torch 2.16.0+cpu`, tiers=`A B`, `repeats=3`, `BOWL_VOLUME_BLOCK_DIRECT_IO=false`) inside **Bowl Sandbox** (`8 vCPU / 16 GiB RAM`, ext4 over `vhost-user-blk`). Because Bowl volumes are single-sandbox block devices (not multi-node shared mounts), scenarios defaulting to `cross_node` run with `same_node` to evaluate multi-process concurrency and all local ext4 POSIX guarantees. Values show **median** across 3 repeats.
+
+- **Summary**: **`35` PASS · `0` FAIL · `1` SKIP** (`workflow_conda`, Tier C disabled) of `36` total PRISM scenarios.
+
+#### Calibration, Metadata & Data
+
+| Family | Case | Scenario | Ranks | Phase | Primary Metric | P50 | P99 | Timing | Semantics | Status |
+| :--- | :--- | :--- | ---: | :--- | ---: | ---: | ---: | :--- | :--- | :--- |
+| Calibration | `selftest_sleep` | `selftest.sleep` | 1 | `sleep` | 989.39 ops/s | 1.00 ms | 1.02 ms | good | - | PASS |
+| Metadata | `metadata_create` | `metadata.create` | 8 | `create` | 68,406.2 ops/s | 18.5 µs | 1.39 ms | good | - | PASS |
+| Metadata | `metadata_delete` | `metadata.delete` | 8 | `delete` | **483,574.3 ops/s** | 8.9 µs | 24.4 µs | good | - | PASS |
+| Metadata | `metadata_list` | `metadata.list` | 8 | `list` | 9,634.7 ops/s | 829.0 µs | 891.0 µs | good | - | PASS |
+| Metadata | `metadata_mkdir` | `metadata.mkdir` | 8 | `mkdir` | 39,180.2 ops/s | 131.3 µs | 1.17 ms | good | - | PASS |
+| Metadata | `metadata_mkdir_tree` | `metadata.mkdir_tree` | 8 | `mkdir_tree` | 13,089.7 ops/s | 512.9 µs | 2.04 ms | good | - | PASS |
+| Metadata | `metadata_rename` | `metadata.rename` | 8 | `rename` | **355,172.5 ops/s** | 14.3 µs | 40.7 µs | good | - | PASS |
+| Metadata | `metadata_stat` | `metadata.stat` | 8 | `stat` | **745,603.5 ops/s** | 3.3 µs | 7.1 µs | good | - | PASS |
+| Data | `data_write` | `data.write` | 8 | `write-67108864` | 845.61 MiB/s | 602.12 ms | - | good | - | PASS |
+| Data | `data_read` | `data.read` | 8 | `read-67108864` | **5,772.23 MiB/s** | 50.20 ms | - | good | - | PASS |
+| Data | `fio_job` | `fio.job` | 1 | `read-throughput` | 382.36 MiB/s | 2.67 s | 3.41 s | good | - | PASS |
+|  |  |  |  | `write-throughput` | **1,679.96 MiB/s** | 425.72 ms | 2.06 s | good |  |  |
+|  |  |  |  | `read-iops` | 135.20 MiB/s | 240.12 ms | 295.70 ms | good |  |  |
+|  |  |  |  | `write-iops` | 129.43 MiB/s | 248.51 ms | 346.03 ms | good |  |  |
+|  |  |  |  | `read-and-write-80` | 453.88 MiB/s | 94.90 ms | 471.86 ms | good |  |  |
+
+#### Research Workflow & POSIX Guarantees
+
+| Family | Case | Scenario | Ranks | Phase | Primary Metric | P50 | P99 | Timing | Semantics | Status |
+| :--- | :--- | :--- | ---: | :--- | ---: | ---: | ---: | :--- | :--- | :--- |
+| Workflow | `workflow_copy_tree` | `workflow.copy_tree` | 4 | `copy` | 31.00 ops/s | 86.66 ms | - | good | - | PASS |
+| Workflow | `workflow_git_clone` | `workflow.git_clone` | 4 | `clone` | 10.02 ops/s | 290.90 ms | - | good | - | PASS |
+| Workflow | `workflow_python_import` | `workflow.python_import` | 4 | `import` | 10.94 ops/s | 363.22 ms | - | good | - | PASS |
+| Workflow | `workflow_tar` | `workflow.tar` | 4 | `tar` | 57.72 ops/s | 54.24 ms | - | good | - | PASS |
+| Workflow | `workflow_untar` | `workflow.untar` | 4 | `untar` | 11.68 ops/s | 295.32 ms | - | good | - | PASS |
+| Workflow | `workflow_conda` | `workflow.conda` | 4 | — | — | — | — | — | — | SKIP (`tier C disabled`) |
+| POSIX | `coord_append` | `coord.append` | 8 | `append` | **301,453.3 ops/s** | 19.0 µs | 57.1 µs | good | PASS (1) | PASS |
+| POSIX | `coord_claim` | `coord.claim` | 8 | `claim` | 19,471.8 ops/s | 173.8 µs | 399.5 µs | good | PASS (1) | PASS |
+| POSIX | `coord_lock` | `coord.lock` | 8 | `lock` | 8,506.1 ops/s | 731.3 µs | 4.62 ms | good | PASS (1) | PASS |
+| POSIX | `coord_pingpong` | `coord.pingpong` | 8 | `pingpong` | 36,224.0 ops/s | 82.8 µs | 211.8 µs | degraded | PASS (1) | PASS |
+| POSIX | `coord_replace` | `coord.replace` | 8 | `replace` | 70,499.4 ops/s | 13.8 µs | 59.4 µs | good | PASS (3) | PASS |
+| POSIX | `coord_visibility` | `coord.visibility` | 8 | `visibility` | 2,066.4 ops/s | 30.0 µs | 76.7 µs | good | 1 obs | PASS |
+
+#### Agent, Agent Swarm & Checkpoint (CPU PyTorch)
+
+| Family | Case | Scenario | Ranks | Phase | Primary Metric | P50 | P99 | Timing | Semantics | Status |
+| :--- | :--- | :--- | ---: | :--- | ---: | ---: | ---: | :--- | :--- | :--- |
+| Agent | `agent_session` | `agent.session` | 1 | `startup` | 23.98 ops/s | 326.91 ms | - | good | - | PASS |
+|  |  |  |  | `steady` | **3,924.1 ops/s** | 1.88 ms | 3.68 ms | good |  |  |
+|  |  |  |  | `cleanup` | 329.96 ops/s | 22.10 ms | - | good |  |  |
+| Agent | `agent_tools` | `agent.tools` | 1 | `startup` | 23.98 ops/s | 143.18 ms | - | good | - | PASS |
+|  |  |  |  | `steady` | 119.45 ops/s | 8.48 ms | 179.11 ms | good |  |  |
+| Swarm | `swarm_board` | `swarm.board` | 4 | `visibility` | 366.48 ops/s | 204.7 µs | - | good | PASS (2) | PASS |
+|  |  |  |  | `race` | 286.49 ops/s | 1.15 ms | - | good |  |  |
+|  |  |  |  | `race-publish` | 95.97 ops/s | 640.2 µs | - | good |  |  |
+| Swarm | `swarm_checkout` | `swarm.checkout` | 4 | `fork` | 9.35 ops/s | 289.56 ms | - | good | PASS (2) | PASS |
+|  |  |  |  | `commit` | 22.27 ops/s | 133.99 ms | - | good |  |  |
+|  |  |  |  | `read` | 269.41 ops/s | 3.35 ms | - | good |  |  |
+|  |  |  |  | `remove` | 54.76 ops/s | 21.50 ms | - | good |  |  |
+| Swarm | `swarm_eventlog` | `swarm.eventlog` | 4 | `append` | 3,000.0 ops/s | 15.1 µs | 29.6 µs | good | PASS (1) | PASS |
+|  |  |  |  | `seal` | 1.10 ops/s | 14.99 ms | - | good |  |  |
+|  |  |  |  | `poll` | 30.00 ops/s | 11.4 µs | 78.4 µs | good |  |  |
+|  |  |  |  | `query` | 1.00 ops/s | 1.54 ms | - | good |  |  |
+| Swarm | `swarm_publish` | `swarm.publish` | 4 | `publish` | 26.05 ops/s | 104.18 ms | - | good | PASS (1) | PASS |
+|  |  |  |  | `evaluate` | 7.34 ops/s | 106.45 ms | - | good |  |  |
+| Swarm | `swarm_sqlite` | `swarm.sqlite` | 4 | `txn` | **519.37 ops/s** | 1.49 ms | 3.29 ms | good | PASS (1) | PASS |
+| Swarm | `swarm_state` | `swarm.state` | 4 | `update` | 6,761.4 ops/s | 432.1 µs | 1.71 ms | good | PASS (3) | PASS |
+| Checkpoint | `checkpoint_torch_save` | `checkpoint.torch_save` | 4 | `save` | **590.24 MiB/s** | 440.14 ms | - | good | - | PASS |
+| Checkpoint | `checkpoint_torch_load` | `checkpoint.torch_load` | 4 | `load` | **1,448.41 MiB/s** | 57.66 ms | - | good | - | PASS |
+| Checkpoint | `checkpoint_dcp_save` | `checkpoint.dcp_save` | 4 | `save` | 453.35 MiB/s | 558.66 ms | - | good | - | PASS |
+| Checkpoint | `checkpoint_dcp_load` | `checkpoint.dcp_load` | 4 | `load` | **935.15 MiB/s** | 148.12 ms | - | good | - | PASS |
+| Checkpoint | `checkpoint_dcp_load_full` | `checkpoint.dcp_load_full` | 4 | `load` | 205.02 MiB/s | 195.06 ms | - | good | - | PASS |
+
+#### PRISM POSIX Semantics Verification (`8 / 8` PASS, `0` Violations Across `104,113` Checks)
+
+| Property | Promised (local ext4) | Checked | Violations | Verdict |
+| :--- | :--- | ---: | ---: | :--- |
+| `append_atomic` | yes | 24,000 | **0** | PASS |
+| `atomic_replace` | yes | 26,596 | **0** | PASS |
+| `close_to_open` | yes | 7,608 | **0** | PASS |
+| `fcntl_exclusion` | yes | 14,400 | **0** | PASS |
+| `flock_exclusion` | yes | 36 | **0** | PASS |
+| `no_estale` | yes | 26,415 | **0** | PASS |
+| `rename_exclusive` | yes | 2,400 | **0** | PASS |
+| `visible_within_timeout` | no | 2,658 | **0** | PASS |

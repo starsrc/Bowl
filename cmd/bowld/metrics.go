@@ -14,6 +14,7 @@ import (
 	"github.com/starsrc/bowl/internal/sandbox/ingress"
 	"github.com/starsrc/bowl/internal/sandbox/vhostblk"
 	"github.com/starsrc/bowl/internal/volume"
+	"github.com/starsrc/bowl/internal/volume/ext4blk"
 )
 
 type metricsSources struct {
@@ -168,6 +169,11 @@ func writeVolumeMetrics(tw *obs.TextWriter, store *volume.Store) {
 
 	tw.WriteHeader("bowl_ext4blk_image_cache_idle", "gauge", "Idle cached ext4blk base images.")
 	tw.WriteGauge("bowl_ext4blk_image_cache_idle", nil, float64(cacheIdle))
+
+	tw.WriteHeader("bowl_volume_replay_total", "counter", "Total volume ext4blk diff replays by mode.")
+	tw.WriteCounter("bowl_volume_replay_total", []obs.Label{{Name: "mode", Value: ext4blk.ReplayModeIncremental}}, float64(st.Replay.Incremental))
+	tw.WriteCounter("bowl_volume_replay_total", []obs.Label{{Name: "mode", Value: ext4blk.ReplayModeFullFallback}}, float64(st.Replay.FullFallback))
+	tw.WriteCounter("bowl_volume_replay_total", []obs.Label{{Name: "mode", Value: ext4blk.ReplayModeNoChanges}}, float64(st.Replay.NoChanges))
 }
 
 func writeVhostblkMetrics(tw *obs.TextWriter, st vhostblk.Stats) {

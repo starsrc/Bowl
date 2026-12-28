@@ -760,6 +760,19 @@ func TestSandboxFlushMetricsExported(t *testing.T) {
 			t.Fatalf("expected %q in /metrics output:\n%s", want, body)
 		}
 	}
+
+	tw := obs.NewTextWriter()
+	writeVolumeMetrics(tw, &volume.Store{})
+	volMetrics := string(tw.Bytes())
+	for _, want := range []string{
+		`bowl_volume_replay_total{mode="incremental"} 0`,
+		`bowl_volume_replay_total{mode="full_fallback"} 0`,
+		`bowl_volume_replay_total{mode="no_changes"} 0`,
+	} {
+		if !strings.Contains(volMetrics, want) {
+			t.Fatalf("expected %q in volume metrics output:\n%s", want, volMetrics)
+		}
+	}
 }
 
 func TestParseConfigLoggingAndObservabilityValidation(t *testing.T) {

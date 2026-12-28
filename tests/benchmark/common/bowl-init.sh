@@ -7,6 +7,11 @@ mountpoint -q /proc 2>/dev/null || mount -t proc proc /proc
 mountpoint -q /sys 2>/dev/null || mount -t sysfs sysfs /sys
 mountpoint -q /dev 2>/dev/null || mount -t devtmpfs devtmpfs /dev 2>/dev/null || true
 
+[ -e /dev/fd ] || ln -snf /proc/self/fd /dev/fd 2>/dev/null || true
+[ -e /dev/stdin ] || ln -snf /proc/self/fd/0 /dev/stdin 2>/dev/null || true
+[ -e /dev/stdout ] || ln -snf /proc/self/fd/1 /dev/stdout 2>/dev/null || true
+[ -e /dev/stderr ] || ln -snf /proc/self/fd/2 /dev/stderr 2>/dev/null || true
+
 mkdir -p /dev/pts /dev/shm /run /tmp /bench /bench/work 2>/dev/null || true
 mountpoint -q /dev/pts 2>/dev/null || mount -t devpts devpts /dev/pts 2>/dev/null || true
 mountpoint -q /dev/shm 2>/dev/null || mount -t tmpfs -o mode=1777,nosuid,nodev,size=512M tmpfs /dev/shm 2>/dev/null || true

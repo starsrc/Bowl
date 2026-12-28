@@ -10,6 +10,7 @@ import sys
 
 
 KNOWN_GAUGE_NAMES = {
+    "bowl_sandboxes_active",
     "bowl_vhostblk_inflight",
     "bowl_ext4blk_image_cache_total",
     "bowl_ext4blk_image_cache_idle",
@@ -537,7 +538,72 @@ def build_storage_summary(diff):
     if obj_ops is not None:
         storage["objectstore"] = {"ops": obj_ops}
 
+    replay_counts = {}
+    for (name, ltuple), delta in diff["counters"].items():
+        if name != "bowl_volume_replay_total":
+            continue
+        mode = labels_dict(ltuple).get("mode", "unknown")
+        replay_counts[mode] = num_val(delta)
+    if replay_counts:
+        total_replays = sum(replay_counts.values())
+        inc = replay_counts.get("incremental", 0)
+        fb = replay_counts.get("full_fallback", 0)
+        active_replays = inc + fb
+        inc_pct = round((inc / active_replays) * 100.0, 2) if active_replays > 0 else None
+        storage["replay"] = {
+            "by_mode": {k: replay_counts[k] for k in sorted(replay_counts.keys())},
+            "total": num_val(total_replays),
+            "incremental_pct": inc_pct,
+        }
+
     return storage or None
+
+
+def build_sandbox_summary(diff):
+    sb = {}
+    for (name, _), g in diff["gauges"].items():
+        if name == "bowl_sandboxes_active":
+            sb["active_sandboxes"] = {
+                "before": num_val(g["before"]),
+                "after": num_val(g["after"]),
+                "delta": num_val(g["delta"]),
+            }
+
+    flush_counts = defaultdict(lambda: defaultdict(float))
+    flush_dur = defaultdict(float)
+    found_flush = False
+    for (name, ltuple), delta in diff["counters"].items():
+        if name == "bowl_sandbox_flushes_total":
+            found_flush = True
+            ld = labels_dict(ltuple)
+            flush_counts[ld.get("kind", "unknown")][ld.get("result", "ok")] += delta
+        elif name == "bowl_sandbox_flush_duration_seconds_total":
+            found_flush = True
+            ld = labels_dict(ltuple)
+            flush_dur[ld.get("kind", "unknown")] += delta
+
+    if found_flush:
+        flushes = {}
+        for kind in sorted(set(flush_counts.keys()) | set(flush_dur.keys())):
+            res_map = flush_counts[kind]
+            ok_n = res_map.get("ok", 0.0)
+            err_n = res_map.get("error", 0.0)
+            skip_n = res_map.get("skipped", 0.0)
+            dur_s = flush_dur.get(kind, 0.0)
+            attempted = ok_n + err_n
+            mean_ms = round((dur_s / attempted) * 1000.0, 3) if attempted > 0 else None
+            entry = {
+                "ok": num_val(ok_n),
+                "error": num_val(err_n),
+                "total_seconds": round(dur_s, 6),
+                "mean_ms": mean_ms,
+            }
+            if kind == "shutdown" or skip_n > 0:
+                entry["skipped"] = num_val(skip_n)
+            flushes[kind] = entry
+        sb["flushes"] = flushes
+
+    return sb or None
 
 
 def build_pg_summary(diff):
@@ -612,6 +678,8 @@ def render_markdown(report):
     suite = report.get("suite")
     title = f"### Observability Metrics Attribution (`{suite}`)" if suite else "### Observability Metrics Attribution"
     lines = [title, ""]
+    if report.get("reset_baseline"):
+        lines.extend(["_Note: `bowld` restarted during suite; counters computed against zero baseline (`--reset-baseline`)._", ""])
     has_section = False
 
     http_data = report.get("http")
@@ -628,6 +696,51 @@ def render_markdown(report):
             f"| {fmt_ms(lat.get('p95_ms'))} | {fmt_ms(lat.get('p99_ms'))} |",
             "",
         ])
+        by_route = http_data.get("by_route") or {}
+        active_routes = [
+            (route, info) for route, info in by_route.items()
+            if (info.get("requests_total") or 0) > 0
+        ]
+        if active_routes:
+            active_routes.sort(key=lambda item: (-item[1].get("requests_total", 0), item[0]))
+            lines.extend([
+                "**HTTP Per-Route Latency**",
+                "",
+                "| Route | Requests | Status | Mean (ms) | p50 (ms) | p95 (ms) | p99 (ms) |",
+                "| :--- | ---: | --- | ---: | ---: | ---: | ---: |",
+            ])
+            for route, info in active_routes:
+                rlat = info.get("latency") or {}
+                lines.append(
+                    f"| `{route}` | {info['requests_total']} | {fmt_kv(info.get('by_status_class'))} "
+                    f"| {fmt_ms(rlat.get('mean_ms'))} | {fmt_ms(rlat.get('p50_ms'))} "
+                    f"| {fmt_ms(rlat.get('p95_ms'))} | {fmt_ms(rlat.get('p99_ms'))} |"
+                )
+            lines.append("")
+
+    sb_data = report.get("sandbox")
+    if sb_data:
+        has_section = True
+        lines.extend(["#### Sandbox Flushes & Lifecycle", ""])
+        active_sb = sb_data.get("active_sandboxes")
+        if active_sb:
+            lines.append(
+                f"- Active Sandboxes: `{active_sb['before']}` -> `{active_sb['after']}` (delta `{active_sb['delta']:+}`)"
+            )
+            lines.append("")
+        flushes = sb_data.get("flushes") or {}
+        if flushes:
+            lines.extend([
+                "| Flush Kind | OK | Errors | Skipped | Total (s) | Mean (ms) |",
+                "| :--- | ---: | ---: | ---: | ---: | ---: |",
+            ])
+            for kind, info in flushes.items():
+                skipped_str = str(info["skipped"]) if "skipped" in info else "-"
+                lines.append(
+                    f"| `{kind}` | {info['ok']} | {info['error']} | {skipped_str} "
+                    f"| {info['total_seconds']:.3f} | {fmt_ms(info.get('mean_ms'))} |"
+                )
+            lines.append("")
 
     storage = report.get("storage")
     if storage:
@@ -706,6 +819,20 @@ def render_markdown(report):
                     f"| {fmt_ms(lat.get('p95_ms'))} | {fmt_ms(lat.get('p99_ms'))} |"
                 )
             lines.append("")
+
+        replay = storage.get("replay")
+        if replay:
+            by_mode = replay.get("by_mode") or {}
+            inc_pct = f"{replay['incremental_pct']:.2f}%" if replay.get("incremental_pct") is not None else "n/a"
+            lines.extend([
+                "**`volume` ext4 Diff Replay (`bowl_volume_replay_total`)**",
+                "",
+                "| Incremental | Full Fallback | No Changes | Total | Incremental Share (non-noop) |",
+                "| ---: | ---: | ---: | ---: | ---: |",
+                f"| {by_mode.get('incremental', 0)} | {by_mode.get('full_fallback', 0)} "
+                f"| {by_mode.get('no_changes', 0)} | {replay.get('total', 0)} | **{inc_pct}** |",
+                "",
+            ])
 
     pg_section = report.get("pg")
     if pg_section:
@@ -786,15 +913,25 @@ def main(argv=None):
     parser.add_argument("out_json", help="Path to output JSON report")
     parser.add_argument("out_md", help="Path to output Markdown report")
     parser.add_argument("--suite", default="", help="Optional benchmark suite name")
+    parser.add_argument(
+        "--reset-baseline",
+        action="store_true",
+        help="Treat the before snapshot as all zeros (use when bowld restarted during a suite).",
+    )
     args = parser.parse_args(argv)
 
-    before = parse_prometheus_file(args.before_prom)
+    if args.reset_baseline:
+        before = {"types": {}, "scalars": {}, "histograms": {}}
+    else:
+        before = parse_prometheus_file(args.before_prom)
     after = parse_prometheus_file(args.after_prom)
     diff = compute_diff(before, after)
 
     report = {
         "suite": args.suite or None,
+        "reset_baseline": bool(args.reset_baseline),
         "http": build_http_summary(diff),
+        "sandbox": build_sandbox_summary(diff),
         "storage": build_storage_summary(diff),
         "pg": build_pg_summary(diff),
         "go_runtime": build_go_runtime_summary(diff),

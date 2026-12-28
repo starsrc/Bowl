@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -53,9 +54,16 @@ type BlockIOStats = ext4blk.IOStats
 
 type BlockSnapshot = ext4blk.FrozenSnapshot
 
+type ReplayStats struct {
+	Incremental  int64
+	FullFallback int64
+	NoChanges    int64
+}
+
 type Stats struct {
 	ImageCache ImageCacheStats
 	BlockIO    BlockIOStats
+	Replay     ReplayStats
 }
 
 type layerStore interface {
@@ -113,6 +121,10 @@ type Store struct {
 
 	logger *slog.Logger
 	now    func() time.Time
+
+	replayIncremental  atomic.Int64
+	replayFullFallback atomic.Int64
+	replayNoChanges    atomic.Int64
 }
 
 func Migrate(ctx context.Context, db *pgxpool.Pool) error {
@@ -210,15 +222,37 @@ func (s *Store) Close() error {
 	return s.imgCache.Close()
 }
 
+func (s *Store) recordReplay(mode string) {
+	if s == nil {
+		return
+	}
+	switch mode {
+	case ext4blk.ReplayModeIncremental:
+		s.replayIncremental.Add(1)
+	case ext4blk.ReplayModeFullFallback:
+		s.replayFullFallback.Add(1)
+	case ext4blk.ReplayModeNoChanges:
+		s.replayNoChanges.Add(1)
+	}
+}
+
 func (s *Store) Stats() Stats {
-	if s == nil || s.imgCache == nil {
+	if s == nil {
 		return Stats{}
 	}
-	total, idle := s.imgCache.Stats()
-	return Stats{
-		ImageCache: ImageCacheStats{Total: total, Idle: idle},
-		BlockIO:    s.imgCache.IOStats(),
+	out := Stats{
+		Replay: ReplayStats{
+			Incremental:  s.replayIncremental.Load(),
+			FullFallback: s.replayFullFallback.Load(),
+			NoChanges:    s.replayNoChanges.Load(),
+		},
 	}
+	if s.imgCache != nil {
+		total, idle := s.imgCache.Stats()
+		out.ImageCache = ImageCacheStats{Total: total, Idle: idle}
+		out.BlockIO = s.imgCache.IOStats()
+	}
+	return out
 }
 
 func (s *Store) nowUnixNano() int64 {

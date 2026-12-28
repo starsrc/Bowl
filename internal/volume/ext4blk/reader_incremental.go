@@ -16,11 +16,12 @@ const (
 )
 
 type IncrementalFS struct {
-	reader        io.ReaderAt
-	blockSize     uint64
-	FullFallback  bool
-	NoChanges     bool
-	FullFS        *ParsedFS
+	reader         io.ReaderAt
+	blockSize      uint64
+	FullFallback   bool
+	FallbackReason string
+	NoChanges      bool
+	FullFS         *ParsedFS
 	Updated       map[uint32]*ParsedInode
 	Removed       map[uint32]struct{}
 	DirtyDirs     map[uint32]struct{}
@@ -56,7 +57,7 @@ func ReadFSIncremental(snap *FrozenSnapshot, prev *ext4meta.BaseManifest) (*Incr
 		return nil, fmt.Errorf("%w: snapshot must not be nil", ErrInvalidInput)
 	}
 	if prev == nil || len(prev.Entries) == 0 || prev.FormatVersion < ext4meta.ManifestFormatV2 {
-		return readFSFullFallback(snap)
+		return readFSFullFallback(snap, "manifest_missing_or_v1")
 	}
 	if snap.DirtyLBACount() == 0 {
 		return &IncrementalFS{
@@ -71,7 +72,7 @@ func ReadFSIncremental(snap *FrozenSnapshot, prev *ext4meta.BaseManifest) (*Incr
 		return nil, err
 	}
 	if er.blockSize != ext4meta.BlockSize || er.inodeSize <= 0 || er.blockSize%uint64(er.inodeSize) != 0 {
-		return readFSFullFallback(snap)
+		return readFSFullFallback(snap, "unsupported_layout")
 	}
 
 	dirtyLBAs := snap.AppendDirtyLBAs(nil)
@@ -96,10 +97,10 @@ func ReadFSIncremental(snap *FrozenSnapshot, prev *ext4meta.BaseManifest) (*Incr
 	for i := range prev.Entries {
 		e := &prev.Entries[i]
 		if e.Ext4Ino == 0 || e.Ext4Ino > er.inodesCount {
-			return readFSFullFallback(snap)
+			return readFSFullFallback(snap, "invalid_manifest_inode")
 		}
 		if int((e.Ext4Ino-1)/er.inodesPerGroup) >= len(er.inodeTables) {
-			return readFSFullFallback(snap)
+			return readFSFullFallback(snap, "invalid_manifest_inode")
 		}
 		prevByExt4[e.Ext4Ino] = e
 		prevLayerToExt4[e.LayerIno] = e.Ext4Ino
@@ -136,12 +137,12 @@ func ReadFSIncremental(snap *FrozenSnapshot, prev *ext4meta.BaseManifest) (*Incr
 
 	rootPrev := prevByExt4[ext4meta.RootIno]
 	if rootPrev == nil || rootPrev.Attr.Kind != layer.KindDir {
-		return readFSFullFallback(snap)
+		return readFSFullFallback(snap, "missing_root_inode")
 	}
 
 	if (prevDirCount >= incFallbackMinDirs && len(dirtyDirs) > prevDirCount/2) ||
 		(len(prev.Entries) >= incFallbackMinInodes && dirtyPrevInodeCount > len(prev.Entries)/2) {
-		return readFSFullFallback(snap)
+		return readFSFullFallback(snap, "dirty_ratio_exceeded")
 	}
 
 	if len(dirtyDirs) == 0 {
@@ -161,16 +162,17 @@ func ReadFSIncremental(snap *FrozenSnapshot, prev *ext4meta.BaseManifest) (*Incr
 	)
 }
 
-func readFSFullFallback(snap *FrozenSnapshot) (*IncrementalFS, error) {
+func readFSFullFallback(snap *FrozenSnapshot, reason string) (*IncrementalFS, error) {
 	full, err := ReadFS(snap)
 	if err != nil {
 		return nil, err
 	}
 	return &IncrementalFS{
-		reader:       snap,
-		blockSize:    full.blockSize,
-		FullFallback: true,
-		FullFS:       full,
+		reader:         snap,
+		blockSize:      full.blockSize,
+		FullFallback:   true,
+		FallbackReason: reason,
+		FullFS:         full,
 	}, nil
 }
 
@@ -213,7 +215,7 @@ func readIncrementalNoDirChanges(
 			return nil, err
 		}
 		if needFallback {
-			return readFSFullFallback(snap)
+			return readFSFullFallback(snap, "kind_or_symlink_changed")
 		}
 	}
 	for ino := range dirtyMetaInos {
@@ -222,7 +224,7 @@ func readIncrementalNoDirChanges(
 			return nil, err
 		}
 		if needFallback {
-			return readFSFullFallback(snap)
+			return readFSFullFallback(snap, "kind_or_symlink_changed")
 		}
 	}
 	for ino := range dirtyDataInos {
@@ -422,7 +424,7 @@ func readIncrementalWithDirChanges(
 
 	for d := range zeroLinkDirs {
 		if refCount[d] > 0 {
-			return readFSFullFallback(snap)
+			return readFSFullFallback(snap, "zero_link_dir_referenced")
 		}
 	}
 	for d, err := range deferredDirErr {
@@ -480,7 +482,7 @@ func readIncrementalWithDirChanges(
 			return nil, err
 		}
 		if needFallback {
-			return readFSFullFallback(snap)
+			return readFSFullFallback(snap, "dir_inode_reused")
 		}
 	}
 	for ino := range dirtyMetaInos {
@@ -489,7 +491,7 @@ func readIncrementalWithDirChanges(
 			return nil, err
 		}
 		if needFallback {
-			return readFSFullFallback(snap)
+			return readFSFullFallback(snap, "dir_inode_reused")
 		}
 	}
 	for ino := range dirtyDataInos {
@@ -506,7 +508,7 @@ func readIncrementalWithDirChanges(
 		if cur.Kind != pe.Attr.Kind ||
 			(cur.Kind == layer.KindSymlink && cur.SymlinkTarget != pe.SymlinkTarget) {
 			if !allPrevParentsDirty(prev, prevLayerToExt4, ino, dirtyDirs) {
-				return readFSFullFallback(snap)
+				return readFSFullFallback(snap, "kind_or_symlink_changed")
 			}
 		}
 	}

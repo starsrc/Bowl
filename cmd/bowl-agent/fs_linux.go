@@ -34,7 +34,6 @@ func freezeFS(mountPath string) error {
 	if mountPath == "" {
 		mountPath = "/"
 	}
-	unix.Sync()
 	fd, err := unix.Open(mountPath, unix.O_RDONLY|unix.O_CLOEXEC|unix.O_NOATIME, 0)
 	if err != nil {
 		return fmt.Errorf("open %q: %w", mountPath, err)

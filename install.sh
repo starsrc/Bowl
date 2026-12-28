@@ -159,6 +159,56 @@ is_valid_kernel_image() {
   [[ "${magic}" == "7f454c4602" ]]
 }
 
+kernel_image_version() {
+  local path="$1"
+  [[ -f "${path}" ]] || return 1
+  grep -aEo 'Linux version [0-9]+\.[0-9]+\.[0-9]+' "${path}" 2>/dev/null | head -n 1 | awk '{print $3}' || true
+}
+
+discover_firecracker_ci_kernel_618() {
+  local s3="$1"
+  local arch="$2"
+  local start_after=""
+  local all_prefixes=""
+
+  while true; do
+    local url="${s3}?list-type=2&prefix=firecracker-ci/202&delimiter=/"
+    if [[ -n "${start_after}" ]]; then
+      url="${url}&start-after=${start_after}"
+    fi
+    local xml
+    xml="$(curl -fsSL "${url}")" || return 1
+    local page_prefixes
+    page_prefixes="$(printf '%s' "${xml}" \
+      | grep -Eo '<Prefix>firecracker-ci/202[^<]+/</Prefix>' \
+      | sed -E 's|^<Prefix>||; s|</Prefix>$||' || true)"
+    if [[ -n "${page_prefixes}" ]]; then
+      all_prefixes="${all_prefixes:+${all_prefixes}$'\n'}${page_prefixes}"
+      start_after="$(printf '%s\n' "${page_prefixes}" | tail -n 1)"
+    fi
+    if ! printf '%s' "${xml}" | grep -q '<IsTruncated>true</IsTruncated>'; then
+      break
+    fi
+    [[ -n "${page_prefixes}" ]] || break
+  done
+
+  local pfx kernel_key=""
+  while IFS= read -r pfx; do
+    [[ -z "${pfx}" ]] && continue
+    kernel_key="$(curl -fsSL "${s3}?list-type=2&prefix=${pfx}${arch}/vmlinux-6.18." \
+      | grep -Eo "<Key>${pfx}${arch}/vmlinux-6\.18\.[0-9]+</Key>" \
+      | sed -E 's|^<Key>||; s|</Key>$||' \
+      | sort -V \
+      | tail -n 1 || true)"
+    if [[ -n "${kernel_key}" ]]; then
+      printf '%s\n' "${kernel_key}"
+      return 0
+    fi
+  done < <(printf '%s\n' "${all_prefixes}" | sort -Vr)
+
+  return 1
+}
+
 # --- Step 1: Host environment & hardware compatibility checks ---
 
 check_environment() {
@@ -365,39 +415,22 @@ install_firecracker() {
 
 install_guest_kernel() {
   if is_valid_kernel_image "${BOWL_KERNEL_IMAGE}"; then
-    log_ok "Guest kernel already installed at ${BOWL_KERNEL_IMAGE}."
-    return 0
+    local existing_ver
+    existing_ver="$(kernel_image_version "${BOWL_KERNEL_IMAGE}")"
+    if [[ "${existing_ver}" == 6.18.* ]]; then
+      log_ok "Guest kernel ${existing_ver} already installed at ${BOWL_KERNEL_IMAGE}."
+      return 0
+    fi
+    log_info "Replacing guest kernel at ${BOWL_KERNEL_IMAGE} (found ${existing_ver:-unknown}, require 6.18.*)..."
   fi
 
-  log_info "Downloading Firecracker CI guest kernel (vmlinux-6.1, ${FC_ARCH})..."
+  log_info "Downloading Firecracker CI guest kernel (vmlinux-6.18.*, ${FC_ARCH})..."
   local s3="https://s3.amazonaws.com/spec.ccfc.min"
-  local fc_minor="${BOWL_FIRECRACKER_VERSION%.*}"
   local kernel_key=""
-
-  kernel_key="$(curl -fsSL "${s3}?list-type=2&prefix=firecracker-ci/${fc_minor}/${FC_ARCH}/vmlinux-6.1" \
-    | grep -Eo "<Key>firecracker-ci/${fc_minor}/${FC_ARCH}/vmlinux-6\.1\.[0-9]+</Key>" \
-    | sed -E 's|^<Key>||; s|</Key>$||' \
-    | sort -V \
-    | tail -n 1 || true)"
+  kernel_key="$(discover_firecracker_ci_kernel_618 "${s3}" "${FC_ARCH}" || true)"
 
   if [[ -z "${kernel_key}" ]]; then
-    local pfx
-    while IFS= read -r pfx; do
-      [[ -z "${pfx}" ]] && continue
-      kernel_key="$(curl -fsSL "${s3}?list-type=2&prefix=${pfx}${FC_ARCH}/vmlinux-6.1" \
-        | grep -Eo "<Key>${pfx}${FC_ARCH}/vmlinux-6\.1\.[0-9]+</Key>" \
-        | sed -E 's|^<Key>||; s|</Key>$||' \
-        | sort -V \
-        | tail -n 1 || true)"
-      [[ -n "${kernel_key}" ]] && break
-    done < <(curl -fsSL "${s3}?list-type=2&prefix=firecracker-ci/&delimiter=/" \
-      | grep -Eo '<Prefix>firecracker-ci/[^<]+/</Prefix>' \
-      | sed -E 's|^<Prefix>||; s|</Prefix>$||' \
-      | sort -Vr)
-  fi
-
-  if [[ -z "${kernel_key}" ]]; then
-    die "Failed to discover a Firecracker CI vmlinux-6.1 kernel for ${FC_ARCH} from ${s3}."
+    die "Failed to discover a Firecracker CI vmlinux-6.18.* kernel for ${FC_ARCH} from ${s3}."
   fi
 
   local tmp_kernel="${TMP_WORK_DIR}/vmlinux"
@@ -405,11 +438,16 @@ install_guest_kernel() {
   if ! is_valid_kernel_image "${tmp_kernel}"; then
     die "Downloaded guest kernel (${s3}/${kernel_key}) is not a valid uncompressed ${FC_ARCH} vmlinux image."
   fi
+  local dl_ver
+  dl_ver="$(kernel_image_version "${tmp_kernel}")"
+  if [[ "${dl_ver}" != 6.18.* ]]; then
+    die "Downloaded guest kernel (${s3}/${kernel_key}) reported version '${dl_ver:-unknown}', expected 6.18.*."
+  fi
 
   run_root install -d -m 0755 "$(dirname "${BOWL_KERNEL_IMAGE}")"
   run_root install -m 0644 "${tmp_kernel}" "${BOWL_KERNEL_IMAGE}"
   rm -f "${tmp_kernel}"
-  log_ok "Installed guest kernel (${kernel_key}) -> ${BOWL_KERNEL_IMAGE}."
+  log_ok "Installed guest kernel (${kernel_key}, version ${dl_ver}) -> ${BOWL_KERNEL_IMAGE}."
 }
 
 setup_postgres() {

@@ -162,6 +162,69 @@ setup_postgres() {
   log_info "PostgreSQL ready at ${BOWL_DATABASE_URL}"
 }
 
+is_valid_kernel_image() {
+  local path="$1"
+  local arch="$2"
+  [[ -f "${path}" ]] || return 1
+  local magic
+  if [[ "${arch}" == "aarch64" ]]; then
+    magic="$(od -An -tx1 -j56 -N4 "${path}" 2>/dev/null | tr -d ' \n\r\t')"
+    [[ "${magic}" == "41524d64" ]] && return 0
+  fi
+  magic="$(od -An -tx1 -N5 "${path}" 2>/dev/null | tr -d ' \n\r\t')"
+  [[ "${magic}" == "7f454c4602" ]]
+}
+
+kernel_image_version() {
+  local path="$1"
+  [[ -f "${path}" ]] || return 1
+  grep -aEo 'Linux version [0-9]+\.[0-9]+\.[0-9]+' "${path}" 2>/dev/null | head -n 1 | awk '{print $3}' || true
+}
+
+discover_firecracker_ci_kernel_618() {
+  local s3="$1"
+  local arch="$2"
+  local start_after=""
+  local all_prefixes=""
+
+  while true; do
+    local url="${s3}?list-type=2&prefix=firecracker-ci/202&delimiter=/"
+    if [[ -n "${start_after}" ]]; then
+      url="${url}&start-after=${start_after}"
+    fi
+    local xml
+    xml="$(curl -fsSL "${url}")" || return 1
+    local page_prefixes
+    page_prefixes="$(printf '%s' "${xml}" \
+      | grep -Eo '<Prefix>firecracker-ci/202[^<]+/</Prefix>' \
+      | sed -E 's|^<Prefix>||; s|</Prefix>$||' || true)"
+    if [[ -n "${page_prefixes}" ]]; then
+      all_prefixes="${all_prefixes:+${all_prefixes}$'\n'}${page_prefixes}"
+      start_after="$(printf '%s\n' "${page_prefixes}" | tail -n 1)"
+    fi
+    if ! printf '%s' "${xml}" | grep -q '<IsTruncated>true</IsTruncated>'; then
+      break
+    fi
+    [[ -n "${page_prefixes}" ]] || break
+  done
+
+  local pfx kernel_key=""
+  while IFS= read -r pfx; do
+    [[ -z "${pfx}" ]] && continue
+    kernel_key="$(curl -fsSL "${s3}?list-type=2&prefix=${pfx}${arch}/vmlinux-6.18." \
+      | grep -Eo "<Key>${pfx}${arch}/vmlinux-6\.18\.[0-9]+</Key>" \
+      | sed -E 's|^<Key>||; s|</Key>$||' \
+      | sort -V \
+      | tail -n 1 || true)"
+    if [[ -n "${kernel_key}" ]]; then
+      printf '%s\n' "${kernel_key}"
+      return 0
+    fi
+  done < <(printf '%s\n' "${all_prefixes}" | sort -Vr)
+
+  return 1
+}
+
 install_firecracker_and_kernel() {
   local arch
   arch="$(uname -m)"
@@ -181,49 +244,42 @@ install_firecracker_and_kernel() {
   "${FIRECRACKER_BIN}" --version
 
   mkdir -p "$(dirname "${BOWL_KERNEL_IMAGE}")"
-  if [[ -f "${BOWL_KERNEL_IMAGE}" ]] && file "${BOWL_KERNEL_IMAGE}" | grep -q 'ELF 64-bit'; then
-    log_info "guest kernel already installed: ${BOWL_KERNEL_IMAGE}"
-    return 0
+  if is_valid_kernel_image "${BOWL_KERNEL_IMAGE}" "${arch}"; then
+    local existing_ver
+    existing_ver="$(kernel_image_version "${BOWL_KERNEL_IMAGE}")"
+    if [[ "${existing_ver}" == 6.18.* ]]; then
+      log_info "guest kernel ${existing_ver} already installed: ${BOWL_KERNEL_IMAGE}"
+      return 0
+    fi
+    log_info "replacing guest kernel ${BOWL_KERNEL_IMAGE} (found ${existing_ver:-unknown}, require 6.18.*)"
   fi
 
-  log_info "downloading uncompressed Firecracker CI guest kernel (vmlinux-6.1, ${arch})"
+  log_info "downloading uncompressed Firecracker CI guest kernel (vmlinux-6.18.*, ${arch})"
   local s3="https://s3.amazonaws.com/spec.ccfc.min"
-  local fc_minor="${FIRECRACKER_VERSION%.*}"
   local kernel_key=""
-
-  kernel_key="$(curl -fsSL "${s3}?list-type=2&prefix=firecracker-ci/${fc_minor}/${arch}/vmlinux-6.1" \
-    | grep -oP "(?<=<Key>)(firecracker-ci/${fc_minor}/${arch}/vmlinux-6\\.1\\.[0-9]+)(?=</Key>)" \
-    | sort -V \
-    | tail -n 1 || true)"
+  kernel_key="$(discover_firecracker_ci_kernel_618 "${s3}" "${arch}" || true)"
 
   if [[ -z "${kernel_key}" ]]; then
-    local pfx
-    while read -r pfx; do
-      [[ -z "${pfx}" ]] && continue
-      kernel_key="$(curl -fsSL "${s3}?list-type=2&prefix=${pfx}${arch}/vmlinux-6.1" \
-        | grep -oP "(?<=<Key>)(${pfx}${arch}/vmlinux-6\\.1\\.[0-9]+)(?=</Key>)" \
-        | sort -V \
-        | tail -n 1 || true)"
-      [[ -n "${kernel_key}" ]] && break
-    done < <(curl -fsSL "${s3}?list-type=2&prefix=firecracker-ci/&delimiter=/" \
-      | grep -oP '(?<=<Prefix>)firecracker-ci/[^<]+/(?=</Prefix>)' \
-      | sort -Vr)
-  fi
-
-  if [[ -z "${kernel_key}" ]]; then
-    log_err "failed to discover Firecracker CI vmlinux key from ${s3}"
+    log_err "failed to discover Firecracker CI vmlinux-6.18.* key for ${arch} from ${s3}"
     exit 1
   fi
 
   curl -fsSL "${s3}/${kernel_key}" -o "${BOWL_KERNEL_IMAGE}.tmp"
-  if ! file "${BOWL_KERNEL_IMAGE}.tmp" | grep -q 'ELF 64-bit'; then
-    log_err "downloaded kernel is not a valid uncompressed ELF 64-bit vmlinux: ${s3}/${kernel_key}"
+  if ! is_valid_kernel_image "${BOWL_KERNEL_IMAGE}.tmp" "${arch}"; then
+    log_err "downloaded kernel is not a valid uncompressed ${arch} vmlinux: ${s3}/${kernel_key}"
+    rm -f "${BOWL_KERNEL_IMAGE}.tmp"
+    exit 1
+  fi
+  local dl_ver
+  dl_ver="$(kernel_image_version "${BOWL_KERNEL_IMAGE}.tmp")"
+  if [[ "${dl_ver}" != 6.18.* ]]; then
+    log_err "downloaded kernel ${s3}/${kernel_key} reported version '${dl_ver:-unknown}', expected 6.18.*"
     rm -f "${BOWL_KERNEL_IMAGE}.tmp"
     exit 1
   fi
   mv "${BOWL_KERNEL_IMAGE}.tmp" "${BOWL_KERNEL_IMAGE}"
   chmod 0644 "${BOWL_KERNEL_IMAGE}"
-  log_info "installed guest kernel ${kernel_key} -> ${BOWL_KERNEL_IMAGE}"
+  log_info "installed guest kernel ${kernel_key} (version ${dl_ver}) -> ${BOWL_KERNEL_IMAGE}"
 }
 
 install_pjdfstest() {

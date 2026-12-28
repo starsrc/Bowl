@@ -111,6 +111,9 @@ type Manager struct {
 	blockFlushThresholdBytes int64
 	blockFlushMinInterval    time.Duration
 	shutdownFlushTimeout     time.Duration
+	liveFreezeRPCTimeout     time.Duration
+	autoFlushSnapshotTimeout time.Duration
+	shutdownFreezeTimeout    time.Duration
 	logger                   *slog.Logger
 	cids                     cidPool
 	flushStats               flushMetrics

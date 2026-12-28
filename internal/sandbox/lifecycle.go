@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"time"
 
@@ -15,15 +16,60 @@ import (
 )
 
 const (
-	liveFreezeTimeout     = 2 * time.Second
-	shutdownFreezeTimeout = 10 * time.Second
-	thawTimeout           = 5 * time.Second
-	minHeartbeatInterval  = 20 * time.Millisecond
+	liveFreezeTimeout        = 2 * time.Second
+	liveFreezeRPCTimeout     = 5 * time.Second
+	autoFlushSnapshotTimeout = 60 * time.Second
+	autoFlushMaxBackoffShift = 4
+	shutdownFreezeTimeout    = 10 * time.Second
+	thawTimeout              = 5 * time.Second
+	minHeartbeatInterval     = 20 * time.Millisecond
 )
 
 type blockSnapshotter interface {
 	Snapshot() (*volume.BlockSnapshot, error)
 	AbortSnapshot(*volume.BlockSnapshot) error
+}
+
+type blockFlusher interface {
+	blockSnapshotter
+	ActiveDirtyBytes() int64
+	FlushSnapshot(ctx context.Context, snap *volume.BlockSnapshot) error
+}
+
+func (m *Manager) effectiveLiveFreezeRPCTimeout() time.Duration {
+	if m.liveFreezeRPCTimeout > 0 {
+		return m.liveFreezeRPCTimeout
+	}
+	return liveFreezeRPCTimeout
+}
+
+func (m *Manager) effectiveAutoFlushSnapshotTimeout() time.Duration {
+	if m.autoFlushSnapshotTimeout > 0 {
+		return m.autoFlushSnapshotTimeout
+	}
+	return autoFlushSnapshotTimeout
+}
+
+func (m *Manager) effectiveShutdownFreezeTimeout() time.Duration {
+	if m.shutdownFreezeTimeout > 0 {
+		return m.shutdownFreezeTimeout
+	}
+	return shutdownFreezeTimeout
+}
+
+func autoFlushBackoffInterval(base time.Duration, consecutiveFailures int) time.Duration {
+	if base <= 0 {
+		return 0
+	}
+	shift := min(max(consecutiveFailures, 0), autoFlushMaxBackoffShift)
+	d := base
+	for range shift {
+		if d > math.MaxInt64/2 {
+			return math.MaxInt64
+		}
+		d *= 2
+	}
+	return d
 }
 
 type CommitOptions = volume.CommitOptions
@@ -101,7 +147,17 @@ func (m *Manager) CommitActiveMount(ctx context.Context, id ID, opts volume.Comm
 }
 
 func (m *Manager) quiesceAndSnapshot(ctx context.Context, inst *instance, freezeTimeout time.Duration) (*volume.BlockSnapshot, error) {
-	return m.quiesceAndSnapshotWith(ctx, inst.id, inst.agent, inst.blk, freezeTimeout)
+	return m.quiesceAndSnapshotForInstance(ctx, inst, inst.blk, freezeTimeout)
+}
+
+func (m *Manager) quiesceAndSnapshotForInstance(ctx context.Context, inst *instance, blk blockSnapshotter, freezeTimeout time.Duration) (*volume.BlockSnapshot, error) {
+	snap, timedOut, err := m.quiesceAndSnapshotWithTimeout(ctx, inst.id, inst.agent, blk, freezeTimeout, m.effectiveLiveFreezeRPCTimeout())
+	if timedOut {
+		inst.freezeTimedOut.Store(true)
+	} else if err == nil {
+		inst.freezeTimedOut.Store(false)
+	}
+	return snap, err
 }
 
 func (m *Manager) quiesceAndSnapshotWith(
@@ -111,8 +167,30 @@ func (m *Manager) quiesceAndSnapshotWith(
 	blk blockSnapshotter,
 	freezeTimeout time.Duration,
 ) (*volume.BlockSnapshot, error) {
-	if _, err := agent.FreezeWithTimeout(ctx, "/", freezeTimeout); err != nil {
-		if !errors.Is(err, agentproto.ErrClosed) {
+	snap, _, err := m.quiesceAndSnapshotWithTimeout(ctx, id, agent, blk, freezeTimeout, m.effectiveLiveFreezeRPCTimeout())
+	return snap, err
+}
+
+func (m *Manager) quiesceAndSnapshotWithTimeout(
+	ctx context.Context,
+	id ID,
+	agent *agentproto.Client,
+	blk blockSnapshotter,
+	freezeTimeout time.Duration,
+	rpcTimeout time.Duration,
+) (*volume.BlockSnapshot, bool, error) {
+	freezeCtx := ctx
+	var freezeCancel context.CancelFunc
+	if rpcTimeout > 0 {
+		freezeCtx, freezeCancel = context.WithTimeout(ctx, rpcTimeout)
+	}
+	_, err := agent.FreezeWithTimeout(freezeCtx, "/", freezeTimeout)
+	freezeTimedOut := errors.Is(err, context.DeadlineExceeded) || (freezeCtx != nil && errors.Is(freezeCtx.Err(), context.DeadlineExceeded))
+	if freezeCancel != nil {
+		freezeCancel()
+	}
+	if err != nil {
+		if !errors.Is(err, agentproto.ErrClosed) && ctx.Err() == nil && !freezeTimedOut {
 			thawCtx, thawCancel := context.WithTimeout(context.Background(), thawTimeout)
 			_, thawErr := agent.Thaw(thawCtx, "/")
 			thawCancel()
@@ -124,7 +202,7 @@ func (m *Manager) quiesceAndSnapshotWith(
 				)
 			}
 		}
-		return nil, err
+		return nil, freezeTimedOut, err
 	}
 
 	snap, snapErr := blk.Snapshot()
@@ -137,17 +215,17 @@ func (m *Manager) quiesceAndSnapshotWith(
 		if thawErr != nil {
 			m.log().Warn("sandbox.quiesce_thaw_failed", "sandbox_id", string(id), "error", thawErr)
 		}
-		return nil, snapErr
+		return nil, false, snapErr
 	}
 	if thawErr != nil {
 		_ = blk.AbortSnapshot(snap)
-		return nil, thawErr
+		return nil, false, thawErr
 	}
 	if thawResp.AlreadyThawed {
 		_ = blk.AbortSnapshot(snap)
-		return nil, fmt.Errorf("%w: guest filesystem thawed before snapshot completed", ErrUpstream)
+		return nil, false, fmt.Errorf("%w: guest filesystem thawed before snapshot completed", ErrUpstream)
 	}
-	return snap, nil
+	return snap, false, nil
 }
 
 func (m *Manager) Fork(ctx context.Context, id ID, opts ForkOptions) (res Sandbox, retErr error) {
@@ -274,26 +352,10 @@ func (m *Manager) teardownInstance(ctx context.Context, inst *instance) error {
 		snap *volume.BlockSnapshot
 	)
 	if !inst.readOnly && inst.blk != nil && inst.agent != nil {
-		freezeCtx, freezeCancel := context.WithTimeout(context.Background(), shutdownFreezeTimeout)
-		_, freezeErr := inst.agent.FreezeWithTimeout(freezeCtx, "/", shutdownFreezeTimeout)
-		freezeCancel()
-		if freezeErr != nil {
-			m.flushStats.shutdownFlushSkipped.Add(1)
-			m.log().Warn("sandbox.shutdown_freeze_failed",
-				"sandbox_id", string(inst.id),
-				"error", freezeErr,
-			)
-		} else {
-			var snapErr error
-			snap, snapErr = inst.blk.Snapshot()
-			if snapErr != nil {
-				m.flushStats.shutdownFlushErrors.Add(1)
-				m.log().Warn("sandbox.shutdown_snapshot_failed",
-					"sandbox_id", string(inst.id),
-					"error", snapErr,
-				)
-				errs = append(errs, snapErr)
-			}
+		var snapErr error
+		snap, snapErr = m.shutdownSnapshot(inst, inst.blk)
+		if snapErr != nil {
+			errs = append(errs, snapErr)
 		}
 	}
 
@@ -433,9 +495,46 @@ func (m *Manager) releaseRuntimeResources(
 	}
 }
 
+func (m *Manager) shutdownSnapshot(inst *instance, blk blockSnapshotter) (*volume.BlockSnapshot, error) {
+	if inst.freezeTimedOut.Load() {
+		m.flushStats.shutdownFlushSkipped.Add(1)
+		m.log().Warn("sandbox.shutdown_flush_skipped_after_freeze_timeout",
+			"sandbox_id", string(inst.id),
+		)
+		return nil, nil
+	}
+	sfTimeout := m.effectiveShutdownFreezeTimeout()
+	freezeCtx, freezeCancel := context.WithTimeout(context.Background(), sfTimeout)
+	_, freezeErr := inst.agent.FreezeWithTimeout(freezeCtx, "/", sfTimeout)
+	freezeCancel()
+	if freezeErr != nil {
+		m.flushStats.shutdownFlushSkipped.Add(1)
+		m.log().Warn("sandbox.shutdown_freeze_failed",
+			"sandbox_id", string(inst.id),
+			"error", freezeErr,
+		)
+		return nil, nil
+	}
+	snap, snapErr := blk.Snapshot()
+	if snapErr != nil {
+		m.flushStats.shutdownFlushErrors.Add(1)
+		m.log().Warn("sandbox.shutdown_snapshot_failed",
+			"sandbox_id", string(inst.id),
+			"error", snapErr,
+		)
+		return nil, snapErr
+	}
+	return snap, nil
+}
+
 func (m *Manager) autoFlushLoop(ctx context.Context, done chan struct{}, inst *instance) {
+	m.autoFlushLoopWith(ctx, done, inst, inst.blk)
+}
+
+func (m *Manager) autoFlushLoopWith(ctx context.Context, done chan struct{}, inst *instance, blk blockFlusher) {
 	defer close(done)
 	var lastAttempt time.Time
+	consecutiveFailures := 0
 	minInterval := m.effectiveBlockFlushMinInterval()
 	for {
 		select {
@@ -447,7 +546,8 @@ func (m *Manager) autoFlushLoop(ctx context.Context, done chan struct{}, inst *i
 			return
 		}
 		if !lastAttempt.IsZero() {
-			if wait := minInterval - time.Since(lastAttempt); wait > 0 {
+			interval := autoFlushBackoffInterval(minInterval, consecutiveFailures)
+			if wait := interval - time.Since(lastAttempt); wait > 0 {
 				if !waitContext(ctx, wait) {
 					return
 				}
@@ -457,14 +557,19 @@ func (m *Manager) autoFlushLoop(ctx context.Context, done chan struct{}, inst *i
 			return
 		}
 
-		attempted, _ := m.tryAutoFlush(ctx, inst)
+		attempted, err := m.tryAutoFlushWith(ctx, inst, blk)
 		if attempted {
 			lastAttempt = time.Now()
+			if err != nil {
+				consecutiveFailures++
+			} else {
+				consecutiveFailures = 0
+			}
 		}
 		if ctx.Err() != nil {
 			return
 		}
-		if inst.blk.ActiveDirtyBytes() >= m.blockFlushThresholdBytes {
+		if blk.ActiveDirtyBytes() >= m.blockFlushThresholdBytes {
 			select {
 			case inst.flushNotify <- struct{}{}:
 			default:
@@ -474,18 +579,22 @@ func (m *Manager) autoFlushLoop(ctx context.Context, done chan struct{}, inst *i
 }
 
 func (m *Manager) tryAutoFlush(ctx context.Context, inst *instance) (bool, error) {
+	return m.tryAutoFlushWith(ctx, inst, inst.blk)
+}
+
+func (m *Manager) tryAutoFlushWith(ctx context.Context, inst *instance, blk blockFlusher) (bool, error) {
 	inst.commitMu.Lock()
 	defer inst.commitMu.Unlock()
 
 	if ctx.Err() != nil || inst.isDestroyed() {
 		return false, nil
 	}
-	if inst.blk.ActiveDirtyBytes() < m.blockFlushThresholdBytes {
+	if blk.ActiveDirtyBytes() < m.blockFlushThresholdBytes {
 		return false, nil
 	}
 
 	start := time.Now()
-	snap, err := m.quiesceAndSnapshot(ctx, inst, liveFreezeTimeout)
+	snap, err := m.quiesceAndSnapshotForInstance(ctx, inst, blk, liveFreezeTimeout)
 	if err != nil {
 		if ctx.Err() != nil {
 			return true, err
@@ -501,7 +610,9 @@ func (m *Manager) tryAutoFlush(ctx context.Context, inst *instance) (bool, error
 		return true, err
 	}
 
-	err = inst.blk.FlushSnapshot(ctx, snap)
+	flushCtx, flushCancel := context.WithTimeout(ctx, m.effectiveAutoFlushSnapshotTimeout())
+	err = blk.FlushSnapshot(flushCtx, snap)
+	flushCancel()
 	dur := time.Since(start)
 	if err != nil {
 		if ctx.Err() != nil {

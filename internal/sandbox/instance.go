@@ -5,6 +5,7 @@ import (
 	"maps"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/starsrc/bowl/internal/sandbox/agentproto"
@@ -52,7 +53,8 @@ type instance struct {
 	flushDone   chan struct{}
 	flushNotify chan struct{}
 
-	commitMu sync.Mutex
+	commitMu       sync.Mutex
+	freezeTimedOut atomic.Bool
 
 	stateMu   sync.Mutex
 	destroyed bool

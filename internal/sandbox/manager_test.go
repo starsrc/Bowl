@@ -376,8 +376,14 @@ func TestCommitFreezeFailureTriggersFallbackThaw(t *testing.T) {
 		case <-time.After(time.Second):
 			t.Fatal("OnFreeze was not invoked")
 		}
-		if got := thawCalled.Load(); got != 1 {
-			t.Errorf("fallback Thaw calls = %d, want 1", got)
+		if got := thawCalled.Load(); got != 0 {
+			t.Errorf("fallback Thaw calls on timeout = %d, want 0", got)
+		}
+		mgr.mu.RLock()
+		inst := mgr.sandboxes[sb.ID]
+		mgr.mu.RUnlock()
+		if !inst.freezeTimedOut.Load() {
+			t.Errorf("inst.freezeTimedOut = false, want true")
 		}
 	})
 

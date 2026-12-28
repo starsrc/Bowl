@@ -65,194 +65,22 @@ func (s *Store) GetXattr(ctx context.Context, id LayerID, ino Ino, name string) 
 }
 
 func (s *Store) SetXattr(ctx context.Context, id LayerID, ino Ino, name string, value []byte) error {
-	if ctx == nil {
-		return ErrNilContext
-	}
-	if err := ValidateLayerID(id); err != nil {
-		return err
-	}
-	if err := validateIno(ino); err != nil {
-		return err
-	}
-	if err := ValidateXattrName(name); err != nil {
-		return err
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-
-	nowNS := s.nowNS()
-	encoded := base64.StdEncoding.EncodeToString(value)
-
-	return s.withWriteTx(ctx, func(q *sqlcgen.Queries) error {
-		layerRow, err := loadLayerWritableForUpdate(ctx, q, id)
-		if err != nil {
-			return err
-		}
-		if _, err := lookupInodeRead(ctx, q, layerRow.InodeTreeRoot, ino); err != nil {
-			return err
-		}
-
-		prepared, err := ensureInodeTreePaths(ctx, q, &layerRow, []Ino{ino})
-		if err != nil {
-			return err
-		}
-		targetID := prepared.InodeID(ino)
-		lockedInodes, err := lockInodesOrdered(ctx, q, prepared, []int64{targetID})
-		if err != nil {
-			return err
-		}
-		row, cloned, err := cowInodeForMutation(ctx, q, prepared, lockedInodes[targetID])
-		if err != nil {
-			return err
-		}
-
-		xattrs, err := unmarshalXattrs(row.Xattrs)
-		if err != nil {
-			return err
-		}
-		xattrs[name] = encoded
-		raw, err := marshalXattrs(xattrs)
-		if err != nil {
-			return err
-		}
-		row.Xattrs = raw
-		row.CtimeNs = nowNS
-
-		if cloned && row.DirRootID.Valid && row.DirRootID.Int64 > 0 {
-			if err := q.IncDirNodeRefs(ctx, sqlcgen.IncDirNodeRefsParams{
-				Ids:    []int64{row.DirRootID.Int64},
-				Deltas: []int64{1},
-			}); err != nil {
-				return err
-			}
-		}
-
-		if err := updateInodeRow(ctx, q, row); err != nil {
-			return err
-		}
-
-		if cloned && len(row.ObjectKeys) > 0 {
-			deltas := make(map[string]int64, len(row.ObjectKeys))
-			for _, k := range normalizeKeySet(row.ObjectKeys) {
-				deltas[k] = 1
-			}
-			if _, err := applyObjectRefDeltas(ctx, q, deltas, nowNS); err != nil {
-				return err
-			}
-		}
-
-		if prepared.RootChanged() {
-			if err := q.UpdateLayerTree(ctx, sqlcgen.UpdateLayerTreeParams{
-				ID:            layerRow.ID,
-				InodeTreeRoot: layerRow.InodeTreeRoot,
-				NextIno:       layerRow.NextIno,
-			}); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
+	_, _, err := s.applyTreeOps(ctx, id, []TreeOp{{
+		Kind:       TreeOpSetXattr,
+		Target:     BatchIno{Ino: ino},
+		XattrName:  name,
+		XattrValue: value,
+	}}, TreeBatchOptions{})
+	return err
 }
 
 func (s *Store) RemoveXattr(ctx context.Context, id LayerID, ino Ino, name string) error {
-	if ctx == nil {
-		return ErrNilContext
-	}
-	if err := ValidateLayerID(id); err != nil {
-		return err
-	}
-	if err := validateIno(ino); err != nil {
-		return err
-	}
-	if err := ValidateXattrName(name); err != nil {
-		return err
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-
-	nowNS := s.nowNS()
-	return s.withWriteTx(ctx, func(q *sqlcgen.Queries) error {
-		layerRow, err := loadLayerWritableForUpdate(ctx, q, id)
-		if err != nil {
-			return err
-		}
-		readInode, err := lookupInodeRead(ctx, q, layerRow.InodeTreeRoot, ino)
-		if err != nil {
-			return err
-		}
-		xattrsCheck, err := unmarshalXattrs(readInode.Xattrs)
-		if err != nil {
-			return err
-		}
-		if _, ok := xattrsCheck[name]; !ok {
-			return ErrXattrNotFound
-		}
-
-		prepared, err := ensureInodeTreePaths(ctx, q, &layerRow, []Ino{ino})
-		if err != nil {
-			return err
-		}
-		targetID := prepared.InodeID(ino)
-		lockedInodes, err := lockInodesOrdered(ctx, q, prepared, []int64{targetID})
-		if err != nil {
-			return err
-		}
-		row, cloned, err := cowInodeForMutation(ctx, q, prepared, lockedInodes[targetID])
-		if err != nil {
-			return err
-		}
-
-		xattrs, err := unmarshalXattrs(row.Xattrs)
-		if err != nil {
-			return err
-		}
-		if _, ok := xattrs[name]; !ok {
-			return ErrXattrNotFound
-		}
-		delete(xattrs, name)
-		raw, err := marshalXattrs(xattrs)
-		if err != nil {
-			return err
-		}
-		row.Xattrs = raw
-		row.CtimeNs = nowNS
-
-		if cloned && row.DirRootID.Valid && row.DirRootID.Int64 > 0 {
-			if err := q.IncDirNodeRefs(ctx, sqlcgen.IncDirNodeRefsParams{
-				Ids:    []int64{row.DirRootID.Int64},
-				Deltas: []int64{1},
-			}); err != nil {
-				return err
-			}
-		}
-
-		if err := updateInodeRow(ctx, q, row); err != nil {
-			return err
-		}
-
-		if cloned && len(row.ObjectKeys) > 0 {
-			deltas := make(map[string]int64, len(row.ObjectKeys))
-			for _, k := range normalizeKeySet(row.ObjectKeys) {
-				deltas[k] = 1
-			}
-			if _, err := applyObjectRefDeltas(ctx, q, deltas, nowNS); err != nil {
-				return err
-			}
-		}
-
-		if prepared.RootChanged() {
-			if err := q.UpdateLayerTree(ctx, sqlcgen.UpdateLayerTreeParams{
-				ID:            layerRow.ID,
-				InodeTreeRoot: layerRow.InodeTreeRoot,
-				NextIno:       layerRow.NextIno,
-			}); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
+	_, _, err := s.applyTreeOps(ctx, id, []TreeOp{{
+		Kind:      TreeOpRemoveXattr,
+		Target:    BatchIno{Ino: ino},
+		XattrName: name,
+	}}, TreeBatchOptions{})
+	return err
 }
 
 func (s *Store) ListXattr(ctx context.Context, id LayerID, ino Ino) ([]string, error) {

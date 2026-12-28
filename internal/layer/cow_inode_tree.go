@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/starsrc/bowl/internal/layer/metadata/sqlcgen"
 )
 
@@ -393,57 +392,6 @@ func lockInodesOrdered(
 			return q.GetInodeForUpdate(ctx, id)
 		},
 	)
-}
-
-func cowInodeForMutation(
-	ctx context.Context,
-	q *sqlcgen.Queries,
-	prepared *preparedInodePaths,
-	row sqlcgen.LayerInode,
-) (sqlcgen.LayerInode, bool, error) {
-	if row.RefCount == 1 {
-		return row, false, nil
-	}
-
-	clone, err := q.InsertInode(ctx, sqlcgen.InsertInodeParams{
-		RefCount:      1,
-		Ino:           row.Ino,
-		Kind:          row.Kind,
-		Mode:          row.Mode,
-		Uid:           row.Uid,
-		Gid:           row.Gid,
-		Nlink:         row.Nlink,
-		Size:          row.Size,
-		Rdev:          row.Rdev,
-		AtimeNs:       row.AtimeNs,
-		MtimeNs:       row.MtimeNs,
-		CtimeNs:       row.CtimeNs,
-		ParentIno:     row.ParentIno,
-		EntryCount:    row.EntryCount,
-		DirRootID:     pgtype.Int8{Valid: false},
-		SymlinkTarget: row.SymlinkTarget,
-		Xattrs:        slices.Clone(row.Xattrs),
-		Extents:       slices.Clone(row.Extents),
-		ObjectKeys:    slices.Clone(row.ObjectKeys),
-	})
-	if err != nil {
-		return sqlcgen.LayerInode{}, false, err
-	}
-	clone.DirRootID = row.DirRootID
-	if err := prepared.SetInodeID(ctx, q, Ino(row.Ino), clone.ID); err != nil {
-		return sqlcgen.LayerInode{}, false, err
-	}
-	deleted, err := q.DecInodeRefs(ctx, sqlcgen.DecInodeRefsParams{
-		Ids:    []int64{row.ID},
-		Deltas: []int64{1},
-	})
-	if err != nil {
-		return sqlcgen.LayerInode{}, false, err
-	}
-	if len(deleted) > 0 {
-		return sqlcgen.LayerInode{}, false, fmt.Errorf("%w: unexpected deletion of shared inode %d during CoW", ErrIntegrityMismatch, row.ID)
-	}
-	return clone, true, nil
 }
 
 func updateInodeRow(ctx context.Context, q *sqlcgen.Queries, row sqlcgen.LayerInode) error {

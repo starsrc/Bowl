@@ -16,9 +16,9 @@ func replayIncremental(
 	prevManifest *ext4meta.BaseManifest,
 	snap *FrozenSnapshot,
 	inc *IncrementalFS,
-) (*ext4meta.BaseManifest, bool, error) {
+) (*ext4meta.BaseManifest, ReplayResult, error) {
 	if err := checkReplayQuotaIncremental(upper, inc); err != nil {
-		return nil, false, err
+		return nil, ReplayResult{}, err
 	}
 
 	r := &diffReplayer{
@@ -52,27 +52,31 @@ func replayIncremental(
 		r.matchReusedInodesIncremental(affectedPrevDirs)
 		r.buildDesiredSlotsIncremental()
 		if err := r.stashUnplacedReusedIncremental(ctx); err != nil {
-			return nil, false, err
+			return nil, ReplayResult{}, err
 		}
 		if err := r.removeStaleEntries(ctx); err != nil {
-			return nil, false, err
+			return nil, ReplayResult{}, err
 		}
 		if err := r.reconcileTreeIncremental(ctx); err != nil {
-			return nil, false, err
+			return nil, ReplayResult{}, err
 		}
 		if err := r.flushNamespaceBatch(ctx); err != nil {
-			return nil, false, err
+			return nil, ReplayResult{}, err
 		}
 	}
 
 	touchedInodes := sortedInodeMap(inc.Updated)
 	if err := r.syncRegularFiles(ctx, touchedInodes); err != nil {
-		return nil, false, err
+		return nil, ReplayResult{}, err
 	}
 	if err := r.syncMetadataIncremental(ctx, touchedInodes); err != nil {
-		return nil, false, err
+		return nil, ReplayResult{}, err
 	}
-	return r.buildManifestIncremental(), r.mutated, nil
+	return r.buildManifestIncremental(), ReplayResult{
+		Changed:    r.mutated,
+		TreeOps:    r.appliedTreeOps,
+		DataWrites: r.dataWrites,
+	}, nil
 }
 
 func (r *diffReplayer) collectAffectedPrevDirs() map[uint32]struct{} {

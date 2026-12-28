@@ -405,6 +405,10 @@ func (m *Manager) teardownInstance(ctx context.Context, inst *instance) error {
 			errs = append(errs, flushErr)
 		} else {
 			m.flushStats.shutdownFlushCount.Add(1)
+			m.log().Info("sandbox.shutdown_flush",
+				"sandbox_id", string(inst.id),
+				"duration_ms", flushDur.Milliseconds(),
+			)
 		}
 	}
 

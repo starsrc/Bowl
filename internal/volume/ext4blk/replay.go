@@ -12,9 +12,20 @@ import (
 	"github.com/starsrc/bowl/internal/volume/ext4meta"
 )
 
+const (
+	ReplayModeNoChanges    = "no_changes"
+	ReplayModeIncremental  = "incremental"
+	ReplayModeFullFallback = "full_fallback"
+)
+
 type ReplayResult struct {
-	Changed       bool
-	TouchedInodes int
+	Mode           string
+	FallbackReason string
+	Changed        bool
+	DirtyLBAs      int
+	TouchedInodes  int
+	TreeOps        int
+	DataWrites     int
 }
 
 type UpperWriter interface {
@@ -53,6 +64,8 @@ type diffReplayer struct {
 	mutatedDirs          map[layer.Ino]bool
 	contentWritten       map[layer.Ino]bool
 	mutated              bool
+	appliedTreeOps       int
+	dataWrites           int
 }
 
 func ReplayDiffToUpper(
@@ -74,34 +87,47 @@ func ReplayDiffToUpper(
 		return nil, ReplayResult{}, err
 	}
 
+	dirtyLBAs := snap.DirtyLBACount()
 	inc, err := ReadFSIncremental(snap, prevManifest)
 	if err != nil {
 		return nil, ReplayResult{}, err
 	}
 	if inc.NoChanges {
 		return &ext4meta.BaseManifest{
-			FormatVersion: prevManifest.FormatVersion,
-			Entries:       slices.Clone(prevManifest.Entries),
-		}, ReplayResult{}, nil
+				FormatVersion: prevManifest.FormatVersion,
+				Entries:       slices.Clone(prevManifest.Entries),
+			}, ReplayResult{
+				Mode:      ReplayModeNoChanges,
+				DirtyLBAs: dirtyLBAs,
+			}, nil
 	}
 	if inc.FullFallback {
-		manifest, changed, err := replayFull(ctx, upper, prevManifest, snap, inc.FullFS)
+		manifest, res, err := replayFull(ctx, upper, prevManifest, snap, inc.FullFS)
 		if err != nil {
 			return nil, ReplayResult{}, err
 		}
-		return manifest, ReplayResult{
-			Changed:       changed,
-			TouchedInodes: len(inc.FullFS.ByExt4Ino),
-		}, nil
+		res.DirtyLBAs = dirtyLBAs
+		res.TouchedInodes = len(inc.FullFS.ByExt4Ino)
+		res.FallbackReason = inc.FallbackReason
+		if res.Changed {
+			res.Mode = ReplayModeFullFallback
+		} else {
+			res.Mode = ReplayModeNoChanges
+		}
+		return manifest, res, nil
 	}
-	manifest, changed, err := replayIncremental(ctx, upper, prevManifest, snap, inc)
+	manifest, res, err := replayIncremental(ctx, upper, prevManifest, snap, inc)
 	if err != nil {
 		return nil, ReplayResult{}, err
 	}
-	return manifest, ReplayResult{
-		Changed:       changed,
-		TouchedInodes: len(inc.Updated) + len(inc.Removed),
-	}, nil
+	res.DirtyLBAs = dirtyLBAs
+	res.TouchedInodes = len(inc.Updated) + len(inc.Removed)
+	if res.Changed {
+		res.Mode = ReplayModeIncremental
+	} else {
+		res.Mode = ReplayModeNoChanges
+	}
+	return manifest, res, nil
 }
 
 func replayFull(
@@ -110,9 +136,9 @@ func replayFull(
 	prevManifest *ext4meta.BaseManifest,
 	snap *FrozenSnapshot,
 	curFS *ParsedFS,
-) (*ext4meta.BaseManifest, bool, error) {
+) (*ext4meta.BaseManifest, ReplayResult, error) {
 	if err := checkReplayQuota(upper, prevManifest, curFS); err != nil {
-		return nil, false, err
+		return nil, ReplayResult{}, err
 	}
 
 	r := &diffReplayer{
@@ -136,26 +162,30 @@ func replayFull(
 	r.matchReusedInodes()
 	r.buildDesiredSlots()
 	if err := r.stashUnplacedReused(ctx); err != nil {
-		return nil, false, err
+		return nil, ReplayResult{}, err
 	}
 	if err := r.removeStaleEntries(ctx); err != nil {
-		return nil, false, err
+		return nil, ReplayResult{}, err
 	}
 	if err := r.reconcileTree(ctx); err != nil {
-		return nil, false, err
+		return nil, ReplayResult{}, err
 	}
 	if err := r.flushNamespaceBatch(ctx); err != nil {
-		return nil, false, err
+		return nil, ReplayResult{}, err
 	}
 
 	allInodes := r.sortedInodes()
 	if err := r.syncRegularFiles(ctx, allInodes); err != nil {
-		return nil, false, err
+		return nil, ReplayResult{}, err
 	}
 	if err := r.syncMetadata(ctx, allInodes); err != nil {
-		return nil, false, err
+		return nil, ReplayResult{}, err
 	}
-	return r.buildManifest(allInodes), r.mutated, nil
+	return r.buildManifest(allInodes), ReplayResult{
+		Changed:    r.mutated,
+		TreeOps:    r.appliedTreeOps,
+		DataWrites: r.dataWrites,
+	}, nil
 }
 
 func (r *diffReplayer) layerInoOf(ext4Ino uint32) layer.Ino {
@@ -416,6 +446,7 @@ func (r *diffReplayer) syncRegularFiles(ctx context.Context, allInodes []*Parsed
 		return fmt.Errorf("write files batch: %w", err)
 	}
 	r.mutated = true
+	r.dataWrites += len(batchWrites)
 	return nil
 }
 

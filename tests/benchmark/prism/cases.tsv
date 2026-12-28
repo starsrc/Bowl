@@ -1,0 +1,44 @@
+# Declarative full 36-scenario matrix for facebookresearch/prism (pinned 1a215e48).
+# Columns (tab-separated): case_id	family	tier	scenario	ranks	params
+# Tiers:
+#   A = 30 scenarios runnable out-of-the-box (prism-venv + git + fio)
+#   B = 5 Checkpoint scenarios runnable with CPU-only PyTorch + numpy (device=cpu, GLOO_SOCKET_IFNAME=lo)
+#   C = 1 Conda scenario (workflow.conda) skipped by default unless PRISM_ENABLE_CONDA=1 & conda/spec available
+# Note: params uses space-separated K=V pairs passed via `--set K=V`, or `-` for defaults.
+case_id	family	tier	scenario	ranks	params
+selftest_sleep	Calibration	A	selftest.sleep	1	-
+metadata_create	Metadata	A	metadata.create	8	files_per_rank=10000
+metadata_delete	Metadata	A	metadata.delete	8	files_per_rank=10000
+metadata_list	Metadata	A	metadata.list	8	files_per_rank=2000 duration_s=10
+metadata_mkdir	Metadata	A	metadata.mkdir	8	files_per_rank=10000
+metadata_mkdir_tree	Metadata	A	metadata.mkdir_tree	8	-
+metadata_rename	Metadata	A	metadata.rename	8	files_per_rank=10000
+metadata_stat	Metadata	A	metadata.stat	8	files_per_rank=10000
+data_write	Data	A	data.write	8	files_per_rank=4 durability=fsync duration_s=10
+data_read	Data	A	data.read	8	files_per_rank=4 cache=cold duration_s=10
+fio_job	Data	A	fio.job	1	job=tiny
+workflow_copy_tree	Research Workflow	A	workflow.copy_tree	4	num_files=1000 total_bytes=32MiB events=3
+workflow_git_clone	Research Workflow	A	workflow.git_clone	4	num_files=1000 total_bytes=32MiB events=3 cache=cold
+workflow_python_import	Research Workflow	A	workflow.python_import	4	env_profile=venv events=3
+workflow_tar	Research Workflow	A	workflow.tar	4	num_files=1000 total_bytes=32MiB events=3
+workflow_untar	Research Workflow	A	workflow.untar	4	num_files=1000 total_bytes=32MiB events=3
+coord_append	POSIX Guarantees	A	coord.append	8	-
+coord_claim	POSIX Guarantees	A	coord.claim	8	tasks_per_rank=100
+coord_lock	POSIX Guarantees	A	coord.lock	8	lock_kind=fcntl ops_per_rank=500 duration_s=10
+coord_pingpong	POSIX Guarantees	A	coord.pingpong	8	pairing=same_node rounds=200
+coord_replace	POSIX Guarantees	A	coord.replace	8	placement=same_node writers=2 replaces=200
+coord_visibility	POSIX Guarantees	A	coord.visibility	8	pairing=same_node rounds=200 duration_s=10
+agent_session	Agent	A	agent.session	1	agents_per_rank=8 num_files=500 total_bytes=16MiB duration_s=15 cleanup=true
+agent_tools	Agent	A	agent.tools	1	agents_per_rank=4 tree_profile=repo-small@1 mix=bash-only@1 think_scale=0.0 iterations=40 duration_s=20 harness=home db=agent
+swarm_board	Agent Swarm	A	swarm.board	4	placement=same_node boards=1 duration_s=10
+swarm_checkout	Agent Swarm	A	swarm.checkout	4	placement=same_node readers=1 num_files=500 total_bytes=16MiB duration_s=15
+swarm_eventlog	Agent Swarm	A	swarm.eventlog	4	placement=same_node consumers=1 duration_s=10
+swarm_publish	Agent Swarm	A	swarm.publish	4	placement=same_node evaluators=1 num_files=500 total_bytes=16MiB duration_s=15
+swarm_sqlite	Agent Swarm	A	swarm.sqlite	4	share=file journal=delete placement=same_node duration_s=15
+swarm_state	Agent Swarm	A	swarm.state	4	placement=same_node ops_per_rank=200 duration_s=15
+checkpoint_torch_save	Checkpoint	B	checkpoint.torch_save	4	device=cpu target_bytes=64MiB events=3 writer=all_ranks
+checkpoint_torch_load	Checkpoint	B	checkpoint.torch_load	4	device=cpu target_bytes=64MiB events=3 writer=all_ranks
+checkpoint_dcp_save	Checkpoint	B	checkpoint.dcp_save	4	device=cpu target_bytes=64MiB events=3
+checkpoint_dcp_load	Checkpoint	B	checkpoint.dcp_load	4	device=cpu target_bytes=64MiB events=3
+checkpoint_dcp_load_full	Checkpoint	B	checkpoint.dcp_load_full	4	device=cpu target_bytes=64MiB events=3
+workflow_conda	Research Workflow	C	workflow.conda	4	events=3

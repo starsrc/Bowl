@@ -171,6 +171,7 @@ func (r *diffReplayer) flushNamespaceBatch(ctx context.Context) error {
 		return fmt.Errorf("apply tree ops batch: %w", err)
 	}
 	r.mutated = true
+	r.appliedTreeOps += len(ops)
 	if len(res.TempToIno) > 0 {
 		r.remapBatchTempInos(res.TempToIno)
 	}
@@ -231,5 +232,6 @@ func (r *diffReplayer) flushMetadataBatch(ctx context.Context) error {
 		return fmt.Errorf("apply metadata ops batch: %w", err)
 	}
 	r.mutated = true
+	r.appliedTreeOps += len(ops)
 	return nil
 }

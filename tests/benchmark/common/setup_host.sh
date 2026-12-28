@@ -12,6 +12,10 @@ IOR_VERSION="${IOR_VERSION:-4.0.0}"
 JUICEFS_VERSION="${JUICEFS_VERSION:-1.2.1}"
 PJDFSTEST_DIR="${PJDFSTEST_DIR:-/opt/bench/pjdfstest}"
 PJDFSTEST_REF="${PJDFSTEST_REF:-master}"
+PRISM_REF="${PRISM_REF:-1a215e48}"
+PRISM_SRC_DIR="${PRISM_SRC_DIR:-/opt/bench/prism-src}"
+PRISM_VENV_DIR="${PRISM_VENV_DIR:-/opt/bench/prism-venv}"
+PRISM_ENABLE_TORCH="${PRISM_ENABLE_TORCH:-1}"
 BENCH_DATA_DEV="${BENCH_DATA_DEV:-}"
 BENCH_MIN_DATA_DISK_BYTES="${BENCH_MIN_DATA_DISK_BYTES:-500000000000}"
 BENCH_USE_ROOT_FS="${BENCH_USE_ROOT_FS:-auto}"
@@ -121,7 +125,7 @@ install_apt_packages() {
   apt-get update -qq
   apt-get install -y -qq \
     build-essential autoconf automake libtool pkg-config git curl wget jq file ca-certificates \
-    python3 perl libtest-harness-perl acl attr iproute2 util-linux procps \
+    python3 python3-venv perl libtest-harness-perl acl attr iproute2 util-linux procps \
     openmpi-bin libopenmpi-dev libaio-dev liburing-dev libnuma-dev numactl zlib1g-dev \
     postgresql postgresql-client
 }
@@ -368,6 +372,58 @@ install_juicefs() {
   juicefs --version
 }
 
+install_prism() {
+  local want_torch="${PRISM_ENABLE_TORCH}"
+  local installed_commit=""
+  if [[ -f "${PRISM_VENV_DIR}/.bench_commit" ]]; then
+    installed_commit="$(tr -d '[:space:]' < "${PRISM_VENV_DIR}/.bench_commit" 2>/dev/null || true)"
+  fi
+
+  local need_install=1
+  if [[ -x "${PRISM_VENV_DIR}/bin/prism" && -n "${installed_commit}" && "${installed_commit}" == "${PRISM_REF}"* ]]; then
+    if [[ "${want_torch}" != "1" ]] || "${PRISM_VENV_DIR}/bin/python" -c "import torch, numpy" >/dev/null 2>&1; then
+      need_install=0
+      log_info "prism already installed at ${PRISM_VENV_DIR} (commit ${installed_commit:0:12}, torch=${want_torch})"
+    fi
+  fi
+
+  if [[ "${need_install}" -eq 1 ]]; then
+    log_info "installing facebookresearch/prism@${PRISM_REF} into ${PRISM_VENV_DIR} (torch=${want_torch})"
+    mkdir -p "$(dirname "${PRISM_SRC_DIR}")" "$(dirname "${PRISM_VENV_DIR}")"
+    if [[ -d "${PRISM_SRC_DIR}/.git" ]]; then
+      git -C "${PRISM_SRC_DIR}" fetch --all --tags --quiet || true
+    else
+      rm -rf "${PRISM_SRC_DIR}"
+      git clone https://github.com/facebookresearch/prism.git "${PRISM_SRC_DIR}"
+    fi
+    git -C "${PRISM_SRC_DIR}" checkout --force "${PRISM_REF}"
+    local full_sha
+    full_sha="$(git -C "${PRISM_SRC_DIR}" rev-parse HEAD)"
+    printf '%s\n' "${full_sha}" > "${PRISM_SRC_DIR}/.bench_commit"
+
+    rm -rf "${PRISM_VENV_DIR}"
+    python3 -m venv "${PRISM_VENV_DIR}"
+    "${PRISM_VENV_DIR}/bin/pip" install --upgrade pip wheel >/dev/null
+
+    if [[ "${want_torch}" == "1" ]]; then
+      log_info "installing CPU-only PyTorch + numpy into ${PRISM_VENV_DIR}"
+      "${PRISM_VENV_DIR}/bin/pip" install --index-url https://download.pytorch.org/whl/cpu torch
+      "${PRISM_VENV_DIR}/bin/pip" install "${PRISM_SRC_DIR}[torch]"
+    else
+      "${PRISM_VENV_DIR}/bin/pip" install "${PRISM_SRC_DIR}"
+    fi
+
+    printf '%s\n' "${full_sha}" > "${PRISM_VENV_DIR}/.bench_commit"
+    chmod -R a+rX "${PRISM_VENV_DIR}"
+  fi
+
+  ln -sf "${PRISM_VENV_DIR}/bin/prism" /usr/local/bin/prism
+  "${PRISM_VENV_DIR}/bin/prism" --version
+  if [[ "${want_torch}" == "1" ]]; then
+    "${PRISM_VENV_DIR}/bin/python" -c "import torch, numpy; print('torch', torch.__version__, 'numpy', numpy.__version__)"
+  fi
+}
+
 main() {
   require_root
   check_kvm
@@ -381,6 +437,7 @@ main() {
   install_fio
   install_mdtest
   install_juicefs
+  install_prism
   log_info "host setup complete"
 }
 

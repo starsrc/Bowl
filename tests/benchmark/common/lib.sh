@@ -34,6 +34,10 @@ export BENCH_BOWLD_NUMA_NODE="${BENCH_BOWLD_NUMA_NODE:-0}"
 export BOWL_ADMIN_ADDR="${BOWL_ADMIN_ADDR-127.0.0.1:9090}"
 export BOWL_LOG_LEVEL="${BOWL_LOG_LEVEL:-info}"
 export BOWL_LOG_FORMAT="${BOWL_LOG_FORMAT:-json}"
+export BENCH_OBS_FLIGHT="${BENCH_OBS_FLIGHT:-0}"
+export BOWL_VOLUME_BLOCK_FLUSH_THRESHOLD_BYTES="${BOWL_VOLUME_BLOCK_FLUSH_THRESHOLD_BYTES-}"
+export BOWL_VOLUME_BLOCK_FLUSH_MIN_INTERVAL="${BOWL_VOLUME_BLOCK_FLUSH_MIN_INTERVAL-}"
+export BOWL_VOLUME_PENDING_DELETE_GRACE="${BOWL_VOLUME_PENDING_DELETE_GRACE-}"
 
 log_info() {
   printf '[%s] [INFO] %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" >&2
@@ -92,9 +96,10 @@ detect_mpi_flags() {
 }
 
 ensure_bowld_running() {
-  local want_direct desired_mode current_mode=""
+  local want_direct want_flight desired_mode current_mode=""
   want_direct="$(normalize_bool "${BOWL_VOLUME_BLOCK_DIRECT_IO}")"
-  desired_mode="block_direct_io=${want_direct},admin_addr=${BOWL_ADMIN_ADDR}"
+  want_flight="$(normalize_bool "${BENCH_OBS_FLIGHT:-0}")"
+  desired_mode="block_direct_io=${want_direct},admin_addr=${BOWL_ADMIN_ADDR},flight_recorder=${want_flight},flush_threshold=${BOWL_VOLUME_BLOCK_FLUSH_THRESHOLD_BYTES:-default},flush_interval=${BOWL_VOLUME_BLOCK_FLUSH_MIN_INTERVAL:-default},delete_grace=${BOWL_VOLUME_PENDING_DELETE_GRACE:-default}"
   if [[ -f "${BOWLD_MODE_FILE}" ]]; then
     current_mode="$(tr -d '[:space:]' < "${BOWLD_MODE_FILE}" 2>/dev/null || true)"
   fi
@@ -145,8 +150,20 @@ ensure_bowld_running() {
   if [[ "${want_direct}" == "true" ]]; then
     bowld_args+=(--volume-block-direct-io)
   fi
+  if [[ -n "${BOWL_VOLUME_BLOCK_FLUSH_THRESHOLD_BYTES:-}" ]]; then
+    bowld_args+=(--volume-block-flush-threshold-bytes "${BOWL_VOLUME_BLOCK_FLUSH_THRESHOLD_BYTES}")
+  fi
+  if [[ -n "${BOWL_VOLUME_BLOCK_FLUSH_MIN_INTERVAL:-}" ]]; then
+    bowld_args+=(--volume-block-flush-min-interval "${BOWL_VOLUME_BLOCK_FLUSH_MIN_INTERVAL}")
+  fi
+  if [[ -n "${BOWL_VOLUME_PENDING_DELETE_GRACE:-}" ]]; then
+    bowld_args+=(--volume-pending-delete-grace "${BOWL_VOLUME_PENDING_DELETE_GRACE}")
+  fi
   if [[ -n "${BOWL_ADMIN_ADDR}" ]]; then
     bowld_args+=(--observability-admin-addr "${BOWL_ADMIN_ADDR}")
+  fi
+  if [[ "${want_flight}" == "true" ]]; then
+    bowld_args+=(--observability-flight-recorder-enabled)
   fi
 
   local numa_prefix=()
@@ -214,24 +231,49 @@ stop_bowld() {
   rm -f "${BOWLD_PID_FILE}" "${BOWLD_MODE_FILE}" "${BOWL_SOCK}"
 }
 
-fetch_bowld_metrics() {
-  local out_file="$1"
+get_bowld_pid() {
+  local pid=""
+  if [[ -f "${BOWLD_PID_FILE}" ]]; then
+    pid="$(tr -d '[:space:]' < "${BOWLD_PID_FILE}" 2>/dev/null || true)"
+  fi
+  if [[ -n "${pid}" ]] && kill -0 "${pid}" 2>/dev/null; then
+    printf '%s\n' "${pid}"
+  fi
+}
+
+fetch_bowld_admin_endpoint() {
+  local path="$1"
+  local out_file="$2"
+  local method="${3:-GET}"
+  local max_time="${4:-10}"
   if [[ -z "${BOWL_ADMIN_ADDR:-}" ]]; then
-    return 0
+    return 1
   fi
   mkdir -p "$(dirname "${out_file}")"
   local tmp_file="${out_file}.tmp"
   local rc=0
   if [[ "${BOWL_ADMIN_ADDR}" == unix://* ]]; then
     local sock_path="${BOWL_ADMIN_ADDR#unix://}"
-    curl -fsS --max-time 5 --unix-socket "${sock_path}" "http://localhost/metrics" -o "${tmp_file}" 2>/dev/null || rc=$?
+    curl -fsS -X "${method}" --max-time "${max_time}" --unix-socket "${sock_path}" "http://localhost${path}" -o "${tmp_file}" 2>/dev/null || rc=$?
   else
-    curl -fsS --max-time 5 "http://${BOWL_ADMIN_ADDR}/metrics" -o "${tmp_file}" 2>/dev/null || rc=$?
+    curl -fsS -X "${method}" --max-time "${max_time}" "http://${BOWL_ADMIN_ADDR}${path}" -o "${tmp_file}" 2>/dev/null || rc=$?
   fi
   if [[ "${rc}" -eq 0 && -s "${tmp_file}" ]]; then
     mv "${tmp_file}" "${out_file}"
-  else
-    rm -f "${tmp_file}" "${out_file}"
+    return 0
+  fi
+  rm -f "${tmp_file}" "${out_file}"
+  return "${rc:-1}"
+}
+
+fetch_bowld_metrics() {
+  local out_file="$1"
+  if [[ -z "${BOWL_ADMIN_ADDR:-}" ]]; then
+    return 0
+  fi
+  local rc=0
+  fetch_bowld_admin_endpoint "/metrics" "${out_file}" "GET" 5 || rc=$?
+  if [[ "${rc}" -ne 0 ]]; then
     log_info "skipping bowld metrics capture (admin_addr=${BOWL_ADMIN_ADDR} unreachable, curl exit=${rc})"
   fi
   return 0
@@ -348,7 +390,7 @@ collect_machine_spec() {
   q_pbs="$(cat "/sys/block/${data_dev_base}/queue/physical_block_size" 2>/dev/null || echo "n/a")"
   q_rot="$(cat "/sys/block/${data_dev_base}/queue/rotational" 2>/dev/null || echo "n/a")"
 
-  local fc_ver guest_kernel_str pg_ver go_ver bowl_sha fio_ver mdtest_ver jfs_ver pjdfs_sha
+  local fc_ver guest_kernel_str pg_ver go_ver bowl_sha fio_ver mdtest_ver jfs_ver pjdfs_sha prism_ver
   fc_ver="$("${FIRECRACKER_BIN}" --version 2>/dev/null | head -n1 || echo "unknown")"
   guest_kernel_str="$(strings "${BOWL_KERNEL_IMAGE}" 2>/dev/null | grep -m1 '^Linux version ' || echo "unknown")"
   pg_ver="$(psql "${BOWL_DATABASE_URL}" -Atc 'SHOW server_version;' 2>/dev/null || psql -U postgres -Atc 'SHOW server_version;' 2>/dev/null || echo "unknown")"
@@ -359,6 +401,11 @@ collect_machine_spec() {
   mdtest_ver="$(mdtest -h 2>&1 | grep -m1 -E 'mdtest|IOR' || echo "ior-4.0.0")"
   jfs_ver="$(juicefs --version 2>/dev/null | head -n1 || echo "unknown")"
   pjdfs_sha="$(git -C /opt/bench/pjdfstest rev-parse --short=12 HEAD 2>/dev/null || cat /opt/bench/pjdfstest/.bench_commit 2>/dev/null || echo "unknown")"
+  if [[ -x /opt/bench/prism-venv/bin/prism ]]; then
+    prism_ver="$(/opt/bench/prism-venv/bin/prism --version 2>/dev/null | head -n1 || echo "installed (version unknown)")"
+  else
+    prism_ver="not installed"
+  fi
 
   SPEC_PROVIDER="${provider}" \
   SPEC_REGION="${region}" \
@@ -394,6 +441,7 @@ collect_machine_spec() {
   SPEC_MDTEST_VER="${mdtest_ver}" \
   SPEC_JFS_VER="${jfs_ver}" \
   SPEC_PJDFS_SHA="${pjdfs_sha}" \
+  SPEC_PRISM_VER="${prism_ver}" \
   python3 - "${out_json}" "${out_md}" <<'PY'
 import datetime
 import json
@@ -456,12 +504,17 @@ spec = {
         "vhostblk_num_queues": to_int("BOWL_VHOSTBLK_NUM_QUEUES", 1),
         "vhostblk_max_queue_size": to_int("BOWL_VHOSTBLK_MAX_QUEUE_SIZE", 256),
         "volume_default_max_bytes": to_int("BOWL_VOLUME_MAX_BYTES", 68719476736),
+        "volume_block_flush_threshold_bytes": e.get("BOWL_VOLUME_BLOCK_FLUSH_THRESHOLD_BYTES", "") or "default (67108864)",
+        "volume_block_flush_min_interval": e.get("BOWL_VOLUME_BLOCK_FLUSH_MIN_INTERVAL", "") or "default (10s)",
+        "volume_pending_delete_grace": e.get("BOWL_VOLUME_PENDING_DELETE_GRACE", "") or "default (30s)",
+        "flight_recorder_enabled": e.get("BENCH_OBS_FLIGHT", "0") in ("1", "true", "TRUE", "yes", "on"),
     },
     "tools": {
         "fio": e.get("SPEC_FIO_VER", "unknown"),
         "mdtest": e.get("SPEC_MDTEST_VER", "unknown"),
         "juicefs": e.get("SPEC_JFS_VER", "unknown"),
         "pjdfstest_commit": e.get("SPEC_PJDFS_SHA", "unknown"),
+        "prism": e.get("SPEC_PRISM_VER", "not installed"),
     },
 }
 
@@ -483,7 +536,8 @@ lines = [
     f"- **Bowl / Go / PostgreSQL**: commit `{spec['stack']['bowl_commit']}` / `{spec['stack']['go_version']}` / PostgreSQL `{spec['stack']['postgres_version']}`",
     f"- **Firecracker / Guest Kernel**: `{spec['stack']['firecracker_version']}` / `{spec['stack']['guest_kernel']}`",
     f"- **Sandbox / Raw Parity Spec**: Sandbox `{spec['stack']['sandbox_vcpu']} vCPU / {spec['stack']['sandbox_mem_mib']} MiB RAM` (`vhost-user-blk` queues=`{spec['stack']['vhostblk_num_queues']}`, qsize=`{spec['stack']['vhostblk_max_queue_size']}`, volume=`64 GiB`) vs Raw Disk pinned to `taskset -c {spec['stack']['raw_pinned_cpus']}`",
-    f"- **Benchmark Tools**: `{spec['tools']['fio']}`, `{spec['tools']['mdtest']}`, `{spec['tools']['juicefs']}`, `pjdfstest@{spec['tools']['pjdfstest_commit']}`",
+    f"- **Volume Flush / GC Config**: `block_flush_threshold_bytes={spec['stack']['volume_block_flush_threshold_bytes']}`, `block_flush_min_interval={spec['stack']['volume_block_flush_min_interval']}`, `pending_delete_grace={spec['stack']['volume_pending_delete_grace']}`, `flight_recorder={spec['stack']['flight_recorder_enabled']}`",
+    f"- **Benchmark Tools**: `{spec['tools']['fio']}`, `{spec['tools']['mdtest']}`, `{spec['tools']['juicefs']}`, `pjdfstest@{spec['tools']['pjdfstest_commit']}`, `prism={spec['tools']['prism']}`",
     "",
 ]
 with open(out_md, "w", encoding="utf-8") as f:

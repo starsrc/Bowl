@@ -9,6 +9,7 @@ REMOTE_REPO_DIR="${REMOTE_REPO_DIR:-/root/bowl}"
 REMOTE_RESULTS_DIR="${REMOTE_RESULTS_DIR:-/mnt/bench-data/results}"
 BENCH_PROXY_PORT="${BENCH_PROXY_PORT:-}"
 BENCH_REMOTE_PROXY_PORT="${BENCH_REMOTE_PROXY_PORT:-17890}"
+BENCH_PULL_ALL="${BENCH_PULL_ALL:-0}"
 
 log() {
   echo "[ssh_bench:${BENCH_HOST}] $*" >&2
@@ -67,8 +68,19 @@ cmd_pull() {
   dest_dir="${1:-${REPO_ROOT}/tests/benchmark/runs/${ts}-${BENCH_HOST}}"
   mkdir -p "${dest_dir}"
 
-  log "Pulling ${BENCH_HOST}:${REMOTE_RESULTS_DIR}/ -> ${dest_dir}/ ..."
-  rsync -avz "${BENCH_HOST}:${REMOTE_RESULTS_DIR}/" "${dest_dir}/"
+  local rsync_excludes=()
+  if [[ "${BENCH_PULL_ALL}" != "1" ]]; then
+    rsync_excludes=(
+      --exclude 'obs/'
+      --exclude 'raw/'
+      --exclude 'prism-report/'
+      --exclude 'OBS_REPORT.md'
+    )
+    log "Pulling final results ${BENCH_HOST}:${REMOTE_RESULTS_DIR}/ -> ${dest_dir}/ (excluding obs/, raw/, prism-report/, OBS_REPORT.md; set BENCH_PULL_ALL=1 for all)..."
+  else
+    log "Pulling ALL artifacts ${BENCH_HOST}:${REMOTE_RESULTS_DIR}/ -> ${dest_dir}/ ..."
+  fi
+  rsync -avz ${rsync_excludes[@]+"${rsync_excludes[@]}"} "${BENCH_HOST}:${REMOTE_RESULTS_DIR}/" "${dest_dir}/"
   log "Results pulled to ${dest_dir}"
 }
 
@@ -80,7 +92,8 @@ Commands:
   sync                  Rsync local repo -> ${BENCH_HOST}:${REMOTE_REPO_DIR}
   run-remote "<cmd>"    Execute command over SSH inside ${REMOTE_REPO_DIR}
                         (set BENCH_PROXY_PORT=7897 to forward local HTTP proxy)
-  pull [dest_dir]       Rsync ${BENCH_HOST}:${REMOTE_RESULTS_DIR}/ -> local tests/benchmark/runs/
+  pull [dest_dir]       Rsync final results from ${BENCH_HOST}:${REMOTE_RESULTS_DIR}/ -> local tests/benchmark/runs/
+                        (excludes obs/, raw/, prism-report/, OBS_REPORT.md; set BENCH_PULL_ALL=1 to pull everything)
 EOF
 }
 

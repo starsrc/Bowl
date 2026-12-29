@@ -160,17 +160,6 @@ func (m *Manager) quiesceAndSnapshotForInstance(ctx context.Context, inst *insta
 	return snap, err
 }
 
-func (m *Manager) quiesceAndSnapshotWith(
-	ctx context.Context,
-	id ID,
-	agent *agentproto.Client,
-	blk blockSnapshotter,
-	freezeTimeout time.Duration,
-) (*volume.BlockSnapshot, error) {
-	snap, _, err := m.quiesceAndSnapshotWithTimeout(ctx, id, agent, blk, freezeTimeout, m.effectiveLiveFreezeRPCTimeout())
-	return snap, err
-}
-
 func (m *Manager) quiesceAndSnapshotWithTimeout(
 	ctx context.Context,
 	id ID,
@@ -580,10 +569,6 @@ func (m *Manager) autoFlushLoopWith(ctx context.Context, done chan struct{}, ins
 			}
 		}
 	}
-}
-
-func (m *Manager) tryAutoFlush(ctx context.Context, inst *instance) (bool, error) {
-	return m.tryAutoFlushWith(ctx, inst, inst.blk)
 }
 
 func (m *Manager) tryAutoFlushWith(ctx context.Context, inst *instance, blk blockFlusher) (bool, error) {

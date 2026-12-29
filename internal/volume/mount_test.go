@@ -29,19 +29,19 @@ func TestMountGatingLeasesAndActiveMountProtection(t *testing.T) {
 	}
 	mustAcquire := func(o AcquireMountOptions) Mount {
 		t.Helper()
-		m, err := env.store.acquireMount(ctx, o)
+		info, err := env.store.acquireMountInfo(ctx, o)
 		if err != nil {
-			t.Fatalf("acquireMount(%s, %s, %s) error = %v", o.Branch, o.Mode, o.HolderID, err)
+			t.Fatalf("acquireMountInfo(%s, %s, %s) error = %v", o.Branch, o.Mode, o.HolderID, err)
 		}
-		return m
+		return info.mount
 	}
 
 	mRW := mustAcquire(opts("main", MountModeRW, "sb-rw-1", 30*time.Second))
 	if mRW.CommitID != c0.ID || mRW.LayerID != c0.LayerID || mRW.Mode != MountModeRW || mRW.HolderID != "sb-rw-1" {
-		t.Errorf("acquireMount(rw) = %+v, want CommitID=%s LayerID=%s Mode=rw HolderID=sb-rw-1", mRW, c0.ID, c0.LayerID)
+		t.Errorf("acquireMountInfo(rw) = %+v, want CommitID=%s LayerID=%s Mode=rw HolderID=sb-rw-1", mRW, c0.ID, c0.LayerID)
 	}
-	if _, err := env.store.acquireMount(ctx, opts("main", MountModeRW, "sb-rw-2", 30*time.Second)); !errors.Is(err, ErrMountActive) {
-		t.Errorf("acquireMount(second rw) error = %v, want ErrMountActive", err)
+	if _, err := env.store.acquireMountInfo(ctx, opts("main", MountModeRW, "sb-rw-2", 30*time.Second)); !errors.Is(err, ErrMountActive) {
+		t.Errorf("acquireMountInfo(second rw) error = %v, want ErrMountActive", err)
 	}
 
 	mRO1 := mustAcquire(opts("main", MountModeRO, "sb-ro-1", 30*time.Second))

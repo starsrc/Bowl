@@ -206,13 +206,13 @@ func TestServerAndClient(t *testing.T) {
 	})
 
 	t.Run("FreezeDefaultMountPath", func(t *testing.T) {
-		got, err := cli.Freeze(ctx, "")
+		got, err := cli.FreezeWithTimeout(ctx, "", 0)
 		if err != nil {
-			t.Fatalf("Freeze(\"\") err = %v", err)
+			t.Fatalf("FreezeWithTimeout(\"\", 0) err = %v", err)
 		}
 		want := agentproto.FreezeResponse{Frozen: true, MountPath: "/"}
 		if got != want {
-			t.Errorf("Freeze(\"\") = %+v, want %+v", got, want)
+			t.Errorf("FreezeWithTimeout(\"\", 0) = %+v, want %+v", got, want)
 		}
 		if calls := freezeCalls.Load(); calls != 1 {
 			t.Errorf("freezeCalls = %d, want 1", calls)
@@ -549,8 +549,8 @@ func TestFreezeWithTimeoutAndAlreadyThawed(t *testing.T) {
 	cli := newPipeClient(t, srv)
 	ctx := t.Context()
 
-	if _, err := cli.Freeze(ctx, "/"); err != nil {
-		t.Fatalf("Freeze() err = %v", err)
+	if _, err := cli.FreezeWithTimeout(ctx, "/", 0); err != nil {
+		t.Fatalf("FreezeWithTimeout(0) err = %v", err)
 	}
 	if _, err := cli.FreezeWithTimeout(ctx, "/mnt/data", 1500*time.Millisecond); err != nil {
 		t.Fatalf("FreezeWithTimeout() err = %v", err)

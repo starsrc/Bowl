@@ -106,9 +106,9 @@ func TestBowlAgentUnixSocket(t *testing.T) {
 		t.Fatalf("expected error for nonexistent command, got %v", err)
 	}
 
-	fr, err := cli.Freeze(ctx, "/")
+	fr, err := cli.FreezeWithTimeout(ctx, "/", 0)
 	if err != nil || !fr.Frozen || frozenPath != "/" {
-		t.Fatalf("Freeze: resp=%+v err=%v frozenPath=%q", fr, err, frozenPath)
+		t.Fatalf("FreezeWithTimeout: resp=%+v err=%v frozenPath=%q", fr, err, frozenPath)
 	}
 
 	th, err := cli.Thaw(ctx, "/")

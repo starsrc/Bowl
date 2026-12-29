@@ -215,10 +215,6 @@ func NormalizeHost(host string) string {
 	return strings.TrimSuffix(strings.ToLower(h), ".")
 }
 
-func matchHostPattern(pattern, host string) bool {
-	return matchNormalizedPattern(normalizePattern(pattern), NormalizeHost(host))
-}
-
 func matchNormalizedPattern(pattern, normHost string) bool {
 	if pattern == "" || normHost == "" {
 		return false

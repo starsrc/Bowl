@@ -700,7 +700,7 @@ func (d *CoWDevice) writeAtTracked(p []byte, off int64) (int, error) {
 
 		var runsBuf [16]writePlanRun
 		var prevBuf [256]int64
-		prevSlots := prevBuf[:0]
+		var prevSlots []int64
 		if fullCount <= len(prevBuf) {
 			prevSlots = prevBuf[:fullCount]
 		} else {

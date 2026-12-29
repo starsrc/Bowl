@@ -92,9 +92,9 @@ func TestMergeFullScenariosAndConflicts(t *testing.T) {
 		env.mustWriteFile(t, vol.ID, "main", "/same-edit.txt", []byte("v1"), WritePathOptions{})
 		env.mustDeletePath(t, vol.ID, "main", "/ff.txt")
 
-		featVol, featHead, err := env.store.loadBranchHead(ctx, vol.ID, "clean-feat")
+		featVol, featHead, err := env.store.loadBranchHeadExpecting(ctx, vol.ID, "clean-feat", "")
 		if err != nil {
-			t.Fatalf("loadBranchHead(clean-feat) error = %v", err)
+			t.Fatalf("loadBranchHeadExpecting(clean-feat) error = %v", err)
 		}
 		uFeat := env.openTempUpper(t, featVol, featHead)
 		sameAttr, err := uFeat.lookup(ctx, layer.RootIno, "same-edit.txt")

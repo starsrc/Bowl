@@ -130,11 +130,11 @@ func TestFirecrackerDriverLifecycle(t *testing.T) {
 		t.Errorf("Exec().Stdout = %q, want %q", ex.Stdout, "fc:uname")
 	}
 
-	fr, err := cli.Freeze(ctx, "/")
+	fr, err := cli.FreezeWithTimeout(ctx, "/", 0)
 	if err != nil {
-		t.Errorf("Freeze() err = %v", err)
+		t.Errorf("FreezeWithTimeout() err = %v", err)
 	} else if !fr.Frozen {
-		t.Errorf("Freeze().Frozen = false, want true")
+		t.Errorf("FreezeWithTimeout().Frozen = false, want true")
 	}
 
 	th, err := cli.Thaw(ctx, "/")

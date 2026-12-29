@@ -298,10 +298,6 @@ func effectiveBranchLayerAndUsage(b sqlcgen.VolumeBranch, c sqlcgen.VolumeCommit
 	return layer.LayerID(c.LayerID), Usage{Bytes: c.SnapshotBytes, Files: c.SnapshotFiles}
 }
 
-func (s *Store) loadBranchHead(ctx context.Context, volID VolumeID, branch string) (Volume, Commit, error) {
-	return s.loadBranchHeadExpecting(ctx, volID, branch, "")
-}
-
 func (s *Store) loadBranchHeadExpecting(ctx context.Context, volID VolumeID, branch string, expected CommitID) (Volume, Commit, error) {
 	vol, branchRow, commitRow, err := s.loadBranchState(ctx, volID, branch, false)
 	if err != nil {

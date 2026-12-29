@@ -48,15 +48,6 @@ SET upper_layer_id = $3,
 WHERE volume_id = $1 AND name = $2
 RETURNING volume_id, name, commit_id, created_at_ns, updated_at_ns, upper_layer_id, upper_bytes, upper_files;
 
--- name: ClearBranchUpper :one
-UPDATE volume.branches
-SET upper_layer_id = '',
-    upper_bytes = 0,
-    upper_files = 0,
-    updated_at_ns = $3
-WHERE volume_id = $1 AND name = $2
-RETURNING volume_id, name, commit_id, created_at_ns, updated_at_ns, upper_layer_id, upper_bytes, upper_files;
-
 -- name: DeleteBranch :execrows
 DELETE FROM volume.branches
 WHERE volume_id = $1 AND name = $2;

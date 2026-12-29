@@ -34,7 +34,7 @@ AI Agent、代码执行器和自动化流水线需要可复现的运行环境与
 
 | 概念 | 是什么 | 你能做什么 |
 | --- | --- | --- |
-| **层（Layer）** | 标准 OCI 1.1 Artifact 或容器镜像（`rootfs` / `tool` / `data`），基于内容寻址本地缓存去重，强制校验路径、安全与 ABI 契约。 | `bowl layer pull / ls / inspect / pack / extract / push / export / prune` |
+| **层（Layer）** | 标准 OCI 1.1 Artifact 或容器镜像（`rootfs` / `tool` / `data`），基于内容寻址本地缓存去重，强制校验路径、安全与 ABI 契约。 | `bowl layer pull / ls / inspect / pack / push / export / prune` |
 | **环境（Environment / `env`）** | 版本化 rootfs 配方，将 `rootfs` + `tool` + `data` 组合为不可变、零拷贝的只读 ext4 镜像（支持发布、激活、回滚与运行环境 `PATH`/`ENV` 合并）。 | `bowl env create / ls / inspect / publish / versions / activate / prepare / prune / rm` |
 | **卷（Volume）** | 持久化可变工作区，内置分支、提交、差异对比、路径感知三路合并、配额、挂载租约与宿主机文件直读直写，面向文件级 FUSE 挂载设计。 | `bowl volume create / ls / branch / commit / log / diff / merge / fs / quota / mounts` |
 
@@ -86,13 +86,6 @@ export BOWL_DATABASE_URL="postgres://bowl:bowl@127.0.0.1:5432/bowl?sslmode=disab
 ./bin/bowl volume branch create <vol-id> exp main
 ./bin/bowl volume fs ls <vol-id> / --ref exp
 ./bin/bowl volume diff <vol-id> main exp
-```
-
-从已提交的卷直接抽取可复用的 `bowl.layer/v1` OCI 1.1 Artifact（支持 `whole` / `subpath` / `diff` 三种模式），并推送或离线导出：
-
-```bash
-./bin/bowl layer extract <vol-id> --ref main --mode subpath --subpath /workspace/skills --kind data --name skills --version 1.0.0
-./bin/bowl layer export local://skills:1.0.0 ./skills-1.0.0.oci.tar
 ```
 
 清理不再引用的缓存环境镜像、解包 Blob 与本地 OCI Layer：

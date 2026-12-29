@@ -20,7 +20,7 @@ tags:
   - name: Volumes
     description: Durable versioned mutable volumes, branches, commits, diff, merge, and direct filesystem access
   - name: Layers
-    description: OCI 1.1 Artifact & container image layers (pull, push, pack, extract, export, prune)
+    description: OCI 1.1 Artifact & container image layers (pull, push, pack, export, prune)
   - name: Envs
     description: Versioned declarative rootfs environment recipes and read-only ext4 image preparation
   - name: Mounts
@@ -649,27 +649,6 @@ paths:
         default:
           $ref: "#/components/responses/Error"
 
-  /v1/layers/extract:
-    post:
-      tags: [Layers]
-      operationId: extractLayer
-      summary: Extract a Bowl OCI 1.1 layer from a volume commit (whole, subpath, or diff)
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/ExtractLayerRequest"
-      responses:
-        "201":
-          description: Extracted layer artifact
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/LayerInfo"
-        default:
-          $ref: "#/components/responses/Error"
-
   /v1/layers/export:
     post:
       tags: [Layers]
@@ -1138,16 +1117,6 @@ components:
       properties:
         source:
           type: string
-        from_volume:
-          type: string
-        from_commit:
-          type: string
-        from_base_commit:
-          type: string
-        extract_mode:
-          type: string
-        subpath:
-          type: string
         created_at:
           type: string
 
@@ -1244,38 +1213,6 @@ components:
         manifest_path:
           type: string
         ref:
-          type: string
-
-    ExtractLayerRequest:
-      type: object
-      required: [volume_id, ref, name, version]
-      properties:
-        volume_id:
-          type: string
-        ref:
-          type: string
-        base_ref:
-          type: string
-        mode:
-          type: string
-          enum: [whole, subpath, diff]
-        subpath:
-          type: string
-        kind:
-          $ref: "#/components/schemas/LayerKind"
-        name:
-          type: string
-        version:
-          type: string
-        prefix:
-          type: string
-        compat:
-          $ref: "#/components/schemas/LayerCompatInfo"
-        runtime:
-          $ref: "#/components/schemas/LayerRuntimeInfo"
-        compression:
-          type: string
-        target_ref:
           type: string
 
     ExportLayerRequest:

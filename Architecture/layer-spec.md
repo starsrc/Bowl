@@ -15,9 +15,9 @@ The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHOULD", "MAY", and "OPT
 - **Wire Compatibility (OCI 1.1 Native):** Every Bowl Layer is serialized as a standard OCI 1.1 Image Manifest (with `artifactType`), OCI Image Index, or OCI Image Layout archive. Bowl Layers can be stored, mirrored, signed, and inspected on any OCI 1.1-compliant registry (`ghcr.io`, Docker Hub, Harbor, GAR, ECR) or offline tarball using standard tools (`oras`, `crane`, `skopeo`) with zero custom registry extensions.
 - **Semantic Superset of Container Images:** Any standard OCI or Docker container image is natively accepted as a `rootfs` layer stack without re-packing. On top of a base `rootfs`, Bowl introduces typed, isolated, composable **`tool`** and **`data`** layers governed by strict placement, security, ABI compatibility, and deterministic runtime environment contracts.
 - **Strict Domain Separation (`layer` vs. `env` vs. `volume/fstree`):**
-  - `internal/layer` owns external OCI artifacts, content-addressed OCI blob caching (`<data-dir>/layers/`), contract validation (`ValidateStack`, `CheckABICompatibility`), streaming tar sanitization (`StreamTar`), packing (`Pack`), extraction (`Extract`), and read-only metadata/ABI primitives (`GetBlobMeta`, `RecordDetectedABI`).
+  - `internal/layer` owns external OCI artifacts, content-addressed OCI blob caching (`<data-dir>/layers/`), contract validation (`ValidateStack`, `CheckABICompatibility`), streaming tar sanitization (`StreamTar`), packing (`Pack`), and read-only metadata/ABI primitives (`GetBlobMeta`, `RecordDetectedABI`). It has **zero** dependency on `internal/volume` or `internal/volume/fstree`.
   - `internal/env` owns versioned rootfs environment recipes (`env.recipes` / `env.recipe_versions`), per-blob unpacking (`env.blob_manifests`), in-memory stack merging, deterministic read-only ext4 synthesis (`internal/env/ext4meta`), and read-only image caching (`env.images` / `ReadOnlyImage`). It maintains its own `env.object_refs` table over `objectstore` and has **zero** dependency on `internal/volume` or `internal/volume/fstree`.
-  - `internal/volume` and `internal/volume/fstree` own mutable persistent workspace/data volumes (CoW POSIX snapshot trees backed by `objectstore`). `TreeID` is a private Volume implementation detail and is never exposed in `/v1/` APIs or equated with an OCI Layer. `internal/layer` collaborates with `internal/volume` solely through the minimal `ExportTree` bridge for `Extract`.
+  - `internal/volume` and `internal/volume/fstree` own mutable persistent workspace/data volumes (CoW POSIX snapshot trees backed by `objectstore`). `TreeID` is a private Volume implementation detail and is never exposed in `/v1/` APIs or equated with an OCI Layer.
 - **YAGNI & KISS:** No lifecycle/init hooks, no implicit package-manager side effects, no silent file overwrites for tools, and deterministic composition from content digests alone.
 
 ---
@@ -38,7 +38,7 @@ The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHOULD", "MAY", and "OPT
 | Layer Blob (Uncompressed tar) | `application/vnd.oci.image.layer.v1.tar` | Pull |
 | OCI Layout Header | `application/vnd.oci.layout.header.v1+json` | Export & Import |
 
-> **Docker v2 Compatibility (Pull-Only):** On pull, Bowl also accepts legacy Docker Schema 2 media types (`application/vnd.docker.distribution.manifest.v2+json`, `application/vnd.docker.distribution.manifest.list.v2+json`, `application/vnd.docker.container.image.v1+json`, `application/vnd.docker.image.rootfs.diff.tar.gzip`) as standard `rootfs` container images. Bowl MUST NOT emit legacy Docker media types on pack, extract, or push.
+> **Docker v2 Compatibility (Pull-Only):** On pull, Bowl also accepts legacy Docker Schema 2 media types (`application/vnd.docker.distribution.manifest.v2+json`, `application/vnd.docker.distribution.manifest.list.v2+json`, `application/vnd.docker.container.image.v1+json`, `application/vnd.docker.image.rootfs.diff.tar.gzip`) as standard `rootfs` container images. Bowl MUST NOT emit legacy Docker media types on pack or push.
 
 ### 2.2 Reference Schemes
 
@@ -46,7 +46,7 @@ The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHOULD", "MAY", and "OPT
 | --- | --- | --- |
 | `oci://` | `oci://ubuntu:24.04`, `oci://ghcr.io/starsrc/bowl-tool-uv:0.6.12`, `oci://ghcr.io/org/img@sha256:...` | Remote OCI registry reference. Bare registry refs (e.g. `ghcr.io/org/repo:tag` or `ubuntu:24.04`) normalize to `oci://` with Docker Hub defaults (`docker.io/library/<name>` for single-segment names). |
 | `gh://` | `gh://starsrc/bowl-tool-uv@v0.6.12` | GitHub Release hosting an OCI Image Layout `.oci.tar` asset (optionally pinned with `@sha256:<hex>`). |
-| `local://` | `local://uv:0.6.12` | Locally packed or extracted artifact stored in the local OCI cache and indexed in `layer.refs`. |
+| `local://` | `local://uv:0.6.12` | Locally packed artifact stored in the local OCI cache and indexed in `layer.refs`. |
 | `sha256:<hex>` | `sha256:9b8f...` | Immutable manifest digest reference in the local cache. |
 
 ### 2.3 Standard OCI Container Image (`rootfs`)
@@ -92,7 +92,7 @@ Normative rules:
 1. `schemaVersion` MUST be `2` and `mediaType` MUST be `application/vnd.oci.image.manifest.v1+json`.
 2. `artifactType` MUST be `application/vnd.bowl.layer.v1`.
 3. `config.mediaType` MUST be `application/vnd.bowl.layer.config.v1+json` and point to a valid `bowl.layer/v1` Config JSON blob (Section 3.1).
-4. `layers` MUST contain at least one descriptor; each descriptor's `mediaType` MUST be `application/vnd.oci.image.layer.v1.tar+zstd` (default produced by `pack`/`extract`) or `application/vnd.oci.image.layer.v1.tar+gzip` (or `.tar` on pull).
+4. `layers` MUST contain at least one descriptor; each descriptor's `mediaType` MUST be `application/vnd.oci.image.layer.v1.tar+zstd` (default produced by `pack`) or `application/vnd.oci.image.layer.v1.tar+gzip` (or `.tar` on pull).
 5. `annotations["org.opencontainers.image.created"]` SHOULD be set explicitly in RFC 3339 UTC format (matching `provenance.created_at`) so manifest digests are reproducible across repeated builds.
 
 ### 2.5 Multi-Arch OCI Image Index
@@ -175,11 +175,7 @@ Media type: `application/vnd.bowl.layer.config.v1+json` (UTF-8 JSON object, maxi
     }
   },
   "provenance": {
-    "source": "extract",
-    "from_volume": "vol_01j9abc...",
-    "from_commit": "cmt_01j9def...",
-    "extract_mode": "subpath",
-    "subpath": "/opt/bowl/tools/uv",
+    "source": "pack",
     "created_at": "2026-12-29T07:30:00Z"
   }
 }
@@ -204,12 +200,7 @@ Media type: `application/vnd.bowl.layer.config.v1+json` (UTF-8 JSON object, maxi
 | `runtime.workdir` | `string` | No | Default working directory. Allowed ONLY for `rootfs`; MUST be omitted for `tool` and `data`. |
 | `runtime.user` | `string` | No | Default user (`uid[:gid]` or username). Allowed ONLY for `rootfs`; MUST be omitted for `tool` and `data`. |
 | `provenance` | `object` | No | Optional audit/build lineage metadata. |
-| `provenance.source` | `string` | No | Enum: `"pack"`, `"extract"`, `"import"`. |
-| `provenance.from_volume` | `string` | No | Source Volume ID when `source == "extract"`. |
-| `provenance.from_commit` | `string` | No | Source Commit ID when `source == "extract"`. |
-| `provenance.from_base_commit` | `string` | No | Base Commit ID when `extract_mode == "diff"`. |
-| `provenance.extract_mode` | `string` | No | Enum: `"whole"`, `"subpath"`, `"diff"`. |
-| `provenance.subpath` | `string` | No | Extracted subpath when `extract_mode == "subpath"`. |
+| `provenance.source` | `string` | No | Enum: `"pack"`, `"import"`. |
 | `provenance.created_at` | `string` | No | RFC 3339 UTC timestamp (e.g. `"2026-12-29T07:30:00Z"`). |
 
 Unknown top-level fields SHOULD be rejected during strict validation of `bowl.layer/v1` to catch manifest typos early.
@@ -271,14 +262,13 @@ root: ./skills
 #### Supported Authoring Workflows
 
 1. **`bowl layer pack` (DIY Directory):** Place binaries/files under a directory with `bowl-layer.yaml` and run `bowl layer pack .`. Bowl sanitizes entries, rebases paths under `prefix`, emits a deterministic `tar+zstd` blob, and writes a `bowl.layer/v1` OCI 1.1 Artifact into the local cache.
-2. **`bowl layer extract` (From Live Volume):** Install or build artifacts inside a Bowl sandbox Volume, commit, and run `bowl layer extract` in `whole`, `subpath`, or `diff` mode (Section 5.3).
-3. **Standard `FROM scratch` Dockerfile:** Build a standard OCI artifact/image containing files strictly under `/opt/bowl/tools/<name>` (or data prefix), then tag/push or wrap with `bowl.layer/v1` metadata.
+2. **Standard `FROM scratch` Dockerfile:** Build a standard OCI artifact/image containing files strictly under `/opt/bowl/tools/<name>` (or data prefix), then tag/push or wrap with `bowl.layer/v1` metadata.
 
 ---
 
 ## 4. Hard Contracts (`rootfs`, `tool`, `data`)
 
-All contracts below are enforced deterministically at **Pack**, **Extract**, **Pull/Import Verification**, and **Compose** time. Violations MUST fail fast with structured errors rather than silently degrading.
+All contracts below are enforced deterministically at **Pack**, **Pull/Import Verification**, and **Compose** time. Violations MUST fail fast with structured errors rather than silently degrading.
 
 ### 4.1 Contract Summary Matrix
 
@@ -308,7 +298,7 @@ All contracts below are enforced deterministically at **Pack**, **Extract**, **P
 
 ### 4.3 Tar & Filesystem Security Sanitization
 
-During `pack`, `extract`, and `compose` stream processing:
+During `pack` and `compose` stream processing:
 
 1. **Path Traversal:** Any tar entry path containing `..` after lexical splitting, NUL bytes, or escaping `/` MUST be rejected immediately.
 2. **Hardlink Containment:** Hardlink (`TypeLink`) target paths MUST normalize cleanly within the layer's allowed prefix (and `/` for `rootfs`) and reference an existing non-directory entry already materialized in the tree. Out-of-bounds hardlinks MUST be rejected.
@@ -320,7 +310,7 @@ During `pack`, `extract`, and `compose` stream processing:
    - `.wh.<name>` (delete single entry) and `.wh..wh..opq` (opaque directory clearing lower entries) are valid ONLY in `rootfs` layers and `data` layers explicitly mounted with `strategy: patch`.
    - Any `.wh.*` entry encountered in a `tool` layer or in a `data` layer with `strategy: strict` or `overwrite` MUST be rejected.
    - In `data (strategy: patch)`, whiteouts MUST NOT target paths outside the layer's effective `mount_path`.
-6. **Deterministic Tar Generation (`pack` & `extract`):** Entries MUST be written in canonical lexicographical path order with normalized header format (PAX/USTAR) so identical file trees produce identical `sha256` layer digests.
+6. **Deterministic Tar Generation (`pack`):** Entries MUST be written in canonical lexicographical path order with normalized header format (PAX/USTAR) so identical file trees produce identical `sha256` layer digests.
 
 ### 4.4 Platform & ABI Compatibility Cross-Check
 
@@ -370,7 +360,6 @@ flowchart LR
     Cache["Local OCI Blob Cache<br/><data-dir>/layers/blobs/sha256/<hex><br/>+ PG layer.*"]
     Env["internal/env<br/>(Versioned Recipes, Per-Blob Unpack,<br/>In-Memory Merge & ext4meta)"]
     ROImg["ReadOnlyImage (io.ReaderAt)<br/>ImageCache (.meta) + objectstore"]
-    Vol["internal/volume / fstree<br/>(Mutable Workspaces)"]
     DIY["Local Dir +<br/>bowl-layer.yaml"]
 
     Reg -- "Pull (digest-verified,<br/>skip cached blobs)" --> Cache
@@ -378,7 +367,6 @@ flowchart LR
     DIY -- "Pack (sanitize +<br/>deterministic tar+zstd)" --> Cache
     Cache -- "Get / GetBlobMeta /<br/>StreamTar / RecordDetectedABI" --> Env
     Env -- "PrepareImage /<br/>OpenReadOnlyImage" --> ROImg
-    Vol -- "ExportTree -> Extract<br/>(whole | subpath | diff)" --> Cache
 ```
 
 ### 5.1 Pull (Content-Addressed Local OCI Blob Cache)
@@ -410,24 +398,12 @@ Layer stack composition is owned by `internal/env`, completely decoupled from `i
    - Apply the remaining `tool` and `data` `BlobManifest`s in memory, enforcing prefix containment/remapping, `setuid`/`setgid` and device node rejection, whiteout permissions, and conflict strategies (`strict` / `overwrite` / `patch`).
 5. **Read-Only `ext4meta` Synthesis & `ImageCache`:** Synthesize the merged `memFS` inodes into a deterministic 4 KiB read-only Linux ext4 metadata bundle (`internal/env/ext4meta`, `"BEX4"` zstd codec), store it in `objectstore`, and persist the `env.images` row (holding shared row locks on all referenced `env.blob_manifests`). Callers open zero-copy `io.ReaderAt` handles via `OpenReadOnlyImage` / `OpenReadOnlyImageByStack`: ext4 metadata blocks are served from local `.meta` files managed by an LRU `ImageCache`, while file data blocks map via `DataRuns` directly to `objectstore` extents (with zero-filled sparse holes).
 
-### 5.3 Extract (`whole` | `subpath` | `diff`)
-
-Bowl creates new `bowl.layer/v1` OCI 1.1 Artifacts directly from committed Volumes via `volume.ExportTree` (`layer.VolumeBackend.ExportTree`):
-
-| Mode | Input | Default Output Kind | Behavior |
-| --- | --- | --- | --- |
-| `whole` | `(volume, commitRef)` | `rootfs` | Streams the entire committed POSIX tree rooted at `/` into a deterministic `tar+zstd` blob. |
-| `subpath` | `(volume, commitRef, subpath)` | `tool` or `data` | Streams only the subtree at `subpath` (validated against `tool`/`data` prefix & security rules) into a deterministic `tar+zstd` blob. |
-| `diff` | `(volume, baseRef, targetRef)` | `rootfs` delta or `data` (`patch`) | Computes `baseRef..targetRef` changes and streams added/modified entries plus OCI whiteouts (`.wh.<name>`, `.wh..wh..opq`) for deletions/replacements. |
-
-Every extracted artifact records `provenance` (`source: "extract"`, `from_volume`, `from_commit`, optional `from_base_commit`, `extract_mode`, `subpath`, `created_at`), writes the blob, config, and OCI 1.1 Artifact Manifest into `<data-dir>/layers/blobs/sha256/`, and registers a `local://<name>:<version>` reference.
-
-### 5.4 Push & Export
+### 5.3 Push & Export
 
 - **Push (`bowl layer push <localRef> <targetRef>`):** Copies the exact manifest, config, and layer blobs from the local OCI blob cache to any OCI 1.1 registry using `oras.Copy` with zero recompression and digest preservation. Authentication automatically reuses Docker credential configuration (`$DOCKER_CONFIG/config.json` or `~/.docker/config.json`) and native credential helpers, or explicit credentials.
 - **Export (`bowl layer export <ref> <dest.oci.tar>`):** Packages the artifact's manifest (or Index), config, and layer blobs into a self-contained standard OCI Image Layout `.oci.tar` archive suitable for GitHub Releases or offline import.
 
-### 5.5 Prune & Garbage Collection
+### 5.4 Prune & Garbage Collection
 
 Because `internal/layer`, `internal/env`, and `internal/volume/fstree` maintain strictly separate storage and refcount domains, pruning is clean and free of cross-module hazards:
 

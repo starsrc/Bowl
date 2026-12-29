@@ -34,7 +34,7 @@ Understand these three primitives and you understand the current Bowl storage & 
 
 | Primitive | What it is | What you do with it |
 | --- | --- | --- |
-| **Layer** | A standard OCI 1.1 Artifact or container image (`rootfs`, `tool`, `data`) stored in a content-addressed local OCI blob cache with strict placement, security, and ABI contracts. | `bowl layer pull / ls / inspect / pack / extract / push / export / prune` |
+| **Layer** | A standard OCI 1.1 Artifact or container image (`rootfs`, `tool`, `data`) stored in a content-addressed local OCI blob cache with strict placement, security, and ABI contracts. | `bowl layer pull / ls / inspect / pack / push / export / prune` |
 | **Environment (`env`)** | A versioned rootfs recipe composing `rootfs` + `tool` + `data` layers into immutable, zero-copy read-only ext4 images (`prepare`, `activate`, rollback) with merged runtime `PATH`/`ENV`. | `bowl env create / ls / inspect / publish / versions / activate / prepare / prune / rm` |
 | **Volume** | A durable, mutable versioned workspace with branches, commits, diffs, path-aware three-way merges, quotas, mount leases, and direct host filesystem access—ready for file-level FUSE mounts. | `bowl volume create / ls / branch / commit / log / diff / merge / fs / quota / mounts` |
 
@@ -86,13 +86,6 @@ Create a durable mutable volume, write files directly from the host, commit an i
 ./bin/bowl volume branch create <vol-id> exp main
 ./bin/bowl volume fs ls <vol-id> / --ref exp
 ./bin/bowl volume diff <vol-id> main exp
-```
-
-Extract a reusable `bowl.layer/v1` OCI 1.1 Artifact directly from a committed volume (`whole`, `subpath`, or `diff`) and push or export it:
-
-```bash
-./bin/bowl layer extract <vol-id> --ref main --mode subpath --subpath /workspace/skills --kind data --name skills --version 1.0.0
-./bin/bowl layer export local://skills:1.0.0 ./skills-1.0.0.oci.tar
 ```
 
 Clean up unused cached layers, environment images, and unpacked blobs:

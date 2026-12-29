@@ -33,7 +33,6 @@ func TestLayerCLICommands(t *testing.T) {
 		CreatedAt:    now,
 	}
 
-	var lastExtractReq api.ExtractLayerRequest
 	var lastPushReq api.PushLayerRequest
 
 	mux := http.NewServeMux()
@@ -47,11 +46,6 @@ func TestLayerCLICommands(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(sampleLayer)
 	})
 	mux.HandleFunc("POST /v1/layers/pack", func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusCreated)
-		_ = json.NewEncoder(w).Encode(sampleLayer)
-	})
-	mux.HandleFunc("POST /v1/layers/extract", func(w http.ResponseWriter, r *http.Request) {
-		_ = json.NewDecoder(r.Body).Decode(&lastExtractReq)
 		w.WriteHeader(http.StatusCreated)
 		_ = json.NewEncoder(w).Encode(sampleLayer)
 	})
@@ -101,9 +95,6 @@ func TestLayerCLICommands(t *testing.T) {
 	}
 	if out, errOut, code := runCLI("layer", "pack", t.TempDir()); code != 0 || !strings.Contains(out, "uv") {
 		t.Fatalf("layer pack: code=%d out=%q err=%q", code, out, errOut)
-	}
-	if out, errOut, code := runCLI("layer", "extract", "vol-1", "--mode", "subpath", "--subpath", "/opt/bowl/tools/uv", "--name", "uv", "--version", "0.6.12"); code != 0 || lastExtractReq.Subpath != "/opt/bowl/tools/uv" {
-		t.Fatalf("layer extract: code=%d out=%q err=%q req=%+v", code, out, errOut, lastExtractReq)
 	}
 	if out, errOut, code := runCLI("layer", "push", "local://uv:0.6.12", "ghcr.io/starsrc/uv:0.6.12"); code != 0 || lastPushReq.TargetRef != "ghcr.io/starsrc/uv:0.6.12" {
 		t.Fatalf("layer push: code=%d out=%q err=%q", code, out, errOut)

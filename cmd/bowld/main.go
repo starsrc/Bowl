@@ -341,7 +341,6 @@ func NewApp(ctx context.Context, cfg Config) (*App, error) {
 	layerStore, err := layer.New(ctx, layer.Options{
 		DB:      pool,
 		DataDir: cfg.EffectiveLayerCacheDir(),
-		Volumes: layer.NewVolumeBackend(volStore),
 		Logger:  logger,
 	})
 	if err != nil {

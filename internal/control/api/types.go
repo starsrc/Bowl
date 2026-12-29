@@ -51,13 +51,8 @@ type LayerRuntimeInfo struct {
 }
 
 type LayerProvenanceInfo struct {
-	Source         string `json:"source,omitempty"`
-	FromVolume     string `json:"from_volume,omitempty"`
-	FromCommit     string `json:"from_commit,omitempty"`
-	FromBaseCommit string `json:"from_base_commit,omitempty"`
-	ExtractMode    string `json:"extract_mode,omitempty"`
-	Subpath        string `json:"subpath,omitempty"`
-	CreatedAt      string `json:"created_at,omitempty"`
+	Source    string `json:"source,omitempty"`
+	CreatedAt string `json:"created_at,omitempty"`
 }
 
 type LayerInfo struct {
@@ -105,22 +100,6 @@ type PackLayerRequest struct {
 	Dir          string `json:"dir"`
 	ManifestPath string `json:"manifest_path,omitempty"`
 	Ref          string `json:"ref,omitempty"`
-}
-
-type ExtractLayerRequest struct {
-	VolumeID    string            `json:"volume_id"`
-	Ref         string            `json:"ref"`
-	BaseRef     string            `json:"base_ref,omitempty"`
-	Mode        string            `json:"mode,omitempty"`
-	Subpath     string            `json:"subpath,omitempty"`
-	Kind        string            `json:"kind,omitempty"`
-	Name        string            `json:"name"`
-	Version     string            `json:"version"`
-	Prefix      string            `json:"prefix,omitempty"`
-	Compat      LayerCompatInfo   `json:"compat,omitzero"`
-	Runtime     *LayerRuntimeInfo `json:"runtime,omitempty"`
-	Compression string            `json:"compression,omitempty"`
-	TargetRef   string            `json:"target_ref,omitempty"`
 }
 
 type ExportLayerRequest struct {

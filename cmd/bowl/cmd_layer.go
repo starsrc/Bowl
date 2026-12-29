@@ -23,7 +23,6 @@ func (a *app) newLayerCmd() *cobra.Command {
 		a.newLayerLsCmd(),
 		a.newLayerInspectCmd(),
 		a.newLayerPackCmd(),
-		a.newLayerExtractCmd(),
 		a.newLayerPushCmd(),
 		a.newLayerExportCmd(),
 		a.newLayerRmCmd(),
@@ -153,52 +152,6 @@ func (a *app) newLayerPackCmd() *cobra.Command {
 	}
 	cmd.Flags().StringVarP(&manifestPath, "manifest", "f", "", "Path to bowl-layer.yaml (default: <dir>/bowl-layer.yaml)")
 	cmd.Flags().StringVar(&targetRef, "ref", "", "Optional target local ref (default: local://<name>:<version>)")
-	return cmd
-}
-
-func (a *app) newLayerExtractCmd() *cobra.Command {
-	var req api.ExtractLayerRequest
-	var pathEntries []string
-	var envEntries []string
-
-	cmd := &cobra.Command{
-		Use:   "extract <vol-id>",
-		Short: "Extract a Bowl OCI 1.1 layer from a volume commit (whole, subpath, or diff)",
-		Args:  cobra.ExactArgs(1),
-		RunE: a.run(func(cmd *cobra.Command, args []string, c *client.Client) error {
-			req.VolumeID = args[0]
-			if len(pathEntries) > 0 || len(envEntries) > 0 {
-				envMap, err := parseKeyValueFlags(envEntries)
-				if err != nil {
-					return err
-				}
-				req.Runtime = &api.LayerRuntimeInfo{
-					Path: pathEntries,
-					Env:  envMap,
-				}
-			}
-			info, err := c.ExtractLayer(cmd.Context(), req)
-			if err != nil {
-				return err
-			}
-			return a.printLayer(info)
-		}),
-	}
-	cmd.Flags().StringVar(&req.Ref, "ref", "main", "Source branch or commit ref")
-	cmd.Flags().StringVar(&req.BaseRef, "base-ref", "", "Base branch or commit ref (for diff mode)")
-	cmd.Flags().StringVar(&req.Mode, "mode", "whole", "Extract mode (whole|subpath|diff)")
-	cmd.Flags().StringVar(&req.Subpath, "subpath", "", "Subpath to extract (required for subpath mode)")
-	cmd.Flags().StringVar(&req.Kind, "kind", "", "Layer kind (rootfs|tool|data)")
-	cmd.Flags().StringVar(&req.Name, "name", "", "Layer name (required)")
-	cmd.Flags().StringVar(&req.Version, "version", "", "Layer version (required)")
-	cmd.Flags().StringVar(&req.Prefix, "prefix", "", "Target prefix")
-	cmd.Flags().StringVar(&req.Compat.OS, "os", "", "Target OS")
-	cmd.Flags().StringVar(&req.Compat.Arch, "arch", "", "Target architecture")
-	cmd.Flags().StringVar(&req.Compat.ABI, "abi", "", "Target ABI (static|glibc|musl|any)")
-	cmd.Flags().StringSliceVar(&pathEntries, "path", nil, "Runtime PATH entries (repeatable)")
-	cmd.Flags().StringSliceVar(&envEntries, "env", nil, "Runtime ENV entries KEY=VAL (repeatable)")
-	cmd.Flags().StringVar(&req.Compression, "compression", "", "Compression algorithm (zstd|gzip)")
-	cmd.Flags().StringVar(&req.TargetRef, "target-ref", "", "Optional target local ref")
 	return cmd
 }
 

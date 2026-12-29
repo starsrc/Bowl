@@ -36,12 +36,6 @@ func (c *Client) PackLayer(ctx context.Context, req api.PackLayerRequest) (api.L
 	return out, err
 }
 
-func (c *Client) ExtractLayer(ctx context.Context, req api.ExtractLayerRequest) (api.LayerInfo, error) {
-	var out api.LayerInfo
-	err := c.doJSON(ctx, http.MethodPost, "/v1/layers/extract", nil, req, &out)
-	return out, err
-}
-
 func (c *Client) ExportLayer(ctx context.Context, req api.ExportLayerRequest) (api.ExportLayerResponse, error) {
 	var out api.ExportLayerResponse
 	err := c.doJSON(ctx, http.MethodPost, "/v1/layers/export", nil, req, &out)

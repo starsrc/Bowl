@@ -7,7 +7,6 @@ import (
 
 	"github.com/starsrc/bowl/internal/control/api"
 	"github.com/starsrc/bowl/internal/layer"
-	"github.com/starsrc/bowl/internal/volume"
 )
 
 func (h *httpServer) requireLayers() error {
@@ -87,51 +86,6 @@ func (h *httpServer) handlePackLayer(w http.ResponseWriter, r *http.Request) {
 		Dir:          req.Dir,
 		ManifestPath: req.ManifestPath,
 		Ref:          req.Ref,
-	})
-	if err != nil {
-		writeError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusCreated, layerToAPI(rec))
-}
-
-func (h *httpServer) handleExtractLayer(w http.ResponseWriter, r *http.Request) {
-	if err := h.requireLayers(); err != nil {
-		writeError(w, err)
-		return
-	}
-	var req api.ExtractLayerRequest
-	if err := decodeJSON(w, r, &req, false); err != nil {
-		writeError(w, err)
-		return
-	}
-	var rt *layer.RuntimeConfig
-	if req.Runtime != nil {
-		rt = &layer.RuntimeConfig{
-			Path:    req.Runtime.Path,
-			Env:     req.Runtime.Env,
-			Workdir: req.Runtime.Workdir,
-			User:    req.Runtime.User,
-		}
-	}
-	rec, err := h.svc.layers.Extract(r.Context(), layer.ExtractOptions{
-		VolumeID: volume.VolumeID(req.VolumeID),
-		Ref:      req.Ref,
-		BaseRef:  req.BaseRef,
-		Mode:     layer.ExtractMode(req.Mode),
-		Subpath:  req.Subpath,
-		Kind:     layer.Kind(req.Kind),
-		Name:     req.Name,
-		Version:  req.Version,
-		Prefix:   req.Prefix,
-		Compat: layer.Compat{
-			OS:   req.Compat.OS,
-			Arch: req.Compat.Arch,
-			ABI:  layer.ABI(req.Compat.ABI),
-		},
-		Runtime:     rt,
-		Compression: req.Compression,
-		TargetRef:   req.TargetRef,
 	})
 	if err != nil {
 		writeError(w, err)

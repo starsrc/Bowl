@@ -1,7 +1,6 @@
 package control
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"net/http"
@@ -17,9 +16,7 @@ import (
 	"github.com/starsrc/bowl/internal/control/api"
 	"github.com/starsrc/bowl/internal/control/client"
 	"github.com/starsrc/bowl/internal/layer"
-	"github.com/starsrc/bowl/internal/objectstore"
 	"github.com/starsrc/bowl/internal/pg/pgtest"
-	"github.com/starsrc/bowl/internal/volume"
 )
 
 type mockLayerStore struct {
@@ -29,7 +26,6 @@ type mockLayerStore struct {
 	lastPushLocal  string
 	lastPushTarget string
 	lastPackOpts   layer.PackOptions
-	lastExtract    layer.ExtractOptions
 	lastExportRef  string
 	lastExportDest string
 	deletedRefs    []string
@@ -111,14 +107,6 @@ func (m *mockLayerStore) Pack(_ context.Context, opts layer.PackOptions) (layer.
 		return layer.ArtifactRecord{}, m.forceErr
 	}
 	m.lastPackOpts = opts
-	return m.records["local://uv:0.6.12"], nil
-}
-
-func (m *mockLayerStore) Extract(_ context.Context, opts layer.ExtractOptions) (layer.ArtifactRecord, error) {
-	if m.forceErr != nil {
-		return layer.ArtifactRecord{}, m.forceErr
-	}
-	m.lastExtract = opts
 	return m.records["local://uv:0.6.12"], nil
 }
 
@@ -216,18 +204,6 @@ func TestLayerHTTPAPI(t *testing.T) {
 		t.Fatalf("PackLayer = (%+v, %v)", packed, err)
 	}
 
-	extracted, err := cli.ExtractLayer(ctx, api.ExtractLayerRequest{
-		VolumeID: "vol-1",
-		Ref:      "main",
-		Mode:     "subpath",
-		Subpath:  "/opt/bowl/tools/uv",
-		Name:     "uv",
-		Version:  "0.6.12",
-	})
-	if err != nil || extracted.Name != "uv" || layers.lastExtract.Subpath != "/opt/bowl/tools/uv" {
-		t.Fatalf("ExtractLayer = (%+v, %v)", extracted, err)
-	}
-
 	pushed, err := cli.PushLayer(ctx, api.PushLayerRequest{
 		LocalRef:  "local://uv:0.6.12",
 		TargetRef: "ghcr.io/starsrc/uv:0.6.12",
@@ -302,29 +278,15 @@ func TestLayerControlEndToEndPostgres(t *testing.T) {
 	ctx := t.Context()
 	tmpDir := t.TempDir()
 
-	objStore, err := objectstore.New(ctx, objectstore.Options{DataDir: filepath.Join(tmpDir, "objects")})
-	if err != nil {
-		t.Fatalf("objectstore.New: %v", err)
-	}
-	volStore, err := volume.New(ctx, volume.Options{
-		DB:      pool,
-		Objects: objStore,
-	})
-	if err != nil {
-		t.Fatalf("volume.New: %v", err)
-	}
-	t.Cleanup(func() { _ = volStore.Close() })
-
 	layerStore, err := layer.New(ctx, layer.Options{
 		DB:      pool,
 		DataDir: filepath.Join(tmpDir, "layers"),
-		Volumes: layer.NewVolumeBackend(volStore),
 	})
 	if err != nil {
 		t.Fatalf("layer.New: %v", err)
 	}
 
-	svc, err := New(Options{DB: pool, Volumes: volStore, Layers: layerStore})
+	svc, err := New(Options{DB: pool, Layers: layerStore})
 	if err != nil {
 		t.Fatalf("control.New: %v", err)
 	}
@@ -355,32 +317,6 @@ prefix: /workspace/skills
 	}
 	if packed.Name != "skills" || len(packed.Refs) == 0 {
 		t.Fatalf("PackLayer = %+v", packed)
-	}
-
-	created, err := cli.CreateVolume(ctx, api.CreateVolumeRequest{
-		Name: "data-vol",
-	})
-	if err != nil {
-		t.Fatalf("CreateVolume: %v", err)
-	}
-	if _, err := cli.WriteFile(ctx, created.Volume.ID, "main", "/workspace/skills/hello.txt", bytes.NewReader([]byte("hello-skill")), client.PathWriteOptions{Mode: 0o644}); err != nil {
-		t.Fatalf("WriteFile: %v", err)
-	}
-	cmt, err := cli.CommitVolume(ctx, created.Volume.ID, api.VolumeCommitRequest{Branch: "main", Message: "add skill"})
-	if err != nil {
-		t.Fatalf("CommitVolume: %v", err)
-	}
-	extracted, err := cli.ExtractLayer(ctx, api.ExtractLayerRequest{
-		VolumeID: created.Volume.ID,
-		Ref:      cmt.ID,
-		Mode:     "subpath",
-		Subpath:  "/workspace/skills",
-		Kind:     "data",
-		Name:     "extracted-skills",
-		Version:  "1.0.0",
-	})
-	if err != nil || extracted.Name != "extracted-skills" {
-		t.Fatalf("ExtractLayer = (%+v, %v)", extracted, err)
 	}
 
 	exportPath := filepath.Join(tmpDir, "skills.oci.tar")

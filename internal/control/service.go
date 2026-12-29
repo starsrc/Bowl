@@ -55,7 +55,6 @@ type LayerStore interface {
 	Pull(ctx context.Context, ref string, opts layer.PullOptions) (layer.ArtifactRecord, error)
 	Push(ctx context.Context, localRef, targetRef string, opts layer.PushOptions) (string, error)
 	Pack(ctx context.Context, opts layer.PackOptions) (layer.ArtifactRecord, error)
-	Extract(ctx context.Context, opts layer.ExtractOptions) (layer.ArtifactRecord, error)
 	ExportOCILayout(ctx context.Context, ref, destPath string) error
 	Get(ctx context.Context, ref string) (layer.ArtifactRecord, error)
 	List(ctx context.Context, filter layer.ListFilter) ([]layer.ArtifactRecord, error)
@@ -511,13 +510,8 @@ func layerToAPI(rec layer.ArtifactRecord) api.LayerInfo {
 	var prov *api.LayerProvenanceInfo
 	if rec.Config.Provenance != nil {
 		prov = &api.LayerProvenanceInfo{
-			Source:         string(rec.Config.Provenance.Source),
-			FromVolume:     rec.Config.Provenance.FromVolume,
-			FromCommit:     rec.Config.Provenance.FromCommit,
-			FromBaseCommit: rec.Config.Provenance.FromBaseCommit,
-			ExtractMode:    string(rec.Config.Provenance.ExtractMode),
-			Subpath:        rec.Config.Provenance.Subpath,
-			CreatedAt:      rec.Config.Provenance.CreatedAt,
+			Source:    string(rec.Config.Provenance.Source),
+			CreatedAt: rec.Config.Provenance.CreatedAt,
 		}
 	}
 	return api.LayerInfo{

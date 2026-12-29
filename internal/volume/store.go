@@ -15,10 +15,10 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/starsrc/bowl/internal/layer"
 	"github.com/starsrc/bowl/internal/objectstore"
 	"github.com/starsrc/bowl/internal/pg"
 	"github.com/starsrc/bowl/internal/volume/ext4blk"
+	"github.com/starsrc/bowl/internal/volume/fstree"
 	"github.com/starsrc/bowl/internal/volume/metadata"
 	"github.com/starsrc/bowl/internal/volume/metadata/sqlcgen"
 )
@@ -36,8 +36,8 @@ type ObjectStore interface {
 
 type Options struct {
 	DB                 *pgxpool.Pool
-	Layers             *layer.Store
 	Objects            ObjectStore
+	PendingDeleteGrace time.Duration
 	BlockDataDir       string
 	BlockDirectIO      bool
 	MaxCachedImages    int
@@ -67,42 +67,42 @@ type Stats struct {
 	Replay     ReplayStats
 }
 
-type layerStore interface {
-	Create(ctx context.Context) (layer.LayerMeta, error)
-	Seal(ctx context.Context, id layer.LayerID) (layer.LayerMeta, error)
-	Clone(ctx context.Context, baseID layer.LayerID) (layer.LayerMeta, error)
-	Delete(ctx context.Context, id layer.LayerID) error
+type treeStore interface {
+	Create(ctx context.Context) (fstree.TreeMeta, error)
+	Seal(ctx context.Context, id fstree.TreeID) (fstree.TreeMeta, error)
+	Clone(ctx context.Context, baseID fstree.TreeID) (fstree.TreeMeta, error)
+	Delete(ctx context.Context, id fstree.TreeID) error
 
-	ResolvePath(ctx context.Context, id layer.LayerID, path string, followLastSymlink bool) (layer.Attr, error)
-	Lookup(ctx context.Context, id layer.LayerID, dirIno layer.Ino, name string) (layer.Attr, error)
-	GetAttr(ctx context.Context, id layer.LayerID, ino layer.Ino) (layer.Attr, error)
-	ReadDir(ctx context.Context, id layer.LayerID, dirIno layer.Ino) ([]layer.DirEntry, error)
-	ReadLink(ctx context.Context, id layer.LayerID, ino layer.Ino) (string, error)
+	ResolvePath(ctx context.Context, id fstree.TreeID, path string, followLastSymlink bool) (fstree.Attr, error)
+	Lookup(ctx context.Context, id fstree.TreeID, dirIno fstree.Ino, name string) (fstree.Attr, error)
+	GetAttr(ctx context.Context, id fstree.TreeID, ino fstree.Ino) (fstree.Attr, error)
+	ReadDir(ctx context.Context, id fstree.TreeID, dirIno fstree.Ino) ([]fstree.DirEntry, error)
+	ReadLink(ctx context.Context, id fstree.TreeID, ino fstree.Ino) (string, error)
 
-	SetAttr(ctx context.Context, id layer.LayerID, ino layer.Ino, in layer.SetAttrInput) (layer.Attr, error)
-	CreateFile(ctx context.Context, id layer.LayerID, dirIno layer.Ino, name string, meta layer.CreateMeta) (layer.Attr, error)
-	Mkdir(ctx context.Context, id layer.LayerID, dirIno layer.Ino, name string, meta layer.CreateMeta) (layer.Attr, error)
-	Symlink(ctx context.Context, id layer.LayerID, dirIno layer.Ino, name, target string, meta layer.CreateMeta) (layer.Attr, error)
-	Mknod(ctx context.Context, id layer.LayerID, dirIno layer.Ino, name string, kind layer.Kind, meta layer.CreateMeta) (layer.Attr, error)
-	Link(ctx context.Context, id layer.LayerID, dirIno layer.Ino, name string, targetIno layer.Ino) (layer.Attr, error)
-	Unlink(ctx context.Context, id layer.LayerID, dirIno layer.Ino, name string) error
-	Rmdir(ctx context.Context, id layer.LayerID, dirIno layer.Ino, name string) error
-	Rename(ctx context.Context, id layer.LayerID, oldDirIno layer.Ino, oldName string, newDirIno layer.Ino, newName string) error
+	SetAttr(ctx context.Context, id fstree.TreeID, ino fstree.Ino, in fstree.SetAttrInput) (fstree.Attr, error)
+	CreateFile(ctx context.Context, id fstree.TreeID, dirIno fstree.Ino, name string, meta fstree.CreateMeta) (fstree.Attr, error)
+	Mkdir(ctx context.Context, id fstree.TreeID, dirIno fstree.Ino, name string, meta fstree.CreateMeta) (fstree.Attr, error)
+	Symlink(ctx context.Context, id fstree.TreeID, dirIno fstree.Ino, name, target string, meta fstree.CreateMeta) (fstree.Attr, error)
+	Mknod(ctx context.Context, id fstree.TreeID, dirIno fstree.Ino, name string, kind fstree.Kind, meta fstree.CreateMeta) (fstree.Attr, error)
+	Link(ctx context.Context, id fstree.TreeID, dirIno fstree.Ino, name string, targetIno fstree.Ino) (fstree.Attr, error)
+	Unlink(ctx context.Context, id fstree.TreeID, dirIno fstree.Ino, name string) error
+	Rmdir(ctx context.Context, id fstree.TreeID, dirIno fstree.Ino, name string) error
+	Rename(ctx context.Context, id fstree.TreeID, oldDirIno fstree.Ino, oldName string, newDirIno fstree.Ino, newName string) error
 
-	GetXattr(ctx context.Context, id layer.LayerID, ino layer.Ino, name string) ([]byte, error)
-	SetXattr(ctx context.Context, id layer.LayerID, ino layer.Ino, name string, value []byte) error
-	RemoveXattr(ctx context.Context, id layer.LayerID, ino layer.Ino, name string) error
-	ListXattr(ctx context.Context, id layer.LayerID, ino layer.Ino) ([]string, error)
+	GetXattr(ctx context.Context, id fstree.TreeID, ino fstree.Ino, name string) ([]byte, error)
+	SetXattr(ctx context.Context, id fstree.TreeID, ino fstree.Ino, name string, value []byte) error
+	RemoveXattr(ctx context.Context, id fstree.TreeID, ino fstree.Ino, name string) error
+	ListXattr(ctx context.Context, id fstree.TreeID, ino fstree.Ino) ([]string, error)
 
-	ReadAt(ctx context.Context, id layer.LayerID, ino layer.Ino, dst []byte, off int64) (int, error)
-	WriteFile(ctx context.Context, id layer.LayerID, ino layer.Ino, r io.Reader) (int64, error)
-	WriteFilesBatch(ctx context.Context, id layer.LayerID, writes []layer.FileDataWrite) error
-	ApplyTreeOpsBatch(ctx context.Context, id layer.LayerID, ops []layer.TreeOp, opts layer.TreeBatchOptions) (layer.TreeBatchResult, error)
+	ReadAt(ctx context.Context, id fstree.TreeID, ino fstree.Ino, dst []byte, off int64) (int, error)
+	WriteFile(ctx context.Context, id fstree.TreeID, ino fstree.Ino, r io.Reader) (int64, error)
+	WriteFilesBatch(ctx context.Context, id fstree.TreeID, writes []fstree.FileDataWrite) error
+	ApplyTreeOpsBatch(ctx context.Context, id fstree.TreeID, ops []fstree.TreeOp, opts fstree.TreeBatchOptions) (fstree.TreeBatchResult, error)
 
-	Diff(ctx context.Context, baseID, targetID layer.LayerID, subpath string) ([]layer.DiffEntry, error)
-	ExportTree(ctx context.Context, id layer.LayerID) ([]layer.ExportedInode, error)
-	ExportTreeDelta(ctx context.Context, baseID, targetID layer.LayerID) (layer.TreeDelta, error)
-	ReadExtent(ctx context.Context, ext layer.FileExtent, dst []byte, relOff int64) (int, error)
+	Diff(ctx context.Context, baseID, targetID fstree.TreeID, subpath string) ([]fstree.DiffEntry, error)
+	ExportTree(ctx context.Context, id fstree.TreeID) ([]fstree.ExportedInode, error)
+	ExportTreeDelta(ctx context.Context, baseID, targetID fstree.TreeID) (fstree.TreeDelta, error)
+	ReadExtent(ctx context.Context, ext fstree.FileExtent, dst []byte, relOff int64) (int, error)
 }
 
 type Store struct {
@@ -110,9 +110,9 @@ type Store struct {
 	queries         *sqlcgen.Queries
 	defaultMaxBytes int64
 
-	layers     layerStore
+	trees      treeStore
 	objects    ObjectStore
-	buildLocks keyedLocker[layer.LayerID]
+	buildLocks keyedLocker[fstree.TreeID]
 
 	blockDataDir       string
 	blockDirectIO      bool
@@ -144,6 +144,14 @@ func New(ctx context.Context, opts Options) (*Store, error) {
 	if err := Migrate(ctx, opts.DB); err != nil {
 		return nil, err
 	}
+	trees, err := fstree.New(ctx, fstree.Options{
+		DB:                 opts.DB,
+		Objects:            opts.Objects,
+		PendingDeleteGrace: opts.PendingDeleteGrace,
+	})
+	if err != nil {
+		return nil, mapTreeErr(err)
+	}
 	blockDataDir := strings.TrimSpace(opts.BlockDataDir)
 	imgCache, err := openImageCache(blockDataDir, opts.MaxCachedImages)
 	if err != nil {
@@ -161,7 +169,7 @@ func New(ctx context.Context, opts Options) (*Store, error) {
 		db:                 opts.DB,
 		queries:            sqlcgen.New(opts.DB),
 		defaultMaxBytes:    defaultMaxBytes,
-		layers:             opts.Layers,
+		trees:              trees,
 		objects:            opts.Objects,
 		blockDataDir:       blockDataDir,
 		blockDirectIO:      opts.BlockDirectIO,
@@ -176,10 +184,10 @@ func validateOptions(opts Options) error {
 	switch {
 	case opts.DB == nil:
 		return fmt.Errorf("%w: DB must not be nil", ErrInvalidInput)
-	case opts.Layers == nil:
-		return fmt.Errorf("%w: Layers must not be nil", ErrInvalidInput)
 	case opts.Objects == nil:
 		return fmt.Errorf("%w: Objects must not be nil", ErrInvalidInput)
+	case opts.PendingDeleteGrace < 0:
+		return fmt.Errorf("%w: PendingDeleteGrace must not be negative", ErrInvalidInput)
 	case opts.DefaultMaxBytes < 0:
 		return fmt.Errorf("%w: DefaultMaxBytes must not be negative", ErrInvalidInput)
 	case opts.MaxCachedImages < 0:
@@ -276,38 +284,38 @@ func detachedCleanupContext(ctx context.Context, timeout time.Duration) (context
 	return context.WithTimeout(context.WithoutCancel(ctx), timeout)
 }
 
-func (s *Store) reclaimLayerBestEffort(ctx context.Context, layerID layer.LayerID) {
-	s.reclaimLayersBestEffort(ctx, []string{string(layerID)})
+func (s *Store) reclaimTreeBestEffort(ctx context.Context, treeID fstree.TreeID) {
+	s.reclaimTreesBestEffort(ctx, []string{string(treeID)})
 }
 
-func (s *Store) reclaimLayersBestEffort(ctx context.Context, layerIDs []string) {
-	if len(layerIDs) == 0 {
+func (s *Store) reclaimTreesBestEffort(ctx context.Context, treeIDs []string) {
+	if len(treeIDs) == 0 {
 		return
 	}
 	cleanupCtx, cancel := detachedCleanupContext(ctx, reclaimCleanupTimeout)
 	defer cancel()
-	for _, id := range layerIDs {
+	for _, id := range treeIDs {
 		if id == "" {
 			continue
 		}
-		if err := s.reclaimLayer(cleanupCtx, layer.LayerID(id)); err != nil {
-			s.logger.Warn("volume.reclaim_layer_failed", "layer_id", id, "error", err)
+		if err := s.reclaimTree(cleanupCtx, fstree.TreeID(id)); err != nil {
+			s.logger.Warn("volume.reclaim_tree_failed", "tree_id", id, "error", err)
 		}
 	}
 }
 
-func (s *Store) reclaimLayer(ctx context.Context, layerID layer.LayerID) error {
-	if err := layer.ValidateLayerID(layerID); err != nil {
-		return fmt.Errorf("%w: invalid layer id: %w", ErrInvalidInput, err)
+func (s *Store) reclaimTree(ctx context.Context, treeID fstree.TreeID) error {
+	if err := fstree.ValidateTreeID(treeID); err != nil {
+		return fmt.Errorf("%w: invalid tree id: %w", ErrInvalidInput, err)
 	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := s.deleteLayerCache(ctx, layerID); err != nil {
-		return fmt.Errorf("delete layer cache %s: %w", layerID, err)
+	if err := s.deleteTreeCache(ctx, treeID); err != nil {
+		return fmt.Errorf("delete tree cache %s: %w", treeID, err)
 	}
-	if err := s.layers.Delete(ctx, layerID); err != nil && !errors.Is(err, layer.ErrNotFound) {
-		return fmt.Errorf("delete layer %s: %w", layerID, err)
+	if err := s.trees.Delete(ctx, treeID); err != nil && !errors.Is(err, fstree.ErrNotFound) {
+		return fmt.Errorf("delete tree %s: %w", treeID, err)
 	}
 	return nil
 }

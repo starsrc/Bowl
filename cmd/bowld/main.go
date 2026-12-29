@@ -21,7 +21,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/starsrc/bowl/internal/config"
 	"github.com/starsrc/bowl/internal/control"
-	"github.com/starsrc/bowl/internal/layer"
 	"github.com/starsrc/bowl/internal/objectstore"
 	"github.com/starsrc/bowl/internal/obs"
 	"github.com/starsrc/bowl/internal/version"
@@ -322,20 +321,10 @@ func NewApp(ctx context.Context, cfg Config) (*App, error) {
 	}
 	app.objStore = objStore
 
-	layerStore, err := layer.New(ctx, layer.Options{
+	volStore, err := volume.New(ctx, volume.Options{
 		DB:                 pool,
 		Objects:            objStore,
 		PendingDeleteGrace: cfg.Volume.PendingDeleteGrace,
-	})
-	if err != nil {
-		rollback()
-		return nil, fmt.Errorf("bowld: init layer store: %w", err)
-	}
-
-	volStore, err := volume.New(ctx, volume.Options{
-		DB:                 pool,
-		Layers:             layerStore,
-		Objects:            objStore,
 		BlockDataDir:       cfg.EffectiveVolumeBlockDataDir(),
 		BlockDirectIO:      cfg.Volume.BlockDirectIO,
 		MaxCachedImages:    cfg.Volume.MaxCachedImages,

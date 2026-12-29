@@ -12,7 +12,7 @@ import (
 	"time"
 
 	"github.com/klauspost/compress/zstd"
-	"github.com/starsrc/bowl/internal/layer"
+	"github.com/starsrc/bowl/internal/volume/fstree"
 	"github.com/starsrc/bowl/internal/objectstore"
 )
 
@@ -109,7 +109,7 @@ func (w *codecWriter) bytes(b []byte) {
 	w.buf = append(w.buf, b...)
 }
 
-func (w *codecWriter) attr(a layer.Attr) {
+func (w *codecWriter) attr(a fstree.Attr) {
 	w.uvarint(uint64(a.Ino))
 	w.byte(byte(a.Kind))
 	w.uvarint(uint64(a.Mode))
@@ -134,14 +134,14 @@ func (w *codecWriter) xattrs(xattrs map[string][]byte) {
 	}
 }
 
-func (w *codecWriter) fileExtent(ext layer.FileExtent) {
+func (w *codecWriter) fileExtent(ext fstree.FileExtent) {
 	w.varint(ext.FileOffset)
 	w.varint(ext.Length)
 	w.string(string(ext.Key))
 	w.varint(ext.ObjectOffset)
 }
 
-func (w *codecWriter) fileExtents(extents []layer.FileExtent) {
+func (w *codecWriter) fileExtents(extents []fstree.FileExtent) {
 	w.uvarint(uint64(len(extents)))
 	for _, ext := range extents {
 		w.fileExtent(ext)
@@ -169,7 +169,7 @@ func (w *codecWriter) metaLBAs(lbas []uint64) {
 	}
 }
 
-func (w *codecWriter) dirEntries(entries []layer.DirEntry) {
+func (w *codecWriter) dirEntries(entries []fstree.DirEntry) {
 	w.uvarint(uint64(len(entries)))
 	for _, e := range entries {
 		w.string(e.Name)
@@ -285,7 +285,7 @@ func (r *codecReader) bytes(field string) []byte {
 	return b
 }
 
-func (r *codecReader) attr() layer.Attr {
+func (r *codecReader) attr() fstree.Attr {
 	ino := r.uvarint("ino")
 	kindByte := r.byte("kind")
 	mode := r.uvarint("mode")
@@ -298,11 +298,11 @@ func (r *codecReader) attr() layer.Attr {
 	mtimeNS := r.varint("mtime")
 	ctimeNS := r.varint("ctime")
 	if r.err != nil {
-		return layer.Attr{}
+		return fstree.Attr{}
 	}
-	return layer.Attr{
-		Ino:   layer.Ino(ino),
-		Kind:  layer.Kind(kindByte),
+	return fstree.Attr{
+		Ino:   fstree.Ino(ino),
+		Kind:  fstree.Kind(kindByte),
 		Mode:  uint32(mode),
 		UID:   uint32(uid),
 		GID:   uint32(gid),
@@ -332,15 +332,15 @@ func (r *codecReader) xattrs() map[string][]byte {
 	return out
 }
 
-func (r *codecReader) fileExtent() layer.FileExtent {
+func (r *codecReader) fileExtent() fstree.FileExtent {
 	fileOff := r.varint("extent file offset")
 	length := r.varint("extent length")
 	key := r.string("extent object key")
 	objOff := r.varint("extent object offset")
 	if r.err != nil {
-		return layer.FileExtent{}
+		return fstree.FileExtent{}
 	}
-	return layer.FileExtent{
+	return fstree.FileExtent{
 		FileOffset:   fileOff,
 		Length:       length,
 		Key:          objectstore.ObjectKey(key),
@@ -348,18 +348,18 @@ func (r *codecReader) fileExtent() layer.FileExtent {
 	}
 }
 
-func (r *codecReader) fileExtents(nonNilEmpty bool) []layer.FileExtent {
+func (r *codecReader) fileExtents(nonNilEmpty bool) []fstree.FileExtent {
 	n := r.count("extent count")
 	if r.err != nil {
 		return nil
 	}
 	if n == 0 {
 		if nonNilEmpty {
-			return []layer.FileExtent{}
+			return []fstree.FileExtent{}
 		}
 		return nil
 	}
-	out := make([]layer.FileExtent, n)
+	out := make([]fstree.FileExtent, n)
 	for i := range n {
 		out[i] = r.fileExtent()
 		if r.err != nil {
@@ -429,18 +429,18 @@ func (r *codecReader) metaLBAs() []uint64 {
 	return out
 }
 
-func (r *codecReader) dirEntries(nonNilEmpty bool) []layer.DirEntry {
+func (r *codecReader) dirEntries(nonNilEmpty bool) []fstree.DirEntry {
 	n := r.count("dir entry count")
 	if r.err != nil {
 		return nil
 	}
 	if n == 0 {
 		if nonNilEmpty {
-			return []layer.DirEntry{}
+			return []fstree.DirEntry{}
 		}
 		return nil
 	}
-	out := make([]layer.DirEntry, n)
+	out := make([]fstree.DirEntry, n)
 	for i := range n {
 		name := r.string("dir entry name")
 		ino := r.uvarint("dir entry ino")
@@ -448,10 +448,10 @@ func (r *codecReader) dirEntries(nonNilEmpty bool) []layer.DirEntry {
 		if r.err != nil {
 			return nil
 		}
-		out[i] = layer.DirEntry{
+		out[i] = fstree.DirEntry{
 			Name: name,
-			Ino:  layer.Ino(ino),
-			Kind: layer.Kind(kindByte),
+			Ino:  fstree.Ino(ino),
+			Kind: fstree.Kind(kindByte),
 		}
 	}
 	return out

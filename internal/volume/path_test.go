@@ -30,7 +30,7 @@ func TestPathDirectAPIs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("WriteFile(empty) error = %v", err)
 	}
-	if br1.CommitID != c0.ID || !br1.HasUncommittedUpper || br1.UpperLayerID == "" {
+	if br1.CommitID != c0.ID || !br1.HasUncommittedUpper || br1.UpperTreeID == "" {
 		t.Errorf("br1 = %+v, want CommitID=%s with dirty Upper", br1, c0.ID)
 	}
 	if br1.UpperBytes != 0 || br1.UpperFiles != 3 {
@@ -40,8 +40,8 @@ func TestPathDirectAPIs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetBranch(main) error = %v", err)
 	}
-	if br.CommitID != c0.ID || br.UpperLayerID != br1.UpperLayerID {
-		t.Errorf("GetBranch(main) = %+v, want CommitID=%s UpperLayerID=%s", br, c0.ID, br1.UpperLayerID)
+	if br.CommitID != c0.ID || br.UpperTreeID != br1.UpperTreeID {
+		t.Errorf("GetBranch(main) = %+v, want CommitID=%s UpperTreeID=%s", br, c0.ID, br1.UpperTreeID)
 	}
 	attr, err := env.store.StatPath(ctx, vol.ID, "main", "/a/b/empty.txt")
 	if err != nil {
@@ -60,7 +60,7 @@ func TestPathDirectAPIs(t *testing.T) {
 	if br2.CommitID != c0.ID || br2.UpperBytes != 11 || br2.UpperFiles != 3 {
 		t.Errorf("br2 = %+v, want CommitID=%s bytes=11 files=3", br2, c0.ID)
 	}
-	env.assertLayerMissing(t, br1.UpperLayerID)
+	env.assertLayerMissing(t, br1.UpperTreeID)
 
 	attr, err = env.store.StatPath(ctx, vol.ID, "main", "/a/b/empty.txt")
 	if err != nil {

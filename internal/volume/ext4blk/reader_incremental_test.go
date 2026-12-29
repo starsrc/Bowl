@@ -15,61 +15,61 @@ import (
 	"testing"
 	"time"
 
-	"github.com/starsrc/bowl/internal/layer"
+	"github.com/starsrc/bowl/internal/volume/fstree"
 	"github.com/starsrc/bowl/internal/objectstore"
 	"github.com/starsrc/bowl/internal/volume/ext4blk"
 	"github.com/starsrc/bowl/internal/volume/ext4meta"
 )
 
 type fullMemUpper struct {
-	nextIno   layer.Ino
+	nextIno   fstree.Ino
 	maxBytes  int64
 	maxFiles  int64
 	usedBytes int64
 	usedFiles int64
 	mutations int
 
-	attrs    map[layer.Ino]layer.Attr
-	files    map[layer.Ino][]byte
-	symlinks map[layer.Ino]string
-	xattrs   map[layer.Ino]map[string][]byte
-	dirs     map[layer.Ino]map[string]layer.Ino
+	attrs    map[fstree.Ino]fstree.Attr
+	files    map[fstree.Ino][]byte
+	symlinks map[fstree.Ino]string
+	xattrs   map[fstree.Ino]map[string][]byte
+	dirs     map[fstree.Ino]map[string]fstree.Ino
 }
 
-func newFullMemUpperFromManifest(m *ext4meta.BaseManifest, initialFiles map[layer.Ino][]byte) *fullMemUpper {
+func newFullMemUpperFromManifest(m *ext4meta.BaseManifest, initialFiles map[fstree.Ino][]byte) *fullMemUpper {
 	u := &fullMemUpper{
-		nextIno:  layer.RootIno + 1,
-		attrs:    make(map[layer.Ino]layer.Attr),
-		files:    make(map[layer.Ino][]byte),
-		symlinks: make(map[layer.Ino]string),
-		xattrs:   make(map[layer.Ino]map[string][]byte),
-		dirs:     make(map[layer.Ino]map[string]layer.Ino),
+		nextIno:  fstree.RootIno + 1,
+		attrs:    make(map[fstree.Ino]fstree.Attr),
+		files:    make(map[fstree.Ino][]byte),
+		symlinks: make(map[fstree.Ino]string),
+		xattrs:   make(map[fstree.Ino]map[string][]byte),
+		dirs:     make(map[fstree.Ino]map[string]fstree.Ino),
 	}
 	for i := range m.Entries {
 		e := &m.Entries[i]
-		if e.LayerIno >= u.nextIno {
-			u.nextIno = e.LayerIno + 1
+		if e.TreeIno >= u.nextIno {
+			u.nextIno = e.TreeIno + 1
 		}
-		u.attrs[e.LayerIno] = e.Attr
-		if e.Attr.Kind == layer.KindDir {
-			dm := make(map[string]layer.Ino, len(e.Entries))
+		u.attrs[e.TreeIno] = e.Attr
+		if e.Attr.Kind == fstree.KindDir {
+			dm := make(map[string]fstree.Ino, len(e.Entries))
 			for _, de := range e.Entries {
 				dm[de.Name] = de.Ino
 			}
-			u.dirs[e.LayerIno] = dm
+			u.dirs[e.TreeIno] = dm
 		}
-		if e.Attr.Kind == layer.KindRegular {
-			u.files[e.LayerIno] = slices.Clone(initialFiles[e.LayerIno])
+		if e.Attr.Kind == fstree.KindRegular {
+			u.files[e.TreeIno] = slices.Clone(initialFiles[e.TreeIno])
 		}
-		if e.Attr.Kind == layer.KindSymlink {
-			u.symlinks[e.LayerIno] = e.SymlinkTarget
+		if e.Attr.Kind == fstree.KindSymlink {
+			u.symlinks[e.TreeIno] = e.SymlinkTarget
 		}
 		if len(e.Xattrs) > 0 {
 			xm := make(map[string][]byte, len(e.Xattrs))
 			for k, v := range e.Xattrs {
 				xm[k] = slices.Clone(v)
 			}
-			u.xattrs[e.LayerIno] = xm
+			u.xattrs[e.TreeIno] = xm
 		}
 	}
 	return u
@@ -82,11 +82,11 @@ func (u *fullMemUpper) clone() *fullMemUpper {
 		maxFiles:  u.maxFiles,
 		usedBytes: u.usedBytes,
 		usedFiles: u.usedFiles,
-		attrs:     make(map[layer.Ino]layer.Attr, len(u.attrs)),
-		files:     make(map[layer.Ino][]byte, len(u.files)),
-		symlinks:  make(map[layer.Ino]string, len(u.symlinks)),
-		xattrs:    make(map[layer.Ino]map[string][]byte, len(u.xattrs)),
-		dirs:      make(map[layer.Ino]map[string]layer.Ino, len(u.dirs)),
+		attrs:     make(map[fstree.Ino]fstree.Attr, len(u.attrs)),
+		files:     make(map[fstree.Ino][]byte, len(u.files)),
+		symlinks:  make(map[fstree.Ino]string, len(u.symlinks)),
+		xattrs:    make(map[fstree.Ino]map[string][]byte, len(u.xattrs)),
+		dirs:      make(map[fstree.Ino]map[string]fstree.Ino, len(u.dirs)),
 	}
 	maps.Copy(c.attrs, u.attrs)
 	for k, v := range u.files {
@@ -101,25 +101,25 @@ func (u *fullMemUpper) clone() *fullMemUpper {
 		c.xattrs[k] = cm
 	}
 	for k, dm := range u.dirs {
-		cm := make(map[string]layer.Ino, len(dm))
+		cm := make(map[string]fstree.Ino, len(dm))
 		maps.Copy(cm, dm)
 		c.dirs[k] = cm
 	}
 	return c
 }
 
-func (u *fullMemUpper) alloc(dirIno layer.Ino, name string, kind layer.Kind, meta layer.CreateMeta) (layer.Attr, error) {
+func (u *fullMemUpper) alloc(dirIno fstree.Ino, name string, kind fstree.Kind, meta fstree.CreateMeta) (fstree.Attr, error) {
 	u.mutations++
 	dm, ok := u.dirs[dirIno]
 	if !ok {
-		return layer.Attr{}, fmt.Errorf("missing dir %d", dirIno)
+		return fstree.Attr{}, fmt.Errorf("missing dir %d", dirIno)
 	}
 	if _, exists := dm[name]; exists {
-		return layer.Attr{}, fmt.Errorf("entry %q already exists in dir %d", name, dirIno)
+		return fstree.Attr{}, fmt.Errorf("entry %q already exists in dir %d", name, dirIno)
 	}
 	ino := u.nextIno
 	u.nextIno++
-	a := layer.Attr{
+	a := fstree.Attr{
 		Ino:   ino,
 		Kind:  kind,
 		Mode:  meta.Mode,
@@ -128,9 +128,9 @@ func (u *fullMemUpper) alloc(dirIno layer.Ino, name string, kind layer.Kind, met
 		Rdev:  meta.Rdev,
 		Nlink: 1,
 	}
-	if kind == layer.KindDir {
+	if kind == fstree.KindDir {
 		a.Nlink = 2
-		u.dirs[ino] = make(map[string]layer.Ino)
+		u.dirs[ino] = make(map[string]fstree.Ino)
 	}
 	if meta.Atime != nil {
 		a.Atime = *meta.Atime
@@ -143,45 +143,45 @@ func (u *fullMemUpper) alloc(dirIno layer.Ino, name string, kind layer.Kind, met
 	}
 	u.attrs[ino] = a
 	dm[name] = ino
-	if kind == layer.KindRegular {
+	if kind == fstree.KindRegular {
 		u.files[ino] = nil
 	}
 	return a, nil
 }
 
-func (u *fullMemUpper) CreateFile(_ context.Context, dirIno layer.Ino, name string, meta layer.CreateMeta) (layer.Attr, error) {
-	return u.alloc(dirIno, name, layer.KindRegular, meta)
+func (u *fullMemUpper) CreateFile(_ context.Context, dirIno fstree.Ino, name string, meta fstree.CreateMeta) (fstree.Attr, error) {
+	return u.alloc(dirIno, name, fstree.KindRegular, meta)
 }
 
-func (u *fullMemUpper) Mkdir(_ context.Context, dirIno layer.Ino, name string, meta layer.CreateMeta) (layer.Attr, error) {
-	return u.alloc(dirIno, name, layer.KindDir, meta)
+func (u *fullMemUpper) Mkdir(_ context.Context, dirIno fstree.Ino, name string, meta fstree.CreateMeta) (fstree.Attr, error) {
+	return u.alloc(dirIno, name, fstree.KindDir, meta)
 }
 
-func (u *fullMemUpper) Symlink(_ context.Context, dirIno layer.Ino, name, target string, meta layer.CreateMeta) (layer.Attr, error) {
-	a, err := u.alloc(dirIno, name, layer.KindSymlink, meta)
+func (u *fullMemUpper) Symlink(_ context.Context, dirIno fstree.Ino, name, target string, meta fstree.CreateMeta) (fstree.Attr, error) {
+	a, err := u.alloc(dirIno, name, fstree.KindSymlink, meta)
 	if err != nil {
-		return layer.Attr{}, err
+		return fstree.Attr{}, err
 	}
 	u.symlinks[a.Ino] = target
 	return a, nil
 }
 
-func (u *fullMemUpper) Mknod(_ context.Context, dirIno layer.Ino, name string, kind layer.Kind, meta layer.CreateMeta) (layer.Attr, error) {
+func (u *fullMemUpper) Mknod(_ context.Context, dirIno fstree.Ino, name string, kind fstree.Kind, meta fstree.CreateMeta) (fstree.Attr, error) {
 	return u.alloc(dirIno, name, kind, meta)
 }
 
-func (u *fullMemUpper) Link(_ context.Context, dirIno layer.Ino, name string, targetIno layer.Ino) (layer.Attr, error) {
+func (u *fullMemUpper) Link(_ context.Context, dirIno fstree.Ino, name string, targetIno fstree.Ino) (fstree.Attr, error) {
 	u.mutations++
 	dm, ok := u.dirs[dirIno]
 	if !ok {
-		return layer.Attr{}, fmt.Errorf("missing dir %d", dirIno)
+		return fstree.Attr{}, fmt.Errorf("missing dir %d", dirIno)
 	}
 	if _, exists := dm[name]; exists {
-		return layer.Attr{}, fmt.Errorf("entry %q already exists in dir %d", name, dirIno)
+		return fstree.Attr{}, fmt.Errorf("entry %q already exists in dir %d", name, dirIno)
 	}
 	a, ok := u.attrs[targetIno]
 	if !ok {
-		return layer.Attr{}, fmt.Errorf("missing target inode %d", targetIno)
+		return fstree.Attr{}, fmt.Errorf("missing target inode %d", targetIno)
 	}
 	dm[name] = targetIno
 	a.Nlink++
@@ -189,7 +189,7 @@ func (u *fullMemUpper) Link(_ context.Context, dirIno layer.Ino, name string, ta
 	return a, nil
 }
 
-func (u *fullMemUpper) Unlink(_ context.Context, dirIno layer.Ino, name string) error {
+func (u *fullMemUpper) Unlink(_ context.Context, dirIno fstree.Ino, name string) error {
 	u.mutations++
 	dm, ok := u.dirs[dirIno]
 	if !ok {
@@ -199,7 +199,7 @@ func (u *fullMemUpper) Unlink(_ context.Context, dirIno layer.Ino, name string) 
 	if !ok {
 		return fmt.Errorf("missing entry %q in dir %d", name, dirIno)
 	}
-	if u.attrs[child].Kind == layer.KindDir {
+	if u.attrs[child].Kind == fstree.KindDir {
 		return fmt.Errorf("cannot unlink dir %q", name)
 	}
 	delete(dm, name)
@@ -212,7 +212,7 @@ func (u *fullMemUpper) Unlink(_ context.Context, dirIno layer.Ino, name string) 
 	return nil
 }
 
-func (u *fullMemUpper) Rmdir(_ context.Context, dirIno layer.Ino, name string) error {
+func (u *fullMemUpper) Rmdir(_ context.Context, dirIno fstree.Ino, name string) error {
 	u.mutations++
 	dm, ok := u.dirs[dirIno]
 	if !ok {
@@ -232,7 +232,7 @@ func (u *fullMemUpper) Rmdir(_ context.Context, dirIno layer.Ino, name string) e
 	return nil
 }
 
-func (u *fullMemUpper) Rename(_ context.Context, oldDir layer.Ino, oldName string, newDir layer.Ino, newName string) error {
+func (u *fullMemUpper) Rename(_ context.Context, oldDir fstree.Ino, oldName string, newDir fstree.Ino, newName string) error {
 	u.mutations++
 	odm, ok := u.dirs[oldDir]
 	if !ok {
@@ -254,7 +254,7 @@ func (u *fullMemUpper) Rename(_ context.Context, oldDir layer.Ino, oldName strin
 	return nil
 }
 
-func (u *fullMemUpper) WriteFilesBatch(_ context.Context, writes []layer.FileDataWrite) error {
+func (u *fullMemUpper) WriteFilesBatch(_ context.Context, writes []fstree.FileDataWrite) error {
 	u.mutations++
 	for _, w := range writes {
 		switch {
@@ -309,11 +309,11 @@ func (u *fullMemUpper) WriteFilesBatch(_ context.Context, writes []layer.FileDat
 	return nil
 }
 
-func (u *fullMemUpper) SetAttr(_ context.Context, ino layer.Ino, in layer.SetAttrInput) (layer.Attr, error) {
+func (u *fullMemUpper) SetAttr(_ context.Context, ino fstree.Ino, in fstree.SetAttrInput) (fstree.Attr, error) {
 	u.mutations++
 	a, ok := u.attrs[ino]
 	if !ok {
-		return layer.Attr{}, layer.ErrNotFound
+		return fstree.Attr{}, fstree.ErrNotFound
 	}
 	a.Ino = ino
 	if in.Mode != nil {
@@ -341,10 +341,10 @@ func (u *fullMemUpper) SetAttr(_ context.Context, ino layer.Ino, in layer.SetAtt
 	return a, nil
 }
 
-func (u *fullMemUpper) SetXattr(_ context.Context, ino layer.Ino, name string, value []byte) error {
+func (u *fullMemUpper) SetXattr(_ context.Context, ino fstree.Ino, name string, value []byte) error {
 	u.mutations++
 	if _, ok := u.attrs[ino]; !ok {
-		return layer.ErrNotFound
+		return fstree.ErrNotFound
 	}
 	if u.xattrs[ino] == nil {
 		u.xattrs[ino] = make(map[string][]byte)
@@ -353,10 +353,10 @@ func (u *fullMemUpper) SetXattr(_ context.Context, ino layer.Ino, name string, v
 	return nil
 }
 
-func (u *fullMemUpper) RemoveXattr(_ context.Context, ino layer.Ino, name string) error {
+func (u *fullMemUpper) RemoveXattr(_ context.Context, ino fstree.Ino, name string) error {
 	u.mutations++
 	if _, ok := u.attrs[ino]; !ok {
-		return layer.ErrNotFound
+		return fstree.ErrNotFound
 	}
 	if xm := u.xattrs[ino]; xm != nil {
 		delete(xm, name)
@@ -370,7 +370,7 @@ func (u *fullMemUpper) RemoveXattr(_ context.Context, ino layer.Ino, name string
 func (u *fullMemUpper) QuotaLimits() (int64, int64)  { return u.maxBytes, u.maxFiles }
 func (u *fullMemUpper) CurrentUsage() (int64, int64) { return u.usedBytes, u.usedFiles }
 
-func (u *fullMemUpper) linkCount(ino layer.Ino) int {
+func (u *fullMemUpper) linkCount(ino fstree.Ino) int {
 	n := 0
 	for _, dm := range u.dirs {
 		for _, c := range dm {
@@ -383,7 +383,7 @@ func (u *fullMemUpper) linkCount(ino layer.Ino) int {
 }
 
 type pathSnapshot struct {
-	Kind          layer.Kind
+	Kind          fstree.Kind
 	Mode          uint32
 	UID           uint32
 	GID           uint32
@@ -398,9 +398,9 @@ type pathSnapshot struct {
 }
 
 func (u *fullMemUpper) snapshotByPath() map[string]pathSnapshot {
-	pathsByIno := make(map[layer.Ino][]string)
-	var walk func(dir layer.Ino, prefix string)
-	walk = func(dir layer.Ino, prefix string) {
+	pathsByIno := make(map[fstree.Ino][]string)
+	var walk func(dir fstree.Ino, prefix string)
+	walk = func(dir fstree.Ino, prefix string) {
 		pathsByIno[dir] = append(pathsByIno[dir], prefix)
 		dm := u.dirs[dir]
 		names := make([]string, 0, len(dm))
@@ -414,14 +414,14 @@ func (u *fullMemUpper) snapshotByPath() map[string]pathSnapshot {
 			if prefix != "/" {
 				p = prefix + "/" + name
 			}
-			if u.attrs[child].Kind == layer.KindDir {
+			if u.attrs[child].Kind == fstree.KindDir {
 				walk(child, p)
 			} else {
 				pathsByIno[child] = append(pathsByIno[child], p)
 			}
 		}
 	}
-	walk(layer.RootIno, "/")
+	walk(fstree.RootIno, "/")
 
 	out := make(map[string]pathSnapshot)
 	for ino, paths := range pathsByIno {
@@ -457,7 +457,7 @@ type richTestDisk struct {
 	nextLBA  uint64
 }
 
-func newRichTestDisk(t *testing.T, inodes []layer.ExportedInode, objs map[objectstore.ObjectKey][]byte) *richTestDisk {
+func newRichTestDisk(t *testing.T, inodes []fstree.ExportedInode, objs map[objectstore.ObjectKey][]byte) *richTestDisk {
 	t.Helper()
 	bundle, err := ext4meta.SynthesizeBundle(inodes, testDiskSizeBytes)
 	if err != nil {
@@ -469,7 +469,7 @@ func newRichTestDisk(t *testing.T, inodes []layer.ExportedInode, objs map[object
 	}
 	t.Cleanup(func() { _ = ic.Close() })
 
-	img, err := ic.Acquire(t.Context(), nextTestLayerID("inc-diff"), func(context.Context) (*ext4meta.Bundle, error) {
+	img, err := ic.Acquire(t.Context(), nextTestTreeID("inc-diff"), func(context.Context) (*ext4meta.Bundle, error) {
 		return bundle, nil
 	}, mapExtentReader{objs: objs})
 	if err != nil {
@@ -501,9 +501,9 @@ func newRichTestDisk(t *testing.T, inodes []layer.ExportedInode, objs map[object
 		t.Fatalf("LoadBaseManifest: %v", err)
 	}
 
-	initFiles := make(map[layer.Ino][]byte)
+	initFiles := make(map[fstree.Ino][]byte)
 	for _, ino := range inodes {
-		if ino.Attr.Kind != layer.KindRegular || ino.Attr.Size <= 0 {
+		if ino.Attr.Kind != fstree.KindRegular || ino.Attr.Size <= 0 {
 			continue
 		}
 		buf := make([]byte, ino.Attr.Size)
@@ -671,9 +671,9 @@ func (d *richTestDisk) diffCommit(t *testing.T, expectFallback bool) *ext4blk.In
 func assertIncMatchesFullFS(t *testing.T, inc *ext4blk.IncrementalFS, prev *ext4meta.BaseManifest, full *ext4blk.ParsedFS) {
 	t.Helper()
 	prevByExt4 := prev.ByExt4Ino()
-	prevLayerToExt4 := make(map[layer.Ino]uint32, len(prev.Entries))
+	prevLayerToExt4 := make(map[fstree.Ino]uint32, len(prev.Entries))
 	for i := range prev.Entries {
-		prevLayerToExt4[prev.Entries[i].LayerIno] = prev.Entries[i].Ext4Ino
+		prevLayerToExt4[prev.Entries[i].TreeIno] = prev.Entries[i].Ext4Ino
 	}
 
 	gotInos := make(map[uint32]struct{}, len(prev.Entries)+len(inc.Updated))
@@ -726,7 +726,7 @@ func assertIncMatchesFullFS(t *testing.T, inc *ext4blk.IncrementalFS, prev *ext4
 			pe.SymlinkTarget != want.SymlinkTarget || !pe.Attr.Mtime.Equal(want.Mtime) {
 			t.Errorf("untouched inode %d diverged from ReadFS:\nprev %+v\nwant %+v", ext4Ino, pe.Attr, want)
 		}
-		if pe.Attr.Kind == layer.KindRegular && pe.Attr.Size != want.Size {
+		if pe.Attr.Kind == fstree.KindRegular && pe.Attr.Size != want.Size {
 			t.Errorf("untouched regular inode %d size = %d, want %d", ext4Ino, pe.Attr.Size, want.Size)
 		}
 		if !reflect.DeepEqual(pe.Xattrs, want.Xattrs) {
@@ -738,7 +738,7 @@ func assertIncMatchesFullFS(t *testing.T, inc *ext4blk.IncrementalFS, prev *ext4
 		if !reflect.DeepEqual(pe.MetaLBAs, want.MetaLBAs) {
 			t.Errorf("untouched inode %d metaLBAs = %+v, want %+v", ext4Ino, pe.MetaLBAs, want.MetaLBAs)
 		}
-		if pe.Attr.Kind == layer.KindDir {
+		if pe.Attr.Kind == fstree.KindDir {
 			prevEntries := make([]ext4blk.ParsedDirEntry, 0, len(pe.Entries))
 			for _, de := range pe.Entries {
 				prevEntries = append(prevEntries, ext4blk.ParsedDirEntry{
@@ -763,11 +763,11 @@ func assertManifestsEquivalent(t *testing.T, got, want *ext4meta.BaseManifest) {
 		t.Fatalf("len(Entries) got=%d want=%d", len(got.Entries), len(want.Entries))
 	}
 
-	gotLayerToExt4 := make(map[layer.Ino]uint32, len(got.Entries))
-	wantLayerToExt4 := make(map[layer.Ino]uint32, len(want.Entries))
+	gotLayerToExt4 := make(map[fstree.Ino]uint32, len(got.Entries))
+	wantLayerToExt4 := make(map[fstree.Ino]uint32, len(want.Entries))
 	for i := range got.Entries {
-		gotLayerToExt4[got.Entries[i].LayerIno] = got.Entries[i].Ext4Ino
-		wantLayerToExt4[want.Entries[i].LayerIno] = want.Entries[i].Ext4Ino
+		gotLayerToExt4[got.Entries[i].TreeIno] = got.Entries[i].Ext4Ino
+		wantLayerToExt4[want.Entries[i].TreeIno] = want.Entries[i].Ext4Ino
 	}
 
 	for i := range got.Entries {
@@ -780,7 +780,7 @@ func assertManifestsEquivalent(t *testing.T, got, want *ext4meta.BaseManifest) {
 			g.Attr.Rdev != w.Attr.Rdev || !g.Attr.Atime.Equal(w.Attr.Atime) || !g.Attr.Mtime.Equal(w.Attr.Mtime) || !g.Attr.Ctime.Equal(w.Attr.Ctime) {
 			t.Errorf("entry ext4=%d attr mismatch:\ngot  %+v\nwant %+v", g.Ext4Ino, g.Attr, w.Attr)
 		}
-		if g.Attr.Kind != layer.KindDir && g.Attr.Size != w.Attr.Size {
+		if g.Attr.Kind != fstree.KindDir && g.Attr.Size != w.Attr.Size {
 			t.Errorf("entry ext4=%d size got=%d want=%d", g.Ext4Ino, g.Attr.Size, w.Attr.Size)
 		}
 		if g.SymlinkTarget != w.SymlinkTarget {
@@ -818,7 +818,7 @@ func sortedMapKeys[V any](m map[string]V) []string {
 	return keys
 }
 
-func makeBaseRichTree(t *testing.T) ([]layer.ExportedInode, map[objectstore.ObjectKey][]byte) {
+func makeBaseRichTree(t *testing.T) ([]fstree.ExportedInode, map[objectstore.ObjectKey][]byte) {
 	t.Helper()
 	now := time.Unix(1700000000, 0).UTC()
 	const bs = ext4meta.BlockSize
@@ -833,9 +833,9 @@ func makeBaseRichTree(t *testing.T) ([]layer.ExportedInode, map[objectstore.Obje
 	k3 := objectstore.ObjectKey("01900000-0000-7000-8000-000000000103")
 	objs[k3] = makePattern(2*bs, 3)
 
-	var depth1Extents []layer.FileExtent
+	var depth1Extents []fstree.FileExtent
 	for i := range 8 {
-		depth1Extents = append(depth1Extents, layer.FileExtent{
+		depth1Extents = append(depth1Extents, fstree.FileExtent{
 			FileOffset:   int64(i*2) * bs,
 			Length:       bs,
 			Key:          k2,
@@ -845,36 +845,36 @@ func makeBaseRichTree(t *testing.T) ([]layer.ExportedInode, map[objectstore.Obje
 
 	slowTarget := strings.Repeat("slow-symlink-segment/", 5)
 
-	inodes := []layer.ExportedInode{
+	inodes := []fstree.ExportedInode{
 		{
-			Attr: layer.Attr{
-				Ino: layer.RootIno, Kind: layer.KindDir, Mode: 0o755, Nlink: 5,
+			Attr: fstree.Attr{
+				Ino: fstree.RootIno, Kind: fstree.KindDir, Mode: 0o755, Nlink: 5,
 				Atime: now, Mtime: now, Ctime: now,
 			},
-			ParentIno: layer.RootIno,
-			Entries: []layer.DirEntry{
-				{Name: "data.bin", Ino: 2, Kind: layer.KindRegular},
-				{Name: "depth1.bin", Ino: 3, Kind: layer.KindRegular},
-				{Name: "slow.lnk", Ino: 4, Kind: layer.KindSymlink},
-				{Name: "dirA", Ino: 5, Kind: layer.KindDir},
-				{Name: "dirB", Ino: 6, Kind: layer.KindDir},
-				{Name: "keep", Ino: 7, Kind: layer.KindDir},
+			ParentIno: fstree.RootIno,
+			Entries: []fstree.DirEntry{
+				{Name: "data.bin", Ino: 2, Kind: fstree.KindRegular},
+				{Name: "depth1.bin", Ino: 3, Kind: fstree.KindRegular},
+				{Name: "slow.lnk", Ino: 4, Kind: fstree.KindSymlink},
+				{Name: "dirA", Ino: 5, Kind: fstree.KindDir},
+				{Name: "dirB", Ino: 6, Kind: fstree.KindDir},
+				{Name: "keep", Ino: 7, Kind: fstree.KindDir},
 			},
 		},
 		{
-			Attr: layer.Attr{
-				Ino: 2, Kind: layer.KindRegular, Mode: 0o644, Nlink: 1, Size: 4 * bs,
+			Attr: fstree.Attr{
+				Ino: 2, Kind: fstree.KindRegular, Mode: 0o644, Nlink: 1, Size: 4 * bs,
 				Atime: now, Mtime: now, Ctime: now,
 			},
-			ParentIno: layer.RootIno,
-			Extents:   []layer.FileExtent{{FileOffset: 0, Length: 4 * bs, Key: k1, ObjectOffset: 0}},
+			ParentIno: fstree.RootIno,
+			Extents:   []fstree.FileExtent{{FileOffset: 0, Length: 4 * bs, Key: k1, ObjectOffset: 0}},
 		},
 		{
-			Attr: layer.Attr{
-				Ino: 3, Kind: layer.KindRegular, Mode: 0o600, Nlink: 1, Size: 16 * bs,
+			Attr: fstree.Attr{
+				Ino: 3, Kind: fstree.KindRegular, Mode: 0o600, Nlink: 1, Size: 16 * bs,
 				Atime: now, Mtime: now, Ctime: now,
 			},
-			ParentIno: layer.RootIno,
+			ParentIno: fstree.RootIno,
 			Xattrs: map[string][]byte{
 				"user.ext_big": bytes.Repeat([]byte("V"), 320),
 				"user.ext_tag": []byte("ext_tag_val_1"),
@@ -882,75 +882,75 @@ func makeBaseRichTree(t *testing.T) ([]layer.ExportedInode, map[objectstore.Obje
 			Extents: depth1Extents,
 		},
 		{
-			Attr: layer.Attr{
-				Ino: 4, Kind: layer.KindSymlink, Mode: 0o777, Nlink: 1, Size: int64(len(slowTarget)),
+			Attr: fstree.Attr{
+				Ino: 4, Kind: fstree.KindSymlink, Mode: 0o777, Nlink: 1, Size: int64(len(slowTarget)),
 				Atime: now, Mtime: now, Ctime: now,
 			},
-			ParentIno:     layer.RootIno,
+			ParentIno:     fstree.RootIno,
 			SymlinkTarget: slowTarget,
 		},
 		{
-			Attr: layer.Attr{
-				Ino: 5, Kind: layer.KindDir, Mode: 0o755, Nlink: 3,
+			Attr: fstree.Attr{
+				Ino: 5, Kind: fstree.KindDir, Mode: 0o755, Nlink: 3,
 				Atime: now, Mtime: now, Ctime: now,
 			},
-			ParentIno: layer.RootIno,
-			Entries: []layer.DirEntry{
-				{Name: "sub", Ino: 8, Kind: layer.KindDir},
-				{Name: "orphan.bin", Ino: 9, Kind: layer.KindRegular},
+			ParentIno: fstree.RootIno,
+			Entries: []fstree.DirEntry{
+				{Name: "sub", Ino: 8, Kind: fstree.KindDir},
+				{Name: "orphan.bin", Ino: 9, Kind: fstree.KindRegular},
 			},
 		},
 		{
-			Attr: layer.Attr{
-				Ino: 6, Kind: layer.KindDir, Mode: 0o755, Nlink: 2,
+			Attr: fstree.Attr{
+				Ino: 6, Kind: fstree.KindDir, Mode: 0o755, Nlink: 2,
 				Atime: now, Mtime: now, Ctime: now,
 			},
-			ParentIno: layer.RootIno,
+			ParentIno: fstree.RootIno,
 		},
 		{
-			Attr: layer.Attr{
-				Ino: 7, Kind: layer.KindDir, Mode: 0o755, Nlink: 2,
+			Attr: fstree.Attr{
+				Ino: 7, Kind: fstree.KindDir, Mode: 0o755, Nlink: 2,
 				Atime: now, Mtime: now, Ctime: now,
 			},
-			ParentIno: layer.RootIno,
-			Entries: []layer.DirEntry{
-				{Name: "shared.bin", Ino: 10, Kind: layer.KindRegular},
-			},
-		},
-		{
-			Attr: layer.Attr{
-				Ino: 8, Kind: layer.KindDir, Mode: 0o755, Nlink: 2,
-				Atime: now, Mtime: now, Ctime: now,
-			},
-			ParentIno: 5,
-			Entries: []layer.DirEntry{
-				{Name: "deep.bin", Ino: 11, Kind: layer.KindRegular},
-				{Name: "shared_link.bin", Ino: 10, Kind: layer.KindRegular},
+			ParentIno: fstree.RootIno,
+			Entries: []fstree.DirEntry{
+				{Name: "shared.bin", Ino: 10, Kind: fstree.KindRegular},
 			},
 		},
 		{
-			Attr: layer.Attr{
-				Ino: 9, Kind: layer.KindRegular, Mode: 0o644, Nlink: 1, Size: 2 * bs,
+			Attr: fstree.Attr{
+				Ino: 8, Kind: fstree.KindDir, Mode: 0o755, Nlink: 2,
 				Atime: now, Mtime: now, Ctime: now,
 			},
 			ParentIno: 5,
-			Extents:   []layer.FileExtent{{FileOffset: 0, Length: 2 * bs, Key: k3, ObjectOffset: 0}},
+			Entries: []fstree.DirEntry{
+				{Name: "deep.bin", Ino: 11, Kind: fstree.KindRegular},
+				{Name: "shared_link.bin", Ino: 10, Kind: fstree.KindRegular},
+			},
 		},
 		{
-			Attr: layer.Attr{
-				Ino: 10, Kind: layer.KindRegular, Mode: 0o644, Nlink: 2, Size: 2 * bs,
+			Attr: fstree.Attr{
+				Ino: 9, Kind: fstree.KindRegular, Mode: 0o644, Nlink: 1, Size: 2 * bs,
+				Atime: now, Mtime: now, Ctime: now,
+			},
+			ParentIno: 5,
+			Extents:   []fstree.FileExtent{{FileOffset: 0, Length: 2 * bs, Key: k3, ObjectOffset: 0}},
+		},
+		{
+			Attr: fstree.Attr{
+				Ino: 10, Kind: fstree.KindRegular, Mode: 0o644, Nlink: 2, Size: 2 * bs,
 				Atime: now, Mtime: now, Ctime: now,
 			},
 			ParentIno: 7,
-			Extents:   []layer.FileExtent{{FileOffset: 0, Length: 2 * bs, Key: k3, ObjectOffset: 0}},
+			Extents:   []fstree.FileExtent{{FileOffset: 0, Length: 2 * bs, Key: k3, ObjectOffset: 0}},
 		},
 		{
-			Attr: layer.Attr{
-				Ino: 11, Kind: layer.KindRegular, Mode: 0o644, Nlink: 1, Size: 2 * bs,
+			Attr: fstree.Attr{
+				Ino: 11, Kind: fstree.KindRegular, Mode: 0o644, Nlink: 1, Size: 2 * bs,
 				Atime: now, Mtime: now, Ctime: now,
 			},
 			ParentIno: 8,
-			Extents:   []layer.FileExtent{{FileOffset: 0, Length: 2 * bs, Key: k3, ObjectOffset: 0}},
+			Extents:   []fstree.FileExtent{{FileOffset: 0, Length: 2 * bs, Key: k3, ObjectOffset: 0}},
 		},
 	}
 	return inodes, objs
@@ -1393,32 +1393,32 @@ func TestReadFSIncrementalDirtyRatioFallbackAndQuota(t *testing.T) {
 	const numFiles = 160
 	now := time.Unix(1700000000, 0).UTC()
 
-	rootEntries := make([]layer.DirEntry, 0, numFiles)
-	inodes := make([]layer.ExportedInode, 0, numFiles+1)
+	rootEntries := make([]fstree.DirEntry, 0, numFiles)
+	inodes := make([]fstree.ExportedInode, 0, numFiles+1)
 	for i := range numFiles {
-		ino := layer.Ino(i + 2)
-		rootEntries = append(rootEntries, layer.DirEntry{
+		ino := fstree.Ino(i + 2)
+		rootEntries = append(rootEntries, fstree.DirEntry{
 			Name: fmt.Sprintf("f_%03d.bin", i),
 			Ino:  ino,
-			Kind: layer.KindRegular,
+			Kind: fstree.KindRegular,
 		})
-		inodes = append(inodes, layer.ExportedInode{
-			Attr: layer.Attr{
-				Ino: ino, Kind: layer.KindRegular, Mode: 0o644, Nlink: 1, Size: 0,
+		inodes = append(inodes, fstree.ExportedInode{
+			Attr: fstree.Attr{
+				Ino: ino, Kind: fstree.KindRegular, Mode: 0o644, Nlink: 1, Size: 0,
 				Atime: now, Mtime: now, Ctime: now,
 			},
-			ParentIno: layer.RootIno,
+			ParentIno: fstree.RootIno,
 		})
 	}
-	slices.SortFunc(rootEntries, func(a, b layer.DirEntry) int {
+	slices.SortFunc(rootEntries, func(a, b fstree.DirEntry) int {
 		return cmp.Compare(a.Name, b.Name)
 	})
-	allInodes := append([]layer.ExportedInode{{
-		Attr: layer.Attr{
-			Ino: layer.RootIno, Kind: layer.KindDir, Mode: 0o755, Nlink: 2,
+	allInodes := append([]fstree.ExportedInode{{
+		Attr: fstree.Attr{
+			Ino: fstree.RootIno, Kind: fstree.KindDir, Mode: 0o755, Nlink: 2,
 			Atime: now, Mtime: now, Ctime: now,
 		},
-		ParentIno: layer.RootIno,
+		ParentIno: fstree.RootIno,
 		Entries:   rootEntries,
 	}}, inodes...)
 
@@ -1468,10 +1468,10 @@ type batchFullMemUpper struct {
 	batchCalls int
 }
 
-func (b *batchFullMemUpper) ApplyTreeOpsBatch(ctx context.Context, ops []layer.TreeOp) (layer.TreeBatchResult, error) {
+func (b *batchFullMemUpper) ApplyTreeOpsBatch(ctx context.Context, ops []fstree.TreeOp) (fstree.TreeBatchResult, error) {
 	b.batchCalls++
-	tempToIno := make(map[uint32]layer.Ino)
-	resolve := func(ref layer.BatchIno) (layer.Ino, error) {
+	tempToIno := make(map[uint32]fstree.Ino)
+	resolve := func(ref fstree.BatchIno) (fstree.Ino, error) {
 		if ref.TempID > 0 {
 			ino, ok := tempToIno[ref.TempID]
 			if !ok {
@@ -1483,149 +1483,149 @@ func (b *batchFullMemUpper) ApplyTreeOpsBatch(ctx context.Context, ops []layer.T
 	}
 	for _, op := range ops {
 		switch op.Kind {
-		case layer.TreeOpCreateFile:
+		case fstree.TreeOpCreateFile:
 			dir, err := resolve(op.Dir)
 			if err != nil {
-				return layer.TreeBatchResult{}, err
+				return fstree.TreeBatchResult{}, err
 			}
 			a, err := b.CreateFile(ctx, dir, op.Name, op.CreateMeta)
 			if err != nil {
-				return layer.TreeBatchResult{}, err
+				return fstree.TreeBatchResult{}, err
 			}
 			if op.AssignTempID > 0 {
 				tempToIno[op.AssignTempID] = a.Ino
 			}
-		case layer.TreeOpMkdir:
+		case fstree.TreeOpMkdir:
 			dir, err := resolve(op.Dir)
 			if err != nil {
-				return layer.TreeBatchResult{}, err
+				return fstree.TreeBatchResult{}, err
 			}
 			a, err := b.Mkdir(ctx, dir, op.Name, op.CreateMeta)
 			if err != nil {
-				return layer.TreeBatchResult{}, err
+				return fstree.TreeBatchResult{}, err
 			}
 			if op.AssignTempID > 0 {
 				tempToIno[op.AssignTempID] = a.Ino
 			}
-		case layer.TreeOpSymlink:
+		case fstree.TreeOpSymlink:
 			dir, err := resolve(op.Dir)
 			if err != nil {
-				return layer.TreeBatchResult{}, err
+				return fstree.TreeBatchResult{}, err
 			}
 			a, err := b.Symlink(ctx, dir, op.Name, op.SymlinkTarget, op.CreateMeta)
 			if err != nil {
-				return layer.TreeBatchResult{}, err
+				return fstree.TreeBatchResult{}, err
 			}
 			if op.AssignTempID > 0 {
 				tempToIno[op.AssignTempID] = a.Ino
 			}
-		case layer.TreeOpMknod:
+		case fstree.TreeOpMknod:
 			dir, err := resolve(op.Dir)
 			if err != nil {
-				return layer.TreeBatchResult{}, err
+				return fstree.TreeBatchResult{}, err
 			}
 			a, err := b.Mknod(ctx, dir, op.Name, op.EntryKind, op.CreateMeta)
 			if err != nil {
-				return layer.TreeBatchResult{}, err
+				return fstree.TreeBatchResult{}, err
 			}
 			if op.AssignTempID > 0 {
 				tempToIno[op.AssignTempID] = a.Ino
 			}
-		case layer.TreeOpLink:
+		case fstree.TreeOpLink:
 			dir, err := resolve(op.Dir)
 			if err != nil {
-				return layer.TreeBatchResult{}, err
+				return fstree.TreeBatchResult{}, err
 			}
 			target, err := resolve(op.Target)
 			if err != nil {
-				return layer.TreeBatchResult{}, err
+				return fstree.TreeBatchResult{}, err
 			}
 			if _, err := b.Link(ctx, dir, op.Name, target); err != nil {
-				return layer.TreeBatchResult{}, err
+				return fstree.TreeBatchResult{}, err
 			}
-		case layer.TreeOpUnlink:
+		case fstree.TreeOpUnlink:
 			dir, err := resolve(op.Dir)
 			if err != nil {
-				return layer.TreeBatchResult{}, err
+				return fstree.TreeBatchResult{}, err
 			}
 			if err := b.Unlink(ctx, dir, op.Name); err != nil {
-				return layer.TreeBatchResult{}, err
+				return fstree.TreeBatchResult{}, err
 			}
-		case layer.TreeOpRmdir:
+		case fstree.TreeOpRmdir:
 			dir, err := resolve(op.Dir)
 			if err != nil {
-				return layer.TreeBatchResult{}, err
+				return fstree.TreeBatchResult{}, err
 			}
 			if err := b.Rmdir(ctx, dir, op.Name); err != nil {
-				return layer.TreeBatchResult{}, err
+				return fstree.TreeBatchResult{}, err
 			}
-		case layer.TreeOpRename:
+		case fstree.TreeOpRename:
 			oldDir, err := resolve(op.Dir)
 			if err != nil {
-				return layer.TreeBatchResult{}, err
+				return fstree.TreeBatchResult{}, err
 			}
 			newDir, err := resolve(op.NewDir)
 			if err != nil {
-				return layer.TreeBatchResult{}, err
+				return fstree.TreeBatchResult{}, err
 			}
 			if err := b.Rename(ctx, oldDir, op.Name, newDir, op.NewName); err != nil {
-				return layer.TreeBatchResult{}, err
+				return fstree.TreeBatchResult{}, err
 			}
-		case layer.TreeOpSetAttr:
+		case fstree.TreeOpSetAttr:
 			target, err := resolve(op.Target)
 			if err != nil {
-				return layer.TreeBatchResult{}, err
+				return fstree.TreeBatchResult{}, err
 			}
 			if _, err := b.SetAttr(ctx, target, op.SetAttr); err != nil {
-				return layer.TreeBatchResult{}, err
+				return fstree.TreeBatchResult{}, err
 			}
-		case layer.TreeOpSetXattr:
+		case fstree.TreeOpSetXattr:
 			target, err := resolve(op.Target)
 			if err != nil {
-				return layer.TreeBatchResult{}, err
+				return fstree.TreeBatchResult{}, err
 			}
 			if err := b.SetXattr(ctx, target, op.XattrName, op.XattrValue); err != nil {
-				return layer.TreeBatchResult{}, err
+				return fstree.TreeBatchResult{}, err
 			}
-		case layer.TreeOpRemoveXattr:
+		case fstree.TreeOpRemoveXattr:
 			target, err := resolve(op.Target)
 			if err != nil {
-				return layer.TreeBatchResult{}, err
+				return fstree.TreeBatchResult{}, err
 			}
 			if err := b.RemoveXattr(ctx, target, op.XattrName); err != nil {
-				return layer.TreeBatchResult{}, err
+				return fstree.TreeBatchResult{}, err
 			}
 		default:
-			return layer.TreeBatchResult{}, fmt.Errorf("unexpected op kind %v", op.Kind)
+			return fstree.TreeBatchResult{}, fmt.Errorf("unexpected op kind %v", op.Kind)
 		}
 	}
-	return layer.TreeBatchResult{TempToIno: tempToIno}, nil
+	return fstree.TreeBatchResult{TempToIno: tempToIno}, nil
 }
 
 func TestReplayDiffToUpperIncrementalDeleteNonEmptyDirWithBatchWriter(t *testing.T) {
 	now := time.Unix(1700000000, 0).UTC()
-	inodes := []layer.ExportedInode{
+	inodes := []fstree.ExportedInode{
 		{
-			Attr:      layer.Attr{Ino: layer.RootIno, Kind: layer.KindDir, Mode: 0o755, Nlink: 3, Atime: now, Mtime: now, Ctime: now},
-			ParentIno: layer.RootIno,
-			Entries: []layer.DirEntry{
-				{Name: "keep.txt", Ino: 2, Kind: layer.KindRegular},
-				{Name: "tmp.ci", Ino: 3, Kind: layer.KindDir},
+			Attr:      fstree.Attr{Ino: fstree.RootIno, Kind: fstree.KindDir, Mode: 0o755, Nlink: 3, Atime: now, Mtime: now, Ctime: now},
+			ParentIno: fstree.RootIno,
+			Entries: []fstree.DirEntry{
+				{Name: "keep.txt", Ino: 2, Kind: fstree.KindRegular},
+				{Name: "tmp.ci", Ino: 3, Kind: fstree.KindDir},
 			},
 		},
 		{
-			Attr:      layer.Attr{Ino: 2, Kind: layer.KindRegular, Mode: 0o644, Nlink: 1, Size: 0, Atime: now, Mtime: now, Ctime: now},
-			ParentIno: layer.RootIno,
+			Attr:      fstree.Attr{Ino: 2, Kind: fstree.KindRegular, Mode: 0o644, Nlink: 1, Size: 0, Atime: now, Mtime: now, Ctime: now},
+			ParentIno: fstree.RootIno,
 		},
 		{
-			Attr:      layer.Attr{Ino: 3, Kind: layer.KindDir, Mode: 0o755, Nlink: 2, Atime: now, Mtime: now, Ctime: now},
-			ParentIno: layer.RootIno,
-			Entries: []layer.DirEntry{
-				{Name: "control", Ino: 4, Kind: layer.KindRegular},
+			Attr:      fstree.Attr{Ino: 3, Kind: fstree.KindDir, Mode: 0o755, Nlink: 2, Atime: now, Mtime: now, Ctime: now},
+			ParentIno: fstree.RootIno,
+			Entries: []fstree.DirEntry{
+				{Name: "control", Ino: 4, Kind: fstree.KindRegular},
 			},
 		},
 		{
-			Attr:      layer.Attr{Ino: 4, Kind: layer.KindRegular, Mode: 0o644, Nlink: 1, Size: 0, Atime: now, Mtime: now, Ctime: now},
+			Attr:      fstree.Attr{Ino: 4, Kind: fstree.KindRegular, Mode: 0o644, Nlink: 1, Size: 0, Atime: now, Mtime: now, Ctime: now},
 			ParentIno: 3,
 		},
 	}
@@ -1684,8 +1684,8 @@ func TestReplayDiffToUpperIncrementalDeleteNonEmptyDirWithBatchWriter(t *testing
 	if nextManifest.ByPath()["/tmp.ci"] != nil || nextManifest.ByPath()["/tmp.ci/control"] != nil {
 		t.Errorf("deleted /tmp.ci still present in manifest: %v", sortedMapKeys(nextManifest.ByPath()))
 	}
-	if _, exists := bw.attrs[tmpDir.LayerIno]; exists {
-		t.Errorf("deleted directory layer inode %d still present in upper", tmpDir.LayerIno)
+	if _, exists := bw.attrs[tmpDir.TreeIno]; exists {
+		t.Errorf("deleted directory layer inode %d still present in upper", tmpDir.TreeIno)
 	}
 	if err := d.dev.CommitSnapshot(snap); err != nil {
 		t.Fatalf("CommitSnapshot: %v", err)

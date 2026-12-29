@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/starsrc/bowl/internal/layer"
+	"github.com/starsrc/bowl/internal/volume/fstree"
 )
 
 const (
@@ -119,63 +119,63 @@ type RawDirEntry struct {
 	Name     string
 }
 
-func layerKindToModeType(k layer.Kind) uint16 {
+func layerKindToModeType(k fstree.Kind) uint16 {
 	switch k {
-	case layer.KindDir:
+	case fstree.KindDir:
 		return ModeDir
-	case layer.KindRegular:
+	case fstree.KindRegular:
 		return ModeRegular
-	case layer.KindSymlink:
+	case fstree.KindSymlink:
 		return ModeSymlink
-	case layer.KindFIFO:
+	case fstree.KindFIFO:
 		return ModeFIFO
-	case layer.KindChar:
+	case fstree.KindChar:
 		return ModeChar
-	case layer.KindBlock:
+	case fstree.KindBlock:
 		return ModeBlock
-	case layer.KindSocket:
+	case fstree.KindSocket:
 		return ModeSocket
 	default:
 		return ModeRegular
 	}
 }
 
-func ModeToLayerKind(mode uint16) layer.Kind {
+func ModeToLayerKind(mode uint16) fstree.Kind {
 	switch mode & ModeTypeMask {
 	case ModeDir:
-		return layer.KindDir
+		return fstree.KindDir
 	case ModeRegular:
-		return layer.KindRegular
+		return fstree.KindRegular
 	case ModeSymlink:
-		return layer.KindSymlink
+		return fstree.KindSymlink
 	case ModeFIFO:
-		return layer.KindFIFO
+		return fstree.KindFIFO
 	case ModeChar:
-		return layer.KindChar
+		return fstree.KindChar
 	case ModeBlock:
-		return layer.KindBlock
+		return fstree.KindBlock
 	case ModeSocket:
-		return layer.KindSocket
+		return fstree.KindSocket
 	default:
 		return 0
 	}
 }
 
-func layerKindToFileType(k layer.Kind) uint8 {
+func layerKindToFileType(k fstree.Kind) uint8 {
 	switch k {
-	case layer.KindDir:
+	case fstree.KindDir:
 		return FTDir
-	case layer.KindRegular:
+	case fstree.KindRegular:
 		return FTRegFile
-	case layer.KindSymlink:
+	case fstree.KindSymlink:
 		return ftSymlink
-	case layer.KindFIFO:
+	case fstree.KindFIFO:
 		return ftFIFO
-	case layer.KindChar:
+	case fstree.KindChar:
 		return ftChrdev
-	case layer.KindBlock:
+	case fstree.KindBlock:
 		return ftBlkdev
-	case layer.KindSocket:
+	case fstree.KindSocket:
 		return ftSock
 	default:
 		return ftUnknown
@@ -481,7 +481,7 @@ func ParseDirBlock(blk []byte) ([]RawDirEntry, error) {
 	return out, nil
 }
 
-func buildDirBlocks(selfExt4, parentExt4 uint32, entries []layer.DirEntry, layerToExt4 map[layer.Ino]uint32) [][]byte {
+func buildDirBlocks(selfExt4, parentExt4 uint32, entries []fstree.DirEntry, layerToExt4 map[fstree.Ino]uint32) [][]byte {
 	type diskEntry struct {
 		ino      uint32
 		fileType uint8

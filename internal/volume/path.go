@@ -10,7 +10,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/starsrc/bowl/internal/layer"
+	"github.com/starsrc/bowl/internal/volume/fstree"
 	"github.com/starsrc/bowl/internal/volume/metadata/sqlcgen"
 )
 
@@ -41,45 +41,45 @@ func pathCoveredByScope(p, scope string) bool {
 	return p == scope || strings.HasPrefix(p, scope+"/")
 }
 
-func (s *Store) StatPath(ctx context.Context, volID VolumeID, ref, path string) (layer.Attr, error) {
-	layerID, cleanPath, err := s.resolveReadablePath(ctx, volID, ref, path)
+func (s *Store) StatPath(ctx context.Context, volID VolumeID, ref, path string) (Attr, error) {
+	treeID, cleanPath, err := s.resolveReadablePath(ctx, volID, ref, path)
 	if err != nil {
-		return layer.Attr{}, err
+		return Attr{}, err
 	}
-	attr, err := s.layers.ResolvePath(ctx, layerID, cleanPath, false)
+	attr, err := s.trees.ResolvePath(ctx, treeID, cleanPath, false)
 	if err != nil {
-		return layer.Attr{}, mapLayerErr(err)
+		return Attr{}, mapTreeErr(err)
 	}
 	return attr, nil
 }
 
-func (s *Store) ReadDir(ctx context.Context, volID VolumeID, ref, path string) ([]layer.DirEntry, error) {
-	layerID, cleanPath, err := s.resolveReadablePath(ctx, volID, ref, path)
+func (s *Store) ReadDir(ctx context.Context, volID VolumeID, ref, path string) ([]DirEntry, error) {
+	treeID, cleanPath, err := s.resolveReadablePath(ctx, volID, ref, path)
 	if err != nil {
 		return nil, err
 	}
-	attr, err := s.layers.ResolvePath(ctx, layerID, cleanPath, true)
+	attr, err := s.trees.ResolvePath(ctx, treeID, cleanPath, true)
 	if err != nil {
-		return nil, mapLayerErr(err)
+		return nil, mapTreeErr(err)
 	}
-	if attr.Kind != layer.KindDir {
-		return nil, fmt.Errorf("%w: %w", ErrInvalidInput, layer.ErrNotDir)
+	if attr.Kind != fstree.KindDir {
+		return nil, fmt.Errorf("%w: %w", ErrInvalidInput, fstree.ErrNotDir)
 	}
-	entries, err := s.layers.ReadDir(ctx, layerID, attr.Ino)
+	entries, err := s.trees.ReadDir(ctx, treeID, attr.Ino)
 	if err != nil {
-		return nil, mapLayerErr(err)
+		return nil, mapTreeErr(err)
 	}
 	return entries, nil
 }
 
 func (s *Store) ReadFile(ctx context.Context, volID VolumeID, ref, path string) ([]byte, error) {
-	layerID, cleanPath, err := s.resolveReadablePath(ctx, volID, ref, path)
+	treeID, cleanPath, err := s.resolveReadablePath(ctx, volID, ref, path)
 	if err != nil {
 		return nil, err
 	}
-	attr, err := s.layers.ResolvePath(ctx, layerID, cleanPath, true)
+	attr, err := s.trees.ResolvePath(ctx, treeID, cleanPath, true)
 	if err != nil {
-		return nil, mapLayerErr(err)
+		return nil, mapTreeErr(err)
 	}
 	if err := requireRegular(attr); err != nil {
 		return nil, err
@@ -91,13 +91,13 @@ func (s *Store) ReadFile(ctx context.Context, volID VolumeID, ref, path string) 
 	buf := make([]byte, attr.Size)
 	var off int64
 	for off < attr.Size {
-		n, err := s.layers.ReadAt(ctx, layerID, attr.Ino, buf[off:], off)
+		n, err := s.trees.ReadAt(ctx, treeID, attr.Ino, buf[off:], off)
 		off += int64(n)
 		if errors.Is(err, io.EOF) {
 			break
 		}
 		if err != nil {
-			return nil, mapLayerErr(err)
+			return nil, mapTreeErr(err)
 		}
 		if n == 0 {
 			break
@@ -129,7 +129,7 @@ func (s *Store) WriteFile(ctx context.Context, volID VolumeID, branch, path stri
 			return err
 		}
 		_, err = u.writeFile(ctx, attr.Ino, bytes.NewReader(data))
-		return mapLayerErr(err)
+		return mapTreeErr(err)
 	})
 }
 
@@ -146,13 +146,13 @@ func (s *Store) DeletePath(ctx context.Context, volID VolumeID, branch, path str
 		}
 		attr, err := u.lookup(ctx, parentIno, name)
 		if err != nil {
-			return mapLayerErr(err)
+			return mapTreeErr(err)
 		}
 		return u.removeEntryRecursive(ctx, parentIno, name, attr)
 	})
 }
 
-func (s *Store) resolveReadablePath(ctx context.Context, volID VolumeID, ref, path string) (layer.LayerID, string, error) {
+func (s *Store) resolveReadablePath(ctx context.Context, volID VolumeID, ref, path string) (fstree.TreeID, string, error) {
 	if ctx == nil {
 		return "", "", ErrNilContext
 	}
@@ -169,11 +169,11 @@ func (s *Store) resolveReadablePath(ctx context.Context, volID VolumeID, ref, pa
 	if err := ctx.Err(); err != nil {
 		return "", "", err
 	}
-	layerID, err := s.resolveReadableLayer(ctx, volID, ref)
+	treeID, err := s.resolveReadableTree(ctx, volID, ref)
 	if err != nil {
 		return "", "", err
 	}
-	return layerID, cleanPath, nil
+	return treeID, cleanPath, nil
 }
 
 func (s *Store) mutateBranchPath(
@@ -207,9 +207,9 @@ func (s *Store) mutateBranchPath(
 	if err != nil {
 		return Branch{}, err
 	}
-	baseLayerID, baseUsage := effectiveBranchLayerAndUsage(branchRow, commitRow)
+	baseTreeID, baseUsage := effectiveBranchTreeAndUsage(branchRow, commitRow)
 
-	u, err := s.openTempUpper(ctx, vol, baseLayerID, baseUsage)
+	u, err := s.openTempUpper(ctx, vol, baseTreeID, baseUsage)
 	if err != nil {
 		return Branch{}, err
 	}
@@ -223,9 +223,9 @@ func (s *Store) mutateBranchPath(
 		updatedRow sqlcgen.VolumeBranch
 		reclaim    []string
 	)
-	consumed, err := u.commitLocked(func(stagingID layer.LayerID, usage Usage) (bool, error) {
-		if _, err := s.layers.Seal(ctx, stagingID); err != nil {
-			return true, mapLayerErr(err)
+	consumed, err := u.commitLocked(func(stagingID fstree.TreeID, usage Usage) (bool, error) {
+		if _, err := s.trees.Seal(ctx, stagingID); err != nil {
+			return true, mapTreeErr(err)
 		}
 		err := s.withWriteTx(ctx, func(q *sqlcgen.Queries) error {
 			if _, err := q.GetVolumeForUpdate(ctx, string(volID)); err != nil {
@@ -247,14 +247,14 @@ func (s *Store) mutateBranchPath(
 			if err := ensureNoActiveBranchRWMountTx(ctx, q, volID, branch, now); err != nil {
 				return err
 			}
-			if curBranch.CommitID != branchRow.CommitID || curBranch.UpperLayerID != branchRow.UpperLayerID {
+			if curBranch.CommitID != branchRow.CommitID || curBranch.UpperTreeID != branchRow.UpperTreeID {
 				return fmt.Errorf("%w: branch %q modified concurrently", ErrConflict, branch)
 			}
-			oldUpper := curBranch.UpperLayerID
+			oldUpper := curBranch.UpperTreeID
 			updatedRow, err = q.SwapBranchUpper(ctx, sqlcgen.SwapBranchUpperParams{
 				VolumeID:     string(volID),
 				Name:         branch,
-				UpperLayerID: string(stagingID),
+				UpperTreeID: string(stagingID),
 				UpperBytes:   usage.Bytes,
 				UpperFiles:   usage.Files,
 				UpdatedAtNs:  now,
@@ -263,7 +263,7 @@ func (s *Store) mutateBranchPath(
 				return err
 			}
 			if oldUpper != "" {
-				oldReclaim, err := collectUnreferencedLayersTx(ctx, q, []string{oldUpper}, now)
+				oldReclaim, err := collectUnreferencedTreesTx(ctx, q, []string{oldUpper}, now)
 				if err != nil {
 					return err
 				}
@@ -275,22 +275,22 @@ func (s *Store) mutateBranchPath(
 	})
 	if err != nil {
 		if consumed {
-			s.reclaimLayerBestEffort(ctx, u.layerID)
+			s.reclaimTreeBestEffort(ctx, u.treeID)
 		}
 		return Branch{}, err
 	}
-	s.reclaimLayersBestEffort(ctx, reclaim)
+	s.reclaimTreesBestEffort(ctx, reclaim)
 	return branchFromRow(updatedRow), nil
 }
 
-func requireRegular(attr layer.Attr) error {
+func requireRegular(attr fstree.Attr) error {
 	switch attr.Kind {
-	case layer.KindRegular:
+	case fstree.KindRegular:
 		return nil
-	case layer.KindDir:
-		return fmt.Errorf("%w: %w", ErrInvalidInput, layer.ErrIsDir)
+	case fstree.KindDir:
+		return fmt.Errorf("%w: %w", ErrInvalidInput, fstree.ErrIsDir)
 	default:
-		return fmt.Errorf("%w: %w", ErrInvalidInput, layer.ErrNotRegular)
+		return fmt.Errorf("%w: %w", ErrInvalidInput, fstree.ErrNotRegular)
 	}
 }
 

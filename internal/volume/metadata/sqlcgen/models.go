@@ -9,20 +9,20 @@ import (
 )
 
 type VolumeBranch struct {
-	VolumeID     string
-	Name         string
-	CommitID     string
-	CreatedAtNs  int64
-	UpdatedAtNs  int64
-	UpperLayerID string
-	UpperBytes   int64
-	UpperFiles   int64
+	VolumeID    string
+	Name        string
+	CommitID    string
+	CreatedAtNs int64
+	UpdatedAtNs int64
+	UpperTreeID string
+	UpperBytes  int64
+	UpperFiles  int64
 }
 
 type VolumeCommit struct {
 	ID            string
 	VolumeID      string
-	LayerID       string
+	TreeID        string
 	ParentIDs     []string
 	MergedSubpath string
 	Message       string
@@ -32,9 +32,23 @@ type VolumeCommit struct {
 	CreatedAtNs   int64
 }
 
-type VolumeLayerCacheEntry struct {
-	LayerID                 string
-	ParentLayerID           string
+type VolumeMount struct {
+	ID            string
+	VolumeID      string
+	Branch        pgtype.Text
+	Mode          string
+	HolderID      string
+	CreatedAtNs   int64
+	HeartbeatAtNs int64
+	ExpiresAtNs   int64
+	CommitID      pgtype.Text
+	PinnedTreeID  string
+	StagingTreeID string
+}
+
+type VolumeTreeCacheEntry struct {
+	TreeID                  string
+	ParentTreeID            string
 	FormatVersion           int32
 	Ext4DiskSizeBytes       int64
 	RawMetaExtents          []byte
@@ -45,20 +59,6 @@ type VolumeLayerCacheEntry struct {
 	Ext4MetaCompressedBytes int64
 	InodeCount              int64
 	CreatedAtNs             int64
-}
-
-type VolumeMount struct {
-	ID             string
-	VolumeID       string
-	Branch         pgtype.Text
-	Mode           string
-	HolderID       string
-	CreatedAtNs    int64
-	HeartbeatAtNs  int64
-	ExpiresAtNs    int64
-	CommitID       pgtype.Text
-	PinnedLayerID  string
-	StagingLayerID string
 }
 
 type VolumeVolume struct {

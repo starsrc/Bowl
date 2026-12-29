@@ -4,7 +4,7 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/starsrc/bowl/internal/layer"
+	"github.com/starsrc/bowl/internal/volume/fstree"
 	"github.com/starsrc/bowl/internal/volume/metadata/sqlcgen"
 )
 
@@ -24,7 +24,7 @@ type volumeSpec struct {
 	name          string
 	kind          Kind
 	imageRef      string
-	parentLayerID layer.LayerID
+	parentTreeID fstree.TreeID
 	initialUsage  Usage
 	defaultBranch string
 	quota         Quota
@@ -46,26 +46,26 @@ func (s *Store) CreateVolume(ctx context.Context, opts CreateOptions) (Volume, C
 		return Volume{}, Commit{}, err
 	}
 
-	layerMeta, err := s.createInitialLayer(ctx, spec.parentLayerID)
+	layerMeta, err := s.createInitialTree(ctx, spec.parentTreeID)
 	if err != nil {
-		return Volume{}, Commit{}, mapLayerErr(err)
+		return Volume{}, Commit{}, mapTreeErr(err)
 	}
 	committed := false
 	defer func() {
 		if !committed {
-			s.reclaimLayerBestEffort(ctx, layerMeta.ID)
+			s.reclaimTreeBestEffort(ctx, layerMeta.ID)
 		}
 	}()
 
-	if _, err := s.layers.Seal(ctx, layerMeta.ID); err != nil {
-		return Volume{}, Commit{}, mapLayerErr(err)
+	if _, err := s.trees.Seal(ctx, layerMeta.ID); err != nil {
+		return Volume{}, Commit{}, mapTreeErr(err)
 	}
-	if _, _, err := s.buildLayerCache(ctx, layerCacheBuildRequest{
-		LayerID:       layerMeta.ID,
-		ParentLayerID: spec.parentLayerID,
+	if _, _, err := s.buildTreeCache(ctx, layerCacheBuildRequest{
+		TreeID:       layerMeta.ID,
+		ParentTreeID: spec.parentTreeID,
 		DiskSizeBytes: spec.quota.MaxBytes,
 	}); err != nil {
-		return Volume{}, Commit{}, mapLayerErr(err)
+		return Volume{}, Commit{}, mapTreeErr(err)
 	}
 
 	vol, commit, err := s.insertVolume(ctx, spec, commitID, layerMeta.ID, opts.Message, opts.Author)
@@ -122,7 +122,7 @@ func (spec *volumeSpec) applySource(rootfs *RootfsSource) error {
 			return err
 		}
 		spec.imageRef = rootfs.ImageRef
-		spec.parentLayerID = rootfs.BaseLayerID
+		spec.parentTreeID = rootfs.BaseTreeID
 		spec.initialUsage = rootfs.BaseUsage
 		return nil
 	default:
@@ -137,7 +137,7 @@ func validateRootfsSource(rootfs *RootfsSource, quota Quota) error {
 	if err := validateNonEmptyText("image ref", rootfs.ImageRef); err != nil {
 		return err
 	}
-	if err := layer.ValidateLayerID(rootfs.BaseLayerID); err != nil {
+	if err := fstree.ValidateTreeID(rootfs.BaseTreeID); err != nil {
 		return fmt.Errorf("%w: %w", ErrInvalidInput, err)
 	}
 	if rootfs.BaseUsage.Bytes < 0 || rootfs.BaseUsage.Files < 0 {
@@ -152,14 +152,14 @@ func validateRootfsSource(rootfs *RootfsSource, quota Quota) error {
 	return nil
 }
 
-func (s *Store) createInitialLayer(ctx context.Context, parentLayerID layer.LayerID) (layer.LayerMeta, error) {
-	if parentLayerID != "" {
-		return s.layers.Clone(ctx, parentLayerID)
+func (s *Store) createInitialTree(ctx context.Context, parentTreeID fstree.TreeID) (fstree.TreeMeta, error) {
+	if parentTreeID != "" {
+		return s.trees.Clone(ctx, parentTreeID)
 	}
-	return s.layers.Create(ctx)
+	return s.trees.Create(ctx)
 }
 
-func (s *Store) insertVolume(ctx context.Context, spec volumeSpec, commitID CommitID, layerID layer.LayerID, message, author string) (Volume, Commit, error) {
+func (s *Store) insertVolume(ctx context.Context, spec volumeSpec, commitID CommitID, treeID fstree.TreeID, message, author string) (Volume, Commit, error) {
 	var (
 		volRow    sqlcgen.VolumeVolume
 		commitRow sqlcgen.VolumeCommit
@@ -187,7 +187,7 @@ func (s *Store) insertVolume(ctx context.Context, spec volumeSpec, commitID Comm
 		commitRow, err = q.InsertCommit(ctx, sqlcgen.InsertCommitParams{
 			ID:            string(commitID),
 			VolumeID:      string(spec.id),
-			LayerID:       string(layerID),
+			TreeID:       string(treeID),
 			ParentIDs:     []string{},
 			Message:       message,
 			Author:        author,
@@ -312,7 +312,7 @@ func (s *Store) DeleteVolume(ctx context.Context, id VolumeID) error {
 		if activeMounts > 0 {
 			return ErrMountActive
 		}
-		volLayers, err := q.ListVolumeLayersForReclaim(ctx, string(id))
+		volLayers, err := q.ListVolumeTreesForReclaim(ctx, string(id))
 		if err != nil {
 			return err
 		}
@@ -323,7 +323,7 @@ func (s *Store) DeleteVolume(ctx context.Context, id VolumeID) error {
 	if err != nil {
 		return err
 	}
-	s.reclaimLayersBestEffort(ctx, reclaimed)
+	s.reclaimTreesBestEffort(ctx, reclaimed)
 	s.removeVolumeDeltaDir(id)
 	return nil
 }

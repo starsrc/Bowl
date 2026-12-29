@@ -3,6 +3,7 @@ package control
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -20,7 +21,6 @@ import (
 
 	"github.com/starsrc/bowl/internal/control/api"
 	"github.com/starsrc/bowl/internal/control/client"
-	"github.com/starsrc/bowl/internal/layer"
 	"github.com/starsrc/bowl/internal/objectstore"
 	"github.com/starsrc/bowl/internal/pg/pgtest"
 	"github.com/starsrc/bowl/internal/volume"
@@ -43,7 +43,7 @@ type mockVolumeStore struct {
 	}
 	lastMergeSubpath string
 	mergeErr         error
-	diffEntries      []layer.DiffEntry
+	diffEntries      []volume.DiffEntry
 	forceErr         error
 }
 
@@ -92,11 +92,11 @@ func (m *mockVolumeStore) CreateVolume(_ context.Context, opts volume.CreateOpti
 	now := time.Now().UTC()
 	var imgRef string
 	var usage volume.Usage
-	var baseLayer layer.LayerID = "layer-init"
+	var baseTree volume.TreeID = "tree-init"
 	if opts.Rootfs != nil {
 		imgRef = opts.Rootfs.ImageRef
 		usage = opts.Rootfs.BaseUsage
-		baseLayer = opts.Rootfs.BaseLayerID
+		baseTree = opts.Rootfs.BaseTreeID
 	}
 	vol := volume.Volume{
 		ID:            id,
@@ -112,7 +112,7 @@ func (m *mockVolumeStore) CreateVolume(_ context.Context, opts volume.CreateOpti
 	commit := volume.Commit{
 		ID:        cid,
 		VolumeID:  id,
-		LayerID:   baseLayer,
+		TreeID:    baseTree,
 		ParentIDs: []volume.CommitID{},
 		Message:   opts.Message,
 		Author:    opts.Author,
@@ -270,7 +270,7 @@ func (m *mockVolumeStore) CommitBranch(_ context.Context, volID volume.VolumeID,
 	c := volume.Commit{
 		ID:        cid,
 		VolumeID:  volID,
-		LayerID:   layer.LayerID(m.nextID("layer")),
+		TreeID:    volume.TreeID(m.nextID("tree")),
 		ParentIDs: []volume.CommitID{br.CommitID},
 		Message:   opts.Message,
 		Author:    opts.Author,
@@ -346,7 +346,7 @@ func (m *mockVolumeStore) ResolveRef(_ context.Context, volID volume.VolumeID, r
 	return volume.Commit{}, volume.ErrNotFound
 }
 
-func (m *mockVolumeStore) Diff(_ context.Context, volID volume.VolumeID, _, _, _ string) ([]layer.DiffEntry, error) {
+func (m *mockVolumeStore) Diff(_ context.Context, volID volume.VolumeID, _, _, _ string) ([]volume.DiffEntry, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if _, ok := m.volumes[volID]; !ok {
@@ -379,7 +379,7 @@ func (m *mockVolumeStore) doMerge(volID volume.VolumeID, targetBranch, subpath s
 	c := volume.Commit{
 		ID:            cid,
 		VolumeID:      volID,
-		LayerID:       layer.LayerID(m.nextID("layer")),
+		TreeID:        volume.TreeID(m.nextID("tree")),
 		ParentIDs:     []volume.CommitID{br.CommitID},
 		MergedSubpath: subpath,
 		Message:       opts.Message,
@@ -392,42 +392,42 @@ func (m *mockVolumeStore) doMerge(volID volume.VolumeID, targetBranch, subpath s
 	return volume.MergeResult{Commit: c}, nil
 }
 
-func (m *mockVolumeStore) StatPath(_ context.Context, volID volume.VolumeID, ref, path string) (layer.Attr, error) {
+func (m *mockVolumeStore) StatPath(_ context.Context, volID volume.VolumeID, ref, path string) (volume.Attr, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	data, ok := m.files[string(volID)+":"+ref+":"+path]
 	if !ok {
-		return layer.Attr{}, volume.ErrNotFound
+		return volume.Attr{}, volume.ErrNotFound
 	}
 	mode := m.fileModes[string(volID)+":"+ref+":"+path]
 	if mode == 0 {
 		mode = 0o644
 	}
-	return layer.Attr{
+	return volume.Attr{
 		Ino:   7,
-		Kind:  layer.KindRegular,
+		Kind:  volume.EntryKindRegular,
 		Mode:  mode,
 		Nlink: 1,
 		Size:  int64(len(data)),
 	}, nil
 }
 
-func (m *mockVolumeStore) ReadDir(_ context.Context, volID volume.VolumeID, ref, path string) ([]layer.DirEntry, error) {
+func (m *mockVolumeStore) ReadDir(_ context.Context, volID volume.VolumeID, ref, path string) ([]volume.DirEntry, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if _, ok := m.volumes[volID]; !ok {
 		return nil, volume.ErrNotFound
 	}
 	prefix := string(volID) + ":" + ref + ":"
-	var entries []layer.DirEntry
+	var entries []volume.DirEntry
 	for k := range m.files {
 		if after, ok := strings.CutPrefix(k, prefix); ok {
 			p := after
 			if path == "/" || strings.HasPrefix(p, strings.TrimRight(path, "/")+"/") {
-				entries = append(entries, layer.DirEntry{
+				entries = append(entries, volume.DirEntry{
 					Name: filepath.Base(p),
 					Ino:  7,
-					Kind: layer.KindRegular,
+					Kind: volume.EntryKindRegular,
 				})
 			}
 		}
@@ -709,9 +709,9 @@ func TestVolumesRoundTripBinaryAndGuards(t *testing.T) {
 		t.Fatalf("LogCommits: len=%d err=%v", len(commits), err)
 	}
 
-	h.volumes.diffEntries = []layer.DiffEntry{
-		{Path: "/a.txt", Kind: layer.DiffAdded, NewKind: layer.KindRegular},
-		{Path: "/b.txt", Kind: layer.DiffDeleted, OldKind: layer.KindRegular},
+	h.volumes.diffEntries = []volume.DiffEntry{
+		{Path: "/a.txt", Kind: volume.DiffAdded, NewKind: volume.EntryKindRegular},
+		{Path: "/b.txt", Kind: volume.DiffDeleted, OldKind: volume.EntryKindRegular},
 	}
 	diff, err := h.tcpClient.DiffVolume(ctx, volID, "feat/auth", "main", "/a.txt")
 	if err != nil || len(diff) != 2 || diff[0].OldKind != "" || diff[0].NewKind != "regular" || diff[1].OldKind != "regular" || diff[1].NewKind != "" {
@@ -826,29 +826,22 @@ func TestErrorMappingCoverage(t *testing.T) {
 		wantStatus int
 		wantCode   string
 	}{
-		{"not_dir", layer.ErrNotDir, http.StatusBadRequest, api.CodeInvalidInput},
-		{"is_dir", layer.ErrIsDir, http.StatusBadRequest, api.CodeInvalidInput},
-		{"not_regular", layer.ErrNotRegular, http.StatusBadRequest, api.CodeInvalidInput},
-		{"out_of_range", layer.ErrOutOfRange, http.StatusBadRequest, api.CodeInvalidInput},
-		{"loop", layer.ErrLoop, http.StatusBadRequest, api.CodeInvalidInput},
-		{"name_too_long_bare", layer.ErrNameTooLong, http.StatusBadRequest, api.CodeInvalidInput},
-		{"name_too_long_wrapped", fmt.Errorf("%w: %w", volume.ErrInvalidInput, fmt.Errorf("%w: %w", layer.ErrNameTooLong, layer.ErrInvalidInput)), http.StatusBadRequest, api.CodeInvalidInput},
-		{"invalid_input_layer", layer.ErrInvalidInput, http.StatusBadRequest, api.CodeInvalidInput},
+		{"invalid_input_ctrl", errInvalidInput, http.StatusBadRequest, api.CodeInvalidInput},
 		{"invalid_input_vol", volume.ErrInvalidInput, http.StatusBadRequest, api.CodeInvalidInput},
+		{"invalid_input_obj", objectstore.ErrInvalidInput, http.StatusBadRequest, api.CodeInvalidInput},
 		{"read_only_vol", volume.ErrReadOnly, http.StatusForbidden, api.CodeForbidden},
-		{"read_only_layer", layer.ErrReadOnly, http.StatusForbidden, api.CodeForbidden},
 		{"protected_branch", volume.ErrProtectedBranch, http.StatusForbidden, api.CodeForbidden},
 		{"not_found_vol", volume.ErrNotFound, http.StatusNotFound, api.CodeNotFound},
-		{"not_found_layer", layer.ErrNotFound, http.StatusNotFound, api.CodeNotFound},
 		{"not_found_obj", objectstore.ErrNotFound, http.StatusNotFound, api.CodeNotFound},
 		{"already_exists", volume.ErrAlreadyExists, http.StatusConflict, api.CodeAlreadyExists},
-		{"already_exists_layer", layer.ErrAlreadyExists, http.StatusConflict, api.CodeAlreadyExists},
 		{"conflict_error", &volume.ConflictError{Conflicts: []volume.Conflict{{Path: "/x", Reason: volume.ConflictBothAdded}}}, http.StatusConflict, api.CodeConflict},
+		{"conflict_sentinel", volume.ErrConflict, http.StatusConflict, api.CodeConflict},
+		{"upper_closed", volume.ErrUpperClosed, http.StatusConflict, api.CodeConflict},
 		{"upper_dirty", volume.ErrUpperDirty, http.StatusConflict, api.CodeConflict},
 		{"mount_active", volume.ErrMountActive, http.StatusConflict, api.CodeMountActive},
-		{"not_empty", layer.ErrNotEmpty, http.StatusConflict, api.CodeConflict},
 		{"quota_exceeded", volume.ErrQuotaExceeded, http.StatusRequestEntityTooLarge, api.CodeQuotaExceeded},
-		{"integrity_mismatch", volume.ErrIntegrityMismatch, http.StatusUnprocessableEntity, api.CodeIntegrityMismatch},
+		{"integrity_mismatch_vol", volume.ErrIntegrityMismatch, http.StatusUnprocessableEntity, api.CodeIntegrityMismatch},
+		{"integrity_mismatch_obj", objectstore.ErrIntegrityMismatch, http.StatusUnprocessableEntity, api.CodeIntegrityMismatch},
 		{"unsupported", errUnsupported, http.StatusNotImplemented, api.CodeUnsupported},
 		{"unknown_internal", errors.New("boom"), http.StatusInternalServerError, api.CodeInternal},
 	}
@@ -860,6 +853,43 @@ func TestErrorMappingCoverage(t *testing.T) {
 				t.Fatalf("mapError(%v) = (%d, %q), want (%d, %q)", tc.err, status, body.Code, tc.wantStatus, tc.wantCode)
 			}
 		})
+	}
+}
+
+func TestAPIResponsesExcludeLayerID(t *testing.T) {
+	now := time.Now().UTC()
+	commitRaw, err := json.Marshal(commitToAPI(volume.Commit{
+		ID:        "cmt-1",
+		VolumeID:  "vol-1",
+		TreeID:    "tree-secret-1",
+		ParentIDs: []volume.CommitID{},
+		CreatedAt: now,
+	}))
+	if err != nil {
+		t.Fatalf("json.Marshal(CommitInfo): %v", err)
+	}
+	if strings.Contains(string(commitRaw), "layer_id") || strings.Contains(string(commitRaw), "tree_id") {
+		t.Fatalf("CommitInfo JSON leaked internal id: %s", commitRaw)
+	}
+
+	mountRaw, err := json.Marshal(mountToAPI(volume.Mount{
+		ID:           "mnt-1",
+		VolumeID:     "vol-1",
+		Branch:       "main",
+		CommitID:     "cmt-1",
+		TreeID:       "tree-secret-1",
+		PinnedTreeID: "tree-secret-2",
+		Mode:         volume.MountModeRO,
+		HolderID:     "holder-1",
+		CreatedAt:    now,
+		HeartbeatAt:  now,
+		ExpiresAt:    now.Add(time.Minute),
+	}))
+	if err != nil {
+		t.Fatalf("json.Marshal(MountInfo): %v", err)
+	}
+	if strings.Contains(string(mountRaw), "layer_id") || strings.Contains(string(mountRaw), "tree_id") {
+		t.Fatalf("MountInfo JSON leaked internal id: %s", mountRaw)
 	}
 }
 
@@ -893,13 +923,8 @@ func TestPostgresEndToEndOptional(t *testing.T) {
 	if err != nil {
 		t.Fatalf("objectstore.New: %v", err)
 	}
-	layerStore, err := layer.New(ctx, layer.Options{DB: pool, Objects: objStore})
-	if err != nil {
-		t.Fatalf("layer.New: %v", err)
-	}
 	volStore, err := volume.New(ctx, volume.Options{
 		DB:           pool,
-		Layers:       layerStore,
 		Objects:      objStore,
 		BlockDataDir: filepath.Join(tmpDir, "blocks"),
 	})

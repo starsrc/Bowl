@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/starsrc/bowl/internal/layer"
+	"github.com/starsrc/bowl/internal/volume/fstree"
 	"github.com/starsrc/bowl/internal/objectstore"
 	"github.com/starsrc/bowl/internal/volume/ext4blk"
 	"github.com/starsrc/bowl/internal/volume/ext4meta"
@@ -21,22 +21,22 @@ func TestOpenTransientImage(t *testing.T) {
 	key1 := objectstore.ObjectKey("01900000-0000-7000-8000-000000000101")
 	payload := bytes.Repeat([]byte("transient-ext4-"), 512)
 
-	inodes := []layer.ExportedInode{
+	inodes := []fstree.ExportedInode{
 		{
-			Attr: layer.Attr{
-				Ino: layer.RootIno, Kind: layer.KindDir, Mode: 0o755, Nlink: 2,
+			Attr: fstree.Attr{
+				Ino: fstree.RootIno, Kind: fstree.KindDir, Mode: 0o755, Nlink: 2,
 				Ctime: now, Mtime: now, Atime: now,
 			},
-			ParentIno: layer.RootIno,
-			Entries:   []layer.DirEntry{{Name: "hello.bin", Ino: 2, Kind: layer.KindRegular}},
+			ParentIno: fstree.RootIno,
+			Entries:   []fstree.DirEntry{{Name: "hello.bin", Ino: 2, Kind: fstree.KindRegular}},
 		},
 		{
-			Attr: layer.Attr{
-				Ino: 2, Kind: layer.KindRegular, Mode: 0o644, Nlink: 1, Size: int64(len(payload)),
+			Attr: fstree.Attr{
+				Ino: 2, Kind: fstree.KindRegular, Mode: 0o644, Nlink: 1, Size: int64(len(payload)),
 				Ctime: now, Mtime: now, Atime: now,
 			},
-			ParentIno: layer.RootIno,
-			Extents: []layer.FileExtent{
+			ParentIno: fstree.RootIno,
+			Extents: []fstree.FileExtent{
 				{FileOffset: 0, Length: int64(len(payload)), Key: key1, ObjectOffset: 0},
 			},
 		},
@@ -101,75 +101,75 @@ func TestOpenTransientImage(t *testing.T) {
 type batchRecordingUpperWriter struct {
 	countingUpperWriter
 	batchCalls      int
-	batchOps        [][]layer.TreeOp
+	batchOps        [][]fstree.TreeOp
 	writeBatchCalls int
-	writeBatchOps   [][]layer.FileDataWrite
+	writeBatchOps   [][]fstree.FileDataWrite
 	singleOpCalls   int
 }
 
-func (b *batchRecordingUpperWriter) CreateFile(ctx context.Context, dirIno layer.Ino, name string, meta layer.CreateMeta) (layer.Attr, error) {
+func (b *batchRecordingUpperWriter) CreateFile(ctx context.Context, dirIno fstree.Ino, name string, meta fstree.CreateMeta) (fstree.Attr, error) {
 	b.singleOpCalls++
 	return b.countingUpperWriter.CreateFile(ctx, dirIno, name, meta)
 }
-func (b *batchRecordingUpperWriter) Mkdir(ctx context.Context, dirIno layer.Ino, name string, meta layer.CreateMeta) (layer.Attr, error) {
+func (b *batchRecordingUpperWriter) Mkdir(ctx context.Context, dirIno fstree.Ino, name string, meta fstree.CreateMeta) (fstree.Attr, error) {
 	b.singleOpCalls++
 	return b.countingUpperWriter.Mkdir(ctx, dirIno, name, meta)
 }
-func (b *batchRecordingUpperWriter) Symlink(ctx context.Context, dirIno layer.Ino, name, target string, meta layer.CreateMeta) (layer.Attr, error) {
+func (b *batchRecordingUpperWriter) Symlink(ctx context.Context, dirIno fstree.Ino, name, target string, meta fstree.CreateMeta) (fstree.Attr, error) {
 	b.singleOpCalls++
 	return b.countingUpperWriter.Symlink(ctx, dirIno, name, target, meta)
 }
-func (b *batchRecordingUpperWriter) Mknod(ctx context.Context, dirIno layer.Ino, name string, kind layer.Kind, meta layer.CreateMeta) (layer.Attr, error) {
+func (b *batchRecordingUpperWriter) Mknod(ctx context.Context, dirIno fstree.Ino, name string, kind fstree.Kind, meta fstree.CreateMeta) (fstree.Attr, error) {
 	b.singleOpCalls++
 	return b.countingUpperWriter.Mknod(ctx, dirIno, name, kind, meta)
 }
-func (b *batchRecordingUpperWriter) Link(ctx context.Context, dirIno layer.Ino, name string, targetIno layer.Ino) (layer.Attr, error) {
+func (b *batchRecordingUpperWriter) Link(ctx context.Context, dirIno fstree.Ino, name string, targetIno fstree.Ino) (fstree.Attr, error) {
 	b.singleOpCalls++
 	return b.countingUpperWriter.Link(ctx, dirIno, name, targetIno)
 }
-func (b *batchRecordingUpperWriter) Unlink(ctx context.Context, dirIno layer.Ino, name string) error {
+func (b *batchRecordingUpperWriter) Unlink(ctx context.Context, dirIno fstree.Ino, name string) error {
 	b.singleOpCalls++
 	return b.countingUpperWriter.Unlink(ctx, dirIno, name)
 }
-func (b *batchRecordingUpperWriter) Rmdir(ctx context.Context, dirIno layer.Ino, name string) error {
+func (b *batchRecordingUpperWriter) Rmdir(ctx context.Context, dirIno fstree.Ino, name string) error {
 	b.singleOpCalls++
 	return b.countingUpperWriter.Rmdir(ctx, dirIno, name)
 }
-func (b *batchRecordingUpperWriter) Rename(ctx context.Context, oldDirIno layer.Ino, oldName string, newDirIno layer.Ino, newName string) error {
+func (b *batchRecordingUpperWriter) Rename(ctx context.Context, oldDirIno fstree.Ino, oldName string, newDirIno fstree.Ino, newName string) error {
 	b.singleOpCalls++
 	return b.countingUpperWriter.Rename(ctx, oldDirIno, oldName, newDirIno, newName)
 }
-func (b *batchRecordingUpperWriter) SetAttr(ctx context.Context, ino layer.Ino, in layer.SetAttrInput) (layer.Attr, error) {
+func (b *batchRecordingUpperWriter) SetAttr(ctx context.Context, ino fstree.Ino, in fstree.SetAttrInput) (fstree.Attr, error) {
 	b.singleOpCalls++
 	return b.countingUpperWriter.SetAttr(ctx, ino, in)
 }
-func (b *batchRecordingUpperWriter) SetXattr(ctx context.Context, ino layer.Ino, name string, value []byte) error {
+func (b *batchRecordingUpperWriter) SetXattr(ctx context.Context, ino fstree.Ino, name string, value []byte) error {
 	b.singleOpCalls++
 	return b.countingUpperWriter.SetXattr(ctx, ino, name, value)
 }
-func (b *batchRecordingUpperWriter) RemoveXattr(ctx context.Context, ino layer.Ino, name string) error {
+func (b *batchRecordingUpperWriter) RemoveXattr(ctx context.Context, ino fstree.Ino, name string) error {
 	b.singleOpCalls++
 	return b.countingUpperWriter.RemoveXattr(ctx, ino, name)
 }
 
-func (b *batchRecordingUpperWriter) WriteFilesBatch(_ context.Context, writes []layer.FileDataWrite) error {
+func (b *batchRecordingUpperWriter) WriteFilesBatch(_ context.Context, writes []fstree.FileDataWrite) error {
 	b.writeBatchCalls++
-	cp := make([]layer.FileDataWrite, len(writes))
+	cp := make([]fstree.FileDataWrite, len(writes))
 	copy(cp, writes)
 	b.writeBatchOps = append(b.writeBatchOps, cp)
 	return nil
 }
 
-func (b *batchRecordingUpperWriter) ApplyTreeOpsBatch(_ context.Context, ops []layer.TreeOp) (layer.TreeBatchResult, error) {
+func (b *batchRecordingUpperWriter) ApplyTreeOpsBatch(_ context.Context, ops []fstree.TreeOp) (fstree.TreeBatchResult, error) {
 	b.batchCalls++
-	cp := make([]layer.TreeOp, len(ops))
+	cp := make([]fstree.TreeOp, len(ops))
 	copy(cp, ops)
 	b.batchOps = append(b.batchOps, cp)
 
 	if b.nextIno < 2 {
 		b.nextIno = 2
 	}
-	res := layer.TreeBatchResult{TempToIno: make(map[uint32]layer.Ino)}
+	res := fstree.TreeBatchResult{TempToIno: make(map[uint32]fstree.Ino)}
 	for _, op := range ops {
 		if op.AssignTempID != 0 {
 			ino := b.nextIno
@@ -187,46 +187,46 @@ func TestReplayDiffToUpperUsesTreeBatchWriter(t *testing.T) {
 	key1 := objectstore.ObjectKey("01900000-0000-7000-8000-000000000201")
 	payload := []byte("nested-batch-payload")
 
-	inodes := []layer.ExportedInode{
+	inodes := []fstree.ExportedInode{
 		{
-			Attr: layer.Attr{
-				Ino: layer.RootIno, Kind: layer.KindDir, Mode: 0o755, Nlink: 3,
+			Attr: fstree.Attr{
+				Ino: fstree.RootIno, Kind: fstree.KindDir, Mode: 0o755, Nlink: 3,
 				Ctime: now, Mtime: now, Atime: now,
 			},
-			ParentIno: layer.RootIno,
-			Entries: []layer.DirEntry{
-				{Name: "dir", Ino: 2, Kind: layer.KindDir},
-				{Name: "sym", Ino: 4, Kind: layer.KindSymlink},
+			ParentIno: fstree.RootIno,
+			Entries: []fstree.DirEntry{
+				{Name: "dir", Ino: 2, Kind: fstree.KindDir},
+				{Name: "sym", Ino: 4, Kind: fstree.KindSymlink},
 			},
 		},
 		{
-			Attr: layer.Attr{
-				Ino: 2, Kind: layer.KindDir, Mode: 0o755, Nlink: 2,
+			Attr: fstree.Attr{
+				Ino: 2, Kind: fstree.KindDir, Mode: 0o755, Nlink: 2,
 				Ctime: now, Mtime: now, Atime: now,
 			},
-			ParentIno: layer.RootIno,
-			Entries: []layer.DirEntry{
-				{Name: "a.txt", Ino: 3, Kind: layer.KindRegular},
-				{Name: "a-link.txt", Ino: 3, Kind: layer.KindRegular},
+			ParentIno: fstree.RootIno,
+			Entries: []fstree.DirEntry{
+				{Name: "a.txt", Ino: 3, Kind: fstree.KindRegular},
+				{Name: "a-link.txt", Ino: 3, Kind: fstree.KindRegular},
 			},
 		},
 		{
-			Attr: layer.Attr{
-				Ino: 3, Kind: layer.KindRegular, Mode: 0o644, Nlink: 2, Size: int64(len(payload)),
+			Attr: fstree.Attr{
+				Ino: 3, Kind: fstree.KindRegular, Mode: 0o644, Nlink: 2, Size: int64(len(payload)),
 				Ctime: now, Mtime: now, Atime: now,
 			},
 			ParentIno: 2,
 			Xattrs:    map[string][]byte{"user.k": []byte("v")},
-			Extents: []layer.FileExtent{
+			Extents: []fstree.FileExtent{
 				{FileOffset: 0, Length: int64(len(payload)), Key: key1, ObjectOffset: 0},
 			},
 		},
 		{
-			Attr: layer.Attr{
-				Ino: 4, Kind: layer.KindSymlink, Mode: 0o777, Nlink: 1, Size: int64(len("dir/a.txt")),
+			Attr: fstree.Attr{
+				Ino: 4, Kind: fstree.KindSymlink, Mode: 0o777, Nlink: 1, Size: int64(len("dir/a.txt")),
 				Ctime: now, Mtime: now, Atime: now,
 			},
-			ParentIno:     layer.RootIno,
+			ParentIno:     fstree.RootIno,
 			SymlinkTarget: "dir/a.txt",
 		},
 	}
@@ -278,10 +278,10 @@ func TestReplayDiffToUpperUsesTreeBatchWriter(t *testing.T) {
 			t.Errorf("nextManifest.ByPath()[%q] = nil, want entry", p)
 		}
 	}
-	if byPath["/dir/a.txt"].LayerIno != byPath["/dir/a-link.txt"].LayerIno {
-		t.Errorf("hardlink LayerIno mismatch: %d vs %d", byPath["/dir/a.txt"].LayerIno, byPath["/dir/a-link.txt"].LayerIno)
+	if byPath["/dir/a.txt"].TreeIno != byPath["/dir/a-link.txt"].TreeIno {
+		t.Errorf("hardlink TreeIno mismatch: %d vs %d", byPath["/dir/a.txt"].TreeIno, byPath["/dir/a-link.txt"].TreeIno)
 	}
-	if byPath["/dir/a.txt"].LayerIno == 0 || byPath["/dir/a.txt"].LayerIno >= 1<<63 {
-		t.Errorf("hardlink LayerIno = %d, want resolved real inode", byPath["/dir/a.txt"].LayerIno)
+	if byPath["/dir/a.txt"].TreeIno == 0 || byPath["/dir/a.txt"].TreeIno >= 1<<63 {
+		t.Errorf("hardlink TreeIno = %d, want resolved real inode", byPath["/dir/a.txt"].TreeIno)
 	}
 }

@@ -1,13 +1,13 @@
 -- name: DeleteExpiredMounts :many
 DELETE FROM volume.mounts
 WHERE expires_at_ns <= sqlc.arg(now_ns)
-RETURNING staging_layer_id, pinned_layer_id;
+RETURNING staging_tree_id, pinned_tree_id;
 
 -- name: InsertMount :one
 INSERT INTO volume.mounts (
     id, volume_id, branch, mode, holder_id,
     created_at_ns, heartbeat_at_ns, expires_at_ns,
-    commit_id, pinned_layer_id, staging_layer_id
+    commit_id, pinned_tree_id, staging_tree_id
 ) VALUES (
     $1, $2, $3, $4, $5,
     $6, $7, $8,
@@ -16,13 +16,13 @@ INSERT INTO volume.mounts (
 RETURNING
     id, volume_id, branch, mode, holder_id,
     created_at_ns, heartbeat_at_ns, expires_at_ns,
-    commit_id, pinned_layer_id, staging_layer_id;
+    commit_id, pinned_tree_id, staging_tree_id;
 
 -- name: GetMount :one
 SELECT
     id, volume_id, branch, mode, holder_id,
     created_at_ns, heartbeat_at_ns, expires_at_ns,
-    commit_id, pinned_layer_id, staging_layer_id
+    commit_id, pinned_tree_id, staging_tree_id
 FROM volume.mounts
 WHERE id = $1;
 
@@ -30,7 +30,7 @@ WHERE id = $1;
 SELECT
     id, volume_id, branch, mode, holder_id,
     created_at_ns, heartbeat_at_ns, expires_at_ns,
-    commit_id, pinned_layer_id, staging_layer_id
+    commit_id, pinned_tree_id, staging_tree_id
 FROM volume.mounts
 WHERE id = sqlc.arg(id) AND expires_at_ns > sqlc.arg(now_ns)
 FOR UPDATE;
@@ -43,28 +43,28 @@ WHERE id = sqlc.arg(id) AND expires_at_ns > sqlc.arg(now_ns)
 RETURNING
     id, volume_id, branch, mode, holder_id,
     created_at_ns, heartbeat_at_ns, expires_at_ns,
-    commit_id, pinned_layer_id, staging_layer_id;
+    commit_id, pinned_tree_id, staging_tree_id;
 
--- name: SetMountStagingLayer :execrows
+-- name: SetMountStagingTree :execrows
 UPDATE volume.mounts
-SET staging_layer_id = sqlc.arg(staging_layer_id)
+SET staging_tree_id = sqlc.arg(staging_tree_id)
 WHERE id = sqlc.arg(id) AND expires_at_ns > sqlc.arg(now_ns);
 
--- name: ClearMountStagingLayer :exec
+-- name: ClearMountStagingTree :exec
 UPDATE volume.mounts
-SET staging_layer_id = ''
-WHERE id = sqlc.arg(id) AND staging_layer_id = sqlc.arg(staging_layer_id);
+SET staging_tree_id = ''
+WHERE id = sqlc.arg(id) AND staging_tree_id = sqlc.arg(staging_tree_id);
 
 -- name: DeleteMount :one
 DELETE FROM volume.mounts
 WHERE id = $1
-RETURNING staging_layer_id, pinned_layer_id;
+RETURNING staging_tree_id, pinned_tree_id;
 
 -- name: ListActiveVolumeMounts :many
 SELECT
     id, volume_id, branch, mode, holder_id,
     created_at_ns, heartbeat_at_ns, expires_at_ns,
-    commit_id, pinned_layer_id, staging_layer_id
+    commit_id, pinned_tree_id, staging_tree_id
 FROM volume.mounts
 WHERE volume_id = $1 AND expires_at_ns > sqlc.arg(now_ns)
 ORDER BY created_at_ns ASC, id ASC;
@@ -73,7 +73,7 @@ ORDER BY created_at_ns ASC, id ASC;
 SELECT
     id, volume_id, branch, mode, holder_id,
     created_at_ns, heartbeat_at_ns, expires_at_ns,
-    commit_id, pinned_layer_id, staging_layer_id
+    commit_id, pinned_tree_id, staging_tree_id
 FROM volume.mounts
 WHERE volume_id = $1 AND branch = $2 AND mode = 'rw' AND expires_at_ns > sqlc.arg(now_ns);
 
@@ -87,19 +87,19 @@ SELECT COUNT(*)
 FROM volume.mounts
 WHERE volume_id = $1 AND branch = $2 AND expires_at_ns > sqlc.arg(now_ns);
 
--- name: CountActiveMountsByPinnedLayer :one
+-- name: CountActiveMountsByPinnedTree :one
 SELECT COUNT(*)
 FROM volume.mounts
-WHERE pinned_layer_id = $1 AND expires_at_ns > sqlc.arg(now_ns);
+WHERE pinned_tree_id = $1 AND expires_at_ns > sqlc.arg(now_ns);
 
--- name: IsLayerReferenced :one
+-- name: IsTreeReferenced :one
 SELECT (
-    EXISTS (SELECT 1 FROM volume.commits WHERE layer_id = sqlc.arg(layer_id))
-    OR EXISTS (SELECT 1 FROM volume.branches WHERE upper_layer_id = sqlc.arg(layer_id))
+    EXISTS (SELECT 1 FROM volume.commits WHERE tree_id = sqlc.arg(tree_id))
+    OR EXISTS (SELECT 1 FROM volume.branches WHERE upper_tree_id = sqlc.arg(tree_id))
     OR EXISTS (
         SELECT 1
         FROM volume.mounts
-        WHERE (pinned_layer_id = sqlc.arg(layer_id) OR staging_layer_id = sqlc.arg(layer_id))
+        WHERE (pinned_tree_id = sqlc.arg(tree_id) OR staging_tree_id = sqlc.arg(tree_id))
           AND expires_at_ns > sqlc.arg(now_ns)
     )
 )::boolean AS referenced;

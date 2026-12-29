@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/starsrc/bowl/internal/layer"
+	"github.com/starsrc/bowl/internal/volume/fstree"
 )
 
 type logicalRun struct {
@@ -157,12 +157,12 @@ func encodeExtentIndexBlock(dst []byte, indices []ExtentIndex, maxEntries, depth
 	return nil
 }
 
-func mergeLogicalBlockRuns(extents []layer.FileExtent) []logicalRun {
+func mergeLogicalBlockRuns(extents []fstree.FileExtent) []logicalRun {
 	if len(extents) == 0 {
 		return nil
 	}
 	sorted := slices.Clone(extents)
-	slices.SortFunc(sorted, func(a, b layer.FileExtent) int {
+	slices.SortFunc(sorted, func(a, b fstree.FileExtent) int {
 		return cmp.Compare(a.FileOffset, b.FileOffset)
 	})
 	var runs []logicalRun
@@ -181,12 +181,12 @@ func mergeLogicalBlockRuns(extents []layer.FileExtent) []logicalRun {
 	return runs
 }
 
-func mapExtentsToDataRuns(extents []layer.FileExtent, mappings []blockMapping) []DataRun {
+func mapExtentsToDataRuns(extents []fstree.FileExtent, mappings []blockMapping) []DataRun {
 	if len(extents) == 0 || len(mappings) == 0 {
 		return nil
 	}
 	sorted := slices.Clone(extents)
-	slices.SortFunc(sorted, func(a, b layer.FileExtent) int {
+	slices.SortFunc(sorted, func(a, b fstree.FileExtent) int {
 		return cmp.Compare(a.FileOffset, b.FileOffset)
 	})
 
@@ -228,7 +228,7 @@ func mapExtentsToDataRuns(extents []layer.FileExtent, mappings []blockMapping) [
 				out = append(out, DataRun{
 					StartLBA:   physLBA,
 					BlockCount: 1,
-					Extent: layer.FileExtent{
+					Extent: fstree.FileExtent{
 						FileOffset:   curFileOff,
 						Length:       segLen,
 						Key:          ext.Key,
@@ -256,7 +256,7 @@ func mapExtentsToDataRuns(extents []layer.FileExtent, mappings []blockMapping) [
 			out = append(out, DataRun{
 				StartLBA:   physLBA,
 				BlockCount: blkCount,
-				Extent: layer.FileExtent{
+				Extent: fstree.FileExtent{
 					FileOffset:   curFileOff,
 					Length:       segLen,
 					Key:          ext.Key,

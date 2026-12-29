@@ -8,7 +8,7 @@ import (
 	"math"
 	"testing"
 
-	"github.com/starsrc/bowl/internal/layer"
+	"github.com/starsrc/bowl/internal/volume/fstree"
 )
 
 type countingReader struct {
@@ -46,37 +46,37 @@ func assertUpperBytes(t *testing.T, u *tempUpper, label string, want int64) {
 
 type upperCreateOp struct {
 	name string
-	kind layer.Kind
-	call func(ctx context.Context, u *tempUpper, name string) (layer.Attr, error)
+	kind fstree.Kind
+	call func(ctx context.Context, u *tempUpper, name string) (fstree.Attr, error)
 }
 
 var upperCreateOps = []upperCreateOp{
 	{
 		name: "CreateFile",
-		kind: layer.KindRegular,
-		call: func(ctx context.Context, u *tempUpper, name string) (layer.Attr, error) {
-			return u.CreateFile(ctx, layer.RootIno, name, layer.CreateMeta{Mode: 0o644})
+		kind: fstree.KindRegular,
+		call: func(ctx context.Context, u *tempUpper, name string) (fstree.Attr, error) {
+			return u.CreateFile(ctx, fstree.RootIno, name, fstree.CreateMeta{Mode: 0o644})
 		},
 	},
 	{
 		name: "Mkdir",
-		kind: layer.KindDir,
-		call: func(ctx context.Context, u *tempUpper, name string) (layer.Attr, error) {
-			return u.Mkdir(ctx, layer.RootIno, name, layer.CreateMeta{Mode: 0o755})
+		kind: fstree.KindDir,
+		call: func(ctx context.Context, u *tempUpper, name string) (fstree.Attr, error) {
+			return u.Mkdir(ctx, fstree.RootIno, name, fstree.CreateMeta{Mode: 0o755})
 		},
 	},
 	{
 		name: "Symlink",
-		kind: layer.KindSymlink,
-		call: func(ctx context.Context, u *tempUpper, name string) (layer.Attr, error) {
-			return u.Symlink(ctx, layer.RootIno, name, "/target", layer.CreateMeta{Mode: 0o777})
+		kind: fstree.KindSymlink,
+		call: func(ctx context.Context, u *tempUpper, name string) (fstree.Attr, error) {
+			return u.Symlink(ctx, fstree.RootIno, name, "/target", fstree.CreateMeta{Mode: 0o777})
 		},
 	},
 	{
 		name: "Mknod",
-		kind: layer.KindFIFO,
-		call: func(ctx context.Context, u *tempUpper, name string) (layer.Attr, error) {
-			return u.Mknod(ctx, layer.RootIno, name, layer.KindFIFO, layer.CreateMeta{Mode: 0o644})
+		kind: fstree.KindFIFO,
+		call: func(ctx context.Context, u *tempUpper, name string) (fstree.Attr, error) {
+			return u.Mknod(ctx, fstree.RootIno, name, fstree.KindFIFO, fstree.CreateMeta{Mode: 0o644})
 		},
 	},
 }
@@ -87,7 +87,7 @@ func TestUpperRealTimeQuotaAndLifecycle(t *testing.T) {
 	vol, c0 := env.createVolume(t, CreateOptions{Name: "quota-vol", Quota: Quota{MaxBytes: 10, MaxFiles: 4}})
 	upper := env.openTempUpper(t, vol, c0)
 
-	var f1, f2 layer.Attr
+	var f1, f2 fstree.Attr
 	var committed Commit
 
 	runUpperStep(t, "quota_limits_and_nil_context", func(t *testing.T) {
@@ -105,26 +105,26 @@ func TestUpperRealTimeQuotaAndLifecycle(t *testing.T) {
 
 	runUpperStep(t, "duplicate_names_do_not_count", func(t *testing.T) {
 		var err error
-		f1, err = upper.CreateFile(ctx, layer.RootIno, "f1", layer.CreateMeta{Mode: 0o644})
+		f1, err = upper.CreateFile(ctx, fstree.RootIno, "f1", fstree.CreateMeta{Mode: 0o644})
 		if err != nil {
 			t.Fatalf("CreateFile(f1) error = %v", err)
 		}
 		for _, op := range upperCreateOps {
-			if _, err := op.call(ctx, upper, "f1"); !errors.Is(err, layer.ErrAlreadyExists) {
-				t.Errorf("%s(duplicate f1) error = %v, want layer.ErrAlreadyExists", op.name, err)
+			if _, err := op.call(ctx, upper, "f1"); !errors.Is(err, fstree.ErrAlreadyExists) {
+				t.Errorf("%s(duplicate f1) error = %v, want fstree.ErrAlreadyExists", op.name, err)
 			}
 		}
 		assertUpperUsage(t, upper, "failed duplicate creates", Usage{Files: 1})
 	})
 
 	runUpperStep(t, "file_quota", func(t *testing.T) {
-		if _, err := upper.Mkdir(ctx, layer.RootIno, "d1", layer.CreateMeta{Mode: 0o755}); err != nil {
+		if _, err := upper.Mkdir(ctx, fstree.RootIno, "d1", fstree.CreateMeta{Mode: 0o755}); err != nil {
 			t.Fatalf("Mkdir(d1) error = %v", err)
 		}
-		if _, err := upper.Symlink(ctx, layer.RootIno, "s1", "/f1", layer.CreateMeta{Mode: 0o777}); err != nil {
+		if _, err := upper.Symlink(ctx, fstree.RootIno, "s1", "/f1", fstree.CreateMeta{Mode: 0o777}); err != nil {
 			t.Fatalf("Symlink(s1) error = %v", err)
 		}
-		if _, err := upper.Mknod(ctx, layer.RootIno, "fifo1", layer.KindFIFO, layer.CreateMeta{Mode: 0o644}); err != nil {
+		if _, err := upper.Mknod(ctx, fstree.RootIno, "fifo1", fstree.KindFIFO, fstree.CreateMeta{Mode: 0o644}); err != nil {
 			t.Fatalf("Mknod(fifo1) error = %v", err)
 		}
 		assertUpperUsage(t, upper, "4 creates", Usage{Files: 4})
@@ -133,7 +133,7 @@ func TestUpperRealTimeQuotaAndLifecycle(t *testing.T) {
 				t.Errorf("%s over MaxFiles error = %v, want ErrQuotaExceeded", op.name, err)
 			}
 		}
-		if _, err := upper.Link(ctx, layer.RootIno, "f1-hard", f1.Ino); err != nil {
+		if _, err := upper.Link(ctx, fstree.RootIno, "f1-hard", f1.Ino); err != nil {
 			t.Fatalf("Link(f1-hard) error = %v", err)
 		}
 		if _, files := upper.CurrentUsage(); files != 4 {
@@ -142,30 +142,30 @@ func TestUpperRealTimeQuotaAndLifecycle(t *testing.T) {
 	})
 
 	runUpperStep(t, "byte_quota_batch_and_truncate", func(t *testing.T) {
-		if err := upper.WriteFilesBatch(ctx, []layer.FileDataWrite{
+		if err := upper.WriteFilesBatch(ctx, []fstree.FileDataWrite{
 			{Ino: f1.Ino, Offset: 0, Size: 5, Reader: bytes.NewReader([]byte("12345"))},
 		}); err != nil {
 			t.Fatalf("WriteFilesBatch(5 bytes) error = %v", err)
 		}
 		assertUpperUsage(t, upper, "WriteFilesBatch(5)", Usage{Bytes: 5, Files: 4})
-		if err := upper.WriteFilesBatch(ctx, []layer.FileDataWrite{
+		if err := upper.WriteFilesBatch(ctx, []fstree.FileDataWrite{
 			{Ino: f1.Ino, Offset: 1, Size: 3, Reader: bytes.NewReader([]byte("abc"))},
 		}); err != nil {
 			t.Fatalf("WriteFilesBatch(in-place) error = %v", err)
 		}
-		if err := upper.WriteFilesBatch(ctx, []layer.FileDataWrite{
+		if err := upper.WriteFilesBatch(ctx, []fstree.FileDataWrite{
 			{Ino: f1.Ino, Offset: 5, Size: 6, Reader: bytes.NewReader([]byte("678901"))},
 		}); !errors.Is(err, ErrQuotaExceeded) {
 			t.Errorf("WriteFilesBatch(11 total bytes) error = %v, want ErrQuotaExceeded", err)
 		}
-		if err := upper.WriteFilesBatch(ctx, []layer.FileDataWrite{{Ino: f1.Ino, Offset: 11, Truncate: true}}); !errors.Is(err, ErrQuotaExceeded) {
+		if err := upper.WriteFilesBatch(ctx, []fstree.FileDataWrite{{Ino: f1.Ino, Offset: 11, Truncate: true}}); !errors.Is(err, ErrQuotaExceeded) {
 			t.Errorf("WriteFilesBatch(truncate 11) error = %v, want ErrQuotaExceeded", err)
 		}
-		if err := upper.WriteFilesBatch(ctx, []layer.FileDataWrite{{Ino: f1.Ino, Offset: 10, Truncate: true}}); err != nil {
+		if err := upper.WriteFilesBatch(ctx, []fstree.FileDataWrite{{Ino: f1.Ino, Offset: 10, Truncate: true}}); err != nil {
 			t.Fatalf("WriteFilesBatch(truncate 10) error = %v", err)
 		}
 		assertUpperBytes(t, upper, "truncate 10", 10)
-		if err := upper.WriteFilesBatch(ctx, []layer.FileDataWrite{{Ino: f1.Ino, Offset: 3, Truncate: true}}); err != nil {
+		if err := upper.WriteFilesBatch(ctx, []fstree.FileDataWrite{{Ino: f1.Ino, Offset: 3, Truncate: true}}); err != nil {
 			t.Fatalf("WriteFilesBatch(truncate 3) error = %v", err)
 		}
 		assertUpperBytes(t, upper, "truncate 3", 3)
@@ -192,22 +192,22 @@ func TestUpperRealTimeQuotaAndLifecycle(t *testing.T) {
 	})
 
 	runUpperStep(t, "unlink_rmdir_rename_accounting", func(t *testing.T) {
-		if err := upper.Unlink(ctx, layer.RootIno, "f1-hard"); err != nil {
+		if err := upper.Unlink(ctx, fstree.RootIno, "f1-hard"); err != nil {
 			t.Fatalf("Unlink(f1-hard) error = %v", err)
 		}
 		assertUpperUsage(t, upper, "unlinking first hardlink", Usage{Bytes: 10, Files: 4})
-		if err := upper.Rmdir(ctx, layer.RootIno, "d1"); err != nil {
+		if err := upper.Rmdir(ctx, fstree.RootIno, "d1"); err != nil {
 			t.Fatalf("Rmdir(d1) error = %v", err)
 		}
 		assertUpperUsage(t, upper, "Rmdir(d1)", Usage{Bytes: 10, Files: 3})
 
 		var err error
-		f2, err = upper.CreateFile(ctx, layer.RootIno, "f2", layer.CreateMeta{Mode: 0o644})
+		f2, err = upper.CreateFile(ctx, fstree.RootIno, "f2", fstree.CreateMeta{Mode: 0o644})
 		if err != nil {
 			t.Fatalf("CreateFile(f2) error = %v", err)
 		}
 		assertUpperUsage(t, upper, "CreateFile(f2)", Usage{Bytes: 10, Files: 4})
-		if err := upper.Rename(ctx, layer.RootIno, "f2", layer.RootIno, "f1"); err != nil {
+		if err := upper.Rename(ctx, fstree.RootIno, "f2", fstree.RootIno, "f1"); err != nil {
 			t.Fatalf("Rename(f2 -> f1) error = %v", err)
 		}
 		assertUpperUsage(t, upper, "Rename overwrite", Usage{Bytes: 0, Files: 3})
@@ -215,51 +215,51 @@ func TestUpperRealTimeQuotaAndLifecycle(t *testing.T) {
 		if _, err := upper.writeFile(ctx, f2.Ino, bytes.NewReader([]byte("123456"))); err != nil {
 			t.Fatalf("writeFile(f2) error = %v", err)
 		}
-		if _, err := upper.Link(ctx, layer.RootIno, "f1-link", f2.Ino); err != nil {
+		if _, err := upper.Link(ctx, fstree.RootIno, "f1-link", f2.Ino); err != nil {
 			t.Fatalf("Link(f1-link) error = %v", err)
 		}
-		if err := upper.Rename(ctx, layer.RootIno, "f1", layer.RootIno, "f1-link"); err != nil {
+		if err := upper.Rename(ctx, fstree.RootIno, "f1", fstree.RootIno, "f1-link"); err != nil {
 			t.Fatalf("Rename(same inode) error = %v", err)
 		}
 		assertUpperUsage(t, upper, "same-inode Rename", Usage{Bytes: 6, Files: 3})
 
 		for _, name := range []string{"s1", "fifo1"} {
-			if err := upper.Unlink(ctx, layer.RootIno, name); err != nil {
+			if err := upper.Unlink(ctx, fstree.RootIno, name); err != nil {
 				t.Fatalf("Unlink(%s) error = %v", name, err)
 			}
 		}
 		assertUpperUsage(t, upper, "unlinking s1/fifo1", Usage{Bytes: 6, Files: 1})
 		for _, name := range []string{"dirA", "dirB"} {
-			if _, err := upper.Mkdir(ctx, layer.RootIno, name, layer.CreateMeta{Mode: 0o755}); err != nil {
+			if _, err := upper.Mkdir(ctx, fstree.RootIno, name, fstree.CreateMeta{Mode: 0o755}); err != nil {
 				t.Fatalf("Mkdir(%s) error = %v", name, err)
 			}
 		}
-		if err := upper.Rename(ctx, layer.RootIno, "dirA", layer.RootIno, "dirB"); err != nil {
+		if err := upper.Rename(ctx, fstree.RootIno, "dirA", fstree.RootIno, "dirB"); err != nil {
 			t.Fatalf("Rename(dirA -> dirB) error = %v", err)
 		}
 		assertUpperUsage(t, upper, "Rename(dirA -> dirB)", Usage{Bytes: 6, Files: 2})
 
-		if err := upper.Unlink(ctx, layer.RootIno, "f1-link"); err != nil {
+		if err := upper.Unlink(ctx, fstree.RootIno, "f1-link"); err != nil {
 			t.Fatalf("Unlink(f1-link) error = %v", err)
 		}
 		assertUpperUsage(t, upper, "Unlink(f1-link)", Usage{Bytes: 6, Files: 2})
-		if err := upper.Unlink(ctx, layer.RootIno, "f1"); err != nil {
+		if err := upper.Unlink(ctx, fstree.RootIno, "f1"); err != nil {
 			t.Fatalf("Unlink(f1) error = %v", err)
 		}
 		assertUpperUsage(t, upper, "Unlink(last link f1)", Usage{Bytes: 0, Files: 1})
 	})
 
 	runUpperStep(t, "close_reclaims_layer_and_rejects_ops", func(t *testing.T) {
-		uncommittedLayerID := upper.layerID
-		env.assertLayerExists(t, uncommittedLayerID)
+		uncommittedTreeID := upper.treeID
+		env.assertLayerExists(t, uncommittedTreeID)
 		if err := upper.close(ctx); err != nil {
 			t.Fatalf("close() error = %v", err)
 		}
 		if err := upper.close(ctx); err != nil {
 			t.Errorf("second close() error = %v, want nil", err)
 		}
-		env.assertLayerMissing(t, uncommittedLayerID)
-		if _, err := upper.lookup(ctx, layer.RootIno, "f1"); !errors.Is(err, ErrUpperClosed) {
+		env.assertLayerMissing(t, uncommittedTreeID)
+		if _, err := upper.lookup(ctx, fstree.RootIno, "f1"); !errors.Is(err, ErrUpperClosed) {
 			t.Errorf("lookup() after close error = %v, want ErrUpperClosed", err)
 		}
 		for _, op := range upperCreateOps {
@@ -271,7 +271,7 @@ func TestUpperRealTimeQuotaAndLifecycle(t *testing.T) {
 
 	runUpperStep(t, "commit_records_usage", func(t *testing.T) {
 		u2 := env.openTempUpper(t, vol, c0)
-		fOk, err := u2.CreateFile(ctx, layer.RootIno, "ok.txt", layer.CreateMeta{Mode: 0o644})
+		fOk, err := u2.CreateFile(ctx, fstree.RootIno, "ok.txt", fstree.CreateMeta{Mode: 0o644})
 		if err != nil {
 			t.Fatalf("CreateFile(ok.txt) error = %v", err)
 		}
@@ -279,7 +279,7 @@ func TestUpperRealTimeQuotaAndLifecycle(t *testing.T) {
 			t.Fatalf("writeFile(ok.txt) error = %v", err)
 		}
 		assertUpperUsage(t, u2, "writeFile(ok.txt)", Usage{Bytes: 6, Files: 1})
-		committed, err = env.store.commitTempLayer(ctx, commitLayerParams{
+		committed, err = env.store.commitTempLayer(ctx, commitTreeParams{
 			volumeID:       vol.ID,
 			branch:         "main",
 			upper:          u2,
@@ -295,7 +295,7 @@ func TestUpperRealTimeQuotaAndLifecycle(t *testing.T) {
 		if committed.Usage != (Usage{Bytes: 6, Files: 1}) {
 			t.Errorf("commitTempLayer().Usage = %+v, want {Bytes:6 Files:1}", committed.Usage)
 		}
-		env.assertLayerExists(t, committed.LayerID)
+		env.assertLayerExists(t, committed.TreeID)
 		br, err := env.store.GetBranch(ctx, vol.ID, "main")
 		if err != nil {
 			t.Fatalf("GetBranch(main) error = %v", err)
@@ -338,41 +338,41 @@ func TestUpperRealTimeQuotaAndLifecycle(t *testing.T) {
 	})
 }
 
-type stubCreateEntryLayerStore struct {
-	*layer.Store
+type stubCreateEntryTreeStore struct {
+	*fstree.Store
 	calls int
 	err   error
-	next  layer.Ino
+	next  fstree.Ino
 }
 
-func (s *stubCreateEntryLayerStore) nextAttr(kind layer.Kind) (layer.Attr, error) {
+func (s *stubCreateEntryTreeStore) nextAttr(kind fstree.Kind) (fstree.Attr, error) {
 	s.calls++
 	if s.err != nil {
-		return layer.Attr{}, s.err
+		return fstree.Attr{}, s.err
 	}
 	s.next++
-	return layer.Attr{Ino: s.next, Kind: kind, Nlink: 1}, nil
+	return fstree.Attr{Ino: s.next, Kind: kind, Nlink: 1}, nil
 }
 
-func (s *stubCreateEntryLayerStore) CreateFile(context.Context, layer.LayerID, layer.Ino, string, layer.CreateMeta) (layer.Attr, error) {
-	return s.nextAttr(layer.KindRegular)
+func (s *stubCreateEntryTreeStore) CreateFile(context.Context, fstree.TreeID, fstree.Ino, string, fstree.CreateMeta) (fstree.Attr, error) {
+	return s.nextAttr(fstree.KindRegular)
 }
 
-func (s *stubCreateEntryLayerStore) Mkdir(context.Context, layer.LayerID, layer.Ino, string, layer.CreateMeta) (layer.Attr, error) {
-	return s.nextAttr(layer.KindDir)
+func (s *stubCreateEntryTreeStore) Mkdir(context.Context, fstree.TreeID, fstree.Ino, string, fstree.CreateMeta) (fstree.Attr, error) {
+	return s.nextAttr(fstree.KindDir)
 }
 
-func (s *stubCreateEntryLayerStore) Symlink(context.Context, layer.LayerID, layer.Ino, string, string, layer.CreateMeta) (layer.Attr, error) {
-	return s.nextAttr(layer.KindSymlink)
+func (s *stubCreateEntryTreeStore) Symlink(context.Context, fstree.TreeID, fstree.Ino, string, string, fstree.CreateMeta) (fstree.Attr, error) {
+	return s.nextAttr(fstree.KindSymlink)
 }
 
-func (s *stubCreateEntryLayerStore) Mknod(_ context.Context, _ layer.LayerID, _ layer.Ino, _ string, kind layer.Kind, _ layer.CreateMeta) (layer.Attr, error) {
+func (s *stubCreateEntryTreeStore) Mknod(_ context.Context, _ fstree.TreeID, _ fstree.Ino, _ string, kind fstree.Kind, _ fstree.CreateMeta) (fstree.Attr, error) {
 	return s.nextAttr(kind)
 }
 
 func TestUpperCreateEntryGuards(t *testing.T) {
 	ctx := t.Context()
-	stub := &stubCreateEntryLayerStore{next: 100}
+	stub := &stubCreateEntryTreeStore{next: 100}
 	u := newTempUpper(stub, "", "", Quota{MaxFiles: 4}, Usage{})
 
 	runUpperStep(t, "nil_context_checked_before_lock", func(t *testing.T) {
@@ -452,11 +452,11 @@ func TestUpperWriteFilesBatchNetQuota(t *testing.T) {
 	vol, c0 := env.createVolume(t, CreateOptions{Name: "batch-quota", Quota: Quota{MaxBytes: 10, MaxFiles: 10}})
 	upper := env.openTempUpper(t, vol, c0)
 
-	f1, err := upper.CreateFile(ctx, layer.RootIno, "f1", layer.CreateMeta{Mode: 0o644})
+	f1, err := upper.CreateFile(ctx, fstree.RootIno, "f1", fstree.CreateMeta{Mode: 0o644})
 	if err != nil {
 		t.Fatalf("CreateFile(f1) error = %v", err)
 	}
-	f2, err := upper.CreateFile(ctx, layer.RootIno, "f2", layer.CreateMeta{Mode: 0o644})
+	f2, err := upper.CreateFile(ctx, fstree.RootIno, "f2", fstree.CreateMeta{Mode: 0o644})
 	if err != nil {
 		t.Fatalf("CreateFile(f2) error = %v", err)
 	}
@@ -465,7 +465,7 @@ func TestUpperWriteFilesBatchNetQuota(t *testing.T) {
 	}
 	assertUpperBytes(t, upper, "initial write", 8)
 
-	if err := upper.WriteFilesBatch(ctx, []layer.FileDataWrite{
+	if err := upper.WriteFilesBatch(ctx, []fstree.FileDataWrite{
 		{Ino: f1.Ino, Offset: 0, Size: 2, Reader: bytes.NewReader([]byte("ab")), Replace: true},
 		{Ino: f2.Ino, Offset: 0, Size: 8, Reader: bytes.NewReader([]byte("01234567")), Replace: true},
 	}); err != nil {
@@ -473,14 +473,14 @@ func TestUpperWriteFilesBatchNetQuota(t *testing.T) {
 	}
 	assertUpperBytes(t, upper, "net-delta batch", 10)
 
-	if err := upper.WriteFilesBatch(ctx, []layer.FileDataWrite{
+	if err := upper.WriteFilesBatch(ctx, []fstree.FileDataWrite{
 		{Ino: f1.Ino, Offset: 0, Size: 3, Reader: bytes.NewReader([]byte("xyz")), Replace: true},
 	}); !errors.Is(err, ErrQuotaExceeded) {
 		t.Errorf("WriteFilesBatch(over quota) error = %v, want ErrQuotaExceeded", err)
 	}
 	assertUpperBytes(t, upper, "rejected batch", 10)
 
-	if err := upper.WriteFilesBatch(ctx, []layer.FileDataWrite{
+	if err := upper.WriteFilesBatch(ctx, []fstree.FileDataWrite{
 		{Ino: f2.Ino, Offset: 0, Size: 0, Replace: true},
 		{Ino: f1.Ino, Offset: 2, Size: 3, Reader: bytes.NewReader([]byte("cde")), Replace: false},
 	}); err != nil {
@@ -488,7 +488,7 @@ func TestUpperWriteFilesBatchNetQuota(t *testing.T) {
 	}
 	assertUpperBytes(t, upper, "truncate+append batch", 5)
 
-	c, err := env.store.commitTempLayer(ctx, commitLayerParams{volumeID: vol.ID, branch: "main", upper: upper, expectedParent: c0.ID, message: "batch"})
+	c, err := env.store.commitTempLayer(ctx, commitTreeParams{volumeID: vol.ID, branch: "main", upper: upper, expectedParent: c0.ID, message: "batch"})
 	if err != nil {
 		t.Fatalf("commitTempLayer() error = %v", err)
 	}
@@ -505,15 +505,15 @@ func TestUpperWriteFilesBatchPunchHoleAndTruncateQuota(t *testing.T) {
 	vol, c0 := env.createVolume(t, CreateOptions{Name: "batch-punch-trunc-quota", Quota: Quota{MaxBytes: 10, MaxFiles: 10}})
 	upper := env.openTempUpper(t, vol, c0)
 
-	f1, err := upper.CreateFile(ctx, layer.RootIno, "f1", layer.CreateMeta{Mode: 0o644})
+	f1, err := upper.CreateFile(ctx, fstree.RootIno, "f1", fstree.CreateMeta{Mode: 0o644})
 	if err != nil {
 		t.Fatalf("CreateFile(f1) error = %v", err)
 	}
-	f2, err := upper.CreateFile(ctx, layer.RootIno, "f2", layer.CreateMeta{Mode: 0o644})
+	f2, err := upper.CreateFile(ctx, fstree.RootIno, "f2", fstree.CreateMeta{Mode: 0o644})
 	if err != nil {
 		t.Fatalf("CreateFile(f2) error = %v", err)
 	}
-	if err := upper.WriteFilesBatch(ctx, []layer.FileDataWrite{
+	if err := upper.WriteFilesBatch(ctx, []fstree.FileDataWrite{
 		{Ino: f1.Ino, Offset: 0, Size: 8, Reader: bytes.NewReader([]byte("abcdefgh")), Replace: true},
 		{Ino: f2.Ino, Offset: 0, Size: 2, Reader: bytes.NewReader([]byte("xy")), Replace: true},
 	}); err != nil {
@@ -523,15 +523,15 @@ func TestUpperWriteFilesBatchPunchHoleAndTruncateQuota(t *testing.T) {
 
 	steps := []struct {
 		name    string
-		writes  []layer.FileDataWrite
+		writes  []fstree.FileDataWrite
 		wantErr error
 		want    int64
 	}{
-		{name: "punch hole at quota", writes: []layer.FileDataWrite{{Ino: f1.Ino, Offset: 2, Size: 4, PunchHole: true}}, want: 10},
-		{name: "truncate sparse grow over quota", writes: []layer.FileDataWrite{{Ino: f1.Ino, Offset: 9, Truncate: true}}, wantErr: ErrQuotaExceeded, want: 10},
-		{name: "shrink+grow net 0", writes: []layer.FileDataWrite{{Ino: f1.Ino, Offset: 4, Truncate: true}, {Ino: f2.Ino, Offset: 6, Truncate: true}}, want: 10},
-		{name: "truncate shrink f2", writes: []layer.FileDataWrite{{Ino: f2.Ino, Offset: 1, Truncate: true}}, want: 5},
-		{name: "truncate grow f1 within freed quota", writes: []layer.FileDataWrite{{Ino: f1.Ino, Offset: 9, Truncate: true}}, want: 10},
+		{name: "punch hole at quota", writes: []fstree.FileDataWrite{{Ino: f1.Ino, Offset: 2, Size: 4, PunchHole: true}}, want: 10},
+		{name: "truncate sparse grow over quota", writes: []fstree.FileDataWrite{{Ino: f1.Ino, Offset: 9, Truncate: true}}, wantErr: ErrQuotaExceeded, want: 10},
+		{name: "shrink+grow net 0", writes: []fstree.FileDataWrite{{Ino: f1.Ino, Offset: 4, Truncate: true}, {Ino: f2.Ino, Offset: 6, Truncate: true}}, want: 10},
+		{name: "truncate shrink f2", writes: []fstree.FileDataWrite{{Ino: f2.Ino, Offset: 1, Truncate: true}}, want: 5},
+		{name: "truncate grow f1 within freed quota", writes: []fstree.FileDataWrite{{Ino: f1.Ino, Offset: 9, Truncate: true}}, want: 10},
 	}
 	for _, st := range steps {
 		if err := upper.WriteFilesBatch(ctx, st.writes); !errors.Is(err, st.wantErr) {
@@ -540,7 +540,7 @@ func TestUpperWriteFilesBatchPunchHoleAndTruncateQuota(t *testing.T) {
 		assertUpperBytes(t, upper, st.name, st.want)
 	}
 
-	c, err := env.store.commitTempLayer(ctx, commitLayerParams{volumeID: vol.ID, branch: "main", upper: upper, expectedParent: c0.ID, message: "punch-trunc-quota"})
+	c, err := env.store.commitTempLayer(ctx, commitTreeParams{volumeID: vol.ID, branch: "main", upper: upper, expectedParent: c0.ID, message: "punch-trunc-quota"})
 	if err != nil {
 		t.Fatalf("commitTempLayer() error = %v", err)
 	}

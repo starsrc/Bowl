@@ -11,7 +11,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/starsrc/bowl/internal/layer"
+	"github.com/starsrc/bowl/internal/volume/fstree"
 	"github.com/starsrc/bowl/internal/volume/ext4meta"
 )
 
@@ -28,12 +28,12 @@ const (
 type ParsedDirEntry struct {
 	Name    string
 	Ext4Ino uint32
-	Kind    layer.Kind
+	Kind    fstree.Kind
 }
 
 type ParsedInode struct {
 	Ext4Ino       uint32
-	Kind          layer.Kind
+	Kind          fstree.Kind
 	Mode          uint32
 	UID           uint32
 	GID           uint32
@@ -94,7 +94,7 @@ func ReadFS(r io.ReaderAt) (*ParsedFS, error) {
 	if err != nil {
 		return nil, err
 	}
-	if rootIno.Kind != layer.KindDir {
+	if rootIno.Kind != fstree.KindDir {
 		return nil, fmt.Errorf("%w: root inode is not a directory", ErrInvalidFormat)
 	}
 
@@ -171,7 +171,7 @@ func (er *fsReader) populateDir(
 			Kind:    child.Kind,
 		})
 
-		if child.Kind == layer.KindDir && !visitedDirs[child.Ext4Ino] {
+		if child.Kind == fstree.KindDir && !visitedDirs[child.Ext4Ino] {
 			visitedDirs[child.Ext4Ino] = true
 			nextDirs = append(nextDirs, dirQueueItem{ino: child, path: childPath})
 		}
@@ -359,14 +359,14 @@ func (er *fsReader) decodeParsedInode(ext4Ino uint32, raw ext4meta.RawInode) (*P
 	}
 
 	switch kind {
-	case layer.KindRegular, layer.KindDir:
+	case fstree.KindRegular, fstree.KindDir:
 		leaves, dataMetaLBAs, err := er.readDataMapping(raw)
 		if err != nil {
 			return nil, err
 		}
 		ino.Leaves = leaves
 		metaLBAs = append(metaLBAs, dataMetaLBAs...)
-	case layer.KindSymlink:
+	case fstree.KindSymlink:
 		target, leaves, symMetaLBAs, err := er.readSymlinkTarget(raw)
 		if err != nil {
 			return nil, err
@@ -377,7 +377,7 @@ func (er *fsReader) decodeParsedInode(ext4Ino uint32, raw ext4meta.RawInode) (*P
 		ino.SymlinkTarget = target
 		ino.Leaves = leaves
 		metaLBAs = append(metaLBAs, symMetaLBAs...)
-	case layer.KindChar, layer.KindBlock:
+	case fstree.KindChar, fstree.KindBlock:
 		ino.Rdev = ext4meta.DecodeRdev(raw.Block)
 	}
 
@@ -412,7 +412,7 @@ func (er *fsReader) readXattrs(raw ext4meta.RawInode) (map[string][]byte, error)
 	merged := make(map[string][]byte, len(inlineMap)+len(extMap))
 	for _, src := range [2]map[string][]byte{extMap, inlineMap} {
 		for k, v := range src {
-			if err := layer.ValidateXattrName(k); err != nil {
+			if err := fstree.ValidateXattrName(k); err != nil {
 				return nil, fmt.Errorf("%w: xattr %q: %w", ErrInvalidInput, k, err)
 			}
 			merged[k] = v
@@ -739,7 +739,7 @@ func readExactAt(r io.ReaderAt, dst []byte, off int64) error {
 }
 
 func validateEntryName(name string) error {
-	if err := layer.ValidateEntryName(name); err != nil {
+	if err := fstree.ValidateEntryName(name); err != nil {
 		return fmt.Errorf("%w: entry name %q: %w", ErrInvalidInput, name, err)
 	}
 	return nil

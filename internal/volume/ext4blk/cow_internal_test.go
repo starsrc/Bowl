@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/starsrc/bowl/internal/layer"
+	"github.com/starsrc/bowl/internal/volume/fstree"
 	"github.com/starsrc/bowl/internal/volume/ext4meta"
 )
 
@@ -43,24 +43,24 @@ func makeInternalBaseImage(t *testing.T) (*ImageCache, *SharedImage) {
 	t.Cleanup(func() { _ = ic.Close() })
 
 	now := time.Unix(1700000000, 0).UTC()
-	bundle, err := ext4meta.SynthesizeBundle([]layer.ExportedInode{
+	bundle, err := ext4meta.SynthesizeBundle([]fstree.ExportedInode{
 		{
-			Attr: layer.Attr{
-				Ino:   layer.RootIno,
-				Kind:  layer.KindDir,
+			Attr: fstree.Attr{
+				Ino:   fstree.RootIno,
+				Kind:  fstree.KindDir,
 				Mode:  0o755,
 				Nlink: 2,
 				Ctime: now,
 				Mtime: now,
 				Atime: now,
 			},
-			ParentIno: layer.RootIno,
+			ParentIno: fstree.RootIno,
 		},
 	}, 128<<20)
 	if err != nil {
 		t.Fatalf("SynthesizeBundle: %v", err)
 	}
-	img, err := ic.Acquire(t.Context(), layer.LayerID("cow-internal-test-layer"), func(context.Context) (*ext4meta.Bundle, error) {
+	img, err := ic.Acquire(t.Context(), fstree.TreeID("cow-internal-test-layer"), func(context.Context) (*ext4meta.Bundle, error) {
 		return bundle, nil
 	}, nil)
 	if err != nil {

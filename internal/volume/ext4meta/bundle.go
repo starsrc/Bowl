@@ -1,6 +1,6 @@
 package ext4meta
 
-import "github.com/starsrc/bowl/internal/layer"
+import "github.com/starsrc/bowl/internal/volume/fstree"
 
 type MetaBlock struct {
 	LBA  uint64
@@ -10,7 +10,7 @@ type MetaBlock struct {
 type DataRun struct {
 	StartLBA    uint64
 	BlockCount  uint64
-	Extent      layer.FileExtent
+	Extent      fstree.FileExtent
 	ValidBytes  uint64
 	BlockOffset uint32
 }
@@ -22,13 +22,13 @@ const (
 
 type ManifestEntry struct {
 	Ext4Ino       uint32
-	LayerIno      layer.Ino
-	Attr          layer.Attr
+	TreeIno      fstree.Ino
+	Attr          fstree.Attr
 	SymlinkTarget string
 	Xattrs        map[string][]byte
 	Ext4Leaves    []ExtentLeaf
 	MetaLBAs      []uint64
-	Entries       []layer.DirEntry
+	Entries       []fstree.DirEntry
 }
 
 type BaseManifest struct {
@@ -51,17 +51,17 @@ func (m *BaseManifest) ByPath() map[string]*ManifestEntry {
 	if m == nil || len(m.Entries) == 0 {
 		return map[string]*ManifestEntry{}
 	}
-	byLayer := make(map[layer.Ino]*ManifestEntry, len(m.Entries))
+	byLayer := make(map[fstree.Ino]*ManifestEntry, len(m.Entries))
 	for i := range m.Entries {
-		byLayer[m.Entries[i].LayerIno] = &m.Entries[i]
+		byLayer[m.Entries[i].TreeIno] = &m.Entries[i]
 	}
-	root := byLayer[layer.RootIno]
+	root := byLayer[fstree.RootIno]
 	if root == nil {
 		return map[string]*ManifestEntry{}
 	}
 	out := make(map[string]*ManifestEntry, len(m.Entries))
 	out["/"] = root
-	visited := map[layer.Ino]bool{layer.RootIno: true}
+	visited := map[fstree.Ino]bool{fstree.RootIno: true}
 	type dirNode struct {
 		entry *ManifestEntry
 		path  string
@@ -79,8 +79,8 @@ func (m *BaseManifest) ByPath() map[string]*ManifestEntry {
 				childPath = cur.path + "/" + de.Name
 			}
 			out[childPath] = child
-			if child.Attr.Kind == layer.KindDir && !visited[child.LayerIno] {
-				visited[child.LayerIno] = true
+			if child.Attr.Kind == fstree.KindDir && !visited[child.TreeIno] {
+				visited[child.TreeIno] = true
 				queue = append(queue, dirNode{entry: child, path: childPath})
 			}
 		}

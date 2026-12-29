@@ -3,8 +3,33 @@ package volume
 import (
 	"time"
 
-	"github.com/starsrc/bowl/internal/layer"
+	"github.com/starsrc/bowl/internal/volume/fstree"
 )
+
+type EntryKind = fstree.Kind
+
+const (
+	EntryKindDir     = fstree.KindDir
+	EntryKindRegular = fstree.KindRegular
+	EntryKindSymlink = fstree.KindSymlink
+	EntryKindFIFO    = fstree.KindFIFO
+	EntryKindChar    = fstree.KindChar
+	EntryKindBlock   = fstree.KindBlock
+	EntryKindSocket  = fstree.KindSocket
+)
+
+type Attr = fstree.Attr
+type DirEntry = fstree.DirEntry
+type DiffKind = fstree.DiffKind
+
+const (
+	DiffAdded    = fstree.DiffAdded
+	DiffModified = fstree.DiffModified
+	DiffDeleted  = fstree.DiffDeleted
+)
+
+type DiffEntry = fstree.DiffEntry
+type TreeID = fstree.TreeID
 
 type Kind string
 
@@ -31,9 +56,9 @@ type Quota struct {
 }
 
 type RootfsSource struct {
-	ImageRef    string
-	BaseLayerID layer.LayerID
-	BaseUsage   Usage
+	ImageRef   string
+	BaseTreeID TreeID
+	BaseUsage  Usage
 }
 
 type Volume struct {
@@ -50,7 +75,7 @@ type Volume struct {
 type Commit struct {
 	ID            CommitID
 	VolumeID      VolumeID
-	LayerID       layer.LayerID
+	TreeID        TreeID
 	ParentIDs     []CommitID
 	MergedSubpath string
 	Message       string
@@ -63,7 +88,7 @@ type Branch struct {
 	VolumeID            VolumeID
 	Name                string
 	CommitID            CommitID
-	UpperLayerID        layer.LayerID
+	UpperTreeID         TreeID
 	UpperBytes          int64
 	UpperFiles          int64
 	HasUncommittedUpper bool
@@ -72,15 +97,15 @@ type Branch struct {
 }
 
 type Mount struct {
-	ID            MountID
-	VolumeID      VolumeID
-	Branch        string
-	CommitID      CommitID
-	LayerID       layer.LayerID
-	PinnedLayerID layer.LayerID
-	Mode          MountMode
-	HolderID      string
-	CreatedAt     time.Time
-	HeartbeatAt   time.Time
-	ExpiresAt     time.Time
+	ID           MountID
+	VolumeID     VolumeID
+	Branch       string
+	CommitID     CommitID
+	TreeID       TreeID
+	PinnedTreeID TreeID
+	Mode         MountMode
+	HolderID     string
+	CreatedAt    time.Time
+	HeartbeatAt  time.Time
+	ExpiresAt    time.Time
 }

@@ -10,7 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
-	"github.com/starsrc/bowl/internal/layer"
+	"github.com/starsrc/bowl/internal/volume/fstree"
 	"github.com/starsrc/bowl/internal/volume/metadata/sqlcgen"
 )
 
@@ -28,7 +28,7 @@ type AcquireMountOptions struct {
 type acquiredMountInfo struct {
 	mount        Mount
 	vol          Volume
-	upperLayerID layer.LayerID
+	upperTreeID fstree.TreeID
 }
 
 func pgText(s string) pgtype.Text {
@@ -153,7 +153,7 @@ func (s *Store) acquireMountInfo(ctx context.Context, opts AcquireMountOptions) 
 		volRow         sqlcgen.VolumeVolume
 		mountRow       sqlcgen.VolumeMount
 		commitRow      sqlcgen.VolumeCommit
-		upperLayerID   layer.LayerID
+		upperTreeID   fstree.TreeID
 		expiredReclaim []string
 	)
 	err = s.withWriteTx(ctx, func(q *sqlcgen.Queries) error {
@@ -171,7 +171,7 @@ func (s *Store) acquireMountInfo(ctx context.Context, opts AcquireMountOptions) 
 		var (
 			branchArg     pgtype.Text
 			commitArg     pgtype.Text
-			pinnedLayerID string
+			pinnedTreeID string
 		)
 		if opts.CommitID != "" {
 			commitRow, err = q.GetCommit(ctx, sqlcgen.GetCommitParams{
@@ -182,7 +182,7 @@ func (s *Store) acquireMountInfo(ctx context.Context, opts AcquireMountOptions) 
 				return mapNotFoundErr(err)
 			}
 			commitArg = pgText(commitRow.ID)
-			pinnedLayerID = commitRow.LayerID
+			pinnedTreeID = commitRow.TreeID
 		} else {
 			branchName := opts.Branch
 			if branchName == "" {
@@ -203,10 +203,10 @@ func (s *Store) acquireMountInfo(ctx context.Context, opts AcquireMountOptions) 
 				return mapNotFoundErr(err)
 			}
 			branchArg = pgText(branchName)
-			pinnedLayerID = commitRow.LayerID
-			if branchRow.UpperLayerID != "" {
-				upperLayerID = layer.LayerID(branchRow.UpperLayerID)
-				pinnedLayerID = branchRow.UpperLayerID
+			pinnedTreeID = commitRow.TreeID
+			if branchRow.UpperTreeID != "" {
+				upperTreeID = fstree.TreeID(branchRow.UpperTreeID)
+				pinnedTreeID = branchRow.UpperTreeID
 			}
 		}
 
@@ -220,8 +220,8 @@ func (s *Store) acquireMountInfo(ctx context.Context, opts AcquireMountOptions) 
 			HeartbeatAtNs:  now,
 			ExpiresAtNs:    now + ttl.Nanoseconds(),
 			CommitID:       commitArg,
-			PinnedLayerID:  pinnedLayerID,
-			StagingLayerID: "",
+			PinnedTreeID:  pinnedTreeID,
+			StagingTreeID: "",
 		})
 		if isUniqueViolation(err) {
 			return ErrMountActive
@@ -231,11 +231,11 @@ func (s *Store) acquireMountInfo(ctx context.Context, opts AcquireMountOptions) 
 	if err != nil {
 		return acquiredMountInfo{}, err
 	}
-	s.reclaimLayersBestEffort(ctx, expiredReclaim)
+	s.reclaimTreesBestEffort(ctx, expiredReclaim)
 	return acquiredMountInfo{
 		mount:        mountFromRow(mountRow, commitRow),
 		vol:          volumeFromRow(volRow),
-		upperLayerID: upperLayerID,
+		upperTreeID: upperTreeID,
 	}, nil
 }
 
@@ -341,13 +341,13 @@ func (s *Store) releaseMount(ctx context.Context, id MountID) error {
 		if err != nil {
 			return err
 		}
-		reclaim, err = collectUnreferencedLayersTx(ctx, q, []string{delRow.StagingLayerID, delRow.PinnedLayerID}, s.nowUnixNano())
+		reclaim, err = collectUnreferencedTreesTx(ctx, q, []string{delRow.StagingTreeID, delRow.PinnedTreeID}, s.nowUnixNano())
 		return err
 	})
 	if err != nil {
 		return err
 	}
-	s.reclaimLayersBestEffort(ctx, reclaim)
+	s.reclaimTreesBestEffort(ctx, reclaim)
 	return nil
 }
 
@@ -361,17 +361,17 @@ func expireMountsAndCollectUnreferencedTx(ctx context.Context, q *sqlcgen.Querie
 	}
 	candidates := make([]string, 0, len(rows)*2)
 	for _, r := range rows {
-		if r.StagingLayerID != "" {
-			candidates = append(candidates, r.StagingLayerID)
+		if r.StagingTreeID != "" {
+			candidates = append(candidates, r.StagingTreeID)
 		}
-		if r.PinnedLayerID != "" {
-			candidates = append(candidates, r.PinnedLayerID)
+		if r.PinnedTreeID != "" {
+			candidates = append(candidates, r.PinnedTreeID)
 		}
 	}
-	return collectUnreferencedLayersTx(ctx, q, candidates, now)
+	return collectUnreferencedTreesTx(ctx, q, candidates, now)
 }
 
-func collectUnreferencedLayersTx(ctx context.Context, q *sqlcgen.Queries, candidates []string, now int64) ([]string, error) {
+func collectUnreferencedTreesTx(ctx context.Context, q *sqlcgen.Queries, candidates []string, now int64) ([]string, error) {
 	if len(candidates) == 0 {
 		return nil, nil
 	}
@@ -389,8 +389,8 @@ func collectUnreferencedLayersTx(ctx context.Context, q *sqlcgen.Queries, candid
 
 	var unreferenced []string
 	for _, id := range dedup {
-		ref, err := q.IsLayerReferenced(ctx, sqlcgen.IsLayerReferencedParams{
-			LayerID: id,
+		ref, err := q.IsTreeReferenced(ctx, sqlcgen.IsTreeReferencedParams{
+			TreeID: id,
 			NowNs:   now,
 		})
 		if err != nil {
@@ -484,8 +484,8 @@ func mountFromRow(row sqlcgen.VolumeMount, head sqlcgen.VolumeCommit) Mount {
 		VolumeID:      VolumeID(row.VolumeID),
 		Branch:        row.Branch.String,
 		CommitID:      CommitID(head.ID),
-		LayerID:       layer.LayerID(head.LayerID),
-		PinnedLayerID: layer.LayerID(row.PinnedLayerID),
+		TreeID:       fstree.TreeID(head.TreeID),
+		PinnedTreeID: fstree.TreeID(row.PinnedTreeID),
 		Mode:          MountMode(row.Mode),
 		HolderID:      row.HolderID,
 		CreatedAt:     unixNanoTime(row.CreatedAtNs),

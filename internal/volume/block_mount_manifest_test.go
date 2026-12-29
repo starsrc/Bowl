@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/starsrc/bowl/internal/layer"
+	"github.com/starsrc/bowl/internal/volume/fstree"
 	"github.com/starsrc/bowl/internal/volume/ext4blk"
 	"github.com/starsrc/bowl/internal/volume/ext4meta"
 )
@@ -155,15 +155,15 @@ func TestBlockMountManifestSpillLifecycle(t *testing.T) {
 
 func TestBlockMountLoadLastManifestUnit(t *testing.T) {
 	now := time.Unix(1700000000, 0).UTC()
-	bundle, err := ext4meta.SynthesizeBundle([]layer.ExportedInode{
+	bundle, err := ext4meta.SynthesizeBundle([]fstree.ExportedInode{
 		{
-			Attr:      layer.Attr{Ino: layer.RootIno, Kind: layer.KindDir, Mode: 0o755, Nlink: 2, Atime: now, Mtime: now, Ctime: now},
-			ParentIno: layer.RootIno,
-			Entries:   []layer.DirEntry{{Name: "from-image.txt", Ino: 2, Kind: layer.KindRegular}},
+			Attr:      fstree.Attr{Ino: fstree.RootIno, Kind: fstree.KindDir, Mode: 0o755, Nlink: 2, Atime: now, Mtime: now, Ctime: now},
+			ParentIno: fstree.RootIno,
+			Entries:   []fstree.DirEntry{{Name: "from-image.txt", Ino: 2, Kind: fstree.KindRegular}},
 		},
 		{
-			Attr:      layer.Attr{Ino: 2, Kind: layer.KindRegular, Mode: 0o644, Nlink: 1, Atime: now, Mtime: now, Ctime: now},
-			ParentIno: layer.RootIno,
+			Attr:      fstree.Attr{Ino: 2, Kind: fstree.KindRegular, Mode: 0o644, Nlink: 1, Atime: now, Mtime: now, Ctime: now},
+			ParentIno: fstree.RootIno,
 		},
 	}, 128<<20)
 	if err != nil {
@@ -176,7 +176,7 @@ func TestBlockMountLoadLastManifestUnit(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = ic.Close() })
 
-	img, err := ic.Acquire(t.Context(), layer.LayerID("block-mount-manifest-test"), func(context.Context) (*ext4meta.Bundle, error) {
+	img, err := ic.Acquire(t.Context(), fstree.TreeID("block-mount-manifest-test"), func(context.Context) (*ext4meta.Bundle, error) {
 		return bundle, nil
 	}, nil)
 	if err != nil {
@@ -197,14 +197,14 @@ func TestBlockMountLoadLastManifestUnit(t *testing.T) {
 		Entries: []ext4meta.ManifestEntry{
 			{
 				Ext4Ino:  ext4meta.RootIno,
-				LayerIno: layer.RootIno,
-				Attr:     layer.Attr{Ino: layer.RootIno, Kind: layer.KindDir},
-				Entries:  []layer.DirEntry{{Name: "from-disk.txt", Ino: 2, Kind: layer.KindRegular}},
+				TreeIno: fstree.RootIno,
+				Attr:     fstree.Attr{Ino: fstree.RootIno, Kind: fstree.KindDir},
+				Entries:  []fstree.DirEntry{{Name: "from-disk.txt", Ino: 2, Kind: fstree.KindRegular}},
 			},
 			{
 				Ext4Ino:  12,
-				LayerIno: 2,
-				Attr:     layer.Attr{Ino: 2, Kind: layer.KindRegular},
+				TreeIno: 2,
+				Attr:     fstree.Attr{Ino: 2, Kind: fstree.KindRegular},
 			},
 		},
 	}
@@ -240,14 +240,14 @@ func TestStageAndReadBaseManifestFile(t *testing.T) {
 		Entries: []ext4meta.ManifestEntry{
 			{
 				Ext4Ino:  ext4meta.RootIno,
-				LayerIno: layer.RootIno,
-				Attr:     layer.Attr{Ino: layer.RootIno, Kind: layer.KindDir, Mode: 0o755, Nlink: 2, Atime: now, Mtime: now, Ctime: now},
-				Entries:  []layer.DirEntry{{Name: "a.txt", Ino: 2, Kind: layer.KindRegular}},
+				TreeIno: fstree.RootIno,
+				Attr:     fstree.Attr{Ino: fstree.RootIno, Kind: fstree.KindDir, Mode: 0o755, Nlink: 2, Atime: now, Mtime: now, Ctime: now},
+				Entries:  []fstree.DirEntry{{Name: "a.txt", Ino: 2, Kind: fstree.KindRegular}},
 			},
 			{
 				Ext4Ino:  12,
-				LayerIno: 2,
-				Attr:     layer.Attr{Ino: 2, Kind: layer.KindRegular, Mode: 0o644, Nlink: 1, Size: 4096, Atime: now, Mtime: now, Ctime: now},
+				TreeIno: 2,
+				Attr:     fstree.Attr{Ino: 2, Kind: fstree.KindRegular, Mode: 0o644, Nlink: 1, Size: 4096, Atime: now, Mtime: now, Ctime: now},
 				Xattrs:   map[string][]byte{"user.tag": []byte("v1")},
 				Ext4Leaves: []ext4meta.ExtentLeaf{
 					{LogicalBlock: 0, Length: 1, PhysicalBlock: 100},

@@ -200,9 +200,9 @@ def parse_pg_snapshot(path: Path) -> dict[str, Any]:
             cols = [c.strip() for c in line.split("|")]
             if cols and cols[0] in ("pending_count", "total_branches", "mode", "table_name"):
                 continue
-            if section == "layer.pending_object_deletes" and cols[0].isdigit():
+            if section == "fstree.pending_object_deletes" and cols[0].isdigit():
                 out["layer_pending_deletes"] = int(cols[0])
-            elif section == "volume.layer_cache_pending_object_deletes" and cols[0].isdigit():
+            elif section == "volume.tree_cache_pending_object_deletes" and cols[0].isdigit():
                 out["cache_pending_deletes"] = int(cols[0])
             elif section == "volume.branches" and len(cols) >= 3 and cols[0].isdigit():
                 out["branches_total"] = int(cols[0])
@@ -217,7 +217,7 @@ def parse_pg_snapshot(path: Path) -> dict[str, Any]:
                     "dead_tup": cols[2],
                     "total_pretty": cols[4],
                 })
-        elif section == "volume.layer_cache_pending_object_deletes" and line.isdigit():
+        elif section == "volume.tree_cache_pending_object_deletes" and line.isdigit():
             out["cache_pending_deletes"] = int(line)
     return out
 

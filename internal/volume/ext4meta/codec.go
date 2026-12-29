@@ -4,10 +4,10 @@ import (
 	"fmt"
 	"io"
 
-	"github.com/starsrc/bowl/internal/layer"
+	"github.com/starsrc/bowl/internal/volume/fstree"
 )
 
-func EncodeRawTree(inodes []layer.ExportedInode) ([]byte, int64, error) {
+func EncodeRawTree(inodes []fstree.ExportedInode) ([]byte, int64, error) {
 	return encodeFrame(rawTreeMagic, codecVersionV1, 2, func(w *codecWriter) error {
 		w.uvarint(uint64(len(inodes)))
 		for i := range inodes {
@@ -17,14 +17,14 @@ func EncodeRawTree(inodes []layer.ExportedInode) ([]byte, int64, error) {
 	})
 }
 
-func DecodeRawTree(r io.Reader) ([]layer.ExportedInode, error) {
-	var out []layer.ExportedInode
+func DecodeRawTree(r io.Reader) ([]fstree.ExportedInode, error) {
+	var out []fstree.ExportedInode
 	err := decodeFrame(r, rawTreeMagic, codecVersionV1, codecVersionV1, func(cr *codecReader, _ uint8) error {
 		count := cr.count("inode count")
 		if cr.err != nil {
 			return cr.err
 		}
-		out = make([]layer.ExportedInode, count)
+		out = make([]fstree.ExportedInode, count)
 		for i := range count {
 			out[i] = readExportedInode(cr)
 			if cr.err != nil {
@@ -206,7 +206,7 @@ func writeBaseManifest(w *codecWriter, m *BaseManifest, version uint8) {
 	for i := range m.Entries {
 		e := &m.Entries[i]
 		w.uvarint(uint64(e.Ext4Ino))
-		w.uvarint(uint64(e.LayerIno))
+		w.uvarint(uint64(e.TreeIno))
 		w.attr(e.Attr)
 		w.string(e.SymlinkTarget)
 		w.xattrs(e.Xattrs)
@@ -235,13 +235,13 @@ func readBaseManifest(cr *codecReader, version uint8) BaseManifest {
 		if version >= codecVersionV2 {
 			metaLBAs = cr.metaLBAs()
 		}
-		dirEntries := cr.dirEntries(attr.Kind == layer.KindDir)
+		dirEntries := cr.dirEntries(attr.Kind == fstree.KindDir)
 		if cr.err != nil {
 			return BaseManifest{}
 		}
 		entries[i] = ManifestEntry{
 			Ext4Ino:       uint32(ext4Ino),
-			LayerIno:      layer.Ino(layerIno),
+			TreeIno:      fstree.Ino(layerIno),
 			Attr:          attr,
 			SymlinkTarget: symlinkTarget,
 			Xattrs:        xattrs,
@@ -256,7 +256,7 @@ func readBaseManifest(cr *codecReader, version uint8) BaseManifest {
 	}
 }
 
-func writeExportedInode(w *codecWriter, ino *layer.ExportedInode) {
+func writeExportedInode(w *codecWriter, ino *fstree.ExportedInode) {
 	w.attr(ino.Attr)
 	w.uvarint(uint64(ino.ParentIno))
 	w.string(ino.SymlinkTarget)
@@ -265,19 +265,19 @@ func writeExportedInode(w *codecWriter, ino *layer.ExportedInode) {
 	w.dirEntries(ino.Entries)
 }
 
-func readExportedInode(cr *codecReader) layer.ExportedInode {
+func readExportedInode(cr *codecReader) fstree.ExportedInode {
 	attr := cr.attr()
 	parentIno := cr.uvarint("parent ino")
 	symlinkTarget := cr.string("symlink target")
 	xattrs := cr.xattrs()
-	extents := cr.fileExtents(attr.Kind == layer.KindRegular)
-	entries := cr.dirEntries(attr.Kind == layer.KindDir)
+	extents := cr.fileExtents(attr.Kind == fstree.KindRegular)
+	entries := cr.dirEntries(attr.Kind == fstree.KindDir)
 	if cr.err != nil {
-		return layer.ExportedInode{}
+		return fstree.ExportedInode{}
 	}
-	return layer.ExportedInode{
+	return fstree.ExportedInode{
 		Attr:          attr,
-		ParentIno:     layer.Ino(parentIno),
+		ParentIno:     fstree.Ino(parentIno),
 		SymlinkTarget: symlinkTarget,
 		Xattrs:        xattrs,
 		Extents:       extents,

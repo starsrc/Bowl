@@ -39,15 +39,15 @@ deleted AS (
           FROM walk w
           WHERE w.id = c.id
       )
-    RETURNING c.layer_id
+    RETURNING c.tree_id
 )
-SELECT layer_id
+SELECT tree_id
 FROM deleted
-ORDER BY layer_id ASC
+ORDER BY tree_id ASC
 `
 
 // DeleteUnreachableCommits removes commits not reachable from any branch head
-// or mounted commit in the volume and returns their layer IDs in deterministic
+// or mounted commit in the volume and returns their tree IDs in deterministic
 // order. Callers must hold GetVolumeForUpdate in the enclosing transaction.
 // UNION (rather than UNION ALL) deduplicates diamonds and guards against cyclic
 // parent links.
@@ -59,11 +59,11 @@ func (q *Queries) DeleteUnreachableCommits(ctx context.Context, volumeID string)
 	defer rows.Close()
 	items := []string{}
 	for rows.Next() {
-		var layer_id string
-		if err := rows.Scan(&layer_id); err != nil {
+		var tree_id string
+		if err := rows.Scan(&tree_id); err != nil {
 			return nil, err
 		}
-		items = append(items, layer_id)
+		items = append(items, tree_id)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -73,7 +73,7 @@ func (q *Queries) DeleteUnreachableCommits(ctx context.Context, volumeID string)
 
 const getCommit = `-- name: GetCommit :one
 SELECT
-    id, volume_id, layer_id, parent_ids, merged_subpath,
+    id, volume_id, tree_id, parent_ids, merged_subpath,
     message, author, snapshot_bytes, snapshot_files, created_at_ns
 FROM volume.commits
 WHERE volume_id = $1 AND id = $2
@@ -90,7 +90,7 @@ func (q *Queries) GetCommit(ctx context.Context, arg GetCommitParams) (VolumeCom
 	err := row.Scan(
 		&i.ID,
 		&i.VolumeID,
-		&i.LayerID,
+		&i.TreeID,
 		&i.ParentIDs,
 		&i.MergedSubpath,
 		&i.Message,
@@ -104,21 +104,21 @@ func (q *Queries) GetCommit(ctx context.Context, arg GetCommitParams) (VolumeCom
 
 const insertCommit = `-- name: InsertCommit :one
 INSERT INTO volume.commits (
-    id, volume_id, layer_id, parent_ids, merged_subpath,
+    id, volume_id, tree_id, parent_ids, merged_subpath,
     message, author, snapshot_bytes, snapshot_files, created_at_ns
 ) VALUES (
     $1, $2, $3, $4, $5,
     $6, $7, $8, $9, $10
 )
 RETURNING
-    id, volume_id, layer_id, parent_ids, merged_subpath,
+    id, volume_id, tree_id, parent_ids, merged_subpath,
     message, author, snapshot_bytes, snapshot_files, created_at_ns
 `
 
 type InsertCommitParams struct {
 	ID            string
 	VolumeID      string
-	LayerID       string
+	TreeID        string
 	ParentIDs     []string
 	MergedSubpath string
 	Message       string
@@ -132,7 +132,7 @@ func (q *Queries) InsertCommit(ctx context.Context, arg InsertCommitParams) (Vol
 	row := q.db.QueryRow(ctx, insertCommit,
 		arg.ID,
 		arg.VolumeID,
-		arg.LayerID,
+		arg.TreeID,
 		arg.ParentIDs,
 		arg.MergedSubpath,
 		arg.Message,
@@ -145,7 +145,7 @@ func (q *Queries) InsertCommit(ctx context.Context, arg InsertCommitParams) (Vol
 	err := row.Scan(
 		&i.ID,
 		&i.VolumeID,
-		&i.LayerID,
+		&i.TreeID,
 		&i.ParentIDs,
 		&i.MergedSubpath,
 		&i.Message,
@@ -159,7 +159,7 @@ func (q *Queries) InsertCommit(ctx context.Context, arg InsertCommitParams) (Vol
 
 const listVolumeCommits = `-- name: ListVolumeCommits :many
 SELECT
-    id, volume_id, layer_id, parent_ids, merged_subpath,
+    id, volume_id, tree_id, parent_ids, merged_subpath,
     message, author, snapshot_bytes, snapshot_files, created_at_ns
 FROM volume.commits
 WHERE volume_id = $1
@@ -178,7 +178,7 @@ func (q *Queries) ListVolumeCommits(ctx context.Context, volumeID string) ([]Vol
 		if err := rows.Scan(
 			&i.ID,
 			&i.VolumeID,
-			&i.LayerID,
+			&i.TreeID,
 			&i.ParentIDs,
 			&i.MergedSubpath,
 			&i.Message,
@@ -197,40 +197,40 @@ func (q *Queries) ListVolumeCommits(ctx context.Context, volumeID string) ([]Vol
 	return items, nil
 }
 
-const listVolumeLayersForReclaim = `-- name: ListVolumeLayersForReclaim :many
-SELECT layers.layer_id FROM (
-    SELECT c.layer_id AS layer_id
+const listVolumeTreesForReclaim = `-- name: ListVolumeTreesForReclaim :many
+SELECT trees.tree_id FROM (
+    SELECT c.tree_id AS tree_id
     FROM volume.commits c
     WHERE c.volume_id = $1
     UNION
-    SELECT b.upper_layer_id AS layer_id
+    SELECT b.upper_tree_id AS tree_id
     FROM volume.branches b
-    WHERE b.volume_id = $1 AND b.upper_layer_id <> ''
+    WHERE b.volume_id = $1 AND b.upper_tree_id <> ''
     UNION
-    SELECT m.staging_layer_id AS layer_id
+    SELECT m.staging_tree_id AS tree_id
     FROM volume.mounts m
-    WHERE m.volume_id = $1 AND m.staging_layer_id <> ''
+    WHERE m.volume_id = $1 AND m.staging_tree_id <> ''
     UNION
-    SELECT m.pinned_layer_id AS layer_id
+    SELECT m.pinned_tree_id AS tree_id
     FROM volume.mounts m
-    WHERE m.volume_id = $1 AND m.pinned_layer_id <> ''
-) AS layers
-ORDER BY layers.layer_id ASC
+    WHERE m.volume_id = $1 AND m.pinned_tree_id <> ''
+) AS trees
+ORDER BY trees.tree_id ASC
 `
 
-func (q *Queries) ListVolumeLayersForReclaim(ctx context.Context, volumeID string) ([]string, error) {
-	rows, err := q.db.Query(ctx, listVolumeLayersForReclaim, volumeID)
+func (q *Queries) ListVolumeTreesForReclaim(ctx context.Context, volumeID string) ([]string, error) {
+	rows, err := q.db.Query(ctx, listVolumeTreesForReclaim, volumeID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	items := []string{}
 	for rows.Next() {
-		var layer_id string
-		if err := rows.Scan(&layer_id); err != nil {
+		var tree_id string
+		if err := rows.Scan(&tree_id); err != nil {
 			return nil, err
 		}
-		items = append(items, layer_id)
+		items = append(items, tree_id)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

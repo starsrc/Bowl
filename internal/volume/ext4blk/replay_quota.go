@@ -3,7 +3,7 @@ package ext4blk
 import (
 	"fmt"
 
-	"github.com/starsrc/bowl/internal/layer"
+	"github.com/starsrc/bowl/internal/volume/fstree"
 	"github.com/starsrc/bowl/internal/volume/ext4meta"
 )
 
@@ -34,7 +34,7 @@ func checkReplayQuota(upper UpperWriter, prevManifest *ext4meta.BaseManifest, cu
 			continue
 		}
 		curFiles++
-		if ino.Kind == layer.KindRegular && ino.Size > 0 {
+		if ino.Kind == fstree.KindRegular && ino.Size > 0 {
 			curBytes += ino.Size
 		}
 	}
@@ -43,11 +43,11 @@ func checkReplayQuota(upper UpperWriter, prevManifest *ext4meta.BaseManifest, cu
 	if prevManifest != nil {
 		for i := range prevManifest.Entries {
 			e := &prevManifest.Entries[i]
-			if e.Ext4Ino == ext4meta.RootIno || e.LayerIno == layer.RootIno {
+			if e.Ext4Ino == ext4meta.RootIno || e.TreeIno == fstree.RootIno {
 				continue
 			}
 			prevFiles++
-			if e.Attr.Kind == layer.KindRegular && e.Attr.Size > 0 {
+			if e.Attr.Kind == fstree.KindRegular && e.Attr.Size > 0 {
 				prevBytes += e.Attr.Size
 			}
 		}
@@ -72,7 +72,7 @@ func checkReplayQuotaIncremental(upper UpperWriter, inc *IncrementalFS) error {
 			continue
 		}
 		deltaFiles--
-		if pe.Attr.Kind == layer.KindRegular && pe.Attr.Size > 0 {
+		if pe.Attr.Kind == fstree.KindRegular && pe.Attr.Size > 0 {
 			deltaBytes -= pe.Attr.Size
 		}
 	}
@@ -83,15 +83,15 @@ func checkReplayQuotaIncremental(upper UpperWriter, inc *IncrementalFS) error {
 		pe := inc.prevByExt4[ext4Ino]
 		if pe == nil {
 			deltaFiles++
-			if cur.Kind == layer.KindRegular && cur.Size > 0 {
+			if cur.Kind == fstree.KindRegular && cur.Size > 0 {
 				deltaBytes += cur.Size
 			}
 			continue
 		}
-		if pe.Attr.Kind == layer.KindRegular && pe.Attr.Size > 0 {
+		if pe.Attr.Kind == fstree.KindRegular && pe.Attr.Size > 0 {
 			deltaBytes -= pe.Attr.Size
 		}
-		if cur.Kind == layer.KindRegular && cur.Size > 0 {
+		if cur.Kind == fstree.KindRegular && cur.Size > 0 {
 			deltaBytes += cur.Size
 		}
 	}

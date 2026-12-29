@@ -11,7 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/starsrc/bowl/internal/layer"
+	"github.com/starsrc/bowl/internal/volume/fstree"
 	"github.com/starsrc/bowl/internal/objectstore"
 	"github.com/starsrc/bowl/internal/pg/pgtest"
 	"github.com/starsrc/bowl/internal/volume/ext4meta"
@@ -21,7 +21,7 @@ type testEnv struct {
 	pool         *pgxpool.Pool
 	objects      *objectstore.Store
 	objectsDir   string
-	layers       *layer.Store
+	trees        *fstree.Store
 	store        *Store
 	blockDataDir string
 }
@@ -49,11 +49,7 @@ func newTestEnv(t *testing.T, opts ...testEnvOption) *testEnv {
 	if err != nil {
 		t.Fatalf("objectstore.New() error = %v", err)
 	}
-	layers, err := layer.New(ctx, layer.Options{DB: pool, Objects: objects})
-	if err != nil {
-		t.Fatalf("layer.New() error = %v", err)
-	}
-	storeOpts := Options{DB: pool, Layers: layers, Objects: objects}
+	storeOpts := Options{DB: pool, Objects: objects}
 	for _, opt := range opts {
 		opt(&storeOpts)
 	}
@@ -70,7 +66,7 @@ func newTestEnv(t *testing.T, opts ...testEnvOption) *testEnv {
 		pool:         pool,
 		objects:      objects,
 		objectsDir:   objectsDir,
-		layers:       layers,
+		trees:        store.trees.(*fstree.Store),
 		store:        store,
 		blockDataDir: storeOpts.BlockDataDir,
 	}
@@ -120,7 +116,7 @@ func (e *testEnv) openBlockMount(t *testing.T, opts AcquireMountOptions) *BlockM
 
 func (e *testEnv) countLayers(t *testing.T) int64 {
 	t.Helper()
-	return e.countRows(t, "layer.layers")
+	return e.countRows(t, "fstree.trees")
 }
 
 func (e *testEnv) countRows(t *testing.T, table string) int64 {
@@ -132,31 +128,31 @@ func (e *testEnv) countRows(t *testing.T, table string) int64 {
 	return n
 }
 
-func (e *testEnv) assertLayerMissing(t *testing.T, id layer.LayerID) {
+func (e *testEnv) assertLayerMissing(t *testing.T, id fstree.TreeID) {
 	t.Helper()
-	if _, err := e.layers.GetAttr(t.Context(), id, layer.RootIno); !errors.Is(err, layer.ErrNotFound) {
-		t.Errorf("GetAttr(%s, root) error = %v, want layer.ErrNotFound", id, err)
+	if _, err := e.trees.GetAttr(t.Context(), id, fstree.RootIno); !errors.Is(err, fstree.ErrNotFound) {
+		t.Errorf("GetAttr(%s, root) error = %v, want fstree.ErrNotFound", id, err)
 	}
 }
 
-func (e *testEnv) assertLayerExists(t *testing.T, id layer.LayerID) {
+func (e *testEnv) assertLayerExists(t *testing.T, id fstree.TreeID) {
 	t.Helper()
-	if _, err := e.layers.GetAttr(t.Context(), id, layer.RootIno); err != nil {
+	if _, err := e.trees.GetAttr(t.Context(), id, fstree.RootIno); err != nil {
 		t.Errorf("GetAttr(%s, root) error = %v, want nil", id, err)
 	}
 }
 
-func (e *testEnv) assertCacheExists(t *testing.T, id layer.LayerID) {
+func (e *testEnv) assertCacheExists(t *testing.T, id fstree.TreeID) {
 	t.Helper()
-	if _, err := e.store.loadLayerCache(t.Context(), id); err != nil {
-		t.Errorf("loadLayerCache(%s) error = %v, want nil", id, err)
+	if _, err := e.store.loadTreeCache(t.Context(), id); err != nil {
+		t.Errorf("loadTreeCache(%s) error = %v, want nil", id, err)
 	}
 }
 
-func (e *testEnv) assertCacheMissing(t *testing.T, id layer.LayerID) {
+func (e *testEnv) assertCacheMissing(t *testing.T, id fstree.TreeID) {
 	t.Helper()
-	if _, err := e.store.loadLayerCache(t.Context(), id); !errors.Is(err, ErrNotFound) {
-		t.Errorf("loadLayerCache(%s) error = %v, want ErrNotFound", id, err)
+	if _, err := e.store.loadTreeCache(t.Context(), id); !errors.Is(err, ErrNotFound) {
+		t.Errorf("loadTreeCache(%s) error = %v, want ErrNotFound", id, err)
 	}
 }
 
@@ -212,51 +208,51 @@ func (e *testEnv) mustDeletePath(t *testing.T, volID VolumeID, branch, path stri
 	return c
 }
 
-func (e *testEnv) createBaseLayer(t *testing.T) layer.LayerID {
+func (e *testEnv) createBaseLayer(t *testing.T) fstree.TreeID {
 	t.Helper()
 	ctx := t.Context()
-	lm, err := e.layers.Create(ctx)
+	lm, err := e.trees.Create(ctx)
 	if err != nil {
 		t.Fatalf("layers.Create() error = %v", err)
 	}
-	dir, err := e.layers.Mkdir(ctx, lm.ID, layer.RootIno, "etc", layer.CreateMeta{Mode: 0o755})
+	dir, err := e.trees.Mkdir(ctx, lm.ID, fstree.RootIno, "etc", fstree.CreateMeta{Mode: 0o755})
 	if err != nil {
 		t.Fatalf("Mkdir(etc) error = %v", err)
 	}
-	f, err := e.layers.CreateFile(ctx, lm.ID, dir.Ino, "config.txt", layer.CreateMeta{Mode: 0o644})
+	f, err := e.trees.CreateFile(ctx, lm.ID, dir.Ino, "config.txt", fstree.CreateMeta{Mode: 0o644})
 	if err != nil {
 		t.Fatalf("CreateFile(config.txt) error = %v", err)
 	}
-	if _, err := e.layers.WriteFile(ctx, lm.ID, f.Ino, bytes.NewReader([]byte("hello-bowl-config"))); err != nil {
+	if _, err := e.trees.WriteFile(ctx, lm.ID, f.Ino, bytes.NewReader([]byte("hello-bowl-config"))); err != nil {
 		t.Fatalf("WriteFile(config.txt) error = %v", err)
 	}
-	if err := e.layers.SetXattr(ctx, lm.ID, f.Ino, "user.role", []byte("cfg")); err != nil {
+	if err := e.trees.SetXattr(ctx, lm.ID, f.Ino, "user.role", []byte("cfg")); err != nil {
 		t.Fatalf("SetXattr(config.txt) error = %v", err)
 	}
-	if _, err := e.layers.Link(ctx, lm.ID, dir.Ino, "config-link.txt", f.Ino); err != nil {
+	if _, err := e.trees.Link(ctx, lm.ID, dir.Ino, "config-link.txt", f.Ino); err != nil {
 		t.Fatalf("Link(config-link.txt) error = %v", err)
 	}
-	if _, err := e.layers.Symlink(ctx, lm.ID, layer.RootIno, "cfg.lnk", "etc/config.txt", layer.CreateMeta{Mode: 0o777}); err != nil {
+	if _, err := e.trees.Symlink(ctx, lm.ID, fstree.RootIno, "cfg.lnk", "etc/config.txt", fstree.CreateMeta{Mode: 0o777}); err != nil {
 		t.Fatalf("Symlink(cfg.lnk) error = %v", err)
 	}
-	if _, err := e.layers.Mknod(ctx, lm.ID, layer.RootIno, "fifo0", layer.KindFIFO, layer.CreateMeta{Mode: 0o644}); err != nil {
+	if _, err := e.trees.Mknod(ctx, lm.ID, fstree.RootIno, "fifo0", fstree.KindFIFO, fstree.CreateMeta{Mode: 0o644}); err != nil {
 		t.Fatalf("Mknod(fifo0) error = %v", err)
 	}
-	if _, err := e.layers.Seal(ctx, lm.ID); err != nil {
+	if _, err := e.trees.Seal(ctx, lm.ID); err != nil {
 		t.Fatalf("Seal(base) error = %v", err)
 	}
 	return lm.ID
 }
 
-func (e *testEnv) loadRawTree(t *testing.T, layerID layer.LayerID) []layer.ExportedInode {
+func (e *testEnv) loadRawTree(t *testing.T, treeID fstree.TreeID) []fstree.ExportedInode {
 	t.Helper()
-	entry, err := e.store.loadLayerCache(t.Context(), layerID)
+	entry, err := e.store.loadTreeCache(t.Context(), treeID)
 	if err != nil {
-		t.Fatalf("loadLayerCache(%s) error = %v", layerID, err)
+		t.Fatalf("loadTreeCache(%s) error = %v", treeID, err)
 	}
 	inodes, err := e.store.readRawTree(t.Context(), entry.RawMetaExtents)
 	if err != nil {
-		t.Fatalf("readRawTree(%s) error = %v", layerID, err)
+		t.Fatalf("readRawTree(%s) error = %v", treeID, err)
 	}
 	return inodes
 }
@@ -304,24 +300,24 @@ func writeSyntheticExt4ToBlockMount(t *testing.T, bm *BlockMount, files map[stri
 	}
 	slices.Sort(names)
 
-	rootEntries := make([]layer.DirEntry, 0, len(names))
+	rootEntries := make([]fstree.DirEntry, 0, len(names))
 	for idx, name := range names {
-		rootEntries = append(rootEntries, layer.DirEntry{Name: name, Ino: layer.Ino(idx + 2), Kind: layer.KindRegular})
+		rootEntries = append(rootEntries, fstree.DirEntry{Name: name, Ino: fstree.Ino(idx + 2), Kind: fstree.KindRegular})
 	}
-	inodes := []layer.ExportedInode{{
-		Attr:      layer.Attr{Ino: layer.RootIno, Kind: layer.KindDir, Mode: 0o755, Nlink: 2, Atime: now, Mtime: now, Ctime: now},
-		ParentIno: layer.RootIno,
+	inodes := []fstree.ExportedInode{{
+		Attr:      fstree.Attr{Ino: fstree.RootIno, Kind: fstree.KindDir, Mode: 0o755, Nlink: 2, Atime: now, Mtime: now, Ctime: now},
+		ParentIno: fstree.RootIno,
 		Entries:   rootEntries,
 	}}
 	for idx, name := range names {
 		data := files[name]
-		var extents []layer.FileExtent
+		var extents []fstree.FileExtent
 		if len(data) > 0 {
-			extents = []layer.FileExtent{{FileOffset: 0, Length: int64(len(data)), Key: objectstore.ObjectKey("synthetic-" + name)}}
+			extents = []fstree.FileExtent{{FileOffset: 0, Length: int64(len(data)), Key: objectstore.ObjectKey("synthetic-" + name)}}
 		}
-		inodes = append(inodes, layer.ExportedInode{
-			Attr:      layer.Attr{Ino: layer.Ino(idx + 2), Kind: layer.KindRegular, Mode: 0o644, Nlink: 1, Size: int64(len(data)), Atime: now, Mtime: now, Ctime: now},
-			ParentIno: layer.RootIno,
+		inodes = append(inodes, fstree.ExportedInode{
+			Attr:      fstree.Attr{Ino: fstree.Ino(idx + 2), Kind: fstree.KindRegular, Mode: 0o644, Nlink: 1, Size: int64(len(data)), Atime: now, Mtime: now, Ctime: now},
+			ParentIno: fstree.RootIno,
 			Extents:   extents,
 		})
 	}

@@ -7,7 +7,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/starsrc/bowl/internal/layer"
+	"github.com/starsrc/bowl/internal/volume/fstree"
 	"github.com/starsrc/bowl/internal/volume/metadata/sqlcgen"
 )
 
@@ -22,7 +22,7 @@ type CommitOptions struct {
 	Author         string
 }
 
-type commitLayerParams struct {
+type commitTreeParams struct {
 	volumeID       VolumeID
 	branch         string
 	upper          *tempUpper
@@ -148,41 +148,41 @@ func (s *Store) CommitBranch(ctx context.Context, volID VolumeID, branch string,
 	}
 
 	var (
-		targetLayerID layer.LayerID
+		targetTreeID fstree.TreeID
 		usage         Usage
 		ownedLayer    bool
 	)
-	if branchRow.UpperLayerID != "" {
-		targetLayerID = layer.LayerID(branchRow.UpperLayerID)
+	if branchRow.UpperTreeID != "" {
+		targetTreeID = fstree.TreeID(branchRow.UpperTreeID)
 		usage = Usage{Bytes: branchRow.UpperBytes, Files: branchRow.UpperFiles}
 	} else {
-		cloned, err := s.layers.Clone(ctx, layer.LayerID(commitRow.LayerID))
+		cloned, err := s.trees.Clone(ctx, fstree.TreeID(commitRow.TreeID))
 		if err != nil {
-			return Commit{}, mapLayerErr(err)
+			return Commit{}, mapTreeErr(err)
 		}
-		targetLayerID = cloned.ID
+		targetTreeID = cloned.ID
 		usage = Usage{Bytes: commitRow.SnapshotBytes, Files: commitRow.SnapshotFiles}
 		ownedLayer = true
-		if _, err := s.layers.Seal(ctx, targetLayerID); err != nil {
-			s.reclaimLayerBestEffort(ctx, targetLayerID)
-			return Commit{}, mapLayerErr(err)
+		if _, err := s.trees.Seal(ctx, targetTreeID); err != nil {
+			s.reclaimTreeBestEffort(ctx, targetTreeID)
+			return Commit{}, mapTreeErr(err)
 		}
 	}
 
 	committed := false
 	defer func() {
 		if ownedLayer && !committed {
-			s.reclaimLayerBestEffort(ctx, targetLayerID)
+			s.reclaimTreeBestEffort(ctx, targetTreeID)
 		}
 	}()
 
-	_, cacheMode, err := s.buildLayerCache(ctx, layerCacheBuildRequest{
-		LayerID:       targetLayerID,
-		ParentLayerID: layer.LayerID(commitRow.LayerID),
+	_, cacheMode, err := s.buildTreeCache(ctx, layerCacheBuildRequest{
+		TreeID:       targetTreeID,
+		ParentTreeID: fstree.TreeID(commitRow.TreeID),
 		DiskSizeBytes: s.diskSizeBytes(vol.Quota.MaxBytes),
 	})
 	if err != nil {
-		return Commit{}, mapLayerErr(err)
+		return Commit{}, mapTreeErr(err)
 	}
 
 	var (
@@ -209,13 +209,13 @@ func (s *Store) CommitBranch(ctx context.Context, volID VolumeID, branch string,
 		if err := ensureNoActiveBranchRWMountTx(ctx, q, volID, resolvedBranch, now); err != nil {
 			return err
 		}
-		if curBranch.CommitID != branchRow.CommitID || curBranch.UpperLayerID != branchRow.UpperLayerID {
+		if curBranch.CommitID != branchRow.CommitID || curBranch.UpperTreeID != branchRow.UpperTreeID {
 			return fmt.Errorf("%w: branch %q modified concurrently", ErrConflict, resolvedBranch)
 		}
 		newCommitRow, err = q.InsertCommit(ctx, sqlcgen.InsertCommitParams{
 			ID:            string(commitID),
 			VolumeID:      string(volID),
-			LayerID:       string(targetLayerID),
+			TreeID:       string(targetTreeID),
 			ParentIDs:     []string{curBranch.CommitID},
 			Message:       opts.Message,
 			Author:        opts.Author,
@@ -238,7 +238,7 @@ func (s *Store) CommitBranch(ctx context.Context, volID VolumeID, branch string,
 		return Commit{}, err
 	}
 	committed = true
-	s.reclaimLayersBestEffort(ctx, expiredReclaim)
+	s.reclaimTreesBestEffort(ctx, expiredReclaim)
 	commit := commitFromRow(newCommitRow)
 	s.logger.InfoContext(ctx, "volume.commit",
 		"volume_id", string(volID),
@@ -291,11 +291,11 @@ func (s *Store) loadBranchState(ctx context.Context, volID VolumeID, branch stri
 	return volumeFromRow(volRow), branchRow, commitRow, nil
 }
 
-func effectiveBranchLayerAndUsage(b sqlcgen.VolumeBranch, c sqlcgen.VolumeCommit) (layer.LayerID, Usage) {
-	if b.UpperLayerID != "" {
-		return layer.LayerID(b.UpperLayerID), Usage{Bytes: b.UpperBytes, Files: b.UpperFiles}
+func effectiveBranchTreeAndUsage(b sqlcgen.VolumeBranch, c sqlcgen.VolumeCommit) (fstree.TreeID, Usage) {
+	if b.UpperTreeID != "" {
+		return fstree.TreeID(b.UpperTreeID), Usage{Bytes: b.UpperBytes, Files: b.UpperFiles}
 	}
-	return layer.LayerID(c.LayerID), Usage{Bytes: c.SnapshotBytes, Files: c.SnapshotFiles}
+	return fstree.TreeID(c.TreeID), Usage{Bytes: c.SnapshotBytes, Files: c.SnapshotFiles}
 }
 
 func (s *Store) loadBranchHeadExpecting(ctx context.Context, volID VolumeID, branch string, expected CommitID) (Volume, Commit, error) {
@@ -316,27 +316,27 @@ func checkBranchHead(branch, head string, expected CommitID) error {
 	return nil
 }
 
-func (s *Store) openTempUpper(ctx context.Context, vol Volume, baseLayerID layer.LayerID, baseUsage Usage) (*tempUpper, error) {
-	cloned, err := s.layers.Clone(ctx, baseLayerID)
+func (s *Store) openTempUpper(ctx context.Context, vol Volume, baseTreeID fstree.TreeID, baseUsage Usage) (*tempUpper, error) {
+	cloned, err := s.trees.Clone(ctx, baseTreeID)
 	if err != nil {
-		return nil, mapLayerErr(err)
+		return nil, mapTreeErr(err)
 	}
-	return newTempUpper(s.layers, vol.ID, cloned.ID, vol.Quota, baseUsage), nil
+	return newTempUpper(s.trees, vol.ID, cloned.ID, vol.Quota, baseUsage), nil
 }
 
 func (s *Store) openTempUpperFromCommit(ctx context.Context, vol Volume, base Commit) (*tempUpper, error) {
-	return s.openTempUpper(ctx, vol, base.LayerID, base.Usage)
+	return s.openTempUpper(ctx, vol, base.TreeID, base.Usage)
 }
 
 func (s *Store) closeTempUpper(ctx context.Context, u *tempUpper) {
 	cleanupCtx, cancel := detachedCleanupContext(ctx, reclaimCleanupTimeout)
 	defer cancel()
 	if err := u.close(cleanupCtx); err != nil {
-		s.reclaimLayerBestEffort(ctx, u.layerID)
+		s.reclaimTreeBestEffort(ctx, u.treeID)
 	}
 }
 
-func (s *Store) commitTempLayer(ctx context.Context, p commitLayerParams) (Commit, error) {
+func (s *Store) commitTempLayer(ctx context.Context, p commitTreeParams) (Commit, error) {
 	if ctx == nil {
 		return Commit{}, ErrNilContext
 	}
@@ -348,7 +348,7 @@ func (s *Store) commitTempLayer(ctx context.Context, p commitLayerParams) (Commi
 	}
 
 	var commit Commit
-	consumed, err := p.upper.commitLocked(func(layerID layer.LayerID, usage Usage) (bool, error) {
+	consumed, err := p.upper.commitLocked(func(treeID fstree.TreeID, usage Usage) (bool, error) {
 		vol, parent, err := s.loadBranchHeadExpecting(ctx, p.volumeID, p.branch, p.expectedParent)
 		if err != nil {
 			return false, err
@@ -357,29 +357,29 @@ func (s *Store) commitTempLayer(ctx context.Context, p commitLayerParams) (Commi
 		if err != nil {
 			return false, err
 		}
-		if _, err := s.layers.Seal(ctx, layerID); err != nil {
-			return true, mapLayerErr(err)
+		if _, err := s.trees.Seal(ctx, treeID); err != nil {
+			return true, mapTreeErr(err)
 		}
-		if _, _, err := s.buildLayerCache(ctx, layerCacheBuildRequest{
-			LayerID:       layerID,
-			ParentLayerID: parent.LayerID,
+		if _, _, err := s.buildTreeCache(ctx, layerCacheBuildRequest{
+			TreeID:       treeID,
+			ParentTreeID: parent.TreeID,
 			DiskSizeBytes: s.diskSizeBytes(vol.Quota.MaxBytes),
 		}); err != nil {
-			return true, mapLayerErr(err)
+			return true, mapTreeErr(err)
 		}
-		commit, err = s.insertCommit(ctx, p, commitID, layerID, usage)
+		commit, err = s.insertCommit(ctx, p, commitID, treeID, usage)
 		return true, err
 	})
 	if err != nil {
 		if consumed {
-			s.reclaimLayerBestEffort(ctx, p.upper.layerID)
+			s.reclaimTreeBestEffort(ctx, p.upper.treeID)
 		}
 		return Commit{}, err
 	}
 	return commit, nil
 }
 
-func validateCommitLayerParams(p commitLayerParams) error {
+func validateCommitLayerParams(p commitTreeParams) error {
 	if err := ValidateVolumeID(p.volumeID); err != nil {
 		return err
 	}
@@ -403,7 +403,7 @@ func validateCommitLayerParams(p commitLayerParams) error {
 	return nil
 }
 
-func (s *Store) insertCommit(ctx context.Context, p commitLayerParams, commitID CommitID, layerID layer.LayerID, usage Usage) (Commit, error) {
+func (s *Store) insertCommit(ctx context.Context, p commitTreeParams, commitID CommitID, treeID fstree.TreeID, usage Usage) (Commit, error) {
 	var (
 		commitRow      sqlcgen.VolumeCommit
 		expiredReclaim []string
@@ -428,7 +428,7 @@ func (s *Store) insertCommit(ctx context.Context, p commitLayerParams, commitID 
 		if err := ensureNoActiveBranchRWMountTx(ctx, q, p.volumeID, p.branch, now); err != nil {
 			return err
 		}
-		if branchRow.UpperLayerID != "" {
+		if branchRow.UpperTreeID != "" {
 			return fmt.Errorf("%w: branch %q has uncommitted upper changes", ErrUpperDirty, p.branch)
 		}
 		if err := checkBranchHead(p.branch, branchRow.CommitID, p.expectedParent); err != nil {
@@ -441,7 +441,7 @@ func (s *Store) insertCommit(ctx context.Context, p commitLayerParams, commitID 
 		commitRow, err = q.InsertCommit(ctx, sqlcgen.InsertCommitParams{
 			ID:            string(commitID),
 			VolumeID:      string(p.volumeID),
-			LayerID:       string(layerID),
+			TreeID:       string(treeID),
 			ParentIDs:     parentIDs,
 			MergedSubpath: p.mergedSubpath,
 			Message:       p.message,
@@ -464,7 +464,7 @@ func (s *Store) insertCommit(ctx context.Context, p commitLayerParams, commitID 
 	if err != nil {
 		return Commit{}, err
 	}
-	s.reclaimLayersBestEffort(ctx, expiredReclaim)
+	s.reclaimTreesBestEffort(ctx, expiredReclaim)
 	return commitFromRow(commitRow), nil
 }
 
@@ -483,7 +483,7 @@ func commitFromRow(row sqlcgen.VolumeCommit) Commit {
 	return Commit{
 		ID:            CommitID(row.ID),
 		VolumeID:      VolumeID(row.VolumeID),
-		LayerID:       layer.LayerID(row.LayerID),
+		TreeID:       fstree.TreeID(row.TreeID),
 		ParentIDs:     parents,
 		MergedSubpath: row.MergedSubpath,
 		Message:       row.Message,

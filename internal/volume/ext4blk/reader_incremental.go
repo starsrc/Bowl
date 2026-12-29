@@ -6,7 +6,7 @@ import (
 	"io"
 	"slices"
 
-	"github.com/starsrc/bowl/internal/layer"
+	"github.com/starsrc/bowl/internal/volume/fstree"
 	"github.com/starsrc/bowl/internal/volume/ext4meta"
 )
 
@@ -28,7 +28,7 @@ type IncrementalFS struct {
 	DirtyDataInos map[uint32]struct{}
 
 	prevByExt4      map[uint32]*ext4meta.ManifestEntry
-	prevLayerToExt4 map[layer.Ino]uint32
+	prevLayerToExt4 map[fstree.Ino]uint32
 	refCount        map[uint32]int
 }
 
@@ -77,7 +77,7 @@ func ReadFSIncremental(snap *FrozenSnapshot, prev *ext4meta.BaseManifest) (*Incr
 	dirtyItableInos := collectDirtyItableInos(er, dirtyLBAs)
 
 	prevByExt4 := make(map[uint32]*ext4meta.ManifestEntry, len(prev.Entries))
-	prevLayerToExt4 := make(map[layer.Ino]uint32, len(prev.Entries))
+	prevLayerToExt4 := make(map[fstree.Ino]uint32, len(prev.Entries))
 	dirtyDirs := make(map[uint32]struct{})
 	dirtyMetaInos := make(map[uint32]struct{})
 	dirtyDataInos := make(map[uint32]struct{})
@@ -93,7 +93,7 @@ func ReadFSIncremental(snap *FrozenSnapshot, prev *ext4meta.BaseManifest) (*Incr
 			return readFSFullFallback(snap, "invalid_manifest_inode")
 		}
 		prevByExt4[e.Ext4Ino] = e
-		prevLayerToExt4[e.LayerIno] = e.Ext4Ino
+		prevLayerToExt4[e.TreeIno] = e.Ext4Ino
 
 		_, itableDirty := dirtyItableInos[e.Ext4Ino]
 		if itableDirty {
@@ -102,19 +102,19 @@ func ReadFSIncremental(snap *FrozenSnapshot, prev *ext4meta.BaseManifest) (*Incr
 		metaDirty := metaLBAsHitDirty(dirtyLBAs, e.MetaLBAs)
 
 		switch e.Attr.Kind {
-		case layer.KindDir:
+		case fstree.KindDir:
 			prevDirCount++
 			if itableDirty || metaDirty || leavesHitDirty(dirtyLBAs, e.Ext4Leaves) {
 				dirtyDirs[e.Ext4Ino] = struct{}{}
 			}
-		case layer.KindRegular:
+		case fstree.KindRegular:
 			if metaDirty {
 				dirtyMetaInos[e.Ext4Ino] = struct{}{}
 			}
 			if leavesHitDirty(dirtyLBAs, e.Ext4Leaves) {
 				dirtyDataInos[e.Ext4Ino] = struct{}{}
 			}
-		case layer.KindSymlink:
+		case fstree.KindSymlink:
 			if metaDirty || leavesHitDirty(dirtyLBAs, e.Ext4Leaves) {
 				dirtyMetaInos[e.Ext4Ino] = struct{}{}
 			}
@@ -126,7 +126,7 @@ func ReadFSIncremental(snap *FrozenSnapshot, prev *ext4meta.BaseManifest) (*Incr
 	}
 
 	rootPrev := prevByExt4[ext4meta.RootIno]
-	if rootPrev == nil || rootPrev.Attr.Kind != layer.KindDir {
+	if rootPrev == nil || rootPrev.Attr.Kind != fstree.KindDir {
 		return readFSFullFallback(snap, "missing_root_inode")
 	}
 
@@ -170,7 +170,7 @@ func readIncrementalNoDirChanges(
 	snap *FrozenSnapshot,
 	er *fsReader,
 	prevByExt4 map[uint32]*ext4meta.ManifestEntry,
-	prevLayerToExt4 map[layer.Ino]uint32,
+	prevLayerToExt4 map[fstree.Ino]uint32,
 	dirtyItableInos map[uint32]struct{},
 	dirtyMetaInos map[uint32]struct{},
 	dirtyDataInos map[uint32]struct{},
@@ -192,7 +192,7 @@ func readIncrementalNoDirChanges(
 		if cur.Kind != pe.Attr.Kind {
 			return true, nil
 		}
-		if cur.Kind == layer.KindSymlink && cur.SymlinkTarget != pe.SymlinkTarget {
+		if cur.Kind == fstree.KindSymlink && cur.SymlinkTarget != pe.SymlinkTarget {
 			return true, nil
 		}
 		updated[ino] = cur
@@ -238,7 +238,7 @@ func readIncrementalWithDirChanges(
 	er *fsReader,
 	prev *ext4meta.BaseManifest,
 	prevByExt4 map[uint32]*ext4meta.ManifestEntry,
-	prevLayerToExt4 map[layer.Ino]uint32,
+	prevLayerToExt4 map[fstree.Ino]uint32,
 	dirtyItableInos map[uint32]struct{},
 	dirtyMetaInos map[uint32]struct{},
 	dirtyDirs map[uint32]struct{},
@@ -248,7 +248,7 @@ func readIncrementalWithDirChanges(
 	refCount[ext4meta.RootIno] = 1
 	for i := range prev.Entries {
 		e := &prev.Entries[i]
-		if e.Attr.Kind != layer.KindDir {
+		if e.Attr.Kind != fstree.KindDir {
 			continue
 		}
 		for _, de := range e.Entries {
@@ -278,7 +278,7 @@ func readIncrementalWithDirChanges(
 		pendingDirs = pendingDirs[1:]
 
 		var oldCounts map[uint32]int
-		if pe := prevByExt4[d]; pe != nil && pe.Attr.Kind == layer.KindDir {
+		if pe := prevByExt4[d]; pe != nil && pe.Attr.Kind == fstree.KindDir {
 			oldCounts = make(map[uint32]int, len(pe.Entries))
 			for _, de := range pe.Entries {
 				if childExt4, ok := prevLayerToExt4[de.Ino]; ok {
@@ -308,7 +308,7 @@ func readIncrementalWithDirChanges(
 					return nil, err
 				}
 				deferredDirErr[d] = err
-			} else if cur.Kind != layer.KindDir {
+			} else if cur.Kind != fstree.KindDir {
 				if d == ext4meta.RootIno {
 					return nil, fmt.Errorf("%w: root inode is not a directory", ErrInvalidFormat)
 				}
@@ -347,7 +347,7 @@ func readIncrementalWithDirChanges(
 			}
 			pe := prevByExt4[c]
 			_, itableDirty := dirtyItableInos[c]
-			needInspect := pe == nil || (itableDirty && pe.Attr.Kind != layer.KindDir)
+			needInspect := pe == nil || (itableDirty && pe.Attr.Kind != fstree.KindDir)
 			if !needInspect || newInodes[c] != nil {
 				continue
 			}
@@ -362,7 +362,7 @@ func readIncrementalWithDirChanges(
 				continue
 			}
 			newInodes[c] = childIno
-			if childIno.Kind == layer.KindDir {
+			if childIno.Kind == fstree.KindDir {
 				dirtyDirs[c] = struct{}{}
 				queuedDirs[c] = true
 				pendingDirs = append(pendingDirs, c)
@@ -398,7 +398,7 @@ func readIncrementalWithDirChanges(
 			}
 			continue
 		}
-		if pe := prevByExt4[u]; pe != nil && pe.Attr.Kind == layer.KindDir {
+		if pe := prevByExt4[u]; pe != nil && pe.Attr.Kind == fstree.KindDir {
 			for _, de := range pe.Entries {
 				c, ok := prevLayerToExt4[de.Ino]
 				if !ok {
@@ -459,7 +459,7 @@ func readIncrementalWithDirChanges(
 		if err != nil {
 			return false, err
 		}
-		if cur.Kind == layer.KindDir {
+		if cur.Kind == fstree.KindDir {
 			return true, nil
 		}
 		updated[ino] = cur
@@ -496,7 +496,7 @@ func readIncrementalWithDirChanges(
 			continue
 		}
 		if cur.Kind != pe.Attr.Kind ||
-			(cur.Kind == layer.KindSymlink && cur.SymlinkTarget != pe.SymlinkTarget) {
+			(cur.Kind == fstree.KindSymlink && cur.SymlinkTarget != pe.SymlinkTarget) {
 			if !allPrevParentsDirty(prev, prevLayerToExt4, ino, dirtyDirs) {
 				return readFSFullFallback(snap, "kind_or_symlink_changed")
 			}
@@ -508,7 +508,7 @@ func readIncrementalWithDirChanges(
 		rawChildren := rawDirChildren[d]
 		entries := make([]ParsedDirEntry, 0, len(rawChildren))
 		for _, re := range rawChildren {
-			var kind layer.Kind
+			var kind fstree.Kind
 			if childCur, ok := updated[re.Inode]; ok {
 				kind = childCur.Kind
 			} else if childPrev := prevByExt4[re.Inode]; childPrev != nil {
@@ -624,13 +624,13 @@ func metaLBAsHitDirty(dirtyLBAs []uint64, metaLBAs []uint64) bool {
 
 func allPrevParentsDirty(
 	prev *ext4meta.BaseManifest,
-	prevLayerToExt4 map[layer.Ino]uint32,
+	prevLayerToExt4 map[fstree.Ino]uint32,
 	targetExt4 uint32,
 	dirtyDirs map[uint32]struct{},
 ) bool {
 	for i := range prev.Entries {
 		e := &prev.Entries[i]
-		if e.Attr.Kind != layer.KindDir {
+		if e.Attr.Kind != fstree.KindDir {
 			continue
 		}
 		if _, isDirty := dirtyDirs[e.Ext4Ino]; isDirty {
@@ -645,9 +645,9 @@ func allPrevParentsDirty(
 	return true
 }
 
-func parsedInodeFromManifest(e *ext4meta.ManifestEntry, prevLayerToExt4 map[layer.Ino]uint32) *ParsedInode {
+func parsedInodeFromManifest(e *ext4meta.ManifestEntry, prevLayerToExt4 map[fstree.Ino]uint32) *ParsedInode {
 	var entries []ParsedDirEntry
-	if e.Attr.Kind == layer.KindDir && len(e.Entries) > 0 {
+	if e.Attr.Kind == fstree.KindDir && len(e.Entries) > 0 {
 		entries = make([]ParsedDirEntry, 0, len(e.Entries))
 		for _, de := range e.Entries {
 			if childExt4, ok := prevLayerToExt4[de.Ino]; ok {

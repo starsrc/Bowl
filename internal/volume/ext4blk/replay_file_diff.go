@@ -1,7 +1,7 @@
 package ext4blk
 
 import (
-	"github.com/starsrc/bowl/internal/layer"
+	"github.com/starsrc/bowl/internal/volume/fstree"
 	"github.com/starsrc/bowl/internal/volume/ext4meta"
 )
 
@@ -55,12 +55,12 @@ type fileWritePlanner struct {
 }
 
 func (p *fileWritePlanner) appendRegularFileWrites(
-	dst []layer.FileDataWrite,
-	layerIno layer.Ino,
+	dst []fstree.FileDataWrite,
+	layerIno fstree.Ino,
 	isNew bool,
 	curIno *ParsedInode,
 	prev *ext4meta.ManifestEntry,
-) ([]layer.FileDataWrite, bool) {
+) ([]fstree.FileDataWrite, bool) {
 	if isNew || prev == nil {
 		return p.appendNewFileWrites(dst, layerIno, isNew, curIno)
 	}
@@ -68,15 +68,15 @@ func (p *fileWritePlanner) appendRegularFileWrites(
 }
 
 func (p *fileWritePlanner) appendNewFileWrites(
-	dst []layer.FileDataWrite,
-	layerIno layer.Ino,
+	dst []fstree.FileDataWrite,
+	layerIno fstree.Ino,
 	isNew bool,
 	curIno *ParsedInode,
-) ([]layer.FileDataWrite, bool) {
+) ([]fstree.FileDataWrite, bool) {
 	startLen := len(dst)
 	if curIno.Size <= 0 {
 		if !isNew {
-			dst = append(dst, layer.FileDataWrite{
+			dst = append(dst, fstree.FileDataWrite{
 				Ino:     layerIno,
 				Offset:  0,
 				Size:    0,
@@ -102,7 +102,7 @@ func (p *fileWritePlanner) appendNewFileWrites(
 	}
 
 	if len(written) == 1 && written[0].off == 0 && written[0].end == curIno.Size {
-		dst = append(dst, layer.FileDataWrite{
+		dst = append(dst, fstree.FileDataWrite{
 			Ino:     layerIno,
 			Offset:  0,
 			Size:    curIno.Size,
@@ -114,7 +114,7 @@ func (p *fileWritePlanner) appendNewFileWrites(
 
 	var maxEnd int64
 	for _, r := range written {
-		dst = append(dst, layer.FileDataWrite{
+		dst = append(dst, fstree.FileDataWrite{
 			Ino:    layerIno,
 			Offset: r.off,
 			Size:   r.end - r.off,
@@ -125,7 +125,7 @@ func (p *fileWritePlanner) appendNewFileWrites(
 		}
 	}
 	if maxEnd < curIno.Size {
-		dst = append(dst, layer.FileDataWrite{
+		dst = append(dst, fstree.FileDataWrite{
 			Ino:      layerIno,
 			Offset:   curIno.Size,
 			Truncate: true,
@@ -135,17 +135,17 @@ func (p *fileWritePlanner) appendNewFileWrites(
 }
 
 func (p *fileWritePlanner) appendIncrementalFileWrites(
-	dst []layer.FileDataWrite,
-	layerIno layer.Ino,
+	dst []fstree.FileDataWrite,
+	layerIno fstree.Ino,
 	curIno *ParsedInode,
 	prev *ext4meta.ManifestEntry,
-) ([]layer.FileDataWrite, bool) {
+) ([]fstree.FileDataWrite, bool) {
 	startLen := len(dst)
 	prevSize := max(prev.Attr.Size, 0)
 	curSize := curIno.Size
 	if curSize <= 0 {
 		if prevSize > 0 {
-			dst = append(dst, layer.FileDataWrite{
+			dst = append(dst, fstree.FileDataWrite{
 				Ino:     layerIno,
 				Offset:  0,
 				Size:    0,
@@ -217,7 +217,7 @@ func (p *fileWritePlanner) appendIncrementalFileWrites(
 	}
 
 	if len(punchHoles) == 0 && len(dirtyData) == 1 && dirtyData[0].off == 0 && dirtyData[0].end == curSize {
-		dst = append(dst, layer.FileDataWrite{
+		dst = append(dst, fstree.FileDataWrite{
 			Ino:     layerIno,
 			Offset:  0,
 			Size:    curSize,
@@ -228,7 +228,7 @@ func (p *fileWritePlanner) appendIncrementalFileWrites(
 	}
 
 	for _, ph := range punchHoles {
-		dst = append(dst, layer.FileDataWrite{
+		dst = append(dst, fstree.FileDataWrite{
 			Ino:       layerIno,
 			Offset:    ph.off,
 			Size:      ph.end - ph.off,
@@ -238,7 +238,7 @@ func (p *fileWritePlanner) appendIncrementalFileWrites(
 
 	var maxWriteEnd int64
 	for _, dr := range dirtyData {
-		dst = append(dst, layer.FileDataWrite{
+		dst = append(dst, fstree.FileDataWrite{
 			Ino:    layerIno,
 			Offset: dr.off,
 			Size:   dr.end - dr.off,
@@ -251,7 +251,7 @@ func (p *fileWritePlanner) appendIncrementalFileWrites(
 
 	projectedSize := max(prevSize, maxWriteEnd)
 	if projectedSize != curSize {
-		dst = append(dst, layer.FileDataWrite{
+		dst = append(dst, fstree.FileDataWrite{
 			Ino:      layerIno,
 			Offset:   curSize,
 			Truncate: true,

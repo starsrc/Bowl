@@ -4,7 +4,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/starsrc/bowl/internal/layer"
+	"github.com/starsrc/bowl/internal/volume/fstree"
 )
 
 func TestBranchesResolveRefAndSyncReclaim(t *testing.T) {
@@ -53,8 +53,8 @@ func TestBranchesResolveRefAndSyncReclaim(t *testing.T) {
 		if got, err := env.store.GetCommit(ctx, vol.ID, f2.ID); err != nil || got.ID != f2.ID {
 			t.Errorf("GetCommit(f2) = (%s, %v), want (%s, nil)", got.ID, err, f2.ID)
 		}
-		env.assertLayerExists(t, f2.LayerID)
-		env.assertCacheExists(t, f2.LayerID)
+		env.assertLayerExists(t, f2.TreeID)
+		env.assertCacheExists(t, f2.TreeID)
 	})
 
 	t.Run("ResetWithPruneReclaims", func(t *testing.T) {
@@ -67,11 +67,11 @@ func TestBranchesResolveRefAndSyncReclaim(t *testing.T) {
 			if _, err := env.store.GetCommit(ctx, vol.ID, c.ID); !errors.Is(err, ErrNotFound) {
 				t.Errorf("GetCommit(%s) after prune error = %v, want ErrNotFound", c.Message, err)
 			}
-			env.assertLayerMissing(t, c.LayerID)
-			env.assertCacheMissing(t, c.LayerID)
+			env.assertLayerMissing(t, c.TreeID)
+			env.assertCacheMissing(t, c.TreeID)
 		}
-		env.assertLayerExists(t, c1.LayerID)
-		env.assertLayerExists(t, c0.LayerID)
+		env.assertLayerExists(t, c1.TreeID)
+		env.assertLayerExists(t, c0.TreeID)
 	})
 
 	t.Run("DeleteBranchReclaims", func(t *testing.T) {
@@ -80,9 +80,9 @@ func TestBranchesResolveRefAndSyncReclaim(t *testing.T) {
 		if err := env.store.DeleteBranch(ctx, vol.ID, "feature"); err != nil {
 			t.Fatalf("DeleteBranch(feature) error = %v", err)
 		}
-		env.assertLayerMissing(t, f3.LayerID)
-		env.assertCacheMissing(t, f3.LayerID)
-		for _, id := range []layer.LayerID{c1.LayerID, c0.LayerID} {
+		env.assertLayerMissing(t, f3.TreeID)
+		env.assertCacheMissing(t, f3.TreeID)
+		for _, id := range []fstree.TreeID{c1.TreeID, c0.TreeID} {
 			env.assertLayerExists(t, id)
 		}
 	})

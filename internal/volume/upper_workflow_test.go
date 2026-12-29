@@ -39,7 +39,7 @@ func TestBlockMountFlushSnapshotVisibleAndDynamicSynthesis(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetBranch(main) error = %v", err)
 	}
-	if brClean.HasUncommittedUpper || brClean.UpperLayerID != "" {
+	if brClean.HasUncommittedUpper || brClean.UpperTreeID != "" {
 		t.Errorf("branch after empty FlushSnapshot = %+v, want clean upper", brClean)
 	}
 
@@ -55,13 +55,13 @@ func TestBlockMountFlushSnapshotVisibleAndDynamicSynthesis(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetBranch(main) after flush 1 error = %v", err)
 	}
-	if !br1.HasUncommittedUpper || br1.UpperLayerID == "" || br1.CommitID != c0.ID {
+	if !br1.HasUncommittedUpper || br1.UpperTreeID == "" || br1.CommitID != c0.ID {
 		t.Fatalf("branch after flush 1 = %+v, want dirty upper on commit %s", br1, c0.ID)
 	}
 	if br1.UpperBytes != int64(len("alpha-v1")+len("beta-v1")) || br1.UpperFiles != 2 {
 		t.Errorf("br1 upper usage = (bytes=%d, files=%d), want (15, 2)", br1.UpperBytes, br1.UpperFiles)
 	}
-	env.assertCacheMissing(t, br1.UpperLayerID)
+	env.assertCacheMissing(t, br1.UpperTreeID)
 
 	env.assertFileContent(t, vol.ID, "main", "/alpha.txt", "alpha-v1")
 	env.assertFileContent(t, vol.ID, "main", "/beta.txt", "beta-v1")
@@ -88,10 +88,10 @@ func TestBlockMountFlushSnapshotVisibleAndDynamicSynthesis(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetBranch(main) after flush 2 error = %v", err)
 	}
-	if br2.UpperLayerID == br1.UpperLayerID {
-		t.Errorf("second flush kept same UpperLayerID %s", br2.UpperLayerID)
+	if br2.UpperTreeID == br1.UpperTreeID {
+		t.Errorf("second flush kept same UpperTreeID %s", br2.UpperTreeID)
 	}
-	env.assertLayerMissing(t, br1.UpperLayerID)
+	env.assertLayerMissing(t, br1.UpperTreeID)
 	env.assertFileContent(t, vol.ID, "main", "/alpha.txt", "alpha-v2")
 	env.assertFileContent(t, vol.ID, "main", "/gamma.txt", "gamma-v1")
 
@@ -125,19 +125,19 @@ func TestBlockMountFlushSnapshotVisibleAndDynamicSynthesis(t *testing.T) {
 	if !slices.Equal(c1.ParentIDs, []CommitID{c0.ID}) {
 		t.Errorf("c1.ParentIDs = %v, want [%s]", c1.ParentIDs, c0.ID)
 	}
-	env.assertCacheExists(t, c1.LayerID)
+	env.assertCacheExists(t, c1.TreeID)
 	brCommitted, err := env.store.GetBranch(ctx, vol.ID, "main")
 	if err != nil {
 		t.Fatalf("GetBranch(main) after commit error = %v", err)
 	}
-	if brCommitted.HasUncommittedUpper || brCommitted.UpperLayerID != "" || brCommitted.CommitID != c1.ID {
+	if brCommitted.HasUncommittedUpper || brCommitted.UpperTreeID != "" || brCommitted.CommitID != c1.ID {
 		t.Errorf("branch after commit = %+v, want clean commit %s", brCommitted, c1.ID)
 	}
 	if err := bm2.Close(ctx); err != nil {
 		t.Fatalf("bm2.Close() error = %v", err)
 	}
 
-	env.assertLayerMissing(t, br2.UpperLayerID)
+	env.assertLayerMissing(t, br2.UpperTreeID)
 	if got := env.countLayers(t); got != 2 {
 		t.Errorf("countLayers() after close = %d, want 2 (c0 + c1)", got)
 	}
@@ -179,8 +179,8 @@ func TestBlockMountExplicitCommitROAndGCProtection(t *testing.T) {
 		HolderID: "sb-ro-c1",
 		TTL:      30 * time.Second,
 	})
-	if !bmCommit.ReadOnly() || bmCommit.Mount().Branch != "" || bmCommit.Mount().CommitID != c1.ID || bmCommit.Mount().PinnedLayerID != c1.LayerID {
-		t.Errorf("explicit commit mount = %+v, want RO, Branch=\"\", CommitID=%s, PinnedLayerID=%s", bmCommit.Mount(), c1.ID, c1.LayerID)
+	if !bmCommit.ReadOnly() || bmCommit.Mount().Branch != "" || bmCommit.Mount().CommitID != c1.ID || bmCommit.Mount().PinnedTreeID != c1.TreeID {
+		t.Errorf("explicit commit mount = %+v, want RO, Branch=\"\", CommitID=%s, PinnedTreeID=%s", bmCommit.Mount(), c1.ID, c1.TreeID)
 	}
 	assertBlockFSPaths(t, "bmCommit", bmCommit, []string{"/v1.txt"}, []string{"/dirty.txt"})
 	if _, err := bmCommit.Heartbeat(ctx, 40*time.Second); err != nil {
@@ -197,7 +197,7 @@ func TestBlockMountExplicitCommitROAndGCProtection(t *testing.T) {
 	if _, err := env.store.GetCommit(ctx, vol.ID, c1.ID); err != nil {
 		t.Errorf("GetCommit(c1) while mounted RO error = %v, want GC protection", err)
 	}
-	env.assertLayerExists(t, c1.LayerID)
+	env.assertLayerExists(t, c1.TreeID)
 
 	if err := bmCommit.Close(ctx); err != nil {
 		t.Fatalf("bmCommit.Close() error = %v", err)
@@ -208,7 +208,7 @@ func TestBlockMountExplicitCommitROAndGCProtection(t *testing.T) {
 	if _, err := env.store.GetCommit(ctx, vol.ID, c1.ID); !errors.Is(err, ErrNotFound) {
 		t.Errorf("GetCommit(c1) after close+prune error = %v, want ErrNotFound", err)
 	}
-	env.assertLayerMissing(t, c1.LayerID)
+	env.assertLayerMissing(t, c1.TreeID)
 }
 
 func TestConcurrentROLatestPinningOldUpperDuringRWFlush(t *testing.T) {
@@ -232,7 +232,7 @@ func TestConcurrentROLatestPinningOldUpperDuringRWFlush(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetBranch(U1) error = %v", err)
 	}
-	u1 := br1.UpperLayerID
+	u1 := br1.UpperTreeID
 
 	bmRO := env.openBlockMount(t, AcquireMountOptions{
 		VolumeID: vol.ID,
@@ -241,8 +241,8 @@ func TestConcurrentROLatestPinningOldUpperDuringRWFlush(t *testing.T) {
 		HolderID: "sb-ro-latest",
 		TTL:      30 * time.Second,
 	})
-	if bmRO.Mount().PinnedLayerID != u1 {
-		t.Fatalf("bmRO.PinnedLayerID = %s, want %s", bmRO.Mount().PinnedLayerID, u1)
+	if bmRO.Mount().PinnedTreeID != u1 {
+		t.Fatalf("bmRO.PinnedTreeID = %s, want %s", bmRO.Mount().PinnedTreeID, u1)
 	}
 	assertBlockFSPaths(t, "bmRO-before-swap", bmRO, []string{"/v1.txt"}, nil)
 
@@ -254,7 +254,7 @@ func TestConcurrentROLatestPinningOldUpperDuringRWFlush(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetBranch(U2) error = %v", err)
 	}
-	u2 := br2.UpperLayerID
+	u2 := br2.UpperTreeID
 
 	writeSyntheticExt4ToBlockMount(t, bmRW, map[string][]byte{"v3.txt": []byte("swapped-v3")})
 	if err := bmRW.FlushSnapshot(ctx, mustBlockSnapshot(t, bmRW)); err != nil {
@@ -308,10 +308,10 @@ func TestFlushSnapshotMidFailureZeroPollutionAndRetryable(t *testing.T) {
 	})
 
 	injectedErr := errors.New("injected flush batch error")
-	wrapped := &midReplayFailLayerStore{Store: env.layers, err: injectedErr}
+	wrapped := &midReplayFailTreeStore{Store: env.trees, err: injectedErr}
 	wrapped.failAfter.Store(1)
-	env.store.layers = wrapped
-	t.Cleanup(func() { env.store.layers = env.layers })
+	env.store.trees = wrapped
+	t.Cleanup(func() { env.store.trees = env.trees })
 
 	layersBefore := env.countLayers(t)
 	if err := bm.FlushSnapshot(ctx, mustBlockSnapshot(t, bm)); !errors.Is(err, injectedErr) {
@@ -324,8 +324,8 @@ func TestFlushSnapshotMidFailureZeroPollutionAndRetryable(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetBranch(after fail) error = %v", err)
 	}
-	if brAfterFail.UpperLayerID != brGood.UpperLayerID {
-		t.Errorf("UpperLayerID changed on failed flush: %s -> %s", brGood.UpperLayerID, brAfterFail.UpperLayerID)
+	if brAfterFail.UpperTreeID != brGood.UpperTreeID {
+		t.Errorf("UpperTreeID changed on failed flush: %s -> %s", brGood.UpperTreeID, brAfterFail.UpperTreeID)
 	}
 	afterManifestBytes, err := os.ReadFile(manifestFile)
 	if err != nil {
@@ -337,8 +337,8 @@ func TestFlushSnapshotMidFailureZeroPollutionAndRetryable(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetMount() error = %v", err)
 	}
-	if mRow.StagingLayerID != "" {
-		t.Errorf("mount.StagingLayerID after failed flush = %q, want empty", mRow.StagingLayerID)
+	if mRow.StagingTreeID != "" {
+		t.Errorf("mount.StagingTreeID after failed flush = %q, want empty", mRow.StagingTreeID)
 	}
 
 	wrapped.failAfter.Store(0)
@@ -386,12 +386,12 @@ func TestFlushSnapshotLeaseExpiryFencingAndOrphanStagingReclaim(t *testing.T) {
 	}
 	env.assertNotExist(t, vol.ID, "main", "/stale.txt")
 
-	orphanLayer, err := env.layers.Clone(ctx, c0.LayerID)
+	orphanLayer, err := env.trees.Clone(ctx, c0.TreeID)
 	if err != nil {
 		t.Fatalf("layers.Clone(orphan) error = %v", err)
 	}
-	if _, err := env.pool.Exec(ctx, `UPDATE volume.mounts SET staging_layer_id = $1 WHERE id = $2`, string(orphanLayer.ID), string(bm.Mount().ID)); err != nil {
-		t.Fatalf("inject crash orphan staging_layer_id: %v", err)
+	if _, err := env.pool.Exec(ctx, `UPDATE volume.mounts SET staging_tree_id = $1 WHERE id = $2`, string(orphanLayer.ID), string(bm.Mount().ID)); err != nil {
+		t.Fatalf("inject crash orphan staging_tree_id: %v", err)
 	}
 
 	bmNew := env.openBlockMount(t, AcquireMountOptions{
@@ -470,7 +470,7 @@ func TestWriteFileDeletePathRWMountGuardAndCommitBranch(t *testing.T) {
 		t.Fatalf("CommitBranch(dirty default branch) error = %v", err)
 	}
 	env.assertFileContent(t, vol.ID, string(cUpper.ID), "/u.txt", "upper-only")
-	env.assertCacheExists(t, cUpper.LayerID)
+	env.assertCacheExists(t, cUpper.TreeID)
 }
 
 func TestDirtyUpperBlocksMergeAndCreateBranchAndResetReclaims(t *testing.T) {
@@ -509,10 +509,10 @@ func TestDirtyUpperBlocksMergeAndCreateBranchAndResetReclaims(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ResetBranch(main, main) error = %v", err)
 	}
-	if brReset.HasUncommittedUpper || brReset.UpperLayerID != "" || brReset.CommitID != c1.ID {
+	if brReset.HasUncommittedUpper || brReset.UpperTreeID != "" || brReset.CommitID != c1.ID {
 		t.Errorf("ResetBranch(main, main) = %+v, want clean commit %s", brReset, c1.ID)
 	}
-	env.assertLayerMissing(t, brDirty.UpperLayerID)
+	env.assertLayerMissing(t, brDirty.UpperTreeID)
 	env.assertNotExist(t, vol.ID, "main", "/dirty.txt")
 
 	brFeatDirty, err := env.store.WriteFile(ctx, vol.ID, "feat", "/feat-dirty.txt", []byte("fd"), WritePathOptions{})
@@ -522,7 +522,7 @@ func TestDirtyUpperBlocksMergeAndCreateBranchAndResetReclaims(t *testing.T) {
 	if err := env.store.DeleteBranch(ctx, vol.ID, "feat"); err != nil {
 		t.Fatalf("DeleteBranch(dirty feat) error = %v", err)
 	}
-	env.assertLayerMissing(t, brFeatDirty.UpperLayerID)
+	env.assertLayerMissing(t, brFeatDirty.UpperTreeID)
 
 	bmRW := env.openBlockMount(t, AcquireMountOptions{
 		VolumeID: vol.ID,
@@ -630,7 +630,7 @@ func TestBlockMountNoOpFlushAfterCommitDoesNotCreatePhantomUpper(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetBranch(main) error = %v", err)
 	}
-	if br.HasUncommittedUpper || br.UpperLayerID != "" || br.CommitID != c1.ID {
+	if br.HasUncommittedUpper || br.UpperTreeID != "" || br.CommitID != c1.ID {
 		t.Fatalf("branch after no-op FlushSnapshot = %+v, want clean upper on commit %s", br, c1.ID)
 	}
 	if got := env.countLayers(t); got != 2 {

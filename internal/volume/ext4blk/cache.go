@@ -13,7 +13,7 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"github.com/starsrc/bowl/internal/layer"
+	"github.com/starsrc/bowl/internal/volume/fstree"
 	"github.com/starsrc/bowl/internal/volume/ext4meta"
 )
 
@@ -27,7 +27,7 @@ type metaIndexEntry struct {
 }
 
 type cachedImage struct {
-	layerID     layer.LayerID
+	treeID     fstree.TreeID
 	diskSize    int64
 	blockSize   uint32
 	metaPath    string
@@ -71,8 +71,8 @@ type ImageCache struct {
 
 	mu       sync.Mutex
 	closed   bool
-	entries  map[layer.LayerID]*cachedImage
-	inflight map[layer.LayerID]*inflightLoad
+	entries  map[fstree.TreeID]*cachedImage
+	inflight map[fstree.TreeID]*inflightLoad
 	lru      *list.List
 }
 
@@ -89,17 +89,17 @@ func NewImageCache(cacheDir string, maxIdle int) (*ImageCache, error) {
 	return &ImageCache{
 		dir:      cacheDir,
 		maxIdle:  maxIdle,
-		entries:  make(map[layer.LayerID]*cachedImage),
-		inflight: make(map[layer.LayerID]*inflightLoad),
+		entries:  make(map[fstree.TreeID]*cachedImage),
+		inflight: make(map[fstree.TreeID]*inflightLoad),
 		lru:      list.New(),
 	}, nil
 }
 
-func (c *ImageCache) Acquire(ctx context.Context, layerID layer.LayerID, loader bundleLoader, reader ExtentReader) (*SharedImage, error) {
+func (c *ImageCache) Acquire(ctx context.Context, treeID fstree.TreeID, loader bundleLoader, reader ExtentReader) (*SharedImage, error) {
 	if ctx == nil {
 		return nil, ErrNilContext
 	}
-	if err := layer.ValidateLayerID(layerID); err != nil {
+	if err := fstree.ValidateTreeID(treeID); err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrInvalidInput, err)
 	}
 	if loader == nil {
@@ -110,7 +110,7 @@ func (c *ImageCache) Acquire(ctx context.Context, layerID layer.LayerID, loader 
 	}
 
 	for {
-		entry, call, isLeader, err := c.acquireExistingOrJoin(layerID)
+		entry, call, isLeader, err := c.acquireExistingOrJoin(treeID)
 		if err != nil {
 			return nil, err
 		}
@@ -136,7 +136,7 @@ func (c *ImageCache) Acquire(ctx context.Context, layerID layer.LayerID, loader 
 			continue
 		}
 
-		entry, err = c.runLeaderLoad(ctx, layerID, call, loader)
+		entry, err = c.runLeaderLoad(ctx, treeID, call, loader)
 		if err != nil {
 			return nil, err
 		}
@@ -148,14 +148,14 @@ func (c *ImageCache) Acquire(ctx context.Context, layerID layer.LayerID, loader 
 	}
 }
 
-func (c *ImageCache) acquireExistingOrJoin(layerID layer.LayerID) (*cachedImage, *inflightLoad, bool, error) {
+func (c *ImageCache) acquireExistingOrJoin(treeID fstree.TreeID) (*cachedImage, *inflightLoad, bool, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
 	if c.closed {
 		return nil, nil, false, ErrClosed
 	}
-	if entry, ok := c.entries[layerID]; ok {
+	if entry, ok := c.entries[treeID]; ok {
 		if entry.lruElem != nil {
 			c.lru.Remove(entry.lruElem)
 			entry.lruElem = nil
@@ -163,26 +163,26 @@ func (c *ImageCache) acquireExistingOrJoin(layerID layer.LayerID) (*cachedImage,
 		entry.refs++
 		return entry, nil, false, nil
 	}
-	if call, ok := c.inflight[layerID]; ok {
+	if call, ok := c.inflight[treeID]; ok {
 		return nil, call, false, nil
 	}
 	call := &inflightLoad{done: make(chan struct{})}
-	c.inflight[layerID] = call
+	c.inflight[treeID] = call
 	return nil, call, true, nil
 }
 
-func (c *ImageCache) runLeaderLoad(ctx context.Context, layerID layer.LayerID, call *inflightLoad, loader bundleLoader) (*cachedImage, error) {
+func (c *ImageCache) runLeaderLoad(ctx context.Context, treeID fstree.TreeID, call *inflightLoad, loader bundleLoader) (*cachedImage, error) {
 	completed := false
 	defer func() {
 		if !completed {
-			c.abortInflightLoad(layerID, call, fmt.Errorf("%w: loader panicked", ErrInvalidFormat))
+			c.abortInflightLoad(treeID, call, fmt.Errorf("%w: loader panicked", ErrInvalidFormat))
 		}
 	}()
 
-	entry, loadErr := c.loadEntry(ctx, layerID, loader)
+	entry, loadErr := c.loadEntry(ctx, treeID, loader)
 	completed = true
 
-	destroyEntry, err := c.finishLoad(layerID, call, entry, loadErr)
+	destroyEntry, err := c.finishLoad(treeID, call, entry, loadErr)
 	if destroyEntry != nil {
 		_ = destroyEntry.destroy()
 	}
@@ -192,21 +192,21 @@ func (c *ImageCache) runLeaderLoad(ctx context.Context, layerID layer.LayerID, c
 	return entry, nil
 }
 
-func (c *ImageCache) abortInflightLoad(layerID layer.LayerID, call *inflightLoad, err error) {
+func (c *ImageCache) abortInflightLoad(treeID fstree.TreeID, call *inflightLoad, err error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.inflight[layerID] == call {
-		delete(c.inflight, layerID)
+	if c.inflight[treeID] == call {
+		delete(c.inflight, treeID)
 		call.err = err
 		close(call.done)
 	}
 }
 
-func (c *ImageCache) finishLoad(layerID layer.LayerID, call *inflightLoad, entry *cachedImage, loadErr error) (*cachedImage, error) {
+func (c *ImageCache) finishLoad(treeID fstree.TreeID, call *inflightLoad, entry *cachedImage, loadErr error) (*cachedImage, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	delete(c.inflight, layerID)
+	delete(c.inflight, treeID)
 	if loadErr != nil {
 		call.err = loadErr
 		close(call.done)
@@ -218,7 +218,7 @@ func (c *ImageCache) finishLoad(layerID layer.LayerID, call *inflightLoad, entry
 		return entry, ErrClosed
 	}
 	entry.refs = 1
-	c.entries[layerID] = entry
+	c.entries[treeID] = entry
 	close(call.done)
 	return nil, nil
 }
@@ -244,17 +244,17 @@ func OpenTransientImage(metaPath string, bundle *ext4meta.Bundle, extReader Exte
 	}, nil
 }
 
-func (c *ImageCache) loadEntry(ctx context.Context, layerID layer.LayerID, loader bundleLoader) (*cachedImage, error) {
+func (c *ImageCache) loadEntry(ctx context.Context, treeID fstree.TreeID, loader bundleLoader) (*cachedImage, error) {
 	bundle, err := loader(ctx)
 	if err != nil {
 		return nil, err
 	}
-	finalName := fmt.Sprintf("%s-%d.meta", sanitizeFilename(string(layerID)), c.seq.Add(1))
+	finalName := fmt.Sprintf("%s-%d.meta", sanitizeFilename(string(treeID)), c.seq.Add(1))
 	finalPath := filepath.Join(c.dir, finalName)
-	return materializeBundle(finalPath, layerID, bundle)
+	return materializeBundle(finalPath, treeID, bundle)
 }
 
-func materializeBundle(finalPath string, layerID layer.LayerID, bundle *ext4meta.Bundle) (*cachedImage, error) {
+func materializeBundle(finalPath string, treeID fstree.TreeID, bundle *ext4meta.Bundle) (*cachedImage, error) {
 	if bundle == nil {
 		return nil, fmt.Errorf("%w: bundle must not be nil", ErrInvalidFormat)
 	}
@@ -294,7 +294,7 @@ func materializeBundle(finalPath string, layerID layer.LayerID, bundle *ext4meta
 	})
 
 	return &cachedImage{
-		layerID:     layerID,
+		treeID:     treeID,
 		diskSize:    bundle.DiskSizeBytes,
 		blockSize:   blockSize,
 		metaPath:    metaPath,
@@ -382,7 +382,7 @@ func (c *ImageCache) collectEvictions(entry *cachedImage) []*cachedImage {
 		return nil
 	}
 	if c.closed || c.maxIdle == 0 {
-		delete(c.entries, entry.layerID)
+		delete(c.entries, entry.treeID)
 		return []*cachedImage{entry}
 	}
 
@@ -393,7 +393,7 @@ func (c *ImageCache) collectEvictions(entry *cachedImage) []*cachedImage {
 		c.lru.Remove(back)
 		victim := back.Value.(*cachedImage)
 		victim.lruElem = nil
-		delete(c.entries, victim.layerID)
+		delete(c.entries, victim.treeID)
 		toDestroy = append(toDestroy, victim)
 	}
 	return toDestroy

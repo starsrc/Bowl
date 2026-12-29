@@ -9,7 +9,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/starsrc/bowl/internal/layer"
+	"github.com/starsrc/bowl/internal/volume/fstree"
 )
 
 func runMergeStep(t *testing.T, name string, fn func(t *testing.T)) {
@@ -97,27 +97,27 @@ func TestMergeFullScenariosAndConflicts(t *testing.T) {
 			t.Fatalf("loadBranchHeadExpecting(clean-feat) error = %v", err)
 		}
 		uFeat := env.openTempUpper(t, featVol, featHead)
-		sameAttr, err := uFeat.lookup(ctx, layer.RootIno, "same-edit.txt")
+		sameAttr, err := uFeat.lookup(ctx, fstree.RootIno, "same-edit.txt")
 		if err != nil {
 			t.Fatalf("lookup(same-edit.txt) error = %v", err)
 		}
 		if _, err := uFeat.writeFile(ctx, sameAttr.Ino, bytes.NewReader([]byte("v1"))); err != nil {
 			t.Fatalf("writeFile(/same-edit.txt) error = %v", err)
 		}
-		if err := uFeat.Unlink(ctx, layer.RootIno, "ff.txt"); err != nil {
+		if err := uFeat.Unlink(ctx, fstree.RootIno, "ff.txt"); err != nil {
 			t.Fatalf("Unlink(ff.txt) error = %v", err)
 		}
-		if err := uFeat.Unlink(ctx, layer.RootIno, "keep-del.txt"); err != nil {
+		if err := uFeat.Unlink(ctx, fstree.RootIno, "keep-del.txt"); err != nil {
 			t.Fatalf("Unlink(keep-del.txt) error = %v", err)
 		}
-		thDir, err := uFeat.Mkdir(ctx, layer.RootIno, "theirs", layer.CreateMeta{Mode: 0o750})
+		thDir, err := uFeat.Mkdir(ctx, fstree.RootIno, "theirs", fstree.CreateMeta{Mode: 0o750})
 		if err != nil {
 			t.Fatalf("Mkdir(theirs) error = %v", err)
 		}
 		if err := uFeat.SetXattr(ctx, thDir.Ino, "user.dir", []byte("yes")); err != nil {
 			t.Fatalf("SetXattr(theirs) error = %v", err)
 		}
-		sc, err := uFeat.CreateFile(ctx, thDir.Ino, "script.sh", layer.CreateMeta{Mode: 0o755})
+		sc, err := uFeat.CreateFile(ctx, thDir.Ino, "script.sh", fstree.CreateMeta{Mode: 0o755})
 		if err != nil {
 			t.Fatalf("CreateFile(script.sh) error = %v", err)
 		}
@@ -127,10 +127,10 @@ func TestMergeFullScenariosAndConflicts(t *testing.T) {
 		if err := uFeat.SetXattr(ctx, sc.Ino, "user.exec", []byte("1")); err != nil {
 			t.Fatalf("SetXattr(script.sh) error = %v", err)
 		}
-		if _, err := uFeat.Symlink(ctx, thDir.Ino, "link", "/ours.txt", layer.CreateMeta{Mode: 0o777}); err != nil {
+		if _, err := uFeat.Symlink(ctx, thDir.Ino, "link", "/ours.txt", fstree.CreateMeta{Mode: 0o777}); err != nil {
 			t.Fatalf("Symlink(link) error = %v", err)
 		}
-		if _, err := env.store.commitTempLayer(ctx, commitLayerParams{
+		if _, err := env.store.commitTempLayer(ctx, commitTreeParams{
 			volumeID:       vol.ID,
 			branch:         "clean-feat",
 			upper:          uFeat,
@@ -160,7 +160,7 @@ func TestMergeFullScenariosAndConflicts(t *testing.T) {
 		if scAttr.Mode != 0o755 {
 			t.Errorf("StatPath(/theirs/script.sh).Mode = %o, want 755", scAttr.Mode)
 		}
-		if xv, err := env.layers.GetXattr(ctx, cleanRes.Commit.LayerID, scAttr.Ino, "user.exec"); err != nil || string(xv) != "1" {
+		if xv, err := env.trees.GetXattr(ctx, cleanRes.Commit.TreeID, scAttr.Ino, "user.exec"); err != nil || string(xv) != "1" {
 			t.Errorf("GetXattr(script.sh, user.exec) = (%q, %v), want (\"1\", nil)", string(xv), err)
 		}
 		thDirAttr, err := env.store.StatPath(ctx, vol.ID, "main", "/theirs")
@@ -170,17 +170,17 @@ func TestMergeFullScenariosAndConflicts(t *testing.T) {
 		if thDirAttr.Mode != 0o750 {
 			t.Errorf("StatPath(/theirs).Mode = %o, want 750", thDirAttr.Mode)
 		}
-		if xv, err := env.layers.GetXattr(ctx, cleanRes.Commit.LayerID, thDirAttr.Ino, "user.dir"); err != nil || string(xv) != "yes" {
+		if xv, err := env.trees.GetXattr(ctx, cleanRes.Commit.TreeID, thDirAttr.Ino, "user.dir"); err != nil || string(xv) != "yes" {
 			t.Errorf("GetXattr(/theirs, user.dir) = (%q, %v), want (\"yes\", nil)", string(xv), err)
 		}
 		linkAttr, err := env.store.StatPath(ctx, vol.ID, "main", "/theirs/link")
 		if err != nil {
 			t.Fatalf("StatPath(/theirs/link) error = %v", err)
 		}
-		if linkAttr.Kind != layer.KindSymlink {
+		if linkAttr.Kind != fstree.KindSymlink {
 			t.Errorf("StatPath(/theirs/link).Kind = %v, want symlink", linkAttr.Kind)
 		}
-		if target, err := env.layers.ReadLink(ctx, cleanRes.Commit.LayerID, linkAttr.Ino); err != nil || target != "/ours.txt" {
+		if target, err := env.trees.ReadLink(ctx, cleanRes.Commit.TreeID, linkAttr.Ino); err != nil || target != "/ours.txt" {
 			t.Errorf("ReadLink(/theirs/link) = (%q, %v), want (\"/ours.txt\", nil)", target, err)
 		}
 	})
@@ -496,18 +496,18 @@ func TestMergeFastForwardCAS(t *testing.T) {
 	}
 }
 
-type failingAncestorResolveLayerStore struct {
-	*layer.Store
-	targetLayer layer.LayerID
+type failingAncestorResolveTreeStore struct {
+	*fstree.Store
+	targetLayer fstree.TreeID
 	targetPath  string
 	err         error
 	calls       atomic.Int32
 }
 
-func (f *failingAncestorResolveLayerStore) ResolvePath(ctx context.Context, id layer.LayerID, path string, followLastSymlink bool) (layer.Attr, error) {
+func (f *failingAncestorResolveTreeStore) ResolvePath(ctx context.Context, id fstree.TreeID, path string, followLastSymlink bool) (fstree.Attr, error) {
 	if id == f.targetLayer && path == f.targetPath {
 		f.calls.Add(1)
-		return layer.Attr{}, f.err
+		return fstree.Attr{}, f.err
 	}
 	return f.Store.ResolvePath(ctx, id, path, followLastSymlink)
 }
@@ -526,14 +526,14 @@ func TestMergeTheirsPropagatesAncestorResolveErrors(t *testing.T) {
 	theirsHead := env.mustWriteFile(t, vol.ID, "theirs", "/type-node/child.txt", []byte("theirs-child"), WritePathOptions{})
 
 	injectedErr := errors.New("injected ancestor resolve failure")
-	wrapped := &failingAncestorResolveLayerStore{
-		Store:       env.layers,
-		targetLayer: theirsHead.LayerID,
+	wrapped := &failingAncestorResolveTreeStore{
+		Store:       env.trees,
+		targetLayer: theirsHead.TreeID,
 		targetPath:  "/type-node",
 		err:         injectedErr,
 	}
-	env.store.layers = wrapped
-	t.Cleanup(func() { env.store.layers = env.layers })
+	env.store.trees = wrapped
+	t.Cleanup(func() { env.store.trees = env.trees })
 
 	layersBefore := env.countLayers(t)
 	_, err := env.store.Merge(ctx, vol.ID, "ours", "theirs", MergeOptions{Strategy: ConflictTheirs})
@@ -549,12 +549,12 @@ func TestMergeTheirsPropagatesAncestorResolveErrors(t *testing.T) {
 }
 
 type stubReadAtLayerStore struct {
-	*layer.Store
+	*fstree.Store
 	data  []byte
 	calls int
 }
 
-func (s *stubReadAtLayerStore) ReadAt(_ context.Context, _ layer.LayerID, _ layer.Ino, dst []byte, off int64) (int, error) {
+func (s *stubReadAtLayerStore) ReadAt(_ context.Context, _ fstree.TreeID, _ fstree.Ino, dst []byte, off int64) (int, error) {
 	s.calls++
 	if off >= int64(len(s.data)) {
 		return 0, io.EOF
@@ -565,9 +565,9 @@ func (s *stubReadAtLayerStore) ReadAt(_ context.Context, _ layer.LayerID, _ laye
 
 func TestLayerFileReaderZeroLengthBuffer(t *testing.T) {
 	stub := &stubReadAtLayerStore{data: []byte("hello")}
-	r := &layerFileReader{
+	r := &treeFileReader{
 		ctx:    t.Context(),
-		layers: stub,
+		trees: stub,
 		size:   int64(len(stub.data)),
 	}
 

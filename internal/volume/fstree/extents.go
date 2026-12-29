@@ -1,0 +1,427 @@
+package fstree
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"math"
+	"slices"
+	"sort"
+
+	"github.com/starsrc/bowl/internal/objectstore"
+)
+
+func validateFileExtentItem(ext FileExtent, idx int) error {
+	if err := objectstore.ValidateKey(ext.Key); err != nil {
+		return fmt.Errorf("%w: extent %d invalid key: %w", ErrInvalidInput, idx, err)
+	}
+	if ext.FileOffset < 0 {
+		return fmt.Errorf("%w: extent %d has negative file offset %d", ErrInvalidInput, idx, ext.FileOffset)
+	}
+	if ext.Length <= 0 {
+		return fmt.Errorf("%w: extent %d has non-positive length %d", ErrInvalidInput, idx, ext.Length)
+	}
+	if ext.ObjectOffset < 0 {
+		return fmt.Errorf("%w: extent %d has negative object offset %d", ErrInvalidInput, idx, ext.ObjectOffset)
+	}
+	if ext.FileOffset > math.MaxInt64-ext.Length {
+		return fmt.Errorf("%w: extent %d file range overflows int64", ErrInvalidInput, idx)
+	}
+	if ext.ObjectOffset > math.MaxInt64-ext.Length {
+		return fmt.Errorf("%w: extent %d object range overflows int64", ErrInvalidInput, idx)
+	}
+	return nil
+}
+
+func validateExtentList(extents []FileExtent) error {
+	var prevEnd int64
+	for i, ext := range extents {
+		if err := validateFileExtentItem(ext, i); err != nil {
+			return err
+		}
+		if i > 0 && ext.FileOffset < prevEnd {
+			return fmt.Errorf(
+				"%w: extent %d at offset %d overlaps or precedes previous end %d",
+				ErrInvalidInput,
+				i,
+				ext.FileOffset,
+				prevEnd,
+			)
+		}
+		prevEnd = ext.FileOffset + ext.Length
+	}
+	return nil
+}
+
+func validateFileExtents(extents []FileExtent, fileSize int64) error {
+	if fileSize < 0 {
+		return fmt.Errorf("%w: negative file size %d", ErrInvalidInput, fileSize)
+	}
+	if err := validateExtentList(extents); err != nil {
+		return err
+	}
+	if len(extents) > 0 {
+		last := extents[len(extents)-1]
+		if end := last.FileOffset + last.Length; end > fileSize {
+			return fmt.Errorf(
+				"%w: extent %d end %d exceeds file size %d",
+				ErrInvalidInput,
+				len(extents)-1,
+				end,
+				fileSize,
+			)
+		}
+	}
+	return nil
+}
+
+func mergeAdjacentExtents(extents []FileExtent) []FileExtent {
+	if len(extents) == 0 {
+		return []FileExtent{}
+	}
+	merged := make([]FileExtent, 0, len(extents))
+	for _, ext := range extents {
+		if len(merged) > 0 {
+			prev := &merged[len(merged)-1]
+			if prev.FileOffset+prev.Length == ext.FileOffset &&
+				prev.Key == ext.Key &&
+				prev.ObjectOffset+prev.Length == ext.ObjectOffset {
+				prev.Length += ext.Length
+				continue
+			}
+		}
+		merged = append(merged, ext)
+	}
+	return merged
+}
+
+func applyWriteExtents(existing []FileExtent, writeOff int64, newExtents []objectstore.Extent) ([]FileExtent, int64, error) {
+	if writeOff < 0 {
+		return nil, 0, fmt.Errorf("%w: negative write offset %d", ErrOutOfRange, writeOff)
+	}
+	if err := validateExtentList(existing); err != nil {
+		return nil, 0, err
+	}
+
+	var writeLen int64
+	for i, ext := range newExtents {
+		if err := objectstore.ValidateKey(ext.Key); err != nil {
+			return nil, 0, fmt.Errorf("%w: new extent %d invalid key: %w", ErrInvalidInput, i, err)
+		}
+		if ext.Offset < 0 {
+			return nil, 0, fmt.Errorf("%w: new extent %d has negative offset %d", ErrInvalidInput, i, ext.Offset)
+		}
+		if ext.Length < 0 {
+			return nil, 0, fmt.Errorf("%w: new extent %d has negative length %d", ErrInvalidInput, i, ext.Length)
+		}
+		if ext.Offset > math.MaxInt64-ext.Length {
+			return nil, 0, fmt.Errorf("%w: new extent %d range overflows int64", ErrInvalidInput, i)
+		}
+		if writeLen > math.MaxInt64-ext.Length {
+			return nil, 0, fmt.Errorf("%w: total write length overflows int64", ErrInvalidInput)
+		}
+		writeLen += ext.Length
+	}
+	if writeOff > math.MaxInt64-writeLen {
+		return nil, 0, fmt.Errorf("%w: write end overflows int64", ErrInvalidInput)
+	}
+	writeEnd := writeOff + writeLen
+
+	if writeLen == 0 {
+		return mergeAdjacentExtents(existing), writeEnd, nil
+	}
+
+	inserted := make([]FileExtent, 0, len(newExtents))
+	cursor := writeOff
+	for _, ext := range newExtents {
+		if ext.Length == 0 {
+			continue
+		}
+		inserted = append(inserted, FileExtent{
+			FileOffset:   cursor,
+			Length:       ext.Length,
+			Key:          ext.Key,
+			ObjectOffset: ext.Offset,
+		})
+		cursor += ext.Length
+	}
+
+	before, after := splitExtentsAroundRange(existing, writeOff, writeEnd)
+
+	combined := make([]FileExtent, 0, len(before)+len(inserted)+len(after))
+	combined = append(combined, before...)
+	combined = append(combined, inserted...)
+	combined = append(combined, after...)
+	return mergeAdjacentExtents(combined), writeEnd, nil
+}
+
+func splitExtentsAroundRange(existing []FileExtent, rangeStart, rangeEnd int64) (before, after []FileExtent) {
+	before = make([]FileExtent, 0, len(existing)+1)
+	after = make([]FileExtent, 0, len(existing)+1)
+	for _, ext := range existing {
+		extStart := ext.FileOffset
+		extEnd := ext.FileOffset + ext.Length
+		if extEnd <= rangeStart {
+			before = append(before, ext)
+			continue
+		}
+		if extStart >= rangeEnd {
+			after = append(after, ext)
+			continue
+		}
+		if extStart < rangeStart {
+			before = append(before, FileExtent{
+				FileOffset:   extStart,
+				Length:       rangeStart - extStart,
+				Key:          ext.Key,
+				ObjectOffset: ext.ObjectOffset,
+			})
+		}
+		if extEnd > rangeEnd {
+			shift := rangeEnd - extStart
+			after = append(after, FileExtent{
+				FileOffset:   rangeEnd,
+				Length:       extEnd - rangeEnd,
+				Key:          ext.Key,
+				ObjectOffset: ext.ObjectOffset + shift,
+			})
+		}
+	}
+	return before, after
+}
+
+func applyPunchHoleExtents(existing []FileExtent, holeOff, holeLen int64) ([]FileExtent, error) {
+	if holeOff < 0 {
+		return nil, fmt.Errorf("%w: negative hole offset %d", ErrOutOfRange, holeOff)
+	}
+	if holeLen < 0 {
+		return nil, fmt.Errorf("%w: negative hole length %d", ErrInvalidInput, holeLen)
+	}
+	if holeOff > math.MaxInt64-holeLen {
+		return nil, fmt.Errorf("%w: hole end overflows int64", ErrOutOfRange)
+	}
+	if err := validateExtentList(existing); err != nil {
+		return nil, err
+	}
+	if holeLen == 0 {
+		return mergeAdjacentExtents(existing), nil
+	}
+
+	holeEnd := holeOff + holeLen
+	before, after := splitExtentsAroundRange(existing, holeOff, holeEnd)
+
+	combined := make([]FileExtent, 0, len(before)+len(after))
+	combined = append(combined, before...)
+	combined = append(combined, after...)
+	return mergeAdjacentExtents(combined), nil
+}
+
+func applyTruncateExtents(existing []FileExtent, newSize int64) ([]FileExtent, error) {
+	if newSize < 0 {
+		return nil, fmt.Errorf("%w: negative size %d", ErrInvalidInput, newSize)
+	}
+	if err := validateExtentList(existing); err != nil {
+		return nil, err
+	}
+	if newSize == 0 || len(existing) == 0 {
+		return []FileExtent{}, nil
+	}
+
+	out := make([]FileExtent, 0, len(existing))
+	for _, ext := range existing {
+		if ext.FileOffset >= newSize {
+			break
+		}
+		extEnd := ext.FileOffset + ext.Length
+		if extEnd <= newSize {
+			out = append(out, ext)
+			continue
+		}
+		out = append(out, FileExtent{
+			FileOffset:   ext.FileOffset,
+			Length:       newSize - ext.FileOffset,
+			Key:          ext.Key,
+			ObjectOffset: ext.ObjectOffset,
+		})
+		break
+	}
+	return out, nil
+}
+
+func readAtExtents(ctx context.Context, s objectstore.Reader, extents []FileExtent, fileSize int64, dst []byte, off int64) (int, error) {
+	if ctx == nil {
+		return 0, ErrNilContext
+	}
+	if s == nil {
+		return 0, fmt.Errorf("%w: store must not be nil", ErrInvalidInput)
+	}
+	if off < 0 {
+		return 0, fmt.Errorf("%w: negative offset %d", ErrOutOfRange, off)
+	}
+	if err := validateFileExtents(extents, fileSize); err != nil {
+		return 0, err
+	}
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	if len(dst) == 0 {
+		return 0, nil
+	}
+	if off >= fileSize {
+		return 0, io.EOF
+	}
+
+	avail := fileSize - off
+	want := int64(len(dst))
+	hitEOF := false
+	if want > avail {
+		want = avail
+		hitEOF = true
+	}
+
+	idx := sort.Search(len(extents), func(i int) bool {
+		return extents[i].FileOffset+extents[i].Length > off
+	})
+
+	readTotal := 0
+	for int64(readTotal) < want {
+		curOff := off + int64(readTotal)
+		remaining := want - int64(readTotal)
+
+		if idx >= len(extents) {
+			clear(dst[readTotal : readTotal+int(remaining)])
+			readTotal += int(remaining)
+			break
+		}
+
+		ext := extents[idx]
+		if curOff < ext.FileOffset {
+			holeLen := min(ext.FileOffset-curOff, remaining)
+			clear(dst[readTotal : readTotal+int(holeLen)])
+			readTotal += int(holeLen)
+			continue
+		}
+
+		inExtOff := curOff - ext.FileOffset
+		toRead := min(ext.Length-inExtOff, remaining)
+		n, err := readObjectExact(ctx, s, ext.Key, dst[readTotal:readTotal+int(toRead)], ext.ObjectOffset+inExtOff)
+		readTotal += n
+		if err != nil {
+			return readTotal, err
+		}
+		if curOff+toRead >= ext.FileOffset+ext.Length {
+			idx++
+		}
+	}
+
+	if hitEOF {
+		return readTotal, io.EOF
+	}
+	return readTotal, nil
+}
+
+func (s *Store) ReadExtent(ctx context.Context, ext FileExtent, dst []byte, relOff int64) (int, error) {
+	if ctx == nil {
+		return 0, ErrNilContext
+	}
+	if s.objects == nil {
+		return 0, fmt.Errorf("%w: store must not be nil", ErrInvalidInput)
+	}
+	if err := validateFileExtentItem(ext, 0); err != nil {
+		return 0, err
+	}
+	if relOff < 0 {
+		return 0, fmt.Errorf("%w: negative relative offset %d", ErrOutOfRange, relOff)
+	}
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	if len(dst) == 0 {
+		return 0, nil
+	}
+	if relOff >= ext.Length {
+		return 0, io.EOF
+	}
+
+	avail := ext.Length - relOff
+	want := int64(len(dst))
+	hitEOF := false
+	if want > avail {
+		want = avail
+		hitEOF = true
+	}
+
+	n, err := readObjectExact(ctx, s.objects, ext.Key, dst[:want], ext.ObjectOffset+relOff)
+	if err != nil {
+		return n, err
+	}
+	if hitEOF {
+		return n, io.EOF
+	}
+	return n, nil
+}
+
+func wrapObjectIntegrityErr(err error) error {
+	if errors.Is(err, objectstore.ErrIntegrityMismatch) {
+		return fmt.Errorf("%w: %w", ErrIntegrityMismatch, err)
+	}
+	return err
+}
+
+func readObjectExact(ctx context.Context, s objectstore.Reader, key objectstore.ObjectKey, dst []byte, off int64) (int, error) {
+	n, err := objectstore.ReadExact(ctx, s, key, dst, off)
+	return n, wrapObjectIntegrityErr(err)
+}
+
+func collectObjectKeys(extents []FileExtent) []string {
+	if len(extents) == 0 {
+		return []string{}
+	}
+	keys := make([]string, 0, len(extents))
+	for _, ext := range extents {
+		if ext.Key == "" {
+			continue
+		}
+		keys = append(keys, string(ext.Key))
+	}
+	slices.Sort(keys)
+	return slices.Compact(keys)
+}
+
+func normalizeKeySet(keys []string) []string {
+	if len(keys) == 0 {
+		return nil
+	}
+	cp := make([]string, len(keys))
+	copy(cp, keys)
+	slices.Sort(cp)
+	return slices.Compact(cp)
+}
+
+func diffObjectKeys(oldKeys, newKeys []string) (added []string, removed []string) {
+	oldNorm := normalizeKeySet(oldKeys)
+	newNorm := normalizeKeySet(newKeys)
+
+	added = []string{}
+	removed = []string{}
+
+	i, j := 0, 0
+	for i < len(oldNorm) && j < len(newNorm) {
+		switch cmp.Compare(oldNorm[i], newNorm[j]) {
+		case -1:
+			removed = append(removed, oldNorm[i])
+			i++
+		case 1:
+			added = append(added, newNorm[j])
+			j++
+		default:
+			i++
+			j++
+		}
+	}
+	removed = append(removed, oldNorm[i:]...)
+	added = append(added, newNorm[j:]...)
+	return added, removed
+}

@@ -37,8 +37,8 @@ func TestMountGatingLeasesAndActiveMountProtection(t *testing.T) {
 	}
 
 	mRW := mustAcquire(opts("main", MountModeRW, "sb-rw-1", 30*time.Second))
-	if mRW.CommitID != c0.ID || mRW.LayerID != c0.LayerID || mRW.Mode != MountModeRW || mRW.HolderID != "sb-rw-1" {
-		t.Errorf("acquireMountInfo(rw) = %+v, want CommitID=%s LayerID=%s Mode=rw HolderID=sb-rw-1", mRW, c0.ID, c0.LayerID)
+	if mRW.CommitID != c0.ID || mRW.TreeID != c0.TreeID || mRW.Mode != MountModeRW || mRW.HolderID != "sb-rw-1" {
+		t.Errorf("acquireMountInfo(rw) = %+v, want CommitID=%s TreeID=%s Mode=rw HolderID=sb-rw-1", mRW, c0.ID, c0.TreeID)
 	}
 	if _, err := env.store.acquireMountInfo(ctx, opts("main", MountModeRW, "sb-rw-2", 30*time.Second)); !errors.Is(err, ErrMountActive) {
 		t.Errorf("acquireMountInfo(second rw) error = %v, want ErrMountActive", err)
@@ -62,8 +62,8 @@ func TestMountGatingLeasesAndActiveMountProtection(t *testing.T) {
 	if err != nil {
 		t.Fatalf("heartbeatMount(rw, 40s) error = %v", err)
 	}
-	if !hbRW.ExpiresAt.After(mRW.ExpiresAt) || hbRW.CommitID != c0.ID || hbRW.LayerID != c0.LayerID {
-		t.Errorf("heartbeatMount(rw, 40s) = %+v, want ExpiresAt after %v and CommitID=%s LayerID=%s", hbRW, mRW.ExpiresAt, c0.ID, c0.LayerID)
+	if !hbRW.ExpiresAt.After(mRW.ExpiresAt) || hbRW.CommitID != c0.ID || hbRW.TreeID != c0.TreeID {
+		t.Errorf("heartbeatMount(rw, 40s) = %+v, want ExpiresAt after %v and CommitID=%s TreeID=%s", hbRW, mRW.ExpiresAt, c0.ID, c0.TreeID)
 	}
 
 	if err := env.store.DeleteVolume(ctx, vol.ID); !errors.Is(err, ErrMountActive) {

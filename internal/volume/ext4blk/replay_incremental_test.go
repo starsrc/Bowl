@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/starsrc/bowl/internal/layer"
+	"github.com/starsrc/bowl/internal/volume/fstree"
 	"github.com/starsrc/bowl/internal/volume/ext4meta"
 )
 
@@ -50,7 +50,7 @@ func TestReplayIncrementalPartialOverwriteMultiMiB(t *testing.T) {
 		t.Errorf("batchCalls = %d, want 1", d.upper.batchCalls)
 	}
 	assertRecordedOps(t, "big.bin", d.upper.recordedOps, []recordedWriteOp{{
-		Ino:       entry.LayerIno,
+		Ino:       entry.TreeIno,
 		Offset:    targetLBlk * bs,
 		Size:      bs,
 		BytesRead: bs,
@@ -58,7 +58,7 @@ func TestReplayIncrementalPartialOverwriteMultiMiB(t *testing.T) {
 
 	want := slices.Clone(orig)
 	copy(want[targetLBlk*bs:(targetLBlk+1)*bs], patch)
-	assertBytesEqual(t, "big.bin after 4KiB partial overwrite", d.upper.files[entry.LayerIno], want)
+	assertBytesEqual(t, "big.bin after 4KiB partial overwrite", d.upper.files[entry.TreeIno], want)
 }
 
 func TestReplayIncrementalAppendAlignedAndUnaligned(t *testing.T) {
@@ -122,31 +122,31 @@ func TestReplayIncrementalAppendAlignedAndUnaligned(t *testing.T) {
 
 	d.commit(t)
 
-	opsByIno := make(map[layer.Ino][]recordedWriteOp)
+	opsByIno := make(map[fstree.Ino][]recordedWriteOp)
 	for _, op := range d.upper.recordedOps {
 		opsByIno[op.Ino] = append(opsByIno[op.Ino], op)
 	}
 
 	t.Run("aligned-append", func(t *testing.T) {
-		assertRecordedOps(t, "aligned.bin", opsByIno[alignedEntry.LayerIno], []recordedWriteOp{{
-			Ino:       alignedEntry.LayerIno,
+		assertRecordedOps(t, "aligned.bin", opsByIno[alignedEntry.TreeIno], []recordedWriteOp{{
+			Ino:       alignedEntry.TreeIno,
 			Offset:    8 * bs,
 			Size:      2 * bs,
 			BytesRead: 2 * bs,
 		}})
-		assertBytesEqual(t, "aligned.bin", d.upper.files[alignedEntry.LayerIno], append(slices.Clone(alignedInit), alignedTail...))
+		assertBytesEqual(t, "aligned.bin", d.upper.files[alignedEntry.TreeIno], append(slices.Clone(alignedInit), alignedTail...))
 	})
 
 	t.Run("unaligned-append", func(t *testing.T) {
 		wantUOff := int64(3 * bs)
 		wantUSize := int64(len(unalignedInit)+len(extra)) - wantUOff
-		assertRecordedOps(t, "unaligned.bin", opsByIno[unalignedEntry.LayerIno], []recordedWriteOp{{
-			Ino:       unalignedEntry.LayerIno,
+		assertRecordedOps(t, "unaligned.bin", opsByIno[unalignedEntry.TreeIno], []recordedWriteOp{{
+			Ino:       unalignedEntry.TreeIno,
 			Offset:    wantUOff,
 			Size:      wantUSize,
 			BytesRead: wantUSize,
 		}})
-		assertBytesEqual(t, "unaligned.bin", d.upper.files[unalignedEntry.LayerIno], append(slices.Clone(unalignedInit), extra...))
+		assertBytesEqual(t, "unaligned.bin", d.upper.files[unalignedEntry.TreeIno], append(slices.Clone(unalignedInit), extra...))
 	})
 }
 
@@ -169,11 +169,11 @@ func TestReplayIncrementalMetadataOnlyZeroBatchWrites(t *testing.T) {
 	if d.upper.setAttrCalls == 0 {
 		t.Errorf("setAttrCalls = 0, want > 0")
 	}
-	gotAttr := d.upper.attrs[entry.LayerIno]
+	gotAttr := d.upper.attrs[entry.TreeIno]
 	if gotAttr.Mode != 0o600 || !gotAttr.Mtime.Equal(newMtime) {
 		t.Errorf("updated attr = (mode=%o mtime=%v), want (600, %v)", gotAttr.Mode, gotAttr.Mtime, newMtime)
 	}
-	assertBytesEqual(t, "meta.bin", d.upper.files[entry.LayerIno], orig)
+	assertBytesEqual(t, "meta.bin", d.upper.files[entry.TreeIno], orig)
 }
 
 func TestReplayIncrementalTruncateSparseHolePunchAndNewSparse(t *testing.T) {
@@ -275,41 +275,41 @@ func TestReplayIncrementalTruncateSparseHolePunchAndNewSparse(t *testing.T) {
 
 	d.commit(t)
 
-	opsByIno := make(map[layer.Ino][]recordedWriteOp)
+	opsByIno := make(map[fstree.Ino][]recordedWriteOp)
 	for _, op := range d.upper.recordedOps {
 		opsByIno[op.Ino] = append(opsByIno[op.Ino], op)
 	}
 
 	t.Run("shrink", func(t *testing.T) {
-		assertRecordedOps(t, "shrink.bin", opsByIno[shrinkEntry.LayerIno], []recordedWriteOp{{
-			Ino:      shrinkEntry.LayerIno,
+		assertRecordedOps(t, "shrink.bin", opsByIno[shrinkEntry.TreeIno], []recordedWriteOp{{
+			Ino:      shrinkEntry.TreeIno,
 			Offset:   3*bs + 123,
 			Truncate: true,
 		}})
-		assertBytesEqual(t, "shrink.bin", d.upper.files[shrinkEntry.LayerIno], shrinkOrig[:3*bs+123])
+		assertBytesEqual(t, "shrink.bin", d.upper.files[shrinkEntry.TreeIno], shrinkOrig[:3*bs+123])
 	})
 
 	t.Run("grow", func(t *testing.T) {
-		assertRecordedOps(t, "grow.bin", opsByIno[growEntry.LayerIno], []recordedWriteOp{{
-			Ino:      growEntry.LayerIno,
+		assertRecordedOps(t, "grow.bin", opsByIno[growEntry.TreeIno], []recordedWriteOp{{
+			Ino:      growEntry.TreeIno,
 			Offset:   10 * bs,
 			Truncate: true,
 		}})
 		wantGrow := make([]byte, 10*bs)
 		copy(wantGrow, growOrig)
-		assertBytesEqual(t, "grow.bin", d.upper.files[growEntry.LayerIno], wantGrow)
+		assertBytesEqual(t, "grow.bin", d.upper.files[growEntry.TreeIno], wantGrow)
 	})
 
 	t.Run("hole-punch", func(t *testing.T) {
-		assertRecordedOps(t, "hole.bin", opsByIno[holeEntry.LayerIno], []recordedWriteOp{{
-			Ino:       holeEntry.LayerIno,
+		assertRecordedOps(t, "hole.bin", opsByIno[holeEntry.TreeIno], []recordedWriteOp{{
+			Ino:       holeEntry.TreeIno,
 			Offset:    2 * bs,
 			Size:      2 * bs,
 			PunchHole: true,
 		}})
 		wantHole := slices.Clone(holeOrig)
 		clear(wantHole[2*bs : 4*bs])
-		assertBytesEqual(t, "hole.bin", d.upper.files[holeEntry.LayerIno], wantHole)
+		assertBytesEqual(t, "hole.bin", d.upper.files[holeEntry.TreeIno], wantHole)
 	})
 
 	t.Run("new-sparse", func(t *testing.T) {
@@ -317,15 +317,15 @@ func TestReplayIncrementalTruncateSparseHolePunchAndNewSparse(t *testing.T) {
 		if newEntry == nil {
 			t.Fatalf("missing /newsparse.bin in next manifest")
 		}
-		assertRecordedOps(t, "newsparse.bin", opsByIno[newEntry.LayerIno], []recordedWriteOp{
-			{Ino: newEntry.LayerIno, Offset: 2 * bs, Size: bs, BytesRead: bs},
-			{Ino: newEntry.LayerIno, Offset: 5 * bs, Size: bs, BytesRead: bs},
-			{Ino: newEntry.LayerIno, Offset: 8 * bs, Truncate: true},
+		assertRecordedOps(t, "newsparse.bin", opsByIno[newEntry.TreeIno], []recordedWriteOp{
+			{Ino: newEntry.TreeIno, Offset: 2 * bs, Size: bs, BytesRead: bs},
+			{Ino: newEntry.TreeIno, Offset: 5 * bs, Size: bs, BytesRead: bs},
+			{Ino: newEntry.TreeIno, Offset: 8 * bs, Truncate: true},
 		})
 		wantNew := make([]byte, 8*bs)
 		copy(wantNew[2*bs:3*bs], p2)
 		copy(wantNew[5*bs:6*bs], p5)
-		assertBytesEqual(t, "newsparse.bin", d.upper.files[newEntry.LayerIno], wantNew)
+		assertBytesEqual(t, "newsparse.bin", d.upper.files[newEntry.TreeIno], wantNew)
 	})
 }
 
@@ -351,7 +351,7 @@ func TestReplayIncrementalConsecutiveHotCommitsAndRemappedBlock(t *testing.T) {
 
 	d.commit(t)
 	assertRecordedOps(t, "C1 append", d.upper.recordedOps, []recordedWriteOp{{
-		Ino:       entry.LayerIno,
+		Ino:       entry.TreeIno,
 		Offset:    4 * bs,
 		Size:      4 * bs,
 		BytesRead: 4 * bs,
@@ -363,14 +363,14 @@ func TestReplayIncrementalConsecutiveHotCommitsAndRemappedBlock(t *testing.T) {
 	}
 	d.commit(t)
 	assertRecordedOps(t, "C2 overwrite", d.upper.recordedOps, []recordedWriteOp{{
-		Ino:       entry.LayerIno,
+		Ino:       entry.TreeIno,
 		Offset:    bs,
 		Size:      bs,
 		BytesRead: bs,
 	}})
 	wantC2 := append(slices.Clone(c0Data), c1Append...)
 	copy(wantC2[bs:2*bs], c2Patch)
-	assertBytesEqual(t, "C2 content", d.upper.files[entry.LayerIno], wantC2)
+	assertBytesEqual(t, "C2 content", d.upper.files[entry.TreeIno], wantC2)
 
 	in = d.readInode(t, entry.Ext4Ino)
 	setInlineExtents(t, &in, []ext4meta.ExtentLeaf{
@@ -383,14 +383,14 @@ func TestReplayIncrementalConsecutiveHotCommitsAndRemappedBlock(t *testing.T) {
 
 	d.commit(t)
 	assertRecordedOps(t, "C3 remap", d.upper.recordedOps, []recordedWriteOp{{
-		Ino:       entry.LayerIno,
+		Ino:       entry.TreeIno,
 		Offset:    2 * bs,
 		Size:      bs,
 		BytesRead: bs,
 	}})
 	wantC3 := slices.Clone(wantC2)
 	copy(wantC3[2*bs:3*bs], c1Append[0:bs])
-	assertBytesEqual(t, "C3 content", d.upper.files[entry.LayerIno], wantC3)
+	assertBytesEqual(t, "C3 content", d.upper.files[entry.TreeIno], wantC3)
 }
 
 func TestReplayIncrementalBoundaryCases(t *testing.T) {
@@ -406,11 +406,11 @@ func TestReplayIncrementalBoundaryCases(t *testing.T) {
 		d.writeInode(t, entry.Ext4Ino, in)
 		d.commit(t)
 		assertRecordedOps(t, "tail-shrink", d.upper.recordedOps, []recordedWriteOp{{
-			Ino:      entry.LayerIno,
+			Ino:      entry.TreeIno,
 			Offset:   2*bs + 200,
 			Truncate: true,
 		}})
-		assertBytesEqual(t, "tail-shrink", d.upper.files[entry.LayerIno], orig[:2*bs+200])
+		assertBytesEqual(t, "tail-shrink", d.upper.files[entry.TreeIno], orig[:2*bs+200])
 	})
 
 	t.Run("tail-grow", func(t *testing.T) {
@@ -419,12 +419,12 @@ func TestReplayIncrementalBoundaryCases(t *testing.T) {
 		d.writeInode(t, entry.Ext4Ino, in)
 		d.commit(t)
 		assertRecordedOps(t, "tail-grow", d.upper.recordedOps, []recordedWriteOp{{
-			Ino:       entry.LayerIno,
+			Ino:       entry.TreeIno,
 			Offset:    2 * bs,
 			Size:      400,
 			BytesRead: 400,
 		}})
-		assertBytesEqual(t, "tail-grow", d.upper.files[entry.LayerIno], orig[:2*bs+400])
+		assertBytesEqual(t, "tail-grow", d.upper.files[entry.TreeIno], orig[:2*bs+400])
 	})
 
 	t.Run("full-overwrite-replace", func(t *testing.T) {
@@ -438,13 +438,13 @@ func TestReplayIncrementalBoundaryCases(t *testing.T) {
 		d.writeInode(t, entry.Ext4Ino, in)
 		d.commit(t)
 		assertRecordedOps(t, "full-overwrite", d.upper.recordedOps, []recordedWriteOp{{
-			Ino:       entry.LayerIno,
+			Ino:       entry.TreeIno,
 			Offset:    0,
 			Size:      2 * bs,
 			Replace:   true,
 			BytesRead: 2 * bs,
 		}})
-		assertBytesEqual(t, "full-overwrite", d.upper.files[entry.LayerIno], fullNew)
+		assertBytesEqual(t, "full-overwrite", d.upper.files[entry.TreeIno], fullNew)
 	})
 
 	t.Run("truncate-to-zero", func(t *testing.T) {
@@ -454,12 +454,12 @@ func TestReplayIncrementalBoundaryCases(t *testing.T) {
 		d.writeInode(t, entry.Ext4Ino, in)
 		d.commit(t)
 		assertRecordedOps(t, "truncate-to-zero", d.upper.recordedOps, []recordedWriteOp{{
-			Ino:     entry.LayerIno,
+			Ino:     entry.TreeIno,
 			Offset:  0,
 			Size:    0,
 			Replace: true,
 		}})
-		if got := len(d.upper.files[entry.LayerIno]); got != 0 {
+		if got := len(d.upper.files[entry.TreeIno]); got != 0 {
 			t.Errorf("len(file) after truncate-to-0 = %d, want 0", got)
 		}
 	})

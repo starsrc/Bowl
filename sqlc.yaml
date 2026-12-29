@@ -1,12 +1,12 @@
 version: "2"
 sql:
   - engine: "postgresql"
-    schema: "internal/layer/metadata/sql/migrations"
-    queries: "internal/layer/metadata/sql/queries"
+    schema: "internal/volume/fstree/metadata/sql/migrations"
+    queries: "internal/volume/fstree/metadata/sql/queries"
     gen:
       go:
         package: "sqlcgen"
-        out: "internal/layer/metadata/sqlcgen"
+        out: "internal/volume/fstree/metadata/sqlcgen"
         sql_package: "pgx/v5"
         emit_interface: false
         emit_json_tags: false

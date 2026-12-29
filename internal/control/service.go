@@ -9,7 +9,6 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/starsrc/bowl/internal/control/api"
-	"github.com/starsrc/bowl/internal/layer"
 	"github.com/starsrc/bowl/internal/obs"
 	"github.com/starsrc/bowl/internal/version"
 	"github.com/starsrc/bowl/internal/volume"
@@ -37,12 +36,12 @@ type VolumeStore interface {
 
 	ListMounts(ctx context.Context, volID volume.VolumeID) ([]volume.Mount, error)
 
-	Diff(ctx context.Context, volID volume.VolumeID, baseRef, targetRef, subpath string) ([]layer.DiffEntry, error)
+	Diff(ctx context.Context, volID volume.VolumeID, baseRef, targetRef, subpath string) ([]volume.DiffEntry, error)
 	Merge(ctx context.Context, volID volume.VolumeID, targetBranch, sourceRef string, opts volume.MergeOptions) (volume.MergeResult, error)
 	MergeSubpath(ctx context.Context, volID volume.VolumeID, targetBranch, sourceRef, subpath string, opts volume.MergeOptions) (volume.MergeResult, error)
 
-	StatPath(ctx context.Context, volID volume.VolumeID, ref, path string) (layer.Attr, error)
-	ReadDir(ctx context.Context, volID volume.VolumeID, ref, path string) ([]layer.DirEntry, error)
+	StatPath(ctx context.Context, volID volume.VolumeID, ref, path string) (volume.Attr, error)
+	ReadDir(ctx context.Context, volID volume.VolumeID, ref, path string) ([]volume.DirEntry, error)
 	ReadFile(ctx context.Context, volID volume.VolumeID, ref, path string) ([]byte, error)
 	WriteFile(ctx context.Context, volID volume.VolumeID, branch, path string, data []byte, opts volume.WritePathOptions) (volume.Branch, error)
 	DeletePath(ctx context.Context, volID volume.VolumeID, branch, path string) (volume.Branch, error)
@@ -306,7 +305,6 @@ func commitToAPI(c volume.Commit) api.CommitInfo {
 	return api.CommitInfo{
 		ID:            string(c.ID),
 		VolumeID:      string(c.VolumeID),
-		LayerID:       string(c.LayerID),
 		ParentIDs:     parents,
 		MergedSubpath: c.MergedSubpath,
 		Message:       c.Message,
@@ -325,7 +323,6 @@ func mountToAPI(m volume.Mount) api.MountInfo {
 		VolumeID:    string(m.VolumeID),
 		Branch:      m.Branch,
 		CommitID:    string(m.CommitID),
-		LayerID:     string(m.LayerID),
 		Mode:        string(m.Mode),
 		HolderID:    m.HolderID,
 		CreatedAt:   m.CreatedAt,
@@ -334,14 +331,14 @@ func mountToAPI(m volume.Mount) api.MountInfo {
 	}
 }
 
-func kindString(k layer.Kind) string {
+func kindString(k volume.EntryKind) string {
 	if k == 0 {
 		return ""
 	}
 	return k.String()
 }
 
-func diffEntryToAPI(d layer.DiffEntry) api.DiffEntryInfo {
+func diffEntryToAPI(d volume.DiffEntry) api.DiffEntryInfo {
 	return api.DiffEntryInfo{
 		Path:    d.Path,
 		Kind:    string(d.Kind),
@@ -350,7 +347,7 @@ func diffEntryToAPI(d layer.DiffEntry) api.DiffEntryInfo {
 	}
 }
 
-func fileAttrToAPI(a layer.Attr) api.FileAttrInfo {
+func fileAttrToAPI(a volume.Attr) api.FileAttrInfo {
 	return api.FileAttrInfo{
 		Ino:   uint64(a.Ino),
 		Kind:  kindString(a.Kind),
@@ -366,7 +363,7 @@ func fileAttrToAPI(a layer.Attr) api.FileAttrInfo {
 	}
 }
 
-func dirEntryToAPI(e layer.DirEntry) api.DirEntryInfo {
+func dirEntryToAPI(e volume.DirEntry) api.DirEntryInfo {
 	return api.DirEntryInfo{
 		Name: e.Name,
 		Ino:  uint64(e.Ino),

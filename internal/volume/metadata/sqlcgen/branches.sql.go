@@ -28,7 +28,7 @@ func (q *Queries) DeleteBranch(ctx context.Context, arg DeleteBranchParams) (int
 }
 
 const getBranch = `-- name: GetBranch :one
-SELECT volume_id, name, commit_id, created_at_ns, updated_at_ns, upper_layer_id, upper_bytes, upper_files
+SELECT volume_id, name, commit_id, created_at_ns, updated_at_ns, upper_tree_id, upper_bytes, upper_files
 FROM volume.branches
 WHERE volume_id = $1 AND name = $2
 `
@@ -47,7 +47,7 @@ func (q *Queries) GetBranch(ctx context.Context, arg GetBranchParams) (VolumeBra
 		&i.CommitID,
 		&i.CreatedAtNs,
 		&i.UpdatedAtNs,
-		&i.UpperLayerID,
+		&i.UpperTreeID,
 		&i.UpperBytes,
 		&i.UpperFiles,
 	)
@@ -55,7 +55,7 @@ func (q *Queries) GetBranch(ctx context.Context, arg GetBranchParams) (VolumeBra
 }
 
 const getBranchForUpdate = `-- name: GetBranchForUpdate :one
-SELECT volume_id, name, commit_id, created_at_ns, updated_at_ns, upper_layer_id, upper_bytes, upper_files
+SELECT volume_id, name, commit_id, created_at_ns, updated_at_ns, upper_tree_id, upper_bytes, upper_files
 FROM volume.branches
 WHERE volume_id = $1 AND name = $2
 FOR UPDATE
@@ -77,7 +77,7 @@ func (q *Queries) GetBranchForUpdate(ctx context.Context, arg GetBranchForUpdate
 		&i.CommitID,
 		&i.CreatedAtNs,
 		&i.UpdatedAtNs,
-		&i.UpperLayerID,
+		&i.UpperTreeID,
 		&i.UpperBytes,
 		&i.UpperFiles,
 	)
@@ -90,7 +90,7 @@ INSERT INTO volume.branches (
 ) VALUES (
     $1, $2, $3, $4, $5
 )
-RETURNING volume_id, name, commit_id, created_at_ns, updated_at_ns, upper_layer_id, upper_bytes, upper_files
+RETURNING volume_id, name, commit_id, created_at_ns, updated_at_ns, upper_tree_id, upper_bytes, upper_files
 `
 
 type InsertBranchParams struct {
@@ -116,7 +116,7 @@ func (q *Queries) InsertBranch(ctx context.Context, arg InsertBranchParams) (Vol
 		&i.CommitID,
 		&i.CreatedAtNs,
 		&i.UpdatedAtNs,
-		&i.UpperLayerID,
+		&i.UpperTreeID,
 		&i.UpperBytes,
 		&i.UpperFiles,
 	)
@@ -124,7 +124,7 @@ func (q *Queries) InsertBranch(ctx context.Context, arg InsertBranchParams) (Vol
 }
 
 const listBranches = `-- name: ListBranches :many
-SELECT volume_id, name, commit_id, created_at_ns, updated_at_ns, upper_layer_id, upper_bytes, upper_files
+SELECT volume_id, name, commit_id, created_at_ns, updated_at_ns, upper_tree_id, upper_bytes, upper_files
 FROM volume.branches
 WHERE volume_id = $1
 ORDER BY name ASC
@@ -145,7 +145,7 @@ func (q *Queries) ListBranches(ctx context.Context, volumeID string) ([]VolumeBr
 			&i.CommitID,
 			&i.CreatedAtNs,
 			&i.UpdatedAtNs,
-			&i.UpperLayerID,
+			&i.UpperTreeID,
 			&i.UpperBytes,
 			&i.UpperFiles,
 		); err != nil {
@@ -161,28 +161,28 @@ func (q *Queries) ListBranches(ctx context.Context, volumeID string) ([]VolumeBr
 
 const swapBranchUpper = `-- name: SwapBranchUpper :one
 UPDATE volume.branches
-SET upper_layer_id = $3,
+SET upper_tree_id = $3,
     upper_bytes = $4,
     upper_files = $5,
     updated_at_ns = $6
 WHERE volume_id = $1 AND name = $2
-RETURNING volume_id, name, commit_id, created_at_ns, updated_at_ns, upper_layer_id, upper_bytes, upper_files
+RETURNING volume_id, name, commit_id, created_at_ns, updated_at_ns, upper_tree_id, upper_bytes, upper_files
 `
 
 type SwapBranchUpperParams struct {
-	VolumeID     string
-	Name         string
-	UpperLayerID string
-	UpperBytes   int64
-	UpperFiles   int64
-	UpdatedAtNs  int64
+	VolumeID    string
+	Name        string
+	UpperTreeID string
+	UpperBytes  int64
+	UpperFiles  int64
+	UpdatedAtNs int64
 }
 
 func (q *Queries) SwapBranchUpper(ctx context.Context, arg SwapBranchUpperParams) (VolumeBranch, error) {
 	row := q.db.QueryRow(ctx, swapBranchUpper,
 		arg.VolumeID,
 		arg.Name,
-		arg.UpperLayerID,
+		arg.UpperTreeID,
 		arg.UpperBytes,
 		arg.UpperFiles,
 		arg.UpdatedAtNs,
@@ -194,7 +194,7 @@ func (q *Queries) SwapBranchUpper(ctx context.Context, arg SwapBranchUpperParams
 		&i.CommitID,
 		&i.CreatedAtNs,
 		&i.UpdatedAtNs,
-		&i.UpperLayerID,
+		&i.UpperTreeID,
 		&i.UpperBytes,
 		&i.UpperFiles,
 	)
@@ -204,12 +204,12 @@ func (q *Queries) SwapBranchUpper(ctx context.Context, arg SwapBranchUpperParams
 const updateBranchHead = `-- name: UpdateBranchHead :one
 UPDATE volume.branches
 SET commit_id = $3,
-    upper_layer_id = '',
+    upper_tree_id = '',
     upper_bytes = 0,
     upper_files = 0,
     updated_at_ns = $4
 WHERE volume_id = $1 AND name = $2
-RETURNING volume_id, name, commit_id, created_at_ns, updated_at_ns, upper_layer_id, upper_bytes, upper_files
+RETURNING volume_id, name, commit_id, created_at_ns, updated_at_ns, upper_tree_id, upper_bytes, upper_files
 `
 
 type UpdateBranchHeadParams struct {
@@ -220,7 +220,7 @@ type UpdateBranchHeadParams struct {
 }
 
 // UpdateBranchHead unconditionally advances a branch head (non-CAS) and clears
-// any uncommitted upper layer. Callers must lock the branch with
+// any uncommitted upper tree. Callers must lock the branch with
 // GetBranchForUpdate and verify the expected parent commit inside the same
 // transaction before calling this query.
 func (q *Queries) UpdateBranchHead(ctx context.Context, arg UpdateBranchHeadParams) (VolumeBranch, error) {
@@ -237,7 +237,7 @@ func (q *Queries) UpdateBranchHead(ctx context.Context, arg UpdateBranchHeadPara
 		&i.CommitID,
 		&i.CreatedAtNs,
 		&i.UpdatedAtNs,
-		&i.UpperLayerID,
+		&i.UpperTreeID,
 		&i.UpperBytes,
 		&i.UpperFiles,
 	)

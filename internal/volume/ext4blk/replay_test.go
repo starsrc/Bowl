@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/starsrc/bowl/internal/layer"
+	"github.com/starsrc/bowl/internal/volume/fstree"
 	"github.com/starsrc/bowl/internal/volume/ext4blk"
 	"github.com/starsrc/bowl/internal/volume/ext4meta"
 )
@@ -16,64 +16,64 @@ type countingUpperWriter struct {
 	maxFiles  int64
 	usedBytes int64
 	usedFiles int64
-	nextIno   layer.Ino
+	nextIno   fstree.Ino
 	mutations int
 }
 
 func (m *countingUpperWriter) QuotaLimits() (int64, int64)  { return m.maxBytes, m.maxFiles }
 func (m *countingUpperWriter) CurrentUsage() (int64, int64) { return m.usedBytes, m.usedFiles }
 
-func (m *countingUpperWriter) alloc(kind layer.Kind) layer.Attr {
+func (m *countingUpperWriter) alloc(kind fstree.Kind) fstree.Attr {
 	m.mutations++
 	if m.nextIno < 2 {
 		m.nextIno = 2
 	}
 	ino := m.nextIno
 	m.nextIno++
-	return layer.Attr{Ino: ino, Kind: kind}
+	return fstree.Attr{Ino: ino, Kind: kind}
 }
 
-func (m *countingUpperWriter) CreateFile(_ context.Context, _ layer.Ino, _ string, _ layer.CreateMeta) (layer.Attr, error) {
-	return m.alloc(layer.KindRegular), nil
+func (m *countingUpperWriter) CreateFile(_ context.Context, _ fstree.Ino, _ string, _ fstree.CreateMeta) (fstree.Attr, error) {
+	return m.alloc(fstree.KindRegular), nil
 }
-func (m *countingUpperWriter) Mkdir(_ context.Context, _ layer.Ino, _ string, _ layer.CreateMeta) (layer.Attr, error) {
-	return m.alloc(layer.KindDir), nil
+func (m *countingUpperWriter) Mkdir(_ context.Context, _ fstree.Ino, _ string, _ fstree.CreateMeta) (fstree.Attr, error) {
+	return m.alloc(fstree.KindDir), nil
 }
-func (m *countingUpperWriter) Symlink(_ context.Context, _ layer.Ino, _, _ string, _ layer.CreateMeta) (layer.Attr, error) {
-	return m.alloc(layer.KindSymlink), nil
+func (m *countingUpperWriter) Symlink(_ context.Context, _ fstree.Ino, _, _ string, _ fstree.CreateMeta) (fstree.Attr, error) {
+	return m.alloc(fstree.KindSymlink), nil
 }
-func (m *countingUpperWriter) Mknod(_ context.Context, _ layer.Ino, _ string, kind layer.Kind, _ layer.CreateMeta) (layer.Attr, error) {
+func (m *countingUpperWriter) Mknod(_ context.Context, _ fstree.Ino, _ string, kind fstree.Kind, _ fstree.CreateMeta) (fstree.Attr, error) {
 	return m.alloc(kind), nil
 }
-func (m *countingUpperWriter) Link(_ context.Context, _ layer.Ino, _ string, targetIno layer.Ino) (layer.Attr, error) {
+func (m *countingUpperWriter) Link(_ context.Context, _ fstree.Ino, _ string, targetIno fstree.Ino) (fstree.Attr, error) {
 	m.mutations++
-	return layer.Attr{Ino: targetIno}, nil
+	return fstree.Attr{Ino: targetIno}, nil
 }
-func (m *countingUpperWriter) Unlink(_ context.Context, _ layer.Ino, _ string) error {
-	m.mutations++
-	return nil
-}
-func (m *countingUpperWriter) Rmdir(_ context.Context, _ layer.Ino, _ string) error {
+func (m *countingUpperWriter) Unlink(_ context.Context, _ fstree.Ino, _ string) error {
 	m.mutations++
 	return nil
 }
-func (m *countingUpperWriter) Rename(_ context.Context, _ layer.Ino, _ string, _ layer.Ino, _ string) error {
+func (m *countingUpperWriter) Rmdir(_ context.Context, _ fstree.Ino, _ string) error {
 	m.mutations++
 	return nil
 }
-func (m *countingUpperWriter) WriteFilesBatch(_ context.Context, _ []layer.FileDataWrite) error {
+func (m *countingUpperWriter) Rename(_ context.Context, _ fstree.Ino, _ string, _ fstree.Ino, _ string) error {
 	m.mutations++
 	return nil
 }
-func (m *countingUpperWriter) SetAttr(_ context.Context, ino layer.Ino, _ layer.SetAttrInput) (layer.Attr, error) {
-	m.mutations++
-	return layer.Attr{Ino: ino}, nil
-}
-func (m *countingUpperWriter) SetXattr(_ context.Context, _ layer.Ino, _ string, _ []byte) error {
+func (m *countingUpperWriter) WriteFilesBatch(_ context.Context, _ []fstree.FileDataWrite) error {
 	m.mutations++
 	return nil
 }
-func (m *countingUpperWriter) RemoveXattr(_ context.Context, _ layer.Ino, _ string) error {
+func (m *countingUpperWriter) SetAttr(_ context.Context, ino fstree.Ino, _ fstree.SetAttrInput) (fstree.Attr, error) {
+	m.mutations++
+	return fstree.Attr{Ino: ino}, nil
+}
+func (m *countingUpperWriter) SetXattr(_ context.Context, _ fstree.Ino, _ string, _ []byte) error {
+	m.mutations++
+	return nil
+}
+func (m *countingUpperWriter) RemoveXattr(_ context.Context, _ fstree.Ino, _ string) error {
 	m.mutations++
 	return nil
 }
@@ -82,31 +82,31 @@ func TestReplayDiffToUpperQuotaPreCheck(t *testing.T) {
 	ctx := t.Context()
 	now := time.Unix(1700000000, 0).UTC()
 
-	inodes := []layer.ExportedInode{
+	inodes := []fstree.ExportedInode{
 		{
-			Attr: layer.Attr{
-				Ino: layer.RootIno, Kind: layer.KindDir, Mode: 0o755, Nlink: 2,
+			Attr: fstree.Attr{
+				Ino: fstree.RootIno, Kind: fstree.KindDir, Mode: 0o755, Nlink: 2,
 				Ctime: now, Mtime: now, Atime: now,
 			},
-			ParentIno: layer.RootIno,
-			Entries: []layer.DirEntry{
-				{Name: "a.bin", Ino: 2, Kind: layer.KindRegular},
-				{Name: "b.bin", Ino: 3, Kind: layer.KindRegular},
+			ParentIno: fstree.RootIno,
+			Entries: []fstree.DirEntry{
+				{Name: "a.bin", Ino: 2, Kind: fstree.KindRegular},
+				{Name: "b.bin", Ino: 3, Kind: fstree.KindRegular},
 			},
 		},
 		{
-			Attr: layer.Attr{
-				Ino: 2, Kind: layer.KindRegular, Mode: 0o644, Nlink: 1, Size: 2048,
+			Attr: fstree.Attr{
+				Ino: 2, Kind: fstree.KindRegular, Mode: 0o644, Nlink: 1, Size: 2048,
 				Ctime: now, Mtime: now, Atime: now,
 			},
-			ParentIno: layer.RootIno,
+			ParentIno: fstree.RootIno,
 		},
 		{
-			Attr: layer.Attr{
-				Ino: 3, Kind: layer.KindRegular, Mode: 0o644, Nlink: 1, Size: 1024,
+			Attr: fstree.Attr{
+				Ino: 3, Kind: fstree.KindRegular, Mode: 0o644, Nlink: 1, Size: 1024,
 				Ctime: now, Mtime: now, Atime: now,
 			},
-			ParentIno: layer.RootIno,
+			ParentIno: fstree.RootIno,
 		},
 	}
 	bundle, err := ext4meta.SynthesizeBundle(inodes, testDiskSizeBytes)
@@ -119,7 +119,7 @@ func TestReplayDiffToUpperQuotaPreCheck(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = ic.Close() })
 
-	img, err := ic.Acquire(ctx, nextTestLayerID("quota"), func(context.Context) (*ext4meta.Bundle, error) {
+	img, err := ic.Acquire(ctx, nextTestTreeID("quota"), func(context.Context) (*ext4meta.Bundle, error) {
 		return bundle, nil
 	}, nil)
 	if err != nil {

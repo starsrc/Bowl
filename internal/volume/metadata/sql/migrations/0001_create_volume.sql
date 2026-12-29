@@ -15,7 +15,7 @@ CREATE TABLE IF NOT EXISTS volume.volumes (
 CREATE TABLE IF NOT EXISTS volume.commits (
     id              TEXT PRIMARY KEY,
     volume_id       TEXT NOT NULL REFERENCES volume.volumes(id) ON DELETE CASCADE,
-    layer_id        TEXT NOT NULL UNIQUE,
+    tree_id         TEXT NOT NULL UNIQUE,
     parent_ids      TEXT[] NOT NULL DEFAULT '{}',
     merged_subpath  TEXT NOT NULL DEFAULT '',
     message         TEXT NOT NULL DEFAULT '',
@@ -53,9 +53,9 @@ CREATE UNIQUE INDEX IF NOT EXISTS volume_mounts_unique_rw_branch
 CREATE INDEX IF NOT EXISTS volume_mounts_expires_at_idx
     ON volume.mounts (expires_at_ns);
 
-CREATE TABLE IF NOT EXISTS volume.layer_cache_entries (
-    layer_id                    TEXT PRIMARY KEY,
-    parent_layer_id             TEXT NOT NULL DEFAULT '',
+CREATE TABLE IF NOT EXISTS volume.tree_cache_entries (
+    tree_id                     TEXT PRIMARY KEY,
+    parent_tree_id              TEXT NOT NULL DEFAULT '',
     format_version              INT NOT NULL DEFAULT 1,
     ext4_disk_size_bytes        BIGINT NOT NULL CHECK (ext4_disk_size_bytes > 0),
     raw_meta_extents            JSONB NOT NULL,
@@ -68,12 +68,12 @@ CREATE TABLE IF NOT EXISTS volume.layer_cache_entries (
     created_at_ns               BIGINT NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS volume.layer_cache_object_refs (
+CREATE TABLE IF NOT EXISTS volume.tree_cache_object_refs (
     object_key  TEXT PRIMARY KEY,
     ref_count   BIGINT NOT NULL CHECK (ref_count > 0)
 );
 
-CREATE TABLE IF NOT EXISTS volume.layer_cache_pending_object_deletes (
+CREATE TABLE IF NOT EXISTS volume.tree_cache_pending_object_deletes (
     object_key      TEXT PRIMARY KEY,
     created_at_ns   BIGINT NOT NULL
 );

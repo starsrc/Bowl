@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/starsrc/bowl/internal/layer"
+	"github.com/starsrc/bowl/internal/volume/fstree"
 	"github.com/starsrc/bowl/internal/objectstore"
 	"github.com/starsrc/bowl/internal/volume/ext4blk"
 	"github.com/starsrc/bowl/internal/volume/ext4meta"
@@ -21,21 +21,21 @@ import (
 
 func synthesizeSingleFileBundle(tag byte) (*ext4meta.Bundle, error) {
 	now := time.Unix(1700000000, 0).UTC()
-	inodes := []layer.ExportedInode{
+	inodes := []fstree.ExportedInode{
 		{
-			Attr: layer.Attr{
-				Ino: layer.RootIno, Kind: layer.KindDir, Mode: 0o755, Nlink: 2,
+			Attr: fstree.Attr{
+				Ino: fstree.RootIno, Kind: fstree.KindDir, Mode: 0o755, Nlink: 2,
 				Ctime: now, Mtime: now, Atime: now,
 			},
-			ParentIno: layer.RootIno,
-			Entries:   []layer.DirEntry{{Name: fmt.Sprintf("f-%d", tag), Ino: 2, Kind: layer.KindRegular}},
+			ParentIno: fstree.RootIno,
+			Entries:   []fstree.DirEntry{{Name: fmt.Sprintf("f-%d", tag), Ino: 2, Kind: fstree.KindRegular}},
 		},
 		{
-			Attr: layer.Attr{
-				Ino: 2, Kind: layer.KindRegular, Mode: 0o644, Nlink: 1, Size: 0,
+			Attr: fstree.Attr{
+				Ino: 2, Kind: fstree.KindRegular, Mode: 0o644, Nlink: 1, Size: 0,
 				Ctime: now, Mtime: now, Atime: now,
 			},
-			ParentIno: layer.RootIno,
+			ParentIno: fstree.RootIno,
 		},
 	}
 	return ext4meta.SynthesizeBundle(inodes, testDiskSizeBytes)
@@ -56,7 +56,7 @@ func TestImageCacheSingleflightAndLRU(t *testing.T) {
 		loaderStarted = make(chan struct{})
 		gate          = make(chan struct{})
 	)
-	id1 := nextTestLayerID("cache-sf")
+	id1 := nextTestTreeID("cache-sf")
 	loader := func(context.Context) (*ext4meta.Bundle, error) {
 		loadCalls.Add(1)
 		startedOnce.Do(func() { close(loaderStarted) })
@@ -106,8 +106,8 @@ func TestImageCacheSingleflightAndLRU(t *testing.T) {
 		}
 	}
 
-	id2 := nextTestLayerID("cache-lru")
-	id3 := nextTestLayerID("cache-lru")
+	id2 := nextTestTreeID("cache-lru")
+	id3 := nextTestTreeID("cache-lru")
 	img2, err := ic.Acquire(ctx, id2, func(context.Context) (*ext4meta.Bundle, error) {
 		return synthesizeSingleFileBundle(2)
 	}, nil)
@@ -161,7 +161,7 @@ func TestImageCacheSingleflightPanicDoesNotDeadlock(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = ic.Close() })
 
-	id := nextTestLayerID("cache-panic")
+	id := nextTestTreeID("cache-panic")
 	started := make(chan struct{})
 	releasePanic := make(chan struct{})
 
@@ -219,35 +219,35 @@ func TestSharedImageOnDemandHoleZeroing(t *testing.T) {
 		key2: []byte("0123456789abcdefghij"),
 	}
 
-	inodes := []layer.ExportedInode{
+	inodes := []fstree.ExportedInode{
 		{
-			Attr: layer.Attr{
-				Ino: layer.RootIno, Kind: layer.KindDir, Mode: 0o755, Nlink: 2,
+			Attr: fstree.Attr{
+				Ino: fstree.RootIno, Kind: fstree.KindDir, Mode: 0o755, Nlink: 2,
 				Ctime: now, Mtime: now, Atime: now,
 			},
-			ParentIno: layer.RootIno,
-			Entries: []layer.DirEntry{
-				{Name: "full.bin", Ino: 2, Kind: layer.KindRegular},
-				{Name: "gapped.bin", Ino: 3, Kind: layer.KindRegular},
+			ParentIno: fstree.RootIno,
+			Entries: []fstree.DirEntry{
+				{Name: "full.bin", Ino: 2, Kind: fstree.KindRegular},
+				{Name: "gapped.bin", Ino: 3, Kind: fstree.KindRegular},
 			},
 		},
 		{
-			Attr: layer.Attr{
-				Ino: 2, Kind: layer.KindRegular, Mode: 0o644, Nlink: 1, Size: 8192,
+			Attr: fstree.Attr{
+				Ino: 2, Kind: fstree.KindRegular, Mode: 0o644, Nlink: 1, Size: 8192,
 				Ctime: now, Mtime: now, Atime: now,
 			},
-			ParentIno: layer.RootIno,
-			Extents: []layer.FileExtent{
+			ParentIno: fstree.RootIno,
+			Extents: []fstree.FileExtent{
 				{FileOffset: 0, Length: 8192, Key: key1, ObjectOffset: 0},
 			},
 		},
 		{
-			Attr: layer.Attr{
-				Ino: 3, Kind: layer.KindRegular, Mode: 0o644, Nlink: 1, Size: 3000,
+			Attr: fstree.Attr{
+				Ino: 3, Kind: fstree.KindRegular, Mode: 0o644, Nlink: 1, Size: 3000,
 				Ctime: now, Mtime: now, Atime: now,
 			},
-			ParentIno: layer.RootIno,
-			Extents: []layer.FileExtent{
+			ParentIno: fstree.RootIno,
+			Extents: []fstree.FileExtent{
 				{FileOffset: 100, Length: 5, Key: key2, ObjectOffset: 0},
 				{FileOffset: 2000, Length: 10, Key: key2, ObjectOffset: 10},
 			},
@@ -264,7 +264,7 @@ func TestSharedImageOnDemandHoleZeroing(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = ic.Close() })
 
-	img, err := ic.Acquire(t.Context(), nextTestLayerID("hole-zero"), func(context.Context) (*ext4meta.Bundle, error) {
+	img, err := ic.Acquire(t.Context(), nextTestTreeID("hole-zero"), func(context.Context) (*ext4meta.Bundle, error) {
 		return bundle, nil
 	}, mapExtentReader{objs: objs})
 	if err != nil {
@@ -319,35 +319,35 @@ func TestSharedImageLoadBaseManifest(t *testing.T) {
 	key1 := objectstore.ObjectKey("01900000-0000-7000-8000-000000000099")
 	payload := bytes.Repeat([]byte("manifest-spill-"), 512)
 
-	inodes := []layer.ExportedInode{
+	inodes := []fstree.ExportedInode{
 		{
-			Attr: layer.Attr{
-				Ino: layer.RootIno, Kind: layer.KindDir, Mode: 0o755, Nlink: 2,
+			Attr: fstree.Attr{
+				Ino: fstree.RootIno, Kind: fstree.KindDir, Mode: 0o755, Nlink: 2,
 				Ctime: now, Mtime: now, Atime: now,
 			},
-			ParentIno: layer.RootIno,
-			Entries: []layer.DirEntry{
-				{Name: "data.bin", Ino: 2, Kind: layer.KindRegular},
-				{Name: "link.txt", Ino: 3, Kind: layer.KindSymlink},
+			ParentIno: fstree.RootIno,
+			Entries: []fstree.DirEntry{
+				{Name: "data.bin", Ino: 2, Kind: fstree.KindRegular},
+				{Name: "link.txt", Ino: 3, Kind: fstree.KindSymlink},
 			},
 		},
 		{
-			Attr: layer.Attr{
-				Ino: 2, Kind: layer.KindRegular, Mode: 0o644, Nlink: 1, Size: int64(len(payload)),
+			Attr: fstree.Attr{
+				Ino: 2, Kind: fstree.KindRegular, Mode: 0o644, Nlink: 1, Size: int64(len(payload)),
 				Ctime: now, Mtime: now, Atime: now,
 			},
-			ParentIno: layer.RootIno,
+			ParentIno: fstree.RootIno,
 			Xattrs:    map[string][]byte{"user.role": []byte("test")},
-			Extents: []layer.FileExtent{
+			Extents: []fstree.FileExtent{
 				{FileOffset: 0, Length: int64(len(payload)), Key: key1, ObjectOffset: 0},
 			},
 		},
 		{
-			Attr: layer.Attr{
-				Ino: 3, Kind: layer.KindSymlink, Mode: 0o777, Nlink: 1, Size: int64(len("data.bin")),
+			Attr: fstree.Attr{
+				Ino: 3, Kind: fstree.KindSymlink, Mode: 0o777, Nlink: 1, Size: int64(len("data.bin")),
 				Ctime: now, Mtime: now, Atime: now,
 			},
-			ParentIno:     layer.RootIno,
+			ParentIno:     fstree.RootIno,
 			SymlinkTarget: "data.bin",
 		},
 	}
@@ -364,7 +364,7 @@ func TestSharedImageLoadBaseManifest(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = ic.Close() })
 
-	img, err := ic.Acquire(ctx, nextTestLayerID("manifest-load"), func(context.Context) (*ext4meta.Bundle, error) {
+	img, err := ic.Acquire(ctx, nextTestTreeID("manifest-load"), func(context.Context) (*ext4meta.Bundle, error) {
 		return bundle, nil
 	}, mapExtentReader{objs: map[objectstore.ObjectKey][]byte{key1: payload}})
 	if err != nil {
@@ -442,7 +442,7 @@ func TestSharedImageConcurrentReadAndRelease(t *testing.T) {
 	if err != nil {
 		t.Fatalf("synthesizeSingleFileBundle: %v", err)
 	}
-	img, err := ic.Acquire(t.Context(), nextTestLayerID("concurrent-release"), func(context.Context) (*ext4meta.Bundle, error) {
+	img, err := ic.Acquire(t.Context(), nextTestTreeID("concurrent-release"), func(context.Context) (*ext4meta.Bundle, error) {
 		return bundle, nil
 	}, nil)
 	if err != nil {

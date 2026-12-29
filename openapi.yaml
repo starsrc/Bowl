@@ -202,7 +202,7 @@ paths:
     post:
       tags: [Volumes]
       operationId: resetBranch
-      summary: Reset a branch head to a target ref and discard any uncommitted upper layer
+      summary: Reset a branch head to a target ref and discard any uncommitted upper tree
       requestBody:
         required: true
         content:
@@ -225,11 +225,11 @@ paths:
     post:
       tags: [Volumes]
       operationId: commitVolume
-      summary: Commit a volume branch's uncommitted upper layer into an immutable commit
+      summary: Commit a volume branch's uncommitted upper tree into an immutable commit
       description: >-
-        Seals the target branch's uncommitted upper layer into a new immutable
+        Seals the target branch's uncommitted upper tree into a new immutable
         commit. Works transparently both when the branch is unmounted with a
-        dirty upper layer and when an RW sandbox is actively mounted
+        dirty working upper and when an RW sandbox is actively mounted
         (coordinating live guest freeze, snapshot, and tail flush before sealing).
       requestBody:
         required: false
@@ -469,10 +469,10 @@ paths:
     put:
       tags: [Volumes]
       operationId: writeVolumeFile
-      summary: Write or replace a file directly in a volume branch upper layer
+      summary: Write or replace a file directly in a volume branch uncommitted upper tree
       description: >-
         Writes or replaces a file directly in the target branch's uncommitted
-        upper layer without auto-committing. Returns 409 Conflict if the branch
+        upper tree without auto-committing. Returns 409 Conflict if the branch
         currently has an active RW sandbox mount.
       parameters:
         - name: branch
@@ -500,7 +500,7 @@ paths:
               format: binary
       responses:
         "200":
-          description: File written to branch upper layer
+          description: File written to branch uncommitted upper tree
           content:
             application/json:
               schema:
@@ -524,14 +524,14 @@ paths:
     delete:
       tags: [Volumes]
       operationId: deleteVolumePath
-      summary: Delete a file or directory directly in a volume branch upper layer
+      summary: Delete a file or directory directly in a volume branch uncommitted upper tree
       description: >-
         Deletes a file or directory directly in the target branch's uncommitted
-        upper layer without auto-committing. Returns 409 Conflict if the branch
+        upper tree without auto-committing. Returns 409 Conflict if the branch
         currently has an active RW sandbox mount.
       responses:
         "200":
-          description: Path deleted in branch upper layer
+          description: Path deleted in branch uncommitted upper tree
           content:
             application/json:
               schema:
@@ -828,13 +828,11 @@ components:
 
     CommitInfo:
       type: object
-      required: [id, volume_id, layer_id, parent_ids, usage, created_at]
+      required: [id, volume_id, parent_ids, usage, created_at]
       properties:
         id:
           type: string
         volume_id:
-          type: string
-        layer_id:
           type: string
         parent_ids:
           type: array
@@ -964,7 +962,6 @@ components:
         - volume_id
         - branch
         - commit_id
-        - layer_id
         - mode
         - holder_id
         - created_at
@@ -978,8 +975,6 @@ components:
         branch:
           type: string
         commit_id:
-          type: string
-        layer_id:
           type: string
         mode:
           $ref: "#/components/schemas/MountMode"

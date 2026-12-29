@@ -9,7 +9,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/starsrc/bowl/internal/layer"
+	"github.com/starsrc/bowl/internal/volume/fstree"
 	"github.com/starsrc/bowl/internal/volume/ext4blk"
 	"github.com/starsrc/bowl/internal/volume/ext4meta"
 	"github.com/starsrc/bowl/internal/volume/metadata/sqlcgen"
@@ -32,9 +32,9 @@ type BlockMount struct {
 	mu               sync.Mutex
 	mount            Mount
 	baseCommitID     CommitID
-	baseLayerID      layer.LayerID
-	upperLayerID     layer.LayerID
-	effectiveLayerID layer.LayerID
+	baseTreeID      fstree.TreeID
+	upperTreeID     fstree.TreeID
+	effectiveTreeID fstree.TreeID
 	manifestPath     string
 	closed           bool
 }
@@ -56,9 +56,9 @@ func (s *Store) OpenBlockMount(ctx context.Context, opts AcquireMountOptions) (*
 		store:            s,
 		mount:            info.mount,
 		baseCommitID:     info.mount.CommitID,
-		baseLayerID:      info.mount.LayerID,
-		upperLayerID:     info.upperLayerID,
-		effectiveLayerID: info.mount.PinnedLayerID,
+		baseTreeID:      info.mount.TreeID,
+		upperTreeID:     info.upperTreeID,
+		effectiveTreeID: info.mount.PinnedTreeID,
 	}
 	committed := false
 	defer func() {
@@ -68,7 +68,7 @@ func (s *Store) OpenBlockMount(ctx context.Context, opts AcquireMountOptions) (*
 	}()
 
 	readOnly := opts.Mode == MountModeRO
-	needWorkDir := !readOnly || (opts.CommitID == "" && info.upperLayerID != "")
+	needWorkDir := !readOnly || (opts.CommitID == "" && info.upperTreeID != "")
 	if needWorkDir {
 		bm.workDir = s.mountDeltaDir(info.mount.VolumeID, info.mount.ID)
 		if err := os.MkdirAll(bm.workDir, 0o755); err != nil {
@@ -77,13 +77,13 @@ func (s *Store) OpenBlockMount(ctx context.Context, opts AcquireMountOptions) (*
 	}
 
 	source := "cached"
-	if opts.CommitID != "" || info.upperLayerID == "" {
-		bm.sharedImg, err = s.imgCache.Acquire(ctx, info.mount.LayerID, func(loadCtx context.Context) (*ext4meta.Bundle, error) {
-			return s.loadExt4Meta(loadCtx, info.mount.LayerID)
+	if opts.CommitID != "" || info.upperTreeID == "" {
+		bm.sharedImg, err = s.imgCache.Acquire(ctx, info.mount.TreeID, func(loadCtx context.Context) (*ext4meta.Bundle, error) {
+			return s.loadExt4Meta(loadCtx, info.mount.TreeID)
 		}, s)
 	} else {
 		source = "transient_upper"
-		bm.sharedImg, err = s.synthesizeTransientExt4Image(ctx, info.mount.LayerID, info.upperLayerID, info.vol.Quota.MaxBytes, bm.workDir)
+		bm.sharedImg, err = s.synthesizeTransientExt4Image(ctx, info.mount.TreeID, info.upperTreeID, info.vol.Quota.MaxBytes, bm.workDir)
 	}
 	if err != nil {
 		return nil, err
@@ -179,10 +179,10 @@ func (b *BlockMount) BaseCommitID() CommitID {
 	return b.baseCommitID
 }
 
-func (b *BlockMount) BaseLayerID() layer.LayerID {
+func (b *BlockMount) BaseTreeID() fstree.TreeID {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return b.baseLayerID
+	return b.baseTreeID
 }
 
 func (b *BlockMount) Heartbeat(ctx context.Context, ttl time.Duration) (Mount, error) {
@@ -226,8 +226,8 @@ func (b *BlockMount) AbortSnapshot(snap *BlockSnapshot) error {
 type blockFlushState struct {
 	mount        Mount
 	baseCommitID CommitID
-	baseLayerID  layer.LayerID
-	upperLayerID layer.LayerID
+	baseTreeID  fstree.TreeID
+	upperTreeID fstree.TreeID
 	manifestPath string
 }
 
@@ -240,8 +240,8 @@ func (b *BlockMount) snapshotFlushState() (blockFlushState, error) {
 	return blockFlushState{
 		mount:        b.mount,
 		baseCommitID: b.baseCommitID,
-		baseLayerID:  b.baseLayerID,
-		upperLayerID: b.upperLayerID,
+		baseTreeID:  b.baseTreeID,
+		upperTreeID: b.upperTreeID,
 		manifestPath: b.manifestPath,
 	}, nil
 }
@@ -274,7 +274,7 @@ func (b *BlockMount) flushSnapshotLocked(ctx context.Context, snap *BlockSnapsho
 
 	var (
 		u                 *tempUpper
-		stagingID         layer.LayerID
+		stagingID         fstree.TreeID
 		stagingRegistered bool
 		stagedManifest    string
 		manifestCommitted bool
@@ -289,16 +289,16 @@ func (b *BlockMount) flushSnapshotLocked(ctx context.Context, snap *BlockSnapsho
 			cleanupCtx, cancel := detachedCleanupContext(ctx, blockCleanupTimeout)
 			defer cancel()
 			if stagingRegistered && stagingID != "" {
-				_ = b.store.queries.ClearMountStagingLayer(cleanupCtx, sqlcgen.ClearMountStagingLayerParams{
+				_ = b.store.queries.ClearMountStagingTree(cleanupCtx, sqlcgen.ClearMountStagingTreeParams{
 					ID:             string(st.mount.ID),
-					StagingLayerID: string(stagingID),
+					StagingTreeID: string(stagingID),
 				})
 			}
 			if u != nil {
 				_ = u.close(cleanupCtx)
 			}
 			if stagingID != "" {
-				b.store.reclaimLayerBestEffort(cleanupCtx, stagingID)
+				b.store.reclaimTreeBestEffort(cleanupCtx, stagingID)
 			}
 		}
 		if !snapCommitted {
@@ -332,20 +332,20 @@ func (b *BlockMount) flushSnapshotLocked(ctx context.Context, snap *BlockSnapsho
 	if err != nil {
 		return err
 	}
-	if branchRow.CommitID != string(st.baseCommitID) || branchRow.UpperLayerID != string(st.upperLayerID) {
+	if branchRow.CommitID != string(st.baseCommitID) || branchRow.UpperTreeID != string(st.upperTreeID) {
 		return fmt.Errorf("%w: branch %q modified concurrently", ErrConflict, st.mount.Branch)
 	}
 
-	curBaseLayerID, curBaseUsage := effectiveBranchLayerAndUsage(branchRow, commitRow)
-	u, err = b.store.openTempUpper(ctx, vol, curBaseLayerID, curBaseUsage)
+	curBaseTreeID, curBaseUsage := effectiveBranchTreeAndUsage(branchRow, commitRow)
+	u, err = b.store.openTempUpper(ctx, vol, curBaseTreeID, curBaseUsage)
 	if err != nil {
 		return err
 	}
-	stagingID = u.layerID
+	stagingID = u.treeID
 
-	updated, err := b.store.queries.SetMountStagingLayer(ctx, sqlcgen.SetMountStagingLayerParams{
+	updated, err := b.store.queries.SetMountStagingTree(ctx, sqlcgen.SetMountStagingTreeParams{
 		ID:             string(st.mount.ID),
-		StagingLayerID: string(stagingID),
+		StagingTreeID: string(stagingID),
 		NowNs:          b.store.nowUnixNano(),
 	})
 	if err != nil {
@@ -394,9 +394,9 @@ func (b *BlockMount) flushSnapshotLocked(ctx context.Context, snap *BlockSnapsho
 	}
 
 	var reclaimOldUpper string
-	_, err = u.commitLocked(func(layerID layer.LayerID, usage Usage) (bool, error) {
-		if _, err := b.store.layers.Seal(ctx, layerID); err != nil {
-			return true, mapLayerErr(err)
+	_, err = u.commitLocked(func(treeID fstree.TreeID, usage Usage) (bool, error) {
+		if _, err := b.store.trees.Seal(ctx, treeID); err != nil {
+			return true, mapTreeErr(err)
 		}
 		err := b.store.withWriteTx(ctx, func(q *sqlcgen.Queries) error {
 			if _, err := q.GetVolumeForUpdate(ctx, string(st.mount.VolumeID)); err != nil {
@@ -410,7 +410,7 @@ func (b *BlockMount) flushSnapshotLocked(ctx context.Context, snap *BlockSnapsho
 			if err != nil {
 				return mapNotFoundErr(err)
 			}
-			if mountRow.StagingLayerID != string(layerID) {
+			if mountRow.StagingTreeID != string(treeID) {
 				return fmt.Errorf("%w: mount %s staging layer mismatch", ErrConflict, st.mount.ID)
 			}
 			curBranch, err := q.GetBranchForUpdate(ctx, sqlcgen.GetBranchForUpdateParams{
@@ -420,29 +420,29 @@ func (b *BlockMount) flushSnapshotLocked(ctx context.Context, snap *BlockSnapsho
 			if err != nil {
 				return mapNotFoundErr(err)
 			}
-			if curBranch.CommitID != string(st.baseCommitID) || curBranch.UpperLayerID != string(st.upperLayerID) {
+			if curBranch.CommitID != string(st.baseCommitID) || curBranch.UpperTreeID != string(st.upperTreeID) {
 				return fmt.Errorf("%w: branch %q modified concurrently", ErrConflict, st.mount.Branch)
 			}
-			oldUpper := curBranch.UpperLayerID
+			oldUpper := curBranch.UpperTreeID
 			if _, err := q.SwapBranchUpper(ctx, sqlcgen.SwapBranchUpperParams{
 				VolumeID:     string(st.mount.VolumeID),
 				Name:         st.mount.Branch,
-				UpperLayerID: string(layerID),
+				UpperTreeID: string(treeID),
 				UpperBytes:   usage.Bytes,
 				UpperFiles:   usage.Files,
 				UpdatedAtNs:  now,
 			}); err != nil {
 				return err
 			}
-			if err := q.ClearMountStagingLayer(ctx, sqlcgen.ClearMountStagingLayerParams{
+			if err := q.ClearMountStagingTree(ctx, sqlcgen.ClearMountStagingTreeParams{
 				ID:             string(st.mount.ID),
-				StagingLayerID: string(layerID),
+				StagingTreeID: string(treeID),
 			}); err != nil {
 				return err
 			}
-			if oldUpper != "" && oldUpper != string(st.baseLayerID) {
-				pinnedCount, err := q.CountActiveMountsByPinnedLayer(ctx, sqlcgen.CountActiveMountsByPinnedLayerParams{
-					PinnedLayerID: oldUpper,
+			if oldUpper != "" && oldUpper != string(st.baseTreeID) {
+				pinnedCount, err := q.CountActiveMountsByPinnedTree(ctx, sqlcgen.CountActiveMountsByPinnedTreeParams{
+					PinnedTreeID: oldUpper,
 					NowNs:         now,
 				})
 				if err != nil {
@@ -474,12 +474,12 @@ func (b *BlockMount) flushSnapshotLocked(ctx context.Context, snap *BlockSnapsho
 
 	b.mu.Lock()
 	b.manifestPath = finalManifest
-	b.upperLayerID = stagingID
-	b.effectiveLayerID = stagingID
+	b.upperTreeID = stagingID
+	b.effectiveTreeID = stagingID
 	b.mu.Unlock()
 
 	if reclaimOldUpper != "" {
-		b.store.reclaimLayerBestEffort(ctx, layer.LayerID(reclaimOldUpper))
+		b.store.reclaimTreeBestEffort(ctx, fstree.TreeID(reclaimOldUpper))
 	}
 	b.store.recordReplay(replayRes.Mode)
 	b.store.logger.InfoContext(ctx, "volume.flush_snapshot",
@@ -568,41 +568,41 @@ func (b *BlockMount) Commit(ctx context.Context, snap *BlockSnapshot, opts Commi
 	}
 
 	var (
-		targetLayerID layer.LayerID
+		targetTreeID fstree.TreeID
 		usage         Usage
 		ownedLayer    bool
 	)
-	if branchRow.UpperLayerID != "" {
-		targetLayerID = layer.LayerID(branchRow.UpperLayerID)
+	if branchRow.UpperTreeID != "" {
+		targetTreeID = fstree.TreeID(branchRow.UpperTreeID)
 		usage = Usage{Bytes: branchRow.UpperBytes, Files: branchRow.UpperFiles}
 	} else {
-		cloned, err := b.store.layers.Clone(ctx, layer.LayerID(commitRow.LayerID))
+		cloned, err := b.store.trees.Clone(ctx, fstree.TreeID(commitRow.TreeID))
 		if err != nil {
-			return Commit{}, mapLayerErr(err)
+			return Commit{}, mapTreeErr(err)
 		}
-		targetLayerID = cloned.ID
+		targetTreeID = cloned.ID
 		usage = Usage{Bytes: commitRow.SnapshotBytes, Files: commitRow.SnapshotFiles}
 		ownedLayer = true
-		if _, err := b.store.layers.Seal(ctx, targetLayerID); err != nil {
-			b.store.reclaimLayerBestEffort(ctx, targetLayerID)
-			return Commit{}, mapLayerErr(err)
+		if _, err := b.store.trees.Seal(ctx, targetTreeID); err != nil {
+			b.store.reclaimTreeBestEffort(ctx, targetTreeID)
+			return Commit{}, mapTreeErr(err)
 		}
 	}
 
 	committed := false
 	defer func() {
 		if ownedLayer && !committed {
-			b.store.reclaimLayerBestEffort(ctx, targetLayerID)
+			b.store.reclaimTreeBestEffort(ctx, targetTreeID)
 		}
 	}()
 
-	_, cacheMode, err := b.store.buildLayerCache(ctx, layerCacheBuildRequest{
-		LayerID:       targetLayerID,
-		ParentLayerID: layer.LayerID(commitRow.LayerID),
+	_, cacheMode, err := b.store.buildTreeCache(ctx, layerCacheBuildRequest{
+		TreeID:       targetTreeID,
+		ParentTreeID: fstree.TreeID(commitRow.TreeID),
 		DiskSizeBytes: b.store.diskSizeBytes(vol.Quota.MaxBytes),
 	})
 	if err != nil {
-		return Commit{}, mapLayerErr(err)
+		return Commit{}, mapTreeErr(err)
 	}
 
 	var newCommitRow sqlcgen.VolumeCommit
@@ -624,13 +624,13 @@ func (b *BlockMount) Commit(ctx context.Context, snap *BlockSnapshot, opts Commi
 		if err != nil {
 			return mapNotFoundErr(err)
 		}
-		if curBranch.CommitID != string(expectedParent) || curBranch.UpperLayerID != branchRow.UpperLayerID {
+		if curBranch.CommitID != string(expectedParent) || curBranch.UpperTreeID != branchRow.UpperTreeID {
 			return fmt.Errorf("%w: branch %q modified concurrently", ErrConflict, st.mount.Branch)
 		}
 		newCommitRow, err = q.InsertCommit(ctx, sqlcgen.InsertCommitParams{
 			ID:            string(commitID),
 			VolumeID:      string(st.mount.VolumeID),
-			LayerID:       string(targetLayerID),
+			TreeID:       string(targetTreeID),
 			ParentIDs:     []string{curBranch.CommitID},
 			Message:       opts.Message,
 			Author:        opts.Author,
@@ -657,9 +657,9 @@ func (b *BlockMount) Commit(ctx context.Context, snap *BlockSnapshot, opts Commi
 
 	b.mu.Lock()
 	b.baseCommitID = commit.ID
-	b.baseLayerID = commit.LayerID
-	b.upperLayerID = ""
-	b.effectiveLayerID = commit.LayerID
+	b.baseTreeID = commit.TreeID
+	b.upperTreeID = ""
+	b.effectiveTreeID = commit.TreeID
 	b.mu.Unlock()
 	b.store.logger.InfoContext(ctx, "volume.commit",
 		"volume_id", string(st.mount.VolumeID),
@@ -733,15 +733,15 @@ func (b *BlockMount) Close(ctx context.Context) error {
 	return errors.Join(cowErr, releaseErr, removeErr, mountErr)
 }
 
-func (s *Store) ReadExtent(ctx context.Context, ext layer.FileExtent, dst []byte, relOff int64) (int, error) {
+func (s *Store) ReadExtent(ctx context.Context, ext fstree.FileExtent, dst []byte, relOff int64) (int, error) {
 	if ctx == nil {
 		return 0, ErrNilContext
 	}
 	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
-	n, err := s.layers.ReadExtent(ctx, ext, dst, relOff)
-	return n, mapLayerErr(err)
+	n, err := s.trees.ReadExtent(ctx, ext, dst, relOff)
+	return n, mapTreeErr(err)
 }
 
 func (s *Store) mountDeltaDir(volID VolumeID, mountID MountID) string {

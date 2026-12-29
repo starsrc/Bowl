@@ -72,7 +72,7 @@ func parseConfigWithOptions(args []string, lookupEnv func(string) (string, bool)
 	fs.BoolVar(&cfg.Volume.BlockDirectIO, "volume-block-direct-io", defaults.Volume.BlockDirectIO, "Open CoW delta files with O_DIRECT on Linux")
 	fs.IntVar(&cfg.Volume.MaxCachedImages, "volume-max-cached-images", defaults.Volume.MaxCachedImages, "Maximum idle cached ext4 block images")
 	fs.Int64Var(&cfg.Volume.DefaultMaxBytes, "volume-default-max-bytes", defaults.Volume.DefaultMaxBytes, "Default maximum volume size in bytes")
-	fs.DurationVar(&cfg.Volume.PendingDeleteGrace, "volume-pending-delete-grace", defaults.Volume.PendingDeleteGrace, "Grace period before deleting unreferenced layer objects (0 disables)")
+	fs.DurationVar(&cfg.Volume.PendingDeleteGrace, "volume-pending-delete-grace", defaults.Volume.PendingDeleteGrace, "Grace period before deleting unreferenced tree objects (0 disables)")
 
 	fs.StringVar(&cfg.Logging.Level, "log-level", defaults.Logging.Level, "Log level: debug, info, warn, or error")
 	fs.StringVar(&cfg.Logging.Format, "log-format", defaults.Logging.Format, "Log format: json or text")

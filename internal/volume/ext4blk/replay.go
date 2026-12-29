@@ -8,7 +8,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/starsrc/bowl/internal/layer"
+	"github.com/starsrc/bowl/internal/volume/fstree"
 	"github.com/starsrc/bowl/internal/volume/ext4meta"
 )
 
@@ -29,18 +29,18 @@ type ReplayResult struct {
 }
 
 type UpperWriter interface {
-	CreateFile(ctx context.Context, dirIno layer.Ino, name string, meta layer.CreateMeta) (layer.Attr, error)
-	Mkdir(ctx context.Context, dirIno layer.Ino, name string, meta layer.CreateMeta) (layer.Attr, error)
-	Symlink(ctx context.Context, dirIno layer.Ino, name, target string, meta layer.CreateMeta) (layer.Attr, error)
-	Mknod(ctx context.Context, dirIno layer.Ino, name string, kind layer.Kind, meta layer.CreateMeta) (layer.Attr, error)
-	Link(ctx context.Context, dirIno layer.Ino, name string, targetIno layer.Ino) (layer.Attr, error)
-	Unlink(ctx context.Context, dirIno layer.Ino, name string) error
-	Rmdir(ctx context.Context, dirIno layer.Ino, name string) error
-	Rename(ctx context.Context, oldDirIno layer.Ino, oldName string, newDirIno layer.Ino, newName string) error
-	WriteFilesBatch(ctx context.Context, writes []layer.FileDataWrite) error
-	SetAttr(ctx context.Context, ino layer.Ino, in layer.SetAttrInput) (layer.Attr, error)
-	SetXattr(ctx context.Context, ino layer.Ino, name string, value []byte) error
-	RemoveXattr(ctx context.Context, ino layer.Ino, name string) error
+	CreateFile(ctx context.Context, dirIno fstree.Ino, name string, meta fstree.CreateMeta) (fstree.Attr, error)
+	Mkdir(ctx context.Context, dirIno fstree.Ino, name string, meta fstree.CreateMeta) (fstree.Attr, error)
+	Symlink(ctx context.Context, dirIno fstree.Ino, name, target string, meta fstree.CreateMeta) (fstree.Attr, error)
+	Mknod(ctx context.Context, dirIno fstree.Ino, name string, kind fstree.Kind, meta fstree.CreateMeta) (fstree.Attr, error)
+	Link(ctx context.Context, dirIno fstree.Ino, name string, targetIno fstree.Ino) (fstree.Attr, error)
+	Unlink(ctx context.Context, dirIno fstree.Ino, name string) error
+	Rmdir(ctx context.Context, dirIno fstree.Ino, name string) error
+	Rename(ctx context.Context, oldDirIno fstree.Ino, oldName string, newDirIno fstree.Ino, newName string) error
+	WriteFilesBatch(ctx context.Context, writes []fstree.FileDataWrite) error
+	SetAttr(ctx context.Context, ino fstree.Ino, in fstree.SetAttrInput) (fstree.Attr, error)
+	SetXattr(ctx context.Context, ino fstree.Ino, name string, value []byte) error
+	RemoveXattr(ctx context.Context, ino fstree.Ino, name string) error
 	QuotaLimits() (maxBytes, maxFiles int64)
 	CurrentUsage() (usedBytes, usedFiles int64)
 }
@@ -48,7 +48,7 @@ type UpperWriter interface {
 type diffReplayer struct {
 	upper                UpperWriter
 	batchWriter          TreeBatchUpperWriter
-	batchOps             []layer.TreeOp
+	batchOps             []fstree.TreeOp
 	nextTempID           uint32
 	prevManifest         *ext4meta.BaseManifest
 	prevByExt4           map[uint32]*ext4meta.ManifestEntry
@@ -56,13 +56,13 @@ type diffReplayer struct {
 	inc                  *IncrementalFS
 	snap                 *FrozenSnapshot
 	tracker              *upperTracker
-	ext4ToLayer          map[uint32]layer.Ino
-	reusedLayer          map[layer.Ino]uint32
-	desiredSlots         map[layer.Ino]map[string]layer.Ino
+	ext4ToLayer          map[uint32]fstree.Ino
+	reusedLayer          map[fstree.Ino]uint32
+	desiredSlots         map[fstree.Ino]map[string]fstree.Ino
 	affectedDesiredCount map[uint32]int
-	createdInos          map[layer.Ino]bool
-	mutatedDirs          map[layer.Ino]bool
-	contentWritten       map[layer.Ino]bool
+	createdInos          map[fstree.Ino]bool
+	mutatedDirs          map[fstree.Ino]bool
+	contentWritten       map[fstree.Ino]bool
 	mutated              bool
 	appliedTreeOps       int
 	dataWrites           int
@@ -148,12 +148,12 @@ func replayFull(
 		curFS:          curFS,
 		snap:           snap,
 		tracker:        newUpperTracker(prevManifest),
-		ext4ToLayer:    make(map[uint32]layer.Ino, len(curFS.ByExt4Ino)),
-		reusedLayer:    make(map[layer.Ino]uint32, len(curFS.ByExt4Ino)),
-		desiredSlots:   make(map[layer.Ino]map[string]layer.Ino),
-		createdInos:    make(map[layer.Ino]bool),
-		mutatedDirs:    make(map[layer.Ino]bool),
-		contentWritten: make(map[layer.Ino]bool),
+		ext4ToLayer:    make(map[uint32]fstree.Ino, len(curFS.ByExt4Ino)),
+		reusedLayer:    make(map[fstree.Ino]uint32, len(curFS.ByExt4Ino)),
+		desiredSlots:   make(map[fstree.Ino]map[string]fstree.Ino),
+		createdInos:    make(map[fstree.Ino]bool),
+		mutatedDirs:    make(map[fstree.Ino]bool),
+		contentWritten: make(map[fstree.Ino]bool),
 	}
 	if bw, ok := upper.(TreeBatchUpperWriter); ok {
 		r.batchWriter = bw
@@ -188,19 +188,19 @@ func replayFull(
 	}, nil
 }
 
-func (r *diffReplayer) layerInoOf(ext4Ino uint32) layer.Ino {
+func (r *diffReplayer) layerInoOf(ext4Ino uint32) fstree.Ino {
 	if lino, ok := r.ext4ToLayer[ext4Ino]; ok {
 		return lino
 	}
 	if prev := r.prevByExt4[ext4Ino]; prev != nil {
-		return prev.LayerIno
+		return prev.TreeIno
 	}
 	return 0
 }
 
 func (r *diffReplayer) matchReusedInodes() {
-	r.ext4ToLayer[ext4meta.RootIno] = layer.RootIno
-	r.reusedLayer[layer.RootIno] = ext4meta.RootIno
+	r.ext4ToLayer[ext4meta.RootIno] = fstree.RootIno
+	r.reusedLayer[fstree.RootIno] = ext4meta.RootIno
 
 	for ext4Ino, curIno := range r.curFS.ByExt4Ino {
 		if ext4Ino == ext4meta.RootIno {
@@ -213,24 +213,24 @@ func (r *diffReplayer) matchReusedInodes() {
 		if prev.Attr.Kind != curIno.Kind {
 			continue
 		}
-		if curIno.Kind == layer.KindSymlink && prev.SymlinkTarget != curIno.SymlinkTarget {
+		if curIno.Kind == fstree.KindSymlink && prev.SymlinkTarget != curIno.SymlinkTarget {
 			continue
 		}
-		if len(r.tracker.inoLinks[prev.LayerIno]) == 0 {
+		if len(r.tracker.inoLinks[prev.TreeIno]) == 0 {
 			continue
 		}
-		r.ext4ToLayer[ext4Ino] = prev.LayerIno
-		r.reusedLayer[prev.LayerIno] = ext4Ino
+		r.ext4ToLayer[ext4Ino] = prev.TreeIno
+		r.reusedLayer[prev.TreeIno] = ext4Ino
 	}
 }
 
 func (r *diffReplayer) buildDesiredSlots() {
 	for ext4Ino, parentLayer := range r.ext4ToLayer {
 		curDir := r.curFS.ByExt4Ino[ext4Ino]
-		if curDir == nil || curDir.Kind != layer.KindDir {
+		if curDir == nil || curDir.Kind != fstree.KindDir {
 			continue
 		}
-		slotMap := make(map[string]layer.Ino, len(curDir.Entries))
+		slotMap := make(map[string]fstree.Ino, len(curDir.Entries))
 		for _, de := range curDir.Entries {
 			if childLayer, ok := r.ext4ToLayer[de.Ext4Ino]; ok {
 				slotMap[de.Name] = childLayer
@@ -240,7 +240,7 @@ func (r *diffReplayer) buildDesiredSlots() {
 	}
 }
 
-func (r *diffReplayer) isDesiredSlot(parent layer.Ino, name string, child layer.Ino) bool {
+func (r *diffReplayer) isDesiredSlot(parent fstree.Ino, name string, child fstree.Ino) bool {
 	m, ok := r.desiredSlots[parent]
 	if !ok {
 		return false
@@ -250,15 +250,15 @@ func (r *diffReplayer) isDesiredSlot(parent layer.Ino, name string, child layer.
 }
 
 func (r *diffReplayer) stashUnplacedReused(ctx context.Context) error {
-	reusedLayerInos := make([]layer.Ino, 0, len(r.reusedLayer))
+	reusedTreeInos := make([]fstree.Ino, 0, len(r.reusedLayer))
 	for layerIno := range r.reusedLayer {
-		if layerIno != layer.RootIno {
-			reusedLayerInos = append(reusedLayerInos, layerIno)
+		if layerIno != fstree.RootIno {
+			reusedTreeInos = append(reusedTreeInos, layerIno)
 		}
 	}
-	slices.Sort(reusedLayerInos)
+	slices.Sort(reusedTreeInos)
 
-	for _, layerIno := range reusedLayerInos {
+	for _, layerIno := range reusedTreeInos {
 		links := r.tracker.inoLinks[layerIno]
 		if len(links) == 0 {
 			continue
@@ -275,21 +275,21 @@ func (r *diffReplayer) stashUnplacedReused(ctx context.Context) error {
 		}
 		src := links[0]
 		tmpName := r.tracker.allocTempName(layerIno)
-		if err := r.renameOp(ctx, src.parent, src.name, layer.RootIno, tmpName); err != nil {
+		if err := r.renameOp(ctx, src.parent, src.name, fstree.RootIno, tmpName); err != nil {
 			return fmt.Errorf("stash inode %d (%q): %w", layerIno, src.name, err)
 		}
 		r.tracker.recordStash(src, layerIno, tmpName)
 		r.mutatedDirs[src.parent] = true
-		r.mutatedDirs[layer.RootIno] = true
+		r.mutatedDirs[fstree.RootIno] = true
 	}
 	return nil
 }
 
 type staleEntry struct {
-	parent layer.Ino
+	parent fstree.Ino
 	name   string
-	child  layer.Ino
-	kind   layer.Kind
+	child  fstree.Ino
+	kind   fstree.Kind
 	depth  int
 }
 
@@ -318,8 +318,8 @@ func (r *diffReplayer) removeStaleEntries(ctx context.Context) error {
 		if c := cmp.Compare(b.depth, a.depth); c != 0 {
 			return c
 		}
-		aDir := a.kind == layer.KindDir
-		bDir := b.kind == layer.KindDir
+		aDir := a.kind == fstree.KindDir
+		bDir := b.kind == fstree.KindDir
 		if aDir != bDir {
 			if aDir {
 				return 1
@@ -333,7 +333,7 @@ func (r *diffReplayer) removeStaleEntries(ctx context.Context) error {
 	})
 
 	for _, se := range stale {
-		if se.kind == layer.KindDir {
+		if se.kind == fstree.KindDir {
 			if err := r.rmdirOp(ctx, se.parent, se.name); err != nil {
 				return fmt.Errorf("rmdir stale %q in dir %d: %w", se.name, se.parent, err)
 			}
@@ -366,7 +366,7 @@ func (r *diffReplayer) reconcileTree(ctx context.Context) error {
 			if err := r.placeDirEntry(ctx, parentLayer, de.Name, child); err != nil {
 				return err
 			}
-			if child.Kind == layer.KindDir && !visitedDirs[child.Ext4Ino] {
+			if child.Kind == fstree.KindDir && !visitedDirs[child.Ext4Ino] {
 				visitedDirs[child.Ext4Ino] = true
 				queue = append(queue, child)
 			}
@@ -375,7 +375,7 @@ func (r *diffReplayer) reconcileTree(ctx context.Context) error {
 	return nil
 }
 
-func (r *diffReplayer) placeDirEntry(ctx context.Context, parentLayer layer.Ino, name string, child *ParsedInode) error {
+func (r *diffReplayer) placeDirEntry(ctx context.Context, parentLayer fstree.Ino, name string, child *ParsedInode) error {
 	if curChild, exists := r.tracker.dirChildren[parentLayer][name]; exists {
 		if curChild != r.ext4ToLayer[child.Ext4Ino] {
 			return fmt.Errorf("%w: unexpected existing entry %q in dir %d", ErrInvalidFormat, name, parentLayer)
@@ -384,11 +384,11 @@ func (r *diffReplayer) placeDirEntry(ctx context.Context, parentLayer layer.Ino,
 	}
 	if existingLayer, placed := r.ext4ToLayer[child.Ext4Ino]; placed {
 		if tmpName, isStashed := r.tracker.stashedName(existingLayer); isStashed {
-			if err := r.renameOp(ctx, layer.RootIno, tmpName, parentLayer, name); err != nil {
+			if err := r.renameOp(ctx, fstree.RootIno, tmpName, parentLayer, name); err != nil {
 				return fmt.Errorf("unstash %q into dir %d: %w", name, parentLayer, err)
 			}
 			r.tracker.unstash(existingLayer, parentLayer, name)
-			r.mutatedDirs[layer.RootIno] = true
+			r.mutatedDirs[fstree.RootIno] = true
 			r.mutatedDirs[parentLayer] = true
 			return nil
 		}
@@ -425,9 +425,9 @@ func (r *diffReplayer) syncRegularFiles(ctx context.Context, allInodes []*Parsed
 		curFS: r.curFS,
 		snap:  r.snap,
 	}
-	var batchWrites []layer.FileDataWrite
+	var batchWrites []fstree.FileDataWrite
 	for _, curIno := range allInodes {
-		if curIno.Kind != layer.KindRegular {
+		if curIno.Kind != fstree.KindRegular {
 			continue
 		}
 		layerIno := r.layerInoOf(curIno.Ext4Ino)
@@ -487,9 +487,9 @@ func (r *diffReplayer) syncSingleInodeMetadata(ctx context.Context, curIno *Pars
 	}
 	in := setAttrInputFromParsed(curIno)
 	if r.batchWriter != nil {
-		r.batchOps = append(r.batchOps, layer.TreeOp{
-			Kind:    layer.TreeOpSetAttr,
-			Target:  layer.BatchIno{Ino: layerIno},
+		r.batchOps = append(r.batchOps, fstree.TreeOp{
+			Kind:    fstree.TreeOpSetAttr,
+			Target:  fstree.BatchIno{Ino: layerIno},
 			SetAttr: in,
 		})
 		return nil
@@ -504,11 +504,11 @@ func (r *diffReplayer) syncSingleInodeMetadata(ctx context.Context, curIno *Pars
 func (r *diffReplayer) buildManifestEntry(curIno *ParsedInode) ext4meta.ManifestEntry {
 	layerIno := r.layerInoOf(curIno.Ext4Ino)
 
-	var dirEntries []layer.DirEntry
-	if curIno.Kind == layer.KindDir {
-		dirEntries = make([]layer.DirEntry, len(curIno.Entries))
+	var dirEntries []fstree.DirEntry
+	if curIno.Kind == fstree.KindDir {
+		dirEntries = make([]fstree.DirEntry, len(curIno.Entries))
 		for i, de := range curIno.Entries {
-			dirEntries[i] = layer.DirEntry{
+			dirEntries[i] = fstree.DirEntry{
 				Name: de.Name,
 				Ino:  r.layerInoOf(de.Ext4Ino),
 				Kind: de.Kind,
@@ -527,7 +527,7 @@ func (r *diffReplayer) buildManifestEntry(curIno *ParsedInode) ext4meta.Manifest
 	}
 
 	var ext4Leaves []ext4meta.ExtentLeaf
-	if len(curIno.Leaves) > 0 && (curIno.Kind == layer.KindRegular || curIno.Kind == layer.KindDir || curIno.Kind == layer.KindSymlink) {
+	if len(curIno.Leaves) > 0 && (curIno.Kind == fstree.KindRegular || curIno.Kind == fstree.KindDir || curIno.Kind == fstree.KindSymlink) {
 		ext4Leaves = slices.Clone(curIno.Leaves)
 	}
 
@@ -538,8 +538,8 @@ func (r *diffReplayer) buildManifestEntry(curIno *ParsedInode) ext4meta.Manifest
 
 	return ext4meta.ManifestEntry{
 		Ext4Ino:  curIno.Ext4Ino,
-		LayerIno: layerIno,
-		Attr: layer.Attr{
+		TreeIno: layerIno,
+		Attr: fstree.Attr{
 			Ino:   layerIno,
 			Kind:  curIno.Kind,
 			Mode:  curIno.Mode,
@@ -571,11 +571,11 @@ func (r *diffReplayer) buildManifest(allInodes []*ParsedInode) *ext4meta.BaseMan
 	}
 }
 
-func createMetaFromParsed(ino *ParsedInode) layer.CreateMeta {
+func createMetaFromParsed(ino *ParsedInode) fstree.CreateMeta {
 	atime := ino.Atime
 	mtime := ino.Mtime
 	ctime := ino.Ctime
-	return layer.CreateMeta{
+	return fstree.CreateMeta{
 		Mode:  ino.Mode,
 		UID:   ino.UID,
 		GID:   ino.GID,
@@ -586,7 +586,7 @@ func createMetaFromParsed(ino *ParsedInode) layer.CreateMeta {
 	}
 }
 
-func setAttrInputFromParsed(ino *ParsedInode) layer.SetAttrInput {
+func setAttrInputFromParsed(ino *ParsedInode) fstree.SetAttrInput {
 	mode := ino.Mode
 	uid := ino.UID
 	gid := ino.GID
@@ -594,7 +594,7 @@ func setAttrInputFromParsed(ino *ParsedInode) layer.SetAttrInput {
 	atime := ino.Atime
 	mtime := ino.Mtime
 	ctime := ino.Ctime
-	in := layer.SetAttrInput{
+	in := fstree.SetAttrInput{
 		Mode:  &mode,
 		UID:   &uid,
 		GID:   &gid,
@@ -602,7 +602,7 @@ func setAttrInputFromParsed(ino *ParsedInode) layer.SetAttrInput {
 		Mtime: &mtime,
 		Ctime: &ctime,
 	}
-	if ino.Kind == layer.KindChar || ino.Kind == layer.KindBlock {
+	if ino.Kind == fstree.KindChar || ino.Kind == fstree.KindBlock {
 		in.Rdev = &rdev
 	}
 	return in
@@ -610,7 +610,7 @@ func setAttrInputFromParsed(ino *ParsedInode) layer.SetAttrInput {
 
 func (r *diffReplayer) syncXattrs(
 	ctx context.Context,
-	ino layer.Ino,
+	ino fstree.Ino,
 	prev, cur map[string][]byte,
 ) (bool, error) {
 	changed := false
@@ -624,9 +624,9 @@ func (r *diffReplayer) syncXattrs(
 		slices.Sort(removeKeys)
 		for _, k := range removeKeys {
 			if r.batchWriter != nil {
-				r.batchOps = append(r.batchOps, layer.TreeOp{
-					Kind:      layer.TreeOpRemoveXattr,
-					Target:    layer.BatchIno{Ino: ino},
+				r.batchOps = append(r.batchOps, fstree.TreeOp{
+					Kind:      fstree.TreeOpRemoveXattr,
+					Target:    fstree.BatchIno{Ino: ino},
 					XattrName: k,
 				})
 			} else if err := r.upper.RemoveXattr(ctx, ino, k); err != nil {
@@ -647,9 +647,9 @@ func (r *diffReplayer) syncXattrs(
 		slices.Sort(setKeys)
 		for _, k := range setKeys {
 			if r.batchWriter != nil {
-				r.batchOps = append(r.batchOps, layer.TreeOp{
-					Kind:       layer.TreeOpSetXattr,
-					Target:     layer.BatchIno{Ino: ino},
+				r.batchOps = append(r.batchOps, fstree.TreeOp{
+					Kind:       fstree.TreeOpSetXattr,
+					Target:     fstree.BatchIno{Ino: ino},
 					XattrName:  k,
 					XattrValue: cur[k],
 				})

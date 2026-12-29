@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/starsrc/bowl/internal/layer"
+	"github.com/starsrc/bowl/internal/volume/fstree"
 	"github.com/starsrc/bowl/internal/objectstore"
 	"github.com/starsrc/bowl/internal/volume/ext4meta"
 )
@@ -97,8 +97,8 @@ func TestSynthesizeRichImage(t *testing.T) {
 		t.Errorf("/small.txt (%p) and /hardlink.txt (%p) do not share non-nil manifest entry", smallEntry, hardlinkEntry)
 	}
 	rootEntry := bundle.BaseManifest.ByExt4Ino()[ext4meta.RootIno]
-	if rootEntry == nil || rootEntry.LayerIno != layer.RootIno {
-		t.Errorf("ByExt4Ino()[RootIno] = %+v, want LayerIno %d", rootEntry, layer.RootIno)
+	if rootEntry == nil || rootEntry.TreeIno != fstree.RootIno {
+		t.Errorf("ByExt4Ino()[RootIno] = %+v, want TreeIno %d", rootEntry, fstree.RootIno)
 	}
 
 	var blk0 []byte
@@ -159,33 +159,33 @@ func TestSynthesizeRichImage(t *testing.T) {
 func TestSynthesizeAutoExpandTightQuota(t *testing.T) {
 	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
 	const fileCount = 9000
-	entries := make([]layer.DirEntry, 0, fileCount)
-	inodes := make([]layer.ExportedInode, 0, fileCount+1)
+	entries := make([]fstree.DirEntry, 0, fileCount)
+	inodes := make([]fstree.ExportedInode, 0, fileCount+1)
 	for i := range fileCount {
-		ino := layer.Ino(i + 2)
-		entries = append(entries, layer.DirEntry{
+		ino := fstree.Ino(i + 2)
+		entries = append(entries, fstree.DirEntry{
 			Name: fmt.Sprintf("f_%05d", i),
 			Ino:  ino,
-			Kind: layer.KindRegular,
+			Kind: fstree.KindRegular,
 		})
 	}
-	inodes = append(inodes, layer.ExportedInode{
-		Attr: layer.Attr{
-			Ino: layer.RootIno, Kind: layer.KindDir, Mode: 0o755, Nlink: 2,
+	inodes = append(inodes, fstree.ExportedInode{
+		Attr: fstree.Attr{
+			Ino: fstree.RootIno, Kind: fstree.KindDir, Mode: 0o755, Nlink: 2,
 			Atime: now, Mtime: now, Ctime: now,
 		},
-		ParentIno: layer.RootIno,
+		ParentIno: fstree.RootIno,
 		Entries:   entries,
 	})
 	for i := range fileCount {
-		ino := layer.Ino(i + 2)
-		inodes = append(inodes, layer.ExportedInode{
-			Attr: layer.Attr{
-				Ino: ino, Kind: layer.KindRegular, Mode: 0o644, Nlink: 1,
+		ino := fstree.Ino(i + 2)
+		inodes = append(inodes, fstree.ExportedInode{
+			Attr: fstree.Attr{
+				Ino: ino, Kind: fstree.KindRegular, Mode: 0o644, Nlink: 1,
 				Atime: now, Mtime: now, Ctime: now,
 			},
-			ParentIno: layer.RootIno,
-			Extents:   []layer.FileExtent{},
+			ParentIno: fstree.RootIno,
+			Extents:   []fstree.FileExtent{},
 		})
 	}
 

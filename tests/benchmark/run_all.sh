@@ -121,19 +121,19 @@ capture_pg_snapshot() {
   fi
   {
     printf '# pg_snapshot_utc=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-    printf '\n## layer.pending_object_deletes\n'
+    printf '\n## fstree.pending_object_deletes\n'
     psql "${BOWL_DATABASE_URL}" -X -P pager=off -c \
-      "SELECT count(*) AS pending_count, min(created_at_ns) AS oldest_ns, max(created_at_ns) AS newest_ns FROM layer.pending_object_deletes;" \
+      "SELECT count(*) AS pending_count, min(created_at_ns) AS oldest_ns, max(created_at_ns) AS newest_ns FROM fstree.pending_object_deletes;" \
       2>&1 || true
 
-    printf '\n## volume.layer_cache_pending_object_deletes\n'
+    printf '\n## volume.tree_cache_pending_object_deletes\n'
     psql "${BOWL_DATABASE_URL}" -X -P pager=off -c \
-      "SELECT count(*) AS pending_count FROM volume.layer_cache_pending_object_deletes;" \
+      "SELECT count(*) AS pending_count FROM volume.tree_cache_pending_object_deletes;" \
       2>&1 || true
 
     printf '\n## volume.branches\n'
     psql "${BOWL_DATABASE_URL}" -X -P pager=off -c \
-      "SELECT count(*) AS total_branches, count(*) FILTER (WHERE upper_layer_id <> '') AS with_upper, COALESCE(sum(upper_bytes), 0) AS total_upper_bytes FROM volume.branches;" \
+      "SELECT count(*) AS total_branches, count(*) FILTER (WHERE upper_tree_id <> '') AS with_upper, COALESCE(sum(upper_bytes), 0) AS total_upper_bytes FROM volume.branches;" \
       2>&1 || true
 
     printf '\n## volume.mounts\n'

@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/starsrc/bowl/internal/layer"
+	"github.com/starsrc/bowl/internal/volume/fstree"
 	"github.com/starsrc/bowl/internal/volume/ext4blk"
 )
 
@@ -93,8 +93,8 @@ func TestBlockMountEphemeralCloseROCommitAndQuota(t *testing.T) {
 	if got := bm1.BaseCommitID(); got != c0.ID {
 		t.Errorf("bm1.BaseCommitID() = %s, want %s", got, c0.ID)
 	}
-	if got := bm1.BaseLayerID(); got != c0.LayerID {
-		t.Errorf("bm1.BaseLayerID() = %s, want %s", got, c0.LayerID)
+	if got := bm1.BaseTreeID(); got != c0.TreeID {
+		t.Errorf("bm1.BaseTreeID() = %s, want %s", got, c0.TreeID)
 	}
 	if got := bm1.ID(); got != "sb-1" {
 		t.Errorf("bm1.ID() = %q, want %q", got, "sb-1")
@@ -162,8 +162,8 @@ func TestBlockMountEphemeralCloseROCommitAndQuota(t *testing.T) {
 	if got := bm2.BaseCommitID(); got != c1.ID {
 		t.Errorf("bm2.BaseCommitID() after Commit = %s, want %s", got, c1.ID)
 	}
-	if got := bm2.BaseLayerID(); got != c1.LayerID {
-		t.Errorf("bm2.BaseLayerID() after Commit = %s, want %s", got, c1.LayerID)
+	if got := bm2.BaseTreeID(); got != c1.TreeID {
+		t.Errorf("bm2.BaseTreeID() after Commit = %s, want %s", got, c1.TreeID)
 	}
 	env.assertFileContent(t, vol.ID, "main", "/a.txt", "hello-a")
 	env.assertFileContent(t, vol.ID, "main", "/b.txt", "hello-b")
@@ -211,17 +211,17 @@ func TestBlockMountEphemeralCloseROCommitAndQuota(t *testing.T) {
 	assertBlockFSPaths(t, "bmRO2", bmRO2, []string{"/a.txt", "/b.txt", "/c.txt"}, []string{"/d.txt"})
 }
 
-type midReplayFailLayerStore struct {
-	*layer.Store
+type midReplayFailTreeStore struct {
+	*fstree.Store
 	failAfter  atomic.Int32
 	batchCalls atomic.Int32
 	err        error
 }
 
-func (m *midReplayFailLayerStore) ApplyTreeOpsBatch(ctx context.Context, id layer.LayerID, ops []layer.TreeOp, opts layer.TreeBatchOptions) (layer.TreeBatchResult, error) {
+func (m *midReplayFailTreeStore) ApplyTreeOpsBatch(ctx context.Context, id fstree.TreeID, ops []fstree.TreeOp, opts fstree.TreeBatchOptions) (fstree.TreeBatchResult, error) {
 	if limit := m.failAfter.Load(); limit > 0 {
 		if m.batchCalls.Add(1) >= limit {
-			return layer.TreeBatchResult{}, m.err
+			return fstree.TreeBatchResult{}, m.err
 		}
 	}
 	return m.Store.ApplyTreeOpsBatch(ctx, id, ops, opts)
@@ -246,10 +246,10 @@ func TestBlockMountCommitReplayFailureLeavesBranchCleanAndRetryable(t *testing.T
 	})
 
 	injectedErr := errors.New("injected mid-replay failure")
-	wrapped := &midReplayFailLayerStore{Store: env.layers, err: injectedErr}
+	wrapped := &midReplayFailTreeStore{Store: env.trees, err: injectedErr}
 	wrapped.failAfter.Store(1)
-	env.store.layers = wrapped
-	t.Cleanup(func() { env.store.layers = env.layers })
+	env.store.trees = wrapped
+	t.Cleanup(func() { env.store.trees = env.trees })
 
 	ok := t.Run("mid-replay failure leaves branch clean", func(t *testing.T) {
 		layersBefore := env.countLayers(t)

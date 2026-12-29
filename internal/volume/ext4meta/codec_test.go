@@ -7,7 +7,7 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/starsrc/bowl/internal/layer"
+	"github.com/starsrc/bowl/internal/volume/fstree"
 	"github.com/starsrc/bowl/internal/volume/ext4meta"
 )
 
@@ -235,7 +235,7 @@ func TestBaseManifestByPath(t *testing.T) {
 		}
 		rootless := &ext4meta.BaseManifest{
 			Entries: []ext4meta.ManifestEntry{
-				{Ext4Ino: 12, LayerIno: 2, Attr: layer.Attr{Ino: 2, Kind: layer.KindRegular}},
+				{Ext4Ino: 12, TreeIno: 2, Attr: fstree.Attr{Ino: 2, Kind: fstree.KindRegular}},
 			},
 		}
 		if got := rootless.ByPath(); got == nil || len(got) != 0 {
@@ -248,32 +248,32 @@ func TestBaseManifestByPath(t *testing.T) {
 			Entries: []ext4meta.ManifestEntry{
 				{
 					Ext4Ino:  ext4meta.RootIno,
-					LayerIno: layer.RootIno,
-					Attr:     layer.Attr{Ino: layer.RootIno, Kind: layer.KindDir},
-					Entries: []layer.DirEntry{
-						{Name: "sub", Ino: 2, Kind: layer.KindDir},
-						{Name: "link1", Ino: 3, Kind: layer.KindRegular},
-						{Name: "missing", Ino: 999, Kind: layer.KindRegular},
+					TreeIno: fstree.RootIno,
+					Attr:     fstree.Attr{Ino: fstree.RootIno, Kind: fstree.KindDir},
+					Entries: []fstree.DirEntry{
+						{Name: "sub", Ino: 2, Kind: fstree.KindDir},
+						{Name: "link1", Ino: 3, Kind: fstree.KindRegular},
+						{Name: "missing", Ino: 999, Kind: fstree.KindRegular},
 					},
 				},
 				{
 					Ext4Ino:  12,
-					LayerIno: 2,
-					Attr:     layer.Attr{Ino: 2, Kind: layer.KindDir},
-					Entries: []layer.DirEntry{
-						{Name: "link2", Ino: 3, Kind: layer.KindRegular},
-						{Name: "loop", Ino: layer.RootIno, Kind: layer.KindDir},
+					TreeIno: 2,
+					Attr:     fstree.Attr{Ino: 2, Kind: fstree.KindDir},
+					Entries: []fstree.DirEntry{
+						{Name: "link2", Ino: 3, Kind: fstree.KindRegular},
+						{Name: "loop", Ino: fstree.RootIno, Kind: fstree.KindDir},
 					},
 				},
 				{
 					Ext4Ino:  13,
-					LayerIno: 3,
-					Attr:     layer.Attr{Ino: 3, Kind: layer.KindRegular},
+					TreeIno: 3,
+					Attr:     fstree.Attr{Ino: 3, Kind: fstree.KindRegular},
 				},
 				{
 					Ext4Ino:  14,
-					LayerIno: 4,
-					Attr:     layer.Attr{Ino: 4, Kind: layer.KindRegular},
+					TreeIno: 4,
+					Attr:     fstree.Attr{Ino: 4, Kind: fstree.KindRegular},
 				},
 			},
 		}

@@ -5,7 +5,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/starsrc/bowl/internal/layer"
+	"github.com/starsrc/bowl/internal/volume/fstree"
 	"github.com/starsrc/bowl/internal/volume/ext4meta"
 )
 
@@ -31,8 +31,8 @@ func TestVolumeCRUDQuotaAndDeleteReclaim(t *testing.T) {
 	if root1.Usage != (Usage{}) || len(root1.ParentIDs) != 0 || root1.MergedSubpath != "" {
 		t.Errorf("root commit = %+v, want zero usage, no parents, no merged subpath", root1)
 	}
-	env.assertLayerExists(t, root1.LayerID)
-	env.assertCacheExists(t, root1.LayerID)
+	env.assertLayerExists(t, root1.TreeID)
+	env.assertCacheExists(t, root1.TreeID)
 
 	beforeLayers := env.countLayers(t)
 	if _, _, err := env.store.CreateVolume(ctx, CreateOptions{ID: vol1.ID}); !errors.Is(err, ErrAlreadyExists) {
@@ -103,12 +103,12 @@ func TestVolumeCRUDQuotaAndDeleteReclaim(t *testing.T) {
 	if err := env.store.DeleteVolume(ctx, vol1.ID); !errors.Is(err, ErrNotFound) {
 		t.Errorf("DeleteVolume(deleted) error = %v, want ErrNotFound", err)
 	}
-	for _, id := range []layer.LayerID{root1.LayerID, c1.LayerID, c2.LayerID} {
+	for _, id := range []fstree.TreeID{root1.TreeID, c1.TreeID, c2.TreeID} {
 		env.assertLayerMissing(t, id)
 		env.assertCacheMissing(t, id)
 	}
-	env.assertLayerExists(t, root2.LayerID)
-	env.assertCacheExists(t, root2.LayerID)
+	env.assertLayerExists(t, root2.TreeID)
+	env.assertCacheExists(t, root2.TreeID)
 }
 
 func TestCreateVolumeRootfsAndSyncLayerCache(t *testing.T) {
@@ -120,11 +120,11 @@ func TestCreateVolumeRootfsAndSyncLayerCache(t *testing.T) {
 		opts CreateOptions
 	}{
 		{"invalid kind", CreateOptions{Kind: Kind("invalid")}},
-		{"data with rootfs", CreateOptions{Kind: KindData, Rootfs: &RootfsSource{ImageRef: "alpine:3.20", BaseLayerID: "base-layer"}}},
+		{"data with rootfs", CreateOptions{Kind: KindData, Rootfs: &RootfsSource{ImageRef: "alpine:3.20", BaseTreeID: "base-layer"}}},
 		{"rootfs nil source", CreateOptions{Kind: KindRootfs}},
-		{"rootfs empty image ref", CreateOptions{Kind: KindRootfs, Rootfs: &RootfsSource{ImageRef: "", BaseLayerID: "base-layer"}}},
-		{"rootfs empty base layer", CreateOptions{Kind: KindRootfs, Rootfs: &RootfsSource{ImageRef: "alpine:3.20", BaseLayerID: ""}}},
-		{"rootfs negative base usage", CreateOptions{Kind: KindRootfs, Rootfs: &RootfsSource{ImageRef: "alpine:3.20", BaseLayerID: "base-layer", BaseUsage: Usage{Bytes: -1}}}},
+		{"rootfs empty image ref", CreateOptions{Kind: KindRootfs, Rootfs: &RootfsSource{ImageRef: "", BaseTreeID: "base-layer"}}},
+		{"rootfs empty base layer", CreateOptions{Kind: KindRootfs, Rootfs: &RootfsSource{ImageRef: "alpine:3.20", BaseTreeID: ""}}},
+		{"rootfs negative base usage", CreateOptions{Kind: KindRootfs, Rootfs: &RootfsSource{ImageRef: "alpine:3.20", BaseTreeID: "base-layer", BaseUsage: Usage{Bytes: -1}}}},
 	}
 	for _, tt := range invalid {
 		if _, _, err := env.store.CreateVolume(ctx, tt.opts); !errors.Is(err, ErrInvalidInput) {
@@ -132,25 +132,25 @@ func TestCreateVolumeRootfsAndSyncLayerCache(t *testing.T) {
 		}
 	}
 
-	baseLayer, err := env.layers.Create(ctx)
+	baseLayer, err := env.trees.Create(ctx)
 	if err != nil {
 		t.Fatalf("layers.Create() error = %v", err)
 	}
-	fAttr, err := env.layers.CreateFile(ctx, baseLayer.ID, layer.RootIno, "os-release", layer.CreateMeta{Mode: 0o644})
+	fAttr, err := env.trees.CreateFile(ctx, baseLayer.ID, fstree.RootIno, "os-release", fstree.CreateMeta{Mode: 0o644})
 	if err != nil {
 		t.Fatalf("layers.CreateFile(os-release) error = %v", err)
 	}
-	if _, err := env.layers.WriteFile(ctx, baseLayer.ID, fAttr.Ino, bytes.NewReader([]byte("ID=alpine\n"))); err != nil {
+	if _, err := env.trees.WriteFile(ctx, baseLayer.ID, fAttr.Ino, bytes.NewReader([]byte("ID=alpine\n"))); err != nil {
 		t.Fatalf("layers.WriteFile(os-release) error = %v", err)
 	}
-	if _, err := env.layers.Seal(ctx, baseLayer.ID); err != nil {
+	if _, err := env.trees.Seal(ctx, baseLayer.ID); err != nil {
 		t.Fatalf("layers.Seal(base) error = %v", err)
 	}
 
 	if _, _, err := env.store.CreateVolume(ctx, CreateOptions{
 		Kind:   KindRootfs,
 		Quota:  Quota{MaxBytes: 5},
-		Rootfs: &RootfsSource{ImageRef: "alpine:3.20", BaseLayerID: baseLayer.ID, BaseUsage: Usage{Bytes: 10, Files: 1}},
+		Rootfs: &RootfsSource{ImageRef: "alpine:3.20", BaseTreeID: baseLayer.ID, BaseUsage: Usage{Bytes: 10, Files: 1}},
 	}); !errors.Is(err, ErrQuotaExceeded) {
 		t.Errorf("CreateVolume(rootfs base usage > quota) error = %v, want ErrQuotaExceeded", err)
 	}
@@ -159,19 +159,19 @@ func TestCreateVolumeRootfsAndSyncLayerCache(t *testing.T) {
 	if dataVol.Kind != KindData || dataVol.ImageRef != "" || dataVol.Quota.MaxBytes != DefaultMaxBytes {
 		t.Errorf("CreateVolume(data) = %+v, want Kind=data, empty ImageRef, MaxBytes=%d", dataVol, DefaultMaxBytes)
 	}
-	dataCache, err := env.store.loadLayerCache(ctx, dataCommit.LayerID)
+	dataCache, err := env.store.loadTreeCache(ctx, dataCommit.TreeID)
 	if err != nil {
-		t.Fatalf("loadLayerCache(dataCommit) error = %v", err)
+		t.Fatalf("loadTreeCache(dataCommit) error = %v", err)
 	}
-	if want := ext4meta.AlignDiskSize(DefaultMaxBytes); dataCache.ParentLayerID != "" || dataCache.Ext4DiskSizeBytes != want {
-		t.Errorf("data cache = (parent %q, disk %d), want (\"\", %d)", dataCache.ParentLayerID, dataCache.Ext4DiskSizeBytes, want)
+	if want := ext4meta.AlignDiskSize(DefaultMaxBytes); dataCache.ParentTreeID != "" || dataCache.Ext4DiskSizeBytes != want {
+		t.Errorf("data cache = (parent %q, disk %d), want (\"\", %d)", dataCache.ParentTreeID, dataCache.Ext4DiskSizeBytes, want)
 	}
 
 	rootfsVol, rootfsCommit := env.createVolume(t, CreateOptions{
 		Name:   "rootfs-sb",
 		Kind:   KindRootfs,
 		Quota:  Quota{MaxBytes: 200 << 20, MaxFiles: 100},
-		Rootfs: &RootfsSource{ImageRef: "alpine:3.20", BaseLayerID: baseLayer.ID, BaseUsage: Usage{Bytes: 10, Files: 1}},
+		Rootfs: &RootfsSource{ImageRef: "alpine:3.20", BaseTreeID: baseLayer.ID, BaseUsage: Usage{Bytes: 10, Files: 1}},
 	})
 	if rootfsVol.Kind != KindRootfs || rootfsVol.ImageRef != "alpine:3.20" {
 		t.Errorf("CreateVolume(rootfs) = %+v, want Kind=rootfs ImageRef=alpine:3.20", rootfsVol)
@@ -181,14 +181,14 @@ func TestCreateVolumeRootfsAndSyncLayerCache(t *testing.T) {
 	}
 	env.assertFileContent(t, rootfsVol.ID, "main", "/os-release", "ID=alpine\n")
 
-	rootfsCache, err := env.store.loadLayerCache(ctx, rootfsCommit.LayerID)
+	rootfsCache, err := env.store.loadTreeCache(ctx, rootfsCommit.TreeID)
 	if err != nil {
-		t.Fatalf("loadLayerCache(rootfsCommit) error = %v", err)
+		t.Fatalf("loadTreeCache(rootfsCommit) error = %v", err)
 	}
-	if want := ext4meta.AlignDiskSize(200 << 20); rootfsCache.ParentLayerID != baseLayer.ID || rootfsCache.Ext4DiskSizeBytes != want {
-		t.Errorf("rootfs cache = (parent %q, disk %d), want (%q, %d)", rootfsCache.ParentLayerID, rootfsCache.Ext4DiskSizeBytes, baseLayer.ID, want)
+	if want := ext4meta.AlignDiskSize(200 << 20); rootfsCache.ParentTreeID != baseLayer.ID || rootfsCache.Ext4DiskSizeBytes != want {
+		t.Errorf("rootfs cache = (parent %q, disk %d), want (%q, %d)", rootfsCache.ParentTreeID, rootfsCache.Ext4DiskSizeBytes, baseLayer.ID, want)
 	}
-	if _, err := env.store.loadExt4Meta(ctx, rootfsCommit.LayerID); err != nil {
+	if _, err := env.store.loadExt4Meta(ctx, rootfsCommit.TreeID); err != nil {
 		t.Errorf("loadExt4Meta(rootfsCommit) error = %v", err)
 	}
 }

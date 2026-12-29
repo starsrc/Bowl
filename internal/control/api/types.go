@@ -93,7 +93,6 @@ type ResetBranchRequest struct {
 type CommitInfo struct {
 	ID            string    `json:"id"`
 	VolumeID      string    `json:"volume_id"`
-	LayerID       string    `json:"layer_id"`
 	ParentIDs     []string  `json:"parent_ids"`
 	MergedSubpath string    `json:"merged_subpath,omitempty"`
 	Message       string    `json:"message,omitempty"`
@@ -155,7 +154,6 @@ type MountInfo struct {
 	VolumeID    string    `json:"volume_id"`
 	Branch      string    `json:"branch"`
 	CommitID    string    `json:"commit_id"`
-	LayerID     string    `json:"layer_id"`
 	Mode        string    `json:"mode"`
 	HolderID    string    `json:"holder_id"`
 	CreatedAt   time.Time `json:"created_at"`

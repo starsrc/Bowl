@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/starsrc/bowl/internal/layer"
+	"github.com/starsrc/bowl/internal/volume/fstree"
 	"github.com/starsrc/bowl/internal/objectstore"
 	"github.com/starsrc/bowl/internal/volume/ext4meta"
 )
@@ -20,7 +20,7 @@ func testDev(major, minor uint32) uint64 {
 		(uint64(major&^uint32(0xfff)) << 32)
 }
 
-func buildRichInodes() ([]layer.ExportedInode, map[objectstore.ObjectKey][]byte) {
+func buildRichInodes() ([]fstree.ExportedInode, map[objectstore.ObjectKey][]byte) {
 	now := time.Date(2026, 12, 18, 10, 0, 0, 555666777, time.UTC)
 	objData := map[objectstore.ObjectKey][]byte{}
 
@@ -37,58 +37,58 @@ func buildRichInodes() ([]layer.ExportedInode, map[objectstore.ObjectKey][]byte)
 	key3 := objectstore.ObjectKey("01900000-0000-7000-8000-000000000003")
 	objData[key3] = []byte("partA-and-partB-subblock-data-1234567890")
 
-	var inodes []layer.ExportedInode
-	rootEntries := []layer.DirEntry{
-		{Name: "empty.txt", Ino: 2, Kind: layer.KindRegular},
-		{Name: "small.txt", Ino: 3, Kind: layer.KindRegular},
-		{Name: "hardlink.txt", Ino: 3, Kind: layer.KindRegular},
-		{Name: "sparse_multi.bin", Ino: 4, Kind: layer.KindRegular},
-		{Name: "subblock.bin", Ino: 5, Kind: layer.KindRegular},
-		{Name: "fast.lnk", Ino: 6, Kind: layer.KindSymlink},
-		{Name: "slow.lnk", Ino: 7, Kind: layer.KindSymlink},
-		{Name: "null.chr", Ino: 8, Kind: layer.KindChar},
-		{Name: "disk.blk", Ino: 9, Kind: layer.KindBlock},
-		{Name: "pipe.fifo", Ino: 10, Kind: layer.KindFIFO},
-		{Name: "ipc.sock", Ino: 11, Kind: layer.KindSocket},
-		{Name: "bigdir", Ino: 12, Kind: layer.KindDir},
+	var inodes []fstree.ExportedInode
+	rootEntries := []fstree.DirEntry{
+		{Name: "empty.txt", Ino: 2, Kind: fstree.KindRegular},
+		{Name: "small.txt", Ino: 3, Kind: fstree.KindRegular},
+		{Name: "hardlink.txt", Ino: 3, Kind: fstree.KindRegular},
+		{Name: "sparse_multi.bin", Ino: 4, Kind: fstree.KindRegular},
+		{Name: "subblock.bin", Ino: 5, Kind: fstree.KindRegular},
+		{Name: "fast.lnk", Ino: 6, Kind: fstree.KindSymlink},
+		{Name: "slow.lnk", Ino: 7, Kind: fstree.KindSymlink},
+		{Name: "null.chr", Ino: 8, Kind: fstree.KindChar},
+		{Name: "disk.blk", Ino: 9, Kind: fstree.KindBlock},
+		{Name: "pipe.fifo", Ino: 10, Kind: fstree.KindFIFO},
+		{Name: "ipc.sock", Ino: 11, Kind: fstree.KindSocket},
+		{Name: "bigdir", Ino: 12, Kind: fstree.KindDir},
 	}
 
 	inodes = append(inodes,
-		layer.ExportedInode{
-			Attr: layer.Attr{
-				Ino: layer.RootIno, Kind: layer.KindDir, Mode: 0o755, UID: 0, GID: 0, Nlink: 3,
+		fstree.ExportedInode{
+			Attr: fstree.Attr{
+				Ino: fstree.RootIno, Kind: fstree.KindDir, Mode: 0o755, UID: 0, GID: 0, Nlink: 3,
 				Atime: now, Mtime: now, Ctime: now,
 			},
-			ParentIno: layer.RootIno,
+			ParentIno: fstree.RootIno,
 			Entries:   rootEntries,
 		},
-		layer.ExportedInode{
-			Attr: layer.Attr{
-				Ino: 2, Kind: layer.KindRegular, Mode: 0o644, UID: 1000, GID: 1000, Nlink: 1, Size: 0,
+		fstree.ExportedInode{
+			Attr: fstree.Attr{
+				Ino: 2, Kind: fstree.KindRegular, Mode: 0o644, UID: 1000, GID: 1000, Nlink: 1, Size: 0,
 				Atime: now, Mtime: now, Ctime: now,
 			},
-			ParentIno: layer.RootIno,
-			Extents:   []layer.FileExtent{},
+			ParentIno: fstree.RootIno,
+			Extents:   []fstree.FileExtent{},
 		},
-		layer.ExportedInode{
-			Attr: layer.Attr{
-				Ino: 3, Kind: layer.KindRegular, Mode: 0o640, UID: 70000, GID: 70001, Nlink: 2, Size: int64(len(payload1)),
+		fstree.ExportedInode{
+			Attr: fstree.Attr{
+				Ino: 3, Kind: fstree.KindRegular, Mode: 0o640, UID: 70000, GID: 70001, Nlink: 2, Size: int64(len(payload1)),
 				Atime: now, Mtime: now, Ctime: now,
 			},
-			ParentIno: layer.RootIno,
+			ParentIno: fstree.RootIno,
 			Xattrs: map[string][]byte{
 				"user.tag":   []byte("inline-ok"),
 				"user.empty": {},
 			},
-			Extents: []layer.FileExtent{
+			Extents: []fstree.FileExtent{
 				{FileOffset: 0, Length: int64(len(payload1)), Key: richSmallObjectKey, ObjectOffset: 0},
 			},
 		},
 	)
 
-	var multiExtents []layer.FileExtent
+	var multiExtents []fstree.FileExtent
 	for i := range 10 {
-		multiExtents = append(multiExtents, layer.FileExtent{
+		multiExtents = append(multiExtents, fstree.FileExtent{
 			FileOffset:   int64(i*2) * ext4meta.BlockSize,
 			Length:       ext4meta.BlockSize,
 			Key:          key2,
@@ -96,13 +96,13 @@ func buildRichInodes() ([]layer.ExportedInode, map[objectstore.ObjectKey][]byte)
 		})
 	}
 	inodes = append(inodes,
-		layer.ExportedInode{
-			Attr: layer.Attr{
-				Ino: 4, Kind: layer.KindRegular, Mode: 0o600, UID: 0, GID: 0, Nlink: 1,
+		fstree.ExportedInode{
+			Attr: fstree.Attr{
+				Ino: 4, Kind: fstree.KindRegular, Mode: 0o600, UID: 0, GID: 0, Nlink: 1,
 				Size:  20 * ext4meta.BlockSize,
 				Atime: now, Mtime: now, Ctime: now,
 			},
-			ParentIno: layer.RootIno,
+			ParentIno: fstree.RootIno,
 			Xattrs: map[string][]byte{
 				"user.large":      bytes.Repeat([]byte("X"), 300),
 				"security.custom": []byte("cap-value"),
@@ -110,93 +110,93 @@ func buildRichInodes() ([]layer.ExportedInode, map[objectstore.ObjectKey][]byte)
 			},
 			Extents: multiExtents,
 		},
-		layer.ExportedInode{
-			Attr: layer.Attr{
-				Ino: 5, Kind: layer.KindRegular, Mode: 0o644, UID: 0, GID: 0, Nlink: 1,
+		fstree.ExportedInode{
+			Attr: fstree.Attr{
+				Ino: 5, Kind: fstree.KindRegular, Mode: 0o644, UID: 0, GID: 0, Nlink: 1,
 				Size:  2500,
 				Atime: now, Mtime: now, Ctime: now,
 			},
-			ParentIno: layer.RootIno,
-			Extents: []layer.FileExtent{
+			ParentIno: fstree.RootIno,
+			Extents: []fstree.FileExtent{
 				{FileOffset: 0, Length: 5, Key: key3, ObjectOffset: 0},
 				{FileOffset: 100, Length: 10, Key: key3, ObjectOffset: 10},
 				{FileOffset: 2490, Length: 10, Key: key3, ObjectOffset: 20},
 			},
 		},
-		layer.ExportedInode{
-			Attr: layer.Attr{
-				Ino: 6, Kind: layer.KindSymlink, Mode: 0o777, UID: 0, GID: 0, Nlink: 1, Size: 9,
+		fstree.ExportedInode{
+			Attr: fstree.Attr{
+				Ino: 6, Kind: fstree.KindSymlink, Mode: 0o777, UID: 0, GID: 0, Nlink: 1, Size: 9,
 				Atime: now, Mtime: now, Ctime: now,
 			},
-			ParentIno:     layer.RootIno,
+			ParentIno:     fstree.RootIno,
 			SymlinkTarget: "small.txt",
 		},
-		layer.ExportedInode{
-			Attr: layer.Attr{
-				Ino: 7, Kind: layer.KindSymlink, Mode: 0o777, UID: 0, GID: 0, Nlink: 1,
+		fstree.ExportedInode{
+			Attr: fstree.Attr{
+				Ino: 7, Kind: fstree.KindSymlink, Mode: 0o777, UID: 0, GID: 0, Nlink: 1,
 				Size:  int64(len(strings.Repeat("long-segment/", 10))),
 				Atime: now, Mtime: now, Ctime: now,
 			},
-			ParentIno:     layer.RootIno,
+			ParentIno:     fstree.RootIno,
 			SymlinkTarget: strings.Repeat("long-segment/", 10),
 		},
-		layer.ExportedInode{
-			Attr: layer.Attr{
-				Ino: 8, Kind: layer.KindChar, Mode: 0o666, UID: 0, GID: 0, Nlink: 1,
+		fstree.ExportedInode{
+			Attr: fstree.Attr{
+				Ino: 8, Kind: fstree.KindChar, Mode: 0o666, UID: 0, GID: 0, Nlink: 1,
 				Rdev:  testDev(1, 3),
 				Atime: now, Mtime: now, Ctime: now,
 			},
-			ParentIno: layer.RootIno,
+			ParentIno: fstree.RootIno,
 		},
-		layer.ExportedInode{
-			Attr: layer.Attr{
-				Ino: 9, Kind: layer.KindBlock, Mode: 0o660, UID: 0, GID: 0, Nlink: 1,
+		fstree.ExportedInode{
+			Attr: fstree.Attr{
+				Ino: 9, Kind: fstree.KindBlock, Mode: 0o660, UID: 0, GID: 0, Nlink: 1,
 				Rdev:  testDev(259, 1024),
 				Atime: now, Mtime: now, Ctime: now,
 			},
-			ParentIno: layer.RootIno,
+			ParentIno: fstree.RootIno,
 		},
-		layer.ExportedInode{
-			Attr: layer.Attr{
-				Ino: 10, Kind: layer.KindFIFO, Mode: 0o644, UID: 0, GID: 0, Nlink: 1,
+		fstree.ExportedInode{
+			Attr: fstree.Attr{
+				Ino: 10, Kind: fstree.KindFIFO, Mode: 0o644, UID: 0, GID: 0, Nlink: 1,
 				Atime: now, Mtime: now, Ctime: now,
 			},
-			ParentIno: layer.RootIno,
+			ParentIno: fstree.RootIno,
 		},
-		layer.ExportedInode{
-			Attr: layer.Attr{
-				Ino: 11, Kind: layer.KindSocket, Mode: 0o755, UID: 0, GID: 0, Nlink: 1,
+		fstree.ExportedInode{
+			Attr: fstree.Attr{
+				Ino: 11, Kind: fstree.KindSocket, Mode: 0o755, UID: 0, GID: 0, Nlink: 1,
 				Atime: now, Mtime: now, Ctime: now,
 			},
-			ParentIno: layer.RootIno,
+			ParentIno: fstree.RootIno,
 		},
 	)
 
-	var bigEntries []layer.DirEntry
-	nextIno := layer.Ino(100)
+	var bigEntries []fstree.DirEntry
+	nextIno := fstree.Ino(100)
 	for i := range 220 {
 		name := fmt.Sprintf("entry_%04d_padding_name_for_multiblock_dir.txt", i)
-		bigEntries = append(bigEntries, layer.DirEntry{
+		bigEntries = append(bigEntries, fstree.DirEntry{
 			Name: name,
 			Ino:  nextIno,
-			Kind: layer.KindRegular,
+			Kind: fstree.KindRegular,
 		})
-		inodes = append(inodes, layer.ExportedInode{
-			Attr: layer.Attr{
-				Ino: nextIno, Kind: layer.KindRegular, Mode: 0o644, UID: 0, GID: 0, Nlink: 1, Size: 0,
+		inodes = append(inodes, fstree.ExportedInode{
+			Attr: fstree.Attr{
+				Ino: nextIno, Kind: fstree.KindRegular, Mode: 0o644, UID: 0, GID: 0, Nlink: 1, Size: 0,
 				Atime: now, Mtime: now, Ctime: now,
 			},
 			ParentIno: 12,
-			Extents:   []layer.FileExtent{},
+			Extents:   []fstree.FileExtent{},
 		})
 		nextIno++
 	}
-	inodes = append(inodes, layer.ExportedInode{
-		Attr: layer.Attr{
-			Ino: 12, Kind: layer.KindDir, Mode: 0o755, UID: 0, GID: 0, Nlink: 2,
+	inodes = append(inodes, fstree.ExportedInode{
+		Attr: fstree.Attr{
+			Ino: 12, Kind: fstree.KindDir, Mode: 0o755, UID: 0, GID: 0, Nlink: 2,
 			Atime: now, Mtime: now, Ctime: now,
 		},
-		ParentIno: layer.RootIno,
+		ParentIno: fstree.RootIno,
 		Entries:   bigEntries,
 	})
 

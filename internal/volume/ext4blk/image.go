@@ -10,16 +10,16 @@ import (
 	"sort"
 	"sync"
 
-	"github.com/starsrc/bowl/internal/layer"
+	"github.com/starsrc/bowl/internal/volume/fstree"
 	"github.com/starsrc/bowl/internal/volume/ext4meta"
 )
 
 type ExtentReader interface {
-	ReadExtent(ctx context.Context, ext layer.FileExtent, dst []byte, relOff int64) (int, error)
+	ReadExtent(ctx context.Context, ext fstree.FileExtent, dst []byte, relOff int64) (int, error)
 }
 
 type extentReadReq struct {
-	ext    layer.FileExtent
+	ext    fstree.FileExtent
 	relOff int64
 	dst    []byte
 }

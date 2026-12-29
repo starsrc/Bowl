@@ -10,7 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/starsrc/bowl/internal/layer"
+	"github.com/starsrc/bowl/internal/volume/fstree"
 	"github.com/starsrc/bowl/internal/volume/metadata/sqlcgen"
 )
 
@@ -109,7 +109,7 @@ func (s *Store) CreateBranch(ctx context.Context, volID VolumeID, name, fromRef 
 			VolumeID: string(volID),
 			Name:     fromRef,
 		}); err == nil {
-			if srcBranch.UpperLayerID != "" {
+			if srcBranch.UpperTreeID != "" {
 				return fmt.Errorf("%w: branch %q has uncommitted upper changes", ErrUpperDirty, fromRef)
 			}
 		} else if !errors.Is(err, pgx.ErrNoRows) {
@@ -236,8 +236,8 @@ func (s *Store) ResetBranch(ctx context.Context, volID VolumeID, name, targetRef
 		if err != nil {
 			return err
 		}
-		if prevBranch.UpperLayerID != "" {
-			upperReclaim, err := collectUnreferencedLayersTx(ctx, q, []string{prevBranch.UpperLayerID}, now)
+		if prevBranch.UpperTreeID != "" {
+			upperReclaim, err := collectUnreferencedTreesTx(ctx, q, []string{prevBranch.UpperTreeID}, now)
 			if err != nil {
 				return err
 			}
@@ -256,7 +256,7 @@ func (s *Store) ResetBranch(ctx context.Context, volID VolumeID, name, targetRef
 	if err != nil {
 		return Branch{}, err
 	}
-	s.reclaimLayersBestEffort(ctx, reclaimed)
+	s.reclaimTreesBestEffort(ctx, reclaimed)
 	return branchFromRow(row), nil
 }
 
@@ -299,8 +299,8 @@ func (s *Store) DeleteBranch(ctx context.Context, volID VolumeID, name string) e
 		if n == 0 {
 			return ErrNotFound
 		}
-		if prevBranch.UpperLayerID != "" {
-			upperReclaim, err := collectUnreferencedLayersTx(ctx, q, []string{prevBranch.UpperLayerID}, now)
+		if prevBranch.UpperTreeID != "" {
+			upperReclaim, err := collectUnreferencedTreesTx(ctx, q, []string{prevBranch.UpperTreeID}, now)
 			if err != nil {
 				return err
 			}
@@ -316,7 +316,7 @@ func (s *Store) DeleteBranch(ctx context.Context, volID VolumeID, name string) e
 	if err != nil {
 		return err
 	}
-	s.reclaimLayersBestEffort(ctx, reclaimed)
+	s.reclaimTreesBestEffort(ctx, reclaimed)
 	return nil
 }
 
@@ -371,7 +371,7 @@ func resolveRefTx(ctx context.Context, q *sqlcgen.Queries, volID VolumeID, ref s
 	return c, nil
 }
 
-func resolveReadableLayerTx(ctx context.Context, q *sqlcgen.Queries, volID VolumeID, ref string) (layer.LayerID, error) {
+func resolveReadableTreeTx(ctx context.Context, q *sqlcgen.Queries, volID VolumeID, ref string) (fstree.TreeID, error) {
 	if err := validateRefInput(ref); err != nil {
 		return "", err
 	}
@@ -381,8 +381,8 @@ func resolveReadableLayerTx(ctx context.Context, q *sqlcgen.Queries, volID Volum
 	})
 	switch {
 	case err == nil:
-		if b.UpperLayerID != "" {
-			return layer.LayerID(b.UpperLayerID), nil
+		if b.UpperTreeID != "" {
+			return fstree.TreeID(b.UpperTreeID), nil
 		}
 		c, err := q.GetCommit(ctx, sqlcgen.GetCommitParams{
 			VolumeID: string(volID),
@@ -391,7 +391,7 @@ func resolveReadableLayerTx(ctx context.Context, q *sqlcgen.Queries, volID Volum
 		if err != nil {
 			return "", mapNotFoundErr(err)
 		}
-		return layer.LayerID(c.LayerID), nil
+		return fstree.TreeID(c.TreeID), nil
 	case !errors.Is(err, pgx.ErrNoRows):
 		return "", err
 	}
@@ -402,17 +402,17 @@ func resolveReadableLayerTx(ctx context.Context, q *sqlcgen.Queries, volID Volum
 	if err != nil {
 		return "", mapNotFoundErr(err)
 	}
-	return layer.LayerID(c.LayerID), nil
+	return fstree.TreeID(c.TreeID), nil
 }
 
-func (s *Store) resolveReadableLayer(ctx context.Context, volID VolumeID, ref string) (layer.LayerID, error) {
-	var layerID layer.LayerID
+func (s *Store) resolveReadableTree(ctx context.Context, volID VolumeID, ref string) (fstree.TreeID, error) {
+	var treeID fstree.TreeID
 	err := s.withReadTx(ctx, func(q *sqlcgen.Queries) error {
 		var err error
-		layerID, err = resolveReadableLayerTx(ctx, q, volID, ref)
+		treeID, err = resolveReadableTreeTx(ctx, q, volID, ref)
 		return err
 	})
-	return layerID, err
+	return treeID, err
 }
 
 func branchFromRow(row sqlcgen.VolumeBranch) Branch {
@@ -420,10 +420,10 @@ func branchFromRow(row sqlcgen.VolumeBranch) Branch {
 		VolumeID:            VolumeID(row.VolumeID),
 		Name:                row.Name,
 		CommitID:            CommitID(row.CommitID),
-		UpperLayerID:        layer.LayerID(row.UpperLayerID),
+		UpperTreeID:        fstree.TreeID(row.UpperTreeID),
 		UpperBytes:          row.UpperBytes,
 		UpperFiles:          row.UpperFiles,
-		HasUncommittedUpper: row.UpperLayerID != "",
+		HasUncommittedUpper: row.UpperTreeID != "",
 		CreatedAt:           unixNanoTime(row.CreatedAtNs),
 		UpdatedAt:           unixNanoTime(row.UpdatedAtNs),
 	}

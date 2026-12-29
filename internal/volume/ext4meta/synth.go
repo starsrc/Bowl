@@ -8,7 +8,7 @@ import (
 	"math"
 	"slices"
 
-	"github.com/starsrc/bowl/internal/layer"
+	"github.com/starsrc/bowl/internal/volume/fstree"
 )
 
 const (
@@ -193,7 +193,7 @@ func (s *synthesizer) allocAndWriteBlocks(blocks [][]byte) ([]ExtentLeaf, uint64
 	return leaves, allocated, nil
 }
 
-func SynthesizeBundle(inodes []layer.ExportedInode, requestedDiskSize int64) (*Bundle, error) {
+func SynthesizeBundle(inodes []fstree.ExportedInode, requestedDiskSize int64) (*Bundle, error) {
 	if len(inodes) == 0 {
 		return nil, fmt.Errorf("%w: empty inode list", ErrInvalidFormat)
 	}
@@ -238,24 +238,24 @@ func SynthesizeBundle(inodes []layer.ExportedInode, requestedDiskSize int64) (*B
 		manifestEntries = append(manifestEntries, entry)
 	}
 
-	rootInode := sorted[idxByLayer[layer.RootIno]]
+	rootInode := sorted[idxByLayer[fstree.RootIno]]
 	return s.finalize(geom, rootInode, sorted, hasAnyXattr, manifestEntries)
 }
 
-func indexInodes(inodes []layer.ExportedInode) (
-	sorted []layer.ExportedInode,
-	idxByLayer map[layer.Ino]int,
-	layerToExt4 map[layer.Ino]uint32,
+func indexInodes(inodes []fstree.ExportedInode) (
+	sorted []fstree.ExportedInode,
+	idxByLayer map[fstree.Ino]int,
+	layerToExt4 map[fstree.Ino]uint32,
 	nextExt4Ino uint32,
 	err error,
 ) {
 	sorted = slices.Clone(inodes)
-	slices.SortFunc(sorted, func(a, b layer.ExportedInode) int {
+	slices.SortFunc(sorted, func(a, b fstree.ExportedInode) int {
 		return cmp.Compare(a.Attr.Ino, b.Attr.Ino)
 	})
 
-	idxByLayer = make(map[layer.Ino]int, len(sorted))
-	layerToExt4 = make(map[layer.Ino]uint32, len(sorted))
+	idxByLayer = make(map[fstree.Ino]int, len(sorted))
+	layerToExt4 = make(map[fstree.Ino]uint32, len(sorted))
 	nextExt4Ino = firstIno
 	hasRoot := false
 
@@ -267,8 +267,8 @@ func indexInodes(inodes []layer.ExportedInode) (
 			return nil, nil, nil, 0, fmt.Errorf("%w: duplicate layer inode %d", ErrInvalidFormat, ino.Attr.Ino)
 		}
 		idxByLayer[ino.Attr.Ino] = i
-		if ino.Attr.Ino == layer.RootIno {
-			if ino.Attr.Kind != layer.KindDir {
+		if ino.Attr.Ino == fstree.RootIno {
+			if ino.Attr.Kind != fstree.KindDir {
 				return nil, nil, nil, 0, fmt.Errorf("%w: root inode must be directory", ErrInvalidFormat)
 			}
 			layerToExt4[ino.Attr.Ino] = RootIno
@@ -282,25 +282,25 @@ func indexInodes(inodes []layer.ExportedInode) (
 		nextExt4Ino++
 	}
 	if !hasRoot {
-		return nil, nil, nil, 0, fmt.Errorf("%w: missing root inode %d", ErrInvalidFormat, layer.RootIno)
+		return nil, nil, nil, 0, fmt.Errorf("%w: missing root inode %d", ErrInvalidFormat, fstree.RootIno)
 	}
 	return sorted, idxByLayer, layerToExt4, nextExt4Ino, nil
 }
 
-func collectDirsAndLinks(sorted []layer.ExportedInode, idxByLayer map[layer.Ino]int) (
-	map[layer.Ino][]layer.DirEntry,
-	map[layer.Ino]uint32,
+func collectDirsAndLinks(sorted []fstree.ExportedInode, idxByLayer map[fstree.Ino]int) (
+	map[fstree.Ino][]fstree.DirEntry,
+	map[fstree.Ino]uint32,
 	error,
 ) {
-	cleanDirs := make(map[layer.Ino][]layer.DirEntry)
-	linkCounts := make(map[layer.Ino]uint32, len(sorted))
-	linkCounts[layer.RootIno] = 2
+	cleanDirs := make(map[fstree.Ino][]fstree.DirEntry)
+	linkCounts := make(map[fstree.Ino]uint32, len(sorted))
+	linkCounts[fstree.RootIno] = 2
 
 	for _, ino := range sorted {
-		if ino.Attr.Kind != layer.KindDir {
+		if ino.Attr.Kind != fstree.KindDir {
 			continue
 		}
-		entries := make([]layer.DirEntry, 0, len(ino.Entries))
+		entries := make([]fstree.DirEntry, 0, len(ino.Entries))
 		for _, e := range ino.Entries {
 			if e.Name == "" || e.Name == "." || e.Name == ".." {
 				continue
@@ -314,14 +314,14 @@ func collectDirsAndLinks(sorted []layer.ExportedInode, idxByLayer map[layer.Ino]
 				e.Kind = child.Attr.Kind
 			}
 			entries = append(entries, e)
-			if child.Attr.Kind == layer.KindDir {
+			if child.Attr.Kind == fstree.KindDir {
 				linkCounts[ino.Attr.Ino]++
 				linkCounts[child.Attr.Ino] += 2
 			} else {
 				linkCounts[child.Attr.Ino]++
 			}
 		}
-		slices.SortFunc(entries, func(a, b layer.DirEntry) int {
+		slices.SortFunc(entries, func(a, b fstree.DirEntry) int {
 			return cmp.Compare(a.Name, b.Name)
 		})
 		cleanDirs[ino.Attr.Ino] = entries
@@ -330,8 +330,8 @@ func collectDirsAndLinks(sorted []layer.ExportedInode, idxByLayer map[layer.Ino]
 }
 
 func planFSGeometry(
-	sorted []layer.ExportedInode,
-	cleanDirs map[layer.Ino][]layer.DirEntry,
+	sorted []fstree.ExportedInode,
+	cleanDirs map[fstree.Ino][]fstree.DirEntry,
 	highestExt4Ino uint64,
 	requestedDiskSize int64,
 ) (fsGeometry, error) {
@@ -342,17 +342,17 @@ func planFSGeometry(
 			estimatedContentBlocks++
 		}
 		switch ino.Attr.Kind {
-		case layer.KindDir:
+		case fstree.KindDir:
 			dirBlks := estimateDirBlocks(cleanDirs[ino.Attr.Ino])
 			estimatedContentBlocks += dirBlks + estimateExtentOverhead(dirBlks)
-		case layer.KindRegular:
+		case fstree.KindRegular:
 			runs := mergeLogicalBlockRuns(ino.Extents)
 			var fileBlks uint64
 			for _, r := range runs {
 				fileBlks += uint64(r.endBlk - r.startBlk)
 			}
 			estimatedContentBlocks += fileBlks + estimateExtentOverhead(uint64(len(runs))+fileBlks/uint64(BlocksPerGroup)+1)
-		case layer.KindSymlink:
+		case fstree.KindSymlink:
 			if len(ino.SymlinkTarget) > FastSymlinkMaxLen {
 				symBlks := uint64((len(ino.SymlinkTarget) + BlockSize - 1) / BlockSize)
 				estimatedContentBlocks += symBlks + estimateExtentOverhead(symBlks)
@@ -405,17 +405,17 @@ func planFSGeometry(
 }
 
 func (s *synthesizer) synthesizeInode(
-	ino layer.ExportedInode,
-	layerToExt4 map[layer.Ino]uint32,
-	cleanDirs map[layer.Ino][]layer.DirEntry,
-	linkCounts map[layer.Ino]uint32,
+	ino fstree.ExportedInode,
+	layerToExt4 map[fstree.Ino]uint32,
+	cleanDirs map[fstree.Ino][]fstree.DirEntry,
+	linkCounts map[fstree.Ino]uint32,
 ) (ManifestEntry, bool, error) {
 	ext4Ino := layerToExt4[ino.Attr.Ino]
 	if err := s.markInodeUsed(ext4Ino); err != nil {
 		return ManifestEntry{}, false, err
 	}
 	gIdx := (ext4Ino - 1) / s.inodesPerGroup
-	if ino.Attr.Kind == layer.KindDir {
+	if ino.Attr.Kind == fstree.KindDir {
 		s.groups[gIdx].usedDirsCount++
 	}
 
@@ -440,13 +440,13 @@ func (s *synthesizer) synthesizeInode(
 	var ext4Leaves []ExtentLeaf
 	var treeLBAs []uint64
 	switch ino.Attr.Kind {
-	case layer.KindDir:
+	case fstree.KindDir:
 		ext4Leaves, treeLBAs, dataBlocks, err = s.synthesizeDir(&raw, ext4Ino, ino, cleanDirs[ino.Attr.Ino], layerToExt4)
-	case layer.KindRegular:
+	case fstree.KindRegular:
 		ext4Leaves, treeLBAs, dataBlocks, err = s.synthesizeRegular(&raw, ino)
-	case layer.KindSymlink:
+	case fstree.KindSymlink:
 		ext4Leaves, treeLBAs, dataBlocks, err = s.synthesizeSymlink(&raw, ino.SymlinkTarget)
-	case layer.KindChar, layer.KindBlock:
+	case fstree.KindChar, fstree.KindBlock:
 		encodeRdev(&raw.Block, ino.Attr.Rdev)
 	}
 	if err != nil {
@@ -475,14 +475,14 @@ func (s *synthesizer) synthesizeInode(
 		return ManifestEntry{}, false, fmt.Errorf("encode inode %d: %w", ino.Attr.Ino, err)
 	}
 
-	var entriesCopy []layer.DirEntry
-	if ino.Attr.Kind == layer.KindDir {
+	var entriesCopy []fstree.DirEntry
+	if ino.Attr.Kind == fstree.KindDir {
 		entriesCopy = slices.Clone(cleanDirs[ino.Attr.Ino])
 	}
 
 	return ManifestEntry{
 		Ext4Ino:       ext4Ino,
-		LayerIno:      ino.Attr.Ino,
+		TreeIno:      ino.Attr.Ino,
 		Attr:          ino.Attr,
 		SymlinkTarget: ino.SymlinkTarget,
 		Xattrs:        cloneXattrs(ino.Xattrs),
@@ -492,7 +492,7 @@ func (s *synthesizer) synthesizeInode(
 	}, usedXattr, nil
 }
 
-func resolveLinkCount(ino layer.ExportedInode, linkCounts map[layer.Ino]uint32) uint16 {
+func resolveLinkCount(ino fstree.ExportedInode, linkCounts map[fstree.Ino]uint32) uint16 {
 	links := linkCounts[ino.Attr.Ino]
 	if links == 0 {
 		if ino.Attr.Nlink > 0 {
@@ -532,12 +532,12 @@ func (s *synthesizer) writeInodeXattrs(raw *RawInode, xattrs map[string][]byte) 
 func (s *synthesizer) synthesizeDir(
 	raw *RawInode,
 	ext4Ino uint32,
-	ino layer.ExportedInode,
-	entries []layer.DirEntry,
-	layerToExt4 map[layer.Ino]uint32,
+	ino fstree.ExportedInode,
+	entries []fstree.DirEntry,
+	layerToExt4 map[fstree.Ino]uint32,
 ) ([]ExtentLeaf, []uint64, uint64, error) {
 	parentExt4 := RootIno
-	if ino.Attr.Ino != layer.RootIno {
+	if ino.Attr.Ino != fstree.RootIno {
 		if p, ok := layerToExt4[ino.ParentIno]; ok {
 			parentExt4 = p
 		}
@@ -557,7 +557,7 @@ func (s *synthesizer) synthesizeDir(
 	return slices.Clone(leaves), treeLBAs, allocated + uint64(len(treeLBAs)), nil
 }
 
-func (s *synthesizer) synthesizeRegular(raw *RawInode, ino layer.ExportedInode) ([]ExtentLeaf, []uint64, uint64, error) {
+func (s *synthesizer) synthesizeRegular(raw *RawInode, ino fstree.ExportedInode) ([]ExtentLeaf, []uint64, uint64, error) {
 	raw.Flags = InodeFlagExtents
 	raw.Size = uint64(max(ino.Attr.Size, 0))
 	logicalRuns := mergeLogicalBlockRuns(ino.Extents)
@@ -629,8 +629,8 @@ func (s *synthesizer) synthesizeSymlink(raw *RawInode, targetStr string) ([]Exte
 
 func (s *synthesizer) finalize(
 	geom fsGeometry,
-	rootInode layer.ExportedInode,
-	sorted []layer.ExportedInode,
+	rootInode fstree.ExportedInode,
+	sorted []fstree.ExportedInode,
 	hasAnyXattr bool,
 	manifestEntries []ManifestEntry,
 ) (*Bundle, error) {
@@ -776,7 +776,7 @@ func cloneXattrs(src map[string][]byte) map[string][]byte {
 	return dst
 }
 
-func estimateDirBlocks(entries []layer.DirEntry) uint64 {
+func estimateDirBlocks(entries []fstree.DirEntry) uint64 {
 	blocks := uint64(1)
 	off := dirEntryRecLen(1) + dirEntryRecLen(2)
 	for _, e := range entries {
@@ -821,7 +821,7 @@ func computeAvailableDataBlocks(numGroups uint64, gdtBlocks, itableBlocks uint32
 	return total
 }
 
-func deterministicFSID(inodes []layer.ExportedInode, totalBlocks uint64) ([16]byte, [4]uint32) {
+func deterministicFSID(inodes []fstree.ExportedInode, totalBlocks uint64) ([16]byte, [4]uint32) {
 	h := sha256.New()
 	var buf [8]byte
 	binary.LittleEndian.PutUint64(buf[:], totalBlocks)

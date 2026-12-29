@@ -5,7 +5,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/starsrc/bowl/internal/layer"
+	"github.com/starsrc/bowl/internal/volume/fstree"
 	"github.com/starsrc/bowl/internal/volume/ext4meta"
 )
 
@@ -106,15 +106,15 @@ func TestEncodeExtentBounds(t *testing.T) {
 func TestModeToLayerKind(t *testing.T) {
 	cases := []struct {
 		mode uint16
-		want layer.Kind
+		want fstree.Kind
 	}{
-		{ext4meta.ModeDir | 0o755, layer.KindDir},
-		{ext4meta.ModeRegular | 0o644, layer.KindRegular},
-		{ext4meta.ModeSymlink | 0o777, layer.KindSymlink},
-		{ext4meta.ModeFIFO | 0o600, layer.KindFIFO},
-		{ext4meta.ModeChar | 0o666, layer.KindChar},
-		{ext4meta.ModeBlock | 0o660, layer.KindBlock},
-		{ext4meta.ModeSocket | 0o755, layer.KindSocket},
+		{ext4meta.ModeDir | 0o755, fstree.KindDir},
+		{ext4meta.ModeRegular | 0o644, fstree.KindRegular},
+		{ext4meta.ModeSymlink | 0o777, fstree.KindSymlink},
+		{ext4meta.ModeFIFO | 0o600, fstree.KindFIFO},
+		{ext4meta.ModeChar | 0o666, fstree.KindChar},
+		{ext4meta.ModeBlock | 0o660, fstree.KindBlock},
+		{ext4meta.ModeSocket | 0o755, fstree.KindSocket},
 		{0, 0},
 	}
 	for _, tc := range cases {

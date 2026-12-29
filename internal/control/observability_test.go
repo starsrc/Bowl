@@ -12,7 +12,6 @@ import (
 	"testing"
 
 	"github.com/starsrc/bowl/internal/control/api"
-	"github.com/starsrc/bowl/internal/layer"
 	"github.com/starsrc/bowl/internal/objectstore"
 	"github.com/starsrc/bowl/internal/obs"
 	"github.com/starsrc/bowl/internal/pg/pgtest"
@@ -248,13 +247,8 @@ func TestHTTPTraceAndHealthDBPoolWithPostgres(t *testing.T) {
 	if err != nil {
 		t.Fatalf("objectstore.New: %v", err)
 	}
-	layerStore, err := layer.New(ctx, layer.Options{DB: pool, Objects: objStore})
-	if err != nil {
-		t.Fatalf("layer.New: %v", err)
-	}
 	volStore, err := volume.New(ctx, volume.Options{
 		DB:      pool,
-		Layers:  layerStore,
 		Objects: objStore,
 	})
 	if err != nil {

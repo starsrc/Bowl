@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/starsrc/bowl/internal/layer"
+	"github.com/starsrc/bowl/internal/volume/fstree"
 	"github.com/starsrc/bowl/internal/objectstore"
 	"github.com/starsrc/bowl/internal/volume/ext4blk"
 	"github.com/starsrc/bowl/internal/volume/ext4meta"
@@ -52,15 +52,15 @@ func TestBlockMountIncrementalSubFileCommitStorage(t *testing.T) {
 		return total
 	}
 
-	layerDataObjects := func(t *testing.T, layerID layer.LayerID) map[objectstore.ObjectKey]int64 {
+	layerDataObjects := func(t *testing.T, treeID fstree.TreeID) map[objectstore.ObjectKey]int64 {
 		t.Helper()
-		tree, err := env.layers.ExportTree(ctx, layerID)
+		tree, err := env.trees.ExportTree(ctx, treeID)
 		if err != nil {
-			t.Fatalf("ExportTree(%s) error = %v", layerID, err)
+			t.Fatalf("ExportTree(%s) error = %v", treeID, err)
 		}
 		objs := make(map[objectstore.ObjectKey]int64)
 		for _, node := range tree {
-			if node.Attr.Kind != layer.KindRegular {
+			if node.Attr.Kind != fstree.KindRegular {
 				continue
 			}
 			for _, ext := range node.Extents {
@@ -107,7 +107,7 @@ func TestBlockMountIncrementalSubFileCommitStorage(t *testing.T) {
 		TTL:      60 * time.Second,
 	})
 
-	bundleC1, err := env.store.loadExt4Meta(ctx, c1.LayerID)
+	bundleC1, err := env.store.loadExt4Meta(ctx, c1.TreeID)
 	if err != nil {
 		t.Fatalf("loadExt4Meta(c1) error = %v", err)
 	}
@@ -199,7 +199,7 @@ func TestBlockMountIncrementalSubFileCommitStorage(t *testing.T) {
 		assertBytesEqual(t, label+" /big.bin", got, want)
 	}
 
-	c1Objs := layerDataObjects(t, c1.LayerID)
+	c1Objs := layerDataObjects(t, c1.TreeID)
 	diskC1 := objectsDiskBytes(t)
 	model := slices.Clone(origData)
 
@@ -217,7 +217,7 @@ func TestBlockMountIncrementalSubFileCommitStorage(t *testing.T) {
 	copy(model[patchOff:patchOff+bs], patch4K)
 	modelC2 := slices.Clone(model)
 
-	c2Objs := layerDataObjects(t, c2.LayerID)
+	c2Objs := layerDataObjects(t, c2.TreeID)
 	diskC2 := objectsDiskBytes(t)
 	if got := newObjectBytes(c1Objs, c2Objs); got != bs {
 		t.Errorf("c2 newObjectBytes() = %d, want %d", got, bs)
@@ -268,7 +268,7 @@ func TestBlockMountIncrementalSubFileCommitStorage(t *testing.T) {
 	model = append(model, appendData...)
 	modelC3 := slices.Clone(model)
 
-	c3Objs := layerDataObjects(t, c3.LayerID)
+	c3Objs := layerDataObjects(t, c3.TreeID)
 	diskC3 := objectsDiskBytes(t)
 	if got := newObjectBytes(c2Objs, c3Objs); got != appendSize {
 		t.Errorf("c3 newObjectBytes() = %d, want %d", got, appendSize)
@@ -284,7 +284,7 @@ func TestBlockMountIncrementalSubFileCommitStorage(t *testing.T) {
 	})
 	c4 := commitMount(t, "c4-mtime-only")
 
-	c4Objs := layerDataObjects(t, c4.LayerID)
+	c4Objs := layerDataObjects(t, c4.TreeID)
 	if got := newObjectBytes(c3Objs, c4Objs); got != 0 {
 		t.Errorf("c4 mtime-only newObjectBytes() = %d, want 0", got)
 	}
@@ -316,7 +316,7 @@ func TestBlockMountIncrementalSubFileCommitStorage(t *testing.T) {
 	c5 := commitMount(t, "c5-truncate-shrink")
 	modelC5 := model[:shrinkSize]
 
-	c5Objs := layerDataObjects(t, c5.LayerID)
+	c5Objs := layerDataObjects(t, c5.TreeID)
 	if got := newObjectBytes(c4Objs, c5Objs); got != 0 {
 		t.Errorf("c5 truncate-shrink newObjectBytes() = %d, want 0", got)
 	}

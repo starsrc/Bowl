@@ -12,7 +12,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/starsrc/bowl/internal/layer"
+	"github.com/starsrc/bowl/internal/volume/fstree"
 	"github.com/starsrc/bowl/internal/volume/ext4blk"
 	"github.com/starsrc/bowl/internal/volume/ext4meta"
 )
@@ -110,11 +110,11 @@ func TestEndToEndMultiRoundHotCommitReplayAndDiff(t *testing.T) {
 	vol, initCommit := env.createVolume(t, CreateOptions{Name: "ext4blk-e2e", Kind: KindData})
 
 	upper0 := env.openTempUpper(t, vol, initCommit)
-	etcDir, err := upper0.Mkdir(ctx, layer.RootIno, "etc", layer.CreateMeta{Mode: 0o755})
+	etcDir, err := upper0.Mkdir(ctx, fstree.RootIno, "etc", fstree.CreateMeta{Mode: 0o755})
 	if err != nil {
 		t.Fatalf("Mkdir(etc) error = %v", err)
 	}
-	appFile, err := upper0.CreateFile(ctx, etcDir.Ino, "app.conf", layer.CreateMeta{Mode: 0o644})
+	appFile, err := upper0.CreateFile(ctx, etcDir.Ino, "app.conf", fstree.CreateMeta{Mode: 0o644})
 	if err != nil {
 		t.Fatalf("CreateFile(app.conf) error = %v", err)
 	}
@@ -124,14 +124,14 @@ func TestEndToEndMultiRoundHotCommitReplayAndDiff(t *testing.T) {
 	if err := upper0.SetXattr(ctx, appFile.Ino, "user.env", []byte("dev")); err != nil {
 		t.Fatalf("SetXattr(app.conf) error = %v", err)
 	}
-	oldFile, err := upper0.CreateFile(ctx, etcDir.Ino, "obsolete.txt", layer.CreateMeta{Mode: 0o600})
+	oldFile, err := upper0.CreateFile(ctx, etcDir.Ino, "obsolete.txt", fstree.CreateMeta{Mode: 0o600})
 	if err != nil {
 		t.Fatalf("CreateFile(obsolete.txt) error = %v", err)
 	}
 	if _, err := upper0.writeFile(ctx, oldFile.Ino, bytes.NewReader([]byte("delete-me"))); err != nil {
 		t.Fatalf("writeFile(obsolete.txt) error = %v", err)
 	}
-	keepFile, err := upper0.CreateFile(ctx, layer.RootIno, "untouched.bin", layer.CreateMeta{Mode: 0o644})
+	keepFile, err := upper0.CreateFile(ctx, fstree.RootIno, "untouched.bin", fstree.CreateMeta{Mode: 0o644})
 	if err != nil {
 		t.Fatalf("CreateFile(untouched.bin) error = %v", err)
 	}
@@ -140,7 +140,7 @@ func TestEndToEndMultiRoundHotCommitReplayAndDiff(t *testing.T) {
 		t.Fatalf("writeFile(untouched.bin) error = %v", err)
 	}
 
-	c1, err := env.store.commitTempLayer(ctx, commitLayerParams{
+	c1, err := env.store.commitTempLayer(ctx, commitTreeParams{
 		volumeID:       vol.ID,
 		branch:         vol.DefaultBranch,
 		upper:          upper0,
@@ -157,8 +157,8 @@ func TestEndToEndMultiRoundHotCommitReplayAndDiff(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = ic.Close() })
 
-	sharedImg, err := ic.Acquire(ctx, c1.LayerID, func(ctx context.Context) (*ext4meta.Bundle, error) {
-		return env.store.loadExt4Meta(ctx, c1.LayerID)
+	sharedImg, err := ic.Acquire(ctx, c1.TreeID, func(ctx context.Context) (*ext4meta.Bundle, error) {
+		return env.store.loadExt4Meta(ctx, c1.TreeID)
 	}, env.store)
 	if err != nil {
 		t.Fatalf("ImageCache.Acquire(c1) error = %v", err)
@@ -214,7 +214,7 @@ func TestEndToEndMultiRoundHotCommitReplayAndDiff(t *testing.T) {
 		_ = dev.AbortSnapshot(snapC2)
 		t.Fatalf("ReplayDiffToUpper(c2) error = %v", err)
 	}
-	c2, err := env.store.commitTempLayer(ctx, commitLayerParams{
+	c2, err := env.store.commitTempLayer(ctx, commitTreeParams{
 		volumeID:       vol.ID,
 		branch:         vol.DefaultBranch,
 		upper:          upperC2,
@@ -252,7 +252,7 @@ func TestEndToEndMultiRoundHotCommitReplayAndDiff(t *testing.T) {
 		_ = dev.AbortSnapshot(snapC3)
 		t.Fatalf("ReplayDiffToUpper(c3) error = %v", err)
 	}
-	c3, err := env.store.commitTempLayer(ctx, commitLayerParams{
+	c3, err := env.store.commitTempLayer(ctx, commitTreeParams{
 		volumeID:       vol.ID,
 		branch:         vol.DefaultBranch,
 		upper:          upperC3,
@@ -299,15 +299,15 @@ func TestEndToEndMultiRoundHotCommitReplayAndDiff(t *testing.T) {
 		t.Errorf("hardlink attrs = (ino1=%d, ino2=%d, nlink=%d), want shared ino and nlink=2", h1Attr.Ino, h2Attr.Ino, h1Attr.Nlink)
 	}
 
-	longLinkAttr, err := env.layers.ResolvePath(ctx, c3.LayerID, "/data/long.link", false)
+	longLinkAttr, err := env.trees.ResolvePath(ctx, c3.TreeID, "/data/long.link", false)
 	if err != nil {
 		t.Fatalf("ResolvePath(/data/long.link) error = %v", err)
 	}
-	if got, err := env.layers.ReadLink(ctx, c3.LayerID, longLinkAttr.Ino); err != nil || got != longSymTarget {
+	if got, err := env.trees.ReadLink(ctx, c3.TreeID, longLinkAttr.Ino); err != nil || got != longSymTarget {
 		t.Errorf("ReadLink(/data/long.link) = (%q, %v), want (%q, nil)", got, err, longSymTarget)
 	}
 
-	appC2Attr, err := env.layers.ResolvePath(ctx, c2.LayerID, "/etc/app.conf", true)
+	appC2Attr, err := env.trees.ResolvePath(ctx, c2.TreeID, "/etc/app.conf", true)
 	if err != nil {
 		t.Fatalf("ResolvePath(c2, /etc/app.conf) error = %v", err)
 	}
@@ -315,7 +315,7 @@ func TestEndToEndMultiRoundHotCommitReplayAndDiff(t *testing.T) {
 		{"user.env", "prod"},
 		{"user.owner", "sandbox"},
 	} {
-		if got, err := env.layers.GetXattr(ctx, c2.LayerID, appC2Attr.Ino, x.key); err != nil || string(got) != x.want {
+		if got, err := env.trees.GetXattr(ctx, c2.TreeID, appC2Attr.Ino, x.key); err != nil || string(got) != x.want {
 			t.Errorf("GetXattr(c2, /etc/app.conf, %q) = (%q, %v), want (%q, nil)", x.key, got, err, x.want)
 		}
 	}
@@ -324,18 +324,18 @@ func TestEndToEndMultiRoundHotCommitReplayAndDiff(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Diff(c1, c3) error = %v", err)
 	}
-	diffMap := make(map[string]layer.DiffKind, len(diffs))
+	diffMap := make(map[string]fstree.DiffKind, len(diffs))
 	for _, d := range diffs {
 		diffMap[d.Path] = d.Kind
 	}
 	for _, want := range []struct {
 		path string
-		kind layer.DiffKind
+		kind fstree.DiffKind
 	}{
-		{"/etc/obsolete.txt", layer.DiffDeleted},
-		{"/etc/app.conf", layer.DiffModified},
-		{"/data/big_hardlink.bin", layer.DiffAdded},
-		{"/moved_big.bin", layer.DiffAdded},
+		{"/etc/obsolete.txt", fstree.DiffDeleted},
+		{"/etc/app.conf", fstree.DiffModified},
+		{"/data/big_hardlink.bin", fstree.DiffAdded},
+		{"/moved_big.bin", fstree.DiffAdded},
 	} {
 		if got := diffMap[want.path]; got != want.kind {
 			t.Errorf("Diff[%s] = %v, want %v", want.path, got, want.kind)
@@ -345,8 +345,8 @@ func TestEndToEndMultiRoundHotCommitReplayAndDiff(t *testing.T) {
 		t.Errorf("Diff[/untouched.bin] = %v, want absent", kind)
 	}
 
-	sharedImgC3, err := ic.Acquire(ctx, c3.LayerID, func(ctx context.Context) (*ext4meta.Bundle, error) {
-		return env.store.loadExt4Meta(ctx, c3.LayerID)
+	sharedImgC3, err := ic.Acquire(ctx, c3.TreeID, func(ctx context.Context) (*ext4meta.Bundle, error) {
+		return env.store.loadExt4Meta(ctx, c3.TreeID)
 	}, env.store)
 	if err != nil {
 		t.Fatalf("ImageCache.Acquire(c3) error = %v", err)
@@ -369,7 +369,7 @@ type countingExtentReader struct {
 	singleCnt atomic.Int64
 }
 
-func (c *countingExtentReader) ReadExtent(ctx context.Context, ext layer.FileExtent, dst []byte, relOff int64) (int, error) {
+func (c *countingExtentReader) ReadExtent(ctx context.Context, ext fstree.FileExtent, dst []byte, relOff int64) (int, error) {
 	c.singleCnt.Add(1)
 	return c.inner.ReadExtent(ctx, ext, dst, relOff)
 }
@@ -382,7 +382,7 @@ func TestCoWAndSharedImageReadCoalescing(t *testing.T) {
 
 	upper := env.openTempUpper(t, vol, initCommit)
 	bigPayload := bytes.Repeat([]byte("0123456789abcdef"), 4096)
-	bigAttr, err := upper.CreateFile(ctx, layer.RootIno, "big.bin", layer.CreateMeta{Mode: 0o644})
+	bigAttr, err := upper.CreateFile(ctx, fstree.RootIno, "big.bin", fstree.CreateMeta{Mode: 0o644})
 	if err != nil {
 		t.Fatalf("CreateFile(big.bin) error = %v", err)
 	}
@@ -391,7 +391,7 @@ func TestCoWAndSharedImageReadCoalescing(t *testing.T) {
 	}
 	for i := range 4 {
 		name := fmt.Sprintf("small_%d.txt", i)
-		attr, err := upper.CreateFile(ctx, layer.RootIno, name, layer.CreateMeta{Mode: 0o644})
+		attr, err := upper.CreateFile(ctx, fstree.RootIno, name, fstree.CreateMeta{Mode: 0o644})
 		if err != nil {
 			t.Fatalf("CreateFile(%s) error = %v", name, err)
 		}
@@ -401,7 +401,7 @@ func TestCoWAndSharedImageReadCoalescing(t *testing.T) {
 		}
 	}
 
-	commit, err := env.store.commitTempLayer(ctx, commitLayerParams{
+	commit, err := env.store.commitTempLayer(ctx, commitTreeParams{
 		volumeID:       vol.ID,
 		branch:         "main",
 		upper:          upper,
@@ -412,7 +412,7 @@ func TestCoWAndSharedImageReadCoalescing(t *testing.T) {
 		t.Fatalf("commitTempLayer() error = %v", err)
 	}
 
-	bundle, err := env.store.loadExt4Meta(ctx, commit.LayerID)
+	bundle, err := env.store.loadExt4Meta(ctx, commit.TreeID)
 	if err != nil {
 		t.Fatalf("loadExt4Meta() error = %v", err)
 	}
@@ -427,7 +427,7 @@ func TestCoWAndSharedImageReadCoalescing(t *testing.T) {
 	t.Cleanup(func() { _ = ic.Close() })
 
 	counter := &countingExtentReader{inner: env.store}
-	img, err := ic.Acquire(ctx, commit.LayerID, func(ctx context.Context) (*ext4meta.Bundle, error) {
+	img, err := ic.Acquire(ctx, commit.TreeID, func(ctx context.Context) (*ext4meta.Bundle, error) {
 		return bundle, nil
 	}, counter)
 	if err != nil {

@@ -7,38 +7,38 @@ import (
 	"testing"
 	"time"
 
-	"github.com/starsrc/bowl/internal/layer"
+	"github.com/starsrc/bowl/internal/volume/fstree"
 	"github.com/starsrc/bowl/internal/volume/ext4blk"
 	"github.com/starsrc/bowl/internal/volume/ext4meta"
 )
 
 func TestReadFSValidationAndUnwrittenExtents(t *testing.T) {
 	now := time.Unix(1700000000, 0).UTC()
-	inodes := []layer.ExportedInode{
+	inodes := []fstree.ExportedInode{
 		{
-			Attr: layer.Attr{
-				Ino: layer.RootIno, Kind: layer.KindDir, Mode: 0o755, Nlink: 2,
+			Attr: fstree.Attr{
+				Ino: fstree.RootIno, Kind: fstree.KindDir, Mode: 0o755, Nlink: 2,
 				Ctime: now, Mtime: now, Atime: now,
 			},
-			ParentIno: layer.RootIno,
-			Entries: []layer.DirEntry{
-				{Name: "bad-entry-name", Ino: 2, Kind: layer.KindRegular},
-				{Name: "lnk", Ino: 3, Kind: layer.KindSymlink},
+			ParentIno: fstree.RootIno,
+			Entries: []fstree.DirEntry{
+				{Name: "bad-entry-name", Ino: 2, Kind: fstree.KindRegular},
+				{Name: "lnk", Ino: 3, Kind: fstree.KindSymlink},
 			},
 		},
 		{
-			Attr: layer.Attr{
-				Ino: 2, Kind: layer.KindRegular, Mode: 0o644, Nlink: 1, Size: 4096,
+			Attr: fstree.Attr{
+				Ino: 2, Kind: fstree.KindRegular, Mode: 0o644, Nlink: 1, Size: 4096,
 				Ctime: now, Mtime: now, Atime: now,
 			},
-			ParentIno: layer.RootIno,
+			ParentIno: fstree.RootIno,
 		},
 		{
-			Attr: layer.Attr{
-				Ino: 3, Kind: layer.KindSymlink, Mode: 0o777, Nlink: 1,
+			Attr: fstree.Attr{
+				Ino: 3, Kind: fstree.KindSymlink, Mode: 0o777, Nlink: 1,
 				Ctime: now, Mtime: now, Atime: now,
 			},
-			ParentIno:     layer.RootIno,
+			ParentIno:     fstree.RootIno,
 			SymlinkTarget: "ok-target-symlink",
 		},
 	}

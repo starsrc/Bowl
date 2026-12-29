@@ -8,7 +8,7 @@ import (
 	"math"
 	"sync"
 
-	"github.com/starsrc/bowl/internal/layer"
+	"github.com/starsrc/bowl/internal/volume/fstree"
 	"github.com/starsrc/bowl/internal/volume/ext4blk"
 )
 
@@ -18,9 +18,9 @@ var (
 )
 
 type tempUpper struct {
-	layers  layerStore
+	trees   treeStore
 	volID   VolumeID
-	layerID layer.LayerID
+	treeID fstree.TreeID
 	quota   Quota
 
 	mu     sync.RWMutex
@@ -28,11 +28,11 @@ type tempUpper struct {
 	closed bool
 }
 
-func newTempUpper(layers layerStore, volID VolumeID, layerID layer.LayerID, quota Quota, usage Usage) *tempUpper {
+func newTempUpper(trees treeStore, volID VolumeID, treeID fstree.TreeID, quota Quota, usage Usage) *tempUpper {
 	return &tempUpper{
-		layers:  layers,
+		trees:   trees,
 		volID:   volID,
-		layerID: layerID,
+		treeID: treeID,
 		quota:   quota,
 		usage:   usage,
 	}
@@ -48,13 +48,13 @@ func (u *tempUpper) CurrentUsage() (usedBytes, usedFiles int64) {
 	return u.usage.Bytes, u.usage.Files
 }
 
-func (u *tempUpper) commitLocked(fn func(layerID layer.LayerID, usage Usage) (consumed bool, err error)) (bool, error) {
+func (u *tempUpper) commitLocked(fn func(treeID fstree.TreeID, usage Usage) (consumed bool, err error)) (bool, error) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	if u.closed {
 		return false, ErrUpperClosed
 	}
-	consumed, err := fn(u.layerID, u.usage)
+	consumed, err := fn(u.treeID, u.usage)
 	if consumed {
 		u.closed = true
 	}
@@ -73,7 +73,7 @@ func (u *tempUpper) close(ctx context.Context) error {
 	u.closed = true
 	u.mu.Unlock()
 
-	if err := u.layers.Delete(ctx, u.layerID); err != nil && !errors.Is(err, layer.ErrNotFound) {
+	if err := u.trees.Delete(ctx, u.treeID); err != nil && !errors.Is(err, fstree.ErrNotFound) {
 		return err
 	}
 	return nil
@@ -103,25 +103,25 @@ func (u *tempUpper) withWriteLock(ctx context.Context, fn func() error) error {
 	return fn()
 }
 
-func (u *tempUpper) lookup(ctx context.Context, dirIno layer.Ino, name string) (attr layer.Attr, err error) {
+func (u *tempUpper) lookup(ctx context.Context, dirIno fstree.Ino, name string) (attr fstree.Attr, err error) {
 	err = u.withReadLock(ctx, func() error {
-		attr, err = u.layers.Lookup(ctx, u.layerID, dirIno, name)
+		attr, err = u.trees.Lookup(ctx, u.treeID, dirIno, name)
 		return err
 	})
 	return attr, err
 }
 
-func (u *tempUpper) readDir(ctx context.Context, dirIno layer.Ino) (entries []layer.DirEntry, err error) {
+func (u *tempUpper) readDir(ctx context.Context, dirIno fstree.Ino) (entries []fstree.DirEntry, err error) {
 	err = u.withReadLock(ctx, func() error {
-		entries, err = u.layers.ReadDir(ctx, u.layerID, dirIno)
+		entries, err = u.trees.ReadDir(ctx, u.treeID, dirIno)
 		return err
 	})
 	return entries, err
 }
 
-func (u *tempUpper) listXattr(ctx context.Context, ino layer.Ino) (names []string, err error) {
+func (u *tempUpper) listXattr(ctx context.Context, ino fstree.Ino) (names []string, err error) {
 	err = u.withReadLock(ctx, func() error {
-		names, err = u.layers.ListXattr(ctx, u.layerID, ino)
+		names, err = u.trees.ListXattr(ctx, u.treeID, ino)
 		return err
 	})
 	return names, err
@@ -149,7 +149,7 @@ func (u *tempUpper) addFilesLocked(delta int64) {
 	u.usage.Files = max(u.usage.Files+delta, 0)
 }
 
-func (u *tempUpper) createEntry(ctx context.Context, create func() (layer.Attr, error)) (attr layer.Attr, err error) {
+func (u *tempUpper) createEntry(ctx context.Context, create func() (fstree.Attr, error)) (attr fstree.Attr, err error) {
 	err = u.withWriteLock(ctx, func() error {
 		if err := u.checkFileQuotaLocked(); err != nil {
 			return err
@@ -162,53 +162,53 @@ func (u *tempUpper) createEntry(ctx context.Context, create func() (layer.Attr, 
 		return nil
 	})
 	if err != nil {
-		return layer.Attr{}, err
+		return fstree.Attr{}, err
 	}
 	return attr, nil
 }
 
-func (u *tempUpper) CreateFile(ctx context.Context, dirIno layer.Ino, name string, meta layer.CreateMeta) (layer.Attr, error) {
-	return u.createEntry(ctx, func() (layer.Attr, error) {
-		return u.layers.CreateFile(ctx, u.layerID, dirIno, name, meta)
+func (u *tempUpper) CreateFile(ctx context.Context, dirIno fstree.Ino, name string, meta fstree.CreateMeta) (fstree.Attr, error) {
+	return u.createEntry(ctx, func() (fstree.Attr, error) {
+		return u.trees.CreateFile(ctx, u.treeID, dirIno, name, meta)
 	})
 }
 
-func (u *tempUpper) Mkdir(ctx context.Context, dirIno layer.Ino, name string, meta layer.CreateMeta) (layer.Attr, error) {
-	return u.createEntry(ctx, func() (layer.Attr, error) {
-		return u.layers.Mkdir(ctx, u.layerID, dirIno, name, meta)
+func (u *tempUpper) Mkdir(ctx context.Context, dirIno fstree.Ino, name string, meta fstree.CreateMeta) (fstree.Attr, error) {
+	return u.createEntry(ctx, func() (fstree.Attr, error) {
+		return u.trees.Mkdir(ctx, u.treeID, dirIno, name, meta)
 	})
 }
 
-func (u *tempUpper) Symlink(ctx context.Context, dirIno layer.Ino, name, target string, meta layer.CreateMeta) (layer.Attr, error) {
-	return u.createEntry(ctx, func() (layer.Attr, error) {
-		return u.layers.Symlink(ctx, u.layerID, dirIno, name, target, meta)
+func (u *tempUpper) Symlink(ctx context.Context, dirIno fstree.Ino, name, target string, meta fstree.CreateMeta) (fstree.Attr, error) {
+	return u.createEntry(ctx, func() (fstree.Attr, error) {
+		return u.trees.Symlink(ctx, u.treeID, dirIno, name, target, meta)
 	})
 }
 
-func (u *tempUpper) Mknod(ctx context.Context, dirIno layer.Ino, name string, kind layer.Kind, meta layer.CreateMeta) (layer.Attr, error) {
-	return u.createEntry(ctx, func() (layer.Attr, error) {
-		return u.layers.Mknod(ctx, u.layerID, dirIno, name, kind, meta)
+func (u *tempUpper) Mknod(ctx context.Context, dirIno fstree.Ino, name string, kind fstree.Kind, meta fstree.CreateMeta) (fstree.Attr, error) {
+	return u.createEntry(ctx, func() (fstree.Attr, error) {
+		return u.trees.Mknod(ctx, u.treeID, dirIno, name, kind, meta)
 	})
 }
 
-func (u *tempUpper) Link(ctx context.Context, dirIno layer.Ino, name string, targetIno layer.Ino) (attr layer.Attr, err error) {
+func (u *tempUpper) Link(ctx context.Context, dirIno fstree.Ino, name string, targetIno fstree.Ino) (attr fstree.Attr, err error) {
 	err = u.withWriteLock(ctx, func() error {
-		attr, err = u.layers.Link(ctx, u.layerID, dirIno, name, targetIno)
+		attr, err = u.trees.Link(ctx, u.treeID, dirIno, name, targetIno)
 		return err
 	})
 	if err != nil {
-		return layer.Attr{}, err
+		return fstree.Attr{}, err
 	}
 	return attr, nil
 }
 
-func (u *tempUpper) Unlink(ctx context.Context, dirIno layer.Ino, name string) error {
+func (u *tempUpper) Unlink(ctx context.Context, dirIno fstree.Ino, name string) error {
 	return u.withWriteLock(ctx, func() error {
-		attr, err := u.layers.Lookup(ctx, u.layerID, dirIno, name)
+		attr, err := u.trees.Lookup(ctx, u.treeID, dirIno, name)
 		if err != nil {
 			return err
 		}
-		if err := u.layers.Unlink(ctx, u.layerID, dirIno, name); err != nil {
+		if err := u.trees.Unlink(ctx, u.treeID, dirIno, name); err != nil {
 			return err
 		}
 		if attr.Nlink <= 1 {
@@ -218,9 +218,9 @@ func (u *tempUpper) Unlink(ctx context.Context, dirIno layer.Ino, name string) e
 	})
 }
 
-func (u *tempUpper) Rmdir(ctx context.Context, dirIno layer.Ino, name string) error {
+func (u *tempUpper) Rmdir(ctx context.Context, dirIno fstree.Ino, name string) error {
 	return u.withWriteLock(ctx, func() error {
-		if err := u.layers.Rmdir(ctx, u.layerID, dirIno, name); err != nil {
+		if err := u.trees.Rmdir(ctx, u.treeID, dirIno, name); err != nil {
 			return err
 		}
 		u.addFilesLocked(-1)
@@ -228,29 +228,29 @@ func (u *tempUpper) Rmdir(ctx context.Context, dirIno layer.Ino, name string) er
 	})
 }
 
-func (u *tempUpper) Rename(ctx context.Context, oldDirIno layer.Ino, oldName string, newDirIno layer.Ino, newName string) error {
+func (u *tempUpper) Rename(ctx context.Context, oldDirIno fstree.Ino, oldName string, newDirIno fstree.Ino, newName string) error {
 	return u.withWriteLock(ctx, func() error {
-		srcAttr, srcErr := u.layers.Lookup(ctx, u.layerID, oldDirIno, oldName)
-		dstAttr, dstErr := u.layers.Lookup(ctx, u.layerID, newDirIno, newName)
-		if err := u.layers.Rename(ctx, u.layerID, oldDirIno, oldName, newDirIno, newName); err != nil {
+		srcAttr, srcErr := u.trees.Lookup(ctx, u.treeID, oldDirIno, oldName)
+		dstAttr, dstErr := u.trees.Lookup(ctx, u.treeID, newDirIno, newName)
+		if err := u.trees.Rename(ctx, u.treeID, oldDirIno, oldName, newDirIno, newName); err != nil {
 			return err
 		}
 		replaced := srcErr == nil && dstErr == nil && srcAttr.Ino != dstAttr.Ino
-		if replaced && (dstAttr.Kind == layer.KindDir || dstAttr.Nlink <= 1) {
+		if replaced && (dstAttr.Kind == fstree.KindDir || dstAttr.Nlink <= 1) {
 			u.releaseEntryLocked(dstAttr)
 		}
 		return nil
 	})
 }
 
-func (u *tempUpper) releaseEntryLocked(attr layer.Attr) {
+func (u *tempUpper) releaseEntryLocked(attr fstree.Attr) {
 	u.addFilesLocked(-1)
-	if attr.Kind == layer.KindRegular {
+	if attr.Kind == fstree.KindRegular {
 		u.addBytesLocked(-attr.Size)
 	}
 }
 
-func (u *tempUpper) writeFile(ctx context.Context, ino layer.Ino, r io.Reader) (written int64, err error) {
+func (u *tempUpper) writeFile(ctx context.Context, ino fstree.Ino, r io.Reader) (written int64, err error) {
 	if ctx == nil {
 		return 0, ErrNilContext
 	}
@@ -267,13 +267,13 @@ func (u *tempUpper) writeFile(ctx context.Context, ino layer.Ino, r io.Reader) (
 	return written, nil
 }
 
-func (u *tempUpper) writeFileLocked(ctx context.Context, ino layer.Ino, r io.Reader) (int64, error) {
-	attr, err := u.layers.GetAttr(ctx, u.layerID, ino)
+func (u *tempUpper) writeFileLocked(ctx context.Context, ino fstree.Ino, r io.Reader) (int64, error) {
+	attr, err := u.trees.GetAttr(ctx, u.treeID, ino)
 	if err != nil {
 		return 0, err
 	}
-	if attr.Kind != layer.KindRegular {
-		return u.layers.WriteFile(ctx, u.layerID, ino, r)
+	if attr.Kind != fstree.KindRegular {
+		return u.trees.WriteFile(ctx, u.treeID, ino, r)
 	}
 
 	baseBytes := max(u.usage.Bytes-attr.Size, 0)
@@ -288,7 +288,7 @@ func (u *tempUpper) writeFileLocked(ctx context.Context, ino layer.Ino, r io.Rea
 		src = limiter
 	}
 
-	written, err := u.layers.WriteFile(ctx, u.layerID, ino, src)
+	written, err := u.trees.WriteFile(ctx, u.treeID, ino, src)
 	if err != nil {
 		if limiter != nil && limiter.exceeded {
 			return 0, ErrQuotaExceeded
@@ -299,19 +299,19 @@ func (u *tempUpper) writeFileLocked(ctx context.Context, ino layer.Ino, r io.Rea
 	return written, nil
 }
 
-func (u *tempUpper) WriteFilesBatch(ctx context.Context, writes []layer.FileDataWrite) error {
+func (u *tempUpper) WriteFilesBatch(ctx context.Context, writes []fstree.FileDataWrite) error {
 	return u.withWriteLock(ctx, func() error {
 		netDelta, ok, err := u.batchByteDeltaLocked(ctx, writes)
 		if err != nil {
 			return err
 		}
 		if !ok {
-			return u.layers.WriteFilesBatch(ctx, u.layerID, writes)
+			return u.trees.WriteFilesBatch(ctx, u.treeID, writes)
 		}
 		if err := u.checkByteDeltaLocked(netDelta); err != nil {
 			return err
 		}
-		if err := u.layers.WriteFilesBatch(ctx, u.layerID, writes); err != nil {
+		if err := u.trees.WriteFilesBatch(ctx, u.treeID, writes); err != nil {
 			return err
 		}
 		u.addBytesLocked(netDelta)
@@ -319,12 +319,12 @@ func (u *tempUpper) WriteFilesBatch(ctx context.Context, writes []layer.FileData
 	})
 }
 
-func (u *tempUpper) batchByteDeltaLocked(ctx context.Context, writes []layer.FileDataWrite) (delta int64, accounted bool, err error) {
+func (u *tempUpper) batchByteDeltaLocked(ctx context.Context, writes []fstree.FileDataWrite) (delta int64, accounted bool, err error) {
 	if len(writes) == 0 {
 		return 0, false, nil
 	}
-	origSize := make(map[layer.Ino]int64, len(writes))
-	curSize := make(map[layer.Ino]int64, len(writes))
+	origSize := make(map[fstree.Ino]int64, len(writes))
+	curSize := make(map[fstree.Ino]int64, len(writes))
 	for _, w := range writes {
 		if w.Offset < 0 || w.Size < 0 {
 			return 0, false, nil
@@ -333,11 +333,11 @@ func (u *tempUpper) batchByteDeltaLocked(ctx context.Context, writes []layer.Fil
 			return 0, false, fmt.Errorf("%w: write offset overflow", ErrInvalidInput)
 		}
 		if _, ok := origSize[w.Ino]; !ok {
-			attr, err := u.layers.GetAttr(ctx, u.layerID, w.Ino)
+			attr, err := u.trees.GetAttr(ctx, u.treeID, w.Ino)
 			if err != nil {
 				return 0, false, err
 			}
-			if attr.Kind != layer.KindRegular {
+			if attr.Kind != fstree.KindRegular {
 				return 0, false, nil
 			}
 			origSize[w.Ino] = attr.Size
@@ -360,7 +360,7 @@ func (u *tempUpper) batchByteDeltaLocked(ctx context.Context, writes []layer.Fil
 	return delta, true, nil
 }
 
-func nextFileSize(w layer.FileDataWrite, cur int64) (int64, bool) {
+func nextFileSize(w fstree.FileDataWrite, cur int64) (int64, bool) {
 	switch {
 	case w.PunchHole:
 		if w.Replace || w.Truncate || w.Size <= 0 || w.Reader != nil {
@@ -381,10 +381,10 @@ func nextFileSize(w layer.FileDataWrite, cur int64) (int64, bool) {
 	}
 }
 
-func (u *tempUpper) ApplyTreeOpsBatch(ctx context.Context, ops []layer.TreeOp) (res layer.TreeBatchResult, err error) {
+func (u *tempUpper) ApplyTreeOpsBatch(ctx context.Context, ops []fstree.TreeOp) (res fstree.TreeBatchResult, err error) {
 	err = u.withWriteLock(ctx, func() error {
 		var batchErr error
-		res, batchErr = u.layers.ApplyTreeOpsBatch(ctx, u.layerID, ops, layer.TreeBatchOptions{
+		res, batchErr = u.trees.ApplyTreeOpsBatch(ctx, u.treeID, ops, fstree.TreeBatchOptions{
 			CheckQuota: func(filesDelta, bytesDelta int64) error {
 				if filesDelta > 0 && u.quota.MaxFiles > 0 && (u.usage.Files >= u.quota.MaxFiles || filesDelta > u.quota.MaxFiles-u.usage.Files) {
 					return ErrQuotaExceeded
@@ -400,108 +400,108 @@ func (u *tempUpper) ApplyTreeOpsBatch(ctx context.Context, ops []layer.TreeOp) (
 		return nil
 	})
 	if err != nil {
-		return layer.TreeBatchResult{}, err
+		return fstree.TreeBatchResult{}, err
 	}
 	return res, nil
 }
 
-func (u *tempUpper) SetAttr(ctx context.Context, ino layer.Ino, in layer.SetAttrInput) (attr layer.Attr, err error) {
+func (u *tempUpper) SetAttr(ctx context.Context, ino fstree.Ino, in fstree.SetAttrInput) (attr fstree.Attr, err error) {
 	err = u.withWriteLock(ctx, func() error {
-		attr, err = u.layers.SetAttr(ctx, u.layerID, ino, in)
+		attr, err = u.trees.SetAttr(ctx, u.treeID, ino, in)
 		return err
 	})
 	if err != nil {
-		return layer.Attr{}, err
+		return fstree.Attr{}, err
 	}
 	return attr, nil
 }
 
-func (u *tempUpper) SetXattr(ctx context.Context, ino layer.Ino, name string, value []byte) error {
+func (u *tempUpper) SetXattr(ctx context.Context, ino fstree.Ino, name string, value []byte) error {
 	return u.withWriteLock(ctx, func() error {
-		return u.layers.SetXattr(ctx, u.layerID, ino, name, value)
+		return u.trees.SetXattr(ctx, u.treeID, ino, name, value)
 	})
 }
 
-func (u *tempUpper) RemoveXattr(ctx context.Context, ino layer.Ino, name string) error {
+func (u *tempUpper) RemoveXattr(ctx context.Context, ino fstree.Ino, name string) error {
 	return u.withWriteLock(ctx, func() error {
-		return u.layers.RemoveXattr(ctx, u.layerID, ino, name)
+		return u.trees.RemoveXattr(ctx, u.treeID, ino, name)
 	})
 }
 
-func (u *tempUpper) ensureParentDirs(ctx context.Context, cleanPath string) (layer.Ino, string, error) {
+func (u *tempUpper) ensureParentDirs(ctx context.Context, cleanPath string) (fstree.Ino, string, error) {
 	dirs, name := splitCleanPath(cleanPath)
-	curIno := layer.RootIno
+	curIno := fstree.RootIno
 	for _, dirName := range dirs {
 		attr, err := u.lookup(ctx, curIno, dirName)
 		switch {
 		case err == nil:
-			if attr.Kind != layer.KindDir {
-				return 0, "", fmt.Errorf("%w: %w", ErrInvalidInput, layer.ErrNotDir)
+			if attr.Kind != fstree.KindDir {
+				return 0, "", fmt.Errorf("%w: %w", ErrInvalidInput, fstree.ErrNotDir)
 			}
-		case errors.Is(err, layer.ErrNotFound):
-			attr, err = u.Mkdir(ctx, curIno, dirName, layer.CreateMeta{Mode: defaultDirMode})
+		case errors.Is(err, fstree.ErrNotFound):
+			attr, err = u.Mkdir(ctx, curIno, dirName, fstree.CreateMeta{Mode: defaultDirMode})
 			if err != nil {
-				return 0, "", mapLayerErr(err)
+				return 0, "", mapTreeErr(err)
 			}
 		default:
-			return 0, "", mapLayerErr(err)
+			return 0, "", mapTreeErr(err)
 		}
 		curIno = attr.Ino
 	}
 	return curIno, name, nil
 }
 
-func (u *tempUpper) lookupParentDir(ctx context.Context, cleanPath string) (layer.Ino, string, error) {
+func (u *tempUpper) lookupParentDir(ctx context.Context, cleanPath string) (fstree.Ino, string, error) {
 	dirs, name := splitCleanPath(cleanPath)
-	parentIno := layer.RootIno
+	parentIno := fstree.RootIno
 	for _, dirName := range dirs {
 		attr, err := u.lookup(ctx, parentIno, dirName)
 		if err != nil {
-			return 0, "", mapLayerErr(err)
+			return 0, "", mapTreeErr(err)
 		}
-		if attr.Kind != layer.KindDir {
-			return 0, "", fmt.Errorf("%w: %w", ErrInvalidInput, layer.ErrNotDir)
+		if attr.Kind != fstree.KindDir {
+			return 0, "", fmt.Errorf("%w: %w", ErrInvalidInput, fstree.ErrNotDir)
 		}
 		parentIno = attr.Ino
 	}
 	return parentIno, name, nil
 }
 
-func (u *tempUpper) prepareRegularFile(ctx context.Context, parentIno layer.Ino, name string, mode uint32, explicitMode bool) (layer.Attr, error) {
+func (u *tempUpper) prepareRegularFile(ctx context.Context, parentIno fstree.Ino, name string, mode uint32, explicitMode bool) (fstree.Attr, error) {
 	attr, err := u.lookup(ctx, parentIno, name)
-	if errors.Is(err, layer.ErrNotFound) {
-		attr, err = u.CreateFile(ctx, parentIno, name, layer.CreateMeta{Mode: mode})
-		return attr, mapLayerErr(err)
+	if errors.Is(err, fstree.ErrNotFound) {
+		attr, err = u.CreateFile(ctx, parentIno, name, fstree.CreateMeta{Mode: mode})
+		return attr, mapTreeErr(err)
 	}
 	if err != nil {
-		return layer.Attr{}, mapLayerErr(err)
+		return fstree.Attr{}, mapTreeErr(err)
 	}
 	if err := requireRegular(attr); err != nil {
-		return layer.Attr{}, err
+		return fstree.Attr{}, err
 	}
 	if explicitMode && attr.Mode != mode {
-		if _, err := u.SetAttr(ctx, attr.Ino, layer.SetAttrInput{Mode: &mode}); err != nil {
-			return layer.Attr{}, mapLayerErr(err)
+		if _, err := u.SetAttr(ctx, attr.Ino, fstree.SetAttrInput{Mode: &mode}); err != nil {
+			return fstree.Attr{}, mapTreeErr(err)
 		}
 	}
 	return attr, nil
 }
 
-func (u *tempUpper) removeEntryRecursive(ctx context.Context, parentIno layer.Ino, name string, attr layer.Attr) error {
-	if attr.Kind != layer.KindDir {
-		return mapLayerErr(u.Unlink(ctx, parentIno, name))
+func (u *tempUpper) removeEntryRecursive(ctx context.Context, parentIno fstree.Ino, name string, attr fstree.Attr) error {
+	if attr.Kind != fstree.KindDir {
+		return mapTreeErr(u.Unlink(ctx, parentIno, name))
 	}
 	entries, err := u.readDir(ctx, attr.Ino)
 	if err != nil {
-		return mapLayerErr(err)
+		return mapTreeErr(err)
 	}
 	for _, entry := range entries {
-		child := layer.Attr{Ino: entry.Ino, Kind: entry.Kind}
+		child := fstree.Attr{Ino: entry.Ino, Kind: entry.Kind}
 		if err := u.removeEntryRecursive(ctx, attr.Ino, entry.Name, child); err != nil {
 			return err
 		}
 	}
-	return mapLayerErr(u.Rmdir(ctx, parentIno, name))
+	return mapTreeErr(u.Rmdir(ctx, parentIno, name))
 }
 
 type quotaLimitReader struct {

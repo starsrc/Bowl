@@ -4,38 +4,38 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/starsrc/bowl/internal/layer"
+	"github.com/starsrc/bowl/internal/volume/fstree"
 )
 
-const batchTempInoMask layer.Ino = 1 << 63
+const batchTempInoMask fstree.Ino = 1 << 63
 
 type TreeBatchUpperWriter interface {
-	ApplyTreeOpsBatch(ctx context.Context, ops []layer.TreeOp) (layer.TreeBatchResult, error)
+	ApplyTreeOpsBatch(ctx context.Context, ops []fstree.TreeOp) (fstree.TreeBatchResult, error)
 }
 
-func tempLayerIno(tempID uint32) layer.Ino {
-	return batchTempInoMask | layer.Ino(tempID)
+func tempTreeIno(tempID uint32) fstree.Ino {
+	return batchTempInoMask | fstree.Ino(tempID)
 }
 
-func isTempLayerIno(ino layer.Ino) bool {
+func isTempTreeIno(ino fstree.Ino) bool {
 	return ino&batchTempInoMask != 0
 }
 
-func tempIDOfLayerIno(ino layer.Ino) uint32 {
+func tempIDOfTreeIno(ino fstree.Ino) uint32 {
 	return uint32(ino &^ batchTempInoMask)
 }
 
-func toBatchIno(ino layer.Ino) layer.BatchIno {
-	if isTempLayerIno(ino) {
-		return layer.BatchIno{TempID: tempIDOfLayerIno(ino)}
+func toBatchIno(ino fstree.Ino) fstree.BatchIno {
+	if isTempTreeIno(ino) {
+		return fstree.BatchIno{TempID: tempIDOfTreeIno(ino)}
 	}
-	return layer.BatchIno{Ino: ino}
+	return fstree.BatchIno{Ino: ino}
 }
 
-func (r *diffReplayer) renameOp(ctx context.Context, oldDir layer.Ino, oldName string, newDir layer.Ino, newName string) error {
+func (r *diffReplayer) renameOp(ctx context.Context, oldDir fstree.Ino, oldName string, newDir fstree.Ino, newName string) error {
 	if r.batchWriter != nil {
-		r.batchOps = append(r.batchOps, layer.TreeOp{
-			Kind:    layer.TreeOpRename,
+		r.batchOps = append(r.batchOps, fstree.TreeOp{
+			Kind:    fstree.TreeOpRename,
 			Dir:     toBatchIno(oldDir),
 			Name:    oldName,
 			NewDir:  toBatchIno(newDir),
@@ -50,10 +50,10 @@ func (r *diffReplayer) renameOp(ctx context.Context, oldDir layer.Ino, oldName s
 	return nil
 }
 
-func (r *diffReplayer) unlinkOp(ctx context.Context, dir layer.Ino, name string) error {
+func (r *diffReplayer) unlinkOp(ctx context.Context, dir fstree.Ino, name string) error {
 	if r.batchWriter != nil {
-		r.batchOps = append(r.batchOps, layer.TreeOp{
-			Kind: layer.TreeOpUnlink,
+		r.batchOps = append(r.batchOps, fstree.TreeOp{
+			Kind: fstree.TreeOpUnlink,
 			Dir:  toBatchIno(dir),
 			Name: name,
 		})
@@ -66,10 +66,10 @@ func (r *diffReplayer) unlinkOp(ctx context.Context, dir layer.Ino, name string)
 	return nil
 }
 
-func (r *diffReplayer) rmdirOp(ctx context.Context, dir layer.Ino, name string) error {
+func (r *diffReplayer) rmdirOp(ctx context.Context, dir fstree.Ino, name string) error {
 	if r.batchWriter != nil {
-		r.batchOps = append(r.batchOps, layer.TreeOp{
-			Kind: layer.TreeOpRmdir,
+		r.batchOps = append(r.batchOps, fstree.TreeOp{
+			Kind: fstree.TreeOpRmdir,
 			Dir:  toBatchIno(dir),
 			Name: name,
 		})
@@ -82,10 +82,10 @@ func (r *diffReplayer) rmdirOp(ctx context.Context, dir layer.Ino, name string) 
 	return nil
 }
 
-func (r *diffReplayer) linkOp(ctx context.Context, dir layer.Ino, name string, target layer.Ino) error {
+func (r *diffReplayer) linkOp(ctx context.Context, dir fstree.Ino, name string, target fstree.Ino) error {
 	if r.batchWriter != nil {
-		r.batchOps = append(r.batchOps, layer.TreeOp{
-			Kind:   layer.TreeOpLink,
+		r.batchOps = append(r.batchOps, fstree.TreeOp{
+			Kind:   fstree.TreeOpLink,
 			Dir:    toBatchIno(dir),
 			Name:   name,
 			Target: toBatchIno(target),
@@ -99,33 +99,33 @@ func (r *diffReplayer) linkOp(ctx context.Context, dir layer.Ino, name string, t
 	return nil
 }
 
-func (r *diffReplayer) createEntry(ctx context.Context, parentLayer layer.Ino, name string, child *ParsedInode) error {
+func (r *diffReplayer) createEntry(ctx context.Context, parentLayer fstree.Ino, name string, child *ParsedInode) error {
 	meta := createMetaFromParsed(child)
 	if r.batchWriter != nil {
 		r.nextTempID++
 		tid := r.nextTempID
-		op := layer.TreeOp{
+		op := fstree.TreeOp{
 			AssignTempID: tid,
 			Dir:          toBatchIno(parentLayer),
 			Name:         name,
 			CreateMeta:   meta,
 		}
 		switch child.Kind {
-		case layer.KindDir:
-			op.Kind = layer.TreeOpMkdir
-		case layer.KindRegular:
-			op.Kind = layer.TreeOpCreateFile
-		case layer.KindSymlink:
-			op.Kind = layer.TreeOpSymlink
+		case fstree.KindDir:
+			op.Kind = fstree.TreeOpMkdir
+		case fstree.KindRegular:
+			op.Kind = fstree.TreeOpCreateFile
+		case fstree.KindSymlink:
+			op.Kind = fstree.TreeOpSymlink
 			op.SymlinkTarget = child.SymlinkTarget
-		case layer.KindFIFO, layer.KindChar, layer.KindBlock, layer.KindSocket:
-			op.Kind = layer.TreeOpMknod
+		case fstree.KindFIFO, fstree.KindChar, fstree.KindBlock, fstree.KindSocket:
+			op.Kind = fstree.TreeOpMknod
 			op.EntryKind = child.Kind
 		default:
 			return fmt.Errorf("%w: unsupported inode kind %v", ErrInvalidFormat, child.Kind)
 		}
 		r.batchOps = append(r.batchOps, op)
-		newIno := tempLayerIno(tid)
+		newIno := tempTreeIno(tid)
 		r.ext4ToLayer[child.Ext4Ino] = newIno
 		r.createdInos[newIno] = true
 		r.tracker.addLink(parentLayer, name, newIno, child.Kind)
@@ -134,17 +134,17 @@ func (r *diffReplayer) createEntry(ctx context.Context, parentLayer layer.Ino, n
 	}
 
 	var (
-		attr layer.Attr
+		attr fstree.Attr
 		err  error
 	)
 	switch child.Kind {
-	case layer.KindDir:
+	case fstree.KindDir:
 		attr, err = r.upper.Mkdir(ctx, parentLayer, name, meta)
-	case layer.KindRegular:
+	case fstree.KindRegular:
 		attr, err = r.upper.CreateFile(ctx, parentLayer, name, meta)
-	case layer.KindSymlink:
+	case fstree.KindSymlink:
 		attr, err = r.upper.Symlink(ctx, parentLayer, name, child.SymlinkTarget, meta)
-	case layer.KindFIFO, layer.KindChar, layer.KindBlock, layer.KindSocket:
+	case fstree.KindFIFO, fstree.KindChar, fstree.KindBlock, fstree.KindSocket:
 		attr, err = r.upper.Mknod(ctx, parentLayer, name, child.Kind, meta)
 	default:
 		return fmt.Errorf("%w: unsupported inode kind %v", ErrInvalidFormat, child.Kind)
@@ -178,40 +178,40 @@ func (r *diffReplayer) flushNamespaceBatch(ctx context.Context) error {
 	return nil
 }
 
-func (r *diffReplayer) remapBatchTempInos(tempToIno map[uint32]layer.Ino) {
-	resolve := func(ino layer.Ino) layer.Ino {
-		if !isTempLayerIno(ino) {
+func (r *diffReplayer) remapBatchTempInos(tempToIno map[uint32]fstree.Ino) {
+	resolve := func(ino fstree.Ino) fstree.Ino {
+		if !isTempTreeIno(ino) {
 			return ino
 		}
-		return tempToIno[tempIDOfLayerIno(ino)]
+		return tempToIno[tempIDOfTreeIno(ino)]
 	}
 	for ext4Ino, lino := range r.ext4ToLayer {
-		if isTempLayerIno(lino) {
+		if isTempTreeIno(lino) {
 			r.ext4ToLayer[ext4Ino] = resolve(lino)
 		}
 	}
 	if len(r.createdInos) > 0 {
-		remapped := make(map[layer.Ino]bool, len(r.createdInos))
+		remapped := make(map[fstree.Ino]bool, len(r.createdInos))
 		for lino, v := range r.createdInos {
 			remapped[resolve(lino)] = v
 		}
 		r.createdInos = remapped
 	}
 	if len(r.mutatedDirs) > 0 {
-		remapped := make(map[layer.Ino]bool, len(r.mutatedDirs))
+		remapped := make(map[fstree.Ino]bool, len(r.mutatedDirs))
 		for lino, v := range r.mutatedDirs {
 			remapped[resolve(lino)] = v
 		}
 		r.mutatedDirs = remapped
 	}
 	if r.tracker != nil {
-		remappedParents := make(map[layer.Ino]layer.Ino, len(r.tracker.dirParent))
+		remappedParents := make(map[fstree.Ino]fstree.Ino, len(r.tracker.dirParent))
 		for child, parent := range r.tracker.dirParent {
 			remappedParents[resolve(child)] = resolve(parent)
 		}
 		r.tracker.dirParent = remappedParents
 
-		remappedLinks := make(map[layer.Ino][]upperLink, len(r.tracker.inoLinks))
+		remappedLinks := make(map[fstree.Ino][]upperLink, len(r.tracker.inoLinks))
 		for child, links := range r.tracker.inoLinks {
 			for i := range links {
 				links[i].parent = resolve(links[i].parent)

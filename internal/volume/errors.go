@@ -7,7 +7,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/starsrc/bowl/internal/layer"
+	"github.com/starsrc/bowl/internal/volume/fstree"
 )
 
 var (
@@ -18,7 +18,7 @@ var (
 	ErrConflict          = errors.New("volume: merge conflict")
 	ErrQuotaExceeded     = errors.New("volume: quota exceeded")
 	ErrProtectedBranch   = errors.New("volume: protected branch")
-	ErrUpperClosed       = errors.New("volume: upper layer closed")
+	ErrUpperClosed       = errors.New("volume: upper tree closed")
 	ErrUpperDirty        = errors.New("volume: branch has uncommitted upper changes")
 	ErrReadOnly          = errors.New("volume: mount is read-only")
 	ErrMountActive       = errors.New("volume: mount active")
@@ -39,15 +39,31 @@ func mapNotFoundErr(err error) error {
 	return err
 }
 
-func mapLayerErr(err error) error {
+func mapTreeErr(err error) error {
 	switch {
 	case err == nil:
 		return nil
-	case errors.Is(err, layer.ErrNotFound):
+	case errors.Is(err, fstree.ErrNilContext):
+		return fmt.Errorf("%w: %w", ErrNilContext, err)
+	case errors.Is(err, fstree.ErrNotFound):
 		return fmt.Errorf("%w: %w", ErrNotFound, err)
-	case errors.Is(err, layer.ErrAlreadyExists):
+	case errors.Is(err, fstree.ErrAlreadyExists):
 		return fmt.Errorf("%w: %w", ErrAlreadyExists, err)
-	case errors.Is(err, layer.ErrInvalidInput):
+	case errors.Is(err, fstree.ErrIntegrityMismatch):
+		return fmt.Errorf("%w: %w", ErrIntegrityMismatch, err)
+	case errors.Is(err, fstree.ErrReadOnly):
+		return fmt.Errorf("%w: %w", ErrReadOnly, err)
+	case errors.Is(err, fstree.ErrNotEmpty),
+		errors.Is(err, fstree.ErrNotSealed):
+		return fmt.Errorf("%w: %w", ErrConflict, err)
+	case errors.Is(err, fstree.ErrInvalidInput),
+		errors.Is(err, fstree.ErrNameTooLong),
+		errors.Is(err, fstree.ErrOutOfRange),
+		errors.Is(err, fstree.ErrNotDir),
+		errors.Is(err, fstree.ErrIsDir),
+		errors.Is(err, fstree.ErrNotRegular),
+		errors.Is(err, fstree.ErrNotSymlink),
+		errors.Is(err, fstree.ErrLoop):
 		return fmt.Errorf("%w: %w", ErrInvalidInput, err)
 	default:
 		return err

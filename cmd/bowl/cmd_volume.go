@@ -539,7 +539,7 @@ func (a *app) newVolumeFSWriteCmd() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "write <vol-id> <path>",
-		Short: "Write file bytes from stdin or local file into branch upper layer",
+		Short: "Write file bytes from stdin or local file into branch uncommitted upper tree",
 		Args:  cobra.ExactArgs(2),
 		RunE: a.run(func(cmd *cobra.Command, args []string, c *client.Client) error {
 			modeVal, err := strconv.ParseUint(modeStr, 8, 32)
@@ -576,7 +576,7 @@ func (a *app) newVolumeFSRmCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:     "rm <vol-id> <path>",
 		Aliases: []string{"remove", "delete"},
-		Short:   "Remove a file or directory in a volume branch upper layer",
+		Short:   "Remove a file or directory in a volume branch uncommitted upper tree",
 		Args:    cobra.ExactArgs(2),
 		RunE: a.run(func(cmd *cobra.Command, args []string, c *client.Client) error {
 			br, err := c.DeletePath(cmd.Context(), args[0], branch, args[1])
@@ -667,7 +667,6 @@ func (a *app) printCommit(ci api.CommitInfo) error {
 	return writeKV(a.deps.Stdout, [][2]string{
 		{"ID", ci.ID},
 		{"VOLUME_ID", dash(ci.VolumeID)},
-		{"LAYER_ID", dash(ci.LayerID)},
 		{"PARENTS", joinOrDash(ci.ParentIDs)},
 		{"MESSAGE", dash(ci.Message)},
 		{"AUTHOR", dash(ci.Author)},

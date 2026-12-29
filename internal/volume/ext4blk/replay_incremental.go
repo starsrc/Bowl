@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/starsrc/bowl/internal/layer"
+	"github.com/starsrc/bowl/internal/volume/fstree"
 	"github.com/starsrc/bowl/internal/volume/ext4meta"
 )
 
@@ -28,13 +28,13 @@ func replayIncremental(
 		curFS:                inc.asFileReaderFS(),
 		inc:                  inc,
 		snap:                 snap,
-		ext4ToLayer:          make(map[uint32]layer.Ino, len(inc.Updated)+len(inc.DirtyDirs)+1),
-		reusedLayer:          make(map[layer.Ino]uint32, len(inc.Updated)+len(inc.DirtyDirs)+1),
-		desiredSlots:         make(map[layer.Ino]map[string]layer.Ino, len(inc.DirtyDirs)),
+		ext4ToLayer:          make(map[uint32]fstree.Ino, len(inc.Updated)+len(inc.DirtyDirs)+1),
+		reusedLayer:          make(map[fstree.Ino]uint32, len(inc.Updated)+len(inc.DirtyDirs)+1),
+		desiredSlots:         make(map[fstree.Ino]map[string]fstree.Ino, len(inc.DirtyDirs)),
 		affectedDesiredCount: make(map[uint32]int),
-		createdInos:          make(map[layer.Ino]bool),
-		mutatedDirs:          make(map[layer.Ino]bool),
-		contentWritten:       make(map[layer.Ino]bool),
+		createdInos:          make(map[fstree.Ino]bool),
+		mutatedDirs:          make(map[fstree.Ino]bool),
+		contentWritten:       make(map[fstree.Ino]bool),
 	}
 	if bw, ok := upper.(TreeBatchUpperWriter); ok {
 		r.batchWriter = bw
@@ -43,7 +43,7 @@ func replayIncremental(
 	if len(inc.DirtyDirs) == 0 && len(inc.Removed) == 0 {
 		for ext4Ino := range inc.Updated {
 			if pe := inc.prevByExt4[ext4Ino]; pe != nil {
-				r.ext4ToLayer[ext4Ino] = pe.LayerIno
+				r.ext4ToLayer[ext4Ino] = pe.TreeIno
 			}
 		}
 	} else {
@@ -82,18 +82,18 @@ func replayIncremental(
 func (r *diffReplayer) collectAffectedPrevDirs() map[uint32]struct{} {
 	affected := make(map[uint32]struct{}, len(r.inc.DirtyDirs)+len(r.inc.Removed))
 	for d := range r.inc.DirtyDirs {
-		if pe := r.prevByExt4[d]; pe != nil && pe.Attr.Kind == layer.KindDir {
+		if pe := r.prevByExt4[d]; pe != nil && pe.Attr.Kind == fstree.KindDir {
 			affected[d] = struct{}{}
 		}
 	}
 	for u := range r.inc.Removed {
-		if pe := r.prevByExt4[u]; pe != nil && pe.Attr.Kind == layer.KindDir {
+		if pe := r.prevByExt4[u]; pe != nil && pe.Attr.Kind == fstree.KindDir {
 			affected[u] = struct{}{}
 		}
 	}
 	for ino, cur := range r.inc.Updated {
-		if cur.Kind != layer.KindDir {
-			if pe := r.prevByExt4[ino]; pe != nil && pe.Attr.Kind == layer.KindDir {
+		if cur.Kind != fstree.KindDir {
+			if pe := r.prevByExt4[ino]; pe != nil && pe.Attr.Kind == fstree.KindDir {
 				affected[ino] = struct{}{}
 			}
 		}
@@ -102,8 +102,8 @@ func (r *diffReplayer) collectAffectedPrevDirs() map[uint32]struct{} {
 }
 
 func (r *diffReplayer) matchReusedInodesIncremental(affectedPrevDirs map[uint32]struct{}) {
-	r.ext4ToLayer[ext4meta.RootIno] = layer.RootIno
-	r.reusedLayer[layer.RootIno] = ext4meta.RootIno
+	r.ext4ToLayer[ext4meta.RootIno] = fstree.RootIno
+	r.reusedLayer[fstree.RootIno] = ext4meta.RootIno
 
 	candidates := make(map[uint32]struct{}, len(r.inc.Updated)+len(affectedPrevDirs)*2)
 	addCand := func(ext4Ino uint32) {
@@ -152,24 +152,24 @@ func (r *diffReplayer) matchReusedInodesIncremental(affectedPrevDirs map[uint32]
 		if prev.Attr.Kind != curKind {
 			continue
 		}
-		if curKind == layer.KindSymlink && prev.SymlinkTarget != curSym {
+		if curKind == fstree.KindSymlink && prev.SymlinkTarget != curSym {
 			continue
 		}
-		r.ext4ToLayer[ext4Ino] = prev.LayerIno
-		r.reusedLayer[prev.LayerIno] = ext4Ino
+		r.ext4ToLayer[ext4Ino] = prev.TreeIno
+		r.reusedLayer[prev.TreeIno] = ext4Ino
 	}
 }
 
 func (r *diffReplayer) buildDesiredSlotsIncremental() {
 	for d := range r.inc.DirtyDirs {
 		curDir := r.inc.Updated[d]
-		if curDir == nil || curDir.Kind != layer.KindDir {
+		if curDir == nil || curDir.Kind != fstree.KindDir {
 			continue
 		}
 		parentLayer, hasParentLayer := r.ext4ToLayer[d]
-		var slotMap map[string]layer.Ino
+		var slotMap map[string]fstree.Ino
 		if hasParentLayer {
-			slotMap = make(map[string]layer.Ino, len(curDir.Entries))
+			slotMap = make(map[string]fstree.Ino, len(curDir.Entries))
 		}
 		for _, de := range curDir.Entries {
 			r.affectedDesiredCount[de.Ext4Ino]++
@@ -186,15 +186,15 @@ func (r *diffReplayer) buildDesiredSlotsIncremental() {
 }
 
 func (r *diffReplayer) stashUnplacedReusedIncremental(ctx context.Context) error {
-	reusedLayerInos := make([]layer.Ino, 0, len(r.reusedLayer))
+	reusedTreeInos := make([]fstree.Ino, 0, len(r.reusedLayer))
 	for layerIno := range r.reusedLayer {
-		if layerIno != layer.RootIno {
-			reusedLayerInos = append(reusedLayerInos, layerIno)
+		if layerIno != fstree.RootIno {
+			reusedTreeInos = append(reusedTreeInos, layerIno)
 		}
 	}
-	slices.Sort(reusedLayerInos)
+	slices.Sort(reusedTreeInos)
 
-	for _, layerIno := range reusedLayerInos {
+	for _, layerIno := range reusedTreeInos {
 		links := r.tracker.inoLinks[layerIno]
 		if len(links) == 0 {
 			continue
@@ -215,12 +215,12 @@ func (r *diffReplayer) stashUnplacedReusedIncremental(ctx context.Context) error
 		}
 		src := links[0]
 		tmpName := r.tracker.allocTempName(layerIno)
-		if err := r.renameOp(ctx, src.parent, src.name, layer.RootIno, tmpName); err != nil {
+		if err := r.renameOp(ctx, src.parent, src.name, fstree.RootIno, tmpName); err != nil {
 			return fmt.Errorf("stash inode %d (%q): %w", layerIno, src.name, err)
 		}
 		r.tracker.recordStash(src, layerIno, tmpName)
 		r.mutatedDirs[src.parent] = true
-		r.mutatedDirs[layer.RootIno] = true
+		r.mutatedDirs[fstree.RootIno] = true
 	}
 	return nil
 }
@@ -258,7 +258,7 @@ func (r *diffReplayer) reconcileTreeIncremental(ctx context.Context) error {
 			if err := r.placeDirEntry(ctx, parentLayer, de.Name, child); err != nil {
 				return err
 			}
-			if child.Kind == layer.KindDir {
+			if child.Kind == fstree.KindDir {
 				if _, isDirty := r.inc.DirtyDirs[child.Ext4Ino]; isDirty && !visitedDirs[child.Ext4Ino] {
 					visitedDirs[child.Ext4Ino] = true
 					queue = append(queue, r.inc.Updated[child.Ext4Ino])
@@ -288,7 +288,7 @@ func (r *diffReplayer) syncMetadataIncremental(ctx context.Context, touchedInode
 	}
 
 	for dirLayer := range r.mutatedDirs {
-		if r.tracker != nil && dirLayer != layer.RootIno && len(r.tracker.inoLinks[dirLayer]) == 0 {
+		if r.tracker != nil && dirLayer != fstree.RootIno && len(r.tracker.inoLinks[dirLayer]) == 0 {
 			continue
 		}
 		ext4Ino, ok := r.reusedLayer[dirLayer]
@@ -314,7 +314,7 @@ func (r *diffReplayer) syncMetadataIncremental(ctx context.Context, touchedInode
 	if r.tracker != nil && len(metaTargets) > 1 {
 		depthOf := func(ino *ParsedInode) int {
 			lino := r.layerInoOf(ino.Ext4Ino)
-			if ino.Kind == layer.KindDir {
+			if ino.Kind == fstree.KindDir {
 				return r.tracker.depthOfDir(lino)
 			}
 			best := 0

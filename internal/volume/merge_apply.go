@@ -7,10 +7,10 @@ import (
 	"io"
 	"slices"
 
-	"github.com/starsrc/bowl/internal/layer"
+	"github.com/starsrc/bowl/internal/volume/fstree"
 )
 
-func (s *Store) applyMergePlan(ctx context.Context, srcLayer layer.LayerID, u *tempUpper, plan mergePlan) error {
+func (s *Store) applyMergePlan(ctx context.Context, srcLayer fstree.TreeID, u *tempUpper, plan mergePlan) error {
 	for _, p := range plan.deletes {
 		if err := deletePathInUpper(ctx, u, p); err != nil {
 			return err
@@ -29,49 +29,49 @@ func deletePathInUpper(ctx context.Context, u *tempUpper, cleanPath string) erro
 		return nil
 	}
 	dirs, name := splitCleanPath(cleanPath)
-	parentIno := layer.RootIno
+	parentIno := fstree.RootIno
 	for _, dirName := range dirs {
 		attr, err := u.lookup(ctx, parentIno, dirName)
 		if isMissingPathErr(err) {
 			return nil
 		}
 		if err != nil {
-			return mapLayerErr(err)
+			return mapTreeErr(err)
 		}
-		if attr.Kind != layer.KindDir {
+		if attr.Kind != fstree.KindDir {
 			return nil
 		}
 		parentIno = attr.Ino
 	}
 	attr, err := u.lookup(ctx, parentIno, name)
-	if errors.Is(err, layer.ErrNotFound) {
+	if errors.Is(err, fstree.ErrNotFound) {
 		return nil
 	}
 	if err != nil {
-		return mapLayerErr(err)
+		return mapTreeErr(err)
 	}
-	if attr.Kind == layer.KindDir {
+	if attr.Kind == fstree.KindDir {
 		err := u.Rmdir(ctx, parentIno, name)
-		if errors.Is(err, layer.ErrNotEmpty) || errors.Is(err, layer.ErrNotFound) {
+		if errors.Is(err, fstree.ErrNotEmpty) || errors.Is(err, fstree.ErrNotFound) {
 			return nil
 		}
-		return mapLayerErr(err)
+		return mapTreeErr(err)
 	}
-	if err := u.Unlink(ctx, parentIno, name); err != nil && !errors.Is(err, layer.ErrNotFound) {
-		return mapLayerErr(err)
+	if err := u.Unlink(ctx, parentIno, name); err != nil && !errors.Is(err, fstree.ErrNotFound) {
+		return mapTreeErr(err)
 	}
 	return nil
 }
 
-func (s *Store) copyEntryToUpper(ctx context.Context, srcLayer layer.LayerID, u *tempUpper, cleanPath string) error {
+func (s *Store) copyEntryToUpper(ctx context.Context, srcLayer fstree.TreeID, u *tempUpper, cleanPath string) error {
 	if cleanPath == "/" {
 		return nil
 	}
-	srcAttr, err := s.layers.ResolvePath(ctx, srcLayer, cleanPath, false)
+	srcAttr, err := s.trees.ResolvePath(ctx, srcLayer, cleanPath, false)
 	if err != nil {
-		return mapLayerErr(err)
+		return mapTreeErr(err)
 	}
-	srcXattrs, err := readAllXattrs(ctx, s.layers, srcLayer, srcAttr.Ino)
+	srcXattrs, err := readAllXattrs(ctx, s.trees, srcLayer, srcAttr.Ino)
 	if err != nil {
 		return err
 	}
@@ -82,8 +82,8 @@ func (s *Store) copyEntryToUpper(ctx context.Context, srcLayer layer.LayerID, u 
 
 	dstAttr, err := u.lookup(ctx, parentIno, name)
 	dstExists := err == nil
-	if err != nil && !errors.Is(err, layer.ErrNotFound) {
-		return mapLayerErr(err)
+	if err != nil && !errors.Is(err, fstree.ErrNotFound) {
+		return mapTreeErr(err)
 	}
 	if dstExists && dstAttr.Kind != srcAttr.Kind {
 		if err := u.removeEntryRecursive(ctx, parentIno, name, dstAttr); err != nil {
@@ -101,80 +101,80 @@ func (s *Store) copyEntryToUpper(ctx context.Context, srcLayer layer.LayerID, u 
 
 func (s *Store) materializeEntry(
 	ctx context.Context,
-	srcLayer layer.LayerID,
-	srcAttr layer.Attr,
+	srcLayer fstree.TreeID,
+	srcAttr fstree.Attr,
 	u *tempUpper,
-	parentIno layer.Ino,
+	parentIno fstree.Ino,
 	name string,
-	dstAttr layer.Attr,
+	dstAttr fstree.Attr,
 	dstExists bool,
-) (layer.Attr, error) {
+) (fstree.Attr, error) {
 	createMeta := createMetaFromAttr(srcAttr)
 	switch srcAttr.Kind {
-	case layer.KindDir:
+	case fstree.KindDir:
 		if dstExists {
 			return mapAttrErr(u.SetAttr(ctx, dstAttr.Ino, setAttrFromAttr(srcAttr)))
 		}
 		return mapAttrErr(u.Mkdir(ctx, parentIno, name, createMeta))
-	case layer.KindRegular:
+	case fstree.KindRegular:
 		if !dstExists {
 			created, err := u.CreateFile(ctx, parentIno, name, createMeta)
 			if err != nil {
-				return layer.Attr{}, mapLayerErr(err)
+				return fstree.Attr{}, mapTreeErr(err)
 			}
 			dstAttr = created
 		}
-		reader := &layerFileReader{ctx: ctx, layers: s.layers, layerID: srcLayer, ino: srcAttr.Ino, size: srcAttr.Size}
+		reader := &treeFileReader{ctx: ctx, trees: s.trees, treeID: srcLayer, ino: srcAttr.Ino, size: srcAttr.Size}
 		if _, err := u.writeFile(ctx, dstAttr.Ino, reader); err != nil {
-			return layer.Attr{}, mapLayerErr(err)
+			return fstree.Attr{}, mapTreeErr(err)
 		}
 		return mapAttrErr(u.SetAttr(ctx, dstAttr.Ino, setAttrFromAttr(srcAttr)))
-	case layer.KindSymlink:
-		target, err := s.layers.ReadLink(ctx, srcLayer, srcAttr.Ino)
+	case fstree.KindSymlink:
+		target, err := s.trees.ReadLink(ctx, srcLayer, srcAttr.Ino)
 		if err != nil {
-			return layer.Attr{}, mapLayerErr(err)
+			return fstree.Attr{}, mapTreeErr(err)
 		}
 		if err := unlinkIfExists(ctx, u, parentIno, name, dstExists); err != nil {
-			return layer.Attr{}, err
+			return fstree.Attr{}, err
 		}
 		return mapAttrErr(u.Symlink(ctx, parentIno, name, target, createMeta))
 	default:
 		if err := unlinkIfExists(ctx, u, parentIno, name, dstExists); err != nil {
-			return layer.Attr{}, err
+			return fstree.Attr{}, err
 		}
 		return mapAttrErr(u.Mknod(ctx, parentIno, name, srcAttr.Kind, createMeta))
 	}
 }
 
-func unlinkIfExists(ctx context.Context, u *tempUpper, parentIno layer.Ino, name string, exists bool) error {
+func unlinkIfExists(ctx context.Context, u *tempUpper, parentIno fstree.Ino, name string, exists bool) error {
 	if !exists {
 		return nil
 	}
-	return mapLayerErr(u.Unlink(ctx, parentIno, name))
+	return mapTreeErr(u.Unlink(ctx, parentIno, name))
 }
 
-func mapAttrErr(attr layer.Attr, err error) (layer.Attr, error) {
+func mapAttrErr(attr fstree.Attr, err error) (fstree.Attr, error) {
 	if err != nil {
-		return layer.Attr{}, mapLayerErr(err)
+		return fstree.Attr{}, mapTreeErr(err)
 	}
 	return attr, nil
 }
 
-func entriesIdenticalAtPath(ctx context.Context, layers layerStore, oursLayer, theirsLayer layer.LayerID, p string, kind layer.Kind) (bool, error) {
-	if kind != layer.KindDir {
+func entriesIdenticalAtPath(ctx context.Context, layers treeStore, oursLayer, theirsLayer fstree.TreeID, p string, kind fstree.Kind) (bool, error) {
+	if kind != fstree.KindDir {
 		entries, err := layers.Diff(ctx, oursLayer, theirsLayer, p)
 		if err != nil {
-			return false, mapLayerErr(err)
+			return false, mapTreeErr(err)
 		}
-		return !slices.ContainsFunc(entries, func(e layer.DiffEntry) bool { return e.Path == p }), nil
+		return !slices.ContainsFunc(entries, func(e fstree.DiffEntry) bool { return e.Path == p }), nil
 	}
 	a, err := layers.ResolvePath(ctx, oursLayer, p, false)
 	if err != nil {
-		return false, mapLayerErr(err)
+		return false, mapTreeErr(err)
 	}
 	b, err := layers.ResolvePath(ctx, theirsLayer, p, false)
 	if err != nil {
-		return false, mapLayerErr(err)
+		return false, mapTreeErr(err)
 	}
 	if a.Mode != b.Mode || a.UID != b.UID || a.GID != b.GID {
 		return false, nil
@@ -182,14 +182,14 @@ func entriesIdenticalAtPath(ctx context.Context, layers layerStore, oursLayer, t
 	return xattrsEqual(ctx, layers, oursLayer, a.Ino, theirsLayer, b.Ino)
 }
 
-func xattrsEqual(ctx context.Context, layers layerStore, layerA layer.LayerID, inoA layer.Ino, layerB layer.LayerID, inoB layer.Ino) (bool, error) {
+func xattrsEqual(ctx context.Context, layers treeStore, layerA fstree.TreeID, inoA fstree.Ino, layerB fstree.TreeID, inoB fstree.Ino) (bool, error) {
 	namesA, err := layers.ListXattr(ctx, layerA, inoA)
 	if err != nil {
-		return false, mapLayerErr(err)
+		return false, mapTreeErr(err)
 	}
 	namesB, err := layers.ListXattr(ctx, layerB, inoB)
 	if err != nil {
-		return false, mapLayerErr(err)
+		return false, mapTreeErr(err)
 	}
 	slices.Sort(namesA)
 	slices.Sort(namesB)
@@ -199,11 +199,11 @@ func xattrsEqual(ctx context.Context, layers layerStore, layerA layer.LayerID, i
 	for _, name := range namesA {
 		valA, err := layers.GetXattr(ctx, layerA, inoA, name)
 		if err != nil {
-			return false, mapLayerErr(err)
+			return false, mapTreeErr(err)
 		}
 		valB, err := layers.GetXattr(ctx, layerB, inoB, name)
 		if err != nil {
-			return false, mapLayerErr(err)
+			return false, mapTreeErr(err)
 		}
 		if !bytes.Equal(valA, valB) {
 			return false, nil
@@ -212,49 +212,49 @@ func xattrsEqual(ctx context.Context, layers layerStore, layerA layer.LayerID, i
 	return true, nil
 }
 
-func readAllXattrs(ctx context.Context, layers layerStore, layerID layer.LayerID, ino layer.Ino) (map[string][]byte, error) {
-	names, err := layers.ListXattr(ctx, layerID, ino)
+func readAllXattrs(ctx context.Context, layers treeStore, treeID fstree.TreeID, ino fstree.Ino) (map[string][]byte, error) {
+	names, err := layers.ListXattr(ctx, treeID, ino)
 	if err != nil {
-		return nil, mapLayerErr(err)
+		return nil, mapTreeErr(err)
 	}
 	if len(names) == 0 {
 		return nil, nil
 	}
 	out := make(map[string][]byte, len(names))
 	for _, name := range names {
-		val, err := layers.GetXattr(ctx, layerID, ino, name)
+		val, err := layers.GetXattr(ctx, treeID, ino, name)
 		if err != nil {
-			return nil, mapLayerErr(err)
+			return nil, mapTreeErr(err)
 		}
 		out[name] = val
 	}
 	return out, nil
 }
 
-func syncUpperXattrs(ctx context.Context, u *tempUpper, ino layer.Ino, want map[string][]byte) error {
+func syncUpperXattrs(ctx context.Context, u *tempUpper, ino fstree.Ino, want map[string][]byte) error {
 	existing, err := u.listXattr(ctx, ino)
 	if err != nil {
-		return mapLayerErr(err)
+		return mapTreeErr(err)
 	}
 	for _, name := range existing {
 		if _, ok := want[name]; ok {
 			continue
 		}
 		if err := u.RemoveXattr(ctx, ino, name); err != nil {
-			return mapLayerErr(err)
+			return mapTreeErr(err)
 		}
 	}
 	for name, val := range want {
 		if err := u.SetXattr(ctx, ino, name, val); err != nil {
-			return mapLayerErr(err)
+			return mapTreeErr(err)
 		}
 	}
 	return nil
 }
 
-func createMetaFromAttr(a layer.Attr) layer.CreateMeta {
+func createMetaFromAttr(a fstree.Attr) fstree.CreateMeta {
 	atime, mtime, ctime := a.Atime, a.Mtime, a.Ctime
-	return layer.CreateMeta{
+	return fstree.CreateMeta{
 		Mode:  a.Mode,
 		UID:   a.UID,
 		GID:   a.GID,
@@ -265,10 +265,10 @@ func createMetaFromAttr(a layer.Attr) layer.CreateMeta {
 	}
 }
 
-func setAttrFromAttr(a layer.Attr) layer.SetAttrInput {
+func setAttrFromAttr(a fstree.Attr) fstree.SetAttrInput {
 	mode, uid, gid, rdev := a.Mode, a.UID, a.GID, a.Rdev
 	atime, mtime := a.Atime, a.Mtime
-	return layer.SetAttrInput{
+	return fstree.SetAttrInput{
 		Mode:  &mode,
 		UID:   &uid,
 		GID:   &gid,
@@ -278,16 +278,16 @@ func setAttrFromAttr(a layer.Attr) layer.SetAttrInput {
 	}
 }
 
-type layerFileReader struct {
-	ctx     context.Context
-	layers  layerStore
-	layerID layer.LayerID
-	ino     layer.Ino
+type treeFileReader struct {
+	ctx    context.Context
+	trees  treeStore
+	treeID fstree.TreeID
+	ino     fstree.Ino
 	size    int64
 	off     int64
 }
 
-func (r *layerFileReader) Read(p []byte) (int, error) {
+func (r *treeFileReader) Read(p []byte) (int, error) {
 	if r.off >= r.size {
 		return 0, io.EOF
 	}
@@ -297,7 +297,7 @@ func (r *layerFileReader) Read(p []byte) (int, error) {
 	if rem := r.size - r.off; int64(len(p)) > rem {
 		p = p[:rem]
 	}
-	n, err := r.layers.ReadAt(r.ctx, r.layerID, r.ino, p, r.off)
+	n, err := r.trees.ReadAt(r.ctx, r.treeID, r.ino, p, r.off)
 	r.off += int64(n)
 	if err != nil {
 		return n, err

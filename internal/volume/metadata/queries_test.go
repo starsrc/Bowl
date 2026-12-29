@@ -13,6 +13,12 @@ import (
 
 func mustInsertVolume(t *testing.T, q *sqlcgen.Queries, arg sqlcgen.InsertVolumeParams) sqlcgen.VolumeVolume {
 	t.Helper()
+	if arg.LayerRefs == nil {
+		arg.LayerRefs = []string{}
+	}
+	if len(arg.RuntimeJson) == 0 {
+		arg.RuntimeJson = []byte("{}")
+	}
 	v, err := q.InsertVolume(t.Context(), arg)
 	if err != nil {
 		t.Fatalf("InsertVolume(%q) error = %v", arg.ID, err)
@@ -69,9 +75,11 @@ func TestVolumeQueries(t *testing.T) {
 		UpdatedAtNs:   200,
 		Kind:          "rootfs",
 		ImageRef:      "alpine:3.20",
+		LayerRefs:     []string{"oci://alpine:3.20"},
+		RuntimeJson:   []byte(`{"workdir":"/"}`),
 	})
-	if v2.Kind != "rootfs" || v2.ImageRef != "alpine:3.20" {
-		t.Errorf("InsertVolume(vol-2) = %+v, want kind=rootfs imageRef=alpine:3.20", v2)
+	if v2.Kind != "rootfs" || v2.ImageRef != "alpine:3.20" || !slices.Equal(v2.LayerRefs, []string{"oci://alpine:3.20"}) {
+		t.Errorf("InsertVolume(vol-2) = %+v, want kind=rootfs imageRef=alpine:3.20 layerRefs=[oci://alpine:3.20]", v2)
 	}
 
 	gotV1, err := q.GetVolume(ctx, "vol-1")

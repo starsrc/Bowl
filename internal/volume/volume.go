@@ -1,8 +1,11 @@
 package volume
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
+	"slices"
 
 	"github.com/starsrc/bowl/internal/volume/fstree"
 	"github.com/starsrc/bowl/internal/volume/metadata/sqlcgen"
@@ -12,7 +15,7 @@ type CreateOptions struct {
 	ID            VolumeID
 	Name          string
 	Kind          Kind
-	Rootfs        *RootfsSource
+	Composed      *ComposedSource
 	DefaultBranch string
 	Quota         Quota
 	Message       string
@@ -24,7 +27,9 @@ type volumeSpec struct {
 	name          string
 	kind          Kind
 	imageRef      string
-	parentTreeID fstree.TreeID
+	layerRefs     []string
+	runtimeJSON   []byte
+	parentTreeID  fstree.TreeID
 	initialUsage  Usage
 	defaultBranch string
 	quota         Quota
@@ -46,29 +51,29 @@ func (s *Store) CreateVolume(ctx context.Context, opts CreateOptions) (Volume, C
 		return Volume{}, Commit{}, err
 	}
 
-	layerMeta, err := s.createInitialTree(ctx, spec.parentTreeID)
+	treeMeta, err := s.createInitialTree(ctx, spec.parentTreeID)
 	if err != nil {
 		return Volume{}, Commit{}, mapTreeErr(err)
 	}
 	committed := false
 	defer func() {
 		if !committed {
-			s.reclaimTreeBestEffort(ctx, layerMeta.ID)
+			s.reclaimTreeBestEffort(ctx, treeMeta.ID)
 		}
 	}()
 
-	if _, err := s.trees.Seal(ctx, layerMeta.ID); err != nil {
+	if _, err := s.trees.Seal(ctx, treeMeta.ID); err != nil {
 		return Volume{}, Commit{}, mapTreeErr(err)
 	}
 	if _, _, err := s.buildTreeCache(ctx, layerCacheBuildRequest{
-		TreeID:       layerMeta.ID,
-		ParentTreeID: spec.parentTreeID,
+		TreeID:        treeMeta.ID,
+		ParentTreeID:  spec.parentTreeID,
 		DiskSizeBytes: spec.quota.MaxBytes,
 	}); err != nil {
 		return Volume{}, Commit{}, mapTreeErr(err)
 	}
 
-	vol, commit, err := s.insertVolume(ctx, spec, commitID, layerMeta.ID, opts.Message, opts.Author)
+	vol, commit, err := s.insertVolume(ctx, spec, commitID, treeMeta.ID, opts.Message, opts.Author)
 	if err != nil {
 		return Volume{}, Commit{}, err
 	}
@@ -84,13 +89,15 @@ func (s *Store) newVolumeSpec(opts CreateOptions) (volumeSpec, error) {
 		id:            opts.ID,
 		name:          opts.Name,
 		kind:          opts.Kind,
+		layerRefs:     []string{},
+		runtimeJSON:   []byte("{}"),
 		defaultBranch: opts.DefaultBranch,
 		quota:         s.normalizeQuota(opts.Quota),
 	}
 	if spec.kind == "" {
 		spec.kind = KindData
 	}
-	if err := spec.applySource(opts.Rootfs); err != nil {
+	if err := spec.applySource(opts.Composed); err != nil {
 		return volumeSpec{}, err
 	}
 	if spec.id == "" {
@@ -110,43 +117,62 @@ func (s *Store) newVolumeSpec(opts CreateOptions) (volumeSpec, error) {
 	return spec, nil
 }
 
-func (spec *volumeSpec) applySource(rootfs *RootfsSource) error {
+func (spec *volumeSpec) applySource(composed *ComposedSource) error {
 	switch spec.kind {
 	case KindData:
-		if rootfs != nil {
-			return fmt.Errorf("%w: rootfs source is only valid for rootfs volumes", ErrInvalidInput)
+		if composed == nil {
+			return nil
 		}
-		return nil
-	case KindRootfs:
-		if err := validateRootfsSource(rootfs, spec.quota); err != nil {
+		if err := validateComposedSource(composed, spec.quota, false); err != nil {
 			return err
 		}
-		spec.imageRef = rootfs.ImageRef
-		spec.parentTreeID = rootfs.BaseTreeID
-		spec.initialUsage = rootfs.BaseUsage
-		return nil
+	case KindRootfs:
+		if err := validateComposedSource(composed, spec.quota, true); err != nil {
+			return err
+		}
 	default:
 		return fmt.Errorf("%w: invalid volume kind %q", ErrInvalidInput, spec.kind)
 	}
+
+	spec.imageRef = composed.ImageRef
+	if len(composed.LayerRefs) > 0 {
+		spec.layerRefs = slices.Clone(composed.LayerRefs)
+	}
+	if len(bytes.TrimSpace(composed.RuntimeJSON)) > 0 {
+		spec.runtimeJSON = bytes.Clone(bytes.TrimSpace(composed.RuntimeJSON))
+	}
+	spec.parentTreeID = composed.BaseTreeID
+	spec.initialUsage = composed.BaseUsage
+	return nil
 }
 
-func validateRootfsSource(rootfs *RootfsSource, quota Quota) error {
-	if rootfs == nil {
-		return fmt.Errorf("%w: rootfs source is required for rootfs volumes", ErrInvalidInput)
+func validateComposedSource(src *ComposedSource, quota Quota, requireRef bool) error {
+	if src == nil {
+		return fmt.Errorf("%w: composed source is required for rootfs volumes", ErrInvalidInput)
 	}
-	if err := validateNonEmptyText("image ref", rootfs.ImageRef); err != nil {
-		return err
+	if requireRef && src.ImageRef == "" && len(src.LayerRefs) == 0 {
+		return fmt.Errorf("%w: image ref or layer refs required for rootfs volumes", ErrInvalidInput)
 	}
-	if err := fstree.ValidateTreeID(rootfs.BaseTreeID); err != nil {
+	for i, ref := range src.LayerRefs {
+		if err := validateNonEmptyText(fmt.Sprintf("layer ref[%d]", i), ref); err != nil {
+			return err
+		}
+	}
+	if trimmed := bytes.TrimSpace(src.RuntimeJSON); len(trimmed) > 0 {
+		if !json.Valid(trimmed) {
+			return fmt.Errorf("%w: runtime json is not valid JSON", ErrInvalidInput)
+		}
+	}
+	if err := fstree.ValidateTreeID(src.BaseTreeID); err != nil {
 		return fmt.Errorf("%w: %w", ErrInvalidInput, err)
 	}
-	if rootfs.BaseUsage.Bytes < 0 || rootfs.BaseUsage.Files < 0 {
-		return fmt.Errorf("%w: rootfs base usage must not be negative", ErrInvalidInput)
+	if src.BaseUsage.Bytes < 0 || src.BaseUsage.Files < 0 {
+		return fmt.Errorf("%w: base usage must not be negative", ErrInvalidInput)
 	}
-	if quota.MaxBytes > 0 && rootfs.BaseUsage.Bytes > quota.MaxBytes {
+	if quota.MaxBytes > 0 && src.BaseUsage.Bytes > quota.MaxBytes {
 		return ErrQuotaExceeded
 	}
-	if quota.MaxFiles > 0 && rootfs.BaseUsage.Files > quota.MaxFiles {
+	if quota.MaxFiles > 0 && src.BaseUsage.Files > quota.MaxFiles {
 		return ErrQuotaExceeded
 	}
 	return nil
@@ -172,6 +198,8 @@ func (s *Store) insertVolume(ctx context.Context, spec volumeSpec, commitID Comm
 			Name:          spec.name,
 			Kind:          string(spec.kind),
 			ImageRef:      spec.imageRef,
+			LayerRefs:     spec.layerRefs,
+			RuntimeJson:   spec.runtimeJSON,
 			DefaultBranch: spec.defaultBranch,
 			MaxBytes:      spec.quota.MaxBytes,
 			MaxFiles:      spec.quota.MaxFiles,
@@ -187,7 +215,7 @@ func (s *Store) insertVolume(ctx context.Context, spec volumeSpec, commitID Comm
 		commitRow, err = q.InsertCommit(ctx, sqlcgen.InsertCommitParams{
 			ID:            string(commitID),
 			VolumeID:      string(spec.id),
-			TreeID:       string(treeID),
+			TreeID:        string(treeID),
 			ParentIDs:     []string{},
 			Message:       message,
 			Author:        author,
@@ -312,11 +340,11 @@ func (s *Store) DeleteVolume(ctx context.Context, id VolumeID) error {
 		if activeMounts > 0 {
 			return ErrMountActive
 		}
-		volLayers, err := q.ListVolumeTreesForReclaim(ctx, string(id))
+		volTrees, err := q.ListVolumeTreesForReclaim(ctx, string(id))
 		if err != nil {
 			return err
 		}
-		reclaimed = append(reclaimed, volLayers...)
+		reclaimed = append(reclaimed, volTrees...)
 		_, err = q.DeleteVolume(ctx, string(id))
 		return err
 	})
@@ -344,6 +372,8 @@ func volumeFromRow(row sqlcgen.VolumeVolume) Volume {
 		Name:          row.Name,
 		Kind:          Kind(row.Kind),
 		ImageRef:      row.ImageRef,
+		LayerRefs:     slices.Clone(row.LayerRefs),
+		RuntimeJSON:   bytes.Clone(row.RuntimeJson),
 		DefaultBranch: row.DefaultBranch,
 		Quota: Quota{
 			MaxBytes: row.MaxBytes,

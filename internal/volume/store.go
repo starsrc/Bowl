@@ -311,8 +311,10 @@ func (s *Store) reclaimTree(ctx context.Context, treeID fstree.TreeID) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := s.deleteTreeCache(ctx, treeID); err != nil {
-		return fmt.Errorf("delete tree cache %s: %w", treeID, err)
+	if s.db != nil {
+		if err := s.deleteTreeCache(ctx, treeID); err != nil {
+			return fmt.Errorf("delete tree cache %s: %w", treeID, err)
+		}
 	}
 	if err := s.trees.Delete(ctx, treeID); err != nil && !errors.Is(err, fstree.ErrNotFound) {
 		return fmt.Errorf("delete tree %s: %w", treeID, err)

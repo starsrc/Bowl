@@ -75,8 +75,8 @@ func (m *mockVolumeStore) CreateVolume(_ context.Context, opts volume.CreateOpti
 	if kind == "" {
 		kind = volume.KindData
 	}
-	if kind == volume.KindRootfs && opts.Rootfs == nil {
-		return volume.Volume{}, volume.Commit{}, fmt.Errorf("%w: rootfs source required", volume.ErrInvalidInput)
+	if kind == volume.KindRootfs && opts.Composed == nil {
+		return volume.Volume{}, volume.Commit{}, fmt.Errorf("%w: composed source required", volume.ErrInvalidInput)
 	}
 	id := opts.ID
 	if id == "" {
@@ -91,18 +91,24 @@ func (m *mockVolumeStore) CreateVolume(_ context.Context, opts volume.CreateOpti
 	}
 	now := time.Now().UTC()
 	var imgRef string
+	var layerRefs []string
+	var runtimeJSON []byte
 	var usage volume.Usage
 	var baseTree volume.TreeID = "tree-init"
-	if opts.Rootfs != nil {
-		imgRef = opts.Rootfs.ImageRef
-		usage = opts.Rootfs.BaseUsage
-		baseTree = opts.Rootfs.BaseTreeID
+	if opts.Composed != nil {
+		imgRef = opts.Composed.ImageRef
+		layerRefs = slices.Clone(opts.Composed.LayerRefs)
+		runtimeJSON = bytes.Clone(opts.Composed.RuntimeJSON)
+		usage = opts.Composed.BaseUsage
+		baseTree = opts.Composed.BaseTreeID
 	}
 	vol := volume.Volume{
 		ID:            id,
 		Name:          opts.Name,
 		Kind:          kind,
 		ImageRef:      imgRef,
+		LayerRefs:     layerRefs,
+		RuntimeJSON:   runtimeJSON,
 		DefaultBranch: defBranch,
 		Quota:         opts.Quota,
 		CreatedAt:     now,

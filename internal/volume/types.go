@@ -55,10 +55,12 @@ type Quota struct {
 	MaxFiles int64
 }
 
-type RootfsSource struct {
-	ImageRef   string
-	BaseTreeID TreeID
-	BaseUsage  Usage
+type ComposedSource struct {
+	BaseTreeID  TreeID
+	BaseUsage   Usage
+	ImageRef    string
+	LayerRefs   []string
+	RuntimeJSON []byte
 }
 
 type Volume struct {
@@ -66,6 +68,8 @@ type Volume struct {
 	Name          string
 	Kind          Kind
 	ImageRef      string
+	LayerRefs     []string
+	RuntimeJSON   []byte
 	DefaultBranch string
 	Quota         Quota
 	CreatedAt     time.Time

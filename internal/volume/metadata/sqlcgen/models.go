@@ -71,4 +71,6 @@ type VolumeVolume struct {
 	UpdatedAtNs   int64
 	Kind          string
 	ImageRef      string
+	LayerRefs     []string
+	RuntimeJson   []byte
 }

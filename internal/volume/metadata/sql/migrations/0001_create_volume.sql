@@ -9,7 +9,9 @@ CREATE TABLE IF NOT EXISTS volume.volumes (
     created_at_ns   BIGINT NOT NULL,
     updated_at_ns   BIGINT NOT NULL,
     kind            TEXT NOT NULL DEFAULT 'data' CHECK (kind IN ('data', 'rootfs')),
-    image_ref       TEXT NOT NULL DEFAULT ''
+    image_ref       TEXT NOT NULL DEFAULT '',
+    layer_refs      TEXT[] NOT NULL DEFAULT '{}',
+    runtime_json    JSONB NOT NULL DEFAULT '{}'::jsonb
 );
 
 CREATE TABLE IF NOT EXISTS volume.commits (

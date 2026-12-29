@@ -120,11 +120,11 @@ func TestCreateVolumeRootfsAndSyncLayerCache(t *testing.T) {
 		opts CreateOptions
 	}{
 		{"invalid kind", CreateOptions{Kind: Kind("invalid")}},
-		{"data with rootfs", CreateOptions{Kind: KindData, Rootfs: &RootfsSource{ImageRef: "alpine:3.20", BaseTreeID: "base-layer"}}},
 		{"rootfs nil source", CreateOptions{Kind: KindRootfs}},
-		{"rootfs empty image ref", CreateOptions{Kind: KindRootfs, Rootfs: &RootfsSource{ImageRef: "", BaseTreeID: "base-layer"}}},
-		{"rootfs empty base layer", CreateOptions{Kind: KindRootfs, Rootfs: &RootfsSource{ImageRef: "alpine:3.20", BaseTreeID: ""}}},
-		{"rootfs negative base usage", CreateOptions{Kind: KindRootfs, Rootfs: &RootfsSource{ImageRef: "alpine:3.20", BaseTreeID: "base-layer", BaseUsage: Usage{Bytes: -1}}}},
+		{"rootfs empty refs", CreateOptions{Kind: KindRootfs, Composed: &ComposedSource{BaseTreeID: "base-tree"}}},
+		{"rootfs empty base tree", CreateOptions{Kind: KindRootfs, Composed: &ComposedSource{ImageRef: "alpine:3.20", BaseTreeID: ""}}},
+		{"rootfs negative base usage", CreateOptions{Kind: KindRootfs, Composed: &ComposedSource{ImageRef: "alpine:3.20", BaseTreeID: "base-tree", BaseUsage: Usage{Bytes: -1}}}},
+		{"data composed invalid runtime json", CreateOptions{Kind: KindData, Composed: &ComposedSource{BaseTreeID: "base-tree", RuntimeJSON: []byte("{bad")}}},
 	}
 	for _, tt := range invalid {
 		if _, _, err := env.store.CreateVolume(ctx, tt.opts); !errors.Is(err, ErrInvalidInput) {
@@ -148,9 +148,9 @@ func TestCreateVolumeRootfsAndSyncLayerCache(t *testing.T) {
 	}
 
 	if _, _, err := env.store.CreateVolume(ctx, CreateOptions{
-		Kind:   KindRootfs,
-		Quota:  Quota{MaxBytes: 5},
-		Rootfs: &RootfsSource{ImageRef: "alpine:3.20", BaseTreeID: baseLayer.ID, BaseUsage: Usage{Bytes: 10, Files: 1}},
+		Kind:     KindRootfs,
+		Quota:    Quota{MaxBytes: 5},
+		Composed: &ComposedSource{ImageRef: "alpine:3.20", BaseTreeID: baseLayer.ID, BaseUsage: Usage{Bytes: 10, Files: 1}},
 	}); !errors.Is(err, ErrQuotaExceeded) {
 		t.Errorf("CreateVolume(rootfs base usage > quota) error = %v, want ErrQuotaExceeded", err)
 	}
@@ -168,13 +168,19 @@ func TestCreateVolumeRootfsAndSyncLayerCache(t *testing.T) {
 	}
 
 	rootfsVol, rootfsCommit := env.createVolume(t, CreateOptions{
-		Name:   "rootfs-sb",
-		Kind:   KindRootfs,
-		Quota:  Quota{MaxBytes: 200 << 20, MaxFiles: 100},
-		Rootfs: &RootfsSource{ImageRef: "alpine:3.20", BaseTreeID: baseLayer.ID, BaseUsage: Usage{Bytes: 10, Files: 1}},
+		Name:  "rootfs-sb",
+		Kind:  KindRootfs,
+		Quota: Quota{MaxBytes: 200 << 20, MaxFiles: 100},
+		Composed: &ComposedSource{
+			ImageRef:    "alpine:3.20",
+			LayerRefs:   []string{"oci://alpine:3.20", "local://uv:0.6.12"},
+			RuntimeJSON: []byte(`{"path":["/opt/bowl/tools/uv/bin"]}`),
+			BaseTreeID:  baseLayer.ID,
+			BaseUsage:   Usage{Bytes: 10, Files: 1},
+		},
 	})
-	if rootfsVol.Kind != KindRootfs || rootfsVol.ImageRef != "alpine:3.20" {
-		t.Errorf("CreateVolume(rootfs) = %+v, want Kind=rootfs ImageRef=alpine:3.20", rootfsVol)
+	if rootfsVol.Kind != KindRootfs || rootfsVol.ImageRef != "alpine:3.20" || len(rootfsVol.LayerRefs) != 2 {
+		t.Errorf("CreateVolume(rootfs) = %+v, want Kind=rootfs ImageRef=alpine:3.20 LayerRefs=2", rootfsVol)
 	}
 	if want := (Usage{Bytes: 10, Files: 1}); rootfsCommit.Usage != want {
 		t.Errorf("rootfs commit Usage = %+v, want %+v", rootfsCommit.Usage, want)

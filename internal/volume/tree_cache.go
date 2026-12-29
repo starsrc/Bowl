@@ -193,10 +193,10 @@ func (s *Store) synthesizeTransientExt4Image(
 		return nil, ErrNilContext
 	}
 	if err := fstree.ValidateTreeID(lowerTreeID); err != nil {
-		return nil, fmt.Errorf("%w: lower layer id: %w", ErrInvalidInput, err)
+		return nil, fmt.Errorf("%w: lower tree id: %w", ErrInvalidInput, err)
 	}
 	if err := fstree.ValidateTreeID(upperTreeID); err != nil {
-		return nil, fmt.Errorf("%w: upper layer id: %w", ErrInvalidInput, err)
+		return nil, fmt.Errorf("%w: upper tree id: %w", ErrInvalidInput, err)
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err

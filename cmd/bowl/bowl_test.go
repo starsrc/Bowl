@@ -76,12 +76,8 @@ func TestUDSAndEnvAddressing(t *testing.T) {
 				return
 			}
 			writeJSONResp(w, http.StatusOK, api.HealthResponse{
-				Status:         "ok",
-				Driver:         "mock",
-				Database:       "ok",
-				EgressEnabled:  true,
-				IngressEnabled: true,
-				SandboxDomain:  "sandbox.local",
+				Status:   "ok",
+				Database: "ok",
 			})
 		}),
 	}
@@ -97,7 +93,7 @@ func TestUDSAndEnvAddressing(t *testing.T) {
 	if stderr != "" {
 		t.Fatalf("expected empty stderr, got %q", stderr)
 	}
-	if !strings.Contains(stdout, "STATUS") || !strings.Contains(stdout, "mock") || !strings.Contains(stdout, "sandbox.local") {
+	if !strings.Contains(stdout, "STATUS") || !strings.Contains(stdout, "DATABASE") {
 		t.Fatalf("unexpected health output: %q", stdout)
 	}
 
@@ -132,15 +128,12 @@ func TestOutputModesTableQuietJSON(t *testing.T) {
 				{
 					ID:            "vol-2",
 					Name:          "beta",
-					Kind:          "rootfs",
-					ImageRef:      "alpine:latest",
+					Kind:          "data",
 					DefaultBranch: "main",
 					CreatedAt:     now,
 					UpdatedAt:     now,
 				},
 			})
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/images":
-			writeJSONResp(w, http.StatusOK, []api.ImageInfo{})
 		default:
 			http.NotFound(w, r)
 		}
@@ -160,7 +153,7 @@ func TestOutputModesTableQuietJSON(t *testing.T) {
 	if !strings.HasPrefix(lines[0], "ID") || !strings.Contains(lines[0], "DEFAULT_BRANCH") {
 		t.Fatalf("unexpected table header: %q", lines[0])
 	}
-	if !strings.Contains(lines[1], "vol-1") || !strings.Contains(lines[2], "alpine:latest") {
+	if !strings.Contains(lines[1], "vol-1") || !strings.Contains(lines[2], "vol-2") {
 		t.Fatalf("unexpected table rows: %q", stdout)
 	}
 
@@ -182,14 +175,6 @@ func TestOutputModesTableQuietJSON(t *testing.T) {
 	}
 	if len(vols) != 2 || vols[0].ID != "vol-1" || vols[1].ID != "vol-2" {
 		t.Fatalf("unexpected decoded volumes: %+v", vols)
-	}
-
-	code, stdout, stderr = runCLI(t, []string{"--json", "img", "ls"}, nil, env)
-	if code != ExitOK || stderr != "" {
-		t.Fatalf("img ls --json failed: code=%d stderr=%q", code, stderr)
-	}
-	if strings.TrimSpace(stdout) != "[]" {
-		t.Fatalf("expected empty JSON array [], got %q", stdout)
 	}
 }
 
@@ -313,205 +298,6 @@ func TestVolumeFSCatAndWritePiping(t *testing.T) {
 	}
 }
 
-func TestSandboxExecPassthroughExitCodesAndTimeout(t *testing.T) {
-	var lastReq api.ExecRequest
-
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost || r.URL.Path != "/v1/sandboxes/sb-1/exec" {
-			http.NotFound(w, r)
-			return
-		}
-		lastReq = api.ExecRequest{}
-		_ = json.NewDecoder(r.Body).Decode(&lastReq)
-
-		switch lastReq.Command {
-		case "echo-exit":
-			writeJSONResp(w, http.StatusOK, api.ExecResponse{
-				ExitCode: 7,
-				Stdout:   append([]byte("out:"), lastReq.Stdin...),
-				Stderr:   []byte("guest-err\n"),
-			})
-		case "sleep-timeout":
-			writeJSONResp(w, http.StatusOK, api.ExecResponse{
-				ExitCode: -1,
-				Stdout:   []byte("partial"),
-				Stderr:   []byte("slow"),
-				TimedOut: true,
-			})
-		default:
-			writeJSONResp(w, http.StatusOK, api.ExecResponse{
-				ExitCode: 0,
-				Stdout:   []byte("ok"),
-			})
-		}
-	}))
-	defer srv.Close()
-
-	code, stdout, stderr := runCLIWithDeps(
-		t,
-		[]string{"--host", srv.URL, "sb", "exec", "sb-1", "--workdir", "/work", "-e", "A=1", "--timeout", "12s", "--", "echo-exit", "-n", "hi"},
-		Deps{
-			Stdin:      strings.NewReader("piped-in"),
-			IsTerminal: func(io.Reader) bool { return false },
-		},
-	)
-	if code != 7 {
-		t.Fatalf("expected guest exit code 7, got %d", code)
-	}
-	if stdout != "out:piped-in" {
-		t.Fatalf("expected raw stdout out:piped-in, got %q", stdout)
-	}
-	if stderr != "guest-err\n" {
-		t.Fatalf("expected raw guest stderr without bowl prefix, got %q", stderr)
-	}
-	if lastReq.WorkDir != "/work" || lastReq.TimeoutMs != 12000 || len(lastReq.Args) != 2 || lastReq.Args[0] != "-n" || lastReq.Args[1] != "hi" {
-		t.Fatalf("unexpected exec request: %+v", lastReq)
-	}
-	if len(lastReq.Env) != 1 || lastReq.Env[0] != "A=1" {
-		t.Fatalf("unexpected exec env: %+v", lastReq.Env)
-	}
-
-	code, stdout, stderr = runCLIWithDeps(
-		t,
-		[]string{"--host", srv.URL, "sb", "exec", "sb-1", "--", "echo-exit"},
-		Deps{
-			Stdin:      strings.NewReader("ignored-on-tty"),
-			IsTerminal: func(io.Reader) bool { return true },
-		},
-	)
-	if code != 7 || stdout != "out:" {
-		t.Fatalf("expected tty without -i not to read stdin, code=%d stdout=%q", code, stdout)
-	}
-
-	code, stdout, stderr = runCLIWithDeps(
-		t,
-		[]string{"--host", srv.URL, "sb", "exec", "sb-1", "-i", "--", "echo-exit"},
-		Deps{
-			Stdin:      strings.NewReader("forced-in"),
-			IsTerminal: func(io.Reader) bool { return true },
-		},
-	)
-	if code != 7 || stdout != "out:forced-in" {
-		t.Fatalf("expected tty with -i to read stdin, code=%d stdout=%q", code, stdout)
-	}
-
-	code, stdout, stderr = runCLI(
-		t,
-		[]string{"--host", srv.URL, "sb", "exec", "sb-1", "--", "sleep-timeout"},
-		nil,
-		nil,
-	)
-	if code != ExitTimeout {
-		t.Fatalf("expected timeout exit code 124, got %d", code)
-	}
-	if stdout != "partial" || stderr != "slow" {
-		t.Fatalf("expected partial raw stdout/stderr on timeout, stdout=%q stderr=%q", stdout, stderr)
-	}
-
-	code, stdout, stderr = runCLI(
-		t,
-		[]string{"--host", srv.URL, "--json", "sb", "exec", "sb-1", "--", "sleep-timeout"},
-		nil,
-		nil,
-	)
-	if code != ExitTimeout || stderr != "" {
-		t.Fatalf("expected exit 124 and empty stderr in --json mode, code=%d stderr=%q", code, stderr)
-	}
-	var execResp api.ExecResponse
-	if err := json.Unmarshal([]byte(stdout), &execResp); err != nil || !execResp.TimedOut {
-		t.Fatalf("expected ExecResponse JSON with timed_out=true, err=%v out=%q", err, stdout)
-	}
-}
-
-func TestEgressSecretValueStdin(t *testing.T) {
-	var createReq api.CreateEgressSecretRequest
-	var updateReq api.UpdateEgressSecretRequest
-
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.Method == http.MethodPost && r.URL.Path == "/v1/egress/secrets":
-			_ = json.NewDecoder(r.Body).Decode(&createReq)
-			writeJSONResp(w, http.StatusCreated, api.EgressSecretInfo{
-				ID:           "sec-1",
-				Name:         createReq.Name,
-				Placeholder:  createReq.Placeholder,
-				AllowedHosts: createReq.AllowedHosts,
-				HeaderNames:  createReq.HeaderNames,
-			})
-		case r.Method == http.MethodPut && r.URL.Path == "/v1/egress/secrets/sec-1":
-			_ = json.NewDecoder(r.Body).Decode(&updateReq)
-			writeJSONResp(w, http.StatusOK, api.EgressSecretInfo{
-				ID:          "sec-1",
-				Name:        updateReq.Name,
-				Placeholder: updateReq.Placeholder,
-			})
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	defer srv.Close()
-
-	code, stdout, stderr := runCLI(
-		t,
-		[]string{
-			"--host", srv.URL, "-q",
-			"egress", "sec", "create",
-			"--name", "openai",
-			"--placeholder", "OPENAI_KEY_PLACEHOLDER",
-			"--allowed-host", "api.openai.com",
-			"--header", "Authorization",
-			"--value-stdin",
-		},
-		strings.NewReader("sk-super-secret-value"),
-		nil,
-	)
-	if code != ExitOK || stderr != "" {
-		t.Fatalf("egress secret create --value-stdin failed: code=%d stderr=%q", code, stderr)
-	}
-	if stdout != "sec-1\n" {
-		t.Fatalf("expected quiet secret ID sec-1, got %q", stdout)
-	}
-	if createReq.Value != "sk-super-secret-value" {
-		t.Fatalf("expected secret value from stdin, got %q", createReq.Value)
-	}
-
-	code, _, stderr = runCLI(
-		t,
-		[]string{
-			"--host", srv.URL,
-			"egress", "secret", "create",
-			"--name", "bad",
-			"--value", "a",
-			"--value-stdin",
-		},
-		strings.NewReader("b"),
-		nil,
-	)
-	if code != ExitUsage || !strings.Contains(stderr, "bowl:") {
-		t.Fatalf("expected usage error exit 2 for both --value and --value-stdin, got code=%d stderr=%q", code, stderr)
-	}
-
-	code, _, stderr = runCLI(
-		t,
-		[]string{
-			"--host", srv.URL,
-			"egress", "sec", "update", "sec-1",
-			"--name", "openai-v2",
-			"--placeholder", "P2",
-			"--allowed-host", "api.openai.com",
-			"--value-stdin",
-		},
-		strings.NewReader("sk-rotated"),
-		nil,
-	)
-	if code != ExitOK || stderr != "" {
-		t.Fatalf("egress secret update --value-stdin failed: code=%d stderr=%q", code, stderr)
-	}
-	if updateReq.Value == nil || *updateReq.Value != "sk-rotated" {
-		t.Fatalf("expected rotated secret value, got %+v", updateReq.Value)
-	}
-}
-
 func TestSemanticExitCodesAndMergeConflicts(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -536,7 +322,7 @@ func TestSemanticExitCodesAndMergeConflicts(t *testing.T) {
 			})
 		case "/v1/volumes/vol-1/branch/reset":
 			writeJSONResp(w, http.StatusConflict, api.ErrorResponse{
-				Error: api.ErrorBody{Code: api.CodeMountActive, Message: "branch mounted rw by sb-1"},
+				Error: api.ErrorBody{Code: api.CodeMountActive, Message: "branch mounted rw by h-1"},
 			})
 		case "/v1/health":
 			writeJSONResp(w, http.StatusInternalServerError, api.ErrorResponse{
@@ -590,21 +376,6 @@ func TestSemanticExitCodesAndMergeConflicts(t *testing.T) {
 	if code != ExitUsage || !strings.Contains(stderr, "bowl:") {
 		t.Fatalf("expected exit 2 on invalid octal mode, got code=%d stderr=%q", code, stderr)
 	}
-
-	code, _, stderr = runCLI(t, []string{"--host", srv.URL, "sb", "create", "--volume", "v1", "--image", "alpine"}, nil, nil)
-	if code != ExitUsage || !strings.Contains(stderr, "bowl:") {
-		t.Fatalf("expected exit 2 on both --volume and --image, got code=%d stderr=%q", code, stderr)
-	}
-
-	code, _, stderr = runCLI(t, []string{"--host", srv.URL, "sb", "create", "--volume", "v1", "--expose", "70000"}, nil, nil)
-	if code != ExitUsage || !strings.Contains(stderr, "bowl:") {
-		t.Fatalf("expected exit 2 on invalid port, got code=%d stderr=%q", code, stderr)
-	}
-
-	code, _, stderr = runCLI(t, []string{"--host", srv.URL, "sb", "create", "--volume", "v1", "-e", "NOEQUALS"}, nil, nil)
-	if code != ExitUsage || !strings.Contains(stderr, "bowl:") {
-		t.Fatalf("expected exit 2 on invalid env, got code=%d stderr=%q", code, stderr)
-	}
 }
 
 func TestCompletionZsh(t *testing.T) {
@@ -631,18 +402,6 @@ func TestFullCommandTreeRouting(t *testing.T) {
 		})
 
 		switch {
-		case r.Method == http.MethodPost && r.URL.Path == "/v1/images/pull":
-			writeJSONResp(w, http.StatusOK, api.ImageInfo{Digest: "sha256:abc", Platform: "linux/amd64", LayerID: "l1", PulledAt: now})
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/images/inspect":
-			writeJSONResp(w, http.StatusOK, api.ImageInfo{Digest: "sha256:abc", Platform: "linux/amd64", LayerID: "l1", PulledAt: now})
-		case r.Method == http.MethodPost && r.URL.Path == "/v1/images/tag":
-			writeJSONResp(w, http.StatusOK, api.ImageTagInfo{Ref: "my:tag", Platform: "linux/amd64", ImageDigest: "sha256:abc", UpdatedAt: now})
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/images/tags":
-			writeJSONResp(w, http.StatusOK, []api.ImageTagInfo{{Ref: "my:tag", Platform: "linux/amd64", ImageDigest: "sha256:abc", UpdatedAt: now}})
-		case r.Method == http.MethodDelete && r.URL.Path == "/v1/images":
-			writeJSONResp(w, http.StatusOK, api.RemoveImageResponse{Digest: "sha256:abc", Deleted: true})
-		case r.Method == http.MethodPost && r.URL.Path == "/v1/images/prune":
-			writeJSONResp(w, http.StatusOK, api.PruneImagesResponse{DeletedImages: 1, DeletedLayerIDs: []string{"l2"}})
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/volumes":
 			writeJSONResp(w, http.StatusCreated, api.CreateVolumeResponse{
 				Volume: api.VolumeInfo{ID: "vol-1", Name: "data", Kind: "data", DefaultBranch: "main", CreatedAt: now},
@@ -679,47 +438,7 @@ func TestFullCommandTreeRouting(t *testing.T) {
 		case r.Method == http.MethodDelete && r.URL.Path == "/v1/volumes/vol-1/fs/path":
 			writeJSONResp(w, http.StatusOK, api.BranchInfo{VolumeID: "vol-1", Name: "main", HasUncommittedUpper: true})
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/volumes/vol-1/mounts":
-			writeJSONResp(w, http.StatusOK, []api.MountInfo{{ID: "m1", Branch: "main", Mode: "rw", HolderID: "sb-1"}})
-		case r.Method == http.MethodPost && r.URL.Path == "/v1/sandboxes":
-			writeJSONResp(w, http.StatusCreated, api.SandboxInfo{ID: "sb-1", Status: "running", VolumeID: "vol-1", Branch: "main", VCPUCount: 2, MemSizeMiB: 512})
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/sandboxes":
-			writeJSONResp(w, http.StatusOK, []api.SandboxInfo{{ID: "sb-1", Status: "running", VolumeID: "vol-1", Branch: "main"}})
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/sandboxes/sb-1":
-			writeJSONResp(w, http.StatusOK, api.SandboxInfo{ID: "sb-1", Status: "running", VolumeID: "vol-1", Branch: "main"})
-		case r.Method == http.MethodPost && r.URL.Path == "/v1/sandboxes/sb-1/fork":
-			writeJSONResp(w, http.StatusCreated, api.SandboxInfo{ID: "sb-2", Status: "running", VolumeID: "vol-1", Branch: "fork-1"})
-		case r.Method == http.MethodPost && r.URL.Path == "/v1/sandboxes/sb-1/ingress-token":
-			writeJSONResp(w, http.StatusOK, api.IngressTokenResponse{
-				SandboxID:    "sb-1",
-				Token:        "tok-xyz",
-				ExpiresAt:    now,
-				ExposedPorts: []uint16{8080},
-				URLs:         map[uint16]string{8080: "https://8080-sb-1.sandbox.local/_bowl/auth?token=tok-xyz"},
-			})
-		case r.Method == http.MethodDelete && r.URL.Path == "/v1/sandboxes/sb-1":
-			w.WriteHeader(http.StatusNoContent)
-		case r.Method == http.MethodPost && r.URL.Path == "/v1/egress/policies":
-			writeJSONResp(w, http.StatusCreated, api.EgressPolicyInfo{ID: "pol-1", Name: "strict", DefaultAction: "deny"})
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/egress/policies":
-			writeJSONResp(w, http.StatusOK, []api.EgressPolicyInfo{{ID: "pol-1", Name: "strict", DefaultAction: "deny"}})
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/egress/policies/pol-1":
-			writeJSONResp(w, http.StatusOK, api.EgressPolicyInfo{ID: "pol-1", Name: "strict", DefaultAction: "deny"})
-		case r.Method == http.MethodPut && r.URL.Path == "/v1/egress/policies/pol-1":
-			writeJSONResp(w, http.StatusOK, api.EgressPolicyInfo{ID: "pol-1", Name: "strict-2", DefaultAction: "deny"})
-		case r.Method == http.MethodPost && r.URL.Path == "/v1/egress/policies/pol-1/secrets/sec-1":
-			w.WriteHeader(http.StatusNoContent)
-		case r.Method == http.MethodDelete && r.URL.Path == "/v1/egress/policies/pol-1/secrets/sec-1":
-			w.WriteHeader(http.StatusNoContent)
-		case r.Method == http.MethodDelete && r.URL.Path == "/v1/egress/policies/pol-1":
-			w.WriteHeader(http.StatusNoContent)
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/egress/secrets":
-			writeJSONResp(w, http.StatusOK, []api.EgressSecretInfo{{ID: "sec-1", Name: "k1", Placeholder: "P1"}})
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/egress/secrets/sec-1":
-			writeJSONResp(w, http.StatusOK, api.EgressSecretInfo{ID: "sec-1", Name: "k1", Placeholder: "P1"})
-		case r.Method == http.MethodDelete && r.URL.Path == "/v1/egress/secrets/sec-1":
-			w.WriteHeader(http.StatusNoContent)
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/egress/audit":
-			writeJSONResp(w, http.StatusOK, []api.EgressAuditEventInfo{{ID: 10, SandboxID: "sb-1", Decision: "allow", Protocol: "https", Host: "example.com", Port: 443}})
+			writeJSONResp(w, http.StatusOK, []api.MountInfo{{ID: "m1", Branch: "main", Mode: "rw", HolderID: "h-1"}})
 		default:
 			http.NotFound(w, r)
 		}
@@ -727,12 +446,6 @@ func TestFullCommandTreeRouting(t *testing.T) {
 	defer srv.Close()
 
 	commands := [][]string{
-		{"img", "pull", "alpine:latest", "--platform", "linux/amd64", "--policy", "always"},
-		{"img", "inspect", "alpine:latest"},
-		{"img", "tag", "sha256:abc", "my:tag"},
-		{"img", "tags"},
-		{"img", "rm", "my:tag", "--force"},
-		{"img", "prune"},
 		{"vol", "create", "--name", "data", "--kind", "data", "--max-bytes", "1024"},
 		{"vol", "quota", "vol-1", "--max-bytes", "1024", "--max-files", "10"},
 		{"vol", "br", "create", "vol-1", "feat/a", "main"},
@@ -750,24 +463,6 @@ func TestFullCommandTreeRouting(t *testing.T) {
 		{"vol", "fs", "rm", "vol-1", "/a", "--branch", "main"},
 		{"vol", "mounts", "vol-1"},
 		{"vol", "rm", "vol-1"},
-		{"sb", "create", "--volume", "vol-1", "--branch", "main", "--vcpu", "2", "--mem", "512", "--expose", "8080", "--ingress-public", "-e", "FOO=bar"},
-		{"sb", "create", "--image", "alpine:latest", "--volume-name", "root-v", "--max-bytes", "2048", "--max-files", "100"},
-		{"sb", "ls", "-a"},
-		{"sb", "inspect", "sb-1"},
-		{"sb", "fork", "sb-1", "--branch", "fork-1", "--ro", "--expose", "8080", "-e", "K=V"},
-		{"sb", "ingress-token", "sb-1", "--ttl", "10m"},
-		{"sb", "rm", "sb-1"},
-		{"egress", "pol", "create", "--name", "strict", "--default-action", "deny", "--allow-domain", "example.com", "--allowed-port", "443"},
-		{"egress", "pol", "ls"},
-		{"egress", "pol", "inspect", "pol-1"},
-		{"egress", "pol", "update", "pol-1", "--name", "strict-2", "--default-action", "deny"},
-		{"egress", "pol", "bind", "pol-1", "sec-1"},
-		{"egress", "pol", "unbind", "pol-1", "sec-1"},
-		{"egress", "pol", "rm", "pol-1"},
-		{"egress", "sec", "ls"},
-		{"egress", "sec", "inspect", "sec-1"},
-		{"egress", "sec", "rm", "sec-1"},
-		{"egress", "audit", "--sandbox", "sb-1", "--decision", "allow", "--limit", "10"},
 	}
 
 	env := map[string]string{"BOWL_HOST": srv.URL}
@@ -780,76 +475,6 @@ func TestFullCommandTreeRouting(t *testing.T) {
 
 	if len(seen) != len(commands) {
 		t.Fatalf("expected %d HTTP requests, got %d", len(commands), len(seen))
-	}
-}
-
-func TestSandboxExposeSetsPrivateIngressDefault(t *testing.T) {
-	var createReqs []api.CreateSandboxRequest
-	var forkReqs []api.ForkSandboxRequest
-
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.Method == http.MethodPost && r.URL.Path == "/v1/sandboxes":
-			var req api.CreateSandboxRequest
-			_ = json.NewDecoder(r.Body).Decode(&req)
-			createReqs = append(createReqs, req)
-			writeJSONResp(w, http.StatusCreated, api.SandboxInfo{ID: "sb-1", Status: "running", VolumeID: "vol-1", Branch: "main"})
-		case r.Method == http.MethodPost && r.URL.Path == "/v1/sandboxes/sb-1/fork":
-			var req api.ForkSandboxRequest
-			_ = json.NewDecoder(r.Body).Decode(&req)
-			forkReqs = append(forkReqs, req)
-			writeJSONResp(w, http.StatusCreated, api.SandboxInfo{ID: "sb-2", Status: "running", VolumeID: "vol-1", Branch: req.NewBranch})
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	defer srv.Close()
-
-	env := map[string]string{"BOWL_HOST": srv.URL}
-
-	code, _, stderr := runCLI(t, []string{"sb", "create", "--volume", "vol-1", "--branch", "main", "--expose", "8080"}, nil, env)
-	if code != ExitOK || stderr != "" {
-		t.Fatalf("sb create --expose failed: code=%d stderr=%q", code, stderr)
-	}
-	code, _, stderr = runCLI(t, []string{"sb", "create", "--volume", "vol-1", "--branch", "main"}, nil, env)
-	if code != ExitOK || stderr != "" {
-		t.Fatalf("sb create without --expose failed: code=%d stderr=%q", code, stderr)
-	}
-	code, _, stderr = runCLI(t, []string{"sb", "fork", "sb-1", "--branch", "fork-1", "--expose", "8080"}, nil, env)
-	if code != ExitOK || stderr != "" {
-		t.Fatalf("sb fork --expose failed: code=%d stderr=%q", code, stderr)
-	}
-	code, _, stderr = runCLI(t, []string{"sb", "fork", "sb-1", "--branch", "fork-2"}, nil, env)
-	if code != ExitOK || stderr != "" {
-		t.Fatalf("sb fork without --expose failed: code=%d stderr=%q", code, stderr)
-	}
-
-	if len(createReqs) != 2 {
-		t.Fatalf("expected 2 create requests, got %d", len(createReqs))
-	}
-	if createReqs[0].Ingress == nil || createReqs[0].Ingress.Public {
-		t.Fatalf("expected non-nil private Ingress on sb create --expose, got %+v", createReqs[0].Ingress)
-	}
-	if createReqs[1].Ingress != nil {
-		t.Fatalf("expected nil Ingress on sb create without --expose, got %+v", createReqs[1].Ingress)
-	}
-
-	if len(forkReqs) != 2 {
-		t.Fatalf("expected 2 fork requests, got %d", len(forkReqs))
-	}
-	if forkReqs[0].Ingress == nil || forkReqs[0].Ingress.Public {
-		t.Fatalf("expected non-nil private Ingress on sb fork --expose, got %+v", forkReqs[0].Ingress)
-	}
-	if forkReqs[1].Ingress != nil {
-		t.Fatalf("expected nil Ingress on sb fork without --expose, got %+v", forkReqs[1].Ingress)
-	}
-
-	code, stdout, stderr := runCLI(t, []string{"img", "pull", "--help"}, nil, nil)
-	if code != ExitOK || stderr != "" {
-		t.Fatalf("img pull --help failed: code=%d stderr=%q", code, stderr)
-	}
-	if !strings.Contains(stdout, "Pull policy (if_not_present, always)") {
-		t.Fatalf("unexpected img pull --help policy text: %q", stdout)
 	}
 }
 
@@ -870,7 +495,6 @@ func TestConfigYAMLSearchPathsAndPrecedence(t *testing.T) {
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			writeJSONResp(w, http.StatusOK, api.HealthResponse{
 				Status: "ok-uds",
-				Driver: "mock",
 			})
 		}),
 	}
@@ -882,7 +506,6 @@ func TestConfigYAMLSearchPathsAndPrecedence(t *testing.T) {
 	httpSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		writeJSONResp(w, http.StatusOK, api.HealthResponse{
 			Status: "ok-http",
-			Driver: "mock",
 		})
 	}))
 	defer httpSrv.Close()
@@ -1002,8 +625,8 @@ func TestVolumeMountsTable(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet && r.URL.Path == "/v1/volumes/vol-1/mounts" {
 			writeJSONResp(w, http.StatusOK, []api.MountInfo{
-				{ID: "m1", Branch: "main", Mode: "rw", HolderID: "sb-1"},
-				{ID: "m2", Branch: "dev", Mode: "ro", HolderID: "sb-2"},
+				{ID: "m1", Branch: "main", Mode: "rw", HolderID: "h-1"},
+				{ID: "m2", Branch: "dev", Mode: "ro", HolderID: "h-2"},
 			})
 			return
 		}
@@ -1022,7 +645,7 @@ func TestVolumeMountsTable(t *testing.T) {
 	if got := strings.Join(strings.Fields(lines[0]), " "); got != "ID BRANCH MODE HOLDER_ID EXPIRES_AT" {
 		t.Fatalf("unexpected mounts table header: %q", lines[0])
 	}
-	if !strings.Contains(lines[1], "sb-1") || !strings.Contains(lines[2], "sb-2") {
+	if !strings.Contains(lines[1], "h-1") || !strings.Contains(lines[2], "h-2") {
 		t.Fatalf("unexpected rows:\n%s", stdout)
 	}
 }
@@ -1067,12 +690,6 @@ func TestSingleIDDeleteOutputModes(t *testing.T) {
 		switch {
 		case r.Method == http.MethodDelete && r.URL.Path == "/v1/volumes/vol-1":
 			w.WriteHeader(http.StatusNoContent)
-		case r.Method == http.MethodDelete && r.URL.Path == "/v1/sandboxes/sb-1":
-			w.WriteHeader(http.StatusNoContent)
-		case r.Method == http.MethodDelete && r.URL.Path == "/v1/egress/policies/pol-1":
-			w.WriteHeader(http.StatusNoContent)
-		case r.Method == http.MethodDelete && r.URL.Path == "/v1/egress/secrets/sec-1":
-			w.WriteHeader(http.StatusNoContent)
 		default:
 			http.NotFound(w, r)
 		}
@@ -1087,10 +704,6 @@ func TestSingleIDDeleteOutputModes(t *testing.T) {
 	}{
 		{name: "volume rm", args: []string{"vol", "rm", "vol-1"}, id: "vol-1"},
 		{name: "volume remove alias", args: []string{"vol", "remove", "vol-1"}, id: "vol-1"},
-		{name: "sandbox rm", args: []string{"sb", "rm", "sb-1"}, id: "sb-1"},
-		{name: "sandbox delete alias", args: []string{"sb", "delete", "sb-1"}, id: "sb-1"},
-		{name: "egress policy rm", args: []string{"egress", "pol", "rm", "pol-1"}, id: "pol-1"},
-		{name: "egress secret rm", args: []string{"egress", "sec", "rm", "sec-1"}, id: "sec-1"},
 	}
 
 	for _, tc := range cases {
@@ -1172,61 +785,6 @@ func TestVolumeBranchDeleteOutputModes(t *testing.T) {
 	}
 }
 
-func TestEgressPolicyBindUnbindOutputModes(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.Method == http.MethodPost && r.URL.Path == "/v1/egress/policies/pol-1/secrets/sec-1":
-			w.WriteHeader(http.StatusNoContent)
-		case r.Method == http.MethodDelete && r.URL.Path == "/v1/egress/policies/pol-1/secrets/sec-1":
-			w.WriteHeader(http.StatusNoContent)
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	defer srv.Close()
-
-	env := map[string]string{"BOWL_HOST": srv.URL}
-	cases := []struct {
-		name   string
-		args   []string
-		status string
-	}{
-		{name: "bind", args: []string{"egress", "pol", "bind", "pol-1", "sec-1"}, status: "bound"},
-		{name: "unbind", args: []string{"egress", "pol", "unbind", "pol-1", "sec-1"}, status: "unbound"},
-	}
-
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			code, stdout, stderr := runCLI(t, tc.args, nil, env)
-			if code != ExitOK || stderr != "" {
-				t.Fatalf("default mode failed: code=%d stderr=%q", code, stderr)
-			}
-			if !strings.Contains(stdout, "POLICY_ID") || !strings.Contains(stdout, "pol-1") || !strings.Contains(stdout, "SECRET_ID") || !strings.Contains(stdout, "sec-1") || !strings.Contains(stdout, "STATUS") || !strings.Contains(stdout, tc.status) {
-				t.Fatalf("unexpected kv output: %q", stdout)
-			}
-
-			quietArgs := append([]string{"-q"}, tc.args...)
-			code, stdout, stderr = runCLI(t, quietArgs, nil, env)
-			if code != ExitOK || stderr != "" || stdout != "sec-1\n" {
-				t.Fatalf("quiet mode failed: code=%d stdout=%q stderr=%q", code, stdout, stderr)
-			}
-
-			jsonArgs := append([]string{"--json"}, tc.args...)
-			code, stdout, stderr = runCLI(t, jsonArgs, nil, env)
-			if code != ExitOK || stderr != "" {
-				t.Fatalf("json mode failed: code=%d stderr=%q", code, stderr)
-			}
-			var payload map[string]any
-			if err := json.Unmarshal([]byte(stdout), &payload); err != nil {
-				t.Fatalf("invalid json: %v (%q)", err, stdout)
-			}
-			if payload[tc.status] != true || payload["policy_id"] != "pol-1" || payload["secret_id"] != "sec-1" || len(payload) != 3 {
-				t.Fatalf("unexpected json payload: %+v", payload)
-			}
-		})
-	}
-}
-
 func TestListCommandsNullSliceJSONEmptyArray(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -1237,18 +795,12 @@ func TestListCommandsNullSliceJSONEmptyArray(t *testing.T) {
 
 	env := map[string]string{"BOWL_HOST": srv.URL}
 	commands := [][]string{
-		{"egress", "pol", "ls"},
-		{"egress", "sec", "ls"},
-		{"egress", "audit"},
-		{"sb", "ls"},
 		{"vol", "ls"},
 		{"vol", "br", "ls", "vol-1"},
 		{"vol", "log", "vol-1"},
 		{"vol", "diff", "vol-1", "c1", "c2"},
 		{"vol", "fs", "ls", "vol-1"},
 		{"vol", "mounts", "vol-1"},
-		{"img", "ls"},
-		{"img", "tags"},
 	}
 
 	for _, args := range commands {
@@ -1269,9 +821,8 @@ func TestListCommandsNullSliceJSONEmptyArray(t *testing.T) {
 	}
 }
 
-func TestVolumeCommitAndSandboxCommitPinCLI(t *testing.T) {
+func TestVolumeCommitCLI(t *testing.T) {
 	var commitReqs []api.VolumeCommitRequest
-	var createReqs []api.CreateSandboxRequest
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
@@ -1284,18 +835,6 @@ func TestVolumeCommitAndSandboxCommitPinCLI(t *testing.T) {
 				VolumeID: "vol-1",
 				Message:  req.Message,
 				Author:   req.Author,
-			})
-		case r.Method == http.MethodPost && r.URL.Path == "/v1/sandboxes":
-			var req api.CreateSandboxRequest
-			_ = json.NewDecoder(r.Body).Decode(&req)
-			createReqs = append(createReqs, req)
-			writeJSONResp(w, http.StatusCreated, api.SandboxInfo{
-				ID:           "sb-pinned",
-				Status:       "running",
-				VolumeID:     req.Existing.VolumeID,
-				Branch:       req.Existing.Branch,
-				BaseCommitID: req.Existing.CommitID,
-				ReadOnly:     req.Existing.ReadOnly,
 			})
 		default:
 			http.NotFound(w, r)
@@ -1320,47 +859,5 @@ func TestVolumeCommitAndSandboxCommitPinCLI(t *testing.T) {
 
 	if len(commitReqs) != 2 || commitReqs[0].Branch != "dev" || commitReqs[0].Message != "checkpoint" || commitReqs[0].Author != "bob" || commitReqs[1].Branch != "" {
 		t.Fatalf("unexpected commit requests: %+v", commitReqs)
-	}
-
-	code, _, stderr = runCLI(t, []string{"sb", "commit", "sb-1"}, nil, env)
-	if code != ExitUsage || !strings.Contains(stderr, "bowl:") {
-		t.Fatalf("expected ExitUsage for removed sb commit command, got code=%d stderr=%q", code, stderr)
-	}
-
-	code, _, stderr = runCLI(t, []string{"sb", "create", "--volume", "vol-1", "--commit", "c-1"}, nil, env)
-	if code != ExitOK || stderr != "" {
-		t.Fatalf("sb create --commit failed: code=%d stderr=%q", code, stderr)
-	}
-
-	code, _, stderr = runCLI(t, []string{"sb", "create", "--volume", "vol-1", "--commit", "c-1", "--ro=false"}, nil, env)
-	if code != ExitOK || stderr != "" {
-		t.Fatalf("sb create --commit --ro=false failed: code=%d stderr=%q", code, stderr)
-	}
-
-	code, _, stderr = runCLI(t, []string{"sb", "create", "--volume", "vol-1"}, nil, env)
-	if code != ExitOK || stderr != "" {
-		t.Fatalf("sb create --volume (default branch) failed: code=%d stderr=%q", code, stderr)
-	}
-
-	if len(createReqs) != 3 {
-		t.Fatalf("expected 3 sandbox create requests, got %d", len(createReqs))
-	}
-	if createReqs[0].Existing == nil || createReqs[0].Existing.CommitID != "c-1" || createReqs[0].Existing.Branch != "" || !createReqs[0].Existing.ReadOnly {
-		t.Fatalf("expected --commit to default ReadOnly=true with empty branch: %+v", createReqs[0].Existing)
-	}
-	if createReqs[1].Existing == nil || createReqs[1].Existing.CommitID != "c-1" || createReqs[1].Existing.ReadOnly {
-		t.Fatalf("expected explicit --ro=false to pass ReadOnly=false: %+v", createReqs[1].Existing)
-	}
-	if createReqs[2].Existing == nil || createReqs[2].Existing.Branch != "" || createReqs[2].Existing.CommitID != "" || createReqs[2].Existing.ReadOnly {
-		t.Fatalf("expected omitted --branch/--commit to stay empty and RW: %+v", createReqs[2].Existing)
-	}
-
-	code, _, stderr = runCLI(t, []string{"sb", "create", "--volume", "vol-1", "--branch", "main", "--commit", "c-1"}, nil, env)
-	if code != ExitUsage || !strings.Contains(stderr, "bowl:") {
-		t.Fatalf("expected ExitUsage for both --branch and --commit, got code=%d stderr=%q", code, stderr)
-	}
-	code, _, stderr = runCLI(t, []string{"sb", "create", "--image", "alpine", "--commit", "c-1"}, nil, env)
-	if code != ExitUsage || !strings.Contains(stderr, "bowl:") {
-		t.Fatalf("expected ExitUsage for --image and --commit, got code=%d stderr=%q", code, stderr)
 	}
 }

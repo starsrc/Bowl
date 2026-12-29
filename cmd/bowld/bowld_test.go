@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"encoding/hex"
 	"errors"
 	"flag"
 	"io"
@@ -12,7 +11,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -22,16 +20,11 @@ import (
 	"github.com/starsrc/bowl/internal/control/client"
 	"github.com/starsrc/bowl/internal/objectstore"
 	"github.com/starsrc/bowl/internal/obs"
-	"github.com/starsrc/bowl/internal/sandbox"
-	"github.com/starsrc/bowl/internal/sandbox/egress"
-	"github.com/starsrc/bowl/internal/sandbox/ingress"
-	"github.com/starsrc/bowl/internal/sandbox/vhostblk"
-	"github.com/starsrc/bowl/internal/sandbox/vmm/vmmtest"
 	"github.com/starsrc/bowl/internal/volume"
 )
 
-func StartServers(cfg Config, handler http.Handler, ingressSrv *http.Server, ingressProxy *ingress.Proxy) (*ServerGroup, error) {
-	return startServers(cfg, handler, ingressSrv, ingressProxy, nil, nil)
+func StartServers(cfg Config, handler http.Handler) (*ServerGroup, error) {
+	return startServers(cfg, handler, nil, nil)
 }
 
 func runMain(args []string, lookupEnv func(string) (string, bool), stdout, stderr io.Writer, runFn func(context.Context, Config) error) int {
@@ -51,25 +44,10 @@ func parseConfigWithSearchPaths(args []string, lookupEnv func(string) (string, b
 
 func TestParseConfigEnvAndFlagPrecedence(t *testing.T) {
 	env := map[string]string{
-		"BOWL_DATABASE_URL":                "postgres://env/db",
-		"BOWL_DATA_DIR":                    "/var/lib/bowl",
-		"BOWL_UNIX_SOCKET":                 "/tmp/env.sock",
-		"BOWL_LISTEN_ADDR":                 "127.0.0.1:9090",
-		"BOWL_DRIVER":                      "mock",
-		"BOWL_EGRESS_MASTER_KEY":           strings.Repeat("ab", 32),
-		"BOWL_EGRESS_DISABLED":             "true",
-		"BOWL_INGRESS_ADDR":                "127.0.0.1:8443",
-		"BOWL_INGRESS_SANDBOX_DOMAIN":      "sandbox.example.com",
-		"BOWL_INGRESS_ALLOW_INSECURE":      "true",
-		"BOWL_FIRECRACKER_BIN":             "/usr/bin/firecracker",
-		"BOWL_FIRECRACKER_JAILER_BIN":      "/usr/bin/jailer",
-		"BOWL_KERNEL_IMAGE":                "/boot/vmlinux",
-		"BOWL_KERNEL_BOOT_ARGS":            "console=ttyS0",
-		"BOWL_FIRECRACKER_CHROOT_BASE_DIR": "/srv/jailer",
-		"BOWL_FIRECRACKER_JAILER_UID":      "1000",
-		"BOWL_FIRECRACKER_JAILER_GID":      "1000",
-		"BOWL_EGRESS_TAP_CIDR":             "10.210.0.0/16",
-		"BOWL_EGRESS_TAP_PREFIX":           "bt",
+		"BOWL_DATABASE_URL": "postgres://env/db",
+		"BOWL_DATA_DIR":     "/var/lib/bowl",
+		"BOWL_UNIX_SOCKET":  "/tmp/env.sock",
+		"BOWL_LISTEN_ADDR":  "127.0.0.1:9090",
 	}
 	lookup := func(k string) (string, bool) {
 		v, ok := env[k]
@@ -83,19 +61,7 @@ func TestParseConfigEnvAndFlagPrecedence(t *testing.T) {
 	if cfg.Database.URL != "postgres://env/db" ||
 		cfg.DataDir != "/var/lib/bowl" ||
 		cfg.UnixSocket != "/tmp/env.sock" ||
-		cfg.ListenAddr != "127.0.0.1:9090" ||
-		cfg.Driver != "mock" ||
-		!cfg.Egress.Disabled ||
-		cfg.Ingress.Addr != "127.0.0.1:8443" ||
-		cfg.Ingress.SandboxDomain != "sandbox.example.com" ||
-		!cfg.Ingress.AllowInsecure ||
-		cfg.Firecracker.Bin != "/usr/bin/firecracker" ||
-		cfg.Firecracker.JailerBin != "/usr/bin/jailer" ||
-		cfg.Firecracker.KernelImage != "/boot/vmlinux" ||
-		cfg.Firecracker.JailerUID != 1000 ||
-		cfg.Firecracker.JailerGID != 1000 ||
-		cfg.Egress.TAPCIDR != "10.210.0.0/16" ||
-		cfg.Egress.TAPPrefix != "bt" {
+		cfg.ListenAddr != "127.0.0.1:9090" {
 		t.Fatalf("unexpected config from env: %+v", cfg)
 	}
 	if err := validateConfig(cfg); err != nil {
@@ -124,7 +90,7 @@ func TestParseConfigDefaultsAndValidationErrors(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parseConfig defaults: %v", err)
 	}
-	if cfg.DataDir != "./data" || cfg.UnixSocket != client.DefaultSocketPath || cfg.Driver != "auto" {
+	if cfg.DataDir != "./data" || cfg.UnixSocket != client.DefaultSocketPath {
 		t.Fatalf("unexpected defaults: %+v", cfg)
 	}
 	if err := validateConfig(cfg); err == nil {
@@ -132,22 +98,9 @@ func TestParseConfigDefaultsAndValidationErrors(t *testing.T) {
 	}
 
 	invalidCases := [][]string{
-		{"--driver", "invalid"},
-		{"--ingress-addr", ":8443"},
-		{"--ingress-addr", ":8443", "--sandbox-domain", "sb.local"},
-		{"--ingress-tls-cert", "/tmp/c.pem"},
-		{"--oci-default-platform", "invalid-platform"},
 		{"--objectstore-max-object-size", "1024"},
 		{"--server-shutdown-timeout", "-1s"},
-		{"--firecracker-cgroup-version", "3"},
-		{"--vhostblk-max-queue-size", "300"},
-		{"--vhostblk-iops-per-sec", "-1"},
-		{"--sandbox-lease-ttl", "-5s"},
-		{"--volume-block-flush-threshold-bytes", "-1"},
-		{"--volume-block-flush-min-interval", "-1s"},
 		{"--volume-pending-delete-grace", "-1s"},
-		{"--egress-dial-timeout", "-1s"},
-		{"--ingress-max-response-header-bytes", "-1"},
 	}
 	for _, args := range invalidCases {
 		if _, err := parseConfig(args, emptyEnv); err == nil {
@@ -182,7 +135,6 @@ func TestParseConfigYAMLSearchPathsAndFourTierPrecedence(t *testing.T) {
 data_dir: "/dir1/data"
 unix_socket: "/dir1/bowld.sock"
 listen_addr: "127.0.0.1:7101"
-driver: "mock"
 database:
   url: "postgres://dir1/db"
 server:
@@ -191,50 +143,10 @@ server:
   idle_timeout: "45s"
 objectstore:
   max_object_size: 8388608
-oci:
-  default_platform: "linux/arm64"
-  insecure: true
 volume:
   block_data_dir: "/dir1/blocks"
   max_cached_images: 32
   default_max_bytes: 1073741824
-sandbox:
-  work_dir: "/dir1/sandboxes"
-  lease_ttl: "90s"
-  ingress_rate_bytes_per_sec: 10485760
-firecracker:
-  socket_wait_timeout: "8s"
-  shutdown_timeout: "9s"
-  api_timeout: "12s"
-  cgroup_version: "2"
-  cgroup_cpu_quota: "50000 100000"
-  cgroup_memory_max: "512M"
-  cgroup_pids_max: 256
-  require_jailer: true
-  default_net_rx_rate:
-    bandwidth:
-      size: 1000000
-      one_time_burst: 500000
-      refill_time_ms: 100
-  default_net_tx_rate:
-    ops:
-      size: 1000
-      refill_time_ms: 1000
-vhostblk:
-  num_queues: 4
-  max_queue_size: 512
-  iops_per_sec: 2000
-  bytes_per_sec: 52428800
-egress:
-  disabled: true
-  dial_timeout: "25s"
-ingress:
-  addr: "127.0.0.1:8443"
-  sandbox_domain: "sb.yaml.local"
-  allow_insecure: true
-  response_header_timeout: "20s"
-  idle_conn_timeout: "120s"
-  max_response_header_bytes: 131072
 `)
 	p2 := writeYAML(dir2, "bowl.yaml", "data_dir: \"/dir2/data\"\ndatabase:\n  url: \"postgres://dir2/db\"\n")
 	writeYAML(dir3, "bowl.yaml", "data_dir: \"/dir3/data\"\ndatabase:\n  url: \"postgres://dir3/db\"\n")
@@ -251,52 +163,16 @@ ingress:
 		cfg1.Server.ReadHeaderTimeout != 7*time.Second ||
 		cfg1.Server.IdleTimeout != 45*time.Second ||
 		cfg1.ObjectStore.MaxObjectSize != 8388608 ||
-		cfg1.OCI.DefaultPlatform != "linux/arm64" ||
-		!cfg1.OCI.Insecure ||
 		cfg1.EffectiveVolumeBlockDataDir() != "/dir1/blocks" ||
 		cfg1.Volume.MaxCachedImages != 32 ||
-		cfg1.Volume.DefaultMaxBytes != 1073741824 ||
-		cfg1.EffectiveSandboxWorkDir() != "/dir1/sandboxes" ||
-		cfg1.Sandbox.LeaseTTL != 90*time.Second ||
-		cfg1.Sandbox.IngressRateBytesPerSec != 10485760 ||
-		cfg1.Firecracker.SocketWaitTimeout != 8*time.Second ||
-		cfg1.Firecracker.ShutdownTimeout != 9*time.Second ||
-		cfg1.Firecracker.APITimeout != 12*time.Second ||
-		cfg1.Firecracker.CgroupCPUQuota != "50000 100000" ||
-		cfg1.Firecracker.CgroupMemoryMax != "512M" ||
-		cfg1.Firecracker.CgroupPidsMax != 256 ||
-		!cfg1.Firecracker.RequireJailer ||
-		cfg1.Vhostblk.NumQueues != 4 ||
-		cfg1.Vhostblk.MaxQueueSize != 512 ||
-		cfg1.Vhostblk.IOPSPerSec != 2000 ||
-		cfg1.Vhostblk.BytesPerSec != 52428800 ||
-		!cfg1.Egress.Disabled ||
-		cfg1.Egress.DialTimeout != 25*time.Second ||
-		cfg1.Ingress.ResponseHeaderTimeout != 20*time.Second ||
-		cfg1.Ingress.IdleConnTimeout != 120*time.Second ||
-		cfg1.Ingress.MaxResponseHeaderBytes != 131072 {
+		cfg1.Volume.DefaultMaxBytes != 1073741824 {
 		t.Fatalf("unexpected YAML config: %+v", cfg1)
 	}
 
-	rx := toVMMRateLimiter(cfg1.Firecracker.DefaultNetRxRate)
-	if rx == nil || rx.Bandwidth == nil || rx.Bandwidth.Size != 1000000 || rx.Bandwidth.OneTimeBurst != 500000 || rx.Bandwidth.RefillTimeMs != 100 || rx.Ops != nil {
-		t.Fatalf("unexpected rx rate limiter: %+v", rx)
-	}
-	tx := toVMMRateLimiter(cfg1.Firecracker.DefaultNetTxRate)
-	if tx == nil || tx.Ops == nil || tx.Ops.Size != 1000 || tx.Ops.RefillTimeMs != 1000 || tx.Bandwidth != nil {
-		t.Fatalf("unexpected tx rate limiter: %+v", tx)
-	}
-	if toVMMRateLimiter(config.RateLimiterConfig{}) != nil {
-		t.Fatalf("expected nil rate limiter for zero config")
-	}
-
 	env := map[string]string{
-		"BOWL_UNIX_SOCKET":         "",
-		"BOWL_SERVER_IDLE_TIMEOUT": "75s",
-		"BOWL_OCI_INSECURE":        "false",
-		"BOWL_VHOSTBLK_NUM_QUEUES": "2",
-		"BOWL_EGRESS_DIAL_TIMEOUT": "11s",
-		"BOWL_SANDBOX_LEASE_TTL":   "50s",
+		"BOWL_UNIX_SOCKET":              "",
+		"BOWL_SERVER_IDLE_TIMEOUT":      "75s",
+		"BOWL_VOLUME_MAX_CACHED_IMAGES": "24",
 	}
 	lookup := func(k string) (string, bool) {
 		v, ok := env[k]
@@ -311,10 +187,7 @@ ingress:
 		t.Fatalf("expected BOWL_UNIX_SOCKET=\"\" to clear YAML unix_socket, got %q", cfgEnv.UnixSocket)
 	}
 	if cfgEnv.Server.IdleTimeout != 75*time.Second ||
-		cfgEnv.OCI.Insecure ||
-		cfgEnv.Vhostblk.NumQueues != 2 ||
-		cfgEnv.Egress.DialTimeout != 11*time.Second ||
-		cfgEnv.Sandbox.LeaseTTL != 50*time.Second ||
+		cfgEnv.Volume.MaxCachedImages != 24 ||
 		cfgEnv.DataDir != "/dir1/data" {
 		t.Fatalf("unexpected env>yaml config: %+v", cfgEnv)
 	}
@@ -322,10 +195,7 @@ ingress:
 	cfgFlag, err := parseConfigWithSearchPaths([]string{
 		"--unix-socket", "",
 		"--server-idle-timeout", "33s",
-		"--oci-insecure=true",
-		"--vhostblk-num-queues", "8",
-		"--egress-dial-timeout", "5s",
-		"--sandbox-lease-ttl", "25s",
+		"--volume-max-cached-images", "8",
 	}, func(k string) (string, bool) {
 		if k == "BOWL_UNIX_SOCKET" {
 			return "/env/override.sock", true
@@ -337,10 +207,7 @@ ingress:
 	}
 	if cfgFlag.UnixSocket != "" ||
 		cfgFlag.Server.IdleTimeout != 33*time.Second ||
-		!cfgFlag.OCI.Insecure ||
-		cfgFlag.Vhostblk.NumQueues != 8 ||
-		cfgFlag.Egress.DialTimeout != 5*time.Second ||
-		cfgFlag.Sandbox.LeaseTTL != 25*time.Second ||
+		cfgFlag.Volume.MaxCachedImages != 8 ||
 		cfgFlag.DataDir != "/dir1/data" {
 		t.Fatalf("unexpected flag>env>yaml config: %+v", cfgFlag)
 	}
@@ -405,79 +272,6 @@ func TestRunMainWithSearchPaths(t *testing.T) {
 	}
 }
 
-func TestParseOCIPlatform(t *testing.T) {
-	p, err := parseOCIPlatform("")
-	if err != nil || p.OS != "" || p.Architecture != "" {
-		t.Fatalf("empty platform: p=%+v err=%v", p, err)
-	}
-	p, err = parseOCIPlatform("linux/aarch64")
-	if err != nil || p.OS != "linux" || p.Architecture != "arm64" {
-		t.Fatalf("linux/aarch64: p=%+v err=%v", p, err)
-	}
-	p, err = parseOCIPlatform("linux/arm/v7")
-	if err != nil || p.OS != "linux" || p.Architecture != "arm" || p.Variant != "v7" {
-		t.Fatalf("linux/arm/v7: p=%+v err=%v", p, err)
-	}
-	if _, err := parseOCIPlatform("linux"); err == nil {
-		t.Fatalf("expected error for single-segment platform")
-	}
-	if _, err := parseOCIPlatform("linux/amd64/"); err == nil {
-		t.Fatalf("expected error for trailing slash platform")
-	}
-}
-
-func TestDriverResolutionAndDevMasterKey(t *testing.T) {
-	bundle, err := resolveDrivers(Config{Driver: "auto"}, nil)
-	if err != nil {
-		t.Fatalf("resolveDrivers(auto): %v", err)
-	}
-	if bundle.Name != "mock" || bundle.VMM == nil || bundle.BlockDriver == nil || bundle.Isolator == nil {
-		t.Fatalf("unexpected auto bundle: %+v", bundle)
-	}
-
-	bundleNoEgress, err := resolveDrivers(Config{Driver: "mock", Egress: config.EgressConfig{Disabled: true}}, nil)
-	if err != nil {
-		t.Fatalf("resolveDrivers(mock, disable-egress): %v", err)
-	}
-	if bundleNoEgress.Isolator != nil {
-		t.Fatalf("expected nil isolator when Egress.Disabled=true")
-	}
-
-	if runtime.GOOS != "linux" {
-		if _, err := resolveDrivers(Config{Driver: "firecracker"}, nil); err == nil {
-			t.Fatalf("expected error requesting firecracker on %s", runtime.GOOS)
-		}
-	}
-
-	tmpDir := t.TempDir()
-	key1, err := resolveEgressMasterKey(Config{DataDir: tmpDir}, "mock")
-	if err != nil || len(key1) != egress.MasterKeySize {
-		t.Fatalf("resolveEgressMasterKey generate: len=%d err=%v", len(key1), err)
-	}
-	fi, err := os.Stat(filepath.Join(tmpDir, "egress.key"))
-	if err != nil {
-		t.Fatalf("stat egress.key: %v", err)
-	}
-	if fi.Mode().Perm() != 0o600 {
-		t.Fatalf("egress.key mode = %o, want 0600", fi.Mode().Perm())
-	}
-
-	key2, err := resolveEgressMasterKey(Config{DataDir: tmpDir}, "mock")
-	if err != nil || hex.EncodeToString(key1) != hex.EncodeToString(key2) {
-		t.Fatalf("resolveEgressMasterKey reload mismatch: %x vs %x err=%v", key1, key2, err)
-	}
-
-	explicitHex := strings.Repeat("0f", 32)
-	key3, err := resolveEgressMasterKey(Config{DataDir: tmpDir, Egress: config.EgressConfig{MasterKey: explicitHex}}, "firecracker")
-	if err != nil || hex.EncodeToString(key3) != explicitHex {
-		t.Fatalf("explicit master key mismatch: %x err=%v", key3, err)
-	}
-
-	if _, err := resolveEgressMasterKey(Config{DataDir: tmpDir}, "firecracker"); err == nil {
-		t.Fatalf("expected error for firecracker without egress master key")
-	}
-}
-
 func TestStartServersUDSTCPAndGracefulShutdown(t *testing.T) {
 	tmpDir, err := os.MkdirTemp("/tmp", "bowld-srv-*")
 	if err != nil {
@@ -487,11 +281,7 @@ func TestStartServersUDSTCPAndGracefulShutdown(t *testing.T) {
 
 	sockPath := filepath.Join(tmpDir, "bowld.sock")
 
-	svc, err := control.New(control.Options{
-		DriverName:    "mock",
-		SandboxDomain: "sandbox.local",
-		IngressScheme: "http",
-	})
+	svc, err := control.New(control.Options{})
 	if err != nil {
 		t.Fatalf("control.New: %v", err)
 	}
@@ -505,7 +295,7 @@ func TestStartServersUDSTCPAndGracefulShutdown(t *testing.T) {
 			IdleTimeout:       12 * time.Second,
 		},
 	}
-	sg, err := StartServers(cfg, control.NewHTTPHandler(svc), nil, nil)
+	sg, err := StartServers(cfg, control.NewHTTPHandler(svc))
 	if err != nil {
 		t.Fatalf("StartServers: %v", err)
 	}
@@ -535,11 +325,11 @@ func TestStartServersUDSTCPAndGracefulShutdown(t *testing.T) {
 
 	ctx := context.Background()
 	hUDS, err := udsCli.Health(ctx)
-	if err != nil || hUDS.Status != "ok" || hUDS.Driver != "mock" {
+	if err != nil || hUDS.Status != "ok" {
 		t.Fatalf("UDS Health: %+v err=%v", hUDS, err)
 	}
 	hTCP, err := tcpCli.Health(ctx)
-	if err != nil || hTCP.Status != "ok" || !hTCP.IngressEnabled {
+	if err != nil || hTCP.Status != "ok" {
 		t.Fatalf("TCP Health: %+v err=%v", hTCP, err)
 	}
 
@@ -557,21 +347,17 @@ func TestStartServersUDSTCPAndGracefulShutdown(t *testing.T) {
 	if err := os.WriteFile(regularFile, []byte("keep"), 0o600); err != nil {
 		t.Fatalf("WriteFile: %v", err)
 	}
-	if _, err := StartServers(Config{UnixSocket: regularFile}, http.NewServeMux(), nil, nil); err == nil {
+	if _, err := StartServers(Config{UnixSocket: regularFile}, http.NewServeMux()); err == nil {
 		t.Fatalf("expected error refusing to overwrite non-socket file")
 	}
 }
 
 func TestHelpFlagOutputsUsageAndExitsZero(t *testing.T) {
 	secretEnv := func(k string) (string, bool) {
-		switch k {
-		case "BOWL_DATABASE_URL":
+		if k == "BOWL_DATABASE_URL" {
 			return "postgres://secret-user:secret-pass@db/bowl", true
-		case "BOWL_EGRESS_MASTER_KEY":
-			return strings.Repeat("ff", 32), true
-		default:
-			return "", false
 		}
+		return "", false
 	}
 	noopRun := func(context.Context, Config) error {
 		t.Fatalf("Run should not be called on help or flag error")
@@ -593,7 +379,7 @@ func TestHelpFlagOutputsUsageAndExitsZero(t *testing.T) {
 			if !strings.Contains(out, "Usage of bowld:") || !strings.Contains(out, "-database-url") || !strings.Contains(out, "-config") {
 				t.Fatalf("expected usage text on stdout for %s, got %q", helpArg, out)
 			}
-			if strings.Contains(out, "secret-pass") || strings.Contains(out, strings.Repeat("ff", 32)) {
+			if strings.Contains(out, "secret-pass") {
 				t.Fatalf("help output leaked environment secrets: %q", out)
 			}
 		})
@@ -660,23 +446,19 @@ func TestParseConfigVolumeBlockDirectIO(t *testing.T) {
 	}
 }
 
-func TestParseConfigVolumeFlushAndPendingDeleteGrace(t *testing.T) {
+func TestParseConfigVolumePendingDeleteGrace(t *testing.T) {
 	emptyEnv := func(string) (string, bool) { return "", false }
 
 	cfgDefault, err := parseConfig(nil, emptyEnv)
 	if err != nil {
 		t.Fatalf("parseConfig default: %v", err)
 	}
-	if cfgDefault.Volume.BlockFlushThresholdBytes != config.DefaultVolumeBlockFlushThresholdBytes ||
-		cfgDefault.Volume.BlockFlushMinInterval != config.DefaultVolumeBlockFlushMinInterval ||
-		cfgDefault.Volume.PendingDeleteGrace != config.DefaultVolumePendingDeleteGrace {
-		t.Fatalf("unexpected volume flush defaults: %+v", cfgDefault.Volume)
+	if cfgDefault.Volume.PendingDeleteGrace != config.DefaultVolumePendingDeleteGrace {
+		t.Fatalf("unexpected volume grace default: %+v", cfgDefault.Volume)
 	}
 
 	env := map[string]string{
-		"BOWL_VOLUME_BLOCK_FLUSH_THRESHOLD_BYTES": "16777216",
-		"BOWL_VOLUME_BLOCK_FLUSH_MIN_INTERVAL":    "5s",
-		"BOWL_VOLUME_PENDING_DELETE_GRACE":        "45s",
+		"BOWL_VOLUME_PENDING_DELETE_GRACE": "45s",
 	}
 	lookup := func(k string) (string, bool) {
 		v, ok := env[k]
@@ -686,81 +468,22 @@ func TestParseConfigVolumeFlushAndPendingDeleteGrace(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parseConfig env: %v", err)
 	}
-	if cfgEnv.Volume.BlockFlushThresholdBytes != 16777216 ||
-		cfgEnv.Volume.BlockFlushMinInterval != 5*time.Second ||
-		cfgEnv.Volume.PendingDeleteGrace != 45*time.Second {
-		t.Fatalf("unexpected volume flush env config: %+v", cfgEnv.Volume)
+	if cfgEnv.Volume.PendingDeleteGrace != 45*time.Second {
+		t.Fatalf("unexpected volume grace env config: %+v", cfgEnv.Volume)
 	}
 
 	cfgFlag, err := parseConfig([]string{
-		"--volume-block-flush-threshold-bytes", "0",
-		"--volume-block-flush-min-interval", "2s",
 		"--volume-pending-delete-grace", "0s",
 	}, lookup)
 	if err != nil {
 		t.Fatalf("parseConfig flags: %v", err)
 	}
-	if cfgFlag.Volume.BlockFlushThresholdBytes != 0 ||
-		cfgFlag.Volume.BlockFlushMinInterval != 2*time.Second ||
-		cfgFlag.Volume.PendingDeleteGrace != 0 {
-		t.Fatalf("unexpected volume flush flag config: %+v", cfgFlag.Volume)
+	if cfgFlag.Volume.PendingDeleteGrace != 0 {
+		t.Fatalf("unexpected volume grace flag config: %+v", cfgFlag.Volume)
 	}
 }
 
-type noopSandboxVolumeStore struct{}
-
-func (noopSandboxVolumeStore) GetVolume(context.Context, volume.VolumeID) (volume.Volume, error) {
-	return volume.Volume{}, volume.ErrNotFound
-}
-func (noopSandboxVolumeStore) CreateVolume(context.Context, volume.CreateOptions) (volume.Volume, volume.Commit, error) {
-	return volume.Volume{}, volume.Commit{}, volume.ErrInvalidInput
-}
-func (noopSandboxVolumeStore) DeleteVolume(context.Context, volume.VolumeID) error { return nil }
-func (noopSandboxVolumeStore) OpenBlockMount(context.Context, volume.AcquireMountOptions) (*volume.BlockMount, error) {
-	return nil, volume.ErrInvalidInput
-}
-func (noopSandboxVolumeStore) CreateBranch(context.Context, volume.VolumeID, string, string) (volume.Branch, error) {
-	return volume.Branch{}, volume.ErrInvalidInput
-}
-func (noopSandboxVolumeStore) DeleteBranch(context.Context, volume.VolumeID, string) error { return nil }
-
-func TestSandboxFlushMetricsExported(t *testing.T) {
-	sbMgr, err := sandbox.NewManager(sandbox.ManagerOptions{
-		Volumes:                  noopSandboxVolumeStore{},
-		VMM:                      vmmtest.NewFakeDriver(vmmtest.Hooks{}),
-		BlockDriver:              vhostblk.NewDriver(vhostblk.WithLogger(obs.DiscardLogger())),
-		WorkDir:                  t.TempDir(),
-		BlockFlushThresholdBytes: 64 << 20,
-		BlockFlushMinInterval:    10 * time.Second,
-	})
-	if err != nil {
-		t.Fatalf("sandbox.NewManager: %v", err)
-	}
-	t.Cleanup(func() { _ = sbMgr.Close() })
-
-	reg := buildObsRegistry(metricsSources{sandboxMgr: sbMgr})
-	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodGet, "/metrics", nil)
-	newAdminHandler(reg, nil).ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("GET /metrics status = %d, want 200", rec.Code)
-	}
-	body := rec.Body.String()
-	for _, want := range []string{
-		"bowl_sandboxes_active",
-		`bowl_sandbox_flushes_total{kind="auto",result="ok"} 0`,
-		`bowl_sandbox_flushes_total{kind="auto",result="error"} 0`,
-		`bowl_sandbox_flushes_total{kind="shutdown",result="ok"} 0`,
-		`bowl_sandbox_flushes_total{kind="shutdown",result="error"} 0`,
-		`bowl_sandbox_flushes_total{kind="shutdown",result="skipped"} 0`,
-		`bowl_sandbox_flush_duration_seconds_total{kind="auto"} 0`,
-		`bowl_sandbox_flush_duration_seconds_total{kind="shutdown"} 0`,
-	} {
-		if !strings.Contains(body, want) {
-			t.Fatalf("expected %q in /metrics output:\n%s", want, body)
-		}
-	}
-
+func TestVolumeMetricsExported(t *testing.T) {
 	tw := obs.NewTextWriter()
 	writeVolumeMetrics(tw, &volume.Store{})
 	volMetrics := string(tw.Bytes())
@@ -826,26 +549,11 @@ func TestAdminServerTCPEndpointsAndIsolation(t *testing.T) {
 	}
 
 	svc, err := control.New(control.Options{
-		DriverName:    "mock",
-		SandboxDomain: "sandbox.local",
-		IngressScheme: "http",
-		Logger:        logger,
+		Logger: logger,
 	})
 	if err != nil {
 		t.Fatalf("control.New: %v", err)
 	}
-
-	ingressProxy, err := ingress.NewProxy(ingress.ProxyOptions{
-		SandboxDomain:     "sandbox.local",
-		Store:             ingress.NewMemoryRouteStore(),
-		Dialer:            ingress.GuestDialerFunc(func(context.Context, string, uint16) (net.Conn, error) { return nil, errors.New("unused") }),
-		AllowInsecureHTTP: true,
-		Logger:            logger,
-	})
-	if err != nil {
-		t.Fatalf("ingress.NewProxy: %v", err)
-	}
-	ingressSrv := ingress.NewHTTPServer("127.0.0.1:0", ingressProxy, nil)
 
 	fr := obs.NewFlightRecorder(obs.FlightRecorderOptions{
 		MinAge:   time.Second,
@@ -858,10 +566,8 @@ func TestAdminServerTCPEndpointsAndIsolation(t *testing.T) {
 	t.Cleanup(fr.Stop)
 
 	reg := buildObsRegistry(metricsSources{
-		service:      svc,
-		objStore:     objStore,
-		blockServer:  vhostblk.NewDriver(vhostblk.WithLogger(logger)),
-		ingressProxy: ingressProxy,
+		service:  svc,
+		objStore: objStore,
 	})
 	adminHandler := newAdminHandler(reg, fr)
 
@@ -871,7 +577,7 @@ func TestAdminServerTCPEndpointsAndIsolation(t *testing.T) {
 			AdminAddr: "127.0.0.1:0",
 		},
 	}
-	sg, err := startServers(cfg, control.NewHTTPHandler(svc), ingressSrv, ingressProxy, adminHandler, logger)
+	sg, err := startServers(cfg, control.NewHTTPHandler(svc), adminHandler, logger)
 	if err != nil {
 		t.Fatalf("startServers: %v", err)
 	}
@@ -914,8 +620,6 @@ func TestAdminServerTCPEndpointsAndIsolation(t *testing.T) {
 		"bowl_http_requests_total",
 		"bowl_http_request_duration_seconds",
 		"bowl_objectstore_ops_total",
-		"bowl_vhostblk_ops_total",
-		"bowl_ingress_requests_total",
 	} {
 		if !strings.Contains(bodyStr, want) {
 			t.Fatalf("expected %q in /metrics output:\n%s", want, bodyStr)
@@ -960,15 +664,6 @@ func TestAdminServerTCPEndpointsAndIsolation(t *testing.T) {
 		if ctrlResp.StatusCode == http.StatusOK {
 			t.Fatalf("control server must not expose %s (got 200)", endpoint)
 		}
-
-		ingResp, err := httpCli.Get("http://" + sg.IngressAddr() + endpoint)
-		if err != nil {
-			t.Fatalf("ingress GET %s: %v", endpoint, err)
-		}
-		_ = ingResp.Body.Close()
-		if ingResp.StatusCode == http.StatusOK {
-			t.Fatalf("ingress server must not expose %s (got 200)", endpoint)
-		}
 	}
 
 	disabledAdmin := newAdminHandler(reg, nil)
@@ -1003,7 +698,7 @@ func TestAdminServerUnixSocketAndCleanup(t *testing.T) {
 			AdminAddr: "unix://" + adminSock,
 		},
 	}
-	sg, err := startServers(cfg, http.NewServeMux(), nil, nil, adminHandler, obs.DiscardLogger())
+	sg, err := startServers(cfg, http.NewServeMux(), adminHandler, obs.DiscardLogger())
 	if err != nil {
 		t.Fatalf("startServers unix admin: %v", err)
 	}

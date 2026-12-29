@@ -22,177 +22,9 @@ import (
 	"github.com/starsrc/bowl/internal/control/client"
 	"github.com/starsrc/bowl/internal/layer"
 	"github.com/starsrc/bowl/internal/objectstore"
-	"github.com/starsrc/bowl/internal/oci"
 	"github.com/starsrc/bowl/internal/pgtest"
-	"github.com/starsrc/bowl/internal/sandbox"
-	"github.com/starsrc/bowl/internal/sandbox/agentproto"
-	"github.com/starsrc/bowl/internal/sandbox/egress"
-	"github.com/starsrc/bowl/internal/sandbox/ingress"
-	"github.com/starsrc/bowl/internal/sandbox/vhostblk"
-	"github.com/starsrc/bowl/internal/sandbox/vmm"
-	"github.com/starsrc/bowl/internal/sandbox/vmm/vmmtest"
 	"github.com/starsrc/bowl/internal/volume"
 )
-
-type mockOCIStore struct {
-	mu               sync.Mutex
-	images           map[string]oci.Image
-	tags             map[string]oci.Tag
-	lastPullRef      string
-	lastPullPolicy   oci.PullPolicy
-	lastPullPlatform oci.Platform
-	lastResolveRef   string
-	pullErr          error
-	resolveErr       error
-	pruneResult      oci.PruneResult
-	pruneErr         error
-	removeResult     oci.RemoveResult
-	removeErr        error
-}
-
-func newMockOCIStore() *mockOCIStore {
-	return &mockOCIStore{
-		images: make(map[string]oci.Image),
-		tags:   make(map[string]oci.Tag),
-	}
-}
-
-func (m *mockOCIStore) Pull(_ context.Context, ref string, opts oci.PullOptions) (oci.Image, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.lastPullRef = ref
-	m.lastPullPolicy = opts.Policy
-	m.lastPullPlatform = opts.Platform
-	if m.pullErr != nil {
-		return oci.Image{}, m.pullErr
-	}
-	if img, ok := m.images[ref]; ok {
-		return img, nil
-	}
-	plat := opts.Platform
-	if plat.OS == "" {
-		plat = oci.Platform{OS: "linux", Architecture: "amd64"}
-	}
-	img := oci.Image{
-		Digest:       "sha256:" + strings.Repeat("a", 64),
-		ConfigDigest: "sha256:" + strings.Repeat("b", 64),
-		MediaType:    "application/vnd.oci.image.manifest.v1+json",
-		Platform:     plat,
-		LayerID:      layer.LayerID("layer-img-1"),
-		DiffIDs:      []string{"sha256:" + strings.Repeat("c", 64)},
-		ChainIDs:     []string{"sha256:" + strings.Repeat("d", 64)},
-		Config: oci.ImageConfig{
-			User:       "root",
-			Env:        []string{"PATH=/usr/bin"},
-			Entrypoint: []string{"/bin/sh"},
-			Cmd:        []string{"-l"},
-			WorkingDir: "/app",
-			Labels:     map[string]string{"org.bowl.test": "1"},
-		},
-		ManifestSize: 512,
-		Usage:        oci.Usage{Bytes: 4096, Files: 12},
-		CreatedAt:    time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
-		PulledAt:     time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC),
-	}
-	m.images[ref] = img
-	m.images[img.Digest] = img
-	m.tags[ref] = oci.Tag{
-		Ref:         ref,
-		Platform:    plat,
-		ImageDigest: img.Digest,
-		UpdatedAt:   img.PulledAt,
-	}
-	return img, nil
-}
-
-func (m *mockOCIStore) Resolve(_ context.Context, ref string, _ oci.Platform) (oci.Image, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.lastResolveRef = ref
-	if m.resolveErr != nil {
-		return oci.Image{}, m.resolveErr
-	}
-	if img, ok := m.images[ref]; ok {
-		return img, nil
-	}
-	return oci.Image{}, oci.ErrNotFound
-}
-
-func (m *mockOCIStore) ListImages(_ context.Context) ([]oci.Image, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	seen := make(map[string]struct{})
-	out := make([]oci.Image, 0, len(m.images))
-	for _, img := range m.images {
-		if _, ok := seen[img.Digest]; ok {
-			continue
-		}
-		seen[img.Digest] = struct{}{}
-		out = append(out, img)
-	}
-	return out, nil
-}
-
-func (m *mockOCIStore) Tag(_ context.Context, digest, ref string, platform oci.Platform) (oci.Tag, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if _, ok := m.images[digest]; !ok {
-		return oci.Tag{}, oci.ErrNotFound
-	}
-	if platform.OS == "" {
-		platform = oci.Platform{OS: "linux", Architecture: "amd64"}
-	}
-	t := oci.Tag{
-		Ref:         ref,
-		Platform:    platform,
-		ImageDigest: digest,
-		UpdatedAt:   time.Now().UTC(),
-	}
-	m.tags[ref] = t
-	m.images[ref] = m.images[digest]
-	return t, nil
-}
-
-func (m *mockOCIStore) ListTags(_ context.Context) ([]oci.Tag, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	out := make([]oci.Tag, 0, len(m.tags))
-	for _, t := range m.tags {
-		out = append(out, t)
-	}
-	return out, nil
-}
-
-func (m *mockOCIStore) Remove(_ context.Context, refOrDigest string, _ oci.RemoveOptions) (oci.RemoveResult, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.removeErr != nil {
-		return oci.RemoveResult{}, m.removeErr
-	}
-	if m.removeResult.Digest != "" {
-		return m.removeResult, nil
-	}
-	img, ok := m.images[refOrDigest]
-	if !ok {
-		return oci.RemoveResult{}, oci.ErrNotFound
-	}
-	delete(m.tags, refOrDigest)
-	return oci.RemoveResult{
-		Digest:          img.Digest,
-		Untagged:        []string{refOrDigest},
-		Deleted:         true,
-		DeletedLayerIDs: []layer.LayerID{img.LayerID},
-	}, nil
-}
-
-func (m *mockOCIStore) Prune(_ context.Context) (oci.PruneResult, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.pruneErr != nil {
-		return oci.PruneResult{}, m.pruneErr
-	}
-	return m.pruneResult, nil
-}
 
 type mockVolumeStore struct {
 	mu        sync.Mutex
@@ -455,25 +287,6 @@ func (m *mockVolumeStore) CommitBranch(_ context.Context, volID volume.VolumeID,
 	return c, nil
 }
 
-func (m *mockVolumeStore) GetActiveBranchRWMount(_ context.Context, volID volume.VolumeID, branch string) (volume.Mount, bool, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	vol, ok := m.volumes[volID]
-	if !ok {
-		return volume.Mount{}, false, volume.ErrNotFound
-	}
-	if branch == "" {
-		branch = vol.DefaultBranch
-	}
-	now := time.Now()
-	for _, mnt := range m.mounts[volID] {
-		if mnt.Branch == branch && mnt.Mode == volume.MountModeRW && mnt.ExpiresAt.After(now) {
-			return mnt, true, nil
-		}
-	}
-	return volume.Mount{}, false, nil
-}
-
 func (m *mockVolumeStore) DeleteBranch(_ context.Context, volID volume.VolumeID, name string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -689,275 +502,16 @@ func (m *mockVolumeStore) ListMounts(_ context.Context, volID volume.VolumeID) (
 	return slices.Clone(m.mounts[volID]), nil
 }
 
-func (m *mockVolumeStore) OpenBlockMount(_ context.Context, _ volume.AcquireMountOptions) (*volume.BlockMount, error) {
-	return nil, nil
-}
-
-type mockEgressManager struct {
-	mu       sync.Mutex
-	seq      int
-	policies map[egress.PolicyID]egress.Policy
-	secrets  map[egress.SecretID]egress.Secret
-	audits   []egress.AuditEvent
-}
-
-func newMockEgressManager() *mockEgressManager {
-	return &mockEgressManager{
-		policies: make(map[egress.PolicyID]egress.Policy),
-		secrets:  make(map[egress.SecretID]egress.Secret),
-	}
-}
-
-func (m *mockEgressManager) Close() error { return nil }
-
-func (m *mockEgressManager) Attach(_ context.Context, _ egress.AttachOptions) (egress.Attachment, error) {
-	return egress.Attachment{}, nil
-}
-
-func (m *mockEgressManager) Detach(_ context.Context, _ string) error { return nil }
-
-func (m *mockEgressManager) CreatePolicy(_ context.Context, opts egress.CreatePolicyOptions) (egress.Policy, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	id := opts.ID
-	if id == "" {
-		m.seq++
-		id = egress.PolicyID(fmt.Sprintf("pol-%d", m.seq))
-	}
-	if _, ok := m.policies[id]; ok {
-		return egress.Policy{}, egress.ErrAlreadyExists
-	}
-	act := opts.DefaultAction
-	if act == "" {
-		act = egress.ActionDeny
-	}
-	now := time.Now().UTC()
-	p := egress.Policy{
-		ID:              id,
-		Name:            opts.Name,
-		DefaultAction:   act,
-		AllowDomains:    slices.Clone(opts.AllowDomains),
-		DenyDomains:     slices.Clone(opts.DenyDomains),
-		AllowCIDRs:      slices.Clone(opts.AllowCIDRs),
-		DenyCIDRs:       slices.Clone(opts.DenyCIDRs),
-		AllowedPorts:    slices.Clone(opts.AllowedPorts),
-		AllowPrivateIPs: opts.AllowPrivateIPs,
-		SecretIDs:       slices.Clone(opts.SecretIDs),
-		CreatedAt:       now,
-		UpdatedAt:       now,
-	}
-	m.policies[id] = p
-	return p, nil
-}
-
-func (m *mockEgressManager) GetPolicy(_ context.Context, id egress.PolicyID) (egress.Policy, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	p, ok := m.policies[id]
-	if !ok {
-		return egress.Policy{}, egress.ErrNotFound
-	}
-	return p, nil
-}
-
-func (m *mockEgressManager) ListPolicies(_ context.Context) ([]egress.Policy, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	out := make([]egress.Policy, 0, len(m.policies))
-	for _, p := range m.policies {
-		out = append(out, p)
-	}
-	return out, nil
-}
-
-func (m *mockEgressManager) UpdatePolicy(_ context.Context, id egress.PolicyID, opts egress.UpdatePolicyOptions) (egress.Policy, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	p, ok := m.policies[id]
-	if !ok {
-		return egress.Policy{}, egress.ErrNotFound
-	}
-	p.Name = opts.Name
-	p.DefaultAction = opts.DefaultAction
-	p.AllowDomains = slices.Clone(opts.AllowDomains)
-	p.DenyDomains = slices.Clone(opts.DenyDomains)
-	p.AllowCIDRs = slices.Clone(opts.AllowCIDRs)
-	p.DenyCIDRs = slices.Clone(opts.DenyCIDRs)
-	p.AllowedPorts = slices.Clone(opts.AllowedPorts)
-	p.AllowPrivateIPs = opts.AllowPrivateIPs
-	p.UpdatedAt = time.Now().UTC()
-	m.policies[id] = p
-	return p, nil
-}
-
-func (m *mockEgressManager) DeletePolicy(_ context.Context, id egress.PolicyID) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if _, ok := m.policies[id]; !ok {
-		return egress.ErrNotFound
-	}
-	delete(m.policies, id)
-	return nil
-}
-
-func (m *mockEgressManager) BindSecret(_ context.Context, policyID egress.PolicyID, secretID egress.SecretID) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	p, ok := m.policies[policyID]
-	if !ok {
-		return egress.ErrNotFound
-	}
-	if _, ok := m.secrets[secretID]; !ok {
-		return egress.ErrNotFound
-	}
-	if !slices.Contains(p.SecretIDs, secretID) {
-		p.SecretIDs = append(p.SecretIDs, secretID)
-	}
-	m.policies[policyID] = p
-	return nil
-}
-
-func (m *mockEgressManager) UnbindSecret(_ context.Context, policyID egress.PolicyID, secretID egress.SecretID) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	p, ok := m.policies[policyID]
-	if !ok {
-		return egress.ErrNotFound
-	}
-	p.SecretIDs = slices.DeleteFunc(p.SecretIDs, func(id egress.SecretID) bool { return id == secretID })
-	m.policies[policyID] = p
-	return nil
-}
-
-func (m *mockEgressManager) CreateSecret(_ context.Context, opts egress.CreateSecretOptions) (egress.Secret, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	id := opts.ID
-	if id == "" {
-		m.seq++
-		id = egress.SecretID(fmt.Sprintf("sec-%d", m.seq))
-	}
-	if _, ok := m.secrets[id]; ok {
-		return egress.Secret{}, egress.ErrAlreadyExists
-	}
-	now := time.Now().UTC()
-	s := egress.Secret{
-		ID:           id,
-		Name:         opts.Name,
-		Placeholder:  opts.Placeholder,
-		AllowedHosts: slices.Clone(opts.AllowedHosts),
-		HeaderNames:  slices.Clone(opts.HeaderNames),
-		CreatedAt:    now,
-		UpdatedAt:    now,
-	}
-	m.secrets[id] = s
-	return s, nil
-}
-
-func (m *mockEgressManager) GetSecret(_ context.Context, id egress.SecretID) (egress.Secret, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	s, ok := m.secrets[id]
-	if !ok {
-		return egress.Secret{}, egress.ErrNotFound
-	}
-	return s, nil
-}
-
-func (m *mockEgressManager) ListSecrets(_ context.Context) ([]egress.Secret, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	out := make([]egress.Secret, 0, len(m.secrets))
-	for _, s := range m.secrets {
-		out = append(out, s)
-	}
-	return out, nil
-}
-
-func (m *mockEgressManager) UpdateSecret(_ context.Context, id egress.SecretID, opts egress.UpdateSecretOptions) (egress.Secret, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	s, ok := m.secrets[id]
-	if !ok {
-		return egress.Secret{}, egress.ErrNotFound
-	}
-	s.Name = opts.Name
-	s.Placeholder = opts.Placeholder
-	s.AllowedHosts = slices.Clone(opts.AllowedHosts)
-	s.HeaderNames = slices.Clone(opts.HeaderNames)
-	s.UpdatedAt = time.Now().UTC()
-	m.secrets[id] = s
-	return s, nil
-}
-
-func (m *mockEgressManager) DeleteSecret(_ context.Context, id egress.SecretID) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if _, ok := m.secrets[id]; !ok {
-		return egress.ErrNotFound
-	}
-	delete(m.secrets, id)
-	return nil
-}
-
-func (m *mockEgressManager) ListAuditEvents(_ context.Context, filter egress.AuditFilter) ([]egress.AuditEvent, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	out := make([]egress.AuditEvent, 0, len(m.audits))
-	for _, ev := range m.audits {
-		if filter.SandboxID != "" && ev.SandboxID != filter.SandboxID {
-			continue
-		}
-		if filter.Decision != "" && ev.Decision != filter.Decision {
-			continue
-		}
-		out = append(out, ev)
-	}
-	if filter.Offset > 0 && filter.Offset < len(out) {
-		out = out[filter.Offset:]
-	}
-	if filter.Limit > 0 && filter.Limit < len(out) {
-		out = out[:filter.Limit]
-	}
-	return out, nil
-}
-
-type fakeSockBlockServer struct {
-	sockPath string
-}
-
-func (s *fakeSockBlockServer) SocketPath() string { return s.sockPath }
-func (s *fakeSockBlockServer) Close() error {
-	_ = os.Remove(s.sockPath)
-	return nil
-}
-
-type fakeSockBlockDriver struct{}
-
-func (fakeSockBlockDriver) Serve(_ context.Context, sockPath string, _ vhostblk.BlockBackend) (vhostblk.Server, error) {
-	if err := os.WriteFile(sockPath, nil, 0o600); err != nil {
-		return nil, err
-	}
-	return &fakeSockBlockServer{sockPath: sockPath}, nil
-}
-
 type testHarness struct {
-	svc        *Service
-	images     *mockOCIStore
-	volumes    *mockVolumeStore
-	egress     *mockEgressManager
-	routeStore *ingress.MemoryRouteStore
-	sandboxes  *sandbox.Manager
-	tcpClient  *client.Client
-	udsClient  *client.Client
+	svc       *Service
+	volumes   *mockVolumeStore
+	tcpClient *client.Client
+	udsClient *client.Client
 }
 
 func newTestHarness(t *testing.T) *testHarness {
 	t.Helper()
-	images := newMockOCIStore()
 	volumes := newMockVolumeStore()
-	egressMgr := newMockEgressManager()
-	routeStore := ingress.NewMemoryRouteStore()
 
 	workDir, err := os.MkdirTemp("/tmp", "bowl-ctrl-*")
 	if err != nil {
@@ -965,46 +519,8 @@ func newTestHarness(t *testing.T) *testHarness {
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(workDir) })
 
-	vmmDriver := vmmtest.NewFakeDriver(vmmtest.Hooks{
-		OnExec: func(_ context.Context, _ *vmmtest.FakeVM, req agentproto.ExecRequest) (agentproto.ExecResponse, error) {
-			return agentproto.ExecResponse{
-				ExitCode: 0,
-				Stdout:   append([]byte("ran:"+req.Command+":"), req.Stdin...),
-				Stderr:   []byte("warn"),
-			}, nil
-		},
-	})
-	sbMgr, err := sandbox.NewManager(sandbox.ManagerOptions{
-		Volumes:     volumes,
-		Ingress:     routeStore,
-		VMM:         vmmDriver,
-		BlockDriver: fakeSockBlockDriver{},
-		Images: func(ctx context.Context, imageRef string) (volume.RootfsSource, error) {
-			img, err := images.Pull(ctx, imageRef, oci.PullOptions{Policy: oci.PullIfNotPresent})
-			if err != nil {
-				return volume.RootfsSource{}, err
-			}
-			return volume.RootfsSource{
-				ImageRef:    imageRef,
-				BaseLayerID: img.LayerID,
-				BaseUsage:   volume.Usage{Bytes: img.Usage.Bytes, Files: img.Usage.Files},
-			}, nil
-		},
-		WorkDir: workDir,
-	})
-	if err != nil {
-		t.Fatalf("sandbox.NewManager: %v", err)
-	}
-	t.Cleanup(func() { _ = sbMgr.Close() })
-
 	svc, err := New(Options{
-		Images:        images,
-		Volumes:       volumes,
-		Sandboxes:     sbMgr,
-		Egress:        egressMgr,
-		SandboxDomain: "sandbox.local",
-		IngressScheme: "https",
-		DriverName:    "mock",
+		Volumes: volumes,
 	})
 	if err != nil {
 		t.Fatalf("control.New: %v", err)
@@ -1037,18 +553,14 @@ func newTestHarness(t *testing.T) *testHarness {
 	}
 
 	return &testHarness{
-		svc:        svc,
-		images:     images,
-		volumes:    volumes,
-		egress:     egressMgr,
-		routeStore: routeStore,
-		sandboxes:  sbMgr,
-		tcpClient:  tcpCli,
-		udsClient:  udsCli,
+		svc:       svc,
+		volumes:   volumes,
+		tcpClient: tcpCli,
+		udsClient: udsCli,
 	}
 }
 
-func TestSystemAndImagesRoundTrip(t *testing.T) {
+func TestSystemHealthRoundTrip(t *testing.T) {
 	h := newTestHarness(t)
 	ctx := context.Background()
 
@@ -1058,60 +570,10 @@ func TestSystemAndImagesRoundTrip(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Health: %v", err)
 			}
-			if health.Status != "ok" || health.Driver != "mock" || !health.EgressEnabled || !health.IngressEnabled || health.SandboxDomain != "sandbox.local" {
+			if health.Status != "ok" {
 				t.Fatalf("unexpected health: %+v", health)
 			}
 		})
-	}
-
-	img, err := h.tcpClient.PullImage(ctx, api.PullImageRequest{
-		Ref:      "docker.io/library/alpine:3.20",
-		Platform: "linux/arm64/v8",
-		Policy:   "always",
-	})
-	if err != nil {
-		t.Fatalf("PullImage: %v", err)
-	}
-	if img.Platform != "linux/arm64/v8" || h.images.lastPullPolicy != oci.PullAlways {
-		t.Fatalf("unexpected pulled image: %+v policy=%q", img, h.images.lastPullPolicy)
-	}
-
-	imgs, err := h.tcpClient.ListImages(ctx)
-	if err != nil || len(imgs) != 1 {
-		t.Fatalf("ListImages: len=%d err=%v", len(imgs), err)
-	}
-
-	inspected, err := h.udsClient.InspectImage(ctx, "docker.io/library/alpine:3.20", "linux/arm64/v8")
-	if err != nil || inspected.Digest != img.Digest {
-		t.Fatalf("InspectImage: %+v err=%v", inspected, err)
-	}
-
-	tag, err := h.tcpClient.TagImage(ctx, api.TagImageRequest{
-		Digest:   img.Digest,
-		Ref:      "local/alpine:dev",
-		Platform: "linux/arm64",
-	})
-	if err != nil || tag.Ref != "local/alpine:dev" {
-		t.Fatalf("TagImage: %+v err=%v", tag, err)
-	}
-
-	tags, err := h.tcpClient.ListImageTags(ctx)
-	if err != nil || len(tags) < 2 {
-		t.Fatalf("ListImageTags: len=%d err=%v", len(tags), err)
-	}
-
-	rm, err := h.tcpClient.RemoveImage(ctx, "local/alpine:dev", "linux/arm64", true)
-	if err != nil || !rm.Deleted || rm.Digest != img.Digest {
-		t.Fatalf("RemoveImage: %+v err=%v", rm, err)
-	}
-
-	h.images.pruneResult = oci.PruneResult{
-		DeletedImages:   2,
-		DeletedLayerIDs: []layer.LayerID{"l1", "l2"},
-	}
-	pruned, err := h.tcpClient.PruneImages(ctx)
-	if err != nil || pruned.DeletedImages != 2 || !slices.Equal(pruned.DeletedLayerIDs, []string{"l1", "l2"}) {
-		t.Fatalf("PruneImages: %+v err=%v", pruned, err)
 	}
 }
 
@@ -1120,30 +582,21 @@ func TestVolumesRoundTripBinaryAndGuards(t *testing.T) {
 	ctx := context.Background()
 
 	firstResp, err := h.tcpClient.CreateVolume(ctx, api.CreateVolumeRequest{
-		Name:       "rootfs-vol",
-		Kind:       "rootfs",
-		ImageRef:   "alpine:3.20",
-		Platform:   "linux/amd64",
-		PullPolicy: "if_not_present",
+		Name: "data-vol-1",
+		Kind: "data",
 	})
 	if err != nil {
 		t.Fatalf("CreateVolume: %v", err)
 	}
-	if firstResp.Volume.Kind != "rootfs" || firstResp.Volume.ImageRef != "alpine:3.20" {
+	if firstResp.Volume.Kind != "data" {
 		t.Fatalf("unexpected volume: %+v", firstResp.Volume)
 	}
 
 	secondResp, err := h.udsClient.CreateVolume(ctx, api.CreateVolumeRequest{
-		Name:       "rootfs-resolve",
-		Kind:       "rootfs",
-		ImageRef:   "alpine:3.20",
-		PullPolicy: "never",
+		Name: "data-vol-2",
 	})
 	if err != nil {
-		t.Fatalf("CreateVolume pull_policy=never: %v", err)
-	}
-	if h.images.lastResolveRef != "alpine:3.20" {
-		t.Fatalf("expected pull_policy=never to call Resolve, got %q", h.images.lastResolveRef)
+		t.Fatalf("CreateVolume second: %v", err)
 	}
 
 	volID := secondResp.Volume.ID
@@ -1301,7 +754,7 @@ func TestVolumesRoundTripBinaryAndGuards(t *testing.T) {
 			VolumeID:  volume.VolumeID(volID),
 			Branch:    "main",
 			Mode:      volume.MountModeRW,
-			HolderID:  "sb-guard-1",
+			HolderID:  "holder-guard-1",
 			ExpiresAt: now.Add(time.Minute),
 		},
 		{
@@ -1309,7 +762,7 @@ func TestVolumesRoundTripBinaryAndGuards(t *testing.T) {
 			VolumeID:  volume.VolumeID(volID),
 			Branch:    "feat/auth",
 			Mode:      volume.MountModeRO,
-			HolderID:  "sb-ro-1",
+			HolderID:  "holder-ro-1",
 			ExpiresAt: now.Add(time.Minute),
 		},
 		{
@@ -1317,7 +770,7 @@ func TestVolumesRoundTripBinaryAndGuards(t *testing.T) {
 			VolumeID:  volume.VolumeID(volID),
 			Branch:    "feat/auth",
 			Mode:      volume.MountModeRW,
-			HolderID:  "sb-exp-1",
+			HolderID:  "holder-exp-1",
 			ExpiresAt: now.Add(-time.Minute),
 		},
 	}
@@ -1333,7 +786,7 @@ func TestVolumesRoundTripBinaryAndGuards(t *testing.T) {
 		if !errors.As(err, &ae) || ae.StatusCode != http.StatusConflict || ae.Code != api.CodeMountActive {
 			t.Fatalf("%s: expected 409 mount_active, got %v", op, err)
 		}
-		if !strings.Contains(ae.Message, "sb-guard-1") {
+		if !strings.Contains(ae.Message, "holder-guard-1") {
 			t.Fatalf("%s: expected holder id in message, got %q", op, ae.Message)
 		}
 	}
@@ -1346,6 +799,8 @@ func TestVolumesRoundTripBinaryAndGuards(t *testing.T) {
 	assertMountActive(t, "MergeVolume", err)
 	_, err = h.tcpClient.MergeVolume(ctx, volID, api.MergeRequest{TargetBranch: "main", SourceRef: "feat/auth", Subpath: "/dir"})
 	assertMountActive(t, "MergeVolume subpath", err)
+	_, err = h.tcpClient.CommitVolume(ctx, volID, api.VolumeCommitRequest{Branch: "main"})
+	assertMountActive(t, "CommitVolume", err)
 
 	if _, err := h.tcpClient.WriteFile(ctx, volID, "feat/auth", "/allowed", strings.NewReader("ok"), client.PathWriteOptions{Mode: 0o644}); err != nil {
 		t.Fatalf("WriteFile on branch with only RO + expired RW mount should succeed: %v", err)
@@ -1364,287 +819,6 @@ func TestVolumesRoundTripBinaryAndGuards(t *testing.T) {
 	}
 }
 
-func TestSandboxesAndEgressRoundTrip(t *testing.T) {
-	h := newTestHarness(t)
-	ctx := context.Background()
-
-	volResp, err := h.tcpClient.CreateVolume(ctx, api.CreateVolumeRequest{
-		Name:     "sb-rootfs",
-		Kind:     "rootfs",
-		ImageRef: "alpine:3.20",
-	})
-	if err != nil {
-		t.Fatalf("CreateVolume: %v", err)
-	}
-
-	sb, err := h.tcpClient.CreateSandbox(ctx, api.CreateSandboxRequest{
-		ID:           "sb-e2e-1",
-		Existing:     &api.ExistingVolumeSpec{VolumeID: volResp.Volume.ID, Branch: "main"},
-		VCPUCount:    2,
-		MemSizeMiB:   512,
-		ExposedPorts: []uint16{8080, 3000},
-		Ingress:      &api.IngressConfig{Public: false, MaxBytesPerSec: 1024},
-	})
-	if err != nil {
-		t.Fatalf("CreateSandbox: %v", err)
-	}
-	if sb.ID != "sb-e2e-1" || sb.Status != "running" || sb.VCPUCount != 2 || sb.MemSizeMiB != 512 {
-		t.Fatalf("unexpected sandbox: %+v", sb)
-	}
-
-	sbs, err := h.tcpClient.ListSandboxes(ctx, false)
-	if err != nil || len(sbs) != 1 {
-		t.Fatalf("ListSandboxes: len=%d err=%v", len(sbs), err)
-	}
-	allSbs, err := h.tcpClient.ListSandboxes(ctx, true)
-	if err != nil || len(allSbs) != 1 {
-		t.Fatalf("ListSandboxes(all=true): len=%d err=%v", len(allSbs), err)
-	}
-	gotSB, err := h.udsClient.GetSandbox(ctx, sb.ID)
-	if err != nil || gotSB.ID != sb.ID {
-		t.Fatalf("GetSandbox: %+v err=%v", gotSB, err)
-	}
-
-	execResp, err := h.tcpClient.ExecSandbox(ctx, sb.ID, api.ExecRequest{
-		Command: "echo",
-		Args:    []string{"hello"},
-		Stdin:   []byte("stdin-data"),
-	})
-	if err != nil || execResp.ExitCode != 0 || string(execResp.Stdout) != "ran:echo:stdin-data" || string(execResp.Stderr) != "warn" {
-		t.Fatalf("ExecSandbox: %+v err=%v", execResp, err)
-	}
-
-	tokResp, err := h.tcpClient.MintIngressToken(ctx, sb.ID, api.IngressTokenRequest{TTLSeconds: 120})
-	if err != nil {
-		t.Fatalf("MintIngressToken: %v", err)
-	}
-	if tokResp.SandboxID != sb.ID || tokResp.Token == "" {
-		t.Fatalf("unexpected token response: %+v", tokResp)
-	}
-	wantURL8080 := fmt.Sprintf("https://8080-%s.sandbox.local/_bowl/auth?token=%s", sb.ID, tokResp.Token)
-	wantURL3000 := fmt.Sprintf("https://3000-%s.sandbox.local/_bowl/auth?token=%s", sb.ID, tokResp.Token)
-	if tokResp.URLs[8080] != wantURL8080 || tokResp.URLs[3000] != wantURL3000 {
-		t.Fatalf("unexpected ingress URLs: %+v", tokResp.URLs)
-	}
-	route, ok := h.routeStore.Lookup(sb.ID)
-	if !ok {
-		t.Fatalf("expected ingress route registered")
-	}
-	if _, err := ingress.VerifyToken(route.AuthSecret, sb.ID, tokResp.Token, time.Now().UTC()); err != nil {
-		t.Fatalf("VerifyToken failed: %v", err)
-	}
-
-	forked, err := h.tcpClient.ForkSandbox(ctx, sb.ID, api.ForkSandboxRequest{
-		NewBranch: "fork/b1",
-		SandboxID: "sb-e2e-2",
-		ReadOnly:  true,
-	})
-	if err != nil || forked.ID != "sb-e2e-2" || forked.Branch != "fork/b1" || !forked.ReadOnly {
-		t.Fatalf("ForkSandbox: %+v err=%v", forked, err)
-	}
-
-	h.volumes.mu.Lock()
-	mainBr := h.volumes.branches[volume.VolumeID(volResp.Volume.ID)]["main"]
-	mainBr.HasUncommittedUpper = true
-	h.volumes.branches[volume.VolumeID(volResp.Volume.ID)]["main"] = mainBr
-	h.volumes.mu.Unlock()
-
-	_, err = h.tcpClient.ForkSandbox(ctx, sb.ID, api.ForkSandboxRequest{
-		NewBranch: "fork/dirty",
-	})
-	var dirtyErr *client.APIError
-	if !errors.As(err, &dirtyErr) || dirtyErr.StatusCode != http.StatusConflict || dirtyErr.Code != api.CodeConflict {
-		t.Fatalf("expected 409 conflict forking dirty upper, got %v", err)
-	}
-
-	if err := h.tcpClient.DestroySandbox(ctx, forked.ID); err != nil {
-		t.Fatalf("DestroySandbox forked: %v", err)
-	}
-	if err := h.tcpClient.DestroySandbox(ctx, sb.ID); err != nil {
-		t.Fatalf("DestroySandbox: %v", err)
-	}
-
-	sec, err := h.tcpClient.CreateEgressSecret(ctx, api.CreateEgressSecretRequest{
-		Name:         "openai",
-		Placeholder:  "BOWL_OPENAI_KEY",
-		Value:        "sk-secret",
-		AllowedHosts: []string{"api.openai.com"},
-		HeaderNames:  []string{"Authorization"},
-	})
-	if err != nil || sec.ID == "" {
-		t.Fatalf("CreateEgressSecret: %+v err=%v", sec, err)
-	}
-	pol, err := h.tcpClient.CreateEgressPolicy(ctx, api.CreateEgressPolicyRequest{
-		Name:          "default-deny",
-		DefaultAction: "deny",
-		AllowDomains:  []string{"api.openai.com"},
-		AllowedPorts:  []int{443},
-	})
-	if err != nil || pol.ID == "" {
-		t.Fatalf("CreateEgressPolicy: %+v err=%v", pol, err)
-	}
-	if err := h.tcpClient.BindEgressSecret(ctx, pol.ID, sec.ID); err != nil {
-		t.Fatalf("BindEgressSecret: %v", err)
-	}
-	gotPol, err := h.tcpClient.GetEgressPolicy(ctx, pol.ID)
-	if err != nil || !slices.Equal(gotPol.SecretIDs, []string{sec.ID}) {
-		t.Fatalf("GetEgressPolicy: %+v err=%v", gotPol, err)
-	}
-	pols, err := h.tcpClient.ListEgressPolicies(ctx)
-	if err != nil || len(pols) != 1 {
-		t.Fatalf("ListEgressPolicies: len=%d err=%v", len(pols), err)
-	}
-	updPol, err := h.tcpClient.UpdateEgressPolicy(ctx, pol.ID, api.UpdateEgressPolicyRequest{
-		Name:          "updated",
-		DefaultAction: "allow",
-	})
-	if err != nil || updPol.Name != "updated" || updPol.DefaultAction != "allow" {
-		t.Fatalf("UpdateEgressPolicy: %+v err=%v", updPol, err)
-	}
-	if err := h.tcpClient.UnbindEgressSecret(ctx, pol.ID, sec.ID); err != nil {
-		t.Fatalf("UnbindEgressSecret: %v", err)
-	}
-	secs, err := h.tcpClient.ListEgressSecrets(ctx)
-	if err != nil || len(secs) != 1 {
-		t.Fatalf("ListEgressSecrets: len=%d err=%v", len(secs), err)
-	}
-	gotSec, err := h.tcpClient.GetEgressSecret(ctx, sec.ID)
-	if err != nil || gotSec.Name != "openai" {
-		t.Fatalf("GetEgressSecret: %+v err=%v", gotSec, err)
-	}
-	newVal := "sk-rotated"
-	updSec, err := h.tcpClient.UpdateEgressSecret(ctx, sec.ID, api.UpdateEgressSecretRequest{
-		Name:         "openai-v2",
-		Placeholder:  "BOWL_OPENAI_KEY",
-		Value:        &newVal,
-		AllowedHosts: []string{"api.openai.com"},
-	})
-	if err != nil || updSec.Name != "openai-v2" {
-		t.Fatalf("UpdateEgressSecret: %+v err=%v", updSec, err)
-	}
-	h.egress.audits = []egress.AuditEvent{
-		{
-			ID:             1,
-			SandboxID:      "sb-e2e-1",
-			PolicyID:       egress.PolicyID(pol.ID),
-			Protocol:       "https",
-			Host:           "api.openai.com",
-			Port:           443,
-			Decision:       egress.ActionAllow,
-			SecretInjected: true,
-			SecretIDs:      []egress.SecretID{egress.SecretID(sec.ID)},
-			CreatedAt:      time.Now().UTC(),
-		},
-	}
-	audits, err := h.tcpClient.ListEgressAudit(ctx, client.EgressAuditFilter{SandboxID: "sb-e2e-1", Decision: "allow", Limit: 10})
-	if err != nil || len(audits) != 1 || audits[0].Host != "api.openai.com" {
-		t.Fatalf("ListEgressAudit: %+v err=%v", audits, err)
-	}
-	if err := h.tcpClient.DeleteEgressPolicy(ctx, pol.ID); err != nil {
-		t.Fatalf("DeleteEgressPolicy: %v", err)
-	}
-	if err := h.tcpClient.DeleteEgressSecret(ctx, sec.ID); err != nil {
-		t.Fatalf("DeleteEgressSecret: %v", err)
-	}
-}
-
-func TestExposeDefaultsPrivateIngress(t *testing.T) {
-	h := newTestHarness(t)
-	ctx := context.Background()
-
-	volResp, err := h.tcpClient.CreateVolume(ctx, api.CreateVolumeRequest{
-		Name:     "expose-rootfs",
-		Kind:     "rootfs",
-		ImageRef: "alpine:3.20",
-	})
-	if err != nil {
-		t.Fatalf("CreateVolume: %v", err)
-	}
-
-	sb, err := h.tcpClient.CreateSandbox(ctx, api.CreateSandboxRequest{
-		ID:           "sb-expose-default",
-		Existing:     &api.ExistingVolumeSpec{VolumeID: volResp.Volume.ID, Branch: "main"},
-		ExposedPorts: []uint16{8080},
-	})
-	if err != nil {
-		t.Fatalf("CreateSandbox with --expose only: %v", err)
-	}
-	if sb.Ingress == nil || sb.Ingress.Public {
-		t.Fatalf("expected private ingress summary, got %+v", sb.Ingress)
-	}
-	route, ok := h.routeStore.Lookup(sb.ID)
-	if !ok || route.Public || len(route.AuthSecret) < ingress.MinAuthSecretBytes {
-		t.Fatalf("expected private ingress route with auto-generated secret, ok=%v route=%+v", ok, route)
-	}
-	tok, err := h.tcpClient.MintIngressToken(ctx, sb.ID, api.IngressTokenRequest{TTLSeconds: 60})
-	if err != nil || tok.Token == "" {
-		t.Fatalf("MintIngressToken on default private ingress: %+v err=%v", tok, err)
-	}
-
-	forked, err := h.tcpClient.ForkSandbox(ctx, sb.ID, api.ForkSandboxRequest{
-		NewBranch:    "fork/expose",
-		SandboxID:    "sb-fork-expose-default",
-		ExposedPorts: []uint16{9090},
-	})
-	if err != nil {
-		t.Fatalf("ForkSandbox with --expose only: %v", err)
-	}
-	if forked.Ingress == nil || forked.Ingress.Public {
-		t.Fatalf("expected private ingress summary on fork, got %+v", forked.Ingress)
-	}
-	forkTok, err := h.tcpClient.MintIngressToken(ctx, forked.ID, api.IngressTokenRequest{TTLSeconds: 60})
-	if err != nil || forkTok.Token == "" {
-		t.Fatalf("MintIngressToken on forked default private ingress: %+v err=%v", forkTok, err)
-	}
-}
-
-func TestPullPolicyAliases(t *testing.T) {
-	h := newTestHarness(t)
-	ctx := context.Background()
-
-	if _, err := h.tcpClient.PullImage(ctx, api.PullImageRequest{
-		Ref:    "docker.io/library/alpine:3.20",
-		Policy: "if-not-present",
-	}); err != nil {
-		t.Fatalf("PullImage(if-not-present): %v", err)
-	}
-	if h.images.lastPullPolicy != oci.PullIfNotPresent {
-		t.Fatalf("PullImage(if-not-present) mapped to %q, want %q", h.images.lastPullPolicy, oci.PullIfNotPresent)
-	}
-
-	if _, err := h.tcpClient.PullImage(ctx, api.PullImageRequest{
-		Ref:    "docker.io/library/alpine:3.20",
-		Policy: "if_not_present",
-	}); err != nil {
-		t.Fatalf("PullImage(if_not_present): %v", err)
-	}
-	if h.images.lastPullPolicy != oci.PullIfNotPresent {
-		t.Fatalf("PullImage(if_not_present) mapped to %q, want %q", h.images.lastPullPolicy, oci.PullIfNotPresent)
-	}
-
-	_, err := h.tcpClient.PullImage(ctx, api.PullImageRequest{
-		Ref:    "docker.io/library/alpine:3.20",
-		Policy: "never",
-	})
-	var apiErr *client.APIError
-	if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusBadRequest || apiErr.Code != api.CodeInvalidInput {
-		t.Fatalf("PullImage(never) = %v, want 400 invalid_input", err)
-	}
-
-	h.images.lastPullPolicy = ""
-	if _, err := h.tcpClient.CreateVolume(ctx, api.CreateVolumeRequest{
-		Name:       "vol-pull-alias",
-		Kind:       "rootfs",
-		ImageRef:   "docker.io/library/alpine:3.20",
-		PullPolicy: "if-not-present",
-	}); err != nil {
-		t.Fatalf("CreateVolume(if-not-present): %v", err)
-	}
-	if h.images.lastPullPolicy != oci.PullIfNotPresent {
-		t.Fatalf("CreateVolume(if-not-present) mapped to %q, want %q", h.images.lastPullPolicy, oci.PullIfNotPresent)
-	}
-}
-
 func TestErrorMappingCoverage(t *testing.T) {
 	cases := []struct {
 		name       string
@@ -1652,10 +826,6 @@ func TestErrorMappingCoverage(t *testing.T) {
 		wantStatus int
 		wantCode   string
 	}{
-		{"invalid_input_oci", oci.ErrInvalidInput, http.StatusBadRequest, api.CodeInvalidInput},
-		{"invalid_ref", oci.ErrInvalidReference, http.StatusBadRequest, api.CodeInvalidInput},
-		{"invalid_image", oci.ErrInvalidImage, http.StatusBadRequest, api.CodeInvalidInput},
-		{"volume_kind_mismatch", sandbox.ErrVolumeKindMismatch, http.StatusBadRequest, api.CodeInvalidInput},
 		{"not_dir", layer.ErrNotDir, http.StatusBadRequest, api.CodeInvalidInput},
 		{"is_dir", layer.ErrIsDir, http.StatusBadRequest, api.CodeInvalidInput},
 		{"not_regular", layer.ErrNotRegular, http.StatusBadRequest, api.CodeInvalidInput},
@@ -1665,32 +835,21 @@ func TestErrorMappingCoverage(t *testing.T) {
 		{"name_too_long_wrapped", fmt.Errorf("%w: %w", volume.ErrInvalidInput, fmt.Errorf("%w: %w", layer.ErrNameTooLong, layer.ErrInvalidInput)), http.StatusBadRequest, api.CodeInvalidInput},
 		{"invalid_input_layer", layer.ErrInvalidInput, http.StatusBadRequest, api.CodeInvalidInput},
 		{"invalid_input_vol", volume.ErrInvalidInput, http.StatusBadRequest, api.CodeInvalidInput},
-		{"invalid_input_sandbox", sandbox.ErrInvalidInput, http.StatusBadRequest, api.CodeInvalidInput},
-		{"forbidden_port_wrapped", fmt.Errorf("%w: create: %w", sandbox.ErrInvalidInput, ingress.ErrForbiddenPort), http.StatusBadRequest, api.CodeInvalidInput},
 		{"read_only_vol", volume.ErrReadOnly, http.StatusForbidden, api.CodeForbidden},
 		{"read_only_layer", layer.ErrReadOnly, http.StatusForbidden, api.CodeForbidden},
 		{"protected_branch", volume.ErrProtectedBranch, http.StatusForbidden, api.CodeForbidden},
 		{"not_found_vol", volume.ErrNotFound, http.StatusNotFound, api.CodeNotFound},
 		{"not_found_layer", layer.ErrNotFound, http.StatusNotFound, api.CodeNotFound},
-		{"platform_not_found", oci.ErrPlatformNotFound, http.StatusNotFound, api.CodeNotFound},
+		{"not_found_obj", objectstore.ErrNotFound, http.StatusNotFound, api.CodeNotFound},
 		{"already_exists", volume.ErrAlreadyExists, http.StatusConflict, api.CodeAlreadyExists},
 		{"already_exists_layer", layer.ErrAlreadyExists, http.StatusConflict, api.CodeAlreadyExists},
 		{"conflict_error", &volume.ConflictError{Conflicts: []volume.Conflict{{Path: "/x", Reason: volume.ConflictBothAdded}}}, http.StatusConflict, api.CodeConflict},
 		{"upper_dirty", volume.ErrUpperDirty, http.StatusConflict, api.CodeConflict},
 		{"mount_active", volume.ErrMountActive, http.StatusConflict, api.CodeMountActive},
-		{"image_in_use", oci.ErrImageInUse, http.StatusConflict, api.CodeConflict},
 		{"not_empty", layer.ErrNotEmpty, http.StatusConflict, api.CodeConflict},
-		{"not_running", sandbox.ErrNotRunning, http.StatusConflict, api.CodeNotRunning},
-		{"not_running_wrapped_vm_stopped", fmt.Errorf("%w: dial ingress: %w", sandbox.ErrNotRunning, vmm.ErrVMStopped), http.StatusConflict, api.CodeNotRunning},
 		{"quota_exceeded", volume.ErrQuotaExceeded, http.StatusRequestEntityTooLarge, api.CodeQuotaExceeded},
-		{"digest_mismatch", oci.ErrDigestMismatch, http.StatusUnprocessableEntity, api.CodeIntegrityMismatch},
 		{"integrity_mismatch", volume.ErrIntegrityMismatch, http.StatusUnprocessableEntity, api.CodeIntegrityMismatch},
-		{"unsupported_egress", egress.ErrUnsupported, http.StatusNotImplemented, api.CodeUnsupported},
-		{"unsupported_sandbox", sandbox.ErrUnsupported, http.StatusNotImplemented, api.CodeUnsupported},
-		{"unsupported_wrapped_vhostblk", fmt.Errorf("%w: create: %w", sandbox.ErrUnsupported, vhostblk.ErrUnsupported), http.StatusNotImplemented, api.CodeUnsupported},
-		{"registry_err", oci.ErrRegistry, http.StatusBadGateway, api.CodeUpstreamError},
-		{"upstream_sandbox", sandbox.ErrUpstream, http.StatusBadGateway, api.CodeUpstreamError},
-		{"vmm_api_failed_wrapped", fmt.Errorf("%w: create: %w", sandbox.ErrUpstream, vmm.ErrAPIFailed), http.StatusBadGateway, api.CodeUpstreamError},
+		{"unsupported", errUnsupported, http.StatusNotImplemented, api.CodeUnsupported},
 		{"unknown_internal", errors.New("boom"), http.StatusInternalServerError, api.CodeInternal},
 	}
 
@@ -1702,32 +861,10 @@ func TestErrorMappingCoverage(t *testing.T) {
 			}
 		})
 	}
-
-	wrappedCases := []struct {
-		name  string
-		err   error
-		outer error
-		inner error
-	}{
-		{"forbidden_port", fmt.Errorf("%w: create: %w", sandbox.ErrInvalidInput, ingress.ErrForbiddenPort), sandbox.ErrInvalidInput, ingress.ErrForbiddenPort},
-		{"vm_stopped", fmt.Errorf("%w: dial ingress: %w", sandbox.ErrNotRunning, vmm.ErrVMStopped), sandbox.ErrNotRunning, vmm.ErrVMStopped},
-		{"vhostblk_unsupported", fmt.Errorf("%w: create: %w", sandbox.ErrUnsupported, vhostblk.ErrUnsupported), sandbox.ErrUnsupported, vhostblk.ErrUnsupported},
-		{"vmm_api_failed", fmt.Errorf("%w: create: %w", sandbox.ErrUpstream, vmm.ErrAPIFailed), sandbox.ErrUpstream, vmm.ErrAPIFailed},
-	}
-	for _, tc := range wrappedCases {
-		t.Run("chain/"+tc.name, func(t *testing.T) {
-			if !errors.Is(tc.err, tc.outer) {
-				t.Errorf("errors.Is(%v, %v) = false, want true", tc.err, tc.outer)
-			}
-			if !errors.Is(tc.err, tc.inner) {
-				t.Errorf("errors.Is(%v, %v) = false, want true", tc.err, tc.inner)
-			}
-		})
-	}
 }
 
 func TestNilOptionalModulesReturn501(t *testing.T) {
-	svc, err := New(Options{DriverName: "mock"})
+	svc, err := New(Options{})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -1740,22 +877,11 @@ func TestNilOptionalModulesReturn501(t *testing.T) {
 	}
 	ctx := context.Background()
 
-	assert501 := func(t *testing.T, name string, err error) {
-		t.Helper()
-		var ae *client.APIError
-		if !errors.As(err, &ae) || ae.StatusCode != http.StatusNotImplemented || ae.Code != api.CodeUnsupported {
-			t.Fatalf("%s: expected 501 unsupported, got %v", name, err)
-		}
-	}
-
-	_, err = cli.ListEgressPolicies(ctx)
-	assert501(t, "ListEgressPolicies", err)
-	_, err = cli.ListSandboxes(ctx, false)
-	assert501(t, "ListSandboxes", err)
-	_, err = cli.ListImages(ctx)
-	assert501(t, "ListImages", err)
 	_, err = cli.ListVolumes(ctx)
-	assert501(t, "ListVolumes", err)
+	var ae *client.APIError
+	if !errors.As(err, &ae) || ae.StatusCode != http.StatusNotImplemented || ae.Code != api.CodeUnsupported {
+		t.Fatalf("ListVolumes: expected 501 unsupported, got %v", err)
+	}
 }
 
 func TestPostgresEndToEndOptional(t *testing.T) {
@@ -1771,10 +897,6 @@ func TestPostgresEndToEndOptional(t *testing.T) {
 	if err != nil {
 		t.Fatalf("layer.New: %v", err)
 	}
-	ociStore, err := oci.New(ctx, oci.Options{DB: pool, Layers: layerStore})
-	if err != nil {
-		t.Fatalf("oci.New: %v", err)
-	}
 	volStore, err := volume.New(ctx, volume.Options{
 		DB:           pool,
 		Layers:       layerStore,
@@ -1787,10 +909,8 @@ func TestPostgresEndToEndOptional(t *testing.T) {
 	t.Cleanup(func() { _ = volStore.Close() })
 
 	svc, err := New(Options{
-		DB:         pool,
-		Images:     ociStore,
-		Volumes:    volStore,
-		DriverName: "mock",
+		DB:      pool,
+		Volumes: volStore,
 	})
 	if err != nil {
 		t.Fatalf("control.New: %v", err)
@@ -1850,153 +970,5 @@ func TestPostgresEndToEndOptional(t *testing.T) {
 	})
 	if err != nil || c2.ID == "" || c2.ID == c1.ID {
 		t.Fatalf("CommitVolume after delete PG: %+v err=%v", c2, err)
-	}
-}
-
-func TestPostgresVolumeCommitHotActiveMountAndPinnedCommitSandbox(t *testing.T) {
-	pool := pgtest.OpenPool(t)
-	ctx := context.Background()
-	tmpDir, err := os.MkdirTemp("/tmp", "bowl-ctrl-pg-*")
-	if err != nil {
-		t.Fatalf("MkdirTemp: %v", err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(tmpDir) })
-
-	objStore, err := objectstore.New(ctx, objectstore.Options{DataDir: tmpDir})
-	if err != nil {
-		t.Fatalf("objectstore.New: %v", err)
-	}
-	layerStore, err := layer.New(ctx, layer.Options{DB: pool, Objects: objStore})
-	if err != nil {
-		t.Fatalf("layer.New: %v", err)
-	}
-	baseLayer, err := layerStore.Create(ctx)
-	if err != nil {
-		t.Fatalf("layerStore.Create: %v", err)
-	}
-	if _, err := layerStore.Seal(ctx, baseLayer.ID); err != nil {
-		t.Fatalf("Seal: %v", err)
-	}
-	volStore, err := volume.New(ctx, volume.Options{
-		DB:           pool,
-		Layers:       layerStore,
-		Objects:      objStore,
-		BlockDataDir: filepath.Join(tmpDir, "blocks"),
-	})
-	if err != nil {
-		t.Fatalf("volume.New: %v", err)
-	}
-	t.Cleanup(func() { _ = volStore.Close() })
-
-	vmmDriver := vmmtest.NewFakeDriver(vmmtest.Hooks{})
-	sbMgr, err := sandbox.NewManager(sandbox.ManagerOptions{
-		DB:          pool,
-		Volumes:     volStore,
-		VMM:         vmmDriver,
-		BlockDriver: fakeSockBlockDriver{},
-		WorkDir:     tmpDir,
-	})
-	if err != nil {
-		t.Fatalf("sandbox.NewManager: %v", err)
-	}
-	t.Cleanup(func() { _ = sbMgr.Close() })
-
-	svc, err := New(Options{
-		DB:         pool,
-		Volumes:    volStore,
-		Sandboxes:  sbMgr,
-		DriverName: "mock",
-	})
-	if err != nil {
-		t.Fatalf("control.New: %v", err)
-	}
-
-	ts := httptest.NewServer(NewHTTPHandler(svc))
-	t.Cleanup(ts.Close)
-	cli, err := client.New(client.Options{BaseURL: ts.URL})
-	if err != nil {
-		t.Fatalf("client.New: %v", err)
-	}
-
-	vol, initCommit, err := volStore.CreateVolume(ctx, volume.CreateOptions{
-		Name: "hot-commit-rootfs",
-		Kind: volume.KindRootfs,
-		Rootfs: &volume.RootfsSource{
-			ImageRef:    "test/base:v1",
-			BaseLayerID: baseLayer.ID,
-		},
-	})
-	if err != nil {
-		t.Fatalf("CreateVolume: %v", err)
-	}
-
-	sb, err := cli.CreateSandbox(ctx, api.CreateSandboxRequest{
-		ID:       "sb-hot-rw",
-		Existing: &api.ExistingVolumeSpec{VolumeID: string(vol.ID)},
-	})
-	if err != nil {
-		t.Fatalf("CreateSandbox(empty branch): %v", err)
-	}
-	if sb.Branch != "main" || sb.ReadOnly {
-		t.Fatalf("unexpected RW sandbox: %+v", sb)
-	}
-
-	hotCommit, err := cli.CommitVolume(ctx, string(vol.ID), api.VolumeCommitRequest{
-		Message: "hot commit while rw mounted",
-		Author:  "ops",
-	})
-	if err != nil {
-		t.Fatalf("CommitVolume(active RW mount): %v", err)
-	}
-	if hotCommit.ID == "" || hotCommit.ID == string(initCommit.ID) || hotCommit.Message != "hot commit while rw mounted" {
-		t.Fatalf("unexpected hot commit: %+v", hotCommit)
-	}
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, ts.URL+"/v1/sandboxes/"+sb.ID+"/commit", strings.NewReader("{}"))
-	if err != nil {
-		t.Fatalf("NewRequest: %v", err)
-	}
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatalf("POST removed /sandboxes/{id}/commit: %v", err)
-	}
-	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusNotFound && resp.StatusCode != http.StatusMethodNotAllowed {
-		t.Fatalf("expected 404/405 for removed sandbox commit route, got %d", resp.StatusCode)
-	}
-
-	_, err = cli.CreateSandbox(ctx, api.CreateSandboxRequest{
-		ID: "sb-pinned-rw-rejected",
-		Existing: &api.ExistingVolumeSpec{
-			VolumeID: string(vol.ID),
-			CommitID: hotCommit.ID,
-			ReadOnly: false,
-		},
-	})
-	var roErr *client.APIError
-	if !errors.As(err, &roErr) || roErr.StatusCode != http.StatusForbidden || roErr.Code != api.CodeForbidden {
-		t.Fatalf("expected 403 forbidden for RW pinned commit mount, got %v", err)
-	}
-
-	sbPinned, err := cli.CreateSandbox(ctx, api.CreateSandboxRequest{
-		ID: "sb-pinned-ro",
-		Existing: &api.ExistingVolumeSpec{
-			VolumeID: string(vol.ID),
-			CommitID: hotCommit.ID,
-			ReadOnly: true,
-		},
-	})
-	if err != nil {
-		t.Fatalf("CreateSandbox(pinned commit RO): %v", err)
-	}
-	if !sbPinned.ReadOnly || sbPinned.BaseCommitID != hotCommit.ID {
-		t.Fatalf("unexpected pinned RO sandbox: %+v", sbPinned)
-	}
-
-	if err := cli.DestroySandbox(ctx, sbPinned.ID); err != nil {
-		t.Fatalf("DestroySandbox(pinned): %v", err)
-	}
-	if err := cli.DestroySandbox(ctx, sb.ID); err != nil {
-		t.Fatalf("DestroySandbox(rw): %v", err)
 	}
 }

@@ -10,9 +10,7 @@ flowchart TD
 
     subgraph Server
         control["control"]
-        sandbox["sandbox"]
         volume["volume"]
-        oci["oci"]
         layer["layer"]
         objstore["object-store"]
     end
@@ -20,16 +18,11 @@ flowchart TD
     cli --> control
 
     control --> volume
-    control --> oci
-    control --> sandbox
     control --> layer
-
-    sandbox --> volume
 
     volume --> layer
     volume --> objstore
 
-    oci --> layer
     layer --> objstore
 ```
 
@@ -37,8 +30,6 @@ flowchart TD
 | --- | --- | --- |
 | `object-store` | *(none)* | Stateless zero-lock immutable local object store (sharded FS as metadata), atomic chunked Put, key-grouped ReadBatch & idempotent Delete |
 | `layer` | `object-store` | Pure CoW POSIX snapshots, O(1) clone, batch writes, tree/delta export, pack & seal, diff, refcounted reclaim |
-| `oci` | `layer` | Multi-arch OCI image pull, ChainID layer materialization, digest verification, reference catalog, refcounted synchronous Remove & Prune |
 | `volume` | `layer`, `object-store` | Logical volumes (`data`/`rootfs`), commit DAG, branches, mount leases, synchronous incremental zstd raw & pre-synthesized ext4 metadata caching with independent object refcounting, `ext4blk` CoW block mounts, real-time quotas, diff, merge & synchronous layer reclaim |
-| `sandbox` | `volume` | Stateless isolated sandbox runtime (`vmm`, `vhost-user-blk`, `agentproto`), exec, zero-blocking hot-commit & fork, plus integrated `egress` (TAP/eBPF network isolation, L7 proxy, AES-GCM secret vault, on-demand TLS MITM & redacted audit) and `ingress` (subdomain-isolated vsock reverse proxy, HMAC/cookie auth & per-sandbox transport/bandwidth isolation) |
-| `control` | `volume`, `oci`, `sandbox`, `layer` | Sessions/leases, sandbox orchestration, coordinated GC & `/v1/` HTTP API |
+| `control` | `volume`, `layer` | Control plane `/v1/` HTTP API for volume, branch, commit, diff, merge, and direct filesystem operations |
 | `bowl-cli` | `control` | Host CLI entrypoint |

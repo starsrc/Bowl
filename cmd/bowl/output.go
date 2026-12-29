@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"strconv"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -91,26 +90,4 @@ func joinOrDash(items []string) string {
 		return "-"
 	}
 	return strings.Join(items, ",")
-}
-
-func joinPortsOrDash(ports []uint16) string {
-	if len(ports) == 0 {
-		return "-"
-	}
-	parts := make([]string, len(ports))
-	for i, p := range ports {
-		parts[i] = strconv.FormatUint(uint64(p), 10)
-	}
-	return strings.Join(parts, ",")
-}
-
-func joinIntsOrDash(vals []int) string {
-	if len(vals) == 0 {
-		return "-"
-	}
-	parts := make([]string, len(vals))
-	for i, v := range vals {
-		parts[i] = strconv.Itoa(v)
-	}
-	return strings.Join(parts, ",")
 }

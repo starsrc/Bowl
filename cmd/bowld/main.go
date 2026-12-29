@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"crypto/tls"
 	"errors"
 	"flag"
 	"fmt"
@@ -25,11 +24,6 @@ import (
 	"github.com/starsrc/bowl/internal/layer"
 	"github.com/starsrc/bowl/internal/objectstore"
 	"github.com/starsrc/bowl/internal/obs"
-	"github.com/starsrc/bowl/internal/oci"
-	"github.com/starsrc/bowl/internal/sandbox"
-	"github.com/starsrc/bowl/internal/sandbox/egress"
-	"github.com/starsrc/bowl/internal/sandbox/ingress"
-	"github.com/starsrc/bowl/internal/sandbox/vhostblk"
 	"github.com/starsrc/bowl/internal/version"
 	"github.com/starsrc/bowl/internal/volume"
 )
@@ -41,10 +35,6 @@ type ServerGroup struct {
 	controlServer   *http.Server
 	shutdownTimeout time.Duration
 
-	ingressListener net.Listener
-	ingressServer   *http.Server
-	ingressProxy    *ingress.Proxy
-
 	adminUnixPath string
 	adminListener net.Listener
 	adminServer   *http.Server
@@ -55,7 +45,7 @@ type ServerGroup struct {
 	closeOnce sync.Once
 }
 
-func startServers(cfg Config, handler http.Handler, ingressSrv *http.Server, ingressProxy *ingress.Proxy, adminHandler http.Handler, logger *slog.Logger) (*ServerGroup, error) {
+func startServers(cfg Config, handler http.Handler, adminHandler http.Handler, logger *slog.Logger) (*ServerGroup, error) {
 	if handler == nil {
 		return nil, errors.New("bowld: http handler must not be nil")
 	}
@@ -76,9 +66,6 @@ func startServers(cfg Config, handler http.Handler, ingressSrv *http.Server, ing
 	if logger != nil {
 		errorLog = slog.NewLogLogger(logger.Handler(), slog.LevelError)
 	}
-	if ingressSrv != nil && errorLog != nil {
-		ingressSrv.ErrorLog = errorLog
-	}
 
 	sg := &ServerGroup{
 		controlServer: &http.Server{
@@ -88,9 +75,7 @@ func startServers(cfg Config, handler http.Handler, ingressSrv *http.Server, ing
 			ErrorLog:          errorLog,
 		},
 		shutdownTimeout: shutdownTimeout(cfg),
-		ingressServer:   ingressSrv,
-		ingressProxy:    ingressProxy,
-		errCh:           make(chan error, 4),
+		errCh:           make(chan error, 3),
 	}
 
 	cleanup := func() {
@@ -99,9 +84,6 @@ func startServers(cfg Config, handler http.Handler, ingressSrv *http.Server, ing
 			if sg.adminUnixPath != "" {
 				_ = os.Remove(sg.adminUnixPath)
 			}
-		}
-		if sg.ingressListener != nil {
-			_ = sg.ingressListener.Close()
 		}
 		if sg.tcpListener != nil {
 			_ = sg.tcpListener.Close()
@@ -131,18 +113,6 @@ func startServers(cfg Config, handler http.Handler, ingressSrv *http.Server, ing
 			return nil, fmt.Errorf("bowld: listen tcp %s: %w", cfg.ListenAddr, err)
 		}
 		sg.tcpListener = ln
-	}
-
-	if ingressSrv != nil {
-		ln, err := net.Listen("tcp", ingressSrv.Addr)
-		if err != nil {
-			cleanup()
-			return nil, fmt.Errorf("bowld: listen ingress %s: %w", ingressSrv.Addr, err)
-		}
-		if ingressSrv.TLSConfig != nil {
-			ln = tls.NewListener(ln, ingressSrv.TLSConfig)
-		}
-		sg.ingressListener = ln
 	}
 
 	if adminAddr := strings.TrimSpace(cfg.Observability.AdminAddr); adminAddr != "" && adminHandler != nil {
@@ -189,9 +159,6 @@ func startServers(cfg Config, handler http.Handler, ingressSrv *http.Server, ing
 	if sg.tcpListener != nil {
 		serve(sg.controlServer, sg.tcpListener, "tcp")
 	}
-	if sg.ingressListener != nil && sg.ingressServer != nil {
-		serve(sg.ingressServer, sg.ingressListener, "ingress")
-	}
 	if sg.adminListener != nil && sg.adminServer != nil {
 		serve(sg.adminServer, sg.adminListener, "admin")
 	}
@@ -208,13 +175,6 @@ func (sg *ServerGroup) TCPAddr() string {
 		return ""
 	}
 	return sg.tcpListener.Addr().String()
-}
-
-func (sg *ServerGroup) IngressAddr() string {
-	if sg.ingressListener == nil {
-		return ""
-	}
-	return sg.ingressListener.Addr().String()
 }
 
 func (sg *ServerGroup) AdminAddr() string {
@@ -245,18 +205,10 @@ func (sg *ServerGroup) Shutdown(ctx context.Context) error {
 				firstErr = err
 			}
 		}
-		if sg.ingressServer != nil {
-			if err := sg.ingressServer.Shutdown(ctx); err != nil && !errors.Is(err, http.ErrServerClosed) && firstErr == nil {
-				firstErr = err
-			}
-		}
 		if sg.adminServer != nil {
 			if err := sg.adminServer.Shutdown(ctx); err != nil && !errors.Is(err, http.ErrServerClosed) && firstErr == nil {
 				firstErr = err
 			}
-		}
-		if sg.ingressProxy != nil {
-			sg.ingressProxy.Close()
 		}
 		sg.wg.Wait()
 		if sg.unixPath != "" {
@@ -306,15 +258,10 @@ type App struct {
 	pool           *pgxpool.Pool
 	objStore       *objectstore.Store
 	volStore       *volume.Store
-	egressMgr      *egress.Manager
-	sandboxMgr     *sandbox.Manager
-	blockServer    *vhostblk.Driver
 	service        *control.Service
 	metricsReg     *obs.Registry
 	flightRecorder *obs.FlightRecorder
 	servers        *ServerGroup
-	ingressProxy   *ingress.Proxy
-	driverName     string
 	closeOnce      sync.Once
 }
 
@@ -328,63 +275,23 @@ func NewApp(ctx context.Context, cfg Config) (*App, error) {
 		return nil, fmt.Errorf("bowld: init logger: %w", err)
 	}
 
-	ociPlatform, err := parseOCIPlatform(cfg.OCI.DefaultPlatform)
-	if err != nil {
-		return nil, fmt.Errorf("bowld: invalid oci.default_platform %q: %w", cfg.OCI.DefaultPlatform, err)
-	}
-
-	drivers, err := resolveDrivers(cfg, logger)
-	if err != nil {
-		return nil, err
-	}
-
-	var egressMasterKey []byte
-	if !cfg.Egress.Disabled {
-		egressMasterKey, err = resolveEgressMasterKey(cfg, drivers.Name)
-		if err != nil {
-			if drivers.Isolator != nil {
-				_ = drivers.Isolator.Close()
-			}
-			return nil, err
-		}
-	}
-
-	tlsCfg, err := loadIngressTLSConfig(cfg)
-	if err != nil {
-		if drivers.Isolator != nil {
-			_ = drivers.Isolator.Close()
-		}
-		return nil, err
-	}
-
 	if err := os.MkdirAll(cfg.DataDir, 0o755); err != nil {
-		if drivers.Isolator != nil {
-			_ = drivers.Isolator.Close()
-		}
 		return nil, fmt.Errorf("bowld: create data dir: %w", err)
 	}
 
 	pool, err := pgxpool.New(ctx, cfg.Database.URL)
 	if err != nil {
-		if drivers.Isolator != nil {
-			_ = drivers.Isolator.Close()
-		}
 		return nil, fmt.Errorf("bowld: connect postgres: %w", err)
 	}
 	if err := pool.Ping(ctx); err != nil {
 		pool.Close()
-		if drivers.Isolator != nil {
-			_ = drivers.Isolator.Close()
-		}
 		return nil, fmt.Errorf("bowld: ping postgres: %w", err)
 	}
 
 	app := &App{
-		cfg:         cfg,
-		logger:      logger,
-		pool:        pool,
-		blockServer: drivers.BlockStats,
-		driverName:  drivers.Name,
+		cfg:    cfg,
+		logger: logger,
+		pool:   pool,
 	}
 
 	rollback := func() {
@@ -400,9 +307,6 @@ func NewApp(ctx context.Context, cfg Config) (*App, error) {
 		})
 		if err := fr.Start(); err != nil {
 			rollback()
-			if drivers.Isolator != nil {
-				_ = drivers.Isolator.Close()
-			}
 			return nil, fmt.Errorf("bowld: start flight recorder: %w", err)
 		}
 		app.flightRecorder = fr
@@ -414,9 +318,6 @@ func NewApp(ctx context.Context, cfg Config) (*App, error) {
 	})
 	if err != nil {
 		rollback()
-		if drivers.Isolator != nil {
-			_ = drivers.Isolator.Close()
-		}
 		return nil, fmt.Errorf("bowld: init objectstore: %w", err)
 	}
 	app.objStore = objStore
@@ -428,24 +329,7 @@ func NewApp(ctx context.Context, cfg Config) (*App, error) {
 	})
 	if err != nil {
 		rollback()
-		if drivers.Isolator != nil {
-			_ = drivers.Isolator.Close()
-		}
 		return nil, fmt.Errorf("bowld: init layer store: %w", err)
-	}
-
-	ociStore, err := oci.New(ctx, oci.Options{
-		DB:              pool,
-		Layers:          layerStore,
-		DefaultPlatform: ociPlatform,
-		Insecure:        cfg.OCI.Insecure,
-	})
-	if err != nil {
-		rollback()
-		if drivers.Isolator != nil {
-			_ = drivers.Isolator.Close()
-		}
-		return nil, fmt.Errorf("bowld: init oci store: %w", err)
 	}
 
 	volStore, err := volume.New(ctx, volume.Options{
@@ -461,113 +345,15 @@ func NewApp(ctx context.Context, cfg Config) (*App, error) {
 	})
 	if err != nil {
 		rollback()
-		if drivers.Isolator != nil {
-			_ = drivers.Isolator.Close()
-		}
 		return nil, fmt.Errorf("bowld: init volume store: %w", err)
 	}
 	app.volStore = volStore
 
-	if !cfg.Egress.Disabled {
-		egressMgr, err := egress.NewManager(ctx, egress.ManagerOptions{
-			DB:          pool,
-			MasterKey:   egressMasterKey,
-			Isolator:    drivers.Isolator,
-			DialTimeout: cfg.Egress.DialTimeout,
-			Logger:      logger,
-		})
-		if err != nil {
-			rollback()
-			if drivers.Isolator != nil {
-				_ = drivers.Isolator.Close()
-			}
-			return nil, fmt.Errorf("bowld: init egress manager: %w", err)
-		}
-		app.egressMgr = egressMgr
-	}
-
-	routeStore := ingress.NewMemoryRouteStore()
-
-	imageResolver := func(ctx context.Context, imageRef string) (volume.RootfsSource, error) {
-		img, err := ociStore.Pull(ctx, imageRef, oci.PullOptions{
-			Policy: oci.PullIfNotPresent,
-		})
-		if err != nil {
-			return volume.RootfsSource{}, err
-		}
-		return volume.RootfsSource{
-			ImageRef:    imageRef,
-			BaseLayerID: img.LayerID,
-			BaseUsage: volume.Usage{
-				Bytes: img.Usage.Bytes,
-				Files: img.Usage.Files,
-			},
-		}, nil
-	}
-
-	var sandboxEgress sandbox.EgressManager
-	if app.egressMgr != nil {
-		sandboxEgress = app.egressMgr
-	}
-	sandboxMgr, err := sandbox.NewManager(sandbox.ManagerOptions{
-		DB:                       pool,
-		Volumes:                  volStore,
-		Egress:                   sandboxEgress,
-		Ingress:                  routeStore,
-		VMM:                      drivers.VMM,
-		BlockDriver:              drivers.BlockDriver,
-		Images:                   imageResolver,
-		WorkDir:                  cfg.EffectiveSandboxWorkDir(),
-		LeaseTTL:                 cfg.Sandbox.LeaseTTL,
-		IngressRateBytesPerSec:   cfg.Sandbox.IngressRateBytesPerSec,
-		BlockFlushThresholdBytes: cfg.Volume.BlockFlushThresholdBytes,
-		BlockFlushMinInterval:    cfg.Volume.BlockFlushMinInterval,
-		Logger:                   logger,
-	})
-	if err != nil {
-		rollback()
-		return nil, fmt.Errorf("bowld: init sandbox manager: %w", err)
-	}
-	app.sandboxMgr = sandboxMgr
-
-	var (
-		ingressProxy *ingress.Proxy
-		ingressSrv   *http.Server
-	)
-	if cfg.Ingress.Addr != "" && cfg.Ingress.SandboxDomain != "" {
-		ingressProxy, err = ingress.NewProxy(ingress.ProxyOptions{
-			SandboxDomain:          cfg.Ingress.SandboxDomain,
-			Store:                  routeStore,
-			Dialer:                 sandboxMgr.IngressDialer(),
-			AllowInsecureHTTP:      cfg.Ingress.AllowInsecure,
-			ResponseHeaderTimeout:  cfg.Ingress.ResponseHeaderTimeout,
-			IdleConnTimeout:        cfg.Ingress.IdleConnTimeout,
-			MaxResponseHeaderBytes: cfg.Ingress.MaxResponseHeaderBytes,
-			Logger:                 logger,
-		})
-		if err != nil {
-			rollback()
-			return nil, fmt.Errorf("bowld: init ingress proxy: %w", err)
-		}
-		ingressSrv = ingress.NewHTTPServer(cfg.Ingress.Addr, ingressProxy, tlsCfg)
-		app.ingressProxy = ingressProxy
-	}
-
-	var controlEgress control.EgressManager
-	if app.egressMgr != nil {
-		controlEgress = app.egressMgr
-	}
 	svc, err := control.New(control.Options{
-		DB:            pool,
-		Images:        ociStore,
-		Volumes:       volStore,
-		Sandboxes:     sandboxMgr,
-		Egress:        controlEgress,
-		SandboxDomain: cfg.Ingress.SandboxDomain,
-		IngressScheme: ingressScheme(cfg),
-		DriverName:    drivers.Name,
-		Version:       version.Get().Version,
-		Logger:        logger,
+		DB:      pool,
+		Volumes: volStore,
+		Version: version.Get().Version,
+		Logger:  logger,
 	})
 	if err != nil {
 		rollback()
@@ -581,7 +367,7 @@ func NewApp(ctx context.Context, cfg Config) (*App, error) {
 		adminHandler = newAdminHandler(app.metricsReg, app.flightRecorder)
 	}
 
-	servers, err := startServers(cfg, control.NewHTTPHandler(svc), ingressSrv, ingressProxy, adminHandler, logger)
+	servers, err := startServers(cfg, control.NewHTTPHandler(svc), adminHandler, logger)
 	if err != nil {
 		rollback()
 		return nil, err
@@ -623,14 +409,6 @@ func (a *App) Close(ctx context.Context) error {
 		}
 		if a.servers != nil {
 			record(a.servers.Shutdown(ctx))
-		} else if a.ingressProxy != nil {
-			a.ingressProxy.Close()
-		}
-		if a.sandboxMgr != nil {
-			record(a.sandboxMgr.Close())
-		}
-		if a.egressMgr != nil {
-			record(a.egressMgr.Close())
 		}
 		if a.volStore != nil {
 			record(a.volStore.Close())
@@ -652,13 +430,9 @@ func Run(ctx context.Context, cfg Config) error {
 	}
 	app.logger.Info("bowld.started",
 		"version", version.Get().Version,
-		"driver", app.driverName,
 		"unix", app.servers.UnixSocketPath(),
 		"tcp", app.servers.TCPAddr(),
-		"ingress", app.servers.IngressAddr(),
 		"admin", app.servers.AdminAddr(),
-		"domain", cfg.Ingress.SandboxDomain,
-		"egress", app.egressMgr != nil,
 		"flight_recorder", app.flightRecorder != nil,
 	)
 	return app.Run(ctx)

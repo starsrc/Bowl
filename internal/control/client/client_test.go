@@ -54,12 +54,8 @@ func TestUDSTransport(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/health", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(t, w, http.StatusOK, api.HealthResponse{
-			Status:         "ok",
-			Driver:         "mock",
-			Database:       "ok",
-			EgressEnabled:  true,
-			IngressEnabled: true,
-			SandboxDomain:  "sandbox.local",
+			Status:   "ok",
+			Database: "ok",
 		})
 	})
 
@@ -79,16 +75,13 @@ func TestUDSTransport(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Health over UDS: %v", err)
 	}
-	if got.Status != "ok" || got.Driver != "mock" || got.SandboxDomain != "sandbox.local" || !got.EgressEnabled || !got.IngressEnabled {
+	if got.Status != "ok" || got.Database != "ok" {
 		t.Fatalf("unexpected health response: %+v", got)
 	}
 }
 
 func TestQueryEncodingWithSlashes(t *testing.T) {
 	var (
-		gotRef      string
-		gotPlatform string
-		gotForce    string
 		gotBranch   string
 		gotBase     string
 		gotTarget   string
@@ -98,17 +91,6 @@ func TestQueryEncodingWithSlashes(t *testing.T) {
 	)
 
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /v1/images/inspect", func(w http.ResponseWriter, r *http.Request) {
-		gotRef = r.URL.Query().Get("ref")
-		gotPlatform = r.URL.Query().Get("platform")
-		writeJSON(t, w, http.StatusOK, api.ImageInfo{Digest: "sha256:abc", Platform: gotPlatform})
-	})
-	mux.HandleFunc("DELETE /v1/images", func(w http.ResponseWriter, r *http.Request) {
-		gotRef = r.URL.Query().Get("ref")
-		gotPlatform = r.URL.Query().Get("platform")
-		gotForce = r.URL.Query().Get("force")
-		writeJSON(t, w, http.StatusOK, api.RemoveImageResponse{Digest: "sha256:abc", Deleted: true})
-	})
 	mux.HandleFunc("GET /v1/volumes/{id}/branch", func(w http.ResponseWriter, r *http.Request) {
 		gotBranch = r.URL.Query().Get("name")
 		writeJSON(t, w, http.StatusOK, api.BranchInfo{VolumeID: r.PathValue("id"), Name: gotBranch})
@@ -135,26 +117,10 @@ func TestQueryEncodingWithSlashes(t *testing.T) {
 	ctx := context.Background()
 
 	const (
-		ociRef      = "docker.io/library/alpine:3.20"
-		platform    = "linux/arm64/v8"
 		branchName  = "feat/auth/v2"
 		otherBranch = "releases/v1.0.0"
 		filePath    = "/etc/my app/config.toml"
 	)
-
-	if _, err := c.InspectImage(ctx, ociRef, platform); err != nil {
-		t.Fatalf("InspectImage: %v", err)
-	}
-	if gotRef != ociRef || gotPlatform != platform {
-		t.Fatalf("InspectImage query mismatch: ref=%q platform=%q", gotRef, gotPlatform)
-	}
-
-	if _, err := c.RemoveImage(ctx, ociRef, platform, true); err != nil {
-		t.Fatalf("RemoveImage: %v", err)
-	}
-	if gotRef != ociRef || gotPlatform != platform || gotForce != "true" {
-		t.Fatalf("RemoveImage query mismatch: ref=%q platform=%q force=%q", gotRef, gotPlatform, gotForce)
-	}
 
 	if _, err := c.GetBranch(ctx, "vol-1", branchName); err != nil {
 		t.Fatalf("GetBranch: %v", err)
@@ -196,7 +162,7 @@ func TestStructuredAPIErrors(t *testing.T) {
 		writeJSON(t, w, http.StatusConflict, api.ErrorResponse{
 			Error: api.ErrorBody{
 				Code:    api.CodeMountActive,
-				Message: "branch main is mounted rw by sandbox sb-1",
+				Message: "branch main is mounted rw by holder h-1",
 			},
 		})
 	})
@@ -337,29 +303,9 @@ func TestAllResourceGroupRoutesAndDTOs(t *testing.T) {
 	now := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
 
 	mux := http.NewServeMux()
-	mux.HandleFunc("POST /v1/images/pull", func(w http.ResponseWriter, r *http.Request) {
-		var req api.PullImageRequest
-		decodeJSON(t, r, &req)
-		writeJSON(t, w, http.StatusOK, api.ImageInfo{Digest: "sha256:111", Platform: req.Platform, PulledAt: now})
-	})
-	mux.HandleFunc("GET /v1/images", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(t, w, http.StatusOK, []api.ImageInfo{{Digest: "sha256:111", PulledAt: now}})
-	})
-	mux.HandleFunc("POST /v1/images/tag", func(w http.ResponseWriter, r *http.Request) {
-		var req api.TagImageRequest
-		decodeJSON(t, r, &req)
-		writeJSON(t, w, http.StatusOK, api.ImageTagInfo{Ref: req.Ref, ImageDigest: req.Digest, UpdatedAt: now})
-	})
-	mux.HandleFunc("GET /v1/images/tags", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(t, w, http.StatusOK, []api.ImageTagInfo{{Ref: "alpine:latest", ImageDigest: "sha256:111", UpdatedAt: now}})
-	})
-	mux.HandleFunc("POST /v1/images/prune", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(t, w, http.StatusOK, api.PruneImagesResponse{DeletedImages: 1})
-	})
-
 	mux.HandleFunc("POST /v1/volumes", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(t, w, http.StatusCreated, api.CreateVolumeResponse{
-			Volume: api.VolumeInfo{ID: "vol-1", Kind: "rootfs", CreatedAt: now, UpdatedAt: now},
+			Volume: api.VolumeInfo{ID: "vol-1", Kind: "data", CreatedAt: now, UpdatedAt: now},
 			Commit: api.CommitInfo{ID: "c-1", CreatedAt: now},
 		})
 	})
@@ -417,86 +363,6 @@ func TestAllResourceGroupRoutesAndDTOs(t *testing.T) {
 		writeJSON(t, w, http.StatusOK, []api.MountInfo{{ID: "m-1", Mode: "rw"}})
 	})
 
-	mux.HandleFunc("POST /v1/sandboxes", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(t, w, http.StatusCreated, api.SandboxInfo{ID: "sb-1", Status: "running", CreatedAt: now})
-	})
-	mux.HandleFunc("GET /v1/sandboxes", func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Query().Get("all") != "true" {
-			t.Errorf("expected all=true")
-		}
-		writeJSON(t, w, http.StatusOK, []api.SandboxInfo{{ID: "sb-1", Status: "running"}})
-	})
-	mux.HandleFunc("GET /v1/sandboxes/{id}", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(t, w, http.StatusOK, api.SandboxInfo{ID: r.PathValue("id"), Status: "running"})
-	})
-	mux.HandleFunc("DELETE /v1/sandboxes/{id}", func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusNoContent)
-	})
-	mux.HandleFunc("POST /v1/sandboxes/{id}/exec", func(w http.ResponseWriter, r *http.Request) {
-		var req api.ExecRequest
-		decodeJSON(t, r, &req)
-		writeJSON(t, w, http.StatusOK, api.ExecResponse{
-			ExitCode: 7,
-			Stdout:   req.Stdin,
-			Stderr:   []byte("warn\n"),
-		})
-	})
-	mux.HandleFunc("POST /v1/sandboxes/{id}/fork", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(t, w, http.StatusCreated, api.SandboxInfo{ID: "sb-2", Branch: "fork-1"})
-	})
-	mux.HandleFunc("POST /v1/sandboxes/{id}/ingress-token", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(t, w, http.StatusOK, api.IngressTokenResponse{
-			SandboxID:    r.PathValue("id"),
-			Token:        "tok-123",
-			ExpiresAt:    now.Add(15 * time.Minute),
-			ExposedPorts: []uint16{8080},
-			URLs:         map[uint16]string{8080: "https://8080-sb-1.sandbox.local/_bowl/auth?token=tok-123"},
-		})
-	})
-
-	mux.HandleFunc("POST /v1/egress/policies", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(t, w, http.StatusCreated, api.EgressPolicyInfo{ID: "pol-1", Name: "default"})
-	})
-	mux.HandleFunc("GET /v1/egress/policies", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(t, w, http.StatusOK, []api.EgressPolicyInfo{{ID: "pol-1"}})
-	})
-	mux.HandleFunc("GET /v1/egress/policies/{id}", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(t, w, http.StatusOK, api.EgressPolicyInfo{ID: r.PathValue("id")})
-	})
-	mux.HandleFunc("PUT /v1/egress/policies/{id}", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(t, w, http.StatusOK, api.EgressPolicyInfo{ID: r.PathValue("id"), DefaultAction: "allow"})
-	})
-	mux.HandleFunc("DELETE /v1/egress/policies/{id}", func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusNoContent)
-	})
-	mux.HandleFunc("POST /v1/egress/policies/{id}/secrets/{secret_id}", func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusNoContent)
-	})
-	mux.HandleFunc("DELETE /v1/egress/policies/{id}/secrets/{secret_id}", func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusNoContent)
-	})
-	mux.HandleFunc("POST /v1/egress/secrets", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(t, w, http.StatusCreated, api.EgressSecretInfo{ID: "sec-1"})
-	})
-	mux.HandleFunc("GET /v1/egress/secrets", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(t, w, http.StatusOK, []api.EgressSecretInfo{{ID: "sec-1"}})
-	})
-	mux.HandleFunc("GET /v1/egress/secrets/{id}", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(t, w, http.StatusOK, api.EgressSecretInfo{ID: r.PathValue("id")})
-	})
-	mux.HandleFunc("PUT /v1/egress/secrets/{id}", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(t, w, http.StatusOK, api.EgressSecretInfo{ID: r.PathValue("id"), Name: "rotated"})
-	})
-	mux.HandleFunc("DELETE /v1/egress/secrets/{id}", func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusNoContent)
-	})
-	mux.HandleFunc("GET /v1/egress/audit", func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Query().Get("sandbox_id") != "sb-1" || r.URL.Query().Get("decision") != "deny" || r.URL.Query().Get("limit") != "5" || r.URL.Query().Get("offset") != "1" {
-			t.Errorf("unexpected audit query: %s", r.URL.RawQuery)
-		}
-		writeJSON(t, w, http.StatusOK, []api.EgressAuditEventInfo{{ID: 1, SandboxID: "sb-1", Decision: "deny"}})
-	})
-
 	ts := httptest.NewServer(mux)
 	t.Cleanup(ts.Close)
 
@@ -506,23 +372,7 @@ func TestAllResourceGroupRoutesAndDTOs(t *testing.T) {
 	}
 	ctx := context.Background()
 
-	if _, err := c.PullImage(ctx, api.PullImageRequest{Ref: "alpine:latest", Platform: "linux/amd64"}); err != nil {
-		t.Fatalf("PullImage: %v", err)
-	}
-	if imgs, err := c.ListImages(ctx); err != nil || len(imgs) != 1 {
-		t.Fatalf("ListImages: %+v, %v", imgs, err)
-	}
-	if _, err := c.TagImage(ctx, api.TagImageRequest{Digest: "sha256:111", Ref: "my/alpine:v1"}); err != nil {
-		t.Fatalf("TagImage: %v", err)
-	}
-	if tags, err := c.ListImageTags(ctx); err != nil || len(tags) != 1 {
-		t.Fatalf("ListImageTags: %+v, %v", tags, err)
-	}
-	if _, err := c.PruneImages(ctx); err != nil {
-		t.Fatalf("PruneImages: %v", err)
-	}
-
-	if _, err := c.CreateVolume(ctx, api.CreateVolumeRequest{Kind: "rootfs", ImageRef: "alpine:latest"}); err != nil {
+	if _, err := c.CreateVolume(ctx, api.CreateVolumeRequest{Kind: "data", Name: "v1"}); err != nil {
 		t.Fatalf("CreateVolume: %v", err)
 	}
 	if vols, err := c.ListVolumes(ctx); err != nil || len(vols) != 1 {
@@ -565,71 +415,6 @@ func TestAllResourceGroupRoutesAndDTOs(t *testing.T) {
 		t.Fatalf("ListMounts: %v", err)
 	}
 
-	if _, err := c.CreateSandbox(ctx, api.CreateSandboxRequest{Existing: &api.ExistingVolumeSpec{VolumeID: "vol-1", CommitID: "c-3", ReadOnly: true}}); err != nil {
-		t.Fatalf("CreateSandbox: %v", err)
-	}
-	if _, err := c.ListSandboxes(ctx, true); err != nil {
-		t.Fatalf("ListSandboxes: %v", err)
-	}
-	if _, err := c.GetSandbox(ctx, "sb-1"); err != nil {
-		t.Fatalf("GetSandbox: %v", err)
-	}
-	execRes, err := c.ExecSandbox(ctx, "sb-1", api.ExecRequest{Command: "cat", Stdin: []byte{0x00, 'o', 'k'}})
-	if err != nil || execRes.ExitCode != 7 || !bytes.Equal(execRes.Stdout, []byte{0x00, 'o', 'k'}) {
-		t.Fatalf("ExecSandbox: %+v, %v", execRes, err)
-	}
-	if _, err := c.ForkSandbox(ctx, "sb-1", api.ForkSandboxRequest{NewBranch: "fork-1"}); err != nil {
-		t.Fatalf("ForkSandbox: %v", err)
-	}
-	tok, err := c.MintIngressToken(ctx, "sb-1", api.IngressTokenRequest{TTLSeconds: 900})
-	if err != nil || tok.Token != "tok-123" || tok.URLs[8080] == "" {
-		t.Fatalf("MintIngressToken: %+v, %v", tok, err)
-	}
-	if err := c.DestroySandbox(ctx, "sb-1"); err != nil {
-		t.Fatalf("DestroySandbox: %v", err)
-	}
-
-	if _, err := c.CreateEgressPolicy(ctx, api.CreateEgressPolicyRequest{Name: "default"}); err != nil {
-		t.Fatalf("CreateEgressPolicy: %v", err)
-	}
-	if _, err := c.ListEgressPolicies(ctx); err != nil {
-		t.Fatalf("ListEgressPolicies: %v", err)
-	}
-	if _, err := c.GetEgressPolicy(ctx, "pol-1"); err != nil {
-		t.Fatalf("GetEgressPolicy: %v", err)
-	}
-	if _, err := c.UpdateEgressPolicy(ctx, "pol-1", api.UpdateEgressPolicyRequest{Name: "default", DefaultAction: "allow"}); err != nil {
-		t.Fatalf("UpdateEgressPolicy: %v", err)
-	}
-	if err := c.BindEgressSecret(ctx, "pol-1", "sec-1"); err != nil {
-		t.Fatalf("BindEgressSecret: %v", err)
-	}
-	if err := c.UnbindEgressSecret(ctx, "pol-1", "sec-1"); err != nil {
-		t.Fatalf("UnbindEgressSecret: %v", err)
-	}
-	if err := c.DeleteEgressPolicy(ctx, "pol-1"); err != nil {
-		t.Fatalf("DeleteEgressPolicy: %v", err)
-	}
-	if _, err := c.CreateEgressSecret(ctx, api.CreateEgressSecretRequest{Name: "api-key", Placeholder: "p", Value: "v", AllowedHosts: []string{"api.example.com"}}); err != nil {
-		t.Fatalf("CreateEgressSecret: %v", err)
-	}
-	if _, err := c.ListEgressSecrets(ctx); err != nil {
-		t.Fatalf("ListEgressSecrets: %v", err)
-	}
-	if _, err := c.GetEgressSecret(ctx, "sec-1"); err != nil {
-		t.Fatalf("GetEgressSecret: %v", err)
-	}
-	newVal := "v2"
-	if _, err := c.UpdateEgressSecret(ctx, "sec-1", api.UpdateEgressSecretRequest{Name: "rotated", Placeholder: "p", Value: &newVal, AllowedHosts: []string{"api.example.com"}}); err != nil {
-		t.Fatalf("UpdateEgressSecret: %v", err)
-	}
-	if err := c.DeleteEgressSecret(ctx, "sec-1"); err != nil {
-		t.Fatalf("DeleteEgressSecret: %v", err)
-	}
-	if evs, err := c.ListEgressAudit(ctx, client.EgressAuditFilter{SandboxID: "sb-1", Decision: "deny", Limit: 5, Offset: 1}); err != nil || len(evs) != 1 {
-		t.Fatalf("ListEgressAudit: %+v, %v", evs, err)
-	}
-
 	if _, err := c.GetVolume(ctx, ""); err == nil {
 		t.Fatalf("expected error for empty volume id")
 	}
@@ -640,16 +425,17 @@ func TestAllResourceGroupRoutesAndDTOs(t *testing.T) {
 }
 
 func TestOmitZeroTimestamps(t *testing.T) {
-	raw, err := json.Marshal(api.SandboxInfo{
-		ID:        "sb-1",
-		Status:    "running",
-		CreatedAt: time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC),
+	raw, err := json.Marshal(api.FileAttrInfo{
+		Ino:  1,
+		Kind: "regular",
 	})
 	if err != nil {
 		t.Fatalf("marshal: %v", err)
 	}
-	if bytes.Contains(raw, []byte("stopped_at")) {
-		t.Fatalf("expected zero stopped_at to be omitted, got: %s", string(raw))
+	for _, field := range []string{"atime", "mtime", "ctime"} {
+		if bytes.Contains(raw, []byte(field)) {
+			t.Fatalf("expected zero %s to be omitted, got: %s", field, string(raw))
+		}
 	}
 }
 

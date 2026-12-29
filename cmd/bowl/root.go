@@ -19,7 +19,6 @@ type Deps struct {
 	Stderr      io.Writer
 	Getenv      func(string) string
 	SearchPaths []string
-	IsTerminal  func(io.Reader) bool
 	NewClient   func(client.Options) (*client.Client, error)
 }
 
@@ -50,9 +49,6 @@ func newRoot(deps Deps) (*app, *cobra.Command) {
 	if deps.SearchPaths == nil && !customEnv {
 		deps.SearchPaths = config.DefaultSearchPaths(os.LookupEnv)
 	}
-	if deps.IsTerminal == nil {
-		deps.IsTerminal = defaultIsTerminal
-	}
 	if deps.NewClient == nil {
 		deps.NewClient = client.New
 	}
@@ -61,7 +57,7 @@ func newRoot(deps Deps) (*app, *cobra.Command) {
 
 	cmd := &cobra.Command{
 		Use:           "bowl",
-		Short:         "CLI for the Bowl sandbox control plane",
+		Short:         "CLI for the Bowl control plane",
 		Version:       version.String("bowl"),
 		SilenceUsage:  true,
 		SilenceErrors: true,
@@ -85,10 +81,7 @@ func newRoot(deps Deps) (*app, *cobra.Command) {
 	cmd.AddCommand(
 		a.newVersionCmd(),
 		a.newHealthCmd(),
-		a.newImageCmd(),
 		a.newVolumeCmd(),
-		a.newSandboxCmd(),
-		a.newEgressCmd(),
 	)
 
 	return a, cmd
@@ -224,16 +217,4 @@ func normalizeHost(raw string) string {
 		return "http://" + h
 	}
 	return h
-}
-
-func defaultIsTerminal(r io.Reader) bool {
-	f, ok := r.(*os.File)
-	if !ok {
-		return false
-	}
-	fi, err := f.Stat()
-	if err != nil {
-		return false
-	}
-	return (fi.Mode() & os.ModeCharDevice) != 0
 }

@@ -50,7 +50,6 @@ var envBindings = []envBinding{
 	{key: "data_dir", envNames: []string{"BOWL_DATA_DIR"}, kind: kindString},
 	{key: "unix_socket", envNames: []string{"BOWL_UNIX_SOCKET"}, kind: kindString},
 	{key: "listen_addr", envNames: []string{"BOWL_LISTEN_ADDR"}, kind: kindString},
-	{key: "driver", envNames: []string{"BOWL_DRIVER"}, kind: kindString},
 
 	{key: "server.shutdown_timeout", envNames: []string{"BOWL_SERVER_SHUTDOWN_TIMEOUT"}, kind: kindDuration},
 	{key: "server.read_header_timeout", envNames: []string{"BOWL_SERVER_READ_HEADER_TIMEOUT"}, kind: kindDuration},
@@ -60,69 +59,11 @@ var envBindings = []envBinding{
 
 	{key: "objectstore.max_object_size", envNames: []string{"BOWL_OBJECTSTORE_MAX_OBJECT_SIZE"}, kind: kindInt64},
 
-	{key: "oci.default_platform", envNames: []string{"BOWL_OCI_DEFAULT_PLATFORM"}, kind: kindString},
-	{key: "oci.insecure", envNames: []string{"BOWL_OCI_INSECURE"}, kind: kindBool},
-
 	{key: "volume.block_data_dir", envNames: []string{"BOWL_VOLUME_BLOCK_DATA_DIR"}, kind: kindString},
 	{key: "volume.block_direct_io", envNames: []string{"BOWL_VOLUME_BLOCK_DIRECT_IO"}, kind: kindBool},
 	{key: "volume.max_cached_images", envNames: []string{"BOWL_VOLUME_MAX_CACHED_IMAGES"}, kind: kindInt},
 	{key: "volume.default_max_bytes", envNames: []string{"BOWL_VOLUME_DEFAULT_MAX_BYTES"}, kind: kindInt64},
-	{key: "volume.block_flush_threshold_bytes", envNames: []string{"BOWL_VOLUME_BLOCK_FLUSH_THRESHOLD_BYTES"}, kind: kindInt64},
-	{key: "volume.block_flush_min_interval", envNames: []string{"BOWL_VOLUME_BLOCK_FLUSH_MIN_INTERVAL"}, kind: kindDuration},
 	{key: "volume.pending_delete_grace", envNames: []string{"BOWL_VOLUME_PENDING_DELETE_GRACE"}, kind: kindDuration},
-
-	{key: "sandbox.work_dir", envNames: []string{"BOWL_SANDBOX_WORK_DIR"}, kind: kindString},
-	{key: "sandbox.lease_ttl", envNames: []string{"BOWL_SANDBOX_LEASE_TTL"}, kind: kindDuration},
-	{key: "sandbox.ingress_rate_bytes_per_sec", envNames: []string{"BOWL_SANDBOX_INGRESS_RATE_BYTES_PER_SEC"}, kind: kindInt64},
-
-	{key: "firecracker.bin", envNames: []string{"BOWL_FIRECRACKER_BIN"}, kind: kindString},
-	{key: "firecracker.jailer_bin", envNames: []string{"BOWL_FIRECRACKER_JAILER_BIN"}, kind: kindString},
-	{key: "firecracker.kernel_image", envNames: []string{"BOWL_KERNEL_IMAGE", "BOWL_FIRECRACKER_KERNEL_IMAGE"}, kind: kindString},
-	{key: "firecracker.kernel_boot_args", envNames: []string{"BOWL_KERNEL_BOOT_ARGS", "BOWL_FIRECRACKER_KERNEL_BOOT_ARGS"}, kind: kindString},
-	{key: "firecracker.chroot_base_dir", envNames: []string{"BOWL_FIRECRACKER_CHROOT_BASE_DIR"}, kind: kindString},
-	{key: "firecracker.jailer_uid", envNames: []string{"BOWL_FIRECRACKER_JAILER_UID"}, kind: kindInt},
-	{key: "firecracker.jailer_gid", envNames: []string{"BOWL_FIRECRACKER_JAILER_GID"}, kind: kindInt},
-	{key: "firecracker.socket_wait_timeout", envNames: []string{"BOWL_FIRECRACKER_SOCKET_WAIT_TIMEOUT"}, kind: kindDuration},
-	{key: "firecracker.shutdown_timeout", envNames: []string{"BOWL_FIRECRACKER_SHUTDOWN_TIMEOUT"}, kind: kindDuration},
-	{key: "firecracker.api_timeout", envNames: []string{"BOWL_FIRECRACKER_API_TIMEOUT"}, kind: kindDuration},
-	{key: "firecracker.cgroup_version", envNames: []string{"BOWL_FIRECRACKER_CGROUP_VERSION"}, kind: kindString},
-	{key: "firecracker.cgroup_cpu_quota", envNames: []string{"BOWL_FIRECRACKER_CGROUP_CPU_QUOTA"}, kind: kindString},
-	{key: "firecracker.cgroup_memory_max", envNames: []string{"BOWL_FIRECRACKER_CGROUP_MEMORY_MAX"}, kind: kindString},
-	{key: "firecracker.cgroup_pids_max", envNames: []string{"BOWL_FIRECRACKER_CGROUP_PIDS_MAX"}, kind: kindInt},
-	{key: "firecracker.require_jailer", envNames: []string{"BOWL_FIRECRACKER_REQUIRE_JAILER"}, kind: kindBool},
-
-	{key: "firecracker.default_net_rx_rate.bandwidth.size", envNames: []string{"BOWL_FIRECRACKER_DEFAULT_NET_RX_RATE_BANDWIDTH_SIZE"}, kind: kindInt64},
-	{key: "firecracker.default_net_rx_rate.bandwidth.one_time_burst", envNames: []string{"BOWL_FIRECRACKER_DEFAULT_NET_RX_RATE_BANDWIDTH_ONE_TIME_BURST"}, kind: kindInt64},
-	{key: "firecracker.default_net_rx_rate.bandwidth.refill_time_ms", envNames: []string{"BOWL_FIRECRACKER_DEFAULT_NET_RX_RATE_BANDWIDTH_REFILL_TIME_MS"}, kind: kindInt64},
-	{key: "firecracker.default_net_rx_rate.ops.size", envNames: []string{"BOWL_FIRECRACKER_DEFAULT_NET_RX_RATE_OPS_SIZE"}, kind: kindInt64},
-	{key: "firecracker.default_net_rx_rate.ops.one_time_burst", envNames: []string{"BOWL_FIRECRACKER_DEFAULT_NET_RX_RATE_OPS_ONE_TIME_BURST"}, kind: kindInt64},
-	{key: "firecracker.default_net_rx_rate.ops.refill_time_ms", envNames: []string{"BOWL_FIRECRACKER_DEFAULT_NET_RX_RATE_OPS_REFILL_TIME_MS"}, kind: kindInt64},
-	{key: "firecracker.default_net_tx_rate.bandwidth.size", envNames: []string{"BOWL_FIRECRACKER_DEFAULT_NET_TX_RATE_BANDWIDTH_SIZE"}, kind: kindInt64},
-	{key: "firecracker.default_net_tx_rate.bandwidth.one_time_burst", envNames: []string{"BOWL_FIRECRACKER_DEFAULT_NET_TX_RATE_BANDWIDTH_ONE_TIME_BURST"}, kind: kindInt64},
-	{key: "firecracker.default_net_tx_rate.bandwidth.refill_time_ms", envNames: []string{"BOWL_FIRECRACKER_DEFAULT_NET_TX_RATE_BANDWIDTH_REFILL_TIME_MS"}, kind: kindInt64},
-	{key: "firecracker.default_net_tx_rate.ops.size", envNames: []string{"BOWL_FIRECRACKER_DEFAULT_NET_TX_RATE_OPS_SIZE"}, kind: kindInt64},
-	{key: "firecracker.default_net_tx_rate.ops.one_time_burst", envNames: []string{"BOWL_FIRECRACKER_DEFAULT_NET_TX_RATE_OPS_ONE_TIME_BURST"}, kind: kindInt64},
-	{key: "firecracker.default_net_tx_rate.ops.refill_time_ms", envNames: []string{"BOWL_FIRECRACKER_DEFAULT_NET_TX_RATE_OPS_REFILL_TIME_MS"}, kind: kindInt64},
-
-	{key: "vhostblk.num_queues", envNames: []string{"BOWL_VHOSTBLK_NUM_QUEUES"}, kind: kindInt},
-	{key: "vhostblk.max_queue_size", envNames: []string{"BOWL_VHOSTBLK_MAX_QUEUE_SIZE"}, kind: kindInt},
-	{key: "vhostblk.iops_per_sec", envNames: []string{"BOWL_VHOSTBLK_IOPS_PER_SEC"}, kind: kindInt64},
-	{key: "vhostblk.bytes_per_sec", envNames: []string{"BOWL_VHOSTBLK_BYTES_PER_SEC"}, kind: kindInt64},
-
-	{key: "egress.disabled", envNames: []string{"BOWL_EGRESS_DISABLED"}, kind: kindBool},
-	{key: "egress.master_key", envNames: []string{"BOWL_EGRESS_MASTER_KEY"}, kind: kindString},
-	{key: "egress.tap_cidr", envNames: []string{"BOWL_EGRESS_TAP_CIDR"}, kind: kindString},
-	{key: "egress.tap_prefix", envNames: []string{"BOWL_EGRESS_TAP_PREFIX"}, kind: kindString},
-	{key: "egress.dial_timeout", envNames: []string{"BOWL_EGRESS_DIAL_TIMEOUT"}, kind: kindDuration},
-
-	{key: "ingress.addr", envNames: []string{"BOWL_INGRESS_ADDR"}, kind: kindString},
-	{key: "ingress.sandbox_domain", envNames: []string{"BOWL_INGRESS_SANDBOX_DOMAIN"}, kind: kindString},
-	{key: "ingress.tls_cert", envNames: []string{"BOWL_INGRESS_TLS_CERT"}, kind: kindString},
-	{key: "ingress.tls_key", envNames: []string{"BOWL_INGRESS_TLS_KEY"}, kind: kindString},
-	{key: "ingress.allow_insecure", envNames: []string{"BOWL_INGRESS_ALLOW_INSECURE"}, kind: kindBool},
-	{key: "ingress.response_header_timeout", envNames: []string{"BOWL_INGRESS_RESPONSE_HEADER_TIMEOUT"}, kind: kindDuration},
-	{key: "ingress.idle_conn_timeout", envNames: []string{"BOWL_INGRESS_IDLE_CONN_TIMEOUT"}, kind: kindDuration},
-	{key: "ingress.max_response_header_bytes", envNames: []string{"BOWL_INGRESS_MAX_RESPONSE_HEADER_BYTES"}, kind: kindInt64},
 
 	{key: "logging.level", envNames: []string{"BOWL_LOG_LEVEL", "BOWL_LOGGING_LEVEL"}, kind: kindString},
 	{key: "logging.format", envNames: []string{"BOWL_LOG_FORMAT", "BOWL_LOGGING_FORMAT"}, kind: kindString},
@@ -328,7 +269,6 @@ func setDefaults(v *viper.Viper, d Config) {
 	v.SetDefault("data_dir", d.DataDir)
 	v.SetDefault("unix_socket", d.UnixSocket)
 	v.SetDefault("listen_addr", d.ListenAddr)
-	v.SetDefault("driver", d.Driver)
 
 	v.SetDefault("server.shutdown_timeout", d.Server.ShutdownTimeout)
 	v.SetDefault("server.read_header_timeout", d.Server.ReadHeaderTimeout)
@@ -338,69 +278,11 @@ func setDefaults(v *viper.Viper, d Config) {
 
 	v.SetDefault("objectstore.max_object_size", d.ObjectStore.MaxObjectSize)
 
-	v.SetDefault("oci.default_platform", d.OCI.DefaultPlatform)
-	v.SetDefault("oci.insecure", d.OCI.Insecure)
-
 	v.SetDefault("volume.block_data_dir", d.Volume.BlockDataDir)
 	v.SetDefault("volume.block_direct_io", d.Volume.BlockDirectIO)
 	v.SetDefault("volume.max_cached_images", d.Volume.MaxCachedImages)
 	v.SetDefault("volume.default_max_bytes", d.Volume.DefaultMaxBytes)
-	v.SetDefault("volume.block_flush_threshold_bytes", d.Volume.BlockFlushThresholdBytes)
-	v.SetDefault("volume.block_flush_min_interval", d.Volume.BlockFlushMinInterval)
 	v.SetDefault("volume.pending_delete_grace", d.Volume.PendingDeleteGrace)
-
-	v.SetDefault("sandbox.work_dir", d.Sandbox.WorkDir)
-	v.SetDefault("sandbox.lease_ttl", d.Sandbox.LeaseTTL)
-	v.SetDefault("sandbox.ingress_rate_bytes_per_sec", d.Sandbox.IngressRateBytesPerSec)
-
-	v.SetDefault("firecracker.bin", d.Firecracker.Bin)
-	v.SetDefault("firecracker.jailer_bin", d.Firecracker.JailerBin)
-	v.SetDefault("firecracker.kernel_image", d.Firecracker.KernelImage)
-	v.SetDefault("firecracker.kernel_boot_args", d.Firecracker.KernelBootArgs)
-	v.SetDefault("firecracker.chroot_base_dir", d.Firecracker.ChrootBaseDir)
-	v.SetDefault("firecracker.jailer_uid", d.Firecracker.JailerUID)
-	v.SetDefault("firecracker.jailer_gid", d.Firecracker.JailerGID)
-	v.SetDefault("firecracker.socket_wait_timeout", d.Firecracker.SocketWaitTimeout)
-	v.SetDefault("firecracker.shutdown_timeout", d.Firecracker.ShutdownTimeout)
-	v.SetDefault("firecracker.api_timeout", d.Firecracker.APITimeout)
-	v.SetDefault("firecracker.cgroup_version", d.Firecracker.CgroupVersion)
-	v.SetDefault("firecracker.cgroup_cpu_quota", d.Firecracker.CgroupCPUQuota)
-	v.SetDefault("firecracker.cgroup_memory_max", d.Firecracker.CgroupMemoryMax)
-	v.SetDefault("firecracker.cgroup_pids_max", d.Firecracker.CgroupPidsMax)
-	v.SetDefault("firecracker.require_jailer", d.Firecracker.RequireJailer)
-
-	v.SetDefault("firecracker.default_net_rx_rate.bandwidth.size", d.Firecracker.DefaultNetRxRate.Bandwidth.Size)
-	v.SetDefault("firecracker.default_net_rx_rate.bandwidth.one_time_burst", d.Firecracker.DefaultNetRxRate.Bandwidth.OneTimeBurst)
-	v.SetDefault("firecracker.default_net_rx_rate.bandwidth.refill_time_ms", d.Firecracker.DefaultNetRxRate.Bandwidth.RefillTimeMs)
-	v.SetDefault("firecracker.default_net_rx_rate.ops.size", d.Firecracker.DefaultNetRxRate.Ops.Size)
-	v.SetDefault("firecracker.default_net_rx_rate.ops.one_time_burst", d.Firecracker.DefaultNetRxRate.Ops.OneTimeBurst)
-	v.SetDefault("firecracker.default_net_rx_rate.ops.refill_time_ms", d.Firecracker.DefaultNetRxRate.Ops.RefillTimeMs)
-	v.SetDefault("firecracker.default_net_tx_rate.bandwidth.size", d.Firecracker.DefaultNetTxRate.Bandwidth.Size)
-	v.SetDefault("firecracker.default_net_tx_rate.bandwidth.one_time_burst", d.Firecracker.DefaultNetTxRate.Bandwidth.OneTimeBurst)
-	v.SetDefault("firecracker.default_net_tx_rate.bandwidth.refill_time_ms", d.Firecracker.DefaultNetTxRate.Bandwidth.RefillTimeMs)
-	v.SetDefault("firecracker.default_net_tx_rate.ops.size", d.Firecracker.DefaultNetTxRate.Ops.Size)
-	v.SetDefault("firecracker.default_net_tx_rate.ops.one_time_burst", d.Firecracker.DefaultNetTxRate.Ops.OneTimeBurst)
-	v.SetDefault("firecracker.default_net_tx_rate.ops.refill_time_ms", d.Firecracker.DefaultNetTxRate.Ops.RefillTimeMs)
-
-	v.SetDefault("vhostblk.num_queues", d.Vhostblk.NumQueues)
-	v.SetDefault("vhostblk.max_queue_size", d.Vhostblk.MaxQueueSize)
-	v.SetDefault("vhostblk.iops_per_sec", d.Vhostblk.IOPSPerSec)
-	v.SetDefault("vhostblk.bytes_per_sec", d.Vhostblk.BytesPerSec)
-
-	v.SetDefault("egress.disabled", d.Egress.Disabled)
-	v.SetDefault("egress.master_key", d.Egress.MasterKey)
-	v.SetDefault("egress.tap_cidr", d.Egress.TAPCIDR)
-	v.SetDefault("egress.tap_prefix", d.Egress.TAPPrefix)
-	v.SetDefault("egress.dial_timeout", d.Egress.DialTimeout)
-
-	v.SetDefault("ingress.addr", d.Ingress.Addr)
-	v.SetDefault("ingress.sandbox_domain", d.Ingress.SandboxDomain)
-	v.SetDefault("ingress.tls_cert", d.Ingress.TLSCert)
-	v.SetDefault("ingress.tls_key", d.Ingress.TLSKey)
-	v.SetDefault("ingress.allow_insecure", d.Ingress.AllowInsecure)
-	v.SetDefault("ingress.response_header_timeout", d.Ingress.ResponseHeaderTimeout)
-	v.SetDefault("ingress.idle_conn_timeout", d.Ingress.IdleConnTimeout)
-	v.SetDefault("ingress.max_response_header_bytes", d.Ingress.MaxResponseHeaderBytes)
 
 	v.SetDefault("logging.level", d.Logging.Level)
 	v.SetDefault("logging.format", d.Logging.Format)

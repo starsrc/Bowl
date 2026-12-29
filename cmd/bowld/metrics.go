@@ -3,29 +3,20 @@ package main
 import (
 	"net/http"
 	"net/http/pprof"
-	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/starsrc/bowl/internal/control"
 	"github.com/starsrc/bowl/internal/objectstore"
 	"github.com/starsrc/bowl/internal/obs"
-	"github.com/starsrc/bowl/internal/sandbox"
-	"github.com/starsrc/bowl/internal/sandbox/egress"
-	"github.com/starsrc/bowl/internal/sandbox/ingress"
-	"github.com/starsrc/bowl/internal/sandbox/vhostblk"
 	"github.com/starsrc/bowl/internal/volume"
 	"github.com/starsrc/bowl/internal/volume/ext4blk"
 )
 
 type metricsSources struct {
-	service      *control.Service
-	objStore     *objectstore.Store
-	volStore     *volume.Store
-	blockServer  *vhostblk.Driver
-	pool         *pgxpool.Pool
-	egressMgr    *egress.Manager
-	ingressProxy *ingress.Proxy
-	sandboxMgr   *sandbox.Manager
+	service  *control.Service
+	objStore *objectstore.Store
+	volStore *volume.Store
+	pool     *pgxpool.Pool
 }
 
 func newMetricsRegistry(app *App) *obs.Registry {
@@ -33,14 +24,10 @@ func newMetricsRegistry(app *App) *obs.Registry {
 		return buildObsRegistry(metricsSources{})
 	}
 	return buildObsRegistry(metricsSources{
-		service:      app.service,
-		objStore:     app.objStore,
-		volStore:     app.volStore,
-		blockServer:  app.blockServer,
-		pool:         app.pool,
-		egressMgr:    app.egressMgr,
-		ingressProxy: app.ingressProxy,
-		sandboxMgr:   app.sandboxMgr,
+		service:  app.service,
+		objStore: app.objStore,
+		volStore: app.volStore,
+		pool:     app.pool,
 	})
 }
 
@@ -69,13 +56,6 @@ func buildObsRegistry(src metricsSources) *obs.Registry {
 		})
 	}
 
-	if src.blockServer != nil {
-		drv := src.blockServer
-		reg.RegisterCollector(func(tw *obs.TextWriter) {
-			writeVhostblkMetrics(tw, drv.Stats())
-		})
-	}
-
 	if src.pool != nil {
 		pool := src.pool
 		reg.RegisterCollector(func(tw *obs.TextWriter) {
@@ -83,35 +63,7 @@ func buildObsRegistry(src metricsSources) *obs.Registry {
 		})
 	}
 
-	if src.egressMgr != nil {
-		mgr := src.egressMgr
-		reg.RegisterCollector(func(tw *obs.TextWriter) {
-			writeEgressMetrics(tw, mgr.Stats())
-		})
-	}
-
-	if src.ingressProxy != nil {
-		proxy := src.ingressProxy
-		reg.RegisterCollector(func(tw *obs.TextWriter) {
-			writeIngressMetrics(tw, proxy.Stats())
-		})
-	}
-
-	if src.sandboxMgr != nil {
-		mgr := src.sandboxMgr
-		reg.RegisterCollector(func(tw *obs.TextWriter) {
-			writeSandboxMetrics(tw, mgr)
-		})
-	}
-
 	return reg
-}
-
-func nonNegativeDiff(total, sub int64) int64 {
-	if total <= sub {
-		return 0
-	}
-	return total - sub
 }
 
 func writeObjectStoreMetrics(tw *obs.TextWriter, st objectstore.Stats) {
@@ -176,30 +128,6 @@ func writeVolumeMetrics(tw *obs.TextWriter, store *volume.Store) {
 	tw.WriteCounter("bowl_volume_replay_total", []obs.Label{{Name: "mode", Value: ext4blk.ReplayModeNoChanges}}, float64(st.Replay.NoChanges))
 }
 
-func writeVhostblkMetrics(tw *obs.TextWriter, st vhostblk.Stats) {
-	tw.WriteHeader("bowl_vhostblk_ops_total", "counter", "Total vhost-user-blk operations by operation and result.")
-	tw.WriteCounter("bowl_vhostblk_ops_total", []obs.Label{{Name: "op", Value: "read"}, {Name: "result", Value: "ok"}}, float64(nonNegativeDiff(st.ReadOps, st.ReadErrors)))
-	tw.WriteCounter("bowl_vhostblk_ops_total", []obs.Label{{Name: "op", Value: "read"}, {Name: "result", Value: "error"}}, float64(st.ReadErrors))
-	tw.WriteCounter("bowl_vhostblk_ops_total", []obs.Label{{Name: "op", Value: "write"}, {Name: "result", Value: "ok"}}, float64(nonNegativeDiff(st.WriteOps, st.WriteErrors)))
-	tw.WriteCounter("bowl_vhostblk_ops_total", []obs.Label{{Name: "op", Value: "write"}, {Name: "result", Value: "error"}}, float64(st.WriteErrors))
-	tw.WriteCounter("bowl_vhostblk_ops_total", []obs.Label{{Name: "op", Value: "flush"}, {Name: "result", Value: "ok"}}, float64(nonNegativeDiff(st.FlushOps, st.FlushErrors)))
-	tw.WriteCounter("bowl_vhostblk_ops_total", []obs.Label{{Name: "op", Value: "flush"}, {Name: "result", Value: "error"}}, float64(st.FlushErrors))
-	tw.WriteCounter("bowl_vhostblk_ops_total", []obs.Label{{Name: "op", Value: "discard"}, {Name: "result", Value: "ok"}}, float64(nonNegativeDiff(st.DiscardOps, st.DiscardErrors)))
-	tw.WriteCounter("bowl_vhostblk_ops_total", []obs.Label{{Name: "op", Value: "discard"}, {Name: "result", Value: "error"}}, float64(st.DiscardErrors))
-
-	tw.WriteHeader("bowl_vhostblk_bytes_total", "counter", "Total vhost-user-blk bytes transferred by operation.")
-	tw.WriteCounter("bowl_vhostblk_bytes_total", []obs.Label{{Name: "op", Value: "read"}}, float64(st.ReadBytes))
-	tw.WriteCounter("bowl_vhostblk_bytes_total", []obs.Label{{Name: "op", Value: "write"}}, float64(st.WriteBytes))
-
-	tw.WriteHeader("bowl_vhostblk_inflight", "gauge", "Current number of in-flight vhost-user-blk requests.")
-	tw.WriteGauge("bowl_vhostblk_inflight", nil, float64(st.Inflight))
-
-	tw.WriteHeader("bowl_vhostblk_op_duration_seconds", "histogram", "vhost-user-blk operation duration in seconds.")
-	tw.WriteHistogram("bowl_vhostblk_op_duration_seconds", []obs.Label{{Name: "op", Value: "read"}}, st.ReadDuration.HistogramSnapshot())
-	tw.WriteHistogram("bowl_vhostblk_op_duration_seconds", []obs.Label{{Name: "op", Value: "write"}}, st.WriteDuration.HistogramSnapshot())
-	tw.WriteHistogram("bowl_vhostblk_op_duration_seconds", []obs.Label{{Name: "op", Value: "flush"}}, st.FlushDuration.HistogramSnapshot())
-}
-
 func writePGPoolMetrics(tw *obs.TextWriter, stat *pgxpool.Stat) {
 	if stat == nil {
 		return
@@ -221,53 +149,6 @@ func writePGPoolMetrics(tw *obs.TextWriter, stat *pgxpool.Stat) {
 
 	tw.WriteHeader("bowl_pgx_pool_empty_acquire_wait_seconds_total", "counter", "Cumulative wait time in seconds for pool acquires that waited for a connection.")
 	tw.WriteCounter("bowl_pgx_pool_empty_acquire_wait_seconds_total", nil, stat.EmptyAcquireWaitTime().Seconds())
-}
-
-func writeEgressMetrics(tw *obs.TextWriter, st egress.Stats) {
-	tw.WriteHeader("bowl_egress_requests_total", "counter", "Total egress proxy requests by policy decision.")
-	tw.WriteCounter("bowl_egress_requests_total", []obs.Label{{Name: "decision", Value: "allow"}}, float64(st.RequestsAllow))
-	tw.WriteCounter("bowl_egress_requests_total", []obs.Label{{Name: "decision", Value: "deny"}}, float64(st.RequestsDeny))
-
-	tw.WriteHeader("bowl_egress_bytes_total", "counter", "Total egress proxy bytes transferred by direction.")
-	tw.WriteCounter("bowl_egress_bytes_total", []obs.Label{{Name: "dir", Value: "sent"}}, float64(st.BytesSent))
-	tw.WriteCounter("bowl_egress_bytes_total", []obs.Label{{Name: "dir", Value: "received"}}, float64(st.BytesReceived))
-
-	tw.WriteHeader("bowl_egress_audit_errors_total", "counter", "Total egress audit persistence errors.")
-	tw.WriteCounter("bowl_egress_audit_errors_total", nil, float64(st.AuditErrors))
-
-	tw.WriteHeader("bowl_egress_audit_duration_seconds", "histogram", "Egress audit persistence duration in seconds.")
-	tw.WriteHistogram("bowl_egress_audit_duration_seconds", nil, st.AuditDuration.HistogramSnapshot())
-}
-
-func writeIngressMetrics(tw *obs.TextWriter, st ingress.Stats) {
-	tw.WriteHeader("bowl_ingress_requests_total", "counter", "Total ingress proxy requests by HTTP status class.")
-	tw.WriteCounter("bowl_ingress_requests_total", []obs.Label{{Name: "status_class", Value: "2xx"}}, float64(st.Requests2xx))
-	tw.WriteCounter("bowl_ingress_requests_total", []obs.Label{{Name: "status_class", Value: "3xx"}}, float64(st.Requests3xx))
-	tw.WriteCounter("bowl_ingress_requests_total", []obs.Label{{Name: "status_class", Value: "4xx"}}, float64(st.Requests4xx))
-	tw.WriteCounter("bowl_ingress_requests_total", []obs.Label{{Name: "status_class", Value: "5xx"}}, float64(st.Requests5xx))
-
-	tw.WriteHeader("bowl_ingress_bytes_total", "counter", "Total ingress proxy bytes transferred by direction.")
-	tw.WriteCounter("bowl_ingress_bytes_total", []obs.Label{{Name: "dir", Value: "out"}}, float64(st.BytesOut))
-
-	tw.WriteHeader("bowl_ingress_upstream_errors_total", "counter", "Total ingress proxy upstream dial or transport errors.")
-	tw.WriteCounter("bowl_ingress_upstream_errors_total", nil, float64(st.UpstreamErrors))
-}
-
-func writeSandboxMetrics(tw *obs.TextWriter, mgr *sandbox.Manager) {
-	tw.WriteHeader("bowl_sandboxes_active", "gauge", "Current number of active sandboxes.")
-	tw.WriteGauge("bowl_sandboxes_active", nil, float64(mgr.ActiveCount()))
-
-	st := mgr.FlushStats()
-	tw.WriteHeader("bowl_sandbox_flushes_total", "counter", "Total sandbox block flushes by kind and result.")
-	tw.WriteCounter("bowl_sandbox_flushes_total", []obs.Label{{Name: "kind", Value: "auto"}, {Name: "result", Value: "ok"}}, float64(st.AutoFlushCount))
-	tw.WriteCounter("bowl_sandbox_flushes_total", []obs.Label{{Name: "kind", Value: "auto"}, {Name: "result", Value: "error"}}, float64(st.AutoFlushErrors))
-	tw.WriteCounter("bowl_sandbox_flushes_total", []obs.Label{{Name: "kind", Value: "shutdown"}, {Name: "result", Value: "ok"}}, float64(st.ShutdownFlushCount))
-	tw.WriteCounter("bowl_sandbox_flushes_total", []obs.Label{{Name: "kind", Value: "shutdown"}, {Name: "result", Value: "error"}}, float64(st.ShutdownFlushErrors))
-	tw.WriteCounter("bowl_sandbox_flushes_total", []obs.Label{{Name: "kind", Value: "shutdown"}, {Name: "result", Value: "skipped"}}, float64(st.ShutdownFlushSkipped))
-
-	tw.WriteHeader("bowl_sandbox_flush_duration_seconds_total", "counter", "Cumulative sandbox block flush duration in seconds by kind.")
-	tw.WriteCounter("bowl_sandbox_flush_duration_seconds_total", []obs.Label{{Name: "kind", Value: "auto"}}, time.Duration(st.AutoFlushTotalDurationNs).Seconds())
-	tw.WriteCounter("bowl_sandbox_flush_duration_seconds_total", []obs.Label{{Name: "kind", Value: "shutdown"}}, time.Duration(st.ShutdownFlushTotalDurationNs).Seconds())
 }
 
 func newAdminHandler(reg *obs.Registry, fr *obs.FlightRecorder) http.Handler {

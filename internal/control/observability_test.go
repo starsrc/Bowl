@@ -192,7 +192,7 @@ func TestHTTPObservabilityControlWideEventsAndErrors(t *testing.T) {
 }
 
 func TestHealthEnrichedAndBackwardCompatible(t *testing.T) {
-	baseSvc, err := New(Options{DriverName: "mock"})
+	baseSvc, err := New(Options{})
 	if err != nil {
 		t.Fatalf("New base: %v", err)
 	}
@@ -208,7 +208,7 @@ func TestHealthEnrichedAndBackwardCompatible(t *testing.T) {
 	if err := json.Unmarshal(raw, &baseMap); err != nil {
 		t.Fatalf("unmarshal base Health: %v", err)
 	}
-	for _, omitted := range []string{"db_pool", "active_sandboxes", "image_cache_total", "image_cache_idle"} {
+	for _, omitted := range []string{"db_pool", "image_cache_total", "image_cache_idle"} {
 		if _, exists := baseMap[omitted]; exists {
 			t.Fatalf("field %q should be omitted when zero/empty, got %s", omitted, string(raw))
 		}
@@ -220,8 +220,7 @@ func TestHealthEnrichedAndBackwardCompatible(t *testing.T) {
 		cacheIdle:       3,
 	}
 	enrichedSvc, err := New(Options{
-		DriverName: "mock",
-		Volumes:    vols,
+		Volumes: vols,
 	})
 	if err != nil {
 		t.Fatalf("New enriched: %v", err)

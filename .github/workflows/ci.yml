@@ -60,7 +60,6 @@ jobs:
           for arch in amd64 arm64; do
             CGO_ENABLED=0 GOOS=linux GOARCH="${arch}" go build -o "/tmp/bowl-${arch}/bowld" ./cmd/bowld
             CGO_ENABLED=0 GOOS=linux GOARCH="${arch}" go build -o "/tmp/bowl-${arch}/bowl" ./cmd/bowl
-            CGO_ENABLED=0 GOOS=linux GOARCH="${arch}" go build -o "/tmp/bowl-${arch}/bowl-agent" ./cmd/bowl-agent
           done
 
       - name: Check install.sh syntax

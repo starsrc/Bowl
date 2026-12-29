@@ -42,14 +42,12 @@ jobs:
             mkdir -p "${stage}"
             CGO_ENABLED=0 GOOS=linux GOARCH="${arch}" go build -trimpath -ldflags "${LDFLAGS}" -o "${stage}/bowld" ./cmd/bowld
             CGO_ENABLED=0 GOOS=linux GOARCH="${arch}" go build -trimpath -ldflags "${LDFLAGS}" -o "${stage}/bowl" ./cmd/bowl
-            CGO_ENABLED=0 GOOS=linux GOARCH="${arch}" go build -trimpath -ldflags "${LDFLAGS}" -o "${stage}/bowl-agent" ./cmd/bowl-agent
             if [[ "${arch}" == "amd64" ]]; then
               "${stage}/bowld" --version
               "${stage}/bowl" --version
-              "${stage}/bowl-agent" --version
             fi
             cp LICENSE bowl.example.yaml "${stage}/"
-            tar -C "${stage}" -czf "dist/bowl_${VERSION}_linux_${arch}.tar.gz" bowld bowl bowl-agent LICENSE bowl.example.yaml
+            tar -C "${stage}" -czf "dist/bowl_${VERSION}_linux_${arch}.tar.gz" bowld bowl LICENSE bowl.example.yaml
             rm -rf "${stage}"
           done
 

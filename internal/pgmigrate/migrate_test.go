@@ -49,7 +49,7 @@ func TestMigrateInvalidInputs(t *testing.T) {
 }
 
 func TestMigrationLockIDDeterminism(t *testing.T) {
-	schemas := []string{"layer", "oci", "volume", "sandbox", "egress"}
+	schemas := []string{"layer", "volume"}
 	seen := make(map[int64]string, len(schemas))
 
 	for _, schema := range schemas {

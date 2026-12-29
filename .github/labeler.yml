@@ -1,9 +1,3 @@
-area/sandbox:
-  - changed-files:
-      - any-glob-to-any-file:
-          - internal/sandbox/**
-          - cmd/bowl-agent/**
-
 area/volume:
   - changed-files:
       - any-glob-to-any-file:
@@ -11,12 +5,7 @@ area/volume:
           - internal/layer/**
           - internal/objectstore/**
 
-area/image:
-  - changed-files:
-      - any-glob-to-any-file:
-          - internal/oci/**
-
-area/network:
+area/control:
   - changed-files:
       - any-glob-to-any-file:
           - internal/control/**

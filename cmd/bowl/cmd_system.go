@@ -2,7 +2,6 @@ package main
 
 import (
 	"fmt"
-	"strconv"
 
 	"github.com/spf13/cobra"
 
@@ -57,13 +56,7 @@ func (a *app) newHealthCmd() *cobra.Command {
 			if resp.Version != "" {
 				rows = append(rows, [2]string{"VERSION", resp.Version})
 			}
-			rows = append(rows,
-				[2]string{"DRIVER", dash(resp.Driver)},
-				[2]string{"DATABASE", dash(resp.Database)},
-				[2]string{"EGRESS", strconv.FormatBool(resp.EgressEnabled)},
-				[2]string{"INGRESS", strconv.FormatBool(resp.IngressEnabled)},
-				[2]string{"SANDBOX_DOMAIN", dash(resp.SandboxDomain)},
-			)
+			rows = append(rows, [2]string{"DATABASE", dash(resp.Database)})
 			if resp.DBPool != nil {
 				rows = append(rows, [2]string{
 					"DB_POOL",
@@ -75,9 +68,6 @@ func (a *app) newHealthCmd() *cobra.Command {
 						resp.DBPool.EmptyAcquire,
 					),
 				})
-			}
-			if resp.ActiveSandboxes > 0 {
-				rows = append(rows, [2]string{"ACTIVE_SANDBOXES", strconv.Itoa(resp.ActiveSandboxes)})
 			}
 			if resp.ImageCacheTotal > 0 || resp.ImageCacheIdle > 0 {
 				rows = append(rows, [2]string{

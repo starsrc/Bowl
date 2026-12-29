@@ -7,9 +7,6 @@ import (
 	"github.com/starsrc/bowl/internal/control/api"
 	"github.com/starsrc/bowl/internal/layer"
 	"github.com/starsrc/bowl/internal/objectstore"
-	"github.com/starsrc/bowl/internal/oci"
-	"github.com/starsrc/bowl/internal/sandbox"
-	"github.com/starsrc/bowl/internal/sandbox/egress"
 	"github.com/starsrc/bowl/internal/volume"
 )
 
@@ -42,55 +39,31 @@ func mapError(err error) (int, api.ErrorBody) {
 		return http.StatusConflict, api.ErrorBody{Code: api.CodeMountActive, Message: err.Error()}
 	case errors.Is(err, volume.ErrQuotaExceeded):
 		return http.StatusRequestEntityTooLarge, api.ErrorBody{Code: api.CodeQuotaExceeded, Message: err.Error()}
-	case errors.Is(err, sandbox.ErrNotRunning):
-		return http.StatusConflict, api.ErrorBody{Code: api.CodeNotRunning, Message: err.Error()}
 	case errors.Is(err, volume.ErrAlreadyExists),
-		errors.Is(err, sandbox.ErrAlreadyExists),
-		errors.Is(err, egress.ErrAlreadyExists),
-		errors.Is(err, egress.ErrAlreadyAttached),
 		errors.Is(err, layer.ErrAlreadyExists):
 		return http.StatusConflict, api.ErrorBody{Code: api.CodeAlreadyExists, Message: err.Error()}
-	case errors.Is(err, errUnsupported),
-		errors.Is(err, sandbox.ErrUnsupported),
-		errors.Is(err, egress.ErrUnsupported):
+	case errors.Is(err, errUnsupported):
 		return http.StatusNotImplemented, api.ErrorBody{Code: api.CodeUnsupported, Message: err.Error()}
 	case errors.Is(err, volume.ErrIntegrityMismatch),
-		errors.Is(err, oci.ErrDigestMismatch),
 		errors.Is(err, layer.ErrIntegrityMismatch),
 		errors.Is(err, objectstore.ErrIntegrityMismatch):
 		return http.StatusUnprocessableEntity, api.ErrorBody{Code: api.CodeIntegrityMismatch, Message: err.Error()}
-	case errors.Is(err, oci.ErrRegistry),
-		errors.Is(err, sandbox.ErrUpstream):
-		return http.StatusBadGateway, api.ErrorBody{Code: api.CodeUpstreamError, Message: err.Error()}
 	case errors.Is(err, volume.ErrReadOnly),
 		errors.Is(err, volume.ErrProtectedBranch),
-		errors.Is(err, sandbox.ErrReadOnly),
 		errors.Is(err, layer.ErrReadOnly):
 		return http.StatusForbidden, api.ErrorBody{Code: api.CodeForbidden, Message: err.Error()}
-	case errors.Is(err, oci.ErrNotFound),
-		errors.Is(err, oci.ErrPlatformNotFound),
-		errors.Is(err, volume.ErrNotFound),
-		errors.Is(err, sandbox.ErrNotFound),
-		errors.Is(err, egress.ErrNotFound),
+	case errors.Is(err, volume.ErrNotFound),
 		errors.Is(err, layer.ErrNotFound),
 		errors.Is(err, objectstore.ErrNotFound):
 		return http.StatusNotFound, api.ErrorBody{Code: api.CodeNotFound, Message: err.Error()}
 	case errors.Is(err, volume.ErrConflict),
 		errors.Is(err, volume.ErrUpperClosed),
 		errors.Is(err, volume.ErrUpperDirty),
-		errors.Is(err, oci.ErrImageInUse),
 		errors.Is(err, layer.ErrNotEmpty),
-		errors.Is(err, layer.ErrNotSealed),
-		errors.Is(err, egress.ErrNotAttached):
+		errors.Is(err, layer.ErrNotSealed):
 		return http.StatusConflict, api.ErrorBody{Code: api.CodeConflict, Message: err.Error()}
 	case errors.Is(err, errInvalidInput),
-		errors.Is(err, oci.ErrInvalidInput),
-		errors.Is(err, oci.ErrInvalidReference),
-		errors.Is(err, oci.ErrInvalidImage),
 		errors.Is(err, volume.ErrInvalidInput),
-		errors.Is(err, sandbox.ErrInvalidInput),
-		errors.Is(err, sandbox.ErrVolumeKindMismatch),
-		errors.Is(err, egress.ErrInvalidInput),
 		errors.Is(err, layer.ErrInvalidInput),
 		errors.Is(err, layer.ErrNameTooLong),
 		errors.Is(err, layer.ErrOutOfRange),

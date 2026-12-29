@@ -24,14 +24,6 @@ func NewHTTPHandler(svc *Service) http.Handler {
 
 	mux.HandleFunc("GET /v1/health", h.handleHealth)
 
-	mux.HandleFunc("POST /v1/images/pull", h.handlePullImage)
-	mux.HandleFunc("GET /v1/images", h.handleListImages)
-	mux.HandleFunc("GET /v1/images/inspect", h.handleInspectImage)
-	mux.HandleFunc("POST /v1/images/tag", h.handleTagImage)
-	mux.HandleFunc("GET /v1/images/tags", h.handleListImageTags)
-	mux.HandleFunc("DELETE /v1/images", h.handleRemoveImage)
-	mux.HandleFunc("POST /v1/images/prune", h.handlePruneImages)
-
 	mux.HandleFunc("POST /v1/volumes", h.handleCreateVolume)
 	mux.HandleFunc("GET /v1/volumes", h.handleListVolumes)
 	mux.HandleFunc("GET /v1/volumes/{id}", h.handleGetVolume)
@@ -59,28 +51,6 @@ func NewHTTPHandler(svc *Service) http.Handler {
 	mux.HandleFunc("DELETE /v1/volumes/{id}/fs/path", h.handleDeletePath)
 
 	mux.HandleFunc("GET /v1/volumes/{id}/mounts", h.handleListMounts)
-
-	mux.HandleFunc("POST /v1/sandboxes", h.handleCreateSandbox)
-	mux.HandleFunc("GET /v1/sandboxes", h.handleListSandboxes)
-	mux.HandleFunc("GET /v1/sandboxes/{id}", h.handleGetSandbox)
-	mux.HandleFunc("DELETE /v1/sandboxes/{id}", h.handleDestroySandbox)
-	mux.HandleFunc("POST /v1/sandboxes/{id}/exec", h.handleExecSandbox)
-	mux.HandleFunc("POST /v1/sandboxes/{id}/fork", h.handleForkSandbox)
-	mux.HandleFunc("POST /v1/sandboxes/{id}/ingress-token", h.handleMintIngressToken)
-
-	mux.HandleFunc("POST /v1/egress/policies", h.handleCreateEgressPolicy)
-	mux.HandleFunc("GET /v1/egress/policies", h.handleListEgressPolicies)
-	mux.HandleFunc("GET /v1/egress/policies/{id}", h.handleGetEgressPolicy)
-	mux.HandleFunc("PUT /v1/egress/policies/{id}", h.handleUpdateEgressPolicy)
-	mux.HandleFunc("DELETE /v1/egress/policies/{id}", h.handleDeleteEgressPolicy)
-	mux.HandleFunc("POST /v1/egress/policies/{id}/secrets/{secret_id}", h.handleBindEgressSecret)
-	mux.HandleFunc("DELETE /v1/egress/policies/{id}/secrets/{secret_id}", h.handleUnbindEgressSecret)
-	mux.HandleFunc("POST /v1/egress/secrets", h.handleCreateEgressSecret)
-	mux.HandleFunc("GET /v1/egress/secrets", h.handleListEgressSecrets)
-	mux.HandleFunc("GET /v1/egress/secrets/{id}", h.handleGetEgressSecret)
-	mux.HandleFunc("PUT /v1/egress/secrets/{id}", h.handleUpdateEgressSecret)
-	mux.HandleFunc("DELETE /v1/egress/secrets/{id}", h.handleDeleteEgressSecret)
-	mux.HandleFunc("GET /v1/egress/audit", h.handleListEgressAudit)
 
 	return wrapObservability(svc, mux)
 }
@@ -128,18 +98,6 @@ func decodeJSON(w http.ResponseWriter, r *http.Request, dst any, optional bool) 
 		return fmt.Errorf("%w: request body must contain a single JSON object", errInvalidInput)
 	}
 	return nil
-}
-
-func parseBoolQuery(r *http.Request, name string) (bool, error) {
-	raw := strings.TrimSpace(r.URL.Query().Get(name))
-	if raw == "" {
-		return false, nil
-	}
-	v, err := strconv.ParseBool(raw)
-	if err != nil {
-		return false, fmt.Errorf("%w: invalid %s query parameter %q", errInvalidInput, name, raw)
-	}
-	return v, nil
 }
 
 func parseIntQuery(r *http.Request, name string) (int, error) {

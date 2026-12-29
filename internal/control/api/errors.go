@@ -7,11 +7,9 @@ const (
 	CodeConflict          = "conflict"
 	CodeAlreadyExists     = "already_exists"
 	CodeMountActive       = "mount_active"
-	CodeNotRunning        = "not_running"
 	CodeQuotaExceeded     = "quota_exceeded"
 	CodeIntegrityMismatch = "integrity_mismatch"
 	CodeUnsupported       = "unsupported"
-	CodeUpstreamError     = "upstream_error"
 	CodeInternal          = "internal"
 )
 

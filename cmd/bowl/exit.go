@@ -16,7 +16,6 @@ const (
 	ExitUsage    = 2
 	ExitNotFound = 3
 	ExitConflict = 4
-	ExitTimeout  = 124
 )
 
 type exitError struct {
@@ -94,7 +93,7 @@ func apiErrorExitCode(err *client.APIError) int {
 		return ExitUsage
 	case api.CodeNotFound:
 		return ExitNotFound
-	case api.CodeConflict, api.CodeAlreadyExists, api.CodeMountActive, api.CodeNotRunning:
+	case api.CodeConflict, api.CodeAlreadyExists, api.CodeMountActive:
 		return ExitConflict
 	}
 	return ExitGeneral

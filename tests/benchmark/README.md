@@ -2,7 +2,7 @@
 
 > Language: **English** | [简体中文](./README_ZH.md)
 
-Reproducible 7-suite benchmark comparing **Bowl Sandbox (`volume` mounted as Firecracker `vhost-user-blk` ext4 rootfs)** against **Raw Disk (Host `ext4` on the exact same disk)**, plus Bowl-native workspace lifecycle (`L1`–`L6`), zero-copy physical storage efficiency (`S0`–`S4`), and Meta's [`facebookresearch/prism`](https://github.com/facebookresearch/prism) AI-research & coding-agent POSIX workflow suite (`prism`).
+Reproducible 5-suite benchmark comparing **Bowl Sandbox (`volume` mounted as Firecracker `vhost-user-blk` ext4 rootfs)** against **Raw Disk (Host `ext4` on the exact same disk)**, plus Meta's [`facebookresearch/prism`](https://github.com/facebookresearch/prism) AI-research & coding-agent POSIX workflow suite (`prism`).
 
 ---
 
@@ -18,19 +18,16 @@ tests/benchmark/
 │   └── aliyun_bench.sh        # Zero-leak Alibaba Cloud EBM + ESSD provisioning, sync, pull & audit
 ├── common/
 │   ├── lib.sh                 # Shared helpers (bowld, dual drop_caches, sandbox wrappers, obs hooks)
-│   ├── bowl_client.py         # Shared HTTP/CLI client, Prometheus parser & semantics[] helpers
 │   ├── bowl-init.sh           # Guest PID 1 init (/dev/fd symlinks, tmpfs /tmp & /dev/shm, lo up, bowl-agent)
 │   ├── metrics_diff.py        # Per-suite Prometheus metrics delta collector & reporter
 │   ├── analyze_obs.py         # Cross-suite observability & invariant synthesizer -> OBS_REPORT.md
 │   ├── setup_host.sh          # Host bootstrap (ext4 disk, Go, PG, Firecracker, Linux 6.18.65 vmlinux, tools, PRISM)
-│   └── prepare_volumes.sh     # Pre-bakes bench-base (W-Clean) & bench-repo (W-Repo) volumes
+│   └── prepare_volumes.sh     # Pre-bakes bench-base rootfs volume
 ├── pjdfstest/                 # Suite 1: POSIX compliance & duration (Sandbox vs Raw Disk)
 ├── fio/                       # Suite 2: Throughput, Peak IOPS & QD1 latency (Sandbox vs Raw Disk)
 ├── mdtest/                    # Suite 3: Parallel & serial metadata ops/s (Sandbox vs Raw Disk)
 ├── juicefs-bench/             # Suite 4: Big/small file & stat synthesis (Sandbox vs Raw Disk)
-├── lifecycle/                 # Suite 5: Bowl workspace/volume lifecycle (L1-L6 + 13 semantics[])
-├── storage/                   # Suite 6: Bowl zero-copy & CoW physical storage efficiency (S0-S4 + 5 semantics[])
-└── prism/                     # Suite 7: Meta PRISM AI-research & coding-agent POSIX workflows (Sandbox-only, 35 cases)
+└── prism/                     # Suite 5: Meta PRISM AI-research & coding-agent POSIX workflows (Sandbox-only, 35 cases)
 ```
 
 ---
@@ -52,7 +49,7 @@ Latest full-suite capture on self-hosted host **`vm3` (`vm-worker-11`)** (collec
 | **Block Queue** | `scheduler=[none]`, `nr_requests=256`, `read_ahead_kb=128`, `lbs/pbs=512`, `rotational=1` |
 | **Sandbox vs Raw Disk Parity** | Bowl Sandbox **`8 vCPU / 16,384 MiB RAM`** (`64 GiB` volume, `vhost-user-blk` queues=`1`, qsize=`256`) vs Raw Disk pinned via **`taskset -c 0-7`** (`bowld` pinned to NUMA node `0`) |
 | **Hypervisor / Guest Kernel** | `Firecracker v1.11.0` / `Linux 6.18.65+` (uncompressed `vmlinux`, built-in `virtio_mmio/blk/vsock`, `ext4`+ACL, `io_uring`, `aio`, `sysvipc`) |
-| **Base Rootfs Image** | `docker.io/library/debian:13-slim` (`W-Repo` logical size `1,724.95 MiB`, pre-baked with tools + `prism-venv` CPU PyTorch) |
+| **Base Rootfs Image** | `docker.io/library/debian:13-slim` (pre-baked with tools + `prism-venv` CPU PyTorch) |
 | **Bowl / Go / PostgreSQL** | Bowl commit `b4bdc73` (`--driver firecracker --disable-egress --observability-admin-addr 127.0.0.1:9090 --log-format json`; production defaults `block_flush_threshold_bytes=64 MiB`, `block_flush_min_interval=10s`, `pending_delete_grace=30s`; `fio` enables `--volume-block-direct-io`) / `go1.26.5 linux/amd64` / PostgreSQL `17.12 (Debian 17.12-0+deb13u1)` |
 | **Benchmark Tool Versions** | `pjdfstest@85a8aea9e685`, `fio-3.38`, `ior-4.0.0` (`mdtest`), `juicefs 1.2.1+2024-08-30.cd871d1`, `prism 0.1.0` (`torch 2.16.0+cpu`, `numpy 2.5.5`) |
 
@@ -61,10 +58,9 @@ Latest full-suite capture on self-hosted host **`vm3` (`vm-worker-11`)** (collec
 ## 3. Fairness & Hygiene Protocol
 
 1. **Same Physical Disk, Disjoint Paths, Sequential Execution**: Raw Disk runs under `/mnt/bench-data/raw-work` and Bowl stores `objects/` + `blocks/` under `/mnt/bench-data/bowl-data`. All arms run strictly sequentially with full cleanup between suites.
-2. **Pre-Baked Base Volumes (`prepare_volumes.sh`)**: `bench-base` (`W-Clean`) pre-installs `bowl-agent`, all 4 classic filesystem tools, and `/opt/bench/prism-venv` (`prism 0.1.0` + CPU PyTorch) at exact version parity with the Host; `bench-repo` (`W-Repo`, `1,724.95 MiB` logical) adds a deterministic `/workspace` (`10,000` `.py` files `~60 MiB` + `64 MiB` `/workspace/big.bin`). Zero download/compile time enters measurements.
+2. **Pre-Baked Base Volume (`prepare_volumes.sh`)**: `bench-base` pre-installs `bowl-agent`, all 4 classic filesystem tools, and `/opt/bench/prism-venv` (`prism 0.1.0` + CPU PyTorch) at exact version parity with the Host. Zero download/compile time enters measurements.
 3. **Ordered Dual Page-Cache Dropping & Strict Direct I/O**: Raw Disk drops Host cache (`sync && echo 3 > /proc/sys/vm/drop_caches && sleep 1`). Bowl Sandbox drops **Guest cache FIRST** (`bowl sandbox exec ...`), then **Host cache SECOND**, ensuring Guest `sync` never re-warms Host page cache. The `fio` suite additionally runs `bowld` with `--volume-block-direct-io` (`BOWL_VOLUME_BLOCK_DIRECT_IO=true`) so host ephemeral `*.delta` I/O bypasses Host page cache for apples-to-apples physical disk parity.
-4. **True Physical Disk Accounting (`storage/run.py`)**: Uses `sync` + PG `CHECKPOINT;` + `du -B1 -s` (`st_blocks * 512`, never apparent `du -sb`), separating **Data** (`objects/` + `blocks/branch-deltas/`) from **Metadata** (`pg_database_size()`) and **Cache** (`blocks/image-cache/`, bounded LRU), with inter-phase `pending_object_deletes` grace draining.
-5. **Production Defaults & Built-In `semantics[]` Assertions**: All suites run with production defaults (`auto_flush=64 MiB / 10s`, `pending_delete_grace=30s`) enabled. `lifecycle` (13 invariants), `storage` (5 invariants), and `prism` (8 POSIX properties) enforce strict machine-checked correctness invariants alongside latency and throughput measurements.
+4. **Production Defaults & Built-In `semantics[]` Assertions**: All suites run with production defaults (`auto_flush=64 MiB / 10s`, `pending_delete_grace=30s`) enabled. `prism` enforces 8 machine-checked POSIX semantic invariants alongside latency and throughput measurements.
 
 ---
 
@@ -111,8 +107,6 @@ Latest full-suite capture on self-hosted host **`vm3` (`vm-worker-11`)** (collec
 | `fio` | PASS | 1,638 |
 | `mdtest` | PASS | 170 |
 | `juicefs-bench` | PASS | 39 |
-| `lifecycle` | PASS | 986 |
-| `storage` | PASS | 687 |
 | `prism` | PASS | 1,298 |
 
 ---
@@ -274,130 +268,7 @@ Latest full-suite capture on self-hosted host **`vm3` (`vm-worker-11`)** (collec
 
 ---
 
-### Suite 5: Bowl Workspace / Volume Lifecycle (`lifecycle/run.py`)
-
-Single-sandbox latency spec: `8 vCPU / 16,384 MiB RAM` (`warmup=1` discarded, `samples=7`, `cold_samples=5`, `l2_samples=5`, `cycles=15`, `fork_cycles=10`). Concurrent fan-out spec (`L5`/`L6`): `2 vCPU / 512 MiB RAM` (`conc_repeats=3`, `L6 K=1` `5` repeats; P95/P99 suppressed when `n < 5`). Runtime modes: `block_direct_io=false`, `auto_flush=64 MiB / 10s`, `pending_delete_grace=30s`.
-
-#### L1. Volume Create & `#362` Mount Paths (ms)
-
-- `volume create --kind rootfs --pull-policy never` (`docker.io/library/debian:13-slim`, `n=5`): **P50 `178.94 ms`**, P95 `185.89 ms`, P99 `186.23 ms`, Mean `176.28 ms`.
-
-| Mount Path | Branch Create P50 / P95 | Boot P50 / P95 / P99 (Mean) | Exec `true` P50 / P95 | Clean `rm` P50 / P95 |
-| :--- | ---: | ---: | ---: | ---: |
-| `cached_lower_rw` | 14.32 / 15.33 | 4,320.97 / 4,367.65 / 4,381.88 (4,302.94) | 21.54 / 32.74 | 450.26 / 826.86 |
-| `pinned_commit_ro` | — | 4,320.14 / 4,352.98 / 4,356.56 (4,305.27) | 21.80 / 22.17 | **203.31** / 216.83 |
-| `transient_upper_rw` | — | 4,643.16 / 4,701.90 / 4,707.98 (4,522.10) | 21.10 / 23.73 | 468.05 / 513.81 |
-| `cold_image_cache_ro` | — | 4,484.17 / 4,546.14 / 4,550.81 (4,479.06) | 22.49 / 23.53 | **205.84** / 207.04 |
-
-#### L2. Persistence & Commit Paths by Workload (ms)
-
-| Workload | Exec P50 / P95 | Hot Commit P50 / P95 / Mean | Dirty `rm` Flush P50 / P95 / Mean | Cold Branch Commit P50 / P95 / Mean |
-| :--- | ---: | ---: | ---: | ---: |
-| `agent_small` | 173.19 / 237.00 | **874.31** / 962.20 / 869.19 | 640.30 / 709.88 / 637.38 | 679.23 / 717.10 / 688.41 |
-| `subfile_patch` | 255.50 / 271.48 | **906.31** / 948.58 / 905.19 | 498.74 / 555.35 / 497.08 | 666.05 / 698.61 / 630.31 |
-| `agent_medium` | 268.21 / 272.60 | **1,622.37** / 1,743.70 / 1,650.22 | 1,246.71 / 1,293.06 / 1,259.88 | **557.18** / 599.00 / 561.27 |
-
-#### L3. Sustained Loop, Pure Fork Decomposition & Auto-Flush (ms)
-
-| Sub-Suite | Operation | P50 | P95 | P99 | Mean | Notes |
-| :--- | :--- | ---: | ---: | ---: | ---: | :--- |
-| `L3a` Kept-Open (15 cyc) | `volume commit` | **896.49** | 1,004.51 | 1,051.16 | 899.36 | cyc2=`899.48`, last=`953.36` (`1.06×`) |
-| `L3b` Serial Fork (10 cyc) | `volume commit` | 932.42 | 1,055.54 | 1,080.68 | 946.28 | active mount commit |
-| `L3b` Serial Fork (10 cyc) | pure `sandbox fork` | 4,437.77 | 4,641.01 | 4,656.90 | 4,476.06 | zero-flush `#362` fork |
-| `L3b` Serial Fork (10 cyc) | `parent rm` | 361.10 | 377.93 | 382.02 | 354.60 | teardown after fork |
-| `L3c` Auto-Flush (80 MiB) | trigger -> host visible | **531.30** | — | — | — | visible=`True`, ok=`1`, err=`0` |
-
-#### L4. O(1) Scaling with History Depth (`D`) & Branch Count (`B`) (ms)
-
-| Axis | Scale | Branch Create P50 / P95 | Sandbox Boot P50 / P95 | Hot Commit P50 / P95 |
-| :--- | :--- | ---: | ---: | ---: |
-| History Depth | `D=1` | 14.28 / 14.90 | 4,237.36 / 4,276.41 | 953.41 / 972.40 |
-| History Depth | `D=25` | 14.69 / 16.08 | 4,233.86 / 4,321.74 | 934.27 / 963.42 |
-| History Depth | `D=50` | 15.01 / 15.03 | 4,255.33 / 4,385.37 | 942.57 / 1,007.72 |
-| Branch Count | `B=1` | 14.85 / 15.31 | 4,287.16 / 4,403.32 | 1,087.65 / 1,186.23 |
-| Branch Count | `B=50` | 14.36 / 15.66 | 4,282.54 / 4,355.13 | 1,103.82 / 1,150.17 |
-| Branch Count | `B=200` | 15.07 / 16.29 | 4,308.99 / 4,353.83 | 1,128.74 / 1,220.01 |
-
-#### L5 & L6. Parallel Pure Fork Throughput & Concurrent Active-Mount Commits
-
-| Suite | Mode / Concurrency | Repeats | Median Wall (ms) | Median Throughput | Worker P50 / P95 / P99 (ms) | Max / Extra Wait |
-| :--- | :--- | ---: | ---: | ---: | ---: | ---: |
-| `L5` Fork Fan-Out | `rw`, `K=1` | 3 | 2,688.32 | 0.37 sandboxes/s | 2,687.73 / — / — | 2,724.73 ms |
-| `L5` Fork Fan-Out | `rw`, `K=4` | 3 | 2,626.17 | 1.52 sandboxes/s | 2,565.87 / 2,625.42 / 2,626.18 | 2,626.36 ms |
-| `L5` Fork Fan-Out | `rw`, `K=8` | 3 | 2,698.13 | 2.97 sandboxes/s | 2,620.90 / 2,701.27 / 2,725.62 | 2,732.52 ms |
-| `L5` Fork Fan-Out | `rw`, `K=16` | 3 | 2,816.44 | **5.68 sandboxes/s** | 2,679.96 / 2,804.41 / 2,834.40 | 2,856.46 ms |
-| `L5` Fork Fan-Out | `ro`, `K=1` | 3 | 2,591.21 | 0.39 sandboxes/s | 2,590.69 / — / — | 2,650.31 ms |
-| `L5` Fork Fan-Out | `ro`, `K=4` | 3 | 2,568.60 | 1.56 sandboxes/s | 2,494.77 / 2,588.90 / 2,610.69 | 2,616.14 ms |
-| `L5` Fork Fan-Out | `ro`, `K=8` | 3 | 2,665.75 | 3.00 sandboxes/s | 2,595.14 / 2,660.44 / 2,673.47 | 2,676.80 ms |
-| `L5` Fork Fan-Out | `ro`, `K=16` | 3 | 2,811.23 | **5.69 sandboxes/s** | 2,681.55 / 2,790.60 / 2,806.28 | 2,808.84 ms |
-| `L6` Concurrent Commits | `K=1` | 5 | 1,067.98 | 0.94 commits/s | 1,067.34 / 1,127.78 / 1,138.14 | 0.07× extra |
-| `L6` Concurrent Commits | `K=2` | 3 | 1,259.25 | 1.59 commits/s | 1,206.15 / 1,354.89 / 1,380.63 | 0.30× extra |
-| `L6` Concurrent Commits | `K=4` | 3 | 1,656.40 | 2.41 commits/s | 1,400.12 / 1,658.64 / 1,662.83 | 0.56× extra |
-| `L6` Concurrent Commits | `K=8` | 3 | 2,164.55 | **3.70 commits/s** | 1,830.76 / 2,158.86 / 2,180.25 | 1.05× extra |
-
-- **Built-In `semantics[]` Verification (`13 / 13` PASS)**: `ro_zero_shutdown_flush` (`delta=0`), `host_fs_sees_upper` (SHA-256 match), `pinned_commit_immutable` (`fs_rc=3`, guest `ABSENT`), `transient_upper_visible` (survives `rm -> reboot`), `commit_sha256_verified` (`subfile_patch` SHA-256 match), `cold_commit_clears_upper` (`18/18`), `incremental_ext4_replay_active` (`incremental=36, full_fallback=0`), `l3a_no_drift` (`1.06×`), `pure_fork_no_flush` (`flush_delta=0`), `l3c_auto_flush_visible` (`531.3 ms`, `ok=1, err=0`), `l6_concurrent_commits_unique`, `zero_leak_hygiene` (`active_sb=0, inflight=0`), `pg_pool_no_starvation` (`wait_s=0.169s`).
-- **Takeaways**:
-  - **2.0× faster volume creation & 2.6× faster medium commits**: `volume create` drops to **`178.94 ms`** P50 and `agent_medium` hot commit drops to **`1,622.37 ms`** P50 with `#360` incremental ext4 replay (`36/36` incremental, `0` full fallbacks).
-  - **Strict O(1) scaling**: Branch creation (`~14.3–15.1 ms`), warm boot (`~4.23–4.31 s` on nested KVM + `Linux 6.18.65`), `exec true` (`~21.1–22.5 ms`), and hot commits (`934–953 ms` across `D=1..50`, `1,088–1,129 ms` across `B=1..200`) show zero scaling drift.
-  - **Near-linear fan-out & fast auto-flush**: Parallel pure `sandbox fork` scales **`15.4×`** from `K=1` to `K=16` (`0.37` → **`5.68 sandboxes/s`**), concurrent commits scale **`3.9×`** to **`3.70 commits/s`** at `K=8`, and background `auto_flush` makes an `80 MiB` live write host-visible in **`531.30 ms`**.
-
----
-
-### Suite 6: Bowl Storage & Zero-Copy Efficiency (`storage/run.py`)
-
-Base `W-Repo` volume logical size: **`1,724.95 MiB`** (`1,808,740,527 B`). Physical accounting separates **Data** (`objects/` + `blocks/branch-deltas/`) from **Metadata** (`pg_database_size`) and **Cache** (`blocks/image-cache/`, bounded LRU). Empirical ext4 `cp -a` anchor (`S0`) for the `137.65 MiB` `/workspace` subdir: `682.1 ms` for `N=1` and `587.8 ms`/copy (`1,376.53 MiB` allocated, `5,877.7 ms` wall time) for `N=10`.
-
-#### S1. 1-to-N Pure Zero-Copy Fan-Out (0% User Mutation)
-
-| Arm | Forks (N) | Logical Aggregate (MiB) | Δ `objects/` (MiB) | Δ `branch-deltas/` (MiB) | Δ Data (MiB) | Δ PG (MiB) | Δ Cache (MiB) | Marginal Data / Fork (KiB) | Zero-Copy Ratio |
-| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `branch_only` | 10 | 18,974.44 | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | 0.0 | **11.00×** |
-| `branch_only` | 50 | 87,972.42 | 0.00 | 0.00 | 0.00 | 0.01 | 0.00 | 0.0 | **51.00×** |
-| `branch_only` | 100 | 174,219.89 | 0.00 | 0.00 | 0.00 | 0.02 | 0.00 | **0.0** | **101.00×** |
-| `sandbox_pinned_commit_ro` | 10 | 18,974.44 | 0.00 | 0.00 | 0.00 | 0.02 | 0.00 | 0.0 | **11.00×** |
-| `sandbox_pinned_commit_ro` | 50 | 87,972.42 | 0.00 | 0.00 | 0.00 | 0.06 | 0.00 | 0.0 | **51.00×** |
-| `sandbox_pinned_commit_ro` | 100 | 174,219.89 | 0.00 | 0.00 | 0.00 | 0.06 | 0.00 | **0.0** | **101.00×** |
-| `sandbox_rw_live` | 10 | 18,974.44 | 0.00 | 0.55 | 0.55 | 0.00 | 0.00 | 56.0 | **11.00×** |
-| `sandbox_rw_live` | 50 | 87,972.42 | 0.00 | 2.73 | 2.73 | 0.05 | 0.00 | 56.0 | **50.92×** |
-| `sandbox_rw_live` | 100 | 174,219.89 | 0.00 | **5.48** | **5.48** | 0.14 | 0.00 | **56.1** | **100.68×** |
-| `sandbox_rw_after_rm` | 100 | 174,219.89 | 0.00 | **0.01** | **0.01** | 0.17 | 0.00 | **0.1** | **101.00×** |
-
-#### S2. 1-to-N Partial Mutations — 3-State Lifecycle (Live -> Flushed Upper -> Committed)
-
-| Pattern | N | Mutated (MiB) | Whole-File CoW (MiB) | Live Δ Data (MiB) | Flushed Upper Δ `objects/` / Δ `deltas/` (MiB) | Committed Δ `objects/` (MiB) | Committed Δ PG (MiB) | Committed Zero-Copy Ratio | Savings vs Whole-File CoW |
-| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `append` (`1 MiB` to `64 MiB`) | 10 | 10.00 | 2,374.95 | 10.78 | 10.04 / 0.00 | 47.41 | 0.02 | **10.71×** | **1.34×** |
-| `append` (`1 MiB` to `64 MiB`) | 50 | 50.00 | 4,974.95 | 53.95 | 50.19 / 0.00 | **237.08** | 0.11 | **44.86×** | **2.54×** |
-| `partial_overwrite` (`4 KiB` + 20 files) | 10 | 0.06 | 2,366.19 | 2.86 | 1.44 / 0.00 | 38.82 | 0.01 | **10.76×** | **1.34×** |
-| `partial_overwrite` (`4 KiB` + 20 files) | 50 | 0.29 | 4,931.15 | 14.32 | 7.23 / 0.00 | **194.12** | 0.21 | **45.84×** | **2.57×** |
-| `new_small_files` (`100 × 4 KiB`) | 10 | 3.91 | 1,728.86 | 5.08 | 3.95 / 0.00 | 41.36 | 0.02 | **10.74×** | 0.98× |
-| `new_small_files` (`100 × 4 KiB`) | 50 | 19.53 | 1,744.48 | 25.46 | 19.71 / 0.00 | **206.81** | 0.18 | **45.55×** | 0.90× |
-| `delete_recreate` (50 files) | 10 | 2.93 | 1,727.88 | 5.23 | 2.97 / 0.00 | 40.34 | 0.02 | **10.75×** | 0.98× |
-| `delete_recreate` (50 files) | 50 | 14.65 | 1,739.60 | 26.21 | 14.82 / 0.00 | **201.72** | 0.18 | **45.66×** | 0.90× |
-
-#### S3 & S4. Deep Agent Checkpoint Chain (`G = 50`, Single Sandbox) & Two-Stage `PendingDeleteGrace` Reclamation
-
-| Generation | Cumulative Mutated (MiB) | Logical Aggregate (MiB) | Δ `objects/` (MiB) | Δ PG (MiB) | Δ Cache (MiB) | Avg Data / Checkpoint (MiB) | Zero-Copy Ratio |
-| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 10 | 0.70 | 18,975.15 | 38.25 | -0.08 | 0.00 | 4.06 | **10.75×** |
-| 20 | 1.41 | 36,225.35 | 76.50 | -0.07 | 0.00 | 4.00 | **20.07×** |
-| 30 | 2.11 | 53,475.54 | 114.77 | -0.03 | 0.00 | 3.97 | **29.00×** |
-| 40 | 2.82 | 70,725.74 | 153.08 | 0.02 | 0.00 | 3.96 | **37.55×** |
-| **50** | **3.52** | **87,975.94** | **191.42** | **0.08** | **0.00** | **3.95** | **45.76×** |
-
-| Pruned / Total | Prune Wall (s) | Grace Wait (s) | Stage 1 (`t=0`) Pending Rows / Reclaimed | Stage 2 (Post-Grace) Pending Rows / Reclaimed | Δ `objects/` Before -> After (MiB) | Drained |
-| :--- | ---: | ---: | :--- | :--- | ---: | :--- |
-| 45 / 51 (6 kept) | **2.14** | 32.00 | `45` rows / 168.09 MiB (87.8%) | `0` rows / **171.82 MiB (89.8%)** | 191.42 -> **19.60** | **`True`** |
-
-- **Built-In `semantics[]` Verification (`5 / 5` PASS)**: `s2_sha256_integrity` (`append` & `partial_overwrite` match guest hash, `main` untouched), `s2_zero_residual_deltas` (`0 B` across all patterns), `s4_grace_held_then_reclaimed` (`t=0` 45 pending -> post-grace `0` pending, `89.8%` reclaimed), `s4_surviving_checkpoint_intact` (gen 5 SHA-256 verified), `storage_zero_leak_hygiene` (`active_sandboxes=0`, `0` remaining delta files).
-- **Takeaways**:
-  - **True zero-copy fan-out (`S1`)**: 100 live writable Firecracker sandboxes (`174.22 GiB` logical) consume only **`5.48 MiB`** in `branch-deltas/` (`56.1 KiB/fork`, **`100.68×`**), dropping to **`0.01 MiB`** (`0.1 KiB/fork`, **`101.00×`**) after `sandbox rm`; `branch_only` and `sandbox_pinned_commit_ro` consume **`0.00 MiB`** data (`101.00×`).
-  - **3-state mutation efficiency (`S2`)**: Flushing on `sandbox rm` transfers only touched sub-file extents into `objects/` (`50.19 MiB` for `50 × 1 MiB` append, `7.23 MiB` for `50 × partial_overwrite`) with **`0.00 MiB`** residual deltas; committed `N=50` fan-outs achieve **`44.86×–45.84×`** overall zero-copy ratio.
-  - **Compact checkpoints & grace-safe reclamation (`S3`/`S4`)**: 50 chained checkpoints (`87.98 GiB` logical) average **`3.95 MiB`/checkpoint** (`45.76×`). Pruning 45/51 branches finishes in **`2.14 s`**, respects the `30 s` `PendingDeleteGrace` window, and drains to **`0` pending rows** with **`89.8%`** (`171.82 MiB`) reclaimed.
-
----
-
-### Suite 7: AI Research & Coding-Agent POSIX Workflows (`prism`)
+### Suite 5: AI Research & Coding-Agent POSIX Workflows (`prism`)
 
 > **Methodology & Hygiene Note**: Runs Meta's [`facebookresearch/prism`](https://github.com/facebookresearch/prism) (`prism 0.1.0`, `torch 2.16.0+cpu`, tiers=`A B`, `repeats=3`, `BOWL_VOLUME_BLOCK_DIRECT_IO=false`) inside **Bowl Sandbox** (`8 vCPU / 16 GiB RAM`, ext4 over `vhost-user-blk`). Because Bowl volumes are single-sandbox block devices (not multi-node shared mounts), scenarios defaulting to `cross_node` run with `same_node` to evaluate multi-process concurrency and all local ext4 POSIX guarantees. Values show **median** across 3 repeats.
 

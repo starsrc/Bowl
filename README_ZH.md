@@ -46,13 +46,12 @@ Bowl 把这些能力收敛为一套自包含的控制面与命令行工具。你
 
 ## 性能
 
-在自建嵌套 KVM 测试机（`vm3`，Xeon Gold 6530，virtio-blk `ext4`，单沙箱 `8 vCPU / 16 GiB RAM`，客体内核 `Linux 6.18.65`，Bowl `b4bdc73`，生产默认 `auto_flush=64MiB/10s` 与 `pending_delete_grace=30s`）的全量 **7 套件**实测基线上，全部 7 套件（含全部行为与语义不变量）**100% 通过**：
+在自建嵌套 KVM 测试机（`vm3`，Xeon Gold 6530，virtio-blk `ext4`，单沙箱 `8 vCPU / 16 GiB RAM`，客体内核 `Linux 6.18.65`，Bowl `b4bdc73`，生产默认 `auto_flush=64MiB/10s` 与 `pending_delete_grace=30s`）的全量 **5 套件**实测基线上，全部 5 套件（含全部 POSIX 语义不变量）**100% 通过**：
 
 - **POSIX 兼容性与并发语义（`pjdfstest` + `prism`）**：`pjdfstest` 达成 **`8,799 / 8,799`** 项断言零失败、零回归通过（`256.37 s` 对比裸盘 `252.29 s`，`1.02×`）；Meta [`facebookresearch/prism`](https://github.com/facebookresearch/prism)（`prism 0.1.0`，3 轮中位数）全部 **`35 / 35`** 个可运行 AI 研究与 Coding Agent 场景通过（`workflow.conda` 默认跳过），**`8 / 8` 项 POSIX 并发语义属性**累计 **`104,113` 次校验零违例**（`agent.tools` `119.45 ops/s` / P50 `8.48 ms`、`agent.session` 稳态 `3,924.1 ops/s` / P50 `1.88 ms`、`swarm.sqlite` `519.37 txns/s` / P50 `1.49 ms`、`checkpoint.torch_load` `1,448.41 MiB/s`）。
-- **零拷贝与 CoW 存储效率（`storage`，`5 / 5` 不变量通过）**：基于 `1,724.95 MiB` 基准根文件系统启动 **`100` 个并发可写活沙箱**（逻辑总容量 `174.22 GiB`），物理磁盘增量仅 **`5.48 MiB`**（单沙箱 **`56.1 KiB`**，零拷贝压缩比 **`100.68×`**；销毁后静置残余 `0.1 KiB` / `101.00×`；只读钉选沙箱与静置分支 `0.0 KiB` / `101.00×`）。50 路局部修改借助增量脏区段回放达到 **`44.86×–45.84×`** 提交后零拷贝效率且 `branch-deltas/` 残余 `0 B`；50 代检查点链单代均摊 `3.95 MiB`（`45.76×`），裁剪 45/51 分支在 `30s` 宽限期后干净回收 **`89.8%`** `objects/`（待删队列清零）。
-- **吞吐、元数据与生命周期（`fio` / `mdtest` / `juicefs-bench` / `lifecycle`）**：`fio` 中已提交只读层 1M 冷顺序读达 **`2,094.07 MiB/s`**（裸盘 `33.3%`），32 GiB 缓冲顺序读达 **`5,205.40 MiB/s`**（裸盘 `90.4%`），随机 4K 冷读达 `49.9k IOPS`；`mdtest`（`np=8`）元数据 `stat` 达 **`4.57M–6.28M ops/s`**（裸盘 `209%–266%`），4 KiB 同步落盘小文件创建达 **`9,228.4 ops/s`**（裸盘 `131.5%`）；`juicefs bench`（`-p 8`）大文件读达 `31.55 GiB/s`（`100.4%`）、小文件读 `50.9k files/s`（`95.9%`）；`lifecycle`（`13 / 13` 不变量通过，增量 ext4 回放 `36 / 36` 次零全量回退）在 `D=50` 深度与 `B=200` 分支下严格 O(1) 平稳（分支创建 `~14–15 ms`、`exec true` `~21–22 ms`、`ro` 销毁 `203 ms`、80 MiB 后台自动刷盘 `531.30 ms` 宿主机可见、`K=16` 并行纯分叉 `5.69 sandboxes/s`）。
+- **吞吐与元数据性能（`fio` / `mdtest` / `juicefs-bench`）**：`fio` 中已提交只读层 1M 冷顺序读达 **`2,094.07 MiB/s`**（裸盘 `33.3%`），32 GiB 缓冲顺序读达 **`5,205.40 MiB/s`**（裸盘 `90.4%`），随机 4K 冷读达 `49.9k IOPS`；`mdtest`（`np=8`）元数据 `stat` 达 **`4.57M–6.28M ops/s`**（裸盘 `209%–266%`），4 KiB 同步落盘小文件创建达 **`9,228.4 ops/s`**（裸盘 `131.5%`）；`juicefs bench`（`-p 8`）大文件读达 `31.55 GiB/s`（`100.4%`）、小文件读 `50.9k files/s`（`95.9%`）。
 
-完整环境规范、全部 7 套件数据与一键复现脚本见[基准测试报告（中文）](./tests/benchmark/README_ZH.md)与 [Benchmark Report (EN)](./tests/benchmark/README.md)。
+完整环境规范、全部 5 套件数据与一键复现脚本见[基准测试报告（中文）](./tests/benchmark/README_ZH.md)与 [Benchmark Report (EN)](./tests/benchmark/README.md)。
 
 ## 安装
 

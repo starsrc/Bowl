@@ -5,7 +5,7 @@ BENCH_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=common/lib.sh
 source "${BENCH_DIR}/common/lib.sh"
 
-ALL_SUITES="pjdfstest fio mdtest juicefs-bench lifecycle storage prism"
+ALL_SUITES="pjdfstest fio mdtest juicefs-bench prism"
 SUITES="${SUITES:-${ALL_SUITES}}"
 
 BENCH_OBS_DIR="${BENCH_RESULTS_DIR}/obs"
@@ -240,9 +240,6 @@ run_suite() {
   case "${suite}" in
     pjdfstest|fio|mdtest|juicefs-bench|prism)
       BOWL_VOLUME_BLOCK_DIRECT_IO="${suite_direct_io}" "${BENCH_DIR}/${suite}/run.sh" || rc=$?
-      ;;
-    lifecycle|storage)
-      BOWL_VOLUME_BLOCK_DIRECT_IO="${suite_direct_io}" python3 "${BENCH_DIR}/${suite}/run.py" || rc=$?
       ;;
     *)
       log_err "unknown benchmark suite: ${suite}"

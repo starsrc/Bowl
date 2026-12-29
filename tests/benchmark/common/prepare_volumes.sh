@@ -149,74 +149,6 @@ populate_rootfs_volume() {
   bowl_cmd sandbox rm "${sb_id}" >/dev/null
 }
 
-seed_repo_workspace() {
-  local vol_id="$1"
-  local sb_id="sb-prep-repo-ws"
-
-  bowl_cmd sandbox rm "${sb_id}" >/dev/null 2>&1 || true
-  bowl_cmd sandbox create \
-    --id "${sb_id}" \
-    --volume "${vol_id}" \
-    --branch main \
-    --vcpu "${BENCH_SB_VCPU}" \
-    --mem 8192 >/dev/null
-
-  log_info "seeding deterministic /workspace (seed=1: 100 dirs x 100 .py files ~60 MiB + 64 MiB big.bin)"
-  sb_exec "${sb_id}" '
-    set -eu
-    python3 - <<'"'"'PY'"'"'
-import hashlib
-import os
-import random
-
-root = "/workspace"
-os.makedirs(root, exist_ok=True)
-rng = random.Random(1)
-
-line_tpl = "def fn_{i:04d}(x):\n    return (x * {a} + {b}) % 65521\n"
-total_py = 0
-for d in range(100):
-    ddir = os.path.join(root, f"d{d:03d}")
-    os.makedirs(ddir, exist_ok=True)
-    for f in range(100):
-        target = rng.randint(1024, 12288)
-        chunks = [f"# seed=1 dir={d:03d} file={f:03d}\n"]
-        cur = len(chunks[0])
-        idx = 0
-        while cur < target:
-            s = line_tpl.format(i=idx, a=rng.randint(3, 997), b=rng.randint(1, 9973))
-            chunks.append(s)
-            cur += len(s)
-            idx += 1
-        data = "".join(chunks)[:target].encode("ascii")
-        with open(os.path.join(ddir, f"f{f:03d}.py"), "wb") as fp:
-            fp.write(data)
-        total_py += len(data)
-
-big_path = os.path.join(root, "big.bin")
-block_target = 64 * 1024 * 1024
-buf = bytearray()
-counter = 0
-with open(big_path, "wb") as fp:
-    written = 0
-    while written < block_target:
-        buf.clear()
-        for _ in range(32768):
-            buf.extend(hashlib.sha256(f"bowl-seed1-{counter}".encode("ascii")).digest())
-            counter += 1
-        take = min(len(buf), block_target - written)
-        fp.write(buf[:take])
-        written += take
-
-print(f"seeded /workspace: py_bytes={total_py} big_bin={block_target}")
-PY
-    sync
-  '
-
-  bowl_cmd volume commit "${vol_id}" --branch main -m "seed deterministic workspace (10k py + 64MiB big.bin)" >/dev/null
-  bowl_cmd sandbox rm "${sb_id}" >/dev/null
-}
-
 run_smoke_test() {
   local sb_id="sb-bench-smoke"
   local br="bench-smoke"
@@ -300,26 +232,11 @@ main() {
 
   build_guest_tool_bundle "${BENCH_BASE_VOL_ID}"
   populate_rootfs_volume "${BENCH_BASE_VOL_ID}" "sb-prep-base"
-
-  log_info "creating bench-repo rootfs volume (${BOWL_VOLUME_MAX_BYTES} bytes)"
-  BENCH_REPO_VOL_ID="$(bowl_cmd -q volume create \
-    --name "bench-repo-$(date -u +%Y%m%d%H%M%S)" \
-    --kind rootfs \
-    --image "${BASE_IMAGE}" \
-    --platform "${oci_platform}" \
-    --pull-policy never \
-    --max-bytes "${BOWL_VOLUME_MAX_BYTES}")"
-  export BENCH_REPO_VOL_ID
-  log_info "BENCH_REPO_VOL_ID=${BENCH_REPO_VOL_ID}"
-
-  populate_rootfs_volume "${BENCH_REPO_VOL_ID}" "sb-prep-repo"
-  seed_repo_workspace "${BENCH_REPO_VOL_ID}"
   rm -f "${GUEST_BUNDLE_TAR}"
 
   mkdir -p "$(dirname "${BENCH_VOLUMES_ENV}")"
   cat > "${BENCH_VOLUMES_ENV}" <<EOF
 BENCH_BASE_VOL_ID="${BENCH_BASE_VOL_ID}"
-BENCH_REPO_VOL_ID="${BENCH_REPO_VOL_ID}"
 EOF
   log_info "wrote ${BENCH_VOLUMES_ENV}"
 

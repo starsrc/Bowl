@@ -58,11 +58,11 @@ load_volumes_env() {
   fi
   # shellcheck disable=SC1090
   source "${BENCH_VOLUMES_ENV}"
-  if [[ -z "${BENCH_BASE_VOL_ID:-}" || -z "${BENCH_REPO_VOL_ID:-}" ]]; then
-    log_err "BENCH_BASE_VOL_ID or BENCH_REPO_VOL_ID missing in ${BENCH_VOLUMES_ENV}"
+  if [[ -z "${BENCH_BASE_VOL_ID:-}" ]]; then
+    log_err "BENCH_BASE_VOL_ID missing in ${BENCH_VOLUMES_ENV}"
     return 1
   fi
-  export BENCH_BASE_VOL_ID BENCH_REPO_VOL_ID
+  export BENCH_BASE_VOL_ID
 }
 
 verify_bowld_firecracker() {

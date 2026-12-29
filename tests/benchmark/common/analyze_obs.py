@@ -2,7 +2,7 @@
 """Offline observability analyzer for Bowl benchmark runs.
 
 Reads `<results_dir>/obs/`, `<results_dir>/*_metrics.json`, and
-`<results_dir>/{lifecycle,storage,prism}.json` (`semantics[]`) and generates
+`<results_dir>/<suite>.json` (`semantics[]`) and generates
 `<results_dir>/OBS_REPORT.md` organized around:
   1. Runtime Overview (what Bowl looked like while running)
   2. Performance Profile & Bottleneck Attribution
@@ -345,9 +345,9 @@ def discover_suites(results_dir: Path, suite_runs: list[dict[str, Any]]) -> list
     return ordered
 
 
-def load_suite_semantics(results_dir: Path) -> list[dict[str, Any]]:
+def load_suite_semantics(results_dir: Path, suites: list[str]) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
-    for suite in ("lifecycle", "storage", "prism"):
+    for suite in suites:
         data = load_json(results_dir / f"{suite}.json")
         if not isinstance(data, dict):
             continue
@@ -396,7 +396,7 @@ def build_report(results_dir: Path) -> tuple[str, dict[str, Any]]:
 
     pprof_files = sorted((obs_dir / "pprof").glob("*.pb.gz")) if (obs_dir / "pprof").is_dir() else []
     trace_files = sorted((obs_dir / "traces").glob("*.out")) if (obs_dir / "traces").is_dir() else []
-    suite_semantics = load_suite_semantics(results_dir)
+    suite_semantics = load_suite_semantics(results_dir, suites)
 
     lines: list[str] = [
         "# Bowl Benchmark Observability Report (`OBS_REPORT`)",
@@ -743,18 +743,18 @@ def build_report(results_dir: Path) -> tuple[str, dict[str, Any]]:
     )
 
     # 3d. #361 PendingDeleteGrace queue check
-    pending_after_storage = pg_by_suite.get("storage", {}).get("layer_pending_deletes")
+    pending_final = pg_by_suite.get(suites[-1], {}).get("layer_pending_deletes") if suites else None
     max_pending = max(
         (v["layer_pending_deletes"] for v in pg_by_suite.values() if v.get("layer_pending_deletes") is not None),
         default=None,
     )
     if max_pending is not None:
-        p_status = "PASS" if (pending_after_storage in (None, 0)) else "WARN"
+        p_status = "PASS" if (pending_final in (None, 0)) else "WARN"
         add_inv(
             "#361 pending_delete_grace_queue",
             p_status,
-            "drained after storage suite (0 pending deletes)",
-            f"after_storage={pending_after_storage}, max_observed_across_suites={max_pending}",
+            "0 pending deletes after final suite",
+            f"after_final_suite={pending_final}, max_observed_across_suites={max_pending}",
         )
 
     # 3e. #343 Freeze watchdog & fallback thaw hygiene
@@ -808,7 +808,7 @@ def build_report(results_dir: Path) -> tuple[str, dict[str, Any]]:
 
     if suite_semantics:
         lines.extend([
-            "### 3.2 Suite Built-In `semantics[]` Assertions (`lifecycle` / `storage` / `prism`)",
+            "### 3.2 Suite Built-In `semantics[]` Assertions",
             "",
             "| Suite | Invariant | Status | Expected | Observed |",
             "| :--- | :--- | :---: | :--- | :--- |",

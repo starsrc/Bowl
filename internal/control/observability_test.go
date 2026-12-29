@@ -15,7 +15,7 @@ import (
 	"github.com/starsrc/bowl/internal/layer"
 	"github.com/starsrc/bowl/internal/objectstore"
 	"github.com/starsrc/bowl/internal/obs"
-	"github.com/starsrc/bowl/internal/pgtest"
+	"github.com/starsrc/bowl/internal/pg/pgtest"
 	"github.com/starsrc/bowl/internal/volume"
 )
 

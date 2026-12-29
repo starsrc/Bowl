@@ -20,7 +20,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/starsrc/bowl/internal/layer"
 	"github.com/starsrc/bowl/internal/objectstore"
-	"github.com/starsrc/bowl/internal/pgtest"
+	"github.com/starsrc/bowl/internal/pg/pgtest"
 )
 
 type testEnv struct {

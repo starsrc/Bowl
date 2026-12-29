@@ -7,7 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/starsrc/bowl/internal/layer/metadata"
-	"github.com/starsrc/bowl/internal/pgmigrate"
+	"github.com/starsrc/bowl/internal/pg"
 )
 
 type Options struct {
@@ -24,7 +24,7 @@ type Store struct {
 }
 
 func migrate(ctx context.Context, db *pgxpool.Pool) error {
-	return pgmigrate.Run(ctx, db, metadata.Migrate, ErrNilContext, ErrInvalidInput)
+	return pg.RunMigrate(ctx, db, metadata.Migrate, ErrNilContext, ErrInvalidInput)
 }
 
 func New(ctx context.Context, opts Options) (*Store, error) {

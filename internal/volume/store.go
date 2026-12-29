@@ -17,8 +17,7 @@ import (
 
 	"github.com/starsrc/bowl/internal/layer"
 	"github.com/starsrc/bowl/internal/objectstore"
-	"github.com/starsrc/bowl/internal/pgmigrate"
-	"github.com/starsrc/bowl/internal/pgtx"
+	"github.com/starsrc/bowl/internal/pg"
 	"github.com/starsrc/bowl/internal/volume/ext4blk"
 	"github.com/starsrc/bowl/internal/volume/metadata"
 	"github.com/starsrc/bowl/internal/volume/metadata/sqlcgen"
@@ -130,7 +129,7 @@ type Store struct {
 }
 
 func Migrate(ctx context.Context, db *pgxpool.Pool) error {
-	return pgmigrate.Run(ctx, db, metadata.Migrate, ErrNilContext, ErrInvalidInput)
+	return pg.RunMigrate(ctx, db, metadata.Migrate, ErrNilContext, ErrInvalidInput)
 }
 
 func New(ctx context.Context, opts Options) (*Store, error) {
@@ -260,13 +259,13 @@ func (s *Store) normalizeQuota(q Quota) Quota {
 }
 
 func (s *Store) withReadTx(ctx context.Context, fn func(q *sqlcgen.Queries) error) error {
-	return pgtx.Read(ctx, s.db, func(tx pgx.Tx) error {
+	return pg.ReadTx(ctx, s.db, func(tx pgx.Tx) error {
 		return fn(sqlcgen.New(tx))
 	})
 }
 
 func (s *Store) withWriteTx(ctx context.Context, fn func(q *sqlcgen.Queries) error) error {
-	return pgtx.Write(ctx, s.db, func(tx pgx.Tx) error {
+	return pg.WriteTx(ctx, s.db, func(tx pgx.Tx) error {
 		return fn(sqlcgen.New(tx))
 	})
 }

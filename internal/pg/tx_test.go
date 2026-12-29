@@ -1,4 +1,4 @@
-package pgtx
+package pg
 
 import (
 	"context"
@@ -7,7 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/starsrc/bowl/internal/pgtest"
+	"github.com/starsrc/bowl/internal/pg/pgtest"
 )
 
 type fakeTx struct {
@@ -67,20 +67,20 @@ func (b *fakeBeginner) BeginTx(ctx context.Context, txOptions pgx.TxOptions) (pg
 	return b.tx, nil
 }
 
-func TestRead(t *testing.T) {
+func TestReadTx(t *testing.T) {
 	t.Run("opens repeatable read-only tx and defers rollback with background context", func(t *testing.T) {
 		tx := &fakeTx{}
 		db := &fakeBeginner{tx: tx}
 		ctx, cancel := context.WithCancel(context.Background())
 
 		var gotTx pgx.Tx
-		err := Read(ctx, db, func(active pgx.Tx) error {
+		err := ReadTx(ctx, db, func(active pgx.Tx) error {
 			gotTx = active
 			cancel()
 			return nil
 		})
 		if err != nil {
-			t.Fatalf("Read returned error: %v", err)
+			t.Fatalf("ReadTx returned error: %v", err)
 		}
 		if db.beginTxCalls != 1 {
 			t.Fatalf("BeginTx calls = %d, want 1", db.beginTxCalls)
@@ -113,12 +113,12 @@ func TestRead(t *testing.T) {
 		db := &fakeBeginner{beginTxErr: beginErr}
 		called := false
 
-		err := Read(context.Background(), db, func(pgx.Tx) error {
+		err := ReadTx(context.Background(), db, func(pgx.Tx) error {
 			called = true
 			return nil
 		})
 		if !errors.Is(err, beginErr) {
-			t.Fatalf("Read = %v, want %v", err, beginErr)
+			t.Fatalf("ReadTx = %v, want %v", err, beginErr)
 		}
 		if called {
 			t.Fatal("callback was invoked after BeginTx error")
@@ -130,11 +130,11 @@ func TestRead(t *testing.T) {
 		db := &fakeBeginner{tx: tx}
 		fnErr := errors.New("query failed")
 
-		err := Read(context.Background(), db, func(pgx.Tx) error {
+		err := ReadTx(context.Background(), db, func(pgx.Tx) error {
 			return fnErr
 		})
 		if !errors.Is(err, fnErr) {
-			t.Fatalf("Read = %v, want %v", err, fnErr)
+			t.Fatalf("ReadTx = %v, want %v", err, fnErr)
 		}
 		if tx.commitCalls != 0 {
 			t.Fatalf("Commit calls = %d, want 0", tx.commitCalls)
@@ -145,19 +145,19 @@ func TestRead(t *testing.T) {
 	})
 }
 
-func TestWrite(t *testing.T) {
+func TestWriteTx(t *testing.T) {
 	t.Run("commits on nil error and defers rollback with background context", func(t *testing.T) {
 		tx := &fakeTx{}
 		db := &fakeBeginner{tx: tx}
 		ctx := context.Background()
 
 		var gotTx pgx.Tx
-		err := Write(ctx, db, func(active pgx.Tx) error {
+		err := WriteTx(ctx, db, func(active pgx.Tx) error {
 			gotTx = active
 			return nil
 		})
 		if err != nil {
-			t.Fatalf("Write returned error: %v", err)
+			t.Fatalf("WriteTx returned error: %v", err)
 		}
 		if db.beginCalls != 1 {
 			t.Fatalf("Begin calls = %d, want 1", db.beginCalls)
@@ -190,12 +190,12 @@ func TestWrite(t *testing.T) {
 		db := &fakeBeginner{beginErr: beginErr}
 		called := false
 
-		err := Write(context.Background(), db, func(pgx.Tx) error {
+		err := WriteTx(context.Background(), db, func(pgx.Tx) error {
 			called = true
 			return nil
 		})
 		if !errors.Is(err, beginErr) {
-			t.Fatalf("Write = %v, want %v", err, beginErr)
+			t.Fatalf("WriteTx = %v, want %v", err, beginErr)
 		}
 		if called {
 			t.Fatal("callback was invoked after Begin error")
@@ -208,12 +208,12 @@ func TestWrite(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		fnErr := errors.New("exec failed")
 
-		err := Write(ctx, db, func(pgx.Tx) error {
+		err := WriteTx(ctx, db, func(pgx.Tx) error {
 			cancel()
 			return fnErr
 		})
 		if !errors.Is(err, fnErr) {
-			t.Fatalf("Write = %v, want %v", err, fnErr)
+			t.Fatalf("WriteTx = %v, want %v", err, fnErr)
 		}
 		if tx.commitCalls != 0 {
 			t.Fatalf("Commit calls = %d, want 0", tx.commitCalls)
@@ -231,11 +231,11 @@ func TestWrite(t *testing.T) {
 		tx := &fakeTx{commitErr: commitErr}
 		db := &fakeBeginner{tx: tx}
 
-		err := Write(context.Background(), db, func(pgx.Tx) error {
+		err := WriteTx(context.Background(), db, func(pgx.Tx) error {
 			return nil
 		})
 		if !errors.Is(err, commitErr) {
-			t.Fatalf("Write = %v, want %v", err, commitErr)
+			t.Fatalf("WriteTx = %v, want %v", err, commitErr)
 		}
 		if tx.commitCalls != 1 {
 			t.Fatalf("Commit calls = %d, want 1", tx.commitCalls)
@@ -246,29 +246,29 @@ func TestWrite(t *testing.T) {
 	})
 }
 
-func TestReadWriteIntegration(t *testing.T) {
+func TestReadWriteTxIntegration(t *testing.T) {
 	pool := pgtest.OpenPool(t)
 	ctx := context.Background()
 
-	if _, err := pool.Exec(ctx, `CREATE TABLE pgtx_items (id INT PRIMARY KEY)`); err != nil {
+	if _, err := pool.Exec(ctx, `CREATE TABLE pg_tx_items (id INT PRIMARY KEY)`); err != nil {
 		t.Fatalf("create table: %v", err)
 	}
 
-	if err := Write(ctx, pool, func(tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `INSERT INTO pgtx_items (id) VALUES (1)`)
+	if err := WriteTx(ctx, pool, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `INSERT INTO pg_tx_items (id) VALUES (1)`)
 		return err
 	}); err != nil {
-		t.Fatalf("Write commit failed: %v", err)
+		t.Fatalf("WriteTx commit failed: %v", err)
 	}
 
 	wantErr := errors.New("abort write")
-	if err := Write(ctx, pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `INSERT INTO pgtx_items (id) VALUES (2)`); err != nil {
+	if err := WriteTx(ctx, pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `INSERT INTO pg_tx_items (id) VALUES (2)`); err != nil {
 			return err
 		}
 		return wantErr
 	}); !errors.Is(err, wantErr) {
-		t.Fatalf("Write rollback err = %v, want %v", err, wantErr)
+		t.Fatalf("WriteTx rollback err = %v, want %v", err, wantErr)
 	}
 
 	var (
@@ -276,16 +276,16 @@ func TestReadWriteIntegration(t *testing.T) {
 		isoLevel string
 		readOnly string
 	)
-	if err := Read(ctx, pool, func(tx pgx.Tx) error {
+	if err := ReadTx(ctx, pool, func(tx pgx.Tx) error {
 		if err := tx.QueryRow(ctx, `SHOW transaction_isolation`).Scan(&isoLevel); err != nil {
 			return err
 		}
 		if err := tx.QueryRow(ctx, `SHOW transaction_read_only`).Scan(&readOnly); err != nil {
 			return err
 		}
-		return tx.QueryRow(ctx, `SELECT COUNT(*) FROM pgtx_items`).Scan(&count)
+		return tx.QueryRow(ctx, `SELECT COUNT(*) FROM pg_tx_items`).Scan(&count)
 	}); err != nil {
-		t.Fatalf("Read failed: %v", err)
+		t.Fatalf("ReadTx failed: %v", err)
 	}
 	if isoLevel != "repeatable read" {
 		t.Fatalf("transaction_isolation = %q, want %q", isoLevel, "repeatable read")
@@ -294,6 +294,6 @@ func TestReadWriteIntegration(t *testing.T) {
 		t.Fatalf("transaction_read_only = %q, want %q", readOnly, "on")
 	}
 	if count != 1 {
-		t.Fatalf("pgtx_items count = %d, want 1", count)
+		t.Fatalf("pg_tx_items count = %d, want 1", count)
 	}
 }

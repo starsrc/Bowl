@@ -12,7 +12,7 @@ import (
 
 	"github.com/starsrc/bowl/internal/layer"
 	"github.com/starsrc/bowl/internal/objectstore"
-	"github.com/starsrc/bowl/internal/pgtest"
+	"github.com/starsrc/bowl/internal/pg/pgtest"
 )
 
 func newTestEnvWithGrace(t *testing.T, maxObjSize int64, grace time.Duration) *testEnv {

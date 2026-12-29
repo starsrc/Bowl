@@ -5,12 +5,12 @@ import (
 	"embed"
 
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/starsrc/bowl/internal/pgmigrate"
+	"github.com/starsrc/bowl/internal/pg"
 )
 
 var (
-	ErrNilContext   = pgmigrate.ErrNilContext
-	ErrInvalidInput = pgmigrate.ErrInvalidInput
+	ErrNilContext   = pg.ErrNilContext
+	ErrInvalidInput = pg.ErrInvalidInput
 )
 
 const (
@@ -22,5 +22,5 @@ const (
 var migrationsFS embed.FS
 
 func Migrate(ctx context.Context, db *pgxpool.Pool) error {
-	return pgmigrate.Migrate(ctx, db, schemaName, migrationsFS, migrationsDir)
+	return pg.Migrate(ctx, db, schemaName, migrationsFS, migrationsDir)
 }

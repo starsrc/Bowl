@@ -4,8 +4,7 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/starsrc/bowl/internal/pgmigrate/migratetest"
-	"github.com/starsrc/bowl/internal/pgtest"
+	"github.com/starsrc/bowl/internal/pg/pgtest"
 	"github.com/starsrc/bowl/internal/volume/metadata"
 )
 
@@ -19,11 +18,11 @@ func openMigratedDB(t *testing.T) *pgxpool.Pool {
 }
 
 func TestMigrateInvalidInputs(t *testing.T) {
-	migratetest.AssertInvalidInputs(t, metadata.Migrate, metadata.ErrNilContext, metadata.ErrInvalidInput)
+	pgtest.AssertMigrateInvalidInputs(t, metadata.Migrate, metadata.ErrNilContext, metadata.ErrInvalidInput)
 }
 
 func TestMigrateIdempotentAndConcurrent(t *testing.T) {
-	migratetest.AssertIdempotentAndConcurrent(t, metadata.Migrate, metadata.ErrNilContext, "volume", 2)
+	pgtest.AssertMigrateIdempotentAndConcurrent(t, metadata.Migrate, metadata.ErrNilContext, "volume", 2)
 }
 
 func TestMigrateExcludesVolumeTagsTable(t *testing.T) {

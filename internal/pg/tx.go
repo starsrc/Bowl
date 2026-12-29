@@ -1,4 +1,4 @@
-package pgtx
+package pg
 
 import (
 	"context"
@@ -11,7 +11,7 @@ type Beginner interface {
 	BeginTx(ctx context.Context, txOptions pgx.TxOptions) (pgx.Tx, error)
 }
 
-func Read(ctx context.Context, db Beginner, fn func(tx pgx.Tx) error) error {
+func ReadTx(ctx context.Context, db Beginner, fn func(tx pgx.Tx) error) error {
 	tx, err := db.BeginTx(ctx, pgx.TxOptions{
 		IsoLevel:   pgx.RepeatableRead,
 		AccessMode: pgx.ReadOnly,
@@ -25,7 +25,7 @@ func Read(ctx context.Context, db Beginner, fn func(tx pgx.Tx) error) error {
 	return fn(tx)
 }
 
-func Write(ctx context.Context, db Beginner, fn func(tx pgx.Tx) error) error {
+func WriteTx(ctx context.Context, db Beginner, fn func(tx pgx.Tx) error) error {
 	tx, err := db.Begin(ctx)
 	if err != nil {
 		return err

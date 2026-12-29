@@ -1,4 +1,4 @@
-package migratetest
+package pgtest
 
 import (
 	"context"
@@ -8,13 +8,11 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-
-	"github.com/starsrc/bowl/internal/pgtest"
 )
 
 type MigrateFunc func(context.Context, *pgxpool.Pool) error
 
-func AssertInvalidInputs(t *testing.T, migrate MigrateFunc, errNilContext, errInvalidInput error) {
+func AssertMigrateInvalidInputs(t *testing.T, migrate MigrateFunc, errNilContext, errInvalidInput error) {
 	t.Helper()
 
 	if err := migrate(nil, nil); !errors.Is(err, errNilContext) {
@@ -25,10 +23,10 @@ func AssertInvalidInputs(t *testing.T, migrate MigrateFunc, errNilContext, errIn
 	}
 }
 
-func AssertIdempotentAndConcurrent(t *testing.T, migrate MigrateFunc, errNilContext error, schema string, wantCount int) {
+func AssertMigrateIdempotentAndConcurrent(t *testing.T, migrate MigrateFunc, errNilContext error, schema string, wantCount int) {
 	t.Helper()
 
-	pool := pgtest.OpenPool(t)
+	pool := OpenPool(t)
 
 	const workers = 8
 	start := make(chan struct{})

@@ -12,7 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/starsrc/bowl/internal/layer/metadata/sqlcgen"
 	"github.com/starsrc/bowl/internal/objectstore"
-	"github.com/starsrc/bowl/internal/pgtx"
+	"github.com/starsrc/bowl/internal/pg"
 )
 
 type ObjectStore interface {
@@ -30,13 +30,13 @@ func (s *Store) nowNS() int64 {
 }
 
 func (s *Store) withReadTx(ctx context.Context, fn func(q *sqlcgen.Queries) error) error {
-	return pgtx.Read(ctx, s.db, func(tx pgx.Tx) error {
+	return pg.ReadTx(ctx, s.db, func(tx pgx.Tx) error {
 		return fn(sqlcgen.New(tx))
 	})
 }
 
 func (s *Store) withWriteTx(ctx context.Context, fn func(q *sqlcgen.Queries) error) error {
-	return pgtx.Write(ctx, s.db, func(tx pgx.Tx) error {
+	return pg.WriteTx(ctx, s.db, func(tx pgx.Tx) error {
 		return fn(sqlcgen.New(tx))
 	})
 }

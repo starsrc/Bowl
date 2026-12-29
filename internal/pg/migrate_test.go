@@ -1,15 +1,18 @@
-package pgmigrate
+package pg
 
 import (
 	"context"
 	"errors"
+	"fmt"
 	"hash/fnv"
 	"strings"
 	"sync"
 	"testing"
 	"testing/fstest"
 
-	"github.com/starsrc/bowl/internal/pgtest"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/starsrc/bowl/internal/pg/pgtest"
 )
 
 func TestMigrateInvalidInputs(t *testing.T) {
@@ -73,10 +76,10 @@ func TestMigrateIdempotentAndConcurrent(t *testing.T) {
 	pool := pgtest.OpenPool(t)
 	migrationsFS := fstest.MapFS{
 		"sql/migrations/0002_seed.sql": &fstest.MapFile{
-			Data: []byte(`INSERT INTO pgmigrate_test.items (name) VALUES ('from-0002');`),
+			Data: []byte(`INSERT INTO pg_migrate_test.items (name) VALUES ('from-0002');`),
 		},
 		"sql/migrations/0001_init.sql": &fstest.MapFile{
-			Data: []byte(`CREATE TABLE pgmigrate_test.items (id BIGSERIAL PRIMARY KEY, name TEXT NOT NULL);`),
+			Data: []byte(`CREATE TABLE pg_migrate_test.items (id BIGSERIAL PRIMARY KEY, name TEXT NOT NULL);`),
 		},
 		"sql/migrations/README.txt": &fstest.MapFile{
 			Data: []byte(`ignored non-sql file`),
@@ -93,7 +96,7 @@ func TestMigrateIdempotentAndConcurrent(t *testing.T) {
 	for range workers {
 		wg.Go(func() {
 			<-start
-			errs <- Migrate(context.Background(), pool, "pgmigrate_test", migrationsFS, "sql/migrations")
+			errs <- Migrate(context.Background(), pool, "pg_migrate_test", migrationsFS, "sql/migrations")
 		})
 	}
 	close(start)
@@ -106,12 +109,12 @@ func TestMigrateIdempotentAndConcurrent(t *testing.T) {
 		}
 	}
 
-	if err := Migrate(context.Background(), pool, "pgmigrate_test", migrationsFS, "sql/migrations"); err != nil {
+	if err := Migrate(context.Background(), pool, "pg_migrate_test", migrationsFS, "sql/migrations"); err != nil {
 		t.Fatalf("second Migrate failed: %v", err)
 	}
 
 	var migrationCount int
-	if err := pool.QueryRow(context.Background(), `SELECT COUNT(*) FROM pgmigrate_test.schema_migrations`).Scan(&migrationCount); err != nil {
+	if err := pool.QueryRow(context.Background(), `SELECT COUNT(*) FROM pg_migrate_test.schema_migrations`).Scan(&migrationCount); err != nil {
 		t.Fatalf("count schema_migrations: %v", err)
 	}
 	if migrationCount != 2 {
@@ -119,10 +122,80 @@ func TestMigrateIdempotentAndConcurrent(t *testing.T) {
 	}
 
 	var itemCount int
-	if err := pool.QueryRow(context.Background(), `SELECT COUNT(*) FROM pgmigrate_test.items WHERE name = 'from-0002'`).Scan(&itemCount); err != nil {
+	if err := pool.QueryRow(context.Background(), `SELECT COUNT(*) FROM pg_migrate_test.items WHERE name = 'from-0002'`).Scan(&itemCount); err != nil {
 		t.Fatalf("count items: %v", err)
 	}
 	if itemCount != 1 {
 		t.Fatalf("items count = %d, want 1", itemCount)
 	}
+}
+
+func TestRunMigrate(t *testing.T) {
+	localNilCtx := errors.New("store: nil context")
+	localInvalid := errors.New("store: invalid input")
+	otherErr := errors.New("store: boom")
+
+	t.Run("nil context returns local ErrNilContext without calling migrateFn", func(t *testing.T) {
+		called := false
+		err := RunMigrate(nil, nil, func(context.Context, *pgxpool.Pool) error {
+			called = true
+			return nil
+		}, localNilCtx, localInvalid)
+		if called {
+			t.Fatal("migrateFn was called for nil context")
+		}
+		if !errors.Is(err, localNilCtx) {
+			t.Fatalf("RunMigrate(nil ctx) = %v, want %v", err, localNilCtx)
+		}
+	})
+
+	t.Run("nil migrateFn returns wrapped invalid input", func(t *testing.T) {
+		err := RunMigrate(context.Background(), nil, nil, localNilCtx, localInvalid)
+		if !errors.Is(err, localInvalid) || !errors.Is(err, ErrInvalidInput) {
+			t.Fatalf("RunMigrate(nil migrateFn) = %v, want both localInvalid and ErrInvalidInput", err)
+		}
+	})
+
+	t.Run("wraps pg.ErrNilContext with local sentinel", func(t *testing.T) {
+		wrapped := fmt.Errorf("inner: %w", ErrNilContext)
+		err := RunMigrate(context.Background(), nil, func(context.Context, *pgxpool.Pool) error {
+			return wrapped
+		}, localNilCtx, localInvalid)
+		if !errors.Is(err, localNilCtx) || !errors.Is(err, ErrNilContext) {
+			t.Fatalf("RunMigrate(ErrNilContext) = %v, want both localNilCtx and ErrNilContext", err)
+		}
+	})
+
+	t.Run("wraps pg.ErrInvalidInput with local sentinel", func(t *testing.T) {
+		wrapped := fmt.Errorf("%w: database pool must not be nil", ErrInvalidInput)
+		err := RunMigrate(context.Background(), nil, func(context.Context, *pgxpool.Pool) error {
+			return wrapped
+		}, localNilCtx, localInvalid)
+		if !errors.Is(err, localInvalid) || !errors.Is(err, ErrInvalidInput) {
+			t.Fatalf("RunMigrate(ErrInvalidInput) = %v, want both localInvalid and ErrInvalidInput", err)
+		}
+	})
+
+	t.Run("passes through unrelated error unchanged", func(t *testing.T) {
+		err := RunMigrate(context.Background(), nil, func(context.Context, *pgxpool.Pool) error {
+			return otherErr
+		}, localNilCtx, localInvalid)
+		if err != otherErr {
+			t.Fatalf("RunMigrate(otherErr) = %v, want %v", err, otherErr)
+		}
+	})
+
+	t.Run("returns nil on success", func(t *testing.T) {
+		called := false
+		err := RunMigrate(context.Background(), nil, func(context.Context, *pgxpool.Pool) error {
+			called = true
+			return nil
+		}, localNilCtx, localInvalid)
+		if !called {
+			t.Fatal("migrateFn was not called")
+		}
+		if err != nil {
+			t.Fatalf("RunMigrate(success) = %v, want nil", err)
+		}
+	})
 }

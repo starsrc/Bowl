@@ -8,16 +8,15 @@ import (
 
 	"github.com/starsrc/bowl/internal/layer/metadata"
 	"github.com/starsrc/bowl/internal/layer/metadata/sqlcgen"
-	"github.com/starsrc/bowl/internal/pgmigrate/migratetest"
-	"github.com/starsrc/bowl/internal/pgtest"
+	"github.com/starsrc/bowl/internal/pg/pgtest"
 )
 
 func TestMigrateInvalidInputs(t *testing.T) {
-	migratetest.AssertInvalidInputs(t, metadata.Migrate, metadata.ErrNilContext, metadata.ErrInvalidInput)
+	pgtest.AssertMigrateInvalidInputs(t, metadata.Migrate, metadata.ErrNilContext, metadata.ErrInvalidInput)
 }
 
 func TestMigrateIdempotentAndConcurrent(t *testing.T) {
-	migratetest.AssertIdempotentAndConcurrent(t, metadata.Migrate, metadata.ErrNilContext, "layer", 1)
+	pgtest.AssertMigrateIdempotentAndConcurrent(t, metadata.Migrate, metadata.ErrNilContext, "layer", 1)
 }
 
 func TestQueriesRefCountAndRecursiveLookups(t *testing.T) {

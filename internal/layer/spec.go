@@ -64,20 +64,11 @@ const (
 	StrategyPatch     ConflictStrategy = "patch"
 )
 
-type ExtractMode string
-
-const (
-	ExtractModeWhole   ExtractMode = "whole"
-	ExtractModeSubpath ExtractMode = "subpath"
-	ExtractModeDiff    ExtractMode = "diff"
-)
-
 type ProvenanceSource string
 
 const (
-	ProvenanceSourcePack    ProvenanceSource = "pack"
-	ProvenanceSourceExtract ProvenanceSource = "extract"
-	ProvenanceSourceImport  ProvenanceSource = "import"
+	ProvenanceSourcePack   ProvenanceSource = "pack"
+	ProvenanceSourceImport ProvenanceSource = "import"
 )
 
 type Compat struct {
@@ -94,13 +85,8 @@ type RuntimeConfig struct {
 }
 
 type Provenance struct {
-	Source         ProvenanceSource `json:"source,omitempty" yaml:"source,omitempty"`
-	FromVolume     string           `json:"from_volume,omitempty" yaml:"from_volume,omitempty"`
-	FromCommit     string           `json:"from_commit,omitempty" yaml:"from_commit,omitempty"`
-	FromBaseCommit string           `json:"from_base_commit,omitempty" yaml:"from_base_commit,omitempty"`
-	ExtractMode    ExtractMode      `json:"extract_mode,omitempty" yaml:"extract_mode,omitempty"`
-	Subpath        string           `json:"subpath,omitempty" yaml:"subpath,omitempty"`
-	CreatedAt      string           `json:"created_at,omitempty" yaml:"created_at,omitempty"`
+	Source    ProvenanceSource `json:"source,omitempty" yaml:"source,omitempty"`
+	CreatedAt string           `json:"created_at,omitempty" yaml:"created_at,omitempty"`
 }
 
 type Config struct {
@@ -479,14 +465,9 @@ func validateProvenance(prov *Provenance) error {
 		return nil
 	}
 	switch prov.Source {
-	case "", ProvenanceSourcePack, ProvenanceSourceExtract, ProvenanceSourceImport:
+	case "", ProvenanceSourcePack, ProvenanceSourceImport:
 	default:
 		return fmt.Errorf("%w: invalid provenance.source %q", ErrInvalidInput, prov.Source)
-	}
-	switch prov.ExtractMode {
-	case "", ExtractModeWhole, ExtractModeSubpath, ExtractModeDiff:
-	default:
-		return fmt.Errorf("%w: invalid provenance.extract_mode %q", ErrInvalidInput, prov.ExtractMode)
 	}
 	if prov.CreatedAt != "" {
 		if _, err := time.Parse(time.RFC3339, prov.CreatedAt); err != nil {

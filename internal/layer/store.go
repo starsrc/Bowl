@@ -18,41 +18,11 @@ import (
 	"github.com/starsrc/bowl/internal/layer/metadata"
 	"github.com/starsrc/bowl/internal/layer/metadata/sqlcgen"
 	"github.com/starsrc/bowl/internal/pg"
-	"github.com/starsrc/bowl/internal/volume"
 )
-
-type ExportTreeRequest struct {
-	VolumeID volume.VolumeID
-	Ref      string
-	BaseRef  string
-	Mode     ExtractMode
-	Subpath  string
-}
-
-type ExportedEntry struct {
-	Path          string
-	Attr          volume.Attr
-	SymlinkTarget string
-	HardlinkPath  string
-	Xattrs        map[string][]byte
-	Whiteout      bool
-	OpaqueDir     bool
-	Open          func() (io.ReadCloser, error)
-}
-
-type ExportTreeResult struct {
-	CommitID     string
-	BaseCommitID string
-}
-
-type VolumeBackend interface {
-	ExportTree(ctx context.Context, req ExportTreeRequest, visit func(ExportedEntry) error) (ExportTreeResult, error)
-}
 
 type Options struct {
 	DB      *pgxpool.Pool
 	DataDir string
-	Volumes VolumeBackend
 	Logger  *slog.Logger
 	Now     func() time.Time
 }
@@ -61,7 +31,6 @@ type Store struct {
 	db      *pgxpool.Pool
 	queries *sqlcgen.Queries
 	blobs   *BlobStore
-	volumes VolumeBackend
 	logger  *slog.Logger
 	now     func() time.Time
 }
@@ -143,7 +112,6 @@ func New(ctx context.Context, opts Options) (*Store, error) {
 		db:      opts.DB,
 		queries: sqlcgen.New(opts.DB),
 		blobs:   blobs,
-		volumes: opts.Volumes,
 		logger:  logger,
 		now:     nowFn,
 	}, nil

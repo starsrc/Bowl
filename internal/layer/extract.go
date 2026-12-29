@@ -340,9 +340,3 @@ func splitLinuxRdev(rdev uint64) (major int64, minor int64) {
 	minor = int64((rdev & 0xff) | ((rdev >> 12) &^ uint64(0xff)))
 	return major, minor
 }
-
-func makeLinuxRdev(major, minor int64) uint64 {
-	maj := uint64(major)
-	min := uint64(minor)
-	return ((maj & 0xfff) << 8) | ((maj &^ uint64(0xfff)) << 32) | (min & 0xff) | ((min &^ uint64(0xff)) << 12)
-}

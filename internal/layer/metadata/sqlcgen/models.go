@@ -33,18 +33,6 @@ type LayerBlob struct {
 	CreatedAtNs int64
 }
 
-type LayerComposeCache struct {
-	StackDigest  string
-	ParentDigest string
-	TreeID       string
-	UsageBytes   int64
-	UsageFiles   int64
-	RuntimeJson  []byte
-	DetectedAbi  string
-	CreatedAtNs  int64
-	LastUsedAtNs int64
-}
-
 type LayerRef struct {
 	Ref         string
 	Digest      string

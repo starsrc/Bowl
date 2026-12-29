@@ -38,3 +38,15 @@ sql:
         emit_json_tags: false
         emit_empty_slices: true
         omit_unused_structs: true
+  - engine: "postgresql"
+    schema: "internal/env/metadata/sql/migrations"
+    queries: "internal/env/metadata/sql/queries"
+    gen:
+      go:
+        package: "sqlcgen"
+        out: "internal/env/metadata/sqlcgen"
+        sql_package: "pgx/v5"
+        emit_interface: false
+        emit_json_tags: false
+        emit_empty_slices: true
+        omit_unused_structs: true

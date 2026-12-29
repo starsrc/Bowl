@@ -842,7 +842,7 @@ type dirMutationPlan struct {
 	netSets    []dirSetOp
 }
 
-func (p *treeBatchPlan) execute(origNextIno int64) ([]string, error) {
+func (p *treeBatchPlan) execute(origNextIno int64) (map[Ino]sqlcgen.LayerInode, []string, error) {
 	affectedInos := make([]Ino, 0, len(p.inodes))
 	for ino, st := range p.inodes {
 		if st.isNew {
@@ -864,15 +864,15 @@ func (p *treeBatchPlan) execute(origNextIno int64) ([]string, error) {
 				InodeTreeRoot: p.layerRow.InodeTreeRoot,
 				NextIno:       p.layerRow.NextIno,
 			}); err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 		}
-		return nil, nil
+		return nil, nil, nil
 	}
 
 	prepared, err := ensureInodeTreePaths(p.ctx, p.q, p.layerRow, affectedInos)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	existingTargetIDs := make([]int64, 0, len(affectedInos))
@@ -880,14 +880,14 @@ func (p *treeBatchPlan) execute(origNextIno int64) ([]string, error) {
 		if !p.inodes[ino].isNew {
 			id := prepared.InodeID(ino)
 			if id == 0 {
-				return nil, fmt.Errorf("%w: missing inode id for existing ino %d", ErrIntegrityMismatch, ino)
+				return nil, nil, fmt.Errorf("%w: missing inode id for existing ino %d", ErrIntegrityMismatch, ino)
 			}
 			existingTargetIDs = append(existingTargetIDs, id)
 		}
 	}
 	lockedInodes, err := lockInodesOrdered(p.ctx, p.q, prepared, existingTargetIDs)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	dirtyLeaves := make(map[int64]*sqlcgen.LayerInodeTreeNode)
@@ -906,7 +906,7 @@ func (p *treeBatchPlan) execute(origNextIno int64) ([]string, error) {
 			if st.xattrsDirty {
 				xattrsRaw, err = marshalXattrs(st.xattrs)
 				if err != nil {
-					return nil, err
+					return nil, nil, err
 				}
 			}
 			inserted, err := p.q.InsertInode(p.ctx, sqlcgen.InsertInodeParams{
@@ -931,10 +931,10 @@ func (p *treeBatchPlan) execute(origNextIno int64) ([]string, error) {
 				ObjectKeys:    []string{},
 			})
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			if err := prepared.stageInodeID(ino, inserted.ID, dirtyLeaves); err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			liveRows[ino] = inserted
 			if st.kind == KindDir && st.entryCount > 0 {
@@ -946,7 +946,7 @@ func (p *treeBatchPlan) execute(origNextIno int64) ([]string, error) {
 		orig := lockedInodes[prepared.InodeID(ino)]
 		if st.deleted {
 			if err := prepared.stageInodeID(ino, 0, dirtyLeaves); err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			decInodeCounts[orig.ID]++
 			continue
@@ -956,7 +956,7 @@ func (p *treeBatchPlan) execute(origNextIno int64) ([]string, error) {
 		if st.xattrsDirty {
 			xattrsRaw, err = marshalXattrs(st.xattrs)
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 		} else if len(xattrsRaw) == 0 {
 			xattrsRaw = []byte("{}")
@@ -993,11 +993,11 @@ func (p *treeBatchPlan) execute(origNextIno int64) ([]string, error) {
 				ObjectKeys:    objKeys,
 			})
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			clone.DirRootID = orig.DirRootID
 			if err := prepared.stageInodeID(ino, clone.ID, dirtyLeaves); err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			decInodeCounts[orig.ID]++
 			mustNotDeleteInodeIDs[orig.ID] = struct{}{}
@@ -1027,12 +1027,12 @@ func (p *treeBatchPlan) execute(origNextIno int64) ([]string, error) {
 				decDirRoots[orig.DirRootID.Int64]++
 				orig.DirRootID = pgtype.Int8{Valid: false}
 				if err := updateInodeRow(p.ctx, p.q, orig); err != nil {
-					return nil, err
+					return nil, nil, err
 				}
 				liveRows[ino] = orig
 			} else if st.kind != KindDir {
 				if err := updateInodeRow(p.ctx, p.q, orig); err != nil {
-					return nil, err
+					return nil, nil, err
 				}
 				liveRows[ino] = orig
 			} else {
@@ -1043,7 +1043,7 @@ func (p *treeBatchPlan) execute(origNextIno int64) ([]string, error) {
 	}
 
 	if err := flushDirtyInodeTreeLeaves(p.ctx, p.q, dirtyLeaves); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	if decIDs, decDeltas := sortedInt64MapEntries(decInodeCounts); len(decIDs) > 0 {
@@ -1052,11 +1052,11 @@ func (p *treeBatchPlan) execute(origNextIno int64) ([]string, error) {
 			Deltas: decDeltas,
 		})
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		for _, del := range deleted {
 			if _, bad := mustNotDeleteInodeIDs[del.ID]; bad {
-				return nil, fmt.Errorf("%w: unexpected deletion of shared inode %d during ApplyTreeOpsBatch", ErrIntegrityMismatch, del.ID)
+				return nil, nil, fmt.Errorf("%w: unexpected deletion of shared inode %d during ApplyTreeOpsBatch", ErrIntegrityMismatch, del.ID)
 			}
 			if del.DirRootID.Valid && del.DirRootID.Int64 > 0 {
 				decDirRoots[del.DirRootID.Int64]++
@@ -1147,7 +1147,7 @@ func (p *treeBatchPlan) execute(origNextIno int64) ([]string, error) {
 	if len(incDirRoots) > 0 || len(decDirRoots) > 0 || len(targets) > 0 {
 		ensuredRoots, err = dirTreeEnsureExclusive(p.ctx, p.q, incDirRoots, decDirRoots, targets)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 
@@ -1157,7 +1157,7 @@ func (p *treeBatchPlan) execute(origNextIno int64) ([]string, error) {
 		for _, name := range dp.netDeletes {
 			newRoot, obRoot, err := dirDeleteExclusive(p.ctx, p.q, curRoot, name)
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			if obRoot > 0 {
 				obsoleteDirRoots[obRoot]++
@@ -1167,7 +1167,7 @@ func (p *treeBatchPlan) execute(origNextIno int64) ([]string, error) {
 		for _, op := range dp.netSets {
 			newRoot, err := dirSetExclusive(p.ctx, p.q, curRoot, op.name, op.ino)
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			curRoot = newRoot
 		}
@@ -1187,11 +1187,11 @@ func (p *treeBatchPlan) execute(origNextIno int64) ([]string, error) {
 			}
 		}
 		if int64(len(entries)) != p.inodes[ino].entryCount {
-			return nil, fmt.Errorf("%w: dir ino %d entry count mismatch (%d != %d)", ErrIntegrityMismatch, ino, len(entries), p.inodes[ino].entryCount)
+			return nil, nil, fmt.Errorf("%w: dir ino %d entry count mismatch (%d != %d)", ErrIntegrityMismatch, ino, len(entries), p.inodes[ino].entryCount)
 		}
 		newRoot, err := insertDirSubtreeFromEntries(p.ctx, p.q, 0, entries)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		row := liveRows[ino]
 		row.DirRootID = toNullableInt64(newRoot)
@@ -1202,7 +1202,7 @@ func (p *treeBatchPlan) execute(origNextIno int64) ([]string, error) {
 	for _, ino := range affectedInos {
 		if needsRowUpdate[ino] {
 			if err := updateInodeRow(p.ctx, p.q, liveRows[ino]); err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 		}
 	}
@@ -1212,13 +1212,13 @@ func (p *treeBatchPlan) execute(origNextIno int64) ([]string, error) {
 			Ids:    obIDs,
 			Deltas: obDeltas,
 		}); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 
 	zeroedKeys, err := applyObjectRefDeltas(p.ctx, p.q, objDeltas, p.nowNS)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	if prepared.RootChanged() || p.layerRow.NextIno != origNextIno {
@@ -1227,25 +1227,25 @@ func (p *treeBatchPlan) execute(origNextIno int64) ([]string, error) {
 			InodeTreeRoot: p.layerRow.InodeTreeRoot,
 			NextIno:       p.layerRow.NextIno,
 		}); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 
-	return zeroedKeys, nil
+	return liveRows, zeroedKeys, nil
 }
 
-func (s *Store) ApplyTreeOpsBatch(ctx context.Context, id LayerID, ops []TreeOp, opts TreeBatchOptions) (TreeBatchResult, error) {
+func (s *Store) applyTreeOps(ctx context.Context, id LayerID, ops []TreeOp, opts TreeBatchOptions) (TreeBatchResult, map[Ino]Attr, error) {
 	if ctx == nil {
-		return TreeBatchResult{}, ErrNilContext
+		return TreeBatchResult{}, nil, ErrNilContext
 	}
 	if err := ValidateLayerID(id); err != nil {
-		return TreeBatchResult{}, err
+		return TreeBatchResult{}, nil, err
 	}
 	if err := validateTreeOps(ops); err != nil {
-		return TreeBatchResult{}, err
+		return TreeBatchResult{}, nil, err
 	}
 	if err := ctx.Err(); err != nil {
-		return TreeBatchResult{}, err
+		return TreeBatchResult{}, nil, err
 	}
 
 	if len(ops) == 0 {
@@ -1262,19 +1262,20 @@ func (s *Store) ApplyTreeOpsBatch(ctx context.Context, id LayerID, ops []TreeOp,
 			}
 			return nil
 		}); err != nil {
-			return TreeBatchResult{}, err
+			return TreeBatchResult{}, nil, err
 		}
 		if opts.CheckQuota != nil {
 			if err := opts.CheckQuota(0, 0); err != nil {
-				return TreeBatchResult{}, err
+				return TreeBatchResult{}, nil, err
 			}
 		}
-		return TreeBatchResult{TempToIno: map[uint32]Ino{}}, nil
+		return TreeBatchResult{TempToIno: map[uint32]Ino{}}, nil, nil
 	}
 
 	nowNS := s.nowNS()
 	var (
 		res        TreeBatchResult
+		attrs      map[Ino]Attr
 		zeroedKeys []string
 	)
 	if err := s.withWriteTx(ctx, func(q *sqlcgen.Queries) error {
@@ -1296,9 +1297,14 @@ func (s *Store) ApplyTreeOpsBatch(ctx context.Context, id LayerID, ops []TreeOp,
 			}
 		}
 
-		zeroedKeys, err = plan.execute(origNextIno)
+		liveRows, zk, err := plan.execute(origNextIno)
 		if err != nil {
 			return err
+		}
+		zeroedKeys = zk
+		attrs = make(map[Ino]Attr, len(liveRows))
+		for ino, row := range liveRows {
+			attrs[ino] = inodeToAttr(row)
 		}
 		res = TreeBatchResult{
 			TempToIno:  plan.tempToIno,
@@ -1307,11 +1313,16 @@ func (s *Store) ApplyTreeOpsBatch(ctx context.Context, id LayerID, ops []TreeOp,
 		}
 		return nil
 	}); err != nil {
-		return TreeBatchResult{}, err
+		return TreeBatchResult{}, nil, err
 	}
 
 	if len(zeroedKeys) > 0 {
 		s.sweepPendingObjects(ctx, zeroedKeys, false)
 	}
-	return res, nil
+	return res, attrs, nil
+}
+
+func (s *Store) ApplyTreeOpsBatch(ctx context.Context, id LayerID, ops []TreeOp, opts TreeBatchOptions) (TreeBatchResult, error) {
+	res, _, err := s.applyTreeOps(ctx, id, ops, opts)
+	return res, err
 }

@@ -2495,3 +2495,66 @@ func TestWriteFilesBatchPunchHoleAndTruncate(t *testing.T) {
 	}
 	env.assertAllEmpty(t)
 }
+
+func TestSingleOpValidationAndNextInoExhaustion(t *testing.T) {
+	env := newTestEnv(t, 0)
+	ctx := context.Background()
+	s := env.store
+
+	meta, err := s.Create(ctx)
+	if err != nil {
+		t.Fatalf("Create() error = %v", err)
+	}
+
+	if _, err := s.Symlink(nil, meta.ID, layer.RootIno, "s", "", layer.CreateMeta{Mode: 0o777}); !errors.Is(err, layer.ErrNilContext) {
+		t.Fatalf("Symlink(nil ctx) = %v, want ErrNilContext", err)
+	}
+	if _, err := s.Symlink(ctx, "", layer.RootIno, "s", "", layer.CreateMeta{Mode: 0o777}); !errors.Is(err, layer.ErrInvalidInput) {
+		t.Fatalf("Symlink(empty layer id) = %v, want ErrInvalidInput", err)
+	}
+	for _, tc := range []struct {
+		name   string
+		target string
+	}{
+		{name: "empty", target: ""},
+		{name: "invalid_utf8", target: string([]byte{0xff, 0xfe})},
+		{name: "nul_byte", target: "a\x00b"},
+	} {
+		t.Run("symlink_"+tc.name, func(t *testing.T) {
+			if _, err := s.Symlink(ctx, meta.ID, layer.RootIno, "s", tc.target, layer.CreateMeta{Mode: 0o777}); !errors.Is(err, layer.ErrInvalidInput) {
+				t.Fatalf("Symlink(%s) = %v, want ErrInvalidInput", tc.name, err)
+			}
+		})
+	}
+
+	if _, err := s.Mknod(nil, meta.ID, layer.RootIno, "n", layer.KindRegular, layer.CreateMeta{Mode: 0o644}); !errors.Is(err, layer.ErrNilContext) {
+		t.Fatalf("Mknod(nil ctx) = %v, want ErrNilContext", err)
+	}
+	if _, err := s.Mknod(ctx, "", layer.RootIno, "n", layer.KindRegular, layer.CreateMeta{Mode: 0o644}); !errors.Is(err, layer.ErrInvalidInput) {
+		t.Fatalf("Mknod(empty layer id) = %v, want ErrInvalidInput", err)
+	}
+	if _, err := s.Mknod(ctx, meta.ID, layer.RootIno, "n", layer.KindDir, layer.CreateMeta{Mode: 0o644}); !errors.Is(err, layer.ErrInvalidInput) {
+		t.Fatalf("Mknod(KindDir) = %v, want ErrInvalidInput", err)
+	}
+
+	if _, err := env.pool.Exec(ctx, "UPDATE layer.layers SET next_ino = $1 WHERE id = $2", int64(math.MaxInt64), string(meta.ID)); err != nil {
+		t.Fatalf("UPDATE next_ino error = %v", err)
+	}
+	if _, err := s.CreateFile(ctx, meta.ID, layer.RootIno, "f", layer.CreateMeta{Mode: 0o644}); !errors.Is(err, layer.ErrInvalidInput) {
+		t.Fatalf("CreateFile(next_ino=MaxInt64) = %v, want ErrInvalidInput", err)
+	}
+	if _, err := s.Mkdir(ctx, meta.ID, layer.RootIno, "d", layer.CreateMeta{Mode: 0o755}); !errors.Is(err, layer.ErrInvalidInput) {
+		t.Fatalf("Mkdir(next_ino=MaxInt64) = %v, want ErrInvalidInput", err)
+	}
+	if _, err := s.Symlink(ctx, meta.ID, layer.RootIno, "l", "/dst", layer.CreateMeta{Mode: 0o777}); !errors.Is(err, layer.ErrInvalidInput) {
+		t.Fatalf("Symlink(next_ino=MaxInt64) = %v, want ErrInvalidInput", err)
+	}
+	if _, err := s.Mknod(ctx, meta.ID, layer.RootIno, "p", layer.KindFIFO, layer.CreateMeta{Mode: 0o644}); !errors.Is(err, layer.ErrInvalidInput) {
+		t.Fatalf("Mknod(next_ino=MaxInt64) = %v, want ErrInvalidInput", err)
+	}
+
+	if err := s.Delete(ctx, meta.ID); err != nil {
+		t.Fatalf("Delete() error = %v", err)
+	}
+	env.assertAllEmpty(t)
+}

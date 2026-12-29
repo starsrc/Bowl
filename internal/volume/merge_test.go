@@ -615,3 +615,79 @@ func TestLayerFileReaderZeroLengthBuffer(t *testing.T) {
 		t.Errorf("ReadAt call count after EOF reads = %d, want 1", stub.calls)
 	}
 }
+
+type batchCountingTreeStore struct {
+	*fstree.Store
+	treeBatchCalls atomic.Int32
+	fileBatchCalls atomic.Int32
+}
+
+func (b *batchCountingTreeStore) ApplyTreeOpsBatch(ctx context.Context, id fstree.TreeID, ops []fstree.TreeOp, opts fstree.TreeBatchOptions) (fstree.TreeBatchResult, error) {
+	b.treeBatchCalls.Add(1)
+	return b.Store.ApplyTreeOpsBatch(ctx, id, ops, opts)
+}
+
+func (b *batchCountingTreeStore) WriteFilesBatch(ctx context.Context, id fstree.TreeID, writes []fstree.FileDataWrite) error {
+	b.fileBatchCalls.Add(1)
+	return b.Store.WriteFilesBatch(ctx, id, writes)
+}
+
+func TestMergeUsesBatchedFstreeWrites(t *testing.T) {
+	env := newTestEnv(t)
+	ctx := t.Context()
+
+	vol, _ := env.createVolume(t, CreateOptions{Name: "merge-batch"})
+	env.mustWriteFile(t, vol.ID, "main", "/keep.txt", []byte("keep"), WritePathOptions{})
+	env.mustWriteFile(t, vol.ID, "main", "/drop/a.txt", []byte("a"), WritePathOptions{})
+	env.mustWriteFile(t, vol.ID, "main", "/drop/b.txt", []byte("b"), WritePathOptions{})
+
+	if _, err := env.store.CreateBranch(ctx, vol.ID, "feat", "main"); err != nil {
+		t.Fatalf("CreateBranch(feat) error = %v", err)
+	}
+	env.mustWriteFile(t, vol.ID, "main", "/main-only.txt", []byte("m"), WritePathOptions{})
+
+	env.mustDeletePath(t, vol.ID, "feat", "/drop/a.txt")
+	env.mustDeletePath(t, vol.ID, "feat", "/drop/b.txt")
+	env.mustDeletePath(t, vol.ID, "feat", "/drop")
+	for _, p := range []string{
+		"/pkg/a/f1.txt",
+		"/pkg/a/f2.txt",
+		"/pkg/b/f3.txt",
+		"/pkg/b/f4.txt",
+		"/pkg/empty.txt",
+	} {
+		data := []byte("content:" + p)
+		if p == "/pkg/empty.txt" {
+			data = nil
+		}
+		if _, err := env.store.WriteFile(ctx, vol.ID, "feat", p, data, WritePathOptions{}); err != nil {
+			t.Fatalf("WriteFile(%s) error = %v", p, err)
+		}
+	}
+	if _, err := env.store.CommitBranch(ctx, vol.ID, "feat", CommitOptions{Message: "feat bulk"}); err != nil {
+		t.Fatalf("CommitBranch(feat) error = %v", err)
+	}
+
+	counter := &batchCountingTreeStore{Store: env.trees}
+	env.store.trees = counter
+	t.Cleanup(func() { env.store.trees = env.trees })
+
+	if _, err := env.store.Merge(ctx, vol.ID, "main", "feat", MergeOptions{Message: "batched merge"}); err != nil {
+		t.Fatalf("Merge() error = %v", err)
+	}
+
+	if got := counter.fileBatchCalls.Load(); got != 1 {
+		t.Errorf("WriteFilesBatch calls during Merge = %d, want 1", got)
+	}
+	if got := counter.treeBatchCalls.Load(); got == 0 || got > 6 {
+		t.Errorf("ApplyTreeOpsBatch calls during Merge = %d, want between 1 and 6", got)
+	}
+
+	env.assertNotExist(t, vol.ID, "main", "/drop")
+	env.assertFileContent(t, vol.ID, "main", "/main-only.txt", "m")
+	env.assertFileContent(t, vol.ID, "main", "/pkg/a/f1.txt", "content:/pkg/a/f1.txt")
+	env.assertFileContent(t, vol.ID, "main", "/pkg/a/f2.txt", "content:/pkg/a/f2.txt")
+	env.assertFileContent(t, vol.ID, "main", "/pkg/b/f3.txt", "content:/pkg/b/f3.txt")
+	env.assertFileContent(t, vol.ID, "main", "/pkg/b/f4.txt", "content:/pkg/b/f4.txt")
+	env.assertFileContent(t, vol.ID, "main", "/pkg/empty.txt", "")
+}

@@ -5,39 +5,25 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
-	"slices"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/starsrc/bowl/internal/volume/fstree"
 	"github.com/starsrc/bowl/internal/objectstore"
 	"github.com/starsrc/bowl/internal/pg/pgtest"
-	"github.com/starsrc/bowl/internal/volume/ext4meta"
+	"github.com/starsrc/bowl/internal/volume/fstree"
 )
 
 type testEnv struct {
-	pool         *pgxpool.Pool
-	objects      *objectstore.Store
-	objectsDir   string
-	trees        *fstree.Store
-	store        *Store
-	blockDataDir string
+	pool       *pgxpool.Pool
+	objects    *objectstore.Store
+	objectsDir string
+	trees      *fstree.Store
+	store      *Store
 }
 
 type testEnvOption func(*Options)
-
-func withDefaultMaxBytes(n int64) testEnvOption {
-	return func(o *Options) { o.DefaultMaxBytes = n }
-}
-
-func withBlockDataDir(dir string) testEnvOption {
-	return func(o *Options) {
-		o.BlockDataDir = dir
-		o.MaxCachedImages = 4
-	}
-}
 
 func newTestEnv(t *testing.T, opts ...testEnvOption) *testEnv {
 	t.Helper()
@@ -63,18 +49,12 @@ func newTestEnv(t *testing.T, opts ...testEnvOption) *testEnv {
 		}
 	})
 	return &testEnv{
-		pool:         pool,
-		objects:      objects,
-		objectsDir:   objectsDir,
-		trees:        store.trees.(*fstree.Store),
-		store:        store,
-		blockDataDir: storeOpts.BlockDataDir,
+		pool:       pool,
+		objects:    objects,
+		objectsDir: objectsDir,
+		trees:      store.trees.(*fstree.Store),
+		store:      store,
 	}
-}
-
-func newBlockTestEnv(t *testing.T, defaultMaxBytes int64) *testEnv {
-	t.Helper()
-	return newTestEnv(t, withDefaultMaxBytes(defaultMaxBytes), withBlockDataDir(filepath.Join(t.TempDir(), "block-data")))
 }
 
 func (e *testEnv) createVolume(t *testing.T, opts CreateOptions) (Volume, Commit) {
@@ -98,20 +78,6 @@ func (e *testEnv) openTempUpper(t *testing.T, vol Volume, base Commit) *tempUppe
 		}
 	})
 	return u
-}
-
-func (e *testEnv) openBlockMount(t *testing.T, opts AcquireMountOptions) *BlockMount {
-	t.Helper()
-	bm, err := e.store.OpenBlockMount(t.Context(), opts)
-	if err != nil {
-		t.Fatalf("OpenBlockMount(%s, %s) error = %v", opts.Branch, opts.Mode, err)
-	}
-	t.Cleanup(func() {
-		if err := bm.Close(context.Background()); err != nil {
-			t.Errorf("BlockMount.Close() error = %v", err)
-		}
-	})
-	return bm
 }
 
 func (e *testEnv) countLayers(t *testing.T) int64 {
@@ -139,20 +105,6 @@ func (e *testEnv) assertLayerExists(t *testing.T, id fstree.TreeID) {
 	t.Helper()
 	if _, err := e.trees.GetAttr(t.Context(), id, fstree.RootIno); err != nil {
 		t.Errorf("GetAttr(%s, root) error = %v, want nil", id, err)
-	}
-}
-
-func (e *testEnv) assertCacheExists(t *testing.T, id fstree.TreeID) {
-	t.Helper()
-	if _, err := e.store.loadTreeCache(t.Context(), id); err != nil {
-		t.Errorf("loadTreeCache(%s) error = %v, want nil", id, err)
-	}
-}
-
-func (e *testEnv) assertCacheMissing(t *testing.T, id fstree.TreeID) {
-	t.Helper()
-	if _, err := e.store.loadTreeCache(t.Context(), id); !errors.Is(err, ErrNotFound) {
-		t.Errorf("loadTreeCache(%s) error = %v, want ErrNotFound", id, err)
 	}
 }
 
@@ -208,55 +160,6 @@ func (e *testEnv) mustDeletePath(t *testing.T, volID VolumeID, branch, path stri
 	return c
 }
 
-func (e *testEnv) createBaseLayer(t *testing.T) fstree.TreeID {
-	t.Helper()
-	ctx := t.Context()
-	lm, err := e.trees.Create(ctx)
-	if err != nil {
-		t.Fatalf("layers.Create() error = %v", err)
-	}
-	dir, err := e.trees.Mkdir(ctx, lm.ID, fstree.RootIno, "etc", fstree.CreateMeta{Mode: 0o755})
-	if err != nil {
-		t.Fatalf("Mkdir(etc) error = %v", err)
-	}
-	f, err := e.trees.CreateFile(ctx, lm.ID, dir.Ino, "config.txt", fstree.CreateMeta{Mode: 0o644})
-	if err != nil {
-		t.Fatalf("CreateFile(config.txt) error = %v", err)
-	}
-	if _, err := e.trees.WriteFile(ctx, lm.ID, f.Ino, bytes.NewReader([]byte("hello-bowl-config"))); err != nil {
-		t.Fatalf("WriteFile(config.txt) error = %v", err)
-	}
-	if err := e.trees.SetXattr(ctx, lm.ID, f.Ino, "user.role", []byte("cfg")); err != nil {
-		t.Fatalf("SetXattr(config.txt) error = %v", err)
-	}
-	if _, err := e.trees.Link(ctx, lm.ID, dir.Ino, "config-link.txt", f.Ino); err != nil {
-		t.Fatalf("Link(config-link.txt) error = %v", err)
-	}
-	if _, err := e.trees.Symlink(ctx, lm.ID, fstree.RootIno, "cfg.lnk", "etc/config.txt", fstree.CreateMeta{Mode: 0o777}); err != nil {
-		t.Fatalf("Symlink(cfg.lnk) error = %v", err)
-	}
-	if _, err := e.trees.Mknod(ctx, lm.ID, fstree.RootIno, "fifo0", fstree.KindFIFO, fstree.CreateMeta{Mode: 0o644}); err != nil {
-		t.Fatalf("Mknod(fifo0) error = %v", err)
-	}
-	if _, err := e.trees.Seal(ctx, lm.ID); err != nil {
-		t.Fatalf("Seal(base) error = %v", err)
-	}
-	return lm.ID
-}
-
-func (e *testEnv) loadRawTree(t *testing.T, treeID fstree.TreeID) []fstree.ExportedInode {
-	t.Helper()
-	entry, err := e.store.loadTreeCache(t.Context(), treeID)
-	if err != nil {
-		t.Fatalf("loadTreeCache(%s) error = %v", treeID, err)
-	}
-	inodes, err := e.store.readRawTree(t.Context(), entry.RawMetaExtents)
-	if err != nil {
-		t.Fatalf("readRawTree(%s) error = %v", treeID, err)
-	}
-	return inodes
-}
-
 func waitForLockWaiter(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
@@ -289,58 +192,4 @@ func assertBytesEqual(t *testing.T, label string, got, want []byte) {
 	}
 	end := min(i+16, len(got))
 	t.Errorf("%s: first difference at offset %d: got %x, want %x", label, i, got[i:end], want[i:end])
-}
-
-func writeSyntheticExt4ToBlockMount(t *testing.T, bm *BlockMount, files map[string][]byte) {
-	t.Helper()
-	now := time.Unix(1700000100, 0).UTC()
-	names := make([]string, 0, len(files))
-	for name := range files {
-		names = append(names, name)
-	}
-	slices.Sort(names)
-
-	rootEntries := make([]fstree.DirEntry, 0, len(names))
-	for idx, name := range names {
-		rootEntries = append(rootEntries, fstree.DirEntry{Name: name, Ino: fstree.Ino(idx + 2), Kind: fstree.KindRegular})
-	}
-	inodes := []fstree.ExportedInode{{
-		Attr:      fstree.Attr{Ino: fstree.RootIno, Kind: fstree.KindDir, Mode: 0o755, Nlink: 2, Atime: now, Mtime: now, Ctime: now},
-		ParentIno: fstree.RootIno,
-		Entries:   rootEntries,
-	}}
-	for idx, name := range names {
-		data := files[name]
-		var extents []fstree.FileExtent
-		if len(data) > 0 {
-			extents = []fstree.FileExtent{{FileOffset: 0, Length: int64(len(data)), Key: objectstore.ObjectKey("synthetic-" + name)}}
-		}
-		inodes = append(inodes, fstree.ExportedInode{
-			Attr:      fstree.Attr{Ino: fstree.Ino(idx + 2), Kind: fstree.KindRegular, Mode: 0o644, Nlink: 1, Size: int64(len(data)), Atime: now, Mtime: now, Ctime: now},
-			ParentIno: fstree.RootIno,
-			Extents:   extents,
-		})
-	}
-
-	bundle, err := ext4meta.SynthesizeBundle(inodes, bm.Size())
-	if err != nil {
-		t.Fatalf("ext4meta.SynthesizeBundle() error = %v", err)
-	}
-	blockSize := int64(bundle.BlockSize)
-	for _, mb := range bundle.MetaBlocks {
-		if _, err := bm.WriteAt(mb.Data, int64(mb.LBA)*blockSize); err != nil {
-			t.Fatalf("WriteAt(meta lba=%d) error = %v", mb.LBA, err)
-		}
-	}
-	for _, dr := range bundle.DataRuns {
-		name := string(dr.Extent.Key[len("synthetic-"):])
-		buf := make([]byte, int64(dr.BlockCount)*blockSize)
-		copy(buf, files[name])
-		if _, err := bm.WriteAt(buf, int64(dr.StartLBA)*blockSize); err != nil {
-			t.Fatalf("WriteAt(data %s lba=%d) error = %v", name, dr.StartLBA, err)
-		}
-	}
-	if err := bm.Flush(); err != nil {
-		t.Fatalf("Flush() error = %v", err)
-	}
 }

@@ -5,14 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math"
 	"slices"
 	"sync"
 	"sync/atomic"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/starsrc/bowl/internal/volume/fstree/metadata/sqlcgen"
 	"github.com/starsrc/bowl/internal/objectstore"
+	"github.com/starsrc/bowl/internal/volume/fstree/metadata/sqlcgen"
 )
 
 const writeBatchPutConcurrency = 16
@@ -84,13 +83,6 @@ func (r *exactSizeReader) Read(p []byte) (int, error) {
 	}
 
 	return n, nil
-}
-
-type batchInodeState struct {
-	origRow    sqlcgen.FstreeInode
-	curSize    int64
-	curExtents []FileExtent
-	modified   bool
 }
 
 type batchPutTask struct {
@@ -198,42 +190,20 @@ func (s *Store) WriteFilesBatch(ctx context.Context, id TreeID, writes []FileDat
 		return err
 	}
 
+	seen := make(map[Ino]int, len(writes))
 	uniqInos := make([]Ino, 0, len(writes))
 	var tasks []batchPutTask
 	for i, w := range writes {
 		if err := validateIno(w.Ino); err != nil {
 			return err
 		}
-		if w.Offset < 0 {
-			return fmt.Errorf("%w: write %d negative offset %d", ErrOutOfRange, i, w.Offset)
+		if _, dup := seen[w.Ino]; dup {
+			return fmt.Errorf("%w: write %d duplicate ino %d", ErrInvalidInput, i, w.Ino)
 		}
 		if w.Size < 0 {
 			return fmt.Errorf("%w: write %d negative size %d", ErrInvalidInput, i, w.Size)
 		}
-		if w.Offset > math.MaxInt64-w.Size {
-			return fmt.Errorf("%w: write %d range overflows int64", ErrOutOfRange, i)
-		}
-		if w.PunchHole {
-			if w.Replace || w.Truncate {
-				return fmt.Errorf("%w: write %d PunchHole cannot be combined with Replace or Truncate", ErrInvalidInput, i)
-			}
-			if w.Size <= 0 {
-				return fmt.Errorf("%w: write %d PunchHole requires positive size %d", ErrInvalidInput, i, w.Size)
-			}
-			if w.Reader != nil {
-				return fmt.Errorf("%w: write %d PunchHole requires nil reader", ErrInvalidInput, i)
-			}
-		} else if w.Truncate {
-			if w.Replace {
-				return fmt.Errorf("%w: write %d Truncate cannot be combined with Replace", ErrInvalidInput, i)
-			}
-			if w.Size != 0 {
-				return fmt.Errorf("%w: write %d Truncate requires zero size %d", ErrInvalidInput, i, w.Size)
-			}
-			if w.Reader != nil {
-				return fmt.Errorf("%w: write %d Truncate requires nil reader", ErrInvalidInput, i)
-			}
-		} else if w.Size > 0 {
+		if w.Size > 0 {
 			if w.Reader == nil {
 				return fmt.Errorf("%w: write %d reader must not be nil", ErrInvalidInput, i)
 			}
@@ -247,10 +217,10 @@ func (s *Store) WriteFilesBatch(ctx context.Context, id TreeID, writes []FileDat
 				},
 			})
 		}
+		seen[w.Ino] = i
 		uniqInos = append(uniqInos, w.Ino)
 	}
 	slices.Sort(uniqInos)
-	uniqInos = slices.Compact(uniqInos)
 
 	if err := s.precheckWritableRegularBatch(ctx, id, uniqInos); err != nil {
 		return err
@@ -295,92 +265,37 @@ func (s *Store) WriteFilesBatch(ctx context.Context, id TreeID, writes []FileDat
 			return err
 		}
 
-		states := make(map[Ino]*batchInodeState, len(uniqInos))
-		for _, ino := range uniqInos {
-			row := lockedInodes[prepared.InodeID(ino)]
-			exts, err := unmarshalExtents(row.Extents)
-			if err != nil {
-				return err
-			}
-			states[ino] = &batchInodeState{
-				origRow:    row,
-				curSize:    row.Size,
-				curExtents: exts,
-			}
-		}
-
-		for i, w := range writes {
-			st := states[w.Ino]
-			if w.PunchHole {
-				newExts, err := applyPunchHoleExtents(st.curExtents, w.Offset, w.Size)
-				if err != nil {
-					return err
-				}
-				st.curExtents = newExts
-				st.modified = true
-				continue
-			}
-			if w.Truncate {
-				newExts, err := applyTruncateExtents(st.curExtents, w.Offset)
-				if err != nil {
-					return err
-				}
-				st.curExtents = newExts
-				st.curSize = w.Offset
-				st.modified = true
-				continue
-			}
-			if w.Replace {
-				st.modified = true
-				if w.Size == 0 {
-					st.curExtents = []FileExtent{}
-					st.curSize = w.Offset
-				} else {
-					newExts, writeEnd, err := applyWriteExtents(nil, w.Offset, putResults[i])
-					if err != nil {
-						return err
-					}
-					st.curExtents = newExts
-					st.curSize = writeEnd
-				}
-				continue
-			}
-
-			if w.Size == 0 {
-				continue
-			}
-			newExts, writeEnd, err := applyWriteExtents(st.curExtents, w.Offset, putResults[i])
-			if err != nil {
-				return err
-			}
-			st.curExtents = newExts
-			st.curSize = max(st.curSize, writeEnd)
-			st.modified = true
-		}
-
 		objDeltas := make(map[string]int64)
-		referencedKeys := make(map[string]struct{})
 		var (
 			decInodeIDs    []int64
 			decInodeDeltas []int64
 		)
 
 		for _, ino := range uniqInos {
-			st := states[ino]
-			if !st.modified {
-				continue
+			idx := seen[ino]
+			w := writes[idx]
+
+			var (
+				newExtents []FileExtent
+				newSize    int64
+			)
+			if w.Size > 0 {
+				var err error
+				newExtents, newSize, err = applyWriteExtents(nil, 0, putResults[idx])
+				if err != nil {
+					return err
+				}
+			} else {
+				newExtents = []FileExtent{}
 			}
 
-			newKeys := collectObjectKeys(st.curExtents)
-			for _, k := range newKeys {
-				referencedKeys[k] = struct{}{}
-			}
-			rawExtents, err := marshalExtents(st.curExtents)
+			newKeys := collectObjectKeys(newExtents)
+			rawExtents, err := marshalExtents(newExtents)
 			if err != nil {
 				return err
 			}
 
-			cur := st.origRow
+			cur := lockedInodes[prepared.InodeID(ino)]
 			if cur.RefCount > 1 {
 				clone, err := q.InsertInode(ctx, sqlcgen.InsertInodeParams{
 					RefCount:      1,
@@ -390,7 +305,7 @@ func (s *Store) WriteFilesBatch(ctx context.Context, id TreeID, writes []FileDat
 					Uid:           cur.Uid,
 					Gid:           cur.Gid,
 					Nlink:         cur.Nlink,
-					Size:          st.curSize,
+					Size:          newSize,
 					Rdev:          cur.Rdev,
 					AtimeNs:       cur.AtimeNs,
 					MtimeNs:       nowNS,
@@ -422,7 +337,7 @@ func (s *Store) WriteFilesBatch(ctx context.Context, id TreeID, writes []FileDat
 				for _, k := range removed {
 					objDeltas[k]--
 				}
-				cur.Size = st.curSize
+				cur.Size = newSize
 				cur.MtimeNs = nowNS
 				cur.CtimeNs = nowNS
 				cur.Extents = rawExtents
@@ -449,27 +364,6 @@ func (s *Store) WriteFilesBatch(ctx context.Context, id TreeID, writes []FileDat
 		zeroedKeys, err = applyObjectRefDeltas(ctx, q, objDeltas, nowNS)
 		if err != nil {
 			return err
-		}
-
-		var unreferencedPutKeys []string
-		for _, exts := range putResults {
-			for _, ext := range exts {
-				k := string(ext.Key)
-				if _, ok := referencedKeys[k]; !ok {
-					unreferencedPutKeys = append(unreferencedPutKeys, k)
-				}
-			}
-		}
-		if len(unreferencedPutKeys) > 0 {
-			slices.Sort(unreferencedPutKeys)
-			unreferencedPutKeys = slices.Compact(unreferencedPutKeys)
-			if err := q.InsertPendingObjectDeletes(ctx, sqlcgen.InsertPendingObjectDeletesParams{
-				CreatedAtNs: nowNS,
-				ObjectKeys:  unreferencedPutKeys,
-			}); err != nil {
-				return err
-			}
-			zeroedKeys = append(zeroedKeys, unreferencedPutKeys...)
 		}
 
 		if prepared.RootChanged() {

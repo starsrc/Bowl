@@ -36,7 +36,7 @@ func decodeXattrs(raw []byte) (map[string][]byte, error) {
 	return out, nil
 }
 
-func loadExportedInodes(ctx context.Context, q *sqlcgen.Queries, inodeIDs []int64, resolveAllKinds bool) ([]ExportedInode, error) {
+func loadExportedInodes(ctx context.Context, q *sqlcgen.Queries, inodeIDs []int64) ([]ExportedInode, error) {
 	if len(inodeIDs) == 0 {
 		return []ExportedInode{}, nil
 	}
@@ -129,11 +129,11 @@ func loadExportedInodes(ctx context.Context, q *sqlcgen.Queries, inodeIDs []int6
 				return cmp.Compare(a.Name, b.Name)
 			})
 			for j := range entries {
-				if k, ok := kindByIno[entries[j].Ino]; ok {
-					entries[j].Kind = k
-				} else if resolveAllKinds {
+				k, ok := kindByIno[entries[j].Ino]
+				if !ok {
 					return nil, fmt.Errorf("%w: dir ino %d references missing child ino %d", ErrIntegrityMismatch, exp.Attr.Ino, entries[j].Ino)
 				}
+				entries[j].Kind = k
 			}
 			exp.Entries = entries
 		}
@@ -171,92 +171,10 @@ func (s *Store) ExportTree(ctx context.Context, id TreeID) ([]ExportedInode, err
 		if err != nil {
 			return err
 		}
-		result, err = loadExportedInodes(ctx, q, inodeIDs, true)
+		result, err = loadExportedInodes(ctx, q, inodeIDs)
 		return err
 	}); err != nil {
 		return nil, err
 	}
 	return result, nil
-}
-
-func (s *Store) ExportTreeDelta(ctx context.Context, baseID, targetID TreeID) (TreeDelta, error) {
-	if ctx == nil {
-		return TreeDelta{}, ErrNilContext
-	}
-	if err := ValidateTreeID(baseID); err != nil {
-		return TreeDelta{}, err
-	}
-	if err := ValidateTreeID(targetID); err != nil {
-		return TreeDelta{}, err
-	}
-	if err := ctx.Err(); err != nil {
-		return TreeDelta{}, err
-	}
-
-	var delta TreeDelta
-	if err := s.withReadTx(ctx, func(q *sqlcgen.Queries) error {
-		baseTree, err := q.GetTree(ctx, string(baseID))
-		if err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				return ErrNotFound
-			}
-			return err
-		}
-		if baseTree.State != string(StateSealed) {
-			return ErrNotSealed
-		}
-		if baseID == targetID {
-			delta = TreeDelta{SameTree: true}
-			return nil
-		}
-
-		targetTree, err := q.GetTree(ctx, string(targetID))
-		if err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				return ErrNotFound
-			}
-			return err
-		}
-		if targetTree.State != string(StateSealed) {
-			return ErrNotSealed
-		}
-		if baseTree.InodeTreeRoot == targetTree.InodeTreeRoot {
-			delta = TreeDelta{SameTree: true}
-			return nil
-		}
-
-		changes, err := collectInodeChanges(ctx, q, baseTree.InodeTreeRoot, targetTree.InodeTreeRoot)
-		if err != nil {
-			return err
-		}
-		if len(changes) == 0 {
-			delta = TreeDelta{SameTree: true}
-			return nil
-		}
-
-		var deletedInos []Ino
-		var upsertedIDs []int64
-		for ino, ch := range changes {
-			if ch.NewID == 0 {
-				deletedInos = append(deletedInos, ino)
-			} else {
-				upsertedIDs = append(upsertedIDs, ch.NewID)
-			}
-		}
-		slices.Sort(deletedInos)
-
-		upserted, err := loadExportedInodes(ctx, q, upsertedIDs, false)
-		if err != nil {
-			return err
-		}
-		delta = TreeDelta{
-			SameTree:    false,
-			DeletedInos: deletedInos,
-			Upserted:    upserted,
-		}
-		return nil
-	}); err != nil {
-		return TreeDelta{}, err
-	}
-	return delta, nil
 }

@@ -133,7 +133,7 @@ func (s *Store) CommitBranch(ctx context.Context, volID VolumeID, branch string,
 		return Commit{}, err
 	}
 
-	vol, branchRow, commitRow, err := s.loadBranchState(ctx, volID, branch, true)
+	_, branchRow, commitRow, err := s.loadBranchState(ctx, volID, branch, true)
 	if err != nil {
 		return Commit{}, err
 	}
@@ -149,8 +149,8 @@ func (s *Store) CommitBranch(ctx context.Context, volID VolumeID, branch string,
 
 	var (
 		targetTreeID fstree.TreeID
-		usage         Usage
-		ownedLayer    bool
+		usage        Usage
+		ownedLayer   bool
 	)
 	if branchRow.UpperTreeID != "" {
 		targetTreeID = fstree.TreeID(branchRow.UpperTreeID)
@@ -175,15 +175,6 @@ func (s *Store) CommitBranch(ctx context.Context, volID VolumeID, branch string,
 			s.reclaimTreeBestEffort(ctx, targetTreeID)
 		}
 	}()
-
-	_, cacheMode, err := s.buildTreeCache(ctx, layerCacheBuildRequest{
-		TreeID:       targetTreeID,
-		ParentTreeID: fstree.TreeID(commitRow.TreeID),
-		DiskSizeBytes: s.diskSizeBytes(vol.Quota.MaxBytes),
-	})
-	if err != nil {
-		return Commit{}, mapTreeErr(err)
-	}
 
 	var (
 		newCommitRow   sqlcgen.VolumeCommit
@@ -215,7 +206,7 @@ func (s *Store) CommitBranch(ctx context.Context, volID VolumeID, branch string,
 		newCommitRow, err = q.InsertCommit(ctx, sqlcgen.InsertCommitParams{
 			ID:            string(commitID),
 			VolumeID:      string(volID),
-			TreeID:       string(targetTreeID),
+			TreeID:        string(targetTreeID),
 			ParentIDs:     []string{curBranch.CommitID},
 			Message:       opts.Message,
 			Author:        opts.Author,
@@ -245,7 +236,6 @@ func (s *Store) CommitBranch(ctx context.Context, volID VolumeID, branch string,
 		"branch", resolvedBranch,
 		"commit_id", string(commit.ID),
 		"path", "branch",
-		"cache_mode", string(cacheMode),
 		"duration_ms", time.Since(start).Milliseconds(),
 	)
 	return commit, nil
@@ -349,8 +339,7 @@ func (s *Store) commitTempLayer(ctx context.Context, p commitTreeParams) (Commit
 
 	var commit Commit
 	consumed, err := p.upper.commitLocked(func(treeID fstree.TreeID, usage Usage) (bool, error) {
-		vol, parent, err := s.loadBranchHeadExpecting(ctx, p.volumeID, p.branch, p.expectedParent)
-		if err != nil {
+		if _, _, err := s.loadBranchHeadExpecting(ctx, p.volumeID, p.branch, p.expectedParent); err != nil {
 			return false, err
 		}
 		commitID, err := generateCommitID()
@@ -358,13 +347,6 @@ func (s *Store) commitTempLayer(ctx context.Context, p commitTreeParams) (Commit
 			return false, err
 		}
 		if _, err := s.trees.Seal(ctx, treeID); err != nil {
-			return true, mapTreeErr(err)
-		}
-		if _, _, err := s.buildTreeCache(ctx, layerCacheBuildRequest{
-			TreeID:       treeID,
-			ParentTreeID: parent.TreeID,
-			DiskSizeBytes: s.diskSizeBytes(vol.Quota.MaxBytes),
-		}); err != nil {
 			return true, mapTreeErr(err)
 		}
 		commit, err = s.insertCommit(ctx, p, commitID, treeID, usage)
@@ -466,13 +448,6 @@ func (s *Store) insertCommit(ctx context.Context, p commitTreeParams, commitID C
 	}
 	s.reclaimTreesBestEffort(ctx, expiredReclaim)
 	return commitFromRow(commitRow), nil
-}
-
-func (s *Store) diskSizeBytes(maxBytes int64) int64 {
-	if maxBytes > 0 {
-		return maxBytes
-	}
-	return s.defaultMaxBytes
 }
 
 func commitFromRow(row sqlcgen.VolumeCommit) Commit {

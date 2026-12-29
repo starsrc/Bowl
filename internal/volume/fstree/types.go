@@ -133,20 +133,10 @@ type ExportedInode struct {
 	Entries       []DirEntry
 }
 
-type TreeDelta struct {
-	SameTree    bool
-	DeletedInos []Ino
-	Upserted    []ExportedInode
-}
-
 type FileDataWrite struct {
-	Ino       Ino
-	Offset    int64
-	Size      int64
-	Reader    io.Reader
-	Replace   bool
-	PunchHole bool
-	Truncate  bool
+	Ino    Ino
+	Size   int64
+	Reader io.Reader
 }
 
 type FileExtent struct {

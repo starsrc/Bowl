@@ -207,10 +207,6 @@ SELECT trees.tree_id FROM (
     FROM volume.branches b
     WHERE b.volume_id = $1 AND b.upper_tree_id <> ''
     UNION
-    SELECT m.staging_tree_id AS tree_id
-    FROM volume.mounts m
-    WHERE m.volume_id = $1 AND m.staging_tree_id <> ''
-    UNION
     SELECT m.pinned_tree_id AS tree_id
     FROM volume.mounts m
     WHERE m.volume_id = $1 AND m.pinned_tree_id <> ''

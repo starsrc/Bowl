@@ -13,12 +13,6 @@ import (
 
 func mustInsertVolume(t *testing.T, q *sqlcgen.Queries, arg sqlcgen.InsertVolumeParams) sqlcgen.VolumeVolume {
 	t.Helper()
-	if arg.LayerRefs == nil {
-		arg.LayerRefs = []string{}
-	}
-	if len(arg.RuntimeJson) == 0 {
-		arg.RuntimeJson = []byte("{}")
-	}
 	v, err := q.InsertVolume(t.Context(), arg)
 	if err != nil {
 		t.Fatalf("InsertVolume(%q) error = %v", arg.ID, err)
@@ -31,7 +25,7 @@ func mustInsertCommit(t *testing.T, q *sqlcgen.Queries, volID, id, treeID string
 	_, err := q.InsertCommit(t.Context(), sqlcgen.InsertCommitParams{
 		ID:            id,
 		VolumeID:      volID,
-		TreeID:       treeID,
+		TreeID:        treeID,
 		ParentIDs:     parents,
 		MergedSubpath: mergedSubpath,
 		Message:       "msg-" + id,
@@ -58,11 +52,9 @@ func TestVolumeQueries(t *testing.T) {
 		MaxFiles:      10,
 		CreatedAtNs:   100,
 		UpdatedAtNs:   100,
-		Kind:          "data",
-		ImageRef:      "",
 	})
-	if v1.ID != "vol-1" || v1.DefaultBranch != "main" || v1.MaxBytes != 1024 || v1.MaxFiles != 10 || v1.Kind != "data" {
-		t.Errorf("InsertVolume(vol-1) = %+v, want id=vol-1 branch=main maxBytes=1024 maxFiles=10 kind=data", v1)
+	if v1.ID != "vol-1" || v1.DefaultBranch != "main" || v1.MaxBytes != 1024 || v1.MaxFiles != 10 {
+		t.Errorf("InsertVolume(vol-1) = %+v, want id=vol-1 branch=main maxBytes=1024 maxFiles=10", v1)
 	}
 
 	v2 := mustInsertVolume(t, q, sqlcgen.InsertVolumeParams{
@@ -73,13 +65,9 @@ func TestVolumeQueries(t *testing.T) {
 		MaxFiles:      0,
 		CreatedAtNs:   200,
 		UpdatedAtNs:   200,
-		Kind:          "rootfs",
-		ImageRef:      "alpine:3.20",
-		LayerRefs:     []string{"oci://alpine:3.20"},
-		RuntimeJson:   []byte(`{"workdir":"/"}`),
 	})
-	if v2.Kind != "rootfs" || v2.ImageRef != "alpine:3.20" || !slices.Equal(v2.LayerRefs, []string{"oci://alpine:3.20"}) {
-		t.Errorf("InsertVolume(vol-2) = %+v, want kind=rootfs imageRef=alpine:3.20 layerRefs=[oci://alpine:3.20]", v2)
+	if v2.ID != "vol-2" || v2.Name != "secondary" {
+		t.Errorf("InsertVolume(vol-2) = %+v, want id=vol-2 name=secondary", v2)
 	}
 
 	gotV1, err := q.GetVolume(ctx, "vol-1")
@@ -127,21 +115,21 @@ func TestBranchCommitAndReclaimQueries(t *testing.T) {
 
 	mustInsertVolume(t, q, sqlcgen.InsertVolumeParams{
 		ID: "vol-1", Name: "primary", DefaultBranch: "main",
-		MaxBytes: 1024, MaxFiles: 10, CreatedAtNs: 100, UpdatedAtNs: 100, Kind: "data",
+		MaxBytes: 1024, MaxFiles: 10, CreatedAtNs: 100, UpdatedAtNs: 100,
 	})
 	mustInsertVolume(t, q, sqlcgen.InsertVolumeParams{
 		ID: "vol-2", Name: "secondary", DefaultBranch: "main",
-		CreatedAtNs: 200, UpdatedAtNs: 200, Kind: "rootfs", ImageRef: "alpine:3.20",
+		CreatedAtNs: 200, UpdatedAtNs: 200,
 	})
 
-	mustInsertCommit(t, q, "vol-1", "c0", "layer-c0", []string{}, "", 1)
-	mustInsertCommit(t, q, "vol-1", "c1", "layer-c1", []string{"c0"}, "", 2)
-	mustInsertCommit(t, q, "vol-1", "f1", "layer-f1", []string{"c0"}, "", 3)
-	mustInsertCommit(t, q, "vol-1", "m1", "layer-m1", []string{"c1", "f1"}, "/sub", 4)
-	mustInsertCommit(t, q, "vol-1", "f2", "layer-f2", []string{"f1"}, "", 5)
-	mustInsertCommit(t, q, "vol-1", "o1", "layer-o1", []string{"c0"}, "", 7)
-	mustInsertCommit(t, q, "vol-1", "o2", "layer-o2", []string{"o1"}, "", 8)
-	mustInsertCommit(t, q, "vol-2", "v2-c0", "layer-v2-c0", []string{}, "", 1)
+	mustInsertCommit(t, q, "vol-1", "c0", "tree-c0", []string{}, "", 1)
+	mustInsertCommit(t, q, "vol-1", "c1", "tree-c1", []string{"c0"}, "", 2)
+	mustInsertCommit(t, q, "vol-1", "f1", "tree-f1", []string{"c0"}, "", 3)
+	mustInsertCommit(t, q, "vol-1", "m1", "tree-m1", []string{"c1", "f1"}, "/sub", 4)
+	mustInsertCommit(t, q, "vol-1", "f2", "tree-f2", []string{"f1"}, "", 5)
+	mustInsertCommit(t, q, "vol-1", "o1", "tree-o1", []string{"c0"}, "", 7)
+	mustInsertCommit(t, q, "vol-1", "o2", "tree-o2", []string{"o1"}, "", 8)
+	mustInsertCommit(t, q, "vol-2", "v2-c0", "tree-v2-c0", []string{}, "", 1)
 
 	gotM1, err := q.GetCommit(ctx, sqlcgen.GetCommitParams{VolumeID: "vol-1", ID: "m1"})
 	if err != nil {
@@ -207,7 +195,7 @@ func TestBranchCommitAndReclaimQueries(t *testing.T) {
 	if err != nil {
 		t.Fatalf("DeleteUnreachableCommits(vol-1) error = %v", err)
 	}
-	if want := []string{"layer-o1", "layer-o2"}; !slices.Equal(reclaimed, want) {
+	if want := []string{"tree-o1", "tree-o2"}; !slices.Equal(reclaimed, want) {
 		t.Errorf("DeleteUnreachableCommits(vol-1) = %v, want %v", reclaimed, want)
 	}
 
@@ -223,7 +211,7 @@ func TestBranchCommitAndReclaimQueries(t *testing.T) {
 	if err != nil {
 		t.Fatalf("DeleteUnreachableCommits(vol-1) after feature delete error = %v", err)
 	}
-	if want := []string{"layer-f2"}; !slices.Equal(reclaimed, want) {
+	if want := []string{"tree-f2"}; !slices.Equal(reclaimed, want) {
 		t.Errorf("DeleteUnreachableCommits(vol-1) after feature delete = %v, want %v", reclaimed, want)
 	}
 
@@ -244,16 +232,16 @@ func TestBranchCommitAndReclaimQueries(t *testing.T) {
 	if err != nil {
 		t.Fatalf("DeleteUnreachableCommits(vol-1) after reset error = %v", err)
 	}
-	if want := []string{"layer-c1", "layer-f1", "layer-m1"}; !slices.Equal(reclaimed, want) {
+	if want := []string{"tree-c1", "tree-f1", "tree-m1"}; !slices.Equal(reclaimed, want) {
 		t.Errorf("DeleteUnreachableCommits(vol-1) after reset = %v, want %v", reclaimed, want)
 	}
 
-	remainingLayers, err := q.ListVolumeTreesForReclaim(ctx, "vol-1")
+	remainingTrees, err := q.ListVolumeTreesForReclaim(ctx, "vol-1")
 	if err != nil {
 		t.Fatalf("ListVolumeTreesForReclaim(vol-1) error = %v", err)
 	}
-	if want := []string{"layer-c0"}; !slices.Equal(remainingLayers, want) {
-		t.Errorf("ListVolumeTreesForReclaim(vol-1) = %v, want %v", remainingLayers, want)
+	if want := []string{"tree-c0"}; !slices.Equal(remainingTrees, want) {
+		t.Errorf("ListVolumeTreesForReclaim(vol-1) = %v, want %v", remainingTrees, want)
 	}
 
 	remainingCommits, err := q.ListVolumeCommits(ctx, "vol-1")
@@ -264,12 +252,12 @@ func TestBranchCommitAndReclaimQueries(t *testing.T) {
 		t.Errorf("ListVolumeCommits(vol-1) = %+v, want [c0]", remainingCommits)
 	}
 
-	v2Layers, err := q.ListVolumeTreesForReclaim(ctx, "vol-2")
+	v2Trees, err := q.ListVolumeTreesForReclaim(ctx, "vol-2")
 	if err != nil {
 		t.Fatalf("ListVolumeTreesForReclaim(vol-2) error = %v", err)
 	}
-	if want := []string{"layer-v2-c0"}; !slices.Equal(v2Layers, want) {
-		t.Errorf("ListVolumeTreesForReclaim(vol-2) = %v, want %v", v2Layers, want)
+	if want := []string{"tree-v2-c0"}; !slices.Equal(v2Trees, want) {
+		t.Errorf("ListVolumeTreesForReclaim(vol-2) = %v, want %v", v2Trees, want)
 	}
 
 	deletedVols, err := q.DeleteVolume(ctx, "vol-1")
@@ -296,9 +284,9 @@ func TestMountQueries(t *testing.T) {
 
 	mustInsertVolume(t, q, sqlcgen.InsertVolumeParams{
 		ID: "vol-1", Name: "primary", DefaultBranch: "main",
-		MaxBytes: 1024, MaxFiles: 10, CreatedAtNs: 100, UpdatedAtNs: 100, Kind: "data",
+		MaxBytes: 1024, MaxFiles: 10, CreatedAtNs: 100, UpdatedAtNs: 100,
 	})
-	mustInsertCommit(t, q, "vol-1", "c0", "layer-c0", []string{}, "", 1)
+	mustInsertCommit(t, q, "vol-1", "c0", "tree-c0", []string{}, "", 1)
 	if _, err := q.InsertBranch(ctx, sqlcgen.InsertBranchParams{
 		VolumeID: "vol-1", Name: "main", CommitID: "c0", CreatedAtNs: 10, UpdatedAtNs: 10,
 	}); err != nil {
@@ -306,22 +294,21 @@ func TestMountQueries(t *testing.T) {
 	}
 
 	mRW, err := q.InsertMount(ctx, sqlcgen.InsertMountParams{
-		ID:             "mnt-rw-1",
-		VolumeID:       "vol-1",
-		Branch:         pgtype.Text{String: "main", Valid: true},
-		Mode:           "rw",
-		HolderID:       "sb-1",
-		CreatedAtNs:    100,
-		HeartbeatAtNs:  100,
-		ExpiresAtNs:    500,
-		PinnedTreeID:  "layer-c0",
-		StagingTreeID: "",
+		ID:            "mnt-rw-1",
+		VolumeID:      "vol-1",
+		Branch:        pgtype.Text{String: "main", Valid: true},
+		Mode:          "rw",
+		HolderID:      "sb-1",
+		CreatedAtNs:   100,
+		HeartbeatAtNs: 100,
+		ExpiresAtNs:   500,
+		PinnedTreeID:  "tree-c0",
 	})
 	if err != nil {
 		t.Fatalf("InsertMount(mnt-rw-1) error = %v", err)
 	}
-	if mRW.ID != "mnt-rw-1" || mRW.PinnedTreeID != "layer-c0" {
-		t.Errorf("InsertMount(mnt-rw-1) = %+v, want id=mnt-rw-1 pinned=layer-c0", mRW)
+	if mRW.ID != "mnt-rw-1" || mRW.PinnedTreeID != "tree-c0" {
+		t.Errorf("InsertMount(mnt-rw-1) = %+v, want id=mnt-rw-1 pinned=tree-c0", mRW)
 	}
 
 	_, err = q.InsertMount(ctx, sqlcgen.InsertMountParams{
@@ -333,7 +320,7 @@ func TestMountQueries(t *testing.T) {
 		CreatedAtNs:   101,
 		HeartbeatAtNs: 101,
 		ExpiresAtNs:   500,
-		PinnedTreeID: "layer-c0",
+		PinnedTreeID:  "tree-c0",
 	})
 	if err == nil {
 		t.Fatalf("InsertMount(second rw) error = nil, want unique violation 23505")
@@ -344,16 +331,15 @@ func TestMountQueries(t *testing.T) {
 	}
 
 	if _, err := q.InsertMount(ctx, sqlcgen.InsertMountParams{
-		ID:             "mnt-ro-1",
-		VolumeID:       "vol-1",
-		Branch:         pgtype.Text{String: "main", Valid: true},
-		Mode:           "ro",
-		HolderID:       "sb-ro-1",
-		CreatedAtNs:    102,
-		HeartbeatAtNs:  102,
-		ExpiresAtNs:    200,
-		PinnedTreeID:  "layer-upper-old",
-		StagingTreeID: "layer-staging-orphan",
+		ID:            "mnt-ro-1",
+		VolumeID:      "vol-1",
+		Branch:        pgtype.Text{String: "main", Valid: true},
+		Mode:          "ro",
+		HolderID:      "sb-ro-1",
+		CreatedAtNs:   102,
+		HeartbeatAtNs: 102,
+		ExpiresAtNs:   200,
+		PinnedTreeID:  "tree-upper-old",
 	}); err != nil {
 		t.Fatalf("InsertMount(mnt-ro-1) error = %v", err)
 	}
@@ -367,7 +353,7 @@ func TestMountQueries(t *testing.T) {
 		CreatedAtNs:   103,
 		HeartbeatAtNs: 103,
 		ExpiresAtNs:   900,
-		PinnedTreeID: "layer-c0",
+		PinnedTreeID:  "tree-c0",
 	})
 	if err != nil {
 		t.Fatalf("InsertMount(mnt-commit-ro-1) error = %v", err)
@@ -388,35 +374,26 @@ func TestMountQueries(t *testing.T) {
 		t.Errorf("HeartbeatMount(mnt-rw-1) = (heartbeat=%d, expires=%d), want (250, 800)", hbMount.HeartbeatAtNs, hbMount.ExpiresAtNs)
 	}
 
-	stagedRows, err := q.SetMountStagingTree(ctx, sqlcgen.SetMountStagingTreeParams{
-		ID:             "mnt-rw-1",
-		StagingTreeID: "layer-staging-1",
-		NowNs:          250,
-	})
-	if err != nil || stagedRows != 1 {
-		t.Fatalf("SetMountStagingTree() = (%d, %v), want (1, nil)", stagedRows, err)
-	}
-
 	swappedBranch, err := q.SwapBranchUpper(ctx, sqlcgen.SwapBranchUpperParams{
-		VolumeID:     "vol-1",
-		Name:         "main",
-		UpperTreeID: "layer-upper-1",
-		UpperBytes:   123,
-		UpperFiles:   4,
-		UpdatedAtNs:  260,
+		VolumeID:    "vol-1",
+		Name:        "main",
+		UpperTreeID: "tree-upper-1",
+		UpperBytes:  123,
+		UpperFiles:  4,
+		UpdatedAtNs: 260,
 	})
 	if err != nil {
 		t.Fatalf("SwapBranchUpper() error = %v", err)
 	}
-	if swappedBranch.UpperTreeID != "layer-upper-1" || swappedBranch.UpperBytes != 123 || swappedBranch.UpperFiles != 4 {
-		t.Errorf("SwapBranchUpper() = %+v, want upper=layer-upper-1 bytes=123 files=4", swappedBranch)
+	if swappedBranch.UpperTreeID != "tree-upper-1" || swappedBranch.UpperBytes != 123 || swappedBranch.UpperFiles != 4 {
+		t.Errorf("SwapBranchUpper() = %+v, want upper=tree-upper-1 bytes=123 files=4", swappedBranch)
 	}
 
 	reclaimAll, err := q.ListVolumeTreesForReclaim(ctx, "vol-1")
 	if err != nil {
 		t.Fatalf("ListVolumeTreesForReclaim() error = %v", err)
 	}
-	wantAll := []string{"layer-c0", "layer-staging-1", "layer-staging-orphan", "layer-upper-1", "layer-upper-old"}
+	wantAll := []string{"tree-c0", "tree-upper-1", "tree-upper-old"}
 	if !slices.Equal(reclaimAll, wantAll) {
 		t.Errorf("ListVolumeTreesForReclaim() = %v, want %v", reclaimAll, wantAll)
 	}
@@ -431,11 +408,11 @@ func TestMountQueries(t *testing.T) {
 	}
 
 	pinnedCount, err := q.CountActiveMountsByPinnedTree(ctx, sqlcgen.CountActiveMountsByPinnedTreeParams{
-		PinnedTreeID: "layer-c0",
-		NowNs:         250,
+		PinnedTreeID: "tree-c0",
+		NowNs:        250,
 	})
 	if err != nil || pinnedCount != 2 {
-		t.Errorf("CountActiveMountsByPinnedTree(layer-c0) = (%d, %v), want (2, nil)", pinnedCount, err)
+		t.Errorf("CountActiveMountsByPinnedTree(tree-c0) = (%d, %v), want (2, nil)", pinnedCount, err)
 	}
 
 	volMountCount, err := q.CountActiveVolumeMounts(ctx, sqlcgen.CountActiveVolumeMountsParams{
@@ -476,144 +453,18 @@ func TestMountQueries(t *testing.T) {
 	if err != nil {
 		t.Fatalf("DeleteExpiredMounts(250) error = %v", err)
 	}
-	if len(deletedExpired) != 1 || deletedExpired[0].StagingTreeID != "layer-staging-orphan" || deletedExpired[0].PinnedTreeID != "layer-upper-old" {
-		t.Errorf("DeleteExpiredMounts(250) = %+v, want 1 expired row with staging/pinned", deletedExpired)
+	if len(deletedExpired) != 1 || deletedExpired[0] != "tree-upper-old" {
+		t.Errorf("DeleteExpiredMounts(250) = %+v, want [tree-upper-old]", deletedExpired)
 	}
 
-	delRow, err := q.DeleteMount(ctx, "mnt-rw-1")
+	pinnedTree, err := q.DeleteMount(ctx, "mnt-rw-1")
 	if err != nil {
 		t.Fatalf("DeleteMount(mnt-rw-1) error = %v", err)
 	}
-	if delRow.StagingTreeID != "layer-staging-1" || delRow.PinnedTreeID != "layer-c0" {
-		t.Errorf("DeleteMount(mnt-rw-1) = %+v, want staging=layer-staging-1 pinned=layer-c0", delRow)
+	if pinnedTree != "tree-c0" {
+		t.Errorf("DeleteMount(mnt-rw-1) = %q, want tree-c0", pinnedTree)
 	}
 	if _, err := q.DeleteMount(ctx, "mnt-commit-ro-1"); err != nil {
 		t.Fatalf("DeleteMount(mnt-commit-ro-1) error = %v", err)
-	}
-}
-
-func TestLayerCacheQueriesAndConstraints(t *testing.T) {
-	pool := openMigratedDB(t)
-	ctx := t.Context()
-	q := sqlcgen.New(pool)
-
-	rows, err := q.InsertTreeCacheEntry(ctx, sqlcgen.InsertTreeCacheEntryParams{
-		TreeID:                 "layer-1",
-		ParentTreeID:           "",
-		FormatVersion:           1,
-		Ext4DiskSizeBytes:       128 << 20,
-		RawMetaExtents:          []byte(`[{"Key":"k1","Offset":0,"Length":10}]`),
-		RawMetaBytes:            100,
-		RawMetaCompressedBytes:  10,
-		Ext4MetaExtents:         []byte(`[{"Key":"k2","Offset":0,"Length":20}]`),
-		Ext4MetaBytes:           200,
-		Ext4MetaCompressedBytes: 20,
-		InodeCount:              3,
-		CreatedAtNs:             1000,
-	})
-	if err != nil {
-		t.Fatalf("InsertTreeCacheEntry(layer-1) error = %v", err)
-	}
-	if rows != 1 {
-		t.Errorf("InsertTreeCacheEntry(layer-1) = %d, want 1", rows)
-	}
-
-	dupRows, err := q.InsertTreeCacheEntry(ctx, sqlcgen.InsertTreeCacheEntryParams{
-		TreeID:                 "layer-1",
-		ParentTreeID:           "",
-		FormatVersion:           1,
-		Ext4DiskSizeBytes:       128 << 20,
-		RawMetaExtents:          []byte(`[]`),
-		RawMetaBytes:            0,
-		RawMetaCompressedBytes:  0,
-		Ext4MetaExtents:         []byte(`[]`),
-		Ext4MetaBytes:           0,
-		Ext4MetaCompressedBytes: 0,
-		InodeCount:              0,
-		CreatedAtNs:             2000,
-	})
-	if err != nil {
-		t.Fatalf("duplicate InsertTreeCacheEntry(layer-1) error = %v", err)
-	}
-	if dupRows != 0 {
-		t.Errorf("duplicate InsertTreeCacheEntry(layer-1) = %d, want 0", dupRows)
-	}
-
-	got, err := q.GetTreeCacheEntry(ctx, "layer-1")
-	if err != nil {
-		t.Fatalf("GetTreeCacheEntry(layer-1) error = %v", err)
-	}
-	if got.TreeID != "layer-1" || got.InodeCount != 3 || got.Ext4DiskSizeBytes != 128<<20 {
-		t.Errorf("GetTreeCacheEntry(layer-1) = %+v, want treeID=layer-1 inodeCount=3 diskSize=%d", got, 128<<20)
-	}
-
-	tx, err := pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("Begin tx error = %v", err)
-	}
-	defer func() { _ = tx.Rollback(context.Background()) }()
-
-	tq := sqlcgen.New(tx)
-	if _, err := tq.GetTreeCacheEntryForShare(ctx, "layer-1"); err != nil {
-		t.Fatalf("GetTreeCacheEntryForShare(layer-1) error = %v", err)
-	}
-	if _, err := tq.GetTreeCacheEntryForUpdate(ctx, "layer-1"); err != nil {
-		t.Fatalf("GetTreeCacheEntryForUpdate(layer-1) error = %v", err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("Commit tx error = %v", err)
-	}
-
-	if err := q.IncTreeCacheObjectRefs(ctx, sqlcgen.IncTreeCacheObjectRefsParams{
-		ObjectKeys: []string{"k1", "k2"},
-		Deltas:     []int64{2, 1},
-	}); err != nil {
-		t.Fatalf("IncTreeCacheObjectRefs() error = %v", err)
-	}
-
-	zeroed, err := q.DecTreeCacheObjectRefs(ctx, sqlcgen.DecTreeCacheObjectRefsParams{
-		ObjectKeys: []string{"k1", "k2"},
-		Deltas:     []int64{1, 1},
-	})
-	if err != nil {
-		t.Fatalf("DecTreeCacheObjectRefs() error = %v", err)
-	}
-	if want := []string{"k2"}; !slices.Equal(zeroed, want) {
-		t.Errorf("DecTreeCacheObjectRefs() = %v, want %v", zeroed, want)
-	}
-
-	if err := q.InsertTreeCachePendingObjectDeletes(ctx, sqlcgen.InsertTreeCachePendingObjectDeletesParams{
-		CreatedAtNs: 5000,
-		ObjectKeys:  zeroed,
-	}); err != nil {
-		t.Fatalf("InsertTreeCachePendingObjectDeletes() error = %v", err)
-	}
-
-	pending, err := q.ListTreeCachePendingObjectDeletes(ctx, 10)
-	if err != nil {
-		t.Fatalf("ListTreeCachePendingObjectDeletes(10) error = %v", err)
-	}
-	if want := []string{"k2"}; !slices.Equal(pending, want) {
-		t.Errorf("ListTreeCachePendingObjectDeletes(10) = %v, want %v", pending, want)
-	}
-
-	if err := q.DeleteTreeCachePendingObjectDeletes(ctx, []string{"k2"}); err != nil {
-		t.Fatalf("DeleteTreeCachePendingObjectDeletes([k2]) error = %v", err)
-	}
-
-	pending, err = q.ListTreeCachePendingObjectDeletes(ctx, 10)
-	if err != nil {
-		t.Fatalf("ListTreeCachePendingObjectDeletes(10) after delete error = %v", err)
-	}
-	if len(pending) != 0 {
-		t.Errorf("ListTreeCachePendingObjectDeletes(10) after delete = %v, want empty", pending)
-	}
-
-	delRows, err := q.DeleteTreeCacheEntry(ctx, "layer-1")
-	if err != nil {
-		t.Fatalf("DeleteTreeCacheEntry(layer-1) error = %v", err)
-	}
-	if delRows != 1 {
-		t.Errorf("DeleteTreeCacheEntry(layer-1) = %d, want 1", delRows)
 	}
 }

@@ -36,29 +36,13 @@ type VolumeMount struct {
 	ID            string
 	VolumeID      string
 	Branch        pgtype.Text
+	CommitID      pgtype.Text
 	Mode          string
 	HolderID      string
 	CreatedAtNs   int64
 	HeartbeatAtNs int64
 	ExpiresAtNs   int64
-	CommitID      pgtype.Text
 	PinnedTreeID  string
-	StagingTreeID string
-}
-
-type VolumeTreeCacheEntry struct {
-	TreeID                  string
-	ParentTreeID            string
-	FormatVersion           int32
-	Ext4DiskSizeBytes       int64
-	RawMetaExtents          []byte
-	RawMetaBytes            int64
-	RawMetaCompressedBytes  int64
-	Ext4MetaExtents         []byte
-	Ext4MetaBytes           int64
-	Ext4MetaCompressedBytes int64
-	InodeCount              int64
-	CreatedAtNs             int64
 }
 
 type VolumeVolume struct {
@@ -69,8 +53,4 @@ type VolumeVolume struct {
 	MaxFiles      int64
 	CreatedAtNs   int64
 	UpdatedAtNs   int64
-	Kind          string
-	ImageRef      string
-	LayerRefs     []string
-	RuntimeJson   []byte
 }

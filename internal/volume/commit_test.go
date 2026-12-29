@@ -172,35 +172,6 @@ func TestCommitTempLayerSealFailureCleansUpEphemeralLayer(t *testing.T) {
 	env.assertFileContent(t, vol.ID, string(c1.ID), "/ok.txt", "recovered")
 }
 
-func TestReadExtentPassthrough(t *testing.T) {
-	env := newTestEnv(t)
-	ctx := t.Context()
-
-	vol, _ := env.createVolume(t, CreateOptions{Name: "extent-vol"})
-	c1 := env.mustWriteFile(t, vol.ID, "main", "/data.bin", []byte("0123456789abcdef"), WritePathOptions{})
-
-	exported, err := env.trees.ExportTree(ctx, c1.TreeID)
-	if err != nil {
-		t.Fatalf("ExportTree(%s) error = %v", c1.TreeID, err)
-	}
-	idx := slices.IndexFunc(exported, func(in fstree.ExportedInode) bool {
-		return in.Attr.Kind == fstree.KindRegular && len(in.Extents) > 0
-	})
-	if idx < 0 {
-		t.Fatalf("ExportTree(%s) has no regular file with extents", c1.TreeID)
-	}
-	ext := exported[idx].Extents[0]
-
-	var nilCtx context.Context
-	if _, err := env.store.ReadExtent(nilCtx, ext, make([]byte, 4), 0); !errors.Is(err, ErrNilContext) {
-		t.Errorf("ReadExtent(nil ctx) error = %v, want ErrNilContext", err)
-	}
-	buf := make([]byte, 6)
-	if n, err := env.store.ReadExtent(ctx, ext, buf, 4); err != nil || n != 6 || string(buf) != "456789" {
-		t.Errorf("ReadExtent(relOff=4) = (%d, %q, %v), want (6, %q, nil)", n, buf, err, "456789")
-	}
-}
-
 func TestCommitTempLayerExpectedParentCAS(t *testing.T) {
 	env := newTestEnv(t)
 	ctx := t.Context()
@@ -284,7 +255,6 @@ func TestCommitTempLayerExpectedParentCAS(t *testing.T) {
 			t.Errorf("uRace.close() after conflict error = %v", err)
 		}
 		env.assertLayerMissing(t, raceTreeID)
-		env.assertCacheMissing(t, raceTreeID)
 		if got := env.countLayers(t); got != layersBefore {
 			t.Errorf("layer count after post-seal CAS conflict = %d, want %d", got, layersBefore)
 		}

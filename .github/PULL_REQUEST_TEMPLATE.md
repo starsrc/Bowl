@@ -1,3 +1,5 @@
+<!-- Note: Bowl currently does not accept external pull requests. Maintainers only — external contributors, please open an issue instead (see CONTRIBUTING.md). -->
+
 ## Summary
 
 <!-- Briefly describe what this PR changes and why. -->

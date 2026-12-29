@@ -1,55 +1,18 @@
 # Contributing to Bowl
 
-Thanks for your interest in contributing to Bowl. We value focused, well-tested changes that follow **YAGNI** and **KISS**.
+Thanks for your interest in Bowl!
 
-## Before Opening a PR
+## Issues Only (No External Pull Requests)
 
-- **Small bug fixes and docs**: Feel free to open a PR directly.
-- **New features or architectural changes**: Open an issue first and wait for alignment. If an issue is labeled `status/needs-decision`, hold off on submitting a PR until maintainers finalize the design.
-- **Good places to start**: Look for issues labeled [`good first issue`](https://github.com/starsrc/Bowl/labels/good%20first%20issue) or [`help wanted`](https://github.com/starsrc/Bowl/labels/help%20wanted).
+**We currently accept GitHub Issues only and do not accept external pull requests.**
 
-## Local Development
+To keep the codebase focused and aligned with **YAGNI** and **KISS**, unsolicited pull requests from outside maintainers will be closed without review. If you have a bug fix, improvement, or design idea, please share it by opening an issue instead—or feel free to fork the repository under the [MIT License](./LICENSE).
 
-Bowl is written in Go and uses PostgreSQL for control-plane metadata.
+## How to Contribute
 
-### macOS or Hosts Without KVM (`--driver mock`)
-
-```bash
-go build -o ./bin/bowld ./cmd/bowld
-go build -o ./bin/bowl ./cmd/bowl
-export BOWL_DATABASE_URL="postgres://bowl:bowl@127.0.0.1:5432/bowl?sslmode=disable"
-export BOWL_EGRESS_MASTER_KEY="$(openssl rand -hex 32)"
-./bin/bowld --data-dir ./data --driver mock
-```
-
-### Verification Before Submitting
-
-```bash
-go vet ./...
-BOWL_TEST_DATABASE_URL="postgres://postgres:postgres@127.0.0.1:5432/postgres?sslmode=disable" go test -count=1 ./...
-bash -n install.sh
-```
-
-## Issue Types & Labels
-
-Bowl separates **Issue Types** (single-select on issues) from **Labels** (orthogonal metadata and automation):
-
-| Layer | Examples | Purpose |
-| :--- | :--- | :--- |
-| **Issue Types** (Issues only) | `Bug`, `Feature`, `Task` | Mutually exclusive issue classification (set via Issue Forms) |
-| **`kind/*`** (PRs only) | `kind/feature`, `kind/bug`, `kind/perf`, `kind/docs`, `kind/chore` | Drives auto-generated release notes (`.github/release.yml`) |
-| **`area/*`** | `area/sandbox`, `area/volume`, `area/image`, `area/network`, `area/cli`, `area/obs`, `area/install`, `area/ci` | Subsystem ownership (auto-applied on PRs by `.github/labeler.yml`) |
-| **`status/*`** | `status/needs-triage`, `status/needs-info`, `status/needs-decision`, `status/blocked` | Exception gates only — normal progress is tracked via Draft PRs and Milestones |
-| **Impact & Release** | `breaking-change`, `security`, `do-not-merge`, `skip-changelog` | High-signal release and merge guards |
-| **Maintainer Automation** | `agent/ready`, `agent/needs-human`, `ci/full`, `dependencies` | Maintainer-gated coding agent dispatch and full KVM/E2E CI |
-
-## AI-Assisted Contributions
-
-AI coding tools are welcome, provided **a human contributor owns the result**:
-
-- Understand, test, and verify every line you submit.
-- Keep diffs scoped to the issue — avoid drive-by refactors or unrequested abstractions.
-- Automated repo agents only run on issues explicitly gated by maintainers with `agent/ready`.
+- **Report a bug**: Open a [Bug Report](https://github.com/starsrc/Bowl/issues/new?template=bug_report.yml) with minimal reproduction steps, `bowl version`, OS/kernel details, and driver (`firecracker` or `mock`).
+- **Request a feature**: Open a [Feature Request](https://github.com/starsrc/Bowl/issues/new?template=feature_request.yml) describing the problem you are trying to solve and the simplest workflow that addresses it.
+- **Discuss usage or design**: Join the [Telegram group](https://t.me/ai_infra_bowl) or open an issue on [GitHub Issues](https://github.com/starsrc/Bowl/issues).
 
 ## Security
 

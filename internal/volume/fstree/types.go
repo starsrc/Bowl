@@ -124,15 +124,6 @@ type DiffEntry struct {
 	NewKind Kind
 }
 
-type ExportedInode struct {
-	Attr          Attr
-	ParentIno     Ino
-	SymlinkTarget string
-	Xattrs        map[string][]byte
-	Extents       []FileExtent
-	Entries       []DirEntry
-}
-
 type FileDataWrite struct {
 	Ino    Ino
 	Size   int64

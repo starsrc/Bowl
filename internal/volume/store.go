@@ -70,7 +70,6 @@ type treeStore interface {
 	ApplyTreeOpsBatch(ctx context.Context, id fstree.TreeID, ops []fstree.TreeOp, opts fstree.TreeBatchOptions) (fstree.TreeBatchResult, error)
 
 	Diff(ctx context.Context, baseID, targetID fstree.TreeID, subpath string) ([]fstree.DiffEntry, error)
-	ExportTree(ctx context.Context, id fstree.TreeID) ([]fstree.ExportedInode, error)
 }
 
 type Store struct {

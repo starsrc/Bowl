@@ -104,12 +104,3 @@ deleted AS (
 SELECT id, dir_root_id, object_keys
 FROM deleted
 ORDER BY id ASC;
-
--- name: GetInodesByIDs :many
-SELECT
-    id, ref_count, ino, kind, mode, uid, gid, nlink, size, rdev,
-    atime_ns, mtime_ns, ctime_ns, parent_ino, entry_count, dir_root_id,
-    symlink_target, xattrs, extents, object_keys
-FROM fstree.inodes
-WHERE id = ANY(sqlc.arg(ids)::BIGINT[])
-ORDER BY ino ASC;

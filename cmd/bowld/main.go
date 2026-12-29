@@ -351,12 +351,13 @@ func NewApp(ctx context.Context, cfg Config) (*App, error) {
 	app.layerStore = layerStore
 
 	envStore, err := env.New(ctx, env.Options{
-		DB:              pool,
-		Objects:         objStore,
-		Layers:          env.NewLayerStore(layerStore),
-		CacheDir:        cfg.EffectiveEnvCacheDir(),
-		MaxCachedImages: cfg.Env.MaxCachedImages,
-		Logger:          logger,
+		DB:                 pool,
+		Objects:            objStore,
+		Layers:             env.NewLayerStore(layerStore),
+		CacheDir:           cfg.EffectiveEnvCacheDir(),
+		MaxCachedImages:    cfg.Env.MaxCachedImages,
+		PendingDeleteGrace: cfg.Env.PendingDeleteGrace,
+		Logger:             logger,
 	})
 	if err != nil {
 		rollback()

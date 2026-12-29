@@ -63,14 +63,15 @@ type LayerStore interface {
 }
 
 type Options struct {
-	DB              *pgxpool.Pool
-	Objects         *objectstore.Store
-	Layers          LayerStore
-	CacheDir        string
-	MaxCachedImages int
-	DiskSizeBytes   int64
-	Logger          *slog.Logger
-	Now             func() time.Time
+	DB                 *pgxpool.Pool
+	Objects            *objectstore.Store
+	Layers             LayerStore
+	CacheDir           string
+	MaxCachedImages    int
+	DiskSizeBytes      int64
+	PendingDeleteGrace time.Duration
+	Logger             *slog.Logger
+	Now                func() time.Time
 }
 
 type Recipe struct {

@@ -23,13 +23,14 @@ import (
 )
 
 type Store struct {
-	db            *pgxpool.Pool
-	objects       *objectstore.Store
-	layers        LayerStore
-	imageCache    *ImageCache
-	diskSizeBytes int64
-	logger        *slog.Logger
-	now           func() time.Time
+	db                 *pgxpool.Pool
+	objects            *objectstore.Store
+	layers             LayerStore
+	imageCache         *ImageCache
+	diskSizeBytes      int64
+	pendingDeleteGrace time.Duration
+	logger             *slog.Logger
+	now                func() time.Time
 
 	unpackFlight flightGroup[string, *BlobManifest]
 	imageFlight  flightGroup[string, PreparedImage]
@@ -61,6 +62,9 @@ func New(ctx context.Context, opts Options) (*Store, error) {
 	if opts.DiskSizeBytes < 0 {
 		return nil, fmt.Errorf("%w: DiskSizeBytes must not be negative", ErrInvalidInput)
 	}
+	if opts.PendingDeleteGrace < 0 {
+		return nil, fmt.Errorf("%w: PendingDeleteGrace must not be negative", ErrInvalidInput)
+	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -86,13 +90,14 @@ func New(ctx context.Context, opts Options) (*Store, error) {
 	}
 
 	return &Store{
-		db:            opts.DB,
-		objects:       opts.Objects,
-		layers:        opts.Layers,
-		imageCache:    cache,
-		diskSizeBytes: opts.DiskSizeBytes,
-		logger:        logger,
-		now:           nowFn,
+		db:                 opts.DB,
+		objects:            opts.Objects,
+		layers:             opts.Layers,
+		imageCache:         cache,
+		diskSizeBytes:      opts.DiskSizeBytes,
+		pendingDeleteGrace: opts.PendingDeleteGrace,
+		logger:             logger,
+		now:                nowFn,
 	}, nil
 }
 
@@ -552,8 +557,31 @@ func selectImageEvictions(eligible []sqlcgen.EnvImage, opts PruneImagesOptions, 
 }
 
 func (s *Store) sweepPendingDeletes(ctx context.Context, keys []string) {
-	objectstore.SweepPendingDeletes(ctx, s.objects, keys, objectstore.PendingSweepOptions{
-		ListPending: func(listCtx context.Context, limit int) ([]string, error) {
+	var immediateKeys []string
+	opts := objectstore.PendingSweepOptions{
+		DeletePending: func(delCtx context.Context, doneKeys []string) error {
+			return s.withWriteTx(delCtx, func(q *sqlcgen.Queries) error {
+				return q.DeletePendingObjectDeletes(delCtx, doneKeys)
+			})
+		},
+	}
+	if s.pendingDeleteGrace > 0 {
+		cutoffNs := s.nowUnixNano() - s.pendingDeleteGrace.Nanoseconds()
+		opts.ListPending = func(listCtx context.Context, limit int) ([]string, error) {
+			var rows []string
+			err := s.withReadTx(listCtx, func(q *sqlcgen.Queries) error {
+				var err error
+				rows, err = q.ListPendingObjectDeletesBefore(listCtx, sqlcgen.ListPendingObjectDeletesBeforeParams{
+					CreatedAtNs: cutoffNs,
+					Limit:       int32(limit),
+				})
+				return err
+			})
+			return rows, err
+		}
+	} else {
+		immediateKeys = keys
+		opts.ListPending = func(listCtx context.Context, limit int) ([]string, error) {
 			var rows []string
 			err := s.withReadTx(listCtx, func(q *sqlcgen.Queries) error {
 				var err error
@@ -561,13 +589,9 @@ func (s *Store) sweepPendingDeletes(ctx context.Context, keys []string) {
 				return err
 			})
 			return rows, err
-		},
-		DeletePending: func(delCtx context.Context, doneKeys []string) error {
-			return s.withWriteTx(delCtx, func(q *sqlcgen.Queries) error {
-				return q.DeletePendingObjectDeletes(delCtx, doneKeys)
-			})
-		},
-	})
+		}
+	}
+	objectstore.SweepPendingDeletes(ctx, s.objects, immediateKeys, opts)
 }
 
 func (s *Store) getImageRow(ctx context.Context, stackDigest string) (sqlcgen.EnvImage, bool, error) {

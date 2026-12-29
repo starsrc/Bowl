@@ -48,5 +48,10 @@ ORDER BY bm.blob_digest ASC
 FOR UPDATE OF bm;
 
 -- name: DeleteBlobManifest :execrows
-DELETE FROM env.blob_manifests
-WHERE blob_digest = $1;
+DELETE FROM env.blob_manifests bm
+WHERE bm.blob_digest = $1
+  AND NOT EXISTS (
+    SELECT 1
+    FROM env.images img
+    WHERE bm.blob_digest = ANY(img.blob_digests)
+  );

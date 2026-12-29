@@ -213,6 +213,16 @@ func TestMemFSMergeWhiteoutsHardlinksAndPolicies(t *testing.T) {
 					{Path: "/opt/bowl/tools/t/link", Kind: layer.TarEntryHardlink, LinkTarget: "/etc/a.txt"},
 				},
 			},
+			{
+				name:  "hardlink_replaces_root",
+				kind:  layer.KindRootfs,
+				src:   "/",
+				dst:   "/",
+				strat: layer.StrategyOverwrite,
+				entries: []BlobEntry{
+					{Path: "/", Kind: layer.TarEntryHardlink, LinkTarget: "/etc/a.txt"},
+				},
+			},
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {

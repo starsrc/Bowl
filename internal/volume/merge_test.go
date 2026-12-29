@@ -566,9 +566,9 @@ func (s *stubReadAtLayerStore) ReadAt(_ context.Context, _ fstree.TreeID, _ fstr
 func TestLayerFileReaderZeroLengthBuffer(t *testing.T) {
 	stub := &stubReadAtLayerStore{data: []byte("hello")}
 	r := &treeFileReader{
-		ctx:    t.Context(),
+		ctx:   t.Context(),
 		trees: stub,
-		size:   int64(len(stub.data)),
+		size:  int64(len(stub.data)),
 	}
 
 	for _, tt := range []struct {
@@ -690,4 +690,79 @@ func TestMergeUsesBatchedFstreeWrites(t *testing.T) {
 	env.assertFileContent(t, vol.ID, "main", "/pkg/b/f3.txt", "content:/pkg/b/f3.txt")
 	env.assertFileContent(t, vol.ID, "main", "/pkg/b/f4.txt", "content:/pkg/b/f4.txt")
 	env.assertFileContent(t, vol.ID, "main", "/pkg/empty.txt", "")
+}
+
+func TestMergeHardlinkedRegularFiles(t *testing.T) {
+	env := newTestEnv(t)
+	ctx := t.Context()
+
+	vol, baseCommit := env.createVolume(t, CreateOptions{Name: "merge-hardlink"})
+
+	upper := env.openTempUpper(t, vol, baseCommit)
+	aAttr, err := upper.CreateFile(ctx, fstree.RootIno, "a.txt", fstree.CreateMeta{Mode: 0o644})
+	if err != nil {
+		t.Fatalf("CreateFile(a.txt) error = %v", err)
+	}
+	if _, err := upper.writeFile(ctx, aAttr.Ino, bytes.NewReader([]byte("base-content"))); err != nil {
+		t.Fatalf("writeFile(a.txt) error = %v", err)
+	}
+	if _, err := upper.Link(ctx, fstree.RootIno, "b.txt", aAttr.Ino); err != nil {
+		t.Fatalf("Link(b.txt) error = %v", err)
+	}
+	if _, err := upper.Link(ctx, fstree.RootIno, "c.txt", aAttr.Ino); err != nil {
+		t.Fatalf("Link(c.txt) error = %v", err)
+	}
+	if _, err := env.store.commitTempLayer(ctx, commitTreeParams{
+		volumeID:       vol.ID,
+		branch:         "main",
+		upper:          upper,
+		expectedParent: baseCommit.ID,
+		message:        "hardlinked base",
+	}); err != nil {
+		t.Fatalf("commitTempLayer(main) error = %v", err)
+	}
+
+	if _, err := env.store.CreateBranch(ctx, vol.ID, "feat", "main"); err != nil {
+		t.Fatalf("CreateBranch(feat) error = %v", err)
+	}
+	env.mustWriteFile(t, vol.ID, "main", "/main-note.txt", []byte("keep"), WritePathOptions{})
+
+	featVol, featHead, err := env.store.loadBranchHeadExpecting(ctx, vol.ID, "feat", "")
+	if err != nil {
+		t.Fatalf("loadBranchHeadExpecting(feat) error = %v", err)
+	}
+	featUpper := env.openTempUpper(t, featVol, featHead)
+	for name, body := range map[string]string{
+		"a.txt": "new-a",
+		"b.txt": "new-b",
+	} {
+		if err := featUpper.Unlink(ctx, fstree.RootIno, name); err != nil {
+			t.Fatalf("Unlink(%s) error = %v", name, err)
+		}
+		fAttr, err := featUpper.CreateFile(ctx, fstree.RootIno, name, fstree.CreateMeta{Mode: 0o644})
+		if err != nil {
+			t.Fatalf("CreateFile(%s) error = %v", name, err)
+		}
+		if _, err := featUpper.writeFile(ctx, fAttr.Ino, bytes.NewReader([]byte(body))); err != nil {
+			t.Fatalf("writeFile(%s) error = %v", name, err)
+		}
+	}
+	if _, err := env.store.commitTempLayer(ctx, commitTreeParams{
+		volumeID:       vol.ID,
+		branch:         "feat",
+		upper:          featUpper,
+		expectedParent: featHead.ID,
+		message:        "replace a and b",
+	}); err != nil {
+		t.Fatalf("commitTempLayer(feat) error = %v", err)
+	}
+
+	if _, err := env.store.Merge(ctx, vol.ID, "main", "feat", MergeOptions{Message: "merge hardlinks"}); err != nil {
+		t.Fatalf("Merge() error = %v", err)
+	}
+
+	env.assertFileContent(t, vol.ID, "main", "/a.txt", "new-a")
+	env.assertFileContent(t, vol.ID, "main", "/b.txt", "new-b")
+	env.assertFileContent(t, vol.ID, "main", "/c.txt", "base-content")
+	env.assertFileContent(t, vol.ID, "main", "/main-note.txt", "keep")
 }

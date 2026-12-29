@@ -148,3 +148,36 @@ func (q *Queries) ListPendingObjectDeletes(ctx context.Context, limit int32) ([]
 	}
 	return items, nil
 }
+
+const listPendingObjectDeletesBefore = `-- name: ListPendingObjectDeletesBefore :many
+SELECT object_key
+FROM env.pending_object_deletes
+WHERE created_at_ns <= $2::BIGINT
+ORDER BY created_at_ns ASC, object_key ASC
+LIMIT $1
+`
+
+type ListPendingObjectDeletesBeforeParams struct {
+	Limit       int32
+	CreatedAtNs int64
+}
+
+func (q *Queries) ListPendingObjectDeletesBefore(ctx context.Context, arg ListPendingObjectDeletesBeforeParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, listPendingObjectDeletesBefore, arg.Limit, arg.CreatedAtNs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var object_key string
+		if err := rows.Scan(&object_key); err != nil {
+			return nil, err
+		}
+		items = append(items, object_key)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}

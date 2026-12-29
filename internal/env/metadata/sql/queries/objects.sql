@@ -59,6 +59,13 @@ FROM env.pending_object_deletes
 ORDER BY created_at_ns ASC, object_key ASC
 LIMIT $1;
 
+-- name: ListPendingObjectDeletesBefore :many
+SELECT object_key
+FROM env.pending_object_deletes
+WHERE created_at_ns <= sqlc.arg(created_at_ns)::BIGINT
+ORDER BY created_at_ns ASC, object_key ASC
+LIMIT $1;
+
 -- name: DeletePendingObjectDeletes :exec
 DELETE FROM env.pending_object_deletes
 WHERE object_key = ANY(sqlc.arg(object_keys)::TEXT[]);

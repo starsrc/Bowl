@@ -977,3 +977,106 @@ func TestPruneImagesAndPruneUnusedBlobs(t *testing.T) {
 		t.Errorf("unexpected ext4 magic")
 	}
 }
+
+func TestPendingDeleteGrace(t *testing.T) {
+	pool := pgtest.OpenPool(t)
+	ctx := t.Context()
+
+	objectsDir := filepath.Join(t.TempDir(), "objects")
+	objects, err := objectstore.New(ctx, objectstore.Options{DataDir: objectsDir})
+	if err != nil {
+		t.Fatalf("objectstore.New() error = %v", err)
+	}
+	layers := newFakeLayerStore()
+	nowNs := &atomic.Int64{}
+	nowNs.Store(time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC).UnixNano())
+
+	if _, err := env.New(ctx, env.Options{
+		DB:                 pool,
+		Objects:            objects,
+		Layers:             layers,
+		CacheDir:           filepath.Join(t.TempDir(), "cache-bad"),
+		PendingDeleteGrace: -time.Second,
+	}); !errors.Is(err, env.ErrInvalidInput) {
+		t.Fatalf("env.New(negative grace) = %v, want ErrInvalidInput", err)
+	}
+
+	store, err := env.New(ctx, env.Options{
+		DB:                 pool,
+		Objects:            objects,
+		Layers:             layers,
+		CacheDir:           filepath.Join(t.TempDir(), "cache"),
+		PendingDeleteGrace: 30 * time.Second,
+		Now: func() time.Time {
+			return time.Unix(0, nowNs.Load()).UTC()
+		},
+	})
+	if err != nil {
+		t.Fatalf("env.New() error = %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	h := &testHarness{
+		pool:       pool,
+		objectsDir: objectsDir,
+		objects:    objects,
+		layers:     layers,
+		store:      store,
+		now:        nowNs,
+	}
+
+	blobGrace, _ := layers.addTarBlob(t, []layer.PackEntry{
+		regularEntry("/hello.txt", []byte("grace-data"), 0o644, nil),
+	})
+	layers.addArtifact(t, "oci://grace:1", layer.Config{
+		Schema: layer.SchemaVersion, Kind: layer.KindRootfs, Name: "grace", Version: "1", Prefix: "/",
+		Compat: layer.Compat{OS: "linux", Arch: "amd64", ABI: layer.ABIGlibc},
+	}, []digest.Digest{blobGrace}, layer.ABIGlibc)
+
+	if _, err := store.CreateRecipe(ctx, env.CreateRecipeOptions{Name: "rec-grace"}); err != nil {
+		t.Fatalf("CreateRecipe() error = %v", err)
+	}
+	if _, err := store.PublishVersion(ctx, "rec-grace", env.PublishVersionOptions{
+		Spec: layer.ComposeSpec{Rootfs: "oci://grace:1"},
+	}); err != nil {
+		t.Fatalf("PublishVersion() error = %v", err)
+	}
+	if _, err := store.PrepareImage(ctx, "rec-grace", 1); err != nil {
+		t.Fatalf("PrepareImage() error = %v", err)
+	}
+	if err := store.DeleteRecipe(ctx, "rec-grace"); err != nil {
+		t.Fatalf("DeleteRecipe() error = %v", err)
+	}
+
+	if res, err := store.PruneImages(ctx, env.PruneImagesOptions{}); err != nil || res.DeletedImages != 1 || res.FreedObjects == 0 {
+		t.Fatalf("PruneImages() = (%+v, %v), want 1 deleted", res, err)
+	}
+	if res, err := store.PruneUnusedBlobs(ctx); err != nil || res.DeletedBlobs != 1 || res.FreedObjects == 0 {
+		t.Fatalf("PruneUnusedBlobs() = (%+v, %v), want 1 deleted", res, err)
+	}
+	if got := h.countRows(t, "env.pending_object_deletes"); got == 0 {
+		t.Fatalf("expected pending_object_deletes > 0 during grace period")
+	}
+	if got := h.countObjectFiles(t); got == 0 {
+		t.Fatalf("expected object files preserved on disk during grace period")
+	}
+
+	h.advance(15 * time.Second)
+	if _, err := store.PruneImages(ctx, env.PruneImagesOptions{}); err != nil {
+		t.Fatalf("PruneImages(mid-grace) error = %v", err)
+	}
+	if got := h.countRows(t, "env.pending_object_deletes"); got == 0 {
+		t.Fatalf("expected pending_object_deletes still > 0 at 15s < 30s grace")
+	}
+
+	h.advance(20 * time.Second)
+	if _, err := store.PruneImages(ctx, env.PruneImagesOptions{}); err != nil {
+		t.Fatalf("PruneImages(after-grace) error = %v", err)
+	}
+	if got := h.countRows(t, "env.pending_object_deletes"); got != 0 {
+		t.Fatalf("env.pending_object_deletes = %d after grace period, want 0", got)
+	}
+	if got := h.countObjectFiles(t); got != 0 {
+		t.Fatalf("object files on disk = %d after grace period, want 0", got)
+	}
+}

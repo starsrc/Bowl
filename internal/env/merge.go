@@ -167,6 +167,9 @@ func (fs *memFS) applyEntry(entry BlobEntry, opts layer.SanitizeOptions, allowOv
 		return nil
 
 	case layer.TarEntryHardlink:
+		if remapped == "/" {
+			return fmt.Errorf("%w: hardlink entry cannot replace root", ErrPolicyViolation)
+		}
 		remappedTarget, ok := remapPrefix(entry.LinkTarget, opts.SourcePrefix, opts.TargetPrefix)
 		if !ok {
 			return fmt.Errorf("%w: hardlink target %q on %q escapes prefix %q", ErrPolicyViolation, entry.LinkTarget, entry.Path, opts.SourcePrefix)

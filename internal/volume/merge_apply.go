@@ -248,7 +248,7 @@ func (s *Store) applyMergeUpserts(ctx context.Context, srcLayer fstree.TreeID, u
 					bindings = append(bindings, mergeCreateBinding{opIdx: opIdx, item: t.item})
 				}
 			case fstree.KindRegular:
-				if t.dstExists {
+				if t.dstExists && t.dstAttr.Nlink <= 1 {
 					pendingFiles = append(pendingFiles, mergePendingFile{
 						dstIno:  t.dstAttr.Ino,
 						srcAttr: t.item.srcAttr,
@@ -259,6 +259,13 @@ func (s *Store) applyMergeUpserts(ctx context.Context, srcLayer fstree.TreeID, u
 						existed: true,
 					})
 				} else {
+					if t.dstExists {
+						levelOps = append(levelOps, fstree.TreeOp{
+							Kind: fstree.TreeOpUnlink,
+							Dir:  t.parentIno,
+							Name: t.item.name,
+						})
+					}
 					opIdx := len(levelOps)
 					levelOps = append(levelOps, fstree.TreeOp{
 						Kind:       fstree.TreeOpCreateFile,

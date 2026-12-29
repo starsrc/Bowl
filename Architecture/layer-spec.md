@@ -14,10 +14,10 @@ The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHOULD", "MAY", and "OPT
 
 - **Wire Compatibility (OCI 1.1 Native):** Every Bowl Layer is serialized as a standard OCI 1.1 Image Manifest (with `artifactType`), OCI Image Index, or OCI Image Layout archive. Bowl Layers can be stored, mirrored, signed, and inspected on any OCI 1.1-compliant registry (`ghcr.io`, Docker Hub, Harbor, GAR, ECR) or offline tarball using standard tools (`oras`, `crane`, `skopeo`) with zero custom registry extensions.
 - **Semantic Superset of Container Images:** Any standard OCI or Docker container image is natively accepted as a `rootfs` layer stack without re-packing. On top of a base `rootfs`, Bowl introduces typed, isolated, composable **`tool`** and **`data`** layers governed by strict placement, security, ABI compatibility, and deterministic runtime environment contracts.
-- **Strict Separation from `volume/fstree`:**
-  - `internal/layer` owns external OCI artifacts, content-addressed OCI blob caching (`<data-dir>/layers/`), validation, packing, extraction, and composition planning.
-  - `internal/volume/fstree` is an internal CoW POSIX snapshot tree engine encapsulated inside `internal/volume` (backed by `objectstore`). Its `TreeID` is a private Volume implementation detail and is never exposed in `/v1/` APIs or equated with an OCI Layer.
-  - The two domains share **zero** `object_refs` tables and collaborate only through minimal `volume` bridge interfaces (`MaterializeTree`, `ReclaimCachedTree`, `ExportStream`).
+- **Strict Domain Separation (`layer` vs. `env` vs. `volume/fstree`):**
+  - `internal/layer` owns external OCI artifacts, content-addressed OCI blob caching (`<data-dir>/layers/`), contract validation (`ValidateStack`, `CheckABICompatibility`), streaming tar sanitization (`StreamTar`), packing (`Pack`), extraction (`Extract`), and read-only metadata/ABI primitives (`GetBlobMeta`, `RecordDetectedABI`).
+  - `internal/env` owns versioned rootfs environment recipes (`env.recipes` / `env.recipe_versions`), per-blob unpacking (`env.blob_manifests`), in-memory stack merging, deterministic read-only ext4 synthesis (`internal/env/ext4meta`), and read-only image caching (`env.images` / `ReadOnlyImage`). It maintains its own `env.object_refs` table over `objectstore` and has **zero** dependency on `internal/volume` or `internal/volume/fstree`.
+  - `internal/volume` and `internal/volume/fstree` own mutable persistent workspace/data volumes (CoW POSIX snapshot trees backed by `objectstore`). `TreeID` is a private Volume implementation detail and is never exposed in `/v1/` APIs or equated with an OCI Layer. `internal/layer` collaborates with `internal/volume` solely through the minimal `ExportTree` bridge for `Extract`.
 - **YAGNI & KISS:** No lifecycle/init hooks, no implicit package-manager side effects, no silent file overwrites for tools, and deterministic composition from content digests alone.
 
 ---
@@ -284,7 +284,7 @@ All contracts below are enforced deterministically at **Pack**, **Extract**, **P
 
 | Contract | `rootfs` (incl. standard OCI images) | `tool` | `data` |
 | --- | --- | --- | --- |
-| **Stack position** | Contiguous bottom segment only (`[base rootfs, rootfs delta...]`); no `rootfs` layer MAY appear after any `tool` or `data` layer | Stacked above the `rootfs` segment in declared order | Stacked above the `rootfs` segment (or standalone for `data` volumes) |
+| **Stack position** | Contiguous bottom segment only (`[base rootfs, rootfs delta...]`); no `rootfs` layer MAY appear after any `tool` or `data` layer | Stacked above the `rootfs` segment in declared order | Stacked above the `rootfs` segment (or standalone in a data-only recipe) |
 | **Allowed `prefix` / `mount_path`** | Fixed `/` | Default `/opt/bowl/tools/<name>`; whitelist ONLY: `/opt/<subpath>` or `/usr/local/bowl/<subpath>`. **Forbidden system dirs rejected.** | Explicit non-system `prefix` required; Compose MAY override via `mount_path` (same forbidden system dir rules). |
 | **OCI Whiteouts (`.wh.*`)** | Allowed (`.wh.<name>` and `.wh..wh..opq`) | **FORBIDDEN** | **FORBIDDEN** by default (`strict`, `overwrite`); allowed ONLY with `strategy: patch` (confined to `mount_path`). |
 | **Path collisions** | Upper overwrites lower (standard OCI) | **Conflict is error** (overwrite not permitted) | `strict` (default: conflict is error), `overwrite` (replace colliding paths), or `patch` (overwrite + whiteout). |
@@ -312,7 +312,7 @@ During `pack`, `extract`, and `compose` stream processing:
 
 1. **Path Traversal:** Any tar entry path containing `..` after lexical splitting, NUL bytes, or escaping `/` MUST be rejected immediately.
 2. **Hardlink Containment:** Hardlink (`TypeLink`) target paths MUST normalize cleanly within the layer's allowed prefix (and `/` for `rootfs`) and reference an existing non-directory entry already materialized in the tree. Out-of-bounds hardlinks MUST be rejected.
-3. **Symlinks:** Symlinks (`TypeSymlink`) are stored as pure virtual POSIX symlink metadata inside `volume/fstree` (never dereferenced on the host filesystem).
+3. **Symlinks:** Symlinks (`TypeSymlink`) are stored as pure virtual POSIX symlink metadata during `env` in-memory stack merge and `ext4meta` synthesis (never dereferenced on the host filesystem).
 4. **Privilege Bits & Device Nodes (`tool` and `data`):**
    - Any entry with `setuid` (`04000`) or `setgid` (`02000`) mode bits MUST be rejected.
    - Any character device (`TypeChar`) or block device (`TypeBlock`) entry MUST be rejected.
@@ -344,7 +344,7 @@ At Compose time, every layer in the stack is cross-checked against the target pl
 
 ### 4.5 Runtime Environment Merging (`runtime`)
 
-Composition produces a deterministic `RuntimeConfig` (`PATH`, `ENV`, `WORKDIR`, `USER`) returned on the created Volume:
+Composition produces a deterministic `RuntimeConfig` (`PATH`, `ENV`, `WORKDIR`, `USER`) recorded on the published `env` `RecipeVersion` and returned by `PrepareImage`:
 
 1. **No Init Scripts:** `tool` and `data` layers MUST NOT define startup scripts, entrypoint wrappers, or lifecycle hooks.
 2. **Base Values:** `rootfs` initializes `WORKDIR`, `USER`, base `ENV`, and base `PATH` (defaulting to `/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin` if unset in the OCI image config).
@@ -368,16 +368,17 @@ Composition produces a deterministic `RuntimeConfig` (`PATH`, `ENV`, `WORKDIR`, 
 flowchart LR
     Reg["OCI Registry / ghcr.io<br/>& GitHub Releases (.oci.tar)"]
     Cache["Local OCI Blob Cache<br/><data-dir>/layers/blobs/sha256/<hex><br/>+ PG layer.*"]
-    Compose["Compose Engine<br/>(Longest-Prefix CoW Cache<br/>+ Singleflight)"]
-    Vol["Volume / fstree<br/>(objectstore + ext4meta)"]
+    Env["internal/env<br/>(Versioned Recipes, Per-Blob Unpack,<br/>In-Memory Merge & ext4meta)"]
+    ROImg["ReadOnlyImage (io.ReaderAt)<br/>ImageCache (.meta) + objectstore"]
+    Vol["internal/volume / fstree<br/>(Mutable Workspaces)"]
     DIY["Local Dir +<br/>bowl-layer.yaml"]
 
     Reg -- "Pull (digest-verified,<br/>skip cached blobs)" --> Cache
     Cache -- "Push (zero-recompress)<br/>/ Export (.oci.tar)" --> Reg
     DIY -- "Pack (sanitize +<br/>deterministic tar+zstd)" --> Cache
-    Cache -- "Compose (O(1) Clone<br/>+ delta unpack)" --> Compose
-    Compose -- "MaterializeTree /<br/>Cache Hit TreeID" --> Vol
-    Vol -- "Extract<br/>(whole | subpath | diff)" --> Cache
+    Cache -- "Get / GetBlobMeta /<br/>StreamTar / RecordDetectedABI" --> Env
+    Env -- "PrepareImage /<br/>OpenReadOnlyImage" --> ROImg
+    Vol -- "ExportTree -> Extract<br/>(whole | subpath | diff)" --> Cache
 ```
 
 ### 5.1 Pull (Content-Addressed Local OCI Blob Cache)
@@ -394,29 +395,24 @@ flowchart LR
   4. For every blob already present in `<data-dir>/layers/blobs/sha256/<hex>`, skip network download automatically (cross-image & cross-artifact deduplication).
   5. Stream missing blobs through atomic ingest files with strict `sha256` digest & size verification, rename read-only into `blobs/sha256/<hex>`, and record rows in `layer.blobs`, `layer.artifacts`, and `layer.refs`.
 
-### 5.2 Compose (Incremental Longest-Prefix CoW Cache)
+### 5.2 Environment Composition & Read-Only Image Preparation (`internal/env`)
 
-Composition materializes a `ComposeSpec` (optional `rootfs` + ordered `layers[]` with optional `mount_path`, `strategy`, and `env_overrides`) into a sealed `volume.TreeID` + merged `RuntimeConfig`:
+Layer stack composition is owned by `internal/env`, completely decoupled from `internal/volume` / `fstree`. A `ComposeSpec` (optional `rootfs` + ordered `layers[]` with optional `mount_path`, `strategy`, and `env_overrides`) is versioned as an immutable `RecipeVersion` and materialized on demand into a read-only ext4 image (`env.images` + `ReadOnlyImage`):
 
-1. **Resolve & Validate:** Expand the `ComposeSpec` into a canonical sequence of blob steps `S[0..N-1]`—expanding the contiguous bottom `rootfs` segment (`base rootfs` multi-layer blobs followed by any `rootfs` delta blobs) first, then each `tool`/`data` blob—validate all static contracts (Section 4: stack ordering, placement, OS/arch, runtime merging, and ABI cross-check whenever `rootfs` ABI is already known from config or cached `detected_abi`), and compute the merged `RuntimeConfig`.
-2. **Prefix `stack_digest` Calculation:** For every prefix `0..k`, compute a deterministic SHA-256 `stack_digest` chaining only filesystem-affecting inputs:
-   - previous prefix `stack_digest` (or empty seed for `k = 0`),
-   - blob `digest`,
-   - layer `kind`,
-   - effective `mount_path` (remapped prefix),
-   - conflict `strategy` (`rootfs_oci` | `strict` | `overwrite` | `patch`).
-
-   Because `EnvOverrides` do not alter the filesystem tree, they are excluded from `stack_digest`: sandboxes sharing the same layer files with different `EnvOverrides` still share the same cached `TreeID` and `ext4meta` cache while receiving their merged `RuntimeConfig` (with base layer `runtime_json` cached alongside the entry).
-3. **Longest-Prefix Cache Probe (`layer.compose_cache`) & Cold-Cache ABI Gate:** Query `layer.compose_cache` from `k = N-1` down to `0` for the longest existing sealed `volume.TreeID`:
-   - **Full Hit (`k = N-1`):** Return cached `(TreeID, Usage, RuntimeConfig)` immediately. Volume creation performs an `O(1)` CoW clone and reuses pre-synthesized `ext4meta` (`volume.tree_cache_entries`) with zero tar decompression.
-   - **Partial Hit (`0 <= k < N-1`, e.g. cached `rootfs` segment):** Acquire a per-`stack_digest` singleflight lock (`keyedLocker[stackDigest]`), re-check cache, then call `volume.MaterializeTree(ctx, hitTreeID, applyRemaining)` to `O(1)` clone from `hitTreeID`, stream-unpack only steps `k+1..N-1` through `tar_sanitize` into batched tree writes (`ApplyTreeOpsBatch` + `WriteFilesBatch`), seal the resulting tree, and store the new `compose_cache` checkpoint.
-   - **Full Miss:** Materialize from an empty tree, checkpointing `compose_cache` at the **end of the `rootfs` segment** (so all tool combinations sharing the same base OS + optional `rootfs` deltas unpack the base segment only once) and at the **final stack top `N-1`**.
-   - **Cold-Cache `rootfs` ABI Check:** When `rootfs` is a cold standard OCI image (or Bowl `rootfs` with omitted/`"any"` `compat.abi`) whose `detected_abi` is not yet cached, Compose materializes and checkpoints the `rootfs` segment first, records `detected_abi`, and executes the ABI cross-check against all `tool` layers (Section 4.4) **before** unpacking or applying any `tool` layer. If incompatible, Compose fails immediately without materializing the `tool` layers (keeping the valid `rootfs` checkpoint cached for reuse).
-4. **Concurrency Deduplication:** Singleflight locking keyed by `stack_digest` ensures concurrent sandbox launches requesting the same stack perform only one unpack.
+1. **Publish & Pin (`PublishVersion`):** Resolve every referenced artifact in `ComposeSpec` to its immutable manifest digest (`artifact_digests[]`), validate all static contracts via `layer.ValidateStack` (Section 4: stack ordering, placement, OS/arch, runtime merging, and ABI cross-check whenever `rootfs` ABI is already known from config or cached `detected_abi`), compute the merged `RuntimeConfig` and deterministic `stack_digest`, and record the immutable version (`env.recipe_versions`). Recipes support version activation and rollback (`SetActiveVersion`).
+2. **Deterministic `stack_digest`:** Hash the ordered blob steps `S[0..N-1]` over `(blobDigest, kind, sourcePrefix, mountPath, strategy)` prefixed by `"bowl.env.stack.v1\x00"`. Because `EnvOverrides` do not alter the filesystem tree, they are excluded from `stack_digest`: recipes sharing identical layer files with different `EnvOverrides` share the same synthesized ext4 image while preserving their own `RuntimeConfig`.
+3. **Per-Blob Unpack & Cache (`env.blob_manifests`):** On `PrepareImage` (singleflight-deduplicated by `stack_digest` via `imageFlight`), each unique layer blob is unpacked **at most once** (singleflight-deduplicated by `blob_digest` via `unpackFlight`):
+   - Stream the blob through `content.NewVerifyReader` and `layer.StreamTar` (sanitizing path traversal and extracting PAX xattrs, symlinks, hardlinks, whiteouts, and dynamic-linker ABI hints).
+   - Write regular file payloads directly into `objectstore` (`Put`) and serialize the resulting `BlobManifest` (magic `"BBLM"`, zstd-compressed JSON containing normalized entries and `ext4meta.FileExtent` references) into `objectstore`.
+   - Record the manifest extents, unique `object_keys[]`, and `detected_abi` in `env.blob_manifests` and increment `env.object_refs` atomically.
+4. **Cold-Cache `rootfs` ABI Gate & In-Memory Merge (`memFS`):**
+   - Unpack and merge the contiguous bottom `rootfs` segment first in memory. If `detected_abi` was discovered on cold unpack, persist it back to `internal/layer` via `RecordDetectedABI` (and to `env.recipe_versions`) and run `layer.CheckABICompatibility` against all `tool` layers **before** unpacking or applying any `tool` layer. Incompatible stacks fail fast while keeping the unpacked `rootfs` blob manifest cached for reuse.
+   - Apply the remaining `tool` and `data` `BlobManifest`s in memory, enforcing prefix containment/remapping, `setuid`/`setgid` and device node rejection, whiteout permissions, and conflict strategies (`strict` / `overwrite` / `patch`).
+5. **Read-Only `ext4meta` Synthesis & `ImageCache`:** Synthesize the merged `memFS` inodes into a deterministic 4 KiB read-only Linux ext4 metadata bundle (`internal/env/ext4meta`, `"BEX4"` zstd codec), store it in `objectstore`, and persist the `env.images` row (holding shared row locks on all referenced `env.blob_manifests`). Callers open zero-copy `io.ReaderAt` handles via `OpenReadOnlyImage` / `OpenReadOnlyImageByStack`: ext4 metadata blocks are served from local `.meta` files managed by an LRU `ImageCache`, while file data blocks map via `DataRuns` directly to `objectstore` extents (with zero-filled sparse holes).
 
 ### 5.3 Extract (`whole` | `subpath` | `diff`)
 
-Bowl creates new `bowl.layer/v1` OCI 1.1 Artifacts directly from committed Volumes via `volume.ExportStream`:
+Bowl creates new `bowl.layer/v1` OCI 1.1 Artifacts directly from committed Volumes via `volume.ExportTree` (`layer.VolumeBackend.ExportTree`):
 
 | Mode | Input | Default Output Kind | Behavior |
 | --- | --- | --- | --- |
@@ -433,8 +429,8 @@ Every extracted artifact records `provenance` (`source: "extract"`, `from_volume
 
 ### 5.5 Prune & Garbage Collection
 
-Because `internal/layer` and `internal/volume/fstree` maintain strictly separate storage domains, pruning is clean and free of cross-module refcount hazards:
+Because `internal/layer`, `internal/env`, and `internal/volume/fstree` maintain strictly separate storage and refcount domains, pruning is clean and free of cross-module hazards:
 
-1. **Ref Removal (`DELETE /v1/layers/{ref}`):** Removes the logical reference from `layer.refs`. Blobs remain intact while referenced by any other ref or active artifact.
-2. **Blob GC (`POST /v1/layers/prune`):** Computes the reachable digest set from all live `layer.refs` → `layer.artifacts` → `config`/`layers` descriptors, deletes unreachable `layer.artifacts` and `layer.blobs` rows, and unlinks unreferenced files under `<data-dir>/layers/blobs/sha256/`.
-3. **Compose Cache Eviction:** When pruning or enforcing cache quotas, `internal/layer` evicts stale/LRU `layer.compose_cache` entries and invokes `volume.ReclaimCachedTree(ctx, treeID)` so `internal/volume` synchronously reclaims the cached `fstree` snapshot and its `ext4meta` cache through its own refcount machinery.
+1. **Ref Removal (`DELETE /v1/layers/{ref}`):** Removes the logical reference from `layer.refs` (or removes an unreferenced `sha256:` artifact). Blobs remain intact while referenced by any other ref or active artifact.
+2. **OCI Blob GC (`POST /v1/layers/prune`):** Computes the reachable digest set from all live `layer.refs` → `layer.artifacts` → `config`/`layers` descriptors, deletes unreachable `layer.artifacts` and `layer.blobs` rows, and unlinks unreferenced files under `<data-dir>/layers/blobs/sha256/`.
+3. **Environment Image & Unpacked Blob GC (`POST /v1/envs/prune`):** Managed independently by `internal/env` via `PruneImages` (evicting unreferenced or LRU/aged `env.images` rows and idle local `.meta` cache entries) followed by `PruneUnusedBlobs` (deleting `env.blob_manifests` no longer referenced by any `env.images` row), decrementing `env.object_refs` and sweeping zero-ref `objectstore` keys through `env.pending_object_deletes`.

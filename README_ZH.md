@@ -14,10 +14,9 @@
 
 <p align="center">
   <a href="./README.md">English</a> · 中文 &nbsp;|&nbsp;
-  <a href="#安装">安装</a> ·
-  <a href="#四个核心概念">核心概念</a> ·
+  <a href="#三个核心概念">核心概念</a> ·
+  <a href="#构建与运行">构建与运行</a> ·
   <a href="#快速体验">快速体验</a> ·
-  <a href="#性能">性能</a> ·
   <a href="#组成部分与运行环境">运行环境</a> ·
   <a href="#更多资料">更多资料</a> ·
   <a href="#社区与协议">社区</a>
@@ -25,122 +24,100 @@
 
 ## 为什么做 Bowl
 
-AI Agent、代码执行器和自动化流水线需要大量随时拉起、彼此隔离的运行环境。但隔离只是第一步：真正让工作流连贯运转的，是能够跨调用保留文件状态、在尝试新方案前随时提交快照、同时分叉出多个平行实验，并在需要时安全地访问外部接口和暴露内部服务。
+AI Agent、代码执行器和自动化流水线需要可复现的运行环境与持久化工作区，并能够按需创建、分支、对比和共享文件状态。
 
-现实中往往要在两类工具之间妥协：轻量容器的隔离边界有限，传统虚拟机启动偏慢且磁盘难以像代码一样做分支与合并；如果自行拼装沙箱引擎、网络存储、出站代理和密钥管理，系统又会迅速变得复杂脆弱。
+如果自行拼装容器镜像仓库、可组合工具层、只读 rootfs 镜像以及类 Git 的持久化文件系统，系统会迅速变得复杂脆弱。Bowl 将这些存储与环境原语收敛为一套自包含的控制面守护进程（`bowld`）与命令行工具（`bowl`）。
 
-Bowl 把这些能力收敛为一套自包含的控制面与命令行工具。你只需面对四个清晰的概念，就能完成从拉取镜像、启动沙箱、保存与分叉磁盘状态，到控制出站策略和对外暴露端口的全部工作。
+## 三个核心概念
 
-## 四个核心概念
-
-理解下面四个概念，就理解了整个 Bowl：
+理解下面三个概念，就理解了当前 Bowl 的存储与环境平面：
 
 | 概念 | 是什么 | 你能做什么 |
 | --- | --- | --- |
-| **镜像（Image）** | 标准 OCI 容器镜像，自动按层去重存储，作为沙箱根文件系统的只读起点。 | `bowl image pull / ls / tag / prune` |
-| **卷（Volume）** | 独立于沙箱生命周期存在的持久化磁盘，内置分支、提交、差异对比、三路合并与配额；可在沙箱外直接读写。 | `bowl volume create / branch / commit / diff / merge / fs` |
-| **沙箱（Sandbox）** | 基于卷的最新状态（`Latest`）或指定只读提交（`--commit`）启动的隔离运行环境，可反复销毁重建而不丢失磁盘数据，并支持基于新分支秒级派生子沙箱。 | `bowl sandbox create / exec / fork / rm` |
-| **网络与密钥（Egress & Ingress）** | 默认拒绝的出站策略与代理层密钥注入（真实凭证不进入沙箱），以及通过子域名安全访问沙箱内监听的端口。 | `bowl egress policy / secret / audit`、`bowl sandbox ingress-token` |
+| **层（Layer）** | 标准 OCI 1.1 Artifact 或容器镜像（`rootfs` / `tool` / `data`），基于内容寻址本地缓存去重，强制校验路径、安全与 ABI 契约。 | `bowl layer pull / ls / inspect / pack / extract / push / export / prune` |
+| **环境（Environment / `env`）** | 版本化 rootfs 配方，将 `rootfs` + `tool` + `data` 组合为不可变、零拷贝的只读 ext4 镜像（支持发布、激活、回滚与运行环境 `PATH`/`ENV` 合并）。 | `bowl env create / ls / inspect / publish / versions / activate / prepare / prune / rm` |
+| **卷（Volume）** | 持久化可变工作区，内置分支、提交、差异对比、路径感知三路合并、配额、挂载租约与宿主机文件直读直写，面向文件级 FUSE 挂载设计。 | `bowl volume create / ls / branch / commit / log / diff / merge / fs / quota / mounts` |
 
-镜像提供起点，卷承载持久与分支，沙箱负责隔离执行，网络与密钥守住进出边界。
+层负责分发不可变积木，环境负责版本化组合只读 rootfs 镜像，卷负责承载持久化可变状态与历史演进。
 
-## 性能
+## 构建与运行
 
-在自建嵌套 KVM 测试机（`vm3`，Xeon Gold 6530，virtio-blk `ext4`，单沙箱 `8 vCPU / 16 GiB RAM`，客体内核 `Linux 6.18.65`，Bowl `b4bdc73`，生产默认 `auto_flush=64MiB/10s` 与 `pending_delete_grace=30s`）的全量 **5 套件**实测基线上，全部 5 套件（含全部 POSIX 语义不变量）**100% 通过**：
-
-- **POSIX 兼容性与并发语义（`pjdfstest` + `prism`）**：`pjdfstest` 达成 **`8,799 / 8,799`** 项断言零失败、零回归通过（`256.37 s` 对比裸盘 `252.29 s`，`1.02×`）；Meta [`facebookresearch/prism`](https://github.com/facebookresearch/prism)（`prism 0.1.0`，3 轮中位数）全部 **`35 / 35`** 个可运行 AI 研究与 Coding Agent 场景通过（`workflow.conda` 默认跳过），**`8 / 8` 项 POSIX 并发语义属性**累计 **`104,113` 次校验零违例**（`agent.tools` `119.45 ops/s` / P50 `8.48 ms`、`agent.session` 稳态 `3,924.1 ops/s` / P50 `1.88 ms`、`swarm.sqlite` `519.37 txns/s` / P50 `1.49 ms`、`checkpoint.torch_load` `1,448.41 MiB/s`）。
-- **吞吐与元数据性能（`fio` / `mdtest` / `juicefs-bench`）**：`fio` 中已提交只读层 1M 冷顺序读达 **`2,094.07 MiB/s`**（裸盘 `33.3%`），32 GiB 缓冲顺序读达 **`5,205.40 MiB/s`**（裸盘 `90.4%`），随机 4K 冷读达 `49.9k IOPS`；`mdtest`（`np=8`）元数据 `stat` 达 **`4.57M–6.28M ops/s`**（裸盘 `209%–266%`），4 KiB 同步落盘小文件创建达 **`9,228.4 ops/s`**（裸盘 `131.5%`）；`juicefs bench`（`-p 8`）大文件读达 `31.55 GiB/s`（`100.4%`）、小文件读 `50.9k files/s`（`95.9%`）。
-
-完整环境规范、全部 5 套件数据与一键复现脚本见[基准测试报告（中文）](./tests/benchmark/README_ZH.md)与 [Benchmark Report (EN)](./tests/benchmark/README.md)。
-
-## 安装
-
-在 64 位 Linux 宿主机（`x86_64` 或 `aarch64`）上，通过一行命令安装 Bowl 及 `bowl` CLI：
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/starsrc/Bowl/main/install.sh | bash
-```
-
-[`install.sh`](./install.sh) 会按顺序完成以下步骤：
-
-- **硬件与环境预检** — 在修改系统前优先检测 Linux（内核 `>= 4.14`）、CPU 架构（`x86_64` / `aarch64`）、KVM（`/dev/kvm`）、TUN/TAP（`/dev/net/tun`）及 eBPF 支持；不满足条件时立即失败并给出明确排查指引。
-- **自动补齐缺失依赖** — 自动识别 `apt-get`、`dnf` 或 `yum` 并安装缺失系统包（`openssl` 等），同时下载安装 Firecracker `v1.11.0` + Jailer、客体内核 `vmlinux` 及本地 PostgreSQL（若已设置 `BOWL_DATABASE_URL` 则跳过本地数据库配置）。
-- **安装 Bowl 与 `bowl` CLI** — 优先下载经 SHA256 校验的预编译 Release 二进制（`bowld`、`bowl`、`bowl-agent`）并安装至 `/usr/local/bin`（设置 `BOWL_FROM_SOURCE=1`、`BOWL_SRC_DIR` 或 `BOWL_REF` 时回退为源码编译），放置客体内核至 `/var/lib/bowl/vmlinux`、准备数据目录 `/var/lib/bowl/data`，并生成统一配置文件 `/etc/bowl/bowl.yaml`（如已存在则保留原配置）。
-
-可传入 `--check-only`（`... | bash -s -- --check-only`）仅运行环境兼容性检测，或通过 `BOWL_DATABASE_URL` 连接已有 PostgreSQL（全部可选环境变量见 [`install.sh`](./install.sh)）。
-
-### 从源码构建（或在 macOS 上使用 mock 模式）
-
-如需从本地源码构建，或在 macOS 及无 KVM 环境的机器上以 `--driver mock` 体验控制面与卷命令：
+从源码构建需要 Go `1.26.5` 与外部 PostgreSQL 实例（`bowld` 启动时会自动执行数据库迁移）：
 
 ```bash
 go build -o ./bin/bowld ./cmd/bowld
 go build -o ./bin/bowl ./cmd/bowl
 export BOWL_DATABASE_URL="postgres://bowl:bowl@127.0.0.1:5432/bowl?sslmode=disable"
-export BOWL_EGRESS_MASTER_KEY="$(openssl rand -hex 32)"
-./bin/bowld --data-dir ./data --driver mock
+./bin/bowld --data-dir ./data
 ```
+
+`bowld` 会依次自动查找 `./bowl.yaml`、`$HOME/.config/bowl/bowl.yaml` 与 `/etc/bowl/bowl.yaml`（完整统一配置模板见 [bowl.example.yaml](./bowl.example.yaml)，`bowld` 与 `bowl` 共用同一份配置）。
 
 ## 快速体验
 
-安装完成后，直接启动守护进程（`bowld` 会自动加载 `/etc/bowl/bowl.yaml`，完整配置模板见 [bowl.example.yaml](./bowl.example.yaml)）：
+另开终端确认服务就绪，并拉取一个基础 OCI 层：
 
 ```bash
-sudo bowld
+./bin/bowl health
+./bin/bowl layer pull alpine:latest
 ```
 
-另开终端确认服务就绪，并拉取一个基础镜像（由于 `/tmp/bowl/bowld.sock` 权限为 `0600`，需与 `bowld` 相同用户身份执行 `bowl`，如使用 `sudo`）：
+创建一个版本化环境配方（默认发布并激活 `v1`），随后预热其只读 ext4 镜像：
 
 ```bash
-sudo bowl health
-sudo bowl image pull alpine:latest
+./bin/bowl env create py-dev --rootfs oci://docker.io/library/alpine:latest
+./bin/bowl env prepare py-dev
 ```
 
-基于镜像一步创建持久化卷并启动沙箱，随后在沙箱内执行命令：
+发布新版本或随时回滚到任意历史版本：
 
 ```bash
-sudo bowl sandbox create --id demo --image alpine:latest
-sudo bowl sandbox exec demo -- uname -a
+./bin/bowl env publish py-dev --rootfs oci://docker.io/library/alpine:latest --layer local://uv:0.6.12 --activate -m "add uv"
+./bin/bowl env versions py-dev
+./bin/bowl env activate py-dev 1
 ```
 
-查看卷 ID，将分支封存为不可变提交（即使 `demo` 正在运行中也会透明热提交），再基于新分支派生出一个平行沙箱继续实验，互不干扰：
+创建持久化可变卷，直接从宿主机读写文件、封存不可变提交，并零拷贝创建分支与对比差异：
 
 ```bash
-sudo bowl volume ls
-sudo bowl volume commit <vol-id> -m "initial change"
-sudo bowl sandbox fork demo --branch exp --id demo-exp
+./bin/bowl volume create --name workspace
+./bin/bowl volume fs write <vol-id> /notes.txt <<< "hello bowl"
+./bin/bowl volume commit <vol-id> -m "initial notes"
+./bin/bowl volume branch create <vol-id> exp main
+./bin/bowl volume fs ls <vol-id> / --ref exp
+./bin/bowl volume diff <vol-id> main exp
 ```
 
-即使不进入沙箱，也可以直接从宿主机查看或读写卷中的文件（写/删直接落入分支未提交工作层 Upper，不自动提交）；也可以通过 `--commit` 以只读模式挂载指定历史提交（省略 `--commit` 时默认挂载分支 `Latest` = `Lower + Upper`）：
+从已提交的卷直接抽取可复用的 `bowl.layer/v1` OCI 1.1 Artifact（支持 `whole` / `subpath` / `diff` 三种模式），并推送或离线导出：
 
 ```bash
-sudo bowl volume fs ls <vol-id> /etc --ref main
-sudo bowl sandbox create --volume <vol-id> --commit <commit-id>
+./bin/bowl layer extract <vol-id> --ref main --mode subpath --subpath /workspace/skills --kind data --name skills --version 1.0.0
+./bin/bowl layer export local://skills:1.0.0 ./skills-1.0.0.oci.tar
 ```
 
-演示结束后销毁沙箱。销毁时会将剩余磁盘改动同步刷入卷分支的未提交工作层（Upper），无需 Commit 即可在 `bowl volume fs` 与下次 `Latest` 挂载中立即看到；如需封存不可变版本或进行分支/分叉，先执行 `bowl volume commit <vol-id>` 即可：
+清理不再引用的缓存环境镜像、解包 Blob 与本地 OCI Layer：
 
 ```bash
-sudo bowl sandbox rm demo-exp
-sudo bowl sandbox rm demo
+./bin/bowl env prune
+./bin/bowl layer prune
 ```
 
 ## 组成部分与运行环境
 
 | 程序 | 运行位置 | 源码目录 |
 | --- | --- | --- |
-| `bowld` | 宿主机守护进程（控制面 API、沙箱管理与出站/入站代理） | `cmd/bowld` |
+| `bowld` | 宿主机守护进程（控制面 `/v1/` HTTP API、环境镜像存储、OCI 层缓存与版本化卷引擎） | `cmd/bowld` |
 | `bowl` | 宿主机命令行客户端（与 `bowld` 共用 `bowl.yaml`） | `cmd/bowl` |
-| `bowl-agent` | 沙箱客体机内代理（负责命令执行、快照配合与入站端口桥接） | `cmd/bowl-agent` |
 
-构建全部组件需要 Go `1.26.5`（客体代理通过 `CGO_ENABLED=0 GOOS=linux go build -o ./bin/bowl-agent ./cmd/bowl-agent` 编译并打包进客体根文件系统）。`bowld` 依赖外部 **PostgreSQL** 存储元数据（启动时自动执行迁移）与本地 `--data-dir` 目录存放对象与块数据，当前不内置 SQLite 或 S3 后端。真实沙箱运行时与出站网络隔离仅支持 **Linux**，并依赖 KVM（`/dev/kvm`）、Firecracker（可选 Jailer）与客体内核 `vmlinux`；在 macOS 等非 Linux 平台上，`--driver auto` 会自动回退为 `mock` 驱动用于接口开发，文件读写可使用 `bowl volume fs`。控制面 `/v1/` 接口默认通过本地 Unix Socket（`/tmp/bowl/bowld.sock`）提供且不内置鉴权，如需开启 TCP 监听请置于受控内网或鉴权网关之后；入站路由表保存在内存中（重启 `bowld` 会停止运行中沙箱并清空路由），OCI 镜像拉取目前仅支持匿名仓库。
+`bowld` 依赖外部 **PostgreSQL** 存储元数据（包含 `fstree`、`volume`、`layer`、`env` 四个 schema，启动时自动迁移）与本地 `--data-dir` 目录存放不可变对象、OCI 层 Blob 及只读 ext4 元数据缓存，当前不内置 SQLite 或 S3 后端。控制面 `/v1/` 接口默认通过本地 Unix Socket（`/tmp/bowl/bowld.sock`，权限 `0600`）提供且不内置鉴权，如需开启 TCP 监听请置于受控内网或鉴权网关之后。
 
 ## 更多资料
 
+- [Architecture/README.md](./Architecture/README.md) — 内部模块依赖图（严格 DAG）与边界说明（EN）
+- [Architecture/layer-spec.md](./Architecture/layer-spec.md) — `bowl.layer/v1` OCI 1.1 Layer 权威规范（EN）
 - [openapi.yaml](./openapi.yaml) — 控制面 `/v1/` HTTP API 的 OpenAPI 3.1 规范
 - [bowl.example.yaml](./bowl.example.yaml) — `bowld` 与 `bowl` 共用的完整统一配置模板
-- [Architecture/README.md](./Architecture/README.md) — 内部模块依赖图与边界说明（EN）
-- [tests/benchmark/README_ZH.md](./tests/benchmark/README_ZH.md) — 可复现基准测试套件与完整报告（[English](./tests/benchmark/README.md)）
+- [tests/benchmark/README_ZH.md](./tests/benchmark/README_ZH.md) — 历史基准测试方法与报告（[English](./tests/benchmark/README.md)）
 
 ## 社区与协议
 

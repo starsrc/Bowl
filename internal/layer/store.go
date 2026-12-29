@@ -3,14 +3,12 @@ package layer
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"os"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -22,30 +20,6 @@ import (
 	"github.com/starsrc/bowl/internal/pg"
 	"github.com/starsrc/bowl/internal/volume"
 )
-
-type EntryMeta struct {
-	Mode   uint32
-	UID    uint32
-	GID    uint32
-	Rdev   uint64
-	Atime  *time.Time
-	Mtime  *time.Time
-	Ctime  *time.Time
-	Xattrs map[string][]byte
-}
-
-type TreeWriter interface {
-	Stat(ctx context.Context, p string) (volume.Attr, bool, error)
-	MkdirAll(ctx context.Context, p string, mode, uid, gid uint32) error
-	Mkdir(ctx context.Context, p string, meta EntryMeta) error
-	WriteFile(ctx context.Context, p string, r io.Reader, size int64, meta EntryMeta) error
-	Symlink(ctx context.Context, p, target string, meta EntryMeta) error
-	Mknod(ctx context.Context, p string, kind volume.EntryKind, meta EntryMeta) error
-	Link(ctx context.Context, p, targetPath string) error
-	Remove(ctx context.Context, p string) error
-	ClearDir(ctx context.Context, p string) error
-	Flush(ctx context.Context) error
-}
 
 type ExportTreeRequest struct {
 	VolumeID volume.VolumeID
@@ -72,8 +46,6 @@ type ExportTreeResult struct {
 }
 
 type VolumeBackend interface {
-	MaterializeTree(ctx context.Context, baseTreeID volume.TreeID, apply func(w TreeWriter) error) (volume.TreeID, volume.Usage, error)
-	ReclaimCachedTree(ctx context.Context, treeID volume.TreeID) error
 	ExportTree(ctx context.Context, req ExportTreeRequest, visit func(ExportedEntry) error) (ExportTreeResult, error)
 }
 
@@ -86,13 +58,21 @@ type Options struct {
 }
 
 type Store struct {
-	db           *pgxpool.Pool
-	queries      *sqlcgen.Queries
-	blobs        *BlobStore
-	volumes      VolumeBackend
-	composeLocks keyedLocker[string]
-	logger       *slog.Logger
-	now          func() time.Time
+	db      *pgxpool.Pool
+	queries *sqlcgen.Queries
+	blobs   *BlobStore
+	volumes VolumeBackend
+	logger  *slog.Logger
+	now     func() time.Time
+}
+
+type BlobRecord struct {
+	Digest      digest.Digest
+	MediaType   string
+	Size        int64
+	DiffID      digest.Digest
+	DetectedABI ABI
+	CreatedAt   time.Time
 }
 
 type ArtifactRecord struct {
@@ -113,17 +93,12 @@ type ListFilter struct {
 	Kind Kind
 }
 
-type PruneOptions struct {
-	EvictComposeCache  bool
-	KeepComposeEntries int
-	MaxComposeAge      time.Duration
-}
+type PruneOptions struct{}
 
 type PruneResult struct {
-	DeletedArtifacts      int64
-	DeletedBlobs          int64
-	ReclaimedBytes        int64
-	EvictedComposeEntries int64
+	DeletedArtifacts int64
+	DeletedBlobs     int64
+	ReclaimedBytes   int64
 }
 
 type ImportOptions struct {
@@ -176,6 +151,103 @@ func New(ctx context.Context, opts Options) (*Store, error) {
 
 func (s *Store) Blobs() *BlobStore {
 	return s.blobs
+}
+
+func (s *Store) GetBlobMeta(ctx context.Context, digests []digest.Digest) (map[digest.Digest]BlobRecord, error) {
+	if ctx == nil {
+		return nil, ErrNilContext
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	out := make(map[digest.Digest]BlobRecord, len(digests))
+	if len(digests) == 0 {
+		return out, nil
+	}
+	seen := make(map[digest.Digest]struct{}, len(digests))
+	digestStrs := make([]string, 0, len(digests))
+	for _, d := range digests {
+		if err := validateSHA256Digest(d); err != nil {
+			return nil, err
+		}
+		if _, ok := seen[d]; ok {
+			continue
+		}
+		seen[d] = struct{}{}
+		digestStrs = append(digestStrs, d.String())
+	}
+	var rows []sqlcgen.LayerBlob
+	if err := s.withReadTx(ctx, func(q *sqlcgen.Queries) error {
+		var err error
+		rows, err = q.GetBlobsByDigests(ctx, digestStrs)
+		return err
+	}); err != nil {
+		return nil, err
+	}
+	for _, row := range rows {
+		dgst := digest.Digest(row.Digest)
+		out[dgst] = BlobRecord{
+			Digest:      dgst,
+			MediaType:   row.MediaType,
+			Size:        row.Size,
+			DiffID:      digest.Digest(row.DiffID),
+			DetectedABI: ABI(row.DetectedAbi),
+			CreatedAt:   time.Unix(0, row.CreatedAtNs).UTC(),
+		}
+	}
+	return out, nil
+}
+
+func (s *Store) RecordDetectedABI(ctx context.Context, blobDigest digest.Digest, artifactDigests []digest.Digest, abi ABI) error {
+	if ctx == nil {
+		return ErrNilContext
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if !isKnownDetectedABI(abi) {
+		return fmt.Errorf("%w: invalid detected ABI %q", ErrInvalidInput, abi)
+	}
+	if blobDigest != "" {
+		if err := validateSHA256Digest(blobDigest); err != nil {
+			return err
+		}
+	}
+	seenArts := make(map[digest.Digest]struct{}, len(artifactDigests))
+	uniqueArts := make([]digest.Digest, 0, len(artifactDigests))
+	for _, ad := range artifactDigests {
+		if err := validateSHA256Digest(ad); err != nil {
+			return err
+		}
+		if _, ok := seenArts[ad]; ok {
+			continue
+		}
+		seenArts[ad] = struct{}{}
+		uniqueArts = append(uniqueArts, ad)
+	}
+	if blobDigest == "" && len(uniqueArts) == 0 {
+		return nil
+	}
+	return s.withWriteTx(ctx, func(q *sqlcgen.Queries) error {
+		if blobDigest != "" {
+			if err := q.UpdateBlobInspection(ctx, sqlcgen.UpdateBlobInspectionParams{
+				Digest:      blobDigest.String(),
+				DiffID:      "",
+				DetectedAbi: string(abi),
+			}); err != nil {
+				return err
+			}
+		}
+		for _, ad := range uniqueArts {
+			if err := q.UpdateArtifactDetectedABI(ctx, sqlcgen.UpdateArtifactDetectedABIParams{
+				Digest:      ad.String(),
+				DetectedAbi: string(abi),
+			}); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 func (s *Store) ResolveRef(ctx context.Context, ref string) (digest.Digest, error) {
@@ -355,15 +427,9 @@ func (s *Store) Delete(ctx context.Context, ref string) error {
 	})
 }
 
-func (s *Store) Prune(ctx context.Context, opts PruneOptions) (PruneResult, error) {
+func (s *Store) Prune(ctx context.Context, _ PruneOptions) (PruneResult, error) {
 	if ctx == nil {
 		return PruneResult{}, ErrNilContext
-	}
-	if opts.KeepComposeEntries < 0 {
-		return PruneResult{}, fmt.Errorf("%w: KeepComposeEntries must not be negative", ErrInvalidInput)
-	}
-	if opts.MaxComposeAge < 0 {
-		return PruneResult{}, fmt.Errorf("%w: MaxComposeAge must not be negative", ErrInvalidInput)
 	}
 	if err := ctx.Err(); err != nil {
 		return PruneResult{}, err
@@ -371,7 +437,6 @@ func (s *Store) Prune(ctx context.Context, opts PruneOptions) (PruneResult, erro
 
 	var res PruneResult
 	keepDigests := make(map[digest.Digest]struct{})
-	var evictedTrees []volume.TreeID
 
 	err := s.withWriteTx(ctx, func(q *sqlcgen.Queries) error {
 		deletedArtifacts, err := q.DeleteUnreferencedArtifacts(ctx)
@@ -404,29 +469,6 @@ func (s *Store) Prune(ctx context.Context, opts PruneOptions) (PruneResult, erro
 				return err
 			}
 		}
-
-		shouldEvict := opts.EvictComposeCache || opts.KeepComposeEntries > 0 || opts.MaxComposeAge > 0
-		if shouldEvict {
-			entries, err := q.ListComposeCacheLRU(ctx)
-			if err != nil {
-				return err
-			}
-			cutoffNs := int64(0)
-			if opts.MaxComposeAge > 0 {
-				cutoffNs = s.now().UTC().Add(-opts.MaxComposeAge).UnixNano()
-			}
-			toEvict := selectComposeCacheEvictions(entries, opts, cutoffNs)
-			for _, entry := range toEvict {
-				n, err := q.DeleteComposeCache(ctx, entry.StackDigest)
-				if err != nil {
-					return err
-				}
-				if n > 0 {
-					res.EvictedComposeEntries++
-					evictedTrees = append(evictedTrees, volume.TreeID(entry.TreeID))
-				}
-			}
-		}
 		return nil
 	})
 	if err != nil {
@@ -439,49 +481,7 @@ func (s *Store) Prune(ctx context.Context, opts PruneOptions) (PruneResult, erro
 	}
 	res.DeletedBlobs = blobRes.DeletedBlobs
 	res.ReclaimedBytes = blobRes.ReclaimedBytes
-
-	if s.volumes != nil {
-		for _, treeID := range evictedTrees {
-			if err := s.volumes.ReclaimCachedTree(ctx, treeID); err != nil && !errors.Is(err, volume.ErrNotFound) {
-				return res, fmt.Errorf("layer: reclaim cached tree %s: %w", treeID, err)
-			}
-		}
-	}
 	return res, nil
-}
-
-func selectComposeCacheEvictions(entries []sqlcgen.LayerComposeCache, opts PruneOptions, cutoffNs int64) []sqlcgen.LayerComposeCache {
-	if len(entries) == 0 {
-		return nil
-	}
-	if opts.EvictComposeCache && opts.KeepComposeEntries == 0 && opts.MaxComposeAge == 0 {
-		return entries
-	}
-	evictSet := make(map[string]struct{})
-	var out []sqlcgen.LayerComposeCache
-	if opts.MaxComposeAge > 0 {
-		for _, e := range entries {
-			if e.LastUsedAtNs < cutoffNs {
-				evictSet[e.StackDigest] = struct{}{}
-				out = append(out, e)
-			}
-		}
-	}
-	if opts.KeepComposeEntries > 0 {
-		remaining := len(entries) - len(out)
-		for _, e := range entries {
-			if remaining <= opts.KeepComposeEntries {
-				break
-			}
-			if _, already := evictSet[e.StackDigest]; already {
-				continue
-			}
-			evictSet[e.StackDigest] = struct{}{}
-			out = append(out, e)
-			remaining--
-		}
-	}
-	return out
 }
 
 func (s *Store) RecordArtifact(
@@ -682,41 +682,6 @@ func (s *Store) withWriteTx(ctx context.Context, fn func(q *sqlcgen.Queries) err
 
 func (s *Store) nowUnixNano() int64 {
 	return s.now().UTC().UnixNano()
-}
-
-type keyedLocker[K comparable] struct {
-	mu    sync.Mutex
-	locks map[K]*keyedLock
-}
-
-type keyedLock struct {
-	mu   sync.Mutex
-	refs int
-}
-
-func (l *keyedLocker[K]) lock(key K) func() {
-	l.mu.Lock()
-	if l.locks == nil {
-		l.locks = make(map[K]*keyedLock)
-	}
-	entry, ok := l.locks[key]
-	if !ok {
-		entry = &keyedLock{}
-		l.locks[key] = entry
-	}
-	entry.refs++
-	l.mu.Unlock()
-
-	entry.mu.Lock()
-	return func() {
-		entry.mu.Unlock()
-		l.mu.Lock()
-		defer l.mu.Unlock()
-		entry.refs--
-		if entry.refs == 0 {
-			delete(l.locks, key)
-		}
-	}
 }
 
 func (s *Store) writeBlobTar(

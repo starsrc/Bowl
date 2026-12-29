@@ -6,15 +6,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/opencontainers/go-digest"
 	specs "github.com/opencontainers/image-spec/specs-go"
@@ -66,35 +63,9 @@ func (t *mockTree) clone() *mockTree {
 	return cp
 }
 
-func (t *mockTree) usage() volume.Usage {
-	var u volume.Usage
-	for p, n := range t.nodes {
-		if p == "/" {
-			continue
-		}
-		u.Files++
-		if n.Attr.Kind == volume.EntryKindRegular {
-			u.Bytes += int64(len(n.Data))
-		}
-	}
-	return u
-}
-
-type mockTreeWriter struct {
-	tree *mockTree
-}
-
-func (w *mockTreeWriter) Stat(_ context.Context, p string) (volume.Attr, bool, error) {
-	n, ok := w.tree.nodes[p]
-	if !ok {
-		return volume.Attr{}, false, nil
-	}
-	return n.Attr, true, nil
-}
-
-func (w *mockTreeWriter) MkdirAll(_ context.Context, p string, mode, uid, gid uint32) error {
+func (t *mockTree) mkdirAll(p string) {
 	if p == "/" {
-		return nil
+		return
 	}
 	parts := strings.Split(strings.TrimPrefix(p, "/"), "/")
 	cur := ""
@@ -103,237 +74,92 @@ func (w *mockTreeWriter) MkdirAll(_ context.Context, p string, mode, uid, gid ui
 			continue
 		}
 		cur += "/" + seg
-		if existing, ok := w.tree.nodes[cur]; ok {
-			if existing.Attr.Kind != volume.EntryKindDir {
-				return fmt.Errorf("%w: %s is not dir", volume.ErrInvalidInput, cur)
-			}
+		if _, ok := t.nodes[cur]; ok {
 			continue
 		}
-		id := w.tree.nextInode
-		w.tree.nextInode++
-		w.tree.nodes[cur] = &mockNode{
-			Attr:    volume.Attr{Kind: volume.EntryKindDir, Mode: mode, UID: uid, GID: gid},
+		id := t.nextInode
+		t.nextInode++
+		t.nodes[cur] = &mockNode{
+			Attr:    volume.Attr{Kind: volume.EntryKindDir, Mode: 0o755},
 			InodeID: id,
 		}
 	}
-	return nil
 }
 
-func (w *mockTreeWriter) Mkdir(_ context.Context, p string, meta EntryMeta) error {
-	if existing, ok := w.tree.nodes[p]; ok && existing.Attr.Kind == volume.EntryKindDir {
-		existing.Attr.Mode = meta.Mode
-		existing.Attr.UID = meta.UID
-		existing.Attr.GID = meta.GID
-		if meta.Mtime != nil {
-			existing.Attr.Mtime = *meta.Mtime
-		}
-		if len(meta.Xattrs) > 0 {
-			existing.Xattrs = cloneXattrs(meta.Xattrs)
-		}
-		return nil
+func (t *mockTree) putFile(p, content string, mode uint32) {
+	if idx := strings.LastIndex(p, "/"); idx > 0 {
+		t.mkdirAll(p[:idx])
 	}
-	id := w.tree.nextInode
-	w.tree.nextInode++
-	attr := volume.Attr{Kind: volume.EntryKindDir, Mode: meta.Mode, UID: meta.UID, GID: meta.GID}
-	if meta.Mtime != nil {
-		attr.Mtime = *meta.Mtime
-	}
-	w.tree.nodes[p] = &mockNode{Attr: attr, Xattrs: cloneXattrs(meta.Xattrs), InodeID: id}
-	return nil
-}
-
-func (w *mockTreeWriter) WriteFile(_ context.Context, p string, r io.Reader, size int64, meta EntryMeta) error {
-	var data []byte
-	if r != nil && size > 0 {
-		var err error
-		data, err = io.ReadAll(io.LimitReader(r, size))
-		if err != nil {
-			return err
-		}
-	}
-	id := w.tree.nextInode
-	w.tree.nextInode++
-	attr := volume.Attr{
-		Kind: volume.EntryKindRegular,
-		Mode: meta.Mode,
-		UID:  meta.UID,
-		GID:  meta.GID,
-		Size: int64(len(data)),
-	}
-	if meta.Mtime != nil {
-		attr.Mtime = *meta.Mtime
-	}
-	w.tree.nodes[p] = &mockNode{
-		Attr:    attr,
+	data := []byte(content)
+	id := t.nextInode
+	t.nextInode++
+	t.nodes[p] = &mockNode{
+		Attr: volume.Attr{
+			Kind: volume.EntryKindRegular,
+			Mode: mode,
+			Size: int64(len(data)),
+		},
 		Data:    data,
-		Xattrs:  cloneXattrs(meta.Xattrs),
 		InodeID: id,
 	}
-	return nil
 }
 
-func (w *mockTreeWriter) Symlink(_ context.Context, p, target string, meta EntryMeta) error {
-	id := w.tree.nextInode
-	w.tree.nextInode++
-	attr := volume.Attr{Kind: volume.EntryKindSymlink, Mode: meta.Mode, UID: meta.UID, GID: meta.GID}
-	if meta.Mtime != nil {
-		attr.Mtime = *meta.Mtime
+func (t *mockTree) link(p, target string) {
+	if idx := strings.LastIndex(p, "/"); idx > 0 {
+		t.mkdirAll(p[:idx])
 	}
-	w.tree.nodes[p] = &mockNode{
-		Attr:          attr,
-		SymlinkTarget: target,
-		Xattrs:        cloneXattrs(meta.Xattrs),
-		InodeID:       id,
+	n := t.nodes[target]
+	t.nodes[p] = &mockNode{
+		Attr:          n.Attr,
+		Data:          slices.Clone(n.Data),
+		SymlinkTarget: n.SymlinkTarget,
+		Xattrs:        cloneXattrs(n.Xattrs),
+		InodeID:       n.InodeID,
 	}
-	return nil
 }
 
-func (w *mockTreeWriter) Mknod(_ context.Context, p string, kind volume.EntryKind, meta EntryMeta) error {
-	id := w.tree.nextInode
-	w.tree.nextInode++
-	attr := volume.Attr{Kind: kind, Mode: meta.Mode, UID: meta.UID, GID: meta.GID, Rdev: meta.Rdev}
-	if meta.Mtime != nil {
-		attr.Mtime = *meta.Mtime
-	}
-	w.tree.nodes[p] = &mockNode{Attr: attr, Xattrs: cloneXattrs(meta.Xattrs), InodeID: id}
-	return nil
-}
-
-func (w *mockTreeWriter) Link(_ context.Context, p, targetPath string) error {
-	target, ok := w.tree.nodes[targetPath]
-	if !ok {
-		return volume.ErrNotFound
-	}
-	w.tree.nodes[p] = &mockNode{
-		Attr:          target.Attr,
-		Data:          slices.Clone(target.Data),
-		SymlinkTarget: target.SymlinkTarget,
-		Xattrs:        cloneXattrs(target.Xattrs),
-		InodeID:       target.InodeID,
-	}
-	return nil
-}
-
-func (w *mockTreeWriter) Remove(_ context.Context, p string) error {
+func (t *mockTree) remove(p string) {
 	prefix := p + "/"
-	for k := range w.tree.nodes {
+	for k := range t.nodes {
 		if k == p || strings.HasPrefix(k, prefix) {
-			delete(w.tree.nodes, k)
+			delete(t.nodes, k)
 		}
 	}
-	return nil
-}
-
-func (w *mockTreeWriter) ClearDir(_ context.Context, p string) error {
-	prefix := p + "/"
-	if p == "/" {
-		prefix = "/"
-	}
-	for k := range w.tree.nodes {
-		if k == p {
-			continue
-		}
-		if strings.HasPrefix(k, prefix) {
-			delete(w.tree.nodes, k)
-		}
-	}
-	return nil
-}
-
-func (w *mockTreeWriter) Flush(_ context.Context) error {
-	return nil
 }
 
 type mockVolumeBackend struct {
-	mu               sync.Mutex
-	trees            map[volume.TreeID]*mockTree
-	commits          map[string]volume.TreeID
-	reclaimed        []volume.TreeID
-	materializeCalls atomic.Int64
-	materializeDelay time.Duration
-	seq              atomic.Int64
+	mu      sync.Mutex
+	commits map[string]*mockTree
 }
 
 func newMockVolumeBackend() *mockVolumeBackend {
 	return &mockVolumeBackend{
-		trees:   make(map[volume.TreeID]*mockTree),
-		commits: make(map[string]volume.TreeID),
+		commits: make(map[string]*mockTree),
 	}
 }
 
-func (m *mockVolumeBackend) putCommit(volID volume.VolumeID, ref string, treeID volume.TreeID) {
+func (m *mockVolumeBackend) putCommit(volID volume.VolumeID, ref string, tree *mockTree) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.commits[string(volID)+":"+ref] = treeID
-}
-
-func (m *mockVolumeBackend) getTree(treeID volume.TreeID) *mockTree {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.trees[treeID]
-}
-
-func (m *mockVolumeBackend) MaterializeTree(ctx context.Context, baseTreeID volume.TreeID, apply func(w TreeWriter) error) (volume.TreeID, volume.Usage, error) {
-	m.materializeCalls.Add(1)
-	if m.materializeDelay > 0 {
-		select {
-		case <-time.After(m.materializeDelay):
-		case <-ctx.Done():
-			return "", volume.Usage{}, ctx.Err()
-		}
-	}
-
-	m.mu.Lock()
-	var working *mockTree
-	if baseTreeID == "" {
-		working = newMockTree()
-	} else {
-		base, ok := m.trees[baseTreeID]
-		if !ok {
-			m.mu.Unlock()
-			return "", volume.Usage{}, volume.ErrNotFound
-		}
-		working = base.clone()
-	}
-	m.mu.Unlock()
-
-	if err := apply(&mockTreeWriter{tree: working}); err != nil {
-		return "", volume.Usage{}, err
-	}
-
-	id := volume.TreeID(fmt.Sprintf("tree_%04d", m.seq.Add(1)))
-	m.mu.Lock()
-	m.trees[id] = working
-	m.mu.Unlock()
-	return id, working.usage(), nil
-}
-
-func (m *mockVolumeBackend) ReclaimCachedTree(_ context.Context, treeID volume.TreeID) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.reclaimed = append(m.reclaimed, treeID)
-	delete(m.trees, treeID)
-	return nil
+	m.commits[string(volID)+":"+ref] = tree.clone()
 }
 
 func (m *mockVolumeBackend) ExportTree(_ context.Context, req ExportTreeRequest, visit func(ExportedEntry) error) (ExportTreeResult, error) {
 	m.mu.Lock()
-	targetID, ok := m.commits[string(req.VolumeID)+":"+req.Ref]
+	target, ok := m.commits[string(req.VolumeID)+":"+req.Ref]
 	if !ok {
 		m.mu.Unlock()
 		return ExportTreeResult{}, volume.ErrNotFound
 	}
-	target := m.trees[targetID].clone()
+	target = target.clone()
 	var base *mockTree
-	var baseID volume.TreeID
 	if req.Mode == ExtractModeDiff {
-		var bok bool
-		baseID, bok = m.commits[string(req.VolumeID)+":"+req.BaseRef]
+		b, bok := m.commits[string(req.VolumeID)+":"+req.BaseRef]
 		if !bok {
 			m.mu.Unlock()
 			return ExportTreeResult{}, volume.ErrNotFound
 		}
-		base = m.trees[baseID].clone()
+		base = b.clone()
 	}
 	m.mu.Unlock()
 
@@ -391,8 +217,8 @@ func (m *mockVolumeBackend) ExportTree(_ context.Context, req ExportTreeRequest,
 		}
 	}
 	return ExportTreeResult{
-		CommitID:     "cmt_" + string(targetID),
-		BaseCommitID: string(baseID),
+		CommitID:     "cmt_" + req.Ref,
+		BaseCommitID: req.BaseRef,
 	}, nil
 }
 
@@ -577,184 +403,44 @@ func addBowlArtifact(t *testing.T, store *Store, ref string, cfg Config, entries
 	return rec
 }
 
-func TestComposeLongestPrefixCacheRuntimeAndWhiteouts(t *testing.T) {
-	pool := pgtest.OpenPool(t)
+func unpackArtifactFiles(t *testing.T, store *Store, rec ArtifactRecord, strategy ConflictStrategy) (map[string]string, []SanitizedEntry, UnpackSummary) {
+	t.Helper()
 	ctx := t.Context()
-	volBackend := newMockVolumeBackend()
+	if len(rec.LayerDigests) != 1 {
+		t.Fatalf("expected 1 layer blob, got %d", len(rec.LayerDigests))
+	}
+	metaMap, err := store.GetBlobMeta(ctx, rec.LayerDigests)
+	if err != nil {
+		t.Fatalf("GetBlobMeta: %v", err)
+	}
+	meta := metaMap[rec.LayerDigests[0]]
+	rc, err := store.Blobs().Open(ctx, rec.LayerDigests[0])
+	if err != nil {
+		t.Fatalf("Blobs.Open: %v", err)
+	}
+	defer rc.Close()
 
-	store, err := New(ctx, Options{
-		DB:      pool,
-		DataDir: filepath.Join(t.TempDir(), "layers"),
-		Volumes: volBackend,
+	files := make(map[string]string)
+	var entries []SanitizedEntry
+	opts := SanitizeOptionsForLayer(rec.Config.Kind, rec.Config.Prefix, rec.Config.Prefix, strategy)
+	summary, err := StreamTar(ctx, rc, meta.MediaType, opts, func(entry SanitizedEntry, body io.Reader) error {
+		entries = append(entries, entry)
+		if body != nil {
+			raw, err := io.ReadAll(body)
+			if err != nil {
+				return err
+			}
+			files[entry.Path] = string(raw)
+		}
+		return nil
 	})
 	if err != nil {
-		t.Fatalf("New() error = %v", err)
+		t.Fatalf("StreamTar: %v", err)
 	}
-
-	addStandardOCIImage(
-		t,
-		store,
-		"oci://ubuntu:24.04",
-		"linux",
-		"amd64",
-		[]string{"PATH=/usr/local/bin:/usr/bin:/bin", "LANG=C.UTF-8"},
-		"/workspace",
-		"1000:1000",
-		[][]PackEntry{
-			{
-				regEntry("/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2", "glibc-ld", 0o755),
-				regEntry("/etc/old.conf", "remove-me", 0o644),
-				regEntry("/etc/conf.d/a.conf", "old-a", 0o644),
-				regEntry("/usr/bin/orig", "bin-data", 0o755),
-				{Path: "/usr/bin/hard", Kind: TarEntryHardlink, LinkTarget: "/usr/bin/orig"},
-			},
-			{
-				{Path: "/etc/old.conf", Kind: TarEntryWhiteout},
-				{Path: "/etc/conf.d", Kind: TarEntryOpaqueDir},
-				regEntry("/etc/conf.d/b.conf", "new-b", 0o644),
-			},
-		},
-	)
-
-	addBowlArtifact(t, store, "local://uv:0.6.12", Config{
-		Schema:  SchemaVersion,
-		Kind:    KindTool,
-		Name:    "uv",
-		Version: "0.6.12",
-		Prefix:  "/opt/bowl/tools/uv",
-		Compat:  Compat{OS: "linux", Arch: "amd64", ABI: ABIStatic},
-		Runtime: &RuntimeConfig{
-			Path: []string{"/opt/bowl/tools/uv/bin"},
-			Env:  map[string]string{"UV_CACHE_DIR": "/tmp/uv"},
-		},
-	}, []PackEntry{
-		regEntry("/opt/bowl/tools/uv/bin/uv", "uv-bin", 0o755),
-		{Path: "/opt/bowl/tools/uv/bin/uvx", Kind: TarEntrySymlink, Mode: 0o777, LinkTarget: "uv"},
-	})
-
-	addBowlArtifact(t, store, "local://python:3.12", Config{
-		Schema:  SchemaVersion,
-		Kind:    KindTool,
-		Name:    "python",
-		Version: "3.12",
-		Prefix:  "/opt/bowl/tools/python",
-		Compat:  Compat{OS: "linux", Arch: "amd64", ABI: ABIGlibc},
-		Runtime: &RuntimeConfig{
-			Path: []string{"/opt/bowl/tools/python/bin"},
-			Env:  map[string]string{"PYTHONUNBUFFERED": "1"},
-		},
-	}, []PackEntry{
-		regEntry("/opt/bowl/tools/python/bin/python3", "py-bin", 0o755),
-	})
-
-	addBowlArtifact(t, store, "local://skills:1.0", Config{
-		Schema:  SchemaVersion,
-		Kind:    KindData,
-		Name:    "skills",
-		Version: "1.0",
-		Prefix:  "/workspace/skills",
-		Compat:  Compat{OS: "any", Arch: "any", ABI: ABIAny},
-	}, []PackEntry{
-		regEntry("/workspace/skills/SKILL.md", "skill-doc", 0o644),
-	})
-
-	res1, err := store.Compose(ctx, ComposeSpec{
-		Rootfs: "oci://ubuntu:24.04",
-		Layers: []LayerMount{
-			{Ref: "local://uv:0.6.12"},
-			{Ref: "local://skills:1.0", MountPath: "/workspace/custom-skills"},
-		},
-	})
-	if err != nil {
-		t.Fatalf("Compose(1) error = %v", err)
-	}
-	if res1.CacheHit || res1.DetectedABI != ABIGlibc {
-		t.Fatalf("unexpected res1: %+v", res1)
-	}
-	if got := volBackend.materializeCalls.Load(); got != 2 {
-		t.Fatalf("materializeCalls after Compose(1) = %d, want 2 (rootfs checkpoint + stack top)", got)
-	}
-
-	tree1 := volBackend.getTree(res1.TreeID)
-	if _, ok := tree1.nodes["/etc/old.conf"]; ok {
-		t.Fatalf("whiteout failed to remove /etc/old.conf")
-	}
-	if _, ok := tree1.nodes["/etc/conf.d/a.conf"]; ok {
-		t.Fatalf("opaque dir failed to clear /etc/conf.d/a.conf")
-	}
-	if string(tree1.nodes["/etc/conf.d/b.conf"].Data) != "new-b" {
-		t.Fatalf("expected /etc/conf.d/b.conf == new-b")
-	}
-	if string(tree1.nodes["/usr/bin/hard"].Data) != "bin-data" {
-		t.Fatalf("expected hardlink /usr/bin/hard == bin-data")
-	}
-	if string(tree1.nodes["/opt/bowl/tools/uv/bin/uv"].Data) != "uv-bin" {
-		t.Fatalf("expected uv binary")
-	}
-	if tree1.nodes["/opt/bowl/tools/uv/bin/uvx"].SymlinkTarget != "uv" {
-		t.Fatalf("expected uvx symlink")
-	}
-	if string(tree1.nodes["/workspace/custom-skills/SKILL.md"].Data) != "skill-doc" {
-		t.Fatalf("expected remapped data file")
-	}
-	wantPath := []string{"/opt/bowl/tools/uv/bin", "/usr/local/bin", "/usr/bin", "/bin"}
-	if !slices.Equal(res1.Runtime.Path, wantPath) {
-		t.Fatalf("runtime.Path = %v, want %v", res1.Runtime.Path, wantPath)
-	}
-
-	res2, err := store.Compose(ctx, ComposeSpec{
-		Rootfs: "oci://ubuntu:24.04",
-		Layers: []LayerMount{
-			{Ref: "local://python:3.12"},
-		},
-	})
-	if err != nil {
-		t.Fatalf("Compose(2) error = %v", err)
-	}
-	if res2.CacheHit || res2.HitPrefixLen != 2 {
-		t.Fatalf("Compose(2) expected partial prefix hit of length 2 (rootfs blobs), got %+v", res2)
-	}
-	if got := volBackend.materializeCalls.Load(); got != 3 {
-		t.Fatalf("materializeCalls after Compose(2) = %d, want 3 (reused rootfs checkpoint)", got)
-	}
-
-	res3, err := store.Compose(ctx, ComposeSpec{
-		Rootfs: "oci://ubuntu:24.04",
-		Layers: []LayerMount{
-			{Ref: "local://uv:0.6.12"},
-			{Ref: "local://skills:1.0", MountPath: "/workspace/custom-skills"},
-		},
-		EnvOverrides: map[string]string{"UV_CACHE_DIR": "/custom/cache"},
-	})
-	if err != nil {
-		t.Fatalf("Compose(3) error = %v", err)
-	}
-	if !res3.CacheHit || res3.TreeID != res1.TreeID {
-		t.Fatalf("Compose(3) expected full hit returning %s, got %+v", res1.TreeID, res3)
-	}
-	if res3.Runtime.Env["UV_CACHE_DIR"] != "/custom/cache" {
-		t.Fatalf("EnvOverrides not applied on cache hit: %+v", res3.Runtime.Env)
-	}
-	if got := volBackend.materializeCalls.Load(); got != 3 {
-		t.Fatalf("materializeCalls after full hit = %d, want 3", got)
-	}
-
-	pruneRes, err := store.Prune(ctx, PruneOptions{KeepComposeEntries: 1})
-	if err != nil {
-		t.Fatalf("Prune(KeepComposeEntries: 1) error = %v", err)
-	}
-	if pruneRes.EvictedComposeEntries != 2 {
-		t.Fatalf("EvictedComposeEntries = %d, want 2", pruneRes.EvictedComposeEntries)
-	}
-	volBackend.mu.Lock()
-	reclaimedCount := len(volBackend.reclaimed)
-	volBackend.mu.Unlock()
-	if reclaimedCount != 2 {
-		t.Fatalf("ReclaimCachedTree calls = %d, want 2", reclaimedCount)
-	}
+	return files, entries, summary
 }
 
-func TestComposeColdCacheRootfsABIGate(t *testing.T) {
+func TestExtractModesAndPolicy(t *testing.T) {
 	pool := pgtest.OpenPool(t)
 	ctx := t.Context()
 	volBackend := newMockVolumeBackend()
@@ -768,223 +454,20 @@ func TestComposeColdCacheRootfsABIGate(t *testing.T) {
 		t.Fatalf("New() error = %v", err)
 	}
 
-	addStandardOCIImage(
-		t,
-		store,
-		"oci://alpine:3.21",
-		"linux",
-		"amd64",
-		[]string{"PATH=/usr/local/bin:/usr/bin:/bin"},
-		"/",
-		"",
-		[][]PackEntry{
-			{regEntry("/lib/ld-musl-x86_64.so.1", "musl-ld", 0o755)},
-		},
-	)
+	baseTree := newMockTree()
+	baseTree.putFile("/lib/ld-musl-x86_64.so.1", "musl", 0o755)
+	baseTree.putFile("/opt/bowl/tools/demo/bin/demo", "demo-v1", 0o755)
+	baseTree.link("/opt/bowl/tools/demo/bin/demo-hard", "/opt/bowl/tools/demo/bin/demo")
+	baseTree.putFile("/workspace/app/keep.txt", "keep", 0o644)
+	baseTree.putFile("/workspace/app/drop.txt", "drop", 0o644)
 
-	addBowlArtifact(t, store, "local://glibc-tool:1.0", Config{
-		Schema:  SchemaVersion,
-		Kind:    KindTool,
-		Name:    "glibc-tool",
-		Version: "1.0",
-		Prefix:  "/opt/bowl/tools/glibc-tool",
-		Compat:  Compat{OS: "linux", Arch: "amd64", ABI: ABIGlibc},
-	}, []PackEntry{
-		regEntry("/opt/bowl/tools/glibc-tool/bin/app", "elf", 0o755),
-	})
-
-	addBowlArtifact(t, store, "local://static-tool:1.0", Config{
-		Schema:  SchemaVersion,
-		Kind:    KindTool,
-		Name:    "static-tool",
-		Version: "1.0",
-		Prefix:  "/opt/bowl/tools/static-tool",
-		Compat:  Compat{OS: "linux", Arch: "amd64", ABI: ABIStatic},
-	}, []PackEntry{
-		regEntry("/opt/bowl/tools/static-tool/bin/app", "static-elf", 0o755),
-	})
-
-	if _, err := store.Compose(ctx, ComposeSpec{
-		Rootfs: "oci://alpine:3.21",
-		Layers: []LayerMount{{Ref: "local://glibc-tool:1.0"}},
-	}); !errors.Is(err, ErrIncompatible) {
-		t.Fatalf("Compose(alpine + glibc-tool) = %v, want ErrIncompatible", err)
-	}
-	if got := volBackend.materializeCalls.Load(); got != 1 {
-		t.Fatalf("materializeCalls = %d, want 1 (only rootfs checkpoint materialized before ABI gate)", got)
-	}
-
-	alpineRec, err := store.Get(ctx, "oci://alpine:3.21")
-	if err != nil || alpineRec.DetectedABI != ABIMusl {
-		t.Fatalf("alpine DetectedABI = (%q, %v), want musl", alpineRec.DetectedABI, err)
-	}
-
-	res, err := store.Compose(ctx, ComposeSpec{
-		Rootfs: "oci://alpine:3.21",
-		Layers: []LayerMount{{Ref: "local://static-tool:1.0"}},
-	})
-	if err != nil {
-		t.Fatalf("Compose(alpine + static-tool) error = %v", err)
-	}
-	if res.HitPrefixLen != 1 {
-		t.Fatalf("expected reuse of cached alpine checkpoint (HitPrefixLen=1), got %+v", res)
-	}
-	if got := volBackend.materializeCalls.Load(); got != 2 {
-		t.Fatalf("materializeCalls = %d, want 2", got)
-	}
-}
-
-func TestComposeSingleflightConcurrency(t *testing.T) {
-	pool := pgtest.OpenPool(t)
-	ctx := t.Context()
-	volBackend := newMockVolumeBackend()
-	volBackend.materializeDelay = 40 * time.Millisecond
-
-	store, err := New(ctx, Options{
-		DB:      pool,
-		DataDir: filepath.Join(t.TempDir(), "layers"),
-		Volumes: volBackend,
-	})
-	if err != nil {
-		t.Fatalf("New() error = %v", err)
-	}
-
-	addBowlArtifact(t, store, "local://data:1.0", Config{
-		Schema:  SchemaVersion,
-		Kind:    KindData,
-		Name:    "data",
-		Version: "1.0",
-		Prefix:  "/workspace/data",
-		Compat:  Compat{OS: "any", Arch: "any", ABI: ABIAny},
-	}, []PackEntry{
-		regEntry("/workspace/data/file.txt", "concurrent", 0o644),
-	})
-
-	const workers = 6
-	results := make([]ComposeResult, workers)
-	errs := make([]error, workers)
-	var wg sync.WaitGroup
-	wg.Add(workers)
-	for i := range workers {
-		go func(idx int) {
-			defer wg.Done()
-			results[idx], errs[idx] = store.Compose(ctx, ComposeSpec{
-				Layers: []LayerMount{{Ref: "local://data:1.0"}},
-			})
-		}(i)
-	}
-	wg.Wait()
-
-	for i := range workers {
-		if errs[i] != nil {
-			t.Fatalf("worker %d err = %v", i, errs[i])
-		}
-		if results[i].TreeID != results[0].TreeID {
-			t.Fatalf("worker %d TreeID = %s != %s", i, results[i].TreeID, results[0].TreeID)
-		}
-	}
-	if got := volBackend.materializeCalls.Load(); got != 1 {
-		t.Fatalf("singleflight materializeCalls = %d, want 1", got)
-	}
-}
-
-func TestComposeConflictStrategiesAndExtractModes(t *testing.T) {
-	pool := pgtest.OpenPool(t)
-	ctx := t.Context()
-	volBackend := newMockVolumeBackend()
-
-	store, err := New(ctx, Options{
-		DB:      pool,
-		DataDir: filepath.Join(t.TempDir(), "layers"),
-		Volumes: volBackend,
-	})
-	if err != nil {
-		t.Fatalf("New() error = %v", err)
-	}
-
-	addBowlArtifact(t, store, "local://base-data:1.0", Config{
-		Schema:  SchemaVersion,
-		Kind:    KindData,
-		Name:    "base-data",
-		Version: "1.0",
-		Prefix:  "/workspace/app",
-		Compat:  Compat{OS: "any", Arch: "any", ABI: ABIAny},
-	}, []PackEntry{
-		regEntry("/workspace/app/config.txt", "v1", 0o644),
-		regEntry("/workspace/app/remove.txt", "gone", 0o644),
-	})
-
-	addBowlArtifact(t, store, "local://upper-data:1.0", Config{
-		Schema:  SchemaVersion,
-		Kind:    KindData,
-		Name:    "upper-data",
-		Version: "1.0",
-		Prefix:  "/workspace/app",
-		Compat:  Compat{OS: "any", Arch: "any", ABI: ABIAny},
-	}, []PackEntry{
-		regEntry("/workspace/app/config.txt", "v2", 0o644),
-	})
-
-	if _, err := store.Compose(ctx, ComposeSpec{
-		Layers: []LayerMount{
-			{Ref: "local://base-data:1.0"},
-			{Ref: "local://upper-data:1.0", Strategy: StrategyStrict},
-		},
-	}); !errors.Is(err, ErrConflict) {
-		t.Fatalf("strict collision err = %v, want ErrConflict", err)
-	}
-
-	overRes, err := store.Compose(ctx, ComposeSpec{
-		Layers: []LayerMount{
-			{Ref: "local://base-data:1.0"},
-			{Ref: "local://upper-data:1.0", Strategy: StrategyOverwrite},
-		},
-	})
-	if err != nil {
-		t.Fatalf("overwrite compose error = %v", err)
-	}
-	if string(volBackend.getTree(overRes.TreeID).nodes["/workspace/app/config.txt"].Data) != "v2" {
-		t.Fatalf("overwrite did not update config.txt")
-	}
-
-	baseTreeID, _, err := volBackend.MaterializeTree(ctx, "", func(w TreeWriter) error {
-		if err := w.MkdirAll(ctx, "/lib", 0o755, 0, 0); err != nil {
-			return err
-		}
-		if err := w.WriteFile(ctx, "/lib/ld-musl-x86_64.so.1", strings.NewReader("musl"), 4, EntryMeta{Mode: 0o755}); err != nil {
-			return err
-		}
-		if err := w.MkdirAll(ctx, "/opt/bowl/tools/demo/bin", 0o755, 0, 0); err != nil {
-			return err
-		}
-		if err := w.WriteFile(ctx, "/opt/bowl/tools/demo/bin/demo", strings.NewReader("demo-v1"), 7, EntryMeta{Mode: 0o755}); err != nil {
-			return err
-		}
-		if err := w.MkdirAll(ctx, "/workspace/app", 0o755, 0, 0); err != nil {
-			return err
-		}
-		if err := w.WriteFile(ctx, "/workspace/app/keep.txt", strings.NewReader("keep"), 4, EntryMeta{Mode: 0o644}); err != nil {
-			return err
-		}
-		return w.WriteFile(ctx, "/workspace/app/drop.txt", strings.NewReader("drop"), 4, EntryMeta{Mode: 0o644})
-	})
-	if err != nil {
-		t.Fatalf("seed base tree: %v", err)
-	}
-
-	targetTreeID, _, err := volBackend.MaterializeTree(ctx, baseTreeID, func(w TreeWriter) error {
-		if err := w.Remove(ctx, "/workspace/app/drop.txt"); err != nil {
-			return err
-		}
-		return w.WriteFile(ctx, "/workspace/app/added.txt", strings.NewReader("added"), 5, EntryMeta{Mode: 0o644})
-	})
-	if err != nil {
-		t.Fatalf("seed target tree: %v", err)
-	}
+	headTree := baseTree.clone()
+	headTree.remove("/workspace/app/drop.txt")
+	headTree.putFile("/workspace/app/added.txt", "added", 0o644)
 
 	volID := volume.VolumeID("vol_01j9extracttest")
-	volBackend.putCommit(volID, "base", baseTreeID)
-	volBackend.putCommit(volID, "head", targetTreeID)
+	volBackend.putCommit(volID, "base", baseTree)
+	volBackend.putCommit(volID, "head", headTree)
 
 	subRec, err := store.Extract(ctx, ExtractOptions{
 		VolumeID: volID,
@@ -1002,6 +485,19 @@ func TestComposeConflictStrategiesAndExtractModes(t *testing.T) {
 	if subRec.Config.Kind != KindTool || subRec.Config.Provenance == nil || subRec.Config.Provenance.ExtractMode != ExtractModeSubpath {
 		t.Fatalf("unexpected subpath extract record: %+v", subRec)
 	}
+	subFiles, subEntries, _ := unpackArtifactFiles(t, store, subRec, StrategyStrict)
+	if subFiles["/opt/bowl/tools/demo/bin/demo"] != "demo-v1" {
+		t.Fatalf("subpath extracted file mismatch: %+v", subFiles)
+	}
+	var sawHardlink bool
+	for _, e := range subEntries {
+		if e.Kind == TarEntryHardlink && e.Path == "/opt/bowl/tools/demo/bin/demo-hard" && e.LinkTarget == "/opt/bowl/tools/demo/bin/demo" {
+			sawHardlink = true
+		}
+	}
+	if !sawHardlink {
+		t.Fatalf("subpath extract missing hardlink entry: %+v", subEntries)
+	}
 
 	wholeRec, err := store.Extract(ctx, ExtractOptions{
 		VolumeID: volID,
@@ -1015,6 +511,10 @@ func TestComposeConflictStrategiesAndExtractModes(t *testing.T) {
 	}
 	if wholeRec.Config.Kind != KindRootfs || wholeRec.DetectedABI != ABIMusl {
 		t.Fatalf("unexpected whole extract record: %+v", wholeRec)
+	}
+	wholeFiles, _, wholeSummary := unpackArtifactFiles(t, store, wholeRec, "")
+	if wholeSummary.DetectedABI != ABIMusl || wholeFiles["/workspace/app/keep.txt"] != "keep" {
+		t.Fatalf("unexpected whole unpack: summary=%+v files=%+v", wholeSummary, wholeFiles)
 	}
 
 	diffRec, err := store.Extract(ctx, ExtractOptions{
@@ -1032,37 +532,23 @@ func TestComposeConflictStrategiesAndExtractModes(t *testing.T) {
 	if diffRec.Config.Kind != KindData || diffRec.Config.Prefix != "/workspace/app" {
 		t.Fatalf("unexpected diff extract record: %+v", diffRec)
 	}
-
-	roundtrip, err := store.Compose(ctx, ComposeSpec{
-		Rootfs: "local://myrootfs:1.0.0",
-		Layers: []LayerMount{
-			{Ref: "local://app-patch:1.0.0", Strategy: StrategyPatch},
-		},
-	})
-	if err != nil {
-		t.Fatalf("Compose(whole + diff patch) error = %v", err)
+	diffFiles, diffEntries, _ := unpackArtifactFiles(t, store, diffRec, StrategyPatch)
+	if diffFiles["/workspace/app/added.txt"] != "added" {
+		t.Fatalf("diff missing added.txt: %+v", diffFiles)
 	}
-	rtTree := volBackend.getTree(roundtrip.TreeID)
-	if _, exists := rtTree.nodes["/workspace/app/drop.txt"]; exists {
-		t.Fatalf("diff patch failed to delete /workspace/app/drop.txt")
-	}
-	if string(rtTree.nodes["/workspace/app/added.txt"].Data) != "added" {
-		t.Fatalf("diff patch missing /workspace/app/added.txt")
-	}
-	if string(rtTree.nodes["/workspace/app/keep.txt"].Data) != "keep" {
-		t.Fatalf("diff patch lost /workspace/app/keep.txt")
-	}
-
-	suidTreeID, _, err := volBackend.MaterializeTree(ctx, "", func(w TreeWriter) error {
-		if err := w.MkdirAll(ctx, "/opt/bowl/tools/evil", 0o755, 0, 0); err != nil {
-			return err
+	var sawWhiteout bool
+	for _, e := range diffEntries {
+		if e.Kind == TarEntryWhiteout && e.WhiteoutTarget == "/workspace/app/drop.txt" {
+			sawWhiteout = true
 		}
-		return w.WriteFile(ctx, "/opt/bowl/tools/evil/su", strings.NewReader("x"), 1, EntryMeta{Mode: 0o4755})
-	})
-	if err != nil {
-		t.Fatalf("seed suid tree: %v", err)
 	}
-	volBackend.putCommit(volID, "evil", suidTreeID)
+	if !sawWhiteout {
+		t.Fatalf("diff missing whiteout for /workspace/app/drop.txt: %+v", diffEntries)
+	}
+
+	suidTree := newMockTree()
+	suidTree.putFile("/opt/bowl/tools/evil/su", "x", 0o4755)
+	volBackend.putCommit(volID, "evil", suidTree)
 	if _, err := store.Extract(ctx, ExtractOptions{
 		VolumeID: volID,
 		Ref:      "evil",
@@ -1073,5 +559,177 @@ func TestComposeConflictStrategiesAndExtractModes(t *testing.T) {
 		Compat:   Compat{OS: "linux", Arch: "amd64", ABI: ABIStatic},
 	}); !errors.Is(err, ErrPolicyViolation) {
 		t.Fatalf("Extract(setuid tool) = %v, want ErrPolicyViolation", err)
+	}
+}
+
+func TestGetBlobMetaAndRecordDetectedABI(t *testing.T) {
+	pool := pgtest.OpenPool(t)
+	ctx := t.Context()
+
+	store, err := New(ctx, Options{
+		DB:      pool,
+		DataDir: filepath.Join(t.TempDir(), "layers"),
+	})
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+
+	ociRec := addStandardOCIImage(
+		t,
+		store,
+		"oci://ubuntu:24.04",
+		"linux",
+		"amd64",
+		[]string{"PATH=/usr/bin:/bin"},
+		"/",
+		"",
+		[][]PackEntry{
+			{regEntry("/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2", "glibc-ld", 0o755)},
+			{regEntry("/etc/hello", "world", 0o644)},
+		},
+	)
+	if ociRec.DetectedABI != "" {
+		t.Fatalf("expected cold OCI artifact DetectedABI empty, got %q", ociRec.DetectedABI)
+	}
+
+	emptyMeta, err := store.GetBlobMeta(ctx, nil)
+	if err != nil || emptyMeta == nil || len(emptyMeta) != 0 {
+		t.Fatalf("GetBlobMeta(nil) = (%+v, %v), want empty non-nil map", emptyMeta, err)
+	}
+
+	missingDigest := digest.FromBytes([]byte("does-not-exist"))
+	metaMap, err := store.GetBlobMeta(ctx, []digest.Digest{
+		ociRec.LayerDigests[0],
+		ociRec.LayerDigests[0],
+		ociRec.LayerDigests[1],
+		missingDigest,
+	})
+	if err != nil {
+		t.Fatalf("GetBlobMeta() error = %v", err)
+	}
+	if len(metaMap) != 2 {
+		t.Fatalf("len(metaMap) = %d, want 2", len(metaMap))
+	}
+	b0 := metaMap[ociRec.LayerDigests[0]]
+	if b0.Digest != ociRec.LayerDigests[0] || b0.MediaType != MediaTypeLayerTarZstd || b0.Size <= 0 || b0.DiffID == "" || b0.DetectedABI != "" || b0.CreatedAt.IsZero() {
+		t.Fatalf("unexpected BlobRecord[0]: %+v", b0)
+	}
+	if _, ok := metaMap[missingDigest]; ok {
+		t.Fatalf("missing digest unexpectedly present in metaMap")
+	}
+
+	if _, err := store.GetBlobMeta(nil, ociRec.LayerDigests); !errors.Is(err, ErrNilContext) {
+		t.Fatalf("GetBlobMeta(nil ctx) = %v, want ErrNilContext", err)
+	}
+	if _, err := store.GetBlobMeta(ctx, []digest.Digest{"bad-digest"}); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("GetBlobMeta(bad digest) = %v, want ErrInvalidInput", err)
+	}
+
+	if err := store.RecordDetectedABI(ctx, ociRec.LayerDigests[0], []digest.Digest{ociRec.Digest}, ABIGlibc); err != nil {
+		t.Fatalf("RecordDetectedABI() error = %v", err)
+	}
+
+	metaAfter, err := store.GetBlobMeta(ctx, []digest.Digest{ociRec.LayerDigests[0]})
+	if err != nil {
+		t.Fatalf("GetBlobMeta(after) error = %v", err)
+	}
+	if metaAfter[ociRec.LayerDigests[0]].DetectedABI != ABIGlibc {
+		t.Fatalf("blob DetectedABI = %q, want glibc", metaAfter[ociRec.LayerDigests[0]].DetectedABI)
+	}
+	if metaAfter[ociRec.LayerDigests[0]].DiffID != b0.DiffID {
+		t.Fatalf("RecordDetectedABI clobbered DiffID: got %s want %s", metaAfter[ociRec.LayerDigests[0]].DiffID, b0.DiffID)
+	}
+	artAfter, err := store.Get(ctx, "oci://ubuntu:24.04")
+	if err != nil || artAfter.DetectedABI != ABIGlibc {
+		t.Fatalf("artifact DetectedABI = (%q, %v), want glibc", artAfter.DetectedABI, err)
+	}
+
+	if err := store.RecordDetectedABI(ctx, ociRec.LayerDigests[1], nil, ABIUnknown); err != nil {
+		t.Fatalf("RecordDetectedABI(blob only) error = %v", err)
+	}
+	metaBlob1, err := store.GetBlobMeta(ctx, []digest.Digest{ociRec.LayerDigests[1]})
+	if err != nil || metaBlob1[ociRec.LayerDigests[1]].DetectedABI != ABIUnknown {
+		t.Fatalf("blob[1] DetectedABI = (%q, %v), want unknown", metaBlob1[ociRec.LayerDigests[1]].DetectedABI, err)
+	}
+
+	if err := store.RecordDetectedABI(ctx, "", []digest.Digest{ociRec.Digest}, ABIMusl); err != nil {
+		t.Fatalf("RecordDetectedABI(artifact only) error = %v", err)
+	}
+	artMusl, err := store.Get(ctx, ociRec.Digest.String())
+	if err != nil || artMusl.DetectedABI != ABIMusl {
+		t.Fatalf("artifact DetectedABI after override = (%q, %v), want musl", artMusl.DetectedABI, err)
+	}
+
+	if err := store.RecordDetectedABI(nil, ociRec.LayerDigests[0], nil, ABIGlibc); !errors.Is(err, ErrNilContext) {
+		t.Fatalf("RecordDetectedABI(nil ctx) = %v, want ErrNilContext", err)
+	}
+	if err := store.RecordDetectedABI(ctx, ociRec.LayerDigests[0], nil, ABIAny); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("RecordDetectedABI(ABIAny) = %v, want ErrInvalidInput", err)
+	}
+	if err := store.RecordDetectedABI(ctx, "bad", nil, ABIGlibc); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("RecordDetectedABI(bad blob digest) = %v, want ErrInvalidInput", err)
+	}
+	if err := store.RecordDetectedABI(ctx, "", []digest.Digest{"bad"}, ABIGlibc); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("RecordDetectedABI(bad art digest) = %v, want ErrInvalidInput", err)
+	}
+}
+
+func TestPruneUnreferencedArtifactsAndBlobs(t *testing.T) {
+	pool := pgtest.OpenPool(t)
+	ctx := t.Context()
+
+	store, err := New(ctx, Options{
+		DB:      pool,
+		DataDir: filepath.Join(t.TempDir(), "layers"),
+	})
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+
+	keepRec := addBowlArtifact(t, store, "local://keep:1.0", Config{
+		Schema:  SchemaVersion,
+		Kind:    KindData,
+		Name:    "keep",
+		Version: "1.0",
+		Prefix:  "/workspace/keep",
+		Compat:  Compat{OS: "any", Arch: "any", ABI: ABIAny},
+	}, []PackEntry{
+		regEntry("/workspace/keep/a.txt", "keep-me", 0o644),
+	})
+
+	dropRec := addBowlArtifact(t, store, "local://drop:1.0", Config{
+		Schema:  SchemaVersion,
+		Kind:    KindData,
+		Name:    "drop",
+		Version: "1.0",
+		Prefix:  "/workspace/drop",
+		Compat:  Compat{OS: "any", Arch: "any", ABI: ABIAny},
+	}, []PackEntry{
+		regEntry("/workspace/drop/b.txt", "drop-me", 0o644),
+	})
+
+	if err := store.Delete(ctx, "local://drop:1.0"); err != nil {
+		t.Fatalf("Delete(ref) error = %v", err)
+	}
+
+	res, err := store.Prune(ctx, PruneOptions{})
+	if err != nil {
+		t.Fatalf("Prune() error = %v", err)
+	}
+	if res.DeletedArtifacts != 1 || res.DeletedBlobs != 3 || res.ReclaimedBytes <= 0 {
+		t.Fatalf("unexpected Prune result: %+v", res)
+	}
+
+	if _, err := store.Get(ctx, dropRec.Digest.String()); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("dropped artifact still found: %v", err)
+	}
+	if got, err := store.Get(ctx, keepRec.Digest.String()); err != nil || got.Digest != keepRec.Digest {
+		t.Fatalf("kept artifact missing after Prune: (%+v, %v)", got, err)
+	}
+	if exists, err := store.Blobs().Exists(ctx, keepRec.LayerDigests[0]); err != nil || !exists {
+		t.Fatalf("kept layer blob missing after Prune: (%v, %v)", exists, err)
+	}
+	if exists, err := store.Blobs().Exists(ctx, dropRec.LayerDigests[0]); err != nil || exists {
+		t.Fatalf("dropped layer blob still present after Prune: (%v, %v)", exists, err)
 	}
 }

@@ -19,19 +19,6 @@ func NewVolumeBackend(store *volume.Store) VolumeBackend {
 	return &volumeBackendAdapter{store: store}
 }
 
-func (a *volumeBackendAdapter) MaterializeTree(ctx context.Context, baseTreeID volume.TreeID, apply func(w TreeWriter) error) (volume.TreeID, volume.Usage, error) {
-	if apply == nil {
-		return "", volume.Usage{}, fmt.Errorf("%w: apply function must not be nil", ErrInvalidInput)
-	}
-	return a.store.MaterializeTree(ctx, baseTreeID, func(w *volume.TreeMaterializer) error {
-		return apply(&volumeTreeWriter{w: w})
-	})
-}
-
-func (a *volumeBackendAdapter) ReclaimCachedTree(ctx context.Context, treeID volume.TreeID) error {
-	return a.store.ReclaimCachedTree(ctx, treeID)
-}
-
 func (a *volumeBackendAdapter) ExportTree(ctx context.Context, req ExportTreeRequest, visit func(ExportedEntry) error) (ExportTreeResult, error) {
 	if visit == nil {
 		return ExportTreeResult{}, fmt.Errorf("%w: visit function must not be nil", ErrInvalidInput)
@@ -79,61 +66,4 @@ func (a *volumeBackendAdapter) ExportTree(ctx context.Context, req ExportTreeReq
 		}
 	}
 	return res, nil
-}
-
-type volumeTreeWriter struct {
-	w *volume.TreeMaterializer
-}
-
-func toVolumeEntryMeta(m EntryMeta) volume.EntryMeta {
-	return volume.EntryMeta{
-		Mode:   m.Mode,
-		UID:    m.UID,
-		GID:    m.GID,
-		Rdev:   m.Rdev,
-		Atime:  m.Atime,
-		Mtime:  m.Mtime,
-		Ctime:  m.Ctime,
-		Xattrs: m.Xattrs,
-	}
-}
-
-func (w *volumeTreeWriter) Stat(ctx context.Context, p string) (volume.Attr, bool, error) {
-	return w.w.Stat(ctx, p)
-}
-
-func (w *volumeTreeWriter) MkdirAll(ctx context.Context, p string, mode, uid, gid uint32) error {
-	return w.w.MkdirAll(ctx, p, mode, uid, gid)
-}
-
-func (w *volumeTreeWriter) Mkdir(ctx context.Context, p string, meta EntryMeta) error {
-	return w.w.Mkdir(ctx, p, toVolumeEntryMeta(meta))
-}
-
-func (w *volumeTreeWriter) WriteFile(ctx context.Context, p string, r io.Reader, size int64, meta EntryMeta) error {
-	return w.w.WriteFile(ctx, p, r, size, toVolumeEntryMeta(meta))
-}
-
-func (w *volumeTreeWriter) Symlink(ctx context.Context, p, target string, meta EntryMeta) error {
-	return w.w.Symlink(ctx, p, target, toVolumeEntryMeta(meta))
-}
-
-func (w *volumeTreeWriter) Mknod(ctx context.Context, p string, kind volume.EntryKind, meta EntryMeta) error {
-	return w.w.Mknod(ctx, p, kind, toVolumeEntryMeta(meta))
-}
-
-func (w *volumeTreeWriter) Link(ctx context.Context, p, targetPath string) error {
-	return w.w.Link(ctx, p, targetPath)
-}
-
-func (w *volumeTreeWriter) Remove(ctx context.Context, p string) error {
-	return w.w.Remove(ctx, p)
-}
-
-func (w *volumeTreeWriter) ClearDir(ctx context.Context, p string) error {
-	return w.w.ClearDir(ctx, p)
-}
-
-func (w *volumeTreeWriter) Flush(ctx context.Context) error {
-	return w.w.Flush(ctx)
 }

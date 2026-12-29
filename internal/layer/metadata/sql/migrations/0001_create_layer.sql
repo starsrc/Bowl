@@ -36,16 +36,3 @@ CREATE TABLE IF NOT EXISTS layer.refs (
     updated_at_ns   BIGINT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_layer_refs_digest ON layer.refs (digest);
-
-CREATE TABLE IF NOT EXISTS layer.compose_cache (
-    stack_digest    TEXT PRIMARY KEY,
-    parent_digest   TEXT NOT NULL DEFAULT '',
-    tree_id         TEXT NOT NULL UNIQUE,
-    usage_bytes     BIGINT NOT NULL DEFAULT 0 CHECK (usage_bytes >= 0),
-    usage_files     BIGINT NOT NULL DEFAULT 0 CHECK (usage_files >= 0),
-    runtime_json    JSONB NOT NULL DEFAULT '{}'::jsonb,
-    detected_abi    TEXT NOT NULL DEFAULT '',
-    created_at_ns   BIGINT NOT NULL,
-    last_used_at_ns BIGINT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_layer_compose_cache_last_used ON layer.compose_cache (last_used_at_ns);

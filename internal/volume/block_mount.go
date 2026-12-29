@@ -744,20 +744,6 @@ func (s *Store) ReadExtent(ctx context.Context, ext layer.FileExtent, dst []byte
 	return n, mapLayerErr(err)
 }
 
-func (s *Store) ReadExtentBatch(ctx context.Context, reqs []layer.ExtentReadRequest) ([]layer.ExtentReadResult, error) {
-	if ctx == nil {
-		return nil, ErrNilContext
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	results, err := s.layers.ReadExtentBatch(ctx, reqs)
-	for i := range results {
-		results[i].Err = mapLayerErr(results[i].Err)
-	}
-	return results, mapLayerErr(err)
-}
-
 func (s *Store) mountDeltaDir(volID VolumeID, mountID MountID) string {
 	if s.blockDataDir == "" {
 		return ""

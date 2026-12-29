@@ -39,7 +39,7 @@ func TestDefaultAndEffectivePaths(t *testing.T) {
 	if cfg.Server.ShutdownTimeout != 15*time.Second || cfg.Server.ReadHeaderTimeout != 10*time.Second || cfg.Server.IdleTimeout != 60*time.Second {
 		t.Fatalf("unexpected server defaults: %+v", cfg.Server)
 	}
-	if cfg.ObjectStore.MaxObjectSize != 64<<20 {
+	if cfg.ObjectStore.MaxObjectSize != 4<<20 {
 		t.Fatalf("unexpected objectstore defaults: max_object_size=%d", cfg.ObjectStore.MaxObjectSize)
 	}
 	if cfg.Volume.BlockDirectIO ||

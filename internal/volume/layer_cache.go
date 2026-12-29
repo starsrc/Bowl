@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"path/filepath"
 	"slices"
 	"sync"
@@ -87,17 +88,73 @@ func (l *keyedLocker[K]) lock(key K) (unlock func()) {
 	}
 }
 
-type errCaptureReader struct {
-	r   io.Reader
-	err error
+type extentStreamReader struct {
+	ctx     context.Context
+	objects objectstore.Reader
+	extents []objectstore.Extent
+	idx     int
+	off     int64
+	err     error
 }
 
-func (e *errCaptureReader) Read(p []byte) (int, error) {
-	n, err := e.r.Read(p)
-	if err != nil && !errors.Is(err, io.EOF) && e.err == nil {
-		e.err = err
+func newExtentStreamReader(ctx context.Context, objects objectstore.Reader, extents []objectstore.Extent) (*extentStreamReader, error) {
+	if ctx == nil {
+		return nil, ErrNilContext
 	}
-	return n, err
+	if objects == nil {
+		return nil, fmt.Errorf("%w: object store must not be nil", ErrInvalidInput)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	for i, ext := range extents {
+		if err := objectstore.ValidateKey(ext.Key); err != nil {
+			return nil, fmt.Errorf("%w: extent %d: %w", ErrIntegrityMismatch, i, err)
+		}
+		if ext.Offset < 0 || ext.Length < 0 || ext.Offset > math.MaxInt64-ext.Length {
+			return nil, fmt.Errorf("%w: extent %d has invalid range [%d, +%d)", ErrIntegrityMismatch, i, ext.Offset, ext.Length)
+		}
+	}
+	return &extentStreamReader{
+		ctx:     ctx,
+		objects: objects,
+		extents: extents,
+	}, nil
+}
+
+func (r *extentStreamReader) Read(p []byte) (int, error) {
+	if r.err != nil {
+		return 0, r.err
+	}
+	if err := r.ctx.Err(); err != nil {
+		r.err = err
+		return 0, err
+	}
+	if len(p) == 0 {
+		return 0, nil
+	}
+
+	for r.idx < len(r.extents) && r.off >= r.extents[r.idx].Length {
+		r.idx++
+		r.off = 0
+	}
+	if r.idx >= len(r.extents) {
+		return 0, io.EOF
+	}
+
+	ext := r.extents[r.idx]
+	toRead := min(int64(len(p)), ext.Length-r.off)
+	n, err := objectstore.ReadExact(r.ctx, r.objects, ext.Key, p[:toRead], ext.Offset+r.off)
+	r.off += int64(n)
+	if r.off >= ext.Length {
+		r.idx++
+		r.off = 0
+	}
+	if err != nil {
+		r.err = err
+		return n, err
+	}
+	return n, nil
 }
 
 func (s *Store) loadLayerCache(ctx context.Context, layerID layer.LayerID) (layerCacheEntry, error) {
@@ -190,17 +247,20 @@ func (s *Store) readRawTree(ctx context.Context, extents []objectstore.Extent) (
 
 func decodeFromExtents[T any](ctx context.Context, objects objectstore.Reader, extents []objectstore.Extent, decode func(io.Reader) (T, error)) (T, error) {
 	var zero T
-	er, err := objectstore.NewExtentReader(ctx, objects, extents)
+	r, err := newExtentStreamReader(ctx, objects, extents)
 	if err != nil {
 		return zero, err
 	}
-	cr := &errCaptureReader{r: io.NewSectionReader(er, 0, er.Size())}
-	out, err := decode(cr)
+	out, err := decode(r)
 	switch {
 	case err == nil:
 		return out, nil
-	case errors.Is(cr.err, objectstore.ErrNotFound) || errors.Is(err, objectstore.ErrNotFound):
+	case errors.Is(r.err, objectstore.ErrNotFound) || errors.Is(err, objectstore.ErrNotFound):
 		return zero, objectstore.ErrNotFound
+	case errors.Is(r.err, objectstore.ErrIntegrityMismatch):
+		return zero, fmt.Errorf("%w: %w", ErrIntegrityMismatch, r.err)
+	case r.err != nil:
+		return zero, r.err
 	case errors.Is(err, ext4meta.ErrInvalidFormat):
 		return zero, fmt.Errorf("%w: %w", ErrIntegrityMismatch, err)
 	default:

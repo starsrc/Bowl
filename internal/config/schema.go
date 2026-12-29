@@ -17,7 +17,7 @@ const (
 	DefaultServerReadHeaderTimeout = 10 * time.Second
 	DefaultServerIdleTimeout       = 60 * time.Second
 
-	DefaultObjectStoreMaxObjectSize int64 = 64 << 20
+	DefaultObjectStoreMaxObjectSize int64 = 4 << 20
 
 	DefaultVolumeMaxCachedImages          = 16
 	DefaultVolumeMaxBytes           int64 = 16 << 30

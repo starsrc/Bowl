@@ -13,14 +13,6 @@ import (
 	"github.com/starsrc/bowl/internal/objectstore"
 )
 
-type packSegment struct {
-	Ino          Ino
-	FileOffset   int64
-	Length       int64
-	Key          objectstore.ObjectKey
-	ObjectOffset int64
-}
-
 func validateFileExtentItem(ext FileExtent, idx int) error {
 	if err := objectstore.ValidateKey(ext.Key); err != nil {
 		return fmt.Errorf("%w: extent %d invalid key: %w", ErrInvalidInput, idx, err)
@@ -293,68 +285,34 @@ func readAtExtents(ctx context.Context, s objectstore.Reader, extents []FileExte
 		return extents[i].FileOffset+extents[i].Length > off
 	})
 
-	type readPiece struct {
-		length int
-		isHole bool
-		reqIdx int
-	}
-
-	var pieces []readPiece
-	var objReqs []objectstore.ReadRequest
-	planned := int64(0)
-	for planned < want {
-		curOff := off + planned
-		remaining := want - planned
+	readTotal := 0
+	for int64(readTotal) < want {
+		curOff := off + int64(readTotal)
+		remaining := want - int64(readTotal)
 
 		if idx >= len(extents) {
-			clear(dst[planned : planned+remaining])
-			pieces = append(pieces, readPiece{length: int(remaining), isHole: true})
-			planned += remaining
+			clear(dst[readTotal : readTotal+int(remaining)])
+			readTotal += int(remaining)
 			break
 		}
 
 		ext := extents[idx]
 		if curOff < ext.FileOffset {
 			holeLen := min(ext.FileOffset-curOff, remaining)
-			clear(dst[planned : planned+holeLen])
-			pieces = append(pieces, readPiece{length: int(holeLen), isHole: true})
-			planned += holeLen
+			clear(dst[readTotal : readTotal+int(holeLen)])
+			readTotal += int(holeLen)
 			continue
 		}
 
 		inExtOff := curOff - ext.FileOffset
 		toRead := min(ext.Length-inExtOff, remaining)
-		reqIdx := len(objReqs)
-		objReqs = append(objReqs, objectstore.ReadRequest{
-			Key:    ext.Key,
-			Offset: ext.ObjectOffset + inExtOff,
-			Dst:    dst[planned : planned+toRead],
-		})
-		pieces = append(pieces, readPiece{length: int(toRead), reqIdx: reqIdx})
-		planned += toRead
+		n, err := readObjectExact(ctx, s, ext.Key, dst[readTotal:readTotal+int(toRead)], ext.ObjectOffset+inExtOff)
+		readTotal += n
+		if err != nil {
+			return readTotal, err
+		}
 		if curOff+toRead >= ext.FileOffset+ext.Length {
 			idx++
-		}
-	}
-
-	readTotal := 0
-	if len(objReqs) == 0 {
-		readTotal = int(planned)
-	} else {
-		objRes, err := objectstore.ReadBatchExact(ctx, s, objReqs)
-		if err != nil {
-			return 0, wrapObjectIntegrityErr(err)
-		}
-		for _, p := range pieces {
-			if p.isHole {
-				readTotal += p.length
-				continue
-			}
-			res := objRes[p.reqIdx]
-			readTotal += res.N
-			if res.Err != nil {
-				return readTotal, wrapObjectIntegrityErr(res.Err)
-			}
 		}
 	}
 
@@ -403,86 +361,6 @@ func (s *Store) ReadExtent(ctx context.Context, ext FileExtent, dst []byte, relO
 		return n, io.EOF
 	}
 	return n, nil
-}
-
-func (s *Store) ReadExtentBatch(ctx context.Context, reqs []ExtentReadRequest) ([]ExtentReadResult, error) {
-	if ctx == nil {
-		return nil, ErrNilContext
-	}
-	if s.objects == nil {
-		return nil, fmt.Errorf("%w: store must not be nil", ErrInvalidInput)
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	if len(reqs) == 0 {
-		return nil, nil
-	}
-
-	type plannedReq struct {
-		reqIdx int
-		hitEOF bool
-	}
-
-	results := make([]ExtentReadResult, len(reqs))
-	objReqs := make([]objectstore.ReadRequest, 0, len(reqs))
-	planned := make([]plannedReq, 0, len(reqs))
-
-	for i, req := range reqs {
-		if err := validateFileExtentItem(req.Extent, 0); err != nil {
-			results[i].Err = err
-			continue
-		}
-		if req.RelOff < 0 {
-			results[i].Err = fmt.Errorf("%w: negative relative offset %d", ErrOutOfRange, req.RelOff)
-			continue
-		}
-		if len(req.Dst) == 0 {
-			continue
-		}
-		if req.RelOff >= req.Extent.Length {
-			results[i].Err = io.EOF
-			continue
-		}
-
-		avail := req.Extent.Length - req.RelOff
-		want := int64(len(req.Dst))
-		hitEOF := false
-		if want > avail {
-			want = avail
-			hitEOF = true
-		}
-
-		objReqs = append(objReqs, objectstore.ReadRequest{
-			Key:    req.Extent.Key,
-			Offset: req.Extent.ObjectOffset + req.RelOff,
-			Dst:    req.Dst[:want],
-		})
-		planned = append(planned, plannedReq{
-			reqIdx: i,
-			hitEOF: hitEOF,
-		})
-	}
-
-	if len(objReqs) == 0 {
-		return results, nil
-	}
-
-	objRes, err := objectstore.ReadBatchExact(ctx, s.objects, objReqs)
-	if err != nil {
-		return results, wrapObjectIntegrityErr(err)
-	}
-
-	for j, p := range planned {
-		res := objRes[j]
-		outErr := wrapObjectIntegrityErr(res.Err)
-		if outErr == nil && p.hitEOF {
-			outErr = io.EOF
-		}
-		results[p.reqIdx] = ExtentReadResult{N: res.N, Err: outErr}
-	}
-
-	return results, nil
 }
 
 func wrapObjectIntegrityErr(err error) error {
@@ -546,113 +424,4 @@ func diffObjectKeys(oldKeys, newKeys []string) (added []string, removed []string
 	removed = append(removed, oldNorm[i:]...)
 	added = append(added, newNorm[j:]...)
 	return added, removed
-}
-
-func mapPackedSegments(segments []packSegment, packed []objectstore.Extent) (map[Ino][]FileExtent, error) {
-	var segTotal int64
-	for i, seg := range segments {
-		if seg.Ino == 0 {
-			return nil, fmt.Errorf("%w: pack segment %d has zero ino", ErrInvalidInput, i)
-		}
-		if seg.FileOffset < 0 {
-			return nil, fmt.Errorf("%w: pack segment %d has negative file offset %d", ErrInvalidInput, i, seg.FileOffset)
-		}
-		if seg.Length <= 0 {
-			return nil, fmt.Errorf("%w: pack segment %d has non-positive length %d", ErrInvalidInput, i, seg.Length)
-		}
-		if seg.ObjectOffset < 0 {
-			return nil, fmt.Errorf("%w: pack segment %d has negative object offset %d", ErrInvalidInput, i, seg.ObjectOffset)
-		}
-		if seg.FileOffset > math.MaxInt64-seg.Length {
-			return nil, fmt.Errorf("%w: pack segment %d file range overflows int64", ErrInvalidInput, i)
-		}
-		if seg.ObjectOffset > math.MaxInt64-seg.Length {
-			return nil, fmt.Errorf("%w: pack segment %d object range overflows int64", ErrInvalidInput, i)
-		}
-		if segTotal > math.MaxInt64-seg.Length {
-			return nil, fmt.Errorf("%w: total pack segments length overflows int64", ErrInvalidInput)
-		}
-		segTotal += seg.Length
-	}
-
-	var packedTotal int64
-	for i, ext := range packed {
-		if err := objectstore.ValidateKey(ext.Key); err != nil {
-			return nil, fmt.Errorf("%w: packed extent %d invalid key: %w", ErrInvalidInput, i, err)
-		}
-		if ext.Offset < 0 {
-			return nil, fmt.Errorf("%w: packed extent %d has negative offset %d", ErrInvalidInput, i, ext.Offset)
-		}
-		if ext.Length < 0 {
-			return nil, fmt.Errorf("%w: packed extent %d has negative length %d", ErrInvalidInput, i, ext.Length)
-		}
-		if ext.Offset > math.MaxInt64-ext.Length {
-			return nil, fmt.Errorf("%w: packed extent %d range overflows int64", ErrInvalidInput, i)
-		}
-		if packedTotal > math.MaxInt64-ext.Length {
-			return nil, fmt.Errorf("%w: total packed extents length overflows int64", ErrInvalidInput)
-		}
-		packedTotal += ext.Length
-	}
-
-	if segTotal != packedTotal {
-		return nil, fmt.Errorf(
-			"%w: packed total length %d does not match segments total length %d",
-			ErrIntegrityMismatch,
-			packedTotal,
-			segTotal,
-		)
-	}
-
-	result := make(map[Ino][]FileExtent)
-	if len(segments) == 0 {
-		return result, nil
-	}
-
-	pIdx := 0
-	var pConsumed int64
-	for _, seg := range segments {
-		segRemaining := seg.Length
-		curFileOff := seg.FileOffset
-		for segRemaining > 0 {
-			for pIdx < len(packed) && packed[pIdx].Length-pConsumed == 0 {
-				pIdx++
-				pConsumed = 0
-			}
-			if pIdx >= len(packed) {
-				return nil, fmt.Errorf("%w: packed extents exhausted prematurely", ErrIntegrityMismatch)
-			}
-			p := packed[pIdx]
-			take := min(segRemaining, p.Length-pConsumed)
-			result[seg.Ino] = append(result[seg.Ino], FileExtent{
-				FileOffset:   curFileOff,
-				Length:       take,
-				Key:          p.Key,
-				ObjectOffset: p.Offset + pConsumed,
-			})
-			curFileOff += take
-			segRemaining -= take
-			pConsumed += take
-			if pConsumed == p.Length {
-				pIdx++
-				pConsumed = 0
-			}
-		}
-	}
-
-	for ino, exts := range result {
-		slices.SortFunc(exts, compareFileExtents)
-		if err := validateExtentList(exts); err != nil {
-			return nil, fmt.Errorf("ino %d: %w", ino, err)
-		}
-		result[ino] = mergeAdjacentExtents(exts)
-	}
-	return result, nil
-}
-
-func compareFileExtents(a, b FileExtent) int {
-	if c := cmp.Compare(a.FileOffset, b.FileOffset); c != 0 {
-		return c
-	}
-	return cmp.Compare(a.Length, b.Length)
 }

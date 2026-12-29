@@ -1819,56 +1819,6 @@ func TestExportTreeAndReadExtent(t *testing.T) {
 		t.Fatalf("ReadExtent(invalid extent) error = %v, want ErrInvalidInput", err)
 	}
 
-	if _, err := s.ReadExtentBatch(nil, nil); !errors.Is(err, layer.ErrNilContext) {
-		t.Fatalf("ReadExtentBatch(nil ctx) error = %v, want ErrNilContext", err)
-	}
-	if res, err := s.ReadExtentBatch(ctx, nil); err != nil || res != nil {
-		t.Fatalf("ReadExtentBatch(empty) = (%+v, %v), want (nil, nil)", res, err)
-	}
-	batchRecon := make([]byte, len(multiData))
-	batchReqs := make([]layer.ExtentReadRequest, 0, len(multiNode.Extents)+2)
-	for _, ext := range multiNode.Extents {
-		batchReqs = append(batchReqs, layer.ExtentReadRequest{
-			Extent: ext,
-			RelOff: 0,
-			Dst:    batchRecon[ext.FileOffset : ext.FileOffset+ext.Length],
-		})
-	}
-	overBatch := make([]byte, 300)
-	truncExt := firstExt
-	truncExt.Length += 50
-	truncBatch := make([]byte, 300)
-	batchReqs = append(batchReqs,
-		layer.ExtentReadRequest{Extent: firstExt, RelOff: tailOff, Dst: overBatch},
-		layer.ExtentReadRequest{Extent: firstExt, RelOff: -1, Dst: make([]byte, 4)},
-		layer.ExtentReadRequest{Extent: truncExt, RelOff: tailOff, Dst: truncBatch},
-	)
-	batchRes, err := s.ReadExtentBatch(ctx, batchReqs)
-	if err != nil {
-		t.Fatalf("ReadExtentBatch() error = %v", err)
-	}
-	if len(batchRes) != len(batchReqs) {
-		t.Fatalf("len(batchRes) = %d, want %d", len(batchRes), len(batchReqs))
-	}
-	for i, ext := range multiNode.Extents {
-		if batchRes[i].Err != nil || int64(batchRes[i].N) != ext.Length {
-			t.Fatalf("batchRes[%d] = %+v, want (%d, nil)", i, batchRes[i], ext.Length)
-		}
-	}
-	if !bytes.Equal(batchRecon, multiData) {
-		t.Fatalf("ReadExtentBatch reconstructed data mismatch")
-	}
-	eofIdx := len(multiNode.Extents)
-	if batchRes[eofIdx].N != 100 || !errors.Is(batchRes[eofIdx].Err, io.EOF) || !bytes.Equal(overBatch[:100], multiData[tailOff:firstExt.Length]) {
-		t.Fatalf("batchRes[eof] = %+v, want (100, io.EOF)", batchRes[eofIdx])
-	}
-	if !errors.Is(batchRes[eofIdx+1].Err, layer.ErrOutOfRange) {
-		t.Fatalf("batchRes[negOff].Err = %v, want ErrOutOfRange", batchRes[eofIdx+1].Err)
-	}
-	if batchRes[eofIdx+2].N != 100 || !errors.Is(batchRes[eofIdx+2].Err, layer.ErrIntegrityMismatch) {
-		t.Fatalf("batchRes[trunc] = %+v, want (100, ErrIntegrityMismatch)", batchRes[eofIdx+2])
-	}
-
 	if err := s.Delete(ctx, lm.ID); err != nil {
 		t.Fatalf("Delete() error = %v", err)
 	}
@@ -2151,8 +2101,25 @@ func TestWriteFilesBatch(t *testing.T) {
 	if !bytes.Equal(readAllFile(t, s, base.ID, f3.Ino), d3) {
 		t.Fatalf("f3 mismatch after WriteFilesBatch")
 	}
-	if gotObjs := env.counts(t).storeObjects; gotObjs != 2 {
-		t.Fatalf("packed storeObjects = %d, want 2 for 90KB across 64KB MaxObjectSize", gotObjs)
+	if gotObjs := env.counts(t).storeObjects; gotObjs != 3 {
+		t.Fatalf("independent storeObjects = %d, want 3 for 3 files under 64KB MaxObjectSize", gotObjs)
+	}
+	exportedBase, err := s.ExportTree(ctx, base.ID)
+	if err != nil {
+		t.Fatalf("ExportTree(base) error = %v", err)
+	}
+	fileKeys := make(map[objectstore.ObjectKey]layer.Ino)
+	for _, node := range exportedBase {
+		if node.Attr.Ino != f1.Ino && node.Attr.Ino != f2.Ino && node.Attr.Ino != f3.Ino {
+			continue
+		}
+		if len(node.Extents) != 1 || node.Extents[0].ObjectOffset != 0 {
+			t.Fatalf("ino %d extents = %+v, want 1 extent at ObjectOffset=0", node.Attr.Ino, node.Extents)
+		}
+		if prevIno, dup := fileKeys[node.Extents[0].Key]; dup {
+			t.Fatalf("inos %d and %d unexpectedly share object key %s", prevIno, node.Attr.Ino, node.Extents[0].Key)
+		}
+		fileKeys[node.Extents[0].Key] = node.Attr.Ino
 	}
 
 	beforeCount := env.counts(t).storeObjects

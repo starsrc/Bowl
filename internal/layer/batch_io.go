@@ -7,11 +7,15 @@ import (
 	"io"
 	"math"
 	"slices"
+	"sync"
+	"sync/atomic"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/starsrc/bowl/internal/layer/metadata/sqlcgen"
 	"github.com/starsrc/bowl/internal/objectstore"
 )
+
+const writeBatchPutConcurrency = 16
 
 type exactSizeReader struct {
 	idx      int
@@ -89,19 +93,73 @@ type batchInodeState struct {
 	modified   bool
 }
 
-func fileExtentsToObjectExtents(exts []FileExtent) []objectstore.Extent {
-	if len(exts) == 0 {
-		return nil
+type batchPutTask struct {
+	writeIdx int
+	reader   *exactSizeReader
+}
+
+func (s *Store) putBatchWrites(ctx context.Context, tasks []batchPutTask, totalWrites int) ([][]objectstore.Extent, error) {
+	if len(tasks) == 0 {
+		return nil, nil
 	}
-	out := make([]objectstore.Extent, len(exts))
-	for i, e := range exts {
-		out[i] = objectstore.Extent{
-			Key:    e.Key,
-			Offset: e.ObjectOffset,
-			Length: e.Length,
+	results := make([][]objectstore.Extent, totalWrites)
+	if len(tasks) == 1 {
+		exts, err := s.objects.Put(ctx, tasks[0].reader)
+		if err != nil {
+			objectstore.CleanupPutObjects(s.objects, exts)
+			return nil, err
 		}
+		results[tasks[0].writeIdx] = exts
+		return results, nil
 	}
-	return out
+
+	putCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	var (
+		next         atomic.Int64
+		firstErrOnce sync.Once
+		firstErr     error
+		wg           sync.WaitGroup
+	)
+	workers := min(len(tasks), writeBatchPutConcurrency)
+	wg.Add(workers)
+	for range workers {
+		go func() {
+			defer wg.Done()
+			for {
+				idx := int(next.Add(1) - 1)
+				if idx >= len(tasks) {
+					return
+				}
+				if putCtx.Err() != nil {
+					return
+				}
+				t := tasks[idx]
+				exts, err := s.objects.Put(putCtx, t.reader)
+				if err != nil {
+					objectstore.CleanupPutObjects(s.objects, exts)
+					firstErrOnce.Do(func() {
+						firstErr = err
+						cancel()
+					})
+					return
+				}
+				results[t.writeIdx] = exts
+			}
+		}()
+	}
+	wg.Wait()
+
+	if firstErr != nil {
+		objectstore.CleanupPutObjects(s.objects, results...)
+		return nil, firstErr
+	}
+	if err := ctx.Err(); err != nil {
+		objectstore.CleanupPutObjects(s.objects, results...)
+		return nil, err
+	}
+	return results, nil
 }
 
 func (s *Store) precheckWritableRegularBatch(ctx context.Context, id LayerID, uniqInos []Ino) error {
@@ -141,11 +199,7 @@ func (s *Store) WriteFilesBatch(ctx context.Context, id LayerID, writes []FileDa
 	}
 
 	uniqInos := make([]Ino, 0, len(writes))
-	var (
-		segments []packSegment
-		readers  []io.Reader
-		totalPut int64
-	)
+	var tasks []batchPutTask
 	for i, w := range writes {
 		if err := validateIno(w.Ino); err != nil {
 			return err
@@ -183,20 +237,14 @@ func (s *Store) WriteFilesBatch(ctx context.Context, id LayerID, writes []FileDa
 			if w.Reader == nil {
 				return fmt.Errorf("%w: write %d reader must not be nil", ErrInvalidInput, i)
 			}
-			if totalPut > math.MaxInt64-w.Size {
-				return fmt.Errorf("%w: total batch write size overflows int64", ErrInvalidInput)
-			}
-			totalPut += w.Size
-			segments = append(segments, packSegment{
-				Ino:        Ino(i + 1),
-				FileOffset: 0,
-				Length:     w.Size,
-			})
-			readers = append(readers, &exactSizeReader{
-				idx:      i,
-				ino:      w.Ino,
-				r:        w.Reader,
-				expected: w.Size,
+			tasks = append(tasks, batchPutTask{
+				writeIdx: i,
+				reader: &exactSizeReader{
+					idx:      i,
+					ino:      w.Ino,
+					r:        w.Reader,
+					expected: w.Size,
+				},
 			})
 		}
 		uniqInos = append(uniqInos, w.Ino)
@@ -211,22 +259,9 @@ func (s *Store) WriteFilesBatch(ctx context.Context, id LayerID, writes []FileDa
 		return nil
 	}
 
-	var (
-		putExtents []objectstore.Extent
-		mapped     map[Ino][]FileExtent
-	)
-	if len(readers) > 0 {
-		var err error
-		putExtents, err = s.objects.Put(ctx, io.MultiReader(readers...))
-		if err != nil {
-			objectstore.CleanupPutObjects(s.objects, putExtents)
-			return err
-		}
-		mapped, err = mapPackedSegments(segments, putExtents)
-		if err != nil {
-			objectstore.CleanupPutObjects(s.objects, putExtents)
-			return err
-		}
+	putResults, err := s.putBatchWrites(ctx, tasks, len(writes))
+	if err != nil {
+		return err
 	}
 
 	nowNS := s.nowNS()
@@ -301,8 +336,7 @@ func (s *Store) WriteFilesBatch(ctx context.Context, id LayerID, writes []FileDa
 					st.curExtents = []FileExtent{}
 					st.curSize = w.Offset
 				} else {
-					writeObjExts := fileExtentsToObjectExtents(mapped[Ino(i+1)])
-					newExts, writeEnd, err := applyWriteExtents(nil, w.Offset, writeObjExts)
+					newExts, writeEnd, err := applyWriteExtents(nil, w.Offset, putResults[i])
 					if err != nil {
 						return err
 					}
@@ -315,8 +349,7 @@ func (s *Store) WriteFilesBatch(ctx context.Context, id LayerID, writes []FileDa
 			if w.Size == 0 {
 				continue
 			}
-			writeObjExts := fileExtentsToObjectExtents(mapped[Ino(i+1)])
-			newExts, writeEnd, err := applyWriteExtents(st.curExtents, w.Offset, writeObjExts)
+			newExts, writeEnd, err := applyWriteExtents(st.curExtents, w.Offset, putResults[i])
 			if err != nil {
 				return err
 			}
@@ -419,10 +452,12 @@ func (s *Store) WriteFilesBatch(ctx context.Context, id LayerID, writes []FileDa
 		}
 
 		var unreferencedPutKeys []string
-		for _, ext := range putExtents {
-			k := string(ext.Key)
-			if _, ok := referencedKeys[k]; !ok {
-				unreferencedPutKeys = append(unreferencedPutKeys, k)
+		for _, exts := range putResults {
+			for _, ext := range exts {
+				k := string(ext.Key)
+				if _, ok := referencedKeys[k]; !ok {
+					unreferencedPutKeys = append(unreferencedPutKeys, k)
+				}
 			}
 		}
 		if len(unreferencedPutKeys) > 0 {
@@ -448,7 +483,7 @@ func (s *Store) WriteFilesBatch(ctx context.Context, id LayerID, writes []FileDa
 		}
 		return nil
 	}); err != nil {
-		objectstore.CleanupPutObjects(s.objects, putExtents)
+		objectstore.CleanupPutObjects(s.objects, putResults...)
 		return err
 	}
 

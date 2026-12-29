@@ -365,21 +365,13 @@ func TestEndToEndMultiRoundHotCommitReplayAndDiff(t *testing.T) {
 }
 
 type countingExtentReader struct {
-	inner      *Store
-	singleCnt  atomic.Int64
-	batchCnt   atomic.Int64
-	batchItems atomic.Int64
+	inner     *Store
+	singleCnt atomic.Int64
 }
 
 func (c *countingExtentReader) ReadExtent(ctx context.Context, ext layer.FileExtent, dst []byte, relOff int64) (int, error) {
 	c.singleCnt.Add(1)
 	return c.inner.ReadExtent(ctx, ext, dst, relOff)
-}
-
-func (c *countingExtentReader) ReadExtentBatch(ctx context.Context, reqs []layer.ExtentReadRequest) ([]layer.ExtentReadResult, error) {
-	c.batchCnt.Add(1)
-	c.batchItems.Add(int64(len(reqs)))
-	return c.inner.ReadExtentBatch(ctx, reqs)
 }
 
 func TestCoWAndSharedImageReadCoalescing(t *testing.T) {
@@ -467,8 +459,8 @@ func TestCoWAndSharedImageReadCoalescing(t *testing.T) {
 	if n, err := dev.ReadAt(bigBuf, int64(bigRun.StartLBA)*bs); err != nil || n != len(bigBuf) {
 		t.Fatalf("CoWDevice.ReadAt(bigRun) = (%d, %v), want (%d, nil)", n, err, len(bigBuf))
 	}
-	if gotSingle, gotBatch := counter.singleCnt.Load(), counter.batchCnt.Load(); gotSingle != 1 || gotBatch != 0 {
-		t.Errorf("CoWDevice clean bigRun calls = (single=%d, batch=%d), want (1, 0)", gotSingle, gotBatch)
+	if gotSingle := counter.singleCnt.Load(); gotSingle != 1 {
+		t.Errorf("CoWDevice clean bigRun calls = %d, want 1", gotSingle)
 	}
 	assertBytesEqual(t, "bigRun coalesced payload", bigBuf[:bigRun.ValidBytes], bigPayload[:bigRun.ValidBytes])
 
@@ -478,22 +470,19 @@ func TestCoWAndSharedImageReadCoalescing(t *testing.T) {
 		t.Fatalf("WriteAt(middle dirty block) error = %v", err)
 	}
 	counter.singleCnt.Store(0)
-	counter.batchCnt.Store(0)
 
 	mixedBuf := make([]byte, len(bigBuf))
 	if n, err := dev.ReadAt(mixedBuf, int64(bigRun.StartLBA)*bs); err != nil || n != len(mixedBuf) {
 		t.Fatalf("CoWDevice.ReadAt(mixed bigRun) = (%d, %v), want (%d, nil)", n, err, len(mixedBuf))
 	}
-	if gotSingle, gotBatch := counter.singleCnt.Load(), counter.batchCnt.Load(); gotSingle != 2 || gotBatch != 0 {
-		t.Errorf("CoWDevice mixed bigRun calls = (single=%d, batch=%d), want (2, 0)", gotSingle, gotBatch)
+	if gotSingle := counter.singleCnt.Load(); gotSingle != 2 {
+		t.Errorf("CoWDevice mixed bigRun calls = %d, want 2", gotSingle)
 	}
 	wantMixed := slices.Clone(bigBuf)
 	copy(wantMixed[4*bs:5*bs], dirtyBlk)
 	assertBytesEqual(t, "CoWDevice mixed bigRun", mixedBuf, wantMixed)
 
 	counter.singleCnt.Store(0)
-	counter.batchCnt.Store(0)
-	counter.batchItems.Store(0)
 
 	firstRun := bundle.DataRuns[0]
 	lastRun := bundle.DataRuns[len(bundle.DataRuns)-1]
@@ -503,11 +492,8 @@ func TestCoWAndSharedImageReadCoalescing(t *testing.T) {
 	if n, err := img.ReadAt(spanBuf, spanStart); err != nil || n != len(spanBuf) {
 		t.Fatalf("SharedImage.ReadAt(multi-run span) = (%d, %v), want (%d, nil)", n, err, len(spanBuf))
 	}
-	if gotBatch := counter.batchCnt.Load(); gotBatch != 1 {
-		t.Errorf("multi-run span batchCnt = %d, want 1", gotBatch)
-	}
-	if gotItems := counter.batchItems.Load(); gotItems < 2 {
-		t.Errorf("multi-run span batchItems = %d, want >= 2", gotItems)
+	if gotSingle := counter.singleCnt.Load(); gotSingle != int64(len(bundle.DataRuns)) {
+		t.Errorf("multi-run span singleCnt = %d, want %d", gotSingle, len(bundle.DataRuns))
 	}
 	for _, r := range bundle.DataRuns {
 		runOff := int64(r.StartLBA)*bs - spanStart + int64(r.BlockOffset)

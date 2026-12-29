@@ -15,7 +15,7 @@ database:
   url: ""
 
 objectstore:
-  max_object_size: 67108864
+  max_object_size: 4194304
 
 volume:
   block_data_dir: ""

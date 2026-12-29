@@ -155,14 +155,3 @@ type FileExtent struct {
 	Key          objectstore.ObjectKey `json:"k"`
 	ObjectOffset int64                 `json:"oo"`
 }
-
-type ExtentReadRequest struct {
-	Extent FileExtent
-	RelOff int64
-	Dst    []byte
-}
-
-type ExtentReadResult struct {
-	N   int
-	Err error
-}

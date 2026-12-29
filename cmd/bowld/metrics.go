@@ -72,20 +72,16 @@ func writeObjectStoreMetrics(tw *obs.TextWriter, st objectstore.Stats) {
 	tw.WriteCounter("bowl_objectstore_ops_total", []obs.Label{{Name: "op", Value: "put"}, {Name: "result", Value: "error"}}, float64(st.PutErrors))
 	tw.WriteCounter("bowl_objectstore_ops_total", []obs.Label{{Name: "op", Value: "read_at"}, {Name: "result", Value: "ok"}}, float64(st.ReadAtOps))
 	tw.WriteCounter("bowl_objectstore_ops_total", []obs.Label{{Name: "op", Value: "read_at"}, {Name: "result", Value: "error"}}, float64(st.ReadAtErrors))
-	tw.WriteCounter("bowl_objectstore_ops_total", []obs.Label{{Name: "op", Value: "read_batch"}, {Name: "result", Value: "ok"}}, float64(st.ReadBatchOps))
-	tw.WriteCounter("bowl_objectstore_ops_total", []obs.Label{{Name: "op", Value: "read_batch"}, {Name: "result", Value: "error"}}, float64(st.ReadBatchErrs))
 	tw.WriteCounter("bowl_objectstore_ops_total", []obs.Label{{Name: "op", Value: "delete"}, {Name: "result", Value: "ok"}}, float64(st.DeleteOps))
 	tw.WriteCounter("bowl_objectstore_ops_total", []obs.Label{{Name: "op", Value: "delete"}, {Name: "result", Value: "error"}}, float64(st.DeleteErrors))
 
 	tw.WriteHeader("bowl_objectstore_bytes_total", "counter", "Total objectstore bytes transferred by operation.")
 	tw.WriteCounter("bowl_objectstore_bytes_total", []obs.Label{{Name: "op", Value: "put"}}, float64(st.PutBytes))
 	tw.WriteCounter("bowl_objectstore_bytes_total", []obs.Label{{Name: "op", Value: "read_at"}}, float64(st.ReadAtBytes))
-	tw.WriteCounter("bowl_objectstore_bytes_total", []obs.Label{{Name: "op", Value: "read_batch"}}, float64(st.ReadBatchByte))
 
 	tw.WriteHeader("bowl_objectstore_op_duration_seconds", "histogram", "Objectstore operation duration in seconds.")
 	tw.WriteHistogram("bowl_objectstore_op_duration_seconds", []obs.Label{{Name: "op", Value: "put"}}, st.PutDuration.HistogramSnapshot())
 	tw.WriteHistogram("bowl_objectstore_op_duration_seconds", []obs.Label{{Name: "op", Value: "read_at"}}, st.ReadAtDur.HistogramSnapshot())
-	tw.WriteHistogram("bowl_objectstore_op_duration_seconds", []obs.Label{{Name: "op", Value: "read_batch"}}, st.ReadBatchDur.HistogramSnapshot())
 }
 
 func writeVolumeMetrics(tw *obs.TextWriter, store *volume.Store) {

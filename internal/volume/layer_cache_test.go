@@ -5,6 +5,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,6 +15,7 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/starsrc/bowl/internal/layer"
 	"github.com/starsrc/bowl/internal/objectstore"
@@ -566,6 +569,370 @@ func TestKeyedLocker(t *testing.T) {
 		}
 		if got := len(l.locks); got != 0 {
 			t.Errorf("len(locks) after contention = %d, want 0", got)
+		}
+	})
+}
+
+type stubObjectReader struct {
+	objects             map[objectstore.ObjectKey][]byte
+	maxReadChunk        int
+	returnEOFAtExactEnd bool
+	readAtCalls         int
+	errOnKey            map[objectstore.ObjectKey]error
+	onReadAt            func(call int, key objectstore.ObjectKey, off int64)
+}
+
+func (s *stubObjectReader) ReadAt(ctx context.Context, key objectstore.ObjectKey, dst []byte, off int64) (int, error) {
+	if ctx == nil {
+		return 0, objectstore.ErrNilContext
+	}
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	s.readAtCalls++
+	if s.onReadAt != nil {
+		s.onReadAt(s.readAtCalls, key, off)
+	}
+	if err := s.errOnKey[key]; err != nil {
+		return 0, err
+	}
+	data, ok := s.objects[key]
+	if !ok {
+		return 0, objectstore.ErrNotFound
+	}
+	if off < 0 {
+		return 0, objectstore.ErrOutOfRange
+	}
+	if len(dst) == 0 {
+		return 0, nil
+	}
+	if off >= int64(len(data)) {
+		return 0, io.EOF
+	}
+	avail := len(data) - int(off)
+	want := len(dst)
+	hitEOF := false
+	if want > avail {
+		want = avail
+		hitEOF = true
+	}
+	if s.maxReadChunk > 0 && want > s.maxReadChunk {
+		want = s.maxReadChunk
+		hitEOF = false
+	}
+	n := copy(dst[:want], data[off:off+int64(want)])
+	if hitEOF || (s.returnEOFAtExactEnd && int(off)+n == len(data)) {
+		return n, io.EOF
+	}
+	return n, nil
+}
+
+func TestExtentStreamReaderAndDecodeFromExtents(t *testing.T) {
+	ctx := t.Context()
+
+	t.Run("multi_extent_sequential_and_short_reads", func(t *testing.T) {
+		objA := []byte("prefix-AAAAAAAAAA-tail")
+		objB := []byte("xxBBBBBBBBBBBBBBBB")
+		objC := []byte("0123456789CCCCC")
+		stub := &stubObjectReader{
+			objects: map[objectstore.ObjectKey][]byte{
+				"obj-a": objA,
+				"obj-b": objB,
+				"obj-c": objC,
+			},
+			maxReadChunk:        3,
+			returnEOFAtExactEnd: true,
+		}
+		extents := []objectstore.Extent{
+			{Key: "obj-a", Offset: 0, Length: 0},
+			{Key: "obj-a", Offset: 7, Length: 10},
+			{Key: "obj-b", Offset: 0, Length: 0},
+			{Key: "obj-b", Offset: 2, Length: 16},
+			{Key: "obj-c", Offset: 10, Length: 5},
+			{Key: "obj-c", Offset: 0, Length: 0},
+		}
+		want := append(append([]byte("AAAAAAAAAA"), []byte("BBBBBBBBBBBBBBBB")...), []byte("CCCCC")...)
+
+		r1, err := newExtentStreamReader(ctx, stub, extents)
+		if err != nil {
+			t.Fatalf("newExtentStreamReader() error = %v", err)
+		}
+		got1, err := io.ReadAll(r1)
+		if err != nil {
+			t.Fatalf("io.ReadAll() error = %v", err)
+		}
+		if !bytes.Equal(got1, want) {
+			t.Fatalf("io.ReadAll() = %q, want %q", got1, want)
+		}
+
+		r2, err := newExtentStreamReader(ctx, stub, extents)
+		if err != nil {
+			t.Fatalf("newExtentStreamReader() error = %v", err)
+		}
+		var got2 []byte
+		buf := make([]byte, 7)
+		for {
+			n, readErr := r2.Read(buf)
+			got2 = append(got2, buf[:n]...)
+			if errors.Is(readErr, io.EOF) {
+				break
+			}
+			if readErr != nil {
+				t.Fatalf("Read(7) error = %v", readErr)
+			}
+		}
+		if !bytes.Equal(got2, want) {
+			t.Fatalf("small-buf Read() = %q, want %q", got2, want)
+		}
+	})
+
+	t.Run("empty_and_zero_length_extents", func(t *testing.T) {
+		stub := &stubObjectReader{objects: map[objectstore.ObjectKey][]byte{"obj-a": []byte("abc")}}
+		cases := []struct {
+			name    string
+			extents []objectstore.Extent
+		}{
+			{name: "nil", extents: nil},
+			{name: "empty", extents: []objectstore.Extent{}},
+			{name: "all_zero", extents: []objectstore.Extent{
+				{Key: "obj-a", Offset: 0, Length: 0},
+				{Key: "obj-a", Offset: 2, Length: 0},
+			}},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				r, err := newExtentStreamReader(ctx, stub, tc.extents)
+				if err != nil {
+					t.Fatalf("newExtentStreamReader(%s) error = %v", tc.name, err)
+				}
+				if n, err := r.Read(make([]byte, 8)); n != 0 || !errors.Is(err, io.EOF) {
+					t.Fatalf("Read(%s) = (%d, %v), want (0, io.EOF)", tc.name, n, err)
+				}
+				if _, err := decodeFromExtents(ctx, stub, tc.extents, ext4meta.DecodeRawTree); !errors.Is(err, ErrIntegrityMismatch) {
+					t.Fatalf("decodeFromExtents(%s) error = %v, want ErrIntegrityMismatch", tc.name, err)
+				}
+			})
+		}
+	})
+
+	t.Run("zero_length_buffer_no_io", func(t *testing.T) {
+		stub := &stubObjectReader{objects: map[objectstore.ObjectKey][]byte{"obj-a": []byte("abcdef")}}
+		r, err := newExtentStreamReader(ctx, stub, []objectstore.Extent{{Key: "obj-a", Offset: 0, Length: 6}})
+		if err != nil {
+			t.Fatalf("newExtentStreamReader() error = %v", err)
+		}
+		if n, err := r.Read(nil); n != 0 || err != nil {
+			t.Fatalf("Read(nil) = (%d, %v), want (0, nil)", n, err)
+		}
+		if n, err := r.Read([]byte{}); n != 0 || err != nil {
+			t.Fatalf("Read(empty) = (%d, %v), want (0, nil)", n, err)
+		}
+		if stub.readAtCalls != 0 {
+			t.Fatalf("readAtCalls after zero-len reads = %d, want 0", stub.readAtCalls)
+		}
+	})
+
+	t.Run("validation_and_sticky_error", func(t *testing.T) {
+		stub := &stubObjectReader{objects: map[objectstore.ObjectKey][]byte{"obj-a": []byte("abcdef")}}
+
+		var nilCtx context.Context
+		if _, err := newExtentStreamReader(nilCtx, stub, nil); !errors.Is(err, ErrNilContext) {
+			t.Fatalf("newExtentStreamReader(nil ctx) error = %v, want ErrNilContext", err)
+		}
+		if _, err := newExtentStreamReader(ctx, nil, nil); !errors.Is(err, ErrInvalidInput) {
+			t.Fatalf("newExtentStreamReader(nil store) error = %v, want ErrInvalidInput", err)
+		}
+
+		canceledCtx, cancel := context.WithCancel(ctx)
+		cancel()
+		if _, err := newExtentStreamReader(canceledCtx, stub, nil); !errors.Is(err, context.Canceled) {
+			t.Fatalf("newExtentStreamReader(canceled) error = %v, want context.Canceled", err)
+		}
+
+		badExtents := []struct {
+			name        string
+			extents     []objectstore.Extent
+			alsoInvalid bool
+		}{
+			{name: "empty_key", extents: []objectstore.Extent{{Key: "", Offset: 0, Length: 1}}, alsoInvalid: true},
+			{name: "bad_key", extents: []objectstore.Extent{{Key: "bad/key", Offset: 0, Length: 1}}, alsoInvalid: true},
+			{name: "neg_offset", extents: []objectstore.Extent{{Key: "obj-a", Offset: -1, Length: 1}}},
+			{name: "neg_length", extents: []objectstore.Extent{{Key: "obj-a", Offset: 0, Length: -1}}},
+			{name: "range_overflow", extents: []objectstore.Extent{{Key: "obj-a", Offset: math.MaxInt64 - 3, Length: 10}}},
+		}
+		for _, tc := range badExtents {
+			_, err := newExtentStreamReader(ctx, stub, tc.extents)
+			if !errors.Is(err, ErrIntegrityMismatch) {
+				t.Errorf("newExtentStreamReader(%s) error = %v, want ErrIntegrityMismatch", tc.name, err)
+			}
+			if tc.alsoInvalid && !errors.Is(err, objectstore.ErrInvalidInput) {
+				t.Errorf("newExtentStreamReader(%s) error = %v, want wrapped objectstore.ErrInvalidInput", tc.name, err)
+			}
+		}
+
+		missingStub := &stubObjectReader{objects: map[objectstore.ObjectKey][]byte{}}
+		r, err := newExtentStreamReader(ctx, missingStub, []objectstore.Extent{{Key: "missing", Offset: 0, Length: 4}})
+		if err != nil {
+			t.Fatalf("newExtentStreamReader() error = %v", err)
+		}
+		if _, err := r.Read(make([]byte, 4)); !errors.Is(err, objectstore.ErrNotFound) {
+			t.Fatalf("first Read() error = %v, want ErrNotFound", err)
+		}
+		callsAfterFirst := missingStub.readAtCalls
+		if _, err := r.Read(make([]byte, 4)); !errors.Is(err, objectstore.ErrNotFound) {
+			t.Fatalf("second Read() error = %v, want ErrNotFound", err)
+		}
+		if missingStub.readAtCalls != callsAfterFirst {
+			t.Fatalf("second Read() issued extra ReadAt calls: got %d, want %d", missingStub.readAtCalls, callsAfterFirst)
+		}
+	})
+
+	t.Run("decode_from_extents_zstd_and_errors", func(t *testing.T) {
+		now := time.Unix(1700000100, 0).UTC()
+		inodes := []layer.ExportedInode{
+			{
+				Attr: layer.Attr{
+					Ino:   layer.RootIno,
+					Kind:  layer.KindDir,
+					Mode:  0o755,
+					Nlink: 2,
+					Atime: now,
+					Mtime: now,
+					Ctime: now,
+				},
+				ParentIno: layer.RootIno,
+				Entries: []layer.DirEntry{
+					{Name: "hello.txt", Ino: 2, Kind: layer.KindRegular},
+				},
+			},
+			{
+				Attr: layer.Attr{
+					Ino:   2,
+					Kind:  layer.KindRegular,
+					Mode:  0o644,
+					Nlink: 1,
+					Size:  12,
+					Atime: now,
+					Mtime: now,
+					Ctime: now,
+				},
+				ParentIno: layer.RootIno,
+				Extents: []layer.FileExtent{
+					{FileOffset: 0, Length: 12, Key: "data-obj-1", ObjectOffset: 0},
+				},
+			},
+		}
+
+		rawCompressed, _, err := ext4meta.EncodeRawTree(inodes)
+		if err != nil {
+			t.Fatalf("EncodeRawTree() error = %v", err)
+		}
+		bundle, err := ext4meta.SynthesizeBundle(inodes, 128<<20)
+		if err != nil {
+			t.Fatalf("SynthesizeBundle() error = %v", err)
+		}
+		bundleCompressed, _, err := ext4meta.EncodeBundle(bundle)
+		if err != nil {
+			t.Fatalf("EncodeBundle() error = %v", err)
+		}
+
+		splitIntoExtents := func(prefix string, payload []byte) (map[objectstore.ObjectKey][]byte, []objectstore.Extent) {
+			cut1 := len(payload) / 3
+			cut2 := (2 * len(payload)) / 3
+			k1 := objectstore.ObjectKey(prefix + "-1")
+			k2 := objectstore.ObjectKey(prefix + "-2")
+			k3 := objectstore.ObjectKey(prefix + "-3")
+			objs := map[objectstore.ObjectKey][]byte{
+				k1: append([]byte("pad"), payload[:cut1]...),
+				k2: payload[cut1:cut2],
+				k3: append(append([]byte(nil), payload[cut2:]...), []byte("end")...),
+			}
+			exts := []objectstore.Extent{
+				{Key: k1, Offset: 3, Length: int64(cut1)},
+				{Key: k2, Offset: 0, Length: 0},
+				{Key: k2, Offset: 0, Length: int64(cut2 - cut1)},
+				{Key: k3, Offset: 0, Length: int64(len(payload) - cut2)},
+			}
+			return objs, exts
+		}
+
+		rawObjs, rawExts := splitIntoExtents("raw", rawCompressed)
+		rawStub := &stubObjectReader{objects: rawObjs, maxReadChunk: 5, returnEOFAtExactEnd: true}
+		gotInodes, err := decodeFromExtents(ctx, rawStub, rawExts, ext4meta.DecodeRawTree)
+		if err != nil {
+			t.Fatalf("decodeFromExtents(DecodeRawTree) error = %v", err)
+		}
+		if !reflect.DeepEqual(gotInodes, inodes) {
+			t.Fatalf("decodeFromExtents(DecodeRawTree) = %+v, want %+v", gotInodes, inodes)
+		}
+
+		bundleObjs, bundleExts := splitIntoExtents("bundle", bundleCompressed)
+		bundleStub := &stubObjectReader{objects: bundleObjs, maxReadChunk: 19, returnEOFAtExactEnd: true}
+		gotBundle, err := decodeFromExtents(ctx, bundleStub, bundleExts, ext4meta.DecodeBundle)
+		if err != nil {
+			t.Fatalf("decodeFromExtents(DecodeBundle) error = %v", err)
+		}
+		if !reflect.DeepEqual(gotBundle, bundle) {
+			t.Fatalf("decodeFromExtents(DecodeBundle) mismatch")
+		}
+
+		missingFirstObjs, missingFirstExts := splitIntoExtents("mf", rawCompressed)
+		delete(missingFirstObjs, "mf-1")
+		if _, err := decodeFromExtents(ctx, &stubObjectReader{objects: missingFirstObjs}, missingFirstExts, ext4meta.DecodeRawTree); !errors.Is(err, objectstore.ErrNotFound) {
+			t.Errorf("decodeFromExtents(missing first) error = %v, want objectstore.ErrNotFound", err)
+		}
+
+		missingSecondObjs, missingSecondExts := splitIntoExtents("ms", rawCompressed)
+		delete(missingSecondObjs, "ms-2")
+		if _, err := decodeFromExtents(ctx, &stubObjectReader{objects: missingSecondObjs}, missingSecondExts, ext4meta.DecodeRawTree); !errors.Is(err, objectstore.ErrNotFound) {
+			t.Errorf("decodeFromExtents(missing second) error = %v, want objectstore.ErrNotFound", err)
+		}
+
+		truncObjs, truncExts := splitIntoExtents("tr", rawCompressed)
+		truncObjs["tr-2"] = truncObjs["tr-2"][:len(truncObjs["tr-2"])/2]
+		_, err = decodeFromExtents(ctx, &stubObjectReader{objects: truncObjs}, truncExts, ext4meta.DecodeRawTree)
+		if !errors.Is(err, ErrIntegrityMismatch) || !errors.Is(err, objectstore.ErrIntegrityMismatch) {
+			t.Errorf("decodeFromExtents(truncated) error = %v, want both volume and objectstore ErrIntegrityMismatch", err)
+		}
+
+		midCtx, midCancel := context.WithCancel(ctx)
+		cancelObjs, cancelExts := splitIntoExtents("cc", rawCompressed)
+		cancelStub := &stubObjectReader{
+			objects: cancelObjs,
+			onReadAt: func(call int, _ objectstore.ObjectKey, _ int64) {
+				if call == 1 {
+					midCancel()
+				}
+			},
+		}
+		_, err = decodeFromExtents(midCtx, cancelStub, cancelExts, ext4meta.DecodeRawTree)
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("decodeFromExtents(mid-stream cancel) error = %v, want context.Canceled", err)
+		}
+		if errors.Is(err, ErrIntegrityMismatch) {
+			t.Errorf("decodeFromExtents(mid-stream cancel) error = %v, must not match ErrIntegrityMismatch", err)
+		}
+
+		errDiskIO := errors.New("disk I/O failure")
+		ioErrObjs, ioErrExts := splitIntoExtents("ioe", rawCompressed)
+		ioErrStub := &stubObjectReader{
+			objects:  ioErrObjs,
+			errOnKey: map[objectstore.ObjectKey]error{"ioe-2": errDiskIO},
+		}
+		_, err = decodeFromExtents(ctx, ioErrStub, ioErrExts, ext4meta.DecodeRawTree)
+		if !errors.Is(err, errDiskIO) {
+			t.Errorf("decodeFromExtents(io err) error = %v, want %v", err, errDiskIO)
+		}
+		if errors.Is(err, ErrIntegrityMismatch) {
+			t.Errorf("decodeFromExtents(io err) error = %v, must not match ErrIntegrityMismatch", err)
+		}
+
+		corruptStub := &stubObjectReader{
+			objects: map[objectstore.ObjectKey][]byte{"bad-zstd": []byte("not-a-valid-zstd-frame")},
+		}
+		_, err = decodeFromExtents(ctx, corruptStub, []objectstore.Extent{{Key: "bad-zstd", Offset: 0, Length: 22}}, ext4meta.DecodeRawTree)
+		if !errors.Is(err, ErrIntegrityMismatch) || !errors.Is(err, ext4meta.ErrInvalidFormat) {
+			t.Errorf("decodeFromExtents(corrupt zstd) error = %v, want both volume.ErrIntegrityMismatch and ext4meta.ErrInvalidFormat", err)
 		}
 	})
 }

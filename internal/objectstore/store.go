@@ -1,20 +1,18 @@
 package objectstore
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"time"
 )
 
 const (
-	DefaultMaxObjectSize int64 = 64 << 20
+	DefaultMaxObjectSize int64 = 4 << 20
 	MinObjectSize        int64 = 64 << 10
 )
 
@@ -24,17 +22,6 @@ type Extent struct {
 	Key    ObjectKey
 	Offset int64
 	Length int64
-}
-
-type ReadRequest struct {
-	Key    ObjectKey
-	Offset int64
-	Dst    []byte
-}
-
-type ReadResult struct {
-	N   int
-	Err error
 }
 
 type Options struct {
@@ -155,111 +142,6 @@ func (s *Store) ReadAt(ctx context.Context, key ObjectKey, dst []byte, off int64
 		s.stats.readAtDur.Observe(time.Since(start))
 	}
 	return n, err
-}
-
-func (s *Store) ReadBatch(ctx context.Context, reqs []ReadRequest) ([]ReadResult, error) {
-	start := time.Now()
-	if ctx == nil {
-		s.stats.readBatchErrs.Add(1)
-		return nil, ErrNilContext
-	}
-	if err := ctx.Err(); err != nil {
-		s.stats.readBatchErrs.Add(1)
-		return nil, err
-	}
-	if len(reqs) == 0 {
-		return nil, nil
-	}
-
-	results := make([]ReadResult, len(reqs))
-	groups := make(map[ObjectKey][]int, len(reqs))
-	keyOrder := make([]ObjectKey, 0, len(reqs))
-
-	for i, req := range reqs {
-		if err := ValidateKey(req.Key); err != nil {
-			results[i].Err = err
-			continue
-		}
-		if req.Offset < 0 {
-			results[i].Err = fmt.Errorf("%w: negative offset %d", ErrOutOfRange, req.Offset)
-			continue
-		}
-		if _, exists := groups[req.Key]; !exists {
-			keyOrder = append(keyOrder, req.Key)
-		}
-		groups[req.Key] = append(groups[req.Key], i)
-	}
-
-	var totalBytes int64
-	var itemErrs int64
-	for _, key := range keyOrder {
-		if err := ctx.Err(); err != nil {
-			s.stats.readBatchErrs.Add(1)
-			return results, err
-		}
-		idxs := groups[key]
-		path, err := s.objectPath(key)
-		if err != nil {
-			itemErrs += int64(len(idxs))
-			for _, idx := range idxs {
-				results[idx].Err = err
-			}
-			continue
-		}
-
-		f, err := os.Open(path)
-		if err != nil {
-			openErr := err
-			if errors.Is(err, os.ErrNotExist) {
-				openErr = fmt.Errorf("%w: %w", ErrNotFound, err)
-			}
-			itemErrs += int64(len(idxs))
-			for _, idx := range idxs {
-				results[idx].Err = openErr
-			}
-			continue
-		}
-
-		if len(idxs) > 1 {
-			slices.SortFunc(idxs, func(a, b int) int {
-				if c := cmp.Compare(reqs[a].Offset, reqs[b].Offset); c != 0 {
-					return c
-				}
-				return cmp.Compare(a, b)
-			})
-		}
-
-		for _, idx := range idxs {
-			if err := ctx.Err(); err != nil {
-				_ = f.Close()
-				s.stats.readBatchErrs.Add(1)
-				return results, err
-			}
-			dst := reqs[idx].Dst
-			if len(dst) == 0 {
-				continue
-			}
-			n, readErr := f.ReadAt(dst, reqs[idx].Offset)
-			if n > 0 {
-				totalBytes += int64(n)
-			}
-			if readErr != nil && !errors.Is(readErr, io.EOF) {
-				itemErrs++
-			}
-			results[idx] = ReadResult{N: n, Err: readErr}
-		}
-		_ = f.Close()
-	}
-
-	if totalBytes > 0 {
-		s.stats.readBatchByte.Add(totalBytes)
-	}
-	if itemErrs > 0 {
-		s.stats.readBatchErrs.Add(itemErrs)
-	}
-	s.stats.readBatchOps.Add(1)
-	s.stats.readBatchDur.Observe(time.Since(start))
-	return results, nil
 }
 
 func (s *Store) Delete(ctx context.Context, key ObjectKey) error {

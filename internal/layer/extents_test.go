@@ -24,8 +24,6 @@ type memObjectStore struct {
 	returnEOFAtExactEnd bool
 	forceZeroRead       bool
 	forceErr            error
-	batchErr            error
-	truncateBatchResult bool
 	zeroReadKeys        map[objectstore.ObjectKey]bool
 }
 
@@ -131,30 +129,6 @@ func (m *memObjectStore) ReadAt(ctx context.Context, key objectstore.ObjectKey, 
 		return n, io.EOF
 	}
 	return n, nil
-}
-
-func (m *memObjectStore) ReadBatch(ctx context.Context, reqs []objectstore.ReadRequest) ([]objectstore.ReadResult, error) {
-	if ctx == nil {
-		return nil, objectstore.ErrNilContext
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	if len(reqs) == 0 {
-		return nil, nil
-	}
-	if m.batchErr != nil {
-		return nil, m.batchErr
-	}
-	results := make([]objectstore.ReadResult, len(reqs))
-	for i, req := range reqs {
-		n, err := m.ReadAt(ctx, req.Key, req.Dst, req.Offset)
-		results[i] = objectstore.ReadResult{N: n, Err: err}
-	}
-	if m.truncateBatchResult && len(results) > 0 {
-		return results[:len(results)-1], nil
-	}
-	return results, nil
 }
 
 func (m *memObjectStore) Delete(ctx context.Context, key objectstore.ObjectKey) error {
@@ -841,115 +815,6 @@ func TestReadAtExtents(t *testing.T) {
 		if !bytes.Equal(dstInterleaved[:n], wantPrefix) {
 			t.Fatalf("interleaved dst[:n] = %q, want %q", dstInterleaved[:n], wantPrefix)
 		}
-
-		mismatchStore := newMemObjectStore()
-		mismatchStore.putDirect("obj1", []byte("0123456789"))
-		mismatchStore.putDirect("obj2", []byte("abcdefghij"))
-		mismatchStore.truncateBatchResult = true
-		n, err = readAtExtents(ctx, mismatchStore, extents, fileSize, make([]byte, fileSize), 0)
-		if n != 0 || !errors.Is(err, ErrIntegrityMismatch) {
-			t.Fatalf("batch count mismatch got (%d, %v), want (0, ErrIntegrityMismatch)", n, err)
-		}
-
-		errBoom := errors.New("read batch failed")
-		errBatchStore := newMemObjectStore()
-		errBatchStore.putDirect("obj1", []byte("0123456789"))
-		errBatchStore.putDirect("obj2", []byte("abcdefghij"))
-		errBatchStore.batchErr = errBoom
-		n, err = readAtExtents(ctx, errBatchStore, extents, fileSize, make([]byte, fileSize), 0)
-		if n != 0 || !errors.Is(err, errBoom) {
-			t.Fatalf("batch top-level error got (%d, %v), want (0, %v)", n, err, errBoom)
-		}
-	})
-}
-
-func TestReadExtentBatchUnit(t *testing.T) {
-	ctx := context.Background()
-
-	t.Run("single_request_with_retry_and_eof", func(t *testing.T) {
-		objStore := newMemObjectStore()
-		objStore.putDirect("k1", []byte("0123456789"))
-		objStore.maxReadChunk = 3
-		objStore.returnEOFAtExactEnd = true
-
-		dst := make([]byte, 10)
-		res, err := (&Store{objects: objStore}).ReadExtentBatch(ctx, []ExtentReadRequest{
-			{
-				Extent: FileExtent{FileOffset: 0, Length: 6, Key: "k1", ObjectOffset: 2},
-				RelOff: 1,
-				Dst:    dst,
-			},
-		})
-		if err != nil || len(res) != 1 {
-			t.Fatalf("ReadExtentBatch(single) = (%+v, %v)", res, err)
-		}
-		if res[0].N != 5 || !errors.Is(res[0].Err, io.EOF) || string(dst[:5]) != "34567" {
-			t.Fatalf("res[0] = (%+v, %q), want (5, io.EOF, 34567)", res[0], dst[:5])
-		}
-	})
-
-	t.Run("multi_request_per_item_errors_and_hit_eof", func(t *testing.T) {
-		objStore := newMemObjectStore()
-		objStore.putDirect("ok", []byte("0123456789"))
-		objStore.putDirect("short", []byte("ab"))
-		objStore.putDirect("zero", []byte("zzzz"))
-		objStore.maxReadChunk = 2
-		objStore.returnEOFAtExactEnd = true
-		objStore.zeroReadKeys = map[objectstore.ObjectKey]bool{"zero": true}
-
-		bOK := make([]byte, 10)
-		bShortEOF := make([]byte, 10)
-		bZero := make([]byte, 4)
-		bMissing := make([]byte, 4)
-		reqs := []ExtentReadRequest{
-			{Extent: FileExtent{FileOffset: 0, Length: 6, Key: "ok", ObjectOffset: 2}, RelOff: 1, Dst: bOK},
-			{Extent: FileExtent{FileOffset: 0, Length: 5, Key: "short", ObjectOffset: 0}, RelOff: 0, Dst: bShortEOF},
-			{Extent: FileExtent{FileOffset: 0, Length: 4, Key: "zero", ObjectOffset: 0}, RelOff: 0, Dst: bZero},
-			{Extent: FileExtent{FileOffset: 0, Length: 4, Key: "missing", ObjectOffset: 0}, RelOff: 0, Dst: bMissing},
-			{Extent: FileExtent{FileOffset: 0, Length: 4, Key: "ok", ObjectOffset: 0}, RelOff: -1, Dst: make([]byte, 4)},
-		}
-
-		res, err := (&Store{objects: objStore}).ReadExtentBatch(ctx, reqs)
-		if err != nil {
-			t.Fatalf("ReadExtentBatch() top-level error = %v", err)
-		}
-		if len(res) != len(reqs) {
-			t.Fatalf("len(res) = %d, want %d", len(res), len(reqs))
-		}
-		if res[0].N != 5 || !errors.Is(res[0].Err, io.EOF) || string(bOK[:5]) != "34567" {
-			t.Fatalf("res[0] = (%+v, %q), want (5, io.EOF, 34567)", res[0], bOK[:5])
-		}
-		if res[1].N != 2 || !errors.Is(res[1].Err, ErrIntegrityMismatch) || !errors.Is(res[1].Err, objectstore.ErrIntegrityMismatch) || string(bShortEOF[:2]) != "ab" {
-			t.Fatalf("res[1] = (%+v, %q), want (2, ErrIntegrityMismatch, ab)", res[1], bShortEOF[:2])
-		}
-		if res[2].N != 0 || !errors.Is(res[2].Err, ErrIntegrityMismatch) {
-			t.Fatalf("res[2] = %+v, want (0, ErrIntegrityMismatch)", res[2])
-		}
-		if res[3].N != 0 || !errors.Is(res[3].Err, objectstore.ErrNotFound) {
-			t.Fatalf("res[3] = %+v, want (0, objectstore.ErrNotFound)", res[3])
-		}
-		if !errors.Is(res[4].Err, ErrOutOfRange) {
-			t.Fatalf("res[4] = %+v, want ErrOutOfRange", res[4])
-		}
-	})
-
-	t.Run("top_level_count_mismatch_preserves_prevalidated_results", func(t *testing.T) {
-		objStore := newMemObjectStore()
-		objStore.putDirect("ok", []byte("0123456789"))
-		objStore.truncateBatchResult = true
-
-		reqs := []ExtentReadRequest{
-			{Extent: FileExtent{FileOffset: 0, Length: 4, Key: "ok", ObjectOffset: 0}, RelOff: -1, Dst: make([]byte, 4)},
-			{Extent: FileExtent{FileOffset: 0, Length: 4, Key: "ok", ObjectOffset: 0}, RelOff: 0, Dst: make([]byte, 4)},
-			{Extent: FileExtent{FileOffset: 0, Length: 4, Key: "ok", ObjectOffset: 4}, RelOff: 0, Dst: make([]byte, 4)},
-		}
-		res, err := (&Store{objects: objStore}).ReadExtentBatch(ctx, reqs)
-		if !errors.Is(err, ErrIntegrityMismatch) {
-			t.Fatalf("ReadExtentBatch(count mismatch) error = %v, want ErrIntegrityMismatch", err)
-		}
-		if len(res) != len(reqs) || !errors.Is(res[0].Err, ErrOutOfRange) {
-			t.Fatalf("ReadExtentBatch(count mismatch) res = %+v, want prevalidated ErrOutOfRange at index 0", res)
-		}
 	})
 }
 
@@ -1078,127 +943,6 @@ func TestDiffObjectKeys(t *testing.T) {
 	}
 }
 
-func TestMapPackedSegments(t *testing.T) {
-	t.Run("empty", func(t *testing.T) {
-		got, err := mapPackedSegments(nil, nil)
-		if err != nil {
-			t.Fatalf("mapPackedSegments(nil, nil) error = %v", err)
-		}
-		if len(got) != 0 {
-			t.Fatalf("got = %+v, want empty map", got)
-		}
-	})
-
-	t.Run("straddle_multiple_packed_objects_and_merge_fragments", func(t *testing.T) {
-		segments := []packSegment{
-			{Ino: 2, FileOffset: 0, Length: 10, Key: "s1", ObjectOffset: 0},
-			{Ino: 2, FileOffset: 10, Length: 15, Key: "s2", ObjectOffset: 0},
-			{Ino: 2, FileOffset: 25, Length: 15, Key: "s3", ObjectOffset: 0},
-			{Ino: 3, FileOffset: 100, Length: 20, Key: "s4", ObjectOffset: 0},
-		}
-		packed := []objectstore.Extent{
-			{Key: "p1", Offset: 5, Length: 20},
-			{Key: "p0", Offset: 0, Length: 0},
-			{Key: "p2", Offset: 0, Length: 15},
-			{Key: "p3", Offset: 2, Length: 25},
-		}
-
-		got, err := mapPackedSegments(segments, packed)
-		if err != nil {
-			t.Fatalf("mapPackedSegments() error = %v", err)
-		}
-
-		wantIno2 := []FileExtent{
-			{FileOffset: 0, Length: 20, Key: "p1", ObjectOffset: 5},
-			{FileOffset: 20, Length: 15, Key: "p2", ObjectOffset: 0},
-			{FileOffset: 35, Length: 5, Key: "p3", ObjectOffset: 2},
-		}
-		wantIno3 := []FileExtent{
-			{FileOffset: 100, Length: 20, Key: "p3", ObjectOffset: 7},
-		}
-
-		if !reflect.DeepEqual(got[2], wantIno2) {
-			t.Fatalf("ino 2 extents = %+v, want %+v", got[2], wantIno2)
-		}
-		if !reflect.DeepEqual(got[3], wantIno3) {
-			t.Fatalf("ino 3 extents = %+v, want %+v", got[3], wantIno3)
-		}
-	})
-
-	t.Run("end_to_end_pack_and_read_back", func(t *testing.T) {
-		ctx := context.Background()
-		store := newMemObjectStore()
-		store.maxObjectSize = 16
-
-		fileData := map[Ino][]byte{
-			10: []byte("file-ten-first-part-and-second-part"),
-			11: []byte("eleven-short"),
-			12: []byte("twelve-with-a-very-long-payload-spanning-multiple-chunks!"),
-		}
-
-		var segments []packSegment
-		var stream bytes.Buffer
-		for _, ino := range []Ino{10, 11, 12} {
-			data := fileData[ino]
-			for off := 0; off < len(data); off += 7 {
-				end := min(off+7, len(data))
-				chunk := data[off:end]
-				key := objectstore.ObjectKey(fmt.Sprintf("frag-%d-%d", ino, off))
-				store.putDirect(key, chunk)
-				segments = append(segments, packSegment{
-					Ino:          ino,
-					FileOffset:   int64(off),
-					Length:       int64(len(chunk)),
-					Key:          key,
-					ObjectOffset: 0,
-				})
-				stream.Write(chunk)
-			}
-		}
-
-		packed, err := store.Put(ctx, bytes.NewReader(stream.Bytes()))
-		if err != nil {
-			t.Fatalf("store.Put() error = %v", err)
-		}
-		mapped, err := mapPackedSegments(segments, packed)
-		if err != nil {
-			t.Fatalf("mapPackedSegments() error = %v", err)
-		}
-
-		for ino, want := range fileData {
-			got := make([]byte, len(want))
-			n, err := readAtExtents(ctx, store, mapped[ino], int64(len(want)), got, 0)
-			if err != nil || n != len(want) || !bytes.Equal(got, want) {
-				t.Fatalf("ino %d read back = (%d, %v, %q), want (%d, nil, %q)", ino, n, err, got, len(want), want)
-			}
-		}
-	})
-
-	t.Run("error_cases", func(t *testing.T) {
-		segs := []packSegment{{Ino: 2, FileOffset: 0, Length: 10, Key: "s1", ObjectOffset: 0}}
-		if _, err := mapPackedSegments(segs, []objectstore.Extent{{Key: "p1", Offset: 0, Length: 9}}); !errors.Is(err, ErrIntegrityMismatch) {
-			t.Fatalf("length mismatch error = %v, want ErrIntegrityMismatch", err)
-		}
-		if _, err := mapPackedSegments([]packSegment{{Ino: 0, FileOffset: 0, Length: 5}}, []objectstore.Extent{{Key: "p1", Offset: 0, Length: 5}}); !errors.Is(err, ErrInvalidInput) {
-			t.Fatalf("zero ino error = %v, want ErrInvalidInput", err)
-		}
-		if _, err := mapPackedSegments([]packSegment{{Ino: 2, FileOffset: 0, Length: 0}}, nil); !errors.Is(err, ErrInvalidInput) {
-			t.Fatalf("zero length segment error = %v, want ErrInvalidInput", err)
-		}
-		if _, err := mapPackedSegments(segs, []objectstore.Extent{{Key: "", Offset: 0, Length: 10}}); !errors.Is(err, ErrInvalidInput) {
-			t.Fatalf("invalid packed key error = %v, want ErrInvalidInput", err)
-		}
-
-		overlapping := []packSegment{
-			{Ino: 2, FileOffset: 0, Length: 10},
-			{Ino: 2, FileOffset: 5, Length: 10},
-		}
-		if _, err := mapPackedSegments(overlapping, []objectstore.Extent{{Key: "p1", Offset: 0, Length: 20}}); !errors.Is(err, ErrInvalidInput) {
-			t.Fatalf("overlapping segments error = %v, want ErrInvalidInput", err)
-		}
-	})
-}
-
 func TestSplitExtentsAroundRange(t *testing.T) {
 	t.Run("partial_and_full_overlaps", func(t *testing.T) {
 		existing := []FileExtent{
@@ -1265,6 +1009,158 @@ func TestSplitExtentsAroundRange(t *testing.T) {
 		}
 		if !reflect.DeepEqual(after, wantAfter) {
 			t.Fatalf("after = %+v, want %+v", after, wantAfter)
+		}
+	})
+}
+
+func TestPutBatchWritesUnit(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("empty_and_single", func(t *testing.T) {
+		objStore := newMemObjectStore()
+		objStore.maxObjectSize = 8
+		st := &Store{objects: objStore}
+
+		res, err := st.putBatchWrites(ctx, nil, 0)
+		if err != nil || res != nil {
+			t.Fatalf("putBatchWrites(empty) = (%+v, %v), want (nil, nil)", res, err)
+		}
+
+		payload := []byte("0123456789abcdefXYZ")
+		tasks := []batchPutTask{{
+			writeIdx: 1,
+			reader: &exactSizeReader{
+				idx:      1,
+				ino:      2,
+				r:        bytes.NewReader(payload),
+				expected: int64(len(payload)),
+			},
+		}}
+		res, err = st.putBatchWrites(ctx, tasks, 3)
+		if err != nil {
+			t.Fatalf("putBatchWrites(single) error = %v", err)
+		}
+		if len(res) != 3 || len(res[0]) != 0 || len(res[1]) != 3 || len(res[2]) != 0 {
+			t.Fatalf("putBatchWrites(single) lens = (%d, %d, %d), want (0, 3, 0)", len(res[0]), len(res[1]), len(res[2]))
+		}
+		exts, _, err := applyWriteExtents(nil, 0, res[1])
+		if err != nil {
+			t.Fatalf("applyWriteExtents() error = %v", err)
+		}
+		got := make([]byte, len(payload))
+		if n, err := readAtExtents(ctx, objStore, exts, int64(len(payload)), got, 0); err != nil || n != len(payload) || !bytes.Equal(got, payload) {
+			t.Fatalf("read back single = (%d, %v, %q), want (%d, nil, %q)", n, err, got, len(payload), payload)
+		}
+	})
+
+	t.Run("concurrent_independent_objects", func(t *testing.T) {
+		objStore := newMemObjectStore()
+		objStore.maxObjectSize = 16
+		st := &Store{objects: objStore}
+
+		const count = 40
+		payloads := make([][]byte, count)
+		tasks := make([]batchPutTask, count)
+		for i := range count {
+			p := bytes.Repeat([]byte{byte('a' + (i % 26))}, 5+(i%25))
+			payloads[i] = p
+			tasks[i] = batchPutTask{
+				writeIdx: i,
+				reader: &exactSizeReader{
+					idx:      i,
+					ino:      Ino(i + 2),
+					r:        bytes.NewReader(p),
+					expected: int64(len(p)),
+				},
+			}
+		}
+
+		res, err := st.putBatchWrites(ctx, tasks, count)
+		if err != nil {
+			t.Fatalf("putBatchWrites(concurrent) error = %v", err)
+		}
+		seenKeys := make(map[objectstore.ObjectKey]int)
+		for i, p := range payloads {
+			if len(res[i]) == 0 {
+				t.Fatalf("write %d returned empty extents", i)
+			}
+			for _, ext := range res[i] {
+				if ext.Offset != 0 {
+					t.Fatalf("write %d extent offset = %d, want 0", i, ext.Offset)
+				}
+				if prev, dup := seenKeys[ext.Key]; dup {
+					t.Fatalf("writes %d and %d share object key %s", prev, i, ext.Key)
+				}
+				seenKeys[ext.Key] = i
+			}
+			fileExts, _, err := applyWriteExtents(nil, 0, res[i])
+			if err != nil {
+				t.Fatalf("applyWriteExtents(%d) error = %v", i, err)
+			}
+			got := make([]byte, len(p))
+			if n, err := readAtExtents(ctx, objStore, fileExts, int64(len(p)), got, 0); err != nil || n != len(p) || !bytes.Equal(got, p) {
+				t.Fatalf("write %d read back = (%d, %v, %q), want (%d, nil, %q)", i, n, err, got, len(p), p)
+			}
+		}
+	})
+
+	t.Run("concurrent_error_rolls_back_all_objects", func(t *testing.T) {
+		objStore := newMemObjectStore()
+		objStore.maxObjectSize = 16
+		st := &Store{objects: objStore}
+
+		const count = 32
+		tasks := make([]batchPutTask, count)
+		for i := range count {
+			dataLen := 20
+			expected := int64(20)
+			if i == count/2 {
+				dataLen = 10
+			}
+			tasks[i] = batchPutTask{
+				writeIdx: i,
+				reader: &exactSizeReader{
+					idx:      i,
+					ino:      Ino(i + 2),
+					r:        bytes.NewReader(bytes.Repeat([]byte("x"), dataLen)),
+					expected: expected,
+				},
+			}
+		}
+
+		res, err := st.putBatchWrites(ctx, tasks, count)
+		if res != nil {
+			t.Fatalf("putBatchWrites(short read) res = %+v, want nil", res)
+		}
+		if !errors.Is(err, ErrInvalidInput) || !errors.Is(err, io.ErrUnexpectedEOF) {
+			t.Fatalf("putBatchWrites(short read) error = %v, want ErrInvalidInput + io.ErrUnexpectedEOF", err)
+		}
+		objStore.mu.RLock()
+		remaining := len(objStore.objects)
+		objStore.mu.RUnlock()
+		if remaining != 0 {
+			t.Fatalf("leaked objects after rollback = %d, want 0", remaining)
+		}
+	})
+
+	t.Run("canceled_context_returns_canceled_and_no_leaks", func(t *testing.T) {
+		objStore := newMemObjectStore()
+		st := &Store{objects: objStore}
+		canceledCtx, cancel := context.WithCancel(ctx)
+		cancel()
+
+		tasks := []batchPutTask{
+			{writeIdx: 0, reader: &exactSizeReader{idx: 0, ino: 2, r: bytes.NewReader([]byte("abcd")), expected: 4}},
+			{writeIdx: 1, reader: &exactSizeReader{idx: 1, ino: 3, r: bytes.NewReader([]byte("efgh")), expected: 4}},
+		}
+		if _, err := st.putBatchWrites(canceledCtx, tasks, 2); !errors.Is(err, context.Canceled) {
+			t.Fatalf("putBatchWrites(canceled) error = %v, want context.Canceled", err)
+		}
+		objStore.mu.RLock()
+		remaining := len(objStore.objects)
+		objStore.mu.RUnlock()
+		if remaining != 0 {
+			t.Fatalf("leaked objects after canceled context = %d, want 0", remaining)
 		}
 	})
 }

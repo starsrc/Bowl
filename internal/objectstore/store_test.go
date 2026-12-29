@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"io"
-	"math"
 	"os"
 	"path/filepath"
 	"sync"
@@ -112,12 +111,6 @@ func (zeroProgressReader) Read(p []byte) (int, error) {
 	return 0, nil
 }
 
-type stubReadStore struct {
-	objects         map[objectstore.ObjectKey][]byte
-	zeroRead        bool
-	readBatchCalled int
-}
-
 func statLocalObject(t *testing.T, dataDir string, key objectstore.ObjectKey) (os.FileInfo, error) {
 	t.Helper()
 	rel, err := objectstore.LocalObjectRelPath(key)
@@ -127,52 +120,19 @@ func statLocalObject(t *testing.T, dataDir string, key objectstore.ObjectKey) (o
 	return os.Stat(filepath.Join(dataDir, rel))
 }
 
-func readAllExtents(ctx context.Context, s objectstore.Reader, extents []objectstore.Extent, dst []byte, off int64) (int, error) {
-	r, err := objectstore.NewExtentReader(ctx, s, extents)
-	if err != nil {
-		return 0, err
+func readExtentsExact(ctx context.Context, s objectstore.Reader, extents []objectstore.Extent, dst []byte) (int, error) {
+	total := 0
+	for _, ext := range extents {
+		if ext.Length == 0 {
+			continue
+		}
+		n, err := objectstore.ReadExact(ctx, s, ext.Key, dst[total:total+int(ext.Length)], ext.Offset)
+		total += n
+		if err != nil {
+			return total, err
+		}
 	}
-	return r.ReadAt(dst, off)
-}
-
-func (s *stubReadStore) ReadAt(ctx context.Context, key objectstore.ObjectKey, dst []byte, off int64) (int, error) {
-	if s.zeroRead {
-		return 0, nil
-	}
-	data, ok := s.objects[key]
-	if !ok {
-		return 0, objectstore.ErrNotFound
-	}
-	if off < 0 {
-		return 0, objectstore.ErrOutOfRange
-	}
-	if len(dst) == 0 {
-		return 0, nil
-	}
-	if off >= int64(len(data)) {
-		return 0, io.EOF
-	}
-	n := copy(dst, data[off:])
-	if n < len(dst) {
-		return n, io.EOF
-	}
-	return n, nil
-}
-
-func (s *stubReadStore) ReadBatch(ctx context.Context, reqs []objectstore.ReadRequest) ([]objectstore.ReadResult, error) {
-	if ctx == nil {
-		return nil, objectstore.ErrNilContext
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	s.readBatchCalled++
-	results := make([]objectstore.ReadResult, len(reqs))
-	for i, req := range reqs {
-		n, err := s.ReadAt(ctx, req.Key, req.Dst, req.Offset)
-		results[i] = objectstore.ReadResult{N: n, Err: err}
-	}
-	return results, nil
+	return total, nil
 }
 
 func TestOptionsNormalize(t *testing.T) {
@@ -245,10 +205,6 @@ func TestAllEntryPointsNilContext(t *testing.T) {
 	if _, err := objectstore.New(nil, objectstore.Options{}); !errors.Is(err, objectstore.ErrNilContext) {
 		t.Fatalf("New(nil) error = %v, want ErrNilContext", err)
 	}
-	stub := &stubReadStore{}
-	if _, err := objectstore.NewExtentReader(nil, stub, nil); !errors.Is(err, objectstore.ErrNilContext) {
-		t.Fatalf("NewExtentReader(nil) error = %v, want ErrNilContext", err)
-	}
 
 	st := newTestStore(t, objectstore.Options{})
 	if _, err := st.Put(nil, bytes.NewReader([]byte("a"))); !errors.Is(err, objectstore.ErrNilContext) {
@@ -257,163 +213,11 @@ func TestAllEntryPointsNilContext(t *testing.T) {
 	if _, err := st.ReadAt(nil, "any-key", make([]byte, 4), 0); !errors.Is(err, objectstore.ErrNilContext) {
 		t.Fatalf("ReadAt(nil) error = %v, want ErrNilContext", err)
 	}
-	if _, err := st.ReadBatch(nil, nil); !errors.Is(err, objectstore.ErrNilContext) {
-		t.Fatalf("ReadBatch(nil) error = %v, want ErrNilContext", err)
+	if _, err := objectstore.ReadExact(nil, st, "any-key", make([]byte, 4), 0); !errors.Is(err, objectstore.ErrNilContext) {
+		t.Fatalf("ReadExact(nil) error = %v, want ErrNilContext", err)
 	}
 	if err := st.Delete(nil, "any-key"); !errors.Is(err, objectstore.ErrNilContext) {
 		t.Fatalf("Delete(nil) error = %v, want ErrNilContext", err)
-	}
-}
-
-func TestExtentsUnit(t *testing.T) {
-	if sz, err := objectstore.ExtentsSize(nil); err != nil || sz != 0 {
-		t.Fatalf("ExtentsSize(nil) = (%d, %v), want (0, nil)", sz, err)
-	}
-	if sz, err := objectstore.ExtentsSize([]objectstore.Extent{}); err != nil || sz != 0 {
-		t.Fatalf("ExtentsSize(empty) = (%d, %v), want (0, nil)", sz, err)
-	}
-
-	valid := []objectstore.Extent{
-		{Key: "obj-a", Offset: 0, Length: 0},
-		{Key: "obj-a", Offset: 10, Length: 50},
-		{Key: "obj-b", Offset: 0, Length: 25},
-	}
-	if sz, err := objectstore.ExtentsSize(valid); err != nil || sz != 75 {
-		t.Fatalf("ExtentsSize(valid) = (%d, %v), want (75, nil)", sz, err)
-	}
-
-	badCases := []struct {
-		name string
-		exts []objectstore.Extent
-	}{
-		{name: "empty_key", exts: []objectstore.Extent{{Key: "", Offset: 0, Length: 1}}},
-		{name: "invalid_key", exts: []objectstore.Extent{{Key: "bad/key", Offset: 0, Length: 1}}},
-		{name: "negative_offset", exts: []objectstore.Extent{{Key: "obj-a", Offset: -1, Length: 1}}},
-		{name: "negative_length", exts: []objectstore.Extent{{Key: "obj-a", Offset: 0, Length: -1}}},
-		{name: "range_overflow", exts: []objectstore.Extent{{Key: "obj-a", Offset: math.MaxInt64 - 5, Length: 10}}},
-		{name: "total_overflow", exts: []objectstore.Extent{
-			{Key: "obj-a", Offset: 0, Length: math.MaxInt64/2 + 10},
-			{Key: "obj-b", Offset: 0, Length: math.MaxInt64/2 + 10},
-		}},
-	}
-	for _, tc := range badCases {
-		if _, err := objectstore.ExtentsSize(tc.exts); !errors.Is(err, objectstore.ErrInvalidInput) {
-			t.Fatalf("ExtentsSize(%s) error = %v, want ErrInvalidInput", tc.name, err)
-		}
-	}
-
-	pA := makePattern(1000, 1)
-	pB := makePattern(1500, 2)
-	pC := makePattern(800, 3)
-	stub := &stubReadStore{
-		objects: map[objectstore.ObjectKey][]byte{
-			"obj-a": pA,
-			"obj-b": pB,
-			"obj-c": pC,
-		},
-	}
-
-	exts := []objectstore.Extent{
-		{Key: "obj-a", Offset: 0, Length: 0},
-		{Key: "obj-a", Offset: 100, Length: 400},
-		{Key: "obj-b", Offset: 0, Length: 0},
-		{Key: "obj-b", Offset: 200, Length: 600},
-		{Key: "obj-c", Offset: 50, Length: 300},
-	}
-	want := append(append(append([]byte(nil), pA[100:500]...), pB[200:800]...), pC[50:350]...)
-	ctx := context.Background()
-
-	extsCopy := append([]objectstore.Extent(nil), exts...)
-	reader, err := objectstore.NewExtentReader(ctx, stub, extsCopy)
-	if err != nil {
-		t.Fatalf("NewExtentReader() error = %v", err)
-	}
-	extsCopy[1].Length = 1
-	if reader.Size() != int64(len(want)) {
-		t.Fatalf("ExtentReader.Size() = %d, want %d", reader.Size(), len(want))
-	}
-
-	cases := []struct {
-		name    string
-		off     int64
-		size    int
-		wantN   int
-		wantErr error
-	}{
-		{name: "full", off: 0, size: len(want), wantN: len(want)},
-		{name: "cross_1", off: 350, size: 150, wantN: 150},
-		{name: "cross_all", off: 200, size: 950, wantN: 950},
-		{name: "past_eof", off: int64(len(want) - 50), size: 200, wantN: 50, wantErr: io.EOF},
-		{name: "at_eof", off: int64(len(want)), size: 16, wantN: 0, wantErr: io.EOF},
-		{name: "empty_dst", off: int64(len(want) + 10), size: 0, wantN: 0},
-	}
-	for _, tc := range cases {
-		var buf []byte
-		if tc.size > 0 {
-			buf = make([]byte, tc.size)
-		}
-		n, err := reader.ReadAt(buf, tc.off)
-		if n != tc.wantN || !errors.Is(err, tc.wantErr) {
-			t.Fatalf("ExtentReader.ReadAt(%s) = (%d, %v), want (%d, %v)", tc.name, n, err, tc.wantN, tc.wantErr)
-		}
-		if tc.wantN > 0 && !bytes.Equal(buf[:n], want[tc.off:tc.off+int64(n)]) {
-			t.Fatalf("ExtentReader.ReadAt(%s) mismatch", tc.name)
-		}
-	}
-	if stub.readBatchCalled == 0 {
-		t.Fatalf("expected multi-extent reads to delegate to ReadBatch")
-	}
-
-	sec := io.NewSectionReader(reader, 350, 700)
-	secGot, err := io.ReadAll(sec)
-	if err != nil || !bytes.Equal(secGot, want[350:1050]) {
-		t.Fatalf("SectionReader = (len=%d, err=%v)", len(secGot), err)
-	}
-
-	if _, err := objectstore.NewExtentReader(nil, stub, nil); !errors.Is(err, objectstore.ErrNilContext) {
-		t.Fatalf("NewExtentReader(nil ctx) error = %v, want ErrNilContext", err)
-	}
-
-	emptyReader, err := objectstore.NewExtentReader(ctx, stub, nil)
-	if err != nil || emptyReader.Size() != 0 {
-		t.Fatalf("NewExtentReader(empty) = (%+v, %v)", emptyReader, err)
-	}
-	if n, err := emptyReader.ReadAt(make([]byte, 4), 0); n != 0 || !errors.Is(err, io.EOF) {
-		t.Fatalf("emptyReader.ReadAt = (%d, %v), want (0, io.EOF)", n, err)
-	}
-
-	var nilReader *objectstore.ExtentReader
-	if nilReader.Size() != 0 {
-		t.Fatalf("nilReader.Size() = %d, want 0", nilReader.Size())
-	}
-	if _, err := nilReader.ReadAt(make([]byte, 4), 0); !errors.Is(err, objectstore.ErrInvalidInput) {
-		t.Fatalf("nilReader.ReadAt error = %v, want ErrInvalidInput", err)
-	}
-	if _, err := objectstore.NewExtentReader(ctx, nil, exts); !errors.Is(err, objectstore.ErrInvalidInput) {
-		t.Fatalf("NewExtentReader(nil store) error = %v, want ErrInvalidInput", err)
-	}
-	if _, err := reader.ReadAt(make([]byte, 4), -1); !errors.Is(err, objectstore.ErrOutOfRange) {
-		t.Fatalf("reader.ReadAt(off=-1) error = %v, want ErrOutOfRange", err)
-	}
-
-	canceledCtx, cancel := context.WithCancel(ctx)
-	cancel()
-	canceledReader, err := objectstore.NewExtentReader(canceledCtx, stub, exts)
-	if err != nil {
-		t.Fatalf("NewExtentReader(canceled) error = %v", err)
-	}
-	if _, err := canceledReader.ReadAt(make([]byte, 4), 0); !errors.Is(err, context.Canceled) {
-		t.Fatalf("canceledReader.ReadAt error = %v, want context.Canceled", err)
-	}
-
-	truncated := []objectstore.Extent{{Key: "obj-c", Offset: 0, Length: int64(len(pC) + 50)}}
-	if _, err := readAllExtents(ctx, stub, truncated, make([]byte, len(pC)+50), 0); !errors.Is(err, objectstore.ErrIntegrityMismatch) {
-		t.Fatalf("ExtentReader.ReadAt(truncated) error = %v, want ErrIntegrityMismatch", err)
-	}
-
-	zeroStub := &stubReadStore{objects: stub.objects, zeroRead: true}
-	if _, err := readAllExtents(ctx, zeroStub, exts[:2], make([]byte, 16), 0); !errors.Is(err, objectstore.ErrIntegrityMismatch) {
-		t.Fatalf("ExtentReader.ReadAt(zero read) error = %v, want ErrIntegrityMismatch", err)
 	}
 }
 
@@ -431,8 +235,8 @@ func TestNewSpecialCharsInDataDir(t *testing.T) {
 		t.Fatalf("Put() extents = %+v", exts)
 	}
 	got := make([]byte, len(payload))
-	if n, err := readAllExtents(ctx, st, exts, got, 0); err != nil || n != len(payload) || !bytes.Equal(got, payload) {
-		t.Fatalf("readAllExtents() = (%d, %v), match=%v", n, err, bytes.Equal(got, payload))
+	if n, err := readExtentsExact(ctx, st, exts, got); err != nil || n != len(payload) || !bytes.Equal(got, payload) {
+		t.Fatalf("readExtentsExact() = (%d, %v), match=%v", n, err, bytes.Equal(got, payload))
 	}
 }
 
@@ -517,16 +321,9 @@ func TestPutVariants(t *testing.T) {
 		assertObjectBytes(t, ctx, st, ext.Key, oversized[start:start+wantLens[i]])
 	}
 
-	reader, err := objectstore.NewExtentReader(ctx, st, overExts)
-	if err != nil {
-		t.Fatalf("NewExtentReader(2.5x) error = %v", err)
-	}
-	if reader.Size() != int64(len(oversized)) {
-		t.Fatalf("ExtentReader.Size() = %d, want %d", reader.Size(), len(oversized))
-	}
 	gotReader := make([]byte, len(oversized))
-	if n, err := reader.ReadAt(gotReader, 0); err != nil || n != len(oversized) || !bytes.Equal(gotReader, oversized) {
-		t.Fatalf("ExtentReader.ReadAt(2.5x) = (%d, %v), match=%v", n, err, bytes.Equal(gotReader, oversized))
+	if n, err := readExtentsExact(ctx, st, overExts, gotReader); err != nil || n != len(oversized) || !bytes.Equal(gotReader, oversized) {
+		t.Fatalf("readExtentsExact(2.5x) = (%d, %v), match=%v", n, err, bytes.Equal(gotReader, oversized))
 	}
 
 	totalExpected := len(sizes) + 1 + len(wantLens)
@@ -594,8 +391,8 @@ func TestHighConcurrencyPutContinuity(t *testing.T) {
 			rem -= wantLen
 		}
 		got := make([]byte, len(res.payload))
-		if n, err := readAllExtents(ctx, st, res.extents, got, 0); err != nil || n != len(res.payload) || !bytes.Equal(got, res.payload) {
-			t.Fatalf("worker %d readAllExtents() = (%d, %v), match=%v", i, n, err, bytes.Equal(got, res.payload))
+		if n, err := readExtentsExact(ctx, st, res.extents, got); err != nil || n != len(res.payload) || !bytes.Equal(got, res.payload) {
+			t.Fatalf("worker %d readExtentsExact() = (%d, %v), match=%v", i, n, err, bytes.Equal(got, res.payload))
 		}
 	}
 
@@ -731,18 +528,13 @@ func TestReadAtAndExtentsIntegration(t *testing.T) {
 		t.Fatalf("ReadAt(past EOF) = (%d, %v)", n, err)
 	}
 
-	reader, err := objectstore.NewExtentReader(ctx, st, exts)
-	if err != nil {
-		t.Fatalf("NewExtentReader() error = %v", err)
-	}
 	gotAll := make([]byte, len(payload))
-	if n, err := reader.ReadAt(gotAll, 0); err != nil || n != len(payload) || !bytes.Equal(gotAll, payload) {
-		t.Fatalf("ExtentReader.ReadAt(full) = (%d, %v), match=%v", n, err, bytes.Equal(gotAll, payload))
+	if n, err := readExtentsExact(ctx, st, exts, gotAll); err != nil || n != len(payload) || !bytes.Equal(gotAll, payload) {
+		t.Fatalf("readExtentsExact(full) = (%d, %v), match=%v", n, err, bytes.Equal(gotAll, payload))
 	}
 
-	truncated := []objectstore.Extent{{Key: exts[2].Key, Offset: 0, Length: exts[2].Length + 100}}
-	if _, err := readAllExtents(ctx, st, truncated, make([]byte, int(exts[2].Length)+100), 0); !errors.Is(err, objectstore.ErrIntegrityMismatch) {
-		t.Fatalf("ExtentReader.ReadAt(truncated) error = %v, want ErrIntegrityMismatch", err)
+	if _, err := objectstore.ReadExact(ctx, st, exts[2].Key, make([]byte, int(exts[2].Length)+100), 0); !errors.Is(err, objectstore.ErrIntegrityMismatch) {
+		t.Fatalf("ReadExact(truncated) error = %v, want ErrIntegrityMismatch", err)
 	}
 
 	rel, err := objectstore.LocalObjectRelPath(exts[2].Key)
@@ -754,92 +546,6 @@ func TestReadAtAndExtentsIntegration(t *testing.T) {
 	}
 	if _, err := st.ReadAt(ctx, exts[2].Key, make([]byte, 16), 0); !errors.Is(err, objectstore.ErrNotFound) {
 		t.Fatalf("ReadAt(missing local file) error = %v, want ErrNotFound", err)
-	}
-}
-
-func TestReadBatch(t *testing.T) {
-	ctx := context.Background()
-	st := newTestStore(t, objectstore.Options{})
-
-	if res, err := st.ReadBatch(ctx, nil); err != nil || res != nil {
-		t.Fatalf("ReadBatch(nil) = (%+v, %v), want (nil, nil)", res, err)
-	}
-	if res, err := st.ReadBatch(ctx, []objectstore.ReadRequest{}); err != nil || res != nil {
-		t.Fatalf("ReadBatch(empty) = (%+v, %v), want (nil, nil)", res, err)
-	}
-
-	canceled, cancel := context.WithCancel(ctx)
-	cancel()
-	if _, err := st.ReadBatch(canceled, []objectstore.ReadRequest{{Key: "k1", Dst: make([]byte, 4)}}); !errors.Is(err, context.Canceled) {
-		t.Fatalf("ReadBatch(canceled) error = %v, want context.Canceled", err)
-	}
-
-	p1 := makePattern(8192, 71)
-	p2 := makePattern(4096, 72)
-	e1, err := st.Put(ctx, bytes.NewReader(p1))
-	if err != nil {
-		t.Fatalf("Put(p1) error = %v", err)
-	}
-	e2, err := st.Put(ctx, bytes.NewReader(p2))
-	if err != nil {
-		t.Fatalf("Put(p2) error = %v", err)
-	}
-	k1, k2 := e1[0].Key, e2[0].Key
-
-	b0 := make([]byte, 512)
-	b1 := make([]byte, 1024)
-	b2 := make([]byte, 256)
-	b3 := make([]byte, 200)
-	b4 := make([]byte, 16)
-	b5 := make([]byte, 16)
-	b6 := make([]byte, 16)
-
-	reqs := []objectstore.ReadRequest{
-		{Key: k1, Offset: 4096, Dst: b0},
-		{Key: k2, Offset: 500, Dst: b1},
-		{Key: k1, Offset: 100, Dst: b2},
-		{Key: k2, Offset: 4000, Dst: b3},
-		{Key: "bad/key", Offset: 0, Dst: b4},
-		{Key: k1, Offset: -5, Dst: b5},
-		{Key: "missing-key", Offset: 0, Dst: b6},
-		{Key: k1, Offset: 99999, Dst: nil},
-		{Key: "missing-key", Offset: 0, Dst: nil},
-	}
-
-	results, err := st.ReadBatch(ctx, reqs)
-	if err != nil {
-		t.Fatalf("ReadBatch() error = %v", err)
-	}
-	if len(results) != len(reqs) {
-		t.Fatalf("len(results) = %d, want %d", len(results), len(reqs))
-	}
-
-	if results[0].Err != nil || results[0].N != 512 || !bytes.Equal(b0, p1[4096:4608]) {
-		t.Fatalf("results[0] = %+v, match=%v", results[0], bytes.Equal(b0, p1[4096:4608]))
-	}
-	if results[1].Err != nil || results[1].N != 1024 || !bytes.Equal(b1, p2[500:1524]) {
-		t.Fatalf("results[1] = %+v, match=%v", results[1], bytes.Equal(b1, p2[500:1524]))
-	}
-	if results[2].Err != nil || results[2].N != 256 || !bytes.Equal(b2, p1[100:356]) {
-		t.Fatalf("results[2] = %+v, match=%v", results[2], bytes.Equal(b2, p1[100:356]))
-	}
-	if !errors.Is(results[3].Err, io.EOF) || results[3].N != 96 || !bytes.Equal(b3[:96], p2[4000:]) {
-		t.Fatalf("results[3] = %+v, match=%v", results[3], bytes.Equal(b3[:96], p2[4000:]))
-	}
-	if !errors.Is(results[4].Err, objectstore.ErrInvalidInput) {
-		t.Fatalf("results[4].Err = %v, want ErrInvalidInput", results[4].Err)
-	}
-	if !errors.Is(results[5].Err, objectstore.ErrOutOfRange) {
-		t.Fatalf("results[5].Err = %v, want ErrOutOfRange", results[5].Err)
-	}
-	if !errors.Is(results[6].Err, objectstore.ErrNotFound) {
-		t.Fatalf("results[6].Err = %v, want ErrNotFound", results[6].Err)
-	}
-	if results[7].Err != nil || results[7].N != 0 {
-		t.Fatalf("results[7] = %+v, want (0, nil)", results[7])
-	}
-	if !errors.Is(results[8].Err, objectstore.ErrNotFound) {
-		t.Fatalf("results[8].Err = %v, want ErrNotFound", results[8].Err)
 	}
 }
 
@@ -914,12 +620,12 @@ func TestConcurrentPutReadAtDeleteRace(t *testing.T) {
 					return
 				}
 				got := make([]byte, len(data))
-				if n, err := readAllExtents(ctx, st, exts, got, 0); err != nil {
+				if n, err := readExtentsExact(ctx, st, exts, got); err != nil {
 					if !errors.Is(err, objectstore.ErrNotFound) {
-						t.Errorf("writer %d readAllExtents(%d) error = %v", id, i, err)
+						t.Errorf("writer %d readExtentsExact(%d) error = %v", id, i, err)
 					}
 				} else if n != len(data) || !bytes.Equal(got, data) {
-					t.Errorf("writer %d readAllExtents(%d) mismatch", id, i)
+					t.Errorf("writer %d readExtentsExact(%d) mismatch", id, i)
 				}
 				itemsMu.Lock()
 				items = append(items, writtenItem{exts: exts, data: data})
@@ -950,11 +656,11 @@ func TestConcurrentPutReadAtDeleteRace(t *testing.T) {
 					continue
 				}
 				buf := make([]byte, len(item.data))
-				gotN, err := readAllExtents(ctx, st, item.exts, buf, 0)
+				gotN, err := readExtentsExact(ctx, st, item.exts, buf)
 				if err == nil && (gotN != len(item.data) || !bytes.Equal(buf, item.data)) {
-					t.Errorf("concurrent readAllExtents corrupted data")
+					t.Errorf("concurrent readExtentsExact corrupted data")
 				} else if err != nil && !errors.Is(err, objectstore.ErrNotFound) {
-					t.Errorf("concurrent readAllExtents unexpected error = %v", err)
+					t.Errorf("concurrent readExtentsExact unexpected error = %v", err)
 				}
 			}
 		})
@@ -1010,15 +716,12 @@ func TestConcurrentPutReadAtDeleteRace(t *testing.T) {
 }
 
 type configurableReadStore struct {
-	objects              map[objectstore.ObjectKey][]byte
-	maxReadChunk         int
-	returnEOFAtExactEnd  bool
-	zeroReadKeys         map[objectstore.ObjectKey]bool
-	batchErr             error
-	truncateBatchResults bool
-	readBatchCalls       int
-	readAtCalls          int
-	onReadAt             func(call int, key objectstore.ObjectKey, off int64)
+	objects             map[objectstore.ObjectKey][]byte
+	maxReadChunk        int
+	returnEOFAtExactEnd bool
+	zeroReadKeys        map[objectstore.ObjectKey]bool
+	readAtCalls         int
+	onReadAt            func(call int, key objectstore.ObjectKey, off int64)
 }
 
 func (s *configurableReadStore) Put(ctx context.Context, payload io.Reader) ([]objectstore.Extent, error) {
@@ -1070,33 +773,11 @@ func (s *configurableReadStore) ReadAt(ctx context.Context, key objectstore.Obje
 	return n, nil
 }
 
-func (s *configurableReadStore) ReadBatch(ctx context.Context, reqs []objectstore.ReadRequest) ([]objectstore.ReadResult, error) {
-	if ctx == nil {
-		return nil, objectstore.ErrNilContext
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	s.readBatchCalls++
-	if s.batchErr != nil {
-		return nil, s.batchErr
-	}
-	results := make([]objectstore.ReadResult, len(reqs))
-	for i, req := range reqs {
-		n, err := s.ReadAt(ctx, req.Key, req.Dst, req.Offset)
-		results[i] = objectstore.ReadResult{N: n, Err: err}
-	}
-	if s.truncateBatchResults && len(results) > 0 {
-		return results[:len(results)-1], nil
-	}
-	return results, nil
-}
-
 func (s *configurableReadStore) Delete(ctx context.Context, key objectstore.ObjectKey) error {
 	return nil
 }
 
-func TestReadExactAndReadBatchExact(t *testing.T) {
+func TestReadExact(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("nil_ctx_and_store", func(t *testing.T) {
@@ -1106,12 +787,6 @@ func TestReadExactAndReadBatchExact(t *testing.T) {
 		}
 		if _, err := objectstore.ReadExact(ctx, nil, "k1", make([]byte, 4), 0); !errors.Is(err, objectstore.ErrInvalidInput) {
 			t.Fatalf("ReadExact(nil store) error = %v, want ErrInvalidInput", err)
-		}
-		if _, err := objectstore.ReadBatchExact(nil, st, nil); !errors.Is(err, objectstore.ErrNilContext) {
-			t.Fatalf("ReadBatchExact(nil ctx) error = %v, want ErrNilContext", err)
-		}
-		if _, err := objectstore.ReadBatchExact(ctx, nil, nil); !errors.Is(err, objectstore.ErrInvalidInput) {
-			t.Fatalf("ReadBatchExact(nil store) error = %v, want ErrInvalidInput", err)
 		}
 	})
 
@@ -1174,106 +849,6 @@ func TestReadExactAndReadBatchExact(t *testing.T) {
 		n, err = objectstore.ReadExact(midCtx, midStore, "k1", midDst, 0)
 		if n != 3 || !errors.Is(err, context.Canceled) {
 			t.Fatalf("ReadExact(mid-retry cancel) = (%d, %v), want (3, context.Canceled)", n, err)
-		}
-	})
-
-	t.Run("read_batch_exact_empty_and_single", func(t *testing.T) {
-		st := &configurableReadStore{
-			objects:      map[objectstore.ObjectKey][]byte{"k1": []byte("abcdefgh")},
-			maxReadChunk: 3,
-		}
-		if res, err := objectstore.ReadBatchExact(ctx, st, nil); err != nil || res != nil {
-			t.Fatalf("ReadBatchExact(nil) = (%+v, %v), want (nil, nil)", res, err)
-		}
-		if res, err := objectstore.ReadBatchExact(ctx, st, []objectstore.ReadRequest{}); err != nil || res != nil {
-			t.Fatalf("ReadBatchExact(empty) = (%+v, %v), want (nil, nil)", res, err)
-		}
-
-		buf := make([]byte, 8)
-		res, err := objectstore.ReadBatchExact(ctx, st, []objectstore.ReadRequest{{Key: "k1", Offset: 0, Dst: buf}})
-		if err != nil || len(res) != 1 || res[0].Err != nil || res[0].N != 8 || string(buf) != "abcdefgh" {
-			t.Fatalf("ReadBatchExact(single) = (%+v, %v, %q)", res, err, buf)
-		}
-		if st.readBatchCalls != 0 {
-			t.Fatalf("ReadBatchExact(single) called ReadBatch %d times, want 0", st.readBatchCalls)
-		}
-	})
-
-	t.Run("read_batch_exact_multi_retries_and_item_errors", func(t *testing.T) {
-		st := &configurableReadStore{
-			objects: map[objectstore.ObjectKey][]byte{
-				"k1":    []byte("0123456789"),
-				"exact": []byte("XYZ"),
-				"short": []byte("ab"),
-				"zero":  []byte("zzzz"),
-			},
-			maxReadChunk:        3,
-			returnEOFAtExactEnd: true,
-			zeroReadKeys:        map[objectstore.ObjectKey]bool{"zero": true},
-		}
-		b0 := make([]byte, 8)
-		b1 := make([]byte, 3)
-		b2 := make([]byte, 5)
-		b3 := make([]byte, 4)
-		b4 := make([]byte, 4)
-		reqs := []objectstore.ReadRequest{
-			{Key: "k1", Offset: 1, Dst: b0},
-			{Key: "exact", Offset: 0, Dst: b1},
-			{Key: "short", Offset: 0, Dst: b2},
-			{Key: "zero", Offset: 0, Dst: b3},
-			{Key: "missing", Offset: 0, Dst: b4},
-		}
-		res, err := objectstore.ReadBatchExact(ctx, st, reqs)
-		if err != nil {
-			t.Fatalf("ReadBatchExact() top-level error = %v", err)
-		}
-		if len(res) != len(reqs) {
-			t.Fatalf("len(res) = %d, want %d", len(res), len(reqs))
-		}
-		if res[0].Err != nil || res[0].N != 8 || string(b0) != "12345678" {
-			t.Fatalf("res[0] = (%+v, %q), want (8, nil, 12345678)", res[0], b0)
-		}
-		if res[1].Err != nil || res[1].N != 3 || string(b1) != "XYZ" {
-			t.Fatalf("res[1] = (%+v, %q), want (3, nil, XYZ)", res[1], b1)
-		}
-		if res[2].N != 2 || !errors.Is(res[2].Err, objectstore.ErrIntegrityMismatch) || string(b2[:2]) != "ab" {
-			t.Fatalf("res[2] = (%+v, %q), want (2, ErrIntegrityMismatch, ab)", res[2], b2[:2])
-		}
-		if res[3].N != 0 || !errors.Is(res[3].Err, objectstore.ErrIntegrityMismatch) {
-			t.Fatalf("res[3] = %+v, want (0, ErrIntegrityMismatch)", res[3])
-		}
-		if res[4].N != 0 || !errors.Is(res[4].Err, objectstore.ErrNotFound) {
-			t.Fatalf("res[4] = %+v, want (0, ErrNotFound)", res[4])
-		}
-	})
-
-	t.Run("read_batch_exact_count_mismatch_and_top_level_errors", func(t *testing.T) {
-		reqs := []objectstore.ReadRequest{
-			{Key: "k1", Offset: 0, Dst: make([]byte, 4)},
-			{Key: "k1", Offset: 4, Dst: make([]byte, 4)},
-		}
-
-		mismatchStore := &configurableReadStore{
-			objects:              map[objectstore.ObjectKey][]byte{"k1": []byte("01234567")},
-			truncateBatchResults: true,
-		}
-		if _, err := objectstore.ReadBatchExact(ctx, mismatchStore, reqs); !errors.Is(err, objectstore.ErrIntegrityMismatch) {
-			t.Fatalf("ReadBatchExact(count mismatch) error = %v, want ErrIntegrityMismatch", err)
-		}
-
-		errBoom := errors.New("batch boom")
-		errStore := &configurableReadStore{
-			objects:  map[objectstore.ObjectKey][]byte{"k1": []byte("01234567")},
-			batchErr: errBoom,
-		}
-		if _, err := objectstore.ReadBatchExact(ctx, errStore, reqs); !errors.Is(err, errBoom) {
-			t.Fatalf("ReadBatchExact(top-level err) error = %v, want %v", err, errBoom)
-		}
-
-		canceledCtx, cancel := context.WithCancel(ctx)
-		cancel()
-		if _, err := objectstore.ReadBatchExact(canceledCtx, mismatchStore, reqs); !errors.Is(err, context.Canceled) {
-			t.Fatalf("ReadBatchExact(canceled) error = %v, want context.Canceled", err)
 		}
 	})
 }

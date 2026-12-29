@@ -89,7 +89,6 @@ start_obs_sampler() {
           /^bowl_ext4blk_cow_faults_total / { ecow=$2 }
           /^bowl_objectstore_ops_total\{op="put",result="ok"\} / { oput=$2 }
           /^bowl_objectstore_ops_total\{op="read_at",result="ok"\} / { oread+=$2 }
-          /^bowl_objectstore_ops_total\{op="read_batch",result="ok"\} / { oread+=$2 }
           /^bowl_sandbox_flushes_total\{kind="auto",result="ok"\} / { afok=$2 }
           /^bowl_sandbox_flushes_total\{kind="auto",result="error"\} / { aferr=$2 }
           /^bowl_sandbox_flushes_total\{kind="shutdown",result="ok"\} / { sfok=$2 }

@@ -18,7 +18,6 @@ import (
 type ObjectStore interface {
 	Put(ctx context.Context, payload io.Reader) ([]objectstore.Extent, error)
 	ReadAt(ctx context.Context, key objectstore.ObjectKey, dst []byte, off int64) (int, error)
-	ReadBatch(ctx context.Context, reqs []objectstore.ReadRequest) ([]objectstore.ReadResult, error)
 	Delete(ctx context.Context, key objectstore.ObjectKey) error
 }
 

@@ -103,7 +103,6 @@ type layerStore interface {
 	ExportTree(ctx context.Context, id layer.LayerID) ([]layer.ExportedInode, error)
 	ExportTreeDelta(ctx context.Context, baseID, targetID layer.LayerID) (layer.TreeDelta, error)
 	ReadExtent(ctx context.Context, ext layer.FileExtent, dst []byte, relOff int64) (int, error)
-	ReadExtentBatch(ctx context.Context, reqs []layer.ExtentReadRequest) ([]layer.ExtentReadResult, error)
 }
 
 type Store struct {

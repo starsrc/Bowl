@@ -736,6 +736,65 @@ func TestMaterializeTreeCloneRollbackAndReclaim(t *testing.T) {
 	}
 }
 
+func TestMaterializeTreeSameBatchOverwriteAndHardlink(t *testing.T) {
+	st, _ := newStubBridgeStore()
+	ctx := t.Context()
+
+	treeID, usage, err := st.MaterializeTree(ctx, "", func(w *TreeMaterializer) error {
+		if err := w.WriteFile(ctx, "/dir/solo.txt", bytes.NewReader([]byte("v1")), 2, EntryMeta{Mode: 0o644}); err != nil {
+			return err
+		}
+		if err := w.WriteFile(ctx, "/dir/solo.txt", bytes.NewReader([]byte("v2-updated")), 10, EntryMeta{Mode: 0o644}); err != nil {
+			return err
+		}
+		if err := w.WriteFile(ctx, "/dir/linked.txt", bytes.NewReader([]byte("orig-link")), 9, EntryMeta{Mode: 0o644}); err != nil {
+			return err
+		}
+		if err := w.Link(ctx, "/dir/link-copy.txt", "/dir/linked.txt"); err != nil {
+			return err
+		}
+		if err := w.WriteFile(ctx, "/dir/linked.txt", bytes.NewReader([]byte("replaced")), 8, EntryMeta{Mode: 0o644}); err != nil {
+			return err
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("MaterializeTree(same-batch overwrite) error = %v", err)
+	}
+	if usage.Bytes != 10+9+8 || usage.Files != 4 {
+		t.Fatalf("usage = %+v, want Bytes=27 Files=4", usage)
+	}
+
+	exp, err := st.exportFromTreeIDs(ctx, treeID, "", ExportTreeOptions{Mode: ExportModeWhole})
+	if err != nil {
+		t.Fatalf("exportFromTreeIDs() error = %v", err)
+	}
+	gotContent := make(map[string]string)
+	for _, e := range exp.Entries {
+		if e.Attr.Kind != EntryKindRegular {
+			continue
+		}
+		rc, err := exp.OpenFile(ctx, e)
+		if err != nil {
+			t.Fatalf("OpenFile(%s) error = %v", e.Path, err)
+		}
+		b, err := io.ReadAll(rc)
+		_ = rc.Close()
+		if err != nil {
+			t.Fatalf("ReadAll(%s) error = %v", e.Path, err)
+		}
+		gotContent[e.Path] = string(b)
+	}
+	wantContent := map[string]string{
+		"/dir/solo.txt":      "v2-updated",
+		"/dir/link-copy.txt": "orig-link",
+		"/dir/linked.txt":    "replaced",
+	}
+	if !maps.Equal(gotContent, wantContent) {
+		t.Fatalf("same-batch overwrite content = %v, want %v", gotContent, wantContent)
+	}
+}
+
 func TestExportTreeWholeSubpathDiffAndOpenFile(t *testing.T) {
 	st, _ := newStubBridgeStore()
 	ctx := t.Context()

@@ -380,6 +380,11 @@ func (w *TreeMaterializer) WriteFile(ctx context.Context, p string, r io.Reader,
 		if existing.kind == EntryKindDir {
 			return fmt.Errorf("%w: %s is a directory", ErrAlreadyExists, cleanPath)
 		}
+		if existing.tempID != 0 {
+			if err := w.Flush(ctx); err != nil {
+				return err
+			}
+		}
 		w.ops = append(w.ops, fstree.TreeOp{
 			Kind: fstree.TreeOpUnlink,
 			Dir:  parent.batchRef(),

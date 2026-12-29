@@ -58,14 +58,14 @@ func parseJSONLogLines(t *testing.T, raw string) []map[string]any {
 	return out
 }
 
-type obsVolumeStore struct {
-	*mockVolumeStore
+type obsEnvStore struct {
+	EnvStore
 	cacheTotal int
 	cacheIdle  int
 }
 
-func (s *obsVolumeStore) Stats() volume.Stats {
-	return volume.Stats{ImageCache: volume.ImageCacheStats{Total: s.cacheTotal, Idle: s.cacheIdle}}
+func (s *obsEnvStore) ImageCacheStats() (total, idle int) {
+	return s.cacheTotal, s.cacheIdle
 }
 
 func TestHTTPObservabilityControlWideEventsAndErrors(t *testing.T) {
@@ -213,13 +213,12 @@ func TestHealthEnrichedAndBackwardCompatible(t *testing.T) {
 		}
 	}
 
-	vols := &obsVolumeStore{
-		mockVolumeStore: newMockVolumeStore(),
-		cacheTotal:      5,
-		cacheIdle:       3,
+	envs := &obsEnvStore{
+		cacheTotal: 5,
+		cacheIdle:  3,
 	}
 	enrichedSvc, err := New(Options{
-		Volumes: vols,
+		Envs: envs,
 	})
 	if err != nil {
 		t.Fatalf("New enriched: %v", err)
@@ -229,7 +228,7 @@ func TestHealthEnrichedAndBackwardCompatible(t *testing.T) {
 		t.Fatalf("enriched Health: %v", err)
 	}
 	if got.ImageCacheTotal != 5 || got.ImageCacheIdle != 3 {
-		t.Fatalf("volume stats = total:%d idle:%d, want 5/3", got.ImageCacheTotal, got.ImageCacheIdle)
+		t.Fatalf("env image cache stats = total:%d idle:%d, want 5/3", got.ImageCacheTotal, got.ImageCacheIdle)
 	}
 }
 

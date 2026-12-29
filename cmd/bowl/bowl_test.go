@@ -120,7 +120,6 @@ func TestOutputModesTableQuietJSON(t *testing.T) {
 				{
 					ID:            "vol-1",
 					Name:          "alpha",
-					Kind:          "data",
 					DefaultBranch: "main",
 					CreatedAt:     now,
 					UpdatedAt:     now,
@@ -128,7 +127,6 @@ func TestOutputModesTableQuietJSON(t *testing.T) {
 				{
 					ID:            "vol-2",
 					Name:          "beta",
-					Kind:          "data",
 					DefaultBranch: "main",
 					CreatedAt:     now,
 					UpdatedAt:     now,
@@ -404,7 +402,7 @@ func TestFullCommandTreeRouting(t *testing.T) {
 		switch {
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/volumes":
 			writeJSONResp(w, http.StatusCreated, api.CreateVolumeResponse{
-				Volume: api.VolumeInfo{ID: "vol-1", Name: "data", Kind: "data", DefaultBranch: "main", CreatedAt: now},
+				Volume: api.VolumeInfo{ID: "vol-1", Name: "data", DefaultBranch: "main", CreatedAt: now},
 				Commit: api.CommitInfo{ID: "c1", CreatedAt: now},
 			})
 		case r.Method == http.MethodPatch && r.URL.Path == "/v1/volumes/vol-1/quota":
@@ -446,7 +444,7 @@ func TestFullCommandTreeRouting(t *testing.T) {
 	defer srv.Close()
 
 	commands := [][]string{
-		{"vol", "create", "--name", "data", "--kind", "data", "--max-bytes", "1024"},
+		{"vol", "create", "--name", "data", "--max-bytes", "1024"},
 		{"vol", "quota", "vol-1", "--max-bytes", "1024", "--max-files", "10"},
 		{"vol", "br", "create", "vol-1", "feat/a", "main"},
 		{"vol", "br", "ls", "vol-1"},

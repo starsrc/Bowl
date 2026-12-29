@@ -62,6 +62,17 @@ func NewHTTPHandler(svc *Service) http.Handler {
 	mux.HandleFunc("GET /v1/layers/{ref}", h.handleGetLayer)
 	mux.HandleFunc("DELETE /v1/layers/{ref}", h.handleDeleteLayer)
 
+	mux.HandleFunc("POST /v1/envs/prune", h.handlePruneEnvs)
+	mux.HandleFunc("POST /v1/envs", h.handleCreateEnv)
+	mux.HandleFunc("GET /v1/envs", h.handleListEnvs)
+	mux.HandleFunc("GET /v1/envs/{id}", h.handleGetEnv)
+	mux.HandleFunc("DELETE /v1/envs/{id}", h.handleDeleteEnv)
+	mux.HandleFunc("POST /v1/envs/{id}/versions", h.handlePublishEnvVersion)
+	mux.HandleFunc("GET /v1/envs/{id}/versions", h.handleListEnvVersions)
+	mux.HandleFunc("GET /v1/envs/{id}/versions/{version}", h.handleGetEnvVersion)
+	mux.HandleFunc("POST /v1/envs/{id}/activate", h.handleActivateEnvVersion)
+	mux.HandleFunc("POST /v1/envs/{id}/prepare", h.handlePrepareEnv)
+
 	return wrapObservability(svc, mux)
 }
 

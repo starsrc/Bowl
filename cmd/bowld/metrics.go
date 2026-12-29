@@ -6,16 +6,15 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/starsrc/bowl/internal/control"
+	"github.com/starsrc/bowl/internal/env"
 	"github.com/starsrc/bowl/internal/objectstore"
 	"github.com/starsrc/bowl/internal/obs"
-	"github.com/starsrc/bowl/internal/volume"
-	"github.com/starsrc/bowl/internal/volume/ext4blk"
 )
 
 type metricsSources struct {
 	service  *control.Service
 	objStore *objectstore.Store
-	volStore *volume.Store
+	envStore *env.Store
 	pool     *pgxpool.Pool
 }
 
@@ -26,7 +25,7 @@ func newMetricsRegistry(app *App) *obs.Registry {
 	return buildObsRegistry(metricsSources{
 		service:  app.service,
 		objStore: app.objStore,
-		volStore: app.volStore,
+		envStore: app.envStore,
 		pool:     app.pool,
 	})
 }
@@ -49,10 +48,10 @@ func buildObsRegistry(src metricsSources) *obs.Registry {
 		})
 	}
 
-	if src.volStore != nil {
-		store := src.volStore
+	if src.envStore != nil {
+		store := src.envStore
 		reg.RegisterCollector(func(tw *obs.TextWriter) {
-			writeVolumeMetrics(tw, store)
+			writeEnvMetrics(tw, store)
 		})
 	}
 
@@ -84,44 +83,14 @@ func writeObjectStoreMetrics(tw *obs.TextWriter, st objectstore.Stats) {
 	tw.WriteHistogram("bowl_objectstore_op_duration_seconds", []obs.Label{{Name: "op", Value: "read_at"}}, st.ReadAtDur.HistogramSnapshot())
 }
 
-func writeVolumeMetrics(tw *obs.TextWriter, store *volume.Store) {
-	st := store.Stats()
-	ioSt := st.BlockIO
-	cacheTotal, cacheIdle := st.ImageCache.Total, st.ImageCache.Idle
+func writeEnvMetrics(tw *obs.TextWriter, store *env.Store) {
+	cacheTotal, cacheIdle := store.ImageCacheStats()
 
-	tw.WriteHeader("bowl_ext4blk_reads_total", "counter", "Total ext4blk block reads by source.")
-	tw.WriteCounter("bowl_ext4blk_reads_total", []obs.Label{{Name: "source", Value: "delta_hit"}}, float64(ioSt.ReadDeltaHitOps))
-	tw.WriteCounter("bowl_ext4blk_reads_total", []obs.Label{{Name: "source", Value: "meta_cache_hit"}}, float64(ioSt.ReadMetaCacheHitOps))
-	tw.WriteCounter("bowl_ext4blk_reads_total", []obs.Label{{Name: "source", Value: "objectstore_miss"}}, float64(ioSt.ReadObjectStoreMissOps))
+	tw.WriteHeader("bowl_env_image_cache_total", "gauge", "Total cached read-only env ext4 images.")
+	tw.WriteGauge("bowl_env_image_cache_total", nil, float64(cacheTotal))
 
-	tw.WriteHeader("bowl_ext4blk_writes_total", "counter", "Total ext4blk block writes.")
-	tw.WriteCounter("bowl_ext4blk_writes_total", nil, float64(ioSt.WriteOps))
-
-	tw.WriteHeader("bowl_ext4blk_cow_faults_total", "counter", "Total ext4blk copy-on-write faults.")
-	tw.WriteCounter("bowl_ext4blk_cow_faults_total", nil, float64(ioSt.CoWFaults))
-
-	tw.WriteHeader("bowl_ext4blk_bytes_total", "counter", "Total ext4blk bytes read or written.")
-	tw.WriteCounter("bowl_ext4blk_bytes_total", []obs.Label{{Name: "op", Value: "read"}}, float64(ioSt.ReadBytes))
-	tw.WriteCounter("bowl_ext4blk_bytes_total", []obs.Label{{Name: "op", Value: "write"}}, float64(ioSt.WriteBytes))
-
-	tw.WriteHeader("bowl_ext4blk_errors_total", "counter", "Total ext4blk block I/O errors by operation.")
-	tw.WriteCounter("bowl_ext4blk_errors_total", []obs.Label{{Name: "op", Value: "read"}}, float64(ioSt.ReadErrors))
-	tw.WriteCounter("bowl_ext4blk_errors_total", []obs.Label{{Name: "op", Value: "write"}}, float64(ioSt.WriteErrors))
-
-	tw.WriteHeader("bowl_ext4blk_op_duration_seconds", "histogram", "ext4blk block I/O duration in seconds.")
-	tw.WriteHistogram("bowl_ext4blk_op_duration_seconds", []obs.Label{{Name: "op", Value: "read"}}, ioSt.ReadDuration.HistogramSnapshot())
-	tw.WriteHistogram("bowl_ext4blk_op_duration_seconds", []obs.Label{{Name: "op", Value: "write"}}, ioSt.WriteDuration.HistogramSnapshot())
-
-	tw.WriteHeader("bowl_ext4blk_image_cache_total", "gauge", "Total cached ext4blk base images.")
-	tw.WriteGauge("bowl_ext4blk_image_cache_total", nil, float64(cacheTotal))
-
-	tw.WriteHeader("bowl_ext4blk_image_cache_idle", "gauge", "Idle cached ext4blk base images.")
-	tw.WriteGauge("bowl_ext4blk_image_cache_idle", nil, float64(cacheIdle))
-
-	tw.WriteHeader("bowl_volume_replay_total", "counter", "Total volume ext4blk diff replays by mode.")
-	tw.WriteCounter("bowl_volume_replay_total", []obs.Label{{Name: "mode", Value: ext4blk.ReplayModeIncremental}}, float64(st.Replay.Incremental))
-	tw.WriteCounter("bowl_volume_replay_total", []obs.Label{{Name: "mode", Value: ext4blk.ReplayModeFullFallback}}, float64(st.Replay.FullFallback))
-	tw.WriteCounter("bowl_volume_replay_total", []obs.Label{{Name: "mode", Value: ext4blk.ReplayModeNoChanges}}, float64(st.Replay.NoChanges))
+	tw.WriteHeader("bowl_env_image_cache_idle", "gauge", "Idle cached read-only env ext4 images.")
+	tw.WriteGauge("bowl_env_image_cache_idle", nil, float64(cacheIdle))
 }
 
 func writePGPoolMetrics(tw *obs.TextWriter, stat *pgxpool.Stat) {

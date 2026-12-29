@@ -305,7 +305,7 @@ func TestAllResourceGroupRoutesAndDTOs(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v1/volumes", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(t, w, http.StatusCreated, api.CreateVolumeResponse{
-			Volume: api.VolumeInfo{ID: "vol-1", Kind: "data", CreatedAt: now, UpdatedAt: now},
+			Volume: api.VolumeInfo{ID: "vol-1", CreatedAt: now, UpdatedAt: now},
 			Commit: api.CommitInfo{ID: "c-1", CreatedAt: now},
 		})
 	})
@@ -372,7 +372,7 @@ func TestAllResourceGroupRoutesAndDTOs(t *testing.T) {
 	}
 	ctx := context.Background()
 
-	if _, err := c.CreateVolume(ctx, api.CreateVolumeRequest{Kind: "data", Name: "v1"}); err != nil {
+	if _, err := c.CreateVolume(ctx, api.CreateVolumeRequest{Name: "v1"}); err != nil {
 		t.Fatalf("CreateVolume: %v", err)
 	}
 	if vols, err := c.ListVolumes(ctx); err != nil || len(vols) != 1 {

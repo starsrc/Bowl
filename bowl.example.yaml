@@ -18,14 +18,16 @@ objectstore:
   max_object_size: 4194304
 
 volume:
-  block_data_dir: ""
-  block_direct_io: false
-  max_cached_images: 16
   default_max_bytes: 17179869184
   pending_delete_grace: "30s"
 
 layer:
   cache_dir: ""
+
+env:
+  cache_dir: ""
+  max_cached_images: 16
+  pending_delete_grace: "30s"
 
 logging:
   level: "info"
@@ -33,7 +35,6 @@ logging:
 
 observability:
   admin_addr: ""
-  slow_block_threshold: "100ms"
   flight_recorder_enabled: false
   flight_recorder_min_age: "10s"
   flight_recorder_max_bytes: 10485760

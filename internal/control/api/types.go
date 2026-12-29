@@ -133,31 +133,110 @@ type ExportLayerResponse struct {
 	DestPath string `json:"dest_path"`
 }
 
-type PruneLayersRequest struct {
-	EvictComposeCache  bool `json:"evict_compose_cache,omitempty"`
-	KeepComposeEntries int  `json:"keep_compose_entries,omitempty"`
-}
+type PruneLayersRequest struct{}
 
 type PruneLayersResponse struct {
-	DeletedArtifacts      int64 `json:"deleted_artifacts"`
-	DeletedBlobs          int64 `json:"deleted_blobs"`
-	ReclaimedBytes        int64 `json:"reclaimed_bytes"`
-	EvictedComposeEntries int64 `json:"evicted_compose_entries"`
+	DeletedArtifacts int64 `json:"deleted_artifacts"`
+	DeletedBlobs     int64 `json:"deleted_blobs"`
+	ReclaimedBytes   int64 `json:"reclaimed_bytes"`
+}
+
+type CreateEnvRequest struct {
+	ID           string            `json:"id,omitempty"`
+	Name         string            `json:"name"`
+	Description  string            `json:"description,omitempty"`
+	Rootfs       string            `json:"rootfs,omitempty"`
+	Layers       []LayerMountSpec  `json:"layers,omitempty"`
+	OS           string            `json:"os,omitempty"`
+	Arch         string            `json:"arch,omitempty"`
+	EnvOverrides map[string]string `json:"env_overrides,omitempty"`
+	Message      string            `json:"message,omitempty"`
+	Author       string            `json:"author,omitempty"`
+}
+
+type CreateEnvResponse struct {
+	Env     EnvInfo         `json:"env"`
+	Version *EnvVersionInfo `json:"version,omitempty"`
+}
+
+type EnvInfo struct {
+	ID            string    `json:"id"`
+	Name          string    `json:"name"`
+	Description   string    `json:"description,omitempty"`
+	LatestVersion int32     `json:"latest_version"`
+	ActiveVersion int32     `json:"active_version"`
+	CreatedAt     time.Time `json:"created_at"`
+	UpdatedAt     time.Time `json:"updated_at"`
+}
+
+type PublishEnvVersionRequest struct {
+	Rootfs       string            `json:"rootfs,omitempty"`
+	Layers       []LayerMountSpec  `json:"layers,omitempty"`
+	OS           string            `json:"os,omitempty"`
+	Arch         string            `json:"arch,omitempty"`
+	EnvOverrides map[string]string `json:"env_overrides,omitempty"`
+	Activate     bool              `json:"activate,omitempty"`
+	Message      string            `json:"message,omitempty"`
+	Author       string            `json:"author,omitempty"`
+}
+
+type EnvVersionInfo struct {
+	RecipeID        string            `json:"recipe_id"`
+	Version         int32             `json:"version"`
+	Rootfs          string            `json:"rootfs,omitempty"`
+	Layers          []LayerMountSpec  `json:"layers,omitempty"`
+	OS              string            `json:"os,omitempty"`
+	Arch            string            `json:"arch,omitempty"`
+	EnvOverrides    map[string]string `json:"env_overrides,omitempty"`
+	ArtifactDigests []string          `json:"artifact_digests"`
+	StackDigest     string            `json:"stack_digest"`
+	Runtime         *LayerRuntimeInfo `json:"runtime,omitempty"`
+	DetectedABI     string            `json:"detected_abi,omitempty"`
+	Message         string            `json:"message,omitempty"`
+	Author          string            `json:"author,omitempty"`
+	CreatedAt       time.Time         `json:"created_at"`
+}
+
+type ActivateEnvVersionRequest struct {
+	Version int32 `json:"version"`
+}
+
+type PrepareEnvRequest struct {
+	Version int32 `json:"version,omitempty"`
+}
+
+type PreparedImageInfo struct {
+	StackDigest   string            `json:"stack_digest"`
+	DiskSizeBytes int64             `json:"disk_size_bytes"`
+	InodeCount    int64             `json:"inode_count"`
+	BlobDigests   []string          `json:"blob_digests"`
+	DetectedABI   string            `json:"detected_abi,omitempty"`
+	Runtime       *LayerRuntimeInfo `json:"runtime,omitempty"`
+	CacheHit      bool              `json:"cache_hit"`
+	CreatedAt     time.Time         `json:"created_at"`
+	LastUsedAt    time.Time         `json:"last_used_at"`
+}
+
+type PruneEnvsRequest struct {
+	KeepEntries       int    `json:"keep_entries,omitempty"`
+	MaxAge            string `json:"max_age,omitempty"`
+	EvictAll          bool   `json:"evict_all,omitempty"`
+	IncludeReferenced bool   `json:"include_referenced,omitempty"`
+}
+
+type PruneEnvsResponse struct {
+	DeletedImages int64 `json:"deleted_images"`
+	DeletedBlobs  int64 `json:"deleted_blobs"`
+	FreedObjects  int64 `json:"freed_objects"`
 }
 
 type CreateVolumeRequest struct {
-	ID            string            `json:"id,omitempty"`
-	Name          string            `json:"name,omitempty"`
-	Kind          string            `json:"kind,omitempty"`
-	Rootfs        string            `json:"rootfs,omitempty"`
-	Layers        []LayerMountSpec  `json:"layers,omitempty"`
-	OS            string            `json:"os,omitempty"`
-	Arch          string            `json:"arch,omitempty"`
-	EnvOverrides  map[string]string `json:"env_overrides,omitempty"`
-	DefaultBranch string            `json:"default_branch,omitempty"`
-	Quota         QuotaInfo         `json:"quota,omitzero"`
-	Message       string            `json:"message,omitempty"`
-	Author        string            `json:"author,omitempty"`
+	ID            string    `json:"id,omitempty"`
+	Name          string    `json:"name,omitempty"`
+	DefaultBranch string    `json:"default_branch,omitempty"`
+	Quota         QuotaInfo `json:"quota,omitzero"`
+	Message       string    `json:"message,omitempty"`
+	Author        string    `json:"author,omitempty"`
 }
 
 type CreateVolumeResponse struct {
@@ -166,16 +245,12 @@ type CreateVolumeResponse struct {
 }
 
 type VolumeInfo struct {
-	ID            string            `json:"id"`
-	Name          string            `json:"name"`
-	Kind          string            `json:"kind"`
-	ImageRef      string            `json:"image_ref,omitempty"`
-	LayerRefs     []string          `json:"layer_refs,omitempty"`
-	Runtime       *LayerRuntimeInfo `json:"runtime,omitempty"`
-	DefaultBranch string            `json:"default_branch"`
-	Quota         QuotaInfo         `json:"quota"`
-	CreatedAt     time.Time         `json:"created_at"`
-	UpdatedAt     time.Time         `json:"updated_at"`
+	ID            string    `json:"id"`
+	Name          string    `json:"name"`
+	DefaultBranch string    `json:"default_branch"`
+	Quota         QuotaInfo `json:"quota"`
+	CreatedAt     time.Time `json:"created_at"`
+	UpdatedAt     time.Time `json:"updated_at"`
 }
 
 type UpdateQuotaRequest struct {

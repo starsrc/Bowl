@@ -6,7 +6,8 @@ info:
     HTTP/JSON control plane API served by `bowld` (defaulting to local Unix
     domain socket `/tmp/bowl/bowld.sock`, or optional TCP `listen_addr`).
     Covers versioned volumes (branches, commits, diff, merge, direct
-    filesystem access, and mount leases).
+    filesystem access, and mount leases), OCI layers, and versioned rootfs
+    environments (`/v1/envs`).
   license:
     name: MIT
     url: https://github.com/starsrc/Bowl/blob/main/LICENSE
@@ -17,9 +18,11 @@ tags:
   - name: System
     description: Health checks
   - name: Volumes
-    description: Durable versioned volumes, branches, commits, diff, merge, and direct filesystem access
+    description: Durable versioned mutable volumes, branches, commits, diff, merge, and direct filesystem access
   - name: Layers
     description: OCI 1.1 Artifact & container image layers (pull, push, pack, extract, export, prune)
+  - name: Envs
+    description: Versioned declarative rootfs environment recipes and read-only ext4 image preparation
   - name: Mounts
     description: Active mount lease inspection
 
@@ -47,7 +50,7 @@ paths:
     post:
       tags: [Volumes]
       operationId: createVolume
-      summary: Create a new data or rootfs volume
+      summary: Create a new mutable volume
       requestBody:
         required: false
         content:
@@ -746,8 +749,209 @@ paths:
         default:
           $ref: "#/components/responses/Error"
 
+  /v1/envs:
+    post:
+      tags: [Envs]
+      operationId: createEnv
+      summary: Create an environment recipe (and optionally publish and activate v1)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateEnvRequest"
+      responses:
+        "201":
+          description: Created environment recipe and optional v1 version
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CreateEnvResponse"
+        default:
+          $ref: "#/components/responses/Error"
+    get:
+      tags: [Envs]
+      operationId: listEnvs
+      summary: List all environment recipes
+      responses:
+        "200":
+          description: List of environment recipes
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/EnvInfo"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /v1/envs/prune:
+    post:
+      tags: [Envs]
+      operationId: pruneEnvs
+      summary: Prune unused cached environment images and unpacked blobs
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PruneEnvsRequest"
+      responses:
+        "200":
+          description: Prune summary
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PruneEnvsResponse"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /v1/envs/{id}:
+    parameters:
+      - $ref: "#/components/parameters/EnvID"
+    get:
+      tags: [Envs]
+      operationId: getEnv
+      summary: Get an environment recipe by ID or name
+      responses:
+        "200":
+          description: Environment recipe metadata
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EnvInfo"
+        default:
+          $ref: "#/components/responses/Error"
+    delete:
+      tags: [Envs]
+      operationId: deleteEnv
+      summary: Delete an environment recipe and all its versions
+      responses:
+        "204":
+          description: Environment recipe deleted
+        default:
+          $ref: "#/components/responses/Error"
+
+  /v1/envs/{id}/versions:
+    parameters:
+      - $ref: "#/components/parameters/EnvID"
+    post:
+      tags: [Envs]
+      operationId: publishEnvVersion
+      summary: Publish a new version of an environment recipe
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PublishEnvVersionRequest"
+      responses:
+        "201":
+          description: Published environment version
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EnvVersionInfo"
+        default:
+          $ref: "#/components/responses/Error"
+    get:
+      tags: [Envs]
+      operationId: listEnvVersions
+      summary: List all versions of an environment recipe
+      responses:
+        "200":
+          description: List of environment versions
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/EnvVersionInfo"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /v1/envs/{id}/versions/{version}:
+    parameters:
+      - $ref: "#/components/parameters/EnvID"
+      - $ref: "#/components/parameters/EnvVersion"
+    get:
+      tags: [Envs]
+      operationId: getEnvVersion
+      summary: Get a specific version of an environment recipe (0 resolves active version)
+      responses:
+        "200":
+          description: Environment version metadata
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EnvVersionInfo"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /v1/envs/{id}/activate:
+    parameters:
+      - $ref: "#/components/parameters/EnvID"
+    post:
+      tags: [Envs]
+      operationId: activateEnvVersion
+      summary: Activate or roll back an environment recipe to a specific version
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ActivateEnvVersionRequest"
+      responses:
+        "200":
+          description: Updated environment recipe metadata
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EnvInfo"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /v1/envs/{id}/prepare:
+    parameters:
+      - $ref: "#/components/parameters/EnvID"
+    post:
+      tags: [Envs]
+      operationId: prepareEnv
+      summary: Prepare a read-only ext4 image for the active or requested environment version
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PrepareEnvRequest"
+      responses:
+        "200":
+          description: Prepared read-only image metadata
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PreparedImageInfo"
+        default:
+          $ref: "#/components/responses/Error"
+
 components:
   parameters:
+    EnvID:
+      name: id
+      in: path
+      required: true
+      description: Environment recipe ID or name
+      schema:
+        type: string
+    EnvVersion:
+      name: version
+      in: path
+      required: true
+      description: Version number (0 resolves the active version)
+      schema:
+        type: integer
+        format: int32
+        minimum: 0
     VolumeID:
       name: id
       in: path
@@ -886,10 +1090,6 @@ components:
         files:
           type: integer
           format: int64
-
-    VolumeKind:
-      type: string
-      enum: [data, rootfs]
 
     LayerKind:
       type: string
@@ -1098,15 +1298,11 @@ components:
 
     PruneLayersRequest:
       type: object
-      properties:
-        evict_compose_cache:
-          type: boolean
-        keep_compose_entries:
-          type: integer
+      properties: {}
 
     PruneLayersResponse:
       type: object
-      required: [deleted_artifacts, deleted_blobs, reclaimed_bytes, evicted_compose_entries]
+      required: [deleted_artifacts, deleted_blobs, reclaimed_bytes]
       properties:
         deleted_artifacts:
           type: integer
@@ -1117,7 +1313,201 @@ components:
         reclaimed_bytes:
           type: integer
           format: int64
-        evicted_compose_entries:
+
+    CreateEnvRequest:
+      type: object
+      required: [name]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        description:
+          type: string
+        rootfs:
+          type: string
+        layers:
+          type: array
+          items:
+            $ref: "#/components/schemas/LayerMountSpec"
+        os:
+          type: string
+        arch:
+          type: string
+        env_overrides:
+          type: object
+          additionalProperties:
+            type: string
+        message:
+          type: string
+        author:
+          type: string
+
+    CreateEnvResponse:
+      type: object
+      required: [env]
+      properties:
+        env:
+          $ref: "#/components/schemas/EnvInfo"
+        version:
+          $ref: "#/components/schemas/EnvVersionInfo"
+
+    EnvInfo:
+      type: object
+      required: [id, name, latest_version, active_version, created_at, updated_at]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        description:
+          type: string
+        latest_version:
+          type: integer
+          format: int32
+        active_version:
+          type: integer
+          format: int32
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+
+    PublishEnvVersionRequest:
+      type: object
+      properties:
+        rootfs:
+          type: string
+        layers:
+          type: array
+          items:
+            $ref: "#/components/schemas/LayerMountSpec"
+        os:
+          type: string
+        arch:
+          type: string
+        env_overrides:
+          type: object
+          additionalProperties:
+            type: string
+        activate:
+          type: boolean
+        message:
+          type: string
+        author:
+          type: string
+
+    EnvVersionInfo:
+      type: object
+      required: [recipe_id, version, artifact_digests, stack_digest, created_at]
+      properties:
+        recipe_id:
+          type: string
+        version:
+          type: integer
+          format: int32
+        rootfs:
+          type: string
+        layers:
+          type: array
+          items:
+            $ref: "#/components/schemas/LayerMountSpec"
+        os:
+          type: string
+        arch:
+          type: string
+        env_overrides:
+          type: object
+          additionalProperties:
+            type: string
+        artifact_digests:
+          type: array
+          items:
+            type: string
+        stack_digest:
+          type: string
+        runtime:
+          $ref: "#/components/schemas/LayerRuntimeInfo"
+        detected_abi:
+          type: string
+        message:
+          type: string
+        author:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+
+    ActivateEnvVersionRequest:
+      type: object
+      required: [version]
+      properties:
+        version:
+          type: integer
+          format: int32
+
+    PrepareEnvRequest:
+      type: object
+      properties:
+        version:
+          type: integer
+          format: int32
+
+    PreparedImageInfo:
+      type: object
+      required: [stack_digest, disk_size_bytes, inode_count, blob_digests, cache_hit, created_at, last_used_at]
+      properties:
+        stack_digest:
+          type: string
+        disk_size_bytes:
+          type: integer
+          format: int64
+        inode_count:
+          type: integer
+          format: int64
+        blob_digests:
+          type: array
+          items:
+            type: string
+        detected_abi:
+          type: string
+        runtime:
+          $ref: "#/components/schemas/LayerRuntimeInfo"
+        cache_hit:
+          type: boolean
+        created_at:
+          type: string
+          format: date-time
+        last_used_at:
+          type: string
+          format: date-time
+
+    PruneEnvsRequest:
+      type: object
+      properties:
+        keep_entries:
+          type: integer
+        max_age:
+          type: string
+          description: Go duration string (e.g. "24h", "30m")
+        evict_all:
+          type: boolean
+        include_referenced:
+          type: boolean
+
+    PruneEnvsResponse:
+      type: object
+      required: [deleted_images, deleted_blobs, freed_objects]
+      properties:
+        deleted_images:
+          type: integer
+          format: int64
+        deleted_blobs:
+          type: integer
+          format: int64
+        freed_objects:
           type: integer
           format: int64
 
@@ -1136,22 +1526,6 @@ components:
           type: string
         name:
           type: string
-        kind:
-          $ref: "#/components/schemas/VolumeKind"
-        rootfs:
-          type: string
-        layers:
-          type: array
-          items:
-            $ref: "#/components/schemas/LayerMountSpec"
-        os:
-          type: string
-        arch:
-          type: string
-        env_overrides:
-          type: object
-          additionalProperties:
-            type: string
         default_branch:
           type: string
         quota:
@@ -1172,22 +1546,12 @@ components:
 
     VolumeInfo:
       type: object
-      required: [id, name, kind, default_branch, quota, created_at, updated_at]
+      required: [id, name, default_branch, quota, created_at, updated_at]
       properties:
         id:
           type: string
         name:
           type: string
-        kind:
-          $ref: "#/components/schemas/VolumeKind"
-        image_ref:
-          type: string
-        layer_refs:
-          type: array
-          items:
-            type: string
-        runtime:
-          $ref: "#/components/schemas/LayerRuntimeInfo"
         default_branch:
           type: string
         quota:

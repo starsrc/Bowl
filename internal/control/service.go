@@ -1,9 +1,7 @@
 package control
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -13,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/starsrc/bowl/internal/control/api"
+	"github.com/starsrc/bowl/internal/env"
 	"github.com/starsrc/bowl/internal/layer"
 	"github.com/starsrc/bowl/internal/obs"
 	"github.com/starsrc/bowl/internal/version"
@@ -50,8 +49,6 @@ type VolumeStore interface {
 	ReadFile(ctx context.Context, volID volume.VolumeID, ref, path string) ([]byte, error)
 	WriteFile(ctx context.Context, volID volume.VolumeID, branch, path string, data []byte, opts volume.WritePathOptions) (volume.Branch, error)
 	DeletePath(ctx context.Context, volID volume.VolumeID, branch, path string) (volume.Branch, error)
-
-	Stats() volume.Stats
 }
 
 type LayerStore interface {
@@ -64,13 +61,28 @@ type LayerStore interface {
 	List(ctx context.Context, filter layer.ListFilter) ([]layer.ArtifactRecord, error)
 	Delete(ctx context.Context, ref string) error
 	Prune(ctx context.Context, opts layer.PruneOptions) (layer.PruneResult, error)
-	Compose(ctx context.Context, spec layer.ComposeSpec) (layer.ComposeResult, error)
+}
+
+type EnvStore interface {
+	CreateRecipe(ctx context.Context, opts env.CreateRecipeOptions) (env.Recipe, error)
+	GetRecipe(ctx context.Context, idOrName string) (env.Recipe, error)
+	ListRecipes(ctx context.Context) ([]env.Recipe, error)
+	DeleteRecipe(ctx context.Context, idOrName string) error
+	PublishVersion(ctx context.Context, recipeIDOrName string, opts env.PublishVersionOptions) (env.RecipeVersion, error)
+	GetVersion(ctx context.Context, recipeIDOrName string, version int32) (env.RecipeVersion, error)
+	ListVersions(ctx context.Context, recipeIDOrName string) ([]env.RecipeVersion, error)
+	SetActiveVersion(ctx context.Context, recipeIDOrName string, version int32) (env.Recipe, error)
+	PrepareImage(ctx context.Context, recipeIDOrName string, version int32) (env.PreparedImage, error)
+	PruneImages(ctx context.Context, opts env.PruneImagesOptions) (env.PruneImagesResult, error)
+	PruneUnusedBlobs(ctx context.Context) (env.PruneBlobsResult, error)
+	ImageCacheStats() (total, idle int)
 }
 
 type Options struct {
 	DB      *pgxpool.Pool
 	Volumes VolumeStore
 	Layers  LayerStore
+	Envs    EnvStore
 	Version string
 	Logger  *slog.Logger
 }
@@ -79,6 +91,7 @@ type Service struct {
 	db          *pgxpool.Pool
 	volumes     VolumeStore
 	layers      LayerStore
+	envs        EnvStore
 	version     string
 	logger      *slog.Logger
 	httpMetrics *httpMetrics
@@ -97,6 +110,7 @@ func New(opts Options) (*Service, error) {
 		db:          opts.DB,
 		volumes:     opts.Volumes,
 		layers:      opts.Layers,
+		envs:        opts.Envs,
 		version:     ver,
 		logger:      logger,
 		httpMetrics: newHTTPMetrics(),
@@ -141,10 +155,10 @@ func (s *Service) Health(ctx context.Context) (api.HealthResponse, error) {
 			}
 		}
 	}
-	if s.volumes != nil {
-		st := s.volumes.Stats()
-		resp.ImageCacheTotal = st.ImageCache.Total
-		resp.ImageCacheIdle = st.ImageCache.Idle
+	if s.envs != nil {
+		total, idle := s.envs.ImageCacheStats()
+		resp.ImageCacheTotal = total
+		resp.ImageCacheIdle = idle
 	}
 	return resp, nil
 }
@@ -181,16 +195,9 @@ func (s *Service) CreateVolume(ctx context.Context, req api.CreateVolumeRequest)
 		return api.CreateVolumeResponse{}, fmt.Errorf("%w: volume store is not configured", errUnsupported)
 	}
 
-	kind := volume.Kind(req.Kind)
-	rootfsRef := strings.TrimSpace(req.Rootfs)
-	if kind == "" && rootfsRef != "" {
-		kind = volume.KindRootfs
-	}
-
 	opts := volume.CreateOptions{
 		ID:            volume.VolumeID(req.ID),
 		Name:          req.Name,
-		Kind:          kind,
 		DefaultBranch: req.DefaultBranch,
 		Quota: volume.Quota{
 			MaxBytes: req.Quota.MaxBytes,
@@ -200,43 +207,6 @@ func (s *Service) CreateVolume(ctx context.Context, req api.CreateVolumeRequest)
 		Author:  req.Author,
 	}
 
-	if rootfsRef != "" || len(req.Layers) > 0 {
-		if s.layers == nil {
-			return api.CreateVolumeResponse{}, fmt.Errorf("%w: layer store is not configured", errUnsupported)
-		}
-		layerMounts := make([]layer.LayerMount, len(req.Layers))
-		for i, lm := range req.Layers {
-			layerMounts[i] = layer.LayerMount{
-				Ref:       lm.Ref,
-				MountPath: lm.MountPath,
-				Strategy:  layer.ConflictStrategy(lm.Strategy),
-			}
-		}
-		composed, err := s.layers.Compose(ctx, layer.ComposeSpec{
-			Rootfs: rootfsRef,
-			Layers: layerMounts,
-			Platform: layer.Platform{
-				OS:   req.OS,
-				Arch: req.Arch,
-			},
-			EnvOverrides: req.EnvOverrides,
-		})
-		if err != nil {
-			return api.CreateVolumeResponse{}, err
-		}
-		rtJSON, err := json.Marshal(composed.Runtime)
-		if err != nil {
-			return api.CreateVolumeResponse{}, fmt.Errorf("encode runtime config: %w", err)
-		}
-		opts.Composed = &volume.ComposedSource{
-			BaseTreeID:  composed.TreeID,
-			BaseUsage:   composed.Usage,
-			ImageRef:    rootfsRef,
-			LayerRefs:   composed.LayerRefs,
-			RuntimeJSON: rtJSON,
-		}
-	}
-
 	vol, commit, err := s.volumes.CreateVolume(ctx, opts)
 	if err != nil {
 		return api.CreateVolumeResponse{}, err
@@ -244,6 +214,81 @@ func (s *Service) CreateVolume(ctx context.Context, req api.CreateVolumeRequest)
 	return api.CreateVolumeResponse{
 		Volume: volumeToAPI(vol),
 		Commit: commitToAPI(commit),
+	}, nil
+}
+
+func (s *Service) CreateEnv(ctx context.Context, req api.CreateEnvRequest) (api.CreateEnvResponse, error) {
+	if s.envs == nil {
+		return api.CreateEnvResponse{}, fmt.Errorf("%w: env store is not configured", errUnsupported)
+	}
+
+	rec, err := s.envs.CreateRecipe(ctx, env.CreateRecipeOptions{
+		ID:          env.RecipeID(req.ID),
+		Name:        req.Name,
+		Description: req.Description,
+	})
+	if err != nil {
+		return api.CreateEnvResponse{}, err
+	}
+
+	if strings.TrimSpace(req.Rootfs) == "" && len(req.Layers) == 0 {
+		return api.CreateEnvResponse{Env: envToAPI(rec)}, nil
+	}
+
+	ver, err := s.envs.PublishVersion(ctx, string(rec.ID), env.PublishVersionOptions{
+		Spec:     composeSpecFromAPI(req.Rootfs, req.Layers, req.OS, req.Arch, req.EnvOverrides),
+		Activate: true,
+		Message:  req.Message,
+		Author:   req.Author,
+	})
+	if err != nil {
+		_ = s.envs.DeleteRecipe(ctx, string(rec.ID))
+		return api.CreateEnvResponse{}, err
+	}
+
+	if refreshed, err := s.envs.GetRecipe(ctx, string(rec.ID)); err == nil {
+		rec = refreshed
+	} else {
+		rec.LatestVersion = ver.Version
+		rec.ActiveVersion = ver.Version
+	}
+
+	verInfo := envVersionToAPI(ver)
+	return api.CreateEnvResponse{
+		Env:     envToAPI(rec),
+		Version: &verInfo,
+	}, nil
+}
+
+func (s *Service) PruneEnvs(ctx context.Context, req api.PruneEnvsRequest) (api.PruneEnvsResponse, error) {
+	if s.envs == nil {
+		return api.PruneEnvsResponse{}, fmt.Errorf("%w: env store is not configured", errUnsupported)
+	}
+	var maxAge time.Duration
+	if raw := strings.TrimSpace(req.MaxAge); raw != "" {
+		parsed, err := time.ParseDuration(raw)
+		if err != nil {
+			return api.PruneEnvsResponse{}, fmt.Errorf("%w: invalid max_age %q: %v", errInvalidInput, raw, err)
+		}
+		maxAge = parsed
+	}
+	imgRes, err := s.envs.PruneImages(ctx, env.PruneImagesOptions{
+		KeepEntries:       req.KeepEntries,
+		MaxAge:            maxAge,
+		EvictAll:          req.EvictAll,
+		IncludeReferenced: req.IncludeReferenced,
+	})
+	if err != nil {
+		return api.PruneEnvsResponse{}, err
+	}
+	blobRes, err := s.envs.PruneUnusedBlobs(ctx)
+	if err != nil {
+		return api.PruneEnvsResponse{}, err
+	}
+	return api.PruneEnvsResponse{
+		DeletedImages: imgRes.DeletedImages,
+		DeletedBlobs:  blobRes.DeletedBlobs,
+		FreedObjects:  imgRes.FreedObjects + blobRes.FreedObjects,
 	}, nil
 }
 
@@ -333,22 +378,9 @@ func (s *Service) DeletePath(ctx context.Context, volID volume.VolumeID, branch,
 }
 
 func volumeToAPI(v volume.Volume) api.VolumeInfo {
-	var rt *api.LayerRuntimeInfo
-	if trimmed := bytes.TrimSpace(v.RuntimeJSON); len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("{}")) && !bytes.Equal(trimmed, []byte("null")) {
-		var parsed api.LayerRuntimeInfo
-		if err := json.Unmarshal(trimmed, &parsed); err == nil {
-			if len(parsed.Path) > 0 || len(parsed.Env) > 0 || parsed.Workdir != "" || parsed.User != "" {
-				rt = &parsed
-			}
-		}
-	}
 	return api.VolumeInfo{
 		ID:            string(v.ID),
 		Name:          v.Name,
-		Kind:          string(v.Kind),
-		ImageRef:      v.ImageRef,
-		LayerRefs:     slices.Clone(v.LayerRefs),
-		Runtime:       rt,
 		DefaultBranch: v.DefaultBranch,
 		Quota: api.QuotaInfo{
 			MaxBytes: v.Quota.MaxBytes,
@@ -356,6 +388,102 @@ func volumeToAPI(v volume.Volume) api.VolumeInfo {
 		},
 		CreatedAt: v.CreatedAt,
 		UpdatedAt: v.UpdatedAt,
+	}
+}
+
+func composeSpecFromAPI(rootfs string, layers []api.LayerMountSpec, osName, arch string, envOverrides map[string]string) layer.ComposeSpec {
+	layerMounts := make([]layer.LayerMount, len(layers))
+	for i, lm := range layers {
+		layerMounts[i] = layer.LayerMount{
+			Ref:       lm.Ref,
+			MountPath: lm.MountPath,
+			Strategy:  layer.ConflictStrategy(lm.Strategy),
+		}
+	}
+	return layer.ComposeSpec{
+		Rootfs: strings.TrimSpace(rootfs),
+		Layers: layerMounts,
+		Platform: layer.Platform{
+			OS:   strings.TrimSpace(osName),
+			Arch: strings.TrimSpace(arch),
+		},
+		EnvOverrides: maps.Clone(envOverrides),
+	}
+}
+
+func runtimeToAPI(rt layer.RuntimeConfig) *api.LayerRuntimeInfo {
+	if len(rt.Path) == 0 && len(rt.Env) == 0 && rt.Workdir == "" && rt.User == "" {
+		return nil
+	}
+	return &api.LayerRuntimeInfo{
+		Path:    slices.Clone(rt.Path),
+		Env:     maps.Clone(rt.Env),
+		Workdir: rt.Workdir,
+		User:    rt.User,
+	}
+}
+
+func envToAPI(r env.Recipe) api.EnvInfo {
+	return api.EnvInfo{
+		ID:            string(r.ID),
+		Name:          r.Name,
+		Description:   r.Description,
+		LatestVersion: r.LatestVersion,
+		ActiveVersion: r.ActiveVersion,
+		CreatedAt:     r.CreatedAt,
+		UpdatedAt:     r.UpdatedAt,
+	}
+}
+
+func envVersionToAPI(v env.RecipeVersion) api.EnvVersionInfo {
+	var layers []api.LayerMountSpec
+	if len(v.Spec.Layers) > 0 {
+		layers = make([]api.LayerMountSpec, len(v.Spec.Layers))
+		for i, lm := range v.Spec.Layers {
+			layers[i] = api.LayerMountSpec{
+				Ref:       lm.Ref,
+				MountPath: lm.MountPath,
+				Strategy:  string(lm.Strategy),
+			}
+		}
+	}
+	digests := make([]string, len(v.ArtifactDigests))
+	for i, d := range v.ArtifactDigests {
+		digests[i] = d.String()
+	}
+	return api.EnvVersionInfo{
+		RecipeID:        string(v.RecipeID),
+		Version:         v.Version,
+		Rootfs:          v.Spec.Rootfs,
+		Layers:          layers,
+		OS:              v.Spec.Platform.OS,
+		Arch:            v.Spec.Platform.Arch,
+		EnvOverrides:    maps.Clone(v.Spec.EnvOverrides),
+		ArtifactDigests: digests,
+		StackDigest:     v.StackDigest,
+		Runtime:         runtimeToAPI(v.Runtime),
+		DetectedABI:     string(v.DetectedABI),
+		Message:         v.Message,
+		Author:          v.Author,
+		CreatedAt:       v.CreatedAt,
+	}
+}
+
+func preparedImageToAPI(p env.PreparedImage) api.PreparedImageInfo {
+	blobs := make([]string, len(p.BlobDigests))
+	for i, d := range p.BlobDigests {
+		blobs[i] = d.String()
+	}
+	return api.PreparedImageInfo{
+		StackDigest:   p.StackDigest,
+		DiskSizeBytes: p.DiskSizeBytes,
+		InodeCount:    p.InodeCount,
+		BlobDigests:   blobs,
+		DetectedABI:   string(p.DetectedABI),
+		Runtime:       runtimeToAPI(p.Runtime),
+		CacheHit:      p.CacheHit,
+		CreatedAt:     p.CreatedAt,
+		LastUsedAt:    p.LastUsedAt,
 	}
 }
 

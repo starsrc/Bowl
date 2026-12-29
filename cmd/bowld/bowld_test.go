@@ -18,9 +18,9 @@ import (
 	"github.com/starsrc/bowl/internal/config"
 	"github.com/starsrc/bowl/internal/control"
 	"github.com/starsrc/bowl/internal/control/client"
+	"github.com/starsrc/bowl/internal/env"
 	"github.com/starsrc/bowl/internal/objectstore"
 	"github.com/starsrc/bowl/internal/obs"
-	"github.com/starsrc/bowl/internal/volume"
 )
 
 func StartServers(cfg Config, handler http.Handler) (*ServerGroup, error) {
@@ -101,6 +101,8 @@ func TestParseConfigDefaultsAndValidationErrors(t *testing.T) {
 		{"--objectstore-max-object-size", "1024"},
 		{"--server-shutdown-timeout", "-1s"},
 		{"--volume-pending-delete-grace", "-1s"},
+		{"--env-max-cached-images", "-1"},
+		{"--env-pending-delete-grace", "-1s"},
 	}
 	for _, args := range invalidCases {
 		if _, err := parseConfig(args, emptyEnv); err == nil {
@@ -144,9 +146,10 @@ server:
 objectstore:
   max_object_size: 8388608
 volume:
-  block_data_dir: "/dir1/blocks"
-  max_cached_images: 32
   default_max_bytes: 1073741824
+env:
+  cache_dir: "/dir1/envs"
+  max_cached_images: 32
 `)
 	p2 := writeYAML(dir2, "bowl.yaml", "data_dir: \"/dir2/data\"\ndatabase:\n  url: \"postgres://dir2/db\"\n")
 	writeYAML(dir3, "bowl.yaml", "data_dir: \"/dir3/data\"\ndatabase:\n  url: \"postgres://dir3/db\"\n")
@@ -163,16 +166,16 @@ volume:
 		cfg1.Server.ReadHeaderTimeout != 7*time.Second ||
 		cfg1.Server.IdleTimeout != 45*time.Second ||
 		cfg1.ObjectStore.MaxObjectSize != 8388608 ||
-		cfg1.EffectiveVolumeBlockDataDir() != "/dir1/blocks" ||
-		cfg1.Volume.MaxCachedImages != 32 ||
+		cfg1.EffectiveEnvCacheDir() != "/dir1/envs" ||
+		cfg1.Env.MaxCachedImages != 32 ||
 		cfg1.Volume.DefaultMaxBytes != 1073741824 {
 		t.Fatalf("unexpected YAML config: %+v", cfg1)
 	}
 
 	env := map[string]string{
-		"BOWL_UNIX_SOCKET":              "",
-		"BOWL_SERVER_IDLE_TIMEOUT":      "75s",
-		"BOWL_VOLUME_MAX_CACHED_IMAGES": "24",
+		"BOWL_UNIX_SOCKET":           "",
+		"BOWL_SERVER_IDLE_TIMEOUT":   "75s",
+		"BOWL_ENV_MAX_CACHED_IMAGES": "24",
 	}
 	lookup := func(k string) (string, bool) {
 		v, ok := env[k]
@@ -187,7 +190,7 @@ volume:
 		t.Fatalf("expected BOWL_UNIX_SOCKET=\"\" to clear YAML unix_socket, got %q", cfgEnv.UnixSocket)
 	}
 	if cfgEnv.Server.IdleTimeout != 75*time.Second ||
-		cfgEnv.Volume.MaxCachedImages != 24 ||
+		cfgEnv.Env.MaxCachedImages != 24 ||
 		cfgEnv.DataDir != "/dir1/data" {
 		t.Fatalf("unexpected env>yaml config: %+v", cfgEnv)
 	}
@@ -195,7 +198,7 @@ volume:
 	cfgFlag, err := parseConfigWithSearchPaths([]string{
 		"--unix-socket", "",
 		"--server-idle-timeout", "33s",
-		"--volume-max-cached-images", "8",
+		"--env-max-cached-images", "8",
 	}, func(k string) (string, bool) {
 		if k == "BOWL_UNIX_SOCKET" {
 			return "/env/override.sock", true
@@ -207,7 +210,7 @@ volume:
 	}
 	if cfgFlag.UnixSocket != "" ||
 		cfgFlag.Server.IdleTimeout != 33*time.Second ||
-		cfgFlag.Volume.MaxCachedImages != 8 ||
+		cfgFlag.Env.MaxCachedImages != 8 ||
 		cfgFlag.DataDir != "/dir1/data" {
 		t.Fatalf("unexpected flag>env>yaml config: %+v", cfgFlag)
 	}
@@ -400,52 +403,6 @@ func TestHelpFlagOutputsUsageAndExitsZero(t *testing.T) {
 	}
 }
 
-func TestParseConfigVolumeBlockDirectIO(t *testing.T) {
-	emptyEnv := func(string) (string, bool) { return "", false }
-
-	cfgDefault, err := parseConfig(nil, emptyEnv)
-	if err != nil {
-		t.Fatalf("parseConfig default: %v", err)
-	}
-	if cfgDefault.Volume.BlockDirectIO {
-		t.Fatalf("expected default volume.block_direct_io=false")
-	}
-
-	cfgEnv, err := parseConfig(nil, func(k string) (string, bool) {
-		if k == "BOWL_VOLUME_BLOCK_DIRECT_IO" {
-			return "true", true
-		}
-		return "", false
-	})
-	if err != nil {
-		t.Fatalf("parseConfig env: %v", err)
-	}
-	if !cfgEnv.Volume.BlockDirectIO {
-		t.Fatalf("expected BOWL_VOLUME_BLOCK_DIRECT_IO=true to enable BlockDirectIO")
-	}
-
-	cfgFlagFalse, err := parseConfig([]string{"--volume-block-direct-io=false"}, func(k string) (string, bool) {
-		if k == "BOWL_VOLUME_BLOCK_DIRECT_IO" {
-			return "true", true
-		}
-		return "", false
-	})
-	if err != nil {
-		t.Fatalf("parseConfig flag=false: %v", err)
-	}
-	if cfgFlagFalse.Volume.BlockDirectIO {
-		t.Fatalf("expected --volume-block-direct-io=false to override env")
-	}
-
-	cfgFlagTrue, err := parseConfig([]string{"--volume-block-direct-io"}, emptyEnv)
-	if err != nil {
-		t.Fatalf("parseConfig flag=true: %v", err)
-	}
-	if !cfgFlagTrue.Volume.BlockDirectIO {
-		t.Fatalf("expected --volume-block-direct-io to enable BlockDirectIO")
-	}
-}
-
 func TestParseConfigVolumePendingDeleteGrace(t *testing.T) {
 	emptyEnv := func(string) (string, bool) { return "", false }
 
@@ -483,17 +440,16 @@ func TestParseConfigVolumePendingDeleteGrace(t *testing.T) {
 	}
 }
 
-func TestVolumeMetricsExported(t *testing.T) {
+func TestEnvMetricsExported(t *testing.T) {
 	tw := obs.NewTextWriter()
-	writeVolumeMetrics(tw, &volume.Store{})
-	volMetrics := string(tw.Bytes())
+	writeEnvMetrics(tw, &env.Store{})
+	envMetrics := string(tw.Bytes())
 	for _, want := range []string{
-		`bowl_volume_replay_total{mode="incremental"} 0`,
-		`bowl_volume_replay_total{mode="full_fallback"} 0`,
-		`bowl_volume_replay_total{mode="no_changes"} 0`,
+		`bowl_env_image_cache_total 0`,
+		`bowl_env_image_cache_idle 0`,
 	} {
-		if !strings.Contains(volMetrics, want) {
-			t.Fatalf("expected %q in volume metrics output:\n%s", want, volMetrics)
+		if !strings.Contains(envMetrics, want) {
+			t.Fatalf("expected %q in env metrics output:\n%s", want, envMetrics)
 		}
 	}
 }
@@ -505,7 +461,6 @@ func TestParseConfigLoggingAndObservabilityValidation(t *testing.T) {
 		"--log-level", "debug",
 		"--log-format", "text",
 		"--observability-admin-addr", "127.0.0.1:9090",
-		"--observability-slow-block-threshold", "50ms",
 		"--observability-flight-recorder-enabled",
 		"--observability-flight-recorder-min-age", "15s",
 		"--observability-flight-recorder-max-bytes", "8388608",
@@ -516,7 +471,6 @@ func TestParseConfigLoggingAndObservabilityValidation(t *testing.T) {
 	if cfg.Logging.Level != "debug" ||
 		cfg.Logging.Format != "text" ||
 		cfg.Observability.AdminAddr != "127.0.0.1:9090" ||
-		cfg.Observability.SlowBlockThreshold != 50*time.Millisecond ||
 		!cfg.Observability.FlightRecorderEnabled ||
 		cfg.Observability.FlightRecorderMinAge != 15*time.Second ||
 		cfg.Observability.FlightRecorderMaxBytes != 8388608 {
@@ -526,7 +480,6 @@ func TestParseConfigLoggingAndObservabilityValidation(t *testing.T) {
 	invalidCases := [][]string{
 		{"--log-level", "verbose"},
 		{"--log-format", "xml"},
-		{"--observability-slow-block-threshold", "-1ms"},
 		{"--observability-flight-recorder-min-age", "-1s"},
 		{"--observability-flight-recorder-max-bytes", "-1"},
 	}
@@ -597,6 +550,7 @@ func TestAdminServerTCPEndpointsAndIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GET /v1/health: %v", err)
 	}
+	_, _ = io.Copy(io.Discard, resp.Body)
 	_ = resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("GET /v1/health status = %d, want 200", resp.StatusCode)
@@ -640,6 +594,7 @@ func TestAdminServerTCPEndpointsAndIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GET /debug/flight-recorder: %v", err)
 	}
+	_, _ = io.Copy(io.Discard, frGetResp.Body)
 	_ = frGetResp.Body.Close()
 	if frGetResp.StatusCode != http.StatusMethodNotAllowed {
 		t.Fatalf("GET /debug/flight-recorder status = %d, want 405", frGetResp.StatusCode)
@@ -660,11 +615,13 @@ func TestAdminServerTCPEndpointsAndIsolation(t *testing.T) {
 		if err != nil {
 			t.Fatalf("control GET %s: %v", endpoint, err)
 		}
+		_, _ = io.Copy(io.Discard, ctrlResp.Body)
 		_ = ctrlResp.Body.Close()
 		if ctrlResp.StatusCode == http.StatusOK {
 			t.Fatalf("control server must not expose %s (got 200)", endpoint)
 		}
 	}
+	httpCli.CloseIdleConnections()
 
 	disabledAdmin := newAdminHandler(reg, nil)
 	rec := httptest.NewRecorder()

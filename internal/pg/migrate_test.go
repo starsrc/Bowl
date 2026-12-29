@@ -76,10 +76,10 @@ func TestMigrateIdempotentAndConcurrent(t *testing.T) {
 	pool := pgtest.OpenPool(t)
 	migrationsFS := fstest.MapFS{
 		"sql/migrations/0002_seed.sql": &fstest.MapFile{
-			Data: []byte(`INSERT INTO pg_migrate_test.items (name) VALUES ('from-0002');`),
+			Data: []byte(`INSERT INTO bowl_migrate_test.items (name) VALUES ('from-0002');`),
 		},
 		"sql/migrations/0001_init.sql": &fstest.MapFile{
-			Data: []byte(`CREATE TABLE pg_migrate_test.items (id BIGSERIAL PRIMARY KEY, name TEXT NOT NULL);`),
+			Data: []byte(`CREATE TABLE bowl_migrate_test.items (id BIGSERIAL PRIMARY KEY, name TEXT NOT NULL);`),
 		},
 		"sql/migrations/README.txt": &fstest.MapFile{
 			Data: []byte(`ignored non-sql file`),
@@ -96,7 +96,7 @@ func TestMigrateIdempotentAndConcurrent(t *testing.T) {
 	for range workers {
 		wg.Go(func() {
 			<-start
-			errs <- Migrate(context.Background(), pool, "pg_migrate_test", migrationsFS, "sql/migrations")
+			errs <- Migrate(context.Background(), pool, "bowl_migrate_test", migrationsFS, "sql/migrations")
 		})
 	}
 	close(start)
@@ -109,12 +109,12 @@ func TestMigrateIdempotentAndConcurrent(t *testing.T) {
 		}
 	}
 
-	if err := Migrate(context.Background(), pool, "pg_migrate_test", migrationsFS, "sql/migrations"); err != nil {
+	if err := Migrate(context.Background(), pool, "bowl_migrate_test", migrationsFS, "sql/migrations"); err != nil {
 		t.Fatalf("second Migrate failed: %v", err)
 	}
 
 	var migrationCount int
-	if err := pool.QueryRow(context.Background(), `SELECT COUNT(*) FROM pg_migrate_test.schema_migrations`).Scan(&migrationCount); err != nil {
+	if err := pool.QueryRow(context.Background(), `SELECT COUNT(*) FROM bowl_migrate_test.schema_migrations`).Scan(&migrationCount); err != nil {
 		t.Fatalf("count schema_migrations: %v", err)
 	}
 	if migrationCount != 2 {
@@ -122,7 +122,7 @@ func TestMigrateIdempotentAndConcurrent(t *testing.T) {
 	}
 
 	var itemCount int
-	if err := pool.QueryRow(context.Background(), `SELECT COUNT(*) FROM pg_migrate_test.items WHERE name = 'from-0002'`).Scan(&itemCount); err != nil {
+	if err := pool.QueryRow(context.Background(), `SELECT COUNT(*) FROM bowl_migrate_test.items WHERE name = 'from-0002'`).Scan(&itemCount); err != nil {
 		t.Fatalf("count items: %v", err)
 	}
 	if itemCount != 1 {

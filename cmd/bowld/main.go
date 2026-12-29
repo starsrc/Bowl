@@ -21,6 +21,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/starsrc/bowl/internal/config"
 	"github.com/starsrc/bowl/internal/control"
+	"github.com/starsrc/bowl/internal/env"
 	"github.com/starsrc/bowl/internal/layer"
 	"github.com/starsrc/bowl/internal/objectstore"
 	"github.com/starsrc/bowl/internal/obs"
@@ -259,6 +260,7 @@ type App struct {
 	objStore       *objectstore.Store
 	volStore       *volume.Store
 	layerStore     *layer.Store
+	envStore       *env.Store
 	service        *control.Service
 	metricsReg     *obs.Registry
 	flightRecorder *obs.FlightRecorder
@@ -327,12 +329,8 @@ func NewApp(ctx context.Context, cfg Config) (*App, error) {
 		DB:                 pool,
 		Objects:            objStore,
 		PendingDeleteGrace: cfg.Volume.PendingDeleteGrace,
-		BlockDataDir:       cfg.EffectiveVolumeBlockDataDir(),
-		BlockDirectIO:      cfg.Volume.BlockDirectIO,
-		MaxCachedImages:    cfg.Volume.MaxCachedImages,
 		DefaultMaxBytes:    cfg.Volume.DefaultMaxBytes,
 		Logger:             logger,
-		SlowBlockThreshold: cfg.Observability.SlowBlockThreshold,
 	})
 	if err != nil {
 		rollback()
@@ -352,10 +350,25 @@ func NewApp(ctx context.Context, cfg Config) (*App, error) {
 	}
 	app.layerStore = layerStore
 
+	envStore, err := env.New(ctx, env.Options{
+		DB:              pool,
+		Objects:         objStore,
+		Layers:          env.NewLayerStore(layerStore),
+		CacheDir:        cfg.EffectiveEnvCacheDir(),
+		MaxCachedImages: cfg.Env.MaxCachedImages,
+		Logger:          logger,
+	})
+	if err != nil {
+		rollback()
+		return nil, fmt.Errorf("bowld: init env store: %w", err)
+	}
+	app.envStore = envStore
+
 	svc, err := control.New(control.Options{
 		DB:      pool,
 		Volumes: volStore,
 		Layers:  layerStore,
+		Envs:    envStore,
 		Version: version.Get().Version,
 		Logger:  logger,
 	})
@@ -413,6 +426,9 @@ func (a *App) Close(ctx context.Context) error {
 		}
 		if a.servers != nil {
 			record(a.servers.Shutdown(ctx))
+		}
+		if a.envStore != nil {
+			record(a.envStore.Close())
 		}
 		if a.volStore != nil {
 			record(a.volStore.Close())

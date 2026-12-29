@@ -270,14 +270,12 @@ func (a *app) newLayerRmCmd() *cobra.Command {
 }
 
 func (a *app) newLayerPruneCmd() *cobra.Command {
-	var req api.PruneLayersRequest
-
 	cmd := &cobra.Command{
 		Use:   "prune",
-		Short: "Garbage-collect unreferenced layer blobs and optional compose cache entries",
+		Short: "Garbage-collect unreferenced layer artifacts and blobs",
 		Args:  cobra.NoArgs,
 		RunE: a.run(func(cmd *cobra.Command, _ []string, c *client.Client) error {
-			resp, err := c.PruneLayers(cmd.Context(), req)
+			resp, err := c.PruneLayers(cmd.Context(), api.PruneLayersRequest{})
 			if err != nil {
 				return err
 			}
@@ -291,12 +289,9 @@ func (a *app) newLayerPruneCmd() *cobra.Command {
 				{"DELETED_ARTIFACTS", strconv.FormatInt(resp.DeletedArtifacts, 10)},
 				{"DELETED_BLOBS", strconv.FormatInt(resp.DeletedBlobs, 10)},
 				{"RECLAIMED_BYTES", strconv.FormatInt(resp.ReclaimedBytes, 10)},
-				{"EVICTED_COMPOSE_ENTRIES", strconv.FormatInt(resp.EvictedComposeEntries, 10)},
 			})
 		}),
 	}
-	cmd.Flags().BoolVar(&req.EvictComposeCache, "compose-cache", false, "Also evict cached composed trees")
-	cmd.Flags().IntVar(&req.KeepComposeEntries, "keep-compose", 0, "Number of most recent compose cache entries to keep")
 	return cmd
 }
 

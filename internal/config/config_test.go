@@ -42,20 +42,22 @@ func TestDefaultAndEffectivePaths(t *testing.T) {
 	if cfg.ObjectStore.MaxObjectSize != 4<<20 {
 		t.Fatalf("unexpected objectstore defaults: max_object_size=%d", cfg.ObjectStore.MaxObjectSize)
 	}
-	if cfg.Volume.BlockDirectIO ||
-		cfg.Volume.MaxCachedImages != 16 ||
-		cfg.Volume.DefaultMaxBytes != 16<<30 ||
+	if cfg.Volume.DefaultMaxBytes != 16<<30 ||
 		cfg.Volume.PendingDeleteGrace != 30*time.Second {
 		t.Fatalf("unexpected volume defaults: %+v", cfg.Volume)
 	}
-
-	if got := cfg.EffectiveVolumeBlockDataDir(); got != filepath.Join("./data", "blocks") {
-		t.Fatalf("EffectiveVolumeBlockDataDir() = %q", got)
+	if cfg.Env.MaxCachedImages != 16 ||
+		cfg.Env.PendingDeleteGrace != 30*time.Second {
+		t.Fatalf("unexpected env defaults: %+v", cfg.Env)
 	}
 
-	cfg.Volume.BlockDataDir = "/mnt/blocks"
-	if got := cfg.EffectiveVolumeBlockDataDir(); got != "/mnt/blocks" {
-		t.Fatalf("explicit EffectiveVolumeBlockDataDir() = %q", got)
+	if got := cfg.EffectiveEnvCacheDir(); got != filepath.Join("./data", "envs") {
+		t.Fatalf("EffectiveEnvCacheDir() = %q", got)
+	}
+
+	cfg.Env.CacheDir = "/mnt/envs"
+	if got := cfg.EffectiveEnvCacheDir(); got != "/mnt/envs" {
+		t.Fatalf("explicit EffectiveEnvCacheDir() = %q", got)
 	}
 
 	gotPaths := DefaultSearchPaths(mapLookup(map[string]string{"HOME": "/tmp/test-home"}))
@@ -93,9 +95,9 @@ unix_socket: "/yaml/bowld.sock"
 listen_addr: "127.0.0.1:7000"
 database:
   url: "postgres://yaml/db"
-volume:
+env:
   max_cached_images: 8
-  block_direct_io: true
+  pending_delete_grace: "45s"
 server:
   idle_timeout: "3s"
 objectstore:
@@ -113,8 +115,8 @@ objectstore:
 	if resYAML.Config.DataDir != "/yaml/data" ||
 		resYAML.Config.UnixSocket != "/yaml/bowld.sock" ||
 		resYAML.Config.Database.URL != "postgres://yaml/db" ||
-		resYAML.Config.Volume.MaxCachedImages != 8 ||
-		!resYAML.Config.Volume.BlockDirectIO ||
+		resYAML.Config.Env.MaxCachedImages != 8 ||
+		resYAML.Config.Env.PendingDeleteGrace != 45*time.Second ||
 		resYAML.Config.Server.IdleTimeout != 3*time.Second ||
 		resYAML.Config.ObjectStore.MaxObjectSize != 1048576 {
 		t.Fatalf("unexpected YAML config: %+v", resYAML.Config)
@@ -123,8 +125,8 @@ objectstore:
 	env := mapLookup(map[string]string{
 		"BOWL_UNIX_SOCKET":                 "",
 		"BOWL_DATABASE_URL":                "postgres://env/db",
-		"BOWL_VOLUME_MAX_CACHED_IMAGES":    "12",
-		"BOWL_VOLUME_BLOCK_DIRECT_IO":      "false",
+		"BOWL_ENV_MAX_CACHED_IMAGES":       "12",
+		"BOWL_ENV_PENDING_DELETE_GRACE":    "10s",
 		"BOWL_SERVER_IDLE_TIMEOUT":         "5s",
 		"BOWL_OBJECTSTORE_MAX_OBJECT_SIZE": "2097152",
 	})
@@ -141,8 +143,8 @@ objectstore:
 	}
 	if resEnv.Config.DataDir != "/yaml/data" ||
 		resEnv.Config.Database.URL != "postgres://env/db" ||
-		resEnv.Config.Volume.MaxCachedImages != 12 ||
-		resEnv.Config.Volume.BlockDirectIO ||
+		resEnv.Config.Env.MaxCachedImages != 12 ||
+		resEnv.Config.Env.PendingDeleteGrace != 10*time.Second ||
 		resEnv.Config.Server.IdleTimeout != 5*time.Second ||
 		resEnv.Config.ObjectStore.MaxObjectSize != 2097152 {
 		t.Fatalf("unexpected Env > YAML config: %+v", resEnv.Config)
@@ -154,22 +156,22 @@ objectstore:
 		unixSocket      string
 		dbURL           string
 		maxCachedImages int
-		directIO        bool
+		envGrace        time.Duration
 		idleTimeout     time.Duration
 		maxObjSize      int64
 	)
 	fs.StringVar(&dataDir, "data-dir", DefaultDataDir, "")
 	fs.StringVar(&unixSocket, "unix-socket", DefaultUnixSocket, "")
 	fs.StringVar(&dbURL, "database-url", "", "")
-	fs.IntVar(&maxCachedImages, "volume-max-cached-images", DefaultVolumeMaxCachedImages, "")
-	fs.BoolVar(&directIO, "volume-block-direct-io", false, "")
+	fs.IntVar(&maxCachedImages, "env-max-cached-images", DefaultEnvMaxCachedImages, "")
+	fs.DurationVar(&envGrace, "env-pending-delete-grace", DefaultEnvPendingDeleteGrace, "")
 	fs.DurationVar(&idleTimeout, "server-idle-timeout", DefaultServerIdleTimeout, "")
 	fs.Int64Var(&maxObjSize, "objectstore-max-object-size", DefaultObjectStoreMaxObjectSize, "")
 
 	if err := fs.Parse([]string{
 		"--unix-socket", "",
-		"--volume-max-cached-images", "2",
-		"--volume-block-direct-io=false",
+		"--env-max-cached-images", "2",
+		"--env-pending-delete-grace", "5s",
 		"--server-idle-timeout", "250ms",
 		"--objectstore-max-object-size", "4194304",
 	}); err != nil {
@@ -180,16 +182,16 @@ objectstore:
 		"data-dir":                    "data_dir",
 		"unix-socket":                 "unix_socket",
 		"database-url":                "database.url",
-		"volume-max-cached-images":    "volume.max_cached_images",
-		"volume-block-direct-io":      "volume.block_direct_io",
+		"env-max-cached-images":       "env.max_cached_images",
+		"env-pending-delete-grace":    "env.pending_delete_grace",
 		"server-idle-timeout":         "server.idle_timeout",
 		"objectstore-max-object-size": "objectstore.max_object_size",
 	}
 
 	envWithSock := mapLookup(map[string]string{
-		"BOWL_UNIX_SOCKET":            "/env/bowld.sock",
-		"BOWL_DATABASE_URL":           "postgres://env/db",
-		"BOWL_VOLUME_BLOCK_DIRECT_IO": "true",
+		"BOWL_UNIX_SOCKET":              "/env/bowld.sock",
+		"BOWL_DATABASE_URL":             "postgres://env/db",
+		"BOWL_ENV_PENDING_DELETE_GRACE": "20s",
 	})
 	resFlag, err := Load(LoadOptions{
 		ConfigPath:    yamlPath,
@@ -209,11 +211,11 @@ objectstore:
 	if resFlag.Config.UnixSocket != "" {
 		t.Fatalf("explicit --unix-socket \"\" failed to override env/YAML: got %q", resFlag.Config.UnixSocket)
 	}
-	if resFlag.Config.Volume.MaxCachedImages != 2 || resFlag.Config.Server.IdleTimeout != 250*time.Millisecond {
-		t.Fatalf("explicit int/duration flags did not override env/YAML: vol=%+v srv=%+v", resFlag.Config.Volume, resFlag.Config.Server)
+	if resFlag.Config.Env.MaxCachedImages != 2 || resFlag.Config.Server.IdleTimeout != 250*time.Millisecond {
+		t.Fatalf("explicit int/duration flags did not override env/YAML: env=%+v srv=%+v", resFlag.Config.Env, resFlag.Config.Server)
 	}
-	if resFlag.Config.Volume.BlockDirectIO {
-		t.Fatalf("explicit --volume-block-direct-io=false did not override BOWL_VOLUME_BLOCK_DIRECT_IO=true")
+	if resFlag.Config.Env.PendingDeleteGrace != 5*time.Second {
+		t.Fatalf("explicit --env-pending-delete-grace=5s did not override env: got %s", resFlag.Config.Env.PendingDeleteGrace)
 	}
 	if resFlag.Config.ObjectStore.MaxObjectSize != 4194304 {
 		t.Fatalf("explicit int64 flag did not override YAML: got %d", resFlag.Config.ObjectStore.MaxObjectSize)
@@ -322,13 +324,13 @@ func TestYAMLStrictValidationAndEmptySections(t *testing.T) {
 		t.Fatalf("empty YAML altered defaults: %+v", resEmpty.Config)
 	}
 
-	nilSection := writeYAML(t, dir, "nil-section.yaml", "volume:\nserver:\n")
+	nilSection := writeYAML(t, dir, "nil-section.yaml", "volume:\nenv:\nserver:\n")
 	resNil, err := Load(LoadOptions{ConfigPath: nilSection, ConfigPathSet: true, LookupEnv: emptyLookup})
 	if err != nil {
 		t.Fatalf("Load nil-section YAML: %v", err)
 	}
-	if resNil.Config.Volume.MaxCachedImages != DefaultVolumeMaxCachedImages || resNil.Config.Volume.DefaultMaxBytes != DefaultVolumeMaxBytes {
-		t.Fatalf("empty volume: YAML block zeroed defaults: %+v", resNil.Config.Volume)
+	if resNil.Config.Volume.DefaultMaxBytes != DefaultVolumeMaxBytes || resNil.Config.Env.MaxCachedImages != DefaultEnvMaxCachedImages {
+		t.Fatalf("empty volume/env YAML block zeroed defaults: vol=%+v env=%+v", resNil.Config.Volume, resNil.Config.Env)
 	}
 	if resNil.Config.Server.ShutdownTimeout != DefaultServerShutdownTimeout {
 		t.Fatalf("empty server: YAML block zeroed defaults: %+v", resNil.Config.Server)
@@ -350,9 +352,11 @@ database:
 objectstore:
   max_object_size: 8388608
 volume:
-  block_data_dir: "/srv/blocks"
-  max_cached_images: 32
   default_max_bytes: 34359738368
+env:
+  cache_dir: "/srv/envs"
+  max_cached_images: 32
+  pending_delete_grace: "45s"
 client:
   host: "https://api.example.com"
   socket: "/run/client.sock"
@@ -367,17 +371,18 @@ client:
 	c := res.Config
 	if c.Server.ShutdownTimeout != 20*time.Second ||
 		c.ObjectStore.MaxObjectSize != 8388608 ||
-		c.Volume.BlockDataDir != "/srv/blocks" || c.Volume.MaxCachedImages != 32 || c.Volume.DefaultMaxBytes != 34359738368 ||
+		c.Volume.DefaultMaxBytes != 34359738368 ||
+		c.Env.CacheDir != "/srv/envs" || c.Env.MaxCachedImages != 32 || c.Env.PendingDeleteGrace != 45*time.Second ||
 		c.Client.Host != "https://api.example.com" || !c.Client.JSON || !c.Client.Quiet {
 		t.Fatalf("unexpected full YAML decode: %+v", c)
 	}
 
 	aliasRes, err := Load(LoadOptions{
 		LookupEnv: mapLookup(map[string]string{
-			"BOWL_CLIENT_HOST":              "http://canonical:8080",
-			"BOWL_CLIENT_JSON":              "true",
-			"BOWL_JSON":                     " ",
-			"BOWL_VOLUME_MAX_CACHED_IMAGES": "   ",
+			"BOWL_CLIENT_HOST":           "http://canonical:8080",
+			"BOWL_CLIENT_JSON":           "true",
+			"BOWL_JSON":                  " ",
+			"BOWL_ENV_MAX_CACHED_IMAGES": "   ",
 		}),
 	})
 	if err != nil {
@@ -389,13 +394,13 @@ client:
 	if !aliasRes.Config.Client.JSON {
 		t.Fatalf("expected canonical BOWL_CLIENT_JSON when BOWL_JSON is whitespace")
 	}
-	if aliasRes.Config.Volume.MaxCachedImages != DefaultVolumeMaxCachedImages {
-		t.Fatalf("whitespace BOWL_VOLUME_MAX_CACHED_IMAGES should fall back to default, got %d", aliasRes.Config.Volume.MaxCachedImages)
+	if aliasRes.Config.Env.MaxCachedImages != DefaultEnvMaxCachedImages {
+		t.Fatalf("whitespace BOWL_ENV_MAX_CACHED_IMAGES should fall back to default, got %d", aliasRes.Config.Env.MaxCachedImages)
 	}
 
 	invalidEnvCases := []map[string]string{
-		{"BOWL_VOLUME_BLOCK_DIRECT_IO": "notabool"},
-		{"BOWL_VOLUME_MAX_CACHED_IMAGES": "abc"},
+		{"BOWL_ENV_MAX_CACHED_IMAGES": "abc"},
+		{"BOWL_ENV_PENDING_DELETE_GRACE": "bad"},
 		{"BOWL_OBJECTSTORE_MAX_OBJECT_SIZE": "nope"},
 		{"BOWL_SERVER_SHUTDOWN_TIMEOUT": "15xx"},
 	}
@@ -436,52 +441,12 @@ func TestPFlagValuesAdapter(t *testing.T) {
 	}
 }
 
-func TestVolumeBlockDirectIOPrecedence(t *testing.T) {
-	dir := t.TempDir()
-	yamlPath := writeYAML(t, dir, "bowl.yaml", "volume:\n  block_direct_io: true\n")
-
-	resYAML, err := Load(LoadOptions{
-		ConfigPath:    yamlPath,
-		ConfigPathSet: true,
-		LookupEnv:     emptyLookup,
-	})
-	if err != nil || !resYAML.Config.Volume.BlockDirectIO {
-		t.Fatalf("YAML volume.block_direct_io=true failed: cfg=%+v err=%v", resYAML.Config.Volume, err)
-	}
-
-	resEnv, err := Load(LoadOptions{
-		ConfigPath:    yamlPath,
-		ConfigPathSet: true,
-		LookupEnv:     mapLookup(map[string]string{"BOWL_VOLUME_BLOCK_DIRECT_IO": "false"}),
-	})
-	if err != nil || resEnv.Config.Volume.BlockDirectIO {
-		t.Fatalf("BOWL_VOLUME_BLOCK_DIRECT_IO=false should override YAML: cfg=%+v err=%v", resEnv.Config.Volume, err)
-	}
-
-	fs := flag.NewFlagSet("bowld", flag.ContinueOnError)
-	var directIO bool
-	fs.BoolVar(&directIO, "volume-block-direct-io", false, "")
-	if err := fs.Parse([]string{"--volume-block-direct-io"}); err != nil {
-		t.Fatalf("fs.Parse: %v", err)
-	}
-	resFlag, err := Load(LoadOptions{
-		ConfigPath:    yamlPath,
-		ConfigPathSet: true,
-		LookupEnv:     mapLookup(map[string]string{"BOWL_VOLUME_BLOCK_DIRECT_IO": "false"}),
-		FlagValues:    NewStdlibFlagValues(fs, map[string]string{"volume-block-direct-io": "volume.block_direct_io"}),
-	})
-	if err != nil || !resFlag.Config.Volume.BlockDirectIO {
-		t.Fatalf("--volume-block-direct-io should override env=false: cfg=%+v err=%v", resFlag.Config.Volume, err)
-	}
-}
-
 func TestLoggingAndObservabilityConfig(t *testing.T) {
 	def := Default()
 	if def.Logging.Level != DefaultLogLevel || def.Logging.Format != DefaultLogFormat {
 		t.Fatalf("unexpected logging defaults: %+v", def.Logging)
 	}
 	if def.Observability.AdminAddr != "" ||
-		def.Observability.SlowBlockThreshold != DefaultSlowBlockThreshold ||
 		def.Observability.FlightRecorderEnabled ||
 		def.Observability.FlightRecorderMinAge != DefaultFlightRecorderMinAge ||
 		def.Observability.FlightRecorderMaxBytes != DefaultFlightRecorderMaxBytes {
@@ -495,7 +460,6 @@ logging:
   format: "TEXT"
 observability:
   admin_addr: "127.0.0.1:9090"
-  slow_block_threshold: "150ms"
   flight_recorder_enabled: true
   flight_recorder_min_age: "20s"
   flight_recorder_max_bytes: 20971520
@@ -513,7 +477,6 @@ observability:
 		t.Fatalf("unexpected YAML logging config: %+v", resYAML.Config.Logging)
 	}
 	if resYAML.Config.Observability.AdminAddr != "127.0.0.1:9090" ||
-		resYAML.Config.Observability.SlowBlockThreshold != 150*time.Millisecond ||
 		!resYAML.Config.Observability.FlightRecorderEnabled ||
 		resYAML.Config.Observability.FlightRecorderMinAge != 20*time.Second ||
 		resYAML.Config.Observability.FlightRecorderMaxBytes != 20971520 {
@@ -524,12 +487,11 @@ observability:
 		ConfigPath:    yamlPath,
 		ConfigPathSet: true,
 		LookupEnv: mapLookup(map[string]string{
-			"BOWL_LOGGING_LEVEL":                          "debug",
-			"BOWL_LOGGING_FORMAT":                         "json",
-			"BOWL_OBSERVABILITY_ADMIN_ADDR":               "unix:///tmp/obs-admin.sock",
-			"BOWL_OBSERVABILITY_SLOW_BLOCK_THRESHOLD":     "75ms",
-			"BOWL_OBSERVABILITY_FLIGHT_RECORDER_ENABLED":  "false",
-			"BOWL_OBSERVABILITY_FLIGHT_RECORDER_MIN_AGE":  "30s",
+			"BOWL_LOGGING_LEVEL":                           "debug",
+			"BOWL_LOGGING_FORMAT":                          "json",
+			"BOWL_OBSERVABILITY_ADMIN_ADDR":                "unix:///tmp/obs-admin.sock",
+			"BOWL_OBSERVABILITY_FLIGHT_RECORDER_ENABLED":   "false",
+			"BOWL_OBSERVABILITY_FLIGHT_RECORDER_MIN_AGE":   "30s",
 			"BOWL_OBSERVABILITY_FLIGHT_RECORDER_MAX_BYTES": "4194304",
 		}),
 	})
@@ -540,7 +502,6 @@ observability:
 		t.Fatalf("unexpected canonical env logging: %+v", resEnvCanonical.Config.Logging)
 	}
 	if resEnvCanonical.Config.Observability.AdminAddr != "unix:///tmp/obs-admin.sock" ||
-		resEnvCanonical.Config.Observability.SlowBlockThreshold != 75*time.Millisecond ||
 		resEnvCanonical.Config.Observability.FlightRecorderEnabled ||
 		resEnvCanonical.Config.Observability.FlightRecorderMinAge != 30*time.Second ||
 		resEnvCanonical.Config.Observability.FlightRecorderMaxBytes != 4194304 {
@@ -573,7 +534,6 @@ observability:
 		logLevel   string
 		logFormat  string
 		adminAddr  string
-		slowBlock  time.Duration
 		frEnabled  bool
 		frMinAge   time.Duration
 		frMaxBytes int64
@@ -581,7 +541,6 @@ observability:
 	fs.StringVar(&logLevel, "log-level", DefaultLogLevel, "")
 	fs.StringVar(&logFormat, "log-format", DefaultLogFormat, "")
 	fs.StringVar(&adminAddr, "observability-admin-addr", "", "")
-	fs.DurationVar(&slowBlock, "observability-slow-block-threshold", DefaultSlowBlockThreshold, "")
 	fs.BoolVar(&frEnabled, "observability-flight-recorder-enabled", false, "")
 	fs.DurationVar(&frMinAge, "observability-flight-recorder-min-age", DefaultFlightRecorderMinAge, "")
 	fs.Int64Var(&frMaxBytes, "observability-flight-recorder-max-bytes", DefaultFlightRecorderMaxBytes, "")
@@ -597,16 +556,15 @@ observability:
 		ConfigPath:    yamlPath,
 		ConfigPathSet: true,
 		LookupEnv: mapLookup(map[string]string{
-			"BOWL_LOG_LEVEL":                             "error",
-			"BOWL_LOG_FORMAT":                            "json",
-			"BOWL_ADMIN_ADDR":                            "127.0.0.1:9191",
+			"BOWL_LOG_LEVEL":  "error",
+			"BOWL_LOG_FORMAT": "json",
+			"BOWL_ADMIN_ADDR": "127.0.0.1:9191",
 			"BOWL_OBSERVABILITY_FLIGHT_RECORDER_ENABLED": "false",
 		}),
 		FlagValues: NewStdlibFlagValues(fs, map[string]string{
 			"log-level":                               "logging.level",
 			"log-format":                              "logging.format",
 			"observability-admin-addr":                "observability.admin_addr",
-			"observability-slow-block-threshold":      "observability.slow_block_threshold",
 			"observability-flight-recorder-enabled":   "observability.flight_recorder_enabled",
 			"observability-flight-recorder-min-age":   "observability.flight_recorder_min_age",
 			"observability-flight-recorder-max-bytes": "observability.flight_recorder_max_bytes",
@@ -618,13 +576,11 @@ observability:
 	if resFlag.Config.Logging.Level != "info" ||
 		resFlag.Config.Logging.Format != "json" ||
 		resFlag.Config.Observability.AdminAddr != "127.0.0.1:9999" ||
-		resFlag.Config.Observability.SlowBlockThreshold != 150*time.Millisecond ||
 		!resFlag.Config.Observability.FlightRecorderEnabled {
 		t.Fatalf("unexpected flag>env>yaml precedence: log=%+v obs=%+v", resFlag.Config.Logging, resFlag.Config.Observability)
 	}
 
 	invalidEnvCases := []map[string]string{
-		{"BOWL_OBSERVABILITY_SLOW_BLOCK_THRESHOLD": "bad"},
 		{"BOWL_OBSERVABILITY_FLIGHT_RECORDER_ENABLED": "notabool"},
 		{"BOWL_OBSERVABILITY_FLIGHT_RECORDER_MIN_AGE": "10zz"},
 		{"BOWL_OBSERVABILITY_FLIGHT_RECORDER_MAX_BYTES": "notanint"},

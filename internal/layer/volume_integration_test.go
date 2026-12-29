@@ -30,7 +30,6 @@ func TestLayerVolumeExtractAndPruneIntegration(t *testing.T) {
 	volStore, err := volume.New(ctx, volume.Options{
 		DB:              pool,
 		Objects:         objStore,
-		BlockDataDir:    filepath.Join(tmpDir, "blocks"),
 		DefaultMaxBytes: 128 << 20,
 	})
 	if err != nil {
@@ -49,7 +48,6 @@ func TestLayerVolumeExtractAndPruneIntegration(t *testing.T) {
 
 	vol, _, err := volStore.CreateVolume(ctx, volume.CreateOptions{
 		Name: "extract-sb",
-		Kind: volume.KindData,
 	})
 	if err != nil {
 		t.Fatalf("CreateVolume: %v", err)

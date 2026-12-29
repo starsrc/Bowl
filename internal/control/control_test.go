@@ -63,20 +63,11 @@ func (m *mockVolumeStore) nextID(prefix string) string {
 	return fmt.Sprintf("%s-%d", prefix, m.seq)
 }
 
-func (m *mockVolumeStore) Stats() volume.Stats { return volume.Stats{} }
-
 func (m *mockVolumeStore) CreateVolume(_ context.Context, opts volume.CreateOptions) (volume.Volume, volume.Commit, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.forceErr != nil {
 		return volume.Volume{}, volume.Commit{}, m.forceErr
-	}
-	kind := opts.Kind
-	if kind == "" {
-		kind = volume.KindData
-	}
-	if kind == volume.KindRootfs && opts.Composed == nil {
-		return volume.Volume{}, volume.Commit{}, fmt.Errorf("%w: composed source required", volume.ErrInvalidInput)
 	}
 	id := opts.ID
 	if id == "" {
@@ -90,25 +81,9 @@ func (m *mockVolumeStore) CreateVolume(_ context.Context, opts volume.CreateOpti
 		defBranch = volume.DefaultBranchName
 	}
 	now := time.Now().UTC()
-	var imgRef string
-	var layerRefs []string
-	var runtimeJSON []byte
-	var usage volume.Usage
-	var baseTree volume.TreeID = "tree-init"
-	if opts.Composed != nil {
-		imgRef = opts.Composed.ImageRef
-		layerRefs = slices.Clone(opts.Composed.LayerRefs)
-		runtimeJSON = bytes.Clone(opts.Composed.RuntimeJSON)
-		usage = opts.Composed.BaseUsage
-		baseTree = opts.Composed.BaseTreeID
-	}
 	vol := volume.Volume{
 		ID:            id,
 		Name:          opts.Name,
-		Kind:          kind,
-		ImageRef:      imgRef,
-		LayerRefs:     layerRefs,
-		RuntimeJSON:   runtimeJSON,
 		DefaultBranch: defBranch,
 		Quota:         opts.Quota,
 		CreatedAt:     now,
@@ -118,11 +93,10 @@ func (m *mockVolumeStore) CreateVolume(_ context.Context, opts volume.CreateOpti
 	commit := volume.Commit{
 		ID:        cid,
 		VolumeID:  id,
-		TreeID:    baseTree,
+		TreeID:    "tree-init",
 		ParentIDs: []volume.CommitID{},
 		Message:   opts.Message,
 		Author:    opts.Author,
-		Usage:     usage,
 		CreatedAt: now,
 	}
 	m.volumes[id] = vol
@@ -589,12 +563,11 @@ func TestVolumesRoundTripBinaryAndGuards(t *testing.T) {
 
 	firstResp, err := h.tcpClient.CreateVolume(ctx, api.CreateVolumeRequest{
 		Name: "data-vol-1",
-		Kind: "data",
 	})
 	if err != nil {
 		t.Fatalf("CreateVolume: %v", err)
 	}
-	if firstResp.Volume.Kind != "data" {
+	if firstResp.Volume.Name != "data-vol-1" {
 		t.Fatalf("unexpected volume: %+v", firstResp.Volume)
 	}
 
@@ -930,9 +903,8 @@ func TestPostgresEndToEndOptional(t *testing.T) {
 		t.Fatalf("objectstore.New: %v", err)
 	}
 	volStore, err := volume.New(ctx, volume.Options{
-		DB:           pool,
-		Objects:      objStore,
-		BlockDataDir: filepath.Join(tmpDir, "blocks"),
+		DB:      pool,
+		Objects: objStore,
 	})
 	if err != nil {
 		t.Fatalf("volume.New: %v", err)

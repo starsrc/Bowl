@@ -103,6 +103,13 @@ func (s *Store) Close() error {
 	return s.imageCache.Close()
 }
 
+func (s *Store) ImageCacheStats() (total, idle int) {
+	if s == nil || s.imageCache == nil {
+		return 0, 0
+	}
+	return s.imageCache.Stats()
+}
+
 func (s *Store) PrepareImage(ctx context.Context, recipeIDOrName string, version int32) (PreparedImage, error) {
 	if ctx == nil {
 		return PreparedImage{}, ErrNilContext
@@ -359,9 +366,9 @@ func (s *Store) PruneImages(ctx context.Context, opts PruneImagesOptions) (Prune
 	}
 
 	var (
-		res             PruneImagesResult
-		freedKeys       []string
-		evictedDigests  []string
+		res            PruneImagesResult
+		freedKeys      []string
+		evictedDigests []string
 	)
 	nowNs := s.nowUnixNano()
 	cutoffNs := int64(0)

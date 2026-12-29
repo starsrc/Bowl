@@ -31,16 +31,15 @@ var bowldFlagKeyMap = map[string]string{
 	"server-idle-timeout":                     "server.idle_timeout",
 	"database-url":                            "database.url",
 	"objectstore-max-object-size":             "objectstore.max_object_size",
-	"volume-block-data-dir":                   "volume.block_data_dir",
-	"volume-block-direct-io":                  "volume.block_direct_io",
-	"volume-max-cached-images":                "volume.max_cached_images",
 	"volume-default-max-bytes":                "volume.default_max_bytes",
 	"volume-pending-delete-grace":             "volume.pending_delete_grace",
 	"layer-cache-dir":                         "layer.cache_dir",
+	"env-cache-dir":                           "env.cache_dir",
+	"env-max-cached-images":                   "env.max_cached_images",
+	"env-pending-delete-grace":                "env.pending_delete_grace",
 	"log-level":                               "logging.level",
 	"log-format":                              "logging.format",
 	"observability-admin-addr":                "observability.admin_addr",
-	"observability-slow-block-threshold":      "observability.slow_block_threshold",
 	"observability-flight-recorder-enabled":   "observability.flight_recorder_enabled",
 	"observability-flight-recorder-min-age":   "observability.flight_recorder_min_age",
 	"observability-flight-recorder-max-bytes": "observability.flight_recorder_max_bytes",
@@ -69,19 +68,19 @@ func parseConfigWithOptions(args []string, lookupEnv func(string) (string, bool)
 
 	fs.Int64Var(&cfg.ObjectStore.MaxObjectSize, "objectstore-max-object-size", defaults.ObjectStore.MaxObjectSize, "Maximum objectstore object size in bytes")
 
-	fs.StringVar(&cfg.Volume.BlockDataDir, "volume-block-data-dir", defaults.Volume.BlockDataDir, "Directory for volume block cache images (default: <data-dir>/blocks)")
-	fs.BoolVar(&cfg.Volume.BlockDirectIO, "volume-block-direct-io", defaults.Volume.BlockDirectIO, "Open CoW delta files with O_DIRECT on Linux")
-	fs.IntVar(&cfg.Volume.MaxCachedImages, "volume-max-cached-images", defaults.Volume.MaxCachedImages, "Maximum idle cached ext4 block images")
 	fs.Int64Var(&cfg.Volume.DefaultMaxBytes, "volume-default-max-bytes", defaults.Volume.DefaultMaxBytes, "Default maximum volume size in bytes")
 	fs.DurationVar(&cfg.Volume.PendingDeleteGrace, "volume-pending-delete-grace", defaults.Volume.PendingDeleteGrace, "Grace period before deleting unreferenced tree objects (0 disables)")
 
 	fs.StringVar(&cfg.Layer.CacheDir, "layer-cache-dir", defaults.Layer.CacheDir, "Directory for local OCI layer blob cache (default: <data-dir>/layers)")
 
+	fs.StringVar(&cfg.Env.CacheDir, "env-cache-dir", defaults.Env.CacheDir, "Directory for local read-only env ext4 image cache (default: <data-dir>/envs)")
+	fs.IntVar(&cfg.Env.MaxCachedImages, "env-max-cached-images", defaults.Env.MaxCachedImages, "Maximum idle cached read-only env ext4 images")
+	fs.DurationVar(&cfg.Env.PendingDeleteGrace, "env-pending-delete-grace", defaults.Env.PendingDeleteGrace, "Grace period before deleting unreferenced env objects (0 disables)")
+
 	fs.StringVar(&cfg.Logging.Level, "log-level", defaults.Logging.Level, "Log level: debug, info, warn, or error")
 	fs.StringVar(&cfg.Logging.Format, "log-format", defaults.Logging.Format, "Log format: json or text")
 
 	fs.StringVar(&cfg.Observability.AdminAddr, "observability-admin-addr", defaults.Observability.AdminAddr, "Optional admin HTTP listen address (tcp host:port or unix:///path) for /metrics and /debug/pprof")
-	fs.DurationVar(&cfg.Observability.SlowBlockThreshold, "observability-slow-block-threshold", defaults.Observability.SlowBlockThreshold, "Duration threshold for slow block I/O warnings")
 	fs.BoolVar(&cfg.Observability.FlightRecorderEnabled, "observability-flight-recorder-enabled", defaults.Observability.FlightRecorderEnabled, "Enable Go runtime/trace FlightRecorder")
 	fs.DurationVar(&cfg.Observability.FlightRecorderMinAge, "observability-flight-recorder-min-age", defaults.Observability.FlightRecorderMinAge, "Minimum age of trace events kept by FlightRecorder")
 	fs.Int64Var(&cfg.Observability.FlightRecorderMaxBytes, "observability-flight-recorder-max-bytes", defaults.Observability.FlightRecorderMaxBytes, "Approximate maximum memory in bytes for FlightRecorder")
@@ -140,23 +139,23 @@ func validateCommon(c Config) error {
 	if c.ObjectStore.MaxObjectSize != 0 && c.ObjectStore.MaxObjectSize < objectstore.MinObjectSize {
 		return fmt.Errorf("bowld: objectstore.max_object_size must be 0 or >= %d, got %d", objectstore.MinObjectSize, c.ObjectStore.MaxObjectSize)
 	}
-	if c.Volume.MaxCachedImages < 0 {
-		return fmt.Errorf("bowld: volume.max_cached_images must be >= 0, got %d", c.Volume.MaxCachedImages)
-	}
 	if c.Volume.DefaultMaxBytes < 0 {
 		return fmt.Errorf("bowld: volume.default_max_bytes must be >= 0, got %d", c.Volume.DefaultMaxBytes)
 	}
 	if c.Volume.PendingDeleteGrace < 0 {
 		return fmt.Errorf("bowld: volume.pending_delete_grace must be >= 0, got %s", c.Volume.PendingDeleteGrace)
 	}
+	if c.Env.MaxCachedImages < 0 {
+		return fmt.Errorf("bowld: env.max_cached_images must be >= 0, got %d", c.Env.MaxCachedImages)
+	}
+	if c.Env.PendingDeleteGrace < 0 {
+		return fmt.Errorf("bowld: env.pending_delete_grace must be >= 0, got %s", c.Env.PendingDeleteGrace)
+	}
 	if _, err := obs.ParseLogLevel(c.Logging.Level); err != nil {
 		return fmt.Errorf("bowld: %w", err)
 	}
 	if _, err := obs.NormalizeLogFormat(c.Logging.Format); err != nil {
 		return fmt.Errorf("bowld: %w", err)
-	}
-	if c.Observability.SlowBlockThreshold < 0 {
-		return errors.New("bowld: observability.slow_block_threshold must be >= 0")
 	}
 	if c.Observability.FlightRecorderMinAge < 0 || c.Observability.FlightRecorderMaxBytes < 0 {
 		return errors.New("bowld: observability flight recorder settings must be >= 0")

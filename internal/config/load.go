@@ -59,19 +59,19 @@ var envBindings = []envBinding{
 
 	{key: "objectstore.max_object_size", envNames: []string{"BOWL_OBJECTSTORE_MAX_OBJECT_SIZE"}, kind: kindInt64},
 
-	{key: "volume.block_data_dir", envNames: []string{"BOWL_VOLUME_BLOCK_DATA_DIR"}, kind: kindString},
-	{key: "volume.block_direct_io", envNames: []string{"BOWL_VOLUME_BLOCK_DIRECT_IO"}, kind: kindBool},
-	{key: "volume.max_cached_images", envNames: []string{"BOWL_VOLUME_MAX_CACHED_IMAGES"}, kind: kindInt},
 	{key: "volume.default_max_bytes", envNames: []string{"BOWL_VOLUME_DEFAULT_MAX_BYTES"}, kind: kindInt64},
 	{key: "volume.pending_delete_grace", envNames: []string{"BOWL_VOLUME_PENDING_DELETE_GRACE"}, kind: kindDuration},
 
 	{key: "layer.cache_dir", envNames: []string{"BOWL_LAYER_CACHE_DIR"}, kind: kindString},
 
+	{key: "env.cache_dir", envNames: []string{"BOWL_ENV_CACHE_DIR"}, kind: kindString},
+	{key: "env.max_cached_images", envNames: []string{"BOWL_ENV_MAX_CACHED_IMAGES"}, kind: kindInt},
+	{key: "env.pending_delete_grace", envNames: []string{"BOWL_ENV_PENDING_DELETE_GRACE"}, kind: kindDuration},
+
 	{key: "logging.level", envNames: []string{"BOWL_LOG_LEVEL", "BOWL_LOGGING_LEVEL"}, kind: kindString},
 	{key: "logging.format", envNames: []string{"BOWL_LOG_FORMAT", "BOWL_LOGGING_FORMAT"}, kind: kindString},
 
 	{key: "observability.admin_addr", envNames: []string{"BOWL_ADMIN_ADDR", "BOWL_OBSERVABILITY_ADMIN_ADDR"}, kind: kindString},
-	{key: "observability.slow_block_threshold", envNames: []string{"BOWL_OBSERVABILITY_SLOW_BLOCK_THRESHOLD"}, kind: kindDuration},
 	{key: "observability.flight_recorder_enabled", envNames: []string{"BOWL_OBSERVABILITY_FLIGHT_RECORDER_ENABLED"}, kind: kindBool},
 	{key: "observability.flight_recorder_min_age", envNames: []string{"BOWL_OBSERVABILITY_FLIGHT_RECORDER_MIN_AGE"}, kind: kindDuration},
 	{key: "observability.flight_recorder_max_bytes", envNames: []string{"BOWL_OBSERVABILITY_FLIGHT_RECORDER_MAX_BYTES"}, kind: kindInt64},
@@ -280,19 +280,19 @@ func setDefaults(v *viper.Viper, d Config) {
 
 	v.SetDefault("objectstore.max_object_size", d.ObjectStore.MaxObjectSize)
 
-	v.SetDefault("volume.block_data_dir", d.Volume.BlockDataDir)
-	v.SetDefault("volume.block_direct_io", d.Volume.BlockDirectIO)
-	v.SetDefault("volume.max_cached_images", d.Volume.MaxCachedImages)
 	v.SetDefault("volume.default_max_bytes", d.Volume.DefaultMaxBytes)
 	v.SetDefault("volume.pending_delete_grace", d.Volume.PendingDeleteGrace)
 
 	v.SetDefault("layer.cache_dir", d.Layer.CacheDir)
 
+	v.SetDefault("env.cache_dir", d.Env.CacheDir)
+	v.SetDefault("env.max_cached_images", d.Env.MaxCachedImages)
+	v.SetDefault("env.pending_delete_grace", d.Env.PendingDeleteGrace)
+
 	v.SetDefault("logging.level", d.Logging.Level)
 	v.SetDefault("logging.format", d.Logging.Format)
 
 	v.SetDefault("observability.admin_addr", d.Observability.AdminAddr)
-	v.SetDefault("observability.slow_block_threshold", d.Observability.SlowBlockThreshold)
 	v.SetDefault("observability.flight_recorder_enabled", d.Observability.FlightRecorderEnabled)
 	v.SetDefault("observability.flight_recorder_min_age", d.Observability.FlightRecorderMinAge)
 	v.SetDefault("observability.flight_recorder_max_bytes", d.Observability.FlightRecorderMaxBytes)

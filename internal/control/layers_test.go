@@ -1,13 +1,13 @@
 package control
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"testing"
 	"time"
@@ -32,10 +32,8 @@ type mockLayerStore struct {
 	lastExtract    layer.ExtractOptions
 	lastExportRef  string
 	lastExportDest string
-	lastCompose    layer.ComposeSpec
 	deletedRefs    []string
 	pruneRes       layer.PruneResult
-	composeRes     layer.ComposeResult
 	forceErr       error
 }
 
@@ -70,26 +68,14 @@ func newMockLayerStore() *mockLayerStore {
 	}
 	return &mockLayerStore{
 		records: map[string]layer.ArtifactRecord{
-			dgst.String():                   rec,
+			dgst.String():                     rec,
 			"oci://ghcr.io/starsrc/uv:0.6.12": rec,
-			"local://uv:0.6.12":             rec,
+			"local://uv:0.6.12":               rec,
 		},
 		pruneRes: layer.PruneResult{
-			DeletedArtifacts:      1,
-			DeletedBlobs:          2,
-			ReclaimedBytes:        4096,
-			EvictedComposeEntries: 1,
-		},
-		composeRes: layer.ComposeResult{
-			TreeID: "composed-tree-1",
-			Usage:  volume.Usage{Bytes: 2048, Files: 5},
-			Runtime: layer.RuntimeConfig{
-				Path:    []string{"/opt/bowl/tools/uv/bin", "/usr/bin"},
-				Env:     map[string]string{"UV_CACHE_DIR": "/tmp/uv"},
-				Workdir: "/workspace",
-				User:    "root",
-			},
-			LayerRefs: []string{"oci://ubuntu:24.04", "oci://ghcr.io/starsrc/uv:0.6.12"},
+			DeletedArtifacts: 1,
+			DeletedBlobs:     2,
+			ReclaimedBytes:   4096,
 		},
 	}
 }
@@ -182,15 +168,7 @@ func (m *mockLayerStore) Prune(_ context.Context, _ layer.PruneOptions) (layer.P
 	return m.pruneRes, nil
 }
 
-func (m *mockLayerStore) Compose(_ context.Context, spec layer.ComposeSpec) (layer.ComposeResult, error) {
-	if m.forceErr != nil {
-		return layer.ComposeResult{}, m.forceErr
-	}
-	m.lastCompose = spec
-	return m.composeRes, nil
-}
-
-func TestLayerHTTPAPIAndComposedVolumeCreate(t *testing.T) {
+func TestLayerHTTPAPI(t *testing.T) {
 	vols := newMockVolumeStore()
 	layers := newMockLayerStore()
 	svc, err := New(Options{Volumes: vols, Layers: layers})
@@ -266,31 +244,6 @@ func TestLayerHTTPAPIAndComposedVolumeCreate(t *testing.T) {
 		t.Fatalf("ExportLayer = (%+v, %v)", exported, err)
 	}
 
-	volResp, err := cli.CreateVolume(ctx, api.CreateVolumeRequest{
-		Name:   "sb-composed",
-		Rootfs: "oci://ubuntu:24.04",
-		Layers: []api.LayerMountSpec{
-			{Ref: "oci://ghcr.io/starsrc/uv:0.6.12"},
-			{Ref: "local://skills:1.0", MountPath: "/workspace/skills", Strategy: "overwrite"},
-		},
-		EnvOverrides: map[string]string{"FOO": "bar"},
-	})
-	if err != nil {
-		t.Fatalf("CreateVolume(composed): %v", err)
-	}
-	if volResp.Volume.Kind != "rootfs" || volResp.Volume.ImageRef != "oci://ubuntu:24.04" {
-		t.Fatalf("CreateVolume(composed) vol = %+v", volResp.Volume)
-	}
-	if !slices.Equal(volResp.Volume.LayerRefs, []string{"oci://ubuntu:24.04", "oci://ghcr.io/starsrc/uv:0.6.12"}) {
-		t.Fatalf("LayerRefs = %v", volResp.Volume.LayerRefs)
-	}
-	if volResp.Volume.Runtime == nil || !reflect.DeepEqual(volResp.Volume.Runtime.Path, []string{"/opt/bowl/tools/uv/bin", "/usr/bin"}) || volResp.Volume.Runtime.Workdir != "/workspace" {
-		t.Fatalf("Runtime = %+v", volResp.Volume.Runtime)
-	}
-	if layers.lastCompose.Rootfs != "oci://ubuntu:24.04" || len(layers.lastCompose.Layers) != 2 || layers.lastCompose.EnvOverrides["FOO"] != "bar" {
-		t.Fatalf("lastCompose = %+v", layers.lastCompose)
-	}
-
 	if err := cli.DeleteLayer(ctx, "oci://ghcr.io/starsrc/uv:0.6.12"); err != nil {
 		t.Fatalf("DeleteLayer: %v", err)
 	}
@@ -298,8 +251,8 @@ func TestLayerHTTPAPIAndComposedVolumeCreate(t *testing.T) {
 		t.Fatalf("deletedRefs = %v", layers.deletedRefs)
 	}
 
-	pruned, err := cli.PruneLayers(ctx, api.PruneLayersRequest{EvictComposeCache: true})
-	if err != nil || pruned.ReclaimedBytes != 4096 || pruned.EvictedComposeEntries != 1 {
+	pruned, err := cli.PruneLayers(ctx, api.PruneLayersRequest{})
+	if err != nil || pruned.ReclaimedBytes != 4096 || pruned.DeletedArtifacts != 1 || pruned.DeletedBlobs != 2 {
 		t.Fatalf("PruneLayers = (%+v, %v)", pruned, err)
 	}
 }
@@ -354,9 +307,8 @@ func TestLayerControlEndToEndPostgres(t *testing.T) {
 		t.Fatalf("objectstore.New: %v", err)
 	}
 	volStore, err := volume.New(ctx, volume.Options{
-		DB:           pool,
-		Objects:      objStore,
-		BlockDataDir: filepath.Join(tmpDir, "blocks"),
+		DB:      pool,
+		Objects: objStore,
 	})
 	if err != nil {
 		t.Fatalf("volume.New: %v", err)
@@ -406,22 +358,29 @@ prefix: /workspace/skills
 	}
 
 	created, err := cli.CreateVolume(ctx, api.CreateVolumeRequest{
-		Name:   "data-with-skills",
-		Kind:   "data",
-		Layers: []api.LayerMountSpec{{Ref: packed.Refs[0]}},
+		Name: "data-vol",
 	})
 	if err != nil {
-		t.Fatalf("CreateVolume(data + layer): %v", err)
+		t.Fatalf("CreateVolume: %v", err)
 	}
-	rc, err := cli.ReadFile(ctx, created.Volume.ID, "main", "/workspace/skills/hello.txt")
+	if _, err := cli.WriteFile(ctx, created.Volume.ID, "main", "/workspace/skills/hello.txt", bytes.NewReader([]byte("hello-skill")), client.PathWriteOptions{Mode: 0o644}); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	cmt, err := cli.CommitVolume(ctx, created.Volume.ID, api.VolumeCommitRequest{Branch: "main", Message: "add skill"})
 	if err != nil {
-		t.Fatalf("ReadFile: %v", err)
+		t.Fatalf("CommitVolume: %v", err)
 	}
-	buf := make([]byte, 64)
-	n, _ := rc.Read(buf)
-	_ = rc.Close()
-	if string(buf[:n]) != "hello-skill" {
-		t.Fatalf("ReadFile = %q, want hello-skill", buf[:n])
+	extracted, err := cli.ExtractLayer(ctx, api.ExtractLayerRequest{
+		VolumeID: created.Volume.ID,
+		Ref:      cmt.ID,
+		Mode:     "subpath",
+		Subpath:  "/workspace/skills",
+		Kind:     "data",
+		Name:     "extracted-skills",
+		Version:  "1.0.0",
+	})
+	if err != nil || extracted.Name != "extracted-skills" {
+		t.Fatalf("ExtractLayer = (%+v, %v)", extracted, err)
 	}
 
 	exportPath := filepath.Join(tmpDir, "skills.oci.tar")

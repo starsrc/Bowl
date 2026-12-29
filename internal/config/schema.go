@@ -19,14 +19,15 @@ const (
 
 	DefaultObjectStoreMaxObjectSize int64 = 4 << 20
 
-	DefaultVolumeMaxCachedImages          = 16
 	DefaultVolumeMaxBytes           int64 = 16 << 30
 	DefaultVolumePendingDeleteGrace       = 30 * time.Second
+
+	DefaultEnvMaxCachedImages    = 16
+	DefaultEnvPendingDeleteGrace = 30 * time.Second
 
 	DefaultLogLevel  = "info"
 	DefaultLogFormat = "json"
 
-	DefaultSlowBlockThreshold           = 100 * time.Millisecond
 	DefaultFlightRecorderMinAge         = 10 * time.Second
 	DefaultFlightRecorderMaxBytes int64 = 10 << 20
 )
@@ -40,6 +41,7 @@ type Config struct {
 	ObjectStore   ObjectStoreConfig   `mapstructure:"objectstore"`
 	Volume        VolumeConfig        `mapstructure:"volume"`
 	Layer         LayerConfig         `mapstructure:"layer"`
+	Env           EnvConfig           `mapstructure:"env"`
 	Logging       LoggingConfig       `mapstructure:"logging"`
 	Observability ObservabilityConfig `mapstructure:"observability"`
 	Client        ClientConfig        `mapstructure:"client"`
@@ -60,15 +62,18 @@ type ObjectStoreConfig struct {
 }
 
 type VolumeConfig struct {
-	BlockDataDir       string        `mapstructure:"block_data_dir"`
-	BlockDirectIO      bool          `mapstructure:"block_direct_io"`
-	MaxCachedImages    int           `mapstructure:"max_cached_images"`
 	DefaultMaxBytes    int64         `mapstructure:"default_max_bytes"`
 	PendingDeleteGrace time.Duration `mapstructure:"pending_delete_grace"`
 }
 
 type LayerConfig struct {
 	CacheDir string `mapstructure:"cache_dir"`
+}
+
+type EnvConfig struct {
+	CacheDir           string        `mapstructure:"cache_dir"`
+	MaxCachedImages    int           `mapstructure:"max_cached_images"`
+	PendingDeleteGrace time.Duration `mapstructure:"pending_delete_grace"`
 }
 
 type LoggingConfig struct {
@@ -78,7 +83,6 @@ type LoggingConfig struct {
 
 type ObservabilityConfig struct {
 	AdminAddr              string        `mapstructure:"admin_addr"`
-	SlowBlockThreshold     time.Duration `mapstructure:"slow_block_threshold"`
 	FlightRecorderEnabled  bool          `mapstructure:"flight_recorder_enabled"`
 	FlightRecorderMinAge   time.Duration `mapstructure:"flight_recorder_min_age"`
 	FlightRecorderMaxBytes int64         `mapstructure:"flight_recorder_max_bytes"`
@@ -104,30 +108,22 @@ func Default() Config {
 			MaxObjectSize: DefaultObjectStoreMaxObjectSize,
 		},
 		Volume: VolumeConfig{
-			MaxCachedImages:    DefaultVolumeMaxCachedImages,
 			DefaultMaxBytes:    DefaultVolumeMaxBytes,
 			PendingDeleteGrace: DefaultVolumePendingDeleteGrace,
+		},
+		Env: EnvConfig{
+			MaxCachedImages:    DefaultEnvMaxCachedImages,
+			PendingDeleteGrace: DefaultEnvPendingDeleteGrace,
 		},
 		Logging: LoggingConfig{
 			Level:  DefaultLogLevel,
 			Format: DefaultLogFormat,
 		},
 		Observability: ObservabilityConfig{
-			SlowBlockThreshold:     DefaultSlowBlockThreshold,
 			FlightRecorderMinAge:   DefaultFlightRecorderMinAge,
 			FlightRecorderMaxBytes: DefaultFlightRecorderMaxBytes,
 		},
 	}
-}
-
-func (c Config) EffectiveVolumeBlockDataDir() string {
-	if v := strings.TrimSpace(c.Volume.BlockDataDir); v != "" {
-		return v
-	}
-	if d := strings.TrimSpace(c.DataDir); d != "" {
-		return filepath.Join(d, "blocks")
-	}
-	return ""
 }
 
 func (c Config) EffectiveLayerCacheDir() string {
@@ -136,6 +132,16 @@ func (c Config) EffectiveLayerCacheDir() string {
 	}
 	if d := strings.TrimSpace(c.DataDir); d != "" {
 		return filepath.Join(d, "layers")
+	}
+	return ""
+}
+
+func (c Config) EffectiveEnvCacheDir() string {
+	if v := strings.TrimSpace(c.Env.CacheDir); v != "" {
+		return v
+	}
+	if d := strings.TrimSpace(c.DataDir); d != "" {
+		return filepath.Join(d, "envs")
 	}
 	return ""
 }
@@ -157,8 +163,8 @@ func (c *Config) trimStrings() {
 	c.UnixSocket = strings.TrimSpace(c.UnixSocket)
 	c.ListenAddr = strings.TrimSpace(c.ListenAddr)
 	c.Database.URL = strings.TrimSpace(c.Database.URL)
-	c.Volume.BlockDataDir = strings.TrimSpace(c.Volume.BlockDataDir)
 	c.Layer.CacheDir = strings.TrimSpace(c.Layer.CacheDir)
+	c.Env.CacheDir = strings.TrimSpace(c.Env.CacheDir)
 	c.Logging.Level = strings.TrimSpace(c.Logging.Level)
 	c.Logging.Format = strings.TrimSpace(c.Logging.Format)
 	c.Observability.AdminAddr = strings.TrimSpace(c.Observability.AdminAddr)

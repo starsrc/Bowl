@@ -12,7 +12,7 @@ import (
 	"github.com/starsrc/bowl/internal/control/api"
 )
 
-func TestLayerCLICommandsAndVolumeComposeFlags(t *testing.T) {
+func TestLayerCLICommands(t *testing.T) {
 	now := time.Unix(1700000000, 0).UTC()
 	sampleLayer := api.LayerInfo{
 		Digest:       "sha256:1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef",
@@ -33,7 +33,6 @@ func TestLayerCLICommandsAndVolumeComposeFlags(t *testing.T) {
 		CreatedAt:    now,
 	}
 
-	var lastVolReq api.CreateVolumeRequest
 	var lastExtractReq api.ExtractLayerRequest
 	var lastPushReq api.PushLayerRequest
 
@@ -73,23 +72,6 @@ func TestLayerCLICommandsAndVolumeComposeFlags(t *testing.T) {
 	})
 	mux.HandleFunc("POST /v1/layers/prune", func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(api.PruneLayersResponse{DeletedBlobs: 2, ReclaimedBytes: 4096})
-	})
-	mux.HandleFunc("POST /v1/volumes", func(w http.ResponseWriter, r *http.Request) {
-		_ = json.NewDecoder(r.Body).Decode(&lastVolReq)
-		w.WriteHeader(http.StatusCreated)
-		_ = json.NewEncoder(w).Encode(api.CreateVolumeResponse{
-			Volume: api.VolumeInfo{
-				ID:            "vol-1",
-				Name:          lastVolReq.Name,
-				Kind:          "rootfs",
-				ImageRef:      lastVolReq.Rootfs,
-				LayerRefs:     []string{lastVolReq.Rootfs, "local://uv:0.6.12"},
-				DefaultBranch: "main",
-				CreatedAt:     now,
-				UpdatedAt:     now,
-			},
-			Commit: api.CommitInfo{ID: "cmt-1", VolumeID: "vol-1", CreatedAt: now},
-		})
 	})
 
 	ts := httptest.NewServer(mux)
@@ -132,26 +114,7 @@ func TestLayerCLICommandsAndVolumeComposeFlags(t *testing.T) {
 	if _, errOut, code := runCLI("layer", "rm", "local://uv:0.6.12"); code != 0 {
 		t.Fatalf("layer rm: code=%d err=%q", code, errOut)
 	}
-	if out, errOut, code := runCLI("layer", "prune", "--compose-cache"); code != 0 || !strings.Contains(out, "4096") {
+	if out, errOut, code := runCLI("layer", "prune"); code != 0 || !strings.Contains(out, "4096") {
 		t.Fatalf("layer prune: code=%d out=%q err=%q", code, out, errOut)
-	}
-
-	out, errOut, code := runCLI(
-		"volume", "create",
-		"--name", "sb",
-		"--rootfs", "oci://ubuntu:24.04",
-		"--layer", "local://uv:0.6.12",
-		"--layer", "local://skills:1.0:mount=/workspace/skills,strategy=overwrite",
-		"--env", "UV_CACHE_DIR=/tmp/custom",
-	)
-	if code != 0 || !strings.Contains(out, "vol-1") {
-		t.Fatalf("volume create composed: code=%d out=%q err=%q", code, out, errOut)
-	}
-	if lastVolReq.Rootfs != "oci://ubuntu:24.04" || len(lastVolReq.Layers) != 2 ||
-		lastVolReq.Layers[1].Ref != "local://skills:1.0" ||
-		lastVolReq.Layers[1].MountPath != "/workspace/skills" ||
-		lastVolReq.Layers[1].Strategy != "overwrite" ||
-		lastVolReq.EnvOverrides["UV_CACHE_DIR"] != "/tmp/custom" {
-		t.Fatalf("unexpected CreateVolumeRequest: %+v", lastVolReq)
 	}
 }

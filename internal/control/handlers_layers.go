@@ -213,18 +213,14 @@ func (h *httpServer) handlePruneLayers(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	res, err := h.svc.layers.Prune(r.Context(), layer.PruneOptions{
-		EvictComposeCache:  req.EvictComposeCache,
-		KeepComposeEntries: req.KeepComposeEntries,
-	})
+	res, err := h.svc.layers.Prune(r.Context(), layer.PruneOptions{})
 	if err != nil {
 		writeError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, api.PruneLayersResponse{
-		DeletedArtifacts:      res.DeletedArtifacts,
-		DeletedBlobs:          res.DeletedBlobs,
-		ReclaimedBytes:        res.ReclaimedBytes,
-		EvictedComposeEntries: res.EvictedComposeEntries,
+		DeletedArtifacts: res.DeletedArtifacts,
+		DeletedBlobs:     res.DeletedBlobs,
+		ReclaimedBytes:   res.ReclaimedBytes,
 	})
 }

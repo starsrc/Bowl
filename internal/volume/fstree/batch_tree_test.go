@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/starsrc/bowl/internal/volume/fstree"
 	"github.com/starsrc/bowl/internal/objectstore"
 	"github.com/starsrc/bowl/internal/pg/pgtest"
+	"github.com/starsrc/bowl/internal/volume/fstree"
 )
 
 func newTestEnvWithGrace(t *testing.T, maxObjSize int64, grace time.Duration) *testEnv {
@@ -72,7 +72,7 @@ func TestApplyTreeOpsBatch_ValidationAndEmpty(t *testing.T) {
 	if !quotaCalled {
 		t.Fatalf("expected CheckQuota to be called for empty batch")
 	}
-	if res.FilesDelta != 0 || res.BytesDelta != 0 || len(res.TempToIno) != 0 {
+	if res.FilesDelta != 0 || res.BytesDelta != 0 || len(res.CreatedInos) != 0 {
 		t.Fatalf("unexpected empty result: %+v", res)
 	}
 
@@ -85,47 +85,27 @@ func TestApplyTreeOpsBatch_ValidationAndEmpty(t *testing.T) {
 			ops:  []fstree.TreeOp{{Kind: 99}},
 		},
 		{
-			name: "forward_temp_id",
+			name: "zero_dir_ino",
 			ops: []fstree.TreeOp{
-				{Kind: fstree.TreeOpCreateFile, Dir: fstree.BatchIno{TempID: 1}, Name: "f", CreateMeta: fstree.CreateMeta{Mode: 0o644}},
-			},
-		},
-		{
-			name: "both_ino_and_temp_id",
-			ops: []fstree.TreeOp{
-				{Kind: fstree.TreeOpMkdir, AssignTempID: 1, Dir: fstree.BatchIno{Ino: fstree.RootIno}, Name: "d", CreateMeta: fstree.CreateMeta{Mode: 0o755}},
-				{Kind: fstree.TreeOpCreateFile, Dir: fstree.BatchIno{Ino: fstree.RootIno, TempID: 1}, Name: "f", CreateMeta: fstree.CreateMeta{Mode: 0o644}},
-			},
-		},
-		{
-			name: "duplicate_assign_temp_id",
-			ops: []fstree.TreeOp{
-				{Kind: fstree.TreeOpCreateFile, AssignTempID: 1, Dir: fstree.BatchIno{Ino: fstree.RootIno}, Name: "a", CreateMeta: fstree.CreateMeta{Mode: 0o644}},
-				{Kind: fstree.TreeOpCreateFile, AssignTempID: 1, Dir: fstree.BatchIno{Ino: fstree.RootIno}, Name: "b", CreateMeta: fstree.CreateMeta{Mode: 0o644}},
-			},
-		},
-		{
-			name: "assign_temp_id_on_non_create",
-			ops: []fstree.TreeOp{
-				{Kind: fstree.TreeOpUnlink, AssignTempID: 1, Dir: fstree.BatchIno{Ino: fstree.RootIno}, Name: "a"},
+				{Kind: fstree.TreeOpCreateFile, Dir: 0, Name: "f", CreateMeta: fstree.CreateMeta{Mode: 0o644}},
 			},
 		},
 		{
 			name: "empty_symlink_target",
 			ops: []fstree.TreeOp{
-				{Kind: fstree.TreeOpSymlink, Dir: fstree.BatchIno{Ino: fstree.RootIno}, Name: "s", SymlinkTarget: "", CreateMeta: fstree.CreateMeta{Mode: 0o777}},
+				{Kind: fstree.TreeOpSymlink, Dir: fstree.RootIno, Name: "s", SymlinkTarget: "", CreateMeta: fstree.CreateMeta{Mode: 0o777}},
 			},
 		},
 		{
 			name: "invalid_mknod_kind",
 			ops: []fstree.TreeOp{
-				{Kind: fstree.TreeOpMknod, Dir: fstree.BatchIno{Ino: fstree.RootIno}, Name: "n", EntryKind: fstree.KindRegular, CreateMeta: fstree.CreateMeta{Mode: 0o644}},
+				{Kind: fstree.TreeOpMknod, Dir: fstree.RootIno, Name: "n", EntryKind: fstree.KindRegular, CreateMeta: fstree.CreateMeta{Mode: 0o644}},
 			},
 		},
 		{
 			name: "invalid_mode",
 			ops: []fstree.TreeOp{
-				{Kind: fstree.TreeOpCreateFile, Dir: fstree.BatchIno{Ino: fstree.RootIno}, Name: "f", CreateMeta: fstree.CreateMeta{Mode: 0o10000}},
+				{Kind: fstree.TreeOpCreateFile, Dir: fstree.RootIno, Name: "f", CreateMeta: fstree.CreateMeta{Mode: 0o10000}},
 			},
 		},
 	}
@@ -144,7 +124,7 @@ func TestApplyTreeOpsBatch_ValidationAndEmpty(t *testing.T) {
 		t.Fatalf("empty batch on sealed layer err = %v, want ErrReadOnly", err)
 	}
 	if _, err := env.store.ApplyTreeOpsBatch(ctx, l.ID, []fstree.TreeOp{
-		{Kind: fstree.TreeOpCreateFile, Dir: fstree.BatchIno{Ino: fstree.RootIno}, Name: "a", CreateMeta: fstree.CreateMeta{Mode: 0o644}},
+		{Kind: fstree.TreeOpCreateFile, Dir: fstree.RootIno, Name: "a", CreateMeta: fstree.CreateMeta{Mode: 0o644}},
 	}, fstree.TreeBatchOptions{}); !errors.Is(err, fstree.ErrReadOnly) {
 		t.Fatalf("batch on sealed layer err = %v, want ErrReadOnly", err)
 	}
@@ -175,43 +155,58 @@ func TestApplyTreeOpsBatch_NestedCreatesHardlinksXattrsSetAttr(t *testing.T) {
 	newUID := uint32(1000)
 	newGID := uint32(2000)
 
-	ops := []fstree.TreeOp{
-		{Kind: fstree.TreeOpMkdir, AssignTempID: 1, Dir: fstree.BatchIno{Ino: fstree.RootIno}, Name: "a", CreateMeta: fstree.CreateMeta{Mode: 0o755}},
-		{Kind: fstree.TreeOpMkdir, AssignTempID: 2, Dir: fstree.BatchIno{TempID: 1}, Name: "b", CreateMeta: fstree.CreateMeta{Mode: 0o750}},
-		{Kind: fstree.TreeOpCreateFile, AssignTempID: 3, Dir: fstree.BatchIno{TempID: 2}, Name: "file.txt", CreateMeta: fstree.CreateMeta{Mode: 0o644}},
-		{Kind: fstree.TreeOpLink, Dir: fstree.BatchIno{TempID: 2}, Name: "link.txt", Target: fstree.BatchIno{TempID: 3}},
-		{Kind: fstree.TreeOpSymlink, AssignTempID: 4, Dir: fstree.BatchIno{TempID: 1}, Name: "sym", SymlinkTarget: "b/file.txt", CreateMeta: fstree.CreateMeta{Mode: 0o777}},
-		{Kind: fstree.TreeOpMknod, AssignTempID: 5, Dir: fstree.BatchIno{TempID: 1}, Name: "fifo", EntryKind: fstree.KindFIFO, CreateMeta: fstree.CreateMeta{Mode: 0o666}},
-		{Kind: fstree.TreeOpMknod, AssignTempID: 6, Dir: fstree.BatchIno{TempID: 1}, Name: "chr", EntryKind: fstree.KindChar, CreateMeta: fstree.CreateMeta{Mode: 0o660, Rdev: 0x0103}},
-		{Kind: fstree.TreeOpSetXattr, Target: fstree.BatchIno{TempID: 3}, XattrName: "user.k1", XattrValue: []byte("v1")},
-		{Kind: fstree.TreeOpSetXattr, Target: fstree.BatchIno{TempID: 3}, XattrName: "user.k2", XattrValue: []byte("v2")},
-		{Kind: fstree.TreeOpSetXattr, Target: fstree.BatchIno{TempID: 3}, XattrName: "user.k1", XattrValue: []byte("v1-updated")},
-		{Kind: fstree.TreeOpRemoveXattr, Target: fstree.BatchIno{TempID: 3}, XattrName: "user.k2"},
-		{Kind: fstree.TreeOpSetAttr, Target: fstree.BatchIno{TempID: 3}, SetAttr: fstree.SetAttrInput{
+	res1, err := env.store.ApplyTreeOpsBatch(ctx, l.ID, []fstree.TreeOp{
+		{Kind: fstree.TreeOpMkdir, Dir: fstree.RootIno, Name: "a", CreateMeta: fstree.CreateMeta{Mode: 0o755}},
+	}, fstree.TreeBatchOptions{})
+	if err != nil {
+		t.Fatalf("batch 1 error = %v", err)
+	}
+	dirA := res1.CreatedInos[0]
+
+	res2, err := env.store.ApplyTreeOpsBatch(ctx, l.ID, []fstree.TreeOp{
+		{Kind: fstree.TreeOpMkdir, Dir: dirA, Name: "b", CreateMeta: fstree.CreateMeta{Mode: 0o750}},
+		{Kind: fstree.TreeOpSymlink, Dir: dirA, Name: "sym", SymlinkTarget: "b/file.txt", CreateMeta: fstree.CreateMeta{Mode: 0o777}},
+		{Kind: fstree.TreeOpMknod, Dir: dirA, Name: "fifo", EntryKind: fstree.KindFIFO, CreateMeta: fstree.CreateMeta{Mode: 0o666}},
+		{Kind: fstree.TreeOpMknod, Dir: dirA, Name: "chr", EntryKind: fstree.KindChar, CreateMeta: fstree.CreateMeta{Mode: 0o660, Rdev: 0x0103}},
+	}, fstree.TreeBatchOptions{})
+	if err != nil {
+		t.Fatalf("batch 2 error = %v", err)
+	}
+	if res2.FilesDelta != 4 || res2.BytesDelta != 0 {
+		t.Fatalf("batch 2 deltas = (%d, %d), want (4, 0)", res2.FilesDelta, res2.BytesDelta)
+	}
+	dirB, symIno, chrIno := res2.CreatedInos[0], res2.CreatedInos[1], res2.CreatedInos[3]
+
+	res3, err := env.store.ApplyTreeOpsBatch(ctx, l.ID, []fstree.TreeOp{
+		{Kind: fstree.TreeOpCreateFile, Dir: dirB, Name: "file.txt", CreateMeta: fstree.CreateMeta{Mode: 0o644}},
+	}, fstree.TreeBatchOptions{})
+	if err != nil {
+		t.Fatalf("batch 3 error = %v", err)
+	}
+	fileIno := res3.CreatedInos[0]
+
+	if _, err := env.store.ApplyTreeOpsBatch(ctx, l.ID, []fstree.TreeOp{
+		{Kind: fstree.TreeOpLink, Dir: dirB, Name: "link.txt", Target: fileIno},
+		{Kind: fstree.TreeOpSetXattr, Target: fileIno, XattrName: "user.k1", XattrValue: []byte("v1")},
+		{Kind: fstree.TreeOpSetXattr, Target: fileIno, XattrName: "user.k2", XattrValue: []byte("v2")},
+		{Kind: fstree.TreeOpSetXattr, Target: fileIno, XattrName: "user.k1", XattrValue: []byte("v1-updated")},
+		{Kind: fstree.TreeOpRemoveXattr, Target: fileIno, XattrName: "user.k2"},
+		{Kind: fstree.TreeOpSetAttr, Target: fileIno, SetAttr: fstree.SetAttrInput{
 			Mode: &newMode, UID: &newUID, GID: &newGID, Atime: &tsA, Mtime: &tsM, Ctime: &tsC,
 		}},
-	}
-
-	res, err := env.store.ApplyTreeOpsBatch(ctx, l.ID, ops, fstree.TreeBatchOptions{})
-	if err != nil {
-		t.Fatalf("ApplyTreeOpsBatch() error = %v", err)
-	}
-	if res.FilesDelta != 6 || res.BytesDelta != 0 {
-		t.Fatalf("deltas = (%d, %d), want (6, 0)", res.FilesDelta, res.BytesDelta)
-	}
-	if len(res.TempToIno) != 6 {
-		t.Fatalf("len(TempToIno) = %d, want 6", len(res.TempToIno))
+	}, fstree.TreeBatchOptions{}); err != nil {
+		t.Fatalf("batch 4 error = %v", err)
 	}
 
 	rootAttr, err := env.store.GetAttr(ctx, l.ID, fstree.RootIno)
 	if err != nil || rootAttr.Nlink != 3 {
 		t.Fatalf("root attr = (%+v, %v), want Nlink=3", rootAttr, err)
 	}
-	dirAAttr, err := env.store.GetAttr(ctx, l.ID, res.TempToIno[1])
+	dirAAttr, err := env.store.GetAttr(ctx, l.ID, dirA)
 	if err != nil || dirAAttr.Nlink != 3 {
 		t.Fatalf("/a attr = (%+v, %v), want Nlink=3", dirAAttr, err)
 	}
-	fileAttr, err := env.store.GetAttr(ctx, l.ID, res.TempToIno[3])
+	fileAttr, err := env.store.GetAttr(ctx, l.ID, fileIno)
 	if err != nil {
 		t.Fatalf("GetAttr(file) error = %v", err)
 	}
@@ -220,50 +215,50 @@ func TestApplyTreeOpsBatch_NestedCreatesHardlinksXattrsSetAttr(t *testing.T) {
 		t.Fatalf("unexpected file attr: %+v", fileAttr)
 	}
 	resolved, err := env.store.ResolvePath(ctx, l.ID, "/a/sym", true)
-	if err != nil || resolved.Ino != res.TempToIno[3] {
-		t.Fatalf("ResolvePath(/a/sym) = (%+v, %v), want ino %d", resolved, err, res.TempToIno[3])
+	if err != nil || resolved.Ino != fileIno {
+		t.Fatalf("ResolvePath(/a/sym) = (%+v, %v), want ino %d", resolved, err, fileIno)
 	}
-	target, err := env.store.ReadLink(ctx, l.ID, res.TempToIno[4])
+	target, err := env.store.ReadLink(ctx, l.ID, symIno)
 	if err != nil || target != "b/file.txt" {
 		t.Fatalf("ReadLink = (%q, %v), want b/file.txt", target, err)
 	}
-	chrAttr, err := env.store.GetAttr(ctx, l.ID, res.TempToIno[6])
+	chrAttr, err := env.store.GetAttr(ctx, l.ID, chrIno)
 	if err != nil || chrAttr.Kind != fstree.KindChar || chrAttr.Rdev != 0x0103 {
 		t.Fatalf("chr attr = (%+v, %v)", chrAttr, err)
 	}
-	xv, err := env.store.GetXattr(ctx, l.ID, res.TempToIno[3], "user.k1")
+	xv, err := env.store.GetXattr(ctx, l.ID, fileIno, "user.k1")
 	if err != nil || string(xv) != "v1-updated" {
 		t.Fatalf("GetXattr(user.k1) = (%q, %v), want v1-updated", string(xv), err)
 	}
-	if _, err := env.store.GetXattr(ctx, l.ID, res.TempToIno[3], "user.k2"); !errors.Is(err, fstree.ErrXattrNotFound) {
+	if _, err := env.store.GetXattr(ctx, l.ID, fileIno, "user.k2"); !errors.Is(err, fstree.ErrXattrNotFound) {
 		t.Fatalf("GetXattr(user.k2) err = %v, want ErrXattrNotFound", err)
 	}
 
 	payload := bytes.Repeat([]byte("hello-hardlink!"), 100)
-	if _, err := env.store.WriteFile(ctx, l.ID, res.TempToIno[3], bytes.NewReader(payload)); err != nil {
+	if _, err := env.store.WriteFile(ctx, l.ID, fileIno, bytes.NewReader(payload)); err != nil {
 		t.Fatalf("WriteFile() error = %v", err)
 	}
-	res1, err := env.store.ApplyTreeOpsBatch(ctx, l.ID, []fstree.TreeOp{
-		{Kind: fstree.TreeOpUnlink, Dir: fstree.BatchIno{Ino: res.TempToIno[2]}, Name: "file.txt"},
+	resU1, err := env.store.ApplyTreeOpsBatch(ctx, l.ID, []fstree.TreeOp{
+		{Kind: fstree.TreeOpUnlink, Dir: dirB, Name: "file.txt"},
 	}, fstree.TreeBatchOptions{})
 	if err != nil {
 		t.Fatalf("unlink first hardlink error = %v", err)
 	}
-	if res1.FilesDelta != 0 || res1.BytesDelta != 0 {
-		t.Fatalf("unlink 1st link deltas = (%d, %d), want (0, 0)", res1.FilesDelta, res1.BytesDelta)
+	if resU1.FilesDelta != 0 || resU1.BytesDelta != 0 {
+		t.Fatalf("unlink 1st link deltas = (%d, %d), want (0, 0)", resU1.FilesDelta, resU1.BytesDelta)
 	}
-	if got := readAllFile(t, env.store, l.ID, res.TempToIno[3]); !bytes.Equal(got, payload) {
+	if got := readAllFile(t, env.store, l.ID, fileIno); !bytes.Equal(got, payload) {
 		t.Fatalf("payload mismatch after first unlink")
 	}
 
-	res2, err := env.store.ApplyTreeOpsBatch(ctx, l.ID, []fstree.TreeOp{
-		{Kind: fstree.TreeOpUnlink, Dir: fstree.BatchIno{Ino: res.TempToIno[2]}, Name: "link.txt"},
+	resU2, err := env.store.ApplyTreeOpsBatch(ctx, l.ID, []fstree.TreeOp{
+		{Kind: fstree.TreeOpUnlink, Dir: dirB, Name: "link.txt"},
 	}, fstree.TreeBatchOptions{})
 	if err != nil {
 		t.Fatalf("unlink final hardlink error = %v", err)
 	}
-	if res2.FilesDelta != -1 || res2.BytesDelta != -int64(len(payload)) {
-		t.Fatalf("unlink final link deltas = (%d, %d), want (-1, %d)", res2.FilesDelta, res2.BytesDelta, -int64(len(payload)))
+	if resU2.FilesDelta != -1 || resU2.BytesDelta != -int64(len(payload)) {
+		t.Fatalf("unlink final link deltas = (%d, %d), want (-1, %d)", resU2.FilesDelta, resU2.BytesDelta, -int64(len(payload)))
 	}
 	if env.countDiskObjects(t) != 0 {
 		t.Fatalf("expected 0 disk objects after unlinking final hardlink, got %d", env.countDiskObjects(t))
@@ -275,7 +270,7 @@ func TestApplyTreeOpsBatch_NestedCreatesHardlinksXattrsSetAttr(t *testing.T) {
 	env.assertAllEmpty(t)
 }
 
-func TestApplyTreeOpsBatch_RenameStashCancelAndEphemeral(t *testing.T) {
+func TestApplyTreeOpsBatch_RenameSwapAndEphemeral(t *testing.T) {
 	env := newTestEnv(t, 64<<10)
 	ctx := context.Background()
 
@@ -315,20 +310,14 @@ func TestApplyTreeOpsBatch_RenameStashCancelAndEphemeral(t *testing.T) {
 	}
 
 	ops := []fstree.TreeOp{
-		{Kind: fstree.TreeOpRename, Dir: fstree.BatchIno{Ino: fstree.RootIno}, Name: "a", NewDir: fstree.BatchIno{Ino: fstree.RootIno}, NewName: ".bowl_replay_tmp_1"},
-		{Kind: fstree.TreeOpRename, Dir: fstree.BatchIno{Ino: fstree.RootIno}, Name: "b", NewDir: fstree.BatchIno{Ino: fstree.RootIno}, NewName: "a"},
-		{Kind: fstree.TreeOpRename, Dir: fstree.BatchIno{Ino: fstree.RootIno}, Name: ".bowl_replay_tmp_1", NewDir: fstree.BatchIno{Ino: fstree.RootIno}, NewName: "b"},
-		{Kind: fstree.TreeOpRename, Dir: fstree.BatchIno{Ino: fstree.RootIno}, Name: "dir1", NewDir: fstree.BatchIno{Ino: fstree.RootIno}, NewName: ".bowl_replay_tmp_2"},
-		{Kind: fstree.TreeOpRename, Dir: fstree.BatchIno{Ino: fstree.RootIno}, Name: ".bowl_replay_tmp_2", NewDir: fstree.BatchIno{Ino: fstree.RootIno}, NewName: "dir2"},
-		{Kind: fstree.TreeOpCreateFile, AssignTempID: 1, Dir: fstree.BatchIno{Ino: fstree.RootIno}, Name: "ephemeral-file", CreateMeta: fstree.CreateMeta{Mode: 0o644}},
-		{Kind: fstree.TreeOpSetXattr, Target: fstree.BatchIno{TempID: 1}, XattrName: "user.tmp", XattrValue: []byte("x")},
-		{Kind: fstree.TreeOpUnlink, Dir: fstree.BatchIno{Ino: fstree.RootIno}, Name: "ephemeral-file"},
-		{Kind: fstree.TreeOpMkdir, AssignTempID: 2, Dir: fstree.BatchIno{Ino: fstree.RootIno}, Name: "ephemeral-dir", CreateMeta: fstree.CreateMeta{Mode: 0o755}},
-		{Kind: fstree.TreeOpCreateFile, AssignTempID: 3, Dir: fstree.BatchIno{TempID: 2}, Name: "child", CreateMeta: fstree.CreateMeta{Mode: 0o644}},
-		{Kind: fstree.TreeOpUnlink, Dir: fstree.BatchIno{TempID: 2}, Name: "child"},
-		{Kind: fstree.TreeOpRmdir, Dir: fstree.BatchIno{Ino: fstree.RootIno}, Name: "ephemeral-dir"},
-		{Kind: fstree.TreeOpCreateFile, AssignTempID: 4, Dir: fstree.BatchIno{Ino: fstree.RootIno}, Name: "replacement", CreateMeta: fstree.CreateMeta{Mode: 0o644}},
-		{Kind: fstree.TreeOpRename, Dir: fstree.BatchIno{Ino: fstree.RootIno}, Name: "replacement", NewDir: fstree.BatchIno{Ino: fstree.RootIno}, NewName: "victim"},
+		{Kind: fstree.TreeOpRename, Dir: fstree.RootIno, Name: "a", NewDir: fstree.RootIno, NewName: ".tmp1"},
+		{Kind: fstree.TreeOpRename, Dir: fstree.RootIno, Name: "b", NewDir: fstree.RootIno, NewName: "a"},
+		{Kind: fstree.TreeOpRename, Dir: fstree.RootIno, Name: ".tmp1", NewDir: fstree.RootIno, NewName: "b"},
+		{Kind: fstree.TreeOpRename, Dir: fstree.RootIno, Name: "dir1", NewDir: fstree.RootIno, NewName: "dir2"},
+		{Kind: fstree.TreeOpCreateFile, Dir: fstree.RootIno, Name: "ephemeral-file", CreateMeta: fstree.CreateMeta{Mode: 0o644}},
+		{Kind: fstree.TreeOpUnlink, Dir: fstree.RootIno, Name: "ephemeral-file"},
+		{Kind: fstree.TreeOpCreateFile, Dir: fstree.RootIno, Name: "replacement", CreateMeta: fstree.CreateMeta{Mode: 0o644}},
+		{Kind: fstree.TreeOpRename, Dir: fstree.RootIno, Name: "replacement", NewDir: fstree.RootIno, NewName: "victim"},
 	}
 
 	res, err := env.store.ApplyTreeOpsBatch(ctx, cl.ID, ops, fstree.TreeBatchOptions{})
@@ -348,13 +337,13 @@ func TestApplyTreeOpsBatch_RenameStashCancelAndEphemeral(t *testing.T) {
 		t.Fatalf("Lookup(b) = (%+v, %v), want ino %d", gotB, err, aAttr.Ino)
 	}
 	gotVictim, err := env.store.Lookup(ctx, cl.ID, fstree.RootIno, "victim")
-	if err != nil || gotVictim.Ino != res.TempToIno[4] {
-		t.Fatalf("Lookup(victim) = (%+v, %v), want ino %d", gotVictim, err, res.TempToIno[4])
+	if err != nil || gotVictim.Ino != res.CreatedInos[6] {
+		t.Fatalf("Lookup(victim) = (%+v, %v), want ino %d", gotVictim, err, res.CreatedInos[6])
 	}
 	if _, err := env.store.ResolvePath(ctx, cl.ID, "/dir2/inside", false); err != nil {
 		t.Fatalf("ResolvePath(/dir2/inside) error = %v", err)
 	}
-	for _, absent := range []string{".bowl_replay_tmp_1", ".bowl_replay_tmp_2", "dir1", "ephemeral-file", "ephemeral-dir", "replacement"} {
+	for _, absent := range []string{".tmp1", "dir1", "ephemeral-file", "replacement"} {
 		if _, err := env.store.Lookup(ctx, cl.ID, fstree.RootIno, absent); !errors.Is(err, fstree.ErrNotFound) {
 			t.Fatalf("expected %q absent, got err=%v", absent, err)
 		}
@@ -368,9 +357,12 @@ func TestApplyTreeOpsBatch_RenameStashCancelAndEphemeral(t *testing.T) {
 		t.Fatalf("base victim content = %q, want victim-data", got)
 	}
 
+	subDir, err := env.store.Mkdir(ctx, cl.ID, dirAttr.Ino, "sub", fstree.CreateMeta{Mode: 0o755})
+	if err != nil {
+		t.Fatalf("Mkdir(sub) error = %v", err)
+	}
 	_, err = env.store.ApplyTreeOpsBatch(ctx, cl.ID, []fstree.TreeOp{
-		{Kind: fstree.TreeOpMkdir, AssignTempID: 1, Dir: fstree.BatchIno{Ino: dirAttr.Ino}, Name: "sub", CreateMeta: fstree.CreateMeta{Mode: 0o755}},
-		{Kind: fstree.TreeOpRename, Dir: fstree.BatchIno{Ino: fstree.RootIno}, Name: "dir2", NewDir: fstree.BatchIno{TempID: 1}, NewName: "cycle"},
+		{Kind: fstree.TreeOpRename, Dir: fstree.RootIno, Name: "dir2", NewDir: subDir.Ino, NewName: "cycle"},
 	}, fstree.TreeBatchOptions{})
 	if !errors.Is(err, fstree.ErrInvalidInput) {
 		t.Fatalf("cycle rename err = %v, want ErrInvalidInput", err)
@@ -394,38 +386,43 @@ func TestApplyTreeOpsBatch_DirEmptyRefillAndLeafSplit(t *testing.T) {
 		t.Fatalf("Create() error = %v", err)
 	}
 
+	dirRes, err := env.store.ApplyTreeOpsBatch(ctx, base.ID, []fstree.TreeOp{
+		{Kind: fstree.TreeOpMkdir, Dir: fstree.RootIno, Name: "small", CreateMeta: fstree.CreateMeta{Mode: 0o755}},
+		{Kind: fstree.TreeOpMkdir, Dir: fstree.RootIno, Name: "split", CreateMeta: fstree.CreateMeta{Mode: 0o755}},
+		{Kind: fstree.TreeOpMkdir, Dir: fstree.RootIno, Name: "big_new", CreateMeta: fstree.CreateMeta{Mode: 0o755}},
+		{Kind: fstree.TreeOpMkdir, Dir: fstree.RootIno, Name: "to_empty", CreateMeta: fstree.CreateMeta{Mode: 0o755}},
+	}, fstree.TreeBatchOptions{})
+	if err != nil {
+		t.Fatalf("mkdir ApplyTreeOpsBatch() error = %v", err)
+	}
+	smallIno := dirRes.CreatedInos[0]
+	splitIno := dirRes.CreatedInos[1]
+	bigNewIno := dirRes.CreatedInos[2]
+	toEmptyIno := dirRes.CreatedInos[3]
+
 	initOps := []fstree.TreeOp{
-		{Kind: fstree.TreeOpMkdir, AssignTempID: 1, Dir: fstree.BatchIno{Ino: fstree.RootIno}, Name: "small", CreateMeta: fstree.CreateMeta{Mode: 0o755}},
-		{Kind: fstree.TreeOpCreateFile, Dir: fstree.BatchIno{TempID: 1}, Name: "s1", CreateMeta: fstree.CreateMeta{Mode: 0o644}},
-		{Kind: fstree.TreeOpCreateFile, Dir: fstree.BatchIno{TempID: 1}, Name: "s2", CreateMeta: fstree.CreateMeta{Mode: 0o644}},
-		{Kind: fstree.TreeOpMkdir, AssignTempID: 2, Dir: fstree.BatchIno{Ino: fstree.RootIno}, Name: "split", CreateMeta: fstree.CreateMeta{Mode: 0o755}},
-		{Kind: fstree.TreeOpMkdir, AssignTempID: 3, Dir: fstree.BatchIno{Ino: fstree.RootIno}, Name: "big_new", CreateMeta: fstree.CreateMeta{Mode: 0o755}},
-		{Kind: fstree.TreeOpMkdir, AssignTempID: 4, Dir: fstree.BatchIno{Ino: fstree.RootIno}, Name: "to_empty", CreateMeta: fstree.CreateMeta{Mode: 0o755}},
+		{Kind: fstree.TreeOpCreateFile, Dir: smallIno, Name: "s1", CreateMeta: fstree.CreateMeta{Mode: 0o644}},
+		{Kind: fstree.TreeOpCreateFile, Dir: smallIno, Name: "s2", CreateMeta: fstree.CreateMeta{Mode: 0o644}},
 	}
 	for i := range 50 {
 		initOps = append(initOps, fstree.TreeOp{
-			Kind: fstree.TreeOpCreateFile, Dir: fstree.BatchIno{TempID: 2}, Name: fmt.Sprintf("orig-%03d", i), CreateMeta: fstree.CreateMeta{Mode: 0o644},
+			Kind: fstree.TreeOpCreateFile, Dir: splitIno, Name: fmt.Sprintf("orig-%03d", i), CreateMeta: fstree.CreateMeta{Mode: 0o644},
 		})
 	}
 	for i := range 150 {
 		initOps = append(initOps, fstree.TreeOp{
-			Kind: fstree.TreeOpCreateFile, Dir: fstree.BatchIno{TempID: 3}, Name: fmt.Sprintf("big-%03d", i), CreateMeta: fstree.CreateMeta{Mode: 0o644},
+			Kind: fstree.TreeOpCreateFile, Dir: bigNewIno, Name: fmt.Sprintf("big-%03d", i), CreateMeta: fstree.CreateMeta{Mode: 0o644},
 		})
 	}
 	for i := range 80 {
 		initOps = append(initOps, fstree.TreeOp{
-			Kind: fstree.TreeOpCreateFile, Dir: fstree.BatchIno{TempID: 4}, Name: fmt.Sprintf("drop-%03d", i), CreateMeta: fstree.CreateMeta{Mode: 0o644},
+			Kind: fstree.TreeOpCreateFile, Dir: toEmptyIno, Name: fmt.Sprintf("drop-%03d", i), CreateMeta: fstree.CreateMeta{Mode: 0o644},
 		})
 	}
 
-	initRes, err := env.store.ApplyTreeOpsBatch(ctx, base.ID, initOps, fstree.TreeBatchOptions{})
-	if err != nil {
+	if _, err := env.store.ApplyTreeOpsBatch(ctx, base.ID, initOps, fstree.TreeBatchOptions{}); err != nil {
 		t.Fatalf("init ApplyTreeOpsBatch() error = %v", err)
 	}
-	smallIno := initRes.TempToIno[1]
-	splitIno := initRes.TempToIno[2]
-	bigNewIno := initRes.TempToIno[3]
-	toEmptyIno := initRes.TempToIno[4]
 
 	if entries, err := env.store.ReadDir(ctx, base.ID, bigNewIno); err != nil || len(entries) != 150 {
 		t.Fatalf("ReadDir(big_new) = (%d, %v), want 150", len(entries), err)
@@ -440,25 +437,25 @@ func TestApplyTreeOpsBatch_DirEmptyRefillAndLeafSplit(t *testing.T) {
 	}
 
 	mutOps := []fstree.TreeOp{
-		{Kind: fstree.TreeOpUnlink, Dir: fstree.BatchIno{Ino: smallIno}, Name: "s1"},
-		{Kind: fstree.TreeOpUnlink, Dir: fstree.BatchIno{Ino: smallIno}, Name: "s2"},
-		{Kind: fstree.TreeOpCreateFile, Dir: fstree.BatchIno{Ino: smallIno}, Name: "r1", CreateMeta: fstree.CreateMeta{Mode: 0o644}},
-		{Kind: fstree.TreeOpCreateFile, Dir: fstree.BatchIno{Ino: smallIno}, Name: "r2", CreateMeta: fstree.CreateMeta{Mode: 0o644}},
-		{Kind: fstree.TreeOpCreateFile, Dir: fstree.BatchIno{Ino: smallIno}, Name: "r3", CreateMeta: fstree.CreateMeta{Mode: 0o644}},
+		{Kind: fstree.TreeOpUnlink, Dir: smallIno, Name: "s1"},
+		{Kind: fstree.TreeOpUnlink, Dir: smallIno, Name: "s2"},
+		{Kind: fstree.TreeOpCreateFile, Dir: smallIno, Name: "r1", CreateMeta: fstree.CreateMeta{Mode: 0o644}},
+		{Kind: fstree.TreeOpCreateFile, Dir: smallIno, Name: "r2", CreateMeta: fstree.CreateMeta{Mode: 0o644}},
+		{Kind: fstree.TreeOpCreateFile, Dir: smallIno, Name: "r3", CreateMeta: fstree.CreateMeta{Mode: 0o644}},
 	}
 	for i := range 20 {
 		mutOps = append(mutOps, fstree.TreeOp{
-			Kind: fstree.TreeOpUnlink, Dir: fstree.BatchIno{Ino: splitIno}, Name: fmt.Sprintf("orig-%03d", i),
+			Kind: fstree.TreeOpUnlink, Dir: splitIno, Name: fmt.Sprintf("orig-%03d", i),
 		})
 	}
 	for i := range 100 {
 		mutOps = append(mutOps, fstree.TreeOp{
-			Kind: fstree.TreeOpCreateFile, Dir: fstree.BatchIno{Ino: splitIno}, Name: fmt.Sprintf("new-%03d", i), CreateMeta: fstree.CreateMeta{Mode: 0o644},
+			Kind: fstree.TreeOpCreateFile, Dir: splitIno, Name: fmt.Sprintf("new-%03d", i), CreateMeta: fstree.CreateMeta{Mode: 0o644},
 		})
 	}
 	for i := range 80 {
 		mutOps = append(mutOps, fstree.TreeOp{
-			Kind: fstree.TreeOpUnlink, Dir: fstree.BatchIno{Ino: toEmptyIno}, Name: fmt.Sprintf("drop-%03d", i),
+			Kind: fstree.TreeOpUnlink, Dir: toEmptyIno, Name: fmt.Sprintf("drop-%03d", i),
 		})
 	}
 
@@ -483,17 +480,17 @@ func TestApplyTreeOpsBatch_DirEmptyRefillAndLeafSplit(t *testing.T) {
 	var emptyExclusiveOps []fstree.TreeOp
 	for i := 20; i < 50; i++ {
 		emptyExclusiveOps = append(emptyExclusiveOps, fstree.TreeOp{
-			Kind: fstree.TreeOpUnlink, Dir: fstree.BatchIno{Ino: splitIno}, Name: fmt.Sprintf("orig-%03d", i),
+			Kind: fstree.TreeOpUnlink, Dir: splitIno, Name: fmt.Sprintf("orig-%03d", i),
 		})
 	}
 	for i := range 100 {
 		emptyExclusiveOps = append(emptyExclusiveOps, fstree.TreeOp{
-			Kind: fstree.TreeOpUnlink, Dir: fstree.BatchIno{Ino: splitIno}, Name: fmt.Sprintf("new-%03d", i),
+			Kind: fstree.TreeOpUnlink, Dir: splitIno, Name: fmt.Sprintf("new-%03d", i),
 		})
 	}
 	for i := range 70 {
 		emptyExclusiveOps = append(emptyExclusiveOps, fstree.TreeOp{
-			Kind: fstree.TreeOpCreateFile, Dir: fstree.BatchIno{Ino: toEmptyIno}, Name: fmt.Sprintf("refill-%03d", i), CreateMeta: fstree.CreateMeta{Mode: 0o644},
+			Kind: fstree.TreeOpCreateFile, Dir: toEmptyIno, Name: fmt.Sprintf("refill-%03d", i), CreateMeta: fstree.CreateMeta{Mode: 0o644},
 		})
 	}
 	if _, err := env.store.ApplyTreeOpsBatch(ctx, cl.ID, emptyExclusiveOps, fstree.TreeBatchOptions{}); err != nil {
@@ -545,10 +542,10 @@ func TestApplyTreeOpsBatch_QuotaRejectionRollback(t *testing.T) {
 	errQuota := errors.New("quota exceeded")
 	var gotFiles, gotBytes int64
 	_, err = env.store.ApplyTreeOpsBatch(ctx, l.ID, []fstree.TreeOp{
-		{Kind: fstree.TreeOpUnlink, Dir: fstree.BatchIno{Ino: fstree.RootIno}, Name: "existing"},
-		{Kind: fstree.TreeOpCreateFile, Dir: fstree.BatchIno{Ino: fstree.RootIno}, Name: "n1", CreateMeta: fstree.CreateMeta{Mode: 0o644}},
-		{Kind: fstree.TreeOpCreateFile, Dir: fstree.BatchIno{Ino: fstree.RootIno}, Name: "n2", CreateMeta: fstree.CreateMeta{Mode: 0o644}},
-		{Kind: fstree.TreeOpCreateFile, Dir: fstree.BatchIno{Ino: fstree.RootIno}, Name: "n3", CreateMeta: fstree.CreateMeta{Mode: 0o644}},
+		{Kind: fstree.TreeOpUnlink, Dir: fstree.RootIno, Name: "existing"},
+		{Kind: fstree.TreeOpCreateFile, Dir: fstree.RootIno, Name: "n1", CreateMeta: fstree.CreateMeta{Mode: 0o644}},
+		{Kind: fstree.TreeOpCreateFile, Dir: fstree.RootIno, Name: "n2", CreateMeta: fstree.CreateMeta{Mode: 0o644}},
+		{Kind: fstree.TreeOpCreateFile, Dir: fstree.RootIno, Name: "n3", CreateMeta: fstree.CreateMeta{Mode: 0o644}},
 	}, fstree.TreeBatchOptions{
 		CheckQuota: func(filesDelta, bytesDelta int64) error {
 			gotFiles = filesDelta
@@ -624,14 +621,12 @@ func TestPendingDeleteGrace(t *testing.T) {
 		t.Fatalf("Unlink(f1) error = %v", err)
 	}
 	if _, err := env.store.ApplyTreeOpsBatch(ctx, l1.ID, []fstree.TreeOp{
-		{Kind: fstree.TreeOpUnlink, Dir: fstree.BatchIno{Ino: fstree.RootIno}, Name: "f2"},
+		{Kind: fstree.TreeOpUnlink, Dir: fstree.RootIno, Name: "f2"},
 	}, fstree.TreeBatchOptions{}); err != nil {
 		t.Fatalf("ApplyTreeOpsBatch(unlink f2) error = %v", err)
 	}
-	if err := env.store.WriteFilesBatch(ctx, l1.ID, []fstree.FileDataWrite{
-		{Ino: f3.Ino, Offset: 0, Size: 0, Truncate: true},
-	}); err != nil {
-		t.Fatalf("WriteFilesBatch(truncate f3) error = %v", err)
+	if err := env.store.Truncate(ctx, l1.ID, f3.Ino, 0); err != nil {
+		t.Fatalf("Truncate(f3, 0) error = %v", err)
 	}
 
 	c := env.counts(t)
@@ -694,33 +689,38 @@ func TestApplyTreeOpsBatch_ConcurrentDeadlockAndRefcountStress(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Create(base) error = %v", err)
 	}
-	var baseOps []fstree.TreeOp
-	baseOps = append(baseOps,
-		fstree.TreeOp{Kind: fstree.TreeOpMkdir, AssignTempID: 1, Dir: fstree.BatchIno{Ino: fstree.RootIno}, Name: "hot", CreateMeta: fstree.CreateMeta{Mode: 0o755}},
-		fstree.TreeOp{Kind: fstree.TreeOpMkdir, AssignTempID: 2, Dir: fstree.BatchIno{Ino: fstree.RootIno}, Name: "keep", CreateMeta: fstree.CreateMeta{Mode: 0o755}},
-	)
+	dirRes, err := env.store.ApplyTreeOpsBatch(ctx, base.ID, []fstree.TreeOp{
+		{Kind: fstree.TreeOpMkdir, Dir: fstree.RootIno, Name: "hot", CreateMeta: fstree.CreateMeta{Mode: 0o755}},
+		{Kind: fstree.TreeOpMkdir, Dir: fstree.RootIno, Name: "keep", CreateMeta: fstree.CreateMeta{Mode: 0o755}},
+	}, fstree.TreeBatchOptions{})
+	if err != nil {
+		t.Fatalf("base mkdir error = %v", err)
+	}
+	hotDirIno := dirRes.CreatedInos[0]
+	keepDirIno := dirRes.CreatedInos[1]
+
+	var fileOps []fstree.TreeOp
 	for i := range 70 {
-		baseOps = append(baseOps, fstree.TreeOp{
-			Kind: fstree.TreeOpCreateFile, AssignTempID: uint32(10 + i), Dir: fstree.BatchIno{TempID: 1}, Name: fmt.Sprintf("f-%03d", i), CreateMeta: fstree.CreateMeta{Mode: 0o644},
+		fileOps = append(fileOps, fstree.TreeOp{
+			Kind: fstree.TreeOpCreateFile, Dir: hotDirIno, Name: fmt.Sprintf("f-%03d", i), CreateMeta: fstree.CreateMeta{Mode: 0o644},
 		})
 	}
-	baseOps = append(baseOps,
-		fstree.TreeOp{Kind: fstree.TreeOpLink, Dir: fstree.BatchIno{TempID: 2}, Name: "hard-0", Target: fstree.BatchIno{TempID: 10}},
-		fstree.TreeOp{Kind: fstree.TreeOpSetXattr, Target: fstree.BatchIno{TempID: 10}, XattrName: "user.base", XattrValue: []byte("baseval")},
-	)
-	baseRes, err := env.store.ApplyTreeOpsBatch(ctx, base.ID, baseOps, fstree.TreeBatchOptions{})
+	fileRes, err := env.store.ApplyTreeOpsBatch(ctx, base.ID, fileOps, fstree.TreeBatchOptions{})
 	if err != nil {
-		t.Fatalf("base ApplyTreeOpsBatch() error = %v", err)
+		t.Fatalf("base create files error = %v", err)
 	}
-	hotDirIno := baseRes.TempToIno[1]
-	keepDirIno := baseRes.TempToIno[2]
+	if _, err := env.store.ApplyTreeOpsBatch(ctx, base.ID, []fstree.TreeOp{
+		{Kind: fstree.TreeOpLink, Dir: keepDirIno, Name: "hard-0", Target: fileRes.CreatedInos[0]},
+		{Kind: fstree.TreeOpSetXattr, Target: fileRes.CreatedInos[0], XattrName: "user.base", XattrValue: []byte("baseval")},
+	}, fstree.TreeBatchOptions{}); err != nil {
+		t.Fatalf("base link/xattr error = %v", err)
+	}
 
 	var baseWrites []fstree.FileDataWrite
 	for i := range 10 {
 		data := bytes.Repeat([]byte{byte('a' + i)}, 256)
 		baseWrites = append(baseWrites, fstree.FileDataWrite{
-			Ino:    baseRes.TempToIno[uint32(10+i)],
-			Offset: 0,
+			Ino:    fileRes.CreatedInos[i],
 			Size:   int64(len(data)),
 			Reader: bytes.NewReader(data),
 		})
@@ -752,26 +752,39 @@ func TestApplyTreeOpsBatch_ConcurrentDeadlockAndRefcountStress(t *testing.T) {
 
 				mode := uint32(0o600)
 				ops1 := []fstree.TreeOp{
-					{Kind: fstree.TreeOpRename, Dir: fstree.BatchIno{Ino: hotDirIno}, Name: "f-001", NewDir: fstree.BatchIno{Ino: hotDirIno}, NewName: ".tmp"},
-					{Kind: fstree.TreeOpRename, Dir: fstree.BatchIno{Ino: hotDirIno}, Name: "f-002", NewDir: fstree.BatchIno{Ino: hotDirIno}, NewName: "f-001"},
-					{Kind: fstree.TreeOpRename, Dir: fstree.BatchIno{Ino: hotDirIno}, Name: ".tmp", NewDir: fstree.BatchIno{Ino: hotDirIno}, NewName: "f-002"},
-					{Kind: fstree.TreeOpUnlink, Dir: fstree.BatchIno{Ino: hotDirIno}, Name: "f-000"},
-					{Kind: fstree.TreeOpUnlink, Dir: fstree.BatchIno{Ino: hotDirIno}, Name: "f-003"},
-					{Kind: fstree.TreeOpSetAttr, Target: fstree.BatchIno{Ino: baseRes.TempToIno[14]}, SetAttr: fstree.SetAttrInput{Mode: &mode}},
-					{Kind: fstree.TreeOpSetXattr, Target: fstree.BatchIno{Ino: baseRes.TempToIno[10]}, XattrName: "user.w", XattrValue: []byte(fmt.Sprintf("%d-%d", workerID, r))},
-					{Kind: fstree.TreeOpMkdir, AssignTempID: 1, Dir: fstree.BatchIno{Ino: keepDirIno}, Name: fmt.Sprintf("sub-%d-%d", workerID, r), CreateMeta: fstree.CreateMeta{Mode: 0o755}},
-					{Kind: fstree.TreeOpCreateFile, AssignTempID: 2, Dir: fstree.BatchIno{TempID: 1}, Name: "leaf", CreateMeta: fstree.CreateMeta{Mode: 0o644}},
-					{Kind: fstree.TreeOpLink, Dir: fstree.BatchIno{TempID: 1}, Name: "leaf-hl", Target: fstree.BatchIno{TempID: 2}},
+					{Kind: fstree.TreeOpRename, Dir: hotDirIno, Name: "f-001", NewDir: hotDirIno, NewName: ".tmp"},
+					{Kind: fstree.TreeOpRename, Dir: hotDirIno, Name: "f-002", NewDir: hotDirIno, NewName: "f-001"},
+					{Kind: fstree.TreeOpRename, Dir: hotDirIno, Name: ".tmp", NewDir: hotDirIno, NewName: "f-002"},
+					{Kind: fstree.TreeOpUnlink, Dir: hotDirIno, Name: "f-000"},
+					{Kind: fstree.TreeOpUnlink, Dir: hotDirIno, Name: "f-003"},
+					{Kind: fstree.TreeOpSetAttr, Target: fileRes.CreatedInos[4], SetAttr: fstree.SetAttrInput{Mode: &mode}},
+					{Kind: fstree.TreeOpSetXattr, Target: fileRes.CreatedInos[0], XattrName: "user.w", XattrValue: []byte(fmt.Sprintf("%d-%d", workerID, r))},
+					{Kind: fstree.TreeOpMkdir, Dir: keepDirIno, Name: fmt.Sprintf("sub-%d-%d", workerID, r), CreateMeta: fstree.CreateMeta{Mode: 0o755}},
 				}
 				res1, err := env.store.ApplyTreeOpsBatch(ctx, cl1.ID, ops1, fstree.TreeBatchOptions{})
 				if err != nil {
 					errCh <- fmt.Errorf("w%d r%d ApplyTreeOpsBatch(1): %w", workerID, r, err)
 					return
 				}
+				subDirIno := res1.CreatedInos[7]
+
+				resLeaf, err := env.store.ApplyTreeOpsBatch(ctx, cl1.ID, []fstree.TreeOp{
+					{Kind: fstree.TreeOpCreateFile, Dir: subDirIno, Name: "leaf", CreateMeta: fstree.CreateMeta{Mode: 0o644}},
+				}, fstree.TreeBatchOptions{})
+				if err != nil {
+					errCh <- fmt.Errorf("w%d r%d create leaf: %w", workerID, r, err)
+					return
+				}
+				leafIno := resLeaf.CreatedInos[0]
+
+				if _, err := env.store.Link(ctx, cl1.ID, subDirIno, "leaf-hl", leafIno); err != nil {
+					errCh <- fmt.Errorf("w%d r%d link leaf: %w", workerID, r, err)
+					return
+				}
 
 				payload := bytes.Repeat([]byte{byte(workerID + r)}, 128)
 				if err := env.store.WriteFilesBatch(ctx, cl1.ID, []fstree.FileDataWrite{
-					{Ino: res1.TempToIno[2], Offset: 0, Size: int64(len(payload)), Reader: bytes.NewReader(payload)},
+					{Ino: leafIno, Size: int64(len(payload)), Reader: bytes.NewReader(payload)},
 				}); err != nil {
 					errCh <- fmt.Errorf("w%d r%d WriteFilesBatch: %w", workerID, r, err)
 					return
@@ -798,10 +811,10 @@ func TestApplyTreeOpsBatch_ConcurrentDeadlockAndRefcountStress(t *testing.T) {
 				go func() {
 					defer subWG.Done()
 					_, err := env.store.ApplyTreeOpsBatch(ctx, cl2.ID, []fstree.TreeOp{
-						{Kind: fstree.TreeOpUnlink, Dir: fstree.BatchIno{Ino: res1.TempToIno[1]}, Name: "leaf"},
-						{Kind: fstree.TreeOpUnlink, Dir: fstree.BatchIno{Ino: res1.TempToIno[1]}, Name: "leaf-hl"},
-						{Kind: fstree.TreeOpRmdir, Dir: fstree.BatchIno{Ino: keepDirIno}, Name: fmt.Sprintf("sub-%d-%d", workerID, r)},
-						{Kind: fstree.TreeOpUnlink, Dir: fstree.BatchIno{Ino: keepDirIno}, Name: "hard-0"},
+						{Kind: fstree.TreeOpUnlink, Dir: subDirIno, Name: "leaf"},
+						{Kind: fstree.TreeOpUnlink, Dir: subDirIno, Name: "leaf-hl"},
+						{Kind: fstree.TreeOpRmdir, Dir: keepDirIno, Name: fmt.Sprintf("sub-%d-%d", workerID, r)},
+						{Kind: fstree.TreeOpUnlink, Dir: keepDirIno, Name: "hard-0"},
 					}, fstree.TreeBatchOptions{})
 					if err != nil {
 						errCh <- fmt.Errorf("w%d r%d ApplyTreeOpsBatch(2): %w", workerID, r, err)
@@ -843,22 +856,38 @@ func TestApplyTreeOpsBatch_SharedMetadataOnlyAndEdgeSemantics(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Create(base) error = %v", err)
 	}
-	res, err := env.store.ApplyTreeOpsBatch(ctx, base.ID, []fstree.TreeOp{
-		{Kind: fstree.TreeOpMkdir, AssignTempID: 1, Dir: fstree.BatchIno{Ino: fstree.RootIno}, Name: "d1", CreateMeta: fstree.CreateMeta{Mode: 0o755}},
-		{Kind: fstree.TreeOpMkdir, AssignTempID: 2, Dir: fstree.BatchIno{Ino: fstree.RootIno}, Name: "d2", CreateMeta: fstree.CreateMeta{Mode: 0o755}},
-		{Kind: fstree.TreeOpMkdir, AssignTempID: 3, Dir: fstree.BatchIno{TempID: 1}, Name: "child_dir", CreateMeta: fstree.CreateMeta{Mode: 0o755}},
-		{Kind: fstree.TreeOpMkdir, AssignTempID: 4, Dir: fstree.BatchIno{TempID: 2}, Name: "empty_target", CreateMeta: fstree.CreateMeta{Mode: 0o755}},
-		{Kind: fstree.TreeOpCreateFile, AssignTempID: 5, Dir: fstree.BatchIno{TempID: 3}, Name: "data.bin", CreateMeta: fstree.CreateMeta{Mode: 0o644}},
-		{Kind: fstree.TreeOpLink, Dir: fstree.BatchIno{TempID: 3}, Name: "data_hl.bin", Target: fstree.BatchIno{TempID: 5}},
-		{Kind: fstree.TreeOpSetXattr, Target: fstree.BatchIno{TempID: 5}, XattrName: "user.orig", XattrValue: []byte("orig")},
+	r1, err := env.store.ApplyTreeOpsBatch(ctx, base.ID, []fstree.TreeOp{
+		{Kind: fstree.TreeOpMkdir, Dir: fstree.RootIno, Name: "d1", CreateMeta: fstree.CreateMeta{Mode: 0o755}},
+		{Kind: fstree.TreeOpMkdir, Dir: fstree.RootIno, Name: "d2", CreateMeta: fstree.CreateMeta{Mode: 0o755}},
 	}, fstree.TreeBatchOptions{})
 	if err != nil {
-		t.Fatalf("base ApplyTreeOpsBatch() error = %v", err)
+		t.Fatalf("batch 1 error = %v", err)
 	}
-	d1Ino := res.TempToIno[1]
-	d2Ino := res.TempToIno[2]
-	childDirIno := res.TempToIno[3]
-	fileIno := res.TempToIno[5]
+	d1Ino, d2Ino := r1.CreatedInos[0], r1.CreatedInos[1]
+
+	r2, err := env.store.ApplyTreeOpsBatch(ctx, base.ID, []fstree.TreeOp{
+		{Kind: fstree.TreeOpMkdir, Dir: d1Ino, Name: "child_dir", CreateMeta: fstree.CreateMeta{Mode: 0o755}},
+		{Kind: fstree.TreeOpMkdir, Dir: d2Ino, Name: "empty_target", CreateMeta: fstree.CreateMeta{Mode: 0o755}},
+	}, fstree.TreeBatchOptions{})
+	if err != nil {
+		t.Fatalf("batch 2 error = %v", err)
+	}
+	childDirIno := r2.CreatedInos[0]
+
+	r3, err := env.store.ApplyTreeOpsBatch(ctx, base.ID, []fstree.TreeOp{
+		{Kind: fstree.TreeOpCreateFile, Dir: childDirIno, Name: "data.bin", CreateMeta: fstree.CreateMeta{Mode: 0o644}},
+	}, fstree.TreeBatchOptions{})
+	if err != nil {
+		t.Fatalf("batch 3 error = %v", err)
+	}
+	fileIno := r3.CreatedInos[0]
+
+	if _, err := env.store.ApplyTreeOpsBatch(ctx, base.ID, []fstree.TreeOp{
+		{Kind: fstree.TreeOpLink, Dir: childDirIno, Name: "data_hl.bin", Target: fileIno},
+		{Kind: fstree.TreeOpSetXattr, Target: fileIno, XattrName: "user.orig", XattrValue: []byte("orig")},
+	}, fstree.TreeBatchOptions{}); err != nil {
+		t.Fatalf("batch 4 error = %v", err)
+	}
 
 	payload := []byte("shared-object-payload")
 	if _, err := env.store.WriteFile(ctx, base.ID, fileIno, bytes.NewReader(payload)); err != nil {
@@ -876,12 +905,12 @@ func TestApplyTreeOpsBatch_SharedMetadataOnlyAndEdgeSemantics(t *testing.T) {
 	newDirMode := uint32(0o700)
 	newFileMode := uint32(0o600)
 	if _, err := env.store.ApplyTreeOpsBatch(ctx, cl.ID, []fstree.TreeOp{
-		{Kind: fstree.TreeOpSetAttr, Target: fstree.BatchIno{Ino: childDirIno}, SetAttr: fstree.SetAttrInput{Mode: &newDirMode}},
-		{Kind: fstree.TreeOpSetXattr, Target: fstree.BatchIno{Ino: childDirIno}, XattrName: "user.dir", XattrValue: []byte("d")},
-		{Kind: fstree.TreeOpSetAttr, Target: fstree.BatchIno{Ino: fileIno}, SetAttr: fstree.SetAttrInput{Mode: &newFileMode}},
-		{Kind: fstree.TreeOpRemoveXattr, Target: fstree.BatchIno{Ino: fileIno}, XattrName: "user.orig"},
-		{Kind: fstree.TreeOpRename, Dir: fstree.BatchIno{Ino: childDirIno}, Name: "data.bin", NewDir: fstree.BatchIno{Ino: childDirIno}, NewName: "data.bin"},
-		{Kind: fstree.TreeOpRename, Dir: fstree.BatchIno{Ino: childDirIno}, Name: "data.bin", NewDir: fstree.BatchIno{Ino: childDirIno}, NewName: "data_hl.bin"},
+		{Kind: fstree.TreeOpSetAttr, Target: childDirIno, SetAttr: fstree.SetAttrInput{Mode: &newDirMode}},
+		{Kind: fstree.TreeOpSetXattr, Target: childDirIno, XattrName: "user.dir", XattrValue: []byte("d")},
+		{Kind: fstree.TreeOpSetAttr, Target: fileIno, SetAttr: fstree.SetAttrInput{Mode: &newFileMode}},
+		{Kind: fstree.TreeOpRemoveXattr, Target: fileIno, XattrName: "user.orig"},
+		{Kind: fstree.TreeOpRename, Dir: childDirIno, Name: "data.bin", NewDir: childDirIno, NewName: "data.bin"},
+		{Kind: fstree.TreeOpRename, Dir: childDirIno, Name: "data.bin", NewDir: childDirIno, NewName: "data_hl.bin"},
 	}, fstree.TreeBatchOptions{}); err != nil {
 		t.Fatalf("metadata-only ApplyTreeOpsBatch() error = %v", err)
 	}
@@ -897,7 +926,7 @@ func TestApplyTreeOpsBatch_SharedMetadataOnlyAndEdgeSemantics(t *testing.T) {
 	}
 
 	mvRes, err := env.store.ApplyTreeOpsBatch(ctx, cl.ID, []fstree.TreeOp{
-		{Kind: fstree.TreeOpRename, Dir: fstree.BatchIno{Ino: d1Ino}, Name: "child_dir", NewDir: fstree.BatchIno{Ino: d2Ino}, NewName: "empty_target"},
+		{Kind: fstree.TreeOpRename, Dir: d1Ino, Name: "child_dir", NewDir: d2Ino, NewName: "empty_target"},
 	}, fstree.TreeBatchOptions{})
 	if err != nil {
 		t.Fatalf("cross-dir rename overwriting empty dir error = %v", err)
@@ -919,19 +948,12 @@ func TestApplyTreeOpsBatch_SharedMetadataOnlyAndEdgeSemantics(t *testing.T) {
 	}
 
 	if _, err := env.store.ApplyTreeOpsBatch(ctx, cl.ID, []fstree.TreeOp{
-		{Kind: fstree.TreeOpRemoveXattr, Target: fstree.BatchIno{Ino: fileIno}, XattrName: "user.missing"},
+		{Kind: fstree.TreeOpRemoveXattr, Target: fileIno, XattrName: "user.missing"},
 	}, fstree.TreeBatchOptions{}); !errors.Is(err, fstree.ErrXattrNotFound) {
 		t.Fatalf("remove missing xattr err = %v, want ErrXattrNotFound", err)
 	}
 	if _, err := env.store.ApplyTreeOpsBatch(ctx, cl.ID, []fstree.TreeOp{
-		{Kind: fstree.TreeOpCreateFile, AssignTempID: 1, Dir: fstree.BatchIno{Ino: d1Ino}, Name: "gone", CreateMeta: fstree.CreateMeta{Mode: 0o644}},
-		{Kind: fstree.TreeOpUnlink, Dir: fstree.BatchIno{Ino: d1Ino}, Name: "gone"},
-		{Kind: fstree.TreeOpSetAttr, Target: fstree.BatchIno{TempID: 1}, SetAttr: fstree.SetAttrInput{Mode: &newFileMode}},
-	}, fstree.TreeBatchOptions{}); !errors.Is(err, fstree.ErrNotFound) {
-		t.Fatalf("use-after-unlink TempID err = %v, want ErrNotFound", err)
-	}
-	if _, err := env.store.ApplyTreeOpsBatch(ctx, cl.ID, []fstree.TreeOp{
-		{Kind: fstree.TreeOpRename, Dir: fstree.BatchIno{Ino: fstree.RootIno}, Name: "d1", NewDir: fstree.BatchIno{Ino: d2Ino}, NewName: "empty_target"},
+		{Kind: fstree.TreeOpRename, Dir: fstree.RootIno, Name: "d1", NewDir: d2Ino, NewName: "empty_target"},
 	}, fstree.TreeBatchOptions{}); !errors.Is(err, fstree.ErrNotEmpty) {
 		t.Fatalf("rename over non-empty dir err = %v, want ErrNotEmpty", err)
 	}

@@ -322,47 +322,6 @@ func readAtExtents(ctx context.Context, s objectstore.Reader, extents []FileExte
 	return readTotal, nil
 }
 
-func (s *Store) ReadExtent(ctx context.Context, ext FileExtent, dst []byte, relOff int64) (int, error) {
-	if ctx == nil {
-		return 0, ErrNilContext
-	}
-	if s.objects == nil {
-		return 0, fmt.Errorf("%w: store must not be nil", ErrInvalidInput)
-	}
-	if err := validateFileExtentItem(ext, 0); err != nil {
-		return 0, err
-	}
-	if relOff < 0 {
-		return 0, fmt.Errorf("%w: negative relative offset %d", ErrOutOfRange, relOff)
-	}
-	if err := ctx.Err(); err != nil {
-		return 0, err
-	}
-	if len(dst) == 0 {
-		return 0, nil
-	}
-	if relOff >= ext.Length {
-		return 0, io.EOF
-	}
-
-	avail := ext.Length - relOff
-	want := int64(len(dst))
-	hitEOF := false
-	if want > avail {
-		want = avail
-		hitEOF = true
-	}
-
-	n, err := readObjectExact(ctx, s.objects, ext.Key, dst[:want], ext.ObjectOffset+relOff)
-	if err != nil {
-		return n, err
-	}
-	if hitEOF {
-		return n, io.EOF
-	}
-	return n, nil
-}
-
 func wrapObjectIntegrityErr(err error) error {
 	if errors.Is(err, objectstore.ErrIntegrityMismatch) {
 		return fmt.Errorf("%w: %w", ErrIntegrityMismatch, err)

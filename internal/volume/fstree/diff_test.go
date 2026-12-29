@@ -566,10 +566,8 @@ func TestDiffIdenticalContentDifferentExtents(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateFile(sparse.bin) error = %v", err)
 	}
-	if err := env.store.WriteFilesBatch(ctx, base.ID, []fstree.FileDataWrite{
-		{Ino: sparseF.Ino, Offset: 70 << 10, Truncate: true},
-	}); err != nil {
-		t.Fatalf("WriteFilesBatch(Truncate sparse.bin) error = %v", err)
+	if err := env.store.Truncate(ctx, base.ID, sparseF.Ino, 70<<10); err != nil {
+		t.Fatalf("Truncate(sparse.bin) error = %v", err)
 	}
 	if _, err := env.store.Seal(ctx, base.ID); err != nil {
 		t.Fatalf("Seal(base) error = %v", err)

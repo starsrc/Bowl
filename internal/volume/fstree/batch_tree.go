@@ -32,19 +32,13 @@ const (
 	TreeOpRemoveXattr
 )
 
-type BatchIno struct {
-	Ino    Ino
-	TempID uint32
-}
-
 type TreeOp struct {
 	Kind          TreeOpKind
-	AssignTempID  uint32
-	Dir           BatchIno
+	Dir           Ino
 	Name          string
-	NewDir        BatchIno
+	NewDir        Ino
 	NewName       string
-	Target        BatchIno
+	Target        Ino
 	EntryKind     Kind
 	SymlinkTarget string
 	CreateMeta    CreateMeta
@@ -58,22 +52,9 @@ type TreeBatchOptions struct {
 }
 
 type TreeBatchResult struct {
-	TempToIno  map[uint32]Ino
-	FilesDelta int64
-	BytesDelta int64
-}
-
-func validateBatchInoRef(ref BatchIno, assigned map[uint32]struct{}) error {
-	if ref.TempID > 0 {
-		if ref.Ino != 0 {
-			return fmt.Errorf("%w: batch inode cannot set both Ino %d and TempID %d", ErrInvalidInput, ref.Ino, ref.TempID)
-		}
-		if _, ok := assigned[ref.TempID]; !ok {
-			return fmt.Errorf("%w: unknown temp inode %d", ErrInvalidInput, ref.TempID)
-		}
-		return nil
-	}
-	return validateIno(ref.Ino)
+	CreatedInos []Ino
+	FilesDelta  int64
+	BytesDelta  int64
 }
 
 func validateSymlinkTarget(target string) error {
@@ -90,11 +71,10 @@ func validateSymlinkTarget(target string) error {
 }
 
 func validateTreeOps(ops []TreeOp) error {
-	assigned := make(map[uint32]struct{})
 	for i, op := range ops {
 		switch op.Kind {
 		case TreeOpCreateFile, TreeOpMkdir, TreeOpSymlink, TreeOpMknod:
-			if err := validateBatchInoRef(op.Dir, assigned); err != nil {
+			if err := validateIno(op.Dir); err != nil {
 				return fmt.Errorf("op %d: %w", i, err)
 			}
 			if err := ValidateEntryName(op.Name); err != nil {
@@ -111,56 +91,38 @@ func validateTreeOps(ops []TreeOp) error {
 			if op.Kind == TreeOpMknod && !op.EntryKind.IsSpecial() {
 				return fmt.Errorf("op %d: %w: mknod kind %s must be fifo, char, block, or socket", i, ErrInvalidInput, op.EntryKind)
 			}
-			if op.AssignTempID != 0 {
-				if _, dup := assigned[op.AssignTempID]; dup {
-					return fmt.Errorf("op %d: %w: duplicate AssignTempID %d", i, ErrInvalidInput, op.AssignTempID)
-				}
-				assigned[op.AssignTempID] = struct{}{}
-			}
 		case TreeOpLink:
-			if op.AssignTempID != 0 {
-				return fmt.Errorf("op %d: %w: AssignTempID only valid on create ops", i, ErrInvalidInput)
-			}
-			if err := validateBatchInoRef(op.Dir, assigned); err != nil {
+			if err := validateIno(op.Dir); err != nil {
 				return fmt.Errorf("op %d: %w", i, err)
 			}
 			if err := ValidateEntryName(op.Name); err != nil {
 				return fmt.Errorf("op %d: %w", i, err)
 			}
-			if err := validateBatchInoRef(op.Target, assigned); err != nil {
+			if err := validateIno(op.Target); err != nil {
 				return fmt.Errorf("op %d: %w", i, err)
 			}
 		case TreeOpUnlink, TreeOpRmdir:
-			if op.AssignTempID != 0 {
-				return fmt.Errorf("op %d: %w: AssignTempID only valid on create ops", i, ErrInvalidInput)
-			}
-			if err := validateBatchInoRef(op.Dir, assigned); err != nil {
+			if err := validateIno(op.Dir); err != nil {
 				return fmt.Errorf("op %d: %w", i, err)
 			}
 			if err := ValidateEntryName(op.Name); err != nil {
 				return fmt.Errorf("op %d: %w", i, err)
 			}
 		case TreeOpRename:
-			if op.AssignTempID != 0 {
-				return fmt.Errorf("op %d: %w: AssignTempID only valid on create ops", i, ErrInvalidInput)
-			}
-			if err := validateBatchInoRef(op.Dir, assigned); err != nil {
+			if err := validateIno(op.Dir); err != nil {
 				return fmt.Errorf("op %d: %w", i, err)
 			}
 			if err := ValidateEntryName(op.Name); err != nil {
 				return fmt.Errorf("op %d: %w", i, err)
 			}
-			if err := validateBatchInoRef(op.NewDir, assigned); err != nil {
+			if err := validateIno(op.NewDir); err != nil {
 				return fmt.Errorf("op %d: %w", i, err)
 			}
 			if err := ValidateEntryName(op.NewName); err != nil {
 				return fmt.Errorf("op %d: %w", i, err)
 			}
 		case TreeOpSetAttr:
-			if op.AssignTempID != 0 {
-				return fmt.Errorf("op %d: %w: AssignTempID only valid on create ops", i, ErrInvalidInput)
-			}
-			if err := validateBatchInoRef(op.Target, assigned); err != nil {
+			if err := validateIno(op.Target); err != nil {
 				return fmt.Errorf("op %d: %w", i, err)
 			}
 			if op.SetAttr.Mode != nil {
@@ -169,10 +131,7 @@ func validateTreeOps(ops []TreeOp) error {
 				}
 			}
 		case TreeOpSetXattr, TreeOpRemoveXattr:
-			if op.AssignTempID != 0 {
-				return fmt.Errorf("op %d: %w: AssignTempID only valid on create ops", i, ErrInvalidInput)
-			}
-			if err := validateBatchInoRef(op.Target, assigned); err != nil {
+			if err := validateIno(op.Target); err != nil {
 				return fmt.Errorf("op %d: %w", i, err)
 			}
 			if err := ValidateXattrName(op.XattrName); err != nil {
@@ -215,38 +174,27 @@ type simDirDelta struct {
 }
 
 type treeBatchPlan struct {
-	ctx        context.Context
-	q          *sqlcgen.Queries
-	treeRow   *sqlcgen.FstreeTree
-	nowNS      int64
-	tempToIno  map[uint32]Ino
-	inodes     map[Ino]*simInode
-	dirDeltas  map[Ino]*simDirDelta
-	filesDelta int64
-	bytesDelta int64
+	ctx         context.Context
+	q           *sqlcgen.Queries
+	treeRow     *sqlcgen.FstreeTree
+	nowNS       int64
+	createdInos []Ino
+	inodes      map[Ino]*simInode
+	dirDeltas   map[Ino]*simDirDelta
+	filesDelta  int64
+	bytesDelta  int64
 }
 
-func newTreeBatchPlan(ctx context.Context, q *sqlcgen.Queries, treeRow *sqlcgen.FstreeTree, nowNS int64) *treeBatchPlan {
+func newTreeBatchPlan(ctx context.Context, q *sqlcgen.Queries, treeRow *sqlcgen.FstreeTree, nowNS int64, opCount int) *treeBatchPlan {
 	return &treeBatchPlan{
-		ctx:       ctx,
-		q:         q,
-		treeRow:  treeRow,
-		nowNS:     nowNS,
-		tempToIno: make(map[uint32]Ino),
-		inodes:    make(map[Ino]*simInode),
-		dirDeltas: make(map[Ino]*simDirDelta),
+		ctx:         ctx,
+		q:           q,
+		treeRow:     treeRow,
+		nowNS:       nowNS,
+		createdInos: make([]Ino, opCount),
+		inodes:      make(map[Ino]*simInode),
+		dirDeltas:   make(map[Ino]*simDirDelta),
 	}
-}
-
-func (p *treeBatchPlan) resolveRef(ref BatchIno) (Ino, error) {
-	if ref.TempID > 0 {
-		ino, ok := p.tempToIno[ref.TempID]
-		if !ok {
-			return 0, fmt.Errorf("%w: unknown temp inode %d", ErrInvalidInput, ref.TempID)
-		}
-		return ino, nil
-	}
-	return ref.Ino, nil
 }
 
 func (p *treeBatchPlan) getInode(ino Ino) (*simInode, error) {
@@ -339,10 +287,10 @@ func (p *treeBatchPlan) ensureXattrsLoaded(st *simInode) error {
 	return nil
 }
 
-func (p *treeBatchPlan) applyOp(op TreeOp) error {
+func (p *treeBatchPlan) applyOp(opIdx int, op TreeOp) error {
 	switch op.Kind {
 	case TreeOpCreateFile, TreeOpMkdir, TreeOpSymlink, TreeOpMknod:
-		return p.simCreate(op)
+		return p.simCreate(opIdx, op)
 	case TreeOpLink:
 		return p.simLink(op)
 	case TreeOpUnlink:
@@ -362,11 +310,8 @@ func (p *treeBatchPlan) applyOp(op TreeOp) error {
 	}
 }
 
-func (p *treeBatchPlan) simCreate(op TreeOp) error {
-	dirIno, err := p.resolveRef(op.Dir)
-	if err != nil {
-		return err
-	}
+func (p *treeBatchPlan) simCreate(opIdx int, op TreeOp) error {
+	dirIno := op.Dir
 	dir, err := p.getInode(dirIno)
 	if err != nil {
 		return err
@@ -401,9 +346,7 @@ func (p *treeBatchPlan) simCreate(op TreeOp) error {
 	}
 	newIno := Ino(p.treeRow.NextIno)
 	p.treeRow.NextIno++
-	if op.AssignTempID != 0 {
-		p.tempToIno[op.AssignTempID] = newIno
-	}
+	p.createdInos[opIdx] = newIno
 
 	var (
 		nlink     int32 = 1
@@ -455,14 +398,8 @@ func (p *treeBatchPlan) simCreate(op TreeOp) error {
 }
 
 func (p *treeBatchPlan) simLink(op TreeOp) error {
-	dirIno, err := p.resolveRef(op.Dir)
-	if err != nil {
-		return err
-	}
-	targetIno, err := p.resolveRef(op.Target)
-	if err != nil {
-		return err
-	}
+	dirIno := op.Dir
+	targetIno := op.Target
 
 	dir, err := p.getInode(dirIno)
 	if err != nil {
@@ -501,10 +438,7 @@ func (p *treeBatchPlan) simLink(op TreeOp) error {
 }
 
 func (p *treeBatchPlan) simUnlink(op TreeOp) error {
-	dirIno, err := p.resolveRef(op.Dir)
-	if err != nil {
-		return err
-	}
+	dirIno := op.Dir
 	dir, err := p.getInode(dirIno)
 	if err != nil {
 		return err
@@ -549,10 +483,7 @@ func (p *treeBatchPlan) simUnlink(op TreeOp) error {
 }
 
 func (p *treeBatchPlan) simRmdir(op TreeOp) error {
-	dirIno, err := p.resolveRef(op.Dir)
-	if err != nil {
-		return err
-	}
+	dirIno := op.Dir
 	dir, err := p.getInode(dirIno)
 	if err != nil {
 		return err
@@ -597,14 +528,8 @@ func (p *treeBatchPlan) simRmdir(op TreeOp) error {
 }
 
 func (p *treeBatchPlan) simRename(op TreeOp) error {
-	oldDirIno, err := p.resolveRef(op.Dir)
-	if err != nil {
-		return err
-	}
-	newDirIno, err := p.resolveRef(op.NewDir)
-	if err != nil {
-		return err
-	}
+	oldDirIno := op.Dir
+	newDirIno := op.NewDir
 
 	oldDir, err := p.getInode(oldDirIno)
 	if err != nil {
@@ -754,11 +679,7 @@ func (p *treeBatchPlan) simRename(op TreeOp) error {
 }
 
 func (p *treeBatchPlan) simSetAttr(op TreeOp) error {
-	targetIno, err := p.resolveRef(op.Target)
-	if err != nil {
-		return err
-	}
-	target, err := p.getInode(targetIno)
+	target, err := p.getInode(op.Target)
 	if err != nil {
 		return err
 	}
@@ -790,11 +711,7 @@ func (p *treeBatchPlan) simSetAttr(op TreeOp) error {
 }
 
 func (p *treeBatchPlan) simSetXattr(op TreeOp) error {
-	targetIno, err := p.resolveRef(op.Target)
-	if err != nil {
-		return err
-	}
-	target, err := p.getInode(targetIno)
+	target, err := p.getInode(op.Target)
 	if err != nil {
 		return err
 	}
@@ -809,11 +726,7 @@ func (p *treeBatchPlan) simSetXattr(op TreeOp) error {
 }
 
 func (p *treeBatchPlan) simRemoveXattr(op TreeOp) error {
-	targetIno, err := p.resolveRef(op.Target)
-	if err != nil {
-		return err
-	}
-	target, err := p.getInode(targetIno)
+	target, err := p.getInode(op.Target)
 	if err != nil {
 		return err
 	}
@@ -1269,7 +1182,7 @@ func (s *Store) applyTreeOps(ctx context.Context, id TreeID, ops []TreeOp, opts 
 				return TreeBatchResult{}, nil, err
 			}
 		}
-		return TreeBatchResult{TempToIno: map[uint32]Ino{}}, nil, nil
+		return TreeBatchResult{CreatedInos: []Ino{}}, nil, nil
 	}
 
 	nowNS := s.nowNS()
@@ -1285,9 +1198,9 @@ func (s *Store) applyTreeOps(ctx context.Context, id TreeID, ops []TreeOp, opts 
 		}
 		origNextIno := treeRow.NextIno
 
-		plan := newTreeBatchPlan(ctx, q, &treeRow, nowNS)
-		for _, op := range ops {
-			if err := plan.applyOp(op); err != nil {
+		plan := newTreeBatchPlan(ctx, q, &treeRow, nowNS, len(ops))
+		for i, op := range ops {
+			if err := plan.applyOp(i, op); err != nil {
 				return err
 			}
 		}
@@ -1307,9 +1220,9 @@ func (s *Store) applyTreeOps(ctx context.Context, id TreeID, ops []TreeOp, opts 
 			attrs[ino] = inodeToAttr(row)
 		}
 		res = TreeBatchResult{
-			TempToIno:  plan.tempToIno,
-			FilesDelta: plan.filesDelta,
-			BytesDelta: plan.bytesDelta,
+			CreatedInos: plan.createdInos,
+			FilesDelta:  plan.filesDelta,
+			BytesDelta:  plan.bytesDelta,
 		}
 		return nil
 	}); err != nil {

@@ -35,10 +35,6 @@ SELECT trees.tree_id FROM (
     FROM volume.branches b
     WHERE b.volume_id = sqlc.arg(volume_id) AND b.upper_tree_id <> ''
     UNION
-    SELECT m.staging_tree_id AS tree_id
-    FROM volume.mounts m
-    WHERE m.volume_id = sqlc.arg(volume_id) AND m.staging_tree_id <> ''
-    UNION
     SELECT m.pinned_tree_id AS tree_id
     FROM volume.mounts m
     WHERE m.volume_id = sqlc.arg(volume_id) AND m.pinned_tree_id <> ''

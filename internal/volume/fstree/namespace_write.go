@@ -5,7 +5,7 @@ import "context"
 func (s *Store) SetAttr(ctx context.Context, id TreeID, ino Ino, in SetAttrInput) (Attr, error) {
 	_, attrs, err := s.applyTreeOps(ctx, id, []TreeOp{{
 		Kind:    TreeOpSetAttr,
-		Target:  BatchIno{Ino: ino},
+		Target:  ino,
 		SetAttr: in,
 	}}, TreeBatchOptions{})
 	if err != nil {
@@ -16,37 +16,34 @@ func (s *Store) SetAttr(ctx context.Context, id TreeID, ino Ino, in SetAttrInput
 
 func (s *Store) CreateFile(ctx context.Context, id TreeID, dirIno Ino, name string, meta CreateMeta) (Attr, error) {
 	res, attrs, err := s.applyTreeOps(ctx, id, []TreeOp{{
-		Kind:         TreeOpCreateFile,
-		AssignTempID: 1,
-		Dir:          BatchIno{Ino: dirIno},
-		Name:         name,
-		CreateMeta:   meta,
+		Kind:       TreeOpCreateFile,
+		Dir:        dirIno,
+		Name:       name,
+		CreateMeta: meta,
 	}}, TreeBatchOptions{})
 	if err != nil {
 		return Attr{}, err
 	}
-	return attrs[res.TempToIno[1]], nil
+	return attrs[res.CreatedInos[0]], nil
 }
 
 func (s *Store) Mkdir(ctx context.Context, id TreeID, dirIno Ino, name string, meta CreateMeta) (Attr, error) {
 	res, attrs, err := s.applyTreeOps(ctx, id, []TreeOp{{
-		Kind:         TreeOpMkdir,
-		AssignTempID: 1,
-		Dir:          BatchIno{Ino: dirIno},
-		Name:         name,
-		CreateMeta:   meta,
+		Kind:       TreeOpMkdir,
+		Dir:        dirIno,
+		Name:       name,
+		CreateMeta: meta,
 	}}, TreeBatchOptions{})
 	if err != nil {
 		return Attr{}, err
 	}
-	return attrs[res.TempToIno[1]], nil
+	return attrs[res.CreatedInos[0]], nil
 }
 
 func (s *Store) Symlink(ctx context.Context, id TreeID, dirIno Ino, name, target string, meta CreateMeta) (Attr, error) {
 	res, attrs, err := s.applyTreeOps(ctx, id, []TreeOp{{
 		Kind:          TreeOpSymlink,
-		AssignTempID:  1,
-		Dir:           BatchIno{Ino: dirIno},
+		Dir:           dirIno,
 		Name:          name,
 		SymlinkTarget: target,
 		CreateMeta:    meta,
@@ -54,30 +51,29 @@ func (s *Store) Symlink(ctx context.Context, id TreeID, dirIno Ino, name, target
 	if err != nil {
 		return Attr{}, err
 	}
-	return attrs[res.TempToIno[1]], nil
+	return attrs[res.CreatedInos[0]], nil
 }
 
 func (s *Store) Mknod(ctx context.Context, id TreeID, dirIno Ino, name string, kind Kind, meta CreateMeta) (Attr, error) {
 	res, attrs, err := s.applyTreeOps(ctx, id, []TreeOp{{
-		Kind:         TreeOpMknod,
-		AssignTempID: 1,
-		Dir:          BatchIno{Ino: dirIno},
-		Name:         name,
-		EntryKind:    kind,
-		CreateMeta:   meta,
+		Kind:       TreeOpMknod,
+		Dir:        dirIno,
+		Name:       name,
+		EntryKind:  kind,
+		CreateMeta: meta,
 	}}, TreeBatchOptions{})
 	if err != nil {
 		return Attr{}, err
 	}
-	return attrs[res.TempToIno[1]], nil
+	return attrs[res.CreatedInos[0]], nil
 }
 
 func (s *Store) Link(ctx context.Context, id TreeID, dirIno Ino, name string, targetIno Ino) (Attr, error) {
 	_, attrs, err := s.applyTreeOps(ctx, id, []TreeOp{{
 		Kind:   TreeOpLink,
-		Dir:    BatchIno{Ino: dirIno},
+		Dir:    dirIno,
 		Name:   name,
-		Target: BatchIno{Ino: targetIno},
+		Target: targetIno,
 	}}, TreeBatchOptions{})
 	if err != nil {
 		return Attr{}, err
@@ -88,7 +84,7 @@ func (s *Store) Link(ctx context.Context, id TreeID, dirIno Ino, name string, ta
 func (s *Store) Unlink(ctx context.Context, id TreeID, dirIno Ino, name string) error {
 	_, _, err := s.applyTreeOps(ctx, id, []TreeOp{{
 		Kind: TreeOpUnlink,
-		Dir:  BatchIno{Ino: dirIno},
+		Dir:  dirIno,
 		Name: name,
 	}}, TreeBatchOptions{})
 	return err
@@ -97,7 +93,7 @@ func (s *Store) Unlink(ctx context.Context, id TreeID, dirIno Ino, name string) 
 func (s *Store) Rmdir(ctx context.Context, id TreeID, dirIno Ino, name string) error {
 	_, _, err := s.applyTreeOps(ctx, id, []TreeOp{{
 		Kind: TreeOpRmdir,
-		Dir:  BatchIno{Ino: dirIno},
+		Dir:  dirIno,
 		Name: name,
 	}}, TreeBatchOptions{})
 	return err
@@ -106,9 +102,9 @@ func (s *Store) Rmdir(ctx context.Context, id TreeID, dirIno Ino, name string) e
 func (s *Store) Rename(ctx context.Context, id TreeID, oldDirIno Ino, oldName string, newDirIno Ino, newName string) error {
 	_, _, err := s.applyTreeOps(ctx, id, []TreeOp{{
 		Kind:    TreeOpRename,
-		Dir:     BatchIno{Ino: oldDirIno},
+		Dir:     oldDirIno,
 		Name:    oldName,
-		NewDir:  BatchIno{Ino: newDirIno},
+		NewDir:  newDirIno,
 		NewName: newName,
 	}}, TreeBatchOptions{})
 	return err

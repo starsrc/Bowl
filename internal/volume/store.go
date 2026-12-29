@@ -6,10 +6,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"os"
-	"path/filepath"
-	"strings"
-	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -17,7 +13,6 @@ import (
 
 	"github.com/starsrc/bowl/internal/objectstore"
 	"github.com/starsrc/bowl/internal/pg"
-	"github.com/starsrc/bowl/internal/volume/ext4blk"
 	"github.com/starsrc/bowl/internal/volume/fstree"
 	"github.com/starsrc/bowl/internal/volume/metadata"
 	"github.com/starsrc/bowl/internal/volume/metadata/sqlcgen"
@@ -38,33 +33,8 @@ type Options struct {
 	DB                 *pgxpool.Pool
 	Objects            ObjectStore
 	PendingDeleteGrace time.Duration
-	BlockDataDir       string
-	BlockDirectIO      bool
-	MaxCachedImages    int
 	DefaultMaxBytes    int64
 	Logger             *slog.Logger
-	SlowBlockThreshold time.Duration
-}
-
-type ImageCacheStats struct {
-	Total int
-	Idle  int
-}
-
-type BlockIOStats = ext4blk.IOStats
-
-type BlockSnapshot = ext4blk.FrozenSnapshot
-
-type ReplayStats struct {
-	Incremental  int64
-	FullFallback int64
-	NoChanges    int64
-}
-
-type Stats struct {
-	ImageCache ImageCacheStats
-	BlockIO    BlockIOStats
-	Replay     ReplayStats
 }
 
 type treeStore interface {
@@ -101,30 +71,15 @@ type treeStore interface {
 
 	Diff(ctx context.Context, baseID, targetID fstree.TreeID, subpath string) ([]fstree.DiffEntry, error)
 	ExportTree(ctx context.Context, id fstree.TreeID) ([]fstree.ExportedInode, error)
-	ExportTreeDelta(ctx context.Context, baseID, targetID fstree.TreeID) (fstree.TreeDelta, error)
-	ReadExtent(ctx context.Context, ext fstree.FileExtent, dst []byte, relOff int64) (int, error)
 }
 
 type Store struct {
 	db              *pgxpool.Pool
 	queries         *sqlcgen.Queries
 	defaultMaxBytes int64
-
-	trees      treeStore
-	objects    ObjectStore
-	buildLocks keyedLocker[fstree.TreeID]
-
-	blockDataDir       string
-	blockDirectIO      bool
-	imgCache           *ext4blk.ImageCache
-	slowBlockThreshold time.Duration
-
-	logger *slog.Logger
-	now    func() time.Time
-
-	replayIncremental  atomic.Int64
-	replayFullFallback atomic.Int64
-	replayNoChanges    atomic.Int64
+	trees           treeStore
+	logger          *slog.Logger
+	now             func() time.Time
 }
 
 func Migrate(ctx context.Context, db *pgxpool.Pool) error {
@@ -152,11 +107,6 @@ func New(ctx context.Context, opts Options) (*Store, error) {
 	if err != nil {
 		return nil, mapTreeErr(err)
 	}
-	blockDataDir := strings.TrimSpace(opts.BlockDataDir)
-	imgCache, err := openImageCache(blockDataDir, opts.MaxCachedImages)
-	if err != nil {
-		return nil, err
-	}
 	defaultMaxBytes := opts.DefaultMaxBytes
 	if defaultMaxBytes == 0 {
 		defaultMaxBytes = DefaultMaxBytes
@@ -166,17 +116,12 @@ func New(ctx context.Context, opts Options) (*Store, error) {
 		logger = slog.New(slog.DiscardHandler)
 	}
 	return &Store{
-		db:                 opts.DB,
-		queries:            sqlcgen.New(opts.DB),
-		defaultMaxBytes:    defaultMaxBytes,
-		trees:              trees,
-		objects:            opts.Objects,
-		blockDataDir:       blockDataDir,
-		blockDirectIO:      opts.BlockDirectIO,
-		imgCache:           imgCache,
-		slowBlockThreshold: opts.SlowBlockThreshold,
-		logger:             logger,
-		now:                time.Now,
+		db:              opts.DB,
+		queries:         sqlcgen.New(opts.DB),
+		defaultMaxBytes: defaultMaxBytes,
+		trees:           trees,
+		logger:          logger,
+		now:             time.Now,
 	}, nil
 }
 
@@ -190,64 +135,13 @@ func validateOptions(opts Options) error {
 		return fmt.Errorf("%w: PendingDeleteGrace must not be negative", ErrInvalidInput)
 	case opts.DefaultMaxBytes < 0:
 		return fmt.Errorf("%w: DefaultMaxBytes must not be negative", ErrInvalidInput)
-	case opts.MaxCachedImages < 0:
-		return fmt.Errorf("%w: MaxCachedImages must not be negative", ErrInvalidInput)
 	default:
 		return nil
 	}
 }
 
-func openImageCache(blockDataDir string, maxCached int) (*ext4blk.ImageCache, error) {
-	if blockDataDir == "" {
-		return nil, nil
-	}
-	if err := os.MkdirAll(filepath.Join(blockDataDir, branchDeltasDirName), 0o755); err != nil {
-		return nil, err
-	}
-	if maxCached == 0 {
-		maxCached = ext4blk.DefaultMaxIdleImages
-	}
-	return ext4blk.NewImageCache(filepath.Join(blockDataDir, "image-cache"), maxCached)
-}
-
 func (s *Store) Close() error {
-	if s == nil || s.imgCache == nil {
-		return nil
-	}
-	return s.imgCache.Close()
-}
-
-func (s *Store) recordReplay(mode string) {
-	if s == nil {
-		return
-	}
-	switch mode {
-	case ext4blk.ReplayModeIncremental:
-		s.replayIncremental.Add(1)
-	case ext4blk.ReplayModeFullFallback:
-		s.replayFullFallback.Add(1)
-	case ext4blk.ReplayModeNoChanges:
-		s.replayNoChanges.Add(1)
-	}
-}
-
-func (s *Store) Stats() Stats {
-	if s == nil {
-		return Stats{}
-	}
-	out := Stats{
-		Replay: ReplayStats{
-			Incremental:  s.replayIncremental.Load(),
-			FullFallback: s.replayFullFallback.Load(),
-			NoChanges:    s.replayNoChanges.Load(),
-		},
-	}
-	if s.imgCache != nil {
-		total, idle := s.imgCache.Stats()
-		out.ImageCache = ImageCacheStats{Total: total, Idle: idle}
-		out.BlockIO = s.imgCache.IOStats()
-	}
-	return out
+	return nil
 }
 
 func (s *Store) nowUnixNano() int64 {
@@ -310,11 +204,6 @@ func (s *Store) reclaimTree(ctx context.Context, treeID fstree.TreeID) error {
 	}
 	if err := ctx.Err(); err != nil {
 		return err
-	}
-	if s.db != nil {
-		if err := s.deleteTreeCache(ctx, treeID); err != nil {
-			return fmt.Errorf("delete tree cache %s: %w", treeID, err)
-		}
 	}
 	if err := s.trees.Delete(ctx, treeID); err != nil && !errors.Is(err, fstree.ErrNotFound) {
 		return fmt.Errorf("delete tree %s: %w", treeID, err)

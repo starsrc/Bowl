@@ -67,7 +67,7 @@ func (s *Store) GetXattr(ctx context.Context, id TreeID, ino Ino, name string) (
 func (s *Store) SetXattr(ctx context.Context, id TreeID, ino Ino, name string, value []byte) error {
 	_, _, err := s.applyTreeOps(ctx, id, []TreeOp{{
 		Kind:       TreeOpSetXattr,
-		Target:     BatchIno{Ino: ino},
+		Target:     ino,
 		XattrName:  name,
 		XattrValue: value,
 	}}, TreeBatchOptions{})
@@ -77,7 +77,7 @@ func (s *Store) SetXattr(ctx context.Context, id TreeID, ino Ino, name string, v
 func (s *Store) RemoveXattr(ctx context.Context, id TreeID, ino Ino, name string) error {
 	_, _, err := s.applyTreeOps(ctx, id, []TreeOp{{
 		Kind:      TreeOpRemoveXattr,
-		Target:    BatchIno{Ino: ino},
+		Target:    ino,
 		XattrName: name,
 	}}, TreeBatchOptions{})
 	return err

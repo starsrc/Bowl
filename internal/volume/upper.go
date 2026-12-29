@@ -9,12 +9,6 @@ import (
 	"sync"
 
 	"github.com/starsrc/bowl/internal/volume/fstree"
-	"github.com/starsrc/bowl/internal/volume/ext4blk"
-)
-
-var (
-	_ ext4blk.UpperWriter          = (*tempUpper)(nil)
-	_ ext4blk.TreeBatchUpperWriter = (*tempUpper)(nil)
 )
 
 type tempUpper struct {
@@ -323,62 +317,30 @@ func (u *tempUpper) batchByteDeltaLocked(ctx context.Context, writes []fstree.Fi
 	if len(writes) == 0 {
 		return 0, false, nil
 	}
-	origSize := make(map[fstree.Ino]int64, len(writes))
-	curSize := make(map[fstree.Ino]int64, len(writes))
+	seen := make(map[fstree.Ino]struct{}, len(writes))
 	for _, w := range writes {
-		if w.Offset < 0 || w.Size < 0 {
+		if w.Size < 0 {
 			return 0, false, nil
 		}
-		if w.Offset > math.MaxInt64-w.Size {
-			return 0, false, fmt.Errorf("%w: write offset overflow", ErrInvalidInput)
-		}
-		if _, ok := origSize[w.Ino]; !ok {
-			attr, err := u.trees.GetAttr(ctx, u.treeID, w.Ino)
-			if err != nil {
-				return 0, false, err
-			}
-			if attr.Kind != fstree.KindRegular {
-				return 0, false, nil
-			}
-			origSize[w.Ino] = attr.Size
-			curSize[w.Ino] = attr.Size
-		}
-		size, ok := nextFileSize(w, curSize[w.Ino])
-		if !ok {
+		if _, dup := seen[w.Ino]; dup {
 			return 0, false, nil
 		}
-		curSize[w.Ino] = size
-	}
+		seen[w.Ino] = struct{}{}
 
-	for ino, finalSize := range curSize {
-		d := finalSize - origSize[ino]
+		attr, err := u.trees.GetAttr(ctx, u.treeID, w.Ino)
+		if err != nil {
+			return 0, false, err
+		}
+		if attr.Kind != fstree.KindRegular {
+			return 0, false, nil
+		}
+		d := w.Size - attr.Size
 		if d > 0 && delta > math.MaxInt64-d {
 			return 0, false, ErrQuotaExceeded
 		}
 		delta += d
 	}
 	return delta, true, nil
-}
-
-func nextFileSize(w fstree.FileDataWrite, cur int64) (int64, bool) {
-	switch {
-	case w.PunchHole:
-		if w.Replace || w.Truncate || w.Size <= 0 || w.Reader != nil {
-			return 0, false
-		}
-		return cur, true
-	case w.Truncate:
-		if w.Replace || w.Size != 0 || w.Reader != nil {
-			return 0, false
-		}
-		return w.Offset, true
-	case w.Replace:
-		return w.Offset + w.Size, true
-	case w.Size > 0:
-		return max(cur, w.Offset+w.Size), true
-	default:
-		return cur, true
-	}
 }
 
 func (u *tempUpper) ApplyTreeOpsBatch(ctx context.Context, ops []fstree.TreeOp) (res fstree.TreeBatchResult, err error) {

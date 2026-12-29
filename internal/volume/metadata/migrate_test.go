@@ -22,17 +22,24 @@ func TestMigrateInvalidInputs(t *testing.T) {
 }
 
 func TestMigrateIdempotentAndConcurrent(t *testing.T) {
-	pgtest.AssertMigrateIdempotentAndConcurrent(t, metadata.Migrate, metadata.ErrNilContext, "volume", 2)
+	pgtest.AssertMigrateIdempotentAndConcurrent(t, metadata.Migrate, metadata.ErrNilContext, "volume", 1)
 }
 
-func TestMigrateExcludesVolumeTagsTable(t *testing.T) {
+func TestMigrateOnlyContainsCoreVolumeTables(t *testing.T) {
 	pool := openMigratedDB(t)
 
-	var tagsTable *string
-	if err := pool.QueryRow(t.Context(), `SELECT to_regclass('volume.tags')::text`).Scan(&tagsTable); err != nil {
-		t.Fatalf("query volume.tags regclass: %v", err)
-	}
-	if tagsTable != nil {
-		t.Errorf("to_regclass('volume.tags') = %q, want nil", *tagsTable)
+	for _, absent := range []string{
+		"volume.tags",
+		"volume.tree_cache_entries",
+		"volume.tree_cache_object_refs",
+		"volume.tree_cache_pending_object_deletes",
+	} {
+		var tbl *string
+		if err := pool.QueryRow(t.Context(), `SELECT to_regclass($1)::text`, absent).Scan(&tbl); err != nil {
+			t.Fatalf("query %s regclass: %v", absent, err)
+		}
+		if tbl != nil {
+			t.Errorf("to_regclass(%q) = %q, want nil", absent, *tbl)
+		}
 	}
 }

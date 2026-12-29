@@ -141,34 +141,30 @@ func TestUpperRealTimeQuotaAndLifecycle(t *testing.T) {
 		}
 	})
 
-	runUpperStep(t, "byte_quota_batch_and_truncate", func(t *testing.T) {
+	runUpperStep(t, "byte_quota_batch", func(t *testing.T) {
 		if err := upper.WriteFilesBatch(ctx, []fstree.FileDataWrite{
-			{Ino: f1.Ino, Offset: 0, Size: 5, Reader: bytes.NewReader([]byte("12345"))},
+			{Ino: f1.Ino, Size: 5, Reader: bytes.NewReader([]byte("12345"))},
 		}); err != nil {
 			t.Fatalf("WriteFilesBatch(5 bytes) error = %v", err)
 		}
 		assertUpperUsage(t, upper, "WriteFilesBatch(5)", Usage{Bytes: 5, Files: 4})
 		if err := upper.WriteFilesBatch(ctx, []fstree.FileDataWrite{
-			{Ino: f1.Ino, Offset: 1, Size: 3, Reader: bytes.NewReader([]byte("abc"))},
-		}); err != nil {
-			t.Fatalf("WriteFilesBatch(in-place) error = %v", err)
-		}
-		if err := upper.WriteFilesBatch(ctx, []fstree.FileDataWrite{
-			{Ino: f1.Ino, Offset: 5, Size: 6, Reader: bytes.NewReader([]byte("678901"))},
+			{Ino: f1.Ino, Size: 11, Reader: bytes.NewReader([]byte("12345678901"))},
 		}); !errors.Is(err, ErrQuotaExceeded) {
 			t.Errorf("WriteFilesBatch(11 total bytes) error = %v, want ErrQuotaExceeded", err)
 		}
-		if err := upper.WriteFilesBatch(ctx, []fstree.FileDataWrite{{Ino: f1.Ino, Offset: 11, Truncate: true}}); !errors.Is(err, ErrQuotaExceeded) {
-			t.Errorf("WriteFilesBatch(truncate 11) error = %v, want ErrQuotaExceeded", err)
+		if err := upper.WriteFilesBatch(ctx, []fstree.FileDataWrite{
+			{Ino: f1.Ino, Size: 10, Reader: bytes.NewReader([]byte("0123456789"))},
+		}); err != nil {
+			t.Fatalf("WriteFilesBatch(10 bytes) error = %v", err)
 		}
-		if err := upper.WriteFilesBatch(ctx, []fstree.FileDataWrite{{Ino: f1.Ino, Offset: 10, Truncate: true}}); err != nil {
-			t.Fatalf("WriteFilesBatch(truncate 10) error = %v", err)
+		assertUpperBytes(t, upper, "WriteFilesBatch(10)", 10)
+		if err := upper.WriteFilesBatch(ctx, []fstree.FileDataWrite{
+			{Ino: f1.Ino, Size: 3, Reader: bytes.NewReader([]byte("abc"))},
+		}); err != nil {
+			t.Fatalf("WriteFilesBatch(3 bytes) error = %v", err)
 		}
-		assertUpperBytes(t, upper, "truncate 10", 10)
-		if err := upper.WriteFilesBatch(ctx, []fstree.FileDataWrite{{Ino: f1.Ino, Offset: 3, Truncate: true}}); err != nil {
-			t.Fatalf("WriteFilesBatch(truncate 3) error = %v", err)
-		}
-		assertUpperBytes(t, upper, "truncate 3", 3)
+		assertUpperBytes(t, upper, "WriteFilesBatch(3)", 3)
 	})
 
 	runUpperStep(t, "streaming_write_fails_fast", func(t *testing.T) {
@@ -466,27 +462,27 @@ func TestUpperWriteFilesBatchNetQuota(t *testing.T) {
 	assertUpperBytes(t, upper, "initial write", 8)
 
 	if err := upper.WriteFilesBatch(ctx, []fstree.FileDataWrite{
-		{Ino: f1.Ino, Offset: 0, Size: 2, Reader: bytes.NewReader([]byte("ab")), Replace: true},
-		{Ino: f2.Ino, Offset: 0, Size: 8, Reader: bytes.NewReader([]byte("01234567")), Replace: true},
+		{Ino: f1.Ino, Size: 2, Reader: bytes.NewReader([]byte("ab"))},
+		{Ino: f2.Ino, Size: 8, Reader: bytes.NewReader([]byte("01234567"))},
 	}); err != nil {
 		t.Fatalf("WriteFilesBatch(net delta +2 within quota 10) error = %v", err)
 	}
 	assertUpperBytes(t, upper, "net-delta batch", 10)
 
 	if err := upper.WriteFilesBatch(ctx, []fstree.FileDataWrite{
-		{Ino: f1.Ino, Offset: 0, Size: 3, Reader: bytes.NewReader([]byte("xyz")), Replace: true},
+		{Ino: f1.Ino, Size: 3, Reader: bytes.NewReader([]byte("xyz"))},
 	}); !errors.Is(err, ErrQuotaExceeded) {
 		t.Errorf("WriteFilesBatch(over quota) error = %v, want ErrQuotaExceeded", err)
 	}
 	assertUpperBytes(t, upper, "rejected batch", 10)
 
 	if err := upper.WriteFilesBatch(ctx, []fstree.FileDataWrite{
-		{Ino: f2.Ino, Offset: 0, Size: 0, Replace: true},
-		{Ino: f1.Ino, Offset: 2, Size: 3, Reader: bytes.NewReader([]byte("cde")), Replace: false},
+		{Ino: f2.Ino, Size: 0},
+		{Ino: f1.Ino, Size: 5, Reader: bytes.NewReader([]byte("abcde"))},
 	}); err != nil {
-		t.Fatalf("WriteFilesBatch(truncate f2 + append f1) error = %v", err)
+		t.Fatalf("WriteFilesBatch(empty f2 + grow f1) error = %v", err)
 	}
-	assertUpperBytes(t, upper, "truncate+append batch", 5)
+	assertUpperBytes(t, upper, "empty+grow batch", 5)
 
 	c, err := env.store.commitTempLayer(ctx, commitTreeParams{volumeID: vol.ID, branch: "main", upper: upper, expectedParent: c0.ID, message: "batch"})
 	if err != nil {
@@ -497,58 +493,6 @@ func TestUpperWriteFilesBatchNetQuota(t *testing.T) {
 	}
 	env.assertFileContent(t, vol.ID, "main", "/f1", "abcde")
 	env.assertFileContent(t, vol.ID, "main", "/f2", "")
-}
-
-func TestUpperWriteFilesBatchPunchHoleAndTruncateQuota(t *testing.T) {
-	env := newTestEnv(t)
-	ctx := t.Context()
-	vol, c0 := env.createVolume(t, CreateOptions{Name: "batch-punch-trunc-quota", Quota: Quota{MaxBytes: 10, MaxFiles: 10}})
-	upper := env.openTempUpper(t, vol, c0)
-
-	f1, err := upper.CreateFile(ctx, fstree.RootIno, "f1", fstree.CreateMeta{Mode: 0o644})
-	if err != nil {
-		t.Fatalf("CreateFile(f1) error = %v", err)
-	}
-	f2, err := upper.CreateFile(ctx, fstree.RootIno, "f2", fstree.CreateMeta{Mode: 0o644})
-	if err != nil {
-		t.Fatalf("CreateFile(f2) error = %v", err)
-	}
-	if err := upper.WriteFilesBatch(ctx, []fstree.FileDataWrite{
-		{Ino: f1.Ino, Offset: 0, Size: 8, Reader: bytes.NewReader([]byte("abcdefgh")), Replace: true},
-		{Ino: f2.Ino, Offset: 0, Size: 2, Reader: bytes.NewReader([]byte("xy")), Replace: true},
-	}); err != nil {
-		t.Fatalf("WriteFilesBatch(initial) error = %v", err)
-	}
-	assertUpperBytes(t, upper, "initial batch", 10)
-
-	steps := []struct {
-		name    string
-		writes  []fstree.FileDataWrite
-		wantErr error
-		want    int64
-	}{
-		{name: "punch hole at quota", writes: []fstree.FileDataWrite{{Ino: f1.Ino, Offset: 2, Size: 4, PunchHole: true}}, want: 10},
-		{name: "truncate sparse grow over quota", writes: []fstree.FileDataWrite{{Ino: f1.Ino, Offset: 9, Truncate: true}}, wantErr: ErrQuotaExceeded, want: 10},
-		{name: "shrink+grow net 0", writes: []fstree.FileDataWrite{{Ino: f1.Ino, Offset: 4, Truncate: true}, {Ino: f2.Ino, Offset: 6, Truncate: true}}, want: 10},
-		{name: "truncate shrink f2", writes: []fstree.FileDataWrite{{Ino: f2.Ino, Offset: 1, Truncate: true}}, want: 5},
-		{name: "truncate grow f1 within freed quota", writes: []fstree.FileDataWrite{{Ino: f1.Ino, Offset: 9, Truncate: true}}, want: 10},
-	}
-	for _, st := range steps {
-		if err := upper.WriteFilesBatch(ctx, st.writes); !errors.Is(err, st.wantErr) {
-			t.Fatalf("WriteFilesBatch(%s) error = %v, want %v", st.name, err, st.wantErr)
-		}
-		assertUpperBytes(t, upper, st.name, st.want)
-	}
-
-	c, err := env.store.commitTempLayer(ctx, commitTreeParams{volumeID: vol.ID, branch: "main", upper: upper, expectedParent: c0.ID, message: "punch-trunc-quota"})
-	if err != nil {
-		t.Fatalf("commitTempLayer() error = %v", err)
-	}
-	if c.Usage.Bytes != 10 {
-		t.Errorf("commitTempLayer().Usage.Bytes = %d, want 10", c.Usage.Bytes)
-	}
-	assertBytesEqual(t, "/f1", []byte(env.mustReadFile(t, vol.ID, "main", "/f1")), []byte{'a', 'b', 0, 0, 0, 0, 0, 0, 0})
-	env.assertFileContent(t, vol.ID, "main", "/f2", "x")
 }
 
 func TestQuotaLimitReader(t *testing.T) {

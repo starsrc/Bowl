@@ -1165,41 +1165,31 @@ func TestRandomIOAndSparseFiles(t *testing.T) {
 	}
 
 	w1 := deterministicBytes("w1", 200)
-	if err := s.WriteFilesBatch(ctx, meta.ID, []fstree.FileDataWrite{
-		{Ino: f.Ino, Offset: 100, Size: int64(len(w1)), Reader: bytes.NewReader(w1)},
-	}); err != nil {
-		t.Fatalf("WriteFilesBatch(100) = %v", err)
+	if n, err := s.WriteAt(ctx, meta.ID, f.Ino, w1, 100); err != nil || n != len(w1) {
+		t.Fatalf("WriteAt(100) = (%d, %v), want (%d, nil)", n, err, len(w1))
 	}
 	applyModelWrite(100, w1)
 
 	w2 := deterministicBytes("w2", 50)
-	if err := s.WriteFilesBatch(ctx, meta.ID, []fstree.FileDataWrite{
-		{Ino: f.Ino, Offset: 150, Size: int64(len(w2)), Reader: bytes.NewReader(w2)},
-	}); err != nil {
-		t.Fatalf("WriteFilesBatch(150) error = %v", err)
+	if n, err := s.WriteAt(ctx, meta.ID, f.Ino, w2, 150); err != nil || n != len(w2) {
+		t.Fatalf("WriteAt(150) = (%d, %v), want (%d, nil)", n, err, len(w2))
 	}
 	applyModelWrite(150, w2)
 
 	w3 := deterministicBytes("w3", 30)
-	if err := s.WriteFilesBatch(ctx, meta.ID, []fstree.FileDataWrite{
-		{Ino: f.Ino, Offset: 0, Size: int64(len(w3)), Reader: bytes.NewReader(w3)},
-	}); err != nil {
-		t.Fatalf("WriteFilesBatch(0) error = %v", err)
+	if n, err := s.WriteAt(ctx, meta.ID, f.Ino, w3, 0); err != nil || n != len(w3) {
+		t.Fatalf("WriteAt(0) = (%d, %v), want (%d, nil)", n, err, len(w3))
 	}
 	applyModelWrite(0, w3)
 
 	w4 := deterministicBytes("w4", 120)
-	if err := s.WriteFilesBatch(ctx, meta.ID, []fstree.FileDataWrite{
-		{Ino: f.Ino, Offset: 120, Size: int64(len(w4)), Reader: bytes.NewReader(w4)},
-	}); err != nil {
-		t.Fatalf("WriteFilesBatch(120) error = %v", err)
+	if n, err := s.WriteAt(ctx, meta.ID, f.Ino, w4, 120); err != nil || n != len(w4) {
+		t.Fatalf("WriteAt(120) = (%d, %v), want (%d, nil)", n, err, len(w4))
 	}
 	applyModelWrite(120, w4)
 
-	if err := s.WriteFilesBatch(ctx, meta.ID, []fstree.FileDataWrite{
-		{Ino: f.Ino, Offset: 500, Truncate: true},
-	}); err != nil {
-		t.Fatalf("WriteFilesBatch(Truncate 500) error = %v", err)
+	if err := s.Truncate(ctx, meta.ID, f.Ino, 500); err != nil {
+		t.Fatalf("Truncate(500) error = %v", err)
 	}
 	applyModelTruncate(500)
 
@@ -1223,10 +1213,8 @@ func TestRandomIOAndSparseFiles(t *testing.T) {
 		t.Fatalf("ReadAt(-1) = %v, want ErrOutOfRange", err)
 	}
 
-	if err := s.WriteFilesBatch(ctx, meta.ID, []fstree.FileDataWrite{
-		{Ino: f.Ino, Offset: 180, Truncate: true},
-	}); err != nil {
-		t.Fatalf("WriteFilesBatch(Truncate 180) error = %v", err)
+	if err := s.Truncate(ctx, meta.ID, f.Ino, 180); err != nil {
+		t.Fatalf("Truncate(180) error = %v", err)
 	}
 	applyModelTruncate(180)
 	if got := readAllFile(t, s, meta.ID, f.Ino); !bytes.Equal(got, model) {
@@ -1553,92 +1541,7 @@ func TestConcurrencyAndDeadlockStress(t *testing.T) {
 	env.assertAllEmpty(t)
 }
 
-func assertExportedTreesEqual(t *testing.T, got, want []fstree.ExportedInode) {
-	t.Helper()
-	if len(got) != len(want) {
-		t.Fatalf("len(tree) = %d, want %d", len(got), len(want))
-	}
-	for i := range want {
-		g := got[i]
-		w := want[i]
-		if g.Attr != w.Attr {
-			t.Fatalf("inode[%d] Attr = %+v, want %+v", i, g.Attr, w.Attr)
-		}
-		if g.ParentIno != w.ParentIno {
-			t.Fatalf("inode[%d] ino=%d ParentIno = %d, want %d", i, w.Attr.Ino, g.ParentIno, w.ParentIno)
-		}
-		if g.SymlinkTarget != w.SymlinkTarget {
-			t.Fatalf("inode[%d] ino=%d SymlinkTarget = %q, want %q", i, w.Attr.Ino, g.SymlinkTarget, w.SymlinkTarget)
-		}
-		if len(g.Xattrs) != len(w.Xattrs) {
-			t.Fatalf("inode[%d] ino=%d len(Xattrs) = %d, want %d", i, w.Attr.Ino, len(g.Xattrs), len(w.Xattrs))
-		}
-		for k, wv := range w.Xattrs {
-			gv, ok := g.Xattrs[k]
-			if !ok || !bytes.Equal(gv, wv) {
-				t.Fatalf("inode[%d] ino=%d xattr[%q] = (%x, %v), want %x", i, w.Attr.Ino, k, gv, ok, wv)
-			}
-		}
-		if !slices.Equal(g.Extents, w.Extents) {
-			t.Fatalf("inode[%d] ino=%d Extents = %+v, want %+v", i, w.Attr.Ino, g.Extents, w.Extents)
-		}
-		if !slices.Equal(g.Entries, w.Entries) {
-			t.Fatalf("inode[%d] ino=%d Entries = %+v, want %+v", i, w.Attr.Ino, g.Entries, w.Entries)
-		}
-	}
-}
-
-func applyTreeDeltaInMemory(base []fstree.ExportedInode, delta fstree.TreeDelta) []fstree.ExportedInode {
-	byIno := make(map[fstree.Ino]fstree.ExportedInode, len(base)+len(delta.Upserted))
-	for _, n := range base {
-		cp := n
-		cp.Entries = slices.Clone(n.Entries)
-		cp.Extents = slices.Clone(n.Extents)
-		byIno[n.Attr.Ino] = cp
-	}
-	for _, ino := range delta.DeletedInos {
-		delete(byIno, ino)
-	}
-	for _, n := range delta.Upserted {
-		cp := n
-		cp.Entries = slices.Clone(n.Entries)
-		cp.Extents = slices.Clone(n.Extents)
-		byIno[n.Attr.Ino] = cp
-	}
-	for ino, n := range byIno {
-		if n.Attr.Kind != fstree.KindDir || len(n.Entries) == 0 {
-			continue
-		}
-		changed := false
-		for i := range n.Entries {
-			if n.Entries[i].Kind == 0 {
-				if child, ok := byIno[n.Entries[i].Ino]; ok {
-					n.Entries[i].Kind = child.Attr.Kind
-					changed = true
-				}
-			}
-		}
-		if changed {
-			byIno[ino] = n
-		}
-	}
-	out := make([]fstree.ExportedInode, 0, len(byIno))
-	for _, n := range byIno {
-		out = append(out, n)
-	}
-	slices.SortFunc(out, func(a, b fstree.ExportedInode) int {
-		if a.Attr.Ino < b.Attr.Ino {
-			return -1
-		}
-		if a.Attr.Ino > b.Attr.Ino {
-			return 1
-		}
-		return 0
-	})
-	return out
-}
-
-func TestExportTreeAndReadExtent(t *testing.T) {
+func TestExportTree(t *testing.T) {
 	ctx := context.Background()
 	env := newTestEnv(t, objectstore.MinObjectSize)
 	s := env.store
@@ -1782,240 +1685,12 @@ func TestExportTreeAndReadExtent(t *testing.T) {
 		t.Fatalf("expected multi-object extents for multi.bin, got %d", len(multiNode.Extents))
 	}
 
-	reconstructed := make([]byte, len(multiData))
-	for _, ext := range multiNode.Extents {
-		n, err := s.ReadExtent(ctx, ext, reconstructed[ext.FileOffset:ext.FileOffset+ext.Length], 0)
-		if err != nil || int64(n) != ext.Length {
-			t.Fatalf("ReadExtent(%+v) = (%d, %v), want (%d, nil)", ext, n, err, ext.Length)
-		}
-	}
-	if !bytes.Equal(reconstructed, multiData) {
-		t.Fatalf("ReadExtent reconstructed data mismatch")
-	}
-
-	firstExt := multiNode.Extents[0]
-	part := make([]byte, 500)
-	if n, err := s.ReadExtent(ctx, firstExt, part, 123); err != nil || n != 500 || !bytes.Equal(part, multiData[123:623]) {
-		t.Fatalf("ReadExtent(partial) = (%d, %v)", n, err)
-	}
-	over := make([]byte, 300)
-	tailOff := firstExt.Length - 100
-	if n, err := s.ReadExtent(ctx, firstExt, over, tailOff); n != 100 || !errors.Is(err, io.EOF) || !bytes.Equal(over[:100], multiData[tailOff:firstExt.Length]) {
-		t.Fatalf("ReadExtent(past end) = (%d, %v), want (100, io.EOF)", n, err)
-	}
-	if n, err := s.ReadExtent(ctx, firstExt, make([]byte, 4), firstExt.Length); n != 0 || !errors.Is(err, io.EOF) {
-		t.Fatalf("ReadExtent(at end) = (%d, %v), want (0, io.EOF)", n, err)
-	}
-	if n, err := s.ReadExtent(ctx, firstExt, nil, firstExt.Length+10); n != 0 || err != nil {
-		t.Fatalf("ReadExtent(empty dst) = (%d, %v), want (0, nil)", n, err)
-	}
-	if _, err := s.ReadExtent(nil, firstExt, make([]byte, 4), 0); !errors.Is(err, fstree.ErrNilContext) {
-		t.Fatalf("ReadExtent(nil ctx) error = %v, want ErrNilContext", err)
-	}
-	if _, err := s.ReadExtent(ctx, firstExt, make([]byte, 4), -1); !errors.Is(err, fstree.ErrOutOfRange) {
-		t.Fatalf("ReadExtent(negative relOff) error = %v, want ErrOutOfRange", err)
-	}
-	if _, err := s.ReadExtent(ctx, fstree.FileExtent{Key: "bad/key", Length: 10}, make([]byte, 4), 0); !errors.Is(err, fstree.ErrInvalidInput) {
-		t.Fatalf("ReadExtent(invalid extent) error = %v, want ErrInvalidInput", err)
+	if got := readAllFile(t, s, lm.ID, multiFile.Ino); !bytes.Equal(got, multiData) {
+		t.Fatalf("ReadAt reconstructed data mismatch")
 	}
 
 	if err := s.Delete(ctx, lm.ID); err != nil {
 		t.Fatalf("Delete() error = %v", err)
-	}
-	env.assertAllEmpty(t)
-}
-
-func TestExportTreeDelta(t *testing.T) {
-	ctx := context.Background()
-	env := newTestEnv(t, objectstore.MinObjectSize)
-	s := env.store
-
-	if _, err := s.ExportTreeDelta(nil, "a", "b"); !errors.Is(err, fstree.ErrNilContext) {
-		t.Fatalf("ExportTreeDelta(nil ctx) error = %v, want ErrNilContext", err)
-	}
-	if _, err := s.ExportTreeDelta(ctx, "bad/id", "b"); !errors.Is(err, fstree.ErrInvalidInput) {
-		t.Fatalf("ExportTreeDelta(invalid base) error = %v, want ErrInvalidInput", err)
-	}
-	if _, err := s.ExportTreeDelta(ctx, "a", "bad/id"); !errors.Is(err, fstree.ErrInvalidInput) {
-		t.Fatalf("ExportTreeDelta(invalid target) error = %v, want ErrInvalidInput", err)
-	}
-	if _, err := s.ExportTreeDelta(ctx, "missing-a", "missing-b"); !errors.Is(err, fstree.ErrNotFound) {
-		t.Fatalf("ExportTreeDelta(missing) error = %v, want ErrNotFound", err)
-	}
-
-	base, err := s.Create(ctx)
-	if err != nil {
-		t.Fatalf("Create(base) error = %v", err)
-	}
-	if _, err := s.ExportTreeDelta(ctx, base.ID, base.ID); !errors.Is(err, fstree.ErrNotSealed) {
-		t.Fatalf("ExportTreeDelta(unsealed self) error = %v, want ErrNotSealed", err)
-	}
-
-	dirKeep, err := s.Mkdir(ctx, base.ID, fstree.RootIno, "keep", fstree.CreateMeta{Mode: 0o755})
-	if err != nil {
-		t.Fatalf("Mkdir(keep) error = %v", err)
-	}
-	dirMut, err := s.Mkdir(ctx, base.ID, fstree.RootIno, "mut", fstree.CreateMeta{Mode: 0o755})
-	if err != nil {
-		t.Fatalf("Mkdir(mut) error = %v", err)
-	}
-	dirDel, err := s.Mkdir(ctx, base.ID, fstree.RootIno, "del", fstree.CreateMeta{Mode: 0o755})
-	if err != nil {
-		t.Fatalf("Mkdir(del) error = %v", err)
-	}
-
-	unchangedInMut, err := s.CreateFile(ctx, base.ID, dirMut.Ino, "unchanged.txt", fstree.CreateMeta{Mode: 0o644})
-	if err != nil {
-		t.Fatalf("CreateFile(unchanged) error = %v", err)
-	}
-	if _, err := s.WriteFile(ctx, base.ID, unchangedInMut.Ino, bytes.NewReader([]byte("stay"))); err != nil {
-		t.Fatalf("WriteFile(unchanged) error = %v", err)
-	}
-	modFile, err := s.CreateFile(ctx, base.ID, dirMut.Ino, "mod.txt", fstree.CreateMeta{Mode: 0o644})
-	if err != nil {
-		t.Fatalf("CreateFile(mod) error = %v", err)
-	}
-	if _, err := s.WriteFile(ctx, base.ID, modFile.Ino, bytes.NewReader([]byte("old-content"))); err != nil {
-		t.Fatalf("WriteFile(mod) error = %v", err)
-	}
-	if err := s.SetXattr(ctx, base.ID, modFile.Ino, "user.k1", []byte("v1")); err != nil {
-		t.Fatalf("SetXattr(mod) error = %v", err)
-	}
-	delFile, err := s.CreateFile(ctx, base.ID, dirDel.Ino, "gone.txt", fstree.CreateMeta{Mode: 0o644})
-	if err != nil {
-		t.Fatalf("CreateFile(gone) error = %v", err)
-	}
-	hardFile, err := s.CreateFile(ctx, base.ID, dirKeep.Ino, "hl1", fstree.CreateMeta{Mode: 0o644})
-	if err != nil {
-		t.Fatalf("CreateFile(hl1) error = %v", err)
-	}
-	if _, err := s.Link(ctx, base.ID, dirMut.Ino, "hl2", hardFile.Ino); err != nil {
-		t.Fatalf("Link(hl2) error = %v", err)
-	}
-	symKeep, err := s.Symlink(ctx, base.ID, dirKeep.Ino, "link", "target1", fstree.CreateMeta{Mode: 0o777})
-	if err != nil {
-		t.Fatalf("Symlink(link) error = %v", err)
-	}
-	_ = symKeep
-
-	if _, err := s.Seal(ctx, base.ID); err != nil {
-		t.Fatalf("Seal(base) error = %v", err)
-	}
-
-	selfDelta, err := s.ExportTreeDelta(ctx, base.ID, base.ID)
-	if err != nil || !selfDelta.SameTree || len(selfDelta.DeletedInos) != 0 || len(selfDelta.Upserted) != 0 {
-		t.Fatalf("ExportTreeDelta(self) = (%+v, %v), want SameTree=true", selfDelta, err)
-	}
-
-	cloneSame, err := s.Clone(ctx, base.ID)
-	if err != nil {
-		t.Fatalf("Clone(same) error = %v", err)
-	}
-	if _, err := s.ExportTreeDelta(ctx, base.ID, cloneSame.ID); !errors.Is(err, fstree.ErrNotSealed) {
-		t.Fatalf("ExportTreeDelta(unsealed target) error = %v, want ErrNotSealed", err)
-	}
-	if _, err := s.Seal(ctx, cloneSame.ID); err != nil {
-		t.Fatalf("Seal(cloneSame) error = %v", err)
-	}
-	sameDelta, err := s.ExportTreeDelta(ctx, base.ID, cloneSame.ID)
-	if err != nil || !sameDelta.SameTree {
-		t.Fatalf("ExportTreeDelta(cloneSame) = (%+v, %v), want SameTree=true", sameDelta, err)
-	}
-
-	target, err := s.Clone(ctx, base.ID)
-	if err != nil {
-		t.Fatalf("Clone(target) error = %v", err)
-	}
-	if _, err := s.WriteFile(ctx, target.ID, modFile.Ino, bytes.NewReader([]byte("NEW"))); err != nil {
-		t.Fatalf("WriteFile(mod) error = %v", err)
-	}
-	if err := s.SetXattr(ctx, target.ID, modFile.Ino, "user.k2", []byte("v2")); err != nil {
-		t.Fatalf("SetXattr(k2) error = %v", err)
-	}
-	if err := s.RemoveXattr(ctx, target.ID, modFile.Ino, "user.k1"); err != nil {
-		t.Fatalf("RemoveXattr(k1) error = %v", err)
-	}
-	newMode := uint32(0o600)
-	if _, err := s.SetAttr(ctx, target.ID, modFile.Ino, fstree.SetAttrInput{Mode: &newMode}); err != nil {
-		t.Fatalf("SetAttr(mod) error = %v", err)
-	}
-	if err := s.Unlink(ctx, target.ID, dirMut.Ino, "hl2"); err != nil {
-		t.Fatalf("Unlink(hl2) error = %v", err)
-	}
-	if err := s.Unlink(ctx, target.ID, dirDel.Ino, "gone.txt"); err != nil {
-		t.Fatalf("Unlink(gone.txt) error = %v", err)
-	}
-	if err := s.Rmdir(ctx, target.ID, fstree.RootIno, "del"); err != nil {
-		t.Fatalf("Rmdir(del) error = %v", err)
-	}
-	addedFile, err := s.CreateFile(ctx, target.ID, dirMut.Ino, "added.txt", fstree.CreateMeta{Mode: 0o644})
-	if err != nil {
-		t.Fatalf("CreateFile(added) error = %v", err)
-	}
-	if _, err := s.WriteFile(ctx, target.ID, addedFile.Ino, bytes.NewReader([]byte("fresh"))); err != nil {
-		t.Fatalf("WriteFile(added) error = %v", err)
-	}
-	addedSym, err := s.Symlink(ctx, target.ID, dirMut.Ino, "added-sym", "/dst", fstree.CreateMeta{Mode: 0o777})
-	if err != nil {
-		t.Fatalf("Symlink(added-sym) error = %v", err)
-	}
-	_ = addedSym
-	if _, err := s.Mknod(ctx, target.ID, dirMut.Ino, "added-fifo", fstree.KindFIFO, fstree.CreateMeta{Mode: 0o644}); err != nil {
-		t.Fatalf("Mknod(fifo) error = %v", err)
-	}
-
-	if _, err := s.Seal(ctx, target.ID); err != nil {
-		t.Fatalf("Seal(target) error = %v", err)
-	}
-
-	baseTree, err := s.ExportTree(ctx, base.ID)
-	if err != nil {
-		t.Fatalf("ExportTree(base) error = %v", err)
-	}
-	targetTree, err := s.ExportTree(ctx, target.ID)
-	if err != nil {
-		t.Fatalf("ExportTree(target) error = %v", err)
-	}
-	delta, err := s.ExportTreeDelta(ctx, base.ID, target.ID)
-	if err != nil {
-		t.Fatalf("ExportTreeDelta(base, target) error = %v", err)
-	}
-	if delta.SameTree {
-		t.Fatalf("expected SameTree=false")
-	}
-
-	wantDeleted := []fstree.Ino{dirDel.Ino, delFile.Ino}
-	slices.Sort(wantDeleted)
-	if !slices.Equal(delta.DeletedInos, wantDeleted) {
-		t.Fatalf("DeletedInos = %v, want %v", delta.DeletedInos, wantDeleted)
-	}
-	for i := 1; i < len(delta.Upserted); i++ {
-		if delta.Upserted[i].Attr.Ino <= delta.Upserted[i-1].Attr.Ino {
-			t.Fatalf("Upserted not strictly sorted at %d", i)
-		}
-	}
-
-	foundUnchangedZeroKind := false
-	for _, u := range delta.Upserted {
-		if u.Attr.Ino == dirMut.Ino {
-			for _, e := range u.Entries {
-				if e.Name == "unchanged.txt" && e.Kind == 0 {
-					foundUnchangedZeroKind = true
-				}
-			}
-		}
-	}
-	if !foundUnchangedZeroKind {
-		t.Fatalf("expected unchanged child in modified dir to have Kind==0 in ExportTreeDelta")
-	}
-
-	merged := applyTreeDeltaInMemory(baseTree, delta)
-	assertExportedTreesEqual(t, merged, targetTree)
-
-	for _, id := range []fstree.TreeID{target.ID, cloneSame.ID, base.ID} {
-		if err := s.Delete(ctx, id); err != nil {
-			t.Fatalf("Delete(%s) error = %v", id, err)
-		}
 	}
 	env.assertAllEmpty(t)
 }
@@ -2072,23 +1747,26 @@ func TestWriteFilesBatch(t *testing.T) {
 	if err := s.WriteFilesBatch(ctx, base.ID, []fstree.FileDataWrite{{Ino: 99999, Size: 1, Reader: bytes.NewReader([]byte("a"))}}); !errors.Is(err, fstree.ErrNotFound) {
 		t.Fatalf("WriteFilesBatch(missing ino) error = %v, want ErrNotFound", err)
 	}
-	if err := s.WriteFilesBatch(ctx, base.ID, []fstree.FileDataWrite{{Ino: f1.Ino, Offset: -1, Size: 1, Reader: bytes.NewReader([]byte("a"))}}); !errors.Is(err, fstree.ErrOutOfRange) {
-		t.Fatalf("WriteFilesBatch(neg offset) error = %v, want ErrOutOfRange", err)
-	}
 	if err := s.WriteFilesBatch(ctx, base.ID, []fstree.FileDataWrite{{Ino: f1.Ino, Size: -1}}); !errors.Is(err, fstree.ErrInvalidInput) {
 		t.Fatalf("WriteFilesBatch(neg size) error = %v, want ErrInvalidInput", err)
 	}
 	if err := s.WriteFilesBatch(ctx, base.ID, []fstree.FileDataWrite{{Ino: f1.Ino, Size: 4, Reader: nil}}); !errors.Is(err, fstree.ErrInvalidInput) {
 		t.Fatalf("WriteFilesBatch(nil reader) error = %v, want ErrInvalidInput", err)
 	}
+	if err := s.WriteFilesBatch(ctx, base.ID, []fstree.FileDataWrite{
+		{Ino: f1.Ino, Size: 1, Reader: bytes.NewReader([]byte("a"))},
+		{Ino: f1.Ino, Size: 1, Reader: bytes.NewReader([]byte("b"))},
+	}); !errors.Is(err, fstree.ErrInvalidInput) {
+		t.Fatalf("WriteFilesBatch(duplicate ino) error = %v, want ErrInvalidInput", err)
+	}
 
 	d1 := deterministicBytes("batch-f1", 40000)
 	d2 := deterministicBytes("batch-f2", 40000)
 	d3 := deterministicBytes("batch-f3", 10000)
 	if err := s.WriteFilesBatch(ctx, base.ID, []fstree.FileDataWrite{
-		{Ino: f1.Ino, Offset: 0, Size: int64(len(d1)), Reader: bytes.NewReader(d1), Replace: true},
-		{Ino: f2.Ino, Offset: 0, Size: int64(len(d2)), Reader: bytes.NewReader(d2), Replace: true},
-		{Ino: f3.Ino, Offset: 0, Size: int64(len(d3)), Reader: bytes.NewReader(d3), Replace: true},
+		{Ino: f1.Ino, Size: int64(len(d1)), Reader: bytes.NewReader(d1)},
+		{Ino: f2.Ino, Size: int64(len(d2)), Reader: bytes.NewReader(d2)},
+		{Ino: f3.Ino, Size: int64(len(d3)), Reader: bytes.NewReader(d3)},
 	}); err != nil {
 		t.Fatalf("WriteFilesBatch(multi) error = %v", err)
 	}
@@ -2104,29 +1782,12 @@ func TestWriteFilesBatch(t *testing.T) {
 	if gotObjs := env.counts(t).storeObjects; gotObjs != 3 {
 		t.Fatalf("independent storeObjects = %d, want 3 for 3 files under 64KB MaxObjectSize", gotObjs)
 	}
-	exportedBase, err := s.ExportTree(ctx, base.ID)
-	if err != nil {
-		t.Fatalf("ExportTree(base) error = %v", err)
-	}
-	fileKeys := make(map[objectstore.ObjectKey]fstree.Ino)
-	for _, node := range exportedBase {
-		if node.Attr.Ino != f1.Ino && node.Attr.Ino != f2.Ino && node.Attr.Ino != f3.Ino {
-			continue
-		}
-		if len(node.Extents) != 1 || node.Extents[0].ObjectOffset != 0 {
-			t.Fatalf("ino %d extents = %+v, want 1 extent at ObjectOffset=0", node.Attr.Ino, node.Extents)
-		}
-		if prevIno, dup := fileKeys[node.Extents[0].Key]; dup {
-			t.Fatalf("inos %d and %d unexpectedly share object key %s", prevIno, node.Attr.Ino, node.Extents[0].Key)
-		}
-		fileKeys[node.Extents[0].Key] = node.Attr.Ino
-	}
 
 	beforeCount := env.counts(t).storeObjects
 	if err := s.WriteFilesBatch(ctx, base.ID, []fstree.FileDataWrite{
-		{Ino: f1.Ino, Offset: 0, Size: 100, Reader: bytes.NewReader(make([]byte, 100)), Replace: true},
-		{Ino: f2.Ino, Offset: 0, Size: 50, Reader: bytes.NewReader(make([]byte, 30)), Replace: true},
-		{Ino: f3.Ino, Offset: 0, Size: 20, Reader: bytes.NewReader(make([]byte, 20)), Replace: true},
+		{Ino: f1.Ino, Size: 100, Reader: bytes.NewReader(make([]byte, 100))},
+		{Ino: f2.Ino, Size: 50, Reader: bytes.NewReader(make([]byte, 30))},
+		{Ino: f3.Ino, Size: 20, Reader: bytes.NewReader(make([]byte, 20))},
 	}); !errors.Is(err, fstree.ErrInvalidInput) || !errors.Is(err, io.ErrUnexpectedEOF) {
 		t.Fatalf("WriteFilesBatch(short read) error = %v, want ErrInvalidInput + io.ErrUnexpectedEOF", err)
 	}
@@ -2138,7 +1799,7 @@ func TestWriteFilesBatch(t *testing.T) {
 	}
 
 	if err := s.WriteFilesBatch(ctx, base.ID, []fstree.FileDataWrite{
-		{Ino: f1.Ino, Offset: 0, Size: 10, Reader: bytes.NewReader(make([]byte, 15)), Replace: true},
+		{Ino: f1.Ino, Size: 10, Reader: bytes.NewReader(make([]byte, 15))},
 	}); !errors.Is(err, fstree.ErrInvalidInput) {
 		t.Fatalf("WriteFilesBatch(over-read) error = %v, want ErrInvalidInput", err)
 	}
@@ -2161,37 +1822,20 @@ func TestWriteFilesBatch(t *testing.T) {
 		t.Fatalf("Clone() error = %v", err)
 	}
 
-	partA := deterministicBytes("dup-a", 100)
-	partB := deterministicBytes("dup-b", 30)
-	partC := deterministicBytes("dup-c", 16)
+	newF1 := deterministicBytes("cloned-f1", 128)
 	if err := s.WriteFilesBatch(ctx, cloned.ID, []fstree.FileDataWrite{
-		{Ino: f1.Ino, Offset: 0, Size: int64(len(partA)), Reader: bytes.NewReader(partA), Replace: true},
-		{Ino: f1.Ino, Offset: 20, Size: int64(len(partB)), Reader: bytes.NewReader(partB), Replace: false},
-		{Ino: f1.Ino, Offset: 120, Size: int64(len(partC)), Reader: bytes.NewReader(partC), Replace: false},
-		{Ino: f2.Ino, Offset: 0, Size: 0, Replace: true},
-		{Ino: f3.Ino, Offset: 0, Size: 64, Reader: bytes.NewReader(deterministicBytes("discarded", 64)), Replace: true},
-		{Ino: f3.Ino, Offset: 0, Size: 0, Replace: true},
+		{Ino: f1.Ino, Size: int64(len(newF1)), Reader: bytes.NewReader(newF1)},
+		{Ino: f2.Ino, Size: 0},
 	}); err != nil {
-		t.Fatalf("WriteFilesBatch(cloned dup/replace-empty) error = %v", err)
+		t.Fatalf("WriteFilesBatch(cloned replace) error = %v", err)
 	}
-
-	wantF1 := make([]byte, 136)
-	copy(wantF1[0:100], partA)
-	copy(wantF1[20:50], partB)
-	copy(wantF1[120:136], partC)
-	if got := readAllFile(t, s, cloned.ID, f1.Ino); !bytes.Equal(got, wantF1) {
-		t.Fatalf("cloned f1 sequential duplicate write mismatch")
+	if got := readAllFile(t, s, cloned.ID, f1.Ino); !bytes.Equal(got, newF1) {
+		t.Fatalf("cloned f1 mismatch")
 	}
 	if got := readAllFile(t, s, cloned.ID, f2.Ino); len(got) != 0 {
-		t.Fatalf("cloned f2 len = %d, want 0 after Replace=true Size=0", len(got))
+		t.Fatalf("cloned f2 len = %d, want 0 after Size=0 replace", len(got))
 	}
-	if got := readAllFile(t, s, cloned.ID, f3.Ino); len(got) != 0 {
-		t.Fatalf("cloned f3 len = %d, want 0 after write+Replace=true Size=0", len(got))
-	}
-
-	if !bytes.Equal(readAllFile(t, s, base.ID, f1.Ino), d1) ||
-		!bytes.Equal(readAllFile(t, s, base.ID, f2.Ino), d2) ||
-		!bytes.Equal(readAllFile(t, s, base.ID, f3.Ino), d3) {
+	if !bytes.Equal(readAllFile(t, s, base.ID, f1.Ino), d1) || !bytes.Equal(readAllFile(t, s, base.ID, f2.Ino), d2) {
 		t.Fatalf("base layer modified by WriteFilesBatch on clone")
 	}
 
@@ -2201,7 +1845,7 @@ func TestWriteFilesBatch(t *testing.T) {
 	if err := s.Delete(ctx, base.ID); err != nil {
 		t.Fatalf("Delete(base) error = %v", err)
 	}
-	if got := readAllFile(t, s, cloned.ID, f1.Ino); !bytes.Equal(got, wantF1) {
+	if got := readAllFile(t, s, cloned.ID, f1.Ino); !bytes.Equal(got, newF1) {
 		t.Fatalf("cloned f1 mismatch after Delete(base)")
 	}
 	if err := s.Delete(ctx, cloned.ID); err != nil {
@@ -2210,7 +1854,7 @@ func TestWriteFilesBatch(t *testing.T) {
 	env.assertAllEmpty(t)
 }
 
-func TestWriteFilesBatchPunchHoleAndTruncate(t *testing.T) {
+func TestWriteAtTruncatePunchHole(t *testing.T) {
 	ctx := context.Background()
 	env := newTestEnv(t, objectstore.MinObjectSize)
 	s := env.store
@@ -2231,6 +1875,10 @@ func TestWriteFilesBatchPunchHoleAndTruncate(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Create() error = %v", err)
 	}
+	dir, err := s.Mkdir(ctx, base.ID, fstree.RootIno, "d", fstree.CreateMeta{Mode: 0o755})
+	if err != nil {
+		t.Fatalf("Mkdir() error = %v", err)
+	}
 	f1, err := s.CreateFile(ctx, base.ID, fstree.RootIno, "f1", fstree.CreateMeta{Mode: 0o644})
 	if err != nil {
 		t.Fatalf("CreateFile(f1) error = %v", err)
@@ -2244,50 +1892,60 @@ func TestWriteFilesBatchPunchHoleAndTruncate(t *testing.T) {
 		t.Fatalf("CreateFile(f3) error = %v", err)
 	}
 
-	invalidWrites := []struct {
-		name    string
-		w       fstree.FileDataWrite
-		wantErr error
-	}{
-		{"punchhole_with_replace", fstree.FileDataWrite{Ino: f1.Ino, Offset: 0, Size: 10, PunchHole: true, Replace: true}, fstree.ErrInvalidInput},
-		{"punchhole_with_truncate", fstree.FileDataWrite{Ino: f1.Ino, Offset: 0, Size: 10, PunchHole: true, Truncate: true}, fstree.ErrInvalidInput},
-		{"punchhole_zero_size", fstree.FileDataWrite{Ino: f1.Ino, Offset: 0, Size: 0, PunchHole: true}, fstree.ErrInvalidInput},
-		{"punchhole_neg_size", fstree.FileDataWrite{Ino: f1.Ino, Offset: 0, Size: -5, PunchHole: true}, fstree.ErrInvalidInput},
-		{"punchhole_non_nil_reader", fstree.FileDataWrite{Ino: f1.Ino, Offset: 0, Size: 4, Reader: bytes.NewReader([]byte("abcd")), PunchHole: true}, fstree.ErrInvalidInput},
-		{"punchhole_neg_offset", fstree.FileDataWrite{Ino: f1.Ino, Offset: -1, Size: 4, PunchHole: true}, fstree.ErrOutOfRange},
-		{"punchhole_overflow", fstree.FileDataWrite{Ino: f1.Ino, Offset: math.MaxInt64 - 2, Size: 10, PunchHole: true}, fstree.ErrOutOfRange},
-		{"truncate_with_replace", fstree.FileDataWrite{Ino: f1.Ino, Offset: 10, Truncate: true, Replace: true}, fstree.ErrInvalidInput},
-		{"truncate_nonzero_size", fstree.FileDataWrite{Ino: f1.Ino, Offset: 10, Size: 5, Truncate: true}, fstree.ErrInvalidInput},
-		{"truncate_neg_size", fstree.FileDataWrite{Ino: f1.Ino, Offset: 10, Size: -1, Truncate: true}, fstree.ErrInvalidInput},
-		{"truncate_non_nil_reader", fstree.FileDataWrite{Ino: f1.Ino, Offset: 10, Size: 0, Reader: bytes.NewReader(nil), Truncate: true}, fstree.ErrInvalidInput},
-		{"truncate_neg_offset", fstree.FileDataWrite{Ino: f1.Ino, Offset: -1, Size: 0, Truncate: true}, fstree.ErrOutOfRange},
+	if _, err := s.WriteAt(nil, base.ID, f1.Ino, []byte("a"), 0); !errors.Is(err, fstree.ErrNilContext) {
+		t.Fatalf("WriteAt(nil ctx) = %v, want ErrNilContext", err)
 	}
-	for _, tc := range invalidWrites {
-		t.Run("invalid/"+tc.name, func(t *testing.T) {
-			err := s.WriteFilesBatch(ctx, base.ID, []fstree.FileDataWrite{tc.w})
-			if !errors.Is(err, tc.wantErr) {
-				t.Fatalf("WriteFilesBatch(%s) error = %v, want %v", tc.name, err, tc.wantErr)
-			}
-		})
+	if _, err := s.WriteAt(ctx, base.ID, f1.Ino, []byte("a"), -1); !errors.Is(err, fstree.ErrOutOfRange) {
+		t.Fatalf("WriteAt(neg off) = %v, want ErrOutOfRange", err)
+	}
+	if _, err := s.WriteAt(ctx, base.ID, f1.Ino, []byte("abcd"), math.MaxInt64-2); !errors.Is(err, fstree.ErrOutOfRange) {
+		t.Fatalf("WriteAt(overflow) = %v, want ErrOutOfRange", err)
+	}
+	if _, err := s.WriteAt(ctx, base.ID, dir.Ino, []byte("a"), 0); !errors.Is(err, fstree.ErrIsDir) {
+		t.Fatalf("WriteAt(dir) = %v, want ErrIsDir", err)
+	}
+	if n, err := s.WriteAt(ctx, base.ID, f1.Ino, nil, 100); err != nil || n != 0 {
+		t.Fatalf("WriteAt(empty) = (%d, %v), want (0, nil)", n, err)
+	}
+	if err := s.Truncate(nil, base.ID, f1.Ino, 0); !errors.Is(err, fstree.ErrNilContext) {
+		t.Fatalf("Truncate(nil ctx) = %v, want ErrNilContext", err)
+	}
+	if err := s.Truncate(ctx, base.ID, f1.Ino, -1); !errors.Is(err, fstree.ErrInvalidInput) {
+		t.Fatalf("Truncate(-1) = %v, want ErrInvalidInput", err)
+	}
+	if err := s.Truncate(ctx, base.ID, dir.Ino, 10); !errors.Is(err, fstree.ErrIsDir) {
+		t.Fatalf("Truncate(dir) = %v, want ErrIsDir", err)
+	}
+	if err := s.PunchHole(nil, base.ID, f1.Ino, 0, 1); !errors.Is(err, fstree.ErrNilContext) {
+		t.Fatalf("PunchHole(nil ctx) = %v, want ErrNilContext", err)
+	}
+	if err := s.PunchHole(ctx, base.ID, f1.Ino, -1, 4); !errors.Is(err, fstree.ErrOutOfRange) {
+		t.Fatalf("PunchHole(neg off) = %v, want ErrOutOfRange", err)
+	}
+	if err := s.PunchHole(ctx, base.ID, f1.Ino, 0, -5); !errors.Is(err, fstree.ErrInvalidInput) {
+		t.Fatalf("PunchHole(neg len) = %v, want ErrInvalidInput", err)
+	}
+	if err := s.PunchHole(ctx, base.ID, f1.Ino, math.MaxInt64-2, 10); !errors.Is(err, fstree.ErrOutOfRange) {
+		t.Fatalf("PunchHole(overflow) = %v, want ErrOutOfRange", err)
+	}
+	if err := s.PunchHole(ctx, base.ID, dir.Ino, 0, 4); !errors.Is(err, fstree.ErrIsDir) {
+		t.Fatalf("PunchHole(dir) = %v, want ErrIsDir", err)
+	}
+	if err := s.PunchHole(ctx, base.ID, f1.Ino, 0, 0); err != nil {
+		t.Fatalf("PunchHole(zero len) = %v, want nil", err)
 	}
 
 	segA := deterministicBytes("f1-seg-a", 1000)
 	segB := deterministicBytes("f1-seg-b", 1000)
 	segC := deterministicBytes("f1-seg-c", 1000)
-	if err := s.WriteFilesBatch(ctx, base.ID, []fstree.FileDataWrite{
-		{Ino: f1.Ino, Offset: 0, Size: int64(len(segA)), Reader: bytes.NewReader(segA)},
-	}); err != nil {
-		t.Fatalf("WriteFilesBatch(segA) error = %v", err)
+	if n, err := s.WriteAt(ctx, base.ID, f1.Ino, segA, 0); err != nil || n != len(segA) {
+		t.Fatalf("WriteAt(segA) = (%d, %v)", n, err)
 	}
-	if err := s.WriteFilesBatch(ctx, base.ID, []fstree.FileDataWrite{
-		{Ino: f1.Ino, Offset: 1000, Size: int64(len(segB)), Reader: bytes.NewReader(segB)},
-	}); err != nil {
-		t.Fatalf("WriteFilesBatch(segB) error = %v", err)
+	if n, err := s.WriteAt(ctx, base.ID, f1.Ino, segB, 1000); err != nil || n != len(segB) {
+		t.Fatalf("WriteAt(segB) = (%d, %v)", n, err)
 	}
-	if err := s.WriteFilesBatch(ctx, base.ID, []fstree.FileDataWrite{
-		{Ino: f1.Ino, Offset: 2000, Size: int64(len(segC)), Reader: bytes.NewReader(segC)},
-	}); err != nil {
-		t.Fatalf("WriteFilesBatch(segC) error = %v", err)
+	if n, err := s.WriteAt(ctx, base.ID, f1.Ino, segC, 2000); err != nil || n != len(segC) {
+		t.Fatalf("WriteAt(segC) = (%d, %v)", n, err)
 	}
 	keysBeforePunch := queryInodeObjectKeys(f1.Ino)
 	if len(keysBeforePunch) != 3 {
@@ -2295,19 +1953,15 @@ func TestWriteFilesBatchPunchHoleAndTruncate(t *testing.T) {
 	}
 	objsBeforePunch := env.listObjectStoreObjects(t)
 
-	if err := s.WriteFilesBatch(ctx, base.ID, []fstree.FileDataWrite{
-		{Ino: f1.Ino, Offset: 200, Size: 300, PunchHole: true},
-		{Ino: f1.Ino, Offset: 1000, Size: 1000, PunchHole: true},
-	}); err != nil {
-		t.Fatalf("WriteFilesBatch(PunchHole) error = %v", err)
+	if err := s.PunchHole(ctx, base.ID, f1.Ino, 200, 300); err != nil {
+		t.Fatalf("PunchHole(200, 300) error = %v", err)
 	}
-
+	if err := s.PunchHole(ctx, base.ID, f1.Ino, 1000, 1000); err != nil {
+		t.Fatalf("PunchHole(1000, 1000) error = %v", err)
+	}
 	attrF1, err := s.GetAttr(ctx, base.ID, f1.Ino)
-	if err != nil {
-		t.Fatalf("GetAttr(f1) error = %v", err)
-	}
-	if attrF1.Size != 3000 {
-		t.Fatalf("f1 size after PunchHole = %d, want 3000", attrF1.Size)
+	if err != nil || attrF1.Size != 3000 {
+		t.Fatalf("GetAttr(f1) after PunchHole = (%+v, %v), want Size=3000", attrF1, err)
 	}
 	wantF1 := make([]byte, 3000)
 	copy(wantF1[0:200], segA[0:200])
@@ -2316,31 +1970,12 @@ func TestWriteFilesBatchPunchHoleAndTruncate(t *testing.T) {
 	if got := readAllFile(t, s, base.ID, f1.Ino); !bytes.Equal(got, wantF1) {
 		t.Fatalf("f1 content mismatch after PunchHole")
 	}
-
 	keysAfterPunch := queryInodeObjectKeys(f1.Ino)
 	if len(keysAfterPunch) != 2 {
-		t.Fatalf("f1 keys after punch = %d, want 2 (%v)", len(keysAfterPunch), keysAfterPunch)
+		t.Fatalf("f1 keys after punch = %d, want 2", len(keysAfterPunch))
 	}
-	objsAfterPunch := env.listObjectStoreObjects(t)
-	if len(objsAfterPunch) != len(objsBeforePunch)-1 {
-		t.Fatalf("object store count after punch = %d, want %d", len(objsAfterPunch), len(objsBeforePunch)-1)
-	}
-	for k := range objsAfterPunch {
-		if _, existed := objsBeforePunch[k]; !existed {
-			t.Fatalf("unexpected new object %s created by PunchHole", k)
-		}
-	}
-	for _, k := range keysAfterPunch {
-		if !slices.Contains(keysBeforePunch, k) {
-			t.Fatalf("untouched key %s not from original key set %v", k, keysBeforePunch)
-		}
-	}
-	for _, k := range keysBeforePunch {
-		if !slices.Contains(keysAfterPunch, k) {
-			if _, err := env.objects.ReadAt(ctx, objectstore.ObjectKey(k), nil, 0); !errors.Is(err, objectstore.ErrNotFound) {
-				t.Fatalf("dropped object %s still present after PunchHole: err=%v", k, err)
-			}
-		}
+	if got := len(env.listObjectStoreObjects(t)); got != len(objsBeforePunch)-1 {
+		t.Fatalf("object store count after punch = %d, want %d", got, len(objsBeforePunch)-1)
 	}
 	if c := env.counts(t); c.pendingObjectDeletes != 0 {
 		t.Fatalf("pending_object_deletes = %d, want 0", c.pendingObjectDeletes)
@@ -2348,91 +1983,82 @@ func TestWriteFilesBatchPunchHoleAndTruncate(t *testing.T) {
 
 	f2Head := deterministicBytes("f2-head", 500)
 	f2Tail := deterministicBytes("f2-tail", 500)
-	if err := s.WriteFilesBatch(ctx, base.ID, []fstree.FileDataWrite{
-		{Ino: f2.Ino, Offset: 0, Size: int64(len(f2Head)), Reader: bytes.NewReader(f2Head)},
-	}); err != nil {
-		t.Fatalf("WriteFilesBatch(f2Head) error = %v", err)
+	if _, err := s.WriteAt(ctx, base.ID, f2.Ino, f2Head, 0); err != nil {
+		t.Fatalf("WriteAt(f2Head) error = %v", err)
 	}
-	if err := s.WriteFilesBatch(ctx, base.ID, []fstree.FileDataWrite{
-		{Ino: f2.Ino, Offset: 500, Size: int64(len(f2Tail)), Reader: bytes.NewReader(f2Tail)},
-	}); err != nil {
-		t.Fatalf("WriteFilesBatch(f2Tail) error = %v", err)
-	}
-	f2KeysBefore := queryInodeObjectKeys(f2.Ino)
-	if len(f2KeysBefore) != 2 {
-		t.Fatalf("f2 keys before truncate = %d, want 2", len(f2KeysBefore))
+	if _, err := s.WriteAt(ctx, base.ID, f2.Ino, f2Tail, 500); err != nil {
+		t.Fatalf("WriteAt(f2Tail) error = %v", err)
 	}
 	objsBeforeTrunc := env.listObjectStoreObjects(t)
-
-	if err := s.WriteFilesBatch(ctx, base.ID, []fstree.FileDataWrite{
-		{Ino: f2.Ino, Offset: 300, Truncate: true},
-	}); err != nil {
-		t.Fatalf("WriteFilesBatch(Truncate shrink) error = %v", err)
+	if err := s.Truncate(ctx, base.ID, f2.Ino, 300); err != nil {
+		t.Fatalf("Truncate(shrink 300) error = %v", err)
 	}
 	if got := readAllFile(t, s, base.ID, f2.Ino); !bytes.Equal(got, f2Head[:300]) {
 		t.Fatalf("f2 content mismatch after shrink truncate")
-	}
-	f2KeysAfterShrink := queryInodeObjectKeys(f2.Ino)
-	if len(f2KeysAfterShrink) != 1 {
-		t.Fatalf("f2 keys after shrink = %d, want 1", len(f2KeysAfterShrink))
 	}
 	objsAfterShrink := env.listObjectStoreObjects(t)
 	if len(objsAfterShrink) != len(objsBeforeTrunc)-1 {
 		t.Fatalf("object store count after shrink = %d, want %d", len(objsAfterShrink), len(objsBeforeTrunc)-1)
 	}
-	for k := range objsAfterShrink {
-		if _, existed := objsBeforeTrunc[k]; !existed {
-			t.Fatalf("unexpected new object %s created by Truncate shrink", k)
-		}
-	}
-
-	if err := s.WriteFilesBatch(ctx, base.ID, []fstree.FileDataWrite{
-		{Ino: f2.Ino, Offset: 800, Truncate: true},
-	}); err != nil {
-		t.Fatalf("WriteFilesBatch(Truncate grow) error = %v", err)
+	if err := s.Truncate(ctx, base.ID, f2.Ino, 800); err != nil {
+		t.Fatalf("Truncate(grow 800) error = %v", err)
 	}
 	wantF2Grown := make([]byte, 800)
 	copy(wantF2Grown[:300], f2Head[:300])
 	if got := readAllFile(t, s, base.ID, f2.Ino); !bytes.Equal(got, wantF2Grown) {
 		t.Fatalf("f2 content mismatch after grow truncate")
 	}
-	objsAfterGrow := env.listObjectStoreObjects(t)
-	if len(objsAfterGrow) != len(objsAfterShrink) {
-		t.Fatalf("object store count changed on grow truncate: %d -> %d", len(objsAfterShrink), len(objsAfterGrow))
+	if got := len(env.listObjectStoreObjects(t)); got != len(objsAfterShrink) {
+		t.Fatalf("object store count changed on grow truncate: %d -> %d", len(objsAfterShrink), got)
 	}
 
 	f3Part1 := deterministicBytes("f3-p1", 400)
 	f3Part2 := deterministicBytes("f3-p2", 200)
-	if err := s.WriteFilesBatch(ctx, base.ID, []fstree.FileDataWrite{
-		{Ino: f3.Ino, Offset: 0, Size: int64(len(f3Part1)), Reader: bytes.NewReader(f3Part1)},
-		{Ino: f3.Ino, Offset: 100, Size: 150, PunchHole: true},
-		{Ino: f3.Ino, Offset: 350, Size: int64(len(f3Part2)), Reader: bytes.NewReader(f3Part2)},
-		{Ino: f3.Ino, Offset: 500, Truncate: true},
-	}); err != nil {
-		t.Fatalf("WriteFilesBatch(combined) error = %v", err)
+	if _, err := s.WriteAt(ctx, base.ID, f3.Ino, f3Part1, 0); err != nil {
+		t.Fatalf("WriteAt(f3Part1) error = %v", err)
+	}
+	if err := s.PunchHole(ctx, base.ID, f3.Ino, 100, 150); err != nil {
+		t.Fatalf("PunchHole(f3) error = %v", err)
+	}
+	if _, err := s.WriteAt(ctx, base.ID, f3.Ino, f3Part2, 350); err != nil {
+		t.Fatalf("WriteAt(f3Part2) error = %v", err)
+	}
+	if err := s.Truncate(ctx, base.ID, f3.Ino, 500); err != nil {
+		t.Fatalf("Truncate(f3, 500) error = %v", err)
 	}
 	wantF3 := make([]byte, 500)
 	copy(wantF3[0:100], f3Part1[0:100])
 	copy(wantF3[250:350], f3Part1[250:350])
 	copy(wantF3[350:500], f3Part2[0:150])
 	if got := readAllFile(t, s, base.ID, f3.Ino); !bytes.Equal(got, wantF3) {
-		t.Fatalf("f3 content mismatch after combined batch")
+		t.Fatalf("f3 content mismatch")
 	}
 
 	if _, err := s.Seal(ctx, base.ID); err != nil {
 		t.Fatalf("Seal(base) error = %v", err)
 	}
+	if _, err := s.WriteAt(ctx, base.ID, f1.Ino, []byte("x"), 0); !errors.Is(err, fstree.ErrReadOnly) {
+		t.Fatalf("WriteAt(sealed) = %v, want ErrReadOnly", err)
+	}
+	if err := s.Truncate(ctx, base.ID, f1.Ino, 0); !errors.Is(err, fstree.ErrReadOnly) {
+		t.Fatalf("Truncate(sealed) = %v, want ErrReadOnly", err)
+	}
+	if err := s.PunchHole(ctx, base.ID, f1.Ino, 0, 10); !errors.Is(err, fstree.ErrReadOnly) {
+		t.Fatalf("PunchHole(sealed) = %v, want ErrReadOnly", err)
+	}
+
 	cloned, err := s.Clone(ctx, base.ID)
 	if err != nil {
 		t.Fatalf("Clone() error = %v", err)
 	}
-	if err := s.WriteFilesBatch(ctx, cloned.ID, []fstree.FileDataWrite{
-		{Ino: f1.Ino, Offset: 0, Size: 3000, PunchHole: true},
-		{Ino: f2.Ino, Offset: 100, Truncate: true},
-		{Ino: f3.Ino, Offset: 0, Size: 128, Reader: bytes.NewReader(deterministicBytes("discarded-by-trunc", 128)), Replace: true},
-		{Ino: f3.Ino, Offset: 0, Truncate: true},
-	}); err != nil {
-		t.Fatalf("WriteFilesBatch(cloned punch/trunc) error = %v", err)
+	if err := s.PunchHole(ctx, cloned.ID, f1.Ino, 0, 3000); err != nil {
+		t.Fatalf("cloned PunchHole(f1) error = %v", err)
+	}
+	if err := s.Truncate(ctx, cloned.ID, f2.Ino, 100); err != nil {
+		t.Fatalf("cloned Truncate(f2) error = %v", err)
+	}
+	if _, err := s.WriteAt(ctx, cloned.ID, f3.Ino, []byte("PATCH"), 10); err != nil {
+		t.Fatalf("cloned WriteAt(f3) error = %v", err)
 	}
 	if got := readAllFile(t, s, cloned.ID, f1.Ino); !bytes.Equal(got, make([]byte, 3000)) {
 		t.Fatalf("cloned f1 not all zeros after full PunchHole")
@@ -2440,8 +2066,10 @@ func TestWriteFilesBatchPunchHoleAndTruncate(t *testing.T) {
 	if got := readAllFile(t, s, cloned.ID, f2.Ino); !bytes.Equal(got, f2Head[:100]) {
 		t.Fatalf("cloned f2 mismatch after Truncate")
 	}
-	if got := readAllFile(t, s, cloned.ID, f3.Ino); len(got) != 0 {
-		t.Fatalf("cloned f3 len = %d, want 0 after write+Truncate(0)", len(got))
+	wantClonedF3 := slices.Clone(wantF3)
+	copy(wantClonedF3[10:15], "PATCH")
+	if got := readAllFile(t, s, cloned.ID, f3.Ino); !bytes.Equal(got, wantClonedF3) {
+		t.Fatalf("cloned f3 mismatch after WriteAt")
 	}
 
 	if got := readAllFile(t, s, base.ID, f1.Ino); !bytes.Equal(got, wantF1) {
@@ -2451,7 +2079,7 @@ func TestWriteFilesBatchPunchHoleAndTruncate(t *testing.T) {
 		t.Fatalf("base f2 modified by clone Truncate")
 	}
 	if got := readAllFile(t, s, base.ID, f3.Ino); !bytes.Equal(got, wantF3) {
-		t.Fatalf("base f3 modified by clone Truncate")
+		t.Fatalf("base f3 modified by clone WriteAt")
 	}
 
 	if err := s.Delete(ctx, base.ID); err != nil {

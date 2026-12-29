@@ -211,17 +211,16 @@ func (s *Store) acquireMountInfo(ctx context.Context, opts AcquireMountOptions) 
 		}
 
 		mountRow, err = q.InsertMount(ctx, sqlcgen.InsertMountParams{
-			ID:             string(mountID),
-			VolumeID:       string(opts.VolumeID),
-			Branch:         branchArg,
-			Mode:           string(opts.Mode),
-			HolderID:       opts.HolderID,
-			CreatedAtNs:    now,
-			HeartbeatAtNs:  now,
-			ExpiresAtNs:    now + ttl.Nanoseconds(),
-			CommitID:       commitArg,
+			ID:            string(mountID),
+			VolumeID:      string(opts.VolumeID),
+			Branch:        branchArg,
+			Mode:          string(opts.Mode),
+			HolderID:      opts.HolderID,
+			CreatedAtNs:   now,
+			HeartbeatAtNs: now,
+			ExpiresAtNs:   now + ttl.Nanoseconds(),
+			CommitID:      commitArg,
 			PinnedTreeID:  pinnedTreeID,
-			StagingTreeID: "",
 		})
 		if isUniqueViolation(err) {
 			return ErrMountActive
@@ -334,14 +333,14 @@ func (s *Store) releaseMount(ctx context.Context, id MountID) error {
 		if _, err := q.GetVolumeForUpdate(ctx, m.VolumeID); err != nil {
 			return mapNotFoundErr(err)
 		}
-		delRow, err := q.DeleteMount(ctx, string(id))
+		pinnedTreeID, err := q.DeleteMount(ctx, string(id))
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
 		if err != nil {
 			return err
 		}
-		reclaim, err = collectUnreferencedTreesTx(ctx, q, []string{delRow.StagingTreeID, delRow.PinnedTreeID}, s.nowUnixNano())
+		reclaim, err = collectUnreferencedTreesTx(ctx, q, []string{pinnedTreeID}, s.nowUnixNano())
 		return err
 	})
 	if err != nil {
@@ -352,23 +351,14 @@ func (s *Store) releaseMount(ctx context.Context, id MountID) error {
 }
 
 func expireMountsAndCollectUnreferencedTx(ctx context.Context, q *sqlcgen.Queries, now int64) ([]string, error) {
-	rows, err := q.DeleteExpiredMounts(ctx, now)
+	pinnedTreeIDs, err := q.DeleteExpiredMounts(ctx, now)
 	if err != nil {
 		return nil, err
 	}
-	if len(rows) == 0 {
+	if len(pinnedTreeIDs) == 0 {
 		return nil, nil
 	}
-	candidates := make([]string, 0, len(rows)*2)
-	for _, r := range rows {
-		if r.StagingTreeID != "" {
-			candidates = append(candidates, r.StagingTreeID)
-		}
-		if r.PinnedTreeID != "" {
-			candidates = append(candidates, r.PinnedTreeID)
-		}
-	}
-	return collectUnreferencedTreesTx(ctx, q, candidates, now)
+	return collectUnreferencedTreesTx(ctx, q, pinnedTreeIDs, now)
 }
 
 func collectUnreferencedTreesTx(ctx context.Context, q *sqlcgen.Queries, candidates []string, now int64) ([]string, error) {

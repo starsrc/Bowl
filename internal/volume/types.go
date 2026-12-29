@@ -31,13 +31,6 @@ const (
 type DiffEntry = fstree.DiffEntry
 type TreeID = fstree.TreeID
 
-type Kind string
-
-const (
-	KindData   Kind = "data"
-	KindRootfs Kind = "rootfs"
-)
-
 type MountMode string
 
 const (
@@ -55,21 +48,9 @@ type Quota struct {
 	MaxFiles int64
 }
 
-type ComposedSource struct {
-	BaseTreeID  TreeID
-	BaseUsage   Usage
-	ImageRef    string
-	LayerRefs   []string
-	RuntimeJSON []byte
-}
-
 type Volume struct {
 	ID            VolumeID
 	Name          string
-	Kind          Kind
-	ImageRef      string
-	LayerRefs     []string
-	RuntimeJSON   []byte
 	DefaultBranch string
 	Quota         Quota
 	CreatedAt     time.Time

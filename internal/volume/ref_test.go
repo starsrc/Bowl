@@ -54,7 +54,6 @@ func TestBranchesResolveRefAndSyncReclaim(t *testing.T) {
 			t.Errorf("GetCommit(f2) = (%s, %v), want (%s, nil)", got.ID, err, f2.ID)
 		}
 		env.assertLayerExists(t, f2.TreeID)
-		env.assertCacheExists(t, f2.TreeID)
 	})
 
 	t.Run("ResetWithPruneReclaims", func(t *testing.T) {
@@ -68,7 +67,6 @@ func TestBranchesResolveRefAndSyncReclaim(t *testing.T) {
 				t.Errorf("GetCommit(%s) after prune error = %v, want ErrNotFound", c.Message, err)
 			}
 			env.assertLayerMissing(t, c.TreeID)
-			env.assertCacheMissing(t, c.TreeID)
 		}
 		env.assertLayerExists(t, c1.TreeID)
 		env.assertLayerExists(t, c0.TreeID)
@@ -81,7 +79,6 @@ func TestBranchesResolveRefAndSyncReclaim(t *testing.T) {
 			t.Fatalf("DeleteBranch(feature) error = %v", err)
 		}
 		env.assertLayerMissing(t, f3.TreeID)
-		env.assertCacheMissing(t, f3.TreeID)
 		for _, id := range []fstree.TreeID{c1.TreeID, c0.TreeID} {
 			env.assertLayerExists(t, id)
 		}

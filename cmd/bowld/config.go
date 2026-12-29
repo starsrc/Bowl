@@ -36,6 +36,7 @@ var bowldFlagKeyMap = map[string]string{
 	"volume-max-cached-images":                "volume.max_cached_images",
 	"volume-default-max-bytes":                "volume.default_max_bytes",
 	"volume-pending-delete-grace":             "volume.pending_delete_grace",
+	"layer-cache-dir":                         "layer.cache_dir",
 	"log-level":                               "logging.level",
 	"log-format":                              "logging.format",
 	"observability-admin-addr":                "observability.admin_addr",
@@ -73,6 +74,8 @@ func parseConfigWithOptions(args []string, lookupEnv func(string) (string, bool)
 	fs.IntVar(&cfg.Volume.MaxCachedImages, "volume-max-cached-images", defaults.Volume.MaxCachedImages, "Maximum idle cached ext4 block images")
 	fs.Int64Var(&cfg.Volume.DefaultMaxBytes, "volume-default-max-bytes", defaults.Volume.DefaultMaxBytes, "Default maximum volume size in bytes")
 	fs.DurationVar(&cfg.Volume.PendingDeleteGrace, "volume-pending-delete-grace", defaults.Volume.PendingDeleteGrace, "Grace period before deleting unreferenced tree objects (0 disables)")
+
+	fs.StringVar(&cfg.Layer.CacheDir, "layer-cache-dir", defaults.Layer.CacheDir, "Directory for local OCI layer blob cache (default: <data-dir>/layers)")
 
 	fs.StringVar(&cfg.Logging.Level, "log-level", defaults.Logging.Level, "Log level: debug, info, warn, or error")
 	fs.StringVar(&cfg.Logging.Format, "log-format", defaults.Logging.Format, "Log format: json or text")

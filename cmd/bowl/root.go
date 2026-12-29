@@ -82,6 +82,7 @@ func newRoot(deps Deps) (*app, *cobra.Command) {
 		a.newVersionCmd(),
 		a.newHealthCmd(),
 		a.newVolumeCmd(),
+		a.newLayerCmd(),
 	)
 
 	return a, cmd

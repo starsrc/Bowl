@@ -18,6 +18,8 @@ tags:
     description: Health checks
   - name: Volumes
     description: Durable versioned volumes, branches, commits, diff, merge, and direct filesystem access
+  - name: Layers
+    description: OCI 1.1 Artifact & container image layers (pull, push, pack, extract, export, prune)
   - name: Mounts
     description: Active mount lease inspection
 
@@ -558,6 +560,192 @@ paths:
         default:
           $ref: "#/components/responses/Error"
 
+  /v1/layers:
+    get:
+      tags: [Layers]
+      operationId: listLayers
+      summary: List cached OCI 1.1 layers
+      parameters:
+        - name: kind
+          in: query
+          required: false
+          schema:
+            $ref: "#/components/schemas/LayerKind"
+      responses:
+        "200":
+          description: Cached layers
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/LayerInfo"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /v1/layers/pull:
+    post:
+      tags: [Layers]
+      operationId: pullLayer
+      summary: Pull an OCI image, Bowl layer artifact, or GitHub Release (.oci.tar)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PullLayerRequest"
+      responses:
+        "200":
+          description: Pulled layer artifact
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LayerInfo"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /v1/layers/push:
+    post:
+      tags: [Layers]
+      operationId: pushLayer
+      summary: Push a cached Bowl layer artifact to an OCI 1.1 registry
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PushLayerRequest"
+      responses:
+        "200":
+          description: Pushed manifest digest
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PushLayerResponse"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /v1/layers/pack:
+    post:
+      tags: [Layers]
+      operationId: packLayer
+      summary: Pack a local directory with bowl-layer.yaml into a Bowl OCI 1.1 layer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PackLayerRequest"
+      responses:
+        "201":
+          description: Packed layer artifact
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LayerInfo"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /v1/layers/extract:
+    post:
+      tags: [Layers]
+      operationId: extractLayer
+      summary: Extract a Bowl OCI 1.1 layer from a volume commit (whole, subpath, or diff)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ExtractLayerRequest"
+      responses:
+        "201":
+          description: Extracted layer artifact
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LayerInfo"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /v1/layers/export:
+    post:
+      tags: [Layers]
+      operationId: exportLayer
+      summary: Export a cached layer as a portable OCI Image Layout archive (.oci.tar)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ExportLayerRequest"
+      responses:
+        "200":
+          description: Exported archive metadata
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ExportLayerResponse"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /v1/layers/prune:
+    post:
+      tags: [Layers]
+      operationId: pruneLayers
+      summary: Garbage-collect unreferenced layer blobs and optional compose cache entries
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PruneLayersRequest"
+      responses:
+        "200":
+          description: Prune summary
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PruneLayersResponse"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /v1/layers/{ref}:
+    parameters:
+      - name: ref
+        in: path
+        required: true
+        description: Layer digest or reference (for refs containing '/', use path 'ref' with query parameter '?ref=...')
+        schema:
+          type: string
+      - name: ref
+        in: query
+        required: false
+        description: Optional full layer reference (e.g. oci://ubuntu:24.04 or local://uv:0.6.12)
+        schema:
+          type: string
+    get:
+      tags: [Layers]
+      operationId: getLayer
+      summary: Inspect a cached layer artifact
+      responses:
+        "200":
+          description: Layer artifact metadata
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LayerInfo"
+        default:
+          $ref: "#/components/responses/Error"
+    delete:
+      tags: [Layers]
+      operationId: deleteLayer
+      summary: Remove a cached layer reference
+      responses:
+        "204":
+          description: Layer reference deleted
+        default:
+          $ref: "#/components/responses/Error"
+
 components:
   parameters:
     VolumeID:
@@ -609,6 +797,8 @@ components:
         - mount_active
         - quota_exceeded
         - integrity_mismatch
+        - policy_violation
+        - incompatible
         - unsupported
         - internal
 
@@ -701,6 +891,236 @@ components:
       type: string
       enum: [data, rootfs]
 
+    LayerKind:
+      type: string
+      enum: [rootfs, tool, data]
+
+    LayerMountSpec:
+      type: object
+      required: [ref]
+      properties:
+        ref:
+          type: string
+        mount_path:
+          type: string
+        strategy:
+          type: string
+          enum: [strict, overwrite, patch]
+
+    LayerCompatInfo:
+      type: object
+      properties:
+        os:
+          type: string
+        arch:
+          type: string
+        abi:
+          type: string
+
+    LayerRuntimeInfo:
+      type: object
+      properties:
+        path:
+          type: array
+          items:
+            type: string
+        env:
+          type: object
+          additionalProperties:
+            type: string
+        workdir:
+          type: string
+        user:
+          type: string
+
+    LayerProvenanceInfo:
+      type: object
+      properties:
+        source:
+          type: string
+        from_volume:
+          type: string
+        from_commit:
+          type: string
+        from_base_commit:
+          type: string
+        extract_mode:
+          type: string
+        subpath:
+          type: string
+        created_at:
+          type: string
+
+    LayerInfo:
+      type: object
+      required: [digest, media_type, config_digest, kind, name, version, prefix, compat, layer_digests, total_size, refs, created_at]
+      properties:
+        digest:
+          type: string
+        media_type:
+          type: string
+        artifact_type:
+          type: string
+        config_digest:
+          type: string
+        kind:
+          $ref: "#/components/schemas/LayerKind"
+        name:
+          type: string
+        version:
+          type: string
+        prefix:
+          type: string
+        compat:
+          $ref: "#/components/schemas/LayerCompatInfo"
+        runtime:
+          $ref: "#/components/schemas/LayerRuntimeInfo"
+        provenance:
+          $ref: "#/components/schemas/LayerProvenanceInfo"
+        detected_abi:
+          type: string
+        layer_digests:
+          type: array
+          items:
+            type: string
+        total_size:
+          type: integer
+          format: int64
+        refs:
+          type: array
+          items:
+            type: string
+        created_at:
+          type: string
+          format: date-time
+
+    PullLayerRequest:
+      type: object
+      required: [ref]
+      properties:
+        ref:
+          type: string
+        os:
+          type: string
+        arch:
+          type: string
+        plain_http:
+          type: boolean
+        username:
+          type: string
+        password:
+          type: string
+
+    PushLayerRequest:
+      type: object
+      required: [local_ref, target_ref]
+      properties:
+        local_ref:
+          type: string
+        target_ref:
+          type: string
+        plain_http:
+          type: boolean
+        username:
+          type: string
+        password:
+          type: string
+
+    PushLayerResponse:
+      type: object
+      required: [digest, target_ref]
+      properties:
+        digest:
+          type: string
+        target_ref:
+          type: string
+
+    PackLayerRequest:
+      type: object
+      required: [dir]
+      properties:
+        dir:
+          type: string
+        manifest_path:
+          type: string
+        ref:
+          type: string
+
+    ExtractLayerRequest:
+      type: object
+      required: [volume_id, ref, name, version]
+      properties:
+        volume_id:
+          type: string
+        ref:
+          type: string
+        base_ref:
+          type: string
+        mode:
+          type: string
+          enum: [whole, subpath, diff]
+        subpath:
+          type: string
+        kind:
+          $ref: "#/components/schemas/LayerKind"
+        name:
+          type: string
+        version:
+          type: string
+        prefix:
+          type: string
+        compat:
+          $ref: "#/components/schemas/LayerCompatInfo"
+        runtime:
+          $ref: "#/components/schemas/LayerRuntimeInfo"
+        compression:
+          type: string
+        target_ref:
+          type: string
+
+    ExportLayerRequest:
+      type: object
+      required: [ref, dest_path]
+      properties:
+        ref:
+          type: string
+        dest_path:
+          type: string
+
+    ExportLayerResponse:
+      type: object
+      required: [ref, dest_path]
+      properties:
+        ref:
+          type: string
+        dest_path:
+          type: string
+
+    PruneLayersRequest:
+      type: object
+      properties:
+        evict_compose_cache:
+          type: boolean
+        keep_compose_entries:
+          type: integer
+
+    PruneLayersResponse:
+      type: object
+      required: [deleted_artifacts, deleted_blobs, reclaimed_bytes, evicted_compose_entries]
+      properties:
+        deleted_artifacts:
+          type: integer
+          format: int64
+        deleted_blobs:
+          type: integer
+          format: int64
+        reclaimed_bytes:
+          type: integer
+          format: int64
+        evicted_compose_entries:
+          type: integer
+          format: int64
+
     FileKind:
       type: string
       enum: [dir, regular, symlink, fifo, char, block, socket]
@@ -718,6 +1138,20 @@ components:
           type: string
         kind:
           $ref: "#/components/schemas/VolumeKind"
+        rootfs:
+          type: string
+        layers:
+          type: array
+          items:
+            $ref: "#/components/schemas/LayerMountSpec"
+        os:
+          type: string
+        arch:
+          type: string
+        env_overrides:
+          type: object
+          additionalProperties:
+            type: string
         default_branch:
           type: string
         quota:
@@ -748,6 +1182,12 @@ components:
           $ref: "#/components/schemas/VolumeKind"
         image_ref:
           type: string
+        layer_refs:
+          type: array
+          items:
+            type: string
+        runtime:
+          $ref: "#/components/schemas/LayerRuntimeInfo"
         default_branch:
           type: string
         quota:

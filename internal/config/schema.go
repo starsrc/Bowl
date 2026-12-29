@@ -39,6 +39,7 @@ type Config struct {
 	Database      DatabaseConfig      `mapstructure:"database"`
 	ObjectStore   ObjectStoreConfig   `mapstructure:"objectstore"`
 	Volume        VolumeConfig        `mapstructure:"volume"`
+	Layer         LayerConfig         `mapstructure:"layer"`
 	Logging       LoggingConfig       `mapstructure:"logging"`
 	Observability ObservabilityConfig `mapstructure:"observability"`
 	Client        ClientConfig        `mapstructure:"client"`
@@ -64,6 +65,10 @@ type VolumeConfig struct {
 	MaxCachedImages    int           `mapstructure:"max_cached_images"`
 	DefaultMaxBytes    int64         `mapstructure:"default_max_bytes"`
 	PendingDeleteGrace time.Duration `mapstructure:"pending_delete_grace"`
+}
+
+type LayerConfig struct {
+	CacheDir string `mapstructure:"cache_dir"`
 }
 
 type LoggingConfig struct {
@@ -125,6 +130,16 @@ func (c Config) EffectiveVolumeBlockDataDir() string {
 	return ""
 }
 
+func (c Config) EffectiveLayerCacheDir() string {
+	if v := strings.TrimSpace(c.Layer.CacheDir); v != "" {
+		return v
+	}
+	if d := strings.TrimSpace(c.DataDir); d != "" {
+		return filepath.Join(d, "layers")
+	}
+	return ""
+}
+
 func (c *Config) Normalize() {
 	c.trimStrings()
 	c.Logging.Level = strings.ToLower(c.Logging.Level)
@@ -143,6 +158,7 @@ func (c *Config) trimStrings() {
 	c.ListenAddr = strings.TrimSpace(c.ListenAddr)
 	c.Database.URL = strings.TrimSpace(c.Database.URL)
 	c.Volume.BlockDataDir = strings.TrimSpace(c.Volume.BlockDataDir)
+	c.Layer.CacheDir = strings.TrimSpace(c.Layer.CacheDir)
 	c.Logging.Level = strings.TrimSpace(c.Logging.Level)
 	c.Logging.Format = strings.TrimSpace(c.Logging.Format)
 	c.Observability.AdminAddr = strings.TrimSpace(c.Observability.AdminAddr)

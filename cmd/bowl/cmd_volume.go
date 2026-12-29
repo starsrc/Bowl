@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"strconv"
+	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -40,12 +41,31 @@ func (a *app) newVolumeCmd() *cobra.Command {
 
 func (a *app) newVolumeCreateCmd() *cobra.Command {
 	var req api.CreateVolumeRequest
+	var layerSpecs []string
+	var envOverrides []string
 
 	cmd := &cobra.Command{
 		Use:   "create",
-		Short: "Create a volume",
+		Short: "Create a volume (empty or composed from rootfs + layers)",
 		Args:  cobra.NoArgs,
 		RunE: a.run(func(cmd *cobra.Command, _ []string, c *client.Client) error {
+			if len(layerSpecs) > 0 {
+				req.Layers = make([]api.LayerMountSpec, 0, len(layerSpecs))
+				for _, raw := range layerSpecs {
+					lm, err := parseLayerMountFlag(raw)
+					if err != nil {
+						return err
+					}
+					req.Layers = append(req.Layers, lm)
+				}
+			}
+			if len(envOverrides) > 0 {
+				envMap, err := parseKeyValueFlags(envOverrides)
+				if err != nil {
+					return err
+				}
+				req.EnvOverrides = envMap
+			}
 			resp, err := c.CreateVolume(cmd.Context(), req)
 			if err != nil {
 				return err
@@ -56,18 +76,27 @@ func (a *app) newVolumeCreateCmd() *cobra.Command {
 			if a.quiet {
 				return writeQuiet(a.deps.Stdout, resp.Volume.ID)
 			}
-			return writeKV(a.deps.Stdout, [][2]string{
+			rows := [][2]string{
 				{"ID", resp.Volume.ID},
 				{"NAME", dash(resp.Volume.Name)},
 				{"KIND", dash(resp.Volume.Kind)},
 				{"DEFAULT_BRANCH", dash(resp.Volume.DefaultBranch)},
 				{"COMMIT_ID", dash(resp.Commit.ID)},
-			})
+			}
+			if len(resp.Volume.LayerRefs) > 0 {
+				rows = append(rows, [2]string{"LAYERS", strings.Join(resp.Volume.LayerRefs, ", ")})
+			}
+			return writeKV(a.deps.Stdout, rows)
 		}),
 	}
 	cmd.Flags().StringVar(&req.ID, "id", "", "Optional volume ID")
 	cmd.Flags().StringVar(&req.Name, "name", "", "Volume name")
 	cmd.Flags().StringVar(&req.Kind, "kind", "", "Volume kind (data|rootfs)")
+	cmd.Flags().StringVar(&req.Rootfs, "rootfs", "", "Base rootfs layer ref (e.g. oci://ubuntu:24.04)")
+	cmd.Flags().StringArrayVar(&layerSpecs, "layer", nil, "Additional layer ref (<ref> or <ref>:mount=/path,strategy=overwrite; repeatable)")
+	cmd.Flags().StringVar(&req.OS, "os", "", "Target OS for layer composition")
+	cmd.Flags().StringVar(&req.Arch, "arch", "", "Target architecture for layer composition")
+	cmd.Flags().StringSliceVar(&envOverrides, "env", nil, "Override conflicting layer ENV key (KEY=VAL; repeatable)")
 	cmd.Flags().StringVar(&req.DefaultBranch, "branch", "", "Default branch name")
 	cmd.Flags().Int64Var(&req.Quota.MaxBytes, "max-bytes", 0, "Quota max bytes")
 	cmd.Flags().Int64Var(&req.Quota.MaxFiles, "max-files", 0, "Quota max files")
@@ -625,17 +654,30 @@ func (a *app) printVolume(v api.VolumeInfo) error {
 	if a.quiet {
 		return writeQuiet(a.deps.Stdout, v.ID)
 	}
-	return writeKV(a.deps.Stdout, [][2]string{
+	rows := [][2]string{
 		{"ID", v.ID},
 		{"NAME", dash(v.Name)},
 		{"KIND", dash(v.Kind)},
 		{"IMAGE", dash(v.ImageRef)},
+		{"LAYERS", joinOrDash(v.LayerRefs)},
 		{"DEFAULT_BRANCH", dash(v.DefaultBranch)},
 		{"MAX_BYTES", strconv.FormatInt(v.Quota.MaxBytes, 10)},
 		{"MAX_FILES", strconv.FormatInt(v.Quota.MaxFiles, 10)},
 		{"CREATED_AT", formatTime(v.CreatedAt)},
 		{"UPDATED_AT", formatTime(v.UpdatedAt)},
-	})
+	}
+	if v.Runtime != nil {
+		if len(v.Runtime.Path) > 0 {
+			rows = append(rows, [2]string{"RUNTIME_PATH", strings.Join(v.Runtime.Path, ":")})
+		}
+		if v.Runtime.Workdir != "" {
+			rows = append(rows, [2]string{"WORKDIR", v.Runtime.Workdir})
+		}
+		if v.Runtime.User != "" {
+			rows = append(rows, [2]string{"USER", v.Runtime.User})
+		}
+	}
+	return writeKV(a.deps.Stdout, rows)
 }
 
 func (a *app) printBranch(br api.BranchInfo) error {

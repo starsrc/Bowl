@@ -21,6 +21,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/starsrc/bowl/internal/config"
 	"github.com/starsrc/bowl/internal/control"
+	"github.com/starsrc/bowl/internal/layer"
 	"github.com/starsrc/bowl/internal/objectstore"
 	"github.com/starsrc/bowl/internal/obs"
 	"github.com/starsrc/bowl/internal/version"
@@ -257,6 +258,7 @@ type App struct {
 	pool           *pgxpool.Pool
 	objStore       *objectstore.Store
 	volStore       *volume.Store
+	layerStore     *layer.Store
 	service        *control.Service
 	metricsReg     *obs.Registry
 	flightRecorder *obs.FlightRecorder
@@ -338,9 +340,22 @@ func NewApp(ctx context.Context, cfg Config) (*App, error) {
 	}
 	app.volStore = volStore
 
+	layerStore, err := layer.New(ctx, layer.Options{
+		DB:      pool,
+		DataDir: cfg.EffectiveLayerCacheDir(),
+		Volumes: layer.NewVolumeBackend(volStore),
+		Logger:  logger,
+	})
+	if err != nil {
+		rollback()
+		return nil, fmt.Errorf("bowld: init layer store: %w", err)
+	}
+	app.layerStore = layerStore
+
 	svc, err := control.New(control.Options{
 		DB:      pool,
 		Volumes: volStore,
+		Layers:  layerStore,
 		Version: version.Get().Version,
 		Logger:  logger,
 	})

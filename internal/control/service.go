@@ -1,14 +1,19 @@
 package control
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"log/slog"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/starsrc/bowl/internal/control/api"
+	"github.com/starsrc/bowl/internal/layer"
 	"github.com/starsrc/bowl/internal/obs"
 	"github.com/starsrc/bowl/internal/version"
 	"github.com/starsrc/bowl/internal/volume"
@@ -49,9 +54,23 @@ type VolumeStore interface {
 	Stats() volume.Stats
 }
 
+type LayerStore interface {
+	Pull(ctx context.Context, ref string, opts layer.PullOptions) (layer.ArtifactRecord, error)
+	Push(ctx context.Context, localRef, targetRef string, opts layer.PushOptions) (string, error)
+	Pack(ctx context.Context, opts layer.PackOptions) (layer.ArtifactRecord, error)
+	Extract(ctx context.Context, opts layer.ExtractOptions) (layer.ArtifactRecord, error)
+	ExportOCILayout(ctx context.Context, ref, destPath string) error
+	Get(ctx context.Context, ref string) (layer.ArtifactRecord, error)
+	List(ctx context.Context, filter layer.ListFilter) ([]layer.ArtifactRecord, error)
+	Delete(ctx context.Context, ref string) error
+	Prune(ctx context.Context, opts layer.PruneOptions) (layer.PruneResult, error)
+	Compose(ctx context.Context, spec layer.ComposeSpec) (layer.ComposeResult, error)
+}
+
 type Options struct {
 	DB      *pgxpool.Pool
 	Volumes VolumeStore
+	Layers  LayerStore
 	Version string
 	Logger  *slog.Logger
 }
@@ -59,6 +78,7 @@ type Options struct {
 type Service struct {
 	db          *pgxpool.Pool
 	volumes     VolumeStore
+	layers      LayerStore
 	version     string
 	logger      *slog.Logger
 	httpMetrics *httpMetrics
@@ -76,6 +96,7 @@ func New(opts Options) (*Service, error) {
 	return &Service{
 		db:          opts.DB,
 		volumes:     opts.Volumes,
+		layers:      opts.Layers,
 		version:     ver,
 		logger:      logger,
 		httpMetrics: newHTTPMetrics(),
@@ -160,10 +181,16 @@ func (s *Service) CreateVolume(ctx context.Context, req api.CreateVolumeRequest)
 		return api.CreateVolumeResponse{}, fmt.Errorf("%w: volume store is not configured", errUnsupported)
 	}
 
+	kind := volume.Kind(req.Kind)
+	rootfsRef := strings.TrimSpace(req.Rootfs)
+	if kind == "" && rootfsRef != "" {
+		kind = volume.KindRootfs
+	}
+
 	opts := volume.CreateOptions{
 		ID:            volume.VolumeID(req.ID),
 		Name:          req.Name,
-		Kind:          volume.Kind(req.Kind),
+		Kind:          kind,
 		DefaultBranch: req.DefaultBranch,
 		Quota: volume.Quota{
 			MaxBytes: req.Quota.MaxBytes,
@@ -171,6 +198,43 @@ func (s *Service) CreateVolume(ctx context.Context, req api.CreateVolumeRequest)
 		},
 		Message: req.Message,
 		Author:  req.Author,
+	}
+
+	if rootfsRef != "" || len(req.Layers) > 0 {
+		if s.layers == nil {
+			return api.CreateVolumeResponse{}, fmt.Errorf("%w: layer store is not configured", errUnsupported)
+		}
+		layerMounts := make([]layer.LayerMount, len(req.Layers))
+		for i, lm := range req.Layers {
+			layerMounts[i] = layer.LayerMount{
+				Ref:       lm.Ref,
+				MountPath: lm.MountPath,
+				Strategy:  layer.ConflictStrategy(lm.Strategy),
+			}
+		}
+		composed, err := s.layers.Compose(ctx, layer.ComposeSpec{
+			Rootfs: rootfsRef,
+			Layers: layerMounts,
+			Platform: layer.Platform{
+				OS:   req.OS,
+				Arch: req.Arch,
+			},
+			EnvOverrides: req.EnvOverrides,
+		})
+		if err != nil {
+			return api.CreateVolumeResponse{}, err
+		}
+		rtJSON, err := json.Marshal(composed.Runtime)
+		if err != nil {
+			return api.CreateVolumeResponse{}, fmt.Errorf("encode runtime config: %w", err)
+		}
+		opts.Composed = &volume.ComposedSource{
+			BaseTreeID:  composed.TreeID,
+			BaseUsage:   composed.Usage,
+			ImageRef:    rootfsRef,
+			LayerRefs:   composed.LayerRefs,
+			RuntimeJSON: rtJSON,
+		}
 	}
 
 	vol, commit, err := s.volumes.CreateVolume(ctx, opts)
@@ -269,11 +333,22 @@ func (s *Service) DeletePath(ctx context.Context, volID volume.VolumeID, branch,
 }
 
 func volumeToAPI(v volume.Volume) api.VolumeInfo {
+	var rt *api.LayerRuntimeInfo
+	if trimmed := bytes.TrimSpace(v.RuntimeJSON); len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("{}")) && !bytes.Equal(trimmed, []byte("null")) {
+		var parsed api.LayerRuntimeInfo
+		if err := json.Unmarshal(trimmed, &parsed); err == nil {
+			if len(parsed.Path) > 0 || len(parsed.Env) > 0 || parsed.Workdir != "" || parsed.User != "" {
+				rt = &parsed
+			}
+		}
+	}
 	return api.VolumeInfo{
 		ID:            string(v.ID),
 		Name:          v.Name,
 		Kind:          string(v.Kind),
 		ImageRef:      v.ImageRef,
+		LayerRefs:     slices.Clone(v.LayerRefs),
+		Runtime:       rt,
 		DefaultBranch: v.DefaultBranch,
 		Quota: api.QuotaInfo{
 			MaxBytes: v.Quota.MaxBytes,
@@ -281,6 +356,63 @@ func volumeToAPI(v volume.Volume) api.VolumeInfo {
 		},
 		CreatedAt: v.CreatedAt,
 		UpdatedAt: v.UpdatedAt,
+	}
+}
+
+func layerToAPI(rec layer.ArtifactRecord) api.LayerInfo {
+	digests := make([]string, len(rec.LayerDigests))
+	for i, d := range rec.LayerDigests {
+		digests[i] = d.String()
+	}
+	var rt *api.LayerRuntimeInfo
+	if len(rec.Runtime.Path) > 0 || len(rec.Runtime.Env) > 0 || rec.Runtime.Workdir != "" || rec.Runtime.User != "" {
+		rt = &api.LayerRuntimeInfo{
+			Path:    slices.Clone(rec.Runtime.Path),
+			Env:     maps.Clone(rec.Runtime.Env),
+			Workdir: rec.Runtime.Workdir,
+			User:    rec.Runtime.User,
+		}
+	} else if rec.Config.Runtime != nil {
+		rt = &api.LayerRuntimeInfo{
+			Path:    slices.Clone(rec.Config.Runtime.Path),
+			Env:     maps.Clone(rec.Config.Runtime.Env),
+			Workdir: rec.Config.Runtime.Workdir,
+			User:    rec.Config.Runtime.User,
+		}
+	}
+	var prov *api.LayerProvenanceInfo
+	if rec.Config.Provenance != nil {
+		prov = &api.LayerProvenanceInfo{
+			Source:         string(rec.Config.Provenance.Source),
+			FromVolume:     rec.Config.Provenance.FromVolume,
+			FromCommit:     rec.Config.Provenance.FromCommit,
+			FromBaseCommit: rec.Config.Provenance.FromBaseCommit,
+			ExtractMode:    string(rec.Config.Provenance.ExtractMode),
+			Subpath:        rec.Config.Provenance.Subpath,
+			CreatedAt:      rec.Config.Provenance.CreatedAt,
+		}
+	}
+	return api.LayerInfo{
+		Digest:       rec.Digest.String(),
+		MediaType:    rec.MediaType,
+		ArtifactType: rec.ArtifactType,
+		ConfigDigest: rec.ConfigDigest.String(),
+		Kind:         string(rec.Config.Kind),
+		Name:         rec.Config.Name,
+		Version:      rec.Config.Version,
+		Prefix:       rec.Config.Prefix,
+		Compat: api.LayerCompatInfo{
+			OS:   rec.Config.Compat.OS,
+			Arch: rec.Config.Compat.Arch,
+			ABI:  string(rec.Config.Compat.ABI),
+		},
+		Runtime:      rt,
+		Provenance:   prov,
+		DetectedABI:  string(rec.DetectedABI),
+		LayerDigests: digests,
+		TotalSize:    rec.TotalSize,
+		Refs:         slices.Clone(rec.Refs),
+		CreatedAt:    rec.CreatedAt,
 	}
 }
 

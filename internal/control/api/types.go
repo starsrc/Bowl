@@ -31,14 +31,133 @@ type UsageInfo struct {
 	Files int64 `json:"files"`
 }
 
+type LayerMountSpec struct {
+	Ref       string `json:"ref"`
+	MountPath string `json:"mount_path,omitempty"`
+	Strategy  string `json:"strategy,omitempty"`
+}
+
+type LayerCompatInfo struct {
+	OS   string `json:"os,omitempty"`
+	Arch string `json:"arch,omitempty"`
+	ABI  string `json:"abi,omitempty"`
+}
+
+type LayerRuntimeInfo struct {
+	Path    []string          `json:"path,omitempty"`
+	Env     map[string]string `json:"env,omitempty"`
+	Workdir string            `json:"workdir,omitempty"`
+	User    string            `json:"user,omitempty"`
+}
+
+type LayerProvenanceInfo struct {
+	Source         string `json:"source,omitempty"`
+	FromVolume     string `json:"from_volume,omitempty"`
+	FromCommit     string `json:"from_commit,omitempty"`
+	FromBaseCommit string `json:"from_base_commit,omitempty"`
+	ExtractMode    string `json:"extract_mode,omitempty"`
+	Subpath        string `json:"subpath,omitempty"`
+	CreatedAt      string `json:"created_at,omitempty"`
+}
+
+type LayerInfo struct {
+	Digest       string               `json:"digest"`
+	MediaType    string               `json:"media_type"`
+	ArtifactType string               `json:"artifact_type,omitempty"`
+	ConfigDigest string               `json:"config_digest"`
+	Kind         string               `json:"kind"`
+	Name         string               `json:"name"`
+	Version      string               `json:"version"`
+	Prefix       string               `json:"prefix"`
+	Compat       LayerCompatInfo      `json:"compat"`
+	Runtime      *LayerRuntimeInfo    `json:"runtime,omitempty"`
+	Provenance   *LayerProvenanceInfo `json:"provenance,omitempty"`
+	DetectedABI  string               `json:"detected_abi,omitempty"`
+	LayerDigests []string             `json:"layer_digests"`
+	TotalSize    int64                `json:"total_size"`
+	Refs         []string             `json:"refs"`
+	CreatedAt    time.Time            `json:"created_at"`
+}
+
+type PullLayerRequest struct {
+	Ref       string `json:"ref"`
+	OS        string `json:"os,omitempty"`
+	Arch      string `json:"arch,omitempty"`
+	PlainHTTP bool   `json:"plain_http,omitempty"`
+	Username  string `json:"username,omitempty"`
+	Password  string `json:"password,omitempty"`
+}
+
+type PushLayerRequest struct {
+	LocalRef  string `json:"local_ref"`
+	TargetRef string `json:"target_ref"`
+	PlainHTTP bool   `json:"plain_http,omitempty"`
+	Username  string `json:"username,omitempty"`
+	Password  string `json:"password,omitempty"`
+}
+
+type PushLayerResponse struct {
+	Digest    string `json:"digest"`
+	TargetRef string `json:"target_ref"`
+}
+
+type PackLayerRequest struct {
+	Dir          string `json:"dir"`
+	ManifestPath string `json:"manifest_path,omitempty"`
+	Ref          string `json:"ref,omitempty"`
+}
+
+type ExtractLayerRequest struct {
+	VolumeID    string            `json:"volume_id"`
+	Ref         string            `json:"ref"`
+	BaseRef     string            `json:"base_ref,omitempty"`
+	Mode        string            `json:"mode,omitempty"`
+	Subpath     string            `json:"subpath,omitempty"`
+	Kind        string            `json:"kind,omitempty"`
+	Name        string            `json:"name"`
+	Version     string            `json:"version"`
+	Prefix      string            `json:"prefix,omitempty"`
+	Compat      LayerCompatInfo   `json:"compat,omitzero"`
+	Runtime     *LayerRuntimeInfo `json:"runtime,omitempty"`
+	Compression string            `json:"compression,omitempty"`
+	TargetRef   string            `json:"target_ref,omitempty"`
+}
+
+type ExportLayerRequest struct {
+	Ref      string `json:"ref"`
+	DestPath string `json:"dest_path"`
+}
+
+type ExportLayerResponse struct {
+	Ref      string `json:"ref"`
+	DestPath string `json:"dest_path"`
+}
+
+type PruneLayersRequest struct {
+	EvictComposeCache  bool `json:"evict_compose_cache,omitempty"`
+	KeepComposeEntries int  `json:"keep_compose_entries,omitempty"`
+}
+
+type PruneLayersResponse struct {
+	DeletedArtifacts      int64 `json:"deleted_artifacts"`
+	DeletedBlobs          int64 `json:"deleted_blobs"`
+	ReclaimedBytes        int64 `json:"reclaimed_bytes"`
+	EvictedComposeEntries int64 `json:"evicted_compose_entries"`
+}
+
 type CreateVolumeRequest struct {
-	ID            string    `json:"id,omitempty"`
-	Name          string    `json:"name,omitempty"`
-	Kind          string    `json:"kind,omitempty"`
-	DefaultBranch string    `json:"default_branch,omitempty"`
-	Quota         QuotaInfo `json:"quota,omitzero"`
-	Message       string    `json:"message,omitempty"`
-	Author        string    `json:"author,omitempty"`
+	ID            string            `json:"id,omitempty"`
+	Name          string            `json:"name,omitempty"`
+	Kind          string            `json:"kind,omitempty"`
+	Rootfs        string            `json:"rootfs,omitempty"`
+	Layers        []LayerMountSpec  `json:"layers,omitempty"`
+	OS            string            `json:"os,omitempty"`
+	Arch          string            `json:"arch,omitempty"`
+	EnvOverrides  map[string]string `json:"env_overrides,omitempty"`
+	DefaultBranch string            `json:"default_branch,omitempty"`
+	Quota         QuotaInfo         `json:"quota,omitzero"`
+	Message       string            `json:"message,omitempty"`
+	Author        string            `json:"author,omitempty"`
 }
 
 type CreateVolumeResponse struct {
@@ -47,14 +166,16 @@ type CreateVolumeResponse struct {
 }
 
 type VolumeInfo struct {
-	ID            string    `json:"id"`
-	Name          string    `json:"name"`
-	Kind          string    `json:"kind"`
-	ImageRef      string    `json:"image_ref,omitempty"`
-	DefaultBranch string    `json:"default_branch"`
-	Quota         QuotaInfo `json:"quota"`
-	CreatedAt     time.Time `json:"created_at"`
-	UpdatedAt     time.Time `json:"updated_at"`
+	ID            string            `json:"id"`
+	Name          string            `json:"name"`
+	Kind          string            `json:"kind"`
+	ImageRef      string            `json:"image_ref,omitempty"`
+	LayerRefs     []string          `json:"layer_refs,omitempty"`
+	Runtime       *LayerRuntimeInfo `json:"runtime,omitempty"`
+	DefaultBranch string            `json:"default_branch"`
+	Quota         QuotaInfo         `json:"quota"`
+	CreatedAt     time.Time         `json:"created_at"`
+	UpdatedAt     time.Time         `json:"updated_at"`
 }
 
 type UpdateQuotaRequest struct {

@@ -65,6 +65,8 @@ var envBindings = []envBinding{
 	{key: "volume.default_max_bytes", envNames: []string{"BOWL_VOLUME_DEFAULT_MAX_BYTES"}, kind: kindInt64},
 	{key: "volume.pending_delete_grace", envNames: []string{"BOWL_VOLUME_PENDING_DELETE_GRACE"}, kind: kindDuration},
 
+	{key: "layer.cache_dir", envNames: []string{"BOWL_LAYER_CACHE_DIR"}, kind: kindString},
+
 	{key: "logging.level", envNames: []string{"BOWL_LOG_LEVEL", "BOWL_LOGGING_LEVEL"}, kind: kindString},
 	{key: "logging.format", envNames: []string{"BOWL_LOG_FORMAT", "BOWL_LOGGING_FORMAT"}, kind: kindString},
 
@@ -283,6 +285,8 @@ func setDefaults(v *viper.Viper, d Config) {
 	v.SetDefault("volume.max_cached_images", d.Volume.MaxCachedImages)
 	v.SetDefault("volume.default_max_bytes", d.Volume.DefaultMaxBytes)
 	v.SetDefault("volume.pending_delete_grace", d.Volume.PendingDeleteGrace)
+
+	v.SetDefault("layer.cache_dir", d.Layer.CacheDir)
 
 	v.SetDefault("logging.level", d.Logging.Level)
 	v.SetDefault("logging.format", d.Logging.Format)

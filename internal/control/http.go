@@ -52,6 +52,16 @@ func NewHTTPHandler(svc *Service) http.Handler {
 
 	mux.HandleFunc("GET /v1/volumes/{id}/mounts", h.handleListMounts)
 
+	mux.HandleFunc("POST /v1/layers/pull", h.handlePullLayer)
+	mux.HandleFunc("POST /v1/layers/push", h.handlePushLayer)
+	mux.HandleFunc("POST /v1/layers/pack", h.handlePackLayer)
+	mux.HandleFunc("POST /v1/layers/extract", h.handleExtractLayer)
+	mux.HandleFunc("POST /v1/layers/export", h.handleExportLayer)
+	mux.HandleFunc("POST /v1/layers/prune", h.handlePruneLayers)
+	mux.HandleFunc("GET /v1/layers", h.handleListLayers)
+	mux.HandleFunc("GET /v1/layers/{ref}", h.handleGetLayer)
+	mux.HandleFunc("DELETE /v1/layers/{ref}", h.handleDeleteLayer)
+
 	return wrapObservability(svc, mux)
 }
 

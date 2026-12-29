@@ -9,6 +9,8 @@ const (
 	CodeMountActive       = "mount_active"
 	CodeQuotaExceeded     = "quota_exceeded"
 	CodeIntegrityMismatch = "integrity_mismatch"
+	CodePolicyViolation   = "policy_violation"
+	CodeIncompatible      = "incompatible"
 	CodeUnsupported       = "unsupported"
 	CodeInternal          = "internal"
 )

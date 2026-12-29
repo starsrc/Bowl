@@ -2,12 +2,12 @@ package layer
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/starsrc/bowl/internal/layer/metadata"
+	"github.com/starsrc/bowl/internal/pgmigrate"
 )
 
 type Options struct {
@@ -24,19 +24,7 @@ type Store struct {
 }
 
 func migrate(ctx context.Context, db *pgxpool.Pool) error {
-	if ctx == nil {
-		return ErrNilContext
-	}
-	if err := metadata.Migrate(ctx, db); err != nil {
-		if errors.Is(err, metadata.ErrNilContext) {
-			return fmt.Errorf("%w: %w", ErrNilContext, err)
-		}
-		if errors.Is(err, metadata.ErrInvalidInput) {
-			return fmt.Errorf("%w: %w", ErrInvalidInput, err)
-		}
-		return err
-	}
-	return nil
+	return pgmigrate.Run(ctx, db, metadata.Migrate, ErrNilContext, ErrInvalidInput)
 }
 
 func New(ctx context.Context, opts Options) (*Store, error) {

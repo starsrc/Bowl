@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/starsrc/bowl/internal/layer/metadata/sqlcgen"
 	"github.com/starsrc/bowl/internal/objectstore"
+	"github.com/starsrc/bowl/internal/pgtx"
 )
 
 type ObjectStore interface {
@@ -29,31 +30,15 @@ func (s *Store) nowNS() int64 {
 }
 
 func (s *Store) withReadTx(ctx context.Context, fn func(q *sqlcgen.Queries) error) error {
-	tx, err := s.db.BeginTx(ctx, pgx.TxOptions{
-		IsoLevel:   pgx.RepeatableRead,
-		AccessMode: pgx.ReadOnly,
+	return pgtx.Read(ctx, s.db, func(tx pgx.Tx) error {
+		return fn(sqlcgen.New(tx))
 	})
-	if err != nil {
-		return err
-	}
-	defer func() {
-		_ = tx.Rollback(context.Background())
-	}()
-	return fn(sqlcgen.New(tx))
 }
 
 func (s *Store) withWriteTx(ctx context.Context, fn func(q *sqlcgen.Queries) error) error {
-	tx, err := s.db.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer func() {
-		_ = tx.Rollback(context.Background())
-	}()
-	if err := fn(sqlcgen.New(tx)); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
+	return pgtx.Write(ctx, s.db, func(tx pgx.Tx) error {
+		return fn(sqlcgen.New(tx))
+	})
 }
 
 func timeOrNow(t *time.Time, nowNS int64) int64 {

@@ -12,6 +12,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/starsrc/bowl/internal/pgmigrate"
+	"github.com/starsrc/bowl/internal/pgtx"
 	"github.com/starsrc/bowl/internal/sandbox/egress/metadata"
 	"github.com/starsrc/bowl/internal/sandbox/egress/metadata/sqlcgen"
 )
@@ -19,7 +21,6 @@ import (
 const (
 	pgCodeUniqueViolation     = "23505"
 	pgCodeForeignKeyViolation = "23503"
-	rollbackTimeout           = 5 * time.Second
 )
 
 type storeOptions struct {
@@ -34,16 +35,7 @@ type pgStore struct {
 }
 
 func Migrate(ctx context.Context, db *pgxpool.Pool) error {
-	if ctx == nil {
-		return ErrNilContext
-	}
-	if err := metadata.Migrate(ctx, db); err != nil {
-		if errors.Is(err, metadata.ErrInvalidInput) {
-			return fmt.Errorf("%w: %w", ErrInvalidInput, err)
-		}
-		return err
-	}
-	return nil
+	return pgmigrate.Run(ctx, db, metadata.Migrate, ErrNilContext, ErrInvalidInput)
 }
 
 func newPGStore(ctx context.Context, opts storeOptions) (*pgStore, error) {
@@ -78,36 +70,15 @@ func newPGStore(ctx context.Context, opts storeOptions) (*pgStore, error) {
 }
 
 func (s *pgStore) withReadTx(ctx context.Context, fn func(q *sqlcgen.Queries) error) error {
-	tx, err := s.db.BeginTx(ctx, pgx.TxOptions{
-		IsoLevel:   pgx.RepeatableRead,
-		AccessMode: pgx.ReadOnly,
+	return pgtx.Read(ctx, s.db, func(tx pgx.Tx) error {
+		return fn(sqlcgen.New(tx))
 	})
-	if err != nil {
-		return fmt.Errorf("egress: begin read tx: %w", err)
-	}
-	defer rollbackTx(ctx, tx)
-	return fn(sqlcgen.New(tx))
 }
 
 func (s *pgStore) withWriteTx(ctx context.Context, fn func(q *sqlcgen.Queries) error) error {
-	tx, err := s.db.Begin(ctx)
-	if err != nil {
-		return fmt.Errorf("egress: begin write tx: %w", err)
-	}
-	defer rollbackTx(ctx, tx)
-	if err := fn(sqlcgen.New(tx)); err != nil {
-		return err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return fmt.Errorf("egress: commit write tx: %w", err)
-	}
-	return nil
-}
-
-func rollbackTx(ctx context.Context, tx pgx.Tx) {
-	rbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), rollbackTimeout)
-	defer cancel()
-	_ = tx.Rollback(rbCtx)
+	return pgtx.Write(ctx, s.db, func(tx pgx.Tx) error {
+		return fn(sqlcgen.New(tx))
+	})
 }
 
 func (s *pgStore) Record(ctx context.Context, ev AuditEvent) error {

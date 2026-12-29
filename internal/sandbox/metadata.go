@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/starsrc/bowl/internal/layer"
+	"github.com/starsrc/bowl/internal/pgmigrate"
 	"github.com/starsrc/bowl/internal/sandbox/egress"
 	"github.com/starsrc/bowl/internal/sandbox/metadata"
 	"github.com/starsrc/bowl/internal/sandbox/metadata/sqlcgen"
@@ -44,16 +45,7 @@ func openMetadataStore(db *pgxpool.Pool) (*metadataStore, error) {
 }
 
 func Migrate(ctx context.Context, db *pgxpool.Pool) error {
-	if ctx == nil {
-		return ErrNilContext
-	}
-	if err := metadata.Migrate(ctx, db); err != nil {
-		if errors.Is(err, metadata.ErrInvalidInput) {
-			return fmt.Errorf("%w: %w", ErrInvalidInput, err)
-		}
-		return err
-	}
-	return nil
+	return pgmigrate.Run(ctx, db, metadata.Migrate, ErrNilContext, ErrInvalidInput)
 }
 
 func (m *Manager) hasMetadataStore() bool {

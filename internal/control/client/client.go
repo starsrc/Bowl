@@ -15,15 +15,11 @@ import (
 	"github.com/starsrc/bowl/internal/control/api"
 )
 
-const (
-	DefaultSocketPath = "/tmp/bowl/bowld.sock"
-	maxErrorBodyBytes = 1 << 20
-)
+const maxErrorBodyBytes = 1 << 20
 
 type Options struct {
 	BaseURL    string
 	SocketPath string
-	HTTPClient *http.Client
 }
 
 type Client struct {
@@ -39,112 +35,61 @@ type APIError struct {
 }
 
 func (e *APIError) Error() string {
-	if e == nil {
-		return ""
-	}
-	if e.Code != "" && e.Message != "" {
-		return fmt.Sprintf("%s (HTTP %d): %s", e.Code, e.StatusCode, e.Message)
-	}
-	if e.Message != "" {
-		return fmt.Sprintf("HTTP %d: %s", e.StatusCode, e.Message)
-	}
-	if e.Code != "" {
-		return fmt.Sprintf("%s (HTTP %d)", e.Code, e.StatusCode)
-	}
-	return fmt.Sprintf("HTTP %d", e.StatusCode)
+	return fmt.Sprintf("%s (HTTP %d): %s", e.Code, e.StatusCode, e.Message)
 }
 
 func New(opts Options) (*Client, error) {
-	baseURL := strings.TrimSpace(opts.BaseURL)
-	socketPath := strings.TrimSpace(opts.SocketPath)
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.MaxIdleConns = 128
+	tr.MaxIdleConnsPerHost = 64
 
-	if baseURL != "" {
-		u, err := url.Parse(baseURL)
-		if err != nil {
-			return nil, fmt.Errorf("client: invalid base URL %q: %w", baseURL, err)
-		}
-		if (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-			return nil, fmt.Errorf("client: base URL must use http or https with a host: %q", baseURL)
-		}
-		hc := opts.HTTPClient
-		if hc == nil {
-			tr := http.DefaultTransport.(*http.Transport).Clone()
-			tr.MaxIdleConns = 128
-			tr.MaxIdleConnsPerHost = 64
-			hc = &http.Client{Transport: tr}
+	if opts.BaseURL != "" {
+		u, err := url.Parse(opts.BaseURL)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			return nil, fmt.Errorf("client: invalid base URL %q", opts.BaseURL)
 		}
 		return &Client{
-			baseURL:    strings.TrimRight(baseURL, "/"),
-			httpClient: hc,
+			baseURL:    strings.TrimRight(opts.BaseURL, "/"),
+			httpClient: &http.Client{Transport: tr},
 		}, nil
 	}
 
-	if socketPath == "" {
+	if opts.SocketPath == "" {
 		return nil, errors.New("client: either BaseURL or SocketPath must be set")
 	}
 
 	dialer := &net.Dialer{}
-	var tr *http.Transport
-	if opts.HTTPClient != nil {
-		if existing, ok := opts.HTTPClient.Transport.(*http.Transport); ok && existing != nil {
-			tr = existing.Clone()
-		}
-	}
-	if tr == nil {
-		tr = http.DefaultTransport.(*http.Transport).Clone()
-		tr.MaxIdleConns = 128
-		tr.MaxIdleConnsPerHost = 64
-	}
 	tr.DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
-		return dialer.DialContext(ctx, "unix", socketPath)
+		return dialer.DialContext(ctx, "unix", opts.SocketPath)
 	}
 	tr.Proxy = nil
-
-	var hc *http.Client
-	if opts.HTTPClient != nil {
-		cloned := *opts.HTTPClient
-		cloned.Transport = tr
-		hc = &cloned
-	} else {
-		hc = &http.Client{Transport: tr}
-	}
-
 	return &Client{
 		baseURL:    "http://unix",
-		httpClient: hc,
+		httpClient: &http.Client{Transport: tr},
 	}, nil
 }
 
 func (c *Client) buildURL(path string, query url.Values) string {
-	u := c.baseURL + path
-	if len(query) > 0 {
-		u += "?" + query.Encode()
+	if len(query) == 0 {
+		return c.baseURL + path
 	}
-	return u
+	return c.baseURL + path + "?" + query.Encode()
 }
 
-func (c *Client) doJSON(ctx context.Context, method, path string, query url.Values, reqBody any, respBody any) error {
-	return c.doJSONWithMount(ctx, method, path, query, "", reqBody, respBody)
-}
-
-func (c *Client) doJSONWithMount(ctx context.Context, method, path string, query url.Values, mountID string, reqBody any, respBody any) error {
-	if ctx == nil {
-		return errors.New("client: nil context")
-	}
+func (c *Client) doJSON(ctx context.Context, method, path string, query url.Values, mountID string, reqBody, respBody any) error {
 	var body io.Reader
 	if reqBody != nil {
 		raw, err := json.Marshal(reqBody)
 		if err != nil {
-			return fmt.Errorf("client: marshal request: %w", err)
+			return err
 		}
 		body = bytes.NewReader(raw)
 	}
 
 	req, err := http.NewRequestWithContext(ctx, method, c.buildURL(path, query), body)
 	if err != nil {
-		return fmt.Errorf("client: build request: %w", err)
+		return err
 	}
-	req.Header.Set("Accept", "application/json")
 	if reqBody != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
@@ -167,23 +112,18 @@ func (c *Client) doJSONWithMount(ctx context.Context, method, path string, query
 	if respBody == nil || resp.StatusCode == http.StatusNoContent {
 		return nil
 	}
-	if err := json.NewDecoder(resp.Body).Decode(respBody); err != nil {
-		return fmt.Errorf("client: decode response: %w", err)
-	}
-	return nil
+	return json.NewDecoder(resp.Body).Decode(respBody)
 }
 
 func decodeAPIError(resp *http.Response) error {
 	data, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBodyBytes))
 	var env api.ErrorResponse
-	if len(data) > 0 && json.Unmarshal(data, &env) == nil {
-		if env.Error.Code != "" || env.Error.Message != "" || len(env.Error.Conflicts) > 0 {
-			return &APIError{
-				StatusCode: resp.StatusCode,
-				Code:       env.Error.Code,
-				Message:    env.Error.Message,
-				Conflicts:  env.Error.Conflicts,
-			}
+	if json.Unmarshal(data, &env) == nil && (env.Error.Code != "" || env.Error.Message != "") {
+		return &APIError{
+			StatusCode: resp.StatusCode,
+			Code:       env.Error.Code,
+			Message:    env.Error.Message,
+			Conflicts:  env.Error.Conflicts,
 		}
 	}
 	msg := strings.TrimSpace(string(data))
@@ -197,9 +137,94 @@ func decodeAPIError(resp *http.Response) error {
 	}
 }
 
-func requireID(name, value string) error {
-	if strings.TrimSpace(value) == "" {
-		return fmt.Errorf("client: %s must not be empty", name)
+func (c *Client) Health(ctx context.Context) (api.HealthResponse, error) {
+	var out api.HealthResponse
+	err := c.doJSON(ctx, http.MethodGet, "/v1/health", nil, "", nil, &out)
+	return out, err
+}
+
+func (c *Client) PullLayer(ctx context.Context, req api.PullLayerRequest) (api.LayerInfo, error) {
+	var out api.LayerInfo
+	err := c.doJSON(ctx, http.MethodPost, "/v1/layers/pull", nil, "", req, &out)
+	return out, err
+}
+
+func (c *Client) PushLayer(ctx context.Context, req api.PushLayerRequest) (api.PushLayerResponse, error) {
+	var out api.PushLayerResponse
+	err := c.doJSON(ctx, http.MethodPost, "/v1/layers/push", nil, "", req, &out)
+	return out, err
+}
+
+func (c *Client) PackLayer(ctx context.Context, req api.PackLayerRequest) (api.LayerInfo, error) {
+	var out api.LayerInfo
+	err := c.doJSON(ctx, http.MethodPost, "/v1/layers/pack", nil, "", req, &out)
+	return out, err
+}
+
+func (c *Client) ExportLayer(ctx context.Context, req api.ExportLayerRequest) error {
+	return c.doJSON(ctx, http.MethodPost, "/v1/layers/export", nil, "", req, nil)
+}
+
+func (c *Client) ListLayers(ctx context.Context, kind string) ([]api.LayerInfo, error) {
+	q := url.Values{}
+	if kind != "" {
+		q.Set("kind", kind)
 	}
-	return nil
+	var out []api.LayerInfo
+	err := c.doJSON(ctx, http.MethodGet, "/v1/layers", q, "", nil, &out)
+	return out, err
+}
+
+func (c *Client) GetLayer(ctx context.Context, ref string) (api.LayerInfo, error) {
+	var out api.LayerInfo
+	err := c.doJSON(ctx, http.MethodGet, "/v1/layers/ref", url.Values{"ref": {ref}}, "", nil, &out)
+	return out, err
+}
+
+func (c *Client) DeleteLayer(ctx context.Context, ref string) error {
+	return c.doJSON(ctx, http.MethodDelete, "/v1/layers/ref", url.Values{"ref": {ref}}, "", nil, nil)
+}
+
+func (c *Client) PruneLayers(ctx context.Context) (api.PruneLayersResponse, error) {
+	var out api.PruneLayersResponse
+	err := c.doJSON(ctx, http.MethodPost, "/v1/layers/prune", nil, "", nil, &out)
+	return out, err
+}
+
+func (c *Client) ApplyEnv(ctx context.Context, name, version, envfile string) (api.EnvVersionInfo, error) {
+	var out api.EnvVersionInfo
+	p := "/v1/envs/" + url.PathEscape(name) + "/" + url.PathEscape(version)
+	err := c.doJSON(ctx, http.MethodPut, p, nil, "", api.ApplyEnvRequest{Envfile: envfile}, &out)
+	return out, err
+}
+
+func (c *Client) ListEnvs(ctx context.Context, name string) ([]api.EnvVersionInfo, error) {
+	q := url.Values{}
+	if name != "" {
+		q.Set("name", name)
+	}
+	var out []api.EnvVersionInfo
+	err := c.doJSON(ctx, http.MethodGet, "/v1/envs", q, "", nil, &out)
+	return out, err
+}
+
+func (c *Client) GetEnv(ctx context.Context, name, version string) (api.EnvVersionInfo, error) {
+	var out api.EnvVersionInfo
+	p := "/v1/envs/" + url.PathEscape(name) + "/" + url.PathEscape(version)
+	err := c.doJSON(ctx, http.MethodGet, p, nil, "", nil, &out)
+	return out, err
+}
+
+func (c *Client) DeleteEnv(ctx context.Context, name, version string) error {
+	p := "/v1/envs/" + url.PathEscape(name)
+	if version != "" {
+		p += "/" + url.PathEscape(version)
+	}
+	return c.doJSON(ctx, http.MethodDelete, p, nil, "", nil, nil)
+}
+
+func (c *Client) PruneEnvs(ctx context.Context) (api.PruneEnvsResponse, error) {
+	var out api.PruneEnvsResponse
+	err := c.doJSON(ctx, http.MethodPost, "/v1/envs/prune", nil, "", nil, &out)
+	return out, err
 }

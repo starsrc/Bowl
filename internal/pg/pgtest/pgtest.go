@@ -27,10 +27,9 @@ func OpenPool(t *testing.T) *pgxpool.Pool {
 		t.Skip("skipping PostgreSQL test: set BOWL_TEST_DATABASE_URL")
 	}
 
-	dbName, err := randomDBName()
-	if err != nil {
-		t.Fatalf("pgtest: generate database name: %v", err)
-	}
+	var buf [8]byte
+	_, _ = rand.Read(buf[:])
+	dbName := "bowl_test_" + hex.EncodeToString(buf[:])
 
 	ctx, cancel := context.WithTimeout(context.Background(), opTimeout)
 	defer cancel()
@@ -39,20 +38,12 @@ func OpenPool(t *testing.T) *pgxpool.Pool {
 	if err != nil {
 		t.Fatalf("pgtest: connect admin db: %v", err)
 	}
-	_, createErr := adminConn.Exec(ctx, "CREATE DATABASE "+pgx.Identifier{dbName}.Sanitize())
-	closeErr := adminConn.Close(ctx)
-	if createErr != nil {
-		t.Fatalf("pgtest: create database %s: %v", dbName, createErr)
-	}
-	if closeErr != nil {
-		t.Fatalf("pgtest: close admin db: %v", closeErr)
+	defer adminConn.Close(ctx)
+	if _, err := adminConn.Exec(ctx, "CREATE DATABASE "+pgx.Identifier{dbName}.Sanitize()); err != nil {
+		t.Fatalf("pgtest: create database %s: %v", dbName, err)
 	}
 
-	var pool *pgxpool.Pool
 	t.Cleanup(func() {
-		if pool != nil {
-			pool.Close()
-		}
 		dropCtx, dropCancel := context.WithTimeout(context.Background(), opTimeout)
 		defer dropCancel()
 		conn, err := pgx.Connect(dropCtx, dsn)
@@ -73,20 +64,13 @@ func OpenPool(t *testing.T) *pgxpool.Pool {
 	cfg.ConnConfig.Database = dbName
 	cfg.MaxConns = defaultMaxConns
 
-	pool, err = pgxpool.NewWithConfig(ctx, cfg)
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
 		t.Fatalf("pgtest: open pool for %s: %v", dbName, err)
 	}
+	t.Cleanup(pool.Close)
 	if err := pool.Ping(ctx); err != nil {
 		t.Fatalf("pgtest: ping database %s: %v", dbName, err)
 	}
 	return pool
-}
-
-func randomDBName() (string, error) {
-	var buf [8]byte
-	if _, err := rand.Read(buf[:]); err != nil {
-		return "", err
-	}
-	return "bowl_test_" + hex.EncodeToString(buf[:]), nil
 }

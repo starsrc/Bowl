@@ -200,7 +200,7 @@ func (a *app) newVolumeForkCmd() *cobra.Command {
 			return a.printBranch(br)
 		}),
 	}
-	cmd.Flags().StringVar(&fromRef, "from", "", "Source branch or commit ref")
+	cmd.Flags().StringVar(&fromRef, "from", "main", "Source branch or commit ref")
 	return cmd
 }
 
@@ -248,7 +248,7 @@ func (a *app) newVolumeBranchCreateCmd() *cobra.Command {
 			return a.printBranch(br)
 		}),
 	}
-	cmd.Flags().StringVar(&fromRef, "from", "", "Source branch or commit ref")
+	cmd.Flags().StringVar(&fromRef, "from", "main", "Source branch or commit ref")
 	return cmd
 }
 
@@ -343,14 +343,13 @@ func (a *app) newVolumeBranchRmCmd() *cobra.Command {
 func (a *app) newVolumeLogCmd() *cobra.Command {
 	var ref string
 	var limit int
-	var offset int
 
 	cmd := &cobra.Command{
 		Use:   "log <vol-id>",
 		Short: "Show commit history",
 		Args:  cobra.ExactArgs(1),
 		RunE: a.run(func(cmd *cobra.Command, args []string, c *client.Client) error {
-			commits, err := c.LogCommits(cmd.Context(), args[0], ref, limit, offset)
+			commits, err := c.LogCommits(cmd.Context(), args[0], ref, limit)
 			if err != nil {
 				return err
 			}
@@ -369,9 +368,8 @@ func (a *app) newVolumeLogCmd() *cobra.Command {
 			)
 		}),
 	}
-	cmd.Flags().StringVar(&ref, "ref", "", "Starting branch or commit ref")
+	cmd.Flags().StringVar(&ref, "ref", "main", "Starting branch or commit ref")
 	cmd.Flags().IntVar(&limit, "limit", 0, "Maximum number of commits")
-	cmd.Flags().IntVar(&offset, "offset", 0, "Result offset")
 	return cmd
 }
 
@@ -384,7 +382,7 @@ func (a *app) newVolumeResolveCmd() *cobra.Command {
 		Args:  cobra.RangeArgs(1, 2),
 		RunE: a.run(func(cmd *cobra.Command, args []string, c *client.Client) error {
 			targetRef := ref
-			if len(args) == 2 && targetRef == "" {
+			if len(args) == 2 && !cmd.Flags().Changed("ref") {
 				targetRef = args[1]
 			}
 			ci, err := c.ResolveRef(cmd.Context(), args[0], targetRef)
@@ -394,7 +392,7 @@ func (a *app) newVolumeResolveCmd() *cobra.Command {
 			return a.printCommit(ci)
 		}),
 	}
-	cmd.Flags().StringVar(&ref, "ref", "", "Branch or commit ref")
+	cmd.Flags().StringVar(&ref, "ref", "main", "Branch or commit ref")
 	return cmd
 }
 
@@ -512,7 +510,7 @@ func (a *app) newVolumeFSLsCmd() *cobra.Command {
 			)
 		}),
 	}
-	cmd.Flags().StringVar(&ref, "ref", "", "Branch or commit ref")
+	cmd.Flags().StringVar(&ref, "ref", "main", "Branch or commit ref")
 	return cmd
 }
 
@@ -545,7 +543,7 @@ func (a *app) newVolumeFSStatCmd() *cobra.Command {
 			})
 		}),
 	}
-	cmd.Flags().StringVar(&ref, "ref", "", "Branch or commit ref")
+	cmd.Flags().StringVar(&ref, "ref", "main", "Branch or commit ref")
 	return cmd
 }
 
@@ -566,7 +564,7 @@ func (a *app) newVolumeFSCatCmd() *cobra.Command {
 			return err
 		}),
 	}
-	cmd.Flags().StringVar(&ref, "ref", "", "Branch or commit ref")
+	cmd.Flags().StringVar(&ref, "ref", "main", "Branch or commit ref")
 	return cmd
 }
 
@@ -602,7 +600,7 @@ func (a *app) newVolumeFSWriteCmd() *cobra.Command {
 			return a.printBranch(br)
 		}),
 	}
-	cmd.Flags().StringVar(&branch, "branch", "", "Target branch")
+	cmd.Flags().StringVar(&branch, "branch", "main", "Target branch")
 	cmd.Flags().StringVar(&modeStr, "mode", "0644", "Octal file mode")
 	cmd.Flags().StringVarP(&filePath, "file", "f", "", "Read content from local file instead of stdin")
 	return cmd
@@ -624,7 +622,7 @@ func (a *app) newVolumeFSRmCmd() *cobra.Command {
 			return a.printBranch(br)
 		}),
 	}
-	cmd.Flags().StringVar(&branch, "branch", "", "Target branch")
+	cmd.Flags().StringVar(&branch, "branch", "main", "Target branch")
 	return cmd
 }
 

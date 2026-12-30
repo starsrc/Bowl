@@ -580,26 +580,26 @@ func TestConfigYAMLSearchPathsAndPrecedence(t *testing.T) {
 	code, stdout, stderr = runCLIWithDeps(t, []string{"--socket", sockPath, "-q", "health"}, Deps{
 		SearchPaths: []string{cfgDir1},
 		Getenv: func(k string) string {
-			if k == "BOWL_CLIENT_HOST" {
+			if k == "BOWL_HOST" {
 				return "http://127.0.0.1:1"
 			}
 			return ""
 		},
 	})
 	if code != ExitOK || stderr != "" || stdout != "ok-uds\n" {
-		t.Fatalf("explicit --socket should override BOWL_CLIENT_HOST and YAML client.host: code=%d stdout=%q stderr=%q", code, stdout, stderr)
+		t.Fatalf("explicit --socket should override BOWL_HOST and YAML client.host: code=%d stdout=%q stderr=%q", code, stdout, stderr)
 	}
 
 	code, stdout, stderr = runCLIWithDeps(t, []string{"-q", "health"}, Deps{
 		Getenv: func(k string) string {
-			if k == "BOWL_CLIENT_HOST" {
+			if k == "BOWL_HOST" {
 				return httpSrv.URL
 			}
 			return ""
 		},
 	})
 	if code != ExitOK || stderr != "" || stdout != "ok-http\n" {
-		t.Fatalf("BOWL_CLIENT_HOST failed: code=%d stdout=%q stderr=%q", code, stdout, stderr)
+		t.Fatalf("BOWL_HOST failed: code=%d stdout=%q stderr=%q", code, stdout, stderr)
 	}
 
 	badYAML := filepath.Join(t.TempDir(), "bad.yaml")

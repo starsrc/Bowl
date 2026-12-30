@@ -24,9 +24,7 @@ layer:
   cache_dir: ""
 
 env:
-  cache_dir: ""
-  max_cached_images: 16
-  pending_delete_grace: "30s"
+  disk_size_bytes: 0
 
 logging:
   level: "info"

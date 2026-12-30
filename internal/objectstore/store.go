@@ -69,7 +69,7 @@ func New(opts Options) (*Store, error) {
 }
 
 func ValidateKey(key ObjectKey) error {
-	return idval.Validate(string(key), "key", idval.DefaultMaxLength, ErrInvalidInput)
+	return idval.Validate(string(key), "key", ErrInvalidInput)
 }
 
 func (s *Store) objectPath(key ObjectKey) string {

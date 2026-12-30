@@ -6,6 +6,7 @@ import (
 	"errors"
 	"flag"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -16,9 +17,7 @@ import (
 	"time"
 
 	"github.com/starsrc/bowl/internal/config"
-	"github.com/starsrc/bowl/internal/control"
 	"github.com/starsrc/bowl/internal/control/client"
-	"github.com/starsrc/bowl/internal/env"
 	"github.com/starsrc/bowl/internal/objectstore"
 	"github.com/starsrc/bowl/internal/obs"
 )
@@ -90,7 +89,7 @@ func TestParseConfigDefaultsAndValidationErrors(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parseConfig defaults: %v", err)
 	}
-	if cfg.DataDir != "./data" || cfg.UnixSocket != client.DefaultSocketPath {
+	if cfg.DataDir != "./data" || cfg.UnixSocket != config.DefaultUnixSocket {
 		t.Fatalf("unexpected defaults: %+v", cfg)
 	}
 	if err := validateConfig(cfg); err == nil {
@@ -100,8 +99,7 @@ func TestParseConfigDefaultsAndValidationErrors(t *testing.T) {
 	invalidCases := [][]string{
 		{"--objectstore-max-object-size", "1024"},
 		{"--server-shutdown-timeout", "-1s"},
-		{"--env-max-cached-images", "-1"},
-		{"--env-pending-delete-grace", "-1s"},
+		{"--env-disk-size-bytes", "-1"},
 	}
 	for _, args := range invalidCases {
 		if _, err := parseConfig(args, emptyEnv); err == nil {
@@ -147,8 +145,7 @@ objectstore:
 volume:
   default_max_bytes: 1073741824
 env:
-  cache_dir: "/dir1/envs"
-  max_cached_images: 32
+  disk_size_bytes: 134217728
 `)
 	p2 := writeYAML(dir2, "bowl.yaml", "data_dir: \"/dir2/data\"\ndatabase:\n  url: \"postgres://dir2/db\"\n")
 	writeYAML(dir3, "bowl.yaml", "data_dir: \"/dir3/data\"\ndatabase:\n  url: \"postgres://dir3/db\"\n")
@@ -165,16 +162,15 @@ env:
 		cfg1.Server.ReadHeaderTimeout != 7*time.Second ||
 		cfg1.Server.IdleTimeout != 45*time.Second ||
 		cfg1.ObjectStore.MaxObjectSize != 8388608 ||
-		cfg1.EffectiveEnvCacheDir() != "/dir1/envs" ||
-		cfg1.Env.MaxCachedImages != 32 ||
+		cfg1.Env.DiskSizeBytes != 134217728 ||
 		cfg1.Volume.DefaultMaxBytes != 1073741824 {
 		t.Fatalf("unexpected YAML config: %+v", cfg1)
 	}
 
 	env := map[string]string{
-		"BOWL_UNIX_SOCKET":           "",
-		"BOWL_SERVER_IDLE_TIMEOUT":   "75s",
-		"BOWL_ENV_MAX_CACHED_IMAGES": "24",
+		"BOWL_UNIX_SOCKET":         "",
+		"BOWL_SERVER_IDLE_TIMEOUT": "75s",
+		"BOWL_ENV_DISK_SIZE_BYTES": "268435456",
 	}
 	lookup := func(k string) (string, bool) {
 		v, ok := env[k]
@@ -189,7 +185,7 @@ env:
 		t.Fatalf("expected BOWL_UNIX_SOCKET=\"\" to clear YAML unix_socket, got %q", cfgEnv.UnixSocket)
 	}
 	if cfgEnv.Server.IdleTimeout != 75*time.Second ||
-		cfgEnv.Env.MaxCachedImages != 24 ||
+		cfgEnv.Env.DiskSizeBytes != 268435456 ||
 		cfgEnv.DataDir != "/dir1/data" {
 		t.Fatalf("unexpected env>yaml config: %+v", cfgEnv)
 	}
@@ -197,7 +193,7 @@ env:
 	cfgFlag, err := parseConfigWithSearchPaths([]string{
 		"--unix-socket", "",
 		"--server-idle-timeout", "33s",
-		"--env-max-cached-images", "8",
+		"--env-disk-size-bytes", "67108864",
 	}, func(k string) (string, bool) {
 		if k == "BOWL_UNIX_SOCKET" {
 			return "/env/override.sock", true
@@ -209,7 +205,7 @@ env:
 	}
 	if cfgFlag.UnixSocket != "" ||
 		cfgFlag.Server.IdleTimeout != 33*time.Second ||
-		cfgFlag.Env.MaxCachedImages != 8 ||
+		cfgFlag.Env.DiskSizeBytes != 67108864 ||
 		cfgFlag.DataDir != "/dir1/data" {
 		t.Fatalf("unexpected flag>env>yaml config: %+v", cfgFlag)
 	}
@@ -283,10 +279,11 @@ func TestStartServersUDSTCPAndGracefulShutdown(t *testing.T) {
 
 	sockPath := filepath.Join(tmpDir, "bowld.sock")
 
-	svc, err := control.New(control.Options{})
-	if err != nil {
-		t.Fatalf("control.New: %v", err)
-	}
+	healthMux := http.NewServeMux()
+	healthMux.HandleFunc("GET /v1/health", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"status":"ok"}`))
+	})
 
 	cfg := Config{
 		UnixSocket: sockPath,
@@ -297,7 +294,7 @@ func TestStartServersUDSTCPAndGracefulShutdown(t *testing.T) {
 			IdleTimeout:       12 * time.Second,
 		},
 	}
-	sg, err := StartServers(cfg, control.NewHTTPHandler(svc))
+	sg, err := StartServers(cfg, healthMux)
 	if err != nil {
 		t.Fatalf("StartServers: %v", err)
 	}
@@ -402,20 +399,6 @@ func TestHelpFlagOutputsUsageAndExitsZero(t *testing.T) {
 	}
 }
 
-func TestEnvMetricsExported(t *testing.T) {
-	tw := obs.NewTextWriter()
-	writeEnvMetrics(tw, &env.Store{})
-	envMetrics := string(tw.Bytes())
-	for _, want := range []string{
-		`bowl_env_image_cache_total 0`,
-		`bowl_env_image_cache_idle 0`,
-	} {
-		if !strings.Contains(envMetrics, want) {
-			t.Fatalf("expected %q in env metrics output:\n%s", want, envMetrics)
-		}
-	}
-}
-
 func TestParseConfigLoggingAndObservabilityValidation(t *testing.T) {
 	emptyEnv := func(string) (string, bool) { return "", false }
 
@@ -454,7 +437,7 @@ func TestParseConfigLoggingAndObservabilityValidation(t *testing.T) {
 
 func TestAdminServerTCPEndpointsAndIsolation(t *testing.T) {
 	ctx := context.Background()
-	logger := obs.DiscardLogger()
+	logger := slog.New(slog.DiscardHandler)
 
 	objStore, err := objectstore.New(objectstore.Options{
 		DataDir: t.TempDir(),
@@ -463,28 +446,28 @@ func TestAdminServerTCPEndpointsAndIsolation(t *testing.T) {
 		t.Fatalf("objectstore.New: %v", err)
 	}
 
-	svc, err := control.New(control.Options{
-		Logger: logger,
-	})
-	if err != nil {
-		t.Fatalf("control.New: %v", err)
-	}
-
-	fr := obs.NewFlightRecorder(obs.FlightRecorderOptions{
+	fr, err := obs.NewFlightRecorder(obs.FlightRecorderOptions{
 		MinAge:   time.Second,
 		MaxBytes: 1 << 20,
-		Cooldown: -1,
 	})
+	if err != nil {
+		t.Fatalf("NewFlightRecorder: %v", err)
+	}
 	if err := fr.Start(); err != nil {
 		t.Fatalf("FlightRecorder.Start: %v", err)
 	}
 	t.Cleanup(fr.Stop)
 
 	reg := buildObsRegistry(metricsSources{
-		service:  svc,
 		objStore: objStore,
 	})
 	adminHandler := newAdminHandler(reg, fr)
+
+	healthMux := http.NewServeMux()
+	healthMux.HandleFunc("GET /v1/health", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"status":"ok"}`))
+	})
 
 	cfg := Config{
 		ListenAddr: "127.0.0.1:0",
@@ -492,7 +475,7 @@ func TestAdminServerTCPEndpointsAndIsolation(t *testing.T) {
 			AdminAddr: "127.0.0.1:0",
 		},
 	}
-	sg, err := startServers(cfg, control.NewHTTPHandler(svc), adminHandler, logger)
+	sg, err := startServers(cfg, healthMux, adminHandler, logger)
 	if err != nil {
 		t.Fatalf("startServers: %v", err)
 	}
@@ -533,8 +516,6 @@ func TestAdminServerTCPEndpointsAndIsolation(t *testing.T) {
 	bodyStr := string(metricsBody)
 	for _, want := range []string{
 		"bowl_go_goroutines",
-		"bowl_http_requests_total",
-		"bowl_http_request_duration_seconds",
 		"bowl_objectstore_ops_total",
 	} {
 		if !strings.Contains(bodyStr, want) {
@@ -617,7 +598,7 @@ func TestAdminServerUnixSocketAndCleanup(t *testing.T) {
 			AdminAddr: "unix://" + adminSock,
 		},
 	}
-	sg, err := startServers(cfg, http.NewServeMux(), adminHandler, obs.DiscardLogger())
+	sg, err := startServers(cfg, http.NewServeMux(), adminHandler, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatalf("startServers unix admin: %v", err)
 	}

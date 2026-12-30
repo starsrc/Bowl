@@ -638,7 +638,7 @@ func (f *bowlFS) SetAttr(cancel <-chan struct{}, input *fuse.SetAttrIn, out *fus
 					return fuse.EIO
 				}
 				mkdirParents := false
-				_, putErr := f.client.WriteFileStream(ctx, f.volID, f.branch, p, tmp, client.PathWriteOptions{
+				_, putErr := f.client.WriteFile(ctx, f.volID, f.branch, p, tmp, client.PathWriteOptions{
 					MountID:      f.mountID,
 					MkdirParents: &mkdirParents,
 				})
@@ -861,7 +861,7 @@ func (f *bowlFS) Create(cancel <-chan struct{}, input *fuse.CreateIn, name strin
 	ctx, stop := f.reqCtx(cancel)
 	defer stop()
 	mkdirParents := false
-	if _, err := f.client.WriteFileStream(ctx, f.volID, f.branch, childPath, http.NoBody, client.PathWriteOptions{
+	if _, err := f.client.WriteFile(ctx, f.volID, f.branch, childPath, http.NoBody, client.PathWriteOptions{
 		Mode:         mode,
 		MountID:      f.mountID,
 		MkdirParents: &mkdirParents,
@@ -992,7 +992,7 @@ func (f *bowlFS) Read(cancel <-chan struct{}, input *fuse.ReadIn, buf []byte) (f
 	}
 	ctx, stop := f.reqCtx(cancel)
 	defer stop()
-	data, _, err := f.client.ReadFileRange(ctx, f.volID, f.ref, p, int64(input.Offset), int64(len(buf)))
+	data, err := f.client.ReadFileRange(ctx, f.volID, f.ref, p, int64(input.Offset), int64(len(buf)))
 	if err != nil {
 		return nil, apiErrToStatus(err)
 	}
@@ -1043,7 +1043,7 @@ func (f *bowlFS) flushHandle(ctx context.Context, of *openFile) fuse.Status {
 		return fuse.EIO
 	}
 	mkdirParents := false
-	if _, err := f.client.WriteFileStream(ctx, f.volID, f.branch, p, of.tmp, client.PathWriteOptions{
+	if _, err := f.client.WriteFile(ctx, f.volID, f.branch, p, of.tmp, client.PathWriteOptions{
 		Mode:         of.mode,
 		MountID:      f.mountID,
 		MkdirParents: &mkdirParents,

@@ -1,0 +1,384 @@
+package control
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"maps"
+	"net/http"
+	"slices"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/starsrc/bowl/internal/control/api"
+	"github.com/starsrc/bowl/internal/env"
+	"github.com/starsrc/bowl/internal/layer"
+	"github.com/starsrc/bowl/internal/objectstore"
+	"github.com/starsrc/bowl/internal/obs"
+	"github.com/starsrc/bowl/internal/version"
+	"github.com/starsrc/bowl/internal/volume"
+)
+
+const (
+	healthPingTimeout = 3 * time.Second
+	maxJSONBodyBytes  = 16 << 20
+)
+
+var ErrInvalidInput = errors.New("control: invalid input")
+
+type Options struct {
+	DB      *pgxpool.Pool
+	Volumes *volume.Store
+	Layers  *layer.Store
+	Envs    *env.Store
+	Logger  *slog.Logger
+}
+
+type Service struct {
+	db          *pgxpool.Pool
+	volumes     *volume.Store
+	layers      *layer.Store
+	envs        *env.Store
+	logger      *slog.Logger
+	httpMetrics *httpMetrics
+}
+
+func New(opts Options) (*Service, error) {
+	if opts.DB == nil || opts.Volumes == nil || opts.Layers == nil || opts.Envs == nil || opts.Logger == nil {
+		return nil, fmt.Errorf("%w: DB, Volumes, Layers, Envs, and Logger are required", ErrInvalidInput)
+	}
+	return &Service{
+		db:          opts.DB,
+		volumes:     opts.Volumes,
+		layers:      opts.Layers,
+		envs:        opts.Envs,
+		logger:      opts.Logger,
+		httpMetrics: &httpMetrics{
+			requests:  make(map[httpReqKey]*atomic.Int64),
+			durations: make(map[string]*obs.DurationHistogram),
+		},
+	}, nil
+}
+
+func (s *Service) WriteMetrics(tw *obs.TextWriter) {
+	s.httpMetrics.writePrometheus(tw)
+}
+
+func (s *Service) Handler() http.Handler {
+	mux := http.NewServeMux()
+
+	mux.HandleFunc("GET /v1/health", s.handleHealth)
+
+	mux.HandleFunc("POST /v1/volumes", s.handleCreateVolume)
+	mux.HandleFunc("GET /v1/volumes", s.handleListVolumes)
+	mux.HandleFunc("GET /v1/volumes/{id}", s.handleGetVolume)
+	mux.HandleFunc("PATCH /v1/volumes/{id}/quota", s.handleUpdateVolumeQuota)
+	mux.HandleFunc("DELETE /v1/volumes/{id}", s.handleDeleteVolume)
+
+	mux.HandleFunc("POST /v1/volumes/{id}/branches", s.handleCreateBranch)
+	mux.HandleFunc("GET /v1/volumes/{id}/branches", s.handleListBranches)
+	mux.HandleFunc("GET /v1/volumes/{id}/branch", s.handleGetBranch)
+	mux.HandleFunc("DELETE /v1/volumes/{id}/branch", s.handleDeleteBranch)
+	mux.HandleFunc("POST /v1/volumes/{id}/branch/reset", s.handleResetBranch)
+	mux.HandleFunc("POST /v1/volumes/{id}/commit", s.handleCommitVolume)
+
+	mux.HandleFunc("GET /v1/volumes/{id}/log", s.handleLogCommits)
+	mux.HandleFunc("GET /v1/volumes/{id}/resolve", s.handleResolveRef)
+	mux.HandleFunc("GET /v1/volumes/{id}/diff", s.handleDiffVolume)
+	mux.HandleFunc("POST /v1/volumes/{id}/merge", s.handleMergeVolume)
+
+	mux.HandleFunc("GET /v1/volumes/{id}/fs/stat", s.handleStatPath)
+	mux.HandleFunc("GET /v1/volumes/{id}/fs/ls", s.handleReadDir)
+	mux.HandleFunc("GET /v1/volumes/{id}/fs/file", s.handleReadFile)
+	mux.HandleFunc("PUT /v1/volumes/{id}/fs/file", s.handleWriteFile)
+	mux.HandleFunc("DELETE /v1/volumes/{id}/fs/path", s.handleDeletePath)
+	mux.HandleFunc("POST /v1/volumes/{id}/fs/mkdir", s.handleMkdir)
+	mux.HandleFunc("POST /v1/volumes/{id}/fs/symlink", s.handleSymlink)
+	mux.HandleFunc("POST /v1/volumes/{id}/fs/rename", s.handleRename)
+	mux.HandleFunc("PATCH /v1/volumes/{id}/fs/attr", s.handleSetAttr)
+
+	mux.HandleFunc("POST /v1/volumes/{id}/mounts", s.handleAcquireMount)
+	mux.HandleFunc("GET /v1/volumes/{id}/mounts", s.handleListMounts)
+	mux.HandleFunc("POST /v1/volumes/{id}/mounts/{mount_id}/heartbeat", s.handleHeartbeatMount)
+	mux.HandleFunc("DELETE /v1/volumes/{id}/mounts/{mount_id}", s.handleReleaseMount)
+
+	mux.HandleFunc("POST /v1/layers/pull", s.handlePullLayer)
+	mux.HandleFunc("POST /v1/layers/push", s.handlePushLayer)
+	mux.HandleFunc("POST /v1/layers/pack", s.handlePackLayer)
+	mux.HandleFunc("POST /v1/layers/export", s.handleExportLayer)
+	mux.HandleFunc("POST /v1/layers/prune", s.handlePruneLayers)
+	mux.HandleFunc("GET /v1/layers", s.handleListLayers)
+	mux.HandleFunc("GET /v1/layers/ref", s.handleGetLayer)
+	mux.HandleFunc("DELETE /v1/layers/ref", s.handleDeleteLayer)
+
+	mux.HandleFunc("POST /v1/envs/prune", s.handlePruneEnvs)
+	mux.HandleFunc("GET /v1/envs", s.handleListEnvs)
+	mux.HandleFunc("PUT /v1/envs/{name}/{version}", s.handleApplyEnv)
+	mux.HandleFunc("GET /v1/envs/{name}/{version}", s.handleGetEnv)
+	mux.HandleFunc("DELETE /v1/envs/{name}", s.handleDeleteEnv)
+	mux.HandleFunc("DELETE /v1/envs/{name}/{version}", s.handleDeleteEnv)
+
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		start := time.Now()
+		traceID := obs.ExtractOrNewTraceID(r.Header)
+		ctx := obs.WithTraceID(r.Context(), traceID)
+		r = r.WithContext(ctx)
+
+		w.Header().Set(obs.HeaderTraceparent, obs.FormatTraceparent(traceID))
+		w.Header().Set(obs.HeaderRequestID, traceID)
+
+		ow := &obsResponseWriter{ResponseWriter: w, status: http.StatusOK}
+		mux.ServeHTTP(ow, r)
+
+		dur := time.Since(start)
+		route := r.Pattern
+		if route == "" {
+			route = "unmatched"
+		}
+
+		statusClass, errorClass := "2xx", "ok"
+		switch {
+		case ow.status >= 500:
+			statusClass, errorClass = "5xx", "server_fault"
+		case ow.status >= 400:
+			statusClass, errorClass = "4xx", "client_err"
+		case ow.status >= 300:
+			statusClass = "3xx"
+		}
+
+		s.httpMetrics.observe(route, statusClass, ow.status, dur)
+
+		attrs := []any{
+			slog.String("event", "http.request"),
+			slog.String("method", r.Method),
+			slog.String("route", route),
+			slog.Int("status", ow.status),
+			slog.String("error_class", errorClass),
+			slog.Int64("duration_ms", dur.Milliseconds()),
+			slog.Int64("bytes", ow.bytes),
+			slog.String("trace_id", traceID),
+		}
+		if ow.errCode != "" {
+			attrs = append(attrs, slog.String("error_code", ow.errCode))
+		}
+		if ow.status >= 500 {
+			if ow.err != nil {
+				attrs = append(attrs, slog.String("error", ow.err.Error()))
+			}
+			s.logger.ErrorContext(ctx, "http.request", attrs...)
+		} else {
+			s.logger.InfoContext(ctx, "http.request", attrs...)
+		}
+	})
+}
+
+func (s *Service) handleHealth(w http.ResponseWriter, r *http.Request) {
+	pingCtx, cancel := context.WithTimeout(r.Context(), healthPingTimeout)
+	defer cancel()
+	if err := s.db.Ping(pingCtx); err != nil {
+		if ow, ok := w.(*obsResponseWriter); ok {
+			ow.err = err
+			ow.errCode = api.CodeInternal
+		}
+		writeJSON(w, http.StatusServiceUnavailable, api.ErrorResponse{
+			Error: api.ErrorBody{Code: api.CodeInternal, Message: err.Error()},
+		})
+		return
+	}
+	stat := s.db.Stat()
+	writeJSON(w, http.StatusOK, api.HealthResponse{
+		Status:   "ok",
+		Version:  version.Get().Version,
+		Database: "ok",
+		DBPool: &api.HealthDBPoolInfo{
+			AcquiredConns: stat.AcquiredConns(),
+			IdleConns:     stat.IdleConns(),
+			TotalConns:    stat.TotalConns(),
+			MaxConns:      stat.MaxConns(),
+			EmptyAcquire:  stat.EmptyAcquireCount(),
+		},
+	})
+}
+
+func mapError(err error) (int, api.ErrorBody) {
+	if conflictErr, ok := errors.AsType[*volume.ConflictError](err); ok {
+		conflicts := make([]api.MergeConflict, len(conflictErr.Conflicts))
+		for i, c := range conflictErr.Conflicts {
+			conflicts[i] = api.MergeConflict{Path: c.Path, Reason: string(c.Reason)}
+		}
+		return http.StatusConflict, api.ErrorBody{
+			Code:      api.CodeConflict,
+			Message:   err.Error(),
+			Conflicts: conflicts,
+		}
+	}
+
+	switch {
+	case errors.Is(err, volume.ErrMountActive):
+		return http.StatusConflict, api.ErrorBody{Code: api.CodeMountActive, Message: err.Error()}
+	case errors.Is(err, volume.ErrQuotaExceeded):
+		return http.StatusRequestEntityTooLarge, api.ErrorBody{Code: api.CodeQuotaExceeded, Message: err.Error()}
+	case errors.Is(err, volume.ErrAlreadyExists),
+		errors.Is(err, env.ErrAlreadyExists):
+		return http.StatusConflict, api.ErrorBody{Code: api.CodeAlreadyExists, Message: err.Error()}
+	case errors.Is(err, volume.ErrIntegrityMismatch),
+		errors.Is(err, layer.ErrIntegrityMismatch),
+		errors.Is(err, env.ErrIntegrityMismatch),
+		errors.Is(err, objectstore.ErrIntegrityMismatch):
+		return http.StatusUnprocessableEntity, api.ErrorBody{Code: api.CodeIntegrityMismatch, Message: err.Error()}
+	case errors.Is(err, layer.ErrPolicyViolation),
+		errors.Is(err, env.ErrPolicyViolation):
+		return http.StatusUnprocessableEntity, api.ErrorBody{Code: api.CodePolicyViolation, Message: err.Error()}
+	case errors.Is(err, layer.ErrIncompatible),
+		errors.Is(err, env.ErrIncompatible):
+		return http.StatusUnprocessableEntity, api.ErrorBody{Code: api.CodeIncompatible, Message: err.Error()}
+	case errors.Is(err, volume.ErrProtectedBranch):
+		return http.StatusForbidden, api.ErrorBody{Code: api.CodeForbidden, Message: err.Error()}
+	case errors.Is(err, volume.ErrNotFound),
+		errors.Is(err, layer.ErrNotFound),
+		errors.Is(err, env.ErrNotFound),
+		errors.Is(err, objectstore.ErrNotFound):
+		return http.StatusNotFound, api.ErrorBody{Code: api.CodeNotFound, Message: err.Error()}
+	case errors.Is(err, volume.ErrConflict),
+		errors.Is(err, volume.ErrDirtyWorkingTree),
+		errors.Is(err, layer.ErrConflict),
+		errors.Is(err, env.ErrConflict):
+		return http.StatusConflict, api.ErrorBody{Code: api.CodeConflict, Message: err.Error()}
+	case errors.Is(err, ErrInvalidInput),
+		errors.Is(err, volume.ErrInvalidInput),
+		errors.Is(err, layer.ErrInvalidInput),
+		errors.Is(err, env.ErrInvalidInput),
+		errors.Is(err, objectstore.ErrInvalidInput):
+		return http.StatusBadRequest, api.ErrorBody{Code: api.CodeInvalidInput, Message: err.Error()}
+	default:
+		return http.StatusInternalServerError, api.ErrorBody{Code: api.CodeInternal, Message: err.Error()}
+	}
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func writeError(w http.ResponseWriter, err error) {
+	status, body := mapError(err)
+	if ow, ok := w.(*obsResponseWriter); ok {
+		ow.err = err
+		ow.errCode = body.Code
+	}
+	writeJSON(w, status, api.ErrorResponse{Error: body})
+}
+
+func decodeJSON(w http.ResponseWriter, r *http.Request, dst any) error {
+	err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxJSONBodyBytes)).Decode(dst)
+	if errors.Is(err, io.EOF) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("%w: invalid json body: %v", ErrInvalidInput, err)
+	}
+	return nil
+}
+
+type obsResponseWriter struct {
+	http.ResponseWriter
+	status  int
+	bytes   int64
+	err     error
+	errCode string
+}
+
+func (w *obsResponseWriter) WriteHeader(code int) {
+	w.status = code
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w *obsResponseWriter) Write(p []byte) (int, error) {
+	n, err := w.ResponseWriter.Write(p)
+	w.bytes += int64(n)
+	return n, err
+}
+
+type httpReqKey struct {
+	route       string
+	statusClass string
+}
+
+type httpMetrics struct {
+	mu        sync.RWMutex
+	requests  map[httpReqKey]*atomic.Int64
+	durations map[string]*obs.DurationHistogram
+}
+
+func (m *httpMetrics) observe(route, statusClass string, status int, dur time.Duration) {
+	key := httpReqKey{route: route, statusClass: statusClass}
+	m.mu.RLock()
+	c := m.requests[key]
+	h := m.durations[route]
+	m.mu.RUnlock()
+
+	if c == nil || (status >= 200 && status < 400 && h == nil) {
+		m.mu.Lock()
+		if c = m.requests[key]; c == nil {
+			c = &atomic.Int64{}
+			m.requests[key] = c
+		}
+		if status >= 200 && status < 400 {
+			if h = m.durations[route]; h == nil {
+				h = &obs.DurationHistogram{}
+				m.durations[route] = h
+			}
+		}
+		m.mu.Unlock()
+	}
+
+	c.Add(1)
+	if status >= 200 && status < 400 {
+		h.Observe(dur)
+	}
+}
+
+func (m *httpMetrics) writePrometheus(tw *obs.TextWriter) {
+	m.mu.RLock()
+	reqKeys := slices.Collect(maps.Keys(m.requests))
+	durRoutes := slices.Collect(maps.Keys(m.durations))
+	reqs := make(map[httpReqKey]int64, len(reqKeys))
+	for _, k := range reqKeys {
+		reqs[k] = m.requests[k].Load()
+	}
+	durs := make(map[string]obs.DurationSnapshot, len(durRoutes))
+	for _, route := range durRoutes {
+		durs[route] = m.durations[route].Snapshot()
+	}
+	m.mu.RUnlock()
+
+	slices.SortFunc(reqKeys, func(a, b httpReqKey) int {
+		if c := cmp.Compare(a.route, b.route); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.statusClass, b.statusClass)
+	})
+	slices.Sort(durRoutes)
+
+	tw.WriteHeader("bowl_http_requests_total", "counter", "Total HTTP requests handled by the control plane.")
+	for _, k := range reqKeys {
+		tw.WriteSample("bowl_http_requests_total", []obs.Label{
+			{Name: "route", Value: k.route},
+			{Name: "status_class", Value: k.statusClass},
+		}, float64(reqs[k]))
+	}
+
+	tw.WriteHeader("bowl_http_request_duration_seconds", "histogram", "Duration in seconds of successful HTTP requests handled by the control plane.")
+	for _, route := range durRoutes {
+		tw.WriteHistogram("bowl_http_request_duration_seconds", []obs.Label{
+			{Name: "route", Value: route},
+		}, durs[route])
+	}
+}

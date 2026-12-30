@@ -42,7 +42,7 @@ func TestLayerCLICommands(t *testing.T) {
 	mux.HandleFunc("GET /v1/layers", func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode([]api.LayerInfo{sampleLayer})
 	})
-	mux.HandleFunc("GET /v1/layers/{ref}", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET /v1/layers/ref", func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(sampleLayer)
 	})
 	mux.HandleFunc("POST /v1/layers/pack", func(w http.ResponseWriter, r *http.Request) {
@@ -57,11 +57,9 @@ func TestLayerCLICommands(t *testing.T) {
 		})
 	})
 	mux.HandleFunc("POST /v1/layers/export", func(w http.ResponseWriter, r *http.Request) {
-		var req api.ExportLayerRequest
-		_ = json.NewDecoder(r.Body).Decode(&req)
-		_ = json.NewEncoder(w).Encode(api.ExportLayerResponse{Ref: req.Ref, DestPath: req.DestPath})
+		w.WriteHeader(http.StatusNoContent)
 	})
-	mux.HandleFunc("DELETE /v1/layers/{ref}", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("DELETE /v1/layers/ref", func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 	})
 	mux.HandleFunc("POST /v1/layers/prune", func(w http.ResponseWriter, r *http.Request) {

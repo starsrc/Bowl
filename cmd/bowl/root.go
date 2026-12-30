@@ -47,7 +47,7 @@ func newRoot(deps Deps) (*app, *cobra.Command) {
 		deps.Getenv = os.Getenv
 	}
 	if deps.SearchPaths == nil && !customEnv {
-		deps.SearchPaths = config.DefaultSearchPaths(os.LookupEnv)
+		deps.SearchPaths = config.DefaultSearchPaths()
 	}
 	if deps.NewClient == nil {
 		deps.NewClient = client.New
@@ -74,7 +74,7 @@ func newRoot(deps Deps) (*app, *cobra.Command) {
 	pf := cmd.PersistentFlags()
 	pf.StringVarP(&a.configPath, "config", "c", "", "Path to YAML config file (env: BOWL_CONFIG)")
 	pf.StringVar(&a.host, "host", "", "Control plane HTTP/HTTPS base URL (env: BOWL_HOST)")
-	pf.StringVar(&a.socket, "socket", "", "Control plane Unix domain socket path (env: BOWL_SOCKET, default: "+client.DefaultSocketPath+")")
+	pf.StringVar(&a.socket, "socket", "", "Control plane Unix domain socket path (env: BOWL_SOCKET, default: "+config.DefaultUnixSocket+")")
 	pf.BoolVar(&a.jsonOut, "json", false, "Output raw JSON (env: BOWL_JSON)")
 	pf.BoolVarP(&a.quiet, "quiet", "q", false, "Output primary IDs/names only (env: BOWL_QUIET)")
 
@@ -94,7 +94,7 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		Stdin:       stdin,
 		Stdout:      stdout,
 		Stderr:      stderr,
-		SearchPaths: config.DefaultSearchPaths(os.LookupEnv),
+		SearchPaths: config.DefaultSearchPaths(),
 	})
 }
 
@@ -108,16 +108,20 @@ func RunWithDeps(ctx context.Context, args []string, deps Deps) int {
 func (a *app) run(fn func(cmd *cobra.Command, args []string, c *client.Client) error) func(*cobra.Command, []string) error {
 	return func(cmd *cobra.Command, args []string) error {
 		a.enteredRun = true
-		res, err := a.loadConfig(cmd)
+		cfg, err := a.loadConfig(cmd)
 		if err != nil {
 			return err
 		}
-		a.jsonOut = res.Config.Client.JSON
-		a.quiet = res.Config.Client.Quiet
+		if !cmd.Flags().Changed("json") {
+			a.jsonOut = cfg.Client.JSON
+		}
+		if !cmd.Flags().Changed("quiet") {
+			a.quiet = cfg.Client.Quiet
+		}
 		if cmd.Flags().Changed("quiet") && a.quiet && !cmd.Flags().Changed("json") {
 			a.jsonOut = false
 		}
-		c, err := a.buildClient(cmd, res)
+		c, err := a.buildClient(cmd, cfg)
 		if err != nil {
 			return err
 		}
@@ -143,7 +147,7 @@ func (a *app) newSingleIDRmCmd(use, short string, del func(*client.Client, conte
 	}
 }
 
-func (a *app) loadConfig(cmd *cobra.Command) (config.LoadResult, error) {
+func (a *app) loadConfig(cmd *cobra.Command) (config.Config, error) {
 	lookup := func(key string) (string, bool) {
 		val := a.deps.Getenv(key)
 		if strings.TrimSpace(val) == "" {
@@ -152,55 +156,37 @@ func (a *app) loadConfig(cmd *cobra.Command) (config.LoadResult, error) {
 		return val, true
 	}
 
-	flagValues := config.NewPFlagValues(cmd.Flags(), map[string]string{
-		"json":  "client.json",
-		"quiet": "client.quiet",
-	})
-
-	res, err := config.Load(config.LoadOptions{
-		ConfigPath:    a.configPath,
-		ConfigPathSet: cmd.Flags().Changed("config"),
-		LookupEnv:     lookup,
-		SearchPaths:   a.deps.SearchPaths,
-		FlagValues:    flagValues,
+	cfg, err := config.Load(config.LoadOptions{
+		ConfigPath:  a.configPath,
+		DisableFile: cmd.Flags().Changed("config") && a.configPath == "",
+		LookupEnv:   lookup,
+		SearchPaths: a.deps.SearchPaths,
 	})
 	if err != nil {
-		return config.LoadResult{}, usageError("%v", err)
+		return config.Config{}, usageError("%v", err)
 	}
-	return res, nil
+	return cfg, nil
 }
 
-func firstNonEmptyEnv(getenv func(string) string, keys ...string) string {
-	for _, key := range keys {
-		if v := strings.TrimSpace(getenv(key)); v != "" {
-			return v
-		}
-	}
-	return ""
-}
-
-func (a *app) buildClient(cmd *cobra.Command, res config.LoadResult) (*client.Client, error) {
-	hostChanged := cmd.Flags().Changed("host")
-	socketChanged := cmd.Flags().Changed("socket")
-
+func (a *app) buildClient(cmd *cobra.Command, cfg config.Config) (*client.Client, error) {
 	var opts client.Options
 	switch {
-	case hostChanged && strings.TrimSpace(a.host) != "":
+	case cmd.Flags().Changed("host") && strings.TrimSpace(a.host) != "":
 		opts.BaseURL = normalizeHost(a.host)
-	case socketChanged && strings.TrimSpace(a.socket) != "":
+	case cmd.Flags().Changed("socket") && strings.TrimSpace(a.socket) != "":
 		opts.SocketPath = strings.TrimSpace(a.socket)
-	case firstNonEmptyEnv(a.deps.Getenv, "BOWL_HOST", "BOWL_CLIENT_HOST") != "":
-		opts.BaseURL = normalizeHost(firstNonEmptyEnv(a.deps.Getenv, "BOWL_HOST", "BOWL_CLIENT_HOST"))
-	case firstNonEmptyEnv(a.deps.Getenv, "BOWL_SOCKET", "BOWL_CLIENT_SOCKET") != "":
-		opts.SocketPath = firstNonEmptyEnv(a.deps.Getenv, "BOWL_SOCKET", "BOWL_CLIENT_SOCKET")
-	case strings.TrimSpace(res.YAMLConfig.Client.Host) != "":
-		opts.BaseURL = normalizeHost(res.YAMLConfig.Client.Host)
-	case strings.TrimSpace(res.YAMLConfig.Client.Socket) != "":
-		opts.SocketPath = strings.TrimSpace(res.YAMLConfig.Client.Socket)
-	case strings.TrimSpace(res.YAMLConfig.UnixSocket) != "":
-		opts.SocketPath = strings.TrimSpace(res.YAMLConfig.UnixSocket)
+	case strings.TrimSpace(a.deps.Getenv("BOWL_HOST")) != "":
+		opts.BaseURL = normalizeHost(a.deps.Getenv("BOWL_HOST"))
+	case strings.TrimSpace(a.deps.Getenv("BOWL_SOCKET")) != "":
+		opts.SocketPath = strings.TrimSpace(a.deps.Getenv("BOWL_SOCKET"))
+	case strings.TrimSpace(cfg.Client.Host) != "":
+		opts.BaseURL = normalizeHost(cfg.Client.Host)
+	case strings.TrimSpace(cfg.Client.Socket) != "":
+		opts.SocketPath = strings.TrimSpace(cfg.Client.Socket)
+	case strings.TrimSpace(cfg.UnixSocket) != "":
+		opts.SocketPath = strings.TrimSpace(cfg.UnixSocket)
 	default:
-		opts.SocketPath = client.DefaultSocketPath
+		opts.SocketPath = config.DefaultUnixSocket
 	}
 
 	c, err := a.deps.NewClient(opts)

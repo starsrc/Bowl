@@ -125,7 +125,7 @@ func (s *Store) Close() error {
 }
 
 func ValidateVolumeID(id VolumeID) error {
-	return idval.Validate(string(id), "volume id", idval.DefaultMaxLength, ErrInvalidInput)
+	return idval.Validate(string(id), "volume id", ErrInvalidInput)
 }
 
 func ValidateRefName(name string) error {

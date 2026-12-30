@@ -1,4 +1,4 @@
-package obs
+package obs_test
 
 import (
 	"bytes"
@@ -8,281 +8,122 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"sync"
 	"testing"
 	"time"
+
+	"github.com/starsrc/bowl/internal/obs"
 )
 
-func TestTraceparentParseFormatExtract(t *testing.T) {
-	const raw = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
-	id, ok := ParseTraceparent(raw)
-	if !ok {
-		t.Fatalf("expected valid traceparent")
-	}
-	if id != "4bf92f3577b34da6a3ce929d0e0e4736" {
-		t.Fatalf("unexpected trace id: %q", id)
+func TestTraceExtractionAndFormat(t *testing.T) {
+	const traceID = "4bf92f3577b34da6a3ce929d0e0e4736"
+
+	h := http.Header{}
+	h.Set(obs.HeaderTraceparent, "00-"+traceID+"-00f067aa0ba902b7-01")
+	if got := obs.ExtractOrNewTraceID(h); got != traceID {
+		t.Fatalf("ExtractOrNewTraceID(traceparent) = %q, want %q", got, traceID)
 	}
 
-	invalid := []string{
-		"",
-		"ff-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
-		"00-00000000000000000000000000000000-00f067aa0ba902b7-01",
-		"00-4bf92f3577b34da6a3ce929d0e0e4736-0000000000000000-01",
-		"00-short-00f067aa0ba902b7-01",
-		"00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01-extra",
-	}
-	for _, s := range invalid {
-		if got, ok := ParseTraceparent(s); ok {
-			t.Fatalf("expected invalid traceparent %q, got %q", s, got)
-		}
+	tp := obs.FormatTraceparent(traceID)
+	if !strings.HasPrefix(tp, "00-"+traceID+"-") || !strings.HasSuffix(tp, "-01") {
+		t.Fatalf("FormatTraceparent = %q", tp)
 	}
 
-	formatted := FormatTraceparent(id)
-	parsed, ok := ParseTraceparent(formatted)
-	if !ok || parsed != id {
-		t.Fatalf("roundtrip failed: %q -> %q (%v)", formatted, parsed, ok)
-	}
-
-	hdr := http.Header{}
-	hdr.Set(HeaderRequestID, "4bf92f3577b34da6a3ce929d0e0e4736")
-	if got := ExtractOrNewTraceID(hdr); got != id {
-		t.Fatalf("expected fallback to X-Request-ID, got %q", got)
-	}
-
-	generated := ExtractOrNewTraceID(nil)
-	if len(generated) != 32 {
-		t.Fatalf("expected 32 hex chars, got %q", generated)
+	if generated := obs.ExtractOrNewTraceID(http.Header{}); len(generated) != 32 {
+		t.Fatalf("generated trace ID len = %d, want 32", len(generated))
 	}
 }
 
-func TestLoggerTraceInjection(t *testing.T) {
+func TestLoggerTraceInjectionAndFailFast(t *testing.T) {
 	var buf bytes.Buffer
-	logger, err := NewLogger(&buf, "info", "json")
+	logger, err := obs.NewLogger(&buf, "info", "json")
 	if err != nil {
 		t.Fatalf("NewLogger: %v", err)
 	}
-	ctx := WithTraceID(context.Background(), "4bf92f3577b34da6a3ce929d0e0e4736")
-	logger.InfoContext(ctx, "hello", "k", "v")
 
-	var rec map[string]any
-	if err := json.Unmarshal(bytes.TrimSpace(buf.Bytes()), &rec); err != nil {
-		t.Fatalf("unmarshal log: %v (%s)", err, buf.String())
+	const traceID = "4bf92f3577b34da6a3ce929d0e0e4736"
+	ctx := obs.WithTraceID(context.Background(), traceID)
+	logger.InfoContext(ctx, "hello")
+
+	var entry map[string]any
+	if err := json.Unmarshal(buf.Bytes(), &entry); err != nil {
+		t.Fatalf("unmarshal log: %v", err)
 	}
-	if rec["trace_id"] != "4bf92f3577b34da6a3ce929d0e0e4736" {
-		t.Fatalf("missing trace_id in log: %v", rec)
-	}
-	if rec["msg"] != "hello" || rec["k"] != "v" {
-		t.Fatalf("unexpected log fields: %v", rec)
+	if entry["trace_id"] != traceID || entry["msg"] != "hello" {
+		t.Fatalf("unexpected log entry: %+v", entry)
 	}
 
-	if _, err := NewLogger(&buf, "bogus", "json"); err == nil {
-		t.Fatalf("expected invalid level error")
-	}
-	if _, err := NewLogger(&buf, "info", "xml"); err == nil {
-		t.Fatalf("expected invalid format error")
-	}
-}
-
-func TestRegistryPrometheusOutput(t *testing.T) {
-	reg := NewRegistry()
-	reg.RegisterGoRuntimeMetrics()
-	var c Counter
-	for range 7 {
-		c.Inc()
-	}
-	h := NewDurationHistogram()
-
-	var wg sync.WaitGroup
-	for range 4 {
-		wg.Go(func() {
-			for range 25 {
-				h.Observe(5 * time.Millisecond)
-			}
-		})
-	}
-	wg.Wait()
-
-	reg.RegisterCollector(func(tw *TextWriter) {
-		tw.WriteHeader("bowl_test_ops_total", "counter", "Total test ops.")
-		tw.WriteCounter("bowl_test_ops_total", []Label{{Name: "op", Value: "read\"1"}}, float64(c.Load()))
-		tw.WriteHeader("bowl_test_duration_seconds", "histogram", "Test op duration.")
-		tw.WriteHistogram("bowl_test_duration_seconds", []Label{{Name: "op", Value: "read"}}, h.Snapshot())
-	})
-
-	rr := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodGet, "/metrics", nil)
-	reg.HTTPHandler().ServeHTTP(rr, req)
-	if rr.Code != http.StatusOK {
-		t.Fatalf("unexpected status: %d", rr.Code)
-	}
-	body := rr.Body.String()
-	for _, want := range []string{
-		"# HELP bowl_test_ops_total Total test ops.",
-		"# TYPE bowl_test_ops_total counter",
-		`bowl_test_ops_total{op="read\"1"} 7`,
-		`bowl_test_duration_seconds_bucket{op="read",le="0.005"} 100`,
-		`bowl_test_duration_seconds_bucket{op="read",le="+Inf"} 100`,
-		`bowl_test_duration_seconds_count{op="read"} 100`,
-		"bowl_go_goroutines ",
+	for _, bad := range []struct{ lvl, fmt string }{
+		{"", "json"},
+		{"warning", "json"},
+		{"info", ""},
+		{"info", "xml"},
 	} {
-		if !strings.Contains(body, want) {
-			t.Fatalf("metrics output missing %q:\n%s", want, body)
+		if _, err := obs.NewLogger(&buf, bad.lvl, bad.fmt); !errors.Is(err, obs.ErrInvalidInput) {
+			t.Fatalf("NewLogger(%q, %q) err = %v, want ErrInvalidInput", bad.lvl, bad.fmt, err)
 		}
 	}
 }
 
-func TestFlightRecorderLifecycleAndCooldown(t *testing.T) {
-	now := time.Unix(1_700_000_000, 0)
-	fr := NewFlightRecorder(FlightRecorderOptions{
+func TestRegistryAndDurationHistogramPrometheus(t *testing.T) {
+	var hist obs.DurationHistogram
+	hist.Observe(2 * time.Millisecond)
+	hist.Observe(50 * time.Millisecond)
+
+	reg := obs.NewRegistry()
+	reg.RegisterGoRuntimeMetrics()
+	reg.RegisterCollector(func(tw *obs.TextWriter) {
+		tw.WriteHeader("test_requests_total", "counter", "Total requests.")
+		tw.WriteSample("test_requests_total", []obs.Label{{Name: "route", Value: "/v1/health"}}, 2)
+		tw.WriteHeader("test_duration_seconds", "histogram", "Request duration.")
+		tw.WriteHistogram("test_duration_seconds", []obs.Label{{Name: "route", Value: "/v1/health"}}, hist.Snapshot())
+	})
+
+	rec := httptest.NewRecorder()
+	reg.HTTPHandler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	body := rec.Body.String()
+	for _, want := range []string{
+		"bowl_go_goroutines",
+		`test_requests_total{route="/v1/health"} 2`,
+		`test_duration_seconds_bucket{route="/v1/health",le="+Inf"} 2`,
+		`test_duration_seconds_count{route="/v1/health"} 2`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("missing %q in metrics:\n%s", want, body)
+		}
+	}
+}
+
+func TestFlightRecorderLifecycleAndSnapshot(t *testing.T) {
+	if _, err := obs.NewFlightRecorder(obs.FlightRecorderOptions{}); !errors.Is(err, obs.ErrInvalidInput) {
+		t.Fatalf("NewFlightRecorder(zero) err = %v, want ErrInvalidInput", err)
+	}
+
+	fr, err := obs.NewFlightRecorder(obs.FlightRecorderOptions{
 		MinAge:   time.Second,
 		MaxBytes: 1 << 20,
-		Cooldown: 10 * time.Second,
-		Now:      func() time.Time { return now },
+		Cooldown: time.Hour,
 	})
-	if fr.Enabled() {
-		t.Fatalf("expected disabled before Start")
+	if err != nil {
+		t.Fatalf("NewFlightRecorder: %v", err)
 	}
 	if err := fr.Start(); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
-	defer fr.Stop()
+	t.Cleanup(fr.Stop)
 
-	var buf bytes.Buffer
-	n, err := fr.Snapshot(&buf)
-	if err != nil {
-		t.Fatalf("Snapshot: %v", err)
-	}
-	if n == 0 || buf.Len() == 0 {
-		t.Fatalf("expected non-empty trace snapshot")
+	handler := fr.HTTPHandler()
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/debug/flight-recorder", nil))
+	if rec.Code != http.StatusOK || rec.Body.Len() == 0 {
+		t.Fatalf("first snapshot: status=%d bytes=%d", rec.Code, rec.Body.Len())
 	}
 
-	if _, err := fr.Snapshot(&buf); !errors.Is(err, ErrFlightRecorderCooldown) {
-		t.Fatalf("expected cooldown error, got %v", err)
-	}
-
-	now = now.Add(11 * time.Second)
-	buf.Reset()
-	if _, err := fr.Snapshot(&buf); err != nil {
-		t.Fatalf("expected snapshot after cooldown, got %v", err)
-	}
-}
-
-func TestDurationHistogramObserveAndSnapshot(t *testing.T) {
-	wantBounds := []float64{0.0001, 0.0005, 0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10}
-	if len(DefaultDurationBucketBoundsSec) != len(wantBounds) {
-		t.Fatalf("bounds len = %d, want %d", len(DefaultDurationBucketBoundsSec), len(wantBounds))
-	}
-	for i, want := range wantBounds {
-		if DefaultDurationBucketBoundsSec[i] != want {
-			t.Fatalf("DefaultDurationBucketBoundsSec[%d] = %v, want %v", i, DefaultDurationBucketBoundsSec[i], want)
-		}
-	}
-
-	var h DurationHistogram
-	h.Observe(-5 * time.Millisecond)
-	h.Observe(0)
-	h.Observe(100 * time.Microsecond)
-	h.Observe(100*time.Microsecond + time.Nanosecond)
-	h.Observe(5 * time.Millisecond)
-	h.Observe(10 * time.Second)
-	h.Observe(15 * time.Second)
-
-	snap := h.Snapshot()
-	if snap.Count != 7 {
-		t.Fatalf("count = %d, want 7", snap.Count)
-	}
-	wantBuckets := [15]uint64{
-		0:  3,
-		1:  1,
-		3:  1,
-		13: 1,
-		14: 1,
-	}
-	if snap.Buckets != wantBuckets {
-		t.Fatalf("buckets = %v, want %v", snap.Buckets, wantBuckets)
-	}
-	wantSum := float64(100*time.Microsecond+100*time.Microsecond+time.Nanosecond+5*time.Millisecond+10*time.Second+15*time.Second) / float64(time.Second)
-	if snap.SumSeconds != wantSum {
-		t.Fatalf("sum = %v, want %v", snap.SumSeconds, wantSum)
-	}
-
-	hs := snap.HistogramSnapshot()
-	if len(hs.BoundsSec) != len(DefaultDurationBucketBoundsSec) {
-		t.Fatalf("HistogramSnapshot bounds len = %d, want %d", len(hs.BoundsSec), len(DefaultDurationBucketBoundsSec))
-	}
-	if len(hs.Buckets) != len(snap.Buckets) {
-		t.Fatalf("HistogramSnapshot buckets len = %d, want %d", len(hs.Buckets), len(snap.Buckets))
-	}
-	for i, v := range snap.Buckets {
-		if hs.Buckets[i] != v {
-			t.Fatalf("HistogramSnapshot buckets[%d] = %d, want %d", i, hs.Buckets[i], v)
-		}
-	}
-	if hs.Count != snap.Count || hs.SumSeconds != snap.SumSeconds {
-		t.Fatalf("HistogramSnapshot count/sum = (%d, %v), want (%d, %v)", hs.Count, hs.SumSeconds, snap.Count, snap.SumSeconds)
-	}
-
-	tw := NewTextWriter()
-	tw.WriteHeader("bowl_zero_value_duration_seconds", "histogram", "Zero-value duration histogram.")
-	tw.WriteHistogram("bowl_zero_value_duration_seconds", []Label{{Name: "op", Value: "put"}}, hs)
-	body := string(tw.Bytes())
-	for _, want := range []string{
-		`bowl_zero_value_duration_seconds_bucket{op="put",le="0.0001"} 3`,
-		`bowl_zero_value_duration_seconds_bucket{op="put",le="0.0005"} 4`,
-		`bowl_zero_value_duration_seconds_bucket{op="put",le="0.005"} 5`,
-		`bowl_zero_value_duration_seconds_bucket{op="put",le="10"} 6`,
-		`bowl_zero_value_duration_seconds_bucket{op="put",le="+Inf"} 7`,
-		`bowl_zero_value_duration_seconds_count{op="put"} 7`,
-	} {
-		if !strings.Contains(body, want) {
-			t.Fatalf("histogram output missing %q:\n%s", want, body)
-		}
-	}
-}
-
-func TestDurationHistogramConcurrentObserve(t *testing.T) {
-	var h DurationHistogram
-	const goroutines = 8
-	const perGoroutine = 250
-
-	var wg sync.WaitGroup
-	for range goroutines {
-		wg.Go(func() {
-			for range perGoroutine {
-				h.Observe(5 * time.Millisecond)
-			}
-		})
-	}
-	wg.Wait()
-
-	snap := h.Snapshot()
-	wantCount := uint64(goroutines * perGoroutine)
-	if snap.Count != wantCount {
-		t.Fatalf("count = %d, want %d", snap.Count, wantCount)
-	}
-	if snap.Buckets[3] != wantCount {
-		t.Fatalf("buckets[3] = %d, want %d", snap.Buckets[3], wantCount)
-	}
-	wantSum := float64(wantCount) * (5 * time.Millisecond).Seconds()
-	if snap.SumSeconds != wantSum {
-		t.Fatalf("sum = %v, want %v", snap.SumSeconds, wantSum)
-	}
-}
-
-func BenchmarkCounterAdd(b *testing.B) {
-	var c Counter
-	b.ReportAllocs()
-	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
-		c.Inc()
-	}
-}
-
-func BenchmarkHistogramObserve(b *testing.B) {
-	h := NewDurationHistogram()
-	b.ReportAllocs()
-	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
-		h.Observe(3 * time.Millisecond)
+	rec2 := httptest.NewRecorder()
+	handler.ServeHTTP(rec2, httptest.NewRequest(http.MethodPost, "/debug/flight-recorder", nil))
+	if rec2.Code != http.StatusTooManyRequests || rec2.Header().Get("Content-Disposition") != "" {
+		t.Fatalf("cooldown snapshot: status=%d disposition=%q", rec2.Code, rec2.Header().Get("Content-Disposition"))
 	}
 }

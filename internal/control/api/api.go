@@ -1,8 +1,32 @@
 package api
 
-import (
-	"time"
+import "time"
+
+const HeaderMountID = "X-Bowl-Mount-ID"
+
+const (
+	CodeInvalidInput      = "invalid_input"
+	CodeForbidden         = "forbidden"
+	CodeNotFound          = "not_found"
+	CodeConflict          = "conflict"
+	CodeAlreadyExists     = "already_exists"
+	CodeMountActive       = "mount_active"
+	CodeQuotaExceeded     = "quota_exceeded"
+	CodeIntegrityMismatch = "integrity_mismatch"
+	CodePolicyViolation   = "policy_violation"
+	CodeIncompatible      = "incompatible"
+	CodeInternal          = "internal"
 )
+
+type ErrorResponse struct {
+	Error ErrorBody `json:"error"`
+}
+
+type ErrorBody struct {
+	Code      string          `json:"code"`
+	Message   string          `json:"message"`
+	Conflicts []MergeConflict `json:"conflicts,omitempty"`
+}
 
 type HealthDBPoolInfo struct {
 	AcquiredConns int32 `json:"acquired_conns"`
@@ -13,28 +37,10 @@ type HealthDBPoolInfo struct {
 }
 
 type HealthResponse struct {
-	Status          string            `json:"status"`
-	Version         string            `json:"version,omitempty"`
-	Database        string            `json:"database,omitempty"`
-	DBPool          *HealthDBPoolInfo `json:"db_pool,omitempty"`
-	ImageCacheTotal int               `json:"image_cache_total,omitempty"`
-	ImageCacheIdle  int               `json:"image_cache_idle,omitempty"`
-}
-
-type QuotaInfo struct {
-	MaxBytes int64 `json:"max_bytes,omitempty"`
-	MaxFiles int64 `json:"max_files,omitempty"`
-}
-
-type UsageInfo struct {
-	Bytes int64 `json:"bytes"`
-	Files int64 `json:"files"`
-}
-
-type LayerMountSpec struct {
-	Ref       string `json:"ref"`
-	MountPath string `json:"mount_path,omitempty"`
-	Strategy  string `json:"strategy,omitempty"`
+	Status   string            `json:"status"`
+	Version  string            `json:"version,omitempty"`
+	Database string            `json:"database,omitempty"`
+	DBPool   *HealthDBPoolInfo `json:"db_pool,omitempty"`
 }
 
 type LayerCompatInfo struct {
@@ -101,109 +107,44 @@ type ExportLayerRequest struct {
 	DestPath string `json:"dest_path"`
 }
 
-type ExportLayerResponse struct {
-	Ref      string `json:"ref"`
-	DestPath string `json:"dest_path"`
-}
-
-type PruneLayersRequest struct{}
-
 type PruneLayersResponse struct {
 	DeletedArtifacts int64 `json:"deleted_artifacts"`
 	DeletedBlobs     int64 `json:"deleted_blobs"`
 	ReclaimedBytes   int64 `json:"reclaimed_bytes"`
 }
 
-type CreateEnvRequest struct {
-	ID           string            `json:"id,omitempty"`
-	Name         string            `json:"name"`
-	Description  string            `json:"description,omitempty"`
-	Rootfs       string            `json:"rootfs,omitempty"`
-	Layers       []LayerMountSpec  `json:"layers,omitempty"`
-	OS           string            `json:"os,omitempty"`
-	Arch         string            `json:"arch,omitempty"`
-	EnvOverrides map[string]string `json:"env_overrides,omitempty"`
-	Message      string            `json:"message,omitempty"`
-	Author       string            `json:"author,omitempty"`
-}
-
-type CreateEnvResponse struct {
-	Env     EnvInfo         `json:"env"`
-	Version *EnvVersionInfo `json:"version,omitempty"`
-}
-
-type EnvInfo struct {
-	ID            string    `json:"id"`
-	Name          string    `json:"name"`
-	Description   string    `json:"description,omitempty"`
-	LatestVersion int32     `json:"latest_version"`
-	ActiveVersion int32     `json:"active_version"`
-	CreatedAt     time.Time `json:"created_at"`
-	UpdatedAt     time.Time `json:"updated_at"`
-}
-
-type PublishEnvVersionRequest struct {
-	Rootfs       string            `json:"rootfs,omitempty"`
-	Layers       []LayerMountSpec  `json:"layers,omitempty"`
-	OS           string            `json:"os,omitempty"`
-	Arch         string            `json:"arch,omitempty"`
-	EnvOverrides map[string]string `json:"env_overrides,omitempty"`
-	Activate     bool              `json:"activate,omitempty"`
-	Message      string            `json:"message,omitempty"`
-	Author       string            `json:"author,omitempty"`
+type ApplyEnvRequest struct {
+	Envfile string `json:"envfile"`
 }
 
 type EnvVersionInfo struct {
-	RecipeID        string            `json:"recipe_id"`
-	Version         int32             `json:"version"`
-	Rootfs          string            `json:"rootfs,omitempty"`
-	Layers          []LayerMountSpec  `json:"layers,omitempty"`
-	OS              string            `json:"os,omitempty"`
-	Arch            string            `json:"arch,omitempty"`
-	EnvOverrides    map[string]string `json:"env_overrides,omitempty"`
+	EnvName         string            `json:"env_name"`
+	Version         string            `json:"version"`
+	Envfile         string            `json:"envfile"`
+	EnvfileHash     string            `json:"envfile_hash"`
 	ArtifactDigests []string          `json:"artifact_digests"`
-	StackDigest     string            `json:"stack_digest"`
+	BlobDigests     []string          `json:"blob_digests"`
 	Runtime         *LayerRuntimeInfo `json:"runtime,omitempty"`
 	DetectedABI     string            `json:"detected_abi,omitempty"`
-	Message         string            `json:"message,omitempty"`
-	Author          string            `json:"author,omitempty"`
+	DiskSizeBytes   int64             `json:"disk_size_bytes"`
+	InodeCount      int64             `json:"inode_count"`
 	CreatedAt       time.Time         `json:"created_at"`
 }
 
-type ActivateEnvVersionRequest struct {
-	Version int32 `json:"version"`
-}
-
-type PrepareEnvRequest struct {
-	Version int32 `json:"version,omitempty"`
-}
-
-type PreparedImageInfo struct {
-	StackDigest   string            `json:"stack_digest"`
-	DiskSizeBytes int64             `json:"disk_size_bytes"`
-	InodeCount    int64             `json:"inode_count"`
-	BlobDigests   []string          `json:"blob_digests"`
-	DetectedABI   string            `json:"detected_abi,omitempty"`
-	Runtime       *LayerRuntimeInfo `json:"runtime,omitempty"`
-	CacheHit      bool              `json:"cache_hit"`
-	CreatedAt     time.Time         `json:"created_at"`
-	LastUsedAt    time.Time         `json:"last_used_at"`
-}
-
-type PruneEnvsRequest struct {
-	KeepEntries       int    `json:"keep_entries,omitempty"`
-	MaxAge            string `json:"max_age,omitempty"`
-	EvictAll          bool   `json:"evict_all,omitempty"`
-	IncludeReferenced bool   `json:"include_referenced,omitempty"`
-}
-
 type PruneEnvsResponse struct {
-	DeletedImages int64 `json:"deleted_images"`
-	DeletedBlobs  int64 `json:"deleted_blobs"`
-	FreedObjects  int64 `json:"freed_objects"`
+	DeletedBlobs int64 `json:"deleted_blobs"`
+	FreedObjects int64 `json:"freed_objects"`
 }
 
-const HeaderMountID = "X-Bowl-Mount-ID"
+type QuotaInfo struct {
+	MaxBytes int64 `json:"max_bytes,omitempty"`
+	MaxFiles int64 `json:"max_files,omitempty"`
+}
+
+type UsageInfo struct {
+	Bytes int64 `json:"bytes"`
+	Files int64 `json:"files"`
+}
 
 type CreateVolumeRequest struct {
 	Name  string    `json:"name,omitempty"`

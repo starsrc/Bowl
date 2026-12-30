@@ -2,7 +2,6 @@ package obs
 
 import (
 	"bytes"
-	"fmt"
 	"io"
 	"math"
 	"net/http"
@@ -30,29 +29,10 @@ var defaultDurationBucketBoundsNs = [...]int64{
 	10_000_000_000,
 }
 
-var DefaultDurationBucketBoundsSec = func() []float64 {
-	bounds := make([]float64, len(defaultDurationBucketBoundsNs))
-	for i, ns := range defaultDurationBucketBoundsNs {
-		bounds[i] = float64(ns) / float64(time.Second)
-	}
-	return bounds
-}()
-
 type DurationSnapshot struct {
 	Buckets    [len(defaultDurationBucketBoundsNs) + 1]uint64
 	Count      uint64
 	SumSeconds float64
-}
-
-func (s DurationSnapshot) HistogramSnapshot() HistogramSnapshot {
-	b := make([]uint64, len(s.Buckets))
-	copy(b, s.Buckets[:])
-	return HistogramSnapshot{
-		BoundsSec:  DefaultDurationBucketBoundsSec,
-		Buckets:    b,
-		Count:      s.Count,
-		SumSeconds: s.SumSeconds,
-	}
 }
 
 type DurationHistogram struct {
@@ -85,72 +65,6 @@ func (h *DurationHistogram) Snapshot() DurationSnapshot {
 	return out
 }
 
-type Counter struct {
-	v atomic.Int64
-}
-
-func (c *Counter) Inc() {
-	c.v.Add(1)
-}
-
-func (c *Counter) Load() int64 {
-	return c.v.Load()
-}
-
-type HistogramSnapshot struct {
-	BoundsSec  []float64
-	Buckets    []uint64
-	Count      uint64
-	SumSeconds float64
-}
-
-type Histogram struct {
-	boundsNs  []int64
-	boundsSec []float64
-	buckets   []atomic.Uint64
-	count     atomic.Uint64
-	sumNs     atomic.Uint64
-}
-
-func NewDurationHistogram() *Histogram {
-	boundsNs := make([]int64, len(DefaultDurationBucketBoundsSec))
-	for i, sec := range DefaultDurationBucketBoundsSec {
-		boundsNs[i] = int64(math.Round(sec * float64(time.Second)))
-	}
-	return &Histogram{
-		boundsNs:  boundsNs,
-		boundsSec: DefaultDurationBucketBoundsSec,
-		buckets:   make([]atomic.Uint64, len(DefaultDurationBucketBoundsSec)+1),
-	}
-}
-
-func (h *Histogram) Observe(d time.Duration) {
-	ns := max(d.Nanoseconds(), 0)
-	idx := len(h.boundsNs)
-	for i, bound := range h.boundsNs {
-		if ns <= bound {
-			idx = i
-			break
-		}
-	}
-	h.buckets[idx].Add(1)
-	h.count.Add(1)
-	h.sumNs.Add(uint64(ns))
-}
-
-func (h *Histogram) Snapshot() HistogramSnapshot {
-	raw := make([]uint64, len(h.buckets))
-	for i := range h.buckets {
-		raw[i] = h.buckets[i].Load()
-	}
-	return HistogramSnapshot{
-		BoundsSec:  h.boundsSec,
-		Buckets:    raw,
-		Count:      h.count.Load(),
-		SumSeconds: float64(h.sumNs.Load()) / float64(time.Second),
-	}
-}
-
 type Label struct {
 	Name  string
 	Value string
@@ -162,9 +76,7 @@ type TextWriter struct {
 }
 
 func NewTextWriter() *TextWriter {
-	return &TextWriter{
-		headers: make(map[string]struct{}),
-	}
+	return &TextWriter{headers: make(map[string]struct{})}
 }
 
 func (w *TextWriter) WriteHeader(name, metricType, help string) {
@@ -175,7 +87,16 @@ func (w *TextWriter) WriteHeader(name, metricType, help string) {
 	w.buf.WriteString("# HELP ")
 	w.buf.WriteString(name)
 	w.buf.WriteByte(' ')
-	writeEscapedHelp(&w.buf, help)
+	for i := 0; i < len(help); i++ {
+		switch help[i] {
+		case '\\':
+			w.buf.WriteString(`\\`)
+		case '\n':
+			w.buf.WriteString(`\n`)
+		default:
+			w.buf.WriteByte(help[i])
+		}
+	}
 	w.buf.WriteByte('\n')
 	w.buf.WriteString("# TYPE ")
 	w.buf.WriteString(name)
@@ -184,39 +105,7 @@ func (w *TextWriter) WriteHeader(name, metricType, help string) {
 	w.buf.WriteByte('\n')
 }
 
-func (w *TextWriter) WriteCounter(name string, labels []Label, value float64) {
-	w.writeSample(name, labels, value)
-}
-
-func (w *TextWriter) WriteGauge(name string, labels []Label, value float64) {
-	w.writeSample(name, labels, value)
-}
-
-func (w *TextWriter) WriteHistogram(name string, labels []Label, snap HistogramSnapshot) {
-	bucketLabels := make([]Label, len(labels)+1)
-	copy(bucketLabels, labels)
-	var cumulative uint64
-	for i, bound := range snap.BoundsSec {
-		if i < len(snap.Buckets) {
-			cumulative += snap.Buckets[i]
-		}
-		bucketLabels[len(labels)] = Label{Name: "le", Value: formatFloat(bound)}
-		w.writeSample(name+"_bucket", bucketLabels, float64(cumulative))
-	}
-	if len(snap.Buckets) > len(snap.BoundsSec) {
-		cumulative += snap.Buckets[len(snap.BoundsSec)]
-	}
-	bucketLabels[len(labels)] = Label{Name: "le", Value: "+Inf"}
-	w.writeSample(name+"_bucket", bucketLabels, float64(cumulative))
-	w.writeSample(name+"_sum", labels, snap.SumSeconds)
-	w.writeSample(name+"_count", labels, float64(snap.Count))
-}
-
-func (w *TextWriter) Bytes() []byte {
-	return w.buf.Bytes()
-}
-
-func (w *TextWriter) writeSample(name string, labels []Label, value float64) {
+func (w *TextWriter) WriteSample(name string, labels []Label, value float64) {
 	w.buf.WriteString(name)
 	if len(labels) > 0 {
 		w.buf.WriteByte('{')
@@ -226,55 +115,48 @@ func (w *TextWriter) writeSample(name string, labels []Label, value float64) {
 			}
 			w.buf.WriteString(l.Name)
 			w.buf.WriteString(`="`)
-			writeEscapedLabelValue(&w.buf, l.Value)
+			for j := 0; j < len(l.Value); j++ {
+				switch l.Value[j] {
+				case '\\':
+					w.buf.WriteString(`\\`)
+				case '"':
+					w.buf.WriteString(`\"`)
+				case '\n':
+					w.buf.WriteString(`\n`)
+				default:
+					w.buf.WriteByte(l.Value[j])
+				}
+			}
 			w.buf.WriteByte('"')
 		}
 		w.buf.WriteByte('}')
 	}
 	w.buf.WriteByte(' ')
-	w.buf.WriteString(formatFloat(value))
+	w.buf.WriteString(strconv.FormatFloat(value, 'g', -1, 64))
 	w.buf.WriteByte('\n')
 }
 
-func writeEscapedLabelValue(buf *bytes.Buffer, s string) {
-	for i := 0; i < len(s); i++ {
-		switch s[i] {
-		case '\\':
-			buf.WriteString(`\\`)
-		case '"':
-			buf.WriteString(`\"`)
-		case '\n':
-			buf.WriteString(`\n`)
-		default:
-			buf.WriteByte(s[i])
+func (w *TextWriter) WriteHistogram(name string, labels []Label, snap DurationSnapshot) {
+	bucketLabels := make([]Label, len(labels)+1)
+	copy(bucketLabels, labels)
+	var cumulative uint64
+	for i, ns := range defaultDurationBucketBoundsNs {
+		cumulative += snap.Buckets[i]
+		bucketLabels[len(labels)] = Label{
+			Name:  "le",
+			Value: strconv.FormatFloat(float64(ns)/float64(time.Second), 'g', -1, 64),
 		}
+		w.WriteSample(name+"_bucket", bucketLabels, float64(cumulative))
 	}
+	cumulative += snap.Buckets[len(defaultDurationBucketBoundsNs)]
+	bucketLabels[len(labels)] = Label{Name: "le", Value: "+Inf"}
+	w.WriteSample(name+"_bucket", bucketLabels, float64(cumulative))
+	w.WriteSample(name+"_sum", labels, snap.SumSeconds)
+	w.WriteSample(name+"_count", labels, float64(snap.Count))
 }
 
-func writeEscapedHelp(buf *bytes.Buffer, s string) {
-	for i := 0; i < len(s); i++ {
-		switch s[i] {
-		case '\\':
-			buf.WriteString(`\\`)
-		case '\n':
-			buf.WriteString(`\n`)
-		default:
-			buf.WriteByte(s[i])
-		}
-	}
-}
-
-func formatFloat(v float64) string {
-	switch {
-	case math.IsNaN(v):
-		return "NaN"
-	case math.IsInf(v, 1):
-		return "+Inf"
-	case math.IsInf(v, -1):
-		return "-Inf"
-	default:
-		return strconv.FormatFloat(v, 'g', -1, 64)
-	}
+func (w *TextWriter) Bytes() []byte {
+	return w.buf.Bytes()
 }
 
 type Collector func(*TextWriter)
@@ -289,16 +171,58 @@ func NewRegistry() *Registry {
 }
 
 func (r *Registry) RegisterCollector(fn Collector) {
-	if fn == nil {
-		return
-	}
 	r.mu.Lock()
 	r.collectors = append(r.collectors, fn)
 	r.mu.Unlock()
 }
 
 func (r *Registry) RegisterGoRuntimeMetrics() {
-	r.RegisterCollector(collectGoRuntimeMetrics)
+	r.RegisterCollector(func(tw *TextWriter) {
+		samples := []metrics.Sample{
+			{Name: "/sched/goroutines:goroutines"},
+			{Name: "/memory/classes/heap/objects:bytes"},
+			{Name: "/gc/heap/objects:objects"},
+			{Name: "/gc/cycles/total:gc-cycles"},
+			{Name: "/gc/pauses:seconds"},
+		}
+		metrics.Read(samples)
+
+		tw.WriteHeader("bowl_go_goroutines", "gauge", "Current number of live goroutines.")
+		tw.WriteSample("bowl_go_goroutines", nil, float64(samples[0].Value.Uint64()))
+
+		tw.WriteHeader("bowl_go_heap_alloc_bytes", "gauge", "Bytes of live heap objects.")
+		tw.WriteSample("bowl_go_heap_alloc_bytes", nil, float64(samples[1].Value.Uint64()))
+
+		tw.WriteHeader("bowl_go_heap_objects", "gauge", "Number of live heap objects.")
+		tw.WriteSample("bowl_go_heap_objects", nil, float64(samples[2].Value.Uint64()))
+
+		tw.WriteHeader("bowl_go_gc_cycles_total", "counter", "Total completed garbage collection cycles.")
+		tw.WriteSample("bowl_go_gc_cycles_total", nil, float64(samples[3].Value.Uint64()))
+
+		h := samples[4].Value.Float64Histogram()
+		var sum float64
+		var count uint64
+		for i, c := range h.Counts {
+			count += c
+			if c == 0 {
+				continue
+			}
+			low := h.Buckets[i]
+			high := h.Buckets[i+1]
+			switch {
+			case math.IsInf(high, 1):
+				sum += float64(c) * low
+			case math.IsInf(low, -1):
+				sum += float64(c) * high
+			default:
+				sum += float64(c) * ((low + high) / 2)
+			}
+		}
+		tw.WriteHeader("bowl_go_gc_pause_seconds_total", "counter", "Approximate cumulative GC stop-the-world pause time in seconds.")
+		tw.WriteSample("bowl_go_gc_pause_seconds_total", nil, sum)
+		tw.WriteHeader("bowl_go_gc_pauses_total", "counter", "Total number of GC pause observations.")
+		tw.WriteSample("bowl_go_gc_pauses_total", nil, float64(count))
+	})
 }
 
 func (r *Registry) WritePrometheus(out io.Writer) error {
@@ -321,68 +245,10 @@ func (r *Registry) HTTPHandler() http.Handler {
 			w.WriteHeader(http.StatusMethodNotAllowed)
 			return
 		}
-		var buf bytes.Buffer
-		if err := r.WritePrometheus(&buf); err != nil {
-			http.Error(w, fmt.Sprintf("render metrics: %v", err), http.StatusInternalServerError)
-			return
-		}
 		w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
 		w.WriteHeader(http.StatusOK)
 		if req.Method == http.MethodGet {
-			_, _ = w.Write(buf.Bytes())
+			_ = r.WritePrometheus(w)
 		}
 	})
-}
-
-func collectGoRuntimeMetrics(tw *TextWriter) {
-	samples := []metrics.Sample{
-		{Name: "/sched/goroutines:goroutines"},
-		{Name: "/memory/classes/heap/objects:bytes"},
-		{Name: "/gc/heap/objects:objects"},
-		{Name: "/gc/cycles/total:gc-cycles"},
-		{Name: "/gc/pauses:seconds"},
-	}
-	metrics.Read(samples)
-
-	if samples[0].Value.Kind() == metrics.KindUint64 {
-		tw.WriteHeader("bowl_go_goroutines", "gauge", "Current number of live goroutines.")
-		tw.WriteGauge("bowl_go_goroutines", nil, float64(samples[0].Value.Uint64()))
-	}
-	if samples[1].Value.Kind() == metrics.KindUint64 {
-		tw.WriteHeader("bowl_go_heap_alloc_bytes", "gauge", "Bytes of live heap objects.")
-		tw.WriteGauge("bowl_go_heap_alloc_bytes", nil, float64(samples[1].Value.Uint64()))
-	}
-	if samples[2].Value.Kind() == metrics.KindUint64 {
-		tw.WriteHeader("bowl_go_heap_objects", "gauge", "Number of live heap objects.")
-		tw.WriteGauge("bowl_go_heap_objects", nil, float64(samples[2].Value.Uint64()))
-	}
-	if samples[3].Value.Kind() == metrics.KindUint64 {
-		tw.WriteHeader("bowl_go_gc_cycles_total", "counter", "Total completed garbage collection cycles.")
-		tw.WriteCounter("bowl_go_gc_cycles_total", nil, float64(samples[3].Value.Uint64()))
-	}
-	if samples[4].Value.Kind() == metrics.KindFloat64Histogram {
-		h := samples[4].Value.Float64Histogram()
-		var sum float64
-		var count uint64
-		for i, c := range h.Counts {
-			count += c
-			if c == 0 {
-				continue
-			}
-			low := h.Buckets[i]
-			high := h.Buckets[i+1]
-			switch {
-			case math.IsInf(high, 1):
-				sum += float64(c) * low
-			case math.IsInf(low, -1):
-				sum += float64(c) * high
-			default:
-				sum += float64(c) * ((low + high) / 2)
-			}
-		}
-		tw.WriteHeader("bowl_go_gc_pause_seconds_total", "counter", "Approximate cumulative GC stop-the-world pause time in seconds.")
-		tw.WriteCounter("bowl_go_gc_pause_seconds_total", nil, sum)
-		tw.WriteHeader("bowl_go_gc_pauses_total", "counter", "Total number of GC pause observations.")
-		tw.WriteCounter("bowl_go_gc_pauses_total", nil, float64(count))
-	}
 }

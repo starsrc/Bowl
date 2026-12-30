@@ -69,12 +69,6 @@ func (a *app) newHealthCmd() *cobra.Command {
 					),
 				})
 			}
-			if resp.ImageCacheTotal > 0 || resp.ImageCacheIdle > 0 {
-				rows = append(rows, [2]string{
-					"IMAGE_CACHE",
-					fmt.Sprintf("total=%d idle=%d", resp.ImageCacheTotal, resp.ImageCacheIdle),
-				})
-			}
 			return writeKV(a.deps.Stdout, rows)
 		}),
 	}

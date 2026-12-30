@@ -197,22 +197,21 @@ func (a *app) newLayerExportCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			resp, err := c.ExportLayer(cmd.Context(), api.ExportLayerRequest{
+			if err := c.ExportLayer(cmd.Context(), api.ExportLayerRequest{
 				Ref:      args[0],
 				DestPath: absDest,
-			})
-			if err != nil {
+			}); err != nil {
 				return err
 			}
 			if a.jsonOut {
-				return writeJSON(a.deps.Stdout, resp)
+				return writeJSON(a.deps.Stdout, map[string]string{"ref": args[0], "dest_path": absDest})
 			}
 			if a.quiet {
-				return writeQuiet(a.deps.Stdout, resp.DestPath)
+				return writeQuiet(a.deps.Stdout, absDest)
 			}
 			return writeKV(a.deps.Stdout, [][2]string{
-				{"REF", resp.Ref},
-				{"DEST_PATH", resp.DestPath},
+				{"REF", args[0]},
+				{"DEST_PATH", absDest},
 			})
 		}),
 	}
@@ -228,7 +227,7 @@ func (a *app) newLayerPruneCmd() *cobra.Command {
 		Short: "Garbage-collect unreferenced layer artifacts and blobs",
 		Args:  cobra.NoArgs,
 		RunE: a.run(func(cmd *cobra.Command, _ []string, c *client.Client) error {
-			resp, err := c.PruneLayers(cmd.Context(), api.PruneLayersRequest{})
+			resp, err := c.PruneLayers(cmd.Context())
 			if err != nil {
 				return err
 			}
@@ -290,60 +289,4 @@ func shortDigest(d string) string {
 		return dash(d)
 	}
 	return d[:19]
-}
-
-func parseKeyValueFlags(items []string) (map[string]string, error) {
-	if len(items) == 0 {
-		return nil, nil
-	}
-	out := make(map[string]string, len(items))
-	for _, item := range items {
-		k, v, ok := strings.Cut(item, "=")
-		k = strings.TrimSpace(k)
-		if !ok || k == "" {
-			return nil, usageError("invalid KEY=VALUE entry %q", item)
-		}
-		out[k] = v
-	}
-	return out, nil
-}
-
-func parseLayerMountFlag(raw string) (api.LayerMountSpec, error) {
-	s := strings.TrimSpace(raw)
-	if s == "" {
-		return api.LayerMountSpec{}, usageError("layer ref must not be empty")
-	}
-	if idx := strings.Index(s, ":mount="); idx > 0 {
-		return parseLayerMountOptions(s[:idx], s[idx+1:])
-	}
-	if idx := strings.Index(s, ":strategy="); idx > 0 {
-		return parseLayerMountOptions(s[:idx], s[idx+1:])
-	}
-	return api.LayerMountSpec{Ref: s}, nil
-}
-
-func parseLayerMountOptions(ref, optStr string) (api.LayerMountSpec, error) {
-	spec := api.LayerMountSpec{Ref: strings.TrimSpace(ref)}
-	if spec.Ref == "" {
-		return api.LayerMountSpec{}, usageError("layer ref must not be empty")
-	}
-	for part := range strings.SplitSeq(optStr, ",") {
-		part = strings.TrimSpace(part)
-		if part == "" {
-			continue
-		}
-		k, v, ok := strings.Cut(part, "=")
-		if !ok {
-			return api.LayerMountSpec{}, usageError("invalid layer option %q", part)
-		}
-		switch strings.TrimSpace(k) {
-		case "mount", "mount_path":
-			spec.MountPath = strings.TrimSpace(v)
-		case "strategy":
-			spec.Strategy = strings.TrimSpace(v)
-		default:
-			return api.LayerMountSpec{}, usageError("unknown layer option %q", k)
-		}
-	}
-	return spec, nil
 }

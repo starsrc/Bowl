@@ -110,10 +110,10 @@ func New(ctx context.Context, opts Options) (*Store, error) {
 }
 
 func (s *Store) Apply(ctx context.Context, name, version, envfile string) (Version, error) {
-	if err := idval.Validate(name, "env name", idval.DefaultMaxLength, ErrInvalidInput); err != nil {
+	if err := idval.Validate(name, "env name", ErrInvalidInput); err != nil {
 		return Version{}, err
 	}
-	if err := idval.Validate(version, "version", idval.DefaultMaxLength, ErrInvalidInput); err != nil {
+	if err := idval.Validate(version, "version", ErrInvalidInput); err != nil {
 		return Version{}, err
 	}
 	if version == "latest" {

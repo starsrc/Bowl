@@ -304,10 +304,14 @@ func NewApp(ctx context.Context, cfg Config) (*App, error) {
 	}
 
 	if cfg.Observability.FlightRecorderEnabled {
-		fr := obs.NewFlightRecorder(obs.FlightRecorderOptions{
+		fr, err := obs.NewFlightRecorder(obs.FlightRecorderOptions{
 			MinAge:   cfg.Observability.FlightRecorderMinAge,
 			MaxBytes: uint64(cfg.Observability.FlightRecorderMaxBytes),
 		})
+		if err != nil {
+			rollback()
+			return nil, fmt.Errorf("bowld: init flight recorder: %w", err)
+		}
 		if err := fr.Start(); err != nil {
 			rollback()
 			return nil, fmt.Errorf("bowld: start flight recorder: %w", err)
@@ -336,10 +340,13 @@ func NewApp(ctx context.Context, cfg Config) (*App, error) {
 	}
 	app.volStore = volStore
 
+	layerCacheDir := cfg.Layer.CacheDir
+	if layerCacheDir == "" {
+		layerCacheDir = filepath.Join(cfg.DataDir, "layers")
+	}
 	layerStore, err := layer.New(ctx, layer.Options{
 		DB:      pool,
-		DataDir: cfg.EffectiveLayerCacheDir(),
-		Logger:  logger,
+		DataDir: layerCacheDir,
 	})
 	if err != nil {
 		rollback()
@@ -348,13 +355,10 @@ func NewApp(ctx context.Context, cfg Config) (*App, error) {
 	app.layerStore = layerStore
 
 	envStore, err := env.New(ctx, env.Options{
-		DB:                 pool,
-		Objects:            objStore,
-		Layers:             env.NewLayerStore(layerStore),
-		CacheDir:           cfg.EffectiveEnvCacheDir(),
-		MaxCachedImages:    cfg.Env.MaxCachedImages,
-		PendingDeleteGrace: cfg.Env.PendingDeleteGrace,
-		Logger:             logger,
+		DB:            pool,
+		Objects:       objStore,
+		Layers:        layerStore,
+		DiskSizeBytes: cfg.Env.DiskSizeBytes,
 	})
 	if err != nil {
 		rollback()
@@ -367,7 +371,6 @@ func NewApp(ctx context.Context, cfg Config) (*App, error) {
 		Volumes: volStore,
 		Layers:  layerStore,
 		Envs:    envStore,
-		Version: version.Get().Version,
 		Logger:  logger,
 	})
 	if err != nil {
@@ -382,7 +385,7 @@ func NewApp(ctx context.Context, cfg Config) (*App, error) {
 		adminHandler = newAdminHandler(app.metricsReg, app.flightRecorder)
 	}
 
-	servers, err := startServers(cfg, control.NewHTTPHandler(svc), adminHandler, logger)
+	servers, err := startServers(cfg, svc.Handler(), adminHandler, logger)
 	if err != nil {
 		rollback()
 		return nil, err
@@ -424,9 +427,6 @@ func (a *App) Close(ctx context.Context) error {
 		}
 		if a.servers != nil {
 			record(a.servers.Shutdown(ctx))
-		}
-		if a.envStore != nil {
-			record(a.envStore.Close())
 		}
 		if a.volStore != nil {
 			record(a.volStore.Close())
@@ -488,5 +488,5 @@ func runMainWithSearchPaths(args []string, lookupEnv func(string) (string, bool)
 }
 
 func main() {
-	os.Exit(runMainWithSearchPaths(os.Args[1:], os.LookupEnv, config.DefaultSearchPaths(os.LookupEnv), os.Stdout, os.Stderr, Run))
+	os.Exit(runMainWithSearchPaths(os.Args[1:], os.LookupEnv, config.DefaultSearchPaths(), os.Stdout, os.Stderr, Run))
 }

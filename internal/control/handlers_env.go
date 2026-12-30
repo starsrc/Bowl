@@ -1,0 +1,92 @@
+package control
+
+import (
+	"net/http"
+
+	"github.com/starsrc/bowl/internal/control/api"
+	"github.com/starsrc/bowl/internal/env"
+)
+
+func (s *Service) handleApplyEnv(w http.ResponseWriter, r *http.Request) {
+	var req api.ApplyEnvRequest
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeError(w, err)
+		return
+	}
+	ver, err := s.envs.Apply(r.Context(), r.PathValue("name"), r.PathValue("version"), req.Envfile)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, envVersionToAPI(ver))
+}
+
+func (s *Service) handleListEnvs(w http.ResponseWriter, r *http.Request) {
+	versions, err := s.envs.List(r.Context(), r.URL.Query().Get("name"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	out := make([]api.EnvVersionInfo, len(versions))
+	for i, v := range versions {
+		out[i] = envVersionToAPI(v)
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Service) handleGetEnv(w http.ResponseWriter, r *http.Request) {
+	ver, err := s.envs.Get(r.Context(), r.PathValue("name"), r.PathValue("version"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, envVersionToAPI(ver))
+}
+
+func (s *Service) handleDeleteEnv(w http.ResponseWriter, r *http.Request) {
+	if err := s.envs.Delete(r.Context(), r.PathValue("name"), r.PathValue("version")); err != nil {
+		writeError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Service) handlePruneEnvs(w http.ResponseWriter, r *http.Request) {
+	res, err := s.envs.Prune(r.Context())
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, api.PruneEnvsResponse{
+		DeletedBlobs: res.DeletedBlobs,
+		FreedObjects: res.FreedObjects,
+	})
+}
+
+func envVersionToAPI(v env.Version) api.EnvVersionInfo {
+	artifacts := make([]string, len(v.ArtifactDigests))
+	for i, d := range v.ArtifactDigests {
+		artifacts[i] = d.String()
+	}
+	blobs := make([]string, len(v.BlobDigests))
+	for i, d := range v.BlobDigests {
+		blobs[i] = d.String()
+	}
+	var rt *api.LayerRuntimeInfo
+	if r := v.Runtime; len(r.Path) > 0 || len(r.Env) > 0 || r.Workdir != "" || r.User != "" {
+		rt = &api.LayerRuntimeInfo{Path: r.Path, Env: r.Env, Workdir: r.Workdir, User: r.User}
+	}
+	return api.EnvVersionInfo{
+		EnvName:         v.EnvName,
+		Version:         v.Version,
+		Envfile:         v.Envfile,
+		EnvfileHash:     v.EnvfileHash,
+		ArtifactDigests: artifacts,
+		BlobDigests:     blobs,
+		Runtime:         rt,
+		DetectedABI:     string(v.DetectedABI),
+		DiskSizeBytes:   v.DiskSizeBytes,
+		InodeCount:      v.InodeCount,
+		CreatedAt:       v.CreatedAt,
+	}
+}

@@ -59,16 +59,6 @@ func (q *Queries) DecObjectRefs(ctx context.Context, objectKeys []string) ([]str
 	return items, nil
 }
 
-const deleteEnv = `-- name: DeleteEnv :exec
-DELETE FROM env.envs
-WHERE name = $1
-`
-
-func (q *Queries) DeleteEnv(ctx context.Context, name string) error {
-	_, err := q.db.Exec(ctx, deleteEnv, name)
-	return err
-}
-
 const deleteUnreferencedBlobManifests = `-- name: DeleteUnreferencedBlobManifests :many
 DELETE FROM env.blob_manifests bm
 WHERE bm.blob_digest = ANY($1::TEXT[])
@@ -100,22 +90,36 @@ func (q *Queries) DeleteUnreferencedBlobManifests(ctx context.Context, blobDiges
 	return items, nil
 }
 
-const deleteVersion = `-- name: DeleteVersion :one
+const deleteVersions = `-- name: DeleteVersions :many
 DELETE FROM env.versions
-WHERE env_name = $1 AND version = $2
+WHERE env_name = $1
+  AND ($2::TEXT = '' OR version = $2)
 RETURNING ext4_meta_extents
 `
 
-type DeleteVersionParams struct {
+type DeleteVersionsParams struct {
 	EnvName string
 	Version string
 }
 
-func (q *Queries) DeleteVersion(ctx context.Context, arg DeleteVersionParams) ([]byte, error) {
-	row := q.db.QueryRow(ctx, deleteVersion, arg.EnvName, arg.Version)
-	var ext4_meta_extents []byte
-	err := row.Scan(&ext4_meta_extents)
-	return ext4_meta_extents, err
+func (q *Queries) DeleteVersions(ctx context.Context, arg DeleteVersionsParams) ([][]byte, error) {
+	rows, err := q.db.Query(ctx, deleteVersions, arg.EnvName, arg.Version)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := [][]byte{}
+	for rows.Next() {
+		var ext4_meta_extents []byte
+		if err := rows.Scan(&ext4_meta_extents); err != nil {
+			return nil, err
+		}
+		items = append(items, ext4_meta_extents)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const getBlobManifest = `-- name: GetBlobManifest :one
@@ -137,39 +141,32 @@ func (q *Queries) GetBlobManifest(ctx context.Context, blobDigest string) (EnvBl
 	return i, err
 }
 
-const getEnv = `-- name: GetEnv :one
-SELECT name, active_version, created_at_ns, updated_at_ns
-FROM env.envs
-WHERE name = $1
+const getLatestVersion = `-- name: GetLatestVersion :one
+SELECT env_name, version, envfile, envfile_hash,
+       artifact_digests, blob_digests, runtime_json, detected_abi,
+       disk_size_bytes, inode_count, ext4_meta_extents, created_at_ns
+FROM env.versions
+WHERE env_name = $1
+ORDER BY created_at_ns DESC, version DESC
+LIMIT 1
 `
 
-func (q *Queries) GetEnv(ctx context.Context, name string) (EnvEnv, error) {
-	row := q.db.QueryRow(ctx, getEnv, name)
-	var i EnvEnv
+func (q *Queries) GetLatestVersion(ctx context.Context, envName string) (EnvVersion, error) {
+	row := q.db.QueryRow(ctx, getLatestVersion, envName)
+	var i EnvVersion
 	err := row.Scan(
-		&i.Name,
-		&i.ActiveVersion,
+		&i.EnvName,
+		&i.Version,
+		&i.Envfile,
+		&i.EnvfileHash,
+		&i.ArtifactDigests,
+		&i.BlobDigests,
+		&i.RuntimeJson,
+		&i.DetectedAbi,
+		&i.DiskSizeBytes,
+		&i.InodeCount,
+		&i.Ext4MetaExtents,
 		&i.CreatedAtNs,
-		&i.UpdatedAtNs,
-	)
-	return i, err
-}
-
-const getEnvForUpdate = `-- name: GetEnvForUpdate :one
-SELECT name, active_version, created_at_ns, updated_at_ns
-FROM env.envs
-WHERE name = $1
-FOR UPDATE
-`
-
-func (q *Queries) GetEnvForUpdate(ctx context.Context, name string) (EnvEnv, error) {
-	row := q.db.QueryRow(ctx, getEnvForUpdate, name)
-	var i EnvEnv
-	err := row.Scan(
-		&i.Name,
-		&i.ActiveVersion,
-		&i.CreatedAtNs,
-		&i.UpdatedAtNs,
 	)
 	return i, err
 }
@@ -326,70 +323,13 @@ func (q *Queries) InsertVersion(ctx context.Context, arg InsertVersionParams) (E
 	return i, err
 }
 
-const listEnvs = `-- name: ListEnvs :many
-SELECT name, active_version, created_at_ns, updated_at_ns
-FROM env.envs
-ORDER BY name ASC
-`
-
-func (q *Queries) ListEnvs(ctx context.Context) ([]EnvEnv, error) {
-	rows, err := q.db.Query(ctx, listEnvs)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []EnvEnv{}
-	for rows.Next() {
-		var i EnvEnv
-		if err := rows.Scan(
-			&i.Name,
-			&i.ActiveVersion,
-			&i.CreatedAtNs,
-			&i.UpdatedAtNs,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listVersionMetaExtents = `-- name: ListVersionMetaExtents :many
-SELECT ext4_meta_extents
-FROM env.versions
-WHERE env_name = $1
-`
-
-func (q *Queries) ListVersionMetaExtents(ctx context.Context, envName string) ([][]byte, error) {
-	rows, err := q.db.Query(ctx, listVersionMetaExtents, envName)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := [][]byte{}
-	for rows.Next() {
-		var ext4_meta_extents []byte
-		if err := rows.Scan(&ext4_meta_extents); err != nil {
-			return nil, err
-		}
-		items = append(items, ext4_meta_extents)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const listVersions = `-- name: ListVersions :many
 SELECT env_name, version, envfile, envfile_hash,
        artifact_digests, blob_digests, runtime_json, detected_abi,
        disk_size_bytes, inode_count, ext4_meta_extents, created_at_ns
 FROM env.versions
-WHERE env_name = $1
-ORDER BY created_at_ns ASC, version ASC
+WHERE ($1::TEXT = '' OR env_name = $1)
+ORDER BY env_name ASC, created_at_ns ASC, version ASC
 `
 
 func (q *Queries) ListVersions(ctx context.Context, envName string) ([]EnvVersion, error) {
@@ -483,49 +423,4 @@ func (q *Queries) LockUnreferencedBlobManifests(ctx context.Context) ([]string, 
 		return nil, err
 	}
 	return items, nil
-}
-
-const updateEnvActiveVersion = `-- name: UpdateEnvActiveVersion :one
-UPDATE env.envs
-SET active_version = $2,
-    updated_at_ns = $3
-WHERE name = $1
-RETURNING name, active_version, created_at_ns, updated_at_ns
-`
-
-type UpdateEnvActiveVersionParams struct {
-	Name          string
-	ActiveVersion string
-	UpdatedAtNs   int64
-}
-
-func (q *Queries) UpdateEnvActiveVersion(ctx context.Context, arg UpdateEnvActiveVersionParams) (EnvEnv, error) {
-	row := q.db.QueryRow(ctx, updateEnvActiveVersion, arg.Name, arg.ActiveVersion, arg.UpdatedAtNs)
-	var i EnvEnv
-	err := row.Scan(
-		&i.Name,
-		&i.ActiveVersion,
-		&i.CreatedAtNs,
-		&i.UpdatedAtNs,
-	)
-	return i, err
-}
-
-const upsertEnv = `-- name: UpsertEnv :exec
-INSERT INTO env.envs (name, active_version, created_at_ns, updated_at_ns)
-VALUES ($1, $2, $3, $3)
-ON CONFLICT (name) DO UPDATE
-SET active_version = EXCLUDED.active_version,
-    updated_at_ns = EXCLUDED.updated_at_ns
-`
-
-type UpsertEnvParams struct {
-	Name          string
-	ActiveVersion string
-	CreatedAtNs   int64
-}
-
-func (q *Queries) UpsertEnv(ctx context.Context, arg UpsertEnvParams) error {
-	_, err := q.db.Exec(ctx, upsertEnv, arg.Name, arg.ActiveVersion, arg.CreatedAtNs)
-	return err
 }

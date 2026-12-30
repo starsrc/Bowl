@@ -1,14 +1,7 @@
 CREATE SCHEMA IF NOT EXISTS env;
 
-CREATE TABLE IF NOT EXISTS env.envs (
-    name           TEXT PRIMARY KEY,
-    active_version TEXT NOT NULL DEFAULT '',
-    created_at_ns  BIGINT NOT NULL,
-    updated_at_ns  BIGINT NOT NULL
-);
-
 CREATE TABLE IF NOT EXISTS env.versions (
-    env_name          TEXT NOT NULL REFERENCES env.envs(name) ON DELETE CASCADE,
+    env_name          TEXT NOT NULL,
     version           TEXT NOT NULL,
     envfile           TEXT NOT NULL,
     envfile_hash      TEXT NOT NULL,

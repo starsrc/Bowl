@@ -56,13 +56,6 @@ type Store struct {
 	diskSizeBytes int64
 }
 
-type Env struct {
-	Name          string
-	ActiveVersion string
-	CreatedAt     time.Time
-	UpdatedAt     time.Time
-}
-
 type Version struct {
 	EnvName         string
 	Version         string
@@ -122,6 +115,9 @@ func (s *Store) Apply(ctx context.Context, name, version, envfile string) (Versi
 	}
 	if err := idval.Validate(version, "version", idval.DefaultMaxLength, ErrInvalidInput); err != nil {
 		return Version{}, err
+	}
+	if version == "latest" {
+		return Version{}, fmt.Errorf("%w: version %q is reserved", ErrInvalidInput, version)
 	}
 	spec, err := ParseEnvfile(envfile)
 	if err != nil {
@@ -306,13 +302,6 @@ func (s *Store) Apply(ctx context.Context, name, version, envfile string) (Versi
 		if len(locked) != len(blobDigestStrs) {
 			return fmt.Errorf("%w: required blob manifest evicted concurrently", ErrConflict)
 		}
-		if err := q.UpsertEnv(ctx, sqlcgen.UpsertEnvParams{
-			Name:          name,
-			ActiveVersion: version,
-			CreatedAtNs:   nowNs,
-		}); err != nil {
-			return err
-		}
 		verRow, err = q.InsertVersion(ctx, sqlcgen.InsertVersionParams{
 			EnvName:         name,
 			Version:         version,
@@ -374,35 +363,7 @@ func (s *Store) checkExistingVersion(ctx context.Context, name, version, envfile
 	return Version{}, true, fmt.Errorf("%w: %s:%s already exists with different content", ErrAlreadyExists, name, version)
 }
 
-func (s *Store) Get(ctx context.Context, name string) (Env, error) {
-	var row sqlcgen.EnvEnv
-	if err := pg.ReadTx(ctx, s.db, func(tx pgx.Tx) error {
-		var err error
-		row, err = sqlcgen.New(tx).GetEnv(ctx, name)
-		return mapNotFoundErr(err)
-	}); err != nil {
-		return Env{}, err
-	}
-	return envFromRow(row), nil
-}
-
-func (s *Store) List(ctx context.Context) ([]Env, error) {
-	var rows []sqlcgen.EnvEnv
-	if err := pg.ReadTx(ctx, s.db, func(tx pgx.Tx) error {
-		var err error
-		rows, err = sqlcgen.New(tx).ListEnvs(ctx)
-		return err
-	}); err != nil {
-		return nil, err
-	}
-	out := make([]Env, len(rows))
-	for i, row := range rows {
-		out[i] = envFromRow(row)
-	}
-	return out, nil
-}
-
-func (s *Store) GetVersion(ctx context.Context, name, version string) (Version, error) {
+func (s *Store) Get(ctx context.Context, name, version string) (Version, error) {
 	row, err := s.getVersionRow(ctx, name, version)
 	if err != nil {
 		return Version{}, err
@@ -410,15 +371,11 @@ func (s *Store) GetVersion(ctx context.Context, name, version string) (Version, 
 	return versionFromRow(row)
 }
 
-func (s *Store) ListVersions(ctx context.Context, name string) ([]Version, error) {
+func (s *Store) List(ctx context.Context, name string) ([]Version, error) {
 	var rows []sqlcgen.EnvVersion
 	if err := pg.ReadTx(ctx, s.db, func(tx pgx.Tx) error {
-		q := sqlcgen.New(tx)
-		if _, err := q.GetEnv(ctx, name); err != nil {
-			return mapNotFoundErr(err)
-		}
 		var err error
-		rows, err = q.ListVersions(ctx, name)
+		rows, err = sqlcgen.New(tx).ListVersions(ctx, name)
 		return err
 	}); err != nil {
 		return nil, err
@@ -434,66 +391,22 @@ func (s *Store) ListVersions(ctx context.Context, name string) ([]Version, error
 	return out, nil
 }
 
-func (s *Store) Activate(ctx context.Context, name, version string) (Env, error) {
-	var updated sqlcgen.EnvEnv
+func (s *Store) Delete(ctx context.Context, name, version string) error {
+	if version == "latest" {
+		return fmt.Errorf("%w: version %q is reserved", ErrInvalidInput, version)
+	}
+	var freedKeys []string
 	if err := pg.WriteTx(ctx, s.db, func(tx pgx.Tx) error {
 		q := sqlcgen.New(tx)
-		if _, err := q.GetEnvForUpdate(ctx, name); err != nil {
-			return mapNotFoundErr(err)
-		}
-		if _, err := q.GetVersion(ctx, sqlcgen.GetVersionParams{EnvName: name, Version: version}); err != nil {
-			return mapNotFoundErr(err)
-		}
-		var err error
-		updated, err = q.UpdateEnvActiveVersion(ctx, sqlcgen.UpdateEnvActiveVersionParams{
-			Name:          name,
-			ActiveVersion: version,
-			UpdatedAtNs:   time.Now().UTC().UnixNano(),
+		extentsRows, err := q.DeleteVersions(ctx, sqlcgen.DeleteVersionsParams{
+			EnvName: name,
+			Version: version,
 		})
-		return err
-	}); err != nil {
-		return Env{}, err
-	}
-	return envFromRow(updated), nil
-}
-
-func (s *Store) DeleteVersion(ctx context.Context, name, version string) error {
-	var freedKeys []string
-	if err := pg.WriteTx(ctx, s.db, func(tx pgx.Tx) error {
-		q := sqlcgen.New(tx)
-		envRow, err := q.GetEnvForUpdate(ctx, name)
-		if err != nil {
-			return mapNotFoundErr(err)
-		}
-		if envRow.ActiveVersion == version {
-			return fmt.Errorf("%w: cannot delete active version %s:%s", ErrConflict, name, version)
-		}
-		extentsJSON, err := q.DeleteVersion(ctx, sqlcgen.DeleteVersionParams{EnvName: name, Version: version})
-		if err != nil {
-			return mapNotFoundErr(err)
-		}
-		extents, err := unmarshalObjectExtents(extentsJSON)
 		if err != nil {
 			return err
 		}
-		freedKeys, err = q.DecObjectRefs(ctx, collectUniqueExtentKeys(extents))
-		return err
-	}); err != nil {
-		return err
-	}
-	return s.deleteObjects(ctx, freedKeys)
-}
-
-func (s *Store) Delete(ctx context.Context, name string) error {
-	var freedKeys []string
-	if err := pg.WriteTx(ctx, s.db, func(tx pgx.Tx) error {
-		q := sqlcgen.New(tx)
-		if _, err := q.GetEnvForUpdate(ctx, name); err != nil {
-			return mapNotFoundErr(err)
-		}
-		extentsRows, err := q.ListVersionMetaExtents(ctx, name)
-		if err != nil {
-			return err
+		if len(extentsRows) == 0 {
+			return ErrNotFound
 		}
 		var decKeys []string
 		for _, raw := range extentsRows {
@@ -503,14 +416,8 @@ func (s *Store) Delete(ctx context.Context, name string) error {
 			}
 			decKeys = append(decKeys, collectUniqueExtentKeys(extents)...)
 		}
-		if err := q.DeleteEnv(ctx, name); err != nil {
-			return err
-		}
-		if len(decKeys) > 0 {
-			freedKeys, err = q.DecObjectRefs(ctx, decKeys)
-			return err
-		}
-		return nil
+		freedKeys, err = q.DecObjectRefs(ctx, decKeys)
+		return err
 	}); err != nil {
 		return err
 	}
@@ -584,15 +491,12 @@ func (s *Store) getVersionRow(ctx context.Context, name, version string) (sqlcge
 	var row sqlcgen.EnvVersion
 	err := pg.ReadTx(ctx, s.db, func(tx pgx.Tx) error {
 		q := sqlcgen.New(tx)
-		if version == "" {
-			envRow, err := q.GetEnv(ctx, name)
-			if err != nil {
-				return mapNotFoundErr(err)
-			}
-			version = envRow.ActiveVersion
-		}
 		var err error
-		row, err = q.GetVersion(ctx, sqlcgen.GetVersionParams{EnvName: name, Version: version})
+		if version == "" || version == "latest" {
+			row, err = q.GetLatestVersion(ctx, name)
+		} else {
+			row, err = q.GetVersion(ctx, sqlcgen.GetVersionParams{EnvName: name, Version: version})
+		}
 		return mapNotFoundErr(err)
 	})
 	return row, err
@@ -605,15 +509,6 @@ func (s *Store) deleteObjects(ctx context.Context, keys []string) error {
 		}
 	}
 	return nil
-}
-
-func envFromRow(row sqlcgen.EnvEnv) Env {
-	return Env{
-		Name:          row.Name,
-		ActiveVersion: row.ActiveVersion,
-		CreatedAt:     time.Unix(0, row.CreatedAtNs).UTC(),
-		UpdatedAt:     time.Unix(0, row.UpdatedAtNs).UTC(),
-	}
 }
 
 func versionFromRow(row sqlcgen.EnvVersion) (Version, error) {

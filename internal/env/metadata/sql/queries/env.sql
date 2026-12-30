@@ -1,37 +1,3 @@
--- name: UpsertEnv :exec
-INSERT INTO env.envs (name, active_version, created_at_ns, updated_at_ns)
-VALUES ($1, $2, $3, $3)
-ON CONFLICT (name) DO UPDATE
-SET active_version = EXCLUDED.active_version,
-    updated_at_ns = EXCLUDED.updated_at_ns;
-
--- name: GetEnv :one
-SELECT name, active_version, created_at_ns, updated_at_ns
-FROM env.envs
-WHERE name = $1;
-
--- name: GetEnvForUpdate :one
-SELECT name, active_version, created_at_ns, updated_at_ns
-FROM env.envs
-WHERE name = $1
-FOR UPDATE;
-
--- name: ListEnvs :many
-SELECT name, active_version, created_at_ns, updated_at_ns
-FROM env.envs
-ORDER BY name ASC;
-
--- name: UpdateEnvActiveVersion :one
-UPDATE env.envs
-SET active_version = $2,
-    updated_at_ns = $3
-WHERE name = $1
-RETURNING name, active_version, created_at_ns, updated_at_ns;
-
--- name: DeleteEnv :exec
-DELETE FROM env.envs
-WHERE name = $1;
-
 -- name: InsertVersion :one
 INSERT INTO env.versions (
     env_name,
@@ -62,23 +28,28 @@ SELECT env_name, version, envfile, envfile_hash,
 FROM env.versions
 WHERE env_name = $1 AND version = $2;
 
--- name: ListVersions :many
+-- name: GetLatestVersion :one
 SELECT env_name, version, envfile, envfile_hash,
        artifact_digests, blob_digests, runtime_json, detected_abi,
        disk_size_bytes, inode_count, ext4_meta_extents, created_at_ns
 FROM env.versions
 WHERE env_name = $1
-ORDER BY created_at_ns ASC, version ASC;
+ORDER BY created_at_ns DESC, version DESC
+LIMIT 1;
 
--- name: DeleteVersion :one
-DELETE FROM env.versions
-WHERE env_name = $1 AND version = $2
-RETURNING ext4_meta_extents;
-
--- name: ListVersionMetaExtents :many
-SELECT ext4_meta_extents
+-- name: ListVersions :many
+SELECT env_name, version, envfile, envfile_hash,
+       artifact_digests, blob_digests, runtime_json, detected_abi,
+       disk_size_bytes, inode_count, ext4_meta_extents, created_at_ns
 FROM env.versions
-WHERE env_name = $1;
+WHERE (sqlc.arg(env_name)::TEXT = '' OR env_name = sqlc.arg(env_name))
+ORDER BY env_name ASC, created_at_ns ASC, version ASC;
+
+-- name: DeleteVersions :many
+DELETE FROM env.versions
+WHERE env_name = sqlc.arg(env_name)
+  AND (sqlc.arg(version)::TEXT = '' OR version = sqlc.arg(version))
+RETURNING ext4_meta_extents;
 
 -- name: InsertBlobManifest :execrows
 INSERT INTO env.blob_manifests (blob_digest, manifest_extents, object_keys, detected_abi, created_at_ns)

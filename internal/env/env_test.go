@@ -285,30 +285,25 @@ USER 1000:1000
 		t.Fatalf("unexpected v1.1 artifact digests: %v", v11.ArtifactDigests)
 	}
 
-	gotEnv, err := h.store.Get(ctx, "bowl")
-	if err != nil || gotEnv.ActiveVersion != "v1.1" {
-		t.Fatalf("Get(bowl) = (%+v, %v)", gotEnv, err)
+	latestVer, err := h.store.Get(ctx, "bowl", "latest")
+	if err != nil || latestVer.Version != "v1.1" {
+		t.Fatalf("Get(bowl, latest) = (%+v, %v)", latestVer, err)
 	}
-	envs, err := h.store.List(ctx)
-	if err != nil || len(envs) != 1 || envs[0].Name != "bowl" {
-		t.Fatalf("List() = (%+v, %v)", envs, err)
+	defaultVer, err := h.store.Get(ctx, "bowl", "")
+	if err != nil || defaultVer.Version != "v1.1" {
+		t.Fatalf("Get(bowl, \"\") = (%+v, %v)", defaultVer, err)
 	}
-	activeVer, err := h.store.GetVersion(ctx, "bowl", "")
-	if err != nil || activeVer.Version != "v1.1" {
-		t.Fatalf("GetVersion(active) = (%+v, %v)", activeVer, err)
+	gotV1, err := h.store.Get(ctx, "bowl", "v1")
+	if err != nil || gotV1.Version != "v1" {
+		t.Fatalf("Get(bowl, v1) = (%+v, %v)", gotV1, err)
 	}
-	vers, err := h.store.ListVersions(ctx, "bowl")
+	vers, err := h.store.List(ctx, "bowl")
 	if err != nil || len(vers) != 2 || vers[0].Version != "v1" || vers[1].Version != "v1.1" {
-		t.Fatalf("ListVersions() = (%+v, %v)", vers, err)
+		t.Fatalf("List(bowl) = (%+v, %v)", vers, err)
 	}
-
-	rolledBack, err := h.store.Activate(ctx, "bowl", "v1")
-	if err != nil || rolledBack.ActiveVersion != "v1" {
-		t.Fatalf("Activate(v1) = (%+v, %v)", rolledBack, err)
-	}
-	activeAfter, err := h.store.GetVersion(ctx, "bowl", "")
-	if err != nil || activeAfter.Version != "v1" {
-		t.Fatalf("GetVersion(active after rollback) = (%+v, %v)", activeAfter, err)
+	allVers, err := h.store.List(ctx, "")
+	if err != nil || len(allVers) != 2 {
+		t.Fatalf("List(\"\") = (%+v, %v)", allVers, err)
 	}
 }
 
@@ -397,9 +392,9 @@ LAYER local://patch:1 /workspace patch
 		t.Fatalf("v1 /workspace/delete.txt = %q", got)
 	}
 
-	imgV11, err := h.store.OpenImage(ctx, "bowl", "")
+	imgV11, err := h.store.OpenImage(ctx, "bowl", "latest")
 	if err != nil {
-		t.Fatalf("OpenImage(active v1.1): %v", err)
+		t.Fatalf("OpenImage(latest v1.1): %v", err)
 	}
 	if got := readExt4File(t, imgV11, "/workspace/keep.txt"); got != "keep" {
 		t.Fatalf("v1.1 /workspace/keep.txt = %q", got)
@@ -451,20 +446,17 @@ prefix: /data
 		t.Fatalf("Apply(v2): %v", err)
 	}
 
-	if err := h.store.DeleteVersion(ctx, "bowl", "v2"); !errors.Is(err, env.ErrConflict) {
-		t.Fatalf("DeleteVersion(active v2) = %v, want ErrConflict", err)
+	if err := h.store.Delete(ctx, "bowl", "v1"); err != nil {
+		t.Fatalf("Delete(bowl, v1) error = %v", err)
 	}
-	if err := h.store.DeleteVersion(ctx, "bowl", "v1"); err != nil {
-		t.Fatalf("DeleteVersion(v1) error = %v", err)
-	}
-	if _, err := h.store.GetVersion(ctx, "bowl", "v1"); !errors.Is(err, env.ErrNotFound) {
-		t.Fatalf("GetVersion(v1 after delete) = %v, want ErrNotFound", err)
+	if _, err := h.store.Get(ctx, "bowl", "v1"); !errors.Is(err, env.ErrNotFound) {
+		t.Fatalf("Get(v1 after delete) = %v, want ErrNotFound", err)
 	}
 
-	if err := h.store.Delete(ctx, "bowl"); err != nil {
-		t.Fatalf("Delete(bowl) error = %v", err)
+	if err := h.store.Delete(ctx, "bowl", ""); err != nil {
+		t.Fatalf("Delete(bowl, \"\") error = %v", err)
 	}
-	if _, err := h.store.Get(ctx, "bowl"); !errors.Is(err, env.ErrNotFound) {
+	if _, err := h.store.Get(ctx, "bowl", "latest"); !errors.Is(err, env.ErrNotFound) {
 		t.Fatalf("Get(bowl after delete) = %v, want ErrNotFound", err)
 	}
 

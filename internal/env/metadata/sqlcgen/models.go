@@ -12,13 +12,6 @@ type EnvBlobManifest struct {
 	CreatedAtNs     int64
 }
 
-type EnvEnv struct {
-	Name          string
-	ActiveVersion string
-	CreatedAtNs   int64
-	UpdatedAtNs   int64
-}
-
 type EnvVersion struct {
 	EnvName         string
 	Version         string

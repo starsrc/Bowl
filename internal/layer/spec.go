@@ -3,26 +3,18 @@ package layer
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"io"
-	"maps"
 	"path"
 	"regexp"
-	"slices"
 	"strings"
-	"time"
-	"unicode/utf8"
 
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"go.yaml.in/yaml/v3"
 )
 
 const (
-	SchemaVersion         = "bowl.layer/v1"
-	MaxConfigSize         = 1 << 20
-	MaxVersionLength      = 128
-	DefaultRootfsPath     = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
-	DefaultToolPrefixBase = "/opt/bowl/tools"
+	SchemaVersion = "bowl.layer/v1"
 
 	MediaTypeOCIImageManifest     = ocispec.MediaTypeImageManifest
 	MediaTypeOCIImageIndex        = ocispec.MediaTypeImageIndex
@@ -36,6 +28,15 @@ const (
 	MediaTypeDockerManifestListV2 = "application/vnd.docker.distribution.manifest.list.v2+json"
 	MediaTypeDockerImageConfig    = "application/vnd.docker.container.image.v1+json"
 	MediaTypeDockerLayerTarGzip   = "application/vnd.docker.image.rootfs.diff.tar.gzip"
+)
+
+var (
+	ErrInvalidInput      = errors.New("layer: invalid input")
+	ErrNotFound          = errors.New("layer: not found")
+	ErrIntegrityMismatch = errors.New("layer: integrity mismatch")
+	ErrPolicyViolation   = errors.New("layer: policy violation")
+	ErrIncompatible      = errors.New("layer: incompatible")
+	ErrConflict          = errors.New("layer: conflict")
 )
 
 type Kind string
@@ -94,9 +95,8 @@ type BowlLayerYAML struct {
 }
 
 type Platform struct {
-	OS      string `json:"os,omitempty"`
-	Arch    string `json:"arch,omitempty"`
-	Variant string `json:"variant,omitempty"`
+	OS   string `json:"os,omitempty"`
+	Arch string `json:"arch,omitempty"`
 }
 
 var (
@@ -104,45 +104,17 @@ var (
 	envKeyPattern    = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
 	forbiddenSystemRoots = []string{
-		"/bin",
-		"/sbin",
-		"/usr",
-		"/lib",
-		"/lib32",
-		"/lib64",
-		"/libx32",
-		"/etc",
-		"/var",
-		"/proc",
-		"/sys",
-		"/dev",
-		"/run",
-		"/boot",
-		"/root",
-		"/tmp",
+		"/bin", "/sbin", "/usr", "/lib", "/lib32", "/lib64", "/libx32",
+		"/etc", "/var", "/proc", "/sys", "/dev", "/run", "/boot", "/root", "/tmp",
 	}
 )
 
-func DefaultToolPrefix(name string) string {
-	return DefaultToolPrefixBase + "/" + name
-}
-
 func ParseConfigJSON(raw []byte) (Config, error) {
-	if len(raw) == 0 {
-		return Config{}, fmt.Errorf("%w: empty config json", ErrInvalidInput)
-	}
-	if len(raw) > MaxConfigSize {
-		return Config{}, fmt.Errorf("%w: config json exceeds %d bytes", ErrInvalidInput, MaxConfigSize)
-	}
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
 	var cfg Config
 	if err := dec.Decode(&cfg); err != nil {
 		return Config{}, fmt.Errorf("%w: decode config json: %w", ErrInvalidInput, err)
-	}
-	var extra any
-	if err := dec.Decode(&extra); err != io.EOF {
-		return Config{}, fmt.Errorf("%w: trailing content in config json", ErrInvalidInput)
 	}
 	if err := ValidateConfig(&cfg); err != nil {
 		return Config{}, err
@@ -151,21 +123,11 @@ func ParseConfigJSON(raw []byte) (Config, error) {
 }
 
 func ParseBowlLayerYAML(raw []byte) (BowlLayerYAML, error) {
-	if len(raw) == 0 {
-		return BowlLayerYAML{}, fmt.Errorf("%w: empty bowl-layer.yaml", ErrInvalidInput)
-	}
-	if len(raw) > MaxConfigSize {
-		return BowlLayerYAML{}, fmt.Errorf("%w: bowl-layer.yaml exceeds %d bytes", ErrInvalidInput, MaxConfigSize)
-	}
 	dec := yaml.NewDecoder(bytes.NewReader(raw))
 	dec.KnownFields(true)
 	var spec BowlLayerYAML
 	if err := dec.Decode(&spec); err != nil {
 		return BowlLayerYAML{}, fmt.Errorf("%w: decode bowl-layer.yaml: %w", ErrInvalidInput, err)
-	}
-	var extra any
-	if err := dec.Decode(&extra); err != io.EOF {
-		return BowlLayerYAML{}, fmt.Errorf("%w: multiple YAML documents are not supported", ErrInvalidInput)
 	}
 	if spec.Root == "" {
 		spec.Root = "."
@@ -179,9 +141,7 @@ func ParseBowlLayerYAML(raw []byte) (BowlLayerYAML, error) {
 	if spec.Prefix == "" {
 		switch spec.Kind {
 		case KindTool:
-			if spec.Name != "" {
-				spec.Prefix = DefaultToolPrefix(spec.Name)
-			}
+			spec.Prefix = "/opt/bowl/tools/" + spec.Name
 		case KindRootfs:
 			spec.Prefix = "/"
 		}
@@ -197,23 +157,14 @@ func ParseBowlLayerYAML(raw []byte) (BowlLayerYAML, error) {
 			spec.Compat.ABI = ABIAny
 		}
 	}
-	cfg := spec.ToConfig()
+	cfg := spec.toConfig()
 	if err := ValidateConfig(&cfg); err != nil {
 		return BowlLayerYAML{}, err
 	}
-	spec.Prefix = cfg.Prefix
-	spec.Compat = cfg.Compat
 	return spec, nil
 }
 
-func (y BowlLayerYAML) ToConfig() Config {
-	var rt *RuntimeConfig
-	if y.Runtime != nil {
-		cloned := cloneRuntimeConfig(*y.Runtime)
-		if !isRuntimeEmpty(cloned) {
-			rt = &cloned
-		}
-	}
+func (y BowlLayerYAML) toConfig() Config {
 	return Config{
 		Schema:  y.Schema,
 		Kind:    y.Kind,
@@ -221,25 +172,19 @@ func (y BowlLayerYAML) ToConfig() Config {
 		Version: y.Version,
 		Prefix:  y.Prefix,
 		Compat:  y.Compat,
-		Runtime: rt,
+		Runtime: y.Runtime,
 	}
 }
 
 func ValidateConfig(cfg *Config) error {
-	if cfg == nil {
-		return fmt.Errorf("%w: config must not be nil", ErrInvalidInput)
-	}
 	if cfg.Schema != SchemaVersion {
 		return fmt.Errorf("%w: unsupported schema %q", ErrInvalidInput, cfg.Schema)
 	}
-	if !isValidKind(cfg.Kind) {
-		return fmt.Errorf("%w: invalid kind %q", ErrInvalidInput, cfg.Kind)
+	if !layerNamePattern.MatchString(cfg.Name) || strings.Contains(cfg.Name, "..") {
+		return fmt.Errorf("%w: invalid layer name %q", ErrInvalidInput, cfg.Name)
 	}
-	if err := ValidateLayerName(cfg.Name); err != nil {
-		return err
-	}
-	if err := validateVersion(cfg.Version); err != nil {
-		return err
+	if cfg.Version == "" || strings.TrimSpace(cfg.Version) != cfg.Version {
+		return fmt.Errorf("%w: invalid version %q", ErrInvalidInput, cfg.Version)
 	}
 	switch cfg.Kind {
 	case KindRootfs:
@@ -254,150 +199,84 @@ func ValidateConfig(cfg *Config) error {
 		if err := ValidateDataPrefix(cfg.Prefix); err != nil {
 			return err
 		}
+	default:
+		return fmt.Errorf("%w: invalid kind %q", ErrInvalidInput, cfg.Kind)
 	}
-	if err := validateCompat(cfg.Kind, &cfg.Compat); err != nil {
-		return err
+
+	if cfg.Compat.OS != "linux" && cfg.Compat.OS != "any" {
+		return fmt.Errorf("%w: invalid compat.os %q", ErrInvalidInput, cfg.Compat.OS)
 	}
-	if err := validateRuntime(cfg.Kind, cfg.Prefix, cfg.Runtime); err != nil {
-		return err
+	if cfg.Compat.Arch != "amd64" && cfg.Compat.Arch != "arm64" && cfg.Compat.Arch != "any" {
+		return fmt.Errorf("%w: invalid compat.arch %q", ErrInvalidInput, cfg.Compat.Arch)
 	}
-	if cfg.CreatedAt != "" {
-		if _, err := time.Parse(time.RFC3339, cfg.CreatedAt); err != nil {
-			return fmt.Errorf("%w: invalid created_at %q: %w", ErrInvalidInput, cfg.CreatedAt, err)
+	switch cfg.Kind {
+	case KindTool:
+		switch cfg.Compat.ABI {
+		case ABIStatic, ABIGlibc, ABIMusl, ABIAny:
+		default:
+			return fmt.Errorf("%w: invalid tool compat.abi %q", ErrInvalidInput, cfg.Compat.ABI)
+		}
+	case KindData:
+		if cfg.Compat.ABI != ABIAny {
+			return fmt.Errorf("%w: data compat.abi must be any, got %q", ErrPolicyViolation, cfg.Compat.ABI)
+		}
+	case KindRootfs:
+		switch cfg.Compat.ABI {
+		case "", ABIAny, ABIStatic, ABIGlibc, ABIMusl, ABIUnknown:
+		default:
+			return fmt.Errorf("%w: invalid rootfs compat.abi %q", ErrInvalidInput, cfg.Compat.ABI)
 		}
 	}
-	return nil
-}
 
-func ValidateLayerName(name string) error {
-	if !layerNamePattern.MatchString(name) || strings.Contains(name, "..") {
-		return fmt.Errorf("%w: invalid layer name %q", ErrInvalidInput, name)
-	}
-	return nil
-}
-
-func validateVersion(version string) error {
-	if len(version) == 0 || len(version) > MaxVersionLength {
-		return fmt.Errorf("%w: invalid version length", ErrInvalidInput)
-	}
-	if strings.TrimSpace(version) != version {
-		return fmt.Errorf("%w: version must not have leading or trailing whitespace", ErrInvalidInput)
-	}
-	for i := 0; i < len(version); i++ {
-		b := version[i]
-		if b < 0x20 || b > 0x7e {
-			return fmt.Errorf("%w: version must be printable ASCII", ErrInvalidInput)
+	if rt := cfg.Runtime; rt != nil {
+		if cfg.Kind == KindData {
+			return fmt.Errorf("%w: data layer must not declare runtime config", ErrPolicyViolation)
+		}
+		if cfg.Kind == KindTool && (rt.Workdir != "" || rt.User != "") {
+			return fmt.Errorf("%w: tool layer must not set runtime.workdir or runtime.user", ErrPolicyViolation)
+		}
+		for _, p := range rt.Path {
+			if !isCanonicalAbsPOSIXPath(p) {
+				return fmt.Errorf("%w: invalid runtime.path %q", ErrPolicyViolation, p)
+			}
+			if cfg.Kind == KindTool && !hasPathPrefix(p, cfg.Prefix) {
+				return fmt.Errorf("%w: tool runtime.path %q escapes prefix %q", ErrPolicyViolation, p, cfg.Prefix)
+			}
+		}
+		for k, v := range rt.Env {
+			if err := ValidateEnvVar(k, v); err != nil {
+				return err
+			}
+			if cfg.Kind == KindTool && k == "PATH" {
+				return fmt.Errorf("%w: tool layer must not set PATH in runtime.env", ErrPolicyViolation)
+			}
+		}
+		if rt.Workdir != "" && !isCanonicalAbsPOSIXPath(rt.Workdir) {
+			return fmt.Errorf("%w: invalid runtime.workdir %q", ErrInvalidInput, rt.Workdir)
 		}
 	}
 	return nil
 }
 
 func ValidateToolPrefix(prefix string) error {
-	if !isCanonicalAbsPOSIXPath(prefix) {
-		return fmt.Errorf("%w: tool prefix %q must be a canonical absolute POSIX path", ErrPolicyViolation, prefix)
+	if !isCanonicalAbsPOSIXPath(prefix) ||
+		(!strings.HasPrefix(prefix, "/opt/") && !strings.HasPrefix(prefix, "/usr/local/bowl/")) {
+		return fmt.Errorf("%w: invalid tool prefix %q", ErrPolicyViolation, prefix)
 	}
-	if isStrictSubpath(prefix, "/opt") || isStrictSubpath(prefix, "/usr/local/bowl") {
-		return nil
-	}
-	return fmt.Errorf("%w: tool prefix %q must be strictly beneath /opt or /usr/local/bowl", ErrPolicyViolation, prefix)
+	return nil
 }
 
 func ValidateDataPrefix(prefix string) error {
-	if !isCanonicalAbsPOSIXPath(prefix) {
-		return fmt.Errorf("%w: data prefix %q must be a canonical absolute POSIX path", ErrPolicyViolation, prefix)
+	if !isCanonicalAbsPOSIXPath(prefix) || prefix == "/" {
+		return fmt.Errorf("%w: invalid data prefix %q", ErrPolicyViolation, prefix)
 	}
-	if prefix == "/" {
-		return fmt.Errorf("%w: data prefix must not be /", ErrPolicyViolation)
-	}
-	if isStrictSubpath(prefix, "/usr/local/bowl") {
+	if strings.HasPrefix(prefix, "/usr/local/bowl/") {
 		return nil
 	}
 	for _, root := range forbiddenSystemRoots {
 		if hasPathPrefix(prefix, root) {
-			return fmt.Errorf("%w: data prefix %q targets forbidden system directory %s", ErrPolicyViolation, prefix, root)
+			return fmt.Errorf("%w: data prefix %q targets forbidden system root %s", ErrPolicyViolation, prefix, root)
 		}
-	}
-	return nil
-}
-
-func validateCompat(kind Kind, compat *Compat) error {
-	if kind == KindData {
-		if compat.OS == "" {
-			compat.OS = "any"
-		}
-		if compat.Arch == "" {
-			compat.Arch = "any"
-		}
-		if compat.ABI == "" {
-			compat.ABI = ABIAny
-		}
-	}
-	if !IsValidCompatOS(compat.OS) {
-		return fmt.Errorf("%w: invalid compat.os %q", ErrInvalidInput, compat.OS)
-	}
-	if !IsValidCompatArch(compat.Arch) {
-		return fmt.Errorf("%w: invalid compat.arch %q", ErrInvalidInput, compat.Arch)
-	}
-	switch kind {
-	case KindTool:
-		switch compat.ABI {
-		case ABIStatic, ABIGlibc, ABIMusl, ABIAny:
-		default:
-			return fmt.Errorf("%w: tool compat.abi must be static, glibc, musl, or any, got %q", ErrInvalidInput, compat.ABI)
-		}
-	case KindData:
-		if compat.ABI != ABIAny {
-			return fmt.Errorf("%w: data compat.abi must be any, got %q", ErrPolicyViolation, compat.ABI)
-		}
-	case KindRootfs:
-		switch compat.ABI {
-		case "", ABIAny, ABIStatic, ABIGlibc, ABIMusl, ABIUnknown:
-		default:
-			return fmt.Errorf("%w: invalid rootfs compat.abi %q", ErrInvalidInput, compat.ABI)
-		}
-	}
-	return nil
-}
-
-func validateRuntime(kind Kind, prefix string, rt *RuntimeConfig) error {
-	if rt == nil {
-		return nil
-	}
-	if kind == KindData {
-		if !isRuntimeEmpty(*rt) {
-			return fmt.Errorf("%w: data layer must not declare runtime config", ErrPolicyViolation)
-		}
-		return nil
-	}
-	if kind == KindTool {
-		if rt.Workdir != "" {
-			return fmt.Errorf("%w: tool layer must not set runtime.workdir", ErrPolicyViolation)
-		}
-		if rt.User != "" {
-			return fmt.Errorf("%w: tool layer must not set runtime.user", ErrPolicyViolation)
-		}
-	}
-	for _, p := range rt.Path {
-		if !isCanonicalAbsPOSIXPath(p) {
-			return fmt.Errorf("%w: runtime.path entry %q must be a canonical absolute POSIX path", ErrPolicyViolation, p)
-		}
-		if kind == KindTool && !hasPathPrefix(p, prefix) {
-			return fmt.Errorf("%w: tool runtime.path entry %q must reside beneath prefix %q", ErrPolicyViolation, p, prefix)
-		}
-	}
-	for k, v := range rt.Env {
-		if err := ValidateEnvVar(k, v); err != nil {
-			return fmt.Errorf("runtime: %w", err)
-		}
-		if kind == KindTool && k == "PATH" {
-			return fmt.Errorf("%w: tool layer must not set PATH in runtime.env; use runtime.path", ErrPolicyViolation)
-		}
-	}
-	if rt.Workdir != "" && !isCanonicalAbsPOSIXPath(rt.Workdir) {
-		return fmt.Errorf("%w: runtime.workdir %q must be a canonical absolute POSIX path", ErrInvalidInput, rt.Workdir)
-	}
-	if rt.User != "" && (strings.IndexByte(rt.User, 0) >= 0 || !utf8.ValidString(rt.User)) {
-		return fmt.Errorf("%w: invalid runtime.user", ErrInvalidInput)
 	}
 	return nil
 }
@@ -406,7 +285,7 @@ func ValidateEnvVar(key, value string) error {
 	if !envKeyPattern.MatchString(key) {
 		return fmt.Errorf("%w: invalid env key %q", ErrInvalidInput, key)
 	}
-	if strings.IndexByte(value, 0) >= 0 || !utf8.ValidString(value) {
+	if strings.IndexByte(value, 0) >= 0 {
 		return fmt.Errorf("%w: invalid env value for %q", ErrInvalidInput, key)
 	}
 	return nil
@@ -416,92 +295,18 @@ func CheckABICompatibility(rootfsABI, toolABI ABI) error {
 	switch toolABI {
 	case ABIStatic, ABIAny:
 		return nil
-	case ABIGlibc:
-		if rootfsABI == ABIGlibc {
+	case ABIGlibc, ABIMusl:
+		if rootfsABI == toolABI {
 			return nil
 		}
-		return fmt.Errorf("%w: glibc tool is incompatible with rootfs ABI %q", ErrIncompatible, rootfsABI)
-	case ABIMusl:
-		if rootfsABI == ABIMusl {
-			return nil
-		}
-		return fmt.Errorf("%w: musl tool is incompatible with rootfs ABI %q", ErrIncompatible, rootfsABI)
-	default:
-		return fmt.Errorf("%w: unsupported tool ABI %q", ErrIncompatible, toolABI)
 	}
-}
-
-func isValidKind(k Kind) bool {
-	return k == KindRootfs || k == KindTool || k == KindData
-}
-
-func IsValidCompatOS(osName string) bool {
-	return osName == "linux" || osName == "any"
-}
-
-func IsValidCompatArch(arch string) bool {
-	return arch == "amd64" || arch == "arm64" || arch == "any"
-}
-
-func isKnownDetectedABI(a ABI) bool {
-	return a == ABIGlibc || a == ABIMusl || a == ABIUnknown
-}
-
-func splitPathEnv(raw string) []string {
-	if raw == "" {
-		return nil
-	}
-	parts := strings.Split(raw, ":")
-	out := make([]string, 0, len(parts))
-	for _, p := range parts {
-		if p != "" {
-			out = append(out, p)
-		}
-	}
-	return out
+	return fmt.Errorf("%w: tool ABI %q is incompatible with rootfs ABI %q", ErrIncompatible, toolABI, rootfsABI)
 }
 
 func isCanonicalAbsPOSIXPath(p string) bool {
-	if len(p) == 0 || !utf8.ValidString(p) || strings.IndexByte(p, 0) >= 0 {
-		return false
-	}
-	if p[0] != '/' {
-		return false
-	}
-	if p == "/" {
-		return true
-	}
-	if strings.HasSuffix(p, "/") {
-		return false
-	}
-	return path.Clean(p) == p
+	return p == "/" || (len(p) > 0 && p[0] == '/' && !strings.HasSuffix(p, "/") && path.Clean(p) == p)
 }
 
 func hasPathPrefix(p, prefix string) bool {
-	if prefix == "/" {
-		return strings.HasPrefix(p, "/")
-	}
-	return p == prefix || strings.HasPrefix(p, prefix+"/")
-}
-
-func isStrictSubpath(p, base string) bool {
-	return strings.HasPrefix(p, base+"/") && len(p) > len(base)+1
-}
-
-func isRuntimeEmpty(rt RuntimeConfig) bool {
-	return len(rt.Path) == 0 && len(rt.Env) == 0 && rt.Workdir == "" && rt.User == ""
-}
-
-func cloneRuntimeConfig(rt RuntimeConfig) RuntimeConfig {
-	out := RuntimeConfig{
-		Workdir: rt.Workdir,
-		User:    rt.User,
-	}
-	if len(rt.Path) > 0 {
-		out.Path = slices.Clone(rt.Path)
-	}
-	if len(rt.Env) > 0 {
-		out.Env = maps.Clone(rt.Env)
-	}
-	return out
+	return (prefix == "/" && strings.HasPrefix(p, "/")) || p == prefix || strings.HasPrefix(p, prefix+"/")
 }

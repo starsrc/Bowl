@@ -11,18 +11,12 @@ SET digest = EXCLUDED.digest,
     updated_at_ns = EXCLUDED.updated_at_ns;
 
 -- name: GetRef :one
-SELECT
-    ref,
-    digest,
-    updated_at_ns
+SELECT digest
 FROM layer.refs
 WHERE ref = $1;
 
 -- name: ListRefs :many
-SELECT
-    ref,
-    digest,
-    updated_at_ns
+SELECT ref, digest
 FROM layer.refs
 ORDER BY ref ASC;
 

@@ -5,20 +5,13 @@ INSERT INTO layer.artifacts (
     artifact_type,
     config_digest,
     kind,
-    name,
-    version,
-    prefix,
-    compat_os,
-    compat_arch,
-    compat_abi,
     detected_abi,
     config_json,
-    runtime_json,
     layer_digests,
     total_size,
     created_at_ns
 ) VALUES (
-    $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17
+    $1, $2, $3, $4, $5, $6, $7, $8, $9, $10
 )
 ON CONFLICT (digest) DO UPDATE
 SET detected_abi = CASE
@@ -33,15 +26,8 @@ SELECT
     artifact_type,
     config_digest,
     kind,
-    name,
-    version,
-    prefix,
-    compat_os,
-    compat_arch,
-    compat_abi,
     detected_abi,
     config_json,
-    runtime_json,
     layer_digests,
     total_size,
     created_at_ns
@@ -55,15 +41,8 @@ SELECT
     artifact_type,
     config_digest,
     kind,
-    name,
-    version,
-    prefix,
-    compat_os,
-    compat_arch,
-    compat_abi,
     detected_abi,
     config_json,
-    runtime_json,
     layer_digests,
     total_size,
     created_at_ns

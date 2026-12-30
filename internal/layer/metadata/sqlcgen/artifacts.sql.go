@@ -44,15 +44,8 @@ SELECT
     artifact_type,
     config_digest,
     kind,
-    name,
-    version,
-    prefix,
-    compat_os,
-    compat_arch,
-    compat_abi,
     detected_abi,
     config_json,
-    runtime_json,
     layer_digests,
     total_size,
     created_at_ns
@@ -69,15 +62,8 @@ func (q *Queries) GetArtifact(ctx context.Context, digest string) (LayerArtifact
 		&i.ArtifactType,
 		&i.ConfigDigest,
 		&i.Kind,
-		&i.Name,
-		&i.Version,
-		&i.Prefix,
-		&i.CompatOs,
-		&i.CompatArch,
-		&i.CompatAbi,
 		&i.DetectedAbi,
 		&i.ConfigJson,
-		&i.RuntimeJson,
 		&i.LayerDigests,
 		&i.TotalSize,
 		&i.CreatedAtNs,
@@ -92,15 +78,8 @@ SELECT
     artifact_type,
     config_digest,
     kind,
-    name,
-    version,
-    prefix,
-    compat_os,
-    compat_arch,
-    compat_abi,
     detected_abi,
     config_json,
-    runtime_json,
     layer_digests,
     total_size,
     created_at_ns
@@ -124,15 +103,8 @@ func (q *Queries) ListArtifacts(ctx context.Context, dollar_1 string) ([]LayerAr
 			&i.ArtifactType,
 			&i.ConfigDigest,
 			&i.Kind,
-			&i.Name,
-			&i.Version,
-			&i.Prefix,
-			&i.CompatOs,
-			&i.CompatArch,
-			&i.CompatAbi,
 			&i.DetectedAbi,
 			&i.ConfigJson,
-			&i.RuntimeJson,
 			&i.LayerDigests,
 			&i.TotalSize,
 			&i.CreatedAtNs,
@@ -170,20 +142,13 @@ INSERT INTO layer.artifacts (
     artifact_type,
     config_digest,
     kind,
-    name,
-    version,
-    prefix,
-    compat_os,
-    compat_arch,
-    compat_abi,
     detected_abi,
     config_json,
-    runtime_json,
     layer_digests,
     total_size,
     created_at_ns
 ) VALUES (
-    $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17
+    $1, $2, $3, $4, $5, $6, $7, $8, $9, $10
 )
 ON CONFLICT (digest) DO UPDATE
 SET detected_abi = CASE
@@ -198,15 +163,8 @@ type UpsertArtifactParams struct {
 	ArtifactType string
 	ConfigDigest string
 	Kind         string
-	Name         string
-	Version      string
-	Prefix       string
-	CompatOs     string
-	CompatArch   string
-	CompatAbi    string
 	DetectedAbi  string
 	ConfigJson   []byte
-	RuntimeJson  []byte
 	LayerDigests []string
 	TotalSize    int64
 	CreatedAtNs  int64
@@ -219,15 +177,8 @@ func (q *Queries) UpsertArtifact(ctx context.Context, arg UpsertArtifactParams) 
 		arg.ArtifactType,
 		arg.ConfigDigest,
 		arg.Kind,
-		arg.Name,
-		arg.Version,
-		arg.Prefix,
-		arg.CompatOs,
-		arg.CompatArch,
-		arg.CompatAbi,
 		arg.DetectedAbi,
 		arg.ConfigJson,
-		arg.RuntimeJson,
 		arg.LayerDigests,
 		arg.TotalSize,
 		arg.CreatedAtNs,

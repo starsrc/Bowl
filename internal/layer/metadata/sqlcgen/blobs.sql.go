@@ -9,43 +9,14 @@ import (
 	"context"
 )
 
-const deleteBlob = `-- name: DeleteBlob :execrows
+const deleteBlob = `-- name: DeleteBlob :exec
 DELETE FROM layer.blobs
 WHERE digest = $1
 `
 
-func (q *Queries) DeleteBlob(ctx context.Context, digest string) (int64, error) {
-	result, err := q.db.Exec(ctx, deleteBlob, digest)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
-const getBlob = `-- name: GetBlob :one
-SELECT
-    digest,
-    media_type,
-    size,
-    diff_id,
-    detected_abi,
-    created_at_ns
-FROM layer.blobs
-WHERE digest = $1
-`
-
-func (q *Queries) GetBlob(ctx context.Context, digest string) (LayerBlob, error) {
-	row := q.db.QueryRow(ctx, getBlob, digest)
-	var i LayerBlob
-	err := row.Scan(
-		&i.Digest,
-		&i.MediaType,
-		&i.Size,
-		&i.DiffID,
-		&i.DetectedAbi,
-		&i.CreatedAtNs,
-	)
-	return i, err
+func (q *Queries) DeleteBlob(ctx context.Context, digest string) error {
+	_, err := q.db.Exec(ctx, deleteBlob, digest)
+	return err
 }
 
 const getBlobsByDigests = `-- name: GetBlobsByDigests :many
@@ -113,21 +84,19 @@ func (q *Queries) ListBlobDigests(ctx context.Context) ([]string, error) {
 	return items, nil
 }
 
-const updateBlobInspection = `-- name: UpdateBlobInspection :exec
+const updateBlobDetectedABI = `-- name: UpdateBlobDetectedABI :exec
 UPDATE layer.blobs
-SET diff_id = CASE WHEN $1::text <> '' THEN $1::text ELSE diff_id END,
-    detected_abi = CASE WHEN $2::text <> '' THEN $2::text ELSE detected_abi END
-WHERE digest = $3
+SET detected_abi = $2
+WHERE digest = $1
 `
 
-type UpdateBlobInspectionParams struct {
-	DiffID      string
-	DetectedAbi string
+type UpdateBlobDetectedABIParams struct {
 	Digest      string
+	DetectedAbi string
 }
 
-func (q *Queries) UpdateBlobInspection(ctx context.Context, arg UpdateBlobInspectionParams) error {
-	_, err := q.db.Exec(ctx, updateBlobInspection, arg.DiffID, arg.DetectedAbi, arg.Digest)
+func (q *Queries) UpdateBlobDetectedABI(ctx context.Context, arg UpdateBlobDetectedABIParams) error {
+	_, err := q.db.Exec(ctx, updateBlobDetectedABI, arg.Digest, arg.DetectedAbi)
 	return err
 }
 

@@ -10,15 +10,8 @@ type LayerArtifact struct {
 	ArtifactType string
 	ConfigDigest string
 	Kind         string
-	Name         string
-	Version      string
-	Prefix       string
-	CompatOs     string
-	CompatArch   string
-	CompatAbi    string
 	DetectedAbi  string
 	ConfigJson   []byte
-	RuntimeJson  []byte
 	LayerDigests []string
 	TotalSize    int64
 	CreatedAtNs  int64
@@ -31,10 +24,4 @@ type LayerBlob struct {
 	DiffID      string
 	DetectedAbi string
 	CreatedAtNs int64
-}
-
-type LayerRef struct {
-	Ref         string
-	Digest      string
-	UpdatedAtNs int64
 }

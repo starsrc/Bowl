@@ -36,40 +36,39 @@ func (q *Queries) DeleteRef(ctx context.Context, ref string) (int64, error) {
 }
 
 const getRef = `-- name: GetRef :one
-SELECT
-    ref,
-    digest,
-    updated_at_ns
+SELECT digest
 FROM layer.refs
 WHERE ref = $1
 `
 
-func (q *Queries) GetRef(ctx context.Context, ref string) (LayerRef, error) {
+func (q *Queries) GetRef(ctx context.Context, ref string) (string, error) {
 	row := q.db.QueryRow(ctx, getRef, ref)
-	var i LayerRef
-	err := row.Scan(&i.Ref, &i.Digest, &i.UpdatedAtNs)
-	return i, err
+	var digest string
+	err := row.Scan(&digest)
+	return digest, err
 }
 
 const listRefs = `-- name: ListRefs :many
-SELECT
-    ref,
-    digest,
-    updated_at_ns
+SELECT ref, digest
 FROM layer.refs
 ORDER BY ref ASC
 `
 
-func (q *Queries) ListRefs(ctx context.Context) ([]LayerRef, error) {
+type ListRefsRow struct {
+	Ref    string
+	Digest string
+}
+
+func (q *Queries) ListRefs(ctx context.Context) ([]ListRefsRow, error) {
 	rows, err := q.db.Query(ctx, listRefs)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []LayerRef{}
+	items := []ListRefsRow{}
 	for rows.Next() {
-		var i LayerRef
-		if err := rows.Scan(&i.Ref, &i.Digest, &i.UpdatedAtNs); err != nil {
+		var i ListRefsRow
+		if err := rows.Scan(&i.Ref, &i.Digest); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

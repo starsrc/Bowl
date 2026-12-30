@@ -3,17 +3,21 @@ package layer
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"os"
-	"slices"
+	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/opencontainers/go-digest"
+	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
+	"oras.land/oras-go/v2/content"
+	"oras.land/oras-go/v2/content/oci"
+	"oras.land/oras-go/v2/errdef"
 
 	"github.com/starsrc/bowl/internal/layer/metadata"
 	"github.com/starsrc/bowl/internal/layer/metadata/sqlcgen"
@@ -23,16 +27,13 @@ import (
 type Options struct {
 	DB      *pgxpool.Pool
 	DataDir string
-	Logger  *slog.Logger
-	Now     func() time.Time
 }
 
 type Store struct {
-	db      *pgxpool.Pool
-	queries *sqlcgen.Queries
-	blobs   *BlobStore
-	logger  *slog.Logger
-	now     func() time.Time
+	db        *pgxpool.Pool
+	ingestDir string
+	sha256Dir string
+	blobs     *oci.Storage
 }
 
 type BlobRecord struct {
@@ -50,7 +51,6 @@ type ArtifactRecord struct {
 	ArtifactType string
 	ConfigDigest digest.Digest
 	Config       Config
-	Runtime      RuntimeConfig
 	LayerDigests []digest.Digest
 	TotalSize    int64
 	DetectedABI  ABI
@@ -58,100 +58,277 @@ type ArtifactRecord struct {
 	CreatedAt    time.Time
 }
 
-type ListFilter struct {
-	Kind Kind
-}
-
-type PruneOptions struct{}
-
 type PruneResult struct {
 	DeletedArtifacts int64
 	DeletedBlobs     int64
 	ReclaimedBytes   int64
 }
 
-type ImportOptions struct {
-	Platform     Platform
-	PinnedDigest digest.Digest
-	Ref          string
-}
-
-func Migrate(ctx context.Context, db *pgxpool.Pool) error {
-	return pg.RunMigrate(ctx, db, metadata.Migrate, ErrNilContext, ErrInvalidInput)
+type parsedArtifact struct {
+	manifestDigest  digest.Digest
+	manifestSize    int64
+	mediaType       string
+	artifactType    string
+	configDigest    digest.Digest
+	configMediaType string
+	configSize      int64
+	config          Config
+	layers          []ocispec.Descriptor
+	diffIDs         []digest.Digest
 }
 
 func New(ctx context.Context, opts Options) (*Store, error) {
-	if ctx == nil {
-		return nil, ErrNilContext
-	}
 	if opts.DB == nil {
 		return nil, fmt.Errorf("%w: DB must not be nil", ErrInvalidInput)
 	}
 	if strings.TrimSpace(opts.DataDir) == "" {
 		return nil, fmt.Errorf("%w: DataDir must not be empty", ErrInvalidInput)
 	}
-	if err := ctx.Err(); err != nil {
+	if err := metadata.Migrate(ctx, opts.DB); err != nil {
 		return nil, err
 	}
-	if err := Migrate(ctx, opts.DB); err != nil {
-		return nil, err
-	}
-	blobs, err := NewBlobStore(opts.DataDir)
+	absDir, err := filepath.Abs(opts.DataDir)
 	if err != nil {
 		return nil, err
 	}
-	logger := opts.Logger
-	if logger == nil {
-		logger = slog.New(slog.DiscardHandler)
+	sha256Dir := filepath.Join(absDir, ocispec.ImageBlobsDir, string(digest.SHA256))
+	ingestDir := filepath.Join(absDir, "ingest")
+	if err := os.MkdirAll(sha256Dir, 0o755); err != nil {
+		return nil, err
 	}
-	nowFn := opts.Now
-	if nowFn == nil {
-		nowFn = time.Now
+	if err := os.MkdirAll(ingestDir, 0o755); err != nil {
+		return nil, err
+	}
+	blobs, err := oci.NewStorage(absDir)
+	if err != nil {
+		return nil, err
 	}
 	return &Store{
-		db:      opts.DB,
-		queries: sqlcgen.New(opts.DB),
-		blobs:   blobs,
-		logger:  logger,
-		now:     nowFn,
+		db:        opts.DB,
+		ingestDir: ingestDir,
+		sha256Dir: sha256Dir,
+		blobs:     blobs,
 	}, nil
 }
 
-func (s *Store) Blobs() *BlobStore {
-	return s.blobs
+func (s *Store) OpenBlob(ctx context.Context, dgst digest.Digest) (io.ReadCloser, error) {
+	rc, err := s.blobs.Fetch(ctx, ocispec.Descriptor{Digest: dgst})
+	if errors.Is(err, errdef.ErrNotFound) {
+		return nil, fmt.Errorf("%w: blob %s", ErrNotFound, dgst)
+	}
+	return rc, err
+}
+
+func (s *Store) Get(ctx context.Context, refOrDigest string) (ArtifactRecord, error) {
+	var rec ArtifactRecord
+	err := pg.ReadTx(ctx, s.db, func(tx pgx.Tx) error {
+		q := sqlcgen.New(tx)
+		dgst := refOrDigest
+		if !strings.HasPrefix(refOrDigest, "sha256:") {
+			var err error
+			dgst, err = q.GetRef(ctx, refOrDigest)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return ErrNotFound
+			}
+			if err != nil {
+				return err
+			}
+		}
+		row, err := q.GetArtifact(ctx, dgst)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		refs, err := q.ListRefsByDigest(ctx, dgst)
+		if err != nil {
+			return err
+		}
+		var cfg Config
+		if err := json.Unmarshal(row.ConfigJson, &cfg); err != nil {
+			return fmt.Errorf("%w: decode artifact config %s: %w", ErrIntegrityMismatch, row.Digest, err)
+		}
+		layerDigests := make([]digest.Digest, len(row.LayerDigests))
+		for i, d := range row.LayerDigests {
+			layerDigests[i] = digest.Digest(d)
+		}
+		rec = ArtifactRecord{
+			Digest:       digest.Digest(row.Digest),
+			MediaType:    row.MediaType,
+			ArtifactType: row.ArtifactType,
+			ConfigDigest: digest.Digest(row.ConfigDigest),
+			Config:       cfg,
+			LayerDigests: layerDigests,
+			TotalSize:    row.TotalSize,
+			DetectedABI:  ABI(row.DetectedAbi),
+			Refs:         refs,
+			CreatedAt:    time.Unix(0, row.CreatedAtNs).UTC(),
+		}
+		return nil
+	})
+	return rec, err
+}
+
+func (s *Store) List(ctx context.Context, kind Kind) ([]ArtifactRecord, error) {
+	var out []ArtifactRecord
+	err := pg.ReadTx(ctx, s.db, func(tx pgx.Tx) error {
+		q := sqlcgen.New(tx)
+		rows, err := q.ListArtifacts(ctx, string(kind))
+		if err != nil {
+			return err
+		}
+		allRefs, err := q.ListRefs(ctx)
+		if err != nil {
+			return err
+		}
+		refsByDigest := make(map[string][]string)
+		for _, r := range allRefs {
+			refsByDigest[r.Digest] = append(refsByDigest[r.Digest], r.Ref)
+		}
+		out = make([]ArtifactRecord, 0, len(rows))
+		for _, row := range rows {
+			var cfg Config
+			if err := json.Unmarshal(row.ConfigJson, &cfg); err != nil {
+				return fmt.Errorf("%w: decode artifact config %s: %w", ErrIntegrityMismatch, row.Digest, err)
+			}
+			layerDigests := make([]digest.Digest, len(row.LayerDigests))
+			for i, d := range row.LayerDigests {
+				layerDigests[i] = digest.Digest(d)
+			}
+			out = append(out, ArtifactRecord{
+				Digest:       digest.Digest(row.Digest),
+				MediaType:    row.MediaType,
+				ArtifactType: row.ArtifactType,
+				ConfigDigest: digest.Digest(row.ConfigDigest),
+				Config:       cfg,
+				LayerDigests: layerDigests,
+				TotalSize:    row.TotalSize,
+				DetectedABI:  ABI(row.DetectedAbi),
+				Refs:         refsByDigest[row.Digest],
+				CreatedAt:    time.Unix(0, row.CreatedAtNs).UTC(),
+			})
+		}
+		return nil
+	})
+	return out, err
+}
+
+func (s *Store) Tag(ctx context.Context, ref string, manifestDigest digest.Digest) error {
+	return pg.WriteTx(ctx, s.db, func(tx pgx.Tx) error {
+		return sqlcgen.New(tx).UpsertRef(ctx, sqlcgen.UpsertRefParams{
+			Ref:         ref,
+			Digest:      manifestDigest.String(),
+			UpdatedAtNs: time.Now().UTC().UnixNano(),
+		})
+	})
+}
+
+func (s *Store) Delete(ctx context.Context, refOrDigest string) error {
+	return pg.WriteTx(ctx, s.db, func(tx pgx.Tx) error {
+		q := sqlcgen.New(tx)
+		if strings.HasPrefix(refOrDigest, "sha256:") {
+			cnt, err := q.CountRefsByDigest(ctx, refOrDigest)
+			if err != nil {
+				return err
+			}
+			if cnt > 0 {
+				return fmt.Errorf("%w: artifact %s still referenced by %d ref(s)", ErrConflict, refOrDigest, cnt)
+			}
+			n, err := q.DeleteArtifact(ctx, refOrDigest)
+			if err != nil {
+				return err
+			}
+			if n == 0 {
+				return ErrNotFound
+			}
+			return nil
+		}
+		n, err := q.DeleteRef(ctx, refOrDigest)
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return ErrNotFound
+		}
+		return nil
+	})
+}
+
+func (s *Store) Prune(ctx context.Context) (PruneResult, error) {
+	var res PruneResult
+	keep := make(map[digest.Digest]struct{})
+
+	if err := pg.WriteTx(ctx, s.db, func(tx pgx.Tx) error {
+		q := sqlcgen.New(tx)
+		deleted, err := q.DeleteUnreferencedArtifacts(ctx)
+		if err != nil {
+			return err
+		}
+		res.DeletedArtifacts = deleted
+
+		remaining, err := q.ListArtifacts(ctx, "")
+		if err != nil {
+			return err
+		}
+		for _, a := range remaining {
+			keep[digest.Digest(a.Digest)] = struct{}{}
+			keep[digest.Digest(a.ConfigDigest)] = struct{}{}
+			for _, ld := range a.LayerDigests {
+				keep[digest.Digest(ld)] = struct{}{}
+			}
+		}
+
+		allBlobs, err := q.ListBlobDigests(ctx)
+		if err != nil {
+			return err
+		}
+		for _, bd := range allBlobs {
+			if _, ok := keep[digest.Digest(bd)]; ok {
+				continue
+			}
+			if err := q.DeleteBlob(ctx, bd); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		return PruneResult{}, err
+	}
+
+	entries, err := os.ReadDir(s.sha256Dir)
+	if err != nil {
+		return res, err
+	}
+	for _, entry := range entries {
+		dgst := digest.NewDigestFromEncoded(digest.SHA256, entry.Name())
+		if _, ok := keep[dgst]; ok {
+			continue
+		}
+		info, _ := entry.Info()
+		if err := s.blobs.Delete(ctx, ocispec.Descriptor{Digest: dgst}); err != nil {
+			return res, err
+		}
+		res.DeletedBlobs++
+		res.ReclaimedBytes += info.Size()
+	}
+	return res, nil
 }
 
 func (s *Store) GetBlobMeta(ctx context.Context, digests []digest.Digest) (map[digest.Digest]BlobRecord, error) {
-	if ctx == nil {
-		return nil, ErrNilContext
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	out := make(map[digest.Digest]BlobRecord, len(digests))
-	if len(digests) == 0 {
-		return out, nil
-	}
-	seen := make(map[digest.Digest]struct{}, len(digests))
-	digestStrs := make([]string, 0, len(digests))
-	for _, d := range digests {
-		if err := validateSHA256Digest(d); err != nil {
-			return nil, err
-		}
-		if _, ok := seen[d]; ok {
-			continue
-		}
-		seen[d] = struct{}{}
-		digestStrs = append(digestStrs, d.String())
+	digestStrs := make([]string, len(digests))
+	for i, d := range digests {
+		digestStrs[i] = d.String()
 	}
 	var rows []sqlcgen.LayerBlob
-	if err := s.withReadTx(ctx, func(q *sqlcgen.Queries) error {
+	if err := pg.ReadTx(ctx, s.db, func(tx pgx.Tx) error {
 		var err error
-		rows, err = q.GetBlobsByDigests(ctx, digestStrs)
+		rows, err = sqlcgen.New(tx).GetBlobsByDigests(ctx, digestStrs)
 		return err
 	}); err != nil {
 		return nil, err
 	}
+	out := make(map[digest.Digest]BlobRecord, len(rows))
 	for _, row := range rows {
 		dgst := digest.Digest(row.Digest)
 		out[dgst] = BlobRecord{
@@ -167,46 +344,17 @@ func (s *Store) GetBlobMeta(ctx context.Context, digests []digest.Digest) (map[d
 }
 
 func (s *Store) RecordDetectedABI(ctx context.Context, blobDigest digest.Digest, artifactDigests []digest.Digest, abi ABI) error {
-	if ctx == nil {
-		return ErrNilContext
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if !isKnownDetectedABI(abi) {
-		return fmt.Errorf("%w: invalid detected ABI %q", ErrInvalidInput, abi)
-	}
-	if blobDigest != "" {
-		if err := validateSHA256Digest(blobDigest); err != nil {
-			return err
-		}
-	}
-	seenArts := make(map[digest.Digest]struct{}, len(artifactDigests))
-	uniqueArts := make([]digest.Digest, 0, len(artifactDigests))
-	for _, ad := range artifactDigests {
-		if err := validateSHA256Digest(ad); err != nil {
-			return err
-		}
-		if _, ok := seenArts[ad]; ok {
-			continue
-		}
-		seenArts[ad] = struct{}{}
-		uniqueArts = append(uniqueArts, ad)
-	}
-	if blobDigest == "" && len(uniqueArts) == 0 {
-		return nil
-	}
-	return s.withWriteTx(ctx, func(q *sqlcgen.Queries) error {
+	return pg.WriteTx(ctx, s.db, func(tx pgx.Tx) error {
+		q := sqlcgen.New(tx)
 		if blobDigest != "" {
-			if err := q.UpdateBlobInspection(ctx, sqlcgen.UpdateBlobInspectionParams{
+			if err := q.UpdateBlobDetectedABI(ctx, sqlcgen.UpdateBlobDetectedABIParams{
 				Digest:      blobDigest.String(),
-				DiffID:      "",
 				DetectedAbi: string(abi),
 			}); err != nil {
 				return err
 			}
 		}
-		for _, ad := range uniqueArts {
+		for _, ad := range artifactDigests {
 			if err := q.UpdateArtifactDetectedABI(ctx, sqlcgen.UpdateArtifactDetectedABIParams{
 				Digest:      ad.String(),
 				DetectedAbi: string(abi),
@@ -218,307 +366,74 @@ func (s *Store) RecordDetectedABI(ctx context.Context, blobDigest digest.Digest,
 	})
 }
 
-func (s *Store) ResolveRef(ctx context.Context, ref string) (digest.Digest, error) {
-	if ctx == nil {
-		return "", ErrNilContext
-	}
-	trimmed := strings.TrimSpace(ref)
-	if trimmed == "" {
-		return "", fmt.Errorf("%w: reference must not be empty", ErrInvalidInput)
-	}
-	if strings.HasPrefix(trimmed, "sha256:") {
-		dgst := digest.Digest(trimmed)
-		if err := validateSHA256Digest(dgst); err != nil {
-			return "", err
-		}
-		var exists bool
-		err := s.withReadTx(ctx, func(q *sqlcgen.Queries) error {
-			_, err := q.GetArtifact(ctx, dgst.String())
-			if err != nil {
-				return mapNotFoundErr(err)
-			}
-			exists = true
-			return nil
-		})
-		if err != nil {
-			return "", err
-		}
-		if !exists {
-			return "", ErrNotFound
-		}
-		return dgst, nil
-	}
-	var dgst digest.Digest
-	err := s.withReadTx(ctx, func(q *sqlcgen.Queries) error {
-		row, err := q.GetRef(ctx, trimmed)
-		if err != nil {
-			return mapNotFoundErr(err)
-		}
-		dgst = digest.Digest(row.Digest)
+func (s *Store) putBlobVerified(ctx context.Context, expected ocispec.Descriptor, r io.Reader) error {
+	err := s.blobs.Push(ctx, expected, r)
+	if err == nil || errors.Is(err, errdef.ErrAlreadyExists) {
 		return nil
-	})
-	if err != nil {
-		return "", err
 	}
-	return dgst, nil
+	if errors.Is(err, content.ErrMismatchedDigest) || errors.Is(err, content.ErrTrailingData) ||
+		errors.Is(err, content.ErrInvalidDescriptorSize) || errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.Is(err, errdef.ErrSizeExceedsLimit) {
+		return fmt.Errorf("%w: %w", ErrIntegrityMismatch, err)
+	}
+	return err
 }
 
-func (s *Store) Get(ctx context.Context, refOrDigest string) (ArtifactRecord, error) {
-	if ctx == nil {
-		return ArtifactRecord{}, ErrNilContext
-	}
-	dgst, err := s.ResolveRef(ctx, refOrDigest)
-	if err != nil {
-		return ArtifactRecord{}, err
-	}
-	var rec ArtifactRecord
-	err = s.withReadTx(ctx, func(q *sqlcgen.Queries) error {
-		row, err := q.GetArtifact(ctx, dgst.String())
-		if err != nil {
-			return mapNotFoundErr(err)
-		}
-		refs, err := q.ListRefsByDigest(ctx, dgst.String())
-		if err != nil {
-			return err
-		}
-		rec, err = artifactRowToRecord(row, refs)
-		return err
-	})
-	if err != nil {
-		return ArtifactRecord{}, err
-	}
-	return rec, nil
-}
-
-func (s *Store) List(ctx context.Context, filter ListFilter) ([]ArtifactRecord, error) {
-	if ctx == nil {
-		return nil, ErrNilContext
-	}
-	if filter.Kind != "" && !isValidKind(filter.Kind) {
-		return nil, fmt.Errorf("%w: invalid kind filter %q", ErrInvalidInput, filter.Kind)
-	}
-	var out []ArtifactRecord
-	err := s.withReadTx(ctx, func(q *sqlcgen.Queries) error {
-		rows, err := q.ListArtifacts(ctx, string(filter.Kind))
-		if err != nil {
-			return err
-		}
-		allRefs, err := q.ListRefs(ctx)
-		if err != nil {
-			return err
-		}
-		refsByDigest := make(map[string][]string)
-		for _, r := range allRefs {
-			refsByDigest[r.Digest] = append(refsByDigest[r.Digest], r.Ref)
-		}
-		out = make([]ArtifactRecord, 0, len(rows))
-		for _, row := range rows {
-			rec, err := artifactRowToRecord(row, refsByDigest[row.Digest])
-			if err != nil {
-				return err
-			}
-			out = append(out, rec)
-		}
-		return nil
-	})
+func (s *Store) readBlob(ctx context.Context, dgst digest.Digest) ([]byte, error) {
+	rc, err := s.OpenBlob(ctx, dgst)
 	if err != nil {
 		return nil, err
 	}
-	return out, nil
+	defer rc.Close()
+	return io.ReadAll(rc)
 }
 
-func (s *Store) Tag(ctx context.Context, ref string, manifestDigest digest.Digest) error {
-	if ctx == nil {
-		return ErrNilContext
-	}
-	trimmed := strings.TrimSpace(ref)
-	if trimmed == "" || strings.IndexByte(trimmed, 0) >= 0 {
-		return fmt.Errorf("%w: invalid ref %q", ErrInvalidInput, ref)
-	}
-	if strings.HasPrefix(trimmed, "sha256:") {
-		return fmt.Errorf("%w: cannot tag immutable digest ref %q", ErrInvalidInput, trimmed)
-	}
-	if err := validateSHA256Digest(manifestDigest); err != nil {
-		return err
-	}
-	nowNs := s.nowUnixNano()
-	return s.withWriteTx(ctx, func(q *sqlcgen.Queries) error {
-		if _, err := q.GetArtifact(ctx, manifestDigest.String()); err != nil {
-			return mapNotFoundErr(err)
-		}
-		return q.UpsertRef(ctx, sqlcgen.UpsertRefParams{
-			Ref:         trimmed,
-			Digest:      manifestDigest.String(),
-			UpdatedAtNs: nowNs,
-		})
-	})
-}
-
-func (s *Store) Delete(ctx context.Context, ref string) error {
-	if ctx == nil {
-		return ErrNilContext
-	}
-	trimmed := strings.TrimSpace(ref)
-	if trimmed == "" {
-		return fmt.Errorf("%w: ref must not be empty", ErrInvalidInput)
-	}
-	return s.withWriteTx(ctx, func(q *sqlcgen.Queries) error {
-		if strings.HasPrefix(trimmed, "sha256:") {
-			dgst := digest.Digest(trimmed)
-			if err := validateSHA256Digest(dgst); err != nil {
-				return err
-			}
-			cnt, err := q.CountRefsByDigest(ctx, dgst.String())
-			if err != nil {
-				return err
-			}
-			if cnt > 0 {
-				return fmt.Errorf("%w: artifact %s still referenced by %d ref(s)", ErrConflict, dgst, cnt)
-			}
-			n, err := q.DeleteArtifact(ctx, dgst.String())
-			if err != nil {
-				return err
-			}
-			if n == 0 {
-				return ErrNotFound
-			}
-			return nil
-		}
-		n, err := q.DeleteRef(ctx, trimmed)
-		if err != nil {
-			return err
-		}
-		if n == 0 {
-			return ErrNotFound
-		}
-		return nil
-	})
-}
-
-func (s *Store) Prune(ctx context.Context, _ PruneOptions) (PruneResult, error) {
-	if ctx == nil {
-		return PruneResult{}, ErrNilContext
-	}
-	if err := ctx.Err(); err != nil {
-		return PruneResult{}, err
-	}
-
-	var res PruneResult
-	keepDigests := make(map[digest.Digest]struct{})
-
-	err := s.withWriteTx(ctx, func(q *sqlcgen.Queries) error {
-		deletedArtifacts, err := q.DeleteUnreferencedArtifacts(ctx)
-		if err != nil {
-			return err
-		}
-		res.DeletedArtifacts = deletedArtifacts
-
-		remainingArtifacts, err := q.ListArtifacts(ctx, "")
-		if err != nil {
-			return err
-		}
-		for _, a := range remainingArtifacts {
-			keepDigests[digest.Digest(a.Digest)] = struct{}{}
-			keepDigests[digest.Digest(a.ConfigDigest)] = struct{}{}
-			for _, ld := range a.LayerDigests {
-				keepDigests[digest.Digest(ld)] = struct{}{}
-			}
-		}
-
-		allBlobs, err := q.ListBlobDigests(ctx)
-		if err != nil {
-			return err
-		}
-		for _, bd := range allBlobs {
-			if _, ok := keepDigests[digest.Digest(bd)]; ok {
-				continue
-			}
-			if _, err := q.DeleteBlob(ctx, bd); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
-	if err != nil {
-		return PruneResult{}, err
-	}
-
-	blobRes, err := s.blobs.PruneUnreferenced(ctx, keepDigests)
-	if err != nil {
-		return res, err
-	}
-	res.DeletedBlobs = blobRes.DeletedBlobs
-	res.ReclaimedBytes = blobRes.ReclaimedBytes
-	return res, nil
-}
-
-func (s *Store) RecordArtifact(
+func (s *Store) recordArtifact(
 	ctx context.Context,
-	parsed ParsedArtifact,
+	parsed parsedArtifact,
 	ref string,
 	detectedABI ABI,
 	blobDiffIDs map[digest.Digest]digest.Digest,
 ) (ArtifactRecord, error) {
-	if ctx == nil {
-		return ArtifactRecord{}, ErrNilContext
-	}
-	cfgJSON, err := json.Marshal(parsed.Config)
-	if err != nil {
-		return ArtifactRecord{}, fmt.Errorf("layer: marshal config json: %w", err)
-	}
-	var rt RuntimeConfig
-	if parsed.Config.Runtime != nil {
-		rt = *parsed.Config.Runtime
-	}
-	rtJSON, err := json.Marshal(rt)
-	if err != nil {
-		return ArtifactRecord{}, fmt.Errorf("layer: marshal runtime json: %w", err)
-	}
-
-	layerDigests := make([]string, len(parsed.Layers))
-	var totalSize int64 = parsed.ManifestSize
-	cfgSize, err := s.blobs.Size(ctx, parsed.ConfigDigest)
+	cfgJSON, err := json.Marshal(parsed.config)
 	if err != nil {
 		return ArtifactRecord{}, err
 	}
-	totalSize += cfgSize
-	for i, l := range parsed.Layers {
+	layerDigests := make([]string, len(parsed.layers))
+	totalSize := parsed.manifestSize + parsed.configSize
+	for i, l := range parsed.layers {
 		layerDigests[i] = l.Digest.String()
 		totalSize += l.Size
 	}
 
-	nowNs := s.nowUnixNano()
-	trimmedRef := strings.TrimSpace(ref)
-
-	err = s.withWriteTx(ctx, func(q *sqlcgen.Queries) error {
+	nowNs := time.Now().UTC().UnixNano()
+	if err := pg.WriteTx(ctx, s.db, func(tx pgx.Tx) error {
+		q := sqlcgen.New(tx)
 		if err := q.UpsertBlob(ctx, sqlcgen.UpsertBlobParams{
-			Digest:      parsed.ManifestDigest.String(),
-			MediaType:   parsed.MediaType,
-			Size:        parsed.ManifestSize,
+			Digest:      parsed.manifestDigest.String(),
+			MediaType:   parsed.mediaType,
+			Size:        parsed.manifestSize,
 			CreatedAtNs: nowNs,
 		}); err != nil {
 			return err
 		}
 		if err := q.UpsertBlob(ctx, sqlcgen.UpsertBlobParams{
-			Digest:      parsed.ConfigDigest.String(),
-			MediaType:   parsed.ConfigMediaType,
-			Size:        cfgSize,
+			Digest:      parsed.configDigest.String(),
+			MediaType:   parsed.configMediaType,
+			Size:        parsed.configSize,
 			CreatedAtNs: nowNs,
 		}); err != nil {
 			return err
 		}
-		for i, l := range parsed.Layers {
+		for i, l := range parsed.layers {
 			var diffID string
-			if blobDiffIDs != nil {
-				if d, ok := blobDiffIDs[l.Digest]; ok {
-					diffID = d.String()
-				}
-			}
-			if diffID == "" && i < len(parsed.DiffIDs) {
-				diffID = parsed.DiffIDs[i].String()
+			if d, ok := blobDiffIDs[l.Digest]; ok {
+				diffID = d.String()
+			} else if i < len(parsed.diffIDs) {
+				diffID = parsed.diffIDs[i].String()
 			}
 			var blobABI string
-			if parsed.Config.Kind == KindRootfs && detectedABI != "" {
+			if parsed.config.Kind == KindRootfs && detectedABI != "" {
 				blobABI = string(detectedABI)
 			}
 			if err := q.UpsertBlob(ctx, sqlcgen.UpsertBlobParams{
@@ -532,160 +447,32 @@ func (s *Store) RecordArtifact(
 				return err
 			}
 		}
-
 		if err := q.UpsertArtifact(ctx, sqlcgen.UpsertArtifactParams{
-			Digest:       parsed.ManifestDigest.String(),
-			MediaType:    parsed.MediaType,
-			ArtifactType: parsed.ArtifactType,
-			ConfigDigest: parsed.ConfigDigest.String(),
-			Kind:         string(parsed.Config.Kind),
-			Name:         parsed.Config.Name,
-			Version:      parsed.Config.Version,
-			Prefix:       parsed.Config.Prefix,
-			CompatOs:     parsed.Config.Compat.OS,
-			CompatArch:   parsed.Config.Compat.Arch,
-			CompatAbi:    string(parsed.Config.Compat.ABI),
+			Digest:       parsed.manifestDigest.String(),
+			MediaType:    parsed.mediaType,
+			ArtifactType: parsed.artifactType,
+			ConfigDigest: parsed.configDigest.String(),
+			Kind:         string(parsed.config.Kind),
 			DetectedAbi:  string(detectedABI),
 			ConfigJson:   cfgJSON,
-			RuntimeJson:  rtJSON,
 			LayerDigests: layerDigests,
 			TotalSize:    totalSize,
 			CreatedAtNs:  nowNs,
 		}); err != nil {
 			return err
 		}
-
-		if trimmedRef != "" {
+		if ref != "" {
 			if err := q.UpsertRef(ctx, sqlcgen.UpsertRefParams{
-				Ref:         trimmedRef,
-				Digest:      parsed.ManifestDigest.String(),
+				Ref:         ref,
+				Digest:      parsed.manifestDigest.String(),
 				UpdatedAtNs: nowNs,
 			}); err != nil {
 				return err
 			}
 		}
 		return nil
-	})
-	if err != nil {
+	}); err != nil {
 		return ArtifactRecord{}, err
 	}
-	return s.Get(ctx, parsed.ManifestDigest.String())
-}
-
-func (s *Store) ExportOCILayout(ctx context.Context, refOrDigest string, destPath string) error {
-	if ctx == nil {
-		return ErrNilContext
-	}
-	dgst, err := s.ResolveRef(ctx, refOrDigest)
-	if err != nil {
-		return err
-	}
-	refName := strings.TrimSpace(refOrDigest)
-	if strings.HasPrefix(refName, "sha256:") {
-		refName = ""
-	}
-	return ExportOCILayoutTar(ctx, s.blobs, dgst, refName, destPath)
-}
-
-func (s *Store) ImportOCILayout(ctx context.Context, tarPath string, opts ImportOptions) (ArtifactRecord, error) {
-	if ctx == nil {
-		return ArtifactRecord{}, ErrNilContext
-	}
-	imported, err := ImportOCILayoutTar(ctx, s.blobs, tarPath, opts.Platform, opts.PinnedDigest)
-	if err != nil {
-		return ArtifactRecord{}, err
-	}
-	ref := strings.TrimSpace(opts.Ref)
-	if ref == "" {
-		if imported.RefName != "" {
-			ref = imported.RefName
-		} else {
-			ref = fmt.Sprintf("local://%s:%s", imported.Artifact.Config.Name, imported.Artifact.Config.Version)
-		}
-	}
-	return s.RecordArtifact(ctx, imported.Artifact, ref, "", nil)
-}
-
-func artifactRowToRecord(row sqlcgen.LayerArtifact, refs []string) (ArtifactRecord, error) {
-	var cfg Config
-	if err := json.Unmarshal(row.ConfigJson, &cfg); err != nil {
-		return ArtifactRecord{}, fmt.Errorf("%w: decode artifact config %s: %w", ErrIntegrityMismatch, row.Digest, err)
-	}
-	var rt RuntimeConfig
-	if len(row.RuntimeJson) > 0 {
-		if err := json.Unmarshal(row.RuntimeJson, &rt); err != nil {
-			return ArtifactRecord{}, fmt.Errorf("%w: decode artifact runtime %s: %w", ErrIntegrityMismatch, row.Digest, err)
-		}
-	}
-	layerDigests := make([]digest.Digest, len(row.LayerDigests))
-	for i, d := range row.LayerDigests {
-		layerDigests[i] = digest.Digest(d)
-	}
-	return ArtifactRecord{
-		Digest:       digest.Digest(row.Digest),
-		MediaType:    row.MediaType,
-		ArtifactType: row.ArtifactType,
-		ConfigDigest: digest.Digest(row.ConfigDigest),
-		Config:       cfg,
-		Runtime:      rt,
-		LayerDigests: layerDigests,
-		TotalSize:    row.TotalSize,
-		DetectedABI:  ABI(row.DetectedAbi),
-		Refs:         slices.Clone(refs),
-		CreatedAt:    time.Unix(0, row.CreatedAtNs).UTC(),
-	}, nil
-}
-
-func (s *Store) withReadTx(ctx context.Context, fn func(q *sqlcgen.Queries) error) error {
-	return pg.ReadTx(ctx, s.db, func(tx pgx.Tx) error {
-		return fn(sqlcgen.New(tx))
-	})
-}
-
-func (s *Store) withWriteTx(ctx context.Context, fn func(q *sqlcgen.Queries) error) error {
-	return pg.WriteTx(ctx, s.db, func(tx pgx.Tx) error {
-		return fn(sqlcgen.New(tx))
-	})
-}
-
-func (s *Store) nowUnixNano() int64 {
-	return s.now().UTC().UnixNano()
-}
-
-func (s *Store) writeBlobTar(
-	ctx context.Context,
-	compression string,
-	entries []TarEntry,
-) (blobDesc digest.Digest, blobSize int64, mediaType string, diffID digest.Digest, err error) {
-	mediaType, err = compressionToMediaType(compression)
-	if err != nil {
-		return "", 0, "", "", err
-	}
-	tmp, err := os.CreateTemp(s.blobs.ingestDir, "tar_*")
-	if err != nil {
-		return "", 0, "", "", fmt.Errorf("layer: create temp tar file: %w", err)
-	}
-	tmpPath := tmp.Name()
-	defer func() {
-		_ = os.Remove(tmpPath)
-	}()
-
-	diffID, writeErr := WriteDeterministicTar(ctx, tmp, compression, entries)
-	if writeErr != nil {
-		_ = tmp.Close()
-		return "", 0, "", "", writeErr
-	}
-	if _, err := tmp.Seek(0, io.SeekStart); err != nil {
-		_ = tmp.Close()
-		return "", 0, "", "", err
-	}
-	desc, putErr := s.blobs.Put(ctx, mediaType, tmp)
-	closeErr := tmp.Close()
-	if putErr != nil {
-		return "", 0, "", "", putErr
-	}
-	if closeErr != nil {
-		return "", 0, "", "", closeErr
-	}
-	return desc.Digest, desc.Size, desc.MediaType, diffID, nil
+	return s.Get(ctx, parsed.manifestDigest.String())
 }

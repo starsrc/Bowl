@@ -19,17 +19,6 @@ SET diff_id = CASE
         ELSE layer.blobs.detected_abi
     END;
 
--- name: GetBlob :one
-SELECT
-    digest,
-    media_type,
-    size,
-    diff_id,
-    detected_abi,
-    created_at_ns
-FROM layer.blobs
-WHERE digest = $1;
-
 -- name: GetBlobsByDigests :many
 SELECT
     digest,
@@ -41,17 +30,16 @@ SELECT
 FROM layer.blobs
 WHERE digest = ANY($1::text[]);
 
--- name: UpdateBlobInspection :exec
+-- name: UpdateBlobDetectedABI :exec
 UPDATE layer.blobs
-SET diff_id = CASE WHEN sqlc.arg(diff_id)::text <> '' THEN sqlc.arg(diff_id)::text ELSE diff_id END,
-    detected_abi = CASE WHEN sqlc.arg(detected_abi)::text <> '' THEN sqlc.arg(detected_abi)::text ELSE detected_abi END
-WHERE digest = sqlc.arg(digest);
+SET detected_abi = $2
+WHERE digest = $1;
 
 -- name: ListBlobDigests :many
 SELECT digest
 FROM layer.blobs
 ORDER BY digest ASC;
 
--- name: DeleteBlob :execrows
+-- name: DeleteBlob :exec
 DELETE FROM layer.blobs
 WHERE digest = $1;

@@ -314,7 +314,7 @@ func TestRegistryPullMultiArchAndCrossImageBlobDedup(t *testing.T) {
 	host := strings.TrimPrefix(srv.URL, "http://")
 
 	var sharedBuf bytes.Buffer
-	sharedDiff, err := WriteDeterministicTar(ctx, &sharedBuf, "zstd", []PackEntry{
+	sharedDiff, err := WriteDeterministicTar(ctx, &sharedBuf, "zstd", []TarEntry{
 		regEntry("/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2", "glibc", 0o755),
 	})
 	if err != nil {
@@ -328,7 +328,7 @@ func TestRegistryPullMultiArchAndCrossImageBlobDedup(t *testing.T) {
 	}
 
 	var amd64TopBuf bytes.Buffer
-	amd64Diff, err := WriteDeterministicTar(ctx, &amd64TopBuf, "zstd", []PackEntry{
+	amd64Diff, err := WriteDeterministicTar(ctx, &amd64TopBuf, "zstd", []TarEntry{
 		regEntry("/etc/arch", "amd64", 0o644),
 	})
 	if err != nil {
@@ -342,7 +342,7 @@ func TestRegistryPullMultiArchAndCrossImageBlobDedup(t *testing.T) {
 	}
 
 	var arm64TopBuf bytes.Buffer
-	arm64Diff, err := WriteDeterministicTar(ctx, &arm64TopBuf, "zstd", []PackEntry{
+	arm64Diff, err := WriteDeterministicTar(ctx, &arm64TopBuf, "zstd", []TarEntry{
 		regEntry("/etc/arch", "arm64", 0o644),
 	})
 	if err != nil {
@@ -401,7 +401,7 @@ func TestRegistryPullMultiArchAndCrossImageBlobDedup(t *testing.T) {
 	reg.putManifest("base/ubuntu", "24.04", MediaTypeOCIImageIndex, indexRaw)
 
 	var appTopBuf bytes.Buffer
-	appDiff, _ := WriteDeterministicTar(ctx, &appTopBuf, "zstd", []PackEntry{
+	appDiff, _ := WriteDeterministicTar(ctx, &appTopBuf, "zstd", []TarEntry{
 		regEntry("/etc/app", "v1", 0o644),
 	})
 	appTopDesc := ocispec.Descriptor{

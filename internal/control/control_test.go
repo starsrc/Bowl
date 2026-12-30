@@ -898,7 +898,7 @@ func TestPostgresEndToEndOptional(t *testing.T) {
 	ctx := context.Background()
 	tmpDir := t.TempDir()
 
-	objStore, err := objectstore.New(ctx, objectstore.Options{DataDir: tmpDir})
+	objStore, err := objectstore.New(objectstore.Options{DataDir: tmpDir})
 	if err != nil {
 		t.Fatalf("objectstore.New: %v", err)
 	}

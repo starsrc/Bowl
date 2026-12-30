@@ -64,71 +64,82 @@ func (fs *memFS) applyBlobManifest(
 	kind layer.Kind,
 	sourcePrefix string,
 	targetPrefix string,
-	strategy layer.ConflictStrategy,
+	strategy ConflictStrategy,
 ) error {
 	if manifest == nil {
 		return fmt.Errorf("%w: nil blob manifest", ErrInvalidInput)
 	}
-	opts := layer.SanitizeOptionsForLayer(kind, sourcePrefix, targetPrefix, strategy)
-	allowOverwrite := kind == layer.KindRootfs || strategy == layer.StrategyOverwrite || strategy == layer.StrategyPatch
+	allowWhiteouts := strategy == StrategyPatch
+	allowOverwrite := kind == layer.KindRootfs || strategy == StrategyOverwrite || strategy == StrategyPatch
 
 	for _, entry := range manifest.Entries {
-		if err := fs.applyEntry(entry, opts, allowOverwrite); err != nil {
+		if entry.Kind != layer.TarEntryWhiteout && entry.Kind != layer.TarEntryOpaqueDir {
+			continue
+		}
+		if err := fs.applyWhiteout(entry, kind, sourcePrefix, targetPrefix, allowWhiteouts, allowOverwrite); err != nil {
+			return err
+		}
+	}
+
+	for _, entry := range manifest.Entries {
+		if entry.Kind == layer.TarEntryWhiteout || entry.Kind == layer.TarEntryOpaqueDir {
+			continue
+		}
+		if err := fs.applyEntry(entry, kind, sourcePrefix, targetPrefix, allowWhiteouts, allowOverwrite); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (fs *memFS) applyEntry(entry BlobEntry, opts layer.SanitizeOptions, allowOverwrite bool) error {
+func (fs *memFS) applyWhiteout(
+	entry BlobEntry,
+	kind layer.Kind,
+	sourcePrefix string,
+	targetPrefix string,
+	allowWhiteouts bool,
+	allowOverwrite bool,
+) error {
+	remapped, _, skip, err := layer.EnforceEntryPolicy(kind, sourcePrefix, targetPrefix, allowWhiteouts, entry.toTarEntry())
+	if err != nil {
+		return mapLayerErr(err)
+	}
+	if skip {
+		return nil
+	}
 	switch entry.Kind {
 	case layer.TarEntryWhiteout:
-		if !opts.AllowWhiteouts {
-			return fmt.Errorf("%w: whiteout entry %q is forbidden for %s layer", ErrPolicyViolation, entry.WhiteoutTarget, opts.Kind)
-		}
-		remapped, ok := remapPrefix(entry.WhiteoutTarget, opts.SourcePrefix, opts.TargetPrefix)
-		if !ok {
-			return fmt.Errorf("%w: whiteout target %q escapes prefix %q", ErrPolicyViolation, entry.WhiteoutTarget, opts.SourcePrefix)
-		}
 		fs.removePath(remapped)
 		return nil
-
 	case layer.TarEntryOpaqueDir:
-		if !opts.AllowWhiteouts {
-			return fmt.Errorf("%w: opaque whiteout %q is forbidden for %s layer", ErrPolicyViolation, entry.OpaqueDir, opts.Kind)
-		}
-		remapped, ok := remapPrefix(entry.OpaqueDir, opts.SourcePrefix, opts.TargetPrefix)
-		if !ok {
-			return fmt.Errorf("%w: opaque whiteout %q escapes prefix %q", ErrPolicyViolation, entry.OpaqueDir, opts.SourcePrefix)
-		}
 		dirNode, err := fs.ensureDirPath(remapped, allowOverwrite)
 		if err != nil {
 			return err
 		}
 		fs.clearDir(dirNode)
 		return nil
+	default:
+		return fmt.Errorf("%w: unexpected whiteout kind %d on %q", ErrInvalidInput, entry.Kind, entry.Path)
 	}
+}
 
-	if opts.SourcePrefix != "/" && isStrictAncestor(entry.Path, opts.SourcePrefix) {
-		if entry.Kind != layer.TarEntryDir {
-			return fmt.Errorf("%w: non-directory entry %q outside prefix %q", ErrPolicyViolation, entry.Path, opts.SourcePrefix)
-		}
+func (fs *memFS) applyEntry(
+	entry BlobEntry,
+	kind layer.Kind,
+	sourcePrefix string,
+	targetPrefix string,
+	allowWhiteouts bool,
+	allowOverwrite bool,
+) error {
+	remapped, remappedTarget, skip, err := layer.EnforceEntryPolicy(kind, sourcePrefix, targetPrefix, allowWhiteouts, entry.toTarEntry())
+	if err != nil {
+		return mapLayerErr(err)
+	}
+	if skip {
 		return nil
 	}
 
-	remapped, ok := remapPrefix(entry.Path, opts.SourcePrefix, opts.TargetPrefix)
-	if !ok {
-		return fmt.Errorf("%w: entry %q escapes prefix %q", ErrPolicyViolation, entry.Path, opts.SourcePrefix)
-	}
-
 	mode := entry.Mode & 0o7777
-	if opts.RejectSetID && (mode&(0o4000|0o2000)) != 0 {
-		return fmt.Errorf("%w: entry %q has forbidden setuid/setgid mode %04o", ErrPolicyViolation, entry.Path, mode)
-	}
-	if opts.RejectDeviceNodes && (entry.Kind == layer.TarEntryChar || entry.Kind == layer.TarEntryBlock) {
-		return fmt.Errorf("%w: device node %q is forbidden for %s layer", ErrPolicyViolation, entry.Path, opts.Kind)
-	}
-
 	mtime := fs.epoch
 	if entry.ModTimeNs != 0 {
 		mtime = time.Unix(0, entry.ModTimeNs).UTC()
@@ -170,10 +181,6 @@ func (fs *memFS) applyEntry(entry BlobEntry, opts layer.SanitizeOptions, allowOv
 		if remapped == "/" {
 			return fmt.Errorf("%w: hardlink entry cannot replace root", ErrPolicyViolation)
 		}
-		remappedTarget, ok := remapPrefix(entry.LinkTarget, opts.SourcePrefix, opts.TargetPrefix)
-		if !ok {
-			return fmt.Errorf("%w: hardlink target %q on %q escapes prefix %q", ErrPolicyViolation, entry.LinkTarget, entry.Path, opts.SourcePrefix)
-		}
 		parent, base, err := fs.ensureParent(remapped, allowOverwrite)
 		if err != nil {
 			return err
@@ -212,7 +219,7 @@ func (fs *memFS) applyEntry(entry BlobEntry, opts layer.SanitizeOptions, allowOv
 			}
 			fs.unlinkChild(parent, base)
 		}
-		node := fs.allocNode(parent.ino, sanitizedKindToExt4Kind(entry.Kind), mode, entry.UID, entry.GID, mtime)
+		node := fs.allocNode(parent.ino, tarKindToExt4Kind(entry.Kind), mode, entry.UID, entry.GID, mtime)
 		node.nlink = 1
 		node.xattrs = cloneXattrs(entry.Xattrs)
 		switch entry.Kind {
@@ -232,6 +239,21 @@ func (fs *memFS) applyEntry(entry BlobEntry, opts layer.SanitizeOptions, allowOv
 
 	default:
 		return fmt.Errorf("%w: unsupported blob entry kind %d on %q", ErrInvalidInput, entry.Kind, entry.Path)
+	}
+}
+
+func (e BlobEntry) toTarEntry() layer.TarEntry {
+	return layer.TarEntry{
+		Path:       e.Path,
+		Kind:       e.Kind,
+		Mode:       e.Mode,
+		UID:        e.UID,
+		GID:        e.GID,
+		Size:       e.Size,
+		DevMajor:   e.DevMajor,
+		DevMinor:   e.DevMinor,
+		LinkTarget: e.LinkTarget,
+		Xattrs:     e.Xattrs,
 	}
 }
 
@@ -413,7 +435,7 @@ func (fs *memFS) toInputInodes() []ext4meta.InputInode {
 	return out
 }
 
-func sanitizedKindToExt4Kind(k layer.SanitizedEntryKind) ext4meta.Kind {
+func tarKindToExt4Kind(k layer.TarEntryKind) ext4meta.Kind {
 	switch k {
 	case layer.TarEntryDir:
 		return ext4meta.KindDir
@@ -437,44 +459,4 @@ func makeLinuxRdev(major, minor int64) uint64 {
 		((maj & 0xfff) << 8) |
 		((min & ^uint64(0xff)) << 12) |
 		((maj & ^uint64(0xfff)) << 32)
-}
-
-func hasPathPrefix(p, prefix string) bool {
-	if prefix == "/" {
-		return strings.HasPrefix(p, "/")
-	}
-	return p == prefix || strings.HasPrefix(p, prefix+"/")
-}
-
-func isStrictAncestor(p, target string) bool {
-	if p == target {
-		return false
-	}
-	if p == "/" {
-		return target != "/"
-	}
-	return strings.HasPrefix(target, p+"/")
-}
-
-func remapPrefix(p, sourcePrefix, targetPrefix string) (string, bool) {
-	if !hasPathPrefix(p, sourcePrefix) {
-		return "", false
-	}
-	if sourcePrefix == targetPrefix {
-		return p, true
-	}
-	if sourcePrefix == "/" {
-		if p == "/" {
-			return targetPrefix, true
-		}
-		return path.Join(targetPrefix, strings.TrimPrefix(p, "/")), true
-	}
-	if p == sourcePrefix {
-		return targetPrefix, true
-	}
-	rel := strings.TrimPrefix(p, sourcePrefix+"/")
-	if targetPrefix == "/" {
-		return "/" + rel, true
-	}
-	return targetPrefix + "/" + rel, true
 }

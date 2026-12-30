@@ -15,25 +15,24 @@ import (
 )
 
 const (
-	blobManifestMagic   = "BBLM"
-	blobManifestVersion = byte(1)
+	blobManifestMagic    = "BBLM"
+	blobManifestVersion  = byte(1)
+	maxBlobManifestBytes = 256 << 20
 )
 
 type BlobEntry struct {
-	Path           string                   `json:"p"`
-	Kind           layer.SanitizedEntryKind `json:"k"`
-	Mode           uint32                   `json:"m,omitempty"`
-	UID            uint32                   `json:"u,omitempty"`
-	GID            uint32                   `json:"g,omitempty"`
-	Size           int64                    `json:"s,omitempty"`
-	ModTimeNs      int64                    `json:"t,omitempty"`
-	DevMajor       int64                    `json:"maj,omitempty"`
-	DevMinor       int64                    `json:"min,omitempty"`
-	LinkTarget     string                   `json:"lt,omitempty"`
-	Xattrs         map[string][]byte        `json:"x,omitempty"`
-	Extents        []ext4meta.FileExtent    `json:"e,omitempty"`
-	WhiteoutTarget string                   `json:"wt,omitempty"`
-	OpaqueDir      string                   `json:"od,omitempty"`
+	Path       string                `json:"p"`
+	Kind       layer.TarEntryKind    `json:"k"`
+	Mode       uint32                `json:"m,omitempty"`
+	UID        uint32                `json:"u,omitempty"`
+	GID        uint32                `json:"g,omitempty"`
+	Size       int64                 `json:"s,omitempty"`
+	ModTimeNs  int64                 `json:"t,omitempty"`
+	DevMajor   int64                 `json:"maj,omitempty"`
+	DevMinor   int64                 `json:"min,omitempty"`
+	LinkTarget string                `json:"lt,omitempty"`
+	Xattrs     map[string][]byte     `json:"x,omitempty"`
+	Extents    []ext4meta.FileExtent `json:"e,omitempty"`
 }
 
 type BlobManifest struct {
@@ -76,15 +75,21 @@ func decodeBlobManifest(data []byte) (*BlobManifest, error) {
 	if data[len(blobManifestMagic)] != blobManifestVersion {
 		return nil, fmt.Errorf("%w: unsupported blob manifest version %d", ErrInvalidFormat, data[len(blobManifestMagic)])
 	}
-	dec, err := zstd.NewReader(bytes.NewReader(data[len(blobManifestMagic)+1:]))
+	dec, err := zstd.NewReader(
+		bytes.NewReader(data[len(blobManifestMagic)+1:]),
+		zstd.WithDecoderMaxWindow(32<<20),
+	)
 	if err != nil {
 		return nil, fmt.Errorf("%w: open blob manifest zstd reader: %w", ErrInvalidFormat, err)
 	}
 	defer dec.Close()
 
-	raw, err := io.ReadAll(dec)
+	raw, err := io.ReadAll(io.LimitReader(dec, maxBlobManifestBytes+1))
 	if err != nil {
 		return nil, fmt.Errorf("%w: decompress blob manifest: %w", ErrInvalidFormat, err)
+	}
+	if int64(len(raw)) > maxBlobManifestBytes {
+		return nil, fmt.Errorf("%w: decompressed blob manifest exceeds limit of %d bytes", ErrInvalidFormat, maxBlobManifestBytes)
 	}
 	var m BlobManifest
 	if err := json.Unmarshal(raw, &m); err != nil {

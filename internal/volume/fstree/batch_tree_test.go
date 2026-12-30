@@ -22,7 +22,7 @@ func newTestEnvWithGrace(t *testing.T, maxObjSize int64, grace time.Duration) *t
 	dataDir := t.TempDir()
 	ctx := context.Background()
 
-	objStore, err := objectstore.New(ctx, objectstore.Options{
+	objStore, err := objectstore.New(objectstore.Options{
 		DataDir:       dataDir,
 		MaxObjectSize: maxObjSize,
 	})
@@ -581,7 +581,7 @@ func TestPendingDeleteGrace(t *testing.T) {
 	ctx := context.Background()
 
 	pool := pgtest.OpenPool(t)
-	objStore, err := objectstore.New(ctx, objectstore.Options{DataDir: t.TempDir(), MaxObjectSize: 64 << 10})
+	objStore, err := objectstore.New(objectstore.Options{DataDir: t.TempDir(), MaxObjectSize: 64 << 10})
 	if err != nil {
 		t.Fatalf("objectstore.New() error = %v", err)
 	}

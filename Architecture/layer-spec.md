@@ -15,7 +15,7 @@ The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHOULD", "MAY", and "OPT
 - **Wire Compatibility (OCI 1.1 Native):** Every Bowl Layer is serialized as a standard OCI 1.1 Image Manifest (with `artifactType`), OCI Image Index, or OCI Image Layout archive. Bowl Layers can be stored, mirrored, signed, and inspected on any OCI 1.1-compliant registry (`ghcr.io`, Docker Hub, Harbor, GAR, ECR) or offline tarball using standard tools (`oras`, `crane`, `skopeo`) with zero custom registry extensions.
 - **Semantic Superset of Container Images:** Any standard OCI or Docker container image is natively accepted as a `rootfs` layer stack without re-packing. On top of a base `rootfs`, Bowl introduces typed, isolated, composable **`tool`** and **`data`** layers governed by strict placement, security, ABI compatibility, and deterministic runtime environment contracts.
 - **Strict Domain Separation (`layer` vs. `env` vs. `volume/fstree`):**
-  - `internal/layer` owns external OCI artifacts, content-addressed OCI blob caching (`<data-dir>/layers/`), contract validation (`ValidateStack`, `CheckABICompatibility`), streaming tar sanitization (`StreamTar`), packing (`Pack`), and read-only metadata/ABI primitives (`GetBlobMeta`, `RecordDetectedABI`). It has **zero** dependency on `internal/volume` or `internal/volume/fstree`.
+  - `internal/layer` owns external OCI artifacts, content-addressed OCI blob caching (`<data-dir>/layers/`), single-layer config & ABI compatibility primitives (`ValidateConfig`, `CheckABICompatibility`), streaming tar sanitization (`StreamTar`), packing (`Pack`), and read-only metadata/ABI primitives (`GetBlobMeta`, `RecordDetectedABI`). It has **zero** dependency on `internal/volume` or `internal/volume/fstree`.
   - `internal/env` owns versioned rootfs environment recipes (`env.recipes` / `env.recipe_versions`), per-blob unpacking (`env.blob_manifests`), in-memory stack merging, deterministic read-only ext4 synthesis (`internal/env/ext4meta`), and read-only image caching (`env.images` / `ReadOnlyImage`). It maintains its own `env.object_refs` table over `objectstore` and has **zero** dependency on `internal/volume` or `internal/volume/fstree`.
   - `internal/volume` and `internal/volume/fstree` own mutable persistent workspace/data volumes (CoW POSIX snapshot trees backed by `objectstore`). `TreeID` is a private Volume implementation detail and is never exposed in `/v1/` APIs or equated with an OCI Layer.
 - **YAGNI & KISS:** No lifecycle/init hooks, no implicit package-manager side effects, no silent file overwrites for tools, and deterministic composition from content digests alone.
@@ -93,7 +93,7 @@ Normative rules:
 2. `artifactType` MUST be `application/vnd.bowl.layer.v1`.
 3. `config.mediaType` MUST be `application/vnd.bowl.layer.config.v1+json` and point to a valid `bowl.layer/v1` Config JSON blob (Section 3.1).
 4. `layers` MUST contain at least one descriptor; each descriptor's `mediaType` MUST be `application/vnd.oci.image.layer.v1.tar+zstd` (default produced by `pack`) or `application/vnd.oci.image.layer.v1.tar+gzip` (or `.tar` on pull).
-5. `annotations["org.opencontainers.image.created"]` SHOULD be set explicitly in RFC 3339 UTC format (matching `provenance.created_at`) so manifest digests are reproducible across repeated builds.
+5. `annotations["org.opencontainers.image.created"]` SHOULD be set explicitly in RFC 3339 UTC format (matching `created_at`) so manifest digests are reproducible across repeated builds.
 
 ### 2.5 Multi-Arch OCI Image Index
 
@@ -174,10 +174,7 @@ Media type: `application/vnd.bowl.layer.config.v1+json` (UTF-8 JSON object, maxi
       "UV_CACHE_DIR": "/tmp/uv-cache"
     }
   },
-  "provenance": {
-    "source": "pack",
-    "created_at": "2026-12-29T07:30:00Z"
-  }
+  "created_at": "2026-12-29T07:30:00Z"
 }
 ```
 
@@ -199,9 +196,7 @@ Media type: `application/vnd.bowl.layer.config.v1+json` (UTF-8 JSON object, maxi
 | `runtime.env` | `map<string,string>` | No | Key-value environment variables. Keys MUST match `^[A-Za-z_][A-Za-z0-9_]*$`. For `tool`, key `"PATH"` is FORBIDDEN (use `runtime.path`). |
 | `runtime.workdir` | `string` | No | Default working directory. Allowed ONLY for `rootfs`; MUST be omitted for `tool` and `data`. |
 | `runtime.user` | `string` | No | Default user (`uid[:gid]` or username). Allowed ONLY for `rootfs`; MUST be omitted for `tool` and `data`. |
-| `provenance` | `object` | No | Optional audit/build lineage metadata. |
-| `provenance.source` | `string` | No | Enum: `"pack"`, `"import"`. |
-| `provenance.created_at` | `string` | No | RFC 3339 UTC timestamp (e.g. `"2026-12-29T07:30:00Z"`). |
+| `created_at` | `string` | No | RFC 3339 UTC timestamp (e.g. `"2026-12-29T07:30:00Z"`). |
 
 Unknown top-level fields SHOULD be rejected during strict validation of `bowl.layer/v1` to catch manifest typos early.
 
@@ -387,7 +382,7 @@ flowchart LR
 
 Layer stack composition is owned by `internal/env`, completely decoupled from `internal/volume` / `fstree`. A `ComposeSpec` (optional `rootfs` + ordered `layers[]` with optional `mount_path`, `strategy`, and `env_overrides`) is versioned as an immutable `RecipeVersion` and materialized on demand into a read-only ext4 image (`env.images` + `ReadOnlyImage`):
 
-1. **Publish & Pin (`PublishVersion`):** Resolve every referenced artifact in `ComposeSpec` to its immutable manifest digest (`artifact_digests[]`), validate all static contracts via `layer.ValidateStack` (Section 4: stack ordering, placement, OS/arch, runtime merging, and ABI cross-check whenever `rootfs` ABI is already known from config or cached `detected_abi`), compute the merged `RuntimeConfig` and deterministic `stack_digest`, and record the immutable version (`env.recipe_versions`). Recipes support version activation and rollback (`SetActiveVersion`).
+1. **Publish & Pin (`PublishVersion`):** Resolve every referenced artifact in `ComposeSpec` to its immutable manifest digest (`artifact_digests[]`), validate all static contracts via `env.ValidateStack` (Section 4: stack ordering, placement, OS/arch, runtime merging, and ABI cross-check whenever `rootfs` ABI is already known from config or cached `detected_abi`), compute the merged `RuntimeConfig` and deterministic `stack_digest`, and record the immutable version (`env.recipe_versions`). Recipes support version activation and rollback (`SetActiveVersion`).
 2. **Deterministic `stack_digest`:** Hash the ordered blob steps `S[0..N-1]` over `(blobDigest, kind, sourcePrefix, mountPath, strategy)` prefixed by `"bowl.env.stack.v1\x00"`. Because `EnvOverrides` do not alter the filesystem tree, they are excluded from `stack_digest`: recipes sharing identical layer files with different `EnvOverrides` share the same synthesized ext4 image while preserving their own `RuntimeConfig`.
 3. **Per-Blob Unpack & Cache (`env.blob_manifests`):** On `PrepareImage` (singleflight-deduplicated by `stack_digest` via `imageFlight`), each unique layer blob is unpacked **at most once** (singleflight-deduplicated by `blob_digest` via `unpackFlight`):
    - Stream the blob through `content.NewVerifyReader` and `layer.StreamTar` (sanitizing path traversal and extracting PAX xattrs, symlinks, hardlinks, whiteouts, and dynamic-linker ABI hints).

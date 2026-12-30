@@ -242,7 +242,7 @@ func TestHTTPTraceAndHealthDBPoolWithPostgres(t *testing.T) {
 		t.Fatalf("obs.NewLogger: %v", err)
 	}
 
-	objStore, err := objectstore.New(ctx, objectstore.Options{DataDir: t.TempDir()})
+	objStore, err := objectstore.New(objectstore.Options{DataDir: t.TempDir()})
 	if err != nil {
 		t.Fatalf("objectstore.New: %v", err)
 	}

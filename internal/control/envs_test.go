@@ -389,7 +389,7 @@ func TestEnvControlEndToEndPostgres(t *testing.T) {
 	ctx := t.Context()
 	tmpDir := t.TempDir()
 
-	objStore, err := objectstore.New(ctx, objectstore.Options{DataDir: filepath.Join(tmpDir, "objects")})
+	objStore, err := objectstore.New(objectstore.Options{DataDir: filepath.Join(tmpDir, "objects")})
 	if err != nil {
 		t.Fatalf("objectstore.New: %v", err)
 	}

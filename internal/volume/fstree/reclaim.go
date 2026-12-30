@@ -248,7 +248,14 @@ func (s *Store) sweepPendingObjects(ctx context.Context, keys []string, includeA
 	}
 	q := sqlcgen.New(s.db)
 	opts := objectstore.PendingSweepOptions{
-		DeletePendingKey: q.DeletePendingObjectDelete,
+		DeletePending: func(ctx context.Context, keys []string) error {
+			for _, k := range keys {
+				if err := q.DeletePendingObjectDelete(ctx, k); err != nil {
+					return err
+				}
+			}
+			return nil
+		},
 	}
 	var immediateKeys []string
 	if s.pendingDeleteGrace > 0 {

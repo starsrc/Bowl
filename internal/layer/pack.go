@@ -76,13 +76,9 @@ func (s *Store) Pack(ctx context.Context, opts PackOptions) (ArtifactRecord, err
 	}
 
 	cfg := spec.ToConfig()
-	cfg.Provenance = &Provenance{
-		Source:    ProvenanceSourcePack,
-		CreatedAt: createdAt.Format(time.RFC3339),
-	}
+	cfg.CreatedAt = createdAt.Format(time.RFC3339)
 
-	sanitizeOpts := SanitizeOptionsForLayer(cfg.Kind, cfg.Prefix, cfg.Prefix, StrategyStrict)
-	entries, detectedABI, err := collectLocalPackEntries(absRoot, absManifest, cfg.Prefix, sanitizeOpts)
+	entries, detectedABI, err := collectLocalPackEntries(absRoot, absManifest, cfg.Kind, cfg.Prefix)
 	if err != nil {
 		return ArtifactRecord{}, err
 	}
@@ -130,12 +126,12 @@ func (s *Store) Pack(ctx context.Context, opts PackOptions) (ArtifactRecord, err
 func collectLocalPackEntries(
 	absRoot string,
 	absManifest string,
+	kind Kind,
 	prefix string,
-	opts SanitizeOptions,
-) ([]PackEntry, ABI, error) {
-	var entries []PackEntry
+) ([]TarEntry, ABI, error) {
+	var entries []TarEntry
 	var detectedABI ABI
-	if opts.Kind == KindRootfs {
+	if kind == KindRootfs {
 		detectedABI = ABIUnknown
 	}
 
@@ -144,7 +140,7 @@ func collectLocalPackEntries(
 		if err != nil {
 			return nil, "", err
 		}
-		entries = append(entries, PackEntry{
+		entries = append(entries, TarEntry{
 			Path:    prefix,
 			Kind:    TarEntryDir,
 			Mode:    uint32(rootInfo.Mode().Perm()),
@@ -162,112 +158,93 @@ func collectLocalPackEntries(
 		} else {
 			targetPath = path.Join(prefix, relSlash)
 		}
-		cleaned, err := cleanTarPath(targetPath)
+		cleaned, err := cleanTarPath(targetPath, defaultTarLimits.maxPathLen)
 		if err != nil {
 			return err
 		}
-		base := path.Base(cleaned)
-		if strings.HasPrefix(base, whiteoutPrefix) {
-			if !opts.AllowWhiteouts {
-				return fmt.Errorf("%w: whiteout file %q is forbidden for %s layer", ErrPolicyViolation, cleaned, opts.Kind)
-			}
-			if base == whiteoutOpaque {
-				entries = append(entries, PackEntry{
-					Path:    path.Dir(cleaned),
-					Kind:    TarEntryOpaqueDir,
-					Mode:    0o644,
-					ModTime: info.ModTime().UTC(),
-				})
-				return nil
-			}
-			if strings.HasPrefix(base, whiteoutMetaPref) || base == whiteoutPrefix {
-				return fmt.Errorf("%w: invalid whiteout marker %q", ErrPolicyViolation, cleaned)
-			}
-			entries = append(entries, PackEntry{
-				Path:    path.Join(path.Dir(cleaned), strings.TrimPrefix(base, whiteoutPrefix)),
-				Kind:    TarEntryWhiteout,
-				Mode:    0o644,
-				ModTime: info.ModTime().UTC(),
-			})
-			return nil
-		}
 
-		if !hasPathPrefix(cleaned, opts.SourcePrefix) {
-			return fmt.Errorf("%w: entry %q escapes prefix %q", ErrPolicyViolation, cleaned, opts.SourcePrefix)
-		}
-
-		mode := fileModeToPOSIX(info.Mode())
-		if opts.RejectSetID && (mode&(0o4000|0o2000)) != 0 {
-			return fmt.Errorf("%w: entry %q has forbidden setuid/setgid mode %04o", ErrPolicyViolation, cleaned, mode)
-		}
-
-		fm := info.Mode()
-		switch {
-		case fm.IsDir():
-			entries = append(entries, PackEntry{
-				Path:    cleaned,
-				Kind:    TarEntryDir,
-				Mode:    mode,
-				ModTime: info.ModTime().UTC(),
-			})
-		case fm.IsRegular():
-			fp := fullPath
-			entries = append(entries, PackEntry{
-				Path:    cleaned,
-				Kind:    TarEntryRegular,
-				Mode:    mode,
-				Size:    info.Size(),
-				ModTime: info.ModTime().UTC(),
-				Open: func() (io.ReadCloser, error) {
-					return os.Open(fp)
-				},
-			})
-			if opts.Kind == KindRootfs {
-				if abi := DetectDynamicLinkerABI(cleaned); abi != "" {
-					detectedABI = abi
-				}
-			}
-		case fm&fs.ModeSymlink != 0:
-			linkTarget, err := os.Readlink(fullPath)
+		var entry TarEntry
+		if whKind, whTarget, isWhiteout, err := parseWhiteoutPath(cleaned); isWhiteout {
 			if err != nil {
 				return err
 			}
-			entries = append(entries, PackEntry{
-				Path:       cleaned,
-				Kind:       TarEntrySymlink,
-				Mode:       mode,
-				LinkTarget: linkTarget,
-				ModTime:    info.ModTime().UTC(),
-			})
-			if opts.Kind == KindRootfs {
-				if abi := DetectDynamicLinkerABI(cleaned); abi != "" {
-					detectedABI = abi
+			entry = TarEntry{
+				Path:    whTarget,
+				Kind:    whKind,
+				Mode:    0o644,
+				ModTime: info.ModTime().UTC(),
+			}
+		} else {
+			mode := fileModeToPOSIX(info.Mode())
+			fm := info.Mode()
+			switch {
+			case fm.IsDir():
+				entry = TarEntry{
+					Path:    cleaned,
+					Kind:    TarEntryDir,
+					Mode:    mode,
+					ModTime: info.ModTime().UTC(),
 				}
+			case fm.IsRegular():
+				fp := fullPath
+				entry = TarEntry{
+					Path:    cleaned,
+					Kind:    TarEntryRegular,
+					Mode:    mode,
+					Size:    info.Size(),
+					ModTime: info.ModTime().UTC(),
+					Open: func() (io.ReadCloser, error) {
+						return os.Open(fp)
+					},
+				}
+			case fm&fs.ModeSymlink != 0:
+				linkTarget, err := os.Readlink(fullPath)
+				if err != nil {
+					return err
+				}
+				entry = TarEntry{
+					Path:       cleaned,
+					Kind:       TarEntrySymlink,
+					Mode:       mode,
+					LinkTarget: linkTarget,
+					ModTime:    info.ModTime().UTC(),
+				}
+			case fm&fs.ModeNamedPipe != 0:
+				entry = TarEntry{
+					Path:    cleaned,
+					Kind:    TarEntryFIFO,
+					Mode:    mode,
+					ModTime: info.ModTime().UTC(),
+				}
+			case fm&fs.ModeDevice != 0:
+				devKind := TarEntryBlock
+				if fm&fs.ModeCharDevice != 0 {
+					devKind = TarEntryChar
+				}
+				entry = TarEntry{
+					Path:    cleaned,
+					Kind:    devKind,
+					Mode:    mode,
+					ModTime: info.ModTime().UTC(),
+				}
+			default:
+				return fmt.Errorf("%w: unsupported file type on %q", ErrInvalidInput, cleaned)
 			}
-		case fm&fs.ModeNamedPipe != 0:
-			entries = append(entries, PackEntry{
-				Path:    cleaned,
-				Kind:    TarEntryFIFO,
-				Mode:    mode,
-				ModTime: info.ModTime().UTC(),
-			})
-		case fm&fs.ModeDevice != 0:
-			if opts.RejectDeviceNodes {
-				return fmt.Errorf("%w: device node %q is forbidden for %s layer", ErrPolicyViolation, cleaned, opts.Kind)
-			}
-			kind := TarEntryBlock
-			if fm&fs.ModeCharDevice != 0 {
-				kind = TarEntryChar
-			}
-			entries = append(entries, PackEntry{
-				Path:    cleaned,
-				Kind:    kind,
-				Mode:    mode,
-				ModTime: info.ModTime().UTC(),
-			})
-		default:
-			return fmt.Errorf("%w: unsupported file type on %q", ErrInvalidInput, cleaned)
 		}
+
+		if _, _, skip, err := EnforceEntryPolicy(kind, prefix, prefix, false, entry); err != nil {
+			return err
+		} else if skip {
+			return nil
+		}
+
+		if kind == KindRootfs && (entry.Kind == TarEntryRegular || entry.Kind == TarEntrySymlink) {
+			if abi := DetectDynamicLinkerABI(cleaned); abi != "" {
+				detectedABI = abi
+			}
+		}
+
+		entries = append(entries, entry)
 		return nil
 	})
 	if err != nil {

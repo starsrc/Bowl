@@ -23,12 +23,36 @@ const (
 	whiteoutOpaque   = ".wh..wh..opq"
 	whiteoutMetaPref = ".wh..wh."
 	xattrPAXPrefix   = "SCHILY.xattr."
+	xattrCapability  = "security.capability"
+
+	tarZstdMaxWindow = 128 << 20
+	tarZstdMaxMemory = 256 << 20
 )
 
-type SanitizedEntryKind uint8
+type tarLimits struct {
+	maxUncompressedBytes int64
+	maxFileSize          int64
+	maxEntries           int
+	maxPathLen           int
+	maxLinkLen           int
+	maxXattrsPerEntry    int
+	maxXattrBytes        int
+}
+
+var defaultTarLimits = tarLimits{
+	maxUncompressedBytes: 16 << 30,
+	maxFileSize:          8 << 30,
+	maxEntries:           2_000_000,
+	maxPathLen:           4096,
+	maxLinkLen:           4096,
+	maxXattrsPerEntry:    64,
+	maxXattrBytes:        64 << 10,
+}
+
+type TarEntryKind uint8
 
 const (
-	TarEntryRegular SanitizedEntryKind = iota + 1
+	TarEntryRegular TarEntryKind = iota + 1
 	TarEntryDir
 	TarEntrySymlink
 	TarEntryHardlink
@@ -39,40 +63,9 @@ const (
 	TarEntryOpaqueDir
 )
 
-type SanitizeOptions struct {
-	Kind              Kind
-	SourcePrefix      string
-	TargetPrefix      string
-	AllowWhiteouts    bool
-	RejectSetID       bool
-	RejectDeviceNodes bool
-}
-
-type SanitizedEntry struct {
-	Path           string
-	Kind           SanitizedEntryKind
-	Mode           uint32
-	UID            uint32
-	GID            uint32
-	Size           int64
-	ModTime        time.Time
-	DevMajor       int64
-	DevMinor       int64
-	LinkTarget     string
-	Xattrs         map[string][]byte
-	WhiteoutTarget string
-	OpaqueDir      string
-}
-
-type UnpackSummary struct {
-	Entries     int
-	DetectedABI ABI
-	DiffID      digest.Digest
-}
-
-type PackEntry struct {
+type TarEntry struct {
 	Path       string
-	Kind       SanitizedEntryKind
+	Kind       TarEntryKind
 	Mode       uint32
 	UID        uint32
 	GID        uint32
@@ -85,225 +78,254 @@ type PackEntry struct {
 	Open       func() (io.ReadCloser, error)
 }
 
-func SanitizeOptionsForLayer(kind Kind, sourcePrefix, targetPrefix string, strategy ConflictStrategy) SanitizeOptions {
-	if sourcePrefix == "" {
+func EnforceEntryPolicy(
+	kind Kind,
+	sourcePrefix string,
+	targetPrefix string,
+	allowWhiteouts bool,
+	entry TarEntry,
+) (remappedPath string, remappedLinkTarget string, skip bool, err error) {
+	isRootfs := kind == KindRootfs
+	if isRootfs {
 		sourcePrefix = "/"
-	}
-	if targetPrefix == "" {
-		targetPrefix = sourcePrefix
-	}
-	switch kind {
-	case KindRootfs:
-		return SanitizeOptions{
-			Kind:              KindRootfs,
-			SourcePrefix:      "/",
-			TargetPrefix:      "/",
-			AllowWhiteouts:    true,
-			RejectSetID:       false,
-			RejectDeviceNodes: false,
+		targetPrefix = "/"
+		allowWhiteouts = true
+	} else {
+		if sourcePrefix == "" {
+			sourcePrefix = "/"
 		}
-	case KindTool:
-		return SanitizeOptions{
-			Kind:              KindTool,
-			SourcePrefix:      sourcePrefix,
-			TargetPrefix:      targetPrefix,
-			AllowWhiteouts:    false,
-			RejectSetID:       true,
-			RejectDeviceNodes: true,
+		if targetPrefix == "" {
+			targetPrefix = sourcePrefix
 		}
-	default:
-		return SanitizeOptions{
-			Kind:              KindData,
-			SourcePrefix:      sourcePrefix,
-			TargetPrefix:      targetPrefix,
-			AllowWhiteouts:    strategy == StrategyPatch,
-			RejectSetID:       true,
-			RejectDeviceNodes: true,
+		allowWhiteouts = kind == KindData && allowWhiteouts
+	}
+
+	if !isCanonicalAbsPOSIXPath(sourcePrefix) {
+		return "", "", false, fmt.Errorf("%w: invalid source prefix %q", ErrInvalidInput, sourcePrefix)
+	}
+	if !isCanonicalAbsPOSIXPath(targetPrefix) {
+		return "", "", false, fmt.Errorf("%w: invalid target prefix %q", ErrInvalidInput, targetPrefix)
+	}
+	if !isCanonicalAbsPOSIXPath(entry.Path) {
+		return "", "", false, fmt.Errorf("%w: invalid entry path %q", ErrInvalidInput, entry.Path)
+	}
+
+	switch entry.Kind {
+	case TarEntryWhiteout:
+		if !allowWhiteouts {
+			return "", "", false, fmt.Errorf("%w: whiteout entry %q is forbidden for %s layer", ErrPolicyViolation, entry.Path, kind)
+		}
+		remapped, ok := remapPrefix(entry.Path, sourcePrefix, targetPrefix)
+		if !ok {
+			return "", "", false, fmt.Errorf("%w: whiteout target %q escapes prefix %q", ErrPolicyViolation, entry.Path, sourcePrefix)
+		}
+		return remapped, "", false, nil
+
+	case TarEntryOpaqueDir:
+		if !allowWhiteouts {
+			return "", "", false, fmt.Errorf("%w: opaque whiteout %q is forbidden for %s layer", ErrPolicyViolation, entry.Path, kind)
+		}
+		remapped, ok := remapPrefix(entry.Path, sourcePrefix, targetPrefix)
+		if !ok {
+			return "", "", false, fmt.Errorf("%w: opaque whiteout %q escapes prefix %q", ErrPolicyViolation, entry.Path, sourcePrefix)
+		}
+		return remapped, "", false, nil
+	}
+
+	if sourcePrefix != "/" && isStrictAncestor(entry.Path, sourcePrefix) {
+		if entry.Kind != TarEntryDir {
+			return "", "", false, fmt.Errorf("%w: non-directory entry %q outside prefix %q", ErrPolicyViolation, entry.Path, sourcePrefix)
+		}
+		return "", "", true, nil
+	}
+
+	remapped, ok := remapPrefix(entry.Path, sourcePrefix, targetPrefix)
+	if !ok {
+		return "", "", false, fmt.Errorf("%w: entry %q escapes prefix %q", ErrPolicyViolation, entry.Path, sourcePrefix)
+	}
+
+	if !isRootfs {
+		mode := entry.Mode & 0o7777
+		if (mode & (0o4000 | 0o2000)) != 0 {
+			return "", "", false, fmt.Errorf("%w: entry %q has forbidden setuid/setgid mode %04o", ErrPolicyViolation, entry.Path, mode)
+		}
+		if _, hasCap := entry.Xattrs[xattrCapability]; hasCap {
+			return "", "", false, fmt.Errorf("%w: entry %q has forbidden %s xattr for %s layer", ErrPolicyViolation, entry.Path, xattrCapability, kind)
+		}
+		if entry.Kind == TarEntryChar || entry.Kind == TarEntryBlock {
+			return "", "", false, fmt.Errorf("%w: device node %q is forbidden for %s layer", ErrPolicyViolation, entry.Path, kind)
 		}
 	}
+
+	switch entry.Kind {
+	case TarEntrySymlink:
+		if err := validateSymlinkTarget(entry.Path, entry.LinkTarget, defaultTarLimits.maxLinkLen); err != nil {
+			return "", "", false, err
+		}
+	case TarEntryHardlink:
+		if !isCanonicalAbsPOSIXPath(entry.LinkTarget) {
+			return "", "", false, fmt.Errorf("%w: invalid hardlink target %q on %q", ErrInvalidInput, entry.LinkTarget, entry.Path)
+		}
+		linkRemapped, ok := remapPrefix(entry.LinkTarget, sourcePrefix, targetPrefix)
+		if !ok {
+			return "", "", false, fmt.Errorf("%w: hardlink target %q on %q escapes prefix %q", ErrPolicyViolation, entry.LinkTarget, entry.Path, sourcePrefix)
+		}
+		return remapped, linkRemapped, false, nil
+	}
+
+	return remapped, "", false, nil
 }
 
 func StreamTar(
 	ctx context.Context,
 	r io.Reader,
 	mediaType string,
-	opts SanitizeOptions,
-	visit func(entry SanitizedEntry, body io.Reader) error,
-) (UnpackSummary, error) {
+	visit func(entry TarEntry, body io.Reader) error,
+) (diffID digest.Digest, detectedABI ABI, err error) {
+	return streamTar(ctx, r, mediaType, defaultTarLimits, visit)
+}
+
+func streamTar(
+	ctx context.Context,
+	r io.Reader,
+	mediaType string,
+	limits tarLimits,
+	visit func(entry TarEntry, body io.Reader) error,
+) (digest.Digest, ABI, error) {
 	if ctx == nil {
-		return UnpackSummary{}, ErrNilContext
+		return "", "", ErrNilContext
 	}
 	if r == nil {
-		return UnpackSummary{}, fmt.Errorf("%w: tar reader must not be nil", ErrInvalidInput)
+		return "", "", fmt.Errorf("%w: tar reader must not be nil", ErrInvalidInput)
 	}
 	if visit == nil {
-		return UnpackSummary{}, fmt.Errorf("%w: visit callback must not be nil", ErrInvalidInput)
-	}
-	if !isCanonicalAbsPOSIXPath(opts.SourcePrefix) {
-		return UnpackSummary{}, fmt.Errorf("%w: invalid source prefix %q", ErrInvalidInput, opts.SourcePrefix)
-	}
-	if !isCanonicalAbsPOSIXPath(opts.TargetPrefix) {
-		return UnpackSummary{}, fmt.Errorf("%w: invalid target prefix %q", ErrInvalidInput, opts.TargetPrefix)
+		return "", "", fmt.Errorf("%w: visit callback must not be nil", ErrInvalidInput)
 	}
 
 	tarStream, closeStream, err := openTarDecompressor(r, mediaType)
 	if err != nil {
-		return UnpackSummary{}, err
+		return "", "", err
 	}
-	defer closeStream()
+	closed := false
+	defer func() {
+		if !closed {
+			_ = closeStream()
+		}
+	}()
 
+	bounded := &maxBytesReader{
+		r:     tarStream,
+		limit: limits.maxUncompressedBytes,
+	}
 	digester := digest.SHA256.Digester()
-	tr := tar.NewReader(io.TeeReader(tarStream, digester.Hash()))
+	tee := io.TeeReader(bounded, digester.Hash())
+	tr := tar.NewReader(tee)
 
-	var summary UnpackSummary
-	if opts.Kind == KindRootfs {
-		summary.DetectedABI = ABIUnknown
-	}
+	detectedABI := ABIUnknown
+	entryCount := 0
 
 	for {
 		if err := ctx.Err(); err != nil {
-			return summary, err
+			return "", "", err
 		}
 		hdr, err := tr.Next()
 		if errors.Is(err, io.EOF) {
 			break
 		}
 		if err != nil {
-			return summary, fmt.Errorf("%w: read tar header: %w", ErrInvalidInput, err)
+			if errors.Is(err, ErrPolicyViolation) {
+				return "", "", err
+			}
+			return "", "", fmt.Errorf("%w: read tar header: %w", ErrInvalidInput, err)
 		}
 		if hdr.Typeflag == tar.TypeXGlobalHeader || hdr.Typeflag == tar.TypeXHeader || hdr.Typeflag == tar.TypeGNULongName || hdr.Typeflag == tar.TypeGNULongLink {
 			continue
 		}
 
-		cleaned, err := cleanTarPath(hdr.Name)
-		if err != nil {
-			return summary, err
+		entryCount++
+		if entryCount > limits.maxEntries {
+			return "", "", fmt.Errorf("%w: tar entry count exceeds limit of %d", ErrPolicyViolation, limits.maxEntries)
 		}
 
-		base := path.Base(cleaned)
-		dir := path.Dir(cleaned)
+		cleaned, err := cleanTarPath(hdr.Name, limits.maxPathLen)
+		if err != nil {
+			return "", "", err
+		}
 
-		if strings.HasPrefix(base, whiteoutPrefix) {
-			if !opts.AllowWhiteouts {
-				return summary, fmt.Errorf("%w: whiteout entry %q is forbidden for %s layer", ErrPolicyViolation, cleaned, opts.Kind)
+		if whKind, whTarget, isWhiteout, err := parseWhiteoutPath(cleaned); isWhiteout {
+			if err != nil {
+				return "", "", err
 			}
-			if base == whiteoutOpaque {
-				remappedDir, ok := remapPrefix(dir, opts.SourcePrefix, opts.TargetPrefix)
-				if !ok {
-					return summary, fmt.Errorf("%w: opaque whiteout %q escapes prefix %q", ErrPolicyViolation, cleaned, opts.SourcePrefix)
-				}
-				entry := SanitizedEntry{
-					Path:      remappedDir,
-					Kind:      TarEntryOpaqueDir,
-					OpaqueDir: remappedDir,
-				}
-				if err := visit(entry, nil); err != nil {
-					return summary, err
-				}
-				summary.Entries++
-				continue
-			}
-			if strings.HasPrefix(base, whiteoutMetaPref) || base == whiteoutPrefix {
-				return summary, fmt.Errorf("%w: invalid whiteout marker %q", ErrPolicyViolation, cleaned)
-			}
-			targetName := strings.TrimPrefix(base, whiteoutPrefix)
-			rawTarget := path.Join(dir, targetName)
-			remappedTarget, ok := remapPrefix(rawTarget, opts.SourcePrefix, opts.TargetPrefix)
-			if !ok {
-				return summary, fmt.Errorf("%w: whiteout target %q escapes prefix %q", ErrPolicyViolation, rawTarget, opts.SourcePrefix)
-			}
-			entry := SanitizedEntry{
-				Path:           remappedTarget,
-				Kind:           TarEntryWhiteout,
-				WhiteoutTarget: remappedTarget,
+			entry := TarEntry{
+				Path: whTarget,
+				Kind: whKind,
 			}
 			if err := visit(entry, nil); err != nil {
-				return summary, err
-			}
-			summary.Entries++
-			continue
-		}
-
-		isAncestor := opts.SourcePrefix != "/" && isStrictAncestor(cleaned, opts.SourcePrefix)
-		if isAncestor {
-			if hdr.Typeflag != tar.TypeDir {
-				return summary, fmt.Errorf("%w: non-directory entry %q outside prefix %q", ErrPolicyViolation, cleaned, opts.SourcePrefix)
+				return "", "", err
 			}
 			continue
 		}
 
-		remapped, ok := remapPrefix(cleaned, opts.SourcePrefix, opts.TargetPrefix)
-		if !ok {
-			return summary, fmt.Errorf("%w: entry %q escapes prefix %q", ErrPolicyViolation, cleaned, opts.SourcePrefix)
+		xattrs, err := extractPAXXattrs(hdr.PAXRecords, limits.maxXattrsPerEntry, limits.maxXattrBytes)
+		if err != nil {
+			return "", "", err
 		}
 
-		mode := uint32(hdr.Mode) & 0o7777
-		if opts.RejectSetID && (mode&(0o4000|0o2000)) != 0 {
-			return summary, fmt.Errorf("%w: entry %q has forbidden setuid/setgid mode %04o", ErrPolicyViolation, cleaned, mode)
-		}
-
-		entry := SanitizedEntry{
-			Path:     remapped,
-			Mode:     mode,
+		entry := TarEntry{
+			Path:     cleaned,
+			Mode:     uint32(hdr.Mode) & 0o7777,
 			UID:      uint32(max(hdr.Uid, 0)),
 			GID:      uint32(max(hdr.Gid, 0)),
 			Size:     hdr.Size,
 			ModTime:  hdr.ModTime.UTC(),
 			DevMajor: hdr.Devmajor,
 			DevMinor: hdr.Devminor,
-			Xattrs:   extractPAXXattrs(hdr.PAXRecords),
+			Xattrs:   xattrs,
 		}
 
 		switch hdr.Typeflag {
 		case tar.TypeReg, tar.TypeRegA:
 			if hdr.Size < 0 {
-				return summary, fmt.Errorf("%w: negative size on %q", ErrInvalidInput, cleaned)
+				return "", "", fmt.Errorf("%w: negative size on %q", ErrInvalidInput, cleaned)
+			}
+			if hdr.Size > limits.maxFileSize {
+				return "", "", fmt.Errorf("%w: file %q size %d exceeds limit of %d bytes", ErrPolicyViolation, cleaned, hdr.Size, limits.maxFileSize)
 			}
 			entry.Kind = TarEntryRegular
 		case tar.TypeDir:
 			entry.Kind = TarEntryDir
 			entry.Size = 0
 		case tar.TypeSymlink:
-			if len(hdr.Linkname) == 0 || strings.IndexByte(hdr.Linkname, 0) >= 0 || !utf8.ValidString(hdr.Linkname) {
-				return summary, fmt.Errorf("%w: invalid symlink target on %q", ErrInvalidInput, cleaned)
+			if err := validateSymlinkTarget(cleaned, hdr.Linkname, limits.maxLinkLen); err != nil {
+				return "", "", err
 			}
 			entry.Kind = TarEntrySymlink
 			entry.LinkTarget = hdr.Linkname
 			entry.Size = 0
 		case tar.TypeLink:
-			linkClean, err := cleanTarPath(hdr.Linkname)
+			linkClean, err := cleanTarPath(hdr.Linkname, limits.maxPathLen)
 			if err != nil {
-				return summary, fmt.Errorf("hardlink target on %q: %w", cleaned, err)
-			}
-			linkRemapped, ok := remapPrefix(linkClean, opts.SourcePrefix, opts.TargetPrefix)
-			if !ok {
-				return summary, fmt.Errorf("%w: hardlink target %q on %q escapes prefix %q", ErrPolicyViolation, linkClean, cleaned, opts.SourcePrefix)
+				return "", "", fmt.Errorf("hardlink target on %q: %w", cleaned, err)
 			}
 			entry.Kind = TarEntryHardlink
-			entry.LinkTarget = linkRemapped
+			entry.LinkTarget = linkClean
 			entry.Size = 0
 		case tar.TypeFifo:
 			entry.Kind = TarEntryFIFO
 			entry.Size = 0
 		case tar.TypeChar:
-			if opts.RejectDeviceNodes {
-				return summary, fmt.Errorf("%w: char device %q is forbidden for %s layer", ErrPolicyViolation, cleaned, opts.Kind)
-			}
 			entry.Kind = TarEntryChar
 			entry.Size = 0
 		case tar.TypeBlock:
-			if opts.RejectDeviceNodes {
-				return summary, fmt.Errorf("%w: block device %q is forbidden for %s layer", ErrPolicyViolation, cleaned, opts.Kind)
-			}
 			entry.Kind = TarEntryBlock
 			entry.Size = 0
 		default:
-			return summary, fmt.Errorf("%w: unsupported tar entry type %q on %q", ErrInvalidInput, hdr.Typeflag, cleaned)
+			return "", "", fmt.Errorf("%w: unsupported tar entry type %q on %q", ErrInvalidInput, hdr.Typeflag, cleaned)
 		}
 
-		if opts.Kind == KindRootfs && (entry.Kind == TarEntryRegular || entry.Kind == TarEntrySymlink || entry.Kind == TarEntryHardlink) {
+		if entry.Kind == TarEntryRegular || entry.Kind == TarEntrySymlink || entry.Kind == TarEntryHardlink {
 			if abi := DetectDynamicLinkerABI(cleaned); abi != "" {
-				summary.DetectedABI = abi
+				detectedABI = abi
 			}
 		}
 
@@ -312,21 +334,28 @@ func StreamTar(
 			body = tr
 		}
 		if err := visit(entry, body); err != nil {
-			return summary, err
+			return "", "", err
 		}
-		summary.Entries++
 	}
 
-	_, _ = io.Copy(io.Discard, io.TeeReader(tarStream, digester.Hash()))
-	summary.DiffID = digester.Digest()
-	return summary, nil
+	if _, err := io.Copy(io.Discard, tee); err != nil {
+		if errors.Is(err, ErrPolicyViolation) {
+			return "", "", err
+		}
+		return "", "", fmt.Errorf("%w: drain tar stream: %w", ErrInvalidInput, err)
+	}
+	closed = true
+	if err := closeStream(); err != nil {
+		return "", "", fmt.Errorf("%w: close tar stream: %w", ErrInvalidInput, err)
+	}
+	return digester.Digest(), detectedABI, nil
 }
 
 func WriteDeterministicTar(
 	ctx context.Context,
 	w io.Writer,
 	compression string,
-	entries []PackEntry,
+	entries []TarEntry,
 ) (digest.Digest, error) {
 	if ctx == nil {
 		return "", ErrNilContext
@@ -347,7 +376,7 @@ func WriteDeterministicTar(
 	tw := tar.NewWriter(io.MultiWriter(compWriter, digester.Hash()))
 
 	sorted := slices.Clone(entries)
-	slices.SortFunc(sorted, func(a, b PackEntry) int {
+	slices.SortFunc(sorted, func(a, b TarEntry) int {
 		if c := cmp.Compare(packOrderGroup(a.Kind), packOrderGroup(b.Kind)); c != 0 {
 			return c
 		}
@@ -363,7 +392,7 @@ func WriteDeterministicTar(
 			_ = closeComp()
 			return "", err
 		}
-		if err := writePackEntry(tw, e); err != nil {
+		if err := writeTarEntry(tw, e); err != nil {
 			_ = tw.Close()
 			_ = closeComp()
 			return "", err
@@ -380,9 +409,9 @@ func WriteDeterministicTar(
 	return digester.Digest(), nil
 }
 
-func writePackEntry(tw *tar.Writer, e PackEntry) error {
+func writeTarEntry(tw *tar.Writer, e TarEntry) error {
 	if !isCanonicalAbsPOSIXPath(e.Path) {
-		return fmt.Errorf("%w: invalid pack entry path %q", ErrInvalidInput, e.Path)
+		return fmt.Errorf("%w: invalid tar entry path %q", ErrInvalidInput, e.Path)
 	}
 	tarName := strings.TrimPrefix(e.Path, "/")
 	if tarName == "" && e.Kind != TarEntryDir && e.Kind != TarEntryOpaqueDir {
@@ -512,11 +541,11 @@ func writePackEntry(tw *tar.Writer, e PackEntry) error {
 		hdr.Size = 0
 		return tw.WriteHeader(hdr)
 	default:
-		return fmt.Errorf("%w: unsupported pack entry kind %d", ErrInvalidInput, e.Kind)
+		return fmt.Errorf("%w: unsupported tar entry kind %d", ErrInvalidInput, e.Kind)
 	}
 }
 
-func packOrderGroup(kind SanitizedEntryKind) uint8 {
+func packOrderGroup(kind TarEntryKind) uint8 {
 	switch kind {
 	case TarEntryOpaqueDir:
 		return 0
@@ -529,7 +558,7 @@ func packOrderGroup(kind SanitizedEntryKind) uint8 {
 	}
 }
 
-func packSortKey(e PackEntry) string {
+func packSortKey(e TarEntry) string {
 	switch e.Kind {
 	case TarEntryOpaqueDir:
 		return path.Join(e.Path, whiteoutOpaque)
@@ -565,9 +594,28 @@ func DetectDynamicLinkerABI(absPath string) ABI {
 	return ""
 }
 
-func cleanTarPath(raw string) (string, error) {
+func parseWhiteoutPath(cleaned string) (kind TarEntryKind, target string, isWhiteout bool, err error) {
+	base := path.Base(cleaned)
+	if !strings.HasPrefix(base, whiteoutPrefix) {
+		return 0, "", false, nil
+	}
+	dir := path.Dir(cleaned)
+	if base == whiteoutOpaque {
+		return TarEntryOpaqueDir, dir, true, nil
+	}
+	targetName := strings.TrimPrefix(base, whiteoutPrefix)
+	if targetName == "" || targetName == "." || targetName == ".." || strings.HasPrefix(base, whiteoutMetaPref) {
+		return 0, "", true, fmt.Errorf("%w: invalid whiteout marker %q", ErrPolicyViolation, cleaned)
+	}
+	return TarEntryWhiteout, path.Join(dir, targetName), true, nil
+}
+
+func cleanTarPath(raw string, maxLen int) (string, error) {
 	if !utf8.ValidString(raw) || strings.IndexByte(raw, 0) >= 0 {
 		return "", fmt.Errorf("%w: invalid tar path %q", ErrPolicyViolation, raw)
+	}
+	if maxLen > 0 && len(raw) > maxLen {
+		return "", fmt.Errorf("%w: tar path length %d exceeds limit of %d", ErrPolicyViolation, len(raw), maxLen)
 	}
 	parts := strings.Split(raw, "/")
 	cleaned := make([]string, 0, len(parts))
@@ -584,7 +632,21 @@ func cleanTarPath(raw string) (string, error) {
 	if len(cleaned) == 0 {
 		return "/", nil
 	}
-	return "/" + strings.Join(cleaned, "/"), nil
+	out := "/" + strings.Join(cleaned, "/")
+	if maxLen > 0 && len(out) > maxLen {
+		return "", fmt.Errorf("%w: tar path length %d exceeds limit of %d", ErrPolicyViolation, len(out), maxLen)
+	}
+	return out, nil
+}
+
+func validateSymlinkTarget(entryPath, target string, maxLen int) error {
+	if len(target) == 0 || strings.IndexByte(target, 0) >= 0 || !utf8.ValidString(target) {
+		return fmt.Errorf("%w: invalid symlink target on %q", ErrInvalidInput, entryPath)
+	}
+	if maxLen > 0 && len(target) > maxLen {
+		return fmt.Errorf("%w: symlink target length %d on %q exceeds limit of %d", ErrPolicyViolation, len(target), entryPath, maxLen)
+	}
+	return nil
 }
 
 func isStrictAncestor(p, target string) bool {
@@ -620,11 +682,12 @@ func remapPrefix(p, sourcePrefix, targetPrefix string) (string, bool) {
 	return targetPrefix + "/" + rel, true
 }
 
-func extractPAXXattrs(records map[string]string) map[string][]byte {
+func extractPAXXattrs(records map[string]string, maxCount, maxBytes int) (map[string][]byte, error) {
 	if len(records) == 0 {
-		return nil
+		return nil, nil
 	}
 	var out map[string][]byte
+	totalBytes := 0
 	for k, v := range records {
 		if !strings.HasPrefix(k, xattrPAXPrefix) {
 			continue
@@ -636,15 +699,53 @@ func extractPAXXattrs(records map[string]string) map[string][]byte {
 		if out == nil {
 			out = make(map[string][]byte)
 		}
+		if maxCount > 0 && len(out) >= maxCount {
+			return nil, fmt.Errorf("%w: xattr count exceeds limit of %d", ErrPolicyViolation, maxCount)
+		}
+		totalBytes += len(name) + len(v)
+		if maxBytes > 0 && totalBytes > maxBytes {
+			return nil, fmt.Errorf("%w: xattr bytes %d exceeds limit of %d", ErrPolicyViolation, totalBytes, maxBytes)
+		}
 		out[name] = []byte(v)
 	}
-	return out
+	return out, nil
+}
+
+type maxBytesReader struct {
+	r     io.Reader
+	limit int64
+	read  int64
+}
+
+func (m *maxBytesReader) Read(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	rem := m.limit - m.read
+	if rem <= 0 {
+		var probe [1]byte
+		n, err := m.r.Read(probe[:])
+		if n > 0 {
+			return 0, fmt.Errorf("%w: uncompressed tar stream exceeds limit of %d bytes", ErrPolicyViolation, m.limit)
+		}
+		return 0, err
+	}
+	if int64(len(p)) > rem {
+		p = p[:rem]
+	}
+	n, err := m.r.Read(p)
+	m.read += int64(n)
+	return n, err
 }
 
 func openTarDecompressor(r io.Reader, mediaType string) (io.Reader, func() error, error) {
 	switch mediaType {
 	case MediaTypeLayerTarZstd:
-		dec, err := zstd.NewReader(r)
+		dec, err := zstd.NewReader(
+			r,
+			zstd.WithDecoderMaxWindow(tarZstdMaxWindow),
+			zstd.WithDecoderMaxMemory(tarZstdMaxMemory),
+		)
 		if err != nil {
 			return nil, nil, fmt.Errorf("%w: open zstd reader: %w", ErrInvalidInput, err)
 		}

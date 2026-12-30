@@ -655,7 +655,7 @@ func (s *Store) nowUnixNano() int64 {
 func (s *Store) writeBlobTar(
 	ctx context.Context,
 	compression string,
-	entries []PackEntry,
+	entries []TarEntry,
 ) (blobDesc digest.Digest, blobSize int64, mediaType string, diffID digest.Digest, err error) {
 	mediaType, err = compressionToMediaType(compression)
 	if err != nil {

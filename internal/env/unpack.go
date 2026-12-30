@@ -19,15 +19,6 @@ import (
 	"github.com/starsrc/bowl/internal/objectstore"
 )
 
-var rawBlobSanitizeOpts = layer.SanitizeOptions{
-	Kind:              layer.KindRootfs,
-	SourcePrefix:      "/",
-	TargetPrefix:      "/",
-	AllowWhiteouts:    true,
-	RejectSetID:       false,
-	RejectDeviceNodes: false,
-}
-
 func (s *Store) ensureBlobManifest(
 	ctx context.Context,
 	blobDigest digest.Digest,
@@ -106,20 +97,18 @@ func (s *Store) unpackAndPersistBlobManifest(
 		}
 	}()
 
-	summary, err := layer.StreamTar(ctx, vr, mediaType, rawBlobSanitizeOpts, func(entry layer.SanitizedEntry, body io.Reader) error {
+	diffID, detectedABI, err := layer.StreamTar(ctx, vr, mediaType, func(entry layer.TarEntry, body io.Reader) error {
 		be := BlobEntry{
-			Path:           entry.Path,
-			Kind:           entry.Kind,
-			Mode:           entry.Mode,
-			UID:            entry.UID,
-			GID:            entry.GID,
-			Size:           entry.Size,
-			DevMajor:       entry.DevMajor,
-			DevMinor:       entry.DevMinor,
-			LinkTarget:     entry.LinkTarget,
-			Xattrs:         cloneXattrs(entry.Xattrs),
-			WhiteoutTarget: entry.WhiteoutTarget,
-			OpaqueDir:      entry.OpaqueDir,
+			Path:       entry.Path,
+			Kind:       entry.Kind,
+			Mode:       entry.Mode,
+			UID:        entry.UID,
+			GID:        entry.GID,
+			Size:       entry.Size,
+			DevMajor:   entry.DevMajor,
+			DevMinor:   entry.DevMinor,
+			LinkTarget: entry.LinkTarget,
+			Xattrs:     cloneXattrs(entry.Xattrs),
 		}
 		if !entry.ModTime.IsZero() {
 			be.ModTimeNs = entry.ModTime.UTC().UnixNano()
@@ -163,8 +152,8 @@ func (s *Store) unpackAndPersistBlobManifest(
 
 	manifest := &BlobManifest{
 		BlobDigest:  blobDigest,
-		DiffID:      summary.DiffID,
-		DetectedABI: summary.DetectedABI,
+		DiffID:      diffID,
+		DetectedABI: detectedABI,
 		Entries:     entries,
 	}
 	encoded, err := encodeBlobManifest(manifest)
@@ -192,7 +181,7 @@ func (s *Store) unpackAndPersistBlobManifest(
 			BlobDigest:      blobDigest.String(),
 			ManifestExtents: manifestExtentsJSON,
 			ObjectKeys:      allKeys,
-			DetectedAbi:     string(summary.DetectedABI),
+			DetectedAbi:     string(detectedABI),
 			CreatedAtNs:     nowNs,
 		})
 		if err != nil {

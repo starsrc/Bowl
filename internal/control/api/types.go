@@ -50,28 +50,22 @@ type LayerRuntimeInfo struct {
 	User    string            `json:"user,omitempty"`
 }
 
-type LayerProvenanceInfo struct {
-	Source    string `json:"source,omitempty"`
-	CreatedAt string `json:"created_at,omitempty"`
-}
-
 type LayerInfo struct {
-	Digest       string               `json:"digest"`
-	MediaType    string               `json:"media_type"`
-	ArtifactType string               `json:"artifact_type,omitempty"`
-	ConfigDigest string               `json:"config_digest"`
-	Kind         string               `json:"kind"`
-	Name         string               `json:"name"`
-	Version      string               `json:"version"`
-	Prefix       string               `json:"prefix"`
-	Compat       LayerCompatInfo      `json:"compat"`
-	Runtime      *LayerRuntimeInfo    `json:"runtime,omitempty"`
-	Provenance   *LayerProvenanceInfo `json:"provenance,omitempty"`
-	DetectedABI  string               `json:"detected_abi,omitempty"`
-	LayerDigests []string             `json:"layer_digests"`
-	TotalSize    int64                `json:"total_size"`
-	Refs         []string             `json:"refs"`
-	CreatedAt    time.Time            `json:"created_at"`
+	Digest       string            `json:"digest"`
+	MediaType    string            `json:"media_type"`
+	ArtifactType string            `json:"artifact_type,omitempty"`
+	ConfigDigest string            `json:"config_digest"`
+	Kind         string            `json:"kind"`
+	Name         string            `json:"name"`
+	Version      string            `json:"version"`
+	Prefix       string            `json:"prefix"`
+	Compat       LayerCompatInfo   `json:"compat"`
+	Runtime      *LayerRuntimeInfo `json:"runtime,omitempty"`
+	DetectedABI  string            `json:"detected_abi,omitempty"`
+	LayerDigests []string          `json:"layer_digests"`
+	TotalSize    int64             `json:"total_size"`
+	Refs         []string          `json:"refs"`
+	CreatedAt    time.Time         `json:"created_at"`
 }
 
 type PullLayerRequest struct {

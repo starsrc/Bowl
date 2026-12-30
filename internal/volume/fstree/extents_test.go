@@ -42,9 +42,6 @@ func (m *memObjectStore) putDirect(key objectstore.ObjectKey, data []byte) {
 }
 
 func (m *memObjectStore) Put(ctx context.Context, payload io.Reader) ([]objectstore.Extent, error) {
-	if ctx == nil {
-		return nil, objectstore.ErrNilContext
-	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -82,14 +79,8 @@ func (m *memObjectStore) Put(ctx context.Context, payload io.Reader) ([]objectst
 }
 
 func (m *memObjectStore) ReadAt(ctx context.Context, key objectstore.ObjectKey, dst []byte, off int64) (int, error) {
-	if ctx == nil {
-		return 0, objectstore.ErrNilContext
-	}
 	if err := ctx.Err(); err != nil {
 		return 0, err
-	}
-	if off < 0 {
-		return 0, objectstore.ErrOutOfRange
 	}
 
 	m.mu.RLock()
@@ -132,9 +123,6 @@ func (m *memObjectStore) ReadAt(ctx context.Context, key objectstore.ObjectKey, 
 }
 
 func (m *memObjectStore) Delete(ctx context.Context, key objectstore.ObjectKey) error {
-	if ctx == nil {
-		return objectstore.ErrNilContext
-	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}

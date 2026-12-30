@@ -15,9 +15,9 @@ import (
 	"github.com/starsrc/bowl/internal/pg/pgtest"
 )
 
-func regEntry(p string, data string, mode uint32) PackEntry {
+func regEntry(p string, data string, mode uint32) TarEntry {
 	b := []byte(data)
-	return PackEntry{
+	return TarEntry{
 		Path: p,
 		Kind: TarEntryRegular,
 		Mode: mode,
@@ -35,7 +35,7 @@ func addStandardOCIImage(
 	env []string,
 	workdir string,
 	user string,
-	layerEntrySets [][]PackEntry,
+	layerEntrySets [][]TarEntry,
 ) ArtifactRecord {
 	t.Helper()
 	ctx := t.Context()
@@ -103,7 +103,7 @@ func addStandardOCIImage(
 	return rec
 }
 
-func addBowlArtifact(t *testing.T, store *Store, ref string, cfg Config, entries []PackEntry) ArtifactRecord {
+func addBowlArtifact(t *testing.T, store *Store, ref string, cfg Config, entries []TarEntry) ArtifactRecord {
 	t.Helper()
 	ctx := t.Context()
 	var buf bytes.Buffer
@@ -160,7 +160,7 @@ func TestGetBlobMetaAndRecordDetectedABI(t *testing.T) {
 		[]string{"PATH=/usr/bin:/bin"},
 		"/",
 		"",
-		[][]PackEntry{
+		[][]TarEntry{
 			{regEntry("/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2", "glibc-ld", 0o755)},
 			{regEntry("/etc/hello", "world", 0o644)},
 		},
@@ -270,7 +270,7 @@ func TestPruneUnreferencedArtifactsAndBlobs(t *testing.T) {
 		Version: "1.0",
 		Prefix:  "/workspace/keep",
 		Compat:  Compat{OS: "any", Arch: "any", ABI: ABIAny},
-	}, []PackEntry{
+	}, []TarEntry{
 		regEntry("/workspace/keep/a.txt", "keep-me", 0o644),
 	})
 
@@ -281,7 +281,7 @@ func TestPruneUnreferencedArtifactsAndBlobs(t *testing.T) {
 		Version: "1.0",
 		Prefix:  "/workspace/drop",
 		Compat:  Compat{OS: "any", Arch: "any", ABI: ABIAny},
-	}, []PackEntry{
+	}, []TarEntry{
 		regEntry("/workspace/drop/b.txt", "drop-me", 0o644),
 	})
 

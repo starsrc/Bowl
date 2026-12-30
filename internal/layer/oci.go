@@ -105,8 +105,8 @@ func PackArtifactManifest(
 		ann[ocispec.AnnotationVersion] = cfg.Version
 	}
 	if ann[ocispec.AnnotationCreated] == "" {
-		if cfg.Provenance != nil && cfg.Provenance.CreatedAt != "" {
-			ann[ocispec.AnnotationCreated] = cfg.Provenance.CreatedAt
+		if cfg.CreatedAt != "" {
+			ann[ocispec.AnnotationCreated] = cfg.CreatedAt
 		} else {
 			ann[ocispec.AnnotationCreated] = time.Now().UTC().Format(time.RFC3339)
 		}
@@ -348,12 +348,9 @@ func NormalizeOCIImageConfig(img ocispec.Image, manifestDigest digest.Digest, fa
 		rt = nil
 	}
 
-	var prov *Provenance
+	var createdAt string
 	if img.Created != nil && !img.Created.IsZero() {
-		prov = &Provenance{
-			Source:    ProvenanceSourceImport,
-			CreatedAt: img.Created.UTC().Format(time.RFC3339),
-		}
+		createdAt = img.Created.UTC().Format(time.RFC3339)
 	}
 
 	cfg := Config{
@@ -367,8 +364,8 @@ func NormalizeOCIImageConfig(img ocispec.Image, manifestDigest digest.Digest, fa
 			Arch: arch,
 			ABI:  ABIAny,
 		},
-		Runtime:    rt,
-		Provenance: prov,
+		Runtime:   rt,
+		CreatedAt: createdAt,
 	}
 	if err := ValidateConfig(&cfg); err != nil {
 		return Config{}, err

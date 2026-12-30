@@ -6,17 +6,15 @@ import (
 	"github.com/starsrc/bowl/internal/obs"
 )
 
-type DurationSnapshot = obs.DurationSnapshot
-
 type Stats struct {
 	PutOps       int64
 	PutErrors    int64
 	PutBytes     int64
-	PutDuration  DurationSnapshot
+	PutDuration  obs.DurationSnapshot
 	ReadAtOps    int64
 	ReadAtErrors int64
 	ReadAtBytes  int64
-	ReadAtDur    DurationSnapshot
+	ReadAtDur    obs.DurationSnapshot
 	DeleteOps    int64
 	DeleteErrors int64
 }
@@ -34,17 +32,17 @@ type storeStats struct {
 	deleteErrors atomic.Int64
 }
 
-func (st *storeStats) snapshot() Stats {
+func (s *Store) Stats() Stats {
 	return Stats{
-		PutOps:       st.putOps.Load(),
-		PutErrors:    st.putErrors.Load(),
-		PutBytes:     st.putBytes.Load(),
-		PutDuration:  st.putDur.Snapshot(),
-		ReadAtOps:    st.readAtOps.Load(),
-		ReadAtErrors: st.readAtErrors.Load(),
-		ReadAtBytes:  st.readAtBytes.Load(),
-		ReadAtDur:    st.readAtDur.Snapshot(),
-		DeleteOps:    st.deleteOps.Load(),
-		DeleteErrors: st.deleteErrors.Load(),
+		PutOps:       s.stats.putOps.Load(),
+		PutErrors:    s.stats.putErrors.Load(),
+		PutBytes:     s.stats.putBytes.Load(),
+		PutDuration:  s.stats.putDur.Snapshot(),
+		ReadAtOps:    s.stats.readAtOps.Load(),
+		ReadAtErrors: s.stats.readAtErrors.Load(),
+		ReadAtBytes:  s.stats.readAtBytes.Load(),
+		ReadAtDur:    s.stats.readAtDur.Snapshot(),
+		DeleteOps:    s.stats.deleteOps.Load(),
+		DeleteErrors: s.stats.deleteErrors.Load(),
 	}
 }

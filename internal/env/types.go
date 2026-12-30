@@ -87,7 +87,7 @@ type Recipe struct {
 type RecipeVersion struct {
 	RecipeID        RecipeID
 	Version         int32
-	Spec            layer.ComposeSpec
+	Spec            ComposeSpec
 	ArtifactDigests []digest.Digest
 	StackDigest     string
 	Runtime         layer.RuntimeConfig
@@ -104,7 +104,7 @@ type CreateRecipeOptions struct {
 }
 
 type PublishVersionOptions struct {
-	Spec     layer.ComposeSpec
+	Spec     ComposeSpec
 	Activate bool
 	Message  string
 	Author   string

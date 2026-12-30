@@ -57,7 +57,7 @@ func buildSimpleTestBundle(t *testing.T, objects *objectstore.Store, content []b
 
 func TestReadOnlyImageReadsAndBoundaries(t *testing.T) {
 	ctx := t.Context()
-	objects, err := objectstore.New(ctx, objectstore.Options{DataDir: t.TempDir()})
+	objects, err := objectstore.New(objectstore.Options{DataDir: t.TempDir()})
 	if err != nil {
 		t.Fatalf("objectstore.New() error = %v", err)
 	}
@@ -154,7 +154,7 @@ func TestReadOnlyImageReadsAndBoundaries(t *testing.T) {
 
 func TestImageCacheCoalescingAndLRU(t *testing.T) {
 	ctx := t.Context()
-	objects, err := objectstore.New(ctx, objectstore.Options{DataDir: t.TempDir()})
+	objects, err := objectstore.New(objectstore.Options{DataDir: t.TempDir()})
 	if err != nil {
 		t.Fatalf("objectstore.New() error = %v", err)
 	}

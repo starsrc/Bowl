@@ -390,16 +390,16 @@ func volumeToAPI(v volume.Volume) api.VolumeInfo {
 	}
 }
 
-func composeSpecFromAPI(rootfs string, layers []api.LayerMountSpec, osName, arch string, envOverrides map[string]string) layer.ComposeSpec {
-	layerMounts := make([]layer.LayerMount, len(layers))
+func composeSpecFromAPI(rootfs string, layers []api.LayerMountSpec, osName, arch string, envOverrides map[string]string) env.ComposeSpec {
+	layerMounts := make([]env.LayerMount, len(layers))
 	for i, lm := range layers {
-		layerMounts[i] = layer.LayerMount{
+		layerMounts[i] = env.LayerMount{
 			Ref:       lm.Ref,
 			MountPath: lm.MountPath,
-			Strategy:  layer.ConflictStrategy(lm.Strategy),
+			Strategy:  env.ConflictStrategy(lm.Strategy),
 		}
 	}
-	return layer.ComposeSpec{
+	return env.ComposeSpec{
 		Rootfs: strings.TrimSpace(rootfs),
 		Layers: layerMounts,
 		Platform: layer.Platform{
@@ -507,13 +507,6 @@ func layerToAPI(rec layer.ArtifactRecord) api.LayerInfo {
 			User:    rec.Config.Runtime.User,
 		}
 	}
-	var prov *api.LayerProvenanceInfo
-	if rec.Config.Provenance != nil {
-		prov = &api.LayerProvenanceInfo{
-			Source:    string(rec.Config.Provenance.Source),
-			CreatedAt: rec.Config.Provenance.CreatedAt,
-		}
-	}
 	return api.LayerInfo{
 		Digest:       rec.Digest.String(),
 		MediaType:    rec.MediaType,
@@ -529,7 +522,6 @@ func layerToAPI(rec layer.ArtifactRecord) api.LayerInfo {
 			ABI:  string(rec.Config.Compat.ABI),
 		},
 		Runtime:      rt,
-		Provenance:   prov,
 		DetectedABI:  string(rec.DetectedABI),
 		LayerDigests: digests,
 		TotalSize:    rec.TotalSize,

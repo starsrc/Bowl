@@ -2,7 +2,6 @@ package layer
 
 import (
 	"errors"
-	"slices"
 	"strings"
 	"testing"
 )
@@ -107,17 +106,26 @@ func TestParseConfigJSONStrict(t *testing.T) {
 			"path": ["/opt/bowl/tools/uv/bin"],
 			"env": {"UV_CACHE_DIR": "/tmp/uv-cache"}
 		},
-		"provenance": {
-			"source": "pack",
-			"created_at": "2026-12-29T07:30:00Z"
-		}
+		"created_at": "2026-12-29T07:30:00Z"
 	}`
 	cfg, err := ParseConfigJSON([]byte(validJSON))
 	if err != nil {
 		t.Fatalf("ParseConfigJSON() error = %v", err)
 	}
-	if cfg.Name != "uv" || cfg.Prefix != "/opt/bowl/tools/uv" {
+	if cfg.Name != "uv" || cfg.Prefix != "/opt/bowl/tools/uv" || cfg.CreatedAt != "2026-12-29T07:30:00Z" {
 		t.Fatalf("unexpected parsed config: %+v", cfg)
+	}
+
+	if _, err := ParseConfigJSON([]byte(`{
+		"schema": "bowl.layer/v1",
+		"kind": "tool",
+		"name": "uv",
+		"version": "0.6.12",
+		"prefix": "/opt/bowl/tools/uv",
+		"compat": {"os": "linux", "arch": "amd64", "abi": "static"},
+		"created_at": "not-a-timestamp"
+	}`)); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("invalid created_at err = %v, want ErrInvalidInput", err)
 	}
 
 	if _, err := ParseConfigJSON([]byte(`{"schema":"bowl.layer/v1","unknown_field":1}`)); !errors.Is(err, ErrInvalidInput) {
@@ -232,166 +240,5 @@ bogus: true
 `
 	if _, err := ParseBowlLayerYAML([]byte(badYAMLUnknown)); !errors.Is(err, ErrInvalidInput) {
 		t.Fatalf("unknown yaml field err = %v, want ErrInvalidInput", err)
-	}
-}
-
-func TestValidateStackContracts(t *testing.T) {
-	ubuntuBase := StackEntry{
-		Ref:         "oci://ubuntu:24.04",
-		DetectedABI: ABIGlibc,
-		Config: Config{
-			Schema:  SchemaVersion,
-			Kind:    KindRootfs,
-			Name:    "ubuntu",
-			Version: "24.04",
-			Prefix:  "/",
-			Compat:  Compat{OS: "linux", Arch: "amd64", ABI: ABIAny},
-			Runtime: &RuntimeConfig{
-				Path:    []string{"/usr/local/bin", "/usr/bin", "/bin"},
-				Env:     map[string]string{"LANG": "C.UTF-8"},
-				Workdir: "/workspace",
-				User:    "1000:1000",
-			},
-		},
-	}
-	rootfsDelta := StackEntry{
-		Ref: "local://ubuntu-delta:1",
-		Config: Config{
-			Schema:  SchemaVersion,
-			Kind:    KindRootfs,
-			Name:    "ubuntu-delta",
-			Version: "1",
-			Prefix:  "/",
-			Compat:  Compat{OS: "linux", Arch: "amd64", ABI: ABIAny},
-			Runtime: &RuntimeConfig{
-				Env: map[string]string{"DELTA": "1"},
-			},
-		},
-	}
-	uvTool := StackEntry{
-		Ref: "local://uv:0.6.12",
-		Config: Config{
-			Schema:  SchemaVersion,
-			Kind:    KindTool,
-			Name:    "uv",
-			Version: "0.6.12",
-			Prefix:  "/opt/bowl/tools/uv",
-			Compat:  Compat{OS: "linux", Arch: "amd64", ABI: ABIStatic},
-			Runtime: &RuntimeConfig{
-				Path: []string{"/opt/bowl/tools/uv/bin"},
-				Env:  map[string]string{"UV_CACHE_DIR": "/tmp/uv", "SHARED": "same"},
-			},
-		},
-	}
-	pyTool := StackEntry{
-		Ref: "local://python:3.12",
-		Config: Config{
-			Schema:  SchemaVersion,
-			Kind:    KindTool,
-			Name:    "python",
-			Version: "3.12",
-			Prefix:  "/opt/bowl/tools/python",
-			Compat:  Compat{OS: "linux", Arch: "amd64", ABI: ABIGlibc},
-			Runtime: &RuntimeConfig{
-				Path: []string{"/opt/bowl/tools/python/bin", "/opt/bowl/tools/python/bin"},
-				Env:  map[string]string{"PYTHONUNBUFFERED": "1", "SHARED": "same"},
-			},
-		},
-	}
-	dataLayer := StackEntry{
-		Ref:       "local://skills:1.0",
-		MountPath: "/workspace/custom-skills",
-		Strategy:  StrategyOverwrite,
-		Config: Config{
-			Schema:  SchemaVersion,
-			Kind:    KindData,
-			Name:    "skills",
-			Version: "1.0",
-			Prefix:  "/workspace/skills",
-			Compat:  Compat{OS: "any", Arch: "any", ABI: ABIAny},
-		},
-	}
-
-	res, err := ValidateStack([]StackEntry{ubuntuBase, rootfsDelta, uvTool, pyTool, dataLayer}, Platform{}, nil)
-	if err != nil {
-		t.Fatalf("ValidateStack() error = %v", err)
-	}
-	if res.RootfsEndIdx != 1 {
-		t.Fatalf("RootfsEndIdx = %d, want 1", res.RootfsEndIdx)
-	}
-	if res.NeedsABICheck {
-		t.Fatalf("NeedsABICheck = true, want false")
-	}
-	wantPath := []string{"/opt/bowl/tools/uv/bin", "/opt/bowl/tools/python/bin", "/usr/local/bin", "/usr/bin", "/bin"}
-	if !slices.Equal(res.Runtime.Path, wantPath) {
-		t.Fatalf("PATH = %v, want %v", res.Runtime.Path, wantPath)
-	}
-	if res.Runtime.Env["PATH"] != strings.Join(wantPath, ":") {
-		t.Fatalf("ENV[PATH] = %q, want %q", res.Runtime.Env["PATH"], strings.Join(wantPath, ":"))
-	}
-	if res.Runtime.Workdir != "/workspace" || res.Runtime.User != "1000:1000" {
-		t.Fatalf("unexpected workdir/user: %+v", res.Runtime)
-	}
-	if res.Runtime.Env["DELTA"] != "1" || res.Runtime.Env["SHARED"] != "same" {
-		t.Fatalf("unexpected merged env: %+v", res.Runtime.Env)
-	}
-
-	if _, err := ValidateStack([]StackEntry{ubuntuBase, uvTool, rootfsDelta}, Platform{}, nil); !errors.Is(err, ErrPolicyViolation) {
-		t.Fatalf("rootfs after tool err = %v, want ErrPolicyViolation", err)
-	}
-
-	if _, err := ValidateStack([]StackEntry{uvTool}, Platform{}, nil); !errors.Is(err, ErrPolicyViolation) {
-		t.Fatalf("tool without rootfs err = %v, want ErrPolicyViolation", err)
-	}
-
-	if _, err := ValidateStack([]StackEntry{dataLayer}, Platform{}, nil); err != nil {
-		t.Fatalf("standalone data stack err = %v, want nil", err)
-	}
-
-	conflictTool := pyTool
-	conflictTool.Config.Runtime = &RuntimeConfig{
-		Path: []string{"/opt/bowl/tools/python/bin"},
-		Env:  map[string]string{"SHARED": "different"},
-	}
-	if _, err := ValidateStack([]StackEntry{ubuntuBase, uvTool, conflictTool}, Platform{}, nil); !errors.Is(err, ErrConflict) {
-		t.Fatalf("env conflict err = %v, want ErrConflict", err)
-	}
-	resolved, err := ValidateStack([]StackEntry{ubuntuBase, uvTool, conflictTool}, Platform{}, map[string]string{"SHARED": "override"})
-	if err != nil {
-		t.Fatalf("env override resolution error = %v", err)
-	}
-	if resolved.Runtime.Env["SHARED"] != "override" {
-		t.Fatalf("SHARED = %q, want override", resolved.Runtime.Env["SHARED"])
-	}
-
-	muslRootfs := ubuntuBase
-	muslRootfs.DetectedABI = ABIMusl
-	if _, err := ValidateStack([]StackEntry{muslRootfs, pyTool}, Platform{}, nil); !errors.Is(err, ErrIncompatible) {
-		t.Fatalf("glibc tool on musl rootfs err = %v, want ErrIncompatible", err)
-	}
-	if _, err := ValidateStack([]StackEntry{muslRootfs, uvTool}, Platform{}, nil); err != nil {
-		t.Fatalf("static tool on musl rootfs err = %v, want nil", err)
-	}
-
-	coldRootfs := ubuntuBase
-	coldRootfs.DetectedABI = ""
-	coldRes, err := ValidateStack([]StackEntry{coldRootfs, pyTool}, Platform{}, nil)
-	if err != nil {
-		t.Fatalf("cold rootfs stack err = %v", err)
-	}
-	if !coldRes.NeedsABICheck {
-		t.Fatalf("cold rootfs NeedsABICheck = false, want true")
-	}
-
-	armTool := uvTool
-	armTool.Config.Compat.Arch = "arm64"
-	if _, err := ValidateStack([]StackEntry{ubuntuBase, armTool}, Platform{}, nil); !errors.Is(err, ErrIncompatible) {
-		t.Fatalf("arch mismatch err = %v, want ErrIncompatible", err)
-	}
-
-	badDataMount := dataLayer
-	badDataMount.MountPath = "/etc/skills"
-	if _, err := ValidateStack([]StackEntry{ubuntuBase, badDataMount}, Platform{}, nil); !errors.Is(err, ErrPolicyViolation) {
-		t.Fatalf("forbidden data mount_path err = %v, want ErrPolicyViolation", err)
 	}
 }

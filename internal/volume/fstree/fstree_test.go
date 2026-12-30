@@ -37,7 +37,7 @@ func newTestEnv(t *testing.T, maxObjSize int64) *testEnv {
 	dataDir := t.TempDir()
 	ctx := context.Background()
 
-	objStore, err := objectstore.New(ctx, objectstore.Options{
+	objStore, err := objectstore.New(objectstore.Options{
 		DataDir:       dataDir,
 		MaxObjectSize: maxObjSize,
 	})

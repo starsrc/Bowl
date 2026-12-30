@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/opencontainers/go-digest"
 	specs "github.com/opencontainers/image-spec/specs-go"
@@ -24,7 +25,7 @@ func TestOCIArtifactManifestPackParseAndLayoutRoundtrip(t *testing.T) {
 	}
 
 	var tarBuf bytes.Buffer
-	if _, err := WriteDeterministicTar(ctx, &tarBuf, "zstd", []PackEntry{
+	if _, err := WriteDeterministicTar(ctx, &tarBuf, "zstd", []TarEntry{
 		{
 			Path: "/opt/bowl/tools/uv/bin/uv",
 			Kind: TarEntryRegular,
@@ -50,10 +51,7 @@ func TestOCIArtifactManifestPackParseAndLayoutRoundtrip(t *testing.T) {
 		Runtime: &RuntimeConfig{
 			Path: []string{"/opt/bowl/tools/uv/bin"},
 		},
-		Provenance: &Provenance{
-			Source:    ProvenanceSourcePack,
-			CreatedAt: "2026-12-29T07:30:00Z",
-		},
+		CreatedAt: "2026-12-29T07:30:00Z",
 	}
 
 	packed1, err := PackArtifactManifest(ctx, blobs, cfg, []ocispec.Descriptor{layerDesc}, nil)
@@ -78,7 +76,7 @@ func TestOCIArtifactManifestPackParseAndLayoutRoundtrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ParseManifestFromBlobs() error = %v", err)
 	}
-	if parsed.Config.Name != "uv" || parsed.Config.Prefix != "/opt/bowl/tools/uv" {
+	if parsed.Config.Name != "uv" || parsed.Config.Prefix != "/opt/bowl/tools/uv" || parsed.Config.CreatedAt != "2026-12-29T07:30:00Z" {
 		t.Fatalf("unexpected parsed config: %+v", parsed.Config)
 	}
 
@@ -131,7 +129,9 @@ func TestStandardOCIAndDockerImageNormalizationAndIndexSelection(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PutBytes(layer) error = %v", err)
 	}
+	createdAt := time.Date(2026, 12, 29, 7, 30, 0, 0, time.UTC)
 	imgCfg := ocispec.Image{
+		Created:  &createdAt,
 		Platform: ocispec.Platform{OS: "linux", Architecture: "arm64"},
 		Config: ocispec.ImageConfig{
 			Env:        []string{"PATH=/custom/bin:/usr/bin:/bin", "FOO=bar"},
@@ -171,7 +171,7 @@ func TestStandardOCIAndDockerImageNormalizationAndIndexSelection(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ParseManifestFromBlobs(docker v2) error = %v", err)
 	}
-	if parsed.Config.Kind != KindRootfs || parsed.Config.Prefix != "/" || parsed.Config.Name != "ubuntu" || parsed.Config.Version != "24.04" {
+	if parsed.Config.Kind != KindRootfs || parsed.Config.Prefix != "/" || parsed.Config.Name != "ubuntu" || parsed.Config.Version != "24.04" || parsed.Config.CreatedAt != "2026-12-29T07:30:00Z" {
 		t.Fatalf("unexpected normalized config: %+v", parsed.Config)
 	}
 	if parsed.Config.Compat.Arch != "arm64" || parsed.Config.Compat.ABI != ABIAny {

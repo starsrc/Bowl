@@ -84,6 +84,7 @@ func TestMemFSMergeWhiteoutsHardlinksAndPolicies(t *testing.T) {
 			{Path: "/var/cache/old1", Kind: layer.TarEntryRegular, Mode: 0o644, Size: 2, Extents: []ext4meta.FileExtent{{Length: 2, Key: keyA}}},
 			{Path: "/var/cache/old2", Kind: layer.TarEntryRegular, Mode: 0o644, Size: 2, Extents: []ext4meta.FileExtent{{Length: 2, Key: keyA}}},
 			{Path: "/usr/bin/sudo", Kind: layer.TarEntryRegular, Mode: 0o4755, Size: 4, Extents: []ext4meta.FileExtent{{Length: 4, Key: keyA}}},
+			{Path: "/usr/bin/ping", Kind: layer.TarEntryRegular, Mode: 0o755, Size: 4, Xattrs: map[string][]byte{"security.capability": []byte("cap")}, Extents: []ext4meta.FileExtent{{Length: 4, Key: keyA}}},
 			{Path: "/dev/null", Kind: layer.TarEntryChar, Mode: 0o666, DevMajor: 1, DevMinor: 3},
 		},
 	}
@@ -99,10 +100,11 @@ func TestMemFSMergeWhiteoutsHardlinksAndPolicies(t *testing.T) {
 
 	rootfsLayer2 := &BlobManifest{
 		Entries: []BlobEntry{
-			{Path: "/etc/remove-me.txt", Kind: layer.TarEntryWhiteout, WhiteoutTarget: "/etc/remove-me.txt"},
-			{Path: "/var/cache", Kind: layer.TarEntryOpaqueDir, OpaqueDir: "/var/cache"},
 			{Path: "/var/cache/fresh", Kind: layer.TarEntryRegular, Mode: 0o644, Size: 6, Extents: []ext4meta.FileExtent{{Length: 6, Key: keyB}}},
 			{Path: "/etc/a.txt", Kind: layer.TarEntryRegular, Mode: 0o600, Size: 7, Extents: []ext4meta.FileExtent{{Length: 7, Key: keyB}}},
+			{Path: "/etc/a.txt", Kind: layer.TarEntryWhiteout},
+			{Path: "/etc/remove-me.txt", Kind: layer.TarEntryWhiteout},
+			{Path: "/var/cache", Kind: layer.TarEntryOpaqueDir},
 		},
 	}
 	if err := fs.applyBlobManifest(rootfsLayer2, layer.KindRootfs, "/", "/", ""); err != nil {
@@ -130,17 +132,17 @@ func TestMemFSMergeWhiteoutsHardlinksAndPolicies(t *testing.T) {
 			{Path: "/data/file.txt", Kind: layer.TarEntryRegular, Mode: 0o644, Size: 9, Extents: []ext4meta.FileExtent{{Length: 9, Key: keyC}}},
 		},
 	}
-	if err := fs.applyBlobManifest(dataLayer, layer.KindData, "/data", "/workspace/data", layer.StrategyStrict); err != nil {
+	if err := fs.applyBlobManifest(dataLayer, layer.KindData, "/data", "/workspace/data", StrategyStrict); err != nil {
 		t.Fatalf("apply dataLayer error = %v", err)
 	}
 	if fs.lookup("/workspace/data/file.txt") == nil {
 		t.Fatalf("remapped /workspace/data/file.txt not found")
 	}
 
-	if err := fs.applyBlobManifest(dataLayer, layer.KindData, "/data", "/workspace/data", layer.StrategyStrict); !errors.Is(err, ErrConflict) {
+	if err := fs.applyBlobManifest(dataLayer, layer.KindData, "/data", "/workspace/data", StrategyStrict); !errors.Is(err, ErrConflict) {
 		t.Errorf("strict conflict error = %v, want ErrConflict", err)
 	}
-	if err := fs.applyBlobManifest(dataLayer, layer.KindData, "/data", "/workspace/data", layer.StrategyOverwrite); err != nil {
+	if err := fs.applyBlobManifest(dataLayer, layer.KindData, "/data", "/workspace/data", StrategyOverwrite); err != nil {
 		t.Errorf("overwrite error = %v, want nil", err)
 	}
 
@@ -150,7 +152,7 @@ func TestMemFSMergeWhiteoutsHardlinksAndPolicies(t *testing.T) {
 			kind    layer.Kind
 			src     string
 			dst     string
-			strat   layer.ConflictStrategy
+			strat   ConflictStrategy
 			entries []BlobEntry
 		}{
 			{
@@ -158,9 +160,9 @@ func TestMemFSMergeWhiteoutsHardlinksAndPolicies(t *testing.T) {
 				kind:  layer.KindTool,
 				src:   "/opt/bowl/tools/t",
 				dst:   "/opt/bowl/tools/t",
-				strat: layer.StrategyStrict,
+				strat: StrategyStrict,
 				entries: []BlobEntry{
-					{Path: "/opt/bowl/tools/t/x", Kind: layer.TarEntryWhiteout, WhiteoutTarget: "/opt/bowl/tools/t/x"},
+					{Path: "/opt/bowl/tools/t/x", Kind: layer.TarEntryWhiteout},
 				},
 			},
 			{
@@ -168,9 +170,9 @@ func TestMemFSMergeWhiteoutsHardlinksAndPolicies(t *testing.T) {
 				kind:  layer.KindData,
 				src:   "/data",
 				dst:   "/data",
-				strat: layer.StrategyStrict,
+				strat: StrategyStrict,
 				entries: []BlobEntry{
-					{Path: "/data/x", Kind: layer.TarEntryWhiteout, WhiteoutTarget: "/data/x"},
+					{Path: "/data/x", Kind: layer.TarEntryWhiteout},
 				},
 			},
 			{
@@ -178,9 +180,29 @@ func TestMemFSMergeWhiteoutsHardlinksAndPolicies(t *testing.T) {
 				kind:  layer.KindTool,
 				src:   "/opt/bowl/tools/t",
 				dst:   "/opt/bowl/tools/t",
-				strat: layer.StrategyStrict,
+				strat: StrategyStrict,
 				entries: []BlobEntry{
 					{Path: "/opt/bowl/tools/t/bin/su", Kind: layer.TarEntryRegular, Mode: 0o4755},
+				},
+			},
+			{
+				name:  "tool_file_capability",
+				kind:  layer.KindTool,
+				src:   "/opt/bowl/tools/t",
+				dst:   "/opt/bowl/tools/t",
+				strat: StrategyStrict,
+				entries: []BlobEntry{
+					{Path: "/opt/bowl/tools/t/bin/cap", Kind: layer.TarEntryRegular, Mode: 0o755, Xattrs: map[string][]byte{"security.capability": []byte("cap")}},
+				},
+			},
+			{
+				name:  "data_file_capability",
+				kind:  layer.KindData,
+				src:   "/data",
+				dst:   "/data",
+				strat: StrategyOverwrite,
+				entries: []BlobEntry{
+					{Path: "/data/cap", Kind: layer.TarEntryRegular, Mode: 0o755, Xattrs: map[string][]byte{"security.capability": []byte("cap")}},
 				},
 			},
 			{
@@ -188,7 +210,7 @@ func TestMemFSMergeWhiteoutsHardlinksAndPolicies(t *testing.T) {
 				kind:  layer.KindData,
 				src:   "/data",
 				dst:   "/data",
-				strat: layer.StrategyOverwrite,
+				strat: StrategyOverwrite,
 				entries: []BlobEntry{
 					{Path: "/data/null", Kind: layer.TarEntryChar, Mode: 0o666, DevMajor: 1, DevMinor: 3},
 				},
@@ -198,7 +220,7 @@ func TestMemFSMergeWhiteoutsHardlinksAndPolicies(t *testing.T) {
 				kind:  layer.KindTool,
 				src:   "/opt/bowl/tools/t",
 				dst:   "/opt/bowl/tools/t",
-				strat: layer.StrategyStrict,
+				strat: StrategyStrict,
 				entries: []BlobEntry{
 					{Path: "/etc/evil", Kind: layer.TarEntryRegular, Mode: 0o644},
 				},
@@ -208,7 +230,7 @@ func TestMemFSMergeWhiteoutsHardlinksAndPolicies(t *testing.T) {
 				kind:  layer.KindTool,
 				src:   "/opt/bowl/tools/t",
 				dst:   "/opt/bowl/tools/t",
-				strat: layer.StrategyStrict,
+				strat: StrategyStrict,
 				entries: []BlobEntry{
 					{Path: "/opt/bowl/tools/t/link", Kind: layer.TarEntryHardlink, LinkTarget: "/etc/a.txt"},
 				},
@@ -218,7 +240,7 @@ func TestMemFSMergeWhiteoutsHardlinksAndPolicies(t *testing.T) {
 				kind:  layer.KindRootfs,
 				src:   "/",
 				dst:   "/",
-				strat: layer.StrategyOverwrite,
+				strat: StrategyOverwrite,
 				entries: []BlobEntry{
 					{Path: "/", Kind: layer.TarEntryHardlink, LinkTarget: "/etc/a.txt"},
 				},

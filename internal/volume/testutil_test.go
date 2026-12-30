@@ -31,7 +31,7 @@ func newTestEnv(t *testing.T, opts ...testEnvOption) *testEnv {
 	ctx := t.Context()
 
 	objectsDir := filepath.Join(t.TempDir(), "objects")
-	objects, err := objectstore.New(ctx, objectstore.Options{DataDir: objectsDir})
+	objects, err := objectstore.New(objectstore.Options{DataDir: objectsDir})
 	if err != nil {
 		t.Fatalf("objectstore.New() error = %v", err)
 	}

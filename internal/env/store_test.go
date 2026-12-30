@@ -51,7 +51,7 @@ func newFakeLayerStore() *fakeLayerStore {
 	}
 }
 
-func (f *fakeLayerStore) addTarBlob(t *testing.T, entries []layer.PackEntry) (digest.Digest, env.BlobMeta) {
+func (f *fakeLayerStore) addTarBlob(t *testing.T, entries []layer.TarEntry) (digest.Digest, env.BlobMeta) {
 	t.Helper()
 	var buf bytes.Buffer
 	diffID, err := layer.WriteDeterministicTar(t.Context(), &buf, "zstd", entries)
@@ -197,9 +197,9 @@ func (f *fakeLayerStore) BlobSize(_ context.Context, dgst digest.Digest) (int64,
 	return int64(len(raw)), nil
 }
 
-func regularEntry(p string, content []byte, mode uint32, xattrs map[string][]byte) layer.PackEntry {
+func regularEntry(p string, content []byte, mode uint32, xattrs map[string][]byte) layer.TarEntry {
 	data := append([]byte(nil), content...)
-	return layer.PackEntry{
+	return layer.TarEntry{
 		Path:    p,
 		Kind:    layer.TarEntryRegular,
 		Mode:    mode,
@@ -227,7 +227,7 @@ func newTestHarness(t *testing.T) *testHarness {
 	ctx := t.Context()
 
 	objectsDir := filepath.Join(t.TempDir(), "objects")
-	objects, err := objectstore.New(ctx, objectstore.Options{DataDir: objectsDir})
+	objects, err := objectstore.New(objectstore.Options{DataDir: objectsDir})
 	if err != nil {
 		t.Fatalf("objectstore.New() error = %v", err)
 	}
@@ -460,13 +460,13 @@ func TestRecipeLifecycleAndVersioning(t *testing.T) {
 	h := newTestHarness(t)
 	ctx := t.Context()
 
-	rootfsBlob1, _ := h.layers.addTarBlob(t, []layer.PackEntry{
+	rootfsBlob1, _ := h.layers.addTarBlob(t, []layer.TarEntry{
 		regularEntry("/etc/version", []byte("v1"), 0o644, nil),
 	})
-	rootfsBlob2, _ := h.layers.addTarBlob(t, []layer.PackEntry{
+	rootfsBlob2, _ := h.layers.addTarBlob(t, []layer.TarEntry{
 		regularEntry("/etc/version", []byte("v2"), 0o644, nil),
 	})
-	toolBlob, _ := h.layers.addTarBlob(t, []layer.PackEntry{
+	toolBlob, _ := h.layers.addTarBlob(t, []layer.TarEntry{
 		regularEntry("/opt/bowl/tools/rg/bin/rg", []byte("ripgrep-bin"), 0o755, nil),
 	})
 
@@ -529,9 +529,9 @@ func TestRecipeLifecycleAndVersioning(t *testing.T) {
 	}
 
 	v1, err := h.store.PublishVersion(ctx, "dev-box", env.PublishVersionOptions{
-		Spec: layer.ComposeSpec{
+		Spec: env.ComposeSpec{
 			Rootfs: "alpine:latest",
-			Layers: []layer.LayerMount{{Ref: "tool/rg:14"}},
+			Layers: []env.LayerMount{{Ref: "tool/rg:14"}},
 			EnvOverrides: map[string]string{
 				"FOO": "bar",
 			},
@@ -554,9 +554,9 @@ func TestRecipeLifecycleAndVersioning(t *testing.T) {
 
 	h.layers.tag("alpine:latest", rootfsV2.Digest)
 	v2, err := h.store.PublishVersion(ctx, string(rec.ID), env.PublishVersionOptions{
-		Spec: layer.ComposeSpec{
+		Spec: env.ComposeSpec{
 			Rootfs: "alpine:latest",
-			Layers: []layer.LayerMount{{Ref: "tool/rg:14"}},
+			Layers: []env.LayerMount{{Ref: "tool/rg:14"}},
 		},
 		Activate: false,
 		Message:  "upgrade alpine",
@@ -622,7 +622,7 @@ func TestPerBlobDedupUnpackAndInMemoryMerge(t *testing.T) {
 
 	largePayload := bytes.Repeat([]byte("bowl-rootfs-payload-line\n"), 512)
 
-	baseBlob, _ := h.layers.addTarBlob(t, []layer.PackEntry{
+	baseBlob, _ := h.layers.addTarBlob(t, []layer.TarEntry{
 		{Path: "/etc", Kind: layer.TarEntryDir, Mode: 0o755},
 		regularEntry("/etc/keep.txt", []byte("keep-me"), 0o644, map[string][]byte{"user.tag": []byte("base")}),
 		regularEntry("/etc/obsolete.txt", []byte("gone"), 0o644, nil),
@@ -632,12 +632,12 @@ func TestPerBlobDedupUnpackAndInMemoryMerge(t *testing.T) {
 		{Path: "/var/tmp", Kind: layer.TarEntryDir, Mode: 0o755},
 		regularEntry("/var/tmp/stale.txt", []byte("stale"), 0o644, nil),
 	})
-	patchRootfsBlob, _ := h.layers.addTarBlob(t, []layer.PackEntry{
+	patchRootfsBlob, _ := h.layers.addTarBlob(t, []layer.TarEntry{
 		{Path: "/etc/obsolete.txt", Kind: layer.TarEntryWhiteout},
 		{Path: "/var/tmp", Kind: layer.TarEntryOpaqueDir},
 		regularEntry("/var/tmp/clean.txt", []byte("clean"), 0o644, nil),
 	})
-	dataBlob, _ := h.layers.addTarBlob(t, []layer.PackEntry{
+	dataBlob, _ := h.layers.addTarBlob(t, []layer.TarEntry{
 		{Path: "/data", Kind: layer.TarEntryDir, Mode: 0o755},
 		regularEntry("/data/hello.txt", []byte("hello-from-data"), 0o644, nil),
 	})
@@ -659,17 +659,17 @@ func TestPerBlobDedupUnpackAndInMemoryMerge(t *testing.T) {
 		t.Fatalf("CreateRecipe(r2) error = %v", err)
 	}
 	if _, err := h.store.PublishVersion(ctx, "r1", env.PublishVersionOptions{
-		Spec: layer.ComposeSpec{
+		Spec: env.ComposeSpec{
 			Rootfs: "base:1",
-			Layers: []layer.LayerMount{{Ref: "data:1", MountPath: "/mnt/one", Strategy: layer.StrategyStrict}},
+			Layers: []env.LayerMount{{Ref: "data:1", MountPath: "/mnt/one", Strategy: env.StrategyStrict}},
 		},
 	}); err != nil {
 		t.Fatalf("PublishVersion(r1) error = %v", err)
 	}
 	if _, err := h.store.PublishVersion(ctx, "r2", env.PublishVersionOptions{
-		Spec: layer.ComposeSpec{
+		Spec: env.ComposeSpec{
 			Rootfs: "base:1",
-			Layers: []layer.LayerMount{{Ref: "data:1", MountPath: "/mnt/two", Strategy: layer.StrategyStrict}},
+			Layers: []env.LayerMount{{Ref: "data:1", MountPath: "/mnt/two", Strategy: env.StrategyStrict}},
 		},
 	}); err != nil {
 		t.Fatalf("PublishVersion(r2) error = %v", err)
@@ -771,14 +771,14 @@ func TestColdCacheABIGating(t *testing.T) {
 	h := newTestHarness(t)
 	ctx := t.Context()
 
-	muslRootfsBlob, _ := h.layers.addTarBlob(t, []layer.PackEntry{
+	muslRootfsBlob, _ := h.layers.addTarBlob(t, []layer.TarEntry{
 		{Path: "/lib", Kind: layer.TarEntryDir, Mode: 0o755},
 		regularEntry("/lib/ld-musl-x86_64.so.1", []byte("musl-loader"), 0o755, nil),
 	})
-	glibcToolBlob, _ := h.layers.addTarBlob(t, []layer.PackEntry{
+	glibcToolBlob, _ := h.layers.addTarBlob(t, []layer.TarEntry{
 		regularEntry("/opt/bowl/tools/gtool/bin/gtool", []byte("glibc-bin"), 0o755, nil),
 	})
-	muslToolBlob, _ := h.layers.addTarBlob(t, []layer.PackEntry{
+	muslToolBlob, _ := h.layers.addTarBlob(t, []layer.TarEntry{
 		regularEntry("/opt/bowl/tools/mtool/bin/mtool", []byte("musl-bin"), 0o755, nil),
 	})
 
@@ -801,9 +801,9 @@ func TestColdCacheABIGating(t *testing.T) {
 		t.Fatalf("CreateRecipe(bad-abi) error = %v", err)
 	}
 	if _, err := h.store.PublishVersion(ctx, "bad-abi", env.PublishVersionOptions{
-		Spec: layer.ComposeSpec{
+		Spec: env.ComposeSpec{
 			Rootfs: "cold-rootfs:1",
-			Layers: []layer.LayerMount{{Ref: "gtool:1"}},
+			Layers: []env.LayerMount{{Ref: "gtool:1"}},
 		},
 	}); err != nil {
 		t.Fatalf("PublishVersion(bad-abi cold) error = %v", err)
@@ -820,9 +820,9 @@ func TestColdCacheABIGating(t *testing.T) {
 	}
 
 	if _, err := h.store.PublishVersion(ctx, "bad-abi", env.PublishVersionOptions{
-		Spec: layer.ComposeSpec{
+		Spec: env.ComposeSpec{
 			Rootfs: "cold-rootfs:1",
-			Layers: []layer.LayerMount{{Ref: "gtool:1"}},
+			Layers: []env.LayerMount{{Ref: "gtool:1"}},
 		},
 	}); !errors.Is(err, env.ErrIncompatible) {
 		t.Errorf("warm PublishVersion(bad-abi) error = %v, want ErrIncompatible", err)
@@ -832,9 +832,9 @@ func TestColdCacheABIGating(t *testing.T) {
 		t.Fatalf("CreateRecipe(good-abi) error = %v", err)
 	}
 	if _, err := h.store.PublishVersion(ctx, "good-abi", env.PublishVersionOptions{
-		Spec: layer.ComposeSpec{
+		Spec: env.ComposeSpec{
 			Rootfs: "cold-rootfs:1",
-			Layers: []layer.LayerMount{{Ref: "mtool:1"}},
+			Layers: []env.LayerMount{{Ref: "mtool:1"}},
 		},
 	}); err != nil {
 		t.Fatalf("PublishVersion(good-abi) error = %v", err)
@@ -855,10 +855,10 @@ func TestPruneImagesAndPruneUnusedBlobs(t *testing.T) {
 	h := newTestHarness(t)
 	ctx := t.Context()
 
-	blobA, _ := h.layers.addTarBlob(t, []layer.PackEntry{
+	blobA, _ := h.layers.addTarBlob(t, []layer.TarEntry{
 		regularEntry("/a.txt", []byte("alpha-data"), 0o644, nil),
 	})
-	blobB, _ := h.layers.addTarBlob(t, []layer.PackEntry{
+	blobB, _ := h.layers.addTarBlob(t, []layer.TarEntry{
 		regularEntry("/b.txt", []byte("beta-data"), 0o644, nil),
 	})
 	h.layers.addArtifact(t, "ra:1", layer.Config{
@@ -875,7 +875,7 @@ func TestPruneImagesAndPruneUnusedBlobs(t *testing.T) {
 			t.Fatalf("CreateRecipe(%s) error = %v", pair[0], err)
 		}
 		if _, err := h.store.PublishVersion(ctx, pair[0], env.PublishVersionOptions{
-			Spec: layer.ComposeSpec{Rootfs: pair[1]},
+			Spec: env.ComposeSpec{Rootfs: pair[1]},
 		}); err != nil {
 			t.Fatalf("PublishVersion(%s) error = %v", pair[0], err)
 		}
@@ -983,7 +983,7 @@ func TestPendingDeleteGrace(t *testing.T) {
 	ctx := t.Context()
 
 	objectsDir := filepath.Join(t.TempDir(), "objects")
-	objects, err := objectstore.New(ctx, objectstore.Options{DataDir: objectsDir})
+	objects, err := objectstore.New(objectstore.Options{DataDir: objectsDir})
 	if err != nil {
 		t.Fatalf("objectstore.New() error = %v", err)
 	}
@@ -1025,7 +1025,7 @@ func TestPendingDeleteGrace(t *testing.T) {
 		now:        nowNs,
 	}
 
-	blobGrace, _ := layers.addTarBlob(t, []layer.PackEntry{
+	blobGrace, _ := layers.addTarBlob(t, []layer.TarEntry{
 		regularEntry("/hello.txt", []byte("grace-data"), 0o644, nil),
 	})
 	layers.addArtifact(t, "oci://grace:1", layer.Config{
@@ -1037,7 +1037,7 @@ func TestPendingDeleteGrace(t *testing.T) {
 		t.Fatalf("CreateRecipe() error = %v", err)
 	}
 	if _, err := store.PublishVersion(ctx, "rec-grace", env.PublishVersionOptions{
-		Spec: layer.ComposeSpec{Rootfs: "oci://grace:1"},
+		Spec: env.ComposeSpec{Rootfs: "oci://grace:1"},
 	}); err != nil {
 		t.Fatalf("PublishVersion() error = %v", err)
 	}

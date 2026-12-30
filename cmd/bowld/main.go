@@ -315,7 +315,7 @@ func NewApp(ctx context.Context, cfg Config) (*App, error) {
 		app.flightRecorder = fr
 	}
 
-	objStore, err := objectstore.New(ctx, objectstore.Options{
+	objStore, err := objectstore.New(objectstore.Options{
 		DataDir:       cfg.DataDir,
 		MaxObjectSize: cfg.ObjectStore.MaxObjectSize,
 	})

@@ -26,12 +26,12 @@ type resolvedStep struct {
 	SourcePrefix   string
 	MountPath      string
 	Strategy       string
-	ConflictStrat  layer.ConflictStrategy
+	ConflictStrat  ConflictStrategy
 	ArtifactDigest digest.Digest
 }
 
 type resolvedStack struct {
-	Validated       layer.ValidatedStack
+	Validated       ValidatedStack
 	ArtifactDigests []digest.Digest
 	Steps           []resolvedStep
 	RootfsLastStep  int
@@ -353,10 +353,10 @@ func (s *Store) SetActiveVersion(ctx context.Context, recipeIDOrName string, ver
 	return recipeFromRow(updated), nil
 }
 
-func (s *Store) resolveStack(ctx context.Context, spec layer.ComposeSpec, pinnedDigests []digest.Digest) (resolvedStack, error) {
-	mounts := make([]layer.LayerMount, 0, len(spec.Layers)+1)
+func (s *Store) resolveStack(ctx context.Context, spec ComposeSpec, pinnedDigests []digest.Digest) (resolvedStack, error) {
+	mounts := make([]LayerMount, 0, len(spec.Layers)+1)
 	if trimmed := strings.TrimSpace(spec.Rootfs); trimmed != "" {
-		mounts = append(mounts, layer.LayerMount{Ref: trimmed})
+		mounts = append(mounts, LayerMount{Ref: trimmed})
 	}
 	mounts = append(mounts, spec.Layers...)
 	if len(mounts) == 0 {
@@ -395,7 +395,7 @@ func (s *Store) resolveStack(ctx context.Context, spec layer.ComposeSpec, pinned
 		return resolvedStack{}, mapLayerErr(err)
 	}
 
-	stackEntries := make([]layer.StackEntry, len(mounts))
+	stackEntries := make([]StackEntry, len(mounts))
 	for i, m := range mounts {
 		rec := artifacts[i]
 		detectedABI := rec.DetectedABI
@@ -407,7 +407,7 @@ func (s *Store) resolveStack(ctx context.Context, spec layer.ComposeSpec, pinned
 				}
 			}
 		}
-		stackEntries[i] = layer.StackEntry{
+		stackEntries[i] = StackEntry{
 			Ref:         m.Ref,
 			Config:      rec.Config,
 			DetectedABI: detectedABI,
@@ -416,9 +416,9 @@ func (s *Store) resolveStack(ctx context.Context, spec layer.ComposeSpec, pinned
 		}
 	}
 
-	validated, err := layer.ValidateStack(stackEntries, spec.Platform, spec.EnvOverrides)
+	validated, err := ValidateStack(stackEntries, spec.Platform, spec.EnvOverrides)
 	if err != nil {
-		return resolvedStack{}, mapLayerErr(err)
+		return resolvedStack{}, err
 	}
 
 	steps := make([]resolvedStep, 0, len(allBlobDigests))
@@ -519,7 +519,7 @@ func recipeFromRow(row sqlcgen.EnvRecipe) Recipe {
 }
 
 func recipeVersionFromRow(row sqlcgen.EnvRecipeVersion) (RecipeVersion, error) {
-	var spec layer.ComposeSpec
+	var spec ComposeSpec
 	if err := json.Unmarshal(row.SpecJson, &spec); err != nil {
 		return RecipeVersion{}, fmt.Errorf("%w: decode recipe version spec: %w", ErrIntegrityMismatch, err)
 	}
@@ -547,7 +547,7 @@ func recipeVersionFromRow(row sqlcgen.EnvRecipeVersion) (RecipeVersion, error) {
 	}, nil
 }
 
-func verifyToolsAgainstRootfsABI(validated layer.ValidatedStack, rootfsABI layer.ABI) error {
+func verifyToolsAgainstRootfsABI(validated ValidatedStack, rootfsABI layer.ABI) error {
 	if validated.RootfsEndIdx < 0 {
 		return nil
 	}

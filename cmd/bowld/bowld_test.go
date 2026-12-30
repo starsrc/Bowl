@@ -494,7 +494,7 @@ func TestAdminServerTCPEndpointsAndIsolation(t *testing.T) {
 	ctx := context.Background()
 	logger := obs.DiscardLogger()
 
-	objStore, err := objectstore.New(ctx, objectstore.Options{
+	objStore, err := objectstore.New(objectstore.Options{
 		DataDir: t.TempDir(),
 	})
 	if err != nil {

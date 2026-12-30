@@ -1112,14 +1112,6 @@ components:
         user:
           type: string
 
-    LayerProvenanceInfo:
-      type: object
-      properties:
-        source:
-          type: string
-        created_at:
-          type: string
-
     LayerInfo:
       type: object
       required: [digest, media_type, config_digest, kind, name, version, prefix, compat, layer_digests, total_size, refs, created_at]
@@ -1144,8 +1136,6 @@ components:
           $ref: "#/components/schemas/LayerCompatInfo"
         runtime:
           $ref: "#/components/schemas/LayerRuntimeInfo"
-        provenance:
-          $ref: "#/components/schemas/LayerProvenanceInfo"
         detected_abi:
           type: string
         layer_digests:

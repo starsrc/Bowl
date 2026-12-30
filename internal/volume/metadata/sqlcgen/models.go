@@ -9,40 +9,44 @@ import (
 )
 
 type VolumeBranch struct {
-	VolumeID    string
-	Name        string
-	CommitID    string
-	CreatedAtNs int64
-	UpdatedAtNs int64
-	UpperTreeID string
-	UpperBytes  int64
-	UpperFiles  int64
+	VolumeID     string
+	Name         string
+	CommitID     string
+	WorkRootHash string
+	CreatedAtNs  int64
+	UpdatedAtNs  int64
 }
 
 type VolumeCommit struct {
-	ID            string
-	VolumeID      string
-	TreeID        string
-	ParentIDs     []string
-	MergedSubpath string
-	Message       string
-	Author        string
-	SnapshotBytes int64
-	SnapshotFiles int64
-	CreatedAtNs   int64
+	ID          string
+	VolumeID    string
+	RootHash    string
+	ParentIDs   []string
+	Message     string
+	Author      string
+	CreatedAtNs int64
 }
 
 type VolumeMount struct {
-	ID            string
-	VolumeID      string
-	Branch        pgtype.Text
-	CommitID      pgtype.Text
-	Mode          string
-	HolderID      string
-	CreatedAtNs   int64
-	HeartbeatAtNs int64
-	ExpiresAtNs   int64
-	PinnedTreeID  string
+	ID          string
+	VolumeID    string
+	Branch      pgtype.Text
+	CommitID    pgtype.Text
+	Mode        string
+	Mountpoint  string
+	CreatedAtNs int64
+	HeartbeatNs int64
+	ExpiresAtNs int64
+}
+
+type VolumeTreeNode struct {
+	Hash         string
+	RefCount     int64
+	SubtreeBytes int64
+	SubtreeFiles int64
+	Entries      []byte
+	ChildHashes  []string
+	ObjectKeys   []string
 }
 
 type VolumeVolume struct {

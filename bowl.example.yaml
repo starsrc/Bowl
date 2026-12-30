@@ -19,7 +19,6 @@ objectstore:
 
 volume:
   default_max_bytes: 17179869184
-  pending_delete_grace: "30s"
 
 layer:
   cache_dir: ""

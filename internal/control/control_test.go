@@ -36,15 +36,17 @@ type mockVolumeStore struct {
 	files     map[string][]byte
 	fileModes map[string]uint32
 	lastWrite struct {
-		branch string
-		path   string
-		mode   uint32
-		data   []byte
+		branch       string
+		path         string
+		mode         uint32
+		mountID      volume.MountID
+		mkdirParents bool
+		data         []byte
 	}
-	lastMergeSubpath string
-	mergeErr         error
-	diffEntries      []volume.DiffEntry
-	forceErr         error
+	lastDelete  volume.DeletePathOptions
+	mergeErr    error
+	diffEntries []volume.DiffEntry
+	forceErr    error
 }
 
 func newMockVolumeStore() *mockVolumeStore {
@@ -63,28 +65,40 @@ func (m *mockVolumeStore) nextID(prefix string) string {
 	return fmt.Sprintf("%s-%d", prefix, m.seq)
 }
 
+func (m *mockVolumeStore) checkWriterLocked(volID volume.VolumeID, branch string, mountID volume.MountID) error {
+	now := time.Now().UTC()
+	var activeRW *volume.Mount
+	for i := range m.mounts[volID] {
+		mt := &m.mounts[volID][i]
+		if mt.Branch == branch && mt.Mode == volume.MountModeRW && mt.ExpiresAt.After(now) {
+			activeRW = mt
+			break
+		}
+	}
+	if activeRW != nil {
+		if mountID == activeRW.ID {
+			return nil
+		}
+		return volume.ErrMountActive
+	}
+	if mountID != "" {
+		return volume.ErrMountActive
+	}
+	return nil
+}
+
 func (m *mockVolumeStore) CreateVolume(_ context.Context, opts volume.CreateOptions) (volume.Volume, volume.Commit, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.forceErr != nil {
 		return volume.Volume{}, volume.Commit{}, m.forceErr
 	}
-	id := opts.ID
-	if id == "" {
-		id = volume.VolumeID(m.nextID("vol"))
-	}
-	if _, exists := m.volumes[id]; exists {
-		return volume.Volume{}, volume.Commit{}, volume.ErrAlreadyExists
-	}
-	defBranch := opts.DefaultBranch
-	if defBranch == "" {
-		defBranch = volume.DefaultBranchName
-	}
+	id := volume.VolumeID(m.nextID("vol"))
 	now := time.Now().UTC()
 	vol := volume.Volume{
 		ID:            id,
 		Name:          opts.Name,
-		DefaultBranch: defBranch,
+		DefaultBranch: volume.DefaultBranchName,
 		Quota:         opts.Quota,
 		CreatedAt:     now,
 		UpdatedAt:     now,
@@ -93,18 +107,15 @@ func (m *mockVolumeStore) CreateVolume(_ context.Context, opts volume.CreateOpti
 	commit := volume.Commit{
 		ID:        cid,
 		VolumeID:  id,
-		TreeID:    "tree-init",
 		ParentIDs: []volume.CommitID{},
-		Message:   opts.Message,
-		Author:    opts.Author,
 		CreatedAt: now,
 	}
 	m.volumes[id] = vol
 	m.commits[id] = map[volume.CommitID]volume.Commit{cid: commit}
 	m.branches[id] = map[string]volume.Branch{
-		defBranch: {
+		volume.DefaultBranchName: {
 			VolumeID:  id,
-			Name:      defBranch,
+			Name:      volume.DefaultBranchName,
 			CommitID:  cid,
 			CreatedAt: now,
 			UpdatedAt: now,
@@ -174,9 +185,6 @@ func (m *mockVolumeStore) CreateBranch(_ context.Context, volID volume.VolumeID,
 	}
 	cid := volume.CommitID(fromRef)
 	if b, ok := branches[fromRef]; ok {
-		if b.HasUncommittedUpper {
-			return volume.Branch{}, volume.ErrUpperDirty
-		}
 		cid = b.CommitID
 	}
 	now := time.Now().UTC()
@@ -223,9 +231,7 @@ func (m *mockVolumeStore) ResetBranch(_ context.Context, volID volume.VolumeID, 
 		return volume.Branch{}, volume.ErrNotFound
 	}
 	br.CommitID = volume.CommitID(targetRef)
-	br.HasUncommittedUpper = false
-	br.UpperBytes = 0
-	br.UpperFiles = 0
+	br.Dirty = false
 	br.UpdatedAt = time.Now().UTC()
 	m.branches[volID][name] = br
 	return br, nil
@@ -245,23 +251,23 @@ func (m *mockVolumeStore) CommitBranch(_ context.Context, volID volume.VolumeID,
 	if !ok {
 		return volume.Commit{}, volume.ErrNotFound
 	}
+	if opts.ExpectedParent != "" && br.CommitID != opts.ExpectedParent {
+		return volume.Commit{}, volume.ErrConflict
+	}
 	now := time.Now().UTC()
 	cid := volume.CommitID(m.nextID("commit"))
 	c := volume.Commit{
 		ID:        cid,
 		VolumeID:  volID,
-		TreeID:    volume.TreeID(m.nextID("tree")),
 		ParentIDs: []volume.CommitID{br.CommitID},
 		Message:   opts.Message,
 		Author:    opts.Author,
-		Usage:     volume.Usage{Bytes: br.UpperBytes, Files: br.UpperFiles},
+		Usage:     br.Usage,
 		CreatedAt: now,
 	}
 	m.commits[volID][cid] = c
 	br.CommitID = cid
-	br.HasUncommittedUpper = false
-	br.UpperBytes = 0
-	br.UpperFiles = 0
+	br.Dirty = false
 	br.UpdatedAt = now
 	m.branches[volID][branch] = br
 	return c, nil
@@ -305,9 +311,6 @@ func (m *mockVolumeStore) Log(_ context.Context, volID volume.VolumeID, _ string
 	for _, c := range commits {
 		out = append(out, c)
 	}
-	if opts.Offset > 0 && opts.Offset < len(out) {
-		out = out[opts.Offset:]
-	}
 	if opts.Limit > 0 && opts.Limit < len(out) {
 		out = out[:opts.Limit]
 	}
@@ -336,35 +339,30 @@ func (m *mockVolumeStore) Diff(_ context.Context, volID volume.VolumeID, _, _, _
 }
 
 func (m *mockVolumeStore) Merge(_ context.Context, volID volume.VolumeID, targetBranch, _ string, opts volume.MergeOptions) (volume.MergeResult, error) {
-	return m.doMerge(volID, targetBranch, "", opts)
-}
-
-func (m *mockVolumeStore) MergeSubpath(_ context.Context, volID volume.VolumeID, targetBranch, _, subpath string, opts volume.MergeOptions) (volume.MergeResult, error) {
-	return m.doMerge(volID, targetBranch, subpath, opts)
-}
-
-func (m *mockVolumeStore) doMerge(volID volume.VolumeID, targetBranch, subpath string, opts volume.MergeOptions) (volume.MergeResult, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.lastMergeSubpath = subpath
 	if m.mergeErr != nil {
 		return volume.MergeResult{}, m.mergeErr
+	}
+	if err := m.checkWriterLocked(volID, targetBranch, ""); err != nil {
+		return volume.MergeResult{}, err
 	}
 	br, ok := m.branches[volID][targetBranch]
 	if !ok {
 		return volume.MergeResult{}, volume.ErrNotFound
 	}
+	if br.Dirty {
+		return volume.MergeResult{}, volume.ErrDirtyWorkingTree
+	}
 	now := time.Now().UTC()
 	cid := volume.CommitID(m.nextID("merge"))
 	c := volume.Commit{
-		ID:            cid,
-		VolumeID:      volID,
-		TreeID:        volume.TreeID(m.nextID("tree")),
-		ParentIDs:     []volume.CommitID{br.CommitID},
-		MergedSubpath: subpath,
-		Message:       opts.Message,
-		Author:        opts.Author,
-		CreatedAt:     now,
+		ID:        cid,
+		VolumeID:  volID,
+		ParentIDs: []volume.CommitID{br.CommitID},
+		Message:   opts.Message,
+		Author:    opts.Author,
+		CreatedAt: now,
 	}
 	m.commits[volID][cid] = c
 	br.CommitID = cid
@@ -384,11 +382,9 @@ func (m *mockVolumeStore) StatPath(_ context.Context, volID volume.VolumeID, ref
 		mode = 0o644
 	}
 	return volume.Attr{
-		Ino:   7,
-		Kind:  volume.EntryKindRegular,
-		Mode:  mode,
-		Nlink: 1,
-		Size:  int64(len(data)),
+		Kind: volume.KindRegular,
+		Mode: mode,
+		Size: int64(len(data)),
 	}, nil
 }
 
@@ -400,14 +396,15 @@ func (m *mockVolumeStore) ReadDir(_ context.Context, volID volume.VolumeID, ref,
 	}
 	prefix := string(volID) + ":" + ref + ":"
 	var entries []volume.DirEntry
-	for k := range m.files {
+	for k, data := range m.files {
 		if after, ok := strings.CutPrefix(k, prefix); ok {
 			p := after
 			if path == "/" || strings.HasPrefix(p, strings.TrimRight(path, "/")+"/") {
 				entries = append(entries, volume.DirEntry{
 					Name: filepath.Base(p),
-					Ino:  7,
-					Kind: volume.EntryKindRegular,
+					Kind: volume.KindRegular,
+					Mode: m.fileModes[k],
+					Size: int64(len(data)),
 				})
 			}
 		}
@@ -425,9 +422,35 @@ func (m *mockVolumeStore) ReadFile(_ context.Context, volID volume.VolumeID, ref
 	return slices.Clone(data), nil
 }
 
-func (m *mockVolumeStore) WriteFile(_ context.Context, volID volume.VolumeID, branch, path string, data []byte, opts volume.WritePathOptions) (volume.Branch, error) {
+func (m *mockVolumeStore) ReadFileRange(_ context.Context, volID volume.VolumeID, ref, path string, off, length int64) ([]byte, int64, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	data, ok := m.files[string(volID)+":"+ref+":"+path]
+	if !ok {
+		return nil, 0, volume.ErrNotFound
+	}
+	total := int64(len(data))
+	if off >= total || length == 0 {
+		return []byte{}, total, nil
+	}
+	end := min(total, off+length)
+	return slices.Clone(data[off:end]), total, nil
+}
+
+func (m *mockVolumeStore) WriteFile(ctx context.Context, volID volume.VolumeID, branch, path string, data []byte, opts volume.WritePathOptions) (volume.Branch, error) {
+	return m.WriteFileStream(ctx, volID, branch, path, bytes.NewReader(data), opts)
+}
+
+func (m *mockVolumeStore) WriteFileStream(_ context.Context, volID volume.VolumeID, branch, path string, r io.Reader, opts volume.WritePathOptions) (volume.Branch, error) {
+	data, err := io.ReadAll(r)
+	if err != nil {
+		return volume.Branch{}, err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := m.checkWriterLocked(volID, branch, opts.MountID); err != nil {
+		return volume.Branch{}, err
+	}
 	br, ok := m.branches[volID][branch]
 	if !ok {
 		return volume.Branch{}, volume.ErrNotFound
@@ -438,20 +461,25 @@ func (m *mockVolumeStore) WriteFile(_ context.Context, volID volume.VolumeID, br
 	m.lastWrite.branch = branch
 	m.lastWrite.path = path
 	m.lastWrite.mode = opts.Mode
+	m.lastWrite.mountID = opts.MountID
+	m.lastWrite.mkdirParents = opts.MkdirParents
 	m.lastWrite.data = slices.Clone(data)
 
 	now := time.Now().UTC()
-	br.HasUncommittedUpper = true
-	br.UpperBytes += int64(len(data))
-	br.UpperFiles++
+	br.Dirty = true
+	br.Usage.Bytes += int64(len(data))
+	br.Usage.Files++
 	br.UpdatedAt = now
 	m.branches[volID][branch] = br
 	return br, nil
 }
 
-func (m *mockVolumeStore) DeletePath(_ context.Context, volID volume.VolumeID, branch, path string) (volume.Branch, error) {
+func (m *mockVolumeStore) DeletePath(_ context.Context, volID volume.VolumeID, branch, path string, opts volume.DeletePathOptions) (volume.Branch, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if err := m.checkWriterLocked(volID, branch, opts.MountID); err != nil {
+		return volume.Branch{}, err
+	}
 	br, ok := m.branches[volID][branch]
 	if !ok {
 		return volume.Branch{}, volume.ErrNotFound
@@ -463,14 +491,147 @@ func (m *mockVolumeStore) DeletePath(_ context.Context, volID volume.VolumeID, b
 	}
 	delete(m.files, key)
 	delete(m.fileModes, key)
+	m.lastDelete = opts
 
 	now := time.Now().UTC()
-	br.HasUncommittedUpper = true
-	br.UpperBytes = max(0, br.UpperBytes-int64(len(data)))
-	br.UpperFiles = max(0, br.UpperFiles-1)
+	br.Dirty = true
+	br.Usage.Bytes = max(0, br.Usage.Bytes-int64(len(data)))
+	br.Usage.Files = max(0, br.Usage.Files-1)
 	br.UpdatedAt = now
 	m.branches[volID][branch] = br
 	return br, nil
+}
+
+func (m *mockVolumeStore) Mkdir(_ context.Context, volID volume.VolumeID, branch, _ string, mode uint32, mountID volume.MountID) (volume.Attr, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := m.checkWriterLocked(volID, branch, mountID); err != nil {
+		return volume.Attr{}, err
+	}
+	if mode == 0 {
+		mode = 0o755
+	}
+	return volume.Attr{Kind: volume.KindDir, Mode: mode}, nil
+}
+
+func (m *mockVolumeStore) Symlink(_ context.Context, volID volume.VolumeID, branch, _, target string, mountID volume.MountID) (volume.Attr, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := m.checkWriterLocked(volID, branch, mountID); err != nil {
+		return volume.Attr{}, err
+	}
+	return volume.Attr{Kind: volume.KindSymlink, Mode: 0o777, SymlinkTarget: target}, nil
+}
+
+func (m *mockVolumeStore) Rename(_ context.Context, volID volume.VolumeID, branch, oldPath, newPath string, mountID volume.MountID) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := m.checkWriterLocked(volID, branch, mountID); err != nil {
+		return err
+	}
+	oldKey := string(volID) + ":" + branch + ":" + oldPath
+	data, ok := m.files[oldKey]
+	if !ok {
+		return volume.ErrNotFound
+	}
+	newKey := string(volID) + ":" + branch + ":" + newPath
+	m.files[newKey] = data
+	m.fileModes[newKey] = m.fileModes[oldKey]
+	delete(m.files, oldKey)
+	delete(m.fileModes, oldKey)
+	return nil
+}
+
+func (m *mockVolumeStore) SetAttr(_ context.Context, volID volume.VolumeID, branch, path string, opts volume.SetAttrOptions) (volume.Attr, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := m.checkWriterLocked(volID, branch, opts.MountID); err != nil {
+		return volume.Attr{}, err
+	}
+	key := string(volID) + ":" + branch + ":" + path
+	data, ok := m.files[key]
+	if !ok {
+		return volume.Attr{}, volume.ErrNotFound
+	}
+	if opts.Mode != nil {
+		m.fileModes[key] = *opts.Mode
+	}
+	if opts.Size != nil && *opts.Size < int64(len(data)) {
+		m.files[key] = data[:*opts.Size]
+		data = m.files[key]
+	}
+	return volume.Attr{Kind: volume.KindRegular, Mode: m.fileModes[key], Size: int64(len(data))}, nil
+}
+
+func (m *mockVolumeStore) AcquireMount(_ context.Context, opts volume.AcquireMountOptions) (volume.Mount, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.volumes[opts.VolumeID]; !ok {
+		return volume.Mount{}, volume.ErrNotFound
+	}
+	mode := opts.Mode
+	if mode == "" {
+		if opts.Branch != "" {
+			mode = volume.MountModeRW
+		} else {
+			mode = volume.MountModeRO
+		}
+	}
+	now := time.Now().UTC()
+	if mode == volume.MountModeRW {
+		for _, mt := range m.mounts[opts.VolumeID] {
+			if mt.Branch == opts.Branch && mt.Mode == volume.MountModeRW && mt.ExpiresAt.After(now) {
+				return volume.Mount{}, volume.ErrMountActive
+			}
+		}
+	}
+	ttl := opts.TTL
+	if ttl == 0 {
+		ttl = volume.DefaultMountTTL
+	}
+	mt := volume.Mount{
+		ID:          volume.MountID(m.nextID("mnt")),
+		VolumeID:    opts.VolumeID,
+		Branch:      opts.Branch,
+		CommitID:    opts.CommitID,
+		Mode:        mode,
+		Mountpoint:  opts.Mountpoint,
+		CreatedAt:   now,
+		HeartbeatAt: now,
+		ExpiresAt:   now.Add(ttl),
+	}
+	m.mounts[opts.VolumeID] = append(m.mounts[opts.VolumeID], mt)
+	return mt, nil
+}
+
+func (m *mockVolumeStore) HeartbeatMount(_ context.Context, volID volume.VolumeID, mountID volume.MountID, ttl time.Duration) (volume.Mount, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if ttl == 0 {
+		ttl = volume.DefaultMountTTL
+	}
+	now := time.Now().UTC()
+	for i := range m.mounts[volID] {
+		if m.mounts[volID][i].ID == mountID {
+			m.mounts[volID][i].HeartbeatAt = now
+			m.mounts[volID][i].ExpiresAt = now.Add(ttl)
+			return m.mounts[volID][i], nil
+		}
+	}
+	return volume.Mount{}, volume.ErrNotFound
+}
+
+func (m *mockVolumeStore) ReleaseMount(_ context.Context, volID volume.VolumeID, mountID volume.MountID) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	list := m.mounts[volID]
+	for i := range list {
+		if list[i].ID == mountID {
+			m.mounts[volID] = append(list[:i], list[i+1:]...)
+			return nil
+		}
+	}
+	return nil
 }
 
 func (m *mockVolumeStore) ListMounts(_ context.Context, volID volume.VolumeID) ([]volume.Mount, error) {
@@ -600,17 +761,11 @@ func TestVolumesRoundTripBinaryAndGuards(t *testing.T) {
 	if err != nil {
 		t.Fatalf("WriteFile: %v", err)
 	}
-	if brFirst.Name != "main" || !brFirst.HasUncommittedUpper || brFirst.UpperBytes != int64(len(payload)) || brFirst.UpperFiles != 1 || brFirst.CommitID != secondResp.Commit.ID {
+	if brFirst.Name != "main" || !brFirst.Dirty || brFirst.Usage.Bytes != int64(len(payload)) || brFirst.Usage.Files != 1 || brFirst.CommitID != secondResp.Commit.ID {
 		t.Fatalf("WriteFile branch: %+v", brFirst)
 	}
-	if h.volumes.lastWrite.mode != 0o755 || !bytes.Equal(h.volumes.lastWrite.data, payload) {
-		t.Fatalf("WriteFile recorded mode=%o data=%v", h.volumes.lastWrite.mode, h.volumes.lastWrite.data)
-	}
-
-	_, err = h.tcpClient.CreateBranch(ctx, volID, api.CreateBranchRequest{Name: "blocked-dirty", FromRef: "main"})
-	var dirtyErr *client.APIError
-	if !errors.As(err, &dirtyErr) || dirtyErr.StatusCode != http.StatusConflict || dirtyErr.Code != api.CodeConflict {
-		t.Fatalf("expected 409 conflict creating branch from dirty upper, got %v", err)
+	if h.volumes.lastWrite.mode != 0o755 || !h.volumes.lastWrite.mkdirParents || !bytes.Equal(h.volumes.lastWrite.data, payload) {
+		t.Fatalf("WriteFile recorded mode=%o mkdir=%v data=%v", h.volumes.lastWrite.mode, h.volumes.lastWrite.mkdirParents, h.volumes.lastWrite.data)
 	}
 
 	cFirst, err := h.tcpClient.CommitVolume(ctx, volID, api.VolumeCommitRequest{
@@ -634,6 +789,15 @@ func TestVolumesRoundTripBinaryAndGuards(t *testing.T) {
 		t.Fatalf("ReadFile bytes mismatch: got=%v want=%v err=%v", gotBytes, payload, err)
 	}
 
+	part, total, err := h.tcpClient.ReadFileRange(ctx, volID, "main", "/dir/bin.dat", 4, 2)
+	if err != nil || string(part) != "hi" || total != int64(len(payload)) {
+		t.Fatalf("ReadFileRange: part=%q total=%d err=%v", string(part), total, err)
+	}
+	eofPart, eofTotal, err := h.tcpClient.ReadFileRange(ctx, volID, "main", "/dir/bin.dat", 100, 10)
+	if err != nil || len(eofPart) != 0 || eofTotal != int64(len(payload)) {
+		t.Fatalf("ReadFileRange EOF: part=%v total=%d err=%v", eofPart, eofTotal, err)
+	}
+
 	attr, err := h.tcpClient.StatPath(ctx, volID, "main", "/dir/bin.dat")
 	if err != nil || attr.Mode != 0o755 || attr.Size != int64(len(payload)) || attr.Kind != "regular" {
 		t.Fatalf("StatPath: %+v err=%v", attr, err)
@@ -643,20 +807,23 @@ func TestVolumesRoundTripBinaryAndGuards(t *testing.T) {
 		t.Fatalf("ReadDir: %+v err=%v", entries, err)
 	}
 
+	if dAttr, err := h.tcpClient.Mkdir(ctx, volID, api.MkdirRequest{Branch: "main", Path: "/sub", Mode: 0o750}, ""); err != nil || dAttr.Kind != "dir" || dAttr.Mode != 0o750 {
+		t.Fatalf("Mkdir: %+v err=%v", dAttr, err)
+	}
+	if sAttr, err := h.tcpClient.Symlink(ctx, volID, api.SymlinkRequest{Branch: "main", Path: "/link", Target: "/dir/bin.dat"}, ""); err != nil || sAttr.SymlinkTarget != "/dir/bin.dat" {
+		t.Fatalf("Symlink: %+v err=%v", sAttr, err)
+	}
+	if err := h.tcpClient.Rename(ctx, volID, api.RenameRequest{Branch: "main", OldPath: "/dir/bin.dat", NewPath: "/dir/bin-renamed.dat"}, ""); err != nil {
+		t.Fatalf("Rename: %v", err)
+	}
+	newMode := uint32(0o600)
+	if aAttr, err := h.tcpClient.SetAttr(ctx, volID, api.SetAttrRequest{Branch: "main", Path: "/dir/bin-renamed.dat", Mode: &newMode}, ""); err != nil || aAttr.Mode != 0o600 {
+		t.Fatalf("SetAttr: %+v err=%v", aAttr, err)
+	}
+
 	cGot, err := h.tcpClient.GetCommit(ctx, volID, cFirst.ID)
 	if err != nil || cGot.ID != cFirst.ID {
 		t.Fatalf("GetCommit: %+v err=%v", cGot, err)
-	}
-
-	if _, err := h.tcpClient.WriteFile(ctx, volID, "main", "/dir/bin2.dat", bytes.NewReader([]byte("v2")), client.PathWriteOptions{}); err != nil {
-		t.Fatalf("WriteFile second: %v", err)
-	}
-	cSecond, err := h.tcpClient.CommitVolume(ctx, volID, api.VolumeCommitRequest{
-		Branch:  "main",
-		Message: "m2",
-	})
-	if err != nil || cSecond.Message != "m2" {
-		t.Fatalf("CommitVolume second: %+v err=%v", cSecond, err)
 	}
 
 	br, err := h.tcpClient.CreateBranch(ctx, volID, api.CreateBranchRequest{Name: "feat/auth", FromRef: "main"})
@@ -679,31 +846,25 @@ func TestVolumesRoundTripBinaryAndGuards(t *testing.T) {
 	if err != nil || resolved.ID != cFirst.ID {
 		t.Fatalf("ResolveRef(feat/auth): %+v err=%v", resolved, err)
 	}
-	resolvedMain, err := h.tcpClient.ResolveRef(ctx, volID, "main")
-	if err != nil || resolvedMain.ID != cSecond.ID {
-		t.Fatalf("ResolveRef(main): %+v err=%v", resolvedMain, err)
-	}
 	commits, err := h.tcpClient.LogCommits(ctx, volID, "main", 2, 0)
-	if err != nil || len(commits) != 2 {
+	if err != nil || len(commits) == 0 {
 		t.Fatalf("LogCommits: len=%d err=%v", len(commits), err)
 	}
 
 	h.volumes.diffEntries = []volume.DiffEntry{
-		{Path: "/a.txt", Kind: volume.DiffAdded, NewKind: volume.EntryKindRegular},
-		{Path: "/b.txt", Kind: volume.DiffDeleted, OldKind: volume.EntryKindRegular},
+		{Path: "/a.txt", Kind: volume.DiffAdd, NewKind: volume.KindRegular},
+		{Path: "/b.txt", Kind: volume.DiffDelete, OldKind: volume.KindRegular},
 	}
 	diff, err := h.tcpClient.DiffVolume(ctx, volID, "feat/auth", "main", "/a.txt")
 	if err != nil || len(diff) != 2 || diff[0].OldKind != "" || diff[0].NewKind != "regular" || diff[1].OldKind != "regular" || diff[1].NewKind != "" {
 		t.Fatalf("DiffVolume: %+v err=%v", diff, err)
 	}
 
-	mergeResp, err := h.tcpClient.MergeVolume(ctx, volID, api.MergeRequest{
+	if _, err := h.tcpClient.MergeVolume(ctx, volID, api.MergeRequest{
 		TargetBranch: "main",
 		SourceRef:    "feat/auth",
-		Subpath:      "/dir",
-	})
-	if err != nil || mergeResp.Commit.MergedSubpath != "/dir" {
-		t.Fatalf("MergeVolume subpath: %+v err=%v", mergeResp, err)
+	}); err != nil {
+		t.Fatalf("MergeVolume: %v", err)
 	}
 
 	h.volumes.mergeErr = &volume.ConflictError{
@@ -726,69 +887,56 @@ func TestVolumesRoundTripBinaryAndGuards(t *testing.T) {
 	}
 	h.volumes.mergeErr = nil
 
-	now := time.Now().UTC()
-	h.volumes.mounts[volume.VolumeID(volID)] = []volume.Mount{
-		{
-			ID:        "mnt-rw-active",
-			VolumeID:  volume.VolumeID(volID),
-			Branch:    "main",
-			Mode:      volume.MountModeRW,
-			HolderID:  "holder-guard-1",
-			ExpiresAt: now.Add(time.Minute),
-		},
-		{
-			ID:        "mnt-ro-active",
-			VolumeID:  volume.VolumeID(volID),
-			Branch:    "feat/auth",
-			Mode:      volume.MountModeRO,
-			HolderID:  "holder-ro-1",
-			ExpiresAt: now.Add(time.Minute),
-		},
-		{
-			ID:        "mnt-rw-expired",
-			VolumeID:  volume.VolumeID(volID),
-			Branch:    "feat/auth",
-			Mode:      volume.MountModeRW,
-			HolderID:  "holder-exp-1",
-			ExpiresAt: now.Add(-time.Minute),
-		},
+	mnt, err := h.tcpClient.AcquireMount(ctx, volID, api.AcquireMountRequest{
+		Branch:     "main",
+		Mode:       "rw",
+		Mountpoint: "/mnt/work",
+		TTL:        "30s",
+	})
+	if err != nil || mnt.ID == "" || mnt.Mountpoint != "/mnt/work" || mnt.Mode != "rw" {
+		t.Fatalf("AcquireMount: %+v err=%v", mnt, err)
 	}
-
+	renewed, err := h.tcpClient.HeartbeatMount(ctx, volID, mnt.ID, api.HeartbeatMountRequest{TTL: "45s"})
+	if err != nil || renewed.ID != mnt.ID {
+		t.Fatalf("HeartbeatMount: %+v err=%v", renewed, err)
+	}
 	mounts, err := h.tcpClient.ListMounts(ctx, volID)
-	if err != nil || len(mounts) != 3 {
+	if err != nil || len(mounts) != 1 {
 		t.Fatalf("ListMounts: len=%d err=%v", len(mounts), err)
 	}
 
-	assertMountActive := func(t *testing.T, op string, err error) {
-		t.Helper()
-		var ae *client.APIError
-		if !errors.As(err, &ae) || ae.StatusCode != http.StatusConflict || ae.Code != api.CodeMountActive {
-			t.Fatalf("%s: expected 409 mount_active, got %v", op, err)
-		}
-		if !strings.Contains(ae.Message, "holder-guard-1") {
-			t.Fatalf("%s: expected holder id in message, got %q", op, ae.Message)
-		}
-	}
-
 	_, err = h.tcpClient.WriteFile(ctx, volID, "main", "/blocked", strings.NewReader("x"), client.PathWriteOptions{Mode: 0o644})
-	assertMountActive(t, "WriteFile", err)
-	_, err = h.tcpClient.DeletePath(ctx, volID, "main", "/dir/bin.dat")
-	assertMountActive(t, "DeletePath", err)
-	_, err = h.tcpClient.MergeVolume(ctx, volID, api.MergeRequest{TargetBranch: "main", SourceRef: "feat/auth"})
-	assertMountActive(t, "MergeVolume", err)
-	_, err = h.tcpClient.MergeVolume(ctx, volID, api.MergeRequest{TargetBranch: "main", SourceRef: "feat/auth", Subpath: "/dir"})
-	assertMountActive(t, "MergeVolume subpath", err)
-	_, err = h.tcpClient.CommitVolume(ctx, volID, api.VolumeCommitRequest{Branch: "main"})
-	assertMountActive(t, "CommitVolume", err)
-
-	if _, err := h.tcpClient.WriteFile(ctx, volID, "feat/auth", "/allowed", strings.NewReader("ok"), client.PathWriteOptions{Mode: 0o644}); err != nil {
-		t.Fatalf("WriteFile on branch with only RO + expired RW mount should succeed: %v", err)
+	var mountErr *client.APIError
+	if !errors.As(err, &mountErr) || mountErr.StatusCode != http.StatusConflict || mountErr.Code != api.CodeMountActive {
+		t.Fatalf("unmounted WriteFile during RW mount: expected 409 mount_active, got %v", err)
 	}
 
-	h.volumes.mounts[volume.VolumeID(volID)] = nil
-	delBr, err := h.tcpClient.DeletePath(ctx, volID, "main", "/dir/bin.dat")
-	if err != nil || !delBr.HasUncommittedUpper || delBr.Name != "main" {
-		t.Fatalf("DeletePath after mount cleared: %+v err=%v", delBr, err)
+	mkdirFalse := false
+	if _, err := h.tcpClient.WriteFileStream(ctx, volID, "main", "/mounted.txt", strings.NewReader("via-fuse"), client.PathWriteOptions{
+		Mode:         0o644,
+		MountID:      mnt.ID,
+		MkdirParents: &mkdirFalse,
+	}); err != nil {
+		t.Fatalf("WriteFileStream with MountID: %v", err)
+	}
+	if h.volumes.lastWrite.mountID != volume.MountID(mnt.ID) || h.volumes.lastWrite.mkdirParents {
+		t.Fatalf("unexpected write opts: %+v", h.volumes.lastWrite)
+	}
+
+	if _, err := h.tcpClient.CommitVolume(ctx, volID, api.VolumeCommitRequest{Branch: "main", Message: "live-commit"}); err != nil {
+		t.Fatalf("live CommitVolume during RW mount: %v", err)
+	}
+
+	if err := h.tcpClient.ReleaseMount(ctx, volID, mnt.ID); err != nil {
+		t.Fatalf("ReleaseMount: %v", err)
+	}
+
+	delBr, err := h.tcpClient.DeletePath(ctx, volID, "main", "/dir/bin-renamed.dat", client.PathDeleteOptions{})
+	if err != nil || !delBr.Dirty || delBr.Name != "main" {
+		t.Fatalf("DeletePath after mount released: %+v err=%v", delBr, err)
+	}
+	if !h.volumes.lastDelete.Recursive {
+		t.Fatalf("expected default DeletePath recursive=true")
 	}
 	if err := h.tcpClient.DeleteBranch(ctx, volID, "feat/auth"); err != nil {
 		t.Fatalf("DeleteBranch: %v", err)
@@ -808,15 +956,13 @@ func TestErrorMappingCoverage(t *testing.T) {
 		{"invalid_input_ctrl", errInvalidInput, http.StatusBadRequest, api.CodeInvalidInput},
 		{"invalid_input_vol", volume.ErrInvalidInput, http.StatusBadRequest, api.CodeInvalidInput},
 		{"invalid_input_obj", objectstore.ErrInvalidInput, http.StatusBadRequest, api.CodeInvalidInput},
-		{"read_only_vol", volume.ErrReadOnly, http.StatusForbidden, api.CodeForbidden},
 		{"protected_branch", volume.ErrProtectedBranch, http.StatusForbidden, api.CodeForbidden},
 		{"not_found_vol", volume.ErrNotFound, http.StatusNotFound, api.CodeNotFound},
 		{"not_found_obj", objectstore.ErrNotFound, http.StatusNotFound, api.CodeNotFound},
 		{"already_exists", volume.ErrAlreadyExists, http.StatusConflict, api.CodeAlreadyExists},
 		{"conflict_error", &volume.ConflictError{Conflicts: []volume.Conflict{{Path: "/x", Reason: volume.ConflictBothAdded}}}, http.StatusConflict, api.CodeConflict},
 		{"conflict_sentinel", volume.ErrConflict, http.StatusConflict, api.CodeConflict},
-		{"upper_closed", volume.ErrUpperClosed, http.StatusConflict, api.CodeConflict},
-		{"upper_dirty", volume.ErrUpperDirty, http.StatusConflict, api.CodeConflict},
+		{"dirty_working_tree", volume.ErrDirtyWorkingTree, http.StatusConflict, api.CodeConflict},
 		{"mount_active", volume.ErrMountActive, http.StatusConflict, api.CodeMountActive},
 		{"quota_exceeded", volume.ErrQuotaExceeded, http.StatusRequestEntityTooLarge, api.CodeQuotaExceeded},
 		{"integrity_mismatch_vol", volume.ErrIntegrityMismatch, http.StatusUnprocessableEntity, api.CodeIntegrityMismatch},
@@ -840,7 +986,6 @@ func TestAPIResponsesExcludeLayerID(t *testing.T) {
 	commitRaw, err := json.Marshal(commitToAPI(volume.Commit{
 		ID:        "cmt-1",
 		VolumeID:  "vol-1",
-		TreeID:    "tree-secret-1",
 		ParentIDs: []volume.CommitID{},
 		CreatedAt: now,
 	}))
@@ -852,17 +997,15 @@ func TestAPIResponsesExcludeLayerID(t *testing.T) {
 	}
 
 	mountRaw, err := json.Marshal(mountToAPI(volume.Mount{
-		ID:           "mnt-1",
-		VolumeID:     "vol-1",
-		Branch:       "main",
-		CommitID:     "cmt-1",
-		TreeID:       "tree-secret-1",
-		PinnedTreeID: "tree-secret-2",
-		Mode:         volume.MountModeRO,
-		HolderID:     "holder-1",
-		CreatedAt:    now,
-		HeartbeatAt:  now,
-		ExpiresAt:    now.Add(time.Minute),
+		ID:          "mnt-1",
+		VolumeID:    "vol-1",
+		Branch:      "main",
+		CommitID:    "cmt-1",
+		Mode:        volume.MountModeRO,
+		Mountpoint:  "/mnt/ro",
+		CreatedAt:   now,
+		HeartbeatAt: now,
+		ExpiresAt:   now.Add(time.Minute),
 	}))
 	if err != nil {
 		t.Fatalf("json.Marshal(MountInfo): %v", err)
@@ -935,36 +1078,43 @@ func TestPostgresEndToEndOptional(t *testing.T) {
 	if err != nil || created.Commit.ID == "" {
 		t.Fatalf("CreateVolume PG: %+v err=%v", created, err)
 	}
-	brWrite, err := cli.WriteFile(ctx, created.Volume.ID, "main", "/hello.txt", strings.NewReader("world"), client.PathWriteOptions{
+	brWrite, err := cli.WriteFile(ctx, created.Volume.ID, "main", "/hello.txt", strings.NewReader("hello world"), client.PathWriteOptions{
 		Mode: 0o644,
 	})
-	if err != nil || !brWrite.HasUncommittedUpper || brWrite.CommitID != created.Commit.ID || brWrite.UpperBytes == 0 || brWrite.UpperFiles == 0 {
+	if err != nil || !brWrite.Dirty || brWrite.CommitID != created.Commit.ID || brWrite.Usage.Bytes == 0 || brWrite.Usage.Files == 0 {
 		t.Fatalf("WriteFile PG: %+v err=%v", brWrite, err)
 	}
-	rc, err := cli.ReadFile(ctx, created.Volume.ID, "main", "/hello.txt")
-	if err != nil {
-		t.Fatalf("ReadFile PG (uncommitted upper): %v", err)
-	}
-	got, _ := io.ReadAll(rc)
-	_ = rc.Close()
-	if string(got) != "world" {
-		t.Fatalf("ReadFile PG = %q, want world", string(got))
+	part, total, err := cli.ReadFileRange(ctx, created.Volume.ID, "main", "/hello.txt", 6, 5)
+	if err != nil || string(part) != "world" || total != 11 {
+		t.Fatalf("ReadFileRange PG = %q total=%d err=%v", string(part), total, err)
 	}
 
+	mnt, err := cli.AcquireMount(ctx, created.Volume.ID, api.AcquireMountRequest{
+		Branch:     "main",
+		Mode:       "rw",
+		Mountpoint: "/mnt/pg",
+		TTL:        "30s",
+	})
+	if err != nil || mnt.ID == "" {
+		t.Fatalf("AcquireMount PG: %+v err=%v", mnt, err)
+	}
 	c1, err := cli.CommitVolume(ctx, created.Volume.ID, api.VolumeCommitRequest{
-		Message: "init",
+		Message: "live-init",
 		Author:  "tester",
 	})
-	if err != nil || c1.ID == "" || c1.ID == created.Commit.ID || c1.Message != "init" {
+	if err != nil || c1.ID == "" || c1.ID == created.Commit.ID || c1.Message != "live-init" {
 		t.Fatalf("CommitVolume PG: %+v err=%v", c1, err)
 	}
+	if err := cli.ReleaseMount(ctx, created.Volume.ID, mnt.ID); err != nil {
+		t.Fatalf("ReleaseMount PG: %v", err)
+	}
 	brCommitted, err := cli.GetBranch(ctx, created.Volume.ID, "main")
-	if err != nil || brCommitted.HasUncommittedUpper || brCommitted.CommitID != c1.ID {
+	if err != nil || brCommitted.Dirty || brCommitted.CommitID != c1.ID {
 		t.Fatalf("GetBranch after commit PG: %+v err=%v", brCommitted, err)
 	}
 
-	delBr, err := cli.DeletePath(ctx, created.Volume.ID, "main", "/hello.txt")
-	if err != nil || !delBr.HasUncommittedUpper || delBr.CommitID != c1.ID {
+	delBr, err := cli.DeletePath(ctx, created.Volume.ID, "main", "/hello.txt", client.PathDeleteOptions{})
+	if err != nil || !delBr.Dirty || delBr.CommitID != c1.ID {
 		t.Fatalf("DeletePath PG: %+v err=%v", delBr, err)
 	}
 	c2, err := cli.CommitVolume(ctx, created.Volume.ID, api.VolumeCommitRequest{

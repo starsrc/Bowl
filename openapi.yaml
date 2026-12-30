@@ -207,7 +207,7 @@ paths:
     post:
       tags: [Volumes]
       operationId: resetBranch
-      summary: Reset a branch head to a target ref and discard any uncommitted upper tree
+      summary: Reset a branch head to a target ref and discard any uncommitted working tree changes
       requestBody:
         required: true
         content:
@@ -230,12 +230,11 @@ paths:
     post:
       tags: [Volumes]
       operationId: commitVolume
-      summary: Commit a volume branch's uncommitted upper tree into an immutable commit
+      summary: Commit a volume branch's working tree into an immutable commit
       description: >-
-        Seals the target branch's uncommitted upper tree into a new immutable
-        commit. Works transparently both when the branch is unmounted with a
-        dirty working upper and when an RW sandbox is actively mounted
-        (coordinating live guest freeze, snapshot, and tail flush before sealing).
+        Creates an O(1) immutable commit referencing the target branch's current
+        Merkle working root. Supported both when unmounted and live while an RW
+        FUSE mount is active (committing all flushed/synced writes).
       requestBody:
         required: false
         content:
@@ -449,7 +448,7 @@ paths:
     get:
       tags: [Volumes]
       operationId: readVolumeFile
-      summary: Read raw bytes of a file inside a volume
+      summary: Read raw bytes (or byte range) of a file inside a volume
       parameters:
         - name: ref
           in: query
@@ -461,6 +460,12 @@ paths:
           required: true
           schema:
             type: string
+        - name: Range
+          in: header
+          required: false
+          description: Optional HTTP byte range (e.g. bytes=0-4095)
+          schema:
+            type: string
       responses:
         "200":
           description: Raw file content
@@ -469,16 +474,33 @@ paths:
               schema:
                 type: string
                 format: binary
+        "206":
+          description: Partial file content matching Range header
+          headers:
+            Content-Range:
+              schema:
+                type: string
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        "416":
+          description: Requested byte range not satisfiable
+          headers:
+            Content-Range:
+              schema:
+                type: string
         default:
           $ref: "#/components/responses/Error"
     put:
       tags: [Volumes]
       operationId: writeVolumeFile
-      summary: Write or replace a file directly in a volume branch uncommitted upper tree
+      summary: Stream-write or replace a file in a volume branch working tree
       description: >-
-        Writes or replaces a file directly in the target branch's uncommitted
-        upper tree without auto-committing. Returns 409 Conflict if the branch
-        currently has an active RW sandbox mount.
+        Streams file bytes into objectstore and updates the target branch's
+        Merkle working root without auto-committing. Returns 409 Conflict if the
+        branch has an active RW mount and X-Bowl-Mount-ID does not match it.
       parameters:
         - name: branch
           in: query
@@ -496,6 +518,13 @@ paths:
           description: Optional POSIX permission mode (decimal or octal, e.g. 0644)
           schema:
             type: string
+        - name: mkdir_parents
+          in: query
+          required: false
+          description: Whether to auto-create parent directories (default true)
+          schema:
+            type: boolean
+        - $ref: "#/components/parameters/MountIDHeader"
       requestBody:
         required: true
         content:
@@ -505,7 +534,7 @@ paths:
               format: binary
       responses:
         "200":
-          description: File written to branch uncommitted upper tree
+          description: File written to branch working tree
           content:
             application/json:
               schema:
@@ -526,17 +555,34 @@ paths:
         required: true
         schema:
           type: string
+      - name: recursive
+        in: query
+        required: false
+        description: Whether to recursively remove non-empty directories (default true)
+        schema:
+          type: boolean
+      - name: only_dir
+        in: query
+        required: false
+        schema:
+          type: boolean
+      - name: only_file
+        in: query
+        required: false
+        schema:
+          type: boolean
+      - $ref: "#/components/parameters/MountIDHeader"
     delete:
       tags: [Volumes]
       operationId: deleteVolumePath
-      summary: Delete a file or directory directly in a volume branch uncommitted upper tree
+      summary: Delete a file or directory in a volume branch working tree
       description: >-
-        Deletes a file or directory directly in the target branch's uncommitted
-        upper tree without auto-committing. Returns 409 Conflict if the branch
-        currently has an active RW sandbox mount.
+        Deletes a file or directory in the target branch's working tree without
+        auto-committing. Returns 409 Conflict if the branch has an active RW
+        mount and X-Bowl-Mount-ID does not match it.
       responses:
         "200":
-          description: Path deleted in branch uncommitted upper tree
+          description: Path deleted in branch working tree
           content:
             application/json:
               schema:
@@ -544,9 +590,120 @@ paths:
         default:
           $ref: "#/components/responses/Error"
 
+  /v1/volumes/{id}/fs/mkdir:
+    parameters:
+      - $ref: "#/components/parameters/VolumeID"
+      - $ref: "#/components/parameters/MountIDHeader"
+    post:
+      tags: [Volumes]
+      operationId: mkdirVolumePath
+      summary: Create a directory in a volume branch working tree
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MkdirRequest"
+      responses:
+        "201":
+          description: Created directory attributes
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FileAttrInfo"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /v1/volumes/{id}/fs/symlink:
+    parameters:
+      - $ref: "#/components/parameters/VolumeID"
+      - $ref: "#/components/parameters/MountIDHeader"
+    post:
+      tags: [Volumes]
+      operationId: symlinkVolumePath
+      summary: Create a symbolic link in a volume branch working tree
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SymlinkRequest"
+      responses:
+        "201":
+          description: Created symlink attributes
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FileAttrInfo"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /v1/volumes/{id}/fs/rename:
+    parameters:
+      - $ref: "#/components/parameters/VolumeID"
+      - $ref: "#/components/parameters/MountIDHeader"
+    post:
+      tags: [Volumes]
+      operationId: renameVolumePath
+      summary: Rename or move a file or directory in a volume branch working tree
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RenameRequest"
+      responses:
+        "204":
+          description: Path renamed
+        default:
+          $ref: "#/components/responses/Error"
+
+  /v1/volumes/{id}/fs/attr:
+    parameters:
+      - $ref: "#/components/parameters/VolumeID"
+      - $ref: "#/components/parameters/MountIDHeader"
+    patch:
+      tags: [Volumes]
+      operationId: setVolumePathAttr
+      summary: Update POSIX metadata attributes on a path in a volume branch working tree
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SetAttrRequest"
+      responses:
+        "200":
+          description: Updated attributes
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FileAttrInfo"
+        default:
+          $ref: "#/components/responses/Error"
+
   /v1/volumes/{id}/mounts:
     parameters:
       - $ref: "#/components/parameters/VolumeID"
+    post:
+      tags: [Mounts]
+      operationId: acquireMount
+      summary: Acquire a mount lease on a volume branch or commit
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AcquireMountRequest"
+      responses:
+        "201":
+          description: Acquired mount lease
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MountInfo"
+        default:
+          $ref: "#/components/responses/Error"
     get:
       tags: [Mounts]
       operationId: listMounts
@@ -560,6 +717,44 @@ paths:
                 type: array
                 items:
                   $ref: "#/components/schemas/MountInfo"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /v1/volumes/{id}/mounts/{mount_id}/heartbeat:
+    parameters:
+      - $ref: "#/components/parameters/VolumeID"
+      - $ref: "#/components/parameters/MountID"
+    post:
+      tags: [Mounts]
+      operationId: heartbeatMount
+      summary: Renew an active mount lease TTL
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/HeartbeatMountRequest"
+      responses:
+        "200":
+          description: Renewed mount lease
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MountInfo"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /v1/volumes/{id}/mounts/{mount_id}:
+    parameters:
+      - $ref: "#/components/parameters/VolumeID"
+      - $ref: "#/components/parameters/MountID"
+    delete:
+      tags: [Mounts]
+      operationId: releaseMount
+      summary: Release an active mount lease
+      responses:
+        "204":
+          description: Mount lease released
         default:
           $ref: "#/components/responses/Error"
 
@@ -943,6 +1138,20 @@ components:
       in: path
       required: true
       description: Commit ID
+      schema:
+        type: string
+    MountID:
+      name: mount_id
+      in: path
+      required: true
+      description: Mount lease ID
+      schema:
+        type: string
+    MountIDHeader:
+      name: X-Bowl-Mount-ID
+      in: header
+      required: false
+      description: Optional active RW mount lease ID authorizing a write while mounted
       schema:
         type: string
     LimitQuery:
@@ -1440,7 +1649,7 @@ components:
 
     FileKind:
       type: string
-      enum: [dir, regular, symlink, fifo, char, block, socket]
+      enum: [dir, regular, symlink]
 
     MountMode:
       type: string
@@ -1449,18 +1658,10 @@ components:
     CreateVolumeRequest:
       type: object
       properties:
-        id:
-          type: string
         name:
-          type: string
-        default_branch:
           type: string
         quota:
           $ref: "#/components/schemas/QuotaInfo"
-        message:
-          type: string
-        author:
-          type: string
 
     CreateVolumeResponse:
       type: object
@@ -1512,7 +1713,7 @@ components:
 
     BranchInfo:
       type: object
-      required: [volume_id, name, commit_id, created_at, updated_at]
+      required: [volume_id, name, commit_id, usage, created_at, updated_at]
       properties:
         volume_id:
           type: string
@@ -1520,14 +1721,10 @@ components:
           type: string
         commit_id:
           type: string
-        has_uncommitted_upper:
+        dirty:
           type: boolean
-        upper_bytes:
-          type: integer
-          format: int64
-        upper_files:
-          type: integer
-          format: int64
+        usage:
+          $ref: "#/components/schemas/UsageInfo"
         created_at:
           type: string
           format: date-time
@@ -1544,6 +1741,8 @@ components:
         message:
           type: string
         author:
+          type: string
+        expected_parent:
           type: string
 
     ResetBranchRequest:
@@ -1569,8 +1768,6 @@ components:
           type: array
           items:
             type: string
-        merged_subpath:
-          type: string
         message:
           type: string
         author:
@@ -1589,7 +1786,7 @@ components:
           type: string
         kind:
           type: string
-          enum: [added, modified, deleted]
+          enum: [add, modify, delete]
         old_kind:
           type: string
         new_kind:
@@ -1602,8 +1799,6 @@ components:
         target_branch:
           type: string
         source_ref:
-          type: string
-        subpath:
           type: string
         strategy:
           type: string
@@ -1639,11 +1834,8 @@ components:
 
     FileAttrInfo:
       type: object
-      required: [ino, kind, mode, uid, gid, nlink, size]
+      required: [kind, mode, uid, gid, size]
       properties:
-        ino:
-          type: integer
-          format: int64
         kind:
           $ref: "#/components/schemas/FileKind"
         mode:
@@ -1655,46 +1847,135 @@ components:
         gid:
           type: integer
           format: int32
-        nlink:
-          type: integer
-          format: int32
         size:
           type: integer
           format: int64
-        rdev:
-          type: integer
-          format: int64
-        atime:
-          type: string
-          format: date-time
         mtime:
           type: string
           format: date-time
         ctime:
           type: string
           format: date-time
+        symlink_target:
+          type: string
+        content_hash:
+          type: string
 
     DirEntryInfo:
       type: object
-      required: [name, ino, kind]
+      required: [name, kind, mode, uid, gid, size]
       properties:
         name:
           type: string
-        ino:
-          type: integer
-          format: int64
         kind:
           $ref: "#/components/schemas/FileKind"
+        mode:
+          type: integer
+          format: int32
+        uid:
+          type: integer
+          format: int32
+        gid:
+          type: integer
+          format: int32
+        size:
+          type: integer
+          format: int64
+        mtime:
+          type: string
+          format: date-time
+        ctime:
+          type: string
+          format: date-time
+        symlink_target:
+          type: string
+
+    MkdirRequest:
+      type: object
+      required: [path]
+      properties:
+        branch:
+          type: string
+        path:
+          type: string
+        mode:
+          type: integer
+          format: int32
+
+    SymlinkRequest:
+      type: object
+      required: [path, target]
+      properties:
+        branch:
+          type: string
+        path:
+          type: string
+        target:
+          type: string
+
+    RenameRequest:
+      type: object
+      required: [old_path, new_path]
+      properties:
+        branch:
+          type: string
+        old_path:
+          type: string
+        new_path:
+          type: string
+
+    SetAttrRequest:
+      type: object
+      required: [path]
+      properties:
+        branch:
+          type: string
+        path:
+          type: string
+        mode:
+          type: integer
+          format: int32
+        uid:
+          type: integer
+          format: int32
+        gid:
+          type: integer
+          format: int32
+        mtime:
+          type: string
+          format: date-time
+        size:
+          type: integer
+          format: int64
+
+    AcquireMountRequest:
+      type: object
+      properties:
+        branch:
+          type: string
+        commit_id:
+          type: string
+        mode:
+          $ref: "#/components/schemas/MountMode"
+        mountpoint:
+          type: string
+        ttl:
+          type: string
+          description: Go duration string (e.g. "30s")
+
+    HeartbeatMountRequest:
+      type: object
+      properties:
+        ttl:
+          type: string
+          description: Go duration string (e.g. "30s")
 
     MountInfo:
       type: object
       required:
         - id
         - volume_id
-        - branch
-        - commit_id
         - mode
-        - holder_id
         - created_at
         - heartbeat_at
         - expires_at
@@ -1709,7 +1990,7 @@ components:
           type: string
         mode:
           $ref: "#/components/schemas/MountMode"
-        holder_id:
+        mountpoint:
           type: string
         created_at:
           type: string

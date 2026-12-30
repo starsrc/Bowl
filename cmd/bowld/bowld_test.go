@@ -100,7 +100,6 @@ func TestParseConfigDefaultsAndValidationErrors(t *testing.T) {
 	invalidCases := [][]string{
 		{"--objectstore-max-object-size", "1024"},
 		{"--server-shutdown-timeout", "-1s"},
-		{"--volume-pending-delete-grace", "-1s"},
 		{"--env-max-cached-images", "-1"},
 		{"--env-pending-delete-grace", "-1s"},
 	}
@@ -400,43 +399,6 @@ func TestHelpFlagOutputsUsageAndExitsZero(t *testing.T) {
 	}
 	if stdout.Len() != 0 || !strings.Contains(stderr.String(), "no-such-flag") {
 		t.Fatalf("unexpected invalid flag output: stdout=%q stderr=%q", stdout.String(), stderr.String())
-	}
-}
-
-func TestParseConfigVolumePendingDeleteGrace(t *testing.T) {
-	emptyEnv := func(string) (string, bool) { return "", false }
-
-	cfgDefault, err := parseConfig(nil, emptyEnv)
-	if err != nil {
-		t.Fatalf("parseConfig default: %v", err)
-	}
-	if cfgDefault.Volume.PendingDeleteGrace != config.DefaultVolumePendingDeleteGrace {
-		t.Fatalf("unexpected volume grace default: %+v", cfgDefault.Volume)
-	}
-
-	env := map[string]string{
-		"BOWL_VOLUME_PENDING_DELETE_GRACE": "45s",
-	}
-	lookup := func(k string) (string, bool) {
-		v, ok := env[k]
-		return v, ok
-	}
-	cfgEnv, err := parseConfig(nil, lookup)
-	if err != nil {
-		t.Fatalf("parseConfig env: %v", err)
-	}
-	if cfgEnv.Volume.PendingDeleteGrace != 45*time.Second {
-		t.Fatalf("unexpected volume grace env config: %+v", cfgEnv.Volume)
-	}
-
-	cfgFlag, err := parseConfig([]string{
-		"--volume-pending-delete-grace", "0s",
-	}, lookup)
-	if err != nil {
-		t.Fatalf("parseConfig flags: %v", err)
-	}
-	if cfgFlag.Volume.PendingDeleteGrace != 0 {
-		t.Fatalf("unexpected volume grace flag config: %+v", cfgFlag.Volume)
 	}
 }
 

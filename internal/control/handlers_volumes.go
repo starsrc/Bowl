@@ -2,10 +2,11 @@ package control
 
 import (
 	"fmt"
-	"io"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/starsrc/bowl/internal/control/api"
 	"github.com/starsrc/bowl/internal/volume"
@@ -16,6 +17,18 @@ func (h *httpServer) requireVolumes() error {
 		return fmt.Errorf("%w: volume store is not configured", errUnsupported)
 	}
 	return nil
+}
+
+func parseBoolQuery(r *http.Request, name string, def bool) (bool, error) {
+	raw := strings.TrimSpace(r.URL.Query().Get(name))
+	if raw == "" {
+		return def, nil
+	}
+	v, err := strconv.ParseBool(raw)
+	if err != nil {
+		return false, fmt.Errorf("%w: invalid %s query parameter %q", errInvalidInput, name, raw)
+	}
+	return v, nil
 }
 
 func (h *httpServer) handleCreateVolume(w http.ResponseWriter, r *http.Request) {
@@ -109,7 +122,13 @@ func (h *httpServer) handleCreateBranch(w http.ResponseWriter, r *http.Request) 
 		writeError(w, err)
 		return
 	}
-	br, err := h.svc.volumes.CreateBranch(r.Context(), volume.VolumeID(r.PathValue("id")), req.Name, req.FromRef)
+	volID := volume.VolumeID(r.PathValue("id"))
+	fromRef, err := h.svc.resolveBranchOrDefault(r.Context(), volID, req.FromRef)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	br, err := h.svc.volumes.CreateBranch(r.Context(), volID, req.Name, fromRef)
 	if err != nil {
 		writeError(w, err)
 		return
@@ -220,14 +239,14 @@ func (h *httpServer) handleLogCommits(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	offset, err := parseIntQuery(r, "offset")
+	volID := volume.VolumeID(r.PathValue("id"))
+	ref, err := h.svc.resolveBranchOrDefault(r.Context(), volID, r.URL.Query().Get("ref"))
 	if err != nil {
 		writeError(w, err)
 		return
 	}
-	commits, err := h.svc.volumes.Log(r.Context(), volume.VolumeID(r.PathValue("id")), r.URL.Query().Get("ref"), volume.LogOptions{
-		Limit:  limit,
-		Offset: offset,
+	commits, err := h.svc.volumes.Log(r.Context(), volID, ref, volume.LogOptions{
+		Limit: limit,
 	})
 	if err != nil {
 		writeError(w, err)
@@ -245,7 +264,13 @@ func (h *httpServer) handleResolveRef(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	c, err := h.svc.volumes.ResolveRef(r.Context(), volume.VolumeID(r.PathValue("id")), r.URL.Query().Get("ref"))
+	volID := volume.VolumeID(r.PathValue("id"))
+	ref, err := h.svc.resolveBranchOrDefault(r.Context(), volID, r.URL.Query().Get("ref"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	c, err := h.svc.volumes.ResolveRef(r.Context(), volID, ref)
 	if err != nil {
 		writeError(w, err)
 		return
@@ -295,7 +320,13 @@ func (h *httpServer) handleStatPath(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := r.URL.Query()
-	attr, err := h.svc.volumes.StatPath(r.Context(), volume.VolumeID(r.PathValue("id")), q.Get("ref"), q.Get("path"))
+	volID := volume.VolumeID(r.PathValue("id"))
+	ref, err := h.svc.resolveBranchOrDefault(r.Context(), volID, q.Get("ref"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	attr, err := h.svc.volumes.StatPath(r.Context(), volID, ref, q.Get("path"))
 	if err != nil {
 		writeError(w, err)
 		return
@@ -309,7 +340,17 @@ func (h *httpServer) handleReadDir(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := r.URL.Query()
-	entries, err := h.svc.volumes.ReadDir(r.Context(), volume.VolumeID(r.PathValue("id")), q.Get("ref"), q.Get("path"))
+	volID := volume.VolumeID(r.PathValue("id"))
+	ref, err := h.svc.resolveBranchOrDefault(r.Context(), volID, q.Get("ref"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	path := q.Get("path")
+	if path == "" {
+		path = "/"
+	}
+	entries, err := h.svc.volumes.ReadDir(r.Context(), volID, ref, path)
 	if err != nil {
 		writeError(w, err)
 		return
@@ -327,7 +368,58 @@ func (h *httpServer) handleReadFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := r.URL.Query()
-	data, err := h.svc.volumes.ReadFile(r.Context(), volume.VolumeID(r.PathValue("id")), q.Get("ref"), q.Get("path"))
+	volID := volume.VolumeID(r.PathValue("id"))
+	ref, err := h.svc.resolveBranchOrDefault(r.Context(), volID, q.Get("ref"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+
+	if rawRange := strings.TrimSpace(r.Header.Get("Range")); rawRange != "" {
+		spec, ok := strings.CutPrefix(rawRange, "bytes=")
+		if !ok || strings.Contains(spec, ",") {
+			writeError(w, fmt.Errorf("%w: unsupported Range header %q", errInvalidInput, rawRange))
+			return
+		}
+		startStr, endStr, ok := strings.Cut(spec, "-")
+		if !ok || startStr == "" {
+			writeError(w, fmt.Errorf("%w: invalid Range header %q", errInvalidInput, rawRange))
+			return
+		}
+		start, err := strconv.ParseInt(startStr, 10, 64)
+		if err != nil || start < 0 {
+			writeError(w, fmt.Errorf("%w: invalid Range start %q", errInvalidInput, rawRange))
+			return
+		}
+		var length int64 = math.MaxInt64
+		if endStr != "" {
+			end, err := strconv.ParseInt(endStr, 10, 64)
+			if err != nil || end < start {
+				writeError(w, fmt.Errorf("%w: invalid Range end %q", errInvalidInput, rawRange))
+				return
+			}
+			length = end - start + 1
+		}
+
+		data, total, err := h.svc.volumes.ReadFileRange(r.Context(), volID, ref, q.Get("path"), start, length)
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		if start >= total {
+			w.Header().Set("Content-Range", fmt.Sprintf("bytes */%d", total))
+			w.WriteHeader(http.StatusRequestedRangeNotSatisfiable)
+			return
+		}
+		w.Header().Set("Content-Type", "application/octet-stream")
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, start+int64(len(data))-1, total))
+		w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+		w.WriteHeader(http.StatusPartialContent)
+		_, _ = w.Write(data)
+		return
+	}
+
+	data, err := h.svc.volumes.ReadFile(r.Context(), volID, ref, q.Get("path"))
 	if err != nil {
 		writeError(w, err)
 		return
@@ -353,19 +445,27 @@ func (h *httpServer) handleWriteFile(w http.ResponseWriter, r *http.Request) {
 		}
 		mode = uint32(parsed)
 	}
-	data, err := io.ReadAll(r.Body)
+	mkdirParents, err := parseBoolQuery(r, "mkdir_parents", true)
 	if err != nil {
-		writeError(w, fmt.Errorf("%w: read request body: %v", errInvalidInput, err))
+		writeError(w, err)
 		return
 	}
-	br, err := h.svc.WriteFile(r.Context(), volume.VolumeID(r.PathValue("id")), q.Get("branch"), q.Get("path"), data, volume.WritePathOptions{
-		Mode: mode,
+	volID := volume.VolumeID(r.PathValue("id"))
+	branch, err := h.svc.resolveBranchOrDefault(r.Context(), volID, q.Get("branch"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	br, err := h.svc.volumes.WriteFileStream(r.Context(), volID, branch, q.Get("path"), r.Body, volume.WritePathOptions{
+		Mode:         mode,
+		MountID:      volume.MountID(strings.TrimSpace(r.Header.Get(api.HeaderMountID))),
+		MkdirParents: mkdirParents,
 	})
 	if err != nil {
 		writeError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, br)
+	writeJSON(w, http.StatusOK, branchToAPI(br))
 }
 
 func (h *httpServer) handleDeletePath(w http.ResponseWriter, r *http.Request) {
@@ -374,12 +474,213 @@ func (h *httpServer) handleDeletePath(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := r.URL.Query()
-	br, err := h.svc.DeletePath(r.Context(), volume.VolumeID(r.PathValue("id")), q.Get("branch"), q.Get("path"))
+	recursive, err := parseBoolQuery(r, "recursive", true)
 	if err != nil {
 		writeError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, br)
+	onlyDir, err := parseBoolQuery(r, "only_dir", false)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	onlyFile, err := parseBoolQuery(r, "only_file", false)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	volID := volume.VolumeID(r.PathValue("id"))
+	branch, err := h.svc.resolveBranchOrDefault(r.Context(), volID, q.Get("branch"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	br, err := h.svc.volumes.DeletePath(r.Context(), volID, branch, q.Get("path"), volume.DeletePathOptions{
+		MountID:   volume.MountID(strings.TrimSpace(r.Header.Get(api.HeaderMountID))),
+		Recursive: recursive,
+		OnlyDir:   onlyDir,
+		OnlyFile:  onlyFile,
+	})
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, branchToAPI(br))
+}
+
+func (h *httpServer) handleMkdir(w http.ResponseWriter, r *http.Request) {
+	if err := h.requireVolumes(); err != nil {
+		writeError(w, err)
+		return
+	}
+	var req api.MkdirRequest
+	if err := decodeJSON(w, r, &req, false); err != nil {
+		writeError(w, err)
+		return
+	}
+	volID := volume.VolumeID(r.PathValue("id"))
+	branch, err := h.svc.resolveBranchOrDefault(r.Context(), volID, req.Branch)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	attr, err := h.svc.volumes.Mkdir(r.Context(), volID, branch, req.Path, req.Mode, volume.MountID(strings.TrimSpace(r.Header.Get(api.HeaderMountID))))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, fileAttrToAPI(attr))
+}
+
+func (h *httpServer) handleSymlink(w http.ResponseWriter, r *http.Request) {
+	if err := h.requireVolumes(); err != nil {
+		writeError(w, err)
+		return
+	}
+	var req api.SymlinkRequest
+	if err := decodeJSON(w, r, &req, false); err != nil {
+		writeError(w, err)
+		return
+	}
+	volID := volume.VolumeID(r.PathValue("id"))
+	branch, err := h.svc.resolveBranchOrDefault(r.Context(), volID, req.Branch)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	attr, err := h.svc.volumes.Symlink(r.Context(), volID, branch, req.Path, req.Target, volume.MountID(strings.TrimSpace(r.Header.Get(api.HeaderMountID))))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, fileAttrToAPI(attr))
+}
+
+func (h *httpServer) handleRename(w http.ResponseWriter, r *http.Request) {
+	if err := h.requireVolumes(); err != nil {
+		writeError(w, err)
+		return
+	}
+	var req api.RenameRequest
+	if err := decodeJSON(w, r, &req, false); err != nil {
+		writeError(w, err)
+		return
+	}
+	volID := volume.VolumeID(r.PathValue("id"))
+	branch, err := h.svc.resolveBranchOrDefault(r.Context(), volID, req.Branch)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	if err := h.svc.volumes.Rename(r.Context(), volID, branch, req.OldPath, req.NewPath, volume.MountID(strings.TrimSpace(r.Header.Get(api.HeaderMountID)))); err != nil {
+		writeError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (h *httpServer) handleSetAttr(w http.ResponseWriter, r *http.Request) {
+	if err := h.requireVolumes(); err != nil {
+		writeError(w, err)
+		return
+	}
+	var req api.SetAttrRequest
+	if err := decodeJSON(w, r, &req, false); err != nil {
+		writeError(w, err)
+		return
+	}
+	volID := volume.VolumeID(r.PathValue("id"))
+	branch, err := h.svc.resolveBranchOrDefault(r.Context(), volID, req.Branch)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	attr, err := h.svc.volumes.SetAttr(r.Context(), volID, branch, req.Path, volume.SetAttrOptions{
+		MountID: volume.MountID(strings.TrimSpace(r.Header.Get(api.HeaderMountID))),
+		Mode:    req.Mode,
+		UID:     req.UID,
+		GID:     req.GID,
+		Mtime:   req.Mtime,
+		Size:    req.Size,
+	})
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, fileAttrToAPI(attr))
+}
+
+func (h *httpServer) handleAcquireMount(w http.ResponseWriter, r *http.Request) {
+	if err := h.requireVolumes(); err != nil {
+		writeError(w, err)
+		return
+	}
+	var req api.AcquireMountRequest
+	if err := decodeJSON(w, r, &req, true); err != nil {
+		writeError(w, err)
+		return
+	}
+	var ttl time.Duration
+	if raw := strings.TrimSpace(req.TTL); raw != "" {
+		parsed, err := time.ParseDuration(raw)
+		if err != nil {
+			writeError(w, fmt.Errorf("%w: invalid ttl %q: %v", errInvalidInput, raw, err))
+			return
+		}
+		ttl = parsed
+	}
+	m, err := h.svc.volumes.AcquireMount(r.Context(), volume.AcquireMountOptions{
+		VolumeID:   volume.VolumeID(r.PathValue("id")),
+		Branch:     req.Branch,
+		CommitID:   volume.CommitID(req.CommitID),
+		Mode:       volume.MountMode(req.Mode),
+		Mountpoint: req.Mountpoint,
+		TTL:        ttl,
+	})
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, mountToAPI(m))
+}
+
+func (h *httpServer) handleHeartbeatMount(w http.ResponseWriter, r *http.Request) {
+	if err := h.requireVolumes(); err != nil {
+		writeError(w, err)
+		return
+	}
+	var req api.HeartbeatMountRequest
+	if err := decodeJSON(w, r, &req, true); err != nil {
+		writeError(w, err)
+		return
+	}
+	var ttl time.Duration
+	if raw := strings.TrimSpace(req.TTL); raw != "" {
+		parsed, err := time.ParseDuration(raw)
+		if err != nil {
+			writeError(w, fmt.Errorf("%w: invalid ttl %q: %v", errInvalidInput, raw, err))
+			return
+		}
+		ttl = parsed
+	}
+	m, err := h.svc.volumes.HeartbeatMount(r.Context(), volume.VolumeID(r.PathValue("id")), volume.MountID(r.PathValue("mount_id")), ttl)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, mountToAPI(m))
+}
+
+func (h *httpServer) handleReleaseMount(w http.ResponseWriter, r *http.Request) {
+	if err := h.requireVolumes(); err != nil {
+		writeError(w, err)
+		return
+	}
+	if err := h.svc.volumes.ReleaseMount(r.Context(), volume.VolumeID(r.PathValue("id")), volume.MountID(r.PathValue("mount_id"))); err != nil {
+		writeError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (h *httpServer) handleListMounts(w http.ResponseWriter, r *http.Request) {

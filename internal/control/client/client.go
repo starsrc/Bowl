@@ -124,6 +124,10 @@ func (c *Client) buildURL(path string, query url.Values) string {
 }
 
 func (c *Client) doJSON(ctx context.Context, method, path string, query url.Values, reqBody any, respBody any) error {
+	return c.doJSONWithMount(ctx, method, path, query, "", reqBody, respBody)
+}
+
+func (c *Client) doJSONWithMount(ctx context.Context, method, path string, query url.Values, mountID string, reqBody any, respBody any) error {
 	if ctx == nil {
 		return errors.New("client: nil context")
 	}
@@ -143,6 +147,9 @@ func (c *Client) doJSON(ctx context.Context, method, path string, query url.Valu
 	req.Header.Set("Accept", "application/json")
 	if reqBody != nil {
 		req.Header.Set("Content-Type", "application/json")
+	}
+	if mountID != "" {
+		req.Header.Set(api.HeaderMountID, mountID)
 	}
 
 	resp, err := c.httpClient.Do(req)

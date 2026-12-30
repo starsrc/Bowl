@@ -5,14 +5,31 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/starsrc/bowl/internal/volume/fstree"
+	"github.com/starsrc/bowl/internal/pg"
 	"github.com/starsrc/bowl/internal/volume/metadata/sqlcgen"
 )
+
+type DiffKind string
+
+const (
+	DiffAdd    DiffKind = "add"
+	DiffModify DiffKind = "modify"
+	DiffDelete DiffKind = "delete"
+)
+
+type DiffEntry struct {
+	Path    string
+	Kind    DiffKind
+	OldKind Kind
+	NewKind Kind
+}
 
 type ConflictStrategy string
 
@@ -31,8 +48,6 @@ const (
 	ConflictTypeMismatch ConflictReason = "type_mismatch"
 )
 
-const mergeConflictPrefix = "volume: merge conflict"
-
 type Conflict struct {
 	Path   string
 	Reason ConflictReason
@@ -43,18 +58,14 @@ type ConflictError struct {
 }
 
 func (e *ConflictError) Error() string {
-	if e == nil || len(e.Conflicts) == 0 {
-		return mergeConflictPrefix
-	}
-	if len(e.Conflicts) == 1 {
-		c := e.Conflicts[0]
-		return fmt.Sprintf("%s: %s (%s)", mergeConflictPrefix, c.Path, c.Reason)
+	if len(e.Conflicts) == 0 {
+		return ErrConflict.Error()
 	}
 	parts := make([]string, len(e.Conflicts))
 	for i, c := range e.Conflicts {
 		parts[i] = fmt.Sprintf("%s (%s)", c.Path, c.Reason)
 	}
-	return fmt.Sprintf("%s: %d conflicts: %s", mergeConflictPrefix, len(e.Conflicts), strings.Join(parts, ", "))
+	return fmt.Sprintf("%s: %s", ErrConflict.Error(), strings.Join(parts, ", "))
 }
 
 func (e *ConflictError) Unwrap() error {
@@ -63,9 +74,9 @@ func (e *ConflictError) Unwrap() error {
 
 type MergeOptions struct {
 	Strategy      ConflictStrategy
-	NoFastForward bool
 	Message       string
 	Author        string
+	NoFastForward bool
 }
 
 type MergeResult struct {
@@ -74,634 +85,545 @@ type MergeResult struct {
 	AlreadyUpToDate bool
 }
 
-type mergeState struct {
-	vol          Volume
-	targetBranch string
-	ours         Commit
-	theirs       Commit
-	graph        commitGraph
-}
-
 func (s *Store) Diff(ctx context.Context, volID VolumeID, baseRef, targetRef, subpath string) ([]DiffEntry, error) {
-	if ctx == nil {
-		return nil, ErrNilContext
-	}
 	if err := ValidateVolumeID(volID); err != nil {
 		return nil, err
 	}
-	if err := validateRefInput(baseRef); err != nil {
-		return nil, err
+	if baseRef == "" || targetRef == "" {
+		return nil, fmt.Errorf("%w: refs must not be empty", ErrInvalidInput)
 	}
-	if err := validateRefInput(targetRef); err != nil {
-		return nil, err
-	}
-	normSubpath, err := normalizePath(subpath)
+	cleanSub, segs, err := normalizePath(subpath)
 	if err != nil {
 		return nil, err
 	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
 
-	var baseTreeID, targetTreeID fstree.TreeID
-	err = s.withReadTx(ctx, func(q *sqlcgen.Queries) error {
-		var err error
-		baseTreeID, err = resolveReadableTreeTx(ctx, q, volID, baseRef)
+	out := []DiffEntry{}
+	if err := pg.ReadTx(ctx, s.db, func(tx pgx.Tx) error {
+		q := sqlcgen.New(tx)
+		baseRoot, err := resolveReadableRootTx(ctx, q, volID, baseRef)
 		if err != nil {
 			return err
 		}
-		targetTreeID, err = resolveReadableTreeTx(ctx, q, volID, targetRef)
-		return err
-	})
-	if err != nil {
+		targetRoot, err := resolveReadableRootTx(ctx, q, volID, targetRef)
+		if err != nil {
+			return err
+		}
+		if baseRoot == targetRoot {
+			return nil
+		}
+		cache := make(map[string]treeNode)
+		if cleanSub == "/" {
+			return diffNodes(ctx, q, baseRoot, targetRoot, "/", cache, &out)
+		}
+		entryA, errA := lookupPath(ctx, q, baseRoot, segs, cache)
+		okA := errA == nil
+		if errA != nil && !errors.Is(errA, ErrNotFound) && !errors.Is(errA, ErrInvalidInput) {
+			return errA
+		}
+		entryB, errB := lookupPath(ctx, q, targetRoot, segs, cache)
+		okB := errB == nil
+		if errB != nil && !errors.Is(errB, ErrNotFound) && !errors.Is(errB, ErrInvalidInput) {
+			return errB
+		}
+		if !okA && !okB {
+			return nil
+		}
+		if !okA {
+			return emitSubtreeDiff(ctx, q, entryB, cleanSub, DiffAdd, cache, &out)
+		}
+		if !okB {
+			return emitSubtreeDiff(ctx, q, entryA, cleanSub, DiffDelete, cache, &out)
+		}
+		return diffEntries(ctx, q, entryA, entryB, cleanSub, cache, &out)
+	}); err != nil {
 		return nil, err
 	}
-	entries, err := s.trees.Diff(ctx, baseTreeID, targetTreeID, normSubpath)
-	if err != nil {
-		return nil, mapTreeErr(err)
-	}
-	return entries, nil
+	slices.SortFunc(out, func(a, b DiffEntry) int {
+		return cmp.Compare(a.Path, b.Path)
+	})
+	return out, nil
 }
 
 func (s *Store) Merge(ctx context.Context, volID VolumeID, targetBranch, sourceRef string, opts MergeOptions) (MergeResult, error) {
-	strategy, err := normalizeConflictStrategy(opts.Strategy)
-	if err != nil {
-		return MergeResult{}, err
-	}
-	opts.Strategy = strategy
-
-	st, err := s.loadMergeState(ctx, volID, targetBranch, sourceRef)
-	if err != nil {
-		return MergeResult{}, err
-	}
-	if st.ours.ID == st.theirs.ID || st.graph.isAncestorForScope(st.theirs.ID, st.ours.ID, "/") {
-		return MergeResult{Commit: st.ours, AlreadyUpToDate: true}, nil
-	}
-	if st.graph.isAncestorForScope(st.ours.ID, st.theirs.ID, "/") && !opts.NoFastForward {
-		if err := s.fastForward(ctx, st); err != nil {
-			return MergeResult{}, err
-		}
-		return MergeResult{Commit: st.theirs, FastForward: true}, nil
-	}
-	return s.threeWayMerge(ctx, st, "/", "", opts)
-}
-
-func (s *Store) MergeSubpath(ctx context.Context, volID VolumeID, targetBranch, sourceRef, subpath string, opts MergeOptions) (MergeResult, error) {
-	if ctx == nil {
-		return MergeResult{}, ErrNilContext
-	}
-	strategy, err := normalizeConflictStrategy(opts.Strategy)
-	if err != nil {
-		return MergeResult{}, err
-	}
-	opts.Strategy = strategy
-
-	normSubpath, err := normalizePath(subpath)
-	if err != nil {
-		return MergeResult{}, err
-	}
-	if subpath == "" || normSubpath == "/" {
-		return MergeResult{}, fmt.Errorf("%w: non-root subpath required", ErrInvalidInput)
-	}
-
-	st, err := s.loadMergeState(ctx, volID, targetBranch, sourceRef)
-	if err != nil {
-		return MergeResult{}, err
-	}
-	if st.ours.ID == st.theirs.ID || st.graph.isAncestorForScope(st.theirs.ID, st.ours.ID, normSubpath) {
-		return MergeResult{Commit: st.ours, AlreadyUpToDate: true}, nil
-	}
-	return s.threeWayMerge(ctx, st, normSubpath, normSubpath, opts)
-}
-
-func normalizeConflictStrategy(strategy ConflictStrategy) (ConflictStrategy, error) {
-	switch strategy {
-	case "":
-		return ConflictFail, nil
-	case ConflictFail, ConflictOurs, ConflictTheirs:
-		return strategy, nil
-	default:
-		return "", fmt.Errorf("%w: unknown conflict strategy %q", ErrInvalidInput, strategy)
-	}
-}
-
-func (s *Store) loadMergeState(ctx context.Context, volID VolumeID, targetBranch, sourceRef string) (mergeState, error) {
-	if ctx == nil {
-		return mergeState{}, ErrNilContext
-	}
 	if err := ValidateVolumeID(volID); err != nil {
-		return mergeState{}, err
+		return MergeResult{}, err
 	}
 	if err := ValidateRefName(targetBranch); err != nil {
-		return mergeState{}, err
+		return MergeResult{}, err
 	}
-	if err := validateRefInput(sourceRef); err != nil {
-		return mergeState{}, err
+	if sourceRef == "" {
+		return MergeResult{}, fmt.Errorf("%w: sourceRef must not be empty", ErrInvalidInput)
 	}
-	if err := ctx.Err(); err != nil {
-		return mergeState{}, err
+	strategy := opts.Strategy
+	if strategy == "" {
+		strategy = ConflictFail
+	}
+	if strategy != ConflictFail && strategy != ConflictOurs && strategy != ConflictTheirs {
+		return MergeResult{}, fmt.Errorf("%w: invalid conflict strategy %q", ErrInvalidInput, strategy)
 	}
 
+	commitID, err := newUUIDv7()
+	if err != nil {
+		return MergeResult{}, err
+	}
+	now := time.Now().UTC().UnixNano()
+
 	var (
-		volRow    sqlcgen.VolumeVolume
-		oursRow   sqlcgen.VolumeCommit
-		theirsRow sqlcgen.VolumeCommit
-		allRows   []sqlcgen.VolumeCommit
+		res       MergeResult
+		freedKeys []string
 	)
-	err := s.withReadTx(ctx, func(q *sqlcgen.Queries) error {
-		var err error
-		volRow, err = q.GetVolume(ctx, string(volID))
+	if err := pg.WriteTx(ctx, s.db, func(tx pgx.Tx) error {
+		q := sqlcgen.New(tx)
+		vol, err := q.GetVolumeForShare(ctx, string(volID))
 		if err != nil {
 			return mapNotFoundErr(err)
 		}
-		targetBranchRow, err := q.GetBranch(ctx, sqlcgen.GetBranchParams{
+		if err := assertWriter(ctx, q, volID, targetBranch, "", now); err != nil {
+			return err
+		}
+		b, err := q.GetBranchForUpdate(ctx, sqlcgen.GetBranchForUpdateParams{
 			VolumeID: string(volID),
 			Name:     targetBranch,
 		})
 		if err != nil {
 			return mapNotFoundErr(err)
 		}
-		if targetBranchRow.UpperTreeID != "" {
-			return fmt.Errorf("%w: target branch %q has uncommitted upper changes", ErrUpperDirty, targetBranch)
-		}
-		if err := ensureNoActiveBranchRWMountTx(ctx, q, volID, targetBranch, s.nowUnixNano()); err != nil {
-			return err
-		}
-		oursRow, err = q.GetCommit(ctx, sqlcgen.GetCommitParams{
+		oursRow, err := q.GetCommit(ctx, sqlcgen.GetCommitParams{
 			VolumeID: string(volID),
-			ID:       targetBranchRow.CommitID,
+			ID:       b.CommitID,
 		})
 		if err != nil {
 			return mapNotFoundErr(err)
 		}
-		if srcBranchRow, err := q.GetBranch(ctx, sqlcgen.GetBranchParams{
-			VolumeID: string(volID),
-			Name:     sourceRef,
-		}); err == nil {
-			if srcBranchRow.UpperTreeID != "" {
-				return fmt.Errorf("%w: source branch %q has uncommitted upper changes", ErrUpperDirty, sourceRef)
+		if b.WorkRootHash != oursRow.RootHash {
+			return ErrDirtyWorkingTree
+		}
+		theirsRow, err := resolveCommitTx(ctx, q, volID, sourceRef)
+		if err != nil {
+			return err
+		}
+
+		allRows, err := q.ListVolumeCommits(ctx, string(volID))
+		if err != nil {
+			return err
+		}
+		byID := make(map[CommitID]sqlcgen.ListVolumeCommitsRow, len(allRows))
+		for _, r := range allRows {
+			byID[CommitID(r.ID)] = r
+		}
+
+		oursID := CommitID(oursRow.ID)
+		theirsID := CommitID(theirsRow.ID)
+		oursAnc := ancestorsOf(byID, oursID)
+		if _, ok := oursAnc[theirsID]; oursID == theirsID || ok {
+			res = MergeResult{Commit: commitFromGetRow(oursRow), AlreadyUpToDate: true}
+			return nil
+		}
+
+		theirsAnc := ancestorsOf(byID, theirsID)
+		if _, ok := theirsAnc[oursID]; ok && !opts.NoFastForward {
+			if err := checkQuota(vol.MaxBytes, vol.MaxFiles, theirsRow.SubtreeBytes, theirsRow.SubtreeFiles); err != nil {
+				return err
 			}
-		} else if !errors.Is(err, pgx.ErrNoRows) {
-			return err
+			if err := q.IncTreeNodeRefs(ctx, []string{theirsRow.RootHash}); err != nil {
+				return err
+			}
+			if _, err := q.UpdateBranchHead(ctx, sqlcgen.UpdateBranchHeadParams{
+				VolumeID:     string(volID),
+				Name:         targetBranch,
+				CommitID:     theirsRow.ID,
+				WorkRootHash: theirsRow.RootHash,
+				UpdatedAtNs:  now,
+			}); err != nil {
+				return err
+			}
+			freedKeys, err = decTreeNodes(ctx, q, []string{b.WorkRootHash})
+			if err != nil {
+				return err
+			}
+			res = MergeResult{Commit: commitFromGetRow(theirsRow), FastForward: true}
+			return nil
 		}
-		theirsRow, err = resolveRefTx(ctx, q, volID, sourceRef)
-		if err != nil {
-			return err
+
+		common := make(map[CommitID]struct{})
+		for id := range oursAnc {
+			if _, ok := theirsAnc[id]; ok {
+				common[id] = struct{}{}
+			}
 		}
-		allRows, err = q.ListVolumeCommits(ctx, string(volID))
-		return err
-	})
-	if err != nil {
-		return mergeState{}, err
-	}
-	return mergeState{
-		vol:          volumeFromRow(volRow),
-		targetBranch: targetBranch,
-		ours:         commitFromRow(oursRow),
-		theirs:       commitFromRow(theirsRow),
-		graph:        indexCommits(allRows),
-	}, nil
-}
-
-func (s *Store) fastForward(ctx context.Context, st mergeState) error {
-	var expiredReclaim []string
-	err := s.withWriteTx(ctx, func(q *sqlcgen.Queries) error {
-		if _, err := q.GetVolumeForUpdate(ctx, string(st.vol.ID)); err != nil {
-			return mapNotFoundErr(err)
+		if len(common) == 0 {
+			return fmt.Errorf("%w: no common ancestor", ErrNotFound)
 		}
-		now := s.nowUnixNano()
-		var err error
-		expiredReclaim, err = expireMountsAndCollectUnreferencedTx(ctx, q, now)
-		if err != nil {
-			return err
-		}
-		branchRow, err := q.GetBranchForUpdate(ctx, sqlcgen.GetBranchForUpdateParams{
-			VolumeID: string(st.vol.ID),
-			Name:     st.targetBranch,
-		})
-		if err != nil {
-			return mapNotFoundErr(err)
-		}
-		if err := ensureNoActiveBranchRWMountTx(ctx, q, st.vol.ID, st.targetBranch, now); err != nil {
-			return err
-		}
-		if branchRow.UpperTreeID != "" {
-			return fmt.Errorf("%w: target branch %q has uncommitted upper changes", ErrUpperDirty, st.targetBranch)
-		}
-		if err := checkBranchHead(st.targetBranch, branchRow.CommitID, st.ours.ID); err != nil {
-			return err
-		}
-		_, err = q.UpdateBranchHead(ctx, sqlcgen.UpdateBranchHeadParams{
-			VolumeID:    string(st.vol.ID),
-			Name:        st.targetBranch,
-			CommitID:    string(st.theirs.ID),
-			UpdatedAtNs: now,
-		})
-		return err
-	})
-	if err != nil {
-		return err
-	}
-	s.reclaimTreesBestEffort(ctx, expiredReclaim)
-	return nil
-}
-
-func (s *Store) threeWayMerge(ctx context.Context, st mergeState, scope, mergedSubpath string, opts MergeOptions) (MergeResult, error) {
-	p := newMergePlanner(s.trees, st, scope)
-	if err := p.collectChanges(ctx); err != nil {
-		return MergeResult{}, err
-	}
-	if err := p.detectConflicts(ctx); err != nil {
-		return MergeResult{}, err
-	}
-	if len(p.conflicts) > 0 && opts.Strategy == ConflictFail {
-		return MergeResult{}, p.conflictError()
-	}
-	plan, err := p.buildPlan(ctx, opts.Strategy)
-	if err != nil {
-		return MergeResult{}, err
-	}
-	if mergedSubpath != "" && len(p.conflicts) == 0 && plan.empty() {
-		return MergeResult{Commit: st.ours, AlreadyUpToDate: true}, nil
-	}
-
-	u, err := s.openTempUpperFromCommit(ctx, st.vol, st.ours)
-	if err != nil {
-		return MergeResult{}, err
-	}
-	defer s.closeTempUpper(ctx, u)
-
-	if err := s.applyMergePlan(ctx, st.theirs.TreeID, u, plan); err != nil {
-		return MergeResult{}, err
-	}
-	commit, err := s.commitTempLayer(ctx, commitTreeParams{
-		volumeID:       st.vol.ID,
-		branch:         st.targetBranch,
-		upper:          u,
-		expectedParent: st.ours.ID,
-		secondParent:   st.theirs.ID,
-		mergedSubpath:  mergedSubpath,
-		message:        opts.Message,
-		author:         opts.Author,
-	})
-	if err != nil {
-		return MergeResult{}, err
-	}
-	return MergeResult{Commit: commit}, nil
-}
-
-type scopeDiffPair struct {
-	scope  string
-	ours   map[string]fstree.DiffEntry
-	theirs map[string]fstree.DiffEntry
-}
-
-type diffCacheKey struct {
-	baseID CommitID
-	scope  string
-}
-
-type pathChange struct {
-	hasOurs   bool
-	ours      fstree.DiffEntry
-	hasTheirs bool
-	theirs    fstree.DiffEntry
-}
-
-type mergePlan struct {
-	upserts []string
-	deletes []string
-}
-
-func (m mergePlan) empty() bool {
-	return len(m.upserts) == 0 && len(m.deletes) == 0
-}
-
-type mergePlanner struct {
-	trees treeStore
-	ours   Commit
-	theirs Commit
-	graph  commitGraph
-	scope  string
-
-	diffs  map[diffCacheKey]*scopeDiffPair
-	byBase map[CommitID][]*scopeDiffPair
-
-	changes      map[string]pathChange
-	changedPaths []string
-
-	conflicts             map[string]ConflictReason
-	typeMismatchAncestors map[string]struct{}
-	theirsAncestorUpserts map[string]struct{}
-}
-
-func newMergePlanner(trees treeStore, st mergeState, scope string) *mergePlanner {
-	return &mergePlanner{
-		trees:                 trees,
-		ours:                  st.ours,
-		theirs:                st.theirs,
-		graph:                 st.graph,
-		scope:                 scope,
-		diffs:                 make(map[diffCacheKey]*scopeDiffPair),
-		byBase:                make(map[CommitID][]*scopeDiffPair),
-		conflicts:             make(map[string]ConflictReason),
-		typeMismatchAncestors: make(map[string]struct{}),
-		theirsAncestorUpserts: make(map[string]struct{}),
-	}
-}
-
-func (p *mergePlanner) scopeDiff(ctx context.Context, baseID CommitID, scope string) (*scopeDiffPair, error) {
-	key := diffCacheKey{baseID: baseID, scope: scope}
-	if pair, ok := p.diffs[key]; ok {
-		return pair, nil
-	}
-	base, ok := p.graph[baseID]
-	if !ok {
-		return nil, fmt.Errorf("%w: base commit %s missing", ErrNotFound, baseID)
-	}
-	oursEntries, err := p.trees.Diff(ctx, base.TreeID, p.ours.TreeID, scope)
-	if err != nil {
-		return nil, mapTreeErr(err)
-	}
-	theirsEntries, err := p.trees.Diff(ctx, base.TreeID, p.theirs.TreeID, scope)
-	if err != nil {
-		return nil, mapTreeErr(err)
-	}
-	pair := &scopeDiffPair{
-		scope:  scope,
-		ours:   indexDiffEntries(oursEntries),
-		theirs: indexDiffEntries(theirsEntries),
-	}
-	p.diffs[key] = pair
-	p.byBase[baseID] = append(p.byBase[baseID], pair)
-	return pair, nil
-}
-
-func (p *mergePlanner) collectChanges(ctx context.Context) error {
-	scopes := append([]string{p.scope}, p.graph.subpathMergeScopes(p.ours.ID, p.theirs.ID, p.scope)...)
-	candidates := make(map[string]struct{})
-	for _, sc := range scopes {
-		baseID, err := p.graph.lcaForPath(p.ours.ID, p.theirs.ID, sc)
-		if err != nil {
-			return err
-		}
-		pair, err := p.scopeDiff(ctx, baseID, sc)
-		if err != nil {
-			return err
-		}
-		for _, entries := range []map[string]fstree.DiffEntry{pair.ours, pair.theirs} {
-			for path := range entries {
-				if pathCoveredByScope(path, p.scope) {
-					candidates[path] = struct{}{}
+		dominated := make(map[CommitID]struct{})
+		for y := range common {
+			for x := range ancestorsOf(byID, y) {
+				if _, inCommon := common[x]; inCommon && x != y {
+					dominated[x] = struct{}{}
 				}
 			}
 		}
-	}
+		var baseRow sqlcgen.ListVolumeCommitsRow
+		hasBase := false
+		for id := range common {
+			if _, dom := dominated[id]; dom {
+				continue
+			}
+			cand := byID[id]
+			if !hasBase || cand.CreatedAtNs > baseRow.CreatedAtNs || (cand.CreatedAtNs == baseRow.CreatedAtNs && cand.ID > baseRow.ID) {
+				baseRow = cand
+				hasBase = true
+			}
+		}
 
-	p.changes = make(map[string]pathChange, len(candidates))
-	for _, path := range sortedKeys(candidates) {
-		ch, ok, err := p.changeAt(ctx, path)
+		cache := make(map[string]treeNode)
+		newNodes := make(map[string]treeNode)
+		var conflicts []Conflict
+		mergedHash, err := mergeTreeNodes(ctx, q, baseRow.RootHash, oursRow.RootHash, theirsRow.RootHash, "/", strategy, cache, newNodes, &conflicts)
 		if err != nil {
 			return err
 		}
-		if ok {
-			p.changes[path] = ch
+		if len(conflicts) > 0 && strategy == ConflictFail {
+			slices.SortFunc(conflicts, func(a, b Conflict) int {
+				return cmp.Compare(a.Path, b.Path)
+			})
+			return &ConflictError{Conflicts: conflicts}
+		}
+
+		mergedRoot, err := loadTreeNode(ctx, q, mergedHash, cache)
+		if err != nil {
+			return err
+		}
+		if err := checkQuota(vol.MaxBytes, vol.MaxFiles, mergedRoot.SubtreeBytes, mergedRoot.SubtreeFiles); err != nil {
+			return err
+		}
+		if err := upsertTree(ctx, q, mergedHash, newNodes); err != nil {
+			return err
+		}
+		if err := q.IncTreeNodeRefs(ctx, []string{mergedHash}); err != nil {
+			return err
+		}
+		commitRow, err := q.InsertCommit(ctx, sqlcgen.InsertCommitParams{
+			ID:          commitID,
+			VolumeID:    string(volID),
+			RootHash:    mergedHash,
+			ParentIDs:   []string{oursRow.ID, theirsRow.ID},
+			Message:     opts.Message,
+			Author:      opts.Author,
+			CreatedAtNs: now,
+		})
+		if err != nil {
+			return err
+		}
+		if _, err := q.UpdateBranchHead(ctx, sqlcgen.UpdateBranchHeadParams{
+			VolumeID:     string(volID),
+			Name:         targetBranch,
+			CommitID:     commitID,
+			WorkRootHash: mergedHash,
+			UpdatedAtNs:  now,
+		}); err != nil {
+			return err
+		}
+		freedKeys, err = decTreeNodes(ctx, q, []string{b.WorkRootHash})
+		if err != nil {
+			return err
+		}
+		res = MergeResult{
+			Commit: Commit{
+				ID:        CommitID(commitRow.ID),
+				VolumeID:  VolumeID(commitRow.VolumeID),
+				ParentIDs: toCommitIDs(commitRow.ParentIDs),
+				Message:   commitRow.Message,
+				Author:    commitRow.Author,
+				Usage:     Usage{Bytes: mergedRoot.SubtreeBytes, Files: mergedRoot.SubtreeFiles},
+				CreatedAt: time.Unix(0, commitRow.CreatedAtNs).UTC(),
+			},
+		}
+		return nil
+	}); err != nil {
+		return MergeResult{}, err
+	}
+	if err := s.deleteObjects(ctx, freedKeys); err != nil {
+		return MergeResult{}, err
+	}
+	return res, nil
+}
+
+func diffNodes(ctx context.Context, q *sqlcgen.Queries, hashA, hashB, prefix string, cache map[string]treeNode, out *[]DiffEntry) error {
+	if hashA == hashB {
+		return nil
+	}
+	nodeA, err := loadTreeNode(ctx, q, hashA, cache)
+	if err != nil {
+		return err
+	}
+	nodeB, err := loadTreeNode(ctx, q, hashB, cache)
+	if err != nil {
+		return err
+	}
+	i, j := 0, 0
+	for i < len(nodeA.Entries) || j < len(nodeB.Entries) {
+		switch {
+		case j >= len(nodeB.Entries) || (i < len(nodeA.Entries) && nodeA.Entries[i].Name < nodeB.Entries[j].Name):
+			e := nodeA.Entries[i]
+			if err := emitSubtreeDiff(ctx, q, e, joinPath(prefix, e.Name), DiffDelete, cache, out); err != nil {
+				return err
+			}
+			i++
+		case i >= len(nodeA.Entries) || nodeB.Entries[j].Name < nodeA.Entries[i].Name:
+			e := nodeB.Entries[j]
+			if err := emitSubtreeDiff(ctx, q, e, joinPath(prefix, e.Name), DiffAdd, cache, out); err != nil {
+				return err
+			}
+			j++
+		default:
+			a, b := nodeA.Entries[i], nodeB.Entries[j]
+			if err := diffEntries(ctx, q, a, b, joinPath(prefix, a.Name), cache, out); err != nil {
+				return err
+			}
+			i++
+			j++
 		}
 	}
-	p.changedPaths = sortedKeys(p.changes)
 	return nil
 }
 
-func (p *mergePlanner) changeAt(ctx context.Context, path string) (pathChange, bool, error) {
-	baseID, err := p.graph.lcaForPath(p.ours.ID, p.theirs.ID, path)
-	if err != nil {
-		return pathChange{}, false, err
-	}
-	var pair *scopeDiffPair
-	for _, candidate := range p.byBase[baseID] {
-		if pathCoveredByScope(path, candidate.scope) {
-			pair = candidate
-			break
-		}
-	}
-	if pair == nil {
-		if pair, err = p.scopeDiff(ctx, baseID, path); err != nil {
-			return pathChange{}, false, err
-		}
-	}
-	oursEntry, hasOurs := pair.ours[path]
-	theirsEntry, hasTheirs := pair.theirs[path]
-	if !hasOurs && !hasTheirs {
-		return pathChange{}, false, nil
-	}
-	return pathChange{hasOurs: hasOurs, ours: oursEntry, hasTheirs: hasTheirs, theirs: theirsEntry}, true, nil
-}
-
-func (p *mergePlanner) detectConflicts(ctx context.Context) error {
-	for _, path := range p.changedPaths {
-		ch := p.changes[path]
-		if !ch.hasOurs || !ch.hasTheirs {
-			continue
-		}
-		reason, conflict, err := p.classifyDualChange(ctx, path, ch.ours, ch.theirs)
-		if err != nil {
-			return err
-		}
-		if conflict {
-			p.conflicts[path] = reason
-			if reason == ConflictTypeMismatch {
-				p.typeMismatchAncestors[path] = struct{}{}
-			}
-		}
-	}
-
-	oursNonDir := make(map[string]bool)
-	theirsNonDir := make(map[string]bool)
-	for _, path := range p.changedPaths {
-		ch := p.changes[path]
-		if ch.hasTheirs && ch.theirs.Kind != fstree.DiffDeleted {
-			if err := p.markNonDirAncestors(ctx, p.ours.TreeID, oursNonDir, path, false); err != nil {
+func diffEntries(ctx context.Context, q *sqlcgen.Queries, a, b Entry, p string, cache map[string]treeNode, out *[]DiffEntry) error {
+	if a.Kind != b.Kind {
+		*out = append(*out, DiffEntry{Path: p, Kind: DiffModify, OldKind: a.Kind, NewKind: b.Kind})
+		if a.Kind == KindDir {
+			if err := emitDirChildrenDiff(ctx, q, a.NodeHash, p, DiffDelete, cache, out); err != nil {
 				return err
 			}
 		}
-		if ch.hasOurs && ch.ours.Kind != fstree.DiffDeleted {
-			if err := p.markNonDirAncestors(ctx, p.theirs.TreeID, theirsNonDir, path, true); err != nil {
+		if b.Kind == KindDir {
+			if err := emitDirChildrenDiff(ctx, q, b.NodeHash, p, DiffAdd, cache, out); err != nil {
 				return err
 			}
 		}
+		return nil
+	}
+	if a.Kind == KindDir {
+		if a.Mode != b.Mode || a.UID != b.UID || a.GID != b.GID {
+			*out = append(*out, DiffEntry{Path: p, Kind: DiffModify, OldKind: KindDir, NewKind: KindDir})
+		}
+		return diffNodes(ctx, q, a.NodeHash, b.NodeHash, p, cache, out)
+	}
+	if !entrySemanticEqual(a, b) {
+		*out = append(*out, DiffEntry{Path: p, Kind: DiffModify, OldKind: a.Kind, NewKind: b.Kind})
 	}
 	return nil
 }
 
-func (p *mergePlanner) markNonDirAncestors(ctx context.Context, treeID fstree.TreeID, cache map[string]bool, path string, scoped bool) error {
-	for _, anc := range strictAncestors(path) {
-		if scoped && !pathCoveredByScope(anc, p.scope) {
-			continue
-		}
-		nonDir, err := p.isNonDir(ctx, treeID, cache, anc)
-		if err != nil {
+func emitSubtreeDiff(ctx context.Context, q *sqlcgen.Queries, e Entry, p string, kind DiffKind, cache map[string]treeNode, out *[]DiffEntry) error {
+	de := DiffEntry{Path: p, Kind: kind}
+	if kind == DiffAdd {
+		de.NewKind = e.Kind
+	} else {
+		de.OldKind = e.Kind
+	}
+	*out = append(*out, de)
+	if e.Kind == KindDir {
+		return emitDirChildrenDiff(ctx, q, e.NodeHash, p, kind, cache, out)
+	}
+	return nil
+}
+
+func emitDirChildrenDiff(ctx context.Context, q *sqlcgen.Queries, nodeHash, prefix string, kind DiffKind, cache map[string]treeNode, out *[]DiffEntry) error {
+	n, err := loadTreeNode(ctx, q, nodeHash, cache)
+	if err != nil {
+		return err
+	}
+	for _, e := range n.Entries {
+		if err := emitSubtreeDiff(ctx, q, e, joinPath(prefix, e.Name), kind, cache, out); err != nil {
 			return err
 		}
-		if nonDir {
-			p.conflicts[anc] = ConflictTypeMismatch
-			p.typeMismatchAncestors[anc] = struct{}{}
-			p.theirsAncestorUpserts[anc] = struct{}{}
-		}
 	}
 	return nil
 }
 
-func (p *mergePlanner) isNonDir(ctx context.Context, treeID fstree.TreeID, cache map[string]bool, path string) (bool, error) {
-	if v, ok := cache[path]; ok {
-		return v, nil
+func mergeTreeNodes(
+	ctx context.Context,
+	q *sqlcgen.Queries,
+	baseHash, oursHash, theirsHash, prefix string,
+	strategy ConflictStrategy,
+	cache map[string]treeNode,
+	newNodes map[string]treeNode,
+	conflicts *[]Conflict,
+) (string, error) {
+	if oursHash == theirsHash {
+		return oursHash, nil
 	}
-	attr, err := p.trees.ResolvePath(ctx, treeID, path, false)
-	if isMissingPathErr(err) {
-		cache[path] = false
-		return false, nil
+	if baseHash == oursHash {
+		return theirsHash, nil
 	}
+	if baseHash == theirsHash {
+		return oursHash, nil
+	}
+
+	baseNode, err := loadTreeNode(ctx, q, baseHash, cache)
 	if err != nil {
-		return false, mapTreeErr(err)
+		return "", err
 	}
-	v := attr.Kind != fstree.KindDir
-	cache[path] = v
-	return v, nil
-}
-
-func (p *mergePlanner) conflictError() *ConflictError {
-	conflicts := make([]Conflict, 0, len(p.conflicts))
-	for path, reason := range p.conflicts {
-		conflicts = append(conflicts, Conflict{Path: path, Reason: reason})
+	oursNode, err := loadTreeNode(ctx, q, oursHash, cache)
+	if err != nil {
+		return "", err
 	}
-	slices.SortFunc(conflicts, func(a, b Conflict) int {
-		return cmp.Compare(a.Path, b.Path)
-	})
-	return &ConflictError{Conflicts: conflicts}
-}
-
-func (p *mergePlanner) underMismatchAncestor(path string) bool {
-	for _, anc := range strictAncestors(path) {
-		if _, ok := p.typeMismatchAncestors[anc]; ok {
-			return true
-		}
+	theirsNode, err := loadTreeNode(ctx, q, theirsHash, cache)
+	if err != nil {
+		return "", err
 	}
-	return false
-}
 
-func (p *mergePlanner) buildPlan(ctx context.Context, strategy ConflictStrategy) (mergePlan, error) {
-	upserts := make(map[string]struct{})
-	deletes := make(map[string]struct{})
-	for _, path := range p.changedPaths {
-		ch := p.changes[path]
-		_, conflicted := p.conflicts[path]
-		if conflicted || p.underMismatchAncestor(path) {
-			if strategy == ConflictOurs || !ch.hasTheirs {
-				continue
-			}
-		} else if !ch.hasTheirs || ch.hasOurs {
+	baseMap := make(map[string]Entry, len(baseNode.Entries))
+	oursMap := make(map[string]Entry, len(oursNode.Entries))
+	theirsMap := make(map[string]Entry, len(theirsNode.Entries))
+	nameSet := make(map[string]struct{}, len(baseNode.Entries)+len(oursNode.Entries)+len(theirsNode.Entries))
+	for _, e := range baseNode.Entries {
+		baseMap[e.Name] = e
+		nameSet[e.Name] = struct{}{}
+	}
+	for _, e := range oursNode.Entries {
+		oursMap[e.Name] = e
+		nameSet[e.Name] = struct{}{}
+	}
+	for _, e := range theirsNode.Entries {
+		theirsMap[e.Name] = e
+		nameSet[e.Name] = struct{}{}
+	}
+
+	var mergedEntries []Entry
+	for _, name := range slices.Sorted(maps.Keys(nameSet)) {
+		childPath := joinPath(prefix, name)
+		b, hasB := baseMap[name]
+		o, hasO := oursMap[name]
+		t, hasT := theirsMap[name]
+
+		if !hasO && !hasT {
 			continue
 		}
-		if ch.theirs.Kind == fstree.DiffDeleted {
-			deletes[path] = struct{}{}
-		} else {
-			upserts[path] = struct{}{}
+		if hasO && hasT && entrySemanticEqual(o, t) {
+			mergedEntries = append(mergedEntries, o)
+			continue
 		}
-	}
-
-	if strategy == ConflictTheirs {
-		for anc := range p.theirsAncestorUpserts {
-			_, err := p.trees.ResolvePath(ctx, p.theirs.TreeID, anc, false)
-			if isMissingPathErr(err) {
-				continue
+		if hasO && hasT && o.Kind == KindDir && t.Kind == KindDir {
+			bDirHash := emptyTreeNode.Hash
+			if hasB && b.Kind == KindDir {
+				bDirHash = b.NodeHash
 			}
+			chosen := o
+			if hasB && b.Kind == KindDir {
+				oMetaSame := o.Mode == b.Mode && o.UID == b.UID && o.GID == b.GID
+				tMetaSame := t.Mode == b.Mode && t.UID == b.UID && t.GID == b.GID
+				if oMetaSame && !tMetaSame {
+					chosen = t
+				} else if !oMetaSame && !tMetaSame && (o.Mode != t.Mode || o.UID != t.UID || o.GID != t.GID) {
+					*conflicts = append(*conflicts, Conflict{Path: childPath, Reason: ConflictBothModified})
+					if strategy == ConflictTheirs {
+						chosen = t
+					}
+				}
+			} else if o.Mode != t.Mode || o.UID != t.UID || o.GID != t.GID {
+				*conflicts = append(*conflicts, Conflict{Path: childPath, Reason: ConflictBothAdded})
+				if strategy == ConflictTheirs {
+					chosen = t
+				}
+			}
+			subHash, err := mergeTreeNodes(ctx, q, bDirHash, o.NodeHash, t.NodeHash, childPath, strategy, cache, newNodes, conflicts)
 			if err != nil {
-				return mergePlan{}, mapTreeErr(err)
+				return "", err
 			}
-			upserts[anc] = struct{}{}
-			delete(deletes, anc)
+			chosen.NodeHash = subHash
+			mergedEntries = append(mergedEntries, chosen)
+			continue
+		}
+
+		oursUnchanged := (!hasB && !hasO) || (hasB && hasO && entrySemanticEqual(b, o))
+		theirsUnchanged := (!hasB && !hasT) || (hasB && hasT && entrySemanticEqual(b, t))
+		if oursUnchanged {
+			if hasT {
+				mergedEntries = append(mergedEntries, t)
+			}
+			continue
+		}
+		if theirsUnchanged {
+			if hasO {
+				mergedEntries = append(mergedEntries, o)
+			}
+			continue
+		}
+
+		var reason ConflictReason
+		switch {
+		case !hasO || !hasT:
+			reason = ConflictModifyDelete
+		case o.Kind != t.Kind:
+			reason = ConflictTypeMismatch
+		case !hasB:
+			reason = ConflictBothAdded
+		default:
+			reason = ConflictBothModified
+		}
+		*conflicts = append(*conflicts, Conflict{Path: childPath, Reason: reason})
+		if strategy == ConflictTheirs {
+			if hasT {
+				mergedEntries = append(mergedEntries, t)
+			}
+		} else if hasO {
+			mergedEntries = append(mergedEntries, o)
 		}
 	}
 
-	plan := mergePlan{upserts: sortedKeys(upserts), deletes: sortedKeys(deletes)}
-	slices.SortFunc(plan.deletes, func(a, b string) int {
-		if da, db := pathDepth(a), pathDepth(b); da != db {
-			return cmp.Compare(db, da)
-		}
-		return cmp.Compare(b, a)
-	})
-	slices.SortFunc(plan.upserts, func(a, b string) int {
-		if da, db := pathDepth(a), pathDepth(b); da != db {
-			return cmp.Compare(da, db)
-		}
-		return cmp.Compare(a, b)
-	})
-	return plan, nil
-}
-
-func (p *mergePlanner) classifyDualChange(ctx context.Context, path string, oursEntry, theirsEntry fstree.DiffEntry) (ConflictReason, bool, error) {
-	if oursEntry.Kind == fstree.DiffDeleted && theirsEntry.Kind == fstree.DiffDeleted {
-		return "", false, nil
+	if err := loadChildNodes(ctx, q, mergedEntries, cache); err != nil {
+		return "", err
 	}
-	if oursEntry.Kind == fstree.DiffDeleted || theirsEntry.Kind == fstree.DiffDeleted {
-		return ConflictModifyDelete, true, nil
-	}
-	if oursEntry.NewKind != theirsEntry.NewKind {
-		return ConflictTypeMismatch, true, nil
-	}
-	same, err := entriesIdenticalAtPath(ctx, p.trees, p.ours.TreeID, p.theirs.TreeID, path, oursEntry.NewKind)
+	node, err := buildTreeNode(mergedEntries, cache)
 	if err != nil {
-		return "", false, err
+		return "", err
 	}
-	if same {
-		return "", false, nil
-	}
-	if oursEntry.Kind == fstree.DiffAdded && theirsEntry.Kind == fstree.DiffAdded {
-		return ConflictBothAdded, true, nil
-	}
-	return ConflictBothModified, true, nil
+	cache[node.Hash] = node
+	newNodes[node.Hash] = node
+	return node.Hash, nil
 }
 
-func isMissingPathErr(err error) bool {
-	return errors.Is(err, fstree.ErrNotFound) || errors.Is(err, fstree.ErrNotDir)
+func entrySemanticEqual(a, b Entry) bool {
+	if a.Kind != b.Kind || a.Mode != b.Mode || a.UID != b.UID || a.GID != b.GID {
+		return false
+	}
+	switch a.Kind {
+	case KindDir:
+		return a.NodeHash == b.NodeHash
+	case KindRegular:
+		return a.ContentHash == b.ContentHash
+	case KindSymlink:
+		return a.SymlinkTarget == b.SymlinkTarget
+	default:
+		return true
+	}
 }
 
-func indexDiffEntries(entries []fstree.DiffEntry) map[string]fstree.DiffEntry {
-	out := make(map[string]fstree.DiffEntry, len(entries))
-	for _, e := range entries {
-		out[e.Path] = e
+func ancestorsOf(byID map[CommitID]sqlcgen.ListVolumeCommitsRow, start CommitID) map[CommitID]struct{} {
+	visited := map[CommitID]struct{}{start: {}}
+	queue := []CommitID{start}
+	for len(queue) > 0 {
+		id := queue[0]
+		queue = queue[1:]
+		row, ok := byID[id]
+		if !ok {
+			continue
+		}
+		for _, raw := range row.ParentIDs {
+			pid := CommitID(raw)
+			if _, seen := visited[pid]; !seen {
+				visited[pid] = struct{}{}
+				queue = append(queue, pid)
+			}
+		}
 	}
-	return out
+	return visited
 }
 
-func sortedKeys[V any](m map[string]V) []string {
-	out := make([]string, 0, len(m))
-	for k := range m {
-		out = append(out, k)
+func joinPath(prefix, name string) string {
+	if prefix == "/" {
+		return "/" + name
 	}
-	slices.Sort(out)
-	return out
-}
-
-func strictAncestors(p string) []string {
-	if p == "" || p == "/" {
-		return nil
-	}
-	parts := strings.Split(p[1:], "/")
-	if len(parts) <= 1 {
-		return nil
-	}
-	out := make([]string, 0, len(parts)-1)
-	var cur strings.Builder
-	for _, part := range parts[:len(parts)-1] {
-		cur.WriteString("/" + part)
-		out = append(out, cur.String())
-	}
-	return out
-}
-
-func pathDepth(p string) int {
-	if p == "" || p == "/" {
-		return 0
-	}
-	return strings.Count(p, "/")
+	return prefix + "/" + name
 }

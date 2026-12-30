@@ -60,7 +60,6 @@ var envBindings = []envBinding{
 	{key: "objectstore.max_object_size", envNames: []string{"BOWL_OBJECTSTORE_MAX_OBJECT_SIZE"}, kind: kindInt64},
 
 	{key: "volume.default_max_bytes", envNames: []string{"BOWL_VOLUME_DEFAULT_MAX_BYTES"}, kind: kindInt64},
-	{key: "volume.pending_delete_grace", envNames: []string{"BOWL_VOLUME_PENDING_DELETE_GRACE"}, kind: kindDuration},
 
 	{key: "layer.cache_dir", envNames: []string{"BOWL_LAYER_CACHE_DIR"}, kind: kindString},
 
@@ -281,7 +280,6 @@ func setDefaults(v *viper.Viper, d Config) {
 	v.SetDefault("objectstore.max_object_size", d.ObjectStore.MaxObjectSize)
 
 	v.SetDefault("volume.default_max_bytes", d.Volume.DefaultMaxBytes)
-	v.SetDefault("volume.pending_delete_grace", d.Volume.PendingDeleteGrace)
 
 	v.SetDefault("layer.cache_dir", d.Layer.CacheDir)
 

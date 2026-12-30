@@ -3,6 +3,7 @@ package control
 import (
 	"context"
 	"fmt"
+	"io"
 	"log/slog"
 	"maps"
 	"slices"
@@ -38,17 +39,25 @@ type VolumeStore interface {
 	DeleteBranch(ctx context.Context, volID volume.VolumeID, name string) error
 	CommitBranch(ctx context.Context, volID volume.VolumeID, branch string, opts volume.CommitOptions) (volume.Commit, error)
 
+	AcquireMount(ctx context.Context, opts volume.AcquireMountOptions) (volume.Mount, error)
+	HeartbeatMount(ctx context.Context, volID volume.VolumeID, mountID volume.MountID, ttl time.Duration) (volume.Mount, error)
+	ReleaseMount(ctx context.Context, volID volume.VolumeID, mountID volume.MountID) error
 	ListMounts(ctx context.Context, volID volume.VolumeID) ([]volume.Mount, error)
 
 	Diff(ctx context.Context, volID volume.VolumeID, baseRef, targetRef, subpath string) ([]volume.DiffEntry, error)
 	Merge(ctx context.Context, volID volume.VolumeID, targetBranch, sourceRef string, opts volume.MergeOptions) (volume.MergeResult, error)
-	MergeSubpath(ctx context.Context, volID volume.VolumeID, targetBranch, sourceRef, subpath string, opts volume.MergeOptions) (volume.MergeResult, error)
 
 	StatPath(ctx context.Context, volID volume.VolumeID, ref, path string) (volume.Attr, error)
 	ReadDir(ctx context.Context, volID volume.VolumeID, ref, path string) ([]volume.DirEntry, error)
 	ReadFile(ctx context.Context, volID volume.VolumeID, ref, path string) ([]byte, error)
+	ReadFileRange(ctx context.Context, volID volume.VolumeID, ref, path string, off, length int64) ([]byte, int64, error)
+	WriteFileStream(ctx context.Context, volID volume.VolumeID, branch, path string, r io.Reader, opts volume.WritePathOptions) (volume.Branch, error)
 	WriteFile(ctx context.Context, volID volume.VolumeID, branch, path string, data []byte, opts volume.WritePathOptions) (volume.Branch, error)
-	DeletePath(ctx context.Context, volID volume.VolumeID, branch, path string) (volume.Branch, error)
+	DeletePath(ctx context.Context, volID volume.VolumeID, branch, path string, opts volume.DeletePathOptions) (volume.Branch, error)
+	Mkdir(ctx context.Context, volID volume.VolumeID, branch, path string, mode uint32, mountID volume.MountID) (volume.Attr, error)
+	Symlink(ctx context.Context, volID volume.VolumeID, branch, path, target string, mountID volume.MountID) (volume.Attr, error)
+	Rename(ctx context.Context, volID volume.VolumeID, branch, oldPath, newPath string, mountID volume.MountID) error
+	SetAttr(ctx context.Context, volID volume.VolumeID, branch, path string, opts volume.SetAttrOptions) (volume.Attr, error)
 }
 
 type LayerStore interface {
@@ -162,31 +171,15 @@ func (s *Service) Health(ctx context.Context) (api.HealthResponse, error) {
 	return resp, nil
 }
 
-func (s *Service) ensureNoActiveRWMount(ctx context.Context, volID volume.VolumeID, branch string) error {
-	if s.volumes == nil {
-		return fmt.Errorf("%w: volume store is not configured", errUnsupported)
+func (s *Service) resolveBranchOrDefault(ctx context.Context, volID volume.VolumeID, name string) (string, error) {
+	if name != "" {
+		return name, nil
 	}
-	if branch == "" {
-		return fmt.Errorf("%w: branch must not be empty", volume.ErrInvalidInput)
-	}
-	mounts, err := s.volumes.ListMounts(ctx, volID)
+	vol, err := s.volumes.GetVolume(ctx, volID)
 	if err != nil {
-		return err
+		return "", err
 	}
-	now := time.Now()
-	for _, m := range mounts {
-		if m.Branch == branch && m.Mode == volume.MountModeRW && m.ExpiresAt.After(now) {
-			return fmt.Errorf(
-				"%w: branch %q on volume %s is mounted rw by holder %s (mount %s); release mount first",
-				volume.ErrMountActive,
-				branch,
-				volID,
-				m.HolderID,
-				m.ID,
-			)
-		}
-	}
-	return nil
+	return vol.DefaultBranch, nil
 }
 
 func (s *Service) CreateVolume(ctx context.Context, req api.CreateVolumeRequest) (api.CreateVolumeResponse, error) {
@@ -195,15 +188,11 @@ func (s *Service) CreateVolume(ctx context.Context, req api.CreateVolumeRequest)
 	}
 
 	opts := volume.CreateOptions{
-		ID:            volume.VolumeID(req.ID),
-		Name:          req.Name,
-		DefaultBranch: req.DefaultBranch,
+		Name: req.Name,
 		Quota: volume.Quota{
 			MaxBytes: req.Quota.MaxBytes,
 			MaxFiles: req.Quota.MaxFiles,
 		},
-		Message: req.Message,
-		Author:  req.Author,
 	}
 
 	vol, commit, err := s.volumes.CreateVolume(ctx, opts)
@@ -295,24 +284,12 @@ func (s *Service) MergeVolume(ctx context.Context, volID volume.VolumeID, req ap
 	if s.volumes == nil {
 		return api.MergeResponse{}, fmt.Errorf("%w: volume store is not configured", errUnsupported)
 	}
-	if err := s.ensureNoActiveRWMount(ctx, volID, req.TargetBranch); err != nil {
-		return api.MergeResponse{}, err
-	}
-	opts := volume.MergeOptions{
+	res, err := s.volumes.Merge(ctx, volID, req.TargetBranch, req.SourceRef, volume.MergeOptions{
 		Strategy:      volume.ConflictStrategy(req.Strategy),
 		NoFastForward: req.NoFastForward,
 		Message:       req.Message,
 		Author:        req.Author,
-	}
-	var (
-		res volume.MergeResult
-		err error
-	)
-	if req.Subpath != "" {
-		res, err = s.volumes.MergeSubpath(ctx, volID, req.TargetBranch, req.SourceRef, req.Subpath, opts)
-	} else {
-		res, err = s.volumes.Merge(ctx, volID, req.TargetBranch, req.SourceRef, opts)
-	}
+	})
 	if err != nil {
 		return api.MergeResponse{}, err
 	}
@@ -327,53 +304,15 @@ func (s *Service) CommitVolume(ctx context.Context, volID volume.VolumeID, req a
 	if s.volumes == nil {
 		return api.CommitInfo{}, fmt.Errorf("%w: volume store is not configured", errUnsupported)
 	}
-	branch := req.Branch
-	if branch == "" {
-		vol, err := s.volumes.GetVolume(ctx, volID)
-		if err != nil {
-			return api.CommitInfo{}, err
-		}
-		branch = vol.DefaultBranch
-	}
-	if err := s.ensureNoActiveRWMount(ctx, volID, branch); err != nil {
-		return api.CommitInfo{}, err
-	}
-	commit, err := s.volumes.CommitBranch(ctx, volID, branch, volume.CommitOptions{
-		Message: req.Message,
-		Author:  req.Author,
+	commit, err := s.volumes.CommitBranch(ctx, volID, req.Branch, volume.CommitOptions{
+		Message:        req.Message,
+		Author:         req.Author,
+		ExpectedParent: volume.CommitID(req.ExpectedParent),
 	})
 	if err != nil {
 		return api.CommitInfo{}, err
 	}
 	return commitToAPI(commit), nil
-}
-
-func (s *Service) WriteFile(ctx context.Context, volID volume.VolumeID, branch, path string, data []byte, opts volume.WritePathOptions) (api.BranchInfo, error) {
-	if s.volumes == nil {
-		return api.BranchInfo{}, fmt.Errorf("%w: volume store is not configured", errUnsupported)
-	}
-	if err := s.ensureNoActiveRWMount(ctx, volID, branch); err != nil {
-		return api.BranchInfo{}, err
-	}
-	br, err := s.volumes.WriteFile(ctx, volID, branch, path, data, opts)
-	if err != nil {
-		return api.BranchInfo{}, err
-	}
-	return branchToAPI(br), nil
-}
-
-func (s *Service) DeletePath(ctx context.Context, volID volume.VolumeID, branch, path string) (api.BranchInfo, error) {
-	if s.volumes == nil {
-		return api.BranchInfo{}, fmt.Errorf("%w: volume store is not configured", errUnsupported)
-	}
-	if err := s.ensureNoActiveRWMount(ctx, volID, branch); err != nil {
-		return api.BranchInfo{}, err
-	}
-	br, err := s.volumes.DeletePath(ctx, volID, branch, path)
-	if err != nil {
-		return api.BranchInfo{}, err
-	}
-	return branchToAPI(br), nil
 }
 
 func volumeToAPI(v volume.Volume) api.VolumeInfo {
@@ -532,14 +471,16 @@ func layerToAPI(rec layer.ArtifactRecord) api.LayerInfo {
 
 func branchToAPI(b volume.Branch) api.BranchInfo {
 	return api.BranchInfo{
-		VolumeID:            string(b.VolumeID),
-		Name:                b.Name,
-		CommitID:            string(b.CommitID),
-		HasUncommittedUpper: b.HasUncommittedUpper,
-		UpperBytes:          b.UpperBytes,
-		UpperFiles:          b.UpperFiles,
-		CreatedAt:           b.CreatedAt,
-		UpdatedAt:           b.UpdatedAt,
+		VolumeID: string(b.VolumeID),
+		Name:     b.Name,
+		CommitID: string(b.CommitID),
+		Dirty:    b.Dirty,
+		Usage: api.UsageInfo{
+			Bytes: b.Usage.Bytes,
+			Files: b.Usage.Files,
+		},
+		CreatedAt: b.CreatedAt,
+		UpdatedAt: b.UpdatedAt,
 	}
 }
 
@@ -549,12 +490,11 @@ func commitToAPI(c volume.Commit) api.CommitInfo {
 		parents[i] = string(p)
 	}
 	return api.CommitInfo{
-		ID:            string(c.ID),
-		VolumeID:      string(c.VolumeID),
-		ParentIDs:     parents,
-		MergedSubpath: c.MergedSubpath,
-		Message:       c.Message,
-		Author:        c.Author,
+		ID:        string(c.ID),
+		VolumeID:  string(c.VolumeID),
+		ParentIDs: parents,
+		Message:   c.Message,
+		Author:    c.Author,
 		Usage: api.UsageInfo{
 			Bytes: c.Usage.Bytes,
 			Files: c.Usage.Files,
@@ -570,14 +510,14 @@ func mountToAPI(m volume.Mount) api.MountInfo {
 		Branch:      m.Branch,
 		CommitID:    string(m.CommitID),
 		Mode:        string(m.Mode),
-		HolderID:    m.HolderID,
+		Mountpoint:  m.Mountpoint,
 		CreatedAt:   m.CreatedAt,
 		HeartbeatAt: m.HeartbeatAt,
 		ExpiresAt:   m.ExpiresAt,
 	}
 }
 
-func kindString(k volume.EntryKind) string {
+func kindString(k volume.Kind) string {
 	if k == 0 {
 		return ""
 	}
@@ -595,24 +535,28 @@ func diffEntryToAPI(d volume.DiffEntry) api.DiffEntryInfo {
 
 func fileAttrToAPI(a volume.Attr) api.FileAttrInfo {
 	return api.FileAttrInfo{
-		Ino:   uint64(a.Ino),
-		Kind:  kindString(a.Kind),
-		Mode:  a.Mode,
-		UID:   a.UID,
-		GID:   a.GID,
-		Nlink: a.Nlink,
-		Size:  a.Size,
-		Rdev:  a.Rdev,
-		Atime: a.Atime,
-		Mtime: a.Mtime,
-		Ctime: a.Ctime,
+		Kind:          kindString(a.Kind),
+		Mode:          a.Mode,
+		UID:           a.UID,
+		GID:           a.GID,
+		Size:          a.Size,
+		Mtime:         a.Mtime,
+		Ctime:         a.Ctime,
+		SymlinkTarget: a.SymlinkTarget,
+		ContentHash:   a.ContentHash,
 	}
 }
 
 func dirEntryToAPI(e volume.DirEntry) api.DirEntryInfo {
 	return api.DirEntryInfo{
-		Name: e.Name,
-		Ino:  uint64(e.Ino),
-		Kind: kindString(e.Kind),
+		Name:          e.Name,
+		Kind:          kindString(e.Kind),
+		Mode:          e.Mode,
+		UID:           e.UID,
+		GID:           e.GID,
+		Size:          e.Size,
+		Mtime:         e.Mtime,
+		Ctime:         e.Ctime,
+		SymlinkTarget: e.SymlinkTarget,
 	}
 }

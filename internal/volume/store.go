@@ -4,208 +4,185 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
-	"log/slog"
+	"strings"
+	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/starsrc/bowl/internal/idval"
 	"github.com/starsrc/bowl/internal/objectstore"
-	"github.com/starsrc/bowl/internal/pg"
-	"github.com/starsrc/bowl/internal/volume/fstree"
 	"github.com/starsrc/bowl/internal/volume/metadata"
-	"github.com/starsrc/bowl/internal/volume/metadata/sqlcgen"
 )
 
 const (
-	DefaultMaxBytes       int64 = 16 << 30
-	reclaimCleanupTimeout       = 30 * time.Second
+	DefaultBranchName               = "main"
+	DefaultMaxBytes   int64         = 16 << 30
+	DefaultMountTTL   time.Duration = 30 * time.Second
 )
 
-type ObjectStore interface {
-	objectstore.Reader
-	objectstore.Deleter
-	Put(ctx context.Context, payload io.Reader) ([]objectstore.Extent, error)
+var (
+	ErrInvalidInput      = errors.New("volume: invalid input")
+	ErrNotFound          = errors.New("volume: not found")
+	ErrAlreadyExists     = errors.New("volume: already exists")
+	ErrConflict          = errors.New("volume: conflict")
+	ErrQuotaExceeded     = errors.New("volume: quota exceeded")
+	ErrProtectedBranch   = errors.New("volume: protected branch")
+	ErrMountActive       = errors.New("volume: mount active")
+	ErrDirtyWorkingTree  = errors.New("volume: dirty working tree")
+	ErrIntegrityMismatch = errors.New("volume: integrity mismatch")
+)
+
+type VolumeID string
+type CommitID string
+type MountID string
+
+type Kind uint8
+
+const (
+	KindDir Kind = iota + 1
+	KindRegular
+	KindSymlink
+)
+
+func (k Kind) String() string {
+	switch k {
+	case KindDir:
+		return "dir"
+	case KindRegular:
+		return "regular"
+	case KindSymlink:
+		return "symlink"
+	default:
+		return fmt.Sprintf("unknown(%d)", k)
+	}
+}
+
+type MountMode string
+
+const (
+	MountModeRO MountMode = "ro"
+	MountModeRW MountMode = "rw"
+)
+
+type Usage struct {
+	Bytes int64
+	Files int64
+}
+
+type Quota struct {
+	MaxBytes int64
+	MaxFiles int64
 }
 
 type Options struct {
-	DB                 *pgxpool.Pool
-	Objects            ObjectStore
-	PendingDeleteGrace time.Duration
-	DefaultMaxBytes    int64
-	Logger             *slog.Logger
-}
-
-type treeStore interface {
-	Create(ctx context.Context) (fstree.TreeMeta, error)
-	Seal(ctx context.Context, id fstree.TreeID) (fstree.TreeMeta, error)
-	Clone(ctx context.Context, baseID fstree.TreeID) (fstree.TreeMeta, error)
-	Delete(ctx context.Context, id fstree.TreeID) error
-
-	ResolvePath(ctx context.Context, id fstree.TreeID, path string, followLastSymlink bool) (fstree.Attr, error)
-	Lookup(ctx context.Context, id fstree.TreeID, dirIno fstree.Ino, name string) (fstree.Attr, error)
-	GetAttr(ctx context.Context, id fstree.TreeID, ino fstree.Ino) (fstree.Attr, error)
-	ReadDir(ctx context.Context, id fstree.TreeID, dirIno fstree.Ino) ([]fstree.DirEntry, error)
-	ReadLink(ctx context.Context, id fstree.TreeID, ino fstree.Ino) (string, error)
-
-	SetAttr(ctx context.Context, id fstree.TreeID, ino fstree.Ino, in fstree.SetAttrInput) (fstree.Attr, error)
-	CreateFile(ctx context.Context, id fstree.TreeID, dirIno fstree.Ino, name string, meta fstree.CreateMeta) (fstree.Attr, error)
-	Mkdir(ctx context.Context, id fstree.TreeID, dirIno fstree.Ino, name string, meta fstree.CreateMeta) (fstree.Attr, error)
-	Symlink(ctx context.Context, id fstree.TreeID, dirIno fstree.Ino, name, target string, meta fstree.CreateMeta) (fstree.Attr, error)
-	Mknod(ctx context.Context, id fstree.TreeID, dirIno fstree.Ino, name string, kind fstree.Kind, meta fstree.CreateMeta) (fstree.Attr, error)
-	Link(ctx context.Context, id fstree.TreeID, dirIno fstree.Ino, name string, targetIno fstree.Ino) (fstree.Attr, error)
-	Unlink(ctx context.Context, id fstree.TreeID, dirIno fstree.Ino, name string) error
-	Rmdir(ctx context.Context, id fstree.TreeID, dirIno fstree.Ino, name string) error
-	Rename(ctx context.Context, id fstree.TreeID, oldDirIno fstree.Ino, oldName string, newDirIno fstree.Ino, newName string) error
-
-	GetXattr(ctx context.Context, id fstree.TreeID, ino fstree.Ino, name string) ([]byte, error)
-	SetXattr(ctx context.Context, id fstree.TreeID, ino fstree.Ino, name string, value []byte) error
-	RemoveXattr(ctx context.Context, id fstree.TreeID, ino fstree.Ino, name string) error
-	ListXattr(ctx context.Context, id fstree.TreeID, ino fstree.Ino) ([]string, error)
-
-	ReadAt(ctx context.Context, id fstree.TreeID, ino fstree.Ino, dst []byte, off int64) (int, error)
-	WriteFile(ctx context.Context, id fstree.TreeID, ino fstree.Ino, r io.Reader) (int64, error)
-	WriteFilesBatch(ctx context.Context, id fstree.TreeID, writes []fstree.FileDataWrite) error
-	ApplyTreeOpsBatch(ctx context.Context, id fstree.TreeID, ops []fstree.TreeOp, opts fstree.TreeBatchOptions) (fstree.TreeBatchResult, error)
-
-	Diff(ctx context.Context, baseID, targetID fstree.TreeID, subpath string) ([]fstree.DiffEntry, error)
+	DB              *pgxpool.Pool
+	Objects         *objectstore.Store
+	DefaultMaxBytes int64
 }
 
 type Store struct {
 	db              *pgxpool.Pool
-	queries         *sqlcgen.Queries
+	objects         *objectstore.Store
 	defaultMaxBytes int64
-	trees           treeStore
-	logger          *slog.Logger
-	now             func() time.Time
-}
-
-func Migrate(ctx context.Context, db *pgxpool.Pool) error {
-	return pg.RunMigrate(ctx, db, metadata.Migrate, ErrNilContext, ErrInvalidInput)
+	pinMu           sync.Mutex
+	pinnedObjects   map[objectstore.ObjectKey]int
+	deferredDeletes map[objectstore.ObjectKey]struct{}
 }
 
 func New(ctx context.Context, opts Options) (*Store, error) {
-	if ctx == nil {
-		return nil, ErrNilContext
+	if opts.DB == nil {
+		return nil, fmt.Errorf("%w: DB must not be nil", ErrInvalidInput)
 	}
-	if err := validateOptions(opts); err != nil {
+	if opts.Objects == nil {
+		return nil, fmt.Errorf("%w: Objects must not be nil", ErrInvalidInput)
+	}
+	if opts.DefaultMaxBytes < 0 {
+		return nil, fmt.Errorf("%w: DefaultMaxBytes must not be negative", ErrInvalidInput)
+	}
+	if err := metadata.Migrate(ctx, opts.DB); err != nil {
 		return nil, err
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	if err := Migrate(ctx, opts.DB); err != nil {
-		return nil, err
-	}
-	trees, err := fstree.New(ctx, fstree.Options{
-		DB:                 opts.DB,
-		Objects:            opts.Objects,
-		PendingDeleteGrace: opts.PendingDeleteGrace,
-	})
-	if err != nil {
-		return nil, mapTreeErr(err)
 	}
 	defaultMaxBytes := opts.DefaultMaxBytes
 	if defaultMaxBytes == 0 {
 		defaultMaxBytes = DefaultMaxBytes
 	}
-	logger := opts.Logger
-	if logger == nil {
-		logger = slog.New(slog.DiscardHandler)
-	}
 	return &Store{
 		db:              opts.DB,
-		queries:         sqlcgen.New(opts.DB),
+		objects:         opts.Objects,
 		defaultMaxBytes: defaultMaxBytes,
-		trees:           trees,
-		logger:          logger,
-		now:             time.Now,
+		pinnedObjects:   make(map[objectstore.ObjectKey]int),
+		deferredDeletes: make(map[objectstore.ObjectKey]struct{}),
 	}, nil
-}
-
-func validateOptions(opts Options) error {
-	switch {
-	case opts.DB == nil:
-		return fmt.Errorf("%w: DB must not be nil", ErrInvalidInput)
-	case opts.Objects == nil:
-		return fmt.Errorf("%w: Objects must not be nil", ErrInvalidInput)
-	case opts.PendingDeleteGrace < 0:
-		return fmt.Errorf("%w: PendingDeleteGrace must not be negative", ErrInvalidInput)
-	case opts.DefaultMaxBytes < 0:
-		return fmt.Errorf("%w: DefaultMaxBytes must not be negative", ErrInvalidInput)
-	default:
-		return nil
-	}
 }
 
 func (s *Store) Close() error {
 	return nil
 }
 
-func (s *Store) nowUnixNano() int64 {
-	return s.now().UTC().UnixNano()
+func ValidateVolumeID(id VolumeID) error {
+	return idval.Validate(string(id), "volume id", idval.DefaultMaxLength, ErrInvalidInput)
 }
 
-func unixNanoTime(ns int64) time.Time {
-	return time.Unix(0, ns).UTC()
-}
-
-func (s *Store) normalizeQuota(q Quota) Quota {
-	if q.MaxBytes == 0 {
-		q.MaxBytes = s.defaultMaxBytes
+func ValidateRefName(name string) error {
+	if len(name) == 0 || len(name) > idval.DefaultMaxLength || !utf8.ValidString(name) || name == "HEAD" ||
+		strings.HasPrefix(name, "/") || strings.HasSuffix(name, "/") || strings.Contains(name, "//") || strings.Contains(name, "..") ||
+		strings.ContainsFunc(name, func(r rune) bool { return unicode.IsControl(r) || unicode.IsSpace(r) }) {
+		return fmt.Errorf("%w: invalid ref name %q", ErrInvalidInput, name)
 	}
-	return q
-}
-
-func (s *Store) withReadTx(ctx context.Context, fn func(q *sqlcgen.Queries) error) error {
-	return pg.ReadTx(ctx, s.db, func(tx pgx.Tx) error {
-		return fn(sqlcgen.New(tx))
-	})
-}
-
-func (s *Store) withWriteTx(ctx context.Context, fn func(q *sqlcgen.Queries) error) error {
-	return pg.WriteTx(ctx, s.db, func(tx pgx.Tx) error {
-		return fn(sqlcgen.New(tx))
-	})
-}
-
-func detachedCleanupContext(ctx context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
-	if ctx == nil {
-		ctx = context.Background()
+	for seg := range strings.SplitSeq(name, "/") {
+		if seg == "." {
+			return fmt.Errorf("%w: invalid ref name %q", ErrInvalidInput, name)
+		}
 	}
-	return context.WithTimeout(context.WithoutCancel(ctx), timeout)
+	return nil
 }
 
-func (s *Store) reclaimTreeBestEffort(ctx context.Context, treeID fstree.TreeID) {
-	s.reclaimTreesBestEffort(ctx, []string{string(treeID)})
-}
-
-func (s *Store) reclaimTreesBestEffort(ctx context.Context, treeIDs []string) {
-	if len(treeIDs) == 0 {
-		return
+func newUUIDv7() (string, error) {
+	id, err := uuid.NewV7()
+	if err != nil {
+		return "", err
 	}
-	cleanupCtx, cancel := detachedCleanupContext(ctx, reclaimCleanupTimeout)
-	defer cancel()
-	for _, id := range treeIDs {
-		if id == "" {
+	return id.String(), nil
+}
+
+func mapNotFoundErr(err error) error {
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrNotFound
+	}
+	return err
+}
+
+func checkQuota(maxBytes, maxFiles, bytes, files int64) error {
+	if (maxBytes > 0 && bytes > maxBytes) || (maxFiles > 0 && files > maxFiles) {
+		return ErrQuotaExceeded
+	}
+	return nil
+}
+
+func (s *Store) deleteObjects(ctx context.Context, keys []string) error {
+	if len(keys) == 0 {
+		return nil
+	}
+	var immediate []objectstore.ObjectKey
+	s.pinMu.Lock()
+	for _, raw := range keys {
+		k := objectstore.ObjectKey(raw)
+		if s.pinnedObjects[k] > 0 {
+			s.deferredDeletes[k] = struct{}{}
 			continue
 		}
-		if err := s.reclaimTree(cleanupCtx, fstree.TreeID(id)); err != nil {
-			s.logger.Warn("volume.reclaim_tree_failed", "tree_id", id, "error", err)
+		immediate = append(immediate, k)
+	}
+	s.pinMu.Unlock()
+	for _, k := range immediate {
+		if err := s.objects.Delete(ctx, k); err != nil {
+			return err
 		}
-	}
-}
-
-func (s *Store) reclaimTree(ctx context.Context, treeID fstree.TreeID) error {
-	if err := fstree.ValidateTreeID(treeID); err != nil {
-		return fmt.Errorf("%w: invalid tree id: %w", ErrInvalidInput, err)
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if err := s.trees.Delete(ctx, treeID); err != nil && !errors.Is(err, fstree.ErrNotFound) {
-		return fmt.Errorf("delete tree %s: %w", treeID, err)
 	}
 	return nil
 }

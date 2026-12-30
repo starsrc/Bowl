@@ -49,8 +49,15 @@ func NewHTTPHandler(svc *Service) http.Handler {
 	mux.HandleFunc("GET /v1/volumes/{id}/fs/file", h.handleReadFile)
 	mux.HandleFunc("PUT /v1/volumes/{id}/fs/file", h.handleWriteFile)
 	mux.HandleFunc("DELETE /v1/volumes/{id}/fs/path", h.handleDeletePath)
+	mux.HandleFunc("POST /v1/volumes/{id}/fs/mkdir", h.handleMkdir)
+	mux.HandleFunc("POST /v1/volumes/{id}/fs/symlink", h.handleSymlink)
+	mux.HandleFunc("POST /v1/volumes/{id}/fs/rename", h.handleRename)
+	mux.HandleFunc("PATCH /v1/volumes/{id}/fs/attr", h.handleSetAttr)
 
+	mux.HandleFunc("POST /v1/volumes/{id}/mounts", h.handleAcquireMount)
 	mux.HandleFunc("GET /v1/volumes/{id}/mounts", h.handleListMounts)
+	mux.HandleFunc("POST /v1/volumes/{id}/mounts/{mount_id}/heartbeat", h.handleHeartbeatMount)
+	mux.HandleFunc("DELETE /v1/volumes/{id}/mounts/{mount_id}", h.handleReleaseMount)
 
 	mux.HandleFunc("POST /v1/layers/pull", h.handlePullLayer)
 	mux.HandleFunc("POST /v1/layers/push", h.handlePushLayer)

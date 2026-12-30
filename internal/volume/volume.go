@@ -3,171 +3,128 @@ package volume
 import (
 	"context"
 	"fmt"
+	"time"
 
-	"github.com/starsrc/bowl/internal/volume/fstree"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/starsrc/bowl/internal/pg"
 	"github.com/starsrc/bowl/internal/volume/metadata/sqlcgen"
 )
 
-type CreateOptions struct {
+type Volume struct {
 	ID            VolumeID
 	Name          string
 	DefaultBranch string
 	Quota         Quota
-	Message       string
-	Author        string
+	CreatedAt     time.Time
+	UpdatedAt     time.Time
 }
 
-type volumeSpec struct {
-	id            VolumeID
-	name          string
-	defaultBranch string
-	quota         Quota
+type CreateOptions struct {
+	Name  string
+	Quota Quota
 }
 
 func (s *Store) CreateVolume(ctx context.Context, opts CreateOptions) (Volume, Commit, error) {
-	if ctx == nil {
-		return Volume{}, Commit{}, ErrNilContext
+	if opts.Quota.MaxBytes < 0 || opts.Quota.MaxFiles < 0 {
+		return Volume{}, Commit{}, fmt.Errorf("%w: quota must not be negative", ErrInvalidInput)
 	}
-	spec, err := s.newVolumeSpec(opts)
+	quota := opts.Quota
+	if quota.MaxBytes == 0 {
+		quota.MaxBytes = s.defaultMaxBytes
+	}
+	volID, err := newUUIDv7()
 	if err != nil {
 		return Volume{}, Commit{}, err
 	}
-	if err := ctx.Err(); err != nil {
-		return Volume{}, Commit{}, err
-	}
-	commitID, err := generateCommitID()
+	commitID, err := newUUIDv7()
 	if err != nil {
 		return Volume{}, Commit{}, err
 	}
 
-	treeMeta, err := s.trees.Create(ctx)
-	if err != nil {
-		return Volume{}, Commit{}, mapTreeErr(err)
-	}
-	committed := false
-	defer func() {
-		if !committed {
-			s.reclaimTreeBestEffort(ctx, treeMeta.ID)
-		}
-	}()
-
-	if _, err := s.trees.Seal(ctx, treeMeta.ID); err != nil {
-		return Volume{}, Commit{}, mapTreeErr(err)
-	}
-
-	vol, commit, err := s.insertVolume(ctx, spec, commitID, treeMeta.ID, opts.Message, opts.Author)
-	if err != nil {
-		return Volume{}, Commit{}, err
-	}
-	committed = true
-	return vol, commit, nil
-}
-
-func (s *Store) newVolumeSpec(opts CreateOptions) (volumeSpec, error) {
-	if err := validateQuota(opts.Quota); err != nil {
-		return volumeSpec{}, err
-	}
-	spec := volumeSpec{
-		id:            opts.ID,
-		name:          opts.Name,
-		defaultBranch: opts.DefaultBranch,
-		quota:         s.normalizeQuota(opts.Quota),
-	}
-	if spec.id == "" {
-		id, err := generateVolumeID()
-		if err != nil {
-			return volumeSpec{}, err
-		}
-		spec.id = id
-	} else if err := ValidateVolumeID(spec.id); err != nil {
-		return volumeSpec{}, err
-	}
-	if spec.defaultBranch == "" {
-		spec.defaultBranch = DefaultBranchName
-	} else if err := ValidateRefName(spec.defaultBranch); err != nil {
-		return volumeSpec{}, err
-	}
-	return spec, nil
-}
-
-func (s *Store) insertVolume(ctx context.Context, spec volumeSpec, commitID CommitID, treeID fstree.TreeID, message, author string) (Volume, Commit, error) {
+	now := time.Now().UTC().UnixNano()
 	var (
 		volRow    sqlcgen.VolumeVolume
 		commitRow sqlcgen.VolumeCommit
 	)
-	now := s.nowUnixNano()
-	err := s.withWriteTx(ctx, func(q *sqlcgen.Queries) error {
+	if err := pg.WriteTx(ctx, s.db, func(tx pgx.Tx) error {
+		q := sqlcgen.New(tx)
+		emptyNodes := map[string]treeNode{emptyTreeNode.Hash: emptyTreeNode}
+		if err := upsertTree(ctx, q, emptyTreeNode.Hash, emptyNodes); err != nil {
+			return err
+		}
+		if err := q.IncTreeNodeRefs(ctx, []string{emptyTreeNode.Hash}); err != nil {
+			return err
+		}
 		var err error
 		volRow, err = q.InsertVolume(ctx, sqlcgen.InsertVolumeParams{
-			ID:            string(spec.id),
-			Name:          spec.name,
-			DefaultBranch: spec.defaultBranch,
-			MaxBytes:      spec.quota.MaxBytes,
-			MaxFiles:      spec.quota.MaxFiles,
+			ID:            volID,
+			Name:          opts.Name,
+			DefaultBranch: DefaultBranchName,
+			MaxBytes:      quota.MaxBytes,
+			MaxFiles:      quota.MaxFiles,
 			CreatedAtNs:   now,
 			UpdatedAtNs:   now,
 		})
-		if isUniqueViolation(err) {
-			return ErrAlreadyExists
-		}
 		if err != nil {
 			return err
 		}
 		commitRow, err = q.InsertCommit(ctx, sqlcgen.InsertCommitParams{
-			ID:            string(commitID),
-			VolumeID:      string(spec.id),
-			TreeID:        string(treeID),
-			ParentIDs:     []string{},
-			Message:       message,
-			Author:        author,
-			SnapshotBytes: 0,
-			SnapshotFiles: 0,
-			CreatedAtNs:   now,
+			ID:          commitID,
+			VolumeID:    volID,
+			RootHash:    emptyTreeNode.Hash,
+			ParentIDs:   []string{},
+			CreatedAtNs: now,
 		})
 		if err != nil {
 			return err
 		}
 		_, err = q.InsertBranch(ctx, sqlcgen.InsertBranchParams{
-			VolumeID:    string(spec.id),
-			Name:        spec.defaultBranch,
-			CommitID:    string(commitID),
-			CreatedAtNs: now,
-			UpdatedAtNs: now,
+			VolumeID:     volID,
+			Name:         DefaultBranchName,
+			CommitID:     commitID,
+			WorkRootHash: emptyTreeNode.Hash,
+			CreatedAtNs:  now,
+			UpdatedAtNs:  now,
 		})
 		return err
-	})
-	if err != nil {
+	}); err != nil {
 		return Volume{}, Commit{}, err
 	}
-	return volumeFromRow(volRow), commitFromRow(commitRow), nil
+
+	return volumeFromRow(volRow), Commit{
+		ID:        CommitID(commitRow.ID),
+		VolumeID:  VolumeID(commitRow.VolumeID),
+		ParentIDs: []CommitID{},
+		Message:   commitRow.Message,
+		Author:    commitRow.Author,
+		Usage:     Usage{},
+		CreatedAt: time.Unix(0, commitRow.CreatedAtNs).UTC(),
+	}, nil
 }
 
 func (s *Store) GetVolume(ctx context.Context, id VolumeID) (Volume, error) {
-	if ctx == nil {
-		return Volume{}, ErrNilContext
-	}
 	if err := ValidateVolumeID(id); err != nil {
 		return Volume{}, err
 	}
-	if err := ctx.Err(); err != nil {
+	var row sqlcgen.VolumeVolume
+	if err := pg.ReadTx(ctx, s.db, func(tx pgx.Tx) error {
+		var err error
+		row, err = sqlcgen.New(tx).GetVolume(ctx, string(id))
+		return mapNotFoundErr(err)
+	}); err != nil {
 		return Volume{}, err
-	}
-	row, err := s.queries.GetVolume(ctx, string(id))
-	if err != nil {
-		return Volume{}, mapNotFoundErr(err)
 	}
 	return volumeFromRow(row), nil
 }
 
 func (s *Store) ListVolumes(ctx context.Context) ([]Volume, error) {
-	if ctx == nil {
-		return nil, ErrNilContext
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	rows, err := s.queries.ListVolumes(ctx)
-	if err != nil {
+	var rows []sqlcgen.VolumeVolume
+	if err := pg.ReadTx(ctx, s.db, func(tx pgx.Tx) error {
+		var err error
+		rows, err = sqlcgen.New(tx).ListVolumes(ctx)
+		return err
+	}); err != nil {
 		return nil, err
 	}
 	out := make([]Volume, len(rows))
@@ -178,92 +135,72 @@ func (s *Store) ListVolumes(ctx context.Context) ([]Volume, error) {
 }
 
 func (s *Store) UpdateQuota(ctx context.Context, id VolumeID, quota Quota) (Volume, error) {
-	if ctx == nil {
-		return Volume{}, ErrNilContext
-	}
 	if err := ValidateVolumeID(id); err != nil {
 		return Volume{}, err
 	}
-	if err := validateQuota(quota); err != nil {
-		return Volume{}, err
+	if quota.MaxBytes < 0 || quota.MaxFiles < 0 {
+		return Volume{}, fmt.Errorf("%w: quota must not be negative", ErrInvalidInput)
 	}
-	if err := ctx.Err(); err != nil {
-		return Volume{}, err
+	if quota.MaxBytes == 0 {
+		quota.MaxBytes = s.defaultMaxBytes
 	}
-	quota = s.normalizeQuota(quota)
-
 	var row sqlcgen.VolumeVolume
-	err := s.withWriteTx(ctx, func(q *sqlcgen.Queries) error {
+	if err := pg.WriteTx(ctx, s.db, func(tx pgx.Tx) error {
 		var err error
-		row, err = q.UpdateVolumeQuota(ctx, sqlcgen.UpdateVolumeQuotaParams{
+		row, err = sqlcgen.New(tx).UpdateVolumeQuota(ctx, sqlcgen.UpdateVolumeQuotaParams{
 			ID:          string(id),
 			MaxBytes:    quota.MaxBytes,
 			MaxFiles:    quota.MaxFiles,
-			UpdatedAtNs: s.nowUnixNano(),
+			UpdatedAtNs: time.Now().UTC().UnixNano(),
 		})
 		return mapNotFoundErr(err)
-	})
-	if err != nil {
+	}); err != nil {
 		return Volume{}, err
 	}
 	return volumeFromRow(row), nil
 }
 
 func (s *Store) DeleteVolume(ctx context.Context, id VolumeID) error {
-	if ctx == nil {
-		return ErrNilContext
-	}
 	if err := ValidateVolumeID(id); err != nil {
 		return err
 	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-
-	var reclaimed []string
-	err := s.withWriteTx(ctx, func(q *sqlcgen.Queries) error {
+	now := time.Now().UTC().UnixNano()
+	var freedKeys []string
+	if err := pg.WriteTx(ctx, s.db, func(tx pgx.Tx) error {
+		q := sqlcgen.New(tx)
 		if _, err := q.GetVolumeForUpdate(ctx, string(id)); err != nil {
 			return mapNotFoundErr(err)
 		}
-		now := s.nowUnixNano()
-		expiredReclaim, err := expireMountsAndCollectUnreferencedTx(ctx, q, now)
-		if err != nil {
+		if err := q.DeleteExpiredMounts(ctx, now); err != nil {
 			return err
 		}
-		reclaimed = append(reclaimed, expiredReclaim...)
-		activeMounts, err := q.CountActiveVolumeMounts(ctx, sqlcgen.CountActiveVolumeMountsParams{
-			VolumeID: string(id),
-			NowNs:    now,
+		active, err := q.CountActiveVolumeMounts(ctx, sqlcgen.CountActiveVolumeMountsParams{
+			VolumeID:    string(id),
+			ExpiresAtNs: now,
 		})
 		if err != nil {
 			return err
 		}
-		if activeMounts > 0 {
+		if active > 0 {
 			return ErrMountActive
 		}
-		volTrees, err := q.ListVolumeTreesForReclaim(ctx, string(id))
+		branchRoots, err := q.DeleteVolumeBranches(ctx, string(id))
 		if err != nil {
 			return err
 		}
-		reclaimed = append(reclaimed, volTrees...)
-		_, err = q.DeleteVolume(ctx, string(id))
+		commitRoots, err := q.DeleteVolumeCommits(ctx, string(id))
+		if err != nil {
+			return err
+		}
+		if _, err := q.DeleteVolume(ctx, string(id)); err != nil {
+			return err
+		}
+		freedKeys, err = decTreeNodes(ctx, q, append(branchRoots, commitRoots...))
 		return err
-	})
-	if err != nil {
+	}); err != nil {
 		return err
 	}
-	s.reclaimTreesBestEffort(ctx, reclaimed)
-	return nil
-}
-
-func validateQuota(q Quota) error {
-	if q.MaxBytes < 0 {
-		return fmt.Errorf("%w: MaxBytes must not be negative", ErrInvalidInput)
-	}
-	if q.MaxFiles < 0 {
-		return fmt.Errorf("%w: MaxFiles must not be negative", ErrInvalidInput)
-	}
-	return nil
+	return s.deleteObjects(ctx, freedKeys)
 }
 
 func volumeFromRow(row sqlcgen.VolumeVolume) Volume {
@@ -275,7 +212,7 @@ func volumeFromRow(row sqlcgen.VolumeVolume) Volume {
 			MaxBytes: row.MaxBytes,
 			MaxFiles: row.MaxFiles,
 		},
-		CreatedAt: unixNanoTime(row.CreatedAtNs),
-		UpdatedAt: unixNanoTime(row.UpdatedAtNs),
+		CreatedAt: time.Unix(0, row.CreatedAtNs).UTC(),
+		UpdatedAt: time.Unix(0, row.UpdatedAtNs).UTC(),
 	}
 }

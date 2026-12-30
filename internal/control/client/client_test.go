@@ -104,7 +104,7 @@ func TestQueryEncodingWithSlashes(t *testing.T) {
 	mux.HandleFunc("GET /v1/volumes/{id}/fs/stat", func(w http.ResponseWriter, r *http.Request) {
 		gotStatRef = r.URL.Query().Get("ref")
 		gotStatPath = r.URL.Query().Get("path")
-		writeJSON(t, w, http.StatusOK, api.FileAttrInfo{Ino: 42, Kind: "regular", Mode: 0o644, Size: 128})
+		writeJSON(t, w, http.StatusOK, api.FileAttrInfo{Kind: "regular", Mode: 0o644, Size: 128})
 	})
 
 	ts := httptest.NewServer(mux)
@@ -218,13 +218,15 @@ func TestStructuredAPIErrors(t *testing.T) {
 func TestBinaryFileStreaming(t *testing.T) {
 	payload := []byte{0x00, 0x01, 0x02, 0x7f, 0x80, 0xfe, 0xff, 'h', 'e', 'l', 'l', 'o', '\n'}
 	var stored []byte
-	var gotMode, gotBranch, gotPath, gotContentType string
+	var gotMode, gotBranch, gotPath, gotContentType, gotMountID, gotMkdirParents, gotRange string
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("PUT /v1/volumes/{id}/fs/file", func(w http.ResponseWriter, r *http.Request) {
 		gotBranch = r.URL.Query().Get("branch")
 		gotPath = r.URL.Query().Get("path")
 		gotMode = r.URL.Query().Get("mode")
+		gotMkdirParents = r.URL.Query().Get("mkdir_parents")
+		gotMountID = r.Header.Get(api.HeaderMountID)
 		gotContentType = r.Header.Get("Content-Type")
 		data, err := io.ReadAll(r.Body)
 		if err != nil {
@@ -234,12 +236,11 @@ func TestBinaryFileStreaming(t *testing.T) {
 		}
 		stored = data
 		writeJSON(t, w, http.StatusOK, api.BranchInfo{
-			VolumeID:            r.PathValue("id"),
-			Name:                gotBranch,
-			CommitID:            "c-base-1",
-			HasUncommittedUpper: true,
-			UpperBytes:          int64(len(data)),
-			UpperFiles:          1,
+			VolumeID: r.PathValue("id"),
+			Name:     gotBranch,
+			CommitID: "c-base-1",
+			Dirty:    true,
+			Usage:    api.UsageInfo{Bytes: int64(len(data)), Files: 1},
 		})
 	})
 	mux.HandleFunc("GET /v1/volumes/{id}/fs/file", func(w http.ResponseWriter, r *http.Request) {
@@ -247,6 +248,20 @@ func TestBinaryFileStreaming(t *testing.T) {
 			writeJSON(t, w, http.StatusNotFound, api.ErrorResponse{
 				Error: api.ErrorBody{Code: api.CodeNotFound, Message: "file not found"},
 			})
+			return
+		}
+		if rng := r.Header.Get("Range"); rng != "" {
+			gotRange = rng
+			if rng == "bytes=100-109" {
+				w.Header().Set("Content-Range", "bytes */13")
+				w.WriteHeader(http.StatusRequestedRangeNotSatisfiable)
+				return
+			}
+			slice := stored[7:12]
+			w.Header().Set("Content-Type", "application/octet-stream")
+			w.Header().Set("Content-Range", "bytes 7-11/13")
+			w.WriteHeader(http.StatusPartialContent)
+			_, _ = w.Write(slice)
 			return
 		}
 		w.Header().Set("Content-Type", "application/octet-stream")
@@ -262,17 +277,20 @@ func TestBinaryFileStreaming(t *testing.T) {
 	}
 	ctx := context.Background()
 
+	mkdirFalse := false
 	br, err := c.WriteFile(ctx, "vol-1", "feat/bin", "/bin/tool", bytes.NewReader(payload), client.PathWriteOptions{
-		Mode: 0o755,
+		Mode:         0o755,
+		MountID:      "mnt-1",
+		MkdirParents: &mkdirFalse,
 	})
 	if err != nil {
 		t.Fatalf("WriteFile: %v", err)
 	}
-	if br.Name != "feat/bin" || !br.HasUncommittedUpper || br.UpperBytes != int64(len(payload)) || br.UpperFiles != 1 {
+	if br.Name != "feat/bin" || !br.Dirty || br.Usage.Bytes != int64(len(payload)) || br.Usage.Files != 1 {
 		t.Fatalf("WriteFile branch mismatch: %+v", br)
 	}
-	if gotBranch != "feat/bin" || gotPath != "/bin/tool" || gotMode != "0755" || gotContentType != "application/octet-stream" {
-		t.Fatalf("WriteFile headers/query mismatch: branch=%q path=%q mode=%q ct=%q", gotBranch, gotPath, gotMode, gotContentType)
+	if gotBranch != "feat/bin" || gotPath != "/bin/tool" || gotMode != "0755" || gotContentType != "application/octet-stream" || gotMountID != "mnt-1" || gotMkdirParents != "false" {
+		t.Fatalf("WriteFile headers/query mismatch: branch=%q path=%q mode=%q ct=%q mount=%q mkdir=%q", gotBranch, gotPath, gotMode, gotContentType, gotMountID, gotMkdirParents)
 	}
 	if !bytes.Equal(stored, payload) {
 		t.Fatalf("WriteFile payload mismatch: got %x, want %x", stored, payload)
@@ -290,6 +308,19 @@ func TestBinaryFileStreaming(t *testing.T) {
 	}
 	if !bytes.Equal(got, payload) {
 		t.Fatalf("ReadFile payload mismatch: got %x, want %x", got, payload)
+	}
+
+	part, total, err := c.ReadFileRange(ctx, "vol-1", "feat/bin", "/bin/tool", 7, 5)
+	if err != nil {
+		t.Fatalf("ReadFileRange: %v", err)
+	}
+	if gotRange != "bytes=7-11" || string(part) != "hello" || total != 13 {
+		t.Fatalf("ReadFileRange mismatch: range=%q part=%q total=%d", gotRange, string(part), total)
+	}
+
+	eofPart, eofTotal, err := c.ReadFileRange(ctx, "vol-1", "feat/bin", "/bin/tool", 100, 10)
+	if err != nil || len(eofPart) != 0 || eofTotal != 13 {
+		t.Fatalf("ReadFileRange EOF mismatch: part=%x total=%d err=%v", eofPart, eofTotal, err)
 	}
 
 	_, err = c.ReadFile(ctx, "vol-1", "feat/bin", "/missing")
@@ -351,16 +382,53 @@ func TestAllResourceGroupRoutesAndDTOs(t *testing.T) {
 		writeJSON(t, w, http.StatusOK, api.CommitInfo{ID: "c-2"})
 	})
 	mux.HandleFunc("GET /v1/volumes/{id}/fs/ls", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(t, w, http.StatusOK, []api.DirEntryInfo{{Name: "etc", Ino: 2, Kind: "dir"}})
+		writeJSON(t, w, http.StatusOK, []api.DirEntryInfo{{Name: "etc", Kind: "dir", Mode: 0o755}})
 	})
 	mux.HandleFunc("DELETE /v1/volumes/{id}/fs/path", func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Query().Get("branch") != "main" || r.URL.Query().Get("path") != "/tmp/x" {
-			t.Errorf("unexpected delete path query: %s", r.URL.RawQuery)
+		if r.URL.Query().Get("branch") != "main" || r.URL.Query().Get("path") != "/tmp/x" || r.URL.Query().Get("recursive") != "false" || r.URL.Query().Get("only_file") != "true" || r.Header.Get(api.HeaderMountID) != "m-1" {
+			t.Errorf("unexpected delete path request: query=%s mount=%q", r.URL.RawQuery, r.Header.Get(api.HeaderMountID))
 		}
-		writeJSON(t, w, http.StatusOK, api.BranchInfo{VolumeID: r.PathValue("id"), Name: "main", HasUncommittedUpper: true})
+		writeJSON(t, w, http.StatusOK, api.BranchInfo{VolumeID: r.PathValue("id"), Name: "main", Dirty: true})
+	})
+	mux.HandleFunc("POST /v1/volumes/{id}/fs/mkdir", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get(api.HeaderMountID) != "m-1" {
+			t.Errorf("unexpected mkdir mount header: %q", r.Header.Get(api.HeaderMountID))
+		}
+		var req api.MkdirRequest
+		decodeJSON(t, r, &req)
+		writeJSON(t, w, http.StatusCreated, api.FileAttrInfo{Kind: "dir", Mode: req.Mode})
+	})
+	mux.HandleFunc("POST /v1/volumes/{id}/fs/symlink", func(w http.ResponseWriter, r *http.Request) {
+		var req api.SymlinkRequest
+		decodeJSON(t, r, &req)
+		writeJSON(t, w, http.StatusCreated, api.FileAttrInfo{Kind: "symlink", SymlinkTarget: req.Target})
+	})
+	mux.HandleFunc("POST /v1/volumes/{id}/fs/rename", func(w http.ResponseWriter, r *http.Request) {
+		var req api.RenameRequest
+		decodeJSON(t, r, &req)
+		if req.OldPath != "/a" || req.NewPath != "/b" {
+			t.Errorf("unexpected rename req: %+v", req)
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+	mux.HandleFunc("PATCH /v1/volumes/{id}/fs/attr", func(w http.ResponseWriter, r *http.Request) {
+		var req api.SetAttrRequest
+		decodeJSON(t, r, &req)
+		writeJSON(t, w, http.StatusOK, api.FileAttrInfo{Kind: "regular", Mode: *req.Mode})
+	})
+	mux.HandleFunc("POST /v1/volumes/{id}/mounts", func(w http.ResponseWriter, r *http.Request) {
+		var req api.AcquireMountRequest
+		decodeJSON(t, r, &req)
+		writeJSON(t, w, http.StatusCreated, api.MountInfo{ID: "m-1", VolumeID: r.PathValue("id"), Branch: req.Branch, Mode: "rw", Mountpoint: req.Mountpoint})
+	})
+	mux.HandleFunc("POST /v1/volumes/{id}/mounts/{mount_id}/heartbeat", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(t, w, http.StatusOK, api.MountInfo{ID: r.PathValue("mount_id"), VolumeID: r.PathValue("id"), Mode: "rw"})
+	})
+	mux.HandleFunc("DELETE /v1/volumes/{id}/mounts/{mount_id}", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
 	})
 	mux.HandleFunc("GET /v1/volumes/{id}/mounts", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(t, w, http.StatusOK, []api.MountInfo{{ID: "m-1", Mode: "rw"}})
+		writeJSON(t, w, http.StatusOK, []api.MountInfo{{ID: "m-1", Mode: "rw", Mountpoint: "/mnt/work"}})
 	})
 
 	ts := httptest.NewServer(mux)
@@ -408,8 +476,31 @@ func TestAllResourceGroupRoutesAndDTOs(t *testing.T) {
 	if _, err := c.ReadDir(ctx, "vol-1", "main", "/"); err != nil {
 		t.Fatalf("ReadDir: %v", err)
 	}
-	if delBr, err := c.DeletePath(ctx, "vol-1", "main", "/tmp/x"); err != nil || delBr.Name != "main" || !delBr.HasUncommittedUpper {
+	recFalse := false
+	if delBr, err := c.DeletePath(ctx, "vol-1", "main", "/tmp/x", client.PathDeleteOptions{MountID: "m-1", Recursive: &recFalse, OnlyFile: true}); err != nil || delBr.Name != "main" || !delBr.Dirty {
 		t.Fatalf("DeletePath: %+v, %v", delBr, err)
+	}
+	if attr, err := c.Mkdir(ctx, "vol-1", api.MkdirRequest{Branch: "main", Path: "/d", Mode: 0o755}, "m-1"); err != nil || attr.Kind != "dir" {
+		t.Fatalf("Mkdir: %+v, %v", attr, err)
+	}
+	if attr, err := c.Symlink(ctx, "vol-1", api.SymlinkRequest{Branch: "main", Path: "/l", Target: "/t"}, "m-1"); err != nil || attr.SymlinkTarget != "/t" {
+		t.Fatalf("Symlink: %+v, %v", attr, err)
+	}
+	if err := c.Rename(ctx, "vol-1", api.RenameRequest{Branch: "main", OldPath: "/a", NewPath: "/b"}, "m-1"); err != nil {
+		t.Fatalf("Rename: %v", err)
+	}
+	mode := uint32(0o600)
+	if attr, err := c.SetAttr(ctx, "vol-1", api.SetAttrRequest{Branch: "main", Path: "/b", Mode: &mode}, "m-1"); err != nil || attr.Mode != 0o600 {
+		t.Fatalf("SetAttr: %+v, %v", attr, err)
+	}
+	if m, err := c.AcquireMount(ctx, "vol-1", api.AcquireMountRequest{Branch: "main", Mountpoint: "/mnt/work", Mode: "rw", TTL: "30s"}); err != nil || m.ID != "m-1" || m.Mountpoint != "/mnt/work" {
+		t.Fatalf("AcquireMount: %+v, %v", m, err)
+	}
+	if m, err := c.HeartbeatMount(ctx, "vol-1", "m-1", api.HeartbeatMountRequest{TTL: "30s"}); err != nil || m.ID != "m-1" {
+		t.Fatalf("HeartbeatMount: %+v, %v", m, err)
+	}
+	if err := c.ReleaseMount(ctx, "vol-1", "m-1"); err != nil {
+		t.Fatalf("ReleaseMount: %v", err)
 	}
 	if _, err := c.ListMounts(ctx, "vol-1"); err != nil {
 		t.Fatalf("ListMounts: %v", err)
@@ -426,13 +517,12 @@ func TestAllResourceGroupRoutesAndDTOs(t *testing.T) {
 
 func TestOmitZeroTimestamps(t *testing.T) {
 	raw, err := json.Marshal(api.FileAttrInfo{
-		Ino:  1,
 		Kind: "regular",
 	})
 	if err != nil {
 		t.Fatalf("marshal: %v", err)
 	}
-	for _, field := range []string{"atime", "mtime", "ctime"} {
+	for _, field := range []string{"mtime", "ctime"} {
 		if bytes.Contains(raw, []byte(field)) {
 			t.Fatalf("expected zero %s to be omitted, got: %s", field, string(raw))
 		}

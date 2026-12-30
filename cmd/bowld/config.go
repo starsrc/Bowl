@@ -32,7 +32,6 @@ var bowldFlagKeyMap = map[string]string{
 	"database-url":                            "database.url",
 	"objectstore-max-object-size":             "objectstore.max_object_size",
 	"volume-default-max-bytes":                "volume.default_max_bytes",
-	"volume-pending-delete-grace":             "volume.pending_delete_grace",
 	"layer-cache-dir":                         "layer.cache_dir",
 	"env-cache-dir":                           "env.cache_dir",
 	"env-max-cached-images":                   "env.max_cached_images",
@@ -69,7 +68,6 @@ func parseConfigWithOptions(args []string, lookupEnv func(string) (string, bool)
 	fs.Int64Var(&cfg.ObjectStore.MaxObjectSize, "objectstore-max-object-size", defaults.ObjectStore.MaxObjectSize, "Maximum objectstore object size in bytes")
 
 	fs.Int64Var(&cfg.Volume.DefaultMaxBytes, "volume-default-max-bytes", defaults.Volume.DefaultMaxBytes, "Default maximum volume size in bytes")
-	fs.DurationVar(&cfg.Volume.PendingDeleteGrace, "volume-pending-delete-grace", defaults.Volume.PendingDeleteGrace, "Grace period before deleting unreferenced tree objects (0 disables)")
 
 	fs.StringVar(&cfg.Layer.CacheDir, "layer-cache-dir", defaults.Layer.CacheDir, "Directory for local OCI layer blob cache (default: <data-dir>/layers)")
 
@@ -141,9 +139,6 @@ func validateCommon(c Config) error {
 	}
 	if c.Volume.DefaultMaxBytes < 0 {
 		return fmt.Errorf("bowld: volume.default_max_bytes must be >= 0, got %d", c.Volume.DefaultMaxBytes)
-	}
-	if c.Volume.PendingDeleteGrace < 0 {
-		return fmt.Errorf("bowld: volume.pending_delete_grace must be >= 0, got %s", c.Volume.PendingDeleteGrace)
 	}
 	if c.Env.MaxCachedImages < 0 {
 		return fmt.Errorf("bowld: env.max_cached_images must be >= 0, got %d", c.Env.MaxCachedImages)

@@ -326,11 +326,9 @@ func NewApp(ctx context.Context, cfg Config) (*App, error) {
 	app.objStore = objStore
 
 	volStore, err := volume.New(ctx, volume.Options{
-		DB:                 pool,
-		Objects:            objStore,
-		PendingDeleteGrace: cfg.Volume.PendingDeleteGrace,
-		DefaultMaxBytes:    cfg.Volume.DefaultMaxBytes,
-		Logger:             logger,
+		DB:              pool,
+		Objects:         objStore,
+		DefaultMaxBytes: cfg.Volume.DefaultMaxBytes,
 	})
 	if err != nil {
 		rollback()

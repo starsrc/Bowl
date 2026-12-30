@@ -42,8 +42,7 @@ func TestDefaultAndEffectivePaths(t *testing.T) {
 	if cfg.ObjectStore.MaxObjectSize != 4<<20 {
 		t.Fatalf("unexpected objectstore defaults: max_object_size=%d", cfg.ObjectStore.MaxObjectSize)
 	}
-	if cfg.Volume.DefaultMaxBytes != 16<<30 ||
-		cfg.Volume.PendingDeleteGrace != 30*time.Second {
+	if cfg.Volume.DefaultMaxBytes != 16<<30 {
 		t.Fatalf("unexpected volume defaults: %+v", cfg.Volume)
 	}
 	if cfg.Env.MaxCachedImages != 16 ||
@@ -589,67 +588,5 @@ observability:
 		if _, err := Load(LoadOptions{LookupEnv: mapLookup(envCase)}); err == nil {
 			t.Fatalf("expected error for invalid env %v", envCase)
 		}
-	}
-}
-
-func TestVolumePendingDeleteGraceConfig(t *testing.T) {
-	dir := t.TempDir()
-	yamlPath := writeYAML(t, dir, "bowl.yaml", `
-volume:
-  pending_delete_grace: "45s"
-`)
-
-	resYAML, err := Load(LoadOptions{
-		ConfigPath:    yamlPath,
-		ConfigPathSet: true,
-		LookupEnv:     emptyLookup,
-	})
-	if err != nil {
-		t.Fatalf("Load YAML: %v", err)
-	}
-	if resYAML.Config.Volume.PendingDeleteGrace != 45*time.Second {
-		t.Fatalf("unexpected YAML volume grace config: %+v", resYAML.Config.Volume)
-	}
-
-	resEnvDisable, err := Load(LoadOptions{
-		ConfigPath:    yamlPath,
-		ConfigPathSet: true,
-		LookupEnv: mapLookup(map[string]string{
-			"BOWL_VOLUME_PENDING_DELETE_GRACE": "0s",
-		}),
-	})
-	if err != nil {
-		t.Fatalf("Load env override: %v", err)
-	}
-	if resEnvDisable.Config.Volume.PendingDeleteGrace != 0 {
-		t.Fatalf("unexpected env volume grace config: %+v", resEnvDisable.Config.Volume)
-	}
-
-	fs := flag.NewFlagSet("bowld", flag.ContinueOnError)
-	var grace time.Duration
-	fs.DurationVar(&grace, "volume-pending-delete-grace", DefaultVolumePendingDeleteGrace, "")
-	if err := fs.Parse([]string{"--volume-pending-delete-grace", "1m"}); err != nil {
-		t.Fatalf("fs.Parse: %v", err)
-	}
-
-	resFlag, err := Load(LoadOptions{
-		ConfigPath:    yamlPath,
-		ConfigPathSet: true,
-		LookupEnv: mapLookup(map[string]string{
-			"BOWL_VOLUME_PENDING_DELETE_GRACE": "0s",
-		}),
-		FlagValues: NewStdlibFlagValues(fs, map[string]string{
-			"volume-pending-delete-grace": "volume.pending_delete_grace",
-		}),
-	})
-	if err != nil {
-		t.Fatalf("Load flag override: %v", err)
-	}
-	if resFlag.Config.Volume.PendingDeleteGrace != time.Minute {
-		t.Fatalf("unexpected flag volume grace config: %+v", resFlag.Config.Volume)
-	}
-
-	if _, err := Load(LoadOptions{LookupEnv: mapLookup(map[string]string{"BOWL_VOLUME_PENDING_DELETE_GRACE": "bad"})}); err == nil {
-		t.Fatalf("expected error for invalid BOWL_VOLUME_PENDING_DELETE_GRACE")
 	}
 }

@@ -19,8 +19,7 @@ const (
 
 	DefaultObjectStoreMaxObjectSize int64 = 4 << 20
 
-	DefaultVolumeMaxBytes           int64 = 16 << 30
-	DefaultVolumePendingDeleteGrace       = 30 * time.Second
+	DefaultVolumeMaxBytes int64 = 16 << 30
 
 	DefaultEnvMaxCachedImages    = 16
 	DefaultEnvPendingDeleteGrace = 30 * time.Second
@@ -62,8 +61,7 @@ type ObjectStoreConfig struct {
 }
 
 type VolumeConfig struct {
-	DefaultMaxBytes    int64         `mapstructure:"default_max_bytes"`
-	PendingDeleteGrace time.Duration `mapstructure:"pending_delete_grace"`
+	DefaultMaxBytes int64 `mapstructure:"default_max_bytes"`
 }
 
 type LayerConfig struct {
@@ -108,8 +106,7 @@ func Default() Config {
 			MaxObjectSize: DefaultObjectStoreMaxObjectSize,
 		},
 		Volume: VolumeConfig{
-			DefaultMaxBytes:    DefaultVolumeMaxBytes,
-			PendingDeleteGrace: DefaultVolumePendingDeleteGrace,
+			DefaultMaxBytes: DefaultVolumeMaxBytes,
 		},
 		Env: EnvConfig{
 			MaxCachedImages:    DefaultEnvMaxCachedImages,

@@ -188,22 +188,19 @@ func TestVolumeFSCatAndWritePiping(t *testing.T) {
 			receivedQuery = r.URL.RawQuery
 			receivedBody, _ = io.ReadAll(r.Body)
 			writeJSONResp(w, http.StatusOK, api.BranchInfo{
-				VolumeID:            "vol-1",
-				Name:                r.URL.Query().Get("branch"),
-				CommitID:            "c-base",
-				HasUncommittedUpper: true,
-				UpperBytes:          int64(len(receivedBody)),
-				UpperFiles:          1,
+				VolumeID: "vol-1",
+				Name:     r.URL.Query().Get("branch"),
+				CommitID: "c-base",
+				Dirty:    true,
+				Usage:    api.UsageInfo{Bytes: int64(len(receivedBody)), Files: 1},
 			})
 		case r.Method == http.MethodDelete && r.URL.Path == "/v1/volumes/vol-1/fs/path":
 			receivedDeleteQuery = r.URL.RawQuery
 			writeJSONResp(w, http.StatusOK, api.BranchInfo{
-				VolumeID:            "vol-1",
-				Name:                r.URL.Query().Get("branch"),
-				CommitID:            "c-base",
-				HasUncommittedUpper: true,
-				UpperBytes:          0,
-				UpperFiles:          0,
+				VolumeID: "vol-1",
+				Name:     r.URL.Query().Get("branch"),
+				CommitID: "c-base",
+				Dirty:    true,
 			})
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/volumes/vol-1/fs/file":
 			if r.URL.Query().Get("ref") != "feat/io" || r.URL.Query().Get("path") != "/bin/data" {
@@ -237,7 +234,7 @@ func TestVolumeFSCatAndWritePiping(t *testing.T) {
 			t.Fatalf("expected %q in write query: %q", want, receivedQuery)
 		}
 	}
-	if !strings.Contains(stdout, "feat/io") || !strings.Contains(stdout, "HAS_UNCOMMITTED_UPPER") || !strings.Contains(stdout, "true") {
+	if !strings.Contains(stdout, "feat/io") || !strings.Contains(stdout, "DIRTY") || !strings.Contains(stdout, "true") {
 		t.Fatalf("expected branch output from vol fs write, got %q", stdout)
 	}
 
@@ -278,7 +275,7 @@ func TestVolumeFSCatAndWritePiping(t *testing.T) {
 		}
 	}
 	var rmBranch api.BranchInfo
-	if err := json.Unmarshal([]byte(stdout), &rmBranch); err != nil || rmBranch.Name != "main" || !rmBranch.HasUncommittedUpper {
+	if err := json.Unmarshal([]byte(stdout), &rmBranch); err != nil || rmBranch.Name != "main" || !rmBranch.Dirty {
 		t.Fatalf("expected BranchInfo JSON from vol fs rm, err=%v out=%q", err, stdout)
 	}
 
@@ -430,13 +427,13 @@ func TestFullCommandTreeRouting(t *testing.T) {
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/volumes/vol-1/merge":
 			writeJSONResp(w, http.StatusOK, api.MergeResponse{Commit: api.CommitInfo{ID: "c3"}, FastForward: true})
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/volumes/vol-1/fs/ls":
-			writeJSONResp(w, http.StatusOK, []api.DirEntryInfo{{Name: "etc", Ino: 2, Kind: "dir"}})
+			writeJSONResp(w, http.StatusOK, []api.DirEntryInfo{{Name: "etc", Kind: "dir"}})
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/volumes/vol-1/fs/stat":
-			writeJSONResp(w, http.StatusOK, api.FileAttrInfo{Ino: 2, Kind: "file", Mode: 0o644, Size: 10})
+			writeJSONResp(w, http.StatusOK, api.FileAttrInfo{Kind: "regular", Mode: 0o644, Size: 10})
 		case r.Method == http.MethodDelete && r.URL.Path == "/v1/volumes/vol-1/fs/path":
-			writeJSONResp(w, http.StatusOK, api.BranchInfo{VolumeID: "vol-1", Name: "main", HasUncommittedUpper: true})
+			writeJSONResp(w, http.StatusOK, api.BranchInfo{VolumeID: "vol-1", Name: "main", Dirty: true})
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/volumes/vol-1/mounts":
-			writeJSONResp(w, http.StatusOK, []api.MountInfo{{ID: "m1", Branch: "main", Mode: "rw", HolderID: "h-1"}})
+			writeJSONResp(w, http.StatusOK, []api.MountInfo{{ID: "m1", Branch: "main", Mode: "rw", Mountpoint: "/mnt/m1"}})
 		default:
 			http.NotFound(w, r)
 		}
@@ -447,6 +444,7 @@ func TestFullCommandTreeRouting(t *testing.T) {
 		{"vol", "create", "--name", "data", "--max-bytes", "1024"},
 		{"vol", "quota", "vol-1", "--max-bytes", "1024", "--max-files", "10"},
 		{"vol", "br", "create", "vol-1", "feat/a", "main"},
+		{"vol", "fork", "vol-1", "feat/b", "--from", "main"},
 		{"vol", "br", "ls", "vol-1"},
 		{"vol", "br", "inspect", "vol-1", "feat/a"},
 		{"vol", "br", "reset", "vol-1", "feat/a", "c0", "--prune"},
@@ -623,8 +621,8 @@ func TestVolumeMountsTable(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet && r.URL.Path == "/v1/volumes/vol-1/mounts" {
 			writeJSONResp(w, http.StatusOK, []api.MountInfo{
-				{ID: "m1", Branch: "main", Mode: "rw", HolderID: "h-1"},
-				{ID: "m2", Branch: "dev", Mode: "ro", HolderID: "h-2"},
+				{ID: "m1", Branch: "main", Mode: "rw", Mountpoint: "/mnt/m1"},
+				{ID: "m2", Branch: "dev", Mode: "ro", Mountpoint: "/mnt/m2"},
 			})
 			return
 		}
@@ -640,10 +638,10 @@ func TestVolumeMountsTable(t *testing.T) {
 	if len(lines) != 3 {
 		t.Fatalf("expected 3 table lines, got %d:\n%s", len(lines), stdout)
 	}
-	if got := strings.Join(strings.Fields(lines[0]), " "); got != "ID BRANCH MODE HOLDER_ID EXPIRES_AT" {
+	if got := strings.Join(strings.Fields(lines[0]), " "); got != "ID BRANCH COMMIT_ID MODE MOUNTPOINT CREATED_AT EXPIRES_AT" {
 		t.Fatalf("unexpected mounts table header: %q", lines[0])
 	}
-	if !strings.Contains(lines[1], "h-1") || !strings.Contains(lines[2], "h-2") {
+	if !strings.Contains(lines[1], "/mnt/m1") || !strings.Contains(lines[2], "/mnt/m2") {
 		t.Fatalf("unexpected rows:\n%s", stdout)
 	}
 }

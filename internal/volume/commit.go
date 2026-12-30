@@ -7,104 +7,119 @@ import (
 	"slices"
 	"time"
 
-	"github.com/starsrc/bowl/internal/volume/fstree"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/starsrc/bowl/internal/pg"
 	"github.com/starsrc/bowl/internal/volume/metadata/sqlcgen"
 )
 
-type LogOptions struct {
-	Limit  int
-	Offset int
+type Commit struct {
+	ID        CommitID
+	VolumeID  VolumeID
+	ParentIDs []CommitID
+	Message   string
+	Author    string
+	Usage     Usage
+	CreatedAt time.Time
 }
 
 type CommitOptions struct {
-	ExpectedParent CommitID
 	Message        string
 	Author         string
+	ExpectedParent CommitID
 }
 
-type commitTreeParams struct {
-	volumeID       VolumeID
-	branch         string
-	upper          *tempUpper
-	expectedParent CommitID
-	secondParent   CommitID
-	mergedSubpath  string
-	message        string
-	author         string
+type LogOptions struct {
+	Limit int
 }
 
 func (s *Store) GetCommit(ctx context.Context, volID VolumeID, commitID CommitID) (Commit, error) {
-	if ctx == nil {
-		return Commit{}, ErrNilContext
-	}
 	if err := ValidateVolumeID(volID); err != nil {
 		return Commit{}, err
 	}
-	if err := validateCommitID(commitID); err != nil {
+	if commitID == "" {
+		return Commit{}, fmt.Errorf("%w: commit id must not be empty", ErrInvalidInput)
+	}
+	var row sqlcgen.GetCommitRow
+	if err := pg.ReadTx(ctx, s.db, func(tx pgx.Tx) error {
+		var err error
+		row, err = sqlcgen.New(tx).GetCommit(ctx, sqlcgen.GetCommitParams{
+			VolumeID: string(volID),
+			ID:       string(commitID),
+		})
+		return mapNotFoundErr(err)
+	}); err != nil {
 		return Commit{}, err
 	}
-	if err := ctx.Err(); err != nil {
-		return Commit{}, err
-	}
-	row, err := s.queries.GetCommit(ctx, sqlcgen.GetCommitParams{
-		VolumeID: string(volID),
-		ID:       string(commitID),
-	})
-	if err != nil {
-		return Commit{}, mapNotFoundErr(err)
-	}
-	return commitFromRow(row), nil
+	return commitFromGetRow(row), nil
 }
 
 func (s *Store) Log(ctx context.Context, volID VolumeID, ref string, opts LogOptions) ([]Commit, error) {
-	if ctx == nil {
-		return nil, ErrNilContext
-	}
 	if err := ValidateVolumeID(volID); err != nil {
 		return nil, err
 	}
-	if err := validateRefInput(ref); err != nil {
-		return nil, err
+	if ref == "" {
+		return nil, fmt.Errorf("%w: ref must not be empty", ErrInvalidInput)
 	}
 	if opts.Limit < 0 {
-		return nil, fmt.Errorf("%w: log limit must not be negative", ErrInvalidInput)
+		return nil, fmt.Errorf("%w: limit must not be negative", ErrInvalidInput)
 	}
-	if opts.Offset < 0 {
-		return nil, fmt.Errorf("%w: log offset must not be negative", ErrInvalidInput)
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-
 	var (
-		headRow sqlcgen.VolumeCommit
-		allRows []sqlcgen.VolumeCommit
+		head sqlcgen.GetCommitRow
+		all  []sqlcgen.ListVolumeCommitsRow
 	)
-	err := s.withReadTx(ctx, func(q *sqlcgen.Queries) error {
+	if err := pg.ReadTx(ctx, s.db, func(tx pgx.Tx) error {
+		q := sqlcgen.New(tx)
 		var err error
-		headRow, err = resolveRefTx(ctx, q, volID, ref)
+		head, err = resolveCommitTx(ctx, q, volID, ref)
 		if err != nil {
 			return err
 		}
-		allRows, err = q.ListVolumeCommits(ctx, string(volID))
+		all, err = q.ListVolumeCommits(ctx, string(volID))
 		return err
-	})
-	if err != nil {
+	}); err != nil {
 		return nil, err
 	}
 
-	graph := indexCommits(allRows)
-	reachable := graph.ancestors(CommitID(headRow.ID))
-	out := make([]Commit, 0, len(reachable))
-	for id := range reachable {
-		out = append(out, graph[id])
+	byID := make(map[CommitID]Commit, len(all))
+	for _, r := range all {
+		c := Commit{
+			ID:        CommitID(r.ID),
+			VolumeID:  VolumeID(r.VolumeID),
+			ParentIDs: toCommitIDs(r.ParentIDs),
+			Message:   r.Message,
+			Author:    r.Author,
+			Usage:     Usage{Bytes: r.SubtreeBytes, Files: r.SubtreeFiles},
+			CreatedAt: time.Unix(0, r.CreatedAtNs).UTC(),
+		}
+		byID[c.ID] = c
 	}
-	slices.SortFunc(out, compareCommitsDesc)
 
-	if opts.Offset >= len(out) {
-		return []Commit{}, nil
+	visited := map[CommitID]struct{}{CommitID(head.ID): {}}
+	queue := []CommitID{CommitID(head.ID)}
+	out := []Commit{}
+	for len(queue) > 0 {
+		id := queue[0]
+		queue = queue[1:]
+		c, ok := byID[id]
+		if !ok {
+			continue
+		}
+		out = append(out, c)
+		for _, pid := range c.ParentIDs {
+			if _, seen := visited[pid]; !seen {
+				visited[pid] = struct{}{}
+				queue = append(queue, pid)
+			}
+		}
 	}
-	out = out[opts.Offset:]
+
+	slices.SortFunc(out, func(a, b Commit) int {
+		if c := b.CreatedAt.Compare(a.CreatedAt); c != 0 {
+			return c
+		}
+		return cmp.Compare(string(b.ID), string(a.ID))
+	})
 	if opts.Limit > 0 && len(out) > opts.Limit {
 		out = out[:opts.Limit]
 	}
@@ -112,10 +127,6 @@ func (s *Store) Log(ctx context.Context, volID VolumeID, ref string, opts LogOpt
 }
 
 func (s *Store) CommitBranch(ctx context.Context, volID VolumeID, branch string, opts CommitOptions) (Commit, error) {
-	start := time.Now()
-	if ctx == nil {
-		return Commit{}, ErrNilContext
-	}
 	if err := ValidateVolumeID(volID); err != nil {
 		return Commit{}, err
 	}
@@ -124,365 +135,92 @@ func (s *Store) CommitBranch(ctx context.Context, volID VolumeID, branch string,
 			return Commit{}, err
 		}
 	}
-	if opts.ExpectedParent != "" {
-		if err := validateCommitID(opts.ExpectedParent); err != nil {
-			return Commit{}, err
-		}
-	}
-	if err := ctx.Err(); err != nil {
-		return Commit{}, err
-	}
-
-	_, branchRow, commitRow, err := s.loadBranchState(ctx, volID, branch, true)
+	commitID, err := newUUIDv7()
 	if err != nil {
 		return Commit{}, err
 	}
-	resolvedBranch := branchRow.Name
-	if err := checkBranchHead(resolvedBranch, branchRow.CommitID, opts.ExpectedParent); err != nil {
-		return Commit{}, err
-	}
-
-	commitID, err := generateCommitID()
-	if err != nil {
-		return Commit{}, err
-	}
+	now := time.Now().UTC().UnixNano()
 
 	var (
-		targetTreeID fstree.TreeID
-		usage        Usage
-		ownedLayer   bool
-	)
-	if branchRow.UpperTreeID != "" {
-		targetTreeID = fstree.TreeID(branchRow.UpperTreeID)
-		usage = Usage{Bytes: branchRow.UpperBytes, Files: branchRow.UpperFiles}
-	} else {
-		cloned, err := s.trees.Clone(ctx, fstree.TreeID(commitRow.TreeID))
-		if err != nil {
-			return Commit{}, mapTreeErr(err)
-		}
-		targetTreeID = cloned.ID
-		usage = Usage{Bytes: commitRow.SnapshotBytes, Files: commitRow.SnapshotFiles}
-		ownedLayer = true
-		if _, err := s.trees.Seal(ctx, targetTreeID); err != nil {
-			s.reclaimTreeBestEffort(ctx, targetTreeID)
-			return Commit{}, mapTreeErr(err)
-		}
-	}
-
-	committed := false
-	defer func() {
-		if ownedLayer && !committed {
-			s.reclaimTreeBestEffort(ctx, targetTreeID)
-		}
-	}()
-
-	var (
-		newCommitRow   sqlcgen.VolumeCommit
-		expiredReclaim []string
-	)
-	err = s.withWriteTx(ctx, func(q *sqlcgen.Queries) error {
-		if _, err := q.GetVolumeForUpdate(ctx, string(volID)); err != nil {
-			return mapNotFoundErr(err)
-		}
-		now := s.nowUnixNano()
-		var err error
-		expiredReclaim, err = expireMountsAndCollectUnreferencedTx(ctx, q, now)
-		if err != nil {
-			return err
-		}
-		curBranch, err := q.GetBranchForUpdate(ctx, sqlcgen.GetBranchForUpdateParams{
-			VolumeID: string(volID),
-			Name:     resolvedBranch,
-		})
-		if err != nil {
-			return mapNotFoundErr(err)
-		}
-		if err := ensureNoActiveBranchRWMountTx(ctx, q, volID, resolvedBranch, now); err != nil {
-			return err
-		}
-		if curBranch.CommitID != branchRow.CommitID || curBranch.UpperTreeID != branchRow.UpperTreeID {
-			return fmt.Errorf("%w: branch %q modified concurrently", ErrConflict, resolvedBranch)
-		}
-		newCommitRow, err = q.InsertCommit(ctx, sqlcgen.InsertCommitParams{
-			ID:            string(commitID),
-			VolumeID:      string(volID),
-			TreeID:        string(targetTreeID),
-			ParentIDs:     []string{curBranch.CommitID},
-			Message:       opts.Message,
-			Author:        opts.Author,
-			SnapshotBytes: usage.Bytes,
-			SnapshotFiles: usage.Files,
-			CreatedAtNs:   now,
-		})
-		if err != nil {
-			return err
-		}
-		_, err = q.UpdateBranchHead(ctx, sqlcgen.UpdateBranchHeadParams{
-			VolumeID:    string(volID),
-			Name:        resolvedBranch,
-			CommitID:    string(commitID),
-			UpdatedAtNs: now,
-		})
-		return err
-	})
-	if err != nil {
-		return Commit{}, err
-	}
-	committed = true
-	s.reclaimTreesBestEffort(ctx, expiredReclaim)
-	commit := commitFromRow(newCommitRow)
-	s.logger.InfoContext(ctx, "volume.commit",
-		"volume_id", string(volID),
-		"branch", resolvedBranch,
-		"commit_id", string(commit.ID),
-		"path", "branch",
-		"duration_ms", time.Since(start).Milliseconds(),
-	)
-	return commit, nil
-}
-
-func (s *Store) loadBranchState(ctx context.Context, volID VolumeID, branch string, requireNoRWMount bool) (Volume, sqlcgen.VolumeBranch, sqlcgen.VolumeCommit, error) {
-	var (
-		volRow    sqlcgen.VolumeVolume
-		branchRow sqlcgen.VolumeBranch
 		commitRow sqlcgen.VolumeCommit
+		rootNode  sqlcgen.VolumeTreeNode
 	)
-	err := s.withReadTx(ctx, func(q *sqlcgen.Queries) error {
-		var err error
-		volRow, err = q.GetVolume(ctx, string(volID))
+	if err := pg.WriteTx(ctx, s.db, func(tx pgx.Tx) error {
+		q := sqlcgen.New(tx)
+		vol, err := q.GetVolumeForShare(ctx, string(volID))
 		if err != nil {
 			return mapNotFoundErr(err)
 		}
 		branchName := branch
 		if branchName == "" {
-			branchName = volRow.DefaultBranch
+			branchName = vol.DefaultBranch
 		}
-		branchRow, err = q.GetBranch(ctx, sqlcgen.GetBranchParams{
+		b, err := q.GetBranchForUpdate(ctx, sqlcgen.GetBranchForUpdateParams{
 			VolumeID: string(volID),
 			Name:     branchName,
 		})
 		if err != nil {
 			return mapNotFoundErr(err)
 		}
-		if requireNoRWMount {
-			if err := ensureNoActiveBranchRWMountTx(ctx, q, volID, branchName, s.nowUnixNano()); err != nil {
-				return err
-			}
+		if opts.ExpectedParent != "" && b.CommitID != string(opts.ExpectedParent) {
+			return fmt.Errorf("%w: branch %q head is %s, expected %s", ErrConflict, branchName, b.CommitID, opts.ExpectedParent)
 		}
-		commitRow, err = q.GetCommit(ctx, sqlcgen.GetCommitParams{
-			VolumeID: string(volID),
-			ID:       branchRow.CommitID,
-		})
-		return mapNotFoundErr(err)
-	})
-	if err != nil {
-		return Volume{}, sqlcgen.VolumeBranch{}, sqlcgen.VolumeCommit{}, err
-	}
-	return volumeFromRow(volRow), branchRow, commitRow, nil
-}
-
-func effectiveBranchTreeAndUsage(b sqlcgen.VolumeBranch, c sqlcgen.VolumeCommit) (fstree.TreeID, Usage) {
-	if b.UpperTreeID != "" {
-		return fstree.TreeID(b.UpperTreeID), Usage{Bytes: b.UpperBytes, Files: b.UpperFiles}
-	}
-	return fstree.TreeID(c.TreeID), Usage{Bytes: c.SnapshotBytes, Files: c.SnapshotFiles}
-}
-
-func (s *Store) loadBranchHeadExpecting(ctx context.Context, volID VolumeID, branch string, expected CommitID) (Volume, Commit, error) {
-	vol, branchRow, commitRow, err := s.loadBranchState(ctx, volID, branch, false)
-	if err != nil {
-		return Volume{}, Commit{}, err
-	}
-	if err := checkBranchHead(branchRow.Name, branchRow.CommitID, expected); err != nil {
-		return Volume{}, Commit{}, err
-	}
-	return vol, commitFromRow(commitRow), nil
-}
-
-func checkBranchHead(branch, head string, expected CommitID) error {
-	if expected != "" && head != string(expected) {
-		return fmt.Errorf("%w: branch %q head is %s, expected %s", ErrConflict, branch, head, expected)
-	}
-	return nil
-}
-
-func (s *Store) openTempUpper(ctx context.Context, vol Volume, baseTreeID fstree.TreeID, baseUsage Usage) (*tempUpper, error) {
-	cloned, err := s.trees.Clone(ctx, baseTreeID)
-	if err != nil {
-		return nil, mapTreeErr(err)
-	}
-	return newTempUpper(s.trees, vol.ID, cloned.ID, vol.Quota, baseUsage), nil
-}
-
-func (s *Store) openTempUpperFromCommit(ctx context.Context, vol Volume, base Commit) (*tempUpper, error) {
-	return s.openTempUpper(ctx, vol, base.TreeID, base.Usage)
-}
-
-func (s *Store) closeTempUpper(ctx context.Context, u *tempUpper) {
-	cleanupCtx, cancel := detachedCleanupContext(ctx, reclaimCleanupTimeout)
-	defer cancel()
-	if err := u.close(cleanupCtx); err != nil {
-		s.reclaimTreeBestEffort(ctx, u.treeID)
-	}
-}
-
-func (s *Store) commitTempLayer(ctx context.Context, p commitTreeParams) (Commit, error) {
-	if ctx == nil {
-		return Commit{}, ErrNilContext
-	}
-	if err := validateCommitLayerParams(p); err != nil {
-		return Commit{}, err
-	}
-	if err := ctx.Err(); err != nil {
-		return Commit{}, err
-	}
-
-	var commit Commit
-	consumed, err := p.upper.commitLocked(func(treeID fstree.TreeID, usage Usage) (bool, error) {
-		if _, _, err := s.loadBranchHeadExpecting(ctx, p.volumeID, p.branch, p.expectedParent); err != nil {
-			return false, err
-		}
-		commitID, err := generateCommitID()
-		if err != nil {
-			return false, err
-		}
-		if _, err := s.trees.Seal(ctx, treeID); err != nil {
-			return true, mapTreeErr(err)
-		}
-		commit, err = s.insertCommit(ctx, p, commitID, treeID, usage)
-		return true, err
-	})
-	if err != nil {
-		if consumed {
-			s.reclaimTreeBestEffort(ctx, p.upper.treeID)
-		}
-		return Commit{}, err
-	}
-	return commit, nil
-}
-
-func validateCommitLayerParams(p commitTreeParams) error {
-	if err := ValidateVolumeID(p.volumeID); err != nil {
-		return err
-	}
-	if err := ValidateRefName(p.branch); err != nil {
-		return err
-	}
-	if p.upper == nil {
-		return fmt.Errorf("%w: upper must not be nil", ErrInvalidInput)
-	}
-	if p.upper.volID != p.volumeID {
-		return fmt.Errorf("%w: upper belongs to volume %q, not %q", ErrInvalidInput, p.upper.volID, p.volumeID)
-	}
-	for _, id := range []CommitID{p.expectedParent, p.secondParent} {
-		if id == "" {
-			continue
-		}
-		if err := validateCommitID(id); err != nil {
+		if err := q.IncTreeNodeRefs(ctx, []string{b.WorkRootHash}); err != nil {
 			return err
-		}
-	}
-	return nil
-}
-
-func (s *Store) insertCommit(ctx context.Context, p commitTreeParams, commitID CommitID, treeID fstree.TreeID, usage Usage) (Commit, error) {
-	var (
-		commitRow      sqlcgen.VolumeCommit
-		expiredReclaim []string
-	)
-	err := s.withWriteTx(ctx, func(q *sqlcgen.Queries) error {
-		if _, err := q.GetVolumeForUpdate(ctx, string(p.volumeID)); err != nil {
-			return mapNotFoundErr(err)
-		}
-		now := s.nowUnixNano()
-		var err error
-		expiredReclaim, err = expireMountsAndCollectUnreferencedTx(ctx, q, now)
-		if err != nil {
-			return err
-		}
-		branchRow, err := q.GetBranchForUpdate(ctx, sqlcgen.GetBranchForUpdateParams{
-			VolumeID: string(p.volumeID),
-			Name:     p.branch,
-		})
-		if err != nil {
-			return mapNotFoundErr(err)
-		}
-		if err := ensureNoActiveBranchRWMountTx(ctx, q, p.volumeID, p.branch, now); err != nil {
-			return err
-		}
-		if branchRow.UpperTreeID != "" {
-			return fmt.Errorf("%w: branch %q has uncommitted upper changes", ErrUpperDirty, p.branch)
-		}
-		if err := checkBranchHead(p.branch, branchRow.CommitID, p.expectedParent); err != nil {
-			return err
-		}
-		parentIDs := []string{branchRow.CommitID}
-		if p.secondParent != "" {
-			parentIDs = append(parentIDs, string(p.secondParent))
 		}
 		commitRow, err = q.InsertCommit(ctx, sqlcgen.InsertCommitParams{
-			ID:            string(commitID),
-			VolumeID:      string(p.volumeID),
-			TreeID:       string(treeID),
-			ParentIDs:     parentIDs,
-			MergedSubpath: p.mergedSubpath,
-			Message:       p.message,
-			Author:        p.author,
-			SnapshotBytes: usage.Bytes,
-			SnapshotFiles: usage.Files,
-			CreatedAtNs:   now,
+			ID:          commitID,
+			VolumeID:    string(volID),
+			RootHash:    b.WorkRootHash,
+			ParentIDs:   []string{b.CommitID},
+			Message:     opts.Message,
+			Author:      opts.Author,
+			CreatedAtNs: now,
 		})
 		if err != nil {
 			return err
 		}
-		_, err = q.UpdateBranchHead(ctx, sqlcgen.UpdateBranchHeadParams{
-			VolumeID:    string(p.volumeID),
-			Name:        p.branch,
-			CommitID:    string(commitID),
+		if _, err := q.UpdateBranchCommit(ctx, sqlcgen.UpdateBranchCommitParams{
+			VolumeID:    string(volID),
+			Name:        branchName,
+			CommitID:    commitID,
 			UpdatedAtNs: now,
-		})
+		}); err != nil {
+			return err
+		}
+		rootNode, err = q.GetTreeNode(ctx, b.WorkRootHash)
 		return err
-	})
-	if err != nil {
+	}); err != nil {
 		return Commit{}, err
 	}
-	s.reclaimTreesBestEffort(ctx, expiredReclaim)
-	return commitFromRow(commitRow), nil
-}
 
-func commitFromRow(row sqlcgen.VolumeCommit) Commit {
-	parents := make([]CommitID, len(row.ParentIDs))
-	for i, p := range row.ParentIDs {
-		parents[i] = CommitID(p)
-	}
 	return Commit{
-		ID:            CommitID(row.ID),
-		VolumeID:      VolumeID(row.VolumeID),
-		TreeID:       fstree.TreeID(row.TreeID),
-		ParentIDs:     parents,
-		MergedSubpath: row.MergedSubpath,
-		Message:       row.Message,
-		Author:        row.Author,
-		Usage: Usage{
-			Bytes: row.SnapshotBytes,
-			Files: row.SnapshotFiles,
-		},
-		CreatedAt: unixNanoTime(row.CreatedAtNs),
-	}
+		ID:        CommitID(commitRow.ID),
+		VolumeID:  VolumeID(commitRow.VolumeID),
+		ParentIDs: toCommitIDs(commitRow.ParentIDs),
+		Message:   commitRow.Message,
+		Author:    commitRow.Author,
+		Usage:     Usage{Bytes: rootNode.SubtreeBytes, Files: rootNode.SubtreeFiles},
+		CreatedAt: time.Unix(0, commitRow.CreatedAtNs).UTC(),
+	}, nil
 }
 
-func indexCommits(rows []sqlcgen.VolumeCommit) commitGraph {
-	graph := make(commitGraph, len(rows))
-	for _, row := range rows {
-		c := commitFromRow(row)
-		graph[c.ID] = c
+func toCommitIDs(raw []string) []CommitID {
+	out := make([]CommitID, len(raw))
+	for i, s := range raw {
+		out[i] = CommitID(s)
 	}
-	return graph
+	return out
 }
 
-func compareCommitsDesc(a, b Commit) int {
-	if c := b.CreatedAt.Compare(a.CreatedAt); c != 0 {
-		return c
+func commitFromGetRow(row sqlcgen.GetCommitRow) Commit {
+	return Commit{
+		ID:        CommitID(row.ID),
+		VolumeID:  VolumeID(row.VolumeID),
+		ParentIDs: toCommitIDs(row.ParentIDs),
+		Message:   row.Message,
+		Author:    row.Author,
+		Usage:     Usage{Bytes: row.SubtreeBytes, Files: row.SubtreeFiles},
+		CreatedAt: time.Unix(0, row.CreatedAtNs).UTC(),
 	}
-	return cmp.Compare(string(b.ID), string(a.ID))
 }

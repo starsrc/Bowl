@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strconv"
 
 	"github.com/spf13/cobra"
@@ -11,6 +12,21 @@ import (
 	"github.com/starsrc/bowl/internal/control/api"
 	"github.com/starsrc/bowl/internal/control/client"
 )
+
+type fuseMountOptions struct {
+	VolumeID   string
+	Branch     string
+	CommitID   string
+	Mode       string
+	Mountpoint string
+	AllowOther bool
+	Foreground bool
+}
+
+type mountOutput struct {
+	api.MountInfo
+	PID int `json:"pid,omitempty"`
+}
 
 func (a *app) newVolumeCmd() *cobra.Command {
 	cmd := &cobra.Command{
@@ -26,6 +42,7 @@ func (a *app) newVolumeCmd() *cobra.Command {
 		a.newVolumeQuotaCmd(),
 		a.newVolumeRmCmd(),
 		a.newVolumeBranchCmd(),
+		a.newVolumeForkCmd(),
 		a.newVolumeCommitCmd(),
 		a.newVolumeLogCmd(),
 		a.newVolumeResolveCmd(),
@@ -33,6 +50,8 @@ func (a *app) newVolumeCmd() *cobra.Command {
 		a.newVolumeMergeCmd(),
 		a.newVolumeFSCmd(),
 		a.newVolumeMountsCmd(),
+		a.newVolumeMountCmd(),
+		a.newVolumeUmountCmd(),
 	)
 
 	return cmd
@@ -64,13 +83,9 @@ func (a *app) newVolumeCreateCmd() *cobra.Command {
 			})
 		}),
 	}
-	cmd.Flags().StringVar(&req.ID, "id", "", "Optional volume ID")
 	cmd.Flags().StringVar(&req.Name, "name", "", "Volume name")
-	cmd.Flags().StringVar(&req.DefaultBranch, "branch", "", "Default branch name")
 	cmd.Flags().Int64Var(&req.Quota.MaxBytes, "max-bytes", 0, "Quota max bytes")
 	cmd.Flags().Int64Var(&req.Quota.MaxFiles, "max-files", 0, "Quota max files")
-	cmd.Flags().StringVarP(&req.Message, "message", "m", "", "Initial commit message")
-	cmd.Flags().StringVar(&req.Author, "author", "", "Initial commit author")
 	return cmd
 }
 
@@ -163,12 +178,38 @@ func (a *app) newVolumeBranchCmd() *cobra.Command {
 	return cmd
 }
 
+func (a *app) newVolumeForkCmd() *cobra.Command {
+	var fromRef string
+
+	cmd := &cobra.Command{
+		Use:   "fork <vol-id> <name> [from-ref]",
+		Short: "Fork a volume branch from a ref",
+		Args:  cobra.RangeArgs(2, 3),
+		RunE: a.run(func(cmd *cobra.Command, args []string, c *client.Client) error {
+			ref := fromRef
+			if len(args) == 3 {
+				ref = args[2]
+			}
+			br, err := c.CreateBranch(cmd.Context(), args[0], api.CreateBranchRequest{
+				Name:    args[1],
+				FromRef: ref,
+			})
+			if err != nil {
+				return err
+			}
+			return a.printBranch(br)
+		}),
+	}
+	cmd.Flags().StringVar(&fromRef, "from", "", "Source branch or commit ref")
+	return cmd
+}
+
 func (a *app) newVolumeCommitCmd() *cobra.Command {
 	var req api.VolumeCommitRequest
 
 	cmd := &cobra.Command{
 		Use:   "commit <vol-id>",
-		Short: "Commit a volume branch's uncommitted changes",
+		Short: "Commit a volume branch's working tree",
 		Args:  cobra.ExactArgs(1),
 		RunE: a.run(func(cmd *cobra.Command, args []string, c *client.Client) error {
 			ci, err := c.CommitVolume(cmd.Context(), args[0], req)
@@ -181,6 +222,7 @@ func (a *app) newVolumeCommitCmd() *cobra.Command {
 	cmd.Flags().StringVar(&req.Branch, "branch", "", "Branch to commit (defaults to volume default branch)")
 	cmd.Flags().StringVarP(&req.Message, "message", "m", "", "Commit message")
 	cmd.Flags().StringVar(&req.Author, "author", "", "Commit author")
+	cmd.Flags().StringVar(&req.ExpectedParent, "expected-parent", "", "Expected parent commit ID")
 	return cmd
 }
 
@@ -224,11 +266,12 @@ func (a *app) newVolumeBranchLsCmd() *cobra.Command {
 			return writeListOutput(
 				a.deps.Stdout, a.jsonOut, a.quiet, brs,
 				func(b api.BranchInfo) string { return b.Name },
-				[]string{"NAME", "COMMIT_ID", "UPDATED_AT"},
+				[]string{"NAME", "COMMIT_ID", "DIRTY", "UPDATED_AT"},
 				func(b api.BranchInfo) []string {
 					return []string{
 						b.Name,
 						dash(b.CommitID),
+						strconv.FormatBool(b.Dirty),
 						formatTime(b.UpdatedAt),
 					}
 				},
@@ -413,7 +456,6 @@ func (a *app) newVolumeMergeCmd() *cobra.Command {
 	}
 	cmd.Flags().StringVar(&req.TargetBranch, "target", "", "Target branch")
 	cmd.Flags().StringVar(&req.SourceRef, "source", "", "Source branch or commit ref")
-	cmd.Flags().StringVar(&req.Subpath, "subpath", "", "Optional subpath to merge")
 	cmd.Flags().StringVar(&req.Strategy, "strategy", "", "Conflict strategy (fail|ours|theirs)")
 	cmd.Flags().BoolVar(&req.NoFastForward, "no-ff", false, "Disable fast-forward merge")
 	cmd.Flags().StringVarP(&req.Message, "message", "m", "", "Merge commit message")
@@ -447,23 +489,24 @@ func (a *app) newVolumeFSLsCmd() *cobra.Command {
 		Short:   "List directory entries in a volume",
 		Args:    cobra.RangeArgs(1, 2),
 		RunE: a.run(func(cmd *cobra.Command, args []string, c *client.Client) error {
-			path := "/"
+			p := "/"
 			if len(args) == 2 {
-				path = args[1]
+				p = args[1]
 			}
-			entries, err := c.ReadDir(cmd.Context(), args[0], ref, path)
+			entries, err := c.ReadDir(cmd.Context(), args[0], ref, p)
 			if err != nil {
 				return err
 			}
 			return writeListOutput(
 				a.deps.Stdout, a.jsonOut, a.quiet, entries,
 				func(e api.DirEntryInfo) string { return e.Name },
-				[]string{"NAME", "KIND", "INO"},
+				[]string{"NAME", "KIND", "SIZE", "MTIME"},
 				func(e api.DirEntryInfo) []string {
 					return []string{
 						e.Name,
 						dash(e.Kind),
-						strconv.FormatUint(e.Ino, 10),
+						strconv.FormatInt(e.Size, 10),
+						formatTime(e.Mtime),
 					}
 				},
 			)
@@ -489,17 +532,16 @@ func (a *app) newVolumeFSStatCmd() *cobra.Command {
 				return writeJSON(a.deps.Stdout, attr)
 			}
 			if a.quiet {
-				return writeQuiet(a.deps.Stdout, strconv.FormatUint(attr.Ino, 10))
+				return writeQuiet(a.deps.Stdout, attr.Kind)
 			}
 			return writeKV(a.deps.Stdout, [][2]string{
-				{"INO", strconv.FormatUint(attr.Ino, 10)},
 				{"KIND", dash(attr.Kind)},
 				{"MODE", fmt.Sprintf("0%o", attr.Mode)},
 				{"UID", strconv.FormatUint(uint64(attr.UID), 10)},
 				{"GID", strconv.FormatUint(uint64(attr.GID), 10)},
-				{"NLINK", strconv.FormatUint(uint64(attr.Nlink), 10)},
 				{"SIZE", strconv.FormatInt(attr.Size, 10)},
 				{"MTIME", formatTime(attr.Mtime)},
+				{"CTIME", formatTime(attr.Ctime)},
 			})
 		}),
 	}
@@ -535,7 +577,7 @@ func (a *app) newVolumeFSWriteCmd() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "write <vol-id> <path>",
-		Short: "Write file bytes from stdin or local file into branch uncommitted upper tree",
+		Short: "Write file bytes from stdin or local file into a volume branch",
 		Args:  cobra.ExactArgs(2),
 		RunE: a.run(func(cmd *cobra.Command, args []string, c *client.Client) error {
 			modeVal, err := strconv.ParseUint(modeStr, 8, 32)
@@ -572,10 +614,10 @@ func (a *app) newVolumeFSRmCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:     "rm <vol-id> <path>",
 		Aliases: []string{"remove", "delete"},
-		Short:   "Remove a file or directory in a volume branch uncommitted upper tree",
+		Short:   "Remove a file or directory in a volume branch",
 		Args:    cobra.ExactArgs(2),
 		RunE: a.run(func(cmd *cobra.Command, args []string, c *client.Client) error {
-			br, err := c.DeletePath(cmd.Context(), args[0], branch, args[1])
+			br, err := c.DeletePath(cmd.Context(), args[0], branch, args[1], client.PathDeleteOptions{})
 			if err != nil {
 				return err
 			}
@@ -599,18 +641,68 @@ func (a *app) newVolumeMountsCmd() *cobra.Command {
 			return writeListOutput(
 				a.deps.Stdout, a.jsonOut, a.quiet, mounts,
 				func(m api.MountInfo) string { return m.ID },
-				[]string{"ID", "BRANCH", "MODE", "HOLDER_ID", "EXPIRES_AT"},
+				[]string{"ID", "BRANCH", "COMMIT_ID", "MODE", "MOUNTPOINT", "CREATED_AT", "EXPIRES_AT"},
 				func(m api.MountInfo) []string {
 					return []string{
 						m.ID,
 						dash(m.Branch),
+						dash(m.CommitID),
 						dash(m.Mode),
-						dash(m.HolderID),
+						dash(m.Mountpoint),
+						formatTime(m.CreatedAt),
 						formatTime(m.ExpiresAt),
 					}
 				},
 			)
 		}),
+	}
+}
+
+func (a *app) newVolumeMountCmd() *cobra.Command {
+	var opts fuseMountOptions
+
+	cmd := &cobra.Command{
+		Use:   "mount <vol-id> <mountpoint>",
+		Short: "Mount a volume branch or commit via FUSE",
+		Args:  cobra.ExactArgs(2),
+		RunE: a.run(func(cmd *cobra.Command, args []string, c *client.Client) error {
+			if opts.Branch != "" && opts.CommitID != "" {
+				return usageError("cannot specify both --branch and --commit")
+			}
+			if opts.Mode != "" && opts.Mode != "ro" && opts.Mode != "rw" {
+				return usageError("invalid mount mode %q (must be ro or rw)", opts.Mode)
+			}
+			absMount, err := filepath.Abs(args[1])
+			if err != nil {
+				return err
+			}
+			opts.VolumeID = args[0]
+			opts.Mountpoint = absMount
+			return a.mountVolume(cmd, c, opts)
+		}),
+	}
+	cmd.Flags().StringVar(&opts.Branch, "branch", "", "Branch to mount (defaults to volume default branch)")
+	cmd.Flags().StringVar(&opts.CommitID, "commit", "", "Commit ID to mount read-only")
+	cmd.Flags().StringVar(&opts.Mode, "mode", "", "Mount mode (ro|rw)")
+	cmd.Flags().BoolVar(&opts.AllowOther, "allow-other", false, "Allow other users to access the mount")
+	cmd.Flags().BoolVar(&opts.Foreground, "foreground", false, "Run FUSE mount in foreground")
+	return cmd
+}
+
+func (a *app) newVolumeUmountCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:     "umount <mountpoint>",
+		Aliases: []string{"unmount"},
+		Short:   "Unmount a FUSE-mounted volume",
+		Args:    cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			a.enteredRun = true
+			absMount, err := filepath.Abs(args[0])
+			if err != nil {
+				return err
+			}
+			return unmountVolume(absMount)
+		},
 	}
 }
 
@@ -643,9 +735,9 @@ func (a *app) printBranch(br api.BranchInfo) error {
 		{"VOLUME_ID", br.VolumeID},
 		{"NAME", br.Name},
 		{"COMMIT_ID", dash(br.CommitID)},
-		{"HAS_UNCOMMITTED_UPPER", strconv.FormatBool(br.HasUncommittedUpper)},
-		{"UPPER_BYTES", strconv.FormatInt(br.UpperBytes, 10)},
-		{"UPPER_FILES", strconv.FormatInt(br.UpperFiles, 10)},
+		{"DIRTY", strconv.FormatBool(br.Dirty)},
+		{"BYTES", strconv.FormatInt(br.Usage.Bytes, 10)},
+		{"FILES", strconv.FormatInt(br.Usage.Files, 10)},
 		{"CREATED_AT", formatTime(br.CreatedAt)},
 		{"UPDATED_AT", formatTime(br.UpdatedAt)},
 	})
@@ -668,4 +760,26 @@ func (a *app) printCommit(ci api.CommitInfo) error {
 		{"FILES", strconv.FormatInt(ci.Usage.Files, 10)},
 		{"CREATED_AT", formatTime(ci.CreatedAt)},
 	})
+}
+
+func (a *app) printMount(m mountOutput) error {
+	if a.jsonOut {
+		return writeJSON(a.deps.Stdout, m)
+	}
+	if a.quiet {
+		return writeQuiet(a.deps.Stdout, m.ID)
+	}
+	pairs := [][2]string{
+		{"ID", m.ID},
+		{"VOLUME_ID", dash(m.VolumeID)},
+		{"BRANCH", dash(m.Branch)},
+		{"COMMIT_ID", dash(m.CommitID)},
+		{"MODE", dash(m.Mode)},
+		{"MOUNTPOINT", dash(m.Mountpoint)},
+		{"EXPIRES_AT", formatTime(m.ExpiresAt)},
+	}
+	if m.PID > 0 {
+		pairs = append(pairs, [2]string{"PID", strconv.Itoa(m.PID)})
+	}
+	return writeKV(a.deps.Stdout, pairs)
 }

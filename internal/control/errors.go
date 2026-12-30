@@ -56,8 +56,7 @@ func mapError(err error) (int, api.ErrorBody) {
 	case errors.Is(err, layer.ErrIncompatible),
 		errors.Is(err, env.ErrIncompatible):
 		return http.StatusUnprocessableEntity, api.ErrorBody{Code: api.CodeIncompatible, Message: err.Error()}
-	case errors.Is(err, volume.ErrReadOnly),
-		errors.Is(err, volume.ErrProtectedBranch):
+	case errors.Is(err, volume.ErrProtectedBranch):
 		return http.StatusForbidden, api.ErrorBody{Code: api.CodeForbidden, Message: err.Error()}
 	case errors.Is(err, volume.ErrNotFound),
 		errors.Is(err, layer.ErrNotFound),
@@ -65,8 +64,7 @@ func mapError(err error) (int, api.ErrorBody) {
 		errors.Is(err, objectstore.ErrNotFound):
 		return http.StatusNotFound, api.ErrorBody{Code: api.CodeNotFound, Message: err.Error()}
 	case errors.Is(err, volume.ErrConflict),
-		errors.Is(err, volume.ErrUpperClosed),
-		errors.Is(err, volume.ErrUpperDirty),
+		errors.Is(err, volume.ErrDirtyWorkingTree),
 		errors.Is(err, layer.ErrConflict),
 		errors.Is(err, env.ErrConflict):
 		return http.StatusConflict, api.ErrorBody{Code: api.CodeConflict, Message: err.Error()}

@@ -203,13 +203,11 @@ type PruneEnvsResponse struct {
 	FreedObjects  int64 `json:"freed_objects"`
 }
 
+const HeaderMountID = "X-Bowl-Mount-ID"
+
 type CreateVolumeRequest struct {
-	ID            string    `json:"id,omitempty"`
-	Name          string    `json:"name,omitempty"`
-	DefaultBranch string    `json:"default_branch,omitempty"`
-	Quota         QuotaInfo `json:"quota,omitzero"`
-	Message       string    `json:"message,omitempty"`
-	Author        string    `json:"author,omitempty"`
+	Name  string    `json:"name,omitempty"`
+	Quota QuotaInfo `json:"quota,omitzero"`
 }
 
 type CreateVolumeResponse struct {
@@ -237,20 +235,20 @@ type CreateBranchRequest struct {
 }
 
 type BranchInfo struct {
-	VolumeID            string    `json:"volume_id"`
-	Name                string    `json:"name"`
-	CommitID            string    `json:"commit_id"`
-	HasUncommittedUpper bool      `json:"has_uncommitted_upper,omitempty"`
-	UpperBytes          int64     `json:"upper_bytes,omitempty"`
-	UpperFiles          int64     `json:"upper_files,omitempty"`
-	CreatedAt           time.Time `json:"created_at"`
-	UpdatedAt           time.Time `json:"updated_at"`
+	VolumeID  string    `json:"volume_id"`
+	Name      string    `json:"name"`
+	CommitID  string    `json:"commit_id"`
+	Dirty     bool      `json:"dirty,omitempty"`
+	Usage     UsageInfo `json:"usage"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
 }
 
 type VolumeCommitRequest struct {
-	Branch  string `json:"branch,omitempty"`
-	Message string `json:"message,omitempty"`
-	Author  string `json:"author,omitempty"`
+	Branch         string `json:"branch,omitempty"`
+	Message        string `json:"message,omitempty"`
+	Author         string `json:"author,omitempty"`
+	ExpectedParent string `json:"expected_parent,omitempty"`
 }
 
 type ResetBranchRequest struct {
@@ -260,14 +258,13 @@ type ResetBranchRequest struct {
 }
 
 type CommitInfo struct {
-	ID            string    `json:"id"`
-	VolumeID      string    `json:"volume_id"`
-	ParentIDs     []string  `json:"parent_ids"`
-	MergedSubpath string    `json:"merged_subpath,omitempty"`
-	Message       string    `json:"message,omitempty"`
-	Author        string    `json:"author,omitempty"`
-	Usage         UsageInfo `json:"usage"`
-	CreatedAt     time.Time `json:"created_at"`
+	ID        string    `json:"id"`
+	VolumeID  string    `json:"volume_id"`
+	ParentIDs []string  `json:"parent_ids"`
+	Message   string    `json:"message,omitempty"`
+	Author    string    `json:"author,omitempty"`
+	Usage     UsageInfo `json:"usage"`
+	CreatedAt time.Time `json:"created_at"`
 }
 
 type DiffEntryInfo struct {
@@ -280,7 +277,6 @@ type DiffEntryInfo struct {
 type MergeRequest struct {
 	TargetBranch  string `json:"target_branch"`
 	SourceRef     string `json:"source_ref"`
-	Subpath       string `json:"subpath,omitempty"`
 	Strategy      string `json:"strategy,omitempty"`
 	NoFastForward bool   `json:"no_fast_forward,omitempty"`
 	Message       string `json:"message,omitempty"`
@@ -299,32 +295,76 @@ type MergeConflict struct {
 }
 
 type FileAttrInfo struct {
-	Ino   uint64    `json:"ino"`
-	Kind  string    `json:"kind"`
-	Mode  uint32    `json:"mode"`
-	UID   uint32    `json:"uid"`
-	GID   uint32    `json:"gid"`
-	Nlink uint32    `json:"nlink"`
-	Size  int64     `json:"size"`
-	Rdev  uint64    `json:"rdev,omitempty"`
-	Atime time.Time `json:"atime,omitzero"`
-	Mtime time.Time `json:"mtime,omitzero"`
-	Ctime time.Time `json:"ctime,omitzero"`
+	Kind          string    `json:"kind"`
+	Mode          uint32    `json:"mode"`
+	UID           uint32    `json:"uid"`
+	GID           uint32    `json:"gid"`
+	Size          int64     `json:"size"`
+	Mtime         time.Time `json:"mtime,omitzero"`
+	Ctime         time.Time `json:"ctime,omitzero"`
+	SymlinkTarget string    `json:"symlink_target,omitempty"`
+	ContentHash   string    `json:"content_hash,omitempty"`
 }
 
 type DirEntryInfo struct {
-	Name string `json:"name"`
-	Ino  uint64 `json:"ino"`
-	Kind string `json:"kind"`
+	Name          string    `json:"name"`
+	Kind          string    `json:"kind"`
+	Mode          uint32    `json:"mode"`
+	UID           uint32    `json:"uid"`
+	GID           uint32    `json:"gid"`
+	Size          int64     `json:"size"`
+	Mtime         time.Time `json:"mtime,omitzero"`
+	Ctime         time.Time `json:"ctime,omitzero"`
+	SymlinkTarget string    `json:"symlink_target,omitempty"`
+}
+
+type MkdirRequest struct {
+	Branch string `json:"branch,omitempty"`
+	Path   string `json:"path"`
+	Mode   uint32 `json:"mode,omitempty"`
+}
+
+type SymlinkRequest struct {
+	Branch string `json:"branch,omitempty"`
+	Path   string `json:"path"`
+	Target string `json:"target"`
+}
+
+type RenameRequest struct {
+	Branch  string `json:"branch,omitempty"`
+	OldPath string `json:"old_path"`
+	NewPath string `json:"new_path"`
+}
+
+type SetAttrRequest struct {
+	Branch string     `json:"branch,omitempty"`
+	Path   string     `json:"path"`
+	Mode   *uint32    `json:"mode,omitempty"`
+	UID    *uint32    `json:"uid,omitempty"`
+	GID    *uint32    `json:"gid,omitempty"`
+	Mtime  *time.Time `json:"mtime,omitempty"`
+	Size   *int64     `json:"size,omitempty"`
+}
+
+type AcquireMountRequest struct {
+	Branch     string `json:"branch,omitempty"`
+	CommitID   string `json:"commit_id,omitempty"`
+	Mode       string `json:"mode,omitempty"`
+	Mountpoint string `json:"mountpoint,omitempty"`
+	TTL        string `json:"ttl,omitempty"`
+}
+
+type HeartbeatMountRequest struct {
+	TTL string `json:"ttl,omitempty"`
 }
 
 type MountInfo struct {
 	ID          string    `json:"id"`
 	VolumeID    string    `json:"volume_id"`
-	Branch      string    `json:"branch"`
-	CommitID    string    `json:"commit_id"`
+	Branch      string    `json:"branch,omitempty"`
+	CommitID    string    `json:"commit_id,omitempty"`
 	Mode        string    `json:"mode"`
-	HolderID    string    `json:"holder_id"`
+	Mountpoint  string    `json:"mountpoint,omitempty"`
 	CreatedAt   time.Time `json:"created_at"`
 	HeartbeatAt time.Time `json:"heartbeat_at"`
 	ExpiresAt   time.Time `json:"expires_at"`

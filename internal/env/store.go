@@ -3,47 +3,96 @@ package env
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
-	"strings"
+	"io"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/opencontainers/go-digest"
 
 	"github.com/starsrc/bowl/internal/env/ext4meta"
 	"github.com/starsrc/bowl/internal/env/metadata"
 	"github.com/starsrc/bowl/internal/env/metadata/sqlcgen"
+	"github.com/starsrc/bowl/internal/idval"
 	"github.com/starsrc/bowl/internal/layer"
 	"github.com/starsrc/bowl/internal/objectstore"
 	"github.com/starsrc/bowl/internal/pg"
 )
 
-type Store struct {
-	db                 *pgxpool.Pool
-	objects            *objectstore.Store
-	layers             LayerStore
-	imageCache         *ImageCache
-	diskSizeBytes      int64
-	pendingDeleteGrace time.Duration
-	logger             *slog.Logger
-	now                func() time.Time
+var (
+	ErrInvalidInput      = errors.New("env: invalid input")
+	ErrNotFound          = errors.New("env: not found")
+	ErrAlreadyExists     = errors.New("env: already exists")
+	ErrConflict          = errors.New("env: conflict")
+	ErrPolicyViolation   = errors.New("env: policy violation")
+	ErrIncompatible      = errors.New("env: incompatible")
+	ErrIntegrityMismatch = errors.New("env: integrity mismatch")
+)
 
-	unpackFlight flightGroup[string, *BlobManifest]
-	imageFlight  flightGroup[string, PreparedImage]
+type LayerSource interface {
+	Get(ctx context.Context, refOrDigest string) (layer.ArtifactRecord, error)
+	GetBlobMeta(ctx context.Context, digests []digest.Digest) (map[digest.Digest]layer.BlobRecord, error)
+	OpenBlob(ctx context.Context, dgst digest.Digest) (io.ReadCloser, error)
 }
 
-func Migrate(ctx context.Context, db *pgxpool.Pool) error {
-	return pg.RunMigrate(ctx, db, metadata.Migrate, ErrNilContext, ErrInvalidInput)
+type Options struct {
+	DB            *pgxpool.Pool
+	Objects       *objectstore.Store
+	Layers        LayerSource
+	DiskSizeBytes int64
+}
+
+type Store struct {
+	db            *pgxpool.Pool
+	objects       *objectstore.Store
+	layers        LayerSource
+	diskSizeBytes int64
+}
+
+type Env struct {
+	Name          string
+	ActiveVersion string
+	CreatedAt     time.Time
+	UpdatedAt     time.Time
+}
+
+type Version struct {
+	EnvName         string
+	Version         string
+	Envfile         string
+	EnvfileHash     string
+	ArtifactDigests []digest.Digest
+	BlobDigests     []digest.Digest
+	Runtime         layer.RuntimeConfig
+	DetectedABI     layer.ABI
+	DiskSizeBytes   int64
+	InodeCount      int64
+	CreatedAt       time.Time
+}
+
+type PruneResult struct {
+	DeletedBlobs int64
+	FreedObjects int64
+}
+
+type applyStep struct {
+	blobDigest   digest.Digest
+	blobSize     int64
+	mediaType    string
+	kind         layer.Kind
+	sourcePrefix string
+	mountPath    string
+	strategy     ConflictStrategy
 }
 
 func New(ctx context.Context, opts Options) (*Store, error) {
-	if ctx == nil {
-		return nil, ErrNilContext
-	}
 	if opts.DB == nil {
 		return nil, fmt.Errorf("%w: DB must not be nil", ErrInvalidInput)
 	}
@@ -53,163 +102,181 @@ func New(ctx context.Context, opts Options) (*Store, error) {
 	if opts.Layers == nil {
 		return nil, fmt.Errorf("%w: Layers must not be nil", ErrInvalidInput)
 	}
-	if strings.TrimSpace(opts.CacheDir) == "" {
-		return nil, fmt.Errorf("%w: CacheDir must not be empty", ErrInvalidInput)
-	}
-	if opts.MaxCachedImages < 0 {
-		return nil, fmt.Errorf("%w: MaxCachedImages must not be negative", ErrInvalidInput)
-	}
 	if opts.DiskSizeBytes < 0 {
 		return nil, fmt.Errorf("%w: DiskSizeBytes must not be negative", ErrInvalidInput)
 	}
-	if opts.PendingDeleteGrace < 0 {
-		return nil, fmt.Errorf("%w: PendingDeleteGrace must not be negative", ErrInvalidInput)
-	}
-	if err := ctx.Err(); err != nil {
+	if err := metadata.Migrate(ctx, opts.DB); err != nil {
 		return nil, err
 	}
-	if err := Migrate(ctx, opts.DB); err != nil {
-		return nil, err
-	}
-
-	maxIdle := opts.MaxCachedImages
-	if maxIdle == 0 {
-		maxIdle = DefaultMaxIdleImages
-	}
-	cache, err := NewImageCache(opts.CacheDir, maxIdle)
-	if err != nil {
-		return nil, err
-	}
-	logger := opts.Logger
-	if logger == nil {
-		logger = slog.New(slog.DiscardHandler)
-	}
-	nowFn := opts.Now
-	if nowFn == nil {
-		nowFn = time.Now
-	}
-
 	return &Store{
-		db:                 opts.DB,
-		objects:            opts.Objects,
-		layers:             opts.Layers,
-		imageCache:         cache,
-		diskSizeBytes:      opts.DiskSizeBytes,
-		pendingDeleteGrace: opts.PendingDeleteGrace,
-		logger:             logger,
-		now:                nowFn,
+		db:            opts.DB,
+		objects:       opts.Objects,
+		layers:        opts.Layers,
+		diskSizeBytes: opts.DiskSizeBytes,
 	}, nil
 }
 
-func (s *Store) Close() error {
-	if s == nil || s.imageCache == nil {
-		return nil
+func (s *Store) Apply(ctx context.Context, name, version, envfile string) (Version, error) {
+	if err := idval.Validate(name, "env name", idval.DefaultMaxLength, ErrInvalidInput); err != nil {
+		return Version{}, err
 	}
-	return s.imageCache.Close()
-}
-
-func (s *Store) ImageCacheStats() (total, idle int) {
-	if s == nil || s.imageCache == nil {
-		return 0, 0
+	if err := idval.Validate(version, "version", idval.DefaultMaxLength, ErrInvalidInput); err != nil {
+		return Version{}, err
 	}
-	return s.imageCache.Stats()
-}
-
-func (s *Store) PrepareImage(ctx context.Context, recipeIDOrName string, version int32) (PreparedImage, error) {
-	if ctx == nil {
-		return PreparedImage{}, ErrNilContext
-	}
-	rv, err := s.GetVersion(ctx, recipeIDOrName, version)
+	spec, err := ParseEnvfile(envfile)
 	if err != nil {
-		return PreparedImage{}, err
+		return Version{}, err
 	}
+	sum := sha256.Sum256([]byte(envfile))
+	envfileHash := "sha256:" + hex.EncodeToString(sum[:])
 
-	if row, found, err := s.getImageRow(ctx, rv.StackDigest); err != nil {
-		return PreparedImage{}, err
-	} else if found {
-		_ = s.touchImage(ctx, rv.StackDigest)
-		return preparedImageFromRow(row, rv.DetectedABI, rv.Runtime, true), nil
+	mounts := make([]LayerMount, 0, len(spec.Layers)+1)
+	if spec.From != "" {
+		mounts = append(mounts, LayerMount{Ref: spec.From})
 	}
+	mounts = append(mounts, spec.Layers...)
 
-	return s.imageFlight.do(ctx, rv.StackDigest, func(flightCtx context.Context) (PreparedImage, error) {
-		if row, found, err := s.getImageRow(flightCtx, rv.StackDigest); err != nil {
-			return PreparedImage{}, err
-		} else if found {
-			_ = s.touchImage(flightCtx, rv.StackDigest)
-			return preparedImageFromRow(row, rv.DetectedABI, rv.Runtime, true), nil
+	artifacts := make([]layer.ArtifactRecord, len(mounts))
+	artifactDigestStrs := make([]string, len(mounts))
+	seenBlobs := make(map[digest.Digest]struct{})
+	allBlobs := make([]digest.Digest, 0, len(mounts))
+	for i, m := range mounts {
+		rec, err := s.layers.Get(ctx, m.Ref)
+		if err != nil {
+			return Version{}, fmt.Errorf("resolve layer %q: %w", m.Ref, mapLayerErr(err))
 		}
-		return s.buildAndPersistImage(flightCtx, rv)
-	})
-}
-
-func (s *Store) buildAndPersistImage(ctx context.Context, rv RecipeVersion) (PreparedImage, error) {
-	resolved, err := s.resolveStack(ctx, rv.Spec, rv.ArtifactDigests)
-	if err != nil {
-		return PreparedImage{}, err
+		artifacts[i] = rec
+		artifactDigestStrs[i] = rec.Digest.String()
+		for _, ld := range rec.LayerDigests {
+			if _, ok := seenBlobs[ld]; !ok {
+				seenBlobs[ld] = struct{}{}
+				allBlobs = append(allBlobs, ld)
+			}
+		}
 	}
 
-	fs := newMemFS(s.now())
-	detectedABI := resolved.Validated.RootfsABI
-	var detectedRootfsBlob digest.Digest
+	if existing, found, err := s.checkExistingVersion(ctx, name, version, envfileHash, artifactDigestStrs); err != nil || found {
+		return existing, err
+	}
 
-	if resolved.RootfsLastStep >= 0 {
-		for i := 0; i <= resolved.RootfsLastStep; i++ {
-			step := resolved.Steps[i]
-			manifest, err := s.ensureBlobManifest(ctx, step.BlobDigest, step.MediaType, step.BlobSize)
-			if err != nil {
-				return PreparedImage{}, fmt.Errorf("unpack rootfs blob %s: %w", step.BlobDigest, err)
-			}
-			if manifest.DetectedABI == layer.ABIGlibc || manifest.DetectedABI == layer.ABIMusl {
-				detectedABI = manifest.DetectedABI
-				detectedRootfsBlob = step.BlobDigest
-			} else if detectedABI == "" || detectedABI == layer.ABIAny {
-				detectedABI = layer.ABIUnknown
-				if detectedRootfsBlob == "" {
-					detectedRootfsBlob = step.BlobDigest
+	blobMeta, err := s.layers.GetBlobMeta(ctx, allBlobs)
+	if err != nil {
+		return Version{}, mapLayerErr(err)
+	}
+
+	stackEntries := make([]StackEntry, len(mounts))
+	for i, m := range mounts {
+		rec := artifacts[i]
+		detectedABI := rec.DetectedABI
+		if detectedABI != layer.ABIGlibc && detectedABI != layer.ABIMusl {
+			for _, ld := range rec.LayerDigests {
+				if meta, ok := blobMeta[ld]; ok && (meta.DetectedABI == layer.ABIGlibc || meta.DetectedABI == layer.ABIMusl) {
+					detectedABI = meta.DetectedABI
+					break
 				}
 			}
-			if err := fs.applyBlobManifest(manifest, step.Kind, step.SourcePrefix, step.MountPath, step.ConflictStrat); err != nil {
-				return PreparedImage{}, fmt.Errorf("merge rootfs blob %s: %w", step.BlobDigest, err)
+		}
+		stackEntries[i] = StackEntry{
+			Ref:         m.Ref,
+			Config:      rec.Config,
+			DetectedABI: detectedABI,
+			MountPath:   m.MountPath,
+			Strategy:    m.Strategy,
+		}
+	}
+
+	validated, err := ValidateStack(stackEntries, spec)
+	if err != nil {
+		return Version{}, err
+	}
+
+	steps := make([]applyStep, 0, len(allBlobs))
+	rootfsLastStep := -1
+	for i, ve := range validated.Entries {
+		for _, ld := range artifacts[i].LayerDigests {
+			meta, ok := blobMeta[ld]
+			if !ok {
+				return Version{}, fmt.Errorf("%w: missing blob metadata for %s", ErrNotFound, ld)
+			}
+			steps = append(steps, applyStep{
+				blobDigest:   ld,
+				blobSize:     meta.Size,
+				mediaType:    meta.MediaType,
+				kind:         ve.Config.Kind,
+				sourcePrefix: ve.Config.Prefix,
+				mountPath:    ve.MountPath,
+				strategy:     ve.Strategy,
+			})
+			if ve.Config.Kind == layer.KindRootfs {
+				rootfsLastStep = len(steps) - 1
 			}
 		}
+	}
+	if len(steps) == 0 {
+		return Version{}, fmt.Errorf("%w: resolved stack has no layer blobs", ErrInvalidInput)
+	}
+	blobDigestStrs := make([]string, len(allBlobs))
+	for i, d := range allBlobs {
+		blobDigestStrs[i] = d.String()
+	}
+	slices.Sort(blobDigestStrs)
 
-		if isKnownDetectedABI(detectedABI) && len(resolved.RootfsArtifacts) > 0 {
-			if err := s.layers.RecordDetectedABI(ctx, detectedRootfsBlob, resolved.RootfsArtifacts, detectedABI); err != nil {
-				s.logger.WarnContext(ctx, "record detected abi failed", "blob", detectedRootfsBlob, "abi", detectedABI, "err", err)
-			}
+	fs := newMemFS(time.Now().UTC())
+	detectedABI := validated.RootfsABI
+
+	for i := 0; i <= rootfsLastStep; i++ {
+		step := steps[i]
+		manifest, err := s.ensureBlobManifest(ctx, step.blobDigest, step.mediaType, step.blobSize)
+		if err != nil {
+			return Version{}, fmt.Errorf("unpack rootfs blob %s: %w", step.blobDigest, err)
 		}
+		if manifest.DetectedABI == layer.ABIGlibc || manifest.DetectedABI == layer.ABIMusl {
+			detectedABI = manifest.DetectedABI
+		} else if detectedABI == "" || detectedABI == layer.ABIAny {
+			detectedABI = layer.ABIUnknown
+		}
+		if err := fs.applyBlobManifest(manifest, step.kind, step.sourcePrefix, step.mountPath, step.strategy); err != nil {
+			return Version{}, fmt.Errorf("merge rootfs blob %s: %w", step.blobDigest, err)
+		}
+	}
 
-		if resolved.Validated.NeedsABICheck {
-			if err := verifyToolsAgainstRootfsABI(resolved.Validated, detectedABI); err != nil {
-				return PreparedImage{}, err
+	if validated.NeedsABICheck {
+		effectiveABI := detectedABI
+		if effectiveABI == "" {
+			effectiveABI = layer.ABIUnknown
+		}
+		for _, e := range validated.Entries[validated.RootfsEndIdx+1:] {
+			if e.Config.Kind == layer.KindTool {
+				if err := layer.CheckABICompatibility(effectiveABI, e.Config.Compat.ABI); err != nil {
+					return Version{}, fmt.Errorf("layer %q: %w", e.Ref, mapLayerErr(err))
+				}
 			}
 		}
 	}
 
-	for i := resolved.RootfsLastStep + 1; i < len(resolved.Steps); i++ {
-		step := resolved.Steps[i]
-		manifest, err := s.ensureBlobManifest(ctx, step.BlobDigest, step.MediaType, step.BlobSize)
+	for i := rootfsLastStep + 1; i < len(steps); i++ {
+		step := steps[i]
+		manifest, err := s.ensureBlobManifest(ctx, step.blobDigest, step.mediaType, step.blobSize)
 		if err != nil {
-			return PreparedImage{}, fmt.Errorf("unpack layer blob %s: %w", step.BlobDigest, err)
+			return Version{}, fmt.Errorf("unpack layer blob %s: %w", step.blobDigest, err)
 		}
-		if err := fs.applyBlobManifest(manifest, step.Kind, step.SourcePrefix, step.MountPath, step.ConflictStrat); err != nil {
-			return PreparedImage{}, fmt.Errorf("merge layer blob %s: %w", step.BlobDigest, err)
+		if err := fs.applyBlobManifest(manifest, step.kind, step.sourcePrefix, step.mountPath, step.strategy); err != nil {
+			return Version{}, fmt.Errorf("merge layer blob %s: %w", step.blobDigest, err)
 		}
 	}
 
 	inodes := fs.toInputInodes()
 	bundle, err := ext4meta.Synthesize(inodes, s.diskSizeBytes)
 	if err != nil {
-		return PreparedImage{}, fmt.Errorf("env: synthesize ext4 bundle: %w", err)
+		return Version{}, fmt.Errorf("env: synthesize ext4 bundle: %w", err)
 	}
-	encoded, _, err := ext4meta.EncodeBundle(bundle)
+	encoded, err := ext4meta.EncodeBundle(bundle)
 	if err != nil {
-		return PreparedImage{}, fmt.Errorf("env: encode ext4 bundle: %w", err)
+		return Version{}, fmt.Errorf("env: encode ext4 bundle: %w", err)
 	}
-
 	ext4MetaExtents, err := s.objects.Put(ctx, bytes.NewReader(encoded))
 	if err != nil {
-		return PreparedImage{}, fmt.Errorf("env: put ext4 bundle: %w", err)
+		return Version{}, fmt.Errorf("env: put ext4 bundle: %w", err)
 	}
 	committed := false
 	defer func() {
@@ -220,18 +287,18 @@ func (s *Store) buildAndPersistImage(ctx context.Context, rv RecipeVersion) (Pre
 
 	ext4MetaJSON, err := json.Marshal(ext4MetaExtents)
 	if err != nil {
-		return PreparedImage{}, fmt.Errorf("env: marshal ext4 meta extents: %w", err)
+		return Version{}, err
 	}
-	blobDigestStrs := make([]string, len(resolved.BlobDigests))
-	for i, d := range resolved.BlobDigests {
-		blobDigestStrs[i] = d.String()
+	runtimeJSON, err := json.Marshal(validated.Runtime)
+	if err != nil {
+		return Version{}, err
 	}
 	ext4MetaKeys := collectUniqueExtentKeys(ext4MetaExtents)
-	deltas := onesSlice(len(ext4MetaKeys))
-	nowNs := s.nowUnixNano()
+	nowNs := time.Now().UTC().UnixNano()
 
-	var inserted int64
-	err = s.withWriteTx(ctx, func(q *sqlcgen.Queries) error {
+	var verRow sqlcgen.EnvVersion
+	if err := pg.WriteTx(ctx, s.db, func(tx pgx.Tx) error {
+		q := sqlcgen.New(tx)
 		locked, err := q.LockBlobManifestsForShare(ctx, blobDigestStrs)
 		if err != nil {
 			return err
@@ -239,417 +306,366 @@ func (s *Store) buildAndPersistImage(ctx context.Context, rv RecipeVersion) (Pre
 		if len(locked) != len(blobDigestStrs) {
 			return fmt.Errorf("%w: required blob manifest evicted concurrently", ErrConflict)
 		}
-		inserted, err = q.InsertImage(ctx, sqlcgen.InsertImageParams{
-			StackDigest:     rv.StackDigest,
-			DiskSizeBytes:   bundle.DiskSizeBytes,
-			Ext4MetaExtents: ext4MetaJSON,
-			BlobDigests:     blobDigestStrs,
-			InodeCount:      int64(len(inodes)),
-			CreatedAtNs:     nowNs,
-			LastUsedAtNs:    nowNs,
-		})
-		if err != nil {
+		if err := q.UpsertEnv(ctx, sqlcgen.UpsertEnvParams{
+			Name:          name,
+			ActiveVersion: version,
+			CreatedAtNs:   nowNs,
+		}); err != nil {
 			return err
 		}
-		if inserted > 0 && len(ext4MetaKeys) > 0 {
-			if err := q.IncObjectRefs(ctx, sqlcgen.IncObjectRefsParams{
-				ObjectKeys: ext4MetaKeys,
-				Deltas:     deltas,
-			}); err != nil {
-				return err
+		verRow, err = q.InsertVersion(ctx, sqlcgen.InsertVersionParams{
+			EnvName:         name,
+			Version:         version,
+			Envfile:         envfile,
+			EnvfileHash:     envfileHash,
+			ArtifactDigests: artifactDigestStrs,
+			BlobDigests:     blobDigestStrs,
+			RuntimeJson:     runtimeJSON,
+			DetectedAbi:     string(detectedABI),
+			DiskSizeBytes:   bundle.DiskSizeBytes,
+			InodeCount:      int64(len(inodes)),
+			Ext4MetaExtents: ext4MetaJSON,
+			CreatedAtNs:     nowNs,
+		})
+		if err != nil {
+			if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok && pgErr.Code == "23505" {
+				return ErrAlreadyExists
+			}
+			return err
+		}
+		return q.IncObjectRefs(ctx, ext4MetaKeys)
+	}); err != nil {
+		if errors.Is(err, ErrAlreadyExists) {
+			if existing, found, checkErr := s.checkExistingVersion(ctx, name, version, envfileHash, artifactDigestStrs); checkErr != nil || found {
+				return existing, checkErr
 			}
 		}
-		if isKnownDetectedABI(detectedABI) && rv.DetectedABI == "" {
-			if err := q.UpdateRecipeVersionDetectedABI(ctx, sqlcgen.UpdateRecipeVersionDetectedABIParams{
-				RecipeID:    string(rv.RecipeID),
-				Version:     rv.Version,
-				DetectedAbi: string(detectedABI),
-			}); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
-	if err != nil {
-		return PreparedImage{}, err
-	}
-
-	if inserted == 0 {
-		objectstore.CleanupPutObjects(s.objects, ext4MetaExtents)
-		committed = true
-		existing, found, loadErr := s.getImageRow(ctx, rv.StackDigest)
-		if loadErr != nil {
-			return PreparedImage{}, loadErr
-		}
-		if !found {
-			return PreparedImage{}, fmt.Errorf("%w: image %s disappeared after conflict", ErrNotFound, rv.StackDigest)
-		}
-		return preparedImageFromRow(existing, detectedABI, rv.Runtime, true), nil
+		return Version{}, err
 	}
 
 	committed = true
-	nowTime := time.Unix(0, nowNs).UTC()
-	return PreparedImage{
-		StackDigest:   rv.StackDigest,
-		DiskSizeBytes: bundle.DiskSizeBytes,
-		InodeCount:    int64(len(inodes)),
-		BlobDigests:   resolved.BlobDigests,
-		DetectedABI:   detectedABI,
-		Runtime:       rv.Runtime,
-		CacheHit:      false,
-		CreatedAt:     nowTime,
-		LastUsedAt:    nowTime,
-	}, nil
+	return versionFromRow(verRow)
 }
 
-func (s *Store) OpenReadOnlyImage(ctx context.Context, recipeIDOrName string, version int32) (*ReadOnlyImage, error) {
-	if ctx == nil {
-		return nil, ErrNilContext
-	}
-	prepared, err := s.PrepareImage(ctx, recipeIDOrName, version)
-	if err != nil {
-		return nil, err
-	}
-	return s.OpenReadOnlyImageByStack(ctx, prepared.StackDigest)
-}
-
-func (s *Store) OpenReadOnlyImageByStack(ctx context.Context, stackDigest string) (*ReadOnlyImage, error) {
-	if ctx == nil {
-		return nil, ErrNilContext
-	}
-	sd := strings.TrimSpace(stackDigest)
-	if sd == "" {
-		return nil, fmt.Errorf("%w: stackDigest must not be empty", ErrInvalidInput)
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-
-	loader := func(loadCtx context.Context) (*ext4meta.Bundle, error) {
-		row, found, err := s.getImageRow(loadCtx, sd)
-		if err != nil {
-			return nil, err
+func (s *Store) checkExistingVersion(ctx context.Context, name, version, envfileHash string, artifactDigests []string) (Version, bool, error) {
+	var row sqlcgen.EnvVersion
+	var found bool
+	if err := pg.ReadTx(ctx, s.db, func(tx pgx.Tx) error {
+		var err error
+		row, err = sqlcgen.New(tx).GetVersion(ctx, sqlcgen.GetVersionParams{EnvName: name, Version: version})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
 		}
-		if !found {
-			return nil, fmt.Errorf("%w: image %s", ErrNotFound, sd)
-		}
-		extents, err := unmarshalObjectExtents(row.Ext4MetaExtents)
-		if err != nil {
-			return nil, err
-		}
-		raw, err := readObjectExtents(loadCtx, s.objects, extents)
-		if err != nil {
-			return nil, fmt.Errorf("env: read ext4 bundle %s: %w", sd, err)
-		}
-		bundle, err := ext4meta.DecodeBundle(bytes.NewReader(raw))
-		if err != nil {
-			return nil, fmt.Errorf("%w: decode ext4 bundle %s: %w", ErrInvalidFormat, sd, err)
-		}
-		return bundle, nil
-	}
-
-	img, err := s.imageCache.Acquire(ctx, sd, loader, s.objects)
-	if err != nil {
-		return nil, err
-	}
-	_ = s.touchImage(ctx, sd)
-	return img, nil
-}
-
-func (s *Store) PruneImages(ctx context.Context, opts PruneImagesOptions) (PruneImagesResult, error) {
-	if ctx == nil {
-		return PruneImagesResult{}, ErrNilContext
-	}
-	if opts.KeepEntries < 0 {
-		return PruneImagesResult{}, fmt.Errorf("%w: KeepEntries must not be negative", ErrInvalidInput)
-	}
-	if opts.MaxAge < 0 {
-		return PruneImagesResult{}, fmt.Errorf("%w: MaxAge must not be negative", ErrInvalidInput)
-	}
-	if err := ctx.Err(); err != nil {
-		return PruneImagesResult{}, err
-	}
-
-	var (
-		res            PruneImagesResult
-		freedKeys      []string
-		evictedDigests []string
-	)
-	nowNs := s.nowUnixNano()
-	cutoffNs := int64(0)
-	if opts.MaxAge > 0 {
-		cutoffNs = s.now().UTC().Add(-opts.MaxAge).UnixNano()
-	}
-
-	err := s.withWriteTx(ctx, func(q *sqlcgen.Queries) error {
-		images, err := q.ListImagesLRUForUpdate(ctx)
 		if err != nil {
 			return err
 		}
-		var referenced map[string]struct{}
-		if !opts.IncludeReferenced {
-			refDigests, err := q.ListReferencedStackDigests(ctx)
-			if err != nil {
-				return err
-			}
-			referenced = make(map[string]struct{}, len(refDigests))
-			for _, d := range refDigests {
-				referenced[d] = struct{}{}
-			}
-		}
+		found = true
+		return nil
+	}); err != nil {
+		return Version{}, false, err
+	}
+	if !found {
+		return Version{}, false, nil
+	}
+	if row.EnvfileHash == envfileHash && slices.Equal(row.ArtifactDigests, artifactDigests) {
+		v, err := versionFromRow(row)
+		return v, true, err
+	}
+	return Version{}, true, fmt.Errorf("%w: %s:%s already exists with different content", ErrAlreadyExists, name, version)
+}
 
-		eligible := make([]sqlcgen.EnvImage, 0, len(images))
-		for _, img := range images {
-			if _, ok := referenced[img.StackDigest]; ok {
-				continue
-			}
-			eligible = append(eligible, img)
-		}
+func (s *Store) Get(ctx context.Context, name string) (Env, error) {
+	var row sqlcgen.EnvEnv
+	if err := pg.ReadTx(ctx, s.db, func(tx pgx.Tx) error {
+		var err error
+		row, err = sqlcgen.New(tx).GetEnv(ctx, name)
+		return mapNotFoundErr(err)
+	}); err != nil {
+		return Env{}, err
+	}
+	return envFromRow(row), nil
+}
 
-		toEvict := selectImageEvictions(eligible, opts, cutoffNs)
+func (s *Store) List(ctx context.Context) ([]Env, error) {
+	var rows []sqlcgen.EnvEnv
+	if err := pg.ReadTx(ctx, s.db, func(tx pgx.Tx) error {
+		var err error
+		rows, err = sqlcgen.New(tx).ListEnvs(ctx)
+		return err
+	}); err != nil {
+		return nil, err
+	}
+	out := make([]Env, len(rows))
+	for i, row := range rows {
+		out[i] = envFromRow(row)
+	}
+	return out, nil
+}
+
+func (s *Store) GetVersion(ctx context.Context, name, version string) (Version, error) {
+	row, err := s.getVersionRow(ctx, name, version)
+	if err != nil {
+		return Version{}, err
+	}
+	return versionFromRow(row)
+}
+
+func (s *Store) ListVersions(ctx context.Context, name string) ([]Version, error) {
+	var rows []sqlcgen.EnvVersion
+	if err := pg.ReadTx(ctx, s.db, func(tx pgx.Tx) error {
+		q := sqlcgen.New(tx)
+		if _, err := q.GetEnv(ctx, name); err != nil {
+			return mapNotFoundErr(err)
+		}
+		var err error
+		rows, err = q.ListVersions(ctx, name)
+		return err
+	}); err != nil {
+		return nil, err
+	}
+	out := make([]Version, len(rows))
+	for i, row := range rows {
+		v, err := versionFromRow(row)
+		if err != nil {
+			return nil, err
+		}
+		out[i] = v
+	}
+	return out, nil
+}
+
+func (s *Store) Activate(ctx context.Context, name, version string) (Env, error) {
+	var updated sqlcgen.EnvEnv
+	if err := pg.WriteTx(ctx, s.db, func(tx pgx.Tx) error {
+		q := sqlcgen.New(tx)
+		if _, err := q.GetEnvForUpdate(ctx, name); err != nil {
+			return mapNotFoundErr(err)
+		}
+		if _, err := q.GetVersion(ctx, sqlcgen.GetVersionParams{EnvName: name, Version: version}); err != nil {
+			return mapNotFoundErr(err)
+		}
+		var err error
+		updated, err = q.UpdateEnvActiveVersion(ctx, sqlcgen.UpdateEnvActiveVersionParams{
+			Name:          name,
+			ActiveVersion: version,
+			UpdatedAtNs:   time.Now().UTC().UnixNano(),
+		})
+		return err
+	}); err != nil {
+		return Env{}, err
+	}
+	return envFromRow(updated), nil
+}
+
+func (s *Store) DeleteVersion(ctx context.Context, name, version string) error {
+	var freedKeys []string
+	if err := pg.WriteTx(ctx, s.db, func(tx pgx.Tx) error {
+		q := sqlcgen.New(tx)
+		envRow, err := q.GetEnvForUpdate(ctx, name)
+		if err != nil {
+			return mapNotFoundErr(err)
+		}
+		if envRow.ActiveVersion == version {
+			return fmt.Errorf("%w: cannot delete active version %s:%s", ErrConflict, name, version)
+		}
+		extentsJSON, err := q.DeleteVersion(ctx, sqlcgen.DeleteVersionParams{EnvName: name, Version: version})
+		if err != nil {
+			return mapNotFoundErr(err)
+		}
+		extents, err := unmarshalObjectExtents(extentsJSON)
+		if err != nil {
+			return err
+		}
+		freedKeys, err = q.DecObjectRefs(ctx, collectUniqueExtentKeys(extents))
+		return err
+	}); err != nil {
+		return err
+	}
+	return s.deleteObjects(ctx, freedKeys)
+}
+
+func (s *Store) Delete(ctx context.Context, name string) error {
+	var freedKeys []string
+	if err := pg.WriteTx(ctx, s.db, func(tx pgx.Tx) error {
+		q := sqlcgen.New(tx)
+		if _, err := q.GetEnvForUpdate(ctx, name); err != nil {
+			return mapNotFoundErr(err)
+		}
+		extentsRows, err := q.ListVersionMetaExtents(ctx, name)
+		if err != nil {
+			return err
+		}
 		var decKeys []string
-		for _, img := range toEvict {
-			n, err := q.DeleteImage(ctx, img.StackDigest)
-			if err != nil {
-				return err
-			}
-			if n == 0 {
-				continue
-			}
-			res.DeletedImages++
-			evictedDigests = append(evictedDigests, img.StackDigest)
-			extents, err := unmarshalObjectExtents(img.Ext4MetaExtents)
+		for _, raw := range extentsRows {
+			extents, err := unmarshalObjectExtents(raw)
 			if err != nil {
 				return err
 			}
 			decKeys = append(decKeys, collectUniqueExtentKeys(extents)...)
 		}
-
+		if err := q.DeleteEnv(ctx, name); err != nil {
+			return err
+		}
 		if len(decKeys) > 0 {
-			deleted, err := q.DecObjectRefs(ctx, sqlcgen.DecObjectRefsParams{
-				ObjectKeys: decKeys,
-				Deltas:     onesSlice(len(decKeys)),
-			})
-			if err != nil {
-				return err
-			}
-			if len(deleted) > 0 {
-				if err := q.InsertPendingObjectDeletes(ctx, sqlcgen.InsertPendingObjectDeletesParams{
-					CreatedAtNs: nowNs,
-					ObjectKeys:  deleted,
-				}); err != nil {
-					return err
-				}
-				freedKeys = deleted
-				res.FreedObjects = int64(len(deleted))
-			}
+			freedKeys, err = q.DecObjectRefs(ctx, decKeys)
+			return err
 		}
 		return nil
-	})
-	if err != nil {
-		return PruneImagesResult{}, err
+	}); err != nil {
+		return err
 	}
-
-	for _, sd := range evictedDigests {
-		_ = s.imageCache.EvictIdle(sd)
-	}
-	s.sweepPendingDeletes(ctx, freedKeys)
-	return res, nil
+	return s.deleteObjects(ctx, freedKeys)
 }
 
-func (s *Store) PruneUnusedBlobs(ctx context.Context) (PruneBlobsResult, error) {
-	if ctx == nil {
-		return PruneBlobsResult{}, ErrNilContext
+func (s *Store) OpenImage(ctx context.Context, name, version string) (*Image, error) {
+	row, err := s.getVersionRow(ctx, name, version)
+	if err != nil {
+		return nil, err
 	}
-	if err := ctx.Err(); err != nil {
-		return PruneBlobsResult{}, err
+	extents, err := unmarshalObjectExtents(row.Ext4MetaExtents)
+	if err != nil {
+		return nil, err
 	}
+	raw, err := readObjectExtents(ctx, s.objects, extents)
+	if err != nil {
+		return nil, fmt.Errorf("env: read ext4 bundle %s:%s: %w", row.EnvName, row.Version, err)
+	}
+	bundle, err := ext4meta.DecodeBundle(bytes.NewReader(raw))
+	if err != nil {
+		return nil, fmt.Errorf("%w: decode ext4 bundle %s:%s: %w", ErrIntegrityMismatch, row.EnvName, row.Version, err)
+	}
+	return &Image{
+		diskSize:   bundle.DiskSizeBytes,
+		blockSize:  bundle.BlockSize,
+		metaBlocks: bundle.MetaBlocks,
+		dataRuns:   bundle.DataRuns,
+		objects:    s.objects,
+	}, nil
+}
 
+func (s *Store) Prune(ctx context.Context) (PruneResult, error) {
 	var (
-		res       PruneBlobsResult
+		res       PruneResult
 		freedKeys []string
 	)
-	nowNs := s.nowUnixNano()
-
-	err := s.withWriteTx(ctx, func(q *sqlcgen.Queries) error {
-		blobs, err := q.ListUnreferencedBlobManifestsForUpdate(ctx)
+	if err := pg.WriteTx(ctx, s.db, func(tx pgx.Tx) error {
+		q := sqlcgen.New(tx)
+		candidates, err := q.LockUnreferencedBlobManifests(ctx)
+		if err != nil || len(candidates) == 0 {
+			return err
+		}
+		deletedKeys, err := q.DeleteUnreferencedBlobManifests(ctx, candidates)
 		if err != nil {
 			return err
 		}
+		res.DeletedBlobs = int64(len(deletedKeys))
 		var decKeys []string
-		for _, bm := range blobs {
-			n, err := q.DeleteBlobManifest(ctx, bm.BlobDigest)
-			if err != nil {
-				return err
-			}
-			if n == 0 {
-				continue
-			}
-			res.DeletedBlobs++
-			decKeys = append(decKeys, bm.ObjectKeys...)
+		for _, keys := range deletedKeys {
+			decKeys = append(decKeys, keys...)
 		}
-
 		if len(decKeys) > 0 {
-			deleted, err := q.DecObjectRefs(ctx, sqlcgen.DecObjectRefsParams{
-				ObjectKeys: decKeys,
-				Deltas:     onesSlice(len(decKeys)),
-			})
+			freedKeys, err = q.DecObjectRefs(ctx, decKeys)
 			if err != nil {
 				return err
 			}
-			if len(deleted) > 0 {
-				if err := q.InsertPendingObjectDeletes(ctx, sqlcgen.InsertPendingObjectDeletesParams{
-					CreatedAtNs: nowNs,
-					ObjectKeys:  deleted,
-				}); err != nil {
-					return err
-				}
-				freedKeys = deleted
-				res.FreedObjects = int64(len(deleted))
-			}
+			res.FreedObjects = int64(len(freedKeys))
 		}
 		return nil
-	})
-	if err != nil {
-		return PruneBlobsResult{}, err
+	}); err != nil {
+		return PruneResult{}, err
 	}
-
-	s.sweepPendingDeletes(ctx, freedKeys)
+	if err := s.deleteObjects(ctx, freedKeys); err != nil {
+		return res, err
+	}
 	return res, nil
 }
 
-func selectImageEvictions(eligible []sqlcgen.EnvImage, opts PruneImagesOptions, cutoffNs int64) []sqlcgen.EnvImage {
-	if len(eligible) == 0 {
-		return nil
-	}
-	if opts.KeepEntries == 0 && opts.MaxAge == 0 {
-		if opts.EvictAll || !opts.IncludeReferenced {
-			return eligible
-		}
-		return nil
-	}
-
-	evictSet := make(map[string]struct{})
-	var out []sqlcgen.EnvImage
-	if opts.MaxAge > 0 {
-		for _, img := range eligible {
-			if img.LastUsedAtNs < cutoffNs {
-				evictSet[img.StackDigest] = struct{}{}
-				out = append(out, img)
+func (s *Store) getVersionRow(ctx context.Context, name, version string) (sqlcgen.EnvVersion, error) {
+	var row sqlcgen.EnvVersion
+	err := pg.ReadTx(ctx, s.db, func(tx pgx.Tx) error {
+		q := sqlcgen.New(tx)
+		if version == "" {
+			envRow, err := q.GetEnv(ctx, name)
+			if err != nil {
+				return mapNotFoundErr(err)
 			}
+			version = envRow.ActiveVersion
 		}
-	}
-	if opts.KeepEntries > 0 {
-		remaining := len(eligible) - len(out)
-		for _, img := range eligible {
-			if remaining <= opts.KeepEntries {
-				break
-			}
-			if _, already := evictSet[img.StackDigest]; already {
-				continue
-			}
-			evictSet[img.StackDigest] = struct{}{}
-			out = append(out, img)
-			remaining--
-		}
-	}
-	return out
-}
-
-func (s *Store) sweepPendingDeletes(ctx context.Context, keys []string) {
-	var immediateKeys []string
-	opts := objectstore.PendingSweepOptions{
-		DeletePending: func(delCtx context.Context, doneKeys []string) error {
-			return s.withWriteTx(delCtx, func(q *sqlcgen.Queries) error {
-				return q.DeletePendingObjectDeletes(delCtx, doneKeys)
-			})
-		},
-	}
-	if s.pendingDeleteGrace > 0 {
-		cutoffNs := s.nowUnixNano() - s.pendingDeleteGrace.Nanoseconds()
-		opts.ListPending = func(listCtx context.Context, limit int) ([]string, error) {
-			var rows []string
-			err := s.withReadTx(listCtx, func(q *sqlcgen.Queries) error {
-				var err error
-				rows, err = q.ListPendingObjectDeletesBefore(listCtx, sqlcgen.ListPendingObjectDeletesBeforeParams{
-					CreatedAtNs: cutoffNs,
-					Limit:       int32(limit),
-				})
-				return err
-			})
-			return rows, err
-		}
-	} else {
-		immediateKeys = keys
-		opts.ListPending = func(listCtx context.Context, limit int) ([]string, error) {
-			var rows []string
-			err := s.withReadTx(listCtx, func(q *sqlcgen.Queries) error {
-				var err error
-				rows, err = q.ListPendingObjectDeletes(listCtx, int32(limit))
-				return err
-			})
-			return rows, err
-		}
-	}
-	objectstore.SweepPendingDeletes(ctx, s.objects, immediateKeys, opts)
-}
-
-func (s *Store) getImageRow(ctx context.Context, stackDigest string) (sqlcgen.EnvImage, bool, error) {
-	var row sqlcgen.EnvImage
-	err := s.withReadTx(ctx, func(q *sqlcgen.Queries) error {
 		var err error
-		row, err = q.GetImage(ctx, stackDigest)
+		row, err = q.GetVersion(ctx, sqlcgen.GetVersionParams{EnvName: name, Version: version})
 		return mapNotFoundErr(err)
 	})
-	if errors.Is(err, ErrNotFound) {
-		return sqlcgen.EnvImage{}, false, nil
-	}
-	if err != nil {
-		return sqlcgen.EnvImage{}, false, err
-	}
-	return row, true, nil
+	return row, err
 }
 
-func (s *Store) touchImage(ctx context.Context, stackDigest string) error {
-	nowNs := s.nowUnixNano()
-	return s.withWriteTx(ctx, func(q *sqlcgen.Queries) error {
-		return q.TouchImage(ctx, sqlcgen.TouchImageParams{
-			StackDigest:  stackDigest,
-			LastUsedAtNs: nowNs,
-		})
-	})
+func (s *Store) deleteObjects(ctx context.Context, keys []string) error {
+	for _, k := range keys {
+		if err := s.objects.Delete(ctx, objectstore.ObjectKey(k)); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
-func preparedImageFromRow(row sqlcgen.EnvImage, abi layer.ABI, rt layer.RuntimeConfig, cacheHit bool) PreparedImage {
-	blobs := make([]digest.Digest, len(row.BlobDigests))
-	for i, d := range row.BlobDigests {
-		blobs[i] = digest.Digest(d)
-	}
-	return PreparedImage{
-		StackDigest:   row.StackDigest,
-		DiskSizeBytes: row.DiskSizeBytes,
-		InodeCount:    row.InodeCount,
-		BlobDigests:   blobs,
-		DetectedABI:   abi,
-		Runtime:       rt,
-		CacheHit:      cacheHit,
+func envFromRow(row sqlcgen.EnvEnv) Env {
+	return Env{
+		Name:          row.Name,
+		ActiveVersion: row.ActiveVersion,
 		CreatedAt:     time.Unix(0, row.CreatedAtNs).UTC(),
-		LastUsedAt:    time.Unix(0, row.LastUsedAtNs).UTC(),
+		UpdatedAt:     time.Unix(0, row.UpdatedAtNs).UTC(),
 	}
 }
 
-func (s *Store) withReadTx(ctx context.Context, fn func(q *sqlcgen.Queries) error) error {
-	return pg.ReadTx(ctx, s.db, func(tx pgx.Tx) error {
-		return fn(sqlcgen.New(tx))
-	})
+func versionFromRow(row sqlcgen.EnvVersion) (Version, error) {
+	var rt layer.RuntimeConfig
+	if err := json.Unmarshal(row.RuntimeJson, &rt); err != nil {
+		return Version{}, fmt.Errorf("%w: decode runtime json: %w", ErrIntegrityMismatch, err)
+	}
+	artDigests := make([]digest.Digest, len(row.ArtifactDigests))
+	for i, d := range row.ArtifactDigests {
+		artDigests[i] = digest.Digest(d)
+	}
+	blobDigests := make([]digest.Digest, len(row.BlobDigests))
+	for i, d := range row.BlobDigests {
+		blobDigests[i] = digest.Digest(d)
+	}
+	return Version{
+		EnvName:         row.EnvName,
+		Version:         row.Version,
+		Envfile:         row.Envfile,
+		EnvfileHash:     row.EnvfileHash,
+		ArtifactDigests: artDigests,
+		BlobDigests:     blobDigests,
+		Runtime:         rt,
+		DetectedABI:     layer.ABI(row.DetectedAbi),
+		DiskSizeBytes:   row.DiskSizeBytes,
+		InodeCount:      row.InodeCount,
+		CreatedAt:       time.Unix(0, row.CreatedAtNs).UTC(),
+	}, nil
 }
 
-func (s *Store) withWriteTx(ctx context.Context, fn func(q *sqlcgen.Queries) error) error {
-	return pg.WriteTx(ctx, s.db, func(tx pgx.Tx) error {
-		return fn(sqlcgen.New(tx))
-	})
+func mapNotFoundErr(err error) error {
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrNotFound
+	}
+	return err
 }
 
-func (s *Store) nowUnixNano() int64 {
-	return s.now().UTC().UnixNano()
+func mapLayerErr(err error) error {
+	switch {
+	case errors.Is(err, layer.ErrInvalidInput):
+		return fmt.Errorf("%w: %w", ErrInvalidInput, err)
+	case errors.Is(err, layer.ErrNotFound):
+		return fmt.Errorf("%w: %w", ErrNotFound, err)
+	case errors.Is(err, layer.ErrConflict):
+		return fmt.Errorf("%w: %w", ErrConflict, err)
+	case errors.Is(err, layer.ErrPolicyViolation):
+		return fmt.Errorf("%w: %w", ErrPolicyViolation, err)
+	case errors.Is(err, layer.ErrIncompatible):
+		return fmt.Errorf("%w: %w", ErrIncompatible, err)
+	case errors.Is(err, layer.ErrIntegrityMismatch):
+		return fmt.Errorf("%w: %w", ErrIntegrityMismatch, err)
+	default:
+		return err
+	}
 }

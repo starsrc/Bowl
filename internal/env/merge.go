@@ -36,11 +36,6 @@ type memFS struct {
 }
 
 func newMemFS(now time.Time) *memFS {
-	if now.IsZero() {
-		now = time.Unix(1, 0).UTC()
-	} else {
-		now = now.UTC()
-	}
 	root := &memNode{
 		ino:       ext4meta.InputRootIno,
 		parentIno: ext4meta.InputRootIno,
@@ -51,24 +46,13 @@ func newMemFS(now time.Time) *memFS {
 		children:  make(map[string]ext4meta.Ino),
 	}
 	return &memFS{
-		inodes: map[ext4meta.Ino]*memNode{
-			ext4meta.InputRootIno: root,
-		},
+		inodes:  map[ext4meta.Ino]*memNode{ext4meta.InputRootIno: root},
 		nextIno: ext4meta.InputRootIno + 1,
 		epoch:   now,
 	}
 }
 
-func (fs *memFS) applyBlobManifest(
-	manifest *BlobManifest,
-	kind layer.Kind,
-	sourcePrefix string,
-	targetPrefix string,
-	strategy ConflictStrategy,
-) error {
-	if manifest == nil {
-		return fmt.Errorf("%w: nil blob manifest", ErrInvalidInput)
-	}
+func (fs *memFS) applyBlobManifest(manifest *blobManifest, kind layer.Kind, sourcePrefix, targetPrefix string, strategy ConflictStrategy) error {
 	allowWhiteouts := strategy == StrategyPatch
 	allowOverwrite := kind == layer.KindRootfs || strategy == StrategyOverwrite || strategy == StrategyPatch
 
@@ -76,8 +60,25 @@ func (fs *memFS) applyBlobManifest(
 		if entry.Kind != layer.TarEntryWhiteout && entry.Kind != layer.TarEntryOpaqueDir {
 			continue
 		}
-		if err := fs.applyWhiteout(entry, kind, sourcePrefix, targetPrefix, allowWhiteouts, allowOverwrite); err != nil {
-			return err
+		remapped, _, skip, err := layer.EnforceEntryPolicy(kind, sourcePrefix, targetPrefix, allowWhiteouts, entry.toTarEntry())
+		if err != nil {
+			return mapLayerErr(err)
+		}
+		if skip {
+			continue
+		}
+		if entry.Kind == layer.TarEntryWhiteout {
+			if remapped != "/" && remapped != "" {
+				if parent := fs.lookup(path.Dir(remapped)); parent != nil && parent.kind == ext4meta.KindDir {
+					fs.unlinkChild(parent, path.Base(remapped))
+				}
+			}
+		} else {
+			dirNode, err := fs.ensureDirPath(remapped, allowOverwrite)
+			if err != nil {
+				return err
+			}
+			fs.clearDir(dirNode)
 		}
 	}
 
@@ -92,45 +93,7 @@ func (fs *memFS) applyBlobManifest(
 	return nil
 }
 
-func (fs *memFS) applyWhiteout(
-	entry BlobEntry,
-	kind layer.Kind,
-	sourcePrefix string,
-	targetPrefix string,
-	allowWhiteouts bool,
-	allowOverwrite bool,
-) error {
-	remapped, _, skip, err := layer.EnforceEntryPolicy(kind, sourcePrefix, targetPrefix, allowWhiteouts, entry.toTarEntry())
-	if err != nil {
-		return mapLayerErr(err)
-	}
-	if skip {
-		return nil
-	}
-	switch entry.Kind {
-	case layer.TarEntryWhiteout:
-		fs.removePath(remapped)
-		return nil
-	case layer.TarEntryOpaqueDir:
-		dirNode, err := fs.ensureDirPath(remapped, allowOverwrite)
-		if err != nil {
-			return err
-		}
-		fs.clearDir(dirNode)
-		return nil
-	default:
-		return fmt.Errorf("%w: unexpected whiteout kind %d on %q", ErrInvalidInput, entry.Kind, entry.Path)
-	}
-}
-
-func (fs *memFS) applyEntry(
-	entry BlobEntry,
-	kind layer.Kind,
-	sourcePrefix string,
-	targetPrefix string,
-	allowWhiteouts bool,
-	allowOverwrite bool,
-) error {
+func (fs *memFS) applyEntry(entry blobEntry, kind layer.Kind, sourcePrefix, targetPrefix string, allowWhiteouts, allowOverwrite bool) error {
 	remapped, remappedTarget, skip, err := layer.EnforceEntryPolicy(kind, sourcePrefix, targetPrefix, allowWhiteouts, entry.toTarEntry())
 	if err != nil {
 		return mapLayerErr(err)
@@ -161,7 +124,7 @@ func (fs *memFS) applyEntry(
 				existing.uid = entry.UID
 				existing.gid = entry.GID
 				existing.mtime = mtime
-				existing.xattrs = cloneXattrs(entry.Xattrs)
+				existing.xattrs = entry.Xattrs
 				return nil
 			}
 			if !allowOverwrite {
@@ -171,7 +134,7 @@ func (fs *memFS) applyEntry(
 		}
 		node := fs.allocNode(parent.ino, ext4meta.KindDir, mode, entry.UID, entry.GID, mtime)
 		node.nlink = 2
-		node.xattrs = cloneXattrs(entry.Xattrs)
+		node.xattrs = entry.Xattrs
 		node.children = make(map[string]ext4meta.Ino)
 		parent.children[base] = node.ino
 		parent.nlink++
@@ -190,14 +153,11 @@ func (fs *memFS) applyEntry(
 			return fmt.Errorf("%w: hardlink %q target %q must reference an existing non-directory", ErrPolicyViolation, remapped, remappedTarget)
 		}
 		if existingIno, exists := parent.children[base]; exists {
-			if existingIno == target.ino {
-				if !allowOverwrite {
-					return fmt.Errorf("%w: hardlink %q collides with existing path", ErrConflict, remapped)
-				}
-				return nil
-			}
 			if !allowOverwrite {
 				return fmt.Errorf("%w: hardlink %q collides with existing path", ErrConflict, remapped)
+			}
+			if existingIno == target.ino {
+				return nil
 			}
 			fs.unlinkChild(parent, base)
 		}
@@ -205,7 +165,7 @@ func (fs *memFS) applyEntry(
 		target.nlink++
 		return nil
 
-	case layer.TarEntryRegular, layer.TarEntrySymlink, layer.TarEntryFIFO, layer.TarEntryChar, layer.TarEntryBlock:
+	default:
 		if remapped == "/" {
 			return fmt.Errorf("%w: non-directory entry cannot replace root", ErrPolicyViolation)
 		}
@@ -219,39 +179,42 @@ func (fs *memFS) applyEntry(
 			}
 			fs.unlinkChild(parent, base)
 		}
-		node := fs.allocNode(parent.ino, tarKindToExt4Kind(entry.Kind), mode, entry.UID, entry.GID, mtime)
+		ext4Kind := ext4meta.KindRegular
+		switch entry.Kind {
+		case layer.TarEntrySymlink:
+			ext4Kind = ext4meta.KindSymlink
+		case layer.TarEntryFIFO:
+			ext4Kind = ext4meta.KindFIFO
+		case layer.TarEntryChar:
+			ext4Kind = ext4meta.KindChar
+		case layer.TarEntryBlock:
+			ext4Kind = ext4meta.KindBlock
+		}
+		node := fs.allocNode(parent.ino, ext4Kind, mode, entry.UID, entry.GID, mtime)
 		node.nlink = 1
-		node.xattrs = cloneXattrs(entry.Xattrs)
+		node.xattrs = entry.Xattrs
 		switch entry.Kind {
 		case layer.TarEntryRegular:
 			node.size = entry.Size
-			if len(entry.Extents) > 0 {
-				node.extents = slices.Clone(entry.Extents)
-			}
+			node.extents = entry.Extents
 		case layer.TarEntrySymlink:
 			node.symlinkTarget = entry.LinkTarget
 			node.size = int64(len(entry.LinkTarget))
 		case layer.TarEntryChar, layer.TarEntryBlock:
-			node.rdev = makeLinuxRdev(entry.DevMajor, entry.DevMinor)
+			maj := uint64(max(entry.DevMajor, 0))
+			min := uint64(max(entry.DevMinor, 0))
+			node.rdev = (min & 0xff) | ((maj & 0xfff) << 8) | ((min & ^uint64(0xff)) << 12) | ((maj & ^uint64(0xfff)) << 32)
 		}
 		parent.children[base] = node.ino
 		return nil
-
-	default:
-		return fmt.Errorf("%w: unsupported blob entry kind %d on %q", ErrInvalidInput, entry.Kind, entry.Path)
 	}
 }
 
-func (e BlobEntry) toTarEntry() layer.TarEntry {
+func (e blobEntry) toTarEntry() layer.TarEntry {
 	return layer.TarEntry{
 		Path:       e.Path,
 		Kind:       e.Kind,
 		Mode:       e.Mode,
-		UID:        e.UID,
-		GID:        e.GID,
-		Size:       e.Size,
-		DevMajor:   e.DevMajor,
-		DevMinor:   e.DevMinor,
 		LinkTarget: e.LinkTarget,
 		Xattrs:     e.Xattrs,
 	}
@@ -274,9 +237,6 @@ func (fs *memFS) allocNode(parentIno ext4meta.Ino, kind ext4meta.Kind, mode, uid
 }
 
 func (fs *memFS) lookup(p string) *memNode {
-	if p == "/" {
-		return fs.inodes[ext4meta.InputRootIno]
-	}
 	cur := fs.inodes[ext4meta.InputRootIno]
 	for seg := range strings.SplitSeq(strings.TrimPrefix(p, "/"), "/") {
 		if seg == "" {
@@ -295,13 +255,11 @@ func (fs *memFS) lookup(p string) *memNode {
 }
 
 func (fs *memFS) ensureParent(p string, allowOverwrite bool) (*memNode, string, error) {
-	parentPath := path.Dir(p)
-	base := path.Base(p)
-	parent, err := fs.ensureDirPath(parentPath, allowOverwrite)
+	parent, err := fs.ensureDirPath(path.Dir(p), allowOverwrite)
 	if err != nil {
 		return nil, "", err
 	}
-	return parent, base, nil
+	return parent, path.Base(p), nil
 }
 
 func (fs *memFS) ensureDirPath(dirPath string, allowOverwrite bool) (*memNode, error) {
@@ -336,26 +294,8 @@ func (fs *memFS) ensureDirPath(dirPath string, allowOverwrite bool) (*memNode, e
 	return cur, nil
 }
 
-func (fs *memFS) removePath(p string) {
-	if p == "/" || p == "" {
-		return
-	}
-	parent := fs.lookup(path.Dir(p))
-	if parent == nil || parent.kind != ext4meta.KindDir {
-		return
-	}
-	fs.unlinkChild(parent, path.Base(p))
-}
-
 func (fs *memFS) clearDir(dir *memNode) {
-	if dir == nil || dir.kind != ext4meta.KindDir {
-		return
-	}
-	names := make([]string, 0, len(dir.children))
 	for name := range dir.children {
-		names = append(names, name)
-	}
-	for _, name := range names {
 		fs.unlinkChild(dir, name)
 	}
 }
@@ -367,13 +307,8 @@ func (fs *memFS) unlinkChild(parent *memNode, name string) {
 	}
 	delete(parent.children, name)
 	child := fs.inodes[childIno]
-	if child == nil {
-		return
-	}
 	if child.kind == ext4meta.KindDir {
-		if parent.nlink > 2 {
-			parent.nlink--
-		}
+		parent.nlink--
 		fs.clearDir(child)
 		delete(fs.inodes, childIno)
 		return
@@ -409,20 +344,16 @@ func (fs *memFS) toInputInodes() []ext4meta.InputInode {
 			Mtime:         n.mtime,
 			Ctime:         n.mtime,
 			SymlinkTarget: n.symlinkTarget,
-			Xattrs:        cloneXattrs(n.xattrs),
-			Extents:       slices.Clone(n.extents),
+			Xattrs:        n.xattrs,
+			Extents:       n.extents,
 		}
 		if n.kind == ext4meta.KindDir && len(n.children) > 0 {
 			entries := make([]ext4meta.DirEntry, 0, len(n.children))
 			for name, childIno := range n.children {
-				child := fs.inodes[childIno]
-				if child == nil {
-					continue
-				}
 				entries = append(entries, ext4meta.DirEntry{
 					Name: name,
 					Ino:  childIno,
-					Kind: child.kind,
+					Kind: fs.inodes[childIno].kind,
 				})
 			}
 			slices.SortFunc(entries, func(a, b ext4meta.DirEntry) int {
@@ -433,30 +364,4 @@ func (fs *memFS) toInputInodes() []ext4meta.InputInode {
 		out = append(out, inp)
 	}
 	return out
-}
-
-func tarKindToExt4Kind(k layer.TarEntryKind) ext4meta.Kind {
-	switch k {
-	case layer.TarEntryDir:
-		return ext4meta.KindDir
-	case layer.TarEntrySymlink:
-		return ext4meta.KindSymlink
-	case layer.TarEntryFIFO:
-		return ext4meta.KindFIFO
-	case layer.TarEntryChar:
-		return ext4meta.KindChar
-	case layer.TarEntryBlock:
-		return ext4meta.KindBlock
-	default:
-		return ext4meta.KindRegular
-	}
-}
-
-func makeLinuxRdev(major, minor int64) uint64 {
-	maj := uint64(max(major, 0))
-	min := uint64(max(minor, 0))
-	return (min & 0xff) |
-		((maj & 0xfff) << 8) |
-		((min & ^uint64(0xff)) << 12) |
-		((maj & ^uint64(0xfff)) << 32)
 }

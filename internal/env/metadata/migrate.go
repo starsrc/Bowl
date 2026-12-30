@@ -7,16 +7,6 @@ import (
 	"github.com/starsrc/bowl/internal/pg"
 )
 
-var (
-	ErrNilContext   = pg.ErrNilContext
-	ErrInvalidInput = pg.ErrInvalidInput
-)
-
-const (
-	schemaName    = "env"
-	migrationsDir = "sql/migrations"
-)
-
 func Migrate(ctx context.Context, db *pgxpool.Pool) error {
-	return pg.Migrate(ctx, db, schemaName, migrationsFS, migrationsDir)
+	return pg.Migrate(ctx, db, "env", migrationsFS, "sql/migrations")
 }

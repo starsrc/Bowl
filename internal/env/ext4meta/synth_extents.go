@@ -2,7 +2,7 @@ package ext4meta
 
 import (
 	"cmp"
-	"fmt"
+	"encoding/binary"
 	"slices"
 )
 
@@ -17,142 +17,66 @@ type blockMapping struct {
 	count         uint32
 }
 
-func (s *synthesizer) buildExtentTree(leaves []ExtentLeaf) ([inodeBlockBytes]byte, uint64, error) {
+func (s *synthesizer) buildExtentTree(leaves []extentLeaf) ([inodeBlockBytes]byte, uint64, error) {
 	var root [inodeBlockBytes]byte
-	split := splitExtentLeaves(leaves)
-
-	if len(split) <= int(ExtentMaxEntriesInode) {
-		if err := encodeExtentLeafBlock(root[:], split, ExtentMaxEntriesInode); err != nil {
-			return root, 0, err
-		}
+	if len(leaves) <= int(extentMaxEntriesInode) {
+		encodeExtentLeafBlock(root[:], leaves, extentMaxEntriesInode)
 		return root, 0, nil
 	}
 
-	indices, treeBlocks, err := s.writeExtentLeafBlocks(split)
-	if err != nil {
-		return root, 0, err
-	}
-
-	depth := uint16(1)
-	for len(indices) > int(ExtentMaxEntriesInode) {
-		if depth >= ExtentMaxDepth {
-			return root, 0, fmt.Errorf("%w: extent tree exceeds max depth %d", ErrInvalidFormat, ExtentMaxDepth)
-		}
-		next, levelBlocks, err := s.packExtentIndexLevel(indices, depth)
+	var indices []extentIndex
+	var treeBlocks uint64
+	for start := 0; start < len(leaves); start += int(extentMaxEntriesBlock) {
+		chunk := leaves[start:min(start+int(extentMaxEntriesBlock), len(leaves))]
+		lba, blk, err := s.allocSingleMetaBlock()
 		if err != nil {
 			return root, 0, err
 		}
+		encodeExtentLeafBlock(blk, chunk, extentMaxEntriesBlock)
+		treeBlocks++
+		indices = append(indices, extentIndex{LogicalBlock: chunk[0].LogicalBlock, LeafBlock: lba})
+	}
+
+	depth := uint16(1)
+	for len(indices) > int(extentMaxEntriesInode) {
+		var next []extentIndex
+		for start := 0; start < len(indices); start += int(extentMaxEntriesBlock) {
+			chunk := indices[start:min(start+int(extentMaxEntriesBlock), len(indices))]
+			lba, blk, err := s.allocSingleMetaBlock()
+			if err != nil {
+				return root, 0, err
+			}
+			encodeExtentIndexBlock(blk, chunk, extentMaxEntriesBlock, depth)
+			treeBlocks++
+			next = append(next, extentIndex{LogicalBlock: chunk[0].LogicalBlock, LeafBlock: lba})
+		}
 		indices = next
-		treeBlocks += levelBlocks
 		depth++
 	}
 
-	if err := encodeExtentIndexBlock(root[:], indices, ExtentMaxEntriesInode, depth); err != nil {
-		return root, 0, err
-	}
+	encodeExtentIndexBlock(root[:], indices, extentMaxEntriesInode, depth)
 	return root, treeBlocks, nil
 }
 
-func splitExtentLeaves(leaves []ExtentLeaf) []ExtentLeaf {
-	split := make([]ExtentLeaf, 0, len(leaves))
-	for _, lf := range leaves {
-		rem := uint32(lf.Length)
-		lBlk := lf.LogicalBlock
-		pBlk := lf.PhysicalBlock
-		for rem > 0 {
-			chunk := min(rem, ExtentMaxInitLen)
-			split = append(split, ExtentLeaf{
-				LogicalBlock:  lBlk,
-				Length:        uint16(chunk),
-				Unwritten:     lf.Unwritten,
-				PhysicalBlock: pBlk,
-			})
-			lBlk += chunk
-			pBlk += uint64(chunk)
-			rem -= chunk
-		}
-	}
-	return split
-}
-
-func (s *synthesizer) writeExtentLeafBlocks(leaves []ExtentLeaf) ([]ExtentIndex, uint64, error) {
-	var indices []ExtentIndex
-	var allocated uint64
-	for start := 0; start < len(leaves); start += int(extentMaxEntriesBlock) {
-		end := min(start+int(extentMaxEntriesBlock), len(leaves))
-		chunk := leaves[start:end]
-		lba, blk, err := s.allocSingleMetaBlock()
-		if err != nil {
-			return nil, 0, err
-		}
-		if err := encodeExtentLeafBlock(blk, chunk, extentMaxEntriesBlock); err != nil {
-			return nil, 0, err
-		}
-		allocated++
-		indices = append(indices, ExtentIndex{
-			LogicalBlock: chunk[0].LogicalBlock,
-			LeafBlock:    lba,
-		})
-	}
-	return indices, allocated, nil
-}
-
-func (s *synthesizer) packExtentIndexLevel(indices []ExtentIndex, depth uint16) ([]ExtentIndex, uint64, error) {
-	var next []ExtentIndex
-	var allocated uint64
-	for start := 0; start < len(indices); start += int(extentMaxEntriesBlock) {
-		end := min(start+int(extentMaxEntriesBlock), len(indices))
-		chunk := indices[start:end]
-		lba, blk, err := s.allocSingleMetaBlock()
-		if err != nil {
-			return nil, 0, err
-		}
-		if err := encodeExtentIndexBlock(blk, chunk, extentMaxEntriesBlock, depth); err != nil {
-			return nil, 0, err
-		}
-		allocated++
-		next = append(next, ExtentIndex{
-			LogicalBlock: chunk[0].LogicalBlock,
-			LeafBlock:    lba,
-		})
-	}
-	return next, allocated, nil
-}
-
-func encodeExtentLeafBlock(dst []byte, leaves []ExtentLeaf, maxEntries uint16) error {
-	if err := EncodeExtentHeader(dst[0:ExtentHeaderSize], ExtentHeader{
-		Magic:   ExtentMagic,
-		Entries: uint16(len(leaves)),
-		Max:     maxEntries,
-		Depth:   0,
-	}); err != nil {
-		return err
-	}
+func encodeExtentLeafBlock(dst []byte, leaves []extentLeaf, maxEntries uint16) {
+	encodeExtentHeader(dst[0:extentHeaderSize], uint16(len(leaves)), maxEntries, 0)
 	for i, lf := range leaves {
-		off := ExtentHeaderSize + i*ExtentEntrySize
-		if err := EncodeExtentLeaf(dst[off:off+ExtentEntrySize], lf); err != nil {
-			return err
-		}
+		e := dst[extentHeaderSize+i*extentEntrySize:]
+		binary.LittleEndian.PutUint32(e[0:4], lf.LogicalBlock)
+		binary.LittleEndian.PutUint16(e[4:6], lf.Length)
+		binary.LittleEndian.PutUint16(e[6:8], uint16((lf.PhysicalBlock>>32)&0xFFFF))
+		binary.LittleEndian.PutUint32(e[8:12], uint32(lf.PhysicalBlock&0xFFFFFFFF))
 	}
-	return nil
 }
 
-func encodeExtentIndexBlock(dst []byte, indices []ExtentIndex, maxEntries, depth uint16) error {
-	if err := EncodeExtentHeader(dst[0:ExtentHeaderSize], ExtentHeader{
-		Magic:   ExtentMagic,
-		Entries: uint16(len(indices)),
-		Max:     maxEntries,
-		Depth:   depth,
-	}); err != nil {
-		return err
-	}
+func encodeExtentIndexBlock(dst []byte, indices []extentIndex, maxEntries, depth uint16) {
+	encodeExtentHeader(dst[0:extentHeaderSize], uint16(len(indices)), maxEntries, depth)
 	for i, idx := range indices {
-		off := ExtentHeaderSize + i*ExtentEntrySize
-		if err := encodeExtentIndex(dst[off:off+ExtentEntrySize], idx); err != nil {
-			return err
-		}
+		e := dst[extentHeaderSize+i*extentEntrySize:]
+		binary.LittleEndian.PutUint32(e[0:4], idx.LogicalBlock)
+		binary.LittleEndian.PutUint32(e[4:8], uint32(idx.LeafBlock&0xFFFFFFFF))
+		binary.LittleEndian.PutUint16(e[8:10], uint16((idx.LeafBlock>>32)&0xFFFF))
 	}
-	return nil
 }
 
 func mergeLogicalBlockRuns(extents []FileExtent) []logicalRun {
@@ -165,9 +89,6 @@ func mergeLogicalBlockRuns(extents []FileExtent) []logicalRun {
 	})
 	var runs []logicalRun
 	for _, ext := range sorted {
-		if ext.Length <= 0 || ext.FileOffset < 0 {
-			continue
-		}
 		sBlk := uint32(ext.FileOffset / BlockSize)
 		eBlk := uint32((ext.FileOffset + ext.Length + BlockSize - 1) / BlockSize)
 		if len(runs) > 0 && sBlk <= runs[len(runs)-1].endBlk {
@@ -190,9 +111,6 @@ func mapExtentsToDataRuns(extents []FileExtent, mappings []blockMapping) []DataR
 
 	blockTouchCount := make(map[uint32]int)
 	for _, ext := range sorted {
-		if ext.Length <= 0 || ext.FileOffset < 0 {
-			continue
-		}
 		firstBlk := uint32(ext.FileOffset / BlockSize)
 		lastBlk := uint32((ext.FileOffset + ext.Length - 1) / BlockSize)
 		blockTouchCount[firstBlk]++
@@ -203,9 +121,6 @@ func mapExtentsToDataRuns(extents []FileExtent, mappings []blockMapping) []DataR
 
 	var out []DataRun
 	for _, ext := range sorted {
-		if ext.Length <= 0 || ext.FileOffset < 0 {
-			continue
-		}
 		curFileOff := ext.FileOffset
 		endFileOff := ext.FileOffset + ext.Length
 		curObjOff := ext.ObjectOffset
@@ -213,16 +128,21 @@ func mapExtentsToDataRuns(extents []FileExtent, mappings []blockMapping) []DataR
 		for curFileOff < endFileOff {
 			curBlk := uint32(curFileOff / BlockSize)
 			inBlkOff := curFileOff % BlockSize
-			m, ok := findBlockMapping(mappings, curBlk)
-			if !ok {
-				break
-			}
+			mIdx, _ := slices.BinarySearchFunc(mappings, curBlk, func(m blockMapping, target uint32) int {
+				if uint64(m.logicalStart)+uint64(m.count) <= uint64(target) {
+					return -1
+				}
+				if m.logicalStart > target {
+					return 1
+				}
+				return 0
+			})
+			m := mappings[mIdx]
 			physLBA := m.physicalStart + uint64(curBlk-m.logicalStart)
 			mEndBlk := m.logicalStart + m.count
 
 			if inBlkOff != 0 || blockTouchCount[curBlk] > 1 {
-				segEnd := min(endFileOff, int64(curBlk+1)*BlockSize)
-				segLen := segEnd - curFileOff
+				segLen := min(endFileOff, int64(curBlk+1)*BlockSize) - curFileOff
 				out = append(out, DataRun{
 					StartLBA:   physLBA,
 					BlockCount: 1,
@@ -242,46 +162,26 @@ func mapExtentsToDataRuns(extents []FileExtent, mappings []blockMapping) []DataR
 
 			extEndBlk := uint32((endFileOff + BlockSize - 1) / BlockSize)
 			maxContigEndBlk := min(mEndBlk, extEndBlk)
-
 			runEndBlk := curBlk + 1
 			for runEndBlk < maxContigEndBlk && blockTouchCount[runEndBlk] <= 1 {
 				runEndBlk++
 			}
 
-			segEnd := min(endFileOff, int64(runEndBlk)*BlockSize)
-			segLen := segEnd - curFileOff
-			blkCount := uint64((segLen + BlockSize - 1) / BlockSize)
+			segLen := min(endFileOff, int64(runEndBlk)*BlockSize) - curFileOff
 			out = append(out, DataRun{
 				StartLBA:   physLBA,
-				BlockCount: blkCount,
+				BlockCount: uint64((segLen + BlockSize - 1) / BlockSize),
 				Extent: FileExtent{
 					FileOffset:   curFileOff,
 					Length:       segLen,
 					Key:          ext.Key,
 					ObjectOffset: curObjOff,
 				},
-				ValidBytes:  uint64(segLen),
-				BlockOffset: 0,
+				ValidBytes: uint64(segLen),
 			})
 			curFileOff += segLen
 			curObjOff += segLen
 		}
 	}
 	return out
-}
-
-func findBlockMapping(mappings []blockMapping, logicalBlk uint32) (blockMapping, bool) {
-	idx, ok := slices.BinarySearchFunc(mappings, logicalBlk, func(m blockMapping, target uint32) int {
-		if uint64(m.logicalStart)+uint64(m.count) <= uint64(target) {
-			return -1
-		}
-		if m.logicalStart > target {
-			return 1
-		}
-		return 0
-	})
-	if !ok {
-		return blockMapping{}, false
-	}
-	return mappings[idx], true
 }

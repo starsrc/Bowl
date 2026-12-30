@@ -12,35 +12,24 @@ type EnvBlobManifest struct {
 	CreatedAtNs     int64
 }
 
-type EnvImage struct {
-	StackDigest     string
-	DiskSizeBytes   int64
-	Ext4MetaExtents []byte
-	BlobDigests     []string
-	InodeCount      int64
-	CreatedAtNs     int64
-	LastUsedAtNs    int64
-}
-
-type EnvRecipe struct {
-	ID            string
+type EnvEnv struct {
 	Name          string
-	Description   string
-	LatestVersion int32
-	ActiveVersion int32
+	ActiveVersion string
 	CreatedAtNs   int64
 	UpdatedAtNs   int64
 }
 
-type EnvRecipeVersion struct {
-	RecipeID        string
-	Version         int32
-	SpecJson        []byte
+type EnvVersion struct {
+	EnvName         string
+	Version         string
+	Envfile         string
+	EnvfileHash     string
 	ArtifactDigests []string
-	StackDigest     string
+	BlobDigests     []string
 	RuntimeJson     []byte
 	DetectedAbi     string
-	Message         string
-	Author          string
+	DiskSizeBytes   int64
+	InodeCount      int64
+	Ext4MetaExtents []byte
 	CreatedAtNs     int64
 }

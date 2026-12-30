@@ -4,12 +4,9 @@ import (
 	"bytes"
 	"cmp"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"math"
 	"path"
 	"slices"
@@ -18,10 +15,12 @@ import (
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/starsrc/bowl/internal/objectstore"
-	"github.com/starsrc/bowl/pkg/pg"
+	"github.com/starsrc/bowl/internal/vfs"
 	"github.com/starsrc/bowl/internal/volume/metadata/sqlcgen"
+	"github.com/starsrc/bowl/pkg/pg"
 )
 
 const (
@@ -76,6 +75,17 @@ type SetAttrOptions struct {
 	Size    *int64
 }
 
+type countingReader struct {
+	r io.Reader
+	n int64
+}
+
+func (c *countingReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	c.n += int64(n)
+	return n, err
+}
+
 func (s *Store) StatPath(ctx context.Context, volID VolumeID, ref, p string) (Attr, error) {
 	if err := ValidateVolumeID(volID); err != nil {
 		return Attr{}, err
@@ -87,25 +97,54 @@ func (s *Store) StatPath(ctx context.Context, volID VolumeID, ref, p string) (At
 	if err != nil {
 		return Attr{}, err
 	}
-	var attr Attr
+	var (
+		attr   Attr
+		target refTarget
+	)
 	if err := pg.ReadTx(ctx, s.db, func(tx pgx.Tx) error {
 		q := sqlcgen.New(tx)
-		rootHash, err := resolveReadableRootTx(ctx, q, volID, ref)
-		if err != nil {
+		var err error
+		target, err = resolveRefTargetTx(ctx, q, volID, ref)
+		if err != nil || target.workspaceID != "" {
 			return err
 		}
 		if clean == "/" {
 			attr = Attr{Kind: KindDir, Mode: defaultDirMode}
 			return nil
 		}
-		entry, err := lookupPath(ctx, q, rootHash, segs, nil)
+		entry, err := lookupPath(ctx, q, target.rootHash, segs, nil)
 		if err != nil {
 			return err
 		}
-		attr = attrFromEntry(entry)
+		attr = Attr{
+			Kind:          entry.Kind,
+			Mode:          entry.Mode,
+			UID:           entry.UID,
+			GID:           entry.GID,
+			Size:          entry.Size,
+			Mtime:         time.Unix(0, entry.MtimeNs).UTC(),
+			Ctime:         time.Unix(0, entry.CtimeNs).UTC(),
+			SymlinkTarget: entry.SymlinkTarget,
+			ContentHash:   entry.ContentHash,
+		}
 		return nil
 	}); err != nil {
 		return Attr{}, err
+	}
+	if target.workspaceID == "" {
+		return attr, nil
+	}
+	va, err := s.lookupVFSPath(ctx, target.workspaceID, segs)
+	if err != nil {
+		return Attr{}, err
+	}
+	attr = attrFromVFS(va)
+	if va.Kind == vfs.KindSymlink {
+		linkTarget, err := s.vfs.ReadLink(ctx, target.workspaceID, va.Ino)
+		if err != nil {
+			return Attr{}, mapVFSErr(err)
+		}
+		attr.SymlinkTarget = linkTarget
 	}
 	return attr, nil
 }
@@ -121,16 +160,20 @@ func (s *Store) ReadDir(ctx context.Context, volID VolumeID, ref, p string) ([]D
 	if err != nil {
 		return nil, err
 	}
-	var out []DirEntry
+	var (
+		out    []DirEntry
+		target refTarget
+	)
 	if err := pg.ReadTx(ctx, s.db, func(tx pgx.Tx) error {
 		q := sqlcgen.New(tx)
-		rootHash, err := resolveReadableRootTx(ctx, q, volID, ref)
-		if err != nil {
+		var err error
+		target, err = resolveRefTargetTx(ctx, q, volID, ref)
+		if err != nil || target.workspaceID != "" {
 			return err
 		}
-		dirHash := rootHash
+		dirHash := target.rootHash
 		if clean != "/" {
-			entry, err := lookupPath(ctx, q, rootHash, segs, nil)
+			entry, err := lookupPath(ctx, q, target.rootHash, segs, nil)
 			if err != nil {
 				return err
 			}
@@ -161,6 +204,42 @@ func (s *Store) ReadDir(ctx context.Context, volID VolumeID, ref, p string) ([]D
 	}); err != nil {
 		return nil, err
 	}
+	if target.workspaceID == "" {
+		return out, nil
+	}
+	dirIno := vfs.RootIno
+	if clean != "/" {
+		va, err := s.lookupVFSPath(ctx, target.workspaceID, segs)
+		if err != nil {
+			return nil, err
+		}
+		dirIno = va.Ino
+	}
+	vfsEntries, err := s.vfs.ReadDir(ctx, target.workspaceID, dirIno, true)
+	if err != nil {
+		return nil, mapVFSErr(err)
+	}
+	out = make([]DirEntry, len(vfsEntries))
+	for i, e := range vfsEntries {
+		de := DirEntry{
+			Name:  e.Name,
+			Kind:  Kind(e.Kind),
+			Mode:  e.Attr.Mode,
+			UID:   e.Attr.UID,
+			GID:   e.Attr.GID,
+			Size:  e.Attr.Size,
+			Mtime: time.Unix(0, e.Attr.MtimeNs).UTC(),
+			Ctime: time.Unix(0, e.Attr.CtimeNs).UTC(),
+		}
+		if e.Kind == vfs.KindSymlink {
+			linkTarget, err := s.vfs.ReadLink(ctx, target.workspaceID, e.Ino)
+			if err != nil {
+				return nil, mapVFSErr(err)
+			}
+			de.SymlinkTarget = linkTarget
+		}
+		out[i] = de
+	}
 	return out, nil
 }
 
@@ -188,66 +267,74 @@ func (s *Store) ReadFileRange(ctx context.Context, volID VolumeID, ref, p string
 	}
 
 	var (
-		entry   Entry
-		pinKeys []objectstore.ObjectKey
+		entry  Entry
+		target refTarget
 	)
 	if err := pg.ReadTx(ctx, s.db, func(tx pgx.Tx) error {
 		q := sqlcgen.New(tx)
-		rootHash, err := resolveReadableRootTx(ctx, q, volID, ref)
-		if err != nil {
+		var err error
+		target, err = resolveRefTargetTx(ctx, q, volID, ref)
+		if err != nil || target.workspaceID != "" {
 			return err
 		}
-		entry, err = lookupPath(ctx, q, rootHash, segs, nil)
+		entry, err = lookupPath(ctx, q, target.rootHash, segs, nil)
 		if err != nil {
 			return err
 		}
 		if entry.Kind != KindRegular {
 			return fmt.Errorf("%w: not a regular file", ErrInvalidInput)
 		}
-		if len(entry.Extents) > 0 {
-			pinKeys = make([]objectstore.ObjectKey, len(entry.Extents))
-			s.pinMu.Lock()
-			for i, ext := range entry.Extents {
-				pinKeys[i] = ext.Key
-				s.pinnedObjects[ext.Key]++
-			}
-			s.pinMu.Unlock()
-		}
 		return nil
 	}); err != nil {
 		return nil, 0, err
 	}
-	defer func() {
-		if len(pinKeys) == 0 {
-			return
+	if target.workspaceID != "" {
+		va, err := s.lookupVFSPath(ctx, target.workspaceID, segs)
+		if err != nil {
+			return nil, 0, err
 		}
-		var toDelete []objectstore.ObjectKey
-		s.pinMu.Lock()
-		for _, k := range pinKeys {
-			if n := s.pinnedObjects[k] - 1; n > 0 {
-				s.pinnedObjects[k] = n
-				continue
-			}
-			delete(s.pinnedObjects, k)
-			if _, deferred := s.deferredDeletes[k]; deferred {
-				delete(s.deferredDeletes, k)
-				toDelete = append(toDelete, k)
-			}
+		if va.Kind != vfs.KindRegular {
+			return nil, 0, fmt.Errorf("%w: not a regular file", ErrInvalidInput)
 		}
-		s.pinMu.Unlock()
-		for _, k := range toDelete {
-			_ = s.objects.Delete(ctx, k)
+		if off >= va.Size || length == 0 {
+			return []byte{}, va.Size, nil
 		}
-	}()
+		var buf bytes.Buffer
+		if _, err := s.vfs.Read(ctx, target.workspaceID, va.Ino, off, min(length, va.Size-off), &buf); err != nil {
+			return nil, 0, mapVFSErr(err)
+		}
+		return buf.Bytes(), va.Size, nil
+	}
 
 	if off >= entry.Size || length == 0 {
 		return []byte{}, entry.Size, nil
 	}
-	buf, err := readExtentsRange(ctx, s.objects, entry.Extents, off, min(length, entry.Size-off))
-	if err != nil {
-		return nil, 0, err
+	want := min(length, entry.Size-off)
+	buf := make([]byte, want)
+	var fileOff, written int64
+	for _, ext := range entry.Extents {
+		extEnd := fileOff + ext.Length
+		if extEnd <= off {
+			fileOff = extEnd
+			continue
+		}
+		if written >= want {
+			break
+		}
+		startInExt := max(off+written-fileOff, 0)
+		take := min(ext.Length-startInExt, want-written)
+		if ext.Key != "" {
+			if _, err := objectstore.ReadExact(ctx, s.objects, ext.Key, buf[written:written+take], ext.Offset+startInExt); err != nil {
+				if errors.Is(err, objectstore.ErrIntegrityMismatch) {
+					return nil, 0, fmt.Errorf("%w: %w", ErrIntegrityMismatch, err)
+				}
+				return nil, 0, err
+			}
+		}
+		written += take
+		fileOff = extEnd
 	}
-	return buf, entry.Size, nil
+	return buf[:written], entry.Size, nil
 }
 
 func (s *Store) WriteFile(ctx context.Context, volID VolumeID, branch, p string, data []byte, opts WritePathOptions) (Branch, error) {
@@ -272,71 +359,148 @@ func (s *Store) WriteFileStream(ctx context.Context, volID VolumeID, branch, p s
 		return Branch{}, fmt.Errorf("%w: cannot write file at root", ErrInvalidInput)
 	}
 
-	hasher := sha256.New()
-	extents, err := s.objects.Put(ctx, io.TeeReader(r, hasher))
+	wsID, err := s.ensureBranchWorkspace(ctx, volID, branch, opts.MountID)
 	if err != nil {
 		return Branch{}, err
 	}
-	committed := false
-	defer func() {
-		if !committed {
-			objectstore.CleanupPutObjects(s.objects, extents)
-		}
-	}()
-
-	var size int64
-	for _, ext := range extents {
-		size += ext.Length
-	}
-	contentHash := hex.EncodeToString(hasher.Sum(nil))
-	now := time.Now().UTC().UnixNano()
 	dirs, name := segs[:len(segs)-1], segs[len(segs)-1]
-
-	outBranch, freedKeys, err := s.mutateBranch(ctx, volID, branch, opts.MountID, now, true, func(q *sqlcgen.Queries, workRoot string) (treeNode, map[string]treeNode, bool, error) {
-		cache := make(map[string]treeNode)
-		chain, createdDepth, err := loadOrCreateDirChain(ctx, q, workRoot, dirs, opts.MkdirParents, cache)
-		if err != nil {
-			return treeNode{}, nil, false, err
+	parent := vfs.RootIno
+	for _, dir := range dirs {
+		a, err := s.vfs.Lookup(ctx, wsID, parent, dir)
+		if errors.Is(err, vfs.ErrNotFound) {
+			if !opts.MkdirParents {
+				return Branch{}, ErrNotFound
+			}
+			a, err = s.vfs.Mkdir(ctx, wsID, parent, dir, defaultDirMode, 0, 0)
+			if errors.Is(err, vfs.ErrAlreadyExists) {
+				a, err = s.vfs.Lookup(ctx, wsID, parent, dir)
+			}
 		}
-		leafEntries := chain[len(dirs)].Entries
+		if err != nil {
+			return Branch{}, mapVFSErr(err)
+		}
+		parent = a.Ino
+	}
+
+	sid := vfs.SessionID(opts.MountID)
+	cr := &countingReader{r: r}
+	existing, err := s.vfs.Lookup(ctx, wsID, parent, name)
+	if err != nil && !errors.Is(err, vfs.ErrNotFound) {
+		return Branch{}, mapVFSErr(err)
+	}
+	if errors.Is(err, vfs.ErrNotFound) || existing.Kind == vfs.KindSymlink {
+		if err == nil {
+			if err := s.vfs.Unlink(ctx, wsID, sid, parent, name); err != nil {
+				return Branch{}, mapVFSErr(err)
+			}
+		}
 		mode := opts.Mode
-		var uid, gid uint32
-		if idx, found := findEntry(leafEntries, name); found {
-			existing := leafEntries[idx]
-			if existing.Kind == KindDir {
-				return treeNode{}, nil, false, fmt.Errorf("%w: path is a directory", ErrInvalidInput)
-			}
-			if mode == 0 {
-				mode = existing.Mode
-			}
-			uid, gid = existing.UID, existing.GID
-		} else if mode == 0 {
+		if mode == 0 {
 			mode = defaultFileMode
 		}
+		created, err := s.vfs.Create(ctx, wsID, parent, name, mode, 0, 0, true)
+		if err != nil {
+			return Branch{}, mapVFSErr(err)
+		}
+		if _, err := s.vfs.WriteAt(ctx, wsID, created.Ino, 0, cr); err != nil {
+			_ = s.vfs.Unlink(ctx, wsID, sid, parent, name)
+			return Branch{}, mapVFSErr(err)
+		}
+	} else {
+		if existing.Kind == vfs.KindDir {
+			return Branch{}, fmt.Errorf("%w: path is a directory", ErrInvalidInput)
+		}
+		written, err := s.vfs.WriteAt(ctx, wsID, existing.Ino, 0, cr)
+		if err != nil {
+			return Branch{}, mapVFSErr(err)
+		}
+		var setOpts vfs.SetAttrOptions
+		if cr.n < written.Size {
+			sz := cr.n
+			setOpts.Size = &sz
+		}
+		if opts.Mode != 0 && opts.Mode != written.Mode {
+			m := opts.Mode
+			setOpts.Mode = &m
+		}
+		if setOpts.Size != nil || setOpts.Mode != nil {
+			if _, err := s.vfs.SetAttr(ctx, wsID, existing.Ino, setOpts); err != nil {
+				return Branch{}, mapVFSErr(err)
+			}
+		}
+	}
 
-		newEntries := setEntry(leafEntries, Entry{
-			Name:        name,
-			Kind:        KindRegular,
-			Mode:        mode,
-			UID:         uid,
-			GID:         gid,
-			Size:        size,
-			MtimeNs:     now,
-			CtimeNs:     now,
-			ContentHash: contentHash,
-			Extents:     extents,
-		})
-		newRoot, newNodes, err := rebuildPath(ctx, q, chain, dirs, createdDepth, newEntries, now, cache)
-		return newRoot, newNodes, true, err
-	})
+	return s.GetBranch(ctx, volID, branch)
+}
+
+func (s *Store) WriteFileAt(ctx context.Context, volID VolumeID, branch, p string, offset int64, r io.Reader, opts WritePathOptions) (Branch, error) {
+	if err := ValidateVolumeID(volID); err != nil {
+		return Branch{}, err
+	}
+	if err := ValidateRefName(branch); err != nil {
+		return Branch{}, err
+	}
+	if offset < 0 {
+		return Branch{}, fmt.Errorf("%w: offset must not be negative", ErrInvalidInput)
+	}
+	if opts.Mode > maxFileMode {
+		return Branch{}, fmt.Errorf("%w: mode 0%o exceeds 07777", ErrInvalidInput, opts.Mode)
+	}
+	clean, segs, err := normalizePath(p)
 	if err != nil {
 		return Branch{}, err
 	}
-	committed = true
-	if err := s.deleteObjects(ctx, freedKeys); err != nil {
+	if clean == "/" {
+		return Branch{}, fmt.Errorf("%w: cannot write file at root", ErrInvalidInput)
+	}
+
+	wsID, err := s.ensureBranchWorkspace(ctx, volID, branch, opts.MountID)
+	if err != nil {
 		return Branch{}, err
 	}
-	return outBranch, nil
+	dirs, name := segs[:len(segs)-1], segs[len(segs)-1]
+	parent := vfs.RootIno
+	for _, dir := range dirs {
+		a, err := s.vfs.Lookup(ctx, wsID, parent, dir)
+		if errors.Is(err, vfs.ErrNotFound) {
+			if !opts.MkdirParents {
+				return Branch{}, ErrNotFound
+			}
+			a, err = s.vfs.Mkdir(ctx, wsID, parent, dir, defaultDirMode, 0, 0)
+		}
+		if err != nil {
+			return Branch{}, mapVFSErr(err)
+		}
+		parent = a.Ino
+	}
+
+	existing, err := s.vfs.Lookup(ctx, wsID, parent, name)
+	if err != nil && !errors.Is(err, vfs.ErrNotFound) {
+		return Branch{}, mapVFSErr(err)
+	}
+	if errors.Is(err, vfs.ErrNotFound) {
+		mode := opts.Mode
+		if mode == 0 {
+			mode = defaultFileMode
+		}
+		created, err := s.vfs.Create(ctx, wsID, parent, name, mode, 0, 0, true)
+		if err != nil {
+			return Branch{}, mapVFSErr(err)
+		}
+		if _, err := s.vfs.WriteAt(ctx, wsID, created.Ino, offset, r); err != nil {
+			_ = s.vfs.Unlink(ctx, wsID, vfs.SessionID(opts.MountID), parent, name)
+			return Branch{}, mapVFSErr(err)
+		}
+	} else {
+		if existing.Kind != vfs.KindRegular {
+			return Branch{}, fmt.Errorf("%w: not a regular file", ErrInvalidInput)
+		}
+		if _, err := s.vfs.WriteAt(ctx, wsID, existing.Ino, offset, r); err != nil {
+			return Branch{}, mapVFSErr(err)
+		}
+	}
+
+	return s.GetBranch(ctx, volID, branch)
 }
 
 func (s *Store) DeletePath(ctx context.Context, volID VolumeID, branch, p string, opts DeletePathOptions) (Branch, error) {
@@ -353,48 +517,62 @@ func (s *Store) DeletePath(ctx context.Context, volID VolumeID, branch, p string
 	if clean == "/" {
 		return Branch{}, fmt.Errorf("%w: cannot delete root", ErrInvalidInput)
 	}
-	dirs, name := segs[:len(segs)-1], segs[len(segs)-1]
-	now := time.Now().UTC().UnixNano()
-
-	outBranch, freedKeys, err := s.mutateBranch(ctx, volID, branch, opts.MountID, now, false, func(q *sqlcgen.Queries, workRoot string) (treeNode, map[string]treeNode, bool, error) {
-		cache := make(map[string]treeNode)
-		chain, _, err := loadOrCreateDirChain(ctx, q, workRoot, dirs, false, cache)
-		if err != nil {
-			return treeNode{}, nil, false, err
-		}
-		parent := chain[len(dirs)]
-		idx, found := findEntry(parent.Entries, name)
-		if !found {
-			return treeNode{}, nil, false, ErrNotFound
-		}
-		target := parent.Entries[idx]
-		if opts.OnlyDir && target.Kind != KindDir {
-			return treeNode{}, nil, false, fmt.Errorf("%w: not a directory", ErrInvalidInput)
-		}
-		if opts.OnlyFile && target.Kind == KindDir {
-			return treeNode{}, nil, false, fmt.Errorf("%w: is a directory", ErrInvalidInput)
-		}
-		if target.Kind == KindDir && !opts.Recursive {
-			child, err := loadTreeNode(ctx, q, target.NodeHash, cache)
-			if err != nil {
-				return treeNode{}, nil, false, err
-			}
-			if len(child.Entries) > 0 {
-				return treeNode{}, nil, false, fmt.Errorf("%w: directory not empty", ErrConflict)
-			}
-		}
-
-		newEntries := slices.Delete(slices.Clone(parent.Entries), idx, idx+1)
-		newRoot, newNodes, err := rebuildPath(ctx, q, chain, dirs, len(dirs)+1, newEntries, now, cache)
-		return newRoot, newNodes, true, err
-	})
+	wsID, err := s.ensureBranchWorkspace(ctx, volID, branch, opts.MountID)
 	if err != nil {
 		return Branch{}, err
 	}
-	if err := s.deleteObjects(ctx, freedKeys); err != nil {
+	dirs, name := segs[:len(segs)-1], segs[len(segs)-1]
+	parentAttr, err := s.lookupVFSPath(ctx, wsID, dirs)
+	if err != nil {
 		return Branch{}, err
 	}
-	return outBranch, nil
+	target, err := s.vfs.Lookup(ctx, wsID, parentAttr.Ino, name)
+	if err != nil {
+		return Branch{}, mapVFSErr(err)
+	}
+	if opts.OnlyDir && target.Kind != vfs.KindDir {
+		return Branch{}, fmt.Errorf("%w: not a directory", ErrInvalidInput)
+	}
+	if opts.OnlyFile && target.Kind == vfs.KindDir {
+		return Branch{}, fmt.Errorf("%w: is a directory", ErrInvalidInput)
+	}
+
+	sid := vfs.SessionID(opts.MountID)
+	if target.Kind != vfs.KindDir {
+		if err := s.vfs.Unlink(ctx, wsID, sid, parentAttr.Ino, name); err != nil {
+			return Branch{}, mapVFSErr(err)
+		}
+	} else {
+		if opts.Recursive {
+			var rmDir func(dirIno vfs.Ino) error
+			rmDir = func(dirIno vfs.Ino) error {
+				entries, err := s.vfs.ReadDir(ctx, wsID, dirIno, false)
+				if err != nil {
+					return mapVFSErr(err)
+				}
+				for _, e := range entries {
+					if e.Kind == vfs.KindDir {
+						if err := rmDir(e.Ino); err != nil {
+							return err
+						}
+						if err := s.vfs.Rmdir(ctx, wsID, dirIno, e.Name); err != nil {
+							return mapVFSErr(err)
+						}
+					} else if err := s.vfs.Unlink(ctx, wsID, sid, dirIno, e.Name); err != nil {
+						return mapVFSErr(err)
+					}
+				}
+				return nil
+			}
+			if err := rmDir(target.Ino); err != nil {
+				return Branch{}, err
+			}
+		}
+		if err := s.vfs.Rmdir(ctx, wsID, parentAttr.Ino, name); err != nil {
+			return Branch{}, mapVFSErr(err)
+		}
+	}
+	return s.GetBranch(ctx, volID, branch)
 }
 
 func (s *Store) Mkdir(ctx context.Context, volID VolumeID, branch, p string, mode uint32, mountID MountID) (Attr, error) {
@@ -417,39 +595,20 @@ func (s *Store) Mkdir(ctx context.Context, volID VolumeID, branch, p string, mod
 	if clean == "/" {
 		return Attr{}, ErrAlreadyExists
 	}
-	dirs, name := segs[:len(segs)-1], segs[len(segs)-1]
-	now := time.Now().UTC().UnixNano()
-	entry := Entry{
-		Name:     name,
-		Kind:     KindDir,
-		Mode:     mode,
-		MtimeNs:  now,
-		CtimeNs:  now,
-		NodeHash: emptyTreeNode.Hash,
-	}
-	_, freedKeys, err := s.mutateBranch(ctx, volID, branch, mountID, now, true, func(q *sqlcgen.Queries, workRoot string) (treeNode, map[string]treeNode, bool, error) {
-		cache := map[string]treeNode{emptyTreeNode.Hash: emptyTreeNode}
-		chain, _, err := loadOrCreateDirChain(ctx, q, workRoot, dirs, false, cache)
-		if err != nil {
-			return treeNode{}, nil, false, err
-		}
-		parent := chain[len(dirs)]
-		if _, found := findEntry(parent.Entries, name); found {
-			return treeNode{}, nil, false, ErrAlreadyExists
-		}
-		newRoot, newNodes, err := rebuildPath(ctx, q, chain, dirs, len(dirs)+1, setEntry(parent.Entries, entry), now, cache)
-		if err == nil {
-			newNodes[emptyTreeNode.Hash] = emptyTreeNode
-		}
-		return newRoot, newNodes, true, err
-	})
+	wsID, err := s.ensureBranchWorkspace(ctx, volID, branch, mountID)
 	if err != nil {
 		return Attr{}, err
 	}
-	if err := s.deleteObjects(ctx, freedKeys); err != nil {
+	dirs, name := segs[:len(segs)-1], segs[len(segs)-1]
+	parentAttr, err := s.lookupVFSPath(ctx, wsID, dirs)
+	if err != nil {
 		return Attr{}, err
 	}
-	return attrFromEntry(entry), nil
+	va, err := s.vfs.Mkdir(ctx, wsID, parentAttr.Ino, name, mode, 0, 0)
+	if err != nil {
+		return Attr{}, mapVFSErr(err)
+	}
+	return attrFromVFS(va), nil
 }
 
 func (s *Store) Symlink(ctx context.Context, volID VolumeID, branch, p, target string, mountID MountID) (Attr, error) {
@@ -469,37 +628,22 @@ func (s *Store) Symlink(ctx context.Context, volID VolumeID, branch, p, target s
 	if clean == "/" {
 		return Attr{}, ErrAlreadyExists
 	}
-	dirs, name := segs[:len(segs)-1], segs[len(segs)-1]
-	now := time.Now().UTC().UnixNano()
-	entry := Entry{
-		Name:          name,
-		Kind:          KindSymlink,
-		Mode:          0o777,
-		Size:          int64(len(target)),
-		MtimeNs:       now,
-		CtimeNs:       now,
-		SymlinkTarget: target,
-	}
-	_, freedKeys, err := s.mutateBranch(ctx, volID, branch, mountID, now, true, func(q *sqlcgen.Queries, workRoot string) (treeNode, map[string]treeNode, bool, error) {
-		cache := make(map[string]treeNode)
-		chain, _, err := loadOrCreateDirChain(ctx, q, workRoot, dirs, false, cache)
-		if err != nil {
-			return treeNode{}, nil, false, err
-		}
-		parent := chain[len(dirs)]
-		if _, found := findEntry(parent.Entries, name); found {
-			return treeNode{}, nil, false, ErrAlreadyExists
-		}
-		newRoot, newNodes, err := rebuildPath(ctx, q, chain, dirs, len(dirs)+1, setEntry(parent.Entries, entry), now, cache)
-		return newRoot, newNodes, true, err
-	})
+	wsID, err := s.ensureBranchWorkspace(ctx, volID, branch, mountID)
 	if err != nil {
 		return Attr{}, err
 	}
-	if err := s.deleteObjects(ctx, freedKeys); err != nil {
+	dirs, name := segs[:len(segs)-1], segs[len(segs)-1]
+	parentAttr, err := s.lookupVFSPath(ctx, wsID, dirs)
+	if err != nil {
 		return Attr{}, err
 	}
-	return attrFromEntry(entry), nil
+	va, err := s.vfs.Symlink(ctx, wsID, parentAttr.Ino, name, target, 0, 0)
+	if err != nil {
+		return Attr{}, mapVFSErr(err)
+	}
+	attr := attrFromVFS(va)
+	attr.SymlinkTarget = target
+	return attr, nil
 }
 
 func (s *Store) Rename(ctx context.Context, volID VolumeID, branch, oldPath, newPath string, mountID MountID) error {
@@ -520,119 +664,19 @@ func (s *Store) Rename(ctx context.Context, volID VolumeID, branch, oldPath, new
 	if cleanOld == "/" || cleanNew == "/" {
 		return fmt.Errorf("%w: cannot rename root", ErrInvalidInput)
 	}
-	if strings.HasPrefix(cleanNew, cleanOld+"/") {
-		return fmt.Errorf("%w: cannot move directory into its own descendant", ErrInvalidInput)
-	}
-	now := time.Now().UTC().UnixNano()
-	_, freedKeys, err := s.mutateBranch(ctx, volID, branch, mountID, now, false, func(q *sqlcgen.Queries, workRoot string) (treeNode, map[string]treeNode, bool, error) {
-		cache := make(map[string]treeNode)
-		oldDirs, oldName := oldSegs[:len(oldSegs)-1], oldSegs[len(oldSegs)-1]
-		newDirs, newName := newSegs[:len(newSegs)-1], newSegs[len(newSegs)-1]
-
-		oldChain, _, err := loadOrCreateDirChain(ctx, q, workRoot, oldDirs, false, cache)
-		if err != nil {
-			return treeNode{}, nil, false, err
-		}
-		newChain, _, err := loadOrCreateDirChain(ctx, q, workRoot, newDirs, false, cache)
-		if err != nil {
-			return treeNode{}, nil, false, err
-		}
-		srcIdx, found := findEntry(oldChain[len(oldDirs)].Entries, oldName)
-		if !found {
-			return treeNode{}, nil, false, ErrNotFound
-		}
-		if cleanOld == cleanNew {
-			return treeNode{}, nil, false, nil
-		}
-		src := oldChain[len(oldDirs)].Entries[srcIdx]
-		if dstIdx, dstFound := findEntry(newChain[len(newDirs)].Entries, newName); dstFound {
-			dst := newChain[len(newDirs)].Entries[dstIdx]
-			if src.Kind == KindDir {
-				if dst.Kind != KindDir {
-					return treeNode{}, nil, false, fmt.Errorf("%w: cannot overwrite non-directory with directory", ErrInvalidInput)
-				}
-				dstNode, err := loadTreeNode(ctx, q, dst.NodeHash, cache)
-				if err != nil {
-					return treeNode{}, nil, false, err
-				}
-				if len(dstNode.Entries) > 0 {
-					return treeNode{}, nil, false, fmt.Errorf("%w: target directory not empty", ErrConflict)
-				}
-			} else if dst.Kind == KindDir {
-				return treeNode{}, nil, false, fmt.Errorf("%w: cannot overwrite directory with non-directory", ErrInvalidInput)
-			}
-		}
-
-		dirEntries := make(map[string][]Entry)
-		for _, pair := range []struct {
-			segs  []string
-			chain []treeNode
-		}{{oldDirs, oldChain}, {newDirs, newChain}} {
-			cur := "/"
-			dirEntries[cur] = slices.Clone(pair.chain[0].Entries)
-			for i, seg := range pair.segs {
-				cur = joinPath(cur, seg)
-				dirEntries[cur] = slices.Clone(pair.chain[i+1].Entries)
-			}
-		}
-
-		oldParentPath := "/" + strings.Join(oldDirs, "/")
-		newParentPath := "/" + strings.Join(newDirs, "/")
-		rmIdx, _ := findEntry(dirEntries[oldParentPath], oldName)
-		dirEntries[oldParentPath] = slices.Delete(dirEntries[oldParentPath], rmIdx, rmIdx+1)
-		moved := src
-		moved.Name = newName
-		moved.CtimeNs = now
-		dirEntries[newParentPath] = setEntry(dirEntries[newParentPath], moved)
-
-		paths := slices.Collect(maps.Keys(dirEntries))
-		slices.SortFunc(paths, func(a, b string) int {
-			da, db := strings.Count(a, "/"), strings.Count(b, "/")
-			if a == "/" {
-				da = 0
-			}
-			if b == "/" {
-				db = 0
-			}
-			if da != db {
-				return cmp.Compare(db, da)
-			}
-			return cmp.Compare(a, b)
-		})
-
-		newNodes := make(map[string]treeNode, len(paths))
-		var newRoot treeNode
-		for _, dp := range paths {
-			entries := dirEntries[dp]
-			if err := loadChildNodes(ctx, q, entries, cache); err != nil {
-				return treeNode{}, nil, false, err
-			}
-			node, err := buildTreeNode(entries, cache)
-			if err != nil {
-				return treeNode{}, nil, false, err
-			}
-			cache[node.Hash] = node
-			newNodes[node.Hash] = node
-			if dp == "/" {
-				newRoot = node
-				continue
-			}
-			pDir, base := path.Dir(dp), path.Base(dp)
-			pEntries := dirEntries[pDir]
-			if idx, ok := findEntry(pEntries, base); ok {
-				e := pEntries[idx]
-				e.NodeHash = node.Hash
-				e.MtimeNs = now
-				e.CtimeNs = now
-				dirEntries[pDir] = setEntry(pEntries, e)
-			}
-		}
-		return newRoot, newNodes, true, nil
-	})
+	wsID, err := s.ensureBranchWorkspace(ctx, volID, branch, mountID)
 	if err != nil {
 		return err
 	}
-	return s.deleteObjects(ctx, freedKeys)
+	oldParent, err := s.lookupVFSPath(ctx, wsID, oldSegs[:len(oldSegs)-1])
+	if err != nil {
+		return err
+	}
+	newParent, err := s.lookupVFSPath(ctx, wsID, newSegs[:len(newSegs)-1])
+	if err != nil {
+		return err
+	}
+	return mapVFSErr(s.vfs.Rename(ctx, wsID, vfs.SessionID(mountID), oldParent.Ino, oldSegs[len(oldSegs)-1], newParent.Ino, newSegs[len(newSegs)-1], 0))
 }
 
 func (s *Store) SetAttr(ctx context.Context, volID VolumeID, branch, p string, opts SetAttrOptions) (Attr, error) {
@@ -645,9 +689,6 @@ func (s *Store) SetAttr(ctx context.Context, volID VolumeID, branch, p string, o
 	if opts.Mode != nil && *opts.Mode > maxFileMode {
 		return Attr{}, fmt.Errorf("%w: mode 0%o exceeds 07777", ErrInvalidInput, *opts.Mode)
 	}
-	if opts.Size != nil && *opts.Size < 0 {
-		return Attr{}, fmt.Errorf("%w: negative size", ErrInvalidInput)
-	}
 	clean, segs, err := normalizePath(p)
 	if err != nil {
 		return Attr{}, err
@@ -655,104 +696,49 @@ func (s *Store) SetAttr(ctx context.Context, volID VolumeID, branch, p string, o
 	if clean == "/" {
 		return Attr{Kind: KindDir, Mode: defaultDirMode}, nil
 	}
-	dirs, name := segs[:len(segs)-1], segs[len(segs)-1]
-	now := time.Now().UTC().UnixNano()
-
-	var updatedEntry Entry
-	_, freedKeys, err := s.mutateBranch(ctx, volID, branch, opts.MountID, now, false, func(q *sqlcgen.Queries, workRoot string) (treeNode, map[string]treeNode, bool, error) {
-		cache := make(map[string]treeNode)
-		chain, _, err := loadOrCreateDirChain(ctx, q, workRoot, dirs, false, cache)
-		if err != nil {
-			return treeNode{}, nil, false, err
-		}
-		parent := chain[len(dirs)]
-		idx, found := findEntry(parent.Entries, name)
-		if !found {
-			return treeNode{}, nil, false, ErrNotFound
-		}
-		entry := parent.Entries[idx]
-		if opts.Mode != nil {
-			entry.Mode = *opts.Mode
-		}
-		if opts.UID != nil {
-			entry.UID = *opts.UID
-		}
-		if opts.GID != nil {
-			entry.GID = *opts.GID
-		}
-		if opts.Size != nil {
-			if entry.Kind != KindRegular {
-				return treeNode{}, nil, false, fmt.Errorf("%w: cannot truncate non-regular file", ErrInvalidInput)
-			}
-			newSize := *opts.Size
-			if newSize > entry.Size {
-				return treeNode{}, nil, false, fmt.Errorf("%w: SetAttr truncate cannot extend file", ErrInvalidInput)
-			}
-			if newSize == 0 {
-				entry.Size = 0
-				entry.Extents = nil
-				entry.ContentHash = emptySHA256
-				entry.MtimeNs = now
-			} else if newSize < entry.Size {
-				var trimmed []objectstore.Extent
-				var acc int64
-				for _, ext := range entry.Extents {
-					if acc >= newSize {
-						break
-					}
-					take := min(ext.Length, newSize-acc)
-					trimmed = append(trimmed, objectstore.Extent{Key: ext.Key, Offset: ext.Offset, Length: take})
-					acc += take
-				}
-				data, err := readExtentsRange(ctx, s.objects, trimmed, 0, newSize)
-				if err != nil {
-					return treeNode{}, nil, false, err
-				}
-				sum := sha256.Sum256(data)
-				entry.Size = newSize
-				entry.Extents = trimmed
-				entry.ContentHash = hex.EncodeToString(sum[:])
-				entry.MtimeNs = now
-			}
-		}
-		if opts.Mtime != nil {
-			entry.MtimeNs = opts.Mtime.UTC().UnixNano()
-		}
-		entry.CtimeNs = now
-		updatedEntry = entry
-
-		newRoot, newNodes, err := rebuildPath(ctx, q, chain, dirs, len(dirs)+1, setEntry(parent.Entries, entry), now, cache)
-		return newRoot, newNodes, true, err
-	})
+	wsID, err := s.ensureBranchWorkspace(ctx, volID, branch, opts.MountID)
 	if err != nil {
 		return Attr{}, err
 	}
-	if err := s.deleteObjects(ctx, freedKeys); err != nil {
+	target, err := s.lookupVFSPath(ctx, wsID, segs)
+	if err != nil {
 		return Attr{}, err
 	}
-	return attrFromEntry(updatedEntry), nil
+	vopts := vfs.SetAttrOptions{
+		Mode: opts.Mode,
+		UID:  opts.UID,
+		GID:  opts.GID,
+		Size: opts.Size,
+	}
+	if opts.Mtime != nil {
+		mt := opts.Mtime.UTC().UnixNano()
+		vopts.MtimeNs = &mt
+	}
+	va, err := s.vfs.SetAttr(ctx, wsID, target.Ino, vopts)
+	if err != nil {
+		return Attr{}, mapVFSErr(err)
+	}
+	attr := attrFromVFS(va)
+	if va.Kind == vfs.KindSymlink {
+		linkTarget, err := s.vfs.ReadLink(ctx, wsID, va.Ino)
+		if err != nil {
+			return Attr{}, mapVFSErr(err)
+		}
+		attr.SymlinkTarget = linkTarget
+	}
+	return attr, nil
 }
 
-func (s *Store) mutateBranch(
-	ctx context.Context,
-	volID VolumeID,
-	branch string,
-	mountID MountID,
-	now int64,
-	enforceQuota bool,
-	fn func(q *sqlcgen.Queries, workRoot string) (treeNode, map[string]treeNode, bool, error),
-) (Branch, []string, error) {
-	var (
-		outBranch Branch
-		freedKeys []string
-	)
+func (s *Store) ensureBranchWorkspace(ctx context.Context, volID VolumeID, branch string, mountID MountID) (vfs.WorkspaceID, error) {
+	now := time.Now().UTC().UnixNano()
+	var wsID vfs.WorkspaceID
 	if err := pg.WriteTx(ctx, s.db, func(tx pgx.Tx) error {
 		q := sqlcgen.New(tx)
 		vol, err := q.GetVolumeForShare(ctx, string(volID))
 		if err != nil {
 			return mapNotFoundErr(err)
 		}
-		if err := assertWriter(ctx, q, volID, branch, mountID, now); err != nil {
+		if err := s.assertWriter(ctx, tx, q, volID, branch, mountID, now); err != nil {
 			return err
 		}
 		b, err := q.GetBranchForUpdate(ctx, sqlcgen.GetBranchForUpdateParams{
@@ -762,52 +748,52 @@ func (s *Store) mutateBranch(
 		if err != nil {
 			return mapNotFoundErr(err)
 		}
-		newRoot, newNodes, changed, err := fn(q, b.WorkRootHash)
-		if err != nil || !changed {
-			return err
+		if b.WorkspaceID.Valid {
+			wsID = vfs.WorkspaceID(b.WorkspaceID.String)
+			return nil
 		}
-		if enforceQuota {
-			if err := checkQuota(vol.MaxBytes, vol.MaxFiles, newRoot.SubtreeBytes, newRoot.SubtreeFiles); err != nil {
-				return err
-			}
-		}
-		if err := upsertTree(ctx, q, newRoot.Hash, newNodes); err != nil {
-			return err
-		}
-		updated, err := q.UpdateBranchWorkRoot(ctx, sqlcgen.UpdateBranchWorkRootParams{
-			VolumeID:     string(volID),
-			Name:         branch,
-			WorkRootHash: newRoot.Hash,
-			UpdatedAtNs:  now,
-		})
-		if err != nil {
-			return err
-		}
-		freedKeys, err = decTreeNodes(ctx, q, []string{b.WorkRootHash})
-		if err != nil {
-			return err
-		}
-		commitRow, err := q.GetCommit(ctx, sqlcgen.GetCommitParams{
-			VolumeID: string(volID),
-			ID:       updated.CommitID,
-		})
+		workNode, err := q.GetTreeNode(ctx, b.WorkRootHash)
 		if err != nil {
 			return mapNotFoundErr(err)
 		}
-		outBranch = Branch{
-			VolumeID:  VolumeID(updated.VolumeID),
-			Name:      updated.Name,
-			CommitID:  CommitID(updated.CommitID),
-			Dirty:     updated.WorkRootHash != commitRow.RootHash,
-			Usage:     Usage{Bytes: newRoot.SubtreeBytes, Files: newRoot.SubtreeFiles},
-			CreatedAt: time.Unix(0, updated.CreatedAtNs).UTC(),
-			UpdatedAt: time.Unix(0, updated.UpdatedAtNs).UTC(),
+		wsID, err = s.vfs.CreateWorkspaceTx(ctx, tx, vfs.CreateWorkspaceOptions{
+			BaseRootHash: b.WorkRootHash,
+			UsedBytes:    workNode.SubtreeBytes,
+			UsedFiles:    workNode.SubtreeFiles,
+			MaxBytes:     vol.MaxBytes,
+			MaxFiles:     vol.MaxFiles,
+		})
+		if err != nil {
+			return err
 		}
-		return nil
+		return q.UpdateBranchWorkspace(ctx, sqlcgen.UpdateBranchWorkspaceParams{
+			VolumeID:    string(volID),
+			Name:        branch,
+			WorkspaceID: pgtype.Text{String: string(wsID), Valid: true},
+			UpdatedAtNs: now,
+		})
 	}); err != nil {
-		return Branch{}, nil, err
+		return "", err
 	}
-	return outBranch, freedKeys, nil
+	return wsID, nil
+}
+
+func (s *Store) lookupVFSPath(ctx context.Context, ws vfs.WorkspaceID, segs []string) (vfs.Attr, error) {
+	if len(segs) == 0 {
+		attr, err := s.vfs.GetAttr(ctx, ws, vfs.RootIno)
+		return attr, mapVFSErr(err)
+	}
+	parent := vfs.RootIno
+	var attr vfs.Attr
+	for _, seg := range segs {
+		var err error
+		attr, err = s.vfs.Lookup(ctx, ws, parent, seg)
+		if err != nil {
+			return vfs.Attr{}, mapVFSErr(err)
+		}
+		parent = attr.Ino
+	}
+	return attr, nil
 }
 
 func normalizePath(raw string) (string, []string, error) {
@@ -834,7 +820,9 @@ func lookupPath(ctx context.Context, q *sqlcgen.Queries, rootHash string, segs [
 		if err != nil {
 			return Entry{}, err
 		}
-		idx, found := findEntry(node.Entries, seg)
+		idx, found := slices.BinarySearchFunc(node.Entries, seg, func(e Entry, target string) int {
+			return cmp.Compare(e.Name, target)
+		})
 		if !found {
 			return Entry{}, ErrNotFound
 		}
@@ -850,123 +838,35 @@ func lookupPath(ctx context.Context, q *sqlcgen.Queries, rootHash string, segs [
 	return Entry{}, ErrNotFound
 }
 
-func loadOrCreateDirChain(ctx context.Context, q *sqlcgen.Queries, rootHash string, dirs []string, createMissing bool, cache map[string]treeNode) ([]treeNode, int, error) {
-	chain := make([]treeNode, len(dirs)+1)
-	root, err := loadTreeNode(ctx, q, rootHash, cache)
-	if err != nil {
-		return nil, 0, err
-	}
-	chain[0] = root
-	createdDepth := len(dirs) + 1
-	for i, dir := range dirs {
-		if createdDepth <= i {
-			chain[i+1] = emptyTreeNode
-			continue
-		}
-		idx, found := findEntry(chain[i].Entries, dir)
-		if !found {
-			if !createMissing {
-				return nil, 0, ErrNotFound
-			}
-			createdDepth = i + 1
-			chain[i+1] = emptyTreeNode
-			continue
-		}
-		e := chain[i].Entries[idx]
-		if e.Kind != KindDir {
-			return nil, 0, fmt.Errorf("%w: not a directory", ErrInvalidInput)
-		}
-		child, err := loadTreeNode(ctx, q, e.NodeHash, cache)
-		if err != nil {
-			return nil, 0, err
-		}
-		chain[i+1] = child
-	}
-	return chain, createdDepth, nil
-}
-
-func rebuildPath(ctx context.Context, q *sqlcgen.Queries, chain []treeNode, dirs []string, createdDepth int, leafEntries []Entry, now int64, cache map[string]treeNode) (treeNode, map[string]treeNode, error) {
-	newNodes := make(map[string]treeNode, len(dirs)+1)
-	if err := loadChildNodes(ctx, q, leafEntries, cache); err != nil {
-		return treeNode{}, nil, err
-	}
-	cur, err := buildTreeNode(leafEntries, cache)
-	if err != nil {
-		return treeNode{}, nil, err
-	}
-	cache[cur.Hash] = cur
-	newNodes[cur.Hash] = cur
-
-	for i := len(dirs) - 1; i >= 0; i-- {
-		parentEntries := chain[i].Entries
-		dirName := dirs[i]
-		var dirEntry Entry
-		if i+1 >= createdDepth {
-			dirEntry = Entry{
-				Name:     dirName,
-				Kind:     KindDir,
-				Mode:     defaultDirMode,
-				MtimeNs:  now,
-				CtimeNs:  now,
-				NodeHash: cur.Hash,
-			}
-		} else {
-			idx, _ := findEntry(parentEntries, dirName)
-			dirEntry = parentEntries[idx]
-			dirEntry.NodeHash = cur.Hash
-			dirEntry.MtimeNs = now
-			dirEntry.CtimeNs = now
-		}
-		updated := setEntry(parentEntries, dirEntry)
-		if err := loadChildNodes(ctx, q, updated, cache); err != nil {
-			return treeNode{}, nil, err
-		}
-		cur, err = buildTreeNode(updated, cache)
-		if err != nil {
-			return treeNode{}, nil, err
-		}
-		cache[cur.Hash] = cur
-		newNodes[cur.Hash] = cur
-	}
-	return cur, newNodes, nil
-}
-
-func attrFromEntry(e Entry) Attr {
+func attrFromVFS(a vfs.Attr) Attr {
 	return Attr{
-		Kind:          e.Kind,
-		Mode:          e.Mode,
-		UID:           e.UID,
-		GID:           e.GID,
-		Size:          e.Size,
-		Mtime:         time.Unix(0, e.MtimeNs).UTC(),
-		Ctime:         time.Unix(0, e.CtimeNs).UTC(),
-		SymlinkTarget: e.SymlinkTarget,
-		ContentHash:   e.ContentHash,
+		Kind:  Kind(a.Kind),
+		Mode:  a.Mode,
+		UID:   a.UID,
+		GID:   a.GID,
+		Size:  a.Size,
+		Mtime: time.Unix(0, a.MtimeNs).UTC(),
+		Ctime: time.Unix(0, a.CtimeNs).UTC(),
 	}
 }
 
-func readExtentsRange(ctx context.Context, objects objectstore.Reader, extents []objectstore.Extent, off, length int64) ([]byte, error) {
-	buf := make([]byte, length)
-	var fileOff, written int64
-	for _, ext := range extents {
-		extEnd := fileOff + ext.Length
-		if extEnd <= off {
-			fileOff = extEnd
-			continue
-		}
-		if written >= length {
-			break
-		}
-		startInExt := max(off+written-fileOff, 0)
-		take := min(ext.Length-startInExt, length-written)
-		if _, err := objectstore.ReadExact(ctx, objects, ext.Key, buf[written:written+take], ext.Offset+startInExt); err != nil {
-			if errors.Is(err, objectstore.ErrIntegrityMismatch) {
-				return nil, fmt.Errorf("%w: %w", ErrIntegrityMismatch, err)
-			}
-			return nil, err
-		}
-		written += take
-		fileOff = extEnd
+func mapVFSErr(err error) error {
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, vfs.ErrNotFound):
+		return ErrNotFound
+	case errors.Is(err, vfs.ErrAlreadyExists):
+		return ErrAlreadyExists
+	case errors.Is(err, vfs.ErrQuotaExceeded):
+		return ErrQuotaExceeded
+	case errors.Is(err, vfs.ErrNotEmpty):
+		return fmt.Errorf("%w: directory not empty", ErrConflict)
+	case errors.Is(err, vfs.ErrNotDir), errors.Is(err, vfs.ErrIsDir), errors.Is(err, vfs.ErrInvalidInput):
+		return fmt.Errorf("%w: %v", ErrInvalidInput, err)
+	case errors.Is(err, vfs.ErrSessionClosed):
+		return ErrMountActive
+	default:
+		return err
 	}
-	return buf[:written], nil
 }

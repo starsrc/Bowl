@@ -9,8 +9,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/starsrc/bowl/pkg/pg"
+	"github.com/starsrc/bowl/internal/vfs"
 	"github.com/starsrc/bowl/internal/volume/metadata/sqlcgen"
+	"github.com/starsrc/bowl/pkg/pg"
 )
 
 type Commit struct {
@@ -165,13 +166,61 @@ func (s *Store) CommitBranch(ctx context.Context, volID VolumeID, branch string,
 		if opts.ExpectedParent != "" && b.CommitID != string(opts.ExpectedParent) {
 			return fmt.Errorf("%w: branch %q head is %s, expected %s", ErrConflict, branchName, b.CommitID, opts.ExpectedParent)
 		}
-		if err := q.IncTreeNodeRefs(ctx, []string{b.WorkRootHash}); err != nil {
+
+		workRoot := b.WorkRootHash
+		oldWorkRoot := ""
+		if b.WorkspaceID.Valid {
+			cache := make(map[string]treeNode)
+			newNodes := make(map[string]treeNode)
+			frozenRoot, _, _, err := s.vfs.FreezeTx(ctx, tx, vfs.WorkspaceID(b.WorkspaceID.String), func(ctx context.Context, tx pgx.Tx, snapEntries []vfs.SnapshotEntry) (string, error) {
+				entries := make([]Entry, len(snapEntries))
+				for i, se := range snapEntries {
+					entries[i] = Entry{
+						Name:          se.Name,
+						Kind:          Kind(se.Kind),
+						Mode:          se.Mode,
+						UID:           se.UID,
+						GID:           se.GID,
+						Size:          se.Size,
+						MtimeNs:       se.MtimeNs,
+						CtimeNs:       se.CtimeNs,
+						SymlinkTarget: se.SymlinkTarget,
+						ContentHash:   se.ContentHash,
+						Extents:       se.Extents,
+						Xattrs:        se.Xattrs,
+						NodeHash:      se.NodeHash,
+					}
+				}
+				if err := loadChildNodes(ctx, q, entries, cache); err != nil {
+					return "", err
+				}
+				node, err := buildTreeNode(entries, cache)
+				if err != nil {
+					return "", err
+				}
+				cache[node.Hash] = node
+				newNodes[node.Hash] = node
+				return node.Hash, nil
+			})
+			if err != nil {
+				return err
+			}
+			if frozenRoot != workRoot {
+				if err := s.upsertTreeTx(ctx, tx, q, frozenRoot, newNodes); err != nil {
+					return err
+				}
+				oldWorkRoot = workRoot
+				workRoot = frozenRoot
+			}
+		}
+
+		if err := q.IncTreeNodeRefs(ctx, []string{workRoot}); err != nil {
 			return err
 		}
 		commitRow, err = q.InsertCommit(ctx, sqlcgen.InsertCommitParams{
 			ID:          commitID,
 			VolumeID:    string(volID),
-			RootHash:    b.WorkRootHash,
+			RootHash:    workRoot,
 			ParentIDs:   []string{b.CommitID},
 			Message:     opts.Message,
 			Author:      opts.Author,
@@ -180,15 +229,21 @@ func (s *Store) CommitBranch(ctx context.Context, volID VolumeID, branch string,
 		if err != nil {
 			return err
 		}
-		if _, err := q.UpdateBranchCommit(ctx, sqlcgen.UpdateBranchCommitParams{
-			VolumeID:    string(volID),
-			Name:        branchName,
-			CommitID:    commitID,
-			UpdatedAtNs: now,
+		if err := q.UpdateBranchCommit(ctx, sqlcgen.UpdateBranchCommitParams{
+			VolumeID:     string(volID),
+			Name:         branchName,
+			CommitID:     commitID,
+			WorkRootHash: workRoot,
+			UpdatedAtNs:  now,
 		}); err != nil {
 			return err
 		}
-		rootNode, err = q.GetTreeNode(ctx, b.WorkRootHash)
+		if oldWorkRoot != "" {
+			if err := s.decTreeNodesTx(ctx, tx, q, []string{oldWorkRoot}); err != nil {
+				return err
+			}
+		}
+		rootNode, err = q.GetTreeNode(ctx, workRoot)
 		return err
 	}); err != nil {
 		return Commit{}, err

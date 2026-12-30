@@ -9,8 +9,9 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/starsrc/bowl/pkg/pg"
+	"github.com/starsrc/bowl/internal/vfs"
 	"github.com/starsrc/bowl/internal/volume/metadata/sqlcgen"
+	"github.com/starsrc/bowl/pkg/pg"
 )
 
 type Branch struct {
@@ -25,6 +26,13 @@ type Branch struct {
 
 type ResetBranchOptions struct {
 	Prune bool
+}
+
+type refTarget struct {
+	branchName     string
+	workspaceID    vfs.WorkspaceID
+	workspaceDirty bool
+	rootHash       string
 }
 
 func (s *Store) ResolveRef(ctx context.Context, volID VolumeID, ref string) (Commit, error) {
@@ -121,8 +129,8 @@ func (s *Store) GetBranch(ctx context.Context, volID VolumeID, name string) (Bra
 		VolumeID:  VolumeID(row.VolumeID),
 		Name:      row.Name,
 		CommitID:  CommitID(row.CommitID),
-		Dirty:     row.WorkRootHash != row.CommitRootHash,
-		Usage:     Usage{Bytes: row.SubtreeBytes, Files: row.SubtreeFiles},
+		Dirty:     row.WorkspaceDirty || row.WorkRootHash != row.CommitRootHash,
+		Usage:     Usage{Bytes: row.UsedBytes, Files: row.UsedFiles},
 		CreatedAt: time.Unix(0, row.CreatedAtNs).UTC(),
 		UpdatedAt: time.Unix(0, row.UpdatedAtNs).UTC(),
 	}, nil
@@ -150,8 +158,8 @@ func (s *Store) ListBranches(ctx context.Context, volID VolumeID) ([]Branch, err
 			VolumeID:  VolumeID(row.VolumeID),
 			Name:      row.Name,
 			CommitID:  CommitID(row.CommitID),
-			Dirty:     row.WorkRootHash != row.CommitRootHash,
-			Usage:     Usage{Bytes: row.SubtreeBytes, Files: row.SubtreeFiles},
+			Dirty:     row.WorkspaceDirty || row.WorkRootHash != row.CommitRootHash,
+			Usage:     Usage{Bytes: row.UsedBytes, Files: row.UsedFiles},
 			CreatedAt: time.Unix(0, row.CreatedAtNs).UTC(),
 			UpdatedAt: time.Unix(0, row.UpdatedAtNs).UTC(),
 		}
@@ -171,16 +179,15 @@ func (s *Store) ResetBranch(ctx context.Context, volID VolumeID, name, targetRef
 	}
 	now := time.Now().UTC().UnixNano()
 	var (
-		updated   sqlcgen.VolumeBranch
-		target    sqlcgen.GetCommitRow
-		freedKeys []string
+		updated sqlcgen.VolumeBranch
+		target  sqlcgen.GetCommitRow
 	)
 	if err := pg.WriteTx(ctx, s.db, func(tx pgx.Tx) error {
 		q := sqlcgen.New(tx)
 		if _, err := q.GetVolumeForUpdate(ctx, string(volID)); err != nil {
 			return mapNotFoundErr(err)
 		}
-		if err := assertWriter(ctx, q, volID, name, "", now); err != nil {
+		if err := s.assertWriter(ctx, tx, q, volID, name, "", now); err != nil {
 			return err
 		}
 		cur, err := q.GetBranchForUpdate(ctx, sqlcgen.GetBranchForUpdateParams{
@@ -207,6 +214,11 @@ func (s *Store) ResetBranch(ctx context.Context, volID VolumeID, name, targetRef
 		if err != nil {
 			return err
 		}
+		if cur.WorkspaceID.Valid {
+			if err := s.vfs.DeleteWorkspaceTx(ctx, tx, vfs.WorkspaceID(cur.WorkspaceID.String)); err != nil {
+				return err
+			}
+		}
 		decRoots := []string{cur.WorkRootHash}
 		if opts.Prune {
 			pruned, err := q.DeleteUnreachableCommits(ctx, string(volID))
@@ -215,12 +227,8 @@ func (s *Store) ResetBranch(ctx context.Context, volID VolumeID, name, targetRef
 			}
 			decRoots = append(decRoots, pruned...)
 		}
-		freedKeys, err = decTreeNodes(ctx, q, decRoots)
-		return err
+		return s.decTreeNodesTx(ctx, tx, q, decRoots)
 	}); err != nil {
-		return Branch{}, err
-	}
-	if err := s.deleteObjects(ctx, freedKeys); err != nil {
 		return Branch{}, err
 	}
 	return Branch{
@@ -242,8 +250,7 @@ func (s *Store) DeleteBranch(ctx context.Context, volID VolumeID, name string) e
 		return err
 	}
 	now := time.Now().UTC().UnixNano()
-	var freedKeys []string
-	if err := pg.WriteTx(ctx, s.db, func(tx pgx.Tx) error {
+	return pg.WriteTx(ctx, s.db, func(tx pgx.Tx) error {
 		q := sqlcgen.New(tx)
 		vol, err := q.GetVolumeForUpdate(ctx, string(volID))
 		if err != nil {
@@ -252,27 +259,27 @@ func (s *Store) DeleteBranch(ctx context.Context, volID VolumeID, name string) e
 		if name == vol.DefaultBranch {
 			return ErrProtectedBranch
 		}
-		if err := assertWriter(ctx, q, volID, name, "", now); err != nil {
+		if err := s.assertWriter(ctx, tx, q, volID, name, "", now); err != nil {
 			return err
 		}
-		workRoot, err := q.DeleteBranch(ctx, sqlcgen.DeleteBranchParams{
+		deleted, err := q.DeleteBranch(ctx, sqlcgen.DeleteBranchParams{
 			VolumeID: string(volID),
 			Name:     name,
 		})
 		if err != nil {
 			return mapNotFoundErr(err)
 		}
+		if deleted.WorkspaceID.Valid {
+			if err := s.vfs.DeleteWorkspaceTx(ctx, tx, vfs.WorkspaceID(deleted.WorkspaceID.String)); err != nil {
+				return err
+			}
+		}
 		pruned, err := q.DeleteUnreachableCommits(ctx, string(volID))
 		if err != nil {
 			return err
 		}
-		decRoots := append([]string{workRoot}, pruned...)
-		freedKeys, err = decTreeNodes(ctx, q, decRoots)
-		return err
-	}); err != nil {
-		return err
-	}
-	return s.deleteObjects(ctx, freedKeys)
+		return s.decTreeNodesTx(ctx, tx, q, append([]string{deleted.WorkRootHash}, pruned...))
+	})
 }
 
 func resolveCommitTx(ctx context.Context, q *sqlcgen.Queries, volID VolumeID, ref string) (sqlcgen.GetCommitRow, error) {
@@ -297,23 +304,28 @@ func resolveCommitTx(ctx context.Context, q *sqlcgen.Queries, volID VolumeID, re
 	return c, nil
 }
 
-func resolveReadableRootTx(ctx context.Context, q *sqlcgen.Queries, volID VolumeID, ref string) (string, error) {
+func resolveRefTargetTx(ctx context.Context, q *sqlcgen.Queries, volID VolumeID, ref string) (refTarget, error) {
 	b, err := q.GetBranch(ctx, sqlcgen.GetBranchParams{
 		VolumeID: string(volID),
 		Name:     ref,
 	})
 	switch {
 	case err == nil:
-		return b.WorkRootHash, nil
+		return refTarget{
+			branchName:     b.Name,
+			workspaceID:    vfs.WorkspaceID(b.WorkspaceID.String),
+			workspaceDirty: b.WorkspaceDirty,
+			rootHash:       b.WorkRootHash,
+		}, nil
 	case !errors.Is(err, pgx.ErrNoRows):
-		return "", err
+		return refTarget{}, err
 	}
 	c, err := q.GetCommit(ctx, sqlcgen.GetCommitParams{
 		VolumeID: string(volID),
 		ID:       ref,
 	})
 	if err != nil {
-		return "", mapNotFoundErr(err)
+		return refTarget{}, mapNotFoundErr(err)
 	}
-	return c.RootHash, nil
+	return refTarget{rootHash: c.RootHash}, nil
 }

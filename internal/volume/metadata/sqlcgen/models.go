@@ -15,6 +15,7 @@ type VolumeBranch struct {
 	WorkRootHash string
 	CreatedAtNs  int64
 	UpdatedAtNs  int64
+	WorkspaceID  pgtype.Text
 }
 
 type VolumeCommit struct {
@@ -37,6 +38,7 @@ type VolumeMount struct {
 	CreatedAtNs int64
 	HeartbeatNs int64
 	ExpiresAtNs int64
+	WorkspaceID pgtype.Text
 }
 
 type VolumeTreeNode struct {

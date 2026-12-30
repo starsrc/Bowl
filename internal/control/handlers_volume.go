@@ -365,6 +365,39 @@ func (s *Service) handleWriteFile(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, branchToAPI(br))
 }
 
+func (s *Service) handleWriteFileAt(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	offset, err := parseInt64Query(r, "offset")
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	var mode uint32
+	if rawMode := q.Get("mode"); rawMode != "" {
+		parsed, err := strconv.ParseUint(rawMode, 0, 32)
+		if err != nil {
+			writeError(w, fmt.Errorf("%w: invalid mode %q", ErrInvalidInput, rawMode))
+			return
+		}
+		mode = uint32(parsed)
+	}
+	mkdirParents, err := parseBoolQuery(r, "mkdir_parents", true)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	br, err := s.volumes.WriteFileAt(r.Context(), volume.VolumeID(r.PathValue("id")), q.Get("branch"), q.Get("path"), offset, r.Body, volume.WritePathOptions{
+		Mode:         mode,
+		MountID:      volume.MountID(r.Header.Get(api.HeaderMountID)),
+		MkdirParents: mkdirParents,
+	})
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, branchToAPI(br))
+}
+
 func (s *Service) handleDeletePath(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	recursive, err := parseBoolQuery(r, "recursive", true)

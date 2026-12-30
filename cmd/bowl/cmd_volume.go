@@ -572,6 +572,7 @@ func (a *app) newVolumeFSWriteCmd() *cobra.Command {
 	var branch string
 	var modeStr string
 	var filePath string
+	var offset int64
 
 	cmd := &cobra.Command{
 		Use:   "write <vol-id> <path>",
@@ -591,9 +592,16 @@ func (a *app) newVolumeFSWriteCmd() *cobra.Command {
 				defer f.Close()
 				body = f
 			}
-			br, err := c.WriteFile(cmd.Context(), args[0], branch, args[1], body, client.PathWriteOptions{
-				Mode: uint32(modeVal),
-			})
+			opts := client.PathWriteOptions{Mode: uint32(modeVal)}
+			var br api.BranchInfo
+			if cmd.Flags().Changed("offset") {
+				if offset < 0 {
+					return usageError("invalid offset %d", offset)
+				}
+				br, err = c.WriteFileAt(cmd.Context(), args[0], branch, args[1], offset, body, opts)
+			} else {
+				br, err = c.WriteFile(cmd.Context(), args[0], branch, args[1], body, opts)
+			}
 			if err != nil {
 				return err
 			}
@@ -603,6 +611,7 @@ func (a *app) newVolumeFSWriteCmd() *cobra.Command {
 	cmd.Flags().StringVar(&branch, "branch", "main", "Target branch")
 	cmd.Flags().StringVar(&modeStr, "mode", "0644", "Octal file mode")
 	cmd.Flags().StringVarP(&filePath, "file", "f", "", "Read content from local file instead of stdin")
+	cmd.Flags().Int64Var(&offset, "offset", 0, "Byte offset for partial-range write")
 	return cmd
 }
 

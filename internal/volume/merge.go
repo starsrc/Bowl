@@ -1,6 +1,7 @@
 package volume
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"errors"
@@ -12,8 +13,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/starsrc/bowl/pkg/pg"
+	"github.com/starsrc/bowl/internal/vfs"
 	"github.com/starsrc/bowl/internal/volume/metadata/sqlcgen"
+	"github.com/starsrc/bowl/pkg/pg"
 )
 
 type DiffKind string
@@ -98,16 +100,7 @@ func (s *Store) Diff(ctx context.Context, volID VolumeID, baseRef, targetRef, su
 	}
 
 	out := []DiffEntry{}
-	if err := pg.ReadTx(ctx, s.db, func(tx pgx.Tx) error {
-		q := sqlcgen.New(tx)
-		baseRoot, err := resolveReadableRootTx(ctx, q, volID, baseRef)
-		if err != nil {
-			return err
-		}
-		targetRoot, err := resolveReadableRootTx(ctx, q, volID, targetRef)
-		if err != nil {
-			return err
-		}
+	runDiff := func(q *sqlcgen.Queries, baseRoot, targetRoot string) error {
 		if baseRoot == targetRoot {
 			return nil
 		}
@@ -135,9 +128,125 @@ func (s *Store) Diff(ctx context.Context, volID VolumeID, baseRef, targetRef, su
 			return emitSubtreeDiff(ctx, q, entryA, cleanSub, DiffDelete, cache, &out)
 		}
 		return diffEntries(ctx, q, entryA, entryB, cleanSub, cache, &out)
+	}
+
+	var dirtyBranches []string
+	if err := pg.ReadTx(ctx, s.db, func(tx pgx.Tx) error {
+		q := sqlcgen.New(tx)
+		baseTarget, err := resolveRefTargetTx(ctx, q, volID, baseRef)
+		if err != nil {
+			return err
+		}
+		targetTarget, err := resolveRefTargetTx(ctx, q, volID, targetRef)
+		if err != nil {
+			return err
+		}
+		if baseTarget.workspaceDirty {
+			dirtyBranches = append(dirtyBranches, baseTarget.branchName)
+		}
+		if targetTarget.workspaceDirty {
+			dirtyBranches = append(dirtyBranches, targetTarget.branchName)
+		}
+		if len(dirtyBranches) > 0 {
+			return nil
+		}
+		return runDiff(q, baseTarget.rootHash, targetTarget.rootHash)
 	}); err != nil {
 		return nil, err
 	}
+
+	if len(dirtyBranches) > 0 {
+		slices.Sort(dirtyBranches)
+		dirtyBranches = slices.Compact(dirtyBranches)
+		now := time.Now().UTC().UnixNano()
+		if err := pg.WriteTx(ctx, s.db, func(tx pgx.Tx) error {
+			q := sqlcgen.New(tx)
+			if _, err := q.GetVolumeForShare(ctx, string(volID)); err != nil {
+				return mapNotFoundErr(err)
+			}
+			locked := make([]sqlcgen.VolumeBranch, 0, len(dirtyBranches))
+			for _, name := range dirtyBranches {
+				b, err := q.GetBranchForUpdate(ctx, sqlcgen.GetBranchForUpdateParams{
+					VolumeID: string(volID),
+					Name:     name,
+				})
+				if err != nil {
+					return mapNotFoundErr(err)
+				}
+				if b.WorkspaceID.Valid {
+					locked = append(locked, b)
+				}
+			}
+			slices.SortFunc(locked, func(a, b sqlcgen.VolumeBranch) int {
+				return cmp.Compare(a.WorkspaceID.String, b.WorkspaceID.String)
+			})
+			for _, b := range locked {
+				cache := make(map[string]treeNode)
+				newNodes := make(map[string]treeNode)
+				frozenRoot, _, _, err := s.vfs.FreezeTx(ctx, tx, vfs.WorkspaceID(b.WorkspaceID.String), func(ctx context.Context, tx pgx.Tx, snapEntries []vfs.SnapshotEntry) (string, error) {
+					entries := make([]Entry, len(snapEntries))
+					for i, se := range snapEntries {
+						entries[i] = Entry{
+							Name:          se.Name,
+							Kind:          Kind(se.Kind),
+							Mode:          se.Mode,
+							UID:           se.UID,
+							GID:           se.GID,
+							Size:          se.Size,
+							MtimeNs:       se.MtimeNs,
+							CtimeNs:       se.CtimeNs,
+							SymlinkTarget: se.SymlinkTarget,
+							ContentHash:   se.ContentHash,
+							Extents:       se.Extents,
+							Xattrs:        se.Xattrs,
+							NodeHash:      se.NodeHash,
+						}
+					}
+					if err := loadChildNodes(ctx, q, entries, cache); err != nil {
+						return "", err
+					}
+					node, err := buildTreeNode(entries, cache)
+					if err != nil {
+						return "", err
+					}
+					cache[node.Hash] = node
+					newNodes[node.Hash] = node
+					return node.Hash, nil
+				})
+				if err != nil {
+					return err
+				}
+				if frozenRoot != b.WorkRootHash {
+					if err := s.upsertTreeTx(ctx, tx, q, frozenRoot, newNodes); err != nil {
+						return err
+					}
+					if err := q.UpdateBranchWorkRoot(ctx, sqlcgen.UpdateBranchWorkRootParams{
+						VolumeID:     string(volID),
+						Name:         b.Name,
+						WorkRootHash: frozenRoot,
+						UpdatedAtNs:  now,
+					}); err != nil {
+						return err
+					}
+					if err := s.decTreeNodesTx(ctx, tx, q, []string{b.WorkRootHash}); err != nil {
+						return err
+					}
+				}
+			}
+			baseTarget, err := resolveRefTargetTx(ctx, q, volID, baseRef)
+			if err != nil {
+				return err
+			}
+			targetTarget, err := resolveRefTargetTx(ctx, q, volID, targetRef)
+			if err != nil {
+				return err
+			}
+			return runDiff(q, baseTarget.rootHash, targetTarget.rootHash)
+		}); err != nil {
+			return nil, err
+		}
+	}
+
 	slices.SortFunc(out, func(a, b DiffEntry) int {
 		return cmp.Compare(a.Path, b.Path)
 	})
@@ -168,17 +277,14 @@ func (s *Store) Merge(ctx context.Context, volID VolumeID, targetBranch, sourceR
 	}
 	now := time.Now().UTC().UnixNano()
 
-	var (
-		res       MergeResult
-		freedKeys []string
-	)
+	var res MergeResult
 	if err := pg.WriteTx(ctx, s.db, func(tx pgx.Tx) error {
 		q := sqlcgen.New(tx)
 		vol, err := q.GetVolumeForShare(ctx, string(volID))
 		if err != nil {
 			return mapNotFoundErr(err)
 		}
-		if err := assertWriter(ctx, q, volID, targetBranch, "", now); err != nil {
+		if err := s.assertWriter(ctx, tx, q, volID, targetBranch, "", now); err != nil {
 			return err
 		}
 		b, err := q.GetBranchForUpdate(ctx, sqlcgen.GetBranchForUpdateParams{
@@ -197,6 +303,15 @@ func (s *Store) Merge(ctx context.Context, volID VolumeID, targetBranch, sourceR
 		}
 		if b.WorkRootHash != oursRow.RootHash {
 			return ErrDirtyWorkingTree
+		}
+		if b.WorkspaceID.Valid {
+			dirty, err := q.GetWorkspaceDirtyForUpdate(ctx, b.WorkspaceID.String)
+			if err != nil {
+				return mapNotFoundErr(err)
+			}
+			if dirty {
+				return ErrDirtyWorkingTree
+			}
 		}
 		theirsRow, err := resolveCommitTx(ctx, q, volID, sourceRef)
 		if err != nil {
@@ -237,8 +352,12 @@ func (s *Store) Merge(ctx context.Context, volID VolumeID, targetBranch, sourceR
 			}); err != nil {
 				return err
 			}
-			freedKeys, err = decTreeNodes(ctx, q, []string{b.WorkRootHash})
-			if err != nil {
+			if b.WorkspaceID.Valid {
+				if err := s.vfs.DeleteWorkspaceTx(ctx, tx, vfs.WorkspaceID(b.WorkspaceID.String)); err != nil {
+					return err
+				}
+			}
+			if err := s.decTreeNodesTx(ctx, tx, q, []string{b.WorkRootHash}); err != nil {
 				return err
 			}
 			res = MergeResult{Commit: commitFromGetRow(theirsRow), FastForward: true}
@@ -296,7 +415,7 @@ func (s *Store) Merge(ctx context.Context, volID VolumeID, targetBranch, sourceR
 		if err := checkQuota(vol.MaxBytes, vol.MaxFiles, mergedRoot.SubtreeBytes, mergedRoot.SubtreeFiles); err != nil {
 			return err
 		}
-		if err := upsertTree(ctx, q, mergedHash, newNodes); err != nil {
+		if err := s.upsertTreeTx(ctx, tx, q, mergedHash, newNodes); err != nil {
 			return err
 		}
 		if err := q.IncTreeNodeRefs(ctx, []string{mergedHash}); err != nil {
@@ -323,8 +442,12 @@ func (s *Store) Merge(ctx context.Context, volID VolumeID, targetBranch, sourceR
 		}); err != nil {
 			return err
 		}
-		freedKeys, err = decTreeNodes(ctx, q, []string{b.WorkRootHash})
-		if err != nil {
+		if b.WorkspaceID.Valid {
+			if err := s.vfs.DeleteWorkspaceTx(ctx, tx, vfs.WorkspaceID(b.WorkspaceID.String)); err != nil {
+				return err
+			}
+		}
+		if err := s.decTreeNodesTx(ctx, tx, q, []string{b.WorkRootHash}); err != nil {
 			return err
 		}
 		res = MergeResult{
@@ -340,9 +463,6 @@ func (s *Store) Merge(ctx context.Context, volID VolumeID, targetBranch, sourceR
 		}
 		return nil
 	}); err != nil {
-		return MergeResult{}, err
-	}
-	if err := s.deleteObjects(ctx, freedKeys); err != nil {
 		return MergeResult{}, err
 	}
 	return res, nil
@@ -403,7 +523,7 @@ func diffEntries(ctx context.Context, q *sqlcgen.Queries, a, b Entry, p string, 
 		return nil
 	}
 	if a.Kind == KindDir {
-		if a.Mode != b.Mode || a.UID != b.UID || a.GID != b.GID {
+		if a.Mode != b.Mode || a.UID != b.UID || a.GID != b.GID || !xattrsEqual(a.Xattrs, b.Xattrs) {
 			*out = append(*out, DiffEntry{Path: p, Kind: DiffModify, OldKind: KindDir, NewKind: KindDir})
 		}
 		return diffNodes(ctx, q, a.NodeHash, b.NodeHash, p, cache, out)
@@ -511,17 +631,17 @@ func mergeTreeNodes(
 			}
 			chosen := o
 			if hasB && b.Kind == KindDir {
-				oMetaSame := o.Mode == b.Mode && o.UID == b.UID && o.GID == b.GID
-				tMetaSame := t.Mode == b.Mode && t.UID == b.UID && t.GID == b.GID
+				oMetaSame := o.Mode == b.Mode && o.UID == b.UID && o.GID == b.GID && xattrsEqual(o.Xattrs, b.Xattrs)
+				tMetaSame := t.Mode == b.Mode && t.UID == b.UID && t.GID == b.GID && xattrsEqual(t.Xattrs, b.Xattrs)
 				if oMetaSame && !tMetaSame {
 					chosen = t
-				} else if !oMetaSame && !tMetaSame && (o.Mode != t.Mode || o.UID != t.UID || o.GID != t.GID) {
+				} else if !oMetaSame && !tMetaSame && (o.Mode != t.Mode || o.UID != t.UID || o.GID != t.GID || !xattrsEqual(o.Xattrs, t.Xattrs)) {
 					*conflicts = append(*conflicts, Conflict{Path: childPath, Reason: ConflictBothModified})
 					if strategy == ConflictTheirs {
 						chosen = t
 					}
 				}
-			} else if o.Mode != t.Mode || o.UID != t.UID || o.GID != t.GID {
+			} else if o.Mode != t.Mode || o.UID != t.UID || o.GID != t.GID || !xattrsEqual(o.Xattrs, t.Xattrs) {
 				*conflicts = append(*conflicts, Conflict{Path: childPath, Reason: ConflictBothAdded})
 				if strategy == ConflictTheirs {
 					chosen = t
@@ -585,7 +705,7 @@ func mergeTreeNodes(
 }
 
 func entrySemanticEqual(a, b Entry) bool {
-	if a.Kind != b.Kind || a.Mode != b.Mode || a.UID != b.UID || a.GID != b.GID {
+	if a.Kind != b.Kind || a.Mode != b.Mode || a.UID != b.UID || a.GID != b.GID || !xattrsEqual(a.Xattrs, b.Xattrs) {
 		return false
 	}
 	switch a.Kind {
@@ -598,6 +718,19 @@ func entrySemanticEqual(a, b Entry) bool {
 	default:
 		return true
 	}
+}
+
+func xattrsEqual(a, b map[string][]byte) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for k, va := range a {
+		vb, ok := b[k]
+		if !ok || !bytes.Equal(va, vb) {
+			return false
+		}
+	}
+	return true
 }
 
 func ancestorsOf(byID map[CommitID]sqlcgen.ListVolumeCommitsRow, start CommitID) map[CommitID]struct{} {

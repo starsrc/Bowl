@@ -8,10 +8,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"os"
 	"os/exec"
-	"path"
 	"slices"
 	"strings"
 	"sync"
@@ -31,11 +31,16 @@ const (
 	mountCleanupTimeout  = 15 * time.Second
 	daemonStartTimeout   = 30 * time.Second
 	fuseMaxWrite         = 1 << 20
+	writeBufFlushSize    = 4 << 20
 	commitCacheTTL       = time.Hour
 	rwBranchCacheTTL     = time.Second
 	defaultStatfsBlocks  = 1 << 24
 	defaultStatfsFiles   = 1 << 20
 	defaultBlockSize     = 4096
+	linuxRenameNoReplace = 1 << 0
+	linuxRenameExchange  = 1 << 1
+	linuxXattrCreate     = 1 << 0
+	linuxXattrReplace    = 1 << 1
 )
 
 type daemonReadyPayload struct {
@@ -178,13 +183,19 @@ func runFuseMount(ctx context.Context, c *client.Client, opts fuseMountOptions, 
 	}
 
 	fs := newBowlFS(c, mountInfo)
-	srv, err := fuse.NewServer(fs, opts.Mountpoint, &fuse.MountOptions{
-		AllowOther:    opts.AllowOther,
-		FsName:        "bowl:" + opts.VolumeID,
-		Name:          "bowl",
-		DisableXAttrs: true,
-		MaxWrite:      fuseMaxWrite,
-	})
+	mountOpts := &fuse.MountOptions{
+		AllowOther:           opts.AllowOther,
+		FsName:               "bowl:" + opts.VolumeID,
+		Name:                 "bowl",
+		MaxWrite:             fuseMaxWrite,
+		DisabledCapabilities: fuse.CAP_NO_OPEN_SUPPORT,
+	}
+	if !fs.readOnly {
+		mountOpts.ExtraCapabilities = fuse.CAP_WRITEBACK_CACHE
+		mountOpts.EnableLocks = true
+	}
+
+	srv, err := fuse.NewServer(fs, opts.Mountpoint, mountOpts)
 	if err != nil {
 		release()
 		return err
@@ -208,6 +219,7 @@ func runFuseMount(ctx context.Context, c *client.Client, opts fuseMountOptions, 
 	}
 	hbInterval := max(ttl/3, time.Second)
 	hbStop := make(chan struct{})
+	hbErrCh := make(chan error, 1)
 	var hbWG sync.WaitGroup
 	hbWG.Add(1)
 	go func() {
@@ -220,8 +232,17 @@ func runFuseMount(ctx context.Context, c *client.Client, opts fuseMountOptions, 
 				return
 			case <-ticker.C:
 				hbCtx, cancel := context.WithTimeout(context.Background(), hbInterval)
-				_, _ = c.HeartbeatMount(hbCtx, opts.VolumeID, mountInfo.ID, api.HeartbeatMountRequest{})
+				_, hbErr := c.HeartbeatMount(hbCtx, opts.VolumeID, mountInfo.ID, api.HeartbeatMountRequest{})
 				cancel()
+				if hbErr != nil {
+					fmt.Fprintf(os.Stderr, "bowl: mount %s heartbeat failed: %v\n", mountInfo.ID, hbErr)
+					var apiErr *client.APIError
+					if errors.As(hbErr, &apiErr) && (apiErr.StatusCode == http.StatusNotFound || apiErr.Code == api.CodeSessionClosed) {
+						hbErrCh <- fmt.Errorf("mount lease lost: %w", hbErr)
+						_ = srv.Unmount()
+						return
+					}
+				}
 			}
 		}
 	}()
@@ -230,80 +251,106 @@ func runFuseMount(ctx context.Context, c *client.Client, opts fuseMountOptions, 
 		onReady(mountInfo)
 	}
 
+	var hbFatalErr error
 	select {
 	case <-ctx.Done():
 		_ = srv.Unmount()
+		<-serveDone
+	case hbFatalErr = <-hbErrCh:
 		<-serveDone
 	case <-serveDone:
 	}
 
 	cleanupCtx, cancel := context.WithTimeout(context.Background(), mountCleanupTimeout)
-	fs.mu.Lock()
-	var dirtyHandles []*openFile
-	for _, of := range fs.files {
-		if of.writable {
-			dirtyHandles = append(dirtyHandles, of)
-		}
-	}
-	fs.mu.Unlock()
-	for _, of := range dirtyHandles {
-		_ = fs.flushHandle(cleanupCtx, of)
-	}
+	fs.flushAll(cleanupCtx)
 	cancel()
 
 	close(hbStop)
 	hbWG.Wait()
 	release()
-	return nil
+	return hbFatalErr
 }
 
-type openFile struct {
-	mu       sync.Mutex
-	ino      uint64
-	writable bool
-	tmp      *os.File
-	hydrated bool
-	dirty    bool
-	unlinked bool
-	mode     uint32
-	attr     api.FileAttrInfo
+type dirtyBuf struct {
+	mu         sync.Mutex
+	ranges     []api.VFSWriteRange
+	totalBytes int64
 }
 
-type openDir struct {
-	dirPath string
-	entries []api.DirEntryInfo
+func (b *dirtyBuf) put(off int64, data []byte) {
+	end := off + int64(len(data))
+	lo := 0
+	for lo < len(b.ranges) && b.ranges[lo].Offset+int64(len(b.ranges[lo].Data)) < off {
+		lo++
+	}
+	hi := lo
+	for hi < len(b.ranges) && b.ranges[hi].Offset <= end {
+		hi++
+	}
+	if lo+1 == hi && off == b.ranges[lo].Offset+int64(len(b.ranges[lo].Data)) {
+		b.ranges[lo].Data = append(b.ranges[lo].Data, data...)
+		b.totalBytes += int64(len(data))
+		return
+	}
+	start, stop := off, end
+	if lo < hi {
+		start = min(start, b.ranges[lo].Offset)
+		stop = max(stop, b.ranges[hi-1].Offset+int64(len(b.ranges[hi-1].Data)))
+	}
+	merged := make([]byte, stop-start)
+	for _, r := range b.ranges[lo:hi] {
+		copy(merged[r.Offset-start:], r.Data)
+		b.totalBytes -= int64(len(r.Data))
+	}
+	copy(merged[off-start:], data)
+	b.totalBytes += int64(len(merged))
+	b.ranges = slices.Replace(b.ranges, lo, hi, api.VFSWriteRange{Offset: start, Data: merged})
+}
+
+func (b *dirtyBuf) truncate(size int64) {
+	n := 0
+	for _, r := range b.ranges {
+		if r.Offset >= size {
+			b.totalBytes -= int64(len(r.Data))
+			continue
+		}
+		if end := r.Offset + int64(len(r.Data)); end > size {
+			keep := size - r.Offset
+			b.totalBytes -= int64(len(r.Data)) - keep
+			r.Data = r.Data[:keep]
+		}
+		b.ranges[n] = r
+		n++
+	}
+	clear(b.ranges[n:])
+	b.ranges = b.ranges[:n]
+}
+
+type plockKey struct {
+	ino   uint64
+	owner uint64
 }
 
 type bowlFS struct {
 	fuse.RawFileSystem
 	client   *client.Client
 	volID    string
-	ref      string
-	branch   string
 	mountID  string
 	readOnly bool
 	isCommit bool
 	entryTTL time.Duration
 	attrTTL  time.Duration
 
-	mu        sync.Mutex
-	nextIno   uint64
-	inoToPath map[uint64]string
-	pathToIno map[string]uint64
-	nlookup   map[uint64]uint64
-	unlinked  map[uint64]bool
-	nextFH    uint64
-	files     map[uint64]*openFile
-	dirs      map[uint64]*openDir
+	mu          sync.Mutex
+	nextFH      uint64
+	wbufs       map[uint64]*dirtyBuf
+	openCount   map[uint64]int
+	plockOwners map[plockKey]struct{}
+	dirs        map[uint64][]api.VFSDirEntry
 }
 
 func newBowlFS(c *client.Client, m api.MountInfo) *bowlFS {
-	ref := m.Branch
-	isCommit := false
-	if m.CommitID != "" {
-		ref = m.CommitID
-		isCommit = true
-	}
+	isCommit := m.CommitID != ""
 	readOnly := m.Mode == "ro" || isCommit
 	var entryTTL, attrTTL time.Duration
 	if isCommit {
@@ -317,21 +364,16 @@ func newBowlFS(c *client.Client, m api.MountInfo) *bowlFS {
 		RawFileSystem: fuse.NewDefaultRawFileSystem(),
 		client:        c,
 		volID:         m.VolumeID,
-		ref:           ref,
-		branch:        m.Branch,
 		mountID:       m.ID,
 		readOnly:      readOnly,
 		isCommit:      isCommit,
 		entryTTL:      entryTTL,
 		attrTTL:       attrTTL,
-		nextIno:       2,
-		inoToPath:     map[uint64]string{1: "/"},
-		pathToIno:     map[string]uint64{"/": 1},
-		nlookup:       map[uint64]uint64{1: 1},
-		unlinked:      make(map[uint64]bool),
 		nextFH:        1,
-		files:         make(map[uint64]*openFile),
-		dirs:          make(map[uint64]*openDir),
+		wbufs:         make(map[uint64]*dirtyBuf),
+		openCount:     make(map[uint64]int),
+		plockOwners:   make(map[plockKey]struct{}),
+		dirs:          make(map[uint64][]api.VFSDirEntry),
 	}
 }
 
@@ -347,222 +389,107 @@ func (f *bowlFS) reqCtx(cancel <-chan struct{}) (context.Context, context.Cancel
 	return ctx, stop
 }
 
-func (f *bowlFS) pathOf(ino uint64) (string, bool) {
+func (f *bowlFS) getDirtyBuf(ino uint64, create bool) *dirtyBuf {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if f.unlinked[ino] {
-		return "", false
+	db := f.wbufs[ino]
+	if db == nil && create {
+		db = &dirtyBuf{}
+		f.wbufs[ino] = db
 	}
-	p, ok := f.inoToPath[ino]
-	return p, ok
+	return db
 }
 
-func (f *bowlFS) lookupIno(p string, incLookup bool) uint64 {
+func (f *bowlFS) flushLocked(ctx context.Context, ino uint64, db *dirtyBuf) fuse.Status {
+	if len(db.ranges) == 0 {
+		return fuse.OK
+	}
+	if _, err := f.client.VFSWriteRanges(ctx, f.volID, f.mountID, ino, db.ranges); err != nil {
+		return apiErrToStatus(err)
+	}
+	clear(db.ranges)
+	db.ranges = db.ranges[:0]
+	db.totalBytes = 0
+	return fuse.OK
+}
+
+func (f *bowlFS) flushIno(ctx context.Context, ino uint64) fuse.Status {
+	db := f.getDirtyBuf(ino, false)
+	if db == nil {
+		return fuse.OK
+	}
+	db.mu.Lock()
+	defer db.mu.Unlock()
+	return f.flushLocked(ctx, ino, db)
+}
+
+func (f *bowlFS) flushAll(ctx context.Context) {
 	f.mu.Lock()
-	defer f.mu.Unlock()
-	if ino, ok := f.pathToIno[p]; ok {
-		if incLookup {
-			f.nlookup[ino]++
-		}
-		return ino
+	snapshot := make(map[uint64]*dirtyBuf, len(f.wbufs))
+	for ino, db := range f.wbufs {
+		snapshot[ino] = db
 	}
-	ino := f.nextIno
-	f.nextIno++
-	f.inoToPath[ino] = p
-	f.pathToIno[p] = ino
-	if incLookup {
-		f.nlookup[ino] = 1
-	}
-	return ino
-}
+	f.mu.Unlock()
 
-func (f *bowlFS) getFile(fh uint64) *openFile {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.files[fh]
-}
-
-func (f *bowlFS) unlinkPathLocked(p string) {
-	ino, ok := f.pathToIno[p]
-	if !ok {
-		return
-	}
-	delete(f.pathToIno, p)
-	f.unlinked[ino] = true
-	for _, of := range f.files {
-		if of.ino == ino {
-			of.mu.Lock()
-			of.unlinked = true
-			of.mu.Unlock()
-		}
+	for ino, db := range snapshot {
+		db.mu.Lock()
+		_ = f.flushLocked(ctx, ino, db)
+		db.mu.Unlock()
 	}
 }
 
-func (f *bowlFS) renameInoPrefix(oldPath, newPath string) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.unlinkPathLocked(newPath)
-	prefix := oldPath + "/"
-	for ino, p := range f.inoToPath {
-		if f.unlinked[ino] {
-			continue
-		}
-		var updated string
-		if p == oldPath {
-			updated = newPath
-		} else if strings.HasPrefix(p, prefix) {
-			updated = newPath + strings.TrimPrefix(p, oldPath)
-		} else {
-			continue
-		}
-		delete(f.pathToIno, p)
-		f.inoToPath[ino] = updated
-		f.pathToIno[updated] = ino
-	}
-}
-
-func (f *bowlFS) findActiveWriteHandle(ino uint64) *openFile {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	for _, of := range f.files {
-		if of.ino == ino && of.writable {
-			return of
-		}
-	}
-	return nil
-}
-
-func (f *bowlFS) applyOpenFileSize(out *fuse.Attr, of *openFile) {
-	if of == nil {
-		return
-	}
-	of.mu.Lock()
-	if of.hydrated && of.tmp != nil {
-		if st, err := of.tmp.Stat(); err == nil {
-			out.Size = uint64(st.Size())
-			out.Blocks = (out.Size + 511) / 512
-		}
-	}
-	of.mu.Unlock()
-}
-
-func (f *bowlFS) fillUnlinkedAttr(out *fuse.Attr, ino uint64, of *openFile) {
-	of.mu.Lock()
-	attr := of.attr
-	if of.tmp != nil {
-		if st, err := of.tmp.Stat(); err == nil {
-			attr.Size = st.Size()
-		}
-	}
-	f.fillAttr(out, ino, attr)
-	out.Nlink = 0
-	of.mu.Unlock()
-}
-
-func (f *bowlFS) fillAttr(out *fuse.Attr, ino uint64, a api.FileAttrInfo) {
-	out.Ino = ino
+func (f *bowlFS) fillAttr(out *fuse.Attr, a api.VFSAttr) {
+	out.Ino = a.Ino
 	out.Size = uint64(max(a.Size, 0))
 	out.Blocks = (out.Size + 511) / 512
 	out.Blksize = defaultBlockSize
 	out.Owner = fuse.Owner{Uid: a.UID, Gid: a.GID}
 	out.Mode = fuseMode(a.Kind, a.Mode)
-	if a.Kind == "dir" {
-		out.Nlink = 2
-	} else {
-		out.Nlink = 1
-	}
-	mt := a.Mtime
-	if mt.IsZero() {
-		mt = time.Now()
-	}
-	ct := a.Ctime
-	if ct.IsZero() {
+	out.Nlink = a.Nlink
+	mt := a.MtimeNs
+	ct := a.CtimeNs
+	if ct == 0 {
 		ct = mt
 	}
-	out.Atime = uint64(mt.Unix())
-	out.Atimensec = uint32(mt.Nanosecond())
-	out.Mtime = uint64(mt.Unix())
-	out.Mtimensec = uint32(mt.Nanosecond())
-	out.Ctime = uint64(ct.Unix())
-	out.Ctimensec = uint32(ct.Nanosecond())
+	out.Atime = uint64(mt / 1e9)
+	out.Atimensec = uint32(mt % 1e9)
+	out.Mtime = uint64(mt / 1e9)
+	out.Mtimensec = uint32(mt % 1e9)
+	out.Ctime = uint64(ct / 1e9)
+	out.Ctimensec = uint32(ct % 1e9)
 }
 
-func (f *bowlFS) fillEntryOut(out *fuse.EntryOut, ino uint64, a api.FileAttrInfo) {
-	out.NodeId = ino
+func (f *bowlFS) fillEntryOut(out *fuse.EntryOut, a api.VFSAttr) {
+	out.NodeId = a.Ino
 	out.Generation = 1
 	out.SetEntryTimeout(f.entryTTL)
 	out.SetAttrTimeout(f.attrTTL)
-	f.fillAttr(&out.Attr, ino, a)
+	f.fillAttr(&out.Attr, a)
 }
 
 func (f *bowlFS) Lookup(cancel <-chan struct{}, header *fuse.InHeader, name string, out *fuse.EntryOut) fuse.Status {
-	parentPath, ok := f.pathOf(header.NodeId)
-	if !ok {
-		return fuse.ENOENT
-	}
-	childPath := path.Join(parentPath, name)
 	ctx, stop := f.reqCtx(cancel)
 	defer stop()
-	attr, err := f.client.StatPath(ctx, f.volID, f.ref, childPath)
+	attr, err := f.client.VFSLookup(ctx, f.volID, f.mountID, header.NodeId, name)
 	if err != nil {
 		return apiErrToStatus(err)
 	}
-	ino := f.lookupIno(childPath, true)
-	f.fillEntryOut(out, ino, attr)
-	f.applyOpenFileSize(&out.Attr, f.findActiveWriteHandle(ino))
+	f.fillEntryOut(out, attr)
 	return fuse.OK
 }
 
-func (f *bowlFS) Forget(nodeid, nlookup uint64) {
-	if nodeid == 1 {
-		return
-	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if cur := f.nlookup[nodeid]; cur <= nlookup {
-		delete(f.nlookup, nodeid)
-		if p, ok := f.inoToPath[nodeid]; ok {
-			if f.pathToIno[p] == nodeid {
-				delete(f.pathToIno, p)
-			}
-			delete(f.inoToPath, nodeid)
-		}
-		delete(f.unlinked, nodeid)
-	} else {
-		f.nlookup[nodeid] = cur - nlookup
-	}
-}
-
 func (f *bowlFS) GetAttr(cancel <-chan struct{}, input *fuse.GetAttrIn, out *fuse.AttrOut) fuse.Status {
-	out.SetTimeout(f.attrTTL)
-	if input.Flags()&fuse.FUSE_GETATTR_FH != 0 {
-		if of := f.getFile(input.Fh()); of != nil {
-			of.mu.Lock()
-			unlinked := of.unlinked
-			of.mu.Unlock()
-			if unlinked {
-				f.fillUnlinkedAttr(&out.Attr, of.ino, of)
-				return fuse.OK
-			}
-		}
-	}
-
-	p, ok := f.pathOf(input.NodeId)
-	if !ok {
-		if of := f.findActiveWriteHandle(input.NodeId); of != nil {
-			f.fillUnlinkedAttr(&out.Attr, input.NodeId, of)
-			return fuse.OK
-		}
-		return fuse.ENOENT
-	}
 	ctx, stop := f.reqCtx(cancel)
 	defer stop()
-	attr, err := f.client.StatPath(ctx, f.volID, f.ref, p)
+	if st := f.flushIno(ctx, input.NodeId); !st.Ok() {
+		return st
+	}
+	attr, err := f.client.VFSGetAttr(ctx, f.volID, f.mountID, input.NodeId)
 	if err != nil {
 		return apiErrToStatus(err)
 	}
-	f.fillAttr(&out.Attr, input.NodeId, attr)
-	f.applyOpenFileSize(&out.Attr, f.findActiveWriteHandle(input.NodeId))
+	out.SetTimeout(f.attrTTL)
+	f.fillAttr(&out.Attr, attr)
 	return fuse.OK
 }
 
@@ -570,133 +497,56 @@ func (f *bowlFS) SetAttr(cancel <-chan struct{}, input *fuse.SetAttrIn, out *fus
 	if f.readOnly {
 		return fuse.EROFS
 	}
-	out.SetTimeout(f.attrTTL)
 	ctx, stop := f.reqCtx(cancel)
 	defer stop()
-
-	var of *openFile
-	if fh, ok := input.GetFh(); ok {
-		of = f.getFile(fh)
-	}
-	if of == nil {
-		of = f.findActiveWriteHandle(input.NodeId)
-	}
-
-	req := api.SetAttrRequest{Branch: f.branch}
-	hasMeta := false
-	if newSize, ok := input.GetSize(); ok {
-		if of != nil {
-			of.mu.Lock()
-			if err := f.ensureHydratedLocked(ctx, of); err != nil {
-				of.mu.Unlock()
-				return apiErrToStatus(err)
-			}
-			if err := of.tmp.Truncate(int64(newSize)); err != nil {
-				of.mu.Unlock()
-				return fuse.EIO
-			}
-			of.dirty = true
-			of.attr.Size = int64(newSize)
-			unlinked := of.unlinked
-			of.mu.Unlock()
-			if unlinked {
-				f.fillUnlinkedAttr(&out.Attr, input.NodeId, of)
-				return fuse.OK
-			}
-		} else {
-			p, exists := f.pathOf(input.NodeId)
-			if !exists {
-				return fuse.ENOENT
-			}
-			if newSize == 0 {
-				sz := int64(0)
-				req.Size = &sz
-				hasMeta = true
-			} else {
-				tmp, err := os.CreateTemp("", "bowl-fuse-trunc-*")
-				if err != nil {
-					return fuse.EIO
-				}
-				tmpName := tmp.Name()
-				rc, err := f.client.ReadFile(ctx, f.volID, f.ref, p)
-				if err != nil {
-					_ = tmp.Close()
-					_ = os.Remove(tmpName)
-					return apiErrToStatus(err)
-				}
-				_, copyErr := io.Copy(tmp, rc)
-				_ = rc.Close()
-				if copyErr == nil {
-					copyErr = tmp.Truncate(int64(newSize))
-				}
-				if copyErr == nil {
-					_, copyErr = tmp.Seek(0, io.SeekStart)
-				}
-				if copyErr != nil {
-					_ = tmp.Close()
-					_ = os.Remove(tmpName)
-					return fuse.EIO
-				}
-				mkdirParents := false
-				_, putErr := f.client.WriteFile(ctx, f.volID, f.branch, p, tmp, client.PathWriteOptions{
-					MountID:      f.mountID,
-					MkdirParents: &mkdirParents,
-				})
-				_ = tmp.Close()
-				_ = os.Remove(tmpName)
-				if putErr != nil {
-					return apiErrToStatus(putErr)
-				}
+	if sz, ok := input.GetSize(); ok {
+		if db := f.getDirtyBuf(input.NodeId, false); db != nil {
+			db.mu.Lock()
+			db.truncate(int64(sz))
+			st := f.flushLocked(ctx, input.NodeId, db)
+			db.mu.Unlock()
+			if !st.Ok() {
+				return st
 			}
 		}
+	} else if st := f.flushIno(ctx, input.NodeId); !st.Ok() {
+		return st
 	}
 
+	var req api.VFSSetAttrRequest
 	if mode, ok := input.GetMode(); ok {
-		req.Mode = &mode
-		hasMeta = true
-		if of != nil {
-			of.mu.Lock()
-			of.mode = mode
-			of.attr.Mode = mode
-			of.mu.Unlock()
-		}
+		m := mode & 0o7777
+		req.Mode = &m
 	}
 	if uid, ok := input.GetUID(); ok {
 		req.UID = &uid
-		hasMeta = true
 	}
 	if gid, ok := input.GetGID(); ok {
 		req.GID = &gid
-		hasMeta = true
 	}
 	if mt, ok := input.GetMTime(); ok {
-		u := mt.UTC()
-		req.Mtime = &u
-		hasMeta = true
+		ns := mt.UnixNano()
+		req.MtimeNs = &ns
+	}
+	if sz, ok := input.GetSize(); ok {
+		s := int64(sz)
+		req.Size = &s
 	}
 
-	p, exists := f.pathOf(input.NodeId)
-	if !exists {
-		if of != nil {
-			f.fillUnlinkedAttr(&out.Attr, input.NodeId, of)
-			return fuse.OK
-		}
-		return fuse.ENOENT
-	}
-
-	var attr api.FileAttrInfo
-	var err error
-	if hasMeta {
-		req.Path = p
-		attr, err = f.client.SetAttr(ctx, f.volID, req, f.mountID)
+	var (
+		attr api.VFSAttr
+		err  error
+	)
+	if req.Mode != nil || req.UID != nil || req.GID != nil || req.MtimeNs != nil || req.Size != nil {
+		attr, err = f.client.VFSSetAttr(ctx, f.volID, f.mountID, input.NodeId, req)
 	} else {
-		attr, err = f.client.StatPath(ctx, f.volID, f.ref, p)
+		attr, err = f.client.VFSGetAttr(ctx, f.volID, f.mountID, input.NodeId)
 	}
 	if err != nil {
 		return apiErrToStatus(err)
 	}
-	f.fillAttr(&out.Attr, input.NodeId, attr)
-	f.applyOpenFileSize(&out.Attr, of)
+	out.SetTimeout(f.attrTTL)
+	f.fillAttr(&out.Attr, attr)
 	return fuse.OK
 }
 
@@ -704,23 +554,19 @@ func (f *bowlFS) Mkdir(cancel <-chan struct{}, input *fuse.MkdirIn, name string,
 	if f.readOnly {
 		return fuse.EROFS
 	}
-	parentPath, ok := f.pathOf(input.NodeId)
-	if !ok {
-		return fuse.ENOENT
-	}
-	childPath := path.Join(parentPath, name)
 	ctx, stop := f.reqCtx(cancel)
 	defer stop()
-	attr, err := f.client.Mkdir(ctx, f.volID, api.MkdirRequest{
-		Branch: f.branch,
-		Path:   childPath,
+	attr, err := f.client.VFSMkdir(ctx, f.volID, f.mountID, api.VFSMkdirRequest{
+		Parent: input.NodeId,
+		Name:   name,
 		Mode:   input.Mode & 0o7777,
-	}, f.mountID)
+		UID:    input.Uid,
+		GID:    input.Gid,
+	})
 	if err != nil {
 		return apiErrToStatus(err)
 	}
-	ino := f.lookupIno(childPath, true)
-	f.fillEntryOut(out, ino, attr)
+	f.fillEntryOut(out, attr)
 	return fuse.OK
 }
 
@@ -728,65 +574,59 @@ func (f *bowlFS) Symlink(cancel <-chan struct{}, header *fuse.InHeader, pointedT
 	if f.readOnly {
 		return fuse.EROFS
 	}
-	parentPath, ok := f.pathOf(header.NodeId)
-	if !ok {
-		return fuse.ENOENT
-	}
-	childPath := path.Join(parentPath, linkName)
 	ctx, stop := f.reqCtx(cancel)
 	defer stop()
-	attr, err := f.client.Symlink(ctx, f.volID, api.SymlinkRequest{
-		Branch: f.branch,
-		Path:   childPath,
+	attr, err := f.client.VFSSymlink(ctx, f.volID, f.mountID, api.VFSSymlinkRequest{
+		Parent: header.NodeId,
+		Name:   linkName,
 		Target: pointedTo,
-	}, f.mountID)
+		UID:    header.Uid,
+		GID:    header.Gid,
+	})
 	if err != nil {
 		return apiErrToStatus(err)
 	}
-	ino := f.lookupIno(childPath, true)
-	f.fillEntryOut(out, ino, attr)
+	f.fillEntryOut(out, attr)
 	return fuse.OK
 }
 
 func (f *bowlFS) Readlink(cancel <-chan struct{}, header *fuse.InHeader) ([]byte, fuse.Status) {
-	p, ok := f.pathOf(header.NodeId)
-	if !ok {
-		return nil, fuse.ENOENT
-	}
 	ctx, stop := f.reqCtx(cancel)
 	defer stop()
-	attr, err := f.client.StatPath(ctx, f.volID, f.ref, p)
+	target, err := f.client.VFSReadLink(ctx, f.volID, f.mountID, header.NodeId)
 	if err != nil {
 		return nil, apiErrToStatus(err)
 	}
-	if attr.Kind != "symlink" {
-		return nil, fuse.EINVAL
+	return []byte(target), fuse.OK
+}
+
+func (f *bowlFS) Link(cancel <-chan struct{}, input *fuse.LinkIn, filename string, out *fuse.EntryOut) fuse.Status {
+	if f.readOnly {
+		return fuse.EROFS
 	}
-	return []byte(attr.SymlinkTarget), fuse.OK
+	ctx, stop := f.reqCtx(cancel)
+	defer stop()
+	attr, err := f.client.VFSLink(ctx, f.volID, f.mountID, api.VFSLinkRequest{
+		Ino:       input.Oldnodeid,
+		NewParent: input.NodeId,
+		NewName:   filename,
+	})
+	if err != nil {
+		return apiErrToStatus(err)
+	}
+	f.fillEntryOut(out, attr)
+	return fuse.OK
 }
 
 func (f *bowlFS) Unlink(cancel <-chan struct{}, header *fuse.InHeader, name string) fuse.Status {
 	if f.readOnly {
 		return fuse.EROFS
 	}
-	parentPath, ok := f.pathOf(header.NodeId)
-	if !ok {
-		return fuse.ENOENT
-	}
-	childPath := path.Join(parentPath, name)
 	ctx, stop := f.reqCtx(cancel)
 	defer stop()
-	recursive := false
-	if _, err := f.client.DeletePath(ctx, f.volID, f.branch, childPath, client.PathDeleteOptions{
-		MountID:   f.mountID,
-		Recursive: &recursive,
-		OnlyFile:  true,
-	}); err != nil {
+	if err := f.client.VFSUnlink(ctx, f.volID, f.mountID, header.NodeId, name); err != nil {
 		return apiErrToStatus(err)
 	}
-	f.mu.Lock()
-	f.unlinkPathLocked(childPath)
-	f.mu.Unlock()
 	return fuse.OK
 }
 
@@ -794,24 +634,11 @@ func (f *bowlFS) Rmdir(cancel <-chan struct{}, header *fuse.InHeader, name strin
 	if f.readOnly {
 		return fuse.EROFS
 	}
-	parentPath, ok := f.pathOf(header.NodeId)
-	if !ok {
-		return fuse.ENOENT
-	}
-	childPath := path.Join(parentPath, name)
 	ctx, stop := f.reqCtx(cancel)
 	defer stop()
-	recursive := false
-	if _, err := f.client.DeletePath(ctx, f.volID, f.branch, childPath, client.PathDeleteOptions{
-		MountID:   f.mountID,
-		Recursive: &recursive,
-		OnlyDir:   true,
-	}); err != nil {
+	if err := f.client.VFSRmdir(ctx, f.volID, f.mountID, header.NodeId, name); err != nil {
 		return apiErrToStatus(err)
 	}
-	f.mu.Lock()
-	f.unlinkPathLocked(childPath)
-	f.mu.Unlock()
 	return fuse.OK
 }
 
@@ -819,29 +646,187 @@ func (f *bowlFS) Rename(cancel <-chan struct{}, input *fuse.RenameIn, oldName st
 	if f.readOnly {
 		return fuse.EROFS
 	}
-	if input.Flags != 0 {
+	if input.Flags&^(linuxRenameNoReplace|linuxRenameExchange) != 0 {
 		return fuse.EINVAL
 	}
-	oldParent, ok := f.pathOf(input.NodeId)
-	if !ok {
-		return fuse.ENOENT
+	var flags uint32
+	if input.Flags&linuxRenameNoReplace != 0 {
+		flags |= api.VFSRenameNoReplace
 	}
-	newParent, ok := f.pathOf(input.Newdir)
-	if !ok {
-		return fuse.ENOENT
+	if input.Flags&linuxRenameExchange != 0 {
+		flags |= api.VFSRenameExchange
 	}
-	oldPath := path.Join(oldParent, oldName)
-	newPath := path.Join(newParent, newName)
 	ctx, stop := f.reqCtx(cancel)
 	defer stop()
-	if err := f.client.Rename(ctx, f.volID, api.RenameRequest{
-		Branch:  f.branch,
-		OldPath: oldPath,
-		NewPath: newPath,
-	}, f.mountID); err != nil {
+	if err := f.client.VFSRename(ctx, f.volID, f.mountID, api.VFSRenameRequest{
+		OldParent: input.NodeId,
+		OldName:   oldName,
+		NewParent: input.Newdir,
+		NewName:   newName,
+		Flags:     flags,
+	}); err != nil {
 		return apiErrToStatus(err)
 	}
-	f.renameInoPrefix(oldPath, newPath)
+	return fuse.OK
+}
+
+func (f *bowlFS) GetXAttr(cancel <-chan struct{}, header *fuse.InHeader, attr string, dest []byte) (uint32, fuse.Status) {
+	ctx, stop := f.reqCtx(cancel)
+	defer stop()
+	val, err := f.client.VFSGetXattr(ctx, f.volID, f.mountID, header.NodeId, attr)
+	if err != nil {
+		if apiErr, ok := errors.AsType[*client.APIError](err); ok && apiErr.Code == api.CodeNotFound {
+			return 0, fuse.ENODATA
+		}
+		return 0, apiErrToStatus(err)
+	}
+	if len(dest) == 0 {
+		return uint32(len(val)), fuse.OK
+	}
+	if len(dest) < len(val) {
+		return uint32(len(val)), fuse.ERANGE
+	}
+	copy(dest, val)
+	return uint32(len(val)), fuse.OK
+}
+
+func (f *bowlFS) SetXAttr(cancel <-chan struct{}, input *fuse.SetXAttrIn, attr string, data []byte) fuse.Status {
+	if f.readOnly {
+		return fuse.EROFS
+	}
+	if input.Flags&^(linuxXattrCreate|linuxXattrReplace) != 0 {
+		return fuse.EINVAL
+	}
+	var flags uint32
+	if input.Flags&linuxXattrCreate != 0 {
+		flags |= api.VFSXattrCreate
+	}
+	if input.Flags&linuxXattrReplace != 0 {
+		flags |= api.VFSXattrReplace
+	}
+	ctx, stop := f.reqCtx(cancel)
+	defer stop()
+	if err := f.client.VFSSetXattr(ctx, f.volID, f.mountID, input.NodeId, attr, data, flags); err != nil {
+		if apiErr, ok := errors.AsType[*client.APIError](err); ok && apiErr.Code == api.CodeNotFound {
+			return fuse.ENODATA
+		}
+		return apiErrToStatus(err)
+	}
+	return fuse.OK
+}
+
+func (f *bowlFS) ListXAttr(cancel <-chan struct{}, header *fuse.InHeader, dest []byte) (uint32, fuse.Status) {
+	ctx, stop := f.reqCtx(cancel)
+	defer stop()
+	names, err := f.client.VFSListXattr(ctx, f.volID, f.mountID, header.NodeId)
+	if err != nil {
+		return 0, apiErrToStatus(err)
+	}
+	var buf []byte
+	for _, name := range names {
+		buf = append(buf, name...)
+		buf = append(buf, 0)
+	}
+	if len(dest) == 0 {
+		return uint32(len(buf)), fuse.OK
+	}
+	if len(dest) < len(buf) {
+		return uint32(len(buf)), fuse.ERANGE
+	}
+	copy(dest, buf)
+	return uint32(len(buf)), fuse.OK
+}
+
+func (f *bowlFS) RemoveXAttr(cancel <-chan struct{}, header *fuse.InHeader, attr string) fuse.Status {
+	if f.readOnly {
+		return fuse.EROFS
+	}
+	ctx, stop := f.reqCtx(cancel)
+	defer stop()
+	if err := f.client.VFSRemoveXattr(ctx, f.volID, f.mountID, header.NodeId, attr); err != nil {
+		if apiErr, ok := errors.AsType[*client.APIError](err); ok && apiErr.Code == api.CodeNotFound {
+			return fuse.ENODATA
+		}
+		return apiErrToStatus(err)
+	}
+	return fuse.OK
+}
+
+func (f *bowlFS) GetLk(cancel <-chan struct{}, input *fuse.LkIn, out *fuse.LkOut) fuse.Status {
+	typ, ok := fuseLockType(input.Lk.Typ)
+	if !ok {
+		return fuse.EINVAL
+	}
+	ctx, stop := f.reqCtx(cancel)
+	defer stop()
+	lk, err := f.client.VFSGetlk(ctx, f.volID, f.mountID, api.VFSGetlkRequest{
+		Ino: input.NodeId,
+		Lock: api.VFSPlock{
+			Owner: input.Owner,
+			PID:   input.Lk.Pid,
+			Type:  typ,
+			Start: int64(min(input.Lk.Start, math.MaxInt64)),
+			End:   int64(min(input.Lk.End, math.MaxInt64)),
+		},
+	})
+	if err != nil {
+		return apiErrToStatus(err)
+	}
+	switch lk.Type {
+	case api.VFSLockShared:
+		out.Lk = fuse.FileLock{Start: uint64(lk.Start), End: uint64(lk.End), Typ: syscall.F_RDLCK, Pid: lk.PID}
+	case api.VFSLockExcl:
+		out.Lk = fuse.FileLock{Start: uint64(lk.Start), End: uint64(lk.End), Typ: syscall.F_WRLCK, Pid: lk.PID}
+	default:
+		out.Lk.Typ = syscall.F_UNLCK
+	}
+	return fuse.OK
+}
+
+func (f *bowlFS) SetLk(cancel <-chan struct{}, input *fuse.LkIn) fuse.Status {
+	return f.setLock(cancel, input, false)
+}
+
+func (f *bowlFS) SetLkw(cancel <-chan struct{}, input *fuse.LkIn) fuse.Status {
+	return f.setLock(cancel, input, true)
+}
+
+func (f *bowlFS) setLock(cancel <-chan struct{}, input *fuse.LkIn, block bool) fuse.Status {
+	typ, ok := fuseLockType(input.Lk.Typ)
+	if !ok {
+		return fuse.EINVAL
+	}
+	ctx, stop := f.reqCtx(cancel)
+	defer stop()
+	if input.LkFlags&fuse.LK_FLOCK != 0 {
+		if err := f.client.VFSFlock(ctx, f.volID, f.mountID, api.VFSFlockRequest{
+			Ino:   input.NodeId,
+			Owner: input.Owner,
+			Type:  typ,
+			Block: block,
+		}); err != nil {
+			return apiErrToStatus(err)
+		}
+		return fuse.OK
+	}
+	if err := f.client.VFSSetlk(ctx, f.volID, f.mountID, api.VFSSetlkRequest{
+		Ino: input.NodeId,
+		Lock: api.VFSPlock{
+			Owner: input.Owner,
+			PID:   input.Lk.Pid,
+			Type:  typ,
+			Start: int64(min(input.Lk.Start, math.MaxInt64)),
+			End:   int64(min(input.Lk.End, math.MaxInt64)),
+		},
+		Block: block,
+	}); err != nil {
+		return apiErrToStatus(err)
+	}
+	if typ != api.VFSLockUnlock {
+		f.mu.Lock()
+		f.plockOwners[plockKey{ino: input.NodeId, owner: input.Owner}] = struct{}{}
+		f.mu.Unlock()
+	}
 	return fuse.OK
 }
 
@@ -849,150 +834,68 @@ func (f *bowlFS) Create(cancel <-chan struct{}, input *fuse.CreateIn, name strin
 	if f.readOnly {
 		return fuse.EROFS
 	}
-	parentPath, ok := f.pathOf(input.NodeId)
-	if !ok {
-		return fuse.ENOENT
-	}
-	childPath := path.Join(parentPath, name)
-	mode := input.Mode & 0o7777
-	if mode == 0 {
-		mode = 0o644
-	}
 	ctx, stop := f.reqCtx(cancel)
 	defer stop()
-	mkdirParents := false
-	if _, err := f.client.WriteFile(ctx, f.volID, f.branch, childPath, http.NoBody, client.PathWriteOptions{
-		Mode:         mode,
-		MountID:      f.mountID,
-		MkdirParents: &mkdirParents,
-	}); err != nil {
-		return apiErrToStatus(err)
-	}
-	attr, err := f.client.StatPath(ctx, f.volID, f.ref, childPath)
+	attr, err := f.client.VFSCreate(ctx, f.volID, f.mountID, api.VFSCreateRequest{
+		Parent: input.NodeId,
+		Name:   name,
+		Mode:   input.Mode & 0o7777,
+		UID:    input.Uid,
+		GID:    input.Gid,
+		Excl:   input.Flags&syscall.O_EXCL != 0,
+	})
 	if err != nil {
 		return apiErrToStatus(err)
 	}
-	tmp, err := os.CreateTemp("", "bowl-fuse-*")
-	if err != nil {
-		return fuse.EIO
+	if _, err := f.client.VFSOpen(ctx, f.volID, f.mountID, attr.Ino); err != nil {
+		return apiErrToStatus(err)
 	}
-	ino := f.lookupIno(childPath, true)
-	of := &openFile{
-		ino:      ino,
-		writable: true,
-		tmp:      tmp,
-		hydrated: true,
-		mode:     mode,
-		attr:     attr,
-	}
+
 	f.mu.Lock()
 	fh := f.nextFH
 	f.nextFH++
-	f.files[fh] = of
+	f.openCount[attr.Ino]++
 	f.mu.Unlock()
 
-	f.fillEntryOut(&out.EntryOut, ino, attr)
+	f.fillEntryOut(&out.EntryOut, attr)
 	out.Fh = fh
 	return fuse.OK
 }
 
 func (f *bowlFS) Open(cancel <-chan struct{}, input *fuse.OpenIn, out *fuse.OpenOut) fuse.Status {
-	p, ok := f.pathOf(input.NodeId)
-	if !ok {
-		return fuse.ENOENT
-	}
 	accMode := input.Flags & syscall.O_ACCMODE
 	writable := accMode != syscall.O_RDONLY || input.Flags&syscall.O_TRUNC != 0
 	if writable && f.readOnly {
 		return fuse.EROFS
 	}
-
-	of := &openFile{
-		ino:      input.NodeId,
-		writable: writable,
-	}
-	if writable {
-		ctx, stop := f.reqCtx(cancel)
-		attr, err := f.client.StatPath(ctx, f.volID, f.ref, p)
-		stop()
-		if err != nil {
-			return apiErrToStatus(err)
-		}
-		tmp, err := os.CreateTemp("", "bowl-fuse-*")
-		if err != nil {
-			return fuse.EIO
-		}
-		of.tmp = tmp
-		of.mode = attr.Mode
-		of.attr = attr
-		if input.Flags&syscall.O_TRUNC != 0 {
-			of.hydrated = true
-			of.dirty = true
-			of.attr.Size = 0
-		}
-	} else {
-		if f.isCommit {
-			out.OpenFlags = fuse.FOPEN_KEEP_CACHE
-		} else if f.readOnly {
-			out.OpenFlags = fuse.FOPEN_DIRECT_IO
-		}
+	ctx, stop := f.reqCtx(cancel)
+	defer stop()
+	if _, err := f.client.VFSOpen(ctx, f.volID, f.mountID, input.NodeId); err != nil {
+		return apiErrToStatus(err)
 	}
 
 	f.mu.Lock()
 	fh := f.nextFH
 	f.nextFH++
-	f.files[fh] = of
+	f.openCount[input.NodeId]++
 	f.mu.Unlock()
+
 	out.Fh = fh
+	if f.isCommit {
+		out.OpenFlags = fuse.FOPEN_KEEP_CACHE
+	} else if f.readOnly {
+		out.OpenFlags = fuse.FOPEN_DIRECT_IO
+	}
 	return fuse.OK
 }
 
-func (f *bowlFS) ensureHydratedLocked(ctx context.Context, of *openFile) error {
-	if of.hydrated {
-		return nil
-	}
-	p, ok := f.pathOf(of.ino)
-	if !ok {
-		of.hydrated = true
-		return nil
-	}
-	rc, err := f.client.ReadFile(ctx, f.volID, f.ref, p)
-	if err != nil {
-		return err
-	}
-	_, copyErr := io.Copy(of.tmp, rc)
-	_ = rc.Close()
-	if copyErr != nil {
-		return copyErr
-	}
-	of.hydrated = true
-	return nil
-}
-
 func (f *bowlFS) Read(cancel <-chan struct{}, input *fuse.ReadIn, buf []byte) (fuse.ReadResult, fuse.Status) {
-	of := f.getFile(input.Fh)
-	if of == nil {
-		return nil, fuse.EBADF
-	}
-
-	of.mu.Lock()
-	if of.writable && of.hydrated && of.tmp != nil {
-		n, err := of.tmp.ReadAt(buf, int64(input.Offset))
-		of.mu.Unlock()
-		if err != nil && !errors.Is(err, io.EOF) {
-			return nil, fuse.EIO
-		}
-		return fuse.ReadResultData(buf[:n]), fuse.OK
-	}
-	of.mu.Unlock()
-
-	p, ok := f.pathOf(input.NodeId)
-	if !ok {
-		return nil, fuse.ENOENT
-	}
 	ctx, stop := f.reqCtx(cancel)
 	defer stop()
-	data, err := f.client.ReadFileRange(ctx, f.volID, f.ref, p, int64(input.Offset), int64(len(buf)))
+	if st := f.flushIno(ctx, input.NodeId); !st.Ok() {
+		return nil, st
+	}
+	data, err := f.client.VFSReadData(ctx, f.volID, f.mountID, input.NodeId, int64(input.Offset), int64(len(buf)))
 	if err != nil {
 		return nil, apiErrToStatus(err)
 	}
@@ -1003,114 +906,90 @@ func (f *bowlFS) Write(cancel <-chan struct{}, input *fuse.WriteIn, data []byte)
 	if f.readOnly {
 		return 0, fuse.EROFS
 	}
-	of := f.getFile(input.Fh)
-	if of == nil || !of.writable || of.tmp == nil {
-		return 0, fuse.EBADF
+	if len(data) == 0 {
+		return 0, fuse.OK
 	}
 
-	ctx, stop := f.reqCtx(cancel)
-	defer stop()
+	db := f.getDirtyBuf(input.NodeId, true)
+	db.mu.Lock()
+	defer db.mu.Unlock()
 
-	of.mu.Lock()
-	defer of.mu.Unlock()
-	if err := f.ensureHydratedLocked(ctx, of); err != nil {
-		return 0, apiErrToStatus(err)
+	db.put(int64(input.Offset), data)
+	if db.totalBytes >= writeBufFlushSize {
+		ctx, stop := f.reqCtx(cancel)
+		defer stop()
+		if st := f.flushLocked(ctx, input.NodeId, db); !st.Ok() {
+			return 0, st
+		}
 	}
-	n, err := of.tmp.WriteAt(data, int64(input.Offset))
-	if err != nil {
-		return 0, fuse.EIO
-	}
-	of.dirty = true
-	if end := int64(input.Offset) + int64(n); end > of.attr.Size {
-		of.attr.Size = end
-	}
-	return uint32(n), fuse.OK
-}
-
-func (f *bowlFS) flushHandle(ctx context.Context, of *openFile) fuse.Status {
-	of.mu.Lock()
-	defer of.mu.Unlock()
-	if !of.writable || !of.dirty || of.unlinked || of.tmp == nil {
-		return fuse.OK
-	}
-	p, ok := f.pathOf(of.ino)
-	if !ok {
-		of.unlinked = true
-		of.dirty = false
-		return fuse.OK
-	}
-	if _, err := of.tmp.Seek(0, io.SeekStart); err != nil {
-		return fuse.EIO
-	}
-	mkdirParents := false
-	if _, err := f.client.WriteFile(ctx, f.volID, f.branch, p, of.tmp, client.PathWriteOptions{
-		Mode:         of.mode,
-		MountID:      f.mountID,
-		MkdirParents: &mkdirParents,
-	}); err != nil {
-		return apiErrToStatus(err)
-	}
-	of.dirty = false
-	return fuse.OK
+	return uint32(len(data)), fuse.OK
 }
 
 func (f *bowlFS) Flush(cancel <-chan struct{}, input *fuse.FlushIn) fuse.Status {
-	of := f.getFile(input.Fh)
-	if of == nil {
-		return fuse.OK
-	}
 	ctx, stop := f.reqCtx(cancel)
 	defer stop()
-	return f.flushHandle(ctx, of)
+	if st := f.flushIno(ctx, input.NodeId); !st.Ok() {
+		return st
+	}
+	if !f.readOnly && input.LockOwner != 0 {
+		key := plockKey{ino: input.NodeId, owner: input.LockOwner}
+		f.mu.Lock()
+		_, hasPlock := f.plockOwners[key]
+		delete(f.plockOwners, key)
+		f.mu.Unlock()
+		if hasPlock {
+			if err := f.client.VFSSetlk(ctx, f.volID, f.mountID, api.VFSSetlkRequest{
+				Ino:  input.NodeId,
+				Lock: api.VFSPlock{Owner: input.LockOwner, Type: api.VFSLockUnlock, Start: 0, End: math.MaxInt64},
+			}); err != nil {
+				return apiErrToStatus(err)
+			}
+		}
+	}
+	return fuse.OK
 }
 
 func (f *bowlFS) Fsync(cancel <-chan struct{}, input *fuse.FsyncIn) fuse.Status {
-	of := f.getFile(input.Fh)
-	if of == nil {
-		return fuse.OK
-	}
 	ctx, stop := f.reqCtx(cancel)
 	defer stop()
-	return f.flushHandle(ctx, of)
+	return f.flushIno(ctx, input.NodeId)
 }
 
 func (f *bowlFS) Release(_ <-chan struct{}, input *fuse.ReleaseIn) {
-	f.mu.Lock()
-	of := f.files[input.Fh]
-	delete(f.files, input.Fh)
-	f.mu.Unlock()
-	if of == nil {
-		return
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), mountCleanupTimeout)
-	_ = f.flushHandle(ctx, of)
-	cancel()
+	defer cancel()
 
-	of.mu.Lock()
-	if of.tmp != nil {
-		name := of.tmp.Name()
-		_ = of.tmp.Close()
-		_ = os.Remove(name)
-		of.tmp = nil
+	_ = f.flushIno(ctx, input.NodeId)
+	if !f.readOnly && input.ReleaseFlags&fuse.FUSE_RELEASE_FLOCK_UNLOCK != 0 {
+		_ = f.client.VFSFlock(ctx, f.volID, f.mountID, api.VFSFlockRequest{
+			Ino:   input.NodeId,
+			Owner: input.LockOwner,
+			Type:  api.VFSLockUnlock,
+		})
 	}
-	of.mu.Unlock()
+	_ = f.client.VFSRelease(ctx, f.volID, f.mountID, input.NodeId)
+
+	f.mu.Lock()
+	if f.openCount[input.NodeId] <= 1 {
+		delete(f.openCount, input.NodeId)
+		delete(f.wbufs, input.NodeId)
+	} else {
+		f.openCount[input.NodeId]--
+	}
+	f.mu.Unlock()
 }
 
 func (f *bowlFS) OpenDir(cancel <-chan struct{}, input *fuse.OpenIn, out *fuse.OpenOut) fuse.Status {
-	dirPath, ok := f.pathOf(input.NodeId)
-	if !ok {
-		return fuse.ENOENT
-	}
 	ctx, stop := f.reqCtx(cancel)
 	defer stop()
-	entries, err := f.client.ReadDir(ctx, f.volID, f.ref, dirPath)
+	entries, err := f.client.VFSReadDir(ctx, f.volID, f.mountID, input.NodeId, true)
 	if err != nil {
 		return apiErrToStatus(err)
 	}
 	f.mu.Lock()
 	fh := f.nextFH
 	f.nextFH++
-	f.dirs[fh] = &openDir{dirPath: dirPath, entries: entries}
+	f.dirs[fh] = entries
 	f.mu.Unlock()
 	out.Fh = fh
 	return fuse.OK
@@ -1118,19 +997,17 @@ func (f *bowlFS) OpenDir(cancel <-chan struct{}, input *fuse.OpenIn, out *fuse.O
 
 func (f *bowlFS) ReadDir(_ <-chan struct{}, input *fuse.ReadIn, out *fuse.DirEntryList) fuse.Status {
 	f.mu.Lock()
-	od := f.dirs[input.Fh]
+	entries, ok := f.dirs[input.Fh]
 	f.mu.Unlock()
-	if od == nil {
+	if !ok {
 		return fuse.EBADF
 	}
-	for i := int(input.Offset); i < len(od.entries); i++ {
-		e := od.entries[i]
-		childPath := path.Join(od.dirPath, e.Name)
-		ino := f.lookupIno(childPath, false)
+	for i := int(input.Offset); i < len(entries); i++ {
+		e := entries[i]
 		if !out.AddDirEntry(fuse.DirEntry{
 			Name: e.Name,
-			Ino:  ino,
-			Mode: fuseMode(e.Kind, e.Mode),
+			Ino:  e.Ino,
+			Mode: fuseMode(e.Kind, e.Attr.Mode),
 			Off:  uint64(i + 1),
 		}) {
 			break
@@ -1141,35 +1018,23 @@ func (f *bowlFS) ReadDir(_ <-chan struct{}, input *fuse.ReadIn, out *fuse.DirEnt
 
 func (f *bowlFS) ReadDirPlus(_ <-chan struct{}, input *fuse.ReadIn, out *fuse.DirEntryList) fuse.Status {
 	f.mu.Lock()
-	od := f.dirs[input.Fh]
+	entries, ok := f.dirs[input.Fh]
 	f.mu.Unlock()
-	if od == nil {
+	if !ok {
 		return fuse.EBADF
 	}
-	for i := int(input.Offset); i < len(od.entries); i++ {
-		e := od.entries[i]
-		childPath := path.Join(od.dirPath, e.Name)
-		ino := f.lookupIno(childPath, true)
+	for i := int(input.Offset); i < len(entries); i++ {
+		e := entries[i]
 		eo := out.AddDirLookupEntry(fuse.DirEntry{
 			Name: e.Name,
-			Ino:  ino,
-			Mode: fuseMode(e.Kind, e.Mode),
+			Ino:  e.Ino,
+			Mode: fuseMode(e.Kind, e.Attr.Mode),
 			Off:  uint64(i + 1),
 		})
 		if eo == nil {
-			f.Forget(ino, 1)
 			break
 		}
-		f.fillEntryOut(eo, ino, api.FileAttrInfo{
-			Kind:          e.Kind,
-			Mode:          e.Mode,
-			UID:           e.UID,
-			GID:           e.GID,
-			Size:          e.Size,
-			Mtime:         e.Mtime,
-			Ctime:         e.Ctime,
-			SymlinkTarget: e.SymlinkTarget,
-		})
+		f.fillEntryOut(eo, *e.Attr)
 	}
 	return fuse.OK
 }
@@ -1199,23 +1064,27 @@ func (f *bowlFS) StatFs(_ <-chan struct{}, _ *fuse.InHeader, out *fuse.StatfsOut
 	return fuse.OK
 }
 
+func fuseLockType(typ uint32) (uint8, bool) {
+	switch typ {
+	case syscall.F_UNLCK:
+		return api.VFSLockUnlock, true
+	case syscall.F_RDLCK:
+		return api.VFSLockShared, true
+	case syscall.F_WRLCK:
+		return api.VFSLockExcl, true
+	default:
+		return 0, false
+	}
+}
+
 func fuseMode(kind string, perm uint32) uint32 {
 	p := perm & 0o7777
 	switch kind {
 	case "dir":
-		if p == 0 {
-			p = 0o755
-		}
 		return syscall.S_IFDIR | p
 	case "symlink":
-		if p == 0 {
-			p = 0o777
-		}
 		return syscall.S_IFLNK | p
 	default:
-		if p == 0 {
-			p = 0o644
-		}
 		return syscall.S_IFREG | p
 	}
 }
@@ -1228,42 +1097,28 @@ func apiErrToStatus(err error) fuse.Status {
 	if !ok {
 		return fuse.EIO
 	}
-	if apiErr.StatusCode == http.StatusRequestEntityTooLarge || apiErr.Code == api.CodeQuotaExceeded {
-		return fuse.Status(syscall.ENOSPC)
-	}
-	msg := strings.ToLower(apiErr.Message)
 	switch apiErr.Code {
 	case api.CodeNotFound:
 		return fuse.ENOENT
 	case api.CodeAlreadyExists:
 		return fuse.Status(syscall.EEXIST)
-	case api.CodeMountActive:
+	case api.CodeNotDir:
+		return fuse.ENOTDIR
+	case api.CodeIsDir:
+		return fuse.EISDIR
+	case api.CodeNotEmpty:
+		return fuse.Status(syscall.ENOTEMPTY)
+	case api.CodeWouldBlock:
+		return fuse.Status(syscall.EAGAIN)
+	case api.CodeReadOnly:
+		return fuse.EROFS
+	case api.CodeQuotaExceeded:
+		return fuse.Status(syscall.ENOSPC)
+	case api.CodeMountActive, api.CodeConflict:
 		return fuse.EBUSY
 	case api.CodeForbidden:
 		return fuse.EACCES
-	case api.CodeConflict:
-		if strings.Contains(msg, "not empty") {
-			return fuse.Status(syscall.ENOTEMPTY)
-		}
-		return fuse.EBUSY
 	case api.CodeInvalidInput:
-		switch {
-		case strings.Contains(msg, "not a directory"):
-			return fuse.ENOTDIR
-		case strings.Contains(msg, "is a directory"):
-			return fuse.EISDIR
-		default:
-			return fuse.EINVAL
-		}
-	}
-	switch apiErr.StatusCode {
-	case http.StatusNotFound:
-		return fuse.ENOENT
-	case http.StatusForbidden:
-		return fuse.EACCES
-	case http.StatusConflict:
-		return fuse.EBUSY
-	case http.StatusBadRequest:
 		return fuse.EINVAL
 	default:
 		return fuse.EIO

@@ -106,8 +106,6 @@ export BOWL_DATABASE_URL="postgres://bowl:bowl@127.0.0.1:5432/bowl?sslmode=disab
 
 ## 更多资料
 
-- [Architecture/README.md](./Architecture/README.md) — 内部模块依赖图（严格 DAG）与边界说明（EN）
-- [Architecture/layer-spec.md](./Architecture/layer-spec.md) — `bowl.layer/v1` OCI 1.1 Layer 权威规范（EN）
 - [openapi.yaml](./openapi.yaml) — 控制面 `/v1/` HTTP API 的 OpenAPI 3.1 规范
 - [bowl.example.yaml](./bowl.example.yaml) — `bowld` 与 `bowl` 共用的完整统一配置模板
 - [tests/benchmark/README_ZH.md](./tests/benchmark/README_ZH.md) — 历史基准测试方法与报告（[English](./tests/benchmark/README.md)）

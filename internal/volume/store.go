@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -14,9 +13,12 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/starsrc/bowl/pkg/idval"
 	"github.com/starsrc/bowl/internal/objectstore"
+	"github.com/starsrc/bowl/internal/vfs"
 	"github.com/starsrc/bowl/internal/volume/metadata"
+	"github.com/starsrc/bowl/internal/volume/metadata/sqlcgen"
+	"github.com/starsrc/bowl/pkg/idval"
+	"github.com/starsrc/bowl/pkg/pg"
 )
 
 const (
@@ -82,16 +84,53 @@ type Quota struct {
 type Options struct {
 	DB              *pgxpool.Pool
 	Objects         *objectstore.Store
+	VFS             *vfs.Store
 	DefaultMaxBytes int64
+}
+
+type MountVFSBinding struct {
+	WorkspaceID vfs.WorkspaceID
+	SessionID   vfs.SessionID
+	ReadOnly    bool
 }
 
 type Store struct {
 	db              *pgxpool.Pool
 	objects         *objectstore.Store
+	vfs             *vfs.Store
 	defaultMaxBytes int64
-	pinMu           sync.Mutex
-	pinnedObjects   map[objectstore.ObjectKey]int
-	deferredDeletes map[objectstore.ObjectKey]struct{}
+}
+
+type snapshotLoader struct{}
+
+func NewSnapshotLoader() vfs.SnapshotLoader {
+	return snapshotLoader{}
+}
+
+func (snapshotLoader) LoadDir(ctx context.Context, tx pgx.Tx, nodeHash string) ([]vfs.SnapshotEntry, error) {
+	node, err := loadTreeNode(ctx, sqlcgen.New(tx), nodeHash, nil)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]vfs.SnapshotEntry, len(node.Entries))
+	for i, e := range node.Entries {
+		out[i] = vfs.SnapshotEntry{
+			Name:          e.Name,
+			Kind:          vfs.Kind(e.Kind),
+			Mode:          e.Mode,
+			UID:           e.UID,
+			GID:           e.GID,
+			Size:          e.Size,
+			MtimeNs:       e.MtimeNs,
+			CtimeNs:       e.CtimeNs,
+			SymlinkTarget: e.SymlinkTarget,
+			ContentHash:   e.ContentHash,
+			Extents:       e.Extents,
+			Xattrs:        e.Xattrs,
+			NodeHash:      e.NodeHash,
+		}
+	}
+	return out, nil
 }
 
 func New(ctx context.Context, opts Options) (*Store, error) {
@@ -100,6 +139,9 @@ func New(ctx context.Context, opts Options) (*Store, error) {
 	}
 	if opts.Objects == nil {
 		return nil, fmt.Errorf("%w: Objects must not be nil", ErrInvalidInput)
+	}
+	if opts.VFS == nil {
+		return nil, fmt.Errorf("%w: VFS must not be nil", ErrInvalidInput)
 	}
 	if opts.DefaultMaxBytes < 0 {
 		return nil, fmt.Errorf("%w: DefaultMaxBytes must not be negative", ErrInvalidInput)
@@ -114,14 +156,47 @@ func New(ctx context.Context, opts Options) (*Store, error) {
 	return &Store{
 		db:              opts.DB,
 		objects:         opts.Objects,
+		vfs:             opts.VFS,
 		defaultMaxBytes: defaultMaxBytes,
-		pinnedObjects:   make(map[objectstore.ObjectKey]int),
-		deferredDeletes: make(map[objectstore.ObjectKey]struct{}),
 	}, nil
 }
 
 func (s *Store) Close() error {
 	return nil
+}
+
+func (s *Store) ResolveMountVFS(ctx context.Context, volID VolumeID, mountID MountID) (MountVFSBinding, error) {
+	if err := ValidateVolumeID(volID); err != nil {
+		return MountVFSBinding{}, err
+	}
+	if mountID == "" {
+		return MountVFSBinding{}, fmt.Errorf("%w: mount id must not be empty", ErrInvalidInput)
+	}
+	var row sqlcgen.GetMountWithBranchWorkspaceRow
+	if err := pg.ReadTx(ctx, s.db, func(tx pgx.Tx) error {
+		var err error
+		row, err = sqlcgen.New(tx).GetMountWithBranchWorkspace(ctx, sqlcgen.GetMountWithBranchWorkspaceParams{
+			ID:          string(mountID),
+			VolumeID:    string(volID),
+			ExpiresAtNs: time.Now().UTC().UnixNano(),
+		})
+		return mapNotFoundErr(err)
+	}); err != nil {
+		return MountVFSBinding{}, err
+	}
+	if row.WorkspaceID == "" {
+		return MountVFSBinding{}, ErrNotFound
+	}
+	ro := MountMode(row.Mode) == MountModeRO
+	var sid vfs.SessionID
+	if !ro {
+		sid = vfs.SessionID(row.ID)
+	}
+	return MountVFSBinding{
+		WorkspaceID: vfs.WorkspaceID(row.WorkspaceID),
+		SessionID:   sid,
+		ReadOnly:    ro,
+	}, nil
 }
 
 func ValidateVolumeID(id VolumeID) error {
@@ -160,29 +235,6 @@ func mapNotFoundErr(err error) error {
 func checkQuota(maxBytes, maxFiles, bytes, files int64) error {
 	if (maxBytes > 0 && bytes > maxBytes) || (maxFiles > 0 && files > maxFiles) {
 		return ErrQuotaExceeded
-	}
-	return nil
-}
-
-func (s *Store) deleteObjects(ctx context.Context, keys []string) error {
-	if len(keys) == 0 {
-		return nil
-	}
-	var immediate []objectstore.ObjectKey
-	s.pinMu.Lock()
-	for _, raw := range keys {
-		k := objectstore.ObjectKey(raw)
-		if s.pinnedObjects[k] > 0 {
-			s.deferredDeletes[k] = struct{}{}
-			continue
-		}
-		immediate = append(immediate, k)
-	}
-	s.pinMu.Unlock()
-	for _, k := range immediate {
-		if err := s.objects.Delete(ctx, k); err != nil {
-			return err
-		}
 	}
 	return nil
 }

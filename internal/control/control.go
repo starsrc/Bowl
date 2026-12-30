@@ -20,9 +20,10 @@ import (
 	"github.com/starsrc/bowl/internal/env"
 	"github.com/starsrc/bowl/internal/layer"
 	"github.com/starsrc/bowl/internal/objectstore"
+	"github.com/starsrc/bowl/internal/vfs"
+	"github.com/starsrc/bowl/internal/volume"
 	"github.com/starsrc/bowl/pkg/obs"
 	"github.com/starsrc/bowl/pkg/version"
-	"github.com/starsrc/bowl/internal/volume"
 )
 
 const (
@@ -30,10 +31,14 @@ const (
 	maxJSONBodyBytes  = 16 << 20
 )
 
-var ErrInvalidInput = errors.New("control: invalid input")
+var (
+	ErrInvalidInput  = errors.New("control: invalid input")
+	errReadOnlyMount = errors.New("control: read-only mount")
+)
 
 type Options struct {
 	DB      *pgxpool.Pool
+	VFS     *vfs.Store
 	Volumes *volume.Store
 	Layers  *layer.Store
 	Envs    *env.Store
@@ -42,6 +47,7 @@ type Options struct {
 
 type Service struct {
 	db          *pgxpool.Pool
+	vfs         *vfs.Store
 	volumes     *volume.Store
 	layers      *layer.Store
 	envs        *env.Store
@@ -50,11 +56,12 @@ type Service struct {
 }
 
 func New(opts Options) (*Service, error) {
-	if opts.DB == nil || opts.Volumes == nil || opts.Layers == nil || opts.Envs == nil || opts.Logger == nil {
-		return nil, fmt.Errorf("%w: DB, Volumes, Layers, Envs, and Logger are required", ErrInvalidInput)
+	if opts.DB == nil || opts.VFS == nil || opts.Volumes == nil || opts.Layers == nil || opts.Envs == nil || opts.Logger == nil {
+		return nil, fmt.Errorf("%w: DB, VFS, Volumes, Layers, Envs, and Logger are required", ErrInvalidInput)
 	}
 	return &Service{
 		db:          opts.DB,
+		vfs:         opts.VFS,
 		volumes:     opts.Volumes,
 		layers:      opts.Layers,
 		envs:        opts.Envs,
@@ -97,6 +104,7 @@ func (s *Service) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/volumes/{id}/fs/ls", s.handleReadDir)
 	mux.HandleFunc("GET /v1/volumes/{id}/fs/file", s.handleReadFile)
 	mux.HandleFunc("PUT /v1/volumes/{id}/fs/file", s.handleWriteFile)
+	mux.HandleFunc("PATCH /v1/volumes/{id}/fs/file", s.handleWriteFileAt)
 	mux.HandleFunc("DELETE /v1/volumes/{id}/fs/path", s.handleDeletePath)
 	mux.HandleFunc("POST /v1/volumes/{id}/fs/mkdir", s.handleMkdir)
 	mux.HandleFunc("POST /v1/volumes/{id}/fs/symlink", s.handleSymlink)
@@ -107,6 +115,31 @@ func (s *Service) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/volumes/{id}/mounts", s.handleListMounts)
 	mux.HandleFunc("POST /v1/volumes/{id}/mounts/{mount_id}/heartbeat", s.handleHeartbeatMount)
 	mux.HandleFunc("DELETE /v1/volumes/{id}/mounts/{mount_id}", s.handleReleaseMount)
+
+	mux.HandleFunc("GET /v1/volumes/{id}/vfs/lookup", s.handleVFSLookup)
+	mux.HandleFunc("GET /v1/volumes/{id}/vfs/attr", s.handleVFSGetAttr)
+	mux.HandleFunc("PATCH /v1/volumes/{id}/vfs/attr", s.handleVFSSetAttr)
+	mux.HandleFunc("GET /v1/volumes/{id}/vfs/readdir", s.handleVFSReadDir)
+	mux.HandleFunc("POST /v1/volumes/{id}/vfs/create", s.handleVFSCreate)
+	mux.HandleFunc("POST /v1/volumes/{id}/vfs/mkdir", s.handleVFSMkdir)
+	mux.HandleFunc("POST /v1/volumes/{id}/vfs/symlink", s.handleVFSSymlink)
+	mux.HandleFunc("POST /v1/volumes/{id}/vfs/link", s.handleVFSLink)
+	mux.HandleFunc("POST /v1/volumes/{id}/vfs/rename", s.handleVFSRename)
+	mux.HandleFunc("POST /v1/volumes/{id}/vfs/unlink", s.handleVFSUnlink)
+	mux.HandleFunc("POST /v1/volumes/{id}/vfs/rmdir", s.handleVFSRmdir)
+	mux.HandleFunc("GET /v1/volumes/{id}/vfs/readlink", s.handleVFSReadLink)
+	mux.HandleFunc("GET /v1/volumes/{id}/vfs/xattr", s.handleVFSGetXattr)
+	mux.HandleFunc("PUT /v1/volumes/{id}/vfs/xattr", s.handleVFSSetXattr)
+	mux.HandleFunc("DELETE /v1/volumes/{id}/vfs/xattr", s.handleVFSRemoveXattr)
+	mux.HandleFunc("GET /v1/volumes/{id}/vfs/xattrs", s.handleVFSListXattr)
+	mux.HandleFunc("POST /v1/volumes/{id}/vfs/flock", s.handleVFSFlock)
+	mux.HandleFunc("POST /v1/volumes/{id}/vfs/getlk", s.handleVFSGetlk)
+	mux.HandleFunc("POST /v1/volumes/{id}/vfs/setlk", s.handleVFSSetlk)
+	mux.HandleFunc("POST /v1/volumes/{id}/vfs/open", s.handleVFSOpen)
+	mux.HandleFunc("POST /v1/volumes/{id}/vfs/release", s.handleVFSRelease)
+	mux.HandleFunc("GET /v1/volumes/{id}/vfs/data", s.handleVFSReadData)
+	mux.HandleFunc("PUT /v1/volumes/{id}/vfs/data", s.handleVFSWriteData)
+	mux.HandleFunc("PATCH /v1/volumes/{id}/vfs/data", s.handleVFSWriteRanges)
 
 	mux.HandleFunc("POST /v1/layers/pull", s.handlePullLayer)
 	mux.HandleFunc("POST /v1/layers/push", s.handlePushLayer)
@@ -220,11 +253,25 @@ func mapError(err error) (int, api.ErrorBody) {
 	}
 
 	switch {
+	case errors.Is(err, errReadOnlyMount):
+		return http.StatusForbidden, api.ErrorBody{Code: api.CodeReadOnly, Message: err.Error()}
+	case errors.Is(err, vfs.ErrNotDir):
+		return http.StatusBadRequest, api.ErrorBody{Code: api.CodeNotDir, Message: err.Error()}
+	case errors.Is(err, vfs.ErrIsDir):
+		return http.StatusBadRequest, api.ErrorBody{Code: api.CodeIsDir, Message: err.Error()}
+	case errors.Is(err, vfs.ErrNotEmpty):
+		return http.StatusConflict, api.ErrorBody{Code: api.CodeNotEmpty, Message: err.Error()}
+	case errors.Is(err, vfs.ErrWouldBlock):
+		return http.StatusLocked, api.ErrorBody{Code: api.CodeWouldBlock, Message: err.Error()}
+	case errors.Is(err, vfs.ErrSessionClosed):
+		return http.StatusGone, api.ErrorBody{Code: api.CodeSessionClosed, Message: err.Error()}
 	case errors.Is(err, volume.ErrMountActive):
 		return http.StatusConflict, api.ErrorBody{Code: api.CodeMountActive, Message: err.Error()}
-	case errors.Is(err, volume.ErrQuotaExceeded):
+	case errors.Is(err, volume.ErrQuotaExceeded),
+		errors.Is(err, vfs.ErrQuotaExceeded):
 		return http.StatusRequestEntityTooLarge, api.ErrorBody{Code: api.CodeQuotaExceeded, Message: err.Error()}
 	case errors.Is(err, volume.ErrAlreadyExists),
+		errors.Is(err, vfs.ErrAlreadyExists),
 		errors.Is(err, env.ErrAlreadyExists):
 		return http.StatusConflict, api.ErrorBody{Code: api.CodeAlreadyExists, Message: err.Error()}
 	case errors.Is(err, volume.ErrIntegrityMismatch),
@@ -241,6 +288,7 @@ func mapError(err error) (int, api.ErrorBody) {
 	case errors.Is(err, volume.ErrProtectedBranch):
 		return http.StatusForbidden, api.ErrorBody{Code: api.CodeForbidden, Message: err.Error()}
 	case errors.Is(err, volume.ErrNotFound),
+		errors.Is(err, vfs.ErrNotFound),
 		errors.Is(err, layer.ErrNotFound),
 		errors.Is(err, env.ErrNotFound),
 		errors.Is(err, objectstore.ErrNotFound):
@@ -251,6 +299,7 @@ func mapError(err error) (int, api.ErrorBody) {
 		errors.Is(err, env.ErrConflict):
 		return http.StatusConflict, api.ErrorBody{Code: api.CodeConflict, Message: err.Error()}
 	case errors.Is(err, ErrInvalidInput),
+		errors.Is(err, vfs.ErrInvalidInput),
 		errors.Is(err, volume.ErrInvalidInput),
 		errors.Is(err, layer.ErrInvalidInput),
 		errors.Is(err, env.ErrInvalidInput),

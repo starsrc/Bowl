@@ -19,9 +19,10 @@ import (
 	"github.com/starsrc/bowl/internal/env"
 	"github.com/starsrc/bowl/internal/layer"
 	"github.com/starsrc/bowl/internal/objectstore"
+	"github.com/starsrc/bowl/internal/vfs"
+	"github.com/starsrc/bowl/internal/volume"
 	"github.com/starsrc/bowl/pkg/obs"
 	"github.com/starsrc/bowl/pkg/pg/pgtest"
-	"github.com/starsrc/bowl/internal/volume"
 )
 
 func newTestServer(t *testing.T, logOut io.Writer) (*control.Service, *client.Client, string) {
@@ -33,7 +34,11 @@ func newTestServer(t *testing.T, logOut io.Writer) (*control.Service, *client.Cl
 	if err != nil {
 		t.Fatalf("objectstore.New: %v", err)
 	}
-	vols, err := volume.New(t.Context(), volume.Options{DB: pool, Objects: objs})
+	vfsStore, err := vfs.New(t.Context(), vfs.Options{DB: pool, Objects: objs, Loader: volume.NewSnapshotLoader()})
+	if err != nil {
+		t.Fatalf("vfs.New: %v", err)
+	}
+	vols, err := volume.New(t.Context(), volume.Options{DB: pool, Objects: objs, VFS: vfsStore})
 	if err != nil {
 		t.Fatalf("volume.New: %v", err)
 	}
@@ -58,6 +63,7 @@ func newTestServer(t *testing.T, logOut io.Writer) (*control.Service, *client.Cl
 
 	svc, err := control.New(control.Options{
 		DB:      pool,
+		VFS:     vfsStore,
 		Volumes: vols,
 		Layers:  layers,
 		Envs:    envs,
@@ -302,5 +308,223 @@ compat:
 	}
 	if res, err := cli.PruneLayers(ctx); err != nil || res.DeletedArtifacts < 1 {
 		t.Fatalf("PruneLayers = %+v, err=%v", res, err)
+	}
+}
+
+func TestVFSMountEndpoints(t *testing.T) {
+	ctx := t.Context()
+	_, cli, _ := newTestServer(t, nil)
+
+	created, err := cli.CreateVolume(ctx, api.CreateVolumeRequest{Name: "vfs-api"})
+	if err != nil {
+		t.Fatalf("CreateVolume: %v", err)
+	}
+	volID := created.Volume.ID
+
+	m, err := cli.AcquireMount(ctx, volID, api.AcquireMountRequest{Branch: "main", Mode: "rw"})
+	if err != nil {
+		t.Fatalf("AcquireMount RW: %v", err)
+	}
+
+	dir, err := cli.VFSMkdir(ctx, volID, m.ID, api.VFSMkdirRequest{Parent: 1, Name: "work", Mode: 0o755})
+	if err != nil || dir.Kind != "dir" {
+		t.Fatalf("VFSMkdir: %+v err=%v", dir, err)
+	}
+	file, err := cli.VFSCreate(ctx, volID, m.ID, api.VFSCreateRequest{Parent: dir.Ino, Name: "a.txt", Mode: 0o644, Excl: true})
+	if err != nil || file.Kind != "regular" {
+		t.Fatalf("VFSCreate: %+v err=%v", file, err)
+	}
+	if _, err := cli.VFSWriteData(ctx, volID, m.ID, file.Ino, 0, strings.NewReader("hello world")); err != nil {
+		t.Fatalf("VFSWriteData: %v", err)
+	}
+	if got, err := cli.VFSReadData(ctx, volID, m.ID, file.Ino, 6, 5); err != nil || string(got) != "world" {
+		t.Fatalf("VFSReadData = %q, err=%v", got, err)
+	}
+	newMode := uint32(0o600)
+	if attr, err := cli.VFSSetAttr(ctx, volID, m.ID, file.Ino, api.VFSSetAttrRequest{Mode: &newMode}); err != nil || attr.Mode != 0o600 {
+		t.Fatalf("VFSSetAttr = %+v, err=%v", attr, err)
+	}
+
+	if linked, err := cli.VFSLink(ctx, volID, m.ID, api.VFSLinkRequest{Ino: file.Ino, NewParent: dir.Ino, NewName: "b.txt"}); err != nil || linked.Nlink != 2 {
+		t.Fatalf("VFSLink = %+v, err=%v", linked, err)
+	}
+	sym, err := cli.VFSSymlink(ctx, volID, m.ID, api.VFSSymlinkRequest{Parent: dir.Ino, Name: "sym", Target: "b.txt"})
+	if err != nil {
+		t.Fatalf("VFSSymlink: %v", err)
+	}
+	if target, err := cli.VFSReadLink(ctx, volID, m.ID, sym.Ino); err != nil || target != "b.txt" {
+		t.Fatalf("VFSReadLink = %q, err=%v", target, err)
+	}
+	if err := cli.VFSRename(ctx, volID, m.ID, api.VFSRenameRequest{
+		OldParent: dir.Ino, OldName: "b.txt", NewParent: dir.Ino, NewName: "final.txt", Flags: api.VFSRenameNoReplace,
+	}); err != nil {
+		t.Fatalf("VFSRename: %v", err)
+	}
+	if entries, err := cli.VFSReadDir(ctx, volID, m.ID, dir.Ino, true); err != nil || len(entries) != 3 {
+		t.Fatalf("VFSReadDir = %+v, err=%v", entries, err)
+	}
+
+	if err := cli.VFSSetXattr(ctx, volID, m.ID, file.Ino, "user.k", []byte("val"), api.VFSXattrCreate); err != nil {
+		t.Fatalf("VFSSetXattr: %v", err)
+	}
+	if xv, err := cli.VFSGetXattr(ctx, volID, m.ID, file.Ino, "user.k"); err != nil || string(xv) != "val" {
+		t.Fatalf("VFSGetXattr = %q, err=%v", xv, err)
+	}
+	if xnames, err := cli.VFSListXattr(ctx, volID, m.ID, file.Ino); err != nil || len(xnames) != 1 || xnames[0] != "user.k" {
+		t.Fatalf("VFSListXattr = %+v, err=%v", xnames, err)
+	}
+	if err := cli.VFSRemoveXattr(ctx, volID, m.ID, file.Ino, "user.k"); err != nil {
+		t.Fatalf("VFSRemoveXattr: %v", err)
+	}
+
+	if err := cli.VFSFlock(ctx, volID, m.ID, api.VFSFlockRequest{Ino: file.Ino, Owner: 1, Type: api.VFSLockExcl}); err != nil {
+		t.Fatalf("VFSFlock EX: %v", err)
+	}
+	err = cli.VFSFlock(ctx, volID, m.ID, api.VFSFlockRequest{Ino: file.Ino, Owner: 2, Type: api.VFSLockExcl})
+	var apiErr *client.APIError
+	if !errors.As(err, &apiErr) || apiErr.Code != api.CodeWouldBlock {
+		t.Fatalf("VFSFlock conflict = %v, want would_block", err)
+	}
+	if err := cli.VFSFlock(ctx, volID, m.ID, api.VFSFlockRequest{Ino: file.Ino, Owner: 1, Type: api.VFSLockUnlock}); err != nil {
+		t.Fatalf("VFSFlock UN: %v", err)
+	}
+
+	if err := cli.VFSSetlk(ctx, volID, m.ID, api.VFSSetlkRequest{
+		Ino: file.Ino, Lock: api.VFSPlock{Owner: 10, PID: 100, Type: api.VFSLockExcl, Start: 0, End: 10},
+	}); err != nil {
+		t.Fatalf("VFSSetlk: %v", err)
+	}
+	if gotLk, err := cli.VFSGetlk(ctx, volID, m.ID, api.VFSGetlkRequest{
+		Ino: file.Ino, Lock: api.VFSPlock{Owner: 20, PID: 200, Type: api.VFSLockShared, Start: 5, End: 15},
+	}); err != nil || gotLk.Type != api.VFSLockExcl || gotLk.Owner != 10 {
+		t.Fatalf("VFSGetlk = %+v, err=%v", gotLk, err)
+	}
+	if err := cli.VFSSetlk(ctx, volID, m.ID, api.VFSSetlkRequest{
+		Ino: file.Ino, Lock: api.VFSPlock{Owner: 10, PID: 100, Type: api.VFSLockUnlock, Start: 0, End: 10},
+	}); err != nil {
+		t.Fatalf("VFSSetlk unlock: %v", err)
+	}
+
+	tmpFile, err := cli.VFSCreate(ctx, volID, m.ID, api.VFSCreateRequest{Parent: dir.Ino, Name: "ghost.txt", Mode: 0o644})
+	if err != nil {
+		t.Fatalf("VFSCreate ghost: %v", err)
+	}
+	if _, err := cli.VFSWriteData(ctx, volID, m.ID, tmpFile.Ino, 0, strings.NewReader("phantom")); err != nil {
+		t.Fatalf("VFSWriteData ghost: %v", err)
+	}
+	if _, err := cli.VFSOpen(ctx, volID, m.ID, tmpFile.Ino); err != nil {
+		t.Fatalf("VFSOpen ghost: %v", err)
+	}
+	if err := cli.VFSUnlink(ctx, volID, m.ID, dir.Ino, "ghost.txt"); err != nil {
+		t.Fatalf("VFSUnlink ghost: %v", err)
+	}
+	if got, err := cli.VFSReadData(ctx, volID, m.ID, tmpFile.Ino, 0, 7); err != nil || string(got) != "phantom" {
+		t.Fatalf("VFSReadData open-unlinked = %q, err=%v", got, err)
+	}
+	if err := cli.VFSRelease(ctx, volID, m.ID, tmpFile.Ino); err != nil {
+		t.Fatalf("VFSRelease ghost: %v", err)
+	}
+
+	ro, err := cli.AcquireMount(ctx, volID, api.AcquireMountRequest{Branch: "main", Mode: "ro"})
+	if err != nil {
+		t.Fatalf("AcquireMount RO: %v", err)
+	}
+	if looked, err := cli.VFSLookup(ctx, volID, ro.ID, dir.Ino, "final.txt"); err != nil || looked.Ino != file.Ino {
+		t.Fatalf("RO VFSLookup = %+v, err=%v", looked, err)
+	}
+	_, err = cli.VFSMkdir(ctx, volID, ro.ID, api.VFSMkdirRequest{Parent: 1, Name: "nope", Mode: 0o755})
+	if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusForbidden || apiErr.Code != api.CodeReadOnly {
+		t.Fatalf("RO VFSMkdir = %v, want 403 read_only", err)
+	}
+	if err := cli.ReleaseMount(ctx, volID, ro.ID); err != nil {
+		t.Fatalf("ReleaseMount RO: %v", err)
+	}
+	if err := cli.ReleaseMount(ctx, volID, m.ID); err != nil {
+		t.Fatalf("ReleaseMount RW: %v", err)
+	}
+
+	c, err := cli.CommitVolume(ctx, volID, api.VolumeCommitRequest{Branch: "main", Message: "vfs commit"})
+	if err != nil {
+		t.Fatalf("CommitVolume: %v", err)
+	}
+	rc, err := cli.ReadFile(ctx, volID, c.ID, "/work/final.txt")
+	if err != nil {
+		t.Fatalf("ReadFile committed: %v", err)
+	}
+	gotCommitted, _ := io.ReadAll(rc)
+	_ = rc.Close()
+	if string(gotCommitted) != "hello world" {
+		t.Fatalf("committed /work/final.txt = %q", gotCommitted)
+	}
+
+	roCommit, err := cli.AcquireMount(ctx, volID, api.AcquireMountRequest{CommitID: c.ID, Mode: "ro"})
+	if err != nil {
+		t.Fatalf("AcquireMount RO commit: %v", err)
+	}
+	cDir, err := cli.VFSLookup(ctx, volID, roCommit.ID, 1, "work")
+	if err != nil || cDir.Kind != "dir" {
+		t.Fatalf("RO commit VFSLookup work = %+v, err=%v", cDir, err)
+	}
+	cFile, err := cli.VFSLookup(ctx, volID, roCommit.ID, cDir.Ino, "final.txt")
+	if err != nil {
+		t.Fatalf("RO commit VFSLookup final.txt: %v", err)
+	}
+	if got, err := cli.VFSReadData(ctx, volID, roCommit.ID, cFile.Ino, 0, 11); err != nil || string(got) != "hello world" {
+		t.Fatalf("RO commit VFSReadData = %q, err=%v", got, err)
+	}
+	if err := cli.ReleaseMount(ctx, volID, roCommit.ID); err != nil {
+		t.Fatalf("ReleaseMount RO commit: %v", err)
+	}
+}
+
+func TestPartialRangeWriteEndpoints(t *testing.T) {
+	ctx := t.Context()
+	_, cli, _ := newTestServer(t, nil)
+
+	created, err := cli.CreateVolume(ctx, api.CreateVolumeRequest{Name: "partial-write"})
+	if err != nil {
+		t.Fatalf("CreateVolume: %v", err)
+	}
+	volID := created.Volume.ID
+
+	if _, err := cli.WriteFile(ctx, volID, "main", "/doc.txt", strings.NewReader("0123456789"), client.PathWriteOptions{Mode: 0o644}); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	if _, err := cli.WriteFileAt(ctx, volID, "main", "/doc.txt", 3, strings.NewReader("ABCD"), client.PathWriteOptions{}); err != nil {
+		t.Fatalf("WriteFileAt: %v", err)
+	}
+	rc, err := cli.ReadFile(ctx, volID, "main", "/doc.txt")
+	if err != nil {
+		t.Fatalf("ReadFile: %v", err)
+	}
+	got, _ := io.ReadAll(rc)
+	_ = rc.Close()
+	if string(got) != "012ABCD789" {
+		t.Fatalf("ReadFile after WriteFileAt = %q, want %q", got, "012ABCD789")
+	}
+
+	m, err := cli.AcquireMount(ctx, volID, api.AcquireMountRequest{Branch: "main", Mode: "rw"})
+	if err != nil {
+		t.Fatalf("AcquireMount RW: %v", err)
+	}
+	defer func() { _ = cli.ReleaseMount(ctx, volID, m.ID) }()
+
+	file, err := cli.VFSCreate(ctx, volID, m.ID, api.VFSCreateRequest{Parent: 1, Name: "batch.bin", Mode: 0o644, Excl: true})
+	if err != nil {
+		t.Fatalf("VFSCreate: %v", err)
+	}
+	if _, err := cli.VFSWriteData(ctx, volID, m.ID, file.Ino, 0, strings.NewReader("aaaaaaaaaa")); err != nil {
+		t.Fatalf("VFSWriteData: %v", err)
+	}
+	attr, err := cli.VFSWriteRanges(ctx, volID, m.ID, file.Ino, []api.VFSWriteRange{
+		{Offset: 1, Data: []byte("BB")},
+		{Offset: 7, Data: []byte("CCCC")},
+	})
+	if err != nil || attr.Size != 11 {
+		t.Fatalf("VFSWriteRanges = %+v, err=%v", attr, err)
+	}
+	gotVFS, err := cli.VFSReadData(ctx, volID, m.ID, file.Ino, 0, 11)
+	if err != nil || string(gotVFS) != "aBBaaaaCCCC" {
+		t.Fatalf("VFSReadData = %q, err=%v, want %q", gotVFS, err, "aBBaaaaCCCC")
 	}
 }

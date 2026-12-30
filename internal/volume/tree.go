@@ -9,11 +9,11 @@ import (
 	"fmt"
 	"slices"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/starsrc/bowl/internal/objectstore"
 	"github.com/starsrc/bowl/internal/volume/metadata/sqlcgen"
 )
-
-const emptySHA256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 
 type Entry struct {
 	Name          string               `json:"n"`
@@ -27,6 +27,7 @@ type Entry struct {
 	SymlinkTarget string               `json:"lt,omitempty"`
 	ContentHash   string               `json:"ch,omitempty"`
 	Extents       []objectstore.Extent `json:"e,omitempty"`
+	Xattrs        map[string][]byte    `json:"x,omitempty"`
 	NodeHash      string               `json:"nh,omitempty"`
 }
 
@@ -78,7 +79,9 @@ func buildTreeNode(entries []Entry, children map[string]treeNode) (treeNode, err
 			subtreeBytes += e.Size
 			subtreeFiles++
 			for _, ext := range e.Extents {
-				objectKeys = append(objectKeys, string(ext.Key))
+				if ext.Key != "" {
+					objectKeys = append(objectKeys, string(ext.Key))
+				}
 			}
 		case KindSymlink:
 			subtreeFiles++
@@ -130,7 +133,7 @@ func loadTreeNode(ctx context.Context, q *sqlcgen.Queries, hash string, cache ma
 	return n, nil
 }
 
-func upsertTree(ctx context.Context, q *sqlcgen.Queries, rootHash string, newNodes map[string]treeNode) error {
+func (s *Store) upsertTreeTx(ctx context.Context, tx pgx.Tx, q *sqlcgen.Queries, rootHash string, newNodes map[string]treeNode) error {
 	node, ok := newNodes[rootHash]
 	if !ok {
 		return q.IncTreeNodeRefs(ctx, []string{rootHash})
@@ -146,26 +149,24 @@ func upsertTree(ctx context.Context, q *sqlcgen.Queries, rootHash string, newNod
 	if err != nil || !inserted {
 		return err
 	}
-	if len(node.ObjectKeys) > 0 {
-		if err := q.IncObjectRefs(ctx, node.ObjectKeys); err != nil {
-			return err
-		}
+	if err := s.vfs.IncObjectRefsTx(ctx, tx, node.ObjectKeys); err != nil {
+		return err
 	}
 	for _, ch := range node.ChildHashes {
-		if err := upsertTree(ctx, q, ch, newNodes); err != nil {
+		if err := s.upsertTreeTx(ctx, tx, q, ch, newNodes); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func decTreeNodes(ctx context.Context, q *sqlcgen.Queries, hashes []string) ([]string, error) {
+func (s *Store) decTreeNodesTx(ctx context.Context, tx pgx.Tx, q *sqlcgen.Queries, hashes []string) error {
 	cur := hashes
 	var objKeys []string
 	for len(cur) > 0 {
 		deleted, err := q.DecTreeNodeRefs(ctx, cur)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		var next []string
 		for _, row := range deleted {
@@ -174,26 +175,7 @@ func decTreeNodes(ctx context.Context, q *sqlcgen.Queries, hashes []string) ([]s
 		}
 		cur = next
 	}
-	if len(objKeys) == 0 {
-		return nil, nil
-	}
-	return q.DecObjectRefs(ctx, objKeys)
-}
-
-func findEntry(entries []Entry, name string) (int, bool) {
-	return slices.BinarySearchFunc(entries, name, func(e Entry, target string) int {
-		return cmp.Compare(e.Name, target)
-	})
-}
-
-func setEntry(entries []Entry, entry Entry) []Entry {
-	out := slices.Clone(entries)
-	idx, found := findEntry(out, entry.Name)
-	if found {
-		out[idx] = entry
-		return out
-	}
-	return slices.Insert(out, idx, entry)
+	return s.vfs.DecObjectRefsTx(ctx, tx, objKeys)
 }
 
 func loadChildNodes(ctx context.Context, q *sqlcgen.Queries, entries []Entry, cache map[string]treeNode) error {

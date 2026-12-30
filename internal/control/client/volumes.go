@@ -203,6 +203,42 @@ func (c *Client) WriteFile(ctx context.Context, volID, branch, path string, body
 	return out, json.NewDecoder(resp.Body).Decode(&out)
 }
 
+func (c *Client) WriteFileAt(ctx context.Context, volID, branch, path string, offset int64, body io.Reader, opts PathWriteOptions) (api.BranchInfo, error) {
+	q := url.Values{
+		"branch": {branch},
+		"path":   {path},
+		"offset": {strconv.FormatInt(offset, 10)},
+	}
+	if opts.Mode != 0 {
+		q.Set("mode", fmt.Sprintf("0%o", opts.Mode))
+	}
+	if opts.MkdirParents != nil {
+		q.Set("mkdir_parents", strconv.FormatBool(*opts.MkdirParents))
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPatch, c.buildURL("/v1/volumes/"+url.PathEscape(volID)+"/fs/file", q), body)
+	if err != nil {
+		return api.BranchInfo{}, err
+	}
+	req.Header.Set("Content-Type", "application/octet-stream")
+	if opts.MountID != "" {
+		req.Header.Set(api.HeaderMountID, opts.MountID)
+	}
+
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return api.BranchInfo{}, err
+	}
+	defer func() {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		_ = resp.Body.Close()
+	}()
+	if resp.StatusCode >= 400 {
+		return api.BranchInfo{}, decodeAPIError(resp)
+	}
+	var out api.BranchInfo
+	return out, json.NewDecoder(resp.Body).Decode(&out)
+}
+
 func (c *Client) DeletePath(ctx context.Context, volID, branch, path string, opts PathDeleteOptions) (api.BranchInfo, error) {
 	q := url.Values{"branch": {branch}, "path": {path}}
 	if opts.Recursive != nil {

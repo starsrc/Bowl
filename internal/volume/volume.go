@@ -3,12 +3,14 @@ package volume
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/starsrc/bowl/pkg/pg"
+	"github.com/starsrc/bowl/internal/vfs"
 	"github.com/starsrc/bowl/internal/volume/metadata/sqlcgen"
+	"github.com/starsrc/bowl/pkg/pg"
 )
 
 type Volume struct {
@@ -50,7 +52,7 @@ func (s *Store) CreateVolume(ctx context.Context, opts CreateOptions) (Volume, C
 	if err := pg.WriteTx(ctx, s.db, func(tx pgx.Tx) error {
 		q := sqlcgen.New(tx)
 		emptyNodes := map[string]treeNode{emptyTreeNode.Hash: emptyTreeNode}
-		if err := upsertTree(ctx, q, emptyTreeNode.Hash, emptyNodes); err != nil {
+		if err := s.upsertTreeTx(ctx, tx, q, emptyTreeNode.Hash, emptyNodes); err != nil {
 			return err
 		}
 		if err := q.IncTreeNodeRefs(ctx, []string{emptyTreeNode.Hash}); err != nil {
@@ -146,14 +148,27 @@ func (s *Store) UpdateQuota(ctx context.Context, id VolumeID, quota Quota) (Volu
 	}
 	var row sqlcgen.VolumeVolume
 	if err := pg.WriteTx(ctx, s.db, func(tx pgx.Tx) error {
+		q := sqlcgen.New(tx)
 		var err error
-		row, err = sqlcgen.New(tx).UpdateVolumeQuota(ctx, sqlcgen.UpdateVolumeQuotaParams{
+		row, err = q.UpdateVolumeQuota(ctx, sqlcgen.UpdateVolumeQuotaParams{
 			ID:          string(id),
 			MaxBytes:    quota.MaxBytes,
 			MaxFiles:    quota.MaxFiles,
 			UpdatedAtNs: time.Now().UTC().UnixNano(),
 		})
-		return mapNotFoundErr(err)
+		if err != nil {
+			return mapNotFoundErr(err)
+		}
+		wsIDs, err := q.ListVolumeBranchWorkspacesForUpdate(ctx, string(id))
+		if err != nil {
+			return err
+		}
+		for _, wsID := range wsIDs {
+			if err := s.vfs.UpdateQuotaTx(ctx, tx, vfs.WorkspaceID(wsID), quota.MaxBytes, quota.MaxFiles); err != nil {
+				return err
+			}
+		}
+		return nil
 	}); err != nil {
 		return Volume{}, err
 	}
@@ -165,13 +180,12 @@ func (s *Store) DeleteVolume(ctx context.Context, id VolumeID) error {
 		return err
 	}
 	now := time.Now().UTC().UnixNano()
-	var freedKeys []string
-	if err := pg.WriteTx(ctx, s.db, func(tx pgx.Tx) error {
+	return pg.WriteTx(ctx, s.db, func(tx pgx.Tx) error {
 		q := sqlcgen.New(tx)
 		if _, err := q.GetVolumeForUpdate(ctx, string(id)); err != nil {
 			return mapNotFoundErr(err)
 		}
-		if err := q.DeleteExpiredMounts(ctx, now); err != nil {
+		if err := s.deleteExpiredMountsTx(ctx, tx, q, now); err != nil {
 			return err
 		}
 		active, err := q.CountActiveVolumeMounts(ctx, sqlcgen.CountActiveVolumeMountsParams{
@@ -184,9 +198,23 @@ func (s *Store) DeleteVolume(ctx context.Context, id VolumeID) error {
 		if active > 0 {
 			return ErrMountActive
 		}
-		branchRoots, err := q.DeleteVolumeBranches(ctx, string(id))
+		branchRows, err := q.DeleteVolumeBranches(ctx, string(id))
 		if err != nil {
 			return err
+		}
+		branchRoots := make([]string, 0, len(branchRows))
+		var wsIDs []string
+		for _, br := range branchRows {
+			branchRoots = append(branchRoots, br.WorkRootHash)
+			if br.WorkspaceID.Valid {
+				wsIDs = append(wsIDs, br.WorkspaceID.String)
+			}
+		}
+		slices.Sort(wsIDs)
+		for _, wsID := range wsIDs {
+			if err := s.vfs.DeleteWorkspaceTx(ctx, tx, vfs.WorkspaceID(wsID)); err != nil {
+				return err
+			}
 		}
 		commitRoots, err := q.DeleteVolumeCommits(ctx, string(id))
 		if err != nil {
@@ -195,12 +223,8 @@ func (s *Store) DeleteVolume(ctx context.Context, id VolumeID) error {
 		if _, err := q.DeleteVolume(ctx, string(id)); err != nil {
 			return err
 		}
-		freedKeys, err = decTreeNodes(ctx, q, append(branchRoots, commitRoots...))
-		return err
-	}); err != nil {
-		return err
-	}
-	return s.deleteObjects(ctx, freedKeys)
+		return s.decTreeNodesTx(ctx, tx, q, append(branchRoots, commitRoots...))
+	})
 }
 
 func volumeFromRow(row sqlcgen.VolumeVolume) Volume {

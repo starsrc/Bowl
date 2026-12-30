@@ -4,14 +4,16 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 
-	"github.com/starsrc/bowl/pkg/pg"
+	"github.com/starsrc/bowl/internal/vfs"
 	"github.com/starsrc/bowl/internal/volume/metadata/sqlcgen"
+	"github.com/starsrc/bowl/pkg/pg"
 )
 
 type Mount struct {
@@ -76,37 +78,51 @@ func (s *Store) AcquireMount(ctx context.Context, opts AcquireMountOptions) (Mou
 		return Mount{}, err
 	}
 	now := time.Now().UTC().UnixNano()
+	expiresAtNs := now + ttl.Nanoseconds()
 	var row sqlcgen.VolumeMount
 	if err := pg.WriteTx(ctx, s.db, func(tx pgx.Tx) error {
 		q := sqlcgen.New(tx)
-		if err := q.DeleteExpiredMounts(ctx, now); err != nil {
+		if err := s.deleteExpiredMountsTx(ctx, tx, q, now); err != nil {
 			return err
 		}
-		if _, err := q.GetVolumeForShare(ctx, string(opts.VolumeID)); err != nil {
+		vol, err := q.GetVolumeForShare(ctx, string(opts.VolumeID))
+		if err != nil {
 			return mapNotFoundErr(err)
 		}
 		var (
-			branchArg pgtype.Text
-			commitArg pgtype.Text
+			branchArg   pgtype.Text
+			commitArg   pgtype.Text
+			mountWSArg  pgtype.Text
+			branchRow   sqlcgen.VolumeBranch
 		)
 		if hasBranch {
-			if _, err := q.GetBranchForUpdate(ctx, sqlcgen.GetBranchForUpdateParams{
+			branchRow, err = q.GetBranchForUpdate(ctx, sqlcgen.GetBranchForUpdateParams{
 				VolumeID: string(opts.VolumeID),
 				Name:     opts.Branch,
-			}); err != nil {
+			})
+			if err != nil {
 				return mapNotFoundErr(err)
 			}
 			branchArg = pgtype.Text{String: opts.Branch, Valid: true}
 		} else {
-			if _, err := q.GetCommit(ctx, sqlcgen.GetCommitParams{
+			commitRow, err := q.GetCommit(ctx, sqlcgen.GetCommitParams{
 				VolumeID: string(opts.VolumeID),
 				ID:       string(opts.CommitID),
-			}); err != nil {
+			})
+			if err != nil {
 				return mapNotFoundErr(err)
 			}
+			wsID, err := s.vfs.CreateWorkspaceTx(ctx, tx, vfs.CreateWorkspaceOptions{
+				BaseRootHash: commitRow.RootHash,
+				UsedBytes:    commitRow.SubtreeBytes,
+				UsedFiles:    commitRow.SubtreeFiles,
+			})
+			if err != nil {
+				return err
+			}
 			commitArg = pgtype.Text{String: string(opts.CommitID), Valid: true}
+			mountWSArg = pgtype.Text{String: string(wsID), Valid: true}
 		}
-		var err error
 		row, err = q.InsertMount(ctx, sqlcgen.InsertMountParams{
 			ID:          mountID,
 			VolumeID:    string(opts.VolumeID),
@@ -114,14 +130,50 @@ func (s *Store) AcquireMount(ctx context.Context, opts AcquireMountOptions) (Mou
 			CommitID:    commitArg,
 			Mode:        string(mode),
 			Mountpoint:  opts.Mountpoint,
+			WorkspaceID: mountWSArg,
 			CreatedAtNs: now,
 			HeartbeatNs: now,
-			ExpiresAtNs: now + ttl.Nanoseconds(),
+			ExpiresAtNs: expiresAtNs,
 		})
 		if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok && pgErr.Code == "23505" {
 			return ErrMountActive
 		}
-		return err
+		if err != nil {
+			return err
+		}
+		if hasBranch {
+			wsID := vfs.WorkspaceID(branchRow.WorkspaceID.String)
+			if !branchRow.WorkspaceID.Valid {
+				workNode, err := q.GetTreeNode(ctx, branchRow.WorkRootHash)
+				if err != nil {
+					return mapNotFoundErr(err)
+				}
+				wsID, err = s.vfs.CreateWorkspaceTx(ctx, tx, vfs.CreateWorkspaceOptions{
+					BaseRootHash: branchRow.WorkRootHash,
+					UsedBytes:    workNode.SubtreeBytes,
+					UsedFiles:    workNode.SubtreeFiles,
+					MaxBytes:     vol.MaxBytes,
+					MaxFiles:     vol.MaxFiles,
+				})
+				if err != nil {
+					return err
+				}
+				if err := q.UpdateBranchWorkspace(ctx, sqlcgen.UpdateBranchWorkspaceParams{
+					VolumeID:    string(opts.VolumeID),
+					Name:        opts.Branch,
+					WorkspaceID: pgtype.Text{String: string(wsID), Valid: true},
+					UpdatedAtNs: now,
+				}); err != nil {
+					return err
+				}
+			}
+			if mode == MountModeRW {
+				if err := s.vfs.OpenSessionTx(ctx, tx, vfs.SessionID(mountID), wsID, time.Unix(0, expiresAtNs)); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
 	}); err != nil {
 		return Mount{}, err
 	}
@@ -142,6 +194,7 @@ func (s *Store) HeartbeatMount(ctx context.Context, volID VolumeID, mountID Moun
 		ttl = DefaultMountTTL
 	}
 	now := time.Now().UTC().UnixNano()
+	expiresAtNs := now + ttl.Nanoseconds()
 	var row sqlcgen.VolumeMount
 	if err := pg.WriteTx(ctx, s.db, func(tx pgx.Tx) error {
 		var err error
@@ -149,9 +202,15 @@ func (s *Store) HeartbeatMount(ctx context.Context, volID VolumeID, mountID Moun
 			ID:          string(mountID),
 			VolumeID:    string(volID),
 			HeartbeatNs: now,
-			ExpiresAtNs: now + ttl.Nanoseconds(),
+			ExpiresAtNs: expiresAtNs,
 		})
-		return mapNotFoundErr(err)
+		if err != nil {
+			return mapNotFoundErr(err)
+		}
+		if MountMode(row.Mode) == MountModeRW {
+			return s.vfs.HeartbeatSessionTx(ctx, tx, vfs.SessionID(mountID), time.Unix(0, expiresAtNs))
+		}
+		return nil
 	}); err != nil {
 		return Mount{}, err
 	}
@@ -166,10 +225,22 @@ func (s *Store) ReleaseMount(ctx context.Context, volID VolumeID, mountID MountI
 		return fmt.Errorf("%w: mount id must not be empty", ErrInvalidInput)
 	}
 	return pg.WriteTx(ctx, s.db, func(tx pgx.Tx) error {
-		return sqlcgen.New(tx).DeleteMount(ctx, sqlcgen.DeleteMountParams{
+		deleted, err := sqlcgen.New(tx).DeleteMount(ctx, sqlcgen.DeleteMountParams{
 			ID:       string(mountID),
 			VolumeID: string(volID),
 		})
+		if err != nil || len(deleted) == 0 {
+			return err
+		}
+		if MountMode(deleted[0].Mode) == MountModeRW {
+			if err := s.vfs.CloseSessionTx(ctx, tx, vfs.SessionID(mountID)); err != nil {
+				return err
+			}
+		}
+		if deleted[0].WorkspaceID.Valid {
+			return s.vfs.DeleteWorkspaceTx(ctx, tx, vfs.WorkspaceID(deleted[0].WorkspaceID.String))
+		}
+		return nil
 	})
 }
 
@@ -200,8 +271,28 @@ func (s *Store) ListMounts(ctx context.Context, volID VolumeID) ([]Mount, error)
 	return out, nil
 }
 
-func assertWriter(ctx context.Context, q *sqlcgen.Queries, volID VolumeID, branch string, mountID MountID, now int64) error {
-	if err := q.DeleteExpiredMounts(ctx, now); err != nil {
+func (s *Store) deleteExpiredMountsTx(ctx context.Context, tx pgx.Tx, q *sqlcgen.Queries, now int64) error {
+	wsIDs, err := q.DeleteExpiredMounts(ctx, now)
+	if err != nil {
+		return err
+	}
+	var ids []string
+	for _, id := range wsIDs {
+		if id.Valid {
+			ids = append(ids, id.String)
+		}
+	}
+	slices.Sort(ids)
+	for _, id := range ids {
+		if err := s.vfs.DeleteWorkspaceTx(ctx, tx, vfs.WorkspaceID(id)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Store) assertWriter(ctx context.Context, tx pgx.Tx, q *sqlcgen.Queries, volID VolumeID, branch string, mountID MountID, now int64) error {
+	if err := s.deleteExpiredMountsTx(ctx, tx, q, now); err != nil {
 		return err
 	}
 	active, err := q.GetActiveBranchRWMount(ctx, sqlcgen.GetActiveBranchRWMountParams{

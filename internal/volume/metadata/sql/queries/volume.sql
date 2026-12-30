@@ -60,48 +60,6 @@ SELECT hash, child_hashes, object_keys
 FROM deleted
 ORDER BY hash ASC;
 
--- name: IncObjectRefs :exec
-WITH input AS (
-    SELECT k AS object_key, COUNT(*)::BIGINT AS delta
-    FROM unnest(sqlc.arg(object_keys)::TEXT[]) AS k
-    GROUP BY k
-)
-INSERT INTO volume.object_refs (object_key, ref_count)
-SELECT object_key, delta
-FROM input
-ORDER BY object_key ASC
-ON CONFLICT (object_key) DO UPDATE
-SET ref_count = volume.object_refs.ref_count + EXCLUDED.ref_count;
-
--- name: DecObjectRefs :many
-WITH input AS (
-    SELECT k AS object_key, COUNT(*)::BIGINT AS delta
-    FROM unnest(sqlc.arg(object_keys)::TEXT[]) AS k
-    GROUP BY k
-),
-locked AS MATERIALIZED (
-    SELECT o.object_key, o.ref_count, i.delta
-    FROM volume.object_refs o
-    JOIN input i ON i.object_key = o.object_key
-    ORDER BY o.object_key ASC
-    FOR UPDATE OF o
-),
-updated AS (
-    UPDATE volume.object_refs o
-    SET ref_count = l.ref_count - l.delta
-    FROM locked l
-    WHERE o.object_key = l.object_key AND l.ref_count > l.delta
-),
-deleted AS (
-    DELETE FROM volume.object_refs o
-    USING locked l
-    WHERE o.object_key = l.object_key AND l.ref_count <= l.delta
-    RETURNING o.object_key
-)
-SELECT object_key
-FROM deleted
-ORDER BY object_key ASC;
-
 -- name: InsertVolume :one
 INSERT INTO volume.volumes (
     id, name, default_branch, max_bytes, max_files, created_at_ns, updated_at_ns
@@ -216,98 +174,133 @@ INSERT INTO volume.branches (
 ) VALUES (
     $1, $2, $3, $4, $5, $6
 )
-RETURNING volume_id, name, commit_id, work_root_hash, created_at_ns, updated_at_ns;
+RETURNING volume_id, name, commit_id, work_root_hash, created_at_ns, updated_at_ns, workspace_id;
 
 -- name: GetBranch :one
 SELECT
-    b.volume_id, b.name, b.commit_id, b.work_root_hash, b.created_at_ns, b.updated_at_ns,
+    b.volume_id, b.name, b.commit_id, b.work_root_hash, b.workspace_id, b.created_at_ns,
+    GREATEST(b.updated_at_ns, COALESCE(w.updated_at_ns, 0))::BIGINT AS updated_at_ns,
     c.root_hash AS commit_root_hash,
-    t.subtree_bytes, t.subtree_files
+    COALESCE(w.dirty, FALSE)::BOOLEAN AS workspace_dirty,
+    COALESCE(w.used_bytes, t.subtree_bytes)::BIGINT AS used_bytes,
+    COALESCE(w.used_files, t.subtree_files)::BIGINT AS used_files
 FROM volume.branches b
 JOIN volume.commits c ON c.id = b.commit_id
 JOIN volume.tree_nodes t ON t.hash = b.work_root_hash
+LEFT JOIN vfs.workspaces w ON w.id = b.workspace_id
 WHERE b.volume_id = $1 AND b.name = $2;
 
 -- name: GetBranchForUpdate :one
-SELECT volume_id, name, commit_id, work_root_hash, created_at_ns, updated_at_ns
+SELECT volume_id, name, commit_id, work_root_hash, created_at_ns, updated_at_ns, workspace_id
 FROM volume.branches
 WHERE volume_id = $1 AND name = $2
 FOR UPDATE;
 
 -- name: ListBranches :many
 SELECT
-    b.volume_id, b.name, b.commit_id, b.work_root_hash, b.created_at_ns, b.updated_at_ns,
+    b.volume_id, b.name, b.commit_id, b.work_root_hash, b.workspace_id, b.created_at_ns,
+    GREATEST(b.updated_at_ns, COALESCE(w.updated_at_ns, 0))::BIGINT AS updated_at_ns,
     c.root_hash AS commit_root_hash,
-    t.subtree_bytes, t.subtree_files
+    COALESCE(w.dirty, FALSE)::BOOLEAN AS workspace_dirty,
+    COALESCE(w.used_bytes, t.subtree_bytes)::BIGINT AS used_bytes,
+    COALESCE(w.used_files, t.subtree_files)::BIGINT AS used_files
 FROM volume.branches b
 JOIN volume.commits c ON c.id = b.commit_id
 JOIN volume.tree_nodes t ON t.hash = b.work_root_hash
+LEFT JOIN vfs.workspaces w ON w.id = b.workspace_id
 WHERE b.volume_id = $1
 ORDER BY b.name ASC;
 
--- name: UpdateBranchWorkRoot :one
+-- name: ListVolumeBranchWorkspacesForUpdate :many
+SELECT workspace_id::TEXT AS workspace_id
+FROM volume.branches
+WHERE volume_id = $1 AND workspace_id IS NOT NULL
+ORDER BY workspace_id ASC
+FOR UPDATE;
+
+-- name: UpdateBranchWorkspace :exec
+UPDATE volume.branches
+SET workspace_id = $3,
+    updated_at_ns = $4
+WHERE volume_id = $1 AND name = $2;
+
+-- name: UpdateBranchWorkRoot :exec
 UPDATE volume.branches
 SET work_root_hash = $3,
     updated_at_ns = $4
-WHERE volume_id = $1 AND name = $2
-RETURNING volume_id, name, commit_id, work_root_hash, created_at_ns, updated_at_ns;
+WHERE volume_id = $1 AND name = $2;
 
--- name: UpdateBranchCommit :one
+-- name: UpdateBranchCommit :exec
 UPDATE volume.branches
 SET commit_id = $3,
-    updated_at_ns = $4
-WHERE volume_id = $1 AND name = $2
-RETURNING volume_id, name, commit_id, work_root_hash, created_at_ns, updated_at_ns;
+    work_root_hash = $4,
+    updated_at_ns = $5
+WHERE volume_id = $1 AND name = $2;
 
 -- name: UpdateBranchHead :one
 UPDATE volume.branches
 SET commit_id = $3,
     work_root_hash = $4,
+    workspace_id = NULL,
     updated_at_ns = $5
 WHERE volume_id = $1 AND name = $2
-RETURNING volume_id, name, commit_id, work_root_hash, created_at_ns, updated_at_ns;
+RETURNING volume_id, name, commit_id, work_root_hash, created_at_ns, updated_at_ns, workspace_id;
 
 -- name: DeleteBranch :one
 DELETE FROM volume.branches
 WHERE volume_id = $1 AND name = $2
-RETURNING work_root_hash;
+RETURNING work_root_hash, workspace_id;
 
 -- name: DeleteVolumeBranches :many
 DELETE FROM volume.branches
 WHERE volume_id = $1
-RETURNING work_root_hash;
+RETURNING work_root_hash, workspace_id;
 
--- name: DeleteExpiredMounts :exec
+-- name: GetWorkspaceDirtyForUpdate :one
+SELECT dirty
+FROM vfs.workspaces
+WHERE id = $1
+FOR UPDATE;
+
+-- name: DeleteExpiredMounts :many
 DELETE FROM volume.mounts
-WHERE expires_at_ns <= $1;
+WHERE expires_at_ns <= $1
+RETURNING workspace_id;
 
 -- name: InsertMount :one
 INSERT INTO volume.mounts (
-    id, volume_id, branch, commit_id, mode, mountpoint, created_at_ns, heartbeat_ns, expires_at_ns
+    id, volume_id, branch, commit_id, mode, mountpoint, workspace_id, created_at_ns, heartbeat_ns, expires_at_ns
 ) VALUES (
-    $1, $2, $3, $4, $5, $6, $7, $8, $9
+    $1, $2, $3, $4, $5, $6, $7, $8, $9, $10
 )
-RETURNING id, volume_id, branch, commit_id, mode, mountpoint, created_at_ns, heartbeat_ns, expires_at_ns;
+RETURNING id, volume_id, branch, commit_id, mode, mountpoint, created_at_ns, heartbeat_ns, expires_at_ns, workspace_id;
 
 -- name: HeartbeatMount :one
 UPDATE volume.mounts
 SET heartbeat_ns = $3,
     expires_at_ns = $4
 WHERE id = $1 AND volume_id = $2 AND expires_at_ns > $3
-RETURNING id, volume_id, branch, commit_id, mode, mountpoint, created_at_ns, heartbeat_ns, expires_at_ns;
+RETURNING id, volume_id, branch, commit_id, mode, mountpoint, created_at_ns, heartbeat_ns, expires_at_ns, workspace_id;
 
--- name: DeleteMount :exec
+-- name: DeleteMount :many
 DELETE FROM volume.mounts
-WHERE id = $1 AND volume_id = $2;
+WHERE id = $1 AND volume_id = $2
+RETURNING mode, workspace_id;
+
+-- name: GetMountWithBranchWorkspace :one
+SELECT m.id, m.mode, COALESCE(m.workspace_id, b.workspace_id, '')::TEXT AS workspace_id
+FROM volume.mounts m
+LEFT JOIN volume.branches b ON b.volume_id = m.volume_id AND b.name = m.branch
+WHERE m.id = $1 AND m.volume_id = $2 AND m.expires_at_ns > $3;
 
 -- name: ListActiveVolumeMounts :many
-SELECT id, volume_id, branch, commit_id, mode, mountpoint, created_at_ns, heartbeat_ns, expires_at_ns
+SELECT id, volume_id, branch, commit_id, mode, mountpoint, created_at_ns, heartbeat_ns, expires_at_ns, workspace_id
 FROM volume.mounts
 WHERE volume_id = $1 AND expires_at_ns > $2
 ORDER BY created_at_ns ASC, id ASC;
 
 -- name: GetActiveBranchRWMount :one
-SELECT id, volume_id, branch, commit_id, mode, mountpoint, created_at_ns, heartbeat_ns, expires_at_ns
+SELECT id, volume_id, branch, commit_id, mode, mountpoint, created_at_ns, heartbeat_ns, expires_at_ns, workspace_id
 FROM volume.mounts
 WHERE volume_id = $1 AND branch = $2 AND mode = 'rw' AND expires_at_ns > $3;
 

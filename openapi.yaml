@@ -541,6 +541,62 @@ paths:
                 $ref: "#/components/schemas/BranchInfo"
         default:
           $ref: "#/components/responses/Error"
+    patch:
+      tags: [Volumes]
+      operationId: writeVolumeFileAt
+      summary: Partial-range write into a file in a volume branch working tree
+      description: >-
+        Streams bytes starting at the given non-negative byte offset, splicing
+        new extents into the file without rewriting untouched extents or
+        truncating trailing bytes.
+      parameters:
+        - name: branch
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: path
+          in: query
+          required: true
+          schema:
+            type: string
+        - name: offset
+          in: query
+          required: true
+          description: Non-negative starting byte offset
+          schema:
+            type: integer
+            format: int64
+            minimum: 0
+        - name: mode
+          in: query
+          required: false
+          description: Optional POSIX permission mode (decimal or octal, e.g. 0644)
+          schema:
+            type: string
+        - name: mkdir_parents
+          in: query
+          required: false
+          description: Whether to auto-create parent directories (default true)
+          schema:
+            type: boolean
+        - $ref: "#/components/parameters/MountIDHeader"
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema:
+              type: string
+              format: binary
+      responses:
+        "200":
+          description: File range written to branch working tree
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BranchInfo"
+        default:
+          $ref: "#/components/responses/Error"
 
   /v1/volumes/{id}/fs/path:
     parameters:

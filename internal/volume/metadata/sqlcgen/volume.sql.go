@@ -29,56 +29,6 @@ func (q *Queries) CountActiveVolumeMounts(ctx context.Context, arg CountActiveVo
 	return count, err
 }
 
-const decObjectRefs = `-- name: DecObjectRefs :many
-WITH input AS (
-    SELECT k AS object_key, COUNT(*)::BIGINT AS delta
-    FROM unnest($1::TEXT[]) AS k
-    GROUP BY k
-),
-locked AS MATERIALIZED (
-    SELECT o.object_key, o.ref_count, i.delta
-    FROM volume.object_refs o
-    JOIN input i ON i.object_key = o.object_key
-    ORDER BY o.object_key ASC
-    FOR UPDATE OF o
-),
-updated AS (
-    UPDATE volume.object_refs o
-    SET ref_count = l.ref_count - l.delta
-    FROM locked l
-    WHERE o.object_key = l.object_key AND l.ref_count > l.delta
-),
-deleted AS (
-    DELETE FROM volume.object_refs o
-    USING locked l
-    WHERE o.object_key = l.object_key AND l.ref_count <= l.delta
-    RETURNING o.object_key
-)
-SELECT object_key
-FROM deleted
-ORDER BY object_key ASC
-`
-
-func (q *Queries) DecObjectRefs(ctx context.Context, objectKeys []string) ([]string, error) {
-	rows, err := q.db.Query(ctx, decObjectRefs, objectKeys)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []string{}
-	for rows.Next() {
-		var object_key string
-		if err := rows.Scan(&object_key); err != nil {
-			return nil, err
-		}
-		items = append(items, object_key)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const decTreeNodeRefs = `-- name: DecTreeNodeRefs :many
 WITH input AS (
     SELECT h AS hash, COUNT(*)::BIGINT AS delta
@@ -138,7 +88,7 @@ func (q *Queries) DecTreeNodeRefs(ctx context.Context, hashes []string) ([]DecTr
 const deleteBranch = `-- name: DeleteBranch :one
 DELETE FROM volume.branches
 WHERE volume_id = $1 AND name = $2
-RETURNING work_root_hash
+RETURNING work_root_hash, workspace_id
 `
 
 type DeleteBranchParams struct {
@@ -146,26 +96,48 @@ type DeleteBranchParams struct {
 	Name     string
 }
 
-func (q *Queries) DeleteBranch(ctx context.Context, arg DeleteBranchParams) (string, error) {
-	row := q.db.QueryRow(ctx, deleteBranch, arg.VolumeID, arg.Name)
-	var work_root_hash string
-	err := row.Scan(&work_root_hash)
-	return work_root_hash, err
+type DeleteBranchRow struct {
+	WorkRootHash string
+	WorkspaceID  pgtype.Text
 }
 
-const deleteExpiredMounts = `-- name: DeleteExpiredMounts :exec
+func (q *Queries) DeleteBranch(ctx context.Context, arg DeleteBranchParams) (DeleteBranchRow, error) {
+	row := q.db.QueryRow(ctx, deleteBranch, arg.VolumeID, arg.Name)
+	var i DeleteBranchRow
+	err := row.Scan(&i.WorkRootHash, &i.WorkspaceID)
+	return i, err
+}
+
+const deleteExpiredMounts = `-- name: DeleteExpiredMounts :many
 DELETE FROM volume.mounts
 WHERE expires_at_ns <= $1
+RETURNING workspace_id
 `
 
-func (q *Queries) DeleteExpiredMounts(ctx context.Context, expiresAtNs int64) error {
-	_, err := q.db.Exec(ctx, deleteExpiredMounts, expiresAtNs)
-	return err
+func (q *Queries) DeleteExpiredMounts(ctx context.Context, expiresAtNs int64) ([]pgtype.Text, error) {
+	rows, err := q.db.Query(ctx, deleteExpiredMounts, expiresAtNs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []pgtype.Text{}
+	for rows.Next() {
+		var workspace_id pgtype.Text
+		if err := rows.Scan(&workspace_id); err != nil {
+			return nil, err
+		}
+		items = append(items, workspace_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
-const deleteMount = `-- name: DeleteMount :exec
+const deleteMount = `-- name: DeleteMount :many
 DELETE FROM volume.mounts
 WHERE id = $1 AND volume_id = $2
+RETURNING mode, workspace_id
 `
 
 type DeleteMountParams struct {
@@ -173,9 +145,29 @@ type DeleteMountParams struct {
 	VolumeID string
 }
 
-func (q *Queries) DeleteMount(ctx context.Context, arg DeleteMountParams) error {
-	_, err := q.db.Exec(ctx, deleteMount, arg.ID, arg.VolumeID)
-	return err
+type DeleteMountRow struct {
+	Mode        string
+	WorkspaceID pgtype.Text
+}
+
+func (q *Queries) DeleteMount(ctx context.Context, arg DeleteMountParams) ([]DeleteMountRow, error) {
+	rows, err := q.db.Query(ctx, deleteMount, arg.ID, arg.VolumeID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []DeleteMountRow{}
+	for rows.Next() {
+		var i DeleteMountRow
+		if err := rows.Scan(&i.Mode, &i.WorkspaceID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const deleteUnreachableCommits = `-- name: DeleteUnreachableCommits :many
@@ -251,22 +243,27 @@ func (q *Queries) DeleteVolume(ctx context.Context, id string) (int64, error) {
 const deleteVolumeBranches = `-- name: DeleteVolumeBranches :many
 DELETE FROM volume.branches
 WHERE volume_id = $1
-RETURNING work_root_hash
+RETURNING work_root_hash, workspace_id
 `
 
-func (q *Queries) DeleteVolumeBranches(ctx context.Context, volumeID string) ([]string, error) {
+type DeleteVolumeBranchesRow struct {
+	WorkRootHash string
+	WorkspaceID  pgtype.Text
+}
+
+func (q *Queries) DeleteVolumeBranches(ctx context.Context, volumeID string) ([]DeleteVolumeBranchesRow, error) {
 	rows, err := q.db.Query(ctx, deleteVolumeBranches, volumeID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []string{}
+	items := []DeleteVolumeBranchesRow{}
 	for rows.Next() {
-		var work_root_hash string
-		if err := rows.Scan(&work_root_hash); err != nil {
+		var i DeleteVolumeBranchesRow
+		if err := rows.Scan(&i.WorkRootHash, &i.WorkspaceID); err != nil {
 			return nil, err
 		}
-		items = append(items, work_root_hash)
+		items = append(items, i)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -301,7 +298,7 @@ func (q *Queries) DeleteVolumeCommits(ctx context.Context, volumeID string) ([]s
 }
 
 const getActiveBranchRWMount = `-- name: GetActiveBranchRWMount :one
-SELECT id, volume_id, branch, commit_id, mode, mountpoint, created_at_ns, heartbeat_ns, expires_at_ns
+SELECT id, volume_id, branch, commit_id, mode, mountpoint, created_at_ns, heartbeat_ns, expires_at_ns, workspace_id
 FROM volume.mounts
 WHERE volume_id = $1 AND branch = $2 AND mode = 'rw' AND expires_at_ns > $3
 `
@@ -325,18 +322,23 @@ func (q *Queries) GetActiveBranchRWMount(ctx context.Context, arg GetActiveBranc
 		&i.CreatedAtNs,
 		&i.HeartbeatNs,
 		&i.ExpiresAtNs,
+		&i.WorkspaceID,
 	)
 	return i, err
 }
 
 const getBranch = `-- name: GetBranch :one
 SELECT
-    b.volume_id, b.name, b.commit_id, b.work_root_hash, b.created_at_ns, b.updated_at_ns,
+    b.volume_id, b.name, b.commit_id, b.work_root_hash, b.workspace_id, b.created_at_ns,
+    GREATEST(b.updated_at_ns, COALESCE(w.updated_at_ns, 0))::BIGINT AS updated_at_ns,
     c.root_hash AS commit_root_hash,
-    t.subtree_bytes, t.subtree_files
+    COALESCE(w.dirty, FALSE)::BOOLEAN AS workspace_dirty,
+    COALESCE(w.used_bytes, t.subtree_bytes)::BIGINT AS used_bytes,
+    COALESCE(w.used_files, t.subtree_files)::BIGINT AS used_files
 FROM volume.branches b
 JOIN volume.commits c ON c.id = b.commit_id
 JOIN volume.tree_nodes t ON t.hash = b.work_root_hash
+LEFT JOIN vfs.workspaces w ON w.id = b.workspace_id
 WHERE b.volume_id = $1 AND b.name = $2
 `
 
@@ -350,11 +352,13 @@ type GetBranchRow struct {
 	Name           string
 	CommitID       string
 	WorkRootHash   string
+	WorkspaceID    pgtype.Text
 	CreatedAtNs    int64
 	UpdatedAtNs    int64
 	CommitRootHash string
-	SubtreeBytes   int64
-	SubtreeFiles   int64
+	WorkspaceDirty bool
+	UsedBytes      int64
+	UsedFiles      int64
 }
 
 func (q *Queries) GetBranch(ctx context.Context, arg GetBranchParams) (GetBranchRow, error) {
@@ -365,17 +369,19 @@ func (q *Queries) GetBranch(ctx context.Context, arg GetBranchParams) (GetBranch
 		&i.Name,
 		&i.CommitID,
 		&i.WorkRootHash,
+		&i.WorkspaceID,
 		&i.CreatedAtNs,
 		&i.UpdatedAtNs,
 		&i.CommitRootHash,
-		&i.SubtreeBytes,
-		&i.SubtreeFiles,
+		&i.WorkspaceDirty,
+		&i.UsedBytes,
+		&i.UsedFiles,
 	)
 	return i, err
 }
 
 const getBranchForUpdate = `-- name: GetBranchForUpdate :one
-SELECT volume_id, name, commit_id, work_root_hash, created_at_ns, updated_at_ns
+SELECT volume_id, name, commit_id, work_root_hash, created_at_ns, updated_at_ns, workspace_id
 FROM volume.branches
 WHERE volume_id = $1 AND name = $2
 FOR UPDATE
@@ -396,6 +402,7 @@ func (q *Queries) GetBranchForUpdate(ctx context.Context, arg GetBranchForUpdate
 		&i.WorkRootHash,
 		&i.CreatedAtNs,
 		&i.UpdatedAtNs,
+		&i.WorkspaceID,
 	)
 	return i, err
 }
@@ -440,6 +447,32 @@ func (q *Queries) GetCommit(ctx context.Context, arg GetCommitParams) (GetCommit
 		&i.SubtreeBytes,
 		&i.SubtreeFiles,
 	)
+	return i, err
+}
+
+const getMountWithBranchWorkspace = `-- name: GetMountWithBranchWorkspace :one
+SELECT m.id, m.mode, COALESCE(m.workspace_id, b.workspace_id, '')::TEXT AS workspace_id
+FROM volume.mounts m
+LEFT JOIN volume.branches b ON b.volume_id = m.volume_id AND b.name = m.branch
+WHERE m.id = $1 AND m.volume_id = $2 AND m.expires_at_ns > $3
+`
+
+type GetMountWithBranchWorkspaceParams struct {
+	ID          string
+	VolumeID    string
+	ExpiresAtNs int64
+}
+
+type GetMountWithBranchWorkspaceRow struct {
+	ID          string
+	Mode        string
+	WorkspaceID string
+}
+
+func (q *Queries) GetMountWithBranchWorkspace(ctx context.Context, arg GetMountWithBranchWorkspaceParams) (GetMountWithBranchWorkspaceRow, error) {
+	row := q.db.QueryRow(ctx, getMountWithBranchWorkspace, arg.ID, arg.VolumeID, arg.ExpiresAtNs)
+	var i GetMountWithBranchWorkspaceRow
+	err := row.Scan(&i.ID, &i.Mode, &i.WorkspaceID)
 	return i, err
 }
 
@@ -529,12 +562,26 @@ func (q *Queries) GetVolumeForUpdate(ctx context.Context, id string) (VolumeVolu
 	return i, err
 }
 
+const getWorkspaceDirtyForUpdate = `-- name: GetWorkspaceDirtyForUpdate :one
+SELECT dirty
+FROM vfs.workspaces
+WHERE id = $1
+FOR UPDATE
+`
+
+func (q *Queries) GetWorkspaceDirtyForUpdate(ctx context.Context, id string) (bool, error) {
+	row := q.db.QueryRow(ctx, getWorkspaceDirtyForUpdate, id)
+	var dirty bool
+	err := row.Scan(&dirty)
+	return dirty, err
+}
+
 const heartbeatMount = `-- name: HeartbeatMount :one
 UPDATE volume.mounts
 SET heartbeat_ns = $3,
     expires_at_ns = $4
 WHERE id = $1 AND volume_id = $2 AND expires_at_ns > $3
-RETURNING id, volume_id, branch, commit_id, mode, mountpoint, created_at_ns, heartbeat_ns, expires_at_ns
+RETURNING id, volume_id, branch, commit_id, mode, mountpoint, created_at_ns, heartbeat_ns, expires_at_ns, workspace_id
 `
 
 type HeartbeatMountParams struct {
@@ -562,27 +609,9 @@ func (q *Queries) HeartbeatMount(ctx context.Context, arg HeartbeatMountParams) 
 		&i.CreatedAtNs,
 		&i.HeartbeatNs,
 		&i.ExpiresAtNs,
+		&i.WorkspaceID,
 	)
 	return i, err
-}
-
-const incObjectRefs = `-- name: IncObjectRefs :exec
-WITH input AS (
-    SELECT k AS object_key, COUNT(*)::BIGINT AS delta
-    FROM unnest($1::TEXT[]) AS k
-    GROUP BY k
-)
-INSERT INTO volume.object_refs (object_key, ref_count)
-SELECT object_key, delta
-FROM input
-ORDER BY object_key ASC
-ON CONFLICT (object_key) DO UPDATE
-SET ref_count = volume.object_refs.ref_count + EXCLUDED.ref_count
-`
-
-func (q *Queries) IncObjectRefs(ctx context.Context, objectKeys []string) error {
-	_, err := q.db.Exec(ctx, incObjectRefs, objectKeys)
-	return err
 }
 
 const incTreeNodeRefs = `-- name: IncTreeNodeRefs :exec
@@ -615,7 +644,7 @@ INSERT INTO volume.branches (
 ) VALUES (
     $1, $2, $3, $4, $5, $6
 )
-RETURNING volume_id, name, commit_id, work_root_hash, created_at_ns, updated_at_ns
+RETURNING volume_id, name, commit_id, work_root_hash, created_at_ns, updated_at_ns, workspace_id
 `
 
 type InsertBranchParams struct {
@@ -644,6 +673,7 @@ func (q *Queries) InsertBranch(ctx context.Context, arg InsertBranchParams) (Vol
 		&i.WorkRootHash,
 		&i.CreatedAtNs,
 		&i.UpdatedAtNs,
+		&i.WorkspaceID,
 	)
 	return i, err
 }
@@ -692,11 +722,11 @@ func (q *Queries) InsertCommit(ctx context.Context, arg InsertCommitParams) (Vol
 
 const insertMount = `-- name: InsertMount :one
 INSERT INTO volume.mounts (
-    id, volume_id, branch, commit_id, mode, mountpoint, created_at_ns, heartbeat_ns, expires_at_ns
+    id, volume_id, branch, commit_id, mode, mountpoint, workspace_id, created_at_ns, heartbeat_ns, expires_at_ns
 ) VALUES (
-    $1, $2, $3, $4, $5, $6, $7, $8, $9
+    $1, $2, $3, $4, $5, $6, $7, $8, $9, $10
 )
-RETURNING id, volume_id, branch, commit_id, mode, mountpoint, created_at_ns, heartbeat_ns, expires_at_ns
+RETURNING id, volume_id, branch, commit_id, mode, mountpoint, created_at_ns, heartbeat_ns, expires_at_ns, workspace_id
 `
 
 type InsertMountParams struct {
@@ -706,6 +736,7 @@ type InsertMountParams struct {
 	CommitID    pgtype.Text
 	Mode        string
 	Mountpoint  string
+	WorkspaceID pgtype.Text
 	CreatedAtNs int64
 	HeartbeatNs int64
 	ExpiresAtNs int64
@@ -719,6 +750,7 @@ func (q *Queries) InsertMount(ctx context.Context, arg InsertMountParams) (Volum
 		arg.CommitID,
 		arg.Mode,
 		arg.Mountpoint,
+		arg.WorkspaceID,
 		arg.CreatedAtNs,
 		arg.HeartbeatNs,
 		arg.ExpiresAtNs,
@@ -734,6 +766,7 @@ func (q *Queries) InsertMount(ctx context.Context, arg InsertMountParams) (Volum
 		&i.CreatedAtNs,
 		&i.HeartbeatNs,
 		&i.ExpiresAtNs,
+		&i.WorkspaceID,
 	)
 	return i, err
 }
@@ -781,7 +814,7 @@ func (q *Queries) InsertVolume(ctx context.Context, arg InsertVolumeParams) (Vol
 }
 
 const listActiveVolumeMounts = `-- name: ListActiveVolumeMounts :many
-SELECT id, volume_id, branch, commit_id, mode, mountpoint, created_at_ns, heartbeat_ns, expires_at_ns
+SELECT id, volume_id, branch, commit_id, mode, mountpoint, created_at_ns, heartbeat_ns, expires_at_ns, workspace_id
 FROM volume.mounts
 WHERE volume_id = $1 AND expires_at_ns > $2
 ORDER BY created_at_ns ASC, id ASC
@@ -811,6 +844,7 @@ func (q *Queries) ListActiveVolumeMounts(ctx context.Context, arg ListActiveVolu
 			&i.CreatedAtNs,
 			&i.HeartbeatNs,
 			&i.ExpiresAtNs,
+			&i.WorkspaceID,
 		); err != nil {
 			return nil, err
 		}
@@ -824,12 +858,16 @@ func (q *Queries) ListActiveVolumeMounts(ctx context.Context, arg ListActiveVolu
 
 const listBranches = `-- name: ListBranches :many
 SELECT
-    b.volume_id, b.name, b.commit_id, b.work_root_hash, b.created_at_ns, b.updated_at_ns,
+    b.volume_id, b.name, b.commit_id, b.work_root_hash, b.workspace_id, b.created_at_ns,
+    GREATEST(b.updated_at_ns, COALESCE(w.updated_at_ns, 0))::BIGINT AS updated_at_ns,
     c.root_hash AS commit_root_hash,
-    t.subtree_bytes, t.subtree_files
+    COALESCE(w.dirty, FALSE)::BOOLEAN AS workspace_dirty,
+    COALESCE(w.used_bytes, t.subtree_bytes)::BIGINT AS used_bytes,
+    COALESCE(w.used_files, t.subtree_files)::BIGINT AS used_files
 FROM volume.branches b
 JOIN volume.commits c ON c.id = b.commit_id
 JOIN volume.tree_nodes t ON t.hash = b.work_root_hash
+LEFT JOIN vfs.workspaces w ON w.id = b.workspace_id
 WHERE b.volume_id = $1
 ORDER BY b.name ASC
 `
@@ -839,11 +877,13 @@ type ListBranchesRow struct {
 	Name           string
 	CommitID       string
 	WorkRootHash   string
+	WorkspaceID    pgtype.Text
 	CreatedAtNs    int64
 	UpdatedAtNs    int64
 	CommitRootHash string
-	SubtreeBytes   int64
-	SubtreeFiles   int64
+	WorkspaceDirty bool
+	UsedBytes      int64
+	UsedFiles      int64
 }
 
 func (q *Queries) ListBranches(ctx context.Context, volumeID string) ([]ListBranchesRow, error) {
@@ -860,15 +900,45 @@ func (q *Queries) ListBranches(ctx context.Context, volumeID string) ([]ListBran
 			&i.Name,
 			&i.CommitID,
 			&i.WorkRootHash,
+			&i.WorkspaceID,
 			&i.CreatedAtNs,
 			&i.UpdatedAtNs,
 			&i.CommitRootHash,
-			&i.SubtreeBytes,
-			&i.SubtreeFiles,
+			&i.WorkspaceDirty,
+			&i.UsedBytes,
+			&i.UsedFiles,
 		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listVolumeBranchWorkspacesForUpdate = `-- name: ListVolumeBranchWorkspacesForUpdate :many
+SELECT workspace_id::TEXT AS workspace_id
+FROM volume.branches
+WHERE volume_id = $1 AND workspace_id IS NOT NULL
+ORDER BY workspace_id ASC
+FOR UPDATE
+`
+
+func (q *Queries) ListVolumeBranchWorkspacesForUpdate(ctx context.Context, volumeID string) ([]string, error) {
+	rows, err := q.db.Query(ctx, listVolumeBranchWorkspacesForUpdate, volumeID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var workspace_id string
+		if err := rows.Scan(&workspace_id); err != nil {
+			return nil, err
+		}
+		items = append(items, workspace_id)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -962,47 +1032,41 @@ func (q *Queries) ListVolumes(ctx context.Context) ([]VolumeVolume, error) {
 	return items, nil
 }
 
-const updateBranchCommit = `-- name: UpdateBranchCommit :one
+const updateBranchCommit = `-- name: UpdateBranchCommit :exec
 UPDATE volume.branches
 SET commit_id = $3,
-    updated_at_ns = $4
+    work_root_hash = $4,
+    updated_at_ns = $5
 WHERE volume_id = $1 AND name = $2
-RETURNING volume_id, name, commit_id, work_root_hash, created_at_ns, updated_at_ns
 `
 
 type UpdateBranchCommitParams struct {
-	VolumeID    string
-	Name        string
-	CommitID    string
-	UpdatedAtNs int64
+	VolumeID     string
+	Name         string
+	CommitID     string
+	WorkRootHash string
+	UpdatedAtNs  int64
 }
 
-func (q *Queries) UpdateBranchCommit(ctx context.Context, arg UpdateBranchCommitParams) (VolumeBranch, error) {
-	row := q.db.QueryRow(ctx, updateBranchCommit,
+func (q *Queries) UpdateBranchCommit(ctx context.Context, arg UpdateBranchCommitParams) error {
+	_, err := q.db.Exec(ctx, updateBranchCommit,
 		arg.VolumeID,
 		arg.Name,
 		arg.CommitID,
+		arg.WorkRootHash,
 		arg.UpdatedAtNs,
 	)
-	var i VolumeBranch
-	err := row.Scan(
-		&i.VolumeID,
-		&i.Name,
-		&i.CommitID,
-		&i.WorkRootHash,
-		&i.CreatedAtNs,
-		&i.UpdatedAtNs,
-	)
-	return i, err
+	return err
 }
 
 const updateBranchHead = `-- name: UpdateBranchHead :one
 UPDATE volume.branches
 SET commit_id = $3,
     work_root_hash = $4,
+    workspace_id = NULL,
     updated_at_ns = $5
 WHERE volume_id = $1 AND name = $2
-RETURNING volume_id, name, commit_id, work_root_hash, created_at_ns, updated_at_ns
+RETURNING volume_id, name, commit_id, work_root_hash, created_at_ns, updated_at_ns, workspace_id
 `
 
 type UpdateBranchHeadParams struct {
@@ -1029,16 +1093,16 @@ func (q *Queries) UpdateBranchHead(ctx context.Context, arg UpdateBranchHeadPara
 		&i.WorkRootHash,
 		&i.CreatedAtNs,
 		&i.UpdatedAtNs,
+		&i.WorkspaceID,
 	)
 	return i, err
 }
 
-const updateBranchWorkRoot = `-- name: UpdateBranchWorkRoot :one
+const updateBranchWorkRoot = `-- name: UpdateBranchWorkRoot :exec
 UPDATE volume.branches
 SET work_root_hash = $3,
     updated_at_ns = $4
 WHERE volume_id = $1 AND name = $2
-RETURNING volume_id, name, commit_id, work_root_hash, created_at_ns, updated_at_ns
 `
 
 type UpdateBranchWorkRootParams struct {
@@ -1048,23 +1112,38 @@ type UpdateBranchWorkRootParams struct {
 	UpdatedAtNs  int64
 }
 
-func (q *Queries) UpdateBranchWorkRoot(ctx context.Context, arg UpdateBranchWorkRootParams) (VolumeBranch, error) {
-	row := q.db.QueryRow(ctx, updateBranchWorkRoot,
+func (q *Queries) UpdateBranchWorkRoot(ctx context.Context, arg UpdateBranchWorkRootParams) error {
+	_, err := q.db.Exec(ctx, updateBranchWorkRoot,
 		arg.VolumeID,
 		arg.Name,
 		arg.WorkRootHash,
 		arg.UpdatedAtNs,
 	)
-	var i VolumeBranch
-	err := row.Scan(
-		&i.VolumeID,
-		&i.Name,
-		&i.CommitID,
-		&i.WorkRootHash,
-		&i.CreatedAtNs,
-		&i.UpdatedAtNs,
+	return err
+}
+
+const updateBranchWorkspace = `-- name: UpdateBranchWorkspace :exec
+UPDATE volume.branches
+SET workspace_id = $3,
+    updated_at_ns = $4
+WHERE volume_id = $1 AND name = $2
+`
+
+type UpdateBranchWorkspaceParams struct {
+	VolumeID    string
+	Name        string
+	WorkspaceID pgtype.Text
+	UpdatedAtNs int64
+}
+
+func (q *Queries) UpdateBranchWorkspace(ctx context.Context, arg UpdateBranchWorkspaceParams) error {
+	_, err := q.db.Exec(ctx, updateBranchWorkspace,
+		arg.VolumeID,
+		arg.Name,
+		arg.WorkspaceID,
+		arg.UpdatedAtNs,
 	)
-	return i, err
+	return err
 }
 
 const updateVolumeQuota = `-- name: UpdateVolumeQuota :one

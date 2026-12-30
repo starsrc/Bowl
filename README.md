@@ -106,8 +106,6 @@ Clean up unused cached layers, environment images, and unpacked blobs:
 
 ## Further reading
 
-- [Architecture/README.md](./Architecture/README.md) — Internal module dependency graph (strict DAG) and boundaries
-- [Architecture/layer-spec.md](./Architecture/layer-spec.md) — Authoritative `bowl.layer/v1` OCI 1.1 Layer specification
 - [openapi.yaml](./openapi.yaml) — OpenAPI 3.1 specification for the `/v1/` control plane HTTP API
 - [bowl.example.yaml](./bowl.example.yaml) — Full unified configuration template for `bowld` and `bowl`
 - [tests/benchmark/README.md](./tests/benchmark/README.md) — Historical benchmark methodology and reports ([中文版](./tests/benchmark/README_ZH.md))

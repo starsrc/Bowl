@@ -24,9 +24,15 @@ import (
 	"github.com/starsrc/bowl/internal/env"
 	"github.com/starsrc/bowl/internal/layer"
 	"github.com/starsrc/bowl/internal/objectstore"
+	"github.com/starsrc/bowl/internal/vfs"
+	"github.com/starsrc/bowl/internal/volume"
 	"github.com/starsrc/bowl/pkg/obs"
 	"github.com/starsrc/bowl/pkg/version"
-	"github.com/starsrc/bowl/internal/volume"
+)
+
+const (
+	vfsMaintenanceInterval = 15 * time.Second
+	vfsSweepBatchSize      = 256
 )
 
 type ServerGroup struct {
@@ -258,6 +264,7 @@ type App struct {
 	logger         *slog.Logger
 	pool           *pgxpool.Pool
 	objStore       *objectstore.Store
+	vfsStore       *vfs.Store
 	volStore       *volume.Store
 	layerStore     *layer.Store
 	envStore       *env.Store
@@ -329,9 +336,21 @@ func NewApp(ctx context.Context, cfg Config) (*App, error) {
 	}
 	app.objStore = objStore
 
+	vfsStore, err := vfs.New(ctx, vfs.Options{
+		DB:      pool,
+		Objects: objStore,
+		Loader:  volume.NewSnapshotLoader(),
+	})
+	if err != nil {
+		rollback()
+		return nil, fmt.Errorf("bowld: init vfs store: %w", err)
+	}
+	app.vfsStore = vfsStore
+
 	volStore, err := volume.New(ctx, volume.Options{
 		DB:              pool,
 		Objects:         objStore,
+		VFS:             vfsStore,
 		DefaultMaxBytes: cfg.Volume.DefaultMaxBytes,
 	})
 	if err != nil {
@@ -368,6 +387,7 @@ func NewApp(ctx context.Context, cfg Config) (*App, error) {
 
 	svc, err := control.New(control.Options{
 		DB:      pool,
+		VFS:     vfsStore,
 		Volumes: volStore,
 		Layers:  layerStore,
 		Envs:    envStore,
@@ -396,11 +416,34 @@ func NewApp(ctx context.Context, cfg Config) (*App, error) {
 }
 
 func (a *App) Run(ctx context.Context) error {
+	bgCtx, bgCancel := context.WithCancel(ctx)
+	var bgWG sync.WaitGroup
+	bgWG.Go(func() {
+		ticker := time.NewTicker(vfsMaintenanceInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-bgCtx.Done():
+				return
+			case <-ticker.C:
+				if err := a.vfsStore.ReapExpiredSessions(bgCtx); err != nil && !errors.Is(err, context.Canceled) {
+					a.logger.ErrorContext(bgCtx, "vfs.reap_expired_sessions", "error", err)
+				}
+				if _, err := a.vfsStore.SweepDeletedObjects(bgCtx, vfsSweepBatchSize); err != nil && !errors.Is(err, context.Canceled) {
+					a.logger.ErrorContext(bgCtx, "vfs.sweep_deleted_objects", "error", err)
+				}
+			}
+		}
+	})
+
 	var serveErr error
 	select {
 	case <-ctx.Done():
 	case serveErr = <-a.servers.Errors():
 	}
+
+	bgCancel()
+	bgWG.Wait()
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout(a.cfg))
 	defer cancel()

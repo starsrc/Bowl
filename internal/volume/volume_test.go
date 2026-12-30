@@ -10,11 +10,12 @@ import (
 	"time"
 
 	"github.com/starsrc/bowl/internal/objectstore"
-	"github.com/starsrc/bowl/pkg/pg/pgtest"
+	"github.com/starsrc/bowl/internal/vfs"
 	"github.com/starsrc/bowl/internal/volume"
+	"github.com/starsrc/bowl/pkg/pg/pgtest"
 )
 
-func newTestStore(t *testing.T) (*volume.Store, string) {
+func newTestStore(t *testing.T) (*volume.Store, *vfs.Store, string) {
 	t.Helper()
 	pool := pgtest.OpenPool(t)
 	dataDir := t.TempDir()
@@ -22,15 +23,25 @@ func newTestStore(t *testing.T) (*volume.Store, string) {
 	if err != nil {
 		t.Fatalf("objectstore.New: %v", err)
 	}
+	vfsStore, err := vfs.New(t.Context(), vfs.Options{
+		DB:      pool,
+		Objects: objs,
+		Loader:  volume.NewSnapshotLoader(),
+		GCGrace: time.Nanosecond,
+	})
+	if err != nil {
+		t.Fatalf("vfs.New: %v", err)
+	}
 	store, err := volume.New(t.Context(), volume.Options{
 		DB:      pool,
 		Objects: objs,
+		VFS:     vfsStore,
 	})
 	if err != nil {
 		t.Fatalf("volume.New: %v", err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
-	return store, dataDir
+	return store, vfsStore, dataDir
 }
 
 func countObjectFiles(t *testing.T, dataDir string) int {
@@ -53,7 +64,7 @@ func countObjectFiles(t *testing.T, dataDir string) int {
 
 func TestVolumeCRUDAndQuota(t *testing.T) {
 	ctx := t.Context()
-	store, dataDir := newTestStore(t)
+	store, vfsStore, dataDir := newTestStore(t)
 
 	vol, initCommit, err := store.CreateVolume(ctx, volume.CreateOptions{
 		Name:  "ws",
@@ -103,6 +114,9 @@ func TestVolumeCRUDAndQuota(t *testing.T) {
 	if err := store.DeleteVolume(ctx, vol.ID); err != nil {
 		t.Fatalf("DeleteVolume: %v", err)
 	}
+	if _, err := vfsStore.SweepDeletedObjects(ctx, 1000); err != nil {
+		t.Fatalf("SweepDeletedObjects: %v", err)
+	}
 	if gotObjs := countObjectFiles(t, dataDir); gotObjs != 0 {
 		t.Fatalf("DeleteVolume left %d objects on disk", gotObjs)
 	}
@@ -110,7 +124,7 @@ func TestVolumeCRUDAndQuota(t *testing.T) {
 
 func TestPathOperationsAndSyncReclaim(t *testing.T) {
 	ctx := t.Context()
-	store, dataDir := newTestStore(t)
+	store, vfsStore, dataDir := newTestStore(t)
 
 	vol, _, err := store.CreateVolume(ctx, volume.CreateOptions{Name: "fs"})
 	if err != nil {
@@ -133,7 +147,7 @@ func TestPathOperationsAndSyncReclaim(t *testing.T) {
 	}
 
 	attr, err := store.StatPath(ctx, vol.ID, "main", "/dir/sub/hello.txt")
-	if err != nil || attr.Kind != volume.KindRegular || attr.Mode != 0o640 || attr.Size != 11 || attr.ContentHash == "" {
+	if err != nil || attr.Kind != volume.KindRegular || attr.Mode != 0o640 || attr.Size != 11 {
 		t.Fatalf("StatPath: %+v, err=%v", attr, err)
 	}
 	data, err := store.ReadFile(ctx, vol.ID, "main", "/dir/sub/hello.txt")
@@ -193,6 +207,9 @@ func TestPathOperationsAndSyncReclaim(t *testing.T) {
 	if _, err := store.DeletePath(ctx, vol.ID, "main", "/empty", volume.DeletePathOptions{Recursive: true}); err != nil {
 		t.Fatalf("recursive DeletePath: %v", err)
 	}
+	if _, err := vfsStore.SweepDeletedObjects(ctx, 1000); err != nil {
+		t.Fatalf("SweepDeletedObjects: %v", err)
+	}
 	if gotObjs := countObjectFiles(t, dataDir); gotObjs != 0 {
 		t.Fatalf("expected 0 objects after deleting only file, got %d", gotObjs)
 	}
@@ -200,7 +217,7 @@ func TestPathOperationsAndSyncReclaim(t *testing.T) {
 
 func TestMountLeaseSingleWriterMultiReader(t *testing.T) {
 	ctx := t.Context()
-	store, _ := newTestStore(t)
+	store, _, _ := newTestStore(t)
 
 	vol, initCommit, err := store.CreateVolume(ctx, volume.CreateOptions{Name: "mnt"})
 	if err != nil {
@@ -306,7 +323,7 @@ func TestMountLeaseSingleWriterMultiReader(t *testing.T) {
 
 func TestBranchForkCommitLogResetDelete(t *testing.T) {
 	ctx := t.Context()
-	store, dataDir := newTestStore(t)
+	store, vfsStore, dataDir := newTestStore(t)
 
 	vol, c0, err := store.CreateVolume(ctx, volume.CreateOptions{Name: "git"})
 	if err != nil {
@@ -340,6 +357,9 @@ func TestBranchForkCommitLogResetDelete(t *testing.T) {
 	if _, err := store.ResetBranch(ctx, vol.ID, "feat", string(c0.ID), volume.ResetBranchOptions{Prune: true}); err != nil {
 		t.Fatalf("ResetBranch prune: %v", err)
 	}
+	if _, err := vfsStore.SweepDeletedObjects(ctx, 1000); err != nil {
+		t.Fatalf("SweepDeletedObjects: %v", err)
+	}
 	if gotObjs := countObjectFiles(t, dataDir); gotObjs != 1 {
 		t.Fatalf("expected 1 object remaining (v1.txt on main), got %d", gotObjs)
 	}
@@ -354,7 +374,7 @@ func TestBranchForkCommitLogResetDelete(t *testing.T) {
 
 func TestDiffAndThreeWayMerge(t *testing.T) {
 	ctx := t.Context()
-	store, dataDir := newTestStore(t)
+	store, _, dataDir := newTestStore(t)
 
 	vol, _, err := store.CreateVolume(ctx, volume.CreateOptions{Name: "mrg"})
 	if err != nil {
@@ -443,5 +463,142 @@ func TestDiffAndThreeWayMerge(t *testing.T) {
 	}
 	if got, err := store.ReadFile(ctx, vol.ID, "main", "/shared.txt"); err != nil || string(got) != "feat-edit" {
 		t.Fatalf("ConflictTheirs result: %q err=%v", got, err)
+	}
+}
+
+func TestVFSMountCommitDiffMerge(t *testing.T) {
+	ctx := t.Context()
+	store, vfsStore, _ := newTestStore(t)
+
+	vol, _, err := store.CreateVolume(ctx, volume.CreateOptions{Name: "bridge"})
+	if err != nil {
+		t.Fatalf("CreateVolume: %v", err)
+	}
+	if _, err := store.WriteFile(ctx, vol.ID, "main", "/base.txt", []byte("base\n"), volume.WritePathOptions{}); err != nil {
+		t.Fatalf("WriteFile base: %v", err)
+	}
+	if _, err := store.CommitBranch(ctx, vol.ID, "main", volume.CommitOptions{Message: "base"}); err != nil {
+		t.Fatalf("CommitBranch base: %v", err)
+	}
+	if _, err := store.CreateBranch(ctx, vol.ID, "feat", "main"); err != nil {
+		t.Fatalf("CreateBranch feat: %v", err)
+	}
+
+	rw, err := store.AcquireMount(ctx, volume.AcquireMountOptions{
+		VolumeID: vol.ID,
+		Branch:   "feat",
+		Mode:     volume.MountModeRW,
+	})
+	if err != nil {
+		t.Fatalf("AcquireMount RW: %v", err)
+	}
+	binding, err := store.ResolveMountVFS(ctx, vol.ID, rw.ID)
+	if err != nil || binding.WorkspaceID == "" || binding.SessionID != vfs.SessionID(rw.ID) || binding.ReadOnly {
+		t.Fatalf("ResolveMountVFS: %+v err=%v", binding, err)
+	}
+
+	dir, err := vfsStore.Mkdir(ctx, binding.WorkspaceID, vfs.RootIno, "work", 0o755, 0, 0)
+	if err != nil {
+		t.Fatalf("vfs.Mkdir: %v", err)
+	}
+	file, err := vfsStore.Create(ctx, binding.WorkspaceID, dir.Ino, "draft.txt", 0o644, 0, 0, true)
+	if err != nil {
+		t.Fatalf("vfs.Create: %v", err)
+	}
+	if _, err := vfsStore.WriteAt(ctx, binding.WorkspaceID, file.Ino, 0, strings.NewReader("hello vfs")); err != nil {
+		t.Fatalf("vfs.WriteAt: %v", err)
+	}
+	if err := vfsStore.SetXattr(ctx, binding.WorkspaceID, file.Ino, "user.tag", []byte("v1"), 0); err != nil {
+		t.Fatalf("vfs.SetXattr: %v", err)
+	}
+	if err := vfsStore.Rename(ctx, binding.WorkspaceID, binding.SessionID, dir.Ino, "draft.txt", dir.Ino, "final.txt", 0); err != nil {
+		t.Fatalf("vfs.Rename: %v", err)
+	}
+
+	br, err := store.GetBranch(ctx, vol.ID, "feat")
+	if err != nil || !br.Dirty || br.Usage.Bytes != 14 || br.Usage.Files != 3 {
+		t.Fatalf("GetBranch dirty feat: %+v err=%v", br, err)
+	}
+	liveDiff, err := store.Diff(ctx, vol.ID, "main", "feat", "")
+	if err != nil || len(liveDiff) != 2 {
+		t.Fatalf("Diff against dirty VFS branch: %+v err=%v", liveDiff, err)
+	}
+
+	cFeat, err := store.CommitBranch(ctx, vol.ID, "feat", volume.CommitOptions{Message: "vfs commit"})
+	if err != nil || cFeat.Usage.Bytes != 14 || cFeat.Usage.Files != 3 {
+		t.Fatalf("CommitBranch feat: %+v err=%v", cFeat, err)
+	}
+	if stat, err := store.StatPath(ctx, vol.ID, string(cFeat.ID), "/work/final.txt"); err != nil || stat.ContentHash == "" {
+		t.Fatalf("StatPath committed file: %+v err=%v", stat, err)
+	}
+	if err := store.ReleaseMount(ctx, vol.ID, rw.ID); err != nil {
+		t.Fatalf("ReleaseMount: %v", err)
+	}
+
+	mRes, err := store.Merge(ctx, vol.ID, "main", "feat", volume.MergeOptions{})
+	if err != nil || !mRes.FastForward || mRes.Commit.ID != cFeat.ID {
+		t.Fatalf("Merge feat -> main: %+v err=%v", mRes, err)
+	}
+	if got, err := store.ReadFile(ctx, vol.ID, "main", "/work/final.txt"); err != nil || string(got) != "hello vfs" {
+		t.Fatalf("ReadFile merged: %q err=%v", got, err)
+	}
+
+	mainRW, err := store.AcquireMount(ctx, volume.AcquireMountOptions{
+		VolumeID: vol.ID,
+		Branch:   "main",
+		Mode:     volume.MountModeRW,
+	})
+	if err != nil {
+		t.Fatalf("AcquireMount main RW: %v", err)
+	}
+	defer func() { _ = store.ReleaseMount(ctx, vol.ID, mainRW.ID) }()
+	mainBind, err := store.ResolveMountVFS(ctx, vol.ID, mainRW.ID)
+	if err != nil {
+		t.Fatalf("ResolveMountVFS main: %v", err)
+	}
+	workAttr, err := vfsStore.Lookup(ctx, mainBind.WorkspaceID, vfs.RootIno, "work")
+	if err != nil {
+		t.Fatalf("vfs.Lookup work: %v", err)
+	}
+	finalAttr, err := vfsStore.Lookup(ctx, mainBind.WorkspaceID, workAttr.Ino, "final.txt")
+	if err != nil {
+		t.Fatalf("vfs.Lookup final.txt: %v", err)
+	}
+	tag, err := vfsStore.GetXattr(ctx, mainBind.WorkspaceID, finalAttr.Ino, "user.tag")
+	if err != nil || string(tag) != "v1" {
+		t.Fatalf("vfs.GetXattr after commit+merge+lazy-expand: %q err=%v", tag, err)
+	}
+}
+
+func TestWriteFileAt(t *testing.T) {
+	ctx := t.Context()
+	store, vfsStore, dataDir := newTestStore(t)
+
+	vol, _, err := store.CreateVolume(ctx, volume.CreateOptions{Name: "patch"})
+	if err != nil {
+		t.Fatalf("CreateVolume: %v", err)
+	}
+	if _, err := store.WriteFile(ctx, vol.ID, "main", "/doc.bin", []byte("0123456789abcdef"), volume.WritePathOptions{}); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+
+	br, err := store.WriteFileAt(ctx, vol.ID, "main", "/doc.bin", 4, strings.NewReader("WXYZ"), volume.WritePathOptions{})
+	if err != nil {
+		t.Fatalf("WriteFileAt: %v", err)
+	}
+	if br.Usage.Bytes != 16 {
+		t.Fatalf("branch bytes = %d, want 16", br.Usage.Bytes)
+	}
+	got, err := store.ReadFile(ctx, vol.ID, "main", "/doc.bin")
+	if err != nil || string(got) != "0123WXYZ89abcdef" {
+		t.Fatalf("ReadFile after WriteFileAt = (%q, %v), want %q", got, err, "0123WXYZ89abcdef")
+	}
+
+	time.Sleep(time.Millisecond)
+	if swept, err := vfsStore.SweepDeletedObjects(ctx, 10); err != nil || swept != 0 {
+		t.Fatalf("SweepDeletedObjects = (%d, %v), want (0, nil)", swept, err)
+	}
+	if objs := countObjectFiles(t, dataDir); objs != 2 {
+		t.Fatalf("object files = %d, want 2 (original reused + patch)", objs)
 	}
 }

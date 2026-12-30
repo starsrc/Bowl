@@ -651,7 +651,7 @@ build_and_install_bowl() {
   local build_date=""
   build_commit="$(git -C "${src_dir}" rev-parse --short=12 HEAD 2>/dev/null || true)"
   build_date="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-  local ldflags="-s -w -X github.com/starsrc/bowl/internal/version.Version=${build_ver} -X github.com/starsrc/bowl/internal/version.Commit=${build_commit} -X github.com/starsrc/bowl/internal/version.Date=${build_date}"
+  local ldflags="-s -w -X github.com/starsrc/bowl/pkg/version.Version=${build_ver} -X github.com/starsrc/bowl/pkg/version.Commit=${build_commit} -X github.com/starsrc/bowl/pkg/version.Date=${build_date}"
 
   log_info "Building bowld, bowl, and bowl-agent from source..."
   (

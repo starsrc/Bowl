@@ -3,7 +3,7 @@ package objectstore
 import (
 	"sync/atomic"
 
-	"github.com/starsrc/bowl/internal/obs"
+	"github.com/starsrc/bowl/pkg/obs"
 )
 
 type Stats struct {

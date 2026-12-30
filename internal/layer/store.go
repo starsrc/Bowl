@@ -21,7 +21,7 @@ import (
 
 	"github.com/starsrc/bowl/internal/layer/metadata"
 	"github.com/starsrc/bowl/internal/layer/metadata/sqlcgen"
-	"github.com/starsrc/bowl/internal/pg"
+	"github.com/starsrc/bowl/pkg/pg"
 )
 
 type Options struct {

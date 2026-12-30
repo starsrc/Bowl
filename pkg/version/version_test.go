@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/starsrc/bowl/internal/version"
+	"github.com/starsrc/bowl/pkg/version"
 )
 
 func TestGetAndString(t *testing.T) {

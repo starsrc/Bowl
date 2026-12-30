@@ -20,7 +20,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/starsrc/bowl/internal/objectstore"
-	"github.com/starsrc/bowl/internal/pg"
+	"github.com/starsrc/bowl/pkg/pg"
 	"github.com/starsrc/bowl/internal/volume/metadata/sqlcgen"
 )
 

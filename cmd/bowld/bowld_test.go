@@ -19,7 +19,7 @@ import (
 	"github.com/starsrc/bowl/internal/config"
 	"github.com/starsrc/bowl/internal/control/client"
 	"github.com/starsrc/bowl/internal/objectstore"
-	"github.com/starsrc/bowl/internal/obs"
+	"github.com/starsrc/bowl/pkg/obs"
 )
 
 func StartServers(cfg Config, handler http.Handler) (*ServerGroup, error) {

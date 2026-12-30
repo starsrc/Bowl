@@ -95,7 +95,7 @@ jobs:
           DAY="$(date -u +%Y%m%d)"
           DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
           BUILD_VERSION="nightly-${DAY}-${SHORT_SHA}"
-          LDFLAGS="-s -w -X github.com/starsrc/bowl/internal/version.Version=${BUILD_VERSION} -X github.com/starsrc/bowl/internal/version.Commit=${COMMIT} -X github.com/starsrc/bowl/internal/version.Date=${DATE}"
+          LDFLAGS="-s -w -X github.com/starsrc/bowl/pkg/version.Version=${BUILD_VERSION} -X github.com/starsrc/bowl/pkg/version.Commit=${COMMIT} -X github.com/starsrc/bowl/pkg/version.Date=${DATE}"
 
           mkdir -p dist
           for arch in amd64 arm64; do

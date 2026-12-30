@@ -16,14 +16,14 @@ area/cli:
           - cmd/bowl/**
           - cmd/bowld/**
           - internal/config/**
-          - internal/version/**
+          - pkg/version/**
           - bowl.example.yaml
           - openapi.yaml
 
 area/obs:
   - changed-files:
       - any-glob-to-any-file:
-          - internal/obs/**
+          - pkg/obs/**
           - tests/benchmark/**
 
 area/install:

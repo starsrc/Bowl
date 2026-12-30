@@ -10,7 +10,7 @@ import (
 
 	"github.com/starsrc/bowl/internal/config"
 	"github.com/starsrc/bowl/internal/objectstore"
-	"github.com/starsrc/bowl/internal/obs"
+	"github.com/starsrc/bowl/pkg/obs"
 )
 
 type Config = config.Config

@@ -10,7 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 
-	"github.com/starsrc/bowl/internal/pg"
+	"github.com/starsrc/bowl/pkg/pg"
 	"github.com/starsrc/bowl/internal/volume/metadata/sqlcgen"
 )
 

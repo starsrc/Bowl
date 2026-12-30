@@ -6,7 +6,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/starsrc/bowl/internal/control/client"
-	"github.com/starsrc/bowl/internal/version"
+	"github.com/starsrc/bowl/pkg/version"
 )
 
 func (a *app) newVersionCmd() *cobra.Command {

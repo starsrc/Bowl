@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"github.com/starsrc/bowl/internal/objectstore"
-	"github.com/starsrc/bowl/internal/pg/pgtest"
+	"github.com/starsrc/bowl/pkg/pg/pgtest"
 	"github.com/starsrc/bowl/internal/volume"
 )
 

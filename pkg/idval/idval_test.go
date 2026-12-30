@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/starsrc/bowl/internal/idval"
+	"github.com/starsrc/bowl/pkg/idval"
 )
 
 func TestValidate(t *testing.T) {

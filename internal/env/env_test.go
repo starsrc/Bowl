@@ -23,7 +23,7 @@ import (
 	"github.com/starsrc/bowl/internal/env"
 	"github.com/starsrc/bowl/internal/layer"
 	"github.com/starsrc/bowl/internal/objectstore"
-	"github.com/starsrc/bowl/internal/pg/pgtest"
+	"github.com/starsrc/bowl/pkg/pg/pgtest"
 )
 
 type testHarness struct {

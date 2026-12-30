@@ -20,10 +20,10 @@ import (
 	"github.com/starsrc/bowl/internal/env/ext4meta"
 	"github.com/starsrc/bowl/internal/env/metadata"
 	"github.com/starsrc/bowl/internal/env/metadata/sqlcgen"
-	"github.com/starsrc/bowl/internal/idval"
+	"github.com/starsrc/bowl/pkg/idval"
 	"github.com/starsrc/bowl/internal/layer"
 	"github.com/starsrc/bowl/internal/objectstore"
-	"github.com/starsrc/bowl/internal/pg"
+	"github.com/starsrc/bowl/pkg/pg"
 )
 
 var (

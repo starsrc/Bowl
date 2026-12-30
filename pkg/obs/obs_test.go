@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/starsrc/bowl/internal/obs"
+	"github.com/starsrc/bowl/pkg/obs"
 )
 
 func TestTraceExtractionAndFormat(t *testing.T) {

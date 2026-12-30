@@ -21,7 +21,7 @@ import (
 	"github.com/starsrc/bowl/internal/env/metadata/sqlcgen"
 	"github.com/starsrc/bowl/internal/layer"
 	"github.com/starsrc/bowl/internal/objectstore"
-	"github.com/starsrc/bowl/internal/pg"
+	"github.com/starsrc/bowl/pkg/pg"
 )
 
 const (

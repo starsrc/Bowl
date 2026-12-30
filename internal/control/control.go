@@ -20,8 +20,8 @@ import (
 	"github.com/starsrc/bowl/internal/env"
 	"github.com/starsrc/bowl/internal/layer"
 	"github.com/starsrc/bowl/internal/objectstore"
-	"github.com/starsrc/bowl/internal/obs"
-	"github.com/starsrc/bowl/internal/version"
+	"github.com/starsrc/bowl/pkg/obs"
+	"github.com/starsrc/bowl/pkg/version"
 	"github.com/starsrc/bowl/internal/volume"
 )
 

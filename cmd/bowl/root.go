@@ -10,7 +10,7 @@ import (
 
 	"github.com/starsrc/bowl/internal/config"
 	"github.com/starsrc/bowl/internal/control/client"
-	"github.com/starsrc/bowl/internal/version"
+	"github.com/starsrc/bowl/pkg/version"
 )
 
 type Deps struct {

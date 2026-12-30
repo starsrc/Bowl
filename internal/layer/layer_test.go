@@ -19,7 +19,7 @@ import (
 	"github.com/opencontainers/go-digest"
 
 	"github.com/starsrc/bowl/internal/layer"
-	"github.com/starsrc/bowl/internal/pg/pgtest"
+	"github.com/starsrc/bowl/pkg/pg/pgtest"
 )
 
 func newTestStore(t *testing.T) *layer.Store {

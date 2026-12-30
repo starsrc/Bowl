@@ -13,7 +13,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/starsrc/bowl/internal/idval"
+	"github.com/starsrc/bowl/pkg/idval"
 )
 
 const (

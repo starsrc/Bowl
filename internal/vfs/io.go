@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -14,6 +15,26 @@ import (
 	"github.com/starsrc/bowl/internal/vfs/metadata/sqlcgen"
 	"github.com/starsrc/bowl/pkg/pg"
 )
+
+type Stats struct {
+	WriteBytes  int64
+	ReadOps     int64
+	ReadExtents int64
+}
+
+type storeStats struct {
+	writeBytes  atomic.Int64
+	readOps     atomic.Int64
+	readExtents atomic.Int64
+}
+
+func (s *Store) Stats() Stats {
+	return Stats{
+		WriteBytes:  s.stats.writeBytes.Load(),
+		ReadOps:     s.stats.readOps.Load(),
+		ReadExtents: s.stats.readExtents.Load(),
+	}
+}
 
 const ioBufSize = 64 << 10
 
@@ -52,7 +73,7 @@ func (s *Store) Read(ctx context.Context, ws WorkspaceID, ino Ino, offset, lengt
 
 	end := min(offset+length, size)
 	buf := make([]byte, ioBufSize)
-	var pos, total int64
+	var pos, total, crossed int64
 	for _, ext := range exts {
 		extEnd := pos + ext.Length
 		if extEnd <= offset {
@@ -62,6 +83,7 @@ func (s *Store) Read(ctx context.Context, ws WorkspaceID, ino Ino, offset, lengt
 		if pos >= end {
 			break
 		}
+		crossed++
 		lo := max(pos, offset)
 		hi := min(extEnd, end)
 		rem := hi - lo
@@ -94,6 +116,8 @@ func (s *Store) Read(ctx context.Context, ws WorkspaceID, ino Ino, offset, lengt
 		}
 		pos = extEnd
 	}
+	s.stats.readOps.Add(1)
+	s.stats.readExtents.Add(crossed)
 	return total, nil
 }
 
@@ -191,7 +215,16 @@ func (s *Store) WriteAt(ctx context.Context, ws WorkspaceID, ino Ino, offset int
 
 		oldKeys := uniqueExtentKeys(oldExts)
 		newKeys := uniqueExtentKeys(merged)
-		if err := s.IncObjectRefsTx(ctx, tx, diffKeys(newKeys, oldKeys)); err != nil {
+		putKeys := make([]string, len(writtenExts))
+		putSizes := make([]int64, len(writtenExts))
+		for i, ext := range writtenExts {
+			putKeys[i] = string(ext.Key)
+			putSizes[i] = ext.Length
+		}
+		if err := q.InsertObjectRefs(ctx, sqlcgen.InsertObjectRefsParams{
+			ObjectKeys:  putKeys,
+			ObjectSizes: putSizes,
+		}); err != nil {
 			return err
 		}
 		if err := s.DecObjectRefsTx(ctx, tx, diffKeys(oldKeys, newKeys)); err != nil {
@@ -236,6 +269,7 @@ func (s *Store) WriteAt(ctx context.Context, ws WorkspaceID, ino Ino, offset int
 		}
 		return Attr{}, txErr
 	}
+	s.stats.writeBytes.Add(writeLen)
 	return attr, nil
 }
 
@@ -249,7 +283,7 @@ func (s *Store) WriteRanges(ctx context.Context, ws WorkspaceID, ino Ino, ranges
 		return Attr{}, fmt.Errorf("%w: ranges must not be empty", ErrInvalidInput)
 	}
 	readers := make([]io.Reader, len(ranges))
-	var prevEnd int64
+	var prevEnd, writeBytes int64
 	for i, r := range ranges {
 		if r.Offset < 0 || len(r.Data) == 0 {
 			return Attr{}, fmt.Errorf("%w: range %d must have non-negative offset and non-empty data", ErrInvalidInput, i)
@@ -258,6 +292,7 @@ func (s *Store) WriteRanges(ctx context.Context, ws WorkspaceID, ino Ino, ranges
 			return Attr{}, fmt.Errorf("%w: ranges must be sorted and non-overlapping", ErrInvalidInput)
 		}
 		prevEnd = r.Offset + int64(len(r.Data))
+		writeBytes += int64(len(r.Data))
 		readers[i] = bytes.NewReader(r.Data)
 	}
 
@@ -361,7 +396,16 @@ func (s *Store) WriteRanges(ctx context.Context, ws WorkspaceID, ino Ino, ranges
 
 		oldKeys := uniqueExtentKeys(oldExts)
 		newKeys := uniqueExtentKeys(merged)
-		if err := s.IncObjectRefsTx(ctx, tx, diffKeys(newKeys, oldKeys)); err != nil {
+		putKeys := make([]string, len(putExts))
+		putSizes := make([]int64, len(putExts))
+		for i, ext := range putExts {
+			putKeys[i] = string(ext.Key)
+			putSizes[i] = ext.Length
+		}
+		if err := q.InsertObjectRefs(ctx, sqlcgen.InsertObjectRefsParams{
+			ObjectKeys:  putKeys,
+			ObjectSizes: putSizes,
+		}); err != nil {
 			return err
 		}
 		if err := s.DecObjectRefsTx(ctx, tx, diffKeys(oldKeys, newKeys)); err != nil {
@@ -404,6 +448,7 @@ func (s *Store) WriteRanges(ctx context.Context, ws WorkspaceID, ino Ino, ranges
 		objectstore.CleanupPutObjects(s.objects, putExts)
 		return Attr{}, txErr
 	}
+	s.stats.writeBytes.Add(writeBytes)
 	return attr, nil
 }
 

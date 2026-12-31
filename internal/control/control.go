@@ -75,6 +75,36 @@ func New(opts Options) (*Service, error) {
 
 func (s *Service) WriteMetrics(tw *obs.TextWriter) {
 	s.httpMetrics.writePrometheus(tw)
+
+	ioStats := s.volumes.Stats()
+	tw.WriteHeader("bowl_volume_write_bytes_total", "counter", "Total logical file bytes written to volumes.")
+	tw.WriteSample("bowl_volume_write_bytes_total", nil, float64(ioStats.WriteBytes))
+
+	tw.WriteHeader("bowl_volume_read_extents_total", "counter", "Total extents crossed across volume file reads.")
+	tw.WriteSample("bowl_volume_read_extents_total", nil, float64(ioStats.ReadExtents))
+
+	tw.WriteHeader("bowl_volume_read_ops_total", "counter", "Total completed volume file read operations.")
+	tw.WriteSample("bowl_volume_read_ops_total", nil, float64(ioStats.ReadOps))
+
+	ctx, cancel := context.WithTimeout(context.Background(), healthPingTimeout)
+	defer cancel()
+	storageStats, err := s.volumes.StorageStats(ctx)
+	if err != nil {
+		s.logger.Error("metrics.storage_stats", slog.String("error", err.Error()))
+		return
+	}
+
+	tw.WriteHeader("bowl_volume_fragmented_files", "gauge", "Number of regular files whose extent count exceeds the fragmentation threshold.")
+	tw.WriteSample("bowl_volume_fragmented_files", nil, float64(storageStats.FragmentedFiles))
+
+	tw.WriteHeader("bowl_volume_file_extents_max", "gauge", "Maximum extent count across regular files.")
+	tw.WriteSample("bowl_volume_file_extents_max", nil, float64(storageStats.MaxFileExtents))
+
+	tw.WriteHeader("bowl_volume_physical_bytes", "gauge", "Total physical bytes of referenced volume objects.")
+	tw.WriteSample("bowl_volume_physical_bytes", nil, float64(storageStats.PhysicalBytes))
+
+	tw.WriteHeader("bowl_volume_dead_bytes", "gauge", "Unreferenced dead bytes retained inside referenced volume objects.")
+	tw.WriteSample("bowl_volume_dead_bytes", nil, float64(storageStats.DeadBytes))
 }
 
 func (s *Service) Handler() http.Handler {

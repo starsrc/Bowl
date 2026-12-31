@@ -311,7 +311,7 @@ func (s *Store) ReadFileRange(ctx context.Context, volID VolumeID, ref, p string
 	}
 	want := min(length, entry.Size-off)
 	buf := make([]byte, want)
-	var fileOff, written int64
+	var fileOff, written, crossed int64
 	for _, ext := range entry.Extents {
 		extEnd := fileOff + ext.Length
 		if extEnd <= off {
@@ -321,6 +321,7 @@ func (s *Store) ReadFileRange(ctx context.Context, volID VolumeID, ref, p string
 		if written >= want {
 			break
 		}
+		crossed++
 		startInExt := max(off+written-fileOff, 0)
 		take := min(ext.Length-startInExt, want-written)
 		if ext.Key != "" {
@@ -334,6 +335,8 @@ func (s *Store) ReadFileRange(ctx context.Context, volID VolumeID, ref, p string
 		written += take
 		fileOff = extEnd
 	}
+	s.stats.readOps.Add(1)
+	s.stats.readExtents.Add(crossed)
 	return buf[:written], entry.Size, nil
 }
 

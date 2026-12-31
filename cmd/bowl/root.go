@@ -2,9 +2,14 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
-	"os"
+	"net/http"
 	"strings"
+	"text/tabwriter"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -13,17 +18,24 @@ import (
 	"github.com/starsrc/bowl/pkg/version"
 )
 
-type Deps struct {
-	Stdin       io.Reader
-	Stdout      io.Writer
-	Stderr      io.Writer
-	Getenv      func(string) string
-	SearchPaths []string
-	NewClient   func(client.Options) (*client.Client, error)
+const (
+	exitOK       = 0
+	exitGeneral  = 1
+	exitUsage    = 2
+	exitNotFound = 3
+	exitConflict = 4
+)
+
+type deps struct {
+	stdin       io.Reader
+	stdout      io.Writer
+	stderr      io.Writer
+	lookupEnv   func(string) (string, bool)
+	searchPaths []string
 }
 
 type app struct {
-	deps       Deps
+	deps       deps
 	configPath string
 	host       string
 	socket     string
@@ -32,28 +44,18 @@ type app struct {
 	enteredRun bool
 }
 
-func newRoot(deps Deps) (*app, *cobra.Command) {
-	if deps.Stdin == nil {
-		deps.Stdin = os.Stdin
-	}
-	if deps.Stdout == nil {
-		deps.Stdout = os.Stdout
-	}
-	if deps.Stderr == nil {
-		deps.Stderr = os.Stderr
-	}
-	customEnv := deps.Getenv != nil
-	if deps.Getenv == nil {
-		deps.Getenv = os.Getenv
-	}
-	if deps.SearchPaths == nil && !customEnv {
-		deps.SearchPaths = config.DefaultSearchPaths()
-	}
-	if deps.NewClient == nil {
-		deps.NewClient = client.New
-	}
+type usageErr struct {
+	err error
+}
 
-	a := &app{deps: deps}
+func (e usageErr) Error() string { return e.err.Error() }
+
+func usageError(format string, args ...any) error {
+	return usageErr{err: fmt.Errorf(format, args...)}
+}
+
+func run(ctx context.Context, args []string, d deps) int {
+	a := &app{deps: d}
 
 	cmd := &cobra.Command{
 		Use:           "bowl",
@@ -63,10 +65,9 @@ func newRoot(deps Deps) (*app, *cobra.Command) {
 		SilenceErrors: true,
 	}
 	cmd.SetVersionTemplate("{{.Version}}\n")
-
-	cmd.SetIn(deps.Stdin)
-	cmd.SetOut(deps.Stdout)
-	cmd.SetErr(deps.Stderr)
+	cmd.SetIn(d.stdin)
+	cmd.SetOut(d.stdout)
+	cmd.SetErr(d.stderr)
 	cmd.SetFlagErrorFunc(func(_ *cobra.Command, err error) error {
 		return usageError("%v", err)
 	})
@@ -79,38 +80,102 @@ func newRoot(deps Deps) (*app, *cobra.Command) {
 	pf.BoolVarP(&a.quiet, "quiet", "q", false, "Output primary IDs/names only (env: BOWL_QUIET)")
 
 	cmd.AddCommand(
-		a.newVersionCmd(),
-		a.newHealthCmd(),
+		&cobra.Command{
+			Use:   "version",
+			Short: "Show bowl CLI version",
+			Args:  cobra.NoArgs,
+			RunE: func(_ *cobra.Command, _ []string) error {
+				info := version.Get()
+				return a.writeKV(info, info.Version, [][2]string{
+					{"VERSION", info.Version},
+					{"COMMIT", dash(info.Commit)},
+					{"DATE", dash(info.Date)},
+					{"GO_VERSION", info.GoVersion},
+					{"PLATFORM", info.Platform},
+				})
+			},
+		},
+		&cobra.Command{
+			Use:   "health",
+			Short: "Check control plane health",
+			Args:  cobra.NoArgs,
+			RunE: a.exec(func(cmd *cobra.Command, _ []string, c *client.Client) error {
+				resp, err := c.Health(cmd.Context())
+				if err != nil {
+					return err
+				}
+				rows := [][2]string{{"STATUS", dash(resp.Status)}}
+				if resp.Version != "" {
+					rows = append(rows, [2]string{"VERSION", resp.Version})
+				}
+				rows = append(rows, [2]string{"DATABASE", dash(resp.Database)})
+				if resp.DBPool != nil {
+					rows = append(rows, [2]string{
+						"DB_POOL",
+						fmt.Sprintf("acquired=%d idle=%d total=%d max=%d empty_acquire=%d",
+							resp.DBPool.AcquiredConns,
+							resp.DBPool.IdleConns,
+							resp.DBPool.TotalConns,
+							resp.DBPool.MaxConns,
+							resp.DBPool.EmptyAcquire,
+						),
+					})
+				}
+				return a.writeKV(resp, resp.Status, rows)
+			}),
+		},
 		a.newVolumeCmd(),
 		a.newLayerCmd(),
 		a.newEnvCmd(),
 	)
 
-	return a, cmd
-}
-
-func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
-	return RunWithDeps(ctx, args, Deps{
-		Stdin:       stdin,
-		Stdout:      stdout,
-		Stderr:      stderr,
-		SearchPaths: config.DefaultSearchPaths(),
-	})
-}
-
-func RunWithDeps(ctx context.Context, args []string, deps Deps) int {
-	a, cmd := newRoot(deps)
 	cmd.SetArgs(args)
 	err := cmd.ExecuteContext(ctx)
-	return handleError(a.deps.Stderr, err, a.enteredRun)
+	if err == nil {
+		return exitOK
+	}
+	if _, ok := errors.AsType[usageErr](err); ok {
+		fmt.Fprintf(d.stderr, "bowl: %s\n", err)
+		return exitUsage
+	}
+	if apiErr, ok := errors.AsType[*client.APIError](err); ok {
+		fmt.Fprintf(d.stderr, "bowl: %s\n", apiErr)
+		for _, c := range apiErr.Conflicts {
+			if c.Reason != "" {
+				fmt.Fprintf(d.stderr, "conflict: %s (%s)\n", c.Path, c.Reason)
+			} else {
+				fmt.Fprintf(d.stderr, "conflict: %s\n", c.Path)
+			}
+		}
+		switch apiErr.StatusCode {
+		case http.StatusBadRequest:
+			return exitUsage
+		case http.StatusNotFound:
+			return exitNotFound
+		case http.StatusConflict:
+			return exitConflict
+		default:
+			return exitGeneral
+		}
+	}
+	fmt.Fprintf(d.stderr, "bowl: %s\n", err)
+	if !a.enteredRun {
+		return exitUsage
+	}
+	return exitGeneral
 }
 
-func (a *app) run(fn func(cmd *cobra.Command, args []string, c *client.Client) error) func(*cobra.Command, []string) error {
+func (a *app) exec(fn func(cmd *cobra.Command, args []string, c *client.Client) error) func(*cobra.Command, []string) error {
 	return func(cmd *cobra.Command, args []string) error {
 		a.enteredRun = true
-		cfg, err := a.loadConfig(cmd)
+		cfg, err := config.Load(config.LoadOptions{
+			ConfigPath:  a.configPath,
+			DisableFile: cmd.Flags().Changed("config") && a.configPath == "",
+			LookupEnv:   a.deps.lookupEnv,
+			SearchPaths: a.deps.searchPaths,
+		})
 		if err != nil {
-			return err
+			return usageError("%v", err)
 		}
 		if !cmd.Flags().Changed("json") {
 			a.jsonOut = cfg.Client.JSON
@@ -118,91 +183,94 @@ func (a *app) run(fn func(cmd *cobra.Command, args []string, c *client.Client) e
 		if !cmd.Flags().Changed("quiet") {
 			a.quiet = cfg.Client.Quiet
 		}
-		if cmd.Flags().Changed("quiet") && a.quiet && !cmd.Flags().Changed("json") {
-			a.jsonOut = false
+		if a.jsonOut && a.quiet {
+			return usageError("cannot specify both --json and --quiet")
 		}
-		c, err := a.buildClient(cmd, cfg)
+
+		if a.host != "" && a.socket != "" {
+			return usageError("cannot specify both --host and --socket")
+		}
+		var opts client.Options
+		switch {
+		case a.host != "":
+			opts.BaseURL = a.host
+		case a.socket != "":
+			opts.SocketPath = a.socket
+		case cfg.Client.Host != "" && cfg.Client.Socket != "":
+			return usageError("cannot specify both client.host and client.socket")
+		case cfg.Client.Host != "":
+			opts.BaseURL = cfg.Client.Host
+		case cfg.Client.Socket != "":
+			opts.SocketPath = cfg.Client.Socket
+		default:
+			opts.SocketPath = cfg.UnixSocket
+		}
+
+		c, err := client.New(opts)
 		if err != nil {
-			return err
+			return usageError("%v", err)
 		}
 		return fn(cmd, args, c)
 	}
 }
 
-func (a *app) newSingleIDRmCmd(use, short string, del func(*client.Client, context.Context, string) error) *cobra.Command {
-	return &cobra.Command{
-		Use:     use,
-		Aliases: []string{"remove", "delete"},
-		Short:   short,
-		Args:    cobra.ExactArgs(1),
-		RunE: a.run(func(cmd *cobra.Command, args []string, c *client.Client) error {
-			if err := del(c, cmd.Context(), args[0]); err != nil {
+func writeJSON(w io.Writer, v any) error {
+	enc := json.NewEncoder(w)
+	enc.SetIndent("", "  ")
+	return enc.Encode(v)
+}
+
+func (a *app) writeKV(v any, quietVal string, pairs [][2]string) error {
+	if a.jsonOut {
+		return writeJSON(a.deps.stdout, v)
+	}
+	if a.quiet {
+		_, err := fmt.Fprintln(a.deps.stdout, quietVal)
+		return err
+	}
+	tw := tabwriter.NewWriter(a.deps.stdout, 0, 0, 2, ' ', 0)
+	for _, pair := range pairs {
+		if _, err := fmt.Fprintf(tw, "%s\t%s\n", pair[0], pair[1]); err != nil {
+			return err
+		}
+	}
+	return tw.Flush()
+}
+
+func writeListOutput[T any](a *app, items []T, quietID func(T) string, headers []string, row func(T) []string) error {
+	if a.jsonOut {
+		return writeJSON(a.deps.stdout, items)
+	}
+	if a.quiet {
+		for _, item := range items {
+			if _, err := fmt.Fprintln(a.deps.stdout, quietID(item)); err != nil {
 				return err
 			}
-			if a.jsonOut {
-				return writeJSON(a.deps.Stdout, map[string]any{"deleted": true, "id": args[0]})
-			}
-			return writeQuiet(a.deps.Stdout, args[0])
-		}),
-	}
-}
-
-func (a *app) loadConfig(cmd *cobra.Command) (config.Config, error) {
-	lookup := func(key string) (string, bool) {
-		val := a.deps.Getenv(key)
-		if strings.TrimSpace(val) == "" {
-			return "", false
 		}
-		return val, true
+		return nil
 	}
-
-	cfg, err := config.Load(config.LoadOptions{
-		ConfigPath:  a.configPath,
-		DisableFile: cmd.Flags().Changed("config") && a.configPath == "",
-		LookupEnv:   lookup,
-		SearchPaths: a.deps.SearchPaths,
-	})
-	if err != nil {
-		return config.Config{}, usageError("%v", err)
+	tw := tabwriter.NewWriter(a.deps.stdout, 0, 0, 2, ' ', 0)
+	if _, err := fmt.Fprintln(tw, strings.Join(headers, "\t")); err != nil {
+		return err
 	}
-	return cfg, nil
+	for _, item := range items {
+		if _, err := fmt.Fprintln(tw, strings.Join(row(item), "\t")); err != nil {
+			return err
+		}
+	}
+	return tw.Flush()
 }
 
-func (a *app) buildClient(cmd *cobra.Command, cfg config.Config) (*client.Client, error) {
-	var opts client.Options
-	switch {
-	case cmd.Flags().Changed("host") && strings.TrimSpace(a.host) != "":
-		opts.BaseURL = normalizeHost(a.host)
-	case cmd.Flags().Changed("socket") && strings.TrimSpace(a.socket) != "":
-		opts.SocketPath = strings.TrimSpace(a.socket)
-	case strings.TrimSpace(a.deps.Getenv("BOWL_HOST")) != "":
-		opts.BaseURL = normalizeHost(a.deps.Getenv("BOWL_HOST"))
-	case strings.TrimSpace(a.deps.Getenv("BOWL_SOCKET")) != "":
-		opts.SocketPath = strings.TrimSpace(a.deps.Getenv("BOWL_SOCKET"))
-	case strings.TrimSpace(cfg.Client.Host) != "":
-		opts.BaseURL = normalizeHost(cfg.Client.Host)
-	case strings.TrimSpace(cfg.Client.Socket) != "":
-		opts.SocketPath = strings.TrimSpace(cfg.Client.Socket)
-	case strings.TrimSpace(cfg.UnixSocket) != "":
-		opts.SocketPath = strings.TrimSpace(cfg.UnixSocket)
-	default:
-		opts.SocketPath = config.DefaultUnixSocket
+func formatTime(t time.Time) string {
+	if t.IsZero() {
+		return "-"
 	}
-
-	c, err := a.deps.NewClient(opts)
-	if err != nil {
-		return nil, usageError("%v", err)
-	}
-	return c, nil
+	return t.UTC().Format(time.RFC3339)
 }
 
-func normalizeHost(raw string) string {
-	h := strings.TrimSpace(raw)
-	if h == "" {
-		return ""
+func dash(s string) string {
+	if s == "" {
+		return "-"
 	}
-	if !strings.Contains(h, "://") {
-		return "http://" + h
-	}
-	return h
+	return s
 }

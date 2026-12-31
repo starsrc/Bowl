@@ -528,3 +528,56 @@ func TestPartialRangeWriteEndpoints(t *testing.T) {
 		t.Fatalf("VFSReadData = %q, err=%v, want %q", gotVFS, err, "aBBaaaaCCCC")
 	}
 }
+
+func TestVolumeMetrics(t *testing.T) {
+	ctx := t.Context()
+	svc, cli, _ := newTestServer(t, nil)
+
+	created, err := cli.CreateVolume(ctx, api.CreateVolumeRequest{Name: "metrics-vol"})
+	if err != nil {
+		t.Fatalf("CreateVolume: %v", err)
+	}
+	volID := created.Volume.ID
+
+	if _, err := cli.WriteFile(ctx, volID, "main", "/doc.txt", strings.NewReader("0123456789"), client.PathWriteOptions{Mode: 0o644}); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	if _, err := cli.WriteFileAt(ctx, volID, "main", "/doc.txt", 3, strings.NewReader("ABCD"), client.PathWriteOptions{}); err != nil {
+		t.Fatalf("WriteFileAt: %v", err)
+	}
+
+	rc, err := cli.ReadFile(ctx, volID, "main", "/doc.txt")
+	if err != nil {
+		t.Fatalf("ReadFile workspace: %v", err)
+	}
+	_, _ = io.ReadAll(rc)
+	_ = rc.Close()
+
+	commit, err := cli.CommitVolume(ctx, volID, api.VolumeCommitRequest{Branch: "main", Message: "snap"})
+	if err != nil {
+		t.Fatalf("CommitVolume: %v", err)
+	}
+	rc, err = cli.ReadFile(ctx, volID, commit.ID, "/doc.txt")
+	if err != nil {
+		t.Fatalf("ReadFile snapshot: %v", err)
+	}
+	_, _ = io.ReadAll(rc)
+	_ = rc.Close()
+
+	tw := obs.NewTextWriter()
+	svc.WriteMetrics(tw)
+	metrics := string(tw.Bytes())
+	for _, want := range []string{
+		"bowl_volume_write_bytes_total 14\n",
+		"bowl_volume_read_extents_total 6\n",
+		"bowl_volume_read_ops_total 2\n",
+		"bowl_volume_fragmented_files 0\n",
+		"bowl_volume_file_extents_max 3\n",
+		"bowl_volume_physical_bytes 14\n",
+		"bowl_volume_dead_bytes 4\n",
+	} {
+		if !strings.Contains(metrics, want) {
+			t.Fatalf("missing %q in metrics:\n%s", want, metrics)
+		}
+	}
+}

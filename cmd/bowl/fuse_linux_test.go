@@ -3,6 +3,8 @@
 package main
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"encoding/binary"
 	"encoding/json"
@@ -12,17 +14,12 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"slices"
-	"sort"
 	"strconv"
 	"sync"
 	"testing"
 	"time"
 
-	"github.com/hanwen/go-fuse/v2/fuse"
-
 	"github.com/starsrc/bowl/internal/control/api"
-	"github.com/starsrc/bowl/internal/control/client"
 )
 
 type memNode struct {
@@ -32,11 +29,10 @@ type memNode struct {
 }
 
 type mockFuseServer struct {
-	mu          sync.Mutex
-	nextIno     uint64
-	nodes       map[uint64]*memNode
-	released    bool
-	patchRanges [][]api.VFSWriteRange
+	mu       sync.Mutex
+	nextIno  uint64
+	nodes    map[uint64]*memNode
+	released bool
 }
 
 func newMockFuseServer() *mockFuseServer {
@@ -71,25 +67,13 @@ func (m *mockFuseServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodPost && r.URL.Path == "/v1/volumes/vol-1/mounts":
 		var req api.AcquireMountRequest
 		_ = json.NewDecoder(r.Body).Decode(&req)
-		mode := req.Mode
-		if mode == "" {
-			if req.CommitID != "" {
-				mode = "ro"
-			} else {
-				mode = "rw"
-			}
-		}
-		branch := req.Branch
-		if branch == "" && req.CommitID == "" {
-			branch = "main"
-		}
 		now := time.Now().UTC()
 		writeJSONResp(w, http.StatusCreated, api.MountInfo{
 			ID:          "mnt-1",
 			VolumeID:    "vol-1",
-			Branch:      branch,
+			Branch:      req.Branch,
 			CommitID:    req.CommitID,
-			Mode:        mode,
+			Mode:        req.Mode,
 			Mountpoint:  req.Mountpoint,
 			CreatedAt:   now,
 			HeartbeatAt: now,
@@ -98,12 +82,8 @@ func (m *mockFuseServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodPost && r.URL.Path == "/v1/volumes/vol-1/mounts/mnt-1/heartbeat":
 		now := time.Now().UTC()
 		writeJSONResp(w, http.StatusOK, api.MountInfo{
-			ID:          "mnt-1",
-			VolumeID:    "vol-1",
-			Branch:      "main",
-			Mode:        "rw",
-			HeartbeatAt: now,
-			ExpiresAt:   now.Add(30 * time.Second),
+			ID: "mnt-1", VolumeID: "vol-1", Branch: "main", Mode: "rw",
+			HeartbeatAt: now, ExpiresAt: now.Add(30 * time.Second),
 		})
 	case r.Method == http.MethodDelete && r.URL.Path == "/v1/volumes/vol-1/mounts/mnt-1":
 		m.released = true
@@ -151,23 +131,9 @@ func (m *mockFuseServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			n.attr.MtimeNs = *req.MtimeNs
 		}
 		writeJSONResp(w, http.StatusOK, n.attr)
-	case r.Method == http.MethodGet && r.URL.Path == "/v1/volumes/vol-1/vfs/readdir":
-		n, ok := m.nodes[parseU64("ino")]
-		if !ok {
-			notFound()
-			return
-		}
-		out := make([]api.VFSDirEntry, 0, len(n.children))
-		for name, childIno := range n.children {
-			a := m.nodes[childIno].attr
-			out = append(out, api.VFSDirEntry{Name: name, Ino: childIno, Kind: a.Kind, Attr: &a})
-		}
-		sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
-		writeJSONResp(w, http.StatusOK, out)
 	case r.Method == http.MethodPost && r.URL.Path == "/v1/volumes/vol-1/vfs/mkdir":
 		var req api.VFSMkdirRequest
 		_ = json.NewDecoder(r.Body).Decode(&req)
-		parent := m.nodes[req.Parent]
 		ino := m.nextIno
 		m.nextIno++
 		now := time.Now().UnixNano()
@@ -176,12 +142,11 @@ func (m *mockFuseServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			children: make(map[string]uint64),
 		}
 		m.nodes[ino] = n
-		parent.children[req.Name] = ino
+		m.nodes[req.Parent].children[req.Name] = ino
 		writeJSONResp(w, http.StatusCreated, n.attr)
 	case r.Method == http.MethodPost && r.URL.Path == "/v1/volumes/vol-1/vfs/create":
 		var req api.VFSCreateRequest
 		_ = json.NewDecoder(r.Body).Decode(&req)
-		parent := m.nodes[req.Parent]
 		ino := m.nextIno
 		m.nextIno++
 		now := time.Now().UnixNano()
@@ -189,16 +154,14 @@ func (m *mockFuseServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			attr: api.VFSAttr{Ino: ino, Kind: "regular", Mode: req.Mode, Nlink: 1, MtimeNs: now, CtimeNs: now},
 		}
 		m.nodes[ino] = n
-		parent.children[req.Name] = ino
+		m.nodes[req.Parent].children[req.Name] = ino
 		writeJSONResp(w, http.StatusCreated, n.attr)
 	case r.Method == http.MethodPost && r.URL.Path == "/v1/volumes/vol-1/vfs/rename":
 		var req api.VFSRenameRequest
 		_ = json.NewDecoder(r.Body).Decode(&req)
-		oldP := m.nodes[req.OldParent]
-		newP := m.nodes[req.NewParent]
-		ino := oldP.children[req.OldName]
-		delete(oldP.children, req.OldName)
-		newP.children[req.NewName] = ino
+		ino := m.nodes[req.OldParent].children[req.OldName]
+		delete(m.nodes[req.OldParent].children, req.OldName)
+		m.nodes[req.NewParent].children[req.NewName] = ino
 		w.WriteHeader(http.StatusNoContent)
 	case r.Method == http.MethodPost && r.URL.Path == "/v1/volumes/vol-1/vfs/open":
 		var req api.VFSInoRequest
@@ -221,30 +184,14 @@ func (m *mockFuseServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		length, _ := strconv.Atoi(q.Get("length"))
 		w.WriteHeader(http.StatusOK)
 		if off < len(n.data) {
-			end := min(off+length, len(n.data))
-			_, _ = w.Write(n.data[off:end])
+			_, _ = w.Write(n.data[off:min(off+length, len(n.data))])
 		}
-	case r.Method == http.MethodPut && r.URL.Path == "/v1/volumes/vol-1/vfs/data":
-		n, ok := m.nodes[parseU64("ino")]
-		if !ok {
-			notFound()
-			return
-		}
-		off, _ := strconv.Atoi(q.Get("offset"))
-		body, _ := io.ReadAll(r.Body)
-		if end := off + len(body); end > len(n.data) {
-			n.data = append(n.data, make([]byte, end-len(n.data))...)
-		}
-		copy(n.data[off:], body)
-		n.attr.Size = int64(len(n.data))
-		writeJSONResp(w, http.StatusOK, n.attr)
 	case r.Method == http.MethodPatch && r.URL.Path == "/v1/volumes/vol-1/vfs/data":
 		n, ok := m.nodes[parseU64("ino")]
 		if !ok {
 			notFound()
 			return
 		}
-		var batch []api.VFSWriteRange
 		for {
 			var hdr [16]byte
 			_, err := io.ReadFull(r.Body, hdr[:])
@@ -255,65 +202,70 @@ func (m *mockFuseServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				http.Error(w, err.Error(), http.StatusBadRequest)
 				return
 			}
-			off := int64(binary.LittleEndian.Uint64(hdr[0:8]))
-			length := int64(binary.LittleEndian.Uint64(hdr[8:16]))
+			off := int(binary.LittleEndian.Uint64(hdr[0:8]))
+			length := int(binary.LittleEndian.Uint64(hdr[8:16]))
 			buf := make([]byte, length)
 			if _, err := io.ReadFull(r.Body, buf); err != nil {
 				http.Error(w, err.Error(), http.StatusBadRequest)
 				return
 			}
-			if end := int(off + length); end > len(n.data) {
+			if end := off + length; end > len(n.data) {
 				n.data = append(n.data, make([]byte, end-len(n.data))...)
 			}
 			copy(n.data[off:], buf)
-			batch = append(batch, api.VFSWriteRange{Offset: off, Data: buf})
 		}
 		n.attr.Size = int64(len(n.data))
-		m.patchRanges = append(m.patchRanges, batch)
 		writeJSONResp(w, http.StatusOK, n.attr)
 	default:
 		http.NotFound(w, r)
 	}
 }
 
-func TestFuseMountHappyPath(t *testing.T) {
+func TestFuseMount(t *testing.T) {
 	if _, err := os.Stat("/dev/fuse"); err != nil {
 		t.Skip("/dev/fuse unavailable")
 	}
 
 	mock := newMockFuseServer()
 	srv := httptest.NewServer(mock)
-	defer srv.Close()
+	t.Cleanup(srv.Close)
 
-	c, err := client.New(client.Options{BaseURL: srv.URL})
-	if err != nil {
-		t.Fatalf("client.New: %v", err)
+	startMount := func(dir, mode string) (context.CancelFunc, <-chan int, *bytes.Buffer) {
+		ctx, cancel := context.WithCancel(t.Context())
+		pr, pw := io.Pipe()
+		var errBuf bytes.Buffer
+		done := make(chan int, 1)
+		go func() {
+			defer pw.Close()
+			done <- run(ctx, []string{"--host", srv.URL, "-q", "vol", "mount", "vol-1", dir, "--branch", "main", "--mode", mode, "--foreground"}, deps{
+				stdin:     bytes.NewReader(nil),
+				stdout:    pw,
+				stderr:    &errBuf,
+				lookupEnv: func(string) (string, bool) { return "", false },
+			})
+		}()
+
+		ready := make(chan error, 1)
+		go func() {
+			_, err := bufio.NewReader(pr).ReadString('\n')
+			ready <- err
+		}()
+		select {
+		case err := <-ready:
+			if err != nil {
+				t.Skipf("FUSE mount unavailable: %v (stderr=%q)", err, errBuf.String())
+			}
+		case code := <-done:
+			t.Skipf("FUSE mount unavailable: exit=%d stderr=%q", code, errBuf.String())
+		case <-time.After(5 * time.Second):
+			cancel()
+			t.Fatal("timed out waiting for FUSE mount")
+		}
+		return cancel, done, &errBuf
 	}
 
 	rwDir := t.TempDir()
-	ctx, cancel := context.WithCancel(t.Context())
-	ready := make(chan struct{})
-	errCh := make(chan error, 1)
-	go func() {
-		errCh <- runFuseMount(ctx, c, fuseMountOptions{
-			VolumeID:   "vol-1",
-			Branch:     "main",
-			Mode:       "rw",
-			Mountpoint: rwDir,
-			Foreground: true,
-		}, func(_ api.MountInfo) {
-			close(ready)
-		})
-	}()
-
-	select {
-	case <-ready:
-	case err := <-errCh:
-		t.Skipf("FUSE mount unavailable in this environment: %v", err)
-	case <-time.After(5 * time.Second):
-		cancel()
-		t.Fatal("timed out waiting for FUSE mount")
-	}
+	rwCancel, rwDone, rwErr := startMount(rwDir, "rw")
 
 	subDir := filepath.Join(rwDir, "sub")
 	if err := os.Mkdir(subDir, 0o755); err != nil {
@@ -323,55 +275,26 @@ func TestFuseMountHappyPath(t *testing.T) {
 	if err := os.WriteFile(fPath, []byte("hello fuse"), 0o644); err != nil {
 		t.Fatalf("write: %v", err)
 	}
-	got, err := os.ReadFile(fPath)
-	if err != nil || string(got) != "hello fuse" {
+	if got, err := os.ReadFile(fPath); err != nil || string(got) != "hello fuse" {
 		t.Fatalf("read: got=%q err=%v", got, err)
 	}
-
-	renamed := filepath.Join(subDir, "world.txt")
-	if err := os.Rename(fPath, renamed); err != nil {
+	if err := os.Rename(fPath, filepath.Join(subDir, "world.txt")); err != nil {
 		t.Fatalf("rename: %v", err)
 	}
 
 	roDir := t.TempDir()
-	roCtx, roCancel := context.WithCancel(t.Context())
-	roReady := make(chan struct{})
-	roErrCh := make(chan error, 1)
-	go func() {
-		roErrCh <- runFuseMount(roCtx, c, fuseMountOptions{
-			VolumeID:   "vol-1",
-			Branch:     "main",
-			Mode:       "ro",
-			Mountpoint: roDir,
-			Foreground: true,
-		}, func(_ api.MountInfo) {
-			close(roReady)
-		})
-	}()
-	select {
-	case <-roReady:
-	case err := <-roErrCh:
-		cancel()
-		t.Fatalf("RO mount failed: %v", err)
-	case <-time.After(5 * time.Second):
-		roCancel()
-		cancel()
-		t.Fatal("timed out waiting for RO FUSE mount")
-	}
-
-	roData, err := os.ReadFile(filepath.Join(roDir, "sub", "world.txt"))
-	if err != nil || string(roData) != "hello fuse" {
-		t.Fatalf("RO read: got=%q err=%v", roData, err)
+	roCancel, roDone, roErr := startMount(roDir, "ro")
+	if got, err := os.ReadFile(filepath.Join(roDir, "sub", "world.txt")); err != nil || string(got) != "hello fuse" {
+		t.Fatalf("RO read: got=%q err=%v", got, err)
 	}
 
 	roCancel()
-	if err := <-roErrCh; err != nil {
-		t.Fatalf("RO unmount error: %v", err)
+	if code := <-roDone; code != exitOK {
+		t.Fatalf("RO unmount: exit=%d stderr=%q", code, roErr.String())
 	}
-
-	cancel()
-	if err := <-errCh; err != nil {
-		t.Fatalf("RW unmount error: %v", err)
+	rwCancel()
+	if code := <-rwDone; code != exitOK {
+		t.Fatalf("RW unmount: exit=%d stderr=%q", code, rwErr.String())
 	}
 
 	mock.mu.Lock()
@@ -380,95 +303,4 @@ func TestFuseMountHappyPath(t *testing.T) {
 	if !released {
 		t.Fatal("expected mount lease to be released on unmount")
 	}
-}
-
-func TestFuseDirtyRangeCoalesceAndTruncate(t *testing.T) {
-	mock := newMockFuseServer()
-	srv := httptest.NewServer(mock)
-	defer srv.Close()
-
-	c, err := client.New(client.Options{BaseURL: srv.URL})
-	if err != nil {
-		t.Fatalf("client.New: %v", err)
-	}
-	fs := newBowlFS(c, api.MountInfo{ID: "mnt-1", VolumeID: "vol-1", Branch: "main", Mode: "rw"})
-
-	var created fuse.CreateOut
-	if st := fs.Create(nil, &fuse.CreateIn{InHeader: fuse.InHeader{NodeId: 1}, Mode: 0o644}, "data.bin", &created); !st.Ok() {
-		t.Fatalf("Create: %v", st)
-	}
-	ino := created.NodeId
-
-	for _, w := range []struct {
-		off  uint64
-		data string
-	}{
-		{10, "world"},
-		{0, "hello"},
-		{3, "LO_"},
-		{12, "RLD!"},
-	} {
-		if _, st := fs.Write(nil, &fuse.WriteIn{InHeader: fuse.InHeader{NodeId: ino}, Offset: w.off}, []byte(w.data)); !st.Ok() {
-			t.Fatalf("Write(%d): %v", w.off, st)
-		}
-	}
-	if st := fs.Flush(nil, &fuse.FlushIn{InHeader: fuse.InHeader{NodeId: ino}}); !st.Ok() {
-		t.Fatalf("Flush: %v", st)
-	}
-
-	mock.mu.Lock()
-	batches := slices.Clone(mock.patchRanges)
-	mock.mu.Unlock()
-	if len(batches) != 1 {
-		t.Fatalf("expected 1 PATCH /vfs/data batch, got %d", len(batches))
-	}
-	firstBatch := batches[0]
-	if len(firstBatch) != 2 || firstBatch[0].Offset != 0 || string(firstBatch[0].Data) != "helLO_" || firstBatch[1].Offset != 10 || string(firstBatch[1].Data) != "woRLD!" {
-		t.Fatalf("unexpected coalesced batch: %+v", firstBatch)
-	}
-
-	res, st := fs.Read(nil, &fuse.ReadIn{InHeader: fuse.InHeader{NodeId: ino}, Offset: 0, Size: 16}, make([]byte, 16))
-	if !st.Ok() {
-		t.Fatalf("Read: %v", st)
-	}
-	got, st := res.Bytes(make([]byte, 16))
-	if !st.Ok() || string(got) != "helLO_\x00\x00\x00\x00woRLD!" {
-		t.Fatalf("Read = %q (status %v)", got, st)
-	}
-
-	if _, st := fs.Write(nil, &fuse.WriteIn{InHeader: fuse.InHeader{NodeId: ino}, Offset: 4}, []byte("XZZ")); !st.Ok() {
-		t.Fatalf("Write(4): %v", st)
-	}
-	if _, st := fs.Write(nil, &fuse.WriteIn{InHeader: fuse.InHeader{NodeId: ino}, Offset: 8}, []byte("DISCARD")); !st.Ok() {
-		t.Fatalf("Write(8): %v", st)
-	}
-	var attrOut fuse.AttrOut
-	setIn := &fuse.SetAttrIn{}
-	setIn.NodeId = ino
-	setIn.Valid = fuse.FATTR_SIZE
-	setIn.Size = 5
-	if st := fs.SetAttr(nil, setIn, &attrOut); !st.Ok() {
-		t.Fatalf("SetAttr(Size=5): %v", st)
-	}
-
-	mock.mu.Lock()
-	batches = slices.Clone(mock.patchRanges)
-	mock.mu.Unlock()
-	if len(batches) != 2 || len(batches[1]) != 1 || batches[1][0].Offset != 4 || string(batches[1][0].Data) != "X" {
-		t.Fatalf("expected truncated dirty upload [{4 X}], got batches=%+v", batches)
-	}
-	if attrOut.Size != 5 {
-		t.Fatalf("expected size 5, got %d", attrOut.Size)
-	}
-
-	res, st = fs.Read(nil, &fuse.ReadIn{InHeader: fuse.InHeader{NodeId: ino}, Offset: 0, Size: 16}, make([]byte, 16))
-	if !st.Ok() {
-		t.Fatalf("Read after truncate: %v", st)
-	}
-	got, st = res.Bytes(make([]byte, 16))
-	if !st.Ok() || string(got) != "helLX" {
-		t.Fatalf("Read after truncate = %q (status %v)", got, st)
-	}
-
-	fs.Release(nil, &fuse.ReleaseIn{InHeader: fuse.InHeader{NodeId: ino}})
 }

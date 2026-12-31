@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -25,6 +26,7 @@ const (
 	DefaultBranchName               = "main"
 	DefaultMaxBytes   int64         = 16 << 30
 	DefaultMountTTL   time.Duration = 30 * time.Second
+	ExtentFragThreshold             = 64
 )
 
 var (
@@ -94,11 +96,30 @@ type MountVFSBinding struct {
 	ReadOnly    bool
 }
 
+type Stats struct {
+	WriteBytes  int64
+	ReadOps     int64
+	ReadExtents int64
+}
+
+type storeStats struct {
+	readOps     atomic.Int64
+	readExtents atomic.Int64
+}
+
+type StorageStats struct {
+	FragmentedFiles int64
+	MaxFileExtents  int64
+	PhysicalBytes   int64
+	DeadBytes       int64
+}
+
 type Store struct {
 	db              *pgxpool.Pool
 	objects         *objectstore.Store
 	vfs             *vfs.Store
 	defaultMaxBytes int64
+	stats           storeStats
 }
 
 type snapshotLoader struct{}
@@ -163,6 +184,38 @@ func New(ctx context.Context, opts Options) (*Store, error) {
 
 func (s *Store) Close() error {
 	return nil
+}
+
+func (s *Store) Stats() Stats {
+	vs := s.vfs.Stats()
+	return Stats{
+		WriteBytes:  vs.WriteBytes,
+		ReadOps:     vs.ReadOps + s.stats.readOps.Load(),
+		ReadExtents: vs.ReadExtents + s.stats.readExtents.Load(),
+	}
+}
+
+func (s *Store) StorageStats(ctx context.Context) (StorageStats, error) {
+	var out StorageStats
+	err := pg.ReadTx(ctx, s.db, func(tx pgx.Tx) error {
+		q := sqlcgen.New(tx)
+		frag, err := q.GetExtentFragmentationStats(ctx, ExtentFragThreshold)
+		if err != nil {
+			return err
+		}
+		space, err := q.GetSpaceUsageStats(ctx)
+		if err != nil {
+			return err
+		}
+		out = StorageStats{
+			FragmentedFiles: frag.FragmentedFiles,
+			MaxFileExtents:  frag.MaxFileExtents,
+			PhysicalBytes:   space.PhysicalBytes,
+			DeadBytes:       space.PhysicalBytes - space.ValidBytes,
+		}
+		return nil
+	})
+	return out, err
 }
 
 func (s *Store) ResolveMountVFS(ctx context.Context, volID VolumeID, mountID MountID) (MountVFSBinding, error) {

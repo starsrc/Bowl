@@ -308,3 +308,40 @@ WHERE volume_id = $1 AND branch = $2 AND mode = 'rw' AND expires_at_ns > $3;
 SELECT COUNT(*)
 FROM volume.mounts
 WHERE volume_id = $1 AND expires_at_ns > $2;
+
+-- name: GetExtentFragmentationStats :one
+SELECT
+    COUNT(*) FILTER (WHERE jsonb_array_length(extents) > sqlc.arg(threshold)::INT)::BIGINT AS fragmented_files,
+    COALESCE(MAX(jsonb_array_length(extents)), 0)::BIGINT AS max_file_extents
+FROM vfs.inodes
+WHERE kind = 2;
+
+-- name: GetSpaceUsageStats :one
+WITH live_ranges AS (
+    SELECT ext->>'Key' AS object_key,
+           int8range((ext->>'Offset')::BIGINT, (ext->>'Offset')::BIGINT + (ext->>'Length')::BIGINT, '[)') AS r
+    FROM vfs.inodes i, jsonb_array_elements(i.extents) AS ext
+    WHERE i.kind = 2 AND ext->>'Key' <> ''
+    UNION ALL
+    SELECT ext->>'Key' AS object_key,
+           int8range((ext->>'Offset')::BIGINT, (ext->>'Offset')::BIGINT + (ext->>'Length')::BIGINT, '[)') AS r
+    FROM volume.tree_nodes t,
+         jsonb_array_elements(t.entries) AS e,
+         jsonb_array_elements(COALESCE(e->'e', '[]'::jsonb)) AS ext
+    WHERE (e->>'k')::INT = 2 AND ext->>'Key' <> ''
+),
+merged AS (
+    SELECT object_key, range_agg(r) AS mr
+    FROM live_ranges
+    GROUP BY object_key
+),
+valid_per_obj AS (
+    SELECT m.object_key, SUM(upper(u) - lower(u))::BIGINT AS valid_bytes
+    FROM merged m, LATERAL unnest(m.mr) AS u
+    GROUP BY m.object_key
+)
+SELECT
+    COALESCE(SUM(o.size_bytes), 0)::BIGINT AS physical_bytes,
+    COALESCE(SUM(v.valid_bytes), 0)::BIGINT AS valid_bytes
+FROM vfs.object_refs o
+LEFT JOIN valid_per_obj v ON v.object_key = o.object_key;

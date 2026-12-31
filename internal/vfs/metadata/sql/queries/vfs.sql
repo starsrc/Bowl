@@ -406,6 +406,12 @@ SELECT COUNT(*)
 FROM vfs.sustained
 WHERE workspace_id = $1 AND ino = $2;
 
+-- name: InsertObjectRefs :exec
+INSERT INTO vfs.object_refs (object_key, ref_count, size_bytes)
+SELECT k.object_key, 1, s.size_bytes
+FROM unnest(sqlc.arg(object_keys)::TEXT[]) WITH ORDINALITY AS k(object_key, ord)
+JOIN unnest(sqlc.arg(object_sizes)::BIGINT[]) WITH ORDINALITY AS s(size_bytes, ord) USING (ord);
+
 -- name: IncObjectRefs :exec
 WITH input AS (
     SELECT k AS object_key, COUNT(*)::BIGINT AS delta

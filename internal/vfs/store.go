@@ -85,6 +85,7 @@ type Store struct {
 	objects *objectstore.Store
 	loader  SnapshotLoader
 	gcGrace time.Duration
+	stats   storeStats
 }
 
 type CreateWorkspaceOptions struct {

@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -26,21 +27,16 @@ import (
 )
 
 const (
-	mountReadyFDEnv      = "_BOWL_MOUNT_READY_FD"
-	defaultMountTTL      = 30 * time.Second
-	mountCleanupTimeout  = 15 * time.Second
-	daemonStartTimeout   = 30 * time.Second
-	fuseMaxWrite         = 1 << 20
-	writeBufFlushSize    = 4 << 20
-	commitCacheTTL       = time.Hour
-	rwBranchCacheTTL     = time.Second
-	defaultStatfsBlocks  = 1 << 24
-	defaultStatfsFiles   = 1 << 20
-	defaultBlockSize     = 4096
-	linuxRenameNoReplace = 1 << 0
-	linuxRenameExchange  = 1 << 1
-	linuxXattrCreate     = 1 << 0
-	linuxXattrReplace    = 1 << 1
+	mountReadyFDEnv     = "_BOWL_MOUNT_READY_FD"
+	mountCleanupTimeout = 15 * time.Second
+	daemonStartTimeout  = 30 * time.Second
+	fuseMaxWrite        = 1 << 20
+	writeBufFlushSize   = 4 << 20
+	commitCacheTTL      = time.Hour
+	rwBranchCacheTTL    = time.Second
+	defaultStatfsBlocks = 1 << 24
+	defaultStatfsFiles  = 1 << 20
+	defaultBlockSize    = 4096
 )
 
 type daemonReadyPayload struct {
@@ -49,143 +45,155 @@ type daemonReadyPayload struct {
 	Error string        `json:"error,omitempty"`
 }
 
+type dirtyBuf struct {
+	mu         sync.Mutex
+	ranges     []api.VFSWriteRange
+	totalBytes int64
+}
+
+type plockKey struct {
+	ino   uint64
+	owner uint64
+}
+
+type bowlFS struct {
+	fuse.RawFileSystem
+	client      *client.Client
+	volID       string
+	mountID     string
+	readOnly    bool
+	isCommit    bool
+	entryTTL    time.Duration
+	attrTTL     time.Duration
+	mu          sync.Mutex
+	nextFH      uint64
+	wbufs       map[uint64]*dirtyBuf
+	openCount   map[uint64]int
+	plockOwners map[plockKey]struct{}
+	dirs        map[uint64][]api.VFSDirEntry
+}
+
 func (a *app) mountVolume(cmd *cobra.Command, c *client.Client, opts fuseMountOptions) error {
-	info, err := os.Stat(opts.Mountpoint)
-	if err != nil {
-		return err
-	}
-	if !info.IsDir() {
-		return usageError("mountpoint %q is not a directory", opts.Mountpoint)
-	}
-	if !opts.Foreground {
-		return a.spawnMountDaemon()
+	if !opts.foreground {
+		exe, err := os.Executable()
+		if err != nil {
+			return err
+		}
+		r, w, err := os.Pipe()
+		if err != nil {
+			return err
+		}
+		defer r.Close()
+
+		child := exec.Command(exe, append(slices.Clone(os.Args[1:]), "--foreground")...)
+		child.Env = append(os.Environ(), mountReadyFDEnv+"=3")
+		child.ExtraFiles = []*os.File{w}
+		child.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+		if err := child.Start(); err != nil {
+			_ = w.Close()
+			return err
+		}
+		_ = w.Close()
+
+		type readResult struct {
+			data []byte
+			err  error
+		}
+		ch := make(chan readResult, 1)
+		go func() {
+			data, readErr := io.ReadAll(r)
+			ch <- readResult{data: data, err: readErr}
+		}()
+
+		var res readResult
+		select {
+		case res = <-ch:
+		case <-time.After(daemonStartTimeout):
+			_ = child.Process.Kill()
+			return errors.New("mount daemon timed out waiting for ready signal")
+		}
+		if res.err != nil {
+			return res.err
+		}
+		if len(res.data) == 0 {
+			return errors.New("mount daemon exited before becoming ready")
+		}
+		var payload daemonReadyPayload
+		if err := json.Unmarshal(res.data, &payload); err != nil {
+			return fmt.Errorf("decode mount daemon response: %w", err)
+		}
+		if payload.Error != "" {
+			return errors.New(payload.Error)
+		}
+		m := mountOutput{MountInfo: payload.Mount, PID: payload.PID}
+		return a.writeKV(m, m.ID, [][2]string{
+			{"ID", m.ID},
+			{"VOLUME_ID", dash(m.VolumeID)},
+			{"BRANCH", dash(m.Branch)},
+			{"COMMIT_ID", dash(m.CommitID)},
+			{"MODE", dash(m.Mode)},
+			{"MOUNTPOINT", dash(m.Mountpoint)},
+			{"EXPIRES_AT", formatTime(m.ExpiresAt)},
+			{"PID", strconv.Itoa(m.PID)},
+		})
 	}
 
 	var readyFile *os.File
 	if os.Getenv(mountReadyFDEnv) == "3" {
 		readyFile = os.NewFile(3, "ready")
 	}
-	var readyOnce sync.Once
 	sendReady := func(p daemonReadyPayload) {
 		if readyFile == nil {
 			return
 		}
-		readyOnce.Do(func() {
-			_ = json.NewEncoder(readyFile).Encode(p)
-			_ = readyFile.Close()
-		})
+		_ = json.NewEncoder(readyFile).Encode(p)
+		_ = readyFile.Close()
 	}
 
-	err = runFuseMount(cmd.Context(), c, opts, func(m api.MountInfo) {
-		if readyFile != nil {
-			sendReady(daemonReadyPayload{Mount: m, PID: os.Getpid()})
-			return
-		}
-		_ = a.printMount(mountOutput{MountInfo: m, PID: os.Getpid()})
+	mountInfo, err := c.AcquireMount(cmd.Context(), opts.volumeID, api.AcquireMountRequest{
+		Branch:     opts.branch,
+		CommitID:   opts.commitID,
+		Mode:       opts.mode,
+		Mountpoint: opts.mountpoint,
 	})
 	if err != nil {
 		sendReady(daemonReadyPayload{Error: err.Error()})
-		return err
-	}
-	return nil
-}
-
-func (a *app) spawnMountDaemon() error {
-	exe, err := os.Executable()
-	if err != nil {
-		return err
-	}
-	r, w, err := os.Pipe()
-	if err != nil {
-		return err
-	}
-	defer r.Close()
-
-	childArgs := append(slices.Clone(os.Args[1:]), "--foreground")
-	child := exec.Command(exe, childArgs...)
-	child.Env = append(os.Environ(), mountReadyFDEnv+"=3")
-	child.ExtraFiles = []*os.File{w}
-	child.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-
-	if err := child.Start(); err != nil {
-		_ = w.Close()
-		return err
-	}
-	_ = w.Close()
-
-	type readResult struct {
-		data []byte
-		err  error
-	}
-	ch := make(chan readResult, 1)
-	go func() {
-		data, readErr := io.ReadAll(r)
-		ch <- readResult{data: data, err: readErr}
-	}()
-
-	var res readResult
-	select {
-	case res = <-ch:
-	case <-time.After(daemonStartTimeout):
-		_ = child.Process.Kill()
-		return errors.New("mount daemon timed out waiting for ready signal")
-	}
-	if res.err != nil {
-		return res.err
-	}
-	if len(res.data) == 0 {
-		return errors.New("mount daemon exited before becoming ready")
-	}
-
-	var payload daemonReadyPayload
-	if err := json.Unmarshal(res.data, &payload); err != nil {
-		return fmt.Errorf("decode mount daemon response: %w", err)
-	}
-	if payload.Error != "" {
-		return errors.New(payload.Error)
-	}
-	return a.printMount(mountOutput{MountInfo: payload.Mount, PID: payload.PID})
-}
-
-func unmountVolume(mountpoint string) error {
-	var lastErr error
-	for _, bin := range []string{"fusermount3", "fusermount"} {
-		out, err := exec.Command(bin, "-u", mountpoint).CombinedOutput()
-		if err == nil {
-			return nil
-		}
-		lastErr = fmt.Errorf("%s -u %s: %s", bin, mountpoint, strings.TrimSpace(string(out)))
-		if len(out) == 0 {
-			lastErr = err
-		}
-	}
-	if err := syscall.Unmount(mountpoint, 0); err == nil {
-		return nil
-	}
-	return lastErr
-}
-
-func runFuseMount(ctx context.Context, c *client.Client, opts fuseMountOptions, onReady func(api.MountInfo)) error {
-	mountInfo, err := c.AcquireMount(ctx, opts.VolumeID, api.AcquireMountRequest{
-		Branch:     opts.Branch,
-		CommitID:   opts.CommitID,
-		Mode:       opts.Mode,
-		Mountpoint: opts.Mountpoint,
-	})
-	if err != nil {
 		return err
 	}
 
 	release := func() {
 		cleanupCtx, cancel := context.WithTimeout(context.Background(), mountCleanupTimeout)
 		defer cancel()
-		_ = c.ReleaseMount(cleanupCtx, opts.VolumeID, mountInfo.ID)
+		_ = c.ReleaseMount(cleanupCtx, opts.volumeID, mountInfo.ID)
 	}
 
-	fs := newBowlFS(c, mountInfo)
+	isCommit := mountInfo.CommitID != ""
+	readOnly := mountInfo.Mode == "ro" || isCommit
+	var entryTTL, attrTTL time.Duration
+	if isCommit {
+		entryTTL, attrTTL = commitCacheTTL, commitCacheTTL
+	} else if !readOnly {
+		entryTTL, attrTTL = rwBranchCacheTTL, rwBranchCacheTTL
+	}
+	fs := &bowlFS{
+		RawFileSystem: fuse.NewDefaultRawFileSystem(),
+		client:        c,
+		volID:         mountInfo.VolumeID,
+		mountID:       mountInfo.ID,
+		readOnly:      readOnly,
+		isCommit:      isCommit,
+		entryTTL:      entryTTL,
+		attrTTL:       attrTTL,
+		nextFH:        1,
+		wbufs:         make(map[uint64]*dirtyBuf),
+		openCount:     make(map[uint64]int),
+		plockOwners:   make(map[plockKey]struct{}),
+		dirs:          make(map[uint64][]api.VFSDirEntry),
+	}
+
 	mountOpts := &fuse.MountOptions{
-		AllowOther:           opts.AllowOther,
-		FsName:               "bowl:" + opts.VolumeID,
+		AllowOther:           opts.allowOther,
+		FsName:               "bowl:" + opts.volumeID,
 		Name:                 "bowl",
 		MaxWrite:             fuseMaxWrite,
 		DisabledCapabilities: fuse.CAP_NO_OPEN_SUPPORT,
@@ -195,9 +203,10 @@ func runFuseMount(ctx context.Context, c *client.Client, opts fuseMountOptions, 
 		mountOpts.EnableLocks = true
 	}
 
-	srv, err := fuse.NewServer(fs, opts.Mountpoint, mountOpts)
+	srv, err := fuse.NewServer(fs, opts.mountpoint, mountOpts)
 	if err != nil {
 		release()
+		sendReady(daemonReadyPayload{Error: err.Error()})
 		return err
 	}
 
@@ -210,20 +219,15 @@ func runFuseMount(ctx context.Context, c *client.Client, opts fuseMountOptions, 
 		_ = srv.Unmount()
 		<-serveDone
 		release()
+		sendReady(daemonReadyPayload{Error: err.Error()})
 		return err
 	}
 
-	ttl := mountInfo.ExpiresAt.Sub(mountInfo.HeartbeatAt)
-	if ttl <= 0 {
-		ttl = defaultMountTTL
-	}
-	hbInterval := max(ttl/3, time.Second)
+	hbInterval := mountInfo.ExpiresAt.Sub(mountInfo.HeartbeatAt) / 3
 	hbStop := make(chan struct{})
 	hbErrCh := make(chan error, 1)
 	var hbWG sync.WaitGroup
-	hbWG.Add(1)
-	go func() {
-		defer hbWG.Done()
+	hbWG.Go(func() {
 		ticker := time.NewTicker(hbInterval)
 		defer ticker.Stop()
 		for {
@@ -232,12 +236,11 @@ func runFuseMount(ctx context.Context, c *client.Client, opts fuseMountOptions, 
 				return
 			case <-ticker.C:
 				hbCtx, cancel := context.WithTimeout(context.Background(), hbInterval)
-				_, hbErr := c.HeartbeatMount(hbCtx, opts.VolumeID, mountInfo.ID, api.HeartbeatMountRequest{})
+				_, hbErr := c.HeartbeatMount(hbCtx, opts.volumeID, mountInfo.ID, api.HeartbeatMountRequest{})
 				cancel()
 				if hbErr != nil {
 					fmt.Fprintf(os.Stderr, "bowl: mount %s heartbeat failed: %v\n", mountInfo.ID, hbErr)
-					var apiErr *client.APIError
-					if errors.As(hbErr, &apiErr) && (apiErr.StatusCode == http.StatusNotFound || apiErr.Code == api.CodeSessionClosed) {
+					if apiErr, ok := errors.AsType[*client.APIError](hbErr); ok && (apiErr.StatusCode == http.StatusNotFound || apiErr.Code == api.CodeSessionClosed) {
 						hbErrCh <- fmt.Errorf("mount lease lost: %w", hbErr)
 						_ = srv.Unmount()
 						return
@@ -245,15 +248,27 @@ func runFuseMount(ctx context.Context, c *client.Client, opts fuseMountOptions, 
 				}
 			}
 		}
-	}()
+	})
 
-	if onReady != nil {
-		onReady(mountInfo)
+	if readyFile != nil {
+		sendReady(daemonReadyPayload{Mount: mountInfo, PID: os.Getpid()})
+	} else {
+		m := mountOutput{MountInfo: mountInfo, PID: os.Getpid()}
+		_ = a.writeKV(m, m.ID, [][2]string{
+			{"ID", m.ID},
+			{"VOLUME_ID", dash(m.VolumeID)},
+			{"BRANCH", dash(m.Branch)},
+			{"COMMIT_ID", dash(m.CommitID)},
+			{"MODE", dash(m.Mode)},
+			{"MOUNTPOINT", dash(m.Mountpoint)},
+			{"EXPIRES_AT", formatTime(m.ExpiresAt)},
+			{"PID", strconv.Itoa(m.PID)},
+		})
 	}
 
 	var hbFatalErr error
 	select {
-	case <-ctx.Done():
+	case <-cmd.Context().Done():
 		_ = srv.Unmount()
 		<-serveDone
 	case hbFatalErr = <-hbErrCh:
@@ -262,7 +277,9 @@ func runFuseMount(ctx context.Context, c *client.Client, opts fuseMountOptions, 
 	}
 
 	cleanupCtx, cancel := context.WithTimeout(context.Background(), mountCleanupTimeout)
-	fs.flushAll(cleanupCtx)
+	for ino, db := range fs.wbufs {
+		_ = fs.flushLocked(cleanupCtx, ino, db)
+	}
 	cancel()
 
 	close(hbStop)
@@ -271,110 +288,15 @@ func runFuseMount(ctx context.Context, c *client.Client, opts fuseMountOptions, 
 	return hbFatalErr
 }
 
-type dirtyBuf struct {
-	mu         sync.Mutex
-	ranges     []api.VFSWriteRange
-	totalBytes int64
-}
-
-func (b *dirtyBuf) put(off int64, data []byte) {
-	end := off + int64(len(data))
-	lo := 0
-	for lo < len(b.ranges) && b.ranges[lo].Offset+int64(len(b.ranges[lo].Data)) < off {
-		lo++
-	}
-	hi := lo
-	for hi < len(b.ranges) && b.ranges[hi].Offset <= end {
-		hi++
-	}
-	if lo+1 == hi && off == b.ranges[lo].Offset+int64(len(b.ranges[lo].Data)) {
-		b.ranges[lo].Data = append(b.ranges[lo].Data, data...)
-		b.totalBytes += int64(len(data))
-		return
-	}
-	start, stop := off, end
-	if lo < hi {
-		start = min(start, b.ranges[lo].Offset)
-		stop = max(stop, b.ranges[hi-1].Offset+int64(len(b.ranges[hi-1].Data)))
-	}
-	merged := make([]byte, stop-start)
-	for _, r := range b.ranges[lo:hi] {
-		copy(merged[r.Offset-start:], r.Data)
-		b.totalBytes -= int64(len(r.Data))
-	}
-	copy(merged[off-start:], data)
-	b.totalBytes += int64(len(merged))
-	b.ranges = slices.Replace(b.ranges, lo, hi, api.VFSWriteRange{Offset: start, Data: merged})
-}
-
-func (b *dirtyBuf) truncate(size int64) {
-	n := 0
-	for _, r := range b.ranges {
-		if r.Offset >= size {
-			b.totalBytes -= int64(len(r.Data))
-			continue
+func unmountVolume(mountpoint string) error {
+	out, err := exec.Command("fusermount3", "-u", mountpoint).CombinedOutput()
+	if err != nil {
+		if msg := strings.TrimSpace(string(out)); msg != "" {
+			return fmt.Errorf("fusermount3 -u %s: %s", mountpoint, msg)
 		}
-		if end := r.Offset + int64(len(r.Data)); end > size {
-			keep := size - r.Offset
-			b.totalBytes -= int64(len(r.Data)) - keep
-			r.Data = r.Data[:keep]
-		}
-		b.ranges[n] = r
-		n++
+		return err
 	}
-	clear(b.ranges[n:])
-	b.ranges = b.ranges[:n]
-}
-
-type plockKey struct {
-	ino   uint64
-	owner uint64
-}
-
-type bowlFS struct {
-	fuse.RawFileSystem
-	client   *client.Client
-	volID    string
-	mountID  string
-	readOnly bool
-	isCommit bool
-	entryTTL time.Duration
-	attrTTL  time.Duration
-
-	mu          sync.Mutex
-	nextFH      uint64
-	wbufs       map[uint64]*dirtyBuf
-	openCount   map[uint64]int
-	plockOwners map[plockKey]struct{}
-	dirs        map[uint64][]api.VFSDirEntry
-}
-
-func newBowlFS(c *client.Client, m api.MountInfo) *bowlFS {
-	isCommit := m.CommitID != ""
-	readOnly := m.Mode == "ro" || isCommit
-	var entryTTL, attrTTL time.Duration
-	if isCommit {
-		entryTTL = commitCacheTTL
-		attrTTL = commitCacheTTL
-	} else if !readOnly {
-		entryTTL = rwBranchCacheTTL
-		attrTTL = rwBranchCacheTTL
-	}
-	return &bowlFS{
-		RawFileSystem: fuse.NewDefaultRawFileSystem(),
-		client:        c,
-		volID:         m.VolumeID,
-		mountID:       m.ID,
-		readOnly:      readOnly,
-		isCommit:      isCommit,
-		entryTTL:      entryTTL,
-		attrTTL:       attrTTL,
-		nextFH:        1,
-		wbufs:         make(map[uint64]*dirtyBuf),
-		openCount:     make(map[uint64]int),
-		plockOwners:   make(map[plockKey]struct{}),
-		dirs:          make(map[uint64][]api.VFSDirEntry),
-	}
+	return nil
 }
 
 func (f *bowlFS) reqCtx(cancel <-chan struct{}) (context.Context, context.CancelFunc) {
@@ -423,40 +345,20 @@ func (f *bowlFS) flushIno(ctx context.Context, ino uint64) fuse.Status {
 	return f.flushLocked(ctx, ino, db)
 }
 
-func (f *bowlFS) flushAll(ctx context.Context) {
-	f.mu.Lock()
-	snapshot := make(map[uint64]*dirtyBuf, len(f.wbufs))
-	for ino, db := range f.wbufs {
-		snapshot[ino] = db
-	}
-	f.mu.Unlock()
-
-	for ino, db := range snapshot {
-		db.mu.Lock()
-		_ = f.flushLocked(ctx, ino, db)
-		db.mu.Unlock()
-	}
-}
-
 func (f *bowlFS) fillAttr(out *fuse.Attr, a api.VFSAttr) {
 	out.Ino = a.Ino
-	out.Size = uint64(max(a.Size, 0))
+	out.Size = uint64(a.Size)
 	out.Blocks = (out.Size + 511) / 512
 	out.Blksize = defaultBlockSize
 	out.Owner = fuse.Owner{Uid: a.UID, Gid: a.GID}
 	out.Mode = fuseMode(a.Kind, a.Mode)
 	out.Nlink = a.Nlink
-	mt := a.MtimeNs
-	ct := a.CtimeNs
-	if ct == 0 {
-		ct = mt
-	}
-	out.Atime = uint64(mt / 1e9)
-	out.Atimensec = uint32(mt % 1e9)
-	out.Mtime = uint64(mt / 1e9)
-	out.Mtimensec = uint32(mt % 1e9)
-	out.Ctime = uint64(ct / 1e9)
-	out.Ctimensec = uint32(ct % 1e9)
+	out.Atime = uint64(a.MtimeNs / 1e9)
+	out.Atimensec = uint32(a.MtimeNs % 1e9)
+	out.Mtime = uint64(a.MtimeNs / 1e9)
+	out.Mtimensec = uint32(a.MtimeNs % 1e9)
+	out.Ctime = uint64(a.CtimeNs / 1e9)
+	out.Ctimensec = uint32(a.CtimeNs % 1e9)
 }
 
 func (f *bowlFS) fillEntryOut(out *fuse.EntryOut, a api.VFSAttr) {
@@ -502,7 +404,23 @@ func (f *bowlFS) SetAttr(cancel <-chan struct{}, input *fuse.SetAttrIn, out *fus
 	if sz, ok := input.GetSize(); ok {
 		if db := f.getDirtyBuf(input.NodeId, false); db != nil {
 			db.mu.Lock()
-			db.truncate(int64(sz))
+			size := int64(sz)
+			n := 0
+			for _, r := range db.ranges {
+				if r.Offset >= size {
+					db.totalBytes -= int64(len(r.Data))
+					continue
+				}
+				if end := r.Offset + int64(len(r.Data)); end > size {
+					keep := size - r.Offset
+					db.totalBytes -= int64(len(r.Data)) - keep
+					r.Data = r.Data[:keep]
+				}
+				db.ranges[n] = r
+				n++
+			}
+			clear(db.ranges[n:])
+			db.ranges = db.ranges[:n]
 			st := f.flushLocked(ctx, input.NodeId, db)
 			db.mu.Unlock()
 			if !st.Ok() {
@@ -533,15 +451,7 @@ func (f *bowlFS) SetAttr(cancel <-chan struct{}, input *fuse.SetAttrIn, out *fus
 		req.Size = &s
 	}
 
-	var (
-		attr api.VFSAttr
-		err  error
-	)
-	if req.Mode != nil || req.UID != nil || req.GID != nil || req.MtimeNs != nil || req.Size != nil {
-		attr, err = f.client.VFSSetAttr(ctx, f.volID, f.mountID, input.NodeId, req)
-	} else {
-		attr, err = f.client.VFSGetAttr(ctx, f.volID, f.mountID, input.NodeId)
-	}
+	attr, err := f.client.VFSSetAttr(ctx, f.volID, f.mountID, input.NodeId, req)
 	if err != nil {
 		return apiErrToStatus(err)
 	}
@@ -646,15 +556,8 @@ func (f *bowlFS) Rename(cancel <-chan struct{}, input *fuse.RenameIn, oldName st
 	if f.readOnly {
 		return fuse.EROFS
 	}
-	if input.Flags&^(linuxRenameNoReplace|linuxRenameExchange) != 0 {
+	if input.Flags&^(api.VFSRenameNoReplace|api.VFSRenameExchange) != 0 {
 		return fuse.EINVAL
-	}
-	var flags uint32
-	if input.Flags&linuxRenameNoReplace != 0 {
-		flags |= api.VFSRenameNoReplace
-	}
-	if input.Flags&linuxRenameExchange != 0 {
-		flags |= api.VFSRenameExchange
 	}
 	ctx, stop := f.reqCtx(cancel)
 	defer stop()
@@ -663,7 +566,7 @@ func (f *bowlFS) Rename(cancel <-chan struct{}, input *fuse.RenameIn, oldName st
 		OldName:   oldName,
 		NewParent: input.Newdir,
 		NewName:   newName,
-		Flags:     flags,
+		Flags:     input.Flags,
 	}); err != nil {
 		return apiErrToStatus(err)
 	}
@@ -694,19 +597,12 @@ func (f *bowlFS) SetXAttr(cancel <-chan struct{}, input *fuse.SetXAttrIn, attr s
 	if f.readOnly {
 		return fuse.EROFS
 	}
-	if input.Flags&^(linuxXattrCreate|linuxXattrReplace) != 0 {
+	if input.Flags&^(api.VFSXattrCreate|api.VFSXattrReplace) != 0 {
 		return fuse.EINVAL
-	}
-	var flags uint32
-	if input.Flags&linuxXattrCreate != 0 {
-		flags |= api.VFSXattrCreate
-	}
-	if input.Flags&linuxXattrReplace != 0 {
-		flags |= api.VFSXattrReplace
 	}
 	ctx, stop := f.reqCtx(cancel)
 	defer stop()
-	if err := f.client.VFSSetXattr(ctx, f.volID, f.mountID, input.NodeId, attr, data, flags); err != nil {
+	if err := f.client.VFSSetXattr(ctx, f.volID, f.mountID, input.NodeId, attr, data, input.Flags); err != nil {
 		if apiErr, ok := errors.AsType[*client.APIError](err); ok && apiErr.Code == api.CodeNotFound {
 			return fuse.ENODATA
 		}
@@ -753,22 +649,13 @@ func (f *bowlFS) RemoveXAttr(cancel <-chan struct{}, header *fuse.InHeader, attr
 }
 
 func (f *bowlFS) GetLk(cancel <-chan struct{}, input *fuse.LkIn, out *fuse.LkOut) fuse.Status {
-	typ, ok := fuseLockType(input.Lk.Typ)
+	plk, ok := fusePlock(input)
 	if !ok {
 		return fuse.EINVAL
 	}
 	ctx, stop := f.reqCtx(cancel)
 	defer stop()
-	lk, err := f.client.VFSGetlk(ctx, f.volID, f.mountID, api.VFSGetlkRequest{
-		Ino: input.NodeId,
-		Lock: api.VFSPlock{
-			Owner: input.Owner,
-			PID:   input.Lk.Pid,
-			Type:  typ,
-			Start: int64(min(input.Lk.Start, math.MaxInt64)),
-			End:   int64(min(input.Lk.End, math.MaxInt64)),
-		},
-	})
+	lk, err := f.client.VFSGetlk(ctx, f.volID, f.mountID, api.VFSGetlkRequest{Ino: input.NodeId, Lock: plk})
 	if err != nil {
 		return apiErrToStatus(err)
 	}
@@ -784,15 +671,7 @@ func (f *bowlFS) GetLk(cancel <-chan struct{}, input *fuse.LkIn, out *fuse.LkOut
 }
 
 func (f *bowlFS) SetLk(cancel <-chan struct{}, input *fuse.LkIn) fuse.Status {
-	return f.setLock(cancel, input, false)
-}
-
-func (f *bowlFS) SetLkw(cancel <-chan struct{}, input *fuse.LkIn) fuse.Status {
-	return f.setLock(cancel, input, true)
-}
-
-func (f *bowlFS) setLock(cancel <-chan struct{}, input *fuse.LkIn, block bool) fuse.Status {
-	typ, ok := fuseLockType(input.Lk.Typ)
+	plk, ok := fusePlock(input)
 	if !ok {
 		return fuse.EINVAL
 	}
@@ -800,29 +679,42 @@ func (f *bowlFS) setLock(cancel <-chan struct{}, input *fuse.LkIn, block bool) f
 	defer stop()
 	if input.LkFlags&fuse.LK_FLOCK != 0 {
 		if err := f.client.VFSFlock(ctx, f.volID, f.mountID, api.VFSFlockRequest{
-			Ino:   input.NodeId,
-			Owner: input.Owner,
-			Type:  typ,
-			Block: block,
+			Ino: input.NodeId, Owner: input.Owner, Type: plk.Type,
 		}); err != nil {
 			return apiErrToStatus(err)
 		}
 		return fuse.OK
 	}
-	if err := f.client.VFSSetlk(ctx, f.volID, f.mountID, api.VFSSetlkRequest{
-		Ino: input.NodeId,
-		Lock: api.VFSPlock{
-			Owner: input.Owner,
-			PID:   input.Lk.Pid,
-			Type:  typ,
-			Start: int64(min(input.Lk.Start, math.MaxInt64)),
-			End:   int64(min(input.Lk.End, math.MaxInt64)),
-		},
-		Block: block,
-	}); err != nil {
+	if err := f.client.VFSSetlk(ctx, f.volID, f.mountID, api.VFSSetlkRequest{Ino: input.NodeId, Lock: plk}); err != nil {
 		return apiErrToStatus(err)
 	}
-	if typ != api.VFSLockUnlock {
+	if plk.Type != api.VFSLockUnlock {
+		f.mu.Lock()
+		f.plockOwners[plockKey{ino: input.NodeId, owner: input.Owner}] = struct{}{}
+		f.mu.Unlock()
+	}
+	return fuse.OK
+}
+
+func (f *bowlFS) SetLkw(cancel <-chan struct{}, input *fuse.LkIn) fuse.Status {
+	plk, ok := fusePlock(input)
+	if !ok {
+		return fuse.EINVAL
+	}
+	ctx, stop := f.reqCtx(cancel)
+	defer stop()
+	if input.LkFlags&fuse.LK_FLOCK != 0 {
+		if err := f.client.VFSFlock(ctx, f.volID, f.mountID, api.VFSFlockRequest{
+			Ino: input.NodeId, Owner: input.Owner, Type: plk.Type, Block: true,
+		}); err != nil {
+			return apiErrToStatus(err)
+		}
+		return fuse.OK
+	}
+	if err := f.client.VFSSetlk(ctx, f.volID, f.mountID, api.VFSSetlkRequest{Ino: input.NodeId, Lock: plk, Block: true}); err != nil {
+		return apiErrToStatus(err)
+	}
+	if plk.Type != api.VFSLockUnlock {
 		f.mu.Lock()
 		f.plockOwners[plockKey{ino: input.NodeId, owner: input.Owner}] = struct{}{}
 		f.mu.Unlock()
@@ -852,19 +744,15 @@ func (f *bowlFS) Create(cancel <-chan struct{}, input *fuse.CreateIn, name strin
 	}
 
 	f.mu.Lock()
-	fh := f.nextFH
-	f.nextFH++
 	f.openCount[attr.Ino]++
 	f.mu.Unlock()
 
 	f.fillEntryOut(&out.EntryOut, attr)
-	out.Fh = fh
 	return fuse.OK
 }
 
 func (f *bowlFS) Open(cancel <-chan struct{}, input *fuse.OpenIn, out *fuse.OpenOut) fuse.Status {
-	accMode := input.Flags & syscall.O_ACCMODE
-	writable := accMode != syscall.O_RDONLY || input.Flags&syscall.O_TRUNC != 0
+	writable := input.Flags&syscall.O_ACCMODE != syscall.O_RDONLY || input.Flags&syscall.O_TRUNC != 0
 	if writable && f.readOnly {
 		return fuse.EROFS
 	}
@@ -875,12 +763,9 @@ func (f *bowlFS) Open(cancel <-chan struct{}, input *fuse.OpenIn, out *fuse.Open
 	}
 
 	f.mu.Lock()
-	fh := f.nextFH
-	f.nextFH++
 	f.openCount[input.NodeId]++
 	f.mu.Unlock()
 
-	out.Fh = fh
 	if f.isCommit {
 		out.OpenFlags = fuse.FOPEN_KEEP_CACHE
 	} else if f.readOnly {
@@ -914,7 +799,35 @@ func (f *bowlFS) Write(cancel <-chan struct{}, input *fuse.WriteIn, data []byte)
 	db.mu.Lock()
 	defer db.mu.Unlock()
 
-	db.put(int64(input.Offset), data)
+	off := int64(input.Offset)
+	end := off + int64(len(data))
+	lo := 0
+	for lo < len(db.ranges) && db.ranges[lo].Offset+int64(len(db.ranges[lo].Data)) < off {
+		lo++
+	}
+	hi := lo
+	for hi < len(db.ranges) && db.ranges[hi].Offset <= end {
+		hi++
+	}
+	if lo+1 == hi && off == db.ranges[lo].Offset+int64(len(db.ranges[lo].Data)) {
+		db.ranges[lo].Data = append(db.ranges[lo].Data, data...)
+		db.totalBytes += int64(len(data))
+	} else {
+		start, stop := off, end
+		if lo < hi {
+			start = min(start, db.ranges[lo].Offset)
+			stop = max(stop, db.ranges[hi-1].Offset+int64(len(db.ranges[hi-1].Data)))
+		}
+		merged := make([]byte, stop-start)
+		for _, r := range db.ranges[lo:hi] {
+			copy(merged[r.Offset-start:], r.Data)
+			db.totalBytes -= int64(len(r.Data))
+		}
+		copy(merged[off-start:], data)
+		db.totalBytes += int64(len(merged))
+		db.ranges = slices.Replace(db.ranges, lo, hi, api.VFSWriteRange{Offset: start, Data: merged})
+	}
+
 	if db.totalBytes >= writeBufFlushSize {
 		ctx, stop := f.reqCtx(cancel)
 		defer stop()
@@ -997,11 +910,8 @@ func (f *bowlFS) OpenDir(cancel <-chan struct{}, input *fuse.OpenIn, out *fuse.O
 
 func (f *bowlFS) ReadDir(_ <-chan struct{}, input *fuse.ReadIn, out *fuse.DirEntryList) fuse.Status {
 	f.mu.Lock()
-	entries, ok := f.dirs[input.Fh]
+	entries := f.dirs[input.Fh]
 	f.mu.Unlock()
-	if !ok {
-		return fuse.EBADF
-	}
 	for i := int(input.Offset); i < len(entries); i++ {
 		e := entries[i]
 		if !out.AddDirEntry(fuse.DirEntry{
@@ -1018,11 +928,8 @@ func (f *bowlFS) ReadDir(_ <-chan struct{}, input *fuse.ReadIn, out *fuse.DirEnt
 
 func (f *bowlFS) ReadDirPlus(_ <-chan struct{}, input *fuse.ReadIn, out *fuse.DirEntryList) fuse.Status {
 	f.mu.Lock()
-	entries, ok := f.dirs[input.Fh]
+	entries := f.dirs[input.Fh]
 	f.mu.Unlock()
-	if !ok {
-		return fuse.EBADF
-	}
 	for i := int(input.Offset); i < len(entries); i++ {
 		e := entries[i]
 		eo := out.AddDirLookupEntry(fuse.DirEntry{
@@ -1064,17 +971,25 @@ func (f *bowlFS) StatFs(_ <-chan struct{}, _ *fuse.InHeader, out *fuse.StatfsOut
 	return fuse.OK
 }
 
-func fuseLockType(typ uint32) (uint8, bool) {
-	switch typ {
+func fusePlock(in *fuse.LkIn) (api.VFSPlock, bool) {
+	var typ uint8
+	switch in.Lk.Typ {
 	case syscall.F_UNLCK:
-		return api.VFSLockUnlock, true
+		typ = api.VFSLockUnlock
 	case syscall.F_RDLCK:
-		return api.VFSLockShared, true
+		typ = api.VFSLockShared
 	case syscall.F_WRLCK:
-		return api.VFSLockExcl, true
+		typ = api.VFSLockExcl
 	default:
-		return 0, false
+		return api.VFSPlock{}, false
 	}
+	return api.VFSPlock{
+		Owner: in.Owner,
+		PID:   in.Lk.Pid,
+		Type:  typ,
+		Start: int64(min(in.Lk.Start, math.MaxInt64)),
+		End:   int64(min(in.Lk.End, math.MaxInt64)),
+	}, true
 }
 
 func fuseMode(kind string, perm uint32) uint32 {

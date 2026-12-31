@@ -696,6 +696,23 @@ func (q *Queries) InsertInode(ctx context.Context, arg InsertInodeParams) error 
 	return err
 }
 
+const insertObjectRefs = `-- name: InsertObjectRefs :exec
+INSERT INTO vfs.object_refs (object_key, ref_count, size_bytes)
+SELECT k.object_key, 1, s.size_bytes
+FROM unnest($1::TEXT[]) WITH ORDINALITY AS k(object_key, ord)
+JOIN unnest($2::BIGINT[]) WITH ORDINALITY AS s(size_bytes, ord) USING (ord)
+`
+
+type InsertObjectRefsParams struct {
+	ObjectKeys  []string
+	ObjectSizes []int64
+}
+
+func (q *Queries) InsertObjectRefs(ctx context.Context, arg InsertObjectRefsParams) error {
+	_, err := q.db.Exec(ctx, insertObjectRefs, arg.ObjectKeys, arg.ObjectSizes)
+	return err
+}
+
 const insertPlock = `-- name: InsertPlock :exec
 INSERT INTO vfs.plocks (workspace_id, ino, session_id, owner, pid, lock_type, start_off, end_off)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)

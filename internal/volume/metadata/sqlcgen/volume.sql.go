@@ -450,6 +450,26 @@ func (q *Queries) GetCommit(ctx context.Context, arg GetCommitParams) (GetCommit
 	return i, err
 }
 
+const getExtentFragmentationStats = `-- name: GetExtentFragmentationStats :one
+SELECT
+    COUNT(*) FILTER (WHERE jsonb_array_length(extents) > $1::INT)::BIGINT AS fragmented_files,
+    COALESCE(MAX(jsonb_array_length(extents)), 0)::BIGINT AS max_file_extents
+FROM vfs.inodes
+WHERE kind = 2
+`
+
+type GetExtentFragmentationStatsRow struct {
+	FragmentedFiles int64
+	MaxFileExtents  int64
+}
+
+func (q *Queries) GetExtentFragmentationStats(ctx context.Context, threshold int32) (GetExtentFragmentationStatsRow, error) {
+	row := q.db.QueryRow(ctx, getExtentFragmentationStats, threshold)
+	var i GetExtentFragmentationStatsRow
+	err := row.Scan(&i.FragmentedFiles, &i.MaxFileExtents)
+	return i, err
+}
+
 const getMountWithBranchWorkspace = `-- name: GetMountWithBranchWorkspace :one
 SELECT m.id, m.mode, COALESCE(m.workspace_id, b.workspace_id, '')::TEXT AS workspace_id
 FROM volume.mounts m
@@ -473,6 +493,49 @@ func (q *Queries) GetMountWithBranchWorkspace(ctx context.Context, arg GetMountW
 	row := q.db.QueryRow(ctx, getMountWithBranchWorkspace, arg.ID, arg.VolumeID, arg.ExpiresAtNs)
 	var i GetMountWithBranchWorkspaceRow
 	err := row.Scan(&i.ID, &i.Mode, &i.WorkspaceID)
+	return i, err
+}
+
+const getSpaceUsageStats = `-- name: GetSpaceUsageStats :one
+WITH live_ranges AS (
+    SELECT ext->>'Key' AS object_key,
+           int8range((ext->>'Offset')::BIGINT, (ext->>'Offset')::BIGINT + (ext->>'Length')::BIGINT, '[)') AS r
+    FROM vfs.inodes i, jsonb_array_elements(i.extents) AS ext
+    WHERE i.kind = 2 AND ext->>'Key' <> ''
+    UNION ALL
+    SELECT ext->>'Key' AS object_key,
+           int8range((ext->>'Offset')::BIGINT, (ext->>'Offset')::BIGINT + (ext->>'Length')::BIGINT, '[)') AS r
+    FROM volume.tree_nodes t,
+         jsonb_array_elements(t.entries) AS e,
+         jsonb_array_elements(COALESCE(e->'e', '[]'::jsonb)) AS ext
+    WHERE (e->>'k')::INT = 2 AND ext->>'Key' <> ''
+),
+merged AS (
+    SELECT object_key, range_agg(r) AS mr
+    FROM live_ranges
+    GROUP BY object_key
+),
+valid_per_obj AS (
+    SELECT m.object_key, SUM(upper(u) - lower(u))::BIGINT AS valid_bytes
+    FROM merged m, LATERAL unnest(m.mr) AS u
+    GROUP BY m.object_key
+)
+SELECT
+    COALESCE(SUM(o.size_bytes), 0)::BIGINT AS physical_bytes,
+    COALESCE(SUM(v.valid_bytes), 0)::BIGINT AS valid_bytes
+FROM vfs.object_refs o
+LEFT JOIN valid_per_obj v ON v.object_key = o.object_key
+`
+
+type GetSpaceUsageStatsRow struct {
+	PhysicalBytes int64
+	ValidBytes    int64
+}
+
+func (q *Queries) GetSpaceUsageStats(ctx context.Context) (GetSpaceUsageStatsRow, error) {
+	row := q.db.QueryRow(ctx, getSpaceUsageStats)
+	var i GetSpaceUsageStatsRow
+	err := row.Scan(&i.PhysicalBytes, &i.ValidBytes)
 	return i, err
 }
 

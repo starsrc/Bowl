@@ -548,4 +548,9 @@ func TestWriteRanges(t *testing.T) {
 	if got := countObjectFiles(t, dataDir); got != 4 {
 		t.Fatalf("objects after WriteRanges = %d, want 4 (3 reused + 1 packed)", got)
 	}
+
+	wantWriteBytes := int64(initSize + len("HEAD-PATCH") + 16 + len("TAIL-EXT"))
+	if st := store.Stats(); st.WriteBytes != wantWriteBytes || st.ReadOps != 1 || st.ReadExtents != 8 {
+		t.Fatalf("Stats() = %+v, want {WriteBytes:%d ReadOps:1 ReadExtents:8}", st, wantWriteBytes)
+	}
 }

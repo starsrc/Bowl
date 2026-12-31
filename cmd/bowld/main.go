@@ -6,10 +6,10 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"log"
 	"log/slog"
 	"net"
 	"net/http"
+	"net/http/pprof"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -35,82 +35,73 @@ const (
 	vfsSweepBatchSize      = 256
 )
 
-type ServerGroup struct {
-	unixPath        string
-	unixListener    net.Listener
-	tcpListener     net.Listener
-	controlServer   *http.Server
-	shutdownTimeout time.Duration
+type serverGroup struct {
+	unixPath      string
+	tcpAddr       string
+	controlServer *http.Server
 
-	adminUnixPath string
-	adminListener net.Listener
-	adminServer   *http.Server
+	adminAddr   string
+	adminServer *http.Server
 
 	errCh chan error
 	wg    sync.WaitGroup
-
-	closeOnce sync.Once
 }
 
-func startServers(cfg Config, handler http.Handler, adminHandler http.Handler, logger *slog.Logger) (*ServerGroup, error) {
-	if handler == nil {
-		return nil, errors.New("bowld: http handler must not be nil")
-	}
-	if cfg.UnixSocket == "" && cfg.ListenAddr == "" {
-		return nil, errors.New("bowld: at least one of --unix-socket or --listen-addr must be set")
-	}
-
-	readHeaderTimeout := cfg.Server.ReadHeaderTimeout
-	if readHeaderTimeout <= 0 {
-		readHeaderTimeout = config.DefaultServerReadHeaderTimeout
-	}
-	idleTimeout := cfg.Server.IdleTimeout
-	if idleTimeout <= 0 {
-		idleTimeout = config.DefaultServerIdleTimeout
-	}
-
-	var errorLog *log.Logger
-	if logger != nil {
-		errorLog = slog.NewLogLogger(logger.Handler(), slog.LevelError)
-	}
-
-	sg := &ServerGroup{
+func startServers(cfg config.Config, handler http.Handler, adminHandler http.Handler, logger *slog.Logger) (*serverGroup, error) {
+	errorLog := slog.NewLogLogger(logger.Handler(), slog.LevelError)
+	sg := &serverGroup{
 		controlServer: &http.Server{
 			Handler:           handler,
-			ReadHeaderTimeout: readHeaderTimeout,
-			IdleTimeout:       idleTimeout,
+			ReadHeaderTimeout: cfg.Server.ReadHeaderTimeout,
+			IdleTimeout:       cfg.Server.IdleTimeout,
 			ErrorLog:          errorLog,
 		},
-		shutdownTimeout: shutdownTimeout(cfg),
-		errCh:           make(chan error, 3),
+		errCh: make(chan error, 3),
 	}
 
+	var unixLn, tcpLn, adminLn net.Listener
 	cleanup := func() {
-		if sg.adminListener != nil {
-			_ = sg.adminListener.Close()
-			if sg.adminUnixPath != "" {
-				_ = os.Remove(sg.adminUnixPath)
+		for _, ln := range []net.Listener{adminLn, tcpLn, unixLn} {
+			if ln != nil {
+				_ = ln.Close()
 			}
 		}
-		if sg.tcpListener != nil {
-			_ = sg.tcpListener.Close()
+	}
+
+	listenUnix := func(socketPath string) (net.Listener, error) {
+		if err := os.MkdirAll(filepath.Dir(socketPath), 0o755); err != nil {
+			return nil, fmt.Errorf("bowld: create unix socket dir: %w", err)
 		}
-		if sg.unixListener != nil {
-			_ = sg.unixListener.Close()
-			if sg.unixPath != "" {
-				_ = os.Remove(sg.unixPath)
+		if fi, err := os.Lstat(socketPath); err == nil {
+			if fi.Mode()&os.ModeSocket == 0 {
+				return nil, fmt.Errorf("bowld: unix socket path %q exists and is not a socket", socketPath)
 			}
+			if err := os.Remove(socketPath); err != nil {
+				return nil, fmt.Errorf("bowld: remove stale unix socket %q: %w", socketPath, err)
+			}
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return nil, fmt.Errorf("bowld: stat unix socket %q: %w", socketPath, err)
 		}
+
+		ln, err := net.Listen("unix", socketPath)
+		if err != nil {
+			return nil, fmt.Errorf("bowld: listen unix %q: %w", socketPath, err)
+		}
+		if err := os.Chmod(socketPath, 0o600); err != nil {
+			_ = ln.Close()
+			return nil, fmt.Errorf("bowld: chmod unix socket %q: %w", socketPath, err)
+		}
+		return ln, nil
 	}
 
 	if cfg.UnixSocket != "" {
-		ln, err := listenUnixSocket(cfg.UnixSocket)
+		ln, err := listenUnix(cfg.UnixSocket)
 		if err != nil {
 			cleanup()
 			return nil, err
 		}
+		unixLn = ln
 		sg.unixPath = cfg.UnixSocket
-		sg.unixListener = ln
 	}
 
 	if cfg.ListenAddr != "" {
@@ -119,35 +110,36 @@ func startServers(cfg Config, handler http.Handler, adminHandler http.Handler, l
 			cleanup()
 			return nil, fmt.Errorf("bowld: listen tcp %s: %w", cfg.ListenAddr, err)
 		}
-		sg.tcpListener = ln
+		tcpLn = ln
+		sg.tcpAddr = ln.Addr().String()
 	}
 
-	if adminAddr := strings.TrimSpace(cfg.Observability.AdminAddr); adminAddr != "" && adminHandler != nil {
-		if after, ok := strings.CutPrefix(adminAddr, "unix://"); ok {
-			sockPath := after
+	if adminAddr := cfg.Observability.AdminAddr; adminAddr != "" {
+		if sockPath, ok := strings.CutPrefix(adminAddr, "unix://"); ok {
 			if sockPath == "" {
 				cleanup()
 				return nil, errors.New("bowld: admin unix socket path must not be empty")
 			}
-			ln, err := listenUnixSocket(sockPath)
+			ln, err := listenUnix(sockPath)
 			if err != nil {
 				cleanup()
 				return nil, fmt.Errorf("bowld: listen admin %s: %w", adminAddr, err)
 			}
-			sg.adminUnixPath = sockPath
-			sg.adminListener = ln
+			adminLn = ln
+			sg.adminAddr = sockPath
 		} else {
 			ln, err := net.Listen("tcp", adminAddr)
 			if err != nil {
 				cleanup()
 				return nil, fmt.Errorf("bowld: listen admin %s: %w", adminAddr, err)
 			}
-			sg.adminListener = ln
+			adminLn = ln
+			sg.adminAddr = ln.Addr().String()
 		}
 		sg.adminServer = &http.Server{
 			Handler:           adminHandler,
-			ReadHeaderTimeout: readHeaderTimeout,
-			IdleTimeout:       idleTimeout,
+			ReadHeaderTimeout: cfg.Server.ReadHeaderTimeout,
+			IdleTimeout:       cfg.Server.IdleTimeout,
 			ErrorLog:          errorLog,
 		}
 	}
@@ -159,171 +151,82 @@ func startServers(cfg Config, handler http.Handler, adminHandler http.Handler, l
 			}
 		})
 	}
-
-	if sg.unixListener != nil {
-		serve(sg.controlServer, sg.unixListener, "unix")
+	if unixLn != nil {
+		serve(sg.controlServer, unixLn, "unix")
 	}
-	if sg.tcpListener != nil {
-		serve(sg.controlServer, sg.tcpListener, "tcp")
+	if tcpLn != nil {
+		serve(sg.controlServer, tcpLn, "tcp")
 	}
-	if sg.adminListener != nil && sg.adminServer != nil {
-		serve(sg.adminServer, sg.adminListener, "admin")
+	if adminLn != nil {
+		serve(sg.adminServer, adminLn, "admin")
 	}
-
 	return sg, nil
 }
 
-func (sg *ServerGroup) UnixSocketPath() string {
-	return sg.unixPath
-}
-
-func (sg *ServerGroup) TCPAddr() string {
-	if sg.tcpListener == nil {
-		return ""
+func (sg *serverGroup) shutdown(ctx context.Context) error {
+	var errs []error
+	if err := sg.controlServer.Shutdown(ctx); err != nil {
+		errs = append(errs, err)
 	}
-	return sg.tcpListener.Addr().String()
-}
-
-func (sg *ServerGroup) AdminAddr() string {
-	if sg.adminListener == nil {
-		return ""
+	if sg.adminServer != nil {
+		if err := sg.adminServer.Shutdown(ctx); err != nil {
+			errs = append(errs, err)
+		}
 	}
-	return sg.adminListener.Addr().String()
+	sg.wg.Wait()
+	return errors.Join(errs...)
 }
 
-func (sg *ServerGroup) Errors() <-chan error {
-	return sg.errCh
-}
-
-func (sg *ServerGroup) Shutdown(ctx context.Context) error {
-	var firstErr error
-	sg.closeOnce.Do(func() {
-		if ctx == nil {
-			timeout := sg.shutdownTimeout
-			if timeout <= 0 {
-				timeout = config.DefaultServerShutdownTimeout
+func newAdminHandler(reg *obs.Registry, fr *obs.FlightRecorder) http.Handler {
+	mux := http.NewServeMux()
+	mux.Handle("/metrics", reg.HTTPHandler())
+	if fr != nil {
+		mux.Handle("/debug/flight-recorder", fr.HTTPHandler())
+	} else {
+		mux.HandleFunc("/debug/flight-recorder", func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodPost {
+				w.WriteHeader(http.StatusMethodNotAllowed)
+				return
 			}
-			var cancel context.CancelFunc
-			ctx, cancel = context.WithTimeout(context.Background(), timeout)
-			defer cancel()
-		}
-		if sg.controlServer != nil {
-			if err := sg.controlServer.Shutdown(ctx); err != nil && !errors.Is(err, http.ErrServerClosed) {
-				firstErr = err
-			}
-		}
-		if sg.adminServer != nil {
-			if err := sg.adminServer.Shutdown(ctx); err != nil && !errors.Is(err, http.ErrServerClosed) && firstErr == nil {
-				firstErr = err
-			}
-		}
-		sg.wg.Wait()
-		if sg.unixPath != "" {
-			if err := os.Remove(sg.unixPath); err != nil && !errors.Is(err, os.ErrNotExist) && firstErr == nil {
-				firstErr = err
-			}
-		}
-		if sg.adminUnixPath != "" {
-			if err := os.Remove(sg.adminUnixPath); err != nil && !errors.Is(err, os.ErrNotExist) && firstErr == nil {
-				firstErr = err
-			}
-		}
-	})
-	return firstErr
+			http.Error(w, obs.ErrFlightRecorderDisabled.Error(), http.StatusServiceUnavailable)
+		})
+	}
+	mux.HandleFunc("/debug/pprof/", pprof.Index)
+	mux.HandleFunc("/debug/pprof/cmdline", pprof.Cmdline)
+	mux.HandleFunc("/debug/pprof/profile", pprof.Profile)
+	mux.HandleFunc("/debug/pprof/symbol", pprof.Symbol)
+	mux.HandleFunc("/debug/pprof/trace", pprof.Trace)
+	return mux
 }
 
-func listenUnixSocket(socketPath string) (net.Listener, error) {
-	if err := os.MkdirAll(filepath.Dir(socketPath), 0o755); err != nil {
-		return nil, fmt.Errorf("bowld: create unix socket dir: %w", err)
-	}
-	if fi, err := os.Lstat(socketPath); err == nil {
-		if fi.Mode()&os.ModeSocket == 0 {
-			return nil, fmt.Errorf("bowld: unix socket path %q exists and is not a socket", socketPath)
-		}
-		if err := os.Remove(socketPath); err != nil {
-			return nil, fmt.Errorf("bowld: remove stale unix socket %q: %w", socketPath, err)
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return nil, fmt.Errorf("bowld: stat unix socket %q: %w", socketPath, err)
-	}
-
-	ln, err := net.Listen("unix", socketPath)
-	if err != nil {
-		return nil, fmt.Errorf("bowld: listen unix %q: %w", socketPath, err)
-	}
-	if err := os.Chmod(socketPath, 0o600); err != nil {
-		_ = ln.Close()
-		_ = os.Remove(socketPath)
-		return nil, fmt.Errorf("bowld: chmod unix socket %q: %w", socketPath, err)
-	}
-	return ln, nil
-}
-
-type App struct {
-	cfg            Config
-	logger         *slog.Logger
-	pool           *pgxpool.Pool
-	objStore       *objectstore.Store
-	vfsStore       *vfs.Store
-	volStore       *volume.Store
-	layerStore     *layer.Store
-	envStore       *env.Store
-	service        *control.Service
-	metricsReg     *obs.Registry
-	flightRecorder *obs.FlightRecorder
-	servers        *ServerGroup
-	closeOnce      sync.Once
-}
-
-func NewApp(ctx context.Context, cfg Config) (*App, error) {
-	if err := validateConfig(cfg); err != nil {
-		return nil, err
-	}
-
+func run(ctx context.Context, cfg config.Config) (retErr error) {
 	logger, err := obs.NewLogger(os.Stderr, cfg.Logging.Level, cfg.Logging.Format)
 	if err != nil {
-		return nil, fmt.Errorf("bowld: init logger: %w", err)
+		return fmt.Errorf("bowld: init logger: %w", err)
 	}
 
-	if err := os.MkdirAll(cfg.DataDir, 0o755); err != nil {
-		return nil, fmt.Errorf("bowld: create data dir: %w", err)
-	}
-
-	pool, err := pgxpool.New(ctx, cfg.Database.URL)
-	if err != nil {
-		return nil, fmt.Errorf("bowld: connect postgres: %w", err)
-	}
-	if err := pool.Ping(ctx); err != nil {
-		pool.Close()
-		return nil, fmt.Errorf("bowld: ping postgres: %w", err)
-	}
-
-	app := &App{
-		cfg:    cfg,
-		logger: logger,
-		pool:   pool,
-	}
-
-	rollback := func() {
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout(cfg))
-		defer cancel()
-		_ = app.Close(shutdownCtx)
-	}
-
+	var fr *obs.FlightRecorder
 	if cfg.Observability.FlightRecorderEnabled {
-		fr, err := obs.NewFlightRecorder(obs.FlightRecorderOptions{
+		fr, err = obs.NewFlightRecorder(obs.FlightRecorderOptions{
 			MinAge:   cfg.Observability.FlightRecorderMinAge,
 			MaxBytes: uint64(cfg.Observability.FlightRecorderMaxBytes),
 		})
 		if err != nil {
-			rollback()
-			return nil, fmt.Errorf("bowld: init flight recorder: %w", err)
+			return fmt.Errorf("bowld: init flight recorder: %w", err)
 		}
 		if err := fr.Start(); err != nil {
-			rollback()
-			return nil, fmt.Errorf("bowld: start flight recorder: %w", err)
+			return fmt.Errorf("bowld: start flight recorder: %w", err)
 		}
-		app.flightRecorder = fr
+		defer fr.Stop()
+	}
+
+	pool, err := pgxpool.New(ctx, cfg.Database.URL)
+	if err != nil {
+		return fmt.Errorf("bowld: connect postgres: %w", err)
+	}
+	defer pool.Close()
+	if err := pool.Ping(ctx); err != nil {
+		return fmt.Errorf("bowld: ping postgres: %w", err)
 	}
 
 	objStore, err := objectstore.New(objectstore.Options{
@@ -331,10 +234,8 @@ func NewApp(ctx context.Context, cfg Config) (*App, error) {
 		MaxObjectSize: cfg.ObjectStore.MaxObjectSize,
 	})
 	if err != nil {
-		rollback()
-		return nil, fmt.Errorf("bowld: init objectstore: %w", err)
+		return fmt.Errorf("bowld: init objectstore: %w", err)
 	}
-	app.objStore = objStore
 
 	vfsStore, err := vfs.New(ctx, vfs.Options{
 		DB:      pool,
@@ -342,10 +243,8 @@ func NewApp(ctx context.Context, cfg Config) (*App, error) {
 		Loader:  volume.NewSnapshotLoader(),
 	})
 	if err != nil {
-		rollback()
-		return nil, fmt.Errorf("bowld: init vfs store: %w", err)
+		return fmt.Errorf("bowld: init vfs store: %w", err)
 	}
-	app.vfsStore = vfsStore
 
 	volStore, err := volume.New(ctx, volume.Options{
 		DB:              pool,
@@ -354,24 +253,21 @@ func NewApp(ctx context.Context, cfg Config) (*App, error) {
 		DefaultMaxBytes: cfg.Volume.DefaultMaxBytes,
 	})
 	if err != nil {
-		rollback()
-		return nil, fmt.Errorf("bowld: init volume store: %w", err)
+		return fmt.Errorf("bowld: init volume store: %w", err)
 	}
-	app.volStore = volStore
+	defer func() {
+		if err := volStore.Close(); err != nil && retErr == nil {
+			retErr = err
+		}
+	}()
 
-	layerCacheDir := cfg.Layer.CacheDir
-	if layerCacheDir == "" {
-		layerCacheDir = filepath.Join(cfg.DataDir, "layers")
-	}
 	layerStore, err := layer.New(ctx, layer.Options{
 		DB:      pool,
-		DataDir: layerCacheDir,
+		DataDir: cfg.Layer.CacheDir,
 	})
 	if err != nil {
-		rollback()
-		return nil, fmt.Errorf("bowld: init layer store: %w", err)
+		return fmt.Errorf("bowld: init layer store: %w", err)
 	}
-	app.layerStore = layerStore
 
 	envStore, err := env.New(ctx, env.Options{
 		DB:            pool,
@@ -380,10 +276,8 @@ func NewApp(ctx context.Context, cfg Config) (*App, error) {
 		DiskSizeBytes: cfg.Env.DiskSizeBytes,
 	})
 	if err != nil {
-		rollback()
-		return nil, fmt.Errorf("bowld: init env store: %w", err)
+		return fmt.Errorf("bowld: init env store: %w", err)
 	}
-	app.envStore = envStore
 
 	svc, err := control.New(control.Options{
 		DB:      pool,
@@ -394,28 +288,70 @@ func NewApp(ctx context.Context, cfg Config) (*App, error) {
 		Logger:  logger,
 	})
 	if err != nil {
-		rollback()
-		return nil, fmt.Errorf("bowld: init control service: %w", err)
+		return fmt.Errorf("bowld: init control service: %w", err)
 	}
-	app.service = svc
 
-	app.metricsReg = newMetricsRegistry(app)
 	var adminHandler http.Handler
-	if strings.TrimSpace(cfg.Observability.AdminAddr) != "" {
-		adminHandler = newAdminHandler(app.metricsReg, app.flightRecorder)
+	if cfg.Observability.AdminAddr != "" {
+		reg := obs.NewRegistry()
+		reg.RegisterGoRuntimeMetrics()
+		reg.RegisterCollector(svc.WriteMetrics)
+		reg.RegisterCollector(func(tw *obs.TextWriter) {
+			st := objStore.Stats()
+			tw.WriteHeader("bowl_objectstore_ops_total", "counter", "Total objectstore operations by operation and result.")
+			tw.WriteSample("bowl_objectstore_ops_total", []obs.Label{{Name: "op", Value: "put"}, {Name: "result", Value: "ok"}}, float64(st.PutOps))
+			tw.WriteSample("bowl_objectstore_ops_total", []obs.Label{{Name: "op", Value: "put"}, {Name: "result", Value: "error"}}, float64(st.PutErrors))
+			tw.WriteSample("bowl_objectstore_ops_total", []obs.Label{{Name: "op", Value: "read_at"}, {Name: "result", Value: "ok"}}, float64(st.ReadAtOps))
+			tw.WriteSample("bowl_objectstore_ops_total", []obs.Label{{Name: "op", Value: "read_at"}, {Name: "result", Value: "error"}}, float64(st.ReadAtErrors))
+			tw.WriteSample("bowl_objectstore_ops_total", []obs.Label{{Name: "op", Value: "delete"}, {Name: "result", Value: "ok"}}, float64(st.DeleteOps))
+			tw.WriteSample("bowl_objectstore_ops_total", []obs.Label{{Name: "op", Value: "delete"}, {Name: "result", Value: "error"}}, float64(st.DeleteErrors))
+
+			tw.WriteHeader("bowl_objectstore_bytes_total", "counter", "Total objectstore bytes transferred by operation.")
+			tw.WriteSample("bowl_objectstore_bytes_total", []obs.Label{{Name: "op", Value: "put"}}, float64(st.PutBytes))
+			tw.WriteSample("bowl_objectstore_bytes_total", []obs.Label{{Name: "op", Value: "read_at"}}, float64(st.ReadAtBytes))
+
+			tw.WriteHeader("bowl_objectstore_op_duration_seconds", "histogram", "Objectstore operation duration in seconds.")
+			tw.WriteHistogram("bowl_objectstore_op_duration_seconds", []obs.Label{{Name: "op", Value: "put"}}, st.PutDuration)
+			tw.WriteHistogram("bowl_objectstore_op_duration_seconds", []obs.Label{{Name: "op", Value: "read_at"}}, st.ReadAtDur)
+		})
+		reg.RegisterCollector(func(tw *obs.TextWriter) {
+			stat := pool.Stat()
+			tw.WriteHeader("bowl_pgx_pool_acquired_conns", "gauge", "Number of currently acquired PostgreSQL pool connections.")
+			tw.WriteSample("bowl_pgx_pool_acquired_conns", nil, float64(stat.AcquiredConns()))
+			tw.WriteHeader("bowl_pgx_pool_idle_conns", "gauge", "Number of currently idle PostgreSQL pool connections.")
+			tw.WriteSample("bowl_pgx_pool_idle_conns", nil, float64(stat.IdleConns()))
+			tw.WriteHeader("bowl_pgx_pool_total_conns", "gauge", "Total number of PostgreSQL pool connections.")
+			tw.WriteSample("bowl_pgx_pool_total_conns", nil, float64(stat.TotalConns()))
+			tw.WriteHeader("bowl_pgx_pool_max_conns", "gauge", "Maximum size of the PostgreSQL connection pool.")
+			tw.WriteSample("bowl_pgx_pool_max_conns", nil, float64(stat.MaxConns()))
+			tw.WriteHeader("bowl_pgx_pool_empty_acquire_total", "counter", "Cumulative count of pool acquires that waited for a connection.")
+			tw.WriteSample("bowl_pgx_pool_empty_acquire_total", nil, float64(stat.EmptyAcquireCount()))
+			tw.WriteHeader("bowl_pgx_pool_empty_acquire_wait_seconds_total", "counter", "Cumulative wait time in seconds for pool acquires that waited for a connection.")
+			tw.WriteSample("bowl_pgx_pool_empty_acquire_wait_seconds_total", nil, stat.EmptyAcquireWaitTime().Seconds())
+		})
+		adminHandler = newAdminHandler(reg, fr)
 	}
 
 	servers, err := startServers(cfg, svc.Handler(), adminHandler, logger)
 	if err != nil {
-		rollback()
-		return nil, err
+		return err
 	}
-	app.servers = servers
+	defer func() {
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), cfg.Server.ShutdownTimeout)
+		defer cancel()
+		if err := servers.shutdown(shutdownCtx); err != nil && retErr == nil {
+			retErr = err
+		}
+	}()
 
-	return app, nil
-}
+	logger.Info("bowld.started",
+		"version", version.Get().Version,
+		"unix", servers.unixPath,
+		"tcp", servers.tcpAddr,
+		"admin", servers.adminAddr,
+		"flight_recorder", fr != nil,
+	)
 
-func (a *App) Run(ctx context.Context) error {
 	bgCtx, bgCancel := context.WithCancel(ctx)
 	var bgWG sync.WaitGroup
 	bgWG.Go(func() {
@@ -426,98 +362,159 @@ func (a *App) Run(ctx context.Context) error {
 			case <-bgCtx.Done():
 				return
 			case <-ticker.C:
-				if err := a.vfsStore.ReapExpiredSessions(bgCtx); err != nil && !errors.Is(err, context.Canceled) {
-					a.logger.ErrorContext(bgCtx, "vfs.reap_expired_sessions", "error", err)
+				if err := vfsStore.ReapExpiredSessions(bgCtx); err != nil && !errors.Is(err, context.Canceled) {
+					logger.ErrorContext(bgCtx, "vfs.reap_expired_sessions", "error", err)
 				}
-				if _, err := a.vfsStore.SweepDeletedObjects(bgCtx, vfsSweepBatchSize); err != nil && !errors.Is(err, context.Canceled) {
-					a.logger.ErrorContext(bgCtx, "vfs.sweep_deleted_objects", "error", err)
+				if _, err := vfsStore.SweepDeletedObjects(bgCtx, vfsSweepBatchSize); err != nil && !errors.Is(err, context.Canceled) {
+					logger.ErrorContext(bgCtx, "vfs.sweep_deleted_objects", "error", err)
 				}
 			}
 		}
 	})
+	defer func() {
+		bgCancel()
+		bgWG.Wait()
+	}()
 
-	var serveErr error
 	select {
 	case <-ctx.Done():
-	case serveErr = <-a.servers.Errors():
-	}
-
-	bgCancel()
-	bgWG.Wait()
-
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout(a.cfg))
-	defer cancel()
-	closeErr := a.Close(shutdownCtx)
-	if serveErr != nil {
-		return serveErr
-	}
-	return closeErr
-}
-
-func (a *App) Close(ctx context.Context) error {
-	var firstErr error
-	record := func(err error) {
-		if err != nil && firstErr == nil {
-			firstErr = err
-		}
-	}
-
-	a.closeOnce.Do(func() {
-		if ctx == nil {
-			var cancel context.CancelFunc
-			ctx, cancel = context.WithTimeout(context.Background(), shutdownTimeout(a.cfg))
-			defer cancel()
-		}
-		if a.servers != nil {
-			record(a.servers.Shutdown(ctx))
-		}
-		if a.volStore != nil {
-			record(a.volStore.Close())
-		}
-		if a.pool != nil {
-			a.pool.Close()
-		}
-		if a.flightRecorder != nil {
-			a.flightRecorder.Stop()
-		}
-	})
-	return firstErr
-}
-
-func Run(ctx context.Context, cfg Config) error {
-	app, err := NewApp(ctx, cfg)
-	if err != nil {
+		return nil
+	case err := <-servers.errCh:
 		return err
 	}
-	app.logger.Info("bowld.started",
-		"version", version.Get().Version,
-		"unix", app.servers.UnixSocketPath(),
-		"tcp", app.servers.TCPAddr(),
-		"admin", app.servers.AdminAddr(),
-		"flight_recorder", app.flightRecorder != nil,
-	)
-	return app.Run(ctx)
 }
 
-func runMainWithSearchPaths(args []string, lookupEnv func(string) (string, bool), searchPaths []string, stdout, stderr io.Writer, runFn func(context.Context, Config) error) int {
-	cfg, err := parseConfigWithOptions(args, lookupEnv, parseOptions{
-		searchPaths: searchPaths,
-		usageOut:    stdout,
-	})
-	if err != nil {
+func runMain(args []string, lookupEnv func(string) (string, bool), searchPaths []string, stdout, stderr io.Writer, runFn func(context.Context, config.Config) error) int {
+	defaults := config.Default()
+	var flagCfg config.Config
+	var configPath string
+	var showVersion bool
+
+	fs := flag.NewFlagSet("bowld", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+
+	fs.BoolVar(&showVersion, "version", false, "Print version and exit")
+	fs.StringVar(&configPath, "config", "", "Path to YAML config file (empty disables default config search; env: BOWL_CONFIG)")
+
+	fs.StringVar(&flagCfg.Database.URL, "database-url", defaults.Database.URL, "Postgres connection URL")
+	fs.StringVar(&flagCfg.DataDir, "data-dir", defaults.DataDir, "Data directory")
+	fs.StringVar(&flagCfg.UnixSocket, "unix-socket", defaults.UnixSocket, "Unix socket path (empty disables UDS)")
+	fs.StringVar(&flagCfg.ListenAddr, "listen-addr", defaults.ListenAddr, "Optional TCP listen address")
+
+	fs.DurationVar(&flagCfg.Server.ShutdownTimeout, "server-shutdown-timeout", defaults.Server.ShutdownTimeout, "Graceful shutdown timeout")
+	fs.DurationVar(&flagCfg.Server.ReadHeaderTimeout, "server-read-header-timeout", defaults.Server.ReadHeaderTimeout, "Control HTTP server read header timeout")
+	fs.DurationVar(&flagCfg.Server.IdleTimeout, "server-idle-timeout", defaults.Server.IdleTimeout, "Control HTTP server idle timeout")
+
+	fs.Int64Var(&flagCfg.ObjectStore.MaxObjectSize, "objectstore-max-object-size", defaults.ObjectStore.MaxObjectSize, "Maximum objectstore object size in bytes")
+	fs.Int64Var(&flagCfg.Volume.DefaultMaxBytes, "volume-default-max-bytes", defaults.Volume.DefaultMaxBytes, "Default maximum volume size in bytes")
+	fs.StringVar(&flagCfg.Layer.CacheDir, "layer-cache-dir", defaults.Layer.CacheDir, "Directory for local OCI layer blob cache (default: <data-dir>/layers)")
+	fs.Int64Var(&flagCfg.Env.DiskSizeBytes, "env-disk-size-bytes", defaults.Env.DiskSizeBytes, "Default ext4 image disk size in bytes (0 = auto-size)")
+
+	fs.StringVar(&flagCfg.Logging.Level, "log-level", defaults.Logging.Level, "Log level: debug, info, warn, or error")
+	fs.StringVar(&flagCfg.Logging.Format, "log-format", defaults.Logging.Format, "Log format: json or text")
+
+	fs.StringVar(&flagCfg.Observability.AdminAddr, "observability-admin-addr", defaults.Observability.AdminAddr, "Optional admin HTTP listen address (tcp host:port or unix:///path) for /metrics and /debug/pprof")
+	fs.BoolVar(&flagCfg.Observability.FlightRecorderEnabled, "observability-flight-recorder-enabled", defaults.Observability.FlightRecorderEnabled, "Enable Go runtime/trace FlightRecorder")
+	fs.DurationVar(&flagCfg.Observability.FlightRecorderMinAge, "observability-flight-recorder-min-age", defaults.Observability.FlightRecorderMinAge, "Minimum age of trace events kept by FlightRecorder")
+	fs.Int64Var(&flagCfg.Observability.FlightRecorderMaxBytes, "observability-flight-recorder-max-bytes", defaults.Observability.FlightRecorderMaxBytes, "Approximate maximum memory in bytes for FlightRecorder")
+
+	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
-			return 0
-		}
-		if errors.Is(err, errShowVersion) {
-			fmt.Fprintln(stdout, version.String("bowld"))
+			fs.SetOutput(stdout)
+			fs.Usage()
 			return 0
 		}
 		fmt.Fprintf(stderr, "%v\n", err)
 		return 2
 	}
-	if err := validateConfig(cfg); err != nil {
-		fmt.Fprintf(stderr, "%v\n", err)
+	if showVersion {
+		fmt.Fprintln(stdout, version.String("bowld"))
+		return 0
+	}
+	if fs.NArg() > 0 {
+		fmt.Fprintf(stderr, "bowld: unexpected arguments: %s\n", strings.Join(fs.Args(), " "))
 		return 2
+	}
+
+	disableFile := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "config" && configPath == "" {
+			disableFile = true
+		}
+	})
+
+	cfg, err := config.Load(config.LoadOptions{
+		ConfigPath:  configPath,
+		DisableFile: disableFile,
+		LookupEnv:   lookupEnv,
+		SearchPaths: searchPaths,
+	})
+	if err != nil {
+		fmt.Fprintf(stderr, "bowld: %v\n", err)
+		return 2
+	}
+
+	fs.Visit(func(f *flag.Flag) {
+		switch f.Name {
+		case "data-dir":
+			cfg.DataDir = flagCfg.DataDir
+		case "unix-socket":
+			cfg.UnixSocket = flagCfg.UnixSocket
+		case "listen-addr":
+			cfg.ListenAddr = flagCfg.ListenAddr
+		case "server-shutdown-timeout":
+			cfg.Server.ShutdownTimeout = flagCfg.Server.ShutdownTimeout
+		case "server-read-header-timeout":
+			cfg.Server.ReadHeaderTimeout = flagCfg.Server.ReadHeaderTimeout
+		case "server-idle-timeout":
+			cfg.Server.IdleTimeout = flagCfg.Server.IdleTimeout
+		case "database-url":
+			cfg.Database.URL = flagCfg.Database.URL
+		case "objectstore-max-object-size":
+			cfg.ObjectStore.MaxObjectSize = flagCfg.ObjectStore.MaxObjectSize
+		case "volume-default-max-bytes":
+			cfg.Volume.DefaultMaxBytes = flagCfg.Volume.DefaultMaxBytes
+		case "layer-cache-dir":
+			cfg.Layer.CacheDir = flagCfg.Layer.CacheDir
+		case "env-disk-size-bytes":
+			cfg.Env.DiskSizeBytes = flagCfg.Env.DiskSizeBytes
+		case "log-level":
+			cfg.Logging.Level = flagCfg.Logging.Level
+		case "log-format":
+			cfg.Logging.Format = flagCfg.Logging.Format
+		case "observability-admin-addr":
+			cfg.Observability.AdminAddr = flagCfg.Observability.AdminAddr
+		case "observability-flight-recorder-enabled":
+			cfg.Observability.FlightRecorderEnabled = flagCfg.Observability.FlightRecorderEnabled
+		case "observability-flight-recorder-min-age":
+			cfg.Observability.FlightRecorderMinAge = flagCfg.Observability.FlightRecorderMinAge
+		case "observability-flight-recorder-max-bytes":
+			cfg.Observability.FlightRecorderMaxBytes = flagCfg.Observability.FlightRecorderMaxBytes
+		}
+	})
+
+	if cfg.DataDir == "" {
+		fmt.Fprintln(stderr, "bowld: --data-dir must not be empty")
+		return 2
+	}
+	if cfg.Database.URL == "" {
+		fmt.Fprintln(stderr, "bowld: --database-url, BOWL_DATABASE_URL, or database.url is required")
+		return 2
+	}
+	if cfg.UnixSocket == "" && cfg.ListenAddr == "" {
+		fmt.Fprintln(stderr, "bowld: at least one of --unix-socket or --listen-addr must be set")
+		return 2
+	}
+	if cfg.Server.ShutdownTimeout <= 0 || cfg.Server.ReadHeaderTimeout <= 0 || cfg.Server.IdleTimeout <= 0 {
+		fmt.Fprintln(stderr, "bowld: server timeouts must be > 0")
+		return 2
+	}
+	if cfg.Observability.FlightRecorderEnabled && (cfg.Observability.FlightRecorderMinAge <= 0 || cfg.Observability.FlightRecorderMaxBytes <= 0) {
+		fmt.Fprintln(stderr, "bowld: observability flight recorder min_age and max_bytes must be > 0")
+		return 2
+	}
+	if cfg.Layer.CacheDir == "" {
+		cfg.Layer.CacheDir = filepath.Join(cfg.DataDir, "layers")
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -531,5 +528,5 @@ func runMainWithSearchPaths(args []string, lookupEnv func(string) (string, bool)
 }
 
 func main() {
-	os.Exit(runMainWithSearchPaths(os.Args[1:], os.LookupEnv, config.DefaultSearchPaths(), os.Stdout, os.Stderr, Run))
+	os.Exit(runMain(os.Args[1:], os.LookupEnv, config.DefaultSearchPaths(), os.Stdout, os.Stderr, run))
 }

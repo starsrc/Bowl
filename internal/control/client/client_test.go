@@ -82,3 +82,105 @@ func TestClientHTTPAndAPIErrors(t *testing.T) {
 		t.Fatalf("expected structured APIError with conflicts, got %v", err)
 	}
 }
+
+func TestClientSandboxes(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /v1/sandboxes", func(w http.ResponseWriter, r *http.Request) {
+		if got := r.Header.Get(api.HeaderIdempotencyKey); got != "idem-1" {
+			t.Errorf("Idempotency-Key = %q, want idem-1", got)
+		}
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(api.SandboxInfo{ID: "sb-1", EnvName: "dev", EnvVersion: "v1", State: "running"})
+	})
+	mux.HandleFunc("GET /v1/sandboxes", func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		if q.Get("env") != "dev" || q.Get("metadata.team") != "core" || len(q["state"]) != 2 {
+			t.Errorf("unexpected list query: %v", q)
+		}
+		_ = json.NewEncoder(w).Encode([]api.SandboxInfo{{ID: "sb-1", State: "running"}})
+	})
+	mux.HandleFunc("GET /v1/sandboxes/{id}", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(api.SandboxInfo{ID: r.PathValue("id"), State: "running"})
+	})
+	mux.HandleFunc("POST /v1/sandboxes/{id}/timeout", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(api.SandboxInfo{ID: r.PathValue("id"), State: "running"})
+	})
+	mux.HandleFunc("PUT /v1/sandboxes/{id}/network", func(w http.ResponseWriter, r *http.Request) {
+		var req api.UpdateSandboxNetworkRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.AllowInternetAccess == nil {
+			t.Errorf("invalid network request: %+v err=%v", req, err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(api.SandboxInfo{
+			ID:     r.PathValue("id"),
+			State:  "running",
+			HostIP: "10.11.0.1",
+			Network: api.SandboxNetworkPolicy{
+				AllowInternetAccess: *req.AllowInternetAccess,
+				AllowOut:            req.AllowOut,
+				DenyOut:             req.DenyOut,
+			},
+		})
+	})
+	mux.HandleFunc("POST /v1/sandboxes/{id}/exec", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(api.ExecSandboxResponse{ExitCode: 0, Stdout: "ok\n", DurationMs: 5})
+	})
+	mux.HandleFunc("GET /v1/sandboxes/{id}/metrics", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("start") != "100" || r.URL.Query().Get("end") != "200" {
+			t.Errorf("unexpected metrics query: %v", r.URL.Query())
+		}
+		_ = json.NewEncoder(w).Encode([]api.SandboxMetricPoint{{TimestampUnix: 150, CPUCount: 2}})
+	})
+	mux.HandleFunc("GET /v1/sandboxes/metrics", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("ids") != "sb-1,sb-2" {
+			t.Errorf("ids = %q", r.URL.Query().Get("ids"))
+		}
+		_ = json.NewEncoder(w).Encode(map[string]api.SandboxMetricPoint{"sb-1": {TimestampUnix: 150, CPUCount: 2}})
+	})
+	mux.HandleFunc("DELETE /v1/sandboxes/{id}", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	})
+
+	ts := httptest.NewServer(mux)
+	t.Cleanup(ts.Close)
+
+	c, err := client.New(client.Options{BaseURL: ts.URL})
+	if err != nil {
+		t.Fatalf("client.New: %v", err)
+	}
+	ctx := t.Context()
+
+	sb, err := c.CreateSandbox(ctx, api.CreateSandboxRequest{EnvName: "dev", EnvVersion: "v1"}, "idem-1")
+	if err != nil || sb.ID != "sb-1" {
+		t.Fatalf("CreateSandbox = %+v, err=%v", sb, err)
+	}
+	if list, err := c.ListSandboxes(ctx, client.ListSandboxesOptions{States: []string{"starting", "running"}, Env: "dev", Metadata: map[string]string{"team": "core"}}); err != nil || len(list) != 1 {
+		t.Fatalf("ListSandboxes = %+v, err=%v", list, err)
+	}
+	if got, err := c.GetSandbox(ctx, "sb-1"); err != nil || got.ID != "sb-1" {
+		t.Fatalf("GetSandbox = %+v, err=%v", got, err)
+	}
+	if got, err := c.SetSandboxTimeout(ctx, "sb-1", 600); err != nil || got.ID != "sb-1" {
+		t.Fatalf("SetSandboxTimeout = %+v, err=%v", got, err)
+	}
+	allow := false
+	if got, err := c.UpdateSandboxNetwork(ctx, "sb-1", api.UpdateSandboxNetworkRequest{
+		AllowInternetAccess: &allow,
+		AllowOut:            []string{"api.github.com:443:tcp"},
+	}); err != nil || got.Network.AllowInternetAccess || !reflect.DeepEqual(got.Network.AllowOut, []string{"api.github.com:443:tcp"}) || got.HostIP != "10.11.0.1" {
+		t.Fatalf("UpdateSandboxNetwork = %+v, err=%v", got, err)
+	}
+	if res, err := c.ExecSandbox(ctx, "sb-1", api.ExecSandboxRequest{Cmd: "echo ok"}); err != nil || res.Stdout != "ok\n" {
+		t.Fatalf("ExecSandbox = %+v, err=%v", res, err)
+	}
+	if pts, err := c.SandboxMetrics(ctx, "sb-1", 100, 200); err != nil || len(pts) != 1 || pts[0].TimestampUnix != 150 {
+		t.Fatalf("SandboxMetrics = %+v, err=%v", pts, err)
+	}
+	if batch, err := c.BatchSandboxMetrics(ctx, []string{"sb-1", "sb-2"}); err != nil || batch["sb-1"].CPUCount != 2 {
+		t.Fatalf("BatchSandboxMetrics = %+v, err=%v", batch, err)
+	}
+	if err := c.DeleteSandbox(ctx, "sb-1"); err != nil {
+		t.Fatalf("DeleteSandbox: %v", err)
+	}
+}

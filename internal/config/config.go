@@ -34,6 +34,7 @@ type Config struct {
 	Volume        VolumeConfig        `yaml:"volume"`
 	Layer         LayerConfig         `yaml:"layer"`
 	Env           EnvConfig           `yaml:"env"`
+	Sandbox       SandboxConfig       `yaml:"sandbox"`
 	Logging       LoggingConfig       `yaml:"logging"`
 	Observability ObservabilityConfig `yaml:"observability"`
 	Client        ClientConfig        `yaml:"client"`
@@ -50,7 +51,8 @@ type DatabaseConfig struct {
 }
 
 type ObjectStoreConfig struct {
-	MaxObjectSize int64 `yaml:"max_object_size"`
+	DataDir       string `yaml:"data_dir"`
+	MaxObjectSize int64  `yaml:"max_object_size"`
 }
 
 type VolumeConfig struct {
@@ -63,6 +65,28 @@ type LayerConfig struct {
 
 type EnvConfig struct {
 	DiskSizeBytes int64 `yaml:"disk_size_bytes"`
+}
+
+type SandboxConfig struct {
+	StateDir               string               `yaml:"state_dir"`
+	FirecrackerBin         string               `yaml:"firecracker_bin"`
+	KernelImagePath        string               `yaml:"kernel_image_path"`
+	AgentLayerRef          string               `yaml:"agent_layer_ref"`
+	MaxNBDDevices          int                  `yaml:"max_nbd_devices"`
+	DefaultVCPU            int                  `yaml:"default_vcpu"`
+	DefaultMemoryMB        int                  `yaml:"default_memory_mb"`
+	DefaultRootfsSizeBytes int64                `yaml:"default_rootfs_size_bytes"`
+	DefaultTimeoutSec      int                  `yaml:"default_timeout_sec"`
+	MaxTimeoutSec          int                  `yaml:"max_timeout_sec"`
+	Network                SandboxNetworkConfig `yaml:"network"`
+}
+
+type SandboxNetworkConfig struct {
+	HostCIDR        string   `yaml:"host_cidr"`
+	VrtCIDR         string   `yaml:"vrt_cidr"`
+	GlobalDenyOut   []string `yaml:"global_deny_out"`
+	DNSUpstreams    []string `yaml:"dns_upstreams"`
+	ManageDockerFwd bool     `yaml:"manage_docker_fwd"`
 }
 
 type LoggingConfig struct {
@@ -102,7 +126,23 @@ func Default() Config {
 		},
 		ObjectStore: ObjectStoreConfig{MaxObjectSize: 4 << 20},
 		Volume:      VolumeConfig{DefaultMaxBytes: 16 << 30},
-		Logging:     LoggingConfig{Level: "info", Format: "json"},
+		Sandbox: SandboxConfig{
+			FirecrackerBin:         "firecracker",
+			MaxNBDDevices:          64,
+			DefaultVCPU:            2,
+			DefaultMemoryMB:        512,
+			DefaultRootfsSizeBytes: 8 << 30,
+			DefaultTimeoutSec:      300,
+			MaxTimeoutSec:          3600,
+			Network: SandboxNetworkConfig{
+				HostCIDR:        "10.11.0.0/16",
+				VrtCIDR:         "10.12.0.0/16",
+				GlobalDenyOut:   []string{"169.254.0.0/16", "127.0.0.0/8", "100.64.0.0/10"},
+				DNSUpstreams:    []string{},
+				ManageDockerFwd: true,
+			},
+		},
+		Logging: LoggingConfig{Level: "info", Format: "json"},
 		Observability: ObservabilityConfig{
 			FlightRecorderMinAge:   10 * time.Second,
 			FlightRecorderMaxBytes: 10 << 20,
@@ -160,7 +200,14 @@ func Load(opts LoadOptions) (Config, error) {
 		{"BOWL_UNIX_SOCKET", &cfg.UnixSocket},
 		{"BOWL_LISTEN_ADDR", &cfg.ListenAddr},
 		{"BOWL_DATABASE_URL", &cfg.Database.URL},
+		{"BOWL_OBJECTSTORE_DATA_DIR", &cfg.ObjectStore.DataDir},
 		{"BOWL_LAYER_CACHE_DIR", &cfg.Layer.CacheDir},
+		{"BOWL_SANDBOX_STATE_DIR", &cfg.Sandbox.StateDir},
+		{"BOWL_SANDBOX_FIRECRACKER_BIN", &cfg.Sandbox.FirecrackerBin},
+		{"BOWL_SANDBOX_KERNEL_IMAGE_PATH", &cfg.Sandbox.KernelImagePath},
+		{"BOWL_SANDBOX_AGENT_LAYER_REF", &cfg.Sandbox.AgentLayerRef},
+		{"BOWL_SANDBOX_NETWORK_HOST_CIDR", &cfg.Sandbox.Network.HostCIDR},
+		{"BOWL_SANDBOX_NETWORK_VRT_CIDR", &cfg.Sandbox.Network.VrtCIDR},
 		{"BOWL_LOG_LEVEL", &cfg.Logging.Level},
 		{"BOWL_LOG_FORMAT", &cfg.Logging.Format},
 		{"BOWL_ADMIN_ADDR", &cfg.Observability.AdminAddr},
@@ -174,11 +221,31 @@ func Load(opts LoadOptions) (Config, error) {
 
 	for _, b := range []struct {
 		env string
+		dst *int
+	}{
+		{"BOWL_SANDBOX_MAX_NBD_DEVICES", &cfg.Sandbox.MaxNBDDevices},
+		{"BOWL_SANDBOX_DEFAULT_VCPU", &cfg.Sandbox.DefaultVCPU},
+		{"BOWL_SANDBOX_DEFAULT_MEMORY_MB", &cfg.Sandbox.DefaultMemoryMB},
+		{"BOWL_SANDBOX_DEFAULT_TIMEOUT_SEC", &cfg.Sandbox.DefaultTimeoutSec},
+		{"BOWL_SANDBOX_MAX_TIMEOUT_SEC", &cfg.Sandbox.MaxTimeoutSec},
+	} {
+		if raw, ok := lookup(b.env); ok {
+			v, err := strconv.Atoi(raw)
+			if err != nil {
+				return Config{}, fmt.Errorf("config: invalid %s=%q: %w", b.env, raw, err)
+			}
+			*b.dst = v
+		}
+	}
+
+	for _, b := range []struct {
+		env string
 		dst *int64
 	}{
 		{"BOWL_OBJECTSTORE_MAX_OBJECT_SIZE", &cfg.ObjectStore.MaxObjectSize},
 		{"BOWL_VOLUME_DEFAULT_MAX_BYTES", &cfg.Volume.DefaultMaxBytes},
 		{"BOWL_ENV_DISK_SIZE_BYTES", &cfg.Env.DiskSizeBytes},
+		{"BOWL_SANDBOX_DEFAULT_ROOTFS_SIZE_BYTES", &cfg.Sandbox.DefaultRootfsSizeBytes},
 		{"BOWL_OBSERVABILITY_FLIGHT_RECORDER_MAX_BYTES", &cfg.Observability.FlightRecorderMaxBytes},
 	} {
 		if raw, ok := lookup(b.env); ok {
@@ -212,6 +279,7 @@ func Load(opts LoadOptions) (Config, error) {
 		env string
 		dst *bool
 	}{
+		{"BOWL_SANDBOX_NETWORK_MANAGE_DOCKER_FWD", &cfg.Sandbox.Network.ManageDockerFwd},
 		{"BOWL_OBSERVABILITY_FLIGHT_RECORDER_ENABLED", &cfg.Observability.FlightRecorderEnabled},
 		{"BOWL_JSON", &cfg.Client.JSON},
 		{"BOWL_QUIET", &cfg.Client.Quiet},

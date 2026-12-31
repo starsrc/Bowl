@@ -2,7 +2,10 @@ package api
 
 import "time"
 
-const HeaderMountID = "X-Bowl-Mount-ID"
+const (
+	HeaderMountID        = "X-Bowl-Mount-ID"
+	HeaderIdempotencyKey = "Idempotency-Key"
+)
 
 const (
 	CodeInvalidInput      = "invalid_input"
@@ -10,6 +13,7 @@ const (
 	CodeReadOnly          = "read_only"
 	CodeNotFound          = "not_found"
 	CodeConflict          = "conflict"
+	CodeNotRunning        = "not_running"
 	CodeAlreadyExists     = "already_exists"
 	CodeNotDir            = "not_dir"
 	CodeIsDir             = "is_dir"

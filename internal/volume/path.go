@@ -15,7 +15,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/starsrc/bowl/internal/objectstore"
 	"github.com/starsrc/bowl/internal/vfs"
@@ -734,7 +733,7 @@ func (s *Store) SetAttr(ctx context.Context, volID VolumeID, branch, p string, o
 
 func (s *Store) ensureBranchWorkspace(ctx context.Context, volID VolumeID, branch string, mountID MountID) (vfs.WorkspaceID, error) {
 	now := time.Now().UTC().UnixNano()
-	var wsID vfs.WorkspaceID
+	wsID := branchWorkspaceID(volID, branch)
 	if err := pg.WriteTx(ctx, s.db, func(tx pgx.Tx) error {
 		q := sqlcgen.New(tx)
 		vol, err := q.GetVolumeForShare(ctx, string(volID))
@@ -751,29 +750,19 @@ func (s *Store) ensureBranchWorkspace(ctx context.Context, volID VolumeID, branc
 		if err != nil {
 			return mapNotFoundErr(err)
 		}
-		if b.WorkspaceID.Valid {
-			wsID = vfs.WorkspaceID(b.WorkspaceID.String)
+		if b.HasWorkspace {
 			return nil
 		}
 		workNode, err := q.GetTreeNode(ctx, b.WorkRootHash)
 		if err != nil {
 			return mapNotFoundErr(err)
 		}
-		wsID, err = s.vfs.CreateWorkspaceTx(ctx, tx, vfs.CreateWorkspaceOptions{
+		return s.vfs.CreateWorkspaceTx(ctx, tx, wsID, vfs.CreateWorkspaceOptions{
 			BaseRootHash: b.WorkRootHash,
 			UsedBytes:    workNode.SubtreeBytes,
 			UsedFiles:    workNode.SubtreeFiles,
 			MaxBytes:     vol.MaxBytes,
 			MaxFiles:     vol.MaxFiles,
-		})
-		if err != nil {
-			return err
-		}
-		return q.UpdateBranchWorkspace(ctx, sqlcgen.UpdateBranchWorkspaceParams{
-			VolumeID:    string(volID),
-			Name:        branch,
-			WorkspaceID: pgtype.Text{String: string(wsID), Valid: true},
-			UpdatedAtNs: now,
 		})
 	}); err != nil {
 		return "", err

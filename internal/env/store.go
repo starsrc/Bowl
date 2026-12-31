@@ -10,6 +10,8 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -20,10 +22,16 @@ import (
 	"github.com/starsrc/bowl/internal/env/ext4meta"
 	"github.com/starsrc/bowl/internal/env/metadata"
 	"github.com/starsrc/bowl/internal/env/metadata/sqlcgen"
-	"github.com/starsrc/bowl/pkg/idval"
 	"github.com/starsrc/bowl/internal/layer"
 	"github.com/starsrc/bowl/internal/objectstore"
+	"github.com/starsrc/bowl/pkg/idval"
 	"github.com/starsrc/bowl/pkg/pg"
+)
+
+const (
+	SystemAgentToolName = "bowl-agent"
+	SystemAgentPrefix   = "/opt/bowl/tools/bowl-agent"
+	SystemAgentBinPath  = "/opt/bowl/tools/bowl-agent/bin/bowl-agent"
 )
 
 var (
@@ -43,17 +51,30 @@ type LayerSource interface {
 }
 
 type Options struct {
-	DB            *pgxpool.Pool
-	Objects       *objectstore.Store
-	Layers        LayerSource
-	DiskSizeBytes int64
+	DB                 *pgxpool.Pool
+	Objects            *objectstore.Store
+	Layers             LayerSource
+	DiskSizeBytes      int64
+	AgentLayerRef      string
+	HasActiveSandboxes func(ctx context.Context, name, version string) (bool, error)
+}
+
+type bundleCacheKey struct {
+	envName     string
+	version     string
+	envfileHash string
 }
 
 type Store struct {
-	db            *pgxpool.Pool
-	objects       *objectstore.Store
-	layers        LayerSource
-	diskSizeBytes int64
+	db                 *pgxpool.Pool
+	objects            *objectstore.Store
+	layers             LayerSource
+	diskSizeBytes      int64
+	agentLayerRef      string
+	hasActiveSandboxes func(ctx context.Context, name, version string) (bool, error)
+
+	bundleMu    sync.RWMutex
+	bundleCache map[bundleCacheKey]*ext4meta.Bundle
 }
 
 type Version struct {
@@ -102,10 +123,13 @@ func New(ctx context.Context, opts Options) (*Store, error) {
 		return nil, err
 	}
 	return &Store{
-		db:            opts.DB,
-		objects:       opts.Objects,
-		layers:        opts.Layers,
-		diskSizeBytes: opts.DiskSizeBytes,
+		db:                 opts.DB,
+		objects:            opts.Objects,
+		layers:             opts.Layers,
+		diskSizeBytes:      opts.DiskSizeBytes,
+		agentLayerRef:      opts.AgentLayerRef,
+		hasActiveSandboxes: opts.HasActiveSandboxes,
+		bundleCache:        make(map[bundleCacheKey]*ext4meta.Bundle),
 	}, nil
 }
 
@@ -126,24 +150,51 @@ func (s *Store) Apply(ctx context.Context, name, version, envfile string) (Versi
 	sum := sha256.Sum256([]byte(envfile))
 	envfileHash := "sha256:" + hex.EncodeToString(sum[:])
 
-	mounts := make([]LayerMount, 0, len(spec.Layers)+1)
+	mounts := make([]LayerMount, 0, len(spec.Layers)+2)
 	if spec.From != "" {
 		mounts = append(mounts, LayerMount{Ref: spec.From})
 	}
 	mounts = append(mounts, spec.Layers...)
 
-	artifacts := make([]layer.ArtifactRecord, len(mounts))
-	artifactDigestStrs := make([]string, len(mounts))
+	artifacts := make([]layer.ArtifactRecord, 0, len(mounts)+1)
+	artifactDigestStrs := make([]string, 0, len(mounts)+1)
 	seenBlobs := make(map[digest.Digest]struct{})
-	allBlobs := make([]digest.Digest, 0, len(mounts))
-	for i, m := range mounts {
+	allBlobs := make([]digest.Digest, 0, len(mounts)+1)
+	for _, m := range mounts {
 		rec, err := s.layers.Get(ctx, m.Ref)
 		if err != nil {
 			return Version{}, fmt.Errorf("resolve layer %q: %w", m.Ref, mapLayerErr(err))
 		}
-		artifacts[i] = rec
-		artifactDigestStrs[i] = rec.Digest.String()
+		if s.agentLayerRef != "" && rec.Config.Kind != layer.KindRootfs {
+			effPath := m.MountPath
+			if effPath == "" {
+				effPath = rec.Config.Prefix
+			}
+			if effPath == SystemAgentPrefix || strings.HasPrefix(effPath, SystemAgentPrefix+"/") || strings.HasPrefix(SystemAgentPrefix, effPath+"/") {
+				return Version{}, fmt.Errorf("%w: layer %q occupies reserved system path %s", ErrPolicyViolation, m.Ref, SystemAgentPrefix)
+			}
+		}
+		artifacts = append(artifacts, rec)
+		artifactDigestStrs = append(artifactDigestStrs, rec.Digest.String())
 		for _, ld := range rec.LayerDigests {
+			if _, ok := seenBlobs[ld]; !ok {
+				seenBlobs[ld] = struct{}{}
+				allBlobs = append(allBlobs, ld)
+			}
+		}
+	}
+	if s.agentLayerRef != "" {
+		agentRec, err := s.layers.Get(ctx, s.agentLayerRef)
+		if err != nil {
+			return Version{}, fmt.Errorf("resolve agent layer %q: %w", s.agentLayerRef, mapLayerErr(err))
+		}
+		if agentRec.Config.Kind != layer.KindTool || agentRec.Config.Prefix != SystemAgentPrefix || agentRec.Config.Compat.ABI != layer.ABIStatic {
+			return Version{}, fmt.Errorf("%w: agent layer %q must be kind=%s prefix=%s abi=%s", ErrPolicyViolation, s.agentLayerRef, layer.KindTool, SystemAgentPrefix, layer.ABIStatic)
+		}
+		mounts = append(mounts, LayerMount{Ref: s.agentLayerRef})
+		artifacts = append(artifacts, agentRec)
+		artifactDigestStrs = append(artifactDigestStrs, agentRec.Digest.String())
+		for _, ld := range agentRec.LayerDigests {
 			if _, ok := seenBlobs[ld]; !ok {
 				seenBlobs[ld] = struct{}{}
 				allBlobs = append(allBlobs, ld)
@@ -395,6 +446,15 @@ func (s *Store) Delete(ctx context.Context, name, version string) error {
 	if version == "latest" {
 		return fmt.Errorf("%w: version %q is reserved", ErrInvalidInput, version)
 	}
+	if s.hasActiveSandboxes != nil {
+		active, err := s.hasActiveSandboxes(ctx, name, version)
+		if err != nil {
+			return err
+		}
+		if active {
+			return fmt.Errorf("%w: env %s:%s has active sandboxes", ErrConflict, name, version)
+		}
+	}
 	var freedKeys []string
 	if err := pg.WriteTx(ctx, s.db, func(tx pgx.Tx) error {
 		q := sqlcgen.New(tx)
@@ -424,29 +484,57 @@ func (s *Store) Delete(ctx context.Context, name, version string) error {
 	return s.deleteObjects(ctx, freedKeys)
 }
 
-func (s *Store) OpenImage(ctx context.Context, name, version string) (*Image, error) {
+func (s *Store) OpenImage(ctx context.Context, name, version string, rootfsSizeBytes int64) (*Image, error) {
+	if rootfsSizeBytes < 0 {
+		return nil, fmt.Errorf("%w: rootfs size must not be negative", ErrInvalidInput)
+	}
 	row, err := s.getVersionRow(ctx, name, version)
 	if err != nil {
 		return nil, err
 	}
-	extents, err := unmarshalObjectExtents(row.Ext4MetaExtents)
-	if err != nil {
-		return nil, err
+	key := bundleCacheKey{envName: row.EnvName, version: row.Version, envfileHash: row.EnvfileHash}
+	s.bundleMu.RLock()
+	bundle, ok := s.bundleCache[key]
+	s.bundleMu.RUnlock()
+	if !ok {
+		extents, err := unmarshalObjectExtents(row.Ext4MetaExtents)
+		if err != nil {
+			return nil, err
+		}
+		raw, err := readObjectExtents(ctx, s.objects, extents)
+		if err != nil {
+			return nil, fmt.Errorf("env: read ext4 bundle %s:%s: %w", row.EnvName, row.Version, err)
+		}
+		bundle, err = ext4meta.DecodeBundle(bytes.NewReader(raw))
+		if err != nil {
+			return nil, fmt.Errorf("%w: decode ext4 bundle %s:%s: %w", ErrIntegrityMismatch, row.EnvName, row.Version, err)
+		}
+		s.bundleMu.Lock()
+		s.bundleCache[key] = bundle
+		s.bundleMu.Unlock()
 	}
-	raw, err := readObjectExtents(ctx, s.objects, extents)
-	if err != nil {
-		return nil, fmt.Errorf("env: read ext4 bundle %s:%s: %w", row.EnvName, row.Version, err)
+
+	diskSize := bundle.DiskSizeBytes
+	var overrides map[uint64][]byte
+	if rootfsSizeBytes > 0 && rootfsSizeBytes < bundle.DiskSizeBytes {
+		return nil, fmt.Errorf("%w: requested rootfs size %d < base disk size %d", ErrInvalidInput, rootfsSizeBytes, bundle.DiskSizeBytes)
 	}
-	bundle, err := ext4meta.DecodeBundle(bytes.NewReader(raw))
-	if err != nil {
-		return nil, fmt.Errorf("%w: decode ext4 bundle %s:%s: %w", ErrIntegrityMismatch, row.EnvName, row.Version, err)
+	if rootfsSizeBytes > bundle.DiskSizeBytes {
+		overlay, err := ext4meta.Expand(bundle, rootfsSizeBytes)
+		if err != nil {
+			return nil, fmt.Errorf("%w: expand ext4 bundle %s:%s: %w", ErrInvalidInput, row.EnvName, row.Version, err)
+		}
+		diskSize = overlay.DiskSizeBytes
+		overrides = overlay.MetaOverrides
 	}
 	return &Image{
-		diskSize:   bundle.DiskSizeBytes,
-		blockSize:  bundle.BlockSize,
-		metaBlocks: bundle.MetaBlocks,
-		dataRuns:   bundle.DataRuns,
-		objects:    s.objects,
+		version:       row.Version,
+		diskSize:      diskSize,
+		blockSize:     bundle.BlockSize,
+		metaOverrides: overrides,
+		metaBlocks:    bundle.MetaBlocks,
+		dataRuns:      bundle.DataRuns,
+		objects:       s.objects,
 	}, nil
 }
 

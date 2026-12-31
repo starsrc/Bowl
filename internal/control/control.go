@@ -20,6 +20,7 @@ import (
 	"github.com/starsrc/bowl/internal/env"
 	"github.com/starsrc/bowl/internal/layer"
 	"github.com/starsrc/bowl/internal/objectstore"
+	"github.com/starsrc/bowl/internal/sandbox"
 	"github.com/starsrc/bowl/internal/vfs"
 	"github.com/starsrc/bowl/internal/volume"
 	"github.com/starsrc/bowl/pkg/obs"
@@ -37,12 +38,13 @@ var (
 )
 
 type Options struct {
-	DB      *pgxpool.Pool
-	VFS     *vfs.Store
-	Volumes *volume.Store
-	Layers  *layer.Store
-	Envs    *env.Store
-	Logger  *slog.Logger
+	DB        *pgxpool.Pool
+	VFS       *vfs.Store
+	Volumes   *volume.Store
+	Layers    *layer.Store
+	Envs      *env.Store
+	Sandboxes *sandbox.Store
+	Logger    *slog.Logger
 }
 
 type Service struct {
@@ -51,6 +53,7 @@ type Service struct {
 	volumes     *volume.Store
 	layers      *layer.Store
 	envs        *env.Store
+	sandboxes   *sandbox.Store
 	logger      *slog.Logger
 	httpMetrics *httpMetrics
 }
@@ -60,12 +63,13 @@ func New(opts Options) (*Service, error) {
 		return nil, fmt.Errorf("%w: DB, VFS, Volumes, Layers, Envs, and Logger are required", ErrInvalidInput)
 	}
 	return &Service{
-		db:          opts.DB,
-		vfs:         opts.VFS,
-		volumes:     opts.Volumes,
-		layers:      opts.Layers,
-		envs:        opts.Envs,
-		logger:      opts.Logger,
+		db:        opts.DB,
+		vfs:       opts.VFS,
+		volumes:   opts.Volumes,
+		layers:    opts.Layers,
+		envs:      opts.Envs,
+		sandboxes: opts.Sandboxes,
+		logger:    opts.Logger,
 		httpMetrics: &httpMetrics{
 			requests:  make(map[httpReqKey]*atomic.Int64),
 			durations: make(map[string]*obs.DurationHistogram),
@@ -75,6 +79,9 @@ func New(opts Options) (*Service, error) {
 
 func (s *Service) WriteMetrics(tw *obs.TextWriter) {
 	s.httpMetrics.writePrometheus(tw)
+	if s.sandboxes != nil {
+		s.sandboxes.WriteMetrics(tw)
+	}
 
 	ioStats := s.volumes.Stats()
 	tw.WriteHeader("bowl_volume_write_bytes_total", "counter", "Total logical file bytes written to volumes.")
@@ -186,6 +193,18 @@ func (s *Service) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/envs/{name}/{version}", s.handleGetEnv)
 	mux.HandleFunc("DELETE /v1/envs/{name}", s.handleDeleteEnv)
 	mux.HandleFunc("DELETE /v1/envs/{name}/{version}", s.handleDeleteEnv)
+
+	if s.sandboxes != nil {
+		mux.HandleFunc("POST /v1/sandboxes", s.handleCreateSandbox)
+		mux.HandleFunc("GET /v1/sandboxes", s.handleListSandboxes)
+		mux.HandleFunc("GET /v1/sandboxes/metrics", s.handleBatchSandboxMetrics)
+		mux.HandleFunc("GET /v1/sandboxes/{id}", s.handleGetSandbox)
+		mux.HandleFunc("DELETE /v1/sandboxes/{id}", s.handleDeleteSandbox)
+		mux.HandleFunc("POST /v1/sandboxes/{id}/timeout", s.handleSetSandboxTimeout)
+		mux.HandleFunc("PUT /v1/sandboxes/{id}/network", s.handleUpdateSandboxNetwork)
+		mux.HandleFunc("POST /v1/sandboxes/{id}/exec", s.handleExecSandbox)
+		mux.HandleFunc("GET /v1/sandboxes/{id}/metrics", s.handleSandboxMetrics)
+	}
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
@@ -321,8 +340,11 @@ func mapError(err error) (int, api.ErrorBody) {
 		errors.Is(err, vfs.ErrNotFound),
 		errors.Is(err, layer.ErrNotFound),
 		errors.Is(err, env.ErrNotFound),
+		errors.Is(err, sandbox.ErrNotFound),
 		errors.Is(err, objectstore.ErrNotFound):
 		return http.StatusNotFound, api.ErrorBody{Code: api.CodeNotFound, Message: err.Error()}
+	case errors.Is(err, sandbox.ErrNotRunning):
+		return http.StatusConflict, api.ErrorBody{Code: api.CodeNotRunning, Message: err.Error()}
 	case errors.Is(err, volume.ErrConflict),
 		errors.Is(err, volume.ErrDirtyWorkingTree),
 		errors.Is(err, layer.ErrConflict),
@@ -333,6 +355,7 @@ func mapError(err error) (int, api.ErrorBody) {
 		errors.Is(err, volume.ErrInvalidInput),
 		errors.Is(err, layer.ErrInvalidInput),
 		errors.Is(err, env.ErrInvalidInput),
+		errors.Is(err, sandbox.ErrInvalidInput),
 		errors.Is(err, objectstore.ErrInvalidInput):
 		return http.StatusBadRequest, api.ErrorBody{Code: api.CodeInvalidInput, Message: err.Error()}
 	default:

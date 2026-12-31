@@ -214,8 +214,8 @@ func (s *Store) ResetBranch(ctx context.Context, volID VolumeID, name, targetRef
 		if err != nil {
 			return err
 		}
-		if cur.WorkspaceID.Valid {
-			if err := s.vfs.DeleteWorkspaceTx(ctx, tx, vfs.WorkspaceID(cur.WorkspaceID.String)); err != nil {
+		if cur.HasWorkspace {
+			if err := s.vfs.DeleteWorkspaceTx(ctx, tx, branchWorkspaceID(volID, name)); err != nil {
 				return err
 			}
 		}
@@ -269,8 +269,8 @@ func (s *Store) DeleteBranch(ctx context.Context, volID VolumeID, name string) e
 		if err != nil {
 			return mapNotFoundErr(err)
 		}
-		if deleted.WorkspaceID.Valid {
-			if err := s.vfs.DeleteWorkspaceTx(ctx, tx, vfs.WorkspaceID(deleted.WorkspaceID.String)); err != nil {
+		if deleted.HasWorkspace {
+			if err := s.vfs.DeleteWorkspaceTx(ctx, tx, branchWorkspaceID(volID, name)); err != nil {
 				return err
 			}
 		}
@@ -311,9 +311,13 @@ func resolveRefTargetTx(ctx context.Context, q *sqlcgen.Queries, volID VolumeID,
 	})
 	switch {
 	case err == nil:
+		var wsID vfs.WorkspaceID
+		if b.HasWorkspace {
+			wsID = branchWorkspaceID(volID, b.Name)
+		}
 		return refTarget{
 			branchName:     b.Name,
-			workspaceID:    vfs.WorkspaceID(b.WorkspaceID.String),
+			workspaceID:    wsID,
 			workspaceDirty: b.WorkspaceDirty,
 			rootHash:       b.WorkRootHash,
 		}, nil

@@ -3,6 +3,7 @@ package env_test
 import (
 	"archive/tar"
 	"bytes"
+	"context"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -32,7 +33,7 @@ type testHarness struct {
 	store   *env.Store
 }
 
-func newTestHarness(t *testing.T) *testHarness {
+func newTestHarness(t *testing.T, optMutators ...func(*env.Options)) *testHarness {
 	t.Helper()
 	pool := pgtest.OpenPool(t)
 	tmp := t.TempDir()
@@ -50,11 +51,15 @@ func newTestHarness(t *testing.T) *testHarness {
 	if err != nil {
 		t.Fatalf("objectstore.New: %v", err)
 	}
-	store, err := env.New(t.Context(), env.Options{
+	opts := env.Options{
 		DB:      pool,
 		Objects: objects,
 		Layers:  layers,
-	})
+	}
+	for _, fn := range optMutators {
+		fn(&opts)
+	}
+	store, err := env.New(t.Context(), opts)
 	if err != nil {
 		t.Fatalf("env.New: %v", err)
 	}
@@ -375,7 +380,7 @@ LAYER local://patch:1 /workspace patch
 		t.Fatalf("Apply(v1.1): %v", err)
 	}
 
-	imgV1, err := h.store.OpenImage(ctx, "bowl", "v1")
+	imgV1, err := h.store.OpenImage(ctx, "bowl", "v1", 0)
 	if err != nil {
 		t.Fatalf("OpenImage(v1): %v", err)
 	}
@@ -392,7 +397,7 @@ LAYER local://patch:1 /workspace patch
 		t.Fatalf("v1 /workspace/delete.txt = %q", got)
 	}
 
-	imgV11, err := h.store.OpenImage(ctx, "bowl", "latest")
+	imgV11, err := h.store.OpenImage(ctx, "bowl", "latest", 0)
 	if err != nil {
 		t.Fatalf("OpenImage(latest v1.1): %v", err)
 	}
@@ -469,6 +474,132 @@ prefix: /data
 	}
 	if h.objects.Stats().DeleteOps == 0 {
 		t.Fatalf("expected objectstore deletions, got 0")
+	}
+}
+
+func TestOpenImageExpandAndCache(t *testing.T) {
+	ctx := t.Context()
+	h := newTestHarness(t)
+
+	packLayer(t, h.layers, `
+schema: bowl.layer/v1
+kind: rootfs
+name: base
+version: "1"
+compat:
+  os: linux
+  arch: amd64
+  abi: static
+`, map[string]string{
+		"etc/hello.txt": "hello-expand",
+	})
+	if _, err := h.store.Apply(ctx, "bowl", "v1", "FROM local://base:1\n"); err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+
+	baseImg, err := h.store.OpenImage(ctx, "bowl", "v1", 0)
+	if err != nil {
+		t.Fatalf("OpenImage(base): %v", err)
+	}
+	readsAfterFirst := h.objects.Stats().ReadAtOps
+
+	expandedImg, err := h.store.OpenImage(ctx, "bowl", "latest", 256<<20)
+	if err != nil {
+		t.Fatalf("OpenImage(expanded): %v", err)
+	}
+	if h.objects.Stats().ReadAtOps != readsAfterFirst {
+		t.Fatalf("OpenImage did not hit bundle cache: ReadAtOps %d -> %d", readsAfterFirst, h.objects.Stats().ReadAtOps)
+	}
+	if expandedImg.Version() != "v1" || expandedImg.Size() != 256<<20 || baseImg.Size() != 128<<20 {
+		t.Fatalf("unexpected image sizes/version: base=%d expanded=(%s, %d)", baseImg.Size(), expandedImg.Version(), expandedImg.Size())
+	}
+	var sb [1024]byte
+	if _, err := expandedImg.ReadAt(sb[:], 1024); err != nil {
+		t.Fatalf("read expanded sb: %v", err)
+	}
+	if blocks := binary.LittleEndian.Uint32(sb[0x04:0x08]); blocks != 2*32768 {
+		t.Fatalf("expanded sb blocks = %d, want %d", blocks, 2*32768)
+	}
+	if got := readExt4File(t, expandedImg, "/etc/hello.txt"); got != "hello-expand" {
+		t.Fatalf("/etc/hello.txt = %q, want hello-expand", got)
+	}
+}
+
+func TestAgentLayerInjection(t *testing.T) {
+	ctx := t.Context()
+	h := newTestHarness(t, func(o *env.Options) {
+		o.AgentLayerRef = "local://bowl-agent:1"
+	})
+
+	packLayer(t, h.layers, `
+schema: bowl.layer/v1
+kind: rootfs
+name: base
+version: "1"
+compat:
+  os: linux
+  arch: amd64
+  abi: glibc
+`, map[string]string{
+		"etc/os-release": "ID=bowl\n",
+	})
+	packLayer(t, h.layers, `
+schema: bowl.layer/v1
+kind: tool
+name: bowl-agent
+version: "1"
+compat:
+  os: linux
+  arch: amd64
+  abi: static
+`, map[string]string{
+		"bin/bowl-agent": "agent-elf",
+	})
+
+	if _, err := h.store.Apply(ctx, "bowl", "v1", "FROM local://base:1\n"); err != nil {
+		t.Fatalf("Apply with AgentLayerRef: %v", err)
+	}
+	img, err := h.store.OpenImage(ctx, "bowl", "v1", 0)
+	if err != nil {
+		t.Fatalf("OpenImage: %v", err)
+	}
+	if got := readExt4File(t, img, env.SystemAgentBinPath); got != "agent-elf" {
+		t.Fatalf("%s = %q, want agent-elf", env.SystemAgentBinPath, got)
+	}
+
+	if _, err := h.store.Apply(ctx, "bowl", "v2", "FROM local://base:1\nLAYER local://bowl-agent:1\n"); !errors.Is(err, env.ErrPolicyViolation) {
+		t.Fatalf("Apply occupying SystemAgentPrefix = %v, want ErrPolicyViolation", err)
+	}
+}
+
+func TestDeleteActiveSandboxConflict(t *testing.T) {
+	ctx := t.Context()
+	h := newTestHarness(t, func(o *env.Options) {
+		o.HasActiveSandboxes = func(_ context.Context, name, version string) (bool, error) {
+			return name == "bowl" && (version == "" || version == "v1"), nil
+		}
+	})
+
+	packLayer(t, h.layers, `
+schema: bowl.layer/v1
+kind: rootfs
+name: base
+version: "1"
+compat:
+  os: linux
+  arch: amd64
+  abi: static
+`, map[string]string{
+		"etc/hello.txt": "hello",
+	})
+	if _, err := h.store.Apply(ctx, "bowl", "v1", "FROM local://base:1\n"); err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	if err := h.store.Delete(ctx, "bowl", "v1"); !errors.Is(err, env.ErrConflict) {
+		t.Fatalf("Delete with active sandbox = %v, want ErrConflict", err)
+	}
+	if _, err := h.store.Get(ctx, "bowl", "v1"); err != nil {
+		t.Fatalf("Get after blocked Delete: %v", err)
 	}
 }
 

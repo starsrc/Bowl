@@ -225,10 +225,10 @@ func (s *Store) ResolveMountVFS(ctx context.Context, volID VolumeID, mountID Mou
 	if mountID == "" {
 		return MountVFSBinding{}, fmt.Errorf("%w: mount id must not be empty", ErrInvalidInput)
 	}
-	var row sqlcgen.GetMountWithBranchWorkspaceRow
+	var row sqlcgen.GetActiveMountVFSRow
 	if err := pg.ReadTx(ctx, s.db, func(tx pgx.Tx) error {
 		var err error
-		row, err = sqlcgen.New(tx).GetMountWithBranchWorkspace(ctx, sqlcgen.GetMountWithBranchWorkspaceParams{
+		row, err = sqlcgen.New(tx).GetActiveMountVFS(ctx, sqlcgen.GetActiveMountVFSParams{
 			ID:          string(mountID),
 			VolumeID:    string(volID),
 			ExpiresAtNs: time.Now().UTC().UnixNano(),
@@ -236,9 +236,6 @@ func (s *Store) ResolveMountVFS(ctx context.Context, volID VolumeID, mountID Mou
 		return mapNotFoundErr(err)
 	}); err != nil {
 		return MountVFSBinding{}, err
-	}
-	if row.WorkspaceID == "" {
-		return MountVFSBinding{}, ErrNotFound
 	}
 	ro := MountMode(row.Mode) == MountModeRO
 	var sid vfs.SessionID
@@ -250,6 +247,14 @@ func (s *Store) ResolveMountVFS(ctx context.Context, volID VolumeID, mountID Mou
 		SessionID:   sid,
 		ReadOnly:    ro,
 	}, nil
+}
+
+func branchWorkspaceID(volID VolumeID, branch string) vfs.WorkspaceID {
+	return vfs.WorkspaceID("branch:" + string(volID) + ":" + branch)
+}
+
+func mountWorkspaceID(mountID MountID) vfs.WorkspaceID {
+	return vfs.WorkspaceID("mount:" + string(mountID))
 }
 
 func ValidateVolumeID(id VolumeID) error {

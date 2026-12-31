@@ -15,6 +15,7 @@ database:
   url: ""
 
 objectstore:
+  data_dir: ""
   max_object_size: 4194304
 
 volume:
@@ -25,6 +26,27 @@ layer:
 
 env:
   disk_size_bytes: 0
+
+sandbox:
+  state_dir: ""
+  firecracker_bin: "firecracker"
+  kernel_image_path: ""
+  agent_layer_ref: ""
+  max_nbd_devices: 64
+  default_vcpu: 2
+  default_memory_mb: 512
+  default_rootfs_size_bytes: 8589934592
+  default_timeout_sec: 300
+  max_timeout_sec: 3600
+  network:
+    host_cidr: "10.11.0.0/16"
+    vrt_cidr: "10.12.0.0/16"
+    global_deny_out:
+      - "169.254.0.0/16"
+      - "127.0.0.0/8"
+      - "100.64.0.0/10"
+    dns_upstreams: []
+    manage_docker_fwd: true
 
 logging:
   level: "info"

@@ -169,10 +169,10 @@ func (s *Store) CommitBranch(ctx context.Context, volID VolumeID, branch string,
 
 		workRoot := b.WorkRootHash
 		oldWorkRoot := ""
-		if b.WorkspaceID.Valid {
+		if b.HasWorkspace {
 			cache := make(map[string]treeNode)
 			newNodes := make(map[string]treeNode)
-			frozenRoot, _, _, err := s.vfs.FreezeTx(ctx, tx, vfs.WorkspaceID(b.WorkspaceID.String), func(ctx context.Context, tx pgx.Tx, snapEntries []vfs.SnapshotEntry) (string, error) {
+			frozenRoot, _, _, err := s.vfs.FreezeTx(ctx, tx, branchWorkspaceID(volID, branchName), func(ctx context.Context, tx pgx.Tx, snapEntries []vfs.SnapshotEntry) (string, error) {
 				entries := make([]Entry, len(snapEntries))
 				for i, se := range snapEntries {
 					entries[i] = Entry{

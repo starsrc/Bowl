@@ -3,7 +3,6 @@ package volume
 import (
 	"context"
 	"fmt"
-	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -198,19 +197,14 @@ func (s *Store) DeleteVolume(ctx context.Context, id VolumeID) error {
 		if active > 0 {
 			return ErrMountActive
 		}
-		branchRows, err := q.DeleteVolumeBranches(ctx, string(id))
+		wsIDs, err := q.ListVolumeBranchWorkspacesForUpdate(ctx, string(id))
 		if err != nil {
 			return err
 		}
-		branchRoots := make([]string, 0, len(branchRows))
-		var wsIDs []string
-		for _, br := range branchRows {
-			branchRoots = append(branchRoots, br.WorkRootHash)
-			if br.WorkspaceID.Valid {
-				wsIDs = append(wsIDs, br.WorkspaceID.String)
-			}
+		branchRoots, err := q.DeleteVolumeBranches(ctx, string(id))
+		if err != nil {
+			return err
 		}
-		slices.Sort(wsIDs)
 		for _, wsID := range wsIDs {
 			if err := s.vfs.DeleteWorkspaceTx(ctx, tx, vfs.WorkspaceID(wsID)); err != nil {
 				return err

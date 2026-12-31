@@ -47,7 +47,7 @@ func newTestStore(t *testing.T) (*volume.Store, *vfs.Store, string) {
 func countObjectFiles(t *testing.T, dataDir string) int {
 	t.Helper()
 	n := 0
-	err := filepath.WalkDir(filepath.Join(dataDir, "objects"), func(p string, d fs.DirEntry, err error) error {
+	err := filepath.WalkDir(dataDir, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -259,6 +259,11 @@ func TestMountLeaseSingleWriterMultiReader(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatalf("AcquireMount RO commit: %v", err)
+	}
+	roCommitBind, err := store.ResolveMountVFS(ctx, vol.ID, roCommit.ID)
+	wantCommitWS := vfs.WorkspaceID("mount:" + string(roCommit.ID))
+	if err != nil || roCommitBind.WorkspaceID != wantCommitWS || roCommitBind.SessionID != "" || !roCommitBind.ReadOnly {
+		t.Fatalf("ResolveMountVFS RO commit: %+v wantWS=%q err=%v", roCommitBind, wantCommitWS, err)
 	}
 
 	mounts, err := store.ListMounts(ctx, vol.ID)
@@ -493,8 +498,9 @@ func TestVFSMountCommitDiffMerge(t *testing.T) {
 		t.Fatalf("AcquireMount RW: %v", err)
 	}
 	binding, err := store.ResolveMountVFS(ctx, vol.ID, rw.ID)
-	if err != nil || binding.WorkspaceID == "" || binding.SessionID != vfs.SessionID(rw.ID) || binding.ReadOnly {
-		t.Fatalf("ResolveMountVFS: %+v err=%v", binding, err)
+	wantWS := vfs.WorkspaceID("branch:" + string(vol.ID) + ":feat")
+	if err != nil || binding.WorkspaceID != wantWS || binding.SessionID != vfs.SessionID(rw.ID) || binding.ReadOnly {
+		t.Fatalf("ResolveMountVFS: %+v wantWS=%q err=%v", binding, wantWS, err)
 	}
 
 	dir, err := vfsStore.Mkdir(ctx, binding.WorkspaceID, vfs.RootIno, "work", 0o755, 0, 0)

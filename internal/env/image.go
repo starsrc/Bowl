@@ -15,13 +15,16 @@ import (
 var _ io.ReaderAt = (*Image)(nil)
 
 type Image struct {
-	diskSize   int64
-	blockSize  uint32
-	metaBlocks []ext4meta.MetaBlock
-	dataRuns   []ext4meta.DataRun
-	objects    *objectstore.Store
+	version       string
+	diskSize      int64
+	blockSize     uint32
+	metaOverrides map[uint64][]byte
+	metaBlocks    []ext4meta.MetaBlock
+	dataRuns      []ext4meta.DataRun
+	objects       *objectstore.Store
 }
 
+func (img *Image) Version() string   { return img.version }
 func (img *Image) Size() int64       { return img.diskSize }
 func (img *Image) BlockSize() uint32 { return img.blockSize }
 
@@ -53,8 +56,8 @@ func (img *Image) ReadAt(p []byte, off int64) (int, error) {
 		inBlkOff := curOff % blockSize
 		take := min(int64(len(req)-done), blockSize-inBlkOff)
 
-		if idx, ok := img.findMetaBlock(lba); ok {
-			copy(req[done:done+int(take)], img.metaBlocks[idx].Data[inBlkOff:inBlkOff+take])
+		if blk, ok := img.findMetaBlock(lba); ok {
+			copy(req[done:done+int(take)], blk[inBlkOff:inBlkOff+take])
 			done += int(take)
 			continue
 		}
@@ -112,8 +115,14 @@ func (img *Image) ReadAt(p []byte, off int64) (int, error) {
 	return len(req), eofErr
 }
 
-func (img *Image) findMetaBlock(lba uint64) (int, bool) {
-	return slices.BinarySearchFunc(img.metaBlocks, lba, func(b ext4meta.MetaBlock, target uint64) int {
+func (img *Image) findMetaBlock(lba uint64) ([]byte, bool) {
+	if blk, ok := img.metaOverrides[lba]; ok {
+		return blk, true
+	}
+	if idx, ok := slices.BinarySearchFunc(img.metaBlocks, lba, func(b ext4meta.MetaBlock, target uint64) int {
 		return cmp.Compare(b.LBA, target)
-	})
+	}); ok {
+		return img.metaBlocks[idx].Data, true
+	}
+	return nil, false
 }

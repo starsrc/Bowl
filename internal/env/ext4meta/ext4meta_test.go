@@ -2,13 +2,17 @@ package ext4meta_test
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
+	"math/bits"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -177,6 +181,156 @@ func TestBundleCodec(t *testing.T) {
 			len(decoded.MetaBlocks), len(bundle.MetaBlocks),
 			len(decoded.DataRuns), len(bundle.DataRuns))
 	}
+}
+
+func TestExpand(t *testing.T) {
+	inodes, objData, wantSmall, wantSparse := buildRichInodes()
+	base, err := ext4meta.Synthesize(inodes, 128<<20)
+	if err != nil {
+		t.Fatalf("Synthesize: %v", err)
+	}
+	baseSBOrig := bytes.Clone(base.MetaBlocks[0].Data)
+
+	const targetSize int64 = 20 << 30
+	overlay, err := ext4meta.Expand(base, targetSize)
+	if err != nil {
+		t.Fatalf("Expand(20GiB): %v", err)
+	}
+	if overlay.DiskSizeBytes != targetSize {
+		t.Fatalf("overlay.DiskSizeBytes = %d, want %d", overlay.DiskSizeBytes, targetSize)
+	}
+	if !bytes.Equal(base.MetaBlocks[0].Data, baseSBOrig) {
+		t.Fatalf("Expand mutated base MetaBlocks")
+	}
+
+	r := &overlayReaderAt{base: base, overrides: overlay.MetaOverrides, objData: objData}
+	ins := openExt4Inspector(t, r)
+	wantGroups := uint32(targetSize / ext4meta.DiskSizeAlignment)
+	if ins.inodesCount != wantGroups*8192 {
+		t.Fatalf("inodesCount = %d, want %d", ins.inodesCount, wantGroups*8192)
+	}
+
+	sb := make([]byte, 1024)
+	if _, err := r.ReadAt(sb, 1024); err != nil {
+		t.Fatalf("read superblock: %v", err)
+	}
+	if got := binary.LittleEndian.Uint32(sb[0x04:0x08]); got != wantGroups*32768 {
+		t.Fatalf("blocksCount = %d, want %d", got, wantGroups*32768)
+	}
+	sbFreeBlocks := binary.LittleEndian.Uint32(sb[0x0C:0x10])
+	sbFreeInodes := binary.LittleEndian.Uint32(sb[0x10:0x14])
+
+	gdt := make([]byte, int(wantGroups)*testGroupDescSize)
+	if _, err := r.ReadAt(gdt, testBlockSize); err != nil {
+		t.Fatalf("read gdt: %v", err)
+	}
+	var sumFreeBlocks, sumFreeInodes uint32
+	for g := range wantGroups {
+		off := int(g) * testGroupDescSize
+		bbLBA := uint64(binary.LittleEndian.Uint32(gdt[off : off+4]))
+		freeBlks := uint32(binary.LittleEndian.Uint16(gdt[off+12 : off+14]))
+		freeInos := uint32(binary.LittleEndian.Uint16(gdt[off+14 : off+16]))
+		sumFreeBlocks += freeBlks
+		sumFreeInodes += freeInos
+
+		bb := ins.readBlock(t, bbLBA)
+		var usedBits uint32
+		for _, b := range bb {
+			usedBits += uint32(bits.OnesCount8(b))
+		}
+		if 32768-usedBits != freeBlks {
+			t.Fatalf("group %d bitmap free=%d != gdt free=%d", g, 32768-usedBits, freeBlks)
+		}
+	}
+	if sumFreeBlocks != sbFreeBlocks || sumFreeInodes != sbFreeInodes {
+		t.Fatalf("free sums = (%d, %d), sb = (%d, %d)", sumFreeBlocks, sumFreeInodes, sbFreeBlocks, sbFreeInodes)
+	}
+
+	for _, g := range []uint32{1, 3, 9, 125} {
+		bkSB := ins.readBlock(t, uint64(g)*32768)[:1024]
+		if got := binary.LittleEndian.Uint16(bkSB[0x5A:0x5C]); got != uint16(g) {
+			t.Fatalf("backup sb group %d BlockGroupNr = %d", g, got)
+		}
+		if binary.LittleEndian.Uint32(bkSB[0x04:0x08]) != wantGroups*32768 {
+			t.Fatalf("backup sb group %d blocksCount mismatch", g)
+		}
+		bkGDT := make([]byte, len(gdt))
+		if _, err := r.ReadAt(bkGDT, int64(uint64(g)*32768+1)*testBlockSize); err != nil {
+			t.Fatalf("read backup gdt group %d: %v", g, err)
+		}
+		if !bytes.Equal(bkGDT, gdt) {
+			t.Fatalf("backup gdt group %d differs from primary", g)
+		}
+	}
+
+	_, smallRaw := ins.lookup(t, "/small.txt")
+	if got := ins.readFileData(t, smallRaw); !bytes.Equal(got, wantSmall) {
+		t.Fatalf("/small.txt mismatch after Expand")
+	}
+	_, sparseRaw := ins.lookup(t, "/sparse_multi.bin")
+	if got := ins.readFileData(t, sparseRaw); !bytes.Equal(got, wantSparse) {
+		t.Fatalf("/sparse_multi.bin mismatch after Expand")
+	}
+
+	if _, err := ext4meta.Expand(base, 64<<20); !errors.Is(err, ext4meta.ErrInvalidFormat) {
+		t.Fatalf("Expand(< base) = %v, want ErrInvalidFormat", err)
+	}
+	if _, err := ext4meta.Expand(base, ext4meta.MaxExpandableBytes+1); !errors.Is(err, ext4meta.ErrInvalidFormat) {
+		t.Fatalf("Expand(> max) = %v, want ErrInvalidFormat", err)
+	}
+	legacy := &ext4meta.Bundle{
+		DiskSizeBytes: base.DiskSizeBytes,
+		BlockSize:     base.BlockSize,
+		MetaBlocks:    slices.Clone(base.MetaBlocks),
+	}
+	gdtBlk := bytes.Clone(base.MetaBlocks[1].Data)
+	binary.LittleEndian.PutUint32(gdtBlk[0:4], 2)
+	legacy.MetaBlocks[1] = ext4meta.MetaBlock{LBA: 1, Data: gdtBlk}
+	if _, err := ext4meta.Expand(legacy, targetSize); !errors.Is(err, ext4meta.ErrInvalidFormat) {
+		t.Fatalf("Expand(legacy unreserved) = %v, want ErrInvalidFormat", err)
+	}
+}
+
+type overlayReaderAt struct {
+	base      *ext4meta.Bundle
+	overrides map[uint64][]byte
+	objData   map[objectstore.ObjectKey][]byte
+}
+
+func (o *overlayReaderAt) ReadAt(p []byte, off int64) (int, error) {
+	for done := 0; done < len(p); {
+		cur := off + int64(done)
+		lba := uint64(cur / testBlockSize)
+		inBlk := cur % testBlockSize
+		take := min(int64(len(p)-done), testBlockSize-inBlk)
+		dst := p[done : done+int(take)]
+
+		if blk, ok := o.overrides[lba]; ok {
+			copy(dst, blk[inBlk:inBlk+take])
+		} else if idx, ok := slices.BinarySearchFunc(o.base.MetaBlocks, lba, func(b ext4meta.MetaBlock, target uint64) int {
+			return cmp.Compare(b.LBA, target)
+		}); ok {
+			copy(dst, o.base.MetaBlocks[idx].Data[inBlk:inBlk+take])
+		} else {
+			clear(dst)
+			for _, dr := range o.base.DataRuns {
+				if lba < dr.StartLBA || lba >= dr.StartLBA+dr.BlockCount {
+					continue
+				}
+				diskStart := int64(dr.StartLBA)*testBlockSize + int64(dr.BlockOffset)
+				diskEnd := diskStart + int64(dr.ValidBytes)
+				ovStart := max(cur, diskStart)
+				ovEnd := min(cur+take, diskEnd)
+				if ovStart < ovEnd {
+					src := o.objData[dr.Extent.Key]
+					srcOff := dr.Extent.ObjectOffset + (ovStart - diskStart)
+					copy(dst[ovStart-cur:ovEnd-cur], src[srcOff:srcOff+(ovEnd-ovStart)])
+				}
+			}
+		}
+		done += int(take)
+	}
+	return len(p), nil
 }
 
 func encodeDev(major, minor uint32) uint64 {

@@ -51,11 +51,14 @@ func newSynthesizer(geom fsGeometry) *synthesizer {
 		metaBlocks: make(map[uint64][]byte),
 	}
 
+	reservedGDT := max(geom.gdtBlocks, MinReservedGDTBlocks)
 	for g := range geom.numGroups {
 		startLBA := g * uint64(blocksPerGroup)
 		var metaOff uint32
+		usedMeta := 2 + itableBlocks
 		if hasSuper(uint32(g)) {
-			metaOff = 1 + geom.gdtBlocks
+			metaOff = 1 + reservedGDT
+			usedMeta += 1 + geom.gdtBlocks
 		}
 		firstDataOff := metaOff + 2 + itableBlocks
 
@@ -65,12 +68,17 @@ func newSynthesizer(geom fsGeometry) *synthesizer {
 			inodeBitmapLBA:  startLBA + uint64(metaOff+1),
 			inodeTableLBA:   startLBA + uint64(metaOff+2),
 			nextFreeOffset:  firstDataOff,
-			freeBlocksCount: uint16(blocksPerGroup - firstDataOff),
+			freeBlocksCount: uint16(blocksPerGroup - usedMeta),
 			freeInodesCount: uint16(inodesPerGroup),
 			blockBitmap:     make([]byte, BlockSize),
 			inodeBitmap:     make([]byte, BlockSize),
 		}
-		for off := range firstDataOff {
+		if hasSuper(uint32(g)) {
+			for off := range 1 + geom.gdtBlocks {
+				gs.markBlockUsed(off)
+			}
+		}
+		for off := metaOff; off < firstDataOff; off++ {
 			gs.markBlockUsed(off)
 		}
 		for b := inodesPerGroup / 8; b < BlockSize; b++ {
@@ -110,14 +118,14 @@ func (s *synthesizer) allocBlockRuns(count uint32) ([]blockMapping, error) {
 	remaining := count
 	var logicalOff uint32
 	for remaining > 0 {
-		for s.allocGroup < len(s.groups) && s.groups[s.allocGroup].freeBlocksCount == 0 {
+		for s.allocGroup < len(s.groups) && s.groups[s.allocGroup].nextFreeOffset >= blocksPerGroup {
 			s.allocGroup++
 		}
 		if s.allocGroup >= len(s.groups) {
 			return nil, fmt.Errorf("%w: out of ext4 blocks during synthesis", ErrInvalidFormat)
 		}
 		g := &s.groups[s.allocGroup]
-		take := min(remaining, uint32(g.freeBlocksCount))
+		take := min(remaining, blocksPerGroup-g.nextFreeOffset)
 		startOff := g.nextFreeOffset
 		startLBA := g.startLBA + uint64(startOff)
 		for i := range take {
@@ -278,7 +286,7 @@ func planFSGeometry(
 
 	var reqGroups uint64
 	if requestedDiskSize > 0 {
-		reqGroups = uint64((requestedDiskSize + diskSizeAlignment - 1) / diskSizeAlignment)
+		reqGroups = uint64((requestedDiskSize + DiskSizeAlignment - 1) / DiskSizeAlignment)
 	}
 	numGroups := max(reqGroups, groupsForInodes, 1)
 
@@ -286,11 +294,12 @@ func planFSGeometry(
 	usablePerNonSuperGroup := uint64(blocksPerGroup - 2 - itableBlocks)
 	for {
 		gdtBlocks = uint32((numGroups*groupDescSize + BlockSize - 1) / BlockSize)
+		reservedGDT := max(gdtBlocks, MinReservedGDTBlocks)
 		var avail uint64
 		for g := range numGroups {
 			used := uint64(2 + itableBlocks)
 			if hasSuper(uint32(g)) {
-				used += uint64(1 + gdtBlocks)
+				used += uint64(1 + reservedGDT)
 			}
 			avail += uint64(blocksPerGroup) - used
 		}
@@ -567,7 +576,7 @@ func (s *synthesizer) finalize(
 	})
 
 	return &Bundle{
-		DiskSizeBytes: int64(geom.numGroups) * diskSizeAlignment,
+		DiskSizeBytes: int64(geom.numGroups) * DiskSizeAlignment,
 		BlockSize:     BlockSize,
 		MetaBlocks:    metaBlocks,
 		DataRuns:      s.dataRuns,

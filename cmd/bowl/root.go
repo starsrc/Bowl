@@ -127,6 +127,7 @@ func run(ctx context.Context, args []string, d deps) int {
 		a.newVolumeCmd(),
 		a.newLayerCmd(),
 		a.newEnvCmd(),
+		a.newSandboxCmd(),
 	)
 
 	cmd.SetArgs(args)

@@ -24,7 +24,6 @@ const (
 	fastSymlinkMaxLen     = 60
 
 	extraISize        = 32
-	diskSizeAlignment = int64(blocksPerGroup) * BlockSize
 	defaultVolumeName = "bowl-env"
 
 	validFS                = 1

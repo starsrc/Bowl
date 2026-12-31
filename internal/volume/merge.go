@@ -164,7 +164,7 @@ func (s *Store) Diff(ctx context.Context, volID VolumeID, baseRef, targetRef, su
 			if _, err := q.GetVolumeForShare(ctx, string(volID)); err != nil {
 				return mapNotFoundErr(err)
 			}
-			locked := make([]sqlcgen.VolumeBranch, 0, len(dirtyBranches))
+			locked := make([]sqlcgen.GetBranchForUpdateRow, 0, len(dirtyBranches))
 			for _, name := range dirtyBranches {
 				b, err := q.GetBranchForUpdate(ctx, sqlcgen.GetBranchForUpdateParams{
 					VolumeID: string(volID),
@@ -173,17 +173,14 @@ func (s *Store) Diff(ctx context.Context, volID VolumeID, baseRef, targetRef, su
 				if err != nil {
 					return mapNotFoundErr(err)
 				}
-				if b.WorkspaceID.Valid {
+				if b.HasWorkspace {
 					locked = append(locked, b)
 				}
 			}
-			slices.SortFunc(locked, func(a, b sqlcgen.VolumeBranch) int {
-				return cmp.Compare(a.WorkspaceID.String, b.WorkspaceID.String)
-			})
 			for _, b := range locked {
 				cache := make(map[string]treeNode)
 				newNodes := make(map[string]treeNode)
-				frozenRoot, _, _, err := s.vfs.FreezeTx(ctx, tx, vfs.WorkspaceID(b.WorkspaceID.String), func(ctx context.Context, tx pgx.Tx, snapEntries []vfs.SnapshotEntry) (string, error) {
+				frozenRoot, _, _, err := s.vfs.FreezeTx(ctx, tx, branchWorkspaceID(volID, b.Name), func(ctx context.Context, tx pgx.Tx, snapEntries []vfs.SnapshotEntry) (string, error) {
 					entries := make([]Entry, len(snapEntries))
 					for i, se := range snapEntries {
 						entries[i] = Entry{
@@ -304,8 +301,9 @@ func (s *Store) Merge(ctx context.Context, volID VolumeID, targetBranch, sourceR
 		if b.WorkRootHash != oursRow.RootHash {
 			return ErrDirtyWorkingTree
 		}
-		if b.WorkspaceID.Valid {
-			dirty, err := q.GetWorkspaceDirtyForUpdate(ctx, b.WorkspaceID.String)
+		wsID := branchWorkspaceID(volID, targetBranch)
+		if b.HasWorkspace {
+			dirty, err := q.GetWorkspaceDirtyForUpdate(ctx, string(wsID))
 			if err != nil {
 				return mapNotFoundErr(err)
 			}
@@ -352,8 +350,8 @@ func (s *Store) Merge(ctx context.Context, volID VolumeID, targetBranch, sourceR
 			}); err != nil {
 				return err
 			}
-			if b.WorkspaceID.Valid {
-				if err := s.vfs.DeleteWorkspaceTx(ctx, tx, vfs.WorkspaceID(b.WorkspaceID.String)); err != nil {
+			if b.HasWorkspace {
+				if err := s.vfs.DeleteWorkspaceTx(ctx, tx, wsID); err != nil {
 					return err
 				}
 			}
@@ -442,8 +440,8 @@ func (s *Store) Merge(ctx context.Context, volID VolumeID, targetBranch, sourceR
 		}); err != nil {
 			return err
 		}
-		if b.WorkspaceID.Valid {
-			if err := s.vfs.DeleteWorkspaceTx(ctx, tx, vfs.WorkspaceID(b.WorkspaceID.String)); err != nil {
+		if b.HasWorkspace {
+			if err := s.vfs.DeleteWorkspaceTx(ctx, tx, wsID); err != nil {
 				return err
 			}
 		}

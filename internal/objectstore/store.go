@@ -2,6 +2,7 @@ package objectstore
 
 import (
 	"bufio"
+	"container/list"
 	"context"
 	"crypto/sha256"
 	"errors"
@@ -9,16 +10,16 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
-
-	"github.com/starsrc/bowl/pkg/idval"
 )
 
 const (
 	defaultMaxObjectSize int64 = 4 << 20
 	MinObjectSize        int64 = 64 << 10
+	DefaultMaxOpenFDs          = 512
 )
 
 var (
@@ -38,6 +39,7 @@ type Extent struct {
 type Options struct {
 	DataDir       string
 	MaxObjectSize int64
+	MaxOpenFDs    int
 }
 
 type Reader interface {
@@ -48,9 +50,20 @@ type Deleter interface {
 	Delete(ctx context.Context, key ObjectKey) error
 }
 
+type cachedFD struct {
+	key     ObjectKey
+	file    *os.File
+	elem    *list.Element
+	refs    int
+	evicted bool
+}
+
 type Store struct {
 	opts  Options
 	stats storeStats
+	fdMu  sync.Mutex
+	fdMap map[ObjectKey]*cachedFD
+	fdLRU *list.List
 }
 
 func New(opts Options) (*Store, error) {
@@ -62,19 +75,24 @@ func New(opts Options) (*Store, error) {
 	} else if opts.MaxObjectSize < MinObjectSize {
 		return nil, fmt.Errorf("%w: MaxObjectSize %d must be at least %d", ErrInvalidInput, opts.MaxObjectSize, MinObjectSize)
 	}
-	if err := os.MkdirAll(filepath.Join(opts.DataDir, "objects"), 0o755); err != nil {
-		return nil, fmt.Errorf("objectstore: create objects dir: %w", err)
+	if opts.MaxOpenFDs == 0 {
+		opts.MaxOpenFDs = DefaultMaxOpenFDs
+	} else if opts.MaxOpenFDs < 0 {
+		return nil, fmt.Errorf("%w: MaxOpenFDs %d must be non-negative", ErrInvalidInput, opts.MaxOpenFDs)
 	}
-	return &Store{opts: opts}, nil
-}
-
-func ValidateKey(key ObjectKey) error {
-	return idval.Validate(string(key), "key", ErrInvalidInput)
+	if err := os.MkdirAll(opts.DataDir, 0o755); err != nil {
+		return nil, fmt.Errorf("objectstore: create data dir: %w", err)
+	}
+	return &Store{
+		opts:  opts,
+		fdMap: make(map[ObjectKey]*cachedFD),
+		fdLRU: list.New(),
+	}, nil
 }
 
 func (s *Store) objectPath(key ObjectKey) string {
 	sum := sha256.Sum256([]byte(key))
-	return filepath.Join(s.opts.DataDir, "objects", fmt.Sprintf("%02x", sum[0]), fmt.Sprintf("%02x", sum[1]), string(key)+".data")
+	return filepath.Join(s.opts.DataDir, fmt.Sprintf("%02x", sum[0]), fmt.Sprintf("%02x", sum[1]), string(key)+".data")
 }
 
 func (s *Store) Put(ctx context.Context, payload io.Reader) (_ []Extent, retErr error) {
@@ -145,17 +163,52 @@ func (s *Store) ReadAt(ctx context.Context, key ObjectKey, dst []byte, off int64
 		s.stats.readAtErrors.Add(1)
 		return 0, err
 	}
-	f, err := os.Open(s.objectPath(key))
-	if err != nil {
-		s.stats.readAtErrors.Add(1)
-		if errors.Is(err, os.ErrNotExist) {
-			return 0, fmt.Errorf("%w: %w", ErrNotFound, err)
-		}
-		return 0, err
-	}
-	defer f.Close()
 
-	n, err := f.ReadAt(dst, off)
+	var evictedFile *os.File
+	s.fdMu.Lock()
+	entry, ok := s.fdMap[key]
+	if ok {
+		s.fdLRU.MoveToFront(entry.elem)
+		entry.refs++
+	} else {
+		f, err := os.Open(s.objectPath(key))
+		if err != nil {
+			s.fdMu.Unlock()
+			s.stats.readAtErrors.Add(1)
+			if errors.Is(err, os.ErrNotExist) {
+				return 0, fmt.Errorf("%w: %w", ErrNotFound, err)
+			}
+			return 0, err
+		}
+		if len(s.fdMap) >= s.opts.MaxOpenFDs {
+			tail := s.fdLRU.Back()
+			victim := tail.Value.(*cachedFD)
+			s.fdLRU.Remove(tail)
+			delete(s.fdMap, victim.key)
+			victim.evicted = true
+			if victim.refs == 0 {
+				evictedFile = victim.file
+			}
+		}
+		entry = &cachedFD{key: key, file: f, refs: 1}
+		entry.elem = s.fdLRU.PushFront(entry)
+		s.fdMap[key] = entry
+	}
+	s.fdMu.Unlock()
+	if evictedFile != nil {
+		_ = evictedFile.Close()
+	}
+
+	n, err := entry.file.ReadAt(dst, off)
+
+	s.fdMu.Lock()
+	entry.refs--
+	shouldClose := entry.evicted && entry.refs == 0
+	s.fdMu.Unlock()
+	if shouldClose {
+		_ = entry.file.Close()
+	}
+
 	s.stats.readAtBytes.Add(int64(n))
 	if err != nil && !errors.Is(err, io.EOF) {
 		s.stats.readAtErrors.Add(1)
@@ -171,12 +224,47 @@ func (s *Store) Delete(ctx context.Context, key ObjectKey) error {
 		s.stats.deleteErrors.Add(1)
 		return err
 	}
-	if err := os.Remove(s.objectPath(key)); err != nil && !errors.Is(err, os.ErrNotExist) {
+	var toClose *os.File
+	s.fdMu.Lock()
+	if e, ok := s.fdMap[key]; ok {
+		delete(s.fdMap, key)
+		s.fdLRU.Remove(e.elem)
+		e.evicted = true
+		if e.refs == 0 {
+			toClose = e.file
+		}
+	}
+	err := os.Remove(s.objectPath(key))
+	s.fdMu.Unlock()
+	if toClose != nil {
+		_ = toClose.Close()
+	}
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		s.stats.deleteErrors.Add(1)
 		return err
 	}
 	s.stats.deleteOps.Add(1)
 	return nil
+}
+
+func (s *Store) Close() error {
+	s.fdMu.Lock()
+	toClose := make([]*os.File, 0, len(s.fdMap))
+	for _, e := range s.fdMap {
+		e.evicted = true
+		if e.refs == 0 {
+			toClose = append(toClose, e.file)
+		}
+	}
+	clear(s.fdMap)
+	s.fdLRU.Init()
+	s.fdMu.Unlock()
+
+	var err error
+	for _, f := range toClose {
+		err = errors.Join(err, f.Close())
+	}
+	return err
 }
 
 func ReadExact(ctx context.Context, s Reader, key ObjectKey, dst []byte, off int64) (int, error) {

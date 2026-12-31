@@ -55,7 +55,9 @@ server:
 		gotCfg.ListenAddr != "127.0.0.1:9090" ||
 		gotCfg.Server.IdleTimeout != 75*time.Second ||
 		gotCfg.Database.URL != "postgres://flag/db" ||
-		gotCfg.Layer.CacheDir != filepath.Join("/yaml/data", "layers") {
+		gotCfg.ObjectStore.DataDir != filepath.Join("/yaml/data", "objects") ||
+		gotCfg.Layer.CacheDir != filepath.Join("/yaml/data", "layers") ||
+		gotCfg.Sandbox.StateDir != filepath.Join("/yaml/data", "sandboxes") {
 		t.Fatalf("unexpected config: %+v", gotCfg)
 	}
 
@@ -66,6 +68,81 @@ server:
 	})
 	if code != 0 || disabledCfg.DataDir != config.DefaultDataDir {
 		t.Fatalf("disable file: code=%d cfg=%+v stderr=%q", code, disabledCfg, stderr.String())
+	}
+
+	var sbCfg config.Config
+	code = runMain([]string{
+		"--config", "",
+		"--database-url", "postgres://flag/db",
+		"--sandbox-firecracker-bin", "/usr/bin/fc",
+		"--sandbox-kernel-image-path", "/boot/vmlinux",
+		"--sandbox-default-vcpu", "4",
+		"--sandbox-default-memory-mb", "1024",
+		"--sandbox-max-timeout-sec", "7200",
+	}, lookup, nil, &stdout, &stderr, func(_ context.Context, cfg config.Config) error {
+		sbCfg = cfg
+		return nil
+	})
+	if code != 0 ||
+		sbCfg.Sandbox.FirecrackerBin != "/usr/bin/fc" ||
+		sbCfg.Sandbox.KernelImagePath != "/boot/vmlinux" ||
+		sbCfg.Sandbox.DefaultVCPU != 4 ||
+		sbCfg.Sandbox.DefaultMemoryMB != 1024 ||
+		sbCfg.Sandbox.MaxTimeoutSec != 7200 {
+		t.Fatalf("sandbox flags: code=%d cfg=%+v stderr=%q", code, sbCfg.Sandbox, stderr.String())
+	}
+}
+
+func TestRunMainDirOverrides(t *testing.T) {
+	dir := t.TempDir()
+	yamlPath := filepath.Join(dir, "bowl.yaml")
+	if err := os.WriteFile(yamlPath, []byte(`
+data_dir: "/yaml/data"
+database:
+  url: "postgres://yaml/db"
+objectstore:
+  data_dir: "/yaml/objects"
+layer:
+  cache_dir: "/yaml/layers"
+sandbox:
+  state_dir: "/yaml/sandboxes"
+`), 0o600); err != nil {
+		t.Fatalf("write yaml: %v", err)
+	}
+
+	env := map[string]string{"BOWL_OBJECTSTORE_DATA_DIR": "/env/objects"}
+	lookup := func(k string) (string, bool) { v, ok := env[k]; return v, ok }
+
+	var got config.Config
+	var stdout, stderr bytes.Buffer
+	code := runMain([]string{"--sandbox-state-dir", "/flag/sandboxes"}, lookup, []string{dir}, &stdout, &stderr, func(_ context.Context, cfg config.Config) error {
+		got = cfg
+		return nil
+	})
+	if code != 0 ||
+		got.ObjectStore.DataDir != "/env/objects" ||
+		got.Layer.CacheDir != "/yaml/layers" ||
+		got.Sandbox.StateDir != "/flag/sandboxes" {
+		t.Fatalf("override precedence: code=%d cfg=%+v stderr=%q", code, got, stderr.String())
+	}
+
+	code = runMain([]string{
+		"--config", "",
+		"--data-dir", "",
+		"--database-url", "postgres://flag/db",
+		"--objectstore-data-dir", "/flag/objects",
+		"--layer-cache-dir", "/flag/layers",
+		"--sandbox-state-dir", "/flag/sandboxes",
+	}, lookup, nil, &stdout, &stderr, func(_ context.Context, cfg config.Config) error {
+		got = cfg
+		return nil
+	})
+	if code != 0 ||
+		got.DataDir != "" ||
+		got.ObjectStore.DataDir != "/flag/objects" ||
+		got.Layer.CacheDir != "/flag/layers" ||
+		got.Sandbox.StateDir != "/flag/sandboxes" {
+		t.Fatalf("empty data-dir with all 3 dirs: code=%d cfg=%+v stderr=%q", code, got, stderr.String())
 	}
 }
 
@@ -97,6 +174,7 @@ func TestRunMainConfigFailFast(t *testing.T) {
 
 	for _, args := range [][]string{
 		nil,
+		{"--database-url", "postgres://x", "--data-dir", ""},
 		{"--database-url", "postgres://x", "--unix-socket", ""},
 		{"--database-url", "postgres://x", "--server-shutdown-timeout", "0s"},
 		{"--database-url", "postgres://x", "--observability-flight-recorder-enabled", "--observability-flight-recorder-max-bytes", "-1"},

@@ -113,3 +113,84 @@ func TestLoadFailFast(t *testing.T) {
 		t.Fatalf("expected error for invalid int64 env")
 	}
 }
+
+func TestSandboxConfigLoad(t *testing.T) {
+	dir := t.TempDir()
+	yamlPath := filepath.Join(dir, config.DefaultConfigFile)
+	body := `
+sandbox:
+  firecracker_bin: "/usr/bin/firecracker"
+  kernel_image_path: "/boot/vmlinux"
+  default_vcpu: 4
+  default_memory_mb: 1024
+  network:
+    host_cidr: "10.21.0.0/16"
+    vrt_cidr: "10.22.0.0/16"
+    global_deny_out:
+      - "169.254.0.0/16"
+    dns_upstreams:
+      - "1.1.1.1:53"
+    manage_docker_fwd: true
+`
+	if err := os.WriteFile(yamlPath, []byte(body), 0o600); err != nil {
+		t.Fatalf("write yaml: %v", err)
+	}
+
+	cfg, err := config.Load(config.LoadOptions{
+		ConfigPath: yamlPath,
+		LookupEnv: mapLookup(map[string]string{
+			"BOWL_SANDBOX_AGENT_LAYER_REF":           "local://bowl-agent:1.0.0",
+			"BOWL_SANDBOX_DEFAULT_VCPU":              "8",
+			"BOWL_SANDBOX_DEFAULT_ROOTFS_SIZE_BYTES": "17179869184",
+			"BOWL_SANDBOX_NETWORK_HOST_CIDR":         "10.31.0.0/16",
+			"BOWL_SANDBOX_NETWORK_MANAGE_DOCKER_FWD": "false",
+		}),
+	})
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.Sandbox.FirecrackerBin != "/usr/bin/firecracker" ||
+		cfg.Sandbox.KernelImagePath != "/boot/vmlinux" ||
+		cfg.Sandbox.AgentLayerRef != "local://bowl-agent:1.0.0" ||
+		cfg.Sandbox.DefaultVCPU != 8 ||
+		cfg.Sandbox.DefaultMemoryMB != 1024 ||
+		cfg.Sandbox.DefaultRootfsSizeBytes != 16<<30 ||
+		cfg.Sandbox.Network.HostCIDR != "10.31.0.0/16" ||
+		cfg.Sandbox.Network.VrtCIDR != "10.22.0.0/16" ||
+		!reflect.DeepEqual(cfg.Sandbox.Network.GlobalDenyOut, []string{"169.254.0.0/16"}) ||
+		!reflect.DeepEqual(cfg.Sandbox.Network.DNSUpstreams, []string{"1.1.1.1:53"}) ||
+		cfg.Sandbox.Network.ManageDockerFwd {
+		t.Fatalf("unexpected sandbox config: %+v", cfg.Sandbox)
+	}
+}
+
+func TestModuleDirConfigLoad(t *testing.T) {
+	dir := t.TempDir()
+	yamlPath := filepath.Join(dir, config.DefaultConfigFile)
+	body := "objectstore:\n  data_dir: \"/yaml/objects\"\nsandbox:\n  state_dir: \"/yaml/sandboxes\"\n"
+	if err := os.WriteFile(yamlPath, []byte(body), 0o600); err != nil {
+		t.Fatalf("write yaml: %v", err)
+	}
+
+	cfg, err := config.Load(config.LoadOptions{ConfigPath: yamlPath, LookupEnv: mapLookup(nil)})
+	if err != nil {
+		t.Fatalf("Load(yaml): %v", err)
+	}
+	if cfg.ObjectStore.DataDir != "/yaml/objects" || cfg.Sandbox.StateDir != "/yaml/sandboxes" {
+		t.Fatalf("yaml dirs: objectstore=%q sandbox=%q", cfg.ObjectStore.DataDir, cfg.Sandbox.StateDir)
+	}
+
+	cfg, err = config.Load(config.LoadOptions{
+		ConfigPath: yamlPath,
+		LookupEnv: mapLookup(map[string]string{
+			"BOWL_OBJECTSTORE_DATA_DIR": "/env/objects",
+			"BOWL_SANDBOX_STATE_DIR":    "/env/sandboxes",
+		}),
+	})
+	if err != nil {
+		t.Fatalf("Load(env): %v", err)
+	}
+	if cfg.ObjectStore.DataDir != "/env/objects" || cfg.Sandbox.StateDir != "/env/sandboxes" {
+		t.Fatalf("env dirs: objectstore=%q sandbox=%q", cfg.ObjectStore.DataDir, cfg.Sandbox.StateDir)
+	}
+}

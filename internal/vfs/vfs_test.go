@@ -6,11 +6,13 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io/fs"
 	"math"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -43,13 +45,13 @@ func newTestStore(t *testing.T, loader vfs.SnapshotLoader) (*vfs.Store, *pgxpool
 	return store, pool, objs, dataDir
 }
 
+var testWorkspaceSeq atomic.Int64
+
 func createWorkspace(t *testing.T, store *vfs.Store, pool *pgxpool.Pool, opts vfs.CreateWorkspaceOptions) vfs.WorkspaceID {
 	t.Helper()
-	var ws vfs.WorkspaceID
+	ws := vfs.WorkspaceID(fmt.Sprintf("test:%s:%d", t.Name(), testWorkspaceSeq.Add(1)))
 	err := pg.WriteTx(t.Context(), pool, func(tx pgx.Tx) error {
-		var err error
-		ws, err = store.CreateWorkspaceTx(t.Context(), tx, opts)
-		return err
+		return store.CreateWorkspaceTx(t.Context(), tx, ws, opts)
 	})
 	if err != nil {
 		t.Fatalf("CreateWorkspaceTx: %v", err)
@@ -60,7 +62,7 @@ func createWorkspace(t *testing.T, store *vfs.Store, pool *pgxpool.Pool, opts vf
 func countObjectFiles(t *testing.T, dataDir string) int {
 	t.Helper()
 	n := 0
-	err := filepath.WalkDir(filepath.Join(dataDir, "objects"), func(_ string, d fs.DirEntry, err error) error {
+	err := filepath.WalkDir(dataDir, func(_ string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}

@@ -24,6 +24,8 @@ import (
 	"github.com/starsrc/bowl/internal/env"
 	"github.com/starsrc/bowl/internal/layer"
 	"github.com/starsrc/bowl/internal/objectstore"
+	"github.com/starsrc/bowl/internal/sandbox"
+	sbnet "github.com/starsrc/bowl/internal/sandbox/net"
 	"github.com/starsrc/bowl/internal/vfs"
 	"github.com/starsrc/bowl/internal/volume"
 	"github.com/starsrc/bowl/pkg/obs"
@@ -230,12 +232,17 @@ func run(ctx context.Context, cfg config.Config) (retErr error) {
 	}
 
 	objStore, err := objectstore.New(objectstore.Options{
-		DataDir:       cfg.DataDir,
+		DataDir:       cfg.ObjectStore.DataDir,
 		MaxObjectSize: cfg.ObjectStore.MaxObjectSize,
 	})
 	if err != nil {
 		return fmt.Errorf("bowld: init objectstore: %w", err)
 	}
+	defer func() {
+		if err := objStore.Close(); err != nil && retErr == nil {
+			retErr = err
+		}
+	}()
 
 	vfsStore, err := vfs.New(ctx, vfs.Options{
 		DB:      pool,
@@ -274,18 +281,55 @@ func run(ctx context.Context, cfg config.Config) (retErr error) {
 		Objects:       objStore,
 		Layers:        layerStore,
 		DiskSizeBytes: cfg.Env.DiskSizeBytes,
+		AgentLayerRef: cfg.Sandbox.AgentLayerRef,
+		HasActiveSandboxes: func(ctx context.Context, name, version string) (bool, error) {
+			return sandbox.HasActiveEnv(ctx, pool, name, version)
+		},
 	})
 	if err != nil {
 		return fmt.Errorf("bowld: init env store: %w", err)
 	}
 
+	sbStore, err := sandbox.New(ctx, sandbox.Options{
+		DB:                     pool,
+		Envs:                   envStore,
+		FirecrackerBin:         cfg.Sandbox.FirecrackerBin,
+		KernelImagePath:        cfg.Sandbox.KernelImagePath,
+		StateDir:               cfg.Sandbox.StateDir,
+		MaxNBDDevices:          cfg.Sandbox.MaxNBDDevices,
+		DefaultVCPU:            cfg.Sandbox.DefaultVCPU,
+		DefaultMemoryMB:        cfg.Sandbox.DefaultMemoryMB,
+		DefaultRootfsSizeBytes: cfg.Sandbox.DefaultRootfsSizeBytes,
+		DefaultTimeout:         time.Duration(cfg.Sandbox.DefaultTimeoutSec) * time.Second,
+		MaxTimeout:             time.Duration(cfg.Sandbox.MaxTimeoutSec) * time.Second,
+		Network: sbnet.ManagerConfig{
+			HostCIDR:        cfg.Sandbox.Network.HostCIDR,
+			VrtCIDR:         cfg.Sandbox.Network.VrtCIDR,
+			MaxSlots:        cfg.Sandbox.MaxNBDDevices,
+			GlobalDenyOut:   cfg.Sandbox.Network.GlobalDenyOut,
+			DNSUpstreams:    cfg.Sandbox.Network.DNSUpstreams,
+			ManageDockerFwd: cfg.Sandbox.Network.ManageDockerFwd,
+		},
+	})
+	if err != nil {
+		return fmt.Errorf("bowld: init sandbox store: %w", err)
+	}
+	defer func() {
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), cfg.Server.ShutdownTimeout)
+		defer cancel()
+		if err := sbStore.Close(shutdownCtx); err != nil && retErr == nil {
+			retErr = err
+		}
+	}()
+
 	svc, err := control.New(control.Options{
-		DB:      pool,
-		VFS:     vfsStore,
-		Volumes: volStore,
-		Layers:  layerStore,
-		Envs:    envStore,
-		Logger:  logger,
+		DB:        pool,
+		VFS:       vfsStore,
+		Volumes:   volStore,
+		Layers:    layerStore,
+		Envs:      envStore,
+		Sandboxes: sbStore,
+		Logger:    logger,
 	})
 	if err != nil {
 		return fmt.Errorf("bowld: init control service: %w", err)
@@ -405,10 +449,22 @@ func runMain(args []string, lookupEnv func(string) (string, bool), searchPaths [
 	fs.DurationVar(&flagCfg.Server.ReadHeaderTimeout, "server-read-header-timeout", defaults.Server.ReadHeaderTimeout, "Control HTTP server read header timeout")
 	fs.DurationVar(&flagCfg.Server.IdleTimeout, "server-idle-timeout", defaults.Server.IdleTimeout, "Control HTTP server idle timeout")
 
+	fs.StringVar(&flagCfg.ObjectStore.DataDir, "objectstore-data-dir", defaults.ObjectStore.DataDir, "Directory for local objectstore objects (default: <data-dir>/objects)")
 	fs.Int64Var(&flagCfg.ObjectStore.MaxObjectSize, "objectstore-max-object-size", defaults.ObjectStore.MaxObjectSize, "Maximum objectstore object size in bytes")
 	fs.Int64Var(&flagCfg.Volume.DefaultMaxBytes, "volume-default-max-bytes", defaults.Volume.DefaultMaxBytes, "Default maximum volume size in bytes")
 	fs.StringVar(&flagCfg.Layer.CacheDir, "layer-cache-dir", defaults.Layer.CacheDir, "Directory for local OCI layer blob cache (default: <data-dir>/layers)")
 	fs.Int64Var(&flagCfg.Env.DiskSizeBytes, "env-disk-size-bytes", defaults.Env.DiskSizeBytes, "Default ext4 image disk size in bytes (0 = auto-size)")
+
+	fs.StringVar(&flagCfg.Sandbox.StateDir, "sandbox-state-dir", defaults.Sandbox.StateDir, "Directory for sandbox runtime state (default: <data-dir>/sandboxes)")
+	fs.StringVar(&flagCfg.Sandbox.FirecrackerBin, "sandbox-firecracker-bin", defaults.Sandbox.FirecrackerBin, "Path or name of Firecracker binary")
+	fs.StringVar(&flagCfg.Sandbox.KernelImagePath, "sandbox-kernel-image-path", defaults.Sandbox.KernelImagePath, "Path to uncompressed Linux kernel image for Firecracker")
+	fs.StringVar(&flagCfg.Sandbox.AgentLayerRef, "sandbox-agent-layer-ref", defaults.Sandbox.AgentLayerRef, "Optional bowl-agent KindTool layer ref auto-injected into envs")
+	fs.IntVar(&flagCfg.Sandbox.MaxNBDDevices, "sandbox-max-nbd-devices", defaults.Sandbox.MaxNBDDevices, "Maximum host NBD devices in pool")
+	fs.IntVar(&flagCfg.Sandbox.DefaultVCPU, "sandbox-default-vcpu", defaults.Sandbox.DefaultVCPU, "Default sandbox vCPU count")
+	fs.IntVar(&flagCfg.Sandbox.DefaultMemoryMB, "sandbox-default-memory-mb", defaults.Sandbox.DefaultMemoryMB, "Default sandbox memory in MiB")
+	fs.Int64Var(&flagCfg.Sandbox.DefaultRootfsSizeBytes, "sandbox-default-rootfs-size-bytes", defaults.Sandbox.DefaultRootfsSizeBytes, "Default sandbox rootfs size in bytes")
+	fs.IntVar(&flagCfg.Sandbox.DefaultTimeoutSec, "sandbox-default-timeout-sec", defaults.Sandbox.DefaultTimeoutSec, "Default sandbox timeout in seconds")
+	fs.IntVar(&flagCfg.Sandbox.MaxTimeoutSec, "sandbox-max-timeout-sec", defaults.Sandbox.MaxTimeoutSec, "Maximum sandbox timeout in seconds")
 
 	fs.StringVar(&flagCfg.Logging.Level, "log-level", defaults.Logging.Level, "Log level: debug, info, warn, or error")
 	fs.StringVar(&flagCfg.Logging.Format, "log-format", defaults.Logging.Format, "Log format: json or text")
@@ -470,6 +526,8 @@ func runMain(args []string, lookupEnv func(string) (string, bool), searchPaths [
 			cfg.Server.IdleTimeout = flagCfg.Server.IdleTimeout
 		case "database-url":
 			cfg.Database.URL = flagCfg.Database.URL
+		case "objectstore-data-dir":
+			cfg.ObjectStore.DataDir = flagCfg.ObjectStore.DataDir
 		case "objectstore-max-object-size":
 			cfg.ObjectStore.MaxObjectSize = flagCfg.ObjectStore.MaxObjectSize
 		case "volume-default-max-bytes":
@@ -478,6 +536,26 @@ func runMain(args []string, lookupEnv func(string) (string, bool), searchPaths [
 			cfg.Layer.CacheDir = flagCfg.Layer.CacheDir
 		case "env-disk-size-bytes":
 			cfg.Env.DiskSizeBytes = flagCfg.Env.DiskSizeBytes
+		case "sandbox-state-dir":
+			cfg.Sandbox.StateDir = flagCfg.Sandbox.StateDir
+		case "sandbox-firecracker-bin":
+			cfg.Sandbox.FirecrackerBin = flagCfg.Sandbox.FirecrackerBin
+		case "sandbox-kernel-image-path":
+			cfg.Sandbox.KernelImagePath = flagCfg.Sandbox.KernelImagePath
+		case "sandbox-agent-layer-ref":
+			cfg.Sandbox.AgentLayerRef = flagCfg.Sandbox.AgentLayerRef
+		case "sandbox-max-nbd-devices":
+			cfg.Sandbox.MaxNBDDevices = flagCfg.Sandbox.MaxNBDDevices
+		case "sandbox-default-vcpu":
+			cfg.Sandbox.DefaultVCPU = flagCfg.Sandbox.DefaultVCPU
+		case "sandbox-default-memory-mb":
+			cfg.Sandbox.DefaultMemoryMB = flagCfg.Sandbox.DefaultMemoryMB
+		case "sandbox-default-rootfs-size-bytes":
+			cfg.Sandbox.DefaultRootfsSizeBytes = flagCfg.Sandbox.DefaultRootfsSizeBytes
+		case "sandbox-default-timeout-sec":
+			cfg.Sandbox.DefaultTimeoutSec = flagCfg.Sandbox.DefaultTimeoutSec
+		case "sandbox-max-timeout-sec":
+			cfg.Sandbox.MaxTimeoutSec = flagCfg.Sandbox.MaxTimeoutSec
 		case "log-level":
 			cfg.Logging.Level = flagCfg.Logging.Level
 		case "log-format":
@@ -493,7 +571,7 @@ func runMain(args []string, lookupEnv func(string) (string, bool), searchPaths [
 		}
 	})
 
-	if cfg.DataDir == "" {
+	if (cfg.ObjectStore.DataDir == "" || cfg.Layer.CacheDir == "" || cfg.Sandbox.StateDir == "") && cfg.DataDir == "" {
 		fmt.Fprintln(stderr, "bowld: --data-dir must not be empty")
 		return 2
 	}
@@ -513,8 +591,14 @@ func runMain(args []string, lookupEnv func(string) (string, bool), searchPaths [
 		fmt.Fprintln(stderr, "bowld: observability flight recorder min_age and max_bytes must be > 0")
 		return 2
 	}
+	if cfg.ObjectStore.DataDir == "" {
+		cfg.ObjectStore.DataDir = filepath.Join(cfg.DataDir, "objects")
+	}
 	if cfg.Layer.CacheDir == "" {
 		cfg.Layer.CacheDir = filepath.Join(cfg.DataDir, "layers")
+	}
+	if cfg.Sandbox.StateDir == "" {
+		cfg.Sandbox.StateDir = filepath.Join(cfg.DataDir, "sandboxes")
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)

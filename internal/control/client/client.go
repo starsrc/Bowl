@@ -77,6 +77,10 @@ func (c *Client) buildURL(path string, query url.Values) string {
 }
 
 func (c *Client) doJSON(ctx context.Context, method, path string, query url.Values, mountID string, reqBody, respBody any) error {
+	return c.doJSONHeader(ctx, method, path, query, api.HeaderMountID, mountID, reqBody, respBody)
+}
+
+func (c *Client) doJSONHeader(ctx context.Context, method, path string, query url.Values, headerKey, headerVal string, reqBody, respBody any) error {
 	var body io.Reader
 	if reqBody != nil {
 		raw, err := json.Marshal(reqBody)
@@ -93,8 +97,8 @@ func (c *Client) doJSON(ctx context.Context, method, path string, query url.Valu
 	if reqBody != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	if mountID != "" {
-		req.Header.Set(api.HeaderMountID, mountID)
+	if headerVal != "" {
+		req.Header.Set(headerKey, headerVal)
 	}
 
 	resp, err := c.httpClient.Do(req)

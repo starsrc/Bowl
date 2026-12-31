@@ -217,7 +217,7 @@ check_environment() {
   local os_name
   os_name="$(uname -s)"
   if [[ "${os_name}" != "Linux" ]]; then
-    die "Unsupported OS '${os_name}'. Bowl requires Linux with KVM (/dev/kvm) and TAP/eBPF (/dev/net/tun) to run real sandboxes. On macOS/non-Linux, build from source and run 'bowld --driver mock' for local development."
+    die "Unsupported OS '${os_name}'. Bowl requires Linux with KVM (/dev/kvm), TUN/TAP (/dev/net/tun), and nftables (nf_tables) to run sandboxes."
   fi
 
   HOST_ARCH="$(uname -m)"
@@ -237,7 +237,7 @@ check_environment() {
 
   local failures=0
 
-  # Kernel version check (>= 4.14 required by Firecracker + clsact eBPF + memfd_create)
+  # Kernel version check (>= 4.14 required by Firecracker + nftables + memfd_create)
   local kernel_rel kernel_mm
   kernel_rel="$(uname -r)"
   kernel_mm="$(printf '%s' "${kernel_rel}" | sed -E 's/^([0-9]+\.[0-9]+).*/\1/')"
@@ -245,7 +245,7 @@ check_environment() {
     log_err "Unable to parse Linux kernel version from 'uname -r': ${kernel_rel}"
     failures=$((failures + 1))
   elif ! version_ge "${kernel_mm}.0" "4.14.0"; then
-    log_err "Unsupported Linux kernel '${kernel_rel}'. Bowl requires Linux >= 4.14 (recommended >= 5.10) for Firecracker and eBPF egress isolation."
+    log_err "Unsupported Linux kernel '${kernel_rel}'. Bowl requires Linux >= 4.14 (recommended >= 5.10) for Firecracker and nftables network isolation."
     failures=$((failures + 1))
   fi
 
@@ -264,26 +264,35 @@ check_environment() {
     failures=$((failures + 1))
   fi
 
-  # TUN/TAP device check (required for TAP interfaces + eBPF egress isolation)
+  # TUN/TAP device check (required for Firecracker TAP networking)
   if ! has_char_device "/dev/net/tun"; then
-    log_err "/dev/net/tun is missing. Bowl egress isolation requires Linux TUN/TAP support. Enable it with 'sudo modprobe tun' or expose /dev/net/tun to this host/container."
+    log_err "/dev/net/tun is missing. Bowl sandbox networking requires Linux TUN/TAP support. Enable it with 'sudo modprobe tun' or expose /dev/net/tun to this host/container."
     failures=$((failures + 1))
   fi
 
-  # eBPF kernel config check (best-effort when kernel config file is present)
-  local kcfg="${SYS_ROOT}/boot/config-${kernel_rel}"
-  if [[ -r "${kcfg}" ]]; then
-    if grep -Eq '^# CONFIG_BPF_SYSCALL is not set' "${kcfg}"; then
-      log_err "Kernel config (${kcfg}) has CONFIG_BPF_SYSCALL disabled. Bowl egress isolation requires eBPF support."
-      failures=$((failures + 1))
-    fi
+  # nf_tables check (required for NetNS/host nftables firewall & 1:1 NAT)
+  if ! { [[ -d "${SYS_ROOT}/sys/module/nf_tables" ]] \
+    || { [[ -r "${SYS_ROOT}/proc/modules" ]] && grep -Eq '^nf_tables\b' "${SYS_ROOT}/proc/modules"; } \
+    || { [[ -r "${SYS_ROOT}/lib/modules/${kernel_rel}/modules.builtin" ]] && grep -Eq '(^|/)nf_tables\.ko' "${SYS_ROOT}/lib/modules/${kernel_rel}/modules.builtin"; } \
+    || { [[ -r "${SYS_ROOT}/boot/config-${kernel_rel}" ]] && grep -Eq '^CONFIG_NF_TABLES=[ym]' "${SYS_ROOT}/boot/config-${kernel_rel}"; } \
+    || { [[ -z "${SYS_ROOT}" ]] && command -v modinfo >/dev/null 2>&1 && modinfo nf_tables >/dev/null 2>&1; } \
+    || { [[ -z "${SYS_ROOT}" ]] && command -v nft >/dev/null 2>&1 && nft list tables >/dev/null 2>&1; }; }; then
+    log_err "Linux nf_tables support was not detected. Bowl sandbox networking requires kernel nf_tables (CONFIG_NF_TABLES=y/m). Load it with 'sudo modprobe nf_tables' or use a kernel with nf_tables enabled."
+    failures=$((failures + 1))
+  fi
+
+  # IPv4 forwarding check (required for NetNS veth <-> host routing & 1:1 NAT)
+  local ip_fwd_file="${SYS_ROOT}/proc/sys/net/ipv4/ip_forward"
+  if [[ ! -r "${ip_fwd_file}" ]] || [[ "$(tr -d '[:space:]' < "${ip_fwd_file}")" != "1" ]]; then
+    log_err "IPv4 forwarding is disabled (${ip_fwd_file} != 1). Bowl sandbox networking requires net.ipv4.ip_forward=1. Enable it with 'sudo sysctl -w net.ipv4.ip_forward=1' (and persist in /etc/sysctl.d/99-bowl.conf)."
+    failures=$((failures + 1))
   fi
 
   if (( failures > 0 )); then
     die "Host compatibility check failed with ${failures} issue(s) above. Aborting before making any changes."
   fi
 
-  log_ok "Host environment compatible: Linux ${kernel_rel} (${FC_ARCH}), /dev/kvm, /dev/net/tun present."
+  log_ok "Host environment compatible: Linux ${kernel_rel} (${FC_ARCH}), /dev/kvm, /dev/net/tun, nf_tables, net.ipv4.ip_forward=1."
 }
 
 # --- Step 2: Privilege & package manager detection ---
@@ -568,7 +577,6 @@ install_binaries_from_dir() {
 
   "${BOWL_BIN_DIR}/bowld" --version >/dev/null
   "${BOWL_BIN_DIR}/bowl" --version >/dev/null
-  "${BOWL_BIN_DIR}/bowl-agent" --version >/dev/null
   INSTALLED_VERSION="$("${BOWL_BIN_DIR}/bowl" -q version 2>/dev/null || "${BOWL_BIN_DIR}/bowl" --version)"
 
   log_ok "Installed bowld, bowl, and bowl-agent (${INSTALLED_VERSION}) to ${BOWL_BIN_DIR}."
@@ -692,9 +700,6 @@ write_default_config() {
     return 0
   fi
 
-  local master_key
-  master_key="$(openssl rand -hex 32)"
-
   local tmp_cfg="${TMP_WORK_DIR}/bowl.yaml"
   cat > "${tmp_cfg}" <<EOF
 # Unified Bowl configuration (generated by install.sh)
@@ -702,18 +707,22 @@ write_default_config() {
 
 data_dir: "${BOWL_DATA_DIR}"
 unix_socket: "/tmp/bowl/bowld.sock"
-driver: "firecracker"
 
 database:
   url: "${EFFECTIVE_DB_URL}"
 
-firecracker:
-  bin: "${BOWL_BIN_DIR}/firecracker"
-  kernel_image: "${BOWL_KERNEL_IMAGE}"
-  # Jailer is installed at ${BOWL_BIN_DIR}/jailer; set jailer_bin with non-root jailer_uid and jailer_gid to enable it.
-
-egress:
-  master_key: "${master_key}"
+sandbox:
+  firecracker_bin: "${BOWL_BIN_DIR}/firecracker"
+  kernel_image_path: "${BOWL_KERNEL_IMAGE}"
+  network:
+    host_cidr: "10.11.0.0/16"
+    vrt_cidr: "10.12.0.0/16"
+    global_deny_out:
+      - "169.254.0.0/16"
+      - "127.0.0.0/8"
+      - "100.64.0.0/10"
+    dns_upstreams: []
+    manage_docker_fwd: true
 EOF
 
   local cfg_dir
@@ -757,9 +766,9 @@ Next steps:
   1. Start the daemon (loads ${BOWL_CONFIG_FILE} automatically):
        sudo bowld
 
-  2. In another terminal, verify health and pull a base image:
+  2. In another terminal, verify health and pull a base layer:
        sudo bowl health
-       sudo bowl image pull alpine:latest
+       sudo bowl layer pull oci://alpine:latest
 EOF
 }
 

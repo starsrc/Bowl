@@ -1,0 +1,79 @@
+package api
+
+import "time"
+
+type SandboxNetworkPolicy struct {
+	AllowInternetAccess bool     `json:"allow_internet_access"`
+	DenyOut             []string `json:"deny_out,omitempty"`
+	AllowOut            []string `json:"allow_out,omitempty"`
+}
+
+type UpdateSandboxNetworkRequest struct {
+	AllowInternetAccess *bool    `json:"allow_internet_access"`
+	DenyOut             []string `json:"deny_out,omitempty"`
+	AllowOut            []string `json:"allow_out,omitempty"`
+}
+
+type CreateSandboxRequest struct {
+	EnvName         string                `json:"env_name"`
+	EnvVersion      string                `json:"env_version,omitempty"`
+	VCPU            int                   `json:"vcpu,omitempty"`
+	MemoryMB        int                   `json:"memory_mb,omitempty"`
+	RootfsSizeBytes int64                 `json:"rootfs_size_bytes,omitempty"`
+	TimeoutSec      int                   `json:"timeout_sec,omitempty"`
+	Env             map[string]string     `json:"env,omitempty"`
+	Metadata        map[string]string     `json:"metadata,omitempty"`
+	Network         *SandboxNetworkPolicy `json:"network,omitempty"`
+}
+
+type SandboxInfo struct {
+	ID              string               `json:"id"`
+	EnvName         string               `json:"env_name"`
+	EnvVersion      string               `json:"env_version"`
+	State           string               `json:"state"`
+	ErrorReason     string               `json:"error_reason,omitempty"`
+	VCPU            int                  `json:"vcpu"`
+	MemoryMB        int                  `json:"memory_mb"`
+	RootfsSizeBytes int64                `json:"rootfs_size_bytes"`
+	Env             map[string]string    `json:"env,omitempty"`
+	Metadata        map[string]string    `json:"metadata,omitempty"`
+	Network         SandboxNetworkPolicy `json:"network"`
+	HostIP          string               `json:"host_ip,omitempty"`
+	CreatedAt       time.Time            `json:"created_at"`
+	ExpiresAt       time.Time            `json:"expires_at"`
+}
+
+type SetSandboxTimeoutRequest struct {
+	TimeoutSec int `json:"timeout_sec"`
+}
+
+type ExecSandboxRequest struct {
+	Cmd        string            `json:"cmd,omitempty"`
+	Args       []string          `json:"args,omitempty"`
+	Env        map[string]string `json:"env,omitempty"`
+	Cwd        string            `json:"cwd,omitempty"`
+	User       string            `json:"user,omitempty"`
+	TimeoutSec int               `json:"timeout_sec,omitempty"`
+}
+
+type ExecSandboxResponse struct {
+	ExitCode   int    `json:"exit_code"`
+	Stdout     string `json:"stdout"`
+	Stderr     string `json:"stderr"`
+	DurationMs int64  `json:"duration_ms"`
+}
+
+type SandboxMetricPoint struct {
+	TimestampUnix int64   `json:"timestampUnix"`
+	Timestamp     string  `json:"timestamp"`
+	CPUCount      int32   `json:"cpuCount"`
+	CPUUsedPct    float32 `json:"cpuUsedPct"`
+	MemUsed       int64   `json:"memUsed"`
+	MemTotal      int64   `json:"memTotal"`
+	MemCache      int64   `json:"memCache"`
+	DiskUsed      int64   `json:"diskUsed"`
+	DiskTotal     int64   `json:"diskTotal"`
+	HostMemRSS    int64   `json:"hostMemRss,omitempty"`
+	CoWDeltaBytes int64   `json:"cowDeltaBytes,omitempty"`
+	GuestOOMKills uint64  `json:"guestOomKills,omitempty"`
+}

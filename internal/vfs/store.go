@@ -11,8 +11,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/starsrc/bowl/internal/objectstore"
@@ -121,17 +121,15 @@ func New(ctx context.Context, opts Options) (*Store, error) {
 	}, nil
 }
 
-func (s *Store) CreateWorkspaceTx(ctx context.Context, tx pgx.Tx, opts CreateWorkspaceOptions) (WorkspaceID, error) {
-	id, err := uuid.NewV7()
-	if err != nil {
-		return "", err
+func (s *Store) CreateWorkspaceTx(ctx context.Context, tx pgx.Tx, ws WorkspaceID, opts CreateWorkspaceOptions) error {
+	if ws == "" {
+		return fmt.Errorf("%w: workspace id must not be empty", ErrInvalidInput)
 	}
-	wsID := WorkspaceID(id.String())
 	now := time.Now().UnixNano()
 	q := sqlcgen.New(tx)
 
 	if err := q.InsertWorkspace(ctx, sqlcgen.InsertWorkspaceParams{
-		ID:           string(wsID),
+		ID:           string(ws),
 		BaseRootHash: opts.BaseRootHash,
 		UsedBytes:    opts.UsedBytes,
 		UsedFiles:    opts.UsedFiles,
@@ -139,10 +137,14 @@ func (s *Store) CreateWorkspaceTx(ctx context.Context, tx pgx.Tx, opts CreateWor
 		MaxFiles:     opts.MaxFiles,
 		CreatedAtNs:  now,
 	}); err != nil {
-		return "", err
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+			return ErrAlreadyExists
+		}
+		return err
 	}
-	if err := q.InsertInode(ctx, sqlcgen.InsertInodeParams{
-		WorkspaceID:  string(wsID),
+	return q.InsertInode(ctx, sqlcgen.InsertInodeParams{
+		WorkspaceID:  string(ws),
 		Ino:          int64(RootIno),
 		Kind:         int16(KindDir),
 		Mode:         0o755,
@@ -153,10 +155,7 @@ func (s *Store) CreateWorkspaceTx(ctx context.Context, tx pgx.Tx, opts CreateWor
 		BaseNodeHash: opts.BaseRootHash,
 		Expanded:     opts.BaseRootHash == "",
 		Dirty:        false,
-	}); err != nil {
-		return "", err
-	}
-	return wsID, nil
+	})
 }
 
 func (s *Store) UpdateQuotaTx(ctx context.Context, tx pgx.Tx, ws WorkspaceID, maxBytes, maxFiles int64) error {

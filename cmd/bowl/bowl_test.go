@@ -326,3 +326,69 @@ func TestErrorExitCodes(t *testing.T) {
 		t.Fatalf("500: got %d want %d", code, exitGeneral)
 	}
 }
+
+func TestSandboxCommands(t *testing.T) {
+	now := time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)
+	sample := api.SandboxInfo{
+		ID:              "sb-1",
+		EnvName:         "py-agent",
+		EnvVersion:      "v1",
+		State:           "running",
+		VCPU:            2,
+		MemoryMB:        512,
+		RootfsSizeBytes: 8 << 30,
+		Network:         api.SandboxNetworkPolicy{AllowInternetAccess: false, AllowOut: []string{"api.github.com:443:tcp"}},
+		HostIP:          "10.11.0.1",
+		CreatedAt:       now,
+		ExpiresAt:       now.Add(5 * time.Minute),
+	}
+	point := api.SandboxMetricPoint{
+		TimestampUnix: now.Unix(),
+		Timestamp:     now.Format(time.RFC3339),
+		CPUCount:      2,
+		CPUUsedPct:    12.5,
+		MemUsed:       64 << 20,
+		MemTotal:      512 << 20,
+		DiskUsed:      16 << 20,
+		DiskTotal:     8 << 30,
+	}
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /v1/sandboxes", func(w http.ResponseWriter, _ *http.Request) { writeJSONResp(w, http.StatusCreated, sample) })
+	mux.HandleFunc("GET /v1/sandboxes", func(w http.ResponseWriter, _ *http.Request) { writeJSONResp(w, http.StatusOK, []api.SandboxInfo{sample}) })
+	mux.HandleFunc("GET /v1/sandboxes/{id}", func(w http.ResponseWriter, _ *http.Request) { writeJSONResp(w, http.StatusOK, sample) })
+	mux.HandleFunc("POST /v1/sandboxes/{id}/timeout", func(w http.ResponseWriter, _ *http.Request) { writeJSONResp(w, http.StatusOK, sample) })
+	mux.HandleFunc("PUT /v1/sandboxes/{id}/network", func(w http.ResponseWriter, _ *http.Request) { writeJSONResp(w, http.StatusOK, sample) })
+	mux.HandleFunc("POST /v1/sandboxes/{id}/exec", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSONResp(w, http.StatusOK, api.ExecSandboxResponse{ExitCode: 0, Stdout: "hello\n", DurationMs: 4})
+	})
+	mux.HandleFunc("GET /v1/sandboxes/{id}/metrics", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSONResp(w, http.StatusOK, []api.SandboxMetricPoint{point})
+	})
+	mux.HandleFunc("GET /v1/sandboxes/metrics", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSONResp(w, http.StatusOK, map[string]api.SandboxMetricPoint{"sb-1": point})
+	})
+	mux.HandleFunc("DELETE /v1/sandboxes/{id}", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
+
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+
+	base := []string{"--host", srv.URL}
+	for _, args := range [][]string{
+		{"sandbox", "create", "py-agent:v1", "--vcpu", "2", "--memory-mb", "512", "--env", "A=1", "--metadata", "team=core", "--idempotency-key", "k1"},
+		{"sandbox", "ls", "--state", "running", "--env", "py-agent", "--metadata", "team=core"},
+		{"sandbox", "get", "sb-1"},
+		{"sandbox", "timeout", "sb-1", "10m"},
+		{"sandbox", "network", "sb-1", "--allow-internet=false", "--allow-out", "api.github.com:443:tcp"},
+		{"sandbox", "metrics", "sb-1", "--start", "100", "--end", "200"},
+		{"sandbox", "metrics", "--ids", "sb-1"},
+		{"sandbox", "rm", "sb-1"},
+	} {
+		if code, _, errOut := runCLI(t, append(base, args...), nil, nil); code != exitOK || errOut != "" {
+			t.Fatalf("%v: code=%d err=%q", args, code, errOut)
+		}
+	}
+	if code, out, errOut := runCLI(t, append(base, "sandbox", "exec", "sb-1", "--", "echo", "hello"), nil, nil); code != exitOK || errOut != "" || out != "hello\n" {
+		t.Fatalf("sandbox exec: code=%d out=%q err=%q", code, out, errOut)
+	}
+}

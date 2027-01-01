@@ -189,3 +189,12 @@ func TestParseMemoryEventsOOMKill(t *testing.T) {
 		t.Fatalf("got %d, want 3", got)
 	}
 }
+
+func TestCgroupCPUMax(t *testing.T) {
+	if got := cgroupCPUMax(1); got != "300000 100000" {
+		t.Fatalf("vcpu=1: got %q, want %q", got, "300000 100000")
+	}
+	if got := cgroupCPUMax(8); got != "1600000 100000" {
+		t.Fatalf("vcpu=8: got %q, want %q", got, "1600000 100000")
+	}
+}

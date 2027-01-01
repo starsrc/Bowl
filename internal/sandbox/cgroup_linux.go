@@ -19,10 +19,9 @@ import (
 )
 
 const (
-	cgroupRoot          = "/sys/fs/cgroup"
-	bowlCgroupSlice     = "/sys/fs/cgroup/bowl.slice"
-	hostVMMMemOverhead  = 256
-	cpuQuotaPeriodMicro = 100_000
+	cgroupRoot         = "/sys/fs/cgroup"
+	bowlCgroupSlice    = "/sys/fs/cgroup/bowl.slice"
+	hostVMMMemOverhead = 256
 )
 
 type cgroupHandle struct {
@@ -62,8 +61,7 @@ func createCgroup(id string, vcpu, memoryMB int) (*cgroupHandle, error) {
 	if err := os.Mkdir(cgPath, 0o755); err != nil {
 		return nil, fmt.Errorf("sandbox: create cgroup %s: %w", cgPath, err)
 	}
-	cpuMax := fmt.Sprintf("%d %d", vcpu*cpuQuotaPeriodMicro, cpuQuotaPeriodMicro)
-	if err := os.WriteFile(filepath.Join(cgPath, "cpu.max"), []byte(cpuMax), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(cgPath, "cpu.max"), []byte(cgroupCPUMax(vcpu)), 0o644); err != nil {
 		_ = os.Remove(cgPath)
 		return nil, fmt.Errorf("sandbox: set cpu.max: %w", err)
 	}

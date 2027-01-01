@@ -221,6 +221,14 @@ func TestExpand(t *testing.T) {
 		t.Fatalf("missing flex_bg/gdt_csum features: incompat=0x%x ro_compat=0x%x log_flex=%d",
 			binary.LittleEndian.Uint32(sb[0x60:0x64]), binary.LittleEndian.Uint32(sb[0x64:0x68]), sb[0x174])
 	}
+	if binary.LittleEndian.Uint32(sb[0x5C:0x60])&0x1000 == 0 {
+		t.Fatalf("missing orphan_file feature: compat=0x%x", binary.LittleEndian.Uint32(sb[0x5C:0x60]))
+	}
+	orphanIno := binary.LittleEndian.Uint32(sb[0x280:0x284])
+	if orphanIno == 0 {
+		t.Fatalf("s_orphan_file_inum = 0, want non-zero")
+	}
+	orphanGroup := (orphanIno - 1) / 8192
 	sbFreeBlocks := binary.LittleEndian.Uint32(sb[0x0C:0x10])
 	sbFreeInodes := binary.LittleEndian.Uint32(sb[0x10:0x14])
 
@@ -239,7 +247,11 @@ func TestExpand(t *testing.T) {
 		sumFreeBlocks += freeBlks
 		sumFreeInodes += freeInos
 
-		if g >= 1 && (flags&^0x0002 != 0x0005 || itableUnused != 8192) {
+		if g == orphanGroup {
+			if flags != 0x0004 || itableUnused != 8191 || freeInos != 8191 {
+				t.Fatalf("orphan group %d flags=0x%x itable_unused=%d free_inos=%d, want 0x4 / 8191 / 8191", g, flags, itableUnused, freeInos)
+			}
+		} else if g >= 1 && (flags&^0x0002 != 0x0005 || itableUnused != 8192) {
 			t.Fatalf("expanded group %d flags=0x%x itable_unused=%d, want 0x5|0x7 / 8192", g, flags, itableUnused)
 		}
 		if flags&0x0002 == 0 {
@@ -257,6 +269,22 @@ func TestExpand(t *testing.T) {
 		t.Fatalf("free sums = (%d, %d), sb = (%d, %d)", sumFreeBlocks, sumFreeInodes, sbFreeBlocks, sbFreeInodes)
 	}
 
+	orphanRaw := ins.readInode(t, orphanIno)
+	const wantOrphanBytes uint64 = 64 * testBlockSize
+	if orphanRaw.mode != 0x8000|0o600 || orphanRaw.links != 1 || orphanRaw.size != wantOrphanBytes {
+		t.Fatalf("orphan inode %d = (mode=0x%x links=%d size=%d), want (0x8180, 1, %d)", orphanIno, orphanRaw.mode, orphanRaw.links, orphanRaw.size, wantOrphanBytes)
+	}
+	orphanData := ins.readFileData(t, orphanRaw)
+	for b := range 64 {
+		tail := orphanData[(b+1)*testBlockSize-8 : (b+1)*testBlockSize]
+		if magic := binary.LittleEndian.Uint32(tail[0:4]); magic != 0x0b10ca04 {
+			t.Fatalf("orphan block %d magic = 0x%x, want 0x0b10ca04", b, magic)
+		}
+		if csum := binary.LittleEndian.Uint32(tail[4:8]); csum != 0 {
+			t.Fatalf("orphan block %d csum = 0x%x, want 0", b, csum)
+		}
+	}
+
 	for _, g := range []uint32{1, 3, 9, 125} {
 		bkSB := ins.readBlock(t, uint64(g)*32768)[:1024]
 		if got := binary.LittleEndian.Uint16(bkSB[0x5A:0x5C]); got != uint16(g) {
@@ -264,6 +292,9 @@ func TestExpand(t *testing.T) {
 		}
 		if binary.LittleEndian.Uint32(bkSB[0x04:0x08]) != wantGroups*32768 {
 			t.Fatalf("backup sb group %d blocksCount mismatch", g)
+		}
+		if binary.LittleEndian.Uint32(bkSB[0x5C:0x60])&0x1000 == 0 || binary.LittleEndian.Uint32(bkSB[0x280:0x284]) != orphanIno {
+			t.Fatalf("backup sb group %d missing orphan_file", g)
 		}
 		bkGDT := make([]byte, len(gdt))
 		if _, err := r.ReadAt(bkGDT, int64(uint64(g)*32768+1)*testBlockSize); err != nil {
@@ -584,9 +615,11 @@ func runFsckIfAvailable(t *testing.T, imgPath string) {
 	if err != nil {
 		return
 	}
-	if out, err := exec.CommandContext(t.Context(), fsckBin, "-fn", imgPath).CombinedOutput(); err != nil {
+	out, err := exec.CommandContext(t.Context(), fsckBin, "-fn", imgPath).CombinedOutput()
+	if err != nil {
 		t.Fatalf("%s -fn failed (%v):\n%s", fsckBin, err, out)
 	}
+	t.Logf("%s -fn passed: %s", fsckBin, strings.TrimSpace(string(out)))
 }
 
 type ext4Inspector struct {

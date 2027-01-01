@@ -224,6 +224,72 @@ func Expand(base *Bundle, targetDiskSizeBytes int64) (*ExpandedOverlay, error) {
 		}
 	}
 
+	if featureCompat := binary.LittleEndian.Uint32(updatedSB[sbOffFeatureCompat : sbOffFeatureCompat+4]); featureCompat&featureCompatOrphanFile == 0 {
+		for g := baseGroups; g < targetGroups; g++ {
+			gd := newGDT[g*groupDescSize:]
+			freeBlks := uint32(binary.LittleEndian.Uint16(gd[gdOffFreeBlocksCount : gdOffFreeBlocksCount+2]))
+			if freeBlks < orphanFileBlocks {
+				continue
+			}
+
+			orphanIno := uint32(g*uint64(inodesPerGroup) + 1)
+			bbLBA := uint64(binary.LittleEndian.Uint32(gd[gdOffBlockBitmapLo : gdOffBlockBitmapLo+4]))
+			ibLBA := uint64(binary.LittleEndian.Uint32(gd[gdOffInodeBitmapLo : gdOffInodeBitmapLo+4]))
+			itLBA := uint64(binary.LittleEndian.Uint32(gd[gdOffInodeTableLo : gdOffInodeTableLo+4]))
+
+			firstDataOff := uint32(blocksPerGroup) - freeBlks
+			bb := make([]byte, BlockSize)
+			for off := range firstDataOff + orphanFileBlocks {
+				bb[off/8] |= 1 << (off % 8)
+			}
+			overrides[bbLBA] = bb
+
+			ib := make([]byte, BlockSize)
+			ib[0] = 1
+			for b := inodesPerGroup / 8; b < BlockSize; b++ {
+				ib[b] = 0xFF
+			}
+			overrides[ibLBA] = ib
+
+			physStart := g*uint64(blocksPerGroup) + uint64(firstDataOff)
+			orphanBlk := make([]byte, BlockSize)
+			binary.LittleEndian.PutUint32(orphanBlk[BlockSize-8:BlockSize-4], orphanBlockMagic)
+			for i := range orphanFileBlocks {
+				overrides[physStart+uint64(i)] = orphanBlk
+			}
+
+			var orphanRootBlock [inodeBlockBytes]byte
+			encodeExtentLeafBlock(orphanRootBlock[:], []extentLeaf{{
+				LogicalBlock:  0,
+				Length:        uint16(orphanFileBlocks),
+				PhysicalBlock: physStart,
+			}}, extentMaxEntriesInode)
+			it := make([]byte, BlockSize)
+			encodeInode(it[:inodeSize], rawInode{
+				Mode:       kindMode[KindRegular] | 0o600,
+				LinksCount: 1,
+				Size:       uint64(orphanFileBlocks) * BlockSize,
+				Blocks512:  uint64(orphanFileBlocks) * (BlockSize / sectorSize),
+				Flags:      inodeFlagExtents,
+				Block:      orphanRootBlock,
+			})
+			overrides[itLBA] = it
+
+			binary.LittleEndian.PutUint16(gd[gdOffFreeBlocksCount:gdOffFreeBlocksCount+2], uint16(freeBlks-orphanFileBlocks))
+			binary.LittleEndian.PutUint16(gd[gdOffFreeInodesCount:gdOffFreeInodesCount+2], uint16(inodesPerGroup-1))
+			binary.LittleEndian.PutUint16(gd[gdOffFlags:gdOffFlags+2], bgFlagInodeZeroed)
+			binary.LittleEndian.PutUint16(gd[gdOffItableUnused:gdOffItableUnused+2], uint16(inodesPerGroup-1))
+			binary.LittleEndian.PutUint16(gd[gdOffChecksum:gdOffChecksum+2], groupDescChecksum(uuid, uint32(g), gd))
+
+			totalFreeBlocks -= orphanFileBlocks
+			totalFreeInodes--
+
+			binary.LittleEndian.PutUint32(updatedSB[sbOffFeatureCompat:sbOffFeatureCompat+4], featureCompat|featureCompatOrphanFile)
+			binary.LittleEndian.PutUint32(updatedSB[sbOffOrphanFileInum:sbOffOrphanFileInum+4], orphanIno)
+			break
+		}
+	}
+
 	binary.LittleEndian.PutUint32(updatedSB[sbOffInodesCount:sbOffInodesCount+4], uint32(targetGroups*uint64(inodesPerGroup)))
 	binary.LittleEndian.PutUint32(updatedSB[sbOffBlocksCount:sbOffBlocksCount+4], uint32(targetGroups*uint64(blocksPerGroup)))
 	binary.LittleEndian.PutUint32(updatedSB[sbOffFreeBlocksCount:sbOffFreeBlocksCount+4], totalFreeBlocks)

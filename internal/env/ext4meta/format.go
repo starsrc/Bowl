@@ -41,6 +41,7 @@ const (
 	featureCompatJournal       uint32 = 0x0004
 	featureCompatExtAttr       uint32 = 0x0008
 	featureCompatDirIndex      uint32 = 0x0020
+	featureCompatOrphanFile    uint32 = 0x1000
 	featureIncompatFiletype    uint32 = 0x0002
 	featureIncompatExtents     uint32 = 0x0040
 	featureIncompatFlexBG      uint32 = 0x0200
@@ -53,6 +54,9 @@ const (
 
 	jbd2Magic        uint32 = 0xC03B3998
 	jbd2SuperblockV2 uint32 = 4
+
+	orphanBlockMagic uint32 = 0x0b10ca04
+	orphanFileBlocks uint32 = 64
 )
 
 const (
@@ -90,6 +94,7 @@ const (
 	sbOffWantExtraISize   = 0x15E
 	sbOffFlags            = 0x160
 	sbOffLogGroupsPerFlex = 0x174
+	sbOffOrphanFileInum   = 0x280
 
 	gdOffBlockBitmapLo   = 0x00
 	gdOffInodeBitmapLo   = 0x04

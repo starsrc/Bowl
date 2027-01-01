@@ -19,9 +19,8 @@ import (
 )
 
 const (
-	cgroupRoot         = "/sys/fs/cgroup"
-	bowlCgroupSlice    = "/sys/fs/cgroup/bowl.slice"
-	hostVMMMemOverhead = 256
+	cgroupRoot      = "/sys/fs/cgroup"
+	bowlCgroupSlice = "/sys/fs/cgroup/bowl.slice"
 )
 
 type cgroupHandle struct {
@@ -56,7 +55,7 @@ func preflightHost(firecrackerBin, kernelImagePath string) (string, error) {
 	return fcBin, nil
 }
 
-func createCgroup(id string, vcpu, memoryMB int) (*cgroupHandle, error) {
+func createCgroup(id string, vcpu int) (*cgroupHandle, error) {
 	cgPath := filepath.Join(bowlCgroupSlice, "sb-"+id+".scope")
 	if err := os.Mkdir(cgPath, 0o755); err != nil {
 		return nil, fmt.Errorf("sandbox: create cgroup %s: %w", cgPath, err)
@@ -64,11 +63,6 @@ func createCgroup(id string, vcpu, memoryMB int) (*cgroupHandle, error) {
 	if err := os.WriteFile(filepath.Join(cgPath, "cpu.max"), []byte(cgroupCPUMax(vcpu)), 0o644); err != nil {
 		_ = os.Remove(cgPath)
 		return nil, fmt.Errorf("sandbox: set cpu.max: %w", err)
-	}
-	memLimit := int64(memoryMB+max(hostVMMMemOverhead, memoryMB/4)) << 20
-	if err := os.WriteFile(filepath.Join(cgPath, "memory.max"), []byte(strconv.FormatInt(memLimit, 10)), 0o644); err != nil {
-		_ = os.Remove(cgPath)
-		return nil, fmt.Errorf("sandbox: set memory.max: %w", err)
 	}
 	if err := os.WriteFile(filepath.Join(cgPath, "memory.swap.max"), []byte("0"), 0o644); err != nil && !errors.Is(err, os.ErrNotExist) {
 		_ = os.Remove(cgPath)

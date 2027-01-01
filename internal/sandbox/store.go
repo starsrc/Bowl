@@ -440,7 +440,7 @@ func (s *Store) Create(ctx context.Context, spec CreateSpec) (Sandbox, error) {
 	if err != nil {
 		return Sandbox{}, err
 	}
-	cg, err = createCgroup(id, spec.VCPU, spec.MemoryMB)
+	cg, err = createCgroup(id, spec.VCPU)
 	if err != nil {
 		return Sandbox{}, err
 	}

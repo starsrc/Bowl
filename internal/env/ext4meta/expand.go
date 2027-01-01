@@ -56,6 +56,7 @@ func Expand(base *Bundle, targetDiskSizeBytes int64) (*ExpandedOverlay, error) {
 	}
 
 	overrides := make(map[uint64][]byte)
+	uuid := baseSB[sbOffUUID : sbOffUUID+16]
 	totalFreeBlocks := binary.LittleEndian.Uint32(baseSB[sbOffFreeBlocksCount : sbOffFreeBlocksCount+4])
 	totalFreeInodes := binary.LittleEndian.Uint32(baseSB[sbOffFreeInodesCount : sbOffFreeInodesCount+4])
 
@@ -70,57 +71,35 @@ func Expand(base *Bundle, targetDiskSizeBytes int64) (*ExpandedOverlay, error) {
 			return nil, fmt.Errorf("%w: group %d lacks reserved GDT space for %d blocks", ErrInvalidFormat, g, targetGDTBlocks)
 		}
 		if targetGDTBlocks > baseGDTBlocks {
-			origBB, ok := findMetaBlock(base.MetaBlocks, bbLBA)
-			if !ok {
-				return nil, fmt.Errorf("%w: missing block bitmap at LBA %d", ErrInvalidFormat, bbLBA)
-			}
-			bb := bytes.Clone(origBB)
-			var deltaUsed uint32
-			for off := 1 + baseGDTBlocks; off < 1+targetGDTBlocks; off++ {
-				bit := byte(1 << (off % 8))
-				if bb[off/8]&bit == 0 {
-					bb[off/8] |= bit
-					deltaUsed++
+			deltaUsed := targetGDTBlocks - baseGDTBlocks
+			if binary.LittleEndian.Uint16(gd[gdOffFlags:gdOffFlags+2])&bgFlagBlockUninit == 0 {
+				origBB, ok := findMetaBlock(base.MetaBlocks, bbLBA)
+				if !ok {
+					return nil, fmt.Errorf("%w: missing block bitmap at LBA %d", ErrInvalidFormat, bbLBA)
 				}
-			}
-			if deltaUsed > 0 {
-				freeBlks := binary.LittleEndian.Uint16(gd[gdOffFreeBlocksCount : gdOffFreeBlocksCount+2])
-				binary.LittleEndian.PutUint16(gd[gdOffFreeBlocksCount:gdOffFreeBlocksCount+2], freeBlks-uint16(deltaUsed))
-				totalFreeBlocks -= deltaUsed
+				bb := bytes.Clone(origBB)
+				for off := 1 + baseGDTBlocks; off < 1+targetGDTBlocks; off++ {
+					bb[off/8] |= 1 << (off % 8)
+				}
 				overrides[bbLBA] = bb
 			}
+			freeBlks := binary.LittleEndian.Uint16(gd[gdOffFreeBlocksCount : gdOffFreeBlocksCount+2])
+			binary.LittleEndian.PutUint16(gd[gdOffFreeBlocksCount:gdOffFreeBlocksCount+2], freeBlks-uint16(deltaUsed))
+			binary.LittleEndian.PutUint16(gd[gdOffChecksum:gdOffChecksum+2], groupDescChecksum(uuid, uint32(g), gd))
+			totalFreeBlocks -= deltaUsed
 		}
-	}
-
-	emptyInodeBitmap := make([]byte, BlockSize)
-	for b := inodesPerGroup / 8; b < BlockSize; b++ {
-		emptyInodeBitmap[b] = 0xFF
-	}
-	nonSuperFirstData := 2 + itableBlocks
-	emptyNonSuperBB := make([]byte, BlockSize)
-	for off := range nonSuperFirstData {
-		emptyNonSuperBB[off/8] |= 1 << (off % 8)
-	}
-	superFirstData := 1 + targetGDTBlocks + 2 + itableBlocks
-	emptySuperBB := make([]byte, BlockSize)
-	for off := range superFirstData {
-		emptySuperBB[off/8] |= 1 << (off % 8)
 	}
 
 	for g := baseGroups; g < targetGroups; g++ {
 		startLBA := g * uint64(blocksPerGroup)
 		var metaOff uint32
-		bb := emptyNonSuperBB
-		firstData := nonSuperFirstData
 		if hasSuper(uint32(g)) {
 			metaOff = 1 + targetGDTBlocks
-			bb = emptySuperBB
-			firstData = superFirstData
 		}
 		bbLBA := startLBA + uint64(metaOff)
 		ibLBA := startLBA + uint64(metaOff+1)
 		itLBA := startLBA + uint64(metaOff+2)
-		freeBlks := uint16(blocksPerGroup - firstData)
+		freeBlks := uint16(blocksPerGroup - metaOff - 2 - itableBlocks)
 
 		gd := newGDT[g*groupDescSize:]
 		binary.LittleEndian.PutUint32(gd[gdOffBlockBitmapLo:gdOffBlockBitmapLo+4], uint32(bbLBA))
@@ -128,9 +107,10 @@ func Expand(base *Bundle, targetDiskSizeBytes int64) (*ExpandedOverlay, error) {
 		binary.LittleEndian.PutUint32(gd[gdOffInodeTableLo:gdOffInodeTableLo+4], uint32(itLBA))
 		binary.LittleEndian.PutUint16(gd[gdOffFreeBlocksCount:gdOffFreeBlocksCount+2], freeBlks)
 		binary.LittleEndian.PutUint16(gd[gdOffFreeInodesCount:gdOffFreeInodesCount+2], uint16(inodesPerGroup))
+		binary.LittleEndian.PutUint16(gd[gdOffFlags:gdOffFlags+2], bgFlagInodeUninit|bgFlagBlockUninit|bgFlagInodeZeroed)
+		binary.LittleEndian.PutUint16(gd[gdOffItableUnused:gdOffItableUnused+2], uint16(inodesPerGroup))
+		binary.LittleEndian.PutUint16(gd[gdOffChecksum:gdOffChecksum+2], groupDescChecksum(uuid, uint32(g), gd))
 
-		overrides[bbLBA] = bb
-		overrides[ibLBA] = emptyInodeBitmap
 		totalFreeBlocks += uint32(freeBlks)
 		totalFreeInodes += inodesPerGroup
 	}

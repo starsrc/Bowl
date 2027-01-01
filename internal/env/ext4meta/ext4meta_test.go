@@ -59,8 +59,8 @@ func TestSynthesizeRichImage(t *testing.T) {
 	defer f.Close()
 
 	ins := openExt4Inspector(t, f)
-	if ins.featureCompat&0x0028 != 0x0028 {
-		t.Errorf("FeatureCompat = 0x%x, want dir_index|ext_attr (0x28)", ins.featureCompat)
+	if ins.featureCompat&0x002C != 0x002C {
+		t.Errorf("FeatureCompat = 0x%x, want has_journal|ext_attr|dir_index (0x2c)", ins.featureCompat)
 	}
 
 	smallIno, smallRaw := ins.lookup(t, "/small.txt")
@@ -217,6 +217,10 @@ func TestExpand(t *testing.T) {
 	if got := binary.LittleEndian.Uint32(sb[0x04:0x08]); got != wantGroups*32768 {
 		t.Fatalf("blocksCount = %d, want %d", got, wantGroups*32768)
 	}
+	if binary.LittleEndian.Uint32(sb[0x60:0x64])&0x0200 == 0 || sb[0x174] != 4 || binary.LittleEndian.Uint32(sb[0x64:0x68])&0x0010 == 0 {
+		t.Fatalf("missing flex_bg/gdt_csum features: incompat=0x%x ro_compat=0x%x log_flex=%d",
+			binary.LittleEndian.Uint32(sb[0x60:0x64]), binary.LittleEndian.Uint32(sb[0x64:0x68]), sb[0x174])
+	}
 	sbFreeBlocks := binary.LittleEndian.Uint32(sb[0x0C:0x10])
 	sbFreeInodes := binary.LittleEndian.Uint32(sb[0x10:0x14])
 
@@ -230,16 +234,23 @@ func TestExpand(t *testing.T) {
 		bbLBA := uint64(binary.LittleEndian.Uint32(gdt[off : off+4]))
 		freeBlks := uint32(binary.LittleEndian.Uint16(gdt[off+12 : off+14]))
 		freeInos := uint32(binary.LittleEndian.Uint16(gdt[off+14 : off+16]))
+		flags := binary.LittleEndian.Uint16(gdt[off+18 : off+20])
+		itableUnused := binary.LittleEndian.Uint16(gdt[off+28 : off+30])
 		sumFreeBlocks += freeBlks
 		sumFreeInodes += freeInos
 
-		bb := ins.readBlock(t, bbLBA)
-		var usedBits uint32
-		for _, b := range bb {
-			usedBits += uint32(bits.OnesCount8(b))
+		if g >= 1 && (flags != 0x0007 || itableUnused != 8192) {
+			t.Fatalf("expanded group %d flags=0x%x itable_unused=%d, want 0x7 / 8192", g, flags, itableUnused)
 		}
-		if 32768-usedBits != freeBlks {
-			t.Fatalf("group %d bitmap free=%d != gdt free=%d", g, 32768-usedBits, freeBlks)
+		if flags&0x0002 == 0 {
+			bb := ins.readBlock(t, bbLBA)
+			var usedBits uint32
+			for _, b := range bb {
+				usedBits += uint32(bits.OnesCount8(b))
+			}
+			if 32768-usedBits != freeBlks {
+				t.Fatalf("group %d bitmap free=%d != gdt free=%d", g, 32768-usedBits, freeBlks)
+			}
 		}
 	}
 	if sumFreeBlocks != sbFreeBlocks || sumFreeInodes != sbFreeInodes {
@@ -271,6 +282,16 @@ func TestExpand(t *testing.T) {
 	if got := ins.readFileData(t, sparseRaw); !bytes.Equal(got, wantSparse) {
 		t.Fatalf("/sparse_multi.bin mismatch after Expand")
 	}
+
+	expBundle := &ext4meta.Bundle{
+		DiskSizeBytes: overlay.DiskSizeBytes,
+		MetaBlocks:    slices.Clone(base.MetaBlocks),
+		DataRuns:      base.DataRuns,
+	}
+	for lba, data := range overlay.MetaOverrides {
+		expBundle.MetaBlocks = append(expBundle.MetaBlocks, ext4meta.MetaBlock{LBA: lba, Data: data})
+	}
+	runFsckIfAvailable(t, materializeImage(t, expBundle, objData))
 
 	if _, err := ext4meta.Expand(base, 64<<20); !errors.Is(err, ext4meta.ErrInvalidFormat) {
 		t.Fatalf("Expand(< base) = %v, want ErrInvalidFormat", err)

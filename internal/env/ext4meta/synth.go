@@ -237,7 +237,7 @@ func Synthesize(inodes []InputInode, requestedDiskSize int64) (*Bundle, error) {
 		}
 	}
 
-	return s.finalize(geom, sorted[0], sorted, hasAnyXattr), nil
+	return s.finalize(geom, sorted[0], sorted, hasAnyXattr)
 }
 
 func planFSGeometry(
@@ -280,6 +280,7 @@ func planFSGeometry(
 		}
 	}
 
+	estimatedContentBlocks += uint64(journalBlocks)
 	minInodes := highestExt4Ino + max(uint64(minInodeHeadroom), uint64(len(sorted))/4)
 	groupsForInodes := (minInodes + uint64(inodesPerGroup) - 1) / uint64(inodesPerGroup)
 	minDataBlocks := estimatedContentBlocks + max(uint64(minBlockHeadroom), estimatedContentBlocks/5)
@@ -485,31 +486,7 @@ func (s *synthesizer) finalize(
 	rootInode InputInode,
 	sorted []InputInode,
 	hasAnyXattr bool,
-) *Bundle {
-	var totalFreeBlocks, totalFreeInodes uint32
-	gdtRaw := make([]byte, int(geom.gdtBlocks)*BlockSize)
-	for i := range s.groups {
-		g := &s.groups[i]
-		totalFreeBlocks += uint32(g.freeBlocksCount)
-		totalFreeInodes += uint32(g.freeInodesCount)
-
-		gd := gdtRaw[i*groupDescSize:]
-		binary.LittleEndian.PutUint32(gd[gdOffBlockBitmapLo:gdOffBlockBitmapLo+4], uint32(g.blockBitmapLBA))
-		binary.LittleEndian.PutUint32(gd[gdOffInodeBitmapLo:gdOffInodeBitmapLo+4], uint32(g.inodeBitmapLBA))
-		binary.LittleEndian.PutUint32(gd[gdOffInodeTableLo:gdOffInodeTableLo+4], uint32(g.inodeTableLBA))
-		binary.LittleEndian.PutUint16(gd[gdOffFreeBlocksCount:gdOffFreeBlocksCount+2], g.freeBlocksCount)
-		binary.LittleEndian.PutUint16(gd[gdOffFreeInodesCount:gdOffFreeInodesCount+2], g.freeInodesCount)
-		binary.LittleEndian.PutUint16(gd[gdOffUsedDirsCount:gdOffUsedDirsCount+2], g.usedDirsCount)
-
-		copy(s.metaBlock(g.blockBitmapLBA), g.blockBitmap)
-		copy(s.metaBlock(g.inodeBitmapLBA), g.inodeBitmap)
-	}
-
-	featureCompat := featureCompatDirIndex
-	if hasAnyXattr {
-		featureCompat |= featureCompatExtAttr
-	}
-
+) (*Bundle, error) {
 	h := sha256.New()
 	var buf [8]byte
 	binary.LittleEndian.PutUint64(buf[:], geom.totalBlocks)
@@ -532,6 +509,71 @@ func (s *synthesizer) finalize(
 		hashSeed[i] = binary.LittleEndian.Uint32(sum[16+i*4 : 16+(i+1)*4])
 	}
 
+	jMappings, err := s.allocBlockRuns(journalBlocks)
+	if err != nil {
+		return nil, err
+	}
+	jLeaves := make([]extentLeaf, len(jMappings))
+	for i, m := range jMappings {
+		jLeaves[i] = extentLeaf{LogicalBlock: m.logicalStart, Length: uint16(m.count), PhysicalBlock: m.physicalStart}
+	}
+	var jRootBlock [inodeBlockBytes]byte
+	encodeExtentLeafBlock(jRootBlock[:], jLeaves, extentMaxEntriesInode)
+	jSB := s.metaBlock(jMappings[0].physicalStart)
+	binary.BigEndian.PutUint32(jSB[0x00:0x04], jbd2Magic)
+	binary.BigEndian.PutUint32(jSB[0x04:0x08], jbd2SuperblockV2)
+	binary.BigEndian.PutUint32(jSB[0x0C:0x10], BlockSize)
+	binary.BigEndian.PutUint32(jSB[0x10:0x14], journalBlocks)
+	binary.BigEndian.PutUint32(jSB[0x14:0x18], 1)
+	binary.BigEndian.PutUint32(jSB[0x18:0x1C], 1)
+	copy(jSB[0x30:0x40], uuidBytes[:])
+	binary.BigEndian.PutUint32(jSB[0x40:0x44], 1)
+
+	encodeInode(s.metaBlock(s.groups[0].inodeTableLBA)[int(journalIno-1)*inodeSize:int(journalIno)*inodeSize], rawInode{
+		Mode:       kindMode[KindRegular] | 0o600,
+		LinksCount: 1,
+		Size:       uint64(journalBlocks) * BlockSize,
+		Blocks512:  uint64(journalBlocks) * (BlockSize / sectorSize),
+		Flags:      inodeFlagExtents,
+		Block:      jRootBlock,
+	})
+
+	var totalFreeBlocks, totalFreeInodes uint32
+	gdtRaw := make([]byte, int(geom.gdtBlocks)*BlockSize)
+	for i := range s.groups {
+		g := &s.groups[i]
+		totalFreeBlocks += uint32(g.freeBlocksCount)
+		totalFreeInodes += uint32(g.freeInodesCount)
+
+		flags := bgFlagInodeZeroed
+		if g.freeInodesCount == uint16(inodesPerGroup) {
+			flags |= bgFlagInodeUninit
+		} else {
+			copy(s.metaBlock(g.inodeBitmapLBA), g.inodeBitmap)
+		}
+		if i > s.allocGroup {
+			flags |= bgFlagBlockUninit
+		} else {
+			copy(s.metaBlock(g.blockBitmapLBA), g.blockBitmap)
+		}
+
+		gd := gdtRaw[i*groupDescSize:]
+		binary.LittleEndian.PutUint32(gd[gdOffBlockBitmapLo:gdOffBlockBitmapLo+4], uint32(g.blockBitmapLBA))
+		binary.LittleEndian.PutUint32(gd[gdOffInodeBitmapLo:gdOffInodeBitmapLo+4], uint32(g.inodeBitmapLBA))
+		binary.LittleEndian.PutUint32(gd[gdOffInodeTableLo:gdOffInodeTableLo+4], uint32(g.inodeTableLBA))
+		binary.LittleEndian.PutUint16(gd[gdOffFreeBlocksCount:gdOffFreeBlocksCount+2], g.freeBlocksCount)
+		binary.LittleEndian.PutUint16(gd[gdOffFreeInodesCount:gdOffFreeInodesCount+2], g.freeInodesCount)
+		binary.LittleEndian.PutUint16(gd[gdOffUsedDirsCount:gdOffUsedDirsCount+2], g.usedDirsCount)
+		binary.LittleEndian.PutUint16(gd[gdOffFlags:gdOffFlags+2], flags)
+		binary.LittleEndian.PutUint16(gd[gdOffItableUnused:gdOffItableUnused+2], g.freeInodesCount)
+		binary.LittleEndian.PutUint16(gd[gdOffChecksum:gdOffChecksum+2], groupDescChecksum(uuidBytes[:], uint32(i), gd))
+	}
+
+	featureCompat := featureCompatDirIndex | featureCompatJournal
+	if hasAnyXattr {
+		featureCompat |= featureCompatExtAttr
+	}
+
 	sb := superblock{
 		InodesCount:     uint32(geom.totalInodes),
 		BlocksCount:     uint32(geom.totalBlocks),
@@ -541,6 +583,7 @@ func (s *synthesizer) finalize(
 		FeatureCompat:   featureCompat,
 		UUID:            uuidBytes,
 		HashSeed:        hashSeed,
+		JournalBlocks:   jRootBlock,
 	}
 
 	for i := range s.groups {
@@ -580,7 +623,7 @@ func (s *synthesizer) finalize(
 		BlockSize:     BlockSize,
 		MetaBlocks:    metaBlocks,
 		DataRuns:      s.dataRuns,
-	}
+	}, nil
 }
 
 func estimateExtentOverhead(leafCount uint64) uint64 {

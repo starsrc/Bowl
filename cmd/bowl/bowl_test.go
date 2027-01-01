@@ -451,3 +451,15 @@ func TestSandboxCommands(t *testing.T) {
 		t.Fatalf("sandbox exec: code=%d out=%q err=%q", code, out, errOut)
 	}
 }
+
+func TestSandboxExecExitCode(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		writeJSONResp(w, http.StatusOK, api.ExecSandboxResponse{ExitCode: 42, Stdout: "out\n", Stderr: "fail\n"})
+	}))
+	t.Cleanup(srv.Close)
+
+	code, out, errOut := runCLI(t, []string{"--host", srv.URL, "sandbox", "exec", "sb-1", "--cmd", "exit 42"}, nil, nil)
+	if code != 42 || out != "out\n" || errOut != "fail\n" {
+		t.Fatalf("sandbox exec exit code: code=%d out=%q err=%q", code, out, errOut)
+	}
+}

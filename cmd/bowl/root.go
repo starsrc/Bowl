@@ -50,6 +50,12 @@ type usageErr struct {
 
 func (e usageErr) Error() string { return e.err.Error() }
 
+type exitCodeErr struct {
+	code int
+}
+
+func (e exitCodeErr) Error() string { return fmt.Sprintf("exit status %d", e.code) }
+
 func usageError(format string, args ...any) error {
 	return usageErr{err: fmt.Errorf(format, args...)}
 }
@@ -134,6 +140,9 @@ func run(ctx context.Context, args []string, d deps) int {
 	err := cmd.ExecuteContext(ctx)
 	if err == nil {
 		return exitOK
+	}
+	if ec, ok := errors.AsType[exitCodeErr](err); ok {
+		return ec.code
 	}
 	if _, ok := errors.AsType[usageErr](err); ok {
 		fmt.Fprintf(d.stderr, "bowl: %s\n", err)

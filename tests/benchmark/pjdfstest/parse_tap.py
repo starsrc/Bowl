@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Parse prove -rv TAP logs from pjdfstest and compare Raw Disk vs Bowl Sandbox."""
+"""Parse prove -rv TAP logs from pjdfstest running inside Bowl Sandbox."""
 
 from __future__ import annotations
 
@@ -95,87 +95,45 @@ def parse_tap(path: Path) -> dict:
     }
 
 
-def build_report(raw: dict, sb: dict) -> tuple[dict, str]:
-    raw_fail_set = set(raw["failed_ids"])
-    sb_fail_set = set(sb["failed_ids"])
-    sb_only_failures = sorted(sb_fail_set - raw_fail_set)
-    raw_only_failures = sorted(raw_fail_set - sb_fail_set)
-
-    ratio = (
-        round(sb["elapsed_sec"] / raw["elapsed_sec"], 3)
-        if raw["elapsed_sec"] > 0
-        else None
-    )
-
-    all_groups = sorted(set(raw["groups"].keys()) | set(sb["groups"].keys()))
-    group_rows = []
-    for grp in all_groups:
-        rg = raw["groups"].get(
-            grp, {"scripts": 0, "passed": 0, "failed": 0, "skipped": 0, "failed_ids": []}
-        )
-        sg = sb["groups"].get(
-            grp, {"scripts": 0, "passed": 0, "failed": 0, "skipped": 0, "failed_ids": []}
-        )
-        sb_only_grp = sorted(set(sg["failed_ids"]) - set(rg["failed_ids"]))
-        group_rows.append(
-            {
-                "group": grp,
-                "scripts": max(rg["scripts"], sg["scripts"]),
-                "raw_passed": rg["passed"],
-                "raw_failed": rg["failed"],
-                "raw_skipped": rg["skipped"],
-                "sandbox_passed": sg["passed"],
-                "sandbox_failed": sg["failed"],
-                "sandbox_skipped": sg["skipped"],
-                "sandbox_only_failures": sb_only_grp,
-            }
-        )
-
+def build_report(sb: dict) -> tuple[dict, str]:
     summary = {
         "benchmark": "pjdfstest",
-        "raw": raw,
         "sandbox": sb,
-        "comparison": {
-            "duration_ratio_sandbox_over_raw": ratio,
-            "sandbox_only_failures_count": len(sb_only_failures),
-            "sandbox_only_failures": sb_only_failures,
-            "raw_only_failures_count": len(raw_only_failures),
-            "raw_only_failures": raw_only_failures,
-            "groups": group_rows,
-        },
     }
 
+    t = sb["totals"]
     lines = [
         "## 1. POSIX Compliance (`pjdfstest`)",
         "",
         "### Summary",
         "",
-        "| Metric | Raw Disk (ext4) | Bowl Sandbox (rootfs) | Ratio / Delta |",
-        "| :--- | ---: | ---: | ---: |",
-        f"| Total Scripts | {raw['totals']['scripts']} | {sb['totals']['scripts']} | {sb['totals']['scripts'] - raw['totals']['scripts']:+d} |",
-        f"| Assertions Passed | {raw['totals']['passed']} | {sb['totals']['passed']} | {sb['totals']['passed'] - raw['totals']['passed']:+d} |",
-        f"| Assertions Failed | {raw['totals']['failed']} | {sb['totals']['failed']} | {sb['totals']['failed'] - raw['totals']['failed']:+d} |",
-        f"| Assertions Skipped | {raw['totals']['skipped']} | {sb['totals']['skipped']} | {sb['totals']['skipped'] - raw['totals']['skipped']:+d} |",
-        f"| Bowl-Only Regressions | — | {len(sb_only_failures)} | `sandbox_fail - raw_fail` |",
-        f"| Total Duration (s) | {raw['elapsed_sec']:.2f} | {sb['elapsed_sec']:.2f} | {f'{ratio:.2f}x' if ratio is not None else 'N/A'} |",
+        "| Metric | Bowl Sandbox (rootfs) |",
+        "| :--- | ---: |",
+        f"| Total Scripts | {t['scripts']} |",
+        f"| Assertions Passed | {t['passed']} |",
+        f"| Assertions Failed | {t['failed']} |",
+        f"| Assertions Skipped | {t['skipped']} |",
+        f"| Assertions Todo | {t['todo']} |",
+        f"| Exit Code | {sb['exit_code']} |",
+        f"| Total Duration (s) | {sb['elapsed_sec']:.2f} |",
         "",
         "### Per-Group Breakdown",
         "",
-        "| POSIX Group | Scripts | Raw Pass | Raw Fail | Raw Skip | Sandbox Pass | Sandbox Fail | Sandbox Skip | Bowl-Only Fails |",
-        "| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+        "| POSIX Group | Scripts | Pass | Fail | Skip | Todo |",
+        "| :--- | ---: | ---: | ---: | ---: | ---: |",
     ]
-    for r in group_rows:
+    for grp, g in sb["groups"].items():
         lines.append(
-            f"| `{r['group']}` | {r['scripts']} | {r['raw_passed']} | {r['raw_failed']} | {r['raw_skipped']} "
-            f"| {r['sandbox_passed']} | {r['sandbox_failed']} | {r['sandbox_skipped']} | {len(r['sandbox_only_failures'])} |"
+            f"| `{grp}` | {g['scripts']} | {g['passed']} | {g['failed']} | {g['skipped']} | {g['todo']} |"
         )
 
-    if sb_only_failures:
-        lines.extend(["", "### Bowl-Only Failing Assertions", ""])
-        for fid in sb_only_failures[:50]:
+    failed_ids = sb["failed_ids"]
+    if failed_ids:
+        lines.extend(["", "### Failing Assertions", ""])
+        for fid in failed_ids[:50]:
             lines.append(f"- `{fid}`")
-        if len(sb_only_failures) > 50:
-            lines.append(f"- ... ({len(sb_only_failures) - 50} more in `pjdfstest.json`)")
+        if len(failed_ids) > 50:
+            lines.append(f"- ... ({len(failed_ids) - 50} more in `pjdfstest.json`)")
     lines.append("")
 
     return summary, "\n".join(lines)
@@ -183,15 +141,12 @@ def build_report(raw: dict, sb: dict) -> tuple[dict, str]:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Parse pjdfstest TAP results.")
-    parser.add_argument("--raw", required=True, type=Path)
     parser.add_argument("--sandbox", required=True, type=Path)
     parser.add_argument("--out-json", required=True, type=Path)
     parser.add_argument("--out-md", required=True, type=Path)
     args = parser.parse_args()
 
-    raw = parse_tap(args.raw)
-    sb = parse_tap(args.sandbox)
-    summary, md = build_report(raw, sb)
+    summary, md = build_report(parse_tap(args.sandbox))
 
     args.out_json.parent.mkdir(parents=True, exist_ok=True)
     args.out_json.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")

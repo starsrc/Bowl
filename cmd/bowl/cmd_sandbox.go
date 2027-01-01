@@ -141,8 +141,12 @@ func (a *app) newSandboxCmd() *cobra.Command {
 				return err
 			}
 			if !a.quiet && resp.Stderr != "" {
-				_, err = io.WriteString(a.deps.stderr, resp.Stderr)
-				return err
+				if _, err := io.WriteString(a.deps.stderr, resp.Stderr); err != nil {
+					return err
+				}
+			}
+			if resp.ExitCode != 0 {
+				return exitCodeErr{code: resp.ExitCode}
 			}
 			return nil
 		}),

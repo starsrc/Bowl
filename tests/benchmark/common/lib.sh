@@ -6,38 +6,38 @@ BENCH_ROOT_DIR="$(cd "${BENCH_COMMON_DIR}/.." && pwd)"
 BOWL_REPO_ROOT="$(cd "${BENCH_ROOT_DIR}/../.." && pwd)"
 
 export BENCH_DATA_DIR="${BENCH_DATA_DIR:-/mnt/bench-data}"
-export BENCH_RAW_DIR="${BENCH_RAW_DIR:-${BENCH_DATA_DIR}/raw-work}"
 export BOWL_DATA_DIR="${BOWL_DATA_DIR:-${BENCH_DATA_DIR}/bowl-data}"
 export BENCH_RESULTS_DIR="${BENCH_RESULTS_DIR:-${BENCH_DATA_DIR}/results}"
-export BENCH_VOLUMES_ENV="${BENCH_VOLUMES_ENV:-${BENCH_DATA_DIR}/volumes.env}"
 export BOWL_SOCK="${BOWL_SOCK:-/tmp/bowl/bowld.sock}"
 export BOWL_DATABASE_URL="${BOWL_DATABASE_URL:-postgres://postgres:postgres@127.0.0.1:5432/bowl?sslmode=disable}"
 
+export BENCH_ENV_NAME="${BENCH_ENV_NAME:-bench}"
+export BENCH_ENV_VERSION="${BENCH_ENV_VERSION:-v1}"
+export BENCH_AGENT_LAYER_REF="${BENCH_AGENT_LAYER_REF:-local://bowl-agent:v1}"
+
 export BENCH_SB_VCPU="${BENCH_SB_VCPU:-8}"
 export BENCH_SB_MEM_MIB="${BENCH_SB_MEM_MIB:-16384}"
-export BENCH_RAW_CPUS="${BENCH_RAW_CPUS:-0-7}"
+export BENCH_SB_ROOTFS_SIZE_BYTES="${BENCH_SB_ROOTFS_SIZE_BYTES:-68719476736}"
+export BENCH_SB_TIMEOUT_SEC="${BENCH_SB_TIMEOUT_SEC:-3600}"
+
+export BOWL_SANDBOX_MAX_NBD_DEVICES="${BOWL_SANDBOX_MAX_NBD_DEVICES:-64}"
+export BOWL_BUILD_VCPU="${BOWL_BUILD_VCPU:-4}"
+export BOWL_BUILD_MEM_MIB="${BOWL_BUILD_MEM_MIB:-2048}"
+export BOWL_BUILD_ROOTFS_SIZE_BYTES="${BOWL_BUILD_ROOTFS_SIZE_BYTES:-8589934592}"
+export BOWL_BUILD_TIMEOUT_SEC="${BOWL_BUILD_TIMEOUT_SEC:-900}"
+export BOWL_SANDBOX_MAX_TIMEOUT_SEC="${BOWL_SANDBOX_MAX_TIMEOUT_SEC:-7200}"
 
 export BOWL_BIN="${BOWL_BIN:-${BOWL_REPO_ROOT}/bin/bowl}"
 export BOWLD_BIN="${BOWLD_BIN:-${BOWL_REPO_ROOT}/bin/bowld}"
 export BOWL_AGENT_BIN="${BOWL_AGENT_BIN:-${BOWL_REPO_ROOT}/bin/bowl-agent}"
 export FIRECRACKER_BIN="${FIRECRACKER_BIN:-/usr/local/bin/firecracker}"
 export BOWL_KERNEL_IMAGE="${BOWL_KERNEL_IMAGE:-/var/lib/bowl-bench/vmlinux}"
-export BOWL_KERNEL_BOOT_ARGS="${BOWL_KERNEL_BOOT_ARGS:-console=ttyS0 reboot=k panic=1 pci=off root=/dev/vda rw init=/usr/local/bin/bowl-init}"
 export BOWLD_LOG_FILE="${BOWLD_LOG_FILE:-/tmp/bowl/bowld.log}"
 export BOWLD_PID_FILE="${BOWLD_PID_FILE:-/tmp/bowl/bowld.pid}"
-export BOWLD_MODE_FILE="${BOWLD_MODE_FILE:-/tmp/bowl/bowld.mode}"
-export BOWL_VHOSTBLK_NUM_QUEUES="${BOWL_VHOSTBLK_NUM_QUEUES:-1}"
-export BOWL_VHOSTBLK_MAX_QUEUE_SIZE="${BOWL_VHOSTBLK_MAX_QUEUE_SIZE:-256}"
-export BOWL_VOLUME_MAX_BYTES="${BOWL_VOLUME_MAX_BYTES:-68719476736}"
-export BOWL_VOLUME_BLOCK_DIRECT_IO="${BOWL_VOLUME_BLOCK_DIRECT_IO:-false}"
 export BENCH_BOWLD_NUMA_NODE="${BENCH_BOWLD_NUMA_NODE:-0}"
 export BOWL_ADMIN_ADDR="${BOWL_ADMIN_ADDR-127.0.0.1:9090}"
 export BOWL_LOG_LEVEL="${BOWL_LOG_LEVEL:-info}"
 export BOWL_LOG_FORMAT="${BOWL_LOG_FORMAT:-json}"
-export BENCH_OBS_FLIGHT="${BENCH_OBS_FLIGHT:-0}"
-export BOWL_VOLUME_BLOCK_FLUSH_THRESHOLD_BYTES="${BOWL_VOLUME_BLOCK_FLUSH_THRESHOLD_BYTES-}"
-export BOWL_VOLUME_BLOCK_FLUSH_MIN_INTERVAL="${BOWL_VOLUME_BLOCK_FLUSH_MIN_INTERVAL-}"
-export BOWL_VOLUME_PENDING_DELETE_GRACE="${BOWL_VOLUME_PENDING_DELETE_GRACE-}"
 
 log_info() {
   printf '[%s] [INFO] %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" >&2
@@ -51,64 +51,36 @@ bowl_cmd() {
   "${BOWL_BIN}" --config "" --socket "${BOWL_SOCK}" "$@"
 }
 
-load_volumes_env() {
-  if [[ ! -f "${BENCH_VOLUMES_ENV}" ]]; then
-    log_err "volumes env file not found: ${BENCH_VOLUMES_ENV} (run tests/benchmark/common/prepare_volumes.sh first)"
-    return 1
-  fi
-  # shellcheck disable=SC1090
-  source "${BENCH_VOLUMES_ENV}"
-  if [[ -z "${BENCH_BASE_VOL_ID:-}" ]]; then
-    log_err "BENCH_BASE_VOL_ID missing in ${BENCH_VOLUMES_ENV}"
-    return 1
-  fi
-  export BENCH_BASE_VOL_ID
-}
-
-verify_bowld_firecracker() {
-  local health_json driver db_status
+verify_bowld_health() {
+  local health_json status
   health_json="$(bowl_cmd --json health 2>/dev/null)" || return 1
-  driver="$(printf '%s' "${health_json}" | jq -r '.driver // empty')"
-  db_status="$(printf '%s' "${health_json}" | jq -r '.database // empty')"
-  if [[ "${driver}" != "firecracker" ]]; then
-    log_err "bowld health reports driver='${driver}' (expected 'firecracker'): ${health_json}"
-    return 1
-  fi
-  if [[ "${db_status}" != "ok" && "${db_status}" != "healthy" && -n "${db_status}" ]]; then
-    log_info "bowld health database status: ${db_status}"
-  fi
-  return 0
+  status="$(printf '%s' "${health_json}" | jq -r '.status // empty')"
+  [[ "${status}" == "ok" ]]
 }
 
-normalize_bool() {
-  case "${1:-}" in
-    1|true|TRUE|True|yes|YES|on|ON) printf 'true\n' ;;
-    *) printf 'false\n' ;;
-  esac
-}
-
-detect_mpi_flags() {
-  if command -v mpirun >/dev/null 2>&1 && mpirun --version 2>&1 | grep -qE 'Open MPI\) [5-9]\.'; then
-    printf '%s\n' '--allow-run-as-root --oversubscribe --mca btl self,sm,tcp --mca btl_tcp_if_include lo'
-  else
-    printf '%s\n' '--allow-run-as-root --oversubscribe --mca btl self,vader,tcp --mca oob_tcp_if_include lo --mca btl_tcp_if_include lo'
+stop_bowld() {
+  local pid=""
+  if [[ -f "${BOWLD_PID_FILE}" ]]; then
+    pid="$(tr -d '[:space:]' < "${BOWLD_PID_FILE}" 2>/dev/null || true)"
   fi
+  if [[ -n "${pid}" ]] && kill -0 "${pid}" 2>/dev/null; then
+    log_info "stopping bowld (pid=${pid})"
+    kill -TERM "${pid}" 2>/dev/null || true
+    local i
+    for i in $(seq 1 50); do
+      kill -0 "${pid}" 2>/dev/null || break
+      sleep 0.2
+    done
+    if kill -0 "${pid}" 2>/dev/null; then
+      kill -KILL "${pid}" 2>/dev/null || true
+    fi
+  fi
+  rm -f "${BOWLD_PID_FILE}" "${BOWL_SOCK}"
 }
 
 ensure_bowld_running() {
-  local want_direct want_flight desired_mode current_mode=""
-  want_direct="$(normalize_bool "${BOWL_VOLUME_BLOCK_DIRECT_IO}")"
-  want_flight="$(normalize_bool "${BENCH_OBS_FLIGHT:-0}")"
-  desired_mode="block_direct_io=${want_direct},admin_addr=${BOWL_ADMIN_ADDR},flight_recorder=${want_flight},flush_threshold=${BOWL_VOLUME_BLOCK_FLUSH_THRESHOLD_BYTES:-default},flush_interval=${BOWL_VOLUME_BLOCK_FLUSH_MIN_INTERVAL:-default},delete_grace=${BOWL_VOLUME_PENDING_DELETE_GRACE:-default}"
-  if [[ -f "${BOWLD_MODE_FILE}" ]]; then
-    current_mode="$(tr -d '[:space:]' < "${BOWLD_MODE_FILE}" 2>/dev/null || true)"
-  fi
-
-  if [[ -S "${BOWL_SOCK}" ]] && verify_bowld_firecracker >/dev/null 2>&1; then
-    if [[ "${current_mode}" == "${desired_mode}" ]]; then
-      return 0
-    fi
-    log_info "restarting bowld to switch mode (${current_mode:-unknown} -> ${desired_mode})"
+  if [[ -S "${BOWL_SOCK}" ]] && verify_bowld_health; then
+    return 0
   fi
 
   if [[ ! -x "${BOWLD_BIN}" ]]; then
@@ -124,8 +96,24 @@ ensure_bowld_running() {
     return 1
   fi
   if [[ ! -e /dev/kvm ]]; then
-    log_err "/dev/kvm is missing; Firecracker sandboxes require KVM hardware virtualization"
+    log_err "/dev/kvm is missing; Firecracker sandboxes require KVM"
     return 1
+  fi
+
+  local last_nbd="/dev/nbd$((BOWL_SANDBOX_MAX_NBD_DEVICES - 1))"
+  if [[ ! -e /dev/nbd0 ]]; then
+    modprobe nbd "nbds_max=${BOWL_SANDBOX_MAX_NBD_DEVICES}"
+  fi
+  if [[ ! -e /dev/nbd0 || ! -e "${last_nbd}" ]]; then
+    log_err "NBD devices /dev/nbd0..${last_nbd} unavailable (run: modprobe nbd nbds_max=${BOWL_SANDBOX_MAX_NBD_DEVICES})"
+    return 1
+  fi
+  if [[ ! -e /dev/net/tun ]]; then
+    log_err "/dev/net/tun is missing; sandbox networking requires TUN/TAP"
+    return 1
+  fi
+  if [[ "$(cat /proc/sys/net/ipv4/ip_forward 2>/dev/null || echo 0)" != "1" ]]; then
+    sysctl -w net.ipv4.ip_forward=1 >/dev/null
   fi
 
   mkdir -p "$(dirname "${BOWL_SOCK}")" "$(dirname "${BOWLD_LOG_FILE}")" "${BOWL_DATA_DIR}"
@@ -136,34 +124,20 @@ ensure_bowld_running() {
     --database-url "${BOWL_DATABASE_URL}"
     --data-dir "${BOWL_DATA_DIR}"
     --unix-socket "${BOWL_SOCK}"
-    --driver firecracker
-    --firecracker-bin "${FIRECRACKER_BIN}"
-    --kernel-image "${BOWL_KERNEL_IMAGE}"
-    --kernel-boot-args "${BOWL_KERNEL_BOOT_ARGS}"
-    --disable-egress
-    --volume-default-max-bytes "${BOWL_VOLUME_MAX_BYTES}"
-    --vhostblk-num-queues "${BOWL_VHOSTBLK_NUM_QUEUES}"
-    --vhostblk-max-queue-size "${BOWL_VHOSTBLK_MAX_QUEUE_SIZE}"
+    --sandbox-firecracker-bin "${FIRECRACKER_BIN}"
+    --sandbox-kernel-image-path "${BOWL_KERNEL_IMAGE}"
+    --sandbox-agent-layer-ref "${BENCH_AGENT_LAYER_REF}"
+    --sandbox-max-nbd-devices "${BOWL_SANDBOX_MAX_NBD_DEVICES}"
+    --sandbox-default-vcpu "${BOWL_BUILD_VCPU}"
+    --sandbox-default-memory-mb "${BOWL_BUILD_MEM_MIB}"
+    --sandbox-default-rootfs-size-bytes "${BOWL_BUILD_ROOTFS_SIZE_BYTES}"
+    --sandbox-default-timeout-sec "${BOWL_BUILD_TIMEOUT_SEC}"
+    --sandbox-max-timeout-sec "${BOWL_SANDBOX_MAX_TIMEOUT_SEC}"
     --log-level "${BOWL_LOG_LEVEL}"
     --log-format "${BOWL_LOG_FORMAT}"
   )
-  if [[ "${want_direct}" == "true" ]]; then
-    bowld_args+=(--volume-block-direct-io)
-  fi
-  if [[ -n "${BOWL_VOLUME_BLOCK_FLUSH_THRESHOLD_BYTES:-}" ]]; then
-    bowld_args+=(--volume-block-flush-threshold-bytes "${BOWL_VOLUME_BLOCK_FLUSH_THRESHOLD_BYTES}")
-  fi
-  if [[ -n "${BOWL_VOLUME_BLOCK_FLUSH_MIN_INTERVAL:-}" ]]; then
-    bowld_args+=(--volume-block-flush-min-interval "${BOWL_VOLUME_BLOCK_FLUSH_MIN_INTERVAL}")
-  fi
-  if [[ -n "${BOWL_VOLUME_PENDING_DELETE_GRACE:-}" ]]; then
-    bowld_args+=(--volume-pending-delete-grace "${BOWL_VOLUME_PENDING_DELETE_GRACE}")
-  fi
   if [[ -n "${BOWL_ADMIN_ADDR}" ]]; then
     bowld_args+=(--observability-admin-addr "${BOWL_ADMIN_ADDR}")
-  fi
-  if [[ "${want_flight}" == "true" ]]; then
-    bowld_args+=(--observability-flight-recorder-enabled)
   fi
 
   local numa_prefix=()
@@ -171,168 +145,74 @@ ensure_bowld_running() {
   if [[ -n "${BENCH_BOWLD_NUMA_NODE}" && "${BENCH_BOWLD_NUMA_NODE}" != "none" ]] && command -v numactl >/dev/null 2>&1; then
     local numa_nodes
     numa_nodes="$(lscpu 2>/dev/null | awk -F: '/NUMA node\(s\)/ {gsub(/[^0-9]/,"",$2); print $2; exit}' || true)"
-    if [[ -z "${numa_nodes}" ]]; then
-      numa_nodes="$(find /sys/devices/system/node -maxdepth 1 -type d -name 'node[0-9]*' 2>/dev/null | wc -l | tr -d '[:space:]' || echo 0)"
-    fi
     if [[ -n "${numa_nodes}" && "${numa_nodes}" -gt 1 && -d "/sys/devices/system/node/node${BENCH_BOWLD_NUMA_NODE}" ]]; then
       numa_prefix=(numactl "--cpunodebind=${BENCH_BOWLD_NUMA_NODE}" "--membind=${BENCH_BOWLD_NUMA_NODE}")
       numa_desc="node=${BENCH_BOWLD_NUMA_NODE}"
     fi
   fi
 
-  log_info "starting bowld (driver=firecracker, data_dir=${BOWL_DATA_DIR}, socket=${BOWL_SOCK}, ${desired_mode}, numa=${numa_desc})"
-  BOWL_VOLUME_BLOCK_DIRECT_IO="${want_direct}" \
-    nohup ${numa_prefix[@]+"${numa_prefix[@]}"} "${BOWLD_BIN}" "${bowld_args[@]}" \
+  log_info "starting bowld (data_dir=${BOWL_DATA_DIR}, socket=${BOWL_SOCK}, nbd=${BOWL_SANDBOX_MAX_NBD_DEVICES}, numa=${numa_desc})"
+  nohup ${numa_prefix[@]+"${numa_prefix[@]}"} "${BOWLD_BIN}" "${bowld_args[@]}" \
     >>"${BOWLD_LOG_FILE}" 2>&1 < /dev/null &
   local pid=$!
   printf '%s\n' "${pid}" > "${BOWLD_PID_FILE}"
-  printf '%s\n' "${desired_mode}" > "${BOWLD_MODE_FILE}"
 
   local i
   for i in $(seq 1 100); do
     if ! kill -0 "${pid}" 2>/dev/null; then
       log_err "bowld exited unexpectedly during startup; tail of ${BOWLD_LOG_FILE}:"
       tail -n 40 "${BOWLD_LOG_FILE}" >&2 || true
-      rm -f "${BOWLD_MODE_FILE}"
       return 1
     fi
-    if [[ -S "${BOWL_SOCK}" ]] && verify_bowld_firecracker; then
-      log_info "bowld ready (pid=${pid}, driver=firecracker, ${desired_mode}, numa=${numa_desc})"
+    if [[ -S "${BOWL_SOCK}" ]] && verify_bowld_health; then
+      log_info "bowld ready (pid=${pid}, numa=${numa_desc})"
       return 0
     fi
     sleep 0.2
   done
 
-  log_err "timed out waiting for bowld to become healthy; tail of ${BOWLD_LOG_FILE}:"
+  log_err "timed out waiting for bowld health; tail of ${BOWLD_LOG_FILE}:"
   tail -n 40 "${BOWLD_LOG_FILE}" >&2 || true
-  rm -f "${BOWLD_MODE_FILE}"
   return 1
 }
 
-stop_bowld() {
-  local pid=""
-  if [[ -f "${BOWLD_PID_FILE}" ]]; then
-    pid="$(cat "${BOWLD_PID_FILE}" 2>/dev/null || true)"
-  fi
-  if [[ -n "${pid}" ]] && kill -0 "${pid}" 2>/dev/null; then
-    log_info "stopping bowld (pid=${pid})"
-    kill -TERM "${pid}" 2>/dev/null || true
-    local i
-    for i in $(seq 1 50); do
-      if ! kill -0 "${pid}" 2>/dev/null; then
-        break
-      fi
-      sleep 0.2
-    done
-    if kill -0 "${pid}" 2>/dev/null; then
-      kill -KILL "${pid}" 2>/dev/null || true
-    fi
-  fi
-  rm -f "${BOWLD_PID_FILE}" "${BOWLD_MODE_FILE}" "${BOWL_SOCK}"
-}
-
-get_bowld_pid() {
-  local pid=""
-  if [[ -f "${BOWLD_PID_FILE}" ]]; then
-    pid="$(tr -d '[:space:]' < "${BOWLD_PID_FILE}" 2>/dev/null || true)"
-  fi
-  if [[ -n "${pid}" ]] && kill -0 "${pid}" 2>/dev/null; then
-    printf '%s\n' "${pid}"
-  fi
-}
-
-fetch_bowld_admin_endpoint() {
-  local path="$1"
-  local out_file="$2"
-  local method="${3:-GET}"
-  local max_time="${4:-10}"
-  if [[ -z "${BOWL_ADMIN_ADDR:-}" ]]; then
+ensure_bench_env() {
+  if ! bowl_cmd env inspect "${BENCH_ENV_NAME}" "${BENCH_ENV_VERSION}" >/dev/null 2>&1; then
+    log_err "env ${BENCH_ENV_NAME}:${BENCH_ENV_VERSION} not found (run tests/benchmark/common/prepare_env.sh first)"
     return 1
   fi
-  mkdir -p "$(dirname "${out_file}")"
-  local tmp_file="${out_file}.tmp"
-  local rc=0
-  if [[ "${BOWL_ADMIN_ADDR}" == unix://* ]]; then
-    local sock_path="${BOWL_ADMIN_ADDR#unix://}"
-    curl -fsS -X "${method}" --max-time "${max_time}" --unix-socket "${sock_path}" "http://localhost${path}" -o "${tmp_file}" 2>/dev/null || rc=$?
-  else
-    curl -fsS -X "${method}" --max-time "${max_time}" "http://${BOWL_ADMIN_ADDR}${path}" -o "${tmp_file}" 2>/dev/null || rc=$?
-  fi
-  if [[ "${rc}" -eq 0 && -s "${tmp_file}" ]]; then
-    mv "${tmp_file}" "${out_file}"
-    return 0
-  fi
-  rm -f "${tmp_file}" "${out_file}"
-  return "${rc:-1}"
 }
 
-fetch_bowld_metrics() {
-  local out_file="$1"
-  if [[ -z "${BOWL_ADMIN_ADDR:-}" ]]; then
-    return 0
-  fi
-  local rc=0
-  fetch_bowld_admin_endpoint "/metrics" "${out_file}" "GET" 5 || rc=$?
-  if [[ "${rc}" -ne 0 ]]; then
-    log_info "skipping bowld metrics capture (admin_addr=${BOWL_ADMIN_ADDR} unreachable, curl exit=${rc})"
-  fi
-  return 0
+sb_create() {
+  local vcpu="${1:-${BENCH_SB_VCPU}}"
+  local mem_mib="${2:-${BENCH_SB_MEM_MIB}}"
+  local rootfs_bytes="${3:-${BENCH_SB_ROOTFS_SIZE_BYTES}}"
+  local timeout_sec="${4:-${BENCH_SB_TIMEOUT_SEC}}"
+  bowl_cmd -q sandbox create "${BENCH_ENV_NAME}:${BENCH_ENV_VERSION}" \
+    --vcpu "${vcpu}" \
+    --memory-mb "${mem_mib}" \
+    --rootfs-size "${rootfs_bytes}" \
+    --timeout "${timeout_sec}"
 }
 
-drop_caches_raw() {
-  sync
-  echo 3 > /proc/sys/vm/drop_caches
-  sleep 1
+sb_rm() {
+  local sb_id="${1:-}"
+  [[ -n "${sb_id}" ]] || return 0
+  bowl_cmd sandbox rm "${sb_id}" >/dev/null 2>&1 || true
 }
 
 sb_exec() {
   local sb_id="$1"
-  local shell_script="$2"
-  bowl_cmd sandbox exec "${sb_id}" --timeout 0 -- sh -c "${shell_script}" < /dev/null
+  local script="$2"
+  bowl_cmd sandbox exec "${sb_id}" --cmd "${script}" < /dev/null
 }
 
 drop_caches_sandbox() {
   local sb_id="$1"
-  # Strictly Guest first, Host second so Guest sync flushes into bowld before Host drops caches.
   sb_exec "${sb_id}" 'sync && echo 3 > /proc/sys/vm/drop_caches'
   sync
   echo 3 > /proc/sys/vm/drop_caches
   sleep 1
-}
-
-sb_create_from_base() {
-  local sb_id="$1"
-  local branch_name="$2"
-  local vcpu="${3:-${BENCH_SB_VCPU}}"
-  local mem_mib="${4:-${BENCH_SB_MEM_MIB}}"
-
-  if [[ -z "${BENCH_BASE_VOL_ID:-}" ]]; then
-    load_volumes_env
-  fi
-
-  bowl_cmd sandbox rm "${sb_id}" >/dev/null 2>&1 || true
-  bowl_cmd volume branch rm "${BENCH_BASE_VOL_ID}" "${branch_name}" >/dev/null 2>&1 || true
-
-  bowl_cmd volume branch create "${BENCH_BASE_VOL_ID}" "${branch_name}" main >/dev/null
-  bowl_cmd sandbox create \
-    --id "${sb_id}" \
-    --volume "${BENCH_BASE_VOL_ID}" \
-    --branch "${branch_name}" \
-    --vcpu "${vcpu}" \
-    --mem "${mem_mib}" >/dev/null
-}
-
-sb_cleanup() {
-  local sb_id="$1"
-  local vol_id="$2"
-  local branch_name="$3"
-
-  if [[ -n "${sb_id}" ]]; then
-    bowl_cmd sandbox rm "${sb_id}" >/dev/null 2>&1 || true
-  fi
-  if [[ -n "${vol_id}" && -n "${branch_name}" && "${branch_name}" != "main" ]]; then
-    bowl_cmd volume branch rm "${vol_id}" "${branch_name}" >/dev/null 2>&1 || true
-  fi
 }
 
 collect_machine_spec() {
@@ -390,7 +270,7 @@ collect_machine_spec() {
   q_pbs="$(cat "/sys/block/${data_dev_base}/queue/physical_block_size" 2>/dev/null || echo "n/a")"
   q_rot="$(cat "/sys/block/${data_dev_base}/queue/rotational" 2>/dev/null || echo "n/a")"
 
-  local fc_ver guest_kernel_str pg_ver go_ver bowl_sha fio_ver mdtest_ver jfs_ver pjdfs_sha prism_ver
+  local fc_ver guest_kernel_str pg_ver go_ver bowl_sha fio_ver mdtest_ver pjdfs_sha
   fc_ver="$("${FIRECRACKER_BIN}" --version 2>/dev/null | head -n1 || echo "unknown")"
   guest_kernel_str="$(strings "${BOWL_KERNEL_IMAGE}" 2>/dev/null | grep -m1 '^Linux version ' || echo "unknown")"
   pg_ver="$(psql "${BOWL_DATABASE_URL}" -Atc 'SHOW server_version;' 2>/dev/null || psql -U postgres -Atc 'SHOW server_version;' 2>/dev/null || echo "unknown")"
@@ -399,13 +279,7 @@ collect_machine_spec() {
   [[ -z "${bowl_sha}" ]] && bowl_sha="unknown"
   fio_ver="$(fio --version 2>/dev/null | head -n1 || echo "unknown")"
   mdtest_ver="$(mdtest -h 2>&1 | grep -m1 -E 'mdtest|IOR' || echo "ior-4.0.0")"
-  jfs_ver="$(juicefs --version 2>/dev/null | head -n1 || echo "unknown")"
   pjdfs_sha="$(git -C /opt/bench/pjdfstest rev-parse --short=12 HEAD 2>/dev/null || cat /opt/bench/pjdfstest/.bench_commit 2>/dev/null || echo "unknown")"
-  if [[ -x /opt/bench/prism-venv/bin/prism ]]; then
-    prism_ver="$(/opt/bench/prism-venv/bin/prism --version 2>/dev/null | head -n1 || echo "installed (version unknown)")"
-  else
-    prism_ver="not installed"
-  fi
 
   SPEC_PROVIDER="${provider}" \
   SPEC_REGION="${region}" \
@@ -439,9 +313,7 @@ collect_machine_spec() {
   SPEC_BOWL_SHA="${bowl_sha}" \
   SPEC_FIO_VER="${fio_ver}" \
   SPEC_MDTEST_VER="${mdtest_ver}" \
-  SPEC_JFS_VER="${jfs_ver}" \
   SPEC_PJDFS_SHA="${pjdfs_sha}" \
-  SPEC_PRISM_VER="${prism_ver}" \
   python3 - "${out_json}" "${out_md}" <<'PY'
 import datetime
 import json
@@ -457,6 +329,8 @@ def to_int(key, default=0):
 
 mem_gib = round(to_int("SPEC_MEM_TOTAL_KB") / (1024 * 1024), 2)
 disk_gib = round(to_int("SPEC_DATA_SIZE_BYTES") / (1024 ** 3), 2)
+rootfs_gib = round(to_int("BENCH_SB_ROOTFS_SIZE_BYTES", 68719476736) / (1024 ** 3), 2)
+env_ref = f"{e.get('BENCH_ENV_NAME', 'bench')}:{e.get('BENCH_ENV_VERSION', 'v1')}"
 
 spec = {
     "collected_at_utc": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -498,23 +372,18 @@ spec = {
         "postgres_version": e.get("SPEC_PG_VER", "unknown"),
         "firecracker_version": e.get("SPEC_FC_VER", "unknown"),
         "guest_kernel": e.get("SPEC_GUEST_KERNEL", "unknown"),
+        "env": env_ref,
+        "agent_layer_ref": e.get("BENCH_AGENT_LAYER_REF", "local://bowl-agent:v1"),
         "sandbox_vcpu": to_int("BENCH_SB_VCPU", 8),
         "sandbox_mem_mib": to_int("BENCH_SB_MEM_MIB", 16384),
-        "raw_pinned_cpus": e.get("BENCH_RAW_CPUS", "0-7"),
-        "vhostblk_num_queues": to_int("BOWL_VHOSTBLK_NUM_QUEUES", 1),
-        "vhostblk_max_queue_size": to_int("BOWL_VHOSTBLK_MAX_QUEUE_SIZE", 256),
-        "volume_default_max_bytes": to_int("BOWL_VOLUME_MAX_BYTES", 68719476736),
-        "volume_block_flush_threshold_bytes": e.get("BOWL_VOLUME_BLOCK_FLUSH_THRESHOLD_BYTES", "") or "default (67108864)",
-        "volume_block_flush_min_interval": e.get("BOWL_VOLUME_BLOCK_FLUSH_MIN_INTERVAL", "") or "default (10s)",
-        "volume_pending_delete_grace": e.get("BOWL_VOLUME_PENDING_DELETE_GRACE", "") or "default (30s)",
-        "flight_recorder_enabled": e.get("BENCH_OBS_FLIGHT", "0") in ("1", "true", "TRUE", "yes", "on"),
+        "sandbox_rootfs_size_bytes": to_int("BENCH_SB_ROOTFS_SIZE_BYTES", 68719476736),
+        "sandbox_timeout_sec": to_int("BENCH_SB_TIMEOUT_SEC", 3600),
+        "max_nbd_devices": to_int("BOWL_SANDBOX_MAX_NBD_DEVICES", 64),
     },
     "tools": {
         "fio": e.get("SPEC_FIO_VER", "unknown"),
         "mdtest": e.get("SPEC_MDTEST_VER", "unknown"),
-        "juicefs": e.get("SPEC_JFS_VER", "unknown"),
         "pjdfstest_commit": e.get("SPEC_PJDFS_SHA", "unknown"),
-        "prism": e.get("SPEC_PRISM_VER", "not installed"),
     },
 }
 
@@ -535,9 +404,8 @@ lines = [
     f"- **Block Queue**: scheduler=`{spec['storage']['queue_scheduler']}`, nr_requests=`{spec['storage']['queue_nr_requests']}`, read_ahead_kb=`{spec['storage']['queue_read_ahead_kb']}`, lbs=`{spec['storage']['logical_block_size']}`, pbs=`{spec['storage']['physical_block_size']}`, rotational=`{spec['storage']['rotational']}`",
     f"- **Bowl / Go / PostgreSQL**: commit `{spec['stack']['bowl_commit']}` / `{spec['stack']['go_version']}` / PostgreSQL `{spec['stack']['postgres_version']}`",
     f"- **Firecracker / Guest Kernel**: `{spec['stack']['firecracker_version']}` / `{spec['stack']['guest_kernel']}`",
-    f"- **Sandbox / Raw Parity Spec**: Sandbox `{spec['stack']['sandbox_vcpu']} vCPU / {spec['stack']['sandbox_mem_mib']} MiB RAM` (`vhost-user-blk` queues=`{spec['stack']['vhostblk_num_queues']}`, qsize=`{spec['stack']['vhostblk_max_queue_size']}`, volume=`64 GiB`) vs Raw Disk pinned to `taskset -c {spec['stack']['raw_pinned_cpus']}`",
-    f"- **Volume Flush / GC Config**: `block_flush_threshold_bytes={spec['stack']['volume_block_flush_threshold_bytes']}`, `block_flush_min_interval={spec['stack']['volume_block_flush_min_interval']}`, `pending_delete_grace={spec['stack']['volume_pending_delete_grace']}`, `flight_recorder={spec['stack']['flight_recorder_enabled']}`",
-    f"- **Benchmark Tools**: `{spec['tools']['fio']}`, `{spec['tools']['mdtest']}`, `{spec['tools']['juicefs']}`, `pjdfstest@{spec['tools']['pjdfstest_commit']}`, `prism={spec['tools']['prism']}`",
+    f"- **Sandbox Spec**: `{spec['stack']['sandbox_vcpu']} vCPU / {spec['stack']['sandbox_mem_mib']} MiB RAM / {rootfs_gib:g} GiB NBD+COWDisk` (env `{spec['stack']['env']}`, max_nbd=`{spec['stack']['max_nbd_devices']}`)",
+    f"- **Benchmark Tools**: `{spec['tools']['fio']}`, `{spec['tools']['mdtest']}`, `pjdfstest@{spec['tools']['pjdfstest_commit']}`",
     "",
 ]
 with open(out_md, "w", encoding="utf-8") as f:

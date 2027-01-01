@@ -9,13 +9,8 @@ GO_VERSION="${GO_VERSION:-1.26.5}"
 FIRECRACKER_VERSION="${FIRECRACKER_VERSION:-v1.11.0}"
 FIO_VERSION="${FIO_VERSION:-3.38}"
 IOR_VERSION="${IOR_VERSION:-4.0.0}"
-JUICEFS_VERSION="${JUICEFS_VERSION:-1.2.1}"
 PJDFSTEST_DIR="${PJDFSTEST_DIR:-/opt/bench/pjdfstest}"
 PJDFSTEST_REF="${PJDFSTEST_REF:-master}"
-PRISM_REF="${PRISM_REF:-1a215e48}"
-PRISM_SRC_DIR="${PRISM_SRC_DIR:-/opt/bench/prism-src}"
-PRISM_VENV_DIR="${PRISM_VENV_DIR:-/opt/bench/prism-venv}"
-PRISM_ENABLE_TORCH="${PRISM_ENABLE_TORCH:-1}"
 BENCH_DATA_DEV="${BENCH_DATA_DEV:-}"
 BENCH_MIN_DATA_DISK_BYTES="${BENCH_MIN_DATA_DISK_BYTES:-500000000000}"
 BENCH_USE_ROOT_FS="${BENCH_USE_ROOT_FS:-auto}"
@@ -34,6 +29,27 @@ check_kvm() {
   fi
   chmod 0666 /dev/kvm 2>/dev/null || true
   log_info "verified /dev/kvm present"
+}
+
+setup_kernel_runtime() {
+  local max_nbd="${BOWL_SANDBOX_MAX_NBD_DEVICES}"
+  local last_nbd="/dev/nbd$((max_nbd - 1))"
+  if [[ ! -e "${last_nbd}" ]]; then
+    if [[ -e /dev/nbd0 ]]; then
+      modprobe -r nbd 2>/dev/null || true
+    fi
+    modprobe nbd "nbds_max=${max_nbd}"
+  fi
+  if [[ ! -e /dev/nbd0 || ! -e "${last_nbd}" ]]; then
+    log_err "NBD devices /dev/nbd0..${last_nbd} unavailable after modprobe nbd nbds_max=${max_nbd}"
+    exit 1
+  fi
+  if [[ ! -e /dev/net/tun ]]; then
+    log_err "/dev/net/tun not found; Bowl sandbox networking requires TUN/TAP support"
+    exit 1
+  fi
+  sysctl -w net.ipv4.ip_forward=1 >/dev/null
+  log_info "verified kernel runtime: /dev/nbd0..${last_nbd}, /dev/net/tun, net.ipv4.ip_forward=1"
 }
 
 detect_data_disk() {
@@ -105,8 +121,8 @@ setup_data_disk() {
   fi
 
   chmod 0755 "${BENCH_DATA_DIR}"
-  mkdir -p "${BENCH_RAW_DIR}" "${BOWL_DATA_DIR}" "${BENCH_RESULTS_DIR}"
-  chmod 0755 "${BENCH_RAW_DIR}" "${BOWL_DATA_DIR}" "${BENCH_RESULTS_DIR}"
+  mkdir -p "${BOWL_DATA_DIR}" "${BENCH_RESULTS_DIR}"
+  chmod 0755 "${BOWL_DATA_DIR}" "${BENCH_RESULTS_DIR}"
 }
 
 tune_cpu_governor() {
@@ -125,7 +141,7 @@ install_apt_packages() {
   apt-get update -qq
   apt-get install -y -qq \
     build-essential autoconf automake libtool pkg-config git curl wget jq file ca-certificates \
-    python3 python3-venv perl libtest-harness-perl acl attr iproute2 util-linux procps \
+    python3 perl libtest-harness-perl acl attr iproute2 util-linux procps e2fsprogs kmod \
     openmpi-bin libopenmpi-dev libaio-dev liburing-dev libnuma-dev numactl zlib1g-dev \
     postgresql postgresql-client
 }
@@ -330,7 +346,7 @@ install_fio() {
 
 install_mdtest() {
   if command -v mdtest >/dev/null 2>&1; then
-    log_info "mdtest already installed ($(which mdtest))"
+    log_info "mdtest already installed ($(command -v mdtest))"
     return 0
   fi
   log_info "building ior-${IOR_VERSION} (mdtest)"
@@ -349,84 +365,10 @@ install_mdtest() {
   log_info "mdtest installed at $(command -v mdtest)"
 }
 
-install_juicefs() {
-  if command -v juicefs >/dev/null 2>&1 && juicefs --version | grep -q "${JUICEFS_VERSION}"; then
-    log_info "juicefs ${JUICEFS_VERSION} already installed"
-    return 0
-  fi
-  local arch jfs_arch
-  arch="$(uname -m)"
-  case "${arch}" in
-    x86_64) jfs_arch="amd64" ;;
-    aarch64|arm64) jfs_arch="arm64" ;;
-    *) log_err "unsupported arch for juicefs: ${arch}"; exit 1 ;;
-  esac
-  log_info "installing juicefs v${JUICEFS_VERSION} (${jfs_arch})"
-  local tmpdir
-  tmpdir="$(mktemp -d)"
-  curl -fsSL "https://github.com/juicedata/juicefs/releases/download/v${JUICEFS_VERSION}/juicefs-${JUICEFS_VERSION}-linux-${jfs_arch}.tar.gz" \
-    -o "${tmpdir}/jfs.tar.gz"
-  tar -xzf "${tmpdir}/jfs.tar.gz" -C "${tmpdir}"
-  install -m 0755 "${tmpdir}/juicefs" /usr/local/bin/juicefs
-  rm -rf "${tmpdir}"
-  juicefs --version
-}
-
-install_prism() {
-  local want_torch="${PRISM_ENABLE_TORCH}"
-  local installed_commit=""
-  if [[ -f "${PRISM_VENV_DIR}/.bench_commit" ]]; then
-    installed_commit="$(tr -d '[:space:]' < "${PRISM_VENV_DIR}/.bench_commit" 2>/dev/null || true)"
-  fi
-
-  local need_install=1
-  if [[ -x "${PRISM_VENV_DIR}/bin/prism" && -n "${installed_commit}" && "${installed_commit}" == "${PRISM_REF}"* ]]; then
-    if [[ "${want_torch}" != "1" ]] || "${PRISM_VENV_DIR}/bin/python" -c "import torch, numpy" >/dev/null 2>&1; then
-      need_install=0
-      log_info "prism already installed at ${PRISM_VENV_DIR} (commit ${installed_commit:0:12}, torch=${want_torch})"
-    fi
-  fi
-
-  if [[ "${need_install}" -eq 1 ]]; then
-    log_info "installing facebookresearch/prism@${PRISM_REF} into ${PRISM_VENV_DIR} (torch=${want_torch})"
-    mkdir -p "$(dirname "${PRISM_SRC_DIR}")" "$(dirname "${PRISM_VENV_DIR}")"
-    if [[ -d "${PRISM_SRC_DIR}/.git" ]]; then
-      git -C "${PRISM_SRC_DIR}" fetch --all --tags --quiet || true
-    else
-      rm -rf "${PRISM_SRC_DIR}"
-      git clone https://github.com/facebookresearch/prism.git "${PRISM_SRC_DIR}"
-    fi
-    git -C "${PRISM_SRC_DIR}" checkout --force "${PRISM_REF}"
-    local full_sha
-    full_sha="$(git -C "${PRISM_SRC_DIR}" rev-parse HEAD)"
-    printf '%s\n' "${full_sha}" > "${PRISM_SRC_DIR}/.bench_commit"
-
-    rm -rf "${PRISM_VENV_DIR}"
-    python3 -m venv "${PRISM_VENV_DIR}"
-    "${PRISM_VENV_DIR}/bin/pip" install --upgrade pip wheel >/dev/null
-
-    if [[ "${want_torch}" == "1" ]]; then
-      log_info "installing CPU-only PyTorch + numpy into ${PRISM_VENV_DIR}"
-      "${PRISM_VENV_DIR}/bin/pip" install --index-url https://download.pytorch.org/whl/cpu torch
-      "${PRISM_VENV_DIR}/bin/pip" install "${PRISM_SRC_DIR}[torch]"
-    else
-      "${PRISM_VENV_DIR}/bin/pip" install "${PRISM_SRC_DIR}"
-    fi
-
-    printf '%s\n' "${full_sha}" > "${PRISM_VENV_DIR}/.bench_commit"
-    chmod -R a+rX "${PRISM_VENV_DIR}"
-  fi
-
-  ln -sf "${PRISM_VENV_DIR}/bin/prism" /usr/local/bin/prism
-  "${PRISM_VENV_DIR}/bin/prism" --version
-  if [[ "${want_torch}" == "1" ]]; then
-    "${PRISM_VENV_DIR}/bin/python" -c "import torch, numpy; print('torch', torch.__version__, 'numpy', numpy.__version__)"
-  fi
-}
-
 main() {
   require_root
   check_kvm
+  setup_kernel_runtime
   setup_data_disk
   tune_cpu_governor
   install_apt_packages
@@ -436,8 +378,6 @@ main() {
   install_pjdfstest
   install_fio
   install_mdtest
-  install_juicefs
-  install_prism
   log_info "host setup complete"
 }
 

@@ -71,12 +71,9 @@ cmd_pull() {
   local rsync_excludes=()
   if [[ "${BENCH_PULL_ALL}" != "1" ]]; then
     rsync_excludes=(
-      --exclude 'obs/'
       --exclude 'raw/'
-      --exclude 'prism-report/'
-      --exclude 'OBS_REPORT.md'
     )
-    log "Pulling final results ${BENCH_HOST}:${REMOTE_RESULTS_DIR}/ -> ${dest_dir}/ (excluding obs/, raw/, prism-report/, OBS_REPORT.md; set BENCH_PULL_ALL=1 for all)..."
+    log "Pulling final results ${BENCH_HOST}:${REMOTE_RESULTS_DIR}/ -> ${dest_dir}/ (excluding raw/; set BENCH_PULL_ALL=1 for all)..."
   else
     log "Pulling ALL artifacts ${BENCH_HOST}:${REMOTE_RESULTS_DIR}/ -> ${dest_dir}/ ..."
   fi
@@ -93,7 +90,7 @@ Commands:
   run-remote "<cmd>"    Execute command over SSH inside ${REMOTE_REPO_DIR}
                         (set BENCH_PROXY_PORT=7897 to forward local HTTP proxy)
   pull [dest_dir]       Rsync final results from ${BENCH_HOST}:${REMOTE_RESULTS_DIR}/ -> local tests/benchmark/runs/
-                        (excludes obs/, raw/, prism-report/, OBS_REPORT.md; set BENCH_PULL_ALL=1 to pull everything)
+                        (excludes raw/; set BENCH_PULL_ALL=1 to pull everything)
 EOF
 }
 

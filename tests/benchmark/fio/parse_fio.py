@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Parse fio --output-format=json files and compare Raw Disk vs Bowl Sandbox."""
+"""Parse fio --output-format=json files from Bowl Sandbox."""
 
 from __future__ import annotations
 
@@ -22,8 +22,6 @@ JOB_SPECS = [
     ("rand_write_4k_fdatasync_lat", "Rand Write 4K Durable (O_DIRECT, QD1x1, prealloc, fdatasync=1)", "lat_sync", "write"),
     ("seq_write_1m_buf", "Seq Write 1M Buffered 32GiB (psync, 8j, 1-pass, end_fsync)", "bw", "write"),
     ("seq_read_1m_buf", "Seq Read 1M Buffered 32GiB (psync, 8j, 1-pass, cold)", "bw", "read"),
-    ("committed_seq_read_1m", "Committed Layer Seq Read 1M (O_DIRECT, QD32x8, 8GiB 1-pass, cold)", "bw", "read"),
-    ("committed_rand_read_4k_peak", "Committed Layer Rand Read 4K Peak (O_DIRECT, QD64x8, cold)", "iops", "read"),
 ]
 
 
@@ -56,15 +54,10 @@ def _extract_sync(section: dict) -> dict:
 
 
 def parse_job_file(path: Path) -> dict:
-    if not path.exists():
-        return {"skipped": True, "reason": "missing output file"}
     data = json.loads(path.read_text(encoding="utf-8"))
     if data.get("skipped"):
         return {"skipped": True, "reason": data.get("reason", "skipped")}
-    jobs = data.get("jobs") or []
-    if not jobs:
-        return {"skipped": True, "reason": "empty jobs array"}
-    j = jobs[0]
+    j = data["jobs"][0]
     read_m = _extract_dir(j.get("read", {}))
     write_m = _extract_dir(j.get("write", {}))
     sync_m = _extract_sync(j.get("sync", {}))
@@ -80,27 +73,16 @@ def parse_job_file(path: Path) -> dict:
     }
 
 
-def _fmt_ratio(sb_val: float, raw_val: float, pct: bool = True) -> str:
-    if raw_val <= 0:
-        return "N/A"
-    if pct:
-        return f"{(sb_val / raw_val) * 100.0:.1f}%"
-    return f"{sb_val / raw_val:.2f}x"
-
-
-def build_report(raw_dir: Path, sb_dir: Path) -> tuple[dict, str]:
+def build_report(sb_dir: Path) -> tuple[dict, str]:
     records = []
     for job_id, label, kind, direction in JOB_SPECS:
-        raw_m = parse_job_file(raw_dir / f"{job_id}.json")
-        sb_m = parse_job_file(sb_dir / f"{job_id}.json")
         records.append(
             {
                 "job": job_id,
                 "label": label,
                 "kind": kind,
                 "direction": direction,
-                "raw": raw_m,
-                "sandbox": sb_m,
+                "sandbox": parse_job_file(sb_dir / f"{job_id}.json"),
             }
         )
 
@@ -109,69 +91,53 @@ def build_report(raw_dir: Path, sb_dir: Path) -> tuple[dict, str]:
     md = [
         "## 2. Filesystem Performance Ceiling (`fio`)",
         "",
-        "> **Cache & Durability Note**: Raw Disk `O_DIRECT` hits physical ESSD directly. For fair physical-disk parity, the `fio` suite starts `bowld` with `--volume-block-direct-io` (`BOWL_VOLUME_BLOCK_DIRECT_IO=true`, production default `false`) so `CoWDevice` ephemeral `*.delta` bypasses the Host page cache via `O_DIRECT` and flushes on `VIRTIO_BLK_T_FLUSH` (`end_fsync=1` / `fdatasync=1`). Sequential throughput jobs run single-pass without `--time_based=1` to eliminate wrap-around cache hits and in-RAM overwrite coalescing; QD1 write jobs overwrite pre-written 1 GiB files (`--overwrite=1`) to isolate pure block overwrite + `fdatasync` latency from ext4 unwritten-extent journaling. Committed Layer read jobs run on a freshly booted `--ro` sandbox directly against `SharedImage` (`image-cache/*.meta` + `objectstore/*.data`). All read/mixed jobs drop **both** Guest and Host page caches prior to execution.",
+        "> Sequential throughput jobs run single-pass without `--time_based=1`; QD1 write jobs overwrite pre-written 1 GiB files (`--overwrite=1`). All jobs drop Guest and Host page caches prior to execution.",
         "",
         "### Throughput & Peak IOPS",
         "",
-        "| Workload | Raw MiB/s | Sandbox MiB/s | Sandbox/Raw | Raw IOPS | Sandbox IOPS | Sandbox/Raw | Raw P99 (µs) | Sandbox P99 (µs) |",
-        "| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+        "| Workload | MiB/s | IOPS | P99 (µs) |",
+        "| :--- | ---: | ---: | ---: |",
     ]
 
     for rec in records:
         if rec["kind"] not in ("bw", "iops"):
             continue
-        r, s, d = rec["raw"], rec["sandbox"], rec["direction"]
-        if r.get("skipped") or s.get("skipped"):
-            reason = s.get("reason") if s.get("skipped") else r.get("reason")
-            md.append(f"| {rec['label']} | SKIP | SKIP | {reason} | — | — | — | — | — |")
+        s, d = rec["sandbox"], rec["direction"]
+        if s.get("skipped"):
+            md.append(f"| {rec['label']} | SKIP ({s['reason']}) | — | — |")
             continue
         if d == "mixed":
-            r_bw, s_bw = r["total_bw_mib_s"], s["total_bw_mib_s"]
-            r_iops, s_iops = r["total_iops"], s["total_iops"]
-            r_p99 = max(r["read"]["clat_p99_us"], r["write"]["clat_p99_us"])
-            s_p99 = max(s["read"]["clat_p99_us"], s["write"]["clat_p99_us"])
+            bw, iops = s["total_bw_mib_s"], s["total_iops"]
+            p99 = max(s["read"]["clat_p99_us"], s["write"]["clat_p99_us"])
         else:
-            r_bw, s_bw = r[d]["bw_mib_s"], s[d]["bw_mib_s"]
-            r_iops, s_iops = r[d]["iops"], s[d]["iops"]
-            r_p99, s_p99 = r[d]["clat_p99_us"], s[d]["clat_p99_us"]
-        md.append(
-            f"| {rec['label']} | {r_bw:.2f} | {s_bw:.2f} | {_fmt_ratio(s_bw, r_bw)} "
-            f"| {r_iops:,.1f} | {s_iops:,.1f} | {_fmt_ratio(s_iops, r_iops)} "
-            f"| {r_p99:,.1f} | {s_p99:,.1f} |"
-        )
+            bw, iops, p99 = s[d]["bw_mib_s"], s[d]["iops"], s[d]["clat_p99_us"]
+        md.append(f"| {rec['label']} | {bw:.2f} | {iops:,.1f} | {p99:,.1f} |")
 
     md.extend(
         [
             "",
             "### Single-Stream QD1 4K Latency (`iodepth=1, numjobs=1`)",
             "",
-            "| Workload | Raw IOPS | Sandbox IOPS | Raw Mean (µs) | Sandbox Mean (µs) | Overhead | Raw P50 / P95 / P99 (µs) | Sandbox P50 / P95 / P99 (µs) |",
-            "| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+            "| Workload | IOPS | Mean (µs) | P50 / P95 / P99 (µs) |",
+            "| :--- | ---: | ---: | ---: |",
         ]
     )
 
     for rec in records:
         if rec["kind"] not in ("lat", "lat_sync"):
             continue
-        r, s, d = rec["raw"], rec["sandbox"], rec["direction"]
-        if r.get("skipped") or s.get("skipped"):
-            reason = s.get("reason") if s.get("skipped") else r.get("reason")
-            md.append(f"| {rec['label']} | SKIP | SKIP | — | — | {reason} | — | — |")
+        s, d = rec["sandbox"], rec["direction"]
+        if s.get("skipped"):
+            md.append(f"| {rec['label']} | SKIP ({s['reason']}) | — | — |")
             continue
-        r_iops, s_iops = r[d]["iops"], s[d]["iops"]
+        iops = s[d]["iops"]
         if rec["kind"] == "lat_sync":
-            r_mean = r[d]["clat_mean_us"] + r["sync"]["sync_mean_us"]
-            s_mean = s[d]["clat_mean_us"] + s["sync"]["sync_mean_us"]
-            r_pcts = f"{r['sync']['sync_p50_us']:.1f} / {r['sync']['sync_p95_us']:.1f} / {r['sync']['sync_p99_us']:.1f} (sync)"
-            s_pcts = f"{s['sync']['sync_p50_us']:.1f} / {s['sync']['sync_p95_us']:.1f} / {s['sync']['sync_p99_us']:.1f} (sync)"
+            mean = s[d]["clat_mean_us"] + s["sync"]["sync_mean_us"]
+            pcts = f"{s['sync']['sync_p50_us']:.1f} / {s['sync']['sync_p95_us']:.1f} / {s['sync']['sync_p99_us']:.1f} (sync)"
         else:
-            r_mean, s_mean = r[d]["clat_mean_us"], s[d]["clat_mean_us"]
-            r_pcts = f"{r[d]['clat_p50_us']:.1f} / {r[d]['clat_p95_us']:.1f} / {r[d]['clat_p99_us']:.1f}"
-            s_pcts = f"{s[d]['clat_p50_us']:.1f} / {s[d]['clat_p95_us']:.1f} / {s[d]['clat_p99_us']:.1f}"
-        md.append(
-            f"| {rec['label']} | {r_iops:,.1f} | {s_iops:,.1f} | {r_mean:,.2f} | {s_mean:,.2f} "
-            f"| {_fmt_ratio(s_mean, r_mean, pct=False)} | {r_pcts} | {s_pcts} |"
-        )
+            mean = s[d]["clat_mean_us"]
+            pcts = f"{s[d]['clat_p50_us']:.1f} / {s[d]['clat_p95_us']:.1f} / {s[d]['clat_p99_us']:.1f}"
+        md.append(f"| {rec['label']} | {iops:,.1f} | {mean:,.2f} | {pcts} |")
 
     md.append("")
     return summary, "\n".join(md)
@@ -179,13 +145,12 @@ def build_report(raw_dir: Path, sb_dir: Path) -> tuple[dict, str]:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Parse fio JSON outputs.")
-    parser.add_argument("--raw-dir", required=True, type=Path)
     parser.add_argument("--sandbox-dir", required=True, type=Path)
     parser.add_argument("--out-json", required=True, type=Path)
     parser.add_argument("--out-md", required=True, type=Path)
     args = parser.parse_args()
 
-    summary, md = build_report(args.raw_dir, args.sandbox_dir)
+    summary, md = build_report(args.sandbox_dir)
     args.out_json.parent.mkdir(parents=True, exist_ok=True)
     args.out_json.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
     args.out_md.write_text(md, encoding="utf-8")

@@ -284,3 +284,49 @@ func TestServeNBD_ConcurrentAndMergedReply(t *testing.T) {
 		t.Fatalf("write sizes = %v, want [%d %d]", rec.sizes, 16+BlockSize, 16+BlockSize)
 	}
 }
+
+func TestCOWDisk_ConcurrentNonBlockingIO(t *testing.T) {
+	data := bytes.Repeat([]byte{0x11}, 3*BlockSize)
+	base := &blockingReaderAt{
+		data:    data,
+		entered: make(chan struct{}),
+		release: make(chan struct{}),
+	}
+	d, err := openCOWDisk(base, int64(len(data)), filepath.Join(t.TempDir(), "rootfs.delta"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+
+	buf0 := make([]byte, BlockSize)
+	readErrCh := make(chan error, 1)
+	go func() { readErrCh <- d.ReadAt(buf0, 0) }()
+	<-base.entered
+
+	written := bytes.Repeat([]byte{0x5A}, BlockSize)
+	if err := d.WriteAt(written, BlockSize); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	if usage, err := d.DeltaUsageBytes(); err != nil || usage == 0 {
+		t.Fatalf("DeltaUsageBytes() = %d, %v; want > 0", usage, err)
+	}
+	got1 := make([]byte, BlockSize)
+	if err := d.ReadAt(got1, BlockSize); err != nil || !bytes.Equal(got1, written) {
+		t.Fatalf("ReadAt block 1 mismatch: err=%v", err)
+	}
+	if err := d.Discard(BlockSize, 2*BlockSize); err != nil {
+		t.Fatal(err)
+	}
+	got12 := make([]byte, 2*BlockSize)
+	if err := d.ReadAt(got12, BlockSize); err != nil || !bytes.Equal(got12, make([]byte, 2*BlockSize)) {
+		t.Fatalf("ReadAt after Discard expected zeros: err=%v", err)
+	}
+
+	close(base.release)
+	if err := <-readErrCh; err != nil || !bytes.Equal(buf0, data[:BlockSize]) {
+		t.Fatalf("ReadAt block 0 mismatch: err=%v", err)
+	}
+}

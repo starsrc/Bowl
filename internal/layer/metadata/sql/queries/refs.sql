@@ -1,27 +1,30 @@
 -- name: UpsertRef :exec
 INSERT INTO layer.refs (
     ref,
+    os,
+    arch,
     digest,
     updated_at_ns
 ) VALUES (
-    $1, $2, $3
+    $1, $2, $3, $4, $5
 )
-ON CONFLICT (ref) DO UPDATE
+ON CONFLICT (ref, os, arch) DO UPDATE
 SET digest = EXCLUDED.digest,
     updated_at_ns = EXCLUDED.updated_at_ns;
 
--- name: GetRef :one
-SELECT digest
+-- name: ListRefsByRef :many
+SELECT os, arch, digest
 FROM layer.refs
-WHERE ref = $1;
+WHERE ref = $1
+ORDER BY os ASC, arch ASC;
 
 -- name: ListRefs :many
-SELECT ref, digest
+SELECT DISTINCT ref, digest
 FROM layer.refs
 ORDER BY ref ASC;
 
 -- name: ListRefsByDigest :many
-SELECT ref
+SELECT DISTINCT ref
 FROM layer.refs
 WHERE digest = $1
 ORDER BY ref ASC;
@@ -31,6 +34,14 @@ SELECT COUNT(*)
 FROM layer.refs
 WHERE digest = $1;
 
--- name: DeleteRef :execrows
+-- name: DeleteRefByPlatform :execrows
+DELETE FROM layer.refs
+WHERE ref = $1 AND os = $2 AND arch = $3;
+
+-- name: DeleteRefAllPlatforms :execrows
 DELETE FROM layer.refs
 WHERE ref = $1;
+
+-- name: DeleteRefsByPrefix :execrows
+DELETE FROM layer.refs
+WHERE starts_with(ref, $1::text);

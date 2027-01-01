@@ -11,6 +11,8 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -106,6 +108,149 @@ func (l *vsockListener) Accept() (net.Conn, error) {
 func (l *vsockListener) Close() error   { return l.file.Close() }
 func (l *vsockListener) Addr() net.Addr { return l.addr }
 
+const (
+	buildBaseDir    = "/run/bowl-build"
+	buildDiffDir    = buildBaseDir + "/diff"
+	buildUpperDir   = buildDiffDir + "/upper"
+	buildWorkDir    = buildDiffDir + "/work"
+	buildMergedDir  = buildBaseDir + "/merged"
+	buildResolvHost = buildBaseDir + "/resolv.conf"
+)
+
+type buildEnv struct {
+	resolvTarget      string
+	submounts         []string
+	resolvPlaceholder bool
+}
+
+func setupBuildEnv() (*buildEnv, error) {
+	for _, dir := range []string{buildDiffDir, buildMergedDir} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return nil, fmt.Errorf("bowl-agent: mkdir %s: %w", dir, err)
+		}
+	}
+	if err := unix.Mount("/dev/vdb", buildDiffDir, "ext4", 0, ""); err != nil {
+		return nil, fmt.Errorf("bowl-agent: mount /dev/vdb: %w", err)
+	}
+	for _, dir := range []string{buildUpperDir, buildWorkDir} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return nil, fmt.Errorf("bowl-agent: mkdir %s: %w", dir, err)
+		}
+	}
+	opts := fmt.Sprintf("lowerdir=/,upperdir=%s,workdir=%s,redirect_dir=off,metacopy=off,index=off", buildUpperDir, buildWorkDir)
+	if err := unix.Mount("overlay", buildMergedDir, "overlay", 0, opts); err != nil {
+		return nil, fmt.Errorf("bowl-agent: mount overlay: %w", err)
+	}
+
+	b := &buildEnv{resolvTarget: filepath.Join(buildMergedDir, "etc/resolv.conf")}
+	for _, p := range []string{"/proc", "/sys", "/dev", "/dev/pts", "/dev/shm"} {
+		target := filepath.Join(buildMergedDir, p)
+		if err := os.MkdirAll(target, 0o755); err != nil {
+			return nil, fmt.Errorf("bowl-agent: mkdir %s: %w", target, err)
+		}
+		if err := unix.Mount(p, target, "", unix.MS_BIND, ""); err != nil {
+			return nil, fmt.Errorf("bowl-agent: bind mount %s: %w", target, err)
+		}
+		b.submounts = append(b.submounts, target)
+	}
+	for _, t := range []struct {
+		rel  string
+		data string
+	}{
+		{"tmp", "mode=1777"},
+		{"run", "mode=0755"},
+	} {
+		target := filepath.Join(buildMergedDir, t.rel)
+		if err := os.MkdirAll(target, 0o755); err != nil {
+			return nil, fmt.Errorf("bowl-agent: mkdir %s: %w", target, err)
+		}
+		if err := unix.Mount("tmpfs", target, "tmpfs", 0, t.data); err != nil {
+			return nil, fmt.Errorf("bowl-agent: mount tmpfs %s: %w", target, err)
+		}
+		b.submounts = append(b.submounts, target)
+	}
+	return b, nil
+}
+
+func (b *buildEnv) writeResolvConf(content string) error {
+	if err := os.WriteFile(buildResolvHost, []byte(content), 0o644); err != nil {
+		return fmt.Errorf("bowl-agent: write build resolv.conf: %w", err)
+	}
+	fi, err := os.Lstat(b.resolvTarget)
+	if errors.Is(err, os.ErrNotExist) {
+		if err := os.MkdirAll(filepath.Dir(b.resolvTarget), 0o755); err != nil {
+			return fmt.Errorf("bowl-agent: mkdir resolv parent: %w", err)
+		}
+		if err := os.WriteFile(b.resolvTarget, nil, 0o644); err != nil {
+			return fmt.Errorf("bowl-agent: create resolv placeholder: %w", err)
+		}
+		b.resolvPlaceholder = true
+	} else if err != nil {
+		return fmt.Errorf("bowl-agent: lstat resolv.conf: %w", err)
+	} else if fi.Mode()&os.ModeSymlink != 0 {
+		link, err := os.Readlink(b.resolvTarget)
+		if err != nil {
+			return fmt.Errorf("bowl-agent: readlink resolv.conf: %w", err)
+		}
+		resolved := filepath.Join(filepath.Dir(b.resolvTarget), link)
+		if filepath.IsAbs(link) {
+			resolved = filepath.Join(buildMergedDir, link)
+		}
+		if !strings.HasPrefix(resolved, buildMergedDir+"/") {
+			return fmt.Errorf("bowl-agent: resolv.conf symlink escapes root: %s", link)
+		}
+		b.resolvTarget = resolved
+		if _, err := os.Lstat(resolved); errors.Is(err, os.ErrNotExist) {
+			if err := os.MkdirAll(filepath.Dir(resolved), 0o755); err != nil {
+				return fmt.Errorf("bowl-agent: mkdir resolv target parent: %w", err)
+			}
+			if err := os.WriteFile(resolved, nil, 0o644); err != nil {
+				return fmt.Errorf("bowl-agent: create resolv target: %w", err)
+			}
+			if !strings.HasPrefix(resolved, filepath.Join(buildMergedDir, "run")+"/") &&
+				!strings.HasPrefix(resolved, filepath.Join(buildMergedDir, "tmp")+"/") {
+				b.resolvPlaceholder = true
+			}
+		} else if err != nil {
+			return fmt.Errorf("bowl-agent: lstat resolv target: %w", err)
+		}
+	}
+	if err := unix.Mount(buildResolvHost, b.resolvTarget, "", unix.MS_BIND, ""); err != nil {
+		return fmt.Errorf("bowl-agent: bind mount resolv.conf: %w", err)
+	}
+	if err := unix.Mount("", b.resolvTarget, "", unix.MS_BIND|unix.MS_REMOUNT|unix.MS_RDONLY, ""); err != nil {
+		return fmt.Errorf("bowl-agent: remount ro resolv.conf: %w", err)
+	}
+	b.submounts = append(b.submounts, b.resolvTarget)
+	return nil
+}
+
+func (b *buildEnv) cleanup() error {
+	for i := len(b.submounts) - 1; i >= 0; i-- {
+		if err := unix.Unmount(b.submounts[i], 0); err != nil {
+			return fmt.Errorf("bowl-agent: unmount %s: %w", b.submounts[i], err)
+		}
+	}
+	if err := unix.Unmount(buildMergedDir, 0); err != nil {
+		return fmt.Errorf("bowl-agent: unmount merged: %w", err)
+	}
+	if b.resolvPlaceholder {
+		if rel, err := filepath.Rel(buildMergedDir, b.resolvTarget); err == nil {
+			p := filepath.Join(buildUpperDir, rel)
+			_ = os.Remove(p)
+			for dir := filepath.Dir(p); dir != buildUpperDir; dir = filepath.Dir(dir) {
+				if os.Remove(dir) != nil {
+					break
+				}
+			}
+		}
+	}
+	if err := unix.Unmount(buildDiffDir, 0); err != nil {
+		return fmt.Errorf("bowl-agent: unmount diff: %w", err)
+	}
+	return nil
+}
+
 func main() {
 	mounts := []struct {
 		target string
@@ -196,6 +341,20 @@ func main() {
 	ag := newAgent()
 	ag.workloadCgroupFD = cgFD
 	ag.reaper = reaper
+
+	cmdline, err := os.ReadFile("/proc/cmdline")
+	if err != nil {
+		log.Fatalf("bowl-agent: read /proc/cmdline: %v", err)
+	}
+	if slices.Contains(strings.Fields(string(cmdline)), "bowl.mode=build") {
+		be, err := setupBuildEnv()
+		if err != nil {
+			log.Fatalf("bowl-agent: setup build env: %v", err)
+		}
+		ag.buildRoot = buildMergedDir
+		ag.writeResolvConf = be.writeResolvConf
+		ag.onShutdown = be.cleanup
+	}
 
 	srv := &http.Server{Handler: ag.handler()}
 	go func() {

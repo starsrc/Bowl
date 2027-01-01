@@ -94,16 +94,25 @@ const deleteVersions = `-- name: DeleteVersions :many
 DELETE FROM env.versions
 WHERE env_name = $1
   AND ($2::TEXT = '' OR version = $2)
+  AND ($3::TEXT = '' OR os = $3)
+  AND ($4::TEXT = '' OR arch = $4)
 RETURNING ext4_meta_extents
 `
 
 type DeleteVersionsParams struct {
 	EnvName string
 	Version string
+	Os      string
+	Arch    string
 }
 
 func (q *Queries) DeleteVersions(ctx context.Context, arg DeleteVersionsParams) ([][]byte, error) {
-	rows, err := q.db.Query(ctx, deleteVersions, arg.EnvName, arg.Version)
+	rows, err := q.db.Query(ctx, deleteVersions,
+		arg.EnvName,
+		arg.Version,
+		arg.Os,
+		arg.Arch,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -144,15 +153,22 @@ func (q *Queries) GetBlobManifest(ctx context.Context, blobDigest string) (EnvBl
 const getLatestVersion = `-- name: GetLatestVersion :one
 SELECT env_name, version, envfile, envfile_hash,
        artifact_digests, blob_digests, runtime_json, detected_abi,
-       disk_size_bytes, inode_count, ext4_meta_extents, created_at_ns
+       disk_size_bytes, inode_count, ext4_meta_extents, created_at_ns,
+       os, arch
 FROM env.versions
-WHERE env_name = $1
+WHERE env_name = $1 AND os = $2 AND arch = $3
 ORDER BY created_at_ns DESC, version DESC
 LIMIT 1
 `
 
-func (q *Queries) GetLatestVersion(ctx context.Context, envName string) (EnvVersion, error) {
-	row := q.db.QueryRow(ctx, getLatestVersion, envName)
+type GetLatestVersionParams struct {
+	EnvName string
+	Os      string
+	Arch    string
+}
+
+func (q *Queries) GetLatestVersion(ctx context.Context, arg GetLatestVersionParams) (EnvVersion, error) {
+	row := q.db.QueryRow(ctx, getLatestVersion, arg.EnvName, arg.Os, arg.Arch)
 	var i EnvVersion
 	err := row.Scan(
 		&i.EnvName,
@@ -167,6 +183,8 @@ func (q *Queries) GetLatestVersion(ctx context.Context, envName string) (EnvVers
 		&i.InodeCount,
 		&i.Ext4MetaExtents,
 		&i.CreatedAtNs,
+		&i.Os,
+		&i.Arch,
 	)
 	return i, err
 }
@@ -174,18 +192,26 @@ func (q *Queries) GetLatestVersion(ctx context.Context, envName string) (EnvVers
 const getVersion = `-- name: GetVersion :one
 SELECT env_name, version, envfile, envfile_hash,
        artifact_digests, blob_digests, runtime_json, detected_abi,
-       disk_size_bytes, inode_count, ext4_meta_extents, created_at_ns
+       disk_size_bytes, inode_count, ext4_meta_extents, created_at_ns,
+       os, arch
 FROM env.versions
-WHERE env_name = $1 AND version = $2
+WHERE env_name = $1 AND version = $2 AND os = $3 AND arch = $4
 `
 
 type GetVersionParams struct {
 	EnvName string
 	Version string
+	Os      string
+	Arch    string
 }
 
 func (q *Queries) GetVersion(ctx context.Context, arg GetVersionParams) (EnvVersion, error) {
-	row := q.db.QueryRow(ctx, getVersion, arg.EnvName, arg.Version)
+	row := q.db.QueryRow(ctx, getVersion,
+		arg.EnvName,
+		arg.Version,
+		arg.Os,
+		arg.Arch,
+	)
 	var i EnvVersion
 	err := row.Scan(
 		&i.EnvName,
@@ -200,6 +226,8 @@ func (q *Queries) GetVersion(ctx context.Context, arg GetVersionParams) (EnvVers
 		&i.InodeCount,
 		&i.Ext4MetaExtents,
 		&i.CreatedAtNs,
+		&i.Os,
+		&i.Arch,
 	)
 	return i, err
 }
@@ -264,15 +292,19 @@ INSERT INTO env.versions (
     disk_size_bytes,
     inode_count,
     ext4_meta_extents,
-    created_at_ns
+    created_at_ns,
+    os,
+    arch
 ) VALUES (
     $1, $2, $3, $4,
     $5, $6, $7, $8,
-    $9, $10, $11, $12
+    $9, $10, $11, $12,
+    $13, $14
 )
 RETURNING env_name, version, envfile, envfile_hash,
           artifact_digests, blob_digests, runtime_json, detected_abi,
-          disk_size_bytes, inode_count, ext4_meta_extents, created_at_ns
+          disk_size_bytes, inode_count, ext4_meta_extents, created_at_ns,
+          os, arch
 `
 
 type InsertVersionParams struct {
@@ -288,6 +320,8 @@ type InsertVersionParams struct {
 	InodeCount      int64
 	Ext4MetaExtents []byte
 	CreatedAtNs     int64
+	Os              string
+	Arch            string
 }
 
 func (q *Queries) InsertVersion(ctx context.Context, arg InsertVersionParams) (EnvVersion, error) {
@@ -304,6 +338,8 @@ func (q *Queries) InsertVersion(ctx context.Context, arg InsertVersionParams) (E
 		arg.InodeCount,
 		arg.Ext4MetaExtents,
 		arg.CreatedAtNs,
+		arg.Os,
+		arg.Arch,
 	)
 	var i EnvVersion
 	err := row.Scan(
@@ -319,6 +355,8 @@ func (q *Queries) InsertVersion(ctx context.Context, arg InsertVersionParams) (E
 		&i.InodeCount,
 		&i.Ext4MetaExtents,
 		&i.CreatedAtNs,
+		&i.Os,
+		&i.Arch,
 	)
 	return i, err
 }
@@ -326,14 +364,23 @@ func (q *Queries) InsertVersion(ctx context.Context, arg InsertVersionParams) (E
 const listVersions = `-- name: ListVersions :many
 SELECT env_name, version, envfile, envfile_hash,
        artifact_digests, blob_digests, runtime_json, detected_abi,
-       disk_size_bytes, inode_count, ext4_meta_extents, created_at_ns
+       disk_size_bytes, inode_count, ext4_meta_extents, created_at_ns,
+       os, arch
 FROM env.versions
 WHERE ($1::TEXT = '' OR env_name = $1)
-ORDER BY env_name ASC, created_at_ns ASC, version ASC
+  AND ($2::TEXT = '' OR os = $2)
+  AND ($3::TEXT = '' OR arch = $3)
+ORDER BY env_name ASC, created_at_ns ASC, version ASC, os ASC, arch ASC
 `
 
-func (q *Queries) ListVersions(ctx context.Context, envName string) ([]EnvVersion, error) {
-	rows, err := q.db.Query(ctx, listVersions, envName)
+type ListVersionsParams struct {
+	EnvName string
+	Os      string
+	Arch    string
+}
+
+func (q *Queries) ListVersions(ctx context.Context, arg ListVersionsParams) ([]EnvVersion, error) {
+	rows, err := q.db.Query(ctx, listVersions, arg.EnvName, arg.Os, arg.Arch)
 	if err != nil {
 		return nil, err
 	}
@@ -354,6 +401,8 @@ func (q *Queries) ListVersions(ctx context.Context, envName string) ([]EnvVersio
 			&i.InodeCount,
 			&i.Ext4MetaExtents,
 			&i.CreatedAtNs,
+			&i.Os,
+			&i.Arch,
 		); err != nil {
 			return nil, err
 		}

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime/multipart"
 	"net"
 	"net/http"
 	"net/url"
@@ -119,6 +120,57 @@ func (c *Client) doJSONHeader(ctx context.Context, method, path string, query ur
 	return json.NewDecoder(resp.Body).Decode(respBody)
 }
 
+func (c *Client) doMultipartOrJSON(ctx context.Context, method, path string, metadata any, contextTar io.Reader, respBody any) error {
+	if contextTar == nil {
+		return c.doJSON(ctx, method, path, nil, "", metadata, respBody)
+	}
+	metaRaw, err := json.Marshal(metadata)
+	if err != nil {
+		return err
+	}
+
+	pr, pw := io.Pipe()
+	defer pr.Close()
+	mw := multipart.NewWriter(pw)
+	contentType := mw.FormDataContentType()
+	go func() {
+		w, err := mw.CreateFormField("metadata")
+		if err == nil {
+			_, err = w.Write(metaRaw)
+		}
+		if err == nil {
+			w, err = mw.CreateFormFile("context", "context.tar")
+		}
+		if err == nil {
+			_, err = io.Copy(w, contextTar)
+		}
+		if err == nil {
+			err = mw.Close()
+		}
+		_ = pw.CloseWithError(err)
+	}()
+
+	req, err := http.NewRequestWithContext(ctx, method, c.buildURL(path, nil), pr)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", contentType)
+
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		_ = resp.Body.Close()
+	}()
+
+	if resp.StatusCode >= 400 {
+		return decodeAPIError(resp)
+	}
+	return json.NewDecoder(resp.Body).Decode(respBody)
+}
+
 func decodeAPIError(resp *http.Response) error {
 	data, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBodyBytes))
 	var env api.ErrorResponse
@@ -141,6 +193,15 @@ func decodeAPIError(resp *http.Response) error {
 	}
 }
 
+func addPlatformQuery(q url.Values, osName, arch string) {
+	if osName != "" {
+		q.Set("os", osName)
+	}
+	if arch != "" {
+		q.Set("arch", arch)
+	}
+}
+
 func (c *Client) Health(ctx context.Context) (api.HealthResponse, error) {
 	var out api.HealthResponse
 	err := c.doJSON(ctx, http.MethodGet, "/v1/health", nil, "", nil, &out)
@@ -159,9 +220,9 @@ func (c *Client) PushLayer(ctx context.Context, req api.PushLayerRequest) (api.P
 	return out, err
 }
 
-func (c *Client) PackLayer(ctx context.Context, req api.PackLayerRequest) (api.LayerInfo, error) {
-	var out api.LayerInfo
-	err := c.doJSON(ctx, http.MethodPost, "/v1/layers/pack", nil, "", req, &out)
+func (c *Client) BuildLayers(ctx context.Context, req api.BuildLayersRequest, contextTar io.Reader) ([]api.LayerInfo, error) {
+	var out []api.LayerInfo
+	err := c.doMultipartOrJSON(ctx, http.MethodPost, "/v1/layers/build", req, contextTar, &out)
 	return out, err
 }
 
@@ -169,62 +230,74 @@ func (c *Client) ExportLayer(ctx context.Context, req api.ExportLayerRequest) er
 	return c.doJSON(ctx, http.MethodPost, "/v1/layers/export", nil, "", req, nil)
 }
 
-func (c *Client) ListLayers(ctx context.Context, kind string) ([]api.LayerInfo, error) {
+func (c *Client) ListLayers(ctx context.Context, kind string, includeCache bool) ([]api.LayerInfo, error) {
 	q := url.Values{}
 	if kind != "" {
 		q.Set("kind", kind)
+	}
+	if includeCache {
+		q.Set("all", "true")
 	}
 	var out []api.LayerInfo
 	err := c.doJSON(ctx, http.MethodGet, "/v1/layers", q, "", nil, &out)
 	return out, err
 }
 
-func (c *Client) GetLayer(ctx context.Context, ref string) (api.LayerInfo, error) {
+func (c *Client) GetLayer(ctx context.Context, ref, osName, arch string) (api.LayerInfo, error) {
+	q := url.Values{"ref": {ref}}
+	addPlatformQuery(q, osName, arch)
 	var out api.LayerInfo
-	err := c.doJSON(ctx, http.MethodGet, "/v1/layers/ref", url.Values{"ref": {ref}}, "", nil, &out)
+	err := c.doJSON(ctx, http.MethodGet, "/v1/layers/ref", q, "", nil, &out)
 	return out, err
 }
 
-func (c *Client) DeleteLayer(ctx context.Context, ref string) error {
-	return c.doJSON(ctx, http.MethodDelete, "/v1/layers/ref", url.Values{"ref": {ref}}, "", nil, nil)
+func (c *Client) DeleteLayer(ctx context.Context, ref, osName, arch string) error {
+	q := url.Values{"ref": {ref}}
+	addPlatformQuery(q, osName, arch)
+	return c.doJSON(ctx, http.MethodDelete, "/v1/layers/ref", q, "", nil, nil)
 }
 
-func (c *Client) PruneLayers(ctx context.Context) (api.PruneLayersResponse, error) {
+func (c *Client) PruneLayers(ctx context.Context, includeCache bool) (api.PruneLayersResponse, error) {
 	var out api.PruneLayersResponse
-	err := c.doJSON(ctx, http.MethodPost, "/v1/layers/prune", nil, "", nil, &out)
+	err := c.doJSON(ctx, http.MethodPost, "/v1/layers/prune", nil, "", api.PruneLayersRequest{IncludeCache: includeCache}, &out)
 	return out, err
 }
 
-func (c *Client) ApplyEnv(ctx context.Context, name, version, envfile string) (api.EnvVersionInfo, error) {
+func (c *Client) ApplyEnv(ctx context.Context, name, version string, req api.ApplyEnvRequest, contextTar io.Reader) (api.EnvVersionInfo, error) {
 	var out api.EnvVersionInfo
 	p := "/v1/envs/" + url.PathEscape(name) + "/" + url.PathEscape(version)
-	err := c.doJSON(ctx, http.MethodPut, p, nil, "", api.ApplyEnvRequest{Envfile: envfile}, &out)
+	err := c.doMultipartOrJSON(ctx, http.MethodPut, p, req, contextTar, &out)
 	return out, err
 }
 
-func (c *Client) ListEnvs(ctx context.Context, name string) ([]api.EnvVersionInfo, error) {
+func (c *Client) ListEnvs(ctx context.Context, name, osName, arch string) ([]api.EnvVersionInfo, error) {
 	q := url.Values{}
 	if name != "" {
 		q.Set("name", name)
 	}
+	addPlatformQuery(q, osName, arch)
 	var out []api.EnvVersionInfo
 	err := c.doJSON(ctx, http.MethodGet, "/v1/envs", q, "", nil, &out)
 	return out, err
 }
 
-func (c *Client) GetEnv(ctx context.Context, name, version string) (api.EnvVersionInfo, error) {
+func (c *Client) GetEnv(ctx context.Context, name, version, osName, arch string) (api.EnvVersionInfo, error) {
+	q := url.Values{}
+	addPlatformQuery(q, osName, arch)
 	var out api.EnvVersionInfo
 	p := "/v1/envs/" + url.PathEscape(name) + "/" + url.PathEscape(version)
-	err := c.doJSON(ctx, http.MethodGet, p, nil, "", nil, &out)
+	err := c.doJSON(ctx, http.MethodGet, p, q, "", nil, &out)
 	return out, err
 }
 
-func (c *Client) DeleteEnv(ctx context.Context, name, version string) error {
+func (c *Client) DeleteEnv(ctx context.Context, name, version, osName, arch string) error {
+	q := url.Values{}
+	addPlatformQuery(q, osName, arch)
 	p := "/v1/envs/" + url.PathEscape(name)
 	if version != "" {
 		p += "/" + url.PathEscape(version)
 	}
-	return c.doJSON(ctx, http.MethodDelete, p, nil, "", nil, nil)
+	return c.doJSON(ctx, http.MethodDelete, p, q, "", nil, nil)
 }
 
 func (c *Client) PruneEnvs(ctx context.Context) (api.PruneEnvsResponse, error) {

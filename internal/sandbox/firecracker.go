@@ -19,10 +19,18 @@ type firecrackerNetIface struct {
 	GuestMAC    string `json:"guest_mac"`
 }
 
+type firecrackerDrive struct {
+	DriveID    string
+	PathOnHost string
+	IsReadOnly bool
+}
+
 type firecrackerConfig struct {
 	KernelImagePath string
 	BootArgs        string
 	RootfsPath      string
+	RootfsReadOnly  bool
+	ExtraDrives     []firecrackerDrive
 	VsockUDSPath    string
 	VCPU            int
 	MemoryMB        int
@@ -47,36 +55,51 @@ func newFirecrackerClient(apiSockPath string) *firecrackerClient {
 func (c *firecrackerClient) configureAndStart(ctx context.Context, cfg firecrackerConfig) error {
 	defer c.httpClient.CloseIdleConnections()
 
-	steps := []struct {
+	type step struct {
 		path string
 		body any
-	}{
+	}
+	type driveBody struct {
+		DriveID      string `json:"drive_id"`
+		PathOnHost   string `json:"path_on_host"`
+		IsRootDevice bool   `json:"is_root_device"`
+		IsReadOnly   bool   `json:"is_read_only"`
+	}
+
+	steps := []step{
 		{"/boot-source", struct {
 			KernelImagePath string `json:"kernel_image_path"`
 			BootArgs        string `json:"boot_args"`
 		}{cfg.KernelImagePath, cfg.BootArgs}},
-		{"/drives/rootfs", struct {
-			DriveID      string `json:"drive_id"`
-			PathOnHost   string `json:"path_on_host"`
-			IsRootDevice bool   `json:"is_root_device"`
-			IsReadOnly   bool   `json:"is_read_only"`
-		}{"rootfs", cfg.RootfsPath, true, false}},
-		{"/vsock", struct {
+		{"/drives/rootfs", driveBody{"rootfs", cfg.RootfsPath, true, cfg.RootfsReadOnly}},
+	}
+	for _, d := range cfg.ExtraDrives {
+		steps = append(steps, step{
+			"/drives/" + d.DriveID,
+			driveBody{d.DriveID, d.PathOnHost, false, d.IsReadOnly},
+		})
+	}
+	steps = append(steps,
+		step{"/vsock", struct {
 			GuestCID uint32 `json:"guest_cid"`
 			UDSPath  string `json:"uds_path"`
 		}{agentproto.VsockCIDGuest, cfg.VsockUDSPath}},
-		{"/machine-config", struct {
+		step{"/machine-config", struct {
 			VCPUCount  int `json:"vcpu_count"`
 			MemSizeMiB int `json:"mem_size_mib"`
 		}{cfg.VCPU, cfg.MemoryMB}},
-		{"/metrics", struct {
+	)
+	if cfg.MetricsFIFOPath != "" {
+		steps = append(steps, step{"/metrics", struct {
 			MetricsPath string `json:"metrics_path"`
-		}{cfg.MetricsFIFOPath}},
-		{"/network-interfaces/" + cfg.NetIface.IfaceID, cfg.NetIface},
-		{"/actions", struct {
-			ActionType string `json:"action_type"`
-		}{"InstanceStart"}},
+		}{cfg.MetricsFIFOPath}})
 	}
+	if cfg.NetIface.IfaceID != "" {
+		steps = append(steps, step{"/network-interfaces/" + cfg.NetIface.IfaceID, cfg.NetIface})
+	}
+	steps = append(steps, step{"/actions", struct {
+		ActionType string `json:"action_type"`
+	}{"InstanceStart"}})
 
 	for _, step := range steps {
 		raw, err := json.Marshal(step.body)

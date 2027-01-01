@@ -13,12 +13,13 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/opencontainers/go-digest"
+	"github.com/opencontainers/image-spec/specs-go"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"oras.land/oras-go/v2/content"
 	"oras.land/oras-go/v2/content/oci"
@@ -27,6 +28,9 @@ import (
 	"oras.land/oras-go/v2/registry/remote"
 	"oras.land/oras-go/v2/registry/remote/auth"
 	"oras.land/oras-go/v2/registry/remote/credentials"
+
+	"github.com/starsrc/bowl/internal/layer/metadata/sqlcgen"
+	"github.com/starsrc/bowl/pkg/pg"
 )
 
 type PullOptions struct {
@@ -117,12 +121,13 @@ func (s *Store) Pull(ctx context.Context, ref string, opts PullOptions) (Artifac
 		}
 		asset := candidates[0]
 		if len(candidates) > 1 {
+			def := DefaultPlatform()
 			wantOS, wantArch := opts.Platform.OS, opts.Platform.Arch
 			if wantOS == "" || wantOS == "any" {
-				wantOS = "linux"
+				wantOS = def.OS
 			}
 			if wantArch == "" || wantArch == "any" {
-				wantArch = runtime.GOARCH
+				wantArch = def.Arch
 			}
 			idx := -1
 			for _, needle := range []string{strings.ToLower(wantOS + "-" + wantArch), strings.ToLower(wantArch)} {
@@ -255,74 +260,161 @@ func (s *Store) Pull(ctx context.Context, ref string, opts PullOptions) (Artifac
 }
 
 func (s *Store) Push(ctx context.Context, localRef, targetRef string, opts PushOptions) (digest.Digest, error) {
-	rec, err := s.Get(ctx, localRef)
-	if err != nil {
-		return "", err
+	var targets []sqlcgen.ListRefsByRefRow
+	if strings.HasPrefix(localRef, "sha256:") {
+		targets = []sqlcgen.ListRefsByRefRow{{Digest: localRef}}
+	} else {
+		if err := pg.ReadTx(ctx, s.db, func(tx pgx.Tx) error {
+			var err error
+			targets, err = sqlcgen.New(tx).ListRefsByRef(ctx, localRef)
+			return err
+		}); err != nil {
+			return "", err
+		}
+		if len(targets) == 0 {
+			return "", ErrNotFound
+		}
 	}
+
 	_, parsedTarget, repo, err := newRemoteRepository(targetRef, opts.PlainHTTP, opts.HTTPClient, opts.Username, opts.Password)
 	if err != nil {
 		return "", err
 	}
-	manifestRaw, err := s.readBlob(ctx, rec.Digest)
+
+	pushedBlobs := make(map[digest.Digest]struct{})
+	pushBlobs := func(manifest ocispec.Manifest) error {
+		for _, desc := range append([]ocispec.Descriptor{manifest.Config}, manifest.Layers...) {
+			if _, ok := pushedBlobs[desc.Digest]; ok {
+				continue
+			}
+			exists, err := repo.Blobs().Exists(ctx, desc)
+			if err != nil {
+				return err
+			}
+			if !exists {
+				rc, err := s.OpenBlob(ctx, desc.Digest)
+				if err != nil {
+					return err
+				}
+				pushErr := repo.Blobs().Push(ctx, desc, rc)
+				_ = rc.Close()
+				if pushErr != nil {
+					return pushErr
+				}
+			}
+			pushedBlobs[desc.Digest] = struct{}{}
+		}
+		return nil
+	}
+
+	indexManifests := make([]ocispec.Descriptor, 0, len(targets))
+	for _, t := range targets {
+		rec, err := s.Get(ctx, t.Digest, Platform{})
+		if err != nil {
+			return "", err
+		}
+		manifestRaw, err := s.readBlob(ctx, rec.Digest)
+		if err != nil {
+			return "", err
+		}
+		var manifest ocispec.Manifest
+		if err := json.Unmarshal(manifestRaw, &manifest); err != nil {
+			return "", fmt.Errorf("%w: decode manifest %s: %w", ErrIntegrityMismatch, rec.Digest, err)
+		}
+		if err := pushBlobs(manifest); err != nil {
+			return "", err
+		}
+		desc := ocispec.Descriptor{MediaType: rec.MediaType, Digest: rec.Digest, Size: int64(len(manifestRaw))}
+		if len(targets) == 1 {
+			if err := repo.Manifests().PushReference(ctx, desc, bytes.NewReader(manifestRaw), parsedTarget.Reference); err != nil {
+				return "", err
+			}
+			return rec.Digest, nil
+		}
+		desc.Platform = &ocispec.Platform{OS: t.Os, Architecture: t.Arch}
+		if err := repo.Manifests().Push(ctx, desc, bytes.NewReader(manifestRaw)); err != nil {
+			return "", err
+		}
+		indexManifests = append(indexManifests, desc)
+	}
+
+	indexBytes, err := json.Marshal(ocispec.Index{
+		Versioned: specs.Versioned{SchemaVersion: 2},
+		MediaType: MediaTypeOCIImageIndex,
+		Manifests: indexManifests,
+	})
 	if err != nil {
 		return "", err
 	}
-	var manifest ocispec.Manifest
-	if err := json.Unmarshal(manifestRaw, &manifest); err != nil {
-		return "", fmt.Errorf("%w: decode manifest %s: %w", ErrIntegrityMismatch, rec.Digest, err)
+	indexDesc := ocispec.Descriptor{
+		MediaType: MediaTypeOCIImageIndex,
+		Digest:    digest.FromBytes(indexBytes),
+		Size:      int64(len(indexBytes)),
 	}
-
-	for _, desc := range append([]ocispec.Descriptor{manifest.Config}, manifest.Layers...) {
-		exists, err := repo.Blobs().Exists(ctx, desc)
-		if err != nil {
-			return "", err
-		}
-		if exists {
-			continue
-		}
-		rc, err := s.OpenBlob(ctx, desc.Digest)
-		if err != nil {
-			return "", err
-		}
-		pushErr := repo.Blobs().Push(ctx, desc, rc)
-		_ = rc.Close()
-		if pushErr != nil {
-			return "", pushErr
-		}
-	}
-
-	manifestDesc := ocispec.Descriptor{MediaType: rec.MediaType, Digest: rec.Digest, Size: int64(len(manifestRaw))}
-	if err := repo.Manifests().PushReference(ctx, manifestDesc, bytes.NewReader(manifestRaw), parsedTarget.Reference); err != nil {
+	if err := repo.Manifests().PushReference(ctx, indexDesc, bytes.NewReader(indexBytes), parsedTarget.Reference); err != nil {
 		return "", err
 	}
-	return rec.Digest, nil
+	return indexDesc.Digest, nil
 }
 
 func (s *Store) ExportOCILayout(ctx context.Context, refOrDigest, destPath string) error {
-	rec, err := s.Get(ctx, refOrDigest)
-	if err != nil {
-		return err
-	}
-	manifestRaw, err := s.readBlob(ctx, rec.Digest)
-	if err != nil {
-		return err
-	}
-	var manifest ocispec.Manifest
-	if err := json.Unmarshal(manifestRaw, &manifest); err != nil {
-		return fmt.Errorf("%w: decode manifest %s: %w", ErrInvalidInput, rec.Digest, err)
+	var targets []sqlcgen.ListRefsByRefRow
+	if strings.HasPrefix(refOrDigest, "sha256:") {
+		targets = []sqlcgen.ListRefsByRefRow{{Digest: refOrDigest}}
+	} else {
+		if err := pg.ReadTx(ctx, s.db, func(tx pgx.Tx) error {
+			var err error
+			targets, err = sqlcgen.New(tx).ListRefsByRef(ctx, refOrDigest)
+			return err
+		}); err != nil {
+			return err
+		}
+		if len(targets) == 0 {
+			return ErrNotFound
+		}
 	}
 
-	manifestDesc := ocispec.Descriptor{MediaType: rec.MediaType, Digest: rec.Digest, Size: int64(len(manifestRaw))}
-	if refName := strings.TrimSpace(refOrDigest); !strings.HasPrefix(refName, "sha256:") {
-		manifestDesc.Annotations = map[string]string{ocispec.AnnotationRefName: refName}
+	type exportItem struct {
+		desc        ocispec.Descriptor
+		manifestRaw []byte
+		manifest    ocispec.Manifest
 	}
-	index := ocispec.Index{MediaType: MediaTypeOCIImageIndex, Manifests: []ocispec.Descriptor{manifestDesc}}
-	index.SchemaVersion = 2
+	items := make([]exportItem, 0, len(targets))
+	indexManifests := make([]ocispec.Descriptor, 0, len(targets))
+	multi := len(targets) > 1
+
+	for _, t := range targets {
+		rec, err := s.Get(ctx, t.Digest, Platform{})
+		if err != nil {
+			return err
+		}
+		manifestRaw, err := s.readBlob(ctx, rec.Digest)
+		if err != nil {
+			return err
+		}
+		var manifest ocispec.Manifest
+		if err := json.Unmarshal(manifestRaw, &manifest); err != nil {
+			return fmt.Errorf("%w: decode manifest %s: %w", ErrInvalidInput, rec.Digest, err)
+		}
+		desc := ocispec.Descriptor{MediaType: rec.MediaType, Digest: rec.Digest, Size: int64(len(manifestRaw))}
+		if multi {
+			desc.Platform = &ocispec.Platform{OS: t.Os, Architecture: t.Arch}
+		} else if !strings.HasPrefix(refOrDigest, "sha256:") {
+			desc.Annotations = map[string]string{ocispec.AnnotationRefName: refOrDigest}
+		}
+		items = append(items, exportItem{desc: desc, manifestRaw: manifestRaw, manifest: manifest})
+		indexManifests = append(indexManifests, desc)
+	}
+
 	layoutBytes, err := json.Marshal(ocispec.ImageLayout{Version: ocispec.ImageLayoutVersion})
 	if err != nil {
 		return err
 	}
-	indexBytes, err := json.Marshal(index)
+	indexBytes, err := json.Marshal(ocispec.Index{
+		Versioned: specs.Versioned{SchemaVersion: 2},
+		MediaType: MediaTypeOCIImageIndex,
+		Manifests: indexManifests,
+	})
 	if err != nil {
 		return err
 	}
@@ -336,56 +428,64 @@ func (s *Store) ExportOCILayout(ctx context.Context, refOrDigest, destPath strin
 	}
 	tw := tar.NewWriter(f)
 
-	for _, entry := range []struct {
-		name string
-		data []byte
-	}{
-		{ocispec.ImageLayoutFile, layoutBytes},
-		{ocispec.ImageIndexFile, indexBytes},
-		{"blobs/sha256/" + rec.Digest.Encoded(), manifestRaw},
-	} {
+	writeBytes := func(name string, data []byte) error {
 		if err := tw.WriteHeader(&tar.Header{
 			Typeflag: tar.TypeReg,
-			Name:     entry.name,
+			Name:     name,
 			Mode:     0o644,
-			Size:     int64(len(entry.data)),
+			Size:     int64(len(data)),
 			Format:   tar.FormatPAX,
 		}); err != nil {
-			_ = f.Close()
 			return err
 		}
-		if _, err := tw.Write(entry.data); err != nil {
-			_ = f.Close()
-			return err
-		}
+		_, err := tw.Write(data)
+		return err
 	}
 
-	seen := map[digest.Digest]struct{}{rec.Digest: {}}
-	for _, desc := range append([]ocispec.Descriptor{manifest.Config}, manifest.Layers...) {
-		if _, ok := seen[desc.Digest]; ok {
-			continue
+	if err := writeBytes(ocispec.ImageLayoutFile, layoutBytes); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := writeBytes(ocispec.ImageIndexFile, indexBytes); err != nil {
+		_ = f.Close()
+		return err
+	}
+
+	seen := make(map[digest.Digest]struct{})
+	for _, item := range items {
+		if _, ok := seen[item.desc.Digest]; !ok {
+			seen[item.desc.Digest] = struct{}{}
+			if err := writeBytes("blobs/sha256/"+item.desc.Digest.Encoded(), item.manifestRaw); err != nil {
+				_ = f.Close()
+				return err
+			}
 		}
-		seen[desc.Digest] = struct{}{}
-		if err := tw.WriteHeader(&tar.Header{
-			Typeflag: tar.TypeReg,
-			Name:     "blobs/sha256/" + desc.Digest.Encoded(),
-			Mode:     0o644,
-			Size:     desc.Size,
-			Format:   tar.FormatPAX,
-		}); err != nil {
-			_ = f.Close()
-			return err
-		}
-		rc, err := s.OpenBlob(ctx, desc.Digest)
-		if err != nil {
-			_ = f.Close()
-			return err
-		}
-		_, copyErr := io.Copy(tw, rc)
-		_ = rc.Close()
-		if copyErr != nil {
-			_ = f.Close()
-			return copyErr
+		for _, desc := range append([]ocispec.Descriptor{item.manifest.Config}, item.manifest.Layers...) {
+			if _, ok := seen[desc.Digest]; ok {
+				continue
+			}
+			seen[desc.Digest] = struct{}{}
+			if err := tw.WriteHeader(&tar.Header{
+				Typeflag: tar.TypeReg,
+				Name:     "blobs/sha256/" + desc.Digest.Encoded(),
+				Mode:     0o644,
+				Size:     desc.Size,
+				Format:   tar.FormatPAX,
+			}); err != nil {
+				_ = f.Close()
+				return err
+			}
+			rc, err := s.OpenBlob(ctx, desc.Digest)
+			if err != nil {
+				_ = f.Close()
+				return err
+			}
+			_, copyErr := io.Copy(tw, rc)
+			_ = rc.Close()
+			if copyErr != nil {
+				_ = f.Close()
+				return copyErr
+			}
 		}
 	}
 	if err := tw.Close(); err != nil {
@@ -396,6 +496,12 @@ func (s *Store) ExportOCILayout(ctx context.Context, refOrDigest, destPath strin
 }
 
 func (s *Store) ImportOCILayout(ctx context.Context, tarPath string, opts ImportOptions) (ArtifactRecord, error) {
+	if opts.Ref != "" {
+		if err := ValidateUserRef(opts.Ref); err != nil {
+			return ArtifactRecord{}, err
+		}
+	}
+
 	roStore, err := oci.NewFromTar(ctx, tarPath)
 	if err != nil {
 		return ArtifactRecord{}, fmt.Errorf("%w: open oci tar: %w", ErrInvalidInput, err)
@@ -505,13 +611,16 @@ func (s *Store) ImportOCILayout(ctx context.Context, tarPath string, opts Import
 	if err != nil {
 		return ArtifactRecord{}, err
 	}
-	ref := strings.TrimSpace(opts.Ref)
+	ref := opts.Ref
 	if ref == "" {
 		if refName != "" {
 			ref = refName
 		} else {
 			ref = fmt.Sprintf("local://%s:%s", parsed.config.Name, parsed.config.Version)
 		}
+	}
+	if err := ValidateUserRef(ref); err != nil {
+		return ArtifactRecord{}, err
 	}
 	return s.recordArtifact(ctx, parsed, ref, "", nil)
 }
@@ -636,16 +745,19 @@ func (s *Store) parseManifestFromBlobs(
 }
 
 func selectIndexManifest(index ocispec.Index, target Platform) (ocispec.Descriptor, error) {
+	def := DefaultPlatform()
 	wantOS, wantArch := strings.TrimSpace(target.OS), strings.TrimSpace(target.Arch)
-	if wantOS == "" || wantOS == "any" {
-		wantOS = "linux"
+	if wantOS == "" {
+		wantOS = def.OS
 	}
-	if wantArch == "" || wantArch == "any" {
-		wantArch = runtime.GOARCH
+	if wantArch == "" {
+		wantArch = def.Arch
 	}
-	for _, desc := range index.Manifests {
-		if desc.Platform != nil && desc.Platform.OS == wantOS && desc.Platform.Architecture == wantArch {
-			return desc, nil
+	for _, candidate := range [3][2]string{{wantOS, wantArch}, {wantOS, "any"}, {"any", "any"}} {
+		for _, desc := range index.Manifests {
+			if desc.Platform != nil && desc.Platform.OS == candidate[0] && desc.Platform.Architecture == candidate[1] {
+				return desc, nil
+			}
 		}
 	}
 	return ocispec.Descriptor{}, fmt.Errorf("%w: no manifest matching %s/%s", ErrIncompatible, wantOS, wantArch)

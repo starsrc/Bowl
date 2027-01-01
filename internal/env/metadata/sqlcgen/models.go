@@ -25,4 +25,6 @@ type EnvVersion struct {
 	InodeCount      int64
 	Ext4MetaExtents []byte
 	CreatedAtNs     int64
+	Os              string
+	Arch            string
 }

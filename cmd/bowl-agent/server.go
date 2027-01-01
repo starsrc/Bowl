@@ -36,6 +36,9 @@ type agent struct {
 	procMeminfoPath  string
 	cgroupWorkload   string
 	resolvConfPath   string
+	buildRoot        string
+	writeResolvConf  func(string) error
+	onShutdown       func() error
 	workloadCgroupFD int
 	reaper           *childReaper
 	setClock         func(int64) error
@@ -89,14 +92,21 @@ func (a *agent) handleInit(w http.ResponseWriter, r *http.Request) {
 			buf.WriteString(ns)
 			buf.WriteByte('\n')
 		}
-		tmp := a.resolvConfPath + ".tmp"
-		if err := os.WriteFile(tmp, []byte(buf.String()), 0o644); err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-		if err := os.Rename(tmp, a.resolvConfPath); err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
+		if a.writeResolvConf != nil {
+			if err := a.writeResolvConf(buf.String()); err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+		} else {
+			tmp := a.resolvConfPath + ".tmp"
+			if err := os.WriteFile(tmp, []byte(buf.String()), 0o644); err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+			if err := os.Rename(tmp, a.resolvConfPath); err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
 		}
 	}
 	a.mu.Lock()
@@ -152,8 +162,11 @@ func (a *agent) handleExec(w http.ResponseWriter, r *http.Request) {
 	if cmd.Dir == "" {
 		cmd.Dir = defWorkdir
 	}
+	if cmd.Dir == "" && a.buildRoot != "" {
+		cmd.Dir = "/"
+	}
 
-	attr := &syscall.SysProcAttr{Setpgid: true}
+	attr := &syscall.SysProcAttr{Setpgid: true, Chroot: a.buildRoot}
 	applyCgroupFD(attr, a.workloadCgroupFD)
 
 	userSpec := req.User
@@ -167,7 +180,7 @@ func (a *agent) handleExec(w http.ResponseWriter, r *http.Request) {
 			uid = uint32(u)
 			gid = uid
 		} else {
-			raw, err := os.ReadFile("/etc/passwd")
+			raw, err := os.ReadFile(filepath.Join(a.buildRoot, "/etc/passwd"))
 			if err != nil {
 				http.Error(w, err.Error(), http.StatusInternalServerError)
 				return
@@ -399,6 +412,12 @@ func (a *agent) handleShutdown(w http.ResponseWriter, _ *http.Request) {
 			if pid, err := strconv.Atoi(line); err == nil && pid > 1 {
 				_ = unix.Kill(pid, unix.SIGTERM)
 			}
+		}
+	}
+	if a.onShutdown != nil {
+		if err := a.onShutdown(); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
 		}
 	}
 	unix.Sync()

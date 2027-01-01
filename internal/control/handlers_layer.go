@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/starsrc/bowl/internal/control/api"
+	"github.com/starsrc/bowl/internal/env"
 	"github.com/starsrc/bowl/internal/layer"
 )
 
@@ -47,22 +48,30 @@ func (s *Service) handlePushLayer(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (s *Service) handlePackLayer(w http.ResponseWriter, r *http.Request) {
-	var req api.PackLayerRequest
-	if err := decodeJSON(w, r, &req); err != nil {
+func (s *Service) handleBuildLayers(w http.ResponseWriter, r *http.Request) {
+	var req api.BuildLayersRequest
+	ctxDir, cleanup, err := decodeMultipartOrJSON(w, r, &req)
+	if err != nil {
 		writeError(w, err)
 		return
 	}
-	rec, err := s.layers.Pack(r.Context(), layer.PackOptions{
-		Dir:          req.Dir,
-		ManifestPath: req.ManifestPath,
-		Ref:          req.Ref,
+	defer cleanup()
+
+	recs, err := s.envs.BuildLayers(r.Context(), req.Envfile, env.BuildLayersOptions{
+		ContextDir: ctxDir,
+		Target:     req.Target,
+		Platform:   layer.Platform{OS: req.OS, Arch: req.Arch},
+		NoCache:    req.NoCache,
 	})
 	if err != nil {
 		writeError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, layerToAPI(rec))
+	out := make([]api.LayerInfo, len(recs))
+	for i, rec := range recs {
+		out[i] = layerToAPI(rec)
+	}
+	writeJSON(w, http.StatusCreated, out)
 }
 
 func (s *Service) handleExportLayer(w http.ResponseWriter, r *http.Request) {
@@ -79,7 +88,15 @@ func (s *Service) handleExportLayer(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Service) handleListLayers(w http.ResponseWriter, r *http.Request) {
-	recs, err := s.layers.List(r.Context(), layer.Kind(r.URL.Query().Get("kind")))
+	all, err := parseBoolQuery(r, "all", false)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	recs, err := s.layers.List(r.Context(), layer.ListOptions{
+		Kind:         layer.Kind(r.URL.Query().Get("kind")),
+		IncludeCache: all,
+	})
 	if err != nil {
 		writeError(w, err)
 		return
@@ -92,7 +109,8 @@ func (s *Service) handleListLayers(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Service) handleGetLayer(w http.ResponseWriter, r *http.Request) {
-	rec, err := s.layers.Get(r.Context(), r.URL.Query().Get("ref"))
+	q := r.URL.Query()
+	rec, err := s.layers.Get(r.Context(), q.Get("ref"), layer.Platform{OS: q.Get("os"), Arch: q.Get("arch")})
 	if err != nil {
 		writeError(w, err)
 		return
@@ -101,7 +119,8 @@ func (s *Service) handleGetLayer(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Service) handleDeleteLayer(w http.ResponseWriter, r *http.Request) {
-	if err := s.layers.Delete(r.Context(), r.URL.Query().Get("ref")); err != nil {
+	q := r.URL.Query()
+	if err := s.layers.Delete(r.Context(), q.Get("ref"), layer.Platform{OS: q.Get("os"), Arch: q.Get("arch")}); err != nil {
 		writeError(w, err)
 		return
 	}
@@ -109,7 +128,12 @@ func (s *Service) handleDeleteLayer(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Service) handlePruneLayers(w http.ResponseWriter, r *http.Request) {
-	res, err := s.layers.Prune(r.Context())
+	var req api.PruneLayersRequest
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeError(w, err)
+		return
+	}
+	res, err := s.layers.Prune(r.Context(), layer.PruneOptions{IncludeCache: req.IncludeCache})
 	if err != nil {
 		writeError(w, err)
 		return

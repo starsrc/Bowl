@@ -103,8 +103,12 @@ func (p *NBDPool) Attach(ctx context.Context, disk *COWDisk) (*NBDAttachment, er
 	if setupErr == nil {
 		setupErr = unix.IoctlSetInt(devFd, nbdSetSizeBlocks, int(disk.Size()/BlockSize))
 	}
+	flags := nbdFlagHasFlags | nbdFlagSendFlush | nbdFlagSendTrim
+	if disk.ReadOnly() {
+		flags = nbdFlagHasFlags
+	}
 	if setupErr == nil {
-		setupErr = unix.IoctlSetInt(devFd, nbdSetFlags, nbdFlagHasFlags|nbdFlagSendFlush|nbdFlagSendTrim)
+		setupErr = unix.IoctlSetInt(devFd, nbdSetFlags, flags)
 	}
 	if setupErr == nil {
 		setupErr = unix.IoctlSetInt(devFd, nbdSetSock, fds[0])

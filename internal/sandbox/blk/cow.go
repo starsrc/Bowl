@@ -36,6 +36,20 @@ func OpenCOWDisk(base *env.Image, deltaPath string) (*COWDisk, error) {
 	return openCOWDisk(base, base.Size(), deltaPath)
 }
 
+func OpenReadOnlyDisk(base *env.Image) (*COWDisk, error) {
+	if base == nil {
+		return nil, errors.New("blk: nil base image")
+	}
+	sizeBytes := base.Size()
+	if sizeBytes <= 0 || sizeBytes%BlockSize != 0 {
+		return nil, fmt.Errorf("blk: invalid disk size %d", sizeBytes)
+	}
+	return &COWDisk{
+		base:      base,
+		sizeBytes: sizeBytes,
+	}, nil
+}
+
 func openCOWDisk(base io.ReaderAt, sizeBytes int64, deltaPath string) (*COWDisk, error) {
 	if sizeBytes <= 0 || sizeBytes%BlockSize != 0 {
 		return nil, fmt.Errorf("blk: invalid cow disk size %d", sizeBytes)
@@ -57,7 +71,8 @@ func openCOWDisk(base io.ReaderAt, sizeBytes int64, deltaPath string) (*COWDisk,
 	}, nil
 }
 
-func (d *COWDisk) Size() int64 { return d.sizeBytes }
+func (d *COWDisk) Size() int64    { return d.sizeBytes }
+func (d *COWDisk) ReadOnly() bool { return d.deltaFile == nil }
 
 func (d *COWDisk) blockState(blk int64) BlockState {
 	return BlockState((d.states[blk>>2] >> uint((blk&3)*2)) & 3)
@@ -69,6 +84,10 @@ func (d *COWDisk) setBlockState(blk int64, st BlockState) {
 }
 
 func (d *COWDisk) ReadAt(dst []byte, off int64) error {
+	if d.deltaFile == nil {
+		_, err := d.base.ReadAt(dst, off)
+		return err
+	}
 	d.mu.RLock()
 	defer d.mu.RUnlock()
 
@@ -103,6 +122,9 @@ func (d *COWDisk) ReadAt(dst []byte, off int64) error {
 }
 
 func (d *COWDisk) WriteAt(src []byte, off int64) error {
+	if d.deltaFile == nil {
+		return syscall.EROFS
+	}
 	if len(src) == 0 {
 		return nil
 	}
@@ -174,6 +196,9 @@ func (d *COWDisk) WriteAt(src []byte, off int64) error {
 }
 
 func (d *COWDisk) Discard(off, length int64) error {
+	if d.deltaFile == nil {
+		return syscall.EROFS
+	}
 	firstBlk := (off + BlockSize - 1) / BlockSize
 	endBlk := (off + length) / BlockSize
 	if firstBlk >= endBlk {
@@ -192,6 +217,9 @@ func (d *COWDisk) Discard(off, length int64) error {
 }
 
 func (d *COWDisk) Flush() error {
+	if d.deltaFile == nil {
+		return nil
+	}
 	d.mu.RLock()
 	defer d.mu.RUnlock()
 	return d.deltaFile.Sync()
@@ -209,6 +237,9 @@ func (d *COWDisk) DeltaUsageBytes() (int64, error) {
 }
 
 func (d *COWDisk) Close() error {
+	if d.deltaFile == nil {
+		return nil
+	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return d.deltaFile.Close()

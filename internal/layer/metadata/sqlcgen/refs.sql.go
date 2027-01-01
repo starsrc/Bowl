@@ -22,34 +22,53 @@ func (q *Queries) CountRefsByDigest(ctx context.Context, digest string) (int64, 
 	return count, err
 }
 
-const deleteRef = `-- name: DeleteRef :execrows
+const deleteRefAllPlatforms = `-- name: DeleteRefAllPlatforms :execrows
 DELETE FROM layer.refs
 WHERE ref = $1
 `
 
-func (q *Queries) DeleteRef(ctx context.Context, ref string) (int64, error) {
-	result, err := q.db.Exec(ctx, deleteRef, ref)
+func (q *Queries) DeleteRefAllPlatforms(ctx context.Context, ref string) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteRefAllPlatforms, ref)
 	if err != nil {
 		return 0, err
 	}
 	return result.RowsAffected(), nil
 }
 
-const getRef = `-- name: GetRef :one
-SELECT digest
-FROM layer.refs
-WHERE ref = $1
+const deleteRefByPlatform = `-- name: DeleteRefByPlatform :execrows
+DELETE FROM layer.refs
+WHERE ref = $1 AND os = $2 AND arch = $3
 `
 
-func (q *Queries) GetRef(ctx context.Context, ref string) (string, error) {
-	row := q.db.QueryRow(ctx, getRef, ref)
-	var digest string
-	err := row.Scan(&digest)
-	return digest, err
+type DeleteRefByPlatformParams struct {
+	Ref  string
+	Os   string
+	Arch string
+}
+
+func (q *Queries) DeleteRefByPlatform(ctx context.Context, arg DeleteRefByPlatformParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteRefByPlatform, arg.Ref, arg.Os, arg.Arch)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const deleteRefsByPrefix = `-- name: DeleteRefsByPrefix :execrows
+DELETE FROM layer.refs
+WHERE starts_with(ref, $1::text)
+`
+
+func (q *Queries) DeleteRefsByPrefix(ctx context.Context, dollar_1 string) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteRefsByPrefix, dollar_1)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const listRefs = `-- name: ListRefs :many
-SELECT ref, digest
+SELECT DISTINCT ref, digest
 FROM layer.refs
 ORDER BY ref ASC
 `
@@ -80,7 +99,7 @@ func (q *Queries) ListRefs(ctx context.Context) ([]ListRefsRow, error) {
 }
 
 const listRefsByDigest = `-- name: ListRefsByDigest :many
-SELECT ref
+SELECT DISTINCT ref
 FROM layer.refs
 WHERE digest = $1
 ORDER BY ref ASC
@@ -106,26 +125,69 @@ func (q *Queries) ListRefsByDigest(ctx context.Context, digest string) ([]string
 	return items, nil
 }
 
+const listRefsByRef = `-- name: ListRefsByRef :many
+SELECT os, arch, digest
+FROM layer.refs
+WHERE ref = $1
+ORDER BY os ASC, arch ASC
+`
+
+type ListRefsByRefRow struct {
+	Os     string
+	Arch   string
+	Digest string
+}
+
+func (q *Queries) ListRefsByRef(ctx context.Context, ref string) ([]ListRefsByRefRow, error) {
+	rows, err := q.db.Query(ctx, listRefsByRef, ref)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListRefsByRefRow{}
+	for rows.Next() {
+		var i ListRefsByRefRow
+		if err := rows.Scan(&i.Os, &i.Arch, &i.Digest); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const upsertRef = `-- name: UpsertRef :exec
 INSERT INTO layer.refs (
     ref,
+    os,
+    arch,
     digest,
     updated_at_ns
 ) VALUES (
-    $1, $2, $3
+    $1, $2, $3, $4, $5
 )
-ON CONFLICT (ref) DO UPDATE
+ON CONFLICT (ref, os, arch) DO UPDATE
 SET digest = EXCLUDED.digest,
     updated_at_ns = EXCLUDED.updated_at_ns
 `
 
 type UpsertRefParams struct {
 	Ref         string
+	Os          string
+	Arch        string
 	Digest      string
 	UpdatedAtNs int64
 }
 
 func (q *Queries) UpsertRef(ctx context.Context, arg UpsertRefParams) error {
-	_, err := q.db.Exec(ctx, upsertRef, arg.Ref, arg.Digest, arg.UpdatedAtNs)
+	_, err := q.db.Exec(ctx, upsertRef,
+		arg.Ref,
+		arg.Os,
+		arg.Arch,
+		arg.Digest,
+		arg.UpdatedAtNs,
+	)
 	return err
 }

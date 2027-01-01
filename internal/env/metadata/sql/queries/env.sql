@@ -11,44 +11,55 @@ INSERT INTO env.versions (
     disk_size_bytes,
     inode_count,
     ext4_meta_extents,
-    created_at_ns
+    created_at_ns,
+    os,
+    arch
 ) VALUES (
     $1, $2, $3, $4,
     $5, $6, $7, $8,
-    $9, $10, $11, $12
+    $9, $10, $11, $12,
+    $13, $14
 )
 RETURNING env_name, version, envfile, envfile_hash,
           artifact_digests, blob_digests, runtime_json, detected_abi,
-          disk_size_bytes, inode_count, ext4_meta_extents, created_at_ns;
+          disk_size_bytes, inode_count, ext4_meta_extents, created_at_ns,
+          os, arch;
 
 -- name: GetVersion :one
 SELECT env_name, version, envfile, envfile_hash,
        artifact_digests, blob_digests, runtime_json, detected_abi,
-       disk_size_bytes, inode_count, ext4_meta_extents, created_at_ns
+       disk_size_bytes, inode_count, ext4_meta_extents, created_at_ns,
+       os, arch
 FROM env.versions
-WHERE env_name = $1 AND version = $2;
+WHERE env_name = $1 AND version = $2 AND os = $3 AND arch = $4;
 
 -- name: GetLatestVersion :one
 SELECT env_name, version, envfile, envfile_hash,
        artifact_digests, blob_digests, runtime_json, detected_abi,
-       disk_size_bytes, inode_count, ext4_meta_extents, created_at_ns
+       disk_size_bytes, inode_count, ext4_meta_extents, created_at_ns,
+       os, arch
 FROM env.versions
-WHERE env_name = $1
+WHERE env_name = $1 AND os = $2 AND arch = $3
 ORDER BY created_at_ns DESC, version DESC
 LIMIT 1;
 
 -- name: ListVersions :many
 SELECT env_name, version, envfile, envfile_hash,
        artifact_digests, blob_digests, runtime_json, detected_abi,
-       disk_size_bytes, inode_count, ext4_meta_extents, created_at_ns
+       disk_size_bytes, inode_count, ext4_meta_extents, created_at_ns,
+       os, arch
 FROM env.versions
 WHERE (sqlc.arg(env_name)::TEXT = '' OR env_name = sqlc.arg(env_name))
-ORDER BY env_name ASC, created_at_ns ASC, version ASC;
+  AND (sqlc.arg(os)::TEXT = '' OR os = sqlc.arg(os))
+  AND (sqlc.arg(arch)::TEXT = '' OR arch = sqlc.arg(arch))
+ORDER BY env_name ASC, created_at_ns ASC, version ASC, os ASC, arch ASC;
 
 -- name: DeleteVersions :many
 DELETE FROM env.versions
 WHERE env_name = sqlc.arg(env_name)
   AND (sqlc.arg(version)::TEXT = '' OR version = sqlc.arg(version))
+  AND (sqlc.arg(os)::TEXT = '' OR os = sqlc.arg(os))
+  AND (sqlc.arg(arch)::TEXT = '' OR arch = sqlc.arg(arch))
 RETURNING ext4_meta_extents;
 
 -- name: InsertBlobManifest :execrows

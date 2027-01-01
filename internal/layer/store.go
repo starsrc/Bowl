@@ -58,6 +58,15 @@ type ArtifactRecord struct {
 	CreatedAt    time.Time
 }
 
+type ListOptions struct {
+	Kind         Kind
+	IncludeCache bool
+}
+
+type PruneOptions struct {
+	IncludeCache bool
+}
+
 type PruneResult struct {
 	DeletedArtifacts int64
 	DeletedBlobs     int64
@@ -119,19 +128,42 @@ func (s *Store) OpenBlob(ctx context.Context, dgst digest.Digest) (io.ReadCloser
 	return rc, err
 }
 
-func (s *Store) Get(ctx context.Context, refOrDigest string) (ArtifactRecord, error) {
+func (s *Store) Get(ctx context.Context, refOrDigest string, platform Platform) (ArtifactRecord, error) {
 	var rec ArtifactRecord
 	err := pg.ReadTx(ctx, s.db, func(tx pgx.Tx) error {
 		q := sqlcgen.New(tx)
 		dgst := refOrDigest
 		if !strings.HasPrefix(refOrDigest, "sha256:") {
-			var err error
-			dgst, err = q.GetRef(ctx, refOrDigest)
-			if errors.Is(err, pgx.ErrNoRows) {
-				return ErrNotFound
-			}
+			rows, err := q.ListRefsByRef(ctx, refOrDigest)
 			if err != nil {
 				return err
+			}
+			if len(rows) == 0 {
+				return ErrNotFound
+			}
+			def := DefaultPlatform()
+			wantOS, wantArch := strings.TrimSpace(platform.OS), strings.TrimSpace(platform.Arch)
+			if wantOS == "" {
+				wantOS = def.OS
+			}
+			if wantArch == "" {
+				wantArch = def.Arch
+			}
+			matched := false
+			for _, candidate := range [3][2]string{{wantOS, wantArch}, {wantOS, "any"}, {"any", "any"}} {
+				for _, r := range rows {
+					if r.Os == candidate[0] && r.Arch == candidate[1] {
+						dgst = r.Digest
+						matched = true
+						break
+					}
+				}
+				if matched {
+					break
+				}
+			}
+			if !matched {
+				return fmt.Errorf("%w: ref %q has no artifact matching %s/%s", ErrIncompatible, refOrDigest, wantOS, wantArch)
 			}
 		}
 		row, err := q.GetArtifact(ctx, dgst)
@@ -170,11 +202,11 @@ func (s *Store) Get(ctx context.Context, refOrDigest string) (ArtifactRecord, er
 	return rec, err
 }
 
-func (s *Store) List(ctx context.Context, kind Kind) ([]ArtifactRecord, error) {
+func (s *Store) List(ctx context.Context, opts ListOptions) ([]ArtifactRecord, error) {
 	var out []ArtifactRecord
 	err := pg.ReadTx(ctx, s.db, func(tx pgx.Tx) error {
 		q := sqlcgen.New(tx)
-		rows, err := q.ListArtifacts(ctx, string(kind))
+		rows, err := q.ListArtifacts(ctx, string(opts.Kind))
 		if err != nil {
 			return err
 		}
@@ -188,6 +220,19 @@ func (s *Store) List(ctx context.Context, kind Kind) ([]ArtifactRecord, error) {
 		}
 		out = make([]ArtifactRecord, 0, len(rows))
 		for _, row := range rows {
+			refs := refsByDigest[row.Digest]
+			if !opts.IncludeCache && len(refs) > 0 {
+				userRefs := make([]string, 0, len(refs))
+				for _, ref := range refs {
+					if !strings.HasPrefix(ref, CacheRefPrefix) {
+						userRefs = append(userRefs, ref)
+					}
+				}
+				if len(userRefs) == 0 {
+					continue
+				}
+				refs = userRefs
+			}
 			var cfg Config
 			if err := json.Unmarshal(row.ConfigJson, &cfg); err != nil {
 				return fmt.Errorf("%w: decode artifact config %s: %w", ErrIntegrityMismatch, row.Digest, err)
@@ -205,7 +250,7 @@ func (s *Store) List(ctx context.Context, kind Kind) ([]ArtifactRecord, error) {
 				LayerDigests: layerDigests,
 				TotalSize:    row.TotalSize,
 				DetectedABI:  ABI(row.DetectedAbi),
-				Refs:         refsByDigest[row.Digest],
+				Refs:         refs,
 				CreatedAt:    time.Unix(0, row.CreatedAtNs).UTC(),
 			})
 		}
@@ -214,17 +259,47 @@ func (s *Store) List(ctx context.Context, kind Kind) ([]ArtifactRecord, error) {
 	return out, err
 }
 
-func (s *Store) Tag(ctx context.Context, ref string, manifestDigest digest.Digest) error {
+func (s *Store) Tag(ctx context.Context, ref string, platform Platform, manifestDigest digest.Digest) error {
+	if strings.HasPrefix(ref, CacheRefPrefix) {
+		if len(ref) == len(CacheRefPrefix) || strings.TrimSpace(ref) != ref || strings.ContainsAny(ref, " \t\r\n\x00") {
+			return fmt.Errorf("%w: invalid cache ref %q", ErrInvalidInput, ref)
+		}
+	} else if err := ValidateUserRef(ref); err != nil {
+		return err
+	}
 	return pg.WriteTx(ctx, s.db, func(tx pgx.Tx) error {
-		return sqlcgen.New(tx).UpsertRef(ctx, sqlcgen.UpsertRefParams{
+		q := sqlcgen.New(tx)
+		row, err := q.GetArtifact(ctx, manifestDigest.String())
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		osName, arch := strings.TrimSpace(platform.OS), strings.TrimSpace(platform.Arch)
+		if osName == "" || arch == "" {
+			var cfg Config
+			if err := json.Unmarshal(row.ConfigJson, &cfg); err != nil {
+				return fmt.Errorf("%w: decode artifact config %s: %w", ErrIntegrityMismatch, row.Digest, err)
+			}
+			if osName == "" {
+				osName = cfg.Compat.OS
+			}
+			if arch == "" {
+				arch = cfg.Compat.Arch
+			}
+		}
+		return q.UpsertRef(ctx, sqlcgen.UpsertRefParams{
 			Ref:         ref,
+			Os:          osName,
+			Arch:        arch,
 			Digest:      manifestDigest.String(),
 			UpdatedAtNs: time.Now().UTC().UnixNano(),
 		})
 	})
 }
 
-func (s *Store) Delete(ctx context.Context, refOrDigest string) error {
+func (s *Store) Delete(ctx context.Context, refOrDigest string, platform Platform) error {
 	return pg.WriteTx(ctx, s.db, func(tx pgx.Tx) error {
 		q := sqlcgen.New(tx)
 		if strings.HasPrefix(refOrDigest, "sha256:") {
@@ -244,7 +319,23 @@ func (s *Store) Delete(ctx context.Context, refOrDigest string) error {
 			}
 			return nil
 		}
-		n, err := q.DeleteRef(ctx, refOrDigest)
+		osName, arch := strings.TrimSpace(platform.OS), strings.TrimSpace(platform.Arch)
+		var (
+			n   int64
+			err error
+		)
+		if osName == "" && arch == "" {
+			n, err = q.DeleteRefAllPlatforms(ctx, refOrDigest)
+		} else {
+			if osName == "" || arch == "" {
+				return fmt.Errorf("%w: platform must specify both os and arch", ErrInvalidInput)
+			}
+			n, err = q.DeleteRefByPlatform(ctx, sqlcgen.DeleteRefByPlatformParams{
+				Ref:  refOrDigest,
+				Os:   osName,
+				Arch: arch,
+			})
+		}
 		if err != nil {
 			return err
 		}
@@ -255,12 +346,17 @@ func (s *Store) Delete(ctx context.Context, refOrDigest string) error {
 	})
 }
 
-func (s *Store) Prune(ctx context.Context) (PruneResult, error) {
+func (s *Store) Prune(ctx context.Context, opts PruneOptions) (PruneResult, error) {
 	var res PruneResult
 	keep := make(map[digest.Digest]struct{})
 
 	if err := pg.WriteTx(ctx, s.db, func(tx pgx.Tx) error {
 		q := sqlcgen.New(tx)
+		if opts.IncludeCache {
+			if _, err := q.DeleteRefsByPrefix(ctx, CacheRefPrefix); err != nil {
+				return err
+			}
+		}
 		deleted, err := q.DeleteUnreferencedArtifacts(ctx)
 		if err != nil {
 			return err
@@ -434,7 +530,9 @@ func (s *Store) recordArtifact(
 			}
 			var blobABI string
 			if parsed.config.Kind == KindRootfs && detectedABI != "" {
-				blobABI = string(detectedABI)
+				if _, isNew := blobDiffIDs[l.Digest]; isNew || len(blobDiffIDs) == 0 {
+					blobABI = string(detectedABI)
+				}
 			}
 			if err := q.UpsertBlob(ctx, sqlcgen.UpsertBlobParams{
 				Digest:      l.Digest.String(),
@@ -464,6 +562,8 @@ func (s *Store) recordArtifact(
 		if ref != "" {
 			if err := q.UpsertRef(ctx, sqlcgen.UpsertRefParams{
 				Ref:         ref,
+				Os:          parsed.config.Compat.OS,
+				Arch:        parsed.config.Compat.Arch,
 				Digest:      parsed.manifestDigest.String(),
 				UpdatedAtNs: nowNs,
 			}); err != nil {
@@ -474,5 +574,5 @@ func (s *Store) recordArtifact(
 	}); err != nil {
 		return ArtifactRecord{}, err
 	}
-	return s.Get(ctx, parsed.manifestDigest.String())
+	return s.Get(ctx, parsed.manifestDigest.String(), Platform{})
 }

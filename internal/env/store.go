@@ -45,9 +45,41 @@ var (
 )
 
 type LayerSource interface {
-	Get(ctx context.Context, refOrDigest string) (layer.ArtifactRecord, error)
+	Get(ctx context.Context, refOrDigest string, platform layer.Platform) (layer.ArtifactRecord, error)
 	GetBlobMeta(ctx context.Context, digests []digest.Digest) (map[digest.Digest]layer.BlobRecord, error)
 	OpenBlob(ctx context.Context, dgst digest.Digest) (io.ReadCloser, error)
+	PackDir(ctx context.Context, opts layer.PackDirOptions) (layer.ArtifactRecord, error)
+	Tag(ctx context.Context, ref string, platform layer.Platform, manifestDigest digest.Digest) error
+}
+
+type RunRequest struct {
+	BaseImage   *Image
+	Cmd         string
+	Env         map[string]string
+	Platform    layer.Platform
+	AllowedRoot string
+}
+
+type RunResult struct {
+	DiffDir string
+	Cleanup func() error
+}
+
+type RunExecutor interface {
+	Execute(ctx context.Context, req RunRequest) (RunResult, error)
+}
+
+type ApplyOptions struct {
+	ContextDir string
+	Platform   layer.Platform
+	NoCache    bool
+}
+
+type BuildLayersOptions struct {
+	ContextDir string
+	Target     string
+	Platform   layer.Platform
+	NoCache    bool
 }
 
 type Options struct {
@@ -56,12 +88,15 @@ type Options struct {
 	Layers             LayerSource
 	DiskSizeBytes      int64
 	AgentLayerRef      string
+	Executor           RunExecutor
 	HasActiveSandboxes func(ctx context.Context, name, version string) (bool, error)
 }
 
 type bundleCacheKey struct {
 	envName     string
 	version     string
+	os          string
+	arch        string
 	envfileHash string
 }
 
@@ -71,6 +106,7 @@ type Store struct {
 	layers             LayerSource
 	diskSizeBytes      int64
 	agentLayerRef      string
+	executor           RunExecutor
 	hasActiveSandboxes func(ctx context.Context, name, version string) (bool, error)
 
 	bundleMu    sync.RWMutex
@@ -80,6 +116,7 @@ type Store struct {
 type Version struct {
 	EnvName         string
 	Version         string
+	Platform        layer.Platform
 	Envfile         string
 	EnvfileHash     string
 	ArtifactDigests []digest.Digest
@@ -128,12 +165,17 @@ func New(ctx context.Context, opts Options) (*Store, error) {
 		layers:             opts.Layers,
 		diskSizeBytes:      opts.DiskSizeBytes,
 		agentLayerRef:      opts.AgentLayerRef,
+		executor:           opts.Executor,
 		hasActiveSandboxes: opts.HasActiveSandboxes,
 		bundleCache:        make(map[bundleCacheKey]*ext4meta.Bundle),
 	}, nil
 }
 
-func (s *Store) Apply(ctx context.Context, name, version, envfile string) (Version, error) {
+func (s *Store) SetExecutor(exec RunExecutor) {
+	s.executor = exec
+}
+
+func (s *Store) Apply(ctx context.Context, name, version, envfile string, opts ApplyOptions) (Version, error) {
 	if err := idval.Validate(name, "env name", ErrInvalidInput); err != nil {
 		return Version{}, err
 	}
@@ -147,34 +189,49 @@ func (s *Store) Apply(ctx context.Context, name, version, envfile string) (Versi
 	if err != nil {
 		return Version{}, err
 	}
+	targetPlatform, err := resolveTargetPlatform(opts.Platform, spec.Platform)
+	if err != nil {
+		return Version{}, err
+	}
+	spec.Platform = targetPlatform
+
 	sum := sha256.Sum256([]byte(envfile))
 	envfileHash := "sha256:" + hex.EncodeToString(sum[:])
 
-	mounts := make([]LayerMount, 0, len(spec.Layers)+2)
-	if spec.From != "" {
-		mounts = append(mounts, LayerMount{Ref: spec.From})
+	built, err := s.resolveBlocks(ctx, spec, opts.ContextDir, targetPlatform, opts.NoCache, len(spec.Blocks)-1)
+	if err != nil {
+		return Version{}, err
 	}
-	mounts = append(mounts, spec.Layers...)
 
-	artifacts := make([]layer.ArtifactRecord, 0, len(mounts)+1)
-	artifactDigestStrs := make([]string, 0, len(mounts)+1)
+	artifacts := make([]layer.ArtifactRecord, 0, len(built)+1)
+	refs := make([]string, 0, len(built)+1)
+	mountPaths := make([]string, 0, len(built)+1)
+	strategies := make([]ConflictStrategy, 0, len(built)+1)
+	artifactDigestStrs := make([]string, 0, len(built)+1)
 	seenBlobs := make(map[digest.Digest]struct{})
-	allBlobs := make([]digest.Digest, 0, len(mounts)+1)
-	for _, m := range mounts {
-		rec, err := s.layers.Get(ctx, m.Ref)
-		if err != nil {
-			return Version{}, fmt.Errorf("resolve layer %q: %w", m.Ref, mapLayerErr(err))
+	allBlobs := make([]digest.Digest, 0, len(built)+1)
+
+	for i, rec := range built {
+		blk := spec.Blocks[i]
+		ref := rec.Digest.String()
+		if blk.OutputRef != "" {
+			ref = blk.OutputRef
+		} else if blk.Ref != "" && len(blk.Ops) == 0 {
+			ref = blk.Ref
 		}
 		if s.agentLayerRef != "" && rec.Config.Kind != layer.KindRootfs {
-			effPath := m.MountPath
+			effPath := blk.MountPath
 			if effPath == "" {
 				effPath = rec.Config.Prefix
 			}
-			if effPath == SystemAgentPrefix || strings.HasPrefix(effPath, SystemAgentPrefix+"/") || strings.HasPrefix(SystemAgentPrefix, effPath+"/") {
-				return Version{}, fmt.Errorf("%w: layer %q occupies reserved system path %s", ErrPolicyViolation, m.Ref, SystemAgentPrefix)
+			if effPath == "/" || effPath == SystemAgentPrefix || strings.HasPrefix(effPath, SystemAgentPrefix+"/") || strings.HasPrefix(SystemAgentPrefix, effPath+"/") {
+				return Version{}, fmt.Errorf("%w: layer %q occupies reserved system path %s", ErrPolicyViolation, ref, SystemAgentPrefix)
 			}
 		}
 		artifacts = append(artifacts, rec)
+		refs = append(refs, ref)
+		mountPaths = append(mountPaths, blk.MountPath)
+		strategies = append(strategies, blk.Strategy)
 		artifactDigestStrs = append(artifactDigestStrs, rec.Digest.String())
 		for _, ld := range rec.LayerDigests {
 			if _, ok := seenBlobs[ld]; !ok {
@@ -183,16 +240,16 @@ func (s *Store) Apply(ctx context.Context, name, version, envfile string) (Versi
 			}
 		}
 	}
+
 	if s.agentLayerRef != "" {
-		agentRec, err := s.layers.Get(ctx, s.agentLayerRef)
+		agentRec, err := s.resolveAgentLayer(ctx, targetPlatform)
 		if err != nil {
-			return Version{}, fmt.Errorf("resolve agent layer %q: %w", s.agentLayerRef, mapLayerErr(err))
+			return Version{}, err
 		}
-		if agentRec.Config.Kind != layer.KindTool || agentRec.Config.Prefix != SystemAgentPrefix || agentRec.Config.Compat.ABI != layer.ABIStatic {
-			return Version{}, fmt.Errorf("%w: agent layer %q must be kind=%s prefix=%s abi=%s", ErrPolicyViolation, s.agentLayerRef, layer.KindTool, SystemAgentPrefix, layer.ABIStatic)
-		}
-		mounts = append(mounts, LayerMount{Ref: s.agentLayerRef})
 		artifacts = append(artifacts, agentRec)
+		refs = append(refs, s.agentLayerRef)
+		mountPaths = append(mountPaths, "")
+		strategies = append(strategies, "")
 		artifactDigestStrs = append(artifactDigestStrs, agentRec.Digest.String())
 		for _, ld := range agentRec.LayerDigests {
 			if _, ok := seenBlobs[ld]; !ok {
@@ -202,7 +259,7 @@ func (s *Store) Apply(ctx context.Context, name, version, envfile string) (Versi
 		}
 	}
 
-	if existing, found, err := s.checkExistingVersion(ctx, name, version, envfileHash, artifactDigestStrs); err != nil || found {
+	if existing, found, err := s.checkExistingVersion(ctx, name, version, targetPlatform, envfileHash, artifactDigestStrs); err != nil || found {
 		return existing, err
 	}
 
@@ -211,9 +268,8 @@ func (s *Store) Apply(ctx context.Context, name, version, envfile string) (Versi
 		return Version{}, mapLayerErr(err)
 	}
 
-	stackEntries := make([]StackEntry, len(mounts))
-	for i, m := range mounts {
-		rec := artifacts[i]
+	stackEntries := make([]StackEntry, len(artifacts))
+	for i, rec := range artifacts {
 		detectedABI := rec.DetectedABI
 		if detectedABI != layer.ABIGlibc && detectedABI != layer.ABIMusl {
 			for _, ld := range rec.LayerDigests {
@@ -224,11 +280,11 @@ func (s *Store) Apply(ctx context.Context, name, version, envfile string) (Versi
 			}
 		}
 		stackEntries[i] = StackEntry{
-			Ref:         m.Ref,
+			Ref:         refs[i],
 			Config:      rec.Config,
 			DetectedABI: detectedABI,
-			MountPath:   m.MountPath,
-			Strategy:    m.Strategy,
+			MountPath:   mountPaths[i],
+			Strategy:    strategies[i],
 		}
 	}
 
@@ -366,6 +422,8 @@ func (s *Store) Apply(ctx context.Context, name, version, envfile string) (Versi
 			InodeCount:      int64(len(inodes)),
 			Ext4MetaExtents: ext4MetaJSON,
 			CreatedAtNs:     nowNs,
+			Os:              targetPlatform.OS,
+			Arch:            targetPlatform.Arch,
 		})
 		if err != nil {
 			if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok && pgErr.Code == "23505" {
@@ -376,7 +434,7 @@ func (s *Store) Apply(ctx context.Context, name, version, envfile string) (Versi
 		return q.IncObjectRefs(ctx, ext4MetaKeys)
 	}); err != nil {
 		if errors.Is(err, ErrAlreadyExists) {
-			if existing, found, checkErr := s.checkExistingVersion(ctx, name, version, envfileHash, artifactDigestStrs); checkErr != nil || found {
+			if existing, found, checkErr := s.checkExistingVersion(ctx, name, version, targetPlatform, envfileHash, artifactDigestStrs); checkErr != nil || found {
 				return existing, checkErr
 			}
 		}
@@ -387,12 +445,28 @@ func (s *Store) Apply(ctx context.Context, name, version, envfile string) (Versi
 	return versionFromRow(verRow)
 }
 
-func (s *Store) checkExistingVersion(ctx context.Context, name, version, envfileHash string, artifactDigests []string) (Version, bool, error) {
+func (s *Store) resolveAgentLayer(ctx context.Context, platform layer.Platform) (layer.ArtifactRecord, error) {
+	agentRec, err := s.layers.Get(ctx, s.agentLayerRef, platform)
+	if err != nil {
+		return layer.ArtifactRecord{}, fmt.Errorf("resolve agent layer %q: %w", s.agentLayerRef, mapLayerErr(err))
+	}
+	if agentRec.Config.Kind != layer.KindTool || agentRec.Config.Prefix != SystemAgentPrefix || agentRec.Config.Compat.ABI != layer.ABIStatic {
+		return layer.ArtifactRecord{}, fmt.Errorf("%w: agent layer %q must be kind=%s prefix=%s abi=%s", ErrPolicyViolation, s.agentLayerRef, layer.KindTool, SystemAgentPrefix, layer.ABIStatic)
+	}
+	return agentRec, nil
+}
+
+func (s *Store) checkExistingVersion(ctx context.Context, name, version string, platform layer.Platform, envfileHash string, artifactDigests []string) (Version, bool, error) {
 	var row sqlcgen.EnvVersion
 	var found bool
 	if err := pg.ReadTx(ctx, s.db, func(tx pgx.Tx) error {
 		var err error
-		row, err = sqlcgen.New(tx).GetVersion(ctx, sqlcgen.GetVersionParams{EnvName: name, Version: version})
+		row, err = sqlcgen.New(tx).GetVersion(ctx, sqlcgen.GetVersionParams{
+			EnvName: name,
+			Version: version,
+			Os:      platform.OS,
+			Arch:    platform.Arch,
+		})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
@@ -411,22 +485,26 @@ func (s *Store) checkExistingVersion(ctx context.Context, name, version, envfile
 		v, err := versionFromRow(row)
 		return v, true, err
 	}
-	return Version{}, true, fmt.Errorf("%w: %s:%s already exists with different content", ErrAlreadyExists, name, version)
+	return Version{}, true, fmt.Errorf("%w: %s:%s (%s/%s) already exists with different content", ErrAlreadyExists, name, version, platform.OS, platform.Arch)
 }
 
-func (s *Store) Get(ctx context.Context, name, version string) (Version, error) {
-	row, err := s.getVersionRow(ctx, name, version)
+func (s *Store) Get(ctx context.Context, name, version string, platform layer.Platform) (Version, error) {
+	row, err := s.getVersionRow(ctx, name, version, platform)
 	if err != nil {
 		return Version{}, err
 	}
 	return versionFromRow(row)
 }
 
-func (s *Store) List(ctx context.Context, name string) ([]Version, error) {
+func (s *Store) List(ctx context.Context, envName string, platform layer.Platform) ([]Version, error) {
 	var rows []sqlcgen.EnvVersion
 	if err := pg.ReadTx(ctx, s.db, func(tx pgx.Tx) error {
 		var err error
-		rows, err = sqlcgen.New(tx).ListVersions(ctx, name)
+		rows, err = sqlcgen.New(tx).ListVersions(ctx, sqlcgen.ListVersionsParams{
+			EnvName: envName,
+			Os:      platform.OS,
+			Arch:    platform.Arch,
+		})
 		return err
 	}); err != nil {
 		return nil, err
@@ -442,7 +520,7 @@ func (s *Store) List(ctx context.Context, name string) ([]Version, error) {
 	return out, nil
 }
 
-func (s *Store) Delete(ctx context.Context, name, version string) error {
+func (s *Store) Delete(ctx context.Context, name, version string, platform layer.Platform) error {
 	if version == "latest" {
 		return fmt.Errorf("%w: version %q is reserved", ErrInvalidInput, version)
 	}
@@ -461,6 +539,8 @@ func (s *Store) Delete(ctx context.Context, name, version string) error {
 		extentsRows, err := q.DeleteVersions(ctx, sqlcgen.DeleteVersionsParams{
 			EnvName: name,
 			Version: version,
+			Os:      platform.OS,
+			Arch:    platform.Arch,
 		})
 		if err != nil {
 			return err
@@ -484,15 +564,21 @@ func (s *Store) Delete(ctx context.Context, name, version string) error {
 	return s.deleteObjects(ctx, freedKeys)
 }
 
-func (s *Store) OpenImage(ctx context.Context, name, version string, rootfsSizeBytes int64) (*Image, error) {
-	if rootfsSizeBytes < 0 {
+func (s *Store) OpenImage(ctx context.Context, name, version string, platform layer.Platform, diskSizeBytes int64) (*Image, error) {
+	if diskSizeBytes < 0 {
 		return nil, fmt.Errorf("%w: rootfs size must not be negative", ErrInvalidInput)
 	}
-	row, err := s.getVersionRow(ctx, name, version)
+	row, err := s.getVersionRow(ctx, name, version, platform)
 	if err != nil {
 		return nil, err
 	}
-	key := bundleCacheKey{envName: row.EnvName, version: row.Version, envfileHash: row.EnvfileHash}
+	key := bundleCacheKey{
+		envName:     row.EnvName,
+		version:     row.Version,
+		os:          row.Os,
+		arch:        row.Arch,
+		envfileHash: row.EnvfileHash,
+	}
 	s.bundleMu.RLock()
 	bundle, ok := s.bundleCache[key]
 	s.bundleMu.RUnlock()
@@ -516,11 +602,11 @@ func (s *Store) OpenImage(ctx context.Context, name, version string, rootfsSizeB
 
 	diskSize := bundle.DiskSizeBytes
 	var overrides map[uint64][]byte
-	if rootfsSizeBytes > 0 && rootfsSizeBytes < bundle.DiskSizeBytes {
-		return nil, fmt.Errorf("%w: requested rootfs size %d < base disk size %d", ErrInvalidInput, rootfsSizeBytes, bundle.DiskSizeBytes)
+	if diskSizeBytes > 0 && diskSizeBytes < bundle.DiskSizeBytes {
+		return nil, fmt.Errorf("%w: requested rootfs size %d < base disk size %d", ErrInvalidInput, diskSizeBytes, bundle.DiskSizeBytes)
 	}
-	if rootfsSizeBytes > bundle.DiskSizeBytes {
-		overlay, err := ext4meta.Expand(bundle, rootfsSizeBytes)
+	if diskSizeBytes > bundle.DiskSizeBytes {
+		overlay, err := ext4meta.Expand(bundle, diskSizeBytes)
 		if err != nil {
 			return nil, fmt.Errorf("%w: expand ext4 bundle %s:%s: %w", ErrInvalidInput, row.EnvName, row.Version, err)
 		}
@@ -575,15 +661,28 @@ func (s *Store) Prune(ctx context.Context) (PruneResult, error) {
 	return res, nil
 }
 
-func (s *Store) getVersionRow(ctx context.Context, name, version string) (sqlcgen.EnvVersion, error) {
+func (s *Store) getVersionRow(ctx context.Context, name, version string, platform layer.Platform) (sqlcgen.EnvVersion, error) {
+	p, err := resolveTargetPlatform(platform, layer.Platform{})
+	if err != nil {
+		return sqlcgen.EnvVersion{}, err
+	}
 	var row sqlcgen.EnvVersion
-	err := pg.ReadTx(ctx, s.db, func(tx pgx.Tx) error {
+	err = pg.ReadTx(ctx, s.db, func(tx pgx.Tx) error {
 		q := sqlcgen.New(tx)
 		var err error
 		if version == "" || version == "latest" {
-			row, err = q.GetLatestVersion(ctx, name)
+			row, err = q.GetLatestVersion(ctx, sqlcgen.GetLatestVersionParams{
+				EnvName: name,
+				Os:      p.OS,
+				Arch:    p.Arch,
+			})
 		} else {
-			row, err = q.GetVersion(ctx, sqlcgen.GetVersionParams{EnvName: name, Version: version})
+			row, err = q.GetVersion(ctx, sqlcgen.GetVersionParams{
+				EnvName: name,
+				Version: version,
+				Os:      p.OS,
+				Arch:    p.Arch,
+			})
 		}
 		return mapNotFoundErr(err)
 	})
@@ -615,6 +714,7 @@ func versionFromRow(row sqlcgen.EnvVersion) (Version, error) {
 	return Version{
 		EnvName:         row.EnvName,
 		Version:         row.Version,
+		Platform:        layer.Platform{OS: row.Os, Arch: row.Arch},
 		Envfile:         row.Envfile,
 		EnvfileHash:     row.EnvfileHash,
 		ArtifactDigests: artDigests,

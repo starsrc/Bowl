@@ -1,6 +1,7 @@
 package layer_test
 
 import (
+	"archive/tar"
 	"bytes"
 	"encoding/json"
 	"errors"
@@ -10,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -17,6 +19,7 @@ import (
 	"time"
 
 	"github.com/opencontainers/go-digest"
+	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 
 	"github.com/starsrc/bowl/internal/layer"
 	"github.com/starsrc/bowl/pkg/pg/pgtest"
@@ -34,41 +37,39 @@ func newTestStore(t *testing.T) *layer.Store {
 	return st
 }
 
-func packTool(t *testing.T, st *layer.Store, name, version string) layer.ArtifactRecord {
+func packToolForArch(t *testing.T, st *layer.Store, name, version, arch, ref string) layer.ArtifactRecord {
 	t.Helper()
-	dir := filepath.Join(t.TempDir(), name)
-	if err := os.MkdirAll(filepath.Join(dir, "bin"), 0o755); err != nil {
+	dir := filepath.Join(t.TempDir(), name+"-"+arch)
+	binDir := filepath.Join(dir, "opt", "bowl", "tools", name, "bin")
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
 		t.Fatalf("mkdir: %v", err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "bin", name), []byte(name+"-bin"), 0o755); err != nil {
+	if err := os.WriteFile(filepath.Join(binDir, name), []byte(name+"-"+arch+"-bin"), 0o755); err != nil {
 		t.Fatalf("write binary: %v", err)
 	}
-	manifest := fmt.Sprintf(`schema: bowl.layer/v1
-kind: tool
-name: %s
-version: %s
-compat:
-  os: linux
-  arch: amd64
-  abi: static
-runtime:
-  path:
-    - /opt/bowl/tools/%s/bin
-`, name, version, name)
-	if err := os.WriteFile(filepath.Join(dir, "bowl-layer.yaml"), []byte(manifest), 0o644); err != nil {
-		t.Fatalf("write bowl-layer.yaml: %v", err)
-	}
-	rec, err := st.Pack(t.Context(), layer.PackOptions{
-		Dir:       dir,
+	rec, err := st.PackDir(t.Context(), layer.PackDirOptions{
+		Dir: dir,
+		Config: layer.Config{
+			Schema:  layer.SchemaVersion,
+			Kind:    layer.KindTool,
+			Name:    name,
+			Version: version,
+			Prefix:  "/opt/bowl/tools/" + name,
+			Compat:  layer.Compat{OS: "linux", Arch: arch, ABI: layer.ABIStatic},
+			Runtime: &layer.RuntimeConfig{
+				Path: []string{"/opt/bowl/tools/" + name + "/bin"},
+			},
+		},
+		Ref:       ref,
 		CreatedAt: time.Date(2026, 12, 29, 7, 30, 0, 0, time.UTC),
 	})
 	if err != nil {
-		t.Fatalf("Pack(%s) error = %v", name, err)
+		t.Fatalf("PackDir(%s/%s) error = %v", name, arch, err)
 	}
 	return rec
 }
 
-func TestParseConfigAndYAML(t *testing.T) {
+func TestParseConfigAndValidate(t *testing.T) {
 	cfg, err := layer.ParseConfigJSON([]byte(`{
 		"schema": "bowl.layer/v1",
 		"kind": "tool",
@@ -85,23 +86,6 @@ func TestParseConfigAndYAML(t *testing.T) {
 	if err := layer.ValidateConfig(&cfg); err != nil {
 		t.Fatalf("ValidateConfig() error = %v", err)
 	}
-
-	spec, err := layer.ParseBowlLayerYAML([]byte(`
-schema: bowl.layer/v1
-kind: tool
-name: uv
-version: 0.6.12
-compat:
-  os: linux
-  arch: amd64
-  abi: static
-runtime:
-  path:
-    - /opt/bowl/tools/uv/bin
-`))
-	if err != nil || spec.Prefix != "/opt/bowl/tools/uv" || spec.Root != "." || spec.Compression != "zstd" {
-		t.Fatalf("ParseBowlLayerYAML() = (%+v, %v)", spec, err)
-	}
 	if err := layer.ValidateToolPrefix("/opt/bowl/tools/uv"); err != nil {
 		t.Fatalf("ValidateToolPrefix() error = %v", err)
 	}
@@ -110,6 +94,15 @@ runtime:
 	}
 	if err := layer.ValidateEnvVar("UV_CACHE_DIR", "/tmp/uv"); err != nil {
 		t.Fatalf("ValidateEnvVar() error = %v", err)
+	}
+	if got := layer.DefaultPlatform(); got != (layer.Platform{OS: "linux", Arch: runtime.GOARCH}) {
+		t.Fatalf("DefaultPlatform() = %+v", got)
+	}
+	if err := layer.ValidateUserRef("local://uv:0.6.12"); err != nil {
+		t.Fatalf("ValidateUserRef(valid) error = %v", err)
+	}
+	if err := layer.ValidateUserRef(layer.CacheRefPrefix + "block/abc"); !errors.Is(err, layer.ErrInvalidInput) {
+		t.Fatalf("ValidateUserRef(cache://) = %v, want ErrInvalidInput", err)
 	}
 }
 
@@ -176,36 +169,37 @@ func TestTarRoundTripAndPolicy(t *testing.T) {
 		t.Fatalf("DetectDynamicLinkerABI(musl) = %q, want musl", got)
 	}
 
-	path, link, skip, err := layer.EnforceEntryPolicy(
+	p, link, skip, err := layer.EnforceEntryPolicy(
 		layer.KindData,
 		"/workspace/skills",
 		"/mnt/skills",
 		true,
 		layer.TarEntry{Path: "/workspace/skills/a-link", Kind: layer.TarEntryHardlink, LinkTarget: "/workspace/skills/a"},
 	)
-	if err != nil || skip || path != "/mnt/skills/a-link" || link != "/mnt/skills/a" {
-		t.Fatalf("EnforceEntryPolicy() = (%q, %q, %v, %v)", path, link, skip, err)
+	if err != nil || skip || p != "/mnt/skills/a-link" || link != "/mnt/skills/a" {
+		t.Fatalf("EnforceEntryPolicy() = (%q, %q, %v, %v)", p, link, skip, err)
 	}
 }
 
-func TestPackGetListTagDeletePrune(t *testing.T) {
+func TestPackDirGetListTagDeletePrune(t *testing.T) {
 	ctx := t.Context()
 	st := newTestStore(t)
+	amd64 := layer.Platform{OS: "linux", Arch: "amd64"}
 
-	rec := packTool(t, st, "uv", "0.6.12")
+	rec := packToolForArch(t, st, "uv", "0.6.12", "amd64", "local://uv:0.6.12")
 	if rec.ArtifactType != layer.MediaTypeBowlLayerArtifact || rec.Config.Prefix != "/opt/bowl/tools/uv" || !slices.Contains(rec.Refs, "local://uv:0.6.12") {
 		t.Fatalf("unexpected packed record: %+v", rec)
 	}
 
-	if err := st.Tag(ctx, "local://uv:latest", rec.Digest); err != nil {
+	if err := st.Tag(ctx, "local://uv:latest", layer.Platform{}, rec.Digest); err != nil {
 		t.Fatalf("Tag() error = %v", err)
 	}
-	got, err := st.Get(ctx, "local://uv:latest")
+	got, err := st.Get(ctx, "local://uv:latest", amd64)
 	if err != nil || got.Digest != rec.Digest || len(got.Refs) != 2 {
 		t.Fatalf("Get() = (%+v, %v)", got, err)
 	}
 
-	list, err := st.List(ctx, layer.KindTool)
+	list, err := st.List(ctx, layer.ListOptions{Kind: layer.KindTool})
 	if err != nil || len(list) != 1 || list[0].Digest != rec.Digest {
 		t.Fatalf("List(tool) = (%+v, %v)", list, err)
 	}
@@ -220,19 +214,213 @@ func TestPackGetListTagDeletePrune(t *testing.T) {
 		t.Fatalf("read blob = (%d bytes, %v)", len(data), err)
 	}
 
-	if err := st.Delete(ctx, "local://uv:0.6.12"); err != nil {
-		t.Fatalf("Delete(ref1) error = %v", err)
+	if err := st.Delete(ctx, "local://uv:0.6.12", amd64); err != nil {
+		t.Fatalf("Delete(ref1, platform) error = %v", err)
 	}
-	if err := st.Delete(ctx, "local://uv:latest"); err != nil {
-		t.Fatalf("Delete(ref2) error = %v", err)
+	if err := st.Delete(ctx, "local://uv:latest", layer.Platform{}); err != nil {
+		t.Fatalf("Delete(ref2, all) error = %v", err)
 	}
 
-	res, err := st.Prune(ctx)
+	res, err := st.Prune(ctx, layer.PruneOptions{})
 	if err != nil || res.DeletedArtifacts != 1 || res.DeletedBlobs != 3 || res.ReclaimedBytes <= 0 {
 		t.Fatalf("Prune() = (%+v, %v)", res, err)
 	}
-	if _, err := st.Get(ctx, rec.Digest.String()); !errors.Is(err, layer.ErrNotFound) {
+	if _, err := st.Get(ctx, rec.Digest.String(), layer.Platform{}); !errors.Is(err, layer.ErrNotFound) {
 		t.Fatalf("Get() after Prune = %v, want ErrNotFound", err)
+	}
+}
+
+func TestPackDirRootfsHardlinkAndBaseLayers(t *testing.T) {
+	ctx := t.Context()
+	st := newTestStore(t)
+
+	baseDir := filepath.Join(t.TempDir(), "base")
+	if err := os.MkdirAll(filepath.Join(baseDir, "etc"), 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	origFile := filepath.Join(baseDir, "etc", "a")
+	if err := os.WriteFile(origFile, []byte("hello"), 0o644); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	if err := os.Link(origFile, filepath.Join(baseDir, "etc", "b")); err != nil {
+		t.Fatalf("hardlink: %v", err)
+	}
+
+	baseRec, err := st.PackDir(ctx, layer.PackDirOptions{
+		Dir: baseDir,
+		Config: layer.Config{
+			Schema:  layer.SchemaVersion,
+			Kind:    layer.KindRootfs,
+			Name:    "debian",
+			Version: "base",
+			Prefix:  "/",
+			Compat:  layer.Compat{OS: "linux", Arch: "amd64", ABI: layer.ABIGlibc},
+		},
+		Ref: "local://debian:base",
+	})
+	if err != nil {
+		t.Fatalf("PackDir(base) error = %v", err)
+	}
+
+	rc, err := st.OpenBlob(ctx, baseRec.LayerDigests[0])
+	if err != nil {
+		t.Fatalf("OpenBlob() error = %v", err)
+	}
+	var foundHardlink bool
+	_, _, err = layer.StreamTar(ctx, rc, layer.MediaTypeLayerTarZstd, func(entry layer.TarEntry, body io.Reader) error {
+		if entry.Path == "/etc/b" && entry.Kind == layer.TarEntryHardlink && entry.LinkTarget == "/etc/a" {
+			foundHardlink = true
+		}
+		if body != nil {
+			_, _ = io.Copy(io.Discard, body)
+		}
+		return nil
+	})
+	_ = rc.Close()
+	if err != nil || !foundHardlink {
+		t.Fatalf("StreamTar(base) hardlink=%v err=%v", foundHardlink, err)
+	}
+
+	meta, err := st.GetBlobMeta(ctx, baseRec.LayerDigests)
+	if err != nil {
+		t.Fatalf("GetBlobMeta() error = %v", err)
+	}
+	baseBlob := meta[baseRec.LayerDigests[0]]
+	derivedRec, err := st.PackDir(ctx, layer.PackDirOptions{
+		Dir: "",
+		Config: layer.Config{
+			Schema:  layer.SchemaVersion,
+			Kind:    layer.KindRootfs,
+			Name:    "debian",
+			Version: "derived",
+			Prefix:  "/",
+			Compat:  layer.Compat{OS: "linux", Arch: "amd64", ABI: layer.ABIGlibc},
+		},
+		BaseLayers: []ocispec.Descriptor{{
+			MediaType: baseBlob.MediaType,
+			Digest:    baseBlob.Digest,
+			Size:      baseBlob.Size,
+		}},
+		BaseDiffIDs: []digest.Digest{baseBlob.DiffID},
+		Ref:         "local://debian:derived",
+	})
+	if err != nil || len(derivedRec.LayerDigests) != 2 || derivedRec.LayerDigests[0] != baseRec.LayerDigests[0] {
+		t.Fatalf("PackDir(derived) = (%+v, %v)", derivedRec, err)
+	}
+}
+
+func TestMultiArchGetExportImportAndCachePrune(t *testing.T) {
+	ctx := t.Context()
+	st := newTestStore(t)
+
+	amd64Rec := packToolForArch(t, st, "uv", "1.0.0", "amd64", "local://uv:1.0.0")
+	arm64Rec := packToolForArch(t, st, "uv", "1.0.0", "arm64", "local://uv:1.0.0")
+
+	gotAMD64, err := st.Get(ctx, "local://uv:1.0.0", layer.Platform{OS: "linux", Arch: "amd64"})
+	if err != nil || gotAMD64.Digest != amd64Rec.Digest {
+		t.Fatalf("Get(amd64) = (%+v, %v)", gotAMD64, err)
+	}
+	gotARM64, err := st.Get(ctx, "local://uv:1.0.0", layer.Platform{OS: "linux", Arch: "arm64"})
+	if err != nil || gotARM64.Digest != arm64Rec.Digest {
+		t.Fatalf("Get(arm64) = (%+v, %v)", gotARM64, err)
+	}
+	if _, err := st.Get(ctx, "local://uv:1.0.0", layer.Platform{OS: "linux", Arch: "riscv64"}); !errors.Is(err, layer.ErrIncompatible) {
+		t.Fatalf("Get(riscv64) = %v, want ErrIncompatible", err)
+	}
+
+	dataRec, err := st.PackDir(ctx, layer.PackDirOptions{
+		Config: layer.Config{
+			Schema:  layer.SchemaVersion,
+			Kind:    layer.KindData,
+			Name:    "prompts",
+			Version: "v1",
+			Prefix:  "/workspace/prompts",
+			Compat:  layer.Compat{OS: "any", Arch: "any", ABI: layer.ABIAny},
+		},
+		Ref: "local://prompts:v1",
+	})
+	if err != nil {
+		t.Fatalf("PackDir(data) error = %v", err)
+	}
+	if got, err := st.Get(ctx, "local://prompts:v1", layer.Platform{OS: "linux", Arch: "arm64"}); err != nil || got.Digest != dataRec.Digest {
+		t.Fatalf("Get(data, arm64) = (%+v, %v)", got, err)
+	}
+
+	tarPath := filepath.Join(t.TempDir(), "uv-multi.oci.tar")
+	if err := st.ExportOCILayout(ctx, "local://uv:1.0.0", tarPath); err != nil {
+		t.Fatalf("ExportOCILayout(multi) error = %v", err)
+	}
+	var idx ocispec.Index
+	f, err := os.Open(tarPath)
+	if err != nil {
+		t.Fatalf("open tar: %v", err)
+	}
+	for tr := tar.NewReader(f); ; {
+		hdr, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			t.Fatalf("read tar: %v", err)
+		}
+		if hdr.Name == ocispec.ImageIndexFile {
+			if err := json.NewDecoder(tr).Decode(&idx); err != nil {
+				t.Fatalf("decode index.json: %v", err)
+			}
+			break
+		}
+	}
+	_ = f.Close()
+	if len(idx.Manifests) != 2 || idx.Manifests[0].Platform == nil || idx.Manifests[1].Platform == nil {
+		t.Fatalf("unexpected multi-arch index.json: %+v", idx)
+	}
+
+	dstStore := newTestStore(t)
+	if _, err := dstStore.ImportOCILayout(ctx, tarPath, layer.ImportOptions{
+		Platform: layer.Platform{OS: "linux", Arch: "arm64"},
+		Ref:      "cache://forbidden",
+	}); !errors.Is(err, layer.ErrInvalidInput) {
+		t.Fatalf("ImportOCILayout(cache://) = %v, want ErrInvalidInput", err)
+	}
+	importedARM, err := dstStore.ImportOCILayout(ctx, tarPath, layer.ImportOptions{
+		Platform: layer.Platform{OS: "linux", Arch: "arm64"},
+		Ref:      "local://uv:1.0.0",
+	})
+	if err != nil || importedARM.Digest != arm64Rec.Digest {
+		t.Fatalf("ImportOCILayout(arm64) = (%+v, %v)", importedARM, err)
+	}
+
+	cacheOnly := packToolForArch(t, st, "tmpcache", "v1", "amd64", layer.CacheRefPrefix+"block/only")
+	if err := st.Tag(ctx, layer.CacheRefPrefix+"block/shared", layer.Platform{}, amd64Rec.Digest); err != nil {
+		t.Fatalf("Tag(cache) error = %v", err)
+	}
+
+	visible, err := st.List(ctx, layer.ListOptions{Kind: layer.KindTool, IncludeCache: false})
+	if err != nil || len(visible) != 2 {
+		t.Fatalf("List(IncludeCache=false) len=%d err=%v, want 2", len(visible), err)
+	}
+	for _, r := range visible {
+		if r.Digest == cacheOnly.Digest {
+			t.Fatalf("cache-only artifact leaked into default List()")
+		}
+		for _, ref := range r.Refs {
+			if strings.HasPrefix(ref, layer.CacheRefPrefix) {
+				t.Fatalf("cache ref %q leaked into default List()", ref)
+			}
+		}
+	}
+
+	allTools, err := st.List(ctx, layer.ListOptions{Kind: layer.KindTool, IncludeCache: true})
+	if err != nil || len(allTools) != 3 {
+		t.Fatalf("List(IncludeCache=true) len=%d err=%v, want 3", len(allTools), err)
+	}
+
+	pruned, err := st.Prune(ctx, layer.PruneOptions{IncludeCache: true})
+	if err != nil || pruned.DeletedArtifacts != 1 {
+		t.Fatalf("Prune(IncludeCache=true) = (%+v, %v), want DeletedArtifacts=1", pruned, err)
+	}
+	if _, err := st.Get(ctx, cacheOnly.Digest.String(), layer.Platform{}); !errors.Is(err, layer.ErrNotFound) {
+		t.Fatalf("Get(cacheOnly) after Prune = %v, want ErrNotFound", err)
 	}
 }
 
@@ -240,7 +428,7 @@ func TestBlobMetaAndDetectedABI(t *testing.T) {
 	ctx := t.Context()
 	st := newTestStore(t)
 
-	rec := packTool(t, st, "uv", "0.6.12")
+	rec := packToolForArch(t, st, "uv", "0.6.12", "amd64", "local://uv:0.6.12")
 	layerDigest := rec.LayerDigests[0]
 
 	meta, err := st.GetBlobMeta(ctx, []digest.Digest{layerDigest})
@@ -259,7 +447,7 @@ func TestBlobMetaAndDetectedABI(t *testing.T) {
 	if err != nil || metaAfter[layerDigest].DetectedABI != layer.ABIGlibc {
 		t.Fatalf("blob DetectedABI = (%+v, %v), want glibc", metaAfter, err)
 	}
-	artAfter, err := st.Get(ctx, rec.Digest.String())
+	artAfter, err := st.Get(ctx, rec.Digest.String(), layer.Platform{})
 	if err != nil || artAfter.DetectedABI != layer.ABIGlibc {
 		t.Fatalf("artifact DetectedABI = (%q, %v), want glibc", artAfter.DetectedABI, err)
 	}
@@ -352,32 +540,42 @@ func TestPullAndPushRegistry(t *testing.T) {
 	defer srv.Close()
 
 	storeA := newTestStore(t)
-	packed := packTool(t, storeA, "uv", "0.6.12")
+	packedAMD := packToolForArch(t, storeA, "uv", "0.6.12", "amd64", "local://uv:0.6.12")
 	targetRef := "oci://" + strings.TrimPrefix(srv.URL, "http://") + "/starsrc/bowl-tool-uv:0.6.12"
 
 	pushedDigest, err := storeA.Push(ctx, "local://uv:0.6.12", targetRef, layer.PushOptions{
 		PlainHTTP:  true,
 		HTTPClient: srv.Client(),
 	})
-	if err != nil || pushedDigest != packed.Digest {
-		t.Fatalf("Push() = (%s, %v), want %s", pushedDigest, err, packed.Digest)
+	if err != nil || pushedDigest != packedAMD.Digest {
+		t.Fatalf("Push(single) = (%s, %v), want %s", pushedDigest, err, packedAMD.Digest)
 	}
 
-	storeB := newTestStore(t)
-	pulled, err := storeB.Pull(ctx, targetRef, layer.PullOptions{
-		Platform:   layer.Platform{OS: "linux", Arch: "amd64"},
+	packedARM := packToolForArch(t, storeA, "uv", "0.6.12", "arm64", "local://uv:0.6.12")
+	multiRef := "oci://" + strings.TrimPrefix(srv.URL, "http://") + "/starsrc/bowl-tool-uv:multi"
+	indexDigest, err := storeA.Push(ctx, "local://uv:0.6.12", multiRef, layer.PushOptions{
 		PlainHTTP:  true,
 		HTTPClient: srv.Client(),
 	})
-	if err != nil || pulled.Digest != packed.Digest || pulled.ConfigDigest != packed.ConfigDigest || pulled.Config.Name != "uv" {
-		t.Fatalf("Pull() = (%+v, %v), want digest %s", pulled, err, packed.Digest)
+	if err != nil || indexDigest == packedAMD.Digest || indexDigest == packedARM.Digest {
+		t.Fatalf("Push(multi) = (%s, %v)", indexDigest, err)
+	}
+
+	storeB := newTestStore(t)
+	pulledARM, err := storeB.Pull(ctx, multiRef, layer.PullOptions{
+		Platform:   layer.Platform{OS: "linux", Arch: "arm64"},
+		PlainHTTP:  true,
+		HTTPClient: srv.Client(),
+	})
+	if err != nil || pulledARM.Digest != packedARM.Digest || pulledARM.Config.Name != "uv" {
+		t.Fatalf("Pull(multi, arm64) = (%+v, %v), want digest %s", pulledARM, err, packedARM.Digest)
 	}
 }
 
 func TestExportAndImportOCILayout(t *testing.T) {
 	ctx := t.Context()
 	storeA := newTestStore(t)
-	packed := packTool(t, storeA, "uv", "0.6.12")
+	packed := packToolForArch(t, storeA, "uv", "0.6.12", "amd64", "local://uv:0.6.12")
 
 	tarPath := filepath.Join(t.TempDir(), "uv.oci.tar")
 	if err := storeA.ExportOCILayout(ctx, "local://uv:0.6.12", tarPath); err != nil {
@@ -398,7 +596,7 @@ func TestExportAndImportOCILayout(t *testing.T) {
 func TestPullGitHubRelease(t *testing.T) {
 	ctx := t.Context()
 	srcStore := newTestStore(t)
-	packed := packTool(t, srcStore, "rg", "14.1.0")
+	packed := packToolForArch(t, srcStore, "rg", "14.1.0", "amd64", "local://rg:14.1.0")
 
 	tarPath := filepath.Join(t.TempDir(), "rg-14.1.0-linux-amd64.oci.tar")
 	if err := srcStore.ExportOCILayout(ctx, "local://rg:14.1.0", tarPath); err != nil {

@@ -1,16 +1,23 @@
 package control
 
 import (
+	"archive/tar"
 	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"maps"
+	"mime"
 	"net/http"
+	"os"
+	"path"
+	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -180,7 +187,7 @@ func (s *Service) Handler() http.Handler {
 
 	mux.HandleFunc("POST /v1/layers/pull", s.handlePullLayer)
 	mux.HandleFunc("POST /v1/layers/push", s.handlePushLayer)
-	mux.HandleFunc("POST /v1/layers/pack", s.handlePackLayer)
+	mux.HandleFunc("POST /v1/layers/build", s.handleBuildLayers)
 	mux.HandleFunc("POST /v1/layers/export", s.handleExportLayer)
 	mux.HandleFunc("POST /v1/layers/prune", s.handlePruneLayers)
 	mux.HandleFunc("GET /v1/layers", s.handleListLayers)
@@ -387,6 +394,140 @@ func decodeJSON(w http.ResponseWriter, r *http.Request, dst any) error {
 		return fmt.Errorf("%w: invalid json body: %v", ErrInvalidInput, err)
 	}
 	return nil
+}
+
+func decodeMultipartOrJSON(w http.ResponseWriter, r *http.Request, dst any) (string, func(), error) {
+	noop := func() {}
+	ct := r.Header.Get("Content-Type")
+	if ct == "" {
+		return "", noop, decodeJSON(w, r, dst)
+	}
+	mediaType, _, err := mime.ParseMediaType(ct)
+	if err != nil {
+		return "", noop, fmt.Errorf("%w: invalid content-type: %v", ErrInvalidInput, err)
+	}
+	if mediaType != "multipart/form-data" {
+		return "", noop, decodeJSON(w, r, dst)
+	}
+
+	mr, err := r.MultipartReader()
+	if err != nil {
+		return "", noop, fmt.Errorf("%w: invalid multipart request: %v", ErrInvalidInput, err)
+	}
+	var (
+		hasMeta bool
+		ctxDir  string
+	)
+	fail := func(err error) (string, func(), error) {
+		if ctxDir != "" {
+			_ = os.RemoveAll(ctxDir)
+		}
+		return "", noop, err
+	}
+
+	for {
+		part, err := mr.NextPart()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return fail(fmt.Errorf("%w: read multipart: %v", ErrInvalidInput, err))
+		}
+		partErr := func() error {
+			defer part.Close()
+			switch part.FormName() {
+			case "metadata":
+				if err := json.NewDecoder(io.LimitReader(part, maxJSONBodyBytes)).Decode(dst); err != nil {
+					return fmt.Errorf("%w: invalid metadata json: %v", ErrInvalidInput, err)
+				}
+				hasMeta = true
+				return nil
+			case "context":
+				if ctxDir != "" {
+					return fmt.Errorf("%w: duplicate context part", ErrInvalidInput)
+				}
+				var err error
+				ctxDir, err = os.MkdirTemp("", "bowl-build-ctx-*")
+				if err != nil {
+					return err
+				}
+				root, err := os.OpenRoot(ctxDir)
+				if err != nil {
+					return err
+				}
+				defer root.Close()
+
+				tr := tar.NewReader(part)
+				for {
+					hdr, err := tr.Next()
+					if errors.Is(err, io.EOF) {
+						return nil
+					}
+					if err != nil {
+						return fmt.Errorf("%w: invalid context tar: %v", ErrInvalidInput, err)
+					}
+					if strings.HasPrefix(hdr.Name, "/") || slices.Contains(strings.Split(hdr.Name, "/"), "..") {
+						return fmt.Errorf("%w: invalid path in context tar: %q", ErrInvalidInput, hdr.Name)
+					}
+					rel := strings.TrimPrefix(path.Clean("/"+hdr.Name), "/")
+					if rel == "" {
+						continue
+					}
+					relOS := filepath.FromSlash(rel)
+					parentOS := filepath.FromSlash(path.Dir(rel))
+					switch hdr.Typeflag {
+					case tar.TypeDir:
+						if err := root.MkdirAll(relOS, fs.FileMode(hdr.Mode).Perm()|0o700); err != nil {
+							return fmt.Errorf("%w: mkdir %q: %v", ErrInvalidInput, hdr.Name, err)
+						}
+					case tar.TypeReg, tar.TypeRegA:
+						if parentOS != "." {
+							if err := root.MkdirAll(parentOS, 0o755); err != nil {
+								return fmt.Errorf("%w: mkdir parent %q: %v", ErrInvalidInput, hdr.Name, err)
+							}
+						}
+						f, err := root.OpenFile(relOS, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, fs.FileMode(hdr.Mode).Perm())
+						if err != nil {
+							return fmt.Errorf("%w: create %q: %v", ErrInvalidInput, hdr.Name, err)
+						}
+						_, copyErr := io.Copy(f, tr)
+						closeErr := f.Close()
+						if copyErr != nil {
+							return fmt.Errorf("%w: extract %q: %v", ErrInvalidInput, hdr.Name, copyErr)
+						}
+						if closeErr != nil {
+							return fmt.Errorf("%w: close %q: %v", ErrInvalidInput, hdr.Name, closeErr)
+						}
+					case tar.TypeSymlink:
+						if parentOS != "." {
+							if err := root.MkdirAll(parentOS, 0o755); err != nil {
+								return fmt.Errorf("%w: mkdir parent %q: %v", ErrInvalidInput, hdr.Name, err)
+							}
+						}
+						if err := root.Symlink(hdr.Linkname, relOS); err != nil {
+							return fmt.Errorf("%w: symlink %q: %v", ErrInvalidInput, hdr.Name, err)
+						}
+					default:
+						return fmt.Errorf("%w: unsupported tar entry type %d on %q", ErrInvalidInput, hdr.Typeflag, hdr.Name)
+					}
+				}
+			default:
+				return fmt.Errorf("%w: unexpected multipart field %q", ErrInvalidInput, part.FormName())
+			}
+		}()
+		if partErr != nil {
+			return fail(partErr)
+		}
+	}
+
+	if !hasMeta {
+		return fail(fmt.Errorf("%w: missing metadata part", ErrInvalidInput))
+	}
+	return ctxDir, func() {
+		if ctxDir != "" {
+			_ = os.RemoveAll(ctxDir)
+		}
+	}, nil
 }
 
 type obsResponseWriter struct {

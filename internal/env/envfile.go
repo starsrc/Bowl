@@ -19,19 +19,74 @@ const (
 	StrategyPatch     ConflictStrategy = "patch"
 )
 
-type LayerMount struct {
+type BlockKind uint8
+
+const (
+	BlockRootfs BlockKind = iota + 1
+	BlockTool
+	BlockData
+)
+
+func (k BlockKind) String() string {
+	switch k {
+	case BlockRootfs:
+		return "ROOTFS"
+	case BlockTool:
+		return "TOOL"
+	case BlockData:
+		return "DATA"
+	default:
+		return "UNKNOWN"
+	}
+}
+
+type CopyOp struct {
+	Src string
+	Dst string
+}
+
+type BuildOp struct {
+	Copy *CopyOp
+	Run  string
+}
+
+type LayerBlock struct {
+	Kind      BlockKind
 	Ref       string
+	OutputRef string
+	Prefix    string
+	ABI       layer.ABI
+	Ops       []BuildOp
+	Path      []string
+	Env       map[string]string
 	MountPath string
 	Strategy  ConflictStrategy
 }
 
 type Spec struct {
-	From     string
 	Platform layer.Platform
-	Layers   []LayerMount
+	Blocks   []LayerBlock
 	Env      map[string]string
 	Workdir  string
 	User     string
+}
+
+func (s Spec) CopySources() []string {
+	var sources []string
+	seen := make(map[string]struct{})
+	for _, blk := range s.Blocks {
+		for _, op := range blk.Ops {
+			if op.Copy == nil {
+				continue
+			}
+			src := path.Clean(op.Copy.Src)
+			if _, ok := seen[src]; !ok {
+				seen[src] = struct{}{}
+				sources = append(sources, src)
+			}
+		}
+	}
+	return sources
 }
 
 type StackEntry struct {
@@ -47,68 +102,143 @@ type ValidatedStack struct {
 	RootfsEndIdx  int
 	RootfsABI     layer.ABI
 	NeedsABICheck bool
+	Platform      layer.Platform
 	Runtime       layer.RuntimeConfig
 }
 
+type logicalLine struct {
+	lineNo   int
+	indented bool
+	text     string
+}
+
 func ParseEnvfile(raw string) (Spec, error) {
+	lines, err := scanLogicalLines(raw)
+	if err != nil {
+		return Spec{}, err
+	}
+
 	var spec Spec
-	for i, rawLine := range strings.Split(raw, "\n") {
-		lineNo := i + 1
-		line := strings.TrimSpace(rawLine)
-		if line == "" || strings.HasPrefix(line, "#") {
+	activeIdx := -1
+	seenNonRootfs := false
+
+	for _, ln := range lines {
+		cmd, rest := strings.ToUpper(ln.text), ""
+		if idx := strings.IndexAny(ln.text, " \t"); idx >= 0 {
+			cmd, rest = strings.ToUpper(ln.text[:idx]), strings.TrimSpace(ln.text[idx:])
+		}
+
+		if ln.indented {
+			if activeIdx < 0 {
+				return Spec{}, fmt.Errorf("%w: line %d: indented directive %q without preceding block", ErrInvalidInput, ln.lineNo, cmd)
+			}
+			if err := parseBlockDirective(&spec.Blocks[activeIdx], ln.lineNo, cmd, rest); err != nil {
+				return Spec{}, err
+			}
 			continue
 		}
-		idx := strings.IndexAny(line, " \t")
-		if idx < 0 {
-			return Spec{}, fmt.Errorf("%w: line %d: missing arguments for %q", ErrInvalidInput, lineNo, line)
-		}
-		cmd := strings.ToUpper(line[:idx])
-		rest := strings.TrimSpace(line[idx:])
 
+		activeIdx = -1
 		switch cmd {
-		case "FROM":
-			args := strings.Fields(rest)
-			if len(args) != 1 || spec.From != "" {
-				return Spec{}, fmt.Errorf("%w: line %d: invalid FROM directive", ErrInvalidInput, lineNo)
-			}
-			spec.From = args[0]
-
 		case "PLATFORM":
 			args := strings.Fields(rest)
 			if len(args) != 1 || spec.Platform != (layer.Platform{}) {
-				return Spec{}, fmt.Errorf("%w: line %d: invalid PLATFORM directive", ErrInvalidInput, lineNo)
+				return Spec{}, fmt.Errorf("%w: line %d: invalid PLATFORM directive", ErrInvalidInput, ln.lineNo)
 			}
 			osName, arch, ok := strings.Cut(args[0], "/")
 			if !ok || (osName != "linux" && osName != "any") || (arch != "amd64" && arch != "arm64" && arch != "any") {
-				return Spec{}, fmt.Errorf("%w: line %d: invalid platform %q", ErrInvalidInput, lineNo, args[0])
+				return Spec{}, fmt.Errorf("%w: line %d: invalid platform %q", ErrInvalidInput, ln.lineNo, args[0])
 			}
 			spec.Platform = layer.Platform{OS: osName, Arch: arch}
 
-		case "LAYER":
+		case "ROOTFS":
+			if seenNonRootfs {
+				return Spec{}, fmt.Errorf("%w: line %d: ROOTFS cannot appear after TOOL or DATA", ErrPolicyViolation, ln.lineNo)
+			}
 			args := strings.Fields(rest)
-			if len(args) < 1 || len(args) > 3 {
-				return Spec{}, fmt.Errorf("%w: line %d: invalid LAYER directive", ErrInvalidInput, lineNo)
-			}
-			m := LayerMount{Ref: args[0]}
-			if len(args) >= 2 {
-				m.MountPath = args[1]
-			}
-			if len(args) == 3 {
-				strat := ConflictStrategy(args[2])
-				if strat != StrategyStrict && strat != StrategyOverwrite && strat != StrategyPatch {
-					return Spec{}, fmt.Errorf("%w: line %d: invalid strategy %q", ErrInvalidInput, lineNo, args[2])
+			blk := LayerBlock{Kind: BlockRootfs}
+			switch len(args) {
+			case 1:
+				blk.Ref = args[0]
+			case 3:
+				if !strings.EqualFold(args[1], "AS") {
+					return Spec{}, fmt.Errorf("%w: line %d: invalid ROOTFS directive", ErrInvalidInput, ln.lineNo)
 				}
-				m.Strategy = strat
+				if err := layer.ValidateUserRef(args[2]); err != nil {
+					return Spec{}, fmt.Errorf("line %d: %w", ln.lineNo, mapLayerErr(err))
+				}
+				blk.Ref = args[0]
+				blk.OutputRef = args[2]
+			default:
+				return Spec{}, fmt.Errorf("%w: line %d: invalid ROOTFS directive", ErrInvalidInput, ln.lineNo)
 			}
-			spec.Layers = append(spec.Layers, m)
+			spec.Blocks = append(spec.Blocks, blk)
+			activeIdx = len(spec.Blocks) - 1
+
+		case "TOOL":
+			seenNonRootfs = true
+			args := strings.Fields(rest)
+			blk := LayerBlock{Kind: BlockTool}
+			switch len(args) {
+			case 0:
+			case 1:
+				if strings.EqualFold(args[0], "AS") {
+					return Spec{}, fmt.Errorf("%w: line %d: TOOL AS requires output ref", ErrInvalidInput, ln.lineNo)
+				}
+				blk.Ref = args[0]
+			case 2:
+				if !strings.EqualFold(args[0], "AS") {
+					return Spec{}, fmt.Errorf("%w: line %d: invalid TOOL directive", ErrInvalidInput, ln.lineNo)
+				}
+				if err := layer.ValidateUserRef(args[1]); err != nil {
+					return Spec{}, fmt.Errorf("line %d: %w", ln.lineNo, mapLayerErr(err))
+				}
+				blk.OutputRef = args[1]
+			default:
+				return Spec{}, fmt.Errorf("%w: line %d: invalid TOOL directive", ErrInvalidInput, ln.lineNo)
+			}
+			spec.Blocks = append(spec.Blocks, blk)
+			activeIdx = len(spec.Blocks) - 1
+
+		case "DATA":
+			seenNonRootfs = true
+			args := strings.Fields(rest)
+			blk := LayerBlock{Kind: BlockData}
+			switch {
+			case len(args) == 0:
+			case strings.EqualFold(args[0], "AS"):
+				if len(args) != 2 {
+					return Spec{}, fmt.Errorf("%w: line %d: invalid DATA AS directive", ErrInvalidInput, ln.lineNo)
+				}
+				if err := layer.ValidateUserRef(args[1]); err != nil {
+					return Spec{}, fmt.Errorf("line %d: %w", ln.lineNo, mapLayerErr(err))
+				}
+				blk.OutputRef = args[1]
+			default:
+				blk.Ref = args[0]
+				for i := 1; i < len(args); i += 2 {
+					if i+1 >= len(args) {
+						return Spec{}, fmt.Errorf("%w: line %d: invalid DATA directive", ErrInvalidInput, ln.lineNo)
+					}
+					kw := strings.ToUpper(args[i])
+					if kw != "MOUNT" && kw != "STRATEGY" {
+						return Spec{}, fmt.Errorf("%w: line %d: unknown DATA option %q", ErrInvalidInput, ln.lineNo, kw)
+					}
+					if err := parseBlockDirective(&blk, ln.lineNo, kw, args[i+1]); err != nil {
+						return Spec{}, err
+					}
+				}
+			}
+			spec.Blocks = append(spec.Blocks, blk)
+			activeIdx = len(spec.Blocks) - 1
 
 		case "ENV":
 			k, v, ok := strings.Cut(rest, "=")
 			if !ok {
-				return Spec{}, fmt.Errorf("%w: line %d: ENV requires KEY=VALUE", ErrInvalidInput, lineNo)
+				return Spec{}, fmt.Errorf("%w: line %d: ENV requires KEY=VALUE", ErrInvalidInput, ln.lineNo)
 			}
 			if err := layer.ValidateEnvVar(k, v); err != nil {
-				return Spec{}, fmt.Errorf("line %d: %w", lineNo, mapLayerErr(err))
+				return Spec{}, fmt.Errorf("line %d: %w", ln.lineNo, mapLayerErr(err))
 			}
 			if spec.Env == nil {
 				spec.Env = make(map[string]string)
@@ -118,26 +248,259 @@ func ParseEnvfile(raw string) (Spec, error) {
 		case "WORKDIR":
 			args := strings.Fields(rest)
 			if len(args) != 1 || !isCanonicalAbsPath(args[0]) {
-				return Spec{}, fmt.Errorf("%w: line %d: invalid WORKDIR %q", ErrInvalidInput, lineNo, rest)
+				return Spec{}, fmt.Errorf("%w: line %d: invalid WORKDIR %q", ErrInvalidInput, ln.lineNo, rest)
 			}
 			spec.Workdir = args[0]
 
 		case "USER":
 			args := strings.Fields(rest)
 			if len(args) != 1 || strings.IndexByte(args[0], 0) >= 0 {
-				return Spec{}, fmt.Errorf("%w: line %d: invalid USER %q", ErrInvalidInput, lineNo, rest)
+				return Spec{}, fmt.Errorf("%w: line %d: invalid USER %q", ErrInvalidInput, ln.lineNo, rest)
 			}
 			spec.User = args[0]
 
 		default:
-			return Spec{}, fmt.Errorf("%w: line %d: unknown directive %q", ErrInvalidInput, lineNo, cmd)
+			return Spec{}, fmt.Errorf("%w: line %d: unknown directive %q", ErrInvalidInput, ln.lineNo, cmd)
 		}
 	}
 
-	if spec.From == "" && len(spec.Layers) == 0 {
-		return Spec{}, fmt.Errorf("%w: envfile requires FROM or at least one LAYER", ErrInvalidInput)
+	if len(spec.Blocks) == 0 {
+		return Spec{}, fmt.Errorf("%w: envfile requires at least one ROOTFS, TOOL, or DATA block", ErrInvalidInput)
 	}
+
+	seenOutputs := make(map[string]struct{})
+	for i, blk := range spec.Blocks {
+		if blk.OutputRef != "" {
+			if _, dup := seenOutputs[blk.OutputRef]; dup {
+				return Spec{}, fmt.Errorf("%w: duplicate output ref %q", ErrInvalidInput, blk.OutputRef)
+			}
+			seenOutputs[blk.OutputRef] = struct{}{}
+		}
+		if (blk.Kind == BlockTool || blk.Kind == BlockData) && blk.Ref == "" && len(blk.Ops) == 0 {
+			return Spec{}, fmt.Errorf("%w: block %d (%s): inline block requires at least one COPY or RUN", ErrInvalidInput, i, blk.Kind)
+		}
+		if blk.Prefix != "" {
+			for _, p := range blk.Path {
+				if p != blk.Prefix && !strings.HasPrefix(p, blk.Prefix+"/") {
+					return Spec{}, fmt.Errorf("%w: block %d (%s): PATH %q escapes prefix %q", ErrPolicyViolation, i, blk.Kind, p, blk.Prefix)
+				}
+			}
+			for _, op := range blk.Ops {
+				if op.Copy == nil {
+					continue
+				}
+				cleanDst := path.Clean(op.Copy.Dst)
+				if cleanDst != blk.Prefix && !strings.HasPrefix(cleanDst, blk.Prefix+"/") {
+					return Spec{}, fmt.Errorf("%w: block %d (%s): COPY dst %q escapes prefix %q", ErrPolicyViolation, i, blk.Kind, op.Copy.Dst, blk.Prefix)
+				}
+			}
+		}
+	}
+
 	return spec, nil
+}
+
+func scanLogicalLines(raw string) ([]logicalLine, error) {
+	var out []logicalLine
+	var cur logicalLine
+	var buf strings.Builder
+	inCont := false
+
+	for i, rawLine := range strings.Split(raw, "\n") {
+		lineNo := i + 1
+		phys := strings.TrimSuffix(rawLine, "\r")
+		trimmed := strings.TrimSpace(phys)
+		if trimmed == "" {
+			if inCont {
+				return nil, fmt.Errorf("%w: line %d: blank line inside line continuation", ErrInvalidInput, lineNo)
+			}
+			continue
+		}
+		if strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		trimmedRight := strings.TrimRight(phys, " \t")
+		cont := strings.HasSuffix(trimmedRight, "\\")
+		body := trimmedRight
+		if cont {
+			body = body[:len(body)-1]
+		}
+		if !inCont {
+			cur = logicalLine{
+				lineNo:   lineNo,
+				indented: phys[0] == ' ' || phys[0] == '\t',
+			}
+			buf.Reset()
+			buf.WriteString(strings.TrimLeft(body, " \t"))
+		} else {
+			if buf.Len() > 0 && (phys[0] == ' ' || phys[0] == '\t') {
+				last := buf.String()[buf.Len()-1]
+				if last != ' ' && last != '\t' {
+					buf.WriteByte(' ')
+				}
+			}
+			buf.WriteString(strings.TrimLeft(body, " \t"))
+		}
+		if cont {
+			inCont = true
+			continue
+		}
+		inCont = false
+		cur.text = strings.TrimSpace(buf.String())
+		out = append(out, cur)
+	}
+	if inCont {
+		return nil, fmt.Errorf("%w: line %d: unterminated line continuation", ErrInvalidInput, cur.lineNo)
+	}
+	return out, nil
+}
+
+func parseBlockDirective(blk *LayerBlock, lineNo int, cmd, rest string) error {
+	isPureRef := blk.Kind != BlockRootfs && blk.Ref != ""
+
+	switch cmd {
+	case "COPY":
+		if isPureRef {
+			return fmt.Errorf("%w: line %d: pure-ref %s block cannot contain COPY", ErrInvalidInput, lineNo, blk.Kind)
+		}
+		args := strings.Fields(rest)
+		if len(args) != 2 {
+			return fmt.Errorf("%w: line %d: COPY requires <src> <dst>", ErrInvalidInput, lineNo)
+		}
+		src, dst := args[0], args[1]
+		if strings.IndexByte(src, 0) >= 0 || strings.HasPrefix(src, "/") {
+			return fmt.Errorf("%w: line %d: COPY src %q must be a relative path", ErrInvalidInput, lineNo, src)
+		}
+		cleanedSrc := path.Clean(src)
+		if cleanedSrc == ".." || strings.HasPrefix(cleanedSrc, "../") {
+			return fmt.Errorf("%w: line %d: COPY src %q escapes build context", ErrInvalidInput, lineNo, src)
+		}
+		if strings.IndexByte(dst, 0) >= 0 || !strings.HasPrefix(dst, "/") || slices.Contains(strings.Split(dst, "/"), "..") {
+			return fmt.Errorf("%w: line %d: invalid COPY dst %q", ErrInvalidInput, lineNo, dst)
+		}
+		blk.Ops = append(blk.Ops, BuildOp{Copy: &CopyOp{Src: src, Dst: dst}})
+		return nil
+
+	case "RUN":
+		if isPureRef {
+			return fmt.Errorf("%w: line %d: pure-ref %s block cannot contain RUN", ErrInvalidInput, lineNo, blk.Kind)
+		}
+		if rest == "" {
+			return fmt.Errorf("%w: line %d: RUN requires a command", ErrInvalidInput, lineNo)
+		}
+		blk.Ops = append(blk.Ops, BuildOp{Run: rest})
+		return nil
+
+	case "PREFIX":
+		if blk.Kind == BlockRootfs || isPureRef {
+			return fmt.Errorf("%w: line %d: PREFIX is not allowed in this %s block", ErrInvalidInput, lineNo, blk.Kind)
+		}
+		args := strings.Fields(rest)
+		if len(args) != 1 || blk.Prefix != "" {
+			return fmt.Errorf("%w: line %d: invalid PREFIX directive", ErrInvalidInput, lineNo)
+		}
+		var err error
+		if blk.Kind == BlockTool {
+			err = layer.ValidateToolPrefix(args[0])
+		} else {
+			err = layer.ValidateDataPrefix(args[0])
+		}
+		if err != nil {
+			return fmt.Errorf("line %d: %w", lineNo, mapLayerErr(err))
+		}
+		blk.Prefix = args[0]
+		return nil
+
+	case "ABI":
+		if blk.Kind != BlockTool || isPureRef {
+			return fmt.Errorf("%w: line %d: ABI is only allowed in inline TOOL block", ErrInvalidInput, lineNo)
+		}
+		args := strings.Fields(rest)
+		if len(args) != 1 || blk.ABI != "" {
+			return fmt.Errorf("%w: line %d: invalid ABI directive", ErrInvalidInput, lineNo)
+		}
+		abi := layer.ABI(args[0])
+		switch abi {
+		case layer.ABIStatic, layer.ABIGlibc, layer.ABIMusl, layer.ABIAny:
+		default:
+			return fmt.Errorf("%w: line %d: invalid ABI %q", ErrInvalidInput, lineNo, args[0])
+		}
+		blk.ABI = abi
+		return nil
+
+	case "PATH":
+		if blk.Kind != BlockTool || isPureRef {
+			return fmt.Errorf("%w: line %d: PATH is only allowed in inline TOOL block", ErrInvalidInput, lineNo)
+		}
+		args := strings.Fields(rest)
+		if len(args) != 1 || !isCanonicalAbsPath(args[0]) {
+			return fmt.Errorf("%w: line %d: invalid PATH %q", ErrInvalidInput, lineNo, rest)
+		}
+		blk.Path = append(blk.Path, args[0])
+		return nil
+
+	case "ENV":
+		if blk.Kind != BlockTool || isPureRef {
+			return fmt.Errorf("%w: line %d: ENV is only allowed in inline TOOL block", ErrInvalidInput, lineNo)
+		}
+		k, v, ok := strings.Cut(rest, "=")
+		if !ok {
+			return fmt.Errorf("%w: line %d: ENV requires KEY=VALUE", ErrInvalidInput, lineNo)
+		}
+		if err := layer.ValidateEnvVar(k, v); err != nil {
+			return fmt.Errorf("line %d: %w", lineNo, mapLayerErr(err))
+		}
+		if k == "PATH" {
+			return fmt.Errorf("%w: line %d: TOOL block must not set ENV PATH (use PATH directive)", ErrPolicyViolation, lineNo)
+		}
+		if blk.Env == nil {
+			blk.Env = make(map[string]string)
+		}
+		blk.Env[k] = v
+		return nil
+
+	case "MOUNT":
+		if blk.Kind != BlockData {
+			return fmt.Errorf("%w: line %d: MOUNT is only allowed in DATA block", ErrInvalidInput, lineNo)
+		}
+		args := strings.Fields(rest)
+		if len(args) != 1 || blk.MountPath != "" {
+			return fmt.Errorf("%w: line %d: invalid MOUNT directive", ErrInvalidInput, lineNo)
+		}
+		if err := layer.ValidateDataPrefix(args[0]); err != nil {
+			return fmt.Errorf("line %d: %w", lineNo, mapLayerErr(err))
+		}
+		blk.MountPath = args[0]
+		return nil
+
+	case "STRATEGY":
+		if blk.Kind != BlockData {
+			return fmt.Errorf("%w: line %d: STRATEGY is only allowed in DATA block", ErrInvalidInput, lineNo)
+		}
+		args := strings.Fields(rest)
+		if len(args) != 1 || blk.Strategy != "" {
+			return fmt.Errorf("%w: line %d: invalid STRATEGY directive", ErrInvalidInput, lineNo)
+		}
+		strat, err := parseStrategy(args[0])
+		if err != nil {
+			return fmt.Errorf("line %d: %w", lineNo, err)
+		}
+		blk.Strategy = strat
+		return nil
+
+	default:
+		return fmt.Errorf("%w: line %d: unknown directive %q in %s block", ErrInvalidInput, lineNo, cmd, blk.Kind)
+	}
+}
+
+func parseStrategy(raw string) (ConflictStrategy, error) {
+	strat := ConflictStrategy(raw)
+	switch strat {
+	case StrategyStrict, StrategyOverwrite, StrategyPatch:
+		return strat, nil
+	default:
+		return "", fmt.Errorf("%w: invalid strategy %q", ErrInvalidInput, raw)
+	}
 }
 
 func ValidateStack(entries []StackEntry, spec Spec) (ValidatedStack, error) {
@@ -220,9 +583,8 @@ func ValidateStack(entries []StackEntry, spec Spec) (ValidatedStack, error) {
 			}
 			if strategy == "" {
 				strategy = StrategyStrict
-			}
-			if strategy != StrategyStrict && strategy != StrategyOverwrite && strategy != StrategyPatch {
-				return ValidatedStack{}, fmt.Errorf("%w: data layer %q has invalid strategy %q", ErrInvalidInput, e.Ref, strategy)
+			} else if _, err := parseStrategy(string(strategy)); err != nil {
+				return ValidatedStack{}, fmt.Errorf("data layer %q: %w", e.Ref, err)
 			}
 		}
 
@@ -359,6 +721,7 @@ func ValidateStack(entries []StackEntry, spec Spec) (ValidatedStack, error) {
 		RootfsEndIdx:  rootfsEndIdx,
 		RootfsABI:     rootfsABI,
 		NeedsABICheck: needsABICheck,
+		Platform:      layer.Platform{OS: targetOS, Arch: targetArch},
 		Runtime:       rt,
 	}, nil
 }

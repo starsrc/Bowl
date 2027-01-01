@@ -131,6 +131,58 @@ func TestFirecrackerClient(t *testing.T) {
 	}
 }
 
+func TestFirecrackerBuild(t *testing.T) {
+	sockPath := filepath.Join(t.TempDir(), "s.sock")
+	ln, err := net.Listen("unix", sockPath)
+	if err != nil {
+		t.Fatalf("listen unix: %v", err)
+	}
+	defer ln.Close()
+
+	var paths []string
+	bodies := make(map[string]map[string]any)
+	srv := &http.Server{
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var body map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Errorf("decode %s: %v", r.URL.Path, err)
+			}
+			paths = append(paths, r.URL.Path)
+			bodies[r.URL.Path] = body
+			w.WriteHeader(http.StatusNoContent)
+		}),
+	}
+	go srv.Serve(ln)
+	defer srv.Close()
+
+	cfg := firecrackerConfig{
+		KernelImagePath: "/boot/vmlinux",
+		BootArgs:        "console=ttyS0 root=/dev/vda ro bowl.mode=build",
+		RootfsPath:      "/dev/nbd0",
+		RootfsReadOnly:  true,
+		ExtraDrives:     []firecrackerDrive{{DriveID: "diff", PathOnHost: "/tmp/diff.ext4", IsReadOnly: false}},
+		VsockUDSPath:    "/tmp/vsock.sock",
+		VCPU:            2,
+		MemoryMB:        512,
+		NetIface: firecrackerNetIface{
+			IfaceID:     "eth0",
+			HostDevName: sbnet.TapName,
+			GuestMAC:    sbnet.GuestMAC,
+		},
+	}
+	if err := newFirecrackerClient(sockPath).configureAndStart(context.Background(), cfg); err != nil {
+		t.Fatalf("configureAndStart: %v", err)
+	}
+
+	wantOrder := []string{"/boot-source", "/drives/rootfs", "/drives/diff", "/vsock", "/machine-config", "/network-interfaces/eth0", "/actions"}
+	if strings.Join(paths, ",") != strings.Join(wantOrder, ",") {
+		t.Fatalf("got order %v, want %v", paths, wantOrder)
+	}
+	if bodies["/drives/rootfs"]["is_read_only"] != true || bodies["/drives/diff"]["path_on_host"] != "/tmp/diff.ext4" || bodies["/drives/diff"]["is_root_device"] != false || bodies["/drives/diff"]["is_read_only"] != false {
+		t.Fatalf("unexpected drive bodies: rootfs=%+v diff=%+v", bodies["/drives/rootfs"], bodies["/drives/diff"])
+	}
+}
+
 func TestParseMemoryEventsOOMKill(t *testing.T) {
 	raw := []byte("low 0\nhigh 0\nmax 4\noom 2\noom_kill 3\noom_group_kill 0\n")
 	if got := parseMemoryEventsOOMKill(raw); got != 3 {

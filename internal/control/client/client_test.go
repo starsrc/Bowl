@@ -1,8 +1,10 @@
 package client_test
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -50,7 +52,43 @@ func TestClientUDSTransport(t *testing.T) {
 func TestClientHTTPAndAPIErrors(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/layers/ref", func(w http.ResponseWriter, r *http.Request) {
-		_ = json.NewEncoder(w).Encode(api.LayerInfo{Refs: []string{r.URL.Query().Get("ref")}})
+		q := r.URL.Query()
+		_ = json.NewEncoder(w).Encode(api.LayerInfo{
+			Refs:   []string{q.Get("ref")},
+			Compat: api.LayerCompatInfo{OS: q.Get("os"), Arch: q.Get("arch")},
+		})
+	})
+	mux.HandleFunc("POST /v1/layers/build", func(w http.ResponseWriter, r *http.Request) {
+		mr, err := r.MultipartReader()
+		if err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		var meta api.BuildLayersRequest
+		var ctxBytes []byte
+		for {
+			part, err := mr.NextPart()
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			if err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			switch part.FormName() {
+			case "metadata":
+				_ = json.NewDecoder(part).Decode(&meta)
+			case "context":
+				ctxBytes, _ = io.ReadAll(part)
+			}
+			_ = part.Close()
+		}
+		if meta.Target != "local://demo:v1" || string(ctxBytes) != "fake-tar" {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode([]api.LayerInfo{{Name: "demo", Version: "v1"}})
 	})
 	mux.HandleFunc("POST /v1/volumes/{id}/merge", func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusConflict)
@@ -71,9 +109,17 @@ func TestClientHTTPAndAPIErrors(t *testing.T) {
 		t.Fatalf("client.New: %v", err)
 	}
 
-	got, err := c.GetLayer(t.Context(), "oci://ghcr.io/starsrc/uv:0.6.12")
-	if err != nil || !reflect.DeepEqual(got.Refs, []string{"oci://ghcr.io/starsrc/uv:0.6.12"}) {
+	got, err := c.GetLayer(t.Context(), "oci://ghcr.io/starsrc/uv:0.6.12", "linux", "amd64")
+	if err != nil || !reflect.DeepEqual(got.Refs, []string{"oci://ghcr.io/starsrc/uv:0.6.12"}) || got.Compat.Arch != "amd64" {
 		t.Fatalf("GetLayer = %+v, err=%v", got, err)
+	}
+
+	built, err := c.BuildLayers(t.Context(), api.BuildLayersRequest{
+		Envfile: "TOOL AS local://demo:v1\n",
+		Target:  "local://demo:v1",
+	}, bytes.NewReader([]byte("fake-tar")))
+	if err != nil || len(built) != 1 || built[0].Name != "demo" {
+		t.Fatalf("BuildLayers = (%+v, %v)", built, err)
 	}
 
 	_, err = c.MergeVolume(t.Context(), "vol-1", api.MergeRequest{TargetBranch: "main", SourceRef: "feat/a"})

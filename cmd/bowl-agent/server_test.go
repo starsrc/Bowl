@@ -172,3 +172,62 @@ func TestAgentHTTPHandlers(t *testing.T) {
 		t.Fatal("server did not shut down")
 	}
 }
+
+func TestAgentBuildModeHooks(t *testing.T) {
+	dir := t.TempDir()
+	var gotResolv string
+	shutdownCalled := false
+
+	ag := newAgent()
+	ag.cgroupWorkload = dir
+	ag.resolvConfPath = filepath.Join(dir, "unused-resolv.conf")
+	ag.configureNet = func(*agentproto.GuestNetConfig) error { return nil }
+	ag.writeResolvConf = func(content string) error {
+		gotResolv = content
+		return nil
+	}
+	ag.onShutdown = func() error {
+		shutdownCalled = true
+		return nil
+	}
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	srv := &http.Server{Handler: ag.handler()}
+	go func() {
+		<-ag.shutdownCh
+		_ = srv.Shutdown(context.Background())
+	}()
+	go srv.Serve(ln)
+	baseURL := "http://" + ln.Addr().String()
+
+	initBody, _ := json.Marshal(agentproto.InitRequest{
+		Network: &agentproto.GuestNetConfig{
+			IP:         "169.254.0.21/30",
+			Gateway:    "169.254.0.22",
+			DNSServers: []string{"169.254.0.22"},
+		},
+	})
+	resp, err := http.Post(baseURL+"/init", "application/json", bytes.NewReader(initBody))
+	if err != nil {
+		t.Fatalf("POST /init: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || gotResolv != "nameserver 169.254.0.22\n" {
+		t.Fatalf("init build resolv hook: status=%d got=%q", resp.StatusCode, gotResolv)
+	}
+	if _, err := os.Stat(ag.resolvConfPath); !os.IsNotExist(err) {
+		t.Fatalf("expected default resolvConfPath untouched, err=%v", err)
+	}
+
+	resp, err = http.Post(baseURL+"/shutdown", "application/json", nil)
+	if err != nil {
+		t.Fatalf("POST /shutdown: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !shutdownCalled {
+		t.Fatalf("shutdown hook: status=%d called=%v", resp.StatusCode, shutdownCalled)
+	}
+}

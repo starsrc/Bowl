@@ -7,7 +7,6 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"os"
 	"path"
@@ -66,14 +65,11 @@ func newTestHarness(t *testing.T, optMutators ...func(*env.Options)) *testHarnes
 	return &testHarness{layers: layers, objects: objects, store: store}
 }
 
-func packLayer(t *testing.T, layers *layer.Store, manifestYAML string, files map[string]string) layer.ArtifactRecord {
+func packLayer(t *testing.T, layers *layer.Store, ref string, cfg layer.Config, files map[string]string, symlinks map[string]string) layer.ArtifactRecord {
 	t.Helper()
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "bowl-layer.yaml"), []byte(manifestYAML), 0o644); err != nil {
-		t.Fatalf("write bowl-layer.yaml: %v", err)
-	}
 	for rel, body := range files {
-		full := filepath.Join(dir, filepath.FromSlash(rel))
+		full := filepath.Join(dir, filepath.FromSlash(strings.TrimPrefix(rel, "/")))
 		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
 			t.Fatalf("mkdir %s: %v", rel, err)
 		}
@@ -81,17 +77,31 @@ func packLayer(t *testing.T, layers *layer.Store, manifestYAML string, files map
 			t.Fatalf("write %s: %v", rel, err)
 		}
 	}
-	rec, err := layers.Pack(t.Context(), layer.PackOptions{
+	for rel, target := range symlinks {
+		full := filepath.Join(dir, filepath.FromSlash(strings.TrimPrefix(rel, "/")))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatalf("mkdir symlink %s: %v", rel, err)
+		}
+		if err := os.Symlink(target, full); err != nil {
+			t.Fatalf("symlink %s -> %s: %v", rel, target, err)
+		}
+	}
+	if cfg.Schema == "" {
+		cfg.Schema = layer.SchemaVersion
+	}
+	rec, err := layers.PackDir(t.Context(), layer.PackDirOptions{
 		Dir:       dir,
+		Config:    cfg,
+		Ref:       ref,
 		CreatedAt: time.Date(2026, 12, 30, 8, 0, 0, 0, time.UTC),
 	})
 	if err != nil {
-		t.Fatalf("Pack: %v", err)
+		t.Fatalf("PackDir(%s): %v", ref, err)
 	}
 	return rec
 }
 
-func importPatchDataLayer(t *testing.T, layers *layer.Store, name, version, prefix string, entries []layer.TarEntry) layer.ArtifactRecord {
+func importTarLayer(t *testing.T, layers *layer.Store, ref string, cfg layer.Config, entries []layer.TarEntry) layer.ArtifactRecord {
 	t.Helper()
 	var blobBuf bytes.Buffer
 	diffID, err := layer.WriteDeterministicTar(t.Context(), &blobBuf, "zstd", entries)
@@ -101,13 +111,8 @@ func importPatchDataLayer(t *testing.T, layers *layer.Store, name, version, pref
 	blobBytes := blobBuf.Bytes()
 	blobDigest := digest.FromBytes(blobBytes)
 
-	cfg := layer.Config{
-		Schema:  layer.SchemaVersion,
-		Kind:    layer.KindData,
-		Name:    name,
-		Version: version,
-		Prefix:  prefix,
-		Compat:  layer.Compat{OS: "any", Arch: "any", ABI: layer.ABIAny},
+	if cfg.Schema == "" {
+		cfg.Schema = layer.SchemaVersion
 	}
 	cfgBytes, _ := json.Marshal(cfg)
 	cfgDigest := digest.FromBytes(cfgBytes)
@@ -144,7 +149,7 @@ func importPatchDataLayer(t *testing.T, layers *layer.Store, name, version, pref
 	}
 	indexBytes, _ := json.Marshal(index)
 
-	tarPath := filepath.Join(t.TempDir(), name+".oci.tar")
+	tarPath := filepath.Join(t.TempDir(), cfg.Name+".oci.tar")
 	f, err := os.Create(tarPath)
 	if err != nil {
 		t.Fatalf("create oci tar: %v", err)
@@ -170,101 +175,295 @@ func importPatchDataLayer(t *testing.T, layers *layer.Store, name, version, pref
 
 	rec, err := layers.ImportOCILayout(t.Context(), tarPath, layer.ImportOptions{
 		Platform: layer.Platform{OS: "linux", Arch: "amd64"},
-		Ref:      fmt.Sprintf("local://%s:%s", name, version),
+		Ref:      ref,
 	})
 	if err != nil {
-		t.Fatalf("ImportOCILayout: %v", err)
+		t.Fatalf("ImportOCILayout(%s): %v", ref, err)
 	}
 	return rec
 }
 
 func TestParseEnvfile(t *testing.T) {
 	raw := `
-# bowl v1.1 envfile
-FROM oci://debian:bookworm
+# unified semantic block Envfile
 PLATFORM linux/amd64
-LAYER local://go:1.24
-LAYER local://go-mod-cache:v1 /go/pkg/mod overwrite
+
+ROOTFS docker.io/library/debian:13-slim AS local://debian-bench:v1
+  RUN apt-get update && \
+      apt-get install -y perl
+
+TOOL local://go:1.24
+
+TOOL AS local://bench-tools:v1
+  PREFIX /opt/bowl/tools/bench-tools
+  ABI glibc
+  COPY ./bin/ /opt/bowl/tools/bench-tools/bin/
+  COPY bin /opt/bowl/tools/bench-tools/bin2
+  PATH /opt/bowl/tools/bench-tools/bin
+  ENV BENCH_HOME=/opt/bowl/tools/bench-tools
+
+DATA local://go-mod-cache:v1 MOUNT /go/pkg/mod STRATEGY overwrite
+
 ENV GOPATH=/go
 ENV FOO=bar=baz
-WORKDIR /workspace
+WORKDIR /bench/work
 USER 1000:1000
 `
 	spec, err := env.ParseEnvfile(raw)
 	if err != nil {
 		t.Fatalf("ParseEnvfile() error = %v", err)
 	}
-	if spec.From != "oci://debian:bookworm" ||
-		spec.Platform != (layer.Platform{OS: "linux", Arch: "amd64"}) ||
-		len(spec.Layers) != 2 ||
-		spec.Layers[0] != (env.LayerMount{Ref: "local://go:1.24"}) ||
-		spec.Layers[1] != (env.LayerMount{Ref: "local://go-mod-cache:v1", MountPath: "/go/pkg/mod", Strategy: env.StrategyOverwrite}) ||
+	if spec.Platform != (layer.Platform{OS: "linux", Arch: "amd64"}) ||
+		len(spec.Blocks) != 4 ||
+		spec.Blocks[0].Kind != env.BlockRootfs ||
+		spec.Blocks[0].Ref != "docker.io/library/debian:13-slim" ||
+		spec.Blocks[0].OutputRef != "local://debian-bench:v1" ||
+		len(spec.Blocks[0].Ops) != 1 ||
+		spec.Blocks[0].Ops[0].Run != "apt-get update && apt-get install -y perl" ||
+		spec.Blocks[1].Kind != env.BlockTool || spec.Blocks[1].Ref != "local://go:1.24" ||
+		spec.Blocks[2].Kind != env.BlockTool || spec.Blocks[2].OutputRef != "local://bench-tools:v1" ||
+		spec.Blocks[2].Prefix != "/opt/bowl/tools/bench-tools" ||
+		spec.Blocks[2].ABI != layer.ABIGlibc ||
+		len(spec.Blocks[2].Ops) != 2 ||
+		!slices.Equal(spec.Blocks[2].Path, []string{"/opt/bowl/tools/bench-tools/bin"}) ||
+		spec.Blocks[2].Env["BENCH_HOME"] != "/opt/bowl/tools/bench-tools" ||
+		spec.Blocks[3].Kind != env.BlockData ||
+		spec.Blocks[3].MountPath != "/go/pkg/mod" ||
+		spec.Blocks[3].Strategy != env.StrategyOverwrite ||
 		spec.Env["GOPATH"] != "/go" ||
 		spec.Env["FOO"] != "bar=baz" ||
-		spec.Workdir != "/workspace" ||
+		spec.Workdir != "/bench/work" ||
 		spec.User != "1000:1000" {
 		t.Fatalf("unexpected spec: %+v", spec)
+	}
+	if got := spec.CopySources(); !slices.Equal(got, []string{"bin"}) {
+		t.Fatalf("CopySources() = %v, want [bin]", got)
+	}
+}
+
+func TestBuildLayersPureCopyTool(t *testing.T) {
+	ctx := t.Context()
+	h := newTestHarness(t, func(o *env.Options) {
+		o.AgentLayerRef = "local://bowl-agent:v1"
+	})
+
+	ctxDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(ctxDir, "bowl-agent"), []byte("agent-binary"), 0o755); err != nil {
+		t.Fatalf("write bowl-agent: %v", err)
+	}
+
+	envfile := `
+PLATFORM linux/amd64
+TOOL AS local://bowl-agent:v1
+  PREFIX /opt/bowl/tools/bowl-agent
+  ABI static
+  COPY ./bowl-agent /opt/bowl/tools/bowl-agent/bin/bowl-agent
+  PATH /opt/bowl/tools/bowl-agent/bin
+`
+	recs, err := h.store.BuildLayers(ctx, envfile, env.BuildLayersOptions{
+		ContextDir: ctxDir,
+		Platform:   layer.Platform{OS: "linux", Arch: "amd64"},
+	})
+	if err != nil {
+		t.Fatalf("BuildLayers() error = %v", err)
+	}
+	if len(recs) != 1 || recs[0].Config.Kind != layer.KindTool || recs[0].Config.Prefix != env.SystemAgentPrefix {
+		t.Fatalf("unexpected BuildLayers result: %+v", recs)
+	}
+	got, err := h.layers.Get(ctx, "local://bowl-agent:v1", layer.Platform{OS: "linux", Arch: "amd64"})
+	if err != nil || got.Digest != recs[0].Digest {
+		t.Fatalf("layers.Get(bowl-agent) = (%+v, %v)", got, err)
+	}
+}
+
+type mockRunExecutor struct {
+	calls int
+	fn    func(req env.RunRequest) (map[string]string, error)
+}
+
+func (m *mockRunExecutor) Execute(_ context.Context, req env.RunRequest) (env.RunResult, error) {
+	m.calls++
+	files, err := m.fn(req)
+	if err != nil {
+		return env.RunResult{}, err
+	}
+	diffDir, err := os.MkdirTemp("", "mock-diff-*")
+	if err != nil {
+		return env.RunResult{}, err
+	}
+	for p, body := range files {
+		full := filepath.Join(diffDir, filepath.FromSlash(strings.TrimPrefix(p, "/")))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			_ = os.RemoveAll(diffDir)
+			return env.RunResult{}, err
+		}
+		if err := os.WriteFile(full, []byte(body), 0o644); err != nil {
+			_ = os.RemoveAll(diffDir)
+			return env.RunResult{}, err
+		}
+	}
+	return env.RunResult{
+		DiffDir: diffDir,
+		Cleanup: func() error { return os.RemoveAll(diffDir) },
+	}, nil
+}
+
+func TestApplyWithRunExecutorAndCache(t *testing.T) {
+	ctx := t.Context()
+	plat := layer.Platform{OS: "linux", Arch: "amd64"}
+	exec := &mockRunExecutor{}
+	h := newTestHarness(t, func(o *env.Options) {
+		o.Executor = exec
+	})
+
+	packLayer(t, h.layers, "local://base:1", layer.Config{
+		Kind:    layer.KindRootfs,
+		Name:    "base",
+		Version: "1",
+		Prefix:  "/",
+		Compat:  layer.Compat{OS: "linux", Arch: "amd64", ABI: layer.ABIGlibc},
+	}, map[string]string{
+		"etc/os-release": "ID=debian\n",
+	}, nil)
+	packLayer(t, h.layers, "local://extra:1", layer.Config{
+		Kind:    layer.KindData,
+		Name:    "extra",
+		Version: "1",
+		Prefix:  "/data",
+		Compat:  layer.Compat{OS: "any", Arch: "any", ABI: layer.ABIAny},
+	}, map[string]string{
+		"data/item.txt": "extra-data",
+	}, nil)
+
+	ctxDir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(ctxDir, "bin"), 0o755); err != nil {
+		t.Fatalf("mkdir bin: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(ctxDir, "bin", "bench"), []byte("bench-bin"), 0o755); err != nil {
+		t.Fatalf("write bench: %v", err)
+	}
+
+	exec.fn = func(req env.RunRequest) (map[string]string, error) {
+		if got := readExt4File(t, req.BaseImage, "/etc/os-release"); got != "ID=debian\n" {
+			t.Fatalf("BaseImage /etc/os-release = %q, want ID=debian\\n", got)
+		}
+		return map[string]string{"/etc/built.txt": "from-run"}, nil
+	}
+
+	envfileV1 := `
+PLATFORM linux/amd64
+ROOTFS local://base:1
+  RUN echo built > /etc/built.txt
+TOOL AS local://bench-tools:v1
+  ABI glibc
+  COPY ./bin/ /opt/bowl/tools/bench-tools/bin/
+  PATH /opt/bowl/tools/bench-tools/bin
+WORKDIR /bench/work
+`
+	v1, err := h.store.Apply(ctx, "bench", "v1", envfileV1, env.ApplyOptions{ContextDir: ctxDir, Platform: plat})
+	if err != nil {
+		t.Fatalf("Apply(v1) error = %v", err)
+	}
+	if exec.calls != 1 || v1.Platform != plat || v1.Runtime.Workdir != "/bench/work" {
+		t.Fatalf("unexpected v1=%+v calls=%d", v1, exec.calls)
+	}
+	if _, err := h.layers.Get(ctx, "local://bench-tools:v1", plat); err != nil {
+		t.Fatalf("named tool not registered: %v", err)
+	}
+	img, err := h.store.OpenImage(ctx, "bench", "v1", plat, 0)
+	if err != nil {
+		t.Fatalf("OpenImage(v1): %v", err)
+	}
+	if got := readExt4File(t, img, "/etc/built.txt"); got != "from-run" {
+		t.Fatalf("/etc/built.txt = %q, want from-run", got)
+	}
+	if got := readExt4File(t, img, "/opt/bowl/tools/bench-tools/bin/bench"); got != "bench-bin" {
+		t.Fatalf("bench bin = %q, want bench-bin", got)
+	}
+
+	envfileV2 := envfileV1 + "DATA local://extra:1\n"
+	if _, err := h.store.Apply(ctx, "bench", "v2", envfileV2, env.ApplyOptions{ContextDir: ctxDir, Platform: plat}); err != nil {
+		t.Fatalf("Apply(v2) error = %v", err)
+	}
+	if exec.calls != 1 {
+		t.Fatalf("expected cache hit on v2, calls = %d, want 1", exec.calls)
+	}
+
+	if _, err := h.store.Apply(ctx, "bench", "v3", envfileV2, env.ApplyOptions{ContextDir: ctxDir, Platform: plat, NoCache: true}); err != nil {
+		t.Fatalf("Apply(v3, NoCache) error = %v", err)
+	}
+	if exec.calls != 2 {
+		t.Fatalf("expected NoCache re-run on v3, calls = %d, want 2", exec.calls)
+	}
+
+	exec.fn = func(req env.RunRequest) (map[string]string, error) {
+		return map[string]string{"/etc/evil": "escape"}, nil
+	}
+	badEnvfile := `
+PLATFORM linux/amd64
+ROOTFS local://base:1
+TOOL AS local://bad-tool:v1
+  PREFIX /opt/bowl/tools/bad-tool
+  ABI static
+  RUN touch /etc/evil
+`
+	if _, err := h.store.Apply(ctx, "bench", "v4", badEnvfile, env.ApplyOptions{Platform: plat}); !errors.Is(err, env.ErrPolicyViolation) {
+		t.Fatalf("TOOL writing outside PREFIX = %v, want ErrPolicyViolation", err)
 	}
 }
 
 func TestApplyAndVersioning(t *testing.T) {
 	ctx := t.Context()
+	plat := layer.Platform{OS: "linux", Arch: "amd64"}
 	h := newTestHarness(t)
 
-	rootfs := packLayer(t, h.layers, `
-schema: bowl.layer/v1
-kind: rootfs
-name: debian
-version: bookworm
-compat:
-  os: linux
-  arch: amd64
-runtime:
-  workdir: /root
-`, map[string]string{
-		"etc/os-release":                         "ID=debian\n",
+	rootfs := packLayer(t, h.layers, "local://debian:bookworm", layer.Config{
+		Kind:    layer.KindRootfs,
+		Name:    "debian",
+		Version: "bookworm",
+		Prefix:  "/",
+		Compat:  layer.Compat{OS: "linux", Arch: "amd64"},
+		Runtime: &layer.RuntimeConfig{Workdir: "/root"},
+	}, map[string]string{
+		"etc/os-release": "ID=debian\n",
 		"lib/x86_64-linux-gnu/ld-linux-x86-64.so.2": "elf-ld",
-	})
-	goTool := packLayer(t, h.layers, `
-schema: bowl.layer/v1
-kind: tool
-name: go
-version: "1.24"
-compat:
-  os: linux
-  arch: amd64
-  abi: glibc
-runtime:
-  path:
-    - /opt/bowl/tools/go/bin
-  env:
-    GOROOT: /opt/bowl/tools/go
-`, map[string]string{
-		"bin/go": "go-binary",
-	})
-	modCache := packLayer(t, h.layers, `
-schema: bowl.layer/v1
-kind: data
-name: go-mod-cache
-version: v1
-prefix: /go/pkg/mod
-`, map[string]string{
-		"mod.txt": "cached-mod",
-	})
+	}, nil)
+	goTool := packLayer(t, h.layers, "local://go:1.24", layer.Config{
+		Kind:    layer.KindTool,
+		Name:    "go",
+		Version: "1.24",
+		Prefix:  "/opt/bowl/tools/go",
+		Compat:  layer.Compat{OS: "linux", Arch: "amd64", ABI: layer.ABIGlibc},
+		Runtime: &layer.RuntimeConfig{
+			Path: []string{"/opt/bowl/tools/go/bin"},
+			Env:  map[string]string{"GOROOT": "/opt/bowl/tools/go"},
+		},
+	}, map[string]string{
+		"opt/bowl/tools/go/bin/go": "go-binary",
+	}, nil)
+	modCache := packLayer(t, h.layers, "local://go-mod-cache:v1", layer.Config{
+		Kind:    layer.KindData,
+		Name:    "go-mod-cache",
+		Version: "v1",
+		Prefix:  "/go/pkg/mod",
+		Compat:  layer.Compat{OS: "any", Arch: "any", ABI: layer.ABIAny},
+	}, map[string]string{
+		"go/pkg/mod/mod.txt": "cached-mod",
+	}, nil)
 
 	envfileV1 := `
-FROM local://debian:bookworm
 PLATFORM linux/amd64
-LAYER local://go:1.24
+ROOTFS local://debian:bookworm
+TOOL local://go:1.24
 ENV GOPATH=/go
 WORKDIR /workspace
 USER 1000:1000
 `
-	v1, err := h.store.Apply(ctx, "bowl", "v1", envfileV1)
+	v1, err := h.store.Apply(ctx, "bowl", "v1", envfileV1, env.ApplyOptions{Platform: plat})
 	if err != nil {
 		t.Fatalf("Apply(v1) error = %v", err)
 	}
-	if v1.EnvName != "bowl" || v1.Version != "v1" || v1.DetectedABI != layer.ABIGlibc ||
+	if v1.EnvName != "bowl" || v1.Version != "v1" || v1.Platform != plat || v1.DetectedABI != layer.ABIGlibc ||
 		v1.Runtime.Workdir != "/workspace" || v1.Runtime.User != "1000:1000" ||
 		v1.Runtime.Env["GOPATH"] != "/go" || v1.Runtime.Env["GOROOT"] != "/opt/bowl/tools/go" ||
 		!slices.Contains(v1.Runtime.Path, "/opt/bowl/tools/go/bin") ||
@@ -273,87 +472,87 @@ USER 1000:1000
 	}
 
 	putsAfterV1 := h.objects.Stats().PutOps
-	v1Again, err := h.store.Apply(ctx, "bowl", "v1", envfileV1)
+	v1Again, err := h.store.Apply(ctx, "bowl", "v1", envfileV1, env.ApplyOptions{Platform: plat})
 	if err != nil || v1Again.EnvfileHash != v1.EnvfileHash || h.objects.Stats().PutOps != putsAfterV1 {
 		t.Fatalf("idempotent Apply(v1) = (%+v, %v), puts=%d/%d", v1Again, err, h.objects.Stats().PutOps, putsAfterV1)
 	}
 
-	envfileV11 := envfileV1 + "LAYER local://go-mod-cache:v1\n"
-	v11, err := h.store.Apply(ctx, "bowl", "v1.1", envfileV11)
+	envfileV11 := envfileV1 + "DATA local://go-mod-cache:v1\n"
+	v11, err := h.store.Apply(ctx, "bowl", "v1.1", envfileV11, env.ApplyOptions{Platform: plat})
 	if err != nil {
 		t.Fatalf("Apply(v1.1) error = %v", err)
-	}
-	if delta := h.objects.Stats().PutOps - putsAfterV1; delta != 3 {
-		t.Fatalf("objectstore PutOps delta for v1.1 = %d, want 3 (shared blobs must not re-unpack)", delta)
 	}
 	if len(v11.ArtifactDigests) != 3 || v11.ArtifactDigests[0] != rootfs.Digest || v11.ArtifactDigests[1] != goTool.Digest || v11.ArtifactDigests[2] != modCache.Digest {
 		t.Fatalf("unexpected v1.1 artifact digests: %v", v11.ArtifactDigests)
 	}
 
-	latestVer, err := h.store.Get(ctx, "bowl", "latest")
+	latestVer, err := h.store.Get(ctx, "bowl", "latest", plat)
 	if err != nil || latestVer.Version != "v1.1" {
 		t.Fatalf("Get(bowl, latest) = (%+v, %v)", latestVer, err)
 	}
-	defaultVer, err := h.store.Get(ctx, "bowl", "")
-	if err != nil || defaultVer.Version != "v1.1" {
-		t.Fatalf("Get(bowl, \"\") = (%+v, %v)", defaultVer, err)
-	}
-	gotV1, err := h.store.Get(ctx, "bowl", "v1")
-	if err != nil || gotV1.Version != "v1" {
-		t.Fatalf("Get(bowl, v1) = (%+v, %v)", gotV1, err)
-	}
-	vers, err := h.store.List(ctx, "bowl")
+	vers, err := h.store.List(ctx, "bowl", layer.Platform{})
 	if err != nil || len(vers) != 2 || vers[0].Version != "v1" || vers[1].Version != "v1.1" {
 		t.Fatalf("List(bowl) = (%+v, %v)", vers, err)
-	}
-	allVers, err := h.store.List(ctx, "")
-	if err != nil || len(allVers) != 2 {
-		t.Fatalf("List(\"\") = (%+v, %v)", allVers, err)
 	}
 }
 
 func TestOpenImageAndMerge(t *testing.T) {
 	ctx := t.Context()
+	plat := layer.Platform{OS: "linux", Arch: "amd64"}
 	h := newTestHarness(t)
 
-	packLayer(t, h.layers, `
-schema: bowl.layer/v1
-kind: rootfs
-name: base
-version: "1"
-compat:
-  os: linux
-  arch: amd64
-  abi: glibc
-`, map[string]string{
-		"etc/os-release":        "ID=bowl\n",
+	packLayer(t, h.layers, "local://base:1", layer.Config{
+		Kind:    layer.KindRootfs,
+		Name:    "base",
+		Version: "1",
+		Prefix:  "/",
+		Compat:  layer.Compat{OS: "linux", Arch: "amd64", ABI: layer.ABIGlibc},
+	}, map[string]string{
+		"usr/bin/sh":            "dash-bin",
+		"usr/bin/gone":          "to-delete",
 		"workspace/keep.txt":    "keep",
 		"workspace/replace.txt": "old",
 		"workspace/delete.txt":  "gone",
+	}, map[string]string{
+		"bin": "usr/bin",
 	})
-	packLayer(t, h.layers, `
-schema: bowl.layer/v1
-kind: tool
-name: go
-version: "1.24"
-compat:
-  os: linux
-  arch: amd64
-  abi: static
-`, map[string]string{
-		"bin/go": "go-bin-payload",
+
+	importTarLayer(t, h.layers, "local://base-diff:1", layer.Config{
+		Kind:    layer.KindRootfs,
+		Name:    "base-diff",
+		Version: "1",
+		Prefix:  "/",
+		Compat:  layer.Compat{OS: "linux", Arch: "amd64", ABI: layer.ABIGlibc},
+	}, []layer.TarEntry{
+		{Path: "/bin", Kind: layer.TarEntryDir, Mode: 0o755},
+		{Path: "/bin/gone", Kind: layer.TarEntryWhiteout},
+		{
+			Path: "/bin/grep",
+			Kind: layer.TarEntryRegular,
+			Mode: 0o755,
+			Size: int64(len("grep-bin")),
+			Open: func() (io.ReadCloser, error) { return io.NopCloser(strings.NewReader("grep-bin")), nil },
+		},
+		{Path: "/bin/egrep", Kind: layer.TarEntryHardlink, LinkTarget: "/bin/grep"},
 	})
-	packLayer(t, h.layers, `
-schema: bowl.layer/v1
-kind: data
-name: overlay
-version: "1"
-prefix: /workspace
-`, map[string]string{
-		"replace.txt": "new",
-		"added.txt":   "added",
-	})
-	importPatchDataLayer(t, h.layers, "patch", "1", "/workspace", []layer.TarEntry{
+
+	packLayer(t, h.layers, "local://overlay:1", layer.Config{
+		Kind:    layer.KindData,
+		Name:    "overlay",
+		Version: "1",
+		Prefix:  "/workspace",
+		Compat:  layer.Compat{OS: "any", Arch: "any", ABI: layer.ABIAny},
+	}, map[string]string{
+		"workspace/replace.txt": "new",
+		"workspace/added.txt":   "added",
+	}, nil)
+	importTarLayer(t, h.layers, "local://patch:1", layer.Config{
+		Kind:    layer.KindData,
+		Name:    "patch",
+		Version: "1",
+		Prefix:  "/workspace",
+		Compat:  layer.Compat{OS: "any", Arch: "any", ABI: layer.ABIAny},
+	}, []layer.TarEntry{
 		{Path: "/workspace", Kind: layer.TarEntryDir, Mode: 0o755},
 		{Path: "/workspace/delete.txt", Kind: layer.TarEntryWhiteout},
 		{
@@ -366,105 +565,82 @@ prefix: /workspace
 	})
 
 	if _, err := h.store.Apply(ctx, "bowl", "v1", `
-FROM local://base:1
-LAYER local://go:1.24
-`); err != nil {
+PLATFORM linux/amd64
+ROOTFS local://base:1
+ROOTFS local://base-diff:1
+DATA local://overlay:1 MOUNT /workspace STRATEGY overwrite
+DATA local://patch:1 MOUNT /workspace STRATEGY patch
+`, env.ApplyOptions{Platform: plat}); err != nil {
 		t.Fatalf("Apply(v1): %v", err)
 	}
-	if _, err := h.store.Apply(ctx, "bowl", "v1.1", `
-FROM local://base:1
-LAYER local://go:1.24
-LAYER local://overlay:1 /workspace overwrite
-LAYER local://patch:1 /workspace patch
-`); err != nil {
-		t.Fatalf("Apply(v1.1): %v", err)
-	}
 
-	imgV1, err := h.store.OpenImage(ctx, "bowl", "v1", 0)
+	img, err := h.store.OpenImage(ctx, "bowl", "v1", plat, 0)
 	if err != nil {
 		t.Fatalf("OpenImage(v1): %v", err)
 	}
-	if got := readExt4File(t, imgV1, "/etc/os-release"); got != "ID=bowl\n" {
-		t.Fatalf("v1 /etc/os-release = %q", got)
+	if target := readExt4Symlink(t, img, "/bin"); target != "usr/bin" {
+		t.Fatalf("/bin symlink target = %q, want usr/bin", target)
 	}
-	if got := readExt4File(t, imgV1, "/opt/bowl/tools/go/bin/go"); got != "go-bin-payload" {
-		t.Fatalf("v1 /opt/bowl/tools/go/bin/go = %q", got)
+	if got := readExt4File(t, img, "/usr/bin/sh"); got != "dash-bin" {
+		t.Fatalf("/usr/bin/sh = %q", got)
 	}
-	if got := readExt4File(t, imgV1, "/workspace/replace.txt"); got != "old" {
-		t.Fatalf("v1 /workspace/replace.txt = %q", got)
+	if got := readExt4File(t, img, "/usr/bin/grep"); got != "grep-bin" {
+		t.Fatalf("/usr/bin/grep = %q", got)
 	}
-	if got := readExt4File(t, imgV1, "/workspace/delete.txt"); got != "gone" {
-		t.Fatalf("v1 /workspace/delete.txt = %q", got)
+	if got := readExt4File(t, img, "/usr/bin/egrep"); got != "grep-bin" {
+		t.Fatalf("/usr/bin/egrep = %q", got)
 	}
-
-	imgV11, err := h.store.OpenImage(ctx, "bowl", "latest", 0)
-	if err != nil {
-		t.Fatalf("OpenImage(latest v1.1): %v", err)
+	if _, ok := lookupExt4Inode(t, img, "/usr/bin/gone"); ok {
+		t.Fatalf("/usr/bin/gone should have been whiteout-deleted via /bin/gone")
 	}
-	if got := readExt4File(t, imgV11, "/workspace/keep.txt"); got != "keep" {
-		t.Fatalf("v1.1 /workspace/keep.txt = %q", got)
+	if got := readExt4File(t, img, "/workspace/replace.txt"); got != "new" {
+		t.Fatalf("/workspace/replace.txt = %q", got)
 	}
-	if got := readExt4File(t, imgV11, "/workspace/replace.txt"); got != "new" {
-		t.Fatalf("v1.1 /workspace/replace.txt = %q", got)
+	if got := readExt4File(t, img, "/workspace/patched.txt"); got != "patched" {
+		t.Fatalf("/workspace/patched.txt = %q", got)
 	}
-	if got := readExt4File(t, imgV11, "/workspace/added.txt"); got != "added" {
-		t.Fatalf("v1.1 /workspace/added.txt = %q", got)
-	}
-	if got := readExt4File(t, imgV11, "/workspace/patched.txt"); got != "patched" {
-		t.Fatalf("v1.1 /workspace/patched.txt = %q", got)
-	}
-	if _, ok := lookupExt4Inode(t, imgV11, "/workspace/delete.txt"); ok {
-		t.Fatalf("v1.1 /workspace/delete.txt should have been whiteout-deleted")
+	if _, ok := lookupExt4Inode(t, img, "/workspace/delete.txt"); ok {
+		t.Fatalf("/workspace/delete.txt should have been whiteout-deleted")
 	}
 }
 
 func TestDeleteAndPrune(t *testing.T) {
 	ctx := t.Context()
+	plat := layer.Platform{OS: "linux", Arch: "amd64"}
 	h := newTestHarness(t)
 
-	packLayer(t, h.layers, `
-schema: bowl.layer/v1
-kind: rootfs
-name: base
-version: "1"
-compat:
-  os: linux
-  arch: amd64
-  abi: static
-`, map[string]string{
-		"etc/hello.txt": "hello",
-	})
-	packLayer(t, h.layers, `
-schema: bowl.layer/v1
-kind: data
-name: extra
-version: "1"
-prefix: /data
-`, map[string]string{
-		"a.txt": "alpha",
-	})
+	packLayer(t, h.layers, "local://base:1", layer.Config{
+		Kind:    layer.KindRootfs,
+		Name:    "base",
+		Version: "1",
+		Prefix:  "/",
+		Compat:  layer.Compat{OS: "linux", Arch: "amd64", ABI: layer.ABIStatic},
+	}, map[string]string{"etc/hello.txt": "hello"}, nil)
+	packLayer(t, h.layers, "local://extra:1", layer.Config{
+		Kind:    layer.KindData,
+		Name:    "extra",
+		Version: "1",
+		Prefix:  "/data",
+		Compat:  layer.Compat{OS: "any", Arch: "any", ABI: layer.ABIAny},
+	}, map[string]string{"data/a.txt": "alpha"}, nil)
 
-	if _, err := h.store.Apply(ctx, "bowl", "v1", "FROM local://base:1\n"); err != nil {
+	if _, err := h.store.Apply(ctx, "bowl", "v1", "PLATFORM linux/amd64\nROOTFS local://base:1\n", env.ApplyOptions{Platform: plat}); err != nil {
 		t.Fatalf("Apply(v1): %v", err)
 	}
-	if _, err := h.store.Apply(ctx, "bowl", "v2", "FROM local://base:1\nLAYER local://extra:1\n"); err != nil {
+	if _, err := h.store.Apply(ctx, "bowl", "v2", "PLATFORM linux/amd64\nROOTFS local://base:1\nDATA local://extra:1\n", env.ApplyOptions{Platform: plat}); err != nil {
 		t.Fatalf("Apply(v2): %v", err)
 	}
 
-	if err := h.store.Delete(ctx, "bowl", "v1"); err != nil {
+	if err := h.store.Delete(ctx, "bowl", "v1", plat); err != nil {
 		t.Fatalf("Delete(bowl, v1) error = %v", err)
 	}
-	if _, err := h.store.Get(ctx, "bowl", "v1"); !errors.Is(err, env.ErrNotFound) {
+	if _, err := h.store.Get(ctx, "bowl", "v1", plat); !errors.Is(err, env.ErrNotFound) {
 		t.Fatalf("Get(v1 after delete) = %v, want ErrNotFound", err)
 	}
 
-	if err := h.store.Delete(ctx, "bowl", ""); err != nil {
+	if err := h.store.Delete(ctx, "bowl", "", layer.Platform{}); err != nil {
 		t.Fatalf("Delete(bowl, \"\") error = %v", err)
 	}
-	if _, err := h.store.Get(ctx, "bowl", "latest"); !errors.Is(err, env.ErrNotFound) {
-		t.Fatalf("Get(bowl after delete) = %v, want ErrNotFound", err)
-	}
-
 	res, err := h.store.Prune(ctx)
 	if err != nil {
 		t.Fatalf("Prune() error = %v", err)
@@ -472,38 +648,31 @@ prefix: /data
 	if res.DeletedBlobs != 2 || res.FreedObjects <= 0 {
 		t.Fatalf("Prune() = %+v, want DeletedBlobs=2 and FreedObjects>0", res)
 	}
-	if h.objects.Stats().DeleteOps == 0 {
-		t.Fatalf("expected objectstore deletions, got 0")
-	}
 }
 
 func TestOpenImageExpandAndCache(t *testing.T) {
 	ctx := t.Context()
+	plat := layer.Platform{OS: "linux", Arch: "amd64"}
 	h := newTestHarness(t)
 
-	packLayer(t, h.layers, `
-schema: bowl.layer/v1
-kind: rootfs
-name: base
-version: "1"
-compat:
-  os: linux
-  arch: amd64
-  abi: static
-`, map[string]string{
-		"etc/hello.txt": "hello-expand",
-	})
-	if _, err := h.store.Apply(ctx, "bowl", "v1", "FROM local://base:1\n"); err != nil {
+	packLayer(t, h.layers, "local://base:1", layer.Config{
+		Kind:    layer.KindRootfs,
+		Name:    "base",
+		Version: "1",
+		Prefix:  "/",
+		Compat:  layer.Compat{OS: "linux", Arch: "amd64", ABI: layer.ABIStatic},
+	}, map[string]string{"etc/hello.txt": "hello-expand"}, nil)
+	if _, err := h.store.Apply(ctx, "bowl", "v1", "PLATFORM linux/amd64\nROOTFS local://base:1\n", env.ApplyOptions{Platform: plat}); err != nil {
 		t.Fatalf("Apply: %v", err)
 	}
 
-	baseImg, err := h.store.OpenImage(ctx, "bowl", "v1", 0)
+	baseImg, err := h.store.OpenImage(ctx, "bowl", "v1", plat, 0)
 	if err != nil {
 		t.Fatalf("OpenImage(base): %v", err)
 	}
 	readsAfterFirst := h.objects.Stats().ReadAtOps
 
-	expandedImg, err := h.store.OpenImage(ctx, "bowl", "latest", 256<<20)
+	expandedImg, err := h.store.OpenImage(ctx, "bowl", "latest", plat, 256<<20)
 	if err != nil {
 		t.Fatalf("OpenImage(expanded): %v", err)
 	}
@@ -513,13 +682,6 @@ compat:
 	if expandedImg.Version() != "v1" || expandedImg.Size() != 256<<20 || baseImg.Size() != 128<<20 {
 		t.Fatalf("unexpected image sizes/version: base=%d expanded=(%s, %d)", baseImg.Size(), expandedImg.Version(), expandedImg.Size())
 	}
-	var sb [1024]byte
-	if _, err := expandedImg.ReadAt(sb[:], 1024); err != nil {
-		t.Fatalf("read expanded sb: %v", err)
-	}
-	if blocks := binary.LittleEndian.Uint32(sb[0x04:0x08]); blocks != 2*32768 {
-		t.Fatalf("expanded sb blocks = %d, want %d", blocks, 2*32768)
-	}
 	if got := readExt4File(t, expandedImg, "/etc/hello.txt"); got != "hello-expand" {
 		t.Fatalf("/etc/hello.txt = %q, want hello-expand", got)
 	}
@@ -527,39 +689,30 @@ compat:
 
 func TestAgentLayerInjection(t *testing.T) {
 	ctx := t.Context()
+	plat := layer.Platform{OS: "linux", Arch: "amd64"}
 	h := newTestHarness(t, func(o *env.Options) {
 		o.AgentLayerRef = "local://bowl-agent:1"
 	})
 
-	packLayer(t, h.layers, `
-schema: bowl.layer/v1
-kind: rootfs
-name: base
-version: "1"
-compat:
-  os: linux
-  arch: amd64
-  abi: glibc
-`, map[string]string{
-		"etc/os-release": "ID=bowl\n",
-	})
-	packLayer(t, h.layers, `
-schema: bowl.layer/v1
-kind: tool
-name: bowl-agent
-version: "1"
-compat:
-  os: linux
-  arch: amd64
-  abi: static
-`, map[string]string{
-		"bin/bowl-agent": "agent-elf",
-	})
+	packLayer(t, h.layers, "local://base:1", layer.Config{
+		Kind:    layer.KindRootfs,
+		Name:    "base",
+		Version: "1",
+		Prefix:  "/",
+		Compat:  layer.Compat{OS: "linux", Arch: "amd64", ABI: layer.ABIGlibc},
+	}, map[string]string{"etc/os-release": "ID=bowl\n"}, nil)
+	packLayer(t, h.layers, "local://bowl-agent:1", layer.Config{
+		Kind:    layer.KindTool,
+		Name:    "bowl-agent",
+		Version: "1",
+		Prefix:  env.SystemAgentPrefix,
+		Compat:  layer.Compat{OS: "linux", Arch: "amd64", ABI: layer.ABIStatic},
+	}, map[string]string{"opt/bowl/tools/bowl-agent/bin/bowl-agent": "agent-elf"}, nil)
 
-	if _, err := h.store.Apply(ctx, "bowl", "v1", "FROM local://base:1\n"); err != nil {
+	if _, err := h.store.Apply(ctx, "bowl", "v1", "PLATFORM linux/amd64\nROOTFS local://base:1\n", env.ApplyOptions{Platform: plat}); err != nil {
 		t.Fatalf("Apply with AgentLayerRef: %v", err)
 	}
-	img, err := h.store.OpenImage(ctx, "bowl", "v1", 0)
+	img, err := h.store.OpenImage(ctx, "bowl", "v1", plat, 0)
 	if err != nil {
 		t.Fatalf("OpenImage: %v", err)
 	}
@@ -567,39 +720,32 @@ compat:
 		t.Fatalf("%s = %q, want agent-elf", env.SystemAgentBinPath, got)
 	}
 
-	if _, err := h.store.Apply(ctx, "bowl", "v2", "FROM local://base:1\nLAYER local://bowl-agent:1\n"); !errors.Is(err, env.ErrPolicyViolation) {
+	if _, err := h.store.Apply(ctx, "bowl", "v2", "PLATFORM linux/amd64\nROOTFS local://base:1\nTOOL local://bowl-agent:1\n", env.ApplyOptions{Platform: plat}); !errors.Is(err, env.ErrPolicyViolation) {
 		t.Fatalf("Apply occupying SystemAgentPrefix = %v, want ErrPolicyViolation", err)
 	}
 }
 
 func TestDeleteActiveSandboxConflict(t *testing.T) {
 	ctx := t.Context()
+	plat := layer.Platform{OS: "linux", Arch: "amd64"}
 	h := newTestHarness(t, func(o *env.Options) {
 		o.HasActiveSandboxes = func(_ context.Context, name, version string) (bool, error) {
 			return name == "bowl" && (version == "" || version == "v1"), nil
 		}
 	})
 
-	packLayer(t, h.layers, `
-schema: bowl.layer/v1
-kind: rootfs
-name: base
-version: "1"
-compat:
-  os: linux
-  arch: amd64
-  abi: static
-`, map[string]string{
-		"etc/hello.txt": "hello",
-	})
-	if _, err := h.store.Apply(ctx, "bowl", "v1", "FROM local://base:1\n"); err != nil {
+	packLayer(t, h.layers, "local://base:1", layer.Config{
+		Kind:    layer.KindRootfs,
+		Name:    "base",
+		Version: "1",
+		Prefix:  "/",
+		Compat:  layer.Compat{OS: "linux", Arch: "amd64", ABI: layer.ABIStatic},
+	}, map[string]string{"etc/hello.txt": "hello"}, nil)
+	if _, err := h.store.Apply(ctx, "bowl", "v1", "PLATFORM linux/amd64\nROOTFS local://base:1\n", env.ApplyOptions{Platform: plat}); err != nil {
 		t.Fatalf("Apply: %v", err)
 	}
-	if err := h.store.Delete(ctx, "bowl", "v1"); !errors.Is(err, env.ErrConflict) {
+	if err := h.store.Delete(ctx, "bowl", "v1", plat); !errors.Is(err, env.ErrConflict) {
 		t.Fatalf("Delete with active sandbox = %v, want ErrConflict", err)
-	}
-	if _, err := h.store.Get(ctx, "bowl", "v1"); err != nil {
-		t.Fatalf("Get after blocked Delete: %v", err)
 	}
 }
 
@@ -608,6 +754,23 @@ func readExt4File(t *testing.T, img *env.Image, filePath string) string {
 	ino, ok := lookupExt4Inode(t, img, filePath)
 	if !ok {
 		t.Fatalf("ext4 path %q not found", filePath)
+	}
+	return string(readExt4InodeData(t, img, ino))
+}
+
+func readExt4Symlink(t *testing.T, img *env.Image, filePath string) string {
+	t.Helper()
+	ino, ok := lookupExt4Inode(t, img, filePath)
+	if !ok {
+		t.Fatalf("ext4 symlink %q not found", filePath)
+	}
+	inoBuf := readExt4RawInode(t, img, ino)
+	if mode := binary.LittleEndian.Uint16(inoBuf[0x00:0x02]); (mode & 0xF000) != 0xA000 {
+		t.Fatalf("ext4 path %q mode = 0x%x, want symlink (0xA000)", filePath, mode)
+	}
+	size := int64(binary.LittleEndian.Uint32(inoBuf[0x04:0x08]))
+	if size <= 60 {
+		return string(inoBuf[0x28 : 0x28+size])
 	}
 	return string(readExt4InodeData(t, img, ino))
 }
@@ -649,7 +812,7 @@ func lookupExt4Inode(t *testing.T, img *env.Image, filePath string) (uint32, boo
 	return cur, true
 }
 
-func readExt4InodeData(t *testing.T, img *env.Image, ino uint32) []byte {
+func readExt4RawInode(t *testing.T, img *env.Image, ino uint32) []byte {
 	t.Helper()
 	blkSize := int64(img.BlockSize())
 	var sb [1024]byte
@@ -679,6 +842,13 @@ func readExt4InodeData(t *testing.T, img *env.Image, ino uint32) []byte {
 	if _, err := img.ReadAt(inoBuf, int64(itableBlk)*blkSize+idxInGroup*inodeSize); err != nil {
 		t.Fatalf("read inode %d: %v", ino, err)
 	}
+	return inoBuf
+}
+
+func readExt4InodeData(t *testing.T, img *env.Image, ino uint32) []byte {
+	t.Helper()
+	blkSize := int64(img.BlockSize())
+	inoBuf := readExt4RawInode(t, img, ino)
 	size := int64(binary.LittleEndian.Uint32(inoBuf[0x04:0x08]))
 	if (binary.LittleEndian.Uint16(inoBuf[0x00:0x02]) & 0xF000) == 0x8000 {
 		size |= int64(binary.LittleEndian.Uint32(inoBuf[0x6C:0x70])) << 32

@@ -322,6 +322,12 @@ func run(ctx context.Context, cfg config.Config) (retErr error) {
 		}
 	}()
 
+	buildExec, err := sbStore.NewBuildExecutor(filepath.Join(cfg.Layer.CacheDir, "env-builds"))
+	if err != nil {
+		return fmt.Errorf("bowld: init build executor: %w", err)
+	}
+	envStore.SetExecutor(buildExec)
+
 	svc, err := control.New(control.Options{
 		DB:        pool,
 		VFS:       vfsStore,

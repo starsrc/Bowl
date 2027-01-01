@@ -3,6 +3,7 @@ package env
 import (
 	"cmp"
 	"fmt"
+	"maps"
 	"path"
 	"slices"
 	"strings"
@@ -11,6 +12,8 @@ import (
 	"github.com/starsrc/bowl/internal/env/ext4meta"
 	"github.com/starsrc/bowl/internal/layer"
 )
+
+const maxSymlinkDepth = 40
 
 type memNode struct {
 	ino           ext4meta.Ino
@@ -52,6 +55,21 @@ func newMemFS(now time.Time) *memFS {
 	}
 }
 
+func (fs *memFS) clone() *memFS {
+	inodes := make(map[ext4meta.Ino]*memNode, len(fs.inodes))
+	for ino, n := range fs.inodes {
+		cp := *n
+		cp.xattrs = maps.Clone(n.xattrs)
+		cp.children = maps.Clone(n.children)
+		inodes[ino] = &cp
+	}
+	return &memFS{
+		inodes:  inodes,
+		nextIno: fs.nextIno,
+		epoch:   fs.epoch,
+	}
+}
+
 func (fs *memFS) applyBlobManifest(manifest *blobManifest, kind layer.Kind, sourcePrefix, targetPrefix string, strategy ConflictStrategy) error {
 	allowWhiteouts := strategy == StrategyPatch
 	allowOverwrite := kind == layer.KindRootfs || strategy == StrategyOverwrite || strategy == StrategyPatch
@@ -69,7 +87,11 @@ func (fs *memFS) applyBlobManifest(manifest *blobManifest, kind layer.Kind, sour
 		}
 		if entry.Kind == layer.TarEntryWhiteout {
 			if remapped != "/" && remapped != "" {
-				if parent := fs.lookup(path.Dir(remapped)); parent != nil && parent.kind == ext4meta.KindDir {
+				parent, err := fs.resolve(path.Dir(remapped), true)
+				if err != nil {
+					return err
+				}
+				if parent != nil && parent.kind == ext4meta.KindDir {
 					fs.unlinkChild(parent, path.Base(remapped))
 				}
 			}
@@ -110,34 +132,17 @@ func (fs *memFS) applyEntry(entry blobEntry, kind layer.Kind, sourcePrefix, targ
 
 	switch entry.Kind {
 	case layer.TarEntryDir:
-		if remapped == "/" {
-			return nil
-		}
-		parent, base, err := fs.ensureParent(remapped, allowOverwrite)
+		dir, err := fs.ensureDirPath(remapped, allowOverwrite)
 		if err != nil {
 			return err
 		}
-		if existingIno, exists := parent.children[base]; exists {
-			existing := fs.inodes[existingIno]
-			if existing.kind == ext4meta.KindDir {
-				existing.mode = mode
-				existing.uid = entry.UID
-				existing.gid = entry.GID
-				existing.mtime = mtime
-				existing.xattrs = entry.Xattrs
-				return nil
-			}
-			if !allowOverwrite {
-				return fmt.Errorf("%w: directory %q collides with existing entry", ErrConflict, remapped)
-			}
-			fs.unlinkChild(parent, base)
+		if dir.ino != ext4meta.InputRootIno {
+			dir.mode = mode
+			dir.uid = entry.UID
+			dir.gid = entry.GID
+			dir.mtime = mtime
+			dir.xattrs = entry.Xattrs
 		}
-		node := fs.allocNode(parent.ino, ext4meta.KindDir, mode, entry.UID, entry.GID, mtime)
-		node.nlink = 2
-		node.xattrs = entry.Xattrs
-		node.children = make(map[string]ext4meta.Ino)
-		parent.children[base] = node.ino
-		parent.nlink++
 		return nil
 
 	case layer.TarEntryHardlink:
@@ -148,7 +153,10 @@ func (fs *memFS) applyEntry(entry blobEntry, kind layer.Kind, sourcePrefix, targ
 		if err != nil {
 			return err
 		}
-		target := fs.lookup(remappedTarget)
+		target, err := fs.resolve(remappedTarget, false)
+		if err != nil {
+			return err
+		}
 		if target == nil || target.kind == ext4meta.KindDir {
 			return fmt.Errorf("%w: hardlink %q target %q must reference an existing non-directory", ErrPolicyViolation, remapped, remappedTarget)
 		}
@@ -236,22 +244,52 @@ func (fs *memFS) allocNode(parentIno ext4meta.Ino, kind ext4meta.Kind, mode, uid
 	return n
 }
 
-func (fs *memFS) lookup(p string) *memNode {
-	cur := fs.inodes[ext4meta.InputRootIno]
-	for seg := range strings.SplitSeq(strings.TrimPrefix(p, "/"), "/") {
-		if seg == "" {
-			continue
+func splitPathSegs(p string) []string {
+	var segs []string
+	for seg := range strings.SplitSeq(p, "/") {
+		if seg != "" && seg != "." {
+			segs = append(segs, seg)
 		}
+	}
+	return segs
+}
+
+func (fs *memFS) resolve(p string, followLeaf bool) (*memNode, error) {
+	cur := fs.inodes[ext4meta.InputRootIno]
+	segs := splitPathSegs(p)
+	depth := 0
+	for len(segs) > 0 {
 		if cur.kind != ext4meta.KindDir {
-			return nil
+			return nil, nil
+		}
+		seg := segs[0]
+		segs = segs[1:]
+		if seg == ".." {
+			cur = fs.inodes[cur.parentIno]
+			continue
 		}
 		childIno, ok := cur.children[seg]
 		if !ok {
-			return nil
+			return nil, nil
 		}
-		cur = fs.inodes[childIno]
+		child := fs.inodes[childIno]
+		if child.kind == ext4meta.KindSymlink && (len(segs) > 0 || followLeaf) {
+			depth++
+			if depth > maxSymlinkDepth {
+				return nil, fmt.Errorf("%w: symlink resolution depth exceeded for %q", ErrPolicyViolation, p)
+			}
+			if child.symlinkTarget == "" {
+				return nil, fmt.Errorf("%w: empty symlink target while resolving %q", ErrPolicyViolation, p)
+			}
+			if strings.HasPrefix(child.symlinkTarget, "/") {
+				cur = fs.inodes[ext4meta.InputRootIno]
+			}
+			segs = append(splitPathSegs(child.symlinkTarget), segs...)
+			continue
+		}
+		cur = child
 	}
-	return cur
+	return cur, nil
 }
 
 func (fs *memFS) ensureParent(p string, allowOverwrite bool) (*memNode, string, error) {
@@ -264,25 +302,40 @@ func (fs *memFS) ensureParent(p string, allowOverwrite bool) (*memNode, string, 
 
 func (fs *memFS) ensureDirPath(dirPath string, allowOverwrite bool) (*memNode, error) {
 	cur := fs.inodes[ext4meta.InputRootIno]
-	if dirPath == "/" || dirPath == "." || dirPath == "" {
-		return cur, nil
-	}
-	curPath := ""
-	for seg := range strings.SplitSeq(strings.TrimPrefix(dirPath, "/"), "/") {
-		if seg == "" {
+	segs := splitPathSegs(dirPath)
+	depth := 0
+	for len(segs) > 0 {
+		seg := segs[0]
+		segs = segs[1:]
+		if seg == ".." {
+			cur = fs.inodes[cur.parentIno]
 			continue
 		}
-		curPath += "/" + seg
 		if childIno, exists := cur.children[seg]; exists {
 			child := fs.inodes[childIno]
-			if child.kind == ext4meta.KindDir {
+			switch child.kind {
+			case ext4meta.KindDir:
 				cur = child
 				continue
+			case ext4meta.KindSymlink:
+				depth++
+				if depth > maxSymlinkDepth {
+					return nil, fmt.Errorf("%w: symlink resolution depth exceeded for %q", ErrPolicyViolation, dirPath)
+				}
+				if child.symlinkTarget == "" {
+					return nil, fmt.Errorf("%w: empty symlink target while traversing %q", ErrPolicyViolation, dirPath)
+				}
+				if strings.HasPrefix(child.symlinkTarget, "/") {
+					cur = fs.inodes[ext4meta.InputRootIno]
+				}
+				segs = append(splitPathSegs(child.symlinkTarget), segs...)
+				continue
+			default:
+				if !allowOverwrite {
+					return nil, fmt.Errorf("%w: ancestor %q is not a directory", ErrConflict, dirPath)
+				}
+				fs.unlinkChild(cur, seg)
 			}
-			if !allowOverwrite {
-				return nil, fmt.Errorf("%w: ancestor %q is not a directory", ErrConflict, curPath)
-			}
-			fs.unlinkChild(cur, seg)
 		}
 		dir := fs.allocNode(cur.ino, ext4meta.KindDir, 0o755, 0, 0, fs.epoch)
 		dir.nlink = 2

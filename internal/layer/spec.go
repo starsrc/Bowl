@@ -7,14 +7,15 @@ import (
 	"fmt"
 	"path"
 	"regexp"
+	"runtime"
 	"strings"
 
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
-	"go.yaml.in/yaml/v3"
 )
 
 const (
-	SchemaVersion = "bowl.layer/v1"
+	SchemaVersion  = "bowl.layer/v1"
+	CacheRefPrefix = "cache://"
 
 	MediaTypeOCIImageManifest     = ocispec.MediaTypeImageManifest
 	MediaTypeOCIImageIndex        = ocispec.MediaTypeImageIndex
@@ -58,16 +59,16 @@ const (
 )
 
 type Compat struct {
-	OS   string `json:"os" yaml:"os"`
-	Arch string `json:"arch" yaml:"arch"`
-	ABI  ABI    `json:"abi,omitempty" yaml:"abi,omitempty"`
+	OS   string `json:"os"`
+	Arch string `json:"arch"`
+	ABI  ABI    `json:"abi,omitempty"`
 }
 
 type RuntimeConfig struct {
-	Path    []string          `json:"path,omitempty" yaml:"path,omitempty"`
-	Env     map[string]string `json:"env,omitempty" yaml:"env,omitempty"`
-	Workdir string            `json:"workdir,omitempty" yaml:"workdir,omitempty"`
-	User    string            `json:"user,omitempty" yaml:"user,omitempty"`
+	Path    []string          `json:"path,omitempty"`
+	Env     map[string]string `json:"env,omitempty"`
+	Workdir string            `json:"workdir,omitempty"`
+	User    string            `json:"user,omitempty"`
 }
 
 type Config struct {
@@ -79,19 +80,6 @@ type Config struct {
 	Compat    Compat         `json:"compat"`
 	Runtime   *RuntimeConfig `json:"runtime,omitempty"`
 	CreatedAt string         `json:"created_at,omitempty"`
-}
-
-type BowlLayerYAML struct {
-	Schema      string            `yaml:"schema"`
-	Kind        Kind              `yaml:"kind"`
-	Name        string            `yaml:"name"`
-	Version     string            `yaml:"version"`
-	Prefix      string            `yaml:"prefix,omitempty"`
-	Root        string            `yaml:"root,omitempty"`
-	Compression string            `yaml:"compression,omitempty"`
-	Compat      Compat            `yaml:"compat,omitempty"`
-	Runtime     *RuntimeConfig    `yaml:"runtime,omitempty"`
-	Annotations map[string]string `yaml:"annotations,omitempty"`
 }
 
 type Platform struct {
@@ -109,6 +97,23 @@ var (
 	}
 )
 
+func DefaultPlatform() Platform {
+	return Platform{OS: "linux", Arch: runtime.GOARCH}
+}
+
+func ValidateUserRef(ref string) error {
+	if ref == "" || strings.TrimSpace(ref) != ref || strings.ContainsAny(ref, " \t\r\n\x00") {
+		return fmt.Errorf("%w: invalid ref %q", ErrInvalidInput, ref)
+	}
+	if strings.HasPrefix(ref, "sha256:") {
+		return fmt.Errorf("%w: ref %q must not start with sha256:", ErrInvalidInput, ref)
+	}
+	if strings.HasPrefix(ref, CacheRefPrefix) {
+		return fmt.Errorf("%w: ref %q must not use reserved prefix %s", ErrInvalidInput, ref, CacheRefPrefix)
+	}
+	return nil
+}
+
 func ParseConfigJSON(raw []byte) (Config, error) {
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
@@ -120,60 +125,6 @@ func ParseConfigJSON(raw []byte) (Config, error) {
 		return Config{}, err
 	}
 	return cfg, nil
-}
-
-func ParseBowlLayerYAML(raw []byte) (BowlLayerYAML, error) {
-	dec := yaml.NewDecoder(bytes.NewReader(raw))
-	dec.KnownFields(true)
-	var spec BowlLayerYAML
-	if err := dec.Decode(&spec); err != nil {
-		return BowlLayerYAML{}, fmt.Errorf("%w: decode bowl-layer.yaml: %w", ErrInvalidInput, err)
-	}
-	if spec.Root == "" {
-		spec.Root = "."
-	}
-	if spec.Compression == "" {
-		spec.Compression = "zstd"
-	}
-	if spec.Compression != "zstd" && spec.Compression != "gzip" {
-		return BowlLayerYAML{}, fmt.Errorf("%w: unsupported compression %q", ErrInvalidInput, spec.Compression)
-	}
-	if spec.Prefix == "" {
-		switch spec.Kind {
-		case KindTool:
-			spec.Prefix = "/opt/bowl/tools/" + spec.Name
-		case KindRootfs:
-			spec.Prefix = "/"
-		}
-	}
-	if spec.Kind == KindData {
-		if spec.Compat.OS == "" {
-			spec.Compat.OS = "any"
-		}
-		if spec.Compat.Arch == "" {
-			spec.Compat.Arch = "any"
-		}
-		if spec.Compat.ABI == "" {
-			spec.Compat.ABI = ABIAny
-		}
-	}
-	cfg := spec.toConfig()
-	if err := ValidateConfig(&cfg); err != nil {
-		return BowlLayerYAML{}, err
-	}
-	return spec, nil
-}
-
-func (y BowlLayerYAML) toConfig() Config {
-	return Config{
-		Schema:  y.Schema,
-		Kind:    y.Kind,
-		Name:    y.Name,
-		Version: y.Version,
-		Prefix:  y.Prefix,
-		Compat:  y.Compat,
-		Runtime: y.Runtime,
-	}
 }
 
 func ValidateConfig(cfg *Config) error {

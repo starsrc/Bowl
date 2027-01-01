@@ -5,15 +5,23 @@ import (
 
 	"github.com/starsrc/bowl/internal/control/api"
 	"github.com/starsrc/bowl/internal/env"
+	"github.com/starsrc/bowl/internal/layer"
 )
 
 func (s *Service) handleApplyEnv(w http.ResponseWriter, r *http.Request) {
 	var req api.ApplyEnvRequest
-	if err := decodeJSON(w, r, &req); err != nil {
+	ctxDir, cleanup, err := decodeMultipartOrJSON(w, r, &req)
+	if err != nil {
 		writeError(w, err)
 		return
 	}
-	ver, err := s.envs.Apply(r.Context(), r.PathValue("name"), r.PathValue("version"), req.Envfile)
+	defer cleanup()
+
+	ver, err := s.envs.Apply(r.Context(), r.PathValue("name"), r.PathValue("version"), req.Envfile, env.ApplyOptions{
+		ContextDir: ctxDir,
+		Platform:   layer.Platform{OS: req.OS, Arch: req.Arch},
+		NoCache:    req.NoCache,
+	})
 	if err != nil {
 		writeError(w, err)
 		return
@@ -22,7 +30,8 @@ func (s *Service) handleApplyEnv(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Service) handleListEnvs(w http.ResponseWriter, r *http.Request) {
-	versions, err := s.envs.List(r.Context(), r.URL.Query().Get("name"))
+	q := r.URL.Query()
+	versions, err := s.envs.List(r.Context(), q.Get("name"), layer.Platform{OS: q.Get("os"), Arch: q.Get("arch")})
 	if err != nil {
 		writeError(w, err)
 		return
@@ -35,7 +44,8 @@ func (s *Service) handleListEnvs(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Service) handleGetEnv(w http.ResponseWriter, r *http.Request) {
-	ver, err := s.envs.Get(r.Context(), r.PathValue("name"), r.PathValue("version"))
+	q := r.URL.Query()
+	ver, err := s.envs.Get(r.Context(), r.PathValue("name"), r.PathValue("version"), layer.Platform{OS: q.Get("os"), Arch: q.Get("arch")})
 	if err != nil {
 		writeError(w, err)
 		return
@@ -44,7 +54,8 @@ func (s *Service) handleGetEnv(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Service) handleDeleteEnv(w http.ResponseWriter, r *http.Request) {
-	if err := s.envs.Delete(r.Context(), r.PathValue("name"), r.PathValue("version")); err != nil {
+	q := r.URL.Query()
+	if err := s.envs.Delete(r.Context(), r.PathValue("name"), r.PathValue("version"), layer.Platform{OS: q.Get("os"), Arch: q.Get("arch")}); err != nil {
 		writeError(w, err)
 		return
 	}
@@ -79,6 +90,8 @@ func envVersionToAPI(v env.Version) api.EnvVersionInfo {
 	return api.EnvVersionInfo{
 		EnvName:         v.EnvName,
 		Version:         v.Version,
+		OS:              v.Platform.OS,
+		Arch:            v.Platform.Arch,
 		Envfile:         v.Envfile,
 		EnvfileHash:     v.EnvfileHash,
 		ArtifactDigests: artifacts,

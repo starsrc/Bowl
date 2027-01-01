@@ -1,6 +1,7 @@
 package control_test
 
 import (
+	"archive/tar"
 	"bytes"
 	"encoding/json"
 	"errors"
@@ -25,7 +26,7 @@ import (
 	"github.com/starsrc/bowl/pkg/pg/pgtest"
 )
 
-func newTestServer(t *testing.T, logOut io.Writer) (*control.Service, *client.Client, string) {
+func newTestServer(t *testing.T, logOut io.Writer) (*control.Service, *layer.Store, *client.Client, string) {
 	t.Helper()
 	pool := pgtest.OpenPool(t)
 	dir := t.TempDir()
@@ -80,12 +81,12 @@ func newTestServer(t *testing.T, logOut io.Writer) (*control.Service, *client.Cl
 	if err != nil {
 		t.Fatalf("client.New: %v", err)
 	}
-	return svc, cli, ts.URL
+	return svc, layers, cli, ts.URL
 }
 
 func TestHealthAndObservability(t *testing.T) {
 	var logBuf bytes.Buffer
-	svc, cli, baseURL := newTestServer(t, &logBuf)
+	svc, _, cli, baseURL := newTestServer(t, &logBuf)
 
 	const traceID = "4bf92f3577b34da6a3ce929d0e0e4736"
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, baseURL+"/v1/health", nil)
@@ -131,7 +132,7 @@ func TestHealthAndObservability(t *testing.T) {
 
 func TestVolumeLifecycleAndFS(t *testing.T) {
 	ctx := t.Context()
-	_, cli, _ := newTestServer(t, nil)
+	_, _, cli, _ := newTestServer(t, nil)
 
 	created, err := cli.CreateVolume(ctx, api.CreateVolumeRequest{
 		Name:  "ws",
@@ -246,74 +247,102 @@ func TestVolumeLifecycleAndFS(t *testing.T) {
 
 func TestLayerAndEnvLifecycle(t *testing.T) {
 	ctx := t.Context()
-	_, cli, _ := newTestServer(t, nil)
+	_, layers, cli, _ := newTestServer(t, nil)
 
-	srcDir := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(srcDir, "root", "etc"), 0o755); err != nil {
+	rootDir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(rootDir, "etc"), 0o755); err != nil {
 		t.Fatalf("MkdirAll: %v", err)
 	}
-	if err := os.WriteFile(filepath.Join(srcDir, "root", "etc", "os-release"), []byte("NAME=Bowl\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(rootDir, "etc", "os-release"), []byte("NAME=Bowl\n"), 0o644); err != nil {
 		t.Fatalf("WriteFile: %v", err)
 	}
-	manifest := `schema: bowl.layer/v1
-kind: rootfs
-name: base
-version: 1.0.0
-root: root
-compat:
-  os: linux
-  arch: amd64
-  abi: static
-`
-	if err := os.WriteFile(filepath.Join(srcDir, "bowl-layer.yaml"), []byte(manifest), 0o644); err != nil {
-		t.Fatalf("WriteFile manifest: %v", err)
+	baseRef := "local://base:1.0.0"
+	if _, err := layers.PackDir(ctx, layer.PackDirOptions{
+		Dir: rootDir,
+		Config: layer.Config{
+			Schema:  layer.SchemaVersion,
+			Kind:    layer.KindRootfs,
+			Name:    "base",
+			Version: "1.0.0",
+			Prefix:  "/",
+			Compat:  layer.Compat{OS: "linux", Arch: "amd64", ABI: layer.ABIStatic},
+		},
+		Ref: baseRef,
+	}); err != nil {
+		t.Fatalf("PackDir base: %v", err)
 	}
 
-	packed, err := cli.PackLayer(ctx, api.PackLayerRequest{Dir: srcDir})
-	if err != nil {
-		t.Fatalf("PackLayer: %v", err)
+	var toolTar bytes.Buffer
+	tw := tar.NewWriter(&toolTar)
+	payload := []byte("#!/bin/sh\necho hi\n")
+	if err := tw.WriteHeader(&tar.Header{Name: "bin/demo", Mode: 0o755, Size: int64(len(payload))}); err != nil {
+		t.Fatalf("tar header: %v", err)
 	}
-	ref := "local://base:1.0.0"
-	if got, err := cli.GetLayer(ctx, ref); err != nil || got.Digest != packed.Digest {
+	if _, err := tw.Write(payload); err != nil {
+		t.Fatalf("tar write: %v", err)
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatalf("tar close: %v", err)
+	}
+
+	toolEnvfile := `TOOL AS local://demo:v1
+  PREFIX /opt/bowl/tools/demo
+  ABI static
+  COPY ./bin/demo /opt/bowl/tools/demo/bin/demo
+  PATH /opt/bowl/tools/demo/bin
+`
+	built, err := cli.BuildLayers(ctx, api.BuildLayersRequest{
+		Envfile: toolEnvfile,
+		OS:      "linux",
+		Arch:    "amd64",
+	}, &toolTar)
+	if err != nil || len(built) != 1 || built[0].Name != "demo" {
+		t.Fatalf("BuildLayers = (%+v, %v)", built, err)
+	}
+	toolRef := "local://demo:v1"
+	if got, err := cli.GetLayer(ctx, toolRef, "linux", "amd64"); err != nil || got.Digest != built[0].Digest {
 		t.Fatalf("GetLayer = %+v, err=%v", got, err)
 	}
-	if list, err := cli.ListLayers(ctx, "rootfs"); err != nil || len(list) != 1 {
+	if list, err := cli.ListLayers(ctx, "tool", false); err != nil || len(list) != 1 {
 		t.Fatalf("ListLayers = %d, err=%v", len(list), err)
 	}
-	exportPath := filepath.Join(t.TempDir(), "base.oci.tar")
-	if err := cli.ExportLayer(ctx, api.ExportLayerRequest{Ref: ref, DestPath: exportPath}); err != nil {
+	exportPath := filepath.Join(t.TempDir(), "demo.oci.tar")
+	if err := cli.ExportLayer(ctx, api.ExportLayerRequest{Ref: toolRef, DestPath: exportPath}); err != nil {
 		t.Fatalf("ExportLayer: %v", err)
 	}
 
-	envfile := "FROM " + ref + "\nPLATFORM linux/amd64\n"
-	applied, err := cli.ApplyEnv(ctx, "dev", "v1", envfile)
-	if err != nil || applied.EnvName != "dev" || applied.Version != "v1" {
+	envfile := "PLATFORM linux/amd64\nROOTFS " + baseRef + "\nTOOL " + toolRef + "\n"
+	applied, err := cli.ApplyEnv(ctx, "dev", "v1", api.ApplyEnvRequest{Envfile: envfile}, nil)
+	if err != nil || applied.EnvName != "dev" || applied.Version != "v1" || applied.OS != "linux" || applied.Arch != "amd64" {
 		t.Fatalf("ApplyEnv = %+v, err=%v", applied, err)
 	}
-	if list, err := cli.ListEnvs(ctx, "dev"); err != nil || len(list) != 1 {
+	if list, err := cli.ListEnvs(ctx, "dev", "linux", "amd64"); err != nil || len(list) != 1 {
 		t.Fatalf("ListEnvs = %d, err=%v", len(list), err)
 	}
-	if got, err := cli.GetEnv(ctx, "dev", "latest"); err != nil || got.Version != "v1" {
+	if got, err := cli.GetEnv(ctx, "dev", "latest", "linux", "amd64"); err != nil || got.Version != "v1" {
 		t.Fatalf("GetEnv latest = %+v, err=%v", got, err)
 	}
-	if err := cli.DeleteEnv(ctx, "dev", "v1"); err != nil {
+	if err := cli.DeleteEnv(ctx, "dev", "v1", "linux", "amd64"); err != nil {
 		t.Fatalf("DeleteEnv: %v", err)
 	}
 	if _, err := cli.PruneEnvs(ctx); err != nil {
 		t.Fatalf("PruneEnvs: %v", err)
 	}
 
-	if err := cli.DeleteLayer(ctx, ref); err != nil {
-		t.Fatalf("DeleteLayer: %v", err)
+	if err := cli.DeleteLayer(ctx, toolRef, "linux", "amd64"); err != nil {
+		t.Fatalf("DeleteLayer tool: %v", err)
 	}
-	if res, err := cli.PruneLayers(ctx); err != nil || res.DeletedArtifacts < 1 {
+	if err := cli.DeleteLayer(ctx, baseRef, "linux", "amd64"); err != nil {
+		t.Fatalf("DeleteLayer base: %v", err)
+	}
+	if res, err := cli.PruneLayers(ctx, true); err != nil || res.DeletedArtifacts < 2 {
 		t.Fatalf("PruneLayers = %+v, err=%v", res, err)
 	}
 }
 
 func TestVFSMountEndpoints(t *testing.T) {
 	ctx := t.Context()
-	_, cli, _ := newTestServer(t, nil)
+	_, _, cli, _ := newTestServer(t, nil)
 
 	created, err := cli.CreateVolume(ctx, api.CreateVolumeRequest{Name: "vfs-api"})
 	if err != nil {
@@ -479,7 +508,7 @@ func TestVFSMountEndpoints(t *testing.T) {
 
 func TestPartialRangeWriteEndpoints(t *testing.T) {
 	ctx := t.Context()
-	_, cli, _ := newTestServer(t, nil)
+	_, _, cli, _ := newTestServer(t, nil)
 
 	created, err := cli.CreateVolume(ctx, api.CreateVolumeRequest{Name: "partial-write"})
 	if err != nil {
@@ -531,7 +560,7 @@ func TestPartialRangeWriteEndpoints(t *testing.T) {
 
 func TestVolumeMetrics(t *testing.T) {
 	ctx := t.Context()
-	svc, cli, _ := newTestServer(t, nil)
+	svc, _, cli, _ := newTestServer(t, nil)
 
 	created, err := cli.CreateVolume(ctx, api.CreateVolumeRequest{Name: "metrics-vol"})
 	if err != nil {

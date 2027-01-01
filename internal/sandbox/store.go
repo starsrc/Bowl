@@ -19,6 +19,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/starsrc/bowl/internal/env"
+	"github.com/starsrc/bowl/internal/layer"
 	"github.com/starsrc/bowl/internal/sandbox/agentproto"
 	"github.com/starsrc/bowl/internal/sandbox/blk"
 	"github.com/starsrc/bowl/internal/sandbox/metadata"
@@ -277,7 +278,8 @@ func (s *Store) Create(ctx context.Context, spec CreateSpec) (Sandbox, error) {
 		}
 	}
 
-	envVer, err := s.opts.Envs.Get(ctx, spec.EnvName, spec.EnvVersion)
+	platform := layer.DefaultPlatform()
+	envVer, err := s.opts.Envs.Get(ctx, spec.EnvName, spec.EnvVersion, platform)
 	if err != nil {
 		if errors.Is(err, env.ErrNotFound) {
 			return Sandbox{}, fmt.Errorf("%w: %w", ErrNotFound, err)
@@ -289,7 +291,7 @@ func (s *Store) Create(ctx context.Context, spec CreateSpec) (Sandbox, error) {
 	}
 	spec.EnvVersion = envVer.Version
 
-	img, err := s.opts.Envs.OpenImage(ctx, spec.EnvName, spec.EnvVersion, spec.RootfsSizeBytes)
+	img, err := s.opts.Envs.OpenImage(ctx, spec.EnvName, spec.EnvVersion, platform, spec.RootfsSizeBytes)
 	if err != nil {
 		if errors.Is(err, env.ErrInvalidInput) {
 			return Sandbox{}, fmt.Errorf("%w: %w", ErrInvalidInput, err)
@@ -584,6 +586,20 @@ func (s *Store) Create(ctx context.Context, spec CreateSpec) (Sandbox, error) {
 
 	inserted.State = string(StateRunning)
 	return sandboxFromRow(inserted)
+}
+
+func (s *Store) NewBuildExecutor(workDir string) (*BuildExecutor, error) {
+	return NewBuildExecutor(BuildExecutorOptions{
+		FirecrackerBin:  s.fcBin,
+		KernelImagePath: s.opts.KernelImagePath,
+		WorkDir:         workDir,
+		NBDPool:         s.nbdPool,
+		NetMgr:          s.netMgr,
+		VCPU:            s.opts.DefaultVCPU,
+		MemoryMB:        s.opts.DefaultMemoryMB,
+		DiffDiskBytes:   s.opts.DefaultRootfsSizeBytes,
+		Timeout:         s.opts.DefaultTimeout,
+	})
 }
 
 func (s *Store) Get(ctx context.Context, id string) (Sandbox, error) {

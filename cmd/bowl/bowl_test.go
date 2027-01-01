@@ -1,8 +1,10 @@
 package main
 
 import (
+	"archive/tar"
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -214,11 +216,46 @@ func TestLayerCommands(t *testing.T) {
 		CreatedAt: time.Unix(1700000000, 0).UTC(),
 	}
 
+	var sawContextFile bool
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v1/layers/pull", func(w http.ResponseWriter, _ *http.Request) { writeJSONResp(w, http.StatusOK, sample) })
 	mux.HandleFunc("GET /v1/layers", func(w http.ResponseWriter, _ *http.Request) { writeJSONResp(w, http.StatusOK, []api.LayerInfo{sample}) })
 	mux.HandleFunc("GET /v1/layers/ref", func(w http.ResponseWriter, _ *http.Request) { writeJSONResp(w, http.StatusOK, sample) })
-	mux.HandleFunc("POST /v1/layers/pack", func(w http.ResponseWriter, _ *http.Request) { writeJSONResp(w, http.StatusCreated, sample) })
+	mux.HandleFunc("POST /v1/layers/build", func(w http.ResponseWriter, r *http.Request) {
+		mr, err := r.MultipartReader()
+		if err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		for {
+			part, err := mr.NextPart()
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			if err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			if part.FormName() == "context" {
+				for tr := tar.NewReader(part); ; {
+					hdr, err := tr.Next()
+					if errors.Is(err, io.EOF) {
+						break
+					}
+					if err != nil {
+						_ = part.Close()
+						w.WriteHeader(http.StatusBadRequest)
+						return
+					}
+					if hdr.Name == "bin/uv" {
+						sawContextFile = true
+					}
+				}
+			}
+			_ = part.Close()
+		}
+		writeJSONResp(w, http.StatusCreated, []api.LayerInfo{sample})
+	})
 	mux.HandleFunc("POST /v1/layers/push", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSONResp(w, http.StatusOK, api.PushLayerResponse{Digest: sample.Digest, TargetRef: "ghcr.io/starsrc/uv:0.6.12"})
 	})
@@ -231,20 +268,36 @@ func TestLayerCommands(t *testing.T) {
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 
+	buildDir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(buildDir, "bin"), 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(buildDir, "bin", "uv"), []byte("uv-bin"), 0o755); err != nil {
+		t.Fatalf("write uv: %v", err)
+	}
+	envfilePath := filepath.Join(buildDir, "Envfile")
+	envfile := "TOOL AS local://uv:0.6.12\n  PREFIX /opt/bowl/tools/uv\n  ABI static\n  COPY ./bin/uv /opt/bowl/tools/uv/bin/uv\n"
+	if err := os.WriteFile(envfilePath, []byte(envfile), 0o644); err != nil {
+		t.Fatalf("write Envfile: %v", err)
+	}
+
 	base := []string{"--host", srv.URL}
 	for _, args := range [][]string{
 		{"layer", "pull", "oci://ghcr.io/starsrc/uv:0.6.12"},
-		{"layer", "ls", "--kind", "tool"},
-		{"layer", "inspect", "local://uv:0.6.12"},
-		{"layer", "pack", t.TempDir()},
+		{"layer", "ls", "--kind", "tool", "--all"},
+		{"layer", "inspect", "local://uv:0.6.12", "--platform", "linux/amd64"},
+		{"layer", "build", "-f", envfilePath, "--target", "local://uv:0.6.12", "--platform", "linux/amd64", "--no-cache"},
 		{"layer", "push", "local://uv:0.6.12", "ghcr.io/starsrc/uv:0.6.12"},
 		{"layer", "export", "local://uv:0.6.12", filepath.Join(t.TempDir(), "uv.oci.tar")},
-		{"layer", "rm", "local://uv:0.6.12"},
-		{"layer", "prune"},
+		{"layer", "rm", "local://uv:0.6.12", "--platform", "linux/amd64"},
+		{"layer", "prune", "--cache"},
 	} {
 		if code, _, errOut := runCLI(t, append(base, args...), nil, nil); code != exitOK || errOut != "" {
 			t.Fatalf("%v: code=%d err=%q", args, code, errOut)
 		}
+	}
+	if !sawContextFile {
+		t.Fatalf("layer build did not stream bin/uv in multipart context tar")
 	}
 }
 
@@ -252,6 +305,8 @@ func TestEnvCommands(t *testing.T) {
 	sample := api.EnvVersionInfo{
 		EnvName:       "py-agent",
 		Version:       "v1",
+		OS:            "linux",
+		Arch:          "amd64",
 		DetectedABI:   "glibc",
 		DiskSizeBytes: 64 << 20,
 		InodeCount:    128,
@@ -260,7 +315,9 @@ func TestEnvCommands(t *testing.T) {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("PUT /v1/envs/{name}/{version}", func(w http.ResponseWriter, _ *http.Request) { writeJSONResp(w, http.StatusOK, sample) })
-	mux.HandleFunc("GET /v1/envs", func(w http.ResponseWriter, _ *http.Request) { writeJSONResp(w, http.StatusOK, []api.EnvVersionInfo{sample}) })
+	mux.HandleFunc("GET /v1/envs", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSONResp(w, http.StatusOK, []api.EnvVersionInfo{sample})
+	})
 	mux.HandleFunc("GET /v1/envs/{name}/{version}", func(w http.ResponseWriter, _ *http.Request) { writeJSONResp(w, http.StatusOK, sample) })
 	mux.HandleFunc("DELETE /v1/envs/{name}", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
 	mux.HandleFunc("DELETE /v1/envs/{name}/{version}", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
@@ -272,14 +329,14 @@ func TestEnvCommands(t *testing.T) {
 	t.Cleanup(srv.Close)
 
 	base := []string{"--host", srv.URL}
-	if code, out, errOut := runCLI(t, append(base, "env", "apply", "py-agent", "v1"), strings.NewReader("FROM oci://ubuntu:24.04\n"), nil); code != exitOK || errOut != "" || !strings.Contains(out, "py-agent") {
+	if code, out, errOut := runCLI(t, append(base, "env", "apply", "py-agent", "v1", "--platform", "linux/amd64", "--no-cache"), strings.NewReader("ROOTFS oci://ubuntu:24.04\n"), nil); code != exitOK || errOut != "" || !strings.Contains(out, "py-agent") || !strings.Contains(out, "linux/amd64") {
 		t.Fatalf("env apply: code=%d out=%q err=%q", code, out, errOut)
 	}
 	for _, args := range [][]string{
-		{"env", "ls", "py-agent"},
-		{"env", "inspect", "py-agent"},
+		{"env", "ls", "py-agent", "--platform", "linux/amd64"},
+		{"env", "inspect", "py-agent", "--platform", "linux/amd64"},
 		{"env", "prune"},
-		{"env", "rm", "py-agent", "v1"},
+		{"env", "rm", "py-agent", "v1", "--platform", "linux/amd64"},
 		{"env", "rm", "py-agent"},
 	} {
 		if code, _, errOut := runCLI(t, append(base, args...), nil, nil); code != exitOK || errOut != "" {
@@ -355,7 +412,9 @@ func TestSandboxCommands(t *testing.T) {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v1/sandboxes", func(w http.ResponseWriter, _ *http.Request) { writeJSONResp(w, http.StatusCreated, sample) })
-	mux.HandleFunc("GET /v1/sandboxes", func(w http.ResponseWriter, _ *http.Request) { writeJSONResp(w, http.StatusOK, []api.SandboxInfo{sample}) })
+	mux.HandleFunc("GET /v1/sandboxes", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSONResp(w, http.StatusOK, []api.SandboxInfo{sample})
+	})
 	mux.HandleFunc("GET /v1/sandboxes/{id}", func(w http.ResponseWriter, _ *http.Request) { writeJSONResp(w, http.StatusOK, sample) })
 	mux.HandleFunc("POST /v1/sandboxes/{id}/timeout", func(w http.ResponseWriter, _ *http.Request) { writeJSONResp(w, http.StatusOK, sample) })
 	mux.HandleFunc("PUT /v1/sandboxes/{id}/network", func(w http.ResponseWriter, _ *http.Request) { writeJSONResp(w, http.StatusOK, sample) })

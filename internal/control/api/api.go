@@ -106,15 +106,21 @@ type PushLayerResponse struct {
 	TargetRef string `json:"target_ref"`
 }
 
-type PackLayerRequest struct {
-	Dir          string `json:"dir"`
-	ManifestPath string `json:"manifest_path,omitempty"`
-	Ref          string `json:"ref,omitempty"`
+type BuildLayersRequest struct {
+	Envfile string `json:"envfile"`
+	Target  string `json:"target,omitempty"`
+	OS      string `json:"os,omitempty"`
+	Arch    string `json:"arch,omitempty"`
+	NoCache bool   `json:"no_cache,omitempty"`
 }
 
 type ExportLayerRequest struct {
 	Ref      string `json:"ref"`
 	DestPath string `json:"dest_path"`
+}
+
+type PruneLayersRequest struct {
+	IncludeCache bool `json:"include_cache,omitempty"`
 }
 
 type PruneLayersResponse struct {
@@ -125,11 +131,16 @@ type PruneLayersResponse struct {
 
 type ApplyEnvRequest struct {
 	Envfile string `json:"envfile"`
+	OS      string `json:"os,omitempty"`
+	Arch    string `json:"arch,omitempty"`
+	NoCache bool   `json:"no_cache,omitempty"`
 }
 
 type EnvVersionInfo struct {
 	EnvName         string            `json:"env_name"`
 	Version         string            `json:"version"`
+	OS              string            `json:"os,omitempty"`
+	Arch            string            `json:"arch,omitempty"`
 	Envfile         string            `json:"envfile"`
 	EnvfileHash     string            `json:"envfile_hash"`
 	ArtifactDigests []string          `json:"artifact_digests"`

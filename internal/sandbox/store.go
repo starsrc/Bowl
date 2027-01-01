@@ -479,7 +479,7 @@ func (s *Store) Create(ctx context.Context, spec CreateSpec) (Sandbox, error) {
 
 	if err := newFirecrackerClient(apiSock).configureAndStart(ctx, firecrackerConfig{
 		KernelImagePath: s.opts.KernelImagePath,
-		BootArgs:        "console=ttyS0 reboot=k panic=1 pci=off root=/dev/vda rw rootflags=discard init=" + env.SystemAgentBinPath,
+		BootArgs:        "console=ttyS0 reboot=k panic=1 pci=off root=/dev/vda rw init=" + env.SystemAgentBinPath,
 		RootfsPath:      nbdAtt.DevicePath,
 		VsockUDSPath:    vsockPath,
 		VCPU:            spec.VCPU,

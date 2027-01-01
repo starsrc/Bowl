@@ -50,7 +50,7 @@ func serveNBD(rw io.ReadWriter, disk *COWDisk) error {
 				switch r.cmd {
 				case nbdCmdRead:
 					if cap(buf) < 16+r.length {
-						buf = make([]byte, 16+r.length)
+						buf = alignSlice(make([]byte, r.length+2*BlockSize), BlockSize+r.length)[BlockSize-16:]
 					}
 					frame = buf[:16+r.length]
 					opErr = disk.ReadAt(frame[16:], r.off)
@@ -104,7 +104,7 @@ func serveNBD(rw io.ReadWriter, disk *COWDisk) error {
 			length: int(binary.BigEndian.Uint32(reqHdr[24:28])),
 		}
 		if cmd == nbdCmdWrite {
-			r.payload = make([]byte, r.length)
+			r.payload = alignSlice(make([]byte, r.length+BlockSize), r.length)
 			if _, err := io.ReadFull(rw, r.payload); err != nil {
 				readErr = err
 				break

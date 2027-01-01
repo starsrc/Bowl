@@ -8,6 +8,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"syscall"
+	"unsafe"
 
 	"github.com/starsrc/bowl/internal/env"
 )
@@ -31,6 +32,11 @@ type COWDisk struct {
 	sizeBytes int64
 	states    []atomic.Uint32
 	rmwMu     [cowRMWStripes]sync.Mutex
+}
+
+func alignSlice(raw []byte, n int) []byte {
+	off := (BlockSize - int(uintptr(unsafe.Pointer(&raw[0]))&(BlockSize-1))) & (BlockSize - 1)
+	return raw[off : off+n]
 }
 
 func OpenCOWDisk(base *env.Image, deltaPath string) (*COWDisk, error) {
@@ -58,7 +64,7 @@ func openCOWDisk(base io.ReaderAt, sizeBytes int64, deltaPath string) (*COWDisk,
 	if sizeBytes <= 0 || sizeBytes%BlockSize != 0 {
 		return nil, fmt.Errorf("blk: invalid cow disk size %d", sizeBytes)
 	}
-	f, err := os.OpenFile(deltaPath, os.O_CREATE|os.O_RDWR|os.O_TRUNC, 0o600)
+	f, err := os.OpenFile(deltaPath, os.O_CREATE|os.O_RDWR|os.O_TRUNC|deltaDirectFlag, 0o600)
 	if err != nil {
 		return nil, err
 	}
@@ -115,8 +121,23 @@ func (d *COWDisk) ReadAt(dst []byte, off int64) error {
 		seg := dst[done:segEnd]
 		switch st {
 		case BlockDirty:
-			if _, err := d.deltaFile.ReadAt(seg, curOff); err != nil {
-				return err
+			if curOff%BlockSize == 0 && len(seg)%BlockSize == 0 && uintptr(unsafe.Pointer(&seg[0]))&(BlockSize-1) == 0 {
+				if _, err := d.deltaFile.ReadAt(seg, curOff); err != nil {
+					return err
+				}
+			} else {
+				var raw [2 * BlockSize]byte
+				buf := alignSlice(raw[:], BlockSize)
+				for offInSeg := 0; offInSeg < len(seg); {
+					absOff := curOff + int64(offInSeg)
+					inBlk := int(absOff % BlockSize)
+					take := min(len(seg)-offInSeg, BlockSize-inBlk)
+					if _, err := d.deltaFile.ReadAt(buf, absOff-int64(inBlk)); err != nil {
+						return err
+					}
+					copy(seg[offInSeg:offInSeg+take], buf[inBlk:inBlk+take])
+					offInSeg += take
+				}
 			}
 		case BlockZeroed:
 			clear(seg)
@@ -140,8 +161,20 @@ func (d *COWDisk) WriteAt(src []byte, off int64) error {
 		rem := len(src) - pos
 		if curOff%BlockSize == 0 && rem >= BlockSize {
 			fullLen := (rem / BlockSize) * BlockSize
-			if _, err := d.deltaFile.WriteAt(src[pos:pos+fullLen], curOff); err != nil {
-				return err
+			chunk := src[pos : pos+fullLen]
+			if uintptr(unsafe.Pointer(&chunk[0]))&(BlockSize-1) == 0 {
+				if _, err := d.deltaFile.WriteAt(chunk, curOff); err != nil {
+					return err
+				}
+			} else {
+				var raw [2 * BlockSize]byte
+				buf := alignSlice(raw[:], BlockSize)
+				for offInChunk := 0; offInChunk < fullLen; offInChunk += BlockSize {
+					copy(buf, chunk[offInChunk:offInChunk+BlockSize])
+					if _, err := d.deltaFile.WriteAt(buf, curOff+int64(offInChunk)); err != nil {
+						return err
+					}
+				}
 			}
 			firstBlk := curOff / BlockSize
 			for blk := firstBlk; blk < firstBlk+int64(fullLen/BlockSize); blk++ {
@@ -156,20 +189,20 @@ func (d *COWDisk) WriteAt(src []byte, off int64) error {
 		take := min(rem, int(BlockSize-inBlk))
 		mu := &d.rmwMu[blk&(cowRMWStripes-1)]
 		mu.Lock()
+		var raw [2 * BlockSize]byte
+		buf := alignSlice(raw[:], BlockSize)
+		blkOff := blk * BlockSize
 		var err error
-		if st := d.blockState(blk); st == BlockDirty {
-			_, err = d.deltaFile.WriteAt(src[pos:pos+take], curOff)
-		} else {
-			var buf [BlockSize]byte
-			blkOff := blk * BlockSize
-			if st == BlockClean {
-				_, err = d.base.ReadAt(buf[:], blkOff)
-			}
-			if err == nil {
-				copy(buf[inBlk:], src[pos:pos+take])
-				if _, err = d.deltaFile.WriteAt(buf[:], blkOff); err == nil {
-					d.swapBlockState(blk, BlockDirty)
-				}
+		switch d.blockState(blk) {
+		case BlockDirty:
+			_, err = d.deltaFile.ReadAt(buf, blkOff)
+		case BlockClean:
+			_, err = d.base.ReadAt(buf, blkOff)
+		}
+		if err == nil {
+			copy(buf[inBlk:], src[pos:pos+take])
+			if _, err = d.deltaFile.WriteAt(buf, blkOff); err == nil {
+				d.swapBlockState(blk, BlockDirty)
 			}
 		}
 		mu.Unlock()

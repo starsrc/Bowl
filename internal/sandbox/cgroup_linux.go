@@ -21,7 +21,7 @@ import (
 const (
 	cgroupRoot          = "/sys/fs/cgroup"
 	bowlCgroupSlice     = "/sys/fs/cgroup/bowl.slice"
-	hostVMMMemOverhead  = 128
+	hostVMMMemOverhead  = 256
 	cpuQuotaPeriodMicro = 100_000
 )
 
@@ -67,7 +67,7 @@ func createCgroup(id string, vcpu, memoryMB int) (*cgroupHandle, error) {
 		_ = os.Remove(cgPath)
 		return nil, fmt.Errorf("sandbox: set cpu.max: %w", err)
 	}
-	memLimit := int64(memoryMB+hostVMMMemOverhead) << 20
+	memLimit := int64(memoryMB+max(hostVMMMemOverhead, memoryMB/4)) << 20
 	if err := os.WriteFile(filepath.Join(cgPath, "memory.max"), []byte(strconv.FormatInt(memLimit, 10)), 0o644); err != nil {
 		_ = os.Remove(cgPath)
 		return nil, fmt.Errorf("sandbox: set memory.max: %w", err)

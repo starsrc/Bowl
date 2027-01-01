@@ -191,3 +191,96 @@ func TestServeNBD_FrameLoop(t *testing.T) {
 		t.Fatalf("serveNBD returned error: %v", err)
 	}
 }
+
+type blockingReaderAt struct {
+	data    []byte
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (b *blockingReaderAt) ReadAt(p []byte, off int64) (int, error) {
+	if off == 0 {
+		close(b.entered)
+		<-b.release
+	}
+	return copy(p, b.data[off:]), nil
+}
+
+type recordWriteRW struct {
+	io.ReadWriter
+	sizes []int
+}
+
+func (r *recordWriteRW) Write(p []byte) (int, error) {
+	r.sizes = append(r.sizes, len(p))
+	return r.ReadWriter.Write(p)
+}
+
+func TestServeNBD_ConcurrentAndMergedReply(t *testing.T) {
+	data := append(bytes.Repeat([]byte{0x11}, BlockSize), bytes.Repeat([]byte{0x22}, BlockSize)...)
+	base := &blockingReaderAt{
+		data:    data,
+		entered: make(chan struct{}),
+		release: make(chan struct{}),
+	}
+	d, err := openCOWDisk(base, int64(len(data)), filepath.Join(t.TempDir(), "rootfs.delta"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+
+	client, server := net.Pipe()
+	defer client.Close()
+	defer server.Close()
+	rec := &recordWriteRW{ReadWriter: server}
+	errCh := make(chan error, 1)
+	go func() { errCh <- serveNBD(rec, d) }()
+
+	sendReq := func(cmd uint16, handle, off uint64, length uint32) {
+		t.Helper()
+		var req [28]byte
+		binary.BigEndian.PutUint32(req[0:4], nbdRequestMagic)
+		binary.BigEndian.PutUint16(req[6:8], cmd)
+		binary.BigEndian.PutUint64(req[8:16], handle)
+		binary.BigEndian.PutUint64(req[16:24], off)
+		binary.BigEndian.PutUint32(req[24:28], length)
+		if _, err := client.Write(req[:]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	readRep := func() (uint64, []byte) {
+		t.Helper()
+		buf := make([]byte, 16+BlockSize)
+		if _, err := io.ReadFull(client, buf); err != nil {
+			t.Fatal(err)
+		}
+		if got := binary.BigEndian.Uint32(buf[4:8]); got != 0 {
+			t.Fatalf("reply error = %d, want 0", got)
+		}
+		return binary.BigEndian.Uint64(buf[8:16]), buf[16:]
+	}
+
+	sendReq(nbdCmdRead, 10, 0, BlockSize)
+	<-base.entered
+	sendReq(nbdCmdRead, 11, BlockSize, BlockSize)
+
+	handle, got := readRep()
+	if handle != 11 || !bytes.Equal(got, data[BlockSize:]) {
+		t.Fatalf("first reply handle=%d mismatch", handle)
+	}
+
+	close(base.release)
+	handle, got = readRep()
+	if handle != 10 || !bytes.Equal(got, data[:BlockSize]) {
+		t.Fatalf("second reply handle=%d mismatch", handle)
+	}
+
+	sendReq(nbdCmdDisc, 0, 0, 0)
+	if err := <-errCh; err != nil {
+		t.Fatalf("serveNBD returned error: %v", err)
+	}
+
+	if len(rec.sizes) != 2 || rec.sizes[0] != 16+BlockSize || rec.sizes[1] != 16+BlockSize {
+		t.Fatalf("write sizes = %v, want [%d %d]", rec.sizes, 16+BlockSize, 16+BlockSize)
+	}
+}

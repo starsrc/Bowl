@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"sync"
 )
 
 const (
@@ -19,71 +20,103 @@ const (
 
 	nbdErrIO    uint32 = 5
 	nbdErrInval uint32 = 22
+
+	nbdWorkersPerConn = 32
 )
 
+type nbdReq struct {
+	cmd     uint16
+	handle  [8]byte
+	off     int64
+	length  int
+	payload []byte
+}
+
 func serveNBD(rw io.ReadWriter, disk *COWDisk) error {
-	var req [28]byte
-	var rep [16]byte
-	var buf []byte
-	binary.BigEndian.PutUint32(rep[0:4], nbdReplyMagic)
+	reqCh := make(chan nbdReq, nbdWorkersPerConn)
+	var (
+		writeMu  sync.Mutex
+		writeErr error
+		wg       sync.WaitGroup
+	)
 
-	for {
-		if _, err := io.ReadFull(rw, req[:]); err != nil {
-			if errors.Is(err, io.EOF) {
-				return nil
-			}
-			return err
-		}
-		if magic := binary.BigEndian.Uint32(req[0:4]); magic != nbdRequestMagic {
-			return fmt.Errorf("blk: invalid nbd request magic 0x%x", magic)
-		}
-		cmd := binary.BigEndian.Uint16(req[6:8])
-		if cmd == nbdCmdDisc {
-			return nil
-		}
-		off := int64(binary.BigEndian.Uint64(req[16:24]))
-		length := int(binary.BigEndian.Uint32(req[24:28]))
-		copy(rep[8:16], req[8:16])
+	for range nbdWorkersPerConn {
+		wg.Go(func() {
+			buf := make([]byte, 16)
+			for r := range reqCh {
+				frame := buf[:16]
+				var opErr error
+				var repErr uint32
+				switch r.cmd {
+				case nbdCmdRead:
+					if cap(buf) < 16+r.length {
+						buf = make([]byte, 16+r.length)
+					}
+					frame = buf[:16+r.length]
+					opErr = disk.ReadAt(frame[16:], r.off)
+				case nbdCmdWrite:
+					opErr = disk.WriteAt(r.payload, r.off)
+				case nbdCmdFlush:
+					opErr = disk.Flush()
+				case nbdCmdTrim:
+					opErr = disk.Discard(r.off, int64(r.length))
+				default:
+					repErr = nbdErrInval
+				}
+				if opErr != nil {
+					repErr = nbdErrIO
+					frame = frame[:16]
+				}
+				binary.BigEndian.PutUint32(frame[0:4], nbdReplyMagic)
+				binary.BigEndian.PutUint32(frame[4:8], repErr)
+				copy(frame[8:16], r.handle[:])
 
-		var opErr error
-		var sendData bool
-		var repErr uint32
-		switch cmd {
-		case nbdCmdRead:
-			if cap(buf) < length {
-				buf = make([]byte, length)
+				writeMu.Lock()
+				if writeErr == nil {
+					_, writeErr = rw.Write(frame)
+				}
+				writeMu.Unlock()
 			}
-			buf = buf[:length]
-			opErr = disk.ReadAt(buf, off)
-			sendData = opErr == nil
-		case nbdCmdWrite:
-			if cap(buf) < length {
-				buf = make([]byte, length)
-			}
-			buf = buf[:length]
-			if _, err := io.ReadFull(rw, buf); err != nil {
-				return err
-			}
-			opErr = disk.WriteAt(buf, off)
-		case nbdCmdFlush:
-			opErr = disk.Flush()
-		case nbdCmdTrim:
-			opErr = disk.Discard(off, int64(length))
-		default:
-			repErr = nbdErrInval
-		}
-
-		if opErr != nil {
-			repErr = nbdErrIO
-		}
-		binary.BigEndian.PutUint32(rep[4:8], repErr)
-		if _, err := rw.Write(rep[:]); err != nil {
-			return err
-		}
-		if sendData {
-			if _, err := rw.Write(buf); err != nil {
-				return err
-			}
-		}
+		})
 	}
+
+	var reqHdr [28]byte
+	var readErr error
+	for {
+		if _, err := io.ReadFull(rw, reqHdr[:]); err != nil {
+			if !errors.Is(err, io.EOF) {
+				readErr = err
+			}
+			break
+		}
+		if magic := binary.BigEndian.Uint32(reqHdr[0:4]); magic != nbdRequestMagic {
+			readErr = fmt.Errorf("blk: invalid nbd request magic 0x%x", magic)
+			break
+		}
+		cmd := binary.BigEndian.Uint16(reqHdr[6:8])
+		if cmd == nbdCmdDisc {
+			break
+		}
+		r := nbdReq{
+			cmd:    cmd,
+			handle: [8]byte(reqHdr[8:16]),
+			off:    int64(binary.BigEndian.Uint64(reqHdr[16:24])),
+			length: int(binary.BigEndian.Uint32(reqHdr[24:28])),
+		}
+		if cmd == nbdCmdWrite {
+			r.payload = make([]byte, r.length)
+			if _, err := io.ReadFull(rw, r.payload); err != nil {
+				readErr = err
+				break
+			}
+		}
+		reqCh <- r
+	}
+
+	close(reqCh)
+	wg.Wait()
+	if readErr != nil {
+		return readErr
+	}
+	return writeErr
 }

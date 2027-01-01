@@ -64,6 +64,7 @@ func (c *firecrackerClient) configureAndStart(ctx context.Context, cfg firecrack
 		PathOnHost   string `json:"path_on_host"`
 		IsRootDevice bool   `json:"is_root_device"`
 		IsReadOnly   bool   `json:"is_read_only"`
+		IOEngine     string `json:"io_engine"`
 	}
 
 	steps := []step{
@@ -71,12 +72,12 @@ func (c *firecrackerClient) configureAndStart(ctx context.Context, cfg firecrack
 			KernelImagePath string `json:"kernel_image_path"`
 			BootArgs        string `json:"boot_args"`
 		}{cfg.KernelImagePath, cfg.BootArgs}},
-		{"/drives/rootfs", driveBody{"rootfs", cfg.RootfsPath, true, cfg.RootfsReadOnly}},
+		{"/drives/rootfs", driveBody{"rootfs", cfg.RootfsPath, true, cfg.RootfsReadOnly, "Async"}},
 	}
 	for _, d := range cfg.ExtraDrives {
 		steps = append(steps, step{
 			"/drives/" + d.DriveID,
-			driveBody{d.DriveID, d.PathOnHost, false, d.IsReadOnly},
+			driveBody{d.DriveID, d.PathOnHost, false, d.IsReadOnly, "Async"},
 		})
 	}
 	steps = append(steps,

@@ -116,7 +116,7 @@ func TestFirecrackerClient(t *testing.T) {
 	if strings.Join(paths, ",") != strings.Join(wantOrder, ",") {
 		t.Fatalf("got order %v, want %v", paths, wantOrder)
 	}
-	if bodies["/drives/rootfs"]["path_on_host"] != "/dev/nbd0" {
+	if bodies["/drives/rootfs"]["path_on_host"] != "/dev/nbd0" || bodies["/drives/rootfs"]["io_engine"] != "Async" {
 		t.Fatalf("unexpected rootfs body: %+v", bodies["/drives/rootfs"])
 	}
 	if bodies["/vsock"]["guest_cid"] != float64(3) {
@@ -178,7 +178,7 @@ func TestFirecrackerBuild(t *testing.T) {
 	if strings.Join(paths, ",") != strings.Join(wantOrder, ",") {
 		t.Fatalf("got order %v, want %v", paths, wantOrder)
 	}
-	if bodies["/drives/rootfs"]["is_read_only"] != true || bodies["/drives/diff"]["path_on_host"] != "/tmp/diff.ext4" || bodies["/drives/diff"]["is_root_device"] != false || bodies["/drives/diff"]["is_read_only"] != false {
+	if bodies["/drives/rootfs"]["is_read_only"] != true || bodies["/drives/rootfs"]["io_engine"] != "Async" || bodies["/drives/diff"]["path_on_host"] != "/tmp/diff.ext4" || bodies["/drives/diff"]["is_root_device"] != false || bodies["/drives/diff"]["is_read_only"] != false || bodies["/drives/diff"]["io_engine"] != "Async" {
 		t.Fatalf("unexpected drive bodies: rootfs=%+v diff=%+v", bodies["/drives/rootfs"], bodies["/drives/diff"])
 	}
 }

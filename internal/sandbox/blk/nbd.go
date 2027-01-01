@@ -27,9 +27,12 @@ const (
 	nbdDisconnect    uint = 0xab08
 	nbdSetFlags      uint = 0xab0a
 
-	nbdFlagHasFlags  = 1 << 0
-	nbdFlagSendFlush = 1 << 2
-	nbdFlagSendTrim  = 1 << 5
+	nbdFlagHasFlags     = 1 << 0
+	nbdFlagSendFlush    = 1 << 2
+	nbdFlagSendTrim     = 1 << 5
+	nbdFlagCanMultiConn = 1 << 8
+
+	nbdMaxConnections = 4
 )
 
 type NBDPool struct {
@@ -43,7 +46,7 @@ type NBDAttachment struct {
 
 	pool    *NBDPool
 	devFile *os.File
-	sock    *os.File
+	socks   []*os.File
 	wg      sync.WaitGroup
 }
 
@@ -87,35 +90,31 @@ func (p *NBDPool) Attach(ctx context.Context, disk *COWDisk) (*NBDAttachment, er
 		}
 	}()
 
-	fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM, 0)
-	if err != nil {
-		return nil, err
-	}
-	sock := os.NewFile(uintptr(fds[1]), "nbd-sock")
+	numConns := min(runtime.NumCPU(), nbdMaxConnections)
+	kernelFds := make([]int, 0, numConns)
+	socks := make([]*os.File, 0, numConns)
 	defer func() {
 		if !ok {
-			sock.Close()
+			for _, s := range socks {
+				_ = s.Close()
+			}
 		}
 	}()
+	for range numConns {
+		fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM, 0)
+		if err != nil {
+			for _, fd := range kernelFds {
+				_ = unix.Close(fd)
+			}
+			return nil, err
+		}
+		kernelFds = append(kernelFds, fds[0])
+		socks = append(socks, os.NewFile(uintptr(fds[1]), "nbd-sock"))
+	}
 
-	devFd := int(devFile.Fd())
-	setupErr := unix.IoctlSetInt(devFd, nbdSetBlkSize, BlockSize)
-	if setupErr == nil {
-		setupErr = unix.IoctlSetInt(devFd, nbdSetSizeBlocks, int(disk.Size()/BlockSize))
-	}
-	flags := nbdFlagHasFlags | nbdFlagSendFlush | nbdFlagSendTrim
-	if disk.ReadOnly() {
-		flags = nbdFlagHasFlags
-	}
-	if setupErr == nil {
-		setupErr = unix.IoctlSetInt(devFd, nbdSetFlags, flags)
-	}
-	if setupErr == nil {
-		setupErr = unix.IoctlSetInt(devFd, nbdSetSock, fds[0])
-	}
-	_ = unix.Close(fds[0])
-	if setupErr != nil {
-		return nil, setupErr
+	flags := nbdFlagHasFlags | nbdFlagCanMultiConn
+	if !disk.ReadOnly() {
+		flags |= nbdFlagSendFlush | nbdFlagSendTrim
 	}
 
 	att := &NBDAttachment{
@@ -123,24 +122,51 @@ func (p *NBDPool) Attach(ctx context.Context, disk *COWDisk) (*NBDAttachment, er
 		disk:       disk,
 		pool:       p,
 		devFile:    devFile,
-		sock:       sock,
+		socks:      socks,
 	}
-	att.wg.Add(2)
-	go func() {
-		defer att.wg.Done()
-		_ = serveNBD(sock, att.disk)
-	}()
-	go func() {
-		defer att.wg.Done()
 
+	devFd := int(devFile.Fd())
+	setupCh := make(chan error, 1)
+	att.wg.Go(func() {
 		runtime.LockOSThread()
 		defer runtime.UnlockOSThread()
 		sigurg := uint64(1) << (uint(unix.SIGURG) - 1)
 		var oldMask uint64
 		_, _, _ = unix.Syscall6(unix.SYS_RT_SIGPROCMASK, unix.SIG_BLOCK, uintptr(unsafe.Pointer(&sigurg)), uintptr(unsafe.Pointer(&oldMask)), 8, 0, 0)
 		defer unix.Syscall6(unix.SYS_RT_SIGPROCMASK, unix.SIG_SETMASK, uintptr(unsafe.Pointer(&oldMask)), 0, 8, 0, 0)
+
+		setupErr := unix.IoctlSetInt(devFd, nbdSetBlkSize, BlockSize)
+		if setupErr == nil {
+			setupErr = unix.IoctlSetInt(devFd, nbdSetSizeBlocks, int(disk.Size()/BlockSize))
+		}
+		if setupErr == nil {
+			setupErr = unix.IoctlSetInt(devFd, nbdSetFlags, flags)
+		}
+		for _, fd := range kernelFds {
+			if setupErr == nil {
+				setupErr = unix.IoctlSetInt(devFd, nbdSetSock, fd)
+			}
+			_ = unix.Close(fd)
+		}
+		if setupErr != nil {
+			_ = unix.IoctlSetInt(devFd, nbdClearSock, 0)
+			setupCh <- setupErr
+			return
+		}
+		setupCh <- nil
 		_ = unix.IoctlSetInt(devFd, nbdDoIt, 0)
-	}()
+	})
+
+	if err := <-setupCh; err != nil {
+		att.wg.Wait()
+		return nil, err
+	}
+
+	for _, sock := range socks {
+		att.wg.Go(func() {
+			_ = serveNBD(sock, att.disk)
+		})
+	}
 
 	sizePath := filepath.Join("/sys/block", filepath.Base(devPath), "size")
 	wantSectors := strconv.FormatInt(disk.Size()/512, 10)
@@ -171,9 +197,14 @@ func (a *NBDAttachment) Detach() error {
 			unix.IoctlSetInt(devFd, nbdDisconnect, 0),
 			unix.IoctlSetInt(devFd, nbdClearSock, 0),
 		)
-		_ = unix.Shutdown(int(a.sock.Fd()), unix.SHUT_RDWR)
+		for _, s := range a.socks {
+			_ = unix.Shutdown(int(s.Fd()), unix.SHUT_RDWR)
+		}
 		a.wg.Wait()
-		retErr = errors.Join(retErr, a.sock.Close(), a.devFile.Close())
+		for _, s := range a.socks {
+			retErr = errors.Join(retErr, s.Close())
+		}
+		retErr = errors.Join(retErr, a.devFile.Close())
 		a.pool.free <- a.DevicePath
 	})
 	return retErr

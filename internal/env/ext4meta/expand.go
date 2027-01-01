@@ -115,7 +115,115 @@ func Expand(base *Bundle, targetDiskSizeBytes int64) (*ExpandedOverlay, error) {
 		totalFreeInodes += inodesPerGroup
 	}
 
+	var targetJournalBlocks uint32
+	switch {
+	case aligned >= 32<<30:
+		targetJournalBlocks = 122880
+	case aligned >= 16<<30:
+		targetJournalBlocks = 65536
+	case aligned >= 4<<30:
+		targetJournalBlocks = 32768
+	}
+
 	updatedSB := bytes.Clone(baseSB)
+	if targetJournalBlocks > 0 {
+		var availExpanded uint32
+		for g := baseGroups; g < min(targetGroups, baseGroups+uint64(extentMaxEntriesInode)); g++ {
+			gd := newGDT[g*groupDescSize:]
+			availExpanded += uint32(binary.LittleEndian.Uint16(gd[gdOffFreeBlocksCount : gdOffFreeBlocksCount+2]))
+		}
+		if availExpanded >= targetJournalBlocks {
+			it0LBA := uint64(binary.LittleEndian.Uint32(newGDT[gdOffInodeTableLo : gdOffInodeTableLo+4]))
+			origIT0, ok := findMetaBlock(base.MetaBlocks, it0LBA)
+			if !ok {
+				return nil, fmt.Errorf("%w: missing group 0 inode table block at LBA %d", ErrInvalidFormat, it0LBA)
+			}
+			jInoOff := int(journalIno-1) * inodeSize
+			oldJBlock := origIT0[jInoOff+inoOffBlock : jInoOff+inoOffBlock+inodeBlockBytes]
+			oldEntries := int(binary.LittleEndian.Uint16(oldJBlock[2:4]))
+			for i := range oldEntries {
+				e := oldJBlock[extentHeaderSize+i*extentEntrySize:]
+				length := uint32(binary.LittleEndian.Uint16(e[4:6]))
+				physLBA := uint64(binary.LittleEndian.Uint32(e[8:12])) | (uint64(binary.LittleEndian.Uint16(e[6:8])) << 32)
+				g := physLBA / uint64(blocksPerGroup)
+				startOff := uint32(physLBA % uint64(blocksPerGroup))
+				gd := newGDT[g*groupDescSize:]
+				bbLBA := uint64(binary.LittleEndian.Uint32(gd[gdOffBlockBitmapLo : gdOffBlockBitmapLo+4]))
+				bb, ok := overrides[bbLBA]
+				if !ok {
+					origBB, found := findMetaBlock(base.MetaBlocks, bbLBA)
+					if !found {
+						return nil, fmt.Errorf("%w: missing block bitmap at LBA %d", ErrInvalidFormat, bbLBA)
+					}
+					bb = bytes.Clone(origBB)
+					overrides[bbLBA] = bb
+				}
+				for off := startOff; off < startOff+length; off++ {
+					bb[off/8] &^= 1 << (off % 8)
+				}
+				freeBlks := binary.LittleEndian.Uint16(gd[gdOffFreeBlocksCount : gdOffFreeBlocksCount+2])
+				binary.LittleEndian.PutUint16(gd[gdOffFreeBlocksCount:gdOffFreeBlocksCount+2], freeBlks+uint16(length))
+				binary.LittleEndian.PutUint16(gd[gdOffChecksum:gdOffChecksum+2], groupDescChecksum(uuid, uint32(g), gd))
+				totalFreeBlocks += length
+			}
+
+			newLeaves := make([]extentLeaf, 0, extentMaxEntriesInode)
+			var logicalOff uint32
+			for g := baseGroups; logicalOff < targetJournalBlocks; g++ {
+				gd := newGDT[g*groupDescSize:]
+				freeBlks := uint32(binary.LittleEndian.Uint16(gd[gdOffFreeBlocksCount : gdOffFreeBlocksCount+2]))
+				firstDataOff := uint32(blocksPerGroup) - freeBlks
+				take := min(targetJournalBlocks-logicalOff, freeBlks)
+				bbLBA := uint64(binary.LittleEndian.Uint32(gd[gdOffBlockBitmapLo : gdOffBlockBitmapLo+4]))
+				bb := make([]byte, BlockSize)
+				for off := range firstDataOff + take {
+					bb[off/8] |= 1 << (off % 8)
+				}
+				overrides[bbLBA] = bb
+
+				binary.LittleEndian.PutUint16(gd[gdOffFreeBlocksCount:gdOffFreeBlocksCount+2], uint16(freeBlks-take))
+				binary.LittleEndian.PutUint16(gd[gdOffFlags:gdOffFlags+2], bgFlagInodeUninit|bgFlagInodeZeroed)
+				binary.LittleEndian.PutUint16(gd[gdOffChecksum:gdOffChecksum+2], groupDescChecksum(uuid, uint32(g), gd))
+				totalFreeBlocks -= take
+
+				newLeaves = append(newLeaves, extentLeaf{
+					LogicalBlock:  logicalOff,
+					Length:        uint16(take),
+					PhysicalBlock: g*uint64(blocksPerGroup) + uint64(firstDataOff),
+				})
+				logicalOff += take
+			}
+
+			var newJRootBlock [inodeBlockBytes]byte
+			encodeExtentLeafBlock(newJRootBlock[:], newLeaves, extentMaxEntriesInode)
+
+			jSB := make([]byte, BlockSize)
+			binary.BigEndian.PutUint32(jSB[0x00:0x04], jbd2Magic)
+			binary.BigEndian.PutUint32(jSB[0x04:0x08], jbd2SuperblockV2)
+			binary.BigEndian.PutUint32(jSB[0x0C:0x10], BlockSize)
+			binary.BigEndian.PutUint32(jSB[0x10:0x14], targetJournalBlocks)
+			binary.BigEndian.PutUint32(jSB[0x14:0x18], 1)
+			binary.BigEndian.PutUint32(jSB[0x18:0x1C], 1)
+			copy(jSB[0x30:0x40], uuid)
+			binary.BigEndian.PutUint32(jSB[0x40:0x44], 1)
+			overrides[newLeaves[0].PhysicalBlock] = jSB
+
+			it0 := bytes.Clone(origIT0)
+			encodeInode(it0[jInoOff:jInoOff+inodeSize], rawInode{
+				Mode:       kindMode[KindRegular] | 0o600,
+				LinksCount: 1,
+				Size:       uint64(targetJournalBlocks) * BlockSize,
+				Blocks512:  uint64(targetJournalBlocks) * (BlockSize / sectorSize),
+				Flags:      inodeFlagExtents,
+				Block:      newJRootBlock,
+			})
+			overrides[it0LBA] = it0
+
+			copy(updatedSB[sbOffJnlBlocks:sbOffJnlBlocks+inodeBlockBytes], newJRootBlock[:])
+			binary.LittleEndian.PutUint32(updatedSB[sbOffJnlBlocks+64:sbOffJnlBlocks+68], targetJournalBlocks*BlockSize)
+		}
+	}
+
 	binary.LittleEndian.PutUint32(updatedSB[sbOffInodesCount:sbOffInodesCount+4], uint32(targetGroups*uint64(inodesPerGroup)))
 	binary.LittleEndian.PutUint32(updatedSB[sbOffBlocksCount:sbOffBlocksCount+4], uint32(targetGroups*uint64(blocksPerGroup)))
 	binary.LittleEndian.PutUint32(updatedSB[sbOffFreeBlocksCount:sbOffFreeBlocksCount+4], totalFreeBlocks)

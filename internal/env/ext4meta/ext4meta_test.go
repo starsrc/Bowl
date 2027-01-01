@@ -239,8 +239,8 @@ func TestExpand(t *testing.T) {
 		sumFreeBlocks += freeBlks
 		sumFreeInodes += freeInos
 
-		if g >= 1 && (flags != 0x0007 || itableUnused != 8192) {
-			t.Fatalf("expanded group %d flags=0x%x itable_unused=%d, want 0x7 / 8192", g, flags, itableUnused)
+		if g >= 1 && (flags&^0x0002 != 0x0005 || itableUnused != 8192) {
+			t.Fatalf("expanded group %d flags=0x%x itable_unused=%d, want 0x5|0x7 / 8192", g, flags, itableUnused)
 		}
 		if flags&0x0002 == 0 {
 			bb := ins.readBlock(t, bbLBA)
@@ -310,6 +310,64 @@ func TestExpand(t *testing.T) {
 	if _, err := ext4meta.Expand(legacy, targetSize); !errors.Is(err, ext4meta.ErrInvalidFormat) {
 		t.Fatalf("Expand(legacy unreserved) = %v, want ErrInvalidFormat", err)
 	}
+}
+
+func TestExpandJournalScaling64GiB(t *testing.T) {
+	inodes, objData, _, _ := buildRichInodes()
+	base, err := ext4meta.Synthesize(inodes, 128<<20)
+	if err != nil {
+		t.Fatalf("Synthesize: %v", err)
+	}
+
+	const (
+		targetSize        int64  = 64 << 30
+		wantJournalBlocks uint32 = 122880
+		wantJournalBytes  uint64 = uint64(wantJournalBlocks) * testBlockSize
+	)
+	overlay, err := ext4meta.Expand(base, targetSize)
+	if err != nil {
+		t.Fatalf("Expand(64GiB): %v", err)
+	}
+
+	r := &overlayReaderAt{base: base, overrides: overlay.MetaOverrides, objData: objData}
+	ins := openExt4Inspector(t, r)
+	jIno := ins.readInode(t, 8)
+	if jIno.size != wantJournalBytes {
+		t.Fatalf("journal inode size = %d, want %d", jIno.size, wantJournalBytes)
+	}
+
+	sb := make([]byte, 1024)
+	if _, err := r.ReadAt(sb, 1024); err != nil {
+		t.Fatalf("read superblock: %v", err)
+	}
+	if !bytes.Equal(sb[0x10C:0x10C+60], jIno.block[:]) {
+		t.Fatalf("s_jnl_blocks extent tree does not match inode 8")
+	}
+	if got := binary.LittleEndian.Uint32(sb[0x10C+64 : 0x10C+68]); uint64(got) != wantJournalBytes {
+		t.Fatalf("s_jnl_blocks size = %d, want %d", got, wantJournalBytes)
+	}
+
+	firstJnlLBA := uint64(binary.LittleEndian.Uint32(jIno.block[20:24])) | (uint64(binary.LittleEndian.Uint16(jIno.block[18:20])) << 32)
+	jSB := ins.readBlock(t, firstJnlLBA)
+	if magic := binary.BigEndian.Uint32(jSB[0x00:0x04]); magic != 0xC03B3998 {
+		t.Fatalf("jbd2 magic = 0x%x, want 0xC03B3998", magic)
+	}
+	if maxLen := binary.BigEndian.Uint32(jSB[0x10:0x14]); maxLen != wantJournalBlocks {
+		t.Fatalf("jbd2 s_maxlen = %d, want %d", maxLen, wantJournalBlocks)
+	}
+	if !bytes.Equal(jSB[0x30:0x40], sb[0x68:0x78]) {
+		t.Fatalf("jbd2 UUID does not match superblock UUID")
+	}
+
+	expBundle := &ext4meta.Bundle{
+		DiskSizeBytes: overlay.DiskSizeBytes,
+		MetaBlocks:    slices.Clone(base.MetaBlocks),
+		DataRuns:      base.DataRuns,
+	}
+	for lba, data := range overlay.MetaOverrides {
+		expBundle.MetaBlocks = append(expBundle.MetaBlocks, ext4meta.MetaBlock{LBA: lba, Data: data})
+	}
+	runFsckIfAvailable(t, materializeImage(t, expBundle, objData))
 }
 
 type overlayReaderAt struct {

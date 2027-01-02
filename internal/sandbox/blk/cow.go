@@ -16,6 +16,7 @@ import (
 const (
 	BlockSize     = 4096
 	cowRMWStripes = 64
+	allDirtyWord  = uint32(0x55555555)
 )
 
 type BlockState uint8
@@ -83,6 +84,58 @@ func openCOWDisk(base io.ReaderAt, sizeBytes int64, deltaPath string) (*COWDisk,
 
 func (d *COWDisk) Size() int64    { return d.sizeBytes }
 func (d *COWDisk) ReadOnly() bool { return d.deltaFile == nil }
+
+func (d *COWDisk) deltaFD() int {
+	if d.deltaFile == nil {
+		return -1
+	}
+	return int(d.deltaFile.Fd())
+}
+
+func (d *COWDisk) allDirty(off int64, length int) bool {
+	if d.deltaFile == nil || length <= 0 {
+		return false
+	}
+	blk := off / BlockSize
+	end := (off + int64(length)) / BlockSize
+	for blk < end {
+		wordEnd := min((blk|15)+1, end)
+		cnt := uint(wordEnd - blk)
+		mask := ^uint32(0)
+		if cnt < 16 {
+			mask = ((uint32(1) << (2 * cnt)) - 1) << (2 * uint(blk&15))
+		}
+		if d.states[blk>>4].Load()&mask != allDirtyWord&mask {
+			return false
+		}
+		blk = wordEnd
+	}
+	return true
+}
+
+func (d *COWDisk) markDirty(off int64, length int) {
+	blk := off / BlockSize
+	end := (off + int64(length)) / BlockSize
+	for blk < end {
+		wordEnd := min((blk|15)+1, end)
+		cnt := uint(wordEnd - blk)
+		w := &d.states[blk>>4]
+		if cnt == 16 {
+			w.Store(allDirtyWord)
+		} else {
+			mask := ((uint32(1) << (2 * cnt)) - 1) << (2 * uint(blk&15))
+			val := allDirtyWord & mask
+			for {
+				old := w.Load()
+				next := (old &^ mask) | val
+				if next == old || w.CompareAndSwap(old, next) {
+					break
+				}
+			}
+		}
+		blk = wordEnd
+	}
+}
 
 func (d *COWDisk) blockState(blk int64) BlockState {
 	return BlockState((d.states[blk>>4].Load() >> uint((blk&15)*2)) & 3)
@@ -176,10 +229,7 @@ func (d *COWDisk) WriteAt(src []byte, off int64) error {
 					}
 				}
 			}
-			firstBlk := curOff / BlockSize
-			for blk := firstBlk; blk < firstBlk+int64(fullLen/BlockSize); blk++ {
-				d.swapBlockState(blk, BlockDirty)
-			}
+			d.markDirty(curOff, fullLen)
 			pos += fullLen
 			continue
 		}

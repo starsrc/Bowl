@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"path"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/starsrc/bowl/internal/layer"
@@ -64,11 +65,14 @@ type LayerBlock struct {
 }
 
 type Spec struct {
-	Platform layer.Platform
-	Blocks   []LayerBlock
-	Env      map[string]string
-	Workdir  string
-	User     string
+	Platform      layer.Platform
+	VCPU          int
+	MemoryMB      int
+	DiskSizeBytes int64
+	Blocks        []LayerBlock
+	Env           map[string]string
+	Workdir       string
+	User          string
 }
 
 func (s Spec) CopySources() []string {
@@ -150,6 +154,39 @@ func ParseEnvfile(raw string) (Spec, error) {
 				return Spec{}, fmt.Errorf("%w: line %d: invalid platform %q", ErrInvalidInput, ln.lineNo, args[0])
 			}
 			spec.Platform = layer.Platform{OS: osName, Arch: arch}
+
+		case "VCPU":
+			args := strings.Fields(rest)
+			if len(args) != 1 || spec.VCPU != 0 {
+				return Spec{}, fmt.Errorf("%w: line %d: invalid VCPU directive", ErrInvalidInput, ln.lineNo)
+			}
+			v, err := strconv.Atoi(args[0])
+			if err != nil || v <= 0 {
+				return Spec{}, fmt.Errorf("%w: line %d: invalid VCPU %q", ErrInvalidInput, ln.lineNo, args[0])
+			}
+			spec.VCPU = v
+
+		case "MEMORY_MB":
+			args := strings.Fields(rest)
+			if len(args) != 1 || spec.MemoryMB != 0 {
+				return Spec{}, fmt.Errorf("%w: line %d: invalid MEMORY_MB directive", ErrInvalidInput, ln.lineNo)
+			}
+			v, err := strconv.Atoi(args[0])
+			if err != nil || v <= 0 {
+				return Spec{}, fmt.Errorf("%w: line %d: invalid MEMORY_MB %q", ErrInvalidInput, ln.lineNo, args[0])
+			}
+			spec.MemoryMB = v
+
+		case "DISK_SIZE":
+			args := strings.Fields(rest)
+			if len(args) != 1 || spec.DiskSizeBytes != 0 {
+				return Spec{}, fmt.Errorf("%w: line %d: invalid DISK_SIZE directive", ErrInvalidInput, ln.lineNo)
+			}
+			v, err := strconv.ParseInt(args[0], 10, 64)
+			if err != nil || v <= 0 {
+				return Spec{}, fmt.Errorf("%w: line %d: invalid DISK_SIZE %q", ErrInvalidInput, ln.lineNo, args[0])
+			}
+			spec.DiskSizeBytes = v
 
 		case "ROOTFS":
 			if seenNonRootfs {

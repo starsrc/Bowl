@@ -13,23 +13,39 @@ INSERT INTO env.versions (
     ext4_meta_extents,
     created_at_ns,
     os,
-    arch
+    arch,
+    vcpu,
+    memory_mb,
+    kernel_id,
+    vmstate_extents,
+    vmstate_bytes,
+    mem_extents,
+    mem_size_bytes,
+    mem_stored_bytes,
+    disk_delta_extents,
+    disk_delta_bytes
 ) VALUES (
     $1, $2, $3, $4,
     $5, $6, $7, $8,
     $9, $10, $11, $12,
-    $13, $14
+    $13, $14, $15, $16,
+    $17, $18, $19, $20,
+    $21, $22, $23, $24
 )
 RETURNING env_name, version, envfile, envfile_hash,
           artifact_digests, blob_digests, runtime_json, detected_abi,
           disk_size_bytes, inode_count, ext4_meta_extents, created_at_ns,
-          os, arch;
+          os, arch, vcpu, memory_mb, kernel_id,
+          vmstate_extents, vmstate_bytes, mem_extents, mem_size_bytes, mem_stored_bytes,
+          disk_delta_extents, disk_delta_bytes;
 
 -- name: GetVersion :one
 SELECT env_name, version, envfile, envfile_hash,
        artifact_digests, blob_digests, runtime_json, detected_abi,
        disk_size_bytes, inode_count, ext4_meta_extents, created_at_ns,
-       os, arch
+       os, arch, vcpu, memory_mb, kernel_id,
+       vmstate_extents, vmstate_bytes, mem_extents, mem_size_bytes, mem_stored_bytes,
+       disk_delta_extents, disk_delta_bytes
 FROM env.versions
 WHERE env_name = $1 AND version = $2 AND os = $3 AND arch = $4;
 
@@ -37,7 +53,9 @@ WHERE env_name = $1 AND version = $2 AND os = $3 AND arch = $4;
 SELECT env_name, version, envfile, envfile_hash,
        artifact_digests, blob_digests, runtime_json, detected_abi,
        disk_size_bytes, inode_count, ext4_meta_extents, created_at_ns,
-       os, arch
+       os, arch, vcpu, memory_mb, kernel_id,
+       vmstate_extents, vmstate_bytes, mem_extents, mem_size_bytes, mem_stored_bytes,
+       disk_delta_extents, disk_delta_bytes
 FROM env.versions
 WHERE env_name = $1 AND os = $2 AND arch = $3
 ORDER BY created_at_ns DESC, version DESC
@@ -47,7 +65,9 @@ LIMIT 1;
 SELECT env_name, version, envfile, envfile_hash,
        artifact_digests, blob_digests, runtime_json, detected_abi,
        disk_size_bytes, inode_count, ext4_meta_extents, created_at_ns,
-       os, arch
+       os, arch, vcpu, memory_mb, kernel_id,
+       vmstate_extents, vmstate_bytes, mem_extents, mem_size_bytes, mem_stored_bytes,
+       disk_delta_extents, disk_delta_bytes
 FROM env.versions
 WHERE (sqlc.arg(env_name)::TEXT = '' OR env_name = sqlc.arg(env_name))
   AND (sqlc.arg(os)::TEXT = '' OR os = sqlc.arg(os))
@@ -60,7 +80,7 @@ WHERE env_name = sqlc.arg(env_name)
   AND (sqlc.arg(version)::TEXT = '' OR version = sqlc.arg(version))
   AND (sqlc.arg(os)::TEXT = '' OR os = sqlc.arg(os))
   AND (sqlc.arg(arch)::TEXT = '' OR arch = sqlc.arg(arch))
-RETURNING ext4_meta_extents;
+RETURNING ext4_meta_extents, vmstate_extents, mem_extents, disk_delta_extents;
 
 -- name: InsertBlobManifest :execrows
 INSERT INTO env.blob_manifests (blob_digest, manifest_extents, object_keys, detected_abi, created_at_ns)

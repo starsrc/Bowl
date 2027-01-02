@@ -14,7 +14,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/starsrc/bowl/internal/env"
 	"github.com/starsrc/bowl/internal/sandbox/agentproto"
+	"github.com/starsrc/bowl/internal/sandbox/blk"
 	sbnet "github.com/starsrc/bowl/internal/sandbox/net"
 	"github.com/starsrc/bowl/pkg/obs"
 	"golang.org/x/crypto/ssh"
@@ -134,6 +136,75 @@ func TestFirecrackerClient(t *testing.T) {
 	}
 	if bodies["/actions"]["action_type"] != "InstanceStart" {
 		t.Fatalf("unexpected actions body: %+v", bodies["/actions"])
+	}
+}
+
+func TestFirecrackerSnapshotRPC(t *testing.T) {
+	sockPath := filepath.Join(t.TempDir(), "snap.sock")
+	ln, err := net.Listen("unix", sockPath)
+	if err != nil {
+		t.Fatalf("listen unix: %v", err)
+	}
+	defer ln.Close()
+
+	var calls []string
+	bodies := make(map[string]map[string]any)
+	srv := &http.Server{
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var body map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Errorf("decode %s %s: %v", r.Method, r.URL.Path, err)
+			}
+			key := r.Method + " " + r.URL.Path
+			calls = append(calls, key)
+			bodies[key] = body
+			w.WriteHeader(http.StatusNoContent)
+		}),
+	}
+	go srv.Serve(ln)
+	defer srv.Close()
+
+	fc := newFirecrackerClient(sockPath)
+	if err := fc.pauseVM(context.Background()); err != nil {
+		t.Fatalf("pauseVM: %v", err)
+	}
+	if err := fc.createSnapshot(context.Background(), "/tmp/vmstate", "/tmp/mem"); err != nil {
+		t.Fatalf("createSnapshot: %v", err)
+	}
+	if !slices.Equal(calls, []string{"PATCH /vm", "PUT /snapshot/create"}) {
+		t.Fatalf("calls = %v", calls)
+	}
+	if bodies["PATCH /vm"]["state"] != "Paused" {
+		t.Fatalf("unexpected pause body: %+v", bodies["PATCH /vm"])
+	}
+	snapBody := bodies["PUT /snapshot/create"]
+	if snapBody["snapshot_type"] != "Full" || snapBody["snapshot_path"] != "/tmp/vmstate" || snapBody["mem_file_path"] != "/tmp/mem" {
+		t.Fatalf("unexpected snapshot body: %+v", snapBody)
+	}
+}
+
+func TestGoldenCapturerKernelIDAndFailFast(t *testing.T) {
+	dir := t.TempDir()
+	kernelPath := filepath.Join(dir, "vmlinux")
+	if err := os.WriteFile(kernelPath, []byte("fake-kernel"), 0o600); err != nil {
+		t.Fatalf("write kernel: %v", err)
+	}
+	cap, err := NewGoldenCapturer(GoldenCapturerOptions{
+		FirecrackerBin:  "firecracker",
+		KernelImagePath: kernelPath,
+		WorkDir:         filepath.Join(dir, "work"),
+		NBDPool:         &blk.NBDPool{},
+		NetMgr:          &sbnet.Manager{},
+		Timeout:         time.Second,
+	})
+	if err != nil {
+		t.Fatalf("NewGoldenCapturer: %v", err)
+	}
+	if !strings.HasPrefix(cap.kernelID, "sha256:") || len(cap.kernelID) != len("sha256:")+64 {
+		t.Fatalf("unexpected kernelID: %q", cap.kernelID)
+	}
+	if _, err := cap.Capture(context.Background(), env.SnapshotRequest{}); err == nil {
+		t.Fatalf("Capture() unexpectedly succeeded")
 	}
 }
 

@@ -96,7 +96,7 @@ WHERE env_name = $1
   AND ($2::TEXT = '' OR version = $2)
   AND ($3::TEXT = '' OR os = $3)
   AND ($4::TEXT = '' OR arch = $4)
-RETURNING ext4_meta_extents
+RETURNING ext4_meta_extents, vmstate_extents, mem_extents, disk_delta_extents
 `
 
 type DeleteVersionsParams struct {
@@ -106,7 +106,14 @@ type DeleteVersionsParams struct {
 	Arch    string
 }
 
-func (q *Queries) DeleteVersions(ctx context.Context, arg DeleteVersionsParams) ([][]byte, error) {
+type DeleteVersionsRow struct {
+	Ext4MetaExtents  []byte
+	VmstateExtents   []byte
+	MemExtents       []byte
+	DiskDeltaExtents []byte
+}
+
+func (q *Queries) DeleteVersions(ctx context.Context, arg DeleteVersionsParams) ([]DeleteVersionsRow, error) {
 	rows, err := q.db.Query(ctx, deleteVersions,
 		arg.EnvName,
 		arg.Version,
@@ -117,13 +124,18 @@ func (q *Queries) DeleteVersions(ctx context.Context, arg DeleteVersionsParams) 
 		return nil, err
 	}
 	defer rows.Close()
-	items := [][]byte{}
+	items := []DeleteVersionsRow{}
 	for rows.Next() {
-		var ext4_meta_extents []byte
-		if err := rows.Scan(&ext4_meta_extents); err != nil {
+		var i DeleteVersionsRow
+		if err := rows.Scan(
+			&i.Ext4MetaExtents,
+			&i.VmstateExtents,
+			&i.MemExtents,
+			&i.DiskDeltaExtents,
+		); err != nil {
 			return nil, err
 		}
-		items = append(items, ext4_meta_extents)
+		items = append(items, i)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -154,7 +166,9 @@ const getLatestVersion = `-- name: GetLatestVersion :one
 SELECT env_name, version, envfile, envfile_hash,
        artifact_digests, blob_digests, runtime_json, detected_abi,
        disk_size_bytes, inode_count, ext4_meta_extents, created_at_ns,
-       os, arch
+       os, arch, vcpu, memory_mb, kernel_id,
+       vmstate_extents, vmstate_bytes, mem_extents, mem_size_bytes, mem_stored_bytes,
+       disk_delta_extents, disk_delta_bytes
 FROM env.versions
 WHERE env_name = $1 AND os = $2 AND arch = $3
 ORDER BY created_at_ns DESC, version DESC
@@ -185,6 +199,16 @@ func (q *Queries) GetLatestVersion(ctx context.Context, arg GetLatestVersionPara
 		&i.CreatedAtNs,
 		&i.Os,
 		&i.Arch,
+		&i.Vcpu,
+		&i.MemoryMb,
+		&i.KernelID,
+		&i.VmstateExtents,
+		&i.VmstateBytes,
+		&i.MemExtents,
+		&i.MemSizeBytes,
+		&i.MemStoredBytes,
+		&i.DiskDeltaExtents,
+		&i.DiskDeltaBytes,
 	)
 	return i, err
 }
@@ -193,7 +217,9 @@ const getVersion = `-- name: GetVersion :one
 SELECT env_name, version, envfile, envfile_hash,
        artifact_digests, blob_digests, runtime_json, detected_abi,
        disk_size_bytes, inode_count, ext4_meta_extents, created_at_ns,
-       os, arch
+       os, arch, vcpu, memory_mb, kernel_id,
+       vmstate_extents, vmstate_bytes, mem_extents, mem_size_bytes, mem_stored_bytes,
+       disk_delta_extents, disk_delta_bytes
 FROM env.versions
 WHERE env_name = $1 AND version = $2 AND os = $3 AND arch = $4
 `
@@ -228,6 +254,16 @@ func (q *Queries) GetVersion(ctx context.Context, arg GetVersionParams) (EnvVers
 		&i.CreatedAtNs,
 		&i.Os,
 		&i.Arch,
+		&i.Vcpu,
+		&i.MemoryMb,
+		&i.KernelID,
+		&i.VmstateExtents,
+		&i.VmstateBytes,
+		&i.MemExtents,
+		&i.MemSizeBytes,
+		&i.MemStoredBytes,
+		&i.DiskDeltaExtents,
+		&i.DiskDeltaBytes,
 	)
 	return i, err
 }
@@ -294,34 +330,58 @@ INSERT INTO env.versions (
     ext4_meta_extents,
     created_at_ns,
     os,
-    arch
+    arch,
+    vcpu,
+    memory_mb,
+    kernel_id,
+    vmstate_extents,
+    vmstate_bytes,
+    mem_extents,
+    mem_size_bytes,
+    mem_stored_bytes,
+    disk_delta_extents,
+    disk_delta_bytes
 ) VALUES (
     $1, $2, $3, $4,
     $5, $6, $7, $8,
     $9, $10, $11, $12,
-    $13, $14
+    $13, $14, $15, $16,
+    $17, $18, $19, $20,
+    $21, $22, $23, $24
 )
 RETURNING env_name, version, envfile, envfile_hash,
           artifact_digests, blob_digests, runtime_json, detected_abi,
           disk_size_bytes, inode_count, ext4_meta_extents, created_at_ns,
-          os, arch
+          os, arch, vcpu, memory_mb, kernel_id,
+          vmstate_extents, vmstate_bytes, mem_extents, mem_size_bytes, mem_stored_bytes,
+          disk_delta_extents, disk_delta_bytes
 `
 
 type InsertVersionParams struct {
-	EnvName         string
-	Version         string
-	Envfile         string
-	EnvfileHash     string
-	ArtifactDigests []string
-	BlobDigests     []string
-	RuntimeJson     []byte
-	DetectedAbi     string
-	DiskSizeBytes   int64
-	InodeCount      int64
-	Ext4MetaExtents []byte
-	CreatedAtNs     int64
-	Os              string
-	Arch            string
+	EnvName          string
+	Version          string
+	Envfile          string
+	EnvfileHash      string
+	ArtifactDigests  []string
+	BlobDigests      []string
+	RuntimeJson      []byte
+	DetectedAbi      string
+	DiskSizeBytes    int64
+	InodeCount       int64
+	Ext4MetaExtents  []byte
+	CreatedAtNs      int64
+	Os               string
+	Arch             string
+	Vcpu             int32
+	MemoryMb         int32
+	KernelID         string
+	VmstateExtents   []byte
+	VmstateBytes     int64
+	MemExtents       []byte
+	MemSizeBytes     int64
+	MemStoredBytes   int64
+	DiskDeltaExtents []byte
+	DiskDeltaBytes   int64
 }
 
 func (q *Queries) InsertVersion(ctx context.Context, arg InsertVersionParams) (EnvVersion, error) {
@@ -340,6 +400,16 @@ func (q *Queries) InsertVersion(ctx context.Context, arg InsertVersionParams) (E
 		arg.CreatedAtNs,
 		arg.Os,
 		arg.Arch,
+		arg.Vcpu,
+		arg.MemoryMb,
+		arg.KernelID,
+		arg.VmstateExtents,
+		arg.VmstateBytes,
+		arg.MemExtents,
+		arg.MemSizeBytes,
+		arg.MemStoredBytes,
+		arg.DiskDeltaExtents,
+		arg.DiskDeltaBytes,
 	)
 	var i EnvVersion
 	err := row.Scan(
@@ -357,6 +427,16 @@ func (q *Queries) InsertVersion(ctx context.Context, arg InsertVersionParams) (E
 		&i.CreatedAtNs,
 		&i.Os,
 		&i.Arch,
+		&i.Vcpu,
+		&i.MemoryMb,
+		&i.KernelID,
+		&i.VmstateExtents,
+		&i.VmstateBytes,
+		&i.MemExtents,
+		&i.MemSizeBytes,
+		&i.MemStoredBytes,
+		&i.DiskDeltaExtents,
+		&i.DiskDeltaBytes,
 	)
 	return i, err
 }
@@ -365,7 +445,9 @@ const listVersions = `-- name: ListVersions :many
 SELECT env_name, version, envfile, envfile_hash,
        artifact_digests, blob_digests, runtime_json, detected_abi,
        disk_size_bytes, inode_count, ext4_meta_extents, created_at_ns,
-       os, arch
+       os, arch, vcpu, memory_mb, kernel_id,
+       vmstate_extents, vmstate_bytes, mem_extents, mem_size_bytes, mem_stored_bytes,
+       disk_delta_extents, disk_delta_bytes
 FROM env.versions
 WHERE ($1::TEXT = '' OR env_name = $1)
   AND ($2::TEXT = '' OR os = $2)
@@ -403,6 +485,16 @@ func (q *Queries) ListVersions(ctx context.Context, arg ListVersionsParams) ([]E
 			&i.CreatedAtNs,
 			&i.Os,
 			&i.Arch,
+			&i.Vcpu,
+			&i.MemoryMb,
+			&i.KernelID,
+			&i.VmstateExtents,
+			&i.VmstateBytes,
+			&i.MemExtents,
+			&i.MemSizeBytes,
+			&i.MemStoredBytes,
+			&i.DiskDeltaExtents,
+			&i.DiskDeltaBytes,
 		); err != nil {
 			return nil, err
 		}

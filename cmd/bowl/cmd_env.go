@@ -28,6 +28,9 @@ func (a *app) newEnvCmd() *cobra.Command {
 		contextDir    string
 		applyPlatform string
 		noCache       bool
+		applyVCPU     int
+		applyMemoryMB int
+		applyDiskSize int64
 	)
 	applyCmd := &cobra.Command{
 		Use:   "apply <name> <version>",
@@ -46,10 +49,13 @@ func (a *app) newEnvCmd() *cobra.Command {
 				defer ctxTar.Close()
 			}
 			v, err := c.ApplyEnv(cmd.Context(), args[0], args[1], api.ApplyEnvRequest{
-				Envfile: envfile,
-				OS:      osName,
-				Arch:    arch,
-				NoCache: noCache,
+				Envfile:       envfile,
+				OS:            osName,
+				Arch:          arch,
+				NoCache:       noCache,
+				VCPU:          applyVCPU,
+				MemoryMB:      applyMemoryMB,
+				DiskSizeBytes: applyDiskSize,
 			}, ctxTar)
 			if err != nil {
 				return err
@@ -61,6 +67,9 @@ func (a *app) newEnvCmd() *cobra.Command {
 	applyCmd.Flags().StringVar(&contextDir, "context", "", "Build context directory for COPY sources")
 	applyCmd.Flags().StringVar(&applyPlatform, "platform", "", "Target platform (<os>/<arch>)")
 	applyCmd.Flags().BoolVar(&noCache, "no-cache", false, "Bypass build block cache")
+	applyCmd.Flags().IntVar(&applyVCPU, "vcpu", 0, "Bound vCPU count")
+	applyCmd.Flags().IntVar(&applyMemoryMB, "memory-mb", 0, "Bound memory in MiB")
+	applyCmd.Flags().Int64Var(&applyDiskSize, "rootfs-size", 0, "Bound rootfs disk size in bytes")
 
 	var lsPlatform string
 	lsCmd := &cobra.Command{
@@ -84,13 +93,15 @@ func (a *app) newEnvCmd() *cobra.Command {
 			return writeListOutput(
 				a, versions,
 				func(v api.EnvVersionInfo) string { return v.EnvName + ":" + v.Version },
-				[]string{"NAME", "VERSION", "PLATFORM", "ABI", "DISK_BYTES", "INODES", "CREATED_AT"},
+				[]string{"NAME", "VERSION", "PLATFORM", "ABI", "VCPU", "MEM_MB", "DISK_BYTES", "INODES", "CREATED_AT"},
 				func(v api.EnvVersionInfo) []string {
 					return []string{
 						v.EnvName,
 						v.Version,
 						formatPlatform(v.OS, v.Arch),
 						dash(v.DetectedABI),
+						strconv.Itoa(v.VCPU),
+						strconv.Itoa(v.MemoryMB),
 						strconv.FormatInt(v.DiskSizeBytes, 10),
 						strconv.FormatInt(v.InodeCount, 10),
 						formatTime(v.CreatedAt),
@@ -187,10 +198,21 @@ func (a *app) printEnvVersion(v api.EnvVersionInfo) error {
 		{"PLATFORM", formatPlatform(v.OS, v.Arch)},
 		{"ENVFILE_HASH", dash(v.EnvfileHash)},
 		{"DETECTED_ABI", dash(v.DetectedABI)},
+		{"VCPU", strconv.Itoa(v.VCPU)},
+		{"MEMORY_MB", strconv.Itoa(v.MemoryMB)},
 		{"DISK_SIZE_BYTES", strconv.FormatInt(v.DiskSizeBytes, 10)},
 		{"INODE_COUNT", strconv.FormatInt(v.InodeCount, 10)},
 		{"BLOBS", strconv.Itoa(len(v.BlobDigests))},
 		{"CREATED_AT", formatTime(v.CreatedAt)},
+	}
+	if v.GoldenSnapshot != nil {
+		rows = append(rows,
+			[2]string{"GOLDEN_KERNEL_ID", dash(v.GoldenSnapshot.KernelID)},
+			[2]string{"GOLDEN_VMSTATE_BYTES", strconv.FormatInt(v.GoldenSnapshot.VMStateBytes, 10)},
+			[2]string{"GOLDEN_MEM_BYTES", strconv.FormatInt(v.GoldenSnapshot.MemSizeBytes, 10)},
+			[2]string{"GOLDEN_MEM_STORED_BYTES", strconv.FormatInt(v.GoldenSnapshot.MemStoredBytes, 10)},
+			[2]string{"GOLDEN_DISK_DELTA_BYTES", strconv.FormatInt(v.GoldenSnapshot.DiskDeltaBytes, 10)},
+		)
 	}
 	if v.Runtime != nil {
 		if len(v.Runtime.Path) > 0 {

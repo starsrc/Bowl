@@ -303,12 +303,18 @@ func run(ctx context.Context, cfg config.Config) (retErr error) {
 		return fmt.Errorf("bowld: init layer store: %w", err)
 	}
 
+	envDiskSize := cfg.Env.DiskSizeBytes
+	if envDiskSize == 0 {
+		envDiskSize = cfg.Sandbox.DefaultRootfsSizeBytes
+	}
 	envStore, err := env.New(ctx, env.Options{
-		DB:            pool,
-		Objects:       objStore,
-		Layers:        layerStore,
-		DiskSizeBytes: cfg.Env.DiskSizeBytes,
-		AgentLayerRef: cfg.Sandbox.AgentLayerRef,
+		DB:              pool,
+		Objects:         objStore,
+		Layers:          layerStore,
+		DefaultVCPU:     cfg.Sandbox.DefaultVCPU,
+		DefaultMemoryMB: cfg.Sandbox.DefaultMemoryMB,
+		DiskSizeBytes:   envDiskSize,
+		AgentLayerRef:   cfg.Sandbox.AgentLayerRef,
 		HasActiveSandboxes: func(ctx context.Context, name, version string) (bool, error) {
 			return sandbox.HasActiveEnv(ctx, pool, name, version)
 		},
@@ -355,6 +361,12 @@ func run(ctx context.Context, cfg config.Config) (retErr error) {
 		return fmt.Errorf("bowld: init build executor: %w", err)
 	}
 	envStore.SetExecutor(buildExec)
+
+	goldenCap, err := sbStore.NewGoldenCapturer(filepath.Join(cfg.Layer.CacheDir, "env-golden"))
+	if err != nil {
+		return fmt.Errorf("bowld: init golden capturer: %w", err)
+	}
+	envStore.SetCapturer(goldenCap)
 
 	svc, err := control.New(control.Options{
 		DB:        pool,
@@ -500,7 +512,7 @@ func runMain(args []string, lookupEnv func(string) (string, bool), searchPaths [
 	fs.Int64Var(&flagCfg.ObjectStore.MaxObjectSize, "objectstore-max-object-size", defaults.ObjectStore.MaxObjectSize, "Maximum objectstore object size in bytes")
 	fs.Int64Var(&flagCfg.Volume.DefaultMaxBytes, "volume-default-max-bytes", defaults.Volume.DefaultMaxBytes, "Default maximum volume size in bytes")
 	fs.StringVar(&flagCfg.Layer.CacheDir, "layer-cache-dir", defaults.Layer.CacheDir, "Directory for local OCI layer blob cache (default: <data-dir>/layers)")
-	fs.Int64Var(&flagCfg.Env.DiskSizeBytes, "env-disk-size-bytes", defaults.Env.DiskSizeBytes, "Default ext4 image disk size in bytes (0 = auto-size)")
+	fs.Int64Var(&flagCfg.Env.DiskSizeBytes, "env-disk-size-bytes", defaults.Env.DiskSizeBytes, "Default ext4 image disk size in bytes (0 = sandbox default rootfs size)")
 
 	fs.StringVar(&flagCfg.Sandbox.StateDir, "sandbox-state-dir", defaults.Sandbox.StateDir, "Directory for sandbox runtime state (default: <data-dir>/sandboxes)")
 	fs.StringVar(&flagCfg.Sandbox.FirecrackerBin, "sandbox-firecracker-bin", defaults.Sandbox.FirecrackerBin, "Path or name of Firecracker binary")

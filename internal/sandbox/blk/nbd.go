@@ -189,6 +189,10 @@ func (p *NBDPool) Attach(ctx context.Context, disk *COWDisk) (*NBDAttachment, er
 	return att, nil
 }
 
+func (a *NBDAttachment) Sync() error {
+	return a.devFile.Sync()
+}
+
 func (a *NBDAttachment) Detach() error {
 	var retErr error
 	a.closeOnce.Do(func() {

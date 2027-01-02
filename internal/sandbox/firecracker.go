@@ -104,26 +104,52 @@ func (c *firecrackerClient) configureAndStart(ctx context.Context, cfg firecrack
 	}{"InstanceStart"}})
 
 	for _, step := range steps {
-		raw, err := json.Marshal(step.body)
-		if err != nil {
+		if err := c.doJSON(ctx, http.MethodPut, step.path, step.body); err != nil {
 			return err
 		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodPut, "http://localhost"+step.path, bytes.NewReader(raw))
-		if err != nil {
-			return err
-		}
-		req.Header.Set("Content-Type", "application/json")
-		resp, err := c.httpClient.Do(req)
-		if err != nil {
-			return fmt.Errorf("firecracker: PUT %s: %w", step.path, err)
-		}
-		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			msg, _ := io.ReadAll(resp.Body)
-			resp.Body.Close()
-			return fmt.Errorf("firecracker: PUT %s: status %d: %s", step.path, resp.StatusCode, strings.TrimSpace(string(msg)))
-		}
-		_, _ = io.Copy(io.Discard, resp.Body)
-		resp.Body.Close()
 	}
+	return nil
+}
+
+func (c *firecrackerClient) pauseVM(ctx context.Context) error {
+	return c.doJSON(ctx, http.MethodPatch, "/vm", struct {
+		State string `json:"state"`
+	}{State: "Paused"})
+}
+
+func (c *firecrackerClient) createSnapshot(ctx context.Context, vmStatePath, memPath string) error {
+	defer c.httpClient.CloseIdleConnections()
+	return c.doJSON(ctx, http.MethodPut, "/snapshot/create", struct {
+		SnapshotType string `json:"snapshot_type"`
+		SnapshotPath string `json:"snapshot_path"`
+		MemFilePath  string `json:"mem_file_path"`
+	}{
+		SnapshotType: "Full",
+		SnapshotPath: vmStatePath,
+		MemFilePath:  memPath,
+	})
+}
+
+func (c *firecrackerClient) doJSON(ctx context.Context, method, path string, body any) error {
+	raw, err := json.Marshal(body)
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, method, "http://localhost"+path, bytes.NewReader(raw))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("firecracker: %s %s: %w", method, path, err)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		msg, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		return fmt.Errorf("firecracker: %s %s: status %d: %s", method, path, resp.StatusCode, strings.TrimSpace(string(msg)))
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	resp.Body.Close()
 	return nil
 }

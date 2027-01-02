@@ -1,0 +1,10 @@
+ALTER TABLE env.versions ADD COLUMN IF NOT EXISTS vcpu INT NOT NULL DEFAULT 2 CHECK (vcpu > 0);
+ALTER TABLE env.versions ADD COLUMN IF NOT EXISTS memory_mb INT NOT NULL DEFAULT 512 CHECK (memory_mb > 0);
+ALTER TABLE env.versions ADD COLUMN IF NOT EXISTS kernel_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE env.versions ADD COLUMN IF NOT EXISTS vmstate_extents JSONB NOT NULL DEFAULT '[]'::jsonb;
+ALTER TABLE env.versions ADD COLUMN IF NOT EXISTS vmstate_bytes BIGINT NOT NULL DEFAULT 0 CHECK (vmstate_bytes >= 0);
+ALTER TABLE env.versions ADD COLUMN IF NOT EXISTS mem_extents JSONB NOT NULL DEFAULT '[]'::jsonb;
+ALTER TABLE env.versions ADD COLUMN IF NOT EXISTS mem_size_bytes BIGINT NOT NULL DEFAULT 0 CHECK (mem_size_bytes >= 0);
+ALTER TABLE env.versions ADD COLUMN IF NOT EXISTS mem_stored_bytes BIGINT NOT NULL DEFAULT 0 CHECK (mem_stored_bytes >= 0);
+ALTER TABLE env.versions ADD COLUMN IF NOT EXISTS disk_delta_extents JSONB NOT NULL DEFAULT '[]'::jsonb;
+ALTER TABLE env.versions ADD COLUMN IF NOT EXISTS disk_delta_bytes BIGINT NOT NULL DEFAULT 0 CHECK (disk_delta_bytes >= 0);

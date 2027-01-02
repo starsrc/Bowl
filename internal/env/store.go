@@ -29,9 +29,12 @@ import (
 )
 
 const (
-	SystemAgentToolName = "bowl-agent"
-	SystemAgentPrefix   = "/opt/bowl/tools/bowl-agent"
-	SystemAgentBinPath  = "/opt/bowl/tools/bowl-agent/bin/bowl-agent"
+	SystemAgentToolName  = "bowl-agent"
+	SystemAgentPrefix    = "/opt/bowl/tools/bowl-agent"
+	SystemAgentBinPath   = "/opt/bowl/tools/bowl-agent/bin/bowl-agent"
+	DefaultVCPU          = 2
+	DefaultMemoryMB      = 512
+	DefaultDiskSizeBytes = 8 << 30
 )
 
 var (
@@ -70,9 +73,12 @@ type RunExecutor interface {
 }
 
 type ApplyOptions struct {
-	ContextDir string
-	Platform   layer.Platform
-	NoCache    bool
+	ContextDir    string
+	Platform      layer.Platform
+	NoCache       bool
+	VCPU          int
+	MemoryMB      int
+	DiskSizeBytes int64
 }
 
 type BuildLayersOptions struct {
@@ -86,9 +92,12 @@ type Options struct {
 	DB                 *pgxpool.Pool
 	Objects            *objectstore.Store
 	Layers             LayerSource
+	DefaultVCPU        int
+	DefaultMemoryMB    int
 	DiskSizeBytes      int64
 	AgentLayerRef      string
 	Executor           RunExecutor
+	Capturer           SnapshotCapturer
 	HasActiveSandboxes func(ctx context.Context, name, version string) (bool, error)
 }
 
@@ -104,9 +113,12 @@ type Store struct {
 	db                 *pgxpool.Pool
 	objects            *objectstore.Store
 	layers             LayerSource
+	defaultVCPU        int
+	defaultMemoryMB    int
 	diskSizeBytes      int64
 	agentLayerRef      string
 	executor           RunExecutor
+	capturer           SnapshotCapturer
 	hasActiveSandboxes func(ctx context.Context, name, version string) (bool, error)
 
 	bundleMu    sync.RWMutex
@@ -123,8 +135,11 @@ type Version struct {
 	BlobDigests     []digest.Digest
 	Runtime         layer.RuntimeConfig
 	DetectedABI     layer.ABI
+	VCPU            int
+	MemoryMB        int
 	DiskSizeBytes   int64
 	InodeCount      int64
+	GoldenSnapshot  GoldenSnapshotInfo
 	CreatedAt       time.Time
 }
 
@@ -153,8 +168,17 @@ func New(ctx context.Context, opts Options) (*Store, error) {
 	if opts.Layers == nil {
 		return nil, fmt.Errorf("%w: Layers must not be nil", ErrInvalidInput)
 	}
-	if opts.DiskSizeBytes < 0 {
-		return nil, fmt.Errorf("%w: DiskSizeBytes must not be negative", ErrInvalidInput)
+	if opts.DefaultVCPU < 0 || opts.DefaultMemoryMB < 0 || opts.DiskSizeBytes < 0 {
+		return nil, fmt.Errorf("%w: hardware defaults must not be negative", ErrInvalidInput)
+	}
+	if opts.DefaultVCPU == 0 {
+		opts.DefaultVCPU = DefaultVCPU
+	}
+	if opts.DefaultMemoryMB == 0 {
+		opts.DefaultMemoryMB = DefaultMemoryMB
+	}
+	if opts.DiskSizeBytes == 0 {
+		opts.DiskSizeBytes = DefaultDiskSizeBytes
 	}
 	if err := metadata.Migrate(ctx, opts.DB); err != nil {
 		return nil, err
@@ -163,9 +187,12 @@ func New(ctx context.Context, opts Options) (*Store, error) {
 		db:                 opts.DB,
 		objects:            opts.Objects,
 		layers:             opts.Layers,
+		defaultVCPU:        opts.DefaultVCPU,
+		defaultMemoryMB:    opts.DefaultMemoryMB,
 		diskSizeBytes:      opts.DiskSizeBytes,
 		agentLayerRef:      opts.AgentLayerRef,
 		executor:           opts.Executor,
+		capturer:           opts.Capturer,
 		hasActiveSandboxes: opts.HasActiveSandboxes,
 		bundleCache:        make(map[bundleCacheKey]*ext4meta.Bundle),
 	}, nil
@@ -175,7 +202,14 @@ func (s *Store) SetExecutor(exec RunExecutor) {
 	s.executor = exec
 }
 
+func (s *Store) SetCapturer(cap SnapshotCapturer) {
+	s.capturer = cap
+}
+
 func (s *Store) Apply(ctx context.Context, name, version, envfile string, opts ApplyOptions) (Version, error) {
+	if s.capturer == nil {
+		return Version{}, fmt.Errorf("%w: golden snapshot requires a configured SnapshotCapturer", ErrInvalidInput)
+	}
 	if err := idval.Validate(name, "env name", ErrInvalidInput); err != nil {
 		return Version{}, err
 	}
@@ -184,6 +218,9 @@ func (s *Store) Apply(ctx context.Context, name, version, envfile string, opts A
 	}
 	if version == "latest" {
 		return Version{}, fmt.Errorf("%w: version %q is reserved", ErrInvalidInput, version)
+	}
+	if opts.VCPU < 0 || opts.MemoryMB < 0 || opts.DiskSizeBytes < 0 {
+		return Version{}, fmt.Errorf("%w: hardware spec must be positive", ErrInvalidInput)
 	}
 	spec, err := ParseEnvfile(envfile)
 	if err != nil {
@@ -194,6 +231,32 @@ func (s *Store) Apply(ctx context.Context, name, version, envfile string, opts A
 		return Version{}, err
 	}
 	spec.Platform = targetPlatform
+
+	vcpu := s.defaultVCPU
+	if spec.VCPU > 0 {
+		vcpu = spec.VCPU
+	}
+	if opts.VCPU > 0 {
+		vcpu = opts.VCPU
+	}
+	memoryMB := s.defaultMemoryMB
+	if spec.MemoryMB > 0 {
+		memoryMB = spec.MemoryMB
+	}
+	if opts.MemoryMB > 0 {
+		memoryMB = opts.MemoryMB
+	}
+	targetDiskSize := s.diskSizeBytes
+	if spec.DiskSizeBytes > 0 {
+		targetDiskSize = spec.DiskSizeBytes
+	}
+	if opts.DiskSizeBytes > 0 {
+		targetDiskSize = opts.DiskSizeBytes
+	}
+	if targetDiskSize < ext4meta.DiskSizeAlignment || targetDiskSize > ext4meta.MaxExpandableBytes {
+		return Version{}, fmt.Errorf("%w: disk size %d out of range [%d, %d]", ErrInvalidInput, targetDiskSize, ext4meta.DiskSizeAlignment, ext4meta.MaxExpandableBytes)
+	}
+	alignedDiskSize := ((targetDiskSize + ext4meta.DiskSizeAlignment - 1) / ext4meta.DiskSizeAlignment) * ext4meta.DiskSizeAlignment
 
 	sum := sha256.Sum256([]byte(envfile))
 	envfileHash := "sha256:" + hex.EncodeToString(sum[:])
@@ -259,7 +322,7 @@ func (s *Store) Apply(ctx context.Context, name, version, envfile string, opts A
 		}
 	}
 
-	if existing, found, err := s.checkExistingVersion(ctx, name, version, targetPlatform, envfileHash, artifactDigestStrs); err != nil || found {
+	if existing, found, err := s.checkExistingVersion(ctx, name, version, targetPlatform, envfileHash, artifactDigestStrs, vcpu, memoryMB, alignedDiskSize); err != nil || found {
 		return existing, err
 	}
 
@@ -369,26 +432,85 @@ func (s *Store) Apply(ctx context.Context, name, version, envfile string, opts A
 	}
 
 	inodes := fs.toInputInodes()
-	bundle, err := ext4meta.Synthesize(inodes, s.diskSizeBytes)
+	bundle, err := ext4meta.Synthesize(inodes, 0)
 	if err != nil {
 		return Version{}, fmt.Errorf("env: synthesize ext4 bundle: %w", err)
 	}
+	if targetDiskSize < bundle.DiskSizeBytes {
+		return Version{}, fmt.Errorf("%w: requested disk size %d < base ext4 size %d", ErrInvalidInput, targetDiskSize, bundle.DiskSizeBytes)
+	}
+	effectiveDiskSize := bundle.DiskSizeBytes
+	var metaOverrides map[uint64][]byte
+	if targetDiskSize > bundle.DiskSizeBytes {
+		overlay, err := ext4meta.Expand(bundle, targetDiskSize)
+		if err != nil {
+			return Version{}, fmt.Errorf("%w: expand ext4 bundle: %w", ErrInvalidInput, err)
+		}
+		effectiveDiskSize = overlay.DiskSizeBytes
+		metaOverrides = overlay.MetaOverrides
+	}
+
+	baseImg := &Image{
+		version:       version,
+		diskSize:      effectiveDiskSize,
+		blockSize:     bundle.BlockSize,
+		metaOverrides: metaOverrides,
+		metaBlocks:    bundle.MetaBlocks,
+		dataRuns:      bundle.DataRuns,
+		objects:       s.objects,
+	}
+	capRes, err := s.capturer.Capture(ctx, SnapshotRequest{
+		BaseImage: baseImg,
+		Platform:  targetPlatform,
+		VCPU:      vcpu,
+		MemoryMB:  memoryMB,
+		Runtime:   validated.Runtime,
+	})
+	if err != nil {
+		return Version{}, err
+	}
+	if capRes.Cleanup != nil {
+		defer capRes.Cleanup()
+	}
+
 	encoded, err := ext4meta.EncodeBundle(bundle)
 	if err != nil {
 		return Version{}, fmt.Errorf("env: encode ext4 bundle: %w", err)
 	}
+
+	var putExtents []objectstore.Extent
+	committed := false
+	defer func() {
+		if !committed {
+			objectstore.CleanupPutObjects(s.objects, putExtents)
+		}
+	}()
+
 	ext4MetaExtents, err := s.objects.Put(ctx, bytes.NewReader(encoded))
 	if err != nil {
 		return Version{}, fmt.Errorf("env: put ext4 bundle: %w", err)
 	}
-	committed := false
-	defer func() {
-		if !committed {
-			objectstore.CleanupPutObjects(s.objects, ext4MetaExtents)
-		}
-	}()
+	putExtents = append(putExtents, ext4MetaExtents...)
+
+	snap, snapPut, err := persistSnapshotArtifacts(ctx, s.objects, capRes, bundle.BlockSize)
+	putExtents = append(putExtents, snapPut...)
+	if err != nil {
+		return Version{}, err
+	}
 
 	ext4MetaJSON, err := json.Marshal(ext4MetaExtents)
+	if err != nil {
+		return Version{}, err
+	}
+	vmStateJSON, err := json.Marshal(snap.vmStateExtents)
+	if err != nil {
+		return Version{}, err
+	}
+	memExtentsJSON, err := json.Marshal(snap.memExtents)
+	if err != nil {
+		return Version{}, err
+	}
+	diskDeltaJSON, err := json.Marshal(snap.diskDeltaRuns)
 	if err != nil {
 		return Version{}, err
 	}
@@ -396,7 +518,7 @@ func (s *Store) Apply(ctx context.Context, name, version, envfile string, opts A
 	if err != nil {
 		return Version{}, err
 	}
-	ext4MetaKeys := collectUniqueExtentKeys(ext4MetaExtents)
+	allObjectKeys := collectVersionObjectKeys(ext4MetaExtents, snap.vmStateExtents, snap.memExtents, snap.diskDeltaRuns)
 	nowNs := time.Now().UTC().UnixNano()
 
 	var verRow sqlcgen.EnvVersion
@@ -410,20 +532,30 @@ func (s *Store) Apply(ctx context.Context, name, version, envfile string, opts A
 			return fmt.Errorf("%w: required blob manifest evicted concurrently", ErrConflict)
 		}
 		verRow, err = q.InsertVersion(ctx, sqlcgen.InsertVersionParams{
-			EnvName:         name,
-			Version:         version,
-			Envfile:         envfile,
-			EnvfileHash:     envfileHash,
-			ArtifactDigests: artifactDigestStrs,
-			BlobDigests:     blobDigestStrs,
-			RuntimeJson:     runtimeJSON,
-			DetectedAbi:     string(detectedABI),
-			DiskSizeBytes:   bundle.DiskSizeBytes,
-			InodeCount:      int64(len(inodes)),
-			Ext4MetaExtents: ext4MetaJSON,
-			CreatedAtNs:     nowNs,
-			Os:              targetPlatform.OS,
-			Arch:            targetPlatform.Arch,
+			EnvName:          name,
+			Version:          version,
+			Envfile:          envfile,
+			EnvfileHash:      envfileHash,
+			ArtifactDigests:  artifactDigestStrs,
+			BlobDigests:      blobDigestStrs,
+			RuntimeJson:      runtimeJSON,
+			DetectedAbi:      string(detectedABI),
+			DiskSizeBytes:    effectiveDiskSize,
+			InodeCount:       int64(len(inodes)),
+			Ext4MetaExtents:  ext4MetaJSON,
+			CreatedAtNs:      nowNs,
+			Os:               targetPlatform.OS,
+			Arch:             targetPlatform.Arch,
+			Vcpu:             int32(vcpu),
+			MemoryMb:         int32(memoryMB),
+			KernelID:         snap.kernelID,
+			VmstateExtents:   vmStateJSON,
+			VmstateBytes:     snap.vmStateBytes,
+			MemExtents:       memExtentsJSON,
+			MemSizeBytes:     snap.memSizeBytes,
+			MemStoredBytes:   snap.memStoredBytes,
+			DiskDeltaExtents: diskDeltaJSON,
+			DiskDeltaBytes:   snap.diskDeltaBytes,
 		})
 		if err != nil {
 			if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok && pgErr.Code == "23505" {
@@ -431,10 +563,10 @@ func (s *Store) Apply(ctx context.Context, name, version, envfile string, opts A
 			}
 			return err
 		}
-		return q.IncObjectRefs(ctx, ext4MetaKeys)
+		return q.IncObjectRefs(ctx, allObjectKeys)
 	}); err != nil {
 		if errors.Is(err, ErrAlreadyExists) {
-			if existing, found, checkErr := s.checkExistingVersion(ctx, name, version, targetPlatform, envfileHash, artifactDigestStrs); checkErr != nil || found {
+			if existing, found, checkErr := s.checkExistingVersion(ctx, name, version, targetPlatform, envfileHash, artifactDigestStrs, vcpu, memoryMB, effectiveDiskSize); checkErr != nil || found {
 				return existing, checkErr
 			}
 		}
@@ -456,7 +588,7 @@ func (s *Store) resolveAgentLayer(ctx context.Context, platform layer.Platform) 
 	return agentRec, nil
 }
 
-func (s *Store) checkExistingVersion(ctx context.Context, name, version string, platform layer.Platform, envfileHash string, artifactDigests []string) (Version, bool, error) {
+func (s *Store) checkExistingVersion(ctx context.Context, name, version string, platform layer.Platform, envfileHash string, artifactDigests []string, vcpu, memoryMB int, diskSizeBytes int64) (Version, bool, error) {
 	var row sqlcgen.EnvVersion
 	var found bool
 	if err := pg.ReadTx(ctx, s.db, func(tx pgx.Tx) error {
@@ -481,7 +613,11 @@ func (s *Store) checkExistingVersion(ctx context.Context, name, version string, 
 	if !found {
 		return Version{}, false, nil
 	}
-	if row.EnvfileHash == envfileHash && slices.Equal(row.ArtifactDigests, artifactDigests) {
+	if row.EnvfileHash == envfileHash &&
+		slices.Equal(row.ArtifactDigests, artifactDigests) &&
+		row.Vcpu == int32(vcpu) &&
+		row.MemoryMb == int32(memoryMB) &&
+		row.DiskSizeBytes == diskSizeBytes {
 		v, err := versionFromRow(row)
 		return v, true, err
 	}
@@ -549,12 +685,24 @@ func (s *Store) Delete(ctx context.Context, name, version string, platform layer
 			return ErrNotFound
 		}
 		var decKeys []string
-		for _, raw := range extentsRows {
-			extents, err := unmarshalObjectExtents(raw)
+		for _, del := range extentsRows {
+			ext4Exts, err := unmarshalObjectExtents(del.Ext4MetaExtents)
 			if err != nil {
 				return err
 			}
-			decKeys = append(decKeys, collectUniqueExtentKeys(extents)...)
+			vmExts, err := unmarshalObjectExtents(del.VmstateExtents)
+			if err != nil {
+				return err
+			}
+			memExts, err := unmarshalIntegrityJSON[[]SnapshotExtent](del.MemExtents, "snapshot extents")
+			if err != nil {
+				return err
+			}
+			deltaRuns, err := unmarshalIntegrityJSON[[]DiskDeltaRun](del.DiskDeltaExtents, "disk delta runs")
+			if err != nil {
+				return err
+			}
+			decKeys = append(decKeys, collectVersionObjectKeys(ext4Exts, vmExts, memExts, deltaRuns)...)
 		}
 		freedKeys, err = q.DecObjectRefs(ctx, decKeys)
 		return err
@@ -572,6 +720,47 @@ func (s *Store) OpenImage(ctx context.Context, name, version string, platform la
 	if err != nil {
 		return nil, err
 	}
+	deltaRuns, err := unmarshalIntegrityJSON[[]DiskDeltaRun](row.DiskDeltaExtents, "disk delta runs")
+	if err != nil {
+		return nil, err
+	}
+	return s.openImageFromRow(ctx, row, diskSizeBytes, deltaRuns)
+}
+
+func (s *Store) OpenGoldenSnapshot(ctx context.Context, name, version string, platform layer.Platform) (*GoldenSnapshot, error) {
+	row, err := s.getVersionRow(ctx, name, version, platform)
+	if err != nil {
+		return nil, err
+	}
+	ver, err := versionFromRow(row)
+	if err != nil {
+		return nil, err
+	}
+	vmExts, err := unmarshalObjectExtents(row.VmstateExtents)
+	if err != nil {
+		return nil, err
+	}
+	memExts, err := unmarshalIntegrityJSON[[]SnapshotExtent](row.MemExtents, "snapshot extents")
+	if err != nil {
+		return nil, err
+	}
+	deltaRuns, err := unmarshalIntegrityJSON[[]DiskDeltaRun](row.DiskDeltaExtents, "disk delta runs")
+	if err != nil {
+		return nil, err
+	}
+	img, err := s.openImageFromRow(ctx, row, 0, deltaRuns)
+	if err != nil {
+		return nil, err
+	}
+	return &GoldenSnapshot{
+		Version:        ver,
+		Image:          img,
+		VMStateExtents: vmExts,
+		MemExtents:     memExts,
+	}, nil
+}
+
+func (s *Store) openImageFromRow(ctx context.Context, row sqlcgen.EnvVersion, diskSizeBytes int64, deltaRuns []DiskDeltaRun) (*Image, error) {
 	key := bundleCacheKey{
 		envName:     row.EnvName,
 		version:     row.Version,
@@ -600,13 +789,20 @@ func (s *Store) OpenImage(ctx context.Context, name, version string, platform la
 		s.bundleMu.Unlock()
 	}
 
+	targetDiskSize := diskSizeBytes
+	if targetDiskSize == 0 {
+		targetDiskSize = row.DiskSizeBytes
+	} else if len(deltaRuns) > 0 && targetDiskSize != row.DiskSizeBytes {
+		return nil, fmt.Errorf("%w: requested rootfs size %d != env bound disk size %d", ErrInvalidInput, targetDiskSize, row.DiskSizeBytes)
+	}
+	if targetDiskSize < bundle.DiskSizeBytes {
+		return nil, fmt.Errorf("%w: requested rootfs size %d < base disk size %d", ErrInvalidInput, targetDiskSize, bundle.DiskSizeBytes)
+	}
+
 	diskSize := bundle.DiskSizeBytes
 	var overrides map[uint64][]byte
-	if diskSizeBytes > 0 && diskSizeBytes < bundle.DiskSizeBytes {
-		return nil, fmt.Errorf("%w: requested rootfs size %d < base disk size %d", ErrInvalidInput, diskSizeBytes, bundle.DiskSizeBytes)
-	}
-	if diskSizeBytes > bundle.DiskSizeBytes {
-		overlay, err := ext4meta.Expand(bundle, diskSizeBytes)
+	if targetDiskSize > bundle.DiskSizeBytes {
+		overlay, err := ext4meta.Expand(bundle, targetDiskSize)
 		if err != nil {
 			return nil, fmt.Errorf("%w: expand ext4 bundle %s:%s: %w", ErrInvalidInput, row.EnvName, row.Version, err)
 		}
@@ -620,6 +816,7 @@ func (s *Store) OpenImage(ctx context.Context, name, version string, platform la
 		metaOverrides: overrides,
 		metaBlocks:    bundle.MetaBlocks,
 		dataRuns:      bundle.DataRuns,
+		diskDelta:     deltaRuns,
 		objects:       s.objects,
 	}, nil
 }
@@ -721,9 +918,18 @@ func versionFromRow(row sqlcgen.EnvVersion) (Version, error) {
 		BlobDigests:     blobDigests,
 		Runtime:         rt,
 		DetectedABI:     layer.ABI(row.DetectedAbi),
+		VCPU:            int(row.Vcpu),
+		MemoryMB:        int(row.MemoryMb),
 		DiskSizeBytes:   row.DiskSizeBytes,
 		InodeCount:      row.InodeCount,
-		CreatedAt:       time.Unix(0, row.CreatedAtNs).UTC(),
+		GoldenSnapshot: GoldenSnapshotInfo{
+			KernelID:       row.KernelID,
+			VMStateBytes:   row.VmstateBytes,
+			MemSizeBytes:   row.MemSizeBytes,
+			MemStoredBytes: row.MemStoredBytes,
+			DiskDeltaBytes: row.DiskDeltaBytes,
+		},
+		CreatedAt: time.Unix(0, row.CreatedAtNs).UTC(),
 	}, nil
 }
 

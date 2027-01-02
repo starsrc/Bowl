@@ -243,7 +243,7 @@ func (d *COWDisk) Flush() error {
 	if d.deltaFile == nil {
 		return nil
 	}
-	return d.deltaFile.Sync()
+	return syncDelta(d.deltaFile)
 }
 
 func (d *COWDisk) DeltaUsageBytes() (int64, error) {

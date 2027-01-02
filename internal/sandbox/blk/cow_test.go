@@ -330,3 +330,35 @@ func TestCOWDisk_ConcurrentNonBlockingIO(t *testing.T) {
 		t.Fatalf("ReadAt block 0 mismatch: err=%v", err)
 	}
 }
+
+func TestCOWDisk_FlushAfterOverwrite(t *testing.T) {
+	base := bytes.Repeat([]byte{0x11}, 2*BlockSize)
+	d, err := openCOWDisk(bytes.NewReader(base), int64(len(base)), filepath.Join(t.TempDir(), "rootfs.delta"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+
+	if err := d.WriteAt(bytes.Repeat([]byte{0x22}, BlockSize), 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Flush(); err != nil {
+		t.Fatal(err)
+	}
+
+	second := bytes.Repeat([]byte{0x33}, BlockSize)
+	if err := d.WriteAt(second, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Flush(); err != nil {
+		t.Fatal(err)
+	}
+
+	got := make([]byte, BlockSize)
+	if err := d.ReadAt(got, 0); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, second) {
+		t.Fatal("ReadAt mismatch after overwrite + Flush")
+	}
+}

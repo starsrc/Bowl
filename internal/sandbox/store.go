@@ -59,7 +59,6 @@ const (
 	ReasonNone      ErrorReason = ""
 	ReasonOOMKilled ErrorReason = "OOMKilled"
 	ReasonCrashed   ErrorReason = "Crashed"
-	ReasonTimeout   ErrorReason = "Timeout"
 )
 
 type CreateSpec struct {
@@ -68,7 +67,8 @@ type CreateSpec struct {
 	VCPU            int
 	MemoryMB        int
 	RootfsSizeBytes int64
-	TimeoutSec      int
+	TTL             time.Duration
+	IdleTimeout     *time.Duration
 	Env             map[string]string
 	Metadata        map[string]string
 	Network         *sbnet.Policy
@@ -76,16 +76,17 @@ type CreateSpec struct {
 }
 
 type Sandbox struct {
-	ID          string
-	EnvName     string
-	EnvVersion  string
-	State       State
-	ErrorReason ErrorReason
-	Spec        CreateSpec
-	Network     sbnet.Policy
-	HostIP      string
-	CreatedAt   time.Time
-	ExpiresAt   time.Time
+	ID           string
+	EnvName      string
+	EnvVersion   string
+	State        State
+	ErrorReason  ErrorReason
+	Spec         CreateSpec
+	Network      sbnet.Policy
+	HostIP       string
+	CreatedAt    time.Time
+	LastActiveAt time.Time
+	ExpiresAt    time.Time
 }
 
 type ListFilter struct {
@@ -104,8 +105,9 @@ type Options struct {
 	DefaultVCPU            int
 	DefaultMemoryMB        int
 	DefaultRootfsSizeBytes int64
-	DefaultTimeout         time.Duration
-	MaxTimeout             time.Duration
+	DefaultIdleTimeout     time.Duration
+	MaxTTL                 time.Duration
+	BuildTimeout           time.Duration
 	MetricsInterval        time.Duration
 	MetricsRetentionPoints int
 	Network                sbnet.ManagerConfig
@@ -124,11 +126,13 @@ type sandboxHandle struct {
 	runDir      string
 	ring        *metricRing
 
-	mu          sync.Mutex
-	netMu       sync.Mutex
-	expiresAt   time.Time
-	stopping    atomic.Bool
-	cleanupOnce sync.Once
+	netMu        sync.Mutex
+	expiresAt    time.Time
+	idleTimeout  time.Duration
+	lastActiveNs atomic.Int64
+	inFlightOps  atomic.Int32
+	stopping     atomic.Bool
+	cleanupOnce  sync.Once
 }
 
 type Store struct {
@@ -158,7 +162,7 @@ func New(ctx context.Context, opts Options) (*Store, error) {
 	if opts.MaxNBDDevices <= 0 || opts.DefaultVCPU <= 0 || opts.DefaultMemoryMB <= 0 || opts.DefaultRootfsSizeBytes <= 0 {
 		return nil, fmt.Errorf("%w: resource defaults must be positive", ErrInvalidInput)
 	}
-	if opts.DefaultTimeout <= 0 || opts.MaxTimeout <= 0 || opts.DefaultTimeout > opts.MaxTimeout {
+	if opts.DefaultIdleTimeout < 0 || opts.MaxTTL < 0 || opts.BuildTimeout <= 0 {
 		return nil, fmt.Errorf("%w: invalid timeout bounds", ErrInvalidInput)
 	}
 	if opts.MetricsInterval == 0 {
@@ -251,10 +255,15 @@ func (s *Store) Create(ctx context.Context, spec CreateSpec) (Sandbox, error) {
 	} else if spec.RootfsSizeBytes < 0 {
 		return Sandbox{}, fmt.Errorf("%w: rootfs_size_bytes must be positive", ErrInvalidInput)
 	}
-	if spec.TimeoutSec == 0 {
-		spec.TimeoutSec = int(s.opts.DefaultTimeout / time.Second)
-	} else if spec.TimeoutSec < 0 || time.Duration(spec.TimeoutSec)*time.Second > s.opts.MaxTimeout {
-		return Sandbox{}, fmt.Errorf("%w: timeout_sec out of range", ErrInvalidInput)
+	if spec.TTL < 0 || (s.opts.MaxTTL > 0 && spec.TTL > s.opts.MaxTTL) {
+		return Sandbox{}, fmt.Errorf("%w: ttl out of range", ErrInvalidInput)
+	}
+	idleTimeout := s.opts.DefaultIdleTimeout
+	if spec.IdleTimeout != nil {
+		if *spec.IdleTimeout < 0 {
+			return Sandbox{}, fmt.Errorf("%w: idle_timeout must be non-negative", ErrInvalidInput)
+		}
+		idleTimeout = *spec.IdleTimeout
 	}
 
 	var policy sbnet.Policy
@@ -373,7 +382,12 @@ func (s *Store) Create(ctx context.Context, spec CreateSpec) (Sandbox, error) {
 	}()
 
 	now = time.Now().UTC()
-	expiresAt := now.Add(time.Duration(spec.TimeoutSec) * time.Second)
+	var expiresAt time.Time
+	var expiresAtNs int64
+	if spec.TTL > 0 {
+		expiresAt = now.Add(spec.TTL)
+		expiresAtNs = expiresAt.UnixNano()
+	}
 
 	var inserted sqlcgen.SandboxInstance
 	err = pg.WriteTx(ctx, s.opts.DB, func(tx pgx.Tx) error {
@@ -391,10 +405,12 @@ func (s *Store) Create(ctx context.Context, spec CreateSpec) (Sandbox, error) {
 			EnvJson:         envJSON,
 			MetadataJson:    metaJSON,
 			CreatedAtNs:     now.UnixNano(),
-			ExpiresAtNs:     expiresAt.UnixNano(),
+			ExpiresAtNs:     expiresAtNs,
 			StoppedAtNs:     0,
 			NetworkJson:     netJSON,
 			HostIp:          sbNet.Slot.HostIP.String(),
+			TtlNs:           int64(spec.TTL),
+			IdleTimeoutNs:   int64(idleTimeout),
 		})
 		if txErr != nil {
 			return txErr
@@ -552,6 +568,7 @@ func (s *Store) Create(ctx context.Context, spec CreateSpec) (Sandbox, error) {
 	}
 
 	ring := newMetricRing(s.opts.MetricsRetentionPoints)
+	lastActive := time.Now().UTC()
 	h := &sandboxHandle{
 		id:          id,
 		cmd:         cmd,
@@ -565,7 +582,9 @@ func (s *Store) Create(ctx context.Context, spec CreateSpec) (Sandbox, error) {
 		runDir:      runDir,
 		ring:        ring,
 		expiresAt:   expiresAt,
+		idleTimeout: idleTimeout,
 	}
+	h.lastActiveNs.Store(lastActive.UnixNano())
 
 	s.mu.Lock()
 	s.active[id] = h
@@ -589,7 +608,12 @@ func (s *Store) Create(ctx context.Context, spec CreateSpec) (Sandbox, error) {
 	}()
 
 	inserted.State = string(StateRunning)
-	return sandboxFromRow(inserted)
+	sb, err := sandboxFromRow(inserted)
+	if err != nil {
+		return Sandbox{}, err
+	}
+	sb.LastActiveAt = lastActive
+	return sb, nil
 }
 
 func (s *Store) NewBuildExecutor(workDir string) (*BuildExecutor, error) {
@@ -602,7 +626,7 @@ func (s *Store) NewBuildExecutor(workDir string) (*BuildExecutor, error) {
 		VCPU:            s.opts.DefaultVCPU,
 		MemoryMB:        s.opts.DefaultMemoryMB,
 		DiffDiskBytes:   s.opts.DefaultRootfsSizeBytes,
-		Timeout:         s.opts.DefaultTimeout,
+		Timeout:         s.opts.BuildTimeout,
 	})
 }
 
@@ -614,7 +638,16 @@ func (s *Store) Get(ctx context.Context, id string) (Sandbox, error) {
 	if err != nil {
 		return Sandbox{}, err
 	}
-	return sandboxFromRow(row)
+	sb, err := sandboxFromRow(row)
+	if err != nil {
+		return Sandbox{}, err
+	}
+	s.mu.RLock()
+	if h, ok := s.active[id]; ok {
+		sb.LastActiveAt = time.Unix(0, h.lastActiveNs.Load()).UTC()
+	}
+	s.mu.RUnlock()
+	return sb, nil
 }
 
 func (s *Store) List(ctx context.Context, filter ListFilter) ([]Sandbox, error) {
@@ -639,45 +672,20 @@ func (s *Store) List(ctx context.Context, filter ListFilter) ([]Sandbox, error) 
 		return nil, err
 	}
 	out := make([]Sandbox, len(rows))
+	s.mu.RLock()
 	for i, row := range rows {
 		sb, err := sandboxFromRow(row)
 		if err != nil {
+			s.mu.RUnlock()
 			return nil, err
+		}
+		if h, ok := s.active[sb.ID]; ok {
+			sb.LastActiveAt = time.Unix(0, h.lastActiveNs.Load()).UTC()
 		}
 		out[i] = sb
 	}
-	return out, nil
-}
-
-func (s *Store) SetTimeout(ctx context.Context, id string, timeout time.Duration) (Sandbox, error) {
-	if timeout <= 0 || timeout > s.opts.MaxTimeout {
-		return Sandbox{}, fmt.Errorf("%w: timeout must be in (0, %s]", ErrInvalidInput, s.opts.MaxTimeout)
-	}
-	s.mu.RLock()
-	h, ok := s.active[id]
 	s.mu.RUnlock()
-	if !ok {
-		if _, err := s.Get(ctx, id); err != nil {
-			return Sandbox{}, err
-		}
-		return Sandbox{}, ErrNotRunning
-	}
-
-	newExpiresAt := time.Now().UTC().Add(timeout)
-	row, err := sqlcgen.New(s.opts.DB).UpdateInstanceExpiresAt(ctx, sqlcgen.UpdateInstanceExpiresAtParams{
-		ID:          id,
-		ExpiresAtNs: newExpiresAt.UnixNano(),
-	})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return Sandbox{}, ErrNotRunning
-	}
-	if err != nil {
-		return Sandbox{}, err
-	}
-	h.mu.Lock()
-	h.expiresAt = newExpiresAt
-	h.mu.Unlock()
-	return sandboxFromRow(row)
+	return out, nil
 }
 
 func (s *Store) UpdateNetwork(ctx context.Context, id string, policy sbnet.Policy) (Sandbox, error) {
@@ -717,23 +725,49 @@ func (s *Store) UpdateNetwork(ctx context.Context, id string, policy sbnet.Polic
 	if err != nil {
 		return Sandbox{}, err
 	}
-	return sandboxFromRow(row)
+	now := time.Now().UTC()
+	h.lastActiveNs.Store(now.UnixNano())
+	sb, err := sandboxFromRow(row)
+	if err != nil {
+		return Sandbox{}, err
+	}
+	sb.LastActiveAt = now
+	return sb, nil
 }
 
-func (s *Store) activeHandle(ctx context.Context, id string) (*sandboxHandle, error) {
+func (s *Store) activeHandle(ctx context.Context, id string) (*sandboxHandle, func(), error) {
 	s.mu.RLock()
 	h, ok := s.active[id]
+	if ok && !h.stopping.Load() {
+		h.inFlightOps.Add(1)
+	} else {
+		h = nil
+	}
 	s.mu.RUnlock()
-	if !ok {
-		if _, err := s.Get(ctx, id); err != nil {
-			return nil, err
+	if h == nil {
+		if !ok {
+			if _, err := s.Get(ctx, id); err != nil {
+				return nil, nil, err
+			}
 		}
-		return nil, ErrNotRunning
+		return nil, nil, ErrNotRunning
 	}
-	if h.stopping.Load() {
-		return nil, ErrNotRunning
-	}
-	return h, nil
+	done := sync.OnceFunc(func() {
+		h.lastActiveNs.Store(time.Now().UTC().UnixNano())
+		h.inFlightOps.Add(-1)
+	})
+	return h, done, nil
+}
+
+type trackedConn struct {
+	net.Conn
+	onClose func()
+}
+
+func (c *trackedConn) Close() error {
+	err := c.Conn.Close()
+	c.onClose()
+	return err
 }
 
 func mapAgentErr(err error) error {
@@ -750,87 +784,100 @@ func mapAgentErr(err error) error {
 }
 
 func (s *Store) Exec(ctx context.Context, id string, req agentproto.ExecRequest) (agentproto.ExecResponse, error) {
-	h, err := s.activeHandle(ctx, id)
+	h, done, err := s.activeHandle(ctx, id)
 	if err != nil {
 		return agentproto.ExecResponse{}, err
 	}
+	defer done()
 	resp, err := h.agentClient.Exec(ctx, req)
 	return resp, mapAgentErr(err)
 }
 
 func (s *Store) StartCommand(ctx context.Context, id string, req agentproto.CommandRequest) (agentproto.ProcessInfo, error) {
-	h, err := s.activeHandle(ctx, id)
+	h, done, err := s.activeHandle(ctx, id)
 	if err != nil {
 		return agentproto.ProcessInfo{}, err
 	}
+	defer done()
 	resp, err := h.agentClient.StartCommand(ctx, req)
 	return resp, mapAgentErr(err)
 }
 
 func (s *Store) StreamCommand(ctx context.Context, id string, req agentproto.CommandRequest, onEvent func(agentproto.CommandEvent) error) error {
-	h, err := s.activeHandle(ctx, id)
+	h, done, err := s.activeHandle(ctx, id)
 	if err != nil {
 		return err
 	}
+	defer done()
 	return mapAgentErr(h.agentClient.StreamCommand(ctx, req, onEvent))
 }
 
 func (s *Store) ListCommands(ctx context.Context, id string) ([]agentproto.ProcessInfo, error) {
-	h, err := s.activeHandle(ctx, id)
+	h, done, err := s.activeHandle(ctx, id)
 	if err != nil {
 		return nil, err
 	}
+	defer done()
 	resp, err := h.agentClient.ListCommands(ctx)
 	return resp, mapAgentErr(err)
 }
 
 func (s *Store) AttachCommand(ctx context.Context, id string, pid int, onEvent func(agentproto.CommandEvent) error) error {
-	h, err := s.activeHandle(ctx, id)
+	h, done, err := s.activeHandle(ctx, id)
 	if err != nil {
 		return err
 	}
+	defer done()
 	return mapAgentErr(h.agentClient.AttachCommand(ctx, pid, onEvent))
 }
 
 func (s *Store) SendStdin(ctx context.Context, id string, pid int, req agentproto.StdinRequest) error {
-	h, err := s.activeHandle(ctx, id)
+	h, done, err := s.activeHandle(ctx, id)
 	if err != nil {
 		return err
 	}
+	defer done()
 	return mapAgentErr(h.agentClient.SendStdin(ctx, pid, req))
 }
 
 func (s *Store) KillCommand(ctx context.Context, id string, pid int, req agentproto.KillRequest) error {
-	h, err := s.activeHandle(ctx, id)
+	h, done, err := s.activeHandle(ctx, id)
 	if err != nil {
 		return err
 	}
+	defer done()
 	return mapAgentErr(h.agentClient.KillCommand(ctx, pid, req))
 }
 
 func (s *Store) CreatePTY(ctx context.Context, id string, req agentproto.PTYRequest) (agentproto.ProcessInfo, error) {
-	h, err := s.activeHandle(ctx, id)
+	h, done, err := s.activeHandle(ctx, id)
 	if err != nil {
 		return agentproto.ProcessInfo{}, err
 	}
+	defer done()
 	resp, err := h.agentClient.CreatePTY(ctx, req)
 	return resp, mapAgentErr(err)
 }
 
 func (s *Store) AttachPTY(ctx context.Context, id string, pid int) (net.Conn, error) {
-	h, err := s.activeHandle(ctx, id)
+	h, done, err := s.activeHandle(ctx, id)
 	if err != nil {
 		return nil, err
 	}
 	conn, err := h.agentClient.AttachPTY(ctx, pid)
-	return conn, mapAgentErr(err)
+	if err != nil {
+		done()
+		return nil, mapAgentErr(err)
+	}
+	return &trackedConn{Conn: conn, onClose: done}, nil
 }
 
 func (s *Store) ResizePTY(ctx context.Context, id string, pid int, req agentproto.PTYResizeRequest) error {
-	h, err := s.activeHandle(ctx, id)
+	h, done, err := s.activeHandle(ctx, id)
 	if err != nil {
 		return err
 	}
+	defer done()
 	return mapAgentErr(h.agentClient.ResizePTY(ctx, pid, req))
 }
 
@@ -848,7 +895,7 @@ func (s *Store) Kill(ctx context.Context, id string) error {
 		}
 		return nil
 	}
-	return s.stopHandle(ctx, h, StateStopped, ReasonNone)
+	return s.stopHandle(ctx, h)
 }
 
 func (s *Store) Close(ctx context.Context) error {
@@ -866,7 +913,7 @@ func (s *Store) Close(ctx context.Context) error {
 
 	var retErr error
 	for _, h := range handles {
-		retErr = errors.Join(retErr, s.stopHandle(ctx, h, StateStopped, ReasonNone))
+		retErr = errors.Join(retErr, s.stopHandle(ctx, h))
 	}
 	return errors.Join(retErr, s.netMgr.Close())
 }
@@ -881,29 +928,31 @@ func (s *Store) reapLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case now := <-ticker.C:
-			nowUTC := now.UTC()
-			s.mu.Lock()
-			var expired []*sandboxHandle
-			for id, h := range s.active {
-				h.mu.Lock()
-				exp := h.expiresAt
-				h.mu.Unlock()
-				if !nowUTC.Before(exp) {
-					h.stopping.Store(true)
-					delete(s.active, id)
-					expired = append(expired, h)
-				}
-			}
-			s.mu.Unlock()
-
-			for _, h := range expired {
-				_ = s.stopHandle(ctx, h, StateFailed, ReasonTimeout)
+			for _, h := range s.collectExpired(now.UTC()) {
+				_ = s.stopHandle(ctx, h)
 			}
 		}
 	}
 }
 
-func (s *Store) stopHandle(ctx context.Context, h *sandboxHandle, finalState State, reason ErrorReason) error {
+func (s *Store) collectExpired(now time.Time) []*sandboxHandle {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var expired []*sandboxHandle
+	for id, h := range s.active {
+		ttlExpired := !h.expiresAt.IsZero() && !now.Before(h.expiresAt)
+		idleExpired := h.idleTimeout > 0 && h.inFlightOps.Load() == 0 &&
+			!now.Before(time.Unix(0, h.lastActiveNs.Load()).UTC().Add(h.idleTimeout))
+		if ttlExpired || idleExpired {
+			h.stopping.Store(true)
+			delete(s.active, id)
+			expired = append(expired, h)
+		}
+	}
+	return expired
+}
+
+func (s *Store) stopHandle(ctx context.Context, h *sandboxHandle) error {
 	shutdownCtx, cancel := context.WithTimeout(ctx, gracefulShutdownTO)
 	_ = h.agentClient.Shutdown(shutdownCtx)
 	cancel()
@@ -916,7 +965,7 @@ func (s *Store) stopHandle(ctx context.Context, h *sandboxHandle, finalState Sta
 		_ = h.cmd.Process.Kill()
 		<-h.exitCh
 	}
-	return h.cleanup(s.opts.DB, finalState, reason)
+	return h.cleanup(s.opts.DB, StateStopped, ReasonNone)
 }
 
 func (h *sandboxHandle) cleanup(db *pgxpool.Pool, finalState State, reason ErrorReason) error {
@@ -957,6 +1006,11 @@ func sandboxFromRow(row sqlcgen.SandboxInstance) (Sandbox, error) {
 	if err := json.Unmarshal(row.NetworkJson, &netPolicy); err != nil {
 		return Sandbox{}, err
 	}
+	idleTimeout := time.Duration(row.IdleTimeoutNs)
+	var expiresAt time.Time
+	if row.ExpiresAtNs > 0 {
+		expiresAt = time.Unix(0, row.ExpiresAtNs).UTC()
+	}
 	return Sandbox{
 		ID:          row.ID,
 		EnvName:     row.EnvName,
@@ -969,13 +1023,14 @@ func sandboxFromRow(row sqlcgen.SandboxInstance) (Sandbox, error) {
 			VCPU:            int(row.Vcpu),
 			MemoryMB:        int(row.MemoryMb),
 			RootfsSizeBytes: row.RootfsSizeBytes,
-			TimeoutSec:      int((row.ExpiresAtNs - row.CreatedAtNs) / int64(time.Second)),
+			TTL:             time.Duration(row.TtlNs),
+			IdleTimeout:     &idleTimeout,
 			Env:             envMap,
 			Metadata:        metaMap,
 		},
 		Network:   netPolicy,
 		HostIP:    row.HostIp,
 		CreatedAt: time.Unix(0, row.CreatedAtNs).UTC(),
-		ExpiresAt: time.Unix(0, row.ExpiresAtNs).UTC(),
+		ExpiresAt: expiresAt,
 	}, nil
 }

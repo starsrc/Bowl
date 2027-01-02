@@ -25,13 +25,31 @@ func (s *Service) handleCreateSandbox(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
+	var ttl time.Duration
+	if req.TTL != "" {
+		var err error
+		if ttl, err = time.ParseDuration(req.TTL); err != nil {
+			writeError(w, fmt.Errorf("%w: invalid ttl %q: %v", ErrInvalidInput, req.TTL, err))
+			return
+		}
+	}
+	var idleTimeout *time.Duration
+	if req.IdleTimeout != nil {
+		parsed, err := time.ParseDuration(*req.IdleTimeout)
+		if err != nil {
+			writeError(w, fmt.Errorf("%w: invalid idle_timeout %q: %v", ErrInvalidInput, *req.IdleTimeout, err))
+			return
+		}
+		idleTimeout = &parsed
+	}
 	sb, err := s.sandboxes.Create(r.Context(), sandbox.CreateSpec{
 		EnvName:         req.EnvName,
 		EnvVersion:      req.EnvVersion,
 		VCPU:            req.VCPU,
 		MemoryMB:        req.MemoryMB,
 		RootfsSizeBytes: req.RootfsSizeBytes,
-		TimeoutSec:      req.TimeoutSec,
+		TTL:             ttl,
+		IdleTimeout:     idleTimeout,
 		Env:             req.Env,
 		Metadata:        req.Metadata,
 		Network:         (*sbnet.Policy)(req.Network),
@@ -89,20 +107,6 @@ func (s *Service) handleDeleteSandbox(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
-}
-
-func (s *Service) handleSetSandboxTimeout(w http.ResponseWriter, r *http.Request) {
-	var req api.SetSandboxTimeoutRequest
-	if err := decodeJSON(w, r, &req); err != nil {
-		writeError(w, err)
-		return
-	}
-	sb, err := s.sandboxes.SetTimeout(r.Context(), r.PathValue("id"), time.Duration(req.TimeoutSec)*time.Second)
-	if err != nil {
-		writeError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, sandboxToAPI(sb))
 }
 
 func (s *Service) handleUpdateSandboxNetwork(w http.ResponseWriter, r *http.Request) {
@@ -385,7 +389,7 @@ func (s *Service) handleBatchSandboxMetrics(w http.ResponseWriter, r *http.Reque
 }
 
 func sandboxToAPI(sb sandbox.Sandbox) api.SandboxInfo {
-	return api.SandboxInfo{
+	info := api.SandboxInfo{
 		ID:              sb.ID,
 		EnvName:         sb.EnvName,
 		EnvVersion:      sb.EnvVersion,
@@ -399,6 +403,14 @@ func sandboxToAPI(sb sandbox.Sandbox) api.SandboxInfo {
 		Network:         api.SandboxNetworkPolicy(sb.Network),
 		HostIP:          sb.HostIP,
 		CreatedAt:       sb.CreatedAt,
+		LastActiveAt:    sb.LastActiveAt,
 		ExpiresAt:       sb.ExpiresAt,
 	}
+	if sb.Spec.TTL > 0 {
+		info.TTL = sb.Spec.TTL.String()
+	}
+	if sb.Spec.IdleTimeout != nil && *sb.Spec.IdleTimeout > 0 {
+		info.IdleTimeout = sb.Spec.IdleTimeout.String()
+	}
+	return info
 }

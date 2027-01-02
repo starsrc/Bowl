@@ -27,7 +27,8 @@ type CreateSandboxRequest struct {
 	VCPU            int                   `json:"vcpu,omitempty"`
 	MemoryMB        int                   `json:"memory_mb,omitempty"`
 	RootfsSizeBytes int64                 `json:"rootfs_size_bytes,omitempty"`
-	TimeoutSec      int                   `json:"timeout_sec,omitempty"`
+	TTL             string                `json:"ttl,omitempty"`
+	IdleTimeout     *string               `json:"idle_timeout,omitempty"`
 	Env             map[string]string     `json:"env,omitempty"`
 	Metadata        map[string]string     `json:"metadata,omitempty"`
 	Network         *SandboxNetworkPolicy `json:"network,omitempty"`
@@ -42,16 +43,15 @@ type SandboxInfo struct {
 	VCPU            int                  `json:"vcpu"`
 	MemoryMB        int                  `json:"memory_mb"`
 	RootfsSizeBytes int64                `json:"rootfs_size_bytes"`
+	TTL             string               `json:"ttl,omitempty"`
+	IdleTimeout     string               `json:"idle_timeout,omitempty"`
 	Env             map[string]string    `json:"env,omitempty"`
 	Metadata        map[string]string    `json:"metadata,omitempty"`
 	Network         SandboxNetworkPolicy `json:"network"`
 	HostIP          string               `json:"host_ip,omitempty"`
 	CreatedAt       time.Time            `json:"created_at"`
-	ExpiresAt       time.Time            `json:"expires_at"`
-}
-
-type SetSandboxTimeoutRequest struct {
-	TimeoutSec int `json:"timeout_sec"`
+	LastActiveAt    time.Time            `json:"last_active_at,omitzero"`
+	ExpiresAt       time.Time            `json:"expires_at,omitzero"`
 }
 
 type ExecSandboxRequest struct {

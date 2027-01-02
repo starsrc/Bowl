@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/starsrc/bowl/internal/sandbox/agentproto"
 	sbnet "github.com/starsrc/bowl/internal/sandbox/net"
 	"github.com/starsrc/bowl/pkg/obs"
 )
@@ -227,3 +228,122 @@ func TestReadVCPUTIDs(t *testing.T) {
 		t.Fatalf("got %v, want %v", got, want)
 	}
 }
+
+func TestCollectExpiredTTLAndIdle(t *testing.T) {
+	base := time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)
+	now := base.Add(6 * time.Minute)
+
+	ttlExpired := &sandboxHandle{id: "ttl-expired", expiresAt: base.Add(5 * time.Minute)}
+	ttlExpired.lastActiveNs.Store(now.UnixNano())
+
+	idleExpired := &sandboxHandle{id: "idle-expired", idleTimeout: 5 * time.Minute}
+	idleExpired.lastActiveNs.Store(base.UnixNano())
+
+	idleBusy := &sandboxHandle{id: "idle-busy", idleTimeout: 5 * time.Minute}
+	idleBusy.lastActiveNs.Store(base.UnixNano())
+	idleBusy.inFlightOps.Store(1)
+
+	idleDisabled := &sandboxHandle{id: "idle-disabled"}
+	idleDisabled.lastActiveNs.Store(base.UnixNano())
+
+	active := &sandboxHandle{id: "active", expiresAt: base.Add(time.Hour), idleTimeout: 5 * time.Minute}
+	active.lastActiveNs.Store(now.Add(-time.Minute).UnixNano())
+
+	s := &Store{
+		active: map[string]*sandboxHandle{
+			ttlExpired.id:   ttlExpired,
+			idleExpired.id:  idleExpired,
+			idleBusy.id:     idleBusy,
+			idleDisabled.id: idleDisabled,
+			active.id:       active,
+		},
+	}
+
+	got := s.collectExpired(now)
+	gotIDs := make([]string, len(got))
+	for i, h := range got {
+		gotIDs[i] = h.id
+	}
+	slices.Sort(gotIDs)
+	if want := []string{"idle-expired", "ttl-expired"}; !slices.Equal(gotIDs, want) {
+		t.Fatalf("collectExpired = %v, want %v", gotIDs, want)
+	}
+}
+
+func TestExecRefreshesLastActive(t *testing.T) {
+	sockPath := filepath.Join(t.TempDir(), "vsock.sock")
+	ln, err := net.Listen("unix", sockPath)
+	if err != nil {
+		t.Fatalf("listen unix: %v", err)
+	}
+	defer ln.Close()
+
+	started := make(chan struct{})
+	release := make(chan struct{})
+	srv := &http.Server{
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			close(started)
+			<-release
+			_ = json.NewEncoder(w).Encode(agentproto.ExecResponse{ExitCode: 0, Stdout: "ok"})
+		}),
+	}
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		buf := make([]byte, 64)
+		n, _ := conn.Read(buf)
+		if strings.HasPrefix(string(buf[:n]), "CONNECT ") {
+			_, _ = conn.Write([]byte("OK 1024\n"))
+		}
+		oneLn := &singleConnListener{conn: conn}
+		_ = srv.Serve(oneLn)
+	}()
+	defer srv.Close()
+
+	stale := time.Now().UTC().Add(-10 * time.Minute)
+	h := &sandboxHandle{
+		id:          "sb-exec",
+		agentClient: agentproto.NewClient(sockPath),
+		idleTimeout: 5 * time.Minute,
+	}
+	h.lastActiveNs.Store(stale.UnixNano())
+	defer h.agentClient.Close()
+
+	s := &Store{active: map[string]*sandboxHandle{"sb-exec": h}}
+
+	errCh := make(chan error, 1)
+	go func() {
+		_, err := s.Exec(context.Background(), "sb-exec", agentproto.ExecRequest{Cmd: "echo ok"})
+		errCh <- err
+	}()
+
+	<-started
+	if expired := s.collectExpired(time.Now().UTC().Add(time.Hour)); len(expired) != 0 {
+		t.Fatalf("in-flight exec sandbox must not be reaped for idle, got %d", len(expired))
+	}
+	close(release)
+	if err := <-errCh; err != nil {
+		t.Fatalf("Exec: %v", err)
+	}
+	if !time.Unix(0, h.lastActiveNs.Load()).UTC().After(stale) {
+		t.Fatalf("Exec did not refresh lastActiveNs")
+	}
+}
+
+type singleConnListener struct {
+	conn net.Conn
+	used bool
+}
+
+func (l *singleConnListener) Accept() (net.Conn, error) {
+	if l.used {
+		return nil, net.ErrClosed
+	}
+	l.used = true
+	return l.conn, nil
+}
+
+func (l *singleConnListener) Close() error   { return nil }
+func (l *singleConnListener) Addr() net.Addr { return l.conn.LocalAddr() }

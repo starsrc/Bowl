@@ -300,8 +300,9 @@ func run(ctx context.Context, cfg config.Config) (retErr error) {
 		DefaultVCPU:            cfg.Sandbox.DefaultVCPU,
 		DefaultMemoryMB:        cfg.Sandbox.DefaultMemoryMB,
 		DefaultRootfsSizeBytes: cfg.Sandbox.DefaultRootfsSizeBytes,
-		DefaultTimeout:         time.Duration(cfg.Sandbox.DefaultTimeoutSec) * time.Second,
-		MaxTimeout:             time.Duration(cfg.Sandbox.MaxTimeoutSec) * time.Second,
+		DefaultIdleTimeout:     cfg.Sandbox.DefaultIdleTimeout,
+		MaxTTL:                 cfg.Sandbox.MaxTTL,
+		BuildTimeout:           cfg.Sandbox.BuildTimeout,
 		Network: sbnet.ManagerConfig{
 			HostCIDR:        cfg.Sandbox.Network.HostCIDR,
 			VrtCIDR:         cfg.Sandbox.Network.VrtCIDR,
@@ -469,8 +470,9 @@ func runMain(args []string, lookupEnv func(string) (string, bool), searchPaths [
 	fs.IntVar(&flagCfg.Sandbox.DefaultVCPU, "sandbox-default-vcpu", defaults.Sandbox.DefaultVCPU, "Default sandbox vCPU count")
 	fs.IntVar(&flagCfg.Sandbox.DefaultMemoryMB, "sandbox-default-memory-mb", defaults.Sandbox.DefaultMemoryMB, "Default sandbox memory in MiB")
 	fs.Int64Var(&flagCfg.Sandbox.DefaultRootfsSizeBytes, "sandbox-default-rootfs-size-bytes", defaults.Sandbox.DefaultRootfsSizeBytes, "Default sandbox rootfs size in bytes")
-	fs.IntVar(&flagCfg.Sandbox.DefaultTimeoutSec, "sandbox-default-timeout-sec", defaults.Sandbox.DefaultTimeoutSec, "Default sandbox timeout in seconds")
-	fs.IntVar(&flagCfg.Sandbox.MaxTimeoutSec, "sandbox-max-timeout-sec", defaults.Sandbox.MaxTimeoutSec, "Maximum sandbox timeout in seconds")
+	fs.DurationVar(&flagCfg.Sandbox.DefaultIdleTimeout, "sandbox-default-idle-timeout", defaults.Sandbox.DefaultIdleTimeout, "Default sandbox idle auto-stop timeout (0s disables)")
+	fs.DurationVar(&flagCfg.Sandbox.MaxTTL, "sandbox-max-ttl", defaults.Sandbox.MaxTTL, "Maximum sandbox TTL (0s means unlimited)")
+	fs.DurationVar(&flagCfg.Sandbox.BuildTimeout, "sandbox-build-timeout", defaults.Sandbox.BuildTimeout, "Timeout for Firecracker env/layer build execution")
 
 	fs.StringVar(&flagCfg.Logging.Level, "log-level", defaults.Logging.Level, "Log level: debug, info, warn, or error")
 	fs.StringVar(&flagCfg.Logging.Format, "log-format", defaults.Logging.Format, "Log format: json or text")
@@ -558,10 +560,12 @@ func runMain(args []string, lookupEnv func(string) (string, bool), searchPaths [
 			cfg.Sandbox.DefaultMemoryMB = flagCfg.Sandbox.DefaultMemoryMB
 		case "sandbox-default-rootfs-size-bytes":
 			cfg.Sandbox.DefaultRootfsSizeBytes = flagCfg.Sandbox.DefaultRootfsSizeBytes
-		case "sandbox-default-timeout-sec":
-			cfg.Sandbox.DefaultTimeoutSec = flagCfg.Sandbox.DefaultTimeoutSec
-		case "sandbox-max-timeout-sec":
-			cfg.Sandbox.MaxTimeoutSec = flagCfg.Sandbox.MaxTimeoutSec
+		case "sandbox-default-idle-timeout":
+			cfg.Sandbox.DefaultIdleTimeout = flagCfg.Sandbox.DefaultIdleTimeout
+		case "sandbox-max-ttl":
+			cfg.Sandbox.MaxTTL = flagCfg.Sandbox.MaxTTL
+		case "sandbox-build-timeout":
+			cfg.Sandbox.BuildTimeout = flagCfg.Sandbox.BuildTimeout
 		case "log-level":
 			cfg.Logging.Level = flagCfg.Logging.Level
 		case "log-format":
@@ -591,6 +595,10 @@ func runMain(args []string, lookupEnv func(string) (string, bool), searchPaths [
 	}
 	if cfg.Server.ShutdownTimeout <= 0 || cfg.Server.ReadHeaderTimeout <= 0 || cfg.Server.IdleTimeout <= 0 {
 		fmt.Fprintln(stderr, "bowld: server timeouts must be > 0")
+		return 2
+	}
+	if cfg.Sandbox.DefaultIdleTimeout < 0 || cfg.Sandbox.MaxTTL < 0 || cfg.Sandbox.BuildTimeout <= 0 {
+		fmt.Fprintln(stderr, "bowld: sandbox idle timeout and max ttl must be >= 0 and build timeout must be > 0")
 		return 2
 	}
 	if cfg.Observability.FlightRecorderEnabled && (cfg.Observability.FlightRecorderMinAge <= 0 || cfg.Observability.FlightRecorderMaxBytes <= 0) {

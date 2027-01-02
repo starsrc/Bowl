@@ -18,14 +18,14 @@ export BENCH_AGENT_LAYER_REF="${BENCH_AGENT_LAYER_REF:-local://bowl-agent:v1}"
 export BENCH_SB_VCPU="${BENCH_SB_VCPU:-8}"
 export BENCH_SB_MEM_MIB="${BENCH_SB_MEM_MIB:-16384}"
 export BENCH_SB_ROOTFS_SIZE_BYTES="${BENCH_SB_ROOTFS_SIZE_BYTES:-68719476736}"
-export BENCH_SB_TIMEOUT_SEC="${BENCH_SB_TIMEOUT_SEC:-3600}"
+export BENCH_SB_TTL="${BENCH_SB_TTL:-1h}"
 
 export BOWL_SANDBOX_MAX_NBD_DEVICES="${BOWL_SANDBOX_MAX_NBD_DEVICES:-64}"
 export BOWL_BUILD_VCPU="${BOWL_BUILD_VCPU:-4}"
 export BOWL_BUILD_MEM_MIB="${BOWL_BUILD_MEM_MIB:-2048}"
 export BOWL_BUILD_ROOTFS_SIZE_BYTES="${BOWL_BUILD_ROOTFS_SIZE_BYTES:-8589934592}"
-export BOWL_BUILD_TIMEOUT_SEC="${BOWL_BUILD_TIMEOUT_SEC:-900}"
-export BOWL_SANDBOX_MAX_TIMEOUT_SEC="${BOWL_SANDBOX_MAX_TIMEOUT_SEC:-7200}"
+export BOWL_BUILD_TIMEOUT="${BOWL_BUILD_TIMEOUT:-15m}"
+export BOWL_SANDBOX_MAX_TTL="${BOWL_SANDBOX_MAX_TTL:-2h}"
 
 export BOWL_BIN="${BOWL_BIN:-${BOWL_REPO_ROOT}/bin/bowl}"
 export BOWLD_BIN="${BOWLD_BIN:-${BOWL_REPO_ROOT}/bin/bowld}"
@@ -131,8 +131,8 @@ ensure_bowld_running() {
     --sandbox-default-vcpu "${BOWL_BUILD_VCPU}"
     --sandbox-default-memory-mb "${BOWL_BUILD_MEM_MIB}"
     --sandbox-default-rootfs-size-bytes "${BOWL_BUILD_ROOTFS_SIZE_BYTES}"
-    --sandbox-default-timeout-sec "${BOWL_BUILD_TIMEOUT_SEC}"
-    --sandbox-max-timeout-sec "${BOWL_SANDBOX_MAX_TIMEOUT_SEC}"
+    --sandbox-build-timeout "${BOWL_BUILD_TIMEOUT}"
+    --sandbox-max-ttl "${BOWL_SANDBOX_MAX_TTL}"
     --log-level "${BOWL_LOG_LEVEL}"
     --log-format "${BOWL_LOG_FORMAT}"
   )
@@ -187,12 +187,13 @@ sb_create() {
   local vcpu="${1:-${BENCH_SB_VCPU}}"
   local mem_mib="${2:-${BENCH_SB_MEM_MIB}}"
   local rootfs_bytes="${3:-${BENCH_SB_ROOTFS_SIZE_BYTES}}"
-  local timeout_sec="${4:-${BENCH_SB_TIMEOUT_SEC}}"
+  local ttl="${4:-${BENCH_SB_TTL}}"
   bowl_cmd -q sandbox create "${BENCH_ENV_NAME}:${BENCH_ENV_VERSION}" \
     --vcpu "${vcpu}" \
     --memory-mb "${mem_mib}" \
     --rootfs-size "${rootfs_bytes}" \
-    --timeout "${timeout_sec}"
+    --ttl "${ttl}" \
+    --idle-timeout "0s"
 }
 
 sb_rm() {
@@ -377,7 +378,7 @@ spec = {
         "sandbox_vcpu": to_int("BENCH_SB_VCPU", 8),
         "sandbox_mem_mib": to_int("BENCH_SB_MEM_MIB", 16384),
         "sandbox_rootfs_size_bytes": to_int("BENCH_SB_ROOTFS_SIZE_BYTES", 68719476736),
-        "sandbox_timeout_sec": to_int("BENCH_SB_TIMEOUT_SEC", 3600),
+        "sandbox_ttl": e.get("BENCH_SB_TTL", "1h"),
         "max_nbd_devices": to_int("BOWL_SANDBOX_MAX_NBD_DEVICES", 64),
     },
     "tools": {

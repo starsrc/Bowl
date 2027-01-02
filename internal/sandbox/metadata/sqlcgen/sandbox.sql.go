@@ -12,7 +12,8 @@ import (
 const getIdempotentInstance = `-- name: GetIdempotentInstance :one
 SELECT i.id, i.env_name, i.env_version, i.state, i.error_reason,
        i.vcpu, i.memory_mb, i.rootfs_size_bytes, i.env_json, i.metadata_json,
-       i.created_at_ns, i.expires_at_ns, i.stopped_at_ns, i.network_json, i.host_ip
+       i.created_at_ns, i.expires_at_ns, i.stopped_at_ns, i.network_json, i.host_ip,
+       i.ttl_ns, i.idle_timeout_ns
 FROM sandbox.idempotency_keys k
 JOIN sandbox.instances i ON i.id = k.sandbox_id
 WHERE k.idempotency_key = $1
@@ -43,6 +44,8 @@ func (q *Queries) GetIdempotentInstance(ctx context.Context, arg GetIdempotentIn
 		&i.StoppedAtNs,
 		&i.NetworkJson,
 		&i.HostIp,
+		&i.TtlNs,
+		&i.IdleTimeoutNs,
 	)
 	return i, err
 }
@@ -50,7 +53,8 @@ func (q *Queries) GetIdempotentInstance(ctx context.Context, arg GetIdempotentIn
 const getInstance = `-- name: GetInstance :one
 SELECT id, env_name, env_version, state, error_reason,
        vcpu, memory_mb, rootfs_size_bytes, env_json, metadata_json,
-       created_at_ns, expires_at_ns, stopped_at_ns, network_json, host_ip
+       created_at_ns, expires_at_ns, stopped_at_ns, network_json, host_ip,
+       ttl_ns, idle_timeout_ns
 FROM sandbox.instances
 WHERE id = $1
 `
@@ -74,6 +78,8 @@ func (q *Queries) GetInstance(ctx context.Context, id string) (SandboxInstance, 
 		&i.StoppedAtNs,
 		&i.NetworkJson,
 		&i.HostIp,
+		&i.TtlNs,
+		&i.IdleTimeoutNs,
 	)
 	return i, err
 }
@@ -116,15 +122,19 @@ INSERT INTO sandbox.instances (
     expires_at_ns,
     stopped_at_ns,
     network_json,
-    host_ip
+    host_ip,
+    ttl_ns,
+    idle_timeout_ns
 ) VALUES (
     $1, $2, $3, $4, $5,
     $6, $7, $8, $9, $10,
-    $11, $12, $13, $14, $15
+    $11, $12, $13, $14, $15,
+    $16, $17
 )
 RETURNING id, env_name, env_version, state, error_reason,
           vcpu, memory_mb, rootfs_size_bytes, env_json, metadata_json,
-          created_at_ns, expires_at_ns, stopped_at_ns, network_json, host_ip
+          created_at_ns, expires_at_ns, stopped_at_ns, network_json, host_ip,
+          ttl_ns, idle_timeout_ns
 `
 
 type InsertInstanceParams struct {
@@ -143,6 +153,8 @@ type InsertInstanceParams struct {
 	StoppedAtNs     int64
 	NetworkJson     []byte
 	HostIp          string
+	TtlNs           int64
+	IdleTimeoutNs   int64
 }
 
 func (q *Queries) InsertInstance(ctx context.Context, arg InsertInstanceParams) (SandboxInstance, error) {
@@ -162,6 +174,8 @@ func (q *Queries) InsertInstance(ctx context.Context, arg InsertInstanceParams) 
 		arg.StoppedAtNs,
 		arg.NetworkJson,
 		arg.HostIp,
+		arg.TtlNs,
+		arg.IdleTimeoutNs,
 	)
 	var i SandboxInstance
 	err := row.Scan(
@@ -180,6 +194,8 @@ func (q *Queries) InsertInstance(ctx context.Context, arg InsertInstanceParams) 
 		&i.StoppedAtNs,
 		&i.NetworkJson,
 		&i.HostIp,
+		&i.TtlNs,
+		&i.IdleTimeoutNs,
 	)
 	return i, err
 }
@@ -187,7 +203,8 @@ func (q *Queries) InsertInstance(ctx context.Context, arg InsertInstanceParams) 
 const listInstances = `-- name: ListInstances :many
 SELECT id, env_name, env_version, state, error_reason,
        vcpu, memory_mb, rootfs_size_bytes, env_json, metadata_json,
-       created_at_ns, expires_at_ns, stopped_at_ns, network_json, host_ip
+       created_at_ns, expires_at_ns, stopped_at_ns, network_json, host_ip,
+       ttl_ns, idle_timeout_ns
 FROM sandbox.instances
 WHERE (cardinality($1::TEXT[]) = 0 OR state = ANY($1::TEXT[]))
   AND ($2::TEXT = '' OR env_name = $2)
@@ -226,6 +243,8 @@ func (q *Queries) ListInstances(ctx context.Context, arg ListInstancesParams) ([
 			&i.StoppedAtNs,
 			&i.NetworkJson,
 			&i.HostIp,
+			&i.TtlNs,
+			&i.IdleTimeoutNs,
 		); err != nil {
 			return nil, err
 		}
@@ -250,44 +269,6 @@ func (q *Queries) ReconcileStaleInstances(ctx context.Context, stoppedAtNs int64
 	return err
 }
 
-const updateInstanceExpiresAt = `-- name: UpdateInstanceExpiresAt :one
-UPDATE sandbox.instances
-SET expires_at_ns = $2
-WHERE id = $1
-  AND state IN ('starting', 'running')
-RETURNING id, env_name, env_version, state, error_reason,
-          vcpu, memory_mb, rootfs_size_bytes, env_json, metadata_json,
-          created_at_ns, expires_at_ns, stopped_at_ns, network_json, host_ip
-`
-
-type UpdateInstanceExpiresAtParams struct {
-	ID          string
-	ExpiresAtNs int64
-}
-
-func (q *Queries) UpdateInstanceExpiresAt(ctx context.Context, arg UpdateInstanceExpiresAtParams) (SandboxInstance, error) {
-	row := q.db.QueryRow(ctx, updateInstanceExpiresAt, arg.ID, arg.ExpiresAtNs)
-	var i SandboxInstance
-	err := row.Scan(
-		&i.ID,
-		&i.EnvName,
-		&i.EnvVersion,
-		&i.State,
-		&i.ErrorReason,
-		&i.Vcpu,
-		&i.MemoryMb,
-		&i.RootfsSizeBytes,
-		&i.EnvJson,
-		&i.MetadataJson,
-		&i.CreatedAtNs,
-		&i.ExpiresAtNs,
-		&i.StoppedAtNs,
-		&i.NetworkJson,
-		&i.HostIp,
-	)
-	return i, err
-}
-
 const updateInstanceNetwork = `-- name: UpdateInstanceNetwork :one
 UPDATE sandbox.instances
 SET network_json = $2
@@ -295,7 +276,8 @@ WHERE id = $1
   AND state IN ('starting', 'running')
 RETURNING id, env_name, env_version, state, error_reason,
           vcpu, memory_mb, rootfs_size_bytes, env_json, metadata_json,
-          created_at_ns, expires_at_ns, stopped_at_ns, network_json, host_ip
+          created_at_ns, expires_at_ns, stopped_at_ns, network_json, host_ip,
+          ttl_ns, idle_timeout_ns
 `
 
 type UpdateInstanceNetworkParams struct {
@@ -322,6 +304,8 @@ func (q *Queries) UpdateInstanceNetwork(ctx context.Context, arg UpdateInstanceN
 		&i.StoppedAtNs,
 		&i.NetworkJson,
 		&i.HostIp,
+		&i.TtlNs,
+		&i.IdleTimeoutNs,
 	)
 	return i, err
 }

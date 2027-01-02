@@ -9,7 +9,6 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
-	"time"
 
 	"github.com/spf13/cobra"
 
@@ -26,6 +25,7 @@ func (a *app) newSandboxCmd() *cobra.Command {
 
 	var (
 		createReq           api.CreateSandboxRequest
+		createIdleTimeout   string
 		createEnv           []string
 		createMeta          []string
 		createAllowInternet bool
@@ -39,6 +39,9 @@ func (a *app) newSandboxCmd() *cobra.Command {
 		Args:  cobra.ExactArgs(1),
 		RunE: a.exec(func(cmd *cobra.Command, args []string, c *client.Client) error {
 			createReq.EnvName, createReq.EnvVersion, _ = strings.Cut(args[0], ":")
+			if cmd.Flags().Changed("idle-timeout") {
+				createReq.IdleTimeout = &createIdleTimeout
+			}
 			var err error
 			if createReq.Env, err = parseKVFlags(createEnv, "--env"); err != nil {
 				return err
@@ -63,7 +66,8 @@ func (a *app) newSandboxCmd() *cobra.Command {
 	createCmd.Flags().IntVar(&createReq.VCPU, "vcpu", 0, "vCPU count")
 	createCmd.Flags().IntVar(&createReq.MemoryMB, "memory-mb", 0, "Memory in MiB")
 	createCmd.Flags().Int64Var(&createReq.RootfsSizeBytes, "rootfs-size", 0, "Rootfs size in bytes")
-	createCmd.Flags().IntVar(&createReq.TimeoutSec, "timeout", 0, "Lifetime timeout in seconds")
+	createCmd.Flags().StringVar(&createReq.TTL, "ttl", "", "Maximum sandbox lifetime (e.g. 1h, 30m)")
+	createCmd.Flags().StringVar(&createIdleTimeout, "idle-timeout", "", "Idle auto-stop timeout (default 5m; 0s disables)")
 	createCmd.Flags().StringArrayVar(&createEnv, "env", nil, "Environment variable k=v (repeatable)")
 	createCmd.Flags().StringArrayVar(&createMeta, "metadata", nil, "Metadata label k=v (repeatable)")
 	createCmd.Flags().BoolVar(&createAllowInternet, "allow-internet", false, "Allow outbound internet access")
@@ -97,7 +101,7 @@ func (a *app) newSandboxCmd() *cobra.Command {
 			return writeListOutput(
 				a, items,
 				func(s api.SandboxInfo) string { return s.ID },
-				[]string{"ID", "ENV", "STATE", "HOST_IP", "INTERNET", "VCPU", "MEM_MB", "CREATED_AT", "EXPIRES_AT"},
+				[]string{"ID", "ENV", "STATE", "HOST_IP", "INTERNET", "VCPU", "MEM_MB", "CREATED_AT", "IDLE_TIMEOUT", "EXPIRES_AT"},
 				func(s api.SandboxInfo) []string {
 					return []string{
 						s.ID,
@@ -108,6 +112,7 @@ func (a *app) newSandboxCmd() *cobra.Command {
 						strconv.Itoa(s.VCPU),
 						strconv.Itoa(s.MemoryMB),
 						formatTime(s.CreatedAt),
+						dash(s.IdleTimeout),
 						formatTime(s.ExpiresAt),
 					}
 				},
@@ -431,29 +436,6 @@ func (a *app) newSandboxCmd() *cobra.Command {
 				return err
 			}),
 		},
-		&cobra.Command{
-			Use:   "timeout <id> <duration-or-sec>",
-			Short: "Update sandbox lifetime timeout",
-			Args:  cobra.ExactArgs(2),
-			RunE: a.exec(func(cmd *cobra.Command, args []string, c *client.Client) error {
-				sec, err := strconv.Atoi(args[1])
-				if err != nil {
-					d, dErr := time.ParseDuration(args[1])
-					if dErr != nil {
-						return usageError("invalid timeout %q: expected seconds or Go duration", args[1])
-					}
-					sec = int(d / time.Second)
-				}
-				if sec <= 0 {
-					return usageError("timeout must be > 0")
-				}
-				sb, err := c.SetSandboxTimeout(cmd.Context(), args[0], sec)
-				if err != nil {
-					return err
-				}
-				return a.printSandbox(sb)
-			}),
-		},
 		networkCmd,
 		execCmd,
 		psCmd,
@@ -507,7 +489,10 @@ func (a *app) printSandbox(sb api.SandboxInfo) error {
 		{"VCPU", strconv.Itoa(sb.VCPU)},
 		{"MEMORY_MB", strconv.Itoa(sb.MemoryMB)},
 		{"ROOTFS_SIZE_BYTES", strconv.FormatInt(sb.RootfsSizeBytes, 10)},
+		{"TTL", dash(sb.TTL)},
+		{"IDLE_TIMEOUT", dash(sb.IdleTimeout)},
 		{"CREATED_AT", formatTime(sb.CreatedAt)},
+		{"LAST_ACTIVE_AT", formatTime(sb.LastActiveAt)},
 		{"EXPIRES_AT", formatTime(sb.ExpiresAt)},
 	}
 	if len(sb.Network.AllowOut) > 0 {

@@ -175,6 +175,21 @@ func TestClientSandboxes(t *testing.T) {
 	mux.HandleFunc("POST /v1/sandboxes/{id}/exec", func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(api.ExecSandboxResponse{ExitCode: 0, Stdout: "ok\n", DurationMs: 5})
 	})
+	mux.HandleFunc("POST /v1/sandboxes/{id}/ssh-keys", func(w http.ResponseWriter, r *http.Request) {
+		var req api.AddSandboxSSHKeyRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.PublicKey == "" {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(api.SandboxSSHKeyInfo{ID: "k-1", Fingerprint: "SHA256:abc", PublicKey: req.PublicKey})
+	})
+	mux.HandleFunc("GET /v1/sandboxes/{id}/ssh-keys", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode([]api.SandboxSSHKeyInfo{{ID: "k-1", Fingerprint: "SHA256:abc", PublicKey: "ssh-ed25519 AAAA"}})
+	})
+	mux.HandleFunc("DELETE /v1/sandboxes/{id}/ssh-keys/{key_id}", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	})
 	mux.HandleFunc("GET /v1/sandboxes/{id}/metrics", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Query().Get("start") != "100" || r.URL.Query().Get("end") != "200" {
 			t.Errorf("unexpected metrics query: %v", r.URL.Query())
@@ -220,6 +235,15 @@ func TestClientSandboxes(t *testing.T) {
 	}
 	if res, err := c.ExecSandbox(ctx, "sb-1", api.ExecSandboxRequest{Cmd: "echo ok"}); err != nil || res.Stdout != "ok\n" {
 		t.Fatalf("ExecSandbox = %+v, err=%v", res, err)
+	}
+	if key, err := c.AddSandboxSSHKey(ctx, "sb-1", "ssh-ed25519 AAAA"); err != nil || key.ID != "k-1" {
+		t.Fatalf("AddSandboxSSHKey = %+v, err=%v", key, err)
+	}
+	if keys, err := c.ListSandboxSSHKeys(ctx, "sb-1"); err != nil || len(keys) != 1 || keys[0].ID != "k-1" {
+		t.Fatalf("ListSandboxSSHKeys = %+v, err=%v", keys, err)
+	}
+	if err := c.DeleteSandboxSSHKey(ctx, "sb-1", "k-1"); err != nil {
+		t.Fatalf("DeleteSandboxSSHKey: %v", err)
 	}
 	if pts, err := c.SandboxMetrics(ctx, "sb-1", 100, 200); err != nil || len(pts) != 1 || pts[0].TimestampUnix != 150 {
 		t.Fatalf("SandboxMetrics = %+v, err=%v", pts, err)

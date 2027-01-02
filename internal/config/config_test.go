@@ -150,6 +150,8 @@ sandbox:
 			"BOWL_SANDBOX_BUILD_TIMEOUT":             "20m",
 			"BOWL_SANDBOX_NETWORK_HOST_CIDR":         "10.31.0.0/16",
 			"BOWL_SANDBOX_NETWORK_MANAGE_DOCKER_FWD": "false",
+			"BOWL_SANDBOX_SSH_LISTEN_ADDR":           ":2222",
+			"BOWL_SANDBOX_SSH_HOST_KEY_PATH":         "/etc/bowl/ssh_host_key",
 		}),
 	})
 	if err != nil {
@@ -168,7 +170,9 @@ sandbox:
 		cfg.Sandbox.Network.VrtCIDR != "10.22.0.0/16" ||
 		!reflect.DeepEqual(cfg.Sandbox.Network.GlobalDenyOut, []string{"169.254.0.0/16"}) ||
 		!reflect.DeepEqual(cfg.Sandbox.Network.DNSUpstreams, []string{"1.1.1.1:53"}) ||
-		cfg.Sandbox.Network.ManageDockerFwd {
+		cfg.Sandbox.Network.ManageDockerFwd ||
+		cfg.Sandbox.SSH.ListenAddr != ":2222" ||
+		cfg.Sandbox.SSH.HostKeyPath != "/etc/bowl/ssh_host_key" {
 		t.Fatalf("unexpected sandbox config: %+v", cfg.Sandbox)
 	}
 }

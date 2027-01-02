@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -404,6 +405,84 @@ func (a *app) newSandboxCmd() *cobra.Command {
 	networkCmd.Flags().StringSliceVar(&netAllowOut, "allow-out", nil, "Allowed outbound CIDR, domain, or host:port:tcp|udp (repeatable/comma-separated)")
 	networkCmd.Flags().StringSliceVar(&netDenyOut, "deny-out", nil, "Denied outbound IPv4/CIDR (repeatable/comma-separated)")
 
+	sshKeyCmd := &cobra.Command{
+		Use:   "ssh-key",
+		Short: "Manage authorized SSH public keys for a sandbox",
+	}
+	var sshKeyFile string
+	sshKeyAddCmd := &cobra.Command{
+		Use:   "add <sandbox-id> [public-key]",
+		Short: "Authorize an SSH public key for a sandbox",
+		Args:  cobra.RangeArgs(1, 2),
+		RunE: a.exec(func(cmd *cobra.Command, args []string, c *client.Client) error {
+			var pubKey string
+			switch {
+			case sshKeyFile != "" && len(args) == 2:
+				return usageError("specify either [public-key] or --file")
+			case sshKeyFile != "":
+				raw, err := os.ReadFile(sshKeyFile)
+				if err != nil {
+					return err
+				}
+				pubKey = strings.TrimSpace(string(raw))
+			case len(args) == 2:
+				pubKey = args[1]
+			default:
+				return usageError("public-key argument or --file is required")
+			}
+			key, err := c.AddSandboxSSHKey(cmd.Context(), args[0], pubKey)
+			if err != nil {
+				return err
+			}
+			return a.writeKV(key, key.ID, [][2]string{
+				{"ID", key.ID},
+				{"FINGERPRINT", key.Fingerprint},
+				{"PUBLIC_KEY", key.PublicKey},
+				{"CREATED_AT", formatTime(key.CreatedAt)},
+			})
+		}),
+	}
+	sshKeyAddCmd.Flags().StringVarP(&sshKeyFile, "file", "f", "", "Read SSH public key from file")
+	sshKeyCmd.AddCommand(
+		sshKeyAddCmd,
+		&cobra.Command{
+			Use:     "ls <sandbox-id>",
+			Aliases: []string{"list"},
+			Short:   "List authorized SSH public keys for a sandbox",
+			Args:    cobra.ExactArgs(1),
+			RunE: a.exec(func(cmd *cobra.Command, args []string, c *client.Client) error {
+				keys, err := c.ListSandboxSSHKeys(cmd.Context(), args[0])
+				if err != nil {
+					return err
+				}
+				return writeListOutput(
+					a, keys,
+					func(k api.SandboxSSHKeyInfo) string { return k.ID },
+					[]string{"ID", "FINGERPRINT", "CREATED_AT"},
+					func(k api.SandboxSSHKeyInfo) []string {
+						return []string{k.ID, k.Fingerprint, formatTime(k.CreatedAt)}
+					},
+				)
+			}),
+		},
+		&cobra.Command{
+			Use:     "rm <sandbox-id> <key-id>",
+			Aliases: []string{"remove", "delete"},
+			Short:   "Revoke an authorized SSH public key from a sandbox",
+			Args:    cobra.ExactArgs(2),
+			RunE: a.exec(func(cmd *cobra.Command, args []string, c *client.Client) error {
+				if err := c.DeleteSandboxSSHKey(cmd.Context(), args[0], args[1]); err != nil {
+					return err
+				}
+				if a.jsonOut {
+					return writeJSON(a.deps.stdout, map[string]any{"deleted": true, "id": args[1]})
+				}
+				_, err := fmt.Fprintln(a.deps.stdout, args[1])
+				return err
+			}),
+		},
+	)
+
 	cmd.AddCommand(
 		createCmd,
 		lsCmd,
@@ -437,6 +516,7 @@ func (a *app) newSandboxCmd() *cobra.Command {
 			}),
 		},
 		networkCmd,
+		sshKeyCmd,
 		execCmd,
 		psCmd,
 		attachCmd,
@@ -500,6 +580,9 @@ func (a *app) printSandbox(sb api.SandboxInfo) error {
 	}
 	if len(sb.Network.DenyOut) > 0 {
 		rows = append(rows, [2]string{"DENY_OUT", strings.Join(sb.Network.DenyOut, ",")})
+	}
+	if sb.AccessToken != "" {
+		rows = append(rows, [2]string{"ACCESS_TOKEN", sb.AccessToken})
 	}
 	if sb.ErrorReason != "" {
 		rows = append(rows, [2]string{"ERROR_REASON", sb.ErrorReason})

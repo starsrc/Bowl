@@ -434,6 +434,15 @@ func TestSandboxCommands(t *testing.T) {
 	mux.HandleFunc("POST /v1/sandboxes/{id}/exec", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSONResp(w, http.StatusOK, api.ExecSandboxResponse{ExitCode: 0, Stdout: "hello\n", DurationMs: 4})
 	})
+	mux.HandleFunc("POST /v1/sandboxes/{id}/ssh-keys", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSONResp(w, http.StatusCreated, api.SandboxSSHKeyInfo{ID: "k-1", Fingerprint: "SHA256:abc", PublicKey: "ssh-ed25519 AAAA", CreatedAt: now})
+	})
+	mux.HandleFunc("GET /v1/sandboxes/{id}/ssh-keys", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSONResp(w, http.StatusOK, []api.SandboxSSHKeyInfo{{ID: "k-1", Fingerprint: "SHA256:abc", PublicKey: "ssh-ed25519 AAAA", CreatedAt: now}})
+	})
+	mux.HandleFunc("DELETE /v1/sandboxes/{id}/ssh-keys/{key_id}", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	})
 	mux.HandleFunc("GET /v1/sandboxes/{id}/metrics", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSONResp(w, http.StatusOK, []api.SandboxMetricPoint{point})
 	})
@@ -452,6 +461,9 @@ func TestSandboxCommands(t *testing.T) {
 		{"sandbox", "ls", "--state", "running", "--env", "py-agent", "--metadata", "team=core"},
 		{"sandbox", "get", "sb-1"},
 		{"sandbox", "network", "sb-1", "--allow-internet=false", "--allow-out", "api.github.com:443:tcp"},
+		{"sandbox", "ssh-key", "add", "sb-1", "ssh-ed25519 AAAA"},
+		{"sandbox", "ssh-key", "ls", "sb-1"},
+		{"sandbox", "ssh-key", "rm", "sb-1", "k-1"},
 		{"sandbox", "metrics", "sb-1", "--start", "100", "--end", "200"},
 		{"sandbox", "metrics", "--ids", "sb-1"},
 		{"sandbox", "rm", "sb-1"},

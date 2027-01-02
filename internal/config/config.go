@@ -80,6 +80,12 @@ type SandboxConfig struct {
 	MaxTTL                 time.Duration        `yaml:"max_ttl"`
 	BuildTimeout           time.Duration        `yaml:"build_timeout"`
 	Network                SandboxNetworkConfig `yaml:"network"`
+	SSH                    SandboxSSHConfig     `yaml:"ssh"`
+}
+
+type SandboxSSHConfig struct {
+	ListenAddr  string `yaml:"listen_addr"`
+	HostKeyPath string `yaml:"host_key_path"`
 }
 
 type SandboxNetworkConfig struct {
@@ -209,6 +215,8 @@ func Load(opts LoadOptions) (Config, error) {
 		{"BOWL_SANDBOX_AGENT_LAYER_REF", &cfg.Sandbox.AgentLayerRef},
 		{"BOWL_SANDBOX_NETWORK_HOST_CIDR", &cfg.Sandbox.Network.HostCIDR},
 		{"BOWL_SANDBOX_NETWORK_VRT_CIDR", &cfg.Sandbox.Network.VrtCIDR},
+		{"BOWL_SANDBOX_SSH_LISTEN_ADDR", &cfg.Sandbox.SSH.ListenAddr},
+		{"BOWL_SANDBOX_SSH_HOST_KEY_PATH", &cfg.Sandbox.SSH.HostKeyPath},
 		{"BOWL_LOG_LEVEL", &cfg.Logging.Level},
 		{"BOWL_LOG_FORMAT", &cfg.Logging.Format},
 		{"BOWL_ADMIN_ADDR", &cfg.Observability.AdminAddr},

@@ -1,7 +1,10 @@
 package sandbox
 
 import (
+	"bytes"
 	"context"
+	"crypto/rand"
+	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -18,6 +21,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"golang.org/x/crypto/ssh"
 
 	"github.com/starsrc/bowl/internal/env"
 	"github.com/starsrc/bowl/internal/layer"
@@ -84,9 +88,17 @@ type Sandbox struct {
 	Spec         CreateSpec
 	Network      sbnet.Policy
 	HostIP       string
+	AccessToken  string
 	CreatedAt    time.Time
 	LastActiveAt time.Time
 	ExpiresAt    time.Time
+}
+
+type SSHKey struct {
+	ID          string
+	Fingerprint string
+	PublicKey   string
+	CreatedAt   time.Time
 }
 
 type ListFilter struct {
@@ -126,11 +138,14 @@ type sandboxHandle struct {
 	runDir      string
 	ring        *metricRing
 
+	mu           sync.Mutex
 	netMu        sync.Mutex
 	expiresAt    time.Time
 	idleTimeout  time.Duration
 	lastActiveNs atomic.Int64
 	inFlightOps  atomic.Int32
+	accessToken  string
+	sshKeys      map[string][]byte
 	stopping     atomic.Bool
 	cleanupOnce  sync.Once
 }
@@ -240,6 +255,11 @@ func (s *Store) Create(ctx context.Context, spec CreateSpec) (Sandbox, error) {
 	}
 	u := uuid.New()
 	id := hex.EncodeToString(u[:8])
+	var tokenBuf [32]byte
+	if _, err := rand.Read(tokenBuf[:]); err != nil {
+		return Sandbox{}, fmt.Errorf("sandbox: generate access token: %w", err)
+	}
+	accessToken := hex.EncodeToString(tokenBuf[:])
 	if spec.VCPU == 0 {
 		spec.VCPU = s.opts.DefaultVCPU
 	} else if spec.VCPU < 0 {
@@ -411,6 +431,7 @@ func (s *Store) Create(ctx context.Context, spec CreateSpec) (Sandbox, error) {
 			HostIp:          sbNet.Slot.HostIP.String(),
 			TtlNs:           int64(spec.TTL),
 			IdleTimeoutNs:   int64(idleTimeout),
+			AccessToken:     accessToken,
 		})
 		if txErr != nil {
 			return txErr
@@ -583,6 +604,8 @@ func (s *Store) Create(ctx context.Context, spec CreateSpec) (Sandbox, error) {
 		ring:        ring,
 		expiresAt:   expiresAt,
 		idleTimeout: idleTimeout,
+		accessToken: accessToken,
+		sshKeys:     make(map[string][]byte),
 	}
 	h.lastActiveNs.Store(lastActive.UnixNano())
 
@@ -881,6 +904,136 @@ func (s *Store) ResizePTY(ctx context.Context, id string, pid int, req agentprot
 	return mapAgentErr(h.agentClient.ResizePTY(ctx, pid, req))
 }
 
+func (s *Store) AddSSHKey(ctx context.Context, sandboxID, publicKey string) (SSHKey, error) {
+	pubKey, _, _, _, err := ssh.ParseAuthorizedKey([]byte(publicKey))
+	if err != nil {
+		return SSHKey{}, fmt.Errorf("%w: invalid ssh public key: %w", ErrInvalidInput, err)
+	}
+	s.mu.RLock()
+	h, ok := s.active[sandboxID]
+	s.mu.RUnlock()
+	if !ok {
+		if _, err := s.Get(ctx, sandboxID); err != nil {
+			return SSHKey{}, err
+		}
+		return SSHKey{}, ErrNotRunning
+	}
+	if h.stopping.Load() {
+		return SSHKey{}, ErrNotRunning
+	}
+
+	fp := ssh.FingerprintSHA256(pubKey)
+	canonical := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(pubKey)))
+	u := uuid.New()
+	keyID := hex.EncodeToString(u[:8])
+	row, err := sqlcgen.New(s.opts.DB).UpsertSSHKey(ctx, sqlcgen.UpsertSSHKeyParams{
+		ID:          keyID,
+		SandboxID:   sandboxID,
+		Fingerprint: fp,
+		PublicKey:   canonical,
+		CreatedAtNs: time.Now().UTC().UnixNano(),
+	})
+	if err != nil {
+		return SSHKey{}, err
+	}
+	h.mu.Lock()
+	h.sshKeys[row.ID] = pubKey.Marshal()
+	h.mu.Unlock()
+	return SSHKey{
+		ID:          row.ID,
+		Fingerprint: row.Fingerprint,
+		PublicKey:   row.PublicKey,
+		CreatedAt:   time.Unix(0, row.CreatedAtNs).UTC(),
+	}, nil
+}
+
+func (s *Store) ListSSHKeys(ctx context.Context, sandboxID string) ([]SSHKey, error) {
+	if _, err := s.Get(ctx, sandboxID); err != nil {
+		return nil, err
+	}
+	rows, err := sqlcgen.New(s.opts.DB).ListSSHKeys(ctx, sandboxID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]SSHKey, len(rows))
+	for i, row := range rows {
+		out[i] = SSHKey{
+			ID:          row.ID,
+			Fingerprint: row.Fingerprint,
+			PublicKey:   row.PublicKey,
+			CreatedAt:   time.Unix(0, row.CreatedAtNs).UTC(),
+		}
+	}
+	return out, nil
+}
+
+func (s *Store) DeleteSSHKey(ctx context.Context, sandboxID, keyID string) error {
+	if _, err := s.Get(ctx, sandboxID); err != nil {
+		return err
+	}
+	affected, err := sqlcgen.New(s.opts.DB).DeleteSSHKey(ctx, sqlcgen.DeleteSSHKeyParams{
+		SandboxID: sandboxID,
+		ID:        keyID,
+	})
+	if err != nil {
+		return err
+	}
+	if affected == 0 {
+		return ErrNotFound
+	}
+	s.mu.RLock()
+	h, ok := s.active[sandboxID]
+	s.mu.RUnlock()
+	if ok {
+		h.mu.Lock()
+		delete(h.sshKeys, keyID)
+		h.mu.Unlock()
+	}
+	return nil
+}
+
+func (s *Store) AuthorizeSSHPublicKey(sandboxID string, key ssh.PublicKey) bool {
+	s.mu.RLock()
+	h, ok := s.active[sandboxID]
+	s.mu.RUnlock()
+	if !ok || h.stopping.Load() {
+		return false
+	}
+	wire := key.Marshal()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, want := range h.sshKeys {
+		if bytes.Equal(want, wire) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Store) AuthorizeSSHToken(sandboxID, token string) bool {
+	if token == "" {
+		return false
+	}
+	s.mu.RLock()
+	h, ok := s.active[sandboxID]
+	s.mu.RUnlock()
+	if !ok || h.stopping.Load() {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(h.accessToken), []byte(token)) == 1
+}
+
+func (s *Store) AgentClient(sandboxID string) (*agentproto.Client, error) {
+	s.mu.RLock()
+	h, ok := s.active[sandboxID]
+	s.mu.RUnlock()
+	if !ok || h.stopping.Load() {
+		return nil, ErrNotRunning
+	}
+	h.lastActiveNs.Store(time.Now().UTC().UnixNano())
+	return h.agentClient, nil
+}
+
 func (s *Store) Kill(ctx context.Context, id string) error {
 	s.mu.Lock()
 	h, ok := s.active[id]
@@ -1028,9 +1181,10 @@ func sandboxFromRow(row sqlcgen.SandboxInstance) (Sandbox, error) {
 			Env:             envMap,
 			Metadata:        metaMap,
 		},
-		Network:   netPolicy,
-		HostIP:    row.HostIp,
-		CreatedAt: time.Unix(0, row.CreatedAtNs).UTC(),
-		ExpiresAt: expiresAt,
+		Network:     netPolicy,
+		HostIP:      row.HostIp,
+		AccessToken: row.AccessToken,
+		CreatedAt:   time.Unix(0, row.CreatedAtNs).UTC(),
+		ExpiresAt:   expiresAt,
 	}, nil
 }

@@ -162,6 +162,22 @@ func (c *Client) ResizePTY(ctx context.Context, id string, pid int, cols, rows u
 	}, nil)
 }
 
+func (c *Client) AddSandboxSSHKey(ctx context.Context, id, publicKey string) (api.SandboxSSHKeyInfo, error) {
+	var out api.SandboxSSHKeyInfo
+	err := c.doJSON(ctx, http.MethodPost, "/v1/sandboxes/"+url.PathEscape(id)+"/ssh-keys", nil, "", api.AddSandboxSSHKeyRequest{PublicKey: publicKey}, &out)
+	return out, err
+}
+
+func (c *Client) ListSandboxSSHKeys(ctx context.Context, id string) ([]api.SandboxSSHKeyInfo, error) {
+	var out []api.SandboxSSHKeyInfo
+	err := c.doJSON(ctx, http.MethodGet, "/v1/sandboxes/"+url.PathEscape(id)+"/ssh-keys", nil, "", nil, &out)
+	return out, err
+}
+
+func (c *Client) DeleteSandboxSSHKey(ctx context.Context, id, keyID string) error {
+	return c.doJSON(ctx, http.MethodDelete, "/v1/sandboxes/"+url.PathEscape(id)+"/ssh-keys/"+url.PathEscape(keyID), nil, "", nil, nil)
+}
+
 func (c *Client) doCommandStream(ctx context.Context, path string, reqBody any, onEvent func(api.CommandEvent) error) error {
 	var body io.Reader
 	if reqBody != nil {

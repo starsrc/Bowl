@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/http"
@@ -17,6 +18,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/pkg/sftp"
 	"github.com/starsrc/bowl/internal/sandbox/agentproto"
 	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
@@ -74,6 +76,20 @@ type vsockConn struct {
 
 func (c *vsockConn) LocalAddr() net.Addr  { return c.local }
 func (c *vsockConn) RemoteAddr() net.Addr { return c.remote }
+
+func (c *vsockConn) CloseWrite() error {
+	rc, err := c.SyscallConn()
+	if err != nil {
+		return err
+	}
+	var shutErr error
+	if err := rc.Control(func(fd uintptr) {
+		shutErr = unix.Shutdown(int(fd), unix.SHUT_WR)
+	}); err != nil {
+		return err
+	}
+	return shutErr
+}
 
 type vsockListener struct {
 	file *os.File
@@ -251,7 +267,35 @@ func (b *buildEnv) cleanup() error {
 	return nil
 }
 
+type stdioRWC struct {
+	r io.ReadCloser
+	w io.WriteCloser
+}
+
+func (s *stdioRWC) Read(p []byte) (int, error)  { return s.r.Read(p) }
+func (s *stdioRWC) Write(p []byte) (int, error) { return s.w.Write(p) }
+func (s *stdioRWC) Close() error                { return errors.Join(s.w.Close(), s.r.Close()) }
+
+func runSFTPSubprocess() error {
+	srv, err := sftp.NewServer(&stdioRWC{r: os.Stdin, w: os.Stdout})
+	if err != nil {
+		return err
+	}
+	defer srv.Close()
+	if err := srv.Serve(); err != nil && !errors.Is(err, io.EOF) {
+		return err
+	}
+	return nil
+}
+
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "--sftp-server" {
+		if err := runSFTPSubprocess(); err != nil {
+			log.Fatalf("bowl-agent: sftp-server: %v", err)
+		}
+		return
+	}
+
 	mounts := []struct {
 		target string
 		fstype string

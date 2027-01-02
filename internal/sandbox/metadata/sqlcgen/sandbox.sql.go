@@ -9,11 +9,29 @@ import (
 	"context"
 )
 
+const deleteSSHKey = `-- name: DeleteSSHKey :execrows
+DELETE FROM sandbox.ssh_keys
+WHERE sandbox_id = $1 AND id = $2
+`
+
+type DeleteSSHKeyParams struct {
+	SandboxID string
+	ID        string
+}
+
+func (q *Queries) DeleteSSHKey(ctx context.Context, arg DeleteSSHKeyParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteSSHKey, arg.SandboxID, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const getIdempotentInstance = `-- name: GetIdempotentInstance :one
 SELECT i.id, i.env_name, i.env_version, i.state, i.error_reason,
        i.vcpu, i.memory_mb, i.rootfs_size_bytes, i.env_json, i.metadata_json,
        i.created_at_ns, i.expires_at_ns, i.stopped_at_ns, i.network_json, i.host_ip,
-       i.ttl_ns, i.idle_timeout_ns
+       i.ttl_ns, i.idle_timeout_ns, i.access_token
 FROM sandbox.idempotency_keys k
 JOIN sandbox.instances i ON i.id = k.sandbox_id
 WHERE k.idempotency_key = $1
@@ -46,6 +64,7 @@ func (q *Queries) GetIdempotentInstance(ctx context.Context, arg GetIdempotentIn
 		&i.HostIp,
 		&i.TtlNs,
 		&i.IdleTimeoutNs,
+		&i.AccessToken,
 	)
 	return i, err
 }
@@ -54,7 +73,7 @@ const getInstance = `-- name: GetInstance :one
 SELECT id, env_name, env_version, state, error_reason,
        vcpu, memory_mb, rootfs_size_bytes, env_json, metadata_json,
        created_at_ns, expires_at_ns, stopped_at_ns, network_json, host_ip,
-       ttl_ns, idle_timeout_ns
+       ttl_ns, idle_timeout_ns, access_token
 FROM sandbox.instances
 WHERE id = $1
 `
@@ -80,6 +99,7 @@ func (q *Queries) GetInstance(ctx context.Context, id string) (SandboxInstance, 
 		&i.HostIp,
 		&i.TtlNs,
 		&i.IdleTimeoutNs,
+		&i.AccessToken,
 	)
 	return i, err
 }
@@ -124,17 +144,18 @@ INSERT INTO sandbox.instances (
     network_json,
     host_ip,
     ttl_ns,
-    idle_timeout_ns
+    idle_timeout_ns,
+    access_token
 ) VALUES (
     $1, $2, $3, $4, $5,
     $6, $7, $8, $9, $10,
     $11, $12, $13, $14, $15,
-    $16, $17
+    $16, $17, $18
 )
 RETURNING id, env_name, env_version, state, error_reason,
           vcpu, memory_mb, rootfs_size_bytes, env_json, metadata_json,
           created_at_ns, expires_at_ns, stopped_at_ns, network_json, host_ip,
-          ttl_ns, idle_timeout_ns
+          ttl_ns, idle_timeout_ns, access_token
 `
 
 type InsertInstanceParams struct {
@@ -155,6 +176,7 @@ type InsertInstanceParams struct {
 	HostIp          string
 	TtlNs           int64
 	IdleTimeoutNs   int64
+	AccessToken     string
 }
 
 func (q *Queries) InsertInstance(ctx context.Context, arg InsertInstanceParams) (SandboxInstance, error) {
@@ -176,6 +198,7 @@ func (q *Queries) InsertInstance(ctx context.Context, arg InsertInstanceParams) 
 		arg.HostIp,
 		arg.TtlNs,
 		arg.IdleTimeoutNs,
+		arg.AccessToken,
 	)
 	var i SandboxInstance
 	err := row.Scan(
@@ -196,6 +219,7 @@ func (q *Queries) InsertInstance(ctx context.Context, arg InsertInstanceParams) 
 		&i.HostIp,
 		&i.TtlNs,
 		&i.IdleTimeoutNs,
+		&i.AccessToken,
 	)
 	return i, err
 }
@@ -204,7 +228,7 @@ const listInstances = `-- name: ListInstances :many
 SELECT id, env_name, env_version, state, error_reason,
        vcpu, memory_mb, rootfs_size_bytes, env_json, metadata_json,
        created_at_ns, expires_at_ns, stopped_at_ns, network_json, host_ip,
-       ttl_ns, idle_timeout_ns
+       ttl_ns, idle_timeout_ns, access_token
 FROM sandbox.instances
 WHERE (cardinality($1::TEXT[]) = 0 OR state = ANY($1::TEXT[]))
   AND ($2::TEXT = '' OR env_name = $2)
@@ -245,6 +269,40 @@ func (q *Queries) ListInstances(ctx context.Context, arg ListInstancesParams) ([
 			&i.HostIp,
 			&i.TtlNs,
 			&i.IdleTimeoutNs,
+			&i.AccessToken,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listSSHKeys = `-- name: ListSSHKeys :many
+SELECT id, sandbox_id, fingerprint, public_key, created_at_ns
+FROM sandbox.ssh_keys
+WHERE sandbox_id = $1
+ORDER BY created_at_ns ASC, id ASC
+`
+
+func (q *Queries) ListSSHKeys(ctx context.Context, sandboxID string) ([]SandboxSshKey, error) {
+	rows, err := q.db.Query(ctx, listSSHKeys, sandboxID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []SandboxSshKey{}
+	for rows.Next() {
+		var i SandboxSshKey
+		if err := rows.Scan(
+			&i.ID,
+			&i.SandboxID,
+			&i.Fingerprint,
+			&i.PublicKey,
+			&i.CreatedAtNs,
 		); err != nil {
 			return nil, err
 		}
@@ -277,7 +335,7 @@ WHERE id = $1
 RETURNING id, env_name, env_version, state, error_reason,
           vcpu, memory_mb, rootfs_size_bytes, env_json, metadata_json,
           created_at_ns, expires_at_ns, stopped_at_ns, network_json, host_ip,
-          ttl_ns, idle_timeout_ns
+          ttl_ns, idle_timeout_ns, access_token
 `
 
 type UpdateInstanceNetworkParams struct {
@@ -306,6 +364,7 @@ func (q *Queries) UpdateInstanceNetwork(ctx context.Context, arg UpdateInstanceN
 		&i.HostIp,
 		&i.TtlNs,
 		&i.IdleTimeoutNs,
+		&i.AccessToken,
 	)
 	return i, err
 }
@@ -363,4 +422,39 @@ func (q *Queries) UpsertIdempotencyKey(ctx context.Context, arg UpsertIdempotenc
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const upsertSSHKey = `-- name: UpsertSSHKey :one
+INSERT INTO sandbox.ssh_keys (id, sandbox_id, fingerprint, public_key, created_at_ns)
+VALUES ($1, $2, $3, $4, $5)
+ON CONFLICT (sandbox_id, fingerprint) DO UPDATE
+SET public_key = EXCLUDED.public_key
+RETURNING id, sandbox_id, fingerprint, public_key, created_at_ns
+`
+
+type UpsertSSHKeyParams struct {
+	ID          string
+	SandboxID   string
+	Fingerprint string
+	PublicKey   string
+	CreatedAtNs int64
+}
+
+func (q *Queries) UpsertSSHKey(ctx context.Context, arg UpsertSSHKeyParams) (SandboxSshKey, error) {
+	row := q.db.QueryRow(ctx, upsertSSHKey,
+		arg.ID,
+		arg.SandboxID,
+		arg.Fingerprint,
+		arg.PublicKey,
+		arg.CreatedAtNs,
+	)
+	var i SandboxSshKey
+	err := row.Scan(
+		&i.ID,
+		&i.SandboxID,
+		&i.Fingerprint,
+		&i.PublicKey,
+		&i.CreatedAtNs,
+	)
+	return i, err
 }

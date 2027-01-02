@@ -16,13 +16,13 @@ import (
 )
 
 type Client struct {
+	dial       func(context.Context) (net.Conn, error)
 	httpClient *http.Client
-	dialVsock  func(ctx context.Context) (net.Conn, error)
 }
 
 func NewClient(vsockUDSPath string) *Client {
 	dialer := &net.Dialer{}
-	dialVsock := func(ctx context.Context) (net.Conn, error) {
+	return NewClientWithDialer(func(ctx context.Context) (net.Conn, error) {
 		conn, err := dialer.DialContext(ctx, "unix", vsockUDSPath)
 		if err != nil {
 			return nil, fmt.Errorf("agentproto: dial vsock uds: %w", err)
@@ -52,15 +52,18 @@ func NewClient(vsockUDSPath string) *Client {
 			return nil, fmt.Errorf("agentproto: vsock connect rejected: %q", string(line))
 		}
 		return conn, nil
-	}
+	})
+}
+
+func NewClientWithDialer(dial func(context.Context) (net.Conn, error)) *Client {
 	tr := &http.Transport{
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			return dialVsock(ctx)
+			return dial(ctx)
 		},
 	}
 	return &Client{
+		dial:       dial,
 		httpClient: &http.Client{Transport: tr},
-		dialVsock:  dialVsock,
 	}
 }
 
@@ -111,7 +114,7 @@ func (c *Client) CreatePTY(ctx context.Context, req PTYRequest) (ProcessInfo, er
 }
 
 func (c *Client) AttachPTY(ctx context.Context, pid int) (net.Conn, error) {
-	conn, err := c.dialVsock(ctx)
+	conn, err := c.dial(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -139,7 +142,7 @@ func (c *Client) AttachPTY(ctx context.Context, pid int) (net.Conn, error) {
 		_ = conn.Close()
 		return nil, statusError(http.MethodGet, path, resp.StatusCode, string(msg))
 	}
-	return &bufferedConn{Conn: conn, r: br}, nil
+	return &bufferedConn{Conn: conn, br: br}, nil
 }
 
 func (c *Client) ResizePTY(ctx context.Context, pid int, req PTYResizeRequest) error {
@@ -156,9 +159,81 @@ func (c *Client) Shutdown(ctx context.Context) error {
 	return c.do(ctx, http.MethodPost, "/shutdown", nil, nil)
 }
 
+func (c *Client) OpenSession(ctx context.Context, req SessionRequest) (net.Conn, error) {
+	return c.openStream(ctx, "/ssh/session", req)
+}
+
+func (c *Client) OpenSFTP(ctx context.Context, req SFTPRequest) (net.Conn, error) {
+	return c.openStream(ctx, "/ssh/sftp", req)
+}
+
+func (c *Client) DialLoopback(ctx context.Context, port uint16) (net.Conn, error) {
+	return c.openStream(ctx, "/ssh/dial", DialRequest{Port: port})
+}
+
 func (c *Client) Close() error {
 	c.httpClient.CloseIdleConnections()
 	return nil
+}
+
+type bufferedConn struct {
+	net.Conn
+	br *bufio.Reader
+}
+
+func (c *bufferedConn) Read(p []byte) (int, error) {
+	return c.br.Read(p)
+}
+
+func (c *bufferedConn) CloseWrite() error {
+	if cw, ok := c.Conn.(interface{ CloseWrite() error }); ok {
+		return cw.CloseWrite()
+	}
+	return nil
+}
+
+func (c *Client) openStream(ctx context.Context, path string, in any) (net.Conn, error) {
+	raw, err := json.Marshal(in)
+	if err != nil {
+		return nil, err
+	}
+	conn, err := c.dial(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if dl, ok := ctx.Deadline(); ok {
+		_ = conn.SetDeadline(dl)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://vsock"+path, bytes.NewReader(raw))
+	if err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+	req.ContentLength = int64(len(raw))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Connection", "Upgrade")
+	req.Header.Set("Upgrade", StreamUpgradeProtocol)
+	if err := req.Write(conn); err != nil {
+		_ = conn.Close()
+		return nil, fmt.Errorf("agentproto: write upgrade %s: %w", path, err)
+	}
+	br := bufio.NewReader(conn)
+	resp, err := http.ReadResponse(br, req)
+	if err != nil {
+		_ = conn.Close()
+		return nil, fmt.Errorf("agentproto: read upgrade %s: %w", path, err)
+	}
+	if resp.StatusCode != http.StatusSwitchingProtocols {
+		msg, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		_ = conn.Close()
+		return nil, fmt.Errorf("agentproto: POST %s: status %d: %s", path, resp.StatusCode, strings.TrimSpace(string(msg)))
+	}
+	_ = conn.SetDeadline(time.Time{})
+	if br.Buffered() > 0 {
+		return &bufferedConn{Conn: conn, br: br}, nil
+	}
+	return conn, nil
 }
 
 func (c *Client) do(ctx context.Context, method, path string, in, out any) error {
@@ -220,13 +295,4 @@ func statusError(method, path string, status int, msg string) error {
 	default:
 		return fmt.Errorf("agentproto: %s %s: status %d: %s", method, path, status, text)
 	}
-}
-
-type bufferedConn struct {
-	net.Conn
-	r *bufio.Reader
-}
-
-func (c *bufferedConn) Read(p []byte) (int, error) {
-	return c.r.Read(p)
 }

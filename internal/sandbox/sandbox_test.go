@@ -2,6 +2,8 @@ package sandbox
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"encoding/json"
 	"net"
 	"net/http"
@@ -15,6 +17,7 @@ import (
 	"github.com/starsrc/bowl/internal/sandbox/agentproto"
 	sbnet "github.com/starsrc/bowl/internal/sandbox/net"
 	"github.com/starsrc/bowl/pkg/obs"
+	"golang.org/x/crypto/ssh"
 )
 
 func TestMetricsRingAndExport(t *testing.T) {
@@ -347,3 +350,33 @@ func (l *singleConnListener) Accept() (net.Conn, error) {
 
 func (l *singleConnListener) Close() error   { return nil }
 func (l *singleConnListener) Addr() net.Addr { return l.conn.LocalAddr() }
+
+func TestStoreSSHAuth(t *testing.T) {
+	pub, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	sshPub, err := ssh.NewPublicKey(pub)
+	if err != nil {
+		t.Fatalf("NewPublicKey: %v", err)
+	}
+	pub2, _, _ := ed25519.GenerateKey(rand.Reader)
+	sshPub2, _ := ssh.NewPublicKey(pub2)
+
+	s := &Store{
+		active: map[string]*sandboxHandle{
+			"sb-1": {
+				id:          "sb-1",
+				accessToken: "secret-token",
+				sshKeys:     map[string][]byte{"k-1": sshPub.Marshal()},
+			},
+		},
+	}
+
+	if !s.AuthorizeSSHPublicKey("sb-1", sshPub) || s.AuthorizeSSHPublicKey("sb-1", sshPub2) || s.AuthorizeSSHPublicKey("missing", sshPub) {
+		t.Fatalf("unexpected public key auth result")
+	}
+	if !s.AuthorizeSSHToken("sb-1", "secret-token") || s.AuthorizeSSHToken("sb-1", "wrong") || s.AuthorizeSSHToken("missing", "secret-token") {
+		t.Fatalf("unexpected token auth result")
+	}
+}

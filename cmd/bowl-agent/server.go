@@ -43,6 +43,7 @@ type agent struct {
 	workloadCgroupFD int
 	reaper           *childReaper
 	setClock         func(int64) error
+	setHostname      func(string) error
 	configureNet     func(*agentproto.GuestNetConfig) error
 	shutdownOnce     sync.Once
 	shutdownCh       chan struct{}
@@ -59,6 +60,7 @@ func newAgent() *agent {
 		resolvConfPath:   "/etc/resolv.conf",
 		workloadCgroupFD: -1,
 		setClock:         platformSetClock,
+		setHostname:      platformSetHostname,
 		configureNet:     platformConfigureNet,
 		shutdownCh:       make(chan struct{}),
 		procs:            make(map[int]*managedProc),
@@ -91,6 +93,12 @@ func (a *agent) handleInit(w http.ResponseWriter, r *http.Request) {
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
+	}
+	if req.SandboxID != "" {
+		if err := a.setHostname(req.SandboxID); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
 	}
 	if req.UnixTimeNano > 0 {
 		if err := a.setClock(req.UnixTimeNano); err != nil {
@@ -126,10 +134,18 @@ func (a *agent) handleInit(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	defEnv := req.Env
+	if req.SandboxID != "" {
+		defEnv = make(map[string]string, len(req.Env)+1)
+		defEnv["BOWL_SANDBOX_ID"] = req.SandboxID
+		maps.Copy(defEnv, req.Env)
+	}
 	a.mu.Lock()
-	a.defaultEnv = req.Env
+	a.defaultEnv = defEnv
 	a.defaultWorkdir = req.Workdir
 	a.defaultUser = req.User
+	a.prevCPUTotal = 0
+	a.prevCPUIdle = 0
 	a.mu.Unlock()
 	w.WriteHeader(http.StatusOK)
 }

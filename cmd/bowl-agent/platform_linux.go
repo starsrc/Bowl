@@ -29,6 +29,10 @@ func platformSetClock(unixTimeNano int64) error {
 	return unix.ClockSettime(unix.CLOCK_REALTIME, &ts)
 }
 
+func platformSetHostname(hostname string) error {
+	return unix.Sethostname([]byte(hostname))
+}
+
 func platformConfigureNet(cfg *agentproto.GuestNetConfig) error {
 	link, err := netlink.LinkByName("eth0")
 	if err != nil {

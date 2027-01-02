@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"slices"
+	"sort"
 
 	"github.com/starsrc/bowl/internal/layer"
 	"github.com/starsrc/bowl/internal/objectstore"
@@ -76,6 +77,43 @@ type GoldenSnapshot struct {
 	Image          *Image
 	VMStateExtents []objectstore.Extent
 	MemExtents     []SnapshotExtent
+	objects        *objectstore.Store
+}
+
+func (g *GoldenSnapshot) ReadVMState(ctx context.Context) ([]byte, error) {
+	return readObjectExtents(ctx, g.objects, g.VMStateExtents)
+}
+
+func (g *GoldenSnapshot) ReadMemPage(ctx context.Context, dst []byte, off int64) (bool, error) {
+	end := off + int64(len(dst))
+	idx := sort.Search(len(g.MemExtents), func(i int) bool {
+		return g.MemExtents[i].Offset+g.MemExtents[i].Length > off
+	})
+	if idx >= len(g.MemExtents) || g.MemExtents[idx].Offset >= end {
+		return false, nil
+	}
+	var covered int64
+	for i := idx; i < len(g.MemExtents); i++ {
+		ext := g.MemExtents[i]
+		if ext.Offset >= end {
+			break
+		}
+		ovStart := max(off, ext.Offset)
+		ovEnd := min(end, ext.Offset+ext.Length)
+		dstStart := ovStart - off
+		dstEnd := ovEnd - off
+		if dstStart > covered {
+			clear(dst[covered:dstStart])
+		}
+		if _, err := objectstore.ReadExact(ctx, g.objects, ext.Key, dst[dstStart:dstEnd], ext.ObjectOffset+(ovStart-ext.Offset)); err != nil {
+			return false, err
+		}
+		covered = dstEnd
+	}
+	if covered < int64(len(dst)) {
+		clear(dst[covered:])
+	}
+	return true, nil
 }
 
 type persistedSnapshot struct {

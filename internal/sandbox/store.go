@@ -130,6 +130,7 @@ type sandboxHandle struct {
 	cmd         *exec.Cmd
 	exitCh      <-chan struct{}
 	agentClient *agentproto.Client
+	uffdPager   *uffdPager
 	nbdAtt      *blk.NBDAttachment
 	cowDisk     *blk.COWDisk
 	cg          *cgroupHandle
@@ -151,10 +152,11 @@ type sandboxHandle struct {
 }
 
 type Store struct {
-	opts    Options
-	fcBin   string
-	nbdPool *blk.NBDPool
-	netMgr  *sbnet.Manager
+	opts     Options
+	fcBin    string
+	kernelID string
+	nbdPool  *blk.NBDPool
+	netMgr   *sbnet.Manager
 
 	mu     sync.RWMutex
 	active map[string]*sandboxHandle
@@ -194,7 +196,18 @@ func New(ctx context.Context, opts Options) (*Store, error) {
 		opts.Network.MaxSlots = opts.MaxNBDDevices
 	}
 
+	var err error
+	if opts.KernelImagePath, err = filepath.Abs(opts.KernelImagePath); err != nil {
+		return nil, err
+	}
+	if opts.StateDir, err = filepath.Abs(opts.StateDir); err != nil {
+		return nil, err
+	}
 	fcBin, err := preflightHost(opts.FirecrackerBin, opts.KernelImagePath)
+	if err != nil {
+		return nil, err
+	}
+	kernelID, err := hashKernelImage(opts.KernelImagePath)
 	if err != nil {
 		return nil, err
 	}
@@ -230,6 +243,7 @@ func New(ctx context.Context, opts Options) (*Store, error) {
 	s := &Store{
 		opts:     opts,
 		fcBin:    fcBin,
+		kernelID: kernelID,
 		nbdPool:  nbdPool,
 		netMgr:   netMgr,
 		active:   make(map[string]*sandboxHandle),
@@ -260,19 +274,13 @@ func (s *Store) Create(ctx context.Context, spec CreateSpec) (Sandbox, error) {
 		return Sandbox{}, fmt.Errorf("sandbox: generate access token: %w", err)
 	}
 	accessToken := hex.EncodeToString(tokenBuf[:])
-	if spec.VCPU == 0 {
-		spec.VCPU = s.opts.DefaultVCPU
-	} else if spec.VCPU < 0 {
+	if spec.VCPU < 0 {
 		return Sandbox{}, fmt.Errorf("%w: vcpu must be positive", ErrInvalidInput)
 	}
-	if spec.MemoryMB == 0 {
-		spec.MemoryMB = s.opts.DefaultMemoryMB
-	} else if spec.MemoryMB < 0 {
+	if spec.MemoryMB < 0 {
 		return Sandbox{}, fmt.Errorf("%w: memory_mb must be positive", ErrInvalidInput)
 	}
-	if spec.RootfsSizeBytes == 0 {
-		spec.RootfsSizeBytes = s.opts.DefaultRootfsSizeBytes
-	} else if spec.RootfsSizeBytes < 0 {
+	if spec.RootfsSizeBytes < 0 {
 		return Sandbox{}, fmt.Errorf("%w: rootfs_size_bytes must be positive", ErrInvalidInput)
 	}
 	if spec.TTL < 0 || (s.opts.MaxTTL > 0 && spec.TTL > s.opts.MaxTTL) {
@@ -309,7 +317,7 @@ func (s *Store) Create(ctx context.Context, spec CreateSpec) (Sandbox, error) {
 	}
 
 	platform := layer.DefaultPlatform()
-	envVer, err := s.opts.Envs.Get(ctx, spec.EnvName, spec.EnvVersion, platform)
+	snap, err := s.opts.Envs.OpenGoldenSnapshot(ctx, spec.EnvName, spec.EnvVersion, platform)
 	if err != nil {
 		if errors.Is(err, env.ErrNotFound) {
 			return Sandbox{}, fmt.Errorf("%w: %w", ErrNotFound, err)
@@ -319,16 +327,26 @@ func (s *Store) Create(ctx context.Context, spec CreateSpec) (Sandbox, error) {
 		}
 		return Sandbox{}, err
 	}
-	spec.EnvVersion = envVer.Version
-
-	img, err := s.opts.Envs.OpenImage(ctx, spec.EnvName, spec.EnvVersion, platform, spec.RootfsSizeBytes)
+	envVer := snap.Version
+	if envVer.GoldenSnapshot.KernelID == "" {
+		return Sandbox{}, fmt.Errorf("%w: env %s:%s has no golden snapshot", env.ErrIncompatible, envVer.EnvName, envVer.Version)
+	}
+	if envVer.GoldenSnapshot.KernelID != s.kernelID {
+		return Sandbox{}, fmt.Errorf("%w: env golden kernel %s != host kernel %s", env.ErrIncompatible, envVer.GoldenSnapshot.KernelID, s.kernelID)
+	}
+	vcpu, memoryMB, diskSize, err := resolveHardwareSpec(spec, envVer)
 	if err != nil {
-		if errors.Is(err, env.ErrInvalidInput) {
-			return Sandbox{}, fmt.Errorf("%w: %w", ErrInvalidInput, err)
-		}
 		return Sandbox{}, err
 	}
-	spec.RootfsSizeBytes = img.Size()
+	spec.EnvVersion = envVer.Version
+	spec.VCPU = vcpu
+	spec.MemoryMB = memoryMB
+	spec.RootfsSizeBytes = diskSize
+
+	vmState, err := snap.ReadVMState(ctx)
+	if err != nil {
+		return Sandbox{}, err
+	}
 
 	envJSON := []byte("{}")
 	if len(spec.Env) > 0 {
@@ -359,6 +377,7 @@ func (s *Store) Create(ctx context.Context, spec CreateSpec) (Sandbox, error) {
 		dbInserted  bool
 		cowDisk     *blk.COWDisk
 		nbdAtt      *blk.NBDAttachment
+		pager       *uffdPager
 		cg          *cgroupHandle
 		fifoFile    *os.File
 		cmd         *exec.Cmd
@@ -373,6 +392,9 @@ func (s *Store) Create(ctx context.Context, spec CreateSpec) (Sandbox, error) {
 		if cmd != nil {
 			_ = cmd.Process.Kill()
 			<-exitCh
+		}
+		if pager != nil {
+			_ = pager.Close()
 		}
 		if agentClient != nil {
 			_ = agentClient.Close()
@@ -470,11 +492,23 @@ func (s *Store) Create(ctx context.Context, spec CreateSpec) (Sandbox, error) {
 	if err := os.MkdirAll(runDir, 0o755); err != nil {
 		return Sandbox{}, err
 	}
-	cowDisk, err = blk.OpenCOWDisk(img, filepath.Join(runDir, "rootfs.delta"))
+	cowDisk, err = blk.OpenCOWDisk(snap.Image, filepath.Join(runDir, "rootfs.delta"))
 	if err != nil {
 		return Sandbox{}, err
 	}
 	nbdAtt, err = s.nbdPool.Attach(ctx, cowDisk)
+	if err != nil {
+		return Sandbox{}, err
+	}
+	if err := os.Symlink(nbdAtt.DevicePath, filepath.Join(runDir, "rootfs")); err != nil {
+		return Sandbox{}, fmt.Errorf("sandbox: symlink rootfs: %w", err)
+	}
+	vmStatePath := filepath.Join(runDir, "vmstate")
+	if err := os.WriteFile(vmStatePath, vmState, 0o600); err != nil {
+		return Sandbox{}, fmt.Errorf("sandbox: write vmstate: %w", err)
+	}
+	uffdSockPath := filepath.Join(runDir, "uffd.sock")
+	pager, err = startUFFDPager(uffdSockPath, snap)
 	if err != nil {
 		return Sandbox{}, err
 	}
@@ -515,20 +549,7 @@ func (s *Store) Create(ctx context.Context, spec CreateSpec) (Sandbox, error) {
 		}
 	}
 
-	if err := newFirecrackerClient(apiSock).configureAndStart(ctx, firecrackerConfig{
-		KernelImagePath: s.opts.KernelImagePath,
-		BootArgs:        "console=ttyS0 reboot=k panic=1 pci=off root=/dev/vda rw init=" + env.SystemAgentBinPath,
-		RootfsPath:      nbdAtt.DevicePath,
-		VsockUDSPath:    vsockPath,
-		VCPU:            spec.VCPU,
-		MemoryMB:        spec.MemoryMB,
-		MetricsFIFOPath: metricsFIFOPath,
-		NetIface: firecrackerNetIface{
-			IfaceID:     "eth0",
-			HostDevName: sbnet.TapName,
-			GuestMAC:    sbnet.GuestMAC,
-		},
-	}); err != nil {
+	if err := newFirecrackerClient(apiSock).loadSnapshot(ctx, vmStatePath, uffdSockPath, metricsFIFOPath); err != nil {
 		return Sandbox{}, err
 	}
 	if err := cg.isolateVCPUs(cmd.Process.Pid, spec.VCPU); err != nil {
@@ -595,6 +616,7 @@ func (s *Store) Create(ctx context.Context, spec CreateSpec) (Sandbox, error) {
 		cmd:         cmd,
 		exitCh:      exitCh,
 		agentClient: agentClient,
+		uffdPager:   pager,
 		nbdAtt:      nbdAtt,
 		cowDisk:     cowDisk,
 		cg:          cg,
@@ -637,6 +659,19 @@ func (s *Store) Create(ctx context.Context, spec CreateSpec) (Sandbox, error) {
 	}
 	sb.LastActiveAt = lastActive
 	return sb, nil
+}
+
+func resolveHardwareSpec(spec CreateSpec, envVer env.Version) (int, int, int64, error) {
+	if spec.VCPU > 0 && spec.VCPU != envVer.VCPU {
+		return 0, 0, 0, fmt.Errorf("%w: vcpu %d conflicts with env bound vcpu %d", ErrInvalidInput, spec.VCPU, envVer.VCPU)
+	}
+	if spec.MemoryMB > 0 && spec.MemoryMB != envVer.MemoryMB {
+		return 0, 0, 0, fmt.Errorf("%w: memory_mb %d conflicts with env bound memory_mb %d", ErrInvalidInput, spec.MemoryMB, envVer.MemoryMB)
+	}
+	if spec.RootfsSizeBytes > 0 && spec.RootfsSizeBytes != envVer.DiskSizeBytes {
+		return 0, 0, 0, fmt.Errorf("%w: rootfs_size_bytes %d conflicts with env bound disk_size_bytes %d", ErrInvalidInput, spec.RootfsSizeBytes, envVer.DiskSizeBytes)
+	}
+	return envVer.VCPU, envVer.MemoryMB, envVer.DiskSizeBytes, nil
 }
 
 func (s *Store) NewBuildExecutor(workDir string) (*BuildExecutor, error) {
@@ -1140,6 +1175,7 @@ func (h *sandboxHandle) cleanup(db *pgxpool.Pool, finalState State, reason Error
 		h.netMu.Unlock()
 		retErr = errors.Join(
 			h.agentClient.Close(),
+			h.uffdPager.Close(),
 			h.fifoFile.Close(),
 			h.cg.remove(),
 			netErr,

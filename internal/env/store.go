@@ -757,6 +757,7 @@ func (s *Store) OpenGoldenSnapshot(ctx context.Context, name, version string, pl
 		Image:          img,
 		VMStateExtents: vmExts,
 		MemExtents:     memExts,
+		objects:        s.objects,
 	}, nil
 }
 

@@ -46,6 +46,7 @@ func TestAgentHTTPHandlers(t *testing.T) {
 	}
 
 	var setClockArg int64
+	var gotHostname string
 	var gotNet *agentproto.GuestNetConfig
 	resolvPath := filepath.Join(dir, "resolv.conf")
 	ag := newAgent()
@@ -55,6 +56,10 @@ func TestAgentHTTPHandlers(t *testing.T) {
 	ag.resolvConfPath = resolvPath
 	ag.setClock = func(ns int64) error {
 		setClockArg = ns
+		return nil
+	}
+	ag.setHostname = func(h string) error {
+		gotHostname = h
 		return nil
 	}
 	ag.configureNet = func(cfg *agentproto.GuestNetConfig) error {
@@ -93,9 +98,9 @@ func TestAgentHTTPHandlers(t *testing.T) {
 		t.Fatalf("POST /init: %v", err)
 	}
 	resp.Body.Close()
-	if resp.StatusCode != http.StatusOK || setClockArg != 1700000000000000000 ||
+	if resp.StatusCode != http.StatusOK || setClockArg != 1700000000000000000 || gotHostname != "sb-test" ||
 		gotNet == nil || gotNet.IP != "169.254.0.21/30" || gotNet.Gateway != "169.254.0.22" {
-		t.Fatalf("init failed: status=%d clock=%d net=%+v", resp.StatusCode, setClockArg, gotNet)
+		t.Fatalf("init failed: status=%d clock=%d host=%q net=%+v", resp.StatusCode, setClockArg, gotHostname, gotNet)
 	}
 	resolvRaw, err := os.ReadFile(resolvPath)
 	if err != nil || string(resolvRaw) != "nameserver 169.254.0.22\n" {
@@ -103,7 +108,7 @@ func TestAgentHTTPHandlers(t *testing.T) {
 	}
 
 	execBody, _ := json.Marshal(agentproto.ExecRequest{
-		Cmd: "printf '%s|%s|%s' \"$BASE\" \"$OVR\" \"$(pwd -P)\"; echo err >&2",
+		Cmd: "printf '%s|%s|%s|%s' \"$BOWL_SANDBOX_ID\" \"$BASE\" \"$OVR\" \"$(pwd -P)\"; echo err >&2",
 		Env: map[string]string{"OVR": "new"},
 	})
 	resp, err = http.Post(baseURL+"/exec", "application/json", bytes.NewReader(execBody))
@@ -116,8 +121,43 @@ func TestAgentHTTPHandlers(t *testing.T) {
 	}
 	resp.Body.Close()
 	realWorkDir, _ := filepath.EvalSymlinks(workDir)
-	if execResp.ExitCode != 0 || execResp.Stdout != "from-init|new|"+realWorkDir || strings.TrimSpace(execResp.Stderr) != "err" {
+	if execResp.ExitCode != 0 || execResp.Stdout != "sb-test|from-init|new|"+realWorkDir || strings.TrimSpace(execResp.Stderr) != "err" {
 		t.Fatalf("unexpected cmd exec: %+v", execResp)
+	}
+
+	reinitBody, _ := json.Marshal(agentproto.InitRequest{
+		SandboxID:    "sb-fork-2",
+		UnixTimeNano: 1800000000000000000,
+		Env:          map[string]string{"FORK": "2"},
+		Workdir:      workDir,
+		Network: &agentproto.GuestNetConfig{
+			IP:         "169.254.0.21/30",
+			Gateway:    "169.254.0.22",
+			DNSServers: []string{"169.254.0.22"},
+		},
+	})
+	resp, err = http.Post(baseURL+"/init", "application/json", bytes.NewReader(reinitBody))
+	if err != nil {
+		t.Fatalf("POST /init reinit: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || setClockArg != 1800000000000000000 || gotHostname != "sb-fork-2" {
+		t.Fatalf("reinit failed: status=%d clock=%d host=%q", resp.StatusCode, setClockArg, gotHostname)
+	}
+	reinitExecBody, _ := json.Marshal(agentproto.ExecRequest{
+		Cmd: "printf '%s|%s|%s' \"$BOWL_SANDBOX_ID\" \"$BASE\" \"$FORK\"",
+	})
+	resp, err = http.Post(baseURL+"/exec", "application/json", bytes.NewReader(reinitExecBody))
+	if err != nil {
+		t.Fatalf("POST /exec after reinit: %v", err)
+	}
+	var reinitExecResp agentproto.ExecResponse
+	if err := json.NewDecoder(resp.Body).Decode(&reinitExecResp); err != nil {
+		t.Fatalf("decode reinit exec: %v", err)
+	}
+	resp.Body.Close()
+	if reinitExecResp.ExitCode != 0 || reinitExecResp.Stdout != "sb-fork-2||2" {
+		t.Fatalf("unexpected reinit exec: %+v", reinitExecResp)
 	}
 
 	timeoutBody, _ := json.Marshal(agentproto.ExecRequest{

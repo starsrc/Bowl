@@ -14,6 +14,10 @@ func platformSetClock(int64) error {
 	return errors.New("bowl-agent: clock_settime requires linux")
 }
 
+func platformSetHostname(string) error {
+	return errors.New("bowl-agent: sethostname requires linux")
+}
+
 func platformConfigureNet(*agentproto.GuestNetConfig) error {
 	return errors.New("bowl-agent: network configuration requires linux")
 }

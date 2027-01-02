@@ -130,6 +130,31 @@ func (c *firecrackerClient) createSnapshot(ctx context.Context, vmStatePath, mem
 	})
 }
 
+func (c *firecrackerClient) loadSnapshot(ctx context.Context, snapshotPath, uffdSockPath, metricsFIFOPath string) error {
+	defer c.httpClient.CloseIdleConnections()
+	if err := c.doJSON(ctx, http.MethodPut, "/metrics", struct {
+		MetricsPath string `json:"metrics_path"`
+	}{metricsFIFOPath}); err != nil {
+		return err
+	}
+	type memBackend struct {
+		BackendType string `json:"backend_type"`
+		BackendPath string `json:"backend_path"`
+	}
+	return c.doJSON(ctx, http.MethodPut, "/snapshot/load", struct {
+		SnapshotPath string     `json:"snapshot_path"`
+		MemBackend   memBackend `json:"mem_backend"`
+		ResumeVM     bool       `json:"resume_vm"`
+	}{
+		SnapshotPath: snapshotPath,
+		MemBackend: memBackend{
+			BackendType: "Uffd",
+			BackendPath: uffdSockPath,
+		},
+		ResumeVM: true,
+	})
+}
+
 func (c *firecrackerClient) doJSON(ctx context.Context, method, path string, body any) error {
 	raw, err := json.Marshal(body)
 	if err != nil {

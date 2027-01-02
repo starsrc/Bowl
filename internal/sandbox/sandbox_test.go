@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"net"
 	"net/http"
 	"os"
@@ -180,6 +181,89 @@ func TestFirecrackerSnapshotRPC(t *testing.T) {
 	snapBody := bodies["PUT /snapshot/create"]
 	if snapBody["snapshot_type"] != "Full" || snapBody["snapshot_path"] != "/tmp/vmstate" || snapBody["mem_file_path"] != "/tmp/mem" {
 		t.Fatalf("unexpected snapshot body: %+v", snapBody)
+	}
+}
+
+func TestFirecrackerLoadSnapshotRPC(t *testing.T) {
+	sockPath := filepath.Join(t.TempDir(), "load.sock")
+	ln, err := net.Listen("unix", sockPath)
+	if err != nil {
+		t.Fatalf("listen unix: %v", err)
+	}
+	defer ln.Close()
+
+	var calls []string
+	bodies := make(map[string]map[string]any)
+	srv := &http.Server{
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var body map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Errorf("decode %s %s: %v", r.Method, r.URL.Path, err)
+			}
+			key := r.Method + " " + r.URL.Path
+			calls = append(calls, key)
+			bodies[key] = body
+			w.WriteHeader(http.StatusNoContent)
+		}),
+	}
+	go srv.Serve(ln)
+	defer srv.Close()
+
+	err = newFirecrackerClient(sockPath).loadSnapshot(context.Background(), "/tmp/vmstate", "/tmp/uffd.sock", "/tmp/metrics.fifo")
+	if err != nil {
+		t.Fatalf("loadSnapshot: %v", err)
+	}
+	if !slices.Equal(calls, []string{"PUT /metrics", "PUT /snapshot/load"}) {
+		t.Fatalf("calls = %v", calls)
+	}
+	loadBody := bodies["PUT /snapshot/load"]
+	memBackend, _ := loadBody["mem_backend"].(map[string]any)
+	if loadBody["snapshot_path"] != "/tmp/vmstate" || loadBody["resume_vm"] != true ||
+		memBackend["backend_type"] != "Uffd" || memBackend["backend_path"] != "/tmp/uffd.sock" {
+		t.Fatalf("unexpected load body: %+v", loadBody)
+	}
+}
+
+func TestResolveHardwareSpec(t *testing.T) {
+	envVer := env.Version{EnvName: "py", Version: "v1", VCPU: 4, MemoryMB: 1024, DiskSizeBytes: 8 << 30}
+
+	vcpu, mem, disk, err := resolveHardwareSpec(CreateSpec{}, envVer)
+	if err != nil || vcpu != 4 || mem != 1024 || disk != 8<<30 {
+		t.Fatalf("inherit = (%d, %d, %d, %v)", vcpu, mem, disk, err)
+	}
+	if _, _, _, err := resolveHardwareSpec(CreateSpec{VCPU: 4, MemoryMB: 1024, RootfsSizeBytes: 8 << 30}, envVer); err != nil {
+		t.Fatalf("matching spec failed: %v", err)
+	}
+	for _, bad := range []CreateSpec{
+		{VCPU: 2},
+		{MemoryMB: 512},
+		{RootfsSizeBytes: 4 << 30},
+	} {
+		if _, _, _, err := resolveHardwareSpec(bad, envVer); !errors.Is(err, ErrInvalidInput) {
+			t.Fatalf("conflicting spec %+v: err = %v, want ErrInvalidInput", bad, err)
+		}
+	}
+}
+
+func TestUFFDRegionParseAndResolve(t *testing.T) {
+	raw := []byte(`[
+		{"base_host_virt_addr": 81920, "size": 16384, "offset": 8192, "page_size": 4096},
+		{"base_host_virt_addr": 40960, "size": 8192, "offset": 0, "page_size_kib": 4096}
+	]`)
+	regions, err := parseUFFDRegions(raw)
+	if err != nil {
+		t.Fatalf("parseUFFDRegions: %v", err)
+	}
+	pageAddr, fileOff, pageSize, err := resolveUFFDFault(regions, 81920+4096+123)
+	if err != nil || pageAddr != 81920+4096 || fileOff != 8192+4096 || pageSize != 4096 {
+		t.Fatalf("resolveUFFDFault = (0x%x, %d, %d, %v)", pageAddr, fileOff, pageSize, err)
+	}
+	pageAddr, fileOff, pageSize, err = resolveUFFDFault(regions, 40960+50)
+	if err != nil || pageAddr != 40960 || fileOff != 0 || pageSize != 4096 {
+		t.Fatalf("resolveUFFDFault legacy = (0x%x, %d, %d, %v)", pageAddr, fileOff, pageSize, err)
+	}
+	if _, _, _, err := resolveUFFDFault(regions, 40960+8192); err == nil {
+		t.Fatalf("expected out-of-bounds fault error")
 	}
 }
 

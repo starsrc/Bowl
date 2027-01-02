@@ -14,27 +14,33 @@ INSERT INTO sandbox.instances (
     expires_at_ns,
     stopped_at_ns,
     network_json,
-    host_ip
+    host_ip,
+    ttl_ns,
+    idle_timeout_ns
 ) VALUES (
     $1, $2, $3, $4, $5,
     $6, $7, $8, $9, $10,
-    $11, $12, $13, $14, $15
+    $11, $12, $13, $14, $15,
+    $16, $17
 )
 RETURNING id, env_name, env_version, state, error_reason,
           vcpu, memory_mb, rootfs_size_bytes, env_json, metadata_json,
-          created_at_ns, expires_at_ns, stopped_at_ns, network_json, host_ip;
+          created_at_ns, expires_at_ns, stopped_at_ns, network_json, host_ip,
+          ttl_ns, idle_timeout_ns;
 
 -- name: GetInstance :one
 SELECT id, env_name, env_version, state, error_reason,
        vcpu, memory_mb, rootfs_size_bytes, env_json, metadata_json,
-       created_at_ns, expires_at_ns, stopped_at_ns, network_json, host_ip
+       created_at_ns, expires_at_ns, stopped_at_ns, network_json, host_ip,
+       ttl_ns, idle_timeout_ns
 FROM sandbox.instances
 WHERE id = $1;
 
 -- name: ListInstances :many
 SELECT id, env_name, env_version, state, error_reason,
        vcpu, memory_mb, rootfs_size_bytes, env_json, metadata_json,
-       created_at_ns, expires_at_ns, stopped_at_ns, network_json, host_ip
+       created_at_ns, expires_at_ns, stopped_at_ns, network_json, host_ip,
+       ttl_ns, idle_timeout_ns
 FROM sandbox.instances
 WHERE (cardinality(sqlc.arg(states)::TEXT[]) = 0 OR state = ANY(sqlc.arg(states)::TEXT[]))
   AND (sqlc.arg(env_name)::TEXT = '' OR env_name = sqlc.arg(env_name))
@@ -49,15 +55,6 @@ SET state = $2,
 WHERE id = $1
   AND state IN ('starting', 'running');
 
--- name: UpdateInstanceExpiresAt :one
-UPDATE sandbox.instances
-SET expires_at_ns = $2
-WHERE id = $1
-  AND state IN ('starting', 'running')
-RETURNING id, env_name, env_version, state, error_reason,
-          vcpu, memory_mb, rootfs_size_bytes, env_json, metadata_json,
-          created_at_ns, expires_at_ns, stopped_at_ns, network_json, host_ip;
-
 -- name: UpdateInstanceNetwork :one
 UPDATE sandbox.instances
 SET network_json = $2
@@ -65,7 +62,8 @@ WHERE id = $1
   AND state IN ('starting', 'running')
 RETURNING id, env_name, env_version, state, error_reason,
           vcpu, memory_mb, rootfs_size_bytes, env_json, metadata_json,
-          created_at_ns, expires_at_ns, stopped_at_ns, network_json, host_ip;
+          created_at_ns, expires_at_ns, stopped_at_ns, network_json, host_ip,
+          ttl_ns, idle_timeout_ns;
 
 -- name: ReconcileStaleInstances :exec
 UPDATE sandbox.instances
@@ -86,7 +84,8 @@ SELECT EXISTS (
 -- name: GetIdempotentInstance :one
 SELECT i.id, i.env_name, i.env_version, i.state, i.error_reason,
        i.vcpu, i.memory_mb, i.rootfs_size_bytes, i.env_json, i.metadata_json,
-       i.created_at_ns, i.expires_at_ns, i.stopped_at_ns, i.network_json, i.host_ip
+       i.created_at_ns, i.expires_at_ns, i.stopped_at_ns, i.network_json, i.host_ip,
+       i.ttl_ns, i.idle_timeout_ns
 FROM sandbox.idempotency_keys k
 JOIN sandbox.instances i ON i.id = k.sandbox_id
 WHERE k.idempotency_key = $1

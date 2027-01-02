@@ -76,8 +76,9 @@ type SandboxConfig struct {
 	DefaultVCPU            int                  `yaml:"default_vcpu"`
 	DefaultMemoryMB        int                  `yaml:"default_memory_mb"`
 	DefaultRootfsSizeBytes int64                `yaml:"default_rootfs_size_bytes"`
-	DefaultTimeoutSec      int                  `yaml:"default_timeout_sec"`
-	MaxTimeoutSec          int                  `yaml:"max_timeout_sec"`
+	DefaultIdleTimeout     time.Duration        `yaml:"default_idle_timeout"`
+	MaxTTL                 time.Duration        `yaml:"max_ttl"`
+	BuildTimeout           time.Duration        `yaml:"build_timeout"`
 	Network                SandboxNetworkConfig `yaml:"network"`
 }
 
@@ -132,8 +133,8 @@ func Default() Config {
 			DefaultVCPU:            2,
 			DefaultMemoryMB:        512,
 			DefaultRootfsSizeBytes: 8 << 30,
-			DefaultTimeoutSec:      300,
-			MaxTimeoutSec:          3600,
+			DefaultIdleTimeout:     5 * time.Minute,
+			BuildTimeout:           5 * time.Minute,
 			Network: SandboxNetworkConfig{
 				HostCIDR:        "10.11.0.0/16",
 				VrtCIDR:         "10.12.0.0/16",
@@ -226,8 +227,6 @@ func Load(opts LoadOptions) (Config, error) {
 		{"BOWL_SANDBOX_MAX_NBD_DEVICES", &cfg.Sandbox.MaxNBDDevices},
 		{"BOWL_SANDBOX_DEFAULT_VCPU", &cfg.Sandbox.DefaultVCPU},
 		{"BOWL_SANDBOX_DEFAULT_MEMORY_MB", &cfg.Sandbox.DefaultMemoryMB},
-		{"BOWL_SANDBOX_DEFAULT_TIMEOUT_SEC", &cfg.Sandbox.DefaultTimeoutSec},
-		{"BOWL_SANDBOX_MAX_TIMEOUT_SEC", &cfg.Sandbox.MaxTimeoutSec},
 	} {
 		if raw, ok := lookup(b.env); ok {
 			v, err := strconv.Atoi(raw)
@@ -264,6 +263,9 @@ func Load(opts LoadOptions) (Config, error) {
 		{"BOWL_SERVER_SHUTDOWN_TIMEOUT", &cfg.Server.ShutdownTimeout},
 		{"BOWL_SERVER_READ_HEADER_TIMEOUT", &cfg.Server.ReadHeaderTimeout},
 		{"BOWL_SERVER_IDLE_TIMEOUT", &cfg.Server.IdleTimeout},
+		{"BOWL_SANDBOX_DEFAULT_IDLE_TIMEOUT", &cfg.Sandbox.DefaultIdleTimeout},
+		{"BOWL_SANDBOX_MAX_TTL", &cfg.Sandbox.MaxTTL},
+		{"BOWL_SANDBOX_BUILD_TIMEOUT", &cfg.Sandbox.BuildTimeout},
 		{"BOWL_OBSERVABILITY_FLIGHT_RECORDER_MIN_AGE", &cfg.Observability.FlightRecorderMinAge},
 	} {
 		if raw, ok := lookup(b.env); ok {

@@ -137,8 +137,12 @@ func TestClientSandboxes(t *testing.T) {
 		if got := r.Header.Get(api.HeaderIdempotencyKey); got != "idem-1" {
 			t.Errorf("Idempotency-Key = %q, want idem-1", got)
 		}
+		var req api.CreateSandboxRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.TTL != "1h" || req.IdleTimeout == nil || *req.IdleTimeout != "10m" {
+			t.Errorf("unexpected create request: %+v err=%v", req, err)
+		}
 		w.WriteHeader(http.StatusCreated)
-		_ = json.NewEncoder(w).Encode(api.SandboxInfo{ID: "sb-1", EnvName: "dev", EnvVersion: "v1", State: "running"})
+		_ = json.NewEncoder(w).Encode(api.SandboxInfo{ID: "sb-1", EnvName: "dev", EnvVersion: "v1", State: "running", TTL: "1h0m0s", IdleTimeout: "10m0s"})
 	})
 	mux.HandleFunc("GET /v1/sandboxes", func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
@@ -148,9 +152,6 @@ func TestClientSandboxes(t *testing.T) {
 		_ = json.NewEncoder(w).Encode([]api.SandboxInfo{{ID: "sb-1", State: "running"}})
 	})
 	mux.HandleFunc("GET /v1/sandboxes/{id}", func(w http.ResponseWriter, r *http.Request) {
-		_ = json.NewEncoder(w).Encode(api.SandboxInfo{ID: r.PathValue("id"), State: "running"})
-	})
-	mux.HandleFunc("POST /v1/sandboxes/{id}/timeout", func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(api.SandboxInfo{ID: r.PathValue("id"), State: "running"})
 	})
 	mux.HandleFunc("PUT /v1/sandboxes/{id}/network", func(w http.ResponseWriter, r *http.Request) {
@@ -199,7 +200,8 @@ func TestClientSandboxes(t *testing.T) {
 	}
 	ctx := t.Context()
 
-	sb, err := c.CreateSandbox(ctx, api.CreateSandboxRequest{EnvName: "dev", EnvVersion: "v1"}, "idem-1")
+	idle := "10m"
+	sb, err := c.CreateSandbox(ctx, api.CreateSandboxRequest{EnvName: "dev", EnvVersion: "v1", TTL: "1h", IdleTimeout: &idle}, "idem-1")
 	if err != nil || sb.ID != "sb-1" {
 		t.Fatalf("CreateSandbox = %+v, err=%v", sb, err)
 	}
@@ -208,9 +210,6 @@ func TestClientSandboxes(t *testing.T) {
 	}
 	if got, err := c.GetSandbox(ctx, "sb-1"); err != nil || got.ID != "sb-1" {
 		t.Fatalf("GetSandbox = %+v, err=%v", got, err)
-	}
-	if got, err := c.SetSandboxTimeout(ctx, "sb-1", 600); err != nil || got.ID != "sb-1" {
-		t.Fatalf("SetSandboxTimeout = %+v, err=%v", got, err)
 	}
 	allow := false
 	if got, err := c.UpdateSandboxNetwork(ctx, "sb-1", api.UpdateSandboxNetworkRequest{

@@ -78,7 +78,9 @@ server:
 		"--sandbox-kernel-image-path", "/boot/vmlinux",
 		"--sandbox-default-vcpu", "4",
 		"--sandbox-default-memory-mb", "1024",
-		"--sandbox-max-timeout-sec", "7200",
+		"--sandbox-default-idle-timeout", "10m",
+		"--sandbox-max-ttl", "2h",
+		"--sandbox-build-timeout", "15m",
 	}, lookup, nil, &stdout, &stderr, func(_ context.Context, cfg config.Config) error {
 		sbCfg = cfg
 		return nil
@@ -88,7 +90,9 @@ server:
 		sbCfg.Sandbox.KernelImagePath != "/boot/vmlinux" ||
 		sbCfg.Sandbox.DefaultVCPU != 4 ||
 		sbCfg.Sandbox.DefaultMemoryMB != 1024 ||
-		sbCfg.Sandbox.MaxTimeoutSec != 7200 {
+		sbCfg.Sandbox.DefaultIdleTimeout != 10*time.Minute ||
+		sbCfg.Sandbox.MaxTTL != 2*time.Hour ||
+		sbCfg.Sandbox.BuildTimeout != 15*time.Minute {
 		t.Fatalf("sandbox flags: code=%d cfg=%+v stderr=%q", code, sbCfg.Sandbox, stderr.String())
 	}
 }
@@ -177,6 +181,8 @@ func TestRunMainConfigFailFast(t *testing.T) {
 		{"--database-url", "postgres://x", "--data-dir", ""},
 		{"--database-url", "postgres://x", "--unix-socket", ""},
 		{"--database-url", "postgres://x", "--server-shutdown-timeout", "0s"},
+		{"--database-url", "postgres://x", "--sandbox-build-timeout", "0s"},
+		{"--database-url", "postgres://x", "--sandbox-default-idle-timeout", "-1s"},
 		{"--database-url", "postgres://x", "--observability-flight-recorder-enabled", "--observability-flight-recorder-max-bytes", "-1"},
 	} {
 		var stdout, stderr bytes.Buffer

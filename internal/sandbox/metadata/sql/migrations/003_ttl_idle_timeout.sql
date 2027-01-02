@@ -1,0 +1,3 @@
+ALTER TABLE sandbox.instances
+    ADD COLUMN ttl_ns BIGINT NOT NULL DEFAULT 0,
+    ADD COLUMN idle_timeout_ns BIGINT NOT NULL DEFAULT 0;

@@ -123,6 +123,9 @@ sandbox:
   kernel_image_path: "/boot/vmlinux"
   default_vcpu: 4
   default_memory_mb: 1024
+  default_idle_timeout: "10m"
+  max_ttl: "2h"
+  build_timeout: "15m"
   network:
     host_cidr: "10.21.0.0/16"
     vrt_cidr: "10.22.0.0/16"
@@ -142,6 +145,9 @@ sandbox:
 			"BOWL_SANDBOX_AGENT_LAYER_REF":           "local://bowl-agent:1.0.0",
 			"BOWL_SANDBOX_DEFAULT_VCPU":              "8",
 			"BOWL_SANDBOX_DEFAULT_ROOTFS_SIZE_BYTES": "17179869184",
+			"BOWL_SANDBOX_DEFAULT_IDLE_TIMEOUT":      "0s",
+			"BOWL_SANDBOX_MAX_TTL":                   "4h",
+			"BOWL_SANDBOX_BUILD_TIMEOUT":             "20m",
 			"BOWL_SANDBOX_NETWORK_HOST_CIDR":         "10.31.0.0/16",
 			"BOWL_SANDBOX_NETWORK_MANAGE_DOCKER_FWD": "false",
 		}),
@@ -155,6 +161,9 @@ sandbox:
 		cfg.Sandbox.DefaultVCPU != 8 ||
 		cfg.Sandbox.DefaultMemoryMB != 1024 ||
 		cfg.Sandbox.DefaultRootfsSizeBytes != 16<<30 ||
+		cfg.Sandbox.DefaultIdleTimeout != 0 ||
+		cfg.Sandbox.MaxTTL != 4*time.Hour ||
+		cfg.Sandbox.BuildTimeout != 20*time.Minute ||
 		cfg.Sandbox.Network.HostCIDR != "10.31.0.0/16" ||
 		cfg.Sandbox.Network.VrtCIDR != "10.22.0.0/16" ||
 		!reflect.DeepEqual(cfg.Sandbox.Network.GlobalDenyOut, []string{"169.254.0.0/16"}) ||

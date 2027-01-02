@@ -20,4 +20,6 @@ type SandboxInstance struct {
 	StoppedAtNs     int64
 	NetworkJson     []byte
 	HostIp          string
+	TtlNs           int64
+	IdleTimeoutNs   int64
 }

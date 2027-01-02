@@ -209,7 +209,6 @@ func (s *Service) Handler() http.Handler {
 		mux.HandleFunc("GET /v1/sandboxes/metrics", s.handleBatchSandboxMetrics)
 		mux.HandleFunc("GET /v1/sandboxes/{id}", s.handleGetSandbox)
 		mux.HandleFunc("DELETE /v1/sandboxes/{id}", s.handleDeleteSandbox)
-		mux.HandleFunc("POST /v1/sandboxes/{id}/timeout", s.handleSetSandboxTimeout)
 		mux.HandleFunc("PUT /v1/sandboxes/{id}/network", s.handleUpdateSandboxNetwork)
 		mux.HandleFunc("POST /v1/sandboxes/{id}/exec", s.handleExecSandbox)
 		mux.HandleFunc("POST /v1/sandboxes/{id}/commands", s.handleCommands)

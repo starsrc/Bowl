@@ -36,8 +36,9 @@ sandbox:
   default_vcpu: 2
   default_memory_mb: 512
   default_rootfs_size_bytes: 8589934592
-  default_timeout_sec: 300
-  max_timeout_sec: 3600
+  default_idle_timeout: "5m"
+  max_ttl: "0s"
+  build_timeout: "5m"
   network:
     host_cidr: "10.11.0.0/16"
     vrt_cidr: "10.12.0.0/16"

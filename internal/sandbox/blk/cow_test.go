@@ -362,3 +362,48 @@ func TestCOWDisk_FlushAfterOverwrite(t *testing.T) {
 		t.Fatal("ReadAt mismatch after overwrite + Flush")
 	}
 }
+
+func TestCOWDisk_ExportDelta(t *testing.T) {
+	base := bytes.Repeat([]byte{0x11}, 8*BlockSize)
+	d, err := openCOWDisk(bytes.NewReader(base), int64(len(base)), filepath.Join(t.TempDir(), "rootfs.delta"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+
+	blk1 := bytes.Repeat([]byte{0xAA}, BlockSize)
+	blk2 := bytes.Repeat([]byte{0xBB}, BlockSize)
+	blk5 := bytes.Repeat([]byte{0xCC}, BlockSize)
+	if err := d.WriteAt(append(blk1, blk2...), BlockSize); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Discard(3*BlockSize, BlockSize); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.WriteAt(blk5, 5*BlockSize); err != nil {
+		t.Fatal(err)
+	}
+
+	var out bytes.Buffer
+	runs, err := d.ExportDelta(&out)
+	if err != nil {
+		t.Fatalf("ExportDelta: %v", err)
+	}
+	wantRuns := []DeltaRun{
+		{StartLBA: 1, BlockCount: 2},
+		{StartLBA: 3, BlockCount: 1, Zeroed: true},
+		{StartLBA: 5, BlockCount: 1},
+	}
+	if len(runs) != len(wantRuns) {
+		t.Fatalf("runs = %+v, want %+v", runs, wantRuns)
+	}
+	for i := range wantRuns {
+		if runs[i] != wantRuns[i] {
+			t.Fatalf("run[%d] = %+v, want %+v", i, runs[i], wantRuns[i])
+		}
+	}
+	wantBytes := append(append(bytes.Clone(blk1), blk2...), blk5...)
+	if !bytes.Equal(out.Bytes(), wantBytes) {
+		t.Fatalf("exported delta bytes mismatch")
+	}
+}

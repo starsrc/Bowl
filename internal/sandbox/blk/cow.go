@@ -260,3 +260,62 @@ func (d *COWDisk) Close() error {
 	}
 	return d.deltaFile.Close()
 }
+
+type DeltaRun struct {
+	StartLBA   uint64
+	BlockCount uint64
+	Zeroed     bool
+}
+
+func (d *COWDisk) ExportDelta(w io.Writer) ([]DeltaRun, error) {
+	if d.deltaFile == nil {
+		return nil, syscall.EROFS
+	}
+	const chunkBlocks = 16
+	raw := make([]byte, (chunkBlocks+1)*BlockSize)
+	buf := alignSlice(raw, chunkBlocks*BlockSize)
+	numBlocks := d.sizeBytes / BlockSize
+	var runs []DeltaRun
+
+	for blk := int64(0); blk < numBlocks; {
+		if blk&15 == 0 && d.states[blk>>4].Load() == 0 {
+			blk += 16
+			continue
+		}
+		st := d.blockState(blk)
+		if st == BlockClean {
+			blk++
+			continue
+		}
+		start := blk
+		blk++
+		for blk < numBlocks && d.blockState(blk) == st {
+			blk++
+		}
+		count := blk - start
+		if st == BlockZeroed {
+			runs = append(runs, DeltaRun{
+				StartLBA:   uint64(start),
+				BlockCount: uint64(count),
+				Zeroed:     true,
+			})
+			continue
+		}
+		for pos := int64(0); pos < count; {
+			take := min(count-pos, chunkBlocks)
+			slice := buf[:take*BlockSize]
+			if _, err := d.deltaFile.ReadAt(slice, (start+pos)*BlockSize); err != nil {
+				return nil, err
+			}
+			if _, err := w.Write(slice); err != nil {
+				return nil, err
+			}
+			pos += take
+		}
+		runs = append(runs, DeltaRun{
+			StartLBA:   uint64(start),
+			BlockCount: uint64(count),
+		})
+	}
+	return runs, nil
+}

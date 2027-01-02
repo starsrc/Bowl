@@ -130,26 +130,40 @@ type PruneLayersResponse struct {
 }
 
 type ApplyEnvRequest struct {
-	Envfile string `json:"envfile"`
-	OS      string `json:"os,omitempty"`
-	Arch    string `json:"arch,omitempty"`
-	NoCache bool   `json:"no_cache,omitempty"`
+	Envfile       string `json:"envfile"`
+	OS            string `json:"os,omitempty"`
+	Arch          string `json:"arch,omitempty"`
+	NoCache       bool   `json:"no_cache,omitempty"`
+	VCPU          int    `json:"vcpu,omitempty"`
+	MemoryMB      int    `json:"memory_mb,omitempty"`
+	DiskSizeBytes int64  `json:"disk_size_bytes,omitempty"`
+}
+
+type GoldenSnapshotInfo struct {
+	KernelID       string `json:"kernel_id"`
+	VMStateBytes   int64  `json:"vmstate_bytes"`
+	MemSizeBytes   int64  `json:"mem_size_bytes"`
+	MemStoredBytes int64  `json:"mem_stored_bytes"`
+	DiskDeltaBytes int64  `json:"disk_delta_bytes"`
 }
 
 type EnvVersionInfo struct {
-	EnvName         string            `json:"env_name"`
-	Version         string            `json:"version"`
-	OS              string            `json:"os,omitempty"`
-	Arch            string            `json:"arch,omitempty"`
-	Envfile         string            `json:"envfile"`
-	EnvfileHash     string            `json:"envfile_hash"`
-	ArtifactDigests []string          `json:"artifact_digests"`
-	BlobDigests     []string          `json:"blob_digests"`
-	Runtime         *LayerRuntimeInfo `json:"runtime,omitempty"`
-	DetectedABI     string            `json:"detected_abi,omitempty"`
-	DiskSizeBytes   int64             `json:"disk_size_bytes"`
-	InodeCount      int64             `json:"inode_count"`
-	CreatedAt       time.Time         `json:"created_at"`
+	EnvName         string              `json:"env_name"`
+	Version         string              `json:"version"`
+	OS              string              `json:"os,omitempty"`
+	Arch            string              `json:"arch,omitempty"`
+	Envfile         string              `json:"envfile"`
+	EnvfileHash     string              `json:"envfile_hash"`
+	ArtifactDigests []string            `json:"artifact_digests"`
+	BlobDigests     []string            `json:"blob_digests"`
+	Runtime         *LayerRuntimeInfo   `json:"runtime,omitempty"`
+	DetectedABI     string              `json:"detected_abi,omitempty"`
+	VCPU            int                 `json:"vcpu"`
+	MemoryMB        int                 `json:"memory_mb"`
+	DiskSizeBytes   int64               `json:"disk_size_bytes"`
+	InodeCount      int64               `json:"inode_count"`
+	GoldenSnapshot  *GoldenSnapshotInfo `json:"golden_snapshot,omitempty"`
+	CreatedAt       time.Time           `json:"created_at"`
 }
 
 type PruneEnvsResponse struct {

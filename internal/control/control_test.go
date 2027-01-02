@@ -3,6 +3,7 @@ package control_test
 import (
 	"archive/tar"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -25,6 +26,31 @@ import (
 	"github.com/starsrc/bowl/pkg/obs"
 	"github.com/starsrc/bowl/pkg/pg/pgtest"
 )
+
+type testSnapshotCapturer struct{}
+
+func (testSnapshotCapturer) Capture(_ context.Context, _ env.SnapshotRequest) (env.SnapshotResult, error) {
+	dir, err := os.MkdirTemp("", "ctrl-golden-*")
+	if err != nil {
+		return env.SnapshotResult{}, err
+	}
+	vmPath := filepath.Join(dir, "vmstate")
+	memPath := filepath.Join(dir, "mem")
+	if err := os.WriteFile(vmPath, []byte("vmstate"), 0o600); err != nil {
+		_ = os.RemoveAll(dir)
+		return env.SnapshotResult{}, err
+	}
+	if err := os.WriteFile(memPath, bytes.Repeat([]byte{0x01}, 4096), 0o600); err != nil {
+		_ = os.RemoveAll(dir)
+		return env.SnapshotResult{}, err
+	}
+	return env.SnapshotResult{
+		KernelID:    "sha256:ctrl-kernel",
+		VMStatePath: vmPath,
+		MemPath:     memPath,
+		Cleanup:     func() error { return os.RemoveAll(dir) },
+	}, nil
+}
 
 func newTestServer(t *testing.T, logOut io.Writer) (*control.Service, *layer.Store, *client.Client, string) {
 	t.Helper()
@@ -49,7 +75,12 @@ func newTestServer(t *testing.T, logOut io.Writer) (*control.Service, *layer.Sto
 	if err != nil {
 		t.Fatalf("layer.New: %v", err)
 	}
-	envs, err := env.New(t.Context(), env.Options{DB: pool, Objects: objs, Layers: layers})
+	envs, err := env.New(t.Context(), env.Options{
+		DB:       pool,
+		Objects:  objs,
+		Layers:   layers,
+		Capturer: testSnapshotCapturer{},
+	})
 	if err != nil {
 		t.Fatalf("env.New: %v", err)
 	}
@@ -312,8 +343,15 @@ func TestLayerAndEnvLifecycle(t *testing.T) {
 	}
 
 	envfile := "PLATFORM linux/amd64\nROOTFS " + baseRef + "\nTOOL " + toolRef + "\n"
-	applied, err := cli.ApplyEnv(ctx, "dev", "v1", api.ApplyEnvRequest{Envfile: envfile}, nil)
-	if err != nil || applied.EnvName != "dev" || applied.Version != "v1" || applied.OS != "linux" || applied.Arch != "amd64" {
+	applied, err := cli.ApplyEnv(ctx, "dev", "v1", api.ApplyEnvRequest{
+		Envfile:       envfile,
+		VCPU:          4,
+		MemoryMB:      1024,
+		DiskSizeBytes: 256 << 20,
+	}, nil)
+	if err != nil || applied.EnvName != "dev" || applied.Version != "v1" || applied.OS != "linux" || applied.Arch != "amd64" ||
+		applied.VCPU != 4 || applied.MemoryMB != 1024 || applied.DiskSizeBytes != 256<<20 ||
+		applied.GoldenSnapshot == nil || applied.GoldenSnapshot.KernelID != "sha256:ctrl-kernel" {
 		t.Fatalf("ApplyEnv = %+v, err=%v", applied, err)
 	}
 	if list, err := cli.ListEnvs(ctx, "dev", "linux", "amd64"); err != nil || len(list) != 1 {

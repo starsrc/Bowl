@@ -18,9 +18,12 @@ func (s *Service) handleApplyEnv(w http.ResponseWriter, r *http.Request) {
 	defer cleanup()
 
 	ver, err := s.envs.Apply(r.Context(), r.PathValue("name"), r.PathValue("version"), req.Envfile, env.ApplyOptions{
-		ContextDir: ctxDir,
-		Platform:   layer.Platform{OS: req.OS, Arch: req.Arch},
-		NoCache:    req.NoCache,
+		ContextDir:    ctxDir,
+		Platform:      layer.Platform{OS: req.OS, Arch: req.Arch},
+		NoCache:       req.NoCache,
+		VCPU:          req.VCPU,
+		MemoryMB:      req.MemoryMB,
+		DiskSizeBytes: req.DiskSizeBytes,
 	})
 	if err != nil {
 		writeError(w, err)
@@ -87,6 +90,16 @@ func envVersionToAPI(v env.Version) api.EnvVersionInfo {
 	if r := v.Runtime; len(r.Path) > 0 || len(r.Env) > 0 || r.Workdir != "" || r.User != "" {
 		rt = &api.LayerRuntimeInfo{Path: r.Path, Env: r.Env, Workdir: r.Workdir, User: r.User}
 	}
+	var golden *api.GoldenSnapshotInfo
+	if g := v.GoldenSnapshot; g.KernelID != "" {
+		golden = &api.GoldenSnapshotInfo{
+			KernelID:       g.KernelID,
+			VMStateBytes:   g.VMStateBytes,
+			MemSizeBytes:   g.MemSizeBytes,
+			MemStoredBytes: g.MemStoredBytes,
+			DiskDeltaBytes: g.DiskDeltaBytes,
+		}
+	}
 	return api.EnvVersionInfo{
 		EnvName:         v.EnvName,
 		Version:         v.Version,
@@ -98,8 +111,11 @@ func envVersionToAPI(v env.Version) api.EnvVersionInfo {
 		BlobDigests:     blobs,
 		Runtime:         rt,
 		DetectedABI:     string(v.DetectedABI),
+		VCPU:            v.VCPU,
+		MemoryMB:        v.MemoryMB,
 		DiskSizeBytes:   v.DiskSizeBytes,
 		InodeCount:      v.InodeCount,
+		GoldenSnapshot:  golden,
 		CreatedAt:       v.CreatedAt,
 	}
 }

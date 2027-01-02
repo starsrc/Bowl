@@ -310,13 +310,26 @@ func TestEnvCommands(t *testing.T) {
 		OS:            "linux",
 		Arch:          "amd64",
 		DetectedABI:   "glibc",
-		DiskSizeBytes: 64 << 20,
+		VCPU:          4,
+		MemoryMB:      1024,
+		DiskSizeBytes: 256 << 20,
 		InodeCount:    128,
-		CreatedAt:     time.Unix(1700000000, 0).UTC(),
+		GoldenSnapshot: &api.GoldenSnapshotInfo{
+			KernelID:       "sha256:k1",
+			VMStateBytes:   4096,
+			MemSizeBytes:   1024 << 20,
+			MemStoredBytes: 32 << 20,
+			DiskDeltaBytes: 8192,
+		},
+		CreatedAt: time.Unix(1700000000, 0).UTC(),
 	}
 
+	var gotApply api.ApplyEnvRequest
 	mux := http.NewServeMux()
-	mux.HandleFunc("PUT /v1/envs/{name}/{version}", func(w http.ResponseWriter, _ *http.Request) { writeJSONResp(w, http.StatusOK, sample) })
+	mux.HandleFunc("PUT /v1/envs/{name}/{version}", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewDecoder(r.Body).Decode(&gotApply)
+		writeJSONResp(w, http.StatusOK, sample)
+	})
 	mux.HandleFunc("GET /v1/envs", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSONResp(w, http.StatusOK, []api.EnvVersionInfo{sample})
 	})
@@ -331,8 +344,8 @@ func TestEnvCommands(t *testing.T) {
 	t.Cleanup(srv.Close)
 
 	base := []string{"--host", srv.URL}
-	if code, out, errOut := runCLI(t, append(base, "env", "apply", "py-agent", "v1", "--platform", "linux/amd64", "--no-cache"), strings.NewReader("ROOTFS oci://ubuntu:24.04\n"), nil); code != exitOK || errOut != "" || !strings.Contains(out, "py-agent") || !strings.Contains(out, "linux/amd64") {
-		t.Fatalf("env apply: code=%d out=%q err=%q", code, out, errOut)
+	if code, out, errOut := runCLI(t, append(base, "env", "apply", "py-agent", "v1", "--platform", "linux/amd64", "--no-cache", "--vcpu", "4", "--memory-mb", "1024", "--rootfs-size", "268435456"), strings.NewReader("ROOTFS oci://ubuntu:24.04\n"), nil); code != exitOK || errOut != "" || !strings.Contains(out, "py-agent") || !strings.Contains(out, "GOLDEN_KERNEL_ID") || gotApply.VCPU != 4 || gotApply.MemoryMB != 1024 || gotApply.DiskSizeBytes != 256<<20 {
+		t.Fatalf("env apply: code=%d out=%q err=%q req=%+v", code, out, errOut, gotApply)
 	}
 	for _, args := range [][]string{
 		{"env", "ls", "py-agent", "--platform", "linux/amd64"},

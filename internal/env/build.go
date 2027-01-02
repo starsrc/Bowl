@@ -468,7 +468,7 @@ func (s *Store) synthesizeBuildImage(ctx context.Context, workFS *memFS, platfor
 			return nil, err
 		}
 	}
-	bundle, err := ext4meta.Synthesize(runFS.toInputInodes(), s.diskSizeBytes)
+	bundle, err := ext4meta.Synthesize(runFS.toInputInodes(), 0)
 	if err != nil {
 		return nil, fmt.Errorf("env: synthesize build base image: %w", err)
 	}

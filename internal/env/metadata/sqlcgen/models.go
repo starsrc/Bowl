@@ -13,18 +13,28 @@ type EnvBlobManifest struct {
 }
 
 type EnvVersion struct {
-	EnvName         string
-	Version         string
-	Envfile         string
-	EnvfileHash     string
-	ArtifactDigests []string
-	BlobDigests     []string
-	RuntimeJson     []byte
-	DetectedAbi     string
-	DiskSizeBytes   int64
-	InodeCount      int64
-	Ext4MetaExtents []byte
-	CreatedAtNs     int64
-	Os              string
-	Arch            string
+	EnvName          string
+	Version          string
+	Envfile          string
+	EnvfileHash      string
+	ArtifactDigests  []string
+	BlobDigests      []string
+	RuntimeJson      []byte
+	DetectedAbi      string
+	DiskSizeBytes    int64
+	InodeCount       int64
+	Ext4MetaExtents  []byte
+	CreatedAtNs      int64
+	Os               string
+	Arch             string
+	Vcpu             int32
+	MemoryMb         int32
+	KernelID         string
+	VmstateExtents   []byte
+	VmstateBytes     int64
+	MemExtents       []byte
+	MemSizeBytes     int64
+	MemStoredBytes   int64
+	DiskDeltaExtents []byte
+	DiskDeltaBytes   int64
 }

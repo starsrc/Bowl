@@ -653,6 +653,17 @@ func (s *Store) NewBuildExecutor(workDir string) (*BuildExecutor, error) {
 	})
 }
 
+func (s *Store) NewGoldenCapturer(workDir string) (*GoldenCapturer, error) {
+	return NewGoldenCapturer(GoldenCapturerOptions{
+		FirecrackerBin:  s.fcBin,
+		KernelImagePath: s.opts.KernelImagePath,
+		WorkDir:         workDir,
+		NBDPool:         s.nbdPool,
+		NetMgr:          s.netMgr,
+		Timeout:         s.opts.BuildTimeout,
+	})
+}
+
 func (s *Store) Get(ctx context.Context, id string) (Sandbox, error) {
 	row, err := sqlcgen.New(s.opts.DB).GetInstance(ctx, id)
 	if errors.Is(err, pgx.ErrNoRows) {

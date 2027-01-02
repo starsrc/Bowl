@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/opencontainers/go-digest"
 	"github.com/opencontainers/image-spec/specs-go"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
@@ -27,15 +28,72 @@ import (
 )
 
 type testHarness struct {
+	pool    *pgxpool.Pool
+	objDir  string
 	layers  *layer.Store
 	objects *objectstore.Store
 	store   *env.Store
+	cap     *mockSnapshotCapturer
+}
+
+type mockSnapshotCapturer struct {
+	lastReq   env.SnapshotRequest
+	kernelID  string
+	vmState   []byte
+	mem       []byte
+	deltaData []byte
+	deltaRuns []env.DiskDeltaRange
+}
+
+func (m *mockSnapshotCapturer) Capture(_ context.Context, req env.SnapshotRequest) (env.SnapshotResult, error) {
+	m.lastReq = req
+	dir, err := os.MkdirTemp("", "mock-golden-*")
+	if err != nil {
+		return env.SnapshotResult{}, err
+	}
+	vmState := m.vmState
+	if len(vmState) == 0 {
+		vmState = []byte("mock-vmstate")
+	}
+	mem := m.mem
+	if len(mem) == 0 {
+		mem = make([]byte, 8192)
+		copy(mem[:4096], bytes.Repeat([]byte{0xAB}, 4096))
+	}
+	vmPath := filepath.Join(dir, "vmstate")
+	memPath := filepath.Join(dir, "mem")
+	deltaPath := filepath.Join(dir, "disk.delta")
+	if err := os.WriteFile(vmPath, vmState, 0o600); err != nil {
+		_ = os.RemoveAll(dir)
+		return env.SnapshotResult{}, err
+	}
+	if err := os.WriteFile(memPath, mem, 0o600); err != nil {
+		_ = os.RemoveAll(dir)
+		return env.SnapshotResult{}, err
+	}
+	if err := os.WriteFile(deltaPath, m.deltaData, 0o600); err != nil {
+		_ = os.RemoveAll(dir)
+		return env.SnapshotResult{}, err
+	}
+	kernelID := m.kernelID
+	if kernelID == "" {
+		kernelID = "sha256:test-kernel"
+	}
+	return env.SnapshotResult{
+		KernelID:      kernelID,
+		VMStatePath:   vmPath,
+		MemPath:       memPath,
+		DiskDeltaPath: deltaPath,
+		DiskDeltaRuns: m.deltaRuns,
+		Cleanup:       func() error { return os.RemoveAll(dir) },
+	}, nil
 }
 
 func newTestHarness(t *testing.T, optMutators ...func(*env.Options)) *testHarness {
 	t.Helper()
 	pool := pgtest.OpenPool(t)
 	tmp := t.TempDir()
+	objDir := filepath.Join(tmp, "objects")
 
 	layers, err := layer.New(t.Context(), layer.Options{
 		DB:      pool,
@@ -45,15 +103,18 @@ func newTestHarness(t *testing.T, optMutators ...func(*env.Options)) *testHarnes
 		t.Fatalf("layer.New: %v", err)
 	}
 	objects, err := objectstore.New(objectstore.Options{
-		DataDir: filepath.Join(tmp, "objects"),
+		DataDir: objDir,
 	})
 	if err != nil {
 		t.Fatalf("objectstore.New: %v", err)
 	}
+	cap := &mockSnapshotCapturer{}
 	opts := env.Options{
-		DB:      pool,
-		Objects: objects,
-		Layers:  layers,
+		DB:            pool,
+		Objects:       objects,
+		Layers:        layers,
+		DiskSizeBytes: 128 << 20,
+		Capturer:      cap,
 	}
 	for _, fn := range optMutators {
 		fn(&opts)
@@ -62,7 +123,7 @@ func newTestHarness(t *testing.T, optMutators ...func(*env.Options)) *testHarnes
 	if err != nil {
 		t.Fatalf("env.New: %v", err)
 	}
-	return &testHarness{layers: layers, objects: objects, store: store}
+	return &testHarness{pool: pool, objDir: objDir, layers: layers, objects: objects, store: store, cap: cap}
 }
 
 func packLayer(t *testing.T, layers *layer.Store, ref string, cfg layer.Config, files map[string]string, symlinks map[string]string) layer.ArtifactRecord {
@@ -187,6 +248,9 @@ func TestParseEnvfile(t *testing.T) {
 	raw := `
 # unified semantic block Envfile
 PLATFORM linux/amd64
+VCPU 4
+MEMORY_MB 1024
+DISK_SIZE 268435456
 
 ROOTFS docker.io/library/debian:13-slim AS local://debian-bench:v1
   RUN apt-get update && \
@@ -214,6 +278,9 @@ USER 1000:1000
 		t.Fatalf("ParseEnvfile() error = %v", err)
 	}
 	if spec.Platform != (layer.Platform{OS: "linux", Arch: "amd64"}) ||
+		spec.VCPU != 4 ||
+		spec.MemoryMB != 1024 ||
+		spec.DiskSizeBytes != 256<<20 ||
 		len(spec.Blocks) != 4 ||
 		spec.Blocks[0].Kind != env.BlockRootfs ||
 		spec.Blocks[0].Ref != "docker.io/library/debian:13-slim" ||
@@ -746,6 +813,118 @@ func TestDeleteActiveSandboxConflict(t *testing.T) {
 	}
 	if err := h.store.Delete(ctx, "bowl", "v1", plat); !errors.Is(err, env.ErrConflict) {
 		t.Fatalf("Delete with active sandbox = %v, want ErrConflict", err)
+	}
+}
+
+func TestGoldenSnapshotLifecycleAndGC(t *testing.T) {
+	ctx := t.Context()
+	plat := layer.Platform{OS: "linux", Arch: "amd64"}
+	h := newTestHarness(t)
+
+	dirtyBlock := bytes.Repeat([]byte{0x5C}, 4096)
+	h.cap.kernelID = "sha256:kernel-golden-1"
+	h.cap.vmState = []byte("golden-vmstate-payload")
+	memBuf := make([]byte, 3*4096)
+	copy(memBuf[0:4096], bytes.Repeat([]byte{0x11}, 4096))
+	copy(memBuf[8192:12288], bytes.Repeat([]byte{0x22}, 4096))
+	h.cap.mem = memBuf
+	h.cap.deltaData = dirtyBlock
+	h.cap.deltaRuns = []env.DiskDeltaRange{
+		{StartLBA: 500, BlockCount: 1},
+		{StartLBA: 501, BlockCount: 1, Zeroed: true},
+	}
+
+	packLayer(t, h.layers, "local://base:1", layer.Config{
+		Kind:    layer.KindRootfs,
+		Name:    "base",
+		Version: "1",
+		Prefix:  "/",
+		Compat:  layer.Compat{OS: "linux", Arch: "amd64", ABI: layer.ABIStatic},
+	}, map[string]string{"etc/hello.txt": "hello-golden"}, nil)
+
+	envfile := `
+PLATFORM linux/amd64
+VCPU 4
+MEMORY_MB 1024
+DISK_SIZE 268435456
+ROOTFS local://base:1
+`
+	v, err := h.store.Apply(ctx, "golden", "v1", envfile, env.ApplyOptions{Platform: plat})
+	if err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	if v.VCPU != 4 || v.MemoryMB != 1024 || v.DiskSizeBytes != 256<<20 ||
+		v.GoldenSnapshot.KernelID != "sha256:kernel-golden-1" ||
+		v.GoldenSnapshot.VMStateBytes != int64(len(h.cap.vmState)) ||
+		v.GoldenSnapshot.MemSizeBytes != 3*4096 ||
+		v.GoldenSnapshot.MemStoredBytes != 2*4096 ||
+		v.GoldenSnapshot.DiskDeltaBytes != 4096 {
+		t.Fatalf("unexpected version metadata: %+v", v)
+	}
+	if h.cap.lastReq.VCPU != 4 || h.cap.lastReq.MemoryMB != 1024 || h.cap.lastReq.BaseImage.Size() != 256<<20 {
+		t.Fatalf("unexpected capture request: %+v", h.cap.lastReq)
+	}
+
+	got, err := h.store.Get(ctx, "golden", "v1", plat)
+	if err != nil || got.VCPU != 4 || got.MemoryMB != 1024 || got.GoldenSnapshot != v.GoldenSnapshot {
+		t.Fatalf("Get = (%+v, %v)", got, err)
+	}
+
+	snap, err := h.store.OpenGoldenSnapshot(ctx, "golden", "v1", plat)
+	if err != nil {
+		t.Fatalf("OpenGoldenSnapshot: %v", err)
+	}
+	if len(snap.MemExtents) != 2 || snap.MemExtents[0].Offset != 0 || snap.MemExtents[1].Offset != 8192 {
+		t.Fatalf("unexpected sparse MemExtents: %+v", snap.MemExtents)
+	}
+	buf := make([]byte, 8192)
+	if _, err := snap.Image.ReadAt(buf, 500*4096); err != nil {
+		t.Fatalf("ReadAt disk delta: %v", err)
+	}
+	if !bytes.Equal(buf[:4096], dirtyBlock) || !bytes.Equal(buf[4096:], make([]byte, 4096)) {
+		t.Fatalf("disk delta overlay mismatch")
+	}
+	if text := readExt4File(t, snap.Image, "/etc/hello.txt"); text != "hello-golden" {
+		t.Fatalf("ext4 read = %q, want hello-golden", text)
+	}
+
+	if _, err := h.store.OpenImage(ctx, "golden", "v1", plat, 512<<20); !errors.Is(err, env.ErrInvalidInput) {
+		t.Fatalf("OpenImage mismatched disk size = %v, want ErrInvalidInput", err)
+	}
+
+	if err := h.store.Delete(ctx, "golden", "v1", plat); err != nil {
+		t.Fatalf("Delete: %v", err)
+	}
+	if _, err := h.store.Prune(ctx); err != nil {
+		t.Fatalf("Prune: %v", err)
+	}
+	var refCount int64
+	if err := h.pool.QueryRow(ctx, "SELECT COUNT(*) FROM env.object_refs").Scan(&refCount); err != nil {
+		t.Fatalf("count object_refs: %v", err)
+	}
+	if refCount != 0 {
+		t.Fatalf("env.object_refs count = %d, want 0", refCount)
+	}
+	var remainingFiles int
+	_ = filepath.WalkDir(h.objDir, func(_ string, d os.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			remainingFiles++
+		}
+		return nil
+	})
+	if remainingFiles != 0 {
+		t.Fatalf("objectstore still has %d leaked files", remainingFiles)
+	}
+}
+
+func TestApplyFailFastWithoutCapturer(t *testing.T) {
+	ctx := t.Context()
+	plat := layer.Platform{OS: "linux", Arch: "amd64"}
+	h := newTestHarness(t, func(o *env.Options) {
+		o.Capturer = nil
+	})
+	if _, err := h.store.Apply(ctx, "bowl", "v1", "PLATFORM linux/amd64\nROOTFS local://base:1\n", env.ApplyOptions{Platform: plat}); !errors.Is(err, env.ErrInvalidInput) {
+		t.Fatalf("Apply without capturer = %v, want ErrInvalidInput", err)
 	}
 }
 

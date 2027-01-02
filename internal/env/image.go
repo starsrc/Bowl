@@ -21,6 +21,7 @@ type Image struct {
 	metaOverrides map[uint64][]byte
 	metaBlocks    []ext4meta.MetaBlock
 	dataRuns      []ext4meta.DataRun
+	diskDelta     []DiskDeltaRun
 	objects       *objectstore.Store
 }
 
@@ -56,6 +57,21 @@ func (img *Image) ReadAt(p []byte, off int64) (int, error) {
 		inBlkOff := curOff % blockSize
 		take := min(int64(len(req)-done), blockSize-inBlkOff)
 
+		if run, ok := img.findDiskDeltaRun(lba); ok {
+			runEnd := int64((run.StartLBA + run.BlockCount) * uBlockSize)
+			span := min(int64(len(req)-done), runEnd-curOff)
+			if run.Zeroed {
+				clear(req[done : done+int(span)])
+			} else {
+				relOff := curOff - int64(run.StartLBA*uBlockSize)
+				if _, err := objectstore.ReadExact(ctx, img.objects, run.Key, req[done:done+int(span)], run.ObjectOffset+relOff); err != nil {
+					return 0, fmt.Errorf("read disk delta %s at offset %d: %w", run.Key, run.ObjectOffset+relOff, err)
+				}
+			}
+			done += int(span)
+			continue
+		}
+
 		if blk, ok := img.findMetaBlock(lba); ok {
 			copy(req[done:done+int(take)], blk[inBlkOff:inBlkOff+take])
 			done += int(take)
@@ -66,7 +82,11 @@ func (img *Image) ReadAt(p []byte, off int64) (int, error) {
 		segEndOff := done + int(take)
 		for segEndOff < len(req) {
 			nextOff := off + int64(segEndOff)
-			if _, ok := img.findMetaBlock(uint64(nextOff / blockSize)); ok {
+			nextLBA := uint64(nextOff / blockSize)
+			if _, ok := img.findDiskDeltaRun(nextLBA); ok {
+				break
+			}
+			if _, ok := img.findMetaBlock(nextLBA); ok {
 				break
 			}
 			segEndOff += int(min(int64(len(req)-segEndOff), blockSize-(nextOff%blockSize)))
@@ -113,6 +133,16 @@ func (img *Image) ReadAt(p []byte, off int64) (int, error) {
 		done = segEndOff
 	}
 	return len(req), eofErr
+}
+
+func (img *Image) findDiskDeltaRun(lba uint64) (DiskDeltaRun, bool) {
+	idx := sort.Search(len(img.diskDelta), func(i int) bool {
+		return img.diskDelta[i].StartLBA+img.diskDelta[i].BlockCount > lba
+	})
+	if idx < len(img.diskDelta) && img.diskDelta[idx].StartLBA <= lba {
+		return img.diskDelta[idx], true
+	}
+	return DiskDeltaRun{}, false
 }
 
 func (img *Image) findMetaBlock(lba uint64) ([]byte, bool) {

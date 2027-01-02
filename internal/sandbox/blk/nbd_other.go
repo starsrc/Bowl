@@ -23,6 +23,10 @@ func (*NBDPool) Attach(context.Context, *COWDisk) (*NBDAttachment, error) {
 	return nil, errNBDUnsupported
 }
 
+func (*NBDAttachment) Sync() error {
+	return errNBDUnsupported
+}
+
 func (*NBDAttachment) Detach() error {
 	return errNBDUnsupported
 }

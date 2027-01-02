@@ -1,0 +1,66 @@
+version: "2"
+sql:
+  - engine: "postgresql"
+    schema:
+      - "internal/vfs/metadata/sql/migrations"
+      - "internal/volume/metadata/sql/migrations"
+    queries: "internal/volume/metadata/sql/queries"
+    gen:
+      go:
+        package: "sqlcgen"
+        out: "internal/volume/metadata/sqlcgen"
+        sql_package: "pgx/v5"
+        emit_interface: false
+        emit_json_tags: false
+        emit_empty_slices: true
+        omit_unused_structs: true
+        rename:
+          parent_ids: "ParentIDs"
+  - engine: "postgresql"
+    schema: "internal/layer/metadata/sql/migrations"
+    queries: "internal/layer/metadata/sql/queries"
+    gen:
+      go:
+        package: "sqlcgen"
+        out: "internal/layer/metadata/sqlcgen"
+        sql_package: "pgx/v5"
+        emit_interface: false
+        emit_json_tags: false
+        emit_empty_slices: true
+        omit_unused_structs: true
+  - engine: "postgresql"
+    schema: "internal/env/metadata/sql/migrations"
+    queries: "internal/env/metadata/sql/queries"
+    gen:
+      go:
+        package: "sqlcgen"
+        out: "internal/env/metadata/sqlcgen"
+        sql_package: "pgx/v5"
+        emit_interface: false
+        emit_json_tags: false
+        emit_empty_slices: true
+        omit_unused_structs: true
+  - engine: "postgresql"
+    schema: "internal/vfs/metadata/sql/migrations"
+    queries: "internal/vfs/metadata/sql/queries"
+    gen:
+      go:
+        package: "sqlcgen"
+        out: "internal/vfs/metadata/sqlcgen"
+        sql_package: "pgx/v5"
+        emit_interface: false
+        emit_json_tags: false
+        emit_empty_slices: true
+        omit_unused_structs: true
+  - engine: "postgresql"
+    schema: "internal/sandbox/metadata/sql/migrations"
+    queries: "internal/sandbox/metadata/sql/queries"
+    gen:
+      go:
+        package: "sqlcgen"
+        out: "internal/sandbox/metadata/sqlcgen"
+        sql_package: "pgx/v5"
+        emit_interface: false
+        emit_json_tags: false
+        emit_empty_slices: true
+        omit_unused_structs: true

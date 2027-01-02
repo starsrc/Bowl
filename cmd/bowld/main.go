@@ -2,8 +2,6 @@ package main
 
 import (
 	"context"
-	"crypto/tls"
-	"crypto/x509"
 	"errors"
 	"flag"
 	"fmt"
@@ -11,1020 +9,683 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/http/pprof"
 	"os"
 	"os/signal"
-	"slices"
+	"path/filepath"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
 
-	"github.com/google/uuid"
-	"github.com/starsrc/pkg/observability"
-
-	computeapi "github.com/starsrc/bowl/internal/api/compute"
-	e2bapi "github.com/starsrc/bowl/internal/api/e2b"
-	"github.com/starsrc/bowl/internal/api/hostuds"
-	"github.com/starsrc/bowl/internal/api/httpauth"
-	"github.com/starsrc/bowl/internal/api/storage"
-	"github.com/starsrc/bowl/internal/blk"
-	"github.com/starsrc/bowl/internal/computestore"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/starsrc/bowl/internal/config"
-	"github.com/starsrc/bowl/internal/disk"
-	"github.com/starsrc/bowl/internal/egress"
-	"github.com/starsrc/bowl/internal/firecracker"
+	"github.com/starsrc/bowl/internal/control"
+	"github.com/starsrc/bowl/internal/env"
+	"github.com/starsrc/bowl/internal/layer"
+	"github.com/starsrc/bowl/internal/objectstore"
 	"github.com/starsrc/bowl/internal/sandbox"
-	"github.com/starsrc/bowl/internal/syncer"
-	"github.com/starsrc/bowl/internal/syncer/s3store"
-	"github.com/starsrc/bowl/internal/uffd"
-	"github.com/starsrc/bowl/internal/version"
+	sbnet "github.com/starsrc/bowl/internal/sandbox/net"
+	"github.com/starsrc/bowl/internal/sandbox/sshgw"
 	"github.com/starsrc/bowl/internal/vfs"
-	"github.com/starsrc/bowl/internal/wschan"
+	"github.com/starsrc/bowl/internal/volume"
+	"github.com/starsrc/bowl/pkg/obs"
+	"github.com/starsrc/bowl/pkg/version"
 )
 
-type managedServer interface {
-	Serve(net.Listener) error
-	Shutdown(context.Context) error
-	Close() error
+const (
+	vfsMaintenanceInterval = 15 * time.Second
+	vfsSweepBatchSize      = 256
+)
+
+type serverGroup struct {
+	unixPath      string
+	tcpAddr       string
+	controlServer *http.Server
+
+	adminAddr   string
+	adminServer *http.Server
+
+	sshAddr   string
+	sshServer *sshgw.Server
+
+	errCh chan error
+	wg    sync.WaitGroup
 }
 
-type workspaceServerAdapter struct {
-	srv *wschan.Server
-}
-
-func (a workspaceServerAdapter) Serve(ln net.Listener) error {
-	err := a.srv.Serve(ln)
-	if errors.Is(err, wschan.ErrServerClosed) {
-		return http.ErrServerClosed
-	}
-	return err
-}
-
-func (a workspaceServerAdapter) Shutdown(_ context.Context) error {
-	return a.srv.StopAccepting()
-}
-
-func (a workspaceServerAdapter) Close() error {
-	return a.srv.StopAccepting()
-}
-
-type namedServer struct {
-	name   string
-	addr   string
-	server managedServer
-	listen func() (net.Listener, error)
-}
-
-type boundServer struct {
-	name     string
-	server   managedServer
-	listener net.Listener
-}
-
-type cleanupHook struct {
-	name string
-	fn   func(context.Context) error
-}
-
-type shutdownObserverHooks struct {
-	orphanCleaner            computestore.OrphanCleaner
-	snapshotOrphanCleaner    computestore.SnapshotOrphanCleaner
-	networkInit              func(ctx context.Context, cfg config.ComputeConfig, logger *slog.Logger) (managedNetworkController, error)
-	onBeforeReconcileOrphans func()
-	onSandboxManagerOptions  func(sandbox.ManagerOptions)
-	extraRoutes              []storage.ExtraRoute
-	vmStopper                func(ctx context.Context) error
-	onIdleReaperStop         func()
-	onVMShutdown             func(ctx context.Context, nodeAlive func(context.Context) bool)
-	onNetworkShutdown        func(ctx context.Context)
-	onWorkspaceDrain         func(ctx context.Context, nodeAlive func(context.Context) bool, activeSessions int)
-	onBlkDetachAll           func(ctx context.Context, nodeAlive func(context.Context) bool)
-	onVFSUnmountAll          func(ctx context.Context, nodeAlive func(context.Context) bool)
-	onSyncDrain              func()
-	onComputeStoreClose      func()
-	onNodeClose              func()
-}
-
-const bowldUsage = `Usage: bowld [serve|egress|version] [flags]
-
-Commands:
-  serve    Start the Bowl host storage daemon (default when omitted)
-  egress   Run the zero-privilege host egress proxy child process
-  version  Print daemon version information
-
-Flags:
-  --storage-only                  Run storage services only
-  --allow-insecure-loopback-dev   Allow unauthenticated control-plane access on loopback SERVER_HOST only
-  -v, --version                   Print daemon version information
-  -h, --help                      Show this help message
-`
-
-const bowldEgressUsage = `Usage: bowld egress [flags]
-
-Flags:
-  -h, --help                      Show this help message
-`
-
-func main() {
-	os.Exit(runMain(os.Args[1:], os.Stdout, os.Stderr, nil))
-}
-
-func runMain(args []string, stdout, stderr io.Writer, serve func(context.Context) error) int {
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	return runMainWithContext(ctx, args, stdout, stderr, serve)
-}
-
-func runMainWithContext(ctx context.Context, args []string, stdout, stderr io.Writer, serve func(context.Context) error) int {
-	return runMainWithRunners(ctx, args, stdout, stderr, serve, nil)
-}
-
-func runMainWithRunners(
-	ctx context.Context,
-	args []string,
-	stdout, stderr io.Writer,
-	serve func(context.Context) error,
-	runEgress func(context.Context) error,
-) int {
-	if stdout == nil {
-		stdout = io.Discard
-	}
-	if stderr == nil {
-		stderr = io.Discard
+func startServers(cfg config.Config, handler http.Handler, adminHandler http.Handler, sshServer *sshgw.Server, logger *slog.Logger) (*serverGroup, error) {
+	errorLog := slog.NewLogLogger(logger.Handler(), slog.LevelError)
+	sg := &serverGroup{
+		controlServer: &http.Server{
+			Handler:           handler,
+			ReadHeaderTimeout: cfg.Server.ReadHeaderTimeout,
+			IdleTimeout:       cfg.Server.IdleTimeout,
+			ErrorLog:          errorLog,
+		},
+		errCh: make(chan error, 4),
 	}
 
-	var flagArgs []string
-	if len(args) > 0 {
-		first := args[0]
-		switch {
-		case first == "-h" || first == "--help":
-			_, _ = io.WriteString(stdout, bowldUsage)
-			return 0
-		case first == "version" || first == "-v" || first == "--version":
-			if len(args) > 1 {
-				fmt.Fprintf(stderr, "bowld: unexpected argument %q\n\n%s", args[1], bowldUsage)
-				return 2
-			}
-			fmt.Fprintln(stdout, version.Format("bowld"))
-			return 0
-		case first == "serve":
-			flagArgs = args[1:]
-		case first == "egress":
-			return runEgressCommand(ctx, args[1:], stdout, stderr, runEgress)
-		case strings.HasPrefix(first, "-"):
-			flagArgs = args
-		default:
-			fmt.Fprintf(stderr, "bowld: unknown subcommand %q\n\n%s", first, bowldUsage)
-			return 2
-		}
-	}
-
-	var (
-		storageOnly              bool
-		allowInsecureLoopbackDev bool
-	)
-	fs := flag.NewFlagSet("bowld", flag.ContinueOnError)
-	fs.SetOutput(io.Discard)
-	fs.BoolVar(&storageOnly, "storage-only", false, "Run storage services only")
-	fs.BoolVar(&allowInsecureLoopbackDev, "allow-insecure-loopback-dev", false, "Allow unauthenticated control-plane access on loopback SERVER_HOST only")
-	if err := fs.Parse(flagArgs); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			_, _ = io.WriteString(stdout, bowldUsage)
-			return 0
-		}
-		fmt.Fprintf(stderr, "bowld: %v\n\n%s", err, bowldUsage)
-		return 2
-	}
-	if fs.NArg() > 0 {
-		fmt.Fprintf(stderr, "bowld: unexpected argument %q\n\n%s", fs.Arg(0), bowldUsage)
-		return 2
-	}
-	if serve == nil {
-		loadOpts := config.LoadOptions{
-			AllowInsecureLoopbackDev: allowInsecureLoopbackDev,
-			StorageOnly:              storageOnly,
-		}
-		serve = func(ctx context.Context) error {
-			return runWithLoadOptions(ctx, loadOpts)
-		}
-	}
-
-	if err := serve(ctx); err != nil {
-		slog.Error("service terminated with error", "error", err)
-		return 1
-	}
-	return 0
-}
-
-func runEgressCommand(
-	ctx context.Context,
-	args []string,
-	stdout, stderr io.Writer,
-	runEgress func(context.Context) error,
-) int {
-	fs := flag.NewFlagSet("bowld egress", flag.ContinueOnError)
-	fs.SetOutput(io.Discard)
-	if err := fs.Parse(args); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			_, _ = io.WriteString(stdout, bowldEgressUsage)
-			return 0
-		}
-		fmt.Fprintf(stderr, "bowld egress: %v\n\n%s", err, bowldEgressUsage)
-		return 2
-	}
-	if fs.NArg() > 0 {
-		fmt.Fprintf(stderr, "bowld egress: unexpected argument %q\n\n%s", fs.Arg(0), bowldEgressUsage)
-		return 2
-	}
-	if runEgress == nil {
-		runEgress = func(runCtx context.Context) error {
-			return egress.RunChild(runCtx, defaultEgressChildConfig(stderr))
-		}
-	}
-	if err := runEgress(ctx); err != nil {
-		fmt.Fprintf(stderr, "bowld egress: %v\n", err)
-		return 1
-	}
-	return 0
-}
-
-func runWithLoadOptions(ctx context.Context, opts config.LoadOptions) error {
-	cfg, err := config.LoadWithOptions(opts)
-	if err != nil {
-		return fmt.Errorf("load config: %w", err)
-	}
-	return runWithConfig(ctx, cfg)
-}
-
-func runWithConfig(ctx context.Context, cfg *config.Config) error {
-	return runWithConfigAndHooks(ctx, cfg, shutdownObserverHooks{})
-}
-
-func runWithConfigAndHooks(ctx context.Context, cfg *config.Config, hooks shutdownObserverHooks) error {
-	if err := cfg.Auth.ValidateForServer(cfg.ServerConfig); err != nil {
-		return fmt.Errorf("validate auth config: %w", err)
-	}
-	if cfg.Compute.Enabled() {
-		if err := cfg.Compute.Validate(); err != nil {
-			return fmt.Errorf("validate compute config: %w", err)
-		}
-	}
-
-	publicTLS, err := loadControlPlaneTLSConfig(cfg.Auth)
-	if err != nil {
-		return fmt.Errorf("load control-plane tls config: %w", err)
-	}
-
-	var (
-		cleanups             []cleanupHook
-		networkCtrl          managedNetworkController
-		networkCleanupHooked bool
-	)
-	addCleanup := func(name string, fn func(context.Context) error) {
-		cleanups = append(cleanups, cleanupHook{name: name, fn: fn})
-	}
-	abort := func(cause error) error {
-		var netCloseErr error
-		if networkCtrl != nil && !networkCleanupHooked {
-			netStopCtx, netCancel := context.WithTimeout(context.Background(), cfg.StopTimeout())
-			netCloseErr = networkCtrl.Close(netStopCtx)
-			netCancel()
-		}
-		stopCtx, cancel := context.WithTimeout(context.Background(), cfg.StopTimeout())
-		defer cancel()
-		return errors.Join(cause, netCloseErr, runCleanups(stopCtx, cleanups))
-	}
-
-	obsRT, err := observability.Setup(ctx, config.NewObservabilityConfig(&cfg.EnvConfig))
-	if err != nil {
-		return fmt.Errorf("setup observability: %w", err)
-	}
-	addCleanup("observability", obsRT.Shutdown)
-
-	mp, err := storage.ConfigureFineBucketMeterProvider(obsRT, &cfg.TelemetryConfig, cfg)
-	if err != nil {
-		return abort(fmt.Errorf("configure fine-bucket meter provider: %w", err))
-	}
-	if mp != nil {
-		addCleanup("meter provider", mp.Shutdown)
-	}
-
-	tp, err := storage.ConfigureTracerProvider(ctx, obsRT, &cfg.TelemetryConfig)
-	if err != nil {
-		return abort(fmt.Errorf("configure storage tracer provider: %w", err))
-	}
-	if tp != nil {
-		addCleanup("tracer provider", tp.Shutdown)
-	}
-
-	node, err := disk.OpenNode(disk.NodeOptions{
-		DataDir:           cfg.Meta.DataDir(),
-		CacheSizeBytes:    cfg.Meta.CacheSizeBytes(),
-		MemTableSizeBytes: cfg.Meta.MemTableSizeBytes(),
-		FileCacheSize:     cfg.Meta.FileCacheSize(),
-		MaxOpenIdleDisks:  cfg.Meta.MaxOpenIdleDisks(),
-		MaxOpenDisks:      cfg.Meta.MaxOpenDisks(),
-		Logger:            obsRT.Logger(),
-		DiskIdleTTL:       cfg.Meta.DiskIdleTTL(),
-		GCIdleTTL:         cfg.Meta.GCIdleTTL(),
-	})
-	if err != nil {
-		return abort(fmt.Errorf("open node store: %w", err))
-	}
-	addCleanup("node store", func(stopCtx context.Context) error {
-		if hooks.onNodeClose != nil {
-			hooks.onNodeClose()
-		}
-		return node.Close(stopCtx)
-	})
-
-	vfsBackendFactory := func(diskID uuid.UUID, branch string) vfs.Backend {
-		return disk.NewBranchBackend(node, diskID, branch)
-	}
-	vfsManager := vfs.NewManager(node, vfsBackendFactory, obsRT.Logger())
-	blkManager := blk.NewManager(node, obsRT.Logger())
-
-	var sandboxMgr *sandbox.Manager
-	if cfg.Compute.Enabled() {
-		stateDir := cfg.Compute.ResolvedStateDir(cfg.Meta.DataDir())
-		snapshotDir := cfg.Compute.ResolvedSnapshotDir(cfg.Meta.DataDir())
-		computeStore, computeErr := computestore.Open(computestore.Options{
-			Dir:          stateDir,
-			UIDPoolStart: cfg.Compute.UIDPoolStart(),
-			UIDPoolEnd:   cfg.Compute.UIDPoolEnd(),
-		})
-		if computeErr != nil {
-			return abort(fmt.Errorf("open compute state store: %w", computeErr))
-		}
-		addCleanup("compute state store", func(_ context.Context) error {
-			if hooks.onComputeStoreClose != nil {
-				hooks.onComputeStoreClose()
-			}
-			return computeStore.Close()
-		})
-
-		var (
-			tapCleaner       func(context.Context, string) error
-			secCallbacks     = newBowldSecurityCallbacks(obsRT.Logger())
-			secretVault      sandbox.SecretVault
-			egressVaultStore *egress.SecretVault
-		)
-		var vaultErr error
-		egressVaultStore, vaultErr = openBowldSecretVault(cfg.Compute, cfg.Meta.DataDir())
-		if vaultErr != nil {
-			return abort(fmt.Errorf("open compute secret vault: %w", vaultErr))
-		}
-		if egressVaultStore != nil {
-			secretVault = newEgressVaultAdapter(egressVaultStore)
-			addCleanup("compute secret vault", func(_ context.Context) error {
-				return egressVaultStore.Close()
-			})
-		}
-
-		if cfg.Compute.NetworkEnabled() {
-			var netErr error
-			if hooks.networkInit != nil {
-				networkCtrl, netErr = hooks.networkInit(ctx, cfg.Compute, obsRT.Logger())
-			} else {
-				networkCtrl, netErr = newBowldNetworkControllerWithCallbacks(ctx, cfg.Compute, obsRT.Logger(), secCallbacks)
-			}
-			if netErr != nil {
-				return abort(fmt.Errorf("initialize compute network: %w", netErr))
-			}
-			tapCleaner = networkCtrl.CleanOrphanTAP
-		}
-
-		osCleaner := computestore.NewOSOrphanCleaner(computestore.OSOrphanCleanerOptions{
-			AllowedChrootBaseDir:   cfg.Compute.ChrootBaseDir(),
-			AllowedSnapshotBaseDir: snapshotDir,
-			UblkCleaner:            blk.CleanupOrphanDevice,
-			TapCleaner:             tapCleaner,
-		})
-		sandboxCleaner := hooks.orphanCleaner
-		if sandboxCleaner == nil {
-			sandboxCleaner = osCleaner
-		}
-		var snapshotCleaner computestore.SnapshotOrphanCleaner = osCleaner
-		if hooks.snapshotOrphanCleaner != nil {
-			snapshotCleaner = hooks.snapshotOrphanCleaner
-		} else if hooks.orphanCleaner != nil {
-			if sc, ok := hooks.orphanCleaner.(computestore.SnapshotOrphanCleaner); ok {
-				snapshotCleaner = sc
+	var unixLn, tcpLn, adminLn, sshLn net.Listener
+	cleanup := func() {
+		for _, ln := range []net.Listener{sshLn, adminLn, tcpLn, unixLn} {
+			if ln != nil {
+				_ = ln.Close()
 			}
 		}
-		cleaner := computestore.CompositeOrphanCleaner{
-			Sandbox:  sandboxCleaner,
-			Snapshot: snapshotCleaner,
-		}
-		if hooks.onBeforeReconcileOrphans != nil {
-			hooks.onBeforeReconcileOrphans()
-		}
-		report, recErr := computeStore.ReconcileOrphans(ctx, cleaner)
-		if recErr != nil {
-			return abort(fmt.Errorf("reconcile compute orphans: %w", recErr))
-		}
-		obsRT.Logger().Info(
-			"configured compute state store",
-			"compute", cfg.Compute,
-			"state_dir", stateDir,
-			"snapshot_dir", snapshotDir,
-			"orphans_found", report.Found,
-			"orphans_cleaned", report.Cleaned,
-			"orphan_snapshots_found", report.SnapshotsFound,
-			"orphan_snapshots_cleaned", report.SnapshotsCleaned,
-		)
-
-		restoreBackend, backendErr := resolveFirecrackerRestoreBackend(cfg.Compute.RestoreBackend())
-		if backendErr != nil {
-			return abort(fmt.Errorf("resolve compute restore backend: %w", backendErr))
-		}
-		globalBudget := uffd.NewGlobalBudget(cfg.Compute.REAPGlobalMaxBytes())
-		previewDomain := ""
-		if cfg.Compute.PreviewEnabled() {
-			previewDomain = cfg.Compute.PreviewDomain()
-		}
-		mgrOpts := sandbox.ManagerOptions{
-			Node:                     node,
-			BlkManager:               blkManager,
-			ComputeStore:             computeStore,
-			FirecrackerBin:           cfg.Compute.FirecrackerBin(),
-			JailerBin:                cfg.Compute.JailerBin(),
-			KernelPath:               cfg.Compute.KernelPath(),
-			BaseEROFSPath:            cfg.Compute.BaseEROFSPath(),
-			BaseMountMode:            cfg.Compute.BaseMountMode(),
-			CPUTemplatePolicy:        cfg.Compute.CPUTemplate(),
-			ChrootBaseDir:            cfg.Compute.ChrootBaseDir(),
-			ParentCgroup:             cfg.Compute.ParentCgroup(),
-			DefaultVCPUs:             cfg.Compute.DefaultVCPUs(),
-			DefaultMemMiB:            cfg.Compute.DefaultMemMiB(),
-			SnapshotDir:              snapshotDir,
-			GlobalBudget:             globalBudget,
-			PerVMREAPMaxBytes:        cfg.Compute.REAPMaxBytes(),
-			RestoreBackend:           restoreBackend,
-			MaxForkFanout:            cfg.Compute.MaxForkFanout(),
-			IdleTimeout:              cfg.Compute.IdleTimeout(),
-			MaxDiffChainDepth:        cfg.Compute.MaxDiffChainDepth(),
-			AutoCheckpoint:           cfg.Compute.AutoCheckpoint(),
-			Network:                  networkCtrl,
-			SecretVault:              secretVault,
-			MITMEnabled:              cfg.Compute.MITMEnabled(),
-			HITLDefaultAction:        sandbox.HITLAction(cfg.Compute.HITLDefaultAction()),
-			HITLTimeout:              cfg.Compute.HITLTimeout(),
-			PreviewDomain:            previewDomain,
-			PreviewDefaultVisibility: sandbox.PreviewVisibility(cfg.Compute.PreviewDefaultVisibility()),
-			TraceEnabled:             cfg.Compute.TraceEnabled(),
-			Logger:                   obsRT.Logger(),
-		}
-		if hooks.onSandboxManagerOptions != nil {
-			hooks.onSandboxManagerOptions(mgrOpts)
-		}
-
-		var mgrErr error
-		sandboxMgr, mgrErr = sandbox.NewManager(mgrOpts)
-		if mgrErr != nil {
-			return abort(fmt.Errorf("create sandbox manager: %w", mgrErr))
-		}
-		secCallbacks.bind(sandboxMgr)
 	}
 
-	var (
-		syncEngine  *syncer.Syncer
-		objectStore syncer.ObjectStore
-	)
-	if cfg.S3.Enabled() {
-		obsRT.Logger().Info("configuring s3 object store for sync", "s3", cfg.S3)
-		s3Store, s3Err := s3store.New(s3store.Config{
-			Endpoint:              cfg.S3.Endpoint(),
-			Region:                cfg.S3.Region(),
-			Bucket:                cfg.S3.Bucket(),
-			Prefix:                cfg.S3.Prefix(),
-			AccessKeyID:           cfg.S3.AccessKeyID(),
-			SecretAccessKey:       cfg.S3.SecretAccessKey(),
-			UsePathStyle:          cfg.S3.PathStyle(),
-			ResponseHeaderTimeout: cfg.S3.ResponseHeaderTimeout(),
-		})
-		if s3Err != nil {
-			return abort(fmt.Errorf("create s3 object store: %w", s3Err))
+	listenUnix := func(socketPath string) (net.Listener, error) {
+		if err := os.MkdirAll(filepath.Dir(socketPath), 0o755); err != nil {
+			return nil, fmt.Errorf("bowld: create unix socket dir: %w", err)
 		}
-		syncEngine, err = syncer.New(syncer.Options{
-			Node:   node,
-			Store:  s3Store,
-			Peer:   nil,
-			Logger: obsRT.Logger(),
-		})
+		if fi, err := os.Lstat(socketPath); err == nil {
+			if fi.Mode()&os.ModeSocket == 0 {
+				return nil, fmt.Errorf("bowld: unix socket path %q exists and is not a socket", socketPath)
+			}
+			if err := os.Remove(socketPath); err != nil {
+				return nil, fmt.Errorf("bowld: remove stale unix socket %q: %w", socketPath, err)
+			}
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return nil, fmt.Errorf("bowld: stat unix socket %q: %w", socketPath, err)
+		}
+
+		ln, err := net.Listen("unix", socketPath)
 		if err != nil {
-			return abort(fmt.Errorf("create syncer: %w", err))
+			return nil, fmt.Errorf("bowld: listen unix %q: %w", socketPath, err)
 		}
-		objectStore = s3Store
+		if err := os.Chmod(socketPath, 0o600); err != nil {
+			_ = ln.Close()
+			return nil, fmt.Errorf("bowld: chmod unix socket %q: %w", socketPath, err)
+		}
+		return ln, nil
 	}
 
-	httpMetrics := storage.NewHTTPMetrics()
-	storageCollector := storage.NewMetricsCollector(node)
-	if regErr := obsRT.RegisterCollector(httpMetrics, storageCollector); regErr != nil {
-		return abort(fmt.Errorf("register metrics collectors: %w", regErr))
+	if cfg.UnixSocket != "" {
+		ln, err := listenUnix(cfg.UnixSocket)
+		if err != nil {
+			cleanup()
+			return nil, err
+		}
+		unixLn = ln
+		sg.unixPath = cfg.UnixSocket
 	}
 
-	rpcBaseCtx, rpcBaseCancel := context.WithCancel(ctx)
-	defer rpcBaseCancel()
+	if cfg.ListenAddr != "" {
+		ln, err := net.Listen("tcp", cfg.ListenAddr)
+		if err != nil {
+			cleanup()
+			return nil, fmt.Errorf("bowld: listen tcp %s: %w", cfg.ListenAddr, err)
+		}
+		tcpLn = ln
+		sg.tcpAddr = ln.Addr().String()
+	}
 
-	var (
-		computeBackend  computeapi.Backend
-		sandboxResolver storage.SandboxWorkspaceResolver
-	)
-	if sandboxMgr != nil {
-		computeBackend = sandboxMgr
-		sandboxResolver = storage.SandboxWorkspaceResolverFunc(func(resolveCtx context.Context, sandboxID string) (storage.SandboxWorkspace, error) {
-			info, getErr := sandboxMgr.GetSandbox(resolveCtx, sandboxID)
-			if getErr != nil {
-				if errors.Is(getErr, sandbox.ErrNotFound) {
-					return storage.SandboxWorkspace{}, storage.ErrSandboxNotFound
-				}
-				return storage.SandboxWorkspace{}, getErr
+	if adminAddr := cfg.Observability.AdminAddr; adminAddr != "" {
+		if sockPath, ok := strings.CutPrefix(adminAddr, "unix://"); ok {
+			if sockPath == "" {
+				cleanup()
+				return nil, errors.New("bowld: admin unix socket path must not be empty")
 			}
-			return storage.SandboxWorkspace{
-				DiskID: info.WorkspaceDiskID,
-				Branch: info.WorkspaceBranch,
-			}, nil
-		})
-	}
-	computeSrv, err := computeapi.New(computeapi.Params{
-		Backend:      computeBackend,
-		Auth:         cfg.Auth,
-		ReadMaxBytes: cfg.ReadMaxBytes(),
-		Logger:       obsRT.Logger(),
-	})
-	if err != nil {
-		return abort(fmt.Errorf("create compute server: %w", err))
-	}
-	computePattern, computeHandler := computeSrv.HTTPHandler()
-	extraRoutes := make([]storage.ExtraRoute, 0, 2+len(hooks.extraRoutes))
-	extraRoutes = append(extraRoutes, storage.ExtraRoute{
-		Pattern:        computePattern,
-		Handler:        computeHandler,
-		ExemptMaxBytes: true,
-	})
-	if sandboxMgr != nil && cfg.Compute.E2BEnabled() {
-		e2bAuth := httpauth.NewAuthenticator(cfg.Auth)
-		e2bHandler, e2bErr := e2bapi.NewHandler(e2bapi.HandlerOptions{
-			Backend:       sandboxMgr,
-			Workspace:     node,
-			Authenticator: &e2bAuth,
-			Logger:        obsRT.Logger(),
-		})
-		if e2bErr != nil {
-			return abort(fmt.Errorf("create e2b handler: %w", e2bErr))
-		}
-		prefix := cfg.Compute.E2BPrefix()
-		extraRoutes = append(extraRoutes, storage.ExtraRoute{
-			Pattern:        prefix + "/",
-			Handler:        http.StripPrefix(prefix, e2bHandler),
-			ExemptMaxBytes: true,
-		})
-	}
-	extraRoutes = append(extraRoutes, hooks.extraRoutes...)
-
-	srv, err := storage.New(storage.Params{
-		Config:             cfg.ServerConfig,
-		Auth:               cfg.Auth,
-		MetaCfg:            &cfg.Meta,
-		Node:               node,
-		Syncer:             syncEngine,
-		ObjectStore:        objectStore,
-		MaxConcurrentSyncs: cfg.S3.MaxConcurrentSyncs(),
-		BaseContext:        func(net.Listener) context.Context { return rpcBaseCtx },
-		Observability:      cfg,
-		Telemetry:          &cfg.TelemetryConfig,
-		AdminCfg:           cfg,
-		Gatherer:           obsRT.Gatherer(),
-		HTTPMetrics:        httpMetrics,
-		Logger:             obsRT.Logger(),
-		ExtraRoutes:        extraRoutes,
-		SandboxResolver:    sandboxResolver,
-	})
-	if err != nil {
-		return abort(fmt.Errorf("create storage server: %w", err))
-	}
-	obsRT.Logger().Info("configured control-plane auth", "auth", cfg.Auth)
-	addCleanup("sync drain", func(stopCtx context.Context) error {
-		if hooks.onSyncDrain != nil {
-			hooks.onSyncDrain()
-		}
-		return srv.DrainSync(stopCtx)
-	})
-	addCleanup("vfs mounts", func(stopCtx context.Context) error {
-		if hooks.onVFSUnmountAll != nil {
-			hooks.onVFSUnmountAll(stopCtx, func(checkCtx context.Context) bool {
-				_, listErr := node.ListDisks(checkCtx, disk.ListDisksQuery{})
-				return listErr == nil
-			})
-		}
-		return vfsManager.UnmountAll(stopCtx)
-	})
-	addCleanup("blk devices", func(stopCtx context.Context) error {
-		if hooks.onBlkDetachAll != nil {
-			hooks.onBlkDetachAll(stopCtx, func(checkCtx context.Context) bool {
-				_, listErr := node.ListDisks(checkCtx, disk.ListDisksQuery{})
-				return listErr == nil
-			})
-		}
-		return blkManager.DetachAll(stopCtx)
-	})
-
-	publicHTTPServer := srv.HTTPServer()
-	publicNamed := namedServer{name: "public", server: publicHTTPServer}
-	if publicTLS != nil {
-		publicHTTPServer.TLSConfig = publicTLS
-		publicAddr := publicHTTPServer.Addr
-		publicNamed.addr = publicAddr
-		publicNamed.listen = func() (net.Listener, error) {
-			tcpLn, listenErr := net.Listen("tcp", publicAddr)
-			if listenErr != nil {
-				return nil, listenErr
+			ln, err := listenUnix(sockPath)
+			if err != nil {
+				cleanup()
+				return nil, fmt.Errorf("bowld: listen admin %s: %w", adminAddr, err)
 			}
-			return tls.NewListener(tcpLn, publicTLS), nil
-		}
-	}
-
-	servers := []namedServer{
-		publicNamed,
-	}
-	if srv.AdminHTTPServer() != nil {
-		servers = append(servers, namedServer{name: "admin", server: srv.AdminHTTPServer()})
-	}
-	if sandboxMgr != nil && cfg.Compute.PreviewEnabled() {
-		previewSrv, prevErr := newPreviewHTTPServer(rpcBaseCtx, cfg, sandboxMgr, obsRT.Logger())
-		if prevErr != nil {
-			return abort(fmt.Errorf("create preview server: %w", prevErr))
-		}
-		servers = append(servers, namedServer{
-			name:   "preview",
-			addr:   cfg.Compute.PreviewListenAddr(),
-			server: previewSrv,
-		})
-	}
-	if cfg.HostMount.Enabled() {
-		hostSrv, hostErr := hostuds.NewServer(hostuds.Options{
-			Manager:           hostuds.NewVFSManagerAdapter(vfsManager),
-			BlkManager:        hostuds.NewBlkManagerAdapter(blkManager),
-			MountRoot:         cfg.HostMount.MountRoot(),
-			AllowOther:        cfg.HostMount.AllowOther(),
-			ReadHeaderTimeout: cfg.ReadHeaderTimeout(),
-			Logger:            obsRT.Logger(),
-		})
-		if hostErr != nil {
-			return abort(fmt.Errorf("create host mount server: %w", hostErr))
-		}
-		sockPath := cfg.HostMount.SocketPath()
-		hostSrv.Addr = sockPath
-		servers = append(servers, namedServer{
-			name:   "host-uds",
-			addr:   sockPath,
-			server: hostSrv,
-			listen: func() (net.Listener, error) {
-				return hostuds.ListenUnix(sockPath)
-			},
-		})
-	}
-
-	if cfg.Workspace.Enabled() {
-		wsTLS, tlsErr := loadWorkspaceTLSConfig(cfg.Workspace)
-		if tlsErr != nil {
-			return abort(fmt.Errorf("load workspace tls config: %w", tlsErr))
-		}
-		peerPolicy, policyErr := cfg.Workspace.PeerPolicy()
-		if policyErr != nil {
-			return abort(fmt.Errorf("parse workspace peer policy: %w", policyErr))
-		}
-		var wsAuth wschan.Authenticator
-		if secret := cfg.Workspace.TokenSecret(); secret != "" {
-			wsAuth = wschan.NewHMACAuthenticatorWithOptions([]byte(secret), wschan.HMACAuthenticatorOptions{
-				MaxTTL: cfg.Workspace.MaxTokenTTL(),
-			})
-		}
-		wsSrv := wschan.NewServer(wschan.ServerOptions{
-			LeaseClient:    node,
-			BackendFactory: vfsBackendFactory,
-			DiskInfoGetter: node,
-			Authenticator:  wsAuth,
-			PeerPolicy:     peerPolicy,
-			ReadTimeout:    cfg.Workspace.ReadTimeout(),
-			WriteTimeout:   cfg.Workspace.WriteTimeout(),
-			Logger:         obsRT.Logger(),
-		})
-		addCleanup("workspace sessions", func(stopCtx context.Context) error {
-			if hooks.onWorkspaceDrain != nil {
-				hooks.onWorkspaceDrain(stopCtx, func(checkCtx context.Context) bool {
-					_, listErr := node.ListDisks(checkCtx, disk.ListDisksQuery{})
-					return listErr == nil
-				}, wsSrv.ActiveSessions())
-			}
-			return wsSrv.Shutdown(stopCtx)
-		})
-		listenCfg := wschan.ListenConfig{
-			Addr:             cfg.Workspace.Addr(),
-			AllowInsecureTCP: cfg.Workspace.AllowInsecureTCP(),
-			TLSConfig:        wsTLS,
-			PeerPolicy:       peerPolicy,
-		}
-		servers = append(servers, namedServer{
-			name:   "workspace",
-			addr:   cfg.Workspace.Addr(),
-			server: workspaceServerAdapter{srv: wsSrv},
-			listen: func() (net.Listener, error) {
-				ln, _, lErr := wschan.Listen(listenCfg)
-				return ln, lErr
-			},
-		})
-	}
-
-	if networkCtrl != nil || hooks.onNetworkShutdown != nil {
-		netTeardownBudget := cfg.StopTimeout()
-		networkCleanupHooked = true
-		addCleanup("compute network", func(_ context.Context) error {
-			netStopCtx, netCancel := context.WithTimeout(context.Background(), netTeardownBudget)
-			defer netCancel()
-			if hooks.onNetworkShutdown != nil {
-				hooks.onNetworkShutdown(netStopCtx)
-			}
-			if networkCtrl != nil {
-				return networkCtrl.Close(netStopCtx)
-			}
-			return nil
-		})
-	}
-
-	if sandboxMgr != nil || cfg.Compute.Enabled() || hooks.vmStopper != nil || hooks.onVMShutdown != nil {
-		vmTeardownBudget := cfg.StopTimeout()
-		addCleanup("compute vms", func(_ context.Context) error {
-			vmStopCtx, vmCancel := context.WithTimeout(context.Background(), vmTeardownBudget)
-			defer vmCancel()
-			if hooks.onVMShutdown != nil {
-				hooks.onVMShutdown(vmStopCtx, func(checkCtx context.Context) bool {
-					_, listErr := node.ListDisks(checkCtx, disk.ListDisksQuery{})
-					return listErr == nil
-				})
-			}
-			var vmErr error
-			if hooks.vmStopper != nil {
-				vmErr = errors.Join(vmErr, hooks.vmStopper(vmStopCtx))
-			}
-			if sandboxMgr != nil {
-				vmErr = errors.Join(vmErr, sandboxMgr.StopAll(vmStopCtx))
-			}
-			return vmErr
-		})
-	}
-
-	if sandboxMgr != nil {
-		sandboxMgr.StartIdleReaper(ctx)
-	}
-	if sandboxMgr != nil || hooks.onIdleReaperStop != nil {
-		addCleanup("compute idle reaper", func(_ context.Context) error {
-			if hooks.onIdleReaperStop != nil {
-				hooks.onIdleReaperStop()
-			}
-			if sandboxMgr != nil {
-				sandboxMgr.StopIdleReaper()
-			}
-			return nil
-		})
-	}
-
-	return runManagedServers(ctx, cfg.ShutdownTimeout(), cfg.StopTimeout(), servers, cleanups, obsRT.Logger())
-}
-
-func resolveFirecrackerRestoreBackend(raw string) (string, error) {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "", config.ComputeRestoreBackendUFFD:
-		return firecracker.MemBackendUffd, nil
-	case config.ComputeRestoreBackendFile:
-		return firecracker.MemBackendFile, nil
-	default:
-		return "", fmt.Errorf("unsupported compute restore backend %q", raw)
-	}
-}
-
-func loadControlPlaneTLSConfig(cfg config.AuthConfig) (*tls.Config, error) {
-	return loadServerTLSConfig(cfg.TLSCertFile(), cfg.TLSKeyFile(), cfg.TLSClientCAFile(), []string{"h2", "http/1.1"}, "control-plane")
-}
-
-func loadWorkspaceTLSConfig(cfg config.WorkspaceConfig) (*tls.Config, error) {
-	return loadServerTLSConfig(cfg.TLSCert(), cfg.TLSKey(), cfg.TLSClientCA(), nil, "workspace")
-}
-
-func loadServerTLSConfig(certPath, keyPath, caPath string, nextProtos []string, scope string) (*tls.Config, error) {
-	if certPath == "" && keyPath == "" {
-		return nil, nil
-	}
-	cert, err := tls.LoadX509KeyPair(certPath, keyPath)
-	if err != nil {
-		return nil, err
-	}
-	tlsCfg := &tls.Config{
-		MinVersion:   tls.VersionTLS13,
-		Certificates: []tls.Certificate{cert},
-		NextProtos:   nextProtos,
-	}
-	if caPath != "" {
-		pemBytes, readErr := os.ReadFile(caPath)
-		if readErr != nil {
-			return nil, readErr
-		}
-		pool := x509.NewCertPool()
-		if !pool.AppendCertsFromPEM(pemBytes) {
-			return nil, fmt.Errorf("parse %s client ca %q: invalid pem", scope, caPath)
-		}
-		tlsCfg.ClientCAs = pool
-		tlsCfg.ClientAuth = tls.RequireAndVerifyClientCert
-	}
-	return tlsCfg, nil
-}
-
-func bindListeners(servers []namedServer) ([]boundServer, error) {
-	bound := make([]boundServer, 0, len(servers))
-	for _, item := range servers {
-		if item.server == nil {
-			continue
-		}
-		addr := item.addr
-		if addr == "" {
-			if httpSrv, ok := item.server.(*http.Server); ok {
-				addr = httpSrv.Addr
-			}
-		}
-		var (
-			ln  net.Listener
-			err error
-		)
-		if item.listen != nil {
-			ln, err = item.listen()
+			adminLn = ln
+			sg.adminAddr = sockPath
 		} else {
-			ln, err = net.Listen("tcp", addr)
-		}
-		if err != nil {
-			for _, b := range slices.Backward(bound) {
-				_ = b.listener.Close()
+			ln, err := net.Listen("tcp", adminAddr)
+			if err != nil {
+				cleanup()
+				return nil, fmt.Errorf("bowld: listen admin %s: %w", adminAddr, err)
 			}
-			return nil, fmt.Errorf("bind %s listener %q: %w", item.name, addr, err)
+			adminLn = ln
+			sg.adminAddr = ln.Addr().String()
 		}
-		bound = append(bound, boundServer{
-			name:     item.name,
-			server:   item.server,
-			listener: ln,
+		sg.adminServer = &http.Server{
+			Handler:           adminHandler,
+			ReadHeaderTimeout: cfg.Server.ReadHeaderTimeout,
+			IdleTimeout:       cfg.Server.IdleTimeout,
+			ErrorLog:          errorLog,
+		}
+	}
+
+	if sshServer != nil && cfg.Sandbox.SSH.ListenAddr != "" {
+		ln, err := net.Listen("tcp", cfg.Sandbox.SSH.ListenAddr)
+		if err != nil {
+			cleanup()
+			return nil, fmt.Errorf("bowld: listen ssh %s: %w", cfg.Sandbox.SSH.ListenAddr, err)
+		}
+		sshLn = ln
+		sg.sshAddr = ln.Addr().String()
+		sg.sshServer = sshServer
+	}
+
+	serve := func(srv *http.Server, ln net.Listener, label string) {
+		sg.wg.Go(func() {
+			if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				sg.errCh <- fmt.Errorf("bowld: %s server error: %w", label, err)
+			}
 		})
 	}
-	return bound, nil
+	if unixLn != nil {
+		serve(sg.controlServer, unixLn, "unix")
+	}
+	if tcpLn != nil {
+		serve(sg.controlServer, tcpLn, "tcp")
+	}
+	if adminLn != nil {
+		serve(sg.adminServer, adminLn, "admin")
+	}
+	if sshLn != nil {
+		sg.wg.Go(func() {
+			if err := sg.sshServer.Serve(sshLn); err != nil && !errors.Is(err, sshgw.ErrServerClosed) {
+				sg.errCh <- fmt.Errorf("bowld: ssh server error: %w", err)
+			}
+		})
+	}
+	return sg, nil
 }
 
-func serveBoundServers(
-	ctx context.Context,
-	stopCtxFn func() (context.Context, context.CancelFunc),
-	shutdownTimeout time.Duration,
-	bound []boundServer,
-	logger *slog.Logger,
-) (serveErr, shutdownErr error) {
-	if logger == nil {
-		logger = slog.Default()
+func (sg *serverGroup) shutdown(ctx context.Context) error {
+	var errs []error
+	if err := sg.controlServer.Shutdown(ctx); err != nil {
+		errs = append(errs, err)
 	}
-
-	var (
-		serveMu sync.Mutex
-		serveWg sync.WaitGroup
-	)
-	exitCh := make(chan struct{}, len(bound))
-
-	recordServeErr := func(err error) {
-		if err == nil || errors.Is(err, http.ErrServerClosed) {
-			return
+	if sg.adminServer != nil {
+		if err := sg.adminServer.Shutdown(ctx); err != nil {
+			errs = append(errs, err)
 		}
-		serveMu.Lock()
-		serveErr = errors.Join(serveErr, err)
-		serveMu.Unlock()
+	}
+	if sg.sshServer != nil {
+		if err := sg.sshServer.Shutdown(ctx); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	sg.wg.Wait()
+	return errors.Join(errs...)
+}
+
+func newAdminHandler(reg *obs.Registry, fr *obs.FlightRecorder) http.Handler {
+	mux := http.NewServeMux()
+	mux.Handle("/metrics", reg.HTTPHandler())
+	if fr != nil {
+		mux.Handle("/debug/flight-recorder", fr.HTTPHandler())
+	} else {
+		mux.HandleFunc("/debug/flight-recorder", func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodPost {
+				w.WriteHeader(http.StatusMethodNotAllowed)
+				return
+			}
+			http.Error(w, obs.ErrFlightRecorderDisabled.Error(), http.StatusServiceUnavailable)
+		})
+	}
+	mux.HandleFunc("/debug/pprof/", pprof.Index)
+	mux.HandleFunc("/debug/pprof/cmdline", pprof.Cmdline)
+	mux.HandleFunc("/debug/pprof/profile", pprof.Profile)
+	mux.HandleFunc("/debug/pprof/symbol", pprof.Symbol)
+	mux.HandleFunc("/debug/pprof/trace", pprof.Trace)
+	return mux
+}
+
+func run(ctx context.Context, cfg config.Config) (retErr error) {
+	logger, err := obs.NewLogger(os.Stderr, cfg.Logging.Level, cfg.Logging.Format)
+	if err != nil {
+		return fmt.Errorf("bowld: init logger: %w", err)
 	}
 
-	serveWg.Add(len(bound))
-	for _, item := range bound {
-		go func(bs boundServer) {
-			defer serveWg.Done()
-			if err := bs.server.Serve(bs.listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
-				recordServeErr(fmt.Errorf("%s serve: %w", bs.name, err))
-			}
-			exitCh <- struct{}{}
-		}(item)
+	var fr *obs.FlightRecorder
+	if cfg.Observability.FlightRecorderEnabled {
+		fr, err = obs.NewFlightRecorder(obs.FlightRecorderOptions{
+			MinAge:   cfg.Observability.FlightRecorderMinAge,
+			MaxBytes: uint64(cfg.Observability.FlightRecorderMaxBytes),
+		})
+		if err != nil {
+			return fmt.Errorf("bowld: init flight recorder: %w", err)
+		}
+		if err := fr.Start(); err != nil {
+			return fmt.Errorf("bowld: start flight recorder: %w", err)
+		}
+		defer fr.Stop()
 	}
+
+	pool, err := pgxpool.New(ctx, cfg.Database.URL)
+	if err != nil {
+		return fmt.Errorf("bowld: connect postgres: %w", err)
+	}
+	defer pool.Close()
+	if err := pool.Ping(ctx); err != nil {
+		return fmt.Errorf("bowld: ping postgres: %w", err)
+	}
+
+	objStore, err := objectstore.New(objectstore.Options{
+		DataDir:       cfg.ObjectStore.DataDir,
+		MaxObjectSize: cfg.ObjectStore.MaxObjectSize,
+	})
+	if err != nil {
+		return fmt.Errorf("bowld: init objectstore: %w", err)
+	}
+	defer func() {
+		if err := objStore.Close(); err != nil && retErr == nil {
+			retErr = err
+		}
+	}()
+
+	vfsStore, err := vfs.New(ctx, vfs.Options{
+		DB:      pool,
+		Objects: objStore,
+		Loader:  volume.NewSnapshotLoader(),
+	})
+	if err != nil {
+		return fmt.Errorf("bowld: init vfs store: %w", err)
+	}
+
+	volStore, err := volume.New(ctx, volume.Options{
+		DB:              pool,
+		Objects:         objStore,
+		VFS:             vfsStore,
+		DefaultMaxBytes: cfg.Volume.DefaultMaxBytes,
+	})
+	if err != nil {
+		return fmt.Errorf("bowld: init volume store: %w", err)
+	}
+	defer func() {
+		if err := volStore.Close(); err != nil && retErr == nil {
+			retErr = err
+		}
+	}()
+
+	layerStore, err := layer.New(ctx, layer.Options{
+		DB:      pool,
+		DataDir: cfg.Layer.CacheDir,
+	})
+	if err != nil {
+		return fmt.Errorf("bowld: init layer store: %w", err)
+	}
+
+	envDiskSize := cfg.Env.DiskSizeBytes
+	if envDiskSize == 0 {
+		envDiskSize = cfg.Sandbox.DefaultRootfsSizeBytes
+	}
+	envStore, err := env.New(ctx, env.Options{
+		DB:              pool,
+		Objects:         objStore,
+		Layers:          layerStore,
+		DefaultVCPU:     cfg.Sandbox.DefaultVCPU,
+		DefaultMemoryMB: cfg.Sandbox.DefaultMemoryMB,
+		DiskSizeBytes:   envDiskSize,
+		AgentLayerRef:   cfg.Sandbox.AgentLayerRef,
+		HasActiveSandboxes: func(ctx context.Context, name, version string) (bool, error) {
+			return sandbox.HasActiveEnv(ctx, pool, name, version)
+		},
+	})
+	if err != nil {
+		return fmt.Errorf("bowld: init env store: %w", err)
+	}
+
+	sbStore, err := sandbox.New(ctx, sandbox.Options{
+		DB:                     pool,
+		Envs:                   envStore,
+		FirecrackerBin:         cfg.Sandbox.FirecrackerBin,
+		KernelImagePath:        cfg.Sandbox.KernelImagePath,
+		StateDir:               cfg.Sandbox.StateDir,
+		MaxNBDDevices:          cfg.Sandbox.MaxNBDDevices,
+		DefaultVCPU:            cfg.Sandbox.DefaultVCPU,
+		DefaultMemoryMB:        cfg.Sandbox.DefaultMemoryMB,
+		DefaultRootfsSizeBytes: cfg.Sandbox.DefaultRootfsSizeBytes,
+		DefaultIdleTimeout:     cfg.Sandbox.DefaultIdleTimeout,
+		MaxTTL:                 cfg.Sandbox.MaxTTL,
+		BuildTimeout:           cfg.Sandbox.BuildTimeout,
+		Network: sbnet.ManagerConfig{
+			HostCIDR:        cfg.Sandbox.Network.HostCIDR,
+			VrtCIDR:         cfg.Sandbox.Network.VrtCIDR,
+			MaxSlots:        cfg.Sandbox.MaxNBDDevices,
+			GlobalDenyOut:   cfg.Sandbox.Network.GlobalDenyOut,
+			DNSUpstreams:    cfg.Sandbox.Network.DNSUpstreams,
+			ManageDockerFwd: cfg.Sandbox.Network.ManageDockerFwd,
+		},
+	})
+	if err != nil {
+		return fmt.Errorf("bowld: init sandbox store: %w", err)
+	}
+	defer func() {
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), cfg.Server.ShutdownTimeout)
+		defer cancel()
+		if err := sbStore.Close(shutdownCtx); err != nil && retErr == nil {
+			retErr = err
+		}
+	}()
+
+	buildExec, err := sbStore.NewBuildExecutor(filepath.Join(cfg.Layer.CacheDir, "env-builds"))
+	if err != nil {
+		return fmt.Errorf("bowld: init build executor: %w", err)
+	}
+	envStore.SetExecutor(buildExec)
+
+	goldenCap, err := sbStore.NewGoldenCapturer(filepath.Join(cfg.Layer.CacheDir, "env-golden"))
+	if err != nil {
+		return fmt.Errorf("bowld: init golden capturer: %w", err)
+	}
+	envStore.SetCapturer(goldenCap)
+
+	svc, err := control.New(control.Options{
+		DB:        pool,
+		VFS:       vfsStore,
+		Volumes:   volStore,
+		Layers:    layerStore,
+		Envs:      envStore,
+		Sandboxes: sbStore,
+		Logger:    logger,
+	})
+	if err != nil {
+		return fmt.Errorf("bowld: init control service: %w", err)
+	}
+
+	var adminHandler http.Handler
+	if cfg.Observability.AdminAddr != "" {
+		reg := obs.NewRegistry()
+		reg.RegisterGoRuntimeMetrics()
+		reg.RegisterCollector(svc.WriteMetrics)
+		reg.RegisterCollector(func(tw *obs.TextWriter) {
+			st := objStore.Stats()
+			tw.WriteHeader("bowl_objectstore_ops_total", "counter", "Total objectstore operations by operation and result.")
+			tw.WriteSample("bowl_objectstore_ops_total", []obs.Label{{Name: "op", Value: "put"}, {Name: "result", Value: "ok"}}, float64(st.PutOps))
+			tw.WriteSample("bowl_objectstore_ops_total", []obs.Label{{Name: "op", Value: "put"}, {Name: "result", Value: "error"}}, float64(st.PutErrors))
+			tw.WriteSample("bowl_objectstore_ops_total", []obs.Label{{Name: "op", Value: "read_at"}, {Name: "result", Value: "ok"}}, float64(st.ReadAtOps))
+			tw.WriteSample("bowl_objectstore_ops_total", []obs.Label{{Name: "op", Value: "read_at"}, {Name: "result", Value: "error"}}, float64(st.ReadAtErrors))
+			tw.WriteSample("bowl_objectstore_ops_total", []obs.Label{{Name: "op", Value: "delete"}, {Name: "result", Value: "ok"}}, float64(st.DeleteOps))
+			tw.WriteSample("bowl_objectstore_ops_total", []obs.Label{{Name: "op", Value: "delete"}, {Name: "result", Value: "error"}}, float64(st.DeleteErrors))
+
+			tw.WriteHeader("bowl_objectstore_bytes_total", "counter", "Total objectstore bytes transferred by operation.")
+			tw.WriteSample("bowl_objectstore_bytes_total", []obs.Label{{Name: "op", Value: "put"}}, float64(st.PutBytes))
+			tw.WriteSample("bowl_objectstore_bytes_total", []obs.Label{{Name: "op", Value: "read_at"}}, float64(st.ReadAtBytes))
+
+			tw.WriteHeader("bowl_objectstore_op_duration_seconds", "histogram", "Objectstore operation duration in seconds.")
+			tw.WriteHistogram("bowl_objectstore_op_duration_seconds", []obs.Label{{Name: "op", Value: "put"}}, st.PutDuration)
+			tw.WriteHistogram("bowl_objectstore_op_duration_seconds", []obs.Label{{Name: "op", Value: "read_at"}}, st.ReadAtDur)
+		})
+		reg.RegisterCollector(func(tw *obs.TextWriter) {
+			stat := pool.Stat()
+			tw.WriteHeader("bowl_pgx_pool_acquired_conns", "gauge", "Number of currently acquired PostgreSQL pool connections.")
+			tw.WriteSample("bowl_pgx_pool_acquired_conns", nil, float64(stat.AcquiredConns()))
+			tw.WriteHeader("bowl_pgx_pool_idle_conns", "gauge", "Number of currently idle PostgreSQL pool connections.")
+			tw.WriteSample("bowl_pgx_pool_idle_conns", nil, float64(stat.IdleConns()))
+			tw.WriteHeader("bowl_pgx_pool_total_conns", "gauge", "Total number of PostgreSQL pool connections.")
+			tw.WriteSample("bowl_pgx_pool_total_conns", nil, float64(stat.TotalConns()))
+			tw.WriteHeader("bowl_pgx_pool_max_conns", "gauge", "Maximum size of the PostgreSQL connection pool.")
+			tw.WriteSample("bowl_pgx_pool_max_conns", nil, float64(stat.MaxConns()))
+			tw.WriteHeader("bowl_pgx_pool_empty_acquire_total", "counter", "Cumulative count of pool acquires that waited for a connection.")
+			tw.WriteSample("bowl_pgx_pool_empty_acquire_total", nil, float64(stat.EmptyAcquireCount()))
+			tw.WriteHeader("bowl_pgx_pool_empty_acquire_wait_seconds_total", "counter", "Cumulative wait time in seconds for pool acquires that waited for a connection.")
+			tw.WriteSample("bowl_pgx_pool_empty_acquire_wait_seconds_total", nil, stat.EmptyAcquireWaitTime().Seconds())
+		})
+		adminHandler = newAdminHandler(reg, fr)
+	}
+
+	var sshServer *sshgw.Server
+	if cfg.Sandbox.SSH.ListenAddr != "" {
+		sshServer, err = sshgw.New(sshgw.Options{
+			Backend:     sbStore,
+			HostKeyPath: cfg.Sandbox.SSH.HostKeyPath,
+			Logger:      logger,
+		})
+		if err != nil {
+			return fmt.Errorf("bowld: init ssh gateway: %w", err)
+		}
+	}
+
+	servers, err := startServers(cfg, svc.Handler(), adminHandler, sshServer, logger)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), cfg.Server.ShutdownTimeout)
+		defer cancel()
+		if err := servers.shutdown(shutdownCtx); err != nil && retErr == nil {
+			retErr = err
+		}
+	}()
+
+	logger.Info("bowld.started",
+		"version", version.Get().Version,
+		"unix", servers.unixPath,
+		"tcp", servers.tcpAddr,
+		"admin", servers.adminAddr,
+		"ssh", servers.sshAddr,
+		"flight_recorder", fr != nil,
+	)
+
+	bgCtx, bgCancel := context.WithCancel(ctx)
+	var bgWG sync.WaitGroup
+	bgWG.Go(func() {
+		ticker := time.NewTicker(vfsMaintenanceInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-bgCtx.Done():
+				return
+			case <-ticker.C:
+				if err := vfsStore.ReapExpiredSessions(bgCtx); err != nil && !errors.Is(err, context.Canceled) {
+					logger.ErrorContext(bgCtx, "vfs.reap_expired_sessions", "error", err)
+				}
+				if _, err := vfsStore.SweepDeletedObjects(bgCtx, vfsSweepBatchSize); err != nil && !errors.Is(err, context.Canceled) {
+					logger.ErrorContext(bgCtx, "vfs.sweep_deleted_objects", "error", err)
+				}
+			}
+		}
+	})
+	defer func() {
+		bgCancel()
+		bgWG.Wait()
+	}()
 
 	select {
 	case <-ctx.Done():
-	case <-exitCh:
+		return nil
+	case err := <-servers.errCh:
+		return err
 	}
-
-	logger.Info("shutting down storage service gracefully...")
-	parentStopCtx, parentCancel := stopCtxFn()
-	defer parentCancel()
-
-	shutdownCtx, cancel := context.WithTimeout(parentStopCtx, shutdownTimeout)
-	defer cancel()
-
-	var (
-		shutdownMu sync.Mutex
-		shutdownWg sync.WaitGroup
-	)
-	recordShutdownErr := func(err error) {
-		if err == nil {
-			return
-		}
-		shutdownMu.Lock()
-		shutdownErr = errors.Join(shutdownErr, err)
-		shutdownMu.Unlock()
-	}
-
-	shutdownWg.Add(len(bound))
-	for _, item := range bound {
-		go func(bs boundServer) {
-			defer shutdownWg.Done()
-			if err := bs.server.Shutdown(shutdownCtx); err != nil {
-				err1 := fmt.Errorf("%s shutdown: %w", bs.name, err)
-				if closeErr := bs.server.Close(); closeErr != nil {
-					err1 = errors.Join(err1, fmt.Errorf("%s close: %w", bs.name, closeErr))
-				}
-				recordShutdownErr(err1)
-			}
-		}(item)
-	}
-
-	shutdownWg.Wait()
-	serveWg.Wait()
-
-	serveMu.Lock()
-	finalServeErr := serveErr
-	serveMu.Unlock()
-
-	return finalServeErr, shutdownErr
 }
 
-func runCleanups(ctx context.Context, cleanups []cleanupHook) error {
-	var errs error
-	for _, hook := range slices.Backward(cleanups) {
-		if hook.fn == nil {
-			continue
-		}
-		if err := hook.fn(ctx); err != nil {
-			errs = errors.Join(errs, fmt.Errorf("%s cleanup: %w", hook.name, err))
-		}
-	}
-	return errs
-}
+func runMain(args []string, lookupEnv func(string) (string, bool), searchPaths []string, stdout, stderr io.Writer, runFn func(context.Context, config.Config) error) int {
+	defaults := config.Default()
+	var flagCfg config.Config
+	var configPath string
+	var showVersion bool
 
-func runManagedServers(
-	ctx context.Context,
-	shutdownTimeout time.Duration,
-	stopTimeout time.Duration,
-	servers []namedServer,
-	cleanups []cleanupHook,
-	logger *slog.Logger,
-) error {
-	if logger == nil {
-		logger = slog.Default()
+	fs := flag.NewFlagSet("bowld", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+
+	fs.BoolVar(&showVersion, "version", false, "Print version and exit")
+	fs.StringVar(&configPath, "config", "", "Path to YAML config file (empty disables default config search; env: BOWL_CONFIG)")
+
+	fs.StringVar(&flagCfg.Database.URL, "database-url", defaults.Database.URL, "Postgres connection URL")
+	fs.StringVar(&flagCfg.DataDir, "data-dir", defaults.DataDir, "Data directory")
+	fs.StringVar(&flagCfg.UnixSocket, "unix-socket", defaults.UnixSocket, "Unix socket path (empty disables UDS)")
+	fs.StringVar(&flagCfg.ListenAddr, "listen-addr", defaults.ListenAddr, "Optional TCP listen address")
+
+	fs.DurationVar(&flagCfg.Server.ShutdownTimeout, "server-shutdown-timeout", defaults.Server.ShutdownTimeout, "Graceful shutdown timeout")
+	fs.DurationVar(&flagCfg.Server.ReadHeaderTimeout, "server-read-header-timeout", defaults.Server.ReadHeaderTimeout, "Control HTTP server read header timeout")
+	fs.DurationVar(&flagCfg.Server.IdleTimeout, "server-idle-timeout", defaults.Server.IdleTimeout, "Control HTTP server idle timeout")
+
+	fs.StringVar(&flagCfg.ObjectStore.DataDir, "objectstore-data-dir", defaults.ObjectStore.DataDir, "Directory for local objectstore objects (default: <data-dir>/objects)")
+	fs.Int64Var(&flagCfg.ObjectStore.MaxObjectSize, "objectstore-max-object-size", defaults.ObjectStore.MaxObjectSize, "Maximum objectstore object size in bytes")
+	fs.Int64Var(&flagCfg.Volume.DefaultMaxBytes, "volume-default-max-bytes", defaults.Volume.DefaultMaxBytes, "Default maximum volume size in bytes")
+	fs.StringVar(&flagCfg.Layer.CacheDir, "layer-cache-dir", defaults.Layer.CacheDir, "Directory for local OCI layer blob cache (default: <data-dir>/layers)")
+	fs.Int64Var(&flagCfg.Env.DiskSizeBytes, "env-disk-size-bytes", defaults.Env.DiskSizeBytes, "Default ext4 image disk size in bytes (0 = sandbox default rootfs size)")
+
+	fs.StringVar(&flagCfg.Sandbox.StateDir, "sandbox-state-dir", defaults.Sandbox.StateDir, "Directory for sandbox runtime state (default: <data-dir>/sandboxes)")
+	fs.StringVar(&flagCfg.Sandbox.FirecrackerBin, "sandbox-firecracker-bin", defaults.Sandbox.FirecrackerBin, "Path or name of Firecracker binary")
+	fs.StringVar(&flagCfg.Sandbox.KernelImagePath, "sandbox-kernel-image-path", defaults.Sandbox.KernelImagePath, "Path to uncompressed Linux kernel image for Firecracker")
+	fs.StringVar(&flagCfg.Sandbox.AgentLayerRef, "sandbox-agent-layer-ref", defaults.Sandbox.AgentLayerRef, "Optional bowl-agent KindTool layer ref auto-injected into envs")
+	fs.IntVar(&flagCfg.Sandbox.MaxNBDDevices, "sandbox-max-nbd-devices", defaults.Sandbox.MaxNBDDevices, "Maximum host NBD devices in pool")
+	fs.IntVar(&flagCfg.Sandbox.DefaultVCPU, "sandbox-default-vcpu", defaults.Sandbox.DefaultVCPU, "Default sandbox vCPU count")
+	fs.IntVar(&flagCfg.Sandbox.DefaultMemoryMB, "sandbox-default-memory-mb", defaults.Sandbox.DefaultMemoryMB, "Default sandbox memory in MiB")
+	fs.Int64Var(&flagCfg.Sandbox.DefaultRootfsSizeBytes, "sandbox-default-rootfs-size-bytes", defaults.Sandbox.DefaultRootfsSizeBytes, "Default sandbox rootfs size in bytes")
+	fs.DurationVar(&flagCfg.Sandbox.DefaultIdleTimeout, "sandbox-default-idle-timeout", defaults.Sandbox.DefaultIdleTimeout, "Default sandbox idle auto-stop timeout (0s disables)")
+	fs.DurationVar(&flagCfg.Sandbox.MaxTTL, "sandbox-max-ttl", defaults.Sandbox.MaxTTL, "Maximum sandbox TTL (0s means unlimited)")
+	fs.DurationVar(&flagCfg.Sandbox.BuildTimeout, "sandbox-build-timeout", defaults.Sandbox.BuildTimeout, "Timeout for Firecracker env/layer build execution")
+	fs.StringVar(&flagCfg.Sandbox.SSH.ListenAddr, "sandbox-ssh-listen-addr", defaults.Sandbox.SSH.ListenAddr, "Optional SSH gateway TCP listen address (e.g. :2222)")
+	fs.StringVar(&flagCfg.Sandbox.SSH.HostKeyPath, "sandbox-ssh-host-key-path", defaults.Sandbox.SSH.HostKeyPath, "Path to persistent SSH gateway Ed25519 host key (default: <data-dir>/ssh_host_ed25519_key)")
+
+	fs.StringVar(&flagCfg.Logging.Level, "log-level", defaults.Logging.Level, "Log level: debug, info, warn, or error")
+	fs.StringVar(&flagCfg.Logging.Format, "log-format", defaults.Logging.Format, "Log format: json or text")
+
+	fs.StringVar(&flagCfg.Observability.AdminAddr, "observability-admin-addr", defaults.Observability.AdminAddr, "Optional admin HTTP listen address (tcp host:port or unix:///path) for /metrics and /debug/pprof")
+	fs.BoolVar(&flagCfg.Observability.FlightRecorderEnabled, "observability-flight-recorder-enabled", defaults.Observability.FlightRecorderEnabled, "Enable Go runtime/trace FlightRecorder")
+	fs.DurationVar(&flagCfg.Observability.FlightRecorderMinAge, "observability-flight-recorder-min-age", defaults.Observability.FlightRecorderMinAge, "Minimum age of trace events kept by FlightRecorder")
+	fs.Int64Var(&flagCfg.Observability.FlightRecorderMaxBytes, "observability-flight-recorder-max-bytes", defaults.Observability.FlightRecorderMaxBytes, "Approximate maximum memory in bytes for FlightRecorder")
+
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			fs.SetOutput(stdout)
+			fs.Usage()
+			return 0
+		}
+		fmt.Fprintf(stderr, "%v\n", err)
+		return 2
+	}
+	if showVersion {
+		fmt.Fprintln(stdout, version.String("bowld"))
+		return 0
+	}
+	if fs.NArg() > 0 {
+		fmt.Fprintf(stderr, "bowld: unexpected arguments: %s\n", strings.Join(fs.Args(), " "))
+		return 2
 	}
 
-	bound, err := bindListeners(servers)
+	disableFile := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "config" && configPath == "" {
+			disableFile = true
+		}
+	})
+
+	cfg, err := config.Load(config.LoadOptions{
+		ConfigPath:  configPath,
+		DisableFile: disableFile,
+		LookupEnv:   lookupEnv,
+		SearchPaths: searchPaths,
+	})
 	if err != nil {
-		stopCtx, cancel := context.WithTimeout(context.Background(), stopTimeout)
-		defer cancel()
-		return errors.Join(err, runCleanups(stopCtx, cleanups))
+		fmt.Fprintf(stderr, "bowld: %v\n", err)
+		return 2
 	}
 
-	var (
-		stopCtx    context.Context
-		stopCancel context.CancelFunc
-	)
-	serveErr, shutdownErr := serveBoundServers(
-		ctx,
-		func() (context.Context, context.CancelFunc) {
-			stopCtx, stopCancel = context.WithTimeout(context.Background(), stopTimeout)
-			return stopCtx, func() {}
-		},
-		shutdownTimeout,
-		bound,
-		logger,
-	)
-	if stopCancel != nil {
-		defer stopCancel()
+	fs.Visit(func(f *flag.Flag) {
+		switch f.Name {
+		case "data-dir":
+			cfg.DataDir = flagCfg.DataDir
+		case "unix-socket":
+			cfg.UnixSocket = flagCfg.UnixSocket
+		case "listen-addr":
+			cfg.ListenAddr = flagCfg.ListenAddr
+		case "server-shutdown-timeout":
+			cfg.Server.ShutdownTimeout = flagCfg.Server.ShutdownTimeout
+		case "server-read-header-timeout":
+			cfg.Server.ReadHeaderTimeout = flagCfg.Server.ReadHeaderTimeout
+		case "server-idle-timeout":
+			cfg.Server.IdleTimeout = flagCfg.Server.IdleTimeout
+		case "database-url":
+			cfg.Database.URL = flagCfg.Database.URL
+		case "objectstore-data-dir":
+			cfg.ObjectStore.DataDir = flagCfg.ObjectStore.DataDir
+		case "objectstore-max-object-size":
+			cfg.ObjectStore.MaxObjectSize = flagCfg.ObjectStore.MaxObjectSize
+		case "volume-default-max-bytes":
+			cfg.Volume.DefaultMaxBytes = flagCfg.Volume.DefaultMaxBytes
+		case "layer-cache-dir":
+			cfg.Layer.CacheDir = flagCfg.Layer.CacheDir
+		case "env-disk-size-bytes":
+			cfg.Env.DiskSizeBytes = flagCfg.Env.DiskSizeBytes
+		case "sandbox-state-dir":
+			cfg.Sandbox.StateDir = flagCfg.Sandbox.StateDir
+		case "sandbox-firecracker-bin":
+			cfg.Sandbox.FirecrackerBin = flagCfg.Sandbox.FirecrackerBin
+		case "sandbox-kernel-image-path":
+			cfg.Sandbox.KernelImagePath = flagCfg.Sandbox.KernelImagePath
+		case "sandbox-agent-layer-ref":
+			cfg.Sandbox.AgentLayerRef = flagCfg.Sandbox.AgentLayerRef
+		case "sandbox-max-nbd-devices":
+			cfg.Sandbox.MaxNBDDevices = flagCfg.Sandbox.MaxNBDDevices
+		case "sandbox-default-vcpu":
+			cfg.Sandbox.DefaultVCPU = flagCfg.Sandbox.DefaultVCPU
+		case "sandbox-default-memory-mb":
+			cfg.Sandbox.DefaultMemoryMB = flagCfg.Sandbox.DefaultMemoryMB
+		case "sandbox-default-rootfs-size-bytes":
+			cfg.Sandbox.DefaultRootfsSizeBytes = flagCfg.Sandbox.DefaultRootfsSizeBytes
+		case "sandbox-default-idle-timeout":
+			cfg.Sandbox.DefaultIdleTimeout = flagCfg.Sandbox.DefaultIdleTimeout
+		case "sandbox-max-ttl":
+			cfg.Sandbox.MaxTTL = flagCfg.Sandbox.MaxTTL
+		case "sandbox-build-timeout":
+			cfg.Sandbox.BuildTimeout = flagCfg.Sandbox.BuildTimeout
+		case "sandbox-ssh-listen-addr":
+			cfg.Sandbox.SSH.ListenAddr = flagCfg.Sandbox.SSH.ListenAddr
+		case "sandbox-ssh-host-key-path":
+			cfg.Sandbox.SSH.HostKeyPath = flagCfg.Sandbox.SSH.HostKeyPath
+		case "log-level":
+			cfg.Logging.Level = flagCfg.Logging.Level
+		case "log-format":
+			cfg.Logging.Format = flagCfg.Logging.Format
+		case "observability-admin-addr":
+			cfg.Observability.AdminAddr = flagCfg.Observability.AdminAddr
+		case "observability-flight-recorder-enabled":
+			cfg.Observability.FlightRecorderEnabled = flagCfg.Observability.FlightRecorderEnabled
+		case "observability-flight-recorder-min-age":
+			cfg.Observability.FlightRecorderMinAge = flagCfg.Observability.FlightRecorderMinAge
+		case "observability-flight-recorder-max-bytes":
+			cfg.Observability.FlightRecorderMaxBytes = flagCfg.Observability.FlightRecorderMaxBytes
+		}
+	})
+
+	if (cfg.ObjectStore.DataDir == "" || cfg.Layer.CacheDir == "" || cfg.Sandbox.StateDir == "" || (cfg.Sandbox.SSH.ListenAddr != "" && cfg.Sandbox.SSH.HostKeyPath == "")) && cfg.DataDir == "" {
+		fmt.Fprintln(stderr, "bowld: --data-dir must not be empty")
+		return 2
 	}
-	if stopCtx == nil {
-		var fallbackCancel context.CancelFunc
-		stopCtx, fallbackCancel = context.WithTimeout(context.Background(), stopTimeout)
-		defer fallbackCancel()
+	if cfg.Database.URL == "" {
+		fmt.Fprintln(stderr, "bowld: --database-url, BOWL_DATABASE_URL, or database.url is required")
+		return 2
+	}
+	if cfg.UnixSocket == "" && cfg.ListenAddr == "" {
+		fmt.Fprintln(stderr, "bowld: at least one of --unix-socket or --listen-addr must be set")
+		return 2
+	}
+	if cfg.Server.ShutdownTimeout <= 0 || cfg.Server.ReadHeaderTimeout <= 0 || cfg.Server.IdleTimeout <= 0 {
+		fmt.Fprintln(stderr, "bowld: server timeouts must be > 0")
+		return 2
+	}
+	if cfg.Sandbox.DefaultIdleTimeout < 0 || cfg.Sandbox.MaxTTL < 0 || cfg.Sandbox.BuildTimeout <= 0 {
+		fmt.Fprintln(stderr, "bowld: sandbox idle timeout and max ttl must be >= 0 and build timeout must be > 0")
+		return 2
+	}
+	if cfg.Observability.FlightRecorderEnabled && (cfg.Observability.FlightRecorderMinAge <= 0 || cfg.Observability.FlightRecorderMaxBytes <= 0) {
+		fmt.Fprintln(stderr, "bowld: observability flight recorder min_age and max_bytes must be > 0")
+		return 2
+	}
+	if cfg.ObjectStore.DataDir == "" {
+		cfg.ObjectStore.DataDir = filepath.Join(cfg.DataDir, "objects")
+	}
+	if cfg.Layer.CacheDir == "" {
+		cfg.Layer.CacheDir = filepath.Join(cfg.DataDir, "layers")
+	}
+	if cfg.Sandbox.StateDir == "" {
+		cfg.Sandbox.StateDir = filepath.Join(cfg.DataDir, "sandboxes")
+	}
+	if cfg.Sandbox.SSH.ListenAddr != "" && cfg.Sandbox.SSH.HostKeyPath == "" {
+		cfg.Sandbox.SSH.HostKeyPath = filepath.Join(cfg.DataDir, "ssh_host_ed25519_key")
 	}
 
-	cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), stopTimeout)
-	defer cleanupCancel()
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
 
-	cleanupErr := runCleanups(cleanupCtx, cleanups)
-	if finalErr := errors.Join(serveErr, shutdownErr, cleanupErr); finalErr != nil {
-		return finalErr
+	if err := runFn(ctx, cfg); err != nil {
+		fmt.Fprintf(stderr, "%v\n", err)
+		return 1
 	}
+	return 0
+}
 
-	logger.Info("storage service stopped")
-	return nil
+func main() {
+	os.Exit(runMain(os.Args[1:], os.LookupEnv, config.DefaultSearchPaths(), os.Stdout, os.Stderr, run))
 }

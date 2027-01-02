@@ -1,0 +1,25 @@
+name: Feature Request
+description: Propose a new feature, primitive capability, or API improvement
+type: Feature
+labels:
+  - status/needs-triage
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem statement
+      description: What problem are you trying to solve? Why does current Bowl behavior fall short?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: Describe the simplest design or CLI/API workflow that solves this problem.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Any workarounds or alternative designs you have thought about.

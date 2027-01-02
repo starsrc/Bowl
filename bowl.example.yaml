@@ -1,0 +1,69 @@
+# Unified Bowl configuration (shared by bowld and bowl CLI)
+# Precedence: CLI flags > BOWL_* environment variables > bowl.yaml > built-in defaults
+# Default search order: ./bowl.yaml -> $HOME/.config/bowl/bowl.yaml -> /etc/bowl/bowl.yaml
+
+data_dir: "./data"
+unix_socket: "/tmp/bowl/bowld.sock"
+listen_addr: ""
+
+server:
+  shutdown_timeout: "15s"
+  read_header_timeout: "10s"
+  idle_timeout: "60s"
+
+database:
+  url: ""
+
+objectstore:
+  data_dir: ""
+  max_object_size: 4194304
+
+volume:
+  default_max_bytes: 17179869184
+
+layer:
+  cache_dir: ""
+
+env:
+  disk_size_bytes: 0
+
+sandbox:
+  state_dir: ""
+  firecracker_bin: "firecracker"
+  kernel_image_path: ""
+  agent_layer_ref: ""
+  max_nbd_devices: 64
+  default_vcpu: 2
+  default_memory_mb: 512
+  default_rootfs_size_bytes: 8589934592
+  default_idle_timeout: "5m"
+  max_ttl: "0s"
+  build_timeout: "5m"
+  network:
+    host_cidr: "10.11.0.0/16"
+    vrt_cidr: "10.12.0.0/16"
+    global_deny_out:
+      - "169.254.0.0/16"
+      - "127.0.0.0/8"
+      - "100.64.0.0/10"
+    dns_upstreams: []
+    manage_docker_fwd: true
+  ssh:
+    listen_addr: ""
+    host_key_path: ""
+
+logging:
+  level: "info"
+  format: "json"
+
+observability:
+  admin_addr: ""
+  flight_recorder_enabled: false
+  flight_recorder_min_age: "10s"
+  flight_recorder_max_bytes: 10485760
+
+client:
+  host: ""
+  socket: ""
+  json: false
+  quiet: false

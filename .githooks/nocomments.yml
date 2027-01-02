@@ -3,10 +3,8 @@ language: Go
 severity: error
 message: comments are not allowed in Go source files
 ignores:
-  - "gen/**"
   - "vendor/**"
   - ".worktrees/**"
-  - "node_modules/**"
 rule:
   kind: comment
   all:

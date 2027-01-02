@@ -1,0 +1,174 @@
+name: Nightly
+
+on:
+  schedule:
+    # 18:17 UTC = 02:17 Asia/Shanghai (UTC+8); off-:00 avoids GitHub cron spikes
+    - cron: "17 18 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: Check New Commits
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      should_run: ${{ steps.check.outputs.should_run }}
+    steps:
+      - name: Check whether nightly needs an update
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          if [[ "${EVENT_NAME}" != "schedule" ]]; then
+            echo "Manual trigger (${EVENT_NAME}): proceeding."
+            echo "should_run=true" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+
+          tag_sha="$(gh api "repos/${GITHUB_REPOSITORY}/commits/tags/nightly" --jq '.sha' 2>/dev/null || true)"
+          is_draft="$(gh release view nightly -R "${GITHUB_REPOSITORY}" --json isDraft --jq '.isDraft' 2>/dev/null || true)"
+          if [[ -n "${tag_sha}" && "${tag_sha}" == "${GITHUB_SHA}" && "${is_draft}" == "false" ]]; then
+            echo "Nightly release is already up to date at ${GITHUB_SHA}; skipping."
+            echo "should_run=false" >> "${GITHUB_OUTPUT}"
+          else
+            echo "Commit ${GITHUB_SHA} differs from nightly (${tag_sha:-none}, draft=${is_draft:-missing}); proceeding."
+            echo "should_run=true" >> "${GITHUB_OUTPUT}"
+          fi
+
+  nightly:
+    name: Test, Build & Publish Nightly
+    needs: check
+    if: needs.check.outputs.should_run == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U postgres"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Test (race)
+        env:
+          BOWL_TEST_DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres?sslmode=disable
+        run: go test -race -count=1 ./...
+
+      - name: Build nightly artifacts
+        id: build
+        run: |
+          set -euo pipefail
+          TAG="nightly"
+          SHORT_SHA="$(git rev-parse --short=7 HEAD)"
+          COMMIT="$(git rev-parse --short=12 HEAD)"
+          DAY="$(date -u +%Y%m%d)"
+          DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          BUILD_VERSION="nightly-${DAY}-${SHORT_SHA}"
+          LDFLAGS="-s -w -X github.com/starsrc/bowl/pkg/version.Version=${BUILD_VERSION} -X github.com/starsrc/bowl/pkg/version.Commit=${COMMIT} -X github.com/starsrc/bowl/pkg/version.Date=${DATE}"
+
+          mkdir -p dist
+          for arch in amd64 arm64; do
+            stage="dist/stage_${arch}"
+            mkdir -p "${stage}"
+            CGO_ENABLED=0 GOOS=linux GOARCH="${arch}" go build -trimpath -ldflags "${LDFLAGS}" -o "${stage}/bowld" ./cmd/bowld
+            CGO_ENABLED=0 GOOS=linux GOARCH="${arch}" go build -trimpath -ldflags "${LDFLAGS}" -o "${stage}/bowl" ./cmd/bowl
+            if [[ "${arch}" == "amd64" ]]; then
+              "${stage}/bowld" --version
+              "${stage}/bowl" --version
+            fi
+            cp LICENSE bowl.example.yaml "${stage}/"
+            tar -C "${stage}" -czf "dist/bowl_${TAG}_linux_${arch}.tar.gz" bowld bowl LICENSE bowl.example.yaml
+            rm -rf "${stage}"
+          done
+
+          (cd dist && sha256sum bowl_*.tar.gz > checksums.txt && sha256sum -c checksums.txt)
+          cat dist/checksums.txt
+
+          {
+            echo "version=${BUILD_VERSION}"
+            echo "commit=${COMMIT}"
+            echo "date=${DATE}"
+          } >> "${GITHUB_OUTPUT}"
+
+      - name: Publish nightly prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD_VERSION: ${{ steps.build.outputs.version }}
+          COMMIT: ${{ steps.build.outputs.commit }}
+          DATE: ${{ steps.build.outputs.date }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          NOTES=$(cat <<EOF
+          Automated nightly build from \`${GITHUB_REF_NAME}\`.
+
+          - **Version**: \`${BUILD_VERSION}\`
+          - **Commit**: \`${GITHUB_SHA}\` (\`${COMMIT}\`)
+          - **Built at**: \`${DATE}\`
+          - **Workflow run**: ${RUN_URL}
+
+          ### Install
+
+          \`\`\`bash
+          curl -fsSL https://raw.githubusercontent.com/starsrc/Bowl/main/install.sh | BOWL_VERSION=nightly bash
+          \`\`\`
+          EOF
+          )
+
+          if gh release view nightly >/dev/null 2>&1; then
+            gh release upload nightly \
+              dist/bowl_nightly_linux_amd64.tar.gz \
+              dist/bowl_nightly_linux_arm64.tar.gz \
+              --clobber
+            gh release upload nightly \
+              dist/checksums.txt \
+              --clobber
+            git push --force origin HEAD:refs/tags/nightly
+            gh release edit nightly \
+              --title "Nightly (${BUILD_VERSION})" \
+              --notes "${NOTES}" \
+              --draft=false \
+              --prerelease \
+              --latest=false
+          else
+            git push --force origin HEAD:refs/tags/nightly
+            gh release create nightly \
+              dist/bowl_nightly_linux_amd64.tar.gz \
+              dist/bowl_nightly_linux_arm64.tar.gz \
+              dist/checksums.txt \
+              --title "Nightly (${BUILD_VERSION})" \
+              --notes "${NOTES}" \
+              --prerelease \
+              --latest=false
+          fi

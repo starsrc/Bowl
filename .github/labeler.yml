@@ -1,0 +1,38 @@
+area/volume:
+  - changed-files:
+      - any-glob-to-any-file:
+          - internal/volume/**
+          - internal/layer/**
+          - internal/objectstore/**
+
+area/control:
+  - changed-files:
+      - any-glob-to-any-file:
+          - internal/control/**
+
+area/cli:
+  - changed-files:
+      - any-glob-to-any-file:
+          - cmd/bowl/**
+          - cmd/bowld/**
+          - internal/config/**
+          - pkg/version/**
+          - bowl.example.yaml
+          - openapi.yaml
+
+area/obs:
+  - changed-files:
+      - any-glob-to-any-file:
+          - pkg/obs/**
+          - tests/benchmark/**
+
+area/install:
+  - changed-files:
+      - any-glob-to-any-file:
+          - install.sh
+          - .github/workflows/release.yml
+
+area/ci:
+  - changed-files:
+      - any-glob-to-any-file:
+          - .github/**

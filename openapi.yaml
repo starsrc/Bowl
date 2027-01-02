@@ -1,0 +1,2060 @@
+openapi: 3.1.0
+info:
+  title: Bowl Control Plane API
+  version: 0.1.0
+  description: >-
+    HTTP/JSON control plane API served by `bowld` (defaulting to local Unix
+    domain socket `/tmp/bowl/bowld.sock`, or optional TCP `listen_addr`).
+    Covers versioned volumes (branches, commits, diff, merge, direct
+    filesystem access, and mount leases), OCI layers, and versioned rootfs
+    environments (`/v1/envs`).
+  license:
+    name: MIT
+    url: https://github.com/starsrc/Bowl/blob/main/LICENSE
+servers:
+  - url: http://127.0.0.1:8080
+    description: Local TCP listener (or connect over Unix socket /tmp/bowl/bowld.sock)
+tags:
+  - name: System
+    description: Health checks
+  - name: Volumes
+    description: Durable versioned mutable volumes, branches, commits, diff, merge, and direct filesystem access
+  - name: Layers
+    description: OCI 1.1 Artifact & container image layers (pull, push, pack, export, prune)
+  - name: Envs
+    description: Versioned declarative rootfs environment recipes and read-only ext4 image preparation
+  - name: Mounts
+    description: Active mount lease inspection
+
+paths:
+  /v1/health:
+    get:
+      tags: [System]
+      operationId: getHealth
+      summary: Check control plane health
+      responses:
+        "200":
+          description: Control plane is healthy
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthResponse"
+        "503":
+          description: Control plane is degraded (e.g. database unreachable)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /v1/volumes:
+    post:
+      tags: [Volumes]
+      operationId: createVolume
+      summary: Create a new mutable volume
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateVolumeRequest"
+      responses:
+        "201":
+          description: Created volume and initial commit
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CreateVolumeResponse"
+        default:
+          $ref: "#/components/responses/Error"
+    get:
+      tags: [Volumes]
+      operationId: listVolumes
+      summary: List all volumes
+      responses:
+        "200":
+          description: List of volumes
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/VolumeInfo"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /v1/volumes/{id}:
+    parameters:
+      - $ref: "#/components/parameters/VolumeID"
+    get:
+      tags: [Volumes]
+      operationId: getVolume
+      summary: Get volume metadata
+      responses:
+        "200":
+          description: Volume metadata
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/VolumeInfo"
+        default:
+          $ref: "#/components/responses/Error"
+    delete:
+      tags: [Volumes]
+      operationId: deleteVolume
+      summary: Delete a volume
+      responses:
+        "204":
+          description: Volume deleted
+        default:
+          $ref: "#/components/responses/Error"
+
+  /v1/volumes/{id}/quota:
+    parameters:
+      - $ref: "#/components/parameters/VolumeID"
+    patch:
+      tags: [Volumes]
+      operationId: updateVolumeQuota
+      summary: Update volume byte and file count quotas
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateQuotaRequest"
+      responses:
+        "200":
+          description: Updated volume metadata
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/VolumeInfo"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /v1/volumes/{id}/branches:
+    parameters:
+      - $ref: "#/components/parameters/VolumeID"
+    post:
+      tags: [Volumes]
+      operationId: createBranch
+      summary: Create a new branch from a ref
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateBranchRequest"
+      responses:
+        "201":
+          description: Created branch
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BranchInfo"
+        default:
+          $ref: "#/components/responses/Error"
+    get:
+      tags: [Volumes]
+      operationId: listBranches
+      summary: List branches of a volume
+      responses:
+        "200":
+          description: List of branches
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/BranchInfo"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /v1/volumes/{id}/branch:
+    parameters:
+      - $ref: "#/components/parameters/VolumeID"
+      - name: name
+        in: query
+        required: true
+        description: Branch name
+        schema:
+          type: string
+    get:
+      tags: [Volumes]
+      operationId: getBranch
+      summary: Get branch metadata
+      responses:
+        "200":
+          description: Branch metadata
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BranchInfo"
+        default:
+          $ref: "#/components/responses/Error"
+    delete:
+      tags: [Volumes]
+      operationId: deleteBranch
+      summary: Delete a branch
+      responses:
+        "204":
+          description: Branch deleted
+        default:
+          $ref: "#/components/responses/Error"
+
+  /v1/volumes/{id}/branch/reset:
+    parameters:
+      - $ref: "#/components/parameters/VolumeID"
+    post:
+      tags: [Volumes]
+      operationId: resetBranch
+      summary: Reset a branch head to a target ref and discard any uncommitted working tree changes
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ResetBranchRequest"
+      responses:
+        "200":
+          description: Updated branch metadata
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BranchInfo"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /v1/volumes/{id}/commit:
+    parameters:
+      - $ref: "#/components/parameters/VolumeID"
+    post:
+      tags: [Volumes]
+      operationId: commitVolume
+      summary: Commit a volume branch's working tree into an immutable commit
+      description: >-
+        Creates an O(1) immutable commit referencing the target branch's current
+        Merkle working root. Supported both when unmounted and live while an RW
+        FUSE mount is active (committing all flushed/synced writes).
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/VolumeCommitRequest"
+      responses:
+        "201":
+          description: Created commit
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CommitInfo"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /v1/volumes/{id}/commits/{commit_id}:
+    parameters:
+      - $ref: "#/components/parameters/VolumeID"
+      - $ref: "#/components/parameters/CommitID"
+    get:
+      tags: [Volumes]
+      operationId: getCommit
+      summary: Get commit metadata
+      responses:
+        "200":
+          description: Commit metadata
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CommitInfo"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /v1/volumes/{id}/log:
+    parameters:
+      - $ref: "#/components/parameters/VolumeID"
+      - name: ref
+        in: query
+        required: false
+        description: Branch or commit ID (defaults to volume default branch)
+        schema:
+          type: string
+      - $ref: "#/components/parameters/LimitQuery"
+      - $ref: "#/components/parameters/OffsetQuery"
+    get:
+      tags: [Volumes]
+      operationId: logCommits
+      summary: List commit history reachable from a ref
+      responses:
+        "200":
+          description: Commit history
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/CommitInfo"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /v1/volumes/{id}/resolve:
+    parameters:
+      - $ref: "#/components/parameters/VolumeID"
+      - name: ref
+        in: query
+        required: false
+        description: Branch name or commit ID
+        schema:
+          type: string
+    get:
+      tags: [Volumes]
+      operationId: resolveRef
+      summary: Resolve a ref to its commit
+      responses:
+        "200":
+          description: Resolved commit
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CommitInfo"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /v1/volumes/{id}/diff:
+    parameters:
+      - $ref: "#/components/parameters/VolumeID"
+      - name: base
+        in: query
+        required: true
+        description: Base ref (branch or commit ID)
+        schema:
+          type: string
+      - name: target
+        in: query
+        required: true
+        description: Target ref (branch or commit ID)
+        schema:
+          type: string
+      - name: subpath
+        in: query
+        required: false
+        description: Optional directory subpath to restrict diff
+        schema:
+          type: string
+    get:
+      tags: [Volumes]
+      operationId: diffVolume
+      summary: Compute filesystem diff between two refs
+      responses:
+        "200":
+          description: Diff entries
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/DiffEntryInfo"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /v1/volumes/{id}/merge:
+    parameters:
+      - $ref: "#/components/parameters/VolumeID"
+    post:
+      tags: [Volumes]
+      operationId: mergeVolume
+      summary: Three-way merge a source ref into a target branch
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MergeRequest"
+      responses:
+        "200":
+          description: Merge result
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MergeResponse"
+        "409":
+          description: Merge conflict (with conflict list) or active RW mount conflict
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /v1/volumes/{id}/fs/stat:
+    parameters:
+      - $ref: "#/components/parameters/VolumeID"
+      - name: ref
+        in: query
+        required: false
+        schema:
+          type: string
+      - name: path
+        in: query
+        required: true
+        schema:
+          type: string
+    get:
+      tags: [Volumes]
+      operationId: statVolumePath
+      summary: Stat a file or directory inside a volume
+      responses:
+        "200":
+          description: File attributes
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FileAttrInfo"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /v1/volumes/{id}/fs/ls:
+    parameters:
+      - $ref: "#/components/parameters/VolumeID"
+      - name: ref
+        in: query
+        required: false
+        schema:
+          type: string
+      - name: path
+        in: query
+        required: false
+        schema:
+          type: string
+          default: /
+    get:
+      tags: [Volumes]
+      operationId: listVolumeDir
+      summary: List directory entries inside a volume
+      responses:
+        "200":
+          description: Directory entries
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/DirEntryInfo"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /v1/volumes/{id}/fs/file:
+    parameters:
+      - $ref: "#/components/parameters/VolumeID"
+    get:
+      tags: [Volumes]
+      operationId: readVolumeFile
+      summary: Read raw bytes (or byte range) of a file inside a volume
+      parameters:
+        - name: ref
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: path
+          in: query
+          required: true
+          schema:
+            type: string
+        - name: Range
+          in: header
+          required: false
+          description: Optional HTTP byte range (e.g. bytes=0-4095)
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Raw file content
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        "206":
+          description: Partial file content matching Range header
+          headers:
+            Content-Range:
+              schema:
+                type: string
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        "416":
+          description: Requested byte range not satisfiable
+          headers:
+            Content-Range:
+              schema:
+                type: string
+        default:
+          $ref: "#/components/responses/Error"
+    put:
+      tags: [Volumes]
+      operationId: writeVolumeFile
+      summary: Stream-write or replace a file in a volume branch working tree
+      description: >-
+        Streams file bytes into objectstore and updates the target branch's
+        Merkle working root without auto-committing. Returns 409 Conflict if the
+        branch has an active RW mount and X-Bowl-Mount-ID does not match it.
+      parameters:
+        - name: branch
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: path
+          in: query
+          required: true
+          schema:
+            type: string
+        - name: mode
+          in: query
+          required: false
+          description: Optional POSIX permission mode (decimal or octal, e.g. 0644)
+          schema:
+            type: string
+        - name: mkdir_parents
+          in: query
+          required: false
+          description: Whether to auto-create parent directories (default true)
+          schema:
+            type: boolean
+        - $ref: "#/components/parameters/MountIDHeader"
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema:
+              type: string
+              format: binary
+      responses:
+        "200":
+          description: File written to branch working tree
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BranchInfo"
+        default:
+          $ref: "#/components/responses/Error"
+    patch:
+      tags: [Volumes]
+      operationId: writeVolumeFileAt
+      summary: Partial-range write into a file in a volume branch working tree
+      description: >-
+        Streams bytes starting at the given non-negative byte offset, splicing
+        new extents into the file without rewriting untouched extents or
+        truncating trailing bytes.
+      parameters:
+        - name: branch
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: path
+          in: query
+          required: true
+          schema:
+            type: string
+        - name: offset
+          in: query
+          required: true
+          description: Non-negative starting byte offset
+          schema:
+            type: integer
+            format: int64
+            minimum: 0
+        - name: mode
+          in: query
+          required: false
+          description: Optional POSIX permission mode (decimal or octal, e.g. 0644)
+          schema:
+            type: string
+        - name: mkdir_parents
+          in: query
+          required: false
+          description: Whether to auto-create parent directories (default true)
+          schema:
+            type: boolean
+        - $ref: "#/components/parameters/MountIDHeader"
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema:
+              type: string
+              format: binary
+      responses:
+        "200":
+          description: File range written to branch working tree
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BranchInfo"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /v1/volumes/{id}/fs/path:
+    parameters:
+      - $ref: "#/components/parameters/VolumeID"
+      - name: branch
+        in: query
+        required: false
+        schema:
+          type: string
+      - name: path
+        in: query
+        required: true
+        schema:
+          type: string
+      - name: recursive
+        in: query
+        required: false
+        description: Whether to recursively remove non-empty directories (default true)
+        schema:
+          type: boolean
+      - name: only_dir
+        in: query
+        required: false
+        schema:
+          type: boolean
+      - name: only_file
+        in: query
+        required: false
+        schema:
+          type: boolean
+      - $ref: "#/components/parameters/MountIDHeader"
+    delete:
+      tags: [Volumes]
+      operationId: deleteVolumePath
+      summary: Delete a file or directory in a volume branch working tree
+      description: >-
+        Deletes a file or directory in the target branch's working tree without
+        auto-committing. Returns 409 Conflict if the branch has an active RW
+        mount and X-Bowl-Mount-ID does not match it.
+      responses:
+        "200":
+          description: Path deleted in branch working tree
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BranchInfo"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /v1/volumes/{id}/fs/mkdir:
+    parameters:
+      - $ref: "#/components/parameters/VolumeID"
+      - $ref: "#/components/parameters/MountIDHeader"
+    post:
+      tags: [Volumes]
+      operationId: mkdirVolumePath
+      summary: Create a directory in a volume branch working tree
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MkdirRequest"
+      responses:
+        "201":
+          description: Created directory attributes
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FileAttrInfo"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /v1/volumes/{id}/fs/symlink:
+    parameters:
+      - $ref: "#/components/parameters/VolumeID"
+      - $ref: "#/components/parameters/MountIDHeader"
+    post:
+      tags: [Volumes]
+      operationId: symlinkVolumePath
+      summary: Create a symbolic link in a volume branch working tree
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SymlinkRequest"
+      responses:
+        "201":
+          description: Created symlink attributes
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FileAttrInfo"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /v1/volumes/{id}/fs/rename:
+    parameters:
+      - $ref: "#/components/parameters/VolumeID"
+      - $ref: "#/components/parameters/MountIDHeader"
+    post:
+      tags: [Volumes]
+      operationId: renameVolumePath
+      summary: Rename or move a file or directory in a volume branch working tree
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RenameRequest"
+      responses:
+        "204":
+          description: Path renamed
+        default:
+          $ref: "#/components/responses/Error"
+
+  /v1/volumes/{id}/fs/attr:
+    parameters:
+      - $ref: "#/components/parameters/VolumeID"
+      - $ref: "#/components/parameters/MountIDHeader"
+    patch:
+      tags: [Volumes]
+      operationId: setVolumePathAttr
+      summary: Update POSIX metadata attributes on a path in a volume branch working tree
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SetAttrRequest"
+      responses:
+        "200":
+          description: Updated attributes
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FileAttrInfo"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /v1/volumes/{id}/mounts:
+    parameters:
+      - $ref: "#/components/parameters/VolumeID"
+    post:
+      tags: [Mounts]
+      operationId: acquireMount
+      summary: Acquire a mount lease on a volume branch or commit
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AcquireMountRequest"
+      responses:
+        "201":
+          description: Acquired mount lease
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MountInfo"
+        default:
+          $ref: "#/components/responses/Error"
+    get:
+      tags: [Mounts]
+      operationId: listMounts
+      summary: List active mount leases on a volume
+      responses:
+        "200":
+          description: Active mounts
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/MountInfo"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /v1/volumes/{id}/mounts/{mount_id}/heartbeat:
+    parameters:
+      - $ref: "#/components/parameters/VolumeID"
+      - $ref: "#/components/parameters/MountID"
+    post:
+      tags: [Mounts]
+      operationId: heartbeatMount
+      summary: Renew an active mount lease TTL
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/HeartbeatMountRequest"
+      responses:
+        "200":
+          description: Renewed mount lease
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MountInfo"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /v1/volumes/{id}/mounts/{mount_id}:
+    parameters:
+      - $ref: "#/components/parameters/VolumeID"
+      - $ref: "#/components/parameters/MountID"
+    delete:
+      tags: [Mounts]
+      operationId: releaseMount
+      summary: Release an active mount lease
+      responses:
+        "204":
+          description: Mount lease released
+        default:
+          $ref: "#/components/responses/Error"
+
+  /v1/layers:
+    get:
+      tags: [Layers]
+      operationId: listLayers
+      summary: List cached OCI 1.1 layers
+      parameters:
+        - name: kind
+          in: query
+          required: false
+          schema:
+            $ref: "#/components/schemas/LayerKind"
+      responses:
+        "200":
+          description: Cached layers
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/LayerInfo"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /v1/layers/pull:
+    post:
+      tags: [Layers]
+      operationId: pullLayer
+      summary: Pull an OCI image, Bowl layer artifact, or GitHub Release (.oci.tar)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PullLayerRequest"
+      responses:
+        "200":
+          description: Pulled layer artifact
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LayerInfo"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /v1/layers/push:
+    post:
+      tags: [Layers]
+      operationId: pushLayer
+      summary: Push a cached Bowl layer artifact to an OCI 1.1 registry
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PushLayerRequest"
+      responses:
+        "200":
+          description: Pushed manifest digest
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PushLayerResponse"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /v1/layers/pack:
+    post:
+      tags: [Layers]
+      operationId: packLayer
+      summary: Pack a local directory with bowl-layer.yaml into a Bowl OCI 1.1 layer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PackLayerRequest"
+      responses:
+        "201":
+          description: Packed layer artifact
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LayerInfo"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /v1/layers/export:
+    post:
+      tags: [Layers]
+      operationId: exportLayer
+      summary: Export a cached layer as a portable OCI Image Layout archive (.oci.tar)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ExportLayerRequest"
+      responses:
+        "200":
+          description: Exported archive metadata
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ExportLayerResponse"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /v1/layers/prune:
+    post:
+      tags: [Layers]
+      operationId: pruneLayers
+      summary: Garbage-collect unreferenced layer blobs and optional compose cache entries
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PruneLayersRequest"
+      responses:
+        "200":
+          description: Prune summary
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PruneLayersResponse"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /v1/layers/{ref}:
+    parameters:
+      - name: ref
+        in: path
+        required: true
+        description: Layer digest or reference (for refs containing '/', use path 'ref' with query parameter '?ref=...')
+        schema:
+          type: string
+      - name: ref
+        in: query
+        required: false
+        description: Optional full layer reference (e.g. oci://ubuntu:24.04 or local://uv:0.6.12)
+        schema:
+          type: string
+    get:
+      tags: [Layers]
+      operationId: getLayer
+      summary: Inspect a cached layer artifact
+      responses:
+        "200":
+          description: Layer artifact metadata
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LayerInfo"
+        default:
+          $ref: "#/components/responses/Error"
+    delete:
+      tags: [Layers]
+      operationId: deleteLayer
+      summary: Remove a cached layer reference
+      responses:
+        "204":
+          description: Layer reference deleted
+        default:
+          $ref: "#/components/responses/Error"
+
+  /v1/envs:
+    post:
+      tags: [Envs]
+      operationId: createEnv
+      summary: Create an environment recipe (and optionally publish and activate v1)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateEnvRequest"
+      responses:
+        "201":
+          description: Created environment recipe and optional v1 version
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CreateEnvResponse"
+        default:
+          $ref: "#/components/responses/Error"
+    get:
+      tags: [Envs]
+      operationId: listEnvs
+      summary: List all environment recipes
+      responses:
+        "200":
+          description: List of environment recipes
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/EnvInfo"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /v1/envs/prune:
+    post:
+      tags: [Envs]
+      operationId: pruneEnvs
+      summary: Prune unused cached environment images and unpacked blobs
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PruneEnvsRequest"
+      responses:
+        "200":
+          description: Prune summary
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PruneEnvsResponse"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /v1/envs/{id}:
+    parameters:
+      - $ref: "#/components/parameters/EnvID"
+    get:
+      tags: [Envs]
+      operationId: getEnv
+      summary: Get an environment recipe by ID or name
+      responses:
+        "200":
+          description: Environment recipe metadata
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EnvInfo"
+        default:
+          $ref: "#/components/responses/Error"
+    delete:
+      tags: [Envs]
+      operationId: deleteEnv
+      summary: Delete an environment recipe and all its versions
+      responses:
+        "204":
+          description: Environment recipe deleted
+        default:
+          $ref: "#/components/responses/Error"
+
+  /v1/envs/{id}/versions:
+    parameters:
+      - $ref: "#/components/parameters/EnvID"
+    post:
+      tags: [Envs]
+      operationId: publishEnvVersion
+      summary: Publish a new version of an environment recipe
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PublishEnvVersionRequest"
+      responses:
+        "201":
+          description: Published environment version
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EnvVersionInfo"
+        default:
+          $ref: "#/components/responses/Error"
+    get:
+      tags: [Envs]
+      operationId: listEnvVersions
+      summary: List all versions of an environment recipe
+      responses:
+        "200":
+          description: List of environment versions
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/EnvVersionInfo"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /v1/envs/{id}/versions/{version}:
+    parameters:
+      - $ref: "#/components/parameters/EnvID"
+      - $ref: "#/components/parameters/EnvVersion"
+    get:
+      tags: [Envs]
+      operationId: getEnvVersion
+      summary: Get a specific version of an environment recipe (0 resolves active version)
+      responses:
+        "200":
+          description: Environment version metadata
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EnvVersionInfo"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /v1/envs/{id}/activate:
+    parameters:
+      - $ref: "#/components/parameters/EnvID"
+    post:
+      tags: [Envs]
+      operationId: activateEnvVersion
+      summary: Activate or roll back an environment recipe to a specific version
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ActivateEnvVersionRequest"
+      responses:
+        "200":
+          description: Updated environment recipe metadata
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EnvInfo"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /v1/envs/{id}/prepare:
+    parameters:
+      - $ref: "#/components/parameters/EnvID"
+    post:
+      tags: [Envs]
+      operationId: prepareEnv
+      summary: Prepare a read-only ext4 image for the active or requested environment version
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PrepareEnvRequest"
+      responses:
+        "200":
+          description: Prepared read-only image metadata
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PreparedImageInfo"
+        default:
+          $ref: "#/components/responses/Error"
+
+components:
+  parameters:
+    EnvID:
+      name: id
+      in: path
+      required: true
+      description: Environment recipe ID or name
+      schema:
+        type: string
+    EnvVersion:
+      name: version
+      in: path
+      required: true
+      description: Version number (0 resolves the active version)
+      schema:
+        type: integer
+        format: int32
+        minimum: 0
+    VolumeID:
+      name: id
+      in: path
+      required: true
+      description: Volume ID
+      schema:
+        type: string
+    CommitID:
+      name: commit_id
+      in: path
+      required: true
+      description: Commit ID
+      schema:
+        type: string
+    MountID:
+      name: mount_id
+      in: path
+      required: true
+      description: Mount lease ID
+      schema:
+        type: string
+    MountIDHeader:
+      name: X-Bowl-Mount-ID
+      in: header
+      required: false
+      description: Optional active RW mount lease ID authorizing a write while mounted
+      schema:
+        type: string
+    LimitQuery:
+      name: limit
+      in: query
+      required: false
+      schema:
+        type: integer
+        minimum: 0
+    OffsetQuery:
+      name: offset
+      in: query
+      required: false
+      schema:
+        type: integer
+        minimum: 0
+
+  responses:
+    Error:
+      description: Structured API error response
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+
+  schemas:
+    ErrorCode:
+      type: string
+      enum:
+        - invalid_input
+        - forbidden
+        - not_found
+        - conflict
+        - already_exists
+        - mount_active
+        - quota_exceeded
+        - integrity_mismatch
+        - policy_violation
+        - incompatible
+        - unsupported
+        - internal
+
+    ErrorResponse:
+      type: object
+      required: [error]
+      properties:
+        error:
+          $ref: "#/components/schemas/ErrorBody"
+
+    ErrorBody:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          $ref: "#/components/schemas/ErrorCode"
+        message:
+          type: string
+        conflicts:
+          type: array
+          items:
+            $ref: "#/components/schemas/MergeConflict"
+
+    HealthDBPoolInfo:
+      type: object
+      required:
+        - acquired_conns
+        - idle_conns
+        - total_conns
+        - max_conns
+        - empty_acquire_count
+      properties:
+        acquired_conns:
+          type: integer
+          format: int32
+        idle_conns:
+          type: integer
+          format: int32
+        total_conns:
+          type: integer
+          format: int32
+        max_conns:
+          type: integer
+          format: int32
+        empty_acquire_count:
+          type: integer
+          format: int64
+
+    HealthResponse:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [ok, degraded]
+        version:
+          type: string
+        database:
+          type: string
+          enum: [ok, error]
+        db_pool:
+          $ref: "#/components/schemas/HealthDBPoolInfo"
+        image_cache_total:
+          type: integer
+        image_cache_idle:
+          type: integer
+
+    QuotaInfo:
+      type: object
+      properties:
+        max_bytes:
+          type: integer
+          format: int64
+        max_files:
+          type: integer
+          format: int64
+
+    UsageInfo:
+      type: object
+      required: [bytes, files]
+      properties:
+        bytes:
+          type: integer
+          format: int64
+        files:
+          type: integer
+          format: int64
+
+    LayerKind:
+      type: string
+      enum: [rootfs, tool, data]
+
+    LayerMountSpec:
+      type: object
+      required: [ref]
+      properties:
+        ref:
+          type: string
+        mount_path:
+          type: string
+        strategy:
+          type: string
+          enum: [strict, overwrite, patch]
+
+    LayerCompatInfo:
+      type: object
+      properties:
+        os:
+          type: string
+        arch:
+          type: string
+        abi:
+          type: string
+
+    LayerRuntimeInfo:
+      type: object
+      properties:
+        path:
+          type: array
+          items:
+            type: string
+        env:
+          type: object
+          additionalProperties:
+            type: string
+        workdir:
+          type: string
+        user:
+          type: string
+
+    LayerInfo:
+      type: object
+      required: [digest, media_type, config_digest, kind, name, version, prefix, compat, layer_digests, total_size, refs, created_at]
+      properties:
+        digest:
+          type: string
+        media_type:
+          type: string
+        artifact_type:
+          type: string
+        config_digest:
+          type: string
+        kind:
+          $ref: "#/components/schemas/LayerKind"
+        name:
+          type: string
+        version:
+          type: string
+        prefix:
+          type: string
+        compat:
+          $ref: "#/components/schemas/LayerCompatInfo"
+        runtime:
+          $ref: "#/components/schemas/LayerRuntimeInfo"
+        detected_abi:
+          type: string
+        layer_digests:
+          type: array
+          items:
+            type: string
+        total_size:
+          type: integer
+          format: int64
+        refs:
+          type: array
+          items:
+            type: string
+        created_at:
+          type: string
+          format: date-time
+
+    PullLayerRequest:
+      type: object
+      required: [ref]
+      properties:
+        ref:
+          type: string
+        os:
+          type: string
+        arch:
+          type: string
+        plain_http:
+          type: boolean
+        username:
+          type: string
+        password:
+          type: string
+
+    PushLayerRequest:
+      type: object
+      required: [local_ref, target_ref]
+      properties:
+        local_ref:
+          type: string
+        target_ref:
+          type: string
+        plain_http:
+          type: boolean
+        username:
+          type: string
+        password:
+          type: string
+
+    PushLayerResponse:
+      type: object
+      required: [digest, target_ref]
+      properties:
+        digest:
+          type: string
+        target_ref:
+          type: string
+
+    PackLayerRequest:
+      type: object
+      required: [dir]
+      properties:
+        dir:
+          type: string
+        manifest_path:
+          type: string
+        ref:
+          type: string
+
+    ExportLayerRequest:
+      type: object
+      required: [ref, dest_path]
+      properties:
+        ref:
+          type: string
+        dest_path:
+          type: string
+
+    ExportLayerResponse:
+      type: object
+      required: [ref, dest_path]
+      properties:
+        ref:
+          type: string
+        dest_path:
+          type: string
+
+    PruneLayersRequest:
+      type: object
+      properties: {}
+
+    PruneLayersResponse:
+      type: object
+      required: [deleted_artifacts, deleted_blobs, reclaimed_bytes]
+      properties:
+        deleted_artifacts:
+          type: integer
+          format: int64
+        deleted_blobs:
+          type: integer
+          format: int64
+        reclaimed_bytes:
+          type: integer
+          format: int64
+
+    CreateEnvRequest:
+      type: object
+      required: [name]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        description:
+          type: string
+        rootfs:
+          type: string
+        layers:
+          type: array
+          items:
+            $ref: "#/components/schemas/LayerMountSpec"
+        os:
+          type: string
+        arch:
+          type: string
+        env_overrides:
+          type: object
+          additionalProperties:
+            type: string
+        message:
+          type: string
+        author:
+          type: string
+
+    CreateEnvResponse:
+      type: object
+      required: [env]
+      properties:
+        env:
+          $ref: "#/components/schemas/EnvInfo"
+        version:
+          $ref: "#/components/schemas/EnvVersionInfo"
+
+    EnvInfo:
+      type: object
+      required: [id, name, latest_version, active_version, created_at, updated_at]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        description:
+          type: string
+        latest_version:
+          type: integer
+          format: int32
+        active_version:
+          type: integer
+          format: int32
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+
+    PublishEnvVersionRequest:
+      type: object
+      properties:
+        rootfs:
+          type: string
+        layers:
+          type: array
+          items:
+            $ref: "#/components/schemas/LayerMountSpec"
+        os:
+          type: string
+        arch:
+          type: string
+        env_overrides:
+          type: object
+          additionalProperties:
+            type: string
+        activate:
+          type: boolean
+        message:
+          type: string
+        author:
+          type: string
+
+    EnvVersionInfo:
+      type: object
+      required: [recipe_id, version, artifact_digests, stack_digest, created_at]
+      properties:
+        recipe_id:
+          type: string
+        version:
+          type: integer
+          format: int32
+        rootfs:
+          type: string
+        layers:
+          type: array
+          items:
+            $ref: "#/components/schemas/LayerMountSpec"
+        os:
+          type: string
+        arch:
+          type: string
+        env_overrides:
+          type: object
+          additionalProperties:
+            type: string
+        artifact_digests:
+          type: array
+          items:
+            type: string
+        stack_digest:
+          type: string
+        runtime:
+          $ref: "#/components/schemas/LayerRuntimeInfo"
+        detected_abi:
+          type: string
+        message:
+          type: string
+        author:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+
+    ActivateEnvVersionRequest:
+      type: object
+      required: [version]
+      properties:
+        version:
+          type: integer
+          format: int32
+
+    PrepareEnvRequest:
+      type: object
+      properties:
+        version:
+          type: integer
+          format: int32
+
+    PreparedImageInfo:
+      type: object
+      required: [stack_digest, disk_size_bytes, inode_count, blob_digests, cache_hit, created_at, last_used_at]
+      properties:
+        stack_digest:
+          type: string
+        disk_size_bytes:
+          type: integer
+          format: int64
+        inode_count:
+          type: integer
+          format: int64
+        blob_digests:
+          type: array
+          items:
+            type: string
+        detected_abi:
+          type: string
+        runtime:
+          $ref: "#/components/schemas/LayerRuntimeInfo"
+        cache_hit:
+          type: boolean
+        created_at:
+          type: string
+          format: date-time
+        last_used_at:
+          type: string
+          format: date-time
+
+    PruneEnvsRequest:
+      type: object
+      properties:
+        keep_entries:
+          type: integer
+        max_age:
+          type: string
+          description: Go duration string (e.g. "24h", "30m")
+        evict_all:
+          type: boolean
+        include_referenced:
+          type: boolean
+
+    PruneEnvsResponse:
+      type: object
+      required: [deleted_images, deleted_blobs, freed_objects]
+      properties:
+        deleted_images:
+          type: integer
+          format: int64
+        deleted_blobs:
+          type: integer
+          format: int64
+        freed_objects:
+          type: integer
+          format: int64
+
+    FileKind:
+      type: string
+      enum: [dir, regular, symlink]
+
+    MountMode:
+      type: string
+      enum: [ro, rw]
+
+    CreateVolumeRequest:
+      type: object
+      properties:
+        name:
+          type: string
+        quota:
+          $ref: "#/components/schemas/QuotaInfo"
+
+    CreateVolumeResponse:
+      type: object
+      required: [volume, commit]
+      properties:
+        volume:
+          $ref: "#/components/schemas/VolumeInfo"
+        commit:
+          $ref: "#/components/schemas/CommitInfo"
+
+    VolumeInfo:
+      type: object
+      required: [id, name, default_branch, quota, created_at, updated_at]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        default_branch:
+          type: string
+        quota:
+          $ref: "#/components/schemas/QuotaInfo"
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+
+    UpdateQuotaRequest:
+      type: object
+      required: [max_bytes, max_files]
+      properties:
+        max_bytes:
+          type: integer
+          format: int64
+        max_files:
+          type: integer
+          format: int64
+
+    CreateBranchRequest:
+      type: object
+      required: [name, from_ref]
+      properties:
+        name:
+          type: string
+        from_ref:
+          type: string
+
+    BranchInfo:
+      type: object
+      required: [volume_id, name, commit_id, usage, created_at, updated_at]
+      properties:
+        volume_id:
+          type: string
+        name:
+          type: string
+        commit_id:
+          type: string
+        dirty:
+          type: boolean
+        usage:
+          $ref: "#/components/schemas/UsageInfo"
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+
+    VolumeCommitRequest:
+      type: object
+      properties:
+        branch:
+          type: string
+          description: Branch to commit (defaults to the volume's default_branch)
+        message:
+          type: string
+        author:
+          type: string
+        expected_parent:
+          type: string
+
+    ResetBranchRequest:
+      type: object
+      required: [name, target_ref]
+      properties:
+        name:
+          type: string
+        target_ref:
+          type: string
+        prune:
+          type: boolean
+
+    CommitInfo:
+      type: object
+      required: [id, volume_id, parent_ids, usage, created_at]
+      properties:
+        id:
+          type: string
+        volume_id:
+          type: string
+        parent_ids:
+          type: array
+          items:
+            type: string
+        message:
+          type: string
+        author:
+          type: string
+        usage:
+          $ref: "#/components/schemas/UsageInfo"
+        created_at:
+          type: string
+          format: date-time
+
+    DiffEntryInfo:
+      type: object
+      required: [path, kind]
+      properties:
+        path:
+          type: string
+        kind:
+          type: string
+          enum: [add, modify, delete]
+        old_kind:
+          type: string
+        new_kind:
+          type: string
+
+    MergeRequest:
+      type: object
+      required: [target_branch, source_ref]
+      properties:
+        target_branch:
+          type: string
+        source_ref:
+          type: string
+        strategy:
+          type: string
+          enum: [fail, ours, theirs]
+          default: fail
+        no_fast_forward:
+          type: boolean
+        message:
+          type: string
+        author:
+          type: string
+
+    MergeResponse:
+      type: object
+      required: [commit, fast_forward, already_up_to_date]
+      properties:
+        commit:
+          $ref: "#/components/schemas/CommitInfo"
+        fast_forward:
+          type: boolean
+        already_up_to_date:
+          type: boolean
+
+    MergeConflict:
+      type: object
+      required: [path, reason]
+      properties:
+        path:
+          type: string
+        reason:
+          type: string
+          enum: [both_modified, both_added, modify_delete, type_mismatch]
+
+    FileAttrInfo:
+      type: object
+      required: [kind, mode, uid, gid, size]
+      properties:
+        kind:
+          $ref: "#/components/schemas/FileKind"
+        mode:
+          type: integer
+          format: int32
+        uid:
+          type: integer
+          format: int32
+        gid:
+          type: integer
+          format: int32
+        size:
+          type: integer
+          format: int64
+        mtime:
+          type: string
+          format: date-time
+        ctime:
+          type: string
+          format: date-time
+        symlink_target:
+          type: string
+        content_hash:
+          type: string
+
+    DirEntryInfo:
+      type: object
+      required: [name, kind, mode, uid, gid, size]
+      properties:
+        name:
+          type: string
+        kind:
+          $ref: "#/components/schemas/FileKind"
+        mode:
+          type: integer
+          format: int32
+        uid:
+          type: integer
+          format: int32
+        gid:
+          type: integer
+          format: int32
+        size:
+          type: integer
+          format: int64
+        mtime:
+          type: string
+          format: date-time
+        ctime:
+          type: string
+          format: date-time
+        symlink_target:
+          type: string
+
+    MkdirRequest:
+      type: object
+      required: [path]
+      properties:
+        branch:
+          type: string
+        path:
+          type: string
+        mode:
+          type: integer
+          format: int32
+
+    SymlinkRequest:
+      type: object
+      required: [path, target]
+      properties:
+        branch:
+          type: string
+        path:
+          type: string
+        target:
+          type: string
+
+    RenameRequest:
+      type: object
+      required: [old_path, new_path]
+      properties:
+        branch:
+          type: string
+        old_path:
+          type: string
+        new_path:
+          type: string
+
+    SetAttrRequest:
+      type: object
+      required: [path]
+      properties:
+        branch:
+          type: string
+        path:
+          type: string
+        mode:
+          type: integer
+          format: int32
+        uid:
+          type: integer
+          format: int32
+        gid:
+          type: integer
+          format: int32
+        mtime:
+          type: string
+          format: date-time
+        size:
+          type: integer
+          format: int64
+
+    AcquireMountRequest:
+      type: object
+      properties:
+        branch:
+          type: string
+        commit_id:
+          type: string
+        mode:
+          $ref: "#/components/schemas/MountMode"
+        mountpoint:
+          type: string
+        ttl:
+          type: string
+          description: Go duration string (e.g. "30s")
+
+    HeartbeatMountRequest:
+      type: object
+      properties:
+        ttl:
+          type: string
+          description: Go duration string (e.g. "30s")
+
+    MountInfo:
+      type: object
+      required:
+        - id
+        - volume_id
+        - mode
+        - created_at
+        - heartbeat_at
+        - expires_at
+      properties:
+        id:
+          type: string
+        volume_id:
+          type: string
+        branch:
+          type: string
+        commit_id:
+          type: string
+        mode:
+          $ref: "#/components/schemas/MountMode"
+        mountpoint:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+        heartbeat_at:
+          type: string
+          format: date-time
+        expires_at:
+          type: string
+          format: date-time
+

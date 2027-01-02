@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Report a Security Vulnerability
+    url: https://github.com/starsrc/Bowl/security/advisories/new
+    about: Privately report sandbox isolation, egress, or secret-handling vulnerabilities.

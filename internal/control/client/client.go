@@ -25,6 +25,7 @@ type Options struct {
 
 type Client struct {
 	baseURL    string
+	socketPath string
 	httpClient *http.Client
 }
 
@@ -66,6 +67,7 @@ func New(opts Options) (*Client, error) {
 	tr.Proxy = nil
 	return &Client{
 		baseURL:    "http://unix",
+		socketPath: opts.SocketPath,
 		httpClient: &http.Client{Transport: tr},
 	}, nil
 }

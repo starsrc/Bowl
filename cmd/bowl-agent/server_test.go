@@ -1,13 +1,17 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -229,5 +233,206 @@ func TestAgentBuildModeHooks(t *testing.T) {
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusOK || !shutdownCalled {
 		t.Fatalf("shutdown hook: status=%d called=%v", resp.StatusCode, shutdownCalled)
+	}
+}
+
+func TestAgentCommandsAndPTY(t *testing.T) {
+	ag := newAgent()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	srv := &http.Server{Handler: ag.handler()}
+	go srv.Serve(ln)
+	t.Cleanup(func() { _ = srv.Close() })
+	baseURL := "http://" + ln.Addr().String()
+
+	streamReqBody, _ := json.Marshal(agentproto.CommandRequest{
+		Cmd: "read line; echo out:$line; echo err:$line >&2",
+	})
+	resp, err := http.Post(baseURL+"/commands", "application/json", bytes.NewReader(streamReqBody))
+	if err != nil {
+		t.Fatalf("POST /commands stream: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("stream status = %d", resp.StatusCode)
+	}
+	dec := json.NewDecoder(resp.Body)
+	var firstEv agentproto.CommandEvent
+	if err := dec.Decode(&firstEv); err != nil || firstEv.Type != agentproto.EventStart || firstEv.PID <= 0 {
+		t.Fatalf("start event = %+v err=%v", firstEv, err)
+	}
+
+	stdinBody, _ := json.Marshal(agentproto.StdinRequest{Data: "hello\n", EOF: true})
+	stdinResp, err := http.Post(baseURL+"/commands/"+strconv.Itoa(firstEv.PID)+"/stdin", "application/json", bytes.NewReader(stdinBody))
+	if err != nil {
+		t.Fatalf("POST stdin: %v", err)
+	}
+	stdinResp.Body.Close()
+	if stdinResp.StatusCode != http.StatusNoContent {
+		t.Fatalf("stdin status = %d", stdinResp.StatusCode)
+	}
+
+	var gotOut, gotErr strings.Builder
+	var exitCode *int
+	for {
+		var ev agentproto.CommandEvent
+		err := dec.Decode(&ev)
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			t.Fatalf("decode event: %v", err)
+		}
+		switch ev.Type {
+		case agentproto.EventStdout:
+			gotOut.WriteString(ev.Data)
+		case agentproto.EventStderr:
+			gotErr.WriteString(ev.Data)
+		case agentproto.EventExit:
+			exitCode = ev.ExitCode
+		}
+	}
+	if strings.TrimSpace(gotOut.String()) != "out:hello" || strings.TrimSpace(gotErr.String()) != "err:hello" || exitCode == nil || *exitCode != 0 {
+		t.Fatalf("stream output out=%q err=%q exit=%v", gotOut.String(), gotErr.String(), exitCode)
+	}
+
+	bgBody, _ := json.Marshal(agentproto.CommandRequest{
+		Cmd:        "echo bg-ready; sleep 30",
+		Background: true,
+	})
+	bgResp, err := http.Post(baseURL+"/commands", "application/json", bytes.NewReader(bgBody))
+	if err != nil {
+		t.Fatalf("POST /commands bg: %v", err)
+	}
+	var bgProc agentproto.ProcessInfo
+	if err := json.NewDecoder(bgResp.Body).Decode(&bgProc); err != nil {
+		t.Fatalf("decode bg proc: %v", err)
+	}
+	bgResp.Body.Close()
+	if bgResp.StatusCode != http.StatusCreated || bgProc.PID <= 0 || !bgProc.Running {
+		t.Fatalf("bgProc = %+v status=%d", bgProc, bgResp.StatusCode)
+	}
+
+	listResp, err := http.Get(baseURL + "/commands")
+	if err != nil {
+		t.Fatalf("GET /commands: %v", err)
+	}
+	var procs []agentproto.ProcessInfo
+	if err := json.NewDecoder(listResp.Body).Decode(&procs); err != nil {
+		t.Fatalf("decode list: %v", err)
+	}
+	listResp.Body.Close()
+	foundBG := false
+	for _, p := range procs {
+		if p.PID == bgProc.PID && p.Running {
+			foundBG = true
+		}
+	}
+	if !foundBG {
+		t.Fatalf("bg pid %d not listed in %+v", bgProc.PID, procs)
+	}
+
+	attachResp, err := http.Post(baseURL+"/commands/"+strconv.Itoa(bgProc.PID)+"/attach", "application/json", nil)
+	if err != nil {
+		t.Fatalf("POST attach: %v", err)
+	}
+	defer attachResp.Body.Close()
+	attachDec := json.NewDecoder(attachResp.Body)
+	seenReady := false
+	for !seenReady {
+		var ev agentproto.CommandEvent
+		if err := attachDec.Decode(&ev); err != nil {
+			t.Fatalf("attach decode before kill: %v", err)
+		}
+		if ev.Type == agentproto.EventStdout && strings.Contains(ev.Data, "bg-ready") {
+			seenReady = true
+		}
+	}
+
+	killBody, _ := json.Marshal(agentproto.KillRequest{Signal: "SIGKILL"})
+	killResp, err := http.Post(baseURL+"/commands/"+strconv.Itoa(bgProc.PID)+"/kill", "application/json", bytes.NewReader(killBody))
+	if err != nil {
+		t.Fatalf("POST kill: %v", err)
+	}
+	killResp.Body.Close()
+	if killResp.StatusCode != http.StatusNoContent {
+		t.Fatalf("kill status = %d", killResp.StatusCode)
+	}
+
+	var bgExit *int
+	for {
+		var ev agentproto.CommandEvent
+		err := attachDec.Decode(&ev)
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			t.Fatalf("attach decode after kill: %v", err)
+		}
+		if ev.Type == agentproto.EventExit {
+			bgExit = ev.ExitCode
+		}
+	}
+	if bgExit == nil || *bgExit != 137 {
+		t.Fatalf("expected bg exit 137, got %v", bgExit)
+	}
+
+	ptyBody, _ := json.Marshal(agentproto.PTYRequest{
+		Args: []string{"/bin/sh"},
+		Cols: 80,
+		Rows: 24,
+	})
+	ptyResp, err := http.Post(baseURL+"/pty", "application/json", bytes.NewReader(ptyBody))
+	if err != nil {
+		t.Fatalf("POST /pty: %v", err)
+	}
+	var ptyProc agentproto.ProcessInfo
+	if err := json.NewDecoder(ptyResp.Body).Decode(&ptyProc); err != nil {
+		t.Fatalf("decode pty: %v", err)
+	}
+	ptyResp.Body.Close()
+	if ptyResp.StatusCode != http.StatusCreated || ptyProc.PID <= 0 || !ptyProc.Running {
+		t.Fatalf("ptyProc = %+v status=%d", ptyProc, ptyResp.StatusCode)
+	}
+
+	resizeBody, _ := json.Marshal(agentproto.PTYResizeRequest{Cols: 120, Rows: 40})
+	resizeResp, err := http.Post(baseURL+"/pty/"+strconv.Itoa(ptyProc.PID)+"/resize", "application/json", bytes.NewReader(resizeBody))
+	if err != nil {
+		t.Fatalf("POST resize: %v", err)
+	}
+	resizeResp.Body.Close()
+	if resizeResp.StatusCode != http.StatusNoContent {
+		t.Fatalf("resize status = %d", resizeResp.StatusCode)
+	}
+
+	rawConn, err := net.Dial("tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatalf("dial pty stream: %v", err)
+	}
+	defer rawConn.Close()
+	_ = rawConn.SetDeadline(time.Now().Add(5 * time.Second))
+	streamPath := "/pty/" + strconv.Itoa(ptyProc.PID) + "/stream"
+	req, _ := http.NewRequest(http.MethodGet, "http://"+ln.Addr().String()+streamPath, nil)
+	req.Header.Set("Connection", "Upgrade")
+	req.Header.Set("Upgrade", "bowl-pty")
+	if err := req.Write(rawConn); err != nil {
+		t.Fatalf("write upgrade req: %v", err)
+	}
+	br := bufio.NewReader(rawConn)
+	upResp, err := http.ReadResponse(br, req)
+	if err != nil || upResp.StatusCode != http.StatusSwitchingProtocols {
+		t.Fatalf("upgrade resp = %+v err=%v", upResp, err)
+	}
+	if _, err := io.WriteString(rawConn, "stty size; exit\n"); err != nil {
+		t.Fatalf("write pty input: %v", err)
+	}
+	ptyOut, err := io.ReadAll(br)
+	if err != nil {
+		t.Fatalf("read pty output: %v", err)
+	}
+	if !strings.Contains(string(ptyOut), "40 120") {
+		t.Fatalf("expected resized tty '40 120' in output, got %q", string(ptyOut))
 	}
 }

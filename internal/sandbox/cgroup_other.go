@@ -16,7 +16,7 @@ func preflightHost(string, string) (string, error) {
 	return "", errLinuxRequired
 }
 
-func createCgroup(string, int) (*cgroupHandle, error) {
+func createCgroup(string, int, int) (*cgroupHandle, error) {
 	return nil, errLinuxRequired
 }
 

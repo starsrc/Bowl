@@ -131,7 +131,7 @@ func (e *BuildExecutor) runBuildVM(ctx context.Context, id, runDir, diffPath str
 	}
 	defer sbNet.Close()
 
-	cg, err := createCgroup(id, e.opts.VCPU)
+	cg, err := createCgroup(id, e.opts.VCPU, e.opts.MemoryMB)
 	if err != nil {
 		return err
 	}

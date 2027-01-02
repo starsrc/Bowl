@@ -28,6 +28,7 @@ type childReaper struct {
 
 type agent struct {
 	mu               sync.Mutex
+	initMu           sync.Mutex
 	defaultEnv       map[string]string
 	defaultWorkdir   string
 	defaultUser      string
@@ -37,12 +38,14 @@ type agent struct {
 	procMeminfoPath  string
 	cgroupWorkload   string
 	resolvConfPath   string
+	hostsPath        string
 	buildRoot        string
 	writeResolvConf  func(string) error
 	onShutdown       func() error
 	workloadCgroupFD int
 	reaper           *childReaper
 	setClock         func(int64) error
+	setHostname      func(string) error
 	configureNet     func(*agentproto.GuestNetConfig) error
 	shutdownOnce     sync.Once
 	shutdownCh       chan struct{}
@@ -57,8 +60,10 @@ func newAgent() *agent {
 		procMeminfoPath:  "/proc/meminfo",
 		cgroupWorkload:   "/sys/fs/cgroup/workload",
 		resolvConfPath:   "/etc/resolv.conf",
+		hostsPath:        "/etc/hosts",
 		workloadCgroupFD: -1,
 		setClock:         platformSetClock,
+		setHostname:      platformSetHostname,
 		configureNet:     platformConfigureNet,
 		shutdownCh:       make(chan struct{}),
 		procs:            make(map[int]*managedProc),
@@ -91,6 +96,30 @@ func (a *agent) handleInit(w http.ResponseWriter, r *http.Request) {
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
+	}
+	a.initMu.Lock()
+	defer a.initMu.Unlock()
+	if r.Context().Err() != nil {
+		return
+	}
+
+	if req.SandboxID != "" {
+		if err := a.setHostname(req.SandboxID); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		if a.buildRoot == "" {
+			tmp := a.hostsPath + ".tmp"
+			content := "127.0.0.1 localhost " + req.SandboxID + "\n"
+			if err := os.WriteFile(tmp, []byte(content), 0o644); err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+			if err := os.Rename(tmp, a.hostsPath); err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+		}
 	}
 	if req.UnixTimeNano > 0 {
 		if err := a.setClock(req.UnixTimeNano); err != nil {
@@ -126,10 +155,18 @@ func (a *agent) handleInit(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	defEnv := req.Env
+	if req.SandboxID != "" {
+		defEnv = make(map[string]string, len(req.Env)+1)
+		defEnv["BOWL_SANDBOX_ID"] = req.SandboxID
+		maps.Copy(defEnv, req.Env)
+	}
 	a.mu.Lock()
-	a.defaultEnv = req.Env
+	a.defaultEnv = defEnv
 	a.defaultWorkdir = req.Workdir
 	a.defaultUser = req.User
+	a.prevCPUTotal = 0
+	a.prevCPUIdle = 0
 	a.mu.Unlock()
 	w.WriteHeader(http.StatusOK)
 }

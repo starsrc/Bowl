@@ -86,7 +86,8 @@ func startFirecracker(fcBin, apiSock string, cg *cgroupHandle, netnsFD int) (*ex
 	}
 	defer unix.Close(cgFD)
 
-	cmd := exec.Command(fcBin, "--api-sock", apiSock)
+	cmd := exec.Command(fcBin, "--api-sock", filepath.Base(apiSock))
+	cmd.Dir = filepath.Dir(apiSock)
 	cmd.SysProcAttr = &syscall.SysProcAttr{
 		UseCgroupFD: true,
 		CgroupFD:    cgFD,

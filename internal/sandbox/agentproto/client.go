@@ -60,6 +60,7 @@ func NewClientWithDialer(dial func(context.Context) (net.Conn, error)) *Client {
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			return dial(ctx)
 		},
+		DisableKeepAlives: true,
 	}
 	return &Client{
 		dial:       dial,

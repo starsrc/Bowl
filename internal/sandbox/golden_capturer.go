@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/starsrc/bowl/internal/env"
@@ -39,20 +40,35 @@ func NewGoldenCapturer(opts GoldenCapturerOptions) (*GoldenCapturer, error) {
 	if opts.Timeout <= 0 {
 		return nil, fmt.Errorf("%w: golden capturer timeout must be positive", ErrInvalidInput)
 	}
-	f, err := os.Open(opts.KernelImagePath)
-	if err != nil {
-		return nil, fmt.Errorf("sandbox: open kernel image: %w", err)
+	var err error
+	if opts.KernelImagePath, err = filepath.Abs(opts.KernelImagePath); err != nil {
+		return nil, err
 	}
-	defer f.Close()
-	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
-		return nil, fmt.Errorf("sandbox: hash kernel image: %w", err)
+	if opts.WorkDir, err = filepath.Abs(opts.WorkDir); err != nil {
+		return nil, err
+	}
+	kernelID, err := hashKernelImage(opts.KernelImagePath)
+	if err != nil {
+		return nil, err
 	}
 	if err := os.MkdirAll(opts.WorkDir, 0o755); err != nil {
 		return nil, fmt.Errorf("sandbox: create golden work dir: %w", err)
 	}
 	return &GoldenCapturer{
 		opts:     opts,
-		kernelID: "sha256:" + hex.EncodeToString(h.Sum(nil)),
+		kernelID: kernelID,
 	}, nil
+}
+
+func hashKernelImage(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", fmt.Errorf("sandbox: open kernel image: %w", err)
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", fmt.Errorf("sandbox: hash kernel image: %w", err)
+	}
+	return "sha256:" + hex.EncodeToString(h.Sum(nil)), nil
 }

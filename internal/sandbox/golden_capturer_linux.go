@@ -109,12 +109,16 @@ func (c *GoldenCapturer) Capture(ctx context.Context, req env.SnapshotRequest) (
 		}
 	}
 
+	if err := os.Symlink(nbdAtt.DevicePath, filepath.Join(runDir, "rootfs")); err != nil {
+		return env.SnapshotResult{}, fmt.Errorf("sandbox: symlink golden rootfs: %w", err)
+	}
+
 	fc := newFirecrackerClient(apiSock)
 	if err := fc.configureAndStart(capCtx, firecrackerConfig{
 		KernelImagePath: c.opts.KernelImagePath,
-		BootArgs:        "console=ttyS0 reboot=k panic=1 pci=off root=/dev/vda rw init=" + env.SystemAgentBinPath,
-		RootfsPath:      nbdAtt.DevicePath,
-		VsockUDSPath:    vsockPath,
+		BootArgs:        "console=ttyS0 reboot=k panic=1 pci=off random.trust_cpu=on root=/dev/vda rw init=" + env.SystemAgentBinPath,
+		RootfsPath:      "rootfs",
+		VsockUDSPath:    "vsock.sock",
 		VCPU:            req.VCPU,
 		MemoryMB:        req.MemoryMB,
 		NetIface: firecrackerNetIface{

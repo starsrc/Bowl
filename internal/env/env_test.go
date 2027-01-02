@@ -877,6 +877,20 @@ ROOTFS local://base:1
 	if len(snap.MemExtents) != 2 || snap.MemExtents[0].Offset != 0 || snap.MemExtents[1].Offset != 8192 {
 		t.Fatalf("unexpected sparse MemExtents: %+v", snap.MemExtents)
 	}
+	vmState, err := snap.ReadVMState(ctx)
+	if err != nil || !bytes.Equal(vmState, h.cap.vmState) {
+		t.Fatalf("ReadVMState = (%q, %v), want %q", vmState, err, h.cap.vmState)
+	}
+	page := make([]byte, 4096)
+	if ok, err := snap.ReadMemPage(ctx, page, 0); err != nil || !ok || !bytes.Equal(page, memBuf[0:4096]) {
+		t.Fatalf("ReadMemPage(0) = (ok=%v, err=%v)", ok, err)
+	}
+	if ok, err := snap.ReadMemPage(ctx, page, 4096); err != nil || ok {
+		t.Fatalf("ReadMemPage(4096) = (ok=%v, err=%v), want zero page", ok, err)
+	}
+	if ok, err := snap.ReadMemPage(ctx, page, 8192); err != nil || !ok || !bytes.Equal(page, memBuf[8192:12288]) {
+		t.Fatalf("ReadMemPage(8192) = (ok=%v, err=%v)", ok, err)
+	}
 	buf := make([]byte, 8192)
 	if _, err := snap.Image.ReadAt(buf, 500*4096); err != nil {
 		t.Fatalf("ReadAt disk delta: %v", err)

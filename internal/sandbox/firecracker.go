@@ -99,9 +99,12 @@ func (c *firecrackerClient) configureAndStart(ctx context.Context, cfg firecrack
 	if cfg.NetIface.IfaceID != "" {
 		steps = append(steps, step{"/network-interfaces/" + cfg.NetIface.IfaceID, cfg.NetIface})
 	}
-	steps = append(steps, step{"/actions", struct {
-		ActionType string `json:"action_type"`
-	}{"InstanceStart"}})
+	steps = append(steps,
+		step{"/entropy", struct{}{}},
+		step{"/actions", struct {
+			ActionType string `json:"action_type"`
+		}{"InstanceStart"}},
+	)
 
 	for _, step := range steps {
 		if err := c.doJSON(ctx, http.MethodPut, step.path, step.body); err != nil {
@@ -117,6 +120,13 @@ func (c *firecrackerClient) pauseVM(ctx context.Context) error {
 	}{State: "Paused"})
 }
 
+func (c *firecrackerClient) resumeVM(ctx context.Context) error {
+	defer c.httpClient.CloseIdleConnections()
+	return c.doJSON(ctx, http.MethodPatch, "/vm", struct {
+		State string `json:"state"`
+	}{State: "Resumed"})
+}
+
 func (c *firecrackerClient) createSnapshot(ctx context.Context, vmStatePath, memPath string) error {
 	defer c.httpClient.CloseIdleConnections()
 	return c.doJSON(ctx, http.MethodPut, "/snapshot/create", struct {
@@ -127,6 +137,30 @@ func (c *firecrackerClient) createSnapshot(ctx context.Context, vmStatePath, mem
 		SnapshotType: "Full",
 		SnapshotPath: vmStatePath,
 		MemFilePath:  memPath,
+	})
+}
+
+func (c *firecrackerClient) loadSnapshot(ctx context.Context, snapshotPath, uffdSockPath, metricsFIFOPath string) error {
+	if err := c.doJSON(ctx, http.MethodPut, "/metrics", struct {
+		MetricsPath string `json:"metrics_path"`
+	}{metricsFIFOPath}); err != nil {
+		return err
+	}
+	type memBackend struct {
+		BackendType string `json:"backend_type"`
+		BackendPath string `json:"backend_path"`
+	}
+	return c.doJSON(ctx, http.MethodPut, "/snapshot/load", struct {
+		SnapshotPath string     `json:"snapshot_path"`
+		MemBackend   memBackend `json:"mem_backend"`
+		ResumeVM     bool       `json:"resume_vm"`
+	}{
+		SnapshotPath: snapshotPath,
+		MemBackend: memBackend{
+			BackendType: "Uffd",
+			BackendPath: uffdSockPath,
+		},
+		ResumeVM: false,
 	})
 }
 

@@ -3,6 +3,7 @@ package sandbox
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/starsrc/bowl/internal/env"
@@ -37,6 +38,13 @@ func NewBuildExecutor(opts BuildExecutorOptions) (*BuildExecutor, error) {
 	}
 	if opts.VCPU <= 0 || opts.MemoryMB <= 0 || opts.DiffDiskBytes <= 0 || opts.Timeout <= 0 {
 		return nil, fmt.Errorf("%w: build executor resource limits must be positive", ErrInvalidInput)
+	}
+	var err error
+	if opts.KernelImagePath, err = filepath.Abs(opts.KernelImagePath); err != nil {
+		return nil, err
+	}
+	if opts.WorkDir, err = filepath.Abs(opts.WorkDir); err != nil {
+		return nil, err
 	}
 	if err := os.MkdirAll(opts.WorkDir, 0o755); err != nil {
 		return nil, fmt.Errorf("sandbox: create build work dir: %w", err)

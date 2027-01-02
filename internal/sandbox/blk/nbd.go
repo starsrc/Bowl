@@ -164,7 +164,7 @@ func (p *NBDPool) Attach(ctx context.Context, disk *COWDisk) (*NBDAttachment, er
 
 	for _, sock := range socks {
 		att.wg.Go(func() {
-			_ = serveNBDConn(sock, att.disk)
+			_ = serveNBD(sock, att.disk)
 		})
 	}
 

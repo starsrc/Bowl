@@ -144,7 +144,7 @@ func TestHealthAndObservability(t *testing.T) {
 	}
 
 	var ev map[string]any
-	firstLine := strings.Split(strings.TrimSpace(logBuf.String()), "\n")[0]
+	firstLine, _, _ := strings.Cut(strings.TrimSpace(logBuf.String()), "\n")
 	if err := json.Unmarshal([]byte(firstLine), &ev); err != nil {
 		t.Fatalf("unmarshal log: %v", err)
 	}

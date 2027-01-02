@@ -1014,10 +1014,7 @@ func readExt4RawInode(t *testing.T, img *env.Image, ino uint32) []byte {
 	}
 	inodesPerGroup := binary.LittleEndian.Uint32(sb[0x28:0x2C])
 	inodeSize := int64(binary.LittleEndian.Uint16(sb[0x58:0x5A]))
-	descSize := int64(binary.LittleEndian.Uint16(sb[0xFE:0x100]))
-	if descSize < 32 {
-		descSize = 32
-	}
+	descSize := max(int64(binary.LittleEndian.Uint16(sb[0xFE:0x100])), 32)
 
 	group := (ino - 1) / inodesPerGroup
 	idxInGroup := int64((ino - 1) % inodesPerGroup)

@@ -58,8 +58,8 @@ type ImportOptions struct {
 
 func (s *Store) Pull(ctx context.Context, ref string, opts PullOptions) (ArtifactRecord, error) {
 	trimmed := strings.TrimSpace(ref)
-	if strings.HasPrefix(trimmed, "gh://") {
-		rest := strings.TrimPrefix(trimmed, "gh://")
+	if after, ok := strings.CutPrefix(trimmed, "gh://"); ok {
+		rest := after
 		var pinned digest.Digest
 		if idx := strings.Index(rest, "@sha256:"); idx >= 0 {
 			pinned = digest.Digest(rest[idx+1:])
@@ -691,7 +691,7 @@ func (s *Store) parseManifestFromBlobs(
 			return parsedArtifact{}, fmt.Errorf("%w: invalid image env %q", ErrInvalidInput, entry)
 		}
 		if k == "PATH" {
-			for _, p := range strings.Split(v, ":") {
+			for p := range strings.SplitSeq(v, ":") {
 				if p != "" {
 					rt.Path = append(rt.Path, path.Clean(p))
 				}
@@ -772,9 +772,9 @@ func newRemoteRepository(
 ) (string, registry.Reference, *remote.Repository, error) {
 	bare := strings.TrimPrefix(strings.TrimSpace(rawRef), "oci://")
 	normalized := bare
-	if slashIdx := strings.IndexByte(bare, '/'); slashIdx < 0 {
+	if before, _, ok := strings.Cut(bare, "/"); !ok {
 		normalized = "docker.io/library/" + bare
-	} else if first := bare[:slashIdx]; first != "localhost" && !strings.ContainsAny(first, ".:") {
+	} else if first := before; first != "localhost" && !strings.ContainsAny(first, ".:") {
 		normalized = "docker.io/" + bare
 	}
 

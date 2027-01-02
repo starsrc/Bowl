@@ -15,6 +15,7 @@ import (
 	"path"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -375,8 +376,8 @@ func extractOverlayUpper(upperDir, ociDiffDir, allowedRoot string) error {
 		return err
 	}
 
-	for i := len(dirs) - 1; i >= 0; i-- {
-		if err := applyExtractedMeta(dirs[i].srcPath, dirs[i].dstPath, dirs[i].st, false); err != nil {
+	for _, dir := range slices.Backward(dirs) {
+		if err := applyExtractedMeta(dir.srcPath, dir.dstPath, dir.st, false); err != nil {
 			return err
 		}
 	}
@@ -402,7 +403,7 @@ func applyExtractedMeta(srcPath, dstPath string, st unix.Stat_t, isSymlink bool)
 		if err != nil {
 			return err
 		}
-		for _, rawName := range bytes.Split(buf[:n], []byte{0}) {
+		for rawName := range bytes.SplitSeq(buf[:n], []byte{0}) {
 			if len(rawName) == 0 {
 				continue
 			}

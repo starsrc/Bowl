@@ -224,9 +224,7 @@ func TestDeleteWithActiveReader(t *testing.T) {
 	errCh := make(chan error, readers)
 	var wg sync.WaitGroup
 	for range readers {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			buf := make([]byte, len(payload))
 			notified := false
 			for {
@@ -247,7 +245,7 @@ func TestDeleteWithActiveReader(t *testing.T) {
 					notified = true
 				}
 			}
-		}()
+		})
 	}
 
 	for range readers {

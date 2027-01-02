@@ -40,7 +40,7 @@ func inspectFileMeta(fullPath string) (fileMeta, error) {
 	if err != nil {
 		return fileMeta{}, err
 	}
-	for _, rawName := range bytes.Split(buf[:n], []byte{0}) {
+	for rawName := range bytes.SplitSeq(buf[:n], []byte{0}) {
 		if len(rawName) == 0 {
 			continue
 		}

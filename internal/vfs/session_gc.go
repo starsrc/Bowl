@@ -26,8 +26,7 @@ func (s *Store) OpenSessionTx(ctx context.Context, tx pgx.Tx, sid SessionID, ws 
 		ExpiresAtNs: expiresAt.UnixNano(),
 	})
 	if err != nil {
-		var pgErr *pgconn.PgError
-		if errors.As(err, &pgErr) {
+		if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok {
 			switch pgErr.Code {
 			case "23505":
 				return ErrAlreadyExists

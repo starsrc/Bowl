@@ -961,11 +961,11 @@ func ingestHostDir(ctx context.Context, objects *objectstore.Store, dir string) 
 		}
 		cleaned := path.Join("/", filepath.ToSlash(rel))
 		base := d.Name()
-		if strings.HasPrefix(base, ".wh.") {
+		if after, ok := strings.CutPrefix(base, ".wh."); ok {
 			if base == ".wh..wh..opq" {
 				entries = append(entries, blobEntry{Path: path.Dir(cleaned), Kind: layer.TarEntryOpaqueDir})
 			} else {
-				entries = append(entries, blobEntry{Path: path.Join(path.Dir(cleaned), strings.TrimPrefix(base, ".wh.")), Kind: layer.TarEntryWhiteout})
+				entries = append(entries, blobEntry{Path: path.Join(path.Dir(cleaned), after), Kind: layer.TarEntryWhiteout})
 			}
 			return nil
 		}

@@ -764,7 +764,7 @@ func (ins *ext4Inspector) lookup(t *testing.T, path string) (uint32, testInode) 
 	t.Helper()
 	curIno := uint32(testRootIno)
 	cur := ins.readInode(t, curIno)
-	for _, part := range strings.Split(strings.TrimPrefix(path, "/"), "/") {
+	for part := range strings.SplitSeq(strings.TrimPrefix(path, "/"), "/") {
 		if part == "" {
 			continue
 		}

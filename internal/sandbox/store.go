@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"os"
 	"os/exec"
@@ -604,9 +605,7 @@ func (s *Store) Create(ctx context.Context, spec CreateSpec) (Sandbox, error) {
 
 	agentClient = agentproto.NewClient(vsockPath)
 	mergedEnv := make(map[string]string, len(envVer.Runtime.Env)+len(spec.Env)+1)
-	for k, v := range envVer.Runtime.Env {
-		mergedEnv[k] = v
-	}
+	maps.Copy(mergedEnv, envVer.Runtime.Env)
 	if len(envVer.Runtime.Path) > 0 {
 		joined := strings.Join(envVer.Runtime.Path, ":")
 		if prev := mergedEnv["PATH"]; prev != "" {
@@ -615,9 +614,7 @@ func (s *Store) Create(ctx context.Context, spec CreateSpec) (Sandbox, error) {
 			mergedEnv["PATH"] = joined
 		}
 	}
-	for k, v := range spec.Env {
-		mergedEnv[k] = v
-	}
+	maps.Copy(mergedEnv, spec.Env)
 
 	initReq := agentproto.InitRequest{
 		SandboxID: id,

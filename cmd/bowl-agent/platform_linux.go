@@ -255,9 +255,9 @@ func (b *buildEnv) writeResolvConf(content string) error {
 }
 
 func (b *buildEnv) cleanup() error {
-	for i := len(b.submounts) - 1; i >= 0; i-- {
-		if err := unix.Unmount(b.submounts[i], 0); err != nil {
-			return fmt.Errorf("bowl-agent: unmount %s: %w", b.submounts[i], err)
+	for _, v := range slices.Backward(b.submounts) {
+		if err := unix.Unmount(v, 0); err != nil {
+			return fmt.Errorf("bowl-agent: unmount %s: %w", v, err)
 		}
 	}
 	if err := unix.Unmount(buildMergedDir, 0); err != nil {
@@ -339,7 +339,7 @@ func main() {
 
 	if ctrls, err := os.ReadFile("/sys/fs/cgroup/cgroup.controllers"); err == nil {
 		var enable []string
-		for _, c := range strings.Fields(string(ctrls)) {
+		for c := range strings.FieldsSeq(string(ctrls)) {
 			if c == "cpu" || c == "memory" {
 				enable = append(enable, "+"+c)
 			}

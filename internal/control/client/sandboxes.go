@@ -69,6 +69,18 @@ func (c *Client) ResumeSandbox(ctx context.Context, id string) (api.SandboxInfo,
 	return out, err
 }
 
+func (c *Client) SnapshotSandbox(ctx context.Context, id string, req api.SnapshotSandboxRequest) (api.EnvVersionInfo, error) {
+	var out api.EnvVersionInfo
+	err := c.doJSON(ctx, http.MethodPost, "/v1/sandboxes/"+url.PathEscape(id)+"/snapshot", nil, "", req, &out)
+	return out, err
+}
+
+func (c *Client) RollbackSandbox(ctx context.Context, id string, req api.RollbackSandboxRequest) (api.SandboxInfo, error) {
+	var out api.SandboxInfo
+	err := c.doJSON(ctx, http.MethodPost, "/v1/sandboxes/"+url.PathEscape(id)+"/rollback", nil, "", req, &out)
+	return out, err
+}
+
 func (c *Client) UpdateSandboxNetwork(ctx context.Context, id string, req api.UpdateSandboxNetworkRequest) (api.SandboxInfo, error) {
 	var out api.SandboxInfo
 	err := c.doJSON(ctx, http.MethodPut, "/v1/sandboxes/"+url.PathEscape(id)+"/network", nil, "", req, &out)

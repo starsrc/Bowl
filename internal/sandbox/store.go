@@ -56,13 +56,15 @@ var (
 type State string
 
 const (
-	StateStarting State = "starting"
-	StateRunning  State = "running"
-	StatePausing  State = "pausing"
-	StatePaused   State = "paused"
-	StateResuming State = "resuming"
-	StateStopped  State = "stopped"
-	StateFailed   State = "failed"
+	StateStarting     State = "starting"
+	StateRunning      State = "running"
+	StatePausing      State = "pausing"
+	StatePaused       State = "paused"
+	StateResuming     State = "resuming"
+	StateSnapshotting State = "snapshotting"
+	StateRollingBack  State = "rolling_back"
+	StateStopped      State = "stopped"
+	StateFailed       State = "failed"
 )
 
 type TimeoutAction string
@@ -858,7 +860,7 @@ func (s *Store) acquireActiveHandle(id string) (*sandboxHandle, func(), error) {
 	s.mu.RLock()
 	_, transitioning := s.transitions[id]
 	h, ok := s.active[id]
-	if ok && !h.stopping.Load() {
+	if !transitioning && ok && !h.stopping.Load() {
 		h.inFlightOps.Add(1)
 	} else {
 		h = nil
@@ -887,7 +889,7 @@ func (s *Store) activeHandle(ctx context.Context, id string) (*sandboxHandle, fu
 		return nil, nil, err
 	}
 	switch sb.State {
-	case StatePausing, StateResuming:
+	case StatePausing, StateResuming, StateSnapshotting, StateRollingBack:
 		return nil, nil, ErrTransitioning
 	case StatePaused:
 		if !sb.Spec.Lifecycle.AutoResume {
@@ -1184,13 +1186,22 @@ func (s *Store) Kill(ctx context.Context, id string) error {
 		s.mu.Unlock()
 		return s.stopHandle(ctx, h)
 	}
+	s.transitions[id] = StateStopped
 	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		delete(s.transitions, id)
+		s.mu.Unlock()
+	}()
 
-	sb, err := s.Get(ctx, id)
+	row, err := sqlcgen.New(s.opts.DB).GetInstance(ctx, id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrNotFound
+	}
 	if err != nil {
 		return err
 	}
-	switch sb.State {
+	switch State(row.State) {
 	case StatePausing, StateResuming:
 		return ErrTransitioning
 	case StatePaused:
@@ -1259,6 +1270,9 @@ func (s *Store) collectExpired(now time.Time) (toKill []*sandboxHandle, toPause 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for id, h := range s.active {
+		if _, transitioning := s.transitions[id]; transitioning {
+			continue
+		}
 		ttlExpired := !h.expiresAt.IsZero() && !now.Before(h.expiresAt)
 		idleExpired := h.idleTimeout > 0 && h.inFlightOps.Load() == 0 &&
 			!now.Before(time.Unix(0, h.lastActiveNs.Load()).UTC().Add(h.idleTimeout))
@@ -1297,6 +1311,8 @@ func (s *Store) stopHandle(ctx context.Context, h *sandboxHandle) error {
 func (h *sandboxHandle) cleanup(db *pgxpool.Pool, finalState State, reason ErrorReason) error {
 	var retErr error
 	h.cleanupOnce.Do(func() {
+		h.mu.Lock()
+		defer h.mu.Unlock()
 		h.netMu.Lock()
 		netErr := h.net.Close()
 		h.netMu.Unlock()

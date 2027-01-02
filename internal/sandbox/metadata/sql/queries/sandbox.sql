@@ -109,6 +109,35 @@ RETURNING id, env_name, env_version, state, error_reason,
           ttl_ns, idle_timeout_ns, access_token,
           on_timeout, auto_resume, paused_at_ns, pause_kernel_id;
 
+-- name: BeginInstanceRollback :execrows
+UPDATE sandbox.instances
+SET state = 'starting',
+    env_name = $3,
+    env_version = $4
+WHERE id = $1
+  AND state = $2;
+
+-- name: MarkInstanceRolledBack :one
+UPDATE sandbox.instances
+SET env_name = $2,
+    env_version = $3,
+    vcpu = $4,
+    memory_mb = $5,
+    rootfs_size_bytes = $6,
+    state = 'running',
+    error_reason = '',
+    paused_at_ns = 0,
+    pause_kernel_id = '',
+    host_ip = $7,
+    expires_at_ns = $8
+WHERE id = $1
+  AND state = 'starting'
+RETURNING id, env_name, env_version, state, error_reason,
+          vcpu, memory_mb, rootfs_size_bytes, env_json, metadata_json,
+          created_at_ns, expires_at_ns, stopped_at_ns, network_json, host_ip,
+          ttl_ns, idle_timeout_ns, access_token,
+          on_timeout, auto_resume, paused_at_ns, pause_kernel_id;
+
 -- name: MarkPausedInstanceStopped :execrows
 UPDATE sandbox.instances
 SET state = 'stopped',

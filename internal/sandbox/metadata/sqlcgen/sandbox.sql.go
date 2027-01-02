@@ -9,6 +9,35 @@ import (
 	"context"
 )
 
+const beginInstanceRollback = `-- name: BeginInstanceRollback :execrows
+UPDATE sandbox.instances
+SET state = 'starting',
+    env_name = $3,
+    env_version = $4
+WHERE id = $1
+  AND state = $2
+`
+
+type BeginInstanceRollbackParams struct {
+	ID         string
+	State      string
+	EnvName    string
+	EnvVersion string
+}
+
+func (q *Queries) BeginInstanceRollback(ctx context.Context, arg BeginInstanceRollbackParams) (int64, error) {
+	result, err := q.db.Exec(ctx, beginInstanceRollback,
+		arg.ID,
+		arg.State,
+		arg.EnvName,
+		arg.EnvVersion,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const deleteSSHKey = `-- name: DeleteSSHKey :execrows
 DELETE FROM sandbox.ssh_keys
 WHERE sandbox_id = $1 AND id = $2
@@ -450,6 +479,78 @@ type MarkInstanceResumedParams struct {
 
 func (q *Queries) MarkInstanceResumed(ctx context.Context, arg MarkInstanceResumedParams) (SandboxInstance, error) {
 	row := q.db.QueryRow(ctx, markInstanceResumed, arg.ID, arg.HostIp, arg.ExpiresAtNs)
+	var i SandboxInstance
+	err := row.Scan(
+		&i.ID,
+		&i.EnvName,
+		&i.EnvVersion,
+		&i.State,
+		&i.ErrorReason,
+		&i.Vcpu,
+		&i.MemoryMb,
+		&i.RootfsSizeBytes,
+		&i.EnvJson,
+		&i.MetadataJson,
+		&i.CreatedAtNs,
+		&i.ExpiresAtNs,
+		&i.StoppedAtNs,
+		&i.NetworkJson,
+		&i.HostIp,
+		&i.TtlNs,
+		&i.IdleTimeoutNs,
+		&i.AccessToken,
+		&i.OnTimeout,
+		&i.AutoResume,
+		&i.PausedAtNs,
+		&i.PauseKernelID,
+	)
+	return i, err
+}
+
+const markInstanceRolledBack = `-- name: MarkInstanceRolledBack :one
+UPDATE sandbox.instances
+SET env_name = $2,
+    env_version = $3,
+    vcpu = $4,
+    memory_mb = $5,
+    rootfs_size_bytes = $6,
+    state = 'running',
+    error_reason = '',
+    paused_at_ns = 0,
+    pause_kernel_id = '',
+    host_ip = $7,
+    expires_at_ns = $8
+WHERE id = $1
+  AND state = 'starting'
+RETURNING id, env_name, env_version, state, error_reason,
+          vcpu, memory_mb, rootfs_size_bytes, env_json, metadata_json,
+          created_at_ns, expires_at_ns, stopped_at_ns, network_json, host_ip,
+          ttl_ns, idle_timeout_ns, access_token,
+          on_timeout, auto_resume, paused_at_ns, pause_kernel_id
+`
+
+type MarkInstanceRolledBackParams struct {
+	ID              string
+	EnvName         string
+	EnvVersion      string
+	Vcpu            int32
+	MemoryMb        int32
+	RootfsSizeBytes int64
+	HostIp          string
+	ExpiresAtNs     int64
+}
+
+func (q *Queries) MarkInstanceRolledBack(ctx context.Context, arg MarkInstanceRolledBackParams) (SandboxInstance, error) {
+	row := q.db.QueryRow(ctx, markInstanceRolledBack,
+		arg.ID,
+		arg.EnvName,
+		arg.EnvVersion,
+		arg.Vcpu,
+		arg.MemoryMb,
+		arg.RootfsSizeBytes,
+		arg.HostIp,
+		arg.ExpiresAtNs,
+	)
 	var i SandboxInstance
 	err := row.Scan(
 		&i.ID,

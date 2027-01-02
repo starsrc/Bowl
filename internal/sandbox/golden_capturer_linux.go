@@ -192,29 +192,11 @@ func (c *GoldenCapturer) Capture(ctx context.Context, req env.SnapshotRequest) (
 	}
 
 	diskDeltaPath := filepath.Join(runDir, "disk.delta")
-	df, err := os.OpenFile(diskDeltaPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	runs, err := exportCOWDiskDelta(cowDisk, diskDeltaPath)
 	if err != nil {
-		return env.SnapshotResult{}, fmt.Errorf("sandbox: create golden disk delta: %w", err)
+		return env.SnapshotResult{}, err
 	}
-	blkRuns, exportErr := cowDisk.ExportDelta(df)
-	closeErr := df.Close()
-	if exportErr != nil {
-		return env.SnapshotResult{}, fmt.Errorf("sandbox: export golden disk delta: %w", exportErr)
-	}
-	if closeErr != nil {
-		return env.SnapshotResult{}, fmt.Errorf("sandbox: close golden disk delta: %w", closeErr)
-	}
-
 	_ = os.Remove(deltaPath)
-
-	runs := make([]env.DiskDeltaRange, len(blkRuns))
-	for i, r := range blkRuns {
-		runs[i] = env.DiskDeltaRange{
-			StartLBA:   r.StartLBA,
-			BlockCount: r.BlockCount,
-			Zeroed:     r.Zeroed,
-		}
-	}
 
 	keepRunDir = true
 	return env.SnapshotResult{

@@ -49,6 +49,17 @@ SELECT env_name, version, envfile, envfile_hash,
 FROM env.versions
 WHERE env_name = $1 AND version = $2 AND os = $3 AND arch = $4;
 
+-- name: GetVersionForShare :one
+SELECT env_name, version, envfile, envfile_hash,
+       artifact_digests, blob_digests, runtime_json, detected_abi,
+       disk_size_bytes, inode_count, ext4_meta_extents, created_at_ns,
+       os, arch, vcpu, memory_mb, kernel_id,
+       vmstate_extents, vmstate_bytes, mem_extents, mem_size_bytes, mem_stored_bytes,
+       disk_delta_extents, disk_delta_bytes
+FROM env.versions
+WHERE env_name = $1 AND version = $2 AND os = $3 AND arch = $4
+FOR SHARE;
+
 -- name: GetLatestVersion :one
 SELECT env_name, version, envfile, envfile_hash,
        artifact_digests, blob_digests, runtime_json, detected_abi,

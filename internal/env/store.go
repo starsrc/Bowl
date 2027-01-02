@@ -107,6 +107,7 @@ type bundleCacheKey struct {
 	os          string
 	arch        string
 	envfileHash string
+	createdAtNs int64
 }
 
 type Store struct {
@@ -577,6 +578,128 @@ func (s *Store) Apply(ctx context.Context, name, version, envfile string, opts A
 	return versionFromRow(verRow)
 }
 
+func (s *Store) PublishSnapshot(ctx context.Context, req PublishSnapshotRequest) (Version, error) {
+	if err := idval.Validate(req.TargetEnvName, "env name", ErrInvalidInput); err != nil {
+		return Version{}, err
+	}
+	if err := idval.Validate(req.TargetVersion, "version", ErrInvalidInput); err != nil {
+		return Version{}, err
+	}
+	if req.TargetVersion == "latest" {
+		return Version{}, fmt.Errorf("%w: version %q is reserved", ErrInvalidInput, req.TargetVersion)
+	}
+	if req.Snapshot.KernelID == "" {
+		return Version{}, fmt.Errorf("%w: snapshot kernel_id is required", ErrInvalidInput)
+	}
+	srcPreview, err := s.getVersionRow(ctx, req.SourceEnvName, req.SourceEnvVersion, req.Platform)
+	if err != nil {
+		return Version{}, err
+	}
+
+	var putExtents []objectstore.Extent
+	committed := false
+	defer func() {
+		if !committed {
+			objectstore.CleanupPutObjects(s.objects, putExtents)
+		}
+	}()
+
+	snap, snapPut, err := persistSnapshotArtifacts(ctx, s.objects, req.Snapshot, ext4meta.BlockSize)
+	putExtents = append(putExtents, snapPut...)
+	if err != nil {
+		return Version{}, err
+	}
+	vmStateJSON, err := json.Marshal(snap.vmStateExtents)
+	if err != nil {
+		return Version{}, err
+	}
+	memExtentsJSON, err := json.Marshal(snap.memExtents)
+	if err != nil {
+		return Version{}, err
+	}
+
+	nowNs := time.Now().UTC().UnixNano()
+	var verRow sqlcgen.EnvVersion
+	if err := pg.WriteTx(ctx, s.db, func(tx pgx.Tx) error {
+		q := sqlcgen.New(tx)
+		src, err := q.GetVersionForShare(ctx, sqlcgen.GetVersionForShareParams{
+			EnvName: srcPreview.EnvName,
+			Version: srcPreview.Version,
+			Os:      srcPreview.Os,
+			Arch:    srcPreview.Arch,
+		})
+		if err != nil {
+			return mapNotFoundErr(err)
+		}
+		locked, err := q.LockBlobManifestsForShare(ctx, src.BlobDigests)
+		if err != nil {
+			return err
+		}
+		if len(locked) != len(src.BlobDigests) {
+			return fmt.Errorf("%w: required blob manifest evicted concurrently", ErrConflict)
+		}
+		srcExt4Meta, err := unmarshalObjectExtents(src.Ext4MetaExtents)
+		if err != nil {
+			return err
+		}
+		srcDelta, err := unmarshalIntegrityJSON[[]DiskDeltaRun](src.DiskDeltaExtents, "disk delta runs")
+		if err != nil {
+			return err
+		}
+		mergedDelta := mergeDiskDeltaRuns(srcDelta, snap.diskDeltaRuns)
+		var diskDeltaBytes int64
+		for _, r := range mergedDelta {
+			if !r.Zeroed {
+				diskDeltaBytes += int64(r.BlockCount) * int64(ext4meta.BlockSize)
+			}
+		}
+		diskDeltaJSON, err := json.Marshal(mergedDelta)
+		if err != nil {
+			return err
+		}
+		allObjectKeys := collectVersionObjectKeys(srcExt4Meta, snap.vmStateExtents, snap.memExtents, mergedDelta)
+
+		verRow, err = q.InsertVersion(ctx, sqlcgen.InsertVersionParams{
+			EnvName:          req.TargetEnvName,
+			Version:          req.TargetVersion,
+			Envfile:          src.Envfile,
+			EnvfileHash:      "",
+			ArtifactDigests:  src.ArtifactDigests,
+			BlobDigests:      src.BlobDigests,
+			RuntimeJson:      src.RuntimeJson,
+			DetectedAbi:      src.DetectedAbi,
+			DiskSizeBytes:    src.DiskSizeBytes,
+			InodeCount:       src.InodeCount,
+			Ext4MetaExtents:  src.Ext4MetaExtents,
+			CreatedAtNs:      nowNs,
+			Os:               src.Os,
+			Arch:             src.Arch,
+			Vcpu:             src.Vcpu,
+			MemoryMb:         src.MemoryMb,
+			KernelID:         snap.kernelID,
+			VmstateExtents:   vmStateJSON,
+			VmstateBytes:     snap.vmStateBytes,
+			MemExtents:       memExtentsJSON,
+			MemSizeBytes:     snap.memSizeBytes,
+			MemStoredBytes:   snap.memStoredBytes,
+			DiskDeltaExtents: diskDeltaJSON,
+			DiskDeltaBytes:   diskDeltaBytes,
+		})
+		if err != nil {
+			if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok && pgErr.Code == "23505" {
+				return ErrAlreadyExists
+			}
+			return err
+		}
+		return q.IncObjectRefs(ctx, allObjectKeys)
+	}); err != nil {
+		return Version{}, err
+	}
+
+	committed = true
+	return versionFromRow(verRow)
+}
+
 func (s *Store) resolveAgentLayer(ctx context.Context, platform layer.Platform) (layer.ArtifactRecord, error) {
 	agentRec, err := s.layers.Get(ctx, s.agentLayerRef, platform)
 	if err != nil {
@@ -768,6 +891,7 @@ func (s *Store) openImageFromRow(ctx context.Context, row sqlcgen.EnvVersion, di
 		os:          row.Os,
 		arch:        row.Arch,
 		envfileHash: row.EnvfileHash,
+		createdAtNs: row.CreatedAtNs,
 	}
 	s.bundleMu.RLock()
 	bundle, ok := s.bundleCache[key]

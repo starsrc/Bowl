@@ -18,6 +18,8 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/starsrc/bowl/internal/env"
+	"github.com/starsrc/bowl/internal/layer"
+	"github.com/starsrc/bowl/internal/objectstore"
 	"github.com/starsrc/bowl/internal/sandbox/agentproto"
 	"github.com/starsrc/bowl/internal/sandbox/blk"
 	"github.com/starsrc/bowl/internal/sandbox/metadata"
@@ -584,17 +586,28 @@ func TestFileMemSource(t *testing.T) {
 
 func TestTransitioningReturnsErrTransitioning(t *testing.T) {
 	s := &Store{
-		active:      make(map[string]*sandboxHandle),
-		transitions: map[string]State{"sb-p": StatePausing, "sb-r": StateResuming},
-		netMgr:      &sbnet.Manager{},
+		active: make(map[string]*sandboxHandle),
+		transitions: map[string]State{
+			"sb-p":  StatePausing,
+			"sb-r":  StateResuming,
+			"sb-s":  StateSnapshotting,
+			"sb-rb": StateRollingBack,
+		},
+		netMgr: &sbnet.Manager{},
 	}
 	ctx := t.Context()
-	for _, id := range []string{"sb-p", "sb-r"} {
+	for _, id := range []string{"sb-p", "sb-r", "sb-s", "sb-rb"} {
 		if _, err := s.Pause(ctx, id); !errors.Is(err, ErrTransitioning) {
 			t.Fatalf("Pause(%s) = %v, want ErrTransitioning", id, err)
 		}
 		if _, err := s.Resume(ctx, id); !errors.Is(err, ErrTransitioning) {
 			t.Fatalf("Resume(%s) = %v, want ErrTransitioning", id, err)
+		}
+		if _, err := s.Snapshot(ctx, id, SnapshotSpec{}); !errors.Is(err, ErrTransitioning) {
+			t.Fatalf("Snapshot(%s) = %v, want ErrTransitioning", id, err)
+		}
+		if _, err := s.Rollback(ctx, id, RollbackSpec{}); !errors.Is(err, ErrTransitioning) {
+			t.Fatalf("Rollback(%s) = %v, want ErrTransitioning", id, err)
 		}
 		if err := s.Kill(ctx, id); !errors.Is(err, ErrTransitioning) {
 			t.Fatalf("Kill(%s) = %v, want ErrTransitioning", id, err)
@@ -727,5 +740,189 @@ func TestPauseLifecycleDB(t *testing.T) {
 	}
 	if active, err := HasActiveEnv(ctx, pool, "pause-env", "v1"); err != nil || active {
 		t.Fatalf("HasActiveEnv after Kill = (%v, %v), want false", active, err)
+	}
+}
+
+type staticCapturer struct {
+	kernelID string
+}
+
+func (c staticCapturer) Capture(_ context.Context, _ env.SnapshotRequest) (env.SnapshotResult, error) {
+	dir, err := os.MkdirTemp("", "sb-cap-*")
+	if err != nil {
+		return env.SnapshotResult{}, err
+	}
+	vmPath := filepath.Join(dir, "vmstate")
+	memPath := filepath.Join(dir, "mem")
+	deltaPath := filepath.Join(dir, "disk.delta")
+	if err := os.WriteFile(vmPath, []byte("base-vm"), 0o600); err != nil {
+		return env.SnapshotResult{}, err
+	}
+	if err := os.WriteFile(memPath, make([]byte, 4096), 0o600); err != nil {
+		return env.SnapshotResult{}, err
+	}
+	if err := os.WriteFile(deltaPath, nil, 0o600); err != nil {
+		return env.SnapshotResult{}, err
+	}
+	return env.SnapshotResult{
+		KernelID:      c.kernelID,
+		VMStatePath:   vmPath,
+		MemPath:       memPath,
+		DiskDeltaPath: deltaPath,
+		Cleanup:       func() error { return os.RemoveAll(dir) },
+	}, nil
+}
+
+func TestSnapshotPausedAndDeleteIsolationDB(t *testing.T) {
+	dbURL := os.Getenv("BOWL_TEST_DATABASE_URL")
+	if dbURL == "" {
+		t.Skip("BOWL_TEST_DATABASE_URL not set")
+	}
+	ctx := t.Context()
+	pool, err := pgxpool.New(ctx, dbURL)
+	if err != nil {
+		t.Fatalf("pgxpool.New: %v", err)
+	}
+	t.Cleanup(pool.Close)
+	if err := metadata.Migrate(ctx, pool); err != nil {
+		t.Fatalf("metadata.Migrate: %v", err)
+	}
+
+	tmp := t.TempDir()
+	objects, err := objectstore.New(objectstore.Options{DataDir: filepath.Join(tmp, "objects")})
+	if err != nil {
+		t.Fatalf("objectstore.New: %v", err)
+	}
+	t.Cleanup(func() { _ = objects.Close() })
+	layers, err := layer.New(ctx, layer.Options{DB: pool, DataDir: filepath.Join(tmp, "layers")})
+	if err != nil {
+		t.Fatalf("layer.New: %v", err)
+	}
+	plat := layer.DefaultPlatform()
+	srcDir := filepath.Join(tmp, "rootfs")
+	if err := os.MkdirAll(filepath.Join(srcDir, "etc"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(srcDir, "etc/hello.txt"), []byte("hi"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	suffix := strings.ReplaceAll(time.Now().UTC().Format("150405.000000"), ".", "")
+	envName := "snapenv-" + suffix
+	layerRef := "local://snapbase-" + suffix + ":1"
+	if _, err := layers.PackDir(ctx, layer.PackDirOptions{
+		Dir: srcDir,
+		Ref: layerRef,
+		Config: layer.Config{
+			Kind:    layer.KindRootfs,
+			Name:    "snapbase",
+			Version: "1",
+			Prefix:  "/",
+			Compat:  layer.Compat{OS: plat.OS, Arch: plat.Arch, ABI: layer.ABIStatic},
+		},
+	}); err != nil {
+		t.Fatalf("PackDir: %v", err)
+	}
+	envStore, err := env.New(ctx, env.Options{
+		DB:            pool,
+		Objects:       objects,
+		Layers:        layers,
+		DiskSizeBytes: 128 << 20,
+		Capturer:      staticCapturer{kernelID: "sha256:k-snap"},
+	})
+	if err != nil {
+		t.Fatalf("env.New: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = envStore.Delete(context.Background(), envName, "", plat)
+	})
+	if _, err := envStore.Apply(ctx, envName, "v1", "PLATFORM "+plat.OS+"/"+plat.Arch+"\nROOTFS "+layerRef+"\n", env.ApplyOptions{Platform: plat}); err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+
+	s := &Store{
+		opts:        Options{DB: pool, Envs: envStore, StateDir: filepath.Join(tmp, "state")},
+		kernelID:    "sha256:k-host",
+		active:      make(map[string]*sandboxHandle),
+		transitions: make(map[string]State),
+	}
+	sbID := "sb-snap-" + suffix
+	t.Cleanup(func() {
+		_, _ = pool.Exec(context.Background(), "DELETE FROM sandbox.instances WHERE id = $1", sbID)
+	})
+	q := sqlcgen.New(pool)
+	nowNs := time.Now().UTC().UnixNano()
+	if _, err := q.InsertInstance(ctx, sqlcgen.InsertInstanceParams{
+		ID: sbID, EnvName: envName, EnvVersion: "v1", State: string(StateRunning),
+		Vcpu: 2, MemoryMb: 512, RootfsSizeBytes: 128 << 20,
+		EnvJson: []byte("{}"), MetadataJson: []byte("{}"), CreatedAtNs: nowNs,
+		NetworkJson: []byte(`{"allow_internet_access":false}`), OnTimeout: string(TimeoutActionPause),
+	}); err != nil {
+		t.Fatalf("InsertInstance: %v", err)
+	}
+	if _, err := q.TransitionInstanceState(ctx, sqlcgen.TransitionInstanceStateParams{ID: sbID, State: string(StateRunning), State_2: string(StatePausing)}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := q.MarkInstancePaused(ctx, sqlcgen.MarkInstancePausedParams{ID: sbID, PausedAtNs: nowNs, PauseKernelID: "sha256:k-snap"}); err != nil {
+		t.Fatal(err)
+	}
+
+	pDir := s.pauseDir(sbID)
+	if err := os.MkdirAll(pDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	wantVM := []byte("paused-sandbox-vmstate")
+	wantMem := bytes.Repeat([]byte{0x44}, 4096)
+	if err := os.WriteFile(filepath.Join(pDir, "vmstate"), wantVM, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pDir, "mem"), wantMem, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	baseImg, err := envStore.OpenImage(ctx, envName, "v1", plat, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cow, err := blk.OpenCOWDisk(baseImg, filepath.Join(pDir, "rootfs.delta"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantBlk := bytes.Repeat([]byte{0xEE}, 4096)
+	if err := cow.WriteAt(wantBlk, 700*4096); err != nil {
+		t.Fatal(err)
+	}
+	if err := cow.SaveState(filepath.Join(pDir, "rootfs.bitmap")); err != nil {
+		t.Fatal(err)
+	}
+	_ = cow.Close()
+
+	ver, err := s.Snapshot(ctx, sbID, SnapshotSpec{EnvVersion: "v2"})
+	if err != nil {
+		t.Fatalf("Snapshot: %v", err)
+	}
+	if ver.EnvName != envName || ver.Version != "v2" {
+		t.Fatalf("unexpected snapshot version: %+v", ver)
+	}
+	if err := s.Kill(ctx, sbID); err != nil {
+		t.Fatalf("Kill source sandbox: %v", err)
+	}
+	if _, err := s.Rollback(ctx, sbID, RollbackSpec{EnvVersion: "v2"}); !errors.Is(err, ErrNotRunning) {
+		t.Fatalf("Rollback stopped sandbox = %v, want ErrNotRunning", err)
+	}
+
+	gotSnap, err := envStore.OpenGoldenSnapshot(ctx, envName, "v2", plat)
+	if err != nil {
+		t.Fatalf("OpenGoldenSnapshot after source sandbox deleted: %v", err)
+	}
+	gotVM, err := gotSnap.ReadVMState(ctx)
+	if err != nil || !bytes.Equal(gotVM, wantVM) {
+		t.Fatalf("ReadVMState = (%q, %v), want %q", gotVM, err, wantVM)
+	}
+	gotPage := make([]byte, 4096)
+	if ok, err := gotSnap.ReadMemPage(ctx, gotPage, 0); err != nil || !ok || !bytes.Equal(gotPage, wantMem) {
+		t.Fatalf("ReadMemPage = (%v, %v)", ok, err)
+	}
+	gotDisk := make([]byte, 4096)
+	if _, err := gotSnap.Image.ReadAt(gotDisk, 700*4096); err != nil || !bytes.Equal(gotDisk, wantBlk) {
+		t.Fatalf("ReadAt disk delta = %v", err)
 	}
 }

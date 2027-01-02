@@ -942,6 +942,104 @@ func TestApplyFailFastWithoutCapturer(t *testing.T) {
 	}
 }
 
+func TestPublishSnapshotAndSourceDeletion(t *testing.T) {
+	ctx := t.Context()
+	plat := layer.Platform{OS: "linux", Arch: "amd64"}
+	h := newTestHarness(t)
+
+	baseBlk := bytes.Repeat([]byte{0x1A}, 4096)
+	baseBlk2 := bytes.Repeat([]byte{0x2B}, 4096)
+	h.cap.kernelID = "sha256:k-pub"
+	h.cap.vmState = []byte("vm-v1")
+	h.cap.deltaData = append(slices.Clone(baseBlk), baseBlk2...)
+	h.cap.deltaRuns = []env.DiskDeltaRange{{StartLBA: 600, BlockCount: 2}}
+
+	packLayer(t, h.layers, "local://base:1", layer.Config{
+		Kind:    layer.KindRootfs,
+		Name:    "base",
+		Version: "1",
+		Prefix:  "/",
+		Compat:  layer.Compat{OS: "linux", Arch: "amd64", ABI: layer.ABIStatic},
+	}, map[string]string{"etc/hello.txt": "hello-pub"}, nil)
+
+	envfile := "PLATFORM linux/amd64\nVCPU 4\nMEMORY_MB 1024\nDISK_SIZE 268435456\nROOTFS local://base:1\n"
+	if _, err := h.store.Apply(ctx, "app", "v1", envfile, env.ApplyOptions{Platform: plat}); err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+
+	tmp := t.TempDir()
+	vm2 := []byte("vm-v2-mutated")
+	mem2 := make([]byte, 2*4096)
+	copy(mem2[:4096], bytes.Repeat([]byte{0x77}, 4096))
+	overBlk := bytes.Repeat([]byte{0x9F}, 4096)
+	vmPath := filepath.Join(tmp, "vmstate")
+	memPath := filepath.Join(tmp, "mem")
+	deltaPath := filepath.Join(tmp, "disk.delta")
+	if err := os.WriteFile(vmPath, vm2, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(memPath, mem2, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(deltaPath, overBlk, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	pub, err := h.store.PublishSnapshot(ctx, env.PublishSnapshotRequest{
+		SourceEnvName:    "app",
+		SourceEnvVersion: "v1",
+		Platform:         plat,
+		TargetEnvName:    "app",
+		TargetVersion:    "snap-1",
+		Snapshot: env.SnapshotResult{
+			KernelID:      "sha256:k-pub",
+			VMStatePath:   vmPath,
+			MemPath:       memPath,
+			DiskDeltaPath: deltaPath,
+			DiskDeltaRuns: []env.DiskDeltaRange{{StartLBA: 601, BlockCount: 1}},
+		},
+	})
+	if err != nil {
+		t.Fatalf("PublishSnapshot: %v", err)
+	}
+	if pub.VCPU != 4 || pub.MemoryMB != 1024 || pub.DiskSizeBytes != 256<<20 || pub.GoldenSnapshot.DiskDeltaBytes != 2*4096 {
+		t.Fatalf("unexpected published version: %+v", pub)
+	}
+
+	if _, err := h.store.Apply(ctx, "app", "snap-1", envfile, env.ApplyOptions{Platform: plat}); !errors.Is(err, env.ErrAlreadyExists) {
+		t.Fatalf("Apply colliding with published snapshot = %v, want ErrAlreadyExists", err)
+	}
+	if err := h.store.Delete(ctx, "app", "v1", plat); err != nil {
+		t.Fatalf("Delete source env: %v", err)
+	}
+	if _, err := h.store.Prune(ctx); err != nil {
+		t.Fatalf("Prune: %v", err)
+	}
+
+	snap, err := h.store.OpenGoldenSnapshot(ctx, "app", "snap-1", plat)
+	if err != nil {
+		t.Fatalf("OpenGoldenSnapshot(snap-1): %v", err)
+	}
+	gotVM, err := snap.ReadVMState(ctx)
+	if err != nil || !bytes.Equal(gotVM, vm2) {
+		t.Fatalf("ReadVMState = (%q, %v), want %q", gotVM, err, vm2)
+	}
+	page := make([]byte, 4096)
+	if ok, err := snap.ReadMemPage(ctx, page, 0); err != nil || !ok || !bytes.Equal(page, mem2[:4096]) {
+		t.Fatalf("ReadMemPage(0) = (%v, %v)", ok, err)
+	}
+	diskBuf := make([]byte, 2*4096)
+	if _, err := snap.Image.ReadAt(diskBuf, 600*4096); err != nil {
+		t.Fatalf("ReadAt merged delta: %v", err)
+	}
+	if !bytes.Equal(diskBuf[:4096], baseBlk) || !bytes.Equal(diskBuf[4096:], overBlk) {
+		t.Fatalf("merged disk delta mismatch")
+	}
+	if got := readExt4File(t, snap.Image, "/etc/hello.txt"); got != "hello-pub" {
+		t.Fatalf("ext4 file = %q, want hello-pub", got)
+	}
+}
+
 func readExt4File(t *testing.T, img *env.Image, filePath string) string {
 	t.Helper()
 	ino, ok := lookupExt4Inode(t, img, filePath)

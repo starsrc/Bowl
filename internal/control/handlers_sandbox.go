@@ -135,6 +135,34 @@ func (s *Service) handleResumeSandbox(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, sandboxToAPI(sb))
 }
 
+func (s *Service) handleSnapshotSandbox(w http.ResponseWriter, r *http.Request) {
+	var req api.SnapshotSandboxRequest
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeError(w, err)
+		return
+	}
+	ver, err := s.sandboxes.Snapshot(r.Context(), r.PathValue("id"), sandbox.SnapshotSpec(req))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, envVersionToAPI(ver))
+}
+
+func (s *Service) handleRollbackSandbox(w http.ResponseWriter, r *http.Request) {
+	var req api.RollbackSandboxRequest
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeError(w, err)
+		return
+	}
+	sb, err := s.sandboxes.Rollback(r.Context(), r.PathValue("id"), sandbox.RollbackSpec(req))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, sandboxToAPI(sb))
+}
+
 func (s *Service) handleUpdateSandboxNetwork(w http.ResponseWriter, r *http.Request) {
 	var req api.UpdateSandboxNetworkRequest
 	if err := decodeJSON(w, r, &req); err != nil {

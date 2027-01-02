@@ -214,6 +214,17 @@ func TestClientSandboxes(t *testing.T) {
 	mux.HandleFunc("POST /v1/sandboxes/{id}/resume", func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(api.SandboxInfo{ID: r.PathValue("id"), State: "running"})
 	})
+	mux.HandleFunc("POST /v1/sandboxes/{id}/snapshot", func(w http.ResponseWriter, r *http.Request) {
+		var req api.SnapshotSandboxRequest
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(api.EnvVersionInfo{EnvName: req.EnvName, Version: req.EnvVersion})
+	})
+	mux.HandleFunc("POST /v1/sandboxes/{id}/rollback", func(w http.ResponseWriter, r *http.Request) {
+		var req api.RollbackSandboxRequest
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		_ = json.NewEncoder(w).Encode(api.SandboxInfo{ID: r.PathValue("id"), EnvName: req.EnvName, EnvVersion: req.EnvVersion, State: "running"})
+	})
 	mux.HandleFunc("DELETE /v1/sandboxes/{id}", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 	})
@@ -279,6 +290,12 @@ func TestClientSandboxes(t *testing.T) {
 	}
 	if resumed, err := c.ResumeSandbox(ctx, "sb-1"); err != nil || resumed.State != "running" {
 		t.Fatalf("ResumeSandbox = %+v, err=%v", resumed, err)
+	}
+	if snap, err := c.SnapshotSandbox(ctx, "sb-1", api.SnapshotSandboxRequest{EnvName: "dev", EnvVersion: "v2"}); err != nil || snap.EnvName != "dev" || snap.Version != "v2" {
+		t.Fatalf("SnapshotSandbox = %+v, err=%v", snap, err)
+	}
+	if rolled, err := c.RollbackSandbox(ctx, "sb-1", api.RollbackSandboxRequest{EnvName: "dev", EnvVersion: "v1"}); err != nil || rolled.ID != "sb-1" || rolled.EnvVersion != "v1" {
+		t.Fatalf("RollbackSandbox = %+v, err=%v", rolled, err)
 	}
 	if err := c.DeleteSandbox(ctx, "sb-1"); err != nil {
 		t.Fatalf("DeleteSandbox: %v", err)

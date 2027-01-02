@@ -21,38 +21,46 @@ type UpdateSandboxNetworkRequest struct {
 	AllowOut            []string `json:"allow_out,omitempty"`
 }
 
+type SandboxLifecyclePolicy struct {
+	OnTimeout  string `json:"on_timeout,omitempty"`
+	AutoResume bool   `json:"auto_resume,omitempty"`
+}
+
 type CreateSandboxRequest struct {
-	EnvName         string                `json:"env_name"`
-	EnvVersion      string                `json:"env_version,omitempty"`
-	VCPU            int                   `json:"vcpu,omitempty"`
-	MemoryMB        int                   `json:"memory_mb,omitempty"`
-	RootfsSizeBytes int64                 `json:"rootfs_size_bytes,omitempty"`
-	TTL             string                `json:"ttl,omitempty"`
-	IdleTimeout     *string               `json:"idle_timeout,omitempty"`
-	Env             map[string]string     `json:"env,omitempty"`
-	Metadata        map[string]string     `json:"metadata,omitempty"`
-	Network         *SandboxNetworkPolicy `json:"network,omitempty"`
+	EnvName         string                  `json:"env_name"`
+	EnvVersion      string                  `json:"env_version,omitempty"`
+	VCPU            int                     `json:"vcpu,omitempty"`
+	MemoryMB        int                     `json:"memory_mb,omitempty"`
+	RootfsSizeBytes int64                   `json:"rootfs_size_bytes,omitempty"`
+	TTL             string                  `json:"ttl,omitempty"`
+	IdleTimeout     *string                 `json:"idle_timeout,omitempty"`
+	Lifecycle       *SandboxLifecyclePolicy `json:"lifecycle,omitempty"`
+	Env             map[string]string       `json:"env,omitempty"`
+	Metadata        map[string]string       `json:"metadata,omitempty"`
+	Network         *SandboxNetworkPolicy   `json:"network,omitempty"`
 }
 
 type SandboxInfo struct {
-	ID              string               `json:"id"`
-	EnvName         string               `json:"env_name"`
-	EnvVersion      string               `json:"env_version"`
-	State           string               `json:"state"`
-	ErrorReason     string               `json:"error_reason,omitempty"`
-	VCPU            int                  `json:"vcpu"`
-	MemoryMB        int                  `json:"memory_mb"`
-	RootfsSizeBytes int64                `json:"rootfs_size_bytes"`
-	TTL             string               `json:"ttl,omitempty"`
-	IdleTimeout     string               `json:"idle_timeout,omitempty"`
-	Env             map[string]string    `json:"env,omitempty"`
-	Metadata        map[string]string    `json:"metadata,omitempty"`
-	Network         SandboxNetworkPolicy `json:"network"`
-	HostIP          string               `json:"host_ip,omitempty"`
-	AccessToken     string               `json:"access_token,omitempty"`
-	CreatedAt       time.Time            `json:"created_at"`
-	LastActiveAt    time.Time            `json:"last_active_at,omitzero"`
-	ExpiresAt       time.Time            `json:"expires_at,omitzero"`
+	ID              string                 `json:"id"`
+	EnvName         string                 `json:"env_name"`
+	EnvVersion      string                 `json:"env_version"`
+	State           string                 `json:"state"`
+	ErrorReason     string                 `json:"error_reason,omitempty"`
+	VCPU            int                    `json:"vcpu"`
+	MemoryMB        int                    `json:"memory_mb"`
+	RootfsSizeBytes int64                  `json:"rootfs_size_bytes"`
+	TTL             string                 `json:"ttl,omitempty"`
+	IdleTimeout     string                 `json:"idle_timeout,omitempty"`
+	Lifecycle       SandboxLifecyclePolicy `json:"lifecycle"`
+	Env             map[string]string      `json:"env,omitempty"`
+	Metadata        map[string]string      `json:"metadata,omitempty"`
+	Network         SandboxNetworkPolicy   `json:"network"`
+	HostIP          string                 `json:"host_ip,omitempty"`
+	AccessToken     string                 `json:"access_token,omitempty"`
+	CreatedAt       time.Time              `json:"created_at"`
+	LastActiveAt    time.Time              `json:"last_active_at,omitzero"`
+	PausedAt        time.Time              `json:"paused_at,omitzero"`
+	ExpiresAt       time.Time              `json:"expires_at,omitzero"`
 }
 
 type AddSandboxSSHKeyRequest struct {

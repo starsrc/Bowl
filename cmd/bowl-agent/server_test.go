@@ -170,6 +170,28 @@ func TestAgentHTTPHandlers(t *testing.T) {
 		t.Fatalf("unexpected reinit exec: %+v", reinitExecResp)
 	}
 
+	clockBody, _ := json.Marshal(agentproto.InitRequest{UnixTimeNano: 1900000000000000000})
+	resp, err = http.Post(baseURL+"/init", "application/json", bytes.NewReader(clockBody))
+	if err != nil {
+		t.Fatalf("POST /init clock-only: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || setClockArg != 1900000000000000000 {
+		t.Fatalf("clock-only init failed: status=%d clock=%d", resp.StatusCode, setClockArg)
+	}
+	resp, err = http.Post(baseURL+"/exec", "application/json", bytes.NewReader(reinitExecBody))
+	if err != nil {
+		t.Fatalf("POST /exec after clock-only init: %v", err)
+	}
+	var clockExecResp agentproto.ExecResponse
+	if err := json.NewDecoder(resp.Body).Decode(&clockExecResp); err != nil {
+		t.Fatalf("decode clock exec: %v", err)
+	}
+	resp.Body.Close()
+	if clockExecResp.ExitCode != 0 || clockExecResp.Stdout != "sb-fork-2||2" {
+		t.Fatalf("clock-only init clobbered defaults: %+v", clockExecResp)
+	}
+
 	timeoutBody, _ := json.Marshal(agentproto.ExecRequest{
 		Args:       []string{"/bin/sh", "-c", "sleep 10"},
 		TimeoutSec: 1,

@@ -23,6 +23,10 @@ type SandboxInstance struct {
 	TtlNs           int64
 	IdleTimeoutNs   int64
 	AccessToken     string
+	OnTimeout       string
+	AutoResume      bool
+	PausedAtNs      int64
+	PauseKernelID   string
 }
 
 type SandboxSshKey struct {

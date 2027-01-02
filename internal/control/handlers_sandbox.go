@@ -42,6 +42,13 @@ func (s *Service) handleCreateSandbox(w http.ResponseWriter, r *http.Request) {
 		}
 		idleTimeout = &parsed
 	}
+	var lifecycle sandbox.LifecyclePolicy
+	if req.Lifecycle != nil {
+		lifecycle = sandbox.LifecyclePolicy{
+			OnTimeout:  sandbox.TimeoutAction(req.Lifecycle.OnTimeout),
+			AutoResume: req.Lifecycle.AutoResume,
+		}
+	}
 	sb, err := s.sandboxes.Create(r.Context(), sandbox.CreateSpec{
 		EnvName:         req.EnvName,
 		EnvVersion:      req.EnvVersion,
@@ -50,6 +57,7 @@ func (s *Service) handleCreateSandbox(w http.ResponseWriter, r *http.Request) {
 		RootfsSizeBytes: req.RootfsSizeBytes,
 		TTL:             ttl,
 		IdleTimeout:     idleTimeout,
+		Lifecycle:       lifecycle,
 		Env:             req.Env,
 		Metadata:        req.Metadata,
 		Network:         (*sbnet.Policy)(req.Network),
@@ -107,6 +115,24 @@ func (s *Service) handleDeleteSandbox(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Service) handlePauseSandbox(w http.ResponseWriter, r *http.Request) {
+	sb, err := s.sandboxes.Pause(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, sandboxToAPI(sb))
+}
+
+func (s *Service) handleResumeSandbox(w http.ResponseWriter, r *http.Request) {
+	sb, err := s.sandboxes.Resume(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, sandboxToAPI(sb))
 }
 
 func (s *Service) handleUpdateSandboxNetwork(w http.ResponseWriter, r *http.Request) {
@@ -432,14 +458,19 @@ func sandboxToAPI(sb sandbox.Sandbox) api.SandboxInfo {
 		VCPU:            sb.Spec.VCPU,
 		MemoryMB:        sb.Spec.MemoryMB,
 		RootfsSizeBytes: sb.Spec.RootfsSizeBytes,
-		Env:             sb.Spec.Env,
-		Metadata:        sb.Spec.Metadata,
-		Network:         api.SandboxNetworkPolicy(sb.Network),
-		HostIP:          sb.HostIP,
-		AccessToken:     sb.AccessToken,
-		CreatedAt:       sb.CreatedAt,
-		LastActiveAt:    sb.LastActiveAt,
-		ExpiresAt:       sb.ExpiresAt,
+		Lifecycle: api.SandboxLifecyclePolicy{
+			OnTimeout:  string(sb.Spec.Lifecycle.OnTimeout),
+			AutoResume: sb.Spec.Lifecycle.AutoResume,
+		},
+		Env:          sb.Spec.Env,
+		Metadata:     sb.Spec.Metadata,
+		Network:      api.SandboxNetworkPolicy(sb.Network),
+		HostIP:       sb.HostIP,
+		AccessToken:  sb.AccessToken,
+		CreatedAt:    sb.CreatedAt,
+		LastActiveAt: sb.LastActiveAt,
+		PausedAt:     sb.PausedAt,
+		ExpiresAt:    sb.ExpiresAt,
 	}
 	if sb.Spec.TTL > 0 {
 		info.TTL = sb.Spec.TTL.String()

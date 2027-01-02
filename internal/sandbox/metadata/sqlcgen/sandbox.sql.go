@@ -31,7 +31,8 @@ const getIdempotentInstance = `-- name: GetIdempotentInstance :one
 SELECT i.id, i.env_name, i.env_version, i.state, i.error_reason,
        i.vcpu, i.memory_mb, i.rootfs_size_bytes, i.env_json, i.metadata_json,
        i.created_at_ns, i.expires_at_ns, i.stopped_at_ns, i.network_json, i.host_ip,
-       i.ttl_ns, i.idle_timeout_ns, i.access_token
+       i.ttl_ns, i.idle_timeout_ns, i.access_token,
+       i.on_timeout, i.auto_resume, i.paused_at_ns, i.pause_kernel_id
 FROM sandbox.idempotency_keys k
 JOIN sandbox.instances i ON i.id = k.sandbox_id
 WHERE k.idempotency_key = $1
@@ -65,6 +66,10 @@ func (q *Queries) GetIdempotentInstance(ctx context.Context, arg GetIdempotentIn
 		&i.TtlNs,
 		&i.IdleTimeoutNs,
 		&i.AccessToken,
+		&i.OnTimeout,
+		&i.AutoResume,
+		&i.PausedAtNs,
+		&i.PauseKernelID,
 	)
 	return i, err
 }
@@ -73,7 +78,8 @@ const getInstance = `-- name: GetInstance :one
 SELECT id, env_name, env_version, state, error_reason,
        vcpu, memory_mb, rootfs_size_bytes, env_json, metadata_json,
        created_at_ns, expires_at_ns, stopped_at_ns, network_json, host_ip,
-       ttl_ns, idle_timeout_ns, access_token
+       ttl_ns, idle_timeout_ns, access_token,
+       on_timeout, auto_resume, paused_at_ns, pause_kernel_id
 FROM sandbox.instances
 WHERE id = $1
 `
@@ -100,6 +106,10 @@ func (q *Queries) GetInstance(ctx context.Context, id string) (SandboxInstance, 
 		&i.TtlNs,
 		&i.IdleTimeoutNs,
 		&i.AccessToken,
+		&i.OnTimeout,
+		&i.AutoResume,
+		&i.PausedAtNs,
+		&i.PauseKernelID,
 	)
 	return i, err
 }
@@ -110,7 +120,7 @@ SELECT EXISTS (
     FROM sandbox.instances
     WHERE env_name = $1
       AND ($2::TEXT = '' OR env_version = $2)
-      AND state IN ('starting', 'running')
+      AND state IN ('starting', 'running', 'pausing', 'paused', 'resuming')
 ) AS active
 `
 
@@ -145,17 +155,23 @@ INSERT INTO sandbox.instances (
     host_ip,
     ttl_ns,
     idle_timeout_ns,
-    access_token
+    access_token,
+    on_timeout,
+    auto_resume,
+    paused_at_ns,
+    pause_kernel_id
 ) VALUES (
     $1, $2, $3, $4, $5,
     $6, $7, $8, $9, $10,
     $11, $12, $13, $14, $15,
-    $16, $17, $18
+    $16, $17, $18, $19, $20,
+    $21, $22
 )
 RETURNING id, env_name, env_version, state, error_reason,
           vcpu, memory_mb, rootfs_size_bytes, env_json, metadata_json,
           created_at_ns, expires_at_ns, stopped_at_ns, network_json, host_ip,
-          ttl_ns, idle_timeout_ns, access_token
+          ttl_ns, idle_timeout_ns, access_token,
+          on_timeout, auto_resume, paused_at_ns, pause_kernel_id
 `
 
 type InsertInstanceParams struct {
@@ -177,6 +193,10 @@ type InsertInstanceParams struct {
 	TtlNs           int64
 	IdleTimeoutNs   int64
 	AccessToken     string
+	OnTimeout       string
+	AutoResume      bool
+	PausedAtNs      int64
+	PauseKernelID   string
 }
 
 func (q *Queries) InsertInstance(ctx context.Context, arg InsertInstanceParams) (SandboxInstance, error) {
@@ -199,6 +219,10 @@ func (q *Queries) InsertInstance(ctx context.Context, arg InsertInstanceParams) 
 		arg.TtlNs,
 		arg.IdleTimeoutNs,
 		arg.AccessToken,
+		arg.OnTimeout,
+		arg.AutoResume,
+		arg.PausedAtNs,
+		arg.PauseKernelID,
 	)
 	var i SandboxInstance
 	err := row.Scan(
@@ -220,6 +244,10 @@ func (q *Queries) InsertInstance(ctx context.Context, arg InsertInstanceParams) 
 		&i.TtlNs,
 		&i.IdleTimeoutNs,
 		&i.AccessToken,
+		&i.OnTimeout,
+		&i.AutoResume,
+		&i.PausedAtNs,
+		&i.PauseKernelID,
 	)
 	return i, err
 }
@@ -228,7 +256,8 @@ const listInstances = `-- name: ListInstances :many
 SELECT id, env_name, env_version, state, error_reason,
        vcpu, memory_mb, rootfs_size_bytes, env_json, metadata_json,
        created_at_ns, expires_at_ns, stopped_at_ns, network_json, host_ip,
-       ttl_ns, idle_timeout_ns, access_token
+       ttl_ns, idle_timeout_ns, access_token,
+       on_timeout, auto_resume, paused_at_ns, pause_kernel_id
 FROM sandbox.instances
 WHERE (cardinality($1::TEXT[]) = 0 OR state = ANY($1::TEXT[]))
   AND ($2::TEXT = '' OR env_name = $2)
@@ -270,10 +299,40 @@ func (q *Queries) ListInstances(ctx context.Context, arg ListInstancesParams) ([
 			&i.TtlNs,
 			&i.IdleTimeoutNs,
 			&i.AccessToken,
+			&i.OnTimeout,
+			&i.AutoResume,
+			&i.PausedAtNs,
+			&i.PauseKernelID,
 		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listPausedInstanceIDs = `-- name: ListPausedInstanceIDs :many
+SELECT id
+FROM sandbox.instances
+WHERE state = 'paused'
+`
+
+func (q *Queries) ListPausedInstanceIDs(ctx context.Context) ([]string, error) {
+	rows, err := q.db.Query(ctx, listPausedInstanceIDs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -314,17 +373,171 @@ func (q *Queries) ListSSHKeys(ctx context.Context, sandboxID string) ([]SandboxS
 	return items, nil
 }
 
+const markInstancePaused = `-- name: MarkInstancePaused :one
+UPDATE sandbox.instances
+SET state = 'paused',
+    error_reason = '',
+    paused_at_ns = $2,
+    pause_kernel_id = $3,
+    host_ip = ''
+WHERE id = $1
+  AND state = 'pausing'
+RETURNING id, env_name, env_version, state, error_reason,
+          vcpu, memory_mb, rootfs_size_bytes, env_json, metadata_json,
+          created_at_ns, expires_at_ns, stopped_at_ns, network_json, host_ip,
+          ttl_ns, idle_timeout_ns, access_token,
+          on_timeout, auto_resume, paused_at_ns, pause_kernel_id
+`
+
+type MarkInstancePausedParams struct {
+	ID            string
+	PausedAtNs    int64
+	PauseKernelID string
+}
+
+func (q *Queries) MarkInstancePaused(ctx context.Context, arg MarkInstancePausedParams) (SandboxInstance, error) {
+	row := q.db.QueryRow(ctx, markInstancePaused, arg.ID, arg.PausedAtNs, arg.PauseKernelID)
+	var i SandboxInstance
+	err := row.Scan(
+		&i.ID,
+		&i.EnvName,
+		&i.EnvVersion,
+		&i.State,
+		&i.ErrorReason,
+		&i.Vcpu,
+		&i.MemoryMb,
+		&i.RootfsSizeBytes,
+		&i.EnvJson,
+		&i.MetadataJson,
+		&i.CreatedAtNs,
+		&i.ExpiresAtNs,
+		&i.StoppedAtNs,
+		&i.NetworkJson,
+		&i.HostIp,
+		&i.TtlNs,
+		&i.IdleTimeoutNs,
+		&i.AccessToken,
+		&i.OnTimeout,
+		&i.AutoResume,
+		&i.PausedAtNs,
+		&i.PauseKernelID,
+	)
+	return i, err
+}
+
+const markInstanceResumed = `-- name: MarkInstanceResumed :one
+UPDATE sandbox.instances
+SET state = 'running',
+    error_reason = '',
+    paused_at_ns = 0,
+    pause_kernel_id = '',
+    host_ip = $2,
+    expires_at_ns = $3
+WHERE id = $1
+  AND state = 'resuming'
+RETURNING id, env_name, env_version, state, error_reason,
+          vcpu, memory_mb, rootfs_size_bytes, env_json, metadata_json,
+          created_at_ns, expires_at_ns, stopped_at_ns, network_json, host_ip,
+          ttl_ns, idle_timeout_ns, access_token,
+          on_timeout, auto_resume, paused_at_ns, pause_kernel_id
+`
+
+type MarkInstanceResumedParams struct {
+	ID          string
+	HostIp      string
+	ExpiresAtNs int64
+}
+
+func (q *Queries) MarkInstanceResumed(ctx context.Context, arg MarkInstanceResumedParams) (SandboxInstance, error) {
+	row := q.db.QueryRow(ctx, markInstanceResumed, arg.ID, arg.HostIp, arg.ExpiresAtNs)
+	var i SandboxInstance
+	err := row.Scan(
+		&i.ID,
+		&i.EnvName,
+		&i.EnvVersion,
+		&i.State,
+		&i.ErrorReason,
+		&i.Vcpu,
+		&i.MemoryMb,
+		&i.RootfsSizeBytes,
+		&i.EnvJson,
+		&i.MetadataJson,
+		&i.CreatedAtNs,
+		&i.ExpiresAtNs,
+		&i.StoppedAtNs,
+		&i.NetworkJson,
+		&i.HostIp,
+		&i.TtlNs,
+		&i.IdleTimeoutNs,
+		&i.AccessToken,
+		&i.OnTimeout,
+		&i.AutoResume,
+		&i.PausedAtNs,
+		&i.PauseKernelID,
+	)
+	return i, err
+}
+
+const markPausedInstanceStopped = `-- name: MarkPausedInstanceStopped :execrows
+UPDATE sandbox.instances
+SET state = 'stopped',
+    error_reason = '',
+    stopped_at_ns = $2,
+    paused_at_ns = 0,
+    pause_kernel_id = '',
+    host_ip = ''
+WHERE id = $1
+  AND state = 'paused'
+`
+
+type MarkPausedInstanceStoppedParams struct {
+	ID          string
+	StoppedAtNs int64
+}
+
+func (q *Queries) MarkPausedInstanceStopped(ctx context.Context, arg MarkPausedInstanceStoppedParams) (int64, error) {
+	result, err := q.db.Exec(ctx, markPausedInstanceStopped, arg.ID, arg.StoppedAtNs)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const reconcileStaleInstances = `-- name: ReconcileStaleInstances :exec
 UPDATE sandbox.instances
 SET state = 'failed',
     error_reason = 'Crashed',
-    stopped_at_ns = $1
-WHERE state IN ('starting', 'running')
+    stopped_at_ns = $1,
+    paused_at_ns = 0,
+    pause_kernel_id = '',
+    host_ip = ''
+WHERE state IN ('starting', 'running', 'pausing', 'resuming')
 `
 
 func (q *Queries) ReconcileStaleInstances(ctx context.Context, stoppedAtNs int64) error {
 	_, err := q.db.Exec(ctx, reconcileStaleInstances, stoppedAtNs)
 	return err
+}
+
+const transitionInstanceState = `-- name: TransitionInstanceState :execrows
+UPDATE sandbox.instances
+SET state = $3
+WHERE id = $1
+  AND state = $2
+`
+
+type TransitionInstanceStateParams struct {
+	ID      string
+	State   string
+	State_2 string
+}
+
+func (q *Queries) TransitionInstanceState(ctx context.Context, arg TransitionInstanceStateParams) (int64, error) {
+	result, err := q.db.Exec(ctx, transitionInstanceState, arg.ID, arg.State, arg.State_2)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const updateInstanceNetwork = `-- name: UpdateInstanceNetwork :one
@@ -335,7 +548,8 @@ WHERE id = $1
 RETURNING id, env_name, env_version, state, error_reason,
           vcpu, memory_mb, rootfs_size_bytes, env_json, metadata_json,
           created_at_ns, expires_at_ns, stopped_at_ns, network_json, host_ip,
-          ttl_ns, idle_timeout_ns, access_token
+          ttl_ns, idle_timeout_ns, access_token,
+          on_timeout, auto_resume, paused_at_ns, pause_kernel_id
 `
 
 type UpdateInstanceNetworkParams struct {
@@ -365,6 +579,10 @@ func (q *Queries) UpdateInstanceNetwork(ctx context.Context, arg UpdateInstanceN
 		&i.TtlNs,
 		&i.IdleTimeoutNs,
 		&i.AccessToken,
+		&i.OnTimeout,
+		&i.AutoResume,
+		&i.PausedAtNs,
+		&i.PauseKernelID,
 	)
 	return i, err
 }
@@ -373,9 +591,12 @@ const updateInstanceStateIfActive = `-- name: UpdateInstanceStateIfActive :exec
 UPDATE sandbox.instances
 SET state = $2,
     error_reason = $3,
-    stopped_at_ns = $4
+    stopped_at_ns = $4,
+    paused_at_ns = 0,
+    pause_kernel_id = '',
+    host_ip = CASE WHEN $2 IN ('stopped', 'failed') THEN '' ELSE host_ip END
 WHERE id = $1
-  AND state IN ('starting', 'running')
+  AND state IN ('starting', 'running', 'pausing', 'resuming')
 `
 
 type UpdateInstanceStateIfActiveParams struct {

@@ -1,6 +1,7 @@
 package control
 
 import (
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -9,6 +10,8 @@ import (
 
 	"golang.org/x/net/websocket"
 
+	"github.com/starsrc/bowl/internal/control/api"
+	"github.com/starsrc/bowl/internal/sandbox"
 	"github.com/starsrc/bowl/internal/sandbox/agentproto"
 )
 
@@ -69,5 +72,23 @@ func TestStreamCommandEventsAndObsHijack(t *testing.T) {
 	n, err := ws.Read(buf)
 	if err != nil || string(buf[:n]) != "pty-ok" {
 		t.Fatalf("ws read = %q err=%v", string(buf[:n]), err)
+	}
+}
+
+func TestWriteErrorTransitioning503RetryAfter(t *testing.T) {
+	rec := httptest.NewRecorder()
+	writeError(rec, sandbox.ErrTransitioning)
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d, want 503", rec.Code)
+	}
+	if got := rec.Header().Get("Retry-After"); got != "1" {
+		t.Fatalf("Retry-After = %q, want 1", got)
+	}
+	var resp api.ErrorResponse
+	if err := json.NewDecoder(rec.Body).Decode(&resp); err != nil {
+		t.Fatalf("decode error body: %v", err)
+	}
+	if resp.Error.Code != api.CodeTransitioning {
+		t.Fatalf("error code = %q, want %q", resp.Error.Code, api.CodeTransitioning)
 	}
 }

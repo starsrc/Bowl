@@ -38,12 +38,16 @@ const (
 	idempotencyKeyTTL  = 24 * time.Hour
 	reaperInterval     = time.Second
 	gracefulShutdownTO = 2 * time.Second
+	pauseTimeout       = 30 * time.Second
+	pausedStateSubdir  = "paused"
+	RetryAfterSeconds  = 1
 )
 
 var (
-	ErrInvalidInput = errors.New("sandbox: invalid input")
-	ErrNotFound     = errors.New("sandbox: not found")
-	ErrNotRunning   = errors.New("sandbox: not running")
+	ErrInvalidInput  = errors.New("sandbox: invalid input")
+	ErrNotFound      = errors.New("sandbox: not found")
+	ErrNotRunning    = errors.New("sandbox: not running")
+	ErrTransitioning = errors.New("sandbox: state transition in progress")
 
 	errIdempotencyHit = errors.New("sandbox: idempotency hit")
 )
@@ -53,9 +57,24 @@ type State string
 const (
 	StateStarting State = "starting"
 	StateRunning  State = "running"
+	StatePausing  State = "pausing"
+	StatePaused   State = "paused"
+	StateResuming State = "resuming"
 	StateStopped  State = "stopped"
 	StateFailed   State = "failed"
 )
+
+type TimeoutAction string
+
+const (
+	TimeoutActionKill  TimeoutAction = "kill"
+	TimeoutActionPause TimeoutAction = "pause"
+)
+
+type LifecyclePolicy struct {
+	OnTimeout  TimeoutAction `json:"on_timeout,omitempty"`
+	AutoResume bool          `json:"auto_resume,omitempty"`
+}
 
 type ErrorReason string
 
@@ -73,6 +92,7 @@ type CreateSpec struct {
 	RootfsSizeBytes int64
 	TTL             time.Duration
 	IdleTimeout     *time.Duration
+	Lifecycle       LifecyclePolicy
 	Env             map[string]string
 	Metadata        map[string]string
 	Network         *sbnet.Policy
@@ -91,6 +111,7 @@ type Sandbox struct {
 	AccessToken  string
 	CreatedAt    time.Time
 	LastActiveAt time.Time
+	PausedAt     time.Time
 	ExpiresAt    time.Time
 }
 
@@ -137,12 +158,14 @@ type sandboxHandle struct {
 	net         *sbnet.SandboxNet
 	fifoFile    *os.File
 	runDir      string
+	pauseDir    string
 	ring        *metricRing
 
 	mu           sync.Mutex
 	netMu        sync.Mutex
 	expiresAt    time.Time
 	idleTimeout  time.Duration
+	lifecycle    LifecyclePolicy
 	lastActiveNs atomic.Int64
 	inFlightOps  atomic.Int32
 	accessToken  string
@@ -158,9 +181,10 @@ type Store struct {
 	nbdPool  *blk.NBDPool
 	netMgr   *sbnet.Manager
 
-	mu     sync.RWMutex
-	active map[string]*sandboxHandle
-	rings  map[string]*metricRing
+	mu          sync.RWMutex
+	active      map[string]*sandboxHandle
+	transitions map[string]State
+	rings       map[string]*metricRing
 
 	bgCancel context.CancelFunc
 	bgWG     sync.WaitGroup
@@ -231,7 +255,13 @@ func New(ctx context.Context, opts Options) (*Store, error) {
 		return nil, fmt.Errorf("sandbox: read state dir: %w", err)
 	}
 	for _, entry := range entries {
+		if entry.Name() == pausedStateSubdir {
+			continue
+		}
 		_ = os.RemoveAll(filepath.Join(opts.StateDir, entry.Name()))
+	}
+	if err := cleanupOrphanPausedDirs(ctx, opts.DB, filepath.Join(opts.StateDir, pausedStateSubdir)); err != nil {
+		return nil, err
 	}
 
 	netMgr, err := sbnet.NewManager(opts.Network)
@@ -241,14 +271,15 @@ func New(ctx context.Context, opts Options) (*Store, error) {
 
 	bgCtx, bgCancel := context.WithCancel(context.Background())
 	s := &Store{
-		opts:     opts,
-		fcBin:    fcBin,
-		kernelID: kernelID,
-		nbdPool:  nbdPool,
-		netMgr:   netMgr,
-		active:   make(map[string]*sandboxHandle),
-		rings:    make(map[string]*metricRing),
-		bgCancel: bgCancel,
+		opts:        opts,
+		fcBin:       fcBin,
+		kernelID:    kernelID,
+		nbdPool:     nbdPool,
+		netMgr:      netMgr,
+		active:      make(map[string]*sandboxHandle),
+		transitions: make(map[string]State),
+		rings:       make(map[string]*metricRing),
+		bgCancel:    bgCancel,
 	}
 	s.bgWG.Add(2)
 	go s.reapLoop(bgCtx)
@@ -293,6 +324,15 @@ func (s *Store) Create(ctx context.Context, spec CreateSpec) (Sandbox, error) {
 		}
 		idleTimeout = *spec.IdleTimeout
 	}
+	lifecycle := spec.Lifecycle
+	switch lifecycle.OnTimeout {
+	case "", TimeoutActionKill:
+		lifecycle.OnTimeout = TimeoutActionKill
+	case TimeoutActionPause:
+	default:
+		return Sandbox{}, fmt.Errorf("%w: invalid lifecycle on_timeout %q", ErrInvalidInput, lifecycle.OnTimeout)
+	}
+	spec.Lifecycle = lifecycle
 
 	var policy sbnet.Policy
 	if spec.Network != nil {
@@ -454,6 +494,8 @@ func (s *Store) Create(ctx context.Context, spec CreateSpec) (Sandbox, error) {
 			TtlNs:           int64(spec.TTL),
 			IdleTimeoutNs:   int64(idleTimeout),
 			AccessToken:     accessToken,
+			OnTimeout:       string(lifecycle.OnTimeout),
+			AutoResume:      lifecycle.AutoResume,
 		})
 		if txErr != nil {
 			return txErr
@@ -630,9 +672,11 @@ func (s *Store) Create(ctx context.Context, spec CreateSpec) (Sandbox, error) {
 		net:         sbNet,
 		fifoFile:    fifoFile,
 		runDir:      runDir,
+		pauseDir:    s.pauseDir(id),
 		ring:        ring,
 		expiresAt:   expiresAt,
 		idleTimeout: idleTimeout,
+		lifecycle:   lifecycle,
 		accessToken: accessToken,
 		sshKeys:     make(map[string][]byte),
 	}
@@ -722,6 +766,9 @@ func (s *Store) Get(ctx context.Context, id string) (Sandbox, error) {
 	if h, ok := s.active[id]; ok {
 		sb.LastActiveAt = time.Unix(0, h.lastActiveNs.Load()).UTC()
 	}
+	if tr, ok := s.transitions[id]; ok {
+		sb.State = tr
+	}
 	s.mu.RUnlock()
 	return sb, nil
 }
@@ -758,6 +805,9 @@ func (s *Store) List(ctx context.Context, filter ListFilter) ([]Sandbox, error) 
 		if h, ok := s.active[sb.ID]; ok {
 			sb.LastActiveAt = time.Unix(0, h.lastActiveNs.Load()).UTC()
 		}
+		if tr, ok := s.transitions[sb.ID]; ok {
+			sb.State = tr
+		}
 		out[i] = sb
 	}
 	s.mu.RUnlock()
@@ -768,15 +818,11 @@ func (s *Store) UpdateNetwork(ctx context.Context, id string, policy sbnet.Polic
 	if _, err := s.netMgr.CompilePolicy(policy); err != nil {
 		return Sandbox{}, fmt.Errorf("%w: %w", ErrInvalidInput, err)
 	}
-	s.mu.RLock()
-	h, ok := s.active[id]
-	s.mu.RUnlock()
-	if !ok {
-		if _, err := s.Get(ctx, id); err != nil {
-			return Sandbox{}, err
-		}
-		return Sandbox{}, ErrNotRunning
+	h, done, err := s.activeHandle(ctx, id)
+	if err != nil {
+		return Sandbox{}, err
 	}
+	defer done()
 
 	netJSON, err := json.Marshal(policy)
 	if err != nil {
@@ -811,8 +857,9 @@ func (s *Store) UpdateNetwork(ctx context.Context, id string, policy sbnet.Polic
 	return sb, nil
 }
 
-func (s *Store) activeHandle(ctx context.Context, id string) (*sandboxHandle, func(), error) {
+func (s *Store) acquireActiveHandle(id string) (*sandboxHandle, func(), error) {
 	s.mu.RLock()
+	_, transitioning := s.transitions[id]
 	h, ok := s.active[id]
 	if ok && !h.stopping.Load() {
 		h.inFlightOps.Add(1)
@@ -820,19 +867,42 @@ func (s *Store) activeHandle(ctx context.Context, id string) (*sandboxHandle, fu
 		h = nil
 	}
 	s.mu.RUnlock()
-	if h == nil {
-		if !ok {
-			if _, err := s.Get(ctx, id); err != nil {
-				return nil, nil, err
-			}
+	if h != nil {
+		done := sync.OnceFunc(func() {
+			h.lastActiveNs.Store(time.Now().UTC().UnixNano())
+			h.inFlightOps.Add(-1)
+		})
+		return h, done, nil
+	}
+	if transitioning {
+		return nil, nil, ErrTransitioning
+	}
+	return nil, nil, ErrNotRunning
+}
+
+func (s *Store) activeHandle(ctx context.Context, id string) (*sandboxHandle, func(), error) {
+	h, done, err := s.acquireActiveHandle(id)
+	if err == nil || !errors.Is(err, ErrNotRunning) {
+		return h, done, err
+	}
+	sb, err := s.Get(ctx, id)
+	if err != nil {
+		return nil, nil, err
+	}
+	switch sb.State {
+	case StatePausing, StateResuming:
+		return nil, nil, ErrTransitioning
+	case StatePaused:
+		if !sb.Spec.Lifecycle.AutoResume {
+			return nil, nil, ErrNotRunning
 		}
+		if _, err := s.Resume(ctx, id); err != nil {
+			return nil, nil, err
+		}
+		return s.acquireActiveHandle(id)
+	default:
 		return nil, nil, ErrNotRunning
 	}
-	done := sync.OnceFunc(func() {
-		h.lastActiveNs.Store(time.Now().UTC().UnixNano())
-		h.inFlightOps.Add(-1)
-	})
-	return h, done, nil
 }
 
 type trackedConn struct {
@@ -962,18 +1032,11 @@ func (s *Store) AddSSHKey(ctx context.Context, sandboxID, publicKey string) (SSH
 	if err != nil {
 		return SSHKey{}, fmt.Errorf("%w: invalid ssh public key: %w", ErrInvalidInput, err)
 	}
-	s.mu.RLock()
-	h, ok := s.active[sandboxID]
-	s.mu.RUnlock()
-	if !ok {
-		if _, err := s.Get(ctx, sandboxID); err != nil {
-			return SSHKey{}, err
-		}
-		return SSHKey{}, ErrNotRunning
+	h, done, err := s.activeHandle(ctx, sandboxID)
+	if err != nil {
+		return SSHKey{}, err
 	}
-	if h.stopping.Load() {
-		return SSHKey{}, ErrNotRunning
-	}
+	defer done()
 
 	fp := ssh.FingerprintSHA256(pubKey)
 	canonical := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(pubKey)))
@@ -1021,6 +1084,12 @@ func (s *Store) ListSSHKeys(ctx context.Context, sandboxID string) ([]SSHKey, er
 }
 
 func (s *Store) DeleteSSHKey(ctx context.Context, sandboxID, keyID string) error {
+	s.mu.RLock()
+	_, transitioning := s.transitions[sandboxID]
+	s.mu.RUnlock()
+	if transitioning {
+		return ErrTransitioning
+	}
 	if _, err := s.Get(ctx, sandboxID); err != nil {
 		return err
 	}
@@ -1049,18 +1118,31 @@ func (s *Store) AuthorizeSSHPublicKey(sandboxID string, key ssh.PublicKey) bool 
 	s.mu.RLock()
 	h, ok := s.active[sandboxID]
 	s.mu.RUnlock()
-	if !ok || h.stopping.Load() {
+	if ok && !h.stopping.Load() {
+		wire := key.Marshal()
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		for _, want := range h.sshKeys {
+			if bytes.Equal(want, wire) {
+				return true
+			}
+		}
 		return false
 	}
-	wire := key.Marshal()
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	for _, want := range h.sshKeys {
-		if bytes.Equal(want, wire) {
-			return true
+	return s.authorizePausedSSH(sandboxID, func(ctx context.Context, _ sqlcgen.SandboxInstance) bool {
+		rows, err := sqlcgen.New(s.opts.DB).ListSSHKeys(ctx, sandboxID)
+		if err != nil {
+			return false
 		}
-	}
-	return false
+		wire := key.Marshal()
+		for _, row := range rows {
+			pub, _, _, _, err := ssh.ParseAuthorizedKey([]byte(row.PublicKey))
+			if err == nil && bytes.Equal(pub.Marshal(), wire) {
+				return true
+			}
+		}
+		return false
+	})
 }
 
 func (s *Store) AuthorizeSSHToken(sandboxID, token string) bool {
@@ -1070,16 +1152,22 @@ func (s *Store) AuthorizeSSHToken(sandboxID, token string) bool {
 	s.mu.RLock()
 	h, ok := s.active[sandboxID]
 	s.mu.RUnlock()
-	if !ok || h.stopping.Load() {
-		return false
+	if ok && !h.stopping.Load() {
+		return subtle.ConstantTimeCompare([]byte(h.accessToken), []byte(token)) == 1
 	}
-	return subtle.ConstantTimeCompare([]byte(h.accessToken), []byte(token)) == 1
+	return s.authorizePausedSSH(sandboxID, func(_ context.Context, row sqlcgen.SandboxInstance) bool {
+		return subtle.ConstantTimeCompare([]byte(row.AccessToken), []byte(token)) == 1
+	})
 }
 
 func (s *Store) AgentClient(sandboxID string) (*agentproto.Client, error) {
 	s.mu.RLock()
+	_, transitioning := s.transitions[sandboxID]
 	h, ok := s.active[sandboxID]
 	s.mu.RUnlock()
+	if transitioning {
+		return nil, ErrTransitioning
+	}
 	if !ok || h.stopping.Load() {
 		return nil, ErrNotRunning
 	}
@@ -1089,19 +1177,40 @@ func (s *Store) AgentClient(sandboxID string) (*agentproto.Client, error) {
 
 func (s *Store) Kill(ctx context.Context, id string) error {
 	s.mu.Lock()
+	if _, transitioning := s.transitions[id]; transitioning {
+		s.mu.Unlock()
+		return ErrTransitioning
+	}
 	h, ok := s.active[id]
-	if ok {
-		h.stopping.Store(true)
+	if ok && h.stopping.CompareAndSwap(false, true) {
 		delete(s.active, id)
+		s.mu.Unlock()
+		return s.stopHandle(ctx, h)
 	}
 	s.mu.Unlock()
-	if !ok {
-		if _, err := s.Get(ctx, id); err != nil {
+
+	sb, err := s.Get(ctx, id)
+	if err != nil {
+		return err
+	}
+	switch sb.State {
+	case StatePausing, StateResuming:
+		return ErrTransitioning
+	case StatePaused:
+		affected, err := sqlcgen.New(s.opts.DB).MarkPausedInstanceStopped(ctx, sqlcgen.MarkPausedInstanceStoppedParams{
+			ID:          id,
+			StoppedAtNs: time.Now().UTC().UnixNano(),
+		})
+		if err != nil {
 			return err
 		}
+		if affected == 0 {
+			return ErrTransitioning
+		}
+		return os.RemoveAll(s.pauseDir(id))
+	default:
 		return nil
 	}
-	return s.stopHandle(ctx, h)
 }
 
 func (s *Store) Close(ctx context.Context) error {
@@ -1134,28 +1243,42 @@ func (s *Store) reapLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case now := <-ticker.C:
-			for _, h := range s.collectExpired(now.UTC()) {
+			toKill, toPause := s.collectExpired(now.UTC())
+			for _, h := range toKill {
 				_ = s.stopHandle(ctx, h)
+			}
+			for _, h := range toPause {
+				s.bgWG.Go(func() {
+					pauseCtx, cancel := context.WithTimeout(context.Background(), pauseTimeout)
+					defer cancel()
+					_, _ = s.pauseHandle(pauseCtx, h)
+				})
 			}
 		}
 	}
 }
 
-func (s *Store) collectExpired(now time.Time) []*sandboxHandle {
+func (s *Store) collectExpired(now time.Time) (toKill []*sandboxHandle, toPause []*sandboxHandle) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	var expired []*sandboxHandle
 	for id, h := range s.active {
 		ttlExpired := !h.expiresAt.IsZero() && !now.Before(h.expiresAt)
 		idleExpired := h.idleTimeout > 0 && h.inFlightOps.Load() == 0 &&
 			!now.Before(time.Unix(0, h.lastActiveNs.Load()).UTC().Add(h.idleTimeout))
 		if ttlExpired || idleExpired {
-			h.stopping.Store(true)
+			if !h.stopping.CompareAndSwap(false, true) {
+				continue
+			}
 			delete(s.active, id)
-			expired = append(expired, h)
+			if h.lifecycle.OnTimeout == TimeoutActionPause {
+				s.transitions[id] = StatePausing
+				toPause = append(toPause, h)
+			} else {
+				toKill = append(toKill, h)
+			}
 		}
 	}
-	return expired
+	return toKill, toPause
 }
 
 func (s *Store) stopHandle(ctx context.Context, h *sandboxHandle) error {
@@ -1189,6 +1312,7 @@ func (h *sandboxHandle) cleanup(db *pgxpool.Pool, finalState State, reason Error
 			h.nbdAtt.Detach(),
 			h.cowDisk.Close(),
 			os.RemoveAll(h.runDir),
+			os.RemoveAll(h.pauseDir),
 			sqlcgen.New(db).UpdateInstanceStateIfActive(context.Background(), sqlcgen.UpdateInstanceStateIfActiveParams{
 				ID:          h.id,
 				State:       string(finalState),
@@ -1218,6 +1342,10 @@ func sandboxFromRow(row sqlcgen.SandboxInstance) (Sandbox, error) {
 	if row.ExpiresAtNs > 0 {
 		expiresAt = time.Unix(0, row.ExpiresAtNs).UTC()
 	}
+	var pausedAt time.Time
+	if row.PausedAtNs > 0 {
+		pausedAt = time.Unix(0, row.PausedAtNs).UTC()
+	}
 	return Sandbox{
 		ID:          row.ID,
 		EnvName:     row.EnvName,
@@ -1232,13 +1360,18 @@ func sandboxFromRow(row sqlcgen.SandboxInstance) (Sandbox, error) {
 			RootfsSizeBytes: row.RootfsSizeBytes,
 			TTL:             time.Duration(row.TtlNs),
 			IdleTimeout:     &idleTimeout,
-			Env:             envMap,
-			Metadata:        metaMap,
+			Lifecycle: LifecyclePolicy{
+				OnTimeout:  TimeoutAction(row.OnTimeout),
+				AutoResume: row.AutoResume,
+			},
+			Env:      envMap,
+			Metadata: metaMap,
 		},
 		Network:     netPolicy,
 		HostIP:      row.HostIp,
 		AccessToken: row.AccessToken,
 		CreatedAt:   time.Unix(0, row.CreatedAtNs).UTC(),
+		PausedAt:    pausedAt,
 		ExpiresAt:   expiresAt,
 	}, nil
 }

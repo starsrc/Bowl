@@ -27,6 +27,8 @@ func (a *app) newSandboxCmd() *cobra.Command {
 	var (
 		createReq           api.CreateSandboxRequest
 		createIdleTimeout   string
+		createOnTimeout     string
+		createAutoResume    bool
 		createEnv           []string
 		createMeta          []string
 		createAllowInternet bool
@@ -42,6 +44,12 @@ func (a *app) newSandboxCmd() *cobra.Command {
 			createReq.EnvName, createReq.EnvVersion, _ = strings.Cut(args[0], ":")
 			if cmd.Flags().Changed("idle-timeout") {
 				createReq.IdleTimeout = &createIdleTimeout
+			}
+			if cmd.Flags().Changed("on-timeout") || cmd.Flags().Changed("auto-resume") {
+				createReq.Lifecycle = &api.SandboxLifecyclePolicy{
+					OnTimeout:  createOnTimeout,
+					AutoResume: createAutoResume,
+				}
 			}
 			var err error
 			if createReq.Env, err = parseKVFlags(createEnv, "--env"); err != nil {
@@ -69,6 +77,8 @@ func (a *app) newSandboxCmd() *cobra.Command {
 	createCmd.Flags().Int64Var(&createReq.RootfsSizeBytes, "rootfs-size", 0, "Rootfs size in bytes")
 	createCmd.Flags().StringVar(&createReq.TTL, "ttl", "", "Maximum sandbox lifetime (e.g. 1h, 30m)")
 	createCmd.Flags().StringVar(&createIdleTimeout, "idle-timeout", "", "Idle auto-stop timeout (default 5m; 0s disables)")
+	createCmd.Flags().StringVar(&createOnTimeout, "on-timeout", "", "Action on TTL/idle timeout: kill or pause (default kill)")
+	createCmd.Flags().BoolVar(&createAutoResume, "auto-resume", false, "Automatically resume sandbox on incoming runtime requests")
 	createCmd.Flags().StringArrayVar(&createEnv, "env", nil, "Environment variable k=v (repeatable)")
 	createCmd.Flags().StringArrayVar(&createMeta, "metadata", nil, "Metadata label k=v (repeatable)")
 	createCmd.Flags().BoolVar(&createAllowInternet, "allow-internet", false, "Allow outbound internet access")
@@ -500,6 +510,30 @@ func (a *app) newSandboxCmd() *cobra.Command {
 			}),
 		},
 		&cobra.Command{
+			Use:   "pause <id>",
+			Short: "Pause a running sandbox and seal its private instance state",
+			Args:  cobra.ExactArgs(1),
+			RunE: a.exec(func(cmd *cobra.Command, args []string, c *client.Client) error {
+				sb, err := c.PauseSandbox(cmd.Context(), args[0])
+				if err != nil {
+					return err
+				}
+				return a.printSandbox(sb)
+			}),
+		},
+		&cobra.Command{
+			Use:   "resume <id>",
+			Short: "Resume a paused sandbox from its private instance state",
+			Args:  cobra.ExactArgs(1),
+			RunE: a.exec(func(cmd *cobra.Command, args []string, c *client.Client) error {
+				sb, err := c.ResumeSandbox(cmd.Context(), args[0])
+				if err != nil {
+					return err
+				}
+				return a.printSandbox(sb)
+			}),
+		},
+		&cobra.Command{
 			Use:     "rm <id>",
 			Aliases: []string{"remove", "delete"},
 			Short:   "Stop and remove a sandbox",
@@ -571,8 +605,11 @@ func (a *app) printSandbox(sb api.SandboxInfo) error {
 		{"ROOTFS_SIZE_BYTES", strconv.FormatInt(sb.RootfsSizeBytes, 10)},
 		{"TTL", dash(sb.TTL)},
 		{"IDLE_TIMEOUT", dash(sb.IdleTimeout)},
+		{"ON_TIMEOUT", dash(sb.Lifecycle.OnTimeout)},
+		{"AUTO_RESUME", strconv.FormatBool(sb.Lifecycle.AutoResume)},
 		{"CREATED_AT", formatTime(sb.CreatedAt)},
 		{"LAST_ACTIVE_AT", formatTime(sb.LastActiveAt)},
+		{"PAUSED_AT", formatTime(sb.PausedAt)},
 		{"EXPIRES_AT", formatTime(sb.ExpiresAt)},
 	}
 	if len(sb.Network.AllowOut) > 0 {

@@ -155,16 +155,18 @@ func (a *agent) handleInit(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	defEnv := req.Env
-	if req.SandboxID != "" {
-		defEnv = make(map[string]string, len(req.Env)+1)
-		defEnv["BOWL_SANDBOX_ID"] = req.SandboxID
-		maps.Copy(defEnv, req.Env)
-	}
 	a.mu.Lock()
-	a.defaultEnv = defEnv
-	a.defaultWorkdir = req.Workdir
-	a.defaultUser = req.User
+	if req.SandboxID != "" || req.Env != nil || req.Workdir != "" || req.User != "" {
+		defEnv := req.Env
+		if req.SandboxID != "" {
+			defEnv = make(map[string]string, len(req.Env)+1)
+			defEnv["BOWL_SANDBOX_ID"] = req.SandboxID
+			maps.Copy(defEnv, req.Env)
+		}
+		a.defaultEnv = defEnv
+		a.defaultWorkdir = req.Workdir
+		a.defaultUser = req.User
+	}
 	a.prevCPUTotal = 0
 	a.prevCPUIdle = 0
 	a.mu.Unlock()

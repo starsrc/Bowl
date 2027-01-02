@@ -1,12 +1,14 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"maps"
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -117,8 +119,10 @@ func (a *app) newSandboxCmd() *cobra.Command {
 	lsCmd.Flags().StringArrayVar(&listMeta, "metadata", nil, "Filter by metadata k=v (repeatable)")
 
 	var (
-		execReq api.ExecSandboxRequest
-		execEnv []string
+		execReq    api.ExecSandboxRequest
+		execEnv    []string
+		execStream bool
+		execBG     bool
 	)
 	execCmd := &cobra.Command{
 		Use:   "exec <id> [--cmd <shell-cmd> | -- <args...>]",
@@ -129,6 +133,30 @@ func (a *app) newSandboxCmd() *cobra.Command {
 			var err error
 			if execReq.Env, err = parseKVFlags(execEnv, "--env"); err != nil {
 				return err
+			}
+			if execBG || execStream {
+				cmdReq := api.StartCommandRequest{
+					Cmd:        execReq.Cmd,
+					Args:       execReq.Args,
+					Env:        execReq.Env,
+					Cwd:        execReq.Cwd,
+					User:       execReq.User,
+					TimeoutSec: execReq.TimeoutSec,
+				}
+				if execBG {
+					proc, err := c.StartCommand(cmd.Context(), args[0], cmdReq)
+					if err != nil {
+						return err
+					}
+					return a.writeKV(proc, strconv.Itoa(proc.PID), [][2]string{
+						{"PID", strconv.Itoa(proc.PID)},
+						{"CMD", proc.Cmd},
+						{"RUNNING", strconv.FormatBool(proc.Running)},
+					})
+				}
+				return a.consumeCommandStream(func(onEvent func(api.CommandEvent) error) error {
+					return c.StreamCommand(cmd.Context(), args[0], cmdReq, onEvent)
+				})
 			}
 			resp, err := c.ExecSandbox(cmd.Context(), args[0], execReq)
 			if err != nil {
@@ -156,6 +184,123 @@ func (a *app) newSandboxCmd() *cobra.Command {
 	execCmd.Flags().StringVar(&execReq.Cwd, "cwd", "", "Working directory")
 	execCmd.Flags().StringVar(&execReq.User, "user", "", "User name or uid[:gid]")
 	execCmd.Flags().IntVar(&execReq.TimeoutSec, "timeout", 0, "Command timeout in seconds")
+	execCmd.Flags().BoolVar(&execStream, "stream", false, "Stream stdout/stderr in real time")
+	execCmd.Flags().BoolVarP(&execBG, "background", "b", false, "Run command in background and return PID")
+
+	psCmd := &cobra.Command{
+		Use:   "ps <id>",
+		Short: "List managed commands and PTYs in a sandbox",
+		Args:  cobra.ExactArgs(1),
+		RunE: a.exec(func(cmd *cobra.Command, args []string, c *client.Client) error {
+			items, err := c.ListCommands(cmd.Context(), args[0])
+			if err != nil {
+				return err
+			}
+			return writeListOutput(
+				a, items,
+				func(p api.ProcessInfo) string { return strconv.Itoa(p.PID) },
+				[]string{"PID", "RUNNING", "EXIT_CODE", "CMD"},
+				func(p api.ProcessInfo) []string {
+					code := "-"
+					if p.ExitCode != nil {
+						code = strconv.Itoa(*p.ExitCode)
+					}
+					return []string{
+						strconv.Itoa(p.PID),
+						strconv.FormatBool(p.Running),
+						code,
+						p.Cmd,
+					}
+				},
+			)
+		}),
+	}
+
+	attachCmd := &cobra.Command{
+		Use:   "attach <id> <pid>",
+		Short: "Attach to a managed command output stream",
+		Args:  cobra.ExactArgs(2),
+		RunE: a.exec(func(cmd *cobra.Command, args []string, c *client.Client) error {
+			pid, err := strconv.Atoi(args[1])
+			if err != nil || pid <= 0 {
+				return usageError("invalid pid %q", args[1])
+			}
+			return a.consumeCommandStream(func(onEvent func(api.CommandEvent) error) error {
+				return c.AttachCommand(cmd.Context(), args[0], pid, onEvent)
+			})
+		}),
+	}
+
+	var killSignal string
+	killCmd := &cobra.Command{
+		Use:   "kill <id> <pid>",
+		Short: "Send a signal to a managed command or PTY",
+		Args:  cobra.ExactArgs(2),
+		RunE: a.exec(func(cmd *cobra.Command, args []string, c *client.Client) error {
+			pid, err := strconv.Atoi(args[1])
+			if err != nil || pid <= 0 {
+				return usageError("invalid pid %q", args[1])
+			}
+			return c.KillCommand(cmd.Context(), args[0], pid, killSignal)
+		}),
+	}
+	killCmd.Flags().StringVar(&killSignal, "signal", "", "Signal name or number (default: SIGKILL)")
+
+	var (
+		ptyReq api.CreatePTYRequest
+		ptyEnv []string
+	)
+	ptyCmd := &cobra.Command{
+		Use:   "pty <id> [-- <args...>]",
+		Short: "Start and attach to an interactive PTY session",
+		Args:  cobra.MinimumNArgs(1),
+		RunE: a.exec(func(cmd *cobra.Command, args []string, c *client.Client) error {
+			ptyReq.Args = args[1:]
+			var err error
+			if ptyReq.Env, err = parseKVFlags(ptyEnv, "--env"); err != nil {
+				return err
+			}
+			ctx, cancel := context.WithCancel(cmd.Context())
+			defer cancel()
+
+			var pid atomic.Int64
+			ttyCols, ttyRows, restore := setupLocalTTY(ctx, a.deps.stdin, func(cols, rows uint16) {
+				if p := int(pid.Load()); p > 0 {
+					_ = c.ResizePTY(ctx, args[0], p, cols, rows)
+				}
+			})
+			defer restore()
+			if ptyReq.Cols == 0 {
+				ptyReq.Cols = ttyCols
+			}
+			if ptyReq.Rows == 0 {
+				ptyReq.Rows = ttyRows
+			}
+
+			proc, err := c.CreatePTY(ctx, args[0], ptyReq)
+			if err != nil {
+				return err
+			}
+			pid.Store(int64(proc.PID))
+			ws, err := c.DialPTY(ctx, args[0], proc.PID)
+			if err != nil {
+				return err
+			}
+			defer ws.Close()
+
+			go func() {
+				_, _ = io.Copy(ws, a.deps.stdin)
+			}()
+			_, _ = io.Copy(a.deps.stdout, ws)
+			return nil
+		}),
+	}
+	ptyCmd.Flags().StringVar(&ptyReq.Cmd, "cmd", "", "Shell command string (/bin/sh -c)")
+	ptyCmd.Flags().StringArrayVar(&ptyEnv, "env", nil, "Environment variable k=v (repeatable)")
+	ptyCmd.Flags().StringVar(&ptyReq.Cwd, "cwd", "", "Working directory")
+	ptyCmd.Flags().StringVar(&ptyReq.User, "user", "", "User name or uid[:gid]")
+	ptyCmd.Flags().Uint16Var(&ptyReq.Cols, "cols", 0, "Terminal columns")
+	ptyCmd.Flags().Uint16Var(&ptyReq.Rows, "rows", 0, "Terminal rows")
 
 	var (
 		metricsStart int64
@@ -272,7 +417,7 @@ func (a *app) newSandboxCmd() *cobra.Command {
 		},
 		&cobra.Command{
 			Use:     "rm <id>",
-			Aliases: []string{"remove", "delete", "kill"},
+			Aliases: []string{"remove", "delete"},
 			Short:   "Stop and remove a sandbox",
 			Args:    cobra.ExactArgs(1),
 			RunE: a.exec(func(cmd *cobra.Command, args []string, c *client.Client) error {
@@ -311,10 +456,45 @@ func (a *app) newSandboxCmd() *cobra.Command {
 		},
 		networkCmd,
 		execCmd,
+		psCmd,
+		attachCmd,
+		killCmd,
+		ptyCmd,
 		metricsCmd,
 	)
 
 	return cmd
+}
+
+func (a *app) consumeCommandStream(run func(func(api.CommandEvent) error) error) error {
+	exitCode := 0
+	err := run(func(ev api.CommandEvent) error {
+		if a.jsonOut {
+			return writeJSON(a.deps.stdout, ev)
+		}
+		switch ev.Type {
+		case api.CommandEventStdout:
+			_, err := io.WriteString(a.deps.stdout, ev.Data)
+			return err
+		case api.CommandEventStderr:
+			if !a.quiet {
+				_, err := io.WriteString(a.deps.stderr, ev.Data)
+				return err
+			}
+		case api.CommandEventExit:
+			if ev.ExitCode != nil {
+				exitCode = *ev.ExitCode
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	if exitCode != 0 {
+		return exitCodeErr{code: exitCode}
+	}
+	return nil
 }
 
 func (a *app) printSandbox(sb api.SandboxInfo) error {

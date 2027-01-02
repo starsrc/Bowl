@@ -2,6 +2,7 @@ package control
 
 import (
 	"archive/tar"
+	"bufio"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -12,6 +13,7 @@ import (
 	"log/slog"
 	"maps"
 	"mime"
+	"net"
 	"net/http"
 	"os"
 	"path"
@@ -210,6 +212,14 @@ func (s *Service) Handler() http.Handler {
 		mux.HandleFunc("POST /v1/sandboxes/{id}/timeout", s.handleSetSandboxTimeout)
 		mux.HandleFunc("PUT /v1/sandboxes/{id}/network", s.handleUpdateSandboxNetwork)
 		mux.HandleFunc("POST /v1/sandboxes/{id}/exec", s.handleExecSandbox)
+		mux.HandleFunc("POST /v1/sandboxes/{id}/commands", s.handleCommands)
+		mux.HandleFunc("GET /v1/sandboxes/{id}/commands", s.handleListCommands)
+		mux.HandleFunc("POST /v1/sandboxes/{id}/commands/{pid}/attach", s.handleAttachCommand)
+		mux.HandleFunc("POST /v1/sandboxes/{id}/commands/{pid}/stdin", s.handleCommandStdin)
+		mux.HandleFunc("POST /v1/sandboxes/{id}/commands/{pid}/kill", s.handleKillCommand)
+		mux.HandleFunc("POST /v1/sandboxes/{id}/pty", s.handleCreatePTY)
+		mux.HandleFunc("GET /v1/sandboxes/{id}/pty/{pid}/ws", s.handlePTYWS)
+		mux.HandleFunc("POST /v1/sandboxes/{id}/pty/{pid}/resize", s.handleResizePTY)
 		mux.HandleFunc("GET /v1/sandboxes/{id}/metrics", s.handleSandboxMetrics)
 	}
 
@@ -547,6 +557,18 @@ func (w *obsResponseWriter) Write(p []byte) (int, error) {
 	n, err := w.ResponseWriter.Write(p)
 	w.bytes += int64(n)
 	return n, err
+}
+
+func (w *obsResponseWriter) Unwrap() http.ResponseWriter {
+	return w.ResponseWriter
+}
+
+func (w *obsResponseWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	conn, rw, err := http.NewResponseController(w.ResponseWriter).Hijack()
+	if err == nil {
+		w.status = http.StatusSwitchingProtocols
+	}
+	return conn, rw, err
 }
 
 type httpReqKey struct {

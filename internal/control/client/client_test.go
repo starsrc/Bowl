@@ -13,6 +13,8 @@ import (
 	"reflect"
 	"testing"
 
+	"golang.org/x/net/websocket"
+
 	"github.com/starsrc/bowl/internal/control/api"
 	"github.com/starsrc/bowl/internal/control/client"
 )
@@ -228,5 +230,112 @@ func TestClientSandboxes(t *testing.T) {
 	}
 	if err := c.DeleteSandbox(ctx, "sb-1"); err != nil {
 		t.Fatalf("DeleteSandbox: %v", err)
+	}
+}
+
+func TestSandboxCommandsAndPTYClient(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /v1/sandboxes/{id}/commands", func(w http.ResponseWriter, r *http.Request) {
+		var req api.StartCommandRequest
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if req.Background {
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(api.ProcessInfo{PID: 10, Cmd: req.Cmd, Running: true})
+			return
+		}
+		code := 0
+		w.Header().Set("Content-Type", "application/x-ndjson")
+		enc := json.NewEncoder(w)
+		_ = enc.Encode(api.CommandEvent{Type: api.CommandEventStart, PID: 11})
+		_ = enc.Encode(api.CommandEvent{Type: api.CommandEventStdout, Data: "live\n"})
+		_ = enc.Encode(api.CommandEvent{Type: api.CommandEventExit, PID: 11, ExitCode: &code})
+	})
+	mux.HandleFunc("GET /v1/sandboxes/{id}/commands", func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode([]api.ProcessInfo{{PID: 10, Cmd: "sleep 5", Running: true}})
+	})
+	mux.HandleFunc("POST /v1/sandboxes/{id}/commands/{pid}/attach", func(w http.ResponseWriter, _ *http.Request) {
+		code := 0
+		enc := json.NewEncoder(w)
+		_ = enc.Encode(api.CommandEvent{Type: api.CommandEventStdout, Data: "bg\n"})
+		_ = enc.Encode(api.CommandEvent{Type: api.CommandEventExit, PID: 10, ExitCode: &code})
+	})
+	mux.HandleFunc("POST /v1/sandboxes/{id}/commands/{pid}/stdin", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	})
+	mux.HandleFunc("POST /v1/sandboxes/{id}/commands/{pid}/kill", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	})
+	mux.HandleFunc("POST /v1/sandboxes/{id}/pty", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(api.ProcessInfo{PID: 20, Cmd: "/bin/sh", Running: true})
+	})
+	mux.HandleFunc("POST /v1/sandboxes/{id}/pty/{pid}/resize", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	})
+	mux.Handle("GET /v1/sandboxes/{id}/pty/{pid}/ws", websocket.Server{
+		Handshake: func(*websocket.Config, *http.Request) error { return nil },
+		Handler: func(ws *websocket.Conn) {
+			defer ws.Close()
+			buf := make([]byte, 32)
+			n, _ := ws.Read(buf)
+			ws.PayloadType = websocket.BinaryFrame
+			_, _ = ws.Write(append([]byte("ws:"), buf[:n]...))
+		},
+	})
+
+	ts := httptest.NewServer(mux)
+	t.Cleanup(ts.Close)
+
+	c, err := client.New(client.Options{BaseURL: ts.URL})
+	if err != nil {
+		t.Fatalf("client.New: %v", err)
+	}
+	ctx := t.Context()
+
+	proc, err := c.StartCommand(ctx, "sb-1", api.StartCommandRequest{Cmd: "sleep 5"})
+	if err != nil || proc.PID != 10 {
+		t.Fatalf("StartCommand = %+v err=%v", proc, err)
+	}
+	var out string
+	if err := c.StreamCommand(ctx, "sb-1", api.StartCommandRequest{Cmd: "echo live"}, func(ev api.CommandEvent) error {
+		out += ev.Data
+		return nil
+	}); err != nil || out != "live\n" {
+		t.Fatalf("StreamCommand out=%q err=%v", out, err)
+	}
+	if list, err := c.ListCommands(ctx, "sb-1"); err != nil || len(list) != 1 || list[0].PID != 10 {
+		t.Fatalf("ListCommands = %+v err=%v", list, err)
+	}
+	var bgOut string
+	if err := c.AttachCommand(ctx, "sb-1", 10, func(ev api.CommandEvent) error {
+		bgOut += ev.Data
+		return nil
+	}); err != nil || bgOut != "bg\n" {
+		t.Fatalf("AttachCommand out=%q err=%v", bgOut, err)
+	}
+	if err := c.SendCommandStdin(ctx, "sb-1", 10, api.CommandStdinRequest{Data: "hi\n", EOF: true}); err != nil {
+		t.Fatalf("SendCommandStdin: %v", err)
+	}
+	if err := c.KillCommand(ctx, "sb-1", 10, "SIGKILL"); err != nil {
+		t.Fatalf("KillCommand: %v", err)
+	}
+	ptyProc, err := c.CreatePTY(ctx, "sb-1", api.CreatePTYRequest{Cols: 80, Rows: 24})
+	if err != nil || ptyProc.PID != 20 {
+		t.Fatalf("CreatePTY = %+v err=%v", ptyProc, err)
+	}
+	if err := c.ResizePTY(ctx, "sb-1", 20, 120, 40); err != nil {
+		t.Fatalf("ResizePTY: %v", err)
+	}
+	ws, err := c.DialPTY(ctx, "sb-1", 20)
+	if err != nil {
+		t.Fatalf("DialPTY: %v", err)
+	}
+	defer ws.Close()
+	if _, err := io.WriteString(ws, "tty"); err != nil {
+		t.Fatalf("write ws: %v", err)
+	}
+	got, err := io.ReadAll(ws)
+	if err != nil || string(got) != "ws:tty" {
+		t.Fatalf("read ws = %q err=%v", string(got), err)
 	}
 }

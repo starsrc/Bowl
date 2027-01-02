@@ -15,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/net/websocket"
+
 	"github.com/starsrc/bowl/internal/control/api"
 )
 
@@ -461,5 +463,71 @@ func TestSandboxExecExitCode(t *testing.T) {
 	code, out, errOut := runCLI(t, []string{"--host", srv.URL, "sandbox", "exec", "sb-1", "--cmd", "exit 42"}, nil, nil)
 	if code != 42 || out != "out\n" || errOut != "fail\n" {
 		t.Fatalf("sandbox exec exit code: code=%d out=%q err=%q", code, out, errOut)
+	}
+}
+
+func TestSandboxStreamingAndPTYCLI(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /v1/sandboxes/{id}/commands", func(w http.ResponseWriter, r *http.Request) {
+		var req api.StartCommandRequest
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if req.Background {
+			writeJSONResp(w, http.StatusCreated, api.ProcessInfo{PID: 88, Cmd: req.Cmd, Running: true})
+			return
+		}
+		code := 0
+		w.Header().Set("Content-Type", "application/x-ndjson")
+		enc := json.NewEncoder(w)
+		_ = enc.Encode(api.CommandEvent{Type: api.CommandEventStart, PID: 89})
+		_ = enc.Encode(api.CommandEvent{Type: api.CommandEventStdout, Data: "stream-ok\n"})
+		_ = enc.Encode(api.CommandEvent{Type: api.CommandEventExit, PID: 89, ExitCode: &code})
+	})
+	mux.HandleFunc("GET /v1/sandboxes/{id}/commands", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSONResp(w, http.StatusOK, []api.ProcessInfo{{PID: 88, Cmd: "sleep 60", Running: true}})
+	})
+	mux.HandleFunc("POST /v1/sandboxes/{id}/commands/{pid}/attach", func(w http.ResponseWriter, _ *http.Request) {
+		code := 0
+		enc := json.NewEncoder(w)
+		_ = enc.Encode(api.CommandEvent{Type: api.CommandEventStdout, Data: "attached-ok\n"})
+		_ = enc.Encode(api.CommandEvent{Type: api.CommandEventExit, PID: 88, ExitCode: &code})
+	})
+	mux.HandleFunc("POST /v1/sandboxes/{id}/commands/{pid}/kill", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	})
+	mux.HandleFunc("POST /v1/sandboxes/{id}/pty", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSONResp(w, http.StatusCreated, api.ProcessInfo{PID: 90, Cmd: "/bin/sh", Running: true})
+	})
+	mux.Handle("GET /v1/sandboxes/{id}/pty/{pid}/ws", websocket.Server{
+		Handshake: func(*websocket.Config, *http.Request) error { return nil },
+		Handler: func(ws *websocket.Conn) {
+			defer ws.Close()
+			buf := make([]byte, 32)
+			n, _ := ws.Read(buf)
+			ws.PayloadType = websocket.BinaryFrame
+			_, _ = ws.Write(append([]byte("pty:"), buf[:n]...))
+		},
+	})
+
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	base := []string{"--host", srv.URL}
+
+	if code, out, errOut := runCLI(t, append(base, "sandbox", "exec", "sb-1", "--stream", "--cmd", "echo stream-ok"), nil, nil); code != exitOK || errOut != "" || out != "stream-ok\n" {
+		t.Fatalf("exec --stream: code=%d out=%q err=%q", code, out, errOut)
+	}
+	if code, out, errOut := runCLI(t, append(base, "sandbox", "exec", "sb-1", "--background", "--cmd", "sleep 60"), nil, nil); code != exitOK || errOut != "" || !strings.Contains(out, "88") {
+		t.Fatalf("exec --background: code=%d out=%q err=%q", code, out, errOut)
+	}
+	if code, out, errOut := runCLI(t, append(base, "sandbox", "ps", "sb-1"), nil, nil); code != exitOK || errOut != "" || !strings.Contains(out, "sleep 60") {
+		t.Fatalf("ps: code=%d out=%q err=%q", code, out, errOut)
+	}
+	if code, out, errOut := runCLI(t, append(base, "sandbox", "attach", "sb-1", "88"), nil, nil); code != exitOK || errOut != "" || out != "attached-ok\n" {
+		t.Fatalf("attach: code=%d out=%q err=%q", code, out, errOut)
+	}
+	if code, _, errOut := runCLI(t, append(base, "sandbox", "kill", "sb-1", "88", "--signal", "SIGTERM"), nil, nil); code != exitOK || errOut != "" {
+		t.Fatalf("kill: code=%d err=%q", code, errOut)
+	}
+	if code, out, errOut := runCLI(t, append(base, "sandbox", "pty", "sb-1", "--cols", "80", "--rows", "24"), strings.NewReader("hi"), nil); code != exitOK || errOut != "" || out != "pty:hi" {
+		t.Fatalf("pty: code=%d out=%q err=%q", code, out, errOut)
 	}
 }

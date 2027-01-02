@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -719,20 +720,118 @@ func (s *Store) UpdateNetwork(ctx context.Context, id string, policy sbnet.Polic
 	return sandboxFromRow(row)
 }
 
-func (s *Store) Exec(ctx context.Context, id string, req agentproto.ExecRequest) (agentproto.ExecResponse, error) {
+func (s *Store) activeHandle(ctx context.Context, id string) (*sandboxHandle, error) {
 	s.mu.RLock()
 	h, ok := s.active[id]
 	s.mu.RUnlock()
 	if !ok {
 		if _, err := s.Get(ctx, id); err != nil {
-			return agentproto.ExecResponse{}, err
+			return nil, err
 		}
-		return agentproto.ExecResponse{}, ErrNotRunning
+		return nil, ErrNotRunning
 	}
 	if h.stopping.Load() {
-		return agentproto.ExecResponse{}, ErrNotRunning
+		return nil, ErrNotRunning
 	}
-	return h.agentClient.Exec(ctx, req)
+	return h, nil
+}
+
+func mapAgentErr(err error) error {
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, agentproto.ErrNotFound):
+		return fmt.Errorf("%w: %w", ErrNotFound, err)
+	case errors.Is(err, agentproto.ErrInvalidInput):
+		return fmt.Errorf("%w: %w", ErrInvalidInput, err)
+	default:
+		return err
+	}
+}
+
+func (s *Store) Exec(ctx context.Context, id string, req agentproto.ExecRequest) (agentproto.ExecResponse, error) {
+	h, err := s.activeHandle(ctx, id)
+	if err != nil {
+		return agentproto.ExecResponse{}, err
+	}
+	resp, err := h.agentClient.Exec(ctx, req)
+	return resp, mapAgentErr(err)
+}
+
+func (s *Store) StartCommand(ctx context.Context, id string, req agentproto.CommandRequest) (agentproto.ProcessInfo, error) {
+	h, err := s.activeHandle(ctx, id)
+	if err != nil {
+		return agentproto.ProcessInfo{}, err
+	}
+	resp, err := h.agentClient.StartCommand(ctx, req)
+	return resp, mapAgentErr(err)
+}
+
+func (s *Store) StreamCommand(ctx context.Context, id string, req agentproto.CommandRequest, onEvent func(agentproto.CommandEvent) error) error {
+	h, err := s.activeHandle(ctx, id)
+	if err != nil {
+		return err
+	}
+	return mapAgentErr(h.agentClient.StreamCommand(ctx, req, onEvent))
+}
+
+func (s *Store) ListCommands(ctx context.Context, id string) ([]agentproto.ProcessInfo, error) {
+	h, err := s.activeHandle(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := h.agentClient.ListCommands(ctx)
+	return resp, mapAgentErr(err)
+}
+
+func (s *Store) AttachCommand(ctx context.Context, id string, pid int, onEvent func(agentproto.CommandEvent) error) error {
+	h, err := s.activeHandle(ctx, id)
+	if err != nil {
+		return err
+	}
+	return mapAgentErr(h.agentClient.AttachCommand(ctx, pid, onEvent))
+}
+
+func (s *Store) SendStdin(ctx context.Context, id string, pid int, req agentproto.StdinRequest) error {
+	h, err := s.activeHandle(ctx, id)
+	if err != nil {
+		return err
+	}
+	return mapAgentErr(h.agentClient.SendStdin(ctx, pid, req))
+}
+
+func (s *Store) KillCommand(ctx context.Context, id string, pid int, req agentproto.KillRequest) error {
+	h, err := s.activeHandle(ctx, id)
+	if err != nil {
+		return err
+	}
+	return mapAgentErr(h.agentClient.KillCommand(ctx, pid, req))
+}
+
+func (s *Store) CreatePTY(ctx context.Context, id string, req agentproto.PTYRequest) (agentproto.ProcessInfo, error) {
+	h, err := s.activeHandle(ctx, id)
+	if err != nil {
+		return agentproto.ProcessInfo{}, err
+	}
+	resp, err := h.agentClient.CreatePTY(ctx, req)
+	return resp, mapAgentErr(err)
+}
+
+func (s *Store) AttachPTY(ctx context.Context, id string, pid int) (net.Conn, error) {
+	h, err := s.activeHandle(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	conn, err := h.agentClient.AttachPTY(ctx, pid)
+	return conn, mapAgentErr(err)
+}
+
+func (s *Store) ResizePTY(ctx context.Context, id string, pid int, req agentproto.PTYResizeRequest) error {
+	h, err := s.activeHandle(ctx, id)
+	if err != nil {
+		return err
+	}
+	return mapAgentErr(h.agentClient.ResizePTY(ctx, pid, req))
 }
 
 func (s *Store) Kill(ctx context.Context, id string) error {

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"os/exec"
@@ -45,6 +46,9 @@ type agent struct {
 	configureNet     func(*agentproto.GuestNetConfig) error
 	shutdownOnce     sync.Once
 	shutdownCh       chan struct{}
+	procMu           sync.Mutex
+	procs            map[int]*managedProc
+	ptys             map[int]*ptySession
 }
 
 func newAgent() *agent {
@@ -57,6 +61,8 @@ func newAgent() *agent {
 		setClock:         platformSetClock,
 		configureNet:     platformConfigureNet,
 		shutdownCh:       make(chan struct{}),
+		procs:            make(map[int]*managedProc),
+		ptys:             make(map[int]*ptySession),
 	}
 }
 
@@ -64,6 +70,14 @@ func (a *agent) handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /init", a.handleInit)
 	mux.HandleFunc("POST /exec", a.handleExec)
+	mux.HandleFunc("POST /commands", a.handleCommands)
+	mux.HandleFunc("GET /commands", a.handleListCommands)
+	mux.HandleFunc("POST /commands/{pid}/attach", a.handleAttachCommand)
+	mux.HandleFunc("POST /commands/{pid}/stdin", a.handleCommandStdin)
+	mux.HandleFunc("POST /commands/{pid}/kill", a.handleKillCommand)
+	mux.HandleFunc("POST /pty", a.handleCreatePTY)
+	mux.HandleFunc("GET /pty/{pid}/stream", a.handlePTYStream)
+	mux.HandleFunc("POST /pty/{pid}/resize", a.handleResizePTY)
 	mux.HandleFunc("GET /metrics", a.handleMetrics)
 	mux.HandleFunc("POST /shutdown", a.handleShutdown)
 	return mux
@@ -117,15 +131,12 @@ func (a *agent) handleInit(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 }
 
-func (a *agent) handleExec(w http.ResponseWriter, r *http.Request) {
-	var req agentproto.ExecRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
-	}
-	if req.Cmd == "" && len(req.Args) == 0 {
-		http.Error(w, "cmd or args required", http.StatusBadRequest)
-		return
+func (a *agent) buildCmd(cmdStr string, args []string, env map[string]string, cwd, userSpec string, pty bool) (*exec.Cmd, string, int, error) {
+	if cmdStr == "" && len(args) == 0 {
+		if !pty {
+			return nil, "", http.StatusBadRequest, errors.New("cmd or args required")
+		}
+		args = []string{"/bin/sh"}
 	}
 
 	a.mu.Lock()
@@ -134,11 +145,16 @@ func (a *agent) handleExec(w http.ResponseWriter, r *http.Request) {
 	defUser := a.defaultUser
 	a.mu.Unlock()
 
-	var cmd *exec.Cmd
-	if req.Cmd != "" {
-		cmd = exec.Command("/bin/sh", "-c", req.Cmd)
+	var (
+		cmd        *exec.Cmd
+		displayCmd string
+	)
+	if cmdStr != "" {
+		cmd = exec.Command("/bin/sh", "-c", cmdStr)
+		displayCmd = cmdStr
 	} else {
-		cmd = exec.Command(req.Args[0], req.Args[1:]...)
+		cmd = exec.Command(args[0], args[1:]...)
+		displayCmd = strings.Join(args, " ")
 	}
 
 	merged := make(map[string]string)
@@ -147,18 +163,17 @@ func (a *agent) handleExec(w http.ResponseWriter, r *http.Request) {
 			merged[k] = v
 		}
 	}
-	for k, v := range defEnv {
-		merged[k] = v
+	maps.Copy(merged, defEnv)
+	if pty && merged["TERM"] == "" {
+		merged["TERM"] = "xterm-256color"
 	}
-	for k, v := range req.Env {
-		merged[k] = v
-	}
+	maps.Copy(merged, env)
 	cmd.Env = make([]string, 0, len(merged))
 	for k, v := range merged {
 		cmd.Env = append(cmd.Env, k+"="+v)
 	}
 
-	cmd.Dir = req.Cwd
+	cmd.Dir = cwd
 	if cmd.Dir == "" {
 		cmd.Dir = defWorkdir
 	}
@@ -166,10 +181,16 @@ func (a *agent) handleExec(w http.ResponseWriter, r *http.Request) {
 		cmd.Dir = "/"
 	}
 
-	attr := &syscall.SysProcAttr{Setpgid: true, Chroot: a.buildRoot}
+	attr := &syscall.SysProcAttr{Chroot: a.buildRoot}
+	if pty {
+		attr.Setsid = true
+		attr.Setctty = true
+		attr.Ctty = 0
+	} else {
+		attr.Setpgid = true
+	}
 	applyCgroupFD(attr, a.workloadCgroupFD)
 
-	userSpec := req.User
 	if userSpec == "" {
 		userSpec = defUser
 	}
@@ -182,45 +203,54 @@ func (a *agent) handleExec(w http.ResponseWriter, r *http.Request) {
 		} else {
 			raw, err := os.ReadFile(filepath.Join(a.buildRoot, "/etc/passwd"))
 			if err != nil {
-				http.Error(w, err.Error(), http.StatusInternalServerError)
-				return
+				return nil, "", http.StatusInternalServerError, err
 			}
 			found := false
-			for _, line := range strings.Split(string(raw), "\n") {
+			for line := range strings.SplitSeq(string(raw), "\n") {
 				parts := strings.Split(line, ":")
 				if len(parts) < 4 || parts[0] != userPart {
 					continue
 				}
 				u, err := strconv.ParseUint(parts[2], 10, 32)
 				if err != nil {
-					http.Error(w, err.Error(), http.StatusInternalServerError)
-					return
+					return nil, "", http.StatusInternalServerError, err
 				}
 				g, err := strconv.ParseUint(parts[3], 10, 32)
 				if err != nil {
-					http.Error(w, err.Error(), http.StatusInternalServerError)
-					return
+					return nil, "", http.StatusInternalServerError, err
 				}
 				uid, gid = uint32(u), uint32(g)
 				found = true
 				break
 			}
 			if !found {
-				http.Error(w, "unknown user: "+userPart, http.StatusBadRequest)
-				return
+				return nil, "", http.StatusBadRequest, errors.New("unknown user: " + userPart)
 			}
 		}
 		if groupPart != "" {
 			g, err := strconv.ParseUint(groupPart, 10, 32)
 			if err != nil {
-				http.Error(w, "invalid gid: "+groupPart, http.StatusBadRequest)
-				return
+				return nil, "", http.StatusBadRequest, errors.New("invalid gid: " + groupPart)
 			}
 			gid = uint32(g)
 		}
 		attr.Credential = &syscall.Credential{Uid: uid, Gid: gid}
 	}
 	cmd.SysProcAttr = attr
+	return cmd, displayCmd, http.StatusOK, nil
+}
+
+func (a *agent) handleExec(w http.ResponseWriter, r *http.Request) {
+	var req agentproto.ExecRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	cmd, _, status, err := a.buildCmd(req.Cmd, req.Args, req.Env, req.Cwd, req.User, false)
+	if err != nil {
+		http.Error(w, err.Error(), status)
+		return
+	}
 
 	outR, outW, err := os.Pipe()
 	if err != nil {
@@ -238,18 +268,7 @@ func (a *agent) handleExec(w http.ResponseWriter, r *http.Request) {
 	cmd.Stderr = errW
 
 	start := time.Now()
-	var waitCh chan unix.WaitStatus
-	if a.reaper != nil {
-		a.reaper.mu.Lock()
-		err = cmd.Start()
-		if err == nil {
-			waitCh = make(chan unix.WaitStatus, 1)
-			a.reaper.waiters[cmd.Process.Pid] = waitCh
-		}
-		a.reaper.mu.Unlock()
-	} else {
-		err = cmd.Start()
-	}
+	waitCh, err := a.startProcess(cmd)
 	_ = outW.Close()
 	_ = errW.Close()
 	if err != nil {
@@ -281,28 +300,12 @@ func (a *agent) handleExec(w http.ResponseWriter, r *http.Request) {
 		defer timer.Stop()
 	}
 
-	var exitCode int
-	if waitCh != nil {
-		ws := <-waitCh
-		_ = cmd.Process.Release()
-		exitCode = ws.ExitStatus()
-		if ws.Signaled() {
-			exitCode = 128 + int(ws.Signal())
-		}
-	} else if waitErr := cmd.Wait(); waitErr != nil {
-		var exitErr *exec.ExitError
-		if !errors.As(waitErr, &exitErr) {
-			wg.Wait()
-			http.Error(w, waitErr.Error(), http.StatusInternalServerError)
-			return
-		}
-		ws := exitErr.Sys().(syscall.WaitStatus)
-		exitCode = ws.ExitStatus()
-		if ws.Signaled() {
-			exitCode = 128 + int(ws.Signal())
-		}
-	}
+	exitCode, waitErr := waitProcess(cmd, waitCh)
 	wg.Wait()
+	if waitErr != nil {
+		http.Error(w, waitErr.Error(), http.StatusInternalServerError)
+		return
+	}
 
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(agentproto.ExecResponse{
@@ -353,7 +356,7 @@ func (a *agent) handleMetrics(w http.ResponseWriter, _ *http.Request) {
 		return
 	}
 	var memTotal, memAvail, memCached, memBuffers int64
-	for _, line := range strings.Split(string(memRaw), "\n") {
+	for line := range strings.SplitSeq(string(memRaw), "\n") {
 		f := strings.Fields(line)
 		if len(f) < 2 {
 			continue
@@ -384,7 +387,7 @@ func (a *agent) handleMetrics(w http.ResponseWriter, _ *http.Request) {
 
 	var oomKills uint64
 	if evRaw, err := os.ReadFile(filepath.Join(a.cgroupWorkload, "memory.events")); err == nil {
-		for _, line := range strings.Split(string(evRaw), "\n") {
+		for line := range strings.SplitSeq(string(evRaw), "\n") {
 			f := strings.Fields(line)
 			if len(f) >= 2 && f[0] == "oom_kill" {
 				oomKills, _ = strconv.ParseUint(f[1], 10, 64)
@@ -408,7 +411,7 @@ func (a *agent) handleMetrics(w http.ResponseWriter, _ *http.Request) {
 
 func (a *agent) handleShutdown(w http.ResponseWriter, _ *http.Request) {
 	if raw, err := os.ReadFile(filepath.Join(a.cgroupWorkload, "cgroup.procs")); err == nil {
-		for _, line := range strings.Fields(string(raw)) {
+		for line := range strings.FieldsSeq(string(raw)) {
 			if pid, err := strconv.Atoi(line); err == nil && pid > 1 {
 				_ = unix.Kill(pid, unix.SIGTERM)
 			}

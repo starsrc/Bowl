@@ -26,6 +26,7 @@ import (
 	"github.com/starsrc/bowl/internal/objectstore"
 	"github.com/starsrc/bowl/internal/sandbox"
 	sbnet "github.com/starsrc/bowl/internal/sandbox/net"
+	"github.com/starsrc/bowl/internal/sandbox/sshgw"
 	"github.com/starsrc/bowl/internal/vfs"
 	"github.com/starsrc/bowl/internal/volume"
 	"github.com/starsrc/bowl/pkg/obs"
@@ -45,11 +46,14 @@ type serverGroup struct {
 	adminAddr   string
 	adminServer *http.Server
 
+	sshAddr   string
+	sshServer *sshgw.Server
+
 	errCh chan error
 	wg    sync.WaitGroup
 }
 
-func startServers(cfg config.Config, handler http.Handler, adminHandler http.Handler, logger *slog.Logger) (*serverGroup, error) {
+func startServers(cfg config.Config, handler http.Handler, adminHandler http.Handler, sshServer *sshgw.Server, logger *slog.Logger) (*serverGroup, error) {
 	errorLog := slog.NewLogLogger(logger.Handler(), slog.LevelError)
 	sg := &serverGroup{
 		controlServer: &http.Server{
@@ -58,12 +62,12 @@ func startServers(cfg config.Config, handler http.Handler, adminHandler http.Han
 			IdleTimeout:       cfg.Server.IdleTimeout,
 			ErrorLog:          errorLog,
 		},
-		errCh: make(chan error, 3),
+		errCh: make(chan error, 4),
 	}
 
-	var unixLn, tcpLn, adminLn net.Listener
+	var unixLn, tcpLn, adminLn, sshLn net.Listener
 	cleanup := func() {
-		for _, ln := range []net.Listener{adminLn, tcpLn, unixLn} {
+		for _, ln := range []net.Listener{sshLn, adminLn, tcpLn, unixLn} {
 			if ln != nil {
 				_ = ln.Close()
 			}
@@ -146,6 +150,17 @@ func startServers(cfg config.Config, handler http.Handler, adminHandler http.Han
 		}
 	}
 
+	if sshServer != nil && cfg.Sandbox.SSH.ListenAddr != "" {
+		ln, err := net.Listen("tcp", cfg.Sandbox.SSH.ListenAddr)
+		if err != nil {
+			cleanup()
+			return nil, fmt.Errorf("bowld: listen ssh %s: %w", cfg.Sandbox.SSH.ListenAddr, err)
+		}
+		sshLn = ln
+		sg.sshAddr = ln.Addr().String()
+		sg.sshServer = sshServer
+	}
+
 	serve := func(srv *http.Server, ln net.Listener, label string) {
 		sg.wg.Go(func() {
 			if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -162,6 +177,13 @@ func startServers(cfg config.Config, handler http.Handler, adminHandler http.Han
 	if adminLn != nil {
 		serve(sg.adminServer, adminLn, "admin")
 	}
+	if sshLn != nil {
+		sg.wg.Go(func() {
+			if err := sg.sshServer.Serve(sshLn); err != nil && !errors.Is(err, sshgw.ErrServerClosed) {
+				sg.errCh <- fmt.Errorf("bowld: ssh server error: %w", err)
+			}
+		})
+	}
 	return sg, nil
 }
 
@@ -172,6 +194,11 @@ func (sg *serverGroup) shutdown(ctx context.Context) error {
 	}
 	if sg.adminServer != nil {
 		if err := sg.adminServer.Shutdown(ctx); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if sg.sshServer != nil {
+		if err := sg.sshServer.Shutdown(ctx); err != nil {
 			errs = append(errs, err)
 		}
 	}
@@ -383,7 +410,19 @@ func run(ctx context.Context, cfg config.Config) (retErr error) {
 		adminHandler = newAdminHandler(reg, fr)
 	}
 
-	servers, err := startServers(cfg, svc.Handler(), adminHandler, logger)
+	var sshServer *sshgw.Server
+	if cfg.Sandbox.SSH.ListenAddr != "" {
+		sshServer, err = sshgw.New(sshgw.Options{
+			Backend:     sbStore,
+			HostKeyPath: cfg.Sandbox.SSH.HostKeyPath,
+			Logger:      logger,
+		})
+		if err != nil {
+			return fmt.Errorf("bowld: init ssh gateway: %w", err)
+		}
+	}
+
+	servers, err := startServers(cfg, svc.Handler(), adminHandler, sshServer, logger)
 	if err != nil {
 		return err
 	}
@@ -400,6 +439,7 @@ func run(ctx context.Context, cfg config.Config) (retErr error) {
 		"unix", servers.unixPath,
 		"tcp", servers.tcpAddr,
 		"admin", servers.adminAddr,
+		"ssh", servers.sshAddr,
 		"flight_recorder", fr != nil,
 	)
 
@@ -473,6 +513,8 @@ func runMain(args []string, lookupEnv func(string) (string, bool), searchPaths [
 	fs.DurationVar(&flagCfg.Sandbox.DefaultIdleTimeout, "sandbox-default-idle-timeout", defaults.Sandbox.DefaultIdleTimeout, "Default sandbox idle auto-stop timeout (0s disables)")
 	fs.DurationVar(&flagCfg.Sandbox.MaxTTL, "sandbox-max-ttl", defaults.Sandbox.MaxTTL, "Maximum sandbox TTL (0s means unlimited)")
 	fs.DurationVar(&flagCfg.Sandbox.BuildTimeout, "sandbox-build-timeout", defaults.Sandbox.BuildTimeout, "Timeout for Firecracker env/layer build execution")
+	fs.StringVar(&flagCfg.Sandbox.SSH.ListenAddr, "sandbox-ssh-listen-addr", defaults.Sandbox.SSH.ListenAddr, "Optional SSH gateway TCP listen address (e.g. :2222)")
+	fs.StringVar(&flagCfg.Sandbox.SSH.HostKeyPath, "sandbox-ssh-host-key-path", defaults.Sandbox.SSH.HostKeyPath, "Path to persistent SSH gateway Ed25519 host key (default: <data-dir>/ssh_host_ed25519_key)")
 
 	fs.StringVar(&flagCfg.Logging.Level, "log-level", defaults.Logging.Level, "Log level: debug, info, warn, or error")
 	fs.StringVar(&flagCfg.Logging.Format, "log-format", defaults.Logging.Format, "Log format: json or text")
@@ -566,6 +608,10 @@ func runMain(args []string, lookupEnv func(string) (string, bool), searchPaths [
 			cfg.Sandbox.MaxTTL = flagCfg.Sandbox.MaxTTL
 		case "sandbox-build-timeout":
 			cfg.Sandbox.BuildTimeout = flagCfg.Sandbox.BuildTimeout
+		case "sandbox-ssh-listen-addr":
+			cfg.Sandbox.SSH.ListenAddr = flagCfg.Sandbox.SSH.ListenAddr
+		case "sandbox-ssh-host-key-path":
+			cfg.Sandbox.SSH.HostKeyPath = flagCfg.Sandbox.SSH.HostKeyPath
 		case "log-level":
 			cfg.Logging.Level = flagCfg.Logging.Level
 		case "log-format":
@@ -581,7 +627,7 @@ func runMain(args []string, lookupEnv func(string) (string, bool), searchPaths [
 		}
 	})
 
-	if (cfg.ObjectStore.DataDir == "" || cfg.Layer.CacheDir == "" || cfg.Sandbox.StateDir == "") && cfg.DataDir == "" {
+	if (cfg.ObjectStore.DataDir == "" || cfg.Layer.CacheDir == "" || cfg.Sandbox.StateDir == "" || (cfg.Sandbox.SSH.ListenAddr != "" && cfg.Sandbox.SSH.HostKeyPath == "")) && cfg.DataDir == "" {
 		fmt.Fprintln(stderr, "bowld: --data-dir must not be empty")
 		return 2
 	}
@@ -613,6 +659,9 @@ func runMain(args []string, lookupEnv func(string) (string, bool), searchPaths [
 	}
 	if cfg.Sandbox.StateDir == "" {
 		cfg.Sandbox.StateDir = filepath.Join(cfg.DataDir, "sandboxes")
+	}
+	if cfg.Sandbox.SSH.ListenAddr != "" && cfg.Sandbox.SSH.HostKeyPath == "" {
+		cfg.Sandbox.SSH.HostKeyPath = filepath.Join(cfg.DataDir, "ssh_host_ed25519_key")
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)

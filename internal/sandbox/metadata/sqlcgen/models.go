@@ -22,4 +22,13 @@ type SandboxInstance struct {
 	HostIp          string
 	TtlNs           int64
 	IdleTimeoutNs   int64
+	AccessToken     string
+}
+
+type SandboxSshKey struct {
+	ID          string
+	SandboxID   string
+	Fingerprint string
+	PublicKey   string
+	CreatedAtNs int64
 }

@@ -81,6 +81,7 @@ server:
 		"--sandbox-default-idle-timeout", "10m",
 		"--sandbox-max-ttl", "2h",
 		"--sandbox-build-timeout", "15m",
+		"--sandbox-ssh-listen-addr", "127.0.0.1:2222",
 	}, lookup, nil, &stdout, &stderr, func(_ context.Context, cfg config.Config) error {
 		sbCfg = cfg
 		return nil
@@ -92,7 +93,9 @@ server:
 		sbCfg.Sandbox.DefaultMemoryMB != 1024 ||
 		sbCfg.Sandbox.DefaultIdleTimeout != 10*time.Minute ||
 		sbCfg.Sandbox.MaxTTL != 2*time.Hour ||
-		sbCfg.Sandbox.BuildTimeout != 15*time.Minute {
+		sbCfg.Sandbox.BuildTimeout != 15*time.Minute ||
+		sbCfg.Sandbox.SSH.ListenAddr != "127.0.0.1:2222" ||
+		sbCfg.Sandbox.SSH.HostKeyPath != filepath.Join(config.DefaultDataDir, "ssh_host_ed25519_key") {
 		t.Fatalf("sandbox flags: code=%d cfg=%+v stderr=%q", code, sbCfg.Sandbox, stderr.String())
 	}
 }
@@ -210,7 +213,7 @@ func TestStartServersControlUDSAndTCP(t *testing.T) {
 	cfg.UnixSocket = sockPath
 	cfg.ListenAddr = "127.0.0.1:0"
 
-	sg, err := startServers(cfg, healthMux, nil, slog.New(slog.DiscardHandler))
+	sg, err := startServers(cfg, healthMux, nil, nil, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatalf("startServers: %v", err)
 	}
@@ -268,7 +271,7 @@ func TestStartServersAdminEndpoints(t *testing.T) {
 	cfg.ListenAddr = "127.0.0.1:0"
 	cfg.Observability.AdminAddr = "127.0.0.1:0"
 
-	sg, err := startServers(cfg, http.NewServeMux(), newAdminHandler(reg, fr), slog.New(slog.DiscardHandler))
+	sg, err := startServers(cfg, http.NewServeMux(), newAdminHandler(reg, fr), nil, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatalf("startServers: %v", err)
 	}

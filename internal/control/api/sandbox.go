@@ -49,9 +49,21 @@ type SandboxInfo struct {
 	Metadata        map[string]string    `json:"metadata,omitempty"`
 	Network         SandboxNetworkPolicy `json:"network"`
 	HostIP          string               `json:"host_ip,omitempty"`
+	AccessToken     string               `json:"access_token,omitempty"`
 	CreatedAt       time.Time            `json:"created_at"`
 	LastActiveAt    time.Time            `json:"last_active_at,omitzero"`
 	ExpiresAt       time.Time            `json:"expires_at,omitzero"`
+}
+
+type AddSandboxSSHKeyRequest struct {
+	PublicKey string `json:"public_key"`
+}
+
+type SandboxSSHKeyInfo struct {
+	ID          string    `json:"id"`
+	Fingerprint string    `json:"fingerprint"`
+	PublicKey   string    `json:"public_key"`
+	CreatedAt   time.Time `json:"created_at"`
 }
 
 type ExecSandboxRequest struct {

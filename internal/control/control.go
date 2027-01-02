@@ -219,6 +219,9 @@ func (s *Service) Handler() http.Handler {
 		mux.HandleFunc("POST /v1/sandboxes/{id}/pty", s.handleCreatePTY)
 		mux.HandleFunc("GET /v1/sandboxes/{id}/pty/{pid}/ws", s.handlePTYWS)
 		mux.HandleFunc("POST /v1/sandboxes/{id}/pty/{pid}/resize", s.handleResizePTY)
+		mux.HandleFunc("POST /v1/sandboxes/{id}/ssh-keys", s.handleAddSandboxSSHKey)
+		mux.HandleFunc("GET /v1/sandboxes/{id}/ssh-keys", s.handleListSandboxSSHKeys)
+		mux.HandleFunc("DELETE /v1/sandboxes/{id}/ssh-keys/{key_id}", s.handleDeleteSandboxSSHKey)
 		mux.HandleFunc("GET /v1/sandboxes/{id}/metrics", s.handleSandboxMetrics)
 	}
 

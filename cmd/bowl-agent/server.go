@@ -80,6 +80,9 @@ func (a *agent) handler() http.Handler {
 	mux.HandleFunc("POST /pty/{pid}/resize", a.handleResizePTY)
 	mux.HandleFunc("GET /metrics", a.handleMetrics)
 	mux.HandleFunc("POST /shutdown", a.handleShutdown)
+	mux.HandleFunc("POST /ssh/session", a.handleSSHSession)
+	mux.HandleFunc("POST /ssh/sftp", a.handleSSHSFTP)
+	mux.HandleFunc("POST /ssh/dial", a.handleSSHDial)
 	return mux
 }
 
@@ -194,47 +197,12 @@ func (a *agent) buildCmd(cmdStr string, args []string, env map[string]string, cw
 	if userSpec == "" {
 		userSpec = defUser
 	}
-	if userSpec != "" {
-		userPart, groupPart, _ := strings.Cut(userSpec, ":")
-		var uid, gid uint32
-		if u, err := strconv.ParseUint(userPart, 10, 32); err == nil {
-			uid = uint32(u)
-			gid = uid
-		} else {
-			raw, err := os.ReadFile(filepath.Join(a.buildRoot, "/etc/passwd"))
-			if err != nil {
-				return nil, "", http.StatusInternalServerError, err
-			}
-			found := false
-			for line := range strings.SplitSeq(string(raw), "\n") {
-				parts := strings.Split(line, ":")
-				if len(parts) < 4 || parts[0] != userPart {
-					continue
-				}
-				u, err := strconv.ParseUint(parts[2], 10, 32)
-				if err != nil {
-					return nil, "", http.StatusInternalServerError, err
-				}
-				g, err := strconv.ParseUint(parts[3], 10, 32)
-				if err != nil {
-					return nil, "", http.StatusInternalServerError, err
-				}
-				uid, gid = uint32(u), uint32(g)
-				found = true
-				break
-			}
-			if !found {
-				return nil, "", http.StatusBadRequest, errors.New("unknown user: " + userPart)
-			}
-		}
-		if groupPart != "" {
-			g, err := strconv.ParseUint(groupPart, 10, 32)
-			if err != nil {
-				return nil, "", http.StatusBadRequest, errors.New("invalid gid: " + groupPart)
-			}
-			gid = uint32(g)
-		}
-		attr.Credential = &syscall.Credential{Uid: uid, Gid: gid}
+	ident, status, err := a.resolveUser(userSpec)
+	if err != nil {
+		return nil, "", status, err
+	}
+	if ident.set {
+		attr.Credential = &syscall.Credential{Uid: ident.uid, Gid: ident.gid}
 	}
 	cmd.SysProcAttr = attr
 	return cmd, displayCmd, http.StatusOK, nil
@@ -280,17 +248,14 @@ func (a *agent) handleExec(w http.ResponseWriter, r *http.Request) {
 
 	var stdout, stderr bytes.Buffer
 	var wg sync.WaitGroup
-	wg.Add(2)
-	go func() {
-		defer wg.Done()
+	wg.Go(func() {
 		defer outR.Close()
 		_, _ = io.Copy(&stdout, outR)
-	}()
-	go func() {
-		defer wg.Done()
+	})
+	wg.Go(func() {
 		defer errR.Close()
 		_, _ = io.Copy(&stderr, errR)
-	}()
+	})
 
 	if req.TimeoutSec > 0 {
 		pid := cmd.Process.Pid

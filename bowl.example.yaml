@@ -48,6 +48,9 @@ sandbox:
       - "100.64.0.0/10"
     dns_upstreams: []
     manage_docker_fwd: true
+  ssh:
+    listen_addr: ""
+    host_key_path: ""
 
 logging:
   level: "info"

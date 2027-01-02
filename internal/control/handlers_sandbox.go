@@ -292,6 +292,41 @@ func (s *Service) handleResizePTY(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+func (s *Service) handleAddSandboxSSHKey(w http.ResponseWriter, r *http.Request) {
+	var req api.AddSandboxSSHKeyRequest
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeError(w, err)
+		return
+	}
+	key, err := s.sandboxes.AddSSHKey(r.Context(), r.PathValue("id"), req.PublicKey)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, api.SandboxSSHKeyInfo(key))
+}
+
+func (s *Service) handleListSandboxSSHKeys(w http.ResponseWriter, r *http.Request) {
+	keys, err := s.sandboxes.ListSSHKeys(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	out := make([]api.SandboxSSHKeyInfo, len(keys))
+	for i, k := range keys {
+		out[i] = api.SandboxSSHKeyInfo(k)
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Service) handleDeleteSandboxSSHKey(w http.ResponseWriter, r *http.Request) {
+	if err := s.sandboxes.DeleteSSHKey(r.Context(), r.PathValue("id"), r.PathValue("key_id")); err != nil {
+		writeError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
 func parsePIDParam(r *http.Request) (int, error) {
 	raw := r.PathValue("pid")
 	pid, err := strconv.Atoi(raw)
@@ -337,7 +372,6 @@ func streamCommandEvents(w http.ResponseWriter, r *http.Request, run func(func(a
 		writeError(w, err)
 	}
 }
-
 func (s *Service) handleSandboxMetrics(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	var start, end time.Time
@@ -402,6 +436,7 @@ func sandboxToAPI(sb sandbox.Sandbox) api.SandboxInfo {
 		Metadata:        sb.Spec.Metadata,
 		Network:         api.SandboxNetworkPolicy(sb.Network),
 		HostIP:          sb.HostIP,
+		AccessToken:     sb.AccessToken,
 		CreatedAt:       sb.CreatedAt,
 		LastActiveAt:    sb.LastActiveAt,
 		ExpiresAt:       sb.ExpiresAt,

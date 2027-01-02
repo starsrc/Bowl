@@ -493,6 +493,39 @@ func (a *app) newSandboxCmd() *cobra.Command {
 		},
 	)
 
+	var snapshotReq api.SnapshotSandboxRequest
+	snapshotCmd := &cobra.Command{
+		Use:   "snapshot <id>",
+		Short: "Capture a sandbox snapshot and publish it as an immutable environment version",
+		Args:  cobra.ExactArgs(1),
+		RunE: a.exec(func(cmd *cobra.Command, args []string, c *client.Client) error {
+			ver, err := c.SnapshotSandbox(cmd.Context(), args[0], snapshotReq)
+			if err != nil {
+				return err
+			}
+			return a.printEnvVersion(ver)
+		}),
+	}
+	snapshotCmd.Flags().StringVar(&snapshotReq.EnvName, "env", "", "Target environment name (defaults to sandbox env)")
+	snapshotCmd.Flags().StringVar(&snapshotReq.EnvVersion, "version", "", "Target environment version (defaults to snap-<id>)")
+
+	rollbackCmd := &cobra.Command{
+		Use:   "rollback <id> <env[:version]>",
+		Short: "Reset a sandbox in-place to a target environment golden snapshot",
+		Args:  cobra.ExactArgs(2),
+		RunE: a.exec(func(cmd *cobra.Command, args []string, c *client.Client) error {
+			envName, envVersion, _ := strings.Cut(args[1], ":")
+			sb, err := c.RollbackSandbox(cmd.Context(), args[0], api.RollbackSandboxRequest{
+				EnvName:    envName,
+				EnvVersion: envVersion,
+			})
+			if err != nil {
+				return err
+			}
+			return a.printSandbox(sb)
+		}),
+	}
+
 	cmd.AddCommand(
 		createCmd,
 		lsCmd,
@@ -533,6 +566,8 @@ func (a *app) newSandboxCmd() *cobra.Command {
 				return a.printSandbox(sb)
 			}),
 		},
+		snapshotCmd,
+		rollbackCmd,
 		&cobra.Command{
 			Use:     "rm <id>",
 			Aliases: []string{"remove", "delete"},

@@ -26,6 +26,16 @@ type SandboxLifecyclePolicy struct {
 	AutoResume bool   `json:"auto_resume,omitempty"`
 }
 
+type SnapshotSandboxRequest struct {
+	EnvName    string `json:"env_name,omitempty"`
+	EnvVersion string `json:"env_version,omitempty"`
+}
+
+type RollbackSandboxRequest struct {
+	EnvName    string `json:"env_name,omitempty"`
+	EnvVersion string `json:"env_version,omitempty"`
+}
+
 type CreateSandboxRequest struct {
 	EnvName         string                  `json:"env_name"`
 	EnvVersion      string                  `json:"env_version,omitempty"`

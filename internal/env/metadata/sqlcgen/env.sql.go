@@ -268,6 +268,62 @@ func (q *Queries) GetVersion(ctx context.Context, arg GetVersionParams) (EnvVers
 	return i, err
 }
 
+const getVersionForShare = `-- name: GetVersionForShare :one
+SELECT env_name, version, envfile, envfile_hash,
+       artifact_digests, blob_digests, runtime_json, detected_abi,
+       disk_size_bytes, inode_count, ext4_meta_extents, created_at_ns,
+       os, arch, vcpu, memory_mb, kernel_id,
+       vmstate_extents, vmstate_bytes, mem_extents, mem_size_bytes, mem_stored_bytes,
+       disk_delta_extents, disk_delta_bytes
+FROM env.versions
+WHERE env_name = $1 AND version = $2 AND os = $3 AND arch = $4
+FOR SHARE
+`
+
+type GetVersionForShareParams struct {
+	EnvName string
+	Version string
+	Os      string
+	Arch    string
+}
+
+func (q *Queries) GetVersionForShare(ctx context.Context, arg GetVersionForShareParams) (EnvVersion, error) {
+	row := q.db.QueryRow(ctx, getVersionForShare,
+		arg.EnvName,
+		arg.Version,
+		arg.Os,
+		arg.Arch,
+	)
+	var i EnvVersion
+	err := row.Scan(
+		&i.EnvName,
+		&i.Version,
+		&i.Envfile,
+		&i.EnvfileHash,
+		&i.ArtifactDigests,
+		&i.BlobDigests,
+		&i.RuntimeJson,
+		&i.DetectedAbi,
+		&i.DiskSizeBytes,
+		&i.InodeCount,
+		&i.Ext4MetaExtents,
+		&i.CreatedAtNs,
+		&i.Os,
+		&i.Arch,
+		&i.Vcpu,
+		&i.MemoryMb,
+		&i.KernelID,
+		&i.VmstateExtents,
+		&i.VmstateBytes,
+		&i.MemExtents,
+		&i.MemSizeBytes,
+		&i.MemStoredBytes,
+		&i.DiskDeltaExtents,
+		&i.DiskDeltaBytes,
+	)
+	return i, err
+}
+
 const incObjectRefs = `-- name: IncObjectRefs :exec
 WITH input AS (
     SELECT k AS object_key, COUNT(*)::BIGINT AS delta

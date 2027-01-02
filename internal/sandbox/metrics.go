@@ -97,7 +97,10 @@ func (s *Store) metricsLoop(ctx context.Context) {
 		case <-ticker.C:
 			s.mu.RLock()
 			handles := make([]*sandboxHandle, 0, len(s.active))
-			for _, h := range s.active {
+			for id, h := range s.active {
+				if _, transitioning := s.transitions[id]; transitioning {
+					continue
+				}
 				handles = append(handles, h)
 			}
 			s.mu.RUnlock()

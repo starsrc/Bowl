@@ -471,6 +471,19 @@ func TestSandboxCommands(t *testing.T) {
 	mux.HandleFunc("POST /v1/sandboxes/{id}/resume", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSONResp(w, http.StatusOK, sample)
 	})
+	mux.HandleFunc("POST /v1/sandboxes/{id}/snapshot", func(w http.ResponseWriter, r *http.Request) {
+		var req api.SnapshotSandboxRequest
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		writeJSONResp(w, http.StatusCreated, api.EnvVersionInfo{EnvName: req.EnvName, Version: req.EnvVersion, OS: "linux", Arch: "amd64", CreatedAt: now})
+	})
+	mux.HandleFunc("POST /v1/sandboxes/{id}/rollback", func(w http.ResponseWriter, r *http.Request) {
+		var req api.RollbackSandboxRequest
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		rb := sample
+		rb.EnvName = req.EnvName
+		rb.EnvVersion = req.EnvVersion
+		writeJSONResp(w, http.StatusOK, rb)
+	})
 	mux.HandleFunc("DELETE /v1/sandboxes/{id}", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
 
 	srv := httptest.NewServer(mux)
@@ -484,6 +497,8 @@ func TestSandboxCommands(t *testing.T) {
 		{"sandbox", "get", "sb-1"},
 		{"sandbox", "pause", "sb-1"},
 		{"sandbox", "resume", "sb-1"},
+		{"sandbox", "snapshot", "sb-1", "--env", "py-agent", "--version", "v2"},
+		{"sandbox", "rollback", "sb-1", "py-agent:v1"},
 		{"sandbox", "network", "sb-1", "--allow-internet=false", "--allow-out", "api.github.com:443:tcp"},
 		{"sandbox", "ssh-key", "add", "sb-1", "ssh-ed25519 AAAA"},
 		{"sandbox", "ssh-key", "ls", "sb-1"},

@@ -11,6 +11,7 @@ import (
 	"slices"
 	"sort"
 
+	"github.com/starsrc/bowl/internal/env/ext4meta"
 	"github.com/starsrc/bowl/internal/layer"
 	"github.com/starsrc/bowl/internal/objectstore"
 )
@@ -47,6 +48,15 @@ type SnapshotResult struct {
 
 type SnapshotCapturer interface {
 	Capture(ctx context.Context, req SnapshotRequest) (SnapshotResult, error)
+}
+
+type PublishSnapshotRequest struct {
+	SourceEnvName    string
+	SourceEnvVersion string
+	Platform         layer.Platform
+	TargetEnvName    string
+	TargetVersion    string
+	Snapshot         SnapshotResult
 }
 
 type SnapshotExtent struct {
@@ -313,6 +323,59 @@ func mapDiskDeltaRuns(ranges []DiskDeltaRange, rawExtents []objectstore.Extent, 
 		return nil, fmt.Errorf("%w: disk delta stream has trailing bytes", ErrIntegrityMismatch)
 	}
 	return out, nil
+}
+
+func mergeDiskDeltaRuns(base, overlay []DiskDeltaRun) []DiskDeltaRun {
+	out := make([]DiskDeltaRun, 0, len(base)+len(overlay))
+	i, j := 0, 0
+	var bOff uint64
+	for i < len(base) && j < len(overlay) {
+		bStart := base[i].StartLBA + bOff
+		bEnd := base[i].StartLBA + base[i].BlockCount
+		o := overlay[j]
+		oStart, oEnd := o.StartLBA, o.StartLBA+o.BlockCount
+
+		if bEnd <= oStart {
+			out = append(out, sliceDiskDeltaRun(base[i], bOff, bEnd-bStart))
+			i++
+			bOff = 0
+			continue
+		}
+		if oEnd <= bStart {
+			out = append(out, o)
+			j++
+			continue
+		}
+		if bStart < oStart {
+			out = append(out, sliceDiskDeltaRun(base[i], bOff, oStart-bStart))
+		}
+		if bEnd <= oEnd {
+			i++
+			bOff = 0
+		} else {
+			out = append(out, o)
+			bOff = oEnd - base[i].StartLBA
+			j++
+		}
+	}
+	for ; i < len(base); i++ {
+		out = append(out, sliceDiskDeltaRun(base[i], bOff, base[i].BlockCount-bOff))
+		bOff = 0
+	}
+	return append(out, overlay[j:]...)
+}
+
+func sliceDiskDeltaRun(r DiskDeltaRun, skipBlocks, count uint64) DiskDeltaRun {
+	out := DiskDeltaRun{
+		StartLBA:   r.StartLBA + skipBlocks,
+		BlockCount: count,
+		Zeroed:     r.Zeroed,
+		Key:        r.Key,
+	}
+	if !r.Zeroed {
+		out.ObjectOffset = r.ObjectOffset + int64(skipBlocks)*int64(ext4meta.BlockSize)
+	}
+	return out
 }
 
 func unmarshalIntegrityJSON[T any](raw []byte, label string) (T, error) {

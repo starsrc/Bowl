@@ -212,6 +212,8 @@ func (s *Service) Handler() http.Handler {
 		mux.HandleFunc("DELETE /v1/sandboxes/{id}", s.handleDeleteSandbox)
 		mux.HandleFunc("POST /v1/sandboxes/{id}/pause", s.handlePauseSandbox)
 		mux.HandleFunc("POST /v1/sandboxes/{id}/resume", s.handleResumeSandbox)
+		mux.HandleFunc("POST /v1/sandboxes/{id}/snapshot", s.handleSnapshotSandbox)
+		mux.HandleFunc("POST /v1/sandboxes/{id}/rollback", s.handleRollbackSandbox)
 		mux.HandleFunc("PUT /v1/sandboxes/{id}/network", s.handleUpdateSandboxNetwork)
 		mux.HandleFunc("POST /v1/sandboxes/{id}/exec", s.handleExecSandbox)
 		mux.HandleFunc("POST /v1/sandboxes/{id}/commands", s.handleCommands)

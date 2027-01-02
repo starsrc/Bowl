@@ -71,7 +71,7 @@ func (s *Store) Pause(ctx context.Context, id string) (Sandbox, error) {
 	switch sb.State {
 	case StatePaused:
 		return sb, nil
-	case StatePausing, StateResuming:
+	case StatePausing, StateResuming, StateSnapshotting, StateRollingBack:
 		return Sandbox{}, ErrTransitioning
 	default:
 		return Sandbox{}, ErrNotRunning

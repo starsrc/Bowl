@@ -62,3 +62,30 @@ func TestGoldenSnapshotReadVMStateAndMemPage(t *testing.T) {
 		t.Fatalf("ReadMemPage(8192) = (ok=%v, err=%v)", ok, err)
 	}
 }
+
+func TestMergeDiskDeltaRuns(t *testing.T) {
+	base := []DiskDeltaRun{
+		{StartLBA: 10, BlockCount: 10, Key: "obj-a", ObjectOffset: 0},
+		{StartLBA: 25, BlockCount: 2, Key: "obj-b", ObjectOffset: 4096},
+	}
+	overlay := []DiskDeltaRun{
+		{StartLBA: 12, BlockCount: 3, Zeroed: true},
+		{StartLBA: 18, BlockCount: 8, Key: "obj-c", ObjectOffset: 0},
+	}
+	got := mergeDiskDeltaRuns(base, overlay)
+	want := []DiskDeltaRun{
+		{StartLBA: 10, BlockCount: 2, Key: "obj-a", ObjectOffset: 0},
+		{StartLBA: 12, BlockCount: 3, Zeroed: true},
+		{StartLBA: 15, BlockCount: 3, Key: "obj-a", ObjectOffset: 5 * 4096},
+		{StartLBA: 18, BlockCount: 8, Key: "obj-c", ObjectOffset: 0},
+		{StartLBA: 26, BlockCount: 1, Key: "obj-b", ObjectOffset: 2 * 4096},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("len(got) = %d, want %d: %+v", len(got), len(want), got)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("got[%d] = %+v, want %+v", i, got[i], want[i])
+		}
+	}
+}

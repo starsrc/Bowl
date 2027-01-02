@@ -24,6 +24,7 @@ func startFirecracker(string, string, *cgroupHandle, int) (*exec.Cmd, error) {
 	return nil, errLinuxRequired
 }
 
+func (*cgroupHandle) isolateVCPUs(int, int) error   { return nil }
 func (*cgroupHandle) memoryCurrent() (int64, error) { return 0, errLinuxRequired }
 func (*cgroupHandle) oomKilled() bool               { return false }
 func (*cgroupHandle) remove() error                 { return nil }

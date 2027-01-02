@@ -493,6 +493,9 @@ func (s *Store) Create(ctx context.Context, spec CreateSpec) (Sandbox, error) {
 	}); err != nil {
 		return Sandbox{}, err
 	}
+	if err := cg.isolateVCPUs(cmd.Process.Pid, spec.VCPU); err != nil {
+		return Sandbox{}, err
+	}
 
 	agentClient = agentproto.NewClient(vsockPath)
 	mergedEnv := make(map[string]string, len(envVer.Runtime.Env)+len(spec.Env)+1)

@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"net"
 	"net/http"
+	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -191,10 +193,37 @@ func TestParseMemoryEventsOOMKill(t *testing.T) {
 }
 
 func TestCgroupCPUMax(t *testing.T) {
-	if got := cgroupCPUMax(1); got != "300000 100000" {
-		t.Fatalf("vcpu=1: got %q, want %q", got, "300000 100000")
+	if got := cgroupCPUMax(1); got != "100000 100000" {
+		t.Fatalf("vcpu=1: got %q, want %q", got, "100000 100000")
 	}
-	if got := cgroupCPUMax(8); got != "1600000 100000" {
-		t.Fatalf("vcpu=8: got %q, want %q", got, "1600000 100000")
+	if got := cgroupCPUMax(8); got != "800000 100000" {
+		t.Fatalf("vcpu=8: got %q, want %q", got, "800000 100000")
+	}
+}
+
+func TestReadVCPUTIDs(t *testing.T) {
+	taskDir := t.TempDir()
+	for tid, comm := range map[string]string{
+		"100": "firecracker\n",
+		"101": "fc_api\n",
+		"102": "fc_vcpu 0\n",
+		"103": "fc_vcpu 1\n",
+		"104": "iou-wrk-100\n",
+	} {
+		dir := filepath.Join(taskDir, tid)
+		if err := os.Mkdir(dir, 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", tid, err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "comm"), []byte(comm), 0o644); err != nil {
+			t.Fatalf("write comm %s: %v", tid, err)
+		}
+	}
+
+	got, err := readVCPUTIDs(taskDir)
+	if err != nil {
+		t.Fatalf("readVCPUTIDs: %v", err)
+	}
+	if want := []string{"102", "103"}; !slices.Equal(got, want) {
+		t.Fatalf("got %v, want %v", got, want)
 	}
 }

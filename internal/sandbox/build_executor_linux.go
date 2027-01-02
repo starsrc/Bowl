@@ -191,6 +191,9 @@ func (e *BuildExecutor) runBuildVM(ctx context.Context, id, runDir, diffPath str
 	}); err != nil {
 		return err
 	}
+	if err := cg.isolateVCPUs(cmd.Process.Pid, e.opts.VCPU); err != nil {
+		return err
+	}
 
 	agentClient := agentproto.NewClient(vsockPath)
 	defer agentClient.Close()

@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	sbnet "github.com/starsrc/bowl/internal/sandbox/net"
 	"golang.org/x/sys/unix"
@@ -21,6 +22,7 @@ import (
 const (
 	cgroupRoot      = "/sys/fs/cgroup"
 	bowlCgroupSlice = "/sys/fs/cgroup/bowl.slice"
+	vcpuCgroupName  = "vcpu"
 )
 
 type cgroupHandle struct {
@@ -128,6 +130,50 @@ func startFirecracker(fcBin, apiSock string, cg *cgroupHandle, netnsFD int) (*ex
 	return cmd, nil
 }
 
+func (c *cgroupHandle) isolateVCPUs(pid, vcpu int) error {
+	taskDir := fmt.Sprintf("/proc/%d/task", pid)
+	deadline := time.Now().Add(time.Second)
+	var tids []string
+	for {
+		var err error
+		tids, err = readVCPUTIDs(taskDir)
+		if err != nil {
+			return fmt.Errorf("sandbox: scan vcpu threads: %w", err)
+		}
+		if len(tids) >= vcpu {
+			break
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("sandbox: found %d/%d fc_vcpu threads for pid %d", len(tids), vcpu, pid)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	vcpuPath := filepath.Join(c.path, vcpuCgroupName)
+	if err := os.Mkdir(vcpuPath, 0o755); err != nil {
+		return fmt.Errorf("sandbox: create vcpu cgroup: %w", err)
+	}
+	if err := os.WriteFile(filepath.Join(vcpuPath, "cgroup.type"), []byte("threaded"), 0o644); err != nil {
+		return fmt.Errorf("sandbox: set vcpu cgroup.type: %w", err)
+	}
+	if err := os.WriteFile(filepath.Join(c.path, "cgroup.subtree_control"), []byte("+cpu"), 0o644); err != nil {
+		return fmt.Errorf("sandbox: enable cpu subtree_control: %w", err)
+	}
+	if err := os.WriteFile(filepath.Join(vcpuPath, "cpu.max"), []byte(cgroupCPUMax(vcpu)), 0o644); err != nil {
+		return fmt.Errorf("sandbox: set vcpu cpu.max: %w", err)
+	}
+	threadsPath := filepath.Join(vcpuPath, "cgroup.threads")
+	for _, tid := range tids {
+		if err := os.WriteFile(threadsPath, []byte(tid), 0o644); err != nil {
+			return fmt.Errorf("sandbox: attach vcpu thread %s: %w", tid, err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(c.path, "cpu.max"), []byte(fmt.Sprintf("max %d", cpuQuotaPeriodMicro)), 0o644); err != nil {
+		return fmt.Errorf("sandbox: lift parent cpu.max: %w", err)
+	}
+	return nil
+}
+
 func (c *cgroupHandle) memoryCurrent() (int64, error) {
 	raw, err := os.ReadFile(filepath.Join(c.path, "memory.current"))
 	if err != nil {
@@ -145,6 +191,9 @@ func (c *cgroupHandle) oomKilled() bool {
 }
 
 func (c *cgroupHandle) remove() error {
+	if err := os.Remove(filepath.Join(c.path, vcpuCgroupName)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
 	if err := os.Remove(c.path); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}

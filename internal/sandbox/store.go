@@ -549,10 +549,14 @@ func (s *Store) Create(ctx context.Context, spec CreateSpec) (Sandbox, error) {
 		}
 	}
 
-	if err := newFirecrackerClient(apiSock).loadSnapshot(ctx, vmStatePath, uffdSockPath, metricsFIFOPath); err != nil {
+	fc := newFirecrackerClient(apiSock)
+	if err := fc.loadSnapshot(ctx, vmStatePath, uffdSockPath, metricsFIFOPath); err != nil {
 		return Sandbox{}, err
 	}
 	if err := cg.isolateVCPUs(cmd.Process.Pid, spec.VCPU); err != nil {
+		return Sandbox{}, err
+	}
+	if err := fc.resumeVM(ctx); err != nil {
 		return Sandbox{}, err
 	}
 
@@ -587,8 +591,11 @@ func (s *Store) Create(ctx context.Context, spec CreateSpec) (Sandbox, error) {
 	initTicker := time.NewTicker(20 * time.Millisecond)
 	defer initTicker.Stop()
 	for {
+		attemptCtx, attemptCancel := context.WithTimeout(ctx, time.Second)
 		initReq.UnixTimeNano = time.Now().UnixNano()
-		if err := agentClient.Init(ctx, initReq); err == nil {
+		err := agentClient.Init(attemptCtx, initReq)
+		attemptCancel()
+		if err == nil {
 			break
 		}
 		select {

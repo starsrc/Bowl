@@ -105,24 +105,33 @@ func (l *vsockListener) Accept() (net.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	var nfd int
-	var sa unix.Sockaddr
-	var acceptErr error
-	if err := rc.Read(func(fd uintptr) bool {
-		nfd, sa, acceptErr = unix.Accept4(int(fd), unix.SOCK_NONBLOCK|unix.SOCK_CLOEXEC)
-		return acceptErr != unix.EAGAIN && acceptErr != unix.EWOULDBLOCK
-	}); err != nil {
-		return nil, err
+	for {
+		var nfd int
+		var sa unix.Sockaddr
+		var acceptErr error
+		if err := rc.Read(func(fd uintptr) bool {
+			nfd, sa, acceptErr = unix.Accept4(int(fd), unix.SOCK_NONBLOCK|unix.SOCK_CLOEXEC)
+			return acceptErr != unix.EAGAIN && acceptErr != unix.EWOULDBLOCK
+		}); err != nil {
+			return nil, &net.OpError{Op: "accept", Net: "vsock", Addr: l.addr, Err: err}
+		}
+		if acceptErr != nil {
+			if errors.Is(acceptErr, unix.ECONNABORTED) || errors.Is(acceptErr, unix.ECONNRESET) || errors.Is(acceptErr, unix.EPROTO) || errors.Is(acceptErr, unix.EINTR) {
+				continue
+			}
+			return nil, &net.OpError{Op: "accept", Net: "vsock", Addr: l.addr, Err: acceptErr}
+		}
+		svm := sa.(*unix.SockaddrVM)
+		if svm.CID != unix.VMADDR_CID_HOST {
+			_ = unix.Close(nfd)
+			continue
+		}
+		return &vsockConn{
+			File:   os.NewFile(uintptr(nfd), "vsock-conn"),
+			local:  l.addr,
+			remote: vsockAddr{cid: svm.CID, port: svm.Port},
+		}, nil
 	}
-	if acceptErr != nil {
-		return nil, acceptErr
-	}
-	svm := sa.(*unix.SockaddrVM)
-	return &vsockConn{
-		File:   os.NewFile(uintptr(nfd), "vsock-conn"),
-		local:  l.addr,
-		remote: vsockAddr{cid: svm.CID, port: svm.Port},
-	}, nil
 }
 
 func (l *vsockListener) Close() error   { return l.file.Close() }

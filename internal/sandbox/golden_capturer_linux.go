@@ -116,7 +116,7 @@ func (c *GoldenCapturer) Capture(ctx context.Context, req env.SnapshotRequest) (
 	fc := newFirecrackerClient(apiSock)
 	if err := fc.configureAndStart(capCtx, firecrackerConfig{
 		KernelImagePath: c.opts.KernelImagePath,
-		BootArgs:        "console=ttyS0 reboot=k panic=1 pci=off root=/dev/vda rw init=" + env.SystemAgentBinPath,
+		BootArgs:        "console=ttyS0 reboot=k panic=1 pci=off random.trust_cpu=on root=/dev/vda rw init=" + env.SystemAgentBinPath,
 		RootfsPath:      "rootfs",
 		VsockUDSPath:    "vsock.sock",
 		VCPU:            req.VCPU,

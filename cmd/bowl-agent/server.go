@@ -28,6 +28,7 @@ type childReaper struct {
 
 type agent struct {
 	mu               sync.Mutex
+	initMu           sync.Mutex
 	defaultEnv       map[string]string
 	defaultWorkdir   string
 	defaultUser      string
@@ -37,6 +38,7 @@ type agent struct {
 	procMeminfoPath  string
 	cgroupWorkload   string
 	resolvConfPath   string
+	hostsPath        string
 	buildRoot        string
 	writeResolvConf  func(string) error
 	onShutdown       func() error
@@ -58,6 +60,7 @@ func newAgent() *agent {
 		procMeminfoPath:  "/proc/meminfo",
 		cgroupWorkload:   "/sys/fs/cgroup/workload",
 		resolvConfPath:   "/etc/resolv.conf",
+		hostsPath:        "/etc/hosts",
 		workloadCgroupFD: -1,
 		setClock:         platformSetClock,
 		setHostname:      platformSetHostname,
@@ -94,10 +97,28 @@ func (a *agent) handleInit(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
+	a.initMu.Lock()
+	defer a.initMu.Unlock()
+	if r.Context().Err() != nil {
+		return
+	}
+
 	if req.SandboxID != "" {
 		if err := a.setHostname(req.SandboxID); err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
+		}
+		if a.buildRoot == "" {
+			tmp := a.hostsPath + ".tmp"
+			content := "127.0.0.1 localhost " + req.SandboxID + "\n"
+			if err := os.WriteFile(tmp, []byte(content), 0o644); err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+			if err := os.Rename(tmp, a.hostsPath); err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
 		}
 	}
 	if req.UnixTimeNano > 0 {

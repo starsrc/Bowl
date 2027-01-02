@@ -99,9 +99,12 @@ func (c *firecrackerClient) configureAndStart(ctx context.Context, cfg firecrack
 	if cfg.NetIface.IfaceID != "" {
 		steps = append(steps, step{"/network-interfaces/" + cfg.NetIface.IfaceID, cfg.NetIface})
 	}
-	steps = append(steps, step{"/actions", struct {
-		ActionType string `json:"action_type"`
-	}{"InstanceStart"}})
+	steps = append(steps,
+		step{"/entropy", struct{}{}},
+		step{"/actions", struct {
+			ActionType string `json:"action_type"`
+		}{"InstanceStart"}},
+	)
 
 	for _, step := range steps {
 		if err := c.doJSON(ctx, http.MethodPut, step.path, step.body); err != nil {
@@ -115,6 +118,13 @@ func (c *firecrackerClient) pauseVM(ctx context.Context) error {
 	return c.doJSON(ctx, http.MethodPatch, "/vm", struct {
 		State string `json:"state"`
 	}{State: "Paused"})
+}
+
+func (c *firecrackerClient) resumeVM(ctx context.Context) error {
+	defer c.httpClient.CloseIdleConnections()
+	return c.doJSON(ctx, http.MethodPatch, "/vm", struct {
+		State string `json:"state"`
+	}{State: "Resumed"})
 }
 
 func (c *firecrackerClient) createSnapshot(ctx context.Context, vmStatePath, memPath string) error {
@@ -131,7 +141,6 @@ func (c *firecrackerClient) createSnapshot(ctx context.Context, vmStatePath, mem
 }
 
 func (c *firecrackerClient) loadSnapshot(ctx context.Context, snapshotPath, uffdSockPath, metricsFIFOPath string) error {
-	defer c.httpClient.CloseIdleConnections()
 	if err := c.doJSON(ctx, http.MethodPut, "/metrics", struct {
 		MetricsPath string `json:"metrics_path"`
 	}{metricsFIFOPath}); err != nil {
@@ -151,7 +160,7 @@ func (c *firecrackerClient) loadSnapshot(ctx context.Context, snapshotPath, uffd
 			BackendType: "Uffd",
 			BackendPath: uffdSockPath,
 		},
-		ResumeVM: true,
+		ResumeVM: false,
 	})
 }
 

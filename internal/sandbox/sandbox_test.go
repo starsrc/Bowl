@@ -121,7 +121,7 @@ func TestFirecrackerClient(t *testing.T) {
 		t.Fatalf("configureAndStart: %v", err)
 	}
 
-	wantOrder := []string{"/boot-source", "/drives/rootfs", "/vsock", "/machine-config", "/metrics", "/network-interfaces/eth0", "/actions"}
+	wantOrder := []string{"/boot-source", "/drives/rootfs", "/vsock", "/machine-config", "/metrics", "/network-interfaces/eth0", "/entropy", "/actions"}
 	if strings.Join(paths, ",") != strings.Join(wantOrder, ",") {
 		t.Fatalf("got order %v, want %v", paths, wantOrder)
 	}
@@ -209,18 +209,22 @@ func TestFirecrackerLoadSnapshotRPC(t *testing.T) {
 	go srv.Serve(ln)
 	defer srv.Close()
 
-	err = newFirecrackerClient(sockPath).loadSnapshot(context.Background(), "/tmp/vmstate", "/tmp/uffd.sock", "/tmp/metrics.fifo")
-	if err != nil {
+	fc := newFirecrackerClient(sockPath)
+	if err := fc.loadSnapshot(context.Background(), "/tmp/vmstate", "/tmp/uffd.sock", "/tmp/metrics.fifo"); err != nil {
 		t.Fatalf("loadSnapshot: %v", err)
 	}
-	if !slices.Equal(calls, []string{"PUT /metrics", "PUT /snapshot/load"}) {
+	if err := fc.resumeVM(context.Background()); err != nil {
+		t.Fatalf("resumeVM: %v", err)
+	}
+	if !slices.Equal(calls, []string{"PUT /metrics", "PUT /snapshot/load", "PATCH /vm"}) {
 		t.Fatalf("calls = %v", calls)
 	}
 	loadBody := bodies["PUT /snapshot/load"]
 	memBackend, _ := loadBody["mem_backend"].(map[string]any)
-	if loadBody["snapshot_path"] != "/tmp/vmstate" || loadBody["resume_vm"] != true ||
-		memBackend["backend_type"] != "Uffd" || memBackend["backend_path"] != "/tmp/uffd.sock" {
-		t.Fatalf("unexpected load body: %+v", loadBody)
+	if loadBody["snapshot_path"] != "/tmp/vmstate" || loadBody["resume_vm"] != false ||
+		memBackend["backend_type"] != "Uffd" || memBackend["backend_path"] != "/tmp/uffd.sock" ||
+		bodies["PATCH /vm"]["state"] != "Resumed" {
+		t.Fatalf("unexpected load/resume body: load=%+v vm=%+v", loadBody, bodies["PATCH /vm"])
 	}
 }
 
@@ -335,7 +339,7 @@ func TestFirecrackerBuild(t *testing.T) {
 		t.Fatalf("configureAndStart: %v", err)
 	}
 
-	wantOrder := []string{"/boot-source", "/drives/rootfs", "/drives/diff", "/vsock", "/machine-config", "/network-interfaces/eth0", "/actions"}
+	wantOrder := []string{"/boot-source", "/drives/rootfs", "/drives/diff", "/vsock", "/machine-config", "/network-interfaces/eth0", "/entropy", "/actions"}
 	if strings.Join(paths, ",") != strings.Join(wantOrder, ",") {
 		t.Fatalf("got order %v, want %v", paths, wantOrder)
 	}

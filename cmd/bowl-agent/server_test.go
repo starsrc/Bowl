@@ -49,11 +49,13 @@ func TestAgentHTTPHandlers(t *testing.T) {
 	var gotHostname string
 	var gotNet *agentproto.GuestNetConfig
 	resolvPath := filepath.Join(dir, "resolv.conf")
+	hostsPath := filepath.Join(dir, "hosts")
 	ag := newAgent()
 	ag.procStatPath = statPath
 	ag.procMeminfoPath = memPath
 	ag.cgroupWorkload = cgDir
 	ag.resolvConfPath = resolvPath
+	ag.hostsPath = hostsPath
 	ag.setClock = func(ns int64) error {
 		setClockArg = ns
 		return nil
@@ -106,6 +108,10 @@ func TestAgentHTTPHandlers(t *testing.T) {
 	if err != nil || string(resolvRaw) != "nameserver 169.254.0.22\n" {
 		t.Fatalf("unexpected resolv.conf: raw=%q err=%v", string(resolvRaw), err)
 	}
+	hostsRaw, err := os.ReadFile(hostsPath)
+	if err != nil || string(hostsRaw) != "127.0.0.1 localhost sb-test\n" {
+		t.Fatalf("unexpected hosts: raw=%q err=%v", string(hostsRaw), err)
+	}
 
 	execBody, _ := json.Marshal(agentproto.ExecRequest{
 		Cmd: "printf '%s|%s|%s|%s' \"$BOWL_SANDBOX_ID\" \"$BASE\" \"$OVR\" \"$(pwd -P)\"; echo err >&2",
@@ -143,6 +149,10 @@ func TestAgentHTTPHandlers(t *testing.T) {
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusOK || setClockArg != 1800000000000000000 || gotHostname != "sb-fork-2" {
 		t.Fatalf("reinit failed: status=%d clock=%d host=%q", resp.StatusCode, setClockArg, gotHostname)
+	}
+	hostsRaw, err = os.ReadFile(hostsPath)
+	if err != nil || string(hostsRaw) != "127.0.0.1 localhost sb-fork-2\n" {
+		t.Fatalf("unexpected hosts after reinit: raw=%q err=%v", string(hostsRaw), err)
 	}
 	reinitExecBody, _ := json.Marshal(agentproto.ExecRequest{
 		Cmd: "printf '%s|%s|%s' \"$BOWL_SANDBOX_ID\" \"$BASE\" \"$FORK\"",

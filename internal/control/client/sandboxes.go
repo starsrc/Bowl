@@ -57,6 +57,18 @@ func (c *Client) DeleteSandbox(ctx context.Context, id string) error {
 	return c.doJSON(ctx, http.MethodDelete, "/v1/sandboxes/"+url.PathEscape(id), nil, "", nil, nil)
 }
 
+func (c *Client) PauseSandbox(ctx context.Context, id string) (api.SandboxInfo, error) {
+	var out api.SandboxInfo
+	err := c.doJSON(ctx, http.MethodPost, "/v1/sandboxes/"+url.PathEscape(id)+"/pause", nil, "", nil, &out)
+	return out, err
+}
+
+func (c *Client) ResumeSandbox(ctx context.Context, id string) (api.SandboxInfo, error) {
+	var out api.SandboxInfo
+	err := c.doJSON(ctx, http.MethodPost, "/v1/sandboxes/"+url.PathEscape(id)+"/resume", nil, "", nil, &out)
+	return out, err
+}
+
 func (c *Client) UpdateSandboxNetwork(ctx context.Context, id string, req api.UpdateSandboxNetworkRequest) (api.SandboxInfo, error) {
 	var out api.SandboxInfo
 	err := c.doJSON(ctx, http.MethodPut, "/v1/sandboxes/"+url.PathEscape(id)+"/network", nil, "", req, &out)

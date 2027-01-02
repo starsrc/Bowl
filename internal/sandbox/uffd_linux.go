@@ -7,13 +7,13 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"runtime"
 	"sync"
 	"time"
 	"unsafe"
 
-	"github.com/starsrc/bowl/internal/env"
 	"golang.org/x/sys/unix"
 )
 
@@ -46,14 +46,17 @@ type uffdioZeroPage struct {
 }
 
 type uffdPager struct {
-	ln     *net.UnixListener
-	wakeR  int
-	wakeW  int
-	cancel context.CancelFunc
-	wg     sync.WaitGroup
+	ln        *net.UnixListener
+	wakeR     int
+	wakeW     int
+	cancel    context.CancelFunc
+	closer    io.Closer
+	closeOnce sync.Once
+	closeErr  error
+	wg        sync.WaitGroup
 }
 
-func startUFFDPager(sockPath string, snap *env.GoldenSnapshot) (*uffdPager, error) {
+func startUFFDPager(sockPath string, src memPageSource) (*uffdPager, error) {
 	ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: sockPath, Net: "unix"})
 	if err != nil {
 		return nil, fmt.Errorf("sandbox: listen uffd %s: %w", sockPath, err)
@@ -64,26 +67,35 @@ func startUFFDPager(sockPath string, snap *env.GoldenSnapshot) (*uffdPager, erro
 		return nil, fmt.Errorf("sandbox: create uffd wake pipe: %w", err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
+	closer, _ := src.(io.Closer)
 	p := &uffdPager{
 		ln:     ln,
 		wakeR:  pipeFDs[0],
 		wakeW:  pipeFDs[1],
 		cancel: cancel,
+		closer: closer,
 	}
-	p.wg.Go(func() { p.serve(ctx, snap) })
+	p.wg.Go(func() { p.serve(ctx, src) })
 	return p, nil
 }
 
 func (p *uffdPager) Close() error {
-	p.cancel()
-	_ = p.ln.Close()
-	one := [1]byte{1}
-	_, _ = unix.Write(p.wakeW, one[:])
-	p.wg.Wait()
-	return errors.Join(unix.Close(p.wakeR), unix.Close(p.wakeW))
+	p.closeOnce.Do(func() {
+		p.cancel()
+		_ = p.ln.Close()
+		one := [1]byte{1}
+		_, _ = unix.Write(p.wakeW, one[:])
+		p.wg.Wait()
+		var closeErr error
+		if p.closer != nil {
+			closeErr = p.closer.Close()
+		}
+		p.closeErr = errors.Join(closeErr, unix.Close(p.wakeR), unix.Close(p.wakeW))
+	})
+	return p.closeErr
 }
 
-func (p *uffdPager) serve(ctx context.Context, snap *env.GoldenSnapshot) {
+func (p *uffdPager) serve(ctx context.Context, src memPageSource) {
 	conn, err := p.ln.AcceptUnix()
 	_ = p.ln.Close()
 	if err != nil {
@@ -201,7 +213,7 @@ func (p *uffdPager) serve(ctx context.Context, snap *env.GoldenSnapshot) {
 					inFlightMu.Unlock()
 					<-sem
 				}()
-				if !resolvePage(ctx, uffdFD, snap, pageAddr, fileOff, pageSize) {
+				if !resolvePage(ctx, uffdFD, src, pageAddr, fileOff, pageSize) {
 					p.cancel()
 					one := [1]byte{1}
 					_, _ = unix.Write(p.wakeW, one[:])
@@ -211,9 +223,9 @@ func (p *uffdPager) serve(ctx context.Context, snap *env.GoldenSnapshot) {
 	}
 }
 
-func resolvePage(ctx context.Context, uffdFD int, snap *env.GoldenSnapshot, pageAddr uint64, fileOff int64, pageSize uint64) bool {
+func resolvePage(ctx context.Context, uffdFD int, src memPageSource, pageAddr uint64, fileOff int64, pageSize uint64) bool {
 	pageBuf := make([]byte, pageSize)
-	nonZero, err := snap.ReadMemPage(ctx, pageBuf, fileOff)
+	nonZero, err := src.ReadMemPage(ctx, pageBuf, fileOff)
 	if err != nil {
 		return false
 	}

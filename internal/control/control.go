@@ -19,6 +19,7 @@ import (
 	"path"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -209,6 +210,8 @@ func (s *Service) Handler() http.Handler {
 		mux.HandleFunc("GET /v1/sandboxes/metrics", s.handleBatchSandboxMetrics)
 		mux.HandleFunc("GET /v1/sandboxes/{id}", s.handleGetSandbox)
 		mux.HandleFunc("DELETE /v1/sandboxes/{id}", s.handleDeleteSandbox)
+		mux.HandleFunc("POST /v1/sandboxes/{id}/pause", s.handlePauseSandbox)
+		mux.HandleFunc("POST /v1/sandboxes/{id}/resume", s.handleResumeSandbox)
 		mux.HandleFunc("PUT /v1/sandboxes/{id}/network", s.handleUpdateSandboxNetwork)
 		mux.HandleFunc("POST /v1/sandboxes/{id}/exec", s.handleExecSandbox)
 		mux.HandleFunc("POST /v1/sandboxes/{id}/commands", s.handleCommands)
@@ -362,6 +365,8 @@ func mapError(err error) (int, api.ErrorBody) {
 		errors.Is(err, sandbox.ErrNotFound),
 		errors.Is(err, objectstore.ErrNotFound):
 		return http.StatusNotFound, api.ErrorBody{Code: api.CodeNotFound, Message: err.Error()}
+	case errors.Is(err, sandbox.ErrTransitioning):
+		return http.StatusServiceUnavailable, api.ErrorBody{Code: api.CodeTransitioning, Message: err.Error()}
 	case errors.Is(err, sandbox.ErrNotRunning):
 		return http.StatusConflict, api.ErrorBody{Code: api.CodeNotRunning, Message: err.Error()}
 	case errors.Is(err, volume.ErrConflict),
@@ -390,6 +395,9 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 
 func writeError(w http.ResponseWriter, err error) {
 	status, body := mapError(err)
+	if errors.Is(err, sandbox.ErrTransitioning) {
+		w.Header().Set("Retry-After", strconv.Itoa(sandbox.RetryAfterSeconds))
+	}
 	if ow, ok := w.(*obsResponseWriter); ok {
 		ow.err = err
 		ow.errCode = body.Code

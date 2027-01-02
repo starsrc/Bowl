@@ -1,9 +1,41 @@
 package sandbox
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 )
+
+type memPageSource interface {
+	ReadMemPage(ctx context.Context, dst []byte, off int64) (bool, error)
+}
+
+var zeroMemPage [4096]byte
+
+type fileMemSource struct {
+	file *os.File
+}
+
+func openFileMemSource(path string) (*fileMemSource, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, fmt.Errorf("sandbox: open paused mem: %w", err)
+	}
+	return &fileMemSource{file: f}, nil
+}
+
+func (s *fileMemSource) ReadMemPage(_ context.Context, dst []byte, off int64) (bool, error) {
+	if _, err := s.file.ReadAt(dst, off); err != nil {
+		return false, err
+	}
+	return len(dst) != len(zeroMemPage) || !bytes.Equal(dst, zeroMemPage[:]), nil
+}
+
+func (s *fileMemSource) Close() error {
+	return s.file.Close()
+}
 
 type uffdRegion struct {
 	BaseHostVirtAddr uint64 `json:"base_host_virt_addr"`

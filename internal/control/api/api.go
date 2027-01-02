@@ -14,6 +14,7 @@ const (
 	CodeNotFound          = "not_found"
 	CodeConflict          = "conflict"
 	CodeNotRunning        = "not_running"
+	CodeTransitioning     = "transitioning"
 	CodeAlreadyExists     = "already_exists"
 	CodeNotDir            = "not_dir"
 	CodeIsDir             = "is_dir"

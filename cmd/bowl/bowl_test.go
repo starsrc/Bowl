@@ -462,6 +462,15 @@ func TestSandboxCommands(t *testing.T) {
 	mux.HandleFunc("GET /v1/sandboxes/metrics", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSONResp(w, http.StatusOK, map[string]api.SandboxMetricPoint{"sb-1": point})
 	})
+	mux.HandleFunc("POST /v1/sandboxes/{id}/pause", func(w http.ResponseWriter, _ *http.Request) {
+		p := sample
+		p.State = "paused"
+		p.PausedAt = now
+		writeJSONResp(w, http.StatusOK, p)
+	})
+	mux.HandleFunc("POST /v1/sandboxes/{id}/resume", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSONResp(w, http.StatusOK, sample)
+	})
 	mux.HandleFunc("DELETE /v1/sandboxes/{id}", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
 
 	srv := httptest.NewServer(mux)
@@ -469,10 +478,12 @@ func TestSandboxCommands(t *testing.T) {
 
 	base := []string{"--host", srv.URL}
 	for _, args := range [][]string{
-		{"sandbox", "create", "py-agent:v1", "--vcpu", "2", "--memory-mb", "512", "--ttl", "1h", "--idle-timeout", "10m", "--env", "A=1", "--metadata", "team=core", "--idempotency-key", "k1"},
+		{"sandbox", "create", "py-agent:v1", "--vcpu", "2", "--memory-mb", "512", "--ttl", "1h", "--idle-timeout", "10m", "--on-timeout", "pause", "--auto-resume", "--env", "A=1", "--metadata", "team=core", "--idempotency-key", "k1"},
 		{"sandbox", "create", "py-agent:v1", "--idle-timeout", "0s"},
 		{"sandbox", "ls", "--state", "running", "--env", "py-agent", "--metadata", "team=core"},
 		{"sandbox", "get", "sb-1"},
+		{"sandbox", "pause", "sb-1"},
+		{"sandbox", "resume", "sb-1"},
 		{"sandbox", "network", "sb-1", "--allow-internet=false", "--allow-out", "api.github.com:443:tcp"},
 		{"sandbox", "ssh-key", "add", "sb-1", "ssh-ed25519 AAAA"},
 		{"sandbox", "ssh-key", "ls", "sb-1"},
@@ -487,7 +498,8 @@ func TestSandboxCommands(t *testing.T) {
 	}
 	if len(createReqs) != 2 ||
 		createReqs[0].TTL != "1h" || createReqs[0].IdleTimeout == nil || *createReqs[0].IdleTimeout != "10m" ||
-		createReqs[1].TTL != "" || createReqs[1].IdleTimeout == nil || *createReqs[1].IdleTimeout != "0s" {
+		createReqs[0].Lifecycle == nil || createReqs[0].Lifecycle.OnTimeout != "pause" || !createReqs[0].Lifecycle.AutoResume ||
+		createReqs[1].TTL != "" || createReqs[1].IdleTimeout == nil || *createReqs[1].IdleTimeout != "0s" || createReqs[1].Lifecycle != nil {
 		t.Fatalf("unexpected create requests: %+v", createReqs)
 	}
 	if code, out, errOut := runCLI(t, append(base, "sandbox", "exec", "sb-1", "--", "echo", "hello"), nil, nil); code != exitOK || errOut != "" || out != "hello\n" {

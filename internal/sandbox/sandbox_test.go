@@ -1,6 +1,7 @@
 package sandbox
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -15,9 +16,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/starsrc/bowl/internal/env"
 	"github.com/starsrc/bowl/internal/sandbox/agentproto"
 	"github.com/starsrc/bowl/internal/sandbox/blk"
+	"github.com/starsrc/bowl/internal/sandbox/metadata"
+	"github.com/starsrc/bowl/internal/sandbox/metadata/sqlcgen"
 	sbnet "github.com/starsrc/bowl/internal/sandbox/net"
 	"github.com/starsrc/bowl/pkg/obs"
 	"golang.org/x/crypto/ssh"
@@ -408,6 +412,13 @@ func TestCollectExpiredTTLAndIdle(t *testing.T) {
 	idleDisabled := &sandboxHandle{id: "idle-disabled"}
 	idleDisabled.lastActiveNs.Store(base.UnixNano())
 
+	idlePause := &sandboxHandle{
+		id:          "idle-pause",
+		idleTimeout: 5 * time.Minute,
+		lifecycle:   LifecyclePolicy{OnTimeout: TimeoutActionPause},
+	}
+	idlePause.lastActiveNs.Store(base.UnixNano())
+
 	active := &sandboxHandle{id: "active", expiresAt: base.Add(time.Hour), idleTimeout: 5 * time.Minute}
 	active.lastActiveNs.Store(now.Add(-time.Minute).UnixNano())
 
@@ -417,18 +428,23 @@ func TestCollectExpiredTTLAndIdle(t *testing.T) {
 			idleExpired.id:  idleExpired,
 			idleBusy.id:     idleBusy,
 			idleDisabled.id: idleDisabled,
+			idlePause.id:    idlePause,
 			active.id:       active,
 		},
+		transitions: make(map[string]State),
 	}
 
-	got := s.collectExpired(now)
-	gotIDs := make([]string, len(got))
-	for i, h := range got {
-		gotIDs[i] = h.id
+	toKill, toPause := s.collectExpired(now)
+	killIDs := make([]string, len(toKill))
+	for i, h := range toKill {
+		killIDs[i] = h.id
 	}
-	slices.Sort(gotIDs)
-	if want := []string{"idle-expired", "ttl-expired"}; !slices.Equal(gotIDs, want) {
-		t.Fatalf("collectExpired = %v, want %v", gotIDs, want)
+	slices.Sort(killIDs)
+	if want := []string{"idle-expired", "ttl-expired"}; !slices.Equal(killIDs, want) {
+		t.Fatalf("collectExpired toKill = %v, want %v", killIDs, want)
+	}
+	if len(toPause) != 1 || toPause[0].id != "idle-pause" || s.transitions["idle-pause"] != StatePausing {
+		t.Fatalf("collectExpired toPause = %+v, transition=%q", toPause, s.transitions["idle-pause"])
 	}
 }
 
@@ -482,8 +498,8 @@ func TestExecRefreshesLastActive(t *testing.T) {
 	}()
 
 	<-started
-	if expired := s.collectExpired(time.Now().UTC().Add(time.Hour)); len(expired) != 0 {
-		t.Fatalf("in-flight exec sandbox must not be reaped for idle, got %d", len(expired))
+	if toKill, toPause := s.collectExpired(time.Now().UTC().Add(time.Hour)); len(toKill) != 0 || len(toPause) != 0 {
+		t.Fatalf("in-flight exec sandbox must not be reaped for idle, got kill=%d pause=%d", len(toKill), len(toPause))
 	}
 	close(release)
 	if err := <-errCh; err != nil {
@@ -537,5 +553,179 @@ func TestStoreSSHAuth(t *testing.T) {
 	}
 	if !s.AuthorizeSSHToken("sb-1", "secret-token") || s.AuthorizeSSHToken("sb-1", "wrong") || s.AuthorizeSSHToken("missing", "secret-token") {
 		t.Fatalf("unexpected token auth result")
+	}
+}
+
+func TestFileMemSource(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "mem")
+	data := make([]byte, 3*4096)
+	copy(data[0:4096], bytes.Repeat([]byte{0x5A}, 4096))
+	copy(data[8192:12288], bytes.Repeat([]byte{0xA5}, 4096))
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	src, err := openFileMemSource(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer src.Close()
+
+	buf := make([]byte, 4096)
+	if nonZero, err := src.ReadMemPage(t.Context(), buf, 0); err != nil || !nonZero || !bytes.Equal(buf, data[0:4096]) {
+		t.Fatalf("page 0: nonZero=%v err=%v", nonZero, err)
+	}
+	if nonZero, err := src.ReadMemPage(t.Context(), buf, 4096); err != nil || nonZero {
+		t.Fatalf("page 1: nonZero=%v err=%v, want zero page", nonZero, err)
+	}
+	if nonZero, err := src.ReadMemPage(t.Context(), buf, 8192); err != nil || !nonZero || !bytes.Equal(buf, data[8192:12288]) {
+		t.Fatalf("page 2: nonZero=%v err=%v", nonZero, err)
+	}
+}
+
+func TestTransitioningReturnsErrTransitioning(t *testing.T) {
+	s := &Store{
+		active:      make(map[string]*sandboxHandle),
+		transitions: map[string]State{"sb-p": StatePausing, "sb-r": StateResuming},
+		netMgr:      &sbnet.Manager{},
+	}
+	ctx := t.Context()
+	for _, id := range []string{"sb-p", "sb-r"} {
+		if _, err := s.Pause(ctx, id); !errors.Is(err, ErrTransitioning) {
+			t.Fatalf("Pause(%s) = %v, want ErrTransitioning", id, err)
+		}
+		if _, err := s.Resume(ctx, id); !errors.Is(err, ErrTransitioning) {
+			t.Fatalf("Resume(%s) = %v, want ErrTransitioning", id, err)
+		}
+		if err := s.Kill(ctx, id); !errors.Is(err, ErrTransitioning) {
+			t.Fatalf("Kill(%s) = %v, want ErrTransitioning", id, err)
+		}
+		if _, err := s.Exec(ctx, id, agentproto.ExecRequest{Cmd: "echo hi"}); !errors.Is(err, ErrTransitioning) {
+			t.Fatalf("Exec(%s) = %v, want ErrTransitioning", id, err)
+		}
+		if _, err := s.AgentClient(id); !errors.Is(err, ErrTransitioning) {
+			t.Fatalf("AgentClient(%s) = %v, want ErrTransitioning", id, err)
+		}
+	}
+}
+
+func TestPauseLifecycleDB(t *testing.T) {
+	dbURL := os.Getenv("BOWL_TEST_DATABASE_URL")
+	if dbURL == "" {
+		t.Skip("BOWL_TEST_DATABASE_URL not set")
+	}
+	ctx := t.Context()
+	pool, err := pgxpool.New(ctx, dbURL)
+	if err != nil {
+		t.Fatalf("pgxpool.New: %v", err)
+	}
+	t.Cleanup(pool.Close)
+	if err := metadata.Migrate(ctx, pool); err != nil {
+		t.Fatalf("metadata.Migrate: %v", err)
+	}
+
+	stateDir := t.TempDir()
+	s := &Store{
+		opts:        Options{DB: pool, StateDir: stateDir},
+		kernelID:    "sha256:host-kernel",
+		active:      make(map[string]*sandboxHandle),
+		transitions: make(map[string]State),
+	}
+
+	q := sqlcgen.New(pool)
+	nowNs := time.Now().UTC().UnixNano()
+	idAuto := "sb-pause-auto-" + strings.ReplaceAll(time.Now().UTC().Format("150405.000000"), ".", "")
+	idManual := idAuto + "-m"
+	t.Cleanup(func() {
+		_, _ = pool.Exec(context.Background(), "DELETE FROM sandbox.instances WHERE id IN ($1, $2)", idAuto, idManual)
+	})
+
+	insertPaused := func(id string, autoResume bool, kernelID string) {
+		t.Helper()
+		if _, err := q.InsertInstance(ctx, sqlcgen.InsertInstanceParams{
+			ID:              id,
+			EnvName:         "pause-env",
+			EnvVersion:      "v1",
+			State:           string(StateRunning),
+			Vcpu:            2,
+			MemoryMb:        512,
+			RootfsSizeBytes: 8 << 30,
+			EnvJson:         []byte("{}"),
+			MetadataJson:    []byte("{}"),
+			CreatedAtNs:     nowNs,
+			NetworkJson:     []byte(`{"allow_internet_access":false}`),
+			OnTimeout:       string(TimeoutActionPause),
+			AutoResume:      autoResume,
+		}); err != nil {
+			t.Fatalf("InsertInstance(%s): %v", id, err)
+		}
+		if n, err := q.TransitionInstanceState(ctx, sqlcgen.TransitionInstanceStateParams{
+			ID: id, State: string(StateRunning), State_2: string(StatePausing),
+		}); err != nil || n != 1 {
+			t.Fatalf("TransitionInstanceState(%s): n=%d err=%v", id, n, err)
+		}
+		if _, err := q.MarkInstancePaused(ctx, sqlcgen.MarkInstancePausedParams{
+			ID: id, PausedAtNs: nowNs, PauseKernelID: kernelID,
+		}); err != nil {
+			t.Fatalf("MarkInstancePaused(%s): %v", id, err)
+		}
+		pDir := s.pauseDir(id)
+		if err := os.MkdirAll(pDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(pDir, "vmstate"), []byte("vm"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	insertPaused(idAuto, true, "sha256:other-kernel")
+	insertPaused(idManual, false, "sha256:host-kernel")
+
+	orphanDir := filepath.Join(stateDir, pausedStateSubdir, "orphan-id")
+	if err := os.MkdirAll(orphanDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := q.ReconcileStaleInstances(ctx, nowNs); err != nil {
+		t.Fatalf("ReconcileStaleInstances: %v", err)
+	}
+	if err := cleanupOrphanPausedDirs(ctx, pool, filepath.Join(stateDir, pausedStateSubdir)); err != nil {
+		t.Fatalf("cleanupOrphanPausedDirs: %v", err)
+	}
+	if _, err := os.Stat(orphanDir); !os.IsNotExist(err) {
+		t.Fatalf("expected orphan pause dir removed, err=%v", err)
+	}
+	if _, err := os.Stat(s.pauseDir(idAuto)); err != nil {
+		t.Fatalf("expected paused dir preserved, err=%v", err)
+	}
+
+	if active, err := HasActiveEnv(ctx, pool, "pause-env", "v1"); err != nil || !active {
+		t.Fatalf("HasActiveEnv while paused = (%v, %v), want true", active, err)
+	}
+
+	got, err := s.Pause(ctx, idManual)
+	if err != nil || got.State != StatePaused || got.Spec.Lifecycle.OnTimeout != TimeoutActionPause || got.Spec.Lifecycle.AutoResume {
+		t.Fatalf("idempotent Pause = (%+v, %v)", got, err)
+	}
+
+	if _, err := s.Exec(ctx, idManual, agentproto.ExecRequest{Cmd: "true"}); !errors.Is(err, ErrNotRunning) {
+		t.Fatalf("Exec on paused auto_resume=false = %v, want ErrNotRunning", err)
+	}
+	if _, err := s.Exec(ctx, idAuto, agentproto.ExecRequest{Cmd: "true"}); !errors.Is(err, env.ErrIncompatible) {
+		t.Fatalf("Exec on paused auto_resume=true = %v, want env.ErrIncompatible from Resume", err)
+	}
+
+	for _, id := range []string{idAuto, idManual} {
+		if err := s.Kill(ctx, id); err != nil {
+			t.Fatalf("Kill(%s): %v", id, err)
+		}
+		if _, err := os.Stat(s.pauseDir(id)); !os.IsNotExist(err) {
+			t.Fatalf("pause dir %s not cleaned after Kill", id)
+		}
+		sb, err := s.Get(ctx, id)
+		if err != nil || sb.State != StateStopped {
+			t.Fatalf("Get(%s) after Kill = (%+v, %v), want stopped", id, sb, err)
+		}
+	}
+	if active, err := HasActiveEnv(ctx, pool, "pause-env", "v1"); err != nil || active {
+		t.Fatalf("HasActiveEnv after Kill = (%v, %v), want false", active, err)
 	}
 }

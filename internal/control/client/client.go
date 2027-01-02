@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 
 	"github.com/starsrc/bowl/internal/control/api"
@@ -33,6 +34,7 @@ type APIError struct {
 	StatusCode int
 	Code       string
 	Message    string
+	RetryAfter int
 	Conflicts  []api.MergeConflict
 }
 
@@ -175,12 +177,14 @@ func (c *Client) doMultipartOrJSON(ctx context.Context, method, path string, met
 
 func decodeAPIError(resp *http.Response) error {
 	data, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBodyBytes))
+	retryAfter, _ := strconv.Atoi(strings.TrimSpace(resp.Header.Get("Retry-After")))
 	var env api.ErrorResponse
 	if json.Unmarshal(data, &env) == nil && (env.Error.Code != "" || env.Error.Message != "") {
 		return &APIError{
 			StatusCode: resp.StatusCode,
 			Code:       env.Error.Code,
 			Message:    env.Error.Message,
+			RetryAfter: retryAfter,
 			Conflicts:  env.Error.Conflicts,
 		}
 	}
@@ -192,6 +196,7 @@ func decodeAPIError(resp *http.Response) error {
 		StatusCode: resp.StatusCode,
 		Code:       api.CodeInternal,
 		Message:    msg,
+		RetryAfter: retryAfter,
 	}
 }
 

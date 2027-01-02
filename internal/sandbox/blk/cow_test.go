@@ -407,3 +407,60 @@ func TestCOWDisk_ExportDelta(t *testing.T) {
 		t.Fatalf("exported delta bytes mismatch")
 	}
 }
+
+func TestCOWDisk_SaveAndReopen(t *testing.T) {
+	dir := t.TempDir()
+	deltaPath := filepath.Join(dir, "rootfs.delta")
+	statePath := filepath.Join(dir, "rootfs.bitmap")
+	base := bytes.Repeat([]byte{0x11}, 6*BlockSize)
+
+	d, err := openCOWDisk(bytes.NewReader(base), int64(len(base)), deltaPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	blk1 := bytes.Repeat([]byte{0xAA}, BlockSize)
+	if err := d.WriteAt(blk1, BlockSize); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Discard(3*BlockSize, BlockSize); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.SaveState(statePath); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	reopened, err := reopenCOWDisk(bytes.NewReader(base), int64(len(base)), deltaPath, statePath)
+	if err != nil {
+		t.Fatalf("reopenCOWDisk: %v", err)
+	}
+	defer reopened.Close()
+
+	got := make([]byte, len(base))
+	if err := reopened.ReadAt(got, 0); err != nil {
+		t.Fatal(err)
+	}
+	want := bytes.Clone(base)
+	copy(want[BlockSize:2*BlockSize], blk1)
+	clear(want[3*BlockSize : 4*BlockSize])
+	if !bytes.Equal(got, want) {
+		t.Fatal("reopened COWDisk contents mismatch")
+	}
+
+	blk4 := bytes.Repeat([]byte{0xCC}, BlockSize)
+	if err := reopened.WriteAt(blk4, 4*BlockSize); err != nil {
+		t.Fatal(err)
+	}
+	copy(want[4*BlockSize:5*BlockSize], blk4)
+	if err := reopened.ReadAt(got, 0); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, want) {
+		t.Fatal("reopened COWDisk write mismatch")
+	}
+}

@@ -2,11 +2,9 @@
 
 package sandbox
 
-import "github.com/starsrc/bowl/internal/env"
-
 type uffdPager struct{}
 
-func startUFFDPager(string, *env.GoldenSnapshot) (*uffdPager, error) {
+func startUFFDPager(string, memPageSource) (*uffdPager, error) {
 	return nil, errLinuxRequired
 }
 

@@ -1,6 +1,7 @@
 package blk
 
 import (
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -14,8 +15,11 @@ import (
 )
 
 const (
-	BlockSize     = 4096
-	cowRMWStripes = 64
+	BlockSize       = 4096
+	cowRMWStripes   = 64
+	cowStateMagic   = "BCOW"
+	cowStateVersion = uint32(1)
+	cowStateHdrSize = 16
 )
 
 type BlockState uint8
@@ -44,6 +48,13 @@ func OpenCOWDisk(base *env.Image, deltaPath string) (*COWDisk, error) {
 		return nil, errors.New("blk: nil base image")
 	}
 	return openCOWDisk(base, base.Size(), deltaPath)
+}
+
+func ReopenCOWDisk(base *env.Image, deltaPath, statePath string) (*COWDisk, error) {
+	if base == nil {
+		return nil, errors.New("blk: nil base image")
+	}
+	return reopenCOWDisk(base, base.Size(), deltaPath, statePath)
 }
 
 func OpenReadOnlyDisk(base *env.Image) (*COWDisk, error) {
@@ -79,6 +90,73 @@ func openCOWDisk(base io.ReaderAt, sizeBytes int64, deltaPath string) (*COWDisk,
 		sizeBytes: sizeBytes,
 		states:    make([]atomic.Uint32, (numBlocks+15)/16),
 	}, nil
+}
+
+func reopenCOWDisk(base io.ReaderAt, sizeBytes int64, deltaPath, statePath string) (*COWDisk, error) {
+	if sizeBytes <= 0 || sizeBytes%BlockSize != 0 {
+		return nil, fmt.Errorf("blk: invalid cow disk size %d", sizeBytes)
+	}
+	raw, err := os.ReadFile(statePath)
+	if err != nil {
+		return nil, fmt.Errorf("blk: read cow state: %w", err)
+	}
+	numBlocks := sizeBytes / BlockSize
+	wordCount := int((numBlocks + 15) / 16)
+	if len(raw) != cowStateHdrSize+wordCount*4 ||
+		string(raw[0:4]) != cowStateMagic ||
+		binary.LittleEndian.Uint32(raw[4:8]) != cowStateVersion ||
+		binary.LittleEndian.Uint64(raw[8:16]) != uint64(sizeBytes) {
+		return nil, errors.New("blk: corrupt or incompatible cow state bitmap")
+	}
+	f, err := os.OpenFile(deltaPath, os.O_RDWR|deltaDirectFlag, 0)
+	if err != nil {
+		return nil, err
+	}
+	fi, err := f.Stat()
+	if err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	if fi.Size() != sizeBytes {
+		_ = f.Close()
+		return nil, fmt.Errorf("blk: delta file size %d != expected %d", fi.Size(), sizeBytes)
+	}
+	states := make([]atomic.Uint32, wordCount)
+	for i := range wordCount {
+		states[i].Store(binary.LittleEndian.Uint32(raw[cowStateHdrSize+i*4:]))
+	}
+	return &COWDisk{
+		base:      base,
+		deltaFile: f,
+		sizeBytes: sizeBytes,
+		states:    states,
+	}, nil
+}
+
+func (d *COWDisk) SaveState(path string) error {
+	if d.deltaFile == nil {
+		return syscall.EROFS
+	}
+	buf := make([]byte, cowStateHdrSize+len(d.states)*4)
+	copy(buf[0:4], cowStateMagic)
+	binary.LittleEndian.PutUint32(buf[4:8], cowStateVersion)
+	binary.LittleEndian.PutUint64(buf[8:16], uint64(d.sizeBytes))
+	for i := range d.states {
+		binary.LittleEndian.PutUint32(buf[cowStateHdrSize+i*4:], d.states[i].Load())
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+	_, writeErr := f.Write(buf)
+	if writeErr == nil {
+		writeErr = f.Sync()
+	}
+	closeErr := f.Close()
+	if writeErr != nil {
+		return writeErr
+	}
+	return closeErr
 }
 
 func (d *COWDisk) Size() int64    { return d.sizeBytes }

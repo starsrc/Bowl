@@ -202,6 +202,18 @@ func TestClientSandboxes(t *testing.T) {
 		}
 		_ = json.NewEncoder(w).Encode(map[string]api.SandboxMetricPoint{"sb-1": {TimestampUnix: 150, CPUCount: 2}})
 	})
+	mux.HandleFunc("POST /v1/sandboxes/{id}/pause", func(w http.ResponseWriter, r *http.Request) {
+		if r.PathValue("id") == "sb-busy" {
+			w.Header().Set("Retry-After", "2")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_ = json.NewEncoder(w).Encode(api.ErrorResponse{Error: api.ErrorBody{Code: api.CodeTransitioning, Message: "transitioning"}})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(api.SandboxInfo{ID: r.PathValue("id"), State: "paused"})
+	})
+	mux.HandleFunc("POST /v1/sandboxes/{id}/resume", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(api.SandboxInfo{ID: r.PathValue("id"), State: "running"})
+	})
 	mux.HandleFunc("DELETE /v1/sandboxes/{id}", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 	})
@@ -216,7 +228,13 @@ func TestClientSandboxes(t *testing.T) {
 	ctx := t.Context()
 
 	idle := "10m"
-	sb, err := c.CreateSandbox(ctx, api.CreateSandboxRequest{EnvName: "dev", EnvVersion: "v1", TTL: "1h", IdleTimeout: &idle}, "idem-1")
+	sb, err := c.CreateSandbox(ctx, api.CreateSandboxRequest{
+		EnvName:     "dev",
+		EnvVersion:  "v1",
+		TTL:         "1h",
+		IdleTimeout: &idle,
+		Lifecycle:   &api.SandboxLifecyclePolicy{OnTimeout: "pause", AutoResume: true},
+	}, "idem-1")
 	if err != nil || sb.ID != "sb-1" {
 		t.Fatalf("CreateSandbox = %+v, err=%v", sb, err)
 	}
@@ -250,6 +268,17 @@ func TestClientSandboxes(t *testing.T) {
 	}
 	if batch, err := c.BatchSandboxMetrics(ctx, []string{"sb-1", "sb-2"}); err != nil || batch["sb-1"].CPUCount != 2 {
 		t.Fatalf("BatchSandboxMetrics = %+v, err=%v", batch, err)
+	}
+	if paused, err := c.PauseSandbox(ctx, "sb-1"); err != nil || paused.State != "paused" {
+		t.Fatalf("PauseSandbox = %+v, err=%v", paused, err)
+	}
+	if _, err := c.PauseSandbox(ctx, "sb-busy"); err == nil {
+		t.Fatalf("expected 503 error for transitioning sandbox")
+	} else if apiErr, ok := errors.AsType[*client.APIError](err); !ok || apiErr.StatusCode != http.StatusServiceUnavailable || apiErr.RetryAfter != 2 {
+		t.Fatalf("unexpected transitioning error: %v", err)
+	}
+	if resumed, err := c.ResumeSandbox(ctx, "sb-1"); err != nil || resumed.State != "running" {
+		t.Fatalf("ResumeSandbox = %+v, err=%v", resumed, err)
 	}
 	if err := c.DeleteSandbox(ctx, "sb-1"); err != nil {
 		t.Fatalf("DeleteSandbox: %v", err)
